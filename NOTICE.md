@@ -10,10 +10,30 @@
 - rhwp 원저작자와 upstream 프로젝트는 이 수정판을 만들거나 보증하지 않았습니다. 문제는 이 저장소로 알려 주세요.
 - 라이선스 전문: `vendor/rhwp/LICENSE`, rhwp 가 쓰는 구성 요소: `vendor/rhwp/THIRD_PARTY.md`·`vendor/rhwp/THIRD_PARTY_LICENSES.md`.
 
+## GenOffice (Apache License 2.0)
+
+office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML 편집과 그 AI 도구)은 [GenOffice](https://github.com/genspark-ai/genoffice)
+(Copyright 2026 Mainfunc, Inc., Apache License 2.0)를 씁니다. GenOffice 의 NOTICE 는 다음과 같습니다.
+
+> GenOffice
+> Copyright 2026 Mainfunc, Inc.
+>
+> This product includes software developed at Mainfunc, Inc.
+
+- 이 저장소에는 GenOffice 소스를 넣지 않았습니다. `integrations/genoffice/` 는 hwpx-cowork 가 만든 연결 코드(MIT)이고,
+  `node scripts/prepare-genoffice.mjs` 가 정한 커밋(`2c17f6a8ec`)의 GenOffice 를 `vendor/genoffice` 에 받아 빌드합니다.
+- Windows 앱 설치 파일에는 그 빌드(GenOffice CLI·Excel 계산 엔진 xlsx-sidecar·편집기 화면과 앱 메인 코드)가 들어 있고,
+  설치 폴더의 `resources\payload\NOTICES\` 에 GenOffice 의 LICENSE·NOTICE, GenOffice 가 묶은 제3자 구성 요소 고지(`genoffice-THIRD-PARTY-NOTICES.txt`),
+  바꾼 점(`genoffice.md`)을 함께 둡니다.
+- 바꾼 점: GenOffice 원본 소스 파일은 고치지 않았습니다. 편집기 화면과 앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 연결 코드를 끼웠고,
+  편집기 안 GenOffice 자체 AI 단추를 숨겼으며, GenOffice 의 글꼴 파일은 싣지 않았습니다(PC 에 설치된 글꼴로 그립니다).
+- GenOffice 의 상용 라이선스 부분(`ee/`)은 쓰지 않습니다.
+
 ## 편집기 글꼴
 
 `studio/dist/fonts/` 의 웹 글꼴은 각 글꼴의 배포 허용 라이선스(SIL OFL 등)를 따릅니다 — 목록과 라이선스: `studio/dist/fonts/FONTS.md`, `studio/dist/fonts/licenses/`.
 배포가 허용되지 않은 글꼴 파일은 넣지 않았습니다(`scripts/font-distribution-policy.*` 로 검사).
+문서가 쓰는 글꼴이 PC 에 설치돼 있으면 그 글꼴로 그리고, 없을 때만 이 웹 글꼴로 대신 그립니다.
 
 ## npm 의존성
 

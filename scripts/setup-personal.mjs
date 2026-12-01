@@ -2,7 +2,7 @@
 // 설치 폴더 안에서만 설정·로그를 만든다. 홈 CLI 설정·전역 환경 변수·기존 운영 config/data 는 건드리지 않는다.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,7 +16,7 @@ const write = (file, value) => {
   fs.renameSync(temporary, file);
 };
 export function parseSetupArgs(argv) {
-  const options = { mode: 'personal', ai: null, start: false, stop: false, installCli: false, noWindow: false, serve: false, status: false, userDir: null, name: null, port: null, help: false };
+  const options = { mode: 'personal', ai: null, start: false, stop: false, installCli: false, noWindow: false, serve: false, status: false, userDir: null, name: null, port: null, log: null, help: false };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     const value = () => { if (!argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error(`${key} 뒤에 값이 필요합니다.`); return argv[++i]; };
@@ -31,6 +31,7 @@ export function parseSetupArgs(argv) {
     else if (key === '--no-window') options.noWindow = true;
     else if (key === '--status') options.status = true;
     else if (key === '--serve') options.serve = true;
+    else if (key === '--log') options.log = path.resolve(value());
     else if (key === '--help' || key === '-h') options.help = true;
     else throw new Error(`지원하지 않는 옵션: ${key}`);
   }
@@ -165,7 +166,34 @@ async function prepare(options) {
   const savedAi = /--provider (codex|claude-code)\b/.exec(config.personal?.ai || '')?.[1] || 'none';
   return { directory, file, config, user, ai: options.ai ?? savedAi, env: localCliEnvironment(isolatedEnvironment(process.env, directory)), stateFile: path.join(directory, 'setup-runtime.json') };
 }
+// --log <파일>: 실행 도우미가 자기 출력(서버·실행기 출력 포함)을 그 파일에 덧붙인다 — Windows 에서 상속 없이 띄워 표준 출력이 없을 때(startServe)
+function logToFile(file) {
+  const fd = fs.openSync(file, 'a', 0o600);
+  const append = (chunk, encoding) => { try { fs.writeSync(fd, typeof chunk === 'string' ? Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8') : chunk); } catch { /* 기록 실패는 무시 */ } };
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.write = (chunk, encoding, callback) => { append(chunk, encoding); const done = typeof encoding === 'function' ? encoding : callback; if (done) done(); return true; };
+  }
+  process.on('uncaughtExceptionMonitor', (error) => append(`[설치 도우미] ${error?.stack || error}\n`));
+}
+// [hwpx-cowork] 2026-12-02 --start 가 띄우는 실행 도우미(--serve). Windows 의 Node spawn 은 부르는 쪽의 상속 가능한 핸들을 모두 물려주어,
+// detached 로 띄워도 에이전트(Codex·Claude Code)의 명령 실행 파이프를 서버가 붙잡아 --start 명령이 서버를 끌 때까지 돌아오지 않았다
+// (새 폴더 clone 재현 — 서버는 1분 만에 켜졌으나 명령은 --stop 뒤에야 끝남). Windows 에서는 scripts/start-detached.ps1 로
+// 핸들 상속 없이(그리고 가능하면 도구의 작업 묶음 job 에서 떼어) 띄우고, 출력은 --log 로 실행 도우미가 직접 쓴다.
+function startServe(args, env, logFile) {
+  if (process.platform !== 'win32') {
+    const fd = fs.openSync(logFile, 'a', 0o600);
+    const child = spawn(process.execPath, [SELF, ...args], { cwd: ROOT, env, detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+    child.unref(); fs.closeSync(fd);
+    return child.pid;
+  }
+  const command = [process.execPath, SELF, ...args, '--log', logFile].map((part) => `"${part}"`).join(' ');
+  const launched = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'scripts', 'start-detached.ps1'), '-Command', command, '-WorkDir', ROOT, '-Hidden'], { cwd: ROOT, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+  const pid = Number(/pid=(\d+)/.exec(launched.stdout || '')?.[1]);
+  if (!pid) throw new Error(`실행 도우미를 띄우지 못했습니다: ${(launched.stderr || launched.stdout || launched.error?.message || '').trim().slice(0, 500)}`);
+  return pid;
+}
 async function runtime(options, state) {
+  if (options.log) logToFile(options.log);
   const lockFile = path.join(state.directory, 'setup-runtime.lock');
   if (fs.existsSync(lockFile)) {
     const lock = read(lockFile);
@@ -291,16 +319,14 @@ export async function main(argv = process.argv.slice(2)) {
   if (options.start && !running) {
     if (previous && alive(previous.pid)) throw new Error('설치 도우미가 아직 시작 중이거나 응답하지 않습니다. 중복 실행하지 않고 상태를 보존합니다. --status 로 확인하세요.');
     const logFile = path.join(state.directory, 'setup-runtime.log');
-    const fd = fs.openSync(logFile, 'a', 0o600);
-    const child = spawn(process.execPath, [SELF, '--serve', '--mode', options.mode, '--ai', state.ai, '--user-dir', state.directory], { cwd: ROOT, env: state.env, detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
-    child.unref(); fs.closeSync(fd);
+    const pid = startServe(['--serve', '--mode', options.mode, '--ai', state.ai, '--user-dir', state.directory], state.env, logFile);
     for (let i = 0; i < 1200; i++) {
       if (fs.existsSync(state.stateFile)) {
         previous = read(state.stateFile);
-        if (previous.pid === child.pid && previous.phase === 'running') { running = await request(previous.port, state.user.token); break; }
-        if (previous.pid === child.pid && previous.phase === 'stopped') break;
+        if (previous.pid === pid && previous.phase === 'running') { running = await request(previous.port, state.user.token); break; }
+        if (previous.pid === pid && previous.phase === 'stopped') break;
       }
-      if (!alive(child.pid)) break; await sleep(100);
+      if (!alive(pid)) break; await sleep(100);
     }
     if (!running) throw new Error(`서버 준비를 확인하지 못했습니다. 로그: ${logFile}`);
   }

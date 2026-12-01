@@ -97,6 +97,45 @@ const OFFICE_CLI_LAYOUT = [
 // GenOffice 편집기 화면이 부르는 글꼴(폭 맞춤 대체·KaTeX 등)은 없으면 PC 에 설치된 글꼴로 그린다
 const OFFICE_FONT_FILE = /\.(?:ttf|otf|ttc|otc|woff2?|eot|pfb|pfm|afm)$/i;
 let withOffice = false;
+// [hwpx-cowork] 2026-12-02 GenOffice 고지(Apache-2.0 §4): 라이선스·NOTICE 와 GenOffice 가 묶은 제3자 구성 요소 고지(THIRD-PARTY-NOTICES —
+// GenOffice 의 tools/gen-third-party-notices.mjs 생성물, 없으면 여기서 만든다), 이 묶음에서 바꾼 점을 NOTICES/ 에 싣는다
+function genofficeNotices() {
+  const go = path.join(root, 'vendor/genoffice');
+  const thirdParty = path.join(go, 'apps/shell/build/THIRD-PARTY-NOTICES.txt');
+  if (!fs.existsSync(thirdParty)) {
+    const r = spawnSync(process.execPath, ['tools/gen-third-party-notices.mjs'], { cwd: go, encoding: 'utf8', windowsHide: true, timeout: 300000 });
+    if (r.status !== 0 || !fs.existsSync(thirdParty)) throw new Error(`GenOffice 제3자 고지를 만들지 못했습니다(vendor/genoffice 에서 node tools/gen-third-party-notices.mjs): ${(r.stderr || r.stdout || '').slice(-1000)}`);
+  }
+  // 받은 GenOffice 의 커밋(git 이 아니면 scripts/prepare-genoffice.mjs 가 정한 커밋)
+  const pinned = /GENOFFICE_COMMIT = '([0-9a-f]{40})'/.exec(fs.readFileSync(path.join(root, 'scripts/prepare-genoffice.mjs'), 'utf8'))?.[1];
+  const head = fs.existsSync(path.join(go, '.git')) ? spawnSync('git', ['-C', go, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).stdout?.trim() : null;
+  const commit = /^[0-9a-f]{40}$/.test(head || '') ? head : pinned || '(알 수 없음)';
+  const about = [
+    '# GenOffice (Apache License 2.0)',
+    '',
+    `이 묶음의 office 문서 기능은 GenOffice(https://github.com/genspark-ai/genoffice, Copyright 2026 Mainfunc, Inc.) 커밋 ${commit} 를 빌드한 것을 씁니다.`,
+    '',
+    '- 라이선스 전문: genoffice-LICENSE.txt · NOTICE: genoffice-NOTICE.txt · 유니코드 자료: genoffice-LICENSE-UNICODE.txt',
+    '- GenOffice 가 묶은 제3자 구성 요소(npm 패키지·Rust crate·PDFium 등)의 고지: genoffice-THIRD-PARTY-NOTICES.txt',
+    '  (GenOffice 의 tools/gen-third-party-notices.mjs 가 만든 것 — 3절의 글꼴 파일은 이 묶음에 싣지 않았습니다)',
+    '',
+    '실린 것: app/vendor/genoffice-cli/(GenOffice CLI 번들·jsdom 등 런타임 모듈·PDFium WASM), app/vendor/genoffice/apps/sheets/native/xlsx-engine/(Excel 계산 엔진 xlsx-sidecar),',
+    'app/integrations/genoffice/electron-host/dist·web-apps/*/dist·web-docs/dist(GenOffice 앱 메인 코드와 편집기 화면의 빌드).',
+    '',
+    'hwpx-cowork 가 바꾼 점(GenOffice 원본 소스 파일은 고치지 않았습니다):',
+    '- 편집기 화면·앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 hwpx-cowork 의 연결 코드(integrations/genoffice 의 electron.cjs·electron-renderer.js·bridge-template.js)를 끼웠고, 편집기 안 GenOffice 자체 AI 단추를 숨겼습니다.',
+    '- 빌드 결과에 남은 빌드 PC 의 경로 글자를 지웠습니다.',
+    '- GenOffice 의 글꼴 파일은 싣지 않았습니다(편집기는 PC 에 설치된 글꼴로 그립니다).',
+    '',
+  ].join('\n');
+  return [
+    { path: 'NOTICES/genoffice.md', data: Buffer.from(about, 'utf8') },
+    { path: 'NOTICES/genoffice-LICENSE.txt', src: path.join(go, 'LICENSE') },
+    { path: 'NOTICES/genoffice-NOTICE.txt', src: path.join(go, 'NOTICE') },
+    { path: 'NOTICES/genoffice-LICENSE-UNICODE.txt', src: path.join(go, 'LICENSE-UNICODE.txt') },
+    { path: 'NOTICES/genoffice-THIRD-PARTY-NOTICES.txt', src: thirdParty },
+  ];
+}
 // 서버 app 의 시작 파일 — 여기서부터 상대 import 를 따라가 빠진 파일이 없는지 묶기 전에 확인한다(checkRelativeImports)
 const SERVER_ENTRIES = ['server/motion-themes.js', 'server/launcher.js', 'server/index.js', 'server/control-cli.js', 'server/mcp-stdio.js', 'scripts/ai-worker.mjs',
   'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs', 'portable/portable.mjs', 'portable/manager.mjs', 'portable/personal.mjs', 'cli/hwpx-mcp.mjs'];
@@ -690,6 +729,7 @@ async function main() {
     { path: 'NOTICES/rhwp-LICENSE.txt', src: path.join(root, 'vendor/rhwp/LICENSE') },
     { path: 'NOTICES/rhwp-THIRD_PARTY_LICENSES.md', src: path.join(root, 'vendor/rhwp/THIRD_PARTY_LICENSES.md') },
     { path: 'NOTICES/FONTS.md', src: path.join(root, 'studio/dist/fonts/FONTS.md') },
+    ...(withOffice ? genofficeNotices() : []),
   ];
 
   // 설치된 Node(22 이상)를 먼저 쓰고, 없으면 공식 Node 를 runtime/ 에 받는 도우미 — 모든 묶음에 같이 넣는다

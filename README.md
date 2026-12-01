@@ -69,7 +69,18 @@ Windows 10·11(64비트)용입니다. 관리자 권한이 필요 없습니다.
 창을 닫으면 저장을 마친 뒤 함께 꺼집니다. 방식은 **[Hwpx Cowork → 운영 방식 바꾸기]**로 바꾸며, 방식마다 문서·설정은 따로 보관됩니다.
 지우려면 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다. 문서 기록과 설정(`%APPDATA%\Hwpx Cowork`)은 남습니다.
 
-설치 파일 만들기(개발자): `node scripts/package-windows-desktop.mjs` → `artifacts/windows-desktop-<날짜>/installer/`.
+**설치 파일 직접 만들기(개발자, Windows)** — 이 저장소만으로 만들 수 있습니다.
+
+```powershell
+npm ci
+node scripts/prepare-genoffice.mjs         # (선택) office 문서 기능 — GenOffice 를 받아 빌드(git·Rust 필요, 처음 5~20분)
+node scripts/package-windows-desktop.mjs   # → artifacts/windows-desktop-<날짜>/installer/HwpxCowork-Setup-<판>.exe
+```
+
+- Electron·Node·설치 마법사(NSIS) 도구는 빌드할 때 공식 배포처에서 받아 SHA-256 을 확인합니다(인터넷 필요).
+- `prepare-genoffice.mjs` 를 건너뛰면 office 문서 기능 없이 묶습니다(HWPX 기능은 같습니다).
+- Google Drive 연결 키는 이 저장소에 없습니다. 직접 만든 Google OAuth 데스크톱 클라이언트를 `.env.local` 에 넣으면 함께 묶고([설정 안내](integrations/google-drive/SETUP_REFERENCE.md)), 없으면 Drive 연결 없이 묶습니다.
+- 코드 서명은 하지 않습니다.
 
 ### 2. VS Code 에이전트에게 맡기기 — Codex · Claude Code
 
@@ -121,6 +132,12 @@ node scripts/setup-personal.mjs --mode personal --ai codex --install-cli --start
 도우미는 npm 의존성, 선택한 공식 CLI(`.hwpx-tools/`), 무작위 관리자 토큰, 설정·기록을 설치 폴더 안에만 준비합니다. 시스템 PATH와 기존 CLI 설정은 바꾸지 않습니다.
 업데이트(`git pull`) 뒤 같은 명령을 다시 실행하면 바뀐 의존성을 다시 설치합니다. 내용이 0으로 채워지는 식으로 손상된 라이브러리도 찾아 다시 설치합니다.
 기본 주소는 `http://localhost:8790`(충돌하면 빈 포트)이고, 설정·기록은 `userdata-personal/`·`userdata-shared/`에 있습니다. `--no-window`를 붙이면 브라우저를 열지 않습니다.
+
+**office 문서(DOCX·PPTX·XLSX·PDF·Markdown·HTML)도 쓰려면**(선택): 저장소에는 GenOffice 가 들어 있지 않으므로 한 번 받아 빌드한 뒤 켭니다(git·Rust 필요, 처음 5~20분).
+```powershell
+node scripts/prepare-genoffice.mjs
+```
+그다음 `userdata-personal\config.json`(공동 서버는 `userdata-shared\config.json`)에 `"office": { "enabled": true }` 를 넣고 도우미로 다시 켭니다(`--stop` 뒤 같은 설치 명령).
 </details>
 
 **알아 둘 점**
@@ -238,7 +255,13 @@ npm test            # 단위·API·MCP 시험(임시 data 폴더·빈 포트, �
 ## 라이선스
 
 MIT — [`LICENSE`](LICENSE) (Copyright (c) 2026 nagmint12). 제3자 고지: [`NOTICE.md`](NOTICE.md).
-제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
+제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
+
+### 글꼴
+
+글꼴 파일은 각 PC 에 설치된 것을 씁니다. HWPX 편집기는 문서가 쓰는 글꼴이 PC 에 있으면 그 글꼴로 그리고, 없으면(예: 한/글이 없는 PC 의 함초롬·HY 글꼴) 함께 실린 공개 라이선스 웹 글꼴(`studio/dist/fonts/` — Noto·나눔·Pretendard 등)로 대신 그립니다.
+줄·쪽 나눔은 엔진에 든 글자 폭 표로 계산하므로 글꼴이 대신 그려져도 같습니다(글자 모양만 달라집니다).
+office 편집기(GenOffice)는 글꼴 파일을 싣지 않아 PC 에 설치된 글꼴로만 그립니다 — 문서가 쓰는 글꼴이 없는 PC 에서는 모양과 줄 나눔이 Word·PowerPoint 와 다를 수 있습니다.
 
 ### 한글과컴퓨터 권리 고지
 

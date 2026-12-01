@@ -66,6 +66,35 @@ test('Windows bootstrap: Node 없음은 격리된 가짜 설치기, 재실행은
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+// 2026-12-02: 에이전트(Codex·Claude Code)는 명령 출력을 파이프로 받는다. setup-user.bat 은 PowerShell 을 거쳐 Node 를 부르는데,
+// PowerShell 이 자기 출력 파이프를 Node 에 물려주고 예전 --start 의 detached 서버가 그것을 다시 물려받아 명령이 서버를 끌 때까지
+// 끝나지 않았다(파이프 'close' 를 기다리면 멈춤) → 같은 PowerShell 길로 불러 파이프가 닫히는 데까지 기다려 돌아오는지 본다
+test('--start: PowerShell·파이프로 불러도 서버를 켜 둔 채 명령이 돌아오고, --stop 으로 끈다', { skip: process.platform !== 'win32', timeout: 120000 }, async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-guided-pipe-'));
+  const directory = path.join(tmp, 'userdata');
+  const env = { ...process.env, HOME: tmp, USERPROFILE: tmp };
+  const args = ['--mode', 'personal', '--ai', 'none', '--user-dir', directory, '--port', String(await freePort()), '--no-window'];
+  const closed = (extra) => new Promise((resolve, reject) => {
+    const quoted = [process.execPath, script, ...args, ...extra].map(part => `'${part}'`);
+    const child = spawn('powershell.exe', ['-NoProfile', '-Command', `& ${quoted.join(' ')}; exit $LASTEXITCODE`], { cwd: ROOT, env, windowsHide: true }); let output = ''; let code = null;
+    child.stdout.on('data', value => { output += value; }); child.stderr.on('data', value => { output += value; });
+    const timer = setTimeout(() => reject(new Error(`파이프가 60초 안에 닫히지 않았다\n${output}`)), 60000);
+    child.once('error', reject); child.once('exit', value => { code = value; });
+    child.once('close', () => { clearTimeout(timer); resolve({ code, output }); });
+  });
+  try {
+    const started = await closed(['--start']); assert.equal(started.code, 0, started.output); assert.match(started.output, /서버 켜짐/);
+    const config = JSON.parse(await fs.readFile(path.join(directory, 'config.json'), 'utf8'));
+    const me = await fetch(`http://127.0.0.1:${config.port}/api/me`, { headers: { Authorization: `Bearer ${config.users[0].token}` } });
+    assert.equal(me.status, 200, '명령이 돌아온 뒤에도 서버는 켜져 있다');
+    assert.match(await fs.readFile(path.join(directory, 'setup-runtime.log'), 'utf8'), /hwpx-cowork/, '서버 출력은 setup-runtime.log 에 남는다');
+    const stopped = await closed(['--stop']); assert.equal(stopped.code, 0, stopped.output); assert.match(stopped.output, /정상 종료/);
+  } finally {
+    await run([...args, '--stop'], env).catch(() => {});
+    assert.equal(path.dirname(tmp), path.resolve(os.tmpdir())); assert.match(path.basename(tmp), /^hwpx-guided-pipe-/);
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+});
 test('로그인 점검 도중 IPC 중지: 점검 CLI 취소 후 worker를 새로 띄우지 않는다', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-guided-auth-stop-'));
   const directory = path.join(tmp, 'userdata'); const auth = path.join(tmp, 'auth.txt'); const marker = path.join(tmp, 'checking.json');

@@ -23,7 +23,8 @@ DOCX·PPTX·PDF 문서를 hwpx-cowork 의 AI 제안 흐름([반영]·[거절]·[
 
 ## 준비
 
-GenOffice 원본은 `vendor/genoffice`(github.com/genspark-ai/genoffice 얕은 복제, 커밋 `2c17f6a8`, Apache-2.0). 의존성은 설치 스크립트 없이 받고 CLI 만 빌드한다(1분 + 4초).
+GenOffice 원본은 `vendor/genoffice`(github.com/genspark-ai/genoffice 얕은 복제, 커밋 `2c17f6a8`, Apache-2.0)이고 저장소에는 들어 있지 않다.
+**한 번에 준비(2026-12-02)**: 저장소 루트에서 `node scripts/prepare-genoffice.mjs` — 정한 커밋을 받고(없을 때만), 의존성(설치 스크립트 없이)·CLI·Excel 계산 엔진(xlsx-sidecar, Rust)·아래 세 생성물(`electron-host/dist`·`web-apps/*/dist`·`web-docs/dist`)·GenOffice 제3자 고지(`apps/shell/build/THIRD-PARTY-NOTICES.txt`)까지 만든다(git·Node 22+·cargo 필요, 처음 5~20분). 시험만 할 때 CLI 만 빌드하려면(1분 + 4초):
 
 ```powershell
 cd <repo>\vendor\genoffice
