@@ -246,8 +246,10 @@ const vault = {
   encrypt: text => safeStorage.encryptString(text).toString('base64'),
   decrypt: sealed => safeStorage.decryptString(Buffer.from(String(sealed), 'base64')),
 };
+let openDesktopDrive;
 function guardNavigation(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (localPage(win.webContents.getURL()) && openDesktopDrive?.(win, url)) return { action: 'deny' };
     if (host?.portless && localPage(url)) return { action: 'allow', overrideBrowserWindowOptions: {
       parent: win, webPreferences: { session: win.webContents.session, preload: path.join(here, 'editor-preload.cjs'),
         additionalArguments: ['--hwpx-personal-stdio'], sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -496,6 +498,9 @@ async function bootstrap() {
   // 다른 방식에서 이미 받은 Codex·Claude CLI(<앱 설정>/<방식>/tools)도 찾게 한다 — 방식을 바꿔도 다시 받지 않게
   const transport = mode === 'personal' ? personalTransport(userdata) : 'loopback';
   host = new DesktopHost({ payload, node, userdata, mode, transport, vault, otherUserdata: MODES.filter(m => m !== mode).map(m => path.join(appData, m)) });
+  const driveModule = path.join(payload, 'integrations/google-drive/desktop/electron.mjs');
+  const { installDesktopDrive } = await import(pathToFileURL(driveModule).href);
+  openDesktopDrive = installDesktopDrive({ app, BrowserWindow, ipcMain, shell, dialog, payload, localPage });
   host.runners.on('change', pushRunnerState);
   const runnerOnly = mode === 'runner';
   if (process.platform === 'win32' && !runnerOnly) {

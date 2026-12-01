@@ -130,9 +130,11 @@ impl PageLayerTree {
         let visual_bounds = self.visual_bounds_index();
         let mut buf = String::with_capacity(32_768);
         buf.push('{');
+        // [hwpx-cowork] 쪽 치수는 백엔드의 비트맵 할당에 쓰이므로 f64가 왕복하도록 쓴다.
+        //의 72,850 HWPUNIT을 971.333 px로 줄이면 75%에서 한/글보다 1 px 작아진다.
         let _ = write!(
             buf,
-            "\"schemaVersion\":{},\"schemaMinorVersion\":{},\"schema\":{{\"major\":{},\"minor\":{}}},\"resourceTableVersion\":{},\"resourceTableMinorVersion\":{},\"resourceTable\":{{\"major\":{},\"minor\":{}}},\"unit\":{},\"coordinateSystem\":{},\"profile\":{},\"rasterTextGeometry\":{},\"rasterClipCoverage\":{},\"imageBytes\":{},\"buildOptions\":{{\"showTransparentBorders\":{},\"clipEnabled\":{}}},\"debugOptions\":{{\"debugOverlay\":{}}},\"outputOptions\":{{\"showParagraphMarks\":{},\"showControlCodes\":{},\"showTransparentBorders\":{},\"clipEnabled\":{},\"debugOverlay\":{}}},\"pageWidth\":{:.3},\"pageHeight\":{:.3},\"root\":",
+            "\"schemaVersion\":{},\"schemaMinorVersion\":{},\"schema\":{{\"major\":{},\"minor\":{}}},\"resourceTableVersion\":{},\"resourceTableMinorVersion\":{},\"resourceTable\":{{\"major\":{},\"minor\":{}}},\"unit\":{},\"coordinateSystem\":{},\"profile\":{},\"rasterTextGeometry\":{},\"rasterClipCoverage\":{},\"imageBytes\":{},\"buildOptions\":{{\"showTransparentBorders\":{},\"clipEnabled\":{}}},\"debugOptions\":{{\"debugOverlay\":{}}},\"outputOptions\":{{\"showParagraphMarks\":{},\"showControlCodes\":{},\"showTransparentBorders\":{},\"clipEnabled\":{},\"debugOverlay\":{}}},\"pageWidth\":{},\"pageHeight\":{},\"root\":",
             LAYER_TREE_SCHEMA.schema_version,
             LAYER_TREE_SCHEMA.schema_minor_version,
             LAYER_TREE_SCHEMA.schema_version,
@@ -5365,6 +5367,21 @@ mod tests {
         assert!(json.contains("\"label\":\"OLE\""));
         assert!(json.contains("\"type\":\"rawSvg\""));
         assert!(json.contains("\"svg\":\"<g><path d=\\\"M0 0L1 1\\\"/></g>\""));
+    }
+
+    #[test]
+    fn page_extent_survives_json_at_hancom_half_pixel_boundaries() {
+        let width = 45_070.0 / 75.0;
+        let height = 72_850.0 / 75.0;
+        let tree = PageLayerTree::new(
+            width,
+            height,
+            LayerNode::leaf(BoundingBox::new(0.0, 0.0, width, height), None, Vec::new()),
+        );
+        let json = tree.to_json();
+        let value: Value = serde_json::from_str(&json).expect("valid layer JSON");
+        assert_eq!(value["pageWidth"].as_f64(), Some(width));
+        assert_eq!(value["pageHeight"].as_f64(), Some(height));
     }
 
     #[test]

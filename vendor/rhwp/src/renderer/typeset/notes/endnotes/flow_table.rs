@@ -162,22 +162,29 @@ impl TypesetEngine {
                 })
                 .flatten();
             let owning_column = (st.pages.len(), st.current_column);
-            self.typeset_block_table(
+            // [hwpx-cowork] 2026-11-28 주석 K8(구조 정리 2단계 첫 묶음 — 결과 그대로): 미주 흐름의 표도 표 조각 들머리(`table_piece`)를
+            //
+            // 부르므로 결과·판단 기록 그대로. 개체 결정(`decision`)은 이 길에서 아직 없다(None — 2단계 다리).
+            let _ = crate::renderer::typeset::table::piece::table_piece(
+                self,
                 st,
-                para_index,
-                control_index,
-                paragraph,
-                table,
-                &formatted_table,
-                formatted,
-                measured,
-                styles,
-                origin,
-                origin,
-                control_index == 0,
-                control_index + 1 == paragraph.controls.len(),
-                &paint_paragraphs,
-                &paint_composed,
+                crate::renderer::typeset::table::piece::TablePieceInput {
+                    para_idx: para_index,
+                    ctrl_idx: control_index,
+                    para: paragraph,
+                    table,
+                    ft: &formatted_table,
+                    fmt: formatted,
+                    mt: measured,
+                    styles,
+                    para_start_height: origin,
+                    budget_para_start_height: origin,
+                    is_first_placed: control_index == 0,
+                    is_last_placed: control_index + 1 == paragraph.controls.len(),
+                    paragraphs_all: &paint_paragraphs,
+                    composed_all: &paint_composed,
+                    decision: None,
+                },
             );
             // 분할·이월은 기존 표 경로가 소유한다. 현재 단에 통째 방출된 표만
             // 같은 본체·바깥 여백·후속 줄 프레임을 실제 paint에도 전달한다.

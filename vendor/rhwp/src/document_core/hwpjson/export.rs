@@ -141,6 +141,7 @@ const RC_ARC: i64 = 610_366_051; // b"$arc" — actual Hancom clipboard, clipboa
 const RC_COL: i64 = 610_496_364; // b"$col" connector
 const RC_CON: i64 = 610_496_366; // b"$con" container
 const RC_CUR: i64 = 610_497_906; // b"$cur" curve
+const RC_TAT: i64 = 611_606_900; // [hwpx-cowork] 2026-11-23 b"$tat" 글맵시
 const E_CONNECTTYPE: [&str; 9] = ["STRAIGHT_NOARROW", "STRAIGHT_ONEWAY", "STRAIGHT_BOTH",
     "STROKE_NOARROW", "STROKE_ONEWAY", "STROKE_BOTH", "ARC_NOARROW", "ARC_ONEWAY", "ARC_BOTH"];
 const E_ARC_TYPE: [&str; 3] = ["NORMAL", "PIE", "CHORD"];
@@ -193,7 +194,10 @@ const LINE_WIDTH: [&str; 16] = [
     "0.1 mm", "0.12 mm", "0.15 mm", "0.2 mm", "0.25 mm", "0.3 mm", "0.4 mm", "0.5 mm", "0.6 mm",
     "0.7 mm", "1.0 mm", "1.5 mm", "2.0 mm", "3.0 mm", "4.0 mm", "5.0 mm",
 ];
-const HATCH_STYLE: [&str; 6] = ["HORIZONTAL", "VERTICAL", "BACK_SLASH", "SLASH", "CROSS", "CROSS_DIAGONAL"];
+// [hwpx-cowork] 2026-11-23 HWP5 무늬 번호 차례(2 = SLASH, 3 = BACK_SLASH — `model/style.rs SolidFill::pattern_from_hwp5`,
+// #8978 한/글 2022 실측). 문서모델도 같은 번호를 쓴다: 3 을 실어 보내면 한/글이 BACK_SLASH 로 받았다
+// (artifacts/clipboard-pure-20261123/runs/fills — 원본 SLASH 도형이 BACK_SLASH 로 붙던 원인).
+const HATCH_STYLE: [&str; 6] = ["HORIZONTAL", "VERTICAL", "SLASH", "BACK_SLASH", "CROSS", "CROSS_DIAGONAL"];
 const SLASH_TYPE: [&str; 5] =["NONE", "CENTER", "CENTER_BELOW", "CENTER_ABOVE", "ALL"];
 const CENTER_LINE: [&str; 4] = ["NONE", "CROSS", "VERTICAL", "HORIZONTAL"];
 const ALIGN_H: [&str; 6] = ["JUSTIFY", "LEFT", "RIGHT", "CENTER", "DISTRIBUTE", "DISTRIBUTE_SPACE"];
@@ -240,7 +244,13 @@ const E_ARROWSZ: [&str; 9] = [
     "MEDIUM_LARGE", "LARGE_SMALL", "LARGE_MEDIUM", "LARGE_LARGE",
 ];
 const E_OUTLINE: [&str; 3] = ["NORMAL", "OUTER", "INNER"];
-const E_SHADOW: [&str; 5] = ["NONE", "LEFT_TOP", "RIGHT_TOP", "LEFT_BOTTOM", "RIGHT_BOTTOM"];
+/// [hwpx-cowork] 2026-11-23 도형·글맵시 그림자 종류는 HWP5 번호 그대로(0 NONE, 1 PARELLEL_LEFTTOP …) —
+/// `model/shape/shadow.rs` 의 공식 이름 15종으로 읽는다. 종전 5종 표는 한/글 HWPX 철자(PARELLEL_*)를 몰라
+/// 그림자 있는 도형을 0(없음)으로 보냈다. 글맵시 실측: ShadowType 1 → PARELLEL_LEFTTOP, 2 → PARELLEL_RIGHTTOP
+/// (artifacts/clipboard-pure-20261123/textart-shadow).
+fn shadow_kind(n: Node) -> i64 {
+    i64::from(crate::model::shape::shadow::from_hwpx(attr(n, "type")))
+}
 const E_GUTTER: [&str; 3] = ["LEFT_ONLY", "LEFT_RIGHT", "TOP_BOTTOM"];
 const E_PAGESTART: [&str; 3] = ["BOTH", "EVEN", "ODD"];
 const E_PBF_TYPE: [&str; 3] = ["BOTH", "EVEN", "ODD"];
@@ -599,6 +609,30 @@ fn fill_brush(fb: Option<Node>) -> J {
             .with("hc", i(ac(wb, "hatchColor", 0)))
             .with("al", i(ai(wb, "alpha", 0)))
             .with("hs", i(hs)));
+    }
+    // [hwpx-cowork] 2026-11-23 그러데이션 — 한/글 2022 복사 문서모델의 `gr` 꼴 그대로
+    // (`{ty,an,cx,cy,st,cn,sc,al,co:[{va}]}`, ty 1~4 = LINEAR·RADIAL·CONICAL·SQUARE).
+    // 종전에는 빠져 웹 → 한/글 붙여넣기에서 표 칸·도형 그러데이션이 없어졌다.
+    if let Some(gr) = fb.and_then(|f| child(f, "gradation")) {
+        const GRADATION_TYPE: [&str; 4] = ["LINEAR", "RADIAL", "CONICAL", "SQUARE"];
+        let ty = match gr.attribute("type") {
+            Some(v) if !v.is_empty() => en(&GRADATION_TYPE, v) + 1,
+            _ => 1,
+        };
+        let colors: Vec<J> = children(gr, "color")
+            .into_iter()
+            .map(|c| J::obj().with("va", i(ac(c, "value", 0))))
+            .collect();
+        fi.set("gr", J::obj()
+            .with("ty", i(ty))
+            .with("an", i(ai(gr, "angle", 0)))
+            .with("cx", i(ai(gr, "centerX", 0)))
+            .with("cy", i(ai(gr, "centerY", 0)))
+            .with("st", i(ai(gr, "step", 255)))
+            .with("cn", i(colors.len() as i64))
+            .with("sc", i(ai(gr, "stepCenter", 50)))
+            .with("al", i(ai(gr, "alpha", 0)))
+            .with("co", J::Arr(colors)));
     }
     fi
 }
@@ -1156,10 +1190,82 @@ fn emit_pic(cx: &mut Ctx, n: Node) -> Result<J, HwpError> {
         .with("al", i(img.map_or(0, |x| ai(x, "alpha", 0))))
         .with("ie", b(true))
         .with("bi", J::Str(sr)));
-    rc.set("ef", J::obj().with("sh", J::obj()).with("gl", J::obj()).with("se", J::obj()).with("re", J::obj()));
+    rc.set("ef", picture_effects(child(n, "effects")));
     o.set("rc", rc);
     cx.cs[pos].1 = o;
     Ok(J::obj().with("cc", i(11)).with("ci", i(CI_GSO)).with("co", J::Str(guid)))
+}
+
+/// [hwpx-cowork] 2026-11-23 그림 효과(그림자·네온·부드러운 가장자리·반사) — 한/글 2022 가 그림만 복사한 문서모델의
+/// `rc.ef` 꼴(artifacts/clipboard-pure-20261123/fx-ctrl9 — corpus/effects.hwpx 의 그림): 숫자는 HWPX 값 그대로,
+/// 열거는 OWPML 차례 번호(alignStyle TOP_LEFT 0 … BOTTOM_LEFT 6, shadow style OUTSIDE 0), 색은 `ec.rgb`.
+/// 종전에는 늘 빈 객체를 실어 웹 → 한/글 에서 효과가 모두 사라졌다.
+const E_EFFECT_ALIGN: [&str; 9] = ["TOP_LEFT", "TOP", "TOP_RIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOM_LEFT", "BOTTOM", "BOTTOM_RIGHT"];
+const E_EFFECT_SHADOW: [&str; 2] = ["OUTSIDE", "INSIDE"];
+const E_EFFECT_COLOR: [&str; 4] = ["RGB", "CMYK", "SCHEME", "SYSTEM"];
+
+fn picture_effects(effects: Option<Node>) -> J {
+    let f = |n: Option<Node>, k: &str, d: f64| -> J {
+        J::Num(n.and_then(|x| x.attribute(k)).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(d))
+    };
+    let color = |owner: Node| -> J {
+        let ec = child(owner, "effectsColor");
+        let rgb = ec.and_then(|e| child(e, "rgb"));
+        J::obj()
+            .with("ty", i(ec.map_or(0, |e| ae(e, "type", &E_EFFECT_COLOR, 0))))
+            .with("rgb", J::obj()
+                .with("r", i(rgb.map_or(0, |c| ai(c, "r", 0))))
+                .with("g", i(rgb.map_or(0, |c| ai(c, "g", 0))))
+                .with("b", i(rgb.map_or(0, |c| ai(c, "b", 0)))))
+            .with("ef", J::Arr(Vec::new()))
+    };
+    let Some(effects) = effects else {
+        return J::obj().with("sh", J::obj()).with("gl", J::obj()).with("se", J::obj()).with("re", J::obj());
+    };
+    let shadow = child(effects, "shadow").map_or_else(J::obj, |n| {
+        let skew = child(n, "skew");
+        let scale = child(n, "scale");
+        J::obj()
+            .with("st", i(ae(n, "style", &E_EFFECT_SHADOW, 0)))
+            .with("al", f(Some(n), "alpha", 0.0))
+            .with("ra", f(Some(n), "radius", 0.0))
+            .with("di", f(Some(n), "direction", 0.0))
+            .with("ds", f(Some(n), "distance", 0.0))
+            .with("as", i(ae(n, "alignStyle", &E_EFFECT_ALIGN, 0)))
+            .with("rs", i(ai(n, "rotationStyle", 0)))
+            .with("sx", f(skew, "x", 0.0))
+            .with("sy", f(skew, "y", 0.0))
+            .with("cx", f(scale, "x", 1.0))
+            .with("cy", f(scale, "y", 1.0))
+            .with("ec", color(n))
+    });
+    let glow = child(effects, "glow").map_or_else(J::obj, |n| J::obj()
+        .with("al", f(Some(n), "alpha", 0.0))
+        .with("ra", f(Some(n), "radius", 0.0))
+        .with("ec", color(n)));
+    let soft = child(effects, "softEdge").map_or_else(J::obj, |n| J::obj().with("ra", f(Some(n), "radius", 0.0)));
+    let reflection = child(effects, "reflection").map_or_else(J::obj, |n| {
+        let skew = child(n, "skew");
+        let scale = child(n, "scale");
+        let alpha = child(n, "alpha");
+        let pos = child(n, "pos");
+        J::obj()
+            .with("ar", i(ae(n, "alignStyle", &E_EFFECT_ALIGN, 0)))
+            .with("ra", f(Some(n), "radius", 0.0))
+            .with("di", f(Some(n), "direction", 0.0))
+            .with("ds", f(Some(n), "distance", 0.0))
+            .with("rs", i(ai(n, "rotationStyle", 0)))
+            .with("fd", f(Some(n), "fadeDirection", 0.0))
+            .with("rx", f(skew, "x", 0.0))
+            .with("ry", f(skew, "y", 0.0))
+            .with("cx", f(scale, "x", 1.0))
+            .with("cy", f(scale, "y", 1.0))
+            .with("as", f(alpha, "start", 0.0))
+            .with("ae", f(alpha, "end", 0.0))
+            .with("ps", f(pos, "start", 0.0))
+            .with("pe", f(pos, "end", 0.0))
+    });
+    J::obj().with("sh", shadow).with("gl", glow).with("se", soft).with("re", reflection)
 }
 
 /// manifest id → bi/bidt 저장소 이름(`GUID.ext`). 처음 보면 원본 바이트를 base64 로 싣는다.
@@ -1222,6 +1328,8 @@ fn bin_store_name(cx: &mut Ctx, id: &str) -> String {
         ext = "png".to_string();
         data = fallback();
     }
+    // 한/글 복사본의 OLE 저장소 이름은 `GUID.OLE`(대문자)다.
+    let ext = if ext.eq_ignore_ascii_case("ole") { "OLE".to_string() } else { ext };
     let name = format!("{}.{}", cx.guid(), ext);
     cx.bi.push(J::obj().with("ty", J::Str(mime)).with("sr", s(&name)));
     cx.bidt.push((name.clone(), J::Str(base64::engine::general_purpose::STANDARD.encode(&data))));
@@ -1340,6 +1448,7 @@ fn emit_drawing(cx: &mut Ctx, n: Node, kind: &str) -> Result<J, HwpError> {
         "arc" => RC_ARC,
         "connectLine" => RC_COL,
         "curve" => RC_CUR,
+        "textart" => RC_TAT,
         _ => RC_REC,
     };
     let mut rc = shape_rc(n, rc_ci, Some(false), cx.in_master);
@@ -1362,7 +1471,7 @@ fn emit_drawing(cx: &mut Ctx, n: Node, kind: &str) -> Result<J, HwpError> {
     rc.set("fb", fill_brush(child(n, "fillBrush")));
     let sh = child(n, "shadow");
     rc.set("sh", J::obj()
-        .with("ty", i(sh.map_or(0, |x| ae(x, "type", &E_SHADOW, 0))))
+        .with("ty", i(sh.map_or(0, shadow_kind)))
         .with("co", i(sh.map_or(0, |x| ac(x, "color", 0))))
         .with("ox", i(sh.map_or(0, |x| ai(x, "offsetX", 0))))
         .with("oy", i(sh.map_or(0, |x| ai(x, "offsetY", 0))))
@@ -1456,6 +1565,38 @@ fn emit_drawing(cx: &mut Ctx, n: Node, kind: &str) -> Result<J, HwpError> {
             }
             rc.set("sp",J::Arr(points));rc.set("st",J::Arr(types));
         }
+        "textart" => {
+            // [hwpx-cowork] 2026-11-23 글맵시 — 한/글 2022 복사본(runs/textart)의 `$tat` 꼴: te 글, x0..y3 꼭짓점, ou 외곽 점,
+            // tp 글맵시 속성. 미리보기 그림(tp.pi)은 싣지 않는다 — 한/글이 다시 그린다.
+            rc.set("te", s(attr(n, "text")));
+            for k in 0..4 {
+                let pt = child(n, &format!("pt{k}"));
+                rc.set(&format!("x{k}"), i(pt.map_or(0, |p| ai(p, "x", 0))));
+                rc.set(&format!("y{k}"), i(pt.map_or(0, |p| ai(p, "y", 0))));
+            }
+            let outline = child(n, "outline").map_or(Vec::new(), |o| children(o, "pt"));
+            rc.set("ou", J::Arr(outline.into_iter().map(|p| J::obj().with("x", i(ai(p, "x", 0))).with("y", i(ai(p, "y", 0)))).collect()));
+            let pr = child(n, "textartPr");
+            let psh = pr.and_then(|x| child(x, "shadow"));
+            // 한/글은 글꼴 종류 2 를 `HTF` 로 쓰고(실측) 사양 철자는 `HFT` 다 — 둘 다 2 로 읽는다.
+            let font_type = pr.and_then(|x| x.attribute("fontType")).map_or(0, |v| match v {
+                "TTF" => 1,
+                "HTF" | "HFT" => 2,
+                _ => 0,
+            });
+            rc.set("tp", J::obj()
+                .with("fn", s(pr.map_or("", |x| attr(x, "fontName"))))
+                .with("fs", s(pr.map_or("", |x| attr(x, "fontStyle"))))
+                .with("ft", i(font_type))
+                .with("ts", i(pr.map_or(42, |x| ae(x, "textShape", &super::ctx::TEXTART_SHAPE, 42))))
+                .with("ls", i(pr.map_or(120, |x| ai(x, "lineSpacing", 120))))
+                .with("cs", i(pr.map_or(100, |x| ai(x, "charSpacing", 100))))
+                .with("al", i(pr.map_or(0, |x| ae(x, "align", &super::ctx::TEXTART_ALIGN, 0))))
+                .with("sty", i(psh.map_or(0, shadow_kind)))
+                .with("sco", i(psh.map_or(0, |x| ac(x, "color", 0))))
+                .with("sox", i(psh.map_or(0, |x| ai(x, "offsetX", 0))))
+                .with("soy", i(psh.map_or(0, |x| ai(x, "offsetY", 0)))));
+        }
         _ => {
             rc.set("rra", i(ai(n, "ratio", 0)));
             for k in 0..4 {
@@ -1483,7 +1624,7 @@ fn emit_group(cx: &mut Ctx, n: Node) -> Result<J,HwpError> {
     for child_node in elems(n) {
         let start=cx.cs.len();
         match local(child_node) {
-            "rect"|"line"|"polygon"|"ellipse"|"arc"|"connectLine"|"curve" => {emit_drawing(cx,child_node,local(child_node))?;},
+            "rect"|"line"|"polygon"|"ellipse"|"arc"|"connectLine"|"curve"|"textart" => {emit_drawing(cx,child_node,local(child_node))?;},
             "pic" => {emit_pic(cx,child_node)?;},
             "container" => {emit_group(cx,child_node)?;},
             _ => continue,
@@ -1492,8 +1633,26 @@ fn emit_group(cx: &mut Ctx, n: Node) -> Result<J,HwpError> {
             if let Some((_,component))=fields.into_iter().find(|(key,_)|key=="rc") {components.push(component);}
         }
     }
+    // [hwpx-cowork] 2026-11-23 묶음 안 개체의 인스턴스 번호(ii)는 묶음 번호 다음부터 깊이 우선으로 매긴다.
+    // 한/글 HWPX 의 자식은 id="0" 이라 `id − 0x3FFFFFFF` 로는 모두 같은 값(1)이 되고, 한/글은 같은 번호의
+    // 자식들을 묶음 크기로 늘여 붙였다(시험 문서의 사각형·타원이 묶음 상자 전체로 커짐). 한/글 2022 가 같은
+    // 묶음만 복사한 문서모델은 자식 ii = 묶음 ii + 1, + 2 였다(artifacts/clipboard-pure-20261123/group-exp).
+    let mut next = match &rc { J::Obj(items) => items.iter().find(|(k,_)| k=="ii").and_then(|(_,v)| if let J::Int(n)=v {Some(*n)} else {None}).unwrap_or(0), _ => 0 } + 1;
+    renumber_group_components(&mut components, &mut next);
     rc.set("co",J::Arr(components));o.set("rc",rc);cx.cs[pos].1=o;
     Ok(J::obj().with("cc",i(11)).with("ci",i(CI_GSO)).with("co",J::Str(guid)))
+}
+
+fn renumber_group_components(components: &mut [J], next: &mut i64) {
+    for component in components.iter_mut() {
+        component.set("ii", i(i32v(*next)));
+        *next += 1;
+        if let J::Obj(items) = component {
+            if let Some((_, J::Arr(children))) = items.iter_mut().find(|(k, _)| k == "co") {
+                renumber_group_components(children, next);
+            }
+        }
+    }
 }
 
 /// 수식. 미리보기 그림(eq.pi)은 싣지 않는다 — 한글이 수식 스크립트로 다시 그린다.
@@ -1517,6 +1676,38 @@ fn emit_equation(cx: &mut Ctx, n: Node) -> Result<J, HwpError> {
         .with("pi", s("")));
     cx.cs[pos].1 = o;
     Ok(J::obj().with("cc", i(11)).with("ci", i(CI_EQED)).with("co", J::Str(guid)))
+}
+
+/// [hwpx-cowork] 2026-11-23 차트 — 한/글 2022 복사본은 차트를 `ci = "$cht"` 개체로 싣고 본체는 차트 OLE 바이너리
+/// (`ch.bi`, 원본 `BinData/oleN.ole` 그대로)다. 미리보기(`ch.pi`)는 없어도 한/글이 OLE 로 차트를 다시 만든다
+/// (`artifacts/clipboard-pure-20261123/chartexp/nopi.hwpx` — Chart/chart1.xml·hp:switch 복원). 대체 OLE 가 없는 차트나
+/// 차트가 아닌 OLE 는 문서모델 꼴을 모르므로 빼고 보고한다(None).
+const CI_CHART: i64 = 610_494_580; // b"$cht"
+
+fn emit_chart_ole(cx: &mut Ctx, ole: Node) -> Result<Option<J>, HwpError> {
+    // hp:switch → hp:case(hp:chart) / hp:default(hp:ole) — 크기·위치·캡션은 차트 갈래 것을 쓴다(한/글 복사본의 캡션
+    // lastWidth 가 차트 갈래 값). 같은 id 를 쓰므로 어느 쪽이든 개체는 하나다.
+    let switch = ole.parent().filter(|d| d.is_element() && local(*d) == "default").and_then(|d| d.parent())
+        .filter(|sw| sw.is_element() && local(*sw) == "switch");
+    let chart = switch.and_then(|sw| sw.children().filter(|x| x.is_element() && local(*x) == "case")
+        .flat_map(|case| case.children().filter(|x| x.is_element() && local(*x) == "chart").collect::<Vec<_>>())
+        .next());
+    let Some(chart) = chart else { return Ok(None) };
+    let bin = attr(ole, "binaryItemIDRef").to_string();
+    if !cx.bins.get(&bin).is_some_and(|(_, _, data)| !data.is_empty()) {
+        return Ok(None);
+    }
+    let guid = cx.guid();
+    let pos = cx.cs.len();
+    cx.cs.push((guid.clone(), J::Null));
+    let mut o = obj_head(chart, 11, CI_CHART);
+    emit_sz_pos(&mut o, chart);
+    o.set("ca", emit_caption(cx, &guid, chart)?.unwrap_or_else(J::obj));
+    o.set("sc", J::Str(shape_comment(chart)));
+    let sr = bin_store_name(cx, &bin);
+    o.set("ch", J::obj().with("bi", J::Str(sr)));
+    cx.cs[pos].1 = o;
+    Ok(Some(J::obj().with("cc", i(11)).with("ci", i(CI_CHART)).with("co", J::Str(guid))))
 }
 
 fn note_pr(n: Option<Node>, place: &[&str], ll_default: i64) -> J {
@@ -1756,21 +1947,25 @@ fn field_ci(ty: &str, fieldid: i64) -> i64 {
     if (fieldid >> 24) == 0x25 {
         return fieldid;
     }
+    // [hwpx-cowork] 2026-11-23 HWPX 의 type 철자는 밑줄이 있다(CLICK_HERE·DOC_DATE·USER_INFO·PRIVATE_INFO,
+    // 요약은 스키마 철자 SUMMERY — `serializer/hwpx/field.rs field_type_str`). 종전 표는 밑줄 없는 철자만 알아
+    // 누름틀이 `%unk` 로 실려 한/글이 붙여넣을 때 누름틀을 통째로 버렸다(시험 문서 docs/manuals/01 —
+    // `artifacts/clipboard-pure-20261123/fieldexp/ci.hwpx`: ci 만 `%clk` 로 고치면 한/글 2022 가 누름틀로 받는다).
     let tag: &[u8; 4] = match ty {
         "MEMO" => b"%%me",
-        "TABLEOFCONTENTS" => b"%toc",
+        "TABLEOFCONTENTS" | "TABLE_OF_CONTENTS" | "TOC" => b"%toc",
         "CROSSREF" => b"%xrf",
         "HYPERLINK" => b"%hlk",
-        "CLICKHERE" => b"%clk",
+        "CLICK_HERE" | "CLICKHERE" => b"%clk",
         "BOOKMARK" => b"%bmk",
         "DATE" => b"%dte",
-        "DOCDATE" => b"%ddt",
+        "DOC_DATE" | "DOCDATE" => b"%ddt",
         "PATH" => b"%pat",
         "MAILMERGE" => b"%mmg",
         "FORMULA" => b"%fmu",
-        "SUMMARY" => b"%smr",
-        "USERINFO" => b"%usr",
-        "PRIVATEINFO" => b"%cpr",
+        "SUMMARY" | "SUMMERY" => b"%smr",
+        "USER_INFO" | "USERINFO" => b"%usr",
+        "PRIVATE_INFO" | "PRIVATEINFO" => b"%cpr",
         "REVISION_SIGN" => b"%sig",
         _ => b"%unk",
     };
@@ -1780,7 +1975,9 @@ fn field_ci(ty: &str, fieldid: i64) -> i64 {
 /// 필드 끝 ci — 시작 ci 의 아래 3바이트. 차례(%toc)만 위 바이트가 0x08 이다(한글 표본).
 fn field_end_ci(begin: i64) -> i64 {
     let low = begin & 0x00FF_FFFF;
-    if begin == i64::from(u32::from_be_bytes(*b"%toc")) {
+    // [hwpx-cowork] 2026-11-23 한/글 2022 복사본에서 위 바이트 0x08 은 차례·계산식·요약(%toc·%fmu·%smr),
+    // 0 은 누름틀·하이퍼링크·메모였다(artifacts/clipboard-pure-20261123/runs/*/hancom 문서모델).
+    if [b"%toc", b"%fmu", b"%smr"].iter().any(|t| begin == i64::from(u32::from_be_bytes(**t))) {
         0x0800_0000 | low
     } else {
         low
@@ -1943,7 +2140,17 @@ fn emit_ctrl(cx: &mut Ctx, n: Node, out: &mut Vec<J>, bf: &mut i64) -> Result<()
                     fb.set("so", J::Str(g));
                     fb.set("li", i(id));
                 }
-                cx.cs[pos].1 = J::obj().with("cc", i(3)).with("ci", i(ci)).with("fb", fb);
+                let mut ctrl = J::obj().with("cc", i(3)).with("ci", i(ci));
+                // [hwpx-cowork] 2026-11-23 필드 이름은 HWP5 CTRL_DATA 와 같은 매개변수 묶음(id 0x21B, 항목 0x4000)으로
+                // 싣는다 — 한/글 2022 복사본의 누름틀 `ps:{na:539,pa:[{na:16384,ty:1,va:<이름>}]}`. 없으면 한/글이
+                // 이름 없는 누름틀로 붙인다(fieldexp/ci.hwpx name="" ↔ ps.hwpx name="이름").
+                let name = attr(c, "name");
+                if !memo && !name.is_empty() {
+                    ctrl.set("ps", J::obj().with("na", i(539)).with("pa", J::Arr(vec![
+                        J::obj().with("na", i(16384)).with("ty", i(1)).with("va", s(name)),
+                    ])));
+                }
+                cx.cs[pos].1 = ctrl.with("fb", fb);
                 cx.fields.insert(attr(c, "id").to_string(), (guid.clone(), zo, ci));
                 out.push(J::obj().with("cc", i(3)).with("ci", i(ci)).with("co", J::Str(guid)));
             }
@@ -2066,9 +2273,13 @@ fn emit_paragraph_inner(cx: &mut Ctx, p: Node, first_body: bool) -> Result<J, Hw
                 "ctrl" => emit_ctrl(cx, c, &mut ch, &mut bf)?,
                 "tbl" => ch.push(emit_tbl(cx, c)?),
                 "pic" => ch.push(emit_pic(cx, c)?),
-                "rect" | "line" | "polygon" | "ellipse" | "arc" | "connectLine" | "curve" => ch.push(emit_drawing(cx, c, local(c))?),
+                "rect" | "line" | "polygon" | "ellipse" | "arc" | "connectLine" | "curve" | "textart" => ch.push(emit_drawing(cx, c, local(c))?),
                 "container" => ch.push(emit_group(cx,c)?),
                 "equation" => ch.push(emit_equation(cx, c)?),
+                "ole" => match emit_chart_ole(cx, c)? {
+                    Some(chart) => ch.push(chart),
+                    None => cx.skip("ole"),
+                },
                 other => cx.skip(other),
             }
         }

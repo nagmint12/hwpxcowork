@@ -373,6 +373,8 @@ impl TypesetEngine {
                 wrap_anchors: st.current_column_wrap_anchors.clone(),
                 overlay_continuations: st.current_column_overlay_continuations.clone(),
                 overlay_cuts: st.current_column_overlay_cuts.clone(),
+                placement_records: Default::default(),
+                nested_page_owners: Default::default(),
                 inline_placements: st.inline_placements.clone(),
                 inline_flow_plans: st.inline_flow_plans.clone(),
                 stored_paragraph_flow_ends: st.stored_paragraph_flow_ends.clone(),
@@ -402,6 +404,9 @@ impl TypesetEngine {
                 &self.render_normalization,
             ));
             scratch.set_endnote_para_sources(paragraphs.len(), &sources);
+            if super::emit::endnote_wrapper_band(st, paragraphs.len()).is_some() {
+                scratch.set_pre_emitted_host_paras(&st.pre_emitted_host_paras);
+            }
             scratch.set_endnote_shape_margins_hu(
                 st.endnote_separator_above_hu,
                 st.endnote_between_notes_hu,

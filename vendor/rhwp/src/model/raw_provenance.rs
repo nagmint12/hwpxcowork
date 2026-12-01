@@ -140,6 +140,7 @@ pub fn doc_info_model_digest(doc_info: &DocInfo, doc_props: &DocProperties) -> [
         // (HWPX 는 aux `settings.xml`)에서 **읽어 낸 파생값**이라 저장 산출물에
         // 스스로 실리지 않는다 — 권위 바이트는 이미 `extra_records` 로 봉인된다.
         // 여기에 넣으면 같은 정보를 두 번 세어 raw 재사용을 근거 없이 깬다.
+        compatibility: _, // [hwpx-cowork]. 원문 설정에서 얻은 고정 크기 파생값.
         print_method: _,
         raw_stream: _,
         bullet_count,

@@ -2,7 +2,8 @@
 //! The start cut is snapshotted once before queued notes can advance the cursor.
 
 use crate::renderer::typeset::{
-    BlockTableContinuationSource, TableContinuationIteration, TypesetEngine, TypesetState,
+    BlockTableContinuationSource, QueuedTableContinuationMode, TableContinuationIteration,
+    TypesetEngine, TypesetState,
 };
 
 use super::{BlockTableContinuationPreparedState, TableContinuationCursor};
@@ -27,6 +28,8 @@ struct FragmentStart {
     is_continuation: bool,
     start_cut_is_block: bool,
     start_row_height_override: Option<f64>,
+    /// [hwpx-cowork] 2026-12-01 K9e: 블록 컷의 자른 행 몫(`TableContinuationCursor::block_cut_row_box`).
+    block_cut_row_box: Option<(usize, f64)>,
     stored_fragment_outer_frame: bool,
     stored_fragment_body_bottom_inset: Option<f64>,
     start_cut: Vec<usize>,
@@ -122,15 +125,22 @@ impl FragmentInput<'_> {
                 )
                 .is_none_or(|demand| {
                     demand.content <= 0.0
-                        && demand.required()
-                            <= consumed
-                                + crate::renderer::layout::table_layout::ROW_CUT_CAPACITY_FP_EPSILON_PX
+                        // [hwpx-cowork] 2026-11-27 표 조각 원칙 6(HU 통일 — 노드 규칙 아님): 걸침 칸 요구 대 이미 쓴 높이(자기 값 되비교) — 남은 자리(차례 3 장부·예산).
+                        && crate::renderer::typeset::table_piece::engine_hu_le(
+                            demand.required(),
+                            consumed,
+                            self.prepared.layout_engine.layout_dpi(),
+                        )
                 })
     }
 }
 
+use super::super::stored_terminal_band::StoredTerminalRowBand;
+
 #[derive(Clone, Copy)]
 struct FragmentBudget {
+    // [hwpx-cowork]. 첫 조각과 다음 글의 원점이 함께 증언한 마지막 행.
+    terminal_row_band: Option<StoredTerminalRowBand>,
     caption_extra: f64,
     host_before_overhead: f64,
     terminal_outer_bottom_overhead: f64,
@@ -181,6 +191,7 @@ impl TypesetEngine {
         continuation: &mut TableContinuationCursor,
         source: BlockTableContinuationSource<'_>,
         row_cursor_is_nested: bool,
+        yield_mode: Option<QueuedTableContinuationMode>,
         profile: &mut FragmentProfile,
     ) -> TableContinuationIteration {
         profile.iterations += 1;
@@ -273,6 +284,7 @@ impl TypesetEngine {
             is_continuation: continuation.is_continuation,
             start_cut_is_block: continuation.start_cut_is_block,
             start_row_height_override: continuation.start_row_height_override,
+            block_cut_row_box: continuation.block_cut_row_box,
             stored_fragment_outer_frame: continuation.stored_fragment_outer_frame,
             stored_fragment_body_bottom_inset: continuation.stored_fragment_body_bottom_inset,
             start_cut,
@@ -376,6 +388,6 @@ impl TypesetEngine {
             st.advance_column_or_new_page();
             return TableContinuationIteration::Skipped;
         }
-        self.emit_table_fragment(st, continuation, input, &budget, scan)
+        self.emit_table_fragment(st, continuation, input, &budget, scan, yield_mode)
     }
 }

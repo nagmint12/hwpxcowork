@@ -198,7 +198,7 @@ fn covered(family: &str, c: char, bold: bool, italic: bool) -> Option<GlyphSelec
         advance_em: metric_advance.unwrap_or(paint_advance), requested_family: false })
 }
 
-/// [hwpx-cowork] 2026-11-10 P1 성능: 문자열 키 해시용 FxHash 계열 해셔(결정적·암호용 아님).
+/// [hwpx-cowork] 2026-11-10 성능: 문자열 키 해시용 FxHash 계열 해셔(결정적·암호용 아님).
 /// 같은 프로세스 안 캐시 조회만 빠르게 한다 — 결과·순회 순서를 소비하는 곳에는 쓰지 않는다.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct FastHasher(u64);
@@ -226,7 +226,7 @@ pub(crate) type FastBuild = std::hash::BuildHasherDefault<FastHasher>;
 
 type GlyphKey = (char, bool, bool, usize);
 thread_local! {
-    // [hwpx-cowork] 2026-11-10 P1 성능: `select_glyph` 는 정적 표(LOCAL_FONT_FACES·FontDB·HFT/TTF 자료)와
+    // [hwpx-cowork] 2026-11-10 성능: `select_glyph` 는 정적 표(LOCAL_FONT_FACES·FontDB·HFT/TTF 자료)와
     // 그 위의 순수 기억(STYLES·CANDIDATES·FACE_CACHE)만 읽는 순수 함수다 — 같은 (글꼴 목록, 글자, 진하게,
     // 기울임, 언어) 는 언제나 같은 선택이다. 0.9.0 병합 엔진은 저장 줄 재현·자간 격자·렌더 정규화가 글자마다
     // 이 선택을 여러 번 묻는다(59쪽 `2025년_전체종합보고서` 점진 열기 Node WASM 실측: select_glyph 포함 ≈400ms/회,

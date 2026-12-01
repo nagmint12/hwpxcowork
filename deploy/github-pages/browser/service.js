@@ -69,7 +69,6 @@ async function create() {
   app.get('/api/agent/status', (_req, res) => res.json({ sessions: [], me: { online: false, sessions: [] }, agents: {} }));
   app.get('/api/automation/status', (_req, res) => res.json({ connected: false, personalAi: inactive }));
   app.get('/api/me/ai', (_req, res) => res.json(inactive));
-  app.get('/api/clipboard/status', (_req, res) => res.json({ enabled: false, available: false }));
   installTutorialRoutes(ctx);
   installLibraryRoutes(ctx);
   ctx.collab = installCollabRoutes(ctx);

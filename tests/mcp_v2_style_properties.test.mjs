@@ -66,6 +66,27 @@ test('표준서식의 빈 네모로 새 스타일을 만들어 본문과 표 칸
   assert.equal(back.header.xml, header); assert.deepEqual(back.sections.map(s => s.xml), sections);
 });
 
+test('xmlVersion 1.4 미만 문서의 새 탭은 옛 꼴 tabItem(switch 없음, 1pt=200)으로 쓰고 같은 자리로 다시 읽는다', () => {
+  // [hwpx-cowork] 2026-12-01: 한/글 2022 는 1.4 미만 판의 HwpUnitChar case 값을 옛 단위로 읽어 switch 꼴 탭을 절반 자리에 둔다
+  // (편집기 엔진 내보내기 39c5e2a3f2 와 같은 규칙). 1.4 이상 판은 종전처럼 switch(case HWPUNIT + default 두 배)로 쓴다.
+  const d = open(seed);
+  d.container.setText('version.xml', d.container.getText('version.xml').replace(/xmlVersion="[^"]+"/, 'xmlVersion="1.2"'));
+  const name = '옛 판 탭';
+  const tabs = { stops: [{ posPt: 144, type: 'RIGHT', leader: 'DOT' }, { posPt: 36, type: 'CENTER' }] };
+  editPageLayout(d, prep(d, [{ op: 'styles', define: [{ name, base: '바탕글', paragraph: { tabs } }] }]));
+  const s = namedStyle(d, name);
+  const tab = d.header.block('tabPr', elements(d.header.block('paraPr', s.paraPrId), 'hh:paraPr')[0].attrs.tabPrIDRef);
+  assert.doesNotMatch(tab, /hp:switch|HwpUnitChar/);
+  assert.deepEqual(elements(tab, 'hh:tabItem').map(t => [t.attrs.pos, t.attrs.type, t.attrs.leader, t.attrs.unit]), [
+    ['7200', 'CENTER', 'NONE', undefined], ['28800', 'RIGHT', 'DOT', undefined],
+  ]);
+  assert.deepEqual(styleDetail(d, s).paragraph.tabs.stops, [
+    { posPt: 36, type: 'CENTER', leader: 'NONE' }, { posPt: 144, type: 'RIGHT', leader: 'DOT' },
+  ]);
+  const back = openBytes(docBytesSync(d));
+  assert.deepEqual(styleDetail(back, namedStyle(back, name)).paragraph.tabs.stops, styleDetail(d, s).paragraph.tabs.stops);
+});
+
 test('글머리표·번호·개요 수준·탭·테두리의 한/글 저장 구조와 실제 사용 문단을 확인한다', () => {
   const d = open(seed); const name = '목록 $& 예시';
   const tabs = { autoLeft: false, stops: [{ posPt: 144, type: 'RIGHT', leader: 'DOT' }, { posPt: 36, type: 'CENTER' }] };

@@ -210,8 +210,11 @@ pub(super) fn prepare(
         let Control::Table(table) = ctrl else {
             return false;
         };
+        // [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 같은 문단의 앞 줄은 줄마다 단에 들어간다(넘치는 것은
+        // 표 줄). 앞 줄이 이 단에 들어가면 문단을 통째로 미리 넘기지 않고 `typeset_tac_table` 이 앞 줄을 싣고 표 줄만 넘긴다
+        // (keepLines·외톨이 되감기는 그쪽이 판정). 종전에는 저장 공백 줄(`ordinary_tac_prefix_rows`)만 따로 실었다.
         flow.tac_table_line_index(para, table, fmt)
-            .filter(|&owner| crate::renderer::composer::ordinary_tac_prefix_rows(para, owner))
+            .filter(|&owner| owner > 0)
             .is_some_and(|owner| {
                 page.current_height + fmt.line_content_height(0..owner, 0.0) <= available_height()
             })

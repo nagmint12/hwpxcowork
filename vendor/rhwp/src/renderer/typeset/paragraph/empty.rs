@@ -59,13 +59,9 @@ pub(super) fn hide_rowbreak_guide(
                 // pr-1674 처럼 앵커가 흐름 위치보다 위거나 빈 줄들을 담지 못하면 흡수한다.
                 let empty_advance_px: f64 = paragraphs[para_idx..anchor_idx]
                     .iter()
-                    .filter_map(|p| p.line_segs.first())
-                    .map(|seg| {
-                        crate::renderer::hwpunit_to_px(
-                            seg.line_height + seg.line_spacing.max(0),
-                            dpi,
-                        )
-                    })
+                    // [hwpx-cowork] 2026-11-28 단 K9c: 빈 줄마다 첫 줄 기록의 전진(간격은 음수를 0 으로 — 옛 셈 그대로).
+                    .filter_map(|p| crate::renderer::typeset::line_advance::first_line(&p.line_segs))
+                    .map(|line| crate::renderer::hwpunit_to_px(line.total_h + line.spacing.max(0), dpi))
                     .sum();
                 let anchor_px = crate::renderer::hwpunit_to_px(next, dpi);
                 const STORED_ADVANCE_ROUNDING_PX: f64 = 1.0;

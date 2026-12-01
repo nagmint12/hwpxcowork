@@ -164,6 +164,7 @@ fn normalize_canvas_scale(
     page_width: f64,
     page_height: f64,
     requested_scale: f64,
+    profile: crate::paint::RenderProfile,
 ) -> Result<f64, &'static str> {
     if !page_width.is_finite()
         || !page_height.is_finite()
@@ -175,25 +176,18 @@ fn normalize_canvas_scale(
 
     let scale = if requested_scale <= 0.0 || !requested_scale.is_finite() {
         1.0
+    } else if profile.shows_editor_visuals() {
+        // [hwpx-cowork] 한/글의 10% 화면도 실제 표시 크기로 그린다. 표면 한도는 px 단위다.
+        requested_scale
     } else {
         requested_scale.clamp(0.25, 12.0)
     };
-
-    let scaled_width = page_width * scale;
-    let scaled_height = page_height * scale;
-    if !scaled_width.is_finite() || !scaled_height.is_finite() {
-        return Ok((MAX_CANVAS_DIMENSION / page_width)
-            .min(MAX_CANVAS_DIMENSION / page_height)
-            .min(scale));
+    let extent_scale = scale.min(MAX_CANVAS_DIMENSION / page_width).min(MAX_CANVAS_DIMENSION / page_height);
+    // [hwpx-cowork] Studio와 동일한 64 Mi-pixel 화면 예산. 인쇄는 원래 축별 한도를 쓴다.
+    if profile.shows_editor_visuals() && page_width * extent_scale * page_height * extent_scale > 67_108_864.0 {
+        return Ok((67_108_864.0 / page_width / page_height).sqrt().min(extent_scale));
     }
-
-    if scaled_width > MAX_CANVAS_DIMENSION || scaled_height > MAX_CANVAS_DIMENSION {
-        Ok((MAX_CANVAS_DIMENSION / page_width)
-            .min(MAX_CANVAS_DIMENSION / page_height)
-            .min(scale))
-    } else {
-        Ok(scale)
-    }
+    Ok(extent_scale)
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -204,6 +198,22 @@ fn scaled_canvas_extent(page_extent: f64, scale: f64) -> u32 {
     (page_extent * scale)
         .ceil()
         .clamp(1.0, MAX_CANVAS_DIMENSION) as u32
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn page_canvas_extent(page_extent: f64, scale: f64, profile: crate::paint::RenderProfile) -> u32 {
+    // [hwpx-cowork] 한/글 2022처럼 원본 용지 길이에서 화면 픽셀로 한 번만 반올림한다.
+    // 59528×84186 HWPUNIT 용지는 96 dpi, 100%에서 794×1122, 50%에서 397×561 px이다.
+    // 인쇄용 샘플은 끝의 부분 픽셀까지 보관한다.
+    if profile.shows_editor_visuals() {
+        // [hwpx-cowork] 단위 환산 중 반 픽셀보다 한 ULP 작아져도 한/글 쪽 그림과 같은 경계를 택한다.
+        let pixels = page_extent * scale;
+        (pixels + pixels * f64::EPSILON)
+            .round()
+            .clamp(1.0, MAX_CANVAS_DIMENSION) as u32
+    } else {
+        scaled_canvas_extent(page_extent, scale)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -250,11 +260,11 @@ fn render_page_to_canvas_filtered_with_profile_impl(
             .build_canvas_page_layer_tree_with_profile(page_num, profile)
             .map_err(JsValue::from)?;
 
-        let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale)
+        let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale, profile)
             .map_err(JsValue::from_str)?;
 
-        canvas.set_width(scaled_canvas_extent(tree.page_width, scale));
-        canvas.set_height(scaled_canvas_extent(tree.page_height, scale));
+        canvas.set_width(page_canvas_extent(tree.page_width, scale, profile));
+        canvas.set_height(page_canvas_extent(tree.page_height, scale, profile));
 
         let mut renderer = WebCanvasRenderer::new(canvas)?;
         renderer.set_hft_outline_fonts(&document.hft_outline_fonts);
@@ -302,11 +312,11 @@ fn render_page_patch_to_canvas_filtered_with_profile_impl(
     let tree = document
         .build_canvas_page_layer_tree_with_profile(page_num, profile)
         .map_err(JsValue::from)?;
-    let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale)
+    let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale, profile)
         .map_err(JsValue::from_str)?;
 
-    let expected_width = scaled_canvas_extent(tree.page_width, scale);
-    let expected_height = scaled_canvas_extent(tree.page_height, scale);
+    let expected_width = page_canvas_extent(tree.page_width, scale, profile);
+    let expected_height = page_canvas_extent(tree.page_height, scale, profile);
     if canvas.width() != expected_width || canvas.height() != expected_height {
         return Err(JsValue::from_str(
             "page patch canvas extent does not match the current page render",
@@ -745,6 +755,12 @@ impl HwpDocument {
     pub fn open_progressive(data: &[u8], first_pages: u32) -> Result<HwpDocument, JsValue> {
         DocumentCore::from_bytes_progressive(data, first_pages.max(1) as usize)
             .map(|core| HwpDocument { core }).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-11-29 마지막 문서 열기의 단계별 ms(진단용): parse·prepare·repair·compose·paginate(normalize·table_open).
+    #[wasm_bindgen(js_name = lastOpenProfile)]
+    pub fn last_open_profile() -> String {
+        crate::document_core::open_profile_json()
     }
 
     #[wasm_bindgen(js_name = progressiveOpenState)]
@@ -1310,12 +1326,13 @@ impl HwpDocument {
                 )
                 .map_err(JsValue::from)?;
 
-            let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale)
+            let profile = crate::paint::RenderProfile::Screen;
+            let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale, profile)
                 .map_err(JsValue::from_str)?;
 
             // 캔버스 크기 = 페이지 크기 × scale
-            canvas.set_width(scaled_canvas_extent(tree.page_width, scale));
-            canvas.set_height(scaled_canvas_extent(tree.page_height, scale));
+            canvas.set_width(page_canvas_extent(tree.page_width, scale, profile));
+            canvas.set_height(page_canvas_extent(tree.page_height, scale, profile));
 
             let mut renderer = WebCanvasRenderer::new(canvas)?;
             renderer.set_hft_outline_fonts(&self.hft_outline_fonts);
@@ -1352,11 +1369,12 @@ impl HwpDocument {
                 apply_to,
             )
             .map_err(JsValue::from)?;
-        let scale = normalize_canvas_scale(tree.root.bbox.width, tree.root.bbox.height, scale)
+        let profile = crate::paint::RenderProfile::Screen;
+        let scale = normalize_canvas_scale(tree.root.bbox.width, tree.root.bbox.height, scale, profile)
             .map_err(JsValue::from_str)?;
 
-        canvas.set_width(scaled_canvas_extent(tree.root.bbox.width, scale));
-        canvas.set_height(scaled_canvas_extent(tree.root.bbox.height, scale));
+        canvas.set_width(page_canvas_extent(tree.root.bbox.width, scale, profile));
+        canvas.set_height(page_canvas_extent(tree.root.bbox.height, scale, profile));
 
         let mut renderer = WebCanvasRenderer::new(canvas)?;
         renderer.set_hft_outline_fonts(&self.hft_outline_fonts);
@@ -1458,12 +1476,13 @@ impl HwpDocument {
             .build_page_tree_cached(page_num)
             .map_err(|e| JsValue::from(e))?;
 
-        let scale = normalize_canvas_scale(tree.root.bbox.width, tree.root.bbox.height, scale)
+        let profile = crate::paint::RenderProfile::Screen;
+        let scale = normalize_canvas_scale(tree.root.bbox.width, tree.root.bbox.height, scale, profile)
             .map_err(JsValue::from_str)?;
 
         // 캔버스 크기 = 페이지 크기 × scale
-        canvas.set_width(scaled_canvas_extent(tree.root.bbox.width, scale));
-        canvas.set_height(scaled_canvas_extent(tree.root.bbox.height, scale));
+        canvas.set_width(page_canvas_extent(tree.root.bbox.width, scale, profile));
+        canvas.set_height(page_canvas_extent(tree.root.bbox.height, scale, profile));
 
         let mut renderer = WebCanvasRenderer::new(canvas)?;
         renderer.set_hft_outline_fonts(&self.hft_outline_fonts);
@@ -1707,7 +1726,8 @@ impl HwpDocument {
         let mut count = 0usize;
         let emit = |runs: &mut String, count, (width, height): (f64, f64)| {
             if runs.len() > 1 { runs.push(','); }
-            write!(runs, "[{count},{width:.1},{height:.1}]").unwrap();
+            // [hwpx-cowork] 화면 배율을 적용하기 전의 조판 길이를 그대로 전달한다.
+            write!(runs, "[{count},{width},{height}]").unwrap();
         };
         for page in self.core.pagination.iter().flat_map(|s| &s.pages) {
             let size = (page.layout.page_width, page.layout.page_height);
@@ -1833,17 +1853,11 @@ impl HwpDocument {
     }
 
     /// [hwpx-cowork] 쪽 나눔 결정 기록 — 모든 구역을 다시 쪽 나눔하면서 흐름 높이를 바꾼 자리(엔진 소스 `파일:줄`)·
-    /// 쪽을 넘긴 자리·쪽에 넣은 항목을 차례대로 돌려준다(`renderer::layout_trace_log`). 결과 쪽 나눔은 평소와 같다.
+    /// 쪽을 넘긴 자리·쪽에 넣은 항목을 차례대로 돌려준다. 조판과 그리기 계측은 별도 상태에서 실행한다.
     #[wasm_bindgen(js_name = getLayoutDecisions)]
-    pub fn get_layout_decisions(&mut self) -> String {
-        crate::renderer::layout_trace_log::start();
-        for d in self.core.dirty_sections.iter_mut() {
-            *d = true;
-        }
-        self.invalidate_page_tree_cache();
-        self.core.paginate();
-        let events = crate::renderer::layout_trace_log::finish();
-        serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string())
+    pub fn get_layout_decisions(&self, include_render: Option<bool>) -> Result<String, JsValue> {
+        let events = self.core.layout_decision_events(include_render.unwrap_or(false))?;
+        serde_json::to_string(&events).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// DPI를 설정한다.
@@ -2047,6 +2061,7 @@ impl HwpDocument {
         char_offset: u32,
         text: &str,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.insert_text_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2075,6 +2090,7 @@ impl HwpDocument {
         char_offset: u32,
         text: &str,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.insert_text_in_cell_native_deferred_pagination(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2101,6 +2117,7 @@ impl HwpDocument {
         char_offset: u32,
         count: u32,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.delete_text_in_cell_native_deferred_pagination(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2126,6 +2143,7 @@ impl HwpDocument {
         delete_count: u32,
         text: &str,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.replace_text_in_cell_native_deferred_pagination(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2188,6 +2206,54 @@ impl HwpDocument {
         )
     }
 
+    /// [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔 배치 기록(개체 크기·자리) ↔ 그리기 자리 대조 통계(시험·진단용):
+    /// `{"checks","mismatches","reads","maxDeltaHu","firstMismatch":[문단,조판 부호,Δx,Δy]|null,"read"}`.
+    /// checks = 기록이 있는 본문 그림·도형을 그린 횟수, mismatches = 그리기가 다시 계산한 차지 상자 원점이 기록과 8HU 넘게 다른 횟수.
+    #[wasm_bindgen(js_name = placementRecordStats)]
+    pub fn placement_record_stats(&self) -> String {
+        let stats = crate::renderer::page_placement_list::record_stats();
+        let first = stats
+            .first
+            .map(|(p, c, dx, dy)| format!("[{p},{c},{dx},{dy}]"))
+            .unwrap_or_else(|| "null".to_string());
+        // [hwpx-cowork] 2026-11-26 R7A: 표 기록 대조(조각 위끝·높이, 차지 상자) — `tables` 블록.
+        let t = crate::renderer::page_placement_list::table_record_stats();
+        let t_first = t
+            .first
+            .map(|(p, c, i, dy, dh)| format!("[{p},{c},{i},{dy},{dh}]"))
+            .unwrap_or_else(|| "null".to_string());
+        let t_first_box = t
+            .first_box
+            .map(|(p, c, dx, dy)| format!("[{p},{c},{dx},{dy}]"))
+            .unwrap_or_else(|| "null".to_string());
+        format!(
+            "{{\"checks\":{},\"mismatches\":{},\"reads\":{},\"maxDeltaHu\":{},\"firstMismatch\":{},\"tables\":{{\"fragments\":{},\"topMismatches\":{},\"heightMismatches\":{},\"boxes\":{},\"boxMismatches\":{},\"reads\":{},\"maxDeltaHu\":{},\"firstMismatch\":{},\"firstBoxMismatch\":{}}}}}",
+            stats.checks, stats.mismatches, stats.reads, stats.max_delta_hu, first,
+            t.fragments, t.top_mismatches, t.height_mismatches, t.boxes, t.box_mismatches, t.reads, t.max_delta_hu, t_first, t_first_box
+        )
+    }
+
+    /// [hwpx-cowork] 2026-11-26 R7A: 그리기가 표 조각 기록(표 배치 기록 위끝)을 읽을지. 값은 스레드 전역이다.
+    #[wasm_bindgen(js_name = setTableRecordRead)]
+    pub fn set_table_record_read(&mut self, enabled: bool) {
+        crate::renderer::page_placement_list::set_table_record_read(enabled);
+        // 쪽 나무 기억을 버려 다음 그리기가 새 값으로 그리게 한다.
+        self.invalidate_page_tree_cache();
+    }
+
+    /// [hwpx-cowork] 2026-11-26 R5A: 배치 기록 대조 통계를 비운다.
+    #[wasm_bindgen(js_name = resetPlacementRecordStats)]
+    pub fn reset_placement_record_stats(&self) {
+        crate::renderer::page_placement_list::reset_record_stats();
+    }
+
+    /// [hwpx-cowork] 2026-11-26 R5A: 그리기가 배치 기록을 읽을지(R6A 부터 기본 켬 — page_placement_list 의 RECORD_READ 주석). 켜면 다시 계산한 자리가 기록과 다를 때 기록 자리에 놓는다.
+    /// 끄면 대조만(전후 비교용). 값은 스레드 전역이다(문서마다가 아님).
+    #[wasm_bindgen(js_name = setPlacementRecordRead)]
+    pub fn set_placement_record_read(&mut self, enabled: bool) {
+        crate::renderer::page_placement_list::set_record_read(enabled);
+    }
+
     /// [hwpx-cowork] 조판 기억의 검증 모드(시험·진단용): 켜면 찾은 결과마다 새로 계산해 견주고
     /// 다른 횟수를 `layoutMemoStats` 의 `verifyMismatches` 로 센다(결과는 새로 계산한 값을 쓴다).
     #[wasm_bindgen(js_name = setLayoutMemoVerify)]
@@ -2208,9 +2274,11 @@ impl HwpDocument {
     pub fn typeset_resume_stats(&self) -> String {
         let control = &self.core.typeset_resume;
         format!(
-            "{{\"rangeFormatVisits\":{},\"rangeFormatPending\":{},\"tablePaints\":{},\"tableWindows\":{},\"lastTableWindowPages\":{},\"lastTableWindowRows\":{},\"flowWindowEdits\":{},\"flowWindowSections\":{},\"enabled\":{},\"resumed\":{},\"full\":{},\"skippedParagraphs\":{},\"verifyChecks\":{},\"verifyMismatches\":{},\"firstMismatch\":{},\"tailDeferral\":{},\"tailParked\":{},\"tailCompleted\":{},\"tailPending\":{}}}",
+            "{{\"rangeFormatVisits\":{},\"rangeFormatPending\":{},\"snapshotLayoutCaptures\":{},\"snapshotLayoutRestores\":{},\"tablePaints\":{},\"columnRunRows\":{},\"columnTransitions\":{},\"columnReusedPages\":{},\"tableWindows\":{},\"lastTableWindowPages\":{},\"lastTableWindowRows\":{},\"flowWindowEdits\":{},\"flowWindowSections\":{},\"enabled\":{},\"resumed\":{},\"full\":{},\"skippedParagraphs\":{},\"verifyChecks\":{},\"verifyMismatches\":{},\"firstMismatch\":{},\"tailDeferral\":{},\"tailParked\":{},\"tailCompleted\":{},\"tailPending\":{}}}",
             self.core.interactive_layout.range_visits, self.core.body_range_source_pending(),
+            control.snapshot_layout_captures.get(), control.snapshot_layout_restores.get(), // [hwpx-cowork]
             control.table_paints.get(), // [hwpx-cowork] 원본 행을 그대로 투영해 실제로 그린 횟수
+            control.column_run_rows.get(), control.column_transitions.get(), control.column_reused_pages.get(), // [hwpx-cowork] 열을 바꾼 뒤 캐럿 전방의 확정한 쪽
             control.table_windows.get(), control.window_pages.get(), control.window_rows.get(), // [hwpx-cowork]
             control.flow_window_edits.get(), // [hwpx-cowork]
             self.core.flow_sections.iter().flatten().count(),
@@ -2319,6 +2387,7 @@ impl HwpDocument {
         char_offset: u32,
         count: u32,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.delete_text_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2367,6 +2436,7 @@ impl HwpDocument {
         char_offset: u32,
         removed_para_meta: Option<String>,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.split_paragraph_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -2395,6 +2465,7 @@ impl HwpDocument {
         cell_idx: u32,
         cell_para_idx: u32,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(section_idx as usize, parent_para_idx as usize, control_idx as usize, cell_idx as usize); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.merge_paragraph_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -4104,7 +4175,7 @@ impl HwpDocument {
     /// 반환: JSON `{"pageIndex":N,"x":F,"y":F,"height":F}`
     #[wasm_bindgen(js_name = getCursorRectInCell)]
     pub fn get_cursor_rect_in_cell(
-        &self,
+        &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         control_idx: u32,
@@ -4112,6 +4183,8 @@ impl HwpDocument {
         cell_para_idx: u32,
         char_offset: u32,
     ) -> Result<String, JsValue> {
+        self.core.prepare_cell_geometry_at(section_idx as usize, parent_para_idx as usize,
+            control_idx as usize, cell_idx as usize, cell_para_idx as usize, char_offset as usize); // [hwpx-cowork]
         self.get_cursor_rect_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -4148,7 +4221,7 @@ impl HwpDocument {
     /// 반환: JSON `{"lineIndex":N,"lineCount":N,"charStart":N,"charEnd":N}`
     #[wasm_bindgen(js_name = getLineInfoInCell)]
     pub fn get_line_info_in_cell(
-        &self,
+        &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         control_idx: u32,
@@ -4156,6 +4229,8 @@ impl HwpDocument {
         cell_para_idx: u32,
         char_offset: u32,
     ) -> Result<String, JsValue> {
+        self.core.prepare_cell_geometry_at(section_idx as usize, parent_para_idx as usize,
+            control_idx as usize, cell_idx as usize, cell_para_idx as usize, char_offset as usize); // [hwpx-cowork]
         self.get_line_info_in_cell_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -4235,6 +4310,40 @@ impl HwpDocument {
     /// 표 셀의 행/열/병합 정보를 반환한다.
     ///
     /// 반환: JSON `{"row":N,"col":N,"rowSpan":N,"colSpan":N}`
+    /// [hwpx-cowork] 2026-11-28 셀 블록 범위(행·열 양 끝 포함) 안의 칸 — `[칸 번호, 행, 열]` 을 이어 붙인 배열 하나.
+    /// 편집기가 셀 블록을 칸마다 `getCellInfo` 로 훑던 것(126,000칸 표 약 50ms)을 한 번에 준다.
+    #[wasm_bindgen(js_name = getCellBlockCells)]
+    pub fn get_cell_block_cells(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        control_idx: u32,
+        start_row: u32,
+        start_col: u32,
+        end_row: u32,
+        end_col: u32,
+    ) -> Result<Vec<u32>, JsValue> {
+        let table = match self
+            .core
+            .document
+            .sections
+            .get(section_idx as usize)
+            .and_then(|s| s.paragraphs.get(parent_para_idx as usize))
+            .and_then(|p| p.controls.get(control_idx as usize))
+        {
+            Some(crate::model::control::Control::Table(t)) => t,
+            _ => return Err(JsValue::from_str("지정된 컨트롤이 표가 아닙니다")),
+        };
+        let mut out = Vec::new();
+        for (idx, cell) in table.cells.iter().enumerate() {
+            let (row, col) = (u32::from(cell.row), u32::from(cell.col));
+            if (start_row..=end_row).contains(&row) && (start_col..=end_col).contains(&col) {
+                out.extend_from_slice(&[idx as u32, row, col]);
+            }
+        }
+        Ok(out)
+    }
+
     #[wasm_bindgen(js_name = getCellInfo)]
     pub fn get_cell_info(
         &self,
@@ -4403,7 +4512,26 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// 여러 셀의 width/height를 한 번에 조절한다 (배치).
+    /// 모델 열 경계 끌기의 부호 있는 최소·최대 이동량(HU). 문서는 바꾸지 않는다.
+    #[wasm_bindgen(js_name = getTableColumnDragLimits)]
+    pub fn get_table_column_drag_limits(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        json: &str,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.get_table_column_drag_limits_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            json,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 여러 셀의 width/height 또는 모델 열 경계를 조절한다.
     ///
     /// json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
     /// 반환: JSON `{"ok":true}`
@@ -4498,6 +4626,33 @@ impl HwpDocument {
             control_idx as usize,
             delta_h,
             delta_v,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] E1 e: 떠 있는 표를 옮기기 전 자리(문단·글자 자리·오프셋)로 그대로 되돌린다(표 옮기기 되돌리기).
+    ///
+    /// 반환: JSON `{"ok":true,"ppi":N,"ci":N}`
+    #[wasm_bindgen(js_name = restoreTableAnchor)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_table_anchor(
+        &mut self,
+        section_idx: u32,
+        cur_ppi: u32,
+        cur_ci: u32,
+        ppi: u32,
+        char_pos: u32,
+        horz_offset: i32,
+        vert_offset: i32,
+    ) -> Result<String, JsValue> {
+        self.restore_table_anchor_native(
+            section_idx as usize,
+            cur_ppi as usize,
+            cur_ci as usize,
+            ppi as usize,
+            char_pos as usize,
+            horz_offset,
+            vert_offset,
         )
         .map_err(|e| e.into())
     }
@@ -7745,12 +7900,13 @@ impl HwpDocument {
     /// 반환: JSON `{"pageIndex":N,"x":F,"y":F,"height":F}`
     #[wasm_bindgen(js_name = getCursorRectByPath)]
     pub fn get_cursor_rect_by_path(
-        &self,
+        &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         path_json: &str,
         char_offset: u32,
     ) -> Result<String, JsValue> {
+        self.core.prepare_cell_geometry_by_path(section_idx as usize, parent_para_idx as usize, path_json, char_offset as usize)?; // [hwpx-cowork]
         self.get_cursor_rect_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -7765,13 +7921,14 @@ impl HwpDocument {
     /// 재빌드 비용을 피한다. 힌트가 틀려도 종전 전체 탐색으로 fallback (좌표 불변).
     #[wasm_bindgen(js_name = getCursorRectByPathNear)]
     pub fn get_cursor_rect_by_path_near(
-        &self,
+        &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         path_json: &str,
         char_offset: u32,
         hint_page: u32,
     ) -> Result<String, JsValue> {
+        self.core.prepare_cell_geometry_by_path(section_idx as usize, parent_para_idx as usize, path_json, char_offset as usize)?; // [hwpx-cowork]
         self.get_cursor_rect_by_path_with_hint(
             section_idx as usize,
             parent_para_idx as usize,
@@ -8492,7 +8649,37 @@ impl HwpDocument {
         self.save_page_break_undo(section, para, offset)
     }
 
+    // [hwpx-cowork] 2026-11-29 표 한 개의 몇 칸만 바꾸는 명령의 되돌리기 — `cells_json` 은 칸 번호 배열. 표·칸이 없으면 범용 스냅샷과 같다.
+    #[wasm_bindgen(js_name = saveTableCellsUndo)]
+    pub fn capture_table_cells(&mut self, section: usize, para: usize, control: usize, cells_json: &str) -> u32 {
+        let cells: Vec<usize> = serde_json::from_str(cells_json).unwrap_or_default();
+        self.save_table_cells_undo(section, para, control, &cells)
+    }
+
+    // [hwpx-cowork] 2026-11-29 표 속성(가로 자리만)의 되돌리기 — 그 밖의 속성이면 범용 스냅샷과 같다.
+    #[wasm_bindgen(js_name = saveTableAttrsUndo)]
+    pub fn capture_table_attrs(&mut self, section: usize, para: usize, control: usize, props_json: &str) -> u32 {
+        self.save_table_attrs_undo(section, para, control, props_json)
+    }
+
     // [hwpx-cowork] 평평한 표의 Ctrl+Enter에 사용하며 구형/복합 표는 범용 스냅샷을 사용한다.
+    // [hwpx-cowork] 한 행 구조 편집의 실제 시작 상태를 메뉴와 단축키에서 공유한다.
+    // [hwpx-cowork] 너비 드래그 한 번의 원문 줄·격자 이력.
+    #[wasm_bindgen(js_name = saveTableWidthUndo)]
+    pub fn capture_table_width(&mut self, section: usize, para: usize, control: usize) -> u32 {
+        self.core.save_table_width_undo(section, para, control)
+    }
+
+    #[wasm_bindgen(js_name = saveTableColumnUndo)]
+    pub fn capture_table_column(&mut self, section: usize, para: usize, control: usize, col: u16, action: &str) -> u32 {
+        self.core.save_table_column_undo(section, para, control, col, action)
+    }
+
+    #[wasm_bindgen(js_name = saveTableRowUndo)]
+    pub fn capture_table_row(&mut self, section: usize, para: usize, control: usize, row: u16, action: &str) -> u32 {
+        self.core.save_table_row_undo(section, para, control, row, action)
+    }
+
     #[wasm_bindgen(js_name = saveInsertRowUndo)]
     pub fn capture_insert_row(
         &mut self,
@@ -9715,6 +9902,7 @@ impl HwpDocument {
         end_offset: usize,
         props_json: &str,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(sec_idx, parent_para_idx, control_idx, cell_idx); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.apply_char_format_in_cell_native(
             sec_idx,
             parent_para_idx,
@@ -9827,6 +10015,7 @@ impl HwpDocument {
         end_offset: usize,
         char_shape_id: u32,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(sec_idx, parent_para_idx, control_idx, cell_idx); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.set_char_shape_id_in_cell_native(
             sec_idx,
             parent_para_idx,
@@ -10056,6 +10245,14 @@ impl HwpDocument {
             (end_s as usize,end_p as usize,end_o as usize),props,page,paragraph)?;
         Ok(BodyRangeFormatHistory { owner:self.core.split_cell_doc_id,inner })
     }
+    // [hwpx-cowork] 2026-11-28 표 칸 범위(셀 블록) 서식 — 칸 번호 목록(JSON 배열)을 한 명령으로 받는다. 이력은 본문 범위와 같은
+    // 꼴이라 `swapBodyRangeFormat` 으로 되돌린다. 보이는 쪽(`page`)의 칸부터 서식을 받고 나머지는 쉬는 동안(`stepTypesetTail`).
+    #[wasm_bindgen(js_name = applyCellRangeFormat)]
+    pub fn apply_cell_range_format_api(&mut self, s: u32, p: u32, c: u32, cells: &str, props: &str, page: u32, paragraph: Option<bool>) -> Result<BodyRangeFormatHistory, JsValue> {
+        let cells: Vec<usize> = serde_json::from_str(cells).map_err(|_| JsValue::from_str("칸 번호 목록이 올바르지 않습니다."))?;
+        let inner = self.core.apply_cell_range_format(s as usize, p as usize, c as usize, cells, props, page, paragraph)?;
+        Ok(BodyRangeFormatHistory { owner: self.core.split_cell_doc_id, inner })
+    }
     // [hwpx-cowork] Studio 기능 판별 및 원문 전개 상태 조회.
     #[wasm_bindgen(js_name = bodyRangeSourcePending)]
     pub fn body_range_source_pending(&self) -> bool { self.core.body_range_source_pending() }
@@ -10100,6 +10297,7 @@ impl HwpDocument {
         cell_para_idx: usize,
         props_json: &str,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(sec_idx, parent_para_idx, control_idx, cell_idx); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.apply_para_format_in_cell_native(
             sec_idx,
             parent_para_idx,
@@ -10174,6 +10372,7 @@ impl HwpDocument {
         cell_para_idx: usize,
         para_shape_id: u16,
     ) -> Result<String, JsValue> {
+        self.core.resolve_cell_format_at(sec_idx, parent_para_idx, control_idx, cell_idx); // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 처음 방문
         self.set_cell_para_shape_id_native(
             sec_idx,
             parent_para_idx,
@@ -10681,6 +10880,13 @@ impl HwpDocument {
         let path = parse_cell_path_arg(path_json)?;
         self.paste_hwp_json_fragment_native(section_idx as usize, para_idx as usize,
             &path, char_offset as usize, json).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-11-23 한/글 클립보드 문서모델(hwpjson) → HWPX 조각 바이트
+    /// (`pasteDocumentFragment` 로 넣는다 — Hwp Native·웹 조각과 같은 경로).
+    #[wasm_bindgen(js_name = hwpJsonToHwpx)]
+    pub fn hwp_json_to_hwpx(&self, json: &str) -> Result<Vec<u8>, JsValue> {
+        crate::document_core::DocumentCore::hwp_json_to_hwpx_native(json).map_err(|e| e.into())
     }
 
     /// [hwpx-cowork] Copied fragment with native controls and image resources.

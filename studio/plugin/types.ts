@@ -148,7 +148,7 @@ export interface BatchResult { ok: boolean; applied: number; results: BatchItemR
  * syncToBase 결과(V4 §2.5). ok 면 편집기 본문·칸 글 = setBase 로 준 기준 글이다('edited' 는 내지 않았고 편집기는 깨끗함 — draftState().dirty
  * false; 고친 것이 있었으면 되돌리기·다시하기 기록도 비웠다, 없었으면 트랜잭션도 기록 비우기도 없다). changed·inserted = 기준 ref(글을 바꾼
  * 본문·칸 문단, 넣은 본문 문단 — 문서 차례), deleted = 지운 편집기 문단 수(편집기에만 있던 문단이라 기준 ref 가 없다).
- * ok:false 면 문서는 그대로다: STRUCTURE(표 격자·칸 지도·표/개체 문단 넣기·지우기 등 — 다시 열어 맞춘다), BUSY(한글 조합 중·머리말/꼬리말·각주
+ * ok:false 면 문서는 그대로다:(표 격자·칸 지도·표/개체 문단 넣기·지우기 등 — 다시 열어 맞춘다), BUSY(한글 조합 중·머리말/꼬리말·각주
  * 편집 중 — 잠시 뒤 다시), READONLY(문서 없음), ERROR(트랜잭션이 던짐·고친 뒤 확인 실패 — studio 가 롤백했다).
  */
 export interface SyncResult {
@@ -158,7 +158,7 @@ export interface SyncResult {
   deleted: number;
   reason?: 'STRUCTURE' | 'BUSY' | 'READONLY' | 'ERROR';
   message?: string;
-  // 덧붙임: STRUCTURE 를 부른 기준 ref(있으면), 걸린 시간(ms — 고친 것이 있을 때)
+  // 덧붙임: 를 부른 기준 ref(있으면), 걸린 시간(ms — 고친 것이 있을 때)
   ref?: string;
   ms?: number;
 }

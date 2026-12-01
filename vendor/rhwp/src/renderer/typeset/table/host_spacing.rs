@@ -27,6 +27,9 @@ pub(super) struct HostSpacingInput<'a> {
     /// [hwpx-cowork] 2026-11-10 현재 단 폭(px). 저장 줄 없는 빈 host 의 전폭 어울림 표 판정
     /// (`unstored_empty_square_table_host_geometry_px`)에 쓴다. 단을 모르는 호출은 None — 종전 규칙.
     pub(super) column_width_px: Option<f64>,
+    /// [hwpx-cowork] 2026-11-30 K9e: 잰 표 높이(px, `MeasuredTable::total_height`). 저장 `sz` 높이는 1 같은
+    /// 자리표일 수 있어 차지 아래끝은 잰 높이로 센다(객체 기록의 sz 도 잰 높이). 없으면 `common.height`.
+    pub(super) table_height_px: Option<f64>,
 }
 
 pub(super) struct HostSpacingResult {
@@ -50,6 +53,7 @@ pub(super) fn resolve(
         is_tac,
         render_host,
         column_width_px,
+        table_height_px,
     } = input;
     // [#1880] 자리차지(TopAndBottom) 판정: 종전 원시 attr 비트((attr>>21)&7==1)는
     // HWPX 파스가 table.attr 를 미채움(bit0 만 미러, section.rs:1831)이라 항상
@@ -71,8 +75,18 @@ pub(super) fn resolve(
         .unwrap_or(para.para_shape_id as usize);
     let para_style = styles.para_styles.get(para_style_id);
     let sb = para_style.map(|s| s.spacing_before).unwrap_or(0.0);
-    let sa = if render_host.is_some_and(|h| h.absorbs_spacing_after) { 0.0 }
-        else { para_style.map(|s| s.spacing_after).unwrap_or(0.0) };
+    // [hwpx-cowork] 표의 물리 하단과 호스트 글줄의 아래 간격은 별도다.
+    // 문단 간격은 마지막 글줄에서 한 번만 적용한다(한/글 2022의 단일·복수 표).
+    let sa = if render_host.is_some_and(|h| h.absorbs_spacing_after)
+        || (crate::renderer::float_placement::computed_empty_float_line_owns_spacing(para)
+            // 세로 틈 없는 단독 표는 본문 폭을 다 막아 빈 줄도 표 뒤에 놓일 수 있다.
+            // 통째 배치에서는 그 줄이 소유한 기존 종료 간격을 보존한다.
+            && (para.controls.len() > 1 || signed_hwpunit(table.common.vertical_offset) > 0))
+    {
+        0.0
+    } else {
+        para_style.map_or(0.0, |style| style.spacing_after)
+    };
 
     // [hwpx-cowork] Measurement and paint consume the same physical frame for
     // a saved Square table whose invisible host is already covered by it.
@@ -89,6 +103,7 @@ pub(super) fn resolve(
                 host_line_spacing: 0.0,
                 terminal_outer_bottom_flow: hwpunit_to_px(after, dpi),
                 spacing_after_only: 0.0, after_for_fit: hwpunit_to_px(after, dpi),
+                before_vertical_offset: 0.0,
             },
             strict_following_plain_text_fit: false,
         };
@@ -109,16 +124,53 @@ pub(super) fn resolve(
             )
         })
     {
-        let after = sa + below;
+        // [hwpx-cowork] 2026-11-30 K9e: 다음 문단 = max(host 줄 끝 + 문단 뒤 간격, 개체 차지 아래끝).
+        // 차지 = 세로 오프셋 + 위 바깥 여백 + 표 + 아래 바깥 여백(occupied_box — 차지 = 안쪽 + 위아래 바깥 여백).
+        // host 빈 줄이 표 아래로 내려가는 꼴(장식·공백 host — `below` 에 줄이 들어 있음)은 그 줄 뒤에 간격이 붙고,
+        // 표만 가진 빈 host 는 줄이 host 위끝(앵커 자리)에 남아 간격이 그 줄 끝에 붙는다 — 표 아래에 다시 더하지 않는다.
+        // 사용자 문서 mwu2xx 구역 3 문단 114(SQUARE 표, 문단 뒤 1000): 한/글 다음 문단 = host + 281 + 15914, 종전 +1000.
+        let outer_bottom_px = hwpunit_to_px(table.outer_margin_bottom as i32, dpi);
+        let host_line_below = below > outer_bottom_px + 0.01;
+        let after = if host_line_below {
+            sa + below
+        } else {
+            let host_line_end = crate::renderer::unstored_empty_host_line_advance_px(para, styles, para_style)
+                .unwrap_or(0.0)
+                + sa;
+            let occupied_bottom = table_top
+                + table_height_px.unwrap_or_else(|| hwpunit_to_px(table.common.height as i32, dpi))
+                + below;
+            below + (host_line_end - occupied_bottom).max(0.0)
+        };
+        // [hwpx-cowork] 2026-12-01 K9e: 들여쓰기 양수로 표 아래에 내려간 빈 앵커 줄(`line_pieces::empty_anchor_pushed_by_indent`)의 쪽 끝 수용은
+        // 그 줄 본체 아래끝까지만이다(줄 간격·문단 뒤 간격은 다음 흐름 몫). 한/글 2022 값 사용자 문서 mwu2xx1g9127bb
+        // 구역 3 문단 158: 표 7740..50862 + 앵커 줄 50862..51962 = 쪽 사용 51962 ≤ 본문 53003 — 줄 간격 1100·문단 뒤 간격까지 세면 넘쳐 표가
+        // 나뉘는 길로 갔다. 실측이 이 꼴(표만 가진 빈 host)뿐이라 장식·공백 host 의 줄은 종전 셈 그대로.
+        let pushed_line_fit = host_line_below
+            && para.text.is_empty()
+            && para
+                .controls
+                .iter()
+                .position(|control| matches!(control, crate::model::control::Control::Table(t) if std::ptr::eq(t.as_ref(), table)))
+                .is_some_and(|index| crate::renderer::line_pieces::empty_anchor_pushed_by_indent(para, index, styles))
+            && para.controls.iter().all(|control| matches!(control, crate::model::control::Control::Table(_)));
+        let after_for_fit = if pushed_line_fit {
+            crate::renderer::unstored_empty_host_line_metrics_px(para, styles, para_style)
+                .map_or(after, |(height, _)| outer_bottom_px + height)
+        } else {
+            after
+        };
         return HostSpacingResult {
             host_spacing: HostSpacing {
                 before: table_top,
                 after,
                 column_top_before: table_top,
                 host_line_spacing: 0.0,
-                spacing_after_only: sa,
+                spacing_after_only: after - below,
                 terminal_outer_bottom_flow: 0.0,
-                after_for_fit: after,
+                after_for_fit,
+                // [hwpx-cowork] 2026-11-26 R7A: `table_top` = 세로 오프셋 + 위 바깥 여백 — 오프셋 몫을 따로 알린다.
+                before_vertical_offset: hwpunit_to_px((table.common.vertical_offset as i32).max(0), dpi),
             },
             strict_following_plain_text_fit: false,
         };
@@ -159,13 +211,14 @@ pub(super) fn resolve(
     // (결재문서 헤더 표 852HU 계열, 동작소방서 36385142/관악소방서 36389312).
     // 전면(모든 비-TAC) 적용은 한컴 핀 테스트(1086/1156/1692 쪽수·분할)와 충돌 —
     // 렌더 좌표가 실제로 바뀌는 visible-host float 형상으로 한정한다.
+    // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
     let is_visible_host_float =
-        is_para_topbottom_float(&table.common) && para_has_non_whitespace_text(para);
+        is_para_topbottom_float(&table.common) && crate::renderer::float_placement::para_float_host_has_text(para);
     // [#2195 stage58] 빈 호스트 자리차지 표의 bottom margin 은 **흐름 전용** —
     // 다음 항목 간격에는 계상(86712 구분선 7.55px, 한글 괘선 실측)하되 표 자체의
     // 페이지 적합 판정에서는 제외(trailing 간격 면제 — hwpspec 178쪽 핀 #1086).
     let is_empty_host_float =
-        is_para_topbottom_float(&table.common) && !para_has_non_whitespace_text(para);
+        is_para_topbottom_float(&table.common) && !crate::renderer::float_placement::para_float_host_has_text(para);
     let outer_bottom = if is_tac || is_visible_host_float || absolute_table_with_post_text {
         hwpunit_to_px(table.outer_margin_bottom as i32, dpi)
     } else if is_empty_host_float {
@@ -269,7 +322,7 @@ pub(super) fn resolve(
             matches!(control, crate::model::control::Control::Table(following)
                 if is_para_topbottom_float(&following.common))
         });
-    // [hwpx-cowork] 2026-11-10 F3: 한/글 2024 호환 투영(`hangul2024_collapsed_table_hosts`·
+    // [hwpx-cowork] 2026-11-10: 한/글 2024 호환 투영(`hangul2024_collapsed_table_hosts`·
     // `TableHostProjection`)이 host 줄을 재조판했으면 그 줄은 투영이 만든 것이다 — 표 뒤 꼬리는
     // 투영의 `trailing_line_hu`(아래 `stored_empty_anchor_host_line_tail`)가 소유한다. 0.9 의 재조판
     // host 꼬리(양수 첫 줄 들여쓰기의 빈 줄 1100+880)를 더하면 표가 덮은 host 줄이 다시 생긴다
@@ -326,6 +379,15 @@ pub(super) fn resolve(
         // textPrev, 앞 간격 830): mid 앵커 줄 vertpos 53760 = 표 끝, straddle 첫 조각 `hp:sz` 12201(여백 0 host 와 같음),
         // 끝 조각 뒤 앵커 줄 17799 = 끝 조각 끝. 그리기(`paragraph_layout` 앞 간격)도 같은 술어로 뺀다.
         outer_top
+    } else if !is_tac
+        && matches!(table.common.text_wrap, crate::model::shape::TextWrap::Square)
+        && matches!(table.common.vert_rel_to, crate::model::shape::VertRelTo::Para)
+    {
+        // [hwpx-cowork] 2026-11-26 R7A: 문단 기준 어울림 표의 자리는 문단 위 + 세로 오프셋(vertical_offset)이다 — 문단 앞 간격은 그
+        // 문단 첫 글줄의 몫이고 표 자리·조각 예산에 들지 않는다(그리기도 문단 위 + 오프셋에 그린다). 한/글 2022 값(R7A 측정
+        //): 회귀 B-03bde22e5ebd(앞 간격 830, 어울림, 쪽 끝 나뉨) 첫 조각 y 55460·높이 10201 —
+        // 엔진은 앞 간격을 예산에서 빼 높이 9375 였다(쪽 나눔 표 조각 기록 위끝도 그림보다 829HU 아래).
+        outer_top
     } else {
         (if !is_column_top { sb } else { 0.0 }) + outer_top
     };
@@ -371,6 +433,7 @@ pub(super) fn resolve(
             0.0
         },
         after_for_fit: after - outer_bottom_flow_only,
+        before_vertical_offset: 0.0,
     };
 
     HostSpacingResult {

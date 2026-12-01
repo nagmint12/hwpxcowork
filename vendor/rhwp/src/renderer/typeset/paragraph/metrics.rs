@@ -140,11 +140,19 @@ impl FormattedParagraph {
         bottom
     }
 
-    /// [#6753] `flow_advance_height` 가 실제로 트림한 것 중 **`spacing_before` 몫**(px).
-    ///
-    /// 트림 자체는 "저장 사다리가 이미 담았고 vpos-snap 이 좌표를 복원한다"는 전제 위에
-    /// 서지만, **lazy 기준 역산**은 그 복원 이전의 sequential y 를 쓴다. 그래서 역산에만
-    /// 이 값을 되돌려 준다(전진량은 그대로 둔다).
+    /// [hwpx-cowork] 2026-11-28 단 sk20: 흐름 전진 셈이 읽는 값(`FlowMetrics`) — 계획 길도 같은 꼴로 낸다.
+    pub(in crate::renderer::typeset) fn flow_metrics(&self) -> FlowMetrics {
+        FlowMetrics {
+            total_height: self.total_height,
+            height_for_fit: self.height_for_fit,
+            spacing_before: self.spacing_before,
+            spacing_after: self.spacing_after,
+            line_count: self.line_count(),
+            first_line_height: self.line_heights.first().copied().unwrap_or(0.0),
+        }
+    }
+
+    /// [#6753] `flow_advance_height` 가 실제로 트림한 것 중 **`spacing_before` 몫**(px) — 셈은 `FlowMetrics` 하나.
     pub(in crate::renderer::typeset) fn flow_trimmed_spacing_before(
         &self,
         para: &Paragraph,
@@ -153,7 +161,66 @@ impl FormattedParagraph {
         spacing_restore_unavailable: bool,
         lazy_base: bool,
     ) -> f64 {
-        let advance = self.flow_advance_height(
+        self.flow_metrics().trimmed_spacing_before(
+            para,
+            col_count,
+            allow_spacing_before_only,
+            spacing_restore_unavailable,
+            lazy_base,
+        )
+    }
+
+    /// 흐름 전진(간격 트림 포함) — 셈은 `FlowMetrics` 하나.
+    pub(in crate::renderer::typeset) fn flow_advance_height(
+        &self,
+        para: &Paragraph,
+        col_count: u16,
+        allow_spacing_before_only: bool,
+        spacing_restore_unavailable: bool,
+        lazy_base: bool,
+    ) -> f64 {
+        self.flow_metrics().advance_height(
+            para,
+            col_count,
+            allow_spacing_before_only,
+            spacing_restore_unavailable,
+            lazy_base,
+        )
+    }
+}
+
+/// [hwpx-cowork] 2026-11-28 단 sk20(지휘 — K9d 판정 sk18 의 멀어짐 10계열): 수용한 문단의 흐름 전진이 읽는 값. 옛 문단 흐름은
+/// `FormattedParagraph::flow_metrics`, 계획 길은 계획(줄 기록)에서 같은 꼴로 내어 [`FlowMetrics::advance_height`] 하나를 부른다
+/// (두 번째 셈 없음). 셈 자체는 종전 `flow_advance_height`·`flow_trimmed_spacing_before` 의 몸통 그대로다.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::renderer::typeset) struct FlowMetrics {
+    /// 문단 전체 높이(앞 간격 + 줄 전진 합 + 뒤 간격, px).
+    pub total_height: f64,
+    /// 마지막 줄 간격·뒤 간격을 뺀 물리 점유(px).
+    pub height_for_fit: f64,
+    pub spacing_before: f64,
+    pub spacing_after: f64,
+    /// 물리 줄 수.
+    pub line_count: usize,
+    /// 첫 줄 높이(px) — 한 줄 빈 저장 문단 갈래.
+    pub first_line_height: f64,
+}
+
+impl FlowMetrics {
+    /// [#6753] `advance_height` 가 실제로 트림한 것 중 **`spacing_before` 몫**(px).
+    ///
+    /// 트림 자체는 "저장 사다리가 이미 담았고 vpos-snap 이 좌표를 복원한다"는 전제 위에
+    /// 서지만, **lazy 기준 역산**은 그 복원 이전의 sequential y 를 쓴다. 그래서 역산에만
+    /// 이 값을 되돌려 준다(전진량은 그대로 둔다).
+    pub(in crate::renderer::typeset) fn trimmed_spacing_before(
+        &self,
+        para: &Paragraph,
+        col_count: u16,
+        allow_spacing_before_only: bool,
+        spacing_restore_unavailable: bool,
+        lazy_base: bool,
+    ) -> f64 {
+        let advance = self.advance_height(
             para,
             col_count,
             allow_spacing_before_only,
@@ -163,7 +230,7 @@ impl FormattedParagraph {
         if advance + 0.5 >= self.total_height {
             return 0.0; // 트림이 발동하지 않았다.
         }
-        // `flow_advance_height` 의 `sb_trim` 과 같은 판정 — sa 만 트림된 경우는 0.
+        // `advance_height` 의 `sb_trim` 과 같은 판정 — sa 만 트림된 경우는 0.
         let sa_trim = self.spacing_after > 0.5;
         let sb_trim =
             allow_spacing_before_only && self.spacing_before > 0.5 && !(lazy_base && !sa_trim);
@@ -174,7 +241,9 @@ impl FormattedParagraph {
         }
     }
 
-    pub(in crate::renderer::typeset) fn flow_advance_height(
+    /// 수용한 문단의 흐름 전진(px). 저장 사다리가 간격을 담고 다음 문단의 vpos 스냅이 좌표를 되돌리는 문단은
+    /// 마지막 줄 간격·앞 간격을 트림한다(#391·#2279·#6970 — 아래 갈래). 그 밖은 `total_height`.
+    pub(in crate::renderer::typeset) fn advance_height(
         &self,
         para: &Paragraph,
         col_count: u16,
@@ -189,8 +258,8 @@ impl FormattedParagraph {
             && para.controls.is_empty()
             && !para.stored_text_partition_is_dirty()
             && !para.cell_format_vpos_dirty
-            && self.line_count() == 1
-            && self.line_heights[0] > 0.0
+            && self.line_count == 1
+            && self.first_line_height > 0.0
             && matches!(para.line_segs.as_slice(), [line]
                 if line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                     && line.vertical_pos >= 0
@@ -299,6 +368,18 @@ pub(in crate::renderer::typeset) fn flow_hints(
     profile: LayoutCompatibilityProfile,
     dpi: f64,
 ) -> ParagraphFlowHints {
+    flow_hints_for(para, fmt.spacing_before, paragraphs, para_idx, profile, dpi)
+}
+
+/// [hwpx-cowork] 2026-11-28 단 sk20: `flow_hints` 의 몸통 — 구성 결과에서는 앞 간격만 읽는다(계획 길도 같은 함수를 부름).
+pub(in crate::renderer::typeset) fn flow_hints_for(
+    para: &Paragraph,
+    spacing_before: f64,
+    paragraphs: &[Paragraph],
+    para_idx: usize,
+    profile: LayoutCompatibilityProfile,
+    dpi: f64,
+) -> ParagraphFlowHints {
     // fits: 문단 전체가 현재 공간에 들어가는가?
     // [Task #359] fit 판정은 height_for_fit (trailing_ls 제외) 으로,
     // 누적은 total_height (full) 로 분리. 각 항목별 trailing_ls 가
@@ -332,7 +413,7 @@ pub(in crate::renderer::typeset) fn flow_hints(
         && stored_ladder_encodes_spacing_before(
             paragraphs,
             para_idx,
-            fmt.spacing_before,
+            spacing_before,
             dpi,
         );
     // [#6753] 트림된 `sb` 되돌리기는 **저장 사다리가 권위인 네이티브 HWP5** 에 한정한다.

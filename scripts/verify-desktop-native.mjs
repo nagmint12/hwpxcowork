@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const option = (name, fallback) => { const at = process.argv.indexOf(name); return at < 0 ? fallback : process.argv[at + 1]; };
@@ -55,7 +55,7 @@ const child = spawn(app, [...(appDir ? [path.resolve(appDir)] : []), '--verifica
 // Do not persist stdout: the personal server's bootstrap URL includes a private token.
 child.stdout.resume(); child.stderr.resume();
 let exited = false, exitCode; child.once('exit', code => { exited = true; exitCode = code; });
-let ws, browserWs, origin, api, nextId = 0;
+let ws, browserWs, origin, api, appFetch = fetch, nextId = 0;
 const requests = new Map();
 const connect = url => new Promise((resolve, reject) => {
   const socket = new WebSocket(url);
@@ -83,14 +83,20 @@ try {
   }, 'native app startup');
   const targets = await poll(async () => {
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    return list.find(t => t.type === 'page' && /^http:\/\/localhost:\d+\//.test(t.url));
+    return list.find(t => t.type === 'page' && /^http:\/\/localhost(?::\d+)?\//.test(t.url));
   }, 'personal library');
   origin = new URL(targets.url).origin;
   const cfg = JSON.parse(fs.readFileSync(path.join(profile, 'personal/config.json'), 'utf8'));
-  assert.equal(cfg.host, '127.0.0.1'); assert.equal(String(cfg.port), new URL(origin).port); assert.notEqual(cfg.port, 8787);
+  assert.equal(cfg.host, '127.0.0.1');
+  if (new URL(origin).port) { assert.equal(String(cfg.port), new URL(origin).port); assert.notEqual(cfg.port, 8787); }
+  else {
+    const { pipeFetch, readPipeSession } = await import(pathToFileURL(path.join(payload, 'server/desktop-pipe.js')).href);
+    appFetch = pipeFetch(readPipeSession(path.join(profile, 'personal')));
+    result.transport = 'stdio';
+  }
   const token = cfg.users.find(u => u.role === 'admin').token;
   api = async (endpoint, body, method = body ? 'POST' : 'GET') => {
-    const r = await fetch(origin + endpoint, { method, headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
+    const r = await appFetch(origin + endpoint, { method, headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw Error('Private test API ' + endpoint + ': ' + r.status);
     return r.json();
   };
@@ -121,7 +127,7 @@ try {
     assert.equal(catalog.teaser, true);
     assert.ok(catalog.items.some(item => item.id === 'report'));
     for (const teaser of ['teaser', 'teaser3']) {
-      const response = await fetch(`${origin}/${teaser}/film/scenes.json`);
+      const response = await appFetch(`${origin}/${teaser}/film/scenes.json`);
       assert.equal(response.status, 200);
       assert.ok(await response.json());
     }
@@ -133,7 +139,7 @@ try {
     await poll(() => js(`location.hash === ${JSON.stringify('#/doc/' + practice.docId)}`), 'practice document route');
     pass('bundled-teaser-and-tutorial', { courses: catalog.items.length });
   }
-  const build = await (await fetch(origin + '/studio/cowork-build.json')).json();
+  const build = await (await appFetch(origin + '/studio/cowork-build.json')).json();
   assert.equal(build.plugin.id, 'cowork');
   pass('cowork-build-included', { patchCount: build.patches.length });
   await api('/api/local/links', { path: docs });
@@ -194,10 +200,16 @@ try {
   result.blockedExternalRequests = blockedExternal;
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   result.chromium = version.Browser;
-  browserWs = await connect(version.webSocketDebuggerUrl);
-  browserWs.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  if (process.platform === 'win32') {
+    const closed = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'if (!(Get-Process -Id ' + child.pid + ').CloseMainWindow()) { exit 1 }'], { windowsHide: true });
+    assert.equal(closed.status, 0, 'Close the test-owned editor window');
+  } else {
+    browserWs = await connect(version.webSocketDebuggerUrl);
+    browserWs.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  }
   await poll(() => exited, 'clean app shutdown', 20000);
-  await assert.rejects(fetch(origin + '/api/config', { signal: AbortSignal.timeout(2000) }));
+  await assert.rejects(appFetch(origin + '/api/config', { signal: AbortSignal.timeout(2000) }));
   pass('app-close-stops-own-server');
   result.pass = true;
 } catch (error) {

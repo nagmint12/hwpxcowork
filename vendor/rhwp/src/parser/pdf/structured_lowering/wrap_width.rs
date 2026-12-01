@@ -1,7 +1,7 @@
 //! Infer a representable soft-wrap box; source rows are not authored hard breaks.
 use super::*;
 use crate::renderer::{
-    composer::{paragraph_flow_end, restamp_indentation, try_reflow_line_segs, ParagraphBox},
+    composer::{build_line, paragraph_flow_end, restamp_indentation, ParagraphBox}, // [hwpx-cowork] 2026-11-28 K8: 줄 짓기 들머리(build_line)로 — 결과 그대로
     equation_tac_flow::paragraph_line_indent_for_source,
     hwpunit_to_px, px_to_hwpunit,
     style_resolver::ResolvedStyleSet,
@@ -118,7 +118,7 @@ impl Trial<'_> {
         let bounds =
             ParagraphBox::content_for_style(hwpunit_to_px(self.owner_width, 96.), Some(style), 96.);
         let mut para = self.allocation.clone_record(self.source).map_err(message)?;
-        try_reflow_line_segs(&mut para, bounds, &self.styles, 96., &self.allocation)
+        build_line::reflow_scalar(&mut para, bounds, &self.styles, 96., &self.allocation) // [hwpx-cowork] 2026-11-28 K8: 줄 짓기 들머리(build_line)로 — 결과 그대로
             .map_err(message)?;
         Ok(para)
     }

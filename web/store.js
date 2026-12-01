@@ -9,9 +9,10 @@
 // patchSettings·listUsers, 보기 s.view('simple'|'detail' — localStorage hwpx.view), 실시간 상태 s.live(편집기가 채움)·읽기 전용 s.readOnly,
 // 실시간 문서의 AI 반영 = 공유 문서에 바로(resolveRequest adopt → 서버 resolve { apply }, 하나 = POST /proposals/:pid/apply, 되돌리기 = /undo),
 // 한글로 저장 단추 하나(downloadHangul → /file?kind=export — 설정대로, X-Export-Fallback 이면 알림).
-import { reactive } from '/vendor/vue.esm-browser.prod.js';
+import { reactive, toRaw } from '/vendor/vue.esm-browser.prod.js';
 import { api, state, toast, toastError, kindLabel, presetLabel, clip, cpLen, josa, requestProgress, proposalAccepted, batchFailText, fmtStamp } from './util.js';
 import { colorForUser } from './annotations.js';
+import { createAppliedObserver } from './motion-themes/observed.js';
 import { isRichProposal, adoptionRecord, formatAdoptionOf } from './formatting.js';
 import { readView, writeView, normSettings, quickAutoSend, canEditWith,requestHidden as viewRequestHidden, proposalHidden as viewProposalHidden, collapseDrafts as viewCollapse, EXPORT_LABEL } from './view.js';
 
@@ -77,7 +78,10 @@ export function targetProblem(t, kind, o = {}) {
   if (t.gone) return live(TARGET_GONE);
   if (AFTER_KINDS.has(kind)) return '';
   if (t.stale) return live(TARGET_STALE);
-  if (t.draftOnly && kind !== 'memo') return o.realtime ? '방금 친 글은 아직 공유 문서에 들어가는 중입니다 — 잠시 뒤(칩 \'실시간 · 저장됨\') 다시 고르세요' : TARGET_DRAFT_ONLY;
+  if (t.draftOnly && kind !== 'memo') {
+    if (o.realtime && o.paused) return '실시간 저장이 꺼져 있어 고른 글이 아직 공유 문서에 없습니다 — 저장(Ctrl+S)한 뒤 다시 고르세요';
+    return o.realtime ? '방금 친 글은 아직 공유 문서에 들어가는 중입니다 — 잠시 뒤(칩 \'실시간 · 저장됨\') 다시 고르세요' : TARGET_DRAFT_ONLY;
+  }
   return '';
 }
 
@@ -146,7 +150,7 @@ export function revertArgOf(p) {
 /**
  * @param id 문서 id
  */
-export function createDocStore(id, { onUnavailable } = {}) {
+export function createDocStore(id) {
   const s = reactive({
     id, info: null, memos: [], proposals: [], changes: [], requests: [], attachments: [], paragraphs: [], history: { versions: [], activity: [], milestones: [] },
     paraVersion: 0,    // paragraphs 가 어느 기준 버전의 것인지(모르면 0)
@@ -181,7 +185,8 @@ export function createDocStore(id, { onUnavailable } = {}) {
     readOnly: false,   // 편집기 읽기 전용(수정 권한 없음 — 편집기가 정한다, 플러그인 setOptions({ readOnly }))
     // 실시간 편집기 상태(web/editor.js 가 채움): on = 실시간 수정 중, pushing = 보내는 중, savedAt = 마지막으로 보낸·맞춘 시각, error = 보내지 못한 까닭,
     // pushes·syncs·reopens = 보낸·맞춘·다시 연 횟수(시험·문제 찾기), lastSync = 마지막 맞춤 { at, changed, inserted, by }
-    live: { on: false, pushing: false, progress: null, savedAt: null, error: '', pushes: 0, syncs: 0, reopens: 0, lastSync: null },
+    // paused = 실시간 저장 꺼짐(2026-11-27 — 상단 칩 스위치, 이 사람·이 문서마다 브라우저에 기억 — web/editor.js setLivePaused)
+    live: { on: false, paused: false, pushing: false, progress: null, savedAt: null, error: '', pushes: 0, syncs: 0, reopens: 0, lastSync: null },
     settingsOpen: false,   // ⚙ 문서 설정 창
     // AI 작업 진행 기록(server/activity.js): 요청 번호 → [{ n, at, tool, label, ok, ms }] — AI 가 부른 도구를 한 줄씩(WebSocket 으로 실시간)
     activity: {},
@@ -263,38 +268,33 @@ export function createDocStore(id, { onUnavailable } = {}) {
 
   // ── 읽기 ──
   let pending = new Set(); let timer = null; let inflight = null;
+  const appliedMotion = createAppliedObserver();
+  // 처음 읽은 문서 정보의 표지(기록 번호 + 마지막 수정 시각) — 알림에 붙기 전에 바뀐 것이 있는지 볼 때 쓴다(connect 의 onopen)
+  let firstStamp = null;
+  const stampOf = (x) => `${Number(x?.version) || 0}|${x?.updatedAt || ''}`;
   async function refreshNow(what = ALL) {
-    if (closed) return;
     const jobs = {
       // 버전은 늘기만 한다 — 같이 돌던 문단 읽기가 더 새 정보를 이미 넣었으면 덮지 않는다
-      info: async () => {
-        try {
-          const x = await api(base);
-          if (!closed && (!s.info || (Number(x?.version) || 0) >= (Number(s.info.version) || 0))) applyInfo(x);
-        } catch (e) {
-          if (!closed && onUnavailable && (e.status === 403 || e.status === 404)) onUnavailable(e.status === 404 ? 'deleted' : 'denied');
-          else throw e;
-        }
-      },
+      info: async () => { const x = await api(base); if (firstStamp == null) firstStamp = stampOf(x); if (!s.info || (Number(x?.version) || 0) >= (Number(s.info.version) || 0)) applyInfo(x); },
       memos: async () => { s.memos = (await api(`${base}/memos`)).map(normMemo); },
-      proposals: async () => { s.proposals = await api(`${base}/proposals`); },
+      proposals: async () => {
+        const list = await api(`${base}/proposals`);
+        s.proposals = list;
+        const fresh = appliedMotion.read(list);
+        if (fresh.length && !closed) fx('apply', fresh, { observed: true })?.ok();
+      },
       changes: async () => { s.changes = await api(`${base}/changes`); },
       requests: async () => { s.requests = (await api(`${base}/requests`)).filter((r) => !r.docId || r.docId === id); },
       attachments: async () => { try { s.attachments = await api(`${base}/attachments`); } catch (e) { if (e.status !== 404) throw e; s.attachments = []; } },
       // 문단 목록이 어느 기준 버전의 것인지 같이 적는다(앞뒤 버전이 같을 때만 — 편집기가 '글이 같은 새 버전'을 가릴 때 쓴다, web/editor.js)
       paragraphs: async () => {
-        for (let k = 0; k < 3; k++) {
-          const v1 = Number((await api(base))?.version) || 0;
-          const list = await api(`${base}/paragraphs`);
-          const info = await api(base);
-          const v2 = Number(info?.version) || 0;
-          if (v1 === v2 || k === 2) {
-            // 편집기가 이미 더 새 판의 문단을 넣었으면(실시간 맞춤 — web/editor.js) 덮지 않는다
-            if (!(v1 === v2 && v2 < (Number(s.paraVersion) || 0))) { s.paragraphs = list; s.paraVersion = v1 === v2 ? v2 : 0; }
-            if (!s.info || (Number(s.info.version) || 0) <= v2) applyInfo(info);
-            return;
-          }
-        }
+        // 처음 읽을 때는 편집기가 미리 시작한 읽기가 있으면 그것을 함께 쓴다. 그 뒤(알림을 받고 다시 읽을 때)는 늘 새로 읽는다 —
+        // 알림 전에 시작한 읽기에는 방금 바뀐 글이 없을 수 있다
+        const { list, version, info } = await readParagraphs({ join: !s.loaded });
+        const v2 = Number(info?.version) || 0;
+        // 편집기가 이미 더 새 판의 문단을 넣었으면(실시간 맞춤 — web/editor.js) 덮지 않는다
+        if (!(version && version < (Number(s.paraVersion) || 0))) { s.paragraphs = list; s.paraVersion = version; }
+        if (!s.info || (Number(s.info.version) || 0) <= v2) applyInfo(info);
       },
       history: async () => { s.history = await api(`${base}/history`); },
       crs: async () => {
@@ -309,10 +309,33 @@ export function createDocStore(id, { onUnavailable } = {}) {
     await Promise.all(what.filter((w) => jobs[w]).map((w) => jobs[w]().catch((e) => console.warn(w, e))));
     s.loaded = true;
   }
+  // 문단 목록 읽기 하나를 문서 화면과 편집기가 함께 쓴다(2026-11-24 — 문서를 열 때 같은 목록을 따로 두 번 받았다. 큰 문서는 수 MB).
+  // → { list, version(앞뒤 문서 정보의 기록 번호가 같을 때 그 번호 — 목록이 그 기록의 것임이 확인된 것, 아니면 0), info(뒤 문서 정보) }
+  let paraRead = null;   // 지금 돌고 있는 읽기
+  async function fetchParagraphs() {
+    let out = null;
+    for (let k = 0; k < 3; k++) {
+      const v1 = Number((await api(base))?.version) || 0;
+      const list = await api(`${base}/paragraphs`);
+      const info = await api(base);
+      const v2 = Number(info?.version) || 0;
+      out = { list, version: v1 === v2 ? v2 : 0, info };
+      if (v1 === v2) break;
+    }
+    return out;
+  }
+  /** join: 돌고 있는 읽기가 있으면 그것을 함께 쓴다(편집기 — 받은 기록 번호를 제 것과 견준다). false 면 늘 새로 읽는다 */
+  function readParagraphs({ join = true } = {}) {
+    if (join && paraRead) return paraRead;
+    const run = fetchParagraphs();
+    paraRead = run;
+    const clear = () => { if (paraRead === run) paraRead = null; };
+    run.then(clear, clear);
+    return run;
+  }
   /** 짧은 시간 안의 요청을 묶어서 한 번에 */
   let waiters = [];
   function refresh(what = ALL) {
-    if (closed) return Promise.resolve();
     for (const w of what) pending.add(w);
     clearTimeout(timer);
     return new Promise((resolve) => {
@@ -331,7 +354,10 @@ export function createDocStore(id, { onUnavailable } = {}) {
   }
   let paraCache = { list: null, map: null };
   function byRef(ref) {
-    if (paraCache.list !== s.paragraphs) paraCache = { list: s.paragraphs, map: new Map(s.paragraphs.map((p) => [p.ref, p])) };
+    // 원본 배열로 훑는다(2026-11-24): 프록시를 거치면 문단마다 프록시가 생겨 큰 문서에서 느리다. 목록은 통째로만 바뀌고
+    // (s.paragraphs 를 읽으므로 바뀌면 다시 계산된다) 돌려준 문단은 읽기만 한다
+    const list = toRaw(s.paragraphs);
+    if (paraCache.list !== list) paraCache = { list, map: new Map(list.map((p) => [p.ref, p])) };
     return paraCache.map.get(ref) || null;
   }
   const textOf = (ref) => byRef(ref)?.text ?? '';
@@ -436,7 +462,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
   }
   const isCellRef = (ref) => !!byRef(ref)?.cell || (byRef(ref)?.where === '표' && /\/n\d+$/.test(ref) && byRef(ref)?.cell !== null);
   /** 표를 품은 본문 문단인가(표 채우기 대상) */
-  const hasTable = (ref) => !!ref && !/\/n\d+/.test(ref) && s.paragraphs.some((p) => p.ref.startsWith(`${ref}/`) && (p.cell || (p.cell === undefined && p.where === '표')));
+  const hasTable = (ref) => !!ref && !/\/n\d+/.test(ref) && toRaw(s.paragraphs).some((p) => p.ref.startsWith(`${ref}/`) && (p.cell || (p.cell === undefined && p.where === '표')));
 
   // ── 쓰기 ──
   async function call(fn, what = ALL) {
@@ -494,6 +520,8 @@ export function createDocStore(id, { onUnavailable } = {}) {
    * 제안 동작(v0.2 경로): apply = '기준에 바로 적용'(관리자·allowDirectApply — 실시간 문서는 수정 권한: 공유 문서에 바로 반영, V4 §4.2),
    * reject·undo(적용 취소 — 실시간 '고친 글만' 문서는 글 되돌리기, 그 뒤 그 자리가 다시 고쳐졌으면 서버 409 STALE 글을 그대로 던진다)·reopen
    */
+  /** [motion] 반영·거절 모션 시작(web/motion-fx.js). d.motion 이 아직 없거나 그리지 않을 때는 null — 모션 오류는 문서 동작에 닿지 않는다 */
+  const fx = (kind, list, opts) => { try { return d.motion ? d.motion.start(kind, (list || []).filter(Boolean), opts) : null; } catch (e) { console.warn('[motion]', e); return null; } };
   async function proposalAction(p, action) {
     const pid = p.pid ?? p;
     // 실시간 문서: 서버가 공유 문서를 고치기 전에 이 창에서 친 글을 먼저 보낸다(밀어 넣기 — 서버가 그 위에서 반영·되돌린다)
@@ -501,7 +529,14 @@ export function createDocStore(id, { onUnavailable } = {}) {
       await saveDraftNow();
       if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '저장하지 못한 편집이 있습니다. 저장을 마친 뒤 반영하세요.');
     }
-    const r = await call(() => api(`${base}/proposals/${pid}/${action}`, { method: 'POST' }));
+    // [motion] 시작을 알리고 결과만 넘긴다(모션은 이 요청을 기다리게 하지 않는다)
+    const fxm = ['apply', 'reject', 'undo'].includes(action) ? fx(action, [proposal(pid)]) : null;
+    const release = action === 'apply' ? appliedMotion.deciding([Number(pid)]) : null;
+    let r;
+    try { r = await call(() => api(`${base}/proposals/${pid}/${action}`, { method: 'POST' })); }
+    catch (e) { fxm?.fail(e); throw e; }
+    finally { release?.(); }
+    fxm?.ok();
     const label = realtime() ? { apply: '문서에 반영', reject: '거절', undo: '되돌림', reopen: '다시 열기' }[action] : { apply: '문서에 적용', reject: '거절', undo: '복구', reopen: '다시 열기' }[action];
     toast(`제안 #${pid} ${label}`); emit('doc-edit', { pid, action }); return r;
   }
@@ -669,9 +704,11 @@ export function createDocStore(id, { onUnavailable } = {}) {
           const inBatch = new Set(take.map((p) => Number(p.pid)));
           take.forEach((p, k) => { const skip = insertSkipOf(p, s.proposals, st, adoptedByMe, inBatch); if (skip.length) items[k].skip = skip; });
         }
+        const fxm = fx('apply', take, { local: true }); fxm?.swapping();   // [motion]
         const res = await ed.applyBatch(items);
         const results = Array.isArray(res?.results) ? res.results : [];
         const okPids = results.filter((x) => x && x.ok).map((x) => Number(x.key)).filter((x) => take.some((p) => Number(p.pid) === x));
+        fxm?.ok(okPids);
         if (res?.reason === 'UNSUPPORTED') { toast(NO_BATCH, { kind: 'error', ms: 8000 }); return null; }   // 옛 편집기 빌드(web/editor.js applyBatch)
         if (!okPids.length) {
           const whole = res?.reason === 'READONLY' || res?.reason === 'ERROR' || res?.reason === 'TOO_MANY';
@@ -719,9 +756,19 @@ export function createDocStore(id, { onUnavailable } = {}) {
         }
         // 단추의 수와 같게: 요청 전체면 남은 항목 수, 묶음 하나면 그 묶음의 제안 수
         const n0 = only ? (body.reject?.length || 0) : g?.open || 0;
-        const out = await post(body);
-        putRequest(out?.request);
-        await refresh(['requests', 'proposals', 'memos', 'info', 'changes', 'paragraphs', 'history', 'crs']);
+        // [motion] 정할 제안들의 모션 — 제안별 성공 여부는 다시 읽은 뒤에 넘긴다
+        const fxPids = Array.isArray(body.apply) ? body.apply : Array.isArray(body.reject) ? body.reject : mode === 'apply' ? (g?.openPids || [])
+          : (g?.entries || []).filter((it) => it.state === 'open').flatMap((it) => (Array.isArray(it.open) ? it.open : it.list.filter((p) => p.status === 'pending').map((p) => Number(p.pid))));
+        const fxm = fx(mode, fxPids.map((pid) => proposal(pid)));
+        const release = mode === 'apply' ? appliedMotion.deciding(fxPids) : null;
+        let out;
+        try {
+          out = await post(body);
+          putRequest(out?.request);
+          await refresh(['requests', 'proposals', 'memos', 'info', 'changes', 'paragraphs', 'history', 'crs']);
+        } catch (e) { fxm?.fail(e); throw e; }
+        finally { release?.(); }
+        fxm?.ok(Array.isArray(out?.results) && out.results.length ? out.results.filter((x) => x && x.ok !== false).map((x) => Number(x.pid)) : undefined);
         const c = out?.counts || {};
         const failed = c.failed ? ` · ${c.failed}건은 ${mode === 'apply' ? '적용' : '거절'}하지 못함(${(out.results || []).filter((x) => !x.ok).map((x) => `#${x.pid}`).slice(0, 5).join(' ')})` : '';
         if (mode === 'apply') {
@@ -919,12 +966,15 @@ export function createDocStore(id, { onUnavailable } = {}) {
     if (prop.status !== 'pending') { toast(`대기 중인 제안만 반영할 수 있습니다(지금: ${prop.status})`); return { ok: false, reason: 'STATE' }; }
     if (isRichProposal(prop)) {
       if (adoptedByMe(prop) && formatAdoptionOf(prop, myName())) return { ok: false, reason: 'ADOPTED' };
+      // 서식 반영은 수정본을 다시 연다. 같은 자리에서 모션이 멈춘 화면과 끝 표시를 이어받는다.
+      const formatFx = fx('apply', [prop], { local: true });
       try {
         await ed.applyFormatProposal(prop.pid);
         await refresh(['proposals', 'requests', 'crs', 'info']);
+        formatFx?.ok();
         toast(`제안 #${prop.pid}의 글·서식을 내 수정본에 반영했습니다 — 서식 되돌리기는 그 제안에서`, { ms: 6500 });
         return { ok: true };
-      } catch (e) { toastError(e, `제안 #${prop.pid}: `); return { ok: false, reason: e.code || 'ERROR', message: e.message }; }
+      } catch (e) { formatFx?.fail(e); toastError(e, `제안 #${prop.pid}: `); return { ok: false, reason: e.code || 'ERROR', message: e.message }; }
     }
     if (!opts.force && adoptedByMe(prop)) {
       const st = await ed.draftState?.();
@@ -934,7 +984,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
         if (!again) { toast(msg); return { ok: false, reason: 'ADOPTED' }; }
       }
     }
-    let r;
+    let r; let fxm = null;   // [motion]
     if (type === 'insert') {
       const arg = { afterRef: prop.afterRef || prop.ref, text: prop.text || '' };
       // 같은 요청·같은 기준 문단의 앞 차례 넣기를 이미 반영해 두었으면 그 초안 뒤에(§10.4 나-3 — 옛 편집기 빌드면 예전 길 그대로)
@@ -943,20 +993,24 @@ export function createDocStore(id, { onUnavailable } = {}) {
         const skip = insertSkipOf(prop, s.proposals, st, adoptedByMe);
         if (skip.length) arg.skip = skip;
       }
+      fxm = fx('apply', [prop], { local: true }); fxm?.swapping();
       r = await ed.insertParagraphAfter(arg);
     }
     else {
       const arg = { ref: prop.ref, find: prop.find ?? '', replace: prop.replace ?? '', occurrence: prop.occurrence || 1, label: `제안 #${prop.pid}` };
       if (Number.isInteger(prop.start) && Number.isInteger(prop.end)) { arg.start = prop.start; arg.end = prop.end; }
+      fxm = fx('apply', [prop], { local: true }); fxm?.swapping();
       r = await ed.applyText(arg);
     }
     if (!r?.ok) {
+      fxm?.fail(r?.reason === 'NOT_FOUND' ? '원문을 찾지 못함 · 그대로 둠' : '반영하지 못함');
       // 내 수정본이 옛 기준이면(최신으로 맞추기 전) 지금 기준에 새로 생긴 문단은 편집기에 없다
       const noPara = s.draft.behind > 0 ? '그 문단은 내 수정본(옛 버전)에 없습니다 — [최신으로 맞추기] 뒤에 반영하세요' : '그 문단을 편집기에서 찾지 못했습니다';
       const why = { NOT_FOUND: '편집기 문단에서 바꿀 글을 찾지 못했습니다(이미 고쳤을 수 있음)', NO_PARAGRAPH: noPara, READONLY: '편집기가 읽기 전용입니다' }[r?.reason] || `반영하지 못했습니다${r?.message ? `: ${r.message}` : ''}`;
       toast(`제안 #${prop.pid}: ${why}`, { kind: 'error' });
       return r || { ok: false, reason: 'ERROR' };
     }
+    fxm?.ok();
     // 바꾼 문단(s.draft)을 지금 맞춘다 — 플러그인 'draft' 이벤트(600ms 쉼, 자동 저장의 markClean 이 또 미룸)를 기다리면
     // 그사이 결과 창·레일이 '내 수정본에 반영됨' 대신 '내 수정본에 반영' 단추를 다시 보인다(ui.js adoptedByMe 는 s.draft 를 본다)
     try { await ed.syncDraft?.(); } catch { /* 다음 'draft' 이벤트가 맞춘다 */ }
@@ -1001,8 +1055,6 @@ export function createDocStore(id, { onUnavailable } = {}) {
   };
   /** 떠 있는 창(kind)에 보내지 않은 글이 있는가 */
   const windowHasText = (kind) => { const m = s[kind]; return !!m && !!WIN[kind]?.text(m).trim(); };
-  const hasUnsentWindowDrafts = () => unsent.size > 0 || Object.keys(WIN).some(windowHasText)
-    || (s.composer?.phase === 'edit' && !!s.composer.attachments?.length);
   function stashWindow(kind) {
     const m = s[kind]; const w = WIN[kind]; if (!m || !w) return;
     const key = w.key(m); const text = w.text(m);
@@ -1025,7 +1077,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
    */
   function openComposer(target, kind = 'review', opts = {}) {
     if (!target) { toast('본문에서 범위나 문단을 먼저 고르세요'); return; }
-    const why = targetProblem(target, kind, { realtime: realtime() });
+    const why = targetProblem(target, kind, { realtime: realtime(), paused: !!s.live.paused });
     if (why) { toast(why, { kind: 'error', ms: 7000 }); return; }
     replaceWindows();
     const autoSend = !!opts.quick && quickAutoSend(s.settings, kind);
@@ -1038,7 +1090,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
   /** 메모 달기 창. 내 수정본에서 고친 글(기준 문서에 없음)을 골랐으면 그 문단 전체에 단다(창에 알린다) */
   function openPopover(kind, target, anchor) {
     if (!target) return;
-    const why = targetProblem(target, 'memo', { realtime: realtime() });
+    const why = targetProblem(target, 'memo', { realtime: realtime(), paused: !!s.live.paused });
     if (why) { toast(why, { kind: 'error', ms: 7000 }); return; }
     if (target.draftOnly && target.ref) target = { ...targetForParagraph(target.ref), tableKey: target.tableKey ?? byRef(target.ref)?.cell?.table, note: '내가 고친 글은 아직 공유 문서에 없어 문단 전체에 답니다' };
     replaceWindows();
@@ -1059,8 +1111,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     if (closed) return;   // 다시 붙기를 기다리는 사이 문서를 떠났다(close) — 새로 붙지 않는다
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const query = new URLSearchParams({ token: state.token, doc: id });
-    if (window.hwpxPages) ws = window.hwpxPages.room(id);
-    else if (window.hwpxDesktopEnvironment?.portless) {
+    if (window.hwpxDesktopEnvironment?.portless) {
       const room = new EventSource('/api/local/document-events?' + query);
       room.onerror = () => { room.close(); room.onclose?.(); };
       ws = room;
@@ -1068,9 +1119,15 @@ export function createDocStore(id, { onUnavailable } = {}) {
     ws.onopen = () => {
       retryMs = 1500;
       // 끊겼다 다시 붙으면 그사이 놓친 알림이 있을 수 있다 → 전체 다시 읽기(v0.2 의 빠진 부분)
-      if (dropped) { dropped = false; refresh().then(() => emit('reconnect', {})); }
+      if (dropped) { dropped = false; appliedMotion.reset(); refresh().then(() => emit('reconnect', {})); }
       // 처음 붙을 때도: 편집기를 연 뒤 붙기 전까지 놓친 내 수정본 변화를 편집기가 확인한다(web/editor.js)
-      else emit('ws-open', {});
+      else {
+        emit('ws-open', {});
+        // 처음 읽기와 알림 연결 사이에 문서가 바뀌었으면 그 알림은 받지 못했다(붙기 전의 것) — 문서 정보를 한 번 더 읽어 처음 읽을 때와 달라졌으면
+        // 전체를 다시 읽는다(2026-11-24: 느린 연결·바쁜 서버에서 그사이 달린 메모·제안이 다음 알림이 올 때까지 보이지 않았다)
+        const seen = firstStamp;
+        if (seen != null) api(base).then((x) => { if (!closed && stampOf(x) !== seen) refresh(); }).catch(() => { /* 다음 알림·다시 붙기가 맞춘다 */ });
+      }
     };
     ws.onmessage = (ev) => {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
@@ -1083,11 +1140,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
       if (msg.type === 'memo') add('memos', 'info', 'requests');
       else if (msg.type === 'proposal') add('proposals', 'memos', 'info', 'changes', 'paragraphs', 'requests');
       else if (msg.type === 'doc') {
-        if (msg.action === 'deleted') {
-          if (onUnavailable) onUnavailable('deleted');
-          else { toast('문서가 지워졌습니다'); location.hash = '#/'; }
-          return;
-        }
+        if (msg.action === 'deleted') { toast('문서가 지워졌습니다'); location.hash = '#/'; return; }
         // 사람용 버전(이정표, §9.4)만 생김 — 글은 그대로: 문서 정보(상단 v)·이력만 다시 읽는다
         if (msg.action === 'milestone') add('info', 'history');
         // v0.4 문서 설정이 바뀜(§1): 곧바로 설정·내 수정 권한을 맞추고(편집기가 방식을 바꿔 다시 연다) 문서 정보만 다시 읽는다
@@ -1188,13 +1241,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
       emit('my-cr', msg);
     }
   }
-  function close() {
-    closed = true;
-    clearTimeout(timer); clearTimeout(retryTimer); retryTimer = null;
-    for (const resolve of waiters.splice(0)) resolve();
-    if (ws) { ws.onmessage = null; ws.onopen = null; ws.onerror = null; ws.onclose = null; ws.close(); ws = null; }
-    listeners.clear();
-  }
+  function close() { closed = true; d.motion?.dispose?.(); clearTimeout(timer); clearTimeout(retryTimer); retryTimer = null; if (ws) { ws.onclose = null; ws.close(); } }
 
   /**
    * 실시간 문서에 남은 내 수정본(승인 방식 때의 진행 중 변경 요청 — V4 §5)을 지금 문서에 반영(merge — 실시간 문서는 수정 권한이면 승인 없이).
@@ -1230,20 +1277,22 @@ export function createDocStore(id, { onUnavailable } = {}) {
   }
   const d = {
     s, id, base, on, emit, refresh, byRef, textOf, request, proposal, attachment, memo, cr, proposalsOf, commentsOf, isCellRef, hasTable,
-    targetForParagraph, targetFromCw, targetProblem: (t, kind) => targetProblem(t, kind, { realtime: realtime() }),
+    targetForParagraph, targetFromCw, targetProblem: (t, kind) => targetProblem(t, kind, { realtime: realtime(), paused: !!s.live.paused }),
     addMemo, editMemo, deleteMemo, replyMemo, askAiFromMemo, resolveMemo, applyProposal, rejectProposal, undoProposal, reopenProposal, patchProposal, resolveChange,
     createRequest, patchRequest, cancelRequest, retryRequest, uploadFiles, deleteAttachment, attachmentText, download, replaceVersion,
     progress, canResolve, resolveRequest, recoverRequest, proposalDone, saveMilestone, versionLabel,
-    openComposer, openPopover, openReply, closeWindow, windowHasText, hasUnsentWindowDrafts, connect, close,
+    openComposer, openPopover, openReply, closeWindow, windowHasText, connect, close,
     isMe, colorOf, setMyCr, adoptedByMe,
     refreshCrs, crDetail, submitCr, patchCr, reviewCr, addThread, replyThread, resolveThread, mergeCr, closeCr, reopenCr,
     rebaseMine, discardMine, saveDraftNow, adoptProposal, undoAdoptFormat, loadFormatting, downloadHangul,
     // v0.4
-    applyInfo, realtime, setView, requestHidden, proposalHidden, collapseDrafts, canDecide, patchSettings, listUsers, mergeLeftover,
+    applyInfo, readParagraphs, realtime, setView, requestHidden, proposalHidden, collapseDrafts, canDecide, patchSettings, listUsers, mergeLeftover,
     activityOf, loadActivity,
   };
   // d.me = 내 이름, d.editor = 편집기 손잡이(없으면 null) — 읽을 때마다 지금 값
   Object.defineProperty(d, 'me', { get: myName, enumerable: true });
   Object.defineProperty(d, 'editor', { get: () => s.editor, set: (v) => { s.editor = v; }, enumerable: true });
+  // [motion] 반영·거절 모션(web/motion-fx.js, 2026-11-27): 따로 읽는다 — 읽지 못하거나 오류가 나도 문서 동작은 그대로다. 끄기: localStorage hwpx.motion = 'off'
+  import('./motion-fx.js').then((m) => { if (!closed) d.motion = m.createMotion(d); }).catch((e) => console.warn('[motion]', e));
   return d;
 }

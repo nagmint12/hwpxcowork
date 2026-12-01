@@ -5,9 +5,6 @@
   "studio": {
     "mode": "local"
   },
-  "clipboardBridge": {
-    "enabled": false
-  },
   "studioUrl": "https://edwardkim.github.io/rhwp/",
   "allowAgentApply": true,
   "events": {

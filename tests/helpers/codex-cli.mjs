@@ -35,6 +35,7 @@ if(args.includes('--output-schema')) {
 if(mode==='v3') {
  state.requestContext=JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]);
  state.documentContext=prompt.split('<document_context>')[1].split('</document_context>')[0];
+} else if(prompt.includes('<request_brief>')) { state.requestContext=JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]); state.documentContext=prompt.split('<document_context>')[1]?.split('</document_context>')[0]; // v3·v4 두 부분(요청 내용 JSON + 본문 글) — 본문 글은 JSON 이 아니다
 } else if(prompt.includes('<document_context>')) state.requestContext=JSON.parse(prompt.split('<document_context>')[1].split('</document_context>')[0]);
 const failure=e=>{state.error=e?.stack || String(e);fs.writeFileSync(receipt,JSON.stringify(state));process.exit(2);};
 process.on('uncaughtException',failure);process.on('unhandledRejection',failure);

@@ -137,6 +137,7 @@ fn tac_picture_and_shape_require_partial_paragraph_page_routing() {
         page_index,
         page_number: page_index + 1,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout: layout.clone(),
         column_contents: vec![ColumnContent {
@@ -157,6 +158,8 @@ fn tac_picture_and_shape_require_partial_paragraph_page_routing() {
             wrap_anchors: Default::default(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),

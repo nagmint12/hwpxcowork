@@ -14,6 +14,10 @@ export function responseFailure(error, usage = {}, model) {
 }
 // 이 오류는 모델에 되돌리지 않고 실행을 멈춘다(취소·다시 요청·범위 밖)
 const STOP = ['ABORTED', 'ATTEMPT_CHANGED', 'REQUEST_CLOSED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER', 'API_TOOL_SCOPE', 'EDIT_STAGE_ADVANCED', 'EDIT_SOURCE_CHANGED'];
+/** 어댑터가 긴 생성 도중 요청 상태를 볼 때(toolContext.touch) 같은 기준으로 멈추게 내보낸다 */
+export const STOP_CODES = Object.freeze([...STOP]);
+/** 예전(비스트리밍) 응답 길이 한도 — OpenAI·Gemini 길의 값이자, 큰 한도를 거절하는 Claude 모델·호환 서버에 다시 보낼 때의 값(server/ai.js claudeMaxTokens) */
+export const LEGACY_MAX_TOKENS = 16000;
 const callId = value => value == null || (typeof value === 'string' && value.length <= 200 && !/[\x00-\x1f]/.test(value));
 
 // 새 MCP 연결(v2 — toolContext.surface 'v2', 2026-11-17): 최종 JSON 이 없다. 결과는 edit 가 바로 저장하고, 모델이 edit 의 done·finish 로 요청을 끝내면
@@ -27,6 +31,13 @@ export function v2NudgeText(n) {
 }
 /** 새 연결: 응답 길이 한도로 끊긴 글(도구 호출 없음) 다음에 보내는 글 — 예전 연결의 'JSON 을 이어 쓰라' 대신 */
 export const V2_CONTINUE = '응답 길이 한도로 끊겼습니다. 보존된 대화와 실제 도구 결과에서 이어서 남은 작업을 하고, 끝나면 edit 의 done 또는 finish 로 요청을 끝내세요.';
+/**
+ * 응답 길이 한도로 끊긴 도구 호출에 돌려주는 오류 결과(세 어댑터 공통). 끊긴 차례는 생각·추론 항목째 모델 자리로 되돌리고,
+ * 끊긴 호출마다 이 결과로 답한다 — 호출은 실행하지 않는다.
+ * [hwpx-cowork 2026-11-30] 예전에는 끊긴 응답 전체를 JSON 글로 바꿔 사용자 글에 붙였다. 그 안에 든 생각 블록(signature)·
+ * 암호화된 추론이 사용자 글에 평문으로 들어가, 운영 요청 하나가 다음 호출에서 Anthropic API 의 refusal(reasoning_extraction)로 끝났다.
+ */
+export const TRUNCATED_CALL = JSON.stringify({ error: 'OUTPUT_LIMIT', message: '응답 길이 한도로 이 도구 호출의 인수가 끝까지 오지 않아 실행하지 않았습니다. 같은 내용을 더 작은 호출 여러 번으로 나눠(한 호출에 담는 ops·글을 줄여) 다시 내고 남은 작업을 계속하세요.' });
 
 // 그림 도구를 받았을 때만 붙이는 규칙
 const PREVIEW_RULE = `

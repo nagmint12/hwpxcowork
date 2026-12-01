@@ -74,6 +74,24 @@ impl TypesetEngine {
             first_fragment_shortfall,
             ..
         } = *budget;
+        // [hwpx-cowork]. 첫 조각에 마지막 행의 한 줄을 담고 실제 행 공간만 인계한다.
+        if let Some(band) = budget.terminal_row_band {
+            return BlockTableRowScan {
+                consumed: band.rows_height,
+                source_frame_band: 0.0,
+                plain_cut_owns_blank_band: true,
+                accepted_start_row_box: None,
+                accepted_end_row_box: None,
+                accepted_partial_row_box: Some((row_count - 1, band.opening)),
+                end_row: row_count,
+                split_block_start: None,
+                split_end_cut: vec![1; usize::from(table.col_count)],
+                split_end_limit: band.opening,
+                split_end_reserved: band.opening,
+                split_block_physical_height: None,
+                end_row_height_override: Some(band.opening),
+            };
+        }
         let source_cut_heights = budget.source_complete_frame_last_row.map(|(row, height)| {
             let mut heights = cut_row_h.to_vec();
             heights[row] = height;
@@ -181,7 +199,8 @@ impl TypesetEngine {
                 // smaller box now and enlarging it during paint.
                 if !st.current_items.is_empty()
                     || st.current_height > 0.0
-                    || st.current_footnote_height > 0.0
+                    // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`) — 이 파일의 다른 자리도 같다.
+                    || st.note_share_px() > 0.0
                 {
                     return BlockTableRowScan {
                         source_frame_band: 0.0,
@@ -269,6 +288,7 @@ impl TypesetEngine {
             source_first_fragment_row_end,
             start_cut_is_block: input.start.start_cut_is_block,
             start_row_height_override,
+            block_cut_row_box: input.start.block_cut_row_box,
             source_terminal_suffix_start: input.prepared.source_terminal_suffix_start,
             opening_block_cuts_after_first_row: input
                 .prepared
@@ -290,6 +310,7 @@ impl TypesetEngine {
                 row_geometry_table,
                 styles,
                 cut_row_h,
+                &input.prepared.splittable_rows, // [hwpx-cowork] 같은 측정의 행별 분할 가능 여부
                 whole_row_fit_h,
                 input.fragment_row_heights.unwrap_or(&mt.row_heights),
                 rowspan_touched,
@@ -515,7 +536,7 @@ impl TypesetEngine {
         // 함께 다음 조각으로 — 한글 규칙).
         // [#7732] 표 각주를 이 쪽에서 빼면 남는 각주는 이미 정해진 쪽 각주뿐이라 경계가 확정이다.
         // 그 경계를 지키는 40px 여유도 함께 되돌린다(한/글은 각주 구분선 바로 위까지 행을 놓는다).
-        let table_fn_reserved = (total_footnote - st.current_footnote_height).max(0.0);
+        let table_fn_reserved = (total_footnote - st.note_share_px()).max(0.0);
         let is_split_fragment = end_row < row_count || split_end_limit > 0.0;
         // [#7732] 앵커 줄이 자기 각주와 함께 다음 조각으로 간다는 #2097 가정은 한/글 출력과
         // 다르다. 한/글은 칸 각주 때문에 행을 줄이지 않고, 앵커가 이 조각에 있어도 각주는
@@ -614,12 +635,12 @@ impl TypesetEngine {
                     rowspan_touched,
                     cs,
                     straddle_page_bands: &input.start.straddle_page_bands,
-                    carried_row_box: input
+                    carried_row_box: input.start.block_cut_row_box.or(input
                         .start
                         .start_cut_is_block
                         .then_some(start_row_height_override)
                         .flatten()
-                        .map(|height| (cursor_row, height)),
+                        .map(|height| (cursor_row, height))),
                 };
                 let last_range = rows.candidate(row_count - 1);
                 let last = rows.candidate(last_range.b_start);

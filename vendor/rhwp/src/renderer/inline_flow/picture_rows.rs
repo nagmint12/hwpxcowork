@@ -16,20 +16,22 @@ pub(super) fn empty_host_text_box(
     styles: &ResolvedStyleSet,
     style: &ResolvedParaStyle,
     dpi: f64,
+    word_end: Option<(u32, i32, i32)>,
 ) -> Option<InlineFlowBox> {
     if !para.text.is_empty() {
         return None;
     }
-    let shape = crate::renderer::composer::find_active_char_shape(&para.char_shapes, u32::MAX);
-    let size = styles.char_styles.get(shape as usize)?.font_size;
-    let metrics = crate::renderer::composer::frame_metrics_for_line(
-        size,
-        size,
-        style.line_spacing_type,
-        style.line_spacing,
-        dpi,
-    );
-    let height = hwpunit_to_px(metrics.line_height, dpi);
+    let (shape, height, baseline) = if let Some(end) = word_end {
+        end
+    } else {
+        let shape = crate::renderer::composer::find_active_char_shape(&para.char_shapes, u32::MAX);
+        let size = styles.char_styles.get(shape as usize)?.font_size;
+        let metrics = crate::renderer::composer::line_metrics::aggregate( // [hwpx-cowork] 2026-11-28 줄 조각 K8: 줄 메트릭 들머리로 — 결과 그대로
+            size, size, style.line_spacing_type, style.line_spacing, dpi,
+        );
+        (shape, metrics.line_height, metrics.baseline_distance)
+    };
+    let height = hwpunit_to_px(height, dpi);
     Some(InlineFlowBox {
         content: InlineFlowContent::Text {
             range: 0..0,
@@ -37,12 +39,13 @@ pub(super) fn empty_host_text_box(
             lang: 0,
             alignment_baseline: (style.vertical_alignment != 0)
                 .then(|| height * inline_picture_ascent_ratio(style.vertical_alignment)),
+            terminal_tracking: 0.0,
         },
         x: 0.0,
         y: 0.0,
         width: 0.0,
         height,
-        baseline: hwpunit_to_px(metrics.baseline_distance, dpi),
+        baseline: hwpunit_to_px(baseline, dpi),
     })
 }
 

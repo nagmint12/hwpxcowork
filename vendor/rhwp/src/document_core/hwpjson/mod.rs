@@ -38,6 +38,8 @@ pub struct HwpxParts {
     pub section_xml: String,
     /// 그림 바이너리 — (1-base 항목 번호, MIME, 원본 바이트)
     pub bins: Vec<(u16, String, Vec<u8>)>,
+    /// [hwpx-cowork] 2026-11-24 바탕쪽 — (`masterpageN`, `Contents/masterpageN.xml` 전문). 구역의 `hp:masterPage idRef` 가 가리킨다.
+    pub master_pages: Vec<(String, String)>,
 }
 
 /// 클립보드 문서모델(JSON 문자열) → HWPX 조각.
@@ -46,7 +48,8 @@ pub struct HwpxParts {
 /// `borderFillIDRef` 가 같은 번호를 가리키고, 글꼴표가 먼저 서야 `charPr/fontRef` 가 유효해진다.
 /// 파이썬 정본 `pack.convert()` 의 순서를 그대로 지킨다.
 pub fn hwpjson_to_hwpx_parts(json: &str) -> Result<HwpxParts, HwpError> {
-    let value: serde_json::Value = serde_json::from_str(json.trim())
+    let json = quote_non_finite_numbers(json.trim());
+    let value: serde_json::Value = serde_json::from_str(&json)
         .map_err(|e| HwpError::InvalidFile(format!("hwpjson 파싱 실패: {e}")))?;
     let model = ctx::Model::new(value)
         .ok_or_else(|| HwpError::InvalidFile("hwpjson 최상위가 객체가 아니다".to_string()))?;
@@ -76,5 +79,68 @@ pub fn hwpjson_to_hwpx_parts(json: &str) -> Result<HwpxParts, HwpError> {
         header_xml,
         section_xml,
         bins,
+        master_pages: std::mem::take(&mut ids.master_pages),
     })
 }
+
+/// [hwpx-cowork] 2026-11-23 한/글 2022 는 퇴화한 배율 행렬을 JSON 숫자가 아닌 `inf`·`-nan(ind)` 로 적는다
+/// (시험 문서 `tests/fixtures/codes_hangul_all.hwpx` 를 한/글이 복사한 문서모델 — 원본 HWPX 도 `e1="inf"`).
+/// 그대로 파싱하면 serde 가 문서모델 전체를 거절해 붙여넣기가 통째로 실패했다. 문자열 밖의 그런 낱말만
+/// 따옴표로 감싸 문자열로 넘기고, 행렬을 적을 때 원본 철자 그대로 싣는다(`body::num`).
+fn quote_non_finite_numbers(json: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = json.as_bytes();
+    let mut out: Option<String> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == 0x5C {
+                // 역슬래시
+                escaped = true;
+            } else if c == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        let starts_word = matches!(c, b'i' | b'I' | b'n' | b'N')
+            || (c == b'-' && matches!(bytes.get(i + 1), Some(b'i' | b'I' | b'n' | b'N')));
+        if starts_word {
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'(' | b')' | b'#' | b'.')) {
+                j += 1;
+            }
+            let word = &json[i..j];
+            let lower = word.trim_start_matches('-').to_ascii_lowercase();
+            if lower != "null" && (lower.starts_with("inf") || lower.starts_with("nan")) {
+                let buf = out.get_or_insert_with(|| String::with_capacity(json.len() + 16));
+                buf.push_str(&json[copied..i]);
+                buf.push('"');
+                buf.push_str(word);
+                buf.push('"');
+                copied = j;
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&json[copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(json),
+    }
+}
+

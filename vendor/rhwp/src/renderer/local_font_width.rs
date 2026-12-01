@@ -52,7 +52,7 @@ impl LocalFontFace {
 }
 
 thread_local! {
-    // [hwpx-cowork] 2026-11-10 P1 성능: 글자마다 불리는 이름 조회라 SipHash 대신 빠른 해셔(값은 같다).
+    // [hwpx-cowork] 2026-11-10 성능: 글자마다 불리는 이름 조회라 SipHash 대신 빠른 해셔(값은 같다).
     static FACE_CACHE: RefCell<HashMap<String, Option<u16>, super::hancom_fontdb::FastBuild>> =
         RefCell::new(HashMap::default());
 }

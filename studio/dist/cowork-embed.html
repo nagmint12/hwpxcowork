@@ -24,7 +24,14 @@
       return getItem.call(this, embeddedKey) ?? seededSettings();
     };
     prototype.setItem = function (key, value) {
-      return setItem.call(this, isStudioSettings(this, key) ? embeddedKey : key, value);
+      if (!isStudioSettings(this, key)) return setItem.call(this, key, value);
+      const { officeThemeSync, themeMode } = document.documentElement.dataset;
+      // The host is applying an already-saved mode to a retained view. Do not
+      // let that view write its older copy of the other settings back to storage.
+      if (officeThemeSync && officeThemeSync !== themeMode) {
+        try { if (JSON.parse(value)?.theme?.mode === officeThemeSync) return; } catch { /* 기본 저장에 맡긴다 */ }
+      }
+      return setItem.call(this, embeddedKey, value);
     };
     prototype.removeItem = function (key) {
       return removeItem.call(this, isStudioSettings(this, key) ? embeddedKey : key);
@@ -245,8 +252,8 @@
   <link rel="icon" href="/studio/favicon.ico" />
   <link rel="apple-touch-icon" href="/studio/icons/icon-256.png" />
   <title>rhwp-studio</title>
-  <script type="module" crossorigin src="/studio/assets/index-VOjK6SSH.js"></script>
-  <link rel="stylesheet" crossorigin href="/studio/assets/index-Botkt9Et.css">
+  <script type="module" crossorigin src="/studio/assets/index-CcXIPbim.js"></script>
+  <link rel="stylesheet" crossorigin href="/studio/assets/index-DCwQqeib.css">
 </head>
 <body>
   <div id="studio-root">

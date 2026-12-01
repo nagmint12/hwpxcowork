@@ -35,7 +35,7 @@ pub(super) fn supported(control: &Control) -> bool {
         && c.width <= i32::MAX as u32
         && c.height > 0
         && c.height <= i32::MAX as u32
-        && matches!(c.vert_align, VertAlign::Top | VertAlign::Inside)
+        && matches!(c.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         && matches!(
             c.text_wrap,
             TextWrap::TopAndBottom | TextWrap::BehindText | TextWrap::InFrontOfText
@@ -76,6 +76,7 @@ pub(crate) fn resolve(
         tables,
         frame,
         preceding,
+        0,
         &crate::storage::Unbounded,
     ) {
         Ok(value) => value,
@@ -91,6 +92,7 @@ pub(crate) fn resolve_with_storage<S: crate::storage::Storage>(
     tables: &[MeasuredTable],
     frame: &ObjectPlacementFrame<'_>,
     preceding: &[FrameExclusion],
+    line_grid: i32,
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
     crate::storage::with_optional(|failure| {
@@ -169,6 +171,7 @@ pub(crate) fn resolve_with_storage<S: crate::storage::Storage>(
                     tables,
                     frame,
                     &exclusions,
+                    line_grid,
                     storage,
                 ),
                 failure,

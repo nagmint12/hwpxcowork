@@ -64,7 +64,7 @@ const CSS = `
 .cw-dbar { background: var(--cw-person, #495057); border-radius: 2px; cursor: pointer; }
 .cw-dbar.cw-active { box-shadow: 0 0 0 2px rgba(28, 126, 214, 0.45); }
 .cw-dtag, .cw-etag {
-  height: 16px; font: 600 11px/16px system-ui, 'Malgun Gothic', sans-serif; white-space: nowrap; overflow: hidden;
+  height: 16px; font: 600 8.25pt/16px system-ui, 'Malgun Gothic', sans-serif; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; text-align: right; color: var(--cw-person, #495057); cursor: pointer;
 }
 .cw-dtag::before { content: ''; }
@@ -76,7 +76,7 @@ const CSS = `
 
 /* 오른쪽 여백 원형 표식 */
 .cw-mark {
-  border-radius: 50%; font: 700 9px/16px system-ui, sans-serif; color: #fff; text-align: center; cursor: pointer;
+  border-radius: 50%; font: 700 6.75pt/16px system-ui, sans-serif; color: #fff; text-align: center; cursor: pointer;
   box-shadow: 0 0 0 1.5px #fff, 0 1px 3px rgba(0, 0, 0, 0.35); user-select: none;
 }
 .cw-mark-memo { background: var(--cw-memo); color: #5c4400; }
@@ -88,26 +88,26 @@ const CSS = `
 
 .cw-tip {
   position: fixed; z-index: 30000; max-width: 360px; padding: 6px 8px; border-radius: 6px; pointer-events: none;
-  background: rgba(33, 37, 41, 0.94); color: #fff; font: 12px/1.45 system-ui, 'Malgun Gothic', sans-serif; white-space: pre-wrap; display: none;
+  background: rgba(33, 37, 41, 0.94); color: #fff; font: 9pt/1.45 system-ui, 'Malgun Gothic', sans-serif; white-space: pre-wrap; display: none;
 }
 
 /* 우클릭 '검토' 구역 */
 .context-menu.cw-has-review { max-height: calc(100vh - 8px); overflow-y: auto; }
 .cw-menu-head {
   display: flex; align-items: center; gap: 8px; padding: 4px 12px 3px 12px; cursor: default; user-select: none;
-  font-size: var(--font-size-sm, 11px); font-weight: 700; color: var(--color-text-hint, #868e96);
+  font-size: var(--font-size-sm, 8.25pt); font-weight: 700; color: var(--color-text-hint, #868e96);
 }
 .cw-menu-head::after { content: ''; flex: 1; border-top: 1px solid var(--ui-border-subtle, #dee2e6); }
 .context-menu .cw-ico {
   position: absolute; left: 9px; top: 50%; margin-top: -8px; width: 16px; height: 16px; line-height: 16px;
-  text-align: center; font-size: 12px; color: var(--color-text-hint, #868e96);
+  text-align: center; font-size: 9pt; color: var(--color-text-hint, #868e96);
 }
 .context-menu .cw-row .md-shortcut { padding-left: 20px; }
 .context-menu .cw-kb, .context-menu .cw-sub.cw-open { background: var(--ui-selected, #e7f1ff); color: var(--color-primary-dark, #1c4f8c); }
 .cw-sub-panel {
   display: none; position: fixed; min-width: 168px; padding: 4px 0; z-index: 20001;
   background: var(--color-surface, #fff); border: 1px solid var(--ui-border, #ced4da); box-shadow: var(--shadow-dropdown, 0 4px 12px rgba(0,0,0,.15));
-  font-size: var(--font-size-base, 13px);
+  font-size: var(--font-size-base, 9.75pt);
 }
 .cw-sub.cw-open > .cw-sub-panel { display: block; }
 .cw-sub-panel .md-item { color: var(--color-text, #212529); }
@@ -120,7 +120,7 @@ const CSS = `
 .cw-mini {
   position: fixed; z-index: 19000; display: flex; align-items: center; gap: 2px; padding: 3px;
   background: var(--color-surface, #fff); border: 1px solid var(--ui-border, #ced4da); border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 12px/1 system-ui, 'Malgun Gothic', sans-serif; user-select: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); font: 9pt/1 system-ui, 'Malgun Gothic', sans-serif; user-select: none;
 }
 .cw-mini button {
   border: 0; background: transparent; color: var(--color-text, #212529); padding: 5px 8px; border-radius: 4px; cursor: pointer;
@@ -131,14 +131,14 @@ const CSS = `
 .cw-mini-drop {
   position: fixed; z-index: 19001; min-width: 140px; padding: 4px 0; background: var(--color-surface, #fff);
   border: 1px solid var(--ui-border, #ced4da); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
-  font: 12px/1 system-ui, 'Malgun Gothic', sans-serif;
+  font: 9pt/1 system-ui, 'Malgun Gothic', sans-serif;
 }
 .cw-mini-drop button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 7px 12px; cursor: pointer; font: inherit; color: var(--color-text, #212529); }
 .cw-mini-drop button:hover { background: var(--ui-selected, #e7f1ff); }
-.cw-mini-drop .cw-mini-head { padding: 5px 12px 4px; font-size: 11px; font-weight: 600; color: var(--cw-ai-text); cursor: default; }
+.cw-mini-drop .cw-mini-head { padding: 5px 12px 4px; font-size: 8.25pt; font-weight: 600; color: var(--cw-ai-text); cursor: default; }
 .cw-mini-drop .cw-mini-line { margin: 3px 0; border-top: 1px solid var(--ui-border-subtle, #dee2e6); }
 .cw-mini-drop button.cw-send { color: var(--cw-ai-text); }
-.cw-mini-drop button.cw-send::before { content: '✦'; display: inline-block; width: 14px; font-size: 10px; color: var(--cw-ai-icon); }
+.cw-mini-drop button.cw-send::before { content: '✦'; display: inline-block; width: 14px; font-size: 7.5pt; color: var(--cw-ai-icon); }
 .cw-mini-drop button.cw-send:hover { background: var(--cw-ai-soft); }
 `;
 

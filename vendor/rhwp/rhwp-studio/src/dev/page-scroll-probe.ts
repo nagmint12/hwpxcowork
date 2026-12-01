@@ -2,7 +2,7 @@ import type { CanvasView } from '../view/canvas-view';
 import type { Ruler } from '../view/ruler';
 import type { WasmBridge } from '../core/wasm-bridge';
 import type { EventBus } from '../core/event-bus';
-import type { PageInfo } from '../core/types';
+import type { LayerRenderProfile, PageInfo } from '../core/types';
 import type { RenderSurfaceDecision } from '../view/render-surface-budget';
 import { clampRenderScale } from '../view/render-backend';
 import { ZoomSessionObservation } from './zoom-session-observation';
@@ -59,6 +59,7 @@ interface ProbeView {
     };
   };
   pageRenderer: {
+    getRenderProfile(): LayerRenderProfile;
     reRenderJobs: Map<number, unknown>;
     prefetchedImageSignatures: Map<number, { documentGeneration: number }>;
     prefetchRequestTokens: Map<number, number>;
@@ -166,7 +167,7 @@ export function installPageScrollProbe(
     const info = cv.pages[page];
     const decision = cv.renderSurfaceDecisions.get(page);
     if (!canvas || !info || !decision || !canvas.parentElement) return false;
-    const scale = clampRenderScale(info, vm.getZoom() * decision.effectiveDpr);
+    const scale = clampRenderScale(info, vm.getZoom() * decision.effectiveDpr, cv.pageRenderer.getRenderProfile());
     // clamp 때문에 physical scale이 우연히 같아도 구 zoom preview는 최신 완료가 아니다.
     return Math.abs(Number(canvas.dataset.rhwpRenderedZoom) - vm.getZoom()) < 0.000001
       && Math.abs(Number(canvas.dataset.rhwpRenderScale) - scale) < 0.000001;

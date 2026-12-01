@@ -87,7 +87,7 @@ impl TypesetEngine {
                 table.layout_page_break(),
                 crate::model::table::TablePageBreak::None
             )
-            || !matches!(table.common.vert_align, crate::model::shape::VertAlign::Top)
+            || !matches!(table.common.layout_vert_align(), crate::model::shape::VertAlign::Top)
             || table.caption.is_some()
             || self.render_normalization.table_text_reflowed(table)
         {
@@ -171,7 +171,7 @@ impl TypesetEngine {
             || !crate::renderer::typeset::native_hwp5_rowbreak_host_precedes_first_fragment(
                 para, table,
             )
-            || !matches!(table.common.vert_align, crate::model::shape::VertAlign::Top)
+            || !matches!(table.common.layout_vert_align(), crate::model::shape::VertAlign::Top)
             || para.line_segs.iter().any(is_synthetic_line_seg)
             || para.line_segs.windows(2).any(|pair| {
                 pair[1].vertical_pos < pair[0].vertical_pos
@@ -427,7 +427,7 @@ impl TypesetEngine {
                 crate::model::shape::VertRelTo::Para
             )
             || !matches!(
-                table.common.vert_align,
+                table.common.layout_vert_align(),
                 crate::model::shape::VertAlign::Top | crate::model::shape::VertAlign::Inside
             )
             || signed_offset < 0

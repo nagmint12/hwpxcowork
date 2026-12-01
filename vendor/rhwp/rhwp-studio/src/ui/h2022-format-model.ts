@@ -206,7 +206,7 @@ export function columnDialogToEngine(v: ColumnDialogValue): Record<string, unkno
 /**
  * 단 '왼쪽'·'오른쪽' 프리셋 — 왼쪽 = 좁은 단이 왼쪽(1:2), 오른쪽 = 좁은 단이 오른쪽(2:1).
  * 미실측: 한/글 MultiColumnLeft/Right 는 COM 액션이 아니라(com_result ok:false) 비율을 재지 못했다.
- * 1:2 는 한/글 단 단추 그림(sm_columnleft)의 모양을 따른 가정이다 — 원장 ledger_format.md ⑤.
+ * 1:2 는 한/글 단 단추 그림의 모양을 따른 가정이다 — 원장 ledger_format.md ⑤.
  */
 export function columnPreset(kind: 'left' | 'right', bodyWidthHu: number, spacingMm: number): ColumnDialogValue {
   const bodyMm = bodyWidthHu / HWPUNIT_PER_MM;

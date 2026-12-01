@@ -19,7 +19,7 @@ const toolReply = provider => provider === 'openai'
     : json({ candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ functionCall: { name: 'propose_changes', args: { proposals: [{ ref: 's0/p1', find: '둘째 문단', replace: '두 번째 문단' }] } }, thoughtSignature: 'native-signature' }] } }] });
 
 async function actualTools(t) {
-  const server = createMcpServer({ service: { orchestration: {}, drive: { aiEnabled: true } }, user: { name: '시험' } });
+  const server = createMcpServer({ service: { drive: { aiEnabled: true } }, user: { name: '시험' } });
   const client = new Client({ name: 'native-api-test', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(b); await client.connect(a);
   t.after(async () => { await client.close(); await server.close(); });

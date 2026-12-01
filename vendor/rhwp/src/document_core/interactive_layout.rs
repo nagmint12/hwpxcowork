@@ -47,18 +47,20 @@ impl DocumentCore {
         self.interactive_layout.pending
     }
 
-    // [hwpx-cowork] 동기 내보내기의 저장 줄 정보도 편집기의 비동기 내보내기와 같다.
+    // [hwpx-cowork] 표 범위 서식·행 창은 본문 재조판 플래그와 독립적으로 남는다.
+    // 내보내기 직전에 같은 유휴 조판을 완주해 미방문 칸도 현재 서식과 줄 정보로 저장한다.
     pub(crate) fn finish_interactive_layout_for_export(&mut self) {
-        if self.interactive_layout.pending {
+        if self.typeset_tail_pending() {
             self.flush_typeset_tail();
         }
     }
 
     pub(crate) fn request_interactive_layout(&mut self) {
+        self.finish_cell_range_passes(); // [hwpx-cowork] 2026-11-28 구역을 다시 재는 쪽 나눔 — 남은 표 칸 범위 서식을 먼저
         // [hwpx-cowork] 기존 동기 API·초기 열기·명시 배치의 계약은 유지한다.
         if !self.typeset_tail_deferral
             || self.batch_mode
-            || self.progressive_open_job.is_some()
+            || self.progressive_open_pending()
             || self.pagination.is_empty()
             || self.interactive_layout.advancing
         {
@@ -240,6 +242,10 @@ impl DocumentCore {
             }
             let mut input = self.progressive_open_input(idx, &pending.config);
             input.measured_tables = &measured.tables;
+            // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판하려고 되감은 자리 뒤의 사본은 버린다.
+            if let Some(store) = pending.checkpoints.as_mut() {
+                store.checkpoints.prune_rewound(&pending.job);
+            }
             let result = pending.typesetter.finish_section(pending.job, &input);
             self.typeset_checkpoints[idx] = pending.checkpoints;
             self.progressive_open_completed = Some((idx, result, measured));

@@ -213,17 +213,6 @@ const asPosInt = (v) => { const n = Number(v); return Number.isInteger(n) && n >
 const asAttempt = (v) => { const n = Number(v ?? 1); return Number.isInteger(n) && n >= 0 && n < 1e6 ? String(n) : '1'; };
 const asTime = (v) => { const n = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(n) ? n : 0; };
 
-/** 오케스트레이션 초인종은 식별자·종류만 허용한다. 제목·지시·결과·비밀값은 알림에 싣지 않는다. */
-export function normOrchestrationTask(d) {
-  const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-  const run_id = typeof d?.run_id === 'string' ? d.run_id : '';
-  const task_id = typeof d?.task_id === 'string' ? d.task_id : '';
-  const agent_id = typeof d?.agent_id === 'string' ? d.agent_id : '';
-  const attempt = d?.attempt == null ? 0 : d.attempt;
-  if (![run_id, task_id, agent_id].every(value => id.test(value)) || !['plan', 'work', 'review', 'synthesize'].includes(d?.kind) || !Number.isInteger(attempt) || attempt < 0 || attempt > 1000000) return null;
-  return { run_id, task_id, agent_id, kind: d.kind, attempt, eventId: `orchestration_${run_id}_${task_id}_${attempt}` };
-}
-
 /** SSE·snapshot 의 요청 한 건을 알림용으로 바꾼다(모르는 필드는 버린다). 문서 id·요청 번호가 이상하면 null */
 export function normRequest(d) {
   const docId = String(d?.docId ?? d?.doc_id ?? '');
@@ -684,7 +673,6 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
   // 같은 event_id 의 실시간 ai_request 는 언제나 한 번만 알린다. 다시 알림은 새 event_id 의 ai_request_batch(reminder="true") 한 번.
   // seen: event_id → { at: 마지막으로 알린 때(ms, 0 = 아직 묶음에서 기다림), item: 요청(다시 알림용), reminded: ②로 다시 알렸는가 }
   const seen = new Map();
-  const orchestrationSeen = new Map(); // run·task·attempt별 중복 방지. snapshot은 오래 대기한 것만 다시 알린다.
   const remember = (id, fields) => {
     const entry = { at: 0, item: null, reminded: false, ...seen.get(id), ...fields };
     seen.delete(id); seen.set(id, entry);
@@ -751,11 +739,6 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
       : `웹 편집기에서 맡긴 AI 작업 ${rs.length}건을 다시 알립니다: ${ridList(rs)}. 이미 처리했거나 처리 중이면 넘어가고, 아니면 오래된 것부터 하나씩 get_request → start_request 로 맡아 처리하세요.`,
     meta: oneDoc(rs, { event: 'ai_request_batch', reminder: 'true', count: rs.length, requests: pairs(rs), event_id: `remind_${rs[0].eventId}_${rs.length}_${n}` }),
   });
-  const orchestrationNote = item => ({
-    content: `멀티에이전트 작업이 대기 중입니다. claim_orchestration_task(agent_id="${item.agent_id}", run_id="${item.run_id}")로 맡고 반환된 작업·도구 안내에 따라 처리하세요. 임대는 heartbeat_orchestration_task로 갱신하고 결과는 submit_orchestration_task(계획은 plan_orchestration_run)로 제출하세요. 문서 본문·제안은 직접 쓰지 않습니다. 최종 문서 제안은 지휘자의 publish_orchestration_result가 담당합니다. none이면 넘어가고 임대 상실·취소 오류면 멈추세요.`,
-    meta: { event: 'orchestration_task', run_id: item.run_id, task_id: item.task_id, agent_id: item.agent_id, kind: item.kind, attempt: item.attempt,
-      event_id: item.eventId, ...(item.reminder ? { reminder: true } : {}) },
-  });
 
   function schedule() {
     if (pend.timer || stopped) return;
@@ -781,16 +764,6 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
     remember(r.eventId, { item: r });
     seen.delete(cancelledId(r.docId, r.rid));   // 다시 맡긴 요청(재시도)은 취소 알림도 다시 받는다
     pend.items.push({ type: 'request', ...r });
-    schedule();
-  }
-  function enqueueOrchestration(d, { snapshot = false } = {}) {
-    const item = normOrchestrationTask(d);
-    if (!item) { counters.dropped++; say('형식이 맞지 않는 오케스트레이션 알림을 버렸습니다'); return; }
-    const previous = orchestrationSeen.get(item.eventId);
-    if (previous && (!snapshot || !previous.at || Date.now() - previous.at < timing.remindAfterMs || pend.items.some(queued => queued.type === 'orchestration' && queued.eventId === item.eventId))) return;
-    orchestrationSeen.delete(item.eventId); orchestrationSeen.set(item.eventId, { at: 0 });
-    while (orchestrationSeen.size > SEEN_MAX) orchestrationSeen.delete(orchestrationSeen.keys().next().value);
-    pend.items.push({ type: 'orchestration', ...item, reminder: !!previous });
     schedule();
   }
   function enqueueCancel(d) {
@@ -850,7 +823,6 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
       const byAge = (a, b) => (a.at - b.at) || (a.docId < b.docId ? -1 : a.docId > b.docId ? 1 : 0) || (Number(a.rid) - Number(b.rid));
       const cancels = items.filter((x) => x.type === 'cancel');
       const reqs = items.filter((x) => x.type === 'request').sort(byAge);
-      const orchestration = items.filter(item => item.type === 'orchestration');
       // 다시 알림: 취소된 것·이번에 새로 알리는 것(재시도)은 빼고, 같은 요청은 한 번만(가장 최근 시도)
       const fresh = new Set(reqs.map((x) => `${x.docId}_${x.rid}`));
       const latest = new Map();
@@ -866,11 +838,9 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
       if (cancels.length >= BURST_MIN) notes.push(cancelBatchNote(cancels)); else notes.push(...cancels.map(cancelNote));   // 취소가 먼저(일을 멈추게)
       if (reqs.length >= BURST_MIN) notes.push(batchNote(reqs)); else notes.push(...reqs.map(requestNote));
       if (reminds.length) notes.push(remindNote(reminds, ++counters.reminders));
-      notes.push(...orchestration.map(orchestrationNote));
       for (const n of notes) await notify(n);
       const now = Date.now();
       for (const x of [...reqs, ...reminds]) { const e = seen.get(x.eventId); if (e) e.at = now; }
-      for (const item of orchestration) { const entry = orchestrationSeen.get(item.eventId); if (entry) entry.at = now; }
       watchAck(now, reqs);   // ② 처음 알린 것만 지켜본다(다시 알림은 다시 지켜보지 않는다 — 한 요청에 많아야 한 번)
     } catch (e) { say(`알림 묶음 처리 오류: ${errText(e)}`); }
   }
@@ -887,10 +857,8 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
         say(`알림 연결됨 — 사용자 ${sse.hello.user || '?'}, 서버 ${sse.hello.server || '?'}`);
       } else if (event === 'snapshot') {
         for (const it of Array.isArray(d?.requests) ? d.requests : []) enqueueRequest(it, { snapshot: true });
-        for (const item of Array.isArray(d?.orchestrationReady) ? d.orchestrationReady : []) enqueueOrchestration(item, { snapshot: true });
       } else if (event === 'ai_request') enqueueRequest(d);
       else if (event === 'ai_request_cancelled') enqueueCancel(d);
-      else if (event === 'orchestration_task') enqueueOrchestration(d);
       // cr_event(내 변경 요청에 남이 한 일)는 2단계(에이전트 검토)에서 쓴다 — 지금은 세션을 깨우지 않는다
     } catch (e) { say(`SSE 알림 처리 오류: ${errText(e)}`); }
   }

@@ -13,6 +13,7 @@ import { MACOS_COMPAT } from '../deploy/macos-compat.mjs';
 import { auditMacBinaries } from './macos-binary-audit.mjs';
 import { mergeMacApps } from './macos-universal.mjs';
 import { auditDesktopProduct } from './desktop-product-audit.mjs';
+import { stageDesktopDrive } from './stage-desktop-drive.mjs';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionTree, assertFontDistributionZip } from './rhwp-original-font-policy.mjs';
 import { RUNNER_PAYLOAD_FILES } from '../deploy/desktop/runners.mjs';
@@ -133,6 +134,7 @@ for (const name of ['release-downloads.js', 'download-page.js', 'download-page.c
 fs.cpSync(path.join(root, 'web/icons/download'), path.join(payloadDir, 'app/web/icons/download'), { recursive: true });
 // AI 실행기 창(deploy/desktop/runners.mjs — Windows 앱과 같은 main.mjs)이 띄우는 실행기 파일
 for (const need of RUNNER_PAYLOAD_FILES) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
+await stageDesktopDrive(path.join(payloadDir, 'app'));
 const productAudit = auditDesktopProduct({ payload: path.join(payloadDir, 'app'), studioDir, enginePkg, root });
 await assertFontDistributionTree(path.join(payloadDir, 'app'));
 put(path.join(payloadDir, 'desktop-product.json'), JSON.stringify(productAudit, null, 2) + '\n');

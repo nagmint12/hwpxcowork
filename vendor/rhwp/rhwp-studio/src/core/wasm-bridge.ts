@@ -20,6 +20,8 @@ import { inspectFontSymbols } from './wasm-font-symbol-coverage';
 import { hasPdfImportCapability } from './pdf-import-capability';
 import { createDocumentForBytes } from './pdf-import-layout';
 import { userSettings } from './user-settings';
+import type { CellSelectionRange } from '../engine/table-resize-updates';
+import { inspectClipboardDocument, pasteClipboardWithPage, type ClipboardPageMode } from '../engine/clipboard-page-setup';
 import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { DocumentInfo, PageInfo, PageDef, SectionDef, PageBorderFillSettings, EndnoteShapeSettings, NoteEditInfo, CursorRect, HitTestResult, BodyFootnoteMarkerHit, FootnoteAtCursorResult, DeleteFootnoteResult, LineInfo, TableDimensions, CellInfo, CellBbox, CellProperties, TableProperties, DocumentPosition, MoveVerticalResult, SelectionRect, CharProperties, ParaProperties, CellPathEntry, CellPathLike, NavContextEntry, FieldInfoResult, BookmarkInfo, CodeControlTarget, CodeControlInfo, CodeGapInfo, CodeDeleteTarget, TocOptions, TocRegionInfo, LayerRenderProfile, PageLayerTree, CanvasKitDocumentPreflight } from './types';
@@ -121,6 +123,37 @@ export interface TableCellResizeUpdate {
   localResize?: boolean;
   renderWidth?: number;
   renderHeight?: number;
+}
+
+/** moveTableOffset 회신 — 옮기기 전 자리(from*)는 되돌리기가 그대로 쓴다. */
+export interface TableMoveResult {
+  ok: boolean;
+  ppi: number;
+  ci: number;
+  floating?: boolean;
+  fromPpi?: number;
+  fromPos?: number;
+  fromVert?: number;
+  fromHorz?: number;
+}
+
+export interface TableColumnBoundaryDrag {
+  cellIdx: number;
+  side: 'start' | 'end';
+  widthDelta: number;
+  selection: CellSelectionRange | null;
+  /** 한계·미리보기 조회에만 싣는 끌기 쪽 색인(안쪽·바깥쪽 정렬은 홀짝 쪽에 따라 뒤집힌다). */
+  pageIndex?: number;
+}
+
+export type TableColumnChange = [row: number, rowSpan: number,
+  previousCol: number, previousSpan: number, col: number, span: number];
+
+export interface TableCellResizeResult {
+  ok: boolean;
+  moved?: boolean;
+  movedTable?: boolean;
+  columnChanges?: TableColumnChange[];
 }
 
 export interface TableTransposeResult {
@@ -378,11 +411,25 @@ interface BodyRangeApi {
   bodyRangeSourcePending?(): boolean;
   tryDeleteWholeBodySelection?(section: number, first: number, offset: number, last: number, until: number): number | undefined;
   swapBodyRangeFormat(history: BodyRangeHistory, page: number): void;
+  // [hwpx-cowork] 2026-11-28 표 칸 범위(셀 블록) 서식 — 칸 번호 목록을 한 명령으로. 이력은 본문 범위와 같은 꼴.
+  applyCellRangeFormat?(section: number, paragraph: number, control: number, cells: string,
+    properties: string, page: number, paragraphFormat?: boolean): BodyRangeHistory;
 }
 export class WasmBridge {
   private doc: HwpDocument | null = null;
   supportsBodyRangeFormat(): boolean {
     return typeof (this.doc as unknown as Partial<BodyRangeApi> | null)?.applyBodyRangeFormat === 'function';
+  }
+  supportsCellRangeFormat(): boolean {
+    return typeof (this.doc as unknown as Partial<BodyRangeApi> | null)?.applyCellRangeFormat === 'function';
+  }
+  /** [hwpx-cowork] 2026-11-28 셀 블록의 칸들에 서식 한 건 — 보이는 쪽 칸부터 적용하고 나머지는 쉬는 동안(엔진 `range_format::cells`). */
+  applyCellRangeFormat(
+    sec: number, ppi: number, ci: number, cells: number[], props: Record<string, unknown>, page: number, paragraph: boolean,
+  ): BodyRangeHistory {
+    return (this.doc as unknown as Required<BodyRangeApi>).applyCellRangeFormat(
+      sec, ppi, ci, JSON.stringify(cells), JSON.stringify(props), page, paragraph,
+    );
   }
   supportsTypedBodyRangeFormat(): boolean {
     return typeof (this.doc as unknown as Partial<BodyRangeApi> | null)?.bodyRangeSourcePending === 'function';
@@ -2385,6 +2432,12 @@ export class WasmBridge {
     return JSON.parse(this.doc.getTableDimensions(sec, parentPara, controlIdx));
   }
 
+  /** [hwpx-cowork] 2026-11-28 셀 블록 범위 안의 칸을 한 번에 — `[칸 번호, 행, 열]` 이어 붙임. 옛 WASM 은 null. */
+  getCellBlockCells(sec: number, ppi: number, ci: number, startRow: number, startCol: number, endRow: number, endCol: number): Uint32Array | null {
+    const d = this.doc as unknown as { getCellBlockCells?: (...a: number[]) => Uint32Array } | null;
+    return typeof d?.getCellBlockCells === 'function' ? d.getCellBlockCells(sec, ppi, ci, startRow, startCol, endRow, endCol) : null;
+  }
+
   getCellInfo(sec: number, parentPara: number, controlIdx: number, cellIdx: number): CellInfo {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(this.doc.getCellInfo(sec, parentPara, controlIdx, cellIdx));
@@ -2567,8 +2620,8 @@ export class WasmBridge {
 
   resizeTableCells(
     sec: number, parentPara: number, controlIdx: number,
-    updates: TableCellResizeUpdate[],
-  ): { ok: boolean } {
+    updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag,
+  ): TableCellResizeResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(this.doc.resizeTableCells(sec, parentPara, controlIdx, JSON.stringify(updates)));
   }
@@ -2582,17 +2635,32 @@ export class WasmBridge {
    */
   resizeTableCellsByPath(
     sec: number, parentPara: number, pathJson: string,
-    updates: TableCellResizeUpdate[],
-  ): { ok: boolean } {
+    updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag,
+  ): TableCellResizeResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(
       (this.doc as any).resizeTableCellsByPath(sec, parentPara, pathJson, JSON.stringify(updates)),
     );
   }
 
-  moveTableOffset(sec: number, parentPara: number, controlIdx: number, deltaH: number, deltaV: number): { ok: boolean; ppi: number; ci: number } {
+  getTableColumnDragLimits(
+    sec: number, parentPara: number, path: CellPathEntry[], drag: TableColumnBoundaryDrag,
+  ): { minDelta: number; maxDelta: number; edgeDeltaPerWidthDelta: number } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.doc.getTableColumnDragLimits(sec, parentPara, JSON.stringify(path), JSON.stringify(drag)));
+  }
+
+  moveTableOffset(sec: number, parentPara: number, controlIdx: number, deltaH: number, deltaV: number): TableMoveResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(this.doc.moveTableOffset(sec, parentPara, controlIdx, deltaH, deltaV));
+  }
+
+  /** [hwpx-cowork] E1 e: 떠 있는 표를 옮기기 전 자리(문단·글자 자리·오프셋)로 그대로 되돌린다(표 옮기기 되돌리기). */
+  restoreTableAnchor(
+    sec: number, curPpi: number, curCi: number, ppi: number, charPos: number, horzOffset: number, vertOffset: number,
+  ): { ok: boolean; ppi: number; ci: number } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.doc.restoreTableAnchor(sec, curPpi, curCi, ppi, charPos, horzOffset, vertOffset));
   }
 
   getTableProperties(sec: number, parentPara: number, controlIdx: number): TableProperties {
@@ -3741,6 +3809,17 @@ export class WasmBridge {
   }
 
   // [hwpx-cowork] Cross-document clipboard with native controls and resources.
+  canReadNativeClipboard(bytes: Uint8Array): boolean {
+    // Read before starting an undoable edit so malformed clipboard data can fall back to HTML.
+    try {
+      const fragment = new HwpDocument(bytes);
+      fragment.free();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   pasteDocumentFragment(sec: number, para: number, path: string, offset: number, bytes: Uint8Array): string {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return (this.doc as any).pasteDocumentFragment(sec, para, path, offset, bytes);
@@ -3760,6 +3839,38 @@ export class WasmBridge {
   applyFormatBrush(targets: string, bytes: Uint8Array, mode: string): { ok: boolean } {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse((this.doc as any).applyFormatBrush(targets, bytes, mode));
+  }
+
+  // [hwpx-cowork] 2026-11-23 한/글 클립보드 문서모델 → HWPX 조각(붙여넣기 경로를 Hwp Native 와 같게)
+  hwpJsonToHwpx(json: string): Uint8Array | null {
+    const doc = this.doc as unknown as { hwpJsonToHwpx?: (json: string) => Uint8Array } | null;
+    return doc && typeof doc.hwpJsonToHwpx === 'function' ? doc.hwpJsonToHwpx(json) : null;
+  }
+
+  // [hwpx-cowork] All browser clipboard formats enter the same foreign-document
+  // importer. Only an explicit page choice may reframe a nonempty destination.
+  inspectClipboard(bytes: Uint8Array): { page: PageDef; width: number } {
+    return inspectClipboardDocument(HwpDocument, bytes);
+  }
+
+  canAdoptDocumentFragment(sec: number, para: number, path: string, offset: number): boolean {
+    return !!this.doc?.canAdoptDocumentFragment(sec, para, path, offset);
+  }
+
+  htmlClipboardFragment(html: string, page: PageDef): Uint8Array {
+    const doc = HwpDocument.createEmpty();
+    try {
+      doc.createBlankDocument();
+      doc.setPageDef(0, JSON.stringify(page));
+      doc.pasteHtml(0, 0, 0, html);
+      return doc.exportHwpx();
+    } finally { doc.free(); }
+  }
+
+  pasteClipboardWithPage(sec: number, para: number, path: string, offset: number, bytes: Uint8Array, mode: ClipboardPageMode): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return pasteClipboardWithPage(HwpDocument, this.doc, sec, para, path, offset, bytes, mode,
+      (s, p, route, at, source) => this.pasteDocumentFragment(s, p, route, at, source));
   }
 
   pasteHwpJsonFragment(sec: number, para: number, path: string, offset: number, json: string): string {
@@ -4142,6 +4253,36 @@ export class WasmBridge {
   saveInsertRowUndo(section: number, para: number, control: number, after: number): number {
     const doc = this.doc as { saveInsertRowUndo?: (s: number, p: number, c: number, r: number) => number } | null;
     return doc?.saveInsertRowUndo?.(section, para, control, after) ?? this.saveSnapshot();
+  }
+
+  /** [hwpx-cowork] 행 하나를 바꾸는 명령의 실행 취소. 엔진이 격자를 인증할 수 없으면 전체 이력을 보존한다. */
+  saveTableRowUndo(section: number, para: number, control: number, row: number, action: 'above' | 'below' | 'delete'): number {
+    const doc = this.doc as { saveTableRowUndo?: (s: number, p: number, c: number, r: number, action: string) => number } | null;
+    return doc?.saveTableRowUndo?.(section, para, control, row, action)
+      ?? (action === 'below' ? this.saveInsertRowUndo(section, para, control, row) : this.saveSnapshot());
+  }
+
+  /** [hwpx-cowork] 2026-11-29 표 가로 자리만 바꾸는 표 속성의 되돌리기(표 한 개의 칸 밖 속성). 다른 속성이면 전체 스냅샷과 같다. */
+  saveTableWidthUndo(section: number, para: number, control: number): number {
+    const doc = this.doc as { saveTableWidthUndo?: (s: number, p: number, c: number) => number } | null;
+    return doc?.saveTableWidthUndo?.(section, para, control) ?? this.saveSnapshot();
+  }
+
+  // [hwpx-cowork] 열 하나를 고치는 정상 명령은 원본 열 단위로 실행 취소한다.
+  saveTableColumnUndo(s: number, p: number, c: number, col: number, action: 'left' | 'right' | 'delete'): number {
+    const doc = this.doc as { saveTableColumnUndo?: (s: number, p: number, c: number, col: number, action: string) => number } | null;
+    return doc?.saveTableColumnUndo?.(s, p, c, col, action) ?? this.saveSnapshot();
+  }
+
+  saveTableAttrsUndo(section: number, para: number, control: number, props: Record<string, unknown>): number {
+    const doc = this.doc as { saveTableAttrsUndo?: (s: number, p: number, c: number, j: string) => number } | null;
+    return doc?.saveTableAttrsUndo?.(section, para, control, JSON.stringify(props)) ?? this.saveSnapshot();
+  }
+
+  /** [hwpx-cowork] 2026-11-29 표 한 개의 몇 칸(칸 통째)만 바꾸는 명령의 되돌리기 — 되돌릴 때 행 창으로. 옛 WASM 이면 전체 스냅샷. */
+  saveTableCellsUndo(section: number, para: number, control: number, cells: number[]): number {
+    const doc = this.doc as { saveTableCellsUndo?: (s: number, p: number, c: number, j: string) => number } | null;
+    return doc?.saveTableCellsUndo?.(section, para, control, JSON.stringify(cells)) ?? this.saveSnapshot();
   }
 
   saveRedoSnapshot(before: number): number {

@@ -186,6 +186,8 @@ impl ComposedTextRun {
 }
 
 mod auto_number_projection;
+// [hwpx-cowork] 2026-12-01 K9e: 빈 누름틀 안내문 — 줄 나눔·합성 줄·그리기가 같은 글을 읽는다.
+pub(crate) mod click_here_guide;
 mod conjoining_jamo;
 pub(crate) use auto_number_projection::project_caption as project_caption_auto_numbers;
 pub(crate) use conjoining_jamo::{
@@ -253,6 +255,11 @@ pub struct ComposedParagraph {
     // [hwpx-cowork] Cell SQUEEZE is local composition state, not a mutation
     // of the shared paragraph style (Hancom M22/M28/M34: one visual line).
     pub(crate) cell_line_wrap_squeeze: bool,
+    /// [hwpx-cowork] 수용한 단의 격자 첫 줄까지 실제로 소비한 앞 간격(px).
+    pub(crate) grid_spacing: Option<(f64, f64)>,
+    /// [hwpx-cowork] 2026-11-26 R6C: 격자 조판(`typeset::paragraph::grid::at_height`)이 정한 줄마다의 줄 위 덧붙임
+    /// (HU). `grid_spacing` 이 있을 때만 이 값이 그 문단 줄의 덧붙임이다(그리기 `line_top_extra_px`).
+    pub(crate) line_top_extra: Vec<i32>,
     /// 줄별 텍스트
     pub lines: Vec<ComposedLine>,
     /// 문단 스타일 ID
@@ -279,7 +286,7 @@ pub struct ComposedParagraph {
         Option<std::sync::Arc<crate::renderer::shaping_paragraph::HorizontalShapingLineOutcome>>,
 }
 // [hwpx-cowork] cell_line_wrap_squeeze 도 복제한다(셀 한 줄로 입력 표시 상태).
-crate::storage::clone_fields!(ComposedParagraph, {cell_line_wrap_squeeze, lines, para_style_id, inline_controls, numbering_text, tac_controls, footnote_positions, tab_extended, frame_geometry, horizontal_shaping});
+crate::storage::clone_fields!(ComposedParagraph, {grid_spacing, line_top_extra, cell_line_wrap_squeeze, lines, para_style_id, inline_controls, numbering_text, tac_controls, footnote_positions, tab_extended, frame_geometry, horizontal_shaping});
 
 /// Renderer-session cache for the expensive stored single-line overflow probe.
 ///
@@ -357,23 +364,38 @@ pub(crate) mod frame_memo;
 mod empty_line_metrics;
 pub(crate) mod inline_box_rows;
 mod line_breaking;
-pub(crate) use line_breaking::try_reflow_line_segs;
+pub(crate) use line_breaking::{prepare_textbox_grid, try_reflow_line_segs};
+// [hwpx-cowork] 2026-11-28 줄 메트릭 K5m: 줄 메트릭 들머리(`line_metrics::aggregate`·`line_spacing::{spacing, advance}`)
+// — 단 채우기 코드가 부를 이름(K5, 부르는 자리 바꾸기는 K5p).
+#[allow(unused_imports)] // K5p 가 부르기 전까지 쓰는 곳 없음
+pub(crate) use line_breaking::{line_metrics, line_spacing};
+// [hwpx-cowork] 2026-11-30 mwoip: 폭 0 줄 항목 부호 판정(줄 짓기·쪽 나누기가 같은 판정을 읽는다).
+pub(crate) use line_breaking::control_is_zero_width_line_item;
 pub(crate) use line_breaking::{
-    compute_line_spacing_hwp, condense_space_savings_px, overflowing_space_cut,
+    bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, object_row_metrics, text_item_metrics,
+    PictureTextMetrics,
+    compute_line_spacing_hwp, condense_space_savings_px, object_row_line_spacing_hwp,
+    overflow_space_hang_limit, overflowing_space_cut, paragraph_font_size_px,
 };
 
 mod picture_anchor_projection;
 pub(crate) use line_breaking::{
     control_is_square_float_object, control_is_width_neutral_marker, frame_metrics_for_line,
     paragraph_end_font_size_px, picture_flow_extra_height_hu, tac_caption_extra_height_hu,
+    tac_caption_extra_width_hu,
     text_word_ranges,
     text_word_ranges_with_storage,
 };
+pub(crate) use line_breaking::host_line_drop; // [hwpx-cowork] 2026-11-28 줄 조각 K5h — computed_host_frame.rs 가 부름
+// [hwpx-cowork] 2026-11-28 줄 조각 K5k: 줄 짓기 들머리(`build_line::*`)·저장 줄 승인(`recut_stored_line`) — 단 채우기 코드가
+// 부를 이름(K5, 부르는 자리 바꾸기는 K5p).
+#[allow(unused_imports)] // K5p 가 부르기 전까지 쓰는 곳 없음
+pub(crate) use line_breaking::{build_line, recut_stored_line};
 pub mod lineseg_compare;
 
 pub(crate) use line_breaking::{
     control_owns_body_band, is_line_end_forbidden, is_line_start_forbidden,
-    layout_container_picture_band, layout_paragraph_in_frame,
+    layout_container_picture_band, layout_float_host_in_frame_with_storage, layout_paragraph_in_frame,
     layout_paragraph_in_frame_with_storage, layout_picture_anchor_in_frame, layout_picture_band,
     paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
     reflow_line_segs_after_cell_split, reflow_line_segs_after_cell_text_edit,

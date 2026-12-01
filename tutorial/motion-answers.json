@@ -1,0 +1,57 @@
+{
+  "insertAfter": {
+    "M1": "@para:4. 종합 및 시사점",
+    "M2": "@para:1) 분석 결과의 종합"
+  },
+  "steps": {
+    "motion": {
+      "summary": "검토 문단 넣기, 제목 바꾸기, 제목 서식과 안내 문단 넣기를 제안했습니다.",
+      "instructionSummary": "문단·제목·서식 비교",
+      "calls": [
+        {
+          "name": "propose_insert",
+          "args": {
+            "after_ref": "@para:1) 분석 결과의 종합",
+            "text": "결과 검토\n분석 범위와 조사 단위를 확인합니다.",
+            "reason": "검토 기준 두 문단 넣기"
+          }
+        },
+        {
+          "name": "propose_changes",
+          "args": {
+            "proposals": [
+              {
+                "ref": "@para:1) 분석 결과의 종합",
+                "find": "종합",
+                "replace": "요약",
+                "reason": "짧은 제목으로 바꾸기"
+              }
+            ]
+          }
+        },
+        {
+          "name": "propose_format",
+          "args": {
+            "ref": "@para:1) 분석 결과의 종합",
+            "find": "종합",
+            "format": {
+              "char": {
+                "bold": true,
+                "color": "#245C66"
+              }
+            },
+            "reason": "절 제목 강조"
+          }
+        },
+        {
+          "name": "propose_insert",
+          "args": {
+            "after_ref": "@para:1) 분석 결과의 종합",
+            "text": "결과를 읽을 때에는 표의 근거와 단위를 함께 확인합니다.",
+            "reason": "표를 읽는 방법 넣기"
+          }
+        }
+      ]
+    }
+  }
+}

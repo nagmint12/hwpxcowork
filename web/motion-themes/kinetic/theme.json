@@ -1,0 +1,54 @@
+{
+  "id": "kinetic",
+  "name": "키네틱 스프링",
+  "category": "다이내믹",
+  "accent": "#ec4899",
+  "description": "탄성 스프링과 미세 스파클이 경쾌하게 반응합니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 스프링 팝 · 스파클",
+        "reject": "펼침 · 마그네틱 수축",
+        "fail": "펼침 · 탄성 경고 반동"
+      },
+      "replace": {
+        "apply": "바꿈 · 스프링 팝 · 스파클",
+        "reject": "바꿈 · 마그네틱 수축",
+        "fail": "바꿈 · 탄성 경고 반동"
+      },
+      "edit": {
+        "apply": "편집 · 스프링 팝 · 스파클",
+        "reject": "편집 · 마그네틱 수축",
+        "fail": "편집 · 탄성 경고 반동"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "kinetic",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

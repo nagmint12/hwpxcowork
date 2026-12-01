@@ -1,5 +1,7 @@
 # Cowork 드라이브 연결
 
+운영 웹의 **드라이브** 메뉴에서 **두레이 드라이브**와 **Google Drive**를 선택한다. Google Drive는 Google Picker로 선택한 HWPX 파일을 브라우저 WASM으로 편집하고 원본에 저장한다. 키 등록과 시험 절차는 [Google Drive 웹 연결 설정](../integrations/google-drive/SETUP_REFERENCE.md)에 있다.
+
 ## 2026-11-17 두레이 서비스 API로 전환 (현재 방식)
 
 브라우저 확장프로그램 방식을 걷어 냈다. 사용자는 두레이 **개인 설정 → API → 개인 인증 토큰**에서 직접 토큰을 만든다. 그 토큰을 **드라이브 → 연결 설정**에 한 번 등록하면, 서버가 두레이 서비스 API로 그 사람의 **개인 드라이브 하나**만 다룬다. 발급·등록 절차와 관리자 메모·오류 조치는 [DOORAY_API_TOKEN.md](DOORAY_API_TOKEN.md)에 있다.
@@ -102,7 +104,7 @@
 
 ## 별도 보관한 연동
 
-현재 제공하는 드라이브는 두레이 개인 프로젝트뿐이다. 미완성인 Google Drive 코드는 [별도 보관 폴더](../integrations/google-drive/README.md)로 분리했다. 웹 메뉴·확장 설정·OAuth 권한·배포 ZIP·서버 공급자·AI 탐색 문맥에서 제외한다. 이전에 저장한 비활성 공급자의 탐색 문맥·제안은 노출하거나 실행하지 않는다. 기존에 내려받은 개인 보관 파일과 편집함 문서는 유지한다.
+이전 확장 방식의 Google 어댑터는 [별도 보관 폴더](../integrations/google-drive/README.md)에 있다. 현재 Google 웹 연결은 브라우저에서 Picker와 Drive API를 직접 호출한다.
 
 ## 개인정보 정책 (2026-10-30, 확장 0.4.0)
 

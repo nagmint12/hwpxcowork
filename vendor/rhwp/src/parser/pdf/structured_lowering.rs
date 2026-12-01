@@ -929,7 +929,8 @@ fn paragraph(
     // baseline. A separate 0.95em ascent made the first edit move ink upward.
     let row_metrics = allocation.try_collect(lines.iter().map(|line| {
         let size = f64::from(hu(line.font)?) / 100.;
-        Ok::<_, String>(crate::renderer::composer::frame_metrics_for_line(
+        // [hwpx-cowork] 2026-11-28 줄 메트릭 K8: 줄 메트릭 들머리(K5m)로 — 결과 그대로.
+        Ok::<_, String>(crate::renderer::composer::line_metrics::aggregate(
             size,
             size,
             LineSpacingType::Percent,

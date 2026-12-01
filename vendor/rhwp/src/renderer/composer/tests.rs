@@ -558,24 +558,15 @@ fn a_field_paragraph_whose_stored_row_cannot_hold_its_text_is_rewrapped() {
     );
 }
 
-/// A paragraph whose margins exceed its column has no box, and **no route may
-/// publish a record for it**.
+/// A paragraph whose margins leave less than the minimum row width gets the
+/// minimum-width box at the column start — never a negative or fabricated one.
 ///
-/// `margin_left = 80px` against a `100px` column with `margin_right = 40px` is
-/// legal input — a large left indent inside a narrow column, or a multi-column
-/// layout whose spacing eats the body. The box is `6000..4500` HWPUNIT, i.e.
-/// `width_hwp() == -1500`.
-///
-/// The edit path used to carry that straight into `make_line_seg` and publish
-/// `segment_width = -1500` on every row, and `segment_width` goes to disk —
-/// `serializer::body_text` writes it with `write_i32` and the HWPX
-/// `linesegarray` takes it raw — so the corrupt extent reached the file. A
-/// self-roundtrip does not necessarily catch it either: `hwpx::roundtrip`
-/// compares `horzsize` as `i64`, so `-1500` round-trips to `-1500` and matches.
-///
-/// This pins the refusal, not a floor. If someone restores a
-/// `.max(1.0)`-style clamp the stored record survives but `line_segs` gains a
-/// fabricated width, and the first assertion fails.
+/// [hwpx-cowork] 2026-11-30 (`docs/RHWP_TEST_CHANGES.md`): this used to pin a refusal (`width_hwp() == -1500`, no
+/// record published) because the narrow-base fallback was not implemented. It is now:
+/// when the margins leave less than 1440 HU, both paragraph margins are dropped and the row is `[0, 1440)` at the
+/// column start. 한/글 2022 재저장 줄 기록 `tests/fixtures/layout/probe_objects_narrowcell*`(칸 안쪽 − 문단 여백
+/// = −200…1439 → horzpos 0 · horzsize 1440, 본문 여백 20000/21500 → [0, 1440)). The old failure mode — a negative
+/// `segment_width` reaching the file — must still never happen.
 fn an_impossible_paragraph_box_publishes_nothing_on_either_route() {
     let stored = LineSeg {
         text_start: 0,
@@ -595,49 +586,30 @@ fn an_impossible_paragraph_box_publishes_nothing_on_either_route() {
             start_pos: 0,
             char_shape_id: 0,
         }],
-        line_segs: vec![stored.clone()],
+        line_segs: vec![stored],
         ..Default::default()
     };
     let styles = crate::renderer::style_resolver::ResolvedStyleSet::default();
 
-    let impossible = ParagraphBox::body(100.0, 80.0, 40.0, 96.0);
-    assert!(
-        impossible.width_hwp() < 0,
-        "전제: 여백이 열을 넘으면 상자 폭이 음수다 ({})",
-        impossible.width_hwp()
-    );
-    assert!(!impossible.is_usable());
+    let narrow = ParagraphBox::body(100.0, 80.0, 40.0, 96.0);
+    assert_eq!(narrow.effective(), 0..1440, "여백을 버리고 단 시작에서 1440");
+    assert!(narrow.is_usable());
 
-    // Edit path: the stored record is left exactly as it was.
+    // Edit path: every published row is the minimum-width box, never negative.
     let mut edited = para.clone();
-    reflow_line_segs(&mut edited, impossible.clone(), &styles, 96.0);
-    let extents = |segs: &[LineSeg]| {
-        segs.iter()
+    reflow_line_segs(&mut edited, narrow, &styles, 96.0);
+    assert!(!edited.line_segs.is_empty());
+    assert!(
+        edited
+            .line_segs
+            .iter()
+            .all(|seg| seg.column_start == 0 && seg.segment_width == 1440),
+        "최소 폭 상자로 나눈 줄: {:?}",
+        edited
+            .line_segs
+            .iter()
             .map(|seg| (seg.text_start, seg.column_start, seg.segment_width))
             .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        extents(&edited.line_segs),
-        extents(std::slice::from_ref(&stored)),
-        "불가능한 상자는 저장 기록을 그대로 두어야 한다 — 음수 폭도, 날조된 폭도 발행 금지"
-    );
-
-    // Render path: no recomposition, so the composition stands.
-    let composed = compose_paragraph(&para);
-    assert!(
-        recompose_stored_lines_in_frame(
-            &composed,
-            &para,
-            impossible,
-            0.0,
-            &styles,
-            96.0,
-            false,
-            StoredRowMissPolicy::Reflow,
-            &[],
-        )
-        .is_none(),
-        "렌더 경로도 같은 규칙을 따른다"
     );
 }
 

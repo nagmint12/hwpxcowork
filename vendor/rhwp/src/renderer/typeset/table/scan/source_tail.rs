@@ -11,7 +11,6 @@ pub(in crate::renderer::typeset) struct SourceTailQuery<'a> {
     pub(in crate::renderer::typeset) row: &'a RowScanQuery<'a>,
     pub(in crate::renderer::typeset) row_start_cut: &'a [usize],
     pub(in crate::renderer::typeset) profile: &'a LayoutCompatibilityProfile,
-    pub(in crate::renderer::typeset) terminal_response_before_empty_spacer: bool,
     pub(in crate::renderer::typeset) terminal_source_frame: bool,
     pub(in crate::renderer::typeset) continued_source_frame: bool,
     pub(in crate::renderer::typeset) opening_source_frame: bool,
@@ -30,7 +29,6 @@ impl SourceTailQuery<'_> {
             row,
             row_start_cut,
             profile,
-            terminal_response_before_empty_spacer,
             terminal_source_frame,
             continued_source_frame,
             opening_source_frame,
@@ -43,24 +41,8 @@ impl SourceTailQuery<'_> {
             styles,
             ..
         } = *rows;
-        // A terminal paragraph tail must not cross the exact plain-text
-        // reset where the ordinary capacity cut already stopped.  A row
-        // may contain other `vpos=0` transitions for control-only
-        // paragraphs; those are local layout coordinates and keep the
-        // existing source-frame tail contract.
-        let ordinary_cut_ends_at_plain_text_saved_reset = profile.hwp5_stored_pagination_layout()
-            && !table.common.treat_as_char
-            && terminal_response_before_empty_spacer
-            && layout_engine.row_cut_ends_at_plain_text_saved_reset(
-                table,
-                r,
-                row_start_cut,
-                &res.end_cut,
-                styles,
-            );
-        let source_frame_tail_contract = (terminal_response_before_empty_spacer
-            && !ordinary_cut_ends_at_plain_text_saved_reset)
-            || terminal_source_frame
+        // [hwpx-cowork] 2026-11-27 : '마지막 응답 행 + 빈 끝 행' 갈래는 지웠다.
+        let source_frame_tail_contract = terminal_source_frame
             || continued_source_frame
             || opening_source_frame
             || mid_source_frame;
@@ -68,9 +50,7 @@ impl SourceTailQuery<'_> {
         let mid_frame_only = mid_source_frame
             && !opening_source_frame
             && !terminal_source_frame
-            && !continued_source_frame
-            && !(terminal_response_before_empty_spacer
-                && !ordinary_cut_ends_at_plain_text_saved_reset);
+            && !continued_source_frame;
 
         // 일반 컷이 저장 쪽 되감김(다음 줄이 새 쪽 vpos 0)에서 끝났으면 그 자리가 원본
         // 프레임의 끝이다. 꼬리 확장이 되감김을 넘어 다음 프레임 내용을 이 쪽에 당겨 오면

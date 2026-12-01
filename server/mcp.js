@@ -16,7 +16,6 @@ import { CHART_TYPES } from './chart.js';
 import { NativeChartSchema, ChartTableSourceSchema } from './native-chart.js';
 import { SVG_MAX_CHARS } from './figure-svg.js';
 import { imageForModel } from './image-convert.js';
-import { registerOrchestrationTools } from './orchestration-tools.js';
 import { EDIT_USAGE_FIELDS } from './edit-usage.js';
 import { ServiceError, DELETE_KINDS } from './service.js';
 import path from 'node:path';
@@ -29,7 +28,7 @@ import { newBundleId } from './mcp2/ops.js';
 
 const EditUsageSchema = z.object({ ...Object.fromEntries(EDIT_USAGE_FIELDS.map(k => [k, z.number().int().min(0).max(1e12).optional()])), modelCallsUnknown: z.boolean().optional() }).strict();
 
-const AGENT_NAMES = { 'claude-ai': 'Claude', 'claude': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude', 'chatgpt': 'ChatGPT', 'openai-mcp': 'ChatGPT', 'cursor': 'Cursor', 'codex': 'Codex', 'gemini-cli': 'Gemini' };
+export const AGENT_NAMES = { 'claude-ai': 'Claude', 'claude': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude', 'chatgpt': 'ChatGPT', 'openai-mcp': 'ChatGPT', 'cursor': 'Cursor', 'codex': 'Codex', 'gemini-cli': 'Gemini' };
 
 /** 요청에서 에이전트 이름 힌트를 찾는다: ?agent= > 경로 > User-Agent */
 export function agentFromRequest(req, pathAgent) {
@@ -195,8 +194,6 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
   };
   const rid = z.number().int().optional().describe('이 작업을 맡긴 요청 번호(list_requests 의 rid). 주면 그 요청에 묶여 작업 기록 메모 하나에 모인다(제안마다 메모를 만들지 않음, 취소·완료된 요청이면 REQUEST_CLOSED)');
   const expectedAttempt = z.number().int().min(1).optional().describe('get_request의 attempt. 다시 요청한 뒤 옛 실행 결과가 섞이지 않도록 같은 시도인지 검사');
-
-  registerOrchestrationTools({ register, orchestration: service.orchestration, user, sessionId, wrap, text });
 
   register('list_documents', { title: '문서 목록', description: '서버에 올라온 HWPX 문서 목록(id, 제목, 버전, 제안 수, 대기 요청 수, 진행 중인 변경 요청 수 crs: { draft 수정 중, open 검토 중 }, 문서 설정 settings(editMode realtime 실시간 수정/review 승인 후 반영 …), canEdit = 이 사용자의 수정 권한)', inputSchema: {} },
     wrap(async () => text(await service.listDocuments(user))));
@@ -697,5 +694,6 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
       });
     }
   }
+  // DOCX·PPTX·XLSX(GenOffice) 도구는 이 HWPX 연결에 싣지 않는다 — 종류마다 따로인 MCP 서버(/mcp/docx·/mcp/pptx·/mcp/xlsx, server/office-mcp.js, 2026-12-01 사용자 결정)
   return server;
 }

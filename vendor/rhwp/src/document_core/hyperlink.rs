@@ -611,6 +611,35 @@ fn find_link(p: &Paragraph, id: u32) -> Result<(usize, usize), HwpError> {
         .ok_or_else(|| invalid("하이퍼링크 필드를 찾을 수 없습니다"))
 }
 
+/// [hwpx-cowork] HTML import uses the same raw marker axis as ordinary link
+/// insertion. Resource remapping assigns unique IDs after all nested tables
+/// have been parsed; ID zero here is an import-local placeholder only.
+pub(crate) fn imported_html_hyperlink(p: &mut Paragraph, start: usize, end: usize, uri: &str) -> Result<(), HwpError> {
+    if start >= end || end > p.text.chars().count() { return Ok(()); }
+    let command = destination_command(uri)?;
+    let positions = p.control_text_positions();
+    let index = p.controls.iter().enumerate().position(|(i, _)| {
+        p.field_ranges.iter().find(|r| r.control_idx == i)
+            .map_or(positions[i], |r| r.start_char_idx) > start
+    }).unwrap_or(p.controls.len());
+    let end_raw = raw_boundary(p, end);
+    let start_raw = raw_boundary(p, start);
+    shift_axis(p, end_raw, 8)?;
+    shift_axis(p, start_raw, 8)?;
+    for r in &mut p.field_ranges { if r.control_idx >= index { r.control_idx += 1; } }
+    p.controls.insert(index, Control::Field(Field {
+        field_type: FieldType::Hyperlink, command, ctrl_id: tags::FIELD_HYPERLINK,
+        field_id: 0, ..Default::default()
+    }));
+    p.ctrl_data_records.resize(p.controls.len() - 1, None);
+    p.ctrl_data_records.insert(index, None);
+    p.field_ranges.push(FieldRange {start_char_idx: start, end_char_idx: end, control_idx: index, ..Default::default()});
+    p.field_ranges.sort_by_key(|r| (r.start_char_idx, r.control_idx));
+    p.control_mask |= 1 << 3;
+    p.has_para_text = true;
+    Ok(())
+}
+
 fn raw_boundary(p: &Paragraph, offset: usize) -> u32 {
     p.char_offsets
         .get(offset)

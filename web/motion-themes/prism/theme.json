@@ -1,0 +1,54 @@
+{
+  "id": "prism",
+  "name": "글래스 프리즘",
+  "category": "글래스",
+  "accent": "#3b82f6",
+  "description": "프로스트 유리 덮개와 굴절 광선이 문서를 스칩니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 프리즘 유리 광선",
+        "reject": "펼침 · 프로스트 용해",
+        "fail": "펼침 · 굴절 경고 틀"
+      },
+      "replace": {
+        "apply": "바꿈 · 프리즘 유리 광선",
+        "reject": "바꿈 · 프로스트 용해",
+        "fail": "바꿈 · 굴절 경고 틀"
+      },
+      "edit": {
+        "apply": "편집 · 프리즘 유리 광선",
+        "reject": "편집 · 프로스트 용해",
+        "fail": "편집 · 굴절 경고 틀"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "prism",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

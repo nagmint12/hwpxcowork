@@ -60,17 +60,9 @@ export function installAgentRoutes(ctx) {
       registry.send(handle, 'hello', { user: req.user.name, session, server: pkg?.version ?? null });
       let requests = [];
       try { requests = service.agentSnapshot(req.user); } catch (e) { console.error('[agents] snapshot 실패:', e.message); }
-      const orchestrationReady = () => {
-        try { return service.orchestration?.readyTasks(req.user, { agent, client, channel }) || []; }
-        catch { return []; } // 새 기능 저장 오류가 기존 단일 AI 채널까지 끊지 않게 한다.
-      };
-      registry.send(handle, 'snapshot', { requests, orchestrationReady: orchestrationReady() });
+      registry.send(handle, 'snapshot', { requests });
       timer = setInterval(() => {
         if (!registry.comment(handle, 'ping')) { cleanup(); return; }
-        try {
-          const ready = orchestrationReady();
-          if (ready.length) registry.send(handle, 'snapshot', { orchestrationReady: ready });
-        } catch { /* 문서 권한·저장 오류는 다음 알림 주기에 다시 확인 */ }
       }, PING_MS);
       timer.unref?.();
       if (res.destroyed || res.writableEnded) cleanup();

@@ -36,6 +36,24 @@ pub(super) fn reference(
     (number, text, style, control_index, width)
 }
 
+/// [hwpx-cowork] 2026-12-01 줄·틀: 본문 각주·미주 표지 하나의 전진 폭(px) — 그리기(`reference`)와 줄 채우기(composer
+/// `push_note_marker_controls`)가 이 한 셈을 읽는다. 글자 모양은 그리기처럼 표지 자리의 글자 모양(`control_style`).
+/// 근거: 한/글 2022 는 표지 폭만큼 줄을 채운다(사용자 문서 mwu2xx1g9127bb 구역 3 문단 74·215, 합성 notew5).
+pub(crate) fn note_marker_advance_px(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    control_index: usize,
+) -> Option<f64> {
+    let control = para.controls.get(control_index)?;
+    let number = match control {
+        Control::Footnote(note) => note.number,
+        Control::Endnote(note) => note.number,
+        _ => return None,
+    };
+    let style = control_style(Some(para), styles, control_index, &TextStyle::default());
+    Some(reference(Some(control), number, style, control_index).4)
+}
+
 pub(super) fn leading(
     para: &Paragraph,
     styles: &ResolvedStyleSet,

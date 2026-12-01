@@ -686,6 +686,11 @@ pub struct BorderFill {
     pub fill: Fill,
     /// 3차원 효과 (HWPX borderFill@threeD)
     pub three_d: bool,
+    /// [hwpx-cowork] 자동으로 나뉜 표의 경계선 설정 (HWPX borderFill@breakCellSeparateLine).
+    /// 2026-11-23: 파서가 읽지 않고 저장이 0 으로 고정해 HWPX 를 열어 저장할 때·클립보드로 옮길 때
+    /// 값이 사라졌다(한/글 2022 클립보드 문서모델은 `bc` 로 싣는다). HWP5 이진 속성의 비트는 확인하지
+    /// 못해 HWPX·문서모델 사이에서만 보존한다.
+    pub break_cell_separate_line: bool,
 }
 
 /// 중심선 방향 (HWPX borderFill@centerLine)

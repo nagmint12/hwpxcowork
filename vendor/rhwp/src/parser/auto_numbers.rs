@@ -140,6 +140,88 @@ fn assign_auto_numbers_with_source(
             );
         }
     }
+    resolve_crossref_displays(doc);
+}
+
+/// [hwpx-cowork] 2026-12-01 줄 시작 2: 결과 글이 빈 상호 참조 필드(CROSSREF, RefType TARGET_TABLE · RefContentType
+/// OBJECT_TYPE_NUMBER, Command `?#<대상 표 id>;…`)에 대상 표 캡션의 번호를 조판 전용 표시 글로 둔다
+/// (`Field::layout_crossref_display`). 한/글 2022 는 열 때 그 번호를 계산해 그 줄 폭에 넣는다 — 사용자 문서 mwrkaod594e281
+/// 구역 3 문단 54(빈 필드 하나, 대상 = 뒤 표): 한/글 줄 시작 0·87·164·231·292, 그 필드에 번호 글만 넣은 사본의 엔진 줄 시작이
+/// 같음(넣기 전 0·87·166·230·291). 한/글 재저장(12.0.0.3146)도 그 번호를 글로 써 넣는다(변경 추적 켠 문서는 넣음 표지로) —
+/// 여기서는 모델·저장 글을 바꾸지 않는다(편집기 내보내기가 사용자 고침으로 서버에 올리면 안 되므로 그리기·줄 채우기만).
+/// 대상 표를 못 찾거나 캡션 번호가 없으면 종전처럼 빈 채로 둔다. 결과 글이 있는 필드는 그 글 그대로(다시 계산하지 않음).
+pub(crate) fn resolve_crossref_displays(doc: &mut Document) {
+    use crate::model::control::{Control, FieldType};
+    use crate::model::paragraph::Paragraph;
+    use std::collections::HashMap;
+
+    fn caption_number(caption: &Option<crate::model::shape::Caption>) -> Option<String> {
+        caption.as_ref()?.paragraphs.iter().flat_map(|p| p.controls.iter()).find_map(|c| match c {
+            Control::AutoNumber(an) if an.number_type == AutoNumberType::Table => Some(crate::renderer::format_number(
+                an.assigned_number,
+                crate::renderer::NumberFormat::from_hwp_format(an.format),
+            )),
+            _ => None,
+        })
+    }
+    fn collect(paras: &[Paragraph], out: &mut HashMap<u32, String>) {
+        for para in paras {
+            for control in &para.controls {
+                if let Control::Table(table) = control {
+                    if table.common.instance_id != 0 {
+                        if let Some(number) = caption_number(&table.caption) {
+                            out.entry(table.common.instance_id).or_insert(number);
+                        }
+                    }
+                    for cell in &table.cells {
+                        collect(&cell.paragraphs, out);
+                    }
+                }
+            }
+        }
+    }
+    fn target_id(field: &crate::model::control::Field) -> Option<u32> {
+        let xml = field.raw_parameters_xml.as_deref()?;
+        if !xml.contains(">TARGET_TABLE<") || !xml.contains(">OBJECT_TYPE_NUMBER<") {
+            return None;
+        }
+        let rest = field.command.strip_prefix("?#")?;
+        rest.split(';').next()?.trim().parse().ok()
+    }
+    fn apply(paras: &mut [Paragraph], numbers: &HashMap<u32, String>) {
+        for para in paras {
+            let empty: Vec<usize> = para
+                .field_ranges
+                .iter()
+                .filter(|range| range.start_char_idx == range.end_char_idx)
+                .map(|range| range.control_idx)
+                .collect();
+            for (index, control) in para.controls.iter_mut().enumerate() {
+                match control {
+                    Control::Field(field) if field.field_type == FieldType::CrossRef => {
+                        field.layout_crossref_display = empty
+                            .contains(&index)
+                            .then(|| target_id(field))
+                            .flatten()
+                            .and_then(|id| numbers.get(&id).cloned());
+                    }
+                    Control::Table(table) => {
+                        for cell in &mut table.cells {
+                            apply(&mut cell.paragraphs, numbers);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut numbers = HashMap::new();
+    for section in &doc.sections {
+        collect(&section.paragraphs, &mut numbers);
+    }
+    for section in &mut doc.sections {
+        apply(&mut section.paragraphs, &numbers);
+    }
 }
 
 fn assign_auto_numbers_in_controls(

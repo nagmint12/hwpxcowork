@@ -23,10 +23,10 @@ import { parseWorkerArgs, createWorkerAi } from '../scripts/ai-worker.mjs';
 import { main as setupAgent, mcpEntry, entrySurface, guideSurface } from '../scripts/setup-agent.mjs';
 
 const req = (url = '/mcp', headers = {}) => ({ url, headers });
-// 새 연결 'all'(task·read·edit·finish + 사람이 정할 일·변경 요청·멀티에이전트·새 문서)과 예전 연결의 대표 도구
-const V2_MARK = ['task', 'read', 'edit', 'finish', 'list_documents', 'create_document', 'apply_proposal', 'review_change_request', 'claim_orchestration_task'];
+// 새 연결 'all'(task·read·edit·finish + 사람이 정할 일·변경 요청·새 문서)과 예전 연결의 대표 도구
+const V2_MARK = ['task', 'read', 'edit', 'finish', 'list_documents', 'create_document', 'apply_proposal', 'review_change_request'];
 const V1_MARK = ['read_document', 'propose_changes', 'claim_next_request', 'start_request', 'complete_request'];
-const isV2 = (names) => V2_MARK.every((n) => names.includes(n)) && !V1_MARK.some((n) => names.includes(n));
+const isV2 = (names) => V2_MARK.every((n) => names.includes(n)) && !names.some((n) => /orchestration/.test(n)) && !V1_MARK.some((n) => names.includes(n));
 const isV1 = (names) => V1_MARK.every((n) => names.includes(n)) && !['task', 'edit', 'finish'].some((n) => names.includes(n));
 
 test('순수 함수: 연결 종류 고르기 — 기본 새 연결, 예전 연결은 밝힐 때·옛 클라이언트·세션 없는 호출·설정 v1', () => {
@@ -37,7 +37,8 @@ test('순수 함수: 연결 종류 고르기 — 기본 새 연결, 예전 연�
   assert.equal(requestedSurface(req('/mcp?v=2', { 'x-hwpx-mcp': '1' })), 'v1');
   assert.equal(requestedSurface(req('/mcp?v=1', { 'x-hwpx-mcp': '2' })), 'v2');
   assert.equal(requestedSurface(req('/mcp?v=1')), 'v1');
-  assert.equal(requestedSurface(req('/mcp?v=4', { 'x-hwpx-mcp': 'x' })), null, '모르는 값은 밝히지 않은 것');
+  assert.equal(requestedSurface(req('/mcp?v=5', { 'x-hwpx-mcp': 'x' })), null, '모르는 값은 밝히지 않은 것');
+  assert.equal(requestedSurface(req('/mcp?v=4')), null, '없는 판 4 는 밝히지 않은 것');
   assert.equal(isV2Request(req('/mcp?v=2')), true); assert.equal(isV2Request(req()), false, 'isV2Request 는 밝혔는지만 본다(기본은 mcpSurface)');
   // 2) 표: [요청, 설정, clientName, legacyCall] → 연결
   const rows = [
@@ -53,7 +54,6 @@ test('순수 함수: 연결 종류 고르기 — 기본 새 연결, 예전 연�
     [req('/mcp', { 'x-hwpx-mcp': '2' }), cfg1, 'chatgpt', false, 'v2', '설정 v1 이어도 밝힌 새 연결은 그대로'],
     [req(), cfg2, 'hwpx-codex-worker', false, 'v1', '옛 실행기(머리글 없음)'],
     [req(), cfg2, 'hwpx-cowork-bridge', false, 'v1', '옛 브리지(머리글 없음 — 예전 기본)'],
-    [req(), cfg2, 'hwpx-orchestration-codex-1', false, 'v1', '옛 멀티에이전트 작업자'],
     [req('/mcp', { 'x-hwpx-mcp': '2' }), cfg2, 'hwpx-cowork-bridge', false, 'v2', '새 브리지는 밝힌다(X-Hwpx-Mcp: 2)'],
     [req(), cfg2, null, true, 'v1', '세션 없는 한 번짜리 tools/call(옛 길)'],
     [req('/mcp?v=2'), cfg2, null, true, 'v2', '세션 없는 호출도 밝히면 새 연결'],
@@ -83,7 +83,7 @@ test('순수 함수: 브리지 기본 새 연결(bridgeSurface·명령줄)과 �
     assert.equal(parseWorkerArgs(argv, env).mcp, '3', `${provider}: 기본 3`);
     assert.equal(parseWorkerArgs([...argv, '--mcp', '1'], env).mcp, '1', `${provider}: --mcp 1`);
     assert.equal(parseWorkerArgs(argv, { ...env, HWPX_COWORK_MCP: '1' }).mcp, '1', `${provider}: HWPX_COWORK_MCP=1`);
-    assert.throws(() => parseWorkerArgs([...argv, '--mcp', '4'], env), /--mcp.*1.*2.*3/, `${provider}: 잘못된 값`);
+    assert.throws(() => parseWorkerArgs([...argv, '--mcp', '5'], env), /--mcp.*1.*2.*3/, `${provider}: 잘못된 값`);
   }
   // 모델에게 넘기는 값: 구독 CLI 는 mcpSurface, API 는 ai.mcp('v2'|'v1' — server/ai.js normalizeMcp), Google CLI 는 MCP 를 쓰지 않아 받기만 한다
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex'], env), env).mcpSurface, 'v3');
@@ -149,7 +149,7 @@ test('임시 서버(설정 없음 = 운영 기본): 밝히지 않은 연결은 �
   assert.ok(isV2((await conn({ headers: { 'X-Hwpx-Mcp': '2' }, query: '?v=1' })).names));
   assert.ok(isV1((await conn({ headers: { 'X-Hwpx-Mcp': '1' }, query: '?v=2' })).names));
   // 옛 실행기·브리지(머리글을 보내지 않는 이미 배포된 판): clientInfo 'hwpx-…' 는 예전 연결 — 대기열 도구(claim_next_request 등)를 잃지 않는다
-  for (const name of ['hwpx-codex-worker', 'hwpx-claude-code-worker', 'hwpx-codex-guard', 'hwpx-cowork-bridge', 'hwpx-orchestration-codex-1']) {
+  for (const name of ['hwpx-codex-worker', 'hwpx-claude-code-worker', 'hwpx-codex-guard', 'hwpx-cowork-bridge']) {
     assert.ok(isV1((await conn({ name })).names), name);
   }
   // 새 실행기(머리글 X-Hwpx-Mcp: 1 — server/worker.js)도 예전 연결, 새 브리지는 'hwpx-' 라도 밝힌 새 연결

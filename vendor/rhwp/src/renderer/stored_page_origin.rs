@@ -34,7 +34,7 @@ fn paragraph_float_frame_end_hu(paragraph: &Paragraph) -> Option<i64> {
         || table.caption.is_some()
         || table.common.text_wrap != TextWrap::TopAndBottom
         || table.common.vert_rel_to != VertRelTo::Para
-        || table.common.vert_align != VertAlign::Top
+        || table.common.layout_vert_align() != VertAlign::Top
         || table.common.height == 0
         || table.common.height >= 0x8000_0000
         || (table.common.vertical_offset as i32) < 0

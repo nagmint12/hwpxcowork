@@ -166,6 +166,10 @@ pub struct Paragraph {
     /// 병합 전 엔진과 한/글 재저장본은 81쪽 = 한/글). 파일에 실리지 않는 IR 전용 값이다.
     #[serde(skip_serializing)]
     pub layout_source_text_partition: bool,
+    /// [hwpx-cowork] 본문 좌표 복구 때문에 합성으로 표시한 한 줄의 원본
+    /// HWPX 기록이다. 저장 높이·기준선·간격은 파일로 되돌려야 한다.
+    #[serde(skip_serializing)]
+    pub layout_original_body_line: Option<Box<LineSeg>>,
     /// 원고지 구역의 칸 격자. 렌더 정규화본에만 두고 파일·IR로 직렬화하지 않는다.
     /// 있으면 문단 배치가 글자를 칸에 놓는다.
     #[serde(skip_serializing)]
@@ -605,6 +609,11 @@ fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
 }
 
 impl Paragraph {
+    /// [hwpx-cowork] 빈 줄 목록이나 엔진이 합성한 줄만 있는 문단은 한/글의 저장 줄을 갖지 않는다.
+    pub(crate) fn has_no_stored_line_segs(&self) -> bool {
+        self.line_segs.iter().all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+    }
+
     /// 재구성된 본문 축에서 단일 표가 저장 줄의 물리 상자 전체를 소유한다.
     pub(crate) fn rebased_single_table_row(&self) -> bool {
         self.layout_rebased_body_axis
@@ -1196,6 +1205,7 @@ impl Paragraph {
         self.layout_rebased_body_axis = false;
         // [hwpx-cowork] 새 줄 벡터는 원본 줄 나눔이 아니다.
         self.layout_source_text_partition = false;
+        self.layout_original_body_line = None;
         // [#5961] 새로 계산한 줄은 `char_offsets` 와 같은 HWP5 축에서 나온다. 파일에서
         // 읽은 줄에만 붙던 보정폭을 그대로 두면 다음 투영에서 이중으로 더해진다.
         self.hwpx_axis_shift = 0;
@@ -3274,6 +3284,7 @@ impl Paragraph {
             layout_rebased_body_axis: false,
             // [hwpx-cowork] 갈라진 문단의 줄 나눔은 원본 것이 아니다.
             layout_source_text_partition: false,
+            layout_original_body_line: None,
             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
             stored_flow_shifted: false,
             layout_cell_grid: None,

@@ -34,6 +34,7 @@ import { ReviewMenu, readOnlyEntries, type MenuContext, type MenuEntry } from '.
 import { MiniToolbar } from './toolbar';
 import { installTouchSelection } from './touch-selection';
 import { installMobileRuler } from './mobile-view';
+import { offerLocalFontAccess } from './local-font-access';
 import { injectStyle, removeStyle } from './style';
 import * as internals from './internals';
 import {
@@ -83,6 +84,15 @@ const FLASH_MS = 1600;
 const REMOTE_FLASH_MS = 1500;
 /** 푼 자리 기억 상한(넘으면 비움 — 쪽 배치가 바뀌지 않은 채 주석만 수없이 바뀌는 경우) */
 const GEOM_CACHE_MAX = 20000;
+/**
+ * [hwpx-cowork] 2026-11-28 표 칸 안 서술(내 수정·메모·제안)은 specPages 가 표를 품은 본문 문단의 쪽 범위라, 1,000쪽 단일 표에서는
+ * 모두 보이는 쪽 후보가 된다. 자리 기억이 비면(쪽 배치가 바뀜) 칸마다 그 칸이 있는 쪽을 조판하는 getSelectionRectsInCell 을 불러
+ * 바꾼 칸 수만큼 쉼마다 멈췄다(칸 하나 2col 3.5ms · 4열 표 36ms). 지난번에 푼 쪽이 보이는 쪽에서 이만큼 넘게 떨어진 칸 서술은
+ * 지금 풀지 않고 쉬는 동안(LAZY_SLICE_MS 씩) 푼다 — 다 풀면 보이는 쪽이 바뀐 것만 다시 그린다.
+ */
+const LAZY_PAGE_MARGIN = 2;
+const LAZY_SLICE_MS = 8;
+const LAZY_DELAY_MS = 60;
 
 export class CoworkController {
   private services: CommandServices | null = null;
@@ -102,6 +112,13 @@ export class CoworkController {
   private specs: ItemSpec[] | null = null;
   /** 자리 열쇠 → 푼 쪽 사각형(못 그리면 null) — 쪽 배치가 바뀌면(문서 수정·다시 조판) 비운다 */
   private geomCache = new Map<string, Resolved | null>();
+  /** [hwpx-cowork] 2026-11-28 방금 온 'document-mutated' 가 입력기가 보증한 한 문단 글 편집이고, 그 쪽 알림(document-page-invalidated)을 기다린다 */
+  private localTextEdit = false;
+  /** [hwpx-cowork] 2026-11-28 자리 열쇠 → 지난번에 푼 쪽 범위[처음, 끝] — 자리 기억을 비워도 남긴다(칸 서술의 '멀리 있음' 판단에만 쓴다) */
+  private geomPages = new Map<string, [number, number]>();
+  /** [hwpx-cowork] 2026-11-28 보이는 쪽에서 멀어 미뤄 둔 칸 서술(자리 열쇠 → 서술) */
+  private lazySpecs = new Map<string, ItemSpec>();
+  private lazyTimer: ReturnType<typeof setTimeout> | null = null;
   /** 마지막으로 그린 것(보이는 쪽) — 정렬을 다시 하기 전 스크롤 동안 anchors 를 이것으로 낸다 */
   private lastList: OverlayItem[] = [];
   private flash: { rects: SelectionRect[]; until: number } | null = null;
@@ -131,6 +148,8 @@ export class CoworkController {
   private disposed = false;
   readonly perf = {
     relayouts: 0, lastRelayoutMs: 0, lastBuildMs: 0, lastRenderMs: 0, lastDraftMs: 0, lastSelectionMs: 0,
+    /** [hwpx-cowork] 2026-11-28 미룬 칸 서술 수(누적)·쉬는 동안 푼 수(누적)·쪽 하나만 비운 횟수 */
+    lazyDeferred: 0, lazyResolved: 0, pageEvictions: 0, geomClears: {} as Record<string, number>,
     specs: 0, candidates: 0, resolvedTotal: 0,
     /** 마지막 syncToBase(계획 + 트랜잭션 + 되살리기) 시간·그중 계획·트랜잭션 시간·고친 편집 수 */
     syncs: 0, lastSyncMs: 0, lastSyncPlanMs: 0, lastSyncTxMs: 0, lastSyncEdits: 0,
@@ -201,9 +220,9 @@ export class CoworkController {
     const on = (name: string, fn: (p?: unknown, detail?: unknown) => void) => h.events.on(name, (p, detail?: unknown) => { if (!this.disposed) this.timed(`ev:${name}`, () => fn(p, detail)); });
     on('document-view-loaded', () => this.onViewLoaded());
     on('document-mutated', (reason, detail) => this.onMutated(String(reason ?? ''), detail));
-    on('document-layout-refreshed', () => this.onLayout());
-    on('document-page-invalidated', () => this.onLayout());
-    on('document-view-changed', () => this.onLayout());
+    on('document-layout-refreshed', (payload) => this.onLayout(`layout-refreshed:${String((payload as { source?: unknown } | undefined)?.source ?? '')}`));
+    on('document-page-invalidated', (payload) => this.onPageInvalidated(payload));
+    on('document-view-changed', () => this.onLayout('view-changed'));
     on('zoom-changed', () => this.onViewport());
     on('viewport-resize', () => this.onViewport());
     on('viewport-scroll', () => this.onScroll());
@@ -229,6 +248,7 @@ export class CoworkController {
     for (const t of [this.layoutTimer, this.draftTimer, this.selTimer, this.editingTimer, this.editingIdle, this.renderRaf, this.hoverRaf, this.toolbarRaf]) t.cancel();
     if (this.flashTimer) clearTimeout(this.flashTimer);
     if (this.rflashTimer) clearTimeout(this.rflashTimer);
+    if (this.lazyTimer) clearTimeout(this.lazyTimer); // [hwpx-cowork] 2026-11-28
     for (const off of this.disposers.splice(0)) safe('정리', off);
     const g = globalThis as unknown as { __rhwpCoworkMenuHook?: unknown };
     if (g.__rhwpCoworkMenuHook === this.menuHook) delete g.__rhwpCoworkMenuHook;
@@ -278,18 +298,35 @@ export class CoworkController {
   /** 그릴 것의 서술을 다시 만들게(주석·정렬·내 수정·옵션이 바뀜). 푼 쪽 사각형은 자리 열쇠라 그대로 쓴다 */
   private invalidateItems(): void { this.specs = null; }
   /** 쪽 배치가 바뀜(쪽 사각형·문단의 쪽 다시) */
-  private invalidateGeometry(): void { this.geomCache.clear(); this.geo.invalidate(); }
+  private invalidateGeometry(cause = 'other'): void {
+    this.localTextEdit = false; this.geomCache.clear(); this.geo.invalidate();
+    this.perf.geomClears[cause] = (this.perf.geomClears[cause] ?? 0) + 1; // [hwpx-cowork] 2026-11-28 자리 기억을 통째로 비운 까닭(진단)
+  }
+  /**
+   * [hwpx-cowork] 2026-11-28 그 쪽에 그린 자리만 버린다 — 입력기가 '이 쪽만 다시 그림'(page-local, 줄 수 그대로인 한 문단 글 편집)으로
+   * 알린 편집은 다른 쪽의 배치를 바꾸지 않는다(줄 수가 바뀌면 입력기가 쪽 나눔 뒤 'input-handler-resumable-pagination'·
+   * 'document-layout-refreshed' 로 다시 알려 그때 모두 버린다). 1,000쪽 단일 표에서 '내 수정' 표시(바꾼 칸마다 하나)가 표 문단 전체
+   * 쪽 범위라 늘 후보가 되어, 글자마다 모든 표시를 다시 풀었다(칸 하나 = 그 칸이 있는 쪽 조판 한 번).
+   */
+  private invalidateGeometryOnPage(page: number): void {
+    this.perf.pageEvictions++;
+    for (const [k, r] of this.geomCache) {
+      if (r === null || resolvedTouchesPage(r, page)) this.geomCache.delete(k);
+    }
+  }
 
   private onViewLoaded(): void {
     if (!this.geo.ready()) return;
     this.viewReady = true;
-    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry();
+    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry('view-loaded');
     this.overlay.ensureAttached();
     const gen = this.host.currentGeneration();
     if (gen !== this.readyGen) {
+      const firstView = this.readyGen === -1;
       this.readyGen = gen;
       this.emitter.emit('ready', {});
       this.readyResolve();
+      if (firstView && this.services) void offerLocalFontAccess(this.services);
     }
     this.renderRaf();
     this.draftTimer();
@@ -297,8 +334,9 @@ export class CoworkController {
 
   private onSwap(): void {
     this.viewReady = false;
-    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry();
+    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry('swap');
     this.align.resetBaseline();
+    this.geomPages.clear(); this.lazySpecs.clear(); // [hwpx-cowork] 2026-11-28 다른 문서의 자리 범위는 쓰지 않는다
     this.flash = null; this.rflashes = []; this.lastList = [];
     this.editingRequested = false;
     this.overlay.clear(); this.toolbar.hide();
@@ -308,11 +346,11 @@ export class CoworkController {
 
   private onMutated(reason: string, detail?: unknown): void {
     // 미뤄 둔 쪽 나누기가 끝났다는 알림은 새 편집이 아니다(그 편집의 알림은 이미 왔다) — 배치만 다시
-    if (reason === 'input-handler-resumable-pagination') { this.onLayout(); return; }
+    if (reason === 'input-handler-resumable-pagination') { this.onLayout('resumable-pagination'); return; }
     if (this.syncing) {
       // 맞추기(syncToBase)가 고친 것 — 사용자 편집이 아니다: changeSeq·'edited'(호스트 자동 저장·밀어 넣기)·'editing'(남에게 '입력 중')을
       // 내지 않는다. 정렬·강조·내 수정 표시만 다시(syncToBase 가 끝나면 깨끗함으로 둔다)
-      this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry();
+      this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry('sync-mutation');
       this.layoutTimer(); this.draftTimer(); this.selTimer();
       return;
     }
@@ -322,7 +360,15 @@ export class CoworkController {
     const point = hint?.kind === 'text' ? this.geo.fromPosition(hint.position) : null;
     if (point && !point.approx) this.align.invalidateText(point);
     else this.align.invalidate();
-    this.invalidateItems(); this.invalidateGeometry();
+    this.invalidateItems();
+    if (point && !point.approx) {
+      // [hwpx-cowork] 2026-11-28 입력기 afterPageLocalEdit 는 이 알림 바로 뒤에(같은 호출 안에서) 'document-page-invalidated'
+      // { pageIndex, reason: 'text-edit' } 을 낸다 — 그때 그 쪽 자리만 버린다. 오지 않으면(쪽을 모름 → document-changed) 모두 버린다.
+      this.localTextEdit = true;
+      void Promise.resolve().then(() => { if (this.localTextEdit && !this.disposed) this.invalidateGeometry('text-without-page'); });
+    } else {
+      this.invalidateGeometry(`mutated:${reason}`);
+    }
     this.toolbar.hide();
     this.layoutTimer();
     this.draftTimer();
@@ -332,9 +378,22 @@ export class CoworkController {
     this.selTimer();
   }
 
-  private onLayout(): void {
-    this.invalidateGeometry();
+  private onLayout(cause = 'layout'): void {
+    this.invalidateGeometry(cause);
     this.layoutTimer();
+  }
+
+  /** [hwpx-cowork] 2026-11-28 입력기가 한 쪽만 다시 그린 글 편집이면 그 쪽 자리만 버린다(나머지는 onLayout 과 같다) */
+  private onPageInvalidated(payload: unknown): void {
+    const p = payload as { pageIndex?: unknown; reason?: unknown } | null | undefined;
+    const page = p?.pageIndex;
+    if (this.localTextEdit && p?.reason === 'text-edit' && typeof page === 'number' && Number.isInteger(page) && page >= 0) {
+      this.localTextEdit = false;
+      this.invalidateGeometryOnPage(page);
+      this.layoutTimer();
+      return;
+    }
+    this.onLayout(`page-invalidated:${String(p?.reason ?? '')}`);
   }
 
   private onViewport(): void { this.renderRaf(); if (this.toolbar.visible) this.toolbarRaf(); }
@@ -398,7 +457,7 @@ export class CoworkController {
       const [p0, p1] = this.specPages(s);
       if (p1 < lo || p0 > hi) continue;
       n++;
-      const it = this.resolve(s);
+      const it = this.resolve(s, lo, hi);
       if (it) out.push(it);
     }
     this.perf.candidates = n;
@@ -420,16 +479,64 @@ export class CoworkController {
     return [p0, Math.max(p0, p1)];
   }
 
-  private resolve(s: ItemSpec): OverlayItem | null {
+  private resolve(s: ItemSpec, lo = -Infinity, hi = Infinity): OverlayItem | null {
     let r = this.geomCache.get(s.gk);
     if (r === undefined) {
-      if (this.geomCache.size >= GEOM_CACHE_MAX) this.geomCache.clear();
-      r = safe('강조 자리', () => this.resolveGeom(s.geom), null) ?? null;
-      this.geomCache.set(s.gk, r);
-      this.perf.resolvedTotal++;
+      // [hwpx-cowork] 2026-11-28 지난번 자리가 보이는 쪽에서 먼 칸 서술은 쉬는 동안 푼다(LAZY_PAGE_MARGIN 주석)
+      const hint = geomInCell(s.geom) ? this.geomPages.get(s.gk) : undefined;
+      if (hint && (hint[1] < lo - LAZY_PAGE_MARGIN || hint[0] > hi + LAZY_PAGE_MARGIN)) {
+        if (!this.lazySpecs.has(s.gk)) { this.lazySpecs.set(s.gk, s); this.perf.lazyDeferred++; }
+        this.scheduleLazy();
+        return null;
+      }
+      r = this.resolveNow(s);
     }
     if (!r) return null;
     return { ...s.item, rects: r.rects, band: r.band, point: r.point };
+  }
+
+  /** 자리를 지금 풀어 기억한다(지난번 쪽 범위도 남김) */
+  private resolveNow(s: ItemSpec): Resolved | null {
+    if (this.geomCache.size >= GEOM_CACHE_MAX) this.geomCache.clear();
+    const r = safe('강조 자리', () => this.resolveGeom(s.geom), null) ?? null;
+    this.geomCache.set(s.gk, r);
+    this.lazySpecs.delete(s.gk);
+    this.perf.resolvedTotal++;
+    const span = r ? resolvedPageSpan(r) : null;
+    if (span) {
+      if (this.geomPages.size >= GEOM_CACHE_MAX) this.geomPages.clear();
+      this.geomPages.set(s.gk, span);
+    }
+    return r;
+  }
+
+  /** [hwpx-cowork] 2026-11-28 미룬 칸 서술을 쉬는 동안 조금씩 푼다 — 다 풀면 보이는 쪽에 걸친 것이 있을 때만 다시 그린다 */
+  private scheduleLazy(): void {
+    if (this.lazyTimer || this.disposed) return;
+    this.lazyTimer = setTimeout(() => {
+      this.lazyTimer = null;
+      if (this.disposed || !this.viewReady) return;
+      // 정렬·배치를 다시 하는 중이면(relayout 이 곧 온다) 그 뒤로 미룬다
+      if (this.layoutTimer.pending()) { this.scheduleLazy(); return; }
+      this.timed('lazy', () => {
+        const t0 = performance.now();
+        const pages = this.geo.visiblePages();
+        let lo = Infinity; let hi = -Infinity;
+        for (const p of pages) { if (p < lo) lo = p; if (p > hi) hi = p; }
+        let show = false;
+        for (const [gk, s] of this.lazySpecs) {
+          if (performance.now() - t0 > LAZY_SLICE_MS) break;
+          this.lazySpecs.delete(gk);
+          if (this.geomCache.has(gk)) continue;
+          const r = this.resolveNow(s);
+          this.perf.lazyResolved++;
+          const span = r ? resolvedPageSpan(r) : null;
+          if (span && span[1] >= lo && span[0] <= hi) show = true;
+        }
+        if (show) this.renderRaf();
+      });
+      if (this.lazySpecs.size) this.scheduleLazy();
+    }, LAZY_DELAY_MS);
   }
 
   /** 편집기 자리 → 쪽 사각형 */
@@ -1085,7 +1192,7 @@ export class CoworkController {
   /**
    * 편집기 글을 setBase 로 준 기준 글로 맞춘다 — 다시 열지 않고 바뀐 문단만 고친다(캐럿·선택·스크롤 그대로).
    *  1) 계획(align.syncPlan — 편집 전 문서): 짝 문단·칸 글이 정확히 다르면 글자 차이 조각만, 편집기에만 있는 글 문단은 지움, 기준에만 있는
-   *     글 문단은 앞 짝 문단 뒤에 넣음. 못 하면(표 격자·칸 지도·표/개체 문단 등) STRUCTURE 로 아무것도 고치지 않는다. 고칠 것이 없으면 트랜잭션 없음.
+   *     글 문단은 앞 짝 문단 뒤에 넣음. 못 하면(표 격자·칸 지도·표/개체 문단 등) 로 아무것도 고치지 않는다. 고칠 것이 없으면 트랜잭션 없음.
    *  2) 트랜잭션 하나('cowork:sync', deferPagination): 문서 뒤쪽부터 고치고 → 고친 문단 글·구역 문단 수를 기준과 견줘 다르면 던져 롤백(ERROR) →
    *     커서를 옮긴 자리로(studio 가 트랜잭션 뒤 그 자리로 커서를 다시 옮기므로 고친 문서에서 유효해야 한다). 양식 모드(읽기 전용)는 스냅샷 작업을
    *     버리므로 그동안만 InputHandler 를 normal 로.
@@ -1146,7 +1253,7 @@ export class CoworkController {
       });
     } catch (err) {
       // studio 가 트랜잭션 전 문서로 되돌렸다(스냅샷) — 정렬만 다시
-      this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry(); this.layoutTimer();
+      this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry('sync'); this.layoutTimer();
       const code = (err as { code?: string })?.code;
       console.warn('[cowork] syncToBase 실패(문서는 그대로):', err);
       return none(code === 'DOCUMENT_RELEASED' ? 'READONLY' : 'ERROR', String((err as Error)?.message ?? err));
@@ -1155,7 +1262,7 @@ export class CoworkController {
       this.syncing = false;
     }
     const t2 = performance.now();
-    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry();
+    this.align.invalidate(); this.invalidateItems(); this.invalidateGeometry('sync');
     safe('되돌리기 기록', () => { internals.clearHistory(ih, services.wasm); services.eventBus.emit('command-state-changed'); });
     safe('캐럿', () => internals.restoreSelection(ih, anchor, focus));
     if (scroll && sc) safe('스크롤', () => this.restoreScroll(sc, scroll));
@@ -1466,7 +1573,7 @@ export class CoworkController {
     const t0 = performance.now();
     for (;;) {
       await nextFrame(); await nextFrame();
-      const busy = this.layoutTimer.pending() || this.draftTimer.pending() || this.selTimer.pending() || this.renderRaf.pending();
+      const busy = this.layoutTimer.pending() || this.draftTimer.pending() || this.selTimer.pending() || this.renderRaf.pending() || this.lazyTimer !== null; // [hwpx-cowork] 2026-11-28 미룬 칸 서술도
       if (!busy || performance.now() - t0 > 8000) return;
       await sleep(40);
     }
@@ -1572,6 +1679,33 @@ function firstRect(it: OverlayItem): SelectionRect | null {
 }
 
 /** 자리 열쇠(같은 자리면 같은 쪽 사각형) */
+/** [hwpx-cowork] 2026-11-28 서술 자리가 표 칸·캡션·글상자 안인가(specPages 가 바깥 본문 문단 쪽 범위로만 거르는 것) */
+function geomInCell(g: Geom): boolean {
+  switch (g.t) {
+    case 'range': return !!g.a.cell;
+    case 'band': case 'caret': case 'after': return !!g.p.cell;
+    default: return false;
+  }
+}
+
+/** [hwpx-cowork] 2026-11-28 푼 자리가 걸친 쪽 범위[처음, 끝](없으면 null) */
+function resolvedPageSpan(r: Resolved): [number, number] | null {
+  let lo = Infinity; let hi = -Infinity;
+  const see = (p: number) => { if (p < lo) lo = p; if (p > hi) hi = p; };
+  if (r.point) see(r.point.pageIndex);
+  for (const x of r.rects) see(x.pageIndex);
+  if (r.band) for (const x of r.band) see(x.pageIndex);
+  return lo <= hi ? [lo, hi] : null;
+}
+
+/** [hwpx-cowork] 2026-11-28 푼 자리(사각형·띠·점)가 그 쪽에 걸치는가 */
+function resolvedTouchesPage(r: Resolved, page: number): boolean {
+  if (r.point && r.point.pageIndex === page) return true;
+  for (const x of r.rects) if (x.pageIndex === page) return true;
+  if (r.band) for (const x of r.band) if (x.pageIndex === page) return true;
+  return false;
+}
+
 function geomKey(g: Geom): string {
   const pt = (p: CurPara & { offset?: number }): string => `${p.sec}.${p.para}${p.cell ? `.${p.cell.ci}.${p.cell.cell}.${p.cell.cpara}` : ''}${p.offset != null ? `@${p.offset}` : ''}`;
   switch (g.t) {

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { nextTutorialId, tutorialNavigation } from '../web/tutorial-navigation.js';
 
 test('튜토리얼 마지막은 다음 항목으로 이어지고 관리자 참고 문서는 마지막이다', () => {
-  // 2026-11-12: AI 작업 튜토리얼을 앞에, 한/글 편집 기능 소개(overview·clipboard)는 AI 튜토리얼 뒤로
-  const ids = ['report', 'ai-work', 'ai-requests', 'ai-connect', 'ai-advanced', 'overview', 'clipboard', 'admin'];
+  // 기본 메뉴의 AI 실습 여섯 개를 마친 뒤 편집 기능 소개와 관리자 참고로 이어진다.
+  const ids = ['report', 'ai-work', 'motion-themes', 'ai-requests', 'ai-connect', 'ai-advanced', 'overview', 'clipboard', 'admin'];
   for (let i = 0; i < ids.length; i++) assert.equal(nextTutorialId(ids[i]), ids[i + 1] || null);
   assert.equal(nextTutorialId('unknown'), null);
 });

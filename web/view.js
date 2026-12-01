@@ -222,8 +222,11 @@ export const DETAIL_TABS = Object.freeze(['ai', 'review', 'cr', 'change', 'attac
  * @param o { view, realtime, activeCrs(진행 중 변경 요청 수) }
  */
 export function panelTabIds(o = {}) {
-  if (o.view === 'detail') return [...DETAIL_TABS];
-  const out = ['ai', 'review'];
+  // o.chat: 문서 대화 탭(2026-11-29 — chat.js) — 서버가 features.chat 을 알려 주고 체험 문서가 아닐 때만.
+  // 2026-11-30 사용자 지시 'AI 작업이 먼저이고 대화는 뒤로': AI 작업 탭 바로 뒤(그 전에는 맨 앞) — office 탭(genoffice-view.js)과 같은 차례
+  const withChat = (ids) => (o.chat ? ids.flatMap((id) => (id === 'ai' ? ['ai', 'chat'] : [id])) : ids);
+  if (o.view === 'detail') return withChat([...DETAIL_TABS]);
+  const out = withChat(['ai', 'review']);
   if (!o.realtime && Number(o.activeCrs) > 0) out.push('cr');
   return out;
 }
@@ -327,17 +330,29 @@ export function liveGroupLabel(g) {
 export const READONLY_TIP = '이 문서의 수정 권한이 없습니다(문서 설정). 메모·AI 요청은 됩니다';
 export const LIVE_TIP = '실시간 수정 — 친 글은 잠시 쉬면 곧바로 공유 문서에 들어가 다른 사람 화면에 1~2초 안에 보입니다(승인 없음). '
   + '되돌리기(Ctrl+Z)는 다른 사람의 고침이 이 편집기에 들어온 뒤에 친 내 글만 되돌립니다.';
+// (2026-11-27) 실시간 저장 켬/끔 — 칩 왼쪽 스위치·저장 상태 창 단추(web/editor.js setLivePaused, 이 사람·이 문서마다 브라우저에 기억)
+export const LIVE_PAUSED_TIP = '실시간 저장 꺼짐 — 고친 글은 이 창에만 있고 공유 문서에 올라가지 않습니다. 함께 편집하는 사람에게 내 글이 바로 보이지 않고, '
+  + '올리지 않은 글이 있는 동안에는 다른 사람의 고침도 이 창에 들어오지 않습니다. Ctrl+S(저장)로 지금 올리고, 문서를 떠나거나 닫을 때도 올립니다';
+export const LIVE_SWITCH_TIP = Object.freeze({
+  on: '실시간 저장 켬 — 누르면 끕니다(큰 문서에서 편집마다 올리는 것을 멈춤, Ctrl+S로 저장)',
+  off: '실시간 저장 꺼짐 — 누르면 켜고 쌓인 편집을 올립니다',
+});
 /**
- * 실시간·읽기 전용 칩: { text, cls, tip, retry? }.
- * st = { ready, readOnly, error, pushing, dirty, savedAt(시각 글 'HH:MM' 또는 '') }
+ * 실시간·읽기 전용 칩: { text, cls, tip, retry?, label? }(label = 상단 칩 짧은 글 — 없으면 cls 의 기본 글).
+ * st = { ready, readOnly, error, pushing, dirty, paused(실시간 저장 꺼짐), savedAt(시각 글 'HH:MM' 또는 '') }
  */
 export function liveChip(st = {}) {
   if (!st.ready) return { text: '편집기 준비 중…', cls: 'idle', tip: '' };
   if (st.readOnly) return { text: '읽기 전용', cls: 'readonly', tip: READONLY_TIP };
-  if (st.error) return { text: '보내지 못함 —', cls: 'error', retry: true, tip: `${st.error} — 잠시 뒤 저절로 다시 보냅니다(5·10·15초). 이 창의 글은 그대로 있습니다` };
+  if (st.error) return { text: '보내지 못함 —', cls: 'error', retry: true, tip: `${st.error} — ${st.paused ? '실시간 저장이 꺼져 있어도 ' : ''}잠시 뒤 저절로 다시 보냅니다(5·10·15초). 이 창의 글은 그대로 있습니다` };
   // (2026-11-03) 큰 붙여넣기·지우기는 서버가 넣는 동안 진행을 알려 온다(server/live.js) — 이 창의 글은 그대로, 끝나면 '저장됨'
   if (st.pushing && st.progress?.total) return { text: `반영 중 ${st.progress.done}/${st.progress.total}`, cls: 'saving', tip: '고친 문단을 공유 문서에 넣고 있습니다. 이 창의 글은 그대로 있고, 끝나면 저장됨으로 바뀝니다' };
-  if (st.pushing || st.dirty) return { text: '보내는 중…', cls: 'saving', tip: LIVE_TIP };
+  if (st.pushing) return { text: '보내는 중…', cls: 'saving', tip: st.paused ? LIVE_PAUSED_TIP : LIVE_TIP };
+  if (st.paused) {
+    if (st.dirty) return { text: '실시간 저장 꺼짐 · 저장 안 됨', label: '실시간 저장 꺼짐 · 저장 안 됨', cls: 'paused dirty', tip: LIVE_PAUSED_TIP };
+    return { text: `실시간 저장 꺼짐${st.savedAt ? ` · 저장됨 ${st.savedAt}` : ''}`, label: '실시간 저장 꺼짐', cls: 'paused', tip: LIVE_PAUSED_TIP };
+  }
+  if (st.dirty) return { text: '보내는 중…', cls: 'saving', tip: LIVE_TIP };
   return { text: `실시간 · 저장됨${st.savedAt ? ` ${st.savedAt}` : ''}`, cls: 'saved live', tip: LIVE_TIP };
 }
 export const EXPORT_LABEL = Object.freeze({ final: '보이는 그대로 + 메모', tracked: '변경 추적 포함 + 메모' });

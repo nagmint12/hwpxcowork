@@ -19,6 +19,81 @@ const BOUNDARY_TOLERANCE_HU: i64 = 2;
 const CONTRADICTION_MIN_COLUMN_HU: i64 = 96;
 
 impl Table {
+    /// [hwpx-cowork] 2026-11-26 Axis: 한/글 2022 열 경계 계산 규칙(칸 최소 폭을 지키는
+    /// 열 경계 — 한/글 저장 결과와 같은 규칙).
+    ///
+    /// HWPX 표의 열 경계 `B[0..=col_count]`(HWPUNIT)을 단조 증가 하한으로 구한다.
+    /// - `B[0] = spacing`(`cell_spacing`), `min_step = if no_adjust { 1 } else { 100 }`
+    /// - `col_end = 1..=col_count`:
+    ///   - 초기 하한 `pos = next_min`(첫 열 `min_step + spacing`, 이후 `B[col_end - 1] + min_step`)
+    ///   - `col + col_span == col_end` 인 모든 칸에 대해:
+    ///     `min_cell_w = max(min_step, eff_pad_left + eff_pad_right + 283)` (칸 최소 폭 여유 283 HU)
+    ///     `w = max(cell.width as i32 as i64, min_cell_w)` (0·음수 폭도 `min_cell_w` 적용)
+    ///     `pos = max(pos, B[col] + w + spacing)`
+    ///   - `B[col_end] = pos`, `next_min = pos + min_step`
+    /// - 표 전체 폭 = `B[col_count]`, 칸 `(col, span)` x = `B[col]`, 폭 = `B[col + span] - B[col] - spacing`.
+    /// - 한/글 2022(12.0.0.3146) 실측 프로브 b0~b8(모순 동합·이합·낡은 sz·cellSpacing·noAdjust·겹침 병합) 0 HU 일치.
+    pub(crate) fn hancom_column_boundaries_hu(&self) -> Option<Vec<i64>> {
+        match self.hancom_column_boundaries_hu_with_storage(&crate::storage::Unbounded) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    }
+
+    pub(crate) fn hancom_column_boundaries_hu_with_storage<S: Storage>(
+        &self,
+        storage: &S,
+    ) -> Result<Option<Vec<i64>>, S::Error> {
+        const MIN_CONTENT_WIDTH_HU: i64 = 283;
+        let n = usize::from(self.col_count);
+        if n == 0 || self.cell_spacing < 0 || self.cells.is_empty() {
+            return Ok(None);
+        }
+        let spacing = i64::from(self.cell_spacing);
+        let no_adjust = (self.attr | self.raw_table_record_attr) & 0x08 != 0;
+        let min_step: i64 = if no_adjust { 1 } else { 100 };
+
+        let mut ending_at: Vec<Vec<(usize, i64)>> = storage.vec(n + 1)?;
+        ending_at.resize_with(n + 1, Vec::new);
+        let mut any_valid = false;
+        for cell in &self.cells {
+            if cell.col_span == 0 {
+                continue;
+            }
+            let start = usize::from(cell.col);
+            let end = start.saturating_add(usize::from(cell.col_span));
+            if end > n {
+                continue;
+            }
+            let pad = cell.effective_padding(&self.padding);
+            let min_cell_w =
+                (i64::from(pad.left) + i64::from(pad.right) + MIN_CONTENT_WIDTH_HU).max(min_step);
+            let raw_w = i64::from(cell.width as i32);
+            let w = raw_w.max(min_cell_w);
+            storage.push(&mut ending_at[end], (start, w))?;
+            any_valid = true;
+        }
+        if !any_valid {
+            return Ok(None);
+        }
+
+        let mut bounds = storage.filled(n + 1, 0i64)?;
+        bounds[0] = spacing;
+        let mut next_min = min_step + spacing;
+        for end in 1..=n {
+            let mut pos = next_min;
+            for &(start, w) in &ending_at[end] {
+                let candidate = bounds[start] + w + spacing;
+                if candidate > pos {
+                    pos = candidate;
+                }
+            }
+            bounds[end] = pos;
+            next_min = pos + min_step;
+        }
+        Ok(Some(bounds))
+    }
+
     /// 저장 칸 폭 등식이 서로 모순되는 표에서 하한 해로 푼 열 경계(HU, `col_count + 1` 개).
     ///
     /// 0번 경계는 0, 마지막 경계는 표 폭에서 바깥 간격을 뺀 값이다. 다음이면 `None`:

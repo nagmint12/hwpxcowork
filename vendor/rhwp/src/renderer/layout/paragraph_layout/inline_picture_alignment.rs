@@ -6,7 +6,89 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{hwpunit_to_px, layout::LayoutEngine};
 
 impl LayoutEngine {
-    pub(super) fn inline_picture_top(
+    /// [hwpx-cowork] 2026-11-26 R6C: 줄 위 덧붙임(px) — 줄 격자가 정하는 값. 한/글은 글자처럼 개체를
+    /// `문단 위 + vertpos + 기준선 + 줄 − 개체 기준점`에 놓고, 줄 맞히기(캐럿 자리: 줄 위 = vertpos)와 글자도 같은
+    /// 자리를 쓴다(한/글 2022 쪽 그림 잉크: r6cgrid 격자 줄 글자 +7px = 550HU, r6cvpos 고정 3000 기준·위·가운데·아래 152·142·145·148px =
+    /// 991·159·399·638HU). 줄 위끝(vpos)·줄 높이·다음 줄 전진은 바꾸지 않는다 — 덧붙임은 줄 안 내용의 자리다.
+    /// 값의 출처: 격자 조판이 지은 줄(`grid_spacing` 이 있는 구성)은 그 조판이 정한 값, 한/글 저장 줄은 같은 식(`grid::line_cell`)을
+    /// 저장 줄 높이·간격·기준선과 구역 격자로, 엔진이 지었으나 격자를 맞추지 않은 줄은 격자 없이(호환 adjustVertPosOfLine 몫만).
+    /// 본문 단만(표 칸·글상자·머리말·각주는 확인 안 함).
+    pub(super) fn line_top_extra_px(
+        &self,
+        composed: &crate::renderer::composer::ComposedParagraph,
+        para: Option<&Paragraph>,
+        style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
+        styles: &ResolvedStyleSet,
+        comp_line: &crate::renderer::composer::ComposedLine,
+        line_idx: usize,
+    ) -> f64 {
+        use crate::renderer::typeset::paragraph::grid::{LineGridLine, LineGridRule};
+        if composed.grid_spacing.is_some() {
+            return composed
+                .line_top_extra
+                .get(line_idx)
+                .map_or(0.0, |&extra| hwpunit_to_px(extra, self.dpi));
+        }
+        let Some(style) = style else {
+            return 0.0;
+        };
+        let stored = para.is_some_and(|p| {
+            !p.has_no_stored_line_segs()
+                && p.line_segs.get(line_idx).is_some_and(|seg| {
+                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && seg.line_height == comp_line.line_height
+                        && seg.line_spacing == comp_line.line_spacing
+                })
+        });
+        let grid = if stored { self.section_line_grid_hu() } else { 0 };
+        let rule = LineGridRule::for_paragraph(grid, styles.flow_options, Some(style));
+        if rule.is_inert() || comp_line.line_height <= 0 {
+            return 0.0;
+        }
+        // [hwpx-cowork] 2026-11-28 줄 메트릭 K8: 줄 메트릭 들머리(K5m)로 — 결과 그대로.
+        let cell = crate::renderer::composer::line_spacing::advance(
+            rule,
+            LineGridLine::of_style(
+                comp_line.line_height,
+                comp_line.line_spacing,
+                comp_line.baseline_distance,
+                style,
+                self.dpi,
+            ),
+        );
+        hwpunit_to_px(cell.top_extra, self.dpi)
+    }
+
+    /// [hwpx-cowork] X2: caret line origin reads a grid origin even for an independent
+    /// blank paragraph. Its existing line metrics feed `grid::line_cell`;
+    /// the returned offset is for the caret, with no change to line advance.
+    pub(super) fn standalone_empty_grid_offset(
+        &self,
+        para: Option<&Paragraph>,
+        style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
+        flow: crate::model::compatibility::FlowOptions,
+        height: f64,
+        spacing: f64,
+        baseline: f64,
+    ) -> f64 {
+        use crate::renderer::typeset::paragraph::grid::{LineGridLine, LineGridRule};
+
+        let Some(style) = style else { return 0.0 };
+        let rule = LineGridRule::for_paragraph(self.section_line_grid_hu(), flow, Some(style));
+        if rule.grid <= 0
+            || rule.adjust_vert_pos
+            || height <= 0.0
+            || !para.is_some_and(|p| p.text.is_empty() && p.controls.is_empty())
+        {
+            return 0.0;
+        }
+        let hu = |px| crate::renderer::px_to_hwpunit(px, self.dpi);
+        let line = LineGridLine::of_style(hu(height), hu(spacing), hu(baseline), style, self.dpi);
+        // [hwpx-cowork] 2026-11-28 줄 메트릭 K8: 줄 메트릭 들머리(K5m)로 — 결과 그대로.
+        hwpunit_to_px(crate::renderer::composer::line_spacing::advance(rule, line).top_extra, self.dpi)
+    }
+
+    pub(in crate::renderer::layout) fn inline_picture_top(
         &self,
         para: Option<&Paragraph>,
         styles: &ResolvedStyleSet,
@@ -17,7 +99,14 @@ impl LayoutEngine {
     ) -> f64 {
         // 줄 구성에 제공한 상자로 정렬한다. Paper/Page 비율의 인쇄 크기로
         // 다시 계산하면 저장 줄의 기준선과 서로 다른 크기를 빼게 된다.
-        let box_height = self.inline_picture_box_height(picture);
+        let box_height = if styles.flow_options.bottom_object_baseline {
+            hwpunit_to_px(
+                crate::renderer::composer::inline_picture_occupied_size_hu(picture).1,
+                self.dpi,
+            )
+        } else {
+            self.inline_picture_box_height(picture)
+        };
         self.inline_object_top(para, styles, line_offsets, line_y, baseline, box_height)
     }
 
@@ -56,7 +145,7 @@ impl LayoutEngine {
         top
     }
 
-    fn inline_object_top(
+    pub(super) fn inline_object_top(
         &self,
         para: Option<&Paragraph>,
         styles: &ResolvedStyleSet,
@@ -70,8 +159,14 @@ impl LayoutEngine {
         let alignment = para
             .and_then(|p| styles.para_styles.get(p.para_shape_id as usize))
             .map_or(0, |style| style.vertical_alignment);
-        let ascent_ratio = crate::renderer::composer::inline_picture_ascent_ratio(alignment);
-        let baseline = if baseline > 0.0 {
+        // [hwpx-cowork] X1: 글자처럼 개체 기준점. 기본 정렬에서는
+        // 개체 하단 호환 비트가 차지 상자의 기준점을 85%에서 100%로 바꾼다.
+        let ascent_ratio = if alignment == 0 && styles.flow_options.bottom_object_baseline {
+            1.0
+        } else {
+            crate::renderer::composer::inline_picture_ascent_ratio(alignment)
+        };
+        let baseline = if baseline > 0.0 || styles.flow_options.bottom_object_baseline || alignment == 1 {
             baseline
         } else {
             // 기준선 없는 줄도 같은 줄에 소속한 개체 상자만 소비한다.
@@ -90,8 +185,10 @@ impl LayoutEngine {
 
     fn inline_shape_box_height(&self, shape: &ShapeObject) -> f64 {
         let (_, _, top, bottom) = tac_object_outer_margins_px(shape.common(), self.dpi);
+        // [hwpx-cowork] 2026-11-25: 평행 그림자의 위·아래 몫도 차지 상자 — 줄 구성(`tac_shape_box_hu`)과 같은 값.
+        let (_, _, shadow_t, shadow_b) = shape.shadow_extent_hu();
         tac_object_box_height_px(
-            hwpunit_to_px(shape.flow_height_hu(), self.dpi),
+            hwpunit_to_px(shape.flow_height_hu() + shadow_t + shadow_b, self.dpi),
             &crate::renderer::composer::shape_caption_for_layout(shape),
             self.dpi,
         ) + top

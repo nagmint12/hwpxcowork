@@ -16,6 +16,8 @@ export async function openServiceApiTools({ service, user, agent, docId, request
     await server.connect(b); await client.connect(a);
     const context = await createApiToolContext({
       docId, requestId, attempt, assertCurrent,
+      // 긴 모델 호출 도중에도 요청 상태를 본다(취소되면 받던 응답을 끊고, 살아 있으면 선점 기간이 늘어난다 — server/api-messages-agent.js)
+      touch: () => assertCurrent(),
       profile, ...(v2 ? { surface, requestStatus } : {}),
       listTools: () => client.listTools(),
       callTool: (name, args, signal) => client.callTool({ name, arguments: args }, undefined, { signal, timeout: 120000 }),

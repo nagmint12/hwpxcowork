@@ -195,7 +195,7 @@ impl DocumentCore {
 
     /// 쪽 나눔 뒤 쪽마다 새로 각주 번호를 쪽으로 다시 매기고, 바뀐 구역을 다시 조판·쪽 나눔한다.
     pub(crate) fn settle_page_footnote_numbers(&mut self) {
-        if self.source_format != crate::parser::FileFormat::Hwpx || self.progressive_open_job.is_some() {
+        if self.source_format != crate::parser::FileFormat::Hwpx || self.progressive_open_pending() {
             return;
         }
         let on_page = |core: &Self| {

@@ -40,6 +40,7 @@ function skipNonContentElement(html: string, lower: string, start: number, name:
  * CF_HTML 의 Start/EndFragment 마커도 주석이라 여기서 함께 사라진다.
  */
 export function sanitizeOfficeHtmlForCore(html: string): string {
+  html = inlineOfficeClassStyles(html);
   const lower = html.toLowerCase();
   let out = '';
   let index = 0;
@@ -75,4 +76,59 @@ export function sanitizeOfficeHtmlForCore(html: string): string {
     index = lt + 1;
   }
   return out;
+}
+
+/** [hwpx-cowork] Keep supported paragraph/table CSS before removing <style>.
+ * Hancom emits numeric classes (p.0), so match them as class attributes. No
+ * external stylesheets, scripts or resource URLs are evaluated or loaded.
+ */
+export function inlineOfficeClassStyles(html: string): string {
+  if (!/<style\b/i.test(html) || typeof DOMParser === 'undefined' || typeof CSSStyleSheet === 'undefined') return html;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const rules: Array<{ selector: string; style: CSSStyleDeclaration; order: number; weight: number }> = [];
+  for (const element of doc.querySelectorAll('style')) {
+    const sheet = new CSSStyleSheet();
+    try {
+      const css = (element.textContent || '')
+        .replace(/([^{}]+)\{/g, (_all, selector: string) => selector.replace(/\.([0-9][\w-]*)/g, '[class~="$1"]') + '{')
+        .replace(/mso-(?:ascii|hansi|fareast)-font-family\s*:/gi, 'font-family:');
+      sheet.replaceSync(css);
+    }
+    catch { continue; }
+    for (const rule of Array.from(sheet.cssRules)) {
+      const r = rule as CSSStyleRule;
+      if (!r.selectorText || !r.style) continue;
+      for (const selector of r.selectorText.split(',')) {
+        const weight = (selector.match(/#/g)?.length || 0) * 10000
+          + (selector.match(/\.|\[/g)?.length || 0) * 100 + (selector.match(/(^|[ >+~])\s*[a-z]/gi)?.length || 0);
+        rules.push({selector, style: r.style, order: rules.length, weight});
+      }
+    }
+  }
+  rules.sort((a,b) => a.weight-b.weight || a.order-b.order);
+  const originals = new Map<Element,string>();
+  for (const r of rules) {
+    let matches: NodeListOf<HTMLElement>;
+    try { matches = doc.querySelectorAll<HTMLElement>(r.selector); } catch { continue; }
+    for (const element of matches) {
+      if (!originals.has(element)) { originals.set(element, element.getAttribute('style') || ''); element.removeAttribute('style'); }
+      for (const property of Array.from(r.style)) {
+        if (!/^(font(?:-[\w-]+)?|letter-spacing|color|background(?:-color)?|border(?:-[\w-]+)?|padding(?:-[\w-]+)?|line-height|text-[\w-]+|margin(?:-[\w-]+)?|vertical-align|width|height|table-layout|word-break|white-space|(?:page-)?break-[\w-]+|mso-(?:ascii|hansi|fareast)-font-family)$/.test(property)) continue;
+        const value = r.style.getPropertyValue(property);
+        if (/url\s*\(|expression\s*\(/i.test(value)) continue;
+        const key = property.startsWith('mso-') ? 'font-family' : property;
+        if (element.style.getPropertyPriority(key) === 'important' && !r.style.getPropertyPriority(property)) continue;
+        element.style.setProperty(key, value, r.style.getPropertyPriority(property));
+      }
+    }
+  }
+  for (const [element, inline] of originals) {
+    const style = (element as HTMLElement).style;
+    const holder = doc.createElement('span'); holder.setAttribute('style', inline);
+    for (const property of Array.from(holder.style)) {
+      if (style.getPropertyPriority(property) !== 'important' || holder.style.getPropertyPriority(property))
+        style.setProperty(property, holder.style.getPropertyValue(property), holder.style.getPropertyPriority(property));
+    }
+  }
+  return doc.documentElement.outerHTML;
 }

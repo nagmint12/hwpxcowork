@@ -23,6 +23,8 @@ pub(super) use forced_boundary::prepare_forced_page_boundary;
 pub(super) mod format;
 // [hwpx-cowork] 문단 구성 결과의 기억(열쇠·보관 꼴).
 pub(super) mod format_memo;
+// [hwpx-cowork] 편집 가능한 본문 일반 글줄의 구역 격자.
+pub(crate) mod grid;
 pub(super) mod line_queries;
 pub(super) mod metrics;
 pub(super) mod overflow;
@@ -33,6 +35,9 @@ pub(super) mod split;
 pub(super) mod split_entry;
 pub(super) mod stored_lines;
 mod whole_decision;
+// [hwpx-cowork] 2026-11-28 단 sk20: 계획 길 수용(typeset/inline_flow.rs)도 같은 wholeFit 기록을 남기게 내보낸다.
+#[allow(unused_imports)] // 줄 조각 작업이 계획 길 수용 자리에서 부르기 전까지
+pub(in crate::renderer::typeset) use whole_decision::record_whole_fit;
 pub(super) mod whole_fit;
 pub(super) use whole_decision::decide_whole_fit;
 
@@ -54,6 +59,78 @@ use stored_lines::{next_boundary_reverts_spacing_trim, spacing_trim_restorable};
 /// 다단 fit은 단별 저장 줄 축에서 후행 간격을 별도로 계상한다.
 /// 전역 본문 축이 없다는 이유만으로 그 간격을 다시 더하면 단이 조기에 닫힌다.
 /// 실제 dirty 사다리·빈 float lane·후속 스냅 철회는 여전히 복원 불가로 소비한다.
+/// [hwpx-cowork] 2026-11-28 단 sk20: 수용한 문단의 흐름 — `TypesetState::apply_full_paragraph_flow` 에 넘기는 넷.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::renderer::typeset) struct AcceptedFlow {
+    /// 이번에 전진할 흐름 높이(px) — 간격 트림 뒤.
+    pub advance: f64,
+    /// 문단 전체 높이(px) — `total − advance` 가 다음 vpos 스냅이 되돌려 줄 몫(`vpos_prev_flow_trim_px`·`flow_underrun`).
+    pub total_height: f64,
+    /// 트림한 앞 간격(px) — lazy 기준 역산에 되돌려 줌.
+    pub trimmed_spacing_before: f64,
+    /// 이 문단 마지막 저장 줄 아래끝(vpos + 높이 + 간격) — 미주 vpos 시드.
+    pub body_bottom_vpos: Option<i32>,
+}
+
+/// [hwpx-cowork] 2026-11-28 단 sk20: **수용한 문단의 흐름 전진 하나.** 저장 사다리가
+/// 문단 간격을 담은 문단(비합성 저장 줄 — HWPX·HWP5)은 마지막 줄 간격·앞 간격을 흐름에서 트림하고(#391·#2279·#6970·#5801), 다음
+/// 문단 들머리의 vpos 스냅(`section/vpos.rs` align — 저장 좌표로 앞으로만 맞춤)이 그 몫을 되돌린다. 그래서 트림 몫을
+/// `apply_full_paragraph_flow` 가 `vpos_prev_flow_trim_px`·`flow_underrun`·`vpos_prev_trimmed_sb_px` 에 남긴다.
+/// 옛 문단 흐름(`place_fitted_paragraph_with_storage`)과 계획 길 확정(`TypesetState::commit_inline_flow_with_storage` — 줄 조각)이
+/// 이 함수를 부른다 — 계획 길이 `plan.end` 로 통째 전진하면 다음 스냅이 앞으로만 맞추므로 트림 몫만큼 밀린다
+/// (sk18: number-bullet·chemical·europe +660/+720, mwmovzmt +1980 …). 한/글 동작: 줄 수용 뒤 다음 줄 전진(진행 y 는
+/// 줄 y + 전진)과 쪽·단 처음의 저장 좌표 받기가 한 짝 — 셈 규칙의 근거는 각 갈래 주석의 한/글 실측.
+/// 이 셈의 몸통은 [`metrics::FlowMetrics::advance_height`]·[`metrics::FlowMetrics::trimmed_spacing_before`] 하나다.
+#[allow(dead_code)] // 줄 조각 작업이 계획 길 확정에서 부르기 전까지
+pub(in crate::renderer::typeset) fn accepted_paragraph_flow(
+    st: &TypesetState,
+    para: &Paragraph,
+    paragraphs: &[Paragraph],
+    styles: &ResolvedStyleSet,
+    para_idx: usize,
+    dpi: f64,
+    flow: metrics::FlowMetrics,
+) -> AcceptedFlow {
+    let hints = metrics::flow_hints_for(para, flow.spacing_before, paragraphs, para_idx, st.profile, dpi);
+    accepted_flow_with_hints(st, para, paragraphs, styles, para_idx, dpi, flow, &hints)
+}
+
+/// 같은 셈 — 들머리에서 이미 구한 `ParagraphFlowHints` 를 쓰는 옛 문단 흐름용(앞 간격이 확정 구성으로 바뀌어도 종전처럼 들머리 값).
+pub(in crate::renderer::typeset) fn accepted_flow_with_hints(
+    st: &TypesetState,
+    para: &Paragraph,
+    paragraphs: &[Paragraph],
+    styles: &ResolvedStyleSet,
+    para_idx: usize,
+    dpi: f64,
+    flow: metrics::FlowMetrics,
+    hints: &metrics::ParagraphFlowHints,
+) -> AcceptedFlow {
+    let restore_unavailable = spacing_restoration_unavailable(st, paragraphs, styles, para_idx, dpi);
+    let lazy_base = st.vpos_page_base.is_none();
+    let advance = flow.advance_height(
+        para,
+        st.col_count,
+        hints.trim_spacing_before_for_flow,
+        restore_unavailable,
+        lazy_base,
+    );
+    let trimmed_spacing_before = hints.trimmed_sb_gate
+        * flow.trimmed_spacing_before(
+            para,
+            st.col_count,
+            hints.trim_spacing_before_for_flow,
+            restore_unavailable,
+            lazy_base,
+        );
+    AcceptedFlow {
+        advance,
+        total_height: flow.total_height,
+        trimmed_spacing_before,
+        body_bottom_vpos: hints.body_bottom_vpos,
+    }
+}
+
 fn spacing_restoration_unavailable(
     st: &TypesetState,
     paragraphs: &[Paragraph],
@@ -218,6 +295,24 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     // 줄 단위 분할 루프
     let mut cursor_line = st.take_prefilled_line_prefix(para_idx);
+    let column_grid = if st.col_count == 2
+        && fmt.computed_paragraph.as_ref().is_some_and(|comp| comp.grid_spacing.is_some())
+    {
+        grid::paragraphs_line_grid(paragraphs)
+    } else {
+        0
+    };
+    // [hwpx-cowork] 한/글 2022 본문 4줄의 1+3은 0+4, 3+1은 2+2.
+    // 빈 쪽에서 시작한 67줄은 33+32+2. 저장 경계와 개체·다단의 줄 배분은 별도다.
+    let protect_single_lines = st.col_count == 1
+        && st.wrap_around_cs < 0
+        && para.controls.is_empty()
+        && styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .is_some_and(|s| s.widow_orphan)
+        && !para.line_segs.is_empty()
+        && para.line_segs.iter().all(is_synthetic_line_seg);
     let mut on_entry_page = true;
     let _: () = while cursor_line < line_count {
         let confirmed = spacing::confirmed_format(st, para_idx, fmt, paragraphs);
@@ -227,7 +322,10 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
         } else {
             safety.continuation
         };
-        let page_avail = if cursor_line == 0 || on_entry_page {
+        let page_avail = if column_grid > 0 {
+            // [hwpx-cowork] X1: 한/글은 같은 띠의 다음 단에서도 띠 위끝을 한 번 차감한다.
+            (st.available_height() - reserve - st.current_height).max(0.0)
+        } else if cursor_line == 0 || on_entry_page {
             // 저장 HWPX의 실제 FootnoteArea 경계를 진입 fit과 공유한다.
             // 여기서 별도 각주 높이와 40px 여백을 다시 빼면 물리적으로
             // 들어가는 본문 줄이 다음 쪽으로 밀린다. 다른 profile은 기존
@@ -235,13 +333,14 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
             if st.current_footnote_body_bottom_reserved
                 || (st.profile.hwpx_stored_layout()
                     && st.deferred_hwpx_note_body
-                    && st.current_footnote_height > 0.0)
+                    // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`·`note_share_hu`) — 이 파일의 다른 자리도 같다.
+                    && st.note_share_px() > 0.0)
             {
                 (st.available_height() - reserve - st.current_height).max(0.0)
             } else {
                 (base_available
                     - reserve
-                    - st.current_footnote_height
+                    - st.note_share_px()
                     - st.current_height
                     - st.current_zone_y_offset)
                     .max(0.0)
@@ -253,7 +352,7 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
         let sp_b = if cursor_line == 0 {
             fmt.spacing_before
         } else {
-            0.0
+            grid::column_alignment(st.current_zone_y_offset + st.current_height, column_grid, dpi)
         };
         // 진입 fit의 실제 여백 또는 이월 뒤 기본 여백은 위 예산에서 한 번만 뺀다.
         let avail_for_lines = (page_avail - sp_b).max(0.0);
@@ -425,6 +524,24 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
                 used_saved_tail_vpos_fit = used;
             }
         }
+        // [hwpx-cowork] 한/글 2022의 3줄 문단은 쪽 중간에서 2+1로 나뉘지 않는다.
+        if protect_single_lines
+            && fragment_forced_break_line.is_none()
+            && boundary.end_line < line_count
+        {
+            if cursor_line == 0
+                && !st.current_items.is_empty()
+                && (boundary.end_line <= 1 || line_count <= 3)
+            {
+                st.advance_column_or_new_page_with_storage(storage)?;
+                on_entry_page = false;
+                continue;
+            }
+            if boundary.end_line + 1 == line_count && boundary.end_line > cursor_line + 1 {
+                boundary.end_line -= 1;
+                boundary.cumulative = fmt.line_advances_sum(cursor_line..boundary.end_line);
+            }
+        }
         let avail_for_lines = fragment_avail;
         let split::SplitBoundary {
             end_line,
@@ -440,7 +557,7 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
                 st.current_height + cumulative,
                 format!(
                     "cursor={cursor_line} end={end_line} lines={line_count} avail={avail_for_lines:.2} page_avail={page_avail:.2} reserve={reserve:.2} sb={sp_b:.2} saved_tail={used_saved_tail_vpos_fit} entry={on_entry_page} base_available={base_available:.2} footnote={:.2} zone={:.2}",
-                    st.current_footnote_height, st.current_zone_y_offset
+                    st.note_share_px(), st.current_zone_y_offset
                 ),
                 std::panic::Location::caller(),
             );
@@ -509,6 +626,8 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
         let fragment_slack = fragment
             .content_height
             .map_or(0.0, |content| (fragment.height - content).max(0.0));
+        // [hwpx-cowork] 격자 35줄 분할 때 양쪽 단에 수용한 줄 구성을 전달한다.
+        grid::publish(st, para_idx, fmt, storage)?;
         st.commit_split_paragraph_fragment_with_storage(fragment, storage)?;
         st.register_own_line_notes_with_storage(
             para_idx,
@@ -640,6 +759,8 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     let confirmed = spacing::confirmed_format(st, para_idx, fmt, paragraphs);
     let fmt = confirmed.as_ref().unwrap_or(fmt);
+    // [hwpx-cowork] fit과 paint가 같은 격자 피치와 첫 줄 간격을 쓴다.
+    grid::publish(st, para_idx, fmt, storage)?;
     let defer_preceding_float =
         placement::defer_preceding_float(&st.current_items, paragraphs, para_idx, para);
     let split_float_spacing_before = match st.current_items.last() {
@@ -676,18 +797,28 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
     // 다단에서는 layout 이 vpos 기반으로 항목을 단별로 stacking 하므로
     // typeset 누적 시 trailing_ls 인플레이션이 단을 조기 종료시킴.
     let stored_guide_advance = content::stored_overlay_guide_advance(st, fmt, paragraphs, para_idx);
+    // [hwpx-cowork] 2026-11-28 단 sk20: 저장 끝·안내 줄이 정하지 않으면 수용한 문단의 흐름 하나(`accepted_flow_with_hints` —
+    // 계획 길 확정과 같은 셈).
+    let accepted_flow = (stored_successor_flow.is_none() && stored_guide_advance.is_none()).then(|| {
+        accepted_flow_with_hints(
+            st,
+            para,
+            paragraphs,
+            styles,
+            para_idx,
+            dpi,
+            fmt.flow_metrics(),
+            &metrics::ParagraphFlowHints {
+                body_bottom_vpos,
+                trim_spacing_before_for_flow,
+                trimmed_sb_gate,
+            },
+        )
+    });
     let advance = stored_successor_flow
         .map(|flow| flow.advance_end - st.current_height)
         .or(stored_guide_advance)
-        .unwrap_or_else(|| {
-            fmt.flow_advance_height(
-                para,
-                st.col_count,
-                trim_spacing_before_for_flow,
-                spacing_restoration_unavailable(st, paragraphs, styles, para_idx, dpi),
-                st.vpos_page_base.is_none(),
-            )
-        });
+        .unwrap_or_else(|| accepted_flow.map_or(0.0, |flow| flow.advance));
     // 앞 단의 통째 표 뒤에서 새로 수용한 앞 간격이다. 이전 단의 저장 vpos를
     // 새 단의 원점으로 해석하거나 출력 단계의 상단 트림으로 버리지 않는다.
     // 흐름이 이미 이 간격을 포함하므로 다시 더하지 않고 확정값만 공유한다.
@@ -731,19 +862,7 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
             stored_guide_advance,
         );
     }
-    let trimmed_spacing_before =
-        if stored_successor_flow.is_some() || stored_guide_advance.is_some() {
-            0.0
-        } else {
-            trimmed_sb_gate
-                * fmt.flow_trimmed_spacing_before(
-                    para,
-                    st.col_count,
-                    trim_spacing_before_for_flow,
-                    spacing_restoration_unavailable(st, paragraphs, styles, para_idx, dpi),
-                    st.vpos_page_base.is_none(),
-                )
-        };
+    let trimmed_spacing_before = accepted_flow.map_or(0.0, |flow| flow.trimmed_spacing_before);
     // 다음 저장 표가 이 문단의 후행 간격을 사용할 수는 있어도
     // 실제 글줄 안으로 들어오면 안 된다. 수용에 쓴 구성 높이를 공유한다.
     if super::controls::stored_tac::text_controls_share_line(para)
@@ -822,11 +941,8 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
             .iter()
             .all(|seg| !super::is_synthetic_line_seg(seg))
     {
-        let stored_lines_height: f64 = para
-            .line_segs
-            .iter()
-            .map(|seg| hwpunit_to_px(seg.line_height.saturating_add(seg.line_spacing), dpi))
-            .sum();
+        // [hwpx-cowork] 2026-11-28 단 K9c: 저장 줄 높이 = 줄 기록의 전진 합(물리 줄마다 한 번).
+        let stored_lines_height: f64 = crate::renderer::typeset::line_advance::rows_advance_px(&para.line_segs, dpi);
         let compacted_lines_height = fmt.line_advances_sum(0..fmt.line_heights.len());
         st.record_compacted_stored_rows(stored_lines_height - compacted_lines_height);
     };
@@ -1107,7 +1223,6 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
         para,
         fmt,
         paragraphs,
-        styles,
         para_idx,
         line_count,
         available,
@@ -1119,15 +1234,42 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
     {
         st.mark_blank_paragraph_spill(para_idx);
     }
-    if split_entry::should_advance(
-        para,
-        &entry_fit,
-        available,
-        stored_vpos_rewind_break,
-        stored_vpos_rewind_overflow_break,
-        &st.paragraph_split_entry_page(),
-        dpi,
-    ) {
+    // [hwpx-cowork] 2026-11-24 문단 보호(keepLines=1) — 저장 줄이 없는 합성 문단.
+    // section.rs 의 사전 검사(`keep_synthetic_paragraph_together`)는 vpos 정렬·배제 띠·각주
+    // 차감 전에 돌아, 정렬 뒤 전체 fit 이 실패해도 분할 경로로 떨어졌다(한/글 2022 COM 실측:
+    // keepLines=1 인 그림+주석 문단이 남은 높이에 다 안 들어가면 문단 통째로 다음 쪽 첫머리,
+    // keepLines=0 이면 분할). 한 쪽에 통째로 들어가는 문단만 넘기고, 한 쪽보다 큰 문단은 계속 나눈다.
+    let keep_lines_advance = st.col_count == 1
+        && st.wrap_around_cs < 0
+        && !st.current_items.is_empty()
+        && line_count > 1
+        && !para.line_segs.is_empty()
+        && para.line_segs.iter().all(is_synthetic_line_seg)
+        && styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .is_some_and(|style| style.keep_lines)
+        && para.controls.iter().all(|control| match control {
+            crate::model::control::Control::Table(table) => table.common.treat_as_char,
+            crate::model::control::Control::Picture(picture) => picture.common.treat_as_char,
+            crate::model::control::Control::Shape(shape) => shape.common().treat_as_char,
+            crate::model::control::Control::Equation(eq) => eq.common.treat_as_char,
+            crate::model::control::Control::Form(form) => form.common.treat_as_char,
+            other => crate::renderer::composer::control_is_width_neutral_marker(other),
+        })
+        // [hwpx-cowork] 글로만 된 38줄 보호 문단은 25줄 뒤에서 이월한 뒤 33+5로 나뉜다.
+        && (para.controls.is_empty() || fmt.height_for_fit <= base_available);
+    if keep_lines_advance
+        || split_entry::should_advance(
+            para,
+            &entry_fit,
+            available,
+            stored_vpos_rewind_break,
+            stored_vpos_rewind_overflow_break,
+            &st.paragraph_split_entry_page(),
+            dpi,
+        )
+    {
         if entry_fit.empty_zone_first_line_overflows {
             // 부분 쪽의 어느 단에도 첫 줄이 들어가지 않으면 다음 쪽에서 시작한다.
             let opening_zone = st.current_column == 0;
@@ -1316,7 +1458,7 @@ pub(super) fn prepare_fit_budget_with_storage<S: crate::storage::Storage>(
         dpi,
     );
     st.reclaim_flow_by(shared.min(st.current_height));
-    st.resolve_computed_float_first_line(para_idx, fmt);
+    st.resolve_computed_float_first_line(para_idx, fmt, dpi);
     let tail_overflow =
         st.take_paragraph_tail_overflow(strict_after_empty_host_float, fmt.height_for_fit);
     let available = (st.available_height() - safety + tail_overflow).max(0.0);
@@ -1551,6 +1693,8 @@ pub(super) fn try_place_multicolumn_paragraph_with_storage<S: crate::storage::St
     if col_breaks.len() <= 1 {
         return Ok(false);
     }
+    // [hwpx-cowork] X1: 실제 저장 단 경계가 있는 두 단도 같은 격자 줄 구성을 내보낸다.
+    let grid = fmt.computed_paragraph.as_ref().is_some_and(|comp| comp.grid_spacing.is_some());
     let line_count = fmt.line_heights.len();
     for (bi, &break_start) in col_breaks.iter().enumerate() {
         let break_end = if bi + 1 < col_breaks.len() {
@@ -1558,11 +1702,21 @@ pub(super) fn try_place_multicolumn_paragraph_with_storage<S: crate::storage::St
         } else {
             line_count
         };
-        let Some(fragment) =
+        let Some(mut fragment) =
             columns::plan_fragment(para_idx, fmt, break_start, break_end, line_count)
         else {
             break;
         };
+        if grid {
+            // 단을 닫으면 구성 기록이 그 단으로 이동하므로 조각마다 발행한다.
+            grid::publish(st, para_idx, fmt, storage)?;
+            // 첫 조각은 이미 앞 간격을 받았다. 이월은 저장된 단 시작 위끝을 쓴다.
+            fragment.height += if break_start == 0 {
+                fmt.spacing_before
+            } else {
+                hwpunit_to_px(para.line_segs[break_start].vertical_pos, dpi)
+            };
+        }
         st.commit_multicolumn_paragraph_fragment_with_storage(fragment, storage)?;
         // 마지막 조각이 아니면 다음 단으로 진행.
         if bi + 1 < col_breaks.len() {

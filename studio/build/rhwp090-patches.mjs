@@ -73,9 +73,6 @@ export function adaptRhwp090Patches(patches) {
     if (p.id === 'noto-sans-kr-for-unavailable-font') return {
       ...p, replace: a => p.replace(a).replaceAll('installedOriginal', 'coworkInstalledOriginal'),
     };
-    if (p.id === 'native-import-keyboard-integration') return {
-      ...p, replace: a => p.replace(a).replace("\nimport { showToast } from '@/ui/toast';", ''),
-    };
     if (p.id === 'progressive-open-bridge-previous-document') return {
       ...p, replace: a => p.replace(a).replace('digest: string | null; generation: number;',
         'digest: string | null; generation: number; recoveryCipher: RecoveryCipher | null; pdfImport: Record<string, unknown> | null;'),

@@ -39,7 +39,7 @@ _currentFileHandle=null;_requiresPasswordForSave=false;_documentDigest=null;rele
 _recoveryCipher=null;_pdfImport=null;
 clearLayerResourceCache(){}setRecoveryCipher(value){this._recoveryCipher?.dispose();this._recoveryCipher=value;}
 releaseCanvasFontResources(){this.releases++;}ensureParagraphStableIdsFor(doc){doc.stable=true;}
-populateExternalImagesFromDevServer(){return Promise.resolve();}
+populateExternalImagesFromDevServer(){return Promise.resolve();}applyTypesetTailDeferral(){}
 ${methods}
 }`;
 const compiled=stripTypeScriptTypes(scaffold,{mode:'transform'});

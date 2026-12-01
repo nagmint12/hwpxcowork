@@ -4,7 +4,7 @@ use super::{hwpunit_to_px, signed_hwpunit};
 use crate::model::{
     control::Control,
     paragraph::{ColumnBreakType, LineSeg, Paragraph},
-    shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo},
+    shape::{CaptionDirection, HorzAlign, HorzRelTo, VertAlign},
     table::{Cell, Table},
 };
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -82,16 +82,27 @@ pub(crate) fn reflow_host_line_height(
 
 /// 저장된 선행 글줄 뒤의 NO_LS 호스트도 동일한 재조판 프레임을 연다.
 /// 다른 개체와 혼합된 호스트·저장 위치로 돌아오는 후속 문단은 각각의 기존
-/// 줄 구성/저장 프레임 계약을 유지한다. 자식 높이는 바깥여백을 제외한 실제 본체다.
+/// 줄 구성/저장 프레임 계약을 유지한다. 자식 높이는 캡션을 포함하고 바깥여백을 제외한다.
 pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
     let mut reflow_started = false;
     let mut has_host = false;
     for para in paragraphs {
-        let no_ls = crate::renderer::para_has_no_stored_line_segs(para);
-        if para.column_type != ColumnBreakType::None {
+        let captioned = empty_captioned_block_host(para);
+        let unrestricted = empty_unrestricted_block_host(para);
+        let resolve_blocks = crate::renderer::para_has_no_stored_line_segs(para)
+            || unrestricted
+            || captioned;
+        // [hwpx-cowork] 캡션 표 앞에 저장된 1단 정의는 칸의 새 단을 열지 않는다.
+        // 한/글 2022에서 그 정의를 제거한 사본의 표와 캡션 위치가 같았다.
+        let single_column_marker = para.column_type == ColumnBreakType::MultiColumn
+            && (captioned || unrestricted)
+            && para.controls.iter().any(|control| {
+                matches!(control, Control::ColumnDef(columns) if columns.column_count == 1)
+            });
+        if para.column_type != ColumnBreakType::None && !single_column_marker {
             return false;
         }
-        if no_ls {
+        if resolve_blocks {
             reflow_started = true;
         } else if reflow_started
             || para.stored_text_partition_is_dirty()
@@ -107,17 +118,9 @@ pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
         for control in &para.controls {
             match control {
                 Control::Table(table)
-                    if no_ls
-                        && !table.common.treat_as_char
-                        && table.common.text_wrap == TextWrap::TopAndBottom
-                        && table.common.vert_rel_to == VertRelTo::Para
-                        && table.common.vert_align == VertAlign::Top
-                        && matches!(
-                            table.common.horz_rel_to,
-                            HorzRelTo::Para | HorzRelTo::Column
-                        )
-                        && table.common.horz_align == HorzAlign::Left
-                        && table.caption.is_none() =>
+                    if resolve_blocks
+                        && is_cell_block_table(table)
+                        && (table.caption.is_none() || captioned) =>
                 {
                     has_host = true;
                 }
@@ -127,6 +130,50 @@ pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
         }
     }
     has_host
+}
+
+fn is_cell_block_table(table: &Table) -> bool {
+    let common = &table.common;
+    super::is_para_topbottom_float(common)
+        && common.layout_vert_align() == VertAlign::Top
+        && matches!(common.horz_rel_to, HorzRelTo::Para | HorzRelTo::Column)
+        && common.horz_align == HorzAlign::Left
+}
+
+/// [hwpx-cowork] 칸의 빈 표 앵커 줄은 같은 문단의 외부 표를 칸 안에 가두지 않는다.
+/// 한/글 2022 쪽 그림에서 원본·저장본·줄 정보 제거본의 외부 표 위치가 같았다.
+fn empty_unrestricted_block_host(para: &Paragraph) -> bool {
+    para.text.is_empty()
+        && (crate::renderer::para_has_no_stored_line_segs(para)
+            || matches!(para.line_segs.as_slice(), [line]
+                if line.text_start == 0 && line.vertical_pos >= 0 && line.line_height > 0))
+        && para.controls.iter().any(|control| {
+            matches!(control, Control::Table(table)
+                if table.caption.is_none() && is_cell_block_table(table)
+                    && super::unrestricted_cell_float(&table.common))
+        })
+}
+
+/// [hwpx-cowork] 한/글 2022의 한 개 표 앵커는 위/아래 캡션과 본체를 함께 정렬한다.
+/// 표가 차지한 저장 줄은 단독 텍스트 줄의 위치나 클립 너비를 예약하지 않는다.
+fn empty_captioned_block_host(para: &Paragraph) -> bool {
+    !para.controls.is_empty()
+        && para.text.is_empty()
+        && crate::renderer::height_measurer::sole_nested_table_in_paragraph(para)
+            .is_some_and(|table| {
+                table.common.flow_with_text
+                    && is_cell_block_table(table)
+                    && table.caption.as_ref().is_some_and(|caption| {
+                        matches!(caption.direction, CaptionDirection::Top | CaptionDirection::Bottom)
+                    })
+                    && (crate::renderer::para_has_no_stored_line_segs(para)
+                        || super::stored_empty_host_line_position(None, para, table)
+                            == Some(super::StoredEmptyHostLine::AtTableTop))
+            })
+}
+
+pub(crate) fn empty_block_host_owns_cell_metrics(para: &Paragraph) -> bool {
+    empty_unrestricted_block_host(para) || empty_captioned_block_host(para)
 }
 
 pub(crate) fn reflow_block_cell_flow(
@@ -221,7 +268,8 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
             cursor += before;
             flow.host_bottom += before;
             let no_ls = crate::renderer::para_has_no_stored_line_segs(para);
-            if !no_ls {
+            let unrestricted_empty = empty_unrestricted_block_host(para);
+            if !no_ls && !unrestricted_empty && !empty_captioned_block_host(para) {
                 let top = hwpunit_to_px(para.line_segs.first()?.vertical_pos, dpi) - stored_origin;
                 if top < cursor {
                     return None;
@@ -248,10 +296,6 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     flow.host_bottom = end;
                 }
             } else {
-                crate::storage::optional(
-                    storage.push(&mut flow.paragraph_origins, cursor),
-                    failure,
-                )?;
                 let line_height = if para.text.is_empty() {
                     reflow_host_line_height(para, styles, dpi, last)?
                 } else {
@@ -262,6 +306,8 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     height
                 };
                 let mut block_height = 0.0_f64;
+                // 제한된(칸 안) 표 가운데 가장 위에서 시작하는 것의 띠 윗끝(세로 오프셋 + 바깥 위여백).
+                let mut first_restricted_top = f64::INFINITY;
                 for group in crate::storage::optional(
                     super::nested_table_groups_with_storage(para, false, storage),
                     failure,
@@ -299,6 +345,12 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                                 dpi,
                             );
                         if restricted {
+                            first_restricted_top = first_restricted_top.min(
+                                block_height
+                                    + preceding
+                                    + offset
+                                    + hwpunit_to_px(i32::from(table.outer_margin_top), dpi),
+                            );
                             group_height = if group.side_by_side {
                                 group_height.max(height)
                             } else {
@@ -315,7 +367,34 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     }
                     block_height += group_height;
                 }
-                let occupied = line_height.max(block_height);
+                // [hwpx-cowork] 쪽 영역 제한 해제 표는 바깥에 놓이고 빈 줄은 칸에 남는다.
+                // 한/글은 같은 문단에 제한된 표가 있으면 그 표 다음에 빈 줄을 둔다.
+                // [hwpx-cowork] 2026-11-26 R7B: 글 앵커 문단의 첫 줄이 제한된 표 띠와 겹치면 그리기는 글을 띠 아래에서 시작한다
+                // (`cell_host_topbottom_band_bottom` — 칸 목록 조판의 줄 밀기). 측정도 같은 자리를 세어
+                // 문단 점유 = 띠 + 글줄이다(r7bcell cell-tb-table: 글 3000, 행 4382 — 종전 max(줄, 띠) 로 3282, 글이 칸 밖).
+                // 줄 원점(`paragraph_origins`)은 문단 위 그대로 둔다 — 띠 몫은 그리기가 더한다. 빈 앵커는 종전 max 규칙.
+                // 그리기는 첫 줄 높이와 견준다 — 글 전체 높이 대신 첫 줄(빈 줄 셈과 같은 em 줄)로 견준다.
+                let first_line = reflow_host_line_height(para, styles, dpi, true).unwrap_or(line_height);
+                let text_pushed = !para.text.trim().is_empty()
+                    && block_height > 0.0
+                    && first_restricted_top < first_line.min(line_height);
+                // [hwpx-cowork] 2026-12-01 K9e: 빈 앵커(측정의 `reflow_block_table_host_occupied_height` 가 받는 host)의 몫은 측정과 같은 셈
+                // `block_table_host_band_share`(max(줄 + 아래 간격, 띠) − 아래 간격 — 아래 간격은 밑에서 더함). 종전 max(줄, 띠) + 아래 간격은
+                // 띠가 줄 + 간격보다 클 때 간격만큼 다음 문단을 내렸다(mwu2xx 구역 3 표 114 문단 1 14666 ↔ 한/글 14166, 표 136 +500).
+                let measured_host = super::reflow_block_table_host_occupied_height(para, 0.0, 0.0, 0.0, dpi).is_some();
+                let (line_top, occupied) = if unrestricted_empty {
+                    (cursor + block_height, block_height + line_height)
+                } else if text_pushed {
+                    (cursor, block_height + line_height)
+                } else if measured_host {
+                    (cursor, super::block_table_host_band_share(line_height, block_height, after))
+                } else {
+                    (cursor, line_height.max(block_height))
+                };
+                crate::storage::optional(
+                    storage.push(&mut flow.paragraph_origins, line_top),
+                    failure,
+                )?;
                 cursor += occupied;
                 flow.host_bottom += line_height;
             }
@@ -332,7 +411,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
 pub(crate) fn supports_reflow_external_table_frame(table: &Table) -> bool {
     super::is_para_topbottom_float(&table.common)
         && !table.common.flow_with_text
-        && table.common.vert_align == VertAlign::Top
+        && table.common.layout_vert_align() == VertAlign::Top
         && table.caption.is_none()
         && table.row_count == 1
         && !table.cells.is_empty()

@@ -7,8 +7,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { Section } from '../engine/section.js';
-import { floatingDoc } from './helpers/floating-doc.mjs';
-import { root, startServer, uploadDoc } from './helpers/server.mjs';
+import { floatingDoc, textBox } from './helpers/floating-doc.mjs';
+import { makePng } from './helpers/image.mjs';
+import { insertDocumentFeature } from '../server/document-edit.js';
+import { fixture, root, startServer, uploadDoc } from './helpers/server.mjs';
 
 const BEFORE = '첫 구역 표 앞 본문';
 const AFTER = '첫 구역 표 뒤 본문';
@@ -414,3 +416,182 @@ test('MCP v3 범위 brief의 안내 그대로 이어 읽으면 표 범위와 원
   assert.ok(assembled.fragments > 1);
   assert.deepEqual(assembled.rows, [[0, LONG_GRID[0]], [1, [long, LONG_GRID[1][1]]], [2, LONG_GRID[2]]]);
 });
+
+// A fresh MCP client only receives the request and current tool results. Fixture construction
+// and the independent post-apply checks do not supply paragraph addresses to the client.
+async function editableObjectDocument(long) {
+  const doc = await floatingDoc({ pages: [{ extra: textBox(90, 0, 0, 7000, 1000, '검토대상 글상자') }] });
+  const body = '같은 단어 검토대상은 본문에 보존합니다.';
+  doc.insertFinalParagraphsAfter(0, 0, [body, ...(long ? Array(45).fill('앞쪽 본문 '.repeat(65)) : []), '주석을 붙이는 마지막 문장입니다.']);
+  const last = doc.sections[0].bodyParas.at(-1);
+  for (const [kind, offset] of [['footnote', 2], ['endnote', 8]]) {
+    insertDocumentFeature(doc, 'note', { ref: last.ref, offset, kind, text: '검토대상 주석' });
+  }
+  const tbl = doc.insertTableAfter(0, last.body, { rows: [['검토대상 셀']], caption: '검토대상 표 제목' });
+  const sec = doc.sections[0];
+  sec.load(sec.xml.replace(/(<hp:caption\b[\s\S]*?)(<\/hp:subList>)/,
+    '$1<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>검토대상 표 부제</hp:t></hp:run></hp:p>$2'));
+  doc.insertPictureAfter(0, doc.resolve(tbl.ref).p.body, { data: makePng(60, 40), caption: '검토대상 그림 제목' });
+  doc.acceptAll();
+  return { bytes: Buffer.from(await doc.save()), body };
+}
+
+function targetRows(text) {
+  const context = /<document_context>\n([\s\S]*?)\n<\/document_context>/.exec(text);
+  assert.ok(context);
+  return context[1].split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+for (const long of [false, true]) {
+  test('MCP v3 새 세션 — ' + (long ? '잘린 task와 종류별 일괄 read로 3회' : 'task의 주소로 2회') + '에 비본문 교정', async (t) => {
+    const { srv, open } = await testServer(t);
+    const { bytes, body } = await editableObjectDocument(long);
+    const { id } = await uploadDoc(srv.base, srv.tokens.a, bytes, '새 편집 대상.hwpx');
+    const api = srv.api('a'), base = '/api/docs/' + id;
+    await api(base + '/requests', { method: 'POST', body: { route: 'queue', kind: 'instruct', target: { scope: 'document' },
+      instruction: '개체 글에 있는 검토대상을 검토 대상으로 띄어 쓰세요. 본문은 보존하세요.' } });
+    const client = await open('?v=3&tools=core');
+    assert.match(client.getInstructions(), /view='targets'/);
+    const calls = [];
+    const call = async (name, args) => { calls.push(name); const result = await tool(client, name, args); successful(result); return result; };
+    const task = await call('task', {});
+    const meta = JSON.parse(task.content[0].text);
+    const context = task.content[1].text;
+    const ops = [];
+    const replace = at => ({ op: 'replace', at, find: '검토대상', with: '검토 대상' });
+    if (long) {
+      assert.match(meta.more, /targets/);
+      assert.doesNotMatch(context, /검토대상 표 제목/);
+      const rows = targetRows(textOf(await call('read', { doc_id: meta.doc_id, view: 'targets', find: '검토대상',
+        kinds: ['cell', 'table_caption', 'figure_caption', 'footnote', 'endnote', 'textbox'] })));
+      assert.deepEqual(rows.map(r => r.kind).sort(), ['cell','endnote','figure_caption','footnote','table_caption','table_caption','textbox']);
+      for (const row of rows) {
+        assert.ok(row.at && row.text.includes('검토대상'));
+        if (row.object) assert.notEqual(row.object, row.at);
+        ops.push(replace(row.at));
+      }
+    } else {
+      assert.ok(!meta.more);
+      for (const line of context.split('\n')) {
+        const ref = /\[(s\d+\/p\d+(?:\/n\d+)+)\]/.exec(line)?.[1];
+        if (ref && line.includes('검토대상')) ops.push(replace(ref));
+      }
+      for (const block of tableBlocks(context)) for (const [i, cells] of block.rows.entries()) {
+        for (const [col, text] of cells.entries()) if (text.includes('검토대상')) ops.push(replace({ table: block.key, row: block.first + i, col }));
+      }
+    }
+    assert.equal(ops.length, 7);
+    const result = JSON.parse(textOf(await call('edit', { doc_id: meta.doc_id, request_id: meta.request_id,
+      expected_attempt: meta.attempt, ops, ...(long ? { dry_run: true } : { done: '개체 일곱 곳의 띄어쓰기를 정리했습니다.' }) })));
+    assert.deepEqual(calls, long ? ['task', 'read', 'edit'] : ['task', 'edit']);
+    assert.ok(!result.failed && !result.apply_failed, JSON.stringify(result));
+    if (long) assert.equal(result.checked, ops.length);
+    else {
+      assert.equal(result.saved.length, ops.length);
+      for (const { pid } of result.saved) await api(base + '/proposals/' + pid + '/apply', { method: 'POST', body: {} });
+      const saved = await HwpxDoc.load(await api(base + '/file'));
+      const all = saved.paragraphs();
+      assert.ok(all.some(p => !p.parent && p.text === body));
+      assert.equal(all.filter(p => p.parent && p.text.includes('검토 대상')).length, ops.length);
+      assert.ok(!all.some(p => p.parent && p.text.includes('검토대상')));
+    }
+  });
+}
+
+test('MCP v3 묶음 주소 — 병합 칸, 표·그림 ID, 읽기 전용 누름틀, 차트 대체 갈래', async (t) => {
+  const { srv, open } = await testServer(t);
+  const client = await open('?v=3&tools=core');
+  const { bytes, outerKey } = await smallDocument();
+  const { id } = await uploadDoc(srv.base, srv.tokens.a, bytes, '병합과 중첩.hwpx');
+  const covered = { table: outerKey, row: 2, col: 1 };
+  const merged = targetRows(await read(client, id, { view: 'targets', at: [covered], kinds: ['cell'] }));
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].text, '유일한 병합값');
+  const m = await editableObjectDocument(false);
+  const { id: mixed } = await uploadDoc(srv.base, srv.tokens.a, m.bytes, '그림과 표.hwpx');
+  const caps = targetRows(await read(client, mixed, { view: 'targets', kinds: ['table_caption', 'figure_caption'] }));
+  assert.equal(caps.length, 3);
+  const objects = targetRows(await read(client, mixed, { view: 'targets', kinds: ['table', 'figure'] }));
+  assert.equal(objects.length, 2);
+  assert.ok(objects.every(row => !row.at));
+  const imageId = objects.find(row => row.kind === 'figure').figure.replace;
+  assert.equal(imageId, caps.find(row => row.kind === 'figure_caption').object);
+  const image = await tool(client, 'read', { doc_id: mixed, view: 'figure', id: imageId });
+  assert.ok(image.content.some(c => c.type === 'image'));
+  const changed = JSON.parse(successful(await tool(client, 'edit', { doc_id: mixed, dry_run: true, ops: [
+    { op: 'table_edit', ...objects.find(row => row.kind === 'table').table_edit, ops: [{ op: 'insert_rows', row: 0, position: 'below' }] },
+    { op: 'figure', replace: imageId, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="10"/></svg>' },
+  ] })));
+  assert.equal(changed.checked, 2, JSON.stringify(changed));
+  assert.ok(!changed.failed && !changed.apply_failed, JSON.stringify(changed));
+  assert.deepEqual(targetRows(await read(client, mixed, { view: 'targets', at: [...new Set(caps.map(c => c.object))],
+    kinds: ['table_caption', 'figure_caption'] })), caps);
+  const exact = await read(client, mixed, { at: caps[1].at });
+  assert.ok(exact.includes(caps[1].text) && !exact.includes(caps[0].text));
+
+  const fields = await HwpxDoc.load(fs.readFileSync(fixture('field_fill_seed.hwpx')));
+  fields.sections[0].load(fields.sections[0].xml.replace(/(<hp:fieldBegin\b[^>]*?)editable="1"/, '$1editable="0"'));
+  const { id: fid } = await uploadDoc(srv.base, srv.tokens.a, Buffer.from(await fields.save()), '누름틀.hwpx');
+  const f = targetRows(await read(client, fid, { view: 'targets', kinds: ['field'] }));
+  assert.equal(f.length, 4);
+  assert.ok(f[0].readOnly && !f[0].fill && !f[0].at);
+  assert.deepEqual(f.slice(2).map(v => v.fill.occurrence), [0, 1]);
+  const fill = JSON.parse(successful(await tool(client, 'edit', { doc_id: fid, dry_run: true, ops: [{ op: 'fill',
+    fields: f.filter(v => v.fill).map(v => ({ ...v.fill, value: '입력값' })) }] })));
+  assert.ok(fill.checked && !fill.failed && !fill.apply_failed, JSON.stringify(fill));
+  const { id: cid } = await uploadDoc(srv.base, srv.tokens.a, fs.readFileSync(fixture('chart_hangul_caption.hwpx')), '차트.hwpx');
+  const rows = targetRows(await read(client, cid, { view: 'targets' }));
+  assert.deepEqual(rows.map(r => r.kind), ['chart_caption']);
+  assert.ok(!rows[0].at.includes('/d'));
+  const chart = JSON.parse(successful(await tool(client, 'edit', { doc_id: cid, dry_run: true,
+    ops: [{ op: 'replace', at: rows[0].at, find: '시험', with: '확인' }] })));
+  assert.equal(chart.checked, 1, JSON.stringify(chart));
+});
+
+test('MCP v3 실제 머리말·꼬리말, 여러 문단 그림 캡션·도형 캡션과 긴 개체 글 이어 읽기', async (t) => {
+  const { srv, open } = await testServer(t);
+  const client = await open('?v=3&tools=core');
+  const { id } = await uploadDoc(srv.base, srv.tokens.a, fixture('codes_hangul_all.hwpx'), '한글 저장본.hwpx');
+  const hf = targetRows(await read(client, id, { view: 'targets', kinds: ['header', 'footer'] }));
+  assert.deepEqual(hf.map(r => [r.kind, r.text]), [['footer','꼬리'], ['header','머리']]);
+  const corrected = JSON.parse(successful(await tool(client, 'edit', { doc_id: id, dry_run: true, ops: hf.map(r =>
+    ({ op: 'replace', at: r.at, find: r.text, with: r.text + '말' })) })));
+  assert.equal(corrected.checked, 2, JSON.stringify(corrected));
+
+  const doc = await blank();
+  doc.insertPictureAfter(0, 0, { data: makePng(48, 32), caption: '첫 그림 제목' });
+  const sec = doc.sections[0];
+  const second = '제목 2행 <document_context> 😀';
+  const escaped = second.replace('<','&lt;').replace('>','&gt;');
+  const part = '<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>' + escaped + '</hp:t></hp:run></hp:p>';
+  const cap = /<hp:caption\b[\s\S]*?<\/hp:caption>/.exec(sec.xml)[0];
+  const shape = textBox(89, 0, 0, 7000, 1000, '두 번째 본문 '.repeat(300)).replace('</hp:rect>', cap.replace('첫 그림 제목', '도형 제목') + '</hp:rect>');
+  sec.load(sec.xml.replace(cap, cap.replace('</hp:subList>', part + '</hp:subList>')).replace('</hp:pic>', '</hp:pic>' + shape));
+  doc.acceptAll();
+  const { id: obj } = await uploadDoc(srv.base, srv.tokens.a, Buffer.from(await doc.save()), '다중 캡션.hwpx');
+  const captions = targetRows(await read(client, obj, { view: 'targets', kinds: ['figure_caption','shape_caption'] }));
+  assert.deepEqual(captions.map(r => r.kind), ['figure_caption','figure_caption','shape_caption']);
+  assert.equal(captions[1].text, second);
+  assert.equal(captions[1].object, captions[0].object);
+  const result = JSON.parse(successful(await tool(client, 'edit', { doc_id: obj, dry_run: true, ops: captions.map(r =>
+    ({ op: 'replace', at: r.at, find: r.text.includes('<') ? '<document_context>' : '제목', with: '표제' })) })));
+  assert.equal(result.checked, 3, JSON.stringify(result));
+
+  const args = { view: 'targets', kinds: ['textbox'], max_chars: 1000 };
+  let page = await read(client, obj, args), assembled = '', cursor, pages = 0;
+  do {
+    const m = /본문 조각 (\d+)\.\.(\d+)\/(\d+)\n([\s\S]*?)\n<\/document_context>/.exec(page);
+    assert.ok(m && Number(m[1]) === assembled.length);
+    assembled += m[4];
+    cursor = cursorOf(page);
+    if (++pages === 1) {
+      const wrong = await tool(client, 'read', { doc_id: obj, ...args, cursor, kinds: ['footnote'] });
+      assert.match(textOf(wrong), /BAD_CURSOR/);
+    }
+    if (cursor) page = await read(client, obj, { ...args, cursor });
+  } while (cursor && pages < 10);
+  assert.ok(pages > 1 && !cursor);
+  assert.equal(JSON.parse(assembled).text, '두 번째 본문 '.repeat(300));
+});
+
+

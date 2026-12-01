@@ -5,7 +5,7 @@
 # 내 수정 표시(바꿈·넣음·지움) · edited/draft/editing/key/anchors 이벤트 ·
 # (있으면) 표 문서·큰 보고서: 열자마자 정렬이 맞는지, 보이는 쪽만 계산하는지, 타이핑 중 플러그인 시간 ·
 # 여러 문단 메모의 우클릭 구역 · 표 줄 추가(격자 바뀜) 뒤 칸 짝 끊김 · ?token= 을 주소창·Referer 에 남기지 않음 ·
-# v0.4(docs/V4_SPEC.md §2.5): syncToBase(글 바꿈 — 손대지 않은 글 서식 그대로·칸·문단 넣기·지우기·STRUCTURE·캐럿·선택·스크롤 그대로·
+# v0.4(docs/V4_SPEC.md §2.5): syncToBase(글 바꿈 — 손대지 않은 글 서식 그대로·칸·문단 넣기·지우기·캐럿·선택·스크롤 그대로·
 # 되돌리기 기록 비움·edited 없음·큰 보고서 시간·칸 안 Enter/Backspace 로 칸 문단 수만 다른 칸은 접기(줄바꿈 — 다시 열지 않고 캐럿 그 자리)) ·
 # setOptions({ readOnly })(입력 막힘·우클릭 반영 항목 숨김·맞추기는 됨·풀면 다시 입력) · flash.
 #   python -I tests/studio_plugin.py   → 스크린숏 tests/out/studio_*.png, 서버 기록 tests/out/studio_server.log
@@ -1148,7 +1148,7 @@ def main():
                 time.sleep(1.8); settle(pg)
                 ok(not [o for o in pg.evaluate('() => window.__cowork.debug.overlays()') if 'cw-rflash' in o['cls']], '1.5초 뒤 밑줄 사라짐')
                 ok(pg.evaluate("() => window.__cowork.flash([{ ref: 's0/p999' }])") is False, '없는 문단 flash → false')
-                # STRUCTURE: 기준에서 표 문단을 지움(편집기 표 문단을 지워야 함) → 아무것도 고치지 않음
+                #: 기준에서 표 문단을 지움(편집기 표 문단을 지워야 함) → 아무것도 고치지 않음
                 base6, _ = make_base(base5, remove=['s0/p3'])
                 set_base(pg, base6, 3)
                 since = now_ms(pg)
@@ -1156,7 +1156,7 @@ def main():
                 ok(not res['ok'] and res['reason'] == 'STRUCTURE' and not res['changed'] and not res['inserted'] and res['deleted'] == 0, f'표 문단 지움 → STRUCTURE {res}')
                 set_base(pg, base5, 2)
                 ok(pg.evaluate('() => window.__cowork.debug.syncPlan()')['edits'] == [], '편집기는 그대로(앞 기준과 같음)')
-                # STRUCTURE: 기준에서 칸 문단 하나가 빠짐(칸 지도 없음) — 다른 문단 글이 바뀌었어도 아무것도 고치지 않는다
+                #: 기준에서 칸 문단 하나가 빠짐(칸 지도 없음) — 다른 문단 글이 바뀌었어도 아무것도 고치지 않는다
                 base7 = [p for p in base5 if p['ref'] != n8]
                 base7 = [dict(p, text=p['text'] + '!') if p['ref'] == 's0/p0' else p for p in base7]
                 set_base(pg, base7, 4)
@@ -1390,7 +1390,7 @@ def main():
                 ok(scroll_pos(frame) == sc0, f'스크롤 그대로 {sc0}')
                 ok(not events(pg, 'edited', since) and st['canUndo'] is False, 'edited 없음·되돌리기 기록 비움')
                 shot(pg, '10b_big_synced')
-                # 맞추기가 보지 못하는 글(꼬리말)이 바뀌면 STRUCTURE(문서를 다시 열 때까지) — 편집기에 들이지 못한 채 두면 다음 밀어 넣기가 남의 고침을 되돌린다
+                # 맞추기가 보지 못하는 글(꼬리말)이 바뀌면(문서를 다시 열 때까지) — 편집기에 들이지 못한 채 두면 다음 밀어 넣기가 남의 고침을 되돌린다
                 foot = next((p for p in base9 if p.get('container') == 'hp:footer'), None)
                 ok(foot, f"꼬리말 문단 {foot and foot['ref']}")
                 base10 = [dict(p, text=p['text'] + '꼬리말 고침') if p['ref'] == foot['ref'] else p for p in base9]

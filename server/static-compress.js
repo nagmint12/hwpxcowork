@@ -8,8 +8,9 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
-const brotli = promisify(zlib.brotliCompress);
-const gzip = promisify(zlib.gzip);
+// Pages 서비스 워커는 로컬 Response를 전달한다. 제공되는 HTTP 코덱만 협상한다.
+const brotli = zlib.brotliCompress && promisify(zlib.brotliCompress);
+const gzip = zlib.gzip && promisify(zlib.gzip);
 const EXTS = new Set(['.js', '.mjs', '.css', '.html', '.htm', '.svg', '.json', '.wasm', '.ttf', '.otf', '.txt', '.xml', '.map']);
 const MIN_SIZE = 1024;
 const PRUNE_AGE = 14 * 86400000;
@@ -40,7 +41,7 @@ export function pickEncoding(header) {
     if (q && !(Number(q.slice(2)) > 0)) continue;
     ok.add(name.trim());
   }
-  return ok.has('br') ? 'br' : ok.has('gzip') ? 'gzip' : null;
+  return brotli && ok.has('br') ? 'br' : gzip && ok.has('gzip') ? 'gzip' : null;
 }
 
 async function compressedCopy(file, stat, enc) {

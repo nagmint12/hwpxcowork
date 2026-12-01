@@ -504,7 +504,11 @@ pub(crate) fn inline_baseline_px(
     dpi: f64,
 ) -> f64 {
     let (_, height, baseline) = flow_metrics_hwp(equation);
-    if height > 0 && baseline > 0 && baseline <= height as i32 {
+    // [hwpx-cowork] 2026-11-25 R4B2: 글자처럼 개체의 기준점 = 높이 × baseLine% 그대로(100 을 넘어도) — 글자처럼 개체 기준점
+    // (y = 줄 위 + 줄 기준선 − 개체 기준점). 줄 구성(`flow_occupied_metrics_hwp`)은 이미 이 값으로
+    // 줄 기준선을 세우는데 그리기만 `baseline <= height` 일 때로 막혀 자연 수식 기준선으로 물러나, baseLine 120 수식이
+    // 285HU 아래에 그려졌다(probe_objects_tacobj ㄹ, 한/글 상자 y = 줄 위 17478 / 엔진 17763).
+    if height > 0 && baseline > 0 {
         super::hwpunit_to_px(baseline, dpi)
     } else {
         intrinsic.baseline
@@ -611,4 +615,26 @@ pub(crate) fn positioned_cjk_text(text: &str, font_size: f64, width: f64) -> Vec
             (ch, origin)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod r4b2_reference_point_tests {
+    // [hwpx-cowork] 2026-11-25 R4B2: 그리기 기준점 = 줄 구성 기준점(baseLine 이 100 을 넘어도) — 글자처럼 개체 기준점.
+    #[test]
+    fn paint_baseline_uses_flow_reference_point_above_height() {
+        let mut eq = crate::model::control::Equation::default();
+        eq.common.treat_as_char = true;
+        eq.common.width = 2550;
+        eq.common.height = 2306;
+        eq.baseline = 120;
+        eq.font_size = 1100;
+        eq.font_name = "HYhwpEQ".into();
+        eq.script = "{a+b} over {c}".into();
+        let (_, height, baseline) = super::flow_metrics_hwp(&eq);
+        assert!(baseline > height as i32, "baseLine 120 기준점 {baseline} > 높이 {height}");
+        let parts = super::paint_parts(&eq, crate::renderer::DEFAULT_DPI);
+        let painted = super::inline_baseline_px(&eq, &parts.layout_box, crate::renderer::DEFAULT_DPI);
+        let flow = crate::renderer::hwpunit_to_px(baseline, crate::renderer::DEFAULT_DPI);
+        assert!((painted - flow).abs() < 1e-9, "그리기 {painted} / 줄 구성 {flow}");
+    }
 }

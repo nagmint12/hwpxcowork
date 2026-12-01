@@ -137,6 +137,8 @@ pub(crate) struct PageControlEvents {
     pub new_numbers: Vec<(usize, u16)>,
     pub hides: Vec<(usize, crate::model::control::PageHide)>,
     pub positions: Vec<(usize, crate::model::control::PageNumberPos)>,
+    /// [hwpx-cowork] 2026-11-27: 홀짝 맞춤(`pgct`)이 든 쪽과 종류.
+    pub starts_on: Vec<(usize, crate::model::control::PageStartsOn)>,
 }
 
 impl PageControlEvents {
@@ -177,6 +179,7 @@ impl PageControlEvents {
                     Control::PageHide(_)
                         | Control::NewNumber(_)
                         | Control::PageNumberPos(_)
+                        | Control::PageNumCtrl(_)
                         | Control::Table(_)
                 ) {
                     let items = by_paragraph.get(&pi).map(Vec::as_slice).unwrap_or(&[]);
@@ -221,6 +224,9 @@ impl PageControlEvents {
             Control::NewNumber(number) if number.number_type == AutoNumberType::Page => {
                 storage.push(&mut self.new_numbers, (page, number.number))?;
             }
+            Control::PageNumCtrl(control) => {
+                storage.push(&mut self.starts_on, (page, control.page_starts_on))?;
+            }
             // #6206: 셀 안 metadata는 외부 표의 첫 배치 쪽에 적용하는 기존 계약 유지.
             Control::Table(table) => {
                 for cell in &table.cells {
@@ -235,6 +241,67 @@ impl PageControlEvents {
         }
 
         Ok(())
+    }
+}
+
+/// [hwpx-cowork] 2026-11-27: 홀짝 맞춤(`pgct`)을 최종 쪽 번호에 적용한다.
+/// 값 짝수(EVEN)는 번호가 홀수면 +1, 값 홀수(ODD)는 짝수면 +1, 양쪽(BOTH)은 그대로. 그 뒤 쪽은 올린 번호에서
+/// 이어 센다(다음 쪽 = 번호 + 1). 새 번호로 시작한 쪽(`page_number_restarted`)부터는 그 번호가 절대값이라 앞의
+/// 올림을 넘기지 않는다. 구역 간 이어 세기(carry)를 더한 **뒤** 불러야 홀짝이 맞다. 올린 쪽은
+/// `page_starts_on_bump` 로 표시해 여백이 올리기 전 번호를 쓰게 한다(`margin_page_number`).
+/// 한/글 2022 값 probe_objects_column_pgnum(19쪽 — 11→12 쪽 여백 [9300,9600], 다음 쪽 13) · probe_objects_column-s2_page.
+pub(crate) fn apply_page_starts_on(
+    pages: &mut [PageContent],
+    starts_on: &[(usize, crate::model::control::PageStartsOn)],
+) {
+    use crate::model::control::PageStartsOn;
+    if starts_on.is_empty() {
+        return;
+    }
+    let mut extra = 0u32;
+    for (index, page) in pages.iter_mut().enumerate() {
+        if page.page_number_restarted {
+            extra = 0;
+        }
+        page.page_number += extra;
+        page.page_starts_on_bump = false;
+        // 한 쪽에 여럿이면 차례로 적용한다(둘째 것은 이미 맞춘 번호를 본다). 한 쪽에서 두 번
+        // 올리는 꼴(EVEN 뒤 ODD)은 여백 번호를 하나만 빼므로 맞지 않는다 — 미실측 갈래(`unmodeled`).
+        for (_, kind) in starts_on.iter().filter(|(target, _)| *target == index) {
+            let odd = page.page_number % 2 == 1;
+            let bump = match kind {
+                PageStartsOn::Even => odd,
+                PageStartsOn::Odd => !odd,
+                PageStartsOn::Both => false,
+            };
+            if bump {
+                page.page_number += 1;
+                extra += 1;
+                page.page_starts_on_bump = true;
+            }
+        }
+    }
+}
+
+/// [hwpx-cowork] 2026-11-30 구조 정리 K14ⓒ( 쪽 기록): 구역 쪽들의 번호 셋을 한 번 셈해 쪽 배치(`layout.page_numbers`)에
+/// 싣는다 — 소비자(`PageLayoutInfo::apply_page_numbers`·쪽 정보 질의·`PageRecord`)는 다시 세지 않고 읽는다. 구역 이어 세기·
+/// 홀짝 맞춤(`apply_page_starts_on`)을 마친 **뒤** 부른다.
+/// - 표시 = `page_number`.
+/// - 여백 = 홀짝 맞춤으로 올리기 전 번호(2026-11-27 — 한/글 2022 값 probe_objects_column_pgnum).
+/// - 단 방향 = 새 번호로 시작한 쪽은 앞 쪽 표시 번호 + 1, 그 밖은 여백 번호(2026-11-27 — 한/글 기준값 probe_objects_column_colsz3:
+///   물리 2쪽 새 번호 11 → 단은 짝수(2)의 오른쪽부터, 4쪽 EVEN 맞춤 13 → 14 → 단은 홀수(13)의 왼쪽부터). 구역 첫 쪽이 새 번호로
+///   시작하면 앞 번호를 몰라 여백 번호(`unmodeled` — 구역 사이 carry 미실측).
+pub(crate) fn publish_page_numbers(pages: &mut [PageContent]) {
+    let mut previous_display: Option<u32> = None;
+    for page in pages.iter_mut() {
+        let display = page.page_number;
+        let margin = display - u32::from(page.page_starts_on_bump);
+        let column_direction = match previous_display {
+            Some(previous) if page.page_number_restarted => previous + 1,
+            _ => margin,
+        };
+        previous_display = Some(display);
+        page.layout.page_numbers = crate::renderer::page_layout::PageNumbers { display, margin, column_direction };
     }
 }
 
@@ -342,6 +409,9 @@ mod tests {
             separator_width: 0,
             separator_color: 0,
             pagination_tolerance_px: 0.0,
+            header_footer_extension: Default::default(),
+            header_footer_extension_page: 0,
+            page_numbers: Default::default(),
         }
     }
 
@@ -350,6 +420,7 @@ mod tests {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
+            page_starts_on_bump: false,
             section_index: 0,
             layout: mk_layout(),
             column_contents: vec![ColumnContent {
@@ -366,6 +437,8 @@ mod tests {
                 wrap_anchors: std::collections::HashMap::new(),
                 overlay_continuations: Vec::new(),
                 overlay_cuts: Vec::new(),
+                placement_records: Default::default(),
+                nested_page_owners: Default::default(),
                 inline_placements: Default::default(),
                 inline_flow_plans: Default::default(),
                 stored_paragraph_flow_ends: Default::default(),
@@ -586,5 +659,38 @@ mod tests {
         // page 4: → 2
         let p4 = mk_page(vec![PageItem::FullParagraph { para_index: 21 }]);
         assert_eq!(a.assign(&p4), 2);
+    }
+
+    /// [hwpx-cowork] 2026-11-27: 홀짝 맞춤(pgct) — 한/글 2022 값 probe_objects_column_pgnum 의 번호 차례를 지어낸 쪽으로.
+    /// 기준 쪽 10(새 번호) → 다음 쪽 11 에 EVEN → 표시 12·여백 11 → 그다음 13. 새 번호 쪽 21 에 ODD(이미 홀수) → 그대로.
+    /// 22 에 ODD → 23·여백 22, 다음 24. BOTH 는 바꾸지 않는다.
+    #[test]
+    fn page_starts_on_bumps_display_number_but_not_margin_number() {
+        use crate::model::control::PageStartsOn;
+        let numbers = [(10, true), (11, false), (12, false), (21, true), (22, false), (23, false), (24, false)];
+        let mut pages: Vec<PageContent> = numbers
+            .iter()
+            .map(|&(number, restarted)| {
+                let mut page = mk_page(Vec::new());
+                page.page_number = number;
+                page.page_number_restarted = restarted;
+                page
+            })
+            .collect();
+        let events = [(1, PageStartsOn::Even), (3, PageStartsOn::Odd), (4, PageStartsOn::Odd), (6, PageStartsOn::Both)];
+        apply_page_starts_on(&mut pages, &events);
+        publish_page_numbers(&mut pages);
+        let shown: Vec<u32> = pages.iter().map(|page| page.page_number).collect();
+        let margins: Vec<u32> = pages.iter().map(|page| page.layout.page_numbers.margin).collect();
+        let displays: Vec<u32> = pages.iter().map(|page| page.layout.page_numbers.display).collect();
+        assert_eq!(displays, shown);
+        // [hwpx-cowork] 2026-11-30 K14ⓒ: 단 방향 — 새 번호 쪽(0·3)은 앞 쪽 표시 + 1(0 은 앞이 없어 여백 번호), 그 밖은 여백 번호.
+        let columns: Vec<u32> = pages.iter().map(|page| page.layout.page_numbers.column_direction).collect();
+        assert_eq!(columns, vec![10, 11, 13, 14, 22, 24, 25]);
+        assert_eq!(shown, vec![10, 12, 13, 21, 23, 24, 25]);
+        assert_eq!(margins, vec![10, 11, 13, 21, 22, 24, 25]);
+        // 새 번호 쪽(21)에서 앞의 올림(+1)은 끊긴다.
+        assert!(pages[1].page_starts_on_bump && pages[4].page_starts_on_bump);
+        assert!(!pages[3].page_starts_on_bump && !pages[6].page_starts_on_bump);
     }
 }

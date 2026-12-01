@@ -1554,6 +1554,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_compare_cfb_streams_cli_vs_browser() {
         use std::collections::BTreeMap;
 

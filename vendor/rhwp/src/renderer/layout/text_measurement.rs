@@ -4609,7 +4609,7 @@ mod tests {
     /// **한양신명조(HFT)** 는 실제 스타일 해석기로 얻은 HFTMETRIC 키를 통해
     /// ENSMJ.HFT의 384/1000em을 따른다. TTF 이름/신뢰 비트만으로 대체할 수 없다.
     // [hwpx-cowork] HFT identity comes from document Font/CharShape resolution,
-    // not a paint family plus a manually asserted trust bit. ENSMJ.HFT's B7 is
+    // not a paint family plus a manually asserted trust bit. ENSMJ.HFT's is
     // 384/1000em; Hancom 2022 12.0.0.3146 PDF controls (2026-11-07, 10/15pt,
     // ratio 100/97, Hangul/Latin/repeated dots) independently confirm it.
     fn b7_resolved_style(family: &str, font_type: u8, substitute: Option<&str>) -> TextStyle {
@@ -4675,7 +4675,7 @@ mod tests {
     #[test]
     fn b7_resolved_hft_ttf_and_document_substitute_keep_independent_advances() {
         // [hwpx-cowork] Independent Hancom 2022 PDF + raw font controls:
-        // ENSMJ B7 384/1000; H2MJSM 1024/1024; HBATANG 341/1024. A missing
+        // ENSMJ 384/1000; H2MJSM 1024/1024; HBATANG 341/1024. A missing
         // face with explicit HBATANG substFont uses that actual TTF width.
         let m = EmbeddedTextMeasurer;
         for (family, kind, substitute, expected_em) in [

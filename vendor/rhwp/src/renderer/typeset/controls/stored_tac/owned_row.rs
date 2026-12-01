@@ -197,9 +197,13 @@ fn horizontal_pen(
         position,
         Some(owner),
     );
+    // [hwpx-cowork] 2026-11-24 왼/오른 캡션 폭 + 간격도 그 줄의 상자라 정렬에 든다(한/글 2022 실측
+    // probe_objects_captalign — `composer::tac_caption_extra_width_hu`). 왼 캡션의 표 이동은 표 배치가 더한다.
     let width = hwpunit_to_px(table.common.width.min(i32::MAX as u32) as i32, dpi)
         + hwpunit_to_px(
-            i32::from(table.outer_margin_left) + i32::from(table.outer_margin_right),
+            i32::from(table.outer_margin_left)
+                + i32::from(table.outer_margin_right)
+                + crate::renderer::composer::tac_caption_extra_width_hu(table.caption.as_ref()),
             dpi,
         );
     let left = hwpunit_to_px(line.column_start, dpi);

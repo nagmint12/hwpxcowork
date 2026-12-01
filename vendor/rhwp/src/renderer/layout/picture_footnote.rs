@@ -2,11 +2,15 @@
 
 use super::super::composer::{compose_paragraph, ComposedLine, ComposedParagraph};
 use super::super::page_layout::LayoutRect;
-use super::super::pagination::{FootnoteFloatCut, FootnoteFragment, FootnoteRef, FootnoteSource};
+use super::super::pagination::{
+    FootnoteContentCut, FootnoteFloatCut, FootnoteFragment, FootnoteRef, FootnoteSource,
+    SizedFootnoteFragment,
+};
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{hwpunit_to_px, AutoNumberCounter, PathCommand, StrokeDash, TextStyle};
 use super::border_rendering::border_width_to_px;
+use super::header_footer_layout::list_grid;
 use super::text_measurement::{estimate_text_width, resolved_to_text_style};
 use super::utils::{
     extract_picture_transform, find_bin_data_bytes, picture_data_is_unusable,
@@ -60,7 +64,7 @@ fn fragment_line_bounds(fragment: Option<FootnoteFragment>, total_lines: usize) 
             let end = fragment.end_line.clamp(start, total_lines);
             (start, end)
         }
-        None => (0, total_lines),
+        _ => (0, total_lines),
     }
 }
 
@@ -77,15 +81,21 @@ fn fragment_float_cut(
     para_start: usize,
     tail: Option<bool>,
 ) -> Option<FootnoteFloatCut> {
-    fragment
-        .and_then(|fragment| fragment.float_cut)
+    table_cut(fragment)
         .filter(|cut| cut.para_line == para_start && tail.is_none_or(|tail| cut.tail == tail))
+}
+
+fn table_cut(fragment: Option<FootnoteFragment>) -> Option<FootnoteFloatCut> {
+    match fragment.and_then(|fragment| fragment.float_cut) {
+        Some(FootnoteContentCut::Table(cut)) => Some(cut),
+        _ => None,
+    }
 }
 
 /// [hwpx-cowork] 2026-11-04 앞 조각이 잘린 표 문단 바로 앞에서 끝나면 끝 줄 뒤 줄 간격을 남긴다(표 문단 위 = 다음
 /// 줄 자리, 한/글 재저장 줄 vpos 51480 = 앞 줄 49500 + 1980).
 fn fragment_spacing_end(fragment: Option<FootnoteFragment>, end_line: usize) -> usize {
-    match fragment.and_then(|fragment| fragment.float_cut) {
+    match table_cut(fragment) {
         Some(cut) if !cut.tail && cut.para_line == end_line => end_line + 1,
         _ => end_line,
     }
@@ -162,6 +172,39 @@ fn compose_footnote_paragraph(
         }
     }
     composed
+}
+
+/// [hwpx-cowork] Footnote continuation: continue from the source cut at the destination width.
+fn footnote_text_tail(para: &Paragraph, fragment: Option<FootnoteFragment>) -> Option<Paragraph> {
+    let start = fragment.and_then(FootnoteFragment::text_tail_start)?;
+    let mut tail = para.clone();
+    tail.delete_text_at(0, start);
+    tail.line_segs.clear();
+    Some(tail)
+}
+
+fn compose_footnote_fragment_paragraph(
+    para: &Paragraph,
+    width: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    fragment: Option<FootnoteFragment>,
+) -> ComposedParagraph {
+    let tail = footnote_text_tail(para, fragment);
+    compose_footnote_paragraph(tail.as_ref().unwrap_or(para), width, styles, dpi)
+}
+
+// The paragraph painter counts offsets from the start of the supplied text.
+// Queries address the original note, including text on earlier fragments.
+fn rebase_text_tail_runs(node: &mut RenderNode, start: usize) {
+    if let RenderNodeType::TextRun(run) = &mut node.node_type {
+        if let Some(offset) = &mut run.char_start {
+            *offset += start;
+        }
+    }
+    for child in &mut node.children {
+        rebase_text_tail_runs(child, start);
+    }
 }
 
 /// 원본 각주 본문의 선두 자동 번호 슬롯을 보존한다.
@@ -345,11 +388,12 @@ fn footnote_composed_line_count(
     content_width_px: f64,
     styles: &ResolvedStyleSet,
     dpi: f64,
+    fragment: Option<FootnoteFragment>,
 ) -> usize {
     paragraphs
         .iter()
         .map(|paragraph| {
-            compose_footnote_paragraph(paragraph, content_width_px, styles, dpi)
+            compose_footnote_fragment_paragraph(paragraph, content_width_px, styles, dpi, fragment)
                 .lines
                 .len()
                 .max(1)
@@ -530,7 +574,7 @@ impl LayoutEngine {
                     container.x + container.width - block_width - h_offset
                 }
             };
-            let frame_y = match crate::renderer::float_placement::effective_vert_align(picture.common.vert_rel_to, picture.common.vert_align) {
+            let frame_y = match crate::renderer::float_placement::effective_vert_align(picture.common.vert_rel_to, picture.common.layout_vert_align()) {
                 VertAlign::Top | VertAlign::Inside => container.y + v_offset,
                 VertAlign::Center => {
                     container.y + (container.height - block_height) / 2.0 + v_offset
@@ -771,6 +815,7 @@ impl LayoutEngine {
             paragraph_y: para_y,
             alignment,
             dpi: self.dpi,
+            extend_vert_limit: self.extend_vert_limit.get(),
         }
         .position(common, obj_width, obj_height)
     }
@@ -855,6 +900,36 @@ impl LayoutEngine {
             base_y.min(body_bottom.max(col_area.y))
         } else {
             base_y
+        };
+        // [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔이 쓴 배치 기록(그리기는 기록을 읽기만 —이
+        // 있으면 다시 계산한 차지 상자 원점과 견주고, 다르면 기록 원점에 놓는다(`record_check` — 불일치 수는 진단 통계).
+        // 본문 단의 떠 있는 그림만(기록 열쇠는 본문 문단 번호). 저장 vpos 가 그림 자리를 이미 낸 갈래(`vpos_accounts_for_height`)는
+        // 상자를 기준선 위로 그리는 다른 계약이라 견주지 않는다.
+        let (box_x, base_y) = if !picture.common.treat_as_char
+            && !vpos_accounts_for_height
+            && matches!(parent_node.node_type, RenderNodeType::Column(_))
+        {
+            self.placement_records
+                .borrow()
+                .get(&(para_index, control_index))
+                .or_else(|| {
+                    // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.record.picture_missing
+                    crate::renderer::layout_trace_log::render_fallback("object.record.picture_missing", para_index);
+                    None
+                })
+                .and_then(|record| {
+                    crate::renderer::page_placement_list::record_check(
+                        record,
+                        para_index,
+                        control_index,
+                        box_x,
+                        base_y,
+                        self.dpi,
+                    )
+                })
+                .unwrap_or((box_x, base_y))
+        } else {
+            (box_x, base_y)
         };
 
         let caption_top_offset = outer_box.caption_top;
@@ -1504,7 +1579,7 @@ impl LayoutEngine {
                 .any(|ch| !ch.is_whitespace() && ch != '\u{fffc}')
             || !matches!(table.common.text_wrap, TextWrap::TopAndBottom)
             || !matches!(table.common.vert_rel_to, VertRelTo::Para)
-            || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+            || !matches!(table.common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
             || table.caption.is_some()
             || table.row_count == 0
             || table.col_count == 0
@@ -1656,7 +1731,10 @@ impl LayoutEngine {
         };
         if route == FootnoteParagraphRoute::Plain {
             let style = styles.para_styles.get(composed.para_style_id as usize);
-            if selected.start == 0 && relative_y.abs() >= 1.0 {
+            if selected.start == 0
+                && fragment.and_then(FootnoteFragment::text_tail_start).is_none()
+                && relative_y.abs() >= 1.0
+            {
                 spacing.before = crate::renderer::hwp3_variant_flow_spacing_before(
                     style.map_or(0.0, |style| style.spacing_before),
                     self.use_hwp3_origin_flow_spacing_before.get(),
@@ -1726,16 +1804,24 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         area_width: f64,
     ) -> f64 {
+        // [hwpx-cowork] 2026-11-27 주석-: 영역 높이에 구분선 굵기 몫이 없다(격자 각주만
+        // 0 으로 두던 갈래를 지움) — 각주 구분선 아래 여백. 조판 예약과 같은 식.
         self.estimate_footnote_area_height_with_metrics(
             footnotes,
             paragraphs,
             styles,
             area_width,
-            hwpunit_to_px(shape.separator_above_margin_hu() as i32, self.dpi)
-                + border_width_to_px(shape.separator_line_width).max(0.5)
-                + hwpunit_to_px(shape.separator_below_margin_hu() as i32, self.dpi),
+            crate::renderer::pagination::footnote_separator_overhead_px(shape, self.dpi),
             hwpunit_to_px(shape.between_notes_margin_hu() as i32, self.dpi),
         )
+    }
+
+    pub(crate) fn footnote_text_grid_enabled(
+        &self,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        list_grid::eligible_list(paragraphs, self.section_line_grid_hu(), styles, false)
     }
 
     /// 페이지 분할 큐와 최종 배치는 같은 선택 줄 메트릭을 소비한다.
@@ -1779,6 +1865,7 @@ impl LayoutEngine {
                 area_width,
                 fn_ref.fragment,
                 total,
+                matches!(fn_ref.source, FootnoteSource::Body { .. }),
             );
             // 각주 간 간격
             if i + 1 < footnotes.len() {
@@ -1865,7 +1952,7 @@ impl LayoutEngine {
             return None;
         }
         let fn_paras = get_footnote_paragraphs(full, paragraphs);
-        let total = footnote_composed_line_count(fn_paras, area_width, styles, self.dpi);
+        let total = footnote_composed_line_count(fn_paras, area_width, styles, self.dpi, full.fragment);
         // 떠 있는 개체를 가진 문단의 첫 평탄 줄.
         let probe_area = LayoutRect {
             x: 0.0,
@@ -1923,11 +2010,13 @@ impl LayoutEngine {
             if matches!(table.common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText) {
                 return None;
             }
-            let cut = |offset_hu: i32, tail: bool| FootnoteFloatCut {
-                para_line: line,
-                control_index: only.ctrl_idx,
-                offset_hu,
-                tail,
+            let cut = |offset_hu: i32, tail: bool| {
+                FootnoteContentCut::Table(FootnoteFloatCut {
+                    para_line: line,
+                    control_index: only.ctrl_idx,
+                    offset_hu,
+                    tail,
+                })
             };
             let head = |offset_hu: i32| FootnoteFragment {
                 float_cut: Some(cut(offset_hu, false)),
@@ -2041,6 +2130,76 @@ impl LayoutEngine {
         None
     }
 
+    /// [hwpx-cowork] Each destination column gives its own width; the next fragment is
+    /// laid out from the last accepted source position.
+    pub(crate) fn measure_unequal_width_footnote_tail(
+        &self,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+        source_width: f64,
+        next_width: f64,
+        source_line: usize,
+        capacity: f64,
+    ) -> Option<Vec<SizedFootnoteFragment>> {
+        let [para] = paragraphs else {
+            return None;
+        };
+        if !para.controls.is_empty() || capacity <= 0.0 {
+            return None;
+        }
+        let mut start = compose_footnote_paragraph(para, source_width, styles, self.dpi)
+            .lines
+            .get(source_line)?
+            .char_start;
+        let text_len = para.text.chars().count();
+        if start == 0 || start >= text_len {
+            return None;
+        }
+        let limit = super::super::px_to_hwpunit(capacity, self.dpi);
+        let mut measured = Vec::new();
+        for width in [next_width, source_width].into_iter().cycle().take(text_len - start) {
+            let mut fragment = FootnoteFragment {
+                start_line: 0,
+                end_line: 0,
+                draw_separator: true,
+                draw_number: false,
+                defer_floats_from: None,
+                carry_floats_from: None,
+                float_cut: Some(FootnoteContentCut::TextTail { start_char: start }),
+            };
+            let composed =
+                compose_footnote_fragment_paragraph(para, width, styles, self.dpi, Some(fragment));
+            let after = styles.para_styles.get(composed.para_style_id as usize)
+                .map_or(0.0, |style| style.spacing_after.max(0.0));
+            let mut advance = 0.0;
+            let mut height = 0.0;
+            for (index, line) in composed.lines.iter().enumerate() {
+                let (line_height, spacing) =
+                    self.footnote_line_metrics(line, composed.para_style_id, styles);
+                let last = index + 1 == composed.lines.len();
+                let occupied = advance + line_height + if last { after } else { 0.0 };
+                if super::super::px_to_hwpunit(occupied, self.dpi) > limit {
+                    break;
+                }
+                height = occupied;
+                fragment.end_line = index + 1;
+                advance += line_height + spacing;
+            }
+            if fragment.end_line == 0 || height <= 0.0 {
+                return None;
+            }
+            measured.push(SizedFootnoteFragment { fragment, width, height });
+            let Some(next) = composed.lines.get(fragment.end_line) else {
+                return Some(measured);
+            };
+            start = start.checked_add(next.char_start)?;
+            if next.char_start == 0 || start >= text_len {
+                return None;
+            }
+        }
+        None
+    }
+
     /// Paragraph plans are shared by area sizing, body reservation and paint.
     pub(crate) fn footnote_paragraphs_content_height(
         &self,
@@ -2049,10 +2208,12 @@ impl LayoutEngine {
         area_width: f64,
         fragment: Option<FootnoteFragment>,
         origin_y: f64,
+        use_grid: bool,
     ) -> f64 {
+        let use_grid = use_grid && self.footnote_text_grid_enabled(paragraphs, styles);
         let (start_line, end_line) = fragment_line_bounds(
             fragment,
-            footnote_composed_line_count(paragraphs, area_width, styles, self.dpi),
+            footnote_composed_line_count(paragraphs, area_width, styles, self.dpi, fragment),
         );
         let mut total = origin_y;
         let float_area = LayoutRect { x: 0.0, y: 0.0, width: area_width, height: 0.0 };
@@ -2074,7 +2235,7 @@ impl LayoutEngine {
             float_bottom = float_bottom.max(f.bottom);
         }
         for para in paragraphs {
-            let composed = compose_footnote_paragraph(para, area_width, styles, self.dpi);
+            let mut composed = compose_footnote_fragment_paragraph(para, area_width, styles, self.dpi, fragment);
             let line_count = composed.lines.len().max(1);
             let para_start = flat_line;
             let selected_start = start_line.saturating_sub(para_start).min(line_count);
@@ -2152,6 +2313,14 @@ impl LayoutEngine {
                 total += hwpunit_to_px(composed.lines[0].line_height, self.dpi);
             } else if composed.lines.is_empty() {
                 total += hwpunit_to_px(400, self.dpi);
+            } else if use_grid {
+                // [hwpx-cowork] X2: footnote lines advance by the grid pitch and close at
+                // the last cell's occupied height, for every selected fragment.
+                let last = (para_start + selected_end == end_line).then_some(selected_end - 1);
+                list_grid::apply(&mut composed, styles, self.section_line_grid_hu(), self.dpi, last);
+                for line in &composed.lines[selected_start..selected_end] {
+                    total += hwpunit_to_px(line.line_height + line.line_spacing, self.dpi);
+                }
             } else {
                 for (index, line) in composed.lines[selected_start..selected_end]
                     .iter()
@@ -2199,6 +2368,7 @@ impl LayoutEngine {
                     area_width,
                     fragment,
                     0.0,
+                    false,
                 )
             })
     }
@@ -2234,7 +2404,9 @@ impl LayoutEngine {
             super::note_separator::append(
                 tree, fn_node, shape, fn_area.x, y, sep_length, line_width,
             );
-            y += line_width;
+            // [hwpx-cowork] 2026-11-27 주석: 구분선 획은 자리를 차지하지 않는다 — 첫 각주 위는
+            // 구분선 y + 아래 여백(각주 구분선 아래 여백). 격자 아닌 각주만
+            // 획 굵기만큼 내리던 갈래를 지움.
 
             // (3) 구분선 아래 여백
             y += hwpunit_to_px(shape.separator_below_margin_hu() as i32, self.dpi);
@@ -2247,10 +2419,12 @@ impl LayoutEngine {
         for (frame_index, fn_ref) in footnotes.iter().enumerate() {
             let i = source_indices[frame_index];
             let fn_paras = get_footnote_paragraphs(fn_ref, paragraphs);
+            let use_grid = matches!(fn_ref.source, FootnoteSource::Body { .. })
+                && self.footnote_text_grid_enabled(fn_paras, styles);
             let number_text = format_footnote_number(fn_ref.number, shape);
             let (fragment_start, fragment_end) = fragment_line_bounds(
                 fn_ref.fragment,
-                footnote_composed_line_count(fn_paras, fn_area.width, styles, self.dpi),
+                footnote_composed_line_count(fn_paras, fn_area.width, styles, self.dpi, fn_ref.fragment),
             );
             let mut flat_line = 0usize;
             let mut number_drawn = false;
@@ -2282,7 +2456,9 @@ impl LayoutEngine {
             }
 
             for (p_idx, para) in fn_paras.iter().enumerate() {
-                let composed = compose_footnote_paragraph(para, fn_area.width, styles, self.dpi);
+                let text_tail = footnote_text_tail(para, fn_ref.fragment);
+                let source = text_tail.as_ref().unwrap_or(para);
+                let mut composed = compose_footnote_paragraph(source, fn_area.width, styles, self.dpi);
                 let marker_section = i; // footnote_index
                 let marker_para = usize::MAX - 2000 - p_idx; // 각주 내 문단 인덱스
                                                              // 각주 번호 스타일용 기본 char_shape_id (빈/비빈 문단 모두 동일)
@@ -2477,6 +2653,10 @@ impl LayoutEngine {
                 // 자리표시 위에 얹어 일반 문단 경로로 그린다 — 그래야 번호 문단도 다른 문단과
                 // 같은 내어쓰기·정렬을 받는다. 조합 줄이 없는 빈 문단만 종전 전용 경로를 쓴다.
                 let draw_number = placement.route == FootnoteParagraphRoute::Numbered;
+                if use_grid {
+                    let last = is_last_selected_line.then_some(selected_end - 1);
+                    list_grid::apply(&mut composed, styles, self.section_line_grid_hu(), self.dpi, last);
+                }
                 number_drawn |= draw_number;
                 let stored_prefix = (self.profile.get().hwpx_stored_layout()
                     || self.profile.get().hwp5_stored_pagination_layout())
@@ -2515,6 +2695,14 @@ impl LayoutEngine {
                         self.use_hwp3_origin_flow_spacing_before.get(),
                     );
                     let after = style.map_or(0.0, |style| style.spacing_after);
+                    // [hwpx-cowork]. 한/글 각주에서 1/20000HU로 기록한 표는
+                    // 같은 위치에 9000HU로 그려지고 뒤 문단은 11860HU에 놓인다.
+                    let measured = Self::sole_fresh_nested_inline_table(para).map(|table| {
+                        let mut measured = self.measure_table_for_layout(table, styles, 0);
+                        measured.para_index = marker_para;
+                        measured.control_index = 0;
+                        measured
+                    });
                     y = self.layout_inline_table_paragraph(
                         tree,
                         fn_node,
@@ -2526,7 +2714,7 @@ impl LayoutEngine {
                         marker_section,
                         marker_para,
                         bin_data_content,
-                        &[],
+                        measured.as_slice(),
                     ).flow_bottom + placement.spacing.after - after;
                     if is_last_selected_line {
                         y -= hwpunit_to_px(composed.lines[0].line_spacing, self.dpi);
@@ -2547,7 +2735,7 @@ impl LayoutEngine {
                         base_cs_id,
                         selected_start,
                         selected_end,
-                        is_last_selected_line,
+                        is_last_selected_line && !use_grid,
                             shape.number_code_superscript,
                         );
                 } else {
@@ -2573,7 +2761,7 @@ impl LayoutEngine {
                         0.0,
                         None,
                         // [hwpx-cowork] 문단·그림 자료를 넘겨 글자처럼 취급한 그림·표·수식을 줄 자리에 그린다.
-                        Some(para),
+                        Some(source),
                         Some(bin_data_content),
                         None, // 각주 컨텍스트 — wrap zone 무관
                         false,
@@ -2592,13 +2780,18 @@ impl LayoutEngine {
                         marker_para,
                         line_top,
                     );
+                    if let Some(start) = fn_ref.fragment.and_then(FootnoteFragment::text_tail_start) {
+                        for child in &mut fn_node.children[first_new_child..] {
+                            rebase_text_tail_runs(child, start);
+                        }
+                    }
                     if shape.number_code_superscript && numbered.is_some() {
                         shrink_footnote_number(
                             &mut fn_node.children[first_new_child..],
                             paragraph_number.trim_end(),
                         );
                     }
-                    if is_last_selected_line {
+                    if is_last_selected_line && !use_grid {
                         // fragment의 마지막 줄은 trailing line-spacing을 쓰지 않는다.
                         let trail_ls = composed
                             .lines
@@ -2693,6 +2886,8 @@ impl LayoutEngine {
             } else {
                 raw_baseline
             };
+            let baseline = baseline + composed.line_top_extra.get(line_start + offset)
+                .map_or(0.0, |&extra| hwpunit_to_px(extra, self.dpi));
 
             let line_id = tree.next_id();
             let mut line_node = RenderNode::new(

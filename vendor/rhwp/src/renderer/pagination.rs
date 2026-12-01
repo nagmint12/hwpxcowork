@@ -90,10 +90,16 @@ pub fn estimate_footnote_note_height(footnote: &Footnote, dpi: f64) -> f64 {
     }
 }
 
+/// 첫 각주가 각주 영역에 더하는 몫(구분선 위 + 구분선 아래, 정수 HU 합).
+// [hwpx-cowork] 2026-11-27 각주: 각주 영역 = 위 여백 + 아래 여백 + Σ 각주 높이 +
+// 각주 사이 × (n−1). 구분선 굵기는 영역 높이에 들어가지 않는다(본문 폭·
+// 단 폭 각주 모두, 구분선 아래 여백 포함). 한/글 실측 4717 = 1417 + 3300HU
+// (X2 c9 3쪽), 종전 엔진 4754.5(+0.5px 굵기). 모든 구역·단 꼴에 같은 식(옛 갈래 없음).
 pub fn footnote_separator_overhead_px(shape: &FootnoteShape, dpi: f64) -> f64 {
-    super::hwpunit_to_px(shape.separator_above_margin_hu() as i32, dpi)
-        + super::layout::border_width_to_px(shape.separator_line_width).max(0.5)
-        + super::hwpunit_to_px(shape.separator_below_margin_hu() as i32, dpi)
+    super::hwpunit_to_px(
+        i32::from(shape.separator_above_margin_hu()) + i32::from(shape.separator_below_margin_hu()),
+        dpi,
+    )
 }
 
 pub fn footnote_between_notes_margin_px(shape: &FootnoteShape, dpi: f64) -> f64 {
@@ -360,7 +366,7 @@ impl EndnoteParaSource {
 }
 
 /// 페이지 분할 결과: 페이지별 콘텐츠 참조
-#[derive(Debug)]
+#[derive(Debug, Clone)] // [hwpx-cowork] 동일 원문 스냅샷의 완료된 쪽 배치를 복원한다.
 pub struct PaginationResult {
     /// 페이지별 콘텐츠 목록
     pub pages: Vec<PageContent>,
@@ -416,6 +422,10 @@ pub struct PageContent {
     /// (Issue #6206 — 표 셀 안 `newNum` 이 carry 판정에서도 누락돼 재시작 값에 carry 가
     /// 얹혔다).
     pub page_number_restarted: bool,
+    /// [hwpx-cowork] 2026-11-27: 이 쪽의 홀짝 맞춤(`pgct`)이 `page_number` 를 1 올렸는지.
+    /// 홀짝 맞춤은 번호만 바꾸고 쪽 여백은 다시 정하지 않아, 이 쪽의 맞쪽 여백은
+    /// 올리기 **전** 번호를 따른다(한/글 2022 값 probe_objects_column_pgnum).
+    pub page_starts_on_bump: bool,
     /// 쪽 번호 위치 (None이면 쪽 번호 표시 안 함)
     pub page_number_pos: Option<crate::model::control::PageNumberPos>,
     /// 감추기 설정 (None이면 감추기 없음)
@@ -432,7 +442,7 @@ pub struct PageContent {
     /// 판정이 갈라지지 않도록 신호를 명시 전달한다(tac-img-02 비대칭 발동 실측).
     pub ladder_band_tables: Vec<(usize, usize)>,
 }
-crate::storage::clone_fields!(PageContent, {page_index, page_number, section_index, layout, column_contents, active_header, active_footer, page_number_restarted, page_number_pos, page_hide, footnotes, active_master_page, extra_master_pages, ladder_band_tables});
+crate::storage::clone_fields!(PageContent, {page_index, page_number, section_index, layout, column_contents, active_header, active_footer, page_number_restarted, page_starts_on_bump, page_number_pos, page_hide, footnotes, active_master_page, extra_master_pages, ladder_band_tables});
 
 /// 바탕쪽 참조
 #[derive(Debug, Clone)]
@@ -498,6 +508,22 @@ pub(crate) fn collect_page_number_pos(
                 _ => None,
             })
     })
+}
+
+/// [hwpx-cowork] 2026-11-25 R4B2: 호환 구역 옵션(applyExtendHeaderFooterEachSection — MS_WORD 묶음)이면 머리말·꼬리말은
+/// 구역 단위다 — 머리말을 쪽마다가 아니라 구역마다 고른다(머리말·꼬리말 늘림의 본문
+/// 밀림도 같은 단위). 조판 부호가 구역 뒤쪽에 있어도 구역 첫 쪽부터 적용되도록 수집 항목의 '나온 문단'을 0 으로 둔다(같은
+/// 종류는 문서 차례로 뒤의 것). 한/글 2022 쪽 그림 compatlimitw 1쪽(조판 부호 42쪽) / HWP201X compatlimits 27쪽엔 없음.
+/// 조판(`typeset::section`)과 구역 간 쪽번호 보정 뒤 다시 고르기(`document_core::queries::rendering`)가 함께 쓴다.
+pub(crate) fn apply_section_level_header_footer(
+    entries: &mut [(usize, HeaderFooterRef, bool, HeaderFooterApply)],
+    extend_header_footer: bool,
+) {
+    if extend_header_footer {
+        for entry in entries {
+            entry.0 = 0;
+        }
+    }
 }
 
 /// 머리말/꼬리말/쪽 번호 위치 컨트롤 수집
@@ -959,7 +985,43 @@ pub struct FootnoteFragment {
     pub carry_floats_from: Option<usize>,
     /// [hwpx-cowork] 2026-11-04 쪽 끝에 걸려 두 쪽으로 나뉜 각주 안 표(한/글 2022: 표 나눔 '셀 단위'·'나눔'은
     /// 각주 안에서도 나뉜다). `None` 이면 종전처럼 통째.
-    pub float_cut: Option<FootnoteFloatCut>,
+    /// Legacy field spelling. The cut can also identify a text continuation.
+    pub float_cut: Option<FootnoteContentCut>,
+}
+
+/// One measured fragment of a plain footnote carried through unequal columns.
+#[derive(Clone, Copy)]
+pub(crate) struct SizedFootnoteFragment {
+    pub fragment: FootnoteFragment,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// [hwpx-cowork] note list layout can continue a plain note in a lane of a different width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FootnoteContentCut {
+    Table(FootnoteFloatCut),
+    TextTail { start_char: usize },
+}
+
+impl std::fmt::Debug for FootnoteContentCut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Table(cut) => std::fmt::Debug::fmt(cut, f),
+            Self::TextTail { start_char } => f.debug_struct("FootnoteTextTail")
+                .field("start_char", start_char)
+                .finish(),
+        }
+    }
+}
+
+impl FootnoteFragment {
+    pub(crate) fn text_tail_start(self) -> Option<usize> {
+        match self.float_cut {
+            Some(FootnoteContentCut::TextTail { start_char }) => Some(start_char),
+            _ => None,
+        }
+    }
 }
 
 /// [hwpx-cowork] 2026-11-04 각주 안 표 한 개를 쪽 경계에서 자른 자리.
@@ -1076,8 +1138,36 @@ pub struct ColumnContent {
     /// 넘긴 행을 앵커 쪽에서도 전부 그리면(bleed) 시각적으로는 클립돼 안 보이지만
     /// render tree 에 쪽 밖 줄이 남아 `overflow_cell_baseline` 래칫에 계상된다.
     pub overlay_cuts: Vec<(usize, usize, OverlayCut)>,
+    /// [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔이 이 단의 개체에 쓴 배치 기록(도형 배치 기록 —
+    /// x·y·차지·층·zOrder, 쪽 배치 목록의 기록). 그리기는 다시 계산한 자리가 기록과 다르면 기록을 읽는다
+    /// (`page_placement_list::record_check`). 키 = (문단, 조판 부호).
+    pub placement_records: std::collections::HashMap<(usize, usize), PlacementRecord>,
+    /// [hwpx-cowork] 2026-11-26 R6A: 이 단의 표 문단이 품은 그릇 밖 쪽·종이 기준 자리차지 개체 가운데 쪽 나눔이 글 침범·붙들기 판정으로 판정해 기록을
+    /// 남긴 것 — (문단, 조판 부호, 그릇 안 번호(1부터 — `float_placement::nested_escaped_page_objects`), 이 쪽의 기록인가). 되감을 때도
+    /// 그 기록은 판정한 쪽에 남고(앵커가 다시 조판에서 뒤 쪽으로 밀려도 개체는 그 쪽), 그리기는 그 쪽의 조각에서 그린다.
+    pub nested_page_owners: Vec<(usize, usize, usize, bool)>,
 }
-crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts});
+crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts, placement_records, nested_page_owners});
+
+/// [hwpx-cowork] 2026-11-26 R5A: 배치 기록 하나(배치 기록· x·y,· 차지 폭·높이, 층·zOrder·끼운 차례).
+/// 좌표는 쪽 절대 HU, 차지 상자(occupied_box — 바깥 여백·캡션·그림자 포함)의 범위다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementRecord {
+    pub horizontal: std::ops::Range<i32>,
+    pub vertical: std::ops::Range<i32>,
+    pub layer: i8,
+    pub z_order: i32,
+    pub seq: u32,
+    /// [hwpx-cowork] 2026-11-26 R7A: 차지 상자(`horizontal`·`vertical`)를 쪽 배치 목록이 낸 기록인가. 표 조각 기록만 있는
+    /// 표(목록 밖 — 이어 놓기 길이 정한 조각)는 `false` 다.
+    pub has_box: bool,
+    /// [hwpx-cowork] 2026-11-26 R7A: 표 조각 기록(조각 높이·쪽·행). 쪽 나눔이
+    /// 조각을 낼 때(`emit_table_fragment`) 정한 표 본체 위끝·높이. 그리기(`layout_table`·`layout_partial_table`)는 이 값과 견준다.
+    pub fragment: Option<TableFragmentRecord>,
+}
+crate::storage::clone_fields!(PlacementRecord, {horizontal, vertical, layer, z_order, seq, has_box, fragment});
+
+pub use crate::renderer::typeset::table_piece::records::{CellPieceRecord, RowRecord, TableFragmentRecord}; // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 표 조각 기록 꼴은 생산자 파일
 
 /// 장식 표의 앵커 쪽 내용 소유와 마지막 행의 물리 높이.
 #[derive(Debug, Clone)]
@@ -1802,6 +1892,7 @@ impl PaginationResult {
                 page_index: old_page.page_index,
                 page_number: old_page.page_number,
                 page_number_restarted: old_page.page_number_restarted,
+                page_starts_on_bump: old_page.page_starts_on_bump,
                 section_index: old_page.section_index,
                 layout: old_page.layout.clone(),
                 column_contents: old_page
@@ -1835,6 +1926,20 @@ impl PaginationResult {
                         items: cc.items.iter().map(|it| it.with_offset(offset)).collect(),
                         overlay_continuations: cc.overlay_continuations.clone(),
                         overlay_cuts: cc.overlay_cuts.clone(),
+                        // [hwpx-cowork] 2026-11-26 R5A: 배치 기록 열쇠(문단)도 옮긴다.
+                        placement_records: cc
+                            .placement_records
+                            .iter()
+                            .map(|(&(pi, ci), record)| {
+                                (((pi as i64 + offset as i64).max(0) as usize, ci), record.clone())
+                            })
+                            .collect(),
+                        // [hwpx-cowork] 2026-11-26 R6A: 그릇 안 기록 열쇠(문단)도 옮긴다.
+                        nested_page_owners: cc
+                            .nested_page_owners
+                            .iter()
+                            .map(|&(pi, ci, n, here)| ((pi as i64 + offset as i64).max(0) as usize, ci, n, here))
+                            .collect(),
                         inline_placements: cc
                             .inline_placements
                             .iter()
@@ -2034,6 +2139,7 @@ impl PageContent {
             active_header,
             active_footer,
             page_number_restarted,
+            page_starts_on_bump,
             page_number_pos,
             page_hide,
             footnotes,
@@ -2066,8 +2172,20 @@ impl PageContent {
                     wrap_anchors,
                     overlay_continuations,
                     overlay_cuts,
+                    placement_records,
+                    nested_page_owners,
                 } = column;
                 ColumnContent {
+                    // [hwpx-cowork] 2026-11-26 R6A: 그릇 안 기록 열쇠(문단)도 옮긴다.
+                    nested_page_owners: nested_page_owners
+                        .into_iter()
+                        .map(|(pi, ci, n, here)| (shift(pi), ci, n, here))
+                        .collect(),
+                    // [hwpx-cowork] 2026-11-26 R5A: 배치 기록 열쇠(문단)도 같이 옮긴다(자리는 쪽 좌표라 그대로).
+                    placement_records: placement_records
+                        .into_iter()
+                        .map(|((pi, ci), record)| ((shift(pi), ci), record))
+                        .collect(),
                     paragraph_origins: paragraph_origins
                         .into_iter()
                         .map(|(owner, origin)| {
@@ -2189,6 +2307,7 @@ impl PageContent {
             active_header: shift_hf(active_header),
             active_footer: shift_hf(active_footer),
             page_number_restarted,
+            page_starts_on_bump,
             page_number_pos,
             page_hide,
             footnotes,

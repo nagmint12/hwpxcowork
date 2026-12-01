@@ -1670,6 +1670,7 @@ fn collect_fields_from_paragraph(
                             .unwrap_or_default();
                         result.push(FieldInfo {
                             field: Field {
+                                layout_crossref_display: None,
                                 ctrl_id: 0,
                                 field_id: (ci as u32) << 16 | cell_i as u32,
                                 field_type: FieldType::ClickHere,
@@ -2482,6 +2483,7 @@ fn insert_click_here_field_in_para(
     editable: bool,
 ) -> Result<usize, HwpError> {
     let field = Field {
+        layout_crossref_display: None,
         field_type: FieldType::ClickHere,
         // [#1434] 이름은 ctrl_data_name(CTRL_DATA 0x57)으로 별도 저장하므로 command 에
         // 넣지 않는다 (Name 키가 끼면 한컴이 안내문 바인딩 실패).
@@ -2794,6 +2796,8 @@ mod tests {
 
     fn make_field_control(ctrl_id: u32) -> Control {
         Control::Field(Field {
+            // [hwpx-cowork] 2026-12-01 줄 시작 3: 2fd59a642c 가 더한 칸 — 시험 모듈 초기화에도(2d942f8e0a 가 빠뜨림)
+            layout_crossref_display: None,
             field_type: FieldType::ClickHere,
             command: String::new(),
             properties: 0,

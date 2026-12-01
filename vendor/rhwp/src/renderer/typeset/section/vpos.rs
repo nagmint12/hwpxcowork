@@ -139,6 +139,44 @@ impl TypesetEngine {
         spacing_before_px: f64,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // [hwpx-cowork] 2026-11-29 K9d: 앞 꼬리 트림은 바로 앞 통 문단에서 이어질 때만 이 문단의 진행 y 몫이다(다단도 — 스냅 없음).
+        // [hwpx-cowork] 2026-11-30 K9e 갈래 1: 앞 통 문단의 글 뒤·앞 개체 항목(흐름을 밀지 않음)은 건너뛴다(`inline_flow::previous_full_paragraph`).
+        let follows_full_paragraph = crate::renderer::inline_flow::previous_full_paragraph(&st.current_items, paragraphs)
+            .is_some_and(|previous| previous + 1 == para_idx);
+        // [hwpx-cowork] 2026-11-30 K9e 갈래 1: 스냅 앞 진행 y = 앞 문단 끝 + 되돌릴 꼬리 트림(`typeset_inline_flow` 의 `restored_trim` 과 같은 몫).
+        let pre_snap_flow = st.current_height + if follows_full_paragraph { st.vpos_pending_flow_trim_px } else { 0.0 };
+        if !follows_full_paragraph {
+            st.settle_pending_flow_trim();
+        }
+        // [hwpx-cowork] 2026-11-29 K9d: 시작 증언의 사슬 — 단의 첫 항목이거나, 바로 앞 문단이 증언된 시작에서 놓인 개체 없는 통 문단이면
+        // 이 문단의 시작(흐름 + 되돌릴 꼬리 트림)도 앞 문단 끝 = 진행 y 다. 앞이 표·그림·도형·수식 문단이면 옛 길이 그 끝을 그리기 커서로
+        // 따로 잡아 조판 흐름과 갈릴 수 있어 끊는다(k9d2·k9d3: mwmovzmt 3/233 도형 뒤 −130 — 쪽 기준이 있어도 스냅이 움직이지 않았다,
+        // mwoip 3/165 글자처럼 표 뒤 빈 문단 다음 +2805). 아래에서 스냅이 저장 좌표로 흐름을 옮기면 그것도 증언이다.
+        let previous_plain = para_idx > 0
+            && paragraphs.get(para_idx - 1).is_some_and(|prev| {
+                !prev.controls.iter().any(|control| {
+                    matches!(control,
+                        crate::model::control::Control::Table(_)
+                            | crate::model::control::Control::Shape(_)
+                            | crate::model::control::Control::Picture(_)
+                            | crate::model::control::Control::Equation(_)
+                            | crate::model::control::Control::Form(_)
+                            | crate::model::control::Control::Unknown(_))
+                })
+            });
+        // 다단은 들머리 스냅이 없다(아래 `col_count != 1`) — 옛 길 통 문단의 흐름 끝을 저장 좌표로 확인할 길이 없고, 저장 줄 격자 문단은
+        // 마지막 줄 전진을 격자 칸 없이 세어 흐름이 짧다(x1colgrid2-resaved 2열 문단 3 → 문단 4: 흐름 6100 ↔ 한/글 7200, 띠 기준). 다단의
+        // 사슬은 단 첫 항목과 앞 계획에서 이어진 문단만(`typeset/inline_flow.rs`).
+        if st.current_items.is_empty()
+            || (st.col_count == 1
+                && follows_full_paragraph
+                && previous_plain
+                && st.vpos_snap_witnessed_para == Some(para_idx - 1))
+        {
+            st.record_vpos_snap_witness(para_idx);
+        } else {
+            st.clear_vpos_snap_witness();
+        }
         if st.col_count != 1 {
             return Ok(()); // 다단은 Stage E
         }
@@ -376,6 +414,20 @@ impl TypesetEngine {
         st.record_vpos_lazy_origin(hc.vpos_lazy_base);
         st.record_stored_column_origin(hc.stored_column_origin);
         st.record_vpos_column_anchor(hc.col_anchor_y);
+        // [hwpx-cowork] 2026-11-29 K9d: 스냅이 흐름을 옮겼거나 저장 기준(쪽·지연)으로 셌으면 y 는 한/글 저장 줄의 진행 y(앞 문단 끝 + 간격)
+        // 다 — 꼬리 트림은 이 스냅이 정산했다. 계획 길이 다시 더하면 두 번(sk20 127→130쪽: mwmovzmt 2/2 +1040 = 앞 줄 간격).
+        if flow_moved || hc.vpos_page_base.is_some() || hc.vpos_lazy_base.is_some() {
+            st.settle_pending_flow_trim();
+        }
+        // 증언은 단의 실제 축을 가진 스냅만(아래 `owns_column_axis` 와 같은 뜻) 또는 저장 좌표로 흐름을 옮긴 스냅 — 지연 기준만 있으면
+        // 그 기준은 지금 흐름에 사다리를 맞춘 값이라 흐름이 틀려도 그대로 남는다(k9d2: mwmovzmt 3/233 도형 뒤 −130, mwoi74u3 0/1 −2003).
+        // 흐름을 옮긴 스냅은 앞이 통 문단일 때만 증언이다 — 표·개체 뒤에서는 그 옛 길의 흐름 끝이 틀려 기준이 함께 어긋난다
+        // (tables20_resaved squarefirst-1381 문단 840: 나뉜 표 조각 뒤 흐름 9880 → 스냅 10760, 한/글 9000 — 계획이 스냅 자리에 그려
+        // 옛 그리기 9880 보다 880 더 아래, 편집 질의 cursorDiff 1).
+        if flow_moved && follows_full_paragraph {
+            st.record_vpos_snap_witness(para_idx);
+        }
+        st.record_vpos_snap_pre_flow(para_idx, pre_snap_flow);
         st.align_flow_to(y);
         st.record_vpos_snapped_flow_start(para_idx, y);
         st.record_rejected_stored_forward_origin(

@@ -13,6 +13,7 @@ struct ScanInput<'a> {
     table: &'a crate::model::table::Table,
     styles: &'a ResolvedStyleSet,
     cut_row_h: &'a [f64],
+    splittable_rows: &'a [bool], // [hwpx-cowork]
     whole_row_fit_h: &'a [f64],
     opening_source_frames: &'a [f64],
     rowspan_touched: &'a [bool],
@@ -49,6 +50,7 @@ impl TypesetEngine {
         table: &crate::model::table::Table,
         styles: &ResolvedStyleSet,
         cut_row_h: &[f64],
+        splittable_rows: &[bool],
         whole_row_fit_h: &[f64],
         source_row_heights: &[f64],
         rowspan_touched: &[bool],
@@ -57,11 +59,15 @@ impl TypesetEngine {
         v: BlockRowScanVars,
         scan: BlockTableRowScan,
     ) -> BlockTableRowScan {
-        let table_storage_declares_splits = rowbreak_table_has_internal_saved_vpos_reset(table);
+        let table_storage_declares_splits = layout_engine.indexed_table_vpos_reset(table); // [hwpx-cowork] 같은 원본 표
         // Scan-local facts: compute each unchanged source frame once, rather
         // than recertifying every cell for each ordinary row.
-        let mut opening_source_frames = vec![0.0_f64; v.row_count];
-        for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
+        // [hwpx-cowork] 시작 프레임이 없는 행의 소비값은 이미 0이다. 걸침 칸이 있는 표만 행 벡터를 만든다.
+        let mut opening_source_frames: Vec<f64> = Vec::new();
+        for cell in layout_engine.spanning_cells(table) { // [hwpx-cowork] 이미 열린 표 행 색인
+            if opening_source_frames.is_empty() {
+                opening_source_frames.resize(v.row_count, 0.0);
+            }
             if let (Some(slot), Some(height)) = (
                 opening_source_frames.get_mut(usize::from(cell.row)),
                 layout_engine.stored_initial_plain_text_frame_height(cell, table, styles),
@@ -76,6 +82,7 @@ impl TypesetEngine {
             table,
             styles,
             cut_row_h,
+            splittable_rows,
             whole_row_fit_h,
             opening_source_frames: &opening_source_frames,
             rowspan_touched,
@@ -90,6 +97,13 @@ impl TypesetEngine {
             bleed_absorbed_row_height: None,
         };
         let source_span_reservation = start_cut.is_empty() && v.start_row_height_override.is_none();
+        // [hwpx-cowork] 2026-11-25 R4B1b: 조각 끝을 넘어 이어지는 병합 칸이 이 조각에 남길 최소 몫 = 그 칸의 첫 줄(+ 안 여백) —
+        //
+        // 칸을 쪼갬). 종전 '잉크 25px 이상이 되는 첫 저장 줄 묶음'(고아 문턱을 저장 줄 공간에 다시 쓴 것)은 한/글에 없다 —
+        // 한/글 2022 tables19 재저장 open-1382: 병합 칸 첫 줄 1382 = 남은 1382 에서 그 행을 받는다.
+        // native HWP5 저장 조판은 저장 프레임 계약이 따로라 종전 문턱을 그대로 둔다(한/글 2022 실측 없음).
+        let span_first_unit_threshold =
+            if st.profile.hwp5_stored_pagination_layout() { MIN_TOP_KEEP_PX } else { 0.0 };
         let fresh_row_budget = if st.current_items.is_empty() && st.current_height == 0.0 {
             // A fresh column already includes its note and zone constraints.
             v.avail_for_rows
@@ -112,9 +126,11 @@ impl TypesetEngine {
                     source_row_heights,
                     fresh_row_budget,
                     None,
-                    MIN_TOP_KEEP_PX,
+                    span_first_unit_threshold,
                 ) {
-                    if minimum > v.avail_for_rows {
+                    // [hwpx-cowork] 2026-11-25 R4B1b: 첫 줄이 남은 높이와 같으면 든다(칸 줄 수용 한도 닫힌 상한, HU 비교) — 같은 HU 를
+                    // 더한 순서가 다른 두 px 값의 끝자리 차이로 이월하지 않는다(한/글 tables19 재저장 open-1382).
+                    if !layout_engine.row_content_fits_page_rest(minimum, v.avail_for_rows) {
                         if std::env::var("RHWP_DIAG_SCAN").is_ok() {
                             eprintln!(
                                 "DIAG_SCAN SOURCE_SPAN_DEFER r={r} minimum={minimum:.3} avail={:.3}",
@@ -149,11 +165,11 @@ impl TypesetEngine {
                 cut_row_h,
                 rowspan_touched,
                 cs: v.cs,
-                carried_row_box: v
+                carried_row_box: v.block_cut_row_box.or(v
                     .start_cut_is_block
                     .then_some(v.start_row_height_override)
                     .flatten()
-                    .map(|height| (v.cursor_row, height)),
+                    .map(|height| (v.cursor_row, height))),
                 straddle_page_bands,
             };
             let block = block_query.candidate(r);
@@ -192,7 +208,7 @@ impl TypesetEngine {
                 source_row_heights,
                 fresh_row_budget,
                 Some(v.avail_for_rows),
-                MIN_TOP_KEEP_PX,
+                span_first_unit_threshold,
             ) {
                 let last = progress.scan.end_row - 1;
                 let height = progress

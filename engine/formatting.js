@@ -139,7 +139,18 @@ function elements(xml, name) {
 // 같은 (start, end) 끼리는 안정 정렬이라 같은 자리 삽입들의 차례는 그대로다.
 const byPosition = (a, b) => b.start - a.start || (b.end ?? b.start) - (a.end ?? a.start);
 function apply(xml, edits) {
-  for (const e of edits.sort(byPosition)) xml = xml.slice(0, e.start) + e.text + xml.slice(e.end ?? e.start);
+  edits.sort(byPosition);
+  // [hwpx-cowork] 편집 범위가 서로 겹치지 않으면(태그마다 고치기 — 대부분) 조각을 한 번에 잇는다: 뒤에서부터 하나씩 이어 붙인 결과와 같다.
+  // 예전에는 편집마다 XML 전체를 새로 만들어, 1,000쪽 표(11MB, 태그 수만 개)를 옮겨 오는 importFormattingRefs 하나가 3분 넘게 서버를 막았다
+  // (2026-11-27 실시간 밀어 넣기 — 줄 넣기·칸 크기·합치기). 겹치는 편집이 있으면 종전처럼 차례로
+  let cursor = xml.length; let disjoint = true;
+  for (const e of edits) { const end = e.end ?? e.start; if (typeof e.text !== 'string' || !Number.isInteger(e.start) || !Number.isInteger(end) || e.start < 0 || end < e.start || end > cursor) { disjoint = false; break; } cursor = e.start; }
+  if (disjoint) {
+    const chunks = []; cursor = xml.length;
+    for (const e of edits) { const end = e.end ?? e.start; chunks.push(xml.slice(end, cursor), e.text); cursor = e.start; }
+    chunks.push(xml.slice(0, cursor)); return chunks.reverse().join('');
+  }
+  for (const e of edits) xml = xml.slice(0, e.start) + e.text + xml.slice(e.end ?? e.start);
   return xml;
 }
 // 큰 표의 서식 편집마다 전체 XML 문자열을 복사하지 않고 조각을 한 번만 잇는다.
@@ -493,7 +504,7 @@ function writeStyleHeading(header, para, values) {
     { start: heads[1].start, end: heads[1].blockEnd, text: rootAttrs(heads[1].xml, high ? fallback : values) }]);
 }
 
-function tabVariant(header, para, tabs) {
+function tabVariant(header, para, tabs, modern = true) {
   const id = attrXml(para, 'tabPrIDRef', '0');
   let xml = header.block('tabPr', id);
   if (!xml && id !== '0') fail('NO_FORMAT', `탭 모양 ${id}가 없습니다`);
@@ -511,10 +522,13 @@ function tabVariant(header, para, tabs) {
       if (pos === previous) fail('FORMAT_SPEC', '같은 위치에 두 개의 탭을 지정할 수 없습니다');
       previous = pos;
       const at = `type="${stop.type ?? 'LEFT'}" leader="${stop.leader ?? 'NONE'}"`;
+      // [hwpx-cowork] 2026-12-01 xmlVersion 1.4 미만 판은 옛 꼴(switch 없는 tabItem, 1pt=200)로 쓴다. 한/글 2022 는 그 판의
+      // HwpUnitChar case 값을 옛 단위로 읽어 탭이 절반 자리로 간다(편집기 엔진 내보내기 39c5e2a3f2 와 같은 규칙, 사용자 결정 12-01).
+      if (!modern) return `<hh:tabItem pos="${pos * 2}" ${at}/>`;
       return `<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar"><hh:tabItem pos="${pos}" ${at} unit="HWPUNIT"/></hp:case><hp:default><hh:tabItem pos="${pos * 2}" ${at}/></hp:default></hp:switch>`;
     });
     const tag = xml.slice(0, open(xml).end).replace(/\s*\/?>$/, '');
-    const ns = items.length && !attrXml(xml, 'xmlns:hp') ? hpDeclaration(header) : '';
+    const ns = items.length && modern && !attrXml(xml, 'xmlns:hp') ? hpDeclaration(header) : '';
     xml = items.length ? tag + ns + '>' + items.join('') + '</hh:tabPr>' : tag + '/>';
   }
   return header.addItem('tabProperties', 'tabPr', xml);
@@ -561,7 +575,7 @@ function paraVariant(header, baseId, patch = {}, modern = true, charId = '0', re
   }
   xml = apply(xml, edits);
   if (patch.heading) xml = writeStyleHeading(header, xml, resolvedHeading || headingVariant(header, xml, patch.heading, charId));
-  if (patch.tabs) xml = rootAttrs(xml, { tabPrIDRef: tabVariant(header, xml, patch.tabs) });
+  if (patch.tabs) xml = rootAttrs(xml, { tabPrIDRef: tabVariant(header, xml, patch.tabs, modern) });
   if (patch.border) xml = paragraphBorder(header, xml, patch.border);
   if (patch.oneLine !== undefined) {
     const bs = elements(xml, 'hh:breakSetting');
@@ -1029,7 +1043,20 @@ function semanticParagraph(doc, ref) { return semanticParagraphEntry(doc, ref).v
 export function formattingFingerprint(doc, ref) {
   // diff・서식 검사・저장 후 clean 판정이 같은 문단을 반복해서 읽는다.
   // 구역 재해석/정의 변경 전까지만 글과 서식을 포함한 기존 지문을 재사용한다.
-  const entry = semanticParagraphEntry(doc, ref); return entry.fingerprint ??= hash(entry.value);
+  const entry = semanticParagraphEntry(doc, ref); return entry.fingerprint ??= fingerprintHash(entry.value);
+}
+// [hwpx-cowork] 같은 지문 값(JSON)의 SHA-256 은 한 번만(문서·사본을 넘어 — 칸 문단 수만 개가 같은 서식 꼴이다, 2026-11-27). 값 = hash(value) 그대로
+const FINGERPRINT_MEMO = new Map(); let fingerprintChars = 0;
+function fingerprintHash(value) {
+  const s = JSON.stringify(value);
+  let h = FINGERPRINT_MEMO.get(s);
+  if (h === undefined) {
+    h = createHash('sha256').update(s).digest('hex');
+    if (s.length > 4096) return h; // 긴 문단은 기억하지 않는다(되풀이가 드물고 메모리만 든다)
+    if (FINGERPRINT_MEMO.size >= 100000 || fingerprintChars >= 16 * 1024 * 1024) { FINGERPRINT_MEMO.clear(); fingerprintChars = 0; }
+    FINGERPRINT_MEMO.set(s, h); fingerprintChars += s.length;
+  }
+  return h;
 }
 /** 글 교체 자체가 예측하는 혼합모양과 수정본을 비교한다(단순 글 수정은 false). */
 export function formattingChanged(base, baseRef, head, headRef) {

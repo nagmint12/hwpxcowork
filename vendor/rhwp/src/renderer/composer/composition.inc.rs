@@ -6,6 +6,7 @@ pub fn compose_section(section: &Section) -> Vec<ComposedParagraph> {
         .map(|para| {
             let mut composed = compose_paragraph(para);
             auto_number_projection::project(&mut composed, para);
+            click_here_guide::project(&mut composed, para);
             composed
         })
         .collect()
@@ -420,6 +421,8 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
     }
 
     let mut composed = ComposedParagraph {
+        grid_spacing: None,
+        line_top_extra: Vec::new(),
         cell_line_wrap_squeeze: false,
         lines,
         para_style_id: para.para_shape_id,
@@ -448,6 +451,8 @@ fn try_compose_paragraph_scoped_with_frame_tables<S: crate::storage::Storage>(
 
     // CharOverlap 글자를 조합된 텍스트에 삽입
     try_inject_char_overlap_text(&mut composed, para, metric_styles, storage)?;
+    // [hwpx-cowork] 2026-12-01 줄 시작 2: 결과 글이 빈 상호 참조의 표시 글(대상 표 번호 — `Field::layout_crossref_display`).
+    auto_number_projection::inject_crossref_display_text(&mut composed, para);
 
     // PUA 테두리 숫자(사각형/원형 안의 숫자) → CharOverlap 런으로 변환
     try_convert_pua_enclosed_numbers(&mut composed, storage)?;
@@ -498,6 +503,8 @@ fn try_compose_paragraph_with_horizontal_shaping<S: crate::storage::Storage>(
     )?;
     // 본문 최초 composition과 편집 후 재조판이 같은 표제 투영을 소비한다.
     auto_number_projection::project(&mut composed, para);
+    // [hwpx-cowork] 2026-12-01 K9e: 빈 누름틀 안내문 런(`click_here_guide`).
+    click_here_guide::project(&mut composed, para);
     composed.horizontal_shaping =
         line_breaking::compose_horizontal_shaping_handoff(para, &composed, styles);
     storage.bytes(0)?;

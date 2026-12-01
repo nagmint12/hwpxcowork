@@ -2,6 +2,7 @@
 //! 개별 경로의 조회/배치 담당자를 순서대로 연결하며 새 조판 규칙은 정의하지 않는다.
 
 use super::super::{controls, notes, TypesetEngine, TypesetState};
+use super::object_place;
 use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::{
     composer::ComposedParagraph, float_placement::FloatLaneSet, height_measurer::MeasuredTable,
@@ -17,78 +18,6 @@ pub(in crate::renderer::typeset) struct TableParagraphInput<'a> {
     pub measured_tables: &'a [MeasuredTable],
     pub paragraphs_all: &'a [Paragraph],
     pub composed_all: &'a [ComposedParagraph],
-}
-
-fn try_place_reflowed_table_rows_with_storage<S: crate::storage::Storage>(
-    engine: &TypesetEngine,
-    st: &mut TypesetState,
-    para_idx: usize,
-    para: &Paragraph,
-    styles: &ResolvedStyleSet,
-    measured_tables: &[MeasuredTable],
-    storage: &S,
-) -> Result<bool, S::Error> {
-    if !crate::renderer::inline_flow::supports_table_text_rows_with_storage(para, storage)?
-        && !crate::renderer::inline_flow::supports_page_square_table_rows(para)
-    {
-        return Ok(false);
-    }
-    let build = |st: &TypesetState, start: f64, preceding: bool| {
-        crate::renderer::typeset::inline_flow::plan::build_plan_with_storage(
-            st.inline_flow_input(start, preceding),
-            para,
-            para_idx,
-            styles,
-            measured_tables,
-            engine.dpi,
-            storage,
-        )
-    };
-    let Some(mut plan) = build(st, st.current_height, true)? else {
-        return Ok(false);
-    };
-    // Fragmented tables and footnote reservation retain their existing owner.
-    // A fitting prefix must stay in this column, even if later rows need a cut.
-    if plan.occupied_end() > st.available_height() {
-        // 단독 행 나눔 표도 전체가 들어가면 공백과 같은 물리 줄을 공유한다.
-        // 들어가지 않는 조각은 상태를 바꾸기 전에 기존 분할 소유자에게 돌려준다.
-        if crate::renderer::inline_flow::standalone_table_fragment_owner_with_storage(
-            para, storage,
-        )? {
-            return Ok(false);
-        }
-        if st.current_items.is_empty()
-            || plan
-                .rows
-                .first()
-                .is_none_or(|row| row.y + row.height <= st.available_height())
-        {
-            return Ok(false);
-        }
-        let Some(candidate) = build(st, 0.0, false)? else {
-            return Ok(false);
-        };
-        if candidate.occupied_end() > st.base_available_height() {
-            return Ok(false);
-        }
-        st.advance_column_or_new_page_with_storage(storage)?;
-        let Some(candidate) = build(st, st.current_height, true)? else {
-            return Ok(false);
-        };
-        if candidate.occupied_end() > st.available_height() {
-            return Ok(false);
-        }
-        plan = candidate;
-    }
-    st.commit_inline_flow_with_storage(para_idx, plan, storage)?;
-    for (control, item) in para.controls.iter().enumerate() {
-        if let Control::Table(table) = item {
-            st.register_page_anchored_square_table_with_storage(
-                para_idx, control, para, table, storage,
-            )?;
-        }
-    }
-    Ok(true)
 }
 
 pub(in crate::renderer::typeset) fn place(
@@ -119,15 +48,36 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         composed_all,
     } = input;
     st.trace_table_paragraph_entry(para_idx);
+    // [hwpx-cowork] 2026-11-27 개체 조각 1: 개체 결정 단일 진입(`object_place`). 표가 든 글 문단도 줄 고리 차례
+    // (개체를 놓고 줄을 다시 나눔) — 글 문단 계획과 같은 길.
+    // [hwpx-cowork] 2026-11-27 개체: 진입이 낸 경계(까닭 하나)를 순차 고리 진입까지 들고 간다.
+    let mut handed: Option<object_place::Boundary> = None;
+    match object_place::place_paragraph_objects(
+        engine,
+        st,
+        para_idx,
+        para,
+        styles,
+        measured_tables,
+        paragraphs_all,
+        storage,
+    )? {
+        object_place::Verdict::Placed => return Ok(()),
+        object_place::Verdict::Boundary(site) => handed = Some(site),
+        object_place::Verdict::NotThisEntry => {}
+    }
     // [#2322] 자리차지 float(양수 v_off) 표가 만든 배타 영역을 표 문단 경로도
     // 소비한다 — 종전에는 텍스트 경로(typeset_paragraph)만 소비해, 후속 표
     // 문단의 블록 표 fit 이 존 위에 겹쳐 배치됐다 (19439117: 870px 서식 표
     // 존 [31..902] 위에 866px 표가 y≈36 에 통배치 → 1쪽, 한글 2쪽).
-    let host_col_w = st.prepare_table_paragraph_column();
+    let host_col_w = st.prepare_table_paragraph_column(para_idx);
     if st.place_mixed_host_line(para_idx, para, styles, measured_tables, engine.dpi) {
+        // [hwpx-cowork] 2026-11-27 개체: 앞 진입이 낸 경계를 옛 길(줄 조각 혼합 줄)이 받아 놓아도 그 까닭 한 줄.
+        object_place::record_handed(st, para_idx, handed);
         return Ok(());
     }
-    if try_place_reflowed_table_rows_with_storage(
+    // [hwpx-cowork] 2026-11-27 개체 조각 1: 줄이 놓는 개체(TAC 표)의 줄 계획 결정(`object_place::place_line_rows`).
+    match object_place::place_line_rows(
         engine,
         st,
         para_idx,
@@ -136,7 +86,9 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         measured_tables,
         storage,
     )? {
-        return Ok(());
+        object_place::Verdict::Placed => return Ok(()),
+        object_place::Verdict::Boundary(site) => handed = Some(site),
+        object_place::Verdict::NotThisEntry => {}
     }
     let mut fmt = engine.format_paragraph_for_flow_with_storage(
         para,
@@ -147,6 +99,8 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         false,
         storage,
     )?;
+    // [hwpx-cowork] 2026-11-26 R8fix-2: 빈 앵커 줄이 앞 계산 빈 호스트의 띠에 걸리면 띠 아래.
+    st.push_empty_anchor_line_below_computed_bands(para_idx, para, &fmt);
     // 문서의 다른 개체를 편집해도 이 호스트의 저장 줄과 현재 표 프레임은 유효할 수 있다.
     // 계획이 현재 측정 높이와 앞뒤 저장 원점을 검증하므로 문서 전체 편집 플래그로 거절하지 않는다.
     let stored_body_wide_host = st
@@ -199,6 +153,8 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         styles,
         composed,
     ) {
+        // [hwpx-cowork] 2026-11-27 개체: 경계를 옛 길(줄 메트릭 저장 TAC)이 받아 놓아도 그 까닭 한 줄.
+        object_place::record_handed(st, para_idx, handed);
         return Ok(());
     }
     let controls::tac_fit::TacFitPlan {
@@ -261,7 +217,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     {
         st.advance_column_or_new_page_with_storage(storage)?;
     }
-    // [hwpx-cowork] 0.9.0(#8080)의 «같은 서식 머리의 자리차지 작은 표» 묶음 규칙 — 저장 줄 없는
+    // [hwpx-cowork] 0.9.0의 «같은 서식 머리의 자리차지 작은 표» 묶음 규칙 — 저장 줄 없는
     // 글 host 의 문단 기준 자리차지 표가 host 줄 아래(오프셋이 줄 fit 높이~문단 높이)에서 시작하면
     // 쪽 끝에서 host 줄과 표를 통째로 다음 쪽(단)으로 넘기던 것 — 을 뺐다. 한/글 2022 는 표만
     // 다음 쪽(단) 위로 넘기고 앵커 글과 뒤 문단은 이 쪽에 둔다(회귀 B·W 본문/다단 tbl·tblNone·
@@ -271,7 +227,8 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
 
     // A candidate rejected in the previous column does not describe the new
     // column. Recompose at its origin so fit and paint still consume one plan.
-    if try_place_reflowed_table_rows_with_storage(
+    // [hwpx-cowork] 2026-11-27 개체 조각 1: 줄이 놓는 개체(TAC 표)의 줄 계획 결정(`object_place::place_line_rows`).
+    match object_place::place_line_rows(
         engine,
         st,
         para_idx,
@@ -280,7 +237,9 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         measured_tables,
         storage,
     )? {
-        return Ok(());
+        object_place::Verdict::Placed => return Ok(()),
+        object_place::Verdict::Boundary(site) => handed = Some(site),
+        object_place::Verdict::NotThisEntry => {}
     }
 
     // pre-fit가 단을 넘겼으면 그 단의 원점·예산으로 확정 줄 배치를 다시 계산한다.
@@ -297,10 +256,16 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         styles,
         composed,
     ) {
+        // [hwpx-cowork] 2026-11-27 개체: 경계를 옛 길(줄 메트릭 저장 TAC)이 받아 놓아도 그 까닭 한 줄.
+        object_place::record_handed(st, para_idx, handed);
         return Ok(());
     }
 
     let (height_before, page_count_before) = st.table_paragraph_flow_position();
+    // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — 순차 고리 진입 한 번에 까닭 한 줄(옛 `object.pf.sequential_entry` 를 까닭별 자리로 나눔 —
+    // `object_place::sequential_reason`).
+    let _ = object_place::sequential_reason(st, para_idx, handed);
+    let column_before = st.current_column;
     // [hwpx-cowork] #8948: only the TAC line's over-advance can be removed
     // by its height cap. A block table that already grew keeps its flow.
     let mut block_table_flow_bottom: Option<f64> = None;
@@ -326,9 +291,44 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     // 텍스트를 한 번 발행하도록 문단 단위로 추적한다.
     let mut decoration_host_text_pending = false;
     let mut flow_table_owns_host_text = false;
+    // [hwpx-cowork] 2026-11-27 개체: 나뉘는 표의 원점·앞 개체 자리는 고리가 개체를 놓기 전에 개체 진입이
+    // 정한다(`object_place::plan_split_table` — 고리는 그 결정을 소비만 하고 흐름을 쌓거나 되돌리지 않는다, G2 3번).
+    let split_plan = object_place::plan_split_table(
+        st,
+        para,
+        para_idx,
+        &ctrl_order,
+        para_start_height,
+        styles,
+        measured_tables,
+        engine.dpi,
+    );
+    // [hwpx-cowork] 2026-11-30 K9e (B)② 1차 — 문단 개체 놓기 들머리: 문단 하나에서 '틀 길 host' 로 정하면(모든 개체가
+    // 이 단 안에서 끝남 — 나뉘는 표가 있는 문단은 옛 길) 개체는 그 결정의 차지 상자로 놓이고 고리의 표·그림·도형 차례는 건너뛰며(다시
+    // 놓지 않음 표시), host 줄은 고리 끝 들머리(①)가 개체 아래에 짓는다 — 옛 자리(`place_table_with_text` 의 앞·뒤 글과 표 전진, 순차 그림
+    // 전진, 장식 host 글)는 이 문단에서 서지 않는다.
+    // [hwpx-cowork] 2026-11-30 K9e (B)② 2차: 나뉨 경계(`ObjectPlanSplit`·`ObjectSplitTableEntry` — 행·칸 나눔 표 문단의 순차 고리 진입)도 들머리를
+    // 본다 — 이 단에 통째로 드는 표는 1차와 같은 길, 이 단을 넘는 표는 들머리 함수가 그 꼴을 가른다.
+    if split_plan.is_none() {
+        object_place::place_frame_host_objects(
+            engine,
+            st,
+            para_idx,
+            para,
+            &ctrl_order,
+            para_start_height,
+            styles,
+            measured_tables,
+            paragraphs_all,
+            storage,
+        )?;
+    }
     for (order_pos, ctrl_idx) in ctrl_order.iter().copied().enumerate() {
         let ctrl = &para.controls[ctrl_idx];
         match ctrl {
+            // [hwpx-cowork] 2026-11-27 개체: 되감기가 앞 단에 남긴 표(`object_place::recover_first_row`)는 다시 놓지 않는다
+            // — 도형 길(`place_table_host_shape_with_storage`)과 같은 표시.
+            Control::Table(_) if st.has_spilled_page_tail_float(para_idx, ctrl_idx) => {}
             Control::Table(table) => {
                 if controls::prepare_table_control_with_storage(
                     st,
@@ -396,31 +396,65 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                 // 일반/TAC 경로는 지연 방출과 배치 폴백까지 호스트 글줄을 소유한다.
                 // 혼합 컨트롤에 전체 PartialParagraph를 다시 추가하지 않는다.
                 flow_table_owns_host_text = true;
-                let flow_before_table = st.current_height;
-                let break_after_current_table = controls::flow_table::place(
-                    engine,
-                    st,
-                    controls::flow_table::FlowTableInput {
-                        para_idx,
-                        ctrl_idx,
-                        para,
-                        table,
-                        fmt: &fmt,
-                        measured_tables,
-                        styles,
-                        composed,
-                        next_para,
-                        tac_count,
-                        first_placed_table,
-                        last_placed_table,
-                        para_start_height,
-                        paragraphs_all,
-                        composed_all,
-                        ctrl_order: &ctrl_order,
-                        order_pos,
-                    },
-                    &mut para_float_lanes,
-                );
+                // 앞 개체가 단·쪽을 넘겼으면(앞 개체는 흐름을 쓰지 않으므로 고리 밖 개체 — TAC·글 뒤/앞) 결정한 쪽이 아니다 — 블록 표 진입.
+                let split_here = split_plan.as_ref().filter(|plan| {
+                    plan.table == ctrl_idx
+                        && st.flow_table_page_count() == page_count_before
+                        && st.current_column == column_before
+                });
+                // 나뉘는 표의 흐름 출발점 = 개체 결정이 정한 원점(앞 표가 쓴 흐름이 아님).
+                let flow_before_table = split_here.map_or(st.current_height, |plan| plan.origin());
+                let input = controls::flow_table::FlowTableInput {
+                    para_idx,
+                    ctrl_idx,
+                    para,
+                    table,
+                    fmt: &fmt,
+                    measured_tables,
+                    styles,
+                    composed,
+                    next_para,
+                    tac_count,
+                    first_placed_table,
+                    last_placed_table,
+                    para_start_height,
+                    paragraphs_all,
+                    composed_all,
+                    ctrl_order: &ctrl_order,
+                    order_pos,
+                    // [hwpx-cowork] 2026-11-27 개체 조각 2b-2: 나뉘는 표의 원점·첫 조각 예산(개체 결정 — 표 조각이 소비). 진입이 나뉘는 표 경계
+                    // (`ObjectPlanSplit`)를 낸 문단만 셈한다(G2 ② — 표 차례마다 셈하지 않음).
+                    split_decision: matches!(
+                        handed,
+                        Some(object_place::Boundary::ObjectPlanSplit | object_place::Boundary::ObjectSplitTableEntry)
+                    )
+                        .then(|| {
+                            object_place::split_table_decision(
+                                st,
+                                para,
+                                para_idx,
+                                ctrl_idx,
+                                table,
+                                para_start_height,
+                                styles,
+                                measured_tables,
+                                engine.dpi,
+                            )
+                        })
+                        .flatten(),
+                };
+                // [hwpx-cowork] 2026-11-30 K9e — 되감기: 나뉘는 표보다 뒤 차례인 본문 제한 끈 그림·도형(flowWithText=0 —
+                // 밀리지도 검사받지도 않음)은 이 단의 문단 위 자리에 남는다(object-s2 문단 311: 그림 쪽 23 · 47520). 개체 함수가 표를 놓기 전에 남긴다.
+                object_place::leave_unrestricted_after_split_table(
+                    st, para, para_idx, ctrl_idx, table, &ctrl_order[order_pos + 1..], para_start_height, styles,
+                    measured_tables, engine.dpi, storage,
+                )?;
+                // [hwpx-cowork] 2026-11-27 개체: 나뉘는 표는 개체 진입이 조각 내기(표 조각)까지 부른다(G2 2번).
+                let break_after_current_table = if let Some(plan) = split_here {
+                    object_place::place_split_table(engine, st, plan, input, &mut para_float_lanes, page_count_before)
+                } else {
+                    controls::flow_table::place(engine, st, input, &mut para_float_lanes)
+                };
 
                 notes::register_unqueued_table_cells(
                     st,
@@ -450,6 +484,31 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                 }
             }
             Control::Shape(_) | Control::Picture(_) | Control::Equation(_) => {
+                // [hwpx-cowork] 2026-11-30 K9e (B)②: 이미 자리를 정해 놓은 개체(틀 길 host 들머리·되감기가 남긴 개체 — 다시 놓지 않음 표시)는
+                // 순차 도형 길로 가지 않는다(종전에도 그 길이 표시를 보고 바로 돌아갔다 — 옛 길 넘김 기록만 남지 않게 여기서 건너뜀).
+                if st.has_spilled_page_tail_float(para_idx, ctrl_idx) {
+                    continue;
+                }
+                // [hwpx-cowork] 2026-11-27 개체: 나뉘는 표의 앞 개체는 개체 결정 자리에 — 흐름을 쓰지 않는다.
+                if !matches!(ctrl, Control::Equation(_))
+                    && matches!(
+                        object_place::emit_split_sibling(
+                            st,
+                            split_plan.as_ref(),
+                            para_idx,
+                            ctrl_idx,
+                            para,
+                            para_start_height,
+                            styles,
+                            storage,
+                        )?,
+                        object_place::SiblingEmit::Emitted
+                    )
+                {
+                    continue;
+                }
+                // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.pf.sequential_shape
+                st.trace_fallback(para_idx, "object.pf.sequential_shape");
                 controls::place_table_host_shape_with_storage(
                     st,
                     para_idx,
@@ -463,6 +522,47 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                 )?;
             }
             _ => {}
+        }
+    }
+
+    // [hwpx-cowork] 2026-11-30 표 조각 K9e (B) ①: 표 끝 조각이 host 줄을 맡긴 빈 host 문단 —
+    // 이 문단의 개체(끝 조각·뒤 형제 그림)를 모두 쪽 배치 목록에 놓은 지금, 줄 짓기 틀 길이 흐름 y 에서 host 줄을 개체 아래에 짓고
+    //
+    // `place_object_host_text_with_storage`). 계획을 못 지으면(줄 상자) 그 줄 기록의 전진만큼 민다 — 넘김 기록 table.table.frame_host_line_none.
+    // 흐름 끝은 문단 끝 정리(`finish_paragraph_float_flow` — 배치 기록·저장 흐름 끝으로 다시 맞춤)가 덮지 않게 저장 흐름 끝에도 그 값을
+    // 적고, 맡김 표지는 그 정리가 거두어 간다(`take_frame_host_line`).
+    // [hwpx-cowork] 2026-11-30 K9e (B)② 2차: 들머리가 맡긴 문단이라도 옛 길이 이미 이 문단의 글 항목을 냈으면(나뉘는 표가 끝 조각 없이 통째로
+    // 다음 쪽으로 가거나 다른 자리에서 host 줄을 낸 갈래: 그 자리에 앞 쪽 글 표시·글 항목이 남는다) 틀 길은 줄을 또 짓지 않고 표지를
+    // 거둔다(한 문단에서 두 번 그림 금지 — k9eb2-5 floats2 fl2-bigrow-table-text 문단 130: 줄 1980·3960).
+    if st.frame_host_line_owed(para_idx)
+        && (st.pre_emitted_host_paras.contains(&para_idx)
+            || st.current_items.iter().any(|item| {
+                matches!(item,
+                    crate::renderer::pagination::PageItem::FullParagraph { para_index }
+                    | crate::renderer::pagination::PageItem::PartialParagraph { para_index, .. }
+                    if *para_index == para_idx)
+            }))
+    {
+        st.set_frame_host_line_owed(para_idx, false);
+    }
+    if st.frame_host_line_owed(para_idx) {
+        let line_grid = crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(paragraphs_all);
+        if let Some(end) = engine
+            // [hwpx-cowork] 2026-12-01 K9e 줄 범위: 확정은 줄마다 수용하는 갈래로(넘치면 앞 줄만 이 단 — `commit_object_host_text_rows_with_storage`).
+            .commit_object_host_text_rows_with_storage(st, para_idx, para, styles, measured_tables, paragraphs_all, line_grid, storage)?
+        {
+            st.record_stored_paragraph_flow_end(para_idx, end);
+            // [hwpx-cowork] 2026-11-30 K9e (B)② 2차: 나뉜 표의 앞 쪽 조각은 host 글을 그리지 않는다 — 이 문단의 글 항목은 이 쪽의 틀 길
+            // FullParagraph 하나(그리기의 첫 조각 host 글 갈래는 '앞 쪽에 글을 낸 문단' 표시를 본다 — 쪽을 건너 남는 기록).
+            // [hwpx-cowork] 2026-11-30 K9e ③: 표가 다음 쪽 대기열로 간 문단(쪽은 그대로)도 — 이어 놓는 조각의 옛 host 글 갈래가 다시 내지 않게.
+            if crate::renderer::float_placement::para_has_real_text(para) {
+                st.mark_pre_emitted_host(para_idx);
+            }
+        } else {
+            // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 끝 조각이 지어 본 계획(같은 문단·같은 입력)이 서야 맡기므로 여기에 오지 않는다 —
+            // 오면 줄 기록 전진만큼 민다(옛 경로 넘김 기록 — table.table.frame_host_line_none).
+            st.trace_fallback(para_idx, "table.table.frame_host_line_none");
+            st.advance_flow_by(crate::renderer::typeset::line_advance::rows_advance_px(&para.line_segs, engine.dpi));
         }
     }
 
@@ -518,6 +618,11 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         }
     }
 
+    if st.flow_table_page_count() == page_count_before && st.current_column == column_before {
+        st.finish_empty_float_lines(
+            para_idx, para, &fmt, &para_float_lanes, height_before, engine.dpi,
+        );
+    }
     Ok(())
 }
 

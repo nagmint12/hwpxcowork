@@ -178,14 +178,24 @@ impl LayoutEngine {
             paragraphs,
             styles,
             self.dpi,
-            |child| {
-                self.reflow_unrestricted_table_flow(child, styles)
-                    .map_or_else(
-                        || self.nested_table_body_height(child, styles),
-                        |flow| flow.effective_height,
-                    )
-            },
+            |child| self.reflow_block_child_height(child, styles),
         )
+    }
+
+    // [hwpx-cowork] 캡션이 있는 제한 표의 정렬 상자에는 본체와 실제 캡션을 함께 넣는다.
+    fn reflow_block_child_height(&self, child: &Table, styles: &ResolvedStyleSet) -> f64 {
+        let body = self.reflow_unrestricted_table_flow(child, styles).map_or_else(
+            || self.nested_table_body_height(child, styles),
+            |flow| flow.effective_height,
+        );
+        let caption = child.caption.as_ref().map_or(0.0, |caption| {
+            super::caption_flow_extra(
+                &child.caption,
+                self.calculate_caption_height(&child.caption, styles),
+                hwpunit_to_px(caption.spacing as i32, self.dpi),
+            )
+        });
+        body + caption
     }
 
     /// 전체/부분 배치는 측정기가 실제 열·패딩으로 확정한 같은 본문 폭을 소비한다.
@@ -214,13 +224,7 @@ impl LayoutEngine {
             self.dpi,
             width,
             self.profile.get().stored_geometry_policy(),
-            |child| {
-                self.reflow_unrestricted_table_flow(child, styles)
-                    .map_or_else(
-                        || self.nested_table_body_height(child, styles),
-                        |flow| flow.effective_height,
-                    )
-            },
+            |child| self.reflow_block_child_height(child, styles),
         )
     }
 
@@ -239,13 +243,7 @@ impl LayoutEngine {
             composed,
             styles,
             self.dpi,
-            |child| {
-                self.reflow_unrestricted_table_flow(child, styles)
-                    .map_or_else(
-                        || self.nested_table_body_height(child, styles),
-                        |flow| flow.effective_height,
-                    )
-            },
+            |child| self.reflow_block_child_height(child, styles),
         )
     }
 

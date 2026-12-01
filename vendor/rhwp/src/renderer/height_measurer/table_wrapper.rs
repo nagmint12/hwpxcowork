@@ -184,7 +184,7 @@ pub(crate) fn unrestricted_wrapper_frame(table: &Table, nested: &Table, dpi: f64
         || common.flow_with_text
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || common.horz_rel_to != HorzRelTo::Para
         || common.horz_align != HorzAlign::Left
         || nested.caption.is_some()

@@ -14,6 +14,9 @@ node_modules/
 # 개인 환경
 .env
 .env.*
+!.env.example
+/web/google-drive-config.json*
+googledrive/client_secret_*.json
 .vscode/settings.json
 .DS_Store
 Thumbs.db

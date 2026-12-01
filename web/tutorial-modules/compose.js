@@ -1,8 +1,9 @@
-// 모듈 등록과 조합. 모듈 내부의 이동 좌표를 실제 조합 순서로 변환합니다.
+// 모듈 등록과 조합. 모듈 내부의 이동 좌표를 실제 조합 순서로 변환하고 모듈 경계에서 창 상태를 정리합니다.
 import { TUTORIAL_MODULES, DEFAULT_TUTORIAL_DEFINITION } from '../tutorial-definition.js';
 import { TUTORIAL_AI_TASKS } from '../tutorial-advanced-tasks.js';
 import { buildEditorBasics } from './editor-basics.js';
 import { buildClipboard } from './clipboard.js';
+import { buildMotionThemes } from './motion-themes.js';
 import { buildAiReview } from './ai-review.js';
 import { buildAiConnections } from './ai-connections.js';
 import { buildAdvanced } from './advanced.js';
@@ -13,19 +14,26 @@ import { buildCustomAction } from './custom-actions.js';
 import { normalizeTutorialActionParams } from '../tutorial-action-definition.js';
 import { tutorialStepKey } from '../tutorial-step-id.js';
 
-// AI 작업 모듈 → 작업 번호(web/tutorial-advanced-tasks.js). R1·X1·K1 = 'AI로 보고서 만들기' 코스의 AI 작업 카드(2026-11-12)
 const advancedIds = { 'image-create': 'S1', 'image-replace': 'S2', 'table-format': 'S3', 'document-proofread': 'S4', conclusion: 'S5', 'topic-research': 'R1', 'excel-report': 'X1', 'skill-conclusion': 'K1' };
-const builders = { 'report-flow': buildReportFlow, 'editor-basics': buildEditorBasics, 'ai-review': buildAiReview, 'ai-connections': buildAiConnections,
+const reportSlices = {
+  'report-ai-edit': [1, 2, 3, 4, 5],
+  'report-memo-ai': [6, 7, 8, 9, 10, 11, 12],
+  'report-toc': [13, 14],
+  'report-export': [15],
+};
+const builders = { 'motion-themes': buildMotionThemes, 'report-flow': buildReportFlow, 'editor-basics': buildEditorBasics, 'ai-review': buildAiReview, 'ai-connections': buildAiConnections,
   'ai-place': buildAiPlace, 'hangul-export': buildHangulExport, 'own-ai': buildOwnAi };
 const contentIndexes = steps => steps.map((_, i) => i).slice(1, -1);
 const displayTitle = title => String(title).replace(/^\d+\.\s*/, '');
-// 제목 수정 UI는 모듈 안내만 바꿉니다. 실행 단계 ID는 원래 제목과 모듈 키로 고정합니다.
 export const stepToken = title => { let hash = 2166136261; for (const ch of String(title)) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619); return (hash >>> 0).toString(36); };
-// 안내 방식을 바꾸면서 제목을 다듬어도 이미 저장한 단계 선택과 진행 위치는 유지합니다.
 const identityFor = step => step.stepId || stepToken(step.title);
 
 export function buildTutorialModule(moduleId, env) {
   if (builders[moduleId]) { const steps = builders[moduleId](env); return { steps, indexes: contentIndexes(steps) }; }
+  if (reportSlices[moduleId]) {
+    const steps = buildReportFlow(env);
+    return { steps, indexes: [...reportSlices[moduleId]], finishIndex: steps.length - 1 };
+  }
   if (advancedIds[moduleId]) {
     const steps = buildAdvanced(env, TUTORIAL_AI_TASKS.filter(task => task.id === advancedIds[moduleId]));
     return { steps, indexes: contentIndexes(steps) };
@@ -40,8 +48,7 @@ export function buildTutorialModule(moduleId, env) {
     if (moduleId === 'editing-commands') {
       const { frameButton } = stepHelpers(env);
       const { q, pad, rectOf } = env;
-      // 복사 모듈 없이 단독 배치해도 편집 메뉴부터 켤 수 있습니다.
-      steps.push({ title: '편집 명령을 위한 도구 막대', text: '위 [문서 작업]에서 [편집 메뉴 및 서식 막대]를 켜세요. 이미 켜져 있으면 다음으로 넘어갑니다.',
+      steps.push({ title: '편집 명령을 위한 도구 막대', text: '위 [문서 작업]에서 [편집 메뉴 및 서식 막대]를 켜세요. 이미 켜져 있으면 바로 다음으로 갑니다.',
         ring: () => pad(rectOf(q('[data-testid="toggle-editor-tools"]') || q('[data-testid="bar-more-toggle"]')), 4),
         until: () => !!frameButton('글자모양', '문단모양', '복사하기') });
       indexes.unshift(steps.length - 1);
@@ -55,49 +62,87 @@ export function buildTutorialModule(moduleId, env) {
   throw new Error(`등록되지 않은 튜토리얼 모듈입니다: ${moduleId}`);
 }
 
-// 단계 목록을 만드는 동안 실제 문서/DOM/네트워크를 읽지 않는 설명용 환경입니다.
 const describeEnvironment = () => ({ describe: true, d: {}, s: { paragraphs: [], requests: [], proposals: [], memos: [], draft: {} }, ctx: {}, config: { publicUrl: 'https://document.example' }, clipboard: {},
   dragHow: '마우스로 끌어', saveButton() {}, focusIn() {}, rectOf() {}, pad() {}, q() {}, fdoc() {}, inFrame() {}, frameRect() {}, selectFor() {}, locate() {}, phraseRect() {}, cw() {}, toolbarShown: () => false, selHas: () => false });
 const reportNotes = [
-  ['select-text', '‘일정 부분 기여한 것으로 보인다’ 문장', '글을 선택하고 작은 도구 막대가 나타나면 이동'],
-  ['click-target', '작은 도구 막대의 AI에게 맡기기', 'AI 요청 창이 열리면 이동'],
-  ['type-text', 'AI 요청 창의 지시 입력 칸과 보내기', '사용자가 요청을 보내면 이동', '무엇을 바랄지 적으세요. 예: 「‘보인다’ 말고, 적절한 표현으로」'],
-  ['custom', '현재 AI 요청', 'AI 작업이 완료되고 검토할 제안이 생기면 이동', 'AI 요청의 처리 상태를 확인하며 결과를 기다립니다. 실패하면 다시 요청할 수 있습니다.'],
-  ['custom', '첫 번째 AI 요청의 제안 반영 버튼', '제안이 실제 반영되면 이동'],
-  ['select-text', '‘학생 만족도’ 문구', '글을 선택하고 작은 도구 막대가 나타나면 이동'],
-  ['click-target', '작은 도구 막대의 메모', '메모 입력 창이 열리면 이동'],
-  ['type-text', '메모 입력 칸', '새 메모가 저장되면 이동', '의견을 적으세요. 예: 「근거로 [표 1]을 함께 제시해 주세요.」'],
-  ['custom', '방금 작성한 메모의 답글', '해당 메모의 답글 창이 열리면 이동', '방금 작성한 메모에서 답글을 엽니다. 답글을 AI에게 요청할 수 있습니다.'],
-  ['type-text', '메모 답글 입력 칸과 AI에게 요청', '새 후속 AI 요청이 만들어지면 이동', '답글을 적고 AI에게 요청을 누르세요. 예: 「이 메모대로 문장을 고쳐 줘」'],
-  ['custom', '메모에서 보낸 AI 요청', '후속 요청이 완료되고 제안이 생기면 이동', '메모의 요청을 처리하는 동안 기다립니다. 실패하면 다시 요청할 수 있습니다.'],
-  ['custom', '후속 AI 요청의 제안 반영 버튼', '후속 제안이 실제 반영되면 이동', '메모대로 고친 제안의 반영 버튼을 누르세요.'],
-  ['custom', '제목 차례 문단과 AI 요청 창', '차례 갱신 요청이 만들어지면 이동', '제목 차례를 골라 AI에게 「차례 새로고침해줘」라고 요청합니다.'],
-  ['custom', '차례 갱신 요청', '차례 요청이 처리된 뒤 이동', '차례를 새로 고친 결과를 문서에서 확인합니다.'],
-  ['click-target', '한글로 저장 버튼', '사용자가 한글로 저장을 클릭하면 이동', '고친 문서를 한/글 파일(HWPX)로 내려받습니다. 한글로 저장을 누르세요.'],
+  ['select-text', '‘일정 부분 기여한 것으로 보인다’ 문장', '글을 선택하고 작은 도구 막대가 나타나면 이동', null, 'AI 문장 수정'],
+  ['click-target', '작은 도구 막대의 AI에게 맡기기', 'AI 요청 창이 열리면 이동', null, 'AI 문장 수정'],
+  ['type-text', 'AI 요청 창의 지시 입력 칸과 보내기', '사용자가 요청을 보내면 이동', '무엇을 바랄지 적으세요. 예: 「‘보인다’ 말고, 적절한 표현으로」', 'AI 문장 수정'],
+  ['custom', '현재 AI 요청', 'AI 작업이 완료되고 검토할 제안이 생기면 이동', 'AI 요청의 처리 상태를 확인하며 결과를 기다립니다. 실패하면 다시 요청할 수 있습니다.', 'AI 문장 수정'],
+  ['custom', '첫 번째 AI 요청의 제안 반영 버튼', '제안이 실제 반영되면 이동', null, 'AI 문장 수정'],
+  ['select-text', '‘학생 만족도’ 문구', '글을 선택하고 작은 도구 막대가 나타나면 이동', null, '메모 → 답글 AI'],
+  ['click-target', '작은 도구 막대의 메모', '메모 입력 창이 열리면 이동', null, '메모 → 답글 AI'],
+  ['type-text', '메모 입력 칸', '새 메모가 저장되면 이동', '의견을 적으세요. 예: 「근거로 [표 1]을 함께 제시해 주세요.」', '메모 → 답글 AI'],
+  ['custom', '방금 작성한 메모의 답글', '해당 메모의 답글 창이 열리면 이동', '방금 작성한 메모에서 답글을 엽니다. 답글을 AI에게 요청할 수 있습니다.', '메모 → 답글 AI'],
+  ['type-text', '메모 답글 입력 칸과 AI에게 요청', '새 후속 AI 요청이 만들어지면 이동', '답글을 적고 AI에게 요청을 누르세요. 예: 「이 메모대로 문장을 고쳐 줘」', '메모 → 답글 AI'],
+  ['custom', '메모에서 보낸 AI 요청', '후속 요청이 완료되고 제안이 생기면 이동', '메모의 요청을 처리하는 동안 기다립니다. 실패하면 다시 요청할 수 있습니다.', '메모 → 답글 AI'],
+  ['custom', '후속 AI 요청의 제안 반영 버튼', '후속 제안이 실제 반영되면 이동', '메모대로 고친 제안의 반영 버튼을 누르세요.', '메모 → 답글 AI'],
+  ['custom', '제목 차례 문단과 AI 요청 창', '차례 갱신 요청이 만들어지면 이동', '제목 차례를 골라 AI에게 「차례 새로고침해줘」라고 요청합니다.', '차례 갱신'],
+  ['custom', '차례 갱신 요청', '차례 요청이 처리된 뒤 이동', '차례를 새로 고친 결과를 문서에서 확인합니다.', '차례 갱신'],
+  ['click-target', '한글로 저장 버튼', '사용자가 한글로 저장을 클릭하면 이동', '고친 문서를 한/글 파일(HWPX)로 내려받습니다. 한글로 저장을 누르세요.', '한글로 저장'],
 ];
+
+function applyModuleDependenciesAndGroups(moduleId, descriptions) {
+  const byTitle = title => descriptions.find(d => d.title === title);
+  const link = (childTitle, parentTitle) => {
+    const child = byTitle(childTitle); const parent = byTitle(parentTitle);
+    if (child && parent && !child.dependsOn.includes(parent.stepId)) child.dependsOn.push(parent.stepId);
+  };
+  if (moduleId === 'report-flow') {
+    for (let n = 0; n < descriptions.length; n++) {
+      if (![0, 5, 12, 14].includes(n)) descriptions[n].dependsOn = [descriptions[n - 1].stepId];
+    }
+  } else if (reportSlices[moduleId]) {
+    for (let n = 1; n < descriptions.length; n++) descriptions[n].dependsOn = [descriptions[n - 1].stepId];
+  } else if (advancedIds[moduleId] && descriptions.length > 1) {
+    descriptions[1].dependsOn = [descriptions[0].stepId];
+  } else if (moduleId === 'editor-basics') {
+    const groups = ['화면 확인', '글 편집·되돌리기', '글 편집·되돌리기', '메모와 답글', '메모와 답글', '메모와 답글', '메모와 답글', '모아 보기·저장', '모아 보기·저장'];
+    descriptions.forEach((d, n) => { if (groups[n]) d.group = groups[n]; });
+    link('고친 글 되돌리기', '문장을 직접 고쳐 보기');
+    link('메모를 직접 남기기', '의견을 남길 글 선택');
+    link('여백의 메모와 답글', '메모를 직접 남기기');
+    link('답글도 남겨 보기', '여백의 메모와 답글');
+  } else if (moduleId === 'ai-review') {
+    const groups = ['요청 준비', '요청 준비', '제안 판단', '제안 판단', '제안 판단', '제안 판단', '상태·메모 확인', '상태·메모 확인', '상태·메모 확인', '상태·메모 확인'];
+    descriptions.forEach((d, n) => { if (groups[n]) d.group = groups[n]; });
+    link('반영한 제안 되돌리기', '제안 하나 반영하기');
+  } else if (moduleId === 'clipboard-transfer') {
+    for (const d of descriptions) {
+      d.group = d.title === '편집 도구 막대 켜기' ? '도구 준비'
+        : /선택하기|복사하기/.test(d.title) ? '복사 실습' : '붙여넣기 흐름';
+    }
+    link('선택한 내용을 실제로 복사하기', '복사할 내용을 직접 선택하기');
+  } else if (moduleId === 'editing-commands') {
+    for (const d of descriptions) {
+      d.group = /도구 막대/.test(d.title) ? '도구 준비'
+        : /글자 모양/.test(d.title) ? '글자 모양'
+        : /문단 모양/.test(d.title) ? '문단 모양'
+        : /표 단축키|모양 복사/.test(d.title) ? '표 단축키·모양 복사' : '표·그림·조판';
+    }
+  }
+}
 
 export function describeTutorialModule(moduleId) {
   const descriptor = TUTORIAL_MODULES.find(module => module.id === moduleId);
   if (!descriptor) throw new Error(`등록되지 않은 튜토리얼 모듈입니다: ${moduleId}`);
   if (moduleId === 'guide' || moduleId === 'custom') return { ...descriptor, steps: [] };
   const env = describeEnvironment();
-  // 휴대폰 전용 준비 단계도 편집 목록에 표시하며 PC 실행에서는 자동 생략합니다.
   if (moduleId === 'clipboard-transfer') env.touch = true;
   const local = buildTutorialModule(moduleId, env);
   const descriptions = local.indexes.map((index, position) => {
-    const step = local.steps[index]; const report = moduleId === 'report-flow' ? reportNotes[position] : null;
+    const step = local.steps[index];
+    const reportPos = moduleId === 'report-flow' ? position : reportSlices[moduleId] ? index - 1 : -1;
+    const report = reportPos >= 0 ? reportNotes[reportPos] : null;
     const title = displayTitle(step.title); const stepId = identityFor(step);
     const actionKind = report?.[0] || (step.scene ? 'scene' : step.media ? 'media' : step.wait ? 'custom' : step.click ? 'click-target' : /고르기|선택/.test(title) ? 'select-text' : /입력|쓰[기고]|말하기/.test(title) ? 'type-text' : step.next && !step.until ? 'notice' : 'custom');
     return { stepId, title, text: typeof step.text === 'string' ? step.text : report?.[3] || `${title} 단계입니다. 화면 상태에 따라 원래 안내가 바뀝니다. 문구를 입력하면 이 단계의 안내를 바꿀 수 있습니다.`,
       dynamicText: typeof step.text === 'function', actionKind, actionLabel: step.action?.label || (typeof step.press === 'string' ? step.press : '') || step.next || '', nextLabel: step.next || '',
       target: report?.[1] || (step.scene ? '안내창 안의 그림 장면' : step.media ? '실제 한글 촬영 영상의 재생 버튼' : step.center ? '안내창' : step.click ? '강조된 버튼' : step.ring ? '강조된 문서 영역 또는 입력 칸' : '현재 문서와 작업 상태'),
       completion: report?.[2] || (step.scene ? '그림 장면을 보고 다음 버튼으로 이동합니다. 끝까지 보지 않아도 됩니다.' : step.media ? '원할 때 영상을 재생하고 다음 버튼으로 이동합니다. 영상 시청은 필수가 아닙니다.' : step.until ? '현재 문서·요청 상태의 조건을 만족하면 이동합니다. 관련 준비 단계를 함께 배치하세요.' : step.click ? '대상을 직접 클릭하면 이동합니다.' : '다음 버튼을 누르면 이동합니다.'),
-      handlerId: `${moduleId}:${stepId}`, dependsOn: [], ...(step.title === '편집 도구 막대 켜기' ? { conditional: 'touch' } : {}) };
+      handlerId: `${moduleId}:${stepId}`, dependsOn: [], ...(report?.[4] ? { group: report[4] } : {}), ...(step.title === '편집 도구 막대 켜기' ? { conditional: 'touch' } : {}) };
   });
-  if (moduleId === 'report-flow') for (let n = 0; n < descriptions.length; n++) {
-    if (![0, 5, 12, 14].includes(n)) descriptions[n].dependsOn = [descriptions[n - 1].stepId];
-  }
-  if (advancedIds[moduleId] && descriptions.length > 1) descriptions[1].dependsOn = [descriptions[0].stepId];
+  applyModuleDependenciesAndGroups(moduleId, descriptions);
   return { ...descriptor, steps: descriptions };
 }
 
@@ -108,7 +153,6 @@ function handlerParts(handlerId) {
   return parts;
 }
 
-// 구조 검증 이후 호출합니다. 원본 단계와 의존성은 실제 등록부를 기준으로 확인합니다.
 export function validateTutorialStepReferences(definition) {
   for (const course of definition.courses || []) for (const entry of course.modules || []) {
     if (entry.steps == null) continue;
@@ -135,6 +179,20 @@ export function validateTutorialStepReferences(definition) {
     }
   }
   return definition;
+}
+
+// 이전 모듈에서 열린 떠 있는 창(AI 요청·메모·답글·서식 대화상자)을 다음 모듈 진입 시 안전하게 정리한다.
+function cleanupPreviousModuleWindows(env) {
+  try {
+    for (const kind of ['composer', 'popover', 'reply']) env.d?.closeWindow?.(kind);
+  } catch { /* 이미 닫힘 */ }
+  try {
+    const fd = env.fdoc?.();
+    for (const box of fd?.querySelectorAll?.('.dialog-overlay, [role="dialog"], .modal-overlay') || []) {
+      const close = box.querySelector('.dialog-close, [aria-label="닫기"]') || [...box.querySelectorAll('button')].find(b => /^(취소|닫기|Cancel)$/.test(b.textContent.trim()));
+      if (close && !close.disabled) close.click();
+    }
+  } catch { /* 프레임 미준비 */ }
 }
 
 export function buildComposedTutorialSteps(course, env) {
@@ -176,13 +234,19 @@ export function buildComposedTutorialSteps(course, env) {
   });
   const fallback = stepHelpers(env);
   const moduleNames = groups.map(group => group.entry.title || group.descriptor.title).join(' → ');
-  const note = course.sourceId === 'ai-advanced' ? ' 준비된 예시 답변으로 연습하므로 AI 연결이나 사용료가 필요 없습니다. 문서의 수치는 모두 연습용 가상 자료입니다.' : '';
-  // 소개 글: 설명 · 순서 · 임시 문서 안내 · 잘못 눌렀을 때의 [다시 하기](2026-11-18 — 게임의 재시작처럼 단계마다 되돌릴 수 있음을 처음에 알린다)
+  // 코스 첫 안내의 AI 문구는 모듈의 AI 계약(web/tutorial-definition.js ai)으로 정한다 — 보내는 요청은 예시 답변, prepared 는 보내지 않음(2026-11-24).
+  // 서버가 예시를 끈 시험용 설정(docEnv apiOnly)일 때만 말하지 않는다.
+  const aiModes = new Set(groups.map(group => group.descriptor.ai));
+  const apiOnly = !!env.docEnv?.()?.apiOnly;
+  const note = apiOnly ? ''
+    : aiModes.has('example') ? ` AI 답변은 미리 준비한 예시로 보여 줍니다 — AI 연결이나 사용료가 필요 없습니다.${course.sourceId === 'ai-advanced' ? ' 문서의 수치는 모두 연습용 가상 자료입니다.' : ''}`
+    : aiModes.has('prepared') ? ' 미리 준비한 요청과 결과로 연습하며, AI 요청은 보내지 않습니다.' : '';
   const intro = fallback.intro(course.title || defaults?.title || '튜토리얼', `${course.description ?? defaults?.description ?? '선택한 모듈을 따라 해 봅니다.'}\n${groups.length > 1 ? `순서: ${moduleNames}\n` : ''}임시 문서에서 연습하며 완료할 때 내 문서함에 저장합니다.${note}\n잘못 눌러도 괜찮아요 — [↻ 다시 하기]로 그 단계를 처음부터 다시 할 수 있습니다.`);
   const steps = [{ ...intro, id: 'course/intro', moduleKey: null, originalTitle: intro.title }];
-  for (const group of groups) {
+  for (const [groupIndex, group] of groups.entries()) {
     const { entry, descriptor, selected } = group;
-    if (entry.moduleId !== 'guide' && (entry.title || entry.text)) steps.push({ title: entry.title || descriptor.title, text: entry.text || descriptor.description, center: true, next: '모듈 시작', id: `${entry.key}/intro`, moduleKey: entry.key, motionEnabled: entry.motion !== false });
+    const moduleTitle = entry.title || descriptor.title;
+    if (entry.moduleId !== 'guide' && (entry.title || entry.text)) steps.push({ title: moduleTitle, text: entry.text || descriptor.description, center: true, next: '모듈 시작', id: `${entry.key}/intro`, moduleKey: entry.key, moduleTitle, motionEnabled: entry.motion !== false });
     const start = steps.length; const end = start + selected.length;
     const mapped = new Map(selected.filter(item => item.source).map(item => [`${item.moduleId}:${item.index}`, start + selected.indexOf(item)]));
     for (const [position, item] of selected.entries()) {
@@ -193,20 +257,17 @@ export function buildComposedTutorialSteps(course, env) {
         if (typeof target !== 'number' || !Number.isInteger(target)) return target;
         const result = mapped.get(`${moduleId}:${target}`);
         if (result != null) return result;
-        // 없어진 준비 단계로 되감지 않습니다. 다음 진행은 다음 남은 단계로 이어집니다.
         if (lost) return null;
         if (target === (source?.finishIndex ?? (source?.steps.length || 0) - 1)) return end;
         return Math.min(start + position + 1, end);
       };
       const step = { ...original, title: ref.title ?? displayTitle(original.title), text: ref.text ?? original.text, originalTitle: original.title,
-        id: ref.kind === 'custom' ? `${entry.key}/custom/${ref.key}` : `${entry.key}/${descriptor.version}/${identityFor(original)}`, moduleKey: entry.key, moduleId: entry.moduleId, motionEnabled };
-      // 문구 편집으로 자동 완료 조건을 건너뛰는 버튼을 새로 만들지는 않습니다.
+        id: ref.kind === 'custom' ? `${entry.key}/custom/${ref.key}` : `${entry.key}/${descriptor.version}/${identityFor(original)}`, moduleKey: entry.key, moduleId: entry.moduleId, moduleTitle, motionEnabled };
       if (ref.next && original.next) step.next = ref.next;
       delete step.last;
       if (original.next && !ref.next && !original.nextTo && source) {
         const following = selected[position + 1];
         const originalNextKept = following?.source === source && following.index === item.index + 1;
-        // 제거한 단계의 이름을 다음 버튼에 계속 보여 주지 않습니다. 직접 편집한 버튼 문구는 보존합니다.
         if (!originalNextKept) step.next = following ? '다음 단계' : group === groups.at(-1) ? '연습 마치기' : '다음 모듈로';
       }
       if (original.nextTo) {
@@ -215,6 +276,14 @@ export function buildComposedTutorialSteps(course, env) {
         delete step.nextTo;
       }
       for (const name of ['enter', 'leave', 'until', 'motion', 'example']) if (typeof original[name] === 'function') step[name] = invoke(original[name]);
+      // 앞 모듈에서 닫히지 않고 남은 창(단계 일부 비활성화 등)을 모듈 경계에서 자동 정리해 다음 모듈 연결 안정성을 보장한다.
+      if (position === 0 && groupIndex > 0) {
+        const baseEnter = step.enter;
+        step.enter = invoke((...args) => {
+          cleanupPreviousModuleWindows(env);
+          return baseEnter ? baseEnter(...args) : undefined;
+        });
+      }
       if (original.lost) step.lost = invoke(() => remap(original.lost(), true));
       if (original.action?.run) step.action = { ...original.action, run: invoke((...args) => {
         const value = original.action.run(...args); return value && typeof value.then === 'function' ? value.then(result => remap(result)) : remap(value);

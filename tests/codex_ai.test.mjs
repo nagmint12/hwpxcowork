@@ -98,11 +98,9 @@ test('MCP 범위는 다른 문서·요청·시도·본문 적용을 거절하고
   const bound = await policy.bind('propose_table_edit', { table: 's0/p1#t0', ops: [] });
   assert.equal(bound.request_id, 7); assert.equal(bound.expected_attempt, 2);
   status = 'cancelled'; await assert.rejects(policy.bind('complete_request', { summary: 'late result' }), { code: 'REQUEST_CLOSED' });
-  const orchestration = { type: 'orchestration', docId: 'test-document', runId: 'run-1', taskId: 'task-1', agentId: 'codex', taskKind: 'plan', leaseToken: 'lease-token', attempt: 1 };
-  const plan = codexToolPolicy(orchestration, async () => ({ doc_id: 'test-document', tasks: [{ id: 'task-1', attempt: 1, status: 'running' }] }));
-  assert.equal(plan.allows('submit_orchestration_task'), false); assert.equal(plan.allows('propose_changes'), false);
-  assert.equal((await plan.bind('plan_orchestration_run', { tasks: [] })).lease_token, 'lease-token');
-  assert.match(codexMcpPrompt(orchestration), /get_orchestration_run/);
+  // 멀티에이전트 협업 작업(type 'orchestration')은 2026-12-01 기능째 지웠다 — 그런 작업은 받지 않는다
+  assert.throws(() => codexToolPolicy({ type: 'orchestration', docId: 'test-document', runId: 'run-1', taskId: 'task-1', agentId: 'codex', taskKind: 'plan', leaseToken: 'lease-token', attempt: 1 }, async () => ({})), { code: 'MCP_SCOPE' });
+  assert.doesNotMatch(codexMcpPrompt(job), /orchestration/);
 });
 
 test('기본 환경 정리는 API 키를 전달하지 않고 로그인 저장소를 보존한다', () => {

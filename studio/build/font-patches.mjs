@@ -12,7 +12,7 @@ export const FONT_PATCHES = [
     why: 'CSS 가족명과 다른 HWP 전체 글꼴명은 local(fullName/PostScriptName)으로 확인한다',
     anchor: 'type FontEntry = ProjectedWebFontEntry;',
     replace: () => `import { isExactLocalFaceName, loadExactLocalFaces, setDocumentFontNames } from ${JSON.stringify(localFaces)};
-import { getLocalFontRecords } from './local-fonts.ts';
+import { getLocalFontRecords, getLocalFontState } from './local-fonts.ts';
 type FontEntry = ProjectedWebFontEntry & { weight?: string; style?: string };`,
   },
   {
@@ -25,8 +25,12 @@ type FontEntry = ProjectedWebFontEntry & { weight?: string; style?: string };`,
   const clientFontRecords = getLocalFontRecords();
   const clientFontNames = new Set(clientFontRecords.filter(record => record.detectionSource === 'local-font-access')
     .flatMap(record => record.aliases).map(normalizeFontFamily));
+  // [hwpx-cowork] 2026-11-27: 저장한 Local Font Access 목록이 권위이면 표시 정책은 폭 탐지만으로 찾은 글꼴을 '확인 안 됨'으로 버린다.
+  // 그 목록에 없는 문서 글꼴(예: 목록을 만든 뒤 보이게 된 한/글 동봉 한컴 윤고딕 240)도 정확한 local() 로 확인해야 Noto 로 떨어지지 않는다.
+  // 실패한 local() 은 등록하지 않으므로 폭 탐지의 헛것(LastResort)은 여전히 원본이 되지 않는다.
+  const clientCatalogAuthority = getLocalFontState().stored && getLocalFontState().source === 'local-font-access';
   for (const name of await loadExactLocalFaces(exactTargets.filter(name => clientFontNames.has(normalizeFontFamily(name))
-    || (!isDetectedOSFont(name) && !isRegisteredFontFamily(name))), undefined, clientFontRecords)) {
+    || (!isRegisteredFontFamily(name) && (!isDetectedOSFont(name) || clientCatalogAuthority))), undefined, clientFontRecords)) {
     detectedOSFonts.add(name);
     detectedOSFontFamilies.add(normalizeFontFamily(name));
   }`,

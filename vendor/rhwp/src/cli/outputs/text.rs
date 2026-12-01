@@ -19,7 +19,7 @@ pub(crate) fn export_text(args: &[String]) -> i32 {
         .filter(|a| a.as_str() != "--json")
         .cloned()
         .collect();
-    // [#3349] 위치 인자 파싱을 export-structure/export-tables 규약으로 통일 —
+    // [#3349] 위치 인자 파싱을 export- 규약으로 통일 —
     // 첫 비플래그 토큰이 파일이고 옵션은 위치 무관이다. 파일 선행을 강제하면
     // `-p 0 --json 파일` 에서 `-p` 가 파일로 잡혀 "알 수 없는 옵션: 0" 이 된다.
     let mut file_path: Option<&str> = None;
@@ -547,7 +547,7 @@ fn markdown_image_data(
 }
 
 pub(crate) fn export_markdown(args: &[String]) -> i32 {
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일.
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일.
     // [#3596] --json: 산출물 매니페스트를 stdout 순수 JSON 으로. 추출 동작 무변경.
     let ExportMarkdownArgs {
         file_path,

@@ -149,11 +149,15 @@ export function createTutorial({ service, config }) {
     try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')); }
     catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
   }
+  /** 진행 중인 연습 문서의 meta(읽기 전용 — 고치지 않는다) */
+  const sessionMetas = () => (typeof service._metaViews === 'function' ? service._metaViews({ list: false, sessions: true }) : service.store.listSessions());
   function completion(user, course = 'report') {
     const saved = readState()[tutorialOwnerKey(user)]?.completed?.[course];
     if (saved) return saved;
     // 완료 문서는 이미 저장됐지만 기록 파일 쓰기가 실패한 경우를 복구한다(같은 토큰의 완료본만).
-    const meta = service.store.list().find(m => !m.tutorialSession && m.tutorialId === course && m.tutorialCompletedAt && ownsTutorial(user, m));
+    // 찾기만 한다 — 읽기 전용 meta(service._metaViews): 튜토리얼을 마치지 않은 사용자는 /api/me 마다 이 길을 지나 모든 meta.json 을 다시 해석했다
+    const metas = typeof service._metaViews === 'function' ? service._metaViews() : service.store.list();
+    const meta = metas.find(m => !m.tutorialSession && m.tutorialId === course && m.tutorialCompletedAt && ownsTutorial(user, m));
     return meta ? { at: meta.tutorialCompletedAt, docId: meta.id } : null;
   }
   // 토큰별 기록 이전에 만든 연습·완료 문서는 서버를 켤 때 지금 그 이름의 토큰 하나에 한 번만 묶는다.
@@ -201,7 +205,7 @@ export function createTutorial({ service, config }) {
     return { enabled: true, apiOnly: true, api: service.tutorialAiStatus(user.name), autoStart: autoFor(user.name), introRequired: introFor(user),
       teaser: fs.existsSync(path.join(root, 'web', 'teaser', 'index.html')),
       items: catalog().map(({ file, attachments, ...item }, i) => ({ ...item, number: i + 1 })),
-      sessions: service.store.listSessions().filter(m => ownsTutorial(user, m)).map(m => ({ docId: m.id, tutorialId: m.tutorialId, title: m.title, updatedAt: m.updatedAt, guided: !!m.tutorialGuided })) };
+      sessions: sessionMetas().filter(m => ownsTutorial(user, m)).map(m => ({ docId: m.id, tutorialId: m.tutorialId, title: m.title, updatedAt: m.updatedAt, guided: !!m.tutorialGuided })) };
   }
 
   // 로그인 직후에만 호출한다. 목록·문서함을 그리기 전에 결과보고서 연습을 준비한다.
@@ -210,7 +214,7 @@ export function createTutorial({ service, config }) {
     return service.store.withDoc(`tutorial-start:${tutorialOwnerKey(user)}`, async () => {
       if (!introFor(user)) return { skipped: true };
       const item = entryCourse();
-      const existing = service.store.listSessions().filter(m => m.tutorialId === item.id && ownsTutorial(user, m))
+      const existing = sessionMetas().filter(m => m.tutorialId === item.id && ownsTutorial(user, m))
         .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
       if (existing) return { docId: existing.id, temporary: true, guided: !!existing.tutorialGuided, reused: true };
       return startSession(user, { tutorialId: item.id });
@@ -248,7 +252,7 @@ export function createTutorial({ service, config }) {
     return service.store.withDoc(`tutorial-start:${tutorialOwnerKey(user)}`, () => startSession(user, options));
   }
 
-  async function startSession(user, { auto = false, tutorialId } = {}) {
+  async function startSession(user, { auto = false, tutorialId, moduleKeys } = {}) {
     if (!canUse(user?.name)) throw new ServiceError('NOT_TUTORIAL', '체험을 쓸 수 없는 계정입니다', 403);
     if (auto && !autoFor(user.name)) return { skipped: true };
     const snapshot = definitions.read();
@@ -256,6 +260,14 @@ export function createTutorial({ service, config }) {
     const selectedId = tutorialId || snapshot.definition.entryCourseId || items[0]?.id;
     const item = items.find(x => x.id === selectedId);
     if (!item) throw new ServiceError('NO_TUTORIAL', '튜토리얼을 찾을 수 없습니다', 404);
+    // 사용자가 다중 모듈 코스에서 원하는 모듈만 고른 경우(moduleKeys), 코스 순서를 유지하며 유효한 모듈만 필터링한다.
+    let selectedModules = item.modules;
+    if (Array.isArray(moduleKeys)) {
+      const wanted = new Set(moduleKeys.map(k => String(k)));
+      selectedModules = item.modules.filter(m => wanted.has(m.key));
+      if (!selectedModules.length) throw new ServiceError('BAD_TUTORIAL_MODULES', '실행할 튜토리얼 모듈을 하나 이상 선택해 주세요', 400);
+    }
+    const guided = selectedModules.some(module => module.moduleId !== 'admin-reference');
     const tracking = conf().trackChanges || conf().trackChangesUsers.has(user.name);
     let bytes;
     try { bytes = await tutorialBytes(item); if (tracking) bytes = await withTrackChangeOn(bytes); } catch (e) { throw new ServiceError('NO_TUTORIAL_DOC', `튜토리얼 원본을 읽지 못했습니다: ${e.message}`, 500); }
@@ -265,15 +277,15 @@ export function createTutorial({ service, config }) {
     const made = await service.createDocument({ fileName: `${item.title}.hwpx`, title: `${item.title} — ${user.name}`, bytes, user,
       location: { space: 'private', owner: user.name }, note: '튜토리얼 시작',
       extra: { ...(item.ownAi ? { tutorialOwnAi: true } : { tutorial: true }), tutorialSession: true, tutorialId: item.id,
-        tutorialSourceId: item.sourceId, tutorialModules: structuredClone(item.modules), tutorialDefinitionRevision: snapshot.revision,
+        tutorialSourceId: item.sourceId, tutorialModules: structuredClone(selectedModules), tutorialDefinitionRevision: snapshot.revision,
         tutorialTitle: item.title, tutorialDescription: item.description,
-        tutorialGuided: item.guided, tutorialOwnerKey: tutorialOwnerKey(user), settings: { ...service._normSettings(null), editMode: 'realtime', aiApply: 'manual', ...(tracking ? { track: 'tracked', exportKind: 'tracked' } : {}) } } });
+        tutorialGuided: guided, tutorialOwnerKey: tutorialOwnerKey(user), settings: { ...service._normSettings(null), editMode: 'realtime', aiApply: 'manual', ...(tracking ? { track: 'tracked', exportKind: 'tracked' } : {}) } } });
     try {
       if (item.sourceId === 'ai-requests') await seedTutorialExamples(service, user, made.id);
       for (const a of item.attachments || []) await service.addAttachment(made.id, { name: a.name, bytes: fs.readFileSync(a.file) }, user);
     } catch (e) { await service.deleteDocument(made.id, user); throw e; }
     markSeen(user.name, auto ? 'auto' : 'start');
-    return { docId: made.id, created: true, temporary: true, tutorialId: item.id, guided: item.guided };
+    return { docId: made.id, created: true, temporary: true, tutorialId: item.id, guided };
   }
 
   async function complete(user, id) {

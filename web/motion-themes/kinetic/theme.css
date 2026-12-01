@@ -1,0 +1,37 @@
+[data-fx-theme="kinetic"] .cfx-lock {
+  border: 2px solid rgb(var(--cfx-rgb, 236,72,153));
+  background: linear-gradient(120deg, rgba(var(--cfx-rgb, 236,72,153), .12), rgba(99,102,241,.10));
+  border-radius: 7px;
+  box-shadow: 0 4px 14px rgba(236,72,153,.2);
+}
+[data-fx-theme="kinetic"] .cfx-wash {
+  background: linear-gradient(112deg, rgba(var(--cfx-rgb, 236,72,153), .52), rgba(var(--cfx-rgb2, 139,92,246), .48), rgba(6,182,212,.42));
+  border-bottom: 2.5px solid rgb(var(--cfx-rgb, 236,72,153));
+  border-radius: 6px;
+  -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+  box-shadow: 0 6px 18px rgba(236,72,153,.24), inset 0 1px 0 rgba(255,255,255,.45);
+}
+[data-fx-theme="kinetic"] .cfx-k-ring {
+  border-radius: 50%; border: 2px solid rgb(var(--cfx-rgb, 236,72,153));
+  box-shadow: 0 0 10px rgba(139,92,246,.35);
+}
+[data-fx-theme="kinetic"] .cfx-done { border-bottom: var(--cfx-ul-h, 2.5px) solid #10b981; border-radius: 2px; }
+[data-fx-theme="kinetic"] .cfx-done.cfx-frame { border: 2px solid #10b981; border-radius: 7px; box-shadow: 0 0 14px rgba(16,185,129,.22); }
+.cfx-cur[data-fx-theme="kinetic"] path { fill: var(--cfx-accent,#ec4899) !important; }
+[data-fx-theme="kinetic"] {
+  --cfx-writing-ink: linear-gradient(90deg, var(--cfx-accent,#ec4899), #a78bfa 75%, #22d3ee);
+  --cfx-tail-paint: linear-gradient(180deg, var(--cfx-accent,#ec4899) 0 38%, transparent 38% 52%, #a78bfa 52% 71%, transparent 71% 84%, #67e8f9 84%);
+  --cfx-tail-length: 14px;
+}
+[data-fx-theme="kinetic"] .cfx-cur-l, .cfx-cur[data-fx-theme="kinetic"] .cfx-cur-l, .cfx-sum[data-fx-theme="kinetic"] {
+  background: linear-gradient(125deg, rgb(var(--cfx-rgb, 236,72,153)), rgb(var(--cfx-rgb2, 139,92,246)));
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(236,72,153,.38), inset 0 1px 0 rgba(255,255,255,.32);
+}
+[data-fx-theme="kinetic"] .cfx-mk, [data-fx-theme="kinetic"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #10b981, #06b6d4);
+}
+[data-fx-theme="kinetic"] .cfx-hl { background: rgba(244,63,94,.12); border-bottom: 2px solid #f43f5e; border-radius: 4px; }
+[data-fx-theme="kinetic"] .cfx-strike { background: linear-gradient(90deg, #f43f5e, #ec4899); height: 2.5px; }
+[data-fx-theme="kinetic"] .cfx-lock.cfx-err { border-color: #f59e0b; background: rgba(245,158,11,.15); box-shadow: 0 0 14px rgba(245,158,11,.3); }
+[data-fx-theme="kinetic"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #ea580c); }

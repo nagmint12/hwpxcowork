@@ -2,7 +2,7 @@
 // 지금 공유 기준 문서에 곧바로 넣는다(밀어 넣기, PUT /api/docs/:id/live?base=<n>&seq=<k>). 수정본·변경 요청·승인 없이 기록 하나.
 //  - 덩어리 = diffDocs(기준 기록 최종본, 보낸 문서)(수정본 저장과 같은 엔진 — 본문·표 칸·문단 추가·지움·서식, 그림 속성(크기·배치)·조판 부호
 //    (자동 번호·새 번호 등)·표·도형(선·사각형·글상자·타원·호·다각형·곡선·연결선·묶음 — 옮김·크기·지움·넣음, engine/shapes.js)의 'object'
-//    덩어리; 편집기가 읽지 못하는 개체(글맵시 등)의 추가·삭제는 unsupported 로 알리고 반영 안 함)
+//    덩어리 — 글맵시는 2026-11-24 부터; 서버가 옮기지 못하는 개체(수식·동영상 등)의 추가·삭제는 unsupported 로 알리고 반영 안 함)
 //  - object 덩어리는 그 문단의 그림 속성·도형·조판 부호를 보낸 문서 것으로 옮긴다(copyObjectsFrom — 겹치면 보낸 쪽이 이긴다). 서식처럼
 //    formatting 커밋이라 다른 창은 파일을 다시 연다(글만 맞추기로는 그림·부호가 따라오지 않는다). 보낸 창은 응답의 formatVersion 으로 다시 열지 않는다.
 //    '변경 추적으로' 문서(service._objectTracking)는 넣고 지운 표·그림·차트·도형을 변경 추적으로 남긴다(copyObjectsTracked·removeOwnObjectsTracked —
@@ -91,8 +91,8 @@ export function liveDrift(a, b) {
       const r = `s${s}/p${i}`;
       if (x[i].text !== y[i].text) out.text++;
       if (a.formattingFingerprint(r) !== b.formattingFingerprint(r)) out.format++;
-      if (a.objectPrint(r) !== b.objectPrint(r)) out.object++;
-      else if (a.objectPrintFull(r) !== b.objectPrintFull(r)) {
+      if (a.objectPrint(r, true) !== b.objectPrint(r, true)) out.object++;
+      else if (a.objectPrintFull(r, true) !== b.objectPrintFull(r, true)) {
         const oa = a._objectInfo(r); const ob = b._objectInfo(r);
         const j = (o, f) => JSON.stringify(f(o));
         if (j(oa, (o) => o.pics.map((p) => p.more)) !== j(ob, (o) => o.pics.map((p) => p.more))) out.picMore++;
@@ -127,11 +127,11 @@ export function sameBodyTexts(a, b) {
       if (x[i].text !== y[i].text || x[i].nested.length !== y[i].nested.length) return false;
       if (a.formattingFingerprint(`s${s}/p${i}`) !== b.formattingFingerprint(`s${s}/p${i}`)) return false;
       // [hwpx-cowork] 덧지문(그림 선·효과, 구역 정의 내용, 표 순서·보호)까지 견준다(objectPrintFull — 2026-11-12 편집 보존)
-      if (a.objectPrintFull(`s${s}/p${i}`) !== b.objectPrintFull(`s${s}/p${i}`)) return false;
+      if (a.objectPrintFull(`s${s}/p${i}`, true) !== b.objectPrintFull(`s${s}/p${i}`, true)) return false;
       for (let k = 0; k < x[i].nested.length; k++) {
         if (x[i].nested[k].text !== y[i].nested[k].text) return false;
         if (a.formattingFingerprint(x[i].nested[k].ref) !== b.formattingFingerprint(y[i].nested[k].ref)) return false;
-        if (a.objectPrintFull(x[i].nested[k].ref) !== b.objectPrintFull(y[i].nested[k].ref)) return false;
+        if (a.objectPrintFull(x[i].nested[k].ref, true) !== b.objectPrintFull(y[i].nested[k].ref, true)) return false;
       }
     }
   }

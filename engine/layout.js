@@ -146,7 +146,8 @@ export function hostItems(doc, ref, { lines = true } = {}) {
       x: num(tagAttr(pos, 'horzOffset')) || 0, y: num(tagAttr(pos, 'vertOffset')) || 0, w: num(tagAttr(sz, 'width')) || 0, h: num(tagAttr(sz, 'height')) || 0 };
     if (a.name === 'hp:tbl') item.kind = 'table';
     else if (a.name === 'hp:pic') item.kind = 'figure';
-    else if (!SHAPE_TAGS.has(tag) || tag === 'hp:chart') item.kind = 'other';
+    // [hwpx-cowork] 차트·글맵시(2026-11-24 SHAPE_TAGS 에 더함)는 글상자·선이 아니다 — 옮기지도 지우지도 않는 '그 밖의 개체'
+    else if (!SHAPE_TAGS.has(tag) || tag === 'hp:chart' || tag === 'hp:textart') item.kind = 'other';
     else if (own.length) {
       // 글상자: 안 문단이 글만 가지면 text, 표·그림·글상자를 품으면 complex(옮기지 않는다)
       const plain = own.every((c) => !c.children.some((g) => g.container !== 'hp:fieldBegin') && !c.anchors.some((x) => Section.isObject(x)));
@@ -457,7 +458,7 @@ export function layoutHosts(doc, refs = null) {
   const want = refs ? new Set(refs) : null;
   for (const sec of doc.sections) for (const p of sec.bodyParas) {
     if (want && !want.has(p.ref)) continue;
-    if (doc._ownObjectAnchors(p).some((a) => SHAPE_TAGS.has(anchorTag(a)) && anchorTag(a) !== 'hp:chart')) out.push(p.ref);
+    if (doc._ownObjectAnchors(p).some((a) => SHAPE_TAGS.has(anchorTag(a)) && anchorTag(a) !== 'hp:chart' && anchorTag(a) !== 'hp:textart')) out.push(p.ref);
   }
   return out;
 }

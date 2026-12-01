@@ -1,0 +1,109 @@
+[data-fx-theme="demo"] .cfx-lock,
+[data-fx-theme="demo"] .cfx-done {
+  border-color: var(--cfx-accent, #2563eb);
+  border-radius: 3px;
+}
+
+[data-fx-theme="demo"] .cfx-lock {
+  border-style: dashed;
+  background: rgba(37, 99, 235, .08);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, .14);
+}
+
+[data-fx-theme="demo"] .cfx-wash {
+  background: linear-gradient(115deg, rgba(191, 219, 254, .78), rgba(219, 234, 254, .68));
+  border-color: var(--cfx-accent, #2563eb);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+[data-fx-theme="demo"] .cfx-cur-l,
+.cfx-sum[data-fx-theme="demo"],
+[data-fx-theme="demo"] .cfx-mk,
+[data-fx-theme="demo"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #1d4ed8, #2563eb);
+  border-radius: 5px;
+}
+
+.cfx-cur[data-fx-theme="demo"] path {
+  fill: var(--cfx-accent, #1e40af) !important;
+}
+
+[data-fx-theme="demo"] .cfx-hl {
+  background: rgba(59, 130, 246, .09);
+  border: 1.5px dashed #3b82f6;
+}
+
+[data-fx-theme="demo"] .cfx-strike {
+  background: #dc2626;
+}
+
+[data-fx-theme="demo"] .cfx-lock.cfx-err {
+  background: rgba(245, 158, 11, .14);
+  border-color: #d97706;
+}
+
+[data-fx-theme="demo"] .cfx-rej {
+  border-color: #dc2626;
+}
+
+.cfx-cur .cfx-click {
+  position: absolute;
+  left: -11px;
+  top: -11px;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #3b82f6;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .22);
+}
+
+.cfx-cur .cfx-grid {
+  position: absolute;
+  left: 10px;
+  top: 22px;
+  display: grid;
+  gap: 2.5px;
+  padding: 8px;
+  background: rgba(255, 255, 255, .97);
+  border: 1px solid #93c5fd;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, .22);
+  border-radius: 6px;
+}
+
+.cfx-grid i {
+  width: 8px;
+  height: 8px;
+  background: #dbeafe;
+  border: 1px solid #3b82f6;
+  border-radius: 1.5px;
+}
+
+.cfx-grid b {
+  grid-column: 1/-1;
+  width: max-content;
+  font: 700 10px/1.5 "Pretendard", sans-serif;
+  color: #1e3a8a;
+  margin-top: 2px;
+}
+
+[data-fx-theme="demo"] .cfx-table-grow {
+  transform-origin: 0 0;
+  border: 2px solid #2563eb;
+  border-radius: 3px;
+  background-color: rgba(59, 130, 246, .07);
+  background-image: linear-gradient(to right, rgba(37, 99, 235, .2) 1px, transparent 1px), linear-gradient(to bottom, rgba(37, 99, 235, .2) 1px, transparent 1px);
+  background-size: 33.33% 28px;
+  box-shadow: 0 8px 22px rgba(37, 99, 235, .18);
+}
+
+[data-fx-theme="demo"] .cfx-caret {
+  border-left: 2.5px solid #1d4ed8;
+  height: 17px;
+  margin-top: -8.5px;
+  filter: none;
+}
+
+[data-fx-theme="demo"] .cfx-caret>* {
+  visibility: hidden;
+}

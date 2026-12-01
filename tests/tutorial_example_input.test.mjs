@@ -56,7 +56,8 @@ test('둘러보기 메모·답글과 AI 요청에는 해당 단계의 예시가 
     const step = steps.find(s => s.title === title); await step.action.run(); assert.equal(input.value, step.action.exampleText); assert.equal(step.until(), false);
   }
   env.s.composer = { phase: 'edit', instruction: '' };
-  const ai = buildAiReview(env)[2]; await ai.action.run(); assert.equal(env.s.composer.instruction, ai.action.exampleText);
+  // AI 작업 맡기기(ai-review)는 AI 계약 'prepared' — 보내지 않는 요청 창이라 예시 지시를 쳐 넣지 않고 [보내기]를 잠근다(2026-11-24, tests/tutorial_ai_contract.test.mjs)
+  const ai = buildAiReview(env)[2]; assert.equal(ai.action, undefined); ai.enter(); assert.equal(env.s.composer.instruction, ''); assert.equal(env.s.composer.tutorialPreview, true);
   const task = { id: 'S1', title: '그림 만들기', prompt: '이 표를 그림으로 보여 줘', target: { doc: true } };
   env.s.composer.tutorialStep = 'S1';
   const advanced = buildAdvanced(env, [task])[1]; await advanced.action.run(); assert.equal(env.s.composer.instruction, task.prompt); assert.equal(advanced.until(), false);

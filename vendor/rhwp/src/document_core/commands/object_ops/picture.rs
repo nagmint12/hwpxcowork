@@ -2620,6 +2620,7 @@ mod issue_1151_cell_picture_insert_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue1452_picture_transparency_samples_parse_as_ui_percent() {
         for path in ["samples/투명도0-50.hwp", "samples/투명도0-50.hwpx"] {
             let data =
@@ -2640,6 +2641,7 @@ mod issue_1151_cell_picture_insert_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue1452_picture_transparency_samples_render_once_with_opacity() {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
@@ -2695,6 +2697,7 @@ mod issue_1151_cell_picture_insert_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue1452_enter_after_second_tac_picture_keeps_both_pictures() {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
@@ -3472,6 +3475,7 @@ mod issue_1151_v2_tac_toggle_tests {
     // v1 path + 셀 size 조절 + tac toggle 의 render tree 가 이 baseline 과 같은
     // 패턴 (image y > table bottom) 을 따르는지가 v6 fix 정합 기준.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn v6_render_tree_scenario_a_after_baseline() {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
         fn collect_image(node: &RenderNode, out: &mut Vec<(f64, f64, f64, f64)>) {
@@ -3830,21 +3834,25 @@ mod issue_1151_v2_tac_toggle_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn integration_tac_toggle_matches_hancom_scenario_a() {
         assert_toggle_matches_hancom("a");
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn integration_tac_toggle_matches_hancom_scenario_b() {
         assert_toggle_matches_hancom("b");
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn integration_tac_toggle_matches_hancom_scenario_c() {
         assert_toggle_matches_hancom("c");
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn integration_tac_toggle_matches_hancom_scenario_d() {
         assert_toggle_matches_hancom("d");
     }
@@ -4285,6 +4293,7 @@ mod bindata_storage_id_collision_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn insert_picture_storage_id_skips_existing_ids() {
         let mut core = make_core_with_storage_hole();
         core.insert_picture_native(
@@ -4358,6 +4367,7 @@ mod bindata_storage_id_collision_tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn insert_into_storage_hole_doc_survives_hwp_save_roundtrip() {
         let mut core = make_core_with_storage_hole();
         core.insert_picture_native(

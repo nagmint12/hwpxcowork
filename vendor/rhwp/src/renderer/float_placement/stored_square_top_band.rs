@@ -18,7 +18,7 @@ pub(crate) fn stored_square_top_band(
     if common.treat_as_char
         || common.text_wrap != TextWrap::Square
         || !matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || common.horz_rel_to != HorzRelTo::Page
         || table.caption.is_some()
         || para.stored_text_partition_is_dirty()

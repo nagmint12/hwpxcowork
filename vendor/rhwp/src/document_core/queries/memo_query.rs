@@ -1860,6 +1860,7 @@ fn new_memo_field(
 ) -> Result<Field, MemoError> {
     let time = crate::model::memo_time::now();
     Ok(Field {
+        layout_crossref_display: None,
         field_type: FieldType::Memo,
         command: format!(
             "MEMO/{shape_ref}/{number}/{}/{}/{author}/\\;;",

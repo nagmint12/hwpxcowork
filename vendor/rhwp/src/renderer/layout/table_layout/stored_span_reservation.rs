@@ -35,9 +35,9 @@ impl LayoutEngine {
     }
 
     pub(crate) fn has_stored_continuous_spans(&self, table: &Table) -> bool {
-        table
-            .cells
-            .iter()
+        // [hwpx-cowork] 2026-11-27 열기 시간: `stored_continuous_span_prefixes_hu` 는 `row_span <= 1` 칸에서 늘 None 이다.
+        // 쪽 조각마다 불리므로 걸침 칸만 본다(행 색인 — 같은 값).
+        self.spanning_cells(table)
             .any(|cell| self.stored_continuous_span_prefixes(table, cell).is_some())
     }
 
@@ -56,9 +56,8 @@ impl LayoutEngine {
             return None;
         }
         let spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-        table
-            .cells
-            .iter()
+        // [hwpx-cowork] 2026-11-27 first < end_row < first + row_span 이면 row_span >= 2 다 — 걸침 칸만(원본 순서, 같은 값).
+        self.spanning_cells(table)
             .filter(|cell| {
                 let first = usize::from(cell.row);
                 first >= start_row

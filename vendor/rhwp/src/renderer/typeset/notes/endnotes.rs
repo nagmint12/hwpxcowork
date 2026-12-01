@@ -72,7 +72,8 @@ impl TypesetEngine {
             st.begin_endnote_paragraphs(paragraphs.len());
             let endnote_refs: Vec<EndnoteRef> = st.endnotes.clone();
             // 미주는 문서 본문과 마지막 쪽 각주의 실제 점유 뒤에 시작한다.
-            let separator_origin = if st.current_footnote_height > 0.0 {
+            // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`·`note_share_hu`) — 이 파일의 다른 자리도 같다.
+            let separator_origin = if st.note_share_px() > 0.0 {
                 st.force_new_page();
                 Some(st.current_height)
             } else if let Some(crate::renderer::pagination::PageItem::FullParagraph {
@@ -230,6 +231,20 @@ impl TypesetEngine {
                         emitted_endnote_count += 1;
                     }
                 }
+            }
+            if let Some((_, bottom)) = emit::endnote_wrapper_band(st, paragraphs.len()) {
+                st.align_flow_to(st.current_height.max(bottom));
+            }
+            // [hwpx-cowork] X2 미주 래퍼: 한/글은 뒷글이 끝나도 대기 개체만 새 쪽에 놓는다.
+            // 가시 호스트가 먼저 방출된 넘김 기록만 이 경계에서 처리한다.
+            if st.deferred_next_page_stored_frames.iter().any(|frame| {
+                matches!(frame.kind, crate::renderer::typeset::DeferredStoredFrameKind::Table)
+                    && frame.para_index.checked_sub(paragraphs.len())
+                        .and_then(|index| st.endnote_paragraphs.get(index))
+                        .is_some_and(crate::renderer::typeset::para_has_visible_text)
+            }) {
+                st.force_new_page();
+                st.mark_endnote_flow();
             }
         }
     }

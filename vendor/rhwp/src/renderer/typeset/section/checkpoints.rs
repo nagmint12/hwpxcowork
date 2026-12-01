@@ -70,6 +70,11 @@ impl SectionCheckpoints {
         record_checkpoint(&mut self.points, job);
     }
 
+    /// [hwpx-cowork] 2026-11-26 R4P3: 구역을 마친 작업이 다시 조판(재조판 신호)으로 되감은 자리 뒤의 사본을 버린다.
+    pub(crate) fn prune_rewound(&mut self, job: &SectionTypesetJob) {
+        prune_rewound(&mut self.points, job);
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.points.len()
     }
@@ -80,6 +85,7 @@ impl SectionCheckpoints {
 // 수로 저장 간격을 정해 한 구역의 누적 사본 수를 제한한다. 실행 조각의 예산과는 별개다.
 fn record_checkpoint(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
     const SAMPLES: usize = 16;
+    prune_rewound(points, job);
     let (prior_para, prior_page) = points.last().map_or((0, 0), |p| {
         (p.job.next_para_idx, p.job.closed_page_count())
     });
@@ -87,6 +93,14 @@ fn record_checkpoint(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
         && job.next_para_idx.saturating_sub(prior_para) >= job.paragraph_count.div_ceil(SAMPLES)
     {
         points.push(Checkpoint { job: std::sync::Arc::new(job.clone()) });
+    }
+}
+
+///
+/// 다시 조판으로 바뀌었다(이어 가면 처음부터 한 조판과 달라진다).
+fn prune_rewound(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
+    if !job.reflow.rewinds.is_empty() {
+        points.retain(|point| !job.reflow.outdated(&point.job));
     }
 }
 
@@ -157,7 +171,8 @@ impl SectionTypesetJob {
         let next = self.next_para_idx;
         let st = &self.state;
         let before = |index: usize| index < next;
-        st.deferred_table_successor_start.is_none()
+        self.merged_note_refill.is_quiet()
+            && st.deferred_table_successor_start.is_none()
             && !st.has_pending_origin_or_terminal_gap()
             && st.stored_paragraph_boundary_carry.is_none_or(|(para, _)| before(para))
             && st.prefilled_paras.iter().all(|&para| before(para))
@@ -175,11 +190,23 @@ impl SectionTypesetJob {
             && st.deferred_next_page_footnotes.is_empty()
             && st.deferred_next_page_stored_frames.is_empty()
             && st.deferred_next_column_stored_frames.is_empty()
+            && st.queued_table_continuations.is_empty()
             && st.deferred_body_footnotes.is_empty()
             && st.pending_picture_pile.is_empty()
             && st.page_start_square_pictures.is_empty()
             && st.pending_overlay_continuations.is_empty()
             && st.behind_pending_absorbs.is_empty()
+            // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판이 남긴 기록·먼저 놓은 띠가 뒤 문단 개체를 가리키면 조용하지 않다.
+            && st.reflow_kept.iter().all(|r| before(r.para_index))
+            && st.page_band_preplaced.iter().all(|r| before(r.para_index))
+            && st.page_band_queue.is_empty()
+            // [hwpx-cowork] 2026-11-27 개체: 개체 배치 기록(쪽 배치 목록 끼우기 쪽 목록·다음 쪽 대기열 넣기 대기열)의 미결 상태 — 다음 쪽(단)
+            // 처음에 붙일 기록, 쌓는 그림의 쪽 시작 몫, 떠나는 쪽에 남긴 개체(개체), 뒤 문단이 가진 배치 기록이 있으면 조용하지 않다.
+            && st.page_start_stored_frames.is_empty()
+            && st.page_start_pile_picture.is_none()
+            && st.page_tail_spilled_floats.iter().all(|&(para, _)| before(para))
+            && st.placement_list.entries().iter().all(|record| before(record.para_index))
+            && st.paragraph_float_placements.keys().all(|&(para, _)| before(para))
     }
 }
 
@@ -194,7 +221,7 @@ fn begin_summary(engine: &TypesetEngine, input: &SectionTypesetInput<'_>, job: &
     let mut forced: Vec<usize> = input.force_break_before.iter().copied().collect();
     forced.sort_unstable();
     format!(
-        "{:?}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{}",
+        "{:?}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
         input.profile,
         engine.uniform_filler_ladder.get(),
         engine.float_carve_evidence.borrow(),
@@ -217,6 +244,8 @@ fn begin_summary(engine: &TypesetEngine, input: &SectionTypesetInput<'_>, job: &
         st.layout,
         st.footnote_placement,
         engine.dpi.to_bits(),
+        job.merged_note_refill.enabled,
+        st.column_body_notes.enabled,
     )
 }
 
@@ -376,6 +405,7 @@ impl TypesetEngine {
                 parked: Some(ParkedSection { job, kept, summary, hf_entries, resumed_from }),
             });
         }
+        prune_rewound(&mut kept, &job);
         let result = self.finish_section_with_storage(job, input, storage)?;
         let mut outcome = ResumeOutcome {
             result,
@@ -446,6 +476,7 @@ impl TypesetEngine {
         while !self.step_section_with_storage(&mut job, input, usize::MAX, CHECKPOINT_PAGES, storage)? {
             record_checkpoint(&mut kept, &job);
         }
+        prune_rewound(&mut kept, &job);
         let mut result = self.finish_section_with_storage(job, input, storage)?;
         let mut outcome_verify = (false, false, None);
         if verify {
@@ -500,7 +531,12 @@ impl TypesetEngine {
             .next()
             .or_else(|| job.state.current_items.first())?;
         // 쪽 앞에 붙일 개체가 남아 있으면 그 쪽의 첫 항목이 아직 정해지지 않았다.
-        if !job.state.page_start_stored_frames.is_empty() {
+        // [hwpx-cowork] 2026-11-27 개체: 다음 쪽 대기열·쌓는 그림의 쪽 시작 몫도 같은 미결 기록이다.
+        if !job.state.page_start_stored_frames.is_empty()
+            || job.state.page_start_pile_picture.is_some()
+            || !job.state.deferred_next_page_stored_frames.is_empty()
+            || !job.state.deferred_next_column_stored_frames.is_empty()
+        {
             return None;
         }
         let closed = job.closed_page_count();
@@ -569,6 +605,7 @@ impl TypesetEngine {
             &job.page_number_pos,
             input.paragraphs,
         );
+        super::publish_balanced_band_origins(&mut result.pages[..closed], &job.balanced_band_origins);
         Some(result)
     }
 
@@ -732,6 +769,7 @@ fn canonical_pagination(result: &PaginationResult) -> String {
             active_header,
             active_footer,
             page_number_restarted,
+            page_starts_on_bump,
             page_number_pos,
             page_hide,
             footnotes,
@@ -741,7 +779,7 @@ fn canonical_pagination(result: &PaginationResult) -> String {
         } = page;
         let _ = write!(
             out,
-            "P{page_index:?}|{page_number:?}|{section_index:?}|{layout:?}|{active_header:?}|{active_footer:?}|{page_number_restarted:?}|{page_number_pos:?}|{page_hide:?}|{footnotes:?}|{active_master_page:?}|{extra_master_pages:?}|{ladder_band_tables:?}"
+            "P{page_index:?}|{page_number:?}|{section_index:?}|{layout:?}|{active_header:?}|{active_footer:?}|{page_number_restarted:?}|{page_starts_on_bump:?}|{page_number_pos:?}|{page_hide:?}|{footnotes:?}|{active_master_page:?}|{extra_master_pages:?}|{ladder_band_tables:?}"
         );
         for column in column_contents {
             let crate::renderer::pagination::ColumnContent {
@@ -766,10 +804,12 @@ fn canonical_pagination(result: &PaginationResult) -> String {
                 wrap_anchors,
                 overlay_continuations,
                 overlay_cuts,
+                placement_records,
+                nested_page_owners,
             } = column;
             let _ = write!(
                 out,
-                "|C{column_index:?}|{start_height:?}|{endnote_flow:?}|{items:?}|{zone_layout:?}|{zone_y_offset:?}|{wrap_around_paras:?}|{used_height:?}|{overlay_continuations:?}|{overlay_cuts:?}"
+                "|C{column_index:?}|{start_height:?}|{endnote_flow:?}|{items:?}|{zone_layout:?}|{zone_y_offset:?}|{wrap_around_paras:?}|{used_height:?}|{overlay_continuations:?}|{overlay_cuts:?}|{nested_page_owners:?}"
             );
             map(&mut out, paragraph_origins.iter());
             map(&mut out, computed_paragraphs.iter());
@@ -782,6 +822,8 @@ fn canonical_pagination(result: &PaginationResult) -> String {
             map(&mut out, inline_flow_plans.iter());
             map(&mut out, inline_placements.iter());
             map(&mut out, wrap_anchors.iter());
+            // [hwpx-cowork] 2026-11-26 R5A: 배치 기록도 이어 조판 검증의 비교 대상.
+            map(&mut out, placement_records.iter());
         }
         out.push('\n');
     }

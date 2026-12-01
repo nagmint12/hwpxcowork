@@ -3,6 +3,7 @@ import { CanvasMetricRecovery } from '@/core/canvas-metric-recovery';
 import { EventBus } from '@/core/event-bus';
 import type { PageInfo } from '@/core/types';
 import { VirtualScroll } from './virtual-scroll';
+import { centeredPageStripMargin, pageBitmapExtent, pageCssExtent } from './screen-pixels';
 import { CanvasPool } from './canvas-pool';
 import { PageRenderer, type PageRenderContext, type PageRenderResult } from './page-renderer';
 import { ViewportManager } from './viewport-manager';
@@ -361,8 +362,8 @@ export class CanvasView {
     const zoom = this.viewportManager.getZoom();
     const size = this.lastPageSize ?? BLANK_PAGE_FALLBACK_SIZE;
     const gap = this.virtualScroll.getPageGap();
-    const width = size.width * zoom;
-    const height = size.height * zoom;
+    const width = pageCssExtent(size.width, zoom);
+    const height = pageCssExtent(size.height, zoom);
 
     const placeholder = document.createElement('div');
     placeholder.className = 'page-placeholder';
@@ -374,6 +375,7 @@ export class CanvasView {
     // 자리표시자만 있는 동안에도 스크롤 영역이 쪽 하나 크기를 유지해야 가운데 정렬이 흔들리지 않는다.
     this.scrollContent.style.width = `${width + 40}px`;
     this.scrollContent.style.height = `${height + gap * 2}px`;
+    this.scrollContent.style.marginLeft = '';
     this.scrollContent.appendChild(placeholder);
     this.blankPagePlaceholder = placeholder;
   }
@@ -569,7 +571,10 @@ export class CanvasView {
       viewport.height,
     );
     this.scrollContent.style.height = `${this.virtualScroll.getTotalHeight()}px`;
-    this.scrollContent.style.width = `${this.virtualScroll.getTotalWidth()}px`;
+    const stripWidth = this.virtualScroll.getTotalWidth();
+    this.scrollContent.style.width = `${stripWidth}px`;
+    // [hwpx-cowork] 쪽 원점을 맞춘 뒤 바깥 자동 여백이 다시 반 픽셀 옮기지 않게 한다.
+    this.scrollContent.style.marginLeft = `${centeredPageStripMargin(viewport.width, stripWidth)}px`;
     this.layoutViewportSize = viewport;
 
     // 그리드 모드 CSS 클래스 토글
@@ -594,15 +599,10 @@ export class CanvasView {
   private positionPageElement(element: HTMLElement, pageIdx: number): void {
     element.style.top = `${this.virtualScroll.getPageOffset(pageIdx)}px`;
 
-    // 그리드/광폭 팬: 고정 left 좌표, 단일 열: CSS 중앙 정렬
-    const pageLeft = this.virtualScroll.getPageLeft(pageIdx);
-    if (pageLeft >= 0) {
-      element.style.left = `${pageLeft}px`;
-      element.style.transform = 'none';
-    } else {
-      element.style.left = '50%';
-      element.style.transform = 'translateX(-50%)';
-    }
+    // [hwpx-cowork] 그려진 화면을 반 픽셀 옮기는 중앙 정렬 transform은 한 픽셀 획을 퍼뜨린다.
+    const pageLeft = this.virtualScroll.getPageLeftResolved(pageIdx, this.virtualScroll.getTotalWidth());
+    element.style.left = `${pageLeft}px`;
+    element.style.transform = 'none';
     element.style.transformOrigin = '';
     this.applyCanvasRasterFilter(element, pageIdx, this.viewportManager.getZoom());
   }
@@ -1063,8 +1063,8 @@ export class CanvasView {
       layer.dataset.hfMode = state.mode;
       layer.dataset.hfOverlayKey = overlayKey;
       layer.setAttribute('aria-hidden', 'true');
-      layer.style.width = `${page.width * zoom}px`;
-      layer.style.height = `${page.height * zoom}px`;
+      layer.style.width = `${pageCssExtent(page.width, zoom)}px`;
+      layer.style.height = `${pageCssExtent(page.height, zoom)}px`;
       this.positionPageElement(layer, pageIdx);
 
       const band = resolveHeaderFooterBandBox(page, state.mode === 'header');
@@ -1323,10 +1323,10 @@ export class CanvasView {
       const page = this.pages[pageIndex];
       const zoom = this.viewportManager.getZoom();
       const beforeScale = before && page
-        ? clampRenderScale(page, zoom * before.effectiveDpr)
+        ? clampRenderScale(page, zoom * before.effectiveDpr, renderProfile)
         : null;
       const afterScale = page
-        ? clampRenderScale(page, zoom * after.effectiveDpr)
+        ? clampRenderScale(page, zoom * after.effectiveDpr, renderProfile)
         : null;
       // tier label만 바뀌고 실제 bitmap scale이 같으면 raster 결과도 같으므로 다시 그리지 않는다.
       const changed = beforeScale === null
@@ -1379,7 +1379,7 @@ export class CanvasView {
     const decision = this.renderSurfaceDecisions.get(pageIdx);
     if (!page || !decision) return null;
     const zoom = this.viewportManager.getZoom();
-    const renderScale = clampRenderScale(page, zoom * decision.effectiveDpr);
+    const renderScale = clampRenderScale(page, zoom * decision.effectiveDpr, this.pageRenderer.getRenderProfile());
     // PageInfo와 실제 layer tree의 소수 정밀도가 다를 수 있으므로 생성 전 예약은 각 축 1px을 더 잡는다.
     // 생성 뒤에는 실제 Canvas 정수 치수 합으로 즉시 reconcile한다.
     const estimatedWidth = Math.max(1, Math.ceil(page.width * renderScale) + 1);
@@ -1416,11 +1416,9 @@ export class CanvasView {
   ): void {
     const page = this.pages[pageIdx];
     if (!page) return;
-    const cssWidth = `${page.width * zoom}px`;
-    const cssHeight = `${page.height * zoom}px`;
-    // physical canvas 축은 정수라 fractional DPR(예: 1.5)에서 width / DPR로
-    // CSS 크기를 역산하면 최대 1px 미만의 page box 점프가 생긴다. 가상 배치가
-    // 사용하는 논리 크기를 모든 layer에 다시 적용해 DPR 교체가 layout을 건드리지 않게 한다.
+    const cssWidth = `${pageCssExtent(page.width, zoom)}px`;
+    const cssHeight = `${pageCssExtent(page.height, zoom)}px`;
+    // [hwpx-cowork] 본문·그림·가상 스크롤 모두 같은 모니터 픽셀 경계를 사용한다.
     for (const element of this.pageSurfaceElements(pageIdx, mainCanvas)) {
       element.style.width = cssWidth;
       element.style.height = cssHeight;
@@ -1433,24 +1431,18 @@ export class CanvasView {
     if (!page || element.tagName !== 'CANVAS') return;
     const canvas = element as HTMLCanvasElement;
     const dpr = globalThis.devicePixelRatio || 1;
-    const paper = this.pageRenderer?.getRenderProfile?.() === 'print'
-      ? this.detailedPageInfo(pageIdx)?.printSize ?? page : page;
-    const preserveRasterSamples = this.pageRenderer?.getRenderProfile?.() !== 'print'
-      || this.pageRenderer.hasRasterContent(pageIdx) !== false;
-    const ownsDeviceAxis = (actual: number, logical: number): boolean => (
-      Number.isFinite(logical) && logical > 0
-      && (actual === Math.floor(logical) || actual === Math.ceil(logical))
-    );
-    // 조판·paint가 장치 해상도로 만든 표본은 소수 CSS 크기에 표시할 때 다시
-    // 평균하지 않는다. 정수 축 반올림만 허용하며 실제 축소 예산·미리보기는 보간한다.
-    // 논리 page box와 DOM 그림의 원본 필터는 바꾸지 않는다.
-    // Print의 정수 point 종이와 원본 편집 크기는 다를 수 있다. 표본의
-    // 소유만 공통 paint 종이에 대조하고 CSS·스크롤의 논리 크기는 유지한다.
-    // 그림이 없는 Print 쪽은 선과 글자만 raster한 표면이다. 소수 CSS 합성에서
-    // 최근접 표본을 복제하면 가는 괘선의 coverage가 달라지므로 일반 보간을 유지한다.
-    canvas.style.imageRendering = preserveRasterSamples
-      && ownsDeviceAxis(canvas.width, paper.width * zoom * dpr)
-      && ownsDeviceAxis(canvas.height, paper.height * zoom * dpr) ? 'crisp-edges' : 'auto';
+    const nativeSize = canvas.width > 0 && canvas.height > 0
+      && canvas.width === pageBitmapExtent(page.width, zoom * dpr)
+      && canvas.height === pageBitmapExtent(page.height, zoom * dpr);
+    // [hwpx-cowork] 브라우저가 소수 CSS 상자부터 정수화하면 DPR 2의 홀수 행·열이 빠진다.
+    // 이 경우 원래 비트맵 크기로 배치하고 장치 픽셀을 CSS 단위로 딱 한 번 환산한다.
+    const useIntrinsic = nativeSize && (!Number.isInteger(canvas.width / dpr) || !Number.isInteger(canvas.height / dpr));
+    if (useIntrinsic) canvas.dataset.rhwpDevicePixels = '';
+    else delete canvas.dataset.rhwpDevicePixels;
+    canvas.style.scale = useIntrinsic ? String(1 / dpr) : '';
+    canvas.style.imageRendering = nativeSize && (
+      this.pageRenderer?.getRenderProfile?.() !== 'print' || this.pageRenderer.hasRasterContent(pageIdx) !== false
+    ) ? 'crisp-edges' : 'auto';
   }
 
   private pageSurfaceShape(elements: readonly HTMLElement[], mainCanvas: HTMLCanvasElement): string {
@@ -1678,7 +1670,7 @@ export class CanvasView {
     const surfaceDecision = this.renderSurfaceDecisions.get(pageIdx);
     const requestedDpr = surfaceDecision?.effectiveDpr ?? rawDpr;
     // iOS/WebKit과 GPU surface가 감당하기 어려운 물리 픽셀 수를 중앙 정책으로 제한한다.
-    const renderScale = clampRenderScale(pageInfo, zoom * requestedDpr);
+    const renderScale = clampRenderScale(pageInfo, zoom * requestedDpr, this.pageRenderer.getRenderProfile());
     const dpr = renderScale / (zoom > 0 ? zoom : 1);
 
     // Canvas를 DOM에 추가하고 위치를 설정한다
@@ -1758,8 +1750,7 @@ export class CanvasView {
       return false;
     }
 
-    // CSS 표시 크기는 논리 page geometry를 따른다. physical canvas 정수 반올림은
-    // 화질에만 영향을 주고 page box·scroll·ruler geometry를 바꾸면 안 된다.
+    // [hwpx-cowork] 축소 예산으로 그린 표면도 가상 스크롤과 같은 종이 경계에 놓는다.
     this.applyPageSurfaceCssSize(pageIdx, renderedCanvas, zoom);
     renderedCanvas.style.transformOrigin = '';
     renderedCanvas.dataset.rhwpRenderedZoom = String(zoom);
@@ -1936,9 +1927,9 @@ export class CanvasView {
   }
 
   private getZoomPageBox(pageIdx: number, viewportWidth: number): ZoomPageBox {
-    const layoutWidth = Math.max(viewportWidth, this.virtualScroll.getTotalWidth());
+    const stripWidth = this.virtualScroll.getTotalWidth();
     return {
-      left: this.virtualScroll.getPageLeftResolved(pageIdx, layoutWidth),
+      left: centeredPageStripMargin(viewportWidth, stripWidth) + this.virtualScroll.getPageLeftResolved(pageIdx, stripWidth),
       top: this.virtualScroll.getPageOffset(pageIdx),
       width: this.virtualScroll.getPageWidth(pageIdx),
       height: this.virtualScroll.getPageHeight(pageIdx),
@@ -2024,7 +2015,11 @@ export class CanvasView {
   }
 
   private applyZoomPreviewBox(element: HTMLElement, pageIdx: number, scale: number): void {
-    if (element.tagName === 'CANVAS') element.style.imageRendering = 'auto';
+    if (element.tagName === 'CANVAS') {
+      delete element.dataset.rhwpDevicePixels;
+      element.style.scale = '';
+      element.style.imageRendering = 'auto';
+    }
     element.style.top = `${this.virtualScroll.getPageOffset(pageIdx)}px`;
     const pageLeft = this.virtualScroll.getPageLeft(pageIdx);
     if (pageLeft >= 0) {

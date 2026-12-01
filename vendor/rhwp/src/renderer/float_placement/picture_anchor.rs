@@ -121,7 +121,7 @@ fn stored_exclusion_anchor(
             HorzRelTo::Column | HorzRelTo::Para
         )
         || !matches!(
-            picture.common.vert_align,
+            picture.common.layout_vert_align(),
             VertAlign::Top | VertAlign::Inside
         )
     {
@@ -168,15 +168,14 @@ fn stored_exclusion_anchor(
             value.alignment
         }),
         dpi,
+        extend_vert_limit: styles.flow_options.extend_vert_limit,
     };
-    let (width, height) = picture_flow_frame_size_hu(picture);
-    let width = hwpunit_to_px(
-        width + i32::from(picture.common.margin.left) + i32::from(picture.common.margin.right),
-        dpi,
-    );
-    let height = hwpunit_to_px(
-        height + i32::from(picture.common.margin.top) + i32::from(picture.common.margin.bottom),
-        dpi,
+    // [hwpx-cowork] 2026-11-26 R5A: 차지 상자는 공통 occupied_box(그림 틀 + 바깥 여백 — 이 갈래는 캡션 없는 어울림 그림의 저장 줄 증언이라
+    // 캡션을 넣지 않는 종전 값을 지킨다).
+    let occupied = super::picture_occupied_box(picture, dpi)?;
+    let (width, height) = (
+        occupied.outer_width() - occupied.caption.left - occupied.caption.right,
+        occupied.outer_height() - occupied.caption.top - occupied.caption.bottom,
     );
     if width <= 0.0 || height <= 0.0 {
         return None;

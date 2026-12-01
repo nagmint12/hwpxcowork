@@ -50,6 +50,16 @@ export function trimVersions(meta, now = Date.now()) {
   list.splice(0, list.length, ...keep, ...recent);
 }
 
+// 읽기 전용 meta 사본(peekMeta — 2026-11-24 문서 열기 속도). 끄기 HWPX_META_CACHE=0(매번 새로 읽는다), 상한 HWPX_META_CACHE_MB(기본 128 — meta.json 크기 합. 읽어 둔 객체는 그 두 배쯤의 메모리를 쓴다)
+const META_CACHE_ON = process.env.HWPX_META_CACHE !== '0';
+const META_CACHE_MAX = Math.max(8, Number(process.env.HWPX_META_CACHE_MB) || 128) * 1024 * 1024;
+
+// 메모리 문서 캐시(id -> { version, doc }). 지우면(반쯤 고친 문서를 버릴 때 등 — cache.delete) 그 문서를 읽고 있던 작업도 캐시에 넣지 않는다(Store.doc)
+class DocCache extends Map {
+  constructor(onDelete) { super(); this._onDelete = onDelete; }
+  delete(id) { this._onDelete(id); return super.delete(id); }
+}
+
 function badArg(message) { const e = new Error(message); e.code = 'BAD_ARG'; e.status = 400; return e; }
 
 /** Windows 에서 백신·색인기가 파일을 잠깐 잡고 있으면 rename 이 EPERM/EACCES/EBUSY 로 실패한다 → 조금 쉬었다 다시 */
@@ -80,8 +90,11 @@ export class Store {
     this.dataDir = dataDir;   // 문서함 폴더 목록(folders.json — server/library.js)도 여기
     this.dir = path.join(dataDir, 'docs');
     fs.mkdirSync(this.dir, { recursive: true });
-    this.cache = new Map(); // id -> { version, doc }
+    this._loading = new Map(); // id -> { version, promise } — 지금 읽고 있는 문서(Store.doc — 같은 문서를 한꺼번에 처음 읽는 요청이 함께 기다린다)
+    this.cache = new DocCache((id) => this._loading.delete(id)); // id -> { version, doc }
     this.queues = new Map(); // id -> Promise chain (문서별 직렬화)
+    this._peek = new Map(); // id -> { file, mtimeMs, size, ino, meta } — 읽기 전용 meta 사본(peekMeta), 최근 쓴 것이 뒤
+    this._peekBytes = 0;
     this._sweepTmp();
   }
 
@@ -138,6 +151,58 @@ export class Store {
     return JSON.parse(fs.readFileSync(f, 'utf-8'));
   }
 
+  /**
+   * 읽기 전용 meta(공유 사본 — 2026-11-24 문서 열기 속도): meta.json 이 그대로면(수정 시각·크기·파일 번호) 다시 읽지도 해석하지도 않는다.
+   * 문서를 열면 문서 API 열몇 개가 저마다 meta.json(제안이 많은 문서는 수 MB)을 두세 번씩 다시 해석해 서버가 그동안 멈췄다.
+   * **돌려준 객체는 여러 요청이 함께 본다 — 고치지 않는다.** 고쳐서 저장할 meta 는 readMeta(새 사본)로 읽는다.
+   * 이 프로세스의 저장(saveMeta·saveMetaQuiet·remove)은 곧바로 버리고, 다른 프로세스가 파일을 바꿔도 다음 호출이 파일 정보로 알아본다.
+   */
+  peekMeta(id) {
+    if (!ID_RE.test(String(id))) return null;
+    if (!META_CACHE_ON) return this.readMeta(id);
+    const key = String(id);
+    return this._peekFile(key, path.join(this._docDir(key), 'meta.json'));
+  }
+
+  /** peekMeta 의 몸통: 그 문서(key)의 meta.json(file)을 파일 정보가 그대로면 기억해 둔 객체로, 아니면 다시 읽어 준다 */
+  _peekFile(key, file) {
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) { this.dropPeek(key); return null; }
+    const hit = this._peek.get(key);
+    if (hit && hit.file === file && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.ino === st.ino) {
+      this._peek.delete(key); this._peek.set(key, hit);   // 최근 쓴 것을 뒤로(오래 안 쓴 것부터 버린다)
+      return hit.meta;
+    }
+    const meta = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    this.dropPeek(key);
+    this._peek.set(key, { file, mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, meta });
+    this._peekBytes += st.size;
+    for (const [k, v] of this._peek) {
+      if (this._peekBytes <= META_CACHE_MAX || k === key) break;
+      this._peek.delete(k); this._peekBytes -= v.size;
+    }
+    return meta;
+  }
+
+  /** 읽기 전용 meta 사본을 버린다(다음 peekMeta 가 파일을 다시 읽는다) */
+  dropPeek(id) {
+    const key = String(id);
+    const hit = this._peek.get(key);
+    if (hit) { this._peek.delete(key); this._peekBytes -= hit.size; }
+  }
+
+  /** list() 의 읽기 전용 꼴: 문서마다 peekMeta(공유 사본 — 고치지 않는다). 문서 목록·자동 처리 상태처럼 모든 문서를 훑어보기만 하는 곳이 쓴다 */
+  peekList() {
+    const out = [];
+    for (const id of fs.readdirSync(this.dir)) {
+      if (!ID_RE.test(id)) continue;
+      // 이 폴더에서 읽은 이름이라 자리를 다시 찾지 않는다(문서마다 파일 정보 한 번만 본다)
+      const m = META_CACHE_ON ? this._peekFile(id, path.join(this.dir, id, 'meta.json')) : this.readMeta(id);
+      if (m) out.push(m);
+    }
+    return out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  }
+
   /** 쓰기 직전 손질(있으면 — beforeSaveMeta(meta): 서비스가 큰 되돌리기 자료를 눌러 둔다). 던져도 저장은 그대로 한다 */
   _beforeSave(meta) {
     if (typeof this.beforeSaveMeta !== 'function') return;
@@ -148,6 +213,7 @@ export class Store {
     meta.updatedAt = new Date().toISOString();
     this._beforeSave(meta);
     writeFileAtomic(path.join(this._docDir(meta.id), 'meta.json'), JSON.stringify(meta, null, 1));
+    this.dropPeek(meta.id);
     return meta;
   }
 
@@ -155,6 +221,7 @@ export class Store {
   saveMetaQuiet(meta) {
     this._beforeSave(meta);
     writeFileAtomic(path.join(this._docDir(meta.id), 'meta.json'), JSON.stringify(meta, null, 1));
+    this.dropPeek(meta.id);
     return meta;
   }
 
@@ -184,7 +251,7 @@ export class Store {
     return this.saveMeta(meta);
   }
 
-  remove(id) { removeTree(this._docDir(id)); this.cache.delete(id); }
+  remove(id) { removeTree(this._docDir(id)); this.cache.delete(id); this.dropPeek(id); }
 
   currentBytes(id) { return fs.readFileSync(path.join(this._docDir(id), 'current.hwpx')); }
   /** n 은 양의 정수만(아니면 null) — '../' 같은 값으로 폴더 밖 파일을 읽지 못하게 */
@@ -216,12 +283,29 @@ export class Store {
   }
 
   async doc(id) {
-    const meta = this.readMeta(id); if (!meta) return null;
+    // 버전만 본다 — 읽기 전용 사본으로(예전에는 문서를 읽을 때마다 meta.json 을 통째로 다시 해석했다)
+    const meta = this.peekMeta(id); if (!meta) return null;
+    const version = meta.version;
     const c = this.cache.get(id);
-    if (c && c.version === meta.version) return c.doc;
-    const doc = await HwpxDoc.load(this.currentBytes(id));
-    this.cache.set(id, { version: meta.version, doc });
-    return doc;
+    if (c && c.version === version) return c.doc;
+    // 같은 문서·같은 기록을 여럿이 한꺼번에 처음 읽으면 한 번만 읽는다(2026-11-24): 예전에는 요청마다 따로 읽어, 서버를 켠 뒤 문서를 처음 여는
+    // 순간(문서 정보·메모·변경·문단 목록·작업본 요청이 함께 온다) 문서를 그 수만큼 통째로 해석했다 — 212쪽 문서 0.4초 × 5 = 2초 넘게 서버가 멈췄다.
+    // 읽는 동안 캐시를 지웠거나(cache.delete — 그 뒤에 온 요청은 새로 읽는다) 더 새 기록이 캐시에 들어왔으면 읽은 문서를 캐시에 넣지 않는다.
+    const flying = this._loading.get(id);
+    if (flying && flying.version === version) return flying.promise;
+    const entry = { version, promise: null };
+    this._loading.set(id, entry);
+    entry.promise = (async () => {
+      try {
+        const doc = await HwpxDoc.load(this.currentBytes(id));
+        const cur = this.cache.get(id);
+        if (this._loading.get(id) === entry && !(cur && cur.version > version)) this.cache.set(id, { version, doc });
+        return doc;
+      } finally {
+        if (this._loading.get(id) === entry) this._loading.delete(id);
+      }
+    })();
+    return entry.promise;
   }
 
   /**

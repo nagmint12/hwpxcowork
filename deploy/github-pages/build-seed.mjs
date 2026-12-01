@@ -8,7 +8,7 @@ export async function buildSeed(root, target) {
   const zip = new JSZip();
   const add = name => zip.file(name, fs.readFileSync(path.join(root, name)), { createFolders: false });
   for (const file of ['결과보고서.hwpx', 'AI 연결 — 사용자 가이드.hwpx', 'AI 활용 심화 — 연습 보고서.hwpx',
-    '재수강 경험자 설문 결과(가상).xlsx', '보고서 작성 규칙(예시).skill', 'report-answers.json', 'ai-advanced-answers.json']) add('tutorial/' + file);
+    '재수강 경험자 설문 결과(가상).xlsx', '보고서 작성 규칙(예시).skill', 'report-answers.json', 'ai-advanced-answers.json', 'motion-answers.json']) add('tutorial/' + file);
   add('docs/manuals/manifest.json');
   const manuals = JSON.parse(fs.readFileSync(path.join(root, 'docs/manuals/manifest.json'), 'utf8'));
   for (const { file } of manuals.documents) {

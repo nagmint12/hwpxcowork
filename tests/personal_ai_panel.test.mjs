@@ -15,7 +15,8 @@ const source = fs.readFileSync(new URL('../web/personal-ai.js', import.meta.url)
       if (options.method === 'PUT') return { ...options.body, key: undefined, configured: true, active: true, keyHint: null };
       return {};
     };`)
-  .replace("import { AdminCreditsPanel } from './admin-credits.js';", 'const AdminCreditsPanel = {};');
+  .replace("import { AdminCreditsPanel } from './admin-credits.js';", 'const AdminCreditsPanel = {};')
+  .replace("import { PAGES_HOST } from './pages-host.js';", "const PAGES_HOST = false; const location = new URL('http://localhost');");
 const ui = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 async function renderPanel(status = { configured: false }) {
   ui.harness.state.me.personalAi = status;

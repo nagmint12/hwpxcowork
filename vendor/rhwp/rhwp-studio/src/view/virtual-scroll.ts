@@ -6,6 +6,7 @@ import {
 } from './page-arrangement.ts';
 import type { PageMovementDirection } from './page-movement.ts';
 import { resolvePageGap } from './page-gap.ts';
+import { pageCssExtent, snapToScreenPixel } from './screen-pixels.ts';
 
 /** 자동 열 경계에서 resize/zoom 미세 입력이 왕복하지 않게 하는 CSS px 여유. */
 const AUTO_COLUMN_HYSTERESIS_PX = 8;
@@ -132,6 +133,7 @@ export class VirtualScroll {
   private committedAutoColumns: number | undefined;
   private readonly pageGapAt100Percent: number;
   private pageGap: number;
+  private displayDpr = 1;
 
   constructor(pageGapAt100Percent = 10) {
     this.pageGapAt100Percent = pageGapAt100Percent;
@@ -149,9 +151,10 @@ export class VirtualScroll {
   ): void {
     this.geometryRevision += 1;
     this.visibilityCache = null;
-    this.pageGap = resolvePageGap(zoom, this.pageGapAt100Percent);
-    this.pageHeights = pages.map((p) => p.height * zoom);
-    this.pageWidths = pages.map((p) => p.width * zoom);
+    this.displayDpr = globalThis.devicePixelRatio || 1;
+    this.pageGap = snapToScreenPixel(resolvePageGap(zoom, this.pageGapAt100Percent), this.displayDpr);
+    this.pageHeights = pages.map((p) => pageCssExtent(p.height, zoom, this.displayDpr));
+    this.pageWidths = pages.map((p) => pageCssExtent(p.width, zoom, this.displayDpr));
     this.maxPageWidth = Math.max(...this.pageWidths, 0);
 
     this.horizontalMode = movement === 'horizontal';
@@ -254,11 +257,11 @@ export class VirtualScroll {
 
     let left = marginLeft;
     for (let pageIdx = 0; pageIdx < this.pageWidths.length; pageIdx++) {
-      this.pageLefts[pageIdx] = left;
-      this.pageOffsets[pageIdx] = Math.max(
+      this.pageLefts[pageIdx] = snapToScreenPixel(left, this.displayDpr);
+      this.pageOffsets[pageIdx] = snapToScreenPixel(Math.max(
         this.pageGap,
         (this.totalHeight - this.pageHeights[pageIdx]) / 2,
-      );
+      ), this.displayDpr);
       left += this.pageWidths[pageIdx] + this.pageGap;
     }
     this.totalWidth = Math.max(viewportWidth, innerWidth + marginLeft * 2);
@@ -347,9 +350,9 @@ export class VirtualScroll {
     for (const { pageIdx, row, col } of slots) {
       this.pageColumns[pageIdx] = col;
       this.pageOffsets[pageIdx] = rowTops[row];
-      this.pageLefts[pageIdx] = marginLeft
+      this.pageLefts[pageIdx] = snapToScreenPixel(marginLeft
         + col * (pw + gap)
-        + (pw - (this.pageWidths[pageIdx] ?? 0)) / 2;
+        + (pw - (this.pageWidths[pageIdx] ?? 0)) / 2, this.displayDpr);
     }
 
     const lastRow = rowCount - 1;
@@ -392,7 +395,7 @@ export class VirtualScroll {
       const resolved = left >= 0
         ? left
         : (baseWidth - (this.pageWidths[pageIdx] ?? 0)) / 2;
-      return resolved + pan;
+      return snapToScreenPixel(resolved + pan, this.displayDpr);
     });
     this.totalWidth = baseWidth + pan * 2;
   }
@@ -688,7 +691,7 @@ export class VirtualScroll {
     const pl = this.pageLefts[pageIdx] ?? -1;
     if (pl >= 0) return pl;
     const pw = this.pageWidths[pageIdx] ?? 0;
-    return (containerWidth - pw) / 2;
+    return snapToScreenPixel((containerWidth - pw) / 2, this.displayDpr);
   }
 
   getMaxPageWidth(): number {

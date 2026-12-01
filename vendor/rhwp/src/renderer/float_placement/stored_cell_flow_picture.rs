@@ -54,7 +54,7 @@ pub(crate) fn stored_cell_flow_picture_frame(
         && para.controls.len() == 1
         && para.line_segs[0].vertical_pos == 0
         && !common.allow_overlap
-        && common.vert_align == crate::model::shape::VertAlign::Top
+        && common.layout_vert_align() == crate::model::shape::VertAlign::Top
         && common.margin.top == 0
         && common.margin.bottom == 0
         && paragraphs.get(1).is_some_and(|next| {
@@ -84,23 +84,4 @@ pub(crate) fn stored_cell_flow_picture_frame(
         return None;
     }
     Some(StoredCellFlowPictureFrame { top_hu, bottom_hu })
-}
-
-pub(crate) fn stored_cell_flow_picture_extent_hu(
-    paragraphs: &[Paragraph],
-    stored_layout: bool,
-) -> Option<i32> {
-    paragraphs
-        .iter()
-        .enumerate()
-        .flat_map(|(index, para)| {
-            para.controls.iter().filter_map(move |control| {
-                let Control::Picture(picture) = control else {
-                    return None;
-                };
-                stored_cell_flow_picture_frame(paragraphs, index, picture, stored_layout)
-                    .map(|frame| frame.bottom_hu)
-            })
-        })
-        .max()
 }

@@ -45,6 +45,8 @@ impl LayoutEngine {
             {
                 return false;
             }
+            // [hwpx-cowork] X2 flow0: 이 줄에는 쪽에 따로 놓인 칸 개체의 높이가 없다.
+            let fixed = self.fixed_cell_rowbreak_paragraph(table, cell);
             units[..end].iter().all(|unit| {
                 let para = &cell.paragraphs[unit.para_idx];
                 !unit.reflowed_line_slot
@@ -54,7 +56,7 @@ impl LayoutEngine {
                     && unit.vis_start < unit.vis_end
                     && !para.stored_text_partition_is_dirty()
                     && !para.cell_format_vpos_dirty
-                    && para.controls.is_empty()
+                    && (para.controls.is_empty() || fixed == Some(unit.para_idx))
                     && para
                         .line_segs
                         .get(unit.vis_start..unit.vis_end)
@@ -172,6 +174,7 @@ impl LayoutEngine {
             self.render_normalization
                 .borrow()
                 .row_frame_reflowed(table, row),
+            || self.cells_starting_on_row(table, row).collect(), // [hwpx-cowork] 한/글의 원본 행 소유 칸.
         )
     }
 
@@ -272,6 +275,14 @@ impl LayoutEngine {
     }
 
     pub(crate) fn stored_row_boxes_exceed_first_frame(&self, table: &Table) -> bool {
+        // [hwpx-cowork] 2026-11-27 표만 읽는 판정 — 행마다 불리므로 표를 빌린 범위의 행 색인에 한 번만 둔다.
+        self.table_row_index_cache.lookup(table).map_or_else(
+            || Self::stored_row_boxes_exceed_first_frame_uncached(table),
+            |rows| rows.row_boxes_exceed_first_frame(),
+        )
+    }
+
+    pub(in crate::renderer::layout) fn stored_row_boxes_exceed_first_frame_uncached(table: &Table) -> bool {
         if table.common.height == 0 || table.common.height > i32::MAX as u32 {
             return false;
         }
@@ -306,11 +317,8 @@ impl LayoutEngine {
         {
             return false;
         }
-        let cells: Vec<_> = table
-            .cells
-            .iter()
-            .filter(|cell| usize::from(cell.row) == row)
-            .collect();
+        // [hwpx-cowork] 2026-11-27 같은 칸 집합(행 색인 — 판정은 all/any 라 칸 순서와 무관).
+        let cells: Vec<_> = self.cells_starting_on_row(table, row).collect();
         !cells.is_empty()
             && cells.iter().all(|cell| {
                 cell.row_span == 1

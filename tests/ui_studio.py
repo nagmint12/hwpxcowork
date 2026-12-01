@@ -218,7 +218,9 @@ def start_server(tmp):
 
 # ───────── 화면 도우미 ─────────
 
-FRAME_JS = "document.querySelector('.editorhost iframe')"
+# 운영 판 폴더 화면은 연 문서를 탭으로 살려 둔다(web/cowork-*/app.js — 다른 탭은 section.office-document.parked).
+# 편집기는 지금 보이는 탭의 것을 고른다(옛 화면은 문서 화면이 하나라 첫 편집기)
+FRAME_JS = "(document.querySelector('.office-document:not(.parked) .editorhost iframe') || document.querySelector('.editorhost iframe'))"
 
 
 def cw(pg, expr, arg=None):
@@ -227,14 +229,16 @@ def cw(pg, expr, arg=None):
 
 
 def editor_frame(pg):
-    return next(f for f in pg.frames if '/studio/' in f.url)
+    el = pg.evaluate_handle(f'() => {FRAME_JS}').as_element()
+    fr = el.content_frame() if el else None
+    return fr or next(f for f in pg.frames if '/studio/' in f.url)
 
 
 def settle(pg):
     pg.evaluate(f'async () => {{ const c = {FRAME_JS}?.contentWindow?.rhwpCowork; if (c) await c.debug.settled(); }}')
 
 
-def open_doc(pg, did, suffix=''):
+def open_doc(pg, did, suffix='', keep_tabs=False):
     pg.goto(f'{BASE}/#/doc/{did}{suffix}')
     # 같은 페이지에서 다른 문서로 옮기면 잠깐 옛 문서 화면(window.__doc)이 남아 있다 — 그 문서의 store 인지 본다
     pg.wait_for_function('(id) => !!(window.__doc && window.__doc.id === id && window.__doc.editor && (window.__doc.editor.ready || window.__doc.editor.error))', arg=did, timeout=120000)
@@ -243,6 +247,28 @@ def open_doc(pg, did, suffix=''):
     pg.wait_for_function(f'() => {{ const c = {FRAME_JS}?.contentWindow?.rhwpCowork; return !!c; }}', timeout=30000)
     cw(pg, 'cw.ready')
     settle(pg)
+    if not keep_tabs:
+        close_other_tabs(pg, did)
+
+
+def close_other_tabs(pg, did):
+    """운영 판 폴더 화면은 연 문서를 탭으로 살려 둔다 — 탭마다 편집기·문서 옆 메모·패널이 남아 있으면 시험의 화면 찾기가 여러 문서에 걸리므로
+    옛 화면처럼 이 창에 문서 하나만 남긴다(did 말고 다른 탭을 [탭 닫기] — 닫기 전 저장은 앱이 한다, prepareClose).
+    저장하지 못해 묻는 줄(office-close-problem)이 뜨면 앞 절이 남긴 글이므로 버리고 닫고, 그렇게 했다고 적는다"""
+    gone = lambda t: pg.locator(f'[data-testid="office-tab"][data-doc-id="{t}"]').count() == 0
+    for _ in range(20):
+        ids = [x for x in pg.eval_on_selector_all('[data-testid="office-tab"]', 'els => els.map((e) => e.dataset.docId)') if x != did]
+        if not ids:
+            return
+        tid = ids[0]
+        pg.locator(f'[data-testid="office-tab-close"][data-doc-id="{tid}"]').click()
+        wait_until(lambda: gone(tid) or pg.locator('[data-testid="office-close-problem"]').count() == 1, timeout=30, msg=f'탭 닫기 {tid}')
+        if not gone(tid):
+            why = pg.locator('[data-testid="office-close-problem"] .office-close-message').inner_text().strip()
+            print(f'    (앞 절의 문서 탭 {tid}: 저장하지 못한 글을 버리고 닫음 — 「{why[:60]}」)', flush=True)
+            pg.click('[data-testid="office-close-discard"]')
+            pg.click('[data-testid="office-close-discard-confirm"]')
+            wait_until(lambda: gone(tid), timeout=15, msg=f'탭 버리고 닫기 {tid}')
 
 
 def frame_offset(pg):
@@ -262,8 +288,73 @@ def store(pg, expr):
     return pg.evaluate(f'() => {{ const d = window.__doc; const s = d.s; const v = ({expr}); return v === undefined ? null : JSON.parse(JSON.stringify(v)); }}')
 
 
+# 상단 저장 칩. 운영 판 폴더(web/cowork-*/app.js)의 칩은 <button class="office-save-status" data-testid="draft-chip"> 이고
+# 눈에 보이는 글은 짧은 상태(compactStatus.label — '수정 없음'·'저장됨'…)뿐이다. 전체 칩 글(chip.text — '수정 1문단 · 저장됨 10:31')은
+# title = [chip.text, chip.tip].join(' · ') 의 앞쪽에 있다. 칩 글에서 ' · ' 뒤에 오는 조각은 저장 상태(저장됨 hh:mm·저장 대기·저장 안 됨)뿐이라
+# 그 꼴인 동안만 칩 글로 잇고 나머지는 설명(chip.tip)으로 버린다. [다시]·[이 글로 저장] 같은 칩 단추는 이제 칩 안이 아니라 저장 상태 창에 있다.
+# 옛 칩(span.draftchip > .chip-text — 루트 web/app.js)이면 전처럼 칩 안 글 전부.
+_CHIP_TAIL = re.compile(r'저장됨(?: \d\d:\d\d)?|저장 대기|저장 안 됨')
+
+
 def chip_text(pg):
-    return pg.locator('[data-testid="draft-chip"]').inner_text().strip()
+    info = pg.locator('[data-testid="draft-chip"]').evaluate(
+        "(b) => ({ office: b.classList.contains('office-save-status'), title: b.getAttribute('title') || '', text: b.innerText || '' })")
+    if not info['office']:
+        return info['text'].strip()
+    parts = info['title'].split(' · ')
+    keep = parts[:1]
+    for part in parts[1:]:
+        if not _CHIP_TAIL.fullmatch(part):
+            break
+        keep.append(part)
+    return ' · '.join(keep).strip()
+
+
+# 상단 막대의 펼침 창(운영 판 폴더 web/cowork-*/app.js, 2026-11 상단 막대 개편). 창이 닫혀 있으면 그 안의 요소는 DOM 에 없다.
+#  · [저장 상태] 창(칩 단추를 누름 — data-testid=office-save-details): 칩 단추 [저장 재시도]·[다시 열기](chip-retry)·[이 글로 저장](chip-keep)·
+#    [내 글 옮기기](chip-carry), 새 버전 있음 [최신으로 맞추기](behind-chip)
+#  · [문서 작업] 창(⋯ — data-testid=office-document-actions): [검토 요청](submit-cr)·검토 중 칩(cr-chip)·접속자(presence)·AI 연결(agent-pill)
+# 편집기 안을 누르면(type_at 등) 창은 저절로 닫힌다.
+MORE = {'status': ('draft-chip', 'office-save-details'), 'actions': ('bar-more-toggle', 'office-document-actions')}
+
+
+def more_open(pg, kind):
+    """kind('status'·'actions') 펼침 창을 연다(이미 열려 있으면 그대로) → 그 창 locator"""
+    trig, box = MORE[kind]
+    loc = pg.locator(f'[data-testid="{box}"]')
+    if loc.count() == 0:
+        pg.click(f'[data-testid="{trig}"]')
+        loc.wait_for(timeout=5000)
+    return loc
+
+
+def more_close(pg):
+    """열린 펼침 창을 닫는다(같은 단추를 다시 누름)"""
+    for trig, box in MORE.values():
+        if pg.locator(f'[data-testid="{box}"]').count():
+            pg.click(f'[data-testid="{trig}"]')
+            pg.locator(f'[data-testid="{box}"]').wait_for(state='detached', timeout=5000)
+
+
+def in_more(pg, kind, testid):
+    """kind 펼침 창을 열고 그 안의 data-testid 요소 locator(없으면 count() == 0)"""
+    return more_open(pg, kind).locator(f'[data-testid="{testid}"]')
+
+
+def chip_tip(pg):
+    """칩 설명(chip.tip) — 판 폴더 칩은 title 에서 칩 글(chip_text)과 ' · ' 를 뗀 나머지, 옛 칩은 title 그대로"""
+    title = pg.locator('[data-testid="draft-chip"]').get_attribute('title') or ''
+    head = chip_text(pg)
+    if pg.locator('[data-testid="draft-chip"].office-save-status').count() and title.startswith(head):
+        return title[len(head):].removeprefix(' · ')
+    return title
+
+
+# 앱이 실린 모듈 자리(운영 판 폴더 '/cowork-<판>-<해시>/' — web/index.html 이 import 하는 app.js 옆, 옛 화면이면 '/').
+# 시험이 앱 모듈(util.js·editor.js)을 import 할 때 앱과 같은 모듈 인스턴스를 받도록 이 자리에서 부른다(루트 '/util.js' 는 다른 사본이라 toasts·state 가 비어 있다).
+# page.evaluate 의 JS 안에서 APP_MOD('util.js') 처럼 쓴다.
+APP_MOD = ("((name) => { const m = [...document.querySelectorAll('script[type=module]')].map((x) => /import\\('([^']*\\/)app\\.js'\\)/.exec(x.textContent)).find(Boolean);"
+           " return (m ? m[1] : '/') + name; })")
 
 
 def overlays(pg):
@@ -422,7 +513,8 @@ def review_fixes(context, pa, tmp, errors):
     bres = node_helper(['draft', '--base', REST, '--doc', d3, '--edits', json.dumps([{'after': 's0/p1', 'text': 'B 가 끼운 새 문단입니다.'}], ensure_ascii=False)], token=B['token'])
     rest(f"/api/docs/{d3}/change-requests/{bres['cr']['cid']}/submit", 'POST', {'title': 'B 문단 추가'}, token=B['token'])
     rest(f"/api/docs/{d3}/change-requests/{bres['cr']['cid']}/merge", 'POST', {}, token=admin)
-    pa.locator('[data-testid="behind-chip"]').wait_for(timeout=20000)
+    in_more(pa, 'status', 'behind-chip').wait_for(timeout=20000)   # [저장 상태] 창 ▸ 새 버전 있음
+    more_close(pa)
     v3 = body_texts()
     Q4, Q5, Q6, Q7, Q8 = (ref_of(x, v3) for x in ('넷째', '다섯째', '여섯째', '일곱째', '여덟째'))
     wait_until(lambda: store(pa, 'd.editor.mapping()'), timeout=10, msg='기준 지도')
@@ -495,11 +587,15 @@ def review_fixes(context, pa, tmp, errors):
     wait_until(lambda: pa.evaluate('window.__rl'), timeout=60, msg='다시 열기 끝')
     settle(pa)
     # 옛 기준 수정본을 다시 열면 편집기 기준 문단은 지금 기준 것이다(GET /paragraphs) — 여덟째는 이제 Q8
-    ok(got['label'] == '새 버전으로 여는 중…' and got['inert'] and cw(pa, 'cw.debug.text(arg)', Q8) == before8 and cw(pa, "cw.debug.pointForText('가나다')") is None
+    leak = cw(pa, "cw.debug.pointForText('가나다')")
+    ok(got['label'] == '새 버전으로 여는 중…' and got['inert'] and cw(pa, 'cw.debug.text(arg)', Q8) == before8 and leak is None
        and not store(pa, 's.draft.dirty') and not store(pa, 's.editor.locked'),
-       f"다시 여는 동안 잠금({got['label']}, inert) — 그 사이 친 글은 들어가지 않음 · 끝나면 풂")
+       f"다시 여는 동안 잠금({got['label']}, inert) — 그 사이 친 글은 들어가지 않음 · 끝나면 풂"
+       + ('' if leak is None else f" — 친 글이 편집기에 들어감(쪽 {leak.get('page')} y {leak.get('y'):.0f}, s0/p0 「{(cw(pa, 'cw.debug.text(arg)', 's0/p0') or '')[:20]}…」)"))
 
-    print('[11f] 같은 사람 둘째 창이 저장을 멈춘 채(다른 곳에서 바뀜) ← 목록 → 나갈지 묻고 [취소]면 머묾', flush=True)
+    # 운영 판 폴더 화면(문서 탭): [문서함]으로 나가도 문서 탭은 글째 남는다(묻지 않음 — 옛 '← 목록 → 나갈지 묻기'는 없다).
+    # 버릴지 묻는 곳은 [탭 닫기] — 저장하지 못하면 '탭 닫기 확인' 줄(office-close-problem) [저장 재시도]·[변경 버리고 닫기…]·[취소]
+    print('[11f] 같은 사람 둘째 창이 저장을 멈춘 채(다른 곳에서 바뀜) [문서함] → 탭에 글이 남음 · [탭 닫기] → 저장 못 함 알림 [취소]면 머묾 · [변경 버리고 닫기]', flush=True)
     ans = {'accept': False}
     ctxH, ph = context(A, 'A-hold', hold_ws=True, answers=ans)
     open_doc(ph, d3)
@@ -511,16 +607,28 @@ def review_fixes(context, pa, tmp, errors):
     type_at(ph, hq5, 2, '[둘째 창 글]')
     code = ph.evaluate('() => window.__doc.saveDraftNow().then(() => "saved", (e) => e.code)')
     wait_until(lambda: store(ph, 's.draft.stale') and store(ph, 's.draft.dirty'), timeout=10, msg='둘째 창 저장 멈춤')
-    ph.click('a.back')
-    # (확인 창 이벤트는 Playwright 호출 중에만 처리기로 온다 — 기다리며 페이지 시계를 돌린다)
-    wait_until(lambda: (ph.wait_for_timeout(100), ans.get('seen'))[1], timeout=15, msg='나가기 확인 창')
-    time.sleep(0.5)
-    stay = ph.evaluate('() => location.hash') == f'#/doc/{d3}' and ph.locator('.docview').count() == 1 and store(ph, 's.draft.dirty')
-    ok(code == 'DRAFT_STALE' and stay and '저장하지 못한 글' in ans['seen'][0], f"← 목록 → 확인 창 「{ans['seen'][0].splitlines()[0]}」 → [취소] → 문서 화면·친 글 그대로")
-    ans['accept'] = True
-    ph.click('a.back')
-    wait_until(lambda: ph.locator('.listpage').count() == 1, timeout=10, msg='목록')
-    ok(len(ans['seen']) == 2, '다시 ← 목록 → [확인] → 목록으로(그 글은 버림)')
+    htab = ph.locator(f'[data-testid="office-tab"][data-doc-id="{d3}"]')
+    ph.click('[data-testid="office-library"]')
+    wait_until(lambda: ph.evaluate('() => location.hash') == '#/' and ph.locator('.listpage').count() == 1, timeout=10, msg='문서함')
+    ok(code == 'DRAFT_STALE' and htab.count() == 1 and not ans.get('seen'), '저장 멈춘 둘째 창 → [문서함] → 묻지 않고 문서함 · 문서 탭은 남음')
+    htab.click()
+    wait_until(lambda: ph.evaluate('() => location.hash') == f'#/doc/{d3}' and store(ph, 's.draft.dirty') and '[둘째 창 글]' in (cw(ph, f"cw.debug.text('{hq5}')") or ''),
+               timeout=10, msg='탭으로 돌아옴')
+    ok(True, '탭을 누르면 친 글(「[둘째 창 글]」) 그대로 · 저장은 멈춘 채')
+    problem = ph.locator('[data-testid="office-close-problem"]')
+    ph.click(f'[data-testid="office-tab-close"][data-doc-id="{d3}"]')
+    problem.wait_for(timeout=15000)
+    why = problem.inner_text()
+    ph.click('[data-testid="office-close-problem"] [data-testid="office-close-cancel"]')
+    wait_until(lambda: problem.count() == 0, timeout=5, msg='탭 닫기 취소')
+    stay = ph.evaluate('() => location.hash') == f'#/doc/{d3}' and htab.count() == 1 and store(ph, 's.draft.dirty') and '[둘째 창 글]' in (cw(ph, f"cw.debug.text('{hq5}')") or '')
+    ok(stay and '저장을 마치지 못했습니다' in why and not ans.get('seen'), f"[탭 닫기] → 「{why.splitlines()[0][:50]}…」 → [취소] → 문서 탭·친 글 그대로")
+    ph.click(f'[data-testid="office-tab-close"][data-doc-id="{d3}"]')
+    problem.wait_for(timeout=15000)
+    ph.click('[data-testid="office-close-discard"]')
+    ph.click('[data-testid="office-close-discard-confirm"]')
+    wait_until(lambda: htab.count() == 0 and ph.locator('.listpage').count() == 1, timeout=15, msg='탭 버리고 닫기')
+    ok(True, '다시 [탭 닫기] → [변경 버리고 닫기…] → [변경 버리고 닫기] → 탭 닫힘 · 문서함(그 글은 버림)')
     ctxH.close()
     errors[n_err:] = [e for e in errors[n_err:] if not re.search(r'status of (403|409)', e)]
 
@@ -528,23 +636,25 @@ def review_fixes(context, pa, tmp, errors):
     ctxK, pk = context(A, 'A-keep', hold_ws=True)
     open_doc(pk, d3)
     pk.evaluate('() => { window.__wsHold = true; }')
-    pa.locator('[data-testid="behind-chip"] button').click()
-    wait_until(lambda: pa.locator('[data-testid="behind-chip"]').count() == 0 and store(pa, 's.editor.ready && !s.editor.locked && s.editor.source') == 'draft', timeout=30, msg='창1 최신 반영')
+    in_more(pa, 'status', 'behind-chip').locator('button').click()   # [저장 상태] ▸ 새 버전 있음 [최신으로 맞추기]
+    wait_until(lambda: store(pa, 's.editor.ready && !s.editor.locked && s.editor.source') == 'draft' and in_more(pa, 'status', 'behind-chip').count() == 0, timeout=30, msg='창1 최신 반영')
+    more_close(pa)
     new_base = rest(f'/api/docs/{d3}/drafts/mine')['cr']['baseVersion']
     kq5 = ref_of('다섯째', {p['ref']: p['text'] for p in store(pk, 's.paragraphs') if '/n' not in p['ref']})
     n_err = len(errors)
     KEEP = ' (둘째 창에서 고침)'
     type_at(pk, kq5, len(cps(v3[Q5])), KEEP)
     code = pk.evaluate('() => window.__doc.saveDraftNow().then(() => "saved", (e) => e.code)')
-    wait_until(lambda: store(pk, 's.draft.stale') and pk.locator('[data-testid="chip-carry"]').count() == 1, timeout=10, msg='[내 글 옮겨 넣기]')
-    ok(code == 'DRAFT_STALE' and pk.locator('[data-testid="chip-keep"]').count() == 0 and '최신으로 맞춤' in chip_text(pk) and store(pk, 's.draft.rebased')
-       and pk.locator('[data-testid="behind-chip"]').count() == 0,
+    # 칩 단추·새 버전 있음은 [저장 상태] 창 안
+    wait_until(lambda: store(pk, 's.draft.stale') and in_more(pk, 'status', 'chip-carry').count() == 1, timeout=10, msg='[내 글 옮겨 넣기]')
+    ok(code == 'DRAFT_STALE' and in_more(pk, 'status', 'chip-keep').count() == 0 and '최신으로 맞춤' in chip_text(pk) and store(pk, 's.draft.rebased')
+       and in_more(pk, 'status', 'behind-chip').count() == 0,
        f"둘째 창 저장 → 409(서버 수정본 기준 v{new_base} 이 더 새것) → 칩 「{chip_text(pk).splitlines()[0]}」 [다시 열기] [내 글 옮겨 넣기](이 글로 저장·이 창 [최신 반영] 없음)")
     pk.evaluate('() => window.__wsRelease()')
     time.sleep(1.0)
-    ok(pk.locator('[data-testid="chip-carry"]').count() == 1 and pk.locator('[data-testid="chip-keep"]').count() == 0, '늦게 온 알림(rebased) 뒤에도 [내 글 옮겨 넣기] 그대로')
+    ok(in_more(pk, 'status', 'chip-carry').count() == 1 and in_more(pk, 'status', 'chip-keep').count() == 0, '늦게 온 알림(rebased) 뒤에도 [내 글 옮겨 넣기] 그대로')
     shot(pk, '15_carry_chip')
-    pk.locator('[data-testid="chip-carry"]').click()
+    in_more(pk, 'status', 'chip-carry').click()
     wait_until(lambda: '옮겨 넣었습니다' in pk.locator('.toasts').inner_text(), timeout=30, msg='옮겨 넣음 알림')
 
     def server_hunks():
@@ -558,7 +668,7 @@ def review_fixes(context, pa, tmp, errors):
 
     print('[11h] 기준 지도 단독(브라우저 안 editor.js buildBaseMap): 바꾼 문단 앞에 넣은 문단 · 표 칸 · offset · 같은 목록', flush=True)
     r = pa.evaluate('''async () => {
-      const { buildBaseMap } = await import('/editor.js');
+      const { buildBaseMap } = await import(''' + APP_MOD + '''('editor.js'));
       const P = (ref, text, extra = {}) => ({ ref, text, parent: null, cell: null, ...extra });
       const cell = (ref, text, parent, row, col) => P(ref, text, { parent, container: 'hp:tc', cell: { table: `${parent}#t0`, row, col } });
       const E = [P('s0/p0', '머리말'), P('s0/p1', '예산은 총 1억 원입니다.'), P('s0/p2', '', { kind: 'table', sig: 'T1' }),
@@ -616,7 +726,7 @@ def v031_jobs(pa, tmp):
       const cw = window.__doc.editor.frame().contentWindow.rhwpCowork; const keep = cw.applyBatch; cw.applyBatch = undefined;
       let out;
       try { out = await window.__doc.resolveRequest(rid, 'adopt'); } finally { cw.applyBatch = keep; }
-      const { toasts } = await import('/util.js');
+      const { toasts } = await import(''' + APP_MOD + '''('util.js'));
       return { out, msg: toasts.value.map((t) => t.msg).find((t) => t.includes('build:studio')) || null };
     }''', rid)
     ok(old['out'] is None and old['msg'] and '읽기 전용' not in old['msg'] and texts_are({r: P[r] for r in want})
@@ -731,7 +841,8 @@ def v04_live(context, tmp, errors):
     tabs = la.evaluate("() => [...document.querySelectorAll('.panel .tabs [role=tab]')].map((b) => b.dataset.tab)")
     # 2026-11-04 낡은 기대값 고침: 간단히 보기 탭은 web/view.js panelTabIds = ['ai', 'review'](+진행 중 변경 요청 'cr') — ui_collab.py 와 같다.
     # (이 단계는 앞 [8] 이 편집기 다시 열기 무한 반복으로 시간 초과해 그동안 돌지 않았다)
-    ok(store(la, 's.view') == 'simple' and mode(la) == 'review' and tabs == ['ai', 'review'],
+    # 2026-11-29: 문서 대화 탭('chat')(서버 features.chat — 체험 문서 아님) — 2026-11-30 부터 AI 작업 바로 뒤(사용자 지시, 그 전 맨 앞)
+    ok(store(la, 's.view') == 'simple' and mode(la) == 'review' and tabs == ['ai', 'chat', 'review'],
        f"보기 기본 = 간단히 · 승인 방식 편집기 · 탭 {tabs}(변경 요청·변경 추적 없음)")
     flt = [x.split()[0] for x in la.locator('.rt-filters .chip').all_inner_texts()]
     ok(flt == ['전체', '메모', 'AI', '완료'], f'간단히 검토 탭 거르기 {flt}')
@@ -740,7 +851,8 @@ def v04_live(context, tmp, errors):
     dlg = la.locator('[data-testid="settings-dialog"]')
     dlg.wait_for(timeout=5000)
     labels = [x.strip() for x in dlg.locator('.ds-label .ds-name').all_inner_texts()]
-    ok(labels == ['편집 방식', '수정 권한', '실시간 기록', '한글로 저장', 'AI 메모', 'AI에게 빠르게 맡기기', 'AI 자동 반영'] and la.locator('[data-testid="settings-save"]').is_disabled(),
+    # 이름표 = 판 폴더 view.js SETTING_FIELDS(2026-11 이름 바꿈 — 편집 방식 → 편집 반영 방식 …, 줄 차례는 그대로)
+    ok(labels == ['편집 반영 방식', '편집 가능한 사람', '실시간 편집 기록', '파일에 담을 내용', 'AI 작업 메모', '빠른 AI 요청', 'AI 제안 반영'] and la.locator('[data-testid="settings-save"]').is_disabled(),
        f'설정 창 일곱 줄 {labels} · 바뀐 것이 없으면 [저장] 꺼짐')
     dlg.locator('[data-setting="editMode"] input[data-value="realtime"]').check()
     shot4(la, 'settings_dialog')
@@ -751,9 +863,11 @@ def v04_live(context, tmp, errors):
     tb = wait_until(lambda: next((t for t in lb.locator('.toasts .toast').all_inner_texts() if '문서 설정을 바꿨습니다' in t), None), timeout=10, msg='B 알림')
     ok(tb.startswith(f"{A['name']} 님이 문서 설정을 바꿨습니다") and '실시간 수정' in tb, f'B: 실시간 편집기로 바뀜 · 알림 「{tb}」')
     wait_until(lambda: chip_text(la).startswith('실시간 · 저장됨') and chip_text(lb).startswith('실시간 · 저장됨'), timeout=10, msg='실시간 칩')
-    tip = la.locator('[data-testid="draft-chip"]').get_attribute('title') or ''
-    ok('Ctrl+Z' in tip and '1~2초' in tip and la.locator('[data-testid="submit-cr"]').count() == 0 and la.locator('[data-testid="behind-chip"]').count() == 0,
+    tip = chip_tip(la)
+    # [검토 요청]은 [문서 작업] 창, 새 버전 있음은 [저장 상태] 창에서 찾는다(창을 열고 없음을 본다)
+    ok('Ctrl+Z' in tip and '1~2초' in tip and in_more(la, 'actions', 'submit-cr').count() == 0 and in_more(la, 'status', 'behind-chip').count() == 0,
        f"상단 칩 「{chip_text(la)}」(설명에 Ctrl+Z 는 내 글만) · [검토 요청]·최신 반영 칩 없음")
+    more_close(la)
 
     print('[13b] A 가 치면 B 편집기에 2초 안에 — 다시 열지 않음(스크롤·캐럿 그대로) · A 색 밑줄 깜빡임', flush=True)
     type_at(lb, 's0/p6', 3)
@@ -831,12 +945,13 @@ def v04_live(context, tmp, errors):
     n_err = len(errors)
     ADD7 = ' 안감'
     type_at(la, 's0/p7', len(cps(text(la, 's0/p7'))), ADD7)
-    wait_until(lambda: chip_text(la).startswith('보내지 못함') and la.locator('[data-testid="chip-retry"]').count() == 1, timeout=10, msg='보내지 못함 칩')
-    ok(la.locator('[data-testid="chip-retry"]').inner_text().strip() == '다시' and para_text(dl, 's0/p7') == P['s0/p7'] and text(la, 's0/p7') == P['s0/p7'] + ADD7,
-       f"칩 「{chip_text(la).splitlines()[0]}」 [다시] · 이 창의 글은 그대로(서버에는 아직 없음)")
+    # 칩 단추는 [저장 상태] 창 안 — 이름 '다시' → '저장 재시도'(판 폴더 app.js: 다시 열 일이 아니면 저장 재시도)
+    wait_until(lambda: chip_text(la).startswith('보내지 못함') and in_more(la, 'status', 'chip-retry').count() == 1, timeout=10, msg='보내지 못함 칩')
+    ok(in_more(la, 'status', 'chip-retry').inner_text().strip() == '저장 재시도' and para_text(dl, 's0/p7') == P['s0/p7'] and text(la, 's0/p7') == P['s0/p7'] + ADD7,
+       f"칩 「{chip_text(la).splitlines()[0]}」 [저장 재시도] · 이 창의 글은 그대로(서버에는 아직 없음)")
     shot4(la, 'push_failed')
     la.unroute(pat)
-    la.click('[data-testid="chip-retry"]')
+    in_more(la, 'status', 'chip-retry').click()
     wait_until(lambda: para_text(dl, 's0/p7') == P['s0/p7'] + ADD7 and chip_text(la).startswith('실시간 · 저장됨'), timeout=10, msg='[다시] → 저장됨')
     wait_until(lambda: text(lb, 's0/p7') == P['s0/p7'] + ADD7, timeout=10, msg='B 도')
     ok(True, '[다시] → 보냄 · 칩 저장됨 · B 편집기에도')
@@ -859,7 +974,7 @@ def v04_live(context, tmp, errors):
        f'A 편집기 기준 = 옛 기록(보내지 못한 글이 있어 맞추지 않고 기다림) — 그 기록 파일을 지워 정리된 것처럼(versions/{n_old}.hwpx)')
     os.remove(vfile)
     la.unroute(pat)
-    la.click('[data-testid="chip-retry"]')
+    in_more(la, 'status', 'chip-retry').click()
     t_co = wait_until(lambda: next((t for t in la.locator('.toasts .toast').all_inner_texts() if '지금 문서에 옮겨 넣었습니다' in t), None), timeout=20, msg='옮겨 넣음 알림')
     wait_until(lambda: para_text(dl, 's0/p1').endswith(OLD) and para_text(dl, 's0/p0').endswith(BNEW) and chip_text(la).startswith('실시간 · 저장됨'), timeout=20, msg='옮겨 넣고 밀어 넣음')
     wait_until(lambda: text(la, 's0/p0').endswith(BNEW) and text(lb, 's0/p1').endswith(OLD), timeout=10, msg='두 편집기')
@@ -885,7 +1000,7 @@ def v04_live(context, tmp, errors):
     wait_until(lambda: rest(f'/api/docs/{dl}')['settings']['editors'] == [A['name'], B['name']], timeout=10, msg='설정 저장')
     wait_until(lambda: mode(lc) == 'follow' and store(lc, 's.readOnly'), timeout=30, msg='C 읽기 전용')
     wait_until(lambda: chip_text(lc) == '읽기 전용', timeout=10, msg='C 칩')
-    ok(lc.locator('[data-testid="draft-chip"]').get_attribute('title') == '이 문서의 수정 권한이 없습니다(문서 설정). 메모·AI 요청은 됩니다' and mode(la) == 'live' and mode(lb) == 'live',
+    ok(chip_tip(lc) == '이 문서의 수정 권한이 없습니다(문서 설정). 메모·AI 요청은 됩니다' and mode(la) == 'live' and mode(lb) == 'live',
        "C: 칩 「읽기 전용」(설명 그대로) · A·B 는 그대로 실시간")
     tc = wait_until(lambda: next((t for t in lc.locator('.toasts .toast').all_inner_texts() if '문서 설정을 바꿨습니다' in t), None), timeout=10, msg='C 알림')
     ok('읽기 전용' in tc, f'C 알림 「{tc}」')
@@ -959,7 +1074,7 @@ def v04_live(context, tmp, errors):
         lb.locator('[data-testid="save-hangul"]').click()
     fpath = os.path.join(tmp, 'live_export.hwpx')
     dli.value.save_as(fpath)
-    kinds = lb.evaluate("async () => { const { state } = await import('/util.js'); const r = await fetch(window.__doc.base + '/file?kind=export', { headers: { Authorization: 'Bearer ' + state.token } }); return r.headers.get('X-Export-Kind'); }")
+    kinds = lb.evaluate("async () => { const { state } = await import(" + APP_MOD + "('util.js')); const r = await fetch(window.__doc.base + '/file?kind=export', { headers: { Authorization: 'Bearer ' + state.token } }); return r.headers.get('X-Export-Kind'); }")
     texts = memo_texts_of_file(fpath)
     ok(dli.value.suggested_filename == '실시간문서.hwpx' and kinds == 'tracked' and any(CMEMO in t for t in texts),
        f"B [한글로 저장] → {dli.value.suggested_filename}(X-Export-Kind {kinds}) · C 의 메모도 파일에(메모 {len(texts)}개)")
@@ -1188,15 +1303,17 @@ def main():
             ok(pa.locator('.seg.mode').count() == 0 and pa.locator('button.undo').count() == 0, "옛 '검토 보기/편집 보기'·호스트 되돌리기 단추 없음")
             wait_until(lambda: chip_text(pa) == '수정 없음', timeout=10, msg='칩 수정 없음')
             ok(True, f"내 수정본 칩 「{chip_text(pa)}」")
-            ok(pa.locator('[data-testid="agent-pill"]').inner_text().strip() == '○ 연결 안 됨', '내 에이전트 알약 ○ 연결 안 됨')
+            # [문서 작업] 창 안: 'AI 연결 ○ 연결 안 됨' 단추 · 접속자 접기 목록(summary '접속자 n명')
+            ok(in_more(pa, 'actions', 'agent-pill').locator('.office-item-value').inner_text().strip() == '○ 연결 안 됨', '내 에이전트(문서 작업 ▸ AI 연결) ○ 연결 안 됨')
             wait_until(lambda: len(store(pa, 's.presence')) == 2, timeout=10, msg='접속자 2명')
-            ok(pa.locator('[data-testid="presence"] .who').count() == 2, '접속자 아바타 2개')
+            ok(in_more(pa, 'actions', 'presence').locator('summary').inner_text().strip() == '접속자 2명', '문서 작업 ▸ 접속자 2명')
+            more_close(pa)
             ann = store(pa, 's.anchors')
             ok(isinstance(ann, list) and ann, f'anchors {len(ann)}개(s.anchors)')
             ncards = pa.locator('[data-testid="rail"] .rail-slot').count()
             ok(ncards >= 1, f'검토 레일 카드 {ncards}개')
             tabs = pa.evaluate("() => [...document.querySelectorAll('.panel .tabs [role=tab]')].map((b) => b.dataset.tab)")
-            ok(tabs == ['ai', 'review', 'cr', 'change', 'attach', 'history'], f'패널 탭 {tabs}')   # web/view.js DETAIL_TABS(AI 작업 탭이 먼저)
+            ok(tabs == ['ai', 'chat', 'review', 'cr', 'change', 'attach', 'history'], f'패널 탭 {tabs}')   # web/view.js DETAIL_TABS(AI 작업 탭이 먼저) — 문서 대화 탭은 AI 작업 바로 뒤(2026-11-30 사용자 지시, 그 전 맨 앞)
             shot(pa, '01_open_A')
             shot(pb, '01_open_B')
             fa = editor_frame(pa)
@@ -1322,7 +1439,8 @@ def main():
             ok(rl['source'] == 'draft' and 's0/p0' in rl['changed'] and rl['notReady'] > 0 and not bad_rl,
                f"d.editor.reload() 동안·뒤({rl['tReady']}ms + 1.2초, 프레임 {len(rl['frames'])}개 중 다시 여는 중 {rl['notReady']}개): 제안 #{pid} 강조 안 그림 · 결과 창 '반영됨' 그대로(어긋난 프레임 {bad_rl[:2]})")
             ctxR.close()
-            ok(pa.locator('[data-testid="submit-cr"]').is_visible(), '[검토 요청] 단추(내 변경 요청이 초안)')
+            ok(in_more(pa, 'actions', 'submit-cr').is_visible(), '[문서 작업] ▸ [검토 요청] 단추(내 변경 요청이 초안)')
+            more_close(pa)
             # 플러그인 'draft'(바꾼 문단)는 markClean 뒤 600ms 쉼에 온다
             dbg = wait_until(lambda: (lambda x: x if x['cid'] == cid and x['draft']['count'] == 1 else None)(store(pa, '({ cid: s.myCr && s.myCr.cid, draft: s.draft })')), timeout=5, msg='s.draft')
             ok(dbg['draft']['changed'] == ['s0/p0'] and not dbg['draft']['dirty'], f"s.myCr #{dbg['cid']} · s.draft 바꾼 문단 {dbg['draft']['changed']}")
@@ -1356,12 +1474,15 @@ def main():
             ok(A['name'] in pb.locator('[data-testid="rail"]').inner_text(), f"B 레일에 {A['name']} 수정 중 카드")
             crs_b = store(pb, 's.crs')
             ok(any(c['cid'] == cid and c['author'] == A['name'] and c['hunks'] and c['hunks'][0]['curRef'] == 's0/p0' for c in crs_b), 'B s.crs: A 의 초안(덩어리 curRef)')
-            pb.hover('[data-testid="presence"]')
-            pop = pb.locator('.whopop')
-            pop.wait_for(state='visible', timeout=3000)
+            # 접속자 = [문서 작업] 창 안 접기 목록(옛 마우스 올림 창 .whopop 대신 — 펼쳐서 읽는다)
+            pop = in_more(pb, 'actions', 'presence')
+            if pop.get_attribute('open') is None:
+                pop.locator('summary').click()
+            wait_until(lambda: pop.get_attribute('open') is not None, timeout=3, msg='접속자 펼침')
             ptxt = pop.inner_text()
             ok(A['name'] in ptxt and f'변경 요청 #{cid}' in ptxt, f"B 접속자 창에 '{A['name']} … 변경 요청 #{cid} 수정 중'")
             shot(pb, '06_B_draft_marker')
+            more_close(pb)
             pb.mouse.move(5, 300)
 
             print('[4b] B: 우클릭 수정 중 ▸ 의견 달기 · 변경 보기, 메모 ▸ 답글 · 해결', flush=True)
@@ -1461,14 +1582,17 @@ def main():
             ok(True, '편집기에 메모 강조')
             # 메모로 기준 버전이 올라도 본문 글은 같다 → 칩은 '최신 반영 필요'가 아니다(조용히 새 기준)
             time.sleep(1.5)
-            ok(pa.locator('[data-testid="behind-chip"]').count() == 0 and store(pa, 's.draft.behind') == 0, '메모만 늘어난 새 버전 → 최신 반영 필요 아님')
+            ok(in_more(pa, 'status', 'behind-chip').count() == 0 and store(pa, 's.draft.behind') == 0, '메모만 늘어난 새 버전 → 최신 반영 필요 아님([저장 상태] 창에 새 버전 있음 없음)')
+            more_close(pa)
             wait_until(lambda: rest(f'/api/docs/{d1}/drafts/mine')['cr']['baseVersion'] == rest(f'/api/docs/{d1}')['version'], timeout=10, msg='변경 요청 기준 버전 따라감')
             ok(True, '내 변경 요청의 기준 버전도 새 버전으로(다시 저장)')
             shot(pa, '07_memo_rail')
 
             print('[6] [한글로 저장](단추 하나 — 승인 방식 문서는 진행 중 변경 요청의 검토 메모까지) → 파일에 [변경 요청 # 메모(A 수정본이 있는 동안)', flush=True)
             sbtn = pa.locator('[data-testid="save-hangul"]')
-            ok(sbtn.inner_text().strip() == '한글로 저장' and pa.locator('.savemenu, .savemenu .dropdown').count() == 0 and '보이는 그대로 + 메모' in (sbtn.get_attribute('title') or ''),
+            # 판 폴더 단추 = 아이콘(↓, aria-hidden) + 이름표(.toolbar-label) — 이름표 글을 본다
+            slabel = (sbtn.locator('.toolbar-label').inner_text() if sbtn.locator('.toolbar-label').count() else sbtn.inner_text()).strip()
+            ok(slabel == '한글로 저장' and pa.locator('.savemenu, .savemenu .dropdown').count() == 0 and '보이는 그대로 + 메모' in (sbtn.get_attribute('title') or ''),
                f"상단 [한글로 저장] 단추 하나(옛 ▾ 메뉴 없음) · 설명 「{sbtn.get_attribute('title')}」")
             with pa.expect_download(timeout=30000) as dl_info:
                 sbtn.click()
@@ -1541,7 +1665,8 @@ def main():
             type_at(pa2, 's0/p0', n0, ' 탭둘')
             pa.keyboard.type(' 더')
             pa.evaluate('() => window.__doc.saveDraftNow()')
-            wait_until(lambda: pa2.locator('[data-testid="chip-keep"]').count() == 1, timeout=8, msg='창2 저장 멈춤')
+            # 칩 단추는 [저장 상태] 창 안(창은 멈춘 뒤에 연다)
+            wait_until(lambda: store(pa2, 's.draft.stale') and in_more(pa2, 'status', 'chip-keep').count() == 1, timeout=8, msg='창2 저장 멈춤')
             # 알림(WS)으로 알면 '다른 창(기기)에서 바뀐 수정본', 알림보다 창2 저장이 먼저면 서버 409 DRAFT_STALE '다른 곳에서 바뀜' — 둘 다 멈춤
             ok(('다른 창' in chip_text(pa2) or '다른 곳에서 바뀜' in chip_text(pa2)) and store(pa2, 's.draft.stale') and store(pa2, 's.draft.dirty'), f"창2 칩 「{chip_text(pa2)}」 — 저장 멈춤")
             code = pa2.evaluate('(c) => window.__doc.mergeCr(c).then(() => "merged", (e) => e.code)', cidT)
@@ -1551,7 +1676,7 @@ def main():
             ok(hk == {'s0/p1': p1 + ' 탭하나', 's0/p2': p2 + ' 더'}, f'서버 수정본 = 창1 것 그대로({sorted(hk)})')
             shot(pa2, '08c_two_tabs_stopped')
             # [이 글로 저장] → 창2 글로 덮어씀 → 창1(수정 없음)이 그것을 불러옴
-            pa2.click('[data-testid="chip-keep"]')
+            in_more(pa2, 'status', 'chip-keep').click()
             want_k = {'s0/p0': t0 + ' 탭둘', 's0/p1': p1 + ' 탭하나'}
             wait_until(lambda: {x['ref']: x['newText'] for x in rest(f'/api/docs/{d1}/drafts/mine')['cr']['hunks']} == want_k, timeout=10, msg='창2 글로 저장')
             wait_until(lambda: cw(pa, "cw.debug.text('s0/p0')") == t0 + ' 탭둘' and cw(pa, "cw.debug.text('s0/p2')") == p2, timeout=10, msg='창1 이 창2 글을 불러옴')
@@ -1561,8 +1686,8 @@ def main():
             type_at(pa2, 's0/p1', 0, '앞 ')
             pa.keyboard.type(' 셋')
             pa.evaluate('() => window.__doc.saveDraftNow()')
-            wait_until(lambda: store(pa2, 's.draft.stale') and pa2.locator('[data-testid="chip-retry"]').count() == 1, timeout=8, msg='창2 저장 멈춤(2)')
-            pa2.click('[data-testid="chip-retry"]')
+            wait_until(lambda: store(pa2, 's.draft.stale') and in_more(pa2, 'status', 'chip-retry').count() == 1, timeout=8, msg='창2 저장 멈춤(2)')
+            in_more(pa2, 'status', 'chip-retry').click()
             wait_until(lambda: cw(pa2, "cw.debug.text('s0/p2')") == p2 + ' 셋' and cw(pa2, "cw.debug.text('s0/p1')") == p1 + ' 탭하나'
                        and re.fullmatch(r'수정 3문단 · 저장됨 \d\d:\d\d', chip_text(pa2)), timeout=15, msg='창2 다시 열기')
             ok(not store(pa2, 's.draft.stale') and not store(pa2, 's.draft.dirty'), f"창2 [다시 열기] → 창1 수정본(창2 에서 친 「앞 」은 버림, 칩 「{chip_text(pa2)}」)")
@@ -1588,9 +1713,9 @@ def main():
             type_at(pa3, 's0/p2', n2, ' 창삼')
             code = pa3.evaluate('() => window.__doc.saveDraftNow().then(() => "saved", (e) => e.code)')
             ok(code == 'DRAFT_STALE', f'창3 이 옛 판({m1["rev"]})으로 저장 → 서버 409 {code}')
-            wait_until(lambda: pa3.locator('[data-testid="chip-keep"]').count() == 1 and pa3.locator('[data-testid="chip-retry"]').count() == 1, timeout=5, msg='칩 단추')
+            wait_until(lambda: in_more(pa3, 'status', 'chip-keep').count() == 1 and in_more(pa3, 'status', 'chip-retry').count() == 1, timeout=5, msg='칩 단추')
             ok('다른 곳에서 바뀜' in chip_text(pa3) and store(pa3, 's.draft.stale') and store(pa3, 's.draft.dirty')
-               and pa3.locator('[data-testid="chip-retry"]').inner_text().strip() == '다시 열기' and pa3.locator('[data-testid="chip-keep"]').inner_text().strip() == '이 글로 저장',
+               and in_more(pa3, 'status', 'chip-retry').inner_text().strip() == '다시 열기' and in_more(pa3, 'status', 'chip-keep').inner_text().strip() == '이 글로 저장',
                f"창3 칩 「{chip_text(pa3).splitlines()[0]}」 — 저장 멈춤 [다시 열기] [이 글로 저장]")
             shot(pa3, '08d_draft_stale')
             time.sleep(3.2)   # 자동 저장(쉼 2.5초) 때가 지나도 멈춘 채 — 덮어쓰지 않는다
@@ -1598,8 +1723,8 @@ def main():
             ok(m3['rev'] == m2['rev'] and {h['ref']: h['newText'] for h in m3['cr']['hunks']} == {'s0/p0': t0 + ' 더', 's0/p1': p1 + ' 창일'}, '멈춘 창3 은 자동 저장도 하지 않음(서버 = 창1 것 그대로)')
             pa3.evaluate('() => window.__wsRelease()')   # 늦게 온 알림을 받아도 그대로 멈춤
             time.sleep(1.0)
-            ok(store(pa3, 's.draft.stale') and pa3.locator('[data-testid="chip-keep"]').count() == 1 and '다른 곳에서 바뀜' in chip_text(pa3), f"늦게 온 알림 뒤에도 멈춘 채(칩 「{chip_text(pa3).splitlines()[0]}」)")
-            pa3.click('[data-testid="chip-keep"]')
+            ok(store(pa3, 's.draft.stale') and in_more(pa3, 'status', 'chip-keep').count() == 1 and '다른 곳에서 바뀜' in chip_text(pa3), f"늦게 온 알림 뒤에도 멈춘 채(칩 「{chip_text(pa3).splitlines()[0]}」)")
+            in_more(pa3, 'status', 'chip-keep').click()
             want3 = {'s0/p1': p1 + ' 창일', 's0/p2': p2 + ' 창삼'}
             wait_until(lambda: {h['ref']: h['newText'] for h in rest(f'/api/docs/{d1}/drafts/mine')['cr']['hunks']} == want3, timeout=10, msg='창3 글로 덮어씀')
             m4 = rest(f'/api/docs/{d1}/drafts/mine')
@@ -1625,17 +1750,24 @@ def main():
             wait_until(lambda: re.fullmatch(r'수정 1문단 · 저장됨 \d\d:\d\d', chip_text(pa)), timeout=20, msg='타이핑 뒤 자동 저장')
             ok(True, f"타이핑 → 자동 저장 칩 「{chip_text(pa)}」")
             cid2 = rest(f'/api/docs/{d1}/drafts/mine')['cr']['cid']
-            pa.click('[data-testid="submit-cr"]')
+            in_more(pa, 'actions', 'submit-cr').click()   # [문서 작업] ▸ [검토 요청]
             ok(store(pa, 's.tab') == 'cr' and store(pa, 's.submitOpen'), "[검토 요청] → 패널 '변경 요청' 탭 + 제출 창(s.submitOpen)")
-            pa.wait_for_selector('.cr-submit .cr-submit-title', timeout=5000)
+            n_err = len(errors)
+            try:
+                pa.wait_for_selector('.cr-submit .cr-submit-title', timeout=5000); shown = True
+            except Exception:  # noqa: BLE001
+                shown = False
+            ok(shown, '[검토 요청] → 제출 창(.cr-submit)' + ('' if shown else f" — 뜨지 않음(브라우저 오류: {' | '.join(e.splitlines()[0][:90] for e in errors[n_err:][:2]) or '없음'})"))
             # 제목 기본값 = 바뀐 것에서(문단 끝에 덧붙임 → '「덧붙인 문장」 추가') — 고칠 수 있다
             ttl0 = wait_until(lambda: pa.locator('.cr-submit .cr-submit-title').input_value(), timeout=10, msg='제목 기본값')
             ok(ttl0 == '「덧붙인 문장」 추가', f'검토 요청 제목 기본값 = 바뀐 낱말에서 「{ttl0}」')
             pa.fill('.cr-submit .cr-submit-title', '셋째 문단 보완')
             pa.click('.cr-submit .cr-submit-go')
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').count() == 1, timeout=10, msg='검토 중 칩')
-            crchip = pa.locator('[data-testid="cr-chip"]').inner_text().strip()
+            # 검토 중 칩 = [문서 작업] 창 ▸ 검토와 공동 작업
+            wait_until(lambda: in_more(pa, 'actions', 'cr-chip').count() == 1, timeout=10, msg='검토 중 칩')
+            crchip = in_more(pa, 'actions', 'cr-chip').inner_text().strip()
             ok(crchip == f'검토 중 #{cid2} · 승인 0', f'칩 「{crchip}」')
+            more_close(pa)
             tt = wait_until(lambda: next((t for t in pa.locator('.toasts .toast').all_inner_texts() if f'#{cid2}' in t and '검토 요청했습니다' in t), None), timeout=5, msg='검토 요청 알림')
             ok('을(를)' not in tt and '(를)' not in tt, f'검토 요청 알림 — 조사를 골라 씀 「{tt}」')
             shot(pa, '09_submitted')
@@ -1653,8 +1785,9 @@ def main():
             ta = wait_until(lambda: next((t for t in pa.locator('.toasts .toast').all_inner_texts() if f"{B['name']} 님이 내 변경 요청 #{cid2}" in t), None), timeout=10, msg='A 에게 승인 알림')
             ok('승인했습니다' in ta and '(를)' not in ta, f'A 알림 「{ta}」')
             want_chip = f'검토 중 #{cid2} · 승인 1'
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').inner_text().strip() == want_chip, timeout=10, msg='칩 승인 1')
+            wait_until(lambda: in_more(pa, 'actions', 'cr-chip').inner_text().strip() == want_chip, timeout=10, msg='칩 승인 1')
             ok(True, f'A 칩 「{want_chip}」')
+            more_close(pa)
             # 승인 뒤 막판에 친 글(자동 저장 전): 반영 전에 먼저 저장한다(반영·다시 열기 동안 편집기 잠금). 승인은 승인한 내용에만 붙으므로
             # (서버 §3.3 — 승인 뒤 수정본이 바뀌면 그 승인은 다시 받아야 함) 그 반영은 NEED_APPROVAL 로 막히고 막판 글은 수정본에 저장된다 → 다시 승인 → 반영
             LAST = '막판 '
@@ -1681,7 +1814,8 @@ def main():
                and detb.locator('.cr-review.stale').evaluate('(e) => Number(getComputedStyle(e).opacity) < 0.9'),
                f'B 상세: 낡은 승인 「{stale_pill}」(옅게) · 수 「{metab.strip()[:60]}」')
             want_chip0 = f'검토 중 #{cid2} · 승인 0'
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').inner_text().strip() == want_chip0, timeout=10, msg='A 칩 승인 0')
+            wait_until(lambda: in_more(pa, 'actions', 'cr-chip').inner_text().strip() == want_chip0, timeout=10, msg='A 칩 승인 0')
+            more_close(pa)
             shot(pb, '09b_stale_approval')
             pb.evaluate("(c) => window.__doc.reviewCr(c, 'approve', '막판 글도 좋습니다')", cid2)
             wait_until(lambda: detb.locator('.cr-review[data-verdict="approve"]:not(.stale)').count() == 1 and '다시 승인 필요' not in detb.locator('.cr-meta').first.inner_text(), timeout=10, msg='B 다시 승인 → 살아 있는 승인')
@@ -1717,17 +1851,20 @@ def main():
             rest(f"/api/docs/{d1}/proposals/{pq['pid']}/apply", 'POST', {}, token=admin)
             new_p0 = para_text(d1, 's0/p0')
             ok('이곳에' in new_p0 and rest(f'/api/docs/{d1}')['version'] > v_before, f'관리자가 기준에 바로 적용 → s0/p0 「{new_p0}」')
-            pa.locator('[data-testid="behind-chip"]').wait_for(timeout=10000)
-            bt = pa.locator('[data-testid="behind-chip"]').inner_text()
+            # 새 버전 있음 = [저장 상태] 창 안(칩 단추를 누름)
+            in_more(pa, 'status', 'behind-chip').wait_for(timeout=10000)
+            bt = in_more(pa, 'status', 'behind-chip').inner_text()
             # 칩은 번호 없이(§9.7 — 기록 번호를 내지 않음): '새 버전 있음 → [최신으로 맞추기]', 설명에 'v1 이후 바뀜'
-            btip = pa.locator('[data-testid="behind-chip"]').get_attribute('title') or ''
+            btip = in_more(pa, 'status', 'behind-chip').get_attribute('title') or ''
             ok('새 버전 있음' in bt and '최신으로 맞추기' in bt and not re.search(r'v\d', bt) and re.search(r'v\d+ 이후 바뀜', btip) and cw(pa, "cw.debug.text('s0/p0')") == t0,
                f"A 칩 「{bt.strip()}」(설명 「{btip[:30]}…」) · 편집기는 내 수정본 그대로(옛 기준)")
             wait_until(lambda: cw(pb, "cw.debug.text('s0/p0')") == new_p0, timeout=15, msg='B 저절로 새 기준')
-            ok(store(pb, 's.draft.behind') == 0 and pb.locator('[data-testid="behind-chip"]').count() == 0, 'B(수정 없음)는 저절로 새 기준으로 다시 열림')
+            ok(store(pb, 's.draft.behind') == 0 and in_more(pb, 'status', 'behind-chip').count() == 0, 'B(수정 없음)는 저절로 새 기준으로 다시 열림')
+            more_close(pb)
             shot(pa, '10b_behind')
-            pa.locator('[data-testid="behind-chip"] button').click()
-            wait_until(lambda: pa.locator('[data-testid="behind-chip"]').count() == 0 and cw(pa, "cw.debug.text('s0/p0')") == new_p0, timeout=20, msg='최신 반영')
+            in_more(pa, 'status', 'behind-chip').locator('button').click()
+            wait_until(lambda: cw(pa, "cw.debug.text('s0/p0')") == new_p0 and in_more(pa, 'status', 'behind-chip').count() == 0, timeout=20, msg='최신 반영')
+            more_close(pa)
             ok(cw(pa, "cw.debug.text('s0/p1')") == p1 + ADD1, f"[최신 반영] → 편집기 = 새 기준 + 내 수정(s0/p1 「…{ADD1}」, s0/p0 새 글)")
             mine = rest(f'/api/docs/{d1}/drafts/mine')
             ok(mine['cr'] and mine['cr']['baseVersion'] == rest(f'/api/docs/{d1}')['version'] and mine['cr']['hunkCount'] == 1, f"서버 수정본 기준 v{mine['cr'] and mine['cr']['baseVersion']}(지금 버전) · 덩어리 {mine['cr'] and mine['cr']['hunkCount']}")
@@ -1762,15 +1899,16 @@ def main():
             pa.keyboard.type(' 미저장')
             ok(store(pa, 's.draft.dirty'), 'A 치는 중(자동 저장 전)')
             rest(f'/api/docs/{d1}/change-requests/{cid5}/merge', 'POST', {}, token=admin)
-            wait_until(lambda: store(pa, 's.draft.stale') and pa.locator('[data-testid="chip-keep"]').count() == 1, timeout=10, msg='A 저장 멈춤')
+            wait_until(lambda: store(pa, 's.draft.stale') and in_more(pa, 'status', 'chip-keep').count() == 1, timeout=10, msg='A 저장 멈춤')
             ok(f'#{cid5} 반영됨' in chip_text(pa) and cw(pa, "cw.debug.text('s0/p1')") == p1 + ' 마지막 미저장' and para_text(d1, 's0/p1') == p1 + ' 마지막',
                f"관리자 반영 → A 편집기는 다시 열지 않음(친 글 남음) · 칩 「{chip_text(pa).splitlines()[0]}」")
             shot(pa, '10c_merged_while_typing')
-            pa.click('[data-testid="chip-keep"]')
-            wait_until(lambda: not store(pa, 's.draft.stale') and store(pa, 's.myCr && s.myCr.cid') not in (None, cid5) and pa.locator('[data-testid="behind-chip"]').count() == 1, timeout=10, msg='이 글로 저장')
+            in_more(pa, 'status', 'chip-keep').click()
+            wait_until(lambda: not store(pa, 's.draft.stale') and store(pa, 's.myCr && s.myCr.cid') not in (None, cid5) and in_more(pa, 'status', 'behind-chip').count() == 1, timeout=10, msg='이 글로 저장')
             ok(True, '[이 글로 저장] → 새 수정본(옛 기준) · 칩 최신 반영 필요')
-            pa.locator('[data-testid="behind-chip"] button').click()
-            wait_until(lambda: pa.locator('[data-testid="behind-chip"]').count() == 0 and store(pa, 's.editor.ready && s.editor.source') == 'draft' and not store(pa, 's.editor.locked'), timeout=20, msg='최신 반영')
+            in_more(pa, 'status', 'behind-chip').locator('button').click()
+            wait_until(lambda: store(pa, 's.editor.ready && s.editor.source') == 'draft' and not store(pa, 's.editor.locked') and in_more(pa, 'status', 'behind-chip').count() == 0, timeout=20, msg='최신 반영')
+            more_close(pa)
             hk5 = [(x['ref'], x['newText']) for x in rest(f'/api/docs/{d1}/drafts/mine')['cr']['hunks']]
             ok(hk5 == [('s0/p1', p1 + ' 마지막 미저장')] and cw(pa, "cw.debug.text('s0/p1')") == p1 + ' 마지막 미저장', f'[최신 반영] → 수정본 = 반영된 기준 + 친 글({hk5})')
             pa.evaluate('() => window.__doc.discardMine({ confirmFirst: false })')
@@ -1794,7 +1932,7 @@ def main():
                 QUICK = ' 급히'
                 type_at(pa, 's0/p1', len(cps(para_text(d1, 's0/p1'))), QUICK)   # 지금 기준 글 끝([8c] 반영으로 늘었다)
                 ok(store(pa, 's.draft.dirty') and rest(f'/api/docs/{d1}/drafts/mine')['cr'] is None, '친 직후(자동 저장 전) — 아직 서버에 수정본 없음')
-                open_doc(pa, d2)   # 주소만 바꿈(브라우저 '뒤로'와 같은 길) → 화면을 옮기기 전에 저장
+                open_doc(pa, d2, keep_tabs=True)   # 주소만 바꿈(브라우저 '뒤로'와 같은 길) → 화면을 옮기기 전에 저장(앞 탭은 닫지 않는다 — 닫을 때의 저장이 아니라 옮길 때의 저장을 본다)
                 mine = rest(f'/api/docs/{d1}/drafts/mine')
                 ok(mine['cr'] and mine['cr']['hunks'][0]['newText'].endswith(QUICK), '옮기기 전에 저장(leaveGuard) — 수정본에 방금 친 글')
                 rest(f'/api/docs/{d1}/drafts/mine', 'DELETE')

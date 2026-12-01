@@ -3,7 +3,7 @@
 use crate::model::table::Table;
 use crate::renderer::hwpunit_to_px;
 
-use super::{LayoutEngine, ResolvedStyleSet, ROW_CUT_CAPACITY_FP_EPSILON_PX};
+use super::{LayoutEngine, ResolvedStyleSet};
 
 impl LayoutEngine {
     /// 현재 조각에서 시작해 이 행에서 끝나는 병합 칸은 수용한 행 상자에서 완결한다.
@@ -124,7 +124,8 @@ impl LayoutEngine {
         {
             return None;
         }
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.len() != cut.len()
             || !cells.iter().zip(cut).all(|(&index, &end)| {
                 let cell = &table.cells[index];
@@ -197,7 +198,8 @@ impl LayoutEngine {
             .iter()
             .map(|cell| hwpunit_to_px(cell.height as i32, self.dpi))
             .fold(0.0_f64, f64::max);
-        if source > available + ROW_CUT_CAPACITY_FP_EPSILON_PX
+        // [hwpx-cowork] 2026-11-27 표 조각 원칙 6(HU 통일): 선언 칸 높이 대 남은 높이(저장 끝 행 프레임) — 남은 자리.
+        if !crate::renderer::typeset::table_piece::engine_hu_le(source, available, self.dpi)
             || self.row_complete_cut_content_height(table, row, styles) > available
         {
             return None;

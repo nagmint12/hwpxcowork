@@ -67,5 +67,16 @@ export const InsertDocumentOpSchema = z.object({
   after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
   attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과)'),
 }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchema]);
+// 그림 캡션 자리(MCP v3 — 2026-11-27, docs/MCP_REDESIGN_2026-11-16.md §25): 있는 그림의 캡션 자리만(engine/doc.js setFigureCaption). 그림 주소는 read 의 그림 주소 그대로.
+// 쪽 구성 제안과 같은 길(제안 하나·고치기 전 사본으로 되돌림·주소 옮기기 — engine/page-layout.js)
+export const FigureEditOpSchema = z.object({
+  op: z.literal('figure_edit'),
+  figure: z.string().regex(/^s\d+\/p\d+(?:\/[nd]\d+)*#\d+$/).describe("그림 주소(read 의 그림 — 예: 's0/p12#1', 칸 안 그림 's0/p3/n2#1')"),
+  // [hwpx-cowork] 2026-11-28 캡션 넣기(§26 — engine/doc.js setFigureCaption caption)
+  caption: z.string().min(1).max(500).optional().describe("캡션 글(제목만 — 번호 '[그림 N]' 은 자동). 캡션 없는 그림에 새로 넣는다 — 자리는 caption_position(생략하면 문서 그림 캡션 꼴, 보통 아래)"),
+  caption_position: z.enum(['TOP', 'BOTTOM', 'LEFT', 'RIGHT']).optional().describe('캡션 자리 — TOP 위 · BOTTOM 아래 · LEFT 왼쪽 · RIGHT 오른쪽'),
+  caption_align: z.enum(['TOP', 'CENTER', 'BOTTOM']).optional().describe('왼쪽·오른쪽 캡션의 세로 맞춤(생략하면 지금 맞춤, 위·아래에서 옆으로 옮기면 TOP)'),
+  caption_width_mm: z.number().min(5).max(200).optional().describe('왼쪽·오른쪽 캡션 폭 mm(생략하면 지금 폭). 옆 캡션이 자리를 넘으면 서버가 그림을 줄여 맞춘다'),
+}).strict();
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema]);
 export const normalizePageLayoutOps = ops => z.array(StructureOpSchema).min(1).max(200).parse(ops);

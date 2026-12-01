@@ -4,6 +4,8 @@ import { createTutorialMotion, tutorialMotionSpec, typeTutorialInput } from '../
 import { buildTutorialSteps } from '../web/tutorial-steps.js';
 import { buildReportFlow } from '../web/tutorial-modules/report-flow.js';
 import { typeInTutorialField } from '../web/tutorial-modules/common.js';
+import { DEFAULT_TUTORIAL_DEFINITION } from '../web/tutorial-definition.js';
+import { buildComposedTutorialSteps } from '../web/tutorial-modules/compose.js';
 
 const rectangle = { x: 20, y: 30, w: 150, h: 25 };
 function fakeInput(value = '') {
@@ -15,9 +17,11 @@ const environment = () => ({ d: {}, s: { paragraphs: [], requests: [], proposals
   config: { publicUrl: 'https://document.example' }, q() {}, pad() {}, rectOf() {}, locate() {}, focusIn() {}, frameRect() {}, phraseRect() {},
   fdoc() {}, inFrame() {}, selectFor() {}, cw() {}, clipboard: {}, toolbarShown: () => false, selHas: () => false, motionReduced: () => true });
 
-test('1~6 문서의 일반 안내 대상에 클릭·선택 포인터를 적용하고 모듈 효과 끄기를 지킨다', () => {
-  for (const id of ['report', 'overview', 'clipboard', 'ai-requests', 'ai-connect', 'ai-advanced']) {
-    const steps = id === 'report' ? buildReportFlow(environment()) : buildTutorialSteps(id, environment());
+test('기본 AI 코스 1~6과 기존 편집·복사 안내에 클릭·선택 포인터를 적용하고 모듈 효과 끄기를 지킨다', () => {
+  const courses = DEFAULT_TUTORIAL_DEFINITION.courses.filter(c => c.enabled).slice(0,6);
+  const sets = courses.map(course => [course.id,buildComposedTutorialSteps(course,environment())]);
+  for (const id of ['overview','clipboard']) sets.push([id,buildTutorialSteps(id,environment())]);
+  for (const [id, steps] of sets) {
     const step = steps.find(step => step.ring || step.example);
     const spec = tutorialMotionSpec({ ...step, motion: undefined }, { target: rectangle });
     assert.equal(spec.rect, rectangle, id);
@@ -28,9 +32,9 @@ test('1~6 문서의 일반 안내 대상에 클릭·선택 포인터를 적용�
   assert.equal(tutorialMotionSpec({ title: '요청 입력' }, { target: rectangle, typingRect: rectangle }).mode, 'typing');
 });
 
-test('동작 줄이기 또는 효과 끄기는 포인터 자체를 숨긴다', () => {
+test('브라우저 동작 줄이기에서도 포인터를 재생하고 튜토리얼에서 끄면 숨긴다', () => {
   const label = { textContent: '' }; let pointer;
-  const doc = { defaultView: { innerWidth: 800, innerHeight: 600, matchMedia: () => ({ matches: false }) },
+  const doc = { defaultView: { innerWidth: 800, innerHeight: 600, matchMedia: () => ({ matches: true }) },
     createElement() { pointer = { style: {}, classList: { toggle() {} }, setAttribute() {}, querySelector: () => label, remove() {} }; return pointer; } };
   let reduced = false; const motion = createTutorialMotion({ ownerDocument: doc, append() {} }, { reduced: () => reduced });
   motion.update({ rect: rectangle, mode: 'drag' }, 1000, 1);

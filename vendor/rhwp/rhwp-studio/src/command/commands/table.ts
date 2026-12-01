@@ -251,6 +251,13 @@ function applyTableInsertRowColumn(
   safeTableOp(() => ih.executeOperation({
     kind: 'snapshot',
     operationType: mode.startsWith('row') ? 'insertTableRow' : 'insertTableColumn',
+    // [hwpx-cowork] 한 줄 구조 편집에는 실제로 바뀌는 행의 이력만 요청한다.
+    captureBefore: (mode === 'row-above' || mode === 'row-below') && count === 1
+      ? wasm => wasm.saveTableRowUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row,
+          mode === 'row-above' ? 'above' : 'below')
+      : (mode === 'col-left' || mode === 'col-right') && count === 1
+        ? wasm => wasm.saveTableColumnUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, mode === 'col-left' ? 'left' : 'right')
+        : undefined,
     operation: (wasm) => {
       for (let i = 0; i < count; i += 1) {
         switch (mode) {
@@ -285,6 +292,9 @@ function applyTableDeleteRowColumn(
   safeTableOp(() => ih.executeOperation({
     kind: 'snapshot',
     operationType: mode === 'row' ? 'deleteTableRow' : 'deleteTableColumn',
+    captureBefore: mode === 'row'
+      ? wasm => wasm.saveTableRowUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, 'delete')
+      : wasm => wasm.saveTableColumnUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, 'delete'),
     operation: (wasm) => {
       const res = mode === 'row'
         ? wasm.deleteTableRow(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row)
@@ -398,6 +408,7 @@ function subtractTableRow(services: CommandServices): void {
   safeTableOp(() => ih.executeOperation({
     kind: 'snapshot',
     operationType: 'deleteTableRow',
+    captureBefore: wasm => wasm.saveTableRowUndo(table.sec, table.ppi, table.ci, row, 'delete'),
     operation: (wasm) => {
       const res = wasm.deleteTableRow(table.sec, table.ppi, table.ci, row);
       if (!res.ok) return pos;
@@ -556,7 +567,7 @@ function h2022BlockCalcCommand(id: string, label: string, fn: HangulCalcFunction
             return pos;
           },
         }), '블록 계산');
-        // 한/글 2022: 블록 계산 뒤 블록이 결과 칸까지 넓어진다(COM block_keep: A1:B2 → A1:C3)
+        // 한/글 2022: 블록 계산 뒤 블록이 결과 칸까지 넓어진다(COM block_keep: A1: → A1:C3)
         const endRow = Math.max(range.endRow, ...jobs.map((j) => j.targetRow));
         const endCol = Math.max(range.endCol, ...jobs.map((j) => j.targetCol));
         if (endRow !== range.endRow || endCol !== range.endCol) {
@@ -645,6 +656,8 @@ function cellAlignCommand(align: CellAlign9, label: string): CommandDef {
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'tableCellAlign',
+        // [hwpx-cowork] 2026-11-29 칸 속성·칸 문단만 바꾼다 — 그 칸들만 보존(되돌릴 때 구역 전체 다시 조판 대신 행 창).
+        captureBefore: wasm => wasm.saveTableCellsUndo(target.sec, target.ppi, target.ci, target.cells),
         operation: (wasm) => {
           for (const cellIdx of target.cells) {
             wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { verticalAlign });
@@ -737,6 +750,8 @@ function shadeCommand(id: string, label: string, delta: 1 | -1): CommandDef {
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: delta > 0 ? 'tableCellShadeInc' : 'tableCellShadeDec',
+        // [hwpx-cowork] 2026-11-29 칸 배경만 바꾼다 — 그 칸들만 보존(되돌릴 때 행 창).
+        captureBefore: wasm => wasm.saveTableCellsUndo(target.sec, target.ppi, target.ci, plan.map((x) => x.cellIdx)),
         operation: (wasm) => {
           for (const { cellIdx, next } of plan) {
             wasm.setCellProperties(target.sec, target.ppi, target.ci, cellIdx, { fillType: 'solid', fillColor: next! });
@@ -774,6 +789,8 @@ function autoFillBlock(services: CommandServices): void {
   safeTableOp(() => ih.executeOperation({
     kind: 'snapshot',
     operationType: 'tableAutoFill',
+    // [hwpx-cowork] 2026-11-29 채우는 칸의 글만 바꾼다 — 그 칸들만 보존(되돌릴 때 행 창).
+    captureBefore: wasm => wasm.saveTableCellsUndo(block.sec, block.ppi, block.ci, plan.map((c) => idx[c.row][c.col])),
     operation: (wasm) => {
       for (const cell of plan) {
         const cellIdx = idx[cell.row][cell.col];
@@ -1114,6 +1131,7 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'insertTableRow',
+        captureBefore: wasm => wasm.saveTableRowUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, 'above'),
         operation: (wasm) => {
           wasm.insertTableRow(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, false);
           return pos;
@@ -1134,6 +1152,8 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'insertTableRow',
+        // [hwpx-cowork] 메뉴와 단축키 모두 원본 표의 한 행에 대한 같은 이력을 남긴다.
+        captureBefore: wasm => wasm.saveTableRowUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, 'below'),
         operation: (wasm) => {
           wasm.insertTableRow(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, true);
           return pos;
@@ -1154,6 +1174,7 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'insertTableColumn',
+        captureBefore: wasm => wasm.saveTableColumnUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, 'left'),
         operation: (wasm) => {
           wasm.insertTableColumn(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, false);
           return pos;
@@ -1174,6 +1195,7 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'insertTableColumn',
+        captureBefore: wasm => wasm.saveTableColumnUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, 'right'),
         operation: (wasm) => {
           wasm.insertTableColumn(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, true);
           return pos;
@@ -1194,6 +1216,7 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'deleteTableRow',
+        captureBefore: wasm => wasm.saveTableRowUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row, 'delete'),
         operation: (wasm) => {
           const res = wasm.deleteTableRow(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.row);
           // [hwpx-cowork] 지운 뒤 낡은 cellIndex 가 범위를 벗어나지 않게 보정한다(#1483 과 같은 보정).
@@ -1224,6 +1247,7 @@ export const tableCommands: CommandDef[] = [
       safeTableOp(() => ih.executeOperation({
         kind: 'snapshot',
         operationType: 'deleteTableColumn',
+        captureBefore: wasm => wasm.saveTableColumnUndo(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col, 'delete'),
         operation: (wasm) => {
           wasm.deleteTableColumn(pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!, cellInfo.col);
           return pos;

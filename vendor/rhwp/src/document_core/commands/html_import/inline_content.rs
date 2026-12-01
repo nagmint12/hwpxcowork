@@ -16,6 +16,10 @@ impl DocumentCore {
         let mut style_runs: Vec<(usize, usize, u32)> = Vec::new();
         // (그림 앞 글자 수, 그림) — 글 사이에 든 그림
         let mut pictures: Vec<(usize, crate::model::image::Picture)> = Vec::new();
+        // [hwpx-cowork] Preserve displayed link text and its real destination;
+        // HTML anchors used to lose their URL entirely in the fallback path.
+        let mut links = Vec::<(usize, usize, String)>::new();
+        let mut link_start: Option<(usize, String)> = None;
 
         let chars: Vec<char> = html.chars().collect();
         let len = chars.len();
@@ -38,7 +42,19 @@ impl DocumentCore {
                 let tag_str: String = chars[pos..=tag_end].iter().collect();
                 let tag_lower = tag_str.to_lowercase();
 
-                if let Some((name, closing)) = inline_format_tag(&tag_lower) {
+                if tag_lower.starts_with("<a ") || tag_lower.starts_with("<a\n") || tag_lower == "<a>" {
+                    if let Some(href) = html_attr_value(&tag_str, "href") {
+                        link_start = Some((full_text.chars().count(), decode_html_entities(href)));
+                    }
+                    pos = tag_end + 1;
+                    continue;
+                } else if tag_lower.starts_with("</a>") {
+                    if let Some((start, href)) = link_start.take() {
+                        links.push((start, full_text.chars().count(), href));
+                    }
+                    pos = tag_end + 1;
+                    continue;
+                } else if let Some((name, closing)) = inline_format_tag(&tag_lower) {
                     // span 도 건너뛰지 않고 안쪽을 계속 읽는다.
                     // 그래야 span 자기 style 과 안쪽 <strong>·<u>·<br>·그림이 함께 남는다.
                     if closing {
@@ -117,6 +133,9 @@ impl DocumentCore {
         }
 
         para.text = full_text;
+        if let Some((start, href)) = link_start.take() {
+            links.push((start, para.text.chars().count(), href));
+        }
         // [#3494] char_count 는 문단 종결자를 포함한다 (model/paragraph.rs:1042).
         para.char_count = para.text.encode_utf16().count() as u32 + 1;
         para.char_offsets = para
@@ -163,6 +182,9 @@ impl DocumentCore {
             para.ctrl_data_records.push(None);
             para.control_mask |= 0x0000_0800;
             para.has_para_text = true;
+        }
+        for (start, end, href) in links {
+            let _ = crate::document_core::hyperlink::imported_html_hyperlink(para, start, end, &href);
         }
     }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tutorialDock, clippedRect } from '../web/tutorial-layout.js';
+import { tutorialDock, clippedRect, fitTutorialCard, tutorialInlineHost } from '../web/tutorial-layout.js';
 import { shapeDialog, proposalControl } from '../web/tutorial-targets.js';
 
 test('PC 안내는 중앙에 배치하고 내용 높이를 제한한다', () => {
@@ -49,6 +49,39 @@ test('모바일은 편집기 아래에 배치하되 입력창을 피하고 소�
   assert.equal(clippedRect({ x: 1600, y: 40, w: 100, h: 40 }, phone), null);
   const stacked = tutorialDock({ x:0,y:0,w:900,h:524 }, { x:0,y:50,w:900,h:315 });
   assert.ok(stacked.y+stacked.h<=353,'아래에 열린 AI 패널을 안내창으로 가리지 않는다');
+});
+
+test('복사할 때는 오른쪽 여백에 맞춰 카드 폭을 줄이고, 여백이 없어도 문서 중앙은 비운다', () => {
+  const wide = { x: 0, y: 0, w: 1440, h: 900 };
+  const editor = { x: 0, y: 40, w: 1080, h: 860 };
+  const card = tutorialDock(wide, editor, false, { height: 187, avoid: editor, target: editor });
+  assert.equal(clippedRect(card, editor), null);
+  assert.ok(card.w >= 320 && card.x + card.w <= wide.w - 12);
+
+  const single = { ...wide, w: 1080 };
+  const edge = tutorialDock(single, editor, false, { height: 187, avoid: editor, target: editor });
+  const documentCenter = { x: 500, y: 430, w: 80, h: 80 };
+  assert.equal(clippedRect(edge, documentCenter), null);
+  assert.deepEqual(tutorialDock(single, editor, false, { height: 187, avoid: editor, target: null }), edge);
+});
+
+test('작업 창과 강조 버튼이 서로 다른 자리에 있어도 두 곳 모두 피한다', () => {
+  const view = { x: 0, y: 0, w: 1300, h: 800 };
+  const dialog = { x: 370, y: 230, w: 560, h: 420 };
+  const target = { x: 615, y: 657, w: 70, h: 42 };
+  const card = tutorialDock(view, null, false, { height: 130, avoid: dialog, target });
+  assert.equal(clippedRect(card, dialog), null);
+  assert.equal(clippedRect(card, target), null);
+});
+
+test('좁은 화면에서는 현재 단계의 작업 창만 사용하고, 옮긴 카드는 가시 화면 안에 둔다', () => {
+  const composer = { element: 'composer', rect: { x: 15, y: 333, w: 360, h: 325 } };
+  const reply = { element: 'reply', rect: { x: 22, y: 550, w: 355, h: 200 } };
+  const editor = { x: 0, y: 52, w: 390, h: 500 };
+  assert.equal(tutorialInlineHost([composer, reply], { open: editor, target: { x: 30, y: 420, w: 30, h: 30 } }), null);
+  assert.equal(tutorialInlineHost([composer, reply], { open: reply.rect, target: { x: 80, y: 620, w: 50, h: 35 } }), 'reply');
+  assert.equal(tutorialInlineHost([composer], { open: null, target: null }), null);
+  assert.deepEqual(fitTutorialCard({ x: 700, y: -90 }, { w: 240, h: 130 }, { x: 30, y: 110, w: 330, h: 300 }), { x: 108, y: 122 });
 });
 
 test('글자·문단 모양 창은 종류와 실제 열림을 구분한다', () => {

@@ -83,7 +83,7 @@ fn current_rows_with_storage<S: crate::storage::Storage>(
         };
         let mut frame = box_.frame(top);
         let rows = crate::storage::optional(
-            line_breaking::layout_paragraph_in_frame_with_storage(
+            line_breaking::build_line::fill_frame( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 &input, &mut frame, styles, dpi, storage,
             ),
             failure,

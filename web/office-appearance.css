@@ -1,0 +1,155 @@
+/* 문서 탭, 문서함, 독립적으로 여는 안내 화면이 같은 색상 설정을 사용한다. */
+:root {
+  color-scheme: light;
+  --office-chrome: #e7e6ec;
+  --office-tab-ink: #4f4c5a;
+  --office-divider: #bdbbc6;
+  --office-hover: #dbd9e3;
+  --office-brand: #6949a1;
+  --office-menu-surface: #f5f5f5;
+  --office-label-size: 9.75pt;
+  --surface-muted: #f3f4f7;
+  --surface-hover: #eef0f5;
+  --on-accent: #fff;
+}
+
+@media screen {
+  :root[data-office-theme="dark"] {
+    color-scheme: dark;
+    --office-chrome: #191b21;
+    --office-tab-ink: #c3c5cf;
+    --office-divider: #4a4b55;
+    --office-hover: #353740;
+    --office-brand: #c9b1f3;
+    --office-menu-surface: #2b3037;
+    --bg: #1b1d23;
+    --panel: #252830;
+    --surface-muted: #2b2e37;
+    --surface-hover: #343842;
+    --line: #454852;
+    --line-soft: #383b45;
+    --text: #ececf2;
+    --muted: #b2b4c2;
+    --accent: #a4c5ff;
+    --accent-soft: #293954;
+    --on-accent: #152032;
+    --button-hover: #c1d7ff;
+    --ai-hover: #e0d0fa;
+    --danger-hover: #ffc5cc;
+    --ok: #91dbac;
+    --ok-soft: #203d31;
+    --warn: #efc387;
+    --warn-soft: #413325;
+    --danger: #ffadb7;
+    --danger-soft: #442a32;
+    --ins: var(--accent);
+    --del: var(--danger);
+    --ins-bg: var(--accent-soft);
+    --ins-underline: currentColor;
+    --del-bg: var(--danger-soft);
+    --format-bg: #302e3a;
+    --format-line: #9583b7;
+    --wait: #f2b4ba;
+    --wait-soft: #3c2b33;
+    --wait-line: #704451;
+    --late: #ffc2c8;
+    --late-soft: #4c2b34;
+    --late-line: #985764;
+    --ai: #cfbaf6;
+    --ai-soft: #373047;
+    --run-blue-rgb: 101, 125, 167;
+    --run-purple-rgb: 145, 129, 173;
+    --run-pink-rgb: 170, 126, 152;
+    --run-flow-mid: #80759c;
+    --run-halo-rgb: var(--run-purple-rgb);
+    --memo: #f4cc78;
+    --memo-soft: #403825;
+    --prop: #f0b378;
+    --teal: #87d7ca;
+    --canvas: #1b1d23;
+    --shadow: 0 1px 3px #0003;
+    --shadow-lg: 0 12px 36px #0005, 0 2px 6px #0003;
+    /* 시작 안내와 사용 설명서의 별도 스타일에서도 같은 표면을 쓴다. */
+    --ink: var(--text);
+    --surface: var(--panel);
+    --paper: var(--panel);
+    --tint: var(--ai-soft);
+    --accent-hover: #dbcbfa;
+  }
+  :root[data-office-theme="dark"] :is(input, textarea)::placeholder { color: var(--muted); opacity: .85; }
+  /* 문서에 지정한 색은 툴팁에 보존하고 미리보기만 어두운 바탕에서 읽을 수 있게 조정한다. */
+  :root[data-office-theme="dark"] .format-run {
+    color: var(--text);
+    color: color-mix(in srgb, var(--run-ink, var(--text)) 20%, var(--text));
+    background-color: transparent;
+    background-color: color-mix(in srgb, var(--run-shade, var(--format-bg)) 12%, var(--format-bg));
+  }
+  :root[data-office-theme="dark"] :is(.entry-page, .listpage) {
+    --entry-bg: var(--bg);
+    --entry-accent: var(--office-brand);
+    --entry-hover: #dccbf8;
+    --entry-tint: var(--ai-soft);
+  }
+}
+
+office-theme-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--office-tab-ink);
+}
+office-theme-picker > svg {
+  pointer-events: none;
+  position: absolute;
+  inset-inline-start: 8px;
+  width: 16px;
+  height: 16px;
+}
+office-theme-picker > svg > * { display: none; }
+:root[data-office-theme-mode="light"] .theme-light,
+:root[data-office-theme-mode="dark"] .theme-dark,
+:root[data-office-theme-mode="system"] .theme-system { display: block; }
+office-theme-picker::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 10px;
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+  pointer-events: none;
+}
+office-theme-picker > select {
+  appearance: none;
+  box-sizing: border-box;
+  width: auto;
+  max-width: none;
+  height: 30px;
+  padding: 0 24px 0 30px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: var(--office-label-size);
+  cursor: pointer;
+}
+office-theme-picker > select:hover { background: var(--office-hover); }
+office-theme-picker > select:focus-visible { outline: 2px solid var(--office-brand); outline-offset: -2px; box-shadow: none; }
+office-theme-picker > select > option { color: var(--text, var(--ink)); background: var(--panel, var(--paper, var(--surface))); }
+office-theme-picker > svg, office-theme-picker::after { z-index: 1; }
+.welcome-header office-theme-picker { margin-inline-start: auto; }
+@media (max-width: 950px) {
+  office-theme-picker > select { width: 38px; padding-inline: 0; color: transparent; }
+  office-theme-picker > svg { inset-inline-start: 5px; }
+  office-theme-picker::after { inset-inline-end: 6px; }
+}
+@media (forced-colors: active) {
+  office-theme-picker > select { appearance: auto; width: auto; padding-inline: 3px; color: ButtonText; }
+  office-theme-picker > svg, office-theme-picker::after { display: none; }
+}
+@media print { office-theme-picker { display: none; } }
+

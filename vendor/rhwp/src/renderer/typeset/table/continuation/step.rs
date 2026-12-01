@@ -1,8 +1,10 @@
 //! 표 도메인 조정. 기존 평가·상태 쓰기 순서를 보존한다.
 
 use crate::renderer::typeset::{
-    paragraph, table, BlockTableContinuationContext, BlockTableContinuationSource,
-    Issue2424TypesetProfile, TypesetEngine, TypesetState,
+    paragraph, table, BlockTableContinuationContext, BlockTableContinuationPreparedState,
+    BlockTableContinuationSource, ComposedParagraph, Control, Issue2424TypesetProfile,
+    MeasuredTable, Paragraph, QueuedTableContinuation, QueuedTableContinuationMode,
+    ResolvedStyleSet, TypesetEngine, TypesetState,
 };
 
 use super::fragment::FragmentProfile;
@@ -17,19 +19,16 @@ impl TypesetEngine {
         let para_idx = source.para_index;
         let ctrl_idx = source.control_index;
         let row_count = continuation_context.prepared.row_count;
-        let _geometry_rows = continuation_context
-            .prepared
-            .layout_engine
-            .table_rows_scope(source.row_geometry_table);
-        let _host_rows = continuation_context
-            .prepared
-            .layout_engine
-            .table_rows_scope(source.table);
         // [#2424 Stage C] Native caller는 step을 동기 drain한다. 각 step은 budget만큼의
         // fragment만 처리하며 cursor와 shadow page-flow state는 context에 남는다.
-        while !continuation_context.is_complete() {
-            self.step_block_table_continuation(&mut continuation_context, source);
+        // [hwpx-cowork] 2026-11-27 R8T15 Q2·Q3: 통째 대기 표는 이 단/쪽에 조각을 놓지 않고 바로 대기열로.
+        if continuation_context.yield_before_first && continuation_context.yield_mode.is_some() {
+            continuation_context.yield_before_first = false;
+            continuation_context.yielded = true;
         }
+        // [hwpx-cowork] 동기 조판도 같은 단 채우기에서 조각을 낸다. 다음 쪽 대기열 넣기 대기열로
+        // 양보한 조각은 한 번 멈춰 아래에서 원래 단/쪽 주소와 함께 보관한다.
+        self.advance_table_columns(&mut continuation_context, source, usize::MAX, true);
         if std::env::var("RHWP_2424_PROFILE").is_ok_and(|value| !value.is_empty() && value != "0") {
             eprintln!(
                 "RHWP_2424_CONTINUATION_CURSOR section={} para={} control={} fragments={} steps={} budget={} final_row={} rows={}",
@@ -43,7 +42,126 @@ impl TypesetEngine {
                 row_count,
             );
         }
+        let queued = if continuation_context.yielded && !continuation_context.is_complete() {
+            let origin_column = (
+                continuation_context.flow_state.pages.len(),
+                continuation_context.flow_state.current_column,
+            );
+            continuation_context.yield_mode.map(|mode| QueuedTableContinuation {
+                para_index: para_idx,
+                control_index: ctrl_idx,
+                cursor: continuation_context.cursor.clone(),
+                prepared: continuation_context.prepared.data.clone(),
+                mode,
+                origin_column,
+            })
+        } else {
+            None
+        };
         *st = continuation_context.into_flow_state();
+        if let Some(entry) = queued {
+            st.enqueue_table_continuation(entry);
+        }
+    }
+
+    /// [hwpx-cowork] 2026-11-27 G2: 다음 쪽(단) 대기열(단 처음, 첫 줄보다 먼저)에
+    /// 보관된 표 이어 놓기 조각을 현재 단/쪽에 한 조각씩 놓는다. 조각이 더 남으면 새 단/쪽 기준으로
+    /// 다시 대기열에 돌려놓는다.
+    pub(in crate::renderer::typeset) fn drain_queued_table_continuations_for_current_column(
+        &self,
+        st: &mut TypesetState,
+        paragraphs: &[Paragraph],
+        composed: &[ComposedParagraph],
+        styles: &ResolvedStyleSet,
+        measured_tables: &[MeasuredTable],
+    ) {
+        let ready = st.take_ready_table_continuations();
+        if ready.is_empty() {
+            return;
+        }
+        for entry in ready {
+            let Some(para) = paragraphs.get(entry.para_index) else {
+                continue;
+            };
+            let Some(Control::Table(table)) = para.controls.get(entry.control_index) else {
+                continue;
+            };
+            let Some(mt) = measured_tables.iter().find(|measured| {
+                measured.para_index == entry.para_index
+                    && measured.control_index == entry.control_index
+            }) else {
+                continue;
+            };
+            //
+            if entry.mode == QueuedTableContinuationMode::DeferredTableBreak
+                && entry.cursor.fragments_emitted == 0
+                && crate::renderer::typeset::controls::object_place::queued_table_pushed_at_column_top(
+                    st,
+                    para,
+                    entry.para_index,
+                    entry.control_index,
+                    table,
+                    mt.total_height,
+                    styles,
+                    self.dpi,
+                )
+            {
+                let origin_column = (st.pages.len(), st.current_column);
+                st.enqueue_table_continuation(QueuedTableContinuation { origin_column, ..entry });
+                continue;
+            }
+            let row_geometry_table = mt.row_geometry_table(table);
+            let layout_engine = crate::renderer::layout::LayoutEngine::new(self.dpi);
+            self.prime_section_cell_context(&layout_engine);
+            layout_engine.set_layout_profile(st.profile);
+            layout_engine.prime_column_layout_env(&st.layout);
+            layout_engine
+                .set_render_normalization_overlay(std::sync::Arc::clone(&self.render_normalization));
+            layout_engine.set_cell_compose_memo(self.cell_compose_memo.clone());
+            layout_engine.remember_stored_frame_rows(
+                row_geometry_table,
+                &entry.prepared.whole_row_fit_heights,
+            );
+            let prepared = BlockTableContinuationPreparedState {
+                data: entry.prepared,
+                layout_engine,
+            };
+            let source = BlockTableContinuationSource {
+                para_index: entry.para_index,
+                control_index: entry.control_index,
+                paragraph: para,
+                paragraphs_all: paragraphs,
+                composed_all: composed,
+                table,
+                row_geometry_table,
+                measured_table: mt,
+                styles,
+            };
+            let placeholder = st.transfer_placeholder();
+            let flow_state = std::mem::replace(st, placeholder);
+            let mut context = BlockTableContinuationContext::new(1, prepared, flow_state);
+            context.cursor = entry.cursor;
+            context.yield_mode = Some(entry.mode);
+            // [hwpx-cowork] 대기 개체 먼저 놓기의 대기열을 꺼낸 현재 단에서 한 조각만 낸다.
+            self.step_block_table_continuation(&mut context, source);
+            let re_queued = if !context.is_complete() {
+                let origin_column = (context.flow_state.pages.len(), context.flow_state.current_column);
+                Some(QueuedTableContinuation {
+                    para_index: entry.para_index,
+                    control_index: entry.control_index,
+                    cursor: context.cursor.clone(),
+                    prepared: context.prepared.data.clone(),
+                    mode: entry.mode,
+                    origin_column,
+                })
+            } else {
+                None
+            };
+            *st = context.into_flow_state();
+            if let Some(next_entry) = re_queued {
+                st.enqueue_table_continuation(next_entry);
+            }
+        }
     }
 
     pub(in crate::renderer::typeset) fn step_block_table_continuation(
@@ -52,6 +170,8 @@ impl TypesetEngine {
         source: BlockTableContinuationSource<'_>,
     ) {
         let para_idx = source.para_index;
+        crate::renderer::layout_trace_log::table_stage("fragment", continuation_context.flow_state.section_index,
+            continuation_context.flow_state.pages.len().saturating_sub(1), para_idx);
         let ctrl_idx = source.control_index;
         let para = source.paragraph;
         let table = source.table;
@@ -82,6 +202,7 @@ impl TypesetEngine {
             scan: (std::time::Duration::ZERO, 0),
             refit: (std::time::Duration::ZERO, 0),
         };
+        let yield_mode = continuation_context.yield_mode;
         continuation_context.step(|prepared, st, continuation| {
             self.step_block_table_fragment(
                 prepared,
@@ -89,12 +210,18 @@ impl TypesetEngine {
                 continuation,
                 source,
                 row_cursor_is_nested,
+                yield_mode,
                 &mut profile,
             )
         });
         if continuation_context.is_complete() {
             if let Some(tail) = continuation_context.prepared.computed_host_tail.take() {
                 let st = &mut continuation_context.flow_state;
+                // [hwpx-cowork] 2026-11-30 K9e ②: 끝 조각이 이 문단의 글줄을 줄 짓기 틀 길에 맡겼으면(`frame_host_line_owed` — 문단 개체 고리
+                // 끝 들머리가 지음) 계산 host 꼬리를 여기서 또 내지 않는다(이중 금지 — line_build 글줄은 한 번).
+                if st.frame_host_line_owed(para_idx) {
+                    drop(tail);
+                } else {
                 let fmt = &tail.paragraph;
                 let range = tail.first_line..fmt.line_count();
                 let fit = fmt.line_content_height(range.clone(), 0.0);
@@ -109,6 +236,7 @@ impl TypesetEngine {
                 });
                 st.advance_flow_by(fmt.line_advances_sum(range) + fmt.spacing_after);
                 st.record_stored_paragraph_flow_end(para_idx, st.current_height);
+                }
             }
         }
         if let Some(started) = issue2424_step_started {

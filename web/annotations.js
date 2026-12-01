@@ -22,7 +22,22 @@ function containerKey(p) {
  * 엔진 문단 목록으로 만든 geo(rhwp 지도가 없을 때).
  * @param paragraphs [{ ref, text, parent?, cell?, container?, where? }] — 최종본 글
  */
+// 같은 문단 목록(같은 배열)이면 geo 를 다시 만들지 않는다(2026-11-24 문서 열기 속도): 강조를 다시 보낼 때마다(buildAnnotations) 모든 문단을
+// 훑어 새로 만들었다 — 3만 문단 문서에서 한 번에 75ms 안팎. 문단 목록은 통째로만 바뀐다(같은 배열에 문단을 넣고 빼지 않는다 —
+// web/rail.js geoOf 와 같은 약속). 문단의 글(text)은 기억하지 않고 물을 때 읽는다.
+// Vue 프록시로 받으면 원본 배열로 훑는다(프록시를 거치면 문단마다 프록시가 생겨 몇 배 느리다). 이 모듈은 Vue 를 부르지 않는다(__v_raw 만 본다)
+const geoMemo = new WeakMap();
+const rawList = (x) => (x && typeof x === 'object' && x.__v_raw) || x;
+
 export function paragraphGeo(paragraphs) {
+  const list = rawList(paragraphs);
+  if (!Array.isArray(list)) return buildParagraphGeo(list);
+  let geo = geoMemo.get(list);
+  if (!geo) { geo = buildParagraphGeo(list); geoMemo.set(list, geo); }
+  return geo;
+}
+
+function buildParagraphGeo(paragraphs) {
   const byRef = new Map(); const keyOf = new Map(); const groups = new Map();
   for (const p of arr(paragraphs)) {
     if (!p || typeof p.ref !== 'string' || byRef.has(p.ref) || p.where === '메모') continue;

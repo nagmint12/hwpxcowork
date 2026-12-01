@@ -158,8 +158,13 @@ export function coworkSerifFamily(name: string): boolean {
     || getWebFontSupplySnapshot(fontName).status === 'loaded'
     || options.includeUnconfirmedOriginal === true;
   if (!originalAvailable) {
-    // 명조·바탕 계열은 번들 Noto Serif KR(적재됐을 때), 그 밖은 Noto Sans KR. 글자 자리·폭은 엔진이 잡으므로 줄 나눔은 그대로다.
-    if (coworkSerifFamily(fontName) && getWebFontSupplySnapshot('Noto Serif KR').status === 'loaded') {
+    // 명조·바탕 계열은 번들 Noto Serif KR, 그 밖은 Noto Sans KR. 글자 자리·폭은 엔진이 잡으므로 줄 나눔은 그대로다.
+    // [hwpx-cowork] 2026-11-27: 명조 계열은 Noto Serif KR 의 적재 여부와 관계없이 명조 후보를 준다. 예전에는 Noto Serif KR 이
+    // 'loaded' 일 때만 명조였고, 아니면 Noto Sans KR(고딕)로 칠했다. 운영 번들은 CDN 글꼴을 꺼서 함초롬바탕의 웹 공급원이 없다.
+    // 그래서 함초롬바탕이 설치 글꼴로 확정되지 않은 PC(로컬 글꼴 권한을 허용하지 않은 시험 PC)에서 Noto Serif KR 파일 요청이 실패하면
+    // 함초롬바탕 본문이 고딕으로 보였다(운영 문서 mwy9ont77526ec, 사용자 결정 A 안 — artifacts/font-mwy9-20261127/STATUS.md).
+    // 적재 전·실패 때는 뒤의 'serif'(브라우저 명조 — 한국어 Windows 에서는 바탕)로 칠하고, 적재된 뒤에는 Noto Serif KR 로 칠한다.
+    if (coworkSerifFamily(fontName)) {
       return {
         candidates: ['Noto Serif KR', 'serif'],
         ruleIds: ['cowork.noto-serif-kr-fallback'],

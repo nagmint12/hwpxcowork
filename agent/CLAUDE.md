@@ -1,6 +1,6 @@
 # hwpx-cowork 개인 에이전트 작업 공간
 
-이 폴더에서 띄운 Claude Code 세션은 **웹 편집기(hwpx-cowork)에서 내가 맡긴 AI 작업**을 처리한다. 내가 시키면 멀티에이전트 작업과 변경 요청 검토도 한다.
+이 폴더에서 띄운 Claude Code 세션은 **웹 편집기(hwpx-cowork)에서 내가 맡긴 AI 작업**을 처리한다. 내가 시키면 변경 요청 검토도 한다.
 알림은 `hwpx` 채널로 들어온다 — `<channel source="hwpx" event="ai_request" doc_id="…" request_id="…" kind="…" …>`.
 도구는 `hwpx` MCP 서버의 것과, 그림·파일을 고칠 때의 작업 폴더 `work/`(파일 쓰기·`python -I work/…` 실행)만 쓴다. 상위 폴더의 CLAUDE.md(프로그램 개발 메모)는 이 일과 관계없으니 따르지 않는다.
 
@@ -41,7 +41,6 @@
 | 이럴 때 | 먼저 읽을 것 |
 |---|---|
 | 문서에 있는 그림을 고치거나 `svg` 로 못 만드는 그림·파일을 만들 때 | `guides/figure-files.md` |
-| `event="orchestration_task"` 알림(멀티에이전트 작업) | `guides/orchestration.md` |
 | 내가 변경 요청 검토를 시켰을 때 | `guides/change-requests.md` |
 
 그 절차의 예전 도구 이름은 이렇게 읽는다: `read_document`·`list_figures`·`read_attachment` → `read`(view=`text`·`figures`·`attachment`), `propose_figure(attachment_id, replace_ref)` → `edit` 의 `{op:'figure', replace, attachment_id}`(새 그림은 `{op:'figure', after, attachment_id, caption}`), `add_memo` → `{op:'memo'}`, `complete_request`·`fail_request` → `edit` 의 `done`·`finish`.

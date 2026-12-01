@@ -1,7 +1,5 @@
 //! 읽기 전용 단/배제 영역에서 inline 배치 후보를 계산한다. 페이지 상태는 변경하지 않는다.
 
-use std::collections::BTreeMap;
-
 use crate::model::paragraph::Paragraph;
 use crate::renderer::float_placement::ObjectPlacementFrame;
 use crate::renderer::height_measurer::MeasuredTable;
@@ -17,10 +15,26 @@ pub(in crate::renderer::typeset) struct InlineFlowInput<'a> {
     pub page_width: f64,
     pub page_height: f64,
     pub start: f64,
-    pub exclusions: Option<&'a BTreeMap<(usize, usize), FrameExclusion>>,
+    /// [hwpx-cowork] R4A: 쪽 배치 목록 — 줄 조각 배제와 겹침 피하기의 단일 출처.
+    pub exclusions: Option<&'a crate::renderer::page_placement_list::PagePlacementList>,
     pub visible_float_exclusions: Option<&'a [super::super::VisibleFloatExclusion]>,
+    /// [hwpx-cowork] 2026-11-26 R4P3: 이 단의 쪽·종이 기준 자리차지 띠(앵커 문단 자기 줄까지 줄마다 피함).
+    pub page_bands: Option<&'a [super::super::VisibleFloatExclusion]>,
     /// [#8282] 증언 없는 앞 어울림 개체를 피하도록 저장 줄 있는 본문도 재조판한다.
     pub reflow_stored_text: bool,
+    /// [hwpx-cowork] 2026-11-26 R6C: 구역 줄 격자(HU, 0 = 없음) — 줄마다 줄 간격·격자 셈(`grid::line_cell`).
+    pub line_grid: i32,
+    /// [hwpx-cowork] 2026-11-26 R6B: 저장 줄 있는 표 문단의 자기 떠 있는 개체 host 계획(줄은 부른 쪽이 저장 줄과 견줌).
+    pub stored_float_host: bool,
+    /// [hwpx-cowork] 2026-11-27 개체: 되감기가 앞 단에 남긴 자기 개체(`InlineFlowFrame::left_behind`).
+    pub left_behind: Vec<usize>,
+    /// [hwpx-cowork] 2026-11-27 개체 조각 2b-1: 표 문단 진입이 빈 앵커 + 개체 하나 문단을 계획에 맡김(`InlineFlowFrame::empty_anchor_host`).
+    pub empty_anchor_host: bool,
+    /// [hwpx-cowork] 2026-11-30 K9e (B): 개체는 이미 놓였고 글줄만 짓는다(`inline_flow::plan_host_text_rows_with_storage`).
+    pub host_text_only: bool,
+    /// [hwpx-cowork] 2026-11-30 K9e (A)·개체: 본문 제한 개체 들어감 검사의 한계 늘림 몫(px — 쪽 배치의 꼬리말 영역 높이).
+    /// 늘림을 쓸지(extendVertLimitToPageMargins)는 계획이 호환 옵션으로 가른다(`TypesetState::object_limit_extension_px`).
+    pub footer_area_height: f64,
 }
 
 pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::Storage>(
@@ -32,10 +46,14 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
     dpi: f64,
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
-    let mut exclusions: Vec<_> = if let Some(exclusions) = input.exclusions {
-        storage.collect(exclusions.values().cloned())?
+    let mut exclusions: Vec<_> = if let Some(list) = input.exclusions {
+        storage.collect(list.line_exclusions())?
     } else {
         Vec::new()
+    };
+    let placed = match input.exclusions {
+        Some(list) => crate::storage::try_clone(list, storage)?,
+        None => Default::default(),
     };
     if let Some(zones) = input.visible_float_exclusions {
         storage.extend(
@@ -52,6 +70,20 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
                 }),
         )?;
     }
+    // [hwpx-cowork] 2026-11-26 R4P3: 쪽·종이 기준 자리차지 띠는 앵커 문단 자기 줄도 막는다(띠는 앵커 첫 줄 전에 놓인다).
+    // 띠에 걸린 줄은 띠 아래끝으로(자리차지 — 단 전폭).
+    if let Some(bands) = input.page_bands {
+        storage.extend(
+            &mut exclusions,
+            bands.iter().map(|zone| FrameExclusion {
+                horizontal: crate::renderer::px_to_hwpunit(input.column.x, dpi)
+                    ..crate::renderer::px_to_hwpunit(input.column.x + input.column.width, dpi),
+                vertical: crate::renderer::px_to_hwpunit(input.column.y + zone.top, dpi)
+                    ..crate::renderer::px_to_hwpunit(input.column.y + zone.bottom, dpi),
+                policy: FrameExclusionPolicy::BothSides,
+            }),
+        )?;
+    }
 
     build_in_frame_with_storage(
         inline_flow::InlineFlowFrame {
@@ -61,7 +93,17 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
             page_height: input.page_height,
             start: input.start,
             reflow_stored_text: input.reflow_stored_text,
+            stored_float_host: input.stored_float_host,
             exclusions,
+            placed,
+            line_grid: input.line_grid,
+            left_behind: input.left_behind,
+            empty_anchor_host: input.empty_anchor_host,
+            host_text_only: input.host_text_only,
+            object_limit_extension_hu: crate::renderer::px_to_hwpunit(
+                super::super::TypesetState::object_limit_extension_px(input.footer_area_height, styles),
+                dpi,
+            ),
         },
         para,
         para_index,
@@ -148,6 +190,7 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
         None
     };
     let mut exclusions = input.exclusions;
+    let placed = input.placed;
     let frame = ObjectPlacementFrame {
         container: &container,
         column: &column,
@@ -156,6 +199,7 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
         paragraph_y: column.y + input.start,
         alignment: style.alignment,
         dpi,
+        extend_vert_limit: styles.flow_options.extend_vert_limit,
     };
     // 쪽·종이 기준 표는 앵커 줄의 y와 독립적인 상자다. 같은 문단의
     // 줄 구성도 이 프레임의 배제 영역을 소비하며 paint는 아래 확정 좌표를 쓴다.
@@ -166,16 +210,42 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
             }
         }
     }
+    if input.host_text_only {
+        // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 글줄만 짓는 계획도 다른 계획처럼 단 상대 좌표로 돌려준다(`relative_to` — 빠지면 줄이 단 위끝만큼
+        // 아래로 그려지고 흐름 끝도 그만큼 밀린다: k9eb-1 r6b3 51 줄 21773 = 11858 + 본문 위 9915).
+        let Some(mut plan) =
+            inline_flow::plan_host_text_rows_with_storage(para, styles, &frame, &exclusions, input.line_grid, storage)?
+        else {
+            return Ok(None);
+        };
+        plan.relative_to(column.x, column.y);
+        return Ok(Some(plan));
+    }
     let plan = if inline_flow::supports_plain_text(para)
-        || (input.reflow_stored_text && inline_flow::supports_stored_plain_text(para))
+        || (input.reflow_stored_text
+            && (inline_flow::supports_stored_plain_text(para) || inline_flow::supports_stored_layered_text(para)))
     {
-        inline_flow::plan_plain_text_with_storage(para, styles, &frame, &exclusions, storage)?
-    } else if inline_flow::supports_square_float_host(para) {
-        inline_flow::plan_square_float_host_with_storage(
+        // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 글 계획도 구역 줄 격자로(그림 줄 계획과 같은 값).
+        inline_flow::plan_plain_text_with_storage(para, styles, &frame, &exclusions, input.line_grid, storage)?
+    } else if inline_flow::supports_float_host(para)
+        || (input.stored_float_host
+            && (inline_flow::supports_stored_topbottom_float_host(para) || inline_flow::supports_stored_float_host(para)))
+        || (input.empty_anchor_host && inline_flow::empty_anchor_single_float(para))
+    {
+        // [hwpx-cowork] 2026-11-26 R4P2: 자기 떠 있는 개체 host(어울림 + 앵커 줄을 덮는 자리차지) — 줄 고리 차례.
+        inline_flow::plan_float_host_with_storage(
             para,
+            para_index,
             styles,
+            tables,
             &frame,
             &exclusions,
+            &placed,
+            input.stored_float_host,
+            &input.left_behind,
+            input.empty_anchor_host,
+            input.object_limit_extension_hu,
+            input.line_grid, // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1)
             storage,
         )?
     } else {
@@ -186,6 +256,7 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
             tables,
             &frame,
             &exclusions,
+            input.line_grid,
             storage,
         )?
     };
@@ -200,6 +271,7 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
         tables,
         &frame,
         &exclusions,
+        input.line_grid,
         storage,
     )?
     else {

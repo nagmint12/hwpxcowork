@@ -108,7 +108,37 @@ impl LayoutEngine {
                         };
                         self.border_box_override
                             .set(Some((col_area.x, extended_width)));
-                        host_flow_end = Some(self.layout_partial_paragraph(
+                        // [hwpx-cowork] 2026-11-26 R8T2: 표 항목(`layout_table_item` 의 표 위 간격)이 문단 앞 간격을 이미
+                        // 흐름에 더했다(또는 앞 항목이 소비했다) — 어울림 띠의 host 첫 줄은 그 자리에서 시작하고 앞 간격을 다시
+                        // 받지 않는다(앞 간격은 첫 줄 y 에 한 번만). 한/글 2022 회귀 20261103 B·20261104 W 본문
+                        // tbl SQUARE top·mid·next 위간격 host 재저장본: 앵커 줄 = 문단 위 + 830(종전 + 1660 = 두 번).
+                        // 단 맨 위는 종전대로 문단 배치의 트림 규칙에 맡긴다.
+                        let spacing_before_in_flow = (table_y_start - col_area.y).abs() >= 1.0;
+                        // [hwpx-cowork] 2026-11-27 R8T4: 저장 줄 host 는 줄 자리를 저장 vpos 가 정한다 — 배치는 문단 위에서 그 거리를 잰다.
+                        // 저장 vpos 가 이미 앞 간격(또는 개체 아래로 밀린 자리)을 품으므로 기준은 문단 위다(표 항목이 흐름에 더한 앞 간격을
+                        // 빼 둔다). 한/글 2022 회귀 20261104 W 본문·다단 tbl SQUARE top·mid·next 위간격 재저장본: 앵커 줄 vpos = 표 끝
+                        // 53760·54326(줄이 개체 아래로 밀리면 앞 간격을 다시 받지 않음), 종전 + 830. 저장 줄 없는 host 는 종전대로.
+                        // 줄이 개체 아래로 밀릴 때만이다 — 옆 줄 조각이 없는 표(`para_table_pushes_host_line`)이고 앵커 줄이 표 위
+                        // 오프셋 안에 다 들지 않을 때(같은 회귀 offset-positive: 오프셋 2000 ≥ 줄 1100 → 줄은 표 앞 문단 위 + 830 그대로,
+                        // `synthetic_rowbreak_host_text_after_px` 와 같은 판정).
+                        let host_line_pushed_below_table = table_para.controls.iter().any(|control| {
+                            matches!(control, Control::Table(table)
+                                if !table.common.treat_as_char
+                                    && crate::renderer::float_placement::para_table_pushes_host_line(table_para, table)
+                                    && !table_para.line_segs.first().is_some_and(|seg| {
+                                        seg.line_height > 0 && seg.line_height <= table.common.vertical_offset as i32
+                                    }))
+                        });
+                        let host_text_y = if spacing_before_in_flow
+                            && host_line_pushed_below_table
+                            && table_para.line_segs.iter().any(|seg| {
+                                seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                            }) {
+                            table_y_start - host_para_style.map_or(0.0, |s| s.spacing_before.max(0.0))
+                        } else {
+                            table_y_start
+                        };
+                        host_flow_end = Some(self.layout_partial_paragraph_with_spacing_before(
                             tree,
                             col_node,
                             table_para,
@@ -117,15 +147,19 @@ impl LayoutEngine {
                             styles.hwp3_variant
                                 && self.endnote_para_source_for(table_para_index).is_none(),
                             &wrap_area,
-                            table_y_start,
-                            start_line,
-                            text_end_line,
+                            host_text_y,
+                            super::paragraph_layout::ParagraphLineRange::Partial {
+                                start: start_line,
+                                end: text_end_line,
+                            },
                             section_index,
                             table_para_index,
                             None,
                             Some(bin_data_content),
                             None, // 표 호스트 어울림 문단 — 별도 wrap_anchor 메커니즘
+                            spacing_before_in_flow.then_some(0.0),
                             Some(comp),
+                            false,
                         ));
                         self.border_box_override.set(prev_override);
                         // 어울림 문단은 항상 ↵ 표시 필요 — 부분 렌더링 시 is_para_end 강제 설정
@@ -142,11 +176,60 @@ impl LayoutEngine {
                     .map(|s| crate::renderer::hwpunit_to_px(s.line_height, self.dpi))
                     .unwrap_or(13.3);
                 let baseline = font_size * 0.8;
+                // [hwpx-cowork] 2026-12-01 K9e ③: 첫 줄 들여쓰기가 양수인 빈 앵커 어울림 표 host 의 앵커 줄은 빈 앵커 특례 없이 표 아래로
+                // 밀린다 — 표 바깥 상자 아래끝, 줄 왼쪽(전폭 줄). 자리차지 표 host 의 같은 판정(`layout.rs` 빈 host 표지 — 한/글 2022 실측:
+                // 들여쓰기 2000·500 → 표 아래, 0·내어쓰기·왼 여백 → 문단 위 폭 0)과 같은 판정 하나(`empty_anchor_line_stays` + 들여쓰기 > 0)를
+                // 읽는다. 한/글 2022 값 사용자 문서 mwmovzmt6fa5d2 구역 3 문단 158(어울림 표 37133 + 바깥 여백, 들여쓰기 1800):
+                // 앵커 줄 50862 = 표 아래끝(7740 + 43122), 폭 36848 ↔ 엔진 표 위끝 7740. 들여쓰기 0 인 꼴(mwu2xx1g9127bb 구역 3 문단 114:
+                // 한/글 문단 위 13680 폭 0)은 종전 자리 그대로 — 실측 범위 밖이라 옮기지 않는다. 흐름(뒤 문단)은 이미 한/글과 같다 — 표지만.
+                let pushed_below = table_para
+                    .controls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, control)| {
+                        matches!(control, Control::Table(table)
+                            if !table.common.treat_as_char
+                                && table.common.text_wrap == crate::model::shape::TextWrap::Square)
+                    })
+                    .filter(|(control_index, _)| {
+                        crate::renderer::line_pieces::empty_anchor_pushed_by_indent(table_para, *control_index, styles)
+                    })
+                    .and_then(|(control_index, _)| {
+                        col_node.children.iter().rev().find_map(|node| match &node.node_type {
+                            RenderNodeType::Table(table)
+                                if table.section_index == Some(section_index)
+                                    && table.para_index == Some(table_para_index)
+                                    && table.control_index == Some(control_index) =>
+                            {
+                                let Some(Control::Table(model)) = table_para.controls.get(control_index) else {
+                                    return None;
+                                };
+                                Some(
+                                    node.bbox.y
+                                        + node.bbox.height
+                                        + crate::renderer::hwpunit_to_px(model.outer_margin_bottom as i32, self.dpi),
+                                )
+                            }
+                            _ => None,
+                        })
+                    });
+                let (mark_x, mark_y) = match pushed_below {
+                    // 밀린 줄은 전폭 줄이라 첫 줄 들여쓰기 자리에서 시작한다.
+                    Some(bottom) => (col_area.x + host_margin_left + host_para_style.map_or(0.0, |style| style.indent.max(0.0)), bottom),
+                    None => (wrap_text_x, table_y_start),
+                };
                 let line_id = tree.next_id();
                 let line_node = RenderNode::new(
                     line_id,
-                    RenderNodeType::TextLine(TextLineNode::new(line_height, font_size)),
-                    BoundingBox::new(wrap_text_x, table_y_start, font_size, line_height),
+                    // [hwpx-cowork] 2026-11-30 K9e: 줄 마디도 그 TextRun 과 같은 구역·문단 번호를 싣는다 — 없으면 그리기 나무 pi=0 으로
+                    // 나가 편집기가 pi 로 문단을 찾는 길(커서·선택)이 엉뚱한 문단(0)을 본다(사용자 문서 mwoi74·mwoip).
+                    RenderNodeType::TextLine(TextLineNode::with_para(
+                        line_height,
+                        font_size,
+                        section_index,
+                        table_para_index,
+                    )),
+                    BoundingBox::new(mark_x, mark_y, font_size, line_height),
                 );
                 let run_id = tree.next_id();
                 let run_node = RenderNode::new(
@@ -161,9 +244,12 @@ impl LayoutEngine {
                         },
                         char_shape_id: None,
                         para_shape_id: None,
-                        section_index: None,
+                        // [hwpx-cowork] 2026-12-01 K9e: 런도 구역을 싣는다 — 없으면 그리기 나무에 pi 0 으로 나가고 누르기(hitTest)가
+                        // 이 빈 host 문단 줄을 못 찾아 앞 문단·옆 표 칸으로 간다(사용자 문서 mwmovzmt s3/114·127·158, mwybxih s0/1·2).
+                        section_index: Some(section_index),
                         para_index: Some(table_para_index),
-                        char_start: None,
+                        // 누르기(hitTest)는 글자 자리(char_start)가 있는 런만 모은다 — 빈 host 문단의 캐럿 자리 0.
+                        char_start: Some(0),
                         cell_context: None,
                         is_para_end: true,
                         is_line_break_end: false,
@@ -176,7 +262,7 @@ impl LayoutEngine {
                         layout_positions: None,
                         display_text: None,
                     }),
-                    BoundingBox::new(wrap_text_x, table_y_start, 0.0, line_height),
+                    BoundingBox::new(mark_x, mark_y, 0.0, line_height),
                 );
                 let mut line_container = line_node;
                 line_container.children.push(run_node);
@@ -278,7 +364,13 @@ impl LayoutEngine {
                 let line_id = tree.next_id();
                 let line_node = RenderNode::new(
                     line_id,
-                    RenderNodeType::TextLine(TextLineNode::new(line_height, font_size)),
+                    // [hwpx-cowork] 2026-11-30 K9e: 줄 마디도 그 TextRun 과 같은 문단 번호(위와 같음).
+                    RenderNodeType::TextLine(TextLineNode::with_para(
+                        line_height,
+                        font_size,
+                        section_index,
+                        wp.para_index,
+                    )),
                     BoundingBox::new(mark_x, para_y, font_size, line_height),
                 );
 
@@ -296,9 +388,12 @@ impl LayoutEngine {
                         },
                         char_shape_id: None,
                         para_shape_id: None,
-                        section_index: None,
+                        // [hwpx-cowork] 2026-12-01 K9e: 런도 구역을 싣는다 — 없으면 그리기 나무에 pi 0 으로 나가고 누르기(hitTest)가
+                        // 이 빈 host 문단 줄을 못 찾아 앞 문단·옆 표 칸으로 간다(사용자 문서 mwmovzmt s3/114·127·158, mwybxih s0/1·2).
+                        section_index: Some(section_index),
                         para_index: Some(wp.para_index),
-                        char_start: None,
+                        // 누르기(hitTest)는 글자 자리(char_start)가 있는 런만 모은다 — 빈 host 문단의 캐럿 자리 0.
+                        char_start: Some(0),
                         cell_context: None,
                         is_para_end: true,
                         is_line_break_end: false,

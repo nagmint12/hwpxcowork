@@ -162,6 +162,8 @@ pub(super) fn cell_para_shape_affects_vpos(
         || before.margin_right != after.margin_right
         || before.indent != after.indent
         || (before.attr1 ^ after.attr1) & (0b111 << 5) != 0 // 영어·한글 줄나눔 단위
+        // [hwpx-cowork]. 글꼴 줄 높이를 바꾸면 이전 수직 사다리를 다시 쓸 수 없다.
+        || (before.attr1 ^ after.attr1) & (1 << 22) != 0
         || before.spacing_before != after.spacing_before
         || before.spacing_after != after.spacing_after
 }
@@ -1419,8 +1421,87 @@ impl DocumentCore {
         }
     }
 
+    /// [hwpx-cowork] 2026-11-28 칸 문단 하나의 글자 모양을 바꿔 건다(종전 `apply_char_format_in_cell_native` 의 가운데를 그대로
+    /// 옮김 — 표 칸 범위 서식 `range_format::cells` 도 이것을 부른다). `reflow` 면 줄을 다시 나누고 vpos 사다리 표시를 단다.
+    pub(crate) fn map_cell_char_shapes_for_format(
+        &mut self,
+        (sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx): (usize, usize, usize, usize, usize),
+        start_offset: usize,
+        end_offset: usize,
+        ids: &std::collections::HashMap<u32, u32>,
+        reflow: bool,
+    ) -> Result<(), HwpError> {
+        // 셀 문단에 범위 적용
+        let cell_para = self.get_cell_paragraph_mut(
+            sec_idx,
+            parent_para_idx,
+            control_idx,
+            cell_idx,
+            cell_para_idx,
+        )?;
+        cell_para.try_map_char_shape_range(start_offset, end_offset, |id| {
+            ids.get(&id)
+                .copied()
+                .ok_or_else(|| HwpError::RenderError(format!("글자 모양 변환 ID {id} 누락")))
+        })?;
+
+        // 텍스트 폭/높이에 영향을 주는 글자 모양 변경 시 셀 내 LineSeg 재계산.
+        //
+        // [자체 발견] 예전에는 여기서 페이지 본문 단(column) 폭을 셀 리플로우에 그대로
+        // 썼다 — 셀 폭은 보통 그 1/3~1/5 라 텍스트가 한 줄로 뭉쳐졌다 붙었다 하며 셀
+        // 경계를 넘어 그려졌다. 같은 파일의 undo 형제 set_char_shape_id_in_cell_native
+        // (:1219)는 이미 reflow_cell_paragraph 로 셀/글상자/캡션 폭을 올바르게 계산해서,
+        // 서식 적용(do)과 undo 사이에 눈에 보이는 비대칭이 있었다. 그 헬퍼로 통일한다.
+        if reflow {
+            self.reflow_cell_paragraph(
+                sec_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            );
+            // [#7265] 리플로우가 이 문단의 줄 수·높이를 바꿨으면 **후속 문단의 사다리도**
+            // 다시 세워야 한다. 종전에는 이 표시가 없어 글자 크기를 키우면 문단이 두 줄이
+            // 되는데 다음 문단은 옛 vpos 에 남아 글자가 포개졌다.
+            //
+            // #6639 가 문단모양 경로에 세운 지연 기구를 그대로 쓴다 — 저장 RowBreak
+            // 원점을 보존하고 배치 경계에서 조각마다 한 번만 돌기 때문이다. 여기서
+            // 곧바로 재계산하면 그 원점 보존 계약이 깨진다.
+            if let Ok(cell_para) = self.get_cell_paragraph_mut(
+                sec_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            ) {
+                cell_para.cell_format_vpos_dirty = true;
+            }
+        }
+        Ok(())
+    }
+
     /// 글자 서식 적용 (네이티브) — 셀 내 문단
+    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`)으로 — 높이가 바뀔 수 있어 중립이 아니다.
     pub fn apply_char_format_in_cell_native(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+        start_offset: usize,
+        end_offset: usize,
+        props_json: &str,
+    ) -> Result<String, HwpError> {
+        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), false, |doc| {
+            doc.apply_char_format_in_cell_apply(
+                sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, start_offset, end_offset, props_json,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_char_format_in_cell_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,
@@ -1438,7 +1519,7 @@ impl DocumentCore {
         }
 
         // 선택 안의 원본 모양 각각에 속성을 병합한다.
-        {
+        let ids = {
             let para = self
                 .get_cell_paragraph_ref(
                     sec_idx,
@@ -1449,55 +1530,19 @@ impl DocumentCore {
                 )
                 .ok_or_else(|| HwpError::RenderError("셀 문단을 찾을 수 없음".to_string()))?;
             let base_ids = para.char_shape_ids_in_range(start_offset, end_offset);
-            let ids = self.document.modified_char_shape_ids(base_ids, &mods);
-
-            // 셀 문단에 범위 적용
-            let cell_para = self.get_cell_paragraph_mut(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            )?;
-            cell_para.try_map_char_shape_range(start_offset, end_offset, |id| {
-                ids.get(&id)
-                    .copied()
-                    .ok_or_else(|| HwpError::RenderError(format!("글자 모양 변환 ID {id} 누락")))
-            })?;
-        }
-
-        // 텍스트 폭/높이에 영향을 주는 글자 모양 변경 시 셀 내 LineSeg 재계산.
-        //
-        // [자체 발견] 예전에는 여기서 페이지 본문 단(column) 폭을 셀 리플로우에 그대로
-        // 썼다 — 셀 폭은 보통 그 1/3~1/5 라 텍스트가 한 줄로 뭉쳐졌다 붙었다 하며 셀
-        // 경계를 넘어 그려졌다. 같은 파일의 undo 형제 set_char_shape_id_in_cell_native
-        // (:1219)는 이미 reflow_cell_paragraph 로 셀/글상자/캡션 폭을 올바르게 계산해서,
-        // 서식 적용(do)과 undo 사이에 눈에 보이는 비대칭이 있었다. 그 헬퍼로 통일한다.
-        if char_shape_mods_affect_text_flow(&mods) {
-            self.reflow_cell_paragraph(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            );
+            self.document.modified_char_shape_ids(base_ids, &mods)
+        };
+        // [hwpx-cowork] 2026-11-28 칸 문단 하나에 모양을 바꿔 거는 단계는 표 칸 범위 서식(`range_format::cells`)과 같은 함수다.
+        let flow = char_shape_mods_affect_text_flow(&mods);
+        self.map_cell_char_shapes_for_format(
+            (sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx),
+            start_offset,
+            end_offset,
+            &ids,
+            flow,
+        )?;
+        if flow {
             self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
-            // [#7265] 리플로우가 이 문단의 줄 수·높이를 바꿨으면 **후속 문단의 사다리도**
-            // 다시 세워야 한다. 종전에는 이 표시가 없어 글자 크기를 키우면 문단이 두 줄이
-            // 되는데 다음 문단은 옛 vpos 에 남아 글자가 포개졌다.
-            //
-            // #6639 가 문단모양 경로에 세운 지연 기구를 그대로 쓴다 — 저장 RowBreak
-            // 원점을 보존하고 배치 경계에서 조각마다 한 번만 돌기 때문이다. 여기서
-            // 곧바로 재계산하면 그 원점 보존 계약이 깨진다.
-            if let Ok(cell_para) = self.get_cell_paragraph_mut(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            ) {
-                cell_para.cell_format_vpos_dirty = true;
-            }
             self.pending_cell_format_vpos = true;
         }
 
@@ -1947,8 +1992,97 @@ impl DocumentCore {
         Ok("{\"ok\":true}".to_string())
     }
 
+    /// [hwpx-cowork] 2026-11-28 칸 문단 하나에 문단 서식의 새 모양을 건다(종전 `apply_para_format_in_cell_native` 의 가운데를
+    /// 그대로 옮김 — 표 칸 범위 서식 `range_format::cells` 도 이것을 부른다). 돌려주는 값 = vpos 사다리를 다시 세울지.
+    pub(crate) fn set_cell_para_shape_for_format(
+        &mut self,
+        (sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx): (usize, usize, usize, usize, usize),
+        new_id: u16,
+        reflow: bool,
+    ) -> Result<bool, HwpError> {
+        let base_id = self
+            .get_cell_paragraph_ref(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx)
+            .ok_or_else(|| HwpError::RenderError("셀 문단을 찾을 수 없음".to_string()))?
+            .para_shape_id;
+        let affects_vpos = self
+            .document
+            .doc_info
+            .para_shapes
+            .get(base_id as usize)
+            .is_none_or(|old| {
+                cell_para_shape_affects_vpos(
+                    old,
+                    &self.document.doc_info.para_shapes[new_id as usize],
+                )
+            });
+        let marker_changed = marker_shape_changed(
+            &self.document.doc_info.para_shapes[base_id as usize],
+            &self.document.doc_info.para_shapes[new_id as usize],
+        );
+        let (old_indent, new_indent) = self.para_shape_indents(base_id, new_id);
+        self.restamp_cell_format_origin(
+            (sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx),
+            base_id,
+            new_id,
+        )?;
+        {
+            let cell_para = self.get_cell_paragraph_mut(
+                sec_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            )?;
+            cell_para.para_shape_id = new_id;
+            restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
+            cell_para.cell_format_vpos_dirty |= affects_vpos;
+            if marker_changed {
+                cell_para.invalidate_layout_inputs();
+            }
+        }
+
+        // 줄바꿈에 영향을 주는 변경 시 셀 내 문단 LineSeg 재계산.
+        //
+        // [자체 발견] apply_char_format_in_cell_native 와 동일한 결함 — 페이지 본문 단 폭을
+        // 셀 리플로우에 썼다. undo 형제 set_cell_para_shape_id_native(:1538)는 이미
+        // reflow_cell_paragraph 를 쓴다. 그 헬퍼로 통일해 폭 계산과 dirty 마킹을 함께 맞춘다.
+        //
+        // [#4324] 게이트가 줄간격만 보고 여백/들여쓰기/줄나눔 단위를 놓쳤다 — 이 값들도
+        // reflow_cell_paragraph 가 계산하는 사용 가능 폭·토큰 경계에 실제로 쓰인다.
+        // para_shape_mods_affect_text_flow(:16 부근)로 판정을 통일한다.
+        if reflow {
+            self.reflow_cell_paragraph(
+                sec_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            );
+        }
+        Ok(affects_vpos)
+    }
+
     /// 문단 서식 적용 (네이티브) — 셀 내 문단
+    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`)으로 — 정렬만이면 중립(표 칸 범위 서식과 같은 판정).
     pub fn apply_para_format_in_cell_native(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+        props_json: &str,
+    ) -> Result<String, HwpError> {
+        let neutral = serde_json::from_str::<serde_json::Value>(props_json)
+            .ok()
+            .and_then(|v| v.as_object().map(|m| !m.is_empty() && m.keys().all(|k| k == "alignment")))
+            .unwrap_or(false);
+        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), neutral, |doc| {
+            doc.apply_para_format_in_cell_apply(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, props_json)
+        })
+    }
+
+    fn apply_para_format_in_cell_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,
@@ -1995,81 +2129,23 @@ impl DocumentCore {
             mods.border_spacing = Some([arr[0], arr[1], arr[2], arr[3]]);
         }
 
-        let affects_vpos;
-        let marker_changed;
-        {
-            let para = self
-                .get_cell_paragraph_ref(
-                    sec_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                )
-                .ok_or_else(|| HwpError::RenderError("셀 문단을 찾을 수 없음".to_string()))?;
-            let base_id = para.para_shape_id;
-            let new_id = self.document.find_or_create_para_shape(base_id, &mods);
-            affects_vpos = self
-                .document
-                .doc_info
-                .para_shapes
-                .get(base_id as usize)
-                .is_none_or(|old| {
-                    cell_para_shape_affects_vpos(
-                        old,
-                        &self.document.doc_info.para_shapes[new_id as usize],
-                    )
-                });
-            marker_changed = marker_shape_changed(
-                &self.document.doc_info.para_shapes[base_id as usize],
-                &self.document.doc_info.para_shapes[new_id as usize],
-            );
-            let (old_indent, new_indent) = self.para_shape_indents(base_id, new_id);
-            self.restamp_cell_format_origin(
-                (
-                    sec_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                ),
-                base_id,
-                new_id,
-            )?;
-
-            let cell_para = self.get_cell_paragraph_mut(
+        // [hwpx-cowork] 2026-11-28 한 칸 문단에 새 문단 모양을 거는 단계는 표 칸 범위 서식(`range_format::cells`)과 같은 함수다.
+        let base_id = self
+            .get_cell_paragraph_ref(
                 sec_idx,
                 parent_para_idx,
                 control_idx,
                 cell_idx,
                 cell_para_idx,
-            )?;
-            cell_para.para_shape_id = new_id;
-            restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
-            cell_para.cell_format_vpos_dirty |= affects_vpos;
-            if marker_changed {
-                cell_para.invalidate_layout_inputs();
-            }
-        }
-
-        // 줄바꿈에 영향을 주는 변경 시 셀 내 문단 LineSeg 재계산.
-        //
-        // [자체 발견] apply_char_format_in_cell_native 와 동일한 결함 — 페이지 본문 단 폭을
-        // 셀 리플로우에 썼다. undo 형제 set_cell_para_shape_id_native(:1538)는 이미
-        // reflow_cell_paragraph 를 쓴다. 그 헬퍼로 통일해 폭 계산과 dirty 마킹을 함께 맞춘다.
-        //
-        // [#4324] 게이트가 줄간격만 보고 여백/들여쓰기/줄나눔 단위를 놓쳤다 — 이 값들도
-        // reflow_cell_paragraph 가 계산하는 사용 가능 폭·토큰 경계에 실제로 쓰인다.
-        // para_shape_mods_affect_text_flow(:16 부근)로 판정을 통일한다.
-        if para_shape_mods_affect_text_flow(&mods) {
-            self.reflow_cell_paragraph(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            );
-        }
+            )
+            .ok_or_else(|| HwpError::RenderError("셀 문단을 찾을 수 없음".to_string()))?
+            .para_shape_id;
+        let new_id = self.document.find_or_create_para_shape(base_id, &mods);
+        let affects_vpos = self.set_cell_para_shape_for_format(
+            (sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx),
+            new_id,
+            para_shape_mods_affect_text_flow(&mods),
+        )?;
 
         // [#6639] 배치 중에는 셀별로 모으고, 스타일 갱신 뒤 조각마다 한 번 재배치한다.
         self.pending_cell_format_vpos |= affects_vpos;
@@ -2087,7 +2163,24 @@ impl DocumentCore {
     }
 
     /// 문단 서식 ID 직접 복원 (네이티브) — 셀 내 문단.
+    /// [hwpx-cowork] 2026-11-29 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`, 묶음 안이면 장부)으로 — 칸 문단 서식
+    /// (경로형 `apply_para_format_in_cell_by_path` 포함)과 그 되돌리기·다시 하기가 이 길이다. 모양 ID 만으로는 줄·높이가
+    /// 그대로인지 모르므로 중립이 아니다.
     pub fn set_cell_para_shape_id_native(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+        para_shape_id: u16,
+    ) -> Result<String, HwpError> {
+        self.with_cell_window((sec_idx, parent_para_idx, control_idx, cell_idx), false, |doc| {
+            doc.set_cell_para_shape_id_apply(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, para_shape_id)
+        })
+    }
+
+    fn set_cell_para_shape_id_apply(
         &mut self,
         sec_idx: usize,
         parent_para_idx: usize,

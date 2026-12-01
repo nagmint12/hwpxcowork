@@ -100,6 +100,18 @@ export const EDITOR_INSTRUCTIONS_API_V2 = `${EDITOR_INSTRUCTIONS_V2.split('\n').
 - 요청 맡기·선점과 문서·요청·시도는 실행기가 고정합니다(도구에 doc_id·request_id·expected_attempt를 쓰지 않습니다). 요청 내용(지시·대상·문서 얼개·주변 글·할 일)은 첫 입력에 있습니다.
 - 요청은 edit의 done(공유 요약) 또는 finish로 끝냅니다. 그 호출로 실행이 끝나므로 남은 결과도 그 호출에 모읍니다. 끝내는 도구 없이 글로만 답하면 요청이 끝나지 않습니다.
 - 서로 기다릴 필요 없는 읽기(여러 범위·보기)는 한 응답에 함께 부릅니다. Base64를 쓰거나 베끼지 않습니다.`;
+/**
+ * API 실행기 지침 끝에 붙이는 응답 길이 한도 줄(2026-12-01 — server/ai.js runV2 가 제공자·모델의 실제 한도로 붙인다).
+ * 지침은 '쓰기는 한 호출의 ops에 모읍니다'라고 하는데 실행기는 한 응답을 한도에서 끊는다(모델은 그 한도를 모른다). 한도가 16,000 이던 때 운영 실행에서
+ * 제안 190~250건짜리 edit 를 한 호출로 쓰다 끊겨 그 출력(약 16,000 토큰·2분)이 통째로 버려진 일이 실행 6건에서 6번 있었다
+ * (artifacts/mcp-token-perf-20261201/REPORT.md). 값과 어림(제안 하나의 크기)을 알려 넘을 것 같을 때만 나눠 내게 한다
+ */
+export function outputLimitNote(maxTokens) {
+  const n = Number(maxTokens);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `\n- 한 응답은 생각까지 합쳐 약 ${Math.round(n).toLocaleString('en-US')}토큰에서 끊기고, 쓰던 도구 호출은 통째로 버려집니다(제안 하나는 100토큰 안팎, 새 표·긴 글은 그보다 큽니다). 넘을 것 같으면 edit를 나눠 내고 done은 마지막 호출에만 줍니다.`;
+}
+
 /** OpenAI hosted 작업공간(code_interpreter — 개인 키 workspace 'hosted')일 때만 지침 끝에 붙인다 */
 export const API_V2_HOSTED_NOTE = "\n- 코드 실행(code_interpreter)으로 만든 그림 파일은 실행기가 결과 첨부로 저장하고 attachment_id를 알려 줍니다. edit의 {op:'figure', after|replace, attachment_id}로 넣습니다. 첨부 원본은 그 작업공간에도 올라가 있습니다.";
 
@@ -108,7 +120,7 @@ const BACKSLASH = String.fromCharCode(92);
 export const tagSafeJson = (json) => json.replace(/[<>]/g, (ch) => `${BACKSLASH}u00${ch.charCodeAt(0).toString(16)}`);
 
 // v3에서는 TSV 필드·행 구분자를 모델에게 실제 문자로 보낸다. JSON 속에 다시 문자열화하지 않는다.
-export const TSV_READ_NOTE = "v3 본문의 ▦ 표는 TSV다. 탭은 열, 따옴표 밖 줄바꿈은 행을 나눈다. 큰따옴표 안 줄바꿈은 같은 칸의 글이며 큰따옴표 자체는 두 번 쓴다. 병합은 왼쪽 위에 한 번만 적고 범위는 표 밖에 표시한다. r·c는 0부터다. 편집할 칸의 실제 문단은 read(at:{table,row,col}), 서식은 read(view='format',at:{table,row,col})으로 본다.";
+export const TSV_READ_NOTE = "▦ 표는 TSV다. 탭은 열, 따옴표 밖 줄바꿈은 행, 안쪽 줄바꿈은 칸 안 글이다. 큰따옴표는 두 번 쓴다. 병합값은 왼쪽 위에 한 번만 표시한다. 칸은 at:{table,row,col}(0부터), 한 문단은 [주소]로 고친다. 캡션·각주·미주·글상자도 [주소]가 replace.at이다. 표 ID는 table_edit.table, 그림 ID는 원본 조회·figure.replace에 쓴다. 빠진 글은 read(view='targets',kinds=['table_caption','footnote','endnote'])로 묶어 찾는다. at에 상위 문단·개체 목록, find에 원문을 줄 수 있다. 누름틀은 fill의 name·occurrence를 쓴다.";
 
 export function briefTextParts(brief) {
   if (brief?.surface !== 'v3') return [tagSafeJson(JSON.stringify(brief))];

@@ -1,0 +1,54 @@
+{
+  "id": "zen",
+  "name": "젠 미니멀",
+  "category": "미니멀",
+  "accent": "#0d9488",
+  "description": "가느다란 광선 스캔으로 장시간 검토에도 눈이 편안합니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 헤어라인 스캔",
+        "reject": "펼침 · 고요한 페이드",
+        "fail": "펼침 · 절제된 주의선"
+      },
+      "replace": {
+        "apply": "바꿈 · 헤어라인 스캔",
+        "reject": "바꿈 · 고요한 페이드",
+        "fail": "바꿈 · 절제된 주의선"
+      },
+      "edit": {
+        "apply": "편집 · 헤어라인 스캔",
+        "reject": "편집 · 고요한 페이드",
+        "fail": "편집 · 절제된 주의선"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "zen",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

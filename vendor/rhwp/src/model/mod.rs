@@ -7,6 +7,7 @@ pub mod bin_data;
 pub mod border_paint;
 pub mod code_gaps; // [hwpx-cowork] 조판 부호 틈(조판 부호 보기·캐럿·지우기)
 pub mod color;
+pub mod compatibility; // [hwpx-cowork]. 한/글 2022 문서 호환 옵션.
 pub mod control;
 pub mod document;
 pub mod event;

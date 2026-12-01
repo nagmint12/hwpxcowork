@@ -645,6 +645,101 @@ impl LayoutEngine {
         }
     }
 
+    /// [hwpx-cowork] X2 flow0: 위치는 본문 배치에서, 편집 경로는 원래 칸에서 받는다.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn layout_fixed_cell_child(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        child: &Control,
+        (x, y): (f64, f64),
+        section: usize,
+        styles: &ResolvedStyleSet,
+        outline: u16,
+        bin_data: &[BinDataContent],
+        context: &CellContext,
+        control: usize,
+    ) {
+        let Some((owner, ancestors)) = context.path.split_last() else { return; };
+        match child {
+            Control::Table(table) => {
+                let mut nested_context = context.clone();
+                nested_context.path.push(CellPathEntry {
+                    control_index: control,
+                    cell_index: 0,
+                    cell_para_index: 0,
+                    text_direction: 0,
+                });
+                let meta = nested_context.nested_table_meta();
+                let (body_x, body_y, width, height) = self.current_body_area.get();
+                let body = LayoutRect { x: body_x, y: body_y, width, height };
+                let previous = self.fixed_cell_rowbreak_table.replace(Some(table.as_ref() as *const _ as usize));
+                self.layout_table(
+                    tree, parent, table, section, styles, outline, &body, y, bin_data, None, 1,
+                    meta, Alignment::Left, Some(nested_context), 0.0, 0.0, None, None,
+                    None, None, false, false, 0.0, Some((Some(x), y)),
+                    Self::standalone_table_char_border_fill(None, table, styles),
+                );
+                self.fixed_cell_rowbreak_table.set(previous);
+            }
+            Control::Picture(picture) => {
+                let area = LayoutRect {
+                    x,
+                    y,
+                    width: hwpunit_to_px(picture.common.width as i32, self.dpi),
+                    height: hwpunit_to_px(picture.common.height as i32, self.dpi),
+                };
+                let mut placed = picture.clone();
+                placed.common.horizontal_offset = 0;
+                placed.common.vertical_offset = 0;
+                placed.common.horz_align = crate::model::shape::HorzAlign::Left;
+                placed.common.vert_align = crate::model::shape::VertAlign::Top;
+                self.layout_picture(tree, parent, &placed, &area, bin_data, Alignment::Left,
+                    Some(section), Some(context.parent_para_index), Some(control), Some(context), styles);
+            }
+            Control::Shape(shape) => {
+                let area = LayoutRect { x, y, width: 0.0, height: 0.0 };
+                let cell_indices = (
+                    section,
+                    context.parent_para_index,
+                    owner.control_index,
+                    owner.cell_index,
+                    owner.cell_para_index,
+                    control,
+                );
+                self.layout_cell_shape_with_parent_path(
+                    tree, parent, shape, &area, y, Alignment::Left, 0, styles, bin_data,
+                    false, Some(cell_indices), ancestors, Some((x, y)),
+                );
+            }
+            Control::Equation(equation) => {
+                self.layout_fixed_cell_equation(tree, parent, equation, x, y, section, context, control);
+            }
+            _ => {}
+        }
+    }
+
+    /// [hwpx-cowork] X2 flow0: 칸 소유 수식을 본문 배치 위치로 그린다.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn layout_fixed_cell_equation(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        equation: &crate::model::control::Equation,
+        x: f64,
+        y: f64,
+        section_index: usize,
+        context: &CellContext,
+        control: usize,
+    ) {
+        let Some(owner) = context.path.last() else { return; };
+        let box_origin = LayoutRect { x, y, width: 0.0, height: 0.0 };
+        let previous = self.nested_float_frame.replace(None);
+        self.layout_cell_flow_equation(tree, parent, equation, &box_origin, y, false,
+            section_index, Some(context.parent_para_index), control, owner.cell_index, owner.cell_para_index);
+        self.nested_float_frame.set(previous);
+    }
+
     /// 테이블 셀 내 도형(Shape) 컨트롤을 레이아웃한다.
     #[allow(clippy::too_many_arguments)]
     /// [hwpx-cowork] 칸 안 쪽·종이 기준 개체의 쪽 좌표 원점 — 한/글은 칸을 벗어나 본문 영역·용지에
@@ -1343,7 +1438,7 @@ impl LayoutEngine {
                                     crate::model::shape::VertRelTo::Para
                                 )
                                 && matches!(
-                                    pic.common.vert_align,
+                                    pic.common.layout_vert_align(),
                                     crate::model::shape::VertAlign::Top
                                         | crate::model::shape::VertAlign::Inside
                                 );

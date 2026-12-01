@@ -58,6 +58,8 @@ const CI_EN: i64 = 1_701_716_000;
 const CI_HEAD: i64 = 1_751_474_532;
 const CI_FOOT: i64 = 1_718_579_060;
 const CI_EQED: i64 = 1_701_930_340;
+/// [hwpx-cowork] 2026-11-23 한/글 2022 차트 개체(`b"$cht"`) — 본체는 차트 OLE 바이너리(`ch.bi`).
+const CI_CHART: i64 = 610_494_580;
                                    // `cs[gso].rc.ci` — 도형 레코드 종류(별도 네임스페이스)
 const RC_REC: i64 = 611_476_835; // b"$rec"
 const RC_PIC: i64 = 611_346_787;
@@ -68,6 +70,8 @@ const RC_ARC: i64 = 610_366_051;
 const RC_COL: i64 = 610_496_364;
 const RC_CON: i64 = 610_496_366;
 const RC_CUR: i64 = 610_497_906;
+/// [hwpx-cowork] 2026-11-23 글맵시 `b"$tat"`
+const RC_TAT: i64 = 611_606_900;
 
 // --- 열거표 (사양서에서 확정된 쌍은 주석에 원본 근거를 적었다) -------------
 const E_NUMBERING: [&str; 4] = ["NONE", "PICTURE", "TABLE", "EQUATION"]; // 1·2 확정
@@ -153,13 +157,10 @@ const E_ARROWSZ: [&str; 9] = [
     "LARGE_LARGE",
 ]; // 0 확정
 const E_OUTLINE: [&str; 3] = ["NORMAL", "OUTER", "INNER"]; // 0 확정
-const E_SHADOW: [&str; 5] = [
-    "NONE",
-    "LEFT_TOP",
-    "RIGHT_TOP",
-    "LEFT_BOTTOM",
-    "RIGHT_BOTTOM",
-]; // 0 확정
+/// [hwpx-cowork] 2026-11-23 도형·글맵시 그림자 종류 = HWP5 번호 → 공식 HWPX 이름(`model/shape/shadow.rs`, 15종).
+fn shadow_name(v: i64) -> &'static str {
+    crate::model::shape::shadow::to_hwpx(u32::try_from(v).unwrap_or(0))
+}
 const E_GUTTER: [&str; 3] = ["LEFT_ONLY", "LEFT_RIGHT", "TOP_BOTTOM"]; // 0 확정
 const E_PAGESTART: [&str; 3] = ["BOTH", "EVEN", "ODD"]; // 0 확정
 const E_PBF_TYPE: [&str; 3] = ["BOTH", "EVEN", "ODD"]; // 0·1·2 확정
@@ -297,7 +298,7 @@ fn pool_ref(pool: &Map<String, Value>, objid: &str) -> Option<i64> {
 
 // ---------------------------------------------------------------- 구역 정의
 
-fn emit_secpr(m: &Model, ids: &mut Ids, o: &Value) -> String {
+fn emit_secpr(m: &Model, ids: &mut Ids, o: &Value) -> Result<String, String> {
     let a = attrs(&[
         ("id", av("")),
         ("textDirection", av(enum_raw(&E_TEXTDIR, geti(o, "td", 0)))),
@@ -395,8 +396,25 @@ fn emit_secpr(m: &Model, ids: &mut Ids, o: &Value) -> String {
         ));
         out.push_str("</hp:pageBorderFill>");
     }
+    // [hwpx-cowork] 2026-11-24 바탕쪽 — 한/글은 구역 전체 복사의 구역 정의 `mp` 에 바탕쪽 목록을 싣는다
+    // ({so 글 목록 머리, li, ty 0 BOTH·1 EVEN·2 ODD, pd 겹침, pf 앞면} — 한/글 2022 복사본 runs/manual01, 원본
+    // masterpage0.xml type="EVEN"). 종전에는 masterPageCnt 만 적고 바탕쪽 내용을 버려 원격 한/글 → 웹 에서
+    // 쪽 배경이 사라졌다(한/글 자체 문서모델 붙여넣기는 바탕쪽을 살림). HWPX 처럼 구역은 idRef 만 갖고
+    // 바탕쪽은 따로(`HwpxParts::master_pages`) 만든다.
+    for mp in getarr(o, "mp") {
+        let Some(head) = m.table("sl").get(gets(mp, "so")) else { continue };
+        let id = format!("masterpage{}", ids.master_pages.len());
+        let body = emit_sublist(m, ids, head)?;
+        let kind = enum_raw(&["BOTH", "EVEN", "ODD", "LAST_PAGE"], geti(mp, "ty", 0));
+        let open = SEC_OPEN.replacen("<hs:sec", "<masterPage", 1);
+        let open = open.trim_end_matches('>');
+        ids.master_pages.push((id.clone(), format!(
+            "{SEC_XML_DECL}{open} id=\"{id}\" type=\"{kind}\" pageNumber=\"0\" pageDuplicate=\"{}\" pageFront=\"{}\">{body}</masterPage>",
+            b01(getb(mp, "pd")), b01(getb(mp, "pf")))));
+        out.push_str(&format!("<hp:masterPage idRef=\"{id}\"/>"));
+    }
     out.push_str("</hp:secPr>");
-    out
+    Ok(out)
 }
 
 /// 파이썬은 `%s` 로 `None` 을 "None" 이라 적는다. 여기서도 같은 자리(속성 생략이 아닌 곳)에서만
@@ -496,8 +514,11 @@ fn emit_pos(o: &Value) -> String {
         enum_raw(&E_HRELTO, geti(o, "phr", 3)),
         enum_raw(&E_VALIGN, geti(o, "pva", 0)),
         enum_raw(&E_HALIGN, geti(o, "ph1", 0)),
-        geti(o, "pvo", 0),
-        geti(o, "ph2", 0)
+        // [hwpx-cowork] 2026-11-23 음수 오프셋은 한/글 HWPX 처럼 부호 없는 32비트로 싣는다
+        // (원본 `horzOffset="4294967295"` = 문서모델 `ph2:-1`). '-1' 로 쓰면 HWPX 파서가 0 으로 읽어
+        // 표·그림이 원래 자리에서 밀렸다(한/글 2022 복사본 실측: ph2 -1·-3016·-3017, pvo -40).
+        u32v(geti(o, "pvo", 0)),
+        u32v(geti(o, "ph2", 0))
     )
 }
 
@@ -783,6 +804,7 @@ fn emit_gso_at(m: &Model, ids: &mut Ids, o: &Value, depth: usize) -> Result<Stri
         RC_ARC => emit_drawing(m, ids, o, rc, "arc"),
         RC_COL => emit_drawing(m, ids, o, rc, "connectLine"),
         RC_CUR => emit_drawing(m, ids, o, rc, "curve"),
+        RC_TAT => emit_drawing(m, ids, o, rc, "textart"),
         RC_CON => {
             let mut out = emit_shape_head(o, rc, "container", &[]);
             for (index, child) in getarr(rc, "co").iter().enumerate() {
@@ -797,6 +819,8 @@ fn emit_gso_at(m: &Model, ids: &mut Ids, o: &Value, depth: usize) -> Result<Stri
             Ok(out)
         }
         RC_PIC => emit_pic(m, ids, o, rc),
+        // 모르는 개체는 일부만 붙이지 않고 거절한다(시험 clipboard_matrix '알 수 없는 도형은 … 거절') — 편집기는
+        // 거절되면 HTML 로 붙이고 알린다(rhwp-studio input-handler-keyboard.ts).
         ci => Err(format!("지원하지 않는 hwpjson 도형 종류: {ci}")),
     }
 }
@@ -912,8 +936,7 @@ fn emit_pic(m: &Model, ids: &mut Ids, o: &Value, rc: &Value) -> Result<String, S
         geti(rc, "iw", 0),
         geti(rc, "ih", 0)
     ));
-    // 효과(ef)는 표본이 전부 빈 객체라 채워진 형태가 미확정 — 항상 빈 요소로 낸다.
-    out.push_str("<hp:effects/>");
+    out.push_str(&emit_effects(sub(rc, "ef")));
     out.push_str(&emit_sz(o));
     out.push_str(&emit_pos(o));
     out.push_str(&emit_outmargin(o));
@@ -927,6 +950,47 @@ fn emit_pic(m: &Model, ids: &mut Ids, o: &Value, rc: &Value) -> Result<String, S
     Ok(out)
 }
 
+/// [hwpx-cowork] 2026-11-23 그림 효과 `rc.ef` → `hp:effects`(그림자·네온·부드러운 가장자리·반사). 꼴은 한/글 2022 가
+/// 그림만 복사한 문서모델에서 쟀다(artifacts/clipboard-pure-20261123/fx-ctrl9 ↔ corpus/effects.hwpx) — `export.rs
+/// picture_effects` 와 짝. 종전에는 늘 빈 `<hp:effects/>` 를 내어 한/글 → 웹 에서 효과가 사라졌다.
+fn emit_effects(ef: &Value) -> String {
+    const ALIGN: [&str; 9] = ["TOP_LEFT", "TOP", "TOP_RIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOM_LEFT", "BOTTOM", "BOTTOM_RIGHT"];
+    const COLOR: [&str; 4] = ["RGB", "CMYK", "SCHEME", "SYSTEM"];
+    let some = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty());
+    let color = |o: &Value| {
+        let ec = sub(o, "ec");
+        let rgb = sub(ec, "rgb");
+        format!("<hp:effectsColor type=\"{}\" schemeIdx=\"-1\" systemIdx=\"-1\" presetIdx=\"-1\"><hp:rgb r=\"{}\" g=\"{}\" b=\"{}\"/></hp:effectsColor>",
+            enum_raw(&COLOR, geti(ec, "ty", 0)), geti(rgb, "r", 0), geti(rgb, "g", 0), geti(rgb, "b", 0))
+    };
+    let mut out = String::new();
+    let sh = sub(ef, "sh");
+    if some(sh) {
+        out.push_str(&format!(
+            "<hp:shadow style=\"{}\" alpha=\"{}\" radius=\"{}\" direction=\"{}\" distance=\"{}\" alignStyle=\"{}\" rotationStyle=\"{}\"><hp:skew x=\"{}\" y=\"{}\"/><hp:scale x=\"{}\" y=\"{}\"/>{}</hp:shadow>",
+            enum_raw(&["OUTSIDE", "INSIDE"], geti(sh, "st", 0)), num(sh.get("al")), num(sh.get("ra")), num(sh.get("di")),
+            num(sh.get("ds")), enum_raw(&ALIGN, geti(sh, "as", 0)), geti(sh, "rs", 0),
+            num(sh.get("sx")), num(sh.get("sy")), num(sh.get("cx")), num(sh.get("cy")), color(sh)));
+    }
+    let gl = sub(ef, "gl");
+    if some(gl) {
+        out.push_str(&format!("<hp:glow alpha=\"{}\" radius=\"{}\">{}</hp:glow>", num(gl.get("al")), num(gl.get("ra")), color(gl)));
+    }
+    let se = sub(ef, "se");
+    if some(se) {
+        out.push_str(&format!("<hp:softEdge radius=\"{}\"/>", num(se.get("ra"))));
+    }
+    let re = sub(ef, "re");
+    if some(re) {
+        out.push_str(&format!(
+            "<hp:reflection alignStyle=\"{}\" radius=\"{}\" direction=\"{}\" distance=\"{}\" rotationStyle=\"{}\" fadeDirection=\"{}\"><hp:skew x=\"{}\" y=\"{}\"/><hp:scale x=\"{}\" y=\"{}\"/><hp:alpha start=\"{}\" end=\"{}\"/><hp:pos start=\"{}\" end=\"{}\"/></hp:reflection>",
+            enum_raw(&ALIGN, geti(re, "ar", 0)), num(re.get("ra")), num(re.get("di")), num(re.get("ds")), geti(re, "rs", 0),
+            num(re.get("fd")), num(re.get("rx")), num(re.get("ry")), num(re.get("cx")), num(re.get("cy")),
+            num(re.get("as")), num(re.get("ae")), num(re.get("ps")), num(re.get("pe"))));
+    }
+    if out.is_empty() { "<hp:effects/>".to_string() } else { format!("<hp:effects>{out}</hp:effects>") }
+}
+
 fn emit_drawing(m: &Model, ids: &mut Ids, o: &Value, rc: &Value, kind: &str) -> Result<String, String> {
     // [hwpx-cowork] Shared drawing properties; geometry stays in its own type.
     let extra = match kind {
@@ -936,6 +1000,7 @@ fn emit_drawing(m: &Model, ids: &mut Ids, o: &Value, rc: &Value, kind: &str) -> 
             ("hasArcPr", av(b01(getb(rc, "ha")))),
             ("arcType", av(enum_raw(&["NORMAL", "PIE", "CHORD"], geti(rc, "at", 0))))],
         "arc" => vec![("type", av(enum_raw(&["NORMAL", "PIE", "CHORD"], geti(rc, "ty", geti(rc, "at", 0)))))],
+        "textart" => vec![("text", av(gets(rc, "te")))],
         "connectLine" => vec![("type", av(enum_raw(&["STRAIGHT_NOARROW", "STRAIGHT_ONEWAY", "STRAIGHT_BOTH", "STROKE_NOARROW", "STROKE_ONEWAY", "STROKE_BOTH", "ARC_NOARROW", "ARC_ONEWAY", "ARC_BOTH"], geti(rc, "ty", 0))))],
         _ => vec![],
     };
@@ -958,21 +1023,17 @@ fn emit_drawing(m: &Model, ids: &mut Ids, o: &Value, rc: &Value, kind: &str) -> 
         enum_raw(&E_OUTLINE, geti(ls, "os", 0)),
         geti(ls, "al", 0)
     ));
-    let wb = sub(rc, "fb").get("wb").filter(|v| is_truthy_obj(v));
-    if let Some(wb) = wb {
-        out.push_str(&format!(
-            "<hc:fillBrush><hc:winBrush faceColor=\"{}\" hatchColor=\"{}\" \
- alpha=\"{}\"/></hc:fillBrush>",
-            color(geti(wb, "fc", 0)),
-            color(geti(wb, "hc", 0)),
-            geti(wb, "al", 0)
-        ));
+    // [hwpx-cowork] 2026-11-23 도형 채우기도 테두리/배경과 같은 변환(단색·무늬·그러데이션)을 쓴다.
+    let fb = sub(rc, "fb");
+    let has_fill = fb.get("wb").is_some_and(is_truthy_obj) || fb.get("gr").is_some_and(is_truthy_obj);
+    if has_fill {
+        out.push_str(&super::parapr::fill_brush(fb));
     }
     let sh = sub(rc, "sh");
     if getb(rc, "sh") {
         out.push_str(&format!(
             "<hp:shadow type=\"{}\" color=\"{}\" offsetX=\"{}\" offsetY=\"{}\" alpha=\"{}\"/>",
-            enum_raw(&E_SHADOW, geti(sh, "ty", 0)),
+            shadow_name(geti(sh, "ty", 0)),
             color(geti(sh, "co", 0)),
             geti(sh, "ox", 0),
             geti(sh, "oy", 0),
@@ -1053,6 +1114,22 @@ fn emit_drawing(m: &Model, ids: &mut Ids, o: &Value, rc: &Value, kind: &str) -> 
                 geti(rc, &format!("x{i}"), 0), geti(rc, &format!("y{i}"), 0)));
         },
     }
+    if kind == "textart" {
+        // [hwpx-cowork] 2026-11-23 글맵시 속성 `tp` — 한/글 2022 복사본(runs/textart): fn·fs 글꼴 이름·모양, ft 글꼴 종류,
+        // ts 모양 번호, ls·cs 줄·글자 간격, al 정렬, sty·sco·sox·soy 글자 그림자. 미리보기 그림(tp.pi)은 쓰지 않는다.
+        let tp = sub(rc, "tp");
+        let font_type = match geti(tp, "ft", 1) {
+            0 => String::new(),
+            v => format!(" fontType=\"{}\"", enum_raw(&super::ctx::TEXTART_FONT_TYPE, v)),
+        };
+        out.push_str(&format!(
+            "<hp:textartPr fontName=\"{}\" fontStyle=\"{}\"{} textShape=\"{}\" lineSpacing=\"{}\" charSpacing=\"{}\" align=\"{}\">\
+<hp:shadow type=\"{}\" color=\"{}\" offsetX=\"{}\" offsetY=\"{}\" alpha=\"0\"/></hp:textartPr>",
+            esc_attr(gets(tp, "fn")), esc_attr(gets(tp, "fs")), font_type,
+            enum_raw(&super::ctx::TEXTART_SHAPE, geti(tp, "ts", 42)), geti(tp, "ls", 120), geti(tp, "cs", 100),
+            enum_raw(&super::ctx::TEXTART_ALIGN, geti(tp, "al", 0)), shadow_name(geti(tp, "sty", 0)),
+            color(geti(tp, "sco", 0)), geti(tp, "sox", 0), geti(tp, "soy", 0)));
+    }
     out.push_str(&emit_sz(o));
     out.push_str(&emit_pos(o));
     out.push_str(&emit_outmargin(o));
@@ -1087,7 +1164,7 @@ fn emit_control(m: &Model, ids: &mut Ids, ch: &Value) -> Result<String, String> 
         return Err(format!("지원하지 않는 hwpjson control 참조: {control_id}"));
     };
     match geti(ch, "ci", 0) {
-        CI_SECD => Ok(emit_secpr(m, ids, o)), // ctrl 래핑 없음(사양서 반증 확정)
+        CI_SECD => emit_secpr(m, ids, o), // ctrl 래핑 없음(사양서 반증 확정)
         CI_COLD => Ok(emit_colpr(o)),         // ctrl 래핑 있음
         CI_PGNP => Ok(emit_pagenum(o)),       // ctrl 래핑 있음
         CI_ATNO => Ok(emit_auto_number(o)),
@@ -1194,12 +1271,31 @@ fn emit_control(m: &Model, ids: &mut Ids, ch: &Value) -> Result<String, String> 
                 obj_common_attrs(o, &extra), emit_sz(o), emit_pos(o), emit_outmargin(o),
                 emit_shapecomment(o), esc_text(gets(eq, "sc")), emit_caption(m, ids, o)?))
         }
+        // [hwpx-cowork] 2026-11-23 차트: 한/글 복사본은 차트를 OLE 바이너리로 싣는다(`ch.bi` — 원본 BinData/oleN.ole 와
+        // 같은 바이트, `ch.pi` 는 미리보기 PNG). 같은 PC 경로(Hwp Native → HWP5 파서)와 같은 꼴인 hp:ole 로 옮긴다 —
+        // 엔진은 OLE 안의 OOXML 차트로 그린다. 종전에는 이 개체를 통째로 버려 원격 붙여넣기에서 차트가 사라졌다.
+        CI_CHART if !gets(sub(o, "ch"), "bi").is_empty() => {
+            let (w, h) = (geti(o, "swi", 0), geti(o, "she", 0));
+            let extra = [("href", av("")), ("groupLevel", av(0)), ("instid", av(0)), ("objectType", av("UNKNOWN")),
+                ("binaryItemIDRef", av(bin_ref(m, ids, gets(sub(o, "ch"), "bi")))), ("hasMoniker", av(0)),
+                ("drawAspect", av("CONTENT")), ("eqBaseLine", av(0))];
+            let id_matrix = |tag: &str| format!("<hc:{tag} e1=\"1\" e2=\"0\" e3=\"0\" e4=\"0\" e5=\"1\" e6=\"0\"/>");
+            Ok(format!("<hp:ole{}><hp:offset x=\"0\" y=\"0\"/><hp:orgSz width=\"{w}\" height=\"{h}\"/><hp:curSz width=\"{w}\" height=\"{h}\"/><hp:flip horizontal=\"0\" vertical=\"0\"/><hp:rotationInfo angle=\"0\" centerX=\"{}\" centerY=\"{}\" rotateimage=\"1\"/><hp:renderingInfo>{}{}{}</hp:renderingInfo><hc:extent x=\"{w}\" y=\"{h}\"/>{}{}{}{}{}</hp:ole>",
+                obj_common_attrs(o, &extra), w / 2, h / 2,
+                id_matrix("transMatrix"), id_matrix("scaMatrix"), id_matrix("rotMatrix"),
+                emit_sz(o), emit_pos(o), emit_outmargin(o), emit_caption(m, ids, o)?, emit_shapecomment(o)))
+        }
         ci if field_type(ci).is_some() && geti(ch, "cc", 0) == 3 => {
             let fb = sub(o, "fb");
             let pa = sub(fb, "pa");
             if fb.get("id").is_none() { return Err("필드 시작 id가 없습니다".to_string()); }
+            // [hwpx-cowork] 2026-11-23 한/글은 필드 이름을 `fb.na` 가 아닌 CTRL_DATA 꼴 매개변수 묶음
+            // (`ps.pa[na=16384].va`)에 싣는다(한/글 2022 복사본 — 누름틀 이름이 빈 문자열로 붙던 원인).
+            let name = getarr(sub(o, "ps"), "pa").iter().find(|p| geti(p, "na", 0) == 16384)
+                .and_then(|p| p.get("va")).and_then(Value::as_str)
+                .unwrap_or_else(|| gets(fb, "na"));
             Ok(format!("<hp:ctrl><hp:fieldBegin id=\"{}\" type=\"{}\" name=\"{}\" editable=\"{}\" dirty=\"{}\" fieldid=\"{}\"><hp:parameters cnt=\"3\" name=\"\"><hp:integerParam name=\"Prop\">{}</hp:integerParam><hp:stringParam name=\"Command\">{}</hp:stringParam><hp:stringParam name=\"Fiexde\">{}</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>",
-                u32v(geti(fb, "id", 0)), field_type(ci).unwrap_or(""), esc_attr(gets(fb, "na")),
+                u32v(geti(fb, "id", 0)), field_type(ci).unwrap_or(""), esc_attr(name),
                 b01(getb(fb, "ed")), b01(getb(fb, "di")), u32v(geti(fb, "fi", ci)),
                 geti(pa, "pr", 0), esc_text(gets(pa, "co")), b01(getb(pa, "fi"))))
         }
@@ -1207,10 +1303,13 @@ fn emit_control(m: &Model, ids: &mut Ids, ch: &Value) -> Result<String, String> 
             let begin = m.table("cs").get(gets(o, "fo"))
                 .ok_or_else(|| "지원하지 않는 필드 끝: 시작 참조가 없습니다".to_string())?;
             let begin_ci = geti(begin, "ci", 0);
-            let expected = if field_type(begin_ci) == Some("TABLEOFCONTENTS") {
-                0x0800_0000 | (begin_ci & 0x00FF_FFFF)
-            } else { begin_ci & 0x00FF_FFFF };
-            if field_type(begin_ci).is_none() || expected != ci || sub(begin, "fb").get("id").is_none() {
+            // [hwpx-cowork] 2026-11-23 끝 표시의 ci 는 시작 ci 의 아래 24비트이거나 그 앞에 0x08 을 붙인 꼴이다.
+            // 차례뿐 아니라 계산식(FORMULA) 필드도 0x08 꼴을 쓴다(한/글 2022 복사본:
+            // tests/fixtures/h2022_table/nested_formula_hangul.hwpx — 140930421 = 0x08 | '%fo..' 아래 24비트).
+            let low = begin_ci & 0x00FF_FFFF;
+            // 누름틀은 0x09 꼴도 보였다(tests/fixtures/codes_hangul_all.hwpx 복사본) — 아래 24비트만 견준다.
+            if field_type(begin_ci).is_none() || (ci & 0x00FF_FFFF) != low
+                || sub(begin, "fb").get("id").is_none() {
                 return Err(format!("지원하지 않는 필드 끝 종류 또는 잘못된 시작 참조: {ci}"));
             }
             Ok(format!("<hp:ctrl><hp:fieldEnd beginIDRef=\"{}\"/></hp:ctrl>", u32v(geti(sub(begin, "fb"), "id", 0))))

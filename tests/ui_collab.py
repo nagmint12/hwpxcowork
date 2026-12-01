@@ -1449,7 +1449,8 @@ def main():
             ok(pb.locator('.docview[data-view="v3"] .editorhost iframe').count() == 1 and pb.locator('.seg.mode, .review, .rv-scroll, .ask-fab').count() == 0,
                '#/doc/<id>?legacy=1 → v0.3 편집기 화면(검토 보기·편집 보기 전환 없음)')
             ptabs = pb.evaluate("() => [...document.querySelectorAll('.panel .tabs [role=tab]')].map((b) => b.dataset.tab)")
-            ok(ptabs == ['ai', 'review', 'cr', 'change', 'attach', 'history'], f'패널 탭 {ptabs}(옛 메모·제안·본문 탭 없음)')
+            # 2026-11-29: 문서 대화 탭('chat' — 서버 features.chat, 체험 문서 아님) — 2026-11-30 부터 AI 작업 바로 뒤(web/view.js panelTabIds, 사용자 지시)
+            ok(ptabs == ['ai', 'chat', 'review', 'cr', 'change', 'attach', 'history'], f'패널 탭 {ptabs}(옛 메모·제안·본문 탭 없음)')
             ok(pb.locator('.tab-review .rt-list').count() == 1, '첫 탭 = 검토')
 
             def http_status(path):

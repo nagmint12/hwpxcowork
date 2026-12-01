@@ -511,6 +511,72 @@ impl WebCanvasRenderer {
         self.hft_outline_fonts = Some(fonts.clone());
     }
 
+    /// [hwpx-cowork] 2026-11-24 현재 Canvas2D CTM의 선형 2x2 성분 `[a, b, c, d]`.
+    fn current_ctm_linear(&self) -> [f64; 4] {
+        self.ctx
+            .get_transform()
+            .map(|m| [m.a(), m.b(), m.c(), m.d()])
+            .unwrap_or([self.scale, 0.0, 0.0, self.scale])
+    }
+
+    /// [hwpx-cowork] 2026-11-24 바탕·굴림 등 내장 1-bit 비트맵(EBLC) 글꼴의 외곽선 유지용 로컬 전단값.
+    /// 대상 글꼴이 아니면 `get_transform()` JS 브리지 호출 없이 즉시 0.0을 반환한다.
+    fn outline_bypass_skew(
+        &self,
+        font_spec: &str,
+        font_size: f64,
+        ctm_cache: &mut Option<[f64; 4]>,
+        extra_scale_y: f64,
+        already_skewed: bool,
+    ) -> f64 {
+        if already_skewed
+            || super::canvas_embedded_bitmap::embedded_bitmap_max_ppem(font_spec).is_none()
+        {
+            return 0.0;
+        }
+        let ctm = *ctm_cache.get_or_insert_with(|| self.current_ctm_linear());
+        super::canvas_embedded_bitmap::outline_bypass_skew_local(
+            font_spec,
+            font_size,
+            ctm,
+            extra_scale_y,
+            already_skewed,
+        )
+    }
+
+    /// [hwpx-cowork] 2026-11-24 글자 스케일과 EBLC 우회 전단을 단일 transform으로 적용한다.
+    fn apply_scale_with_outline_skew(&self, scale_x: f64, scale_y: f64, skew_local: f64) {
+        if skew_local != 0.0 {
+            let _ = self
+                .ctx
+                .transform(scale_x, 0.0, skew_local, scale_y, 0.0, 0.0);
+        } else if scale_x != 1.0 || scale_y != 1.0 {
+            let _ = self.ctx.scale(scale_x, scale_y);
+        }
+    }
+
+    /// [hwpx-cowork] 2026-11-24 단일 fill_text 경로용 EBLC 외곽선 유지 래퍼.
+    fn fill_text_with_outline_guard(
+        &self,
+        text: &str,
+        x: f64,
+        y: f64,
+        font_spec: &str,
+        font_size: f64,
+    ) {
+        let mut ctm = None;
+        let skew = self.outline_bypass_skew(font_spec, font_size, &mut ctm, 1.0, false);
+        if skew != 0.0 {
+            self.ctx.save();
+            let _ = self.ctx.translate(x, y);
+            let _ = self.ctx.transform(1.0, 0.0, skew, 1.0, 0.0, 0.0);
+            let _ = self.ctx.fill_text(text, 0.0, 0.0);
+            self.ctx.restore();
+        } else {
+            let _ = self.ctx.fill_text(text, x, y);
+        }
+    }
+
     /// 줌 스케일 설정 (1.0 = 100%, 2.0 = 200%)
     pub fn set_scale(&mut self, scale: f64) {
         self.scale = scale;
@@ -1107,7 +1173,7 @@ impl WebCanvasRenderer {
             let _ = self.ctx.rotate(run.rotation * std::f64::consts::PI / 180.0);
             self.ctx.set_text_align("center");
             self.ctx.set_text_baseline("middle");
-            let _ = self.ctx.fill_text(run.display_or_text(), 0.0, 0.0);
+            self.fill_text_with_outline_guard(run.display_or_text(), 0.0, 0.0, &font, font_size);
             self.ctx.restore();
         } else {
             self.draw_text_positioned(
@@ -1605,7 +1671,7 @@ impl WebCanvasRenderer {
         self.ctx.set_font(&font);
         self.ctx.set_fill_style_str(&color_to_css(marker.color));
         let y = bbox.y + marker.baseline;
-        let _ = self.ctx.fill_text(&marker.text, bbox.x, y);
+        self.fill_text_with_outline_guard(&marker.text, bbox.x, y, &font, sup_size);
     }
 
     fn render_raw_svg(&mut self, bbox: &BoundingBox, raw: &RawSvgNode) {
@@ -2627,7 +2693,13 @@ impl WebCanvasRenderer {
             self.ctx.set_fill_style_str(&label.color);
             self.ctx.set_text_align("left");
             self.ctx.set_text_baseline("alphabetic");
-            let _ = self.ctx.fill_text(&label.text, label.x, label.baseline);
+            self.fill_text_with_outline_guard(
+                &label.text,
+                label.x,
+                label.baseline,
+                &label.font_family,
+                label.font_size,
+            );
         }
         self.ctx.restore();
     }
@@ -2814,6 +2886,7 @@ impl Renderer for WebCanvasRenderer {
             } else {
                 // 기본 렌더링 (효과 없음)
                 self.ctx.set_fill_style_str(&color_to_css(style.color));
+                let mut run_ctm: Option<[f64; 4]> = None;
                 for (char_idx, cluster_str) in clusters.iter() {
                     let painted = visual_positions
                         .as_ref()
@@ -2846,18 +2919,30 @@ impl Renderer for WebCanvasRenderer {
                         .source_glyph(cluster_str, style)
                         .map(|ch| ch.to_string());
                     let glyph_text = source_glyph.as_deref().unwrap_or(cluster_str);
-                    if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
-                        self.ctx.set_font(old_hangul_font);
-                    } else if let Some(descriptor) =
-                        super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+                    let measured_font_descriptor =
+                        if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
+                            None
+                        } else {
+                            super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+                        };
+                    let mut active_font_spec: &str = if source_glyph.is_none()
+                        && super::contains_old_hangul_jamo(glyph_text)
                     {
-                        self.ctx.set_font(&descriptor);
+                        self.ctx.set_font(old_hangul_font);
+                        old_hangul_font
+                    } else if let Some(ref descriptor) = measured_font_descriptor {
+                        self.ctx.set_font(descriptor);
+                        descriptor.as_str()
                     } else {
                         self.ctx.set_font(font);
-                    }
+                        font
+                    };
                     // [hwpx-cowork] The version-specific glyph override shares its width policy.
-                    if let Some(family) = super::missing_glyph_policy::paint_override(style, cluster_str) {
+                    if let Some(family) =
+                        super::missing_glyph_policy::paint_override(style, cluster_str)
+                    {
                         self.ctx.set_font(&format!("{}{}{:.3}px '{}'", if style.italic { "italic " } else { "" }, if style.bold { "bold " } else { "" }, font_size, family));
+                        active_font_spec = family;
                     }
                     let measured_descriptor =
                         super::supplemental_metrics::canvas_measured_descriptor(style, glyph_text);
@@ -2952,9 +3037,16 @@ impl Renderer for WebCanvasRenderer {
                             .measure_text(cluster_str)
                             .map_or(0.0, |metrics| metrics.width());
                         let scale = super::halfwidth_punct_paint_scale(advance, glyph_width);
+                        let eblc_skew = self.outline_bypass_skew(
+                            active_font_spec,
+                            font_size,
+                            &mut run_ctm,
+                            1.0,
+                            synthetic_italic,
+                        );
                         self.ctx.save();
                         self.ctx.translate(char_x, y).unwrap_or(());
-                        self.ctx.scale(scale, 1.0).unwrap_or(());
+                        self.apply_scale_with_outline_skew(scale, 1.0, eblc_skew);
                         self.apply_synthetic_italic(synthetic_italic);
                         Self::fill_positioned_text(
                             &self.ctx,
@@ -3008,9 +3100,19 @@ impl Renderer for WebCanvasRenderer {
                         // selected Canvas glyph to the engine's HFT target;
                         // advances, x scale and line geometry remain intact.
                         let (ink_scale, ink_shift) = hft_ink_fit(&self.ctx,cluster_str,style);
+                        // [hwpx-cowork] 2026-11-24 바탕·굴림 등 내장 1-bit 비트맵(EBLC) 글꼴이
+                        // 배율 경계(25→26px)에서 도트 비트맵↔벡터 외곽선으로 급변하지 않도록
+                        // 장치 공간 미세 전단으로 벡터 외곽선 래스터라이저를 유지한다.
+                        let eblc_skew = self.outline_bypass_skew(
+                            active_font_spec,
+                            font_size,
+                            &mut run_ctm,
+                            ink_scale,
+                            synthetic_italic,
+                        );
                         self.ctx.save();
                         self.ctx.translate(char_x + fit_dx, y + ink_shift).unwrap_or(());
-                        self.ctx.scale(ratio * fit_scale, ink_scale).unwrap_or(());
+                        self.apply_scale_with_outline_skew(ratio * fit_scale, ink_scale, eblc_skew);
                         self.apply_synthetic_italic(synthetic_italic);
                         if !self.draw_hft_outline(glyph_text, style, font_size) {
                             Self::fill_positioned_text(
@@ -3683,6 +3785,7 @@ impl WebCanvasRenderer {
                     faux_width.unwrap_or(0.0)
                 });
             }
+            let mut run_ctm: Option<[f64; 4]> = None;
             for (char_idx, cluster_str) in clusters {
                 let painted = visual_positions
                     .map(|p| p.mirrored(cluster_str, *char_idx))
@@ -3698,18 +3801,28 @@ impl WebCanvasRenderer {
                 }
                 let source_glyph = self.source_glyph(cs, style).map(|ch| ch.to_string());
                 let glyph_text = source_glyph.as_deref().unwrap_or(cs);
-                if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
-                    ctx.set_font(old_hangul_font);
-                } else if let Some(descriptor) =
-                    super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+                let measured_font_descriptor =
+                    if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
+                        None
+                    } else {
+                        super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+                    };
+                let mut active_font_spec: &str = if source_glyph.is_none()
+                    && super::contains_old_hangul_jamo(glyph_text)
                 {
-                    ctx.set_font(&descriptor);
+                    ctx.set_font(old_hangul_font);
+                    old_hangul_font
+                } else if let Some(ref descriptor) = measured_font_descriptor {
+                    ctx.set_font(descriptor);
+                    descriptor.as_str()
                 } else {
                     ctx.set_font(font);
-                }
+                    font
+                };
                 // [hwpx-cowork] Effects and ordinary glyphs use the same selected face.
                 if let Some(family) = super::missing_glyph_policy::paint_override(style, cs) {
                     ctx.set_font(&format!("{}{}{:.3}px '{}'", if style.italic { "italic " } else { "" }, if style.bold { "bold " } else { "" }, font_size, family));
+                    active_font_spec = family;
                 }
                 if super::supplemental_metrics::canvas_measured_descriptor(style, glyph_text)
                     .is_some_and(|descriptor| descriptor != ctx.font())
@@ -3750,10 +3863,17 @@ impl WebCanvasRenderer {
                     continue;
                 }
 
-                if has_ratio || synthetic_italic {
+                let eblc_skew = self.outline_bypass_skew(
+                    active_font_spec,
+                    font_size,
+                    &mut run_ctm,
+                    ink_scale,
+                    synthetic_italic,
+                );
+                if has_ratio || synthetic_italic || eblc_skew != 0.0 {
                     ctx.save();
                     ctx.translate(char_x, char_y).unwrap_or(());
-                    ctx.scale(ratio, ink_scale).unwrap_or(());
+                    self.apply_scale_with_outline_skew(ratio, ink_scale, eblc_skew);
                     self.apply_synthetic_italic(synthetic_italic);
                     let _ = ctx.fill_text(glyph_text, 0.0, 0.0);
                     if paint_stroke {
@@ -3879,10 +3999,11 @@ impl WebCanvasRenderer {
                 x + g.inner_x,
                 baseline_y + g.inner_y,
             );
-            self.ctx.set_font(&format!("{font_size}px {family}"));
+            let font_spec = format!("{font_size}px {family}");
+            self.ctx.set_font(&font_spec);
             self.ctx.set_text_align("left");
             self.ctx.set_text_baseline("alphabetic");
-            let _ = self.ctx.fill_text(&inner_text, 0.0, 0.0);
+            self.fill_text_with_outline_guard(&inner_text, 0.0, 0.0, &font_spec, font_size);
             self.ctx.restore();
             return;
         }
@@ -3903,15 +4024,20 @@ impl WebCanvasRenderer {
         self.ctx.set_fill_style_str(&color);
         self.ctx.set_line_width((font_size * 0.04).max(0.6));
         self.ctx.stroke_rect(x, box_y, box_size, box_size);
-        self.ctx.set_font(&format!(
+        let num_font = format!(
             "{}{}{:.3}px {}",
             font_style, font_weight, number_font_size, font_family
-        ));
+        );
+        self.ctx.set_font(&num_font);
         self.ctx.set_text_align("center");
         self.ctx.set_text_baseline("alphabetic");
-        let _ = self
-            .ctx
-            .fill_text(&inner_text, x + box_size / 2.0, box_y + box_size * 0.72);
+        self.fill_text_with_outline_guard(
+            &inner_text,
+            x + box_size / 2.0,
+            box_y + box_size * 0.72,
+            &num_font,
+            number_font_size,
+        );
         self.ctx.restore();
     }
 
@@ -4032,7 +4158,7 @@ impl WebCanvasRenderer {
 
             for ch in chars.iter() {
                 let display_str = char_overlap_display_text(*ch, is_circle || is_rect);
-                let _ = self.ctx.fill_text(&display_str, cx, cy);
+                self.fill_text_with_outline_guard(&display_str, cx, cy, &font, inner_font_size);
             }
 
             self.ctx.restore();
@@ -4080,7 +4206,7 @@ impl WebCanvasRenderer {
             self.ctx.set_fill_style_str(&text_color);
             self.ctx.set_text_align("center");
             self.ctx.set_text_baseline("middle");
-            let _ = self.ctx.fill_text(&display_str, cx, cy);
+            self.fill_text_with_outline_guard(&display_str, cx, cy, &font, inner_font_size);
         }
 
         self.ctx.restore();
@@ -4183,10 +4309,12 @@ impl WebCanvasRenderer {
 
         // 다자리 숫자는 baseline을 살짝 올려 시각적 중앙 맞춤
         let text_y = cy - font_size * 0.08;
-        if scale_x < 1.0 {
+        let mut ctm = None;
+        let eblc_skew = self.outline_bypass_skew(&font, inner_font_size, &mut ctm, 1.0, false);
+        if scale_x < 1.0 || eblc_skew != 0.0 {
             self.ctx.save();
             let _ = self.ctx.translate(cx, text_y);
-            let _ = self.ctx.scale(scale_x, 1.0);
+            self.apply_scale_with_outline_skew(scale_x, 1.0, eblc_skew);
             let _ = self.ctx.fill_text(number_str, 0.0, 0.0);
             self.ctx.restore();
         } else {

@@ -148,15 +148,22 @@ studioTest('offline startup preloads bundled Noto and missing/catalogued fonts u
   assert.ok(requests.every(item => !/https?:\/\//.test(item.source)));
   assert.ok(styles.every(item => !/https?:\/\//.test(item.textContent)));
   assert.equal(api.getWebFontSupplySnapshot('함초롬바탕').status, 'catalogued');
+  // [hwpx-cowork] 2026-11-27 기대값 변경(사용자 결정 A 안): 명조·바탕 계열(KoPub바탕체·함초롬바탕)은 Noto Serif KR 이 아직
+  // 적재되지 않았어도 명조 후보(Noto Serif KR → 브라우저 serif)를 받는다. 예전 기대값(Noto Sans KR)이 실제 결함이었다.
+  // 로컬 글꼴 권한이 없고 Noto Serif KR 요청이 실패한 PC 에서 함초롬바탕 본문이 고딕으로 보였다(운영 문서 mwy9ont77526ec —
+  // artifacts/font-mwy9-20261127/STATUS.md). 고딕·기타 이름은 예전처럼 Noto Sans KR 이다.
+  const serifNames = new Set(['KoPub바탕체', '함초롬바탕']);
   for (const name of ['없는 글꼴', 'KoPub바탕체', '함초롬바탕', 'Courier Missing', 'Missing, "Quoted" Face']) {
+    const serif = serifNames.has(name);
     const decision = api.fontFamilyCandidatesForDisplayWithRules(name);
-    assert.deepEqual(decision.candidates, ['Noto Sans KR', 'sans-serif']);
-    assert.deepEqual(decision.ruleIds, ['cowork.noto-sans-kr-fallback']);
+    assert.deepEqual(decision.candidates, serif ? ['Noto Serif KR', 'serif'] : ['Noto Sans KR', 'sans-serif'], name);
+    assert.deepEqual(decision.ruleIds, [serif ? 'cowork.noto-serif-kr-fallback' : 'cowork.noto-sans-kr-fallback'], name);
     const descriptor = `bold 14.5px ${api.formatCssFontFamilyList([name, 'Batang', 'Malgun Gothic', 'sans-serif'])}`;
     const merged = api.substituteCssFontFamily(descriptor);
     assert.ok(merged.startsWith('bold 14.5px '));
-    assert.equal(api.parseCssFontFamilyList(merged.slice('bold 14.5px '.length))[0], 'Noto Sans KR');
+    assert.equal(api.parseCssFontFamilyList(merged.slice('bold 14.5px '.length))[0], serif ? 'Noto Serif KR' : 'Noto Sans KR', name);
   }
+  assert.notEqual(api.getWebFontSupplySnapshot('Noto Serif KR').status, 'loaded', '이 사례는 Noto Serif KR 미적재 상태를 본다');
   assert.deepEqual(api.fontFamilyCandidatesForDisplay('serif'), ['serif']);
 });
 
@@ -197,6 +204,28 @@ studioTest('a font first selected after document load is prepared and keeps its 
   assert.equal(api.fontFamilyCandidatesForDisplay(family)[0], family);
 });
 
+// [hwpx-cowork] 2026-11-27: 운영 문서(한컴 윤고딕 240)가 Noto 로 보였다 — 예전에 저장한 Local Font Access 목록에 그 글꼴이 없으면
+// 표시 정책은 폭 탐지 결과를 '확인 안 됨'으로 버리는데, 정확한 local() 확인도 폭 탐지에 걸린 이름을 건너뛰어 확인할 길이 없었다.
+// 목록이 권위일 때 그 목록에 없는 문서 글꼴은 정확한 local() 로 확인하고, 성공한 face 만 원본으로 쓴다(실패하면 대체 그대로).
+studioTest('a catalogued face missing from a stored Local Font Access list is proven by exact local() and kept', async t => {
+  const family = '한컴 윤고딕 240';
+  const { api, requests } = await fixture(t, { installed: [family], localFaces: [family], snapshot: clientSnapshot('Malgun Gothic') });
+  await api.loadWebFonts([family], undefined, { disableExternalWebFonts: true });
+  assert.ok(requests.some(r => r.family === family && r.source.includes('local("HaanYGodic24")')), 'name table 6 로 local() 확인');
+  assert.equal(api.hasLoadedLocalFontFamily(family), true);
+  assert.equal(api.fontFamilyCandidatesForDisplay(family)[0], family);
+  const merged = api.substituteCssFontFamily(`20px "${family}", "Haan YGodic 240", sans-serif`);
+  assert.ok(merged.startsWith(`20px "${family}"`), merged);
+});
+
+studioTest('a width-only probe hit missing from a stored Local Font Access list stays unverified when local() fails', async t => {
+  const family = '한컴 윤고딕 240';
+  const { api } = await fixture(t, { installed: [family], snapshot: clientSnapshot('Malgun Gothic') });
+  await api.loadWebFonts([family], undefined, { disableExternalWebFonts: true });
+  assert.equal(api.hasLoadedLocalFontFamily(family), false);
+  assert.notEqual(api.fontFamilyCandidatesForDisplay(family)[0], family, 'width probe alone is not proof under an authorized catalog');
+});
+
 studioTest('ordinary sentence periods choose a loaded body face before legacy Wingdings fallback; explicit symbols remain available', async t => {
   const { api } = await fixture(t, { installed: ['Wingdings'], localFaces: ['Wingdings'], failed: ['맑은 고딕'] });
   await api.loadWebFonts(['함초롬바탕', '맑은 고딕', 'Missing Sans'], undefined, { disableExternalWebFonts: true });
@@ -229,8 +258,9 @@ studioTest('exact installed and loaded fonts survive while missing originals ove
   assert.equal(api.fontFamilyCandidatesForDisplay('한양견명조', 2, 0, {
     confirmedLocalFonts: ['HYMyeongJo-Extra'],
   })[0], 'HYMyeongJo-Extra', '한양견명조 = HY견명조(H2MJRE.TTF)');
-  assert.deepEqual(api.fontFamilyCandidatesForDisplay('한양견명조', 2, 0, { confirmedLocalFonts: [] }), ['Noto Sans KR', 'sans-serif'],
-    'no installed same face and no serif stand-in loaded → bundled sans');
+  // [hwpx-cowork] 2026-11-27 기대값 변경(사용자 결정 A 안): 명조 계열은 Noto Serif KR 적재 전에도 명조 후보를 받는다(위 첫 사례 주석).
+  assert.deepEqual(api.fontFamilyCandidatesForDisplay('한양견명조', 2, 0, { confirmedLocalFonts: [] }), ['Noto Serif KR', 'serif'],
+    'no installed same face → serif stand-in even before Noto Serif KR loads');
   assert.deepEqual(api.fontFamilyCandidatesForDisplay('나눔고딕', 0, 0, { confirmedLocalFonts: ['HY중고딕'] })[0] === 'HY중고딕', false,
     'an unrelated installed substitute still does not replace a missing original');
   assert.deepEqual(api.parseCssFontFamilyList(api.formatCssFontFamilyList([name, 'sans-serif'])), [name, 'sans-serif']);

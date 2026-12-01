@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppliedReview, appliedReviewRange, appliedReviewDetails } from '../web/tutorial-apply-review.js';
 
+test('반영한 차례의 본문 확인은 필드 첫 항목에서 끝 항목의 마지막 글자까지 표시한다', () => {
+  const p = {type:'toc', status:'applied', ref:'s1/p2', tocResult:{startRef:'s1/p3',endRef:'s1/p5',paragraphs:3}};
+  const rows = [{ref:'s1/p2',text:'앞 문단'}, {ref:'s1/p3',text:'차례'}, {ref:'s1/p5',text:'표 차례\t2'}];
+  assert.deepEqual(appliedReviewRange(p,rows), {ref:'s1/p3',start:0,endRef:'s1/p5',end:6});
+});
+
 const proposal = (pid, extra = {}) => ({ pid, type: 'replace', ref: `s0/p${pid}`, status: 'pending', find: '이전', replace: '이후', ...extra });
 
 test('반영 성공만 확인 대상으로 삼고, 확인 버튼 전에는 대기열을 유지한다', () => {

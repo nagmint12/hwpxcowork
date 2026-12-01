@@ -6,12 +6,13 @@
 // 승인 → 실시간으로 바꿀 때 진행 중 변경 요청이 있으면 경고 줄. [저장] = PATCH /settings(바뀐 키만 — view.js settingsPatch), 오류는 창 안에.
 // 모델(값·바뀐 것·사람 목록·경고)은 순수 함수(web/view.js — tests/view.test.mjs).
 import { ref, reactive, computed, inject, onMounted } from '/vendor/vue.esm-browser.prod.js';
+import { MotionPicker } from './motion-themes/picker.js';
 import { toast } from './util.js';
 import { FloatWin } from './ui.js';
 import { SETTING_FIELDS, SETTINGS_WARN_TIP, settingsForm, settingsPatch, editorChoices, settingsWarning } from './view.js';
 
 export const SettingsDialog = {
-  components: { FloatWin },
+  components: { FloatWin, MotionPicker },
   props: { browserPersonal: Boolean },
   emits: ['close'],
   template: `<FloatWin :anchor="null" :width="580" role="dialog" aria-label="문서 옵션" title="문서 옵션" cls="docsettings" @close="$emit('close')">
@@ -40,6 +41,10 @@ export const SettingsDialog = {
               <span class="muted" v-if="!loadingUsers && !people.length">사람 목록이 없습니다</span>
             </div>
           </div>
+        </section>
+        <section class="ds-group" data-testid="settings-motion">
+          <h3>화면 표시</h3>
+          <MotionPicker placement="settings"/>
         </section>
       </div>
       <div class="ds-warn" v-if="warning" data-testid="settings-warning" :title="warnTip">⚠ {{ warning }}</div>

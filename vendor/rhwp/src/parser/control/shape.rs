@@ -98,6 +98,7 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             | tags::HWPTAG_SHAPE_COMPONENT_POLYGON
             | tags::HWPTAG_SHAPE_COMPONENT_CURVE
             | tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+            | tags::HWPTAG_SHAPE_COMPONENT_TEXTART
                 if record.level <= base_level + 1 =>
             {
                 shape_tag_id = Some(record.tag_id);
@@ -239,6 +240,9 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
         group.common = common;
         group.shape_attr = drawing.shape_attr;
         group.children = parse_container_children(child_records, 0);
+        // [hwpx-cowork] 2026-11-23 HWP5 묶음 자식에는 개체 공통 속성이 없다. 한/글은 HWPX 로 쓸 때 자식의 textWrap 을
+        // 묶음 것으로 적는다(시험 문서 matrix_body.hwpx 원본·한/글 붙여넣기본 모두) — 종전에는 기본값 SQUARE 로 저장됐다.
+        inherit_group_text_wrap(&mut group.children, group.common.text_wrap);
         group.caption = drawing.caption;
         return Control::Shape(Box::new(ShapeObject::Group(group)));
     }
@@ -287,6 +291,13 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             curve.drawing = drawing;
             parse_curve_shape_data(shape_tag_data, &mut curve);
             Control::Shape(Box::new(ShapeObject::Curve(curve)))
+        }
+        Some(tags::HWPTAG_SHAPE_COMPONENT_TEXTART) => {
+            let mut rect = RectangleShape::default();
+            rect.common = common;
+            rect.drawing = drawing;
+            parse_textart_shape_data(shape_tag_data, &mut rect);
+            Control::Shape(Box::new(ShapeObject::Rectangle(rect)))
         }
         _ => {
             // 알 수 없는 도형 → 사각형으로 대체
@@ -528,6 +539,10 @@ fn parse_shape_component_full(data: &[u8]) -> ShapeComponentParsed {
     attr.flip = flip;
     attr.horz_flip = flip & 0x01 != 0;
     attr.vert_flip = flip & 0x02 != 0;
+    // [hwpx-cowork] 2026-11-23 `rotateimage` 는 이 값의 0x0008_0000 비트다(모델 주석 `ShapeComponentAttr::rotate_image`).
+    // 종전에는 읽지 않아 HWP5(같은 PC 한/글 붙여넣기·HWP 파일)에서 온 개체가 모두 rotateimage="0" 으로 저장됐다.
+    // 한/글 2022 Hwp Native 실측: 원본 rotateimage="1" 개체 185개 모두 0x0009_0000 꼴(runs/matrix).
+    attr.rotate_image = flip & 0x0008_0000 != 0;
 
     attr.rotation_angle = r.read_i16().unwrap_or(0);
     attr.rotation_center.x = r.read_i32().unwrap_or(0);
@@ -659,6 +674,15 @@ fn parse_shape_component_full(data: &[u8]) -> ShapeComponentParsed {
 /// 절단한다(크래시 대신 깊은 중첩 유실 — 실문서의 그룹 중첩은 이에 한참 못 미친다).
 const MAX_HWP5_SHAPE_DEPTH: u32 = 256;
 
+fn inherit_group_text_wrap(children: &mut [ShapeObject], wrap: TextWrap) {
+    for child in children {
+        child.common_mut().text_wrap = wrap;
+        if let ShapeObject::Group(group) = child {
+            inherit_group_text_wrap(&mut group.children, wrap);
+        }
+    }
+}
+
 fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeObject> {
     let mut children = Vec::new();
     if depth > MAX_HWP5_SHAPE_DEPTH {
@@ -753,7 +777,8 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                 | tags::HWPTAG_SHAPE_COMPONENT_ARC
                 | tags::HWPTAG_SHAPE_COMPONENT_POLYGON
                 | tags::HWPTAG_SHAPE_COMPONENT_CURVE
-                | tags::HWPTAG_SHAPE_COMPONENT_PICTURE => {
+                | tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+                | tags::HWPTAG_SHAPE_COMPONENT_TEXTART => {
                     shape_tag_id = Some(record.tag_id);
                     shape_tag_data = &record.data;
                     break;
@@ -886,6 +911,12 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                 parse_curve_shape_data(shape_tag_data, &mut curve);
                 ShapeObject::Curve(curve)
             }
+            Some(tags::HWPTAG_SHAPE_COMPONENT_TEXTART) => {
+                let mut rect = RectangleShape::default();
+                rect.drawing = child_drawing;
+                parse_textart_shape_data(shape_tag_data, &mut rect);
+                ShapeObject::Rectangle(rect)
+            }
             Some(tags::HWPTAG_SHAPE_COMPONENT_PICTURE) => {
                 let picture = parse_picture(
                     CommonObjAttr::default(),
@@ -978,6 +1009,23 @@ fn parse_picture(common: CommonObjAttr, shape_attr: ShapeComponentAttr, data: &[
         }
         // 꼬리 중간의 그림 효과 정보 뒤에 원본 크기와 투명도가 온다.
         let layout = crate::model::image::picture_extra_layout(&pic.raw_picture_extra);
+        // [hwpx-cowork] 2026-11-23 그림 효과 정보를 읽는다 — 셈이 꼬리 길이와 맞아 원본 크기 자리가 효과 뒤로 옮겨진
+        // 경우에만(`picture_extra_layout`). 종전에는 효과를 버려 HWP5(같은 PC 한/글 붙여넣기·HWP 파일)에서 온 그림의
+        // 그림자·네온·반사가 사라졌다.
+        if let (Some(flags), Some(dim)) = (
+            pic.raw_picture_extra.get(5..9).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            layout.dim_offset,
+        ) {
+            if flags != 0 && dim > 9 {
+                if let Some((effects, len)) =
+                    crate::model::image::parse_picture_effects(flags, &pic.raw_picture_extra[9..])
+                {
+                    if 9 + len == dim {
+                        pic.effects = effects;
+                    }
+                }
+            }
+        }
         if let Some(&alpha) = layout
             .alpha_offset
             .and_then(|i| pic.raw_picture_extra.get(i))
@@ -1069,6 +1117,61 @@ fn parse_rect_shape_data(data: &[u8], rect: &mut RectangleShape) {
         rect.x_coords[i] = r.read_i32().unwrap_or(0);
         rect.y_coords[i] = r.read_i32().unwrap_or(0);
     }
+}
+
+/// [hwpx-cowork] 2026-11-23 글맵시(HWPTAG_SHAPE_COMPONENT_TEXTART) 데이터. 종전에는 이 태그를 몰라 글맵시가
+/// 빈 사각형으로 바뀌었다(한/글 → 웹 같은 PC 붙여넣기·HWP 파일 열기).
+///
+/// 한/글 2022 Hwp Native 실측(artifacts/clipboard-pure-20261123/runs/textart, 106바이트 — 원본 HWPX 와 대조):
+/// ```text
+/// i32×8          꼭짓점 pt0..pt3 (x, y)              0,0 14173,0 14173,14173 0,14173
+/// u16+UTF-16     글                                  7 '글맵시 ABC'
+/// u16+UTF-16     글꼴 이름                           5 '함초롬돋움'
+/// u16+UTF-16     글꼴 모양                           2 '보통'
+/// u32 ×9         글꼴 종류(1 TTF, 2 HTF), 모양 번호(42 RECTANGLE), 줄 간격 120, 글자 간격 100,
+///                정렬(0 LEFT), 그림자 종류·색(COLORREF)·X·Y
+/// u32            (0 — 뜻 미상, 보존하지 않는다)
+/// ```
+/// 번호 → 이름 표는 한/글 TextArtCreate 로 하나씩 만들어 다시 저장한 값(`model/shape.rs TEXTART_*_NAMES`).
+fn parse_textart_shape_data(data: &[u8], rect: &mut RectangleShape) {
+    use crate::model::shape::{TextArtInfo, TEXTART_ALIGN_NAMES, TEXTART_FONT_TYPE_NAMES, TEXTART_SHAPE_NAMES};
+    let mut r = ByteReader::new(data);
+    for i in 0..4 {
+        rect.x_coords[i] = r.read_i32().unwrap_or(0);
+        rect.y_coords[i] = r.read_i32().unwrap_or(0);
+    }
+    let text = r.read_hwp_string().unwrap_or_default();
+    let font_name = r.read_hwp_string().unwrap_or_default();
+    let font_style = r.read_hwp_string().unwrap_or_default();
+    let font_type = r.read_u32().unwrap_or(1) as usize;
+    let shape = r.read_u32().unwrap_or(42) as usize;
+    let line_spacing = r.read_u32().unwrap_or(120);
+    let char_spacing = r.read_u32().unwrap_or(100);
+    let align = r.read_u32().unwrap_or(0) as usize;
+    let shadow_type = r.read_u32().unwrap_or(0);
+    let shadow_color = r.read_u32().unwrap_or(0);
+    let shadow_x = r.read_i32().unwrap_or(0);
+    let shadow_y = r.read_i32().unwrap_or(0);
+    let mut pr_attrs = vec![
+        ("fontName".to_string(), font_name),
+        ("fontStyle".to_string(), font_style),
+    ];
+    if let Some(name) = TEXTART_FONT_TYPE_NAMES.get(font_type).filter(|n| !n.is_empty()) {
+        pr_attrs.push(("fontType".to_string(), name.to_string()));
+    }
+    pr_attrs.push(("textShape".to_string(), TEXTART_SHAPE_NAMES.get(shape).copied().unwrap_or("RECTANGLE").to_string()));
+    pr_attrs.push(("lineSpacing".to_string(), line_spacing.to_string()));
+    pr_attrs.push(("charSpacing".to_string(), char_spacing.to_string()));
+    pr_attrs.push(("align".to_string(), TEXTART_ALIGN_NAMES.get(align).copied().unwrap_or("LEFT").to_string()));
+    let (cr, cg, cb) = (shadow_color & 0xFF, (shadow_color >> 8) & 0xFF, (shadow_color >> 16) & 0xFF);
+    let shadow_attrs = vec![
+        ("type".to_string(), crate::model::shape::shadow::to_hwpx(shadow_type).to_string()),
+        ("color".to_string(), format!("#{cr:02X}{cg:02X}{cb:02X}")),
+        ("offsetX".to_string(), shadow_x.to_string()),
+        ("offsetY".to_string(), shadow_y.to_string()),
+        ("alpha".to_string(), "0".to_string()),
+    ];
+    rect.textart = Some(Box::new(TextArtInfo { text, pr_attrs, shadow_attrs }));
 }
 
 /// 타원 도형 데이터 파싱 (60바이트)

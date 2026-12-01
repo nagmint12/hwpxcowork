@@ -145,6 +145,8 @@ pub fn parse_doc_info(data: &[u8]) -> Result<(DocInfo, DocProperties), DocInfoEr
                         doc_info.print_method = Some(pm);
                     }
                 }
+                // [hwpx-cowork]. MS_WORD HWP5 저장값 2, 개체 0x1ec 등. 원문도 유지한다.
+                doc_info.compatibility.read_record(record.tag_id, &record.data);
                 doc_info.extra_records.push(RawRecord {
                     tag_id: record.tag_id,
                     level: record.level,
@@ -393,6 +395,14 @@ fn parse_border_fill(data: &[u8]) -> Result<BorderFill, DocInfoError> {
     // 채우기
     let fill = parse_fill(&mut r);
 
+    // [hwpx-cowork] 2026-11-23 한/글 2022 의 이진 BorderFill 은 '자동으로 나뉜 표의 경계선'
+    // (HWPX breakCellSeparateLine)을 bit10 에 싣는다. 사양 표 24 는 bit10 을 역사선 꺽은선으로 적지만,
+    // 같은 문서의 한/글 Hwp Native(`artifacts/clipboard-pure-20261123/hancom/all`) 테두리/배경 16개 중
+    // bit10 만 켜진 1개가 한/글 HWPX 에서 backSlash Crooked=0·breakCellSeparateLine=1 이었다.
+    // 역사선이 없을 때(bit5~7 = 0)만 이렇게 읽는다 — 역사선이 있으면 종전 해석을 유지한다.
+    let break_cell_separate_line = attr & (1 << 10) != 0 && (attr >> 5) & 0x07 == 0;
+    let attr = if break_cell_separate_line { attr & !(1 << 10) } else { attr };
+
     Ok(BorderFill {
         raw_data: None,
         attr,
@@ -401,6 +411,7 @@ fn parse_border_fill(data: &[u8]) -> Result<BorderFill, DocInfoError> {
         center_line: CenterLine::from_hwp_attr(attr),
         fill,
         three_d: false,
+        break_cell_separate_line,
     })
 }
 

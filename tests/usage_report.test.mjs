@@ -58,3 +58,31 @@ test('보고서: AI 가 맡은 요청만, 최근 것부터, 기간·날짜·AI�
   const claude = r.byAi.find((a) => a.agent === 'Claude Code');
   assert.equal(claude.noUsage, 1);
 });
+
+test('다시 요청한 요청: 앞 시도(usagePast)의 토큰·비용도 더한다 — 시도마다 그때의 모델 단가로', () => {
+  const now = new Date('2026-12-01T05:00:00Z');
+  const a1 = { input: 630317, output: 71619, cacheRead: 151173, cacheWrite: 16797 };   // 실패한 1차 시도
+  const a2 = { input: 1284635, output: 71473, cacheRead: 252075, cacheWrite: 16805 };   // 다시 요청한 2차 시도
+  const metas = [{ id: 'd', title: '문서', requests: [
+    { rid: 1, at: '2026-11-30T08:16:25Z', doneAt: '2026-11-30T09:37:58Z', status: 'done', label: '지시', handledBy: 'Claude', model: 'claude-opus-5-5', usage: a2,
+      usagePast: [{ attempt: 1, status: 'failed', model: 'claude-opus-5-5', agent: 'Claude', doneAt: '2026-11-30T08:25:58Z', usage: a1 }] },
+    // 앞 시도는 다른 모델, 지금 시도는 사용량을 알리지 않는 실행기(usage 없음)
+    { rid: 2, at: '2026-11-30T10:00:00Z', status: 'working', label: '지시', handledBy: 'Claude Code', model: null, usagePast: [{ attempt: 1, status: 'failed', model: 'claude-sonnet-5-5', usage: { input: 1000, output: 100 } }] },
+    // 앞 시도의 모델 단가를 모르면 비용은 비운다(토큰은 센다)
+    { rid: 3, at: '2026-11-30T11:00:00Z', status: 'done', label: '지시', handledBy: 'Claude', model: 'claude-opus-5-5', usage: { input: 10, output: 10 }, usagePast: [{ attempt: 1, model: 'unknown-model', usage: { input: 5, output: 5 } }] },
+  ] }];
+  const r = usageReport(metas, { now });
+  const row = r.rows.find((x) => x.rid === 1);
+  assert.equal(row.attempts, 2);
+  assert.equal(row.tokens.fresh, a1.input + a2.input); assert.equal(row.tokens.output, a1.output + a2.output);
+  assert.equal(row.tokens.cacheRead, a1.cacheRead + a2.cacheRead); assert.equal(row.tokens.cacheWrite, a1.cacheWrite + a2.cacheWrite);
+  const one = (u) => costOf(splitTokens(u, 'claude-opus-5-5'), 'claude-opus-5-5');
+  assert.ok(Math.abs(row.cost - (one(a1) + one(a2))) < 1e-9);
+  assert.ok(row.cost > 10.7 && row.cost < 10.8, `두 시도 합계(약 $10.77): ${row.cost}`);
+  const other = r.rows.find((x) => x.rid === 2);
+  assert.deepEqual(other.tokens, { fresh: 1000, cacheRead: 0, cacheWrite: 0, input: 1000, output: 100 });
+  assert.ok(Math.abs(other.cost - (1000 * 2 + 100 * 10) / 1e6) < 1e-12, '앞 시도의 모델(sonnet) 단가');
+  const unknown = r.rows.find((x) => x.rid === 3);
+  assert.equal(unknown.tokens.input, 15); assert.equal(unknown.cost, null);
+  assert.equal(r.totals.all.unpriced, 1);
+});

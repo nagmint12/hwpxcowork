@@ -224,10 +224,10 @@ fn projected_hft_slot_hints(tree: &PageRenderTree, run_count: usize) -> Vec<Opti
     hints
 }
 
-// [hwpx-cowork] 2026-11-10 B7 진단 계약(tests/font_b7_hft_ttf.test.mjs, fork 2026-11-07
+// [hwpx-cowork] 2026-11-10 진단 계약(tests/font_b7_hft_ttf.test.mjs, fork 2026-11-07
 // `artifacts/b7-fix-20261107/REPORT.md`): Latin-1 구두점·기호(U+00A1–U+00BF, ±·소프트 하이픈 제외)는
 // 한/글 언어 구간 판정에서 앞 글자 언어를 잇는 중립 글자다(fork `is_lang_neutral`, 한/글 2022 PDF
-// 16조건 — 한글 뒤 B7 은 한글 구간, 줄 경계에서 다시 시작). 0.9.0 #7702/#8136 은 같은 글자를 영문
+// 16조건 — 한글 뒤 은 한글 구간, 줄 경계에서 다시 시작). 0.9.0 #7702/#8136 은 같은 글자를 영문
 // 슬롯 글꼴로 재고 그린다(`is_latin_slot_symbol` → 조합기가 영문 run 으로 나눔). 둘은 다른 단계다:
 // 문서 슬롯 = 언어 구간 상속 슬롯, 측정 슬롯 = 영문(조판이 실제로 쓴 run 슬롯). 진단은 두 정체를
 // 함께 남기고(`latinPunctuationMetricSlot`) 측정·조판은 바꾸지 않는다.
@@ -709,7 +709,7 @@ fn transform_steps(
     let ratio = if raw_ratio > 0.0 { raw_ratio } else { 1.0 };
     let letter_spacing = latin.map_or(style.letter_spacing, |s| s.letter_spacing);
     if let Some(latin) = latin {
-        // [hwpx-cowork] The inherited Hangul slot may be HGSMJ, but B7
+        // [hwpx-cowork] The inherited Hangul slot may be HGSMJ, but
         // explicitly measures with the Latin ENSMJ key. Show both identities.
         steps.push(DecisionStep {
             kind: "latinPunctuationMetricSlot".into(),
@@ -1077,7 +1077,7 @@ impl DocumentCore {
             // [hwpx-cowork] The paint projection intentionally clears the HFT
             // metric key after saving layout_positions. A diagnostic must use
             // the original metric identity, not remeasure the paint TTF (whose
-            // B7 is 1em versus ENSMJ's .384em). This does not change layout.
+            // is 1em versus ENSMJ's .384em). This does not change layout.
             let mut measurement_style = run.style.clone();
             if let (Some(id), Some(&(slot, _))) = (run.char_shape_id, language_slots.first()) {
                 if let Some(cs) = self.styles.char_styles.get(id as usize) {

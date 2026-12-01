@@ -376,10 +376,15 @@ impl TypesetEngine {
                         crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi),
                     );
                 let trigger = if st.col_count > 1 {
+                    // [hwpx-cowork] 2026-11-26 R8T2: 나뉜 문단 기준 행 단위 표의 끝 조각 뒤 앵커 줄이 되감긴 것은 이 문단의 시작
+                    // 단이 아니다(`stored_host_line_follows_split_table` — 단일 단은 cv == 0 만 보므로 이미 비켜 간다). 한/글 2022 회귀
+                    // W 다단 tbl 자리차지·어울림 straddle 재저장본: 표는 첫째 단 끝에서 나뉘고 앵커 줄은 둘째 단 17799·18931.
+                    let split_table_host_line =
+                        crate::renderer::float_placement::stored_host_line_follows_split_table(para, cv);
                     if is_distribute {
-                        cv < prev_vpos_end && prev_vpos_end > 0
+                        cv < prev_vpos_end && prev_vpos_end > 0 && !split_table_host_line
                     } else {
-                        cv < pv && pv > 5000
+                        cv < pv && pv > 5000 && !split_table_host_line
                     }
                 } else {
                     // 큰 개체 줄의 끝만으로 다음 vpos=0을 새 쪽으로 추정하지 않는다.
@@ -439,14 +444,9 @@ impl TypesetEngine {
                         {
                             0.0
                         } else {
-                            para.line_segs
-                                .first()
-                                .map(|s| {
-                                    hwpunit_to_px(
-                                        s.line_height.saturating_add(s.line_spacing),
-                                        self.dpi,
-                                    )
-                                })
+                            // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+                            crate::renderer::typeset::line_advance::first_line_advance_hu(&para.line_segs)
+                                .map(|advance| hwpunit_to_px(advance, self.dpi))
                                 .unwrap_or(0.0)
                         };
                         st.current_height + need <= st.available_height() + st.hangul2024_reclaimed

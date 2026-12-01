@@ -82,7 +82,7 @@ export interface ChartFormatForm {
   verticalAxis: { visible: boolean; majorGrid: boolean; title: boolean; titleText: string } | null;
 }
 
-/** 한/글 갤러리 묶음 이름(ChartGroup 차례 — `IDS_HorizBarChart`…, data/strings_common_ko.json). */
+/** 한/글 갤러리 묶음 이름(한/글 2022 차트 갤러리 차례). */
 export const CHART_GROUP_NAMES: Record<number, string> = {
   0: '가로 막대형',
   1: '세로 막대형',

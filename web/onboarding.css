@@ -8,7 +8,7 @@
   --accent: #6429c8;
   --accent-hover: #5021a1;
   --tint: #f6f0fe;
-  font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
+  font: 11.25pt/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
   color: var(--ink);
   background: var(--canvas);
 }
@@ -21,10 +21,10 @@ button { font: inherit; cursor: pointer; }
 .shell { width: min(calc(100% - 64px), 1100px); margin-inline: auto; }
 .welcome-header { background: var(--surface); border-bottom: 1px solid var(--line); }
 .header-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 68px; }
-.brand { display: inline-flex; gap: 9px; align-items: center; color: var(--ink); text-decoration: none; font-size: 19px; font-weight: 750; letter-spacing: -.045em; }
+.brand { display: inline-flex; gap: 9px; align-items: center; color: var(--ink); text-decoration: none; font-size: 14.25pt; font-weight: 750; letter-spacing: -.045em; }
 .brand img { border-radius: 8px; }
 .brand-dot { color: var(--accent); }
-#skip { color: var(--ink); text-decoration: none; font-size: 13px; font-weight: 650; }
+#skip { color: var(--ink); text-decoration: none; font-size: 9.75pt; font-weight: 650; }
 #skip:hover { color: var(--accent); }
 #skip span { margin-left: 3px; }
 #welcome { padding-block: 46px; }
@@ -35,18 +35,18 @@ button { font: inherit; cursor: pointer; }
   list-style: none;
   padding: 0;
   margin: 0;
-  font-size: 13px;
+  font-size: 9.75pt;
   color: var(--muted);
 }
 .progress li { display: inline-flex; align-items: center; gap: 7px; }
-.progress li > span { display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 12px; }
+.progress li > span { display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 9pt; }
 .progress [aria-current] { font-weight: 750; color: var(--accent); }
-.progress [aria-current] > span { background: var(--accent); border-color: var(--accent); color: #fff; }
+.progress [aria-current] > span { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 .step-head { margin: 22px 0; }
-h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.2; letter-spacing: -.055em; }
+h1 { font-size: clamp(22.5pt, 5vw, 34.5pt); line-height: 1.2; letter-spacing: -.055em; }
 h1:focus { outline: none; }
 .lead, .selection { margin-top: 10px; color: var(--muted); }
-.selection { font-size: 14px; }
+.selection { font-size: 10.5pt; }
 .choices, .result-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .choices.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .choice {
@@ -66,17 +66,17 @@ h1:focus { outline: none; }
 .choice:hover, .choice[aria-pressed=true] { border-color: var(--accent); background: var(--tint); }
 .choice img { width: 56px; height: 56px; flex: none; }
 .choice-text { flex: 1; min-width: 0; }
-.choice-text strong { display: block; font-size: 18px; line-height: 1.35; }
-.choice-text > span { display: block; margin-top: 5px; font-size: 13px; color: var(--muted); }
-.choice-arrow { color: var(--accent); font-size: 18px; }
+.choice-text strong { display: block; font-size: 13.5pt; line-height: 1.35; }
+.choice-text > span { display: block; margin-top: 5px; font-size: 9.75pt; color: var(--muted); }
+.choice-arrow { color: var(--accent); font-size: 13.5pt; }
 .back-row { display: flex; flex-wrap: wrap; gap: 8px 18px; }
-.back { background: none; border: 0; color: var(--accent); padding: 7px 0; margin-top: 12px; font-size: 13px; font-weight: 650; }
+.back { background: none; border: 0; color: var(--accent); padding: 7px 0; margin-top: 12px; font-size: 9.75pt; font-weight: 650; }
 .back:hover { text-decoration: underline; }
 .result-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; }
 .plan, .launch { padding: 23px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 2px 4px #20263108; }
-h2 { font-size: 19px; letter-spacing: -.025em; }
+h2 { font-size: 14.25pt; letter-spacing: -.025em; }
 .install-os { display: flex; gap: 4px; width: fit-content; margin: 11px 0 15px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--canvas); }
-.install-os button { background: transparent; border: 0; border-radius: 6px; padding: 5px 13px; font-size: 13px; color: var(--muted); }
+.install-os button { background: transparent; border: 0; border-radius: 6px; padding: 5px 13px; font-size: 9.75pt; color: var(--muted); }
 .install-os button[aria-pressed=true] { background: var(--surface); color: var(--accent); font-weight: 750; box-shadow: 0 1px 3px #20263118; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .action {
@@ -90,25 +90,25 @@ h2 { font-size: 19px; letter-spacing: -.025em; }
   border-radius: 8px;
   background: var(--surface);
   color: var(--accent);
-  font-size: 14px;
+  font-size: 10.5pt;
   font-weight: 700;
   text-decoration: none;
 }
 .action:hover { background: var(--tint); }
-.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.primary { background: var(--accent); color: var(--on-accent, #fff); border-color: var(--accent); }
 .primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.note { margin: 9px 0 12px; color: var(--muted); font-size: 14px; }
-.compat { margin-top: 6px; color: var(--muted); font-size: 12px; }
-.instructions { margin: 12px 0 0; padding-left: 19px; font-size: 14px; }
+.note { margin: 9px 0 12px; color: var(--muted); font-size: 10.5pt; }
+.compat { margin-top: 6px; color: var(--muted); font-size: 9pt; }
+.instructions { margin: 12px 0 0; padding-left: 19px; font-size: 10.5pt; }
 .instructions li { margin-top: 3px; }
 .instructions li::marker { color: var(--accent); font-weight: 700; }
-.advanced-install { margin: 17px 0 9px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.advanced-install { margin: 17px 0 9px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 9.75pt; }
 .advanced-install summary { cursor: pointer; }
-.detail-link { font-size: 13px; }
+.detail-link { font-size: 9.75pt; }
 .command { margin: 9px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
 .command-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .copy { border: 1px solid var(--line); color: var(--accent); background: var(--surface); border-radius: 6px; padding: 4px 9px; white-space: nowrap; }
-.command textarea { display: block; width: 100%; border: 0; background: transparent; color: var(--ink); font: 12px/1.6 Consolas, monospace; resize: vertical; }
+.command textarea { display: block; width: 100%; border: 0; background: transparent; color: var(--ink); font: 9pt/1.6 Consolas, monospace; resize: vertical; }
 .status { color: var(--accent); }
 
 @media (max-width: 760px) {
@@ -119,10 +119,10 @@ h2 { font-size: 19px; letter-spacing: -.025em; }
 @media (max-width: 520px) {
   .shell { width: calc(100% - 36px); }
   .header-inner { min-height: 60px; }
-  .brand { font-size: 17px; }
-  #skip { font-size: 12px; }
+  .brand { font-size: 12.75pt; }
+  #skip { font-size: 9pt; }
   #welcome { padding-block: 28px; }
-  .progress { gap: 10px 13px; font-size: 12px; }
+  .progress { gap: 10px 13px; font-size: 9pt; }
   .progress li { gap: 5px; }
   .step-head { margin: 18px 0; }
   .plan, .launch { padding: 17px; }

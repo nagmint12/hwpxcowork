@@ -2,7 +2,7 @@
 //! 문서 배열을 바꾸지 않고 기존 정렬 인덱스만 반환한다. 페이지·배치 상태는 읽거나 쓰지 않는다.
 
 use super::super::paragraph::metrics::FormattedParagraph;
-use super::super::{is_para_topbottom_float, para_has_non_whitespace_text, signed_hwpunit};
+use super::super::{is_para_topbottom_float, signed_hwpunit};
 use super::tac_flow::TacFlowQuery;
 use crate::model::{control::Control, paragraph::Paragraph};
 
@@ -48,7 +48,7 @@ fn is_whole_flow_table(table: &crate::model::table::Table) -> bool {
         && table.common.flow_with_text
         && !table.common.allow_overlap
         && table.layout_page_break() == crate::model::table::TablePageBreak::None
-        && table.common.vert_align == crate::model::shape::VertAlign::Top
+        && table.common.layout_vert_align() == crate::model::shape::VertAlign::Top
         && table.caption.is_none()
         && table.common.height > 0
         && table.common.height < 0x8000_0000
@@ -252,7 +252,8 @@ pub(in crate::renderer::typeset) fn for_paragraph_with_storage<S: crate::storage
                                 + i32::from(table.outer_margin_bottom), flow.dpi(),
                         ) > column_height)
         });
-    let should_sort_para_float_tables = !para_has_non_whitespace_text(para)
+    // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+    let should_sort_para_float_tables = !crate::renderer::float_placement::para_float_host_has_text(para)
         && !has_negative_para_float
         && !has_mid_para_vpos_reset
         && !has_tac_overlapped_by_positive_float
@@ -267,11 +268,31 @@ pub(in crate::renderer::typeset) fn for_paragraph_with_storage<S: crate::storage
             _ => 0,
         }
     };
-    let table_flow_tiebreak = |ctrl: &Control| -> u8 {
-        match ctrl {
-            Control::Table(t) if !flow.is_effective_tac_table(para, t, fmt) => 0,
-            Control::Table(t) if flow.is_effective_tac_table(para, t, fmt) => 1,
-            _ => 1,
+    // [hwpx-cowork] 2026-11-26 R5B: 같은 열쇠 안의 차례 —
+    // 쪽·종이 기준 보통 층(그 문단 첫 줄 전에), 문단 기준, 글자처럼·글 뒤/앞의 일부 차례. 같은 무리 안은 문단 안 조판 부호의
+    // 문서 위치 차례(표·그림 종류 우선 없음, 안정 정렬이 컨트롤 차례를 지킨다). 종전 보조 키는 떠 있는 표를
+    // 늘 그림·도형보다 먼저(종류 우선) 놓고, 11-25 고침이 '앞 그림이 뒤 표를 미는 꼴'(`pushes_later_table`)만 문서 차례로
+    // 돌렸다. 저장 줄 없는 문단의 그림·표 차례는 이제 줄 짓기 계획(`paragraph_flow::try_place_float_host_plan_with_storage`)이
+    // 쪽 배치 목록으로 정하고, 이 차례는 그 계획이 사양한 문단(저장 줄 문단·계획 밖 개체)의 기존 표 경로가 쓴다.
+    let order_rank = |ci: usize| -> u8 {
+        use crate::model::shape::{TextWrap, VertRelTo};
+        let (common, inline) = match &para.controls[ci] {
+            // 표는 글줄에 실제로 드는 글자처럼 표만 마지막 무리(`is_effective_tac_table` — 종전 보조 키와 같은 판별).
+            Control::Table(t) => (&t.common, flow.is_effective_tac_table(para, t, fmt)),
+            Control::Picture(p) => (&p.common, p.common.treat_as_char),
+            Control::Shape(s) => (s.common(), s.common().treat_as_char),
+            Control::Equation(e) => (&e.common, e.common.treat_as_char),
+            _ => return 1,
+        };
+        let layered = matches!(common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText);
+        if inline {
+            2
+        } else if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
+            if layered { 2 } else { 0 }
+        } else if layered && !common.flow_with_text {
+            2
+        } else {
+            1
         }
     };
     let mut ctrl_order: Vec<usize> = storage.collect(0..para.controls.len())?;
@@ -309,7 +330,7 @@ pub(in crate::renderer::typeset) fn for_paragraph_with_storage<S: crate::storage
             (
                 stored_control_lines.as_ref().map_or(0, |lines| lines[i]),
                 float_table_voffset(&para.controls[i]),
-                table_flow_tiebreak(&para.controls[i]),
+                order_rank(i),
             )
         };
         key(a).cmp(&key(b))

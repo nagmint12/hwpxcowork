@@ -62,7 +62,8 @@ export function installAdminRoutes({ app, config, auth, wrap, restartControl, in
   // AI 사용량: 모든 문서의 요청 기록 토큰 → 예상 API 비용(읽기만 — 화면이 10초마다 다시 읽는다. 같은 순간의 거듭된 조회는 2초 동안 앞의 답을 쓴다)
   let usageHit = null;
   app.get('/api/admin/usage-report', auth, admin, wrap(async (req, res) => {
-    if (!usageHit || Date.now() - usageHit.at > 2000) usageHit = { at: Date.now(), value: usageReport(service?.store?.list() || []) };
+    // 읽기 전용 meta(service._metaViews — 화면이 10초마다 읽는다. 모든 meta.json 을 그때마다 다시 해석하지 않는다)
+    if (!usageHit || Date.now() - usageHit.at > 2000) usageHit = { at: Date.now(), value: usageReport(typeof service?._metaViews === 'function' ? service._metaViews() : service?.store?.list() || []) };
     res.json(usageHit.value);
   }));
   // 튜토리얼 AI: 체험 요청을 처리할 연결(API·로컬 AI·ChatGPT·Codex·Claude Code — 재시작 없이 바로 적용)

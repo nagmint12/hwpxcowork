@@ -120,7 +120,8 @@ test('순수 함수: op 꼴 검사·범위 글·연결 판정·안내 길이', (
   assert.equal(v2Toolset({ url: '/mcp?v=2', headers: { 'x-hwpx-tools': 'nope' } }), 'all');
   for (const name of V2_TOOLS) assert.ok(v2Keeps(name, 'core'));
   for (const name of ['read_document', 'propose_changes', 'get_request', 'start_request', 'complete_request', 'add_memo', 'get_edit_workspace']) assert.equal(v2Keeps(name), false, name);
-  for (const name of ['apply_proposal', 'review_change_request', 'claim_orchestration_task', 'create_document']) { assert.equal(v2Keeps(name), true, name); assert.equal(v2Keeps(name, 'core'), false, name); }
+  for (const name of ['apply_proposal', 'review_change_request', 'create_document']) { assert.equal(v2Keeps(name), true, name); assert.equal(v2Keeps(name, 'core'), false, name); }
+  assert.equal(v2Keeps('claim_orchestration_task'), false, '멀티에이전트 협업 도구는 2026-12-01 기능째 지웠다');
   assert.equal(v2Keeps('preview_figure', 'core'), true);
   // 안내 길이: 서버 안내는 브리지 몫 안, 채널 안내는 기본 채널 안내보다 길지 않게(브리지가 그 길이로 서버 안내 몫을 셈한다)
   assert.ok(v2Instructions('가'.repeat(20)).length <= MAX_SERVER_INSTRUCTIONS);
@@ -175,7 +176,7 @@ test('임시 서버: 예전 연결은 그대로이고 새 연결은 작업 도�
   assert.match(v2.client.getInstructions(), /task\(맡기/);
   const all = await connect(srv, 'a', { headers: { 'X-Hwpx-Mcp': '2' } }); open.push(all);
   const allNames = (await all.client.listTools()).tools.map((x) => x.name);
-  assert.ok(allNames.includes('task') && allNames.includes('apply_proposal') && allNames.includes('claim_orchestration_task') && !allNames.includes('read_document') && !allNames.includes('propose_changes'));
+  assert.ok(allNames.includes('task') && allNames.includes('apply_proposal') && !allNames.some((n) => /orchestration/.test(n)) && !allNames.includes('read_document') && !allNames.includes('propose_changes'));
 
   // 맡기: 대기 요청이 없으면 none, 있으면 요청 내용(지시·대상·얼개·주변 글·할 일)
   assert.deepEqual(json(await v2.call('task')), { none: true });
@@ -414,7 +415,7 @@ test('같은 호출의 objects_to_body 와 delete_objects: 옮기는 문단의 �
 test('Codex 실행기: 새 연결의 도구 허용·고정과 첫 입력', async () => {
   const job = { type: 'request', docId: 'doc_1', requestId: 3, attempt: 2, surface: 'v2' };
   assert.equal(validateCodexJob(job), job);
-  assert.throws(() => validateCodexJob({ ...job, surface: 'v4' }));
+  assert.throws(() => validateCodexJob({ ...job, surface: 'v5' }));
   assert.throws(() => validateCodexJob({ ...job, workflow: 'content_format' }));
   const calls = [];
   const policy = codexToolPolicy(job, async (name, args) => { calls.push([name, args]); return { attempt: 2, status: 'working', claim: { mine: true, expired: false } }; });
@@ -476,7 +477,7 @@ test('개인 실행기(Codex): --mcp 2 는 짧은 요청 내용을 첫 입력에
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex'], env), env).mcpSurface, 'v3');
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex', '--mcp', '1'], env), env).mcpSurface, null);
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex'], { ...env, HWPX_COWORK_MCP: '1' }), env).mcpSurface, null);
-  assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--mcp', '4'], env));
+  assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--mcp', '5'], env));
 
   const api = srv.api('a');
   const COLS = [5200, 14000, 11000, 17600];

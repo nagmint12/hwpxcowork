@@ -58,6 +58,7 @@ impl TypesetState {
         if policy.spans_page() {
             return false;
         }
+        let before = self.data.current_footnote_height;
         let data = &mut *self.data;
         data.footnote_frames
             .resize(usize::from(policy.columns), Reservation::default());
@@ -76,6 +77,15 @@ impl TypesetState {
             page.layout.update_footnote_area(maximum);
         }
         self.select_footnote_frame();
+        if self.data.column_body_notes.enabled && crate::renderer::layout_trace_log::enabled() {
+            crate::renderer::layout_trace_log::record(
+                self.data.pages.len().saturating_sub(1),
+                "eachColumnNoteReserve",
+                before, self.data.current_footnote_height,
+                format!("column={} body={}", self.data.current_column, self.data.current_height),
+                std::panic::Location::caller(),
+            );
+        }
         true
     }
 

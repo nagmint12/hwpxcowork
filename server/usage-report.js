@@ -67,15 +67,27 @@ export function usageReport(metas, { now = new Date(), limit = 300 } = {}) {
   for (const m of metas || []) {
     for (const r of m?.requests || []) {
       // 튜토리얼 예시 답변(r.example — '예시 답변'·'예시 AI')은 준비된 답을 다시 낸 것이라 AI 호출이 아니다
-      if (!r || r.example || (!r.usage && !r.handledBy)) continue;
+      // 앞 시도(usagePast — 다시 요청하기 전의 시도들, server/service.js retryRequest)만 사용량을 남긴 요청도 센다
+      const past = Array.isArray(r?.usagePast) ? r.usagePast.filter((p) => p && p.usage) : [];
+      if (!r || r.example || (!r.usage && !r.handledBy && !past.length)) continue;
       const model = r.model || null;
-      const tokens = splitTokens(r.usage, model);
       const key = priceKey(model);
+      // 토큰·비용 = 지금 시도 + 앞 시도들(시도마다 그때의 모델 단가로). 단가를 모르는 시도가 하나라도 있으면 비용은 비운다(단가 없는 모델로 센다)
+      let tokens = splitTokens(r.usage, model);
+      let cost = costOf(tokens, key);
+      for (const p of past) {
+        const t = splitTokens(p.usage, p.model || model);
+        if (!t) continue;
+        const c = costOf(t, priceKey(p.model || model));
+        if (!tokens) { tokens = t; cost = c; continue; }
+        tokens = { fresh: tokens.fresh + t.fresh, cacheRead: tokens.cacheRead + t.cacheRead, cacheWrite: tokens.cacheWrite + t.cacheWrite, input: tokens.input + t.input, output: tokens.output + t.output };
+        cost = cost == null || c == null ? null : cost + c;
+      }
       const done = r.doneAt || null;
       rows.push({
         docId: m.id, title: m.title || '', rid: r.rid, at: r.at || null, doneAt: done, status: r.status || '',
         label: r.label || r.kind || '', by: r.by || '', agent: r.handledBy || r.doneBy || '', model, priceKey: key,
-        tokens, cost: costOf(tokens, key),
+        tokens, cost, ...(past.length ? { attempts: past.length + 1 } : {}),
         seconds: done && r.at ? Math.max(0, Math.round((Date.parse(done) - Date.parse(r.at)) / 100) / 10) : null,
         proposals: Array.isArray(r.proposals) ? r.proposals.length : 0,
       });

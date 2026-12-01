@@ -25,6 +25,10 @@ export const AdminFeaturesPanel = {
         <p v-if="enabled && publicOpen" class="admin-message pending" data-testid="admin-self-issue-public">외부 주소로 열린 서버입니다. 발급받은 계정은 [사용자] 탭에서 확인하고 삭제할 수 있습니다.</p>
         <p v-if="error" class="admin-message err" role="alert">{{ error }}</p>
         <p v-if="notice" class="admin-message" role="status" data-testid="admin-features-notice">{{ notice }}</p>
+        <fieldset v-if="data.motionThemes" :disabled="busy"><legend>반영 효과</legend>
+          <label v-for="t in data.motionThemes.installed" :key="t.id"><input type="checkbox" v-model="allowed" :value="t.id">{{ t.name }}</label>
+          <label>기본 테마 <select v-model="defaultTheme"><option v-for="t in data.motionThemes.installed.filter(t => allowed.includes(t.id))" :value="t.id">{{ t.name }}</option></select></label>
+        </fieldset>
         <div class="admin-actions"><button type="submit" class="primary" :disabled="busy || !dirty" data-testid="admin-features-save">저장</button></div>
       </form>
     </template>
@@ -32,13 +36,16 @@ export const AdminFeaturesPanel = {
   </section>`,
   setup() {
     const data = ref(null); const loading = ref(true); const busy = ref(false); const error = ref(''); const notice = ref('');
+    const allowed = ref([]); const defaultTheme = ref('basic');
     const enabled = ref(false); const role = ref('editor'); const max = ref('');
     const roleLabel = (r) => ROLE_LABELS[r] || r;
     const saved = computed(() => data.value?.selfIssue || {});
-    const dirty = computed(() => !!data.value && (enabled.value !== saved.value.enabled || role.value !== saved.value.role || String(max.value).trim() !== String(saved.value.max)));
+    const tokenChanged = computed(() => enabled.value !== saved.value.enabled || role.value !== saved.value.role || String(max.value).trim() !== String(saved.value.max));
+    const themeChanged = computed(() => data.value?.motionThemes && (defaultTheme.value !== data.value.motionThemes.defaultTheme || allowed.value.slice().sort().join() !== data.value.motionThemes.allowed.slice().sort().join()));
+    const dirty = computed(() => !!data.value && (tokenChanged.value || themeChanged.value));
     // 공유 주소가 있거나 이 PC 밖 주소로 들어왔으면 외부에 열린 서버로 본다(안내 한 줄만)
     const publicOpen = computed(() => !!state.config?.publicUrl || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname));
-    const fill = (d) => { data.value = d; enabled.value = d.selfIssue.enabled; role.value = d.selfIssue.role; max.value = String(d.selfIssue.max); };
+    const fill = (d) => { data.value = d; allowed.value = [...(d.motionThemes?.allowed || [])]; defaultTheme.value = d.motionThemes?.defaultTheme; enabled.value = d.selfIssue.enabled; role.value = d.selfIssue.role; max.value = String(d.selfIssue.max); };
     async function load() {
       loading.value = true; error.value = '';
       try { fill(await api('/api/admin/features')); } catch (e) { error.value = `설정을 읽지 못했습니다: ${e.message}`; } finally { loading.value = false; }
@@ -47,16 +54,21 @@ export const AdminFeaturesPanel = {
       error.value = ''; notice.value = '';
       const [lo, hi] = data.value.range.max; const n = Number(String(max.value).trim());
       if (!/^\d+$/.test(String(max.value).trim()) || n < lo || n > hi) { error.value = `발급 한도는 ${lo}–${hi} 사이의 정수로 입력하세요.`; return; }
+      if (data.value.motionThemes && !allowed.value.includes(defaultTheme.value)) { error.value = '허용한 테마 중 기본 테마를 고르세요.'; return; }
       busy.value = true;
       try {
-        fill(await api('/api/admin/features', { method: 'PATCH', body: { features: { selfIssue: { enabled: enabled.value, role: role.value, max: n } }, revision: data.value.revision } }));
+        const features = {};
+        if (themeChanged.value) features.motionThemes = {allowed:allowed.value,defaultTheme:defaultTheme.value};
+        if (tokenChanged.value) features.selfIssue = {enabled:enabled.value,role:role.value,max:n};
+        fill(await api('/api/admin/features', { method: 'PATCH', body: { features, revision: data.value.revision } }));
         // 로그인 화면이 보는 값(/api/config selfIssue)도 이 화면에 맞춘다
         if (state.config) state.config = { ...state.config, selfIssue: data.value.selfIssue.enabled };
-        notice.value = data.value.selfIssue.enabled ? '저장했습니다. 로그인 화면에 [개인 토큰 발급받기]가 보입니다.' : '저장했습니다. 개인 토큰 발급을 받지 않습니다.';
+        notice.value = features.selfIssue ? (data.value.selfIssue.enabled ? '저장했습니다. 로그인 화면에 [개인 토큰 발급받기]가 보입니다.' : '저장했습니다. 개인 토큰 발급을 받지 않습니다.') : '반영 효과를 저장했습니다.';
+        if (features.motionThemes) dispatchEvent(new Event('hwpx-motion-policy'));
       } catch (e) { if (e.code === 'CONFIG_CHANGED') { await load(); error.value = changedMessage; } else error.value = `저장하지 못했습니다: ${e.message}`; }
       finally { busy.value = false; }
     }
     onMounted(load);
-    return { data, loading, busy, error, notice, enabled, role, max, dirty, publicOpen, roleLabel, load, save };
+    return { data, loading, busy, error, notice, allowed, defaultTheme, enabled, role, max, dirty, publicOpen, roleLabel, load, save };
   },
 };

@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { scan, attrs, attr, escapeAttr, escapeText, decodeEntities } from './xmlscan.js';
 import { EngineError } from './errors.js';
+import { CAPTION_SIDES, CAPTION_ALIGNS, captionIn, captionPlaceText, isSideCaption, fitCaptionLastWidth } from './caption-place.js';
 
 /** 표 XML 지문(되돌리기 전에 그새 바뀌지 않았는지 본다) */
 export const tableHash = (xml) => createHash('sha256').update(String(xml)).digest('hex');
@@ -381,7 +382,15 @@ function opLabel(o) {
     case 'col_widths': return '칸 너비';
     case 'row_height': return '줄 높이';
     case 'cell_align': return `셀 세로 정렬 ${o.vert_align}`;
-    case 'table': return '표 속성';
+    case 'table': {
+      // [hwpx-cowork] 2026-11-27 캡션 자리 바꾸기는 그 자리 이름으로(편집기 캡션 9칸과 같은 이름 — engine/caption-place.js)
+      const place = o.caption_position ? captionPlaceText({ side: o.caption_position, ...(isSideCaption(o.caption_position) ? { align: o.caption_align || 'TOP' } : {}) }) : '';
+      // [hwpx-cowork] 2026-11-28 캡션 넣기(caption — §26): '캡션 넣기(오른쪽 위) 「제목」'
+      const added = o.caption != null ? `캡션 넣기${place ? `(${place})` : ''} 「${clipText(String(o.caption).replace(/\s+/g, ' ').trim(), 30)}」` : '';
+      const cap = added || (place ? `캡션 ${place}` : o.caption_align ? `캡션 세로 맞춤 ${o.caption_align}` : '');
+      const other = ['header_rows', 'repeat_header', 'width_mm', 'treat_as_char', 'align', 'page_break'].some((k) => o[k] != null);
+      return cap ? `${cap}${other ? ' · 표 속성' : ''}` : o.caption_width_mm != null && !other ? '캡션 폭' : '표 속성';
+    }
     default: return o.op;
   }
 }
@@ -403,7 +412,7 @@ export function validateTableOps(ops) {
  * [hwpx-cowork] 칸 문단 다시 짜기(cell_paragraphs)가 들면 relayout(표를 품은 문단의 줄 정보를 지워 다시 재게 한다), stamps(op 차례 — 그 op 의 사라질 문단 글 지문:
  * 제안할 때 op.expect 로 적어 둔다), cellMoves(모든 op 가 칸 문단 다시 짜기일 때만 — [{ row, col, map, count }], 중첩 주소 옮기기용)를 더 준다
  */
-export function editTableXml(xml, ops, { header, cellTable = null }) {
+export function editTableXml(xml, ops, { header, cellTable = null, room = null, captionXml = null }) {
   validateTableOps(ops);
   const m = parseTable(xml);
   m.cells.forEach((c, i) => { c.orig = i; });   // 되돌릴 때 글을 옮겨 올 원래 칸(새 칸·합친 칸은 없앤다)
@@ -411,7 +420,7 @@ export function editTableXml(xml, ops, { header, cellTable = null }) {
   let rowH = lengths(m.cells, m.rows, 'row', 'rowSpan', 'height');
   const total0 = colW.reduce((s, v) => s + v, 0);
   let geometry = false; let tblOpen = m.open; let head = m.head;
-  const done = [];
+  const done = []; const extraLabels = []; let captionTouched = false; let captionAdded = false; let narrowed = false;
   const retexted = new Map(); const stamps = []; const cellMoves = [];   // 칸 문단 다시 짜기를 한 칸 → 결과
   ops.forEach((o, i) => {
     const name = `${i + 1}번째(${o.op})`;
@@ -574,6 +583,7 @@ export function editTableXml(xml, ops, { header, cellTable = null }) {
         if (!(o.width_mm >= 10 && o.width_mm <= 600)) fail('TABLE_SPEC', `${name}: width_mm 는 10~600 입니다`);
         const t = colW.reduce((s, v) => s + v, 0); const want = Math.round(o.width_mm * MM);
         colW = colW.map((w) => Math.max(200, Math.round((w * want) / t))); geometry = true; any = true;
+        if (want < t) narrowed = true;
       }
       if (o.treat_as_char != null) { head = head.replace(/<hp:pos\b[^>]*\/>/, (p) => setAttr(p, 'treatAsChar', o.treat_as_char ? '1' : '0')); any = true; }
       if (o.align != null) {
@@ -584,9 +594,54 @@ export function editTableXml(xml, ops, { header, cellTable = null }) {
         if (!['CELL', 'TABLE', 'NONE'].includes(o.page_break)) fail('TABLE_SPEC', `${name}: page_break 는 CELL(셀 단위로 나눔)·TABLE(나눔)·NONE(나누지 않음) 입니다`);
         tblOpen = setAttr(tblOpen, 'pageBreak', o.page_break); any = true;
       }
-      if (!any) fail('TABLE_SPEC', `${name}: 바꿀 표 속성(header_rows·repeat_header·width_mm·treat_as_char·align·page_break)이 없습니다`);
+      // [hwpx-cowork] 2026-11-27 캡션 자리(caption_position TOP·BOTTOM·LEFT·RIGHT, 옆 캡션의 세로 맞춤 caption_align TOP·CENTER·BOTTOM, 옆 캡션 폭 caption_width_mm).
+      // 그 표 자신의 hp:caption(표 머리 — 칸 안 표의 캡션은 건드리지 않는다)의 side·width 와 캡션 목록 vertAlign 만 고치고 캡션 글은 그대로.
+      // 위·아래로 두면 목록 vertAlign 은 TOP(한/글 2022 가 다시 저장한 위 캡션과 같다). lastWidth = 위·아래는 표 폭, 옆 캡션은 캡션 폭(한/글 2022 실측 — caption-place.js captionLastWidth).
+      // 옆으로 둘 때 표 + 간격 + 캡션 폭이 자리(room — 본문 폭 / 칸 안쪽 폭)를 넘으면 표 폭을 줄여 맞춘다(width_mm 을 함께 주면 그 폭 그대로)
+      // [hwpx-cowork] 2026-11-28 캡션 넣기(caption — v3 table_edit, docs/MCP_REDESIGN_2026-11-16.md §26): 캡션 없는 표에 새 캡션 '[표 N] 제목'(번호 자동).
+      // 캡션 XML(꼴·번호·문단 모양)은 부르는 쪽(doc.editTable 의 captionXml — 새 표 캡션과 같은 규칙)이 만들고, 여기서는 표 머리의 한/글 자리(바깥 여백 뒤·안 여백 앞)에 넣는다.
+      // 같은 op 의 caption_position·caption_align·caption_width_mm 은 아래에서 이 새 캡션에 그대로 적용된다(주지 않으면 꼴의 자리 — 문서 표 캡션 꼴, 옆 캡션 꼴이면 위).
+      // 번호 종류가 표(TABLE)가 아니면 표로(캡션 번호가 그 표를 센다 — doc._autoNumberAt). 되돌리기(restoreTableXml)는 고치기 전 머리로 — 캡션째 없어진다
+      if (o.caption != null) {
+        if (captionIn(head)) fail('TABLE_SPEC', `${name}: 이 표에는 이미 캡션이 있습니다 — 캡션 글은 그 캡션 문단 주소(read 의 캡션 [주소])의 replace 로, 자리는 caption_position 으로 고칩니다`);
+        if (typeof captionXml !== 'function') fail('TABLE_SPEC', `${name}: 여기서는 캡션을 새로 넣을 수 없습니다`);
+        const capXml = captionXml(String(o.caption), colW.reduce((s, v) => s + v, 0));
+        if (!capXml) fail('TABLE_SPEC', `${name}: 캡션 글(caption)이 비었습니다 — 제목만 줍니다(번호 '표 N' 은 자동)`);
+        head = insertCaptionHead(head, capXml);
+        if (getAttr(tblOpen, 'numberingType') !== 'TABLE') tblOpen = setAttr(tblOpen, 'numberingType', 'TABLE');
+        captionAdded = true; captionTouched = true; any = true;
+      }
+      if (o.caption_position != null || o.caption_align != null || o.caption_width_mm != null) {
+        const cap = captionIn(head);
+        if (!cap) fail('TABLE_SPEC', `${name}: 이 표에는 캡션이 없습니다 — 캡션을 새로 넣으려면 같은 {op:'table'} 에 caption:'제목'(번호는 자동)을 함께 줍니다`);
+        if (o.caption_position != null && !CAPTION_SIDES.includes(o.caption_position)) fail('TABLE_SPEC', `${name}: caption_position 은 ${CAPTION_SIDES.join('·')} 입니다`);
+        if (o.caption_align != null && !CAPTION_ALIGNS.includes(o.caption_align)) fail('TABLE_SPEC', `${name}: caption_align 은 ${CAPTION_ALIGNS.join('·')} 입니다`);
+        const side = o.caption_position ?? cap.placement.side;
+        if (o.caption_align != null && !isSideCaption(side)) fail('TABLE_SPEC', `${name}: caption_align(세로 맞춤)은 왼쪽·오른쪽 캡션에만 씁니다(위·아래 캡션의 가로 정렬은 캡션 문단 정렬 — format)`);
+        if (o.caption_width_mm != null && !(o.caption_width_mm >= 5 && o.caption_width_mm <= 200)) fail('TABLE_SPEC', `${name}: caption_width_mm 는 5~200 입니다`);
+        const align = isSideCaption(side) ? (o.caption_align ?? (isSideCaption(cap.placement.side) ? cap.placement.align : 'TOP')) : 'TOP';
+        const capW = o.caption_width_mm != null ? Math.round(o.caption_width_mm * MM) : cap.placement.width;
+        let open = setAttr(cap.tag, 'side', side);
+        if (o.caption_width_mm != null) open = setAttr(open, 'width', capW);
+        // 머리의 첫 hp:caption 이 이 표 자신의 캡션이다(칸 안 표는 hp:tr 뒤에 있어 머리에 없다)
+        const at = head.indexOf(cap.tag); let end = at + cap.tag.length; let seg = open;
+        if (cap.subList) { const sAt = head.indexOf(cap.subList, end); seg = open + head.slice(end, sAt) + setAttr(cap.subList, 'vertAlign', align); end = sAt + cap.subList.length; }
+        head = head.slice(0, at) + seg + head.slice(end);
+        if (isSideCaption(side) && o.width_mm == null && Number.isFinite(room) && room > 0) {
+          const t = colW.reduce((s, v) => s + v, 0); const gap = cap.placement.gap;
+          if (t + gap + capW > room) {
+            const want = room - gap - capW;
+            if (want < 200 * m.cols) fail('TABLE_SPEC', `${name}: 캡션(폭 ${(capW / MM).toFixed(1)}mm)을 옆에 두면 표가 들어갈 자리가 없습니다(자리 ${(room / MM).toFixed(1)}mm) — caption_width_mm 로 캡션 폭을 줄이거나 위·아래에 두세요`);
+            colW = colW.map((w) => Math.max(200, Math.floor((w * want) / t))); geometry = true; narrowed = true;
+            extraLabels.push(`캡션이 들어가게 표 폭 ${(t / MM).toFixed(1)} → ${(colW.reduce((s, v) => s + v, 0) / MM).toFixed(1)}mm`);
+          }
+        }
+        captionTouched = true; any = true;
+      }
+      if (!any) fail('TABLE_SPEC', `${name}: 바꿀 표 속성(header_rows·repeat_header·width_mm·treat_as_char·align·page_break·caption·caption_position·caption_align·caption_width_mm)이 없습니다`);
     }
     done.push(opLabel(o));
+    if (extraLabels.length) done.push(...extraLabels.splice(0));
   });
   // [hwpx-cowork] 2026-11-04 칸이 하나도 시작하지 않는 줄(줄 전체를 합친 뒤 등)은 없앤다 — 한/글 2022 는 빈 <hp:tr/> 이 든 표를 열지 않고,
   // 한/글 자신은 두 줄 전체를 합치면 그 줄을 없애 rowCnt 를 줄이고 합친 칸 rowSpan 을 줄이며 높이는 두 줄 합으로 둔다(5차 save 실측 hg-merge.py).
@@ -594,11 +649,19 @@ export function editTableXml(xml, ops, { header, cellTable = null }) {
   // 다시 쓰기: 줄마다 그 줄에서 시작하는 칸(칸 차례), 셀 주소·합침·크기를 격자에서
   const total = colW.reduce((s, v) => s + v, 0); const height = rowH.reduce((s, v) => s + v, 0);
   const sum = (arr, a, n) => arr.slice(a, a + n).reduce((s, v) => s + v, 0);
+  // [hwpx-cowork] 2026-11-27 표 속성(table op — width_mm·옆 캡션 맞춤)으로 표가 좁아지면 칸 안 표가 줄어든 칸을 넘지 않게 함께 줄인다(그 안의 표도 차례로).
+  // 넘지 않는 칸 안 표는 그대로 둔다
+  const inMargin = (/<hp:inMargin\b[^>]*\/>/.exec(m.head) || [null])[0];
+  let fitted = 0;
   const cellXml = (c) => {
     const kids = c.kids.map((k) => {
       if (k.name === 'hp:cellAddr') return { ...k, xml: setAttr(setAttr(k.xml, 'colAddr', c.col), 'rowAddr', c.row) };
       if (k.name === 'hp:cellSpan') return { ...k, xml: setAttr(setAttr(k.xml, 'colSpan', c.colSpan), 'rowSpan', c.rowSpan) };
       if (k.name === 'hp:cellSz' && geometry) return { ...k, xml: setAttr(setAttr(k.xml, 'width', sum(colW, c.col, c.colSpan)), 'height', sum(rowH, c.row, c.rowSpan)) };
+      if (k.name === 'hp:subList' && narrowed && k.xml.includes('<hp:tbl')) {
+        const res = fitNestedTables(k.xml, cellInnerWidth({ ...c, width: sum(colW, c.col, c.colSpan) }, inMargin), header);
+        fitted += res.count; return { ...k, xml: res.xml };
+      }
       return k;
     });
     let body = kids.map((k) => k.xml).join('');
@@ -611,19 +674,59 @@ export function editTableXml(xml, ops, { header, cellTable = null }) {
     const row = m.cells.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
     trs.push(row.length ? `<hp:tr>${row.map(cellXml).join('')}</hp:tr>` : '<hp:tr/>');
   }
+  if (fitted) done.push(`칸 안 표 ${fitted}개를 줄어든 칸 폭에 맞춤`);
   if (geometry) {
     tblOpen = setAttr(setAttr(tblOpen, 'rowCnt', m.rows), 'colCnt', m.cols);
     head = head.replace(/<hp:sz\b[^>]*\/>/, (s) => setAttr(setAttr(s, 'width', total), 'height', height))
-      .replace(/(<hp:caption\b[^>]*\blastWidth=")\d+(")/, `$1${total}$2`);
-  }
+      .replace(/<hp:caption\b[^>]*>/, (c) => fitCaptionLastWidth(c, total));   // [hwpx-cowork] 2026-11-27 옆 캡션은 캡션 폭(한/글 2022 실측)
+  } else if (captionTouched) head = head.replace(/<hp:caption\b[^>]*>/, (c) => fitCaptionLastWidth(c, total));
   const out = `${tblOpen}${head}${trs.join('')}${m.tail}`;
   // 되돌리기 기록: 고친 뒤 표 뼈대 지문(칸 글·캡션 글은 뺀다 — 그새 작업 기록 메모·칸 글이 바뀌어도 되돌린다)과 고친 뒤 칸 → 원래 칸 번호
   // [hwpx-cowork] 칸 문단을 다시 짠 칸은 origins 에서 뺀다(그 칸은 고치기 전 글로 되돌린다) — 대신 고친 뒤의 칸 글 지문(cells)을 남겨, 그새 그 칸이 다시 바뀌었으면
   // 되돌리지 않는다(restoreTableXml — 고친 글을 버리지 않게)
   const origins = m.cells.filter((c) => c.orig != null && !retexted.has(c)).map((c) => [c.row, c.col, c.orig]);
   const cells = [...retexted.keys()].filter((c) => m.cells.includes(c)).map((c) => [c.row, c.col, cellSignature(c)]);
-  return { xml: out, rows: m.rows, cols: m.cols, labels: done, geometry, undo: { skeleton: tableSkeletonHash(out), origins, ...(cells.length ? { cells } : {}) },
+  return { xml: out, rows: m.rows, cols: m.cols, labels: done, geometry, ...(captionAdded ? { captionAdded: true } : {}), undo: { skeleton: tableSkeletonHash(out), origins, ...(cells.length ? { cells } : {}) },
     ...(retexted.size ? { relayout: true, stamps, ...(ops.every((o) => CELL_OPS.includes(o.op)) ? { cellMoves } : {}) } : {}) };
+}
+
+/**
+ * [hwpx-cowork] 2026-11-28 표 머리(여는 태그 뒤 ~ 첫 hp:tr 앞)에 새 캡션(hp:caption)을 넣는다 — 한/글이 저장하는 차례 그대로
+ * hp:sz · hp:pos · hp:outMargin · hp:caption · hp:inMargin(한/글 2022 가 다시 저장한 표 — tests/helpers/caption-nested-doc.mjs 의 표와 같은 꼴)
+ */
+function insertCaptionHead(head, capXml) {
+  const om = /<hp:outMargin\b[^>]*\/>/.exec(head);
+  if (om) return head.slice(0, om.index + om[0].length) + capXml + head.slice(om.index + om[0].length);
+  const im = head.indexOf('<hp:inMargin');
+  return im >= 0 ? head.slice(0, im) + capXml + head.slice(im) : head + capXml;
+}
+
+/**
+ * [hwpx-cowork] 2026-11-27 칸 subList XML 안의 바로 아래 표(칸 문단에 든 표 — 그 표 안의 표는 그 표가 맞춘다)가 칸 안쪽 폭 inner 를 넘으면
+ * (표 폭 + 옆 캡션 간격·폭 + 바깥 왼·오른 여백) 표 폭을 줄여 맞춘다(열 폭은 비율대로 — table op width_mm 와 같은 길이라 그 표의 칸 안 표도 차례로 맞는다).
+ * → { xml, count(줄인 표 수 — 안쪽 표 포함 안 함) }
+ */
+function fitNestedTables(xml, inner, header) {
+  const spans = []; let depth = 0; let start = null;
+  for (const t of scan(xml)) {
+    if (t.name !== 'hp:tbl' || t.type === 'selfclose') continue;
+    if (t.type === 'open') { if (depth === 0) start = t.start; depth++; } else if (--depth === 0 && start != null) { spans.push([start, t.end]); start = null; }
+  }
+  let out = ''; let last = 0; let count = 0;
+  for (const [s, e] of spans) {
+    let tx = xml.slice(s, e);
+    const h = tx.slice(0, Math.max(0, tx.indexOf('<hp:tr')));
+    const w = int(getAttr((/<hp:sz\b[^>]*>/.exec(h) || [''])[0], 'width'));
+    const om = (/<hp:outMargin\b[^>]*>/.exec(h) || [''])[0];
+    const cap = captionIn(h); const side = cap && isSideCaption(cap.placement.side) ? cap.placement.gap + cap.placement.width : 0;
+    const room = inner - int(getAttr(om, 'left')) - int(getAttr(om, 'right'));
+    const want = room - side - 10;   // 열마다 반올림해도 넘지 않게 10HU 남긴다
+    if (w > 0 && w + side > room && want >= 10 * MM) {
+      try { tx = editTableXml(tx, [{ op: 'table', width_mm: want / MM }], { header, room }).xml; count++; } catch { /* 줄일 수 없는 표는 그대로 */ }
+    }
+    out += xml.slice(last, s) + tx; last = e;
+  }
+  return { xml: out + xml.slice(last), count };
 }
 
 /** [hwpx-cowork] 2026-11-04 칸이 시작하지 않는 줄을 없앤다(그 줄 높이는 바로 위 남는 줄에 더하고, 그 줄을 지나던 칸의 rowSpan 을 줄인다). 바꿨으면 true */
@@ -644,19 +747,28 @@ function compactRows(m, rowH) {
 
 /** 표 뼈대 지문: 표·캡션 여는 태그, 표 크기·위치, 칸마다 주소·합침·크기·여는 태그(테두리 번호) — 칸 글·캡션 글은 뺀다 */
 export function tableSkeletonHash(xml) {
-  const m = parseTable(xml);
-  const head = m.head.replace(/(<hp:caption[^>]*>)[\s\S]*?<\/hp:caption>/, '$1');
+  return skeletonHashOf(parseTable(xml), true);
+}
+
+// [hwpx-cowork] 2026-11-27 정규식 고침(사용자 지시): 예전 코드는 '<hp:caption' 뒤 \b 자리에 백스페이스 글자(U+0008)가 들어 있어 캡션을 한 번도 잡지 못했다 —
+// 뼈대 지문에 캡션 글이 섞였고(표를 고친 뒤 캡션 글만 고쳐도 되돌리기가 STALE), 되돌리기는 캡션 전체(글 포함)를 고치기 전으로 돌렸다.
+// 이미 저장된 제안의 지문(tableUndo.skeleton)은 예전 셈(캡션 글을 빼지 않은 머리)이므로 되돌리기는 두 셈을 모두 받는다
+/** 예전 셈의 뼈대 지문(캡션 글까지 든 머리) — 되돌리기 호환 확인용(tests/mcp_caption_position.test.mjs) */
+export function tableSkeletonHashLegacy(xml) { return skeletonHashOf(parseTable(xml), false); }
+function skeletonHashOf(m, stripCaption) {
+  const head = stripCaption ? m.head.replace(/(<hp:caption\b[^>]*>)[\s\S]*?<\/hp:caption>/, '$1') : m.head;
   const cells = m.cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan, c.width, c.height, c.open, subListOpen(c)]);
   return tableHash(JSON.stringify([m.open, head, m.rows, m.cols, cells]));
 }
 
 /**
  * 표 고치기 되돌리기: 지금 표(current)의 뼈대가 고친 뒤 그대로(undo.skeleton)일 때만 고치기 전 표(before)로 — 원래 칸 글은 지금 칸 글로(그새 고친 글·
- * 메모를 살린다 — 지운 칸·합친 칸은 고치기 전 글), 캡션은 지금 캡션(폭 lastWidth 만 고치기 전 값). 뼈대가 바뀌었으면 STALE
+ * 메모를 살린다 — 지운 칸·합친 칸은 고치기 전 글), 캡션은 글은 지금 것·모양(여는 태그 side·width·gap·lastWidth 와 목록 vertAlign)은 고치기 전 것. 뼈대가 바뀌었으면 STALE
  */
 export function restoreTableXml(current, before, undo) {
-  if (!undo?.skeleton || tableSkeletonHash(current) !== undo.skeleton) fail('STALE', '표를 고친 뒤 표 구조·모양이 다시 바뀌어 되돌릴 수 없습니다');
-  const cur = parseTable(current); const old = parseTable(before);
+  const cur = parseTable(current);
+  if (!undo?.skeleton || (skeletonHashOf(cur, true) !== undo.skeleton && skeletonHashOf(cur, false) !== undo.skeleton)) fail('STALE', '표를 고친 뒤 표 구조·모양이 다시 바뀌어 되돌릴 수 없습니다');
+  const old = parseTable(before);
   const at = new Map(cur.cells.map((c) => [`${c.row},${c.col}`, c]));
   // [hwpx-cowork] 칸 문단을 다시 짠 칸(undo.cells)은 고치기 전 글로 되돌린다 — 그새 그 칸의 글·모양이 다시 바뀌었으면 되돌리지 않는다(뒤에 고친 글을 버리지 않는다)
   for (const [r, c, sig] of undo.cells || []) {
@@ -669,10 +781,12 @@ export function restoreTableXml(current, before, undo) {
     if (sub && target) target.xml = sub.xml;
   }
   let head = old.head;
-  const capNow = /<hp:caption[\s\S]*?<\/hp:caption>/.exec(cur.head); const capOld = /<hp:caption[^>]*>/.exec(old.head);
+  const capNow = /<hp:caption\b[\s\S]*?<\/hp:caption>/.exec(cur.head); const capOld = /<hp:caption\b[^>]*>/.exec(old.head);
   if (capNow && capOld) {
-    const lw = getAttr(capOld[0], 'lastWidth');
-    head = head.replace(/<hp:caption[\s\S]*?<\/hp:caption>/, () => (lw != null ? capNow[0].replace(/^<hp:caption[^>]*>/, (t) => setAttr(t, 'lastWidth', lw)) : capNow[0]));
+    const oldSub = (/<hp:caption\b[^>]*>\s*(<hp:subList\b[^>]*>)/.exec(old.head) || [])[1];
+    let now = capOld[0] + capNow[0].slice(/^<hp:caption\b[^>]*>/.exec(capNow[0])[0].length);
+    if (oldSub) now = now.replace(/^(<hp:caption\b[^>]*>\s*)<hp:subList\b[^>]*>/, (w, a) => a + oldSub);
+    head = head.replace(/<hp:caption\b[\s\S]*?<\/hp:caption>/, () => now);
   }
   const trs = [];
   for (let r = 0; r < old.rows; r++) {

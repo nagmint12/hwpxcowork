@@ -50,7 +50,7 @@ impl LayoutEngine {
             return false;
         }
         let mut has_item = false;
-        for (index, cell_index) in Self::row_cut_cell_order(table, row).into_iter().enumerate() {
+        for (index, cell_index) in self.indexed_row_cut_cell_order(table, row).into_iter().enumerate() { // [hwpx-cowork] 같은 열 순서
             let cell = &table.cells[cell_index];
             let units = self.cell_units(cell, table, styles);
             let end = end_cut[index];
@@ -160,7 +160,7 @@ impl LayoutEngine {
         }
         let mut has_kept_cut = false;
         let mut closes_paragraph = false;
-        for (index, cell_index) in Self::row_cut_cell_order(table, row).into_iter().enumerate() {
+        for (index, cell_index) in self.indexed_row_cut_cell_order(table, row).into_iter().enumerate() { // [hwpx-cowork] 같은 열 순서
             let cell = &table.cells[cell_index];
             let units = self.cell_units(cell, table, styles);
             let &end = end_cut.get(index)?;
@@ -228,7 +228,13 @@ impl LayoutEngine {
             if (complete && style.keep_with_next)
                 || (!complete && (style.keep_lines || style.widow_orphan))
             {
-                return None;
+                // [hwpx-cowork]·. 재조판 첫 문단의 1+2 컷(한/글
+                // 16709HU)은 수용한다. 칸별 되감기와 같은 규칙으로 예산을 검사한다.
+                if !matches!(source, CutSource::Reflow)
+                    || self.plain_cell_keep_cut(table, cell, &units, start, end, styles) != Some(end)
+                {
+                    return None;
+                }
             }
             // 문단 유지 지시가 없는 내부 컷도 유효한 글줄 경계다.
             // 엄격한 완결 문단 질의는 위에서 내부 컷을 이미 제외했다.

@@ -106,10 +106,23 @@ impl RowBlockQuery<'_> {
             } else {
                 false
             };
+        // [hwpx-cowork] 2026-11-27 R8T10: 저장 줄의 쪽 되감김(hard break)이 묶음 **마지막 행**의 칸에만 있으면 쪽을 넘는 것은 그
+        // 행 하나다 — 앞 행의 세로 병합 칸은 그 행으로 걸칠 뿐이라, 저장 줄 없는 꼴(`plain_reflow_block`)처럼 일반 행 컷(행 몫 규칙)을
+        // 쓴다. 한/글 규칙(R8C-10 시험지 72검사): 쪼개진 행 H = max(선언, 내용), 첫 몫 = 선언 < 내용이면 첫 쪽에 든 줄까지·선언 > 내용이면
+        // 쪽 남은 자리까지, 둘째 몫 = H − 첫 몫 — 단일 칸 행·세로 병합이 걸친 행 같음. 묶음 컷은 선언 > 내용인 행의 선언을 버리고 줄
+        // 내용으로 몫을 잡아 재저장본 세로 병합 hi 9검사가 달랐다(예 [27120, 31080] / 한/글 [27257, 40425], 생성본은 일반 행 컷으로 같음).
+        // 마지막 행 칸 선언이 내용보다 작은 묶음(선언 < 내용)은 종전 묶음 컷 그대로 둔다 — 같은 시험지에서 그 꼴 9검사 중 6 이 묶음 컷으로 이미
+        // 같고, 일반 행 컷으로 바꾸면 5 로 준다(남은 3 = 문단 앞 간격 있는 첫 몫 늘림, 저장 줄 행 나눔 쪽).
+        let rowbreak_last_row_restart_only = rowbreak_hard_break_row == Some(b_end.saturating_sub(1))
+            && b_end > b_start + 1
+            && cut_row_h.get(b_end - 1).is_some_and(|content| {
+                layout_engine.row_single_cells_declared_cover_content(table, b_end - 1, *content)
+            });
         let rowbreak_rowspan_block = mt.allows_row_break_split()
             && b_start == r
             && block_has_any_rowspan
             && !plain_reflow_block
+            && !rowbreak_last_row_restart_only
             && (rowbreak_has_internal_hard_break || rowbreak_block_content_exceeds_row_sum);
         // #1486: hard-break가 rowspan 블록 첫 행의 큰 셀 안에 있을 때만
         // 행 시작 y offset을 빼서 아래 행 셀을 다음 조각에 남긴다.

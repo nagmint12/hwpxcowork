@@ -565,7 +565,27 @@ impl DocumentCore {
         html: &str,
         container_width: u32,
     ) -> Vec<Paragraph> {
-        self.parse_html_to_paragraphs_at_depth(html, 0, container_width)
+        let mut paragraphs = self.parse_html_to_paragraphs_at_depth(html, 0, container_width, false);
+        // [hwpx-cowork] Parsing nested HTML cells precedes attachment to the
+        // document. Allocate link IDs once across the complete imported tree,
+        // so links in different cells never receive the same field ID.
+        fn assign(paras: &mut [Paragraph], next: &mut u32) {
+            for p in paras {
+                for c in &mut p.controls {
+                    match c {
+                        Control::Field(f) if f.field_id == 0 => { f.field_id = *next; *next = next.saturating_add(1); }
+                        Control::Table(t) => for cell in &mut t.cells { assign(&mut cell.paragraphs, next); },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut max_id = 0;
+        for section in &self.document.sections { for p in &section.paragraphs {
+            crate::document_core::queries::field_query::collect_max_field_id(p, &mut max_id);
+        } }
+        assign(&mut paragraphs, &mut max_id.saturating_add(1));
+        paragraphs
     }
 
     /// 크기 상한은 **태그 트리 복잡도**를 막으려는 것이므로 `data:` URI 로 실린
@@ -591,6 +611,7 @@ impl DocumentCore {
         html: &str,
         depth: u32,
         container_width: u32,
+        in_cell: bool,
     ) -> Vec<Paragraph> {
         if depth >= Self::HTML_PASTE_MAX_RECURSION_DEPTH
             || Self::html_markup_len(html) > Self::HTML_PASTE_MAX_BYTES
@@ -654,7 +675,7 @@ impl DocumentCore {
                     // 표 전체 추출
                     let table_end = find_closing_tag_chars(&chars, pos, "table");
                     let table_html: String = chars[tag_start..table_end.min(len)].iter().collect();
-                    self.parse_table_html(&mut paragraphs, &table_html, container_width, depth);
+                    self.parse_table_html(&mut paragraphs, &table_html, container_width, depth, !in_cell);
                     pos = table_end;
                     continue;
                 } else if tag_lower.starts_with("<img") {
@@ -683,6 +704,7 @@ impl DocumentCore {
                             p_inner,
                             depth + 1,
                             container_width,
+                            in_cell,
                         );
                         paragraphs.extend(sub_paras);
                         pos = p_end;
@@ -716,6 +738,7 @@ impl DocumentCore {
                         div_inner,
                         depth + 1,
                         container_width,
+                        in_cell,
                     );
                     paragraphs.extend(sub_paras);
                     pos = div_end;

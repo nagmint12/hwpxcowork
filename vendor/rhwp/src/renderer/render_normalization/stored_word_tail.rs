@@ -193,7 +193,7 @@ pub(crate) fn stored_closed_table_row_frames_with_storage<S: crate::storage::Sto
 struct NormalizationPolicy<'a> {
     refresh_markers: bool,
     previous_margin_styles: Option<&'a ResolvedStyleSet>,
-    // [hwpx-cowork] 2026-11-10 P1 성능: 이 흐름(같은 `styles`)의 대체 프로그램 스타일 작업본.
+    // [hwpx-cowork] 2026-11-10 성능: 이 흐름(같은 `styles`)의 대체 프로그램 스타일 작업본.
     source_program_scratch: &'a crate::renderer::composer::SourceProgramScratch,
     // [hwpx-cowork] 문서가 쥔 저장 줄 투영 기억(없으면 늘 새로 계산한다).
     rows_memo: Option<&'a StoredRowsMemo>,

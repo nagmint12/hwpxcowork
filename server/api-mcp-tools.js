@@ -23,7 +23,7 @@ const jsonOf = result => { try { return JSON.parse((result.content || []).filter
  * 모델이 edit 의 done·finish 로 요청을 끝낸다 — 그 호출 뒤 requestStatus()(요청 상태만 — { status })가 완료·실패면 finished 에 적는다(api-tool-loop 가 멈춘다).
  * 같은 쓰기 되풀이 막기(receipts)·written 은 예전 연결(최종 JSON 의 중복 빼기)에만 쓴다 — 새 연결의 edit 는 서버가 한 호출을 다 저장하거나 하나도 저장하지 않는다
  */
-export async function createApiToolContext({ listTools, callTool, assertCurrent, uploadFile, docId, requestId, attempt, existingFigures = 0, profile = 'api', surface = null, requestStatus = null }) {
+export async function createApiToolContext({ listTools, callTool, assertCurrent, uploadFile, docId, requestId, attempt, existingFigures = 0, profile = 'api', surface = null, requestStatus = null, touch = null }) {
   const v2 = isTaskSurface(surface);
   if (v2 && typeof requestStatus !== 'function') throw fault('API_TOOL_UNSUPPORTED', '새 연결에는 요청 상태 확인(requestStatus)이 필요합니다.');
   const allowed = v2 ? new Set(TOOL_PROFILES.apiV2) : profile === 'workspace' ? new Set(TOOL_PROFILES.workspace) : ALLOWED;
@@ -50,6 +50,9 @@ export async function createApiToolContext({ listTools, callTool, assertCurrent,
     get finished() { return finished; },
     /** 이번 실행에서 도구로 남긴 결과(최종 JSON 의 같은 결과를 빼는 데 씀 — withoutToolDuplicates) */
     get written() { return written; },
+    // [hwpx-cowork 2026-12-01] 긴 생성 도중의 요청 상태 확인(준 실행만 — 서버 AI: server/api-service-tools.js). 요청이 끝났거나 취소·다시 요청·선점 바뀜이면 던진다.
+    // 어댑터(server/api-messages-agent.js)가 받던 응답을 끊는 데 쓴다. 개인 API 실행기는 제 타이머로 선점을 잇고 끊으므로(server/worker.js) 주지 않는다
+    ...(typeof touch === 'function' ? { touch: async () => { if (!finished) await touch(); } } : {}),
     async call(name, args, signal) {
       signal?.throwIfAborted();
       if (!names.has(name) || !args || typeof args !== 'object' || Array.isArray(args)) throw fault('API_TOOL_SCOPE', '허용하지 않은 API 도구입니다.');

@@ -55,7 +55,7 @@ pub(crate) fn stored_empty_successor_geometry(
     if !next.controls.is_empty()
         && !matches!(next.controls.as_slice(), [Control::Table(t)]
         if !t.common.treat_as_char && t.common.vert_rel_to == VertRelTo::Para
-            && t.common.vert_align == VertAlign::Top && t.common.vertical_offset == 0
+            && t.common.layout_vert_align() == VertAlign::Top && t.common.vertical_offset == 0
             && next.text.trim().is_empty())
     {
         return None;

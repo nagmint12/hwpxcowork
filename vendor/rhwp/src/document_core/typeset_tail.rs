@@ -82,7 +82,8 @@ impl DocumentCore {
         if enabled && !self.typeset_tail_deferral && !self.has_body_page_fields() {
             let env = self.layout_environment_stamp();
             self.flow_sections = (0..self.pagination.len().min(self.document.sections.len()))
-                .map(|i| (self.progressive_open_job.as_ref().is_none_or(|job| i < job.section_index)
+                .map(|i| (self.progressive_open_job.as_ref().map(|job| job.section_index)
+                    .or(self.progressive_table_open.as_ref().map(|open| open.section)).is_none_or(|s| i < s)
                     && self.dirty_sections.get(i) == Some(&false)).then(|| self.classify_flow_section(i, env)).flatten())
                 .collect();
         }
@@ -94,6 +95,7 @@ impl DocumentCore {
 
     pub fn typeset_tail_pending(&self) -> bool {
         self.interactive_layout.pending || self.typeset_tail_job.is_some() || self.row_tail.is_some() || self.row_text.is_some() // [hwpx-cowork]
+            || self.cell_range_pending() // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 남은 칸
     }
 
     fn typeset_tail_current(&self, config: &TypesetTailConfig) -> bool {
@@ -154,9 +156,22 @@ impl DocumentCore {
             return if self.typeset_tail_pending() { TypesetTailState::Pending } else { TypesetTailState::Complete };
         }
         if self.row_tail.is_some() {
+            // [hwpx-cowork] 2026-11-28 표 칸 범위 서식: 다음 창이 잴 행의 칸을 먼저 받는다(이 걸음), 창 측정은 다음 걸음.
+            if self.cell_range_pending() && self.pre_resolve_row_tail_cells(now_ms(), budget_ms) {
+                return TypesetTailState::Pending;
+            }
             return self.advance_row_tail();
         }
         let Some(mut tail) = self.typeset_tail_job.take() else {
+            // [hwpx-cowork] 2026-11-28 행 창·뒤쪽 잇기가 지나가지 않은 칸(줄·높이가 그대로인 서식)은 쉬는 동안 차례로 서식을 받는다.
+            if self.cell_range_pending() {
+                let started = now_ms();
+                return if self.step_cell_range_passes(started, budget_ms) && !self.typeset_tail_pending() {
+                    TypesetTailState::Complete
+                } else {
+                    TypesetTailState::Pending
+                };
+            }
             return TypesetTailState::None;
         };
         if !self.typeset_tail_current(&tail.config) {

@@ -1,0 +1,2158 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HWPX Cowork · 반영·거절 모션 스튜디오 시연 (motion.html)</title>
+<link rel="icon" href="/favicon.ico?v=20261118">
+<style>
+:root {
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --surface-2: #f1f4f9;
+  --panel: #ffffff;
+  --surface-muted: #f8fafc;
+  --ink: #0f172a;
+  --text: #1f2933;
+  --ink-2: #334155;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --line-2: #cbd5e1;
+  --accent: #4f46e5;
+  --accent-2: #7c3aed;
+  --accent-soft: #eef2ff;
+  --ai: #5b3fa0;
+  --ai-soft: #f2edf8;
+  --ai-line: #c4b5fd;
+  --ok: #15803d;
+  --ok-soft: #ecfdf5;
+  --warn: #d97706;
+  --warn-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, .06), 0 1px 2px rgba(15, 23, 42, .04);
+  --shadow-md: 0 10px 30px rgba(15, 23, 42, .08), 0 2px 8px rgba(15, 23, 42, .04);
+  --shadow-lg: 0 24px 60px rgba(15, 23, 42, .14), 0 4px 16px rgba(15, 23, 42, .06);
+  --font: "Pretendard", "Pretendard Variable", "Apple SD Gothic Neo", "Malgun Gothic", -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --run-blue-rgb: 79,140,255;
+  --run-purple-rgb: 155,114,242;
+  --run-pink-rgb: 217,111,181;
+  --run-flow-mid: #8b6cf0;
+  --run-halo-rgb: 124,92,255;
+  --run-sweep: linear-gradient(90deg, rgba(79,140,255,0), rgba(79,140,255,.85) 30%, rgba(217,111,181,.85) 70%, rgba(79,140,255,0));
+}
+html[data-ui-mode="dark"] {
+  --bg: #0c1018;
+  --surface: #131926;
+  --surface-2: #1b2334;
+  --panel: #131926;
+  --surface-muted: #1b2334;
+  --ink: #f1f5f9;
+  --text: #f1f5f9;
+  --ink-2: #cbd5e1;
+  --muted: #94a3b8;
+  --line: #243047;
+  --line-2: #334155;
+  --accent: #818cf8;
+  --accent-2: #c084fc;
+  --accent-soft: rgba(99, 102, 241, .16);
+  --ai: #c4b5fd;
+  --ai-soft: rgba(139, 92, 246, .18);
+  --ai-line: rgba(167, 139, 250, .45);
+  --ok: #4ade80;
+  --ok-soft: rgba(34, 197, 94, .14);
+  --warn: #fbbf24;
+  --warn-soft: rgba(245, 158, 11, .15);
+  --danger: #f87171;
+  --danger-soft: rgba(239, 68, 68, .15);
+  --shadow-sm: 0 1px 3px rgba(0,0,0,.35);
+  --shadow-md: 0 12px 32px rgba(0,0,0,.42);
+  --shadow-lg: 0 28px 68px rgba(0,0,0,.55);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; font: 14.5px/1.6 var(--font); color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button {
+  font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 9px; padding: 7px 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: border-color .15s, background .15s, transform .12s, box-shadow .15s;
+}
+button:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-2); }
+button:active:not(:disabled) { transform: scale(.985); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: linear-gradient(135deg, #4f46e5, #7c3aed); color: #fff; border-color: transparent; font-weight: 700; box-shadow: 0 6px 18px rgba(79, 70, 229, .28); }
+button.primary:hover:not(:disabled) { background: linear-gradient(135deg, #4338ca, #6d28d9); border-color: transparent; }
+button.warn-btn { background: var(--warn-soft); color: var(--warn); border-color: rgba(217, 119, 6, .35); font-weight: 700; }
+button.danger-btn { background: var(--danger-soft); color: var(--danger); border-color: rgba(220, 38, 38, .3); font-weight: 600; }
+button.ok-btn { background: var(--ok-soft); color: var(--ok); border-color: rgba(21, 128, 61, .3); font-weight: 700; }
+
+/* ── Topbar ── */
+.topbar { position: sticky; top: 0; z-index: 60; background: rgba(255, 255, 255, .86); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+html[data-ui-mode="dark"] .topbar { background: rgba(19, 25, 38, .86); }
+.topbar-in { max-width: 1380px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; letter-spacing: -.02em; color: var(--ink); }
+.brand-mark { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, #06b6d4, #6366f1 55%, #eab308); color: #fff; display: grid; place-items: center; font-size: 15px; box-shadow: 0 4px 12px rgba(99, 102, 241, .35); }
+.nav-links { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.nav-links a { padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.nav-links a:hover { background: var(--surface-2); text-decoration: none; color: var(--accent); }
+
+/* ── Hero ── */
+.wrap { max-width: 1380px; margin: 0 auto; padding: 24px 20px 64px; }
+.hero {
+  position: relative; overflow: hidden; border-radius: 22px; padding: 30px 32px 26px;
+  background: radial-gradient(640px 280px at 8% 0%, rgba(6, 182, 212, .14), transparent 65%),
+    radial-gradient(540px 260px at 92% 10%, rgba(234, 179, 8, .15), transparent 65%),
+    radial-gradient(480px 240px at 50% 100%, rgba(99, 102, 241, .12), transparent 65%), var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--shadow-md); margin-bottom: 24px;
+}
+.hero-kicker { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; margin-bottom: 12px; }
+.hero-kicker i { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, .24); }
+.hero h1 { margin: 0 0 10px; font-size: clamp(23px, 3vw, 34px); line-height: 1.24; letter-spacing: -.03em; font-weight: 850; }
+.hero-lead { margin: 0 0 20px; max-width: 860px; font-size: 14.5px; color: var(--ink-2); line-height: 1.68; }
+.hero-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpi { padding: 14px 16px; border-radius: 14px; background: rgba(255, 255, 255, .74); border: 1px solid var(--line); }
+html[data-ui-mode="dark"] .kpi { background: rgba(15, 23, 42, .52); }
+.kpi-val { font-size: 19px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.kpi-lbl { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 2px; }
+
+.sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 32px 0 14px; }
+.sec-head h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -.02em; }
+.sec-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+
+/* ── Studio Panel ── */
+.studio-card { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-lg); overflow: hidden; }
+.theme-strip { padding: 16px 18px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.theme-strip-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.theme-strip-title { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.t-card {
+  display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 12px; text-align: left;
+  border: 1.5px solid var(--line); background: var(--surface); transition: transform .14s, border-color .14s, box-shadow .14s;
+}
+.t-card:hover { transform: translateY(-1px); border-color: var(--accent); }
+.t-card.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px rgba(79, 70, 229, .18); }
+.t-card img { width: 74px; height: 34px; border-radius: 6px; border: 1px solid rgba(15, 23, 42, .08); background: #fff; display: block; }
+.t-card-name { font-size: 13px; font-weight: 750; color: var(--ink); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.t-card-cat { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.t-card-desc { font-size: 11px; color: var(--muted); line-height: 1.35; margin-top: 2px; }
+
+/* ── Customizer Bar ── */
+.custom-bar { padding: 14px 18px; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; background: var(--surface); }
+.c-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.c-label { font-size: 11.5px; font-weight: 700; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; }
+.seg { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.seg button { border: 0; background: transparent; padding: 4px 9px; font-size: 12px; font-weight: 600; border-radius: 7px; color: var(--muted); }
+.seg button.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+.swatches { display: flex; flex-wrap: wrap; gap: 5px; }
+.sw-btn { padding: 3px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; gap: 5px; }
+.sw-btn.on { border-color: var(--accent); background: var(--accent-soft); }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+.toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.tg { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 8px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); cursor: pointer; user-select: none; }
+.tg.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.tg input { margin: 0; }
+.slider-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.slider-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+
+/* ── Fixed 문서 작업 Popover Menu UI (picker.js 개선본 그대로 구현) ── */
+.menu-wrap { position: relative; display: inline-flex; }
+.office-popover {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  width: 345px; max-width: calc(100vw - 24px);
+  padding: 10px; border-radius: 13px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line-2); box-shadow: var(--shadow-lg);
+  display: none; flex-direction: column; gap: 6px;
+}
+.office-popover.open { display: flex; }
+.pop-sec-title { font-size: 11px; font-weight: 700; color: var(--muted); padding: 2px 4px; }
+.pop-action-row { display: flex; gap: 6px; }
+.pop-action-row button { flex: 1; font-size: 11.5px; padding: 5px 8px; justify-content: center; }
+.mp-menu { margin: 2px 0; padding: 8px 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-muted); display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; min-width: 0; }
+.mp-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.mp-title { font-size: 12px; font-weight: 700; color: var(--text); letter-spacing: -.01em; white-space: nowrap; }
+.mp-studio-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; min-height: 24px; border-radius: 999px; border: 1px solid var(--ai-line); background: var(--panel); color: var(--ai); font-size: 11px; font-weight: 650; line-height: 1.2; white-space: nowrap; cursor: pointer; flex: none; }
+.mp-studio-btn:hover { background: var(--ai-soft); border-color: var(--ai); }
+.mp-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.mp-menu .mp-seg-btn { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-width: 0; min-height: 28px; padding: 4px 6px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.mp-menu .mp-seg-btn:hover { background: var(--surface-muted); color: var(--text); }
+.mp-menu .mp-seg-btn.on, .mp-menu .mp-seg-btn[aria-pressed="true"] { background: var(--ai-soft); color: var(--ai); border-color: var(--ai-line); font-weight: 700; }
+.mp-sublabel { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); padding: 0 1px; }
+.mp-sublabel strong { color: var(--ai); font-weight: 700; }
+.mp-themes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.mp-menu .mp-theme-btn { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; min-height: 29px; padding: 3px 6px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 11.5px; font-weight: 600; line-height: 1.2; text-align: left; cursor: pointer; box-sizing: border-box; justify-content: flex-start; }
+.mp-menu .mp-theme-btn.on, .mp-menu .mp-theme-btn[aria-pressed="true"] { border-color: var(--ai); background: var(--ai-soft); color: var(--ai); font-weight: 700; box-shadow: 0 0 0 1px rgba(109, 75, 196, .16); }
+.mp-thumb { width: 36px; height: 18px; flex: none; border-radius: 4px; border: 1px solid rgba(15, 23, 42, .12); background: #fff; display: block; object-fit: cover; }
+.mp-theme-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-effects { display: flex; flex-wrap: wrap; gap: 5px; }
+.mp-effect-opt { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 11.5px; font-weight: 600; line-height: 1.2; cursor: pointer; user-select: none; flex: 1 1 auto; min-width: 0; }
+.mp-effect-opt.on { border-color: var(--ai-line); background: var(--ai-soft); color: var(--ai); }
+.mp-effect-opt input[type="checkbox"] { width: auto !important; height: auto; margin: 0; padding: 0; flex: none; accent-color: var(--ai); box-shadow: none; }
+
+/* ── Live Workspace Split ── */
+.workspace { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(330px, 0.9fr); min-height: 670px; }
+.doc-pane { position: relative; display: flex; flex-direction: column; background: #dfe4ec; border-right: 1px solid var(--line); min-width: 0; }
+html[data-ui-mode="dark"] .doc-pane { background: #0e1420; }
+.editor-chrome {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 14px; background: #f8fafc; color: #334155; border-bottom: 1px solid #cbd5e1;
+  font-size: 12px; position: relative; z-index: 25;
+}
+html[data-ui-mode="dark"] .editor-chrome { background: #182032; color: #cbd5e1; border-bottom-color: #26334d; }
+.chrome-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chrome-tool { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 700; background: #fff; color: #1e293b; border: 1px solid #cbd5e1; }
+html[data-ui-mode="dark"] .chrome-tool { background: #1e293b; color: #e2e8f0; border-color: #334155; }
+.chrome-tool.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.tour-banner { display: none; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 14px; background: linear-gradient(90deg, #06b6d4, #6366f1 55%, #eab308); color: #fff; font-size: 12px; font-weight: 700; }
+.tour-banner.show { display: flex; }
+
+.doc-viewport { position: relative; container-type: inline-size; height: 640px; overflow-y: auto; overflow-x: auto; padding: 20px 18px 44px; scroll-behavior: smooth; transition: max-width .2s; }
+.doc-pane.mobile-sim .doc-viewport { width: 390px; max-width: 100%; margin: 12px auto; border: 6px solid #1e293b; border-radius: 26px; background: #dfe4ec; height: 610px; box-shadow: var(--shadow-lg); }
+#scroll-content { position: relative; width: calc(min(650px, 100cqi) * var(--preview-zoom, 1)); margin: 0 auto; }
+.hwpx-page {
+  zoom: var(--preview-zoom, 1); position: relative; background: #ffffff; color: #111827;
+  border-radius: 4px; box-shadow: 0 6px 24px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
+  padding: 32px 34px 36px; margin-bottom: 22px; font-family: "Pretendard", "Malgun Gothic", "Batang", serif;
+}
+.page-tag { position: absolute; right: 14px; top: 10px; font: 700 10.5px/1 var(--mono); color: #94a3b8; }
+.doc-title { margin: 0 0 4px; font-size: 18px; font-weight: 800; color: #0f172a; letter-spacing: -.02em; text-align: center; }
+.doc-meta { margin: 0 0 16px; font-size: 11.5px; color: #64748b; text-align: center; padding-bottom: 10px; border-bottom: 1.5px solid #1e293b; }
+.doc-h2 { margin: 14px 0 7px; font-size: 13.5px; font-weight: 800; color: #1e293b; display: flex; align-items: center; gap: 6px; }
+.doc-h2 span { display: inline-block; width: 4px; height: 13px; border-radius: 2px; background: #4f46e5; }
+.doc-p { position: relative; margin: 0 0 10px; font-size: 12.5px; line-height: 1.78; color: #1f2937; padding: 4px 6px; border-radius: 4px; transition: background .2s; }
+.doc-p.pending { background: rgba(245, 158, 11, .09); border-bottom: 1.5px dashed rgba(217, 119, 6, .5); }
+.doc-p.applied { background: transparent; border-bottom: 0; }
+.doc-p .line-span { display: block; }
+.mixed-line { display: block; line-height: 1.35; padding: 4px 0; }
+.mixed-sm { font-size: 9.5px; color: #475569; vertical-align: baseline; }
+.mixed-lg { font-size: 24px; font-weight: 800; color: #0f172a; letter-spacing: -.02em; vertical-align: baseline; }
+.mixed-md { font-size: 11.5px; color: #334155; vertical-align: baseline; }
+.insert-slot { position: relative; min-height: 10px; margin: 4px 0 10px; border-radius: 4px; transition: all .24s ease; }
+.insert-slot.pending { border-top: 2px dashed #7c5cff; background: rgba(124, 92, 255, .06); padding: 4px 8px; font-size: 11px; color: #6d28d9; }
+.insert-slot.applied { border: 0; background: transparent; padding: 4px 6px; font-size: 12.5px; line-height: 1.75; color: #0f172a; }
+.toc-box { position: relative; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 12px; background: #f8fafc; margin-bottom: 10px; }
+.toc-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; line-height: 1.7; color: #334155; padding: 1px 4px; border-radius: 3px; }
+.toc-row.pending { background: rgba(245, 158, 11, .09); }
+.toc-dots { flex: 1; border-bottom: 1px dotted #cbd5e1; margin: 0 8px; }
+.hwpx-tbl-wrap { position: relative; margin: 6px 0 12px; border-radius: 5px; padding: 2px; }
+.tbl-caption { font-size: 11.5px; font-weight: 700; color: #1e293b; margin: 0 0 5px; text-align: left; min-height: 0; }
+.tbl-caption.empty { display: none; }
+.hwpx-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; background: #fff; }
+.hwpx-tbl th, .hwpx-tbl td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: center; }
+.hwpx-tbl th { background: #f1f5f9; font-weight: 700; color: #1e293b; }
+.hwpx-tbl-wrap.pending { outline: 1.5px dashed #d97706; outline-offset: 2px; }
+.chart-wrap { position: relative; margin: 8px 0 8px; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; background: #f8fafc; }
+.chart-wrap.pending { border-style: dashed; border-color: #d97706; }
+.chart-cap { font-size: 11px; color: #475569; text-align: center; margin-top: 6px; font-weight: 600; }
+.note-box { position: relative; margin-top: 14px; padding-top: 8px; border-top: 1px solid #94a3b8; font-size: 10.5px; color: #475569; line-height: 1.65; }
+.note-item { position: relative; padding: 2px 4px; border-radius: 3px; }
+.note-item.pending { background: rgba(245, 158, 11, .11); border-bottom: 1px dashed #d97706; }
+.del-obj-box { position: relative; margin: 8px 0; padding: 10px 12px; border-radius: 6px; border: 1.5px dashed #94a3b8; background: #f8fafc; font-size: 11.5px; color: #475569; transition: all .25s; }
+.del-obj-box.pending { border-color: #d97706; background: rgba(245, 158, 11, .08); }
+.del-obj-box.deleted { opacity: .4; font-style: italic; border-style: dotted; padding: 4px 10px; }
+.block-zone { position: relative; padding: 6px; border-radius: 6px; }
+.block-zone.pending { background: rgba(245, 158, 11, .07); outline: 1.5px dashed rgba(217, 119, 6, .55); }
+.block-zone p { margin: 0 0 8px; font-size: 12.4px; line-height: 1.75; color: #1f2937; }
+.block-zone p:last-child { margin-bottom: 0; }
+
+#scroll-content > .cowork-fx { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 15; }
+#scroll-content > .cowork-fx .cfx-g { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+#scroll-content > .cowork-fx .cfx-g > * { position: absolute; box-sizing: border-box; pointer-events: none; }
+
+/* ── Right Deck ── */
+.deck-pane { display: flex; flex-direction: column; background: var(--surface); min-width: 0; }
+.deck-top { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
+.deck-master { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.deck-master .full-span { grid-column: 1 / -1; }
+.deck-list { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; max-height: 488px; }
+.p-card { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); transition: border-color .16s, box-shadow .16s; }
+.p-card:hover { border-color: var(--line-2); }
+.p-card.done-ok { border-color: rgba(21, 128, 61, .35); background: var(--ok-soft); }
+.p-card.done-rej { border-color: rgba(220, 38, 38, .28); opacity: .72; }
+.p-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+.p-card-title { font-size: 12.5px; font-weight: 750; display: flex; align-items: center; gap: 6px; }
+.p-tag { font: 700 10px/1 var(--mono); padding: 3px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); flex: none; }
+.p-state { font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.p-card.done-ok .p-state { color: var(--ok); }
+.p-card.done-rej .p-state { color: var(--danger); }
+.p-card-desc { font-size: 11.5px; color: var(--muted); margin: 0 0 7px; line-height: 1.42; }
+.p-card-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.p-card-acts button { padding: 4px 10px; font-size: 11.5px; border-radius: 7px; }
+.telemetry { padding: 10px 14px; border-top: 1px solid var(--line); background: var(--surface-2); font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
+.tele-row { display: flex; flex-wrap: wrap; gap: 8px 14px; font-family: var(--mono); font-size: 11px; }
+.tele-row b { color: var(--ink); }
+.tele-log { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Report Matrix & Summary ── */
+.compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.panel-box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; box-shadow: var(--shadow-sm); }
+.panel-box h3 { margin: 0 0 10px; font-size: 15.5px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.panel-box ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 13.5px; line-height: 1.72; }
+.badge-new { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.matrix-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow-x: auto; box-shadow: var(--shadow-sm); }
+.matrix { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 760px; }
+.matrix th, .matrix td { padding: 11px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.matrix th { background: var(--surface-2); font-weight: 750; font-size: 12px; color: var(--ink-2); }
+.matrix tr:last-child td { border-bottom: 0; }
+.matrix-thumb { display: flex; align-items: center; gap: 10px; font-weight: 750; }
+.matrix-thumb img { width: 58px; height: 27px; border-radius: 5px; border: 1px solid var(--line); background: #fff; flex: none; }
+.toast-bar { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(16px); background: #0f172a; color: #fff; padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px rgba(0,0,0,.35); opacity: 0; pointer-events: none; transition: opacity .22s, transform .22s; z-index: 9990; }
+.toast-bar.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+footer.foot { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+@media (max-width: 1080px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .custom-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace { grid-template-columns: 1fr; }
+  .doc-pane { border-right: 0; border-bottom: 1px solid var(--line); }
+  .doc-viewport { height: 520px; }
+  .deck-list { max-height: none; }
+  .compare-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .wrap { padding: 14px 12px 48px; }
+  .hero { padding: 20px 16px; border-radius: 16px; }
+  .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .theme-grid { grid-template-columns: 1fr; }
+  .custom-bar { grid-template-columns: 1fr; }
+  .hwpx-page { padding: 22px 16px 24px; }
+  .doc-viewport { height: 460px; padding: 12px 10px 28px; }
+  .deck-master { grid-template-columns: 1fr; }
+}
+
+/* ── Self-Contained Motion Engine & All 8 Theme Styles ── */
+#cowork-fx-fly { position: fixed; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 8990; }
+.cfx-sum { position: absolute; transform: translate(-50%, 0); padding: 7px 14px; border-radius: 999px; background: rgba(24, 28, 36, .92); color: #fff; font: 700 12px/1.2 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; white-space: nowrap; box-shadow: 0 6px 20px rgba(15, 23, 42, .32), inset 0 1px 0 rgba(255,255,255,.16); opacity: 0; letter-spacing: -.01em; }
+.cfx-cur { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; filter: drop-shadow(0 3px 6px rgba(15, 23, 42, .28)); z-index: 6; }
+.cfx-cur svg { display: block; }
+.cfx-pointer-tail { display:none; position:absolute; pointer-events:none; z-index:-1; top:24px; left:11px; width:4px; height:var(--cfx-tail-length,14px); transform-origin:50% 0; transform:rotate(-28deg); border-radius:90% 50% 90% 50%; background:var(--cfx-tail-paint, linear-gradient(180deg, rgba(var(--cfx-rgb, 124,92,255), .8), rgba(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255)), .36) 55%, transparent)); }
+.cfx-cur[data-fx-trail="1"]:not(.cfx-writing) .cfx-pointer-tail { display:block; }
+.cfx-cur[data-fx-trail="1"]:not(.cfx-writing):not(.cfx-flip) .cfx-cur-l { left:25px; }
+.cfx-cur[data-fx-cursor="ring"] .cfx-pointer-tail { left:6px; top:11px; }
+.cfx-cur .cfx-cur-ring { display:block; box-sizing:border-box; }
+.cfx-cur .cfx-click { position:absolute; left:-9px; top:-9px; width:18px; height:18px; box-sizing:border-box; border:1.5px solid var(--cfx-accent,#537bc7); border-radius:50%; }
+.cfx-cur .cfx-grid { position:absolute; left:22px; top:24px; z-index:2; display:grid; gap:2px; padding:7px; background:#fff; border:1px solid #a5b5cc; box-shadow:0 3px 10px #29354b33; border-radius:5px; }
+.cfx-grid i { width:8px; height:8px; box-sizing:border-box; background:#e5edfa; border:1px solid var(--cfx-accent,#6485ba); border-radius:1px; }
+.cfx-grid b { grid-column:1/-1; width:max-content; font:600 10px/1.4 sans-serif; color:#243755; }
+.cfx-cur-l { position: absolute; left: 14px; top: 19px; white-space: nowrap; font: 700 11px/1 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; background: rgb(var(--cfx-rgb, 124,92,255)); padding: 4px 8px; border-radius: 6px; box-shadow: 0 3px 10px rgba(var(--cfx-rgb, 124,92,255), .34), inset 0 1px 0 rgba(255,255,255,.26); transition: transform .16s cubic-bezier(.16,1,.3,1); letter-spacing: -.01em; }
+.cfx-cur.cfx-flip .cfx-cur-l { transform: translateX(calc(-100% - 22px)); }
+.cfx-cur[data-fx-cursor="badge"] .cfx-cur-l { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); }
+.cfx-cur[data-fx-cursor="badge"] .cfx-cur-dot { width: 6px; height: 6px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px #fff; flex: none; }
+.cfx-cur[data-fx-cursor="ring"] { filter: drop-shadow(0 2px 6px rgba(var(--cfx-rgb, 124,92,255), .35)); }
+.cfx-cur-ring { width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgb(var(--cfx-rgb, 124,92,255)); background: rgba(var(--cfx-rgb, 124,92,255), .14); box-shadow: 0 0 0 2px rgba(255,255,255,.82), 0 0 12px rgba(var(--cfx-rgb, 124,92,255), .42); position: relative; }
+.cfx-cur-ring::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: rgb(var(--cfx-rgb, 124,92,255)); }
+.cfx-cur[data-fx-cursor="ring"] .cfx-cur-l { left: 12px; top: 10px; }
+.cfx-cur[data-fx-trail="0"]::before, .cfx-cur[data-fx-trail="0"]::after { display: none !important; }
+.cfx-cur[data-fx-glow="0"]:not(.cfx-writing) { filter: drop-shadow(0 1px 2px rgba(0,0,0,.22)) !important; }
+.cfx-cur[data-fx-glow="0"] .cfx-cur-l { box-shadow: 0 1px 3px rgba(0,0,0,.22) !important; }
+
+
+.cfx-text-stage { position:absolute; left:0; top:0; width:0; height:0; pointer-events:none; z-index:3; }
+.cfx-text-stage > * { position:absolute; display:block; box-sizing:border-box; pointer-events:none; margin:0; padding:0; border:0; }
+.cfx-g > .cfx-wash.cfx-wash-text { z-index:4; }
+.cfx-glyph-copy { white-space:pre; transform-origin:0 0; }
+.cfx-writing-underline { left:0; top:0; height:1.5px; border-radius:2px; background:var(--cfx-writing-ink, var(--cfx-accent, rgb(var(--cfx-rgb,124,92,255)))); background-size:200% 100%; opacity:0; }
+.cfx-cur.cfx-writing { width:1.5px; background:var(--cfx-writing-ink, var(--cfx-accent, rgb(var(--cfx-rgb,124,92,255)))); border-radius:1px; filter:none; }
+.cfx-cur.cfx-writing > * { visibility:hidden; }
+.cfx-cur.cfx-writing[data-fx-trail="1"]::after { content:""; position:absolute; right:100%; top:12%; bottom:12%; width:var(--cfx-tail-length, 16px); border-radius:999px 0 0 999px; background:var(--cfx-writing-ink, var(--cfx-accent, rgb(var(--cfx-rgb,124,92,255)))); opacity:.46; -webkit-mask-image:linear-gradient(90deg, transparent, #000); mask-image:linear-gradient(90deg, transparent, #000); pointer-events:none; }
+
+#scroll-content > .cowork-fx { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 9; }
+.cowork-fx .cfx-g { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.cowork-fx .cfx-g > * { position: absolute; box-sizing: border-box; pointer-events: none; }
+.cfx-lock { border: 2px dashed rgb(var(--cfx-rgb, 124,92,255)); background: rgba(var(--cfx-rgb, 124,92,255), .09); border-radius: 5px; overflow: hidden; animation: cfx-pulse .48s ease-in-out infinite alternate; box-shadow: 0 0 0 1px rgba(var(--cfx-rgb, 124,92,255), .12); }
+.cfx-lock.cfx-still, .cfx-lock.cfx-ok, .cfx-lock.cfx-rej, .cfx-lock.cfx-err { animation: none; }
+.cfx-lock.cfx-ok { border-style: solid; border-color: var(--cfx-done, #2b8a3e); background: rgba(43, 138, 62, .11); box-shadow: 0 0 0 1px rgba(43, 138, 62, .16); }
+.cfx-lock.cfx-rej { border-style: solid; border-color: #e03131; background: rgba(224, 49, 49, .08); }
+.cfx-lock.cfx-err { border-style: solid; border-color: #e67700; background: rgba(230, 119, 0, .14); box-shadow: 0 0 0 2px rgba(230, 119, 0, .18); }
+@keyframes cfx-pulse { from { opacity: .64; } to { opacity: 1; } }
+.cfx-hl { background: rgba(240, 140, 0, .09); border-bottom: 2px dashed #f08c00; transform-origin: 50% 100%; overflow: hidden; border-radius: 2px; }
+.cfx-hl.cfx-after { background: none; }
+.cfx-strike { position: absolute; display: block; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: #e03131; transform-origin: 0 50%; transform: scaleX(0); border-radius: 2px; }
+.cfx-strike.cfx-on { transform: none; }
+.cfx-stamp { padding: 3px 9px; border-radius: 999px; font: 700 11px/1.55 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; white-space: nowrap; box-shadow: 0 6px 16px rgba(15, 23, 42, .24), inset 0 1px 0 rgba(255,255,255,.22); opacity: 0; z-index: 5; letter-spacing: -.01em; }
+.cfx-stamp.cfx-ok { background: var(--cfx-done, #2b8a3e); }
+.cfx-stamp.cfx-undo { background: #405476; }
+.cfx-stamp.cfx-err { background: linear-gradient(135deg, #e67700, #d9480f); }
+.cfx-stamp.cfx-rej { background: linear-gradient(135deg, #e03131, #c92a2a); }
+.cfx-wash { background: linear-gradient(108deg, rgba(var(--cfx-rgb, 124,92,255), .44), rgba(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255)), .32)); border-bottom: var(--cfx-ul-h, 2px) solid rgb(var(--cfx-rgb, 124,92,255)); border-radius: 3px; -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); box-shadow: inset 0 1px 0 rgba(255,255,255,.32); overflow: hidden; }
+.cfx-done { border-bottom: var(--cfx-ul-h, 2px) solid var(--cfx-done, #2b8a3e); opacity: 0; }
+.cfx-toc-line { background: var(--cfx-accent, rgb(var(--cfx-rgb))); transform-origin: left center; border-radius: 2px; }
+.cfx-undo-line { border-bottom: var(--cfx-ul-h, 2px) dashed var(--cfx-accent, rgb(var(--cfx-rgb))); transform-origin: right; }
+.cfx-done.cfx-frame { border: 2px solid var(--cfx-done, #2b8a3e); border-radius: 5px; box-shadow: 0 0 10px rgba(43, 138, 62, .16); }
+.cfx-mk { width: 16px; height: 16px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: var(--cfx-done, #2b8a3e); color: #fff; font: 700 10px/1 system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 1.5px #fff, 0 1px 3px rgba(0, 0, 0, .35); z-index: 4; }
+.cfx-gap { background: #e03131; transform-origin: 0 50%; }
+.cfx-spark { width: 5px; height: 5px; border-radius: 50%; pointer-events: none; z-index: 5; }
+.cfx-g[data-fx-blur="0"] :is(.cfx-wash, .cfx-lock) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+.cfx-g[data-fx-glow="0"] :is(.cfx-lock, .cfx-wash, .cfx-done, .cfx-zen-beam, .cfx-marker-edge, .cfx-k-ring, .cfx-spark) { box-shadow: none !important; }
+/* 글자 모핑·타이핑도 대기 틀·덮개는 테마 그대로(2026-11-30 이중 레이어 — 덮개는 바뀌는 글자 조각만 덮고 캐럿 앞에서 걷힌다) */
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-done:not(.cfx-frame) { border-bottom: var(--cfx-ul-h, 2px) solid var(--cfx-done, rgb(var(--cfx-rgb, 124,92,255))); background: none; }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-done:not(.cfx-frame)::before { background: linear-gradient(90deg, rgb(var(--cfx-rgb, 124,92,255)), var(--cfx-done, rgb(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255))))); }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-done.cfx-frame { border-color: var(--cfx-done, rgb(var(--cfx-rgb, 124,92,255))); }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-mk,
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-stamp.cfx-ok { background: linear-gradient(135deg, rgb(var(--cfx-rgb, 124,92,255)), var(--cfx-done, rgb(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255))))); }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-cur-l,
+.cfx-cur[data-fx-palette]:not([data-fx-palette="theme"]) .cfx-cur-l,
+.cfx-sum[data-fx-palette]:not([data-fx-palette="theme"]) { background: linear-gradient(125deg, rgb(var(--cfx-rgb, 124,92,255)), rgb(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255)))); }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]):not([data-fx-theme="flow"]) .cfx-wash { background: linear-gradient(110deg, rgba(var(--cfx-rgb, 124,92,255), .44), rgba(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255)), .34)); border-bottom-color: rgb(var(--cfx-rgb, 124,92,255)); }
+.cfx-g[data-fx-palette]:not([data-fx-palette="theme"]):not([data-fx-theme="flow"]) .cfx-lock:not(.cfx-err):not(.cfx-rej):not(.cfx-ok) { border-color: rgb(var(--cfx-rgb, 124,92,255)); background: rgba(var(--cfx-rgb, 124,92,255), .10); }
+
+.cfx-cur { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; filter: drop-shadow(0 3px 6px rgba(15, 23, 42, .28)); z-index: 6; }
+.cfx-cur svg { display: block; }
+.cfx-pointer-tail { display:none; position:absolute; pointer-events:none; z-index:-1; top:24px; left:11px; width:4px; height:var(--cfx-tail-length,14px); transform-origin:50% 0; transform:rotate(-28deg); border-radius:90% 50% 90% 50%; background:var(--cfx-tail-paint, linear-gradient(180deg, rgba(var(--cfx-rgb, 124,92,255), .8), rgba(var(--cfx-rgb2, var(--cfx-rgb, 124,92,255)), .36) 55%, transparent)); }
+.cfx-cur[data-fx-trail="1"]:not(.cfx-writing) .cfx-pointer-tail { display:block; }
+.cfx-cur[data-fx-trail="1"]:not(.cfx-writing):not(.cfx-flip) .cfx-cur-l { left:25px; }
+.cfx-cur[data-fx-cursor="ring"] .cfx-pointer-tail { left:6px; top:11px; }
+.cfx-cur .cfx-cur-ring { display:block; box-sizing:border-box; }
+.cfx-cur .cfx-click { position:absolute; left:-9px; top:-9px; width:18px; height:18px; box-sizing:border-box; border:1.5px solid var(--cfx-accent,#537bc7); border-radius:50%; }
+.cfx-cur .cfx-grid { position:absolute; left:22px; top:24px; z-index:2; display:grid; gap:2px; padding:7px; background:#fff; border:1px solid #a5b5cc; box-shadow:0 3px 10px #29354b33; border-radius:5px; }
+.cfx-grid i { width:8px; height:8px; box-sizing:border-box; background:#e5edfa; border:1px solid var(--cfx-accent,#6485ba); border-radius:1px; }
+.cfx-grid b { grid-column:1/-1; width:max-content; font:600 10px/1.4 sans-serif; color:#243755; }
+.cfx-cur-l { position: absolute; left: 14px; top: 19px; white-space: nowrap; font: 700 11px/1 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; background: rgb(var(--cfx-rgb, 124,92,255)); padding: 4px 8px; border-radius: 6px; box-shadow: 0 3px 10px rgba(var(--cfx-rgb, 124,92,255), .34), inset 0 1px 0 rgba(255,255,255,.26); transition: transform .16s cubic-bezier(.16,1,.3,1); letter-spacing: -.01em; }
+.cfx-cur.cfx-flip .cfx-cur-l { transform: translateX(calc(-100% - 22px)); }
+.cfx-cur[data-fx-cursor="badge"] .cfx-cur-l { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); }
+.cfx-cur[data-fx-cursor="badge"] .cfx-cur-dot { width: 6px; height: 6px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px #fff; flex: none; }
+.cfx-cur[data-fx-cursor="ring"] { filter: drop-shadow(0 2px 6px rgba(var(--cfx-rgb, 124,92,255), .35)); }
+.cfx-cur-ring { width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid rgb(var(--cfx-rgb, 124,92,255)); background: rgba(var(--cfx-rgb, 124,92,255), .14); box-shadow: 0 0 0 2px rgba(255,255,255,.82), 0 0 12px rgba(var(--cfx-rgb, 124,92,255), .42); position: relative; }
+.cfx-cur-ring::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: rgb(var(--cfx-rgb, 124,92,255)); }
+.cfx-cur[data-fx-cursor="ring"] .cfx-cur-l { left: 12px; top: 10px; }
+.cfx-cur[data-fx-trail="0"]::before, .cfx-cur[data-fx-trail="0"]::after { display: none !important; }
+.cfx-cur[data-fx-glow="0"]:not(.cfx-writing) { filter: drop-shadow(0 1px 2px rgba(0,0,0,.22)) !important; }
+.cfx-cur[data-fx-glow="0"] .cfx-cur-l { box-shadow: 0 1px 3px rgba(0,0,0,.22) !important; }
+
+/* ── Theme: basic ── */
+/* 기본 모션의 원래 스타일은 theme.js가 편집기·멈춘 화면에 동기 설치한다. */
+.cfx-g[data-fx-theme="basic"] { pointer-events: none; }
+
+/* ── Theme: prism ── */
+[data-fx-theme="prism"] .cfx-lock {
+  border: 1.5px solid rgba(var(--cfx-rgb, 59,130,246), .62);
+  background: linear-gradient(125deg, rgba(255,255,255,.52), rgba(var(--cfx-rgb, 59,130,246), .12), rgba(168,85,247,.10));
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(59,130,246,.16), inset 0 1px 0 rgba(255,255,255,.78);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+[data-fx-theme="prism"] .cfx-wash {
+  border: 1px solid rgba(255,255,255,.78);
+  border-bottom: 2px solid rgba(var(--cfx-rgb, 59,130,246), .85);
+  border-radius: 6px;
+  background: linear-gradient(120deg, rgba(255,255,255,.56) 0%, rgba(56,189,248,.28) 38%, rgba(129,140,248,.28) 68%, rgba(232,121,249,.26) 100%);
+  -webkit-backdrop-filter: blur(9px) saturate(1.45);
+  backdrop-filter: blur(9px) saturate(1.45);
+  box-shadow: 0 8px 24px rgba(59,130,246,.2), inset 0 1px 1px rgba(255,255,255,.88);
+}
+[data-fx-theme="prism"] .cfx-prism-ray {
+  position: absolute; inset: 0; width: 46%; pointer-events: none;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.86) 45%, rgba(186,230,253,.72) 60%, rgba(255,255,255,0));
+}
+[data-fx-theme="prism"] .cfx-done {
+  border-bottom: var(--cfx-ul-h, 2px) solid transparent;
+  background: linear-gradient(90deg, #38bdf8, #818cf8, #22c55e) left bottom / 100% var(--cfx-ul-h, 2.5px) no-repeat;
+}
+[data-fx-theme="prism"] .cfx-done.cfx-frame {
+  border: 1.5px solid rgba(56,189,248,.82);
+  background: rgba(56,189,248,.05);
+  border-radius: 7px;
+  box-shadow: 0 0 16px rgba(56,189,248,.22), inset 0 1px 0 rgba(255,255,255,.65);
+}
+.cfx-cur[data-fx-theme="prism"] path { fill: var(--cfx-accent,#3b82f6) !important; }
+[data-fx-theme="prism"] {
+  --cfx-writing-ink: linear-gradient(105deg, #38bdf8, var(--cfx-accent,#818cf8) 60%, #c084fc);
+  --cfx-tail-paint: linear-gradient(165deg, #99e4ff, var(--cfx-accent,#818cf8) 42%, transparent 94%);
+  --cfx-tail-length: 12px;
+}
+[data-fx-theme="prism"] .cfx-cur-l, .cfx-cur[data-fx-theme="prism"] .cfx-cur-l, .cfx-sum[data-fx-theme="prism"] {
+  background: linear-gradient(120deg, rgba(30,41,59,.88), rgba(59,130,246,.88));
+  border: 1px solid rgba(255,255,255,.42);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(37,99,235,.32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+[data-fx-theme="prism"] .cfx-mk {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  border: 0;
+}
+[data-fx-theme="prism"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  border: 1px solid rgba(255,255,255,.5);
+}
+[data-fx-theme="prism"] .cfx-hl {
+  background: linear-gradient(120deg, rgba(254,226,226,.34), rgba(244,63,94,.12));
+  border: 1px solid rgba(244,63,94,.42); border-radius: 5px;
+}
+[data-fx-theme="prism"] .cfx-strike { background: linear-gradient(90deg, #fb7185, #e11d48, #be123c); height: 2.5px; }
+[data-fx-theme="prism"] .cfx-lock.cfx-err { border-color: #f59e0b; background: linear-gradient(120deg, rgba(254,243,199,.6), rgba(245,158,11,.18)); box-shadow: 0 0 14px rgba(245,158,11,.28); }
+[data-fx-theme="prism"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #d97706); }
+[data-fx-theme="prism"][data-fx-blur="0"] .cfx-lock, [data-fx-theme="prism"][data-fx-blur="0"] .cfx-wash { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+
+/* ── Theme: flow ── */
+@keyframes cfx-flow { from { background-position: 0% 50%, 0% 0%; } to { background-position: 200% 50%, 0% 180%; } }
+@keyframes cfx-flow-sheen { from { transform: translateX(-120%) skewX(-18deg); } to { transform: translateX(220%) skewX(-18deg); } }
+[data-fx-theme="flow"] {
+  --stream: linear-gradient(108deg, rgb(var(--run-blue-rgb, 79,140,255)), var(--run-flow-mid, #8b6cf0), rgb(var(--run-pink-rgb, 217,111,181)), rgb(var(--run-blue-rgb, 79,140,255)));
+}
+[data-fx-theme="flow"] :is(.cfx-lock,.cfx-hl,.cfx-done) {
+  border: 0; border-radius: 6px;
+  background: linear-gradient(112deg, rgba(var(--run-blue-rgb, 79,140,255), .08), rgba(var(--run-purple-rgb, 155,114,242), .07), rgba(var(--run-pink-rgb, 217,111,181), .09));
+  box-shadow: 0 0 14px rgba(var(--run-halo-rgb, 124,92,255), .32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+[data-fx-theme="flow"] :is(.cfx-lock,.cfx-hl,.cfx-done)::before {
+  content: ""; position: absolute; inset: 0; padding: 2px; border-radius: inherit;
+  background: var(--stream); background-size: 220% 100%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+[data-fx-theme="flow"] .cfx-done:not(.cfx-frame)::before { inset: auto 0 0; height: var(--cfx-ul-h, 2.5px); padding: 0; -webkit-mask: none; mask: none; border-radius: 2px; }
+[data-fx-theme="flow"] .cfx-done { background: transparent; box-shadow: none; }
+[data-fx-theme="flow"][data-fx-strength="full"] :is(.cfx-lock,.cfx-hl,.cfx-done)::before { animation: cfx-flow 1.15s linear infinite; }
+[data-fx-theme="flow"] .cfx-wash {
+  background: var(--run-sweep), linear-gradient(108deg, rgba(var(--run-blue-rgb, 79,140,255), .48), rgba(var(--run-purple-rgb, 155,114,242), .52), rgba(var(--run-pink-rgb, 217,111,181), .46));
+  background-size: 220% 100%, 100% 100%;
+  border-bottom: 2px solid rgb(var(--run-pink-rgb, 217,111,181));
+  border-radius: 5px;
+  -webkit-backdrop-filter: blur(7px) saturate(1.3);
+  backdrop-filter: blur(7px) saturate(1.3);
+  box-shadow: 0 4px 18px rgba(var(--run-halo-rgb, 124,92,255), .28), inset 0 1px 0 rgba(255,255,255,.45);
+}
+[data-fx-theme="flow"] .cfx-wash::after {
+  content: ""; position: absolute; inset: 0; width: 42%;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.58), rgba(255,255,255,0));
+  animation: cfx-flow-sheen .72s cubic-bezier(.22,1,.36,1) infinite;
+}
+[data-fx-theme="flow"][data-fx-strength="full"] :is(.cfx-lock,.cfx-wash,.cfx-hl,.cfx-cur-l,.cfx-mk), .cfx-cur[data-fx-theme="flow"] .cfx-cur-l { animation: cfx-flow 1.1s linear infinite; }
+[data-fx-theme="flow"] :is(.cfx-cur-l,.cfx-stamp.cfx-ok), .cfx-cur[data-fx-theme="flow"] .cfx-cur-l, .cfx-sum[data-fx-theme="flow"] {
+  background: var(--stream); background-size: 220% 100%;
+  text-shadow: 0 1px 3px rgba(32, 22, 66, .48);
+  box-shadow: 0 4px 14px rgba(var(--run-halo-rgb, 124,92,255), .4), inset 0 1px 0 rgba(255,255,255,.3);
+}
+[data-fx-theme="flow"] .cfx-mk {
+  background: var(--stream); background-size: 200% 100%;
+  text-shadow: 0 1px 3px #292046;
+}
+[data-fx-theme="flow"] {
+  --cfx-writing-ink: var(--stream);
+  --cfx-tail-paint: linear-gradient(180deg, rgb(var(--run-pink-rgb,217,111,181)), rgba(var(--run-purple-rgb,155,114,242),.67) 45%, transparent);
+  --cfx-tail-length: 18px;
+}
+.cfx-cur[data-fx-theme="flow"] path { fill: rgb(var(--run-purple-rgb, 155,114,242)) !important; }
+[data-fx-theme="flow"] .cfx-strike, [data-fx-theme="flow"] .cfx-stamp.cfx-rej { background: linear-gradient(90deg, rgb(var(--run-pink-rgb, 217,111,181)), #c92a42); }
+[data-fx-theme="flow"] .cfx-lock.cfx-err, [data-fx-theme="flow"] .cfx-lock.cfx-rej { box-shadow: 0 0 12px rgba(230, 119, 0, .32); background: rgba(230, 119, 0, .09); }
+[data-fx-theme="flow"] .cfx-lock.cfx-err::before, [data-fx-theme="flow"] .cfx-lock.cfx-rej::before { background-image: linear-gradient(105deg, #f59f00, #e8590c, #d9480f); }
+[data-fx-theme="flow"] .cfx-stamp.cfx-err { background: linear-gradient(105deg, #d97706, #c2410c); }
+[data-fx-theme="flow"][data-fx-strength="reduced"] *, [data-fx-theme="flow"][data-fx-strength="reduced"] *::before, [data-fx-theme="flow"][data-fx-strength="reduced"] *::after { animation: none !important; }
+
+/* ── Theme: kinetic ── */
+[data-fx-theme="kinetic"] .cfx-lock {
+  border: 2px solid rgb(var(--cfx-rgb, 236,72,153));
+  background: linear-gradient(120deg, rgba(var(--cfx-rgb, 236,72,153), .12), rgba(99,102,241,.10));
+  border-radius: 7px;
+  box-shadow: 0 4px 14px rgba(236,72,153,.2);
+}
+[data-fx-theme="kinetic"] .cfx-wash {
+  background: linear-gradient(112deg, rgba(var(--cfx-rgb, 236,72,153), .52), rgba(var(--cfx-rgb2, 139,92,246), .48), rgba(6,182,212,.42));
+  border-bottom: 2.5px solid rgb(var(--cfx-rgb, 236,72,153));
+  border-radius: 6px;
+  -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+  box-shadow: 0 6px 18px rgba(236,72,153,.24), inset 0 1px 0 rgba(255,255,255,.45);
+}
+[data-fx-theme="kinetic"] .cfx-k-ring {
+  border-radius: 50%; border: 2px solid rgb(var(--cfx-rgb, 236,72,153));
+  box-shadow: 0 0 10px rgba(139,92,246,.35);
+}
+[data-fx-theme="kinetic"] .cfx-done { border-bottom: var(--cfx-ul-h, 2.5px) solid #10b981; border-radius: 2px; }
+[data-fx-theme="kinetic"] .cfx-done.cfx-frame { border: 2px solid #10b981; border-radius: 7px; box-shadow: 0 0 14px rgba(16,185,129,.22); }
+.cfx-cur[data-fx-theme="kinetic"] path { fill: var(--cfx-accent,#ec4899) !important; }
+[data-fx-theme="kinetic"] {
+  --cfx-writing-ink: linear-gradient(90deg, var(--cfx-accent,#ec4899), #a78bfa 75%, #22d3ee);
+  --cfx-tail-paint: linear-gradient(180deg, var(--cfx-accent,#ec4899) 0 38%, transparent 38% 52%, #a78bfa 52% 71%, transparent 71% 84%, #67e8f9 84%);
+  --cfx-tail-length: 14px;
+}
+[data-fx-theme="kinetic"] .cfx-cur-l, .cfx-cur[data-fx-theme="kinetic"] .cfx-cur-l, .cfx-sum[data-fx-theme="kinetic"] {
+  background: linear-gradient(125deg, rgb(var(--cfx-rgb, 236,72,153)), rgb(var(--cfx-rgb2, 139,92,246)));
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(236,72,153,.38), inset 0 1px 0 rgba(255,255,255,.32);
+}
+[data-fx-theme="kinetic"] .cfx-mk, [data-fx-theme="kinetic"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #10b981, #06b6d4);
+}
+[data-fx-theme="kinetic"] .cfx-hl { background: rgba(244,63,94,.12); border-bottom: 2px solid #f43f5e; border-radius: 4px; }
+[data-fx-theme="kinetic"] .cfx-strike { background: linear-gradient(90deg, #f43f5e, #ec4899); height: 2.5px; }
+[data-fx-theme="kinetic"] .cfx-lock.cfx-err { border-color: #f59e0b; background: rgba(245,158,11,.15); box-shadow: 0 0 14px rgba(245,158,11,.3); }
+[data-fx-theme="kinetic"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #ea580c); }
+
+/* ── Theme: ink ── */
+[data-fx-theme="ink"] .cfx-lock {
+  border: 1.5px solid rgb(var(--cfx-rgb, 30,58,138));
+  background: rgba(var(--cfx-rgb, 30,58,138), .07);
+  border-radius: 2px;
+  box-shadow: inset 3px 0 0 #d97706;
+}
+[data-fx-theme="ink"] .cfx-wash {
+  background: linear-gradient(96deg, rgba(var(--cfx-rgb, 30,58,138), .44) 0%, rgba(30,64,175,.32) 72%, rgba(217,119,6,.26) 100%);
+  border-bottom: 2px solid #b45309;
+  border-radius: 2px;
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+[data-fx-theme="ink"] {
+  --cfx-writing-ink: linear-gradient(90deg, #1e3a8a, #b45309, #d97706);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(30,58,138,.82), rgba(217,119,6,.48) 55%, transparent);
+  --cfx-tail-length: 13px;
+}
+[data-fx-theme="ink"] .cfx-done { border-bottom: var(--cfx-ul-h, 2px) solid #b45309; }
+[data-fx-theme="ink"] .cfx-done.cfx-frame {
+  border: 1.5px solid #1e3a8a; border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(217,119,6,.45);
+}
+.cfx-cur[data-fx-theme="ink"] path { fill: var(--cfx-accent, rgb(var(--cfx-rgb, 30,58,138))) !important; }
+[data-fx-theme="ink"] .cfx-cur-l, .cfx-cur[data-fx-theme="ink"] .cfx-cur-l, .cfx-sum[data-fx-theme="ink"] {
+  background: linear-gradient(135deg, #172554, #1e3a8a);
+  border: 1px solid rgba(245,158,11,.55);
+  border-radius: 4px;
+  color: #fef3c7;
+}
+[data-fx-theme="ink"] .cfx-mk {
+  background: linear-gradient(135deg, #b45309, #d97706);
+  box-shadow: 0 0 0 1.5px #fef3c7, 0 1px 3px rgba(120,53,15,.35);
+}
+[data-fx-theme="ink"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #b45309, #d97706);
+  box-shadow: 0 0 0 1.5px #fef3c7, 0 3px 8px rgba(120,53,15,.35);
+}
+[data-fx-theme="ink"] .cfx-hl { background: rgba(153,27,27,.08); border-bottom: 1.5px solid rgba(153,27,27,.45); }
+[data-fx-theme="ink"] .cfx-strike { background: #991b1b; height: 1.5px; }
+[data-fx-theme="ink"] .cfx-ink-s1 { top: calc(50% - 2.5px); }
+[data-fx-theme="ink"] .cfx-ink-s2 { top: calc(50% + 2.5px); }
+[data-fx-theme="ink"] .cfx-lock.cfx-err { border-color: #b45309; background: rgba(254,243,199,.68); box-shadow: inset 3px 0 0 #b45309; }
+[data-fx-theme="ink"] .cfx-stamp.cfx-err { background: #92400e; color: #fef3c7; }
+
+/* ── Theme: zen ── */
+[data-fx-theme="zen"] .cfx-lock {
+  border: 1px solid rgba(var(--cfx-rgb, 13,148,136), .45);
+  background: rgba(var(--cfx-rgb, 13,148,136), .045);
+  border-radius: 3px;
+  box-shadow: none;
+}
+[data-fx-theme="zen"] .cfx-wash {
+  background: linear-gradient(90deg, rgba(var(--cfx-rgb, 13,148,136), .16), rgba(148,163,184,.08));
+  border-bottom: 1.5px solid rgb(var(--cfx-rgb, 13,148,136));
+  border-radius: 2px;
+  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+  box-shadow: none;
+}
+[data-fx-theme="zen"] .cfx-zen-beam {
+  position: absolute; top: 0; bottom: 0; width: 2px; pointer-events: none;
+  background: rgb(var(--cfx-rgb, 13,148,136));
+  box-shadow: 0 0 8px rgba(var(--cfx-rgb, 13,148,136), .65);
+}
+[data-fx-theme="zen"] {
+  --cfx-writing-ink: linear-gradient(90deg, #0d9488, #14b8a6);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(13,148,136,.62), transparent 85%);
+  --cfx-tail-length: 10px;
+}
+[data-fx-theme="zen"] .cfx-done { border-bottom: var(--cfx-ul-h, 1.5px) solid #0d9488; }
+[data-fx-theme="zen"] .cfx-done.cfx-frame { border: 1.5px solid #0d9488; border-radius: 3px; box-shadow: none; }
+.cfx-cur[data-fx-theme="zen"] path { fill: var(--cfx-accent, rgb(var(--cfx-rgb, 51,65,85))) !important; }
+[data-fx-theme="zen"] .cfx-cur-l, .cfx-cur[data-fx-theme="zen"] .cfx-cur-l, .cfx-sum[data-fx-theme="zen"] {
+  background: rgba(30,41,59,.88);
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 5px;
+  box-shadow: 0 3px 10px rgba(15,23,42,.18);
+}
+[data-fx-theme="zen"] .cfx-mk, [data-fx-theme="zen"] .cfx-stamp.cfx-ok { background: #0f766e; }
+[data-fx-theme="zen"] .cfx-hl { background: rgba(100,116,139,.08); border-bottom: 1.5px solid rgba(185,28,28,.5); }
+[data-fx-theme="zen"] .cfx-strike { background: rgba(185,28,28,.75); height: 1.5px; }
+[data-fx-theme="zen"] .cfx-lock.cfx-err { border: 1.5px solid #d97706; border-left-width: 3px; background: rgba(254,243,199,.45); box-shadow: none; }
+[data-fx-theme="zen"] .cfx-stamp.cfx-err { background: #b45309; }
+
+/* ── Theme: marker ── */
+[data-fx-theme="marker"] {
+  --cfx-writing-ink: linear-gradient(90deg, #f59e0b, #eab308, #22c55e);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(250,204,21,.85), rgba(245,158,11,.45) 55%, transparent);
+  --cfx-tail-length: 13px;
+}
+[data-fx-theme="marker"] .cfx-lock {
+  border: 1.5px solid rgba(202,138,4,.65);
+  background: rgba(254,240,138,.36);
+  border-radius: 3px;
+  box-shadow: inset 0 -2px 0 rgba(234,179,8,.55);
+}
+[data-fx-theme="marker"] .cfx-wash {
+  background: linear-gradient(100deg, rgba(254,240,138,.62) 0%, rgba(253,224,71,.48) 58%, rgba(251,191,36,.36) 100%);
+  border-bottom: var(--cfx-ul-h, 2px) solid #ca8a04;
+  border-radius: 2px;
+  -webkit-backdrop-filter: blur(2px) saturate(1.12); backdrop-filter: blur(2px) saturate(1.12);
+  box-shadow: 0 3px 14px rgba(234,179,8,.28), inset 0 1px 0 rgba(255,255,255,.55);
+}
+[data-fx-theme="marker"] .cfx-marker-edge {
+  position: absolute; top: 0; bottom: 0; width: 4px; pointer-events: none;
+  transform: skewX(-14deg);
+  background: linear-gradient(180deg, #fde047, #f59e0b);
+  box-shadow: 0 0 8px rgba(234,179,8,.65);
+}
+[data-fx-theme="marker"] .cfx-done {
+  border-bottom: var(--cfx-ul-h, 2px) solid transparent;
+  background: linear-gradient(90deg, #eab308, #84cc16, #16a34a) left bottom / 100% var(--cfx-ul-h, 2px) no-repeat;
+}
+[data-fx-theme="marker"] .cfx-done.cfx-frame {
+  border: 1.5px solid #ca8a04;
+  background: rgba(254,249,195,.24);
+  border-radius: 4px;
+  box-shadow: 0 0 10px rgba(234,179,8,.18);
+}
+.cfx-cur[data-fx-theme="marker"] path { fill: var(--cfx-accent, #ca8a04) !important; }
+[data-fx-theme="marker"] .cfx-cur-l, .cfx-cur[data-fx-theme="marker"] .cfx-cur-l, .cfx-sum[data-fx-theme="marker"] {
+  background: linear-gradient(135deg, #854d0e, #b45309);
+  border: 1px solid rgba(254,240,138,.55);
+  color: #fefce8;
+}
+[data-fx-theme="marker"] .cfx-mk, [data-fx-theme="marker"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #ca8a04, #16a34a);
+}
+[data-fx-theme="marker"] .cfx-hl { background: rgba(254,226,226,.32); border-bottom: var(--cfx-ul-h, 2px) solid rgba(220,38,38,.65); }
+[data-fx-theme="marker"] .cfx-strike { background: #dc2626; height: 2px; }
+[data-fx-theme="marker"] .cfx-lock.cfx-err { border-color: #d97706; background: rgba(254,243,199,.68); }
+[data-fx-theme="marker"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #d97706, #b45309); }
+
+/* ── Theme: silk ── */
+[data-fx-theme="silk"] {
+  --cfx-writing-ink: linear-gradient(90deg, #06b6d4, #6366f1, #2dd4bf);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(6,182,212,.85), rgba(99,102,241,.42) 55%, transparent);
+  --cfx-tail-length: 14px;
+}
+[data-fx-theme="silk"] .cfx-lock {
+  border: 1.5px solid rgba(6,182,212,.58);
+  background: linear-gradient(115deg, rgba(236,254,255,.55), rgba(224,231,255,.28));
+  border-radius: 5px;
+  box-shadow: 0 2px 12px rgba(6,182,212,.14);
+}
+[data-fx-theme="silk"] .cfx-wash {
+  background: linear-gradient(102deg, rgba(6,182,212,.22) 0%, rgba(99,102,241,.16) 62%, rgba(45,212,191,.18) 100%);
+  border-bottom: var(--cfx-ul-h, 2px) solid #06b6d4;
+  border-radius: 4px;
+  -webkit-backdrop-filter: blur(3px) saturate(1.18);
+  backdrop-filter: blur(3px) saturate(1.18);
+  box-shadow: 0 4px 16px rgba(6,182,212,.2), inset 0 1px 0 rgba(255,255,255,.65);
+}
+[data-fx-theme="silk"] .cfx-silk-ribbon {
+  position: absolute; top: 0; bottom: 0; width: 16%; min-width: 10px; pointer-events: none;
+  background: linear-gradient(90deg, rgba(6,182,212,0), rgba(103,232,249,.82) 50%, rgba(255,255,255,.92) 72%, rgba(6,182,212,0));
+}
+[data-fx-theme="silk"] .cfx-done {
+  border-bottom: var(--cfx-ul-h, 2px) solid transparent;
+  background: linear-gradient(90deg, #06b6d4, #6366f1, #10b981) left bottom / 100% var(--cfx-ul-h, 2px) no-repeat;
+}
+[data-fx-theme="silk"] .cfx-done.cfx-frame {
+  border: 1.5px solid rgba(6,182,212,.78);
+  background: rgba(6,182,212,.04);
+  border-radius: 6px;
+  box-shadow: 0 0 14px rgba(6,182,212,.18);
+}
+.cfx-cur[data-fx-theme="silk"] path { fill: var(--cfx-accent, #0891b2) !important; }
+[data-fx-theme="silk"] .cfx-cur-l, .cfx-cur[data-fx-theme="silk"] .cfx-cur-l, .cfx-sum[data-fx-theme="silk"] {
+  background: linear-gradient(125deg, #0e7490, #4f46e5);
+  border: 1px solid rgba(255,255,255,.32);
+  box-shadow: 0 4px 14px rgba(6,182,212,.3);
+}
+[data-fx-theme="silk"] .cfx-mk, [data-fx-theme="silk"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #06b6d4, #10b981);
+}
+[data-fx-theme="silk"] .cfx-hl { background: rgba(244,63,94,.08); border-bottom: var(--cfx-ul-h, 2px) solid rgba(244,63,94,.52); }
+[data-fx-theme="silk"] .cfx-strike { background: linear-gradient(90deg, #fb7185, #e11d48); height: 2px; }
+[data-fx-theme="silk"] .cfx-lock.cfx-err { border-color: #f59e0b; background: rgba(254,243,199,.52); }
+[data-fx-theme="silk"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #d97706); }
+
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="/motion.html">
+      <span class="brand-mark" aria-hidden="true">✦</span>
+      <span>HWPX Cowork · Motion Studio 시연 (motion.html)</span>
+    </a>
+    <nav class="nav-links" aria-label="보고서 섹션">
+      <a href="#live-studio">라이브 시연</a>
+      <a href="#theme-matrix">8개 테마 비교</a>
+      <a href="#included-work">적용된 기능 요약</a>
+      <button type="button" id="btn-ui-mode" style="padding:4px 10px;font-size:12px">🌙 다크 모드</button>
+      <a href="/" style="background:var(--accent-soft);color:var(--accent)">편집기 열기 →</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="hero-kicker"><i></i>운영 편집기 동기화 · 8종 스튜디오 테마 공식 시연</div>
+    <h1>반영·거절 모션 스튜디오 시연 (<code>motion.html</code>)</h1>
+    <p class="hero-lead">
+      최초 기본값은 <strong>기본 테마(테마 기본 색)</strong>과 <strong>반영 동작(글자 모핑·한 글자씩 입력) 모두 켬</strong>으로 설정되어 있습니다.
+      타이핑·모핑 시에는 가독성을 위해 <strong>흰 바탕 위에서 글자가 드러나며</strong> 완료 순간 <strong>스파클 입자·키네틱 충격파·정중앙 <code>✓</code> 체크</strong>가 동작합니다.
+      <strong>8종 테마(형광펜 마커·실크 리본 포함)</strong>, <strong>개선된 <code>문서 작업</code> 팝오버 UI</strong>, <strong>50%·100%·200% 배율 및 모바일·혼합 글자 크기 밑줄</strong>,
+      <strong>MCP 캡션·각주/미주·개체 삭제</strong> 시나리오를 모두 직접 눌러 확인할 수 있습니다.
+    </p>
+    <div class="hero-actions">
+      <a href="#live-studio"><button type="button" class="primary">▶ 라이브 스테이지 바로 시연</button></a>
+      <button type="button" id="btn-hero-tour">✨ 8개 테마 자동 순회 감상</button>
+      <button type="button" id="btn-open-menu-hero">⋯ ‘문서 작업’ 팝오버 열어 보기</button>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-val">8종 테마 · 흐르는 빛 기본</div><div class="kpi-lbl">기본·프리즘·흐르는 빛·키네틱·잉크·젠 + 마커·실크 (테마 기본 RGB)</div></div>
+      <div class="kpi"><div class="kpi-val">흰 바탕 레터링 + 스파클</div><div class="kpi-lbl">모핑·타이핑 중 덮개 숨김 · 완료 시 스파클 입자·키네틱 충격파 동작</div></div>
+      <div class="kpi"><div class="kpi-val">정중앙 16px ✓ · 50~200%</div><div class="kpi-lbl">1차 느낌의 정중앙 ✓ 에셋 · 혼합 글자(8~24pt) 단일 수평 밑줄</div></div>
+      <div class="kpi"><div class="kpi-val">MCP 전 경로 대응</div><div class="kpi-lbl">표·그림 캡션 추가/수정 · 각주/미주 · 개체 삭제 · 팝오버 UI 정리</div></div>
+    </div>
+  </section>
+
+  <!-- ══════════ 1. LIVE INTERACTIVE STUDIO ══════════ -->
+  <div class="sec-head" id="live-studio">
+    <div>
+      <h2>1. 실시간 인터랙티브 모션 스튜디오 (개선안 전체 탑재)</h2>
+      <p>모핑·타이핑을 켠 채 테마와 시각 레이어·팔레트를 바꾸거나, 상단 <code>⋯ 문서 작업</code> 메뉴·배율(50/100/200%)·모바일 미리보기를 전환해 보세요.</p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" id="btn-auto-tour" class="primary">✨ 8개 테마 자동 순회</button>
+      <button type="button" id="btn-reset-opts">세부 옵션 초기화</button>
+    </div>
+  </div>
+
+  <section class="studio-card">
+    <div class="theme-strip">
+      <div class="theme-strip-top">
+        <span class="theme-strip-title">🎨 스튜디오 테마 선택 <small style="font-weight:500;color:var(--muted)">(테마를 누르면 즉시 시연 · 신규 형광펜 마커·실크 리본 포함)</small></span>
+        <span id="active-theme-pill" style="font-size:12px;font-weight:700;color:var(--accent)"></span>
+      </div>
+      <div class="theme-grid" id="theme-grid"></div>
+    </div>
+
+    <div class="custom-bar" aria-label="세부 모션 옵션">
+      <div class="c-group">
+        <span class="c-label"><span>모션 강도</span><span id="lbl-strength" style="color:var(--accent)">풀 모션</span></span>
+        <div class="seg" id="seg-strength">
+          <button type="button" data-val="full" class="on">풀 모션</button>
+          <button type="button" data-val="reduced">동작 줄이기(오피스)</button>
+          <button type="button" data-val="off">끔</button>
+        </div>
+      </div>
+
+      <div class="c-group">
+        <span class="c-label"><span>재생 속도</span><strong id="lbl-speed">1.0×</strong></span>
+        <div class="seg" id="seg-speed">
+          <button type="button" data-val="0.65">느긋</button>
+          <button type="button" data-val="1" class="on">표준</button>
+          <button type="button" data-val="1.3">경쾌</button>
+          <button type="button" data-val="1.65">빠름</button>
+        </div>
+        <div class="slider-row"><span>0.5×</span><input id="rng-speed" type="range" min="0.5" max="2" step="0.05" value="1"><span>2.0×</span></div>
+      </div>
+
+      <div class="c-group">
+        <span class="c-label"><span>커서 모양 &amp; 이름표</span><span style="color:var(--muted);font-weight:500">거절·실패는 항상 무커서</span></span>
+        <div class="seg" id="seg-cursor">
+          <button type="button" data-val="compact" class="on">표준 19×23</button>
+          <button type="button" data-val="badge">스튜디오 배지</button>
+          <button type="button" data-val="ring">광원 링</button>
+          <button type="button" data-val="none">숨김</button>
+        </div>
+        <div class="seg" id="seg-label">
+          <button type="button" data-val="ai" class="on">AI · 반영</button>
+          <button type="button" data-val="action">반영만</button>
+          <button type="button" data-val="off">이름표 끔</button>
+        </div>
+      </div>
+
+      <div class="c-group">
+        <span class="c-label"><span>강조 색감 팔레트</span><span style="color:var(--muted);font-weight:500">모핑·타이핑·입자 일괄 반영</span></span>
+        <div class="swatches" id="swatches"></div>
+      </div>
+
+      <div class="c-group">
+        <span class="c-label"><span>반영 동작 · 5종 시각 레이어</span><span style="color:var(--muted);font-weight:500">도구 포인터 시연 제거됨</span></span>
+        <div class="toggles" id="toggles">
+          <label class="tg on"><input type="checkbox" data-opt="morph" checked>글자 모핑</label>
+          <label class="tg on"><input type="checkbox" data-opt="typing" checked>새 글 한 글자씩 입력</label>
+          <label class="tg on"><input type="checkbox" data-opt="blur" checked>블러 유리 덮개</label>
+          <label class="tg on"><input type="checkbox" data-opt="glow" checked>광원·테두리 글로우</label>
+          <label class="tg on"><input type="checkbox" data-opt="particles" checked>완료 스파클 입자</label>
+          <label class="tg on"><input type="checkbox" data-opt="trail" checked>커서 빛꼬리</label>
+          <label class="tg on"><input type="checkbox" data-opt="stamp" checked>완료 배지·✓</label>
+        </div>
+      </div>
+
+      <div class="c-group">
+        <span class="c-label"><span>거절 · 실패(STALE) 연출</span></span>
+        <div class="seg" id="seg-reject">
+          <button type="button" data-val="theme" class="on">거절: 테마 기본</button>
+          <button type="button" data-val="strike">취소선</button>
+          <button type="button" data-val="fade">페이드</button>
+        </div>
+        <div class="seg" id="seg-fail">
+          <button type="button" data-val="shake" class="on">STALE: 주황 흔들림</button>
+          <button type="button" data-val="badge">배지만 표시</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <!-- Left: Scrollable Document + Fixed 문서 작업 Popover -->
+      <div class="doc-pane" id="doc-pane">
+        <div class="editor-chrome">
+          <div class="chrome-tools">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-weight:700">배율
+              <select id="preview-zoom" aria-label="미리보기 문서 배율" style="padding:3px 6px;border-radius:6px;border:1px solid #cbd5e1;font:inherit">
+                <option value="0.5">50%</option>
+                <option value="1" selected>100%</option>
+                <option value="2">200%</option>
+              </select>
+            </label>
+            <button type="button" class="chrome-tool active" id="btn-view-pc">🖥 PC</button>
+            <button type="button" class="chrome-tool" id="btn-view-mobile">📱 모바일 (390px)</button>
+            <button type="button" class="chrome-tool" id="preview-replay">▶ 본문 다시 보기</button>
+          </div>
+          <div class="chrome-tools">
+            <div class="menu-wrap">
+              <button type="button" class="chrome-tool" id="btn-doc-actions" data-testid="doc-actions-toggle">⋯ 문서 작업</button>
+              <div class="office-popover" id="doc-actions-popover" data-testid="office-document-actions" role="dialog" aria-label="문서 작업 메뉴">
+                <div class="pop-sec-title">문서 작업 (345px 팝오버 · 깨짐 수정 UI)</div>
+                <div class="pop-action-row">
+                  <button type="button" id="pop-replay-mixed">혼합 글자 밑줄 시연</button>
+                  <button type="button" id="pop-reset-doc">문서 초기화</button>
+                </div>
+                <div class="mp-menu" id="mp-menu" data-testid="motion-toggle"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="tour-banner" id="tour-banner">
+          <span id="tour-text">✨ 자동 순회 중…</span>
+          <button type="button" id="btn-stop-tour" style="padding:3px 10px;font-size:11.5px;background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.38)">중지</button>
+        </div>
+
+        <div class="doc-viewport" id="doc-viewport">
+          <div id="scroll-content">
+            <div class="cowork-fx" id="cowork-fx" aria-hidden="true"></div>
+
+            <!-- Page 1 -->
+            <article class="hwpx-page" id="page-1">
+              <span class="page-tag">1 / 2 쪽 · A4</span>
+              <h3 class="doc-title">2026년 4분기 추진 실적 및 MCP 반영 검증 문서</h3>
+              <p class="doc-meta">문서번호: 기획-2026-1129 · 작성부서: 전략기획팀 · motion.html 공식 시연</p>
+
+              <div class="doc-h2"><span></span>1. 본문 다중줄 교체</div>
+              <div class="doc-p pending" id="target-line">
+                <span class="line-span">2026년 4분기 핵심 과제 추진 실적은 전반적으로 양호한 흐름을 보였습니다.</span>
+                <span class="line-span">다만 부서 간 일정 조율 지연으로 일부 지표 집행이 다소 늦어진 구간이 존재합니다.</span>
+                <span class="line-span">차년도에는 자동화 검토 절차를 도입하여 보고서 작성 시간을 줄일 계획입니다.</span>
+              </div>
+
+              <div class="doc-h2"><span></span>2. 혼합 글자 크기 한 줄 (8pt + 24pt + 10pt 밑줄 정렬)</div>
+              <div class="doc-p pending" id="target-mixed">
+                <span class="mixed-line"><span class="mixed-sm">참고: </span><span class="mixed-lg">핵심 성과 지표</span><span class="mixed-md"> 달성 현황 초안입니다.</span></span>
+              </div>
+
+              <div class="insert-slot pending" id="target-insert">
+                + [삽입 대기] 신규 정책 보완 문단 위치 (반영 시 영역이 펼쳐지며 삽입됩니다)
+              </div>
+
+              <div class="doc-h2"><span></span>3. 보고서 차례 (TOC)</div>
+              <div class="toc-box" id="target-toc">
+                <div class="toc-row pending"><span>Ⅰ. 추진 배경 및 현황 진단</span><span class="toc-dots"></span><span>1</span></div>
+                <div class="toc-row pending"><span>Ⅱ. 분기별 핵심 성과 지표 분석</span><span class="toc-dots"></span><span>1</span></div>
+                <div class="toc-row pending"><span>Ⅲ. 예산 집행 및 효율화 실적</span><span class="toc-dots"></span><span>2</span></div>
+                <div class="toc-row pending"><span>Ⅳ. 차년도 중점 과제 및 로드맵</span><span class="toc-dots"></span><span>2</span></div>
+              </div>
+
+              <div class="doc-h2"><span></span>4. MCP 표 편집 + 캡션 추가·수정·비우기</div>
+              <div class="hwpx-tbl-wrap pending" id="target-table">
+                <div class="tbl-caption empty" id="target-table-cap"></div>
+                <table class="hwpx-tbl">
+                  <thead><tr><th>핵심 과제</th><th>목표치</th><th>4분기 실적</th><th>달성률</th></tr></thead>
+                  <tbody id="target-table-body">
+                    <tr><td>문서 공동 검토 전환</td><td>100건</td><td>118건</td><td>118.0%</td></tr>
+                    <tr><td>자동 서식 검증률</td><td>92.0%</td><td>96.4%</td><td>104.8%</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="doc-h2"><span></span>5. MCP 그림 + 캡션 추가 (<code>figure_edit</code>)</div>
+              <div class="chart-wrap pending" id="target-figure">
+                <svg id="chart-svg" viewBox="0 0 540 120" width="100%" height="112" role="img" aria-label="분기별 성과 차트">
+                  <rect width="540" height="120" rx="6" fill="#ffffff"/>
+                  <g stroke="#e2e8f0" stroke-width="1">
+                    <line x1="42" y1="20" x2="515" y2="20"/><line x1="42" y1="54" x2="515" y2="54"/><line x1="42" y1="96" x2="515" y2="96"/>
+                  </g>
+                  <g id="chart-bars">
+                    <rect x="78" y="54" width="54" height="42" rx="4" fill="#94a3b8"/>
+                    <rect x="190" y="42" width="54" height="54" rx="4" fill="#64748b"/>
+                    <rect x="302" y="34" width="54" height="62" rx="4" fill="#6366f1"/>
+                    <rect x="414" y="26" width="54" height="70" rx="4" fill="#4f46e5"/>
+                  </g>
+                  <path id="chart-trend" d="M105 50 L217 38 L329 30 L441 22" fill="none" stroke="#ec4899" stroke-width="2.5" stroke-linecap="round"/>
+                </svg>
+                <div class="chart-cap" id="chart-cap" style="display:none"></div>
+              </div>
+
+              <div class="doc-h2"><span></span>6. MCP 개체 삭제 (<code>delete_objects</code>)</div>
+              <div class="del-obj-box pending" id="target-delete">
+                [삭제 대상 글상자] 구버전 검토 안내 문구 — MCP <code>delete_objects</code> 반영 시 제거 모션으로 정리됩니다.
+              </div>
+
+              <div class="note-box" id="target-notes">
+                <div class="note-item pending" id="target-footnote">1) [각주] 2026년 4분기 잠정 집계 기준(수정 전 각주 텍스트).</div>
+                <div class="note-item pending" id="target-endnote">ⅰ) [미주] 세부 부서별 원자료는 별첨 2 참조(수정 전 미주 텍스트).</div>
+              </div>
+            </article>
+
+            <!-- Page 2 -->
+            <article class="hwpx-page" id="page-2">
+              <span class="page-tag">2 / 2 쪽 · A4</span>
+              <div class="doc-h2" style="margin-top:0"><span></span>7. 차년도 전면 개편 실행 전략 (페이지 전체 블록)</div>
+              <div class="block-zone pending" id="target-block">
+                <p><strong>① 표준 서식 자동화 체계 확립:</strong> 모든 부서의 정례 보고서에 HWPX 표준서식 템플릿을 일괄 적용합니다.</p>
+                <p><strong>② 실시간·승인 이원화 협업 정착:</strong> 초안은 실시간 공동 편집으로, 결재 단계는 승인 방식 변경 요청으로 관리합니다.</p>
+                <p><strong>③ 한/글 원본 100% 호환 내보내기:</strong> 변경 추적·검토 메모·캡션·각주/미주를 포함한 무손실 파이프라인을 유지합니다.</p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Proposal Deck -->
+      <aside class="deck-pane">
+        <div class="deck-top">
+          <div class="deck-master">
+            <button type="button" class="primary full-span" id="btn-apply-all">⚡ 모두 반영 (멀티 커서 동시 스웜)</button>
+            <button type="button" class="warn-btn" id="btn-stale">⚠ 409 STALE 실패 (무커서)</button>
+            <button type="button" id="btn-reset-doc">🔄 문서 원상 복구</button>
+          </div>
+        </div>
+        <div class="deck-list" id="deck-list"></div>
+        <div class="telemetry">
+          <div class="tele-row">
+            <span>세션: <b id="tel-sessions">0</b></span>
+            <span>활성 커서: <b id="tel-cursors">0</b></span>
+            <span>배율: <b id="tel-zoom">100%</b></span>
+            <span>테마: <b id="tel-theme">flow</b></span>
+          </div>
+          <div class="tele-log" id="tel-log">준비 완료 — 제안을 누르거나 상단 테마·시각 레이어를 조합해 보세요.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ══════════ 2. 8-THEME MATRIX ══════════ -->
+  <div class="sec-head" id="theme-matrix">
+    <div>
+      <h2>2. 8개 스튜디오 테마 전체 비교표</h2>
+      <p>기본 6종에 신규 <strong>형광펜 마커</strong>·<strong>실크 리본</strong> 2종을 더하고, 테마 고유 RGB 및 완료 스파클·키네틱 충격파를 통합했습니다.</p>
+    </div>
+  </div>
+  <div class="matrix-wrap">
+    <table class="matrix">
+      <thead>
+        <tr><th>테마</th><th>성격</th><th>반영(Apply) · 완료 시그니처</th><th>거절(무커서)</th><th>STALE(무커서)</th></tr>
+      </thead>
+      <tbody id="matrix-body"></tbody>
+    </table>
+  </div>
+
+  <!-- ══════════ 3. INCLUDED IMPROVEMENTS ══════════ -->
+  <div class="sec-head" id="included-work">
+    <div>
+      <h2>3. 적용된 주요 개선 내역</h2>
+      <p>운영 편집기와 동일한 8종 테마·기본 설정·정밀 밑줄·MCP 경로 개선 사항을 담았습니다.</p>
+    </div>
+  </div>
+  <div class="compare-grid">
+    <div class="panel-box">
+      <h3><span class="badge-new">테마 · 체크 · UI</span> 레터링 · 정중앙 ✓ · 팝오버</h3>
+      <ul>
+        <li><strong>흰 바탕 레터링 + 완료 스파클·충격파:</strong> 글자 모핑·타이핑 중에는 흰 바탕 가독성을 지키기 위해 덮개를 숨기고, 완료 시점에는 테마별 스파클 입자와 키네틱 충격파 링이 동작합니다.</li>
+        <li><strong>정중앙 <code>16×16px</code> <code>✓</code> 체크 에셋:</strong> 1차 기준의 정중앙 정렬·선명한 흰색 <code>1.5px</code> 외곽 링 느낌을 기본 에셋으로 통일하고, 큰 제목(24pt) 세로 중앙 정렬과 모바일 클램핑을 적용했습니다.</li>
+        <li><strong>최초 기본값 &amp; <code>문서 작업</code> 팝오버 UI:</strong> 신규 사용자는 <strong>기본 테마(테마 기본 색)</strong> + <strong>모핑·타이핑 켬</strong> + <strong>동시 커서 12개</strong>로 시작하며, <code>demoPointer</code> 제거 및 345px 전용 플렉스 카드(<code>.mp-menu</code>)를 적용했습니다.</li>
+      </ul>
+    </div>
+    <div class="panel-box">
+      <h3><span class="badge-new">배율 · 밑줄 · MCP</span> 실문서 정밀도 개선</h3>
+      <ul>
+        <li><strong>50%·100%·200% 배율 및 모바일(390px):</strong> 배율 비례 밑줄 두께(<code>--cfx-ul-h</code>)·글자 하단 여백(<code>ulGap</code>), 좁은 화면 반응형 커서 반전 및 뷰포트 클램핑을 적용했습니다.</li>
+        <li><strong>혼합 글자 크기 단일 수평 밑줄:</strong> 한 줄에 8pt·24pt·10pt가 섞여도 <code>sameVisualLine</code>·<code>annotateVisualLines</code>로 한 직선에 정렬되고 줄바꿈 멈춤이 끼지 않습니다.</li>
+        <li><strong>MCP 전 편집 경로 대응:</strong> 표 캡션 추가·수정·비우기(<code>table_edit</code>), 그림 캡션 추가(<code>figure_edit</code>), 각주·미주 수정(<code>hp:footNote</code>·<code>hp:endNote</code>), 개체 삭제(<code>delete_objects</code>) 시나리오를 모두 지원합니다.</li>
+      </ul>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <span>HWPX Cowork · Motion Studio Showcase (<code>motion.html</code>)</span>
+    <span>운영 편집기 8종 테마 · 기본값 ‘기본’ 동기화</span>
+  </footer>
+</main>
+
+<div class="toast-bar" id="toast-bar" role="status" aria-live="polite"></div>
+
+<script type="module">
+// ── 100% Self-Contained Motion Engine (Zero imports from /motion-themes/) ──
+const THEMES = [{"id":"basic","name":"기본","category":"클래식","accent":"#7c5cff","description":"덮개와 커서가 바뀐 자리를 간결하게 짚습니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZjhmOWZjIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZWVmMGZhIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9Indhc2giIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIwIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM3YzVjZmYiIHN0b3Atb3BhY2l0eT0iLjI4Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNjBhNWZhIiBzdG9wLW9wYWNpdHk9Ii4xNCIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSI4MCIgaGVpZ2h0PSIzNiIgcng9IjYiIGZpbGw9InVybCgjYmcpIi8+PHJlY3QgeD0iOSIgeT0iOCIgd2lkdGg9IjQ2IiBoZWlnaHQ9IjE3IiByeD0iMy41IiBmaWxsPSJ1cmwoI3dhc2gpIiBzdHJva2U9IiM3YzVjZmYiIHN0cm9rZS13aWR0aD0iMS4zIiBzdHJva2UtZGFzaGFycmF5PSIzLjUgMi41Ii8+PHBhdGggZD0iTTEzIDE2LjVoMjgiIHN0cm9rZT0iIzdjNWNmZiIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgb3BhY2l0eT0iLjU1Ii8+PHBhdGggZD0iTTUxIDExbDEgMTQgMy42LTMuNCAzLjIgNS40IDIuNC0xLjItMy4yLTUuNCA1LjItLjZ6IiBmaWxsPSIjN2M1Y2ZmIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjY3IiBjeT0iMjUiIHI9IjUuNSIgZmlsbD0iIzJiOGEzZSIvPjxwYXRoIGQ9Ik02NC41IDI1LjFsMS43IDEuNyAzLjMtMy42IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4="},{"id":"prism","name":"글래스 프리즘","category":"글래스","accent":"#3b82f6","description":"프로스트 유리 덮개와 굴절 광선이 문서를 스칩니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9InBiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2VmZjZmZiIvPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiNmNWYzZmYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmZGYyZjgiLz48L2xpbmVhckdyYWRpZW50PjxsaW5lYXJHcmFkaWVudCBpZD0icGdsIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMzhiZGY4IiBzdG9wLW9wYWNpdHk9Ii40MiIvPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiM4MThjZjgiIHN0b3Atb3BhY2l0eT0iLjM1Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZTg3OWY5IiBzdG9wLW9wYWNpdHk9Ii40MiIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJwcmF5IiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9IjAiLz48c3RvcCBvZmZzZXQ9Ii41IiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii45MiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2IiByeD0iNiIgZmlsbD0idXJsKCNwYmcpIi8+PHJlY3QgeD0iOSIgeT0iNyIgd2lkdGg9IjYyIiBoZWlnaHQ9IjIyIiByeD0iNiIgZmlsbD0idXJsKCNwZ2wpIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMS40Ii8+PHBvbHlnb24gcG9pbnRzPSIyOCw3IDQ1LDcgMzUsMjkgMTgsMjkiIGZpbGw9InVybCgjcHJheSkiLz48cmVjdCB4PSI5IiB5PSI3IiB3aWR0aD0iNjIiIGhlaWdodD0iMjIiIHJ4PSI2IiBmaWxsPSJub25lIiBzdHJva2U9IiM2MGE1ZmEiIHN0cm9rZS13aWR0aD0iLjkiIG9wYWNpdHk9Ii42Ii8+PGNpcmNsZSBjeD0iNjIiIGN5PSIxMiIgcj0iMiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik02MiA4djhNNTggMTJoOCIgc3Ryb2tlPSIjMzhiZGY4IiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg=="},{"id":"flow","name":"흐르는 빛","category":"오로라","accent":"#8b5cf6","description":"오로라 그라데이션과 빛 꼬리가 부드럽게 훑습니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImZiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzE0MTMyNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzIyMTk0MiIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJmZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjAiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzRmOGNmZiIvPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiM5YjcyZjIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNlYzZiYjUiLz48L2xpbmVhckdyYWRpZW50PjxsaW5lYXJHcmFkaWVudCBpZD0ic2giIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIwIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMCIvPjxzdG9wIG9mZnNldD0iLjUiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iLjc1Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9IjAiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iODAiIGhlaWdodD0iMzYiIHJ4PSI2IiBmaWxsPSJ1cmwoI2ZiZykiLz48cmVjdCB4PSI4IiB5PSI4IiB3aWR0aD0iNjQiIGhlaWdodD0iMjAiIHJ4PSIxMCIgZmlsbD0idXJsKCNmZykiIG9wYWNpdHk9Ii45MiIvPjxyZWN0IHg9IjI2IiB5PSI4IiB3aWR0aD0iMjIiIGhlaWdodD0iMjAiIGZpbGw9InVybCgjc2gpIiB0cmFuc2Zvcm09InNrZXdYKC0xOCkiLz48cGF0aCBkPSJNMTggMThoMzYiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIG9wYWNpdHk9Ii45MiIvPjxjaXJjbGUgY3g9IjYwIiBjeT0iMTgiIHI9IjIuOCIgZmlsbD0iI2ZmZiIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTMiIHI9IjEuNCIgZmlsbD0iI2ZkZTY4YSIvPjwvc3ZnPg=="},{"id":"kinetic","name":"키네틱 스프링","category":"다이내믹","accent":"#ec4899","description":"탄성 스프링과 미세 스파클이 경쾌하게 반응합니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImtiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZjFmNSIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2Y1ZjNmZiIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJrcCIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjAiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2VjNDg5OSIvPjxzdG9wIG9mZnNldD0iLjU1IiBzdG9wLWNvbG9yPSIjOGI1Y2Y2Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDZiNmQ0Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2IiByeD0iNiIgZmlsbD0idXJsKCNrYmcpIi8+PHBhdGggZD0iTTEyIDI0IEMyNCA4LCAzOCA4LCA1MiAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ1cmwoI2twKSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjUzIiBjeT0iMjAiIHI9IjcuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWM0ODk5IiBzdHJva2Utd2lkdGg9IjEuNCIgb3BhY2l0eT0iLjUiLz48Y2lyY2xlIGN4PSI1MyIgY3k9IjIwIiByPSIzLjQiIGZpbGw9IiNlYzQ4OTkiLz48Y2lyY2xlIGN4PSI2NCIgY3k9IjExIiByPSIyLjIiIGZpbGw9IiM4YjVjZjYiLz48Y2lyY2xlIGN4PSI2NyIgY3k9IjIyIiByPSIxLjgiIGZpbGw9IiMwNmI2ZDQiLz48Y2lyY2xlIGN4PSI0NCIgY3k9IjEwIiByPSIxLjciIGZpbGw9IiNmNTllMGIiLz48L3N2Zz4="},{"id":"ink","name":"만년필 잉크","category":"에디토리얼","accent":"#1e3a8a","description":"딥 네이비 잉크와 금빛 교정선으로 보고서를 다듬습니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48cmVjdCB3aWR0aD0iODAiIGhlaWdodD0iMzYiIHJ4PSI2IiBmaWxsPSIjZmNmYWY1Ii8+PHJlY3QgeD0iOSIgeT0iOCIgd2lkdGg9IjQ4IiBoZWlnaHQ9IjIwIiByeD0iMiIgZmlsbD0iIzFlM2E4YSIgZmlsbC1vcGFjaXR5PSIuMDkiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjIiLz48cmVjdCB4PSI5IiB5PSI4IiB3aWR0aD0iMyIgaGVpZ2h0PSIyMCIgZmlsbD0iI2Q5NzcwNiIvPjxwYXRoIGQ9Ik0xNiAxNWgzNE0xNiAyMWgyNiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNiAyNWgzNiIgc3Ryb2tlPSIjZDk3NzA2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjxjaXJjbGUgY3g9IjY1IiBjeT0iMjQiIHI9IjUuNSIgZmlsbD0iI2I0NTMwOSIvPjxwYXRoIGQ9Ik02Mi41IDI0LjFsMS43IDEuNyAzLjMtMy41IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZWYzYzciIHN0cm9rZS13aWR0aD0iMS41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4="},{"id":"zen","name":"젠 미니멀","category":"미니멀","accent":"#0d9488","description":"가느다란 광선 스캔으로 장시간 검토에도 눈이 편안합니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48cmVjdCB3aWR0aD0iODAiIGhlaWdodD0iMzYiIHJ4PSI2IiBmaWxsPSIjZjhmYWZjIi8+PHJlY3QgeD0iMTAiIHk9IjkiIHdpZHRoPSI2MCIgaGVpZ2h0PSIxOCIgcng9IjMiIGZpbGw9IiMwZDk0ODgiIGZpbGwtb3BhY2l0eT0iLjA3IiBzdHJva2U9IiNjYmQ1ZTEiIHN0cm9rZS13aWR0aD0iMSIvPjxwYXRoIGQ9Ik0xNiAxNS41aDI4TTE2IDIwLjVoMjAiIHN0cm9rZT0iIzY0NzQ4YiIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxyZWN0IHg9IjQ4IiB5PSI5IiB3aWR0aD0iMiIgaGVpZ2h0PSIxOCIgZmlsbD0iIzBkOTQ4OCIvPjxyZWN0IHg9IjUwIiB5PSI5IiB3aWR0aD0iMjAiIGhlaWdodD0iMTgiIGZpbGw9IiMwZDk0ODgiIGZpbGwtb3BhY2l0eT0iLjEyIi8+PGNpcmNsZSBjeD0iNDkiIGN5PSIxOCIgcj0iMi4yIiBmaWxsPSIjMGQ5NDg4Ii8+PC9zdmc+"},{"id":"marker","name":"형광펜 마커","category":"하이라이터","accent":"#eab308","description":"따뜻한 형광펜 스윕과 깔끔한 밑줄로 바뀐 문장을 직관적으로 짚습니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48cmVjdCB3aWR0aD0iODAiIGhlaWdodD0iMzYiIHJ4PSI2IiBmaWxsPSIjZmZmZGY1Ii8+PHJlY3QgeD0iOCIgeT0iOSIgd2lkdGg9IjQ2IiBoZWlnaHQ9IjEwIiByeD0iMiIgZmlsbD0iI2ZkZTA0NyIgZmlsbC1vcGFjaXR5PSIuNjIiLz48cmVjdCB4PSI4IiB5PSIyMSIgd2lkdGg9IjM0IiBoZWlnaHQ9IjciIHJ4PSIyIiBmaWxsPSIjZmVmMDhhIiBmaWxsLW9wYWNpdHk9Ii41Ii8+PHBhdGggZD0iTTEyIDE0aDM4TTEyIDI0LjVoMjYiIHN0cm9rZT0iIzMzNDE1NSIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik04IDE5LjVoNDYiIHN0cm9rZT0iI2NhOGEwNCIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik01NCA4bC0zIDEyIiBzdHJva2U9IiNmNTllMGIiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjIzIiByPSI1LjUiIGZpbGw9IiMxNmEzNGEiLz48cGF0aCBkPSJNNjMuNSAyMy4xbDEuNyAxLjcgMy4zLTMuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+"},{"id":"silk","name":"실크 리본","category":"에어리","accent":"#06b6d4","description":"가벼운 시안 실크 광선과 투명한 베일이 글 가독성을 해치지 않고 흐릅니다.","preview":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MCAzNiIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM2Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9InNsayIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjAiPjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMwNmI2ZDQiLz48c3RvcCBvZmZzZXQ9IjU1JSIgc3RvcC1jb2xvcj0iIzYzNjZmMSIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzJkZDRiZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSI4MCIgaGVpZ2h0PSIzNiIgcng9IjYiIGZpbGw9IiNmNmZkZmYiLz48cmVjdCB4PSI4IiB5PSI4IiB3aWR0aD0iNDgiIGhlaWdodD0iMjAiIHJ4PSI0IiBmaWxsPSJ1cmwoI3NsaykiIGZpbGwtb3BhY2l0eT0iLjE0IiBzdHJva2U9IiMwNmI2ZDQiIHN0cm9rZS1vcGFjaXR5PSIuNTUiIHN0cm9rZS13aWR0aD0iMSIvPjxwYXRoIGQ9Ik0xMyAxNWgzNE0xMyAyMWgyNSIgc3Ryb2tlPSIjMGYxNzJhIiBzdHJva2Utb3BhY2l0eT0iLjQ4IiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHJlY3QgeD0iMzMiIHk9IjgiIHdpZHRoPSI5IiBoZWlnaHQ9IjIwIiBmaWxsPSIjZmZmIiBmaWxsLW9wYWNpdHk9Ii42OCIvPjxwYXRoIGQ9Ik0xMCAyOGg0NCIgc3Ryb2tlPSJ1cmwoI3NsaykiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iNjYiIGN5PSIyMyIgcj0iNS41IiBmaWxsPSJ1cmwoI3NsaykiLz48cGF0aCBkPSJNNjMuNSAyMy4xbDEuNyAxLjcgMy4zLTMuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+"}];
+
+const THEME_COLORS = {
+  basic:   { rgb: '124,92,255',  rgb2: '96,165,250',  accent: '#7c5cff' },
+  prism:   { rgb: '59,130,246',  rgb2: '129,140,248', accent: '#3b82f6' },
+  flow:    { rgb: '139,92,246',  rgb2: '217,111,181', accent: '#8b5cf6' },
+  kinetic: { rgb: '236,72,153',  rgb2: '139,92,246',  accent: '#ec4899' },
+  ink:     { rgb: '30,58,138',   rgb2: '217,119,6',   accent: '#1e3a8a' },
+  zen:     { rgb: '13,148,136',  rgb2: '20,184,166',  accent: '#0d9488' },
+  marker:  { rgb: '234,179,8',   rgb2: '245,158,11',  accent: '#eab308' },
+  silk:    { rgb: '6,182,212',   rgb2: '99,102,241',  accent: '#06b6d4' },
+};
+
+const THEME_PARTICLES = {
+  basic:   { colors: ['#7c5cff', '#2b8a3e', '#60a5fa'], count: 4 },
+  prism:   { colors: ['#38bdf8', '#818cf8', '#e879f9', '#ffffff'], count: 8 },
+  flow:    { colors: ['#4f8cff', '#9b72f2', '#d96fb5', '#38bdf8'], count: 7 },
+  kinetic: { colors: ['#ec4899', '#8b5cf6', '#06b6d4', '#10b981', '#f59e0b'], count: 9 },
+  ink:     { colors: ['#1e3a8a', '#d97706', '#f59e0b'], count: 5 },
+  zen:     { colors: [], count: 0 },
+  marker:  { colors: ['#facc15', '#eab308', '#22c55e', '#f59e0b'], count: 5 },
+  silk:    { colors: ['#06b6d4', '#38bdf8', '#818cf8', '#2dd4bf'], count: 6 },
+};
+
+const MATRIX_COPY = {
+  basic:   ['블러 유리 덮개 + 19×23 정밀 포인터 + 초록 완료선·스파클(4)', '가로 취소선 → 세로 접힘', '주황 경고 틀 바운스'],
+  prism:   ['고채도 프로스트 유리 + 대각 굴절 광선 + 크리스탈 스파클(8)', '로즈 취소선 + 유리 용해', '굴절 앰버 글래스 틀'],
+  flow:    ['파랑·보라·분홍 오로라 테두리 + 반사광 웨이브 + 빛꼬리·스파클(7)', '코랄-마젠타 취소선 냉각', '호박색 오로라 잔광'],
+  kinetic: ['탄성 스프링 팝 + 충격파 링 + 멀티 컬러 스파클(9)', '마그네틱 수축 접힘', '탄성 반동 경고 틀'],
+  ink:     ['딥 네이비 잉크 워시 + 앤티크 골드 밑줄·스파클(5)', '에디토리얼 이중 취소선(2줄)', '세피아 교정 경고 틀'],
+  zen:     ['2px 틸 광선 스캔 + 저피로 세이지 베일(무입자)', '고요한 수직 페이드', '좌측 앰버 강조선'],
+  marker:  ['형광 노랑 마커 워시 + 치즐 엣지 + 골드-그린 밑줄·스파클(5)', '교정펜 취소선 + 페이드', '앰버 마커 경고 틀'],
+  silk:    ['투명 시안 베일 + 실크 광선 리본 + 시안-인디고 스파클(6)', '로즈 리본 취소선 + 페이드', '소프트 앰버 경고 틀'],
+};
+
+const PALETTES = {
+  theme:   { id: 'theme',   name: '테마 기본',       rgb: null,          secondary: null,          done: null,      hex: '#7c5cff', grad: 'linear-gradient(135deg,#6366f1,#a855f7,#ec4899)' },
+  indigo:  { id: 'indigo',  name: '스튜디오 인디고', rgb: '99,102,241',  secondary: '139,92,246',  done: '#16a34a', hex: '#6366f1', grad: 'linear-gradient(135deg,#4f46e5,#818cf8)' },
+  cobalt:  { id: 'cobalt',  name: '코발트 블루',     rgb: '37,99,235',   secondary: '14,165,233',  done: '#0d9488', hex: '#2563eb', grad: 'linear-gradient(135deg,#1d4ed8,#38bdf8)' },
+  emerald: { id: 'emerald', name: '에메랄드 민트',   rgb: '5,150,105',   secondary: '20,184,166',  done: '#059669', hex: '#059669', grad: 'linear-gradient(135deg,#047857,#2dd4bf)' },
+  aurora:  { id: 'aurora',  name: '오로라 바이올렛', rgb: '139,92,246',  secondary: '236,72,153',  done: '#10b981', hex: '#8b5cf6', grad: 'linear-gradient(135deg,#3b82f6,#8b5cf6,#ec4899)' },
+  amber:   { id: 'amber',   name: '앤티크 골드',     rgb: '180,83,9',    secondary: '245,158,11',  done: '#15803d', hex: '#d97706', grad: 'linear-gradient(135deg,#b45309,#f59e0b)' },
+  rose:    { id: 'rose',    name: '코랄 로즈',       rgb: '225,29,72',   secondary: '244,114,182', done: '#0f766e', hex: '#e11d48', grad: 'linear-gradient(135deg,#be123c,#fb7185)' },
+  slate:   { id: 'slate',   name: '모노 슬레이트',   rgb: '51,65,85',    secondary: '100,116,139', done: '#1e293b', hex: '#334155', grad: 'linear-gradient(135deg,#1e293b,#64748b)' },
+};
+
+const DEFAULT_OPTIONS = Object.freeze({
+  speed: 1, morph: true, typing: true, cursor: 'compact', label: 'ai', palette: 'theme',
+  blur: true, glow: true, particles: true, trail: true, stamp: true,
+  rejectStyle: 'theme', failStyle: 'shake', cursorCap: 12,
+});
+
+// ── Geometry & Animation Helpers ──
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+const tr = (p) => `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0)`;
+const FADE = [{ opacity: 1 }, { opacity: 0 }];
+const scaleMs = (ms, opts) => Math.max(40, Math.round(ms / (opts?.speed || 1)));
+function travelMs(from, to, kind = 'flight') {
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  const pace = clamp(Math.hypot(innerWidth || 1280, innerHeight || 800) * .78, 590, 1240);
+  if (kind === 'sweep') return clamp(170 + 850 * distance / pace, 190, 1250);
+  return clamp(180 + 850 * distance / pace, 210, 1450);
+}
+function sweepMs(rects) {
+  const a = rects[0], b = rects.at(-1);
+  return travelMs(a, { x: b.x + b.w, y: b.y + b.h / 2 }, 'sweep');
+}
+async function play(node, keyframes, options = {}) {
+  let timer;
+  try {
+    const anim = node.animate(keyframes, { fill: 'forwards', easing: 'cubic-bezier(.2,.75,.25,1)', ...options });
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(), (options.delay || 0) + (options.duration || 0) + 1800); });
+    await Promise.race([anim.finished.catch(() => {}), timeout]);
+  } catch { /* fallback */ } finally { clearTimeout(timer); }
+}
+
+// ── LCS & Visual Line / Glyph Transition Engine ──
+const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ko', { granularity: 'grapheme' }) : null;
+const graphemes = text => segmenter ? Array.from(segmenter.segment(text), p => p.segment) : Array.from(text);
+
+function lcsPairs(A, B, eq) {
+  const n = A.length, m = B.length;
+  if (n === m && A.every((x, i) => eq(x, B[i]))) return A.map((_, i) => [i, i]);
+  const w = m + 1, L = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    L[i * w + j] = eq(A[i], B[j]) ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+  }
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (eq(A[i], B[j]) && L[i * w + j] === L[(i + 1) * w + j + 1] + 1) { out.push([i, j]); i++; j++; }
+    else if (L[(i + 1) * w + j] >= L[i * w + j + 1]) i++; else j++;
+  }
+  return out;
+}
+
+function matchGlyphs(before, after) {
+  const same = (a, b) => a.text === b.text;
+  let head = 0, tail = 0;
+  const common = Math.min(before.length, after.length);
+  while (head < common && same(before[head], after[head])) head++;
+  while (tail < common - head && same(before.at(-1 - tail), after.at(-1 - tail))) tail++;
+  const pairs = Array.from({ length: head }, (_, i) => [i, i]);
+  if ((before.length - head - tail) * (after.length - head - tail) <= 480 * 480) {
+    for (const [i, j] of lcsPairs(before.slice(head, before.length - tail), after.slice(head, after.length - tail), same)) {
+      pairs.push([head + i, head + j]);
+    }
+  }
+  for (let k = tail; k > 0; k--) pairs.push([before.length - k, after.length - k]);
+  const used = new Set(pairs.map(([i]) => i));
+  const byNew = new Map(pairs.map(([i, j]) => [j, i]));
+  const spare = new Map();
+  before.forEach((g, i) => { if (!used.has(i)) { if (!spare.has(g.text)) spare.set(g.text, []); spare.get(g.text).push(i); } });
+  for (const ids of spare.values()) ids.reverse();
+  after.forEach((g, j) => {
+    if (byNew.has(j)) return;
+    const i = spare.get(g.text)?.pop();
+    if (i != null) { byNew.set(j, i); used.add(i); }
+  });
+  return { byNew, removed: before.filter((_, i) => !used.has(i)) };
+}
+
+function sameVisualLine(a, b) {
+  if (!a || !b) return false;
+  const aBot = a.y + a.h, bBot = b.y + b.h;
+  const overlap = Math.min(aBot, bBot) - Math.max(a.y, b.y);
+  const minH = Math.min(a.h, b.h);
+  if (!(minH > 0)) return Math.abs(a.y - b.y) < 3;
+  return overlap > minH * 0.25 && Math.abs(aBot - bBot) <= Math.max(8, minH * 0.75);
+}
+
+function annotateVisualLines(glyphs) {
+  const lines = [];
+  for (const g of glyphs) {
+    const line = lines.at(-1), prev = line?.at(-1);
+    if (prev && sameVisualLine(prev, g) && g.x >= prev.x - Math.max(2, prev.w * 0.5)) line.push(g);
+    else lines.push([g]);
+  }
+  for (const line of lines) {
+    let top = Infinity, bot = -Infinity;
+    for (const g of line) { if (g.y < top) top = g.y; if (g.y + g.h > bot) bot = g.y + g.h; }
+    const lineH = Math.max(1, bot - top);
+    for (const g of line) { g.lineTop = top; g.lineBottom = bot; g.lineH = lineH; }
+  }
+  return glyphs;
+}
+
+function typingTimes(glyphs, speed = 1) {
+  let total = 0;
+  const starts = glyphs.map((g, i) => {
+    const start = total;
+    total += /[.!?。！？,，]/u.test(g.text) ? 110 : /s/u.test(g.text) ? 67 : 48 + (i % 3) * 5;
+    if (glyphs[i + 1] && !sameVisualLine(g, glyphs[i + 1])) total += 90;
+    return start;
+  });
+  const scale = Math.min(1, 3400 / Math.max(1, total)) / speed;
+  return { starts: starts.map(t => t * scale), duration: total * scale };
+}
+
+function domGlyphs(element, relativeTo) {
+  const doc = element.ownerDocument, origin = relativeTo.getBoundingClientRect();
+  const walk = doc.createTreeWalker(element, 4), range = doc.createRange(), out = [];
+  for (let text; (text = walk.nextNode());) {
+    const parent = text.parentElement, cs = doc.defaultView.getComputedStyle(parent);
+    let paper = 'transparent';
+    for (let el = parent; el && ['transparent', 'rgba(0, 0, 0, 0)'].includes(paper); el = el.parentElement) paper = doc.defaultView.getComputedStyle(el).backgroundColor;
+    const zoom = (parent.currentCSSZoom || 1) / (relativeTo.currentCSSZoom || 1);
+    const style = { fontFamily: cs.fontFamily, fontWeight: cs.fontWeight, fontSize: parseFloat(cs.fontSize) * zoom + 'px', fontStyle: cs.fontStyle, color: cs.color, letterSpacing: cs.letterSpacing, textDecoration: cs.textDecoration };
+    let offset = 0;
+    for (const part of graphemes(text.data)) {
+      range.setStart(text, offset); offset += part.length; range.setEnd(text, offset);
+      const r = range.getBoundingClientRect();
+      if (r.width && r.height) out.push({ text: part, x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height, style, paper });
+    }
+  }
+  return out;
+}
+
+const tip = (g, end = false) => ({ x: g.x + (end ? g.w : 0), y: (g.lineBottom ?? (g.y + g.h)) + 1 });
+
+function prepareTextTransition(parent, before, after, { typing = false, morph = false, speed = 1 } = {}) {
+  if (!before || !after || (!typing && !morph)) return null;
+  before = annotateVisualLines(before.map(g => ({ ...g })));
+  after = annotateVisualLines(after.map(g => ({ ...g })));
+  const byNew = matchGlyphs(before, after).byNew;
+  const kept = new Set(byNew.values());
+  const removed = before.filter((_, i) => !kept.has(i));
+  const doc = parent.ownerDocument, stage = doc.createElement('div');
+  stage.className = 'cfx-text-stage'; stage.dataset.effect = typing ? 'typing' : 'morph';
+  stage.setAttribute('aria-hidden', 'true');
+  const element = (g, copy, kind) => {
+    const el = doc.createElement('span');
+    el.dataset.motionGlyph = kind;
+    Object.assign(el.style, { left: g.x + 'px', top: g.y + 'px', width: g.w + 'px', height: g.h + 'px' });
+    if (copy) {
+      el.className = 'cfx-glyph-copy';
+      Object.assign(el.style, g.style);
+      el.style.lineHeight = g.h + 'px';
+      el.textContent = g.text;
+    } else el.style.background = g.paper || '#fff';
+    return el;
+  };
+  const masks = [], copies = [], added = [], moves = [], changed = [];
+  after.forEach((g, j) => {
+    const source = before[byNew.get(j)];
+    if (source && !morph) return;
+    if (source && Math.hypot(source.x - g.x, source.y - g.y) < .65 && Math.abs(source.w - g.w) < .65) return;
+    changed.push(g);
+    if (!source) { added.push(g); return; }
+    const mask = element(g, false, 'destination'); masks.push(mask);
+    const node = element(g, true, 'move');
+    const dx = source.x - g.x, dy = source.y - g.y;
+    const start = tr({ x: dx, y: dy });
+    node.style.transform = start; copies.push(node);
+    moves.push({ node, mask, start, distance: Math.hypot(dx, dy) });
+  });
+  const groups = [];
+  for (const g of added) {
+    const last = groups.at(-1), prev = last?.glyphs.at(-1);
+    if (added.length > 80 && prev && prev.y === g.y && prev.h === g.h && last.paper === g.paper && Math.abs(prev.x + prev.w - g.x) < .55) last.glyphs.push(g);
+    else groups.push({ glyphs: [g], paper: g.paper });
+  }
+  for (const group of groups) {
+    const f = group.glyphs[0], l = group.glyphs.at(-1);
+    group.mask = element({ ...f, paper: group.paper, w: l.x + l.w - f.x }, false, 'add');
+    masks.push(group.mask);
+  }
+  const gone = morph ? removed.filter(g => g.text.trim()) : [];
+  const exits = gone.map(g => element(g, true, 'remove'));
+  if (!masks.length && !exits.length) return null;
+  stage.append(...masks, ...copies, ...exits);
+  parent.append(stage);
+  const first = (typing && added[0]) || changed[0] || gone[0];
+  const last = (typing && added.at(-1)) || changed.at(-1) || gone.at(-1);
+  const start = tip(first), end = tip(last, true);
+  const timing = typingTimes(added, speed);
+  const glide = clamp(360 + moves.reduce((max, m) => Math.max(max, m.distance), 0) * .45, 360, 820) / speed;
+  const lead = (exits.length || moves.length ? 125 : 45) / speed;
+
+  const spans = [];
+  if (typing && added.length) {
+    let segStart = 0;
+    const flush = (segEnd) => {
+      let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+      for (let k = segStart; k <= segEnd; k++) {
+        const g = added[k], top = g.lineTop ?? g.y, bot = g.lineBottom ?? (g.y + g.h);
+        if (!/\S/u.test(g.text ?? '')) continue;   // 빈칸(줄 끝 공백 상자)은 덮개 자리에 넣지 않는다(편집기와 같은 규칙)
+        if (g.x < x1) x1 = g.x; if (top < y1) y1 = top; if (g.x + g.w > x2) x2 = g.x + g.w; if (bot > y2) y2 = bot;
+      }
+      if (x1 === Infinity) return;
+      // 덮개는 조각 첫 글자보다 24ms 먼저 걷히기 시작한다(편집기 coverSpans 와 같은 규칙 — 첫 글자가 덮인 채 나타나지 않게)
+      const typeAt = lead + timing.starts[segStart], early = Math.min(24 / speed, typeAt);
+      const delayMs = typeAt - early;
+      const finishMs = lead + (timing.starts[segEnd + 1] ?? timing.duration);
+      const spanW = Math.max(2, x2 - x1), durMs = Math.max(1, finishMs - delayMs), spanDur = Math.max(1, finishMs - delayMs);   // 글자 시계 그대로(하한 없음)
+      const steps = []; let prevOff = -1;
+      for (let k = segStart; k <= segEnd; k++) {
+        const g = added[k], off = clamp((timing.starts[k] - timing.starts[segStart] + early) / spanDur, 0, 0.995);
+        if (off <= prevOff + 0.001) continue;
+        prevOff = off;
+        steps.push({ offset: off, pct: clamp(((g.x + g.w - x1) / spanW) * 100, 0, 100) });
+      }
+      spans.push({ x: x1, y: y1, w: spanW, h: Math.max(4, y2 - y1), delayMs, durMs, steps });
+    };
+    for (let i = 1; i < added.length; i++) {
+      const prev = added[i - 1], cur = added[i], gapX = cur.x - (prev.x + prev.w);
+      if (!(sameVisualLine(prev, cur) && gapX >= -Math.max(4, prev.w * .6) && gapX <= Math.max(28, (prev.lineH ?? prev.h) * 1.6))) { flush(i - 1); segStart = i; }
+    }
+    flush(added.length - 1);
+  } else {
+    const list = changed.length ? changed : gone;
+    if (list.length) {
+      let segStart = 0, segIdx = 0;
+      const flush = (segEnd) => {
+        let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+        for (let k = segStart; k <= segEnd; k++) {
+          const g = list[k], top = g.lineTop ?? g.y, bot = g.lineBottom ?? (g.y + g.h);
+          if (!/\S/u.test(g.text ?? '')) continue;
+          if (g.x < x1) x1 = g.x; if (top < y1) y1 = top; if (g.x + g.w > x2) x2 = g.x + g.w; if (bot > y2) y2 = bot;
+        }
+        if (x1 === Infinity) return;
+        spans.push({ x: x1, y: y1, w: Math.max(2, x2 - x1), h: Math.max(4, y2 - y1), delayMs: Math.min(segIdx++, 6) * (44 / speed), durMs: Math.max(280, glide) });
+      };
+      for (let i = 1; i < list.length; i++) {
+        const prev = list[i - 1], cur = list[i], gapX = cur.x - (prev.x + prev.w);
+        if (!(sameVisualLine(prev, cur) && gapX >= -Math.max(4, prev.w * .6) && gapX <= Math.max(36, (prev.lineH ?? prev.h) * 2.2))) { flush(i - 1); segStart = i; }
+      }
+      flush(list.length - 1);
+    }
+  }
+  return {
+    start, end, spans, duration: typing && added.length ? lead + timing.duration : Math.max(280, glide),
+    remove: () => stage.remove(),
+    async reveal(cursor) {
+      const jobs = [];
+      for (const node of exits) jobs.push(play(node, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-.12em)' }], { duration: 200 / speed }));
+      for (const m of moves) jobs.push(play(m.node, [{ transform: m.start }, { transform: 'none' }], { duration: glide }).then(() => { m.node.remove(); m.mask.remove(); }));
+      let index = 0;
+      for (const { glyphs, mask } of groups) {
+        const fg = glyphs[0], delay = lead + (typing ? timing.starts[index] : Math.min(index, 12) * 12 / speed);
+        if (typing && glyphs.length > 1) {
+          const s0 = timing.starts[index], f0 = timing.starts[index + glyphs.length] ?? timing.duration;
+          const frames = glyphs.map((g, i) => ({ offset: (timing.starts[index + i] - s0) / (f0 - s0), clipPath: `inset(0 0 0 ${g.x + g.w - fg.x}px)`, easing: 'steps(1,end)' }));
+          frames.push({ offset: 1, clipPath: 'inset(0 0 0 100%)' });
+          jobs.push(play(mask, frames, { delay, duration: f0 - s0, easing: 'linear', fill: 'forwards' }));
+        } else jobs.push(play(mask, [{ opacity: 1 }, { opacity: 0 }], { delay, duration: typing ? 1 : 250 / speed, easing: 'linear', fill: 'both' }));
+        index += glyphs.length;
+      }
+      if (typing && added.length) {
+        const writingFrames = frame => {
+          const keys = added.map((g, i) => ({ ...frame(g), offset: timing.starts[i] / timing.duration, easing: 'steps(1,end)' }));
+          return [...keys, { ...keys.at(-1), offset: 1 }];
+        };
+        const writingTime = { delay: lead, duration: timing.duration, easing: 'linear' };
+        if (cursor) {
+          cursor.classList.add('cfx-writing');
+          const fb = first.lineBottom ?? (first.y + first.h);
+          cursor.style.width = `${clamp(first.h * 0.08, 1.5, 2.8).toFixed(1)}px`;
+          cursor.style.height = first.h + 'px';
+          cursor.style.marginTop = -(fb - first.y + 1) + 'px';
+          jobs.push(play(cursor, writingFrames(g => {
+            const b = g.lineBottom ?? (g.y + g.h);
+            return { transform: tr(tip(g, true)), width: `${clamp(g.h * 0.08, 1.5, 2.8).toFixed(1)}px`, height: g.h + 'px', marginTop: -(b - g.y + 1) + 'px' };
+          }), writingTime));
+        }
+        const line = doc.createElement('i'); line.className = 'cfx-writing-underline'; stage.append(line);
+        jobs.push(play(line, writingFrames(g => ({ transform: tr(tip(g)), width: g.w + 'px', height: `${clamp((g.lineH ?? g.h) * 0.09, 1.5, 3.2).toFixed(1)}px`, opacity: 1 })), writingTime));
+      } else if (cursor) {
+        jobs.push(play(cursor, [{ transform: tr(start) }, { transform: tr(end) }], { duration: travelMs(start, end, 'sweep') / speed }));
+      }
+      try { await Promise.all(jobs); } finally { stage.remove(); }
+      return end;
+    },
+  };
+}
+
+// ── Theme Decorate, Cursor, Sweep & Finish Effects ──
+function decorate(node, s) {
+  const id = s.pack?.id || 'basic', opts = s.o2.opts;
+  node.dataset.fxTheme = id;
+  node.dataset.fxStrength = s.o2.st;
+  node.dataset.fxCursor = opts.cursor;
+  node.dataset.fxPalette = opts.palette;
+  node.dataset.fxBlur = opts.blur ? '1' : '0';
+  node.dataset.fxGlow = opts.glow ? '1' : '0';
+  node.dataset.fxTrail = opts.trail ? '1' : '0';
+  node.dataset.fxParticles = opts.particles ? '1' : '0';
+  node.dataset.fxLettering = s.textEffect ? '1' : '0';
+  node.dataset.fxLetterMode = !s.textEffect ? 'none' : (opts.typing && opts.morph ? 'both' : opts.typing ? 'typing' : 'morph');
+  const pal = PALETTES[opts.palette];
+  const nat = THEME_COLORS[id] || THEME_COLORS.basic;
+  if (pal?.rgb) {
+    node.style.setProperty('--cfx-rgb', pal.rgb);
+    node.style.setProperty('--cfx-rgb2', pal.secondary || pal.rgb);
+    if (pal.done) node.style.setProperty('--cfx-done', pal.done);
+    if (pal.hex) node.style.setProperty('--cfx-accent', pal.hex);
+    node.style.setProperty('--cfx-writing-ink', `linear-gradient(90deg, rgb(${pal.rgb}), rgb(${pal.secondary || pal.rgb}))`);
+    node.style.setProperty('--cfx-tail-paint', `linear-gradient(180deg, rgba(${pal.rgb}, .82), rgba(${pal.secondary || pal.rgb}, .4) 55%, transparent)`);
+  } else {
+    node.style.setProperty('--cfx-rgb', nat.rgb);
+    node.style.setProperty('--cfx-rgb2', nat.rgb2);
+    node.style.setProperty('--cfx-accent', nat.accent);
+    node.style.removeProperty('--cfx-done');
+    node.style.removeProperty('--cfx-writing-ink');
+    node.style.removeProperty('--cfx-tail-paint');
+  }
+  if (id === 'flow' && pal?.rgb) {
+    node.style.setProperty('--run-blue-rgb', pal.rgb);
+    node.style.setProperty('--run-purple-rgb', pal.secondary || pal.rgb);
+    node.style.setProperty('--run-pink-rgb', pal.secondary || pal.rgb);
+    node.style.setProperty('--run-halo-rgb', pal.rgb);
+    node.style.setProperty('--run-flow-mid', pal.hex || `rgb(${pal.rgb})`);
+    node.style.setProperty('--run-sweep', `linear-gradient(90deg, rgba(${pal.rgb},0), rgb(${pal.rgb}) 30%, rgb(${pal.secondary || pal.rgb}) 70%, rgba(${pal.rgb},0))`);
+  }
+}
+
+function makeCursor(label, opts) {
+  const style = opts.cursor || 'compact';
+  const c = document.createElement('div');
+  c.className = 'cfx-cur';
+  if (style === 'ring') {
+    c.innerHTML = '<span class="cfx-cur-ring"></span>' + (label ? '<span class="cfx-cur-l"></span>' : '');
+  } else {
+    c.innerHTML = '<svg viewBox="0 0 21 25" width="19" height="23"><path d="M2 1L2 20L7 15L12 24L16 22L11 13L20 12Z" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>' +
+      (label ? (style === 'badge' ? '<span class="cfx-cur-l"><i class="cfx-cur-dot"></i><b></b></span>' : '<span class="cfx-cur-l"></span>') : '');
+    const p = c.querySelector('path');
+    if (p) p.style.fill = 'var(--cfx-accent, rgb(var(--cfx-rgb, 124,92,255)))';
+  }
+  if (label) {
+    const lbl = style === 'badge' ? c.querySelector('.cfx-cur-l b') : c.querySelector('.cfx-cur-l');
+    if (lbl) lbl.textContent = label;
+  }
+  const tail = document.createElement('i'); tail.className = 'cfx-pointer-tail'; tail.setAttribute('aria-hidden', 'true');
+  c.prepend(tail);
+  return c;
+}
+
+function accentPoint(s, point, writing = false) {
+  if (writing || (s.textEffect && s.o2.opts.typing)) return point;
+  if (!['prism', 'flow', 'kinetic', 'marker', 'silk'].includes(s.pack.id)) return point;
+  const ring = s.o2.opts.cursor === 'ring';
+  return { x: point.x + (ring ? 12 : 21), y: point.y + (ring ? 21 : 33) };
+}
+
+function burstParticles(s, pt, colors, count, writing = false) {
+  const opts = s.o2.opts;
+  if (!s.g || s.dead || s.o2.st !== 'full' || !opts.particles || !count) return;
+  const pal = PALETTES[opts.palette];
+  const cols = pal?.rgb ? [`rgb(${pal.rgb})`, `rgb(${pal.secondary || pal.rgb})`, pal.done || pal.hex, '#ffffff'] : colors;
+  const origin = accentPoint(s, pt, writing);
+  for (let i = 0; i < count; i++) {
+    const dot = document.createElement('i'); dot.className = 'cfx-spark';
+    const angle = origin === pt ? (Math.PI * 2 * i) / count + (i % 2 ? .28 : -.18) : Math.PI * (.1 + .8 * i / Math.max(1, count - 1));
+    const dist = 14 + (i % 3) * 8, dx = Math.cos(angle) * dist, dy = Math.sin(angle) * dist - 4, sz = 4 + (i % 2) * 2;
+    const col = cols[i % cols.length];
+    Object.assign(dot.style, { left: `${(origin.x - sz / 2).toFixed(1)}px`, top: `${(origin.y - sz / 2).toFixed(1)}px`, width: sz + 'px', height: sz + 'px', background: col, boxShadow: opts.glow ? `0 0 6px ${col}` : 'none' });
+    s.g.append(dot);
+    play(dot, [{ transform: 'translate3d(0,0,0) scale(1)', opacity: .95 }, { transform: `translate3d(${dx.toFixed(1)}px,${dy.toFixed(1)}px,0) scale(.2)`, opacity: 0 }], { duration: scaleMs(420 + (i % 3) * 70, opts), easing: 'cubic-bezier(.16,1,.3,1)' }).then(() => dot.remove());
+  }
+}
+
+async function playThemeSweep(s, covers, timings = [], { lettering = false, block = false } = {}) {
+  if (!covers.length) return;
+  const id = s.pack.id, opts = s.o2.opts, useBlur = opts.blur !== false;
+  const isTyping = !!(lettering && opts.typing), isMorphOnly = !!(lettering && !isTyping);
+  const blurSpec = (() => {
+    if (!useBlur) return { on: {}, off: {} };
+    if (isMorphOnly) {
+      const px = id === 'zen' || id === 'marker' ? 1.5 : 3;
+      return { on: { backdropFilter: `blur(${px}px) saturate(1.18)`, webkitBackdropFilter: `blur(${px}px) saturate(1.18)` }, off: { backdropFilter: 'blur(0px) saturate(1)', webkitBackdropFilter: 'blur(0px) saturate(1)' } };
+    }
+    const map = { prism: 'blur(8px) saturate(1.42)', flow: 'blur(7px) saturate(1.32)', kinetic: 'blur(5px)', basic: 'blur(5px)', ink: 'blur(4px)', silk: 'blur(3px) saturate(1.18)', zen: 'blur(2px)', marker: 'blur(2px) saturate(1.12)' };
+    return { on: { backdropFilter: map[id] || 'blur(5px)', webkitBackdropFilter: map[id] || 'blur(5px)' }, off: { backdropFilter: 'blur(0px) saturate(1)', webkitBackdropFilter: 'blur(0px) saturate(1)' } };
+  })();
+  const startOpacity = isMorphOnly ? 0.78 : (id === 'zen' ? 0.92 : id === 'silk' ? 0.9 : 0.96);
+  const easing = isTyping ? 'linear' : id === 'kinetic' ? 'cubic-bezier(.34,1.35,.64,1)' : id === 'ink' ? 'cubic-bezier(.25,.9,.3,1)' : 'cubic-bezier(.16,1,.3,1)';
+  const clipEnd = block ? 'inset(100% 0 0 0)' : 'inset(0 0 0 100%)';
+  const jobs = covers.map((b, i) => {
+    const t = timings[i] || {}, delay = Math.max(0, Number(t.delayMs) || 0), dur = isTyping && Array.isArray(t.steps) ? Math.max(1, Number(t.durMs) || 1) : Math.max(120, Number(t.durMs) || scaleMs(420, opts));
+    // 조각 첫 글자가 나타나는 순간 그 글자 끝까지 바로 걷는다(지연 동안은 다 덮음 — 편집기 peelTextCovers 와 같은 규칙)
+    const rawSteps = isTyping && Array.isArray(t.steps) ? t.steps.filter(st => st.offset < 0.998) : [];
+    const midSteps = rawSteps.map((st, k) => (k === 0 && st.offset <= 1e-6 ? { ...st, offset: Math.min(0.001, (rawSteps[1]?.offset ?? 0.5) / 2) } : st));
+    const hasSteps = midSteps.length > 0;
+    const stepPos = (endOp) => [{ left: '0%', opacity: 0, offset: 0 }, ...midSteps.map((st, k) => ({ left: `${st.pct.toFixed(1)}%`, opacity: k === 0 ? 0.95 : 0.92, offset: st.offset })), { left: '100%', opacity: endOp, offset: 1 }];
+    if (id === 'prism') {
+      const ray = document.createElement('i'); ray.className = 'cfx-prism-ray'; b.append(ray);
+      play(ray, [{ transform: 'translateX(-110%) skewX(-22deg)', opacity: 0 }, { transform: 'translateX(40%) skewX(-22deg)', opacity: 0.95, offset: .45 }, { transform: 'translateX(240%) skewX(-22deg)', opacity: 0 }], { duration: dur, delay, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'both' });
+    } else if (id === 'zen') {
+      const beam = document.createElement('i'); beam.className = 'cfx-zen-beam'; b.append(beam);
+      play(beam, hasSteps ? stepPos(0.15) : [{ left: '0%', opacity: 0 }, { left: '4%', opacity: 0.95, offset: .06 }, { left: '100%', opacity: 0.15 }], { duration: dur, delay, easing, fill: 'both' });
+    } else if (id === 'marker') {
+      const edge = document.createElement('i'); edge.className = 'cfx-marker-edge'; b.append(edge);
+      play(edge, hasSteps ? stepPos(0.2) : [{ left: '0%', opacity: 0 }, { left: '4%', opacity: 0.95, offset: .06 }, { left: '100%', opacity: 0.2 }], { duration: dur, delay, easing, fill: 'both' });
+    } else if (id === 'silk') {
+      const ribbon = document.createElement('i'); ribbon.className = 'cfx-silk-ribbon'; b.append(ribbon);
+      play(ribbon, hasSteps ? stepPos(0.1) : [{ left: '-8%', opacity: 0 }, { left: '46%', opacity: 1, offset: .48 }, { left: '104%', opacity: 0.1 }], { duration: dur, delay, easing, fill: 'both' });
+    }
+    if (hasSteps) {
+      return play(b, [
+        { clipPath: 'inset(0 0 0 0%)', opacity: startOpacity, ...blurSpec.on, offset: 0 },
+        ...midSteps.map(st => ({ clipPath: `inset(0 0 0 ${st.pct.toFixed(1)}%)`, opacity: startOpacity, ...blurSpec.on, offset: st.offset })),
+        { clipPath: 'inset(0 0 0 100%)', opacity: 0, ...blurSpec.off, offset: 1 },
+      ], { duration: dur, delay, easing: 'linear', fill: 'both' });
+    }
+    if (id === 'kinetic' && !isTyping) {
+      return play(b, [
+        { clipPath: 'inset(0 0 0 0)', transform: 'scaleX(1)', opacity: startOpacity, ...blurSpec.on },
+        { clipPath: block ? 'inset(55% 0 0 0)' : 'inset(0 0 0 55%)', transform: 'scaleX(1.02)', opacity: startOpacity * .95, offset: .52 },
+        { clipPath: clipEnd, transform: 'scaleX(.98)', opacity: 0, ...blurSpec.off },
+      ], { duration: dur, delay, easing, fill: 'both' });
+    }
+    return play(b, [{ clipPath: 'inset(0 0 0 0)', opacity: startOpacity, ...blurSpec.on }, { clipPath: clipEnd, opacity: 0, ...blurSpec.off }], { duration: dur, delay, easing, fill: 'both' });
+  });
+  await Promise.all(jobs);
+  covers.forEach(n => n.remove());
+}
+
+function playThemeFinish(s, pt, writing = false) {
+  if (!s.g || s.dead || s.o2.st !== 'full' || !pt) return;
+  if (s.pack.id === 'kinetic') {
+    const ring = document.createElement('i'); ring.className = 'cfx-k-ring';
+    const acc = accentPoint(s, pt, writing);
+    Object.assign(ring.style, { left: `${acc.x - 7}px`, top: `${acc.y - 7}px`, width: '14px', height: '14px' });
+    s.g.append(ring);
+    play(ring, [{ transform: 'scale(.25)', opacity: .9 }, { transform: 'scale(2.1)', opacity: 0 }], { duration: scaleMs(360, s.o2.opts), easing: 'cubic-bezier(.16,1,.3,1)' }).then(() => ring.remove());
+  }
+  const spec = THEME_PARTICLES[s.pack.id] || THEME_PARTICLES.basic;
+  if (spec.count > 0) burstParticles(s, pt, spec.colors, spec.count, writing);
+}
+
+// ── Showcase State & Proposals (100% isolated from live app) ──
+const state = { theme: 'basic', strength: 'full', zoom: 1, mobile: false, options: { ...DEFAULT_OPTIONS }, sessions: new Map(), cursors: 0, tourStop: null };
+const PROPOSALS = [
+  {
+    id: 'line', kind: 'line', badge: 'LINE · 3줄', title: '본문 다중줄 교체',
+    desc: '글자 모핑·타이핑 시 테마 덮개가 캐럿 바로 앞에서 걷히고 그 아래 흰 바탕에서 글자가 드러나며, 완료 시 테마 스파클·키네틱 충격파와 정중앙 ✓가 표시됩니다.',
+    targetId: 'target-line',
+    beforeHtml: '<span class="line-span">2026년 4분기 핵심 과제 추진 실적은 전반적으로 양호한 흐름을 보였습니다.</span><span class="line-span">다만 부서 간 일정 조율 지연으로 일부 지표 집행이 다소 늦어진 구간이 존재합니다.</span><span class="line-span">차년도에는 자동화 검토 절차를 도입하여 보고서 작성 시간을 줄일 계획입니다.</span>',
+    afterHtml: '<span class="line-span">2026년 4분기 핵심 과제 추진 실적은 전년 동기 대비 <strong>18.4% 상승</strong>하며 목표를 초과 달성했습니다.</span><span class="line-span">전 부서 공동 검토 체계를 조기 안착시켜 회람 병목 구간을 56% 이상 단축하는 성과를 거두었습니다.</span><span class="line-span">차년도에는 AI 기반 HWPX 자동 검토 워크플로를 전면 확산하여 보고서 품질을 끌어올리겠습니다.</span>',
+    status: 'pending',
+  },
+  {
+    id: 'mixed', kind: 'line', badge: 'MIXED · 8~24pt', title: '혼합 글자 크기 한 줄 밑줄 검증',
+    desc: '8pt·24pt·10pt가 섞인 한 줄에서 계단 끊김 없이 단일 수평 밑줄과 비례 여백이 유지됩니다.',
+    targetId: 'target-mixed',
+    beforeHtml: '<span class="mixed-line"><span class="mixed-sm">참고: </span><span class="mixed-lg">핵심 성과 지표</span><span class="mixed-md"> 달성 현황 초안입니다.</span></span>',
+    afterHtml: '<span class="mixed-line"><span class="mixed-sm">확정: </span><span class="mixed-lg">핵심 성과 지표 118%</span><span class="mixed-md"> 최종 달성 완료입니다.</span></span>',
+    status: 'pending',
+  },
+  {
+    id: 'insert', kind: 'insert', badge: 'INSERT', title: '신규 정책 문단 삽입',
+    desc: '기준 문단 아래 영역이 펼쳐지며 새 정책 문단을 삽입합니다.',
+    targetId: 'target-insert',
+    beforeHtml: '+ [삽입 대기] 신규 정책 보완 문단 위치 (반영 시 영역이 펼쳐지며 삽입됩니다)',
+    afterHtml: '<strong>[보완 정책]</strong> 공동 검토 과정에서 생성된 모든 AI 제안·승인 이력은 HWPX 표준 메모와 변경 추적으로 무손실 보존됩니다.',
+    status: 'pending',
+  },
+  {
+    id: 'toc', kind: 'list', badge: 'TOC · 4행', title: '목차(TOC) 일괄 새로고침',
+    desc: '목차 각 행 아래에 배율 비례 완료선이 순서대로 그어집니다.',
+    targetId: 'target-toc', beforePages: ['1', '1', '2', '2'], afterPages: ['1', '2', '3', '4'], status: 'pending',
+  },
+  {
+    id: 'table', kind: 'table', badge: 'MCP · 표+캡션', title: '표 갱신 + 캡션 추가/수정 (table_edit)',
+    desc: 'MCP table_edit으로 캡션을 추가하고 수치를 갱신할 때 표와 캡션 전체 영역이 함께 강조됩니다.',
+    targetId: 'target-table',
+    beforeHtml: '<tr><td>문서 공동 검토 전환</td><td>100건</td><td>118건</td><td>118.0%</td></tr><tr><td>자동 서식 검증률</td><td>92.0%</td><td>96.4%</td><td>104.8%</td></tr>',
+    afterHtml: '<tr><td>문서 공동 검토 전환</td><td>100건</td><td><strong>142건</strong></td><td><strong style="color:#15803d">142.0%</strong></td></tr><tr><td>자동 서식 검증률</td><td>92.0%</td><td><strong>99.1%</strong></td><td><strong style="color:#15803d">107.7%</strong></td></tr>',
+    captionAfter: '&lt;표 1&gt; 2026년 4분기 핵심 과제 달성 실적 (MCP 캡션 추가됨)',
+    status: 'pending',
+  },
+  {
+    id: 'figure', kind: 'figure', badge: 'MCP · 그림+캡션', title: '그림 갱신 + 캡션 추가 (figure_edit)',
+    desc: 'MCP page_layout(figure_edit)으로 그림 캡션을 새로 붙일 때 그림과 캡션 합집합에 모션이 적용됩니다.',
+    targetId: 'target-figure', status: 'pending',
+  },
+  {
+    id: 'note', kind: 'note', badge: 'MCP · 각주/미주', title: '각주·미주 동시 수정 (footNote/endNote)',
+    desc: '기존 2px 캐럿 한계를 극복해 각주·미주 실제 문장 폭 전체에 모핑·타이핑·밑줄을 표시합니다.',
+    targetId: 'target-notes',
+    beforeFoot: '1) [각주] 2026년 4분기 잠정 집계 기준(수정 전 각주 텍스트).',
+    afterFoot: '1) [각주] 2026년 4분기 최종 확정 결산 기준(2026-11-29 MCP 반영).',
+    beforeEnd: 'ⅰ) [미주] 세부 부서별 원자료는 별첨 2 참조(수정 전 미주 텍스트).',
+    afterEnd: 'ⅰ) [미주] 세부 부서별 원자료 및 검증표는 별첨 2·3 통합 참조(MCP 반영).',
+    status: 'pending',
+  },
+  {
+    id: 'delete', kind: 'remove', badge: 'MCP · 개체 삭제', title: '글상자 개체 삭제 (delete_objects)',
+    desc: '삭제 직전 개체 좌표를 기록해 제거 모션과 완료선으로 깔끔하게 알립니다.',
+    targetId: 'target-delete', status: 'pending',
+  },
+  {
+    id: 'block', kind: 'block', badge: 'PAGE BLOCK', title: '2쪽 전체 블록 개편 (3문단)',
+    desc: '2쪽 전체 블록에 세로 커튼 리빌과 프레임 완료 테두리를 적용합니다.',
+    targetId: 'target-block',
+    beforeHtml: '<p><strong>① 표준 서식 자동화 체계 확립:</strong> 모든 부서의 정례 보고서에 HWPX 표준서식 템플릿을 일괄 적용합니다.</p><p><strong>② 실시간·승인 이원화 협업 정착:</strong> 초안은 실시간 공동 편집으로, 결재 단계는 승인 방식 변경 요청으로 관리합니다.</p><p><strong>③ 한/글 원본 100% 호환 내보내기:</strong> 변경 추적·검토 메모·캡션·각주/미주를 포함한 무손실 파이프라인을 유지합니다.</p>',
+    afterHtml: '<p><strong>① 전사 HWPX 표준서식 원클릭 자동화:</strong> 18개 부서 정례 보고서에 자동 조판 검증과 표준 스타일을 일괄 적용합니다.</p><p><strong>② 실시간·승인 하이브리드 워크플로 고도화:</strong> 작성 속도와 결재 무결성을 동시에 확보하고 버전 스냅샷으로 관리합니다.</p><p><strong>③ 한/글 2022·2024 완전 호환 파이프라인:</strong> 표·차트·캡션·각주/미주·변경 추적이 원본 그대로 보존됩니다.</p>',
+    status: 'pending',
+  },
+];
+
+const $ = s => document.querySelector(s);
+const fxRoot = $('#cowork-fx'), scrollContent = $('#scroll-content'), viewport = $('#doc-viewport'), docPane = $('#doc-pane');
+const tourBanner = $('#tour-banner'), tourText = $('#tour-text');
+const previewRuns = new Map();
+
+function toast(msg) {
+  const t = $('#toast-bar'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2500);
+}
+function updateTelemetry(msg) {
+  $('#tel-sessions').textContent = String(state.sessions.size);
+  $('#tel-cursors').textContent = String(state.cursors);
+  $('#tel-zoom').textContent = Math.round(state.zoom * 100) + '%' + (state.mobile ? ' · 모바일' : '');
+  $('#tel-theme').textContent = state.theme;
+  if (msg) $('#tel-log').textContent = msg;
+}
+function relBox(el) {
+  const base = scrollContent.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
+}
+function beginPreview(prop) {
+  const prev = previewRuns.get(prop), old = state.sessions.get(prev);
+  if (old) { old.dead = true; old.g.remove(); state.sessions.delete(prev); if (old.hasCursor) { old.hasCursor = false; state.cursors = Math.max(0, state.cursors - 1); } }
+  const id = Symbol(prop.id); previewRuns.set(prop, id); return id;
+}
+
+function setChart(applied) {
+  const bars = $('#chart-bars'), trend = $('#chart-trend'), cap = $('#chart-cap');
+  if (applied) {
+    bars.innerHTML = '<rect x="78" y="48" width="54" height="48" rx="4" fill="#818cf8"/><rect x="190" y="34" width="54" height="62" rx="4" fill="#6366f1"/><rect x="302" y="22" width="54" height="74" rx="4" fill="#4f46e5"/><rect x="414" y="12" width="54" height="84" rx="4" fill="#10b981"/>';
+    trend.setAttribute('d', 'M105 44 L217 30 L329 18 L441 9'); trend.setAttribute('stroke', '#10b981');
+    cap.textContent = '[그림 1] 2026년 분기별 처리량 추이 (MCP figure_edit 캡션 추가됨)'; cap.style.display = 'block';
+  } else {
+    bars.innerHTML = '<rect x="78" y="54" width="54" height="42" rx="4" fill="#94a3b8"/><rect x="190" y="42" width="54" height="54" rx="4" fill="#64748b"/><rect x="302" y="34" width="54" height="62" rx="4" fill="#6366f1"/><rect x="414" y="26" width="54" height="70" rx="4" fill="#4f46e5"/>';
+    trend.setAttribute('d', 'M105 50 L217 38 L329 30 L441 22'); trend.setAttribute('stroke', '#ec4899');
+    cap.textContent = ''; cap.style.display = 'none';
+  }
+}
+
+function applyDom(prop, applied) {
+  const el = document.getElementById(prop.targetId); if (!el) return;
+  if (prop.kind === 'line' || prop.kind === 'block' || prop.kind === 'insert') {
+    el.innerHTML = applied ? prop.afterHtml : prop.beforeHtml;
+    el.classList.toggle('pending', !applied); el.classList.toggle('applied', applied);
+  } else if (prop.kind === 'list') {
+    [...el.querySelectorAll('.toc-row')].forEach((r, i) => { r.classList.toggle('pending', !applied); r.lastElementChild.textContent = (applied ? prop.afterPages : prop.beforePages)[i]; });
+  } else if (prop.kind === 'table') {
+    $('#target-table-body').innerHTML = applied ? prop.afterHtml : prop.beforeHtml;
+    const cap = $('#target-table-cap');
+    cap.innerHTML = applied ? prop.captionAfter : ''; cap.classList.toggle('empty', !applied);
+    el.classList.toggle('pending', !applied);
+  } else if (prop.kind === 'figure') {
+    setChart(applied); el.classList.toggle('pending', !applied);
+  } else if (prop.kind === 'note') {
+    const f = $('#target-footnote'), e = $('#target-endnote');
+    f.textContent = applied ? prop.afterFoot : prop.beforeFoot; e.textContent = applied ? prop.afterEnd : prop.beforeEnd;
+    f.classList.toggle('pending', !applied); e.classList.toggle('pending', !applied);
+  } else if (prop.kind === 'remove') {
+    el.classList.toggle('pending', !applied); el.classList.toggle('deleted', applied);
+    el.innerHTML = applied ? '[삭제 완료] 글상자 개체가 제거되었습니다 (MCP delete_objects)' : '[삭제 대상 글상자] 구버전 검토 안내 문구 — MCP <code>delete_objects</code> 반영 시 제거 모션으로 정리됩니다.';
+  }
+  prop.status = applied ? 'applied' : 'pending';
+  renderDeck();
+}
+
+function resetDocument(silent = false) {
+  previewRuns.clear();
+  for (const s of state.sessions.values()) { s.dead = true; s.hasCursor = false; }
+  fxRoot.innerHTML = ''; state.sessions.clear(); state.cursors = 0;
+  for (const p of PROPOSALS) applyDom(p, false);
+  updateTelemetry(silent ? null : '문서를 초기 검토 대기 상태로 복구했습니다.');
+}
+
+function measureTargets(prop) {
+  const el = document.getElementById(prop.targetId); if (!el) return [];
+  if (prop.kind === 'line') {
+    const lines = [...el.querySelectorAll('.line-span, .mixed-line')];
+    return lines.length ? lines.map(relBox) : [relBox(el)];
+  }
+  if (prop.kind === 'list') return [...el.querySelectorAll('.toc-row')].map(relBox);
+  if (prop.kind === 'note') return [...el.querySelectorAll('.note-item')].map(relBox);
+  return [relBox(el)];
+}
+
+async function runApply(prop, { delay = 0, scrollInto = true } = {}) {
+  const el = document.getElementById(prop.targetId); if (!el) return;
+  const sid = beginPreview(prop), current = () => previewRuns.get(prop) === sid;
+  if (prop.status !== 'pending') applyDom(prop, false);
+  if (scrollInto) {
+    const vr = viewport.getBoundingClientRect(), er = el.getBoundingClientRect();
+    if (er.top < vr.top + 16 || er.bottom > vr.bottom - 16) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); await wait(220); }
+  }
+  if (!current()) return;
+  const st = state.strength, opts = { ...state.options }, sMs = ms => scaleMs(ms, opts);
+  if (st === 'off') { applyDom(prop, true); updateTelemetry(`[모션 끔] ${prop.title} 즉시 반영`); return; }
+
+  const pack = THEMES.find(t => t.id === state.theme) || THEMES[0];
+  const lettering = st === 'full' && (opts.morph || opts.typing) && ['line', 'block', 'insert', 'note'].includes(prop.kind);
+  const g = document.createElement('div'); g.className = 'cfx-g';
+  const s = { pack, textEffect: lettering, o2: { st, opts }, g, dead: false, hasCursor: false };
+  decorate(g, s); fxRoot.append(g); state.sessions.set(sid, s);
+  updateTelemetry(`[${pack.name}] ${prop.title} 반영 중…`);
+
+  const mkBox = (cls, r) => { const b = document.createElement('i'); b.className = cls; Object.assign(b.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' }); g.append(b); return b; };
+  if (delay) await wait(sMs(delay));
+  const preRects = measureTargets(prop);
+  const locks = preRects.map(r => mkBox(`cfx-lock${st === 'reduced' ? ' cfx-still' : ''}`, { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 }));
+  await wait(sMs(130));
+  if (!current()) return;
+
+  const before = lettering ? (prop.kind === 'insert' ? [] : domGlyphs(el, fxRoot)) : null;
+  applyDom(prop, true);
+  const textStage = lettering ? prepareTextTransition(g, before, domGlyphs(el, fxRoot), opts) : null;
+  const rects = prop.kind === 'remove' ? preRects : measureTargets(prop);
+  locks.forEach(n => n.remove());
+
+  if (st === 'reduced') {
+    const u = rects[0];
+    const okBoxes = rects.map(r => mkBox('cfx-lock cfx-ok cfx-still', { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 }));
+    if (opts.stamp) {
+      const b = document.createElement('b'); b.className = 'cfx-stamp cfx-ok'; b.textContent = '✓ 문서에 적용됨';
+      const maxX = Math.max(4, scrollContent.clientWidth - 135);
+      Object.assign(b.style, { left: clamp(u.x + 6, 4, maxX) + 'px', top: Math.max(2, u.y - 22) + 'px' });
+      g.append(b); play(b, [{ opacity: 0 }, { opacity: 1, offset: .12 }, { opacity: 1, offset: .82 }, { opacity: 0 }], { duration: sMs(1700) });
+    }
+    await wait(sMs(1400));
+    await Promise.all(okBoxes.map(b => play(b, FADE, { duration: sMs(300) })));
+    g.remove(); state.sessions.delete(sid); updateTelemetry(); return;
+  }
+
+  if (prop.kind === 'insert') {
+    const r = rects[0], uf = mkBox('cfx-lock cfx-still', { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
+    uf.style.transformOrigin = '50% 0';
+    play(uf, [{ transform: 'scaleY(.08)', opacity: 1 }, { transform: 'scaleY(1)', opacity: 1, offset: .6 }, { transform: 'scaleY(1)', opacity: 0 }], { duration: sMs(450) }).then(() => uf.remove());
+  }
+
+  // 이중 레이어: 글자 가리개(바탕색) 위에 바뀌는 글자 조각(spans)만 덮는 테마 덮개 — 캐럿과 같은 시계로 걷힌다(2026-11-30)
+  const covers = textStage ? (textStage.spans || []).map(sp => mkBox('cfx-wash cfx-wash-text', sp)) : rects.map(r => mkBox('cfx-wash', r));
+  if (pack.id === 'kinetic' && covers.length) {
+    covers.forEach(b => play(b, [{ transform: 'scaleY(.76)', opacity: .4 }, { transform: 'scaleY(1.06)', opacity: 1, offset: .62 }, { transform: 'scaleY(1)', opacity: 1 }], { duration: sMs(180), easing: 'cubic-bezier(.34,1.56,.64,1)' }));
+  }
+
+  let cur = null;
+  const first = rects[0], last = rects.at(-1);
+  const startPt = textStage ? textStage.start : (['block', 'table', 'figure'].includes(prop.kind) ? { x: first.x, y: first.y } : { x: first.x, y: first.y + first.h * .55 });
+  const canCursor = opts.cursor !== 'none' && state.cursors < (opts.cursorCap || 8);
+  const flipCur = (c, x) => { const edge = Math.min(150, Math.max(96, viewport.clientWidth * 0.42)); c.classList.toggle('cfx-flip', x > scrollContent.clientWidth - edge); };
+  if (canCursor) {
+    s.hasCursor = true; state.cursors++; updateTelemetry();
+    const lbl = opts.label === 'off' ? '' : opts.label === 'action' ? '반영' : 'AI · 반영';
+    cur = makeCursor(lbl, opts); decorate(cur, s); g.append(cur); flipCur(cur, startPt.x);
+    const dep = { x: Math.min(first.x + first.w + 24, scrollContent.clientWidth - 18), y: Math.max(8, first.y - 24) };
+    await play(cur, [{ transform: tr(dep), opacity: 0 }, { transform: tr(startPt), opacity: 1 }], { duration: sMs(travelMs(dep, startPt)), easing: 'cubic-bezier(.42,0,.22,1)' });
+  }
+  if (!current()) return;
+
+  let endPt = ['block', 'table', 'figure'].includes(prop.kind) ? { x: last.x + last.w, y: last.y + last.h } : { x: last.x + last.w, y: last.y + last.h * .55 };
+  if (textStage) {
+    const [e] = await Promise.all([textStage.reveal(cur), covers.length ? playThemeSweep(s, covers, textStage.spans, { lettering: true }) : null]);
+    endPt = e;
+  } else {
+    const dur = sMs(sweepMs(rects)), gap = sMs(44);
+    const timings = covers.map((_, i) => ({ delayMs: i * gap, durMs: dur }));
+    const jobs = [playThemeSweep(s, covers, timings, { lettering: false, block: prop.kind === 'block' })];
+    if (cur) { flipCur(cur, endPt.x); jobs.push(play(cur, [{ transform: tr(startPt) }, { transform: tr(endPt) }], { duration: dur + Math.max(0, covers.length - 1) * gap, easing: pack.id === 'kinetic' ? 'cubic-bezier(.34,1.35,.64,1)' : 'cubic-bezier(.16,1,.3,1)' })); }
+    await Promise.all(jobs);
+  }
+  if (!current()) return;
+
+  // Completion underline (proportional thickness + below-text gap) + viewport-clamped centered 16px ✓
+  const isFrame = ['block', 'table', 'figure'].includes(prop.kind);
+  const doneBoxes = (isFrame ? [rects[0]] : rects).map(r => {
+    if (isFrame) return mkBox('cfx-done cfx-frame', { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 });
+    const ulH = clamp(r.h * 0.09, 1.4, 3.2), ulGap = clamp(r.h * 0.1, 1, 2.8);
+    const u = mkBox('cfx-done', { x: r.x, y: r.y, w: r.w, h: r.h + ulGap + ulH });
+    u.style.setProperty('--cfx-ul-h', `${ulH.toFixed(1)}px`);
+    return u;
+  });
+  doneBoxes.forEach(u => play(u, [{ opacity: 0 }, { opacity: 1, offset: .12 }, { opacity: 1, offset: .76 }, { opacity: 0 }], { duration: sMs(1400) }));
+
+  let mk = null;
+  if (opts.stamp) {
+    const r0 = rects[0], mx = clamp(r0.x + r0.w + 6, 4, Math.max(4, scrollContent.clientWidth - 20));
+    mk = mkBox('cfx-mk', { x: mx, y: r0.y + Math.min(r0.h, 52) / 2 - 8, w: 16, h: 16 });
+    mk.textContent = '✓';
+    play(mk, [{ transform: 'scale(.3)', opacity: 0 }, { transform: 'scale(1.25)', opacity: 1, offset: .55 }, { transform: 'scale(1)', opacity: 1 }], { duration: sMs(260) });
+  }
+  playThemeFinish(s, endPt, !!(textStage && opts.typing));
+  if (cur) {
+    play(cur, [{ transform: tr(endPt), opacity: 1 }, { transform: tr(textStage ? endPt : { x: endPt.x + 10, y: endPt.y - 8 }), opacity: 0 }], { duration: sMs(280), delay: sMs(100) }).then(() => {
+      cur.remove(); if (s.hasCursor) { s.hasCursor = false; state.cursors = Math.max(0, state.cursors - 1); updateTelemetry(); }
+    });
+  }
+  updateTelemetry(`[${pack.name}] ${prop.title} 반영 완료 ✓`);
+  await wait(sMs(1350));
+  if (mk) await play(mk, FADE, { duration: sMs(260) });
+  g.remove(); state.sessions.delete(sid); updateTelemetry();
+}
+
+async function runReject(prop) {
+  const el = document.getElementById(prop.targetId); if (!el) return;
+  const sid = beginPreview(prop), opts = state.options, st = state.strength, sMs = ms => scaleMs(ms, opts);
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' }); await wait(160);
+  if (previewRuns.get(prop) !== sid) return;
+  if (st === 'off') { prop.status = 'rejected'; el.classList.remove('pending'); renderDeck(); return; }
+  const pack = THEMES.find(t => t.id === state.theme) || THEMES[0];
+  const g = document.createElement('div'); g.className = 'cfx-g';
+  const s = { pack, textEffect: false, o2: { st, opts }, g, dead: false };
+  decorate(g, s); fxRoot.append(g); state.sessions.set(sid, s);
+  const rects = measureTargets(prop);
+  const mkBox = (cls, r) => { const b = document.createElement('i'); b.className = cls; Object.assign(b.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' }); g.append(b); return b; };
+  const boxes = rects.map(r => mkBox(st === 'full' ? 'cfx-hl' : 'cfx-lock cfx-rej', r));
+  updateTelemetry(`[거절 · 무커서] ${prop.title}`);
+  if (st === 'full') {
+    const rStyle = opts.rejectStyle;
+    if (rStyle === 'fade' || (rStyle === 'theme' && pack.id === 'zen')) {
+      await Promise.all(boxes.map((b, i) => play(b, [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-3px)' }], { duration: sMs(280), delay: i * 35 })));
+    } else {
+      await Promise.all(boxes.map((b, i) => {
+        const l1 = document.createElement('b'); l1.className = pack.id === 'ink' && rStyle === 'theme' ? 'cfx-strike cfx-ink-s1' : 'cfx-strike';
+        b.append(l1);
+        const jobs = [play(l1, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: sMs(175), delay: Math.min(i, 4) * 40 })];
+        if (pack.id === 'ink' && rStyle === 'theme') { const l2 = document.createElement('b'); l2.className = 'cfx-strike cfx-ink-s2'; b.append(l2); jobs.push(play(l2, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: sMs(175), delay: Math.min(i, 4) * 40 + 45 })); }
+        return Promise.all(jobs);
+      }));
+      const foldLimit = 44 * Math.max(0.5, state.zoom);
+      await Promise.all(boxes.map(b => play(b, pack.id === 'kinetic' && rStyle === 'theme' ? [{ transform: 'scaleX(1) scaleY(1)', opacity: 1 }, { transform: 'scaleX(.12) scaleY(.25)', opacity: 0 }] : parseFloat(b.style.height) > foldLimit ? FADE : [{ opacity: 1, transform: 'scaleY(1)' }, { opacity: 0, transform: 'scaleY(.14)' }], { duration: sMs(230), easing: 'ease-in' })));
+    }
+  } else {
+    boxes.forEach(b => { const l = document.createElement('b'); l.className = 'cfx-strike cfx-on'; b.append(l); });
+    await wait(sMs(1400));
+    await Promise.all(boxes.map(b => play(b, FADE, { duration: sMs(300) })));
+  }
+  if (previewRuns.get(prop) !== sid) return;
+  prop.status = 'rejected'; el.classList.remove('pending');
+  g.remove(); state.sessions.delete(sid); renderDeck();
+  updateTelemetry(`[거절 완료 · 무커서] ${prop.title}`);
+}
+
+async function runStale() {
+  const prop = PROPOSALS.find(p => p.status === 'pending') || PROPOSALS[0];
+  const el = document.getElementById(prop.targetId); if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' }); await wait(160);
+  const opts = state.options, st = state.strength, sMs = ms => scaleMs(ms, opts);
+  const pack = THEMES.find(t => t.id === state.theme) || THEMES[0];
+  const sid = Symbol('stale'), g = document.createElement('div'); g.className = 'cfx-g';
+  const s = { pack, textEffect: false, o2: { st, opts }, g, dead: false };
+  decorate(g, s); fxRoot.append(g); state.sessions.set(sid, s);
+  const rects = measureTargets(prop), doShake = st === 'full' && opts.failStyle !== 'badge';
+  const SHAKE = [{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)', offset: .2 }, { transform: 'translateX(6px)', offset: .4 }, { transform: 'translateX(-4px)', offset: .6 }, { transform: 'translateX(3px)', offset: .8 }, { transform: 'translateX(0)' }];
+  const locks = rects.map(r => {
+    const b = document.createElement('i'); b.className = 'cfx-lock cfx-err';
+    Object.assign(b.style, { left: (r.x - 2) + 'px', top: (r.y - 2) + 'px', width: (r.w + 4) + 'px', height: (r.h + 4) + 'px' });
+    g.append(b); if (doShake) play(b, SHAKE, { duration: sMs(400), fill: 'none' }); return b;
+  });
+  const stamp = document.createElement('b'); stamp.className = 'cfx-stamp cfx-err'; stamp.textContent = '⚠ 409 STALE · 원복됨';
+  Object.assign(stamp.style, { left: clamp(rects[0].x + 6, 4, Math.max(4, scrollContent.clientWidth - 150)) + 'px', top: Math.max(2, rects[0].y - 22) + 'px' });
+  g.append(stamp); play(stamp, [{ opacity: 0, transform: 'translateY(6px) scale(.8)' }, { opacity: 1, transform: 'translateY(-4px) scale(1.03)', offset: .2 }, { opacity: 1, offset: .78 }, { opacity: 0, transform: 'translateY(-12px)' }], { duration: sMs(1700) });
+  updateTelemetry(`[409 STALE · 무커서] ${prop.title}`);
+  await wait(sMs(1450));
+  await Promise.all(locks.map(b => play(b, FADE, { duration: sMs(260) })));
+  g.remove(); state.sessions.delete(sid); updateTelemetry();
+}
+
+async function runApplyAll() {
+  const pending = PROPOSALS.filter(p => p.status === 'pending');
+  const list = pending.length ? pending : (resetDocument(true), PROPOSALS);
+  viewport.scrollTo({ top: 0, behavior: 'smooth' }); await wait(160);
+  await Promise.all(list.map((p, i) => runApply(p, { delay: i * 95, scrollInto: false })));
+}
+
+async function runAutoTour() {
+  if (state.tourStop) { state.tourStop(); return; }
+  let stopped = false;
+  state.tourStop = () => { stopped = true; tourBanner.classList.remove('show'); state.tourStop = null; };
+  tourBanner.classList.add('show');
+  $('#live-studio').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const demos = [
+    { theme: 'prism', propId: 'line', note: '프로스트 유리 + 대각 굴절 광선 + 모핑·타이핑 동기화' },
+    { theme: 'marker', propId: 'mixed', note: '형광펜 마커 치즐 + 8~24pt 혼합 글자 단일 수평 밑줄' },
+    { theme: 'silk', propId: 'note', note: '실크 리본 광선 + MCP 각주·미주 수정' },
+    { theme: 'kinetic', propId: 'insert', note: '탄성 스프링 팝 + 충격파 링 + 9입자 스파클' },
+    { theme: 'flow', propId: 'toc', note: '오로라 그라데이션 연쇄 스윕' },
+    { theme: 'ink', propId: 'table', note: '딥 네이비 잉크 + MCP 표 캡션 추가' },
+    { theme: 'zen', propId: 'figure', note: '2px 헤어라인 광선 스캔 + MCP 그림 캡션' },
+    { theme: 'basic', propId: 'block', note: '스튜디오 클래식 + 2쪽 전체 블록' },
+  ];
+  for (let i = 0; i < demos.length && !stopped; i++) {
+    const d = demos[i], tObj = THEMES.find(x => x.id === d.theme);
+    selectTheme(d.theme, false);
+    tourText.textContent = `✨ 테마 순회 (${i + 1}/${demos.length}) · ${tObj.name} — ${d.note}`;
+    await runApply(PROPOSALS.find(p => p.id === d.propId), { scrollInto: true });
+    if (!stopped) await wait(400);
+  }
+  if (state.tourStop) state.tourStop();
+  if (!stopped) toast('8개 스튜디오 테마 순회 시연을 마쳤습니다!');
+}
+
+// ── UI Rendering (Main Controls + Synced Fixed 문서 작업 Popover Menu) ──
+function renderMenuPicker() {
+  const host = $('#mp-menu');
+  const activeObj = THEMES.find(t => t.id === state.theme) || THEMES[0];
+  host.innerHTML = `
+    <div class="mp-menu-head">
+      <span class="mp-title">반영·거절 모션</span>
+      <button type="button" class="mp-studio-btn" id="mp-close-pop">✦ 스튜디오로</button>
+    </div>
+    <div class="mp-seg" role="group" aria-label="모션 강도">
+      ${[['full', '풀 모션'], ['reduced', '동작 줄이기'], ['off', '끔']].map(([v, l]) =>
+        `<button type="button" class="mp-seg-btn${state.strength === v ? ' on' : ''}" data-mp-st="${v}" aria-pressed="${state.strength === v}">${l}</button>`
+      ).join('')}
+    </div>
+    <div class="mp-sublabel"><span>테마</span><strong>${activeObj.name}</strong></div>
+    <div class="mp-themes" role="group" aria-label="반영 효과 테마">
+      ${THEMES.map(t => `
+        <button type="button" class="mp-theme-btn${state.theme === t.id ? ' on' : ''}" data-motion-theme="${t.id}" aria-pressed="${state.theme === t.id}">
+          <img class="mp-thumb" src="${t.preview}" width="36" height="18" alt="">
+          <span class="mp-theme-name">${t.name}</span>
+        </button>`).join('')}
+    </div>
+    <div class="mp-effects">
+      ${[['morph', '글자 모핑'], ['typing', '새 글 한 글자씩 입력']].map(([k, l]) => `
+        <label class="mp-effect-opt${state.options[k] ? ' on' : ''}">
+          <input type="checkbox" data-motion-option="${k}" ${state.options[k] ? 'checked' : ''}><span>${l}</span>
+        </label>`).join('')}
+    </div>
+  `;
+  host.querySelector('#mp-close-pop').addEventListener('click', () => $('#doc-actions-popover').classList.remove('open'));
+  host.querySelectorAll('[data-mp-st]').forEach(btn => btn.addEventListener('click', () => {
+    state.strength = btn.dataset.mpSt;
+    syncAllControls(); void runApply(PROPOSALS[0], { scrollInto: false });
+  }));
+  host.querySelectorAll('[data-motion-theme]').forEach(btn => btn.addEventListener('click', () => selectTheme(btn.dataset.motionTheme, true)));
+  host.querySelectorAll('[data-motion-option]').forEach(inp => inp.addEventListener('change', () => {
+    state.options[inp.dataset.motionOption] = inp.checked;
+    syncAllControls(); void runApply(PROPOSALS[0], { scrollInto: false });
+  }));
+}
+
+function syncAllControls() {
+  const stMap = { full: '풀 모션', reduced: '동작 줄이기(오피스)', off: '끔' };
+  $('#lbl-strength').textContent = stMap[state.strength];
+  document.querySelectorAll('#seg-strength button').forEach(b => b.classList.toggle('on', b.dataset.val === state.strength));
+  document.querySelectorAll('#toggles input[data-opt]').forEach(i => { i.checked = !!state.options[i.dataset.opt]; i.closest('.tg').classList.toggle('on', i.checked); });
+  document.querySelectorAll('.t-card').forEach(el => el.classList.toggle('on', el.dataset.id === state.theme));
+  renderMenuPicker();
+}
+
+function selectTheme(id, autoPlay = true) {
+  state.theme = id;
+  const obj = THEMES.find(t => t.id === id);
+  $('#active-theme-pill').textContent = obj ? `현재 테마: ${obj.name} (${obj.category})` : id;
+  syncAllControls();
+  updateTelemetry(`테마 전환 → ${obj?.name || id}`);
+  if (autoPlay) void runApply(PROPOSALS[0], { scrollInto: true });
+}
+
+function renderThemeGrid() {
+  $('#theme-grid').innerHTML = THEMES.map(t => `
+    <button type="button" class="t-card${t.id === state.theme ? ' on' : ''}" data-id="${t.id}">
+      <img src="${t.preview}" width="74" height="34" alt="">
+      <div>
+        <div class="t-card-name">${t.name}<span class="t-card-cat">${t.category}</span></div>
+        <div class="t-card-desc">${t.description}</div>
+      </div>
+    </button>`).join('');
+  $('#theme-grid').querySelectorAll('.t-card').forEach(btn => btn.addEventListener('click', () => selectTheme(btn.dataset.id, true)));
+}
+
+function renderMatrix() {
+  $('#matrix-body').innerHTML = THEMES.map(t => {
+    const [a, r, f] = MATRIX_COPY[t.id] || ['', '', ''];
+    return `<tr><td><div class="matrix-thumb"><img src="${t.preview}" alt="">${t.name}</div></td><td>${t.category}</td><td>${a}</td><td>${r}</td><td>${f}</td></tr>`;
+  }).join('');
+}
+
+function renderSwatches() {
+  const box = $('#swatches');
+  box.innerHTML = Object.values(PALETTES).map(p => `
+    <button type="button" class="sw-btn${p.id === state.options.palette ? ' on' : ''}" data-pal="${p.id}">
+      <span class="sw-dot" style="background:${p.grad}"></span>${p.name}
+    </button>`).join('');
+  box.querySelectorAll('.sw-btn').forEach(btn => btn.addEventListener('click', () => {
+    state.options.palette = btn.dataset.pal;
+    box.querySelectorAll('.sw-btn').forEach(b => b.classList.toggle('on', b.dataset.pal === state.options.palette));
+    void runApply(PROPOSALS[0], { scrollInto: false });
+  }));
+}
+
+function renderDeck() {
+  const list = $('#deck-list');
+  list.innerHTML = PROPOSALS.map(p => {
+    const cls = p.status === 'applied' ? ' done-ok' : p.status === 'rejected' ? ' done-rej' : '';
+    const stText = p.status === 'applied' ? '✓ 반영됨' : p.status === 'rejected' ? '✕ 거절됨' : '검토 대기';
+    return `
+      <div class="p-card${cls}" data-id="${p.id}">
+        <div class="p-card-head">
+          <span class="p-card-title"><span class="p-tag">${p.badge}</span>${p.title}</span>
+          <span class="p-state">${stText}</span>
+        </div>
+        <p class="p-card-desc">${p.desc}</p>
+        <div class="p-card-acts">
+          <button type="button" class="ok-btn" data-act="apply" data-id="${p.id}">▶ ${p.status === 'pending' ? '반영' : '다시 반영'}</button>
+          <button type="button" class="danger-btn" data-act="reject" data-id="${p.id}">✕ 거절(무커서)</button>
+        </div>
+      </div>`;
+  }).join('');
+  list.querySelectorAll('button[data-act]').forEach(btn => btn.addEventListener('click', () => {
+    const prop = PROPOSALS.find(x => x.id === btn.dataset.id);
+    if (!prop) return;
+    if (btn.dataset.act === 'apply') void runApply(prop, { scrollInto: true });
+    else void runReject(prop);
+  }));
+}
+
+function bindSeg(sel, onPick) {
+  const wrap = $(sel);
+  wrap.querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => {
+    wrap.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    onPick(btn.dataset.val, btn.textContent);
+  }));
+}
+
+bindSeg('#seg-strength', (val) => { state.strength = val; syncAllControls(); void runApply(PROPOSALS[0], { scrollInto: false }); });
+bindSeg('#seg-speed', (val) => { state.options.speed = Number(val); $('#rng-speed').value = val; $('#lbl-speed').textContent = `${Number(val).toFixed(2).replace(/\.00$/, '')}×`; void runApply(PROPOSALS[0], { scrollInto: false }); });
+$('#rng-speed').addEventListener('change', (e) => { const v = Number(e.target.value); state.options.speed = v; $('#lbl-speed').textContent = `${v.toFixed(2).replace(/\.00$/, '')}×`; document.querySelectorAll('#seg-speed button').forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.val) - v) < 0.08)); void runApply(PROPOSALS[0], { scrollInto: false }); });
+bindSeg('#seg-cursor', (val) => { state.options.cursor = val; void runApply(PROPOSALS[0], { scrollInto: false }); });
+bindSeg('#seg-label', (val) => { state.options.label = val; void runApply(PROPOSALS[0], { scrollInto: false }); });
+bindSeg('#seg-reject', (val) => { state.options.rejectStyle = val; void runReject(PROPOSALS[0]); });
+bindSeg('#seg-fail', (val) => { state.options.failStyle = val; void runStale(); });
+
+$('#toggles').querySelectorAll('input[data-opt]').forEach(inp => inp.addEventListener('change', () => {
+  state.options[inp.dataset.opt] = inp.checked;
+  syncAllControls();
+  void runApply(PROPOSALS[0], { scrollInto: true });
+}));
+
+$('#preview-zoom').addEventListener('change', e => {
+  state.zoom = Number(e.target.value) || 1;
+  scrollContent.style.setProperty('--preview-zoom', String(state.zoom));
+  updateTelemetry(`문서 배율 ${Math.round(state.zoom * 100)}% 적용`);
+  void runApply(PROPOSALS[1], { scrollInto: true });
+});
+$('#btn-view-pc').addEventListener('click', () => {
+  state.mobile = false; docPane.classList.remove('mobile-sim');
+  $('#btn-view-pc').classList.add('active'); $('#btn-view-mobile').classList.remove('active');
+  updateTelemetry('PC 보기 전환');
+});
+$('#btn-view-mobile').addEventListener('click', () => {
+  state.mobile = true; docPane.classList.add('mobile-sim');
+  $('#btn-view-mobile').classList.add('active'); $('#btn-view-pc').classList.remove('active');
+  updateTelemetry('모바일(390px) 보기 전환');
+  void runApply(PROPOSALS[1], { scrollInto: true });
+});
+$('#btn-doc-actions').addEventListener('click', (e) => { e.stopPropagation(); $('#doc-actions-popover').classList.toggle('open'); });
+$('#btn-open-menu-hero').addEventListener('click', () => {
+  $('#live-studio').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#doc-actions-popover').classList.add('open');
+});
+document.addEventListener('pointerdown', (e) => {
+  const pop = $('#doc-actions-popover');
+  if (pop.classList.contains('open') && !pop.contains(e.target) && e.target !== $('#btn-doc-actions') && e.target !== $('#btn-open-menu-hero')) pop.classList.remove('open');
+});
+$('#pop-replay-mixed').addEventListener('click', () => { $('#doc-actions-popover').classList.remove('open'); void runApply(PROPOSALS[1], { scrollInto: true }); });
+$('#pop-reset-doc').addEventListener('click', () => { $('#doc-actions-popover').classList.remove('open'); resetDocument(false); });
+
+$('#btn-apply-all').addEventListener('click', () => void runApplyAll());
+$('#preview-replay').addEventListener('click', () => void runApply(PROPOSALS[0]));
+$('#btn-stale').addEventListener('click', () => void runStale());
+$('#btn-reset-doc').addEventListener('click', () => resetDocument(false));
+$('#btn-auto-tour').addEventListener('click', () => void runAutoTour());
+$('#btn-hero-tour').addEventListener('click', () => void runAutoTour());
+$('#btn-stop-tour').addEventListener('click', () => state.tourStop?.());
+$('#btn-reset-opts').addEventListener('click', () => {
+  state.strength = 'full'; state.options = { ...DEFAULT_OPTIONS };
+  $('#lbl-speed').textContent = '1.0×'; $('#rng-speed').value = '1';
+  document.querySelectorAll('#seg-speed button').forEach(b => b.classList.toggle('on', b.dataset.val === '1'));
+  document.querySelectorAll('#seg-cursor button').forEach(b => b.classList.toggle('on', b.dataset.val === 'compact'));
+  document.querySelectorAll('#seg-label button').forEach(b => b.classList.toggle('on', b.dataset.val === 'ai'));
+  document.querySelectorAll('#seg-reject button').forEach(b => b.classList.toggle('on', b.dataset.val === 'theme'));
+  document.querySelectorAll('#seg-fail button').forEach(b => b.classList.toggle('on', b.dataset.val === 'shake'));
+  renderSwatches(); syncAllControls();
+  toast('세부 옵션을 기본값으로 복원했습니다.');
+});
+$('#btn-ui-mode').addEventListener('click', () => {
+  const isDark = document.documentElement.dataset.uiMode === 'dark';
+  document.documentElement.dataset.uiMode = isDark ? 'light' : 'dark';
+  $('#btn-ui-mode').textContent = isDark ? '🌙 다크 모드' : '☀ 라이트 모드';
+});
+
+renderThemeGrid();
+renderMatrix();
+renderSwatches();
+renderDeck();
+selectTheme('basic', false);
+updateTelemetry('준비 완료 — motion.html 공식 시연 환경 (기본: 흐르는 빛 · 반영 동작 모두 켬)');
+</script>
+</body>
+</html>

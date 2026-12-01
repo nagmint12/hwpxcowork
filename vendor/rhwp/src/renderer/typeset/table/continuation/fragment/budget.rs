@@ -2,7 +2,7 @@
 
 use crate::renderer::typeset::{
     controls, hwpunit_to_px, is_synthetic_line_seg, nearest_saved_rowbreak_frame_row_end,
-    para_has_non_whitespace_text, para_has_visible_text, paragraph,
+    para_has_visible_text, paragraph,
     partial_rowbreak_fragment_spacing_px, rowbreak_row_has_internal_saved_vpos_reset,
     saved_rowbreak_first_fragment_flow_overflow_allowance, table,
     table_declared_object_covers_cell_row_frames, Control, TypesetEngine, TypesetState,
@@ -127,6 +127,7 @@ impl TypesetEngine {
                 .filter(|_| !crate::renderer::typeset::para_has_visible_text(para));
         let (host_before_overhead, fragment_outer_bottom_overhead) =
             partial_rowbreak_fragment_spacing_px(
+                Some(para),
                 table,
                 host_spacing_before,
                 is_continuation,
@@ -174,18 +175,6 @@ impl TypesetEngine {
             .map_or(fragment_outer_bottom_overhead, |placement| {
                 placement.occupied_bottom - placement.table_top - total_rows_h
             });
-        let source_cut_opens_outer_top = is_continuation
-            && st.current_height <= 0.5
-            && std::ptr::eq(row_geometry_table, table)
-            && prepared
-                .layout_engine
-                .intra_paragraph_rowbreak_reopens_outer_top(
-                    para,
-                    table,
-                    cursor_row,
-                    start_cut,
-                    input.source.styles,
-                );
         let source_body_frame_opens_outer_top = st.current_height <= 0.5
             && (prepared
                 .layout_engine
@@ -227,41 +216,18 @@ impl TypesetEngine {
                 is_continuation,
                 start_cut,
             );
+        // [hwpx-cowork] 2026-11-30 K9e (mwoip (가)): 이어지는 조각은 바깥 위 여백을 한 번 연다 — 한/글은 조각마다
+        // 위아래 바깥 여백 합을 예산에서 빼고 차지 높이에 더하며, 차지 원점(이어지는 조각 = 띠 위끝) 위에서 그리는 상자는
+        // 바깥 위 여백만큼 내려간다. 자르는 꼴(행 경계·칸 중간)·행 수·나눔 종류·저장 여부를 가리지 않는다(사용자 문서 사본 mwoip 이어지는
+        // 조각 27개 모두 그리는 상자 y = outMargin.top, 표 조각  '2쪽 283~27657'). 앞 간격 helper·overlay 가 이미 연 조각만 뺀다.
+        // 종전 조각 꼴 술어 묶음(#7685 행 경계·R8C-14·stored_*·native_multirow·source cut·빈 어울림 empty_square·빈 시작 조각·그림 띠
+        // 시작 조각)은 이 규칙이 덮어 지웠다. 한/글 2020 PDF 근거의 '칸 중간 이어짐은 여백 없음'(issue1949 55쪽)은 한/글(한/글 2022)을 따른다.
+        let continuation_opens_outer_top = is_continuation
+            && !table.common.treat_as_char
+            && !recursive_overlay_frame
+            && !continuation_outer_top_opened_by_spacing;
         let host_before_overhead = host_before_overhead
-            + if is_continuation {
-                empty_square_outer_top.map_or(0.0, |margin| hwpunit_to_px(margin, self.dpi))
-            } else {
-                0.0
-            }
-            + if is_continuation
-                && (fragment_opens_outer_top
-                    || grid_fragment_opens_outer_top
-                    || source_cut_opens_outer_top
-                    || (input.start.stored_fragment_outer_frame
-                        && st.current_height <= 0.5
-                        && std::ptr::eq(row_geometry_table, table))
-                    // [#7685] 이어지는 RowBreak 조각은 쪽 위에서 표의 바깥 위 여백을 다시
-                    // 연다 — 위 세 형상은 그 일반 규칙의 부분집합이다. 한/글 정본 조각 상자
-                    // 208건 중 180건이 「본문 위 + 선언 outMargin.top」 에 정확히 놓인다
-                    // (#6976 원장). 행 경계에서 시작하는 조각만 — 칸 중간에서 이어지는
-                    // 조각은 칸 조각 계약(#7095 등)이 소유하고, issue1949 55쪽처럼 한/글
-                    // 내용이 그 여백 없이 놓이는 사례가 있다. 앞에서 이미 연 경우
-                    // (`repeats_outer_margin`)는 다시 더하지 않는다. 그리는 쪽
-                    // (`table_partial`)도 같은 조각에서 연다.
-                    || (!table.common.treat_as_char
-                        && matches!(
-                            table.layout_page_break(),
-                            crate::model::table::TablePageBreak::RowBreak
-                        )
-                        && start_cut.iter().all(|&unit| unit == 0)
-                        && host_before_overhead < 0.5))
-                && !strict_following_plain_text_fit
-                && !single_cell_page_fragment
-                && !recursive_overlay_frame
-                && !repeat_fragment_outer_margin
-                && !repeated_header_outer_frame
-                && !continuation_outer_top_opened_by_spacing
-            {
+            + if continuation_opens_outer_top {
                 hwpunit_to_px(table.outer_margin_top as i32, self.dpi)
             } else {
                 0.0
@@ -279,39 +245,6 @@ impl TypesetEngine {
                     && start_cut.iter().copied().eq([0])
                     && input.start.start_row_height_override == Some(frame.continuation_height)
             });
-        // A blank physical opening can belong to a later row too. Its deferred
-        // picture band starts in a new outer frame, before the cell top padding.
-        // Use the same owner cut as paint, and reserve the outer margin once.
-        let parallel_picture_opening_continuation = is_continuation
-            && !input.start.start_cut_is_block
-            && st.current_height <= 0.5
-            && input.start.start_row_height_override.is_some()
-            && prepared
-                .layout_engine
-                .parallel_picture_row_opening_height(
-                    table,
-                    cursor_row,
-                    &[],
-                    start_cut,
-                    input.source.styles,
-                )
-                .is_some();
-        // 빈 시작 조각 뒤에서는 두 포맷 모두 같은 바깥 상자를 다시 연다.
-        let host_before_overhead = host_before_overhead
-            + if (empty_opening_continuation
-                || (parallel_picture_opening_continuation
-                    && !grid_fragment_opens_outer_top
-                    && !single_cell_page_fragment
-                    && !strict_following_plain_text_fit))
-                && !fragment_opens_outer_top
-                && !recursive_overlay_frame
-                && !repeat_fragment_outer_margin
-                && !continuation_outer_top_opened_by_spacing
-            {
-                hwpunit_to_px(table.outer_margin_top as i32, self.dpi)
-            } else {
-                0.0
-            };
         let caption_outer_bottom = if empty_opening_continuation {
             hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
         } else {
@@ -324,6 +257,7 @@ impl TypesetEngine {
         };
         let mut terminal_outer_bottom_overhead = if single_cell_page_fragment {
             partial_rowbreak_fragment_spacing_px(
+                Some(para),
                 table,
                 host_spacing_before,
                 is_continuation,
@@ -419,6 +353,17 @@ impl TypesetEngine {
             || para_offset_consumed_by_page_break
             || anchor_offset_already_spent
             || deferred_anchor_consumed
+            // [hwpx-cowork] 2026-11-26 R7A: host 간격이 오프셋을 이미 가졌으면(빈 host 전폭 어울림 표) 다시 더하지 않는다 —
+            // vertical_offset 오프셋은 개체 크기·자리 자리에 한 번, 남은 높이(remaining_height)도 한 번 뺀다. 한/글 2022 tables20 squarefirst-1874·1876:
+            // 첫 조각 = 쪽 끝 − 앵커 − 오프셋(1874·1876), 엔진은 오프셋을 두 번 빼 426HU 짧고 431HU 아래였다.
+            || input.prepared.host_spacing_owns_vertical_offset
+            //
+            // 붙들기 + 자리차지만 쓴다. 한/글 2022 tables20(_resaved) squarefirst-1381·first-1381 다음 쪽 y 0.
+            || (input.prepared.first_row_deferred_to_next
+                && !is_continuation
+                && st.current_items.is_empty()
+                && !(table.common.prevent_page_break != 0
+                    && crate::renderer::float_placement::is_para_topbottom_float(&table.common)))
         {
             0.0
         } else {
@@ -472,7 +417,8 @@ impl TypesetEngine {
         let is_empty_host_column_float = !is_continuation
             && !table.common.treat_as_char
             && vert_offset_overhead > 0.0
-            && !para_has_non_whitespace_text(para);
+            // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+            && !crate::renderer::float_placement::para_float_host_has_text(para);
         // A preceding inline control advances flow but does not change the
         // paragraph-relative float anchor. Both capacity boundaries below must
         // consume this same origin, as partial paint's paragraph anchor does.
@@ -614,7 +560,7 @@ impl TypesetEngine {
             // 모두 밀렸다. 재조판 일반 행 프레임(#7642 #7028 3쪽)과 통째로 받은 끝 행의 닫는 선은
             // 각자의 경로에서 inset 을 유지한다.
             let spanning_native_source_frame =
-                native_source_frame && table.cells.iter().any(|cell| cell.row_span > 1);
+                native_source_frame && prepared.layout_engine.spanning_cells(table).next().is_some();
             let source_bottom =
                 if body_filling_source_frame || single_cell_page_fragment || native_source_frame {
                     crate::renderer::float_placement::rowbreak_fragment_frame_bottom(
@@ -793,7 +739,8 @@ impl TypesetEngine {
                 && !st.profile.session_edited()
                 && st.current_zone_y_offset.abs() < f64::EPSILON
                 && table_footnotes.is_empty()
-                && st.current_footnote_height <= 0.0
+                // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`) — 이 파일의 다른 자리도 같다.
+                && st.note_share_px() <= 0.0
                 && !self.render_normalization.table_text_reflowed(table)
                 && table.cells.iter().all(|cell| !cell.dirty_flag))
             .then(|| {
@@ -824,7 +771,7 @@ impl TypesetEngine {
                 && cursor_row == 0
                 && start_cut.is_empty()
                 && table_footnotes.is_empty()
-                && st.current_footnote_height <= 0.0
+                && st.note_share_px() <= 0.0
                 && !para_has_visible_text(para)
                 && !para.stored_text_partition_is_dirty()
                 && !para.cell_format_vpos_dirty
@@ -1027,7 +974,8 @@ impl TypesetEngine {
         // 그렇지 않으면 컷은 여백을 빼고 정해지지만 괘선은 여백만큼 위에 그려진다.
         fragment_placement = fragment_placement.or_else(|| {
             (crate::renderer::para_has_no_stored_line_segs(para)
-                && !para_has_non_whitespace_text(para)
+                // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+                && !crate::renderer::float_placement::para_float_host_has_text(para)
                 && para.controls.len() == 1
                 && !table.common.treat_as_char
                 && crate::renderer::typeset::is_para_topbottom_float(&table.common)
@@ -1346,7 +1294,7 @@ impl TypesetEngine {
             && !self.render_normalization.table_text_reflowed(table)
             && !table.common.treat_as_char
             && table_footnotes.is_empty()
-            && st.current_footnote_height <= 0.0
+            && st.note_share_px() <= 0.0
             && std::ptr::eq(row_geometry_table, table)
             && table.cells.iter().all(|cell| cell.row_span == 1)
             && matches!(
@@ -1393,20 +1341,24 @@ impl TypesetEngine {
         // [#6123] 저장 행 높이(행 안 row_span==1 셀의 최대 저장 높이). 프레임
         // 바닥이 진짜 행 경계인지 저장 좌표계에서 검산하는 데 쓴다.
         // [#7639] 셀을 한 번만 훑는다. 행마다 전체 셀을 거르면 조각마다 행×셀이 된다.
-        let mut stored_row_heights = vec![0.0f64; row_count];
-        for cell in &table.cells {
-            let row = cell.row as usize;
-            if row < row_count && cell.row_span == 1 && cell.height < 0x8000_0000 {
-                let height = hwpunit_to_px(cell.height as i32, self.dpi);
-                stored_row_heights[row] = stored_row_heights[row].max(height);
+        // [hwpx-cowork] 저장 프레임을 실제로 판정할 때만 원본 행 높이를 한 번 읽는다.
+        let stored_row_heights = || prepared.stored_row_heights.get_or_init(|| {
+            let mut stored_row_heights = vec![0.0f64; row_count];
+            for cell in &table.cells {
+                let row = cell.row as usize;
+                if row < row_count && cell.row_span == 1 && cell.height < 0x8000_0000 {
+                    let height = hwpunit_to_px(cell.height as i32, self.dpi);
+                    stored_row_heights[row] = stored_row_heights[row].max(height);
+                }
             }
-        }
+            stored_row_heights
+        });
         let source_first_fragment_row_end =
             saved_first_fragment_source_frame.and_then(|(frame_height, _)| {
                 let end = nearest_saved_rowbreak_frame_row_end(
                     frame_height,
                     cut_row_h,
-                    &stored_row_heights,
+                    stored_row_heights(),
                     cs,
                 )?;
                 // A source frame may trim blank space, but it cannot consume
@@ -1467,7 +1419,7 @@ impl TypesetEngine {
                 st.profile.hwp5_stored_pagination_layout() || st.profile.hwpx_stored_layout()
             })
             .filter(|_| source_frame_declared_height_is_credible)
-            .filter(|_| st.current_footnote_height <= 0.0)
+            .filter(|_| st.note_share_px() <= 0.0)
             .map(|(_, flow_bottom_px)| {
                 saved_rowbreak_first_fragment_flow_overflow_allowance(
                     table.common.height,
@@ -1634,7 +1586,7 @@ impl TypesetEngine {
             && cursor_row == 0
             && start_cut.is_empty()
             && table_footnotes.is_empty()
-            && st.current_footnote_height <= 0.0
+            && st.note_share_px() <= 0.0
             && first_fragment_painted_row_footer_guard <= 0.0
             && !para_has_visible_text(para)
             && !para.stored_text_partition_is_dirty()
@@ -1690,7 +1642,7 @@ impl TypesetEngine {
                 return None;
             }
             let end =
-                nearest_saved_rowbreak_frame_row_end(height, cut_row_h, &stored_row_heights, cs)?;
+                nearest_saved_rowbreak_frame_row_end(height, cut_row_h, stored_row_heights(), cs)?;
             if end <= 1
                 || end >= row_count
                 || table.cells.iter().any(|cell| {
@@ -1730,7 +1682,7 @@ impl TypesetEngine {
                 || cursor_row != 0
                 || !start_cut.is_empty()
                 || !table_footnotes.is_empty()
-                || st.current_footnote_height > 0.0
+                || st.note_share_px() > 0.0
                 || !prepared.layout_engine.stored_plain_fragment_table(table)
             {
                 return None;
@@ -1788,7 +1740,7 @@ impl TypesetEngine {
         // height를 첫 fragment frame으로 보고, 그 frame에 가장 가까운 행 끝에만
         // 측정 행높이와 source row boundary의 차이를 적용한다.
         if source_next_positive_rewind
-            && st.current_footnote_height <= 0.0
+            && st.note_share_px() <= 0.0
             && !table_declared_object_covers_cell_row_frames(table, self.dpi)
         {
             if let Some(row_end) = source_first_fragment_row_end {
@@ -1824,6 +1776,24 @@ impl TypesetEngine {
         });
         let avail_for_rows =
             accepted_source_frame_limit.map_or(avail_for_rows, |height| avail_for_rows.min(height));
+        // [hwpx-cowork] 2026-11-27 R8C-15: 칸 나눔(CellBreak — HWPX `TABLE`, 행 경계로만 나눔) 자리차지 표는 행 아래끝 + 바깥 아래
+        // 여백이 본문 끝보다 100HU 넘게 위일 때만 그 행을 이 쪽에 담는다 — 나눔(RowBreak) 의 쪽 끝 1pt 경계(`synthetic_rowbreak_row_guard_px`,
+        // `rowbreak_fragment_bounds`)와 같은 값. 종전 CellBreak 행 예산은 바깥 아래 여백도 빼지 않아 걸친 행을 담고 그리기가 쪽 끝에서
+        // 잘랐다. 한/글 2022 값(합성 r8c15, 1열 × 35행·행 2000·바깥 여백 283, 31행째 아래끝 + 283 이 본문 끝보다 x 위):
+        // x = −30·30·70·99 → 첫 조각 30행(60000), x = 101·130·200·300 → 31행(62000); r8c14 TABLE 6사례 첫 조각 60000(엔진 61815).
+        let avail_for_rows = if !table.common.treat_as_char
+            && matches!(table.layout_page_break(), crate::model::table::TablePageBreak::CellBreak)
+            && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+            && !st.profile.hwp5_stored_pagination_layout()
+        {
+            let reserve = (hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
+                - fragment_outer_bottom_overhead)
+                .max(0.0)
+                + crate::renderer::float_placement::synthetic_rowbreak_row_guard_px(self.dpi);
+            (avail_for_rows - reserve).max(0.0)
+        } else {
+            avail_for_rows
+        };
         if accepted_source_frame_limit.is_some() {
             source_first_fragment_overflow_allowance = 0.0;
         }
@@ -1948,11 +1918,12 @@ impl TypesetEngine {
                 self.dpi,
                 body_filling,
                 prepared.layout_engine.table_uses_stored_fragment_coordinates(table),
-                crate::renderer::float_placement::rowbreak_page_end_guard_applies(
+                *prepared.page_end_guard.get_or_init(|| crate::renderer::float_placement::rowbreak_page_end_guard_applies(
                     table,
                     st.profile.hwp5_stored_pagination_layout(),
-                ),
+                )),
                 synthetic_host_guard_reserved,
+                Some(&prepared.stored_coordinate_evidence), // [hwpx-cowork]
             );
             // 내용 컷이 이미 소비한 원본 하단 inset을 빈 띠 예산에서 되돌리지 않는다.
             // 현재 각주 등으로 좁아진 본문과 인증한 이어받기 프레임의 교집합이다.
@@ -2019,6 +1990,16 @@ impl TypesetEngine {
             .max(0.0);
 
         FragmentBudget {
+            // [hwpx-cowork]. 한/글의 첫 조각 6261HU / 다음 글 4121HU.
+            terminal_row_band: saved_first_fragment_source_frame.and_then(|_| {
+                let next = input.source.paragraphs_all.get(para_idx + 1)?;
+                let band = self.stored_terminal_row_band(st, para, next, table, &mt.row_heights)?;
+                let cut = vec![1; usize::from(table.col_count)];
+                (band.rows_height <= physical_content_limit
+                    && prepared.layout_engine.row_cut_units_exhausted(
+                        table, row_count - 1, &cut, input.source.styles,
+                    )).then_some(band)
+            }),
             fragment_opens_outer_top,
             physical_content_limit,
             caption_extra,

@@ -431,6 +431,7 @@ fn test_serialize_border_fill_solid() {
             alpha: 0,
         },
         three_d: false,
+        break_cell_separate_line: false,
     };
 
     let data = serialize_border_fill(&bf);
@@ -453,7 +454,7 @@ fn test_serialize_border_fill_preserves_solid_and_image_alpha() {
     // 채우기는 BorderFill 헤더(attr 2 + 4테두리×6 + 대각선 6) 뒤 오프셋 32 부터.
     const FILL_OFFSET: usize = 32;
 
-    // Solid: alpha=180 이 왕복해야 한다(종전엔 additional_size=1+0x00 로 항상 0).
+    // Solid: alpha=180 이 왕복해야 한다(종전엔 additional_size=1 로 항상 0).
     let mut bf = BorderFill {
         raw_data: None,
         attr: 0,
@@ -472,6 +473,7 @@ fn test_serialize_border_fill_preserves_solid_and_image_alpha() {
             alpha: 180,
         },
         three_d: false,
+        break_cell_separate_line: false,
     };
     let data = serialize_border_fill(&bf);
     let mut r = crate::parser::byte_reader::ByteReader::new(&data[FILL_OFFSET..]);
@@ -508,6 +510,7 @@ fn test_serialize_border_fill_cross_centerline_uses_hwp5_center_bits() {
         center_line: CenterLine::Cross,
         fill: Fill::default(),
         three_d: false,
+        break_cell_separate_line: false,
     };
 
     let data = serialize_border_fill(&bf);
@@ -562,6 +565,7 @@ fn test_serialize_border_fill_image_fill_mode_uses_hwp5_values() {
                 alpha: 0,
             },
             three_d: false,
+            break_cell_separate_line: false,
         };
 
         let data = serialize_border_fill(&bf);

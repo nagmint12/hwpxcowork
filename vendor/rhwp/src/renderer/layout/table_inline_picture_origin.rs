@@ -35,7 +35,7 @@ pub(super) fn rendered_overlay_picture_origin(
     if picture.common.treat_as_char
         || picture.common.vert_rel_to != VertRelTo::Para
         || !matches!(
-            picture.common.vert_align,
+            picture.common.layout_vert_align(),
             VertAlign::Top | VertAlign::Inside
         )
         || !matches!(

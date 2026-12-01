@@ -2,8 +2,8 @@
 
 use crate::renderer::typeset::{
     hwpunit_to_px, is_synthetic_line_seg, table, BlockTableRowScan, PageItem,
-    TableContinuationIteration, TypesetEngine, TypesetState, VisibleFloatExclusion,
-    MIN_TOP_KEEP_PX,
+    QueuedTableContinuationMode, TableContinuationIteration, TypesetEngine, TypesetState,
+    VisibleFloatExclusion, MIN_TOP_KEEP_PX,
 };
 
 use super::super::TableContinuationCursor;
@@ -17,6 +17,7 @@ impl TypesetEngine {
         input: FragmentInput<'_>,
         budget: &FragmentBudget,
         scan: BlockTableRowScan,
+        yield_mode: Option<QueuedTableContinuationMode>,
     ) -> TableContinuationIteration {
         let para_idx = input.source.para_index;
         let ctrl_idx = input.source.control_index;
@@ -24,6 +25,7 @@ impl TypesetEngine {
         let row_geometry_table = input.source.row_geometry_table;
         let mt = input.source.measured_table;
         let styles = input.source.styles;
+        let flow_before_emit = st.current_height;
         let row_count = input.prepared.row_count;
         let can_intra_split = input.prepared.can_intra_split;
         let layout_engine = &input.prepared.layout_engine;
@@ -39,11 +41,14 @@ impl TypesetEngine {
         let caption_overhead = input.prepared.caption_overhead;
         let queue_table_footnotes = input.prepared.queue_table_footnotes;
         let table_footnotes = &input.prepared.table_footnotes;
-        let table_footnotes_follow_terminal = table.cells.iter().any(|cell| cell.row_span > 1);
+        let table_footnotes_follow_terminal = layout_engine.spanning_cells(table).next().is_some(); // [hwpx-cowork] 걸침 칸 색인
         let host_spacing_total = input.prepared.host_spacing_total;
         // [hwpx-cowork] 2026-11-04 저장 앵커 줄이 표 위에 겹친 글 없는 host 는 문단 아래 간격을 그 줄 뒤(표 밑)에서
         // 이미 썼다 — 끝 조각 뒤에 다시 더하지 않는다(`stored_empty_host_line_position`, 실문서A 50·110쪽).
-        let host_spacing_after_only = if self.render_normalization.table_host(table)
+        // [hwpx-cowork] 한/글 2022: 계산된 뒤 글줄이 있으면 문단 아래 간격은
+        // 그 마지막 줄 뒤에서 한 번만 소비한다(continuation/step.rs).
+        let host_spacing_after_only = if input.prepared.computed_host_tail.is_some()
+            || self.render_normalization.table_host(table)
             .is_some_and(|host| host.absorbs_spacing_after)
             || input.source.paragraphs_all.get(para_idx).is_some_and(|para| {
             crate::renderer::float_placement::empty_host_skips_spacing_after(
@@ -64,6 +69,14 @@ impl TypesetEngine {
         let is_continuation = input.start.is_continuation;
         let start_cut_is_block = input.start.start_cut_is_block;
         let start_row_height_override = input.start.start_row_height_override;
+        // [hwpx-cowork] 2026-12-01 K9e — 행 하나 칸 조판(블록 컷): 그리기에 넘기는 조각 항목의 시작 행 높이 지정. 블록 컷으로 시작한 조각은
+        // 자른 행의 몫(`block_cut_row_box` — H − 앞 몫)을 싣는다 — 그리기는 블록 컷 시작 조각의 지정을 블록에서 남은 첫 행(= 자른 행)에 건다
+        // (`layout/table_partial.rs`). 스캔은 같은 값을 이어받은 행 상자로 읽는다(쪽 나눔·그리기가 같은 몫).
+        let item_start_row_height_override = start_row_height_override.or(input
+            .start
+            .block_cut_row_box
+            .filter(|_| start_cut_is_block)
+            .map(|(_, height)| height));
         let start_cut = &input.start.start_cut;
         let row_cursor_is_nested = input.row_cursor_is_nested;
         let FragmentBudget {
@@ -155,6 +168,59 @@ impl TypesetEngine {
             split_block_physical_height: _,
             mut end_row_height_override,
         } = scan;
+        // [hwpx-cowork] 2026-11-30 K9e B-split — 행 하나 칸 조판 + 행·조각 아래끝 확정: 세로 병합 블록 안에서 자른 끝 행도 첫 몫은 U = max(b, 내용)으로
+        // 행 예산 끝까지 찬다(걸친 병합 칸도 같은 아래끝 B 로 맞춤). 블록 앞 행들은 이 조각에서 온전히 놓인 행(커서 행에 시작 컷이 없을
+        // 때만 — 이어받은 행의 몫은 여기서 모른다). 끝 행에 담긴 내용이 하나도 없으면(그 행을 지우고 앞에서 자름) 채우지 않는다.
+        // 한/글 2022 행 기록: 사용자 문서 사본 mwmovzmt 구역 3 표 254 쪽 64 행 16 = 5053(예산 끝까지), 행 14(rowspan 3) = 19837 — 엔진은
+        // 내용 끝에서 닫아 4568·19358 이었다. 표 271 쪽 72 는 행 6 에 담긴 것이 없어 한/글도 행 5 뒤에서 자름.
+        let block_first_share_filled = split_block_start.is_some() // [엔진] 일반 행 컷은 scan 의 다른 갈래가 채움 — 블록만 여기서
+            && end_row > cursor_row
+            && start_cut.is_empty() // [엔진] 이어받은 행의 앞 몫을 여기서 모름(한/글은 행 기록 R 로 앎)
+            && split_end_cut.iter().any(|&unit| unit > 0) // 끝 행에 담긴 내용이 없으면 그 행을 지우고 앞에서 자름 — 채울 행 없음
+            && end_row_height_override.is_none() // [엔진] 다른 갈래(저장 틀·reflow 등)가 이미 끝 행 상자를 정했으면 그 값을 둠
+            && {
+                let whole_row_fit_h = input
+                    .start
+                    .relieved_whole_row_fit_heights
+                    .as_deref()
+                    .or(input.fragment_row_heights)
+                    .unwrap_or(&input.prepared.whole_row_fit_heights);
+                let row = end_row - 1;
+                let before = whole_row_fit_h[cursor_row..row].iter().sum::<f64>()
+                    + input.prepared.cell_spacing * (row - cursor_row) as f64;
+                // 행 예산 b = A − 여유(100, noAdjust 면 0) − y.
+                // [hwpx-cowork] 2026-12-01 254: 여유를 뺀 행 아래끝은 조각 틀(`reflow_frame_avail_for_rows` — `rowbreak_fragment_bounds` 의
+                // 내용 하단: 본문 끝 − 바깥 아래 여백 − 100HU, noAdjust 면 0)이 이미 갖고 있다. 틀이 있으면 그 값과 행 자리의 작은 쪽을 쓴다 —
+                // 행 자리(avail_for_rows)가 여유를 뺐는지 표 술어(`rowbreak_page_end_guard_applies`)로 가르면, 술어는 참인데 행 자리는 안 뺀
+                // 표(mwmovzmt 표 254)에서 몫이 100 커졌다. 한/글 2022 행 기록(사용자 문서 사본 mwmovzmt 구역 3 표 254 쪽 64): 조각 끝 =
+                // 표 위 3921 + 행 0–15 43790 + 행 16 5053 + 바깥 아래 141 = 52905 = 본문 53006 − 101, 다음 조각 행 16 = 20860 − 5053 = 15807
+                // (엔진 종전 몫 5154 → H − U 15706 < 남은 내용 15788 이라 내용 쪽, −19). 틀이 없는 표는 종전 셈.
+                // [표 조각 하나] 여유. [엔진] 틀 없는 표에서 행 자리가 이미 뺀 표인지 가르는 것은 엔진 행 자리 셈의 사정.
+                let rows_bottom = match budget.reflow_frame_avail_for_rows {
+                    Some(frame_rows) => avail_for_rows.min(frame_rows),
+                    None => {
+                        let guard = if crate::renderer::float_placement::rowbreak_page_end_guard_applies(
+                            table,
+                            st.profile.hwp5_stored_pagination_layout(),
+                        ) {
+                            0.0
+                        } else {
+                            hwpunit_to_px(
+                                crate::renderer::float_placement::rowbreak_fragment_bottom_inset_hu(table),
+                                self.dpi,
+                            )
+                        };
+                        avail_for_rows - guard
+                    }
+                };
+                let capacity = (rows_bottom - before).max(0.0);
+                let fill = capacity > consumed - before + 0.5; // [row cells layout] U = max(b, K)
+                if fill {
+                    end_row_height_override = Some(capacity);
+                    consumed = before + capacity;
+                }
+                fill
+            };
         // 내용을 모두 담은 끝 행의 상자는 그리기와 같은 비끝 조각 닫는 선에서 끝난다.
         // 저장 줄 행의 내용 컷 예산은 본문 아래까지 쓰지만, 닫는 선 아래 몫은 이 행도,
         // 행을 덮는 병합 칸도 소비하지 않는다. 남은 선언과 병합 칸 원장은 닫는 선까지의
@@ -933,7 +999,7 @@ impl TypesetEngine {
         } else {
             0.0
         };
-        // [hwpx-cowork] 2026-11-10 F3: 끝 조각 배치 계획(`commit_fragment`)의 흐름 끝도 위 fork 규칙
+        // [hwpx-cowork] 2026-11-10: 끝 조각 배치 계획(`commit_fragment`)의 흐름 끝도 위 fork 규칙
         // (`empty_host_skips_spacing_after` — 표 위에 겹친 저장 앵커 줄이 문단 아래 간격을 이미 씀)을 거친
         // host 아래 간격을 쓴다. 0.9 의 계획 경로는 `input.prepared.host_spacing_after_only` 를 그대로 더해
         // 전진(아래 `terminal_spacing`)과 계획이 서로 다른 간격을 가졌다. 실문서A pi261→262(한/글 2024 69쪽):
@@ -1063,6 +1129,8 @@ impl TypesetEngine {
                     // (위 간격 포함)을 표 영역이 다시 밀지 않는다 — 배제 띠는 흐름 끝까지만.
                     st.add_visible_float_exclusion(VisibleFloatExclusion {
                         para_index: para_idx,
+                        picture_before_after_clear: None,
+                        computed_first_line: false,
                         top: placement.table_top,
                         bottom: successor_flow_end.map_or(placement.occupied_bottom, |end| {
                             end.min(placement.occupied_bottom)
@@ -1083,6 +1151,8 @@ impl TypesetEngine {
 
         if end_row >= row_count && split_end_limit == 0.0 {
             let skip_terminal_empty_sliver = is_continuation
+                // [hwpx-cowork]. 재열기에서 1661HU의 빈 조각도 실제로 칠한다.
+                && !continuation.retains_stored_terminal_band
                 // 재조판한 선언 잔여는 마지막 내용 유닛 뒤에도 실제 물리 공간을 차지한다.
                 // 이 프레임을 작은 빈 조각으로 간주해 지우지 않는다.
                 && !(start_row_height_override.is_some()
@@ -1197,10 +1267,28 @@ impl TypesetEngine {
                         )
                     })
                     .map(|gap| st.current_height + whole_box_bottom + gap);
-                st.append_item(PageItem::Table {
+                // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 조각 항목을 먼저 만들어 그 항목에서 조각 기록(행·칸 조각)을 옮겨 적고 단에 넣는다(값·차례 그대로).
+                let item = PageItem::Table {
                     para_index: para_idx,
                     control_index: ctrl_idx,
-                });
+                };
+                record_table_fragment(
+                    st,
+                    table,
+                    row_geometry_table,
+                    &mt.row_heights,
+                    layout_engine,
+                    styles,
+                    para_idx,
+                    ctrl_idx,
+                    cursor_row..end_row,
+                    &item,
+                    record_fragment_top(fragment_placement, st.current_height + host_before_overhead + vert_offset_overhead)
+                        + caption_extra,
+                    partial_height,
+                    self.dpi,
+                );
+                st.append_item(item);
                 // [#8149] 통째 첫 조각도 끝 조각과 같은 점유(아래 캡션·바깥 아래 여백·뒤 간격)로
                 // 흐름을 닫는다. host 간격 합(`host_spacing_total`)의 뒤 몫이 그 점유보다 작을
                 // 때만 모자란 만큼 더한다 — 한글문서파일형식 33쪽 표 199 는 뒤 몫 0 이라 캡션
@@ -1223,15 +1311,16 @@ impl TypesetEngine {
                 }
                 // [hwpx-cowork] 한/글 2022 pagesplit 생성본의 문단 첫 RowBreak 표는
                 // 다음 단에 통째 수용된 첫 조각이어도 호스트 글줄을 표 뒤에 둔다.
-                // 저장 줄 없는 글 호스트(B003/B004, 다단 C003/C004)는 이 Table
+                // 저장 줄 없는 글 호스트(/, 다단 C003/C004)는 이 Table
                 // 전환 뒤 continuation용 post-emit을 타지 않아 글이 표 위에 그려지고
                 // 다음 문단이 한 줄 일찍 시작했다. 현재 줄 구성의 소유자만 복원한다.
                 // 저장 호스트·분할 host 계획·이미 방출한 줄·독립 후속 프레임은 유지한다.
-                whole_computed_host_after = whole_successor_flow_end.is_none()
+                whole_computed_host_after = yield_mode != Some(QueuedTableContinuationMode::SideWrapSquare)
+                    && whole_successor_flow_end.is_none()
                     && input.prepared.computed_host_tail.is_none()
                     // [hwpx-cowork] 2026-11-09 K4: 저장 줄 유무로 가르지 않는다 — fork 규칙
                     // (`synthetic_rowbreak_host_text_after_px` 주석: 한/글 재저장본도 같은 규칙, 회귀 20261103 B·
-                    // 20261104 W 재저장본, 쪽 나눔 조합 저장 경로 B003/B004: 앵커 글 vertpos 30000 = 표 끝).
+                    // 20261104 W 재저장본, 쪽 나눔 조합 저장 경로/: 앵커 글 vertpos 30000 = 표 끝).
                     && crate::renderer::float_placement::partial_table_defers_visible_host(
                         input.source.paragraph, table, ctrl_idx,
                     )
@@ -1258,7 +1347,8 @@ impl TypesetEngine {
                         restart_frame_closes_body: false,
                     },
                 );
-                st.append_item(PageItem::PartialTable {
+                // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 조각 항목을 먼저 만들어 그 항목에서 조각 기록(행·칸 조각)을 옮겨 적고 단에 넣는다(값·차례 그대로).
+                let item = PageItem::PartialTable {
                     para_index: para_idx,
                     control_index: ctrl_idx,
                     start_row: cursor_row,
@@ -1271,13 +1361,30 @@ impl TypesetEngine {
                     start_cut_is_block,
                     row_cursor_is_nested,
                     end_row_height_override,
-                    start_row_height_override,
+                    start_row_height_override: item_start_row_height_override,
                     straddle_row_relief: straddle_row_relief.clone(),
                     straddle_page_bands: straddle_page_bands.clone(),
                     fragment_row_heights: fragment_rows.clone(),
                     fragment_block_frames: fragment_block_frames.clone(),
                     end_row_owns_stored_frame: completed_empty_row_frame,
-                });
+                };
+                record_table_fragment(
+                    st,
+                    table,
+                    row_geometry_table,
+                    &mt.row_heights,
+                    layout_engine,
+                    styles,
+                    para_idx,
+                    ctrl_idx,
+                    cursor_row..end_row,
+                    &item,
+                    record_fragment_top(fragment_placement, st.current_height + host_before_overhead + vert_offset_overhead)
+                        + caption_extra,
+                    partial_height,
+                    self.dpi,
+                );
+                st.append_item(item);
                 // 마지막 조각: spacing_after만 포함 (페이지 분할기 engine.rs:1051과 동일)
                 // 호스트 줄 전진과 양의 오프셋은 원래 앵커 조각의 계약이며,
                 // 이어받기 끝에서 다시 더하면 다음 본문을 이중으로 민다(#2439).
@@ -1286,7 +1393,81 @@ impl TypesetEngine {
                     + partial_height
                     + bottom_caption_extra
                     + terminal_outer_bottom_overhead;
-                let sibling_gap = siblings_emitted
+                // [hwpx-cowork] 2026-11-30 표 조각 K9e (B)( ①): 쪽을 넘겨 온 표의 끝 조각을 가진 빈
+                // host 문단은 줄 짓기 틀 길이 host 줄을 짓는다 — 이 조각을 쪽 배치 목록에 끼우고(자리차지 차지 상자)
+                // 흐름은 조각 차지만큼만 민다. host 줄은 문단의 개체를 모두 놓은 뒤(`controls/paragraph_flow.rs` 고리 끝)
+                // `place_object_host_text_with_storage` 가 목록을 피해 개체 아래에 짓고 흐름 끝 = 마지막 줄 기록 끝 + 문단 아래 간격 한 번
+                // (line_build). 그래서 이 자리의 종료 간격(`terminal_successor_gap`·`terminal_spacing`)·빈 host 꼬리줄·synthetic host 줄·
+                // 보이는 host 글 늦게 내기는 이 문단에서 하지 않는다(옛 셈 — 이중 금지). 글 있는 host·머리를 틀 길이 받지 않는 문단
+                // (`inline_plan_accepts_head`)·앞 쪽에 host 줄을 이미 낸 문단은 아직 옛 길(K9e 다음 차례).
+                let frame_host_line = is_continuation
+                    // [hwpx-cowork] 2026-11-30 K9e ②: 계산 host 꼬리(표 뒤 글줄 — `place_computed_split_host` 가 남긴 몫)가 있어도 문단 들머리가
+                    // 맡긴 문단이면 그 글줄은 틀 길이 끝 조각 뒤에 짓는다(꼬리 내기 `step.rs` 는 표지를 보고 건너뜀). 앞 글을 낸 갈래는 아래 '앞 쪽에
+                    // 글을 낸 문단' 조건이 옛 길로 둔다.
+                    && (input.prepared.computed_host_tail.is_none() || st.frame_host_line_owed(para_idx))
+                    // [hwpx-cowork] 2026-11-30 K9e (B)② 2차: 글 있는 host 도 문단 들머리(`object_place::place_frame_host_objects`)가 맡겼으면.
+                    && (!crate::renderer::float_placement::para_has_real_text(input.source.paragraph)
+                        || st.frame_host_line_owed(para_idx))
+                    && !st.pre_emitted_host_paras.contains(&para_idx)
+                    && !st.current_items.iter().any(|item| matches!(item,
+                        PageItem::FullParagraph { para_index }
+                        | PageItem::PartialParagraph { para_index, .. }
+                        if *para_index == para_idx))
+                    && styles
+                        .para_styles
+                        .get(input.source.paragraph.para_shape_id as usize)
+                        .is_some_and(|style| {
+                            crate::renderer::inline_flow::inline_plan_accepts_head(input.source.paragraph, style)
+                        })
+                    // 빈 앵커 특례(줄 조각 `empty_anchor_line_stays`)가 서면 host 줄은 첫 조각 쪽의 줄 상자 위끝에 폭 0 으로
+                    // 이미 확정됐고 개체 아래로 밀리지 않는다(한/글 2022 값 tables20(_resaved) 문단 31: 1쪽 59400 폭 0, 32 = 끝 조각 아래
+                    // 6500). 그때는 끝 조각 뒤에 host 줄이 없다 — 틀 길에 맡기지 않는다(옛 길이 그 꼴을 낸다). 막는 개체가 하나가 아니면
+                    // ( — r6b3 문단 51 표 + 그림) 줄은 개체 아래로 밀린다(11859).
+                    && !crate::renderer::line_pieces::empty_anchor_line_stays(
+                        input.source.paragraph,
+                        Some(ctrl_idx),
+                        styles,
+                        crate::renderer::line_pieces::AnchorList::Other,
+                    )
+                    // 틀 길이 이 문단의 글줄을 지을 수 있는가(줄 상자·채움이 받는 문단인가) — 확정하지 않고 계획만 지어 본다. 못 지으면
+                    // 옛 길 그대로(고리 끝에서 다른 값으로 메우지 않는다 — k9eb-7 mwy9ont·mwybxih 넘김 4건).
+                    && {
+                        // 지어 보기만 하는 계획의 결정 기록은 버린다(확정할 때 다시 남는다).
+                        let trace_len = crate::renderer::layout_trace_log::len();
+                        let planned = match self.place_object_host_text_with_storage(
+                            st,
+                            para_idx,
+                            input.source.paragraph,
+                            styles,
+                            std::slice::from_ref(mt),
+                            crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(input.source.paragraphs_all),
+                            false,
+                            &crate::storage::Unbounded,
+                        ) {
+                            Ok(end) => end.is_some(),
+                            Err(never) => match never {},
+                        };
+                        crate::renderer::layout_trace_log::truncate(trace_len);
+                        planned
+                    };
+                if frame_host_line {
+                    // 차지 상자 = 조각 + 바깥 아래 여백 전부(occupied_box — 바깥 여백은 상자에 든다; `occupied` 가 이미 소비한 몫 밖의 나머지
+                    // `terminal_flow_outer_bottom` 을 더함 — k9eb-9 mwoip 문단 1213: host 줄이 여백만큼 위, 한/글 4448).
+                    let column_width = st.inline_flow_column().width;
+                    let occupied_box = occupied + terminal_flow_outer_bottom;
+                    st.register_topbottom_table_fragment(
+                        para_idx,
+                        ctrl_idx,
+                        table,
+                        0.0,
+                        st.current_height,
+                        column_width,
+                        occupied_box,
+                    );
+                    st.advance_flow_by(occupied_box);
+                    flow_after_terminal_advance = st.current_height;
+                }
+                let sibling_gap = (siblings_emitted && !frame_host_line)
                     .then(|| st.table_flow_successor(para_idx, input.source.paragraphs_all))
                     .flatten()
                     .and_then(|(_, next)| {
@@ -1301,7 +1482,7 @@ impl TypesetEngine {
                         )
                     });
                 terminal_successor_gap = sibling_gap.or_else(|| {
-                    is_continuation
+                    (is_continuation && !frame_host_line)
                         .then(|| st.table_flow_successor(para_idx, input.source.paragraphs_all))
                         .flatten()
                         .and_then(|(_, next)| {
@@ -1317,6 +1498,7 @@ impl TypesetEngine {
                 });
                 let terminal_spacing = terminal_successor_gap
                     .unwrap_or(host_spacing_after_only + terminal_host_spacing);
+                if !frame_host_line {
                 st.advance_flow_by(occupied + terminal_spacing);
                 // [#8468] host 글줄은 조각 하단 + 바깥 아래 여백에 놓인다. 다음 문단과의
                 // 종료 간격은 그 글줄 뒤의 흐름이라 첫 줄의 앞 간격에 넣지 않는다(전진량은 같다).
@@ -1353,13 +1535,21 @@ impl TypesetEngine {
                 };
                 flow_after_terminal_advance = st.current_height;
                 self.consume_stored_terminal_empty_line_gap(st, &input, is_continuation);
+                }
+                st.set_frame_host_line_owed(para_idx, frame_host_line);
             }
+            let flow_before_commit = st.current_height;
             commit_fragment(
                 st,
                 caption_extra + partial_height + bottom_caption_extra,
                 true,
                 terminal_successor_gap,
             );
+            // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 틀 길이 host 줄을 지을 문단은 조각 맞춤(`commit_fragment` 의 문단 아래 간격 더하기)도
+            // 하지 않는다 — 아래 간격은 host 줄 기록 뒤 한 번(들머리).
+            if st.frame_host_line_owed(para_idx) {
+                st.align_flow_to(flow_before_commit);
+            }
             if whole_computed_host_after {
                 // [hwpx-cowork] 표 프레임 확정 뒤에 방출해 commit이 줄 전진을 지우지
                 // 않게 한다. 바깥 아래 여백은 위 terminal_occupancy가 이미 소비했다.
@@ -1374,6 +1564,7 @@ impl TypesetEngine {
             // flow cursor and must not erase this independently owned host line.
             // An authenticated successor gap already closes the complete flow.
             if is_continuation && input.prepared.computed_host_tail.is_none()
+                && !st.frame_host_line_owed(para_idx)
                 && terminal_successor_gap.is_none()
                 && !crate::renderer::float_placement::para_has_real_text(input.source.paragraph)
             {
@@ -1390,7 +1581,7 @@ impl TypesetEngine {
             }
             // [#7677] 쪽을 넘겨 온 표의 마지막 조각 뒤 host 글줄은 여기서 흐름에 예약한다 —
             // 흐름은 방금 조각 하단 + 바깥 아래 여백에 섰다(한/글이 그 줄을 두는 자리).
-            if is_continuation && input.prepared.computed_host_tail.is_none() {
+            if is_continuation && input.prepared.computed_host_tail.is_none() && !st.frame_host_line_owed(para_idx) {
                 if flow_after_terminal_advance.is_finite() {
                     terminal_host_push +=
                         (st.current_height - flow_after_terminal_advance).max(0.0);
@@ -1407,7 +1598,7 @@ impl TypesetEngine {
                 );
                 // [hwpx-cowork] 2026-11-09 K4: fork 규칙 복원 — 공백뿐인 host·저장 줄 없는 host 의 앵커 줄(과 글줄)도
                 // 끝 조각 뒤(아래 바깥 여백 다음)에 온다(`split_rowbreak_host_text_after_px`, 회귀 20261103 B·20261104 W 본문
-                // tbl straddle: 앵커 줄 = 끝 조각 끝 + 아래 여백, 다음 문단 +1980). 0.9.0 의 보이는 글 host 경로(#7677)가
+                // tbl straddle: 앵커 줄 = 끝 조각 끝 + 아래 여백, 다음 문단 +1980). 0.9.0 의 보이는 글 host 경로가
                 // 받지 않은 host 만 — 저장 후속 간격(`terminal_successor_gap`)이 흐름을 닫았거나 앞에서 이미 놓은 줄은 건드리지 않는다.
                 // 그리기(`layout.rs` 끝 조각 지연 host 글)도 같은 술어를 쓴다.
                 if !visible_host_emitted
@@ -1512,6 +1703,38 @@ impl TypesetEngine {
                     }
                 }
             }
+            if matches!(
+                yield_mode,
+                Some(QueuedTableContinuationMode::TopBottomBand | QueuedTableContinuationMode::DeferredTableBreak)
+            ) {
+                let frag_body_top = fragment_placement.map_or(
+                    flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                    |p| p.table_top,
+                );
+                self.finalize_topbottom_band_fragment(
+                    st,
+                    &input,
+                    yield_mode,
+                    flow_before_emit,
+                    frag_body_top,
+                    partial_height,
+                    is_continuation,
+                );
+            }
+            if yield_mode == Some(QueuedTableContinuationMode::SideWrapSquare) {
+                let frag_body_top = fragment_placement.map_or(
+                    flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                    |p| p.table_top,
+                );
+                self.finalize_side_wrap_square_fragment(
+                    st,
+                    &input,
+                    flow_before_emit,
+                    frag_body_top,
+                    partial_height,
+                    is_continuation,
+                );
+            }
             continuation.finish(row_count, true);
             return TableContinuationIteration::Complete;
         }
@@ -1519,7 +1742,9 @@ impl TypesetEngine {
         // 최종 행의 컷이 모든 가시 유닛을 소비했다면 다음 조각은 없다.
         // 컷을 지우면 원래 행 높이가 복원되므로 그리기 컷은 그대로 보존하고,
         // 빈 후속 페이지를 할당하기 전에 이어받기만 종료한다.
-        let terminal_cut_consumed = input.closes_terminal_content_cut(
+        // [hwpx-cowork]. 내용이 끝나도 다음 저장 원점이 차지하는 물리 행은 남는다.
+        let terminal_cut_consumed = budget.terminal_row_band.is_none_or(|band| band.remaining.is_none())
+            && input.closes_terminal_content_cut(
             end_row,
             split_end_limit,
             &split_end_cut,
@@ -1617,9 +1842,8 @@ impl TypesetEngine {
         // 내용 컷을 넘는 셀과 뒤 행까지 이어지는 물리 걸침은 다르다.
         // 같은 공통 경계에 빈 컷을 질의하면 내용 컷 없이도 뒤 행이 남는지 알 수 있다.
         // 뒤 행이 없는 내부 컷의 허용만으로 빈 종료 띠까지 소유했다고 판정하지 않는다.
-        let span_has_following_rows = row_geometry_table.cells.iter().any(|cell| {
-            cell.row_span > 1
-                && crate::renderer::layout::cell_crosses_fragment_end(cell, end_row, &[])
+        let span_has_following_rows = layout_engine.spanning_cells(row_geometry_table).any(|cell| {
+            crate::renderer::layout::cell_crosses_fragment_end(cell, end_row, &[]) // [hwpx-cowork]
         });
         let plain_paragraph_cut = split_end_limit > 0.0
             && end_row > cursor_row
@@ -1667,9 +1891,8 @@ impl TypesetEngine {
             && table_footnotes.is_empty()
             && !st.profile.session_edited()
             && mt.allows_row_break_split()
-            && (row_geometry_table.cells.iter().any(|cell| {
-                cell.row_span > 1
-                    && crate::renderer::layout::cell_crosses_fragment_end(
+            && (layout_engine.spanning_cells(row_geometry_table).any(|cell| {
+                crate::renderer::layout::cell_crosses_fragment_end( // [hwpx-cowork]
                         cell,
                         end_row,
                         &split_end_cut,
@@ -1926,7 +2149,15 @@ impl TypesetEngine {
                         end_row - 1,
                         &accepted_straddle_cells,
                         styles,
-                    )));
+                    )))
+            // [hwpx-cowork] 2026-12-01 419 — 행 하나 칸 조판 + 행·조각 아래끝 확정: 이 끝 행에서 끝나는 병합 칸이 유닛을 남겼으면 끝 행은
+            // 행 안에서 이어진다(일반 칸이 모두 끝났어도) — 다 담은 컷이 아니다(`ending_span_leaves_units`).
+            && !layout_engine.ending_span_leaves_units(
+                row_geometry_table,
+                end_row,
+                &accepted_straddle_cells,
+                styles,
+            );
         let complete_source_row_frame = split_block_start.is_none()
             && split_end_cut.is_empty()
             && split_end_limit <= 0.0
@@ -1995,7 +2226,8 @@ impl TypesetEngine {
             && (partial_height - hwpunit_to_px(table.common.height as i32, self.dpi)).abs()
                 <= hwpunit_to_px(1, self.dpi)
                     + f64::EPSILON * partial_height.abs().max(1.0) * (row_count + 1) as f64;
-        st.append_item(PageItem::PartialTable {
+        // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 조각 항목을 먼저 만들어 그 항목에서 조각 기록(행·칸 조각)을 옮겨 적고 단에 넣는다(값·차례 그대로).
+        let item = PageItem::PartialTable {
             para_index: para_idx,
             control_index: ctrl_idx,
             start_row: cursor_row,
@@ -2011,7 +2243,7 @@ impl TypesetEngine {
             // 그리는 끝 행 상자는 닫는 선으로 줄인 값이다(원장 값 − 줄인 몫).
             end_row_height_override: end_row_height_override
                 .map(|height| height - ledger_end_row_trim),
-            start_row_height_override,
+            start_row_height_override: item_start_row_height_override,
             straddle_row_relief: straddle_row_relief.clone(),
             straddle_page_bands: accepted_straddle_cells.clone(),
             fragment_row_heights: fragment_rows.clone(),
@@ -2026,7 +2258,33 @@ impl TypesetEngine {
                 || (is_continuation && stored_complete_extent.is_some())
                 || span_band_owns_end_row
                 || completed_empty_row_frame,
+        };
+        record_table_fragment(
+            st,
+            table,
+            row_geometry_table,
+            &mt.row_heights,
+            layout_engine,
+            styles,
+            para_idx,
+            ctrl_idx,
+            cursor_row..end_row,
+            &item,
+            record_fragment_top(fragment_placement, st.current_height + host_before_overhead + vert_offset_overhead)
+                + caption_extra,
+            partial_height,
+            self.dpi,
+        );
+        // [hwpx-cowork] 2026-11-30 K9e B-split: 방금 남긴 표 조각 기록(행 기록 R)에서 끝 행의 이 조각 몫(HU)을 읽어 둔다. 상태의 표 조각 기록
+        // (`table_fragments`)은 표마다 마지막 조각 하나만 두고, 이 조각이 단을 채우면 아래 셈 전에 단이 닫혀 그 기록이 쪽 배치 기록으로 옮겨가
+        // 상태에서 사라진다(그 뒤의 쪽 배치 기록은 이 흐름에서 표·조각으로 되짚을 자리가 없다) — 그래서 기록을 남긴 바로 여기서 읽는다.
+        let recorded_end_row_hu = end_row.checked_sub(1).and_then(|row| {
+            st.table_fragments
+                .get(&(para_idx, ctrl_idx))
+                .and_then(|record| record.rows.iter().rev().find(|r| usize::from(r.row) == row))
+                .map(|r| r.height_hu)
         });
+        st.append_item(item);
         // 저장 호스트 원점이 없는 조각은 흐름 좌표로 같은 상자를 잰다 — 위는 흐름 커서 +
         // 호스트·세로 오프셋, 아래는 비끝 조각 상자 바닥(7062 2~9쪽 996.49 ↔ 정본 996.43).
         // 첫 조각의 위는 흐름 커서가 아니라 호스트의 저장 vpos 다 — 렌더러가 그 자리에 칠하고,
@@ -2123,6 +2381,38 @@ impl TypesetEngine {
                 true,
                 terminal_successor_gap,
             );
+            if matches!(
+                yield_mode,
+                Some(QueuedTableContinuationMode::TopBottomBand | QueuedTableContinuationMode::DeferredTableBreak)
+            ) {
+                let frag_body_top = fragment_placement.map_or(
+                    flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                    |p| p.table_top,
+                );
+                self.finalize_topbottom_band_fragment(
+                    st,
+                    &input,
+                    yield_mode,
+                    flow_before_emit,
+                    frag_body_top,
+                    partial_height,
+                    is_continuation,
+                );
+            }
+            if yield_mode == Some(QueuedTableContinuationMode::SideWrapSquare) {
+                let frag_body_top = fragment_placement.map_or(
+                    flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                    |p| p.table_top,
+                );
+                self.finalize_side_wrap_square_fragment(
+                    st,
+                    &input,
+                    flow_before_emit,
+                    frag_body_top,
+                    partial_height,
+                    is_continuation,
+                );
+            }
             continuation.finish(row_count, true);
             return TableContinuationIteration::Complete;
         }
@@ -2239,7 +2529,9 @@ impl TypesetEngine {
             && !first_fragment_blank_band
             && !input.prepared.host_line_trails_table
             && !flow_successor_pending;
-        if !defer_terminal_advance {
+        // [hwpx-cowork] 2026-11-27 G2: 다음 쪽(단) 대기열 모드이면 여기서 단/쪽을 넘기지 않고
+        // 현재 단/쪽 흐름을 유지한 채 뒤 조각만 대기열에 맡긴다(다음 쪽 대기열).
+        if yield_mode.is_none() && !defer_terminal_advance {
             st.advance_column_or_new_page();
         }
 
@@ -2336,7 +2628,7 @@ impl TypesetEngine {
         // 이 조각 경계를 넘어 물리 공간을 소유한다.
         // 일반 칸의 독립 최소와 걸침 칸의 누적 공간은 각 장부가 소유한다.
         // 내용을 소진했다는 이유로 어느 쪽의 잔여 밴드도 없애지 않는다.
-        let crossing_span_owns_tail = table.cells.iter().any(|cell| {
+        let crossing_span_owns_tail = layout_engine.spanning_cells(table).any(|cell| { // [hwpx-cowork] 경계를 덮는 칸은 두 행 이상
             (cell.row as usize) < end_row
                 && cell.row as usize + (cell.row_span as usize).max(1) > end_row
         });
@@ -2519,7 +2811,7 @@ impl TypesetEngine {
                         self.dpi,
                     ))
                 .min(full);
-                // [hwpx-cowork] 2026-11-10 S1: 종전에는 칸 유닛 원장이 다루지 않던 떠 있는 자리차지 수식(`unmodeled_float`)이
+                // [hwpx-cowork] 2026-11-10: 종전에는 칸 유닛 원장이 다루지 않던 떠 있는 자리차지 수식(`unmodeled_float`)이
                 // 있으면 쪽 상자 규칙을 껐다. 이제 수식도 그림·도형과 같은 칸 흐름 띠(`float_placement::cell_flow_object_common`,
                 // 미룰 수 있는 띠·칸 밖 판정 포함)라 같은 쪽 상자 규칙을 쓴다(한/글 2022 splitCell equation = 같은 자리 그림 31426).
                 let used = if end_row_height_override.is_none() && row == cursor_row {
@@ -2570,7 +2862,8 @@ impl TypesetEngine {
                         ))
                 { return None; }
                 let first = end_row_height_override?;
-                let raw = *table.get_raw_row_heights().get(end_row.checked_sub(1)?)?;
+                // [hwpx-cowork] 같은 원본에서 구한 행 높이를 그 조각의 끝 행으로 읽는다.
+                let raw = *layout_engine.indexed_raw_row_heights(table).get(end_row.checked_sub(1)?)?;
                 let remaining = hwpunit_to_px(raw as i32, self.dpi) - first;
                 // 줄간격 트림이 만든 빈 밴드를 넘길 때, 넘겨받는 행 상자는 이 컷에서 갈린 칸의 남은 내용을 담아야 한다. 아직 시작하지
                 // 않은 칸(컷 0)은 저장 행 높이가 소유한다. 저장 행 − 첫 프레임이 갈린 칸의 남은
@@ -2723,36 +3016,30 @@ impl TypesetEngine {
             // 263.3px). 선언이 행 합과 같으면 행 자신의 선언으로 잰다(1613000 143·144쪽 행 121–122 칸
             // 2564HU = 1282 × 2).
             let row_declared_hu = |r: usize| {
-                table
-                    .cells
-                    .iter()
-                    .filter(|cell| usize::from(cell.row) == r && cell.row_span == 1)
+                // [hwpx-cowork] 놓는 행에서 닫히는 칸과 그 선언 높이만 읽는다.
+                layout_engine.cells_starting_on_row(table, r)
+                    .filter(|cell| cell.row_span == 1)
                     .filter(|cell| cell.height <= i32::MAX as u32)
                     .map(|cell| u64::from(cell.height))
                     .max()
                     .unwrap_or(0)
             };
-            let span_ends_on_row = table.cells.iter().any(|cell| {
-                cell.row_span > 1
-                    && usize::from(cell.row) + usize::from(cell.row_span) == row + 1
+            let span_ends_on_row = layout_engine.spanning_cells(table).any(|cell| {
+                usize::from(cell.row) + usize::from(cell.row_span) == row + 1
                     && u64::from(cell.height)
                         > (usize::from(cell.row)..=row).map(row_declared_hu).sum::<u64>()
             });
             // 개체를 담은 칸의 행은 공통 계획 높이를 그대로 쓴다 — 개체 높이는 칸 선언 밖에서 자라고
             // 그 남은 몫은 내용 측정이 따로 잰다(86712 27·28쪽 행 27: 칸 선언 5.9px, 개체 글상자 칸).
-            let row_cells_are_plain_text = table
-                .cells
-                .iter()
-                .filter(|cell| usize::from(cell.row) == row && cell.row_span == 1)
+            let row_cells_are_plain_text = layout_engine.cells_starting_on_row(table, row)
+                .filter(|cell| cell.row_span == 1)
                 .all(|cell| cell.paragraphs.iter().all(|para| para.controls.is_empty()));
             let row_cell_declared = (split_end_limit > 0.0
                 && !span_ends_on_row
                 && row_cells_are_plain_text)
                 .then(|| {
-                    table
-                        .cells
-                        .iter()
-                        .filter(|cell| usize::from(cell.row) == row && cell.row_span == 1)
+                    layout_engine.cells_starting_on_row(table, row)
+                        .filter(|cell| cell.row_span == 1)
                         .filter(|cell| cell.height <= i32::MAX as u32)
                         .map(|cell| hwpunit_to_px(cell.height as i32, self.dpi))
                         .reduce(f64::max)
@@ -2769,7 +3056,7 @@ impl TypesetEngine {
                 return None;
             }
             let full = carried.or(row_cell_declared).or(resolved).or_else(|| {
-                let declared = *table.get_raw_row_heights().get(row)?;
+                let declared = *layout_engine.indexed_raw_row_heights(table).get(row)?;
                 (declared <= i32::MAX as u32)
                     .then(|| hwpunit_to_px(declared as i32, self.dpi))
             })?;
@@ -2823,7 +3110,82 @@ impl TypesetEngine {
             (Some(ordinary), Some(spanning)) => Some(ordinary.max(spanning)),
             (ordinary, spanning) => ordinary.or(spanning),
         };
-        if defer_terminal_advance && next_start_row_height_override.is_some() {
+        // [hwpx-cowork]. 재열기한 6261HU 첫 조각은 나머지 4121HU만 예약한다.
+        let next_start_row_height_override = budget.terminal_row_band
+            .map_or(next_start_row_height_override, |band| band.remaining);
+        // [hwpx-cowork] 2026-11-30 K9e B-split — 행 하나 칸 조판 + 행·조각 아래끝 확정: 쪽 끝에서 행 안을 자른 일반 행(블록 아님)은 다음 조각에서
+        // 행 높이 H(그 행에서 시작하는 한 행짜리 칸 선언 높이의 최댓값) − 앞 조각들의 그 행 몫(표 조각 기록 rows[].height_hu)
+        // 만큼 차지한다 — 남은 내용보다 작으면 내용. 한/글 2022 행 기록(k9eb/hooks/layout-ref-oracle-rows.js): 사용자 문서 사본 mwmovzmt
+        // 구역 3 표 276 행 8 = 칸 선언 6916 − 첫 몫 1363 = 5553(남은 내용 5462), 표 254 행 16 = 20860 − 5053 = 15807.
+        // 세로 병합 블록 안에서 자른 행(블록 컷)은 다음 조각의 시작 행 높이 지정이 블록 첫 행에 걸리므로(행 공간이 다름) 같은 몫(H − U)을
+        // 자른 행 자신에 싣는다(`block_cut_row_box` — 스캔의 이어받은 행 상자 `RowBlockQuery::carried_row_box` 가 그 행 높이 = max(내용, 몫)).
+        // [hwpx-cowork] 2026-12-01 K9e: 한/글 2022 행 기록 mwmovzmt 구역 3 표 276 — 행 7–8 병합 칸 블록, 첫 조각 행 8 = 1363, 다음 조각
+        // 행 8 = 5553 = 6916 − 1363(병합 칸도 5553), 엔진 종전 5453(남은 내용).
+        let cut_row_continues = !next_cut.is_empty()
+            && !complete_physical_end_cut // [엔진] 내용을 다 담은 컷(빈 꼬리)은 옛 갈래가 맡음
+            && end_row > cursor_row
+            && !table.common.treat_as_char;
+        let split_row_continues = cut_row_continues
+            && split_block_start.is_none(); // [엔진] 블록 컷의 시작 행 지정은 블록 첫 행에 걸림(행 공간 다름) — 블록 컷은 아래 `block_cut_row_box`
+        let split_row_consumed = cut_row_continues
+            .then(|| {
+                let row = end_row - 1;
+                let this_share = hwpunit_to_px(recorded_end_row_hu?, self.dpi);
+                let before = continuation
+                    .split_row_consumed
+                    .filter(|&(owner, _)| owner == row && !start_cut.is_empty())
+                    .map_or(0.0, |(_, consumed)| consumed);
+                Some((row, before + this_share))
+            })
+            .flatten();
+        // [hwpx-cowork] 2026-12-01 K9e — 행 하나 칸 조판(블록 컷): 다음 조각에서 자른 행의 높이 = max(H − 앞 몫, 남은 내용) — 지정 자리는 그 행.
+        let declared_row_height = |row: usize| {
+            layout_engine
+                .cells_starting_on_row(table, row)
+                .filter(|cell| cell.row_span == 1 && cell.height <= i32::MAX as u32)
+                .map(|cell| hwpunit_to_px(cell.height as i32, self.dpi))
+                .fold(0.0, f64::max)
+        };
+        let block_cut_row_box = split_row_consumed
+            .filter(|_| split_block_start.is_some())
+            .map(|(row, consumed)| (row, declared_row_height(row) - consumed))
+            .filter(|&(_, tail)| crate::renderer::px_to_hwpunit(tail, self.dpi) > 0);
+        let split_row_consumed_ordinary = split_row_consumed.filter(|_| split_row_continues);
+        let next_start_row_height_override = match split_row_consumed_ordinary {
+            Some((row, consumed)) => {
+                let declared = layout_engine
+                    .cells_starting_on_row(table, row)
+                    .filter(|cell| cell.row_span == 1 && cell.height <= i32::MAX as u32)
+                    .map(|cell| hwpunit_to_px(cell.height as i32, self.dpi))
+                    .fold(0.0, f64::max);
+                // H = 행 선언 높이(행 기록 하나 넣기 행 정보 — 칸 선언의 최댓값). 내용으로 잰 행 높이는 쓰지 않는다 — 내용 몫은 아래 `rest` 가 따로 본다
+                // (시험지 tables_cut-multi_mid 행 1: 선언 2000, 두 조각 55660 + 5560 = 한/글 내용, 측정 행 높이로 셈하면 +883 멀어짐).
+                let full = declared;
+                let rest = layout_engine.row_cut_content_height(table, row, &next_cut, &[], styles);
+                let tail = full - consumed;
+                // [행 하나 칸 조판] 다음 조각 높이 = max(H − 앞 몫, K) — 지정은 K 를 넘을 때만(남은 내용이 크면 스캔이 내용으로 잼)
+                // 비교는 HU 정수로(0.5px 여유는 19HU 차 — mwu2xx 표 254 쪽 65: H − U 15807 ↔ 남은 내용 15788 — 를 삼켰다).
+                (crate::renderer::px_to_hwpunit(tail, self.dpi) > crate::renderer::px_to_hwpunit(rest, self.dpi))
+                    .then_some(tail)
+            }
+            None => next_start_row_height_override,
+        };
+        // 블록 컷 첫 몫을 행 예산 끝까지 채운 조각(scan — 블록 끝 행 높이 지정)은 다음 조각에 시작 행 높이 지정을 넘기지 않는다: 블록 컷의 그 지정은
+        // 블록 첫 행에 걸려(행 공간이 다름) 이어진 몫을 두 번 세운다(mwmovzmt 표 254 쪽 65: 행 14 가 15791 + 행 16 15788).
+        // [엔진] 위 블록 채움과 짝 — 블록 컷의 시작 행 지정이 블록 첫 행에 걸리는 엔진 사정. 다른 갈래가 채운 조각의 지정은 그대로 둠.
+        let next_start_row_height_override = if block_first_share_filled {
+            None
+        } else {
+            next_start_row_height_override
+        };
+        continuation.split_row_consumed = split_row_consumed;
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::var_os("RHWP_DIAG_SPLIT_ROW").is_some() {
+            eprintln!(
+                "DIAG_SPLIT_ROW pi={para_idx} cursor={cursor_row} end={end_row} limit={split_end_limit:.1} block={split_block_start:?} complete={complete_physical_end_cut} continues={split_row_continues} consumed={split_row_consumed:?} rec={recorded_end_row_hu:?} override={next_start_row_height_override:?}"
+            );
+        }
+        if yield_mode.is_none() && defer_terminal_advance && next_start_row_height_override.is_some() {
             st.advance_column_or_new_page();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2862,7 +3224,10 @@ impl TypesetEngine {
             next_source_cut,
             has_intra_row_tail,
         );
+        // [hwpx-cowork]. 저장된 잔여 높이의 소유권은 바로 다음 조각에만 전달한다.
+        continuation.retains_stored_terminal_band = budget.terminal_row_band.is_some_and(|b| b.remaining.is_some());
         continuation.start_row_height_override = next_start_row_height_override;
+        continuation.block_cut_row_box = block_cut_row_box;
         continuation.stored_reset_band_row_box = span_band_row_box;
         if let Some(((_, row, cut, height), _)) = stored_rowspan_frame {
             continuation.row = row;
@@ -2871,7 +3236,175 @@ impl TypesetEngine {
             continuation.start_row_height_override = Some(height);
         }
 
-        TableContinuationIteration::Emitted
+        if matches!(
+                yield_mode,
+                Some(QueuedTableContinuationMode::TopBottomBand | QueuedTableContinuationMode::DeferredTableBreak)
+            ) {
+            let frag_body_top = fragment_placement.map_or(
+                flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                |p| p.table_top,
+            );
+            self.finalize_topbottom_band_fragment(
+                st,
+                &input,
+                yield_mode,
+                flow_before_emit,
+                frag_body_top,
+                partial_height,
+                is_continuation,
+            );
+        }
+        if yield_mode == Some(QueuedTableContinuationMode::SideWrapSquare) {
+            let frag_body_top = fragment_placement.map_or(
+                flow_before_emit + host_before_overhead + vert_offset_overhead + caption_extra,
+                |p| p.table_top,
+            );
+            self.finalize_side_wrap_square_fragment(
+                st,
+                &input,
+                flow_before_emit,
+                frag_body_top,
+                partial_height,
+                is_continuation,
+            );
+        }
+
+        // [hwpx-cowork] 마지막 행이 물리 컷에서 끝나 빈 꼬리를 흡수하면 별도의
+        // 마지막 표 조각이 없다. 아직 방출하지 않은 뒤 글줄은 이 자리에서 이어야 한다.
+        // 한/글 2022의 본문·표 실문서에서 쪽 경계의 표 뒤 21자가 이 경로로 빠졌다.
+        let host = input.source.paragraph;
+        if yield_mode != Some(QueuedTableContinuationMode::SideWrapSquare)
+            && continuation.row >= row_count
+            && input.prepared.computed_host_tail.is_none()
+            && crate::renderer::para_has_no_stored_line_segs(host)
+            && crate::renderer::float_placement::para_has_real_text(host)
+            && matches!(host.controls.as_slice(), [crate::model::control::Control::Table(_)])
+            && !st.pre_emitted_host_paras.contains(&para_idx)
+        {
+            if let Some((margin, _)) = crate::renderer::float_placement::split_rowbreak_host_text_after_px(
+                host, table, ctrl_idx, self.dpi,
+            ) {
+                let margin = if st.current_items.is_empty() { 0.0 } else { margin };
+                self.emit_synthetic_host_lines_after_table(st, para_idx, host, margin);
+                if let Some(style) = styles.para_styles.get(host.para_shape_id as usize) {
+                    st.advance_flow_by(style.spacing_after);
+                }
+                st.record_stored_paragraph_flow_end(para_idx, st.current_height);
+            }
+        }
+
+        if yield_mode.is_some() {
+            TableContinuationIteration::Yielded
+        } else {
+            TableContinuationIteration::Emitted
+        }
+    }
+
+    ///
+    /// 배치 목록에 올린다. 첫 조각은 흐름 커서를 조각 전 자리 + 앵커 줄(앞 간격·줄·아래 간격)로 둔다 — 뒤 문단 줄이 띠 위 자리에 들고,
+    /// 띠에 걸린 줄부터 띠 아래(띠가 단 끝까지면 다음 쪽 — 대기열의 다음 조각 아래). 뒤 조각은 단 위끝에서 시작하므로 흐름은 조각 아래 그대로.
+    /// 통째로 미룬 표(`DeferredTableBreak`)의 조각도 자리차지면 띠를 올린다 — 같은 단에서 뒤에 꺼내는 대기 표의 겹침 피하기(—
+    ///
+    fn finalize_topbottom_band_fragment(
+        &self,
+        st: &mut TypesetState,
+        input: &FragmentInput<'_>,
+        yield_mode: Option<QueuedTableContinuationMode>,
+        flow_before_emit: f64,
+        frag_body_top: f64,
+        frag_body_height: f64,
+        is_continuation: bool,
+    ) {
+        let para_idx = input.source.para_index;
+        if input.source.table.layout_text_wrap() != crate::model::shape::TextWrap::TopAndBottom {
+            return;
+        }
+        st.register_topbottom_table_fragment_band(
+            para_idx,
+            input.source.control_index,
+            input.source.paragraph,
+            input.source.table,
+            input.source.styles,
+            frag_body_top,
+            frag_body_height,
+        );
+        if !is_continuation && yield_mode == Some(QueuedTableContinuationMode::TopBottomBand) {
+            st.align_flow_to(flow_before_emit);
+            st.advance_flow_by(input.prepared.side_wrap_host_advance);
+            st.mark_pre_emitted_host(para_idx);
+            st.record_stored_paragraph_flow_end(para_idx, st.current_height);
+        }
+    }
+
+    /// [hwpx-cowork] 2026-11-27 G2: 옆 조각 남는 어울림(SQUARE) 표 조각을 현재 단/쪽 배치 목록에
+    /// 올리고 흐름 커서를 조각 시작 위치로 되돌려, 같은 단/쪽의 앵커 줄과 뒤 문단이 조각 옆으로
+    /// 흐르게 한다(다음 쪽 대기열, 한/글 2022 실측 B 본문·다단 32사례 · C1~C4).
+    fn finalize_side_wrap_square_fragment(
+        &self,
+        st: &mut TypesetState,
+        input: &FragmentInput<'_>,
+        flow_before_emit: f64,
+        frag_body_top: f64,
+        frag_body_height: f64,
+        is_continuation: bool,
+    ) {
+        let para_idx = input.source.para_index;
+        let ctrl_idx = input.source.control_index;
+        let para = input.source.paragraph;
+        let table = input.source.table;
+        let styles = input.source.styles;
+        st.register_square_table_fragment_exclusion(
+            para_idx,
+            ctrl_idx,
+            para,
+            table,
+            styles,
+            frag_body_top,
+            frag_body_height,
+        );
+        st.align_flow_to(flow_before_emit);
+        if !is_continuation {
+            let mut text_para = para.clone();
+            text_para.controls.clear();
+            text_para.line_segs.clear();
+            let emitted_text = if !text_para.text.trim().is_empty() {
+                let mut inline_input = st.inline_flow_input(flow_before_emit, true);
+                inline_input.line_grid =
+                    crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(
+                        input.source.paragraphs_all,
+                    );
+                match crate::renderer::typeset::inline_flow::plan::build_plan_with_storage(
+                    inline_input,
+                    &text_para,
+                    para_idx,
+                    styles,
+                    &[],
+                    self.dpi,
+                    &crate::storage::Unbounded,
+                ) {
+                    Ok(Some(plan)) => {
+                        match st.commit_inline_flow_with_storage(
+                            para_idx,
+                            &text_para,
+                            plan,
+                            &crate::storage::Unbounded,
+                        ) {
+                            Ok(()) => true,
+                            Err(never) => match never {},
+                        }
+                    }
+                    Ok(None) => false,
+                    Err(never) => match never {},
+                }
+            } else {
+                false
+            };
+            if !emitted_text {
+                st.advance_flow_by(input.prepared.side_wrap_host_advance);
+            }
+            st.mark_pre_emitted_host(para_idx);
+            st.record_stored_paragraph_flow_end(para_idx, st.current_height);
+        }
     }
 
     /// 다음 실제 흐름 문단이 증언한 마지막 표 여백만 수용한다.
@@ -2957,4 +3490,69 @@ impl TypesetEngine {
         st.advance_flow_by(gap);
         st.record_stored_paragraph_flow_end(input.source.para_index, st.current_height);
     }
+}
+
+/// [hwpx-cowork] 2026-11-27 R8T7: 기록 위끝은 이 조각의 배치 원점(개체 크기·자리 자리 — 예산·그리기가 쓰는 `fragment_placement.table_top`)이
+/// 있으면 그것, 없으면 흐름 + host 간격 + 오프셋.
+fn record_fragment_top(
+    placement: Option<crate::renderer::float_placement::ParagraphFloatPlacement>,
+    flow_top: f64,
+) -> f64 {
+    placement.map_or(flow_top, |placement| placement.table_top)
+}
+
+/// [hwpx-cowork] 2026-11-26 R7A: 표 조각 기록(표 배치 기록 — 쪽 나눔이 쓰고 그리기는 읽기만,
+/// 조각 크기 포함). 쪽 나눔이 이 조각에 정한 표 본체 위끝(단 상대 px)·높이(px)를
+/// 쪽 절대 HU 로 남긴다 — 그리기(`layout_table`·`layout_partial_table`)가 견준다(`page_placement_list::table_fragment_check`).
+/// [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 같은 기록에 그 조각의 행 기록 R·칸 조각 Q 를 싣는다 — 단에 넣을 조각 항목(`item`)에서 옮겨 적고
+/// (`piece/records.rs fragment_record`, 읽기만), 이 기록이 쪽 배치 기록(`PlacementRecord.fragment`)으로 그리기까지 간다.
+/// `row_geometry`·`measured_rows` = 측정이 펼친 행 공간 표와 그 측정 행 높이(px).
+#[allow(clippy::too_many_arguments)]
+fn record_table_fragment(
+    st: &mut TypesetState,
+    table: &crate::model::table::Table,
+    row_geometry: &crate::model::table::Table,
+    measured_rows: &[f64],
+    layout_engine: &crate::renderer::layout::LayoutEngine,
+    // [hwpx-cowork] 2026-11-28 칸 K10b: 칸 조각 사용 높이를 기록을 만들 때 세려고 글자 모양 표를 넘긴다.
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    para_idx: usize,
+    ctrl_idx: usize,
+    rows: std::ops::Range<usize>,
+    item: &PageItem,
+    top: f64,
+    height: f64,
+    dpi: f64,
+) {
+    let column = st.inline_flow_column();
+    let column_y = column.y;
+    // [hwpx-cowork] 2026-11-27 R8T7: 기록은 조각 상자( 조각 높이)다 — 쪽 끝까지 닿은 1×1 행 단위 쪽 조각은 그리기처럼
+    // 상자 아래를 본문 끝 − 바깥 아래 여백 − 100HU 에 둔다(`page_placement_list::table_fragment_record_height`, 흐름 몫은 그대로).
+    let height = crate::renderer::page_placement_list::table_fragment_record_height(
+        table,
+        top,
+        height,
+        column.height,
+        dpi,
+    );
+    // 조각 번호는 상태가 매긴다(`record_table_fragment` — 표마다 센 수). 칸 조각 번호도 같은 값이라 미리 읽어 둔다.
+    let index = st
+        .table_fragment_counts
+        .get(&(para_idx, ctrl_idx))
+        .copied()
+        .unwrap_or(0);
+    let record = crate::renderer::typeset::table_piece::records::fragment_record(
+        item,
+        table,
+        row_geometry,
+        measured_rows,
+        layout_engine,
+        styles,
+        rows,
+        index,
+        crate::renderer::px_to_hwpunit(column_y + top, dpi),
+        crate::renderer::px_to_hwpunit(height, dpi),
+        dpi,
+    );
+    st.record_table_fragment(para_idx, ctrl_idx, record);
 }

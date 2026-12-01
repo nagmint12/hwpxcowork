@@ -30,6 +30,9 @@ pub(in crate::renderer::typeset) struct FlowTableInput<'a> {
     pub composed_all: &'a [ComposedParagraph],
     pub ctrl_order: &'a [usize],
     pub order_pos: usize,
+    ///
+    /// 있으면 표 조각 블록 표 진입이 자기 띠 짚기·첫 조각 예산 셈 대신 이 값을 쓴다(소비는 표 조각 커밋). 없는 길은 지금대로.
+    pub split_decision: Option<super::object_place::SplitTableDecision>,
 }
 
 /// strict fit 경로의 선행 배타 영역 소비에 필요한 높이만 조회한다.
@@ -68,6 +71,9 @@ pub(in crate::renderer::typeset) fn place(
         composed_all,
         ctrl_order,
         order_pos,
+        // [hwpx-cowork] 2026-11-27 개체 조각 2b-2: 결정 값은 표 조각 소비 커밋이 블록 표 진입으로 넘긴다. 2026-11-28 K8: `table_piece` 의
+        // `decision` 자리로 넘김(1단계 `table_piece` 는 읽지 않음 — 결과 그대로).
+        split_decision,
     } = input;
     let mut break_after_current_table = false;
     let is_column_top = st.flow_table_column_top();
@@ -115,6 +121,8 @@ pub(in crate::renderer::typeset) fn place(
                 return false;
             }
         }
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.table.sequential_tac
+        st.trace_fallback(para_idx, "object.table.sequential_tac");
         engine.typeset_tac_table(
             st,
             para_idx,
@@ -154,23 +162,31 @@ pub(in crate::renderer::typeset) fn place(
         // Empty host para-float table placed by horizontal lane reservation.
     } else {
         let pages_before_block_table = st.flow_table_page_count();
-        engine.typeset_block_table(
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — table.table.block_entry
+        st.trace_fallback(para_idx, "table.table.block_entry");
+        // [hwpx-cowork] 2026-11-28 구조 정리 K8: 표 조각 들머리 `table_piece`(K5n)로 — 안에서 같은
+        // `typeset_block_table` 을 같은 값으로 부른다(결과 그대로). 개체 나뉘는 표 결정은 받을 자리에 그대로 넘긴다(1단계에서는 읽지 않음).
+        let _ = crate::renderer::typeset::table::piece::table_piece(
+            engine,
             st,
-            para_idx,
-            ctrl_idx,
-            para,
-            table,
-            &ft,
-            fmt,
-            mt,
-            styles,
-            issue2439_para_start_height,
-            // [Task #1860] 비지연 경로: para_start_height 가 곧 참 para_start.
-            issue2439_para_start_height,
-            is_first_placed,
-            is_last_placed,
-            paragraphs_all,
-            composed_all,
+            crate::renderer::typeset::table::piece::TablePieceInput {
+                para_idx,
+                ctrl_idx,
+                para,
+                table,
+                ft: &ft,
+                fmt,
+                mt,
+                styles,
+                para_start_height: issue2439_para_start_height,
+                // [Task #1860] 비지연 경로: para_start_height 가 곧 참 para_start.
+                budget_para_start_height: issue2439_para_start_height,
+                is_first_placed,
+                is_last_placed,
+                paragraphs_all,
+                composed_all,
+                decision: split_decision,
+            },
         );
         let deferred_query =
             super::deferred::CoanchoredTableQuery::new(para, fmt, engine.tac_flow_query());
@@ -190,6 +206,8 @@ pub(in crate::renderer::typeset) fn place(
                 para_start_height,
             );
             if !deferred.is_empty() {
+                // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.coanchored_table
+                st.trace_fallback(para_idx, "object.queue.coanchored_table");
                 st.enqueue_deferred_table_controls(deferred);
                 break_after_current_table = true;
             }

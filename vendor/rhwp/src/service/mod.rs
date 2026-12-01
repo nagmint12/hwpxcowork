@@ -119,6 +119,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn format_is_auto_detected_from_bytes_alone() {
         // 같은 문서의 두 형식이 확장자 없이 **바이트만으로** 갈려야 한다.
         let hwpx = std::fs::read(hwpx_sample()).expect("HWPX 샘플 읽기");

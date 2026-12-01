@@ -36,6 +36,7 @@ function paramText(xml, name) {
 function paragraphFields(sec, p) {
   const out = [];
   const ctrls = Section.fieldCtrls(p);
+  if (!ctrls.length) return out;
   const fc = Section.visibleChars(p, 'final');
   const finalAt = (pos) => { let n = 0; for (let i = 0; i < pos && i < p.chars.length; i++) if (!p.chars[i].del) n++; return n; };
   for (const a of ctrls) {

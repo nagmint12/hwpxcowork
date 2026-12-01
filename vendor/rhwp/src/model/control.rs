@@ -757,6 +757,11 @@ pub struct Field {
     pub field_type: FieldType,
     /// 필드 이름/명령 (누름틀: 안내문, 하이퍼링크: URL 등)
     pub command: String,
+    /// [hwpx-cowork] 2026-12-01 줄 시작 2: 결과 글이 빈 상호 참조(CROSSREF — 대상 표의 번호)를 한/글처럼 그리고 줄 채우기에
+    /// 넣을 표시 글. 파일·모델 글에는 넣지 않는다(직렬화하지 않음 — 편집기 내보내기가 사용자 고침으로 올리지 않게).
+    /// `parser::auto_numbers::resolve_crossref_displays` 가 개체 번호를 매긴 뒤 채운다.
+    #[serde(skip)]
+    pub layout_crossref_display: Option<String>,
     /// 속성 비트필드 (표 155)
     pub properties: u32,
     /// 기타 속성

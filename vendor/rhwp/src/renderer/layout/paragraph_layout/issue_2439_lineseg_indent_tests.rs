@@ -84,6 +84,7 @@ fn synthetic_lineseg_indent_tree() -> crate::renderer::render_tree::PageRenderTr
     ];
     let composed: Vec<_> = paragraphs.iter().map(compose_paragraph).collect();
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
         source_program_projection_slots: Default::default(),
@@ -117,12 +118,14 @@ fn synthetic_lineseg_indent_tree() -> crate::renderer::render_tree::PageRenderTr
         horizontal_shaping_context: None,
         supplemental_metrics: None,
         hangul2024_missing_glyphs: false,
+        flow_options: Default::default(), // [hwpx-cowork], HWP201X 대조군
         word_compat_target: false, // [hwpx-cowork] This fixture uses the default compatibility target.
     };
     let page_content = PageContent {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -142,6 +145,8 @@ fn synthetic_lineseg_indent_tree() -> crate::renderer::render_tree::PageRenderTr
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),

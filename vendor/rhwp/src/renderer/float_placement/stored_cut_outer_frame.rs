@@ -20,7 +20,7 @@ pub(crate) fn stored_hwpx_cut_owns_outer_frame(
         && table.common.flow_with_text
         && table.common.text_wrap == TextWrap::TopAndBottom
         && table.common.vert_rel_to == VertRelTo::Para
-        && table.common.vert_align == VertAlign::Top
+        && table.common.layout_vert_align() == VertAlign::Top
         && table.layout_page_break() == TablePageBreak::RowBreak
         && host.text.trim().is_empty()
         && !host.stored_text_partition_is_dirty()

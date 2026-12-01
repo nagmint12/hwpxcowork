@@ -9,6 +9,22 @@ const environment = () => ({ d: {}, s: { paragraphs: [], requests: [], proposals
 const ref = (moduleId, key = moduleId, extra = {}) => ({ key, moduleId, ...extra });
 const compose = (sourceId, modules, env = environment()) => buildComposedTutorialSteps({ sourceId, modules }, env);
 
+test('차례 안내는 즉시 적용과 사용자의 반영을 모두 기다리며, 승인 대기를 재요청으로 되돌리지 않는다', () => {
+  const env = environment();
+  env.ctx.rid3 = 12;
+  const r = { rid:12, status:'running' };
+  const p = { rid:12, pid:2, type:'toc', status:'pending' };
+  env.d.request = () => r; env.s.proposals = [p];
+  const step = buildReportFlow(env).find(x => x.title.startsWith('14.'));
+  assert.equal(step.press(),null);
+  r.status='done';
+  assert.equal(step.until(),false); assert.equal(step.lost(),null);
+  assert.equal(step.press(),'반영'); assert.match(step.text(),/\[반영\]/);
+  p.status='applied';
+  assert.equal(step.until(),true); assert.equal(step.press(),null);
+  env.s.proposals=[]; assert.equal(step.lost(),13);
+});
+
 test('보고서 수정 실습은 빈 지시를 채우고 직접 입력한 지시는 유지한다', () => {
   const env = environment(); env.s.composer = { phase: 'edit', instruction: '' };
   const step = buildReportFlow(env).find(step => step.title === '3. AI 에게 말하기');
@@ -69,7 +85,9 @@ test('보고서 선택 결과와 복구 위치는 안내나 다른 모듈을 끼
   const steps = compose('report', [ref('guide', 'intro-note', { title: '준비', text: '안내입니다.' }), ref('report-flow', 'first'), ref('report-flow', 'second')], env);
   for (const key of ['first', 'second']) {
     const pick = steps.find(step => step.moduleKey === key && step.title === '고칠 글 고르기');
-    assert.equal(pick.action, undefined); env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
+    // 2026-11-24: 원클릭 유도 보조([예시 문구 바로 선택하기])는 선택만 돕고 자동 전송·완료하지 않는다.
+    assert.equal(pick.action?.label, '예시 문구 바로 선택하기');
+    env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
     assert.equal(pick.until(), true);
     assert.equal(steps[steps.indexOf(pick) + 1].title, 'AI에게 맡기기');
     const lost = steps.find(step => step.moduleKey === key && step.title === 'AI에게 맡기기');
@@ -97,6 +115,10 @@ test('편집 명령은 복사 모듈 없이 시작할 수 있고 휴대폰에서
   const editing = compose('clipboard', [ref('editing-commands')], env);
   assert.equal(editing[1].title, '편집 명령을 위한 도구 막대');
   assert.ok(editing.some(step => step.title === '글자 모양 열기'));
+  const figure = editing.find(step => step.title === '그림·도형의 크기');
+  assert.equal(figure.centerCard, true);
+  assert.notEqual(figure.center, true, '카드는 가운데 두고 개체 속성 강조는 유지한다');
+  assert.equal(typeof figure.ring, 'function');
   assert.ok(!editing.some(step => step.title === '복사할 내용을 직접 선택하기'));
   const transfer = compose('clipboard', [ref('clipboard-transfer'), ref('guide', 'after', { title: '끝 안내', text: '완료 전 안내입니다.' })], environment());
   const mobile = compose('clipboard', [ref('clipboard-transfer'), ref('guide', 'after', { title: '끝 안내', text: '완료 전 안내입니다.' })], env);

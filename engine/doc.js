@@ -9,6 +9,7 @@ export { EngineError } from './errors.js';
 import { escapeText, escapeAttr, decodeEntities } from './xmlscan.js';
 import { scanTables, sectionTextWidth, sectionTextHeight, tableXml, stripCaptionNumber, isNumericCell, numericColumns } from './table.js';
 import { editTableXml, restoreTableXml } from './table-edit.js';
+import { captionPlacement, captionIn, isSideCaption, captionPlaceText, CAPTION_SIDES, CAPTION_ALIGNS, fitCaptionLastWidth, captionLastWidth } from './caption-place.js';
 import { imageInfo, scanPictures, pictureXml, PX, MM } from './picture.js';
 import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, pruneChartParts, syncSwitchCopies } from './chart-parts.js';
 import { SHAPE_TAGS, shapeProps, shapePrintText, shapeChange, shapeKey, pairShapes, patchShape, shapeName, shapeFlowsText } from './shapes.js';
@@ -18,6 +19,8 @@ import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, un
 export { validateFormatSpec } from './formatting.js';
 
 const SUBLIST_ATTRS = 'id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"';
+// 변경 추적 표식 요소의 여는 글(구역 글에 이 가운데 하나도 없으면 표식이 없다 — _noChangeMarks)
+const CHANGE_MARK_OPENS = ['<hp:insertBegin', '<hp:insertEnd', '<hp:deleteBegin', '<hp:deleteEnd'];
 
 import { masterTextAt, masterTextChanges, writeMasterText } from './master-text.js';
 
@@ -126,13 +129,18 @@ export class HwpxDoc {
     return ids.length;
   }
 
-  async save() {
+  /** 저장의 앞 단계(save·viewerBytes 공용): 지금 문서 상태를 컨테이너에 적는다 */
+  _syncContainer() {
     // [hwpx-cowork] 아무도 안 쓰는 차트 부분·차트 대체 OLE 를 거둔다(engine/chart-parts.js — 한/글 저장본처럼)
     pruneChartParts(this);
     // [hwpx-cowork] 2026-11-17 hp:switch 대체 갈래 캡션 사본을 첫 갈래 글에 맞춘다(engine/chart-parts.js — 최종본 글이 다를 때만)
     syncSwitchCopies(this);
     this.container.setText('Contents/header.xml', this.header.xml);
     this.sections.forEach((s, i) => this.container.setText(this.sectionNames[i], memoZorderFix(s.xml)));
+  }
+
+  async save() {
+    this._syncContainer();
     return this.container.save();
   }
 
@@ -153,7 +161,7 @@ export class HwpxDoc {
    * 문단 목록. nested=true 이면 표 셀 등 중첩 문단도 포함(메모 본문은 제외).
    * 중첩 문단은 parent(부모 문단 ref)·container(담는 요소)를, 표 셀 문단은 cell{table,row,col,rowSpan,colSpan} 을 가진다.
    */
-  paragraphs({ view = 'final', nested = true } = {}) {
+  paragraphs({ view = 'final', nested = true, editTargets = false } = {}) {
     const out = [];
     const noteLocations = new WeakMap();
     for (const sec of this.sections) {
@@ -165,12 +173,14 @@ export class HwpxDoc {
         if (!Section.visibleParagraph(p, view)) continue;
         const text = view === 'markup' ? Section.markupText(p) : Section.text(p, view);
         const c = ti ? ti.cellOf.get(p) : null;
-        if (p.container === 'hp:footNote' && p.parent && !noteLocations.has(p.parent)) {
-          const notes = p.parent.anchors.filter(a => (a.inner ?? a.name) === 'hp:footNote');
+        if ((p.container === 'hp:footNote' || p.container === 'hp:endNote') && p.parent && !noteLocations.has(p.parent)) {
           const locations = new Map();
-          for (const [index, a] of notes.entries()) {
-            const children = p.parent.children.filter(child => child.container === 'hp:footNote' && child.start >= a.start && child.end <= a.end);
-            children.forEach((child, paragraph) => locations.set(child, { index, count: notes.length, paragraph, paragraphs: children.length }));
+          for (const kind of ['hp:footNote', 'hp:endNote']) {
+            const notes = p.parent.anchors.filter(a => (a.inner ?? a.name) === kind);
+            for (const [index, a] of notes.entries()) {
+              const children = p.parent.children.filter(child => child.container === kind && child.start >= a.start && child.end <= a.end);
+              children.forEach((child, paragraph) => locations.set(child, { index, count: notes.length, paragraph, paragraphs: children.length }));
+            }
           }
           noteLocations.set(p.parent, locations);
         }
@@ -182,6 +192,7 @@ export class HwpxDoc {
           memos: Section.fieldCtrls(p).filter((a) => a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') === 'MEMO').map((a) => memoParamAt(sec.xml, a, 'ID')),
           parent: p.parent ? p.parent.ref : null,
           container: p.parent ? p.container : null,
+          ...(editTargets && p.textRole ? { textRole: p.textRole } : {}),
           ...(note ? { note } : {}),
           cell: c ? { table: c.table.key, row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan } : null,
           ...(p.hidden ? { hidden: true } : {}), // [hwpx-cowork] 'markup'·'all' 보기의 지운 개체 안 문단(ref '/d' — 고칠 수 없음)
@@ -189,6 +200,21 @@ export class HwpxDoc {
       }
     }
     return out;
+  }
+
+  /**
+   * [hwpx-cowork] 문단 p 가 직접 가진 보이는 표(문서 순서) = _tableIndex(sec).tables.filter(owner === p && !hidden) — 주인별 목록을 색인마다 한 번 만든다
+   * (문단마다 표 목록 전체를 훑으면 문단 수 × 표 수, 2026-11-27)
+   */
+  _ownTables(sec, p) {
+    const ti = this._tableIndex(sec);
+    if (!ti.byOwner) {
+      const m = new Map();
+      for (const t of ti.tables) { if (t.hidden) continue; let a = m.get(t.owner); if (!a) m.set(t.owner, (a = [])); a.push(t); }
+      ti.byOwner = m;
+    }
+    const own = ti.byOwner.get(p);
+    return own ? own.slice() : [];
   }
 
   /** 구역의 표 색인(구역 XML 이 바뀔 때만 다시 만든다) */
@@ -202,15 +228,19 @@ export class HwpxDoc {
    * 표 목록(문서 순서, 셀 안 중첩 표도 따로). cells 는 XML 순서.
    * → [{ key, ref, index, rows, cols, caption: {ref,text}|null, cells: [{row,col,rowSpan,colSpan,header,refs,text}] }]
    */
-  tables() {
+  tables({ captionParagraphs = false, captionPlace = false } = {}) {
     const out = [];
     for (const sec of this.sections) {
       for (const t of this._tableIndex(sec).tables) {
         if (t.hidden) continue; // [hwpx-cowork] 최종본 보기 — 변경 추적으로 지운 표(와 지운 개체 안 표)는 없다
-        const cap = t.captionParas.filter((p) => p.container !== 'hp:fieldBegin');
+        const cap = t.captionParas.filter((p) => p.container !== 'hp:fieldBegin' && (!captionParagraphs || Section.visibleParagraph(p, 'final')));
         out.push({
           key: t.key, ref: t.ref, index: t.index, rows: t.rows, cols: t.cols,
-          caption: cap.length ? { ref: cap[0].ref, text: cap.map((p) => Section.text(p, 'final')).join('\n') } : null,
+          // [hwpx-cowork] 2026-11-27 캡션 자리(side·옆 캡션의 세로 맞춤 align — engine/caption-place.js). 칸 안 표도 그 표 자신의 캡션.
+          // 물을 때만(captionPlace — v3 읽기) 싣는다: 예전 연결(v1 get_request 의 tables 등) 응답 꼴은 그대로
+          caption: cap.length ? { ref: cap[0].ref, text: cap.map((p) => Section.text(p, 'final')).join('\n'),
+            ...(captionPlace ? placeOf(captionPlacement(t.captionTag, t.captionSubList?.get('vertAlign'))) : {}),
+            ...(captionParagraphs ? { paragraphs: cap.map(p => ({ ref: p.ref, text: Section.text(p, 'final') })) } : {}) } : null,
           cells: t.cells.map((c) => ({
             row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan, header: c.header,
             refs: c.paras.map((p) => p.ref), text: c.paras.map((p) => Section.text(p, 'final')).join('\n'),
@@ -248,7 +278,14 @@ export class HwpxDoc {
     const header = dryRun ? new Header(this.header.xml) : this.header;
     // [hwpx-cowork] 칸 안 새 표(cell_paragraphs 의 {table} — 2026-11-20 §22): 표 XML 은 여기서(머리·id·본보기 표가 필요하다)
     const wantsTable = ops.some((o) => o?.op === 'cell_paragraphs' && Array.isArray(o.paragraphs) && o.paragraphs.some((e) => e && typeof e === 'object' && e.table));
-    const res = editTableXml(before, ops, { header, cellTable: wantsTable ? this._cellTableFactory(header) : null });
+    // [hwpx-cowork] 2026-11-27 room = 이 표(+ 옆 캡션)가 차지할 수 있는 폭 — 캡션을 옆으로 옮길 때 표 폭을 맞춘다(engine/table-edit.js 의 table op).
+    // 반영할 때 다시 재므로 같은 요청의 바깥 표 제안이 먼저 반영되면 줄어든 칸 폭을 쓴다
+    const si = this.sections.indexOf(sec);
+    const numAt = () => this._autoNumberAt(si, sec.xml.indexOf('>', t.start) + 1, 'TABLE');
+    // [hwpx-cowork] 2026-11-28 캡션 넣기(table op 의 caption — §26): 새 캡션 XML 은 여기서(문서 캡션 꼴·표 번호·문단 모양이 필요하다)
+    const wantsCaption = ops.some((o) => o?.op === 'table' && o.caption != null);
+    const res = editTableXml(before, ops, { header, cellTable: wantsTable ? this._cellTableFactory(header, { numAt }) : null, room: this._tableRoom(sec, t),
+      captionXml: wantsCaption ? this._tableCaptionFactory(header, sec, t) : null });
     const out = { key: t.key, ref: t.ref, before, after: res.xml, undo: res.undo, rows: res.rows, cols: res.cols, labels: res.labels, geometry: res.geometry };
     // [hwpx-cowork] 칸 문단 다시 짜기(cell_paragraphs — 2026-11-19): stamps = op 마다 사라질 문단의 글 지문(서비스가 제안의 op.expect 로 적어 둔다),
     // cellMoves = 그 칸 문단들의 중첩 주소 옮김표 [{ parent(칸 문단의 부모 문단 ref), first(칸 첫 문단의 '/n' 번호), map(옛 문단 k → 새 차례 | null), count(새 문단 수) }]
@@ -276,8 +313,17 @@ export class HwpxDoc {
     }
     if (dryRun) return out;
     // 칸 문단 수가 바뀌면 표 높이가 달라질 수 있다 — 표를 품은 문단의 줄 정보도 지워 다시 재게 한다(relayout)
-    this._putTableXml(sec, t, res.xml, out.geometry || !!res.relayout);
+    // [hwpx-cowork] 2026-11-28 캡션을 넣으면 표 높이(캡션 줄)가 달라진다 — 줄 정보도 다시 재게
+    this._putTableXml(sec, t, res.xml, out.geometry || !!res.relayout || !!res.captionAdded);
     if (out.undo.paragraphAlign) this.formatRange(t.ref, { start: 0, end: this.inspectFormatting(t.ref).length, paragraph: { align } });
+    // [hwpx-cowork] 2026-11-28 캡션 넣기: 새 캡션 문단은 표 머리(첫 줄 앞)에 들어 표를 품은 문단 안 중첩 번호를 그 자리부터 하나씩 민다('s0/p3/n0' 칸 문단 →
+    // 's0/p3/n1', 칸 안 표 열쇠 's0/p3/n0#t0' → 's0/p3/n1#t0'). 칸 문단 다시 짜기와 같은 옮김표로 알린다(옛 문단 0개 → 1개 — 서비스 _remapCellMoves 가
+    // 같은 요청의 다른 대기 제안·메모 주소를 옮기고, 되돌리면 _unmapCellMoves 가 당긴다). 운영 문서 mwzc3v58ed713d #1: 중첩 표 4개의 캡션 + 빈칸 채우기
+    if (res.captionAdded) {
+      const cap = this._tableTarget(t.key).t.captionParas.find((p) => p.container !== 'hp:fieldBegin');
+      if (cap && !cap.hidden) out.captionRef = cap.ref;
+      if (cap?.parent && !cap.hidden) out.cellMoves = [...(out.cellMoves || []), { parent: cap.parent.ref, first: cap.nested, map: [], count: 1 }];
+    }
     return out;
   }
 
@@ -296,6 +342,22 @@ export class HwpxDoc {
     this._putTableXml(sec, t, xml, true);
     if (paragraph) this.formatRange(t.ref, { start: 0, end: this.inspectFormatting(t.ref).length, paragraph: { align: paragraph.before } });
     return true;
+  }
+
+  /**
+   * [hwpx-cowork] 2026-11-27 표가 차지할 수 있는 폭(HWPUNIT — 표 + 옆 캡션 + 간격): 본문 표는 구역 본문 폭, 칸 안 표는 그 칸 안쪽 폭
+   * (칸 폭 − 칸 안 여백: hasMargin=1 이면 그 칸의 hp:cellMargin, 아니면 바깥 표의 hp:inMargin — table-edit.js cellInnerWidth 와 같은 셈). 표 바깥 왼·오른 여백을 뺀다
+   */
+  _tableRoom(sec, t) {
+    const n = (xml, k, d = 0) => { const v = parseInt(tagAttr(xml || '', k), 10); return Number.isFinite(v) ? v : d; };
+    const cell = this._tableIndex(sec).cellOf.get(t.owner);
+    let avail;
+    if (cell) {
+      const m = cell.attrs.get('hasMargin') === '1' && cell.parts['hp:cellMargin'] ? cell.parts['hp:cellMargin'] : cell.table.parts['hp:inMargin'];
+      avail = (cell.width || 0) - n(m, 'left', 510) - n(m, 'right', 510);
+    } else avail = sectionTextWidth(sec);
+    const om = t.parts['hp:outMargin'];
+    return Math.max(0, avail - n(om, 'left') - n(om, 'right'));
   }
 
   _putTableXml(sec, t, xml, geometry) {
@@ -1120,6 +1182,37 @@ export class HwpxDoc {
     return d;
   }
 
+  /**
+   * [hwpx-cowork] (2026-11-24 문서 열기 속도) 변경 추적 표식·항목이 문서 어디에도 없는가 — 머리글의 변경 항목이 0개이고 구역 글에 넣음·지움 표식 요소가
+   * 하나도 없다. 그러면 '모두 수락'은 문서를 한 글자도 바꾸지 않는다: acceptAll 의 묶음 처리(_acceptBreaksBatch·_acceptInsertsBatch)·하나씩 풀기
+   * (resolveChanges)·남은 표식 쓸기(_sweepChangeMarks)가 모두 표식(과 그 표식이 만든 묶음·지움 표시)에서 출발한다. hp:switch 대체 갈래 사본의 표식
+   * (머리 항목 없는 TcId="0" — changes() 는 세지 않는다)도 표식으로 센다 — tolerant 수락은 그것도 지우기 때문이다.
+   */
+  _noChangeMarks() {
+    if (this.header.changes().length) return false;
+    return !this.sections.some((s) => CHANGE_MARK_OPENS.some((t) => s.xml.includes(t)));
+  }
+
+  /**
+   * [hwpx-cowork] (2026-11-24 문서 열기 속도) 보기·편집기용 최종본 사본의 **바이트** = (await this.viewerCopy(opts)).save() 와 같은 파일(묶음 안 파일
+   * 차례·바이트까지 — tests/viewer_bytes.test.mjs 가 시험 문서 전체로 견준다).
+   * viewerCopy 는 저장 → 다시 읽기(문서 통째 해석) → 모두 수락 → 추적 끔 → 저장이다(212쪽 문서 0.25초 — 서버가 그동안 멈춘다). 변경 추적 표식이
+   * 하나도 없는 문서(_noChangeMarks — 검토 방식 문서의 보통 상태, '고친 글만' 문서도 대부분)에서는 그 가운데 '추적 끔'만 결과를 바꾸므로,
+   * 사본을 뜨지 않고 추적 표시만 끈 머리글로 지금 부분들을 묶는다(다른 파일은 저장해 둔 압축 결과 그대로). 표식이 있으면 예전 길 그대로다.
+   * 이 문서에 남기는 것도 예전 길과 같다: 저장의 앞 단계(_syncContainer — 예전 길의 clone 도 이 문서에 save() 를 부른다), tolerant 면
+   * lastTolerantSkips·lastTolerantDetail = []. 추적 표시·본문은 바꾸지 않는다.
+   */
+  async viewerBytes(opts) {
+    if (!this._noChangeMarks()) return (await this.viewerCopy(opts)).save();
+    this._syncContainer();
+    // 대체 갈래 사본 맞추기는 첫 갈래 문단을 옮겨 쓸 뿐이라 없던 표식이 생기지 않는다 — 그래도 한 번 더 본다(싸다)
+    if (!this._noChangeMarks()) return (await this.viewerCopy(opts)).save();
+    const head = new Header(this.header.xml);
+    head.setTracking(false);   // 추적 설정 요소가 없던 머리글에는 꺼진 설정을 더한다 — 예전 길의 d.setTracking(false) 와 같다
+    if (opts?.tolerant) { this.lastTolerantSkips = []; this.lastTolerantDetail = []; }
+    return this.container.saveWith(head.xml === this.header.xml ? null : new Map([['Contents/header.xml', head.xml]]));
+  }
+
   // ───────── 메모 ─────────
 
   /**
@@ -1578,7 +1671,7 @@ export class HwpxDoc {
     const otherObjects = own.filter((t) => t !== 'hp:tbl' && t !== 'hp:pic' && !SHAPE_TAGS.has(t));
     let otherTables = 0;
     const ownPics = own.includes('hp:pic') ? this._ownPictures(sec, p) : [];
-    const ownTbls = ownTables ? this._tableIndex(sec).tables.filter((t) => t.owner === p && !t.hidden) : [];
+    const ownTbls = ownTables ? this._ownTables(sec, p) : [];
     const ownShps = ownShapeAnchors(p);
     // [hwpx-cowork] 머리말·꼬리말(hp:header·hp:footer) 안 문단은 hf 로 적는다 — 머리말 줄을 앞 줄로 합치면 서버가 머리말째 옮긴다(server/live.js parkHeaderFooters)
     const ownHfs = headerFooterAnchors(p);
@@ -2108,7 +2201,10 @@ export class HwpxDoc {
     const style = this._tableStyle(like, { rows: grid.length, cols: nCols });
     // 폭은 본보기 표 폭(본문 폭의 90~100% 일 때 — 표준서식 표 42,240), 아니면 본문 폭
     const textWidth = sectionTextWidth(sec);
-    const width = style.width && style.width <= textWidth && style.width >= textWidth * 0.9 ? style.width : textWidth;
+    let width = style.width && style.width <= textWidth && style.width >= textWidth * 0.9 ? style.width : textWidth;
+    // [hwpx-cowork] 2026-11-27 옆(왼쪽·오른쪽) 캡션 표를 본뜨면(like) 표 폭도 그 표 그대로 — 옆 캡션은 표 폭을 줄여 맞춘 배치다(본문 폭으로 늘리면 캡션이 본문 밖으로)
+    const capSide = String(tagAttr(style.caption?.open || '', 'side') || '').toUpperCase();
+    if (style.picked && style.width && isSideCaption(capSide) && stripCaptionNumber(cellText(caption).replace(/\s*\n\s*/g, ' '))) width = Math.min(style.width, textWidth);
     const num0 = numericColumns(grid, hr)[0]; // 첫 열 모양(정렬 변형)을 표를 만들 때와 같은 열쇠로 미리 받는다
     // 한 쪽보다 길어 보이면 '자리 차지'로 둬 쪽 경계에서 셀 단위로 나뉘게 한다(글자처럼 취급 표는 쪽을 넘으면 잘린다)
     const estH = grid.reduce((s, _, r) => s + style.cell(r, 0, grid.length, nCols, hr, { numeric: num0 }).height, 0);
@@ -2130,6 +2226,46 @@ export class HwpxDoc {
   }
 
   /**
+   * [hwpx-cowork] 2026-11-28 있는 표에 넣을 새 캡션 XML(v3 table_edit {op:'table', caption} — docs/MCP_REDESIGN_2026-11-16.md §26, engine/table-edit.js 가 부른다).
+   * 꼴은 본보기 없는 새 표·칸 안 새 표와 같다: 문서의 자동 번호 표 캡션 꼴(옆 캡션 꼴이면 위로 — _captionModel), 없으면 표준서식 '[표 N] 제목'(위·캡션 스타일).
+   * 번호 = 그 표 자리의 표 번호(_autoNumberAt — 앞의 표 번호 개체 수 + 1, 한/글·편집기 엔진은 열 때 다시 매긴다). 글은 칸 안 새 표 캡션처럼 변경 추적 없이
+   * (표 고치기는 추적하지 않는다 — 되돌리기는 캡션째 없앤다). 꼴에 문단 모양이 없으면 표를 품은 문단 것. 사람이 적은 번호('표 3.')는 뗀다.
+   * h = 쓸 머리(미리 보기는 사본) → (text, width(표 폭 — lastWidth)) → hp:caption XML | null(번호를 떼고 나면 글이 없음)
+   */
+  _tableCaptionFactory(h, sec, t) {
+    const si = this.sections.indexOf(sec);
+    return (text, width) => {
+      const capText = stripCaptionNumber(cellText(text).replace(/\s*\n\s*/g, ' '));
+      if (!capText) return null;
+      const cs = this._captionModel(this._tableModel(null)) || { ...STD_CAPTION, para: captionStyle(h) };
+      const near = t.owner;
+      const ps = cs.para || { paraPr: attrOf(sec.xml, near, 'paraPrIDRef'), styleId: attrOf(sec.xml, near, 'styleIDRef'), charPr: textRunCharPr(near) };
+      const autoNum = cs.autoNum.replace(/\bnum="\d+"/, `num="${this._autoNumberAt(si, t.start, 'TABLE')}"`);
+      return fitCaptionLastWidth(cs.open, width) + cs.subList
+        + `<hp:p id="0" paraPrIDRef="${ps.paraPr}" styleIDRef="${ps.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${ps.charPr}">`
+        + `${cs.prefix ? `<hp:t>${escapeText(cs.prefix)}</hp:t>` : ''}<hp:ctrl>${autoNum}</hp:ctrl><hp:t>${escapeText(cs.suffix + capText)}</hp:t></hp:run></hp:p></hp:subList></hp:caption>`;
+    };
+  }
+
+  /**
+   * [hwpx-cowork] 2026-11-28 있는 그림에 넣을 새 캡션 XML(v3 figure_edit 의 caption — §26, setFigureCaption 이 부른다). 꼴은 새 그림과 같다(_pictureStyle — 문서의 자동 번호
+   * 그림 캡션 꼴, 없으면 표준서식 '[그림 N] 제목' 아래) — 다만 옆(왼쪽·오른쪽) 캡션 꼴이면 아래로(그 꼴은 본보기 그림 폭에 맞춘 배치 — 표 캡션 꼴 _captionModel 과 같은 까닭).
+   * 번호 = 그 그림 자리의 그림 번호, 글은 변경 추적 없이(구조 묶음 제안 — 되돌리기는 고치기 전 사본). 문단 모양이 꼴에 없으면 그림을 품은 문단 것 → hp:caption XML | null
+   */
+  _figureCaptionXml(sec, pic, text, width) {
+    const capText = stripCaptionNumber(cellText(text).replace(/\s*\n\s*/g, ' '), '그림');
+    if (!capText) return null;
+    let cs = this._pictureStyle().caption;
+    if (isSideCaption(String(tagAttr(cs.open, 'side') || '').toUpperCase())) cs = { ...cs, open: setTagAttrs(cs.open, { side: 'BOTTOM' }), subList: setTagAttrs(cs.subList, { vertAlign: 'TOP' }) };
+    const near = pic.owner;
+    const ps = cs.para || { paraPr: attrOf(sec.xml, near, 'paraPrIDRef'), styleId: attrOf(sec.xml, near, 'styleIDRef'), charPr: textRunCharPr(near) };
+    const autoNum = cs.autoNum.replace(/\bnum="\d+"/, `num="${this._autoNumberAt(this.sections.indexOf(sec), pic.start, 'PICTURE')}"`);
+    return fitCaptionLastWidth(cs.open, width) + cs.subList
+      + `<hp:p id="0" paraPrIDRef="${ps.paraPr}" styleIDRef="${ps.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${ps.charPr}">`
+      + `${cs.prefix ? `<hp:t>${escapeText(cs.prefix)}</hp:t>` : ''}<hp:ctrl>${autoNum}</hp:ctrl><hp:t>${escapeText(cs.suffix + capText)}</hp:t></hp:run></hp:p></hp:subList></hp:caption>`;
+  }
+
+  /**
    * 캡션 요소(hp:caption): cs 꼴(captionFormat·표준)로 앞 글 + 자동 번호(numType — pos 자리 번호) + 뒤 글 + 제목(변경 추적 '삽입').
    * 꼴에 문단 모양이 없으면 near 문단 것. width = 개체 폭(lastWidth)
    */
@@ -2138,7 +2274,7 @@ export class HwpxDoc {
     const ps = cs.para || { paraPr: attrOf(sec.xml, near, 'paraPrIDRef'), styleId: attrOf(sec.xml, near, 'styleIDRef'), charPr: near.runs.length ? near.runs[near.runs.length - 1].charPr : '0' };
     const t = (s) => (s ? `<hp:t>${escapeText(s)}</hp:t>` : '');
     const autoNum = cs.autoNum.replace(/\bnum="\d+"/, `num="${this._autoNumberAt(sectionIndex, pos, numType)}"`);
-    return cs.open.replace(/\blastWidth="\d+"/, `lastWidth="${width}"`) + cs.subList
+    return fitCaptionLastWidth(cs.open, width) + cs.subList   // [hwpx-cowork] 2026-11-27 lastWidth: 위·아래 = 개체 폭, 옆 캡션 = 캡션 폭(한/글 2022 실측)
       + `<hp:p id="0" paraPrIDRef="${ps.paraPr}" styleIDRef="${ps.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${ps.charPr}">`
       + `${t(cs.prefix)}<hp:ctrl>${autoNum}</hp:ctrl><hp:t>${escapeText(cs.suffix)}${this._trackedInsertXml(text, { author, date })}</hp:t></hp:run></hp:p></hp:subList></hp:caption>`;
   }
@@ -2149,14 +2285,23 @@ export class HwpxDoc {
    * 그림 목록(문서 순서, 셀·글상자 안 것 포함): [{ ref(그림을 품은 문단), n(그 문단 안 몇째 그림, 1부터), binId, width, height(보이는 크기 HWPUNIT),
    * caption: {ref, text}|null }]
    */
-  figures() {
+  figures({ captionParagraphs = false, captionPlace = false } = {}) {
     const out = []; const seen = new Map();
     for (const sec of this.sections) {
       for (const pic of scanPictures(sec)) {
         if (!pic.owner || this._hiddenPicture(pic)) continue; // [hwpx-cowork] 최종본 보기 — 변경 추적으로 지운 그림은 없다
         const sz = /<hp:curSz width="(\d+)" height="(\d+)"/.exec(pic.head);
         const n = (seen.get(pic.owner.ref) || 0) + 1; seen.set(pic.owner.ref, n);
-        out.push({ ref: pic.owner.ref, n, binId: pic.binId, width: sz ? Number(sz[1]) : 0, height: sz ? Number(sz[2]) : 0, caption: pic.cap ? { ref: pic.cap.ref, text: Section.text(pic.cap, 'final') } : null });
+        let caption = null;
+        if (captionParagraphs) {
+          const paragraphs = pic.owner.children
+            .filter(p => p.textRole === 'figure_caption' && p.start > pic.start && p.end <= pic.end && Section.visibleParagraph(p, 'final'))
+            .map(p => ({ ref: p.ref, text: Section.text(p, 'final') }));
+          if (paragraphs.length) caption = { ref: paragraphs[0].ref, text: paragraphs.map(p => p.text).join('\n'), paragraphs };
+        } else if (pic.cap) caption = { ref: pic.cap.ref, text: Section.text(pic.cap, 'final') };
+        // [hwpx-cowork] 2026-11-27 그림 캡션 자리 — 그림 요소 안 그 그림 자신의 캡션(hp:caption). 물을 때만(captionPlace — v3 읽기)
+        if (caption && captionPlace) Object.assign(caption, placeOf(captionIn(sec.xml.slice(pic.start, pic.end))?.placement));
+        out.push({ ref: pic.owner.ref, n, binId: pic.binId, width: sz ? Number(sz[1]) : 0, height: sz ? Number(sz[2]) : 0, caption });
       }
     }
     return out;
@@ -2230,7 +2375,7 @@ export class HwpxDoc {
         if (!ours) return m;
         return m.replace(/\bleft="\d+"/, `left="${centered ? 0 : Math.max(0, Math.floor((textWidth - w) / 2))}"`);
       });
-      if (lastOld != null) nt = tail.replace(/(<hp:caption\b[^>]*\blastWidth=")\d+(")/, `$1${w}$2`);
+      if (lastOld != null) nt = tail.replace(/<hp:caption\b[^>]*>/, (c) => fitCaptionLastWidth(c, w));   // 옆 캡션은 캡션 폭 그대로(한/글 2022 실측 — 2026-11-27)
     }
     // 그림 크기가 바뀌었으니 그 문단의 줄 정보(hp:linesegarray — 옛 그림 높이)는 낡았다. 지워 한/글·편집기가 다시 재게 한다
     // (남겨 두면 한/글은 다시 재지만 rhwp 는 옛 높이로 그림 아래에 빈자리를 남겼다).
@@ -2243,6 +2388,87 @@ export class HwpxDoc {
     }
     sec.load(out);
     return { ref, binId: newBin, width: w, height: h, prev: { head, lastWidth: lastOld != null ? Number(lastOld) : null } };
+  }
+
+  /**
+   * [hwpx-cowork] 2026-11-27 그림 캡션 자리(docs/MCP_REDESIGN_2026-11-16.md §25): 그림 주소 'sN/pM[/nK]#n'(figures() 의 ref#n — 칸 안 그림도)의 캡션
+   * side·옆 캡션 세로 맞춤(목록 vertAlign)·옆 캡션 폭만 고친다(캡션 글·그림 파일 그대로 — 표 캡션 table op 와 같은 규칙, engine/caption-place.js).
+   * 위·아래는 목록 vertAlign TOP. 옆 캡션이 자리(본문 폭 / 칸 안쪽 폭 − 그림 바깥 왼·오른 여백)를 넘으면 그림을 비율대로 줄여 맞춘다. lastWidth = 위·아래는 그림 폭, 옆 캡션은 캡션 폭(한/글 2022 실측).
+   * → { labels } (구조 묶음 제안 — engine/page-layout.js figure_edit 가 부르고, 되돌리기는 그 제안의 고치기 전 사본)
+   */
+  setFigureCaption(addr, { side = null, align = null, widthMm = null, caption = null } = {}) {
+    const m = /^(s\d+\/p\d+(?:\/[nd]\d+)*)#(\d+)$/.exec(String(addr || ''));
+    if (!m) throw new EngineError('BAD_FIGURE', `그림 주소가 올바르지 않습니다: ${addr} (read 의 그림 주소 — 예: s0/p12#1)`);
+    let hit = null;
+    for (const sec of this.sections) {
+      const pics = scanPictures(sec).filter((p) => p.owner && p.owner.ref === m[1] && !this._hiddenPicture(p));
+      if (pics.length) { hit = pics[Number(m[2]) - 1] ? { sec, pic: pics[Number(m[2]) - 1] } : null; break; }
+    }
+    if (!hit) throw new EngineError('NOT_FOUND', `그림을 찾지 못했습니다: ${addr}`);
+    const { sec, pic } = hit;
+    let xml = sec.xml.slice(pic.start, pic.end);
+    // [hwpx-cowork] 2026-11-28 캡션 넣기(figure_edit 의 caption — §26): 캡션 없는 그림에 새 캡션 '[그림 N] 제목'(_figureCaptionXml) — 한/글 자리(바깥 여백 뒤,
+    // 그림 설명 hp:shapeComment 앞)에 넣고 번호 종류를 그림(PICTURE)으로. 자리·맞춤·폭은 아래에서 이 새 캡션에 그대로(주지 않으면 꼴의 자리 — 보통 아래)
+    let added = null;
+    if (caption != null) {
+      if (captionIn(xml.slice(pic.head.length))) throw new EngineError('HAS_CAPTION', `이 그림에는 이미 캡션이 있습니다(${addr}) — 캡션 글은 그 캡션 문단 주소의 replace 로, 자리는 caption_position 으로 고칩니다`);
+      const cur0 = /<hp:curSz width="(\d+)"/.exec(pic.head);
+      const capXml = this._figureCaptionXml(sec, pic, String(caption), cur0 ? Number(cur0[1]) : 0);
+      if (!capXml) throw new EngineError('BAD_CAPTION', '캡션 글(caption)이 비었습니다 — 제목만 줍니다(번호 \'그림 N\' 은 자동)');
+      const om = /<hp:outMargin\b[^>]*\/>/.exec(xml); const sc = xml.indexOf('<hp:shapeComment');
+      const at = om ? om.index + om[0].length : sc >= 0 ? sc : xml.length - '</hp:pic>'.length;
+      xml = xml.slice(0, at) + capXml + xml.slice(at);
+      if (tagAttr(pic.open, 'numberingType') !== 'PICTURE') xml = setTagAttrs(pic.open, { numberingType: 'PICTURE' }) + xml.slice(pic.open.length);
+      added = clipCaption(caption);
+    }
+    const capAt = xml.indexOf('<hp:caption');
+    let head = capAt < 0 ? xml : xml.slice(0, capAt); let tail = xml.slice(head.length);
+    const cap = captionIn(tail);
+    if (!cap) throw new EngineError('NO_CAPTION', `이 그림에는 캡션이 없습니다(${addr}) — 캡션을 새로 넣으려면 caption:'제목'(번호는 자동)을 함께 줍니다`);
+    if (side != null && !CAPTION_SIDES.includes(side)) throw new EngineError('BAD_CAPTION', `caption_position 은 ${CAPTION_SIDES.join('·')} 입니다`);
+    if (align != null && !CAPTION_ALIGNS.includes(align)) throw new EngineError('BAD_CAPTION', `caption_align 은 ${CAPTION_ALIGNS.join('·')} 입니다`);
+    const to = side ?? cap.placement.side;
+    if (align != null && !isSideCaption(to)) throw new EngineError('BAD_CAPTION', 'caption_align(세로 맞춤)은 왼쪽·오른쪽 캡션에만 씁니다');
+    if (widthMm != null && !(widthMm >= 5 && widthMm <= 200)) throw new EngineError('BAD_CAPTION', 'caption_width_mm 는 5~200 입니다');
+    const va = isSideCaption(to) ? (align ?? (isSideCaption(cap.placement.side) ? cap.placement.align : 'TOP')) : 'TOP';
+    const capW = widthMm != null ? Math.round(widthMm * MM) : cap.placement.width;
+    const placeText = captionPlaceText({ side: to, ...(isSideCaption(to) ? { align: va } : {}) });
+    const labels = [added != null ? `그림 캡션 넣기(${placeText}) 「${added}」` : `그림 캡션 ${placeText}`];
+    // 그림 폭: 옆 캡션이 자리를 넘으면 비율대로 줄인다(replacePicture 와 같은 크기 속성 — 보이는 크기·개체 크기·회전 중심·배율)
+    const cur = /<hp:curSz width="(\d+)" height="(\d+)"/.exec(head);
+    let w = cur ? Number(cur[1]) : 0; let h = cur ? Number(cur[2]) : 0;
+    if (isSideCaption(to) && w > 0) {
+      const n = (tag, k) => { const v = parseInt(tagAttr(tag || '', k), 10); return Number.isFinite(v) ? v : 0; };
+      const cell = this._tableIndex(sec).cellOf.get(pic.owner);
+      let avail = sectionTextWidth(sec);
+      if (cell) { const mg = cell.attrs.get('hasMargin') === '1' && cell.parts['hp:cellMargin'] ? cell.parts['hp:cellMargin'] : cell.table.parts['hp:inMargin']; avail = (cell.width || 0) - (n(mg, 'left') || 510) - (n(mg, 'right') || 510); }
+      const om = (/<hp:outMargin\b[^>]*\/>/.exec(head) || [''])[0];
+      const room = avail - n(om, 'left') - n(om, 'right');
+      if (w + cap.placement.gap + capW > room) {
+        const nw = room - cap.placement.gap - capW;
+        if (nw < 10 * MM) throw new EngineError('BAD_CAPTION', `캡션(폭 ${(capW / MM).toFixed(1)}mm)을 옆에 두면 그림이 들어갈 자리가 없습니다(자리 ${(room / MM).toFixed(1)}mm) — caption_width_mm 로 캡션 폭을 줄이거나 위·아래에 두세요`);
+        const nh = Math.round((h * nw) / w);
+        const org = /<hp:orgSz width="(\d+)" height="(\d+)"/.exec(head);
+        const s = (x) => String(Number(x.toFixed(5)));
+        head = head.replace(/<hp:curSz\b[^>]*\/>/, `<hp:curSz width="${nw}" height="${nh}"/>`)
+          .replace(/<hp:rotationInfo\b[^>]*\/>/, (t) => t.replace(/\bcenterX="\d+"/, `centerX="${Math.floor(nw / 2)}"`).replace(/\bcenterY="\d+"/, `centerY="${Math.floor(nh / 2)}"`))
+          .replace(/<hp:sz\b[^>]*\/>/, (t) => t.replace(/\bwidth="\d+"/, `width="${nw}"`).replace(/\bheight="\d+"/, `height="${nh}"`));
+        if (org && Number(org[1]) > 0 && Number(org[2]) > 0) head = head.replace(/<hc:scaMatrix\b[^>]*\/>/, (t) => t.replace(/\be1="[^"]*"/, `e1="${s(nw / Number(org[1]))}"`).replace(/\be5="[^"]*"/, `e5="${s(nh / Number(org[2]))}"`));
+        labels.push(`캡션이 들어가게 그림 폭 ${(w / MM).toFixed(1)} → ${(nw / MM).toFixed(1)}mm`);
+        w = nw; h = nh;
+      }
+    }
+    // 그림 자신의 첫 캡션(꼬리 맨 앞)만: 여는 태그 side·width·lastWidth, 목록 vertAlign
+    const at = tail.indexOf(cap.tag); let end = at + cap.tag.length;
+    let seg = setTagAttrs(cap.tag, { side: to, ...(widthMm != null ? { width: capW } : {}), ...(w > 0 ? { lastWidth: captionLastWidth(to, w, capW) } : {}) });
+    if (cap.subList) { const sAt = tail.indexOf(cap.subList, end); seg += tail.slice(end, sAt) + setTagAttrs(cap.subList, { vertAlign: va }); end = sAt + cap.subList.length; }
+    tail = tail.slice(0, at) + seg + tail.slice(end);
+    // 크기가 바뀌었으면 그 문단의 줄 정보는 낡았다(replacePicture 와 같은 까닭) — 지워 다시 재게 한다. 캡션 자리만 바뀌어도 줄 높이가 달라진다(위·아래 ↔ 옆)
+    const owner = pic.owner; const segEdit = owner?.lineseg && owner.lineseg.start > pic.end ? owner.lineseg : null;
+    let out = sec.xml.slice(0, pic.start) + head + tail + sec.xml.slice(pic.end);
+    if (segEdit) { const shift = head.length + tail.length - (pic.end - pic.start); out = out.slice(0, segEdit.start + shift) + out.slice(segEdit.end + shift); }
+    sec.load(out);
+    return { labels };
   }
 
   /** replacePicture 되돌리기: 문단 ref 의 그림(binId = 바꿔 넣은 항목)의 캡션 앞 XML·캡션 폭을 prev 로 → 되돌렸는가. 새 그림 파일은 removeUnusedBinary 로 거둔다 */
@@ -2436,7 +2662,10 @@ export class HwpxDoc {
     // 넣으므로(_addBinary) 구역이 그대로면 같다. 밀어 넣기 한 번에 비교(diffDocs)·옮기기(copyObjectsFrom)·지문(objectPrint)이 글상자 수백 개
     // 문단의 도형 속성을 여러 번 다시 셌다(2026-11-10)
     const seq = this.sections.map((s) => s.stamp).join(',');
-    if (this._objectInfoCache?.seq !== seq) this._objectInfoCache = { seq, map: new Map() };
+    // Referenced border-fill contents are now part of comparisonPrint. A
+    // definition edit may leave every section's XML/reference unchanged.
+    const header = this.header?.xml || '';
+    if (this._objectInfoCache?.seq !== seq || this._objectInfoCache?.header !== header) this._objectInfoCache = { seq, header, map: new Map() };
     const hit = this._objectInfoCache.map.get(ref);
     if (hit) return hit;
     const info = this._objectInfoUncached(ref);
@@ -2459,10 +2688,17 @@ export class HwpxDoc {
     };
     // [hwpx-cowork] more = 그림 요소 전체 지문(캡션 빼고 — PIC_PROPS 밖 선·효과·설명 등, 2026-11-12 편집 보존). props 는 종전 지문(판 1·2)이 쓰므로 그대로 둔다.
     // 머리(캡션 앞)만 보면 안 된다: 한/글은 hp:shapeComment 를 캡션 앞에, 편집기는 캡션 뒤에 써서 손대지 않은 캡션 그림이 거짓 덩어리가 되고 반영 때 설명이 빠졌다
-    const pics = own.map((pic) => ({ pic, binId: pic.binId, key: this._picKey(pic.binId), pos: posOf(pic.start), props: pictureProps(sec.xml.slice(pic.start, pic.end), pic.head.length), ...pictureCanon(sec.xml.slice(pic.start, pic.end)) }));   // more·rest
+    // [hwpx-cowork] capN = 캡션 바로 아래 문단 수(0 = 캡션 없음 — pictureCaptionSpan). 캡션을 넣고 빼거나 캡션 안 문단 수를 바꾼 그림은 캡션째 옮긴다(2026-11-27)
+    // [hwpx-cowork] capVA = 캡션 세로 정렬(옆 캡션의 위·가운데·아래 — pictureCaptionVertAlign, 'TOP'·없음은 null). props.cap(판 2 지문)이 못 보는 값이라 따로(2026-11-27)
+    const pics = own.map((pic) => { const xml = sec.xml.slice(pic.start, pic.end); return { pic, binId: pic.binId, key: this._picKey(pic.binId), pos: posOf(pic.start), props: pictureProps(xml, pic.head.length), capN: pictureCaptionSpan(xml)?.paras ?? 0, capVA: pictureCaptionVertAlign(xml), ...pictureCanon(xml) }; });   // more·rest
     // [hwpx-cowork] 최종본 보기: 변경 추적으로 지운 표는 빼고, 표 뼈대는 칸 안의 지운 개체(그림·표 …)를 빼고 본다(평탄화 사본과 같은 지문)
-    const tables = this._tableIndex(sec).tables.filter((t) => t.owner === p && !t.hidden)
-      .map((t) => ({ t, pos: posOf(t.start), print: tableSkeleton(this, this._visibleSlice(sec, t.start, t.end)), head: tableHead(sec.xml.slice(t.start, t.end)) }));
+    const tables = this._ownTables(sec, p)
+      .map((t) => {
+        // [hwpx-cowork] 두 지문(print·comparisonPrint)을 칸 조각 기억으로 한 번에(tableSkeletons — 결과는 tableSkeleton 두 번과 같다, 2026-11-27)
+        const xml = this._visibleSlice(sec, t.start, t.end);
+        const sk = tableSkeletons(this, xml);
+        return { t, pos: posOf(t.start), print: sk.print, comparisonPrint: sk.comparisonPrint, head: tableHead(sec.xml.slice(t.start, t.end)) };
+      });
     const id = attrOf(sec.xml, p, 'id');
     // 문서 안 하이퍼링크(차례 항목 '?#<id>;…')가 가리키는 문단이면 그 id 도 옮긴다(편집기가 고유 id 를 새로 줬을 수 있다)
     const pid = id !== '0' && id !== '2147483648' && this._linkTargetIds().has(id) ? id : null;
@@ -2564,8 +2800,8 @@ export class HwpxDoc {
    * objectPrint(판 2)는 이 값들을 보지 않아 편집기에서 바꿔도 실시간 반영이 '이미 같음'(crs._place SAME)으로 버리거나 덩어리를 내지 않았다.
    * 판 번호(OBJECT_PRINT_VERSION)는 그대로 두고 '^' 가 든 저장 지문만 전체 지문으로 견준다(matchesObjectPrint) — 옛 기록('^' 없음)은 종전대로
    */
-  objectPrintFull(ref) {
-    const base = this.objectPrint(ref);
+  objectPrintFull(ref, semanticTables = false) {
+    const base = this.objectPrint(ref, semanticTables);
     const extra = this._objectExtraPrint(ref);
     return extra ? `${base}^${extra}` : base;
   }
@@ -2576,12 +2812,18 @@ export class HwpxDoc {
     const defs = o.codes.filter((c) => c.secDef).map((c) => c.key);
     if (!o.pics.length && !defs.length && !o.tables.length) return '';
     // 그림은 rest(판 2 지문과 겹치지 않는 몫 — 검토 P1 2026-11-12)
-    return shortHash(JSON.stringify({ m: o.pics.map((x) => x.rest), d: defs, t: o.tables.map((x) => x.head) }));
+    // [hwpx-cowork] 캡션 문단이 둘 이상인 그림이 있을 때만 그림마다 캡션 문단 수(cn)를 더한다(2026-11-27 — 캡션 안 Enter 1 → 2 를 덩어리로).
+    // 캡션 있고 없음은 판 2 지문(props.cap)이 이미 본다. 캡션 문단이 하나·없는 문단의 덧지문은 종전과 같다(저장된 지문 그대로 맞음)
+    const cn = o.pics.some((x) => x.capN > 1) ? { cn: o.pics.map((x) => x.capN) } : {};
+    // [hwpx-cowork] 캡션 세로 정렬이 위(TOP — 한/글 기본)가 아닌 그림이 있을 때만 그림마다 그 값(cv)을 더한다(2026-11-27 — '오른쪽 위 → 오른쪽 아래'를 덩어리로).
+    // 캡션 정렬이 모두 위·없음인 문단의 덧지문은 종전과 같다(저장된 지문 그대로 맞음)
+    const cv = o.pics.some((x) => x.capVA) ? { cv: o.pics.map((x) => x.capVA) } : {};
+    return shortHash(JSON.stringify({ m: o.pics.map((x) => x.rest), d: defs, t: o.tables.map((x) => x.head), ...cn, ...cv }));
   }
 
   /** 문단의 그림(파일·속성)·표(뼈대)·조판 부호 지문('' = 없음) — 변경 요청·실시간 반영이 '그새 남이 바꿨나'를 볼 때(판 2 — 덧지문은 objectPrintFull) */
-  objectPrint(ref) {
-    const legacy = this.objectPrintLegacy(ref);
+  objectPrint(ref, semanticTables = false) {
+    const legacy = this.objectPrintLegacy(ref, semanticTables);
     // [hwpx-cowork] 단 정의(구역 첫 단 정의 — 2단 이상일 때만, 다단 설정 나누기)는 종전 지문 뒤에 '~' 로 따로 붙인다(h2022-format 2026-11-12).
     // 종전 지문(판 1)으로 저장된 변경 요청·되돌리기 기록은 matchesObjectPrint 가 앞부분(objectPrintLegacy)으로 견준다 — 단 정의를 몰랐던 기록에
     // 거짓 '남이 바꿈'을 내지 않는다. 단 정의가 없는 문단(한 단 문서 전부)의 지문은 종전과 같다.
@@ -2590,13 +2832,13 @@ export class HwpxDoc {
   }
 
   /** [hwpx-cowork] 단 정의를 넣기 전(판 1)의 개체 지문 — 단 정의 부호(colSection·colBreak)를 빼고 종전 규칙 그대로 */
-  objectPrintLegacy(ref) {
+  objectPrintLegacy(ref, semanticTables = false) {
     const o = this._objectInfo(ref);
     // 구역 첫 문단의 구역 정의(secPr)는 늘 있다 — 지문에 넣지 않는다(종전 지문 그대로). 가운데 구역 나누기만 센다
     const codes = o.codes.filter((c) => !(c.section && c.first) && !c.colSection && !c.colBreak && !c.markpen && !c.secDef);
     if (!o.pics.length && !o.tables.length && !codes.length && !o.pid && !o.shapes.length) return '';
     // 도형은 있을 때만 싣는다(도형 없는 문단의 지문은 종전 그대로). 개체 id 는 넣지 않는다(서버가 새로 매긴 id 로 다시 열지 않게)
-    return shortHash(JSON.stringify({ c: codes.map((c) => c.key), p: o.pics.map((x) => [x.key, x.props]), t: o.tables.map((x) => x.print), ...(o.pid ? { i: o.pid } : {}), ...(o.shapes.length ? { s: o.shapes.map((x) => x.print) } : {}) }));
+    return shortHash(JSON.stringify({ c: codes.map((c) => c.key), p: o.pics.map((x) => [x.key, x.props]), t: o.tables.map((x) => semanticTables ? x.comparisonPrint : x.print), ...(o.pid ? { i: o.pid } : {}), ...(o.shapes.length ? { s: o.shapes.map((x) => x.print) } : {}) }));
   }
 
   /**
@@ -2619,7 +2861,7 @@ export class HwpxDoc {
     if (p.parent) return false;
     // [hwpx-cowork] 도형(글상자 문단까지 도형째)도 옮길 수 있다(engine/shapes.js SHAPE_TAGS)
     if (objectTags(p).some((t) => t !== 'hp:pic' && t !== 'hp:tbl' && !SHAPE_TAGS.has(t))) return false;
-    const own = [...this._ownPictures(sec, p), ...this._tableIndex(sec).tables.filter((t) => t.owner === p && !t.hidden), ...ownShapeAnchors(p), ...headerFooterAnchors(p)];
+    const own = [...this._ownPictures(sec, p), ...this._ownTables(sec, p), ...ownShapeAnchors(p), ...headerFooterAnchors(p)];
     const inOwn = (q) => { let r = q; while (r.parent && r.parent !== p) r = r.parent; return own.some((x) => x.start < r.start && r.end <= x.end); };
     return this._nestedWalk(sec, p).every(({ p: q }) => inOwn(q));
   }
@@ -2854,15 +3096,19 @@ export class HwpxDoc {
       const S = source._objectInfo(sourceRef).pics; const T = this._objectInfo(targetRef).pics;
       const pairs = keyLcs(T.map((x) => x.key), S.map((x) => x.key));
       const keptT = new Set(pairs.map(([i]) => i)); const keptS = new Set(pairs.map(([, j]) => j));
-      if (replaceProps) for (const [i, j] of pairs) if (JSON.stringify(T[i].props) !== JSON.stringify(S[j].props) || T[i].more !== S[j].more) { keptT.delete(i); keptS.delete(j); }
+      if (replaceProps) for (const [i, j] of pairs) if (JSON.stringify(T[i].props) !== JSON.stringify(S[j].props) || T[i].more !== S[j].more || T[i].capN !== S[j].capN || T[i].capVA !== S[j].capVA) { keptT.delete(i); keptS.delete(j); }
       const removed = T.filter((_, i) => !keptT.has(i));
       const added = S.filter((_, j) => !keptS.has(j));
       const edits = []; let relayout = removed.length > 0 || added.length > 0;
       for (const [i, j] of pairs) {
         const t = T[i]; const s = S[j];
-        if (!keptT.has(i) || (JSON.stringify(t.props) === JSON.stringify(s.props) && t.more === s.more)) continue;   // [hwpx-cowork] more = 목록 밖 속성(선·효과 등)
+        if (!keptT.has(i) || (JSON.stringify(t.props) === JSON.stringify(s.props) && t.more === s.more && t.capN === s.capN && t.capVA === s.capVA)) continue;   // [hwpx-cowork] more = 목록 밖 속성(선·효과 등), capN = 캡션 문단 수, capVA = 캡션 세로 정렬
         const txml = sec.xml.slice(t.pic.start, t.pic.end); const sxml = sp.sec.xml.slice(s.pic.start, s.pic.end);
-        edits.push({ start: t.pic.start, end: t.pic.end, insert: patchPicture(txml, t.pic.head.length, sxml, s.pic.head.length) });
+        let out = patchPicture(txml, t.pic.head.length, sxml, s.pic.head.length);
+        // [hwpx-cowork] 캡션 넣기(0 → n)·지우기(n → 0)·캡션 안 문단 수 바뀜은 캡션 요소째 source 것으로(글자·문단 모양 번호는 이 문서 것으로). 그림의 다른 속성은
+        // 위 patchPicture 대로 값만 옮기고 그림 요소·id 는 그대로 둔다. 문단 수가 같은 캡션은 건드리지 않는다(캡션 글은 diffDocs 가 문단마다 — 남의 고침 보존)
+        if (t.capN !== s.capN) { out = this._swapPictureCaption(source, out, sxml); relayout = true; }
+        edits.push({ start: t.pic.start, end: t.pic.end, insert: out });
         if (JSON.stringify([t.props.sz, t.props.cur]) !== JSON.stringify([s.props.sz, s.props.cur])) relayout = true;
       }
       const gone = !track && removed.length ? this._objectRemoval(sec, removed.map((t) => ownAnchorAt(p, t.pic))) : null;
@@ -3161,6 +3407,22 @@ export class HwpxDoc {
   }
 
   /**
+   * [hwpx-cowork] 이 문서 그림 XML(picXml — hp:pic 하나)의 캡션을 source 그림 XML(sxml) 의 캡션으로 바꾼다(2026-11-27, copyObjectsFrom 그림 짝).
+   * source 에 캡션이 없으면 이 그림의 캡션을 뺀다. 있으면 그 캡션 요소(캡션 문단 전부)를 이 문서에 넣을 꼴로 — 글자·문단 모양·스타일 번호는 이 문서의
+   * 같은 정의로(importFormattingRefs), 캡션 안 그림 파일은 이 문서로 옮긴다 — 이 그림에 캡션이 있던 자리(없으면 hp:pic 닫는 태그 앞 — 한/글·편집기
+   * 모두 캡션을 그림의 마지막 요소로 쓴다)에 넣는다. 그림의 다른 요소·속성·id 는 그대로
+   */
+  _swapPictureCaption(source, picXml, sxml) {
+    const tc = pictureCaptionSpan(picXml); const sc = pictureCaptionSpan(sxml);
+    if (!sc) return tc ? picXml.slice(0, tc.start) + picXml.slice(tc.end) : picXml;
+    let cap = sxml.slice(sc.start, sc.end).replace(/(binaryItemIDRef=")([^"]+)(")/g, (m, a, id, b) => `${a}${this._importBinary(source, id)}${b}`);
+    try { cap = importFormattingRefs(this, source, cap); } catch (e) { if (!(e instanceof EngineError)) throw e; }
+    if (tc) return picXml.slice(0, tc.start) + cap + picXml.slice(tc.end);
+    const close = picXml.lastIndexOf('</hp:pic>');
+    return close < 0 ? picXml : picXml.slice(0, close) + cap + picXml.slice(close);
+  }
+
+  /**
    * source 의 표 XML(hp:tbl 하나)을 이 문서에 넣을 꼴로: 안의 그림 파일을 옮기고(번호를 바꿈), 새로 넣는 표(fresh)와 그 안 개체의 id 0·겹치는
    * id 는 새로(바꿔 끼우는 표는 같은 id 를 그대로), 칸·캡션 문단의 글자·문단 모양·스타일·칸 테두리 번호는 이 문서의 같은 정의로
    */
@@ -3284,8 +3546,15 @@ export class HwpxDoc {
 
   /** 문서의 자동 번호 표 캡션 꼴(본보기 표 것, 없으면 문서 앞쪽 표 것) → captionModel 결과 | null */
   _captionModel(model) {
-    if (model) { const c = captionModel(model.sec, model.t); if (c) return c; }
-    for (const sec of this.sections) for (const t of this._tableIndex(sec).tables) { if (t.hidden) continue; const c = captionModel(sec, t); if (c) return c; }
+    // [hwpx-cowork] 2026-11-27 캡션 자리: 고른 본보기(like — picked)는 자리까지 그대로 복사한다(오른쪽 캡션 표를 본뜨면 오른쪽 캡션 — 사용자 결정).
+    // 고르지 않은 표(점수로 고른 본보기·문서 앞쪽 표)에서는 번호 꼴만 빌리고, 옆(왼쪽·오른쪽) 캡션이면 위로 둔다 — 옆 캡션은 그 표 폭을 줄여 맞춘
+    // 배치라 본문 폭 새 표에 옮기면 캡션이 본문 밖으로 나간다(운영 문서 mwuel3wt1692f9 #4 — 캡션이 종이 밖 3mm)
+    const unside = (c) => {
+      if (!c || !isSideCaption(String(tagAttr(c.open, 'side') || '').toUpperCase())) return c;
+      return { ...c, open: setTagAttrs(c.open, { side: 'TOP' }), subList: setTagAttrs(c.subList, { vertAlign: 'TOP' }) };
+    };
+    if (model) { const c = captionModel(model.sec, model.t); if (c) return model.picked ? c : unside(c); }
+    for (const sec of this.sections) for (const t of this._tableIndex(sec).tables) { if (t.hidden) continue; const c = captionModel(sec, t); if (c) return unside(c); }
     return null;
   }
 
@@ -3301,7 +3570,7 @@ export class HwpxDoc {
    * 머리행(header_rows)은 굵게. 캡션 없는 표라 번호 종류 '없음'(insertTableAfter 와 같은 까닭). merges 는 표 고치기 merge 로.
    * h = 쓸 머리(미리 보기는 사본). → ({ spec:{rows, headerRows?, merges?, like?}, width, paraPr, styleId, charPr }) → { xml, rows, cols }
    */
-  _cellTableFactory(h) {
+  _cellTableFactory(h, { numAt = null } = {}) {
     const all = this.sections.map((s) => s.xml).join('');
     const used = new Set();
     let zOrder = Math.max(0, ...this.sections.flatMap((s) => [...s.xml.matchAll(/\bzOrder="(\d+)"/g)].map((m) => parseInt(m[1], 10)))) + 1;
@@ -3314,7 +3583,7 @@ export class HwpxDoc {
       const grid = rows.map((r) => Array.from({ length: nCols }, (_, c) => cellText(r[c])));
       const hr = Math.max(0, Math.min(grid.length, parseInt(spec.headerRows ?? 0, 10) || 0));
       // 열 폭은 고르게(한/글·편집기 엔진처럼 칸 안쪽 폭 − 2×바깥 여백을 열 수로 나눈 몫 — 표 폭 = 몫 × 열 수)
-      const content = Math.max(600, Math.floor((Math.round(width) - 2 * OUT) / nCols)) * nCols;
+      const full = Math.max(600, Math.floor((Math.round(width) - 2 * OUT) / nCols)) * nCols;
       const inlinePos = '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>';
       const outMargin = `<hp:outMargin left="${OUT}" right="${OUT}" top="${OUT}" bottom="${OUT}"/>`;
       let style;
@@ -3337,9 +3606,24 @@ export class HwpxDoc {
             ['pageBreak', 'CELL'], ['repeatHeader', '0'], ['rowCnt', '0'], ['colCnt', '0'], ['cellSpacing', '0'], ['borderFillIDRef', String(bf)], ['noAdjust', '0']]),
         };
       }
+      // [hwpx-cowork] 2026-11-27 칸 안 새 표의 캡션(spec.caption — v3 table op): 꼴은 본보기 표(like — 자리까지 그대로) 또는 문서 표 캡션 꼴(옆 캡션은 위로)·표준.
+      // 옆(왼쪽·오른쪽) 캡션이면 표 폭에서 캡션 폭 + 간격을 뺀다(칸 안쪽 폭 안에 표와 캡션이 함께 들어가게). 캡션 글은 칸 글처럼 변경 추적 없이
+      const capText = spec.caption ? stripCaptionNumber(cellText(spec.caption).replace(/\s*\n\s*/g, ' ')) : '';
+      let content = full;
+      let captionXml = '';
+      if (capText) {
+        const cs = (spec.like && style.caption) || this._captionModel(this._tableModel(null)) || { ...STD_CAPTION, para: captionStyle(h) };
+        const pl = captionPlacement(cs.open, tagAttr(cs.subList, 'vertAlign'));
+        if (pl && isSideCaption(pl.side)) content = Math.max(600, Math.floor((Math.round(width) - 2 * OUT - pl.width - pl.gap) / nCols)) * nCols;
+        const ps = cs.para || { paraPr, styleId, charPr };
+        const autoNum = cs.autoNum.replace(/\bnum="\d+"/, `num="${numAt ? numAt() : 1}"`);
+        captionXml = fitCaptionLastWidth(cs.open, content) + cs.subList
+          + `<hp:p id="0" paraPrIDRef="${ps.paraPr}" styleIDRef="${ps.styleId}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${ps.charPr}">`
+          + `${cs.prefix ? `<hp:t>${escapeText(cs.prefix)}</hp:t>` : ''}<hp:ctrl>${autoNum}</hp:ctrl><hp:t>${escapeText(cs.suffix + capText)}</hp:t></hp:run></hp:p></hp:subList></hp:caption>`;
+      }
       const id = uniqueNumberBy((n) => used.has(Number(n)) || idTaken(all, n, 'id') || idTaken(all, n, 'beginIDRef'));
       used.add(id);
-      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: 'NONE' });
+      let xml = tableXml({ id, zOrder: zOrder++, rows: grid, headerRows: hr, width: content, style, textXml: inlineXml, numbering: capText ? 'TABLE' : 'NONE', captionXml });
       // 글자처럼 취급 표는 쪽에서 나뉘지 않으므로 머리행 되풀이는 끈다(편집기 엔진이 칸 안에 만드는 표와 같게 — 머리행 표시는 칸의 header="1")
       xml = xml.replace(/^(<hp:tbl\b[^>]*?\s)repeatHeader="1"/, '$1repeatHeader="0"');
       const merges = Array.isArray(spec.merges) && spec.merges.length ? spec.merges : spec.like ? this.tableMergesLike(spec.like, grid.length, nCols) : null;
@@ -3392,6 +3676,7 @@ export class HwpxDoc {
       }
       const style = {
         colWidths,
+        picked: !!model.picked,   // [hwpx-cowork] 2026-11-27 고른 본보기(like) — 옆 캡션 표를 본뜰 때 폭까지(insertTableAfter)
         tblAttrs,
         em: h.charHeight(textRunCharPr(bodyCell.paras[0])),
         width: /\bwidthRelTo="ABSOLUTE"/.test(t.parts['hp:sz'] || '') ? parseInt((/\bwidth="(\d+)"/.exec(t.parts['hp:sz']) || [])[1], 10) || null : null,
@@ -3731,6 +4016,9 @@ const FIG_OUT_MARGIN = '<hp:outMargin left="0" right="0" top="0" bottom="283"/>'
 const FIG_ATTRS = [['id', ''], ['zOrder', ''], ['numberingType', 'PICTURE'], ['textWrap', 'TOP_AND_BOTTOM'], ['textFlow', 'BOTH_SIDES'], ['lock', '0'], ['dropcapstyle', 'None'],
   ['href', ''], ['groupLevel', '0'], ['instid', ''], ['reverse', '0']];
 
+/** [hwpx-cowork] 캡션 자리 → tables()·figures() 의 caption 에 싣는 { side, align? } (없으면 {}) */
+function placeOf(pl) { return pl ? { side: pl.side, ...(pl.align ? { align: pl.align } : {}) } : {}; }
+
 /** 표 t 의 캡션 꼴(captionFormat) | null */
 function captionModel(sec, t) {
   const capP = t.captionParas.find((p) => p.container !== 'hp:fieldBegin');
@@ -3847,6 +4135,8 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
   const replacement = (b, h, cell = null) => ({ hid: '', type: 'replace', ref: b.ref, baseText: b.text, newText: h.text, cell, ...formatInfo(b.ref, h.ref) });
   // 메모/개체 XML과 무관하게 문단·스타일·글자 정의를 비교한다.
   const format = (bRef, hRef) => {
+    // [hwpx-cowork] 지문이 같으면 덩어리가 없다 — formattingChanged(혼합 서식 투영)는 다를 때만 구한다(결과 같음, 2026-11-27: 칸 문단 1만 8천 쌍)
+    if (base.formattingFingerprint(bRef) === head.formattingFingerprint(hRef)) return;
     const info = formatInfo(bRef, hRef);
     if (info.baseFormatFingerprint !== info.newFormatFingerprint) {
       const d = [...breakChangeLabels(base, bRef, head, hRef), ...(formatDiff(base, bRef, head, hRef) || [])];
@@ -3906,10 +4196,14 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
     // 이 문단이 직접 가진 그림의 캡션(중첩 문단 cap)은 그림끼리(파일 열쇠 차례) 짝지어 본다 — 그림을 넣고 빼거나 바꾸면 캡션 문단 수가 달라져도
     // 나머지 중첩(표 칸 등)은 그대로 비교된다. 넣고 뺀 그림의 캡션은 그림과 함께 옮겨진다(objects → copyObjectsFrom)
     if (b.nested.some((n) => n.cap != null) || h.nested.some((n) => n.cap != null)) {
-      const pairs = keyLcs(base._objectInfo(b.ref).pics.map((x) => x.key), head._objectInfo(h.ref).pics.map((x) => x.key));
+      const BP = base._objectInfo(b.ref).pics; const HP = head._objectInfo(h.ref).pics;
+      const pairs = keyLcs(BP.map((x) => x.key), HP.map((x) => x.key));
       for (const [i, j] of pairs) {
         const bc = b.nested.filter((n) => n.cap === i); const hc = h.nested.filter((n) => n.cap === j);
         if (bc.length === hc.length && bc.every((n, k) => n.sig === hc[k].sig)) bc.forEach((n, k) => nestedPair(n, hc[k]));
+        // [hwpx-cowork] 캡션 넣기(0 → n)·지우기(n → 0)·캡션 안 문단 수 바뀜은 object 덩어리가 캡션째 옮긴다(objectChange '그림 캡션 …' → copyObjectsFrom
+        // → _swapPictureCaption, 2026-11-27). 종전에는 여기서 '반영되지 않습니다'로 버려 편집기가 서버 판으로 다시 열리며 넣은 캡션이 사라졌다
+        else if (BP[i]?.capN !== HP[j]?.capN) continue;
         else warn(b.ref, 'object', `그림 캡션 문단 수가 바뀌어(${bc.length} → ${hc.length}) 캡션 글은 반영되지 않습니다`);
       }
     }
@@ -4730,6 +5024,8 @@ const CAPTION_PROPS = ['side', 'fullSz', 'width', 'gap', 'lastWidth'];
 const CAPTION_COMPARE = CAPTION_PROPS.filter((k) => k !== 'lastWidth');
 const xmlTag = (xml, name) => (name ? (new RegExp(`<${name}\\b[^>]*>`).exec(xml) || [])[0] : (/^<hp:pic\b[^>]*>/.exec(xml) || [])[0]) || '';
 const tagAttr = (tag, k) => (new RegExp(`\\s${k}="([^"]*)"`).exec(tag) || [])[1] ?? null;
+/** [hwpx-cowork] 2026-11-28 캡션 넣기 이름표에 싣는 캡션 글(공백 하나로, 30자까지) */
+const clipCaption = (s) => { const t = [...String(s).replace(/\s+/g, ' ').trim()]; return t.length > 30 ? `${t.slice(0, 30).join('')}…` : t.join(''); };
 /** 태그의 속성 값을 바꾼다(없는 속성은 닫는 > 앞에 더한다) */
 function setTagAttrs(tag, values) {
   let out = tag;
@@ -4741,6 +5037,37 @@ function setTagAttrs(tag, values) {
   return out;
 }
 const pickAttrs = (tag, keys) => Object.fromEntries(keys.map((k) => [k, tagAttr(tag, k)]).filter(([, v]) => v != null));
+
+/**
+ * [hwpx-cowork] 그림 XML(hp:pic 하나)의 캡션 요소 자리와 캡션 바로 아래 문단 수 → { start, end, paras } | null(캡션 없음).
+ * 문단 수 = 캡션 hp:subList 의 바로 아래 hp:p(캡션 문단 안 표 칸 등 더 깊은 문단은 세지 않는다). 편집기에서 캡션을 넣고(0 → 1) 지우고(1 → 0)
+ * 캡션 안에서 Enter(1 → 2)한 것을 diffDocs·copyObjectsFrom 이 알아보는 열쇠(2026-11-27 — 종전에는 '캡션 글은 반영되지 않습니다'로 버렸다)
+ */
+function pictureCaptionSpan(xml) {
+  const start = xml.indexOf('<hp:caption');
+  if (start < 0) return null;
+  const close = xml.indexOf('</hp:caption>', start);
+  if (close < 0) return null;
+  const end = close + '</hp:caption>'.length;
+  let depth = 0; let paras = 0;
+  for (const m of xml.slice(start, end).matchAll(/<(\/?)([\w:.-]+)\b(?:"[^"]*"|'[^']*'|[^'">])*?(\/?)>/g)) {
+    if (m[1]) { depth--; continue; }
+    if (m[2] === 'hp:p' && depth === 2) paras++;
+    if (!m[3]) depth++;
+  }
+  return { start, end, paras };
+}
+
+/** [hwpx-cowork] 캡션 여는 태그 바로 안 캡션 목록(hp:subList)의 세로 정렬 — [1] = 값 */
+const CAPTION_SUBLIST_VA = /<hp:caption\b[^>]*>\s*<hp:subList\b[^>]*?\svertAlign="([^"]*)"/;
+/**
+ * [hwpx-cowork] 그림 XML(hp:pic 하나)의 캡션 세로 정렬(옆 캡션의 위·가운데·아래 — 캡션 hp:subList@vertAlign) → 'TOP' 이 아닌 값 | null
+ * (캡션 없음·값 없음·TOP — 한/글·편집기 기본 TOP). 판 2 지문(pictureProps 의 cap)은 캡션 여는 태그만 봐서 이 값을 몰랐다(2026-11-27)
+ */
+function pictureCaptionVertAlign(xml) {
+  const v = (CAPTION_SUBLIST_VA.exec(xml) || [])[1];
+  return v && v !== 'TOP' ? v : null;
+}
 
 /** 그림 XML(hp:pic 하나, headLen = 캡션 앞까지 길이)의 비교용 속성 */
 function pictureProps(xml, headLen) {
@@ -4918,6 +5245,10 @@ function patchPicture(txml, tHeadLen, sxml, sHeadLen) {
     const last = Number(tagAttr(xmlTag(tail, 'hp:caption'), 'lastWidth'));
     if (newW && oldW && newW !== oldW && Math.abs(last - oldW) <= 1 && Math.abs(Number(cap.lastWidth) - last) <= 1) cap.lastWidth = String(newW);
     tail = tail.replace(/<hp:caption\b[^>]*>/, (o) => setTagAttrs(o, cap));
+    // [hwpx-cowork] 캡션 세로 정렬(옆 캡션의 위·가운데·아래)은 캡션 목록(hp:caption 바로 안 hp:subList)의 vertAlign 에 있다 — 캡션 속성과 함께 옮긴다(2026-11-27).
+    // 종전에는 CAPTION_PROPS(캡션 여는 태그)만 옮겨 편집기의 '오른쪽 위 → 오른쪽 아래'·'아래 → 왼쪽 가운데'가 서버에서 위(TOP)로 남았다
+    const sVa = (CAPTION_SUBLIST_VA.exec(sTail) || [])[1];
+    if (sVa != null) tail = tail.replace(/(<hp:caption\b[^>]*>\s*)(<hp:subList\b[^>]*>)/, (m, a, sub) => a + setTagAttrs(sub, { vertAlign: sVa }));
   }
   // [hwpx-cowork] PIC_PROPS 밖의 차이(선·효과·설명 등)도 요소 단위로(2026-11-12 편집 보존). 캡션 뒤 요소까지 견주도록 그림 전체로 맞춘다
   // (한/글은 hp:shapeComment 를 캡션 앞에, 편집기는 캡션 뒤에 쓴다 — 머리만 보면 서버 쪽 설명을 지웠다). 캡션은 위에서 맞췄으니 건너뛴다
@@ -4945,7 +5276,7 @@ function tableHead(xml) {
   return TABLE_HEAD_ATTRS.map((k) => tagAttr(open, k));
 }
 
-function tableSkeleton(doc, xml) {
+function tableSkeleton(doc, xml, semanticRefs = false) {
   const body = xml.replace(/<hp:ctrl>\s*<hp:fieldBegin\b[\s\S]*?<\/hp:fieldBegin>\s*<\/hp:ctrl>/g, '');
   const out = [];
   let tblHead = false;   // hp:tbl 을 연 뒤 그 표의 첫 hp:sz 를 아직 못 봄(줄·칸·캡션·그림이 먼저 오면 표 크기가 아니다)
@@ -4956,12 +5287,86 @@ function tableSkeleton(doc, xml) {
     const own = outer && m[1] === 'hp:tbl'; if (own) outer = false;
     const at = [...m[2].matchAll(/([\w:]+)="([^"]*)"/g)].filter((a) => !TABLE_SKIP_ATTRS.has(a[1]) && !(ownSz && a[1] === 'height') && !(own && a[1] === 'lock')).map(([, k, v]) => {
       if (k === 'binaryItemIDRef') return `${k}=${doc._picKey(v)}`;
+      // [hwpx-cowork] Live/diff comparison uses definition content, not a
+      // document-local border-fill ID. Import legitimately deduplicates those
+      // IDs. Keep the default persisted v1/v2 fingerprint exactly as before.
+      if (semanticRefs && k === 'borderFillIDRef') return `${k}=${doc._borderFillKey(v)}`;
       if (/Margin$/.test(m[1]) && /^\d+$/.test(v) && Number(v) > 2147483647) return `${k}=0`;
       return `${k}=${v}`;
     });
-    out.push(`${m[1]}(${at.join(',')})`);
+    out.push(`${m[1]}(${(semanticRefs ? at.sort() : at).join(',')})`);
   }
   return shortHash(out.join('|'));
+}
+
+/**
+ * [hwpx-cowork] 표 뼈대 지문 둘(print = tableSkeleton(doc, xml), comparisonPrint = tableSkeleton(doc, xml, true))을 한 번 훑어서 — 결과는 두 번 부른 것과
+ * 같다(2026-11-27: 1,000쪽 단일 표 문서의 실시간 밀어 넣기 한 번이 표 XML 11MB 를 네 번 훑어 0.8초). 같은 상태 기계로 태그를 차례로 보되, 태그 글(여는·빈
+ * 태그 전체)과 상태(표 자신의 hp:sz·첫 hp:tbl 인가)가 같으면 같은 낱말이므로 태그 글을 열쇠로 낱말을 기억한다(문서·사본·밀어 넣기를 넘어 — 칸 주소·크기 같은
+ * 태그 글은 편집기가 문단 id 를 다시 매겨도 그대로다). 문서에 따라 다른 값(그림 파일 열쇠 binaryItemIDRef·테두리 내용 열쇠 borderFillIDRef)이 든 태그는
+ * 날 값을 기억하고 이 문서로 풀어 쓴다. 끄기_MEMO=0, 검증_VERIFY=1(매번 지금 길과 견주어 다르면 던진다)
+ */
+const SKELETON_MEMO_ON = process.env.HWPX_TABLE_SKELETON_MEMO !== '0';
+const SKELETON_VERIFY = process.env.HWPX_TABLE_SKELETON_VERIFY === '1';
+const SKELETON_FIELD = /<hp:ctrl>\s*<hp:fieldBegin\b[\s\S]*?<\/hp:fieldBegin>\s*<\/hp:ctrl>/g;
+const SKELETON_MEMO = { maps: [new Map(), new Map(), new Map(), new Map()], size: 0, chars: 0 };
+const SKELETON_MEMO_MAX = 300000; const SKELETON_MEMO_MAX_CHARS = 32 * 1024 * 1024;
+const SKELETON_HEAD_RESET = /^hp:(tr|tc|caption|pic|subList)$/;
+/** 기억 열쇠·값을 원래 큰 문자열에서 떼어 낸 사본으로(잘라 낸 문자열은 구역 XML 전체를 붙잡는다) */
+const detachString = (s) => (s.length < 13 ? s : Buffer.from(s, 'utf16le').toString('utf16le'));
+
+function tableSkeletons(doc, xml) {
+  if (!SKELETON_MEMO_ON) return { print: tableSkeleton(doc, xml), comparisonPrint: tableSkeleton(doc, xml, true) };
+  const body = xml.replace(SKELETON_FIELD, '');
+  const plain = []; const sem = [];
+  let tblHead = false; let outer = true;
+  for (const m of body.matchAll(TABLE_TAGS)) {
+    const ownSz = tblHead && m[1] === 'hp:sz';
+    tblHead = m[1] === 'hp:tbl' || (tblHead && !ownSz && !SKELETON_HEAD_RESET.test(m[1]));
+    const own = outer && m[1] === 'hp:tbl'; if (own) outer = false;
+    const memo = SKELETON_MEMO.maps[(ownSz ? 1 : 0) | (own ? 2 : 0)];
+    let v = memo.get(m[0]);
+    if (!v) {
+      const at = [...m[2].matchAll(/([\w:]+)="([^"]*)"/g)].filter((a) => !TABLE_SKIP_ATTRS.has(a[1]) && !(ownSz && a[1] === 'height') && !(own && a[1] === 'lock')).map(([, k, v2]) => [detachString(k), detachString(v2)]);
+      const tok = { name: detachString(m[1]), at };
+      const pic = at.some(([k]) => k === 'binaryItemIDRef'); const bf = at.some(([k]) => k === 'borderFillIDRef');
+      v = { plain: pic ? tok : skeletonToken(null, tok, false), sem: pic || bf ? tok : skeletonToken(null, tok, true) };
+      if (SKELETON_MEMO.size >= SKELETON_MEMO_MAX || SKELETON_MEMO.chars >= SKELETON_MEMO_MAX_CHARS) { for (const x of SKELETON_MEMO.maps) x.clear(); SKELETON_MEMO.size = 0; SKELETON_MEMO.chars = 0; }
+      SKELETON_MEMO.size++; SKELETON_MEMO.chars += m[0].length;
+      memo.set(detachString(m[0]), v);
+    }
+    plain.push(typeof v.plain === 'string' ? v.plain : skeletonResolved(doc, v, 'plain', false));
+    sem.push(typeof v.sem === 'string' ? v.sem : skeletonResolved(doc, v, 'sem', true));
+  }
+  const out = { print: shortHash(plain.join('|')), comparisonPrint: shortHash(sem.join('|')) };
+  if (SKELETON_VERIFY) {
+    const slow = { print: tableSkeleton(doc, xml), comparisonPrint: tableSkeleton(doc, xml, true) };
+    if (slow.print !== out.print || slow.comparisonPrint !== out.comparisonPrint) throw new Error(`tableSkeletons 불일치: ${JSON.stringify({ slow, out })}`);
+  }
+  return out;
+}
+
+/** 문서마다 풀어야 할 태그의 낱말 — 풀린 값(그림 파일 열쇠·테두리 내용 열쇠)이 지난번과 같으면 지난 낱말 그대로 */
+function skeletonResolved(doc, v, side, semanticRefs) {
+  const tok = v[side];
+  const vals = tok.at.filter(([k]) => k === 'binaryItemIDRef' || (semanticRefs && k === 'borderFillIDRef')).map(([k, x]) => (k === 'binaryItemIDRef' ? doc._picKey(x) : doc._borderFillKey(x)));
+  const key = vals.length === 1 ? String(vals[0]) : JSON.stringify(vals);
+  const c = v[`${side}Cache`];
+  if (c && c.key === key && c.n === vals.length) return c.str;
+  const str = skeletonToken(doc, tok, semanticRefs);
+  v[`${side}Cache`] = { key, n: vals.length, str };
+  return str;
+}
+
+/** 태그 하나의 지문 글(tableSkeleton 과 같은 규칙). doc 은 binaryItemIDRef·(semantic) borderFillIDRef 를 풀 때만 쓴다 */
+function skeletonToken(doc, { name, at }, semanticRefs) {
+  const out = at.map(([k, v]) => {
+    if (k === 'binaryItemIDRef') return `${k}=${doc._picKey(v)}`;
+    if (semanticRefs && k === 'borderFillIDRef') return `${k}=${doc._borderFillKey(v)}`;
+    if (/Margin$/.test(name) && /^\d+$/.test(v) && Number(v) > 2147483647) return `${k}=0`;
+    return `${k}=${v}`;
+  });
+  return `${name}(${(semanticRefs ? out.sort() : out).join(',')})`;
 }
 
 /**
@@ -5325,6 +5730,10 @@ const sizeMm = (sz) => `${Math.round((Number(sz?.[0]) || 0) / MM)}×${Math.round
 export const OBJECT_PRINT_VERSION = 2;
 
 function objectChange(base, bRef, head, hRef) {
+  // [hwpx-cowork] Equivalent imported definitions must not produce an object
+  // hunk or force the sending editor to reload and lose its undo history.
+  // Stored proposal/undo fingerprints below remain the original version.
+  if (base.objectPrintFull(bRef, true) === head.objectPrintFull(hRef, true)) return null;
   const B = base._objectInfo(bRef); const H = head._objectInfo(hRef);
   const idChange = !!H.pid && B.id !== H.pid;
   if (!B.pics.length && !H.pics.length && !B.tables.length && !H.tables.length && !B.codes.length && !H.codes.length && !idChange && !B.shapes.length && !H.shapes.length) return null;
@@ -5359,9 +5768,19 @@ function objectChange(base, bRef, head, hRef) {
   if (picAdded.length > swap) notes.push(`그림 넣음${picAdded.length - swap > 1 ? ` ${picAdded.length - swap}개` : ''}: ${picAdded.slice(swap).map((x) => sizeMm(x.props.sz)).join(', ')}`);
   for (const [i, j] of pp) {
     const x = B.pics[i]; const y = H.pics[j];
+    // [hwpx-cowork] 캡션 넣기·지우기·캡션 문단 수(반영 = 캡션째, copyObjectsFrom → _swapPictureCaption — 2026-11-27)
+    if (x.capN !== y.capN) {
+      notes.push(!x.capN ? '그림 캡션 넣음' : !y.capN ? '그림 캡션 지움' : `그림 캡션 문단 ${x.capN} → ${y.capN}`);
+      // 캡션 있고 없음은 props.cap 에도 보인다 — 캡션 말고 다른 속성도 바뀌었을 때만 아래 알림을 더한다
+      const px = { ...x.props, cap: null }; const py = { ...y.props, cap: null };
+      if (JSON.stringify(px) === JSON.stringify(py)) { if (x.more !== y.more) notes.push('그림 모양 변경(선·효과 등)'); continue; }
+      if (!x.capN || !y.capN) { notes.push(JSON.stringify(x.props.sz) !== JSON.stringify(y.props.sz) ? `그림 크기 ${sizeMm(x.props.sz)} → ${sizeMm(y.props.sz)}` : '그림 배치·여백 변경'); continue; }
+    }
     if (JSON.stringify(x.props) === JSON.stringify(y.props)) {
       // [hwpx-cowork] 목록 밖 속성(테두리 선·그림 효과·설명 등 — pictureMore)만 다름
       if (x.more !== y.more) notes.push('그림 모양 변경(선·효과 등)');
+      // [hwpx-cowork] 캡션 세로 정렬(옆 캡션의 위·가운데·아래)만 다름 — 반영은 patchPicture(캡션 목록 vertAlign, 2026-11-27)
+      if (x.capVA !== y.capVA) notes.push('그림 캡션 정렬 변경');
       continue;
     }
     notes.push(JSON.stringify(x.props.sz) !== JSON.stringify(y.props.sz) ? `그림 크기 ${sizeMm(x.props.sz)} → ${sizeMm(y.props.sz)}` : '그림 배치·여백 변경');

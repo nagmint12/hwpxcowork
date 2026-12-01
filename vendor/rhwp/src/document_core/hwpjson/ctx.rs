@@ -117,6 +117,8 @@ pub struct Ids {
     pub style_id: BTreeMap<String, i64>,
     /// bidt 키(저장소 이름) → imageN 번호 (1-base)
     pub bin_id: BTreeMap<String, u16>,
+    /// [hwpx-cowork] 2026-11-24 구역 정의 `mp` 에서 만든 바탕쪽 — (`masterpageN`, masterPage XML 전문)
+    pub master_pages: Vec<(String, String)>,
 }
 
 /// objid → 정수 id. 이미 다른 단계가 채워 놨으면 그 값을, 아니면 표 크기로 새로 발급한다.
@@ -291,3 +293,9 @@ pub fn sorted_items<'a>(t: &'a Map<String, Value>) -> Vec<(&'a String, &'a Value
     });
     items
 }
+
+/// [hwpx-cowork] 2026-11-23 글맵시 번호 표 — HWP5 파서와 함께 쓰므로 모델에 둔다(`model/shape.rs`).
+pub(super) use crate::model::shape::{
+    TEXTART_ALIGN_NAMES as TEXTART_ALIGN, TEXTART_FONT_TYPE_NAMES as TEXTART_FONT_TYPE,
+    TEXTART_SHAPE_NAMES as TEXTART_SHAPE,
+};

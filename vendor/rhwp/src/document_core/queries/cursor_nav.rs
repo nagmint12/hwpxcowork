@@ -2,7 +2,8 @@
 
 use super::super::helpers::{
     find_logical_control_positions, get_textbox_from_shape, has_table_control,
-    is_treat_as_char_object_control, navigable_text_len, utf16_pos_to_char_idx, LineInfoResult,
+    is_treat_as_char_object_control, logical_to_text_offset, navigable_text_len,
+    utf16_pos_to_char_idx, LineInfoResult,
 };
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -281,7 +282,8 @@ impl DocumentCore {
         // (End 키가 다음 줄로 넘어가는 것을 방지)
         let char_end = if line_index + 1 < line_count && raw_char_end > char_start {
             let chars: Vec<char> = para.text.chars().collect();
-            if raw_char_end > 0 && chars.get(raw_char_end - 1) == Some(&'\n') {
+            let (text_end, is_after_ctrl) = logical_to_text_offset(para, raw_char_end);
+            if !is_after_ctrl && text_end > 0 && chars.get(text_end - 1) == Some(&'\n') {
                 raw_char_end - 1
             } else {
                 raw_char_end
@@ -301,16 +303,42 @@ impl DocumentCore {
     /// 문단의 line_segs에서 각 줄의 시작 char index 배열을 구한다.
     pub(crate) fn build_line_char_starts(para: &crate::model::paragraph::Paragraph) -> Vec<usize> {
         let char_offsets = &para.char_offsets;
+        // [hwpx-cowork] 2026-11-24 인라인 논리 개체(글자처럼 그림·표·도형·수식·양식·각주 등)는
+        // 논리 오프셋(navigable_text_len / TextRun.char_start)에서 1칸씩 차지한다.
+        // char_offsets 는 가시 글자만의 UTF-16 위치이므로, 개체 앞뒤로 줄이 갈릴 때 그 줄 시작
+        // 이전의 논리 인라인 개체 수를 더해야 선택 사각형·줄 범위가 렌더 트리의 논리 자리와 맞는다.
+        let has_logical_inline = !char_offsets.is_empty()
+            && para.controls.iter().any(is_caret_logical_inline_control);
+        let ctrl_utf16 = if has_logical_inline {
+            para.control_utf16_positions()
+        } else {
+            Vec::new()
+        };
         let mut starts: Vec<usize> = para
             .line_segs
             .iter()
-            .map(|ls| {
+            .enumerate()
+            .map(|(line_idx, ls)| {
                 if ls.text_start == 0 {
                     0
                 } else if char_offsets.is_empty() {
                     control_only_caret_utf16_to_char_idx(para, ls.text_start)
                 } else {
-                    utf16_pos_to_char_idx(char_offsets, ls.text_start)
+                    let utf16_start = para.line_seg_text_start(line_idx);
+                    let raw_idx = utf16_pos_to_char_idx(char_offsets, utf16_start);
+                    if !has_logical_inline {
+                        raw_idx
+                    } else {
+                        let inline_before = para
+                            .controls
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, ctrl)| is_caret_logical_inline_control(ctrl))
+                            .filter_map(|(ci, _)| ctrl_utf16.get(ci))
+                            .filter(|&&pos| pos < utf16_start)
+                            .count();
+                        raw_idx + inline_before
+                    }
                 }
             })
             .collect();
@@ -1181,14 +1209,25 @@ impl DocumentCore {
             (y + (baseline - ascent).max(0.0), fallback_h)
         }
 
+        // [hwpx-cowork] X2: caret line origin uses the owning line's V + grid_top_pad for
+        // both text and inline object stops. A nested line owns its own origin.
+        fn grid_top_for_node(node: &RenderNode, inherited: Option<f64>) -> Option<f64> {
+            match &node.node_type {
+                RenderNodeType::TextLine(line) => line.grid_content_top(node.bbox.y),
+                _ => inherited,
+            }
+        }
+
         fn collect_matching_runs(
             node: &RenderNode,
+            grid_top: Option<f64>,
             sec: usize,
             para: usize,
             cell_ctx: Option<(usize, usize, usize, usize)>,
             char_range: (usize, usize),
             result: &mut Vec<RunMatch>,
         ) {
+            let grid_top = grid_top_for_node(node, grid_top);
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
                 let matches = node_matches_context(
                     tr.section_index,
@@ -1209,19 +1248,20 @@ impl DocumentCore {
                             char_count: cc,
                             char_positions: positions,
                             bbox_x: node.bbox.x,
-                            bbox_y: node.bbox.y,
+                            bbox_y: grid_top.unwrap_or(node.bbox.y),
                             bbox_h: node.bbox.height,
                         });
                     }
                 }
             }
             for child in &node.children {
-                collect_matching_runs(child, sec, para, cell_ctx, char_range, result);
+                collect_matching_runs(child, grid_top, sec, para, cell_ctx, char_range, result);
             }
         }
 
         fn collect_image_candidates(
             node: &RenderNode,
+            grid_top: Option<f64>,
             sec: usize,
             para: usize,
             cell_ctx: Option<(usize, usize, usize, usize)>,
@@ -1231,6 +1271,7 @@ impl DocumentCore {
             page_index: u32,
             result: &mut Vec<PositionCandidate>,
         ) {
+            let grid_top = grid_top_for_node(node, grid_top);
             if let RenderNodeType::Image(ref img) = node.node_type {
                 let matches = node_matches_context(
                     img.section_index,
@@ -1253,7 +1294,7 @@ impl DocumentCore {
                                     offset: pos,
                                     page_index,
                                     x: node.bbox.x,
-                                    y: caret_y,
+                                    y: grid_top.unwrap_or(caret_y),
                                     height: caret_h,
                                 });
                             }
@@ -1265,7 +1306,7 @@ impl DocumentCore {
                                     offset: after,
                                     page_index,
                                     x: node.bbox.x + node.bbox.width,
-                                    y: caret_y,
+                                    y: grid_top.unwrap_or(caret_y),
                                     height: caret_h,
                                 });
                             }
@@ -1276,6 +1317,7 @@ impl DocumentCore {
             for child in &node.children {
                 collect_image_candidates(
                     child,
+                    grid_top,
                     sec,
                     para,
                     cell_ctx,
@@ -1305,10 +1347,11 @@ impl DocumentCore {
         for &page_num in &pages {
             let tree = self.build_page_tree(page_num)?;
             let mut runs = Vec::new();
-            collect_matching_runs(&tree.root, sec, para, cell_ctx, char_range, &mut runs);
+            collect_matching_runs(&tree.root, None, sec, para, cell_ctx, char_range, &mut runs);
             let mut candidates = Vec::new();
             collect_image_candidates(
                 &tree.root,
+                None,
                 sec,
                 para,
                 cell_ctx,
@@ -2011,23 +2054,100 @@ impl DocumentCore {
                 offset: usize,
                 page: u32,
                 bias: CursorBias,
+                in_cell: bool,
                 best: &mut Option<(u8, CursorHit)>,
             ) {
-                let address = match &node.node_type {
-                    RenderNodeType::Equation(eq) if eq.cell_index.is_none() => eq
-                        .section_index
-                        .zip(eq.para_index)
-                        .zip(eq.control_index)
-                        .map(|((s, p), c)| (s, p, c)),
-                    RenderNodeType::FormObject(form)
-                        if form.cell_location.is_none()
-                            && render_para
-                                .and_then(|p| p.controls.get(form.control_index))
-                                .is_some_and(Control::is_treat_as_char_object) =>
-                    {
-                        Some((form.section_index, form.para_index, form.control_index))
+                let in_cell = in_cell || matches!(node.node_type, RenderNodeType::TableCell(_));
+                // [hwpx-cowork] 2026-11-24 본문 선택 사각형 탐색에서도 글자처럼 그림·표·도형
+                // 노드를 인라인 논리 1칸으로 인식하고 Leading/Trailing 편향 점수를 적용한다.
+                // (종전에는 Equation·FormObject 만 인식해 그림을 포함한 선택이 비거나 어긋났다.)
+                let is_tac_ctrl = |ci: usize| {
+                    render_para
+                        .and_then(|p| p.controls.get(ci))
+                        .is_some_and(is_treat_as_char_object_control)
+                };
+                let address = if in_cell {
+                    None
+                } else {
+                    match &node.node_type {
+                        RenderNodeType::Equation(eq) if eq.cell_index.is_none() => eq
+                            .section_index
+                            .zip(eq.para_index)
+                            .zip(eq.control_index)
+                            .map(|((s, p), c)| (s, p, c)),
+                        RenderNodeType::FormObject(form)
+                            if form.cell_location.is_none() && is_tac_ctrl(form.control_index) =>
+                        {
+                            Some((form.section_index, form.para_index, form.control_index))
+                        }
+                        RenderNodeType::Image(img)
+                            if img.cell_index.is_none()
+                                && img.cell_context.is_none()
+                                && img.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            img.section_index
+                                .zip(img.para_index)
+                                .zip(img.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Table(tbl)
+                            if tbl.cell_context.is_none()
+                                && tbl.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            tbl.section_index
+                                .zip(tbl.para_index)
+                                .zip(tbl.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Rectangle(r)
+                            if r.cell_index.is_none()
+                                && r.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            r.section_index
+                                .zip(r.para_index)
+                                .zip(r.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Ellipse(e)
+                            if e.cell_index.is_none()
+                                && e.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            e.section_index
+                                .zip(e.para_index)
+                                .zip(e.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Path(p_node)
+                            if p_node.cell_index.is_none()
+                                && p_node.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            p_node
+                                .section_index
+                                .zip(p_node.para_index)
+                                .zip(p_node.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Line(l_node)
+                            if l_node.cell_index.is_none()
+                                && l_node.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            l_node
+                                .section_index
+                                .zip(l_node.para_index)
+                                .zip(l_node.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        RenderNodeType::Group(g_node)
+                            if g_node.control_index.is_some_and(is_tac_ctrl) =>
+                        {
+                            g_node
+                                .section_index
+                                .zip(g_node.para_index)
+                                .zip(g_node.control_index)
+                                .map(|((s, p), c)| (s, p, c))
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 };
                 if let Some((s, p, ci)) = address {
                     if s == sec && p == para {
@@ -2040,11 +2160,7 @@ impl DocumentCore {
                                 };
                                 update_best_cursor(
                                     best,
-                                    if matches!(node.node_type, RenderNodeType::FormObject(_)) {
-                                        cursor_score(offset, pos, 1, bias)
-                                    } else {
-                                        0
-                                    },
+                                    cursor_score(offset, pos, 1, bias),
                                     CursorHit {
                                         page,
                                         x,
@@ -2076,9 +2192,21 @@ impl DocumentCore {
                             } else {
                                 0.0
                             };
+                            // [hwpx-cowork] 2026-11-24 인라인 개체 줄 끝의 빈 0폭 TextRun 이
+                            // 다음 줄 첫 글자(Leading)나 인라인 개체 오른쪽(Trailing)보다 우선하지
+                            // 않도록 가중치를 낮춘다(find_cell_cursor 의 Form 가드와 같은 규칙).
+                            let empty_inline_penalty = if tr.text.is_empty()
+                                && cc == 0
+                                && render_para.is_some_and(|p| {
+                                    p.controls.iter().any(is_treat_as_char_object_control)
+                                }) {
+                                3
+                            } else {
+                                0
+                            };
                             update_best_cursor(
                                 best,
-                                cursor_score(offset, cs, cc, bias),
+                                cursor_score(offset, cs, cc, bias) + empty_inline_penalty,
                                 CursorHit {
                                     page,
                                     x: node.bbox.x + xr,
@@ -2099,6 +2227,7 @@ impl DocumentCore {
                         offset,
                         page,
                         bias,
+                        in_cell,
                         best,
                     );
                 }
@@ -2114,6 +2243,7 @@ impl DocumentCore {
                 offset,
                 page,
                 bias,
+                false,
                 &mut best,
             );
             best.map(|(_, hit)| hit)

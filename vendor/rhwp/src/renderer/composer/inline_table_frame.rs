@@ -239,6 +239,15 @@ pub(crate) fn inline_table_width_cache_is_stale_with_storage<S: crate::storage::
     table: &Table,
     storage: &S,
 ) -> Result<bool, S::Error> {
+    // [hwpx-cowork] 2026-11-26 Axis: HWPX 표는 열 경계 격자의 총폭 B[col_count] 이
+    // 저장된 hp:sz@width 와 다르면 인라인 호스트 줄 캐시를 무효화한다.
+    if table.common.treat_as_char && table.common.hwpx_size_rule {
+        if let Some(bounds) = table.hancom_column_boundaries_hu_with_storage(storage)? {
+            if let Some(&width) = bounds.last() {
+                return Ok(width != i64::from(table.common.width));
+            }
+        }
+    }
     // [hwpx-cowork] 셀에서 다시 구한 폭은 인라인 호스트의 줄 캐시만 무효화한다.
     Ok(table.common.treat_as_char
         && table

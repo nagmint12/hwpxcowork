@@ -311,7 +311,7 @@ pub(super) fn extend(commands: &mut Vec<serde_json::Value>) {
             &["--json"],
             &["schemaVersion", "source", "fieldCount", "fields"],
         ),
-        // [#3828] 새 판정 로직이 아니라 info/export-structure/export-tables/fields의
+        // [#3828] 새 판정 로직이 아니라 info/export-의
         // 조합 — 처음 보는 문서를 사람/에이전트가 한 번에 파악하는 결정론적 요약.
         cmd_json(
             "explain",

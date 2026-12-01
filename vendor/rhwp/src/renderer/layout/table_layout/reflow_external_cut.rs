@@ -179,7 +179,7 @@ impl LayoutEngine {
                     .reflow_external_cut_frame(table, start, &end, styles, CutHeight::Capacity)?
                     .occupied_height;
                 // 첫 source 유닛의 진행 보장은 일반 컷 경로와 같다.
-                if before > first && required > available + super::ROW_CUT_CAPACITY_FP_EPSILON_PX {
+                if before > first && !crate::renderer::typeset::table_piece::cell_line_fits_hu(required, available, self.dpi) {
                     end[slot] = before;
                     break;
                 }

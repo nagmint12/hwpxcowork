@@ -33,7 +33,7 @@ impl BodyFootnoteMeasure<'_> {
                     .collect::<Vec<_>>(),
             )
         };
-        let layout = self.configured_layout(st);
+        let layout = self.configured_layout_for_section(st, paragraphs);
         if !layout.footnote_area_has_stored_lines(&notes, paragraphs, st.footnote_area_width()) {
             return None;
         }
@@ -42,6 +42,7 @@ impl BodyFootnoteMeasure<'_> {
             paragraphs,
             self.styles,
             st.footnote_area_width(),
+            // [hwpx-cowork] 2026-11-27 주석: 첫 각주 몫에 굵기가 없어 격자 빼기를 지움.
             st.footnote_separator_overhead,
             st.footnote_between_notes_margin,
         ))
@@ -57,6 +58,19 @@ impl BodyFootnoteMeasure<'_> {
         ));
         layout
     }
+
+    pub fn configured_layout_for_section(
+        &self,
+        st: &TypesetState,
+        paragraphs: &[crate::model::paragraph::Paragraph],
+    ) -> crate::renderer::layout::LayoutEngine {
+        let layout = self.configured_layout(st);
+        layout.set_section_line_grid_hu(
+            crate::renderer::typeset::paragraph::grid::paragraphs_line_grid(paragraphs),
+        );
+        layout
+    }
+
 
     /// [hwpx-cowork] Line-only note ledgers cannot describe float carry/cuts.
     /// Query the same visible float plans as note sizing/paint, including both
@@ -95,21 +109,36 @@ impl BodyFootnoteMeasure<'_> {
     }
 
     pub fn content_height(&self, st: &TypesetState, footnote: &Footnote) -> f64 {
+        self.content_height_in_section(st, footnote, &[])
+    }
+
+    pub fn content_height_in_section(
+        &self,
+        st: &TypesetState,
+        footnote: &Footnote,
+        paragraphs: &[crate::model::paragraph::Paragraph],
+    ) -> f64 {
         // 저장 줄 높이 추정이 아니라 paint의 스타일·줄 구성·문단 간격을 소비한다.
-        self.configured_layout(st)
+        self.configured_layout_for_section(st, paragraphs)
             .footnote_paragraphs_content_height(
                 &footnote.paragraphs,
                 self.styles,
                 st.footnote_area_width(),
                 None,
                 0.0,
+                true,
             )
     }
 
     /// 앵커 쪽에 반드시 남는 각주 첫 줄의 높이. 한/글은 각주를 줄 단위로 다음 쪽에
     /// 이어 놓을 수 있어 앵커 줄이 들어가는지는 이 높이로 판정한다.
-    pub fn first_line_content_height(&self, st: &TypesetState, footnote: &Footnote) -> f64 {
-        self.configured_layout(st)
+    pub fn first_line_content_height(
+        &self,
+        st: &TypesetState,
+        footnote: &Footnote,
+        paragraphs: &[crate::model::paragraph::Paragraph],
+    ) -> f64 {
+        self.configured_layout_for_section(st, paragraphs)
             .footnote_paragraphs_content_height(
                 &footnote.paragraphs,
                 self.styles,
@@ -125,6 +154,7 @@ impl BodyFootnoteMeasure<'_> {
                     float_cut: None,
                 }),
                 0.0,
+                true,
             )
     }
 }
@@ -146,7 +176,8 @@ impl crate::renderer::typeset::TypesetEngine {
         };
         // [hwpx-cowork] Reservation and capacity splits use the same section,
         // column, profile and normalization context as BodyFootnoteMeasure.
-        let layout = BodyFootnoteMeasure { engine: self, styles }.configured_layout(st);
+        let measure = BodyFootnoteMeasure { engine: self, styles };
+        let layout = measure.configured_layout_for_section(st, paragraphs);
         // 원 HWP5와 그 저장 줄을 보존한 HWPX는 같은 각주 쪽 분할을 따른다.
         // 앞 쪽에 참조가 배치된 이어받기 각주도 재조판 예약값으로 소속을 바꾸지 않는다.
         // 줄 정보가 없거나 합성·편집된 각주는 아래 실제 조판 높이를 예약한다.

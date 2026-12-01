@@ -44,7 +44,7 @@
  * ── [튜닝 상수 — `// ─── 튜닝 상수` 블록]
  * - 앵커·구간: ANCHOR_*, INTRA_UNIQUE_SIG_*, SEGMENT_DP_MAX, NORM_HASH_PIN_MIN_TOTAL_PARAS, HARD_SEGMENT_CELL_LIMIT,
  *   ALIGNMENT_MAX_COMPUTE_MS, MAX_SEGMENT_RECURSION
- * - 구조 근접·비용: NEAR_STRUCTURE_*, MATCH_SOFT_SIM_MIN, MATCH_COST_WEAK, WINDOW_SIZE, GREEDY_AMBIGUOUS_GAP
+ * - 구조 근접·비용: NEAR__*, MATCH_SOFT_SIM_MIN, MATCH_COST_WEAK, WINDOW_SIZE, GREEDY_AMBIGUOUS_GAP
  * - 컨트롤 슬롯: ALIGNMENT_CONTROL_SLOT_BONUS, ALIGNMENT_CONTROL_MIN_ADJUSTED_SCORE,
  *   TABLE_SUMMARY_MISMATCH_PENALTY, TABLE_PAIR_SIM_NO_PENALTY, TABLE_PAIR_SIM_FULL_PENALTY
  * - 후처리: PARA_SPLIT_JOIN_SIM_MIN, REMOVED_ADDED_*
@@ -86,7 +86,7 @@ import type {
 
 // ─── 튜닝 상수 (값 변경 시 대표 문서로 회귀 확인 권장) ─────────────────
 // 상호 의존:
-// - NEAR_STRUCTURE_* 는 `isNearStructure`가 true일 때만 DP/그리디에 반영된다.
+// - NEAR__* 는 `isNearStructure`가 true일 때만 DP/그리디에 반영된다.
 // - 큰 밀림 직후에도 구간 베이스(`SegmentAnchorBoundary`)가 맞으면 isNear가 true가 되기 쉬워져
 //   치환 비용 할인·유사도 완화가 켜진다.
 // - 그래도 (L,null)(null,R) 패턴으로 남는 구간은 REMOVED_ADDED_* 로 “한 슬롯 수정”으로 승격할 수 있다.
@@ -2033,7 +2033,7 @@ function matchSegmentDp(leftSeg: CompareParaSnapshot[], rightSeg: CompareParaSna
 
 /**
  * 윈도 그리디 전용 점수. 음수면 후보에서 제외(`sim`이 쌍별 임계 미만 등).
- * 서명 일치(+5)·컨트롤 수 일치(+1)·구조 근접(`NEAR_STRUCTURE_GREEDY_BONUS`)에 `sim*3`을 더해 스케일을 맞춘다.
+ * 서명 일치(+5)·컨트롤 수 일치(+1)·구조 근접(`NEAR__GREEDY_BONUS`)에 `sim*3`을 더해 스케일을 맞춘다.
  */
 function scorePairGreedy(lp: CompareParaSnapshot, rp: CompareParaSnapshot): number {
   const sim = getEffectiveSimilarity(lp, rp);
@@ -2047,7 +2047,7 @@ function scorePairGreedy(lp: CompareParaSnapshot, rp: CompareParaSnapshot): numb
 
 /**
  * 대구간 폴백: 오른쪽 문단 순서대로 왼쪽 후보를 윈도 안에서 고른 뒤, 점수로 매칭.
- * - `minScore`: 서명이 다른 의역 문단은 sim*3+보너스로도 낮게 나올 수 있어 NEAR_STRUCTURE_GREEDY_BONUS 로 보완.
+ * - `minScore`: 서명이 다른 의역 문단은 sim*3+보너스로도 낮게 나올 수 있어 NEAR__GREEDY_BONUS 로 보완.
  * - `ambiguous`: 1·2위 점수 차가 GREEDY_AMBIGUOUS_GAP 미만이면 매칭 포기. 단 1위가 `isNearStructure`이면
  *   동률 검사 생략(의역 쌍이 엉뚱한 2위와 0.2점 차로 동반 탈락하는 것 방지).
  */

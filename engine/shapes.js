@@ -1,4 +1,4 @@
-// [hwpx-cowork] 그리기 개체(도형) — 선·사각형(글상자)·타원·호·다각형·곡선·연결선·묶음·차트 요소를 편집기(rhwp) 내보내기에서
+// [hwpx-cowork] 그리기 개체(도형) — 선·사각형(글상자)·타원·호·다각형·곡선·연결선·묶음·차트·글맵시 요소를 편집기(rhwp) 내보내기에서
 // 서버 문서로 옮기는 도우미. diffDocs 'object' 덩어리(지문·짝)와 HwpxDoc.copyObjectsFrom(옮기기)이 쓴다. 그림(hp:pic)·표는 그것대로의 경로가 있다.
 //
 // 한/글 실측(2026-10-30, 한글 COM — 개체 속성으로 옮기기·크기·지우기 뒤 HWPX 저장):
@@ -11,8 +11,13 @@
 // 보지 않고, 옮길 때는 서버 문서(한/글 원본)의 요소·속성 차례를 그대로 두고 바뀐 값만 바꾼다.
 import { scan } from './xmlscan.js';
 
-/** 편집기가 읽고 다시 쓰는(왕복하는) 본문 개체 — 지우기·넣기·옮기기·크기 등을 서버 문서로 옮긴다. 글맵시(hp:textart)는 편집기가 읽지 못해(내보내기에서 빠진다) 넣지 않는다 */
-export const SHAPE_TAGS = new Set(['hp:line', 'hp:rect', 'hp:ellipse', 'hp:arc', 'hp:polygon', 'hp:curve', 'hp:connectLine', 'hp:container', 'hp:chart']);
+/**
+ * 편집기가 읽고 다시 쓰는(왕복하는) 본문 개체 — 지우기·넣기·옮기기·크기 등을 서버 문서로 옮긴다.
+ * [hwpx-cowork] 2026-11-24 글맵시(hp:textart)를 더했다: 편집기 엔진이 2026-11-23 부터 글맵시를 읽고 hp:textart 로 다시 쓴다
+ * (tests/h2022_object.test.mjs) — 그 전에는 빼 두어 한/글에서 붙인 글맵시가 실시간 밀어 넣기에서 반영 안 되는 변경으로 남았다
+ * (tests/textart_sync.test.mjs). 묶음 안 글맵시는 아직 왕복을 재지 않아 CHILD_TAGS 에 넣지 않는다(그런 묶음은 통째로 바꾸지 않는다)
+ */
+export const SHAPE_TAGS = new Set(['hp:line', 'hp:rect', 'hp:ellipse', 'hp:arc', 'hp:polygon', 'hp:curve', 'hp:connectLine', 'hp:container', 'hp:chart', 'hp:textart']);
 /** 묶음(hp:container) 안에서 편집기가 읽는 개체. 그 밖의 것(글맵시·수식 등)이 든 묶음은 통째로 바꾸지 않는다(편집기 쪽에는 없으므로) */
 const CHILD_TAGS = new Set(['hp:line', 'hp:rect', 'hp:ellipse', 'hp:arc', 'hp:polygon', 'hp:curve', 'hp:connectLine', 'hp:container', 'hp:pic', 'hp:ole']);
 /** 지문에서 빼는 요소(그 아래 전부): 파생 행렬, 도형 설명, 글(글상자·캡션 문단 — 중첩 문단으로 따로 비교한다) */

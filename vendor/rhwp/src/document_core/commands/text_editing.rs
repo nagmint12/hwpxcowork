@@ -79,6 +79,32 @@ fn boundary_controls_to_delete(
 
 pub(crate) type CellReflowMetrics = (i32, i16, i16);
 
+// [hwpx-cowork] 한 번의 표 너비 변경에서 같은 원문·폭·여백은 같은 한/글 줄 기록을 낸다.
+// 원문의 글·식별자·서식은 각 칸에 남기고 재생성한 줄과 공백 측정만 옮긴다.
+#[derive(Default)]
+struct WidthReflowMemo {
+    lines: std::collections::HashMap<((u64, u64), CellReflowMetrics),
+        (Vec<LineSeg>, Vec<(u32, crate::model::paragraph::SpaceMetric)>)>,
+}
+
+impl WidthReflowMemo {
+    fn reflow(&mut self, para: &mut Paragraph, metrics: CellReflowMetrics, frame: ParagraphBox,
+              styles: &ResolvedStyleSet, dpi: f64) {
+        use crate::renderer::composer::cell_compose_memo::{paragraph_fingerprint, FingerprintScope};
+        let key = (frame.is_usable() && !para.interactive_format_dirty && para.text.len() <= 1024 && para.line_segs.len() <= 16)
+            .then(|| paragraph_fingerprint(para, FingerprintScope::CellLayout)).flatten().map(|fp| (fp, metrics));
+        if let Some(output) = key.and_then(|k| self.lines.get(&k)) {
+            para.replace_line_segs_with_space_metrics(output.0.clone(), output.1.clone());
+            return;
+        }
+        reflow_line_segs(para, frame, styles, dpi);
+        if let Some(k) = key.filter(|_| self.lines.len() < 128 && para.line_segs.len() <= 16) {
+            self.lines.insert(k, (para.line_segs.clone(), para.layout_space_metrics.clone()));
+        }
+    }
+}
+
+
 fn validate_form_boundary_metadata(
     paragraph: &Paragraph,
     from: usize,
@@ -2184,12 +2210,30 @@ impl DocumentCore {
         // 본문: 열 상자를 그대로 넘긴다. 이 자리가 대화형 편집의 관문이고,
         // 종전에 두 끝점을 버려 `column_start=0` 을 발행했던 지점이다.
         let column_width = col_area.width;
-        reflow_line_segs(
-            &mut self.document.sections[section_idx].paragraphs[para_idx],
-            ParagraphBox::body_for_style(column_width, para_style, self.dpi),
-            &self.styles,
-            self.dpi,
-        );
+        let paragraph_box = ParagraphBox::body_for_style(column_width, para_style, self.dpi);
+        use crate::renderer::typeset::paragraph::grid::{section_line_grid, LineGridRule};
+        let profile = self.document.layout_profile();
+        let regenerated_grid_rows = paragraph_box.is_usable()
+            && column_def.column_count == 1
+            && profile.hwpx_container()
+            && profile.hwpx_stored_layout()
+            && para.controls.is_empty()
+            && !para.text.is_empty()
+            && para_style.is_some_and(|style| {
+                LineGridRule::for_paragraph(
+                    section_line_grid(&section.section_def), self.styles.flow_options, Some(style),
+                ).supports_saved_body_grid(style)
+            });
+        let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        reflow_line_segs(para, paragraph_box, &self.styles, self.dpi);
+        if regenerated_grid_rows {
+            // [hwpx-cowork] X1: 이 줄은 본문 편집이 만든 자연 줄이다. 원본 줄의 표지가
+            // 남으면 저장 격자처럼 읽혀 걸음 1300HU로 돌아간다. 합성 출처를 보존해
+            // 줄 간격 격자 칸을 편집 후와 재열기에서 다시 계산한다(x1storedgrid).
+            for line in &mut para.line_segs {
+                line.tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+            }
+        }
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
         crate::renderer::cell_grid::fit_body_paragraph(
@@ -2683,7 +2727,7 @@ impl DocumentCore {
         let row_window = row_window
             .filter(|_| !has_compat_projection && !loaded_frame_restored && !source_cache_restored);
         if paginate_immediately {
-            if !row_window.is_some_and(|seed| self.apply_row_window(seed)) {
+            if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
                 self.paginate_if_needed();
             }
         } else {
@@ -3090,7 +3134,7 @@ impl DocumentCore {
         let row_window = row_window
             .filter(|_| !has_compat_projection && !loaded_frame_restored && !source_cache_restored);
         if paginate_immediately {
-            if !row_window.is_some_and(|seed| self.apply_row_window(seed)) {
+            if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
                 self.paginate_if_needed();
             }
         } else {
@@ -3388,6 +3432,14 @@ impl DocumentCore {
         metrics: &[CellReflowMetrics],
         split_stale_cell_reflow: bool,
     ) {
+        // [hwpx-cowork] 한 번의 너비 변경은 줄 정보만 바꾸며 서식·글꼴 입력을 바꾸지 않는다.
+        // 같은 표의 모든 칸을 새 폭으로 조합하는 동안 동일한 해소 결과를 읽는다.
+        if cells.is_empty() {
+            return;
+        }
+        let styles = self.cell_reflow_style_snapshot();
+        let mut memo = WidthReflowMemo::default();
+        let share_rows = !split_stale_cell_reflow && cells.len() > 1;
         for &(cell_idx, para_count) in cells {
             let Some(cell_metrics) = metrics.get(cell_idx).copied() else {
                 continue;
@@ -3402,6 +3454,8 @@ impl DocumentCore {
                     cell_metrics,
                     None,
                     split_stale_cell_reflow,
+                    &styles,
+                    share_rows.then_some(&mut memo),
                 );
             }
         }
@@ -3438,6 +3492,7 @@ impl DocumentCore {
             None => return,
         };
 
+        let styles = self.cell_reflow_style_snapshot(); // [hwpx-cowork] 한 칸 편집도 같은 서식 선택
         self.reflow_cell_paragraph_with_metrics(
             section_idx,
             parent_para_idx,
@@ -3447,7 +3502,17 @@ impl DocumentCore {
             metrics,
             edit_char_offset,
             split_stale_cell_reflow,
+            &styles,
+            None,
         );
+    }
+
+    // [hwpx-cowork] 칸 범위 서식의 기존 방문 스냅샷을 우선하고, 다른 편집은 현재 원문에서 해소한다.
+    fn cell_reflow_style_snapshot(&self) -> std::sync::Arc<ResolvedStyleSet> {
+        match &self.cell_reflow_styles {
+            Some((_, styles)) => std::sync::Arc::clone(styles),
+            None => std::sync::Arc::new(self.resolve_render_styles()),
+        }
     }
 
     fn reflow_cell_paragraph_with_metrics(
@@ -3460,10 +3525,10 @@ impl DocumentCore {
         (cell_width, pad_left, pad_right): CellReflowMetrics,
         edit_char_offset: Option<usize>,
         split_stale_cell_reflow: bool,
+        styles: &ResolvedStyleSet,
+        memo: Option<&mut WidthReflowMemo>,
     ) {
         use crate::renderer::hwpunit_to_px;
-
-        let styles = self.resolve_render_styles();
         let cell_width_px = hwpunit_to_px(cell_width, self.dpi);
         let pad_left_px = hwpunit_to_px(pad_left as i32, self.dpi);
         let pad_right_px = hwpunit_to_px(pad_right as i32, self.dpi);
@@ -3578,6 +3643,8 @@ impl DocumentCore {
                                 &styles,
                                 self.dpi,
                             );
+                        } else if let Some(memo) = memo {
+                            memo.reflow(cell_para, (cell_width, pad_left, pad_right), paragraph_box, styles, self.dpi);
                         } else {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         }
@@ -3671,41 +3738,8 @@ impl DocumentCore {
                 let Node::Paragraphs(paragraphs) = node else {
                     return Ok(());
                 };
-                if !paragraphs.iter().any(|p| p.cell_format_vpos_dirty) {
-                    return Ok(());
-                }
-                // 구조 편집에도 표시가 문단과 함께 이동한다. 좌표 변경 전에 경계를 읽는다.
-                for idx in 1..paragraphs.len() {
-                    let reset = cell_vpos_resets(&paragraphs[idx - 1], &paragraphs[idx]);
-                    paragraphs[idx].cell_vpos_reset = Some(reset);
-                }
-                let stops: Vec<usize> = paragraphs
-                    .windows(2)
-                    .enumerate()
-                    .filter_map(|(idx, pair)| {
-                        cell_vpos_resets(&pair[0], &pair[1]).then_some(idx + 1)
-                    })
-                    .chain(std::iter::once(paragraphs.len()))
-                    .collect();
-                let mut start = 0;
-                for stop in stops {
-                    let fragment = &mut paragraphs[start..stop];
-                    let first = fragment.iter().position(|p| p.cell_format_vpos_dirty);
-                    for para in fragment.iter_mut() {
-                        para.cell_format_vpos_dirty = false;
-                    }
-                    if let Some(first) = first {
-                        apply_cell_vpos_ladder(
-                            fragment,
-                            first,
-                            fragment.len(),
-                            &self.styles,
-                            self.dpi,
-                            is_hwp3_variant,
-                        );
-                    }
-                    start = stop;
-                }
+                // [hwpx-cowork] 2026-11-28 한 목록 몫은 표 칸 범위 서식(`range_format::cells`)과 같은 함수.
+                ladder_cell_format_vpos(paragraphs, &self.styles, self.dpi, is_hwp3_variant);
                 Ok(())
             })
             .expect("cell formatting traversal is infallible");
@@ -5164,7 +5198,7 @@ impl DocumentCore {
                 || paras[pi].line_segs.iter().all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
             shift_paragraph_vpos_origin(&mut paras[pi], to);
             // 이 줄 좌표는 한/글이 조판해 저장한 값이 아니다 — 합성 줄로 표시해 조판이 저장 좌표 근거(쪽 끝 넘침 허용 등)로 쓰지 않고
-            // 높이로 가르게 한다(한/글도 나누기를 고친 뒤 다시 조판한다). 저장기는 합성 줄만인 문단의 줄 캐시를 내지 않는다(#5847)
+            // 높이로 가르게 한다(한/글도 나누기를 고친 뒤 다시 조판한다). 저장기는 합성 줄만인 문단의 줄 캐시를 내지 않는다
             for seg in &mut paras[pi].line_segs {
                 seg.tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
             }
@@ -5758,7 +5792,7 @@ impl DocumentCore {
         if row_window.is_some() {
             self.layout_engine.clear_layout_caches();
         }
-        if !row_window.is_some_and(|seed| self.apply_row_window(seed)) {
+        if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
             self.paginate_flow_edit(window, 0); // [hwpx-cowork]
         }
 
@@ -5912,7 +5946,7 @@ impl DocumentCore {
         if row_window.is_some() {
             self.layout_engine.clear_layout_caches();
         } // [hwpx-cowork]
-        if !row_window.is_some_and(|seed| self.apply_row_window(seed)) {
+        if !row_window.is_some_and(|seed| self.apply_cell_text_window(seed, cell_idx)) {
             self.paginate_if_needed();
         }
 
@@ -8971,5 +9005,50 @@ mod tests {
             ),
             "an exhausted alternating column sequence must be rejected before commit"
         );
+    }
+}
+
+/// [hwpx-cowork] 2026-11-28 한 문단 목록(칸)의 표시된 vpos 사다리를 다시 세운다 — `flush_cell_format_vpos` 의 한 목록 몫을
+/// 그대로 옮김. 표 칸 범위 서식은 칸 하나를 바꾼 뒤 그 칸의 목록에 이것을 부른다(배치 경계에서 조각마다 한 번 = 칸마다 한 번).
+pub(crate) fn ladder_cell_format_vpos(
+    paragraphs: &mut [Paragraph],
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    if !paragraphs.iter().any(|p| p.cell_format_vpos_dirty) {
+        return;
+    }
+    // 구조 편집에도 표시가 문단과 함께 이동한다. 좌표 변경 전에 경계를 읽는다.
+    for idx in 1..paragraphs.len() {
+        let reset = cell_vpos_resets(&paragraphs[idx - 1], &paragraphs[idx]);
+        paragraphs[idx].cell_vpos_reset = Some(reset);
+    }
+    let stops: Vec<usize> = paragraphs
+        .windows(2)
+        .enumerate()
+        .filter_map(|(idx, pair)| {
+            cell_vpos_resets(&pair[0], &pair[1]).then_some(idx + 1)
+        })
+        .chain(std::iter::once(paragraphs.len()))
+        .collect();
+    let mut start = 0;
+    for stop in stops {
+        let fragment = &mut paragraphs[start..stop];
+        let first = fragment.iter().position(|p| p.cell_format_vpos_dirty);
+        for para in fragment.iter_mut() {
+            para.cell_format_vpos_dirty = false;
+        }
+        if let Some(first) = first {
+            apply_cell_vpos_ladder(
+                fragment,
+                first,
+                fragment.len(),
+                styles,
+                dpi,
+                is_hwp3_variant,
+            );
+        }
+        start = stop;
     }
 }

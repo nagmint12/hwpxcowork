@@ -10,7 +10,11 @@ import { MoveLineEndpointCommand, SetZOrderCommand } from './command';
 import { computeLineEndpointRecord } from './object-drag-record';
 import { emitHeaderFooterModeChanged } from './header-footer-mode';
 import { cacheTableCellBboxes, ensureTableCellBboxCache } from './table-bbox-cache';
+import type { CellBbox } from '@/core/types';
 import { shouldStartPersistentTableResize } from './table-resize-updates';
+// [hwpx-cowork] E1 e: 한/글 2022 경계 잡힘 띠(화면 px ±1)·오른쪽 바깥선 바깥의 표 옮기기 띠·위 바깥선 옮기기.
+import { borderGrabTolerance, isTableMoveBand } from './table-resize-renderer';
+import { isTableMoveBorderAt, startTableMoveFromBorder, topLevelTableRowCount } from './input-handler-table';
 
 function protectedCellKey(hit: any): string | null {
   if (!hit || hit.isTextBox) return null;
@@ -760,7 +764,13 @@ export function onClick(this: any, e: MouseEvent): void {
             const pageX = (contentX - pageLeft) / zoom;
             const pageY = (contentY - pageOffset) / zoom;
             const pageBboxes = bboxes.filter((b: any) => b.pageIndex === pageIdx);
-            const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes);
+            if (isTableMoveBand(pageX, pageY, pageBboxes, zoom, () => topLevelTableRowCount(this, ref))
+              && startTableMoveFromBorder.call(this, ref, pageIdx, pageX, pageY)) {
+              e.preventDefault();
+              this.textarea.focus();
+              return;
+            }
+            const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom));
             if (edge) {
               e.preventDefault();
               this.startResizeDrag(edge, pageX, pageY, pageBboxes);
@@ -832,8 +842,15 @@ export function onClick(this: any, e: MouseEvent): void {
   // 표 경계선 클릭 → 리사이즈 드래그 시작
   if (shouldStartPersistentTableResize(e.button, e.shiftKey) && this.tableResizeRenderer) {
     const resizeHit = resolveTableResizeHit(this, pageIdx, pageX, pageY);
+    if (resizeHit && isTableMoveBand(pageX, pageY, resizeHit.pageBboxes, zoom,
+      () => topLevelTableRowCount(this, resizeHit.tableRef))
+      && startTableMoveFromBorder.call(this, resizeHit.tableRef, pageIdx, pageX, pageY)) {
+      e.preventDefault();
+      this.textarea.focus();
+      return;
+    }
     const edge = resizeHit
-      ? this.tableResizeRenderer.hitTestBorder(pageX, pageY, resizeHit.pageBboxes)
+      ? this.tableResizeRenderer.hitTestBorder(pageX, pageY, resizeHit.pageBboxes, borderGrabTolerance(zoom))
       : null;
     if (edge) {
       e.preventDefault();
@@ -1930,10 +1947,16 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
     // 직전 표 bbox 캐시로 한 번 더 경계선을 확인해 세로 경계 hover가 끊기지 않게 한다.
     if (this.cachedCellBboxes && this.cachedCellBboxes.length > 0) {
       const pageBboxes = this.cachedCellBboxes.filter((b: any) => b.pageIndex === pageIdx);
-      const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes);
+      const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom));
+      if (edge && isTableMoveBorderAt(this, edge, pageBboxes, this.cachedTableRef)) {
+        this.tableResizeRenderer.clear();
+        this.container.style.cursor = 'move';
+        return;
+      }
       if (edge) {
+        // [hwpx-cowork] 2026-11-30 hover 는 커서 모양만 — 마커를 그리지 않는다(아래 같은 갈래 주석).
+        this.tableResizeRenderer.clear();
         this.container.style.cursor = edge.type === 'row' ? 'row-resize' : 'col-resize';
-        this.tableResizeRenderer.showMarker(edge, pageBboxes, zoom);
         return;
       }
     }
@@ -1975,11 +1998,29 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
   }
 
   // 경계선 감지
-  const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes);
+  // ensureTableCellBboxCache 는 쪽 상자 일반형으로 돌려주지만 이 표 길에서는 칸 상자(getTableCellBboxes)다.
+  const cellBoxes = pageBboxes as CellBbox[];
+  if (isTableMoveBand(pageX, pageY, cellBoxes, zoom, () => topLevelTableRowCount(this, tableRef))) {
+    hideProtectedCellHover(this);
+    this.tableResizeRenderer.clear();
+    this.container.style.cursor = 'move';
+    return;
+  }
+  const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom));
+  if (edge && isTableMoveBorderAt(this, edge, cellBoxes, tableRef)) {
+    hideProtectedCellHover(this);
+    this.tableResizeRenderer.clear();
+    this.container.style.cursor = 'move';
+    return;
+  }
   if (edge) {
     hideProtectedCellHover(this);
+    // [hwpx-cowork] 2026-11-30 한/글 2022 는 표 선 근처로 마우스가 지나가도 선을 굵게/색으로 강조하지
+    // 않고 커서 모양(↔ ↕)만 바꾼다. 예전에는 여기서 3px 반투명 파랑 마커(showMarker)를 그려, 표 위를
+    // 지나가기만 해도 선이 굵어졌다 얇아졌다 해 표가 떨려 보였다. 끌기 중 미리보기선(showDragMarker,
+    // updateResizeDrag)은 그대로 둔다 — 끌기 시작(mousedown)은 이 마커가 아니라 hitTestBorder 로 정한다.
+    this.tableResizeRenderer.clear();
     this.container.style.cursor = edge.type === 'row' ? 'row-resize' : 'col-resize';
-    this.tableResizeRenderer.showMarker(edge, pageBboxes, zoom);
   } else if (tableHit && isProtectedCellHit(this, tableHit)) {
     this.tableResizeRenderer.clear();
     showProtectedCellHover(this, e);

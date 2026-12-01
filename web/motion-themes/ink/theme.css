@@ -1,0 +1,43 @@
+[data-fx-theme="ink"] .cfx-lock {
+  border: 1.5px solid rgb(var(--cfx-rgb, 30,58,138));
+  background: rgba(var(--cfx-rgb, 30,58,138), .07);
+  border-radius: 2px;
+  box-shadow: inset 3px 0 0 #d97706;
+}
+[data-fx-theme="ink"] .cfx-wash {
+  background: linear-gradient(96deg, rgba(var(--cfx-rgb, 30,58,138), .44) 0%, rgba(30,64,175,.32) 72%, rgba(217,119,6,.26) 100%);
+  border-bottom: 2px solid #b45309;
+  border-radius: 2px;
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+[data-fx-theme="ink"] {
+  --cfx-writing-ink: linear-gradient(90deg, #1e3a8a, #b45309, #d97706);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(30,58,138,.82), rgba(217,119,6,.48) 55%, transparent);
+  --cfx-tail-length: 13px;
+}
+[data-fx-theme="ink"] .cfx-done { border-bottom: var(--cfx-ul-h, 2px) solid #b45309; }
+[data-fx-theme="ink"] .cfx-done.cfx-frame {
+  border: 1.5px solid #1e3a8a; border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(217,119,6,.45);
+}
+.cfx-cur[data-fx-theme="ink"] path { fill: var(--cfx-accent, rgb(var(--cfx-rgb, 30,58,138))) !important; }
+[data-fx-theme="ink"] .cfx-cur-l, .cfx-cur[data-fx-theme="ink"] .cfx-cur-l, .cfx-sum[data-fx-theme="ink"] {
+  background: linear-gradient(135deg, #172554, #1e3a8a);
+  border: 1px solid rgba(245,158,11,.55);
+  border-radius: 4px;
+  color: #fef3c7;
+}
+[data-fx-theme="ink"] .cfx-mk {
+  background: linear-gradient(135deg, #b45309, #d97706);
+  box-shadow: 0 0 0 1.5px #fef3c7, 0 1px 3px rgba(120,53,15,.35);
+}
+[data-fx-theme="ink"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #b45309, #d97706);
+  box-shadow: 0 0 0 1.5px #fef3c7, 0 3px 8px rgba(120,53,15,.35);
+}
+[data-fx-theme="ink"] .cfx-hl { background: rgba(153,27,27,.08); border-bottom: 1.5px solid rgba(153,27,27,.45); }
+[data-fx-theme="ink"] .cfx-strike { background: #991b1b; height: 1.5px; }
+[data-fx-theme="ink"] .cfx-ink-s1 { top: calc(50% - 2.5px); }
+[data-fx-theme="ink"] .cfx-ink-s2 { top: calc(50% + 2.5px); }
+[data-fx-theme="ink"] .cfx-lock.cfx-err { border-color: #b45309; background: rgba(254,243,199,.68); box-shadow: inset 3px 0 0 #b45309; }
+[data-fx-theme="ink"] .cfx-stamp.cfx-err { background: #92400e; color: #fef3c7; }

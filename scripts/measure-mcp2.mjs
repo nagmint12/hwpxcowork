@@ -61,7 +61,7 @@ try {
   add('도구 정의', '예전 연결 — 전체', toolsText(fullTools), { tools: fullTools.length });
   add('도구 정의', '예전 연결 — Codex 실행기가 주는 도구', toolsText(fullTools, TOOL_PROFILES.codex), { tools: fullTools.filter((t) => TOOL_PROFILES.codex.includes(t.name)).length });
   add('도구 정의', '예전 연결 — lean(채널 에이전트)', toolsText(leanTools), { tools: leanTools.length });
-  add('도구 정의', '새 연결 — 전체(사람이 정할 일·변경 요청·멀티에이전트 포함)', toolsText(v2AllTools), { tools: v2AllTools.length });
+  add('도구 정의', '새 연결 — 전체(사람이 정할 일·변경 요청 포함)', toolsText(v2AllTools), { tools: v2AllTools.length });
   add('도구 정의', '새 연결 — 작업 도구(Codex 실행기)', toolsText(v2Tools), { tools: v2Tools.length });
   add('서버 안내', '예전 연결 lean', lean.client.getInstructions() || '');
   add('서버 안내', '새 연결', v2.client.getInstructions() || '');

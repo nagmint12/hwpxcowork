@@ -24,7 +24,11 @@ pub(super) mod continuation;
 pub(super) mod deferred_float_flow;
 pub(super) mod footnotes;
 mod host_spacing;
+// [hwpx-cowork] 2026-11-27 표 조각: 표 조각 조판 노드(표 조각 하나 …) — 판단은 HU 정수로 이 모듈 한 곳에.
+pub(crate) mod piece;
 pub(super) mod scan;
+// [hwpx-cowork]. 완전 배치와 조각 배치가 같은 저장 근거를 사용한다.
+pub(super) mod stored_terminal_band;
 
 /// 포맷 경계의 기존 IR 참조와 관측값. 페이지/단의 가변 상태를 전달하지 않는다.
 pub(super) struct TableFormatInput<'a> {
@@ -122,6 +126,7 @@ pub(super) fn format_with_storage<S: crate::storage::Storage>(
             is_tac,
             render_host,
             column_width_px,
+            table_height_px: mt.map(|measured| measured.total_height),
         },
         dpi,
         &profile,
@@ -241,7 +246,8 @@ pub(super) fn first_fragment_flow_origin(
     let empty_host_para_offset_float = !table.common.treat_as_char
         && matches!(table.common.vert_rel_to, VertRelTo::Para)
         && (table.common.vertical_offset as i32) > 0
-        && !para_has_non_whitespace_text(para);
+        // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+        && !crate::renderer::float_placement::para_float_host_has_text(para);
     if empty_host_para_offset_float && anchor_items_on_frame {
         para_start_height.min(current_height)
     } else {

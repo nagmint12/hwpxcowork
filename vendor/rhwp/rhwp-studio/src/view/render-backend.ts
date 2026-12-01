@@ -155,16 +155,13 @@ export function persistRenderProfile(value: LayerRenderProfile): void {
   writeStorage(RENDER_PROFILE_STORAGE_KEY, value);
 }
 
-export function clampRenderScale(pageInfo: PageInfo, requestedScale: number): number {
-  // Rust Canvas2D 경로의 normalize_canvas_scale()도 같은 하한을 적용한다.
-  // Studio가 더 작은 값을 DPR 계산에 쓰면, 렌더러가 0.25로 올린 bitmap을
-  // 원래 DPR로 나눠 저배율 페이지의 CSS 크기가 레이아웃 슬롯보다 커진다.
-  const scale = Math.max(
-    0.25,
-    Number.isFinite(requestedScale) && requestedScale > 0 ? requestedScale : 1,
-  );
-  const maxPixels = 67_108_864;
-  const pixels = pageInfo.width * scale * pageInfo.height * scale;
-  if (pixels <= maxPixels) return scale;
-  return Math.max(1, Math.sqrt(maxPixels / (pageInfo.width * pageInfo.height)));
+export function clampRenderScale(pageInfo: PageInfo, requestedScale: number, profile: LayerRenderProfile = 'screen'): number {
+  const requested = Number.isFinite(requestedScale) && requestedScale > 0 ? requestedScale : 1;
+  // [hwpx-cowork] 10%도 표시할 표본 수로 그린다. 긴 용지에서는 Rust와 두 화면 백엔드가
+  // 같은 축척을 그리기·패치·캐시·오버레이에 사용하도록 면적 예산과 축별 한도를 함께 적용한다.
+  const screen = profile === 'screen' || profile === 'fastPreview';
+  const scale = screen ? requested : Math.min(12, Math.max(0.25, requested));
+  const { width, height } = pageInfo;
+  if (width * scale <= 16_384 && height * scale <= 16_384 && width * height * scale * scale <= 67_108_864) return scale;
+  return Math.min(scale, 16_384 / width, 16_384 / height, Math.sqrt(67_108_864 / (width * height)));
 }

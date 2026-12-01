@@ -30,9 +30,59 @@ impl Table {
         if rows == 0
             || cols == 0
             || rows.saturating_mul(cols) > MAX_TABLE_GRID_CELLS
-            || self.common.width == 0
             || self.cell_spacing < 0
         {
+            return Ok(result);
+        }
+        // [hwpx-cowork] 2026-11-26 Axis: HWPX 표는 한/글 방식으로 셈한 열 경계 배열 B[0..=col_count]
+        // 하나로 모든 행의 칸 x·폭을 결정한다(낡은 hp:sz@width·행 합 일치 여부 무시, 0폭 칸 포함).
+        // 종전 closed_cell_grid_width_hu 경로는 행 합이 우연히 같은 모순 표(mwx87qvr002b65 TBL[0], b1, b6)를
+        // 엇갈린 원시 셀 폭으로 덮어쓰고, 낡은 큰 sz(b3)·작은 sz(b7)에서 표 외곽을 어긋나게 했다.
+        if self.common.hwpx_size_rule {
+            if let Some(bounds) = self.hancom_column_boundaries_hu_with_storage(storage)? {
+                let spacing = i64::from(self.cell_spacing);
+                let mut covering = storage.vec(rows)?;
+                covering.resize_with(rows, Vec::new);
+                let mut coverage = 0usize;
+                for (index, cell) in self.cells.iter().enumerate() {
+                    let start = usize::from(cell.row);
+                    let end = start + usize::from(cell.row_span);
+                    coverage = coverage.saturating_add(usize::from(cell.row_span));
+                    if cell.row_span == 0
+                        || cell.col_span == 0
+                        || end > rows
+                        || usize::from(cell.col) + usize::from(cell.col_span) > cols
+                        || coverage > MAX_TABLE_GRID_CELLS
+                    {
+                        return Ok(result);
+                    }
+                    for row in &mut covering[start..end] {
+                        storage.push(row, index)?;
+                    }
+                }
+                for (row, indices) in covering.iter_mut().enumerate() {
+                    storage.bytes(std::mem::size_of_val(indices.as_slice()))?;
+                    indices.sort_by_key(|index| self.cells[*index].col);
+                    let mut frames = storage.vec(indices.len())?;
+                    for &index in indices.iter() {
+                        let cell = &self.cells[index];
+                        let start = usize::from(cell.col);
+                        let end = start + usize::from(cell.col_span);
+                        let width_hu = (bounds[end] - bounds[start] - spacing).max(0);
+                        frames.push(RowCellFrame {
+                            cell_index: index,
+                            start_hu: bounds[start],
+                            width_hu,
+                        });
+                    }
+                    if !frames.is_empty() {
+                        result[row] = Some(frames);
+                    }
+                }
+                return Ok(result);
+            }
+        }
+        if self.common.width == 0 {
             return Ok(result);
         }
         let mut covering = storage.vec(rows)?;

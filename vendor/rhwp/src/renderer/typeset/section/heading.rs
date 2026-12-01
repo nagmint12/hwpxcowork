@@ -96,16 +96,8 @@ impl TypesetEngine {
                 };
                 let body_h_hu =
                     crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
-                let para_h_px: f64 = para
-                    .line_segs
-                    .iter()
-                    .map(|s| {
-                        crate::renderer::hwpunit_to_px(
-                            s.line_height.saturating_add(s.line_spacing),
-                            self.dpi,
-                        )
-                    })
-                    .sum();
+                // [hwpx-cowork] 2026-11-28 단 K9c: 줄 전진 합 = 줄 기록(물리 줄마다 한 번).
+                let para_h_px: f64 = crate::renderer::typeset::line_advance::rows_advance_px(&para.line_segs, self.dpi);
                 // [Task #643] vpos_end 는 마지막 줄의 bottom (vpos + lh) 기준.
                 // para_h_px 누적은 트레일링 line_spacing 까지 포함하여 ~10-12 HU 과대.
                 // HWP 가 페이지 끝에서 트레일링 ls 를 고려하지 않고 lh 만 fit 검사하는
@@ -122,15 +114,8 @@ impl TypesetEngine {
                 let next_h_px: f64 = paragraphs
                     .get(para_idx + 1)
                     .map(|p| {
-                        p.line_segs
-                            .iter()
-                            .map(|s| {
-                                crate::renderer::hwpunit_to_px(
-                                    s.line_height.saturating_add(s.line_spacing),
-                                    self.dpi,
-                                )
-                            })
-                            .sum::<f64>()
+                        // [hwpx-cowork] 2026-11-28 단 K9c: 줄 기록의 전진 합.
+                        crate::renderer::typeset::line_advance::rows_advance_px(&p.line_segs, self.dpi)
                     })
                     .unwrap_or(0.0);
                 let next_substantial = next_h_px > 30.0;
@@ -151,7 +136,7 @@ impl TypesetEngine {
     /// - 다음 문단과 함께: 이 문단(과 이어지는 '함께' 문단들) 뒤에 다음 문단의 첫 줄이 이 쪽에 들어가지 않으면 이 문단부터
     ///   다음 쪽으로. 다음 문단이 표를 단 문단이면 캡션과 표 첫 줄까지.
     /// - 문단 보호: 문단이 이 쪽에 다 들어가지 않으면 나누지 않고 통째로 다음 쪽으로.
-    /// 어느 쪽이든 옮길 묶음이 빈 쪽에 들어갈 때만(안 들어가면 한/글도 나눈다).
+    /// [hwpx-cowork]·. 38줄 글 문단과 35문단 글 연쇄는 먼저 이월하고 빈 쪽에서 나눈다.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn keep_synthetic_paragraph_together(
         &self,
@@ -172,7 +157,7 @@ impl TypesetEngine {
         let Some(para) = paragraphs.get(para_idx) else {
             return;
         };
-        if !synthetic(para) {
+        if !synthetic(para) || !style(para).is_some_and(|s| s.keep_lines || s.keep_with_next) {
             return;
         }
         let col_w = st
@@ -183,7 +168,18 @@ impl TypesetEngine {
             .unwrap_or(st.layout.body_area.width);
         let avail = st.available_height();
         let fresh = st.base_available_height();
-        let own = self.format_paragraph(para, composed.get(para_idx), styles, Some(col_w));
+        // [hwpx-cowork]·. 24개 격자 줄 다음의 세 제목은 끝 글줄과 함께 이월한다.
+        // 예상 위치에서 구한 같은 본체·피치·앞 여백을 연쇄와 실제 배치가 소비한다.
+        let format_at = |p: &Paragraph, index, height| {
+            let natural = self.format_paragraph(p, composed.get(index), styles, Some(col_w));
+            match super::super::paragraph::grid::at_height(
+                st, height, false, &natural, p, paragraphs, styles, self.dpi, &crate::storage::Unbounded,
+            ) {
+                Ok(projected) => projected.unwrap_or(natural),
+                Err(never) => match never {},
+            }
+        };
+        let own = format_at(para, para_idx, st.current_height);
         let keep_lines = style(para).is_some_and(|s| s.keep_lines) && own.line_count() > 1;
         // [hwpx-cowork] 글자처럼 취급한 개체(표·그림·도형)만 든 문단도 문단 보호를 지킨다 — 개체는 제 줄을 차지하는
         // 글자다. 표준서식 생성 보고서의 「표 + 줄 바꿈 + 주: …」 문단(문단 보호)은 한/글 2022 에서 표와 주석 일부가
@@ -192,17 +188,71 @@ impl TypesetEngine {
             crate::model::control::Control::Table(table) => table.common.treat_as_char,
             crate::model::control::Control::Picture(picture) => picture.common.treat_as_char,
             crate::model::control::Control::Shape(shape) => shape.common().treat_as_char,
+            crate::model::control::Control::Equation(eq) => eq.common.treat_as_char,
+            crate::model::control::Control::Form(form) => form.common.treat_as_char,
             other => crate::renderer::composer::control_is_width_neutral_marker(other),
         });
         if keep_lines
             && only_inline_objects
             && st.current_height + own.height_for_fit > avail
-            && own.height_for_fit <= fresh
+            // [hwpx-cowork]. 글 38줄은 25줄 뒤에서 다음 쪽으로, 빈 쪽에서는 33+5.
+            && (para.controls.is_empty() || own.height_for_fit <= fresh)
         {
             st.advance_column_or_new_page();
             return;
         }
-        if !style(para).is_some_and(|s| s.keep_with_next) || own.line_count() > 3 {
+        if !style(para).is_some_and(|s| s.keep_with_next) {
+            return;
+        }
+        // [hwpx-cowork]·. 9·35개 제목도 문단 사이에서 넘치면 함께 이월한다.
+        // 3줄 제목 자체가 1+2로 나뉘는 경계에서는 그 앞부분을 원래 쪽에 둔다.
+        let mut used = st.current_height;
+        for (k, p) in paragraphs.iter().enumerate().skip(para_idx) {
+            if k > para_idx
+                && (p.starts_flow_zone() || style(p).is_some_and(|s| s.page_break_before))
+            {
+                return;
+            }
+            if !synthetic(p) || !p.controls.is_empty() {
+                break;
+            }
+            let measured;
+            let fmt = if k == para_idx {
+                &own
+            } else {
+                measured = format_at(p, k, used);
+                &measured
+            };
+            let first = fmt.spacing_before + fmt.line_heights.first().copied().unwrap_or_default();
+            // [hwpx-cowork]. 남은 1100HU의 11pt 글줄은 이월, 1101HU면 수용.
+            let hu = |px: f64| (px * crate::renderer::HWPUNIT_PER_INCH / self.dpi).round();
+            if hu(used + first) >= hu(avail) {
+                // 단 첫 문단까지 연쇄가 이어졌다면 더 되감을 곳이 없다.
+                let top = st
+                    .current_items
+                    .first()
+                    .expect("nonempty column")
+                    .para_index();
+                let reaches_top = top < para_idx
+                    && paragraphs[top..para_idx].iter().all(|prev| {
+                        synthetic(prev)
+                            && prev.controls.is_empty()
+                            && style(prev).is_some_and(|s| s.keep_with_next)
+                    });
+                if !reaches_top {
+                    st.advance_column_or_new_page();
+                }
+                return;
+            }
+            if hu(used + fmt.height_for_fit) >= hu(avail)
+                || !style(p).is_some_and(|s| s.keep_with_next)
+                || k + 1 == paragraphs.len()
+            {
+                return;
+            }
+            used += fmt.total_height;
+        }
+        if own.line_count() > 3 {
             return;
         }
         let mut need = 0.0;
@@ -238,18 +288,38 @@ impl TypesetEngine {
                 .iter()
                 .enumerate()
                 .find_map(|(ci, ctrl)| match ctrl {
+                    // [hwpx-cowork] 2026-12-01 K9e — 앵커 붙들기: 표가 이 쪽에 안 들 때 앵커를 함께 넘기는
+                    //
+                    // '다음 문단과 함께'의 다음 첫머리는 앵커 줄이다. 한/글 2022 값 mwk6n90e88937c 문단 15(keepWithNext) → 16(빈 앵커, 위 캡션 표,
+                    //
                     crate::model::control::Control::Table(t)
                         if !t.common.treat_as_char
                             && matches!(
                                 t.common.vert_rel_to,
                                 crate::model::shape::VertRelTo::Para
-                            ) =>
+                            )
+                            && t.common.prevent_page_break != 0
+                            && t.layout_text_wrap() == crate::model::shape::TextWrap::TopAndBottom =>
                     {
+                        // [hwpx-cowork] 2026-11-30 K9e (mwoi74 표 291): 표 머리 = 캡션 + 캡션 간격(occupied_box — 위 캡션 몫은 높이 + gap) +
+                        // 첫 조각 최소 행 몫(되풀이 머리행이면 머리행 전체 — 표 조각 하나, `object_place::first_piece_min_rows_height`, 쪽 넘김 판정과
+                        // 같은 셈). 종전에는 gap 과 둘째 머리행을 빼 '다음 문단과 함께' 문단이 쪽 끝에 남았다(한/글: 290 이 표와 함께 쪽 53).
                         measured_tables
                             .iter()
                             .find(|m| m.para_index == k && m.control_index == ci)
                             .map(|m| {
-                                m.caption_height + m.row_heights.first().copied().unwrap_or(0.0)
+                                let gap = t
+                                    .caption
+                                    .as_ref()
+                                    .filter(|_| m.caption_height > 0.0)
+                                    .map_or(0.0, |c| crate::renderer::hwpunit_to_px(c.spacing as i32, self.dpi));
+                                m.caption_height
+                                    + gap
+                                    + crate::renderer::typeset::controls::object_place::first_piece_min_rows_height(
+                                        t,
+                                        &m.row_heights,
+                                        m.cell_spacing,
+                                    )
                             })
                     }
                     _ => None,

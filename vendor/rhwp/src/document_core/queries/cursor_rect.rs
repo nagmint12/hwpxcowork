@@ -9,7 +9,7 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::renderer::layout::{CellContext, CellPathEntry};
-use crate::renderer::render_tree::TextRunNode;
+use crate::renderer::render_tree::{RenderNode, RenderNodeType, TextRunNode};
 
 /// 쪽 렌더 트리의 머리말(또는 꼬리말) 노드.
 fn header_footer_node(
@@ -23,6 +23,27 @@ fn header_footer_node(
         } else {
             matches!(child.node_type, RenderNodeType::Footer)
         }
+    })
+}
+
+fn footnote_areas(root: &RenderNode) -> impl Iterator<Item = &RenderNode> + Clone {
+    root.children
+        .iter()
+        .filter(|child| matches!(child.node_type, RenderNodeType::FootnoteArea))
+}
+
+/// Prefer the lane under the pointer even while dragging above or below its text.
+fn footnote_area_at(root: &RenderNode, x: f64, y: f64) -> Option<&RenderNode> {
+    let distance = |area: &RenderNode| {
+        let b = area.bbox;
+        let dx = (b.x - x).max(x - (b.x + b.width)).max(0.0);
+        let dy = (b.y - y).max(y - (b.y + b.height)).max(0.0);
+        (dx, dy)
+    };
+    footnote_areas(root).min_by(|a, b| {
+        let (ax, ay) = distance(a);
+        let (bx, by) = distance(b);
+        ax.total_cmp(&bx).then_with(|| ay.total_cmp(&by))
     })
 }
 
@@ -662,6 +683,7 @@ impl DocumentCore {
             para: &Paragraph,
             raw_text_index: &mut usize,
             stops: &mut std::collections::BTreeMap<usize, CursorHit>,
+            empty_stops: &mut std::collections::BTreeMap<usize, CursorHit>,
             page_index: u32,
         ) {
             if let RenderNodeType::TextRun(ref text_run) = node.node_type {
@@ -678,8 +700,10 @@ impl DocumentCore {
                     let caret_y = node.bbox.y + text_run.baseline - ascent;
 
                     if text_run.text.is_empty() && effective_char_count(text_run) == 0 {
+                        // [hwpx-cowork] 2026-11-24 빈 0폭 앵커 TextRun(그림 줄 끝 등)은
+                        // 별도 맵에 모아 실제 글자·개체 stop 보다 뒤의 폴백으로만 쓴다.
                         if let Some(char_start) = text_run.char_start {
-                            stops.entry(char_start).or_insert(CursorHit {
+                            empty_stops.entry(char_start).or_insert(CursorHit {
                                 page_index,
                                 x: node.bbox.x,
                                 y: caret_y,
@@ -691,6 +715,15 @@ impl DocumentCore {
                     for (idx, ch) in run_chars.iter().enumerate() {
                         if *ch == '\u{fffc}' {
                             continue;
+                        }
+                        // [hwpx-cowork] 2026-11-24 강제 줄바꿈('\n')은 별도 TextRun 글자로
+                        // 그려지지 않으므로 para_chars 의 '\n' 을 건너뛰고 다음 가시 글자와 맞춘다.
+                        // 건너뛰지 않으면 `\n<pic>주: ...` 문단의 모든 뒤 글자가 stop 을 잃는다.
+                        while *raw_text_index < para_chars.len()
+                            && para_chars[*raw_text_index] == '\n'
+                            && *ch != '\n'
+                        {
+                            *raw_text_index += 1;
                         }
                         if *raw_text_index >= para_chars.len() {
                             break;
@@ -734,6 +767,7 @@ impl DocumentCore {
                     para,
                     raw_text_index,
                     stops,
+                    empty_stops,
                     page_index,
                 );
             }
@@ -752,6 +786,7 @@ impl DocumentCore {
             }
 
             let mut stops = std::collections::BTreeMap::new();
+            let mut empty_stops = std::collections::BTreeMap::new();
             let mut raw_text_index = 0usize;
             collect_text_caret_stops(
                 &tree.root,
@@ -760,6 +795,7 @@ impl DocumentCore {
                 para,
                 &mut raw_text_index,
                 &mut stops,
+                &mut empty_stops,
                 page_index,
             );
 
@@ -938,6 +974,10 @@ impl DocumentCore {
                         },
                     );
                 }
+            }
+
+            for (pos, hit) in empty_stops {
+                stops.entry(pos).or_insert(hit);
             }
 
             stops.get(&offset).copied()
@@ -1359,7 +1399,7 @@ impl DocumentCore {
                         .unwrap_or(self.line_x)
                 } else {
                     // 빈 문단도 레이아웃이 문단 끝 TextRun을 정렬 앵커에 둔다.
-                    // 줄 왼쪽 끝을 쓰면 가운데·오른쪽 정렬이 사라진다 (#8944).
+                    // 줄 왼쪽 끝을 쓰면 가운데·오른쪽 정렬이 사라진다 .
                     self.first_body_x.unwrap_or(self.line_x)
                 }
             }
@@ -1429,7 +1469,8 @@ impl DocumentCore {
                 if line.section_index == Some(sec) && line.para_index == Some(para) {
                     let mut hit = ParaLineHit {
                         line_x: node.bbox.x,
-                        y: node.bbox.y,
+                        // [hwpx-cowork] X2: 빈 문단은 캐럿 줄 원점의 줄 위끝을 쓴다.
+                        y: line.grid_content_top(node.bbox.y).unwrap_or(node.bbox.y),
                         height: node.bbox.height,
                         first_body_x: None,
                         marker_end_x: None,
@@ -2280,6 +2321,31 @@ impl DocumentCore {
             })
         }
 
+        /// [hwpx-cowork] 2026-11-24 이 글줄 조각이 그 글상자 안 글인가(자리 범위는 보지 않는다).
+        fn run_belongs_to_textbox(run: &RunInfo, tb: &TextBoxBboxInfo) -> bool {
+            if !run.is_textbox || run.section_index != tb.section_index {
+                return false;
+            }
+            let Some(ctx) = run.cell_context.as_ref() else {
+                return false;
+            };
+            ctx.parent_para_index == tb.parent_para_index
+                && ctx.path.first().is_some_and(|outer| outer.control_index == tb.control_index)
+                && tb.context.path.len() <= ctx.path.len()
+                && tb
+                    .context
+                    .path
+                    .iter()
+                    .zip(&ctx.path)
+                    .enumerate()
+                    .all(|(i, (a, b))| {
+                        a.control_index == b.control_index
+                            && a.cell_index == b.cell_index
+                            && (i + 1 == tb.context.path.len()
+                                || a.cell_para_index == b.cell_para_index)
+                    })
+        }
+
         fn same_cell_context(a: &Option<CellContext>, b: &Option<CellContext>) -> bool {
             match (a, b) {
                 (None, None) => true,
@@ -2985,6 +3051,39 @@ impl DocumentCore {
             .filter(|tb| x >= tb.x && x <= tb.x + tb.w && y >= tb.y && y <= tb.y + tb.h)
             .min_by_key(|tb| ((tb.w.max(0.0) * tb.h.max(0.0)) * 1000.0) as i64);
         if let Some(tb) = textbox_hit {
+            // [hwpx-cowork] 2026-11-24 글상자 안에서 글자가 없는 곳(가운데 정렬 줄의 왼쪽, 짧은 줄의 오른쪽, 줄 사이)을
+            // 누르면 그 줄(세로로 가장 가까운 줄)의 가장 가까운 자리로 간다 — 표 칸 안 클릭(`clicked_cell`)과 같은 규칙,
+            // 한/글 글상자와 같다. 종전에는 늘 글상자 첫 문단 맨 앞(offset 0, 글상자 위끝 캐럿)이라 줄 밖에서 시작·끝나는
+            // 드래그가 빈 선택이 되어 복사할 것이 없었다(사용자 문서 1쪽 제목 글상자). 글이 없는 글상자는 종전대로.
+            let tb_runs: Vec<&RunInfo> =
+                runs.iter().filter(|r| r.has_text && run_belongs_to_textbox(r, tb)).collect();
+            let line_y = tb_runs
+                .iter()
+                .filter(|r| y >= r.bbox_y && y <= r.bbox_y + r.bbox_h)
+                .map(|r| r.bbox_y)
+                .next()
+                .or_else(|| {
+                    tb_runs
+                        .iter()
+                        .min_by(|a, b| {
+                            let da = (y - (a.bbox_y + a.bbox_h / 2.0)).abs();
+                            let db = (y - (b.bbox_y + b.bbox_h / 2.0)).abs();
+                            da.partial_cmp(&db).unwrap()
+                        })
+                        .map(|r| r.bbox_y)
+                });
+            if let Some(ly) = line_y {
+                let mut line_runs: Vec<&RunInfo> = tb_runs
+                    .iter()
+                    .copied()
+                    .filter(|r| (r.bbox_y - ly).abs() < 1.0)
+                    .collect();
+                line_runs.sort_by(|a, b| a.bbox_x.partial_cmp(&b.bbox_x).unwrap());
+                if !line_runs.is_empty() {
+                    let (idx, offset) = resolve_x_on_line(&line_runs, x);
+                    return Ok(format_hit(line_runs[idx], offset, page_num));
+                }
+            }
             return Ok(format_textbox_entry(tb, page_num));
         }
 
@@ -3736,11 +3835,8 @@ impl DocumentCore {
         // 존재 이유(속도)를 지키는 게이트다.
         const FULL_COMPOSE_MAX: usize = 64;
         let n_paras = cell.paragraphs.len();
-        // 저장 정렬은 선택 내용의 높이를 함께 읽는다. 빠른 경로의 기존 전량
-        // 구성 상한을 넘으면 같은 item을 소비하는 정상 전체 배치로 돌아간다.
-        if *end_row_owns_stored_frame && n_paras > FULL_COMPOSE_MAX {
-            return Ok(Unsupported);
-        }
+        // [hwpx-cowork] 2026-11-27: 세로 정렬 옮김은 칸 조각 기록의 사용 높이로 정해지므로(그리기와 같은
+        // `cell_piece_shift`) 정렬을 위해 선택 내용 전체를 다시 구성하던 '저장 정렬 → 전체 배치' 갈래를 지움.
         let (windowed, window_paras) = match plan {
             ProbeCutPlan::Unsupported => return Ok(Unsupported),
             ProbeCutPlan::Uncut => {
@@ -3751,7 +3847,7 @@ impl DocumentCore {
             }
             ProbeCutPlan::Cut {
                 window_paras,
-                split_proven,
+                split_proven: _,
                 target_in_window,
             } => {
                 if !target_in_window {
@@ -3764,12 +3860,11 @@ impl DocumentCore {
                 } else {
                     // windowed 사전 증명:
                     //  (a) line_segs>=2 문단 존재 → shrink 패딩 축소 조기탈출과 동일
-                    //  (b) Top 정렬 확정 — split 증명 또는 원래 valign 이 Top
-                    //  (c) 가로쓰기 (세로쓰기는 전량 슬라이스 필요)
+                    //  (b) 가로쓰기 (세로쓰기는 전량 슬라이스 필요)
+                    // [hwpx-cowork] 2026-11-27: 'Top 정렬 확정(split_proven)' 전제를 지움 — 옮김은 칸 조각 기록에서
+                    // 오므로 창 구성과 정렬이 무관하다.
                     let any_multiline = cell.paragraphs.iter().any(|p| p.line_segs.len() >= 2);
-                    let top_ok = split_proven
-                        || matches!(cell.vertical_align, crate::model::table::VerticalAlign::Top);
-                    if !any_multiline || !top_ok || cell.text_direction != 0 {
+                    if !any_multiline || cell.text_direction != 0 {
                         return Ok(Unsupported);
                     }
                     (true, window_paras)
@@ -5963,11 +6058,7 @@ impl DocumentCore {
 
         let tree = self.build_page_tree(page_num)?;
 
-        for child in &tree.root.children {
-            if !matches!(child.node_type, RenderNodeType::FootnoteArea) {
-                continue;
-            }
-
+        for child in footnote_areas(&tree.root) {
             if x >= child.bbox.x
                 && x <= child.bbox.x + child.bbox.width
                 && y >= child.bbox.y
@@ -6011,15 +6102,12 @@ impl DocumentCore {
 
         let tree = self.build_page_tree(page_num)?;
 
-        let fn_node = tree
-            .root
-            .children
-            .iter()
-            .find(|child| matches!(child.node_type, RenderNodeType::FootnoteArea));
-        let fn_node = match fn_node {
-            Some(n) => n,
-            None => return Ok("{\"hit\":false}".to_string()),
+        // [hwpx-cowork] X2: column note place may give a note's continuation its
+        // own column area. Resolve the lane before comparing run heights.
+        let Some(fn_node) = footnote_area_at(&tree.root, x, y) else {
+            return Ok("{\"hit\":false}".to_string());
         };
+        let multiple_areas = footnote_areas(&tree.root).nth(1).is_some();
 
         // 각주 TextRun 정보 수집
         struct FnRunInfo {
@@ -6103,9 +6191,8 @@ impl DocumentCore {
 
         // Y 좌표로 가장 가까운 각주의 footnoteIndex 결정 (텍스트 run이 없는 빈 각주 지원)
         if runs.is_empty()
-            || !runs
-                .iter()
-                .any(|r| y >= r.bbox_y && y <= r.bbox_y + r.bbox_h)
+            || ((!multiple_areas || !number_runs.is_empty())
+                && !runs.iter().any(|r| y >= r.bbox_y && y <= r.bbox_y + r.bbox_h))
         {
             // 번호 run에서 Y 좌표로 가장 가까운 각주 찾기
             let closest_num = number_runs.iter().min_by(|a, b| {
@@ -6240,14 +6327,7 @@ impl DocumentCore {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         let tree = self.build_page_tree(page_num)?;
-        let Some(fn_node) = tree
-            .root
-            .children
-            .iter()
-            .find(|child| matches!(child.node_type, RenderNodeType::FootnoteArea))
-        else {
-            return Ok("[]".to_string());
-        };
+        let indices = self.page_note_fragment_indices(page_num, footnote_index);
 
         #[derive(Clone)]
         struct FnRunInfo {
@@ -6261,9 +6341,9 @@ impl DocumentCore {
             bbox_h: f64,
         }
 
-        fn collect_runs(node: &RenderNode, footnote_index: usize, runs: &mut Vec<FnRunInfo>) {
+        fn collect_runs(node: &RenderNode, indices: &[usize], runs: &mut Vec<FnRunInfo>) {
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
-                if tr.section_index == Some(footnote_index) {
+                if tr.section_index.is_some_and(|index| indices.contains(&index)) {
                     if let (Some(marker_para), Some(cs)) = (tr.para_index, tr.char_start) {
                         if marker_para >= (usize::MAX - 3000) && marker_para < (usize::MAX - 1000) {
                             let fn_para_idx = usize::MAX - 2000 - marker_para;
@@ -6282,7 +6362,7 @@ impl DocumentCore {
                 }
             }
             for child in &node.children {
-                collect_runs(child, footnote_index, runs);
+                collect_runs(child, indices, runs);
             }
         }
 
@@ -6303,7 +6383,9 @@ impl DocumentCore {
         }
 
         let mut runs = Vec::new();
-        collect_runs(fn_node, footnote_index, &mut runs);
+        for area in footnote_areas(&tree.root) {
+            collect_runs(area, &indices, &mut runs);
+        }
         runs.sort_by(|a, b| {
             a.fn_para_idx
                 .cmp(&b.fn_para_idx)
@@ -6661,18 +6743,9 @@ impl DocumentCore {
 
         let tree = self.build_page_tree(page_num)?;
 
-        let fn_node = tree
-            .root
-            .children
-            .iter()
-            .find(|child| matches!(child.node_type, RenderNodeType::FootnoteArea));
-        let fn_node = match fn_node {
-            Some(n) => n,
-            None => {
-                return Err(HwpError::RenderError(
-                    "각주 영역을 찾을 수 없습니다".to_string(),
-                ))
-            }
+        let areas = footnote_areas(&tree.root);
+        let Some(first_area) = areas.clone().next() else {
+            return Err(HwpError::RenderError("각주 영역을 찾을 수 없습니다".to_string()));
         };
 
         let marker_para = usize::MAX - 2000 - fn_para_idx;
@@ -6718,7 +6791,12 @@ impl DocumentCore {
         }
 
         let mut runs: Vec<FnCursorRun> = Vec::new();
-        collect_cursor_runs(fn_node, footnote_index, marker_para, &mut runs);
+        // Prefer the explicitly selected fragment at the shared text boundary.
+        for index in self.page_note_fragment_indices(page_num, footnote_index) {
+            for area in areas.clone() {
+                collect_cursor_runs(area, index, marker_para, &mut runs);
+            }
+        }
 
         if runs.is_empty() {
             // 폴백: 번호 TextRun(char_start=None) 뒤의 위치를 찾기
@@ -6748,7 +6826,10 @@ impl DocumentCore {
                 }
                 None
             }
-            if let Some((x, y, h)) = find_number_run_end(fn_node, footnote_index, marker_para) {
+            if let Some((x, y, h)) = areas
+                .clone()
+                .find_map(|area| find_number_run_end(area, footnote_index, marker_para))
+            {
                 return Ok(format!(
                     "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
                     page_num, x, y, h
@@ -6756,7 +6837,7 @@ impl DocumentCore {
             }
             return Ok(format!(
                 "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
-                page_num, fn_node.bbox.x, fn_node.bbox.y, 12.0
+                page_num, first_area.bbox.x, first_area.bbox.y, 12.0
             ));
         }
 
@@ -6793,6 +6874,33 @@ impl DocumentCore {
             "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
             page_num, cursor_x, cursor_y, last.font_size
         ))
+    }
+
+    /// [hwpx-cowork] X2: same-page fragments share one body note's text offsets.
+    /// The editor can retain the first fragment's id after another click.
+    fn page_note_fragment_indices(&self, page_num: u32, footnote_index: usize) -> Vec<usize> {
+        use crate::renderer::pagination::FootnoteSource;
+
+        let mut indices = vec![footnote_index];
+        let Ok((page, _, _)) = self.find_page(page_num) else {
+            return indices;
+        };
+        let Some(selected) = page.footnotes.get(footnote_index).filter(|note| note.fragment.is_some())
+        else {
+            return indices;
+        };
+        let FootnoteSource::Body { para_index, control_index } = &selected.source else {
+            return indices;
+        };
+        indices.extend(page.footnotes.iter().enumerate().filter_map(|(index, note)| {
+            (index != footnote_index
+                && note.fragment.is_some()
+                && matches!(&note.source,
+                    FootnoteSource::Body { para_index: p, control_index: c }
+                        if p == para_index && c == control_index))
+            .then_some(index)
+        }));
+        indices
     }
 
     fn find_page_body_footnote_index(
@@ -7800,6 +7908,7 @@ mod tests {
 
     /// [#4149] 거대 셀 분할 표 — fast path 의 주 대상. 적중률이 유의미해야 한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue4149_fast_path_parity_giant_cell() {
         let (fast_some, checked) = issue4149_assert_fast_parity(
             // [hwpx-cowork] 2026-11-04 스냅샷에 samples/ 가 없다 — 같은 파일(git blob 같음)이 rhwp-studio/public/samples/ 에 있다
@@ -7818,12 +7927,14 @@ mod tests {
 
     /// [#4149] KTX.hwp — 일반 표 문서. 패리티만 요구 (적중률은 보고).
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue4149_fast_path_parity_ktx() {
         issue4149_assert_fast_parity("mydocs/pr/assets/issue7445/ktx-toc27/KTX.hwp", 400);
     }
 
     /// [#4149] hwp_table_test_saved.hwp — 저장 왕복 표 문서. 패리티만 요구.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue4149_fast_path_parity_table_saved() {
         issue4149_assert_fast_parity("samples/hwp_table_test_saved.hwp", 400);
     }

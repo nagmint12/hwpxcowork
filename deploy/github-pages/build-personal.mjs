@@ -40,7 +40,7 @@ export async function buildPersonal(out, base) {
     } else fs.copyFileSync(src,dst);
   }
   const web = from('web');
-  const allowedDirs = new Set(['icons','teaser','teaser3','help-assets','onboarding-assets','tutorial-assets','tutorial-modules']);
+  const allowedDirs = new Set(['icons','teaser','teaser3','help-assets','onboarding-assets','tutorial-assets','tutorial-modules','motion-themes']);
   const index = fs.readFileSync(path.join(web,'index.html'),'utf8');
   const entry = /import\(['"](\/[^'"]*app\.js)['"]\)/.exec(index)?.[1];
   if (!entry) throw Error('개인용 앱 시작 모듈을 찾지 못했습니다.');

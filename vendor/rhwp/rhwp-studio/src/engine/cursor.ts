@@ -1,5 +1,5 @@
 import type { DocumentPosition, CursorRect, LineInfo, CellPathEntry, NavContextEntry, CellBbox } from '@/core/types';
-import type { WasmBridge } from '@/core/wasm-bridge';
+import type { TableColumnChange, WasmBridge } from '@/core/wasm-bridge';
 // [#2756] 셀 좌표 축 헬퍼는 command.ts 와 단일 정의를 공유한다(축 유도 복제 금지).
 import { cellAxisPath, cellPathForEdit, type FocusedCellCursorGeometry } from './command';
 // 제외 셀 Set 의 키 형식은 조립하는 쪽과 조회하는 쪽이 반드시 같아야 한다 → 단일 정의.
@@ -1788,6 +1788,31 @@ export class CursorState {
     this._cellSelectionReason = state.reason;
     this.excludedCells = new Set(state.excluded);
     return true;
+  }
+
+  /** 열 경계 재유도 뒤에도 같은 모델 셀이 선택되도록 셀 블록 좌표를 옮긴다. */
+  remapCellSelectionColumns(changes: TableColumnChange[]): void {
+    const state = this.captureCellSelection();
+    if (!state || changes.length === 0) return;
+    const remap = (point: CellSelectionPoint, endOfRange = false): CellSelectionPoint => {
+      const change = changes.find(([row, rowSpan, col, span]) =>
+        point.row >= row && point.row < row + rowSpan && point.col >= col && point.col < col + span);
+      if (!change) return point;
+      const [, , previousCol, previousSpan, col, span] = change;
+      const offset = point.col - previousCol;
+      return { row: point.row, col: col + (endOfRange && offset + 1 === previousSpan
+        ? span - 1 : Math.min(offset, span - 1)) };
+    };
+    this.restoreCellSelection({
+      ...state,
+      anchor: remap(state.anchor, state.anchor.col > state.focus.col),
+      focus: remap(state.focus, state.focus.col > state.anchor.col),
+      excluded: state.excluded.map(key => {
+        const [row, col] = key.split(',').map(Number);
+        const next = remap({ row, col });
+        return excludedCellKey(next.row, next.col);
+      }),
+    });
   }
 
   /** F5 반복: 셀 선택 단계를 다음으로 진행한다. */

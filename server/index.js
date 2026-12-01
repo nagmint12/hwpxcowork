@@ -35,14 +35,15 @@ import { automationStatus } from './automation-status.js';
 import { createWorkFiles } from './work-files.js';
 import { createPersonalAi } from './personal-ai.js';
 import { createTutorial } from './tutorial.js';
+import { installMotionRoutes } from './motion-themes.js';
+import { createChat } from './chat.js';
+import { installChatRoutes } from './routes/chat.js';
+import { installOfficeRoutes } from './routes/office.js';   // DOCX·PPTX·PDF(GenOffice) — config.office.enabled 일 때만 동작(2026-11-30)
 import { createAiRun } from './ai-run.js';
-import { createDocumentOrchestration } from './orchestration-service.js';
-import { installOrchestrationRoutes } from './routes/orchestration.js';
-import { createNativeClipboard, isLocalClipboardRequest, isClipboardProofOrigin } from './native-clipboard.js';
-import { createClipboardBridge } from './clipboard-bridge.js';
 import { seedManualsOnce } from './manual-seed.js';
 import { installReleaseDownloads } from './release-downloads.js';
 import { compressedStatic } from './static-compress.js';
+import { jsonCompression } from './json-compress.js';
 import { installClientLog } from './client-log.js';
 import { createJournal, installProcessDiagnostics } from './recovery-state.js';
 import { createAdminMcp, ADMIN_MCP_PATH } from './admin-mcp.js';
@@ -62,10 +63,12 @@ const hub = new Hub({ onConnectionError: error => runtimeJournal.write('websocke
 const ai = new AiProposer(cfg);
 if (cfg.ai.forcedOff) ai.reason = 'HWPX_COWORK_AI=off(환경 변수로 끔)';
 const service = new Service({ store, hub, config: cfg, ai });
-service.orchestration = createDocumentOrchestration({ service, config: cfg });
 // 개인 AI 키: 각자 웹에서 등록한 키로 그 사람의 요청을 서버가 처리(server/personal-ai.js)
 const personalAi = createPersonalAi({ config: cfg });
 service.personalAi = personalAi;
+// 문서 대화(채팅 — server/chat.js, 2026-11-29): 대화 한 차례 = AI 요청 하나. 요청 내용(brief)이 앞 대화·지침을 service.chat.contextFor 로 싣는다
+const chat = createChat({ config: cfg, service });
+service.chat = chat;
 // 튜토리얼: 임시 연습 문서·완료 저장·관리자 API 공유(server/tutorial.js)
 const tutorial = createTutorial({ service, config: cfg });
 // 연결별 모델·추론 강도(웹에서 정하고 내 PC 실행기·채널 에이전트가 읽는다 — server/ai-run.js)
@@ -120,13 +123,12 @@ app.use((req, res, next) => {
 const jsonParser = express.json({ limit: '20mb', verify(req, res, bytes) {
   if (/^\/mcp(?:\/|$)/.test(req.path)) req.aiDebugRaw = Buffer.from(bytes);
 } });
-const clipboardParser = express.json({ limit: '30mb' });
-const nativeImportParser = express.json({ limit: '44mb' });
 // v0.4 실시간 밀어 넣기(PUT /live)도 편집기 내보내기 HWPX 바이트
 const RAW_ROUTES = [/^\/api\/docs\/?$/, /^\/api\/docs\/[^/]+\/attachments\/?$/, /^\/api\/docs\/[^/]+\/upload\/?$/, /^\/api\/docs\/[^/]+\/drafts\/mine\/?$/, /^\/api\/docs\/[^/]+\/live\/?$/, /^\/api\/docs\/[^/]+\/requests\/[^/]+\/files\/?$/];
 RAW_ROUTES.push(/^\/api\/drive\/files\/?$/);
-app.use((req, res, next) => req.path === '/api/clipboard/import' ? nativeImportParser(req, res, next) : req.path === '/api/clipboard/native' ? clipboardParser(req, res, next)
-  : ((req.method === 'POST' || req.method === 'PUT') && RAW_ROUTES.some((re) => re.test(req.path)) ? next() : jsonParser(req, res, next)));
+RAW_ROUTES.push(/^\/api\/chat\/skills\/import\/?$/);   // 문서 대화 skill 가져오기(.skill·SKILL.md 바이트)
+app.use((req, res, next) => (req.method === 'POST' || req.method === 'PUT') && RAW_ROUTES.some((re) => re.test(req.path))
+  ? next() : jsonParser(req, res, next));
 app.use(oauth.middleware);
 // GitHub Pages 에 끼워 연 화면(web/pages-host.js 가 X-Hwpx-Host: github-pages 를 붙인다 — deploy/github-pages/app.html)에서는
 // 개인 API 키·두레이 토큰을 저장하지 않는다(2026-11-18 사용자 결정 — 누구나 여는 공개 페이지라 위험, GitHub 페이지에만 적용). 서버 주소로 직접 연 화면은 그대로
@@ -137,6 +139,9 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// 큰 JSON 응답(제안·요청·메모 목록 등)은 br/gzip 으로 보낸다(server/json-compress.js — 압축은 스레드 풀에서, 1KB 아래·압축을 받지 않는 요청은 그대로)
+app.use('/api', jsonCompression());
 
 // ── 인증 ──
 function auth(req, res, next) {
@@ -154,29 +159,12 @@ const rawAttachment = express.raw({ type: () => true, limit: cfg.attachments.max
 const bodyBytes = (req) => (Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
 const safeDecode = (s, d) => { try { return decodeURIComponent(s); } catch { return d; } };
 
-const nativeClipboard = createNativeClipboard();
-const clipboardBridge = createClipboardBridge({ enabled: cfg.clipboardBridge?.enabled === true });
-clipboardBridge.start();
-app.get('/api/clipboard/status', auth, wrap(async (req, res) => {
-  res.set('Cache-Control', 'no-store').json(isLocalClipboardRequest(req)
-    ? { ...await nativeClipboard.status(), bridge: clipboardBridge.status() } : { available: false, reason: 'SAME_PC_REQUIRED' });
-}));
-app.post('/api/clipboard/native', auth, wrap(async (req, res) => {
-  const local = isLocalClipboardRequest(req);
-  if (!local && !isClipboardProofOrigin(req, cfg.publicUrl)) return res.status(403).json({ ok: false, reason: 'SAME_PC_REQUIRED' });
-  const result = await nativeClipboard.write(req.body, { requireClipboardProof: !local });
-  res.set('Cache-Control', 'no-store').status(result.ok ? 200 : result.reason === 'SAME_PC_REQUIRED' ? 403 : 409).json(result);
-}));
-app.post('/api/clipboard/read-native', auth, wrap(async (req, res) => {
-  if (!isLocalClipboardRequest(req)) return res.status(403).json({ ok: false, reason: 'SAME_PC_REQUIRED' });
-  const result = await nativeClipboard.read(req.body);
-  res.set('Cache-Control', 'no-store').status(result.ok ? 200 : 409).json(result);
-}));
-app.post('/api/clipboard/import', auth, wrap(async (req, res) => {
-  if (!isLocalClipboardRequest(req) && !isClipboardProofOrigin(req, cfg.publicUrl)) return res.status(403).json({ ok: false, reason: 'SAME_ORIGIN_REQUIRED' });
-  const result = await nativeClipboard.importFragment(req.body);
-  res.set('Cache-Control', 'no-store').status(result.ok ? 200 : result.reason === 'IMPORT_BUSY' ? 429 : 409).json(result);
-}));
+// Clipboard input is browser-only on local and remote clients alike. Legacy
+// configurations must never start an OS clipboard watcher or a Python helper.
+app.post('/api/clipboard/read-native', auth, (_req, res) => {
+  res.set('Cache-Control', 'no-store').status(410).json({ ok: false, reason: 'BROWSER_CLIPBOARD_ONLY' });
+});
+
 
 // MCP에서 발급한 파일 하나·요청 한 시도에만 유효한 만료 링크. 사용자 토큰은 URL에 넣지 않는다.
 app.get('/api/work-files/:ticket', wrap(async (req, res) => {
@@ -226,7 +214,8 @@ app.get('/api/config', (req, res) => {
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
     // mcpDefault: 머리글·주소로 밝히지 않은 MCP 연결을 무엇으로 여는가('v3' 기본 | 'v2' | 'v1' — config.mcp.defaultSurface). 연결 안내 화면이 기본·예전 연결 주소를 고를 때 본다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
-    features: { contentFormatWorkflow: cfg.experiments?.contentFormat === true, mcp2: true, mcp3: true, mcpDefault: cfg.mcp.defaultSurface, adminFeatures: true, requestRunSettings: true },
+    // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
+    features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, mcp2: true, mcp3: true, mcpDefault: cfg.mcp.defaultSurface, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용)
     selfIssue: cfg.accounts?.selfIssue?.enabled === true,
     local: !!service.local,   // PC 폴더 연결(개인용 앱)이 켜져 있는가
@@ -244,8 +233,9 @@ app.get('/api/me', auth, (req, res) => {
   // tutorial은 메뉴 사용 여부. tutorialAuto는 이전 클라이언트의 자동 시작 호환용이다.
   const tour = tutorial.canUse(req.user.name);
   // serverAi: 이 계정이 공용 서버 AI 를 쓸 수 있는가(켜져 있고 허용된 계정 — 관리자 화면 '사용자' 탭의 서버 AI 칸)
-  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
+  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, features: { motionThemes: true }, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
 });
+installMotionRoutes({ app, auth, wrap, config: cfg });
 installTutorialRoutes({ app, auth, wrap, tutorial });
 
 // 내 AI 키(개인 키를 서버에 맡겨 서버가 내 요청을 처리): 키는 다시 내보내지 않는다(끝 4자리만). check 는 모델 정보 조회만(과금 없음)
@@ -271,7 +261,6 @@ app.get('/api/users', auth, (req, res) => res.json(service.listUsers()));
 // 기존 문서 경로보다 먼저 끼운다 — 새 경로를 더하고, 필요하면 같은 경로(예: /file?reviews=1)를 먼저 받아 처리하거나 next() 로 넘긴다.
 // installAgentRoutes 가 돌려주는 값(예: 에이전트 등록부)은 ctx.agents 로 collab 에 넘어간다.
 const routeCtx = { app, service, hub, config: cfg, store, wrap, auth, raw, bodyBytes, safeDecode, pkg, root, restartControl, trackOperation, instanceId: NONCE };
-installOrchestrationRoutes(routeCtx);
 // 문서함 접근 문(docs/LIBRARY_SPEC.md): /api/docs/:id 아래 모든 경로(collab·agents 라우터 것도)보다 먼저 — 볼 수 없는 문서는 없는 것처럼 404.
 // 그 뒤 쓰기 권한(편집·삭제·관리)은 서비스가 문서마다 본다(canEdit·docPerms)
 // PC 폴더의 아직 열지 않은 파일은 그 id 로 처음 부를 때 문서로 등록한다(local.ensure — 지우기는 등록하지 않고 파일만 지운다)
@@ -287,6 +276,8 @@ installLocalRoutes(routeCtx);
 installConnectionRoutes(routeCtx);
 routeCtx.drive=installDriveRoutes({ ...routeCtx, rawAttachment });
 installAdminRoutes(routeCtx);
+installChatRoutes({ ...routeCtx, chat });
+service.office = installOfficeRoutes({ ...routeCtx, oauth, version: pkg.version });   // /api/office·/genoffice/docs, 종류별 AI MCP /mcp/docx·pptx·xlsx(server/office-mcp.js — HWPX /mcp 와 따로)
 app.get('/api/worker-package', auth, wrap(async (req, res) => {
   const bytes = await createWorkerPackage(root);
   res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="hwpx-ai-worker.zip"', 'Cache-Control': 'no-store' }).send(bytes);
@@ -494,7 +485,7 @@ server.on('upgrade', (req, socket, head) => {
   if (desktop && u.pathname === '/local/stdio') { desktop.upgrade(req, socket, head); return; }
   if (u.pathname !== '/ws') { socket.destroy(); return; }
   const user = userByToken(cfg, u.searchParams.get('token')); const docId = u.searchParams.get('doc');
-  let meta = null; try { meta = docId ? store.readMeta(docId) : null; } catch { meta = null; }
+  let meta = null; try { meta = docId ? store.peekMeta(docId) : null; } catch { meta = null; }   // 읽기 권한만 본다 — 읽기 전용 사본
   if (!user || !meta || !service.canRead(user, meta)) { socket.destroy(); return; }
   hub.wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, { docId, user }));
 });
@@ -542,7 +533,6 @@ async function prepareShutdown({ reason = 'restart' } = {}) {
   hub.broadcastAll({ type: 'server', action: 'restarting', reason, delayMs: 1200 });
   await new Promise((resolve) => setTimeout(resolve, 1200));
   draining = true;
-  await clipboardBridge.stop();
   await mcpEvents.close();
   for (;;) {
     // PC 폴더 문서: 아직 PC 파일에 쓰지 않은 기록을 지금 쓴다(문서 큐를 거친다 — 아래에서 함께 기다린다)

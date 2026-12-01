@@ -63,6 +63,12 @@ pub struct CommonObjAttr {
     /// `layout_size_hu` 가 `current_*` 를 보지 않는다. HWP5 등 다른 출신은 false(종전 규칙 유지).
     #[serde(skip)]
     pub hwpx_size_rule: bool,
+    /// [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` import-sz-width-zero·orgsz-zero·orgsz-missing):
+    /// 한/글은 `hp:sz` 폭·높이 가운데 하나가 0 이거나 `hp:orgSz` 가 0·없는 그림을 그리지 않고 자리도 두지 않는다.
+    /// 그런 그림은 조판 크기(`width`·`height`)를 0 으로 두고, 파일의 `hp:sz` 값은 여기 남겨 저장 때 그대로 쓴다
+    /// (한/글 재저장도 sz 를 바꾸지 않는다). 크기를 고치면(width·height ≠ 0) 이 값은 쓰지 않는다.
+    #[serde(skip)]
+    pub hwpx_hidden_sz: Option<(HwpUnit, HwpUnit)>,
     /// Z-order
     pub z_order: i32,
     /// 바깥 여백 (좌, 우, 상, 하)
@@ -127,6 +133,22 @@ pub struct CommonObjAttr {
     /// 파서가 이 속성을 읽지 않아 직렬화 시 항상 `lock="0"`으로 하드코딩되던 문제
     /// 해소 — 수식·공용 도형·표·차트/OLE 경로에 배선한다.
     pub locked: bool,
+}
+
+impl CommonObjAttr {
+    /// [hwpx-cowork] 2026-11-26 R7C: 조판이 읽는 세로 정렬 — 문단 기준(vertRelTo=PARA)이면 늘 위(TOP).
+    /// 한/글 2022 는 문단 기준 개체의 세로 자리를 문단 위 + 세로 오프셋으로만 정하고, 글줄 밀기(쪽 배치 목록
+    /// 기록마다)도 세로 정렬을 보지 않는다 — master-table 표 축 vertAlign CENTER·BOTTOM·INSIDE·OUTSIDE 4값과
+    /// master-object 그림 축 CENTER·BOTTOM·OUTSIDE 3값에서 한/글은 개체 상자·앵커 문단 첫 줄·뒤 문단이 모두
+    /// TOP 과 같았다. 원래 값(`vert_align`)은 저장·대화상자용으로
+    /// 그대로 두고, 렌더러의 판정은 모두 이 값을 읽는다(같은 일을 하는 조판 갈래가 정렬마다 갈리지 않게).
+    pub fn layout_vert_align(&self) -> VertAlign {
+        if self.vert_rel_to == VertRelTo::Para {
+            VertAlign::Top
+        } else {
+            self.vert_align
+        }
+    }
 }
 
 /// [hwpx-cowork] 2026-11-04 개체(그림·도형·글상자·차트·OLE)의 '조판 크기'(HU) — 한 곳에서 정한다.
@@ -643,6 +665,26 @@ impl ShapeObject {
         }
     }
 
+    /// [hwpx-cowork] 2026-11-25: 그리기 도형(선·사각형·타원·호·다각형·곡선)의 평행 그림자가 차지 상자에 더하는
+    /// 네 변(왼, 오른, 위, 아래) HU. 차트·OLE·묶음·그림은 한/글도 이 갈래가 아니어서 0(`shadow::parallel_extent_hu`).
+    pub fn shadow_extent_hu(&self) -> (i32, i32, i32, i32) {
+        let drawing = match self {
+            ShapeObject::Line(s) => &s.drawing,
+            ShapeObject::Rectangle(s) => &s.drawing,
+            ShapeObject::Ellipse(s) => &s.drawing,
+            ShapeObject::Arc(s) => &s.drawing,
+            ShapeObject::Polygon(s) => &s.drawing,
+            ShapeObject::Curve(s) => &s.drawing,
+            _ => return (0, 0, 0, 0),
+        };
+        shadow::parallel_extent_hu(
+            drawing.shadow_type,
+            drawing.shadow_offset_x,
+            drawing.shadow_offset_y,
+        )
+        .unwrap_or((0, 0, 0, 0))
+    }
+
     /// 그리기 공통 속성 참조 반환 (Group/Picture/Ole 내용 없는 종류는 None)
     pub fn drawing(&self) -> Option<&DrawingObjAttr> {
         match self {
@@ -903,6 +945,15 @@ pub struct RectangleShape {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub textart: Option<Box<TextArtInfo>>,
 }
+
+/// [hwpx-cowork] 2026-11-23 글맵시 모양 번호(HWP5 SHAPE_COMPONENT_TEXTART·한/글 문서모델 `$tat`) 0..54 → HWPX `textShape`. 한/글 2022 TextArtCreate(Shape n)로 하나씩
+/// 만들어 다시 저장한 값(artifacts/clipboard-pure-20261123/textart-shapes/shape-names.json); 한/글 복사본의 `tp.ts` 도 같은 번호
+/// (RECTANGLE = 42, runs/textart).
+pub const TEXTART_SHAPE_NAMES: [&str; 55] = ["PARALLELOGRAM", "INVERTED_PARALLELOGRAM", "INVERTED_UPWARD_CASCADE", "INVERTED_DOWNWARD_CASCADE", "UPWARD_CASCADE", "DOWNWARD_CASCADE", "REDUCE_RIGHT", "REDUCE_LEFT", "ISOSCELES_TRAPEZOID", "INVERTED_ISOSCELES_TRAPEZOID", "TOP_RIBBON_RECTANGLE", "BOTTOM_RIBBON_RECTANGLE", "CHEVRON_DOWN", "CHEVRON", "BOW_TIE", "HEXAGON", "WAVE1", "WAVE2", "WAVE3", "WAVE4", "LEFT_TILT_CYLINDER", "RIGHT_TILT_CYLINDER", "BOTTOM_WIDE_CYLINDER", "TOP_WIDE_CYLINDER", "THIN_CURVE_UP1", "THIN_CURVE_UP2", "THIN_CURVE_DOWN1", "THIN_CURVE_DOWN2", "INVERSED_FINGERNAIL", "FINGERNAIL", "GINKO_LEAF1", "GINKO_LEAF2", "INFLATE_RIGHT", "INFLATE_LEFT", "INFLATE_UP_CONVEX", "INFLATE_BOTTOM_CONVEX", "DEFLATE_TOP", "DEFLATE_BOTTOM", "DEFLATE", "INFLATE", "INFLATE_TOP", "INFLATE_BOTTOM", "RECTANGLE", "LEFT_CYLINDER", "CYLINDER", "RIGHT_CYLINDER", "CIRCLE", "CURVE_DOWN", "ARCH_UP", "ARCH_DOWN", "SINGLE_LINE_CIRCLE1", "SINGLE_LINE_CIRCLE2", "TRIPLE_LINE_CIRCLE1", "TRIPLE_LINE_CIRCLE2", "DOUBLE_LINE_CIRCLE"];
+/// 글맵시 정렬(AlignType 0..4)·글꼴 종류(FontType 0..2) — 같은 방법으로 쟀다(artifacts/clipboard-pure-20261123/textart-attrs).
+/// 글꼴 종류 2 를 한/글은 `HTF` 로 쓴다(철자 그대로). 0 이면 속성을 쓰지 않는다.
+pub const TEXTART_ALIGN_NAMES: [&str; 5] = ["LEFT", "RIGHT", "CENTER", "FULL", "TABLE"];
+pub const TEXTART_FONT_TYPE_NAMES: [&str; 3] = ["", "TTF", "HTF"];
 
 /// [hwpx-cowork] 글맵시 글·모양 — 속성은 원문 차례로 보존(저장 왕복), 그리기에는 [`TextArtInfo::attr`] 로 읽는다.
 #[derive(Debug, Clone, Default, serde::Serialize)]

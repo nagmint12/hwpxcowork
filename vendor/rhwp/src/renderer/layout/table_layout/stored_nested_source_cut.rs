@@ -118,7 +118,8 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         object_frame_only: bool,
     ) -> bool {
-        Self::row_cut_cell_order(table, row)
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        self.indexed_row_cut_cell_order(table, row)
             .into_iter()
             .enumerate()
             .any(|(order, cell_index)| {

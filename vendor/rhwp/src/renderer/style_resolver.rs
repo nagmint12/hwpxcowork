@@ -44,33 +44,6 @@ pub(crate) fn resolve_styles_for_document(document: &Document, dpi: f64) -> Reso
     }
 }
 
-// [hwpx-cowork] 한/글 2022는 MS_WORD 호환에서 같은 탭 정지에도
-// 다른 줄 배치를 쓴다. 원본 파일의 호환 모드에서 결정한다.
-fn doc_targets_ms_word(doc_info: &DocInfo) -> bool {
-    if let Some(tail) = doc_info.hwpx_head_tail.as_deref() {
-        let mut reader = quick_xml::Reader::from_str(tail);
-        while let Ok(event) = reader.read_event() {
-            match event {
-                quick_xml::events::Event::Start(element)
-                | quick_xml::events::Event::Empty(element)
-                    if element.local_name().as_ref() == "compatibleDocument" =>
-                {
-                    return element.attributes().flatten().any(|attr| {
-                        attr.key.local_name().as_ref() == "targetProgram"
-                            && attr.value.as_ref() == "MS_WORD"
-                    });
-                }
-                quick_xml::events::Event::Eof => break,
-                _ => {}
-            }
-        }
-    }
-    doc_info.extra_records.iter().any(|record| {
-        record.tag_id == crate::parser::tags::HWPTAG_COMPATIBLE_DOCUMENT
-            && record.data.get(..4) == Some(&2_u32.to_le_bytes()[..])
-    })
-}
-
 pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     document: &Document,
     dpi: f64,
@@ -88,7 +61,9 @@ fn try_resolve_styles_with_space_usage<S: storage::Storage>(
     let lookup = missing_fonts::try_lookup_context(document, storage)?;
     let mut styles = try_resolve_styles_with_variant(&lookup, dpi, profile.hwp3_layout(), storage)?;
     styles.source_hwp3_native = profile.hwp3_native_layout();
-    styles.word_compat_target = doc_targets_ms_word(&document.doc_info);
+    // [hwpx-cowork]. 글꼴 조회용 사본과 독립적으로 현재 문서의 호환 설정을 사용한다.
+    styles.word_compat_target = document.doc_info.compatibility.target == 2;
+    styles.flow_options = document.doc_info.compatibility.flow_options();
     if document.provenance.format == crate::model::provenance::SourceFormat::Hwp5
         && !document.provenance.hwpx_lineage
     {
@@ -118,7 +93,7 @@ fn try_resolve_styles_with_space_usage<S: storage::Storage>(
         styles.space_usage = usage.cloned().unwrap_or_else(|| std::sync::Arc::new(SpaceStyleUsage::for_document(document)));
         for (id, style) in styles.char_styles.iter_mut().enumerate() {
             if styles.space_usage.body.contains_key(&(id as u32))
-                && !styles.space_usage.table.contains(&(id as u32))
+                && !styles.space_usage.table.contains_key(&(id as u32))
                 && style.font_size >= 56.0 / 3.0 - 0.01
                 && style.font_family.split(',').next() == Some("한양신명조")
                 && style.font_space_em.is_none()
@@ -134,7 +109,8 @@ fn try_resolve_styles_with_space_usage<S: storage::Storage>(
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SpaceStyleUsage {
     body: std::collections::HashMap<u32, usize>,
-    table: std::collections::HashSet<u32>,
+    // [hwpx-cowork] 2026-11-28 표 안 문단 수(글자 모양별) — 표 칸 범위 서식이 칸을 고칠 때 증분 갱신한다(종전 집합).
+    table: std::collections::HashMap<u32, usize>,
 }
 impl SpaceStyleUsage {
     pub(crate) fn body_ids(para: &crate::model::paragraph::Paragraph) -> std::collections::HashSet<u32> {
@@ -150,11 +126,34 @@ impl SpaceStyleUsage {
             for id in Self::body_ids(para) { *result.body.entry(id).or_default() += 1; }
             for c in &para.controls {
                 if let crate::model::control::Control::Table(table) = c {
-                    collect_table_space_styles(table, &mut result.table);
+                    count_table_space_styles(table, &mut result.table);
                 }
             }
         }
         result
+    }
+    /// [hwpx-cowork] 2026-11-28 표 칸 문단 하나의 공백 글자 모양(`collect_paragraph_space_styles`).
+    pub(crate) fn paragraph_ids(para: &crate::model::paragraph::Paragraph) -> std::collections::HashSet<u32> {
+        let mut ids = std::collections::HashSet::new();
+        collect_paragraph_space_styles(para, &mut ids);
+        ids
+    }
+    /// [hwpx-cowork] 2026-11-28 표 칸 문단 하나의 공백 글자 모양이 바뀌었다(`replace_body` 의 표 몫). 쓰임이 생기거나 없어진
+    /// 모양이 있으면 true — 해소를 다시 해야 한다.
+    pub(crate) fn replace_table(&mut self, old: &std::collections::HashSet<u32>, new: &std::collections::HashSet<u32>) -> bool {
+        let mut changed = false;
+        for id in old.difference(new) {
+            if let Some(n) = self.table.get_mut(id) {
+                *n -= 1;
+                if *n == 0 { self.table.remove(id); changed = true; }
+            }
+        }
+        for id in new.difference(old) {
+            let count = self.table.entry(*id).or_default();
+            changed |= *count == 0;
+            *count += 1;
+        }
+        changed
     }
     pub(crate) fn replace_body(&mut self, old: &std::collections::HashSet<u32>, new: &std::collections::HashSet<u32>) -> bool {
         let mut changed = false;
@@ -186,16 +185,21 @@ fn collect_paragraph_space_styles(
     }
 }
 
-fn collect_table_space_styles(
+// [hwpx-cowork] 2026-11-28 종전 `collect_table_space_styles`(집합)를 문단 수로 센다 — 집합은 이 열쇠들과 같다.
+fn count_table_space_styles(
     table: &crate::model::table::Table,
-    ids: &mut std::collections::HashSet<u32>,
+    counts: &mut std::collections::HashMap<u32, usize>,
 ) {
     for cell in &table.cells {
         for para in &cell.paragraphs {
-            collect_paragraph_space_styles(para, ids);
+            let mut ids = std::collections::HashSet::new();
+            collect_paragraph_space_styles(para, &mut ids);
+            for id in ids {
+                *counts.entry(id).or_default() += 1;
+            }
             for control in &para.controls {
                 if let crate::model::control::Control::Table(nested) = control {
-                    collect_table_space_styles(nested, ids);
+                    count_table_space_styles(nested, counts);
                 }
             }
         }
@@ -531,7 +535,8 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
         space_usage: Default::default(), // [hwpx-cowork]
         hangul2024_missing_glyphs: false,
         source_hwp3_native: false,
-        word_compat_target: doc_targets_ms_word(doc_info),
+        word_compat_target: doc_info.compatibility.target == 2,
+        flow_options: doc_info.compatibility.flow_options(),
         source_program_projection_slots: Default::default(),
         script_metrics: Default::default(),
         native_pua_fonts: Default::default(),
@@ -980,7 +985,7 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
                 super::hancom_fontdb::has_native_hft_binding(face, lang)));
         // [#7391] legacy-latin 폴백이 선언 face 를 한글 face 로 보내면서, 우리가 이미 가진
         // 그 face 자신의 폭 표를 버리는 경우만 되돌린다. HFT/TTF 경계는 손대지 않는다 —
-        // HFT 한글 전용 face 의 반각 ASCII 회계(#7051)가 치환된 이름에 걸려 있다.
+        // HFT 한글 전용 face 의 반각 ASCII 회계가 치환된 이름에 걸려 있다.
         let singraphic_hft = decision.substitution_boundary == Some(FontSubstitutionBoundary::Hft)
             && decision.requested_face.as_deref() == Some("신명 신그래픽");
         // [hwpx-cowork] Keep source metrics separate from the TTF CSS family;
@@ -1985,6 +1990,11 @@ fn try_resolve_single_para_style<A: storage::Storage>(
     // case×2 적재라 양 포맷 IR 동일 스케일 — 일괄 /2 가 정합.
     let line_spacing = match ps.line_spacing_type {
         LineSpacingType::Percent => ps.line_spacing as f64,
+        // [hwpx-cowork] 고정 140 CHAR는 바탕글 11pt에서 770HU, 16pt에서 1120HU.
+        _ if !is_hwp3_variant && ps.line_spacing & 1 != 0 => {
+            let hu = (f64::from(ps.line_spacing >> 1) * char_unit_hu).round();
+            hu * dpi / crate::renderer::HWPUNIT_PER_INCH
+        }
         _ => hwpunit_to_px(ps.line_spacing, dpi) / 2.0,
     };
 
@@ -2050,7 +2060,13 @@ fn try_resolve_single_para_style<A: storage::Storage>(
         auto_tab_right,
         condense_min_space: ((ps.attr1 >> 9) & 0x7f).min(75) as u8,
         english_break_unit: ((ps.attr1 >> 5) & 0x03) as u8,
+        latin_keep_word: (ps.attr1 >> 5) & 0x03 == 0
+            && ps.break_latin_word.as_deref().is_none_or(|value| value == "KEEP_WORD"),
         korean_break_unit: ((ps.attr1 >> 7) & 0x01) as u8,
+        // [hwpx-cowork] 옵션을 켠 함초롬돋움 16pt의 줄 높이는 2082HU.
+        // [hwpx-cowork] 한/글의 격자 켜기·끄기는 문단 bit 8.
+        snap_to_line_grid: !is_hwp3_variant && ps.attr1 & (1 << 8) != 0,
+        font_line_height: !is_hwp3_variant && ps.attr1 & (1 << 22) != 0,
         widow_orphan: (ps.attr1 >> 16) & 1 != 0,
         keep_with_next: (ps.attr1 >> 17) & 1 != 0,
         keep_lines: (ps.attr1 >> 18) & 1 != 0,

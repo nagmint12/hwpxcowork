@@ -625,7 +625,11 @@ pub(crate) fn apply_cell_line_wrap_squeeze(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) {
-    if cell_line_wrap == 1
+    // [hwpx-cowork] 2026-11-26 R7B: KEEP(2)도 같은 자리에서 한 줄로 모은다 — 한/글은 칸 줄 나눔이
+    // SQUEEZE·KEEP 모두 줄을 나누지 않고, SQUEEZE 만 자간을 줄인다(`cell_line_wrap_squeeze`).
+    // 측정(height_measurer)과 그리기(table_layout·table_partial)가 모두 이 함수를 거치므로 두 쪽이 같은 줄을 쓴다.
+    let keep = cell_line_wrap == crate::model::table::CELL_LINE_WRAP_KEEP;
+    if (cell_line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE || keep)
         && ParagraphBox::content_for_style(
             cell_inner_width_px,
             styles.para_styles.get(para.para_shape_id as usize),
@@ -650,7 +654,7 @@ pub(crate) fn apply_cell_line_wrap_squeeze(
             control.line_index = 0;
         }
         composed.lines = vec![first];
-        composed.cell_line_wrap_squeeze = true;
+        composed.cell_line_wrap_squeeze = !keep;
     }
 }
 

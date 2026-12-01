@@ -26,6 +26,160 @@ const cellText = (doc, table, index) => doc.getTextInCell(
   doc.getCellParagraphLength(0, table.paraIdx, table.controlIdx, index, 0),
 );
 
+function makeTable(doc, widths, paraIdx = 0) {
+  return JSON.parse(doc.createTableEx(JSON.stringify({
+    paraIdx, rowCount: 2, colCount: widths.length, colWidths: widths,
+    rowHeights: [2400, 4300], treatAsChar: true,
+  })));
+}
+
+function nodesOfType(node, type) {
+  return [...(node.type === type ? [node] : []), ...(node.children ?? []).flatMap(child => nodesOfType(child, type))];
+}
+
+function xmlAttributes(xml, tag) {
+  const element = xml.match(new RegExp(`<hp:${tag}\\b[^>]*>`))?.[0] ?? '';
+  return Object.fromEntries([...element.matchAll(/(\w+)="([^"]*)"/g)].map(([, name, value]) => [name, value]));
+}
+
+test('한/글 기준으로 셀보다 큰 표의 원본 폭과 글자처럼 취급·일반 표 배치를 유지한다', async () => {
+  // 한/글 2022 12.0.0.3146, 소스 개체/셀 블록 saveblock → 대상 셀 insertfile → HWPX/쪽 그림.
+  // 26000 HU는 6500 HU 셀에서 일부가 잘려도 보존된다. 명시한 가운데·오른쪽 정렬은 유지된다.
+  const cellPosition = {
+    treatAsChar: '0', vertRelTo: 'PARA', horzRelTo: 'PARA', vertAlign: 'TOP', horzAlign: 'LEFT',
+    vertOffset: '0', horzOffset: '0', flowWithText: '1', allowOverlap: '0',
+  };
+  const variants = [
+    {
+      mode: 'inline', source: {},
+      position: { treatAsChar: '1', vertRelTo: 'PAGE' },
+    },
+    {
+      mode: 'default', source: { treatAsChar: false, restrictInPage: false },
+      position: {},
+    },
+    {
+      mode: 'page',
+      source: {
+        treatAsChar: false, restrictInPage: true, allowOverlap: true, textWrap: 'Square',
+        vertRelTo: 'Page', horzRelTo: 'Page', vertAlign: 'Bottom', horzAlign: 'Right', vertOffset: 2600, horzOffset: 2500,
+      },
+      position: { horzRelTo: 'COLUMN', vertAlign: 'BOTTOM', horzAlign: 'RIGHT' },
+    },
+    {
+      mode: 'center',
+      source: {
+        treatAsChar: false, restrictInPage: false, vertRelTo: 'Para', horzRelTo: 'Para',
+        horzAlign: 'Center', vertOffset: 1200, horzOffset: 900,
+      },
+      position: { horzAlign: 'CENTER', horzOffset: '900' },
+    },
+    {
+      mode: 'local',
+      source: {
+        treatAsChar: false, restrictInPage: true, allowOverlap: true, vertRelTo: 'Para', horzRelTo: 'Para',
+        horzAlign: 'Center', vertOffset: 1200, horzOffset: 900,
+      },
+      position: { horzAlign: 'CENTER', vertOffset: '1200', horzOffset: '900', allowOverlap: '1' },
+    },
+    {
+      mode: 'paper-x',
+      source: {
+        treatAsChar: false, restrictInPage: true, allowOverlap: true, vertRelTo: 'Para', horzRelTo: 'Paper',
+        horzAlign: 'Center', vertOffset: 1200, horzOffset: 900,
+      },
+      position: { horzRelTo: 'COLUMN', horzAlign: 'CENTER', vertOffset: '1200', allowOverlap: '1' },
+    },
+    {
+      mode: 'outside',
+      source: { treatAsChar: false, restrictInPage: true, vertRelTo: 'Para', horzOffset: 12000 },
+      position: { horzOffset: '12000' },
+    },
+  ];
+  for (const { mode, source, position } of variants) {
+    const origin = blankClipboardDoc();
+    try {
+      const table = makeTable(origin, [6500, 13000, 6500]);
+      origin.setTableProperties(0, table.paraIdx, table.controlIdx, JSON.stringify(source));
+      origin.insertTextInCell(0, table.paraIdx, table.controlIdx, 5, 0, 0, 'last-source-cell');
+      if (mode === 'center') origin.copyCellBlock(0, table.paraIdx, cellPath(table), 0, 0, 1, 2);
+      else origin.copyControl(0, table.paraIdx, '[]', table.controlIdx);
+      const clipboard = origin.exportClipboardHwpx();
+      for (const width of [6500, 35000]) {
+        const target = blankClipboardDoc();
+        try {
+          const outer = makeTable(target, [width, 7000]);
+          target.insertTextInCell(0, outer.paraIdx, outer.controlIdx, 0, 0, 0, 'TARGET00');
+          const before = await section(target.exportHwpx());
+          const snapshot = target.saveSnapshot();
+          assert.ok(target.canPasteCells(0, outer.paraIdx, cellPath(outer), 'document', clipboard));
+          assert.ok(JSON.parse(target.pasteCells(0, outer.paraIdx, cellPath(outer), 3,
+            'document', clipboard, 'nested', 'null')).ok);
+          const bytes = target.exportHwpx();
+          const xml = await section(bytes);
+          const innerXml = xml.slice(xml.indexOf('<hp:tbl', xml.indexOf('<hp:tbl') + 1));
+          const attr = xmlAttributes(innerXml, 'pos');
+          const sizes = xmlAttributes(innerXml, 'sz');
+          assert.equal(sizes.width, '26000', mode);
+          assert.equal(sizes.height, '6700', mode);
+          for (const [key, value] of Object.entries({ ...cellPosition, ...position })) {
+            assert.equal(attr[key], value, `${mode} ${key}`);
+          }
+          assert.match(xml, /TAR<\/hp:t>[\s\S]*last-source-cell[\s\S]*GET00/);
+
+          const assertFrame = doc => {
+            const root = JSON.parse(doc.getPageRenderTree(0));
+            const [container] = nodesOfType(root, 'Table');
+            const recipient = container.children.find(node => node.type === 'Cell' && node.row === 0 && node.col === 0);
+            const [inner] = nodesOfType(recipient, 'Table');
+            if (mode === 'outside' && width === 6500) {
+              // 한/글 쪽 그림에서도 명시한 문단 기준 오프셋 때문에 표 전체가 셀 밖에 있었다.
+              assert.ok(!inner || inner.bbox.x >= recipient.clip.x + recipient.clip.w);
+              return;
+            }
+            assert.ok(inner, `${mode} table is painted within its recipient cell`);
+            assert.deepEqual([inner.rows, inner.cols], [2, 3]);
+            assert.ok(Math.abs(inner.bbox.w - 26000 / 75) < 0.2, mode);
+            assert.ok(inner.bbox.x < recipient.clip.x + recipient.clip.w
+              && inner.bbox.x + inner.bbox.w > recipient.clip.x, `${mode} intersects the visible cell`);
+          };
+          assertFrame(target);
+          const reopened = new HwpDocument(bytes);
+          try { assertFrame(reopened); } finally { reopened.free(); }
+          target.restoreSnapshot(snapshot);
+          assert.equal(await section(target.exportHwpx()), before);
+        } finally { target.free(); }
+      }
+    } finally { origin.free(); }
+  }
+});
+
+test('같은 문서의 내부 클립보드로 좁은 셀에 붙인 그림과 본문의 원본을 보존한다', async () => {
+  // 한/글 2022 saveblock → insertfile에서 26000 × 6500 HU 그림을 셀 기준으로 옮긴다.
+  const doc = blankClipboardDoc();
+  try {
+    const image = JSON.parse(doc.insertPicture(0, 0, 0, '[]', Buffer.from(pngData, 'base64'),
+      26000, 6500, 1, 1, 'png', 'wide picture'));
+    doc.setPictureProperties(0, image.paraIdx, image.controlIdx, JSON.stringify({
+      treatAsChar: false, horzRelTo: 'Paper', vertRelTo: 'Paper', horzAlign: 'Center',
+      horzOffset: 2100, vertOffset: 24000, textWrap: 'Square',
+    }));
+    const outer = makeTable(doc, [6500, 7000], doc.getParagraphCount(0) - 1);
+    doc.copyControl(0, image.paraIdx, '[]', image.controlIdx);
+    assert.ok(JSON.parse(doc.pasteInternalInCell(0, outer.paraIdx, outer.controlIdx, 0, 0, 0)).ok);
+    const xml = await section(doc.exportHwpx());
+    const [original, nested] = xml.split(/(?=<hp:pic\b)/).slice(1);
+    assert.equal(xmlAttributes(original, 'pos').vertRelTo, 'PAPER');
+    const pos = xmlAttributes(nested, 'pos');
+    assert.deepEqual([pos.horzRelTo, pos.vertRelTo, pos.horzOffset, pos.vertOffset, pos.horzAlign],
+      ['COLUMN', 'PARA', '0', '0', 'CENTER']);
+    const size = xmlAttributes(nested, 'sz');
+    assert.deepEqual([size.width, size.height], ['26000', '6500']);
+    const [recipient] = nodesOfType(JSON.parse(doc.getPageRenderTree(0)), 'Cell');
+    assert.equal(nodesOfType(recipient, 'Image').length, 1);
+  } finally { doc.free(); }
+});
+
 test('HTML 복합 문단을 표 셀에 붙일 때 표와 그림이 구조로 남는다', async () => {
   const doc = blankClipboardDoc();
   try {

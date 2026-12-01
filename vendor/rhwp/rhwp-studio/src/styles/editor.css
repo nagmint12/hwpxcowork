@@ -65,6 +65,13 @@
   background: var(--doc-paper);
 }
 
+#scroll-content canvas[data-rhwp-device-pixels] {
+  /* [hwpx-cowork] 격자·그림이 읽는 인라인 용지 치수를 보존하고 Canvas만 원본 표본으로 합성한다. */
+  width: auto !important;
+  height: auto !important;
+  transform-origin: top left;
+}
+
 /* 문서 교체 중 회색 작업 영역이 드러나 깜빡여 보이지 않도록 놓는 빈 쪽 자리표시자 */
 #scroll-content .page-placeholder {
   position: absolute;

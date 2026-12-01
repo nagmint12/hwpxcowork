@@ -85,7 +85,7 @@ fn terminal_table_before_host_frame(
         || table.caption.is_some()
         || !is_para_topbottom_float(&table.common)
         || !table.common.flow_with_text
-        || table.common.vert_align != crate::model::shape::VertAlign::Top
+        || table.common.layout_vert_align() != crate::model::shape::VertAlign::Top
         || signed_hwpunit(table.common.vertical_offset) < 0
         || table.outer_margin_top < 0
         || table.outer_margin_bottom < 0
@@ -285,7 +285,7 @@ pub(crate) fn stored_opening_table_before_host_frame(
         || !table.common.flow_with_text
         || table.common.treat_as_char
         || table.caption.is_some()
-        || table.common.vert_align != crate::model::shape::VertAlign::Top
+        || table.common.layout_vert_align() != crate::model::shape::VertAlign::Top
         || signed_hwpunit(table.common.vertical_offset) < 0
         || table.common.height > i32::MAX as u32
         || !para

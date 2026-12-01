@@ -637,7 +637,7 @@ try {
   ok((await A.res(`/api/docs/${id}/editing`, { method: 'POST', body: { ref: '../x' } })).data.error === 'BAD_REF', '이상한 ref → 400 BAD_REF');
 
   // ───────── 11. 표 칸 덩어리·반영 안 되는 변경 ─────────
-  section('표 칸 덩어리(cell) · 표 추가 반영(insert objects) · 글맵시는 반영 안 되는 변경(unsupported) · 맨 앞 문단 추가');
+  section('표 칸 덩어리(cell) · 표 추가 반영(insert objects) · 동영상은 반영 안 되는 변경(unsupported) · 맨 앞 문단 추가');
   const d2 = await uploadDoc(srv.base, srv.tokens.admin, await buildTableDoc(), '표 시험.hwpx');
   const tid2 = d2.id;
   const tables = await A(`/api/docs/${tid2}/tables`);
@@ -649,9 +649,10 @@ try {
   const headT = await makeHead(A, tid2, (d) => {
     d.mergeParagraphText(cellRef, '10', ED);
     replaceIn(d, 's0/p3', '둡니다', '둡니다(표 아래)');
-    // 글맵시(hp:textart — 편집기가 읽지 못하는 개체)는 공유 문서에 들어가지 않는다 — 표·그림은 2026-10-28, 도형·글상자는 2026-10-30 부터 들어간다
+    // 동영상(hp:video — 서버가 옮기지 못하는 개체)은 공유 문서에 들어가지 않는다 — 표·그림은 2026-10-28, 도형·글상자는 2026-10-30,
+    // 글맵시는 2026-11-24 부터 들어간다(tests/textart_sync.test.mjs — 종전 이 자리의 예는 글맵시였다)
     const sec = d.sections[0]; const at = sec.tokens[sec.byRef('s0/p0').runs[0].openTok].end;
-    sec.load(`${sec.xml.slice(0, at)}<hp:textart/>${sec.xml.slice(at)}`);
+    sec.load(`${sec.xml.slice(0, at)}<hp:video/>${sec.xml.slice(at)}`);
     d.insertTableAfter(0, 3, { rows: [['새', '표']] }, ED);
   });
   const crT = (await putDraft(A, tid2, headT)).cr;
@@ -660,13 +661,13 @@ try {
     { type: 'replace', ref: 's0/p3', baseText: '셋째 문단은 AI 제안대로 둡니다.', newText: '셋째 문단은 AI 제안대로 둡니다(표 아래).', cell: null },
   ].map(strip)) && crT.stats.cells === 1 && crT.stats.changed === 1, '칸 덩어리(cell 정보) + 본문 덩어리, stats.cells 1');
   ok(crT.hunks.length === 3 && crT.hunks[2].type === 'insert' && crT.hunks[2].objects === true && crT.hunks[2].afterRef === 's0/p3', `새 표 → 개체 문단 넣기 덩어리(${JSON.stringify(crT.hunks[2])})`);
-  ok(crT.unsupported.length === 1 && crT.unsupported[0].what === 'object' && crT.unsupported[0].ref === 's0/p0', `반영 안 되는 변경 1건 = 글맵시(${crT.unsupported[0]?.what}: ${crT.unsupported[0]?.detail})`);
+  ok(crT.unsupported.length === 1 && crT.unsupported[0].what === 'object' && crT.unsupported[0].ref === 's0/p0', `반영 안 되는 변경 1건 = 동영상(${crT.unsupported[0]?.what}: ${crT.unsupported[0]?.detail})`);
   await A(`/api/docs/${tid2}/change-requests/${crT.cid}/submit`, { method: 'POST', body: { title: '표 값' } });
   await B(`/api/docs/${tid2}/change-requests/${crT.cid}/reviews`, { method: 'POST', body: { verdict: 'approve' } });
   const mT = await A(`/api/docs/${tid2}/change-requests/${crT.cid}/merge`, { method: 'POST' });
   const afterT = await docOf(A, tid2);
   ok(eq(mT.report.cells, ['s0/p2/n3']) && eq(mT.report.changed, ['s0/p3']) && mT.report.unsupported === 1, 'report: 칸 1·문단 1, unsupported 1');
-  ok(afterT.text('s0/p2/n3') === '10' && afterT.text('s0/p2/n3', 'markup') === '1{+0+}' && afterT.tables().length === 2 && !/<hp:textart\b/.test(afterT.sections[0].xml), `칸 글 '10'(변경 추적 ${afterT.text('s0/p2/n3', 'markup')}), 새 표는 들어가고 글맵시는 안 들어감(표 ${afterT.tables().length}개)`);
+  ok(afterT.text('s0/p2/n3') === '10' && afterT.text('s0/p2/n3', 'markup') === '1{+0+}' && afterT.tables().length === 2 && !/<hp:video\b/.test(afterT.sections[0].xml), `칸 글 '10'(변경 추적 ${afterT.text('s0/p2/n3', 'markup')}), 새 표는 들어가고 동영상은 안 들어감(표 ${afterT.tables().length}개)`);
   ok(afterT.changes().filter((c) => c.ref === 's0/p2/n3').every((c) => c.author === nameA), '칸 변경 추적 작성자 = 홍길동');
   // 승인 방식 문서의 반영도 개체를 변경 추적으로(2026-10-30 — 글처럼 처리 안 된 변경으로 남김): 새 표 = '표 넣음'(작성자 = 변경 요청 작성자)
   const tblIns = afterT.changes().filter((c) => c.kind === 'object');

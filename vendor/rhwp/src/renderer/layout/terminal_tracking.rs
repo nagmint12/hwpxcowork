@@ -70,29 +70,35 @@ pub(super) fn terminal_tracking_for_alignment(
         else {
             return 0.0;
         };
-        if last.chars().any(char::is_whitespace) {
-            return 0.0;
-        }
-        let style = run.text_style(styles);
-        if style.kerning {
-            return 0.0;
-        }
-        if super::text_measurement::has_hft_bold_tracking(&style) {
-            // 가시 끝 다음에는 HFT 굵기 전진도 소비할 다음 글자가 없다.
-            // 같은 측정 walk에서 원본 자간과 굵기 전진을 함께 제외한 끝을 쓴다.
-            let mut intrinsic = style.clone();
-            intrinsic.letter_spacing = 0.0;
-            if let Some(latin) = intrinsic.ascii_punct_latin.as_mut() {
-                latin.letter_spacing = 0.0;
-            }
-            let intrinsic_width =
-                super::text_measurement::compute_glyph_fit_positions(last, &intrinsic)
-                    .last()
-                    .copied()
-                    .unwrap_or(0.0);
-            return estimate_text_width_unrounded(last, &style) - intrinsic_width;
-        }
-        return glyph_letter_spacing_advance(last, &style);
+        return glyph_terminal_tracking(last, &run.text_style(styles));
     }
     0.0
+}
+
+/// 줄의 가시 끝 글자(`last` — 글자 묶음 하나) 뒤 자간. 정렬 폭에서 뺄 값이다(음수 자간도 부호 보존).
+/// 공백·커닝은 0. [hwpx-cowork] 2026-11-25 R4B2: 공통 줄 계획(`inline_flow` — 글자처럼 표·그림 줄)도 같은 값을
+/// 쓴다 — 한/글 2022 값 probe_objects_capside(가운데 정렬 표 줄, 자간 −3%): 엔진 표 x 가 +14~19HU(= 끝 자간 33HU 의 반).
+pub(crate) fn glyph_terminal_tracking(last: &str, style: &TextStyle) -> f64 {
+    if last.chars().any(char::is_whitespace) {
+        return 0.0;
+    }
+    if style.kerning {
+        return 0.0;
+    }
+    if super::text_measurement::has_hft_bold_tracking(style) {
+        // 가시 끝 다음에는 HFT 굵기 전진도 소비할 다음 글자가 없다.
+        // 같은 측정 walk에서 원본 자간과 굵기 전진을 함께 제외한 끝을 쓴다.
+        let mut intrinsic = style.clone();
+        intrinsic.letter_spacing = 0.0;
+        if let Some(latin) = intrinsic.ascii_punct_latin.as_mut() {
+            latin.letter_spacing = 0.0;
+        }
+        let intrinsic_width =
+            super::text_measurement::compute_glyph_fit_positions(last, &intrinsic)
+                .last()
+                .copied()
+                .unwrap_or(0.0);
+        return estimate_text_width_unrounded(last, style) - intrinsic_width;
+    }
+    glyph_letter_spacing_advance(last, style)
 }

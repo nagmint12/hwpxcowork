@@ -1,0 +1,14 @@
+.google-editor{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;font:11.25pt/1.45 system-ui,sans-serif;color:#252c36;background:var(--surface-muted, #f6f8fa)}
+.google-editor header,.drive-provider-nav{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.google-editor header{padding:.65rem 1rem;border-bottom:1px solid #dce2ea;background:var(--panel, white)}
+.google-editor header a{color:var(--ai, #483278);text-decoration:none;font-weight:650}
+.google-editor header strong{margin-inline-end:auto;overflow-wrap:anywhere}
+.google-editor button,.drive-provider-nav button,.google-drive-link{font:inherit;padding:.45em .9em;color:var(--text, #29455f);background:var(--panel, white);border:1px solid #bfcbd7;border-radius:6px;cursor:pointer}
+.google-editor button:disabled{opacity:.5;cursor:default}
+.google-editor #save,.drive-provider-nav button[aria-pressed=true],.google-drive-link{color:white;background:#205cad;border-color:#205cad}
+.google-editor #status{margin:0;padding:.45rem 1rem;color:#394b63;font-size:.9rem}
+.google-editor #status[data-error=true]{color:#a22624}
+.google-editor main{flex:1;min-height:0}.google-editor iframe{display:block;border:0}
+.google-editor #editor{position:relative}.drive-studio{position:absolute;inset:0}
+.drive-provider-nav{margin:0 0 .6rem}.google-drive-card{padding:1.2rem;border:1px solid var(--line,#dce2ea);border-radius:12px;background:var(--panel,#fff)}
+.google-drive-card h2{margin:0;font-size:1.1rem}.google-drive-card p{margin:.6rem 0 1.2rem}.google-drive-link{display:inline-block;text-decoration:none}

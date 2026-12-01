@@ -1,7 +1,7 @@
 //! 재조판 호스트의 글줄 사이에 놓이는 자리차지 표의 소유·물리 상자.
 use super::{
     hwpunit_to_px, is_para_topbottom_float, signed_hwpunit, Paragraph, ParagraphFloatFlow,
-    ParagraphFloatPlacement, ParagraphHostLine, Table, VertAlign,
+    ParagraphFloatPlacement, ParagraphHostLine, Table,
 };
 
 impl ParagraphFloatPlacement {
@@ -39,9 +39,12 @@ impl ParagraphFloatPlacement {
             || !text_origin.is_finite()
             || !table_height.is_finite()
             || table_height <= 0.0
+            // [hwpx-cowork] 2026-11-26 R7C: 줄 밀기는 세로 정렬·allowOverlap 을 보지 않는다 —
+            // (쪽 배치 목록 기록마다 자리차지는 줄을 개체 아래로). allowOverlap 은 개체끼리 겹침 피하기의
+            // 면제일 뿐이다(그 면제는 `HostPlacementConstraint::constrain` 이 맡는다). 문단 기준이면 세로 정렬은 늘 위
+            // (`layout_vert_align`). master-table 표 축 allowOverlap=1·vertAlign 4값: 한/글 앵커 줄·뒤 문단이 표 아래
+            // — 종전 엔진 −4,997HU).
             || !is_para_topbottom_float(&table.common)
-            || table.common.vert_align != VertAlign::Top
-            || table.common.allow_overlap
             || lines
                 .first()
                 .is_none_or(|line| line.char_start != 0 || line.top != 0.0)

@@ -23,6 +23,7 @@ import { validateCodexJob } from './codex-mcp.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
 import { isTaskSurface } from './tool-profiles.js';
 import { EDITOR_INSTRUCTIONS, taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
+import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
 
 const fault = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
 // server/worker.js 가 실행기를 멈추는 오류 코드(이름은 Codex 때 지었지만 뜻은 같다 — 설치·판·로그인·실행 실패).
@@ -67,11 +68,12 @@ export function claudeEnvironment(env = process.env) {
 }
 
 /** claude -p 인자. 프롬프트는 stdin 으로 준다(명령줄에 문서·지시·토큰을 싣지 않는다). 여러 값을 받는 옵션 뒤에는 늘 다른 옵션이 온다 */
-export function claudeArgs({ model, effort, mcpConfigFile, systemPrompt = EDITOR_INSTRUCTIONS } = {}) {
+// mcpName: MCP 설정의 서버 이름(도구 이름 mcp__<이름>__*) — HWPX 는 'hwpx', office 작업은 그 종류(docx·pptx·xlsx — 2026-12-01)
+export function claudeArgs({ model, effort, mcpConfigFile, systemPrompt = EDITOR_INSTRUCTIONS, mcpName = 'hwpx' } = {}) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
     '--restricted', '--tools', FILE_TOOLS,
     '--strict-mcp-config', '--mcp-config', mcpConfigFile,
-    '--permission-mode', 'dontAsk', '--allowedTools', `mcp__hwpx,${FILE_TOOLS}`,
+    '--permission-mode', 'dontAsk', '--allowedTools', `mcp__${mcpName},${FILE_TOOLS}`,
     '--disable-slash-commands', '--no-session-persistence', '--system-prompt', systemPrompt];
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
@@ -212,9 +214,12 @@ export class ClaudeCodeProposer {
 
   async _runMcpRecorded(job, { url, token, session, signal, requestContext, brief } = {}) {
     validateCodexJob(job);
-    if (job.type !== 'request') throw fault('CLAUDE_INPUT_INVALID', 'Claude Code 실행기는 일반 AI 요청만 처리합니다.');
+    // office 작업(2026-12-01 — server/worker.js 의 office 갈래): 첫 입력·지침은 server/office-agent-prompt.js, 도구는 GenOffice 도구만(server/codex-mcp.js)
+    const office = job.type === 'office';
+    if (job.type !== 'request' && !office) throw fault('CLAUDE_INPUT_INVALID', 'Claude Code 실행기는 일반 AI 요청만 처리합니다.');
+    if (office && !officeBriefMatches(job, brief)) throw fault('CLAUDE_INPUT_INVALID', '요청 내용이 배정된 office 요청과 일치하지 않습니다.');
     // 새 연결(job.surface 'v2'): 첫 입력은 실행기가 받은 요청 내용(brief) — 배정된 요청·시도와 같아야 한다(Codex 실행기와 같은 검사)
-    const v2 = isTaskSurface(job.surface);
+    const v2 = !office && isTaskSurface(job.surface);
     if (v2 && (!brief || brief.doc_id !== job.docId || brief.request_id !== job.requestId || (brief.attempt ?? 1) !== job.attempt || brief.instruction_hidden || (job.surface === 'v3' && brief.surface !== 'v3'))) throw fault('CLAUDE_INPUT_INVALID', '요청 내용이 배정된 요청·시도와 일치하지 않습니다.');
     if (requestContext != null && (requestContext.docId !== job.docId || requestContext.rid !== job.requestId || (requestContext.attempt ?? 1) !== job.attempt || requestContext.instructionHidden)) throw fault('CLAUDE_INPUT_INVALID', '문서 문맥이 배정된 요청·시도와 일치하지 않습니다.');
     const endpoint = new URL(url);
@@ -234,14 +239,15 @@ export class ClaudeCodeProposer {
       // MCP 설정에는 비밀이 없다 — 브리지는 claude 의 환경 변수(HWPX_COWORK_TOKEN·HWPX_CODEX_JOB)를 물려받는다
       const mcpConfigFile = path.join(directory, 'mcp.json');
       const bridge = fileURLToPath(new URL('./codex-mcp.js', import.meta.url));
-      await fs.writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { hwpx: { type: 'stdio', command: process.execPath, args: [bridge] } } }), { encoding: 'utf8', mode: 0o600 });
+      const mcpName = office ? job.kind : 'hwpx';   // office 작업은 그 종류 이름의 MCP 서버(HWPX 와 섞지 않음)
+      await fs.writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { [mcpName]: { type: 'stdio', command: process.execPath, args: [bridge] } } }), { encoding: 'utf8', mode: 0o600 });
       const launch = await this.resolveCommand(this.command, this.env);
       // 새 연결이면 지침도 새 연결용(작업 도구 넷 — 예전 도구 이름 없음). 브리지(server/codex-mcp.js)는 HWPX_CODEX_JOB 의 job.surface 'v2' 로 작업 도구 넷만 중계한다
-      const args = claudeArgs({ model: this.model, effort: this.effort, mcpConfigFile, systemPrompt: v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS });
+      const args = claudeArgs({ model: this.model, effort: this.effort, mcpConfigFile, mcpName, systemPrompt: office ? officeSystemInstructions(brief) : v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS });
       const env = { ...claudeEnvironment(this.env), TEMP: temp, TMP: temp, TMPDIR: temp, HWPX_COWORK_DEBUG_DIR: currentAiDebug()?.directory, HWPX_COWORK_TOKEN: token,
         HWPX_CODEX_JOB: JSON.stringify({ job: { ...job, agentId: this.agentName }, url, session, filesDir: work,
           ...(this.env.HWPX_COWORK_DESKTOP_PIPE ? { pipe: JSON.parse(this.env.HWPX_COWORK_DESKTOP_PIPE) } : {}) }) };
-      const prompt = v2 ? claudeMcpPromptV2(job, brief) : codexMcpPrompt(job, requestContext) + (job.workflow === 'content_format'
+      const prompt = office ? officeMcpPrompt(job, brief) : v2 ? claudeMcpPromptV2(job, brief) : codexMcpPrompt(job, requestContext) + (job.workflow === 'content_format'
         ? '\n명령·코드 실행 도구는 없습니다. 그림은 edit_workspace의 figure(svg)·chart 동작으로 만듭니다. 별도 결과 파일은 Write로 work/out/에 쓴 뒤 upload_result_file로 저장한 첨부 id를 사용합니다.' : CLAUDE_NOTE);
       const metadata = (usage) => ({ usage, model: this.model || 'claude-code-default', effort: this.effort, execution: 'tool-agent' });
       let result;
@@ -256,8 +262,8 @@ export class ClaudeCodeProposer {
       debugRecord('claude.stream.parsed', parsed, { exitCode: result.code });
       const meta = { ...metadata(parsed.usage), ...(parsed.init?.model ? { model: String(parsed.init.model).slice(0, 200) } : {}) };
       if (signal?.aborted) throw Object.assign(ABORTED(), meta);
-      const hwpx = (parsed.init?.mcp_servers || []).find(s => s?.name === 'hwpx');
-      if (parsed.init && hwpx?.status !== 'connected') throw fault('CLAUDE_MCP_FAILED', 'Claude Code가 hwpx MCP 연결을 열지 못했습니다. 서버 주소·토큰을 확인해 주세요.', meta);
+      const hwpx = (parsed.init?.mcp_servers || []).find(s => s?.name === mcpName);
+      if (parsed.init && hwpx?.status !== 'connected') throw fault('CLAUDE_MCP_FAILED', `Claude Code가 ${mcpName} MCP 연결을 열지 못했습니다. 서버 주소·토큰을 확인해 주세요.`, meta);
       if (result.code !== 0 || !parsed.result || parsed.result.is_error) {
         const said = String(parsed.result?.result || '');
         if (/not logged in|\/login|log ?in again|authenticat|oauth|credential/i.test(said)) throw fault(STOP.auth, 'Claude 로그인이 끊겼습니다. claude auth login 으로 다시 로그인해 주세요.', meta);

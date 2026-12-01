@@ -186,6 +186,10 @@ test('편집기 탭: 간단히 = AI 작업·메모(+ 진행 중 변경 요청), 
   assert.deepEqual(panelTabIds({ view: 'simple', realtime: false, activeCrs: 0 }), ['ai', 'review']);
   assert.deepEqual(panelTabIds({ view: 'simple', realtime: false, activeCrs: 1 }), ['ai', 'review', 'cr']);
   assert.deepEqual(panelTabIds({}), ['ai', 'review']);
+  // 2026-11-29 문서 대화 탭(chat.js): 서버가 features.chat 을 알려 주고 체험 문서가 아닐 때(panels.js chatTabOn) — 2026-11-30 부터 AI 작업 바로 뒤(그 전 맨 앞)
+  assert.deepEqual(panelTabIds({ chat: true }), ['ai', 'chat', 'review']);   // 2026-11-30 사용자 지시: AI 작업 먼저, 대화는 그 뒤
+  assert.deepEqual(panelTabIds({ view: 'simple', realtime: false, activeCrs: 1, chat: true }), ['ai', 'chat', 'review', 'cr']);
+  assert.deepEqual(panelTabIds({ view: 'detail', chat: true }), ['ai', 'chat', ...DETAIL_TABS.slice(1)]);
 });
 
 test('검토 탭 거르기: 간단히 = 전체·메모·AI·완료(AI 에 내 남은 제안 카드 포함) · 자세히 = 여섯 개(종류 그대로)', () => {

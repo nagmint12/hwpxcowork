@@ -214,7 +214,7 @@ export function findPictureAtClick(this: any,
   pageIdx: number, pageX: number, pageY: number,
 ): PictureObjectRef | null {
   try {
-    // [hwpx-cowork] 한/글 2022: 보호한 개체(lock)는 마우스로 고를 수 없다(HWPAID_SHAPE_OBJECT_LOCK '개체를 선택할 수 없도록 고정')
+    // [hwpx-cowork] 한/글 2022: 보호한 개체(lock)는 마우스로 고를 수 없다('개체를 선택할 수 없도록 고정')
     const layout = { controls: this.wasm.getPageControlLayout(pageIdx).controls.filter(isSupportedPictureControl)
       .filter((ctrl: any) => !isLockedLayoutControl(this.wasm, ctrl)) };
     // 연결선의 경로는 넓은 도형·그림 경계 상자 안에 놓이는 경우가 많다. 경계 상자보다

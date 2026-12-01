@@ -1,11 +1,11 @@
 {
-  "builtAt": "2026-11-23T06:09:26.002Z",
-  "enginePackage": "artifacts\\integrated-20261123\\engine-pkg",
+  "builtAt": "2026-12-01T12:44:33.641Z",
+  "enginePackage": "artifacts\\public-build\\engine-pkg",
   "source": "vendor\\rhwp",
   "upstream": {
     "repo": "edwardkim/rhwp",
     "tag": "v0.9.0",
-    "commit": "22cd857b7f7888475abe52c71ff41b8d52251037"
+    "commit": null
   },
   "patches": [
     {
@@ -372,51 +372,6 @@
       "id": "native-paste-empty-paragraph-source-format",
       "file": "src/core/wasm-bridge.ts",
       "why": "빈 문단에서는 첫 복사 문단의 스타일과 직접 지정한 줄 간격·문단 모양을 가져온다"
-    },
-    {
-      "id": "native-import-uploaded-fragment-conversion",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "2018·2022의 복사 원본 바이트를 한글 자체로 HWPX 변환하여 메모·개체·스타일을 가져온다"
-    },
-    {
-      "id": "native-import-keyboard-integration",
-      "file": "src/engine/input-handler-keyboard.ts",
-      "why": "한글 원본 형식을 문서 조각 붙여넣기 경로에 연결한다"
-    },
-    {
-      "id": "native-import-portable-clipboard-atomic-paste",
-      "file": "src/engine/input-handler-keyboard.ts",
-      "why": "원본 변환이 끝날 때까지 선택 영역을 유지하고 문서·커서가 바뀐 뒤에는 지연 붙여넣기를 취소한다"
-    },
-    {
-      "id": "native-import-local-paste-conversion",
-      "file": "src/engine/input-handler-keyboard.ts",
-      "why": "로컬의 기존 native 읽기 경로도 같은 원본 HWPX 변환을 사용한다"
-    },
-    {
-      "id": "native-copy-missing-picture-notice",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "한글 붙여넣기 준비 상태와 모든 서식의 일치 검증을 구분하고 원본 없는 그림을 알린다"
-    },
-    {
-      "id": "native-copy-public-origin-physical-proof",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "공용 HTTPS 접속도 실제 호스트 클립보드에 복사 표식이 있는 경우에만 원본 한글 형식으로 변환한다"
-    },
-    {
-      "id": "native-copy-probe-public-origin-on-write",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "원격 브라우저에는 클립보드 읽기를 열지 않고 쓰기마다 물리 복사 표식을 검증한다"
-    },
-    {
-      "id": "native-copy-remote-fallback-without-warning",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "서버와 다른 PC에서 복사한 경우 기존 문서모델·HTML 복사를 그대로 유지한다"
-    },
-    {
-      "id": "native-copy-wait-for-physical-publication",
-      "file": "src/engine/native-clipboard.ts",
-      "why": "큰 복사의 브라우저 게시가 끝나기 전에 물리 표식을 검사한 경우 짧게 재확인한다"
     },
     {
       "id": "context-menu-select-all",

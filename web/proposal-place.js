@@ -36,10 +36,28 @@ export function appliedRange(p, paragraph, version) {
  *  - 넣기 대기·거절·되돌림: 그 뒤에 넣을 문단(after)
  *  - 그 밖(바꿈·서식·표 고치기·그림 교체 …): 고칠(고친) 문단 — 여러 문단으로 나눠 반영했으면 나뉜 마지막 문단까지
  */
-export function proposalPlace(p) {
+export function proposalPlace(p, version) {
   if (!p) return { ref: null, endRef: null, after: false, gone: true, count: 0 };
   const type = p.type || 'replace';
   const applied = p.status === 'applied';
+  if (type === 'toc') {
+    const anchor = p.ref || p.afterRef || null;
+    const result = applied && p.tocResult;
+    let first = anchor, last = null;
+    if (result && Object.hasOwn(result, 'startRef')) {
+      first = result.startRef; last = result.endRef;
+    } else if (result && version && version === p.appliedVersion && !p.refGone) {
+      // 옛 서버의 반영 직후에는 같은 판의 기준 문단과 실제 차례 문단 수로 복원할 수 있다.
+      const m = /^(s\d+\/p)(\d+)$/.exec(anchor || '');
+      if (m && Number.isSafeInteger(result.paragraphs) && result.paragraphs > 0) {
+        const start = Number(m[2]) + (result.created ? 1 : 0);
+        first = m[1] + start; last = m[1] + (start + result.paragraphs - 1);
+      }
+    }
+    return { ref: first, endRef: last === first ? null : last,
+      after: !applied && !!p.toc?.create, gone: !first || (!result?.startRef && !!(p.lost || p.refGone)),
+      count: first ? (result?.paragraphs || 1) : 0 };
+  }
   const parts = applied ? (p.split?.refs || []).filter(Boolean) : [];
   // 반영 때 덧붙여 넣은 본문 문단(extraRefs — 표·차트의 단위 줄·주석, 문단 옮기기, 2026-11-17)도 '넣은 문단 n개' 범위에 든다. 없으면 예전과 같다
   const extra = applied && Array.isArray(p.extraRefs) ? p.extraRefs.filter(Boolean) : [];

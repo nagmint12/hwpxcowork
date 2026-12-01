@@ -1,0 +1,54 @@
+{
+  "id": "ink",
+  "name": "만년필 잉크",
+  "category": "에디토리얼",
+  "accent": "#1e3a8a",
+  "description": "딥 네이비 잉크와 금빛 교정선으로 보고서를 다듬습니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 만년필 잉크 필기",
+        "reject": "펼침 · 이중 교정 취소선",
+        "fail": "펼침 · 세피아 경고 인장"
+      },
+      "replace": {
+        "apply": "바꿈 · 만년필 잉크 필기",
+        "reject": "바꿈 · 이중 교정 취소선",
+        "fail": "바꿈 · 세피아 경고 인장"
+      },
+      "edit": {
+        "apply": "편집 · 만년필 잉크 필기",
+        "reject": "편집 · 이중 교정 취소선",
+        "fail": "편집 · 세피아 경고 인장"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "ink",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

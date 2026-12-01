@@ -1,9 +1,9 @@
 //! 구역 문단 처리의 place_paragraph_flow 단계. 조건·예약·발행 순서를 유지한다.
 use crate::renderer::typeset::{
     hwpunit_to_px, is_synthetic_line_seg, native_hwp5_first_footnote_overlap_break_line, notes,
-    original_hwpx_tac_filled_page_keeps_short_trail, synth_square_wrap_rects, ComposedParagraph,
-    Control, Issue2424TypesetProfile, MeasuredTable, PageDef, PageItem, Paragraph,
-    ResolvedStyleSet, TypesetEngine, TypesetState,
+    original_hwpx_tac_filled_page_keeps_short_trail, ComposedParagraph,
+    Control, Issue2424TypesetProfile, MeasuredTable, PageBandRecord, PageBandVerdict, PageDef, PageItem,
+    Paragraph, ResolvedStyleSet, TypesetEngine, TypesetState,
 };
 impl TypesetEngine {
     #[allow(clippy::too_many_arguments)]
@@ -18,6 +18,7 @@ impl TypesetEngine {
         measured_tables: &[MeasuredTable],
         page_def: &PageDef,
         has_table: bool,
+        note_marker: bool,
         issue2424_ts_enabled: bool,
         issue2424_prof: &mut Issue2424TypesetProfile,
         storage: &S,
@@ -32,95 +33,11 @@ impl TypesetEngine {
                 .get(st.current_column as usize)
                 .map(|a| a.width)
                 .unwrap_or(st.layout.body_area.width);
-            // NO_LS 문서의 Square 그림 어울림 합성.
-            // 저장 lineseg 가 없으면 어울림 기계(저장 cs/sw 매칭)가 서지 않아 텍스트가
-            // 그림 위로 흐른다. 그림 사각형을 페이지 공간으로 기억해 두고(가로
-            // 오프셋으로 앵커 단 밖에 놓이는 형상 포함), 현재 단과 교차하는 NO_LS
-            // 문단을 감폭으로 측정하고 wrap_anchors 로 성형한다.
-            let para_no_ls = !para.line_segs.iter().any(|seg| {
-                seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            });
-            let mut col_w = col_w;
-            let synth_col_area = st
-                .layout
-                .column_areas
-                .get(st.current_column as usize)
-                .map(|a| (a.x, a.width));
-            if st.profile.hwp5_stored_pagination_layout() && para_no_ls {
-                if let Some((cax, _)) = synth_col_area {
-                    let rects = synth_square_wrap_rects(para, cax, st.current_height, self.dpi);
-                    st.extend_synthetic_wrap_rects(rects);
-                }
-                if let Some((cax, caw)) = synth_col_area {
-                    if !st.wrap_synth_rects.is_empty() {
-                        let cur = st.current_height;
-                        let mut cs_px: f64 = 0.0;
-                        let mut right_cut: f64 = caw;
-                        for &(x0, x1, top, bottom) in &st.wrap_synth_rects {
-                            // 시작 판정은 한 줄 높이(24px)까지 선행 허용 — 앵커 문단과
-                            // 옆 단 텍스트의 y 가 정확히 일치하지 않는 저작 형상에서
-                            // 항목 첫 줄이 미성형으로 그림과 겹치던 잔차 완화. 그보다
-                            // 아래에서 시작하는 개체는 줄 단위 밴드 배제(아래 post-format
-                            // 등록)가 담당한다 — 문단 전체 감폭은 첫 줄까지 밀어낸다.
-                            // 소형 아이콘이 문단 첫 줄보다 아래에서 시작하면 문단
-                            // 전체 감폭이 첫 줄까지 밀어낸다 — 줄 단위 밴드 배제
-                            // (post-format 등록)가 담당하도록 여기서는 제외한다.
-                            if bottom - top <= 40.0 && top > cur + 8.0 {
-                                continue;
-                            }
-                            // 대형 개체는 문단 시작이 개체보다 위면 감폭하지 않는다 —
-                            // 개체 위에 있는 제목 줄 문단이 개체 옆으로 밀리는 오폭 방지
-                            // (선행 허용 창은 판정/그리기 눈금 오차보다 커서 위험).
-                            if bottom - top > 40.0 && top > cur {
-                                continue;
-                            }
-                            if cur + 40.0 < top || cur >= bottom - 1.0 {
-                                continue;
-                            }
-                            let ox0 = x0.max(cax);
-                            let ox1 = x1.min(cax + caw);
-                            if ox1 - ox0 < 8.0 {
-                                continue;
-                            }
-                            let left_gap = ox0 - cax;
-                            let right_gap = cax + caw - ox1;
-                            // 사각형은 원본의 좌우 바깥 여백까지 이미 포함한다.
-                            // 별도 고정 간격을 얹으면 원점과 가용 폭이 함께
-                            // 달라져 같은 배제 경계를 측정·paint에서 잃는다.
-                            if right_gap >= left_gap {
-                                cs_px = cs_px.max(ox1 - cax);
-                            } else {
-                                right_cut = right_cut.min(left_gap);
-                            }
-                        }
-                        let sw_px = (right_cut - cs_px).max(0.0);
-                        if (cs_px > 0.5 || right_cut < caw - 0.5) && sw_px >= caw * 0.25 {
-                            st.register_following_wrap_anchor(
-                                para_idx,
-                                crate::renderer::pagination::WrapAnchorRef {
-                                    anchor_para_index: para_idx,
-                                    anchor_cs: crate::renderer::px_to_hwpunit(cs_px, self.dpi),
-                                    anchor_sw: crate::renderer::px_to_hwpunit(sw_px, self.dpi),
-                                    anchor_image_margin_right: 0,
-                                    band_y_range: None,
-                                },
-                            );
-                            let margin_left = styles
-                                .para_styles
-                                .get(para.para_shape_id as usize)
-                                .map_or(0.0, |style| style.margin_left);
-                            col_w = crate::renderer::synthetic_wrap_column_width(
-                                col_w,
-                                margin_left,
-                                st.current_column_wrap_anchors.get(&para_idx),
-                                self.dpi,
-                            );
-                        }
-                    }
-                }
-            }
-            // [#6175] devel 의 known-square-band 인자를 그대로 전달한다 —
-            // 위에서 좁힌 col_w(합성 어울림 감폭)와 함께 쓴다.
+            // [hwpx-cowork] 2026-11-27 줄 조각/: HWP5 저장 쪽 나눔 NO_LS 문단의 합성 어울림 앵커(그림 오프셋·폭으로 왼쪽
+            // 조각을 따로 추정하고 남는 폭이 단 폭 25% 이상일 때만 등록)는 지웠다 — 줄 조각은 놓인 개체의 차지 상자를 쪽 배치 목록
+            //
+            // `line.wrap.synthetic_column` 넘김 0건(31,002문서).
+            // [#6175] devel 의 known-square-band 인자를 그대로 전달한다.
             self.format_next_stored_vpos.set(
                 paragraphs
                     .get(para_idx + 1)
@@ -139,6 +56,43 @@ impl TypesetEngine {
             );
             self.format_next_stored_vpos.set(None);
             let mut formatted = formatted?;
+            //
+            //. 문단 차례대로 판정해
+            //   그대로 → 띠를 이 단에 먼저 넣는다(앵커 줄부터 띠를 피함). 종전에는 문단을 다 놓은 뒤 앞 문단 시작을 밀었다.
+            //
+            //           쪽이면 종전 길(개체를 놓을 때 앞 문단 시작을 미는 근사)로 남는다.
+            //
+            //   넘김 → 개체만 다음 쪽 — 개체를 놓는 자리(`late_page_band_next_page_placement`)가 넘긴다.
+            // 앵커 줄 아래끝 B 는 이 문단의 첫 줄(앞 간격 + 줄 높이 + 줄 뒤 간격). 판정 갈래·실측은 `page_band_verdict` 주석.
+            if formatted.line_count() > 0 {
+                // 쪽 기준 띠 표는 측정 높이로 차지 상자를 낸다.
+                let band_table_height = crate::renderer::float_placement::page_band_table(para)
+                    .and_then(|_| {
+                        measured_tables
+                            .iter()
+                            .find(|mt| mt.para_index == para_idx && mt.control_index == 0)
+                    })
+                    .map(|mt| mt.total_height);
+                let first_line_lead = formatted.spacing_before + formatted.line_advances_sum(0..1);
+                self.judge_page_bands_with_storage(
+                    st,
+                    para_idx,
+                    para,
+                    Some(first_line_lead),
+                    band_table_height,
+                    false,
+                    storage,
+                )?;
+                self.judge_para_object_anchor_break_with_storage(
+                    st,
+                    para_idx,
+                    para,
+                    paragraphs.get(para_idx + 1),
+                    &formatted,
+                    styles,
+                    storage,
+                )?;
+            }
             // HWP5 컨테이너는 파서의 raw 출처 봉인으로 편집 여부를 확인할 수 있다.
             // HWPX/원본 HWP3는 같은 출처 봉인이 없으므로 이 저장 증언 경로에 넣지 않는다.
             // 편집 중 복제한 줄을 정상 저장 원점으로 믿지 않고 기존 소유자에 남긴다.
@@ -152,52 +106,6 @@ impl TypesetEngine {
                 })
             {
                 formatted.use_square_host_plan(plan, self.dpi);
-            }
-            // 줄 단위 어울림 배제: 문단 시작은 개체 위이지만 뒷줄이 개체 사각형과
-            // 교차하는 형상(출석부) — 문단 전체 감폭 대신 교차 y 밴드를 anchor 에
-            // 실어 layout 이 교차하는 줄만 감폭한다.
-            if st.profile.hwp5_stored_pagination_layout()
-                && para_no_ls
-                && !st.current_column_wrap_anchors.contains_key(&para_idx)
-                && !st.wrap_synth_rects.is_empty()
-            {
-                if let Some((cax, caw)) = synth_col_area {
-                    let cur = st.current_height;
-                    let para_bottom = cur + formatted.height_for_fit;
-                    for &(x0, x1, top, bottom) in &st.wrap_synth_rects {
-                        // 소형 아이콘이 문단 첫 줄보다 아래에서 시작해 문단 안에서
-                        // 끝나는 형상만 — 문단 전체 감폭 판정과 상보.
-                        if bottom - top > 40.0 || top <= cur + 8.0 || top >= para_bottom {
-                            continue;
-                        }
-                        let ox0 = x0.max(cax);
-                        let ox1 = x1.min(cax + caw);
-                        if ox1 - ox0 < 8.0 {
-                            continue;
-                        }
-                        let left_gap = ox0 - cax;
-                        let right_gap = cax + caw - ox1;
-                        if right_gap < left_gap {
-                            continue; // 우측 개체 형상은 미지원(현행 유지)
-                        }
-                        let cs_px = ox1 - cax;
-                        let sw_px = caw - cs_px;
-                        if sw_px < caw * 0.25 {
-                            continue;
-                        }
-                        st.register_following_wrap_anchor(
-                            para_idx,
-                            crate::renderer::pagination::WrapAnchorRef {
-                                anchor_para_index: para_idx,
-                                anchor_cs: crate::renderer::px_to_hwpunit(cs_px, self.dpi),
-                                anchor_sw: crate::renderer::px_to_hwpunit(sw_px, self.dpi),
-                                anchor_image_margin_right: 0,
-                                band_y_range: Some((top - cur, bottom - cur)),
-                            },
-                        );
-                        break;
-                    }
-                }
             }
             native_hwp5_footnote_break =
                 native_hwp5_first_footnote_overlap_break_line(&st, para, &formatted, self.dpi);
@@ -235,6 +143,8 @@ impl TypesetEngine {
                     paragraph_y: body.y,
                     alignment: crate::model::style::Alignment::Left,
                     dpi: self.dpi,
+                    // 쪽·종이 기준 자리차지 띠만 본다(vertical_offset 의 문단 기준 갈래 밖).
+                    extend_vert_limit: false,
                 };
                 frame.stored_topbottom_host_line_origin(para)
             })
@@ -264,17 +174,10 @@ impl TypesetEngine {
                     _ => None,
                 })
             {
-                let next_h = paragraphs.get(para_idx + 1).map(|next| {
-                    next.line_segs
-                        .iter()
-                        .map(|s| {
-                            hwpunit_to_px(
-                                s.line_height.saturating_add(s.line_spacing) as i32,
-                                self.dpi,
-                            )
-                        })
-                        .sum::<f64>()
-                });
+                // [hwpx-cowork] 2026-11-28 단 K9c: 다음 문단 높이 = 줄 기록의 전진 합(물리 줄마다 한 번).
+                let next_h = paragraphs
+                    .get(para_idx + 1)
+                    .map(|next| crate::renderer::typeset::line_advance::rows_advance_px(&next.line_segs, self.dpi));
                 let remaining = st.available_height() - st.current_height;
                 let table_h = hwpunit_to_px(prev_table.common.height as i32, self.dpi);
                 if original_hwpx_tac_filled_page_keeps_short_trail(
@@ -289,22 +192,52 @@ impl TypesetEngine {
                     st.advance_column_or_new_page_with_storage(storage)?;
                 }
             }
+            // [hwpx-cowork] 2026-11-27 G2: 다음 쪽(단) 표 대기열이 있을 때 이 문단 첫 줄이
+            // 현재 단/쪽에 안 들어가면 먼저 단/쪽을 넘기고 대기열 표 조각을 첫 줄보다 먼저
+            // 놓는다(한/글 2022 실측 C1 자연 넘침: 조각 1 옆에 뒤문단 이어짐).
+            if st.has_queued_table_continuations() && !st.current_items.is_empty() {
+                let first_line_need = formatted.spacing_before
+                    + formatted
+                        .line_heights
+                        .first()
+                        .copied()
+                        .unwrap_or(formatted.height_for_fit);
+                let mut overflow_drain_guard = 0usize;
+                while st.has_queued_table_continuations()
+                    && !st.current_items.is_empty()
+                    && st.current_height + first_line_need > st.available_height() + 0.5
+                    && overflow_drain_guard < 128
+                {
+                    overflow_drain_guard += 1;
+                    st.advance_column_or_new_page_with_storage(storage)?;
+                    self.drain_fill_column_entry_queue_parts(
+                        st,
+                        paragraphs,
+                        composed,
+                        styles,
+                        measured_tables,
+                    );
+                }
+            }
             if !self.typeset_inline_flow_with_storage(
                 st,
                 para_idx,
                 para,
                 styles,
                 measured_tables,
+                paragraphs, // [hwpx-cowork] 2026-11-28 줄 조각 K9d sk20: 수용한 문단의 흐름 전진이 읽음
+                // [hwpx-cowork] 2026-11-26 R6C: 구역 줄 격자(구역 줄 격자 공급 입력) — 인라인 흐름 줄도 줄 간격·격자 셈 칸으로.
+                super::super::paragraph::grid::paragraphs_line_grid(paragraphs),
                 storage,
             )? {
-                self.typeset_paragraph_with_storage(
+                // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — column.section.paragraph_flow
+                st.trace_fallback(para_idx, "column.section.paragraph_flow");
+                use crate::renderer::typeset::paragraph::flow::{self, ParagraphFlowInput};
+                flow::place_with_note_marker(
                     st,
-                    para_idx,
-                    para,
-                    &formatted,
-                    paragraphs,
-                    styles,
-                    is_last_in_section,
+                    ParagraphFlowInput { para_idx, para, fmt: &formatted, paragraphs, styles, is_last_in_section },
+                    self,
+                    note_marker,
                     storage,
                 )?;
             }
@@ -334,7 +267,7 @@ impl TypesetEngine {
                 }) {
                     let origin = st.current_height - (plan.end - plan.start);
                     plan.relative_to(0.0, -origin);
-                    st.record_square_host_flow(para_idx, plan);
+                    st.record_square_host_flow(para_idx, para, plan);
                 }
             }
             // HWPX가 수식 인라인 개체를 포함한 문단의 line_seg 높이를 실제
@@ -452,6 +385,11 @@ impl TypesetEngine {
                     st, para_idx, paragraphs, composed, styles, spacing_before, storage,
                 )?;
             }
+            // [hwpx-cowork] 2026-11-26 R6A: 표 칸 안 그릇 밖 쪽·종이 기준 자리차지 개체도 표를 놓기 전에 글 침범·붙들기 판정 판정 — 표 칸 목록도
+            // 본문 글상자 안 개체와 같은 길(한/글 2022 기록 regression-20261103 A-149b4b3521b2
+            //
+            self.judge_page_bands_with_storage(st, para_idx, para, None, None, true, storage)?;
+            self.place_fixed_cell_child(st, para_idx, para, measured_tables);
             // 표 문단: Phase 2에서 전환 예정. 현재는 기존 방식 호환용 stub.
             self.typeset_table_paragraph_with_storage(
                 st,
@@ -502,5 +440,195 @@ impl TypesetEngine {
         );
 
         Ok(native_hwp5_footnote_break)
+    }
+
+    /// [hwpx-cowork] X2 flow0: 개체 크기·자리는 밀리기 전 본문 위끝에 칸 그림을 놓고,
+    /// 기록과 줄 상자 겹침은 그 차지 상자와 겹치는 글자처럼 바깥 표 줄을 아래로 보낸다.
+    fn place_fixed_cell_child(
+        &self,
+        st: &mut TypesetState,
+        para_index: usize,
+        para: &Paragraph,
+        measured_tables: &[MeasuredTable],
+    ) {
+        use crate::renderer::float_placement::{
+            fixed_cell_body_band, fixed_cell_rowbreak_child, fixed_cell_tac_object, nested_escaped_page_objects,
+        };
+
+        let [control @ Control::Table(table)] = para.controls.as_slice() else {
+            return;
+        };
+        if para.text.chars().any(|ch| !ch.is_whitespace() && !ch.is_control() && ch != '\u{FFFC}') {
+            return;
+        }
+        let common = if table.common.treat_as_char {
+            fixed_cell_tac_object(table).map(|(_, _, _, common)| common)
+        } else {
+            fixed_cell_rowbreak_child(table, &st.layout.body_area, self.dpi)
+                .map(|(_, _, common)| common)
+        };
+        let Some(common) = common else { return; };
+        let Some(measured) = measured_tables.iter().find(|m| m.para_index == para_index && m.control_index == 0) else {
+            return;
+        };
+        let column = st.inline_flow_column();
+        let anchor = st.current_height;
+        let Some(band) = fixed_cell_body_band(common, &column, anchor, self.dpi) else {
+            return;
+        };
+        let bottom = band.y + band.height;
+        let spacing = para.line_segs.first().map_or(0, |seg| seg.line_spacing.max(0));
+        let outer_margin = i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
+        let host_height = measured.total_height + hwpunit_to_px(spacing + outer_margin, self.dpi);
+        if table.common.treat_as_char {
+            if band.y >= anchor + measured.total_height || bottom + host_height > st.base_available_height() {
+                return;
+            }
+        } else if bottom >= st.base_available_height() {
+            return;
+        }
+        st.preplace_page_band(PageBandRecord {
+            page: st.pages.len(),
+            para_index,
+            control_index: 0,
+            nested: nested_escaped_page_objects(control).len() + 1,
+            top: band.y,
+            bottom,
+            zone_offset: st.current_zone_y_offset,
+        });
+        // [hwpx-cowork] X2 flow0: 부동 바깥 표는 첫 조각을 원래 본문 위끝에서 연다.
+        if table.common.treat_as_char {
+            st.apply_visible_float_exclusions(measured.total_height, Some(para_index));
+        }
+    }
+
+    /// [hwpx-cowork] 2026-11-26 R4P3 → R6A: 앵커 첫 줄보다 먼저 이 문단의 차수 0 개체를 글 침범·붙들기 판정으로 판정한다(문단 차례 · 조판 부호
+    /// 차례). 조판 부호 자신(`nested` 0) 다음에 그 안(글상자 글·표 칸)의 그릇 밖 쪽·종이 기준 자리차지 개체(1..)도 같은 판정 — 한/글
+    ///
+    /// 앵커와 함께)은 실측이 없어 종전대로(아무것도 안 함) 둔다. `first_line_lead` = 앵커 첫 줄 아래끝까지(앞 간격 + 첫 줄 전진) —
+    /// 없으면 붙들기 갈래가 '앵커 줄에 걸림'을 보지 않는다. `nested_only` 면 조판 부호 자신은 판정하지 않는다(표 문단).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn judge_page_bands_with_storage<S: crate::storage::Storage>(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        para: &Paragraph,
+        first_line_lead: Option<f64>,
+        band_table_height: Option<f64>,
+        nested_only: bool,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        for _ in 0..2 {
+            let anchor_flow_y = st.current_height;
+            let anchor_line_bottom = first_line_lead.map(|lead| anchor_flow_y + lead);
+            let mut advanced = false;
+            let mut reflow = false;
+            'controls: for control_index in 0..para.controls.len() {
+                let nested_count = para
+                    .controls
+                    .get(control_index)
+                    .map_or(0, |c| crate::renderer::float_placement::nested_escaped_page_objects(c).len());
+                let first = usize::from(nested_only);
+                for nested in first..=nested_count {
+                    let Some(judged) = st.page_band_verdict_at(
+                        para_idx,
+                        para,
+                        control_index,
+                        nested,
+                        anchor_flow_y,
+                        anchor_line_bottom,
+                        band_table_height,
+                    ) else {
+                        continue;
+                    };
+                    match judged.verdict {
+                        PageBandVerdict::Place => st.preplace_page_band(judged.record),
+                        PageBandVerdict::Reflow if st.reflow_ready() => {
+                            st.request_reflow(judged.record);
+                            reflow = true;
+                            break 'controls;
+                        }
+                        PageBandVerdict::NextPageWithAnchor if nested == 0 => {
+                            st.advance_column_or_new_page_with_storage(storage)?;
+                            advanced = true;
+                            break 'controls;
+                        }
+                        // 다시 조판할 사본이 없는 쪽의 다시 조판과 개체만 넘기는 넘김은 개체를 놓는 자리의 종전 길.
+                        PageBandVerdict::Reflow
+                        | PageBandVerdict::NextPage
+                        | PageBandVerdict::NextPageWithAnchor => {
+                            // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.band.defer_to_object_path
+                            st.trace_fallback(para_idx, "object.band.defer_to_object_path");
+                        }
+                    }
+                }
+            }
+            if !advanced || reflow {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// [hwpx-cowork] 2026-11-27 R8T compatlimit 원인 2·3: 문단 기준 + 본문 제한 자리차지 그림·도형이 앵커 줄과 함께 다음 쪽으로
+    /// 가야 하는 두 갈래를 앵커 첫 줄보다 먼저 판정한다(쪽 기준 개체의 `NextPageWithAnchor` 와 같은 길 — 앵커 줄에서 쪽 넘김).
+    ///
+    ///     . 다음 쪽에서는 보통 첫 배치라 세로 오프셋이 그대로다. 한/글 2022 값 compatlimits(HWP201X)
+    ///      picture-edge-1-0: 다음 쪽 그림 0..8000·뒤 글 8000, picture-edge-1-2000: 그림 2000..10000·뒤 글 10000.
+    ///   ② 개체는 들어가지만(늘린 한계 포함) doNotAdjustEmptyAnchorLine 로 개체 아래로 내려간 빈 앵커 줄이 쪽 끝을
+    ///      넘으면 한/글은 문단과 그 개체를 함께 다음 쪽으로 넘긴다. 한/글 2022 값 compatlimith(Hunmin) picture-edge-*-0:
+    ///      그림 59400..67400 이 늘린 한계 안 → 앵커 줄 67400 + 1100 > 65762 → 다음 쪽 그림 0..8000·앵커 줄 8000·뒤 글 9980.
+    /// 단 하나·저장 줄 없는 계산 흐름만(`restricted_object_host_top` 이 주는 앵커 위끝), 쪽 맨 위 앵커는 넘기지 않는다(진행 보장).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn judge_para_object_anchor_break_with_storage<S: crate::storage::Storage>(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        para: &Paragraph,
+        next: Option<&Paragraph>,
+        formatted: &crate::renderer::typeset::paragraph::metrics::FormattedParagraph,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        if st.col_count != 1 || st.current_items.is_empty() || !para.line_segs.iter().all(|line| {
+            line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+        }) {
+            return Ok(());
+        }
+        let Some(host_top) = st.restricted_object_host_top(para_idx, para, st.current_height, self.dpi)
+            .filter(|&top| top > 0.5)
+        else {
+            return Ok(());
+        };
+        let available = st.available_height();
+        let extension = st.restricted_object_limit_extension(styles);
+        let mut anchor_break = false;
+        let mut any_overflow = false;
+        for control in &para.controls {
+            let Some((common, overflows)) = crate::renderer::float_placement::restricted_para_object_overflows(
+                control, host_top, available, extension, self.dpi,
+            ) else {
+                continue;
+            };
+            if common.text_wrap != crate::model::shape::TextWrap::TopAndBottom || !overflows {
+                continue;
+            }
+            any_overflow = true;
+            if common.prevent_page_break != 0 {
+                anchor_break = true;
+            }
+        }
+        if !anchor_break && !any_overflow && styles.flow_options.keep_empty_anchor_line {
+            if let Some((_, band)) = crate::renderer::compatible_picture_successor(para, next, styles, self.dpi) {
+                let line_height = formatted.line_heights.first().copied().unwrap_or(0.0);
+                let y = if styles.flow_options.prev_spacing_beneath { 0.0 } else { formatted.spacing_before };
+                let top = if y < band.end && y + line_height > band.start { band.end } else { y };
+                anchor_break = host_top + top + line_height > available + 0.5;
+            }
+        }
+        if anchor_break {
+            st.advance_column_or_new_page_with_storage(storage)?;
+        }
+        Ok(())
     }
 }

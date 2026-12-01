@@ -4,6 +4,7 @@
 //
 //   node scripts/layout-probe.mjs                 → tests/fixtures/layout/probe_objects.hwpx 생성(기본 서식: testdata/매크로테스트용_저장.hwpx)
 //   node scripts/layout-probe.mjs --set captions [--hangul] → 캡션 시험지 probe_objects_captions.hwpx(글자처럼 도형·차트 캡션, 2026-11-17)
+//   node scripts/layout-probe.mjs --set <이름> [--hangul] → scripts/layout-probe-sets/<이름>.mjs 의 묶음(2026-11-25 — 아래 loadProbeSet)
 //   node scripts/layout-probe.mjs --hangul        → 위 + 한/글 COM 으로 열어(인쇄 없이 CreatePageImage) tests/fixtures/layout/probe_objects_hangul.json 생성
 //   node scripts/layout-trace.mjs tests/fixtures/layout/probe_objects.hwpx --hangul <한/글 결과 폴더>   → 문단별 비교
 // 시험 사례(쪽마다 하나, `CASES`)의 이름·설명이 기준 JSON 의 cases 에 들어가 tests/layout_fidelity.test.mjs 가 사례별로 보고한다.
@@ -206,7 +207,92 @@ addCap('cap-rect-float', '자리차지(글자처럼 아님) 위아래 사각형 
 addCap('cap-pic-float', '자리차지 그림(빈 앵커) + 아래 캡션 / 위 캡션 — 그림도 같은 띠 규칙인지.',
   [text('자리차지 그림 캡션 시작.', { pageBreak: true }), para({ runs: [picRun({ tac: false, w: 30000, h: 8000, margin: [0, 0, 0, 0], cap: { label: '[자리차지 그림] 아래 캡션' } })] }), text('자리차지 그림 아래 캡션 뒤 글.'),
     para({ runs: [picRun({ tac: false, w: 30000, h: 8000, margin: [0, 0, 0, 0], cap: { side: 'TOP', label: '[자리차지 그림] 위 캡션' } })] }), text('자리차지 그림 위 캡션 뒤 글.')]);
-const CASE_SETS = { objects: { cases: CASES, out: 'probe_objects.hwpx' }, captions: { cases: CAPTION_CASES, out: 'probe_objects_captions.hwpx', extra: { 'Chart/chart1.xml': path.join(FIX, 'probe_chart.xml') } } };
+// ── 옆 캡션과 가로 정렬 시험지(--set captalign, 2026-11-24) ───────────────────────
+// 왼/오른 캡션이 있는 그림·표를 가운데·오른쪽으로 정렬할 때 캡션 폭이 정렬 계산에 들어가는지 한/글로 잰다
+// (글자처럼: 가운데 정렬 문단, 자리차지: 단 기준 horzAlign). 그림은 표식 색, 표는 첫 칸 채움으로 상자를 잰다.
+// 결과: tests/fixtures/layout/probe_objects_captalign.hwpx · probe_objects_captalign_hangul.json.
+/** 1행 2열 표(폭 21000) — tac·가로 정렬·옆 캡션. */
+function sideTable({ tac = true, horzAlign = 'LEFT', side = null, label = '표 캡션', vertRelTo = 'PARA', vertAlign = 'TOP', horzRelTo = null, margin = [0, 0, 0, 0] }) {
+  const cell = (c) => `<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="19"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">`
+    + `<hp:p id="0" paraPrIDRef="${PARA_PLAIN}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${CHAR_BODY}"><hp:t>칸 0-${c}</hp:t></hp:run></hp:p></hp:subList>`
+    + `<hp:cellAddr colAddr="${c}" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="10500" height="4000"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc>`;
+  return `<hp:tbl id="${nextId()}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="1" colCnt="2" cellSpacing="0" borderFillIDRef="19" noAdjust="0">`
+    + `<hp:sz width="21000" widthRelTo="ABSOLUTE" height="4000" heightRelTo="ABSOLUTE" protect="0"/>`
+    + `<hp:pos treatAsChar="${tac ? 1 : 0}" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="${vertRelTo}" horzRelTo="${horzRelTo ?? (tac ? 'PARA' : 'COLUMN')}" vertAlign="${vertAlign}" horzAlign="${horzAlign}" vertOffset="0" horzOffset="0"/>`
+    + `<hp:outMargin left="${margin[0]}" right="${margin[1]}" top="${margin[2]}" bottom="${margin[3]}"/>`
+    + (side ? cap2({ side, label }) : '')
+    + `<hp:inMargin left="510" right="510" top="141" bottom="141"/><hp:tr>${cell(0)}${cell(1)}</hp:tr></hp:tbl>`;
+}
+const CAPALIGN_CASES = [];
+function addCapAlign(name, desc, paras) { CAPALIGN_CASES.push({ name, desc, paras }); }
+const sidePic = (o) => ({ w: 20000, h: 6000, margin: [0, 0, 0, 0], ...o });
+const capOf = (side, label) => (side ? { side, label } : null);
+addCapAlign('capalign-pic-tac-center', '가운데 정렬 문단의 글자처럼 그림(20000×6000) — 오른/왼/아래 캡션·캡션 없음.',
+  [text('글자처럼 그림 가운데 정렬 시작.', { pageBreak: true }),
+    ...['RIGHT', 'LEFT', 'BOTTOM', null].flatMap((side) => [para({ paraPr: PARA_CENTER, runs: [picRun(sidePic({ cap: capOf(side, `[${side ?? '없음'}] 그림 캡션`) }))] }), text(`${side ?? '없음'} 캡션 그림 뒤 글.`)])]);
+addCapAlign('capalign-pic-float-center', '자리차지 그림(단 기준 가운데, 20000×6000) — 오른/왼 캡션·캡션 없음.',
+  [text('자리차지 그림 가운데 시작.', { pageBreak: true }),
+    ...['RIGHT', 'LEFT', null].flatMap((side) => [para({ runs: [picRun(sidePic({ tac: false, horzRelTo: 'COLUMN', horzAlign: 'CENTER', cap: capOf(side, `[${side ?? '없음'}] 가운데 그림 캡션`) }))] }), text(`${side ?? '없음'} 캡션 가운데 그림 뒤 글.`)])]);
+addCapAlign('capalign-pic-float-right', '자리차지 그림(단 기준 오른쪽) — 오른/왼 캡션.',
+  [text('자리차지 그림 오른쪽 시작.', { pageBreak: true }),
+    ...['RIGHT', 'LEFT'].flatMap((side) => [para({ runs: [picRun(sidePic({ tac: false, horzRelTo: 'COLUMN', horzAlign: 'RIGHT', cap: capOf(side, `[${side}] 오른쪽 그림 캡션`) }))] }), text(`${side} 캡션 오른쪽 그림 뒤 글.`)])]);
+addCapAlign('capalign-pic-tac-left', '양쪽 정렬 문단의 글자처럼 그림 — 왼 캡션(그림이 캡션 뒤로 밀리는지).',
+  [text('글자처럼 그림 왼 캡션 시작.', { pageBreak: true }), para({ runs: [picRun(sidePic({ cap: capOf('LEFT', '[LEFT] 양쪽 정렬 캡션') }))] }), text('왼 캡션 양쪽 정렬 그림 뒤 글.')]);
+addCapAlign('capalign-table-tac-center', '가운데 정렬 문단의 글자처럼 표(21000×4000) — 오른/왼 캡션·캡션 없음.',
+  [text('글자처럼 표 가운데 시작.', { pageBreak: true }),
+    ...['RIGHT', 'LEFT', null].flatMap((side) => [para({ paraPr: PARA_CENTER, runs: [`<hp:run charPrIDRef="${CHAR_BODY}">${sideTable({ side, label: `[${side ?? '없음'}] 표 캡션` })}<hp:t/></hp:run>`] }), text(`${side ?? '없음'} 캡션 표 뒤 글.`)])]);
+addCapAlign('capalign-table-float-center', '자리차지 표(단 기준 가운데) — 오른/왼 캡션·캡션 없음.',
+  [text('자리차지 표 가운데 시작.', { pageBreak: true }),
+    ...['RIGHT', 'LEFT', null].flatMap((side) => [para({ runs: [`<hp:run charPrIDRef="${CHAR_BODY}">${sideTable({ tac: false, horzAlign: 'CENTER', side, label: `[${side ?? '없음'}] 가운데 표 캡션` })}<hp:t/></hp:run>`] }), text(`${side ?? '없음'} 캡션 가운데 표 뒤 글.`)])]);
+// ── 캡션과 세로 정렬·바깥 여백 시험지(--set capvalign, 2026-11-24) ───────────────────────
+// 한/글 2022 에서 개체가 차지하는 영역(안쪽 크기 + 바깥 여백 4변 + 캡션 — 옆 캡션은 폭에, 위·아래 캡션은 높이에)가
+// 쪽 기준 세로 가운데·아래 정렬과 바깥 여백이 있는 옆 캡션 개체의 가로 가운데 정렬에도 그대로 쓰이는지 잰다.
+// 사례마다 한 쪽(쪽 기준 개체끼리 겹쳐 밀리지 않게). 결과: probe_objects_capvalign.hwpx · _hangul.json.
+const CAPVALIGN_CASES = [];
+function addCapVAlign(name, desc, objectRun) {
+  CAPVALIGN_CASES.push({ name, desc, paras: [text(`${name} 시작.`, { pageBreak: true }), para({ runs: [objectRun] }), text(`${name} 뒤 글.`)] });
+}
+const pagePic = (o) => picRun(sidePic({ tac: false, vertRelTo: 'PAGE', horzRelTo: 'COLUMN', horzAlign: 'CENTER', ...o }));
+const tableRun = (o) => `<hp:run charPrIDRef="${CHAR_BODY}">${sideTable({ tac: false, horzAlign: 'CENTER', ...o })}<hp:t/></hp:run>`;
+for (const [vAlign, side] of [['CENTER', 'BOTTOM'], ['CENTER', 'TOP'], ['CENTER', null], ['BOTTOM', 'BOTTOM'], ['BOTTOM', 'TOP'], ['BOTTOM', null]]) {
+  const tag = `${vAlign.toLowerCase()}-${(side ?? 'none').toLowerCase()}`;
+  addCapVAlign(`capv-pic-page-${tag}`, `쪽 기준 세로 ${vAlign} 자리차지 그림(20000×6000, 단 가운데) — ${side ?? '캡션 없음'}.`,
+    pagePic({ vertAlign: vAlign, cap: capOf(side, `[${side ?? '없음'}] 쪽 ${vAlign} 그림 캡션`) }));
+}
+for (const [vAlign, side] of [['CENTER', 'BOTTOM'], ['CENTER', 'TOP'], ['BOTTOM', 'TOP']]) {
+  const tag = `${vAlign.toLowerCase()}-${side.toLowerCase()}`;
+  addCapVAlign(`capv-table-page-${tag}`, `쪽 기준 세로 ${vAlign} 자리차지 표(21000×4000, 단 가운데) — ${side} 캡션.`,
+    tableRun({ vertRelTo: 'PAGE', vertAlign: vAlign, side, label: `[${side}] 쪽 ${vAlign} 표 캡션` }));
+}
+for (const side of ['RIGHT', 'LEFT']) {
+  addCapVAlign(`capv-pic-margin-${side.toLowerCase()}`, `바깥 여백(왼 1700·오른 850·위 567) 자리차지 그림(단 가운데) — ${side} 캡션.`,
+    picRun(sidePic({ tac: false, horzRelTo: 'COLUMN', horzAlign: 'CENTER', margin: [1700, 850, 567, 0], cap: capOf(side, `[${side}] 여백 그림 캡션`) })));
+  addCapVAlign(`capv-table-margin-${side.toLowerCase()}`, `바깥 여백(왼 1700·오른 850·위 567) 자리차지 표(단 가운데) — ${side} 캡션.`,
+    tableRun({ margin: [1700, 850, 567, 0], side, label: `[${side}] 여백 표 캡션` }));
+}
+const CASE_SETS = { objects: { cases: CASES, out: 'probe_objects.hwpx' }, captions: { cases: CAPTION_CASES, out: 'probe_objects_captions.hwpx', extra: { 'Chart/chart1.xml': path.join(FIX, 'probe_chart.xml') } }, captalign: { cases: CAPALIGN_CASES, out: 'probe_objects_captalign.hwpx' }, capvalign: { cases: CAPVALIGN_CASES, out: 'probe_objects_capvalign.hwpx' } };
+
+// ── 끼워 넣는 시험지 묶음(2026-11-25) ─────────────────────────────────────
+// 여러 작업이 이 파일을 함께 고치지 않게, 새 묶음은 scripts/layout-probe-sets/<이름>.mjs 에 둔다.
+// 그 파일은 `export default function (h) { return { cases: [{ name, desc, paras }], out: 'probe_objects_<이름>.hwpx', extra? } }` 꼴이고,
+// h 는 아래 PROBE_HELPERS(문단·글·그림·표·캡션 XML 을 만드는 함수와 서식 번호)다. 문단 XML 은 h 의 함수로 만들거나 같은 꼴로 직접 쓴다.
+export const PROBE_HELPERS = {
+  FIX, PARA_PLAIN, PARA_BULLET, PARA_CENTER, PARA_CAPTION, CHAR_BODY, CHAR_CAPTION, BODY_HEIGHT, LINE, MAT, CAP3, CAPSIDE, tacPicExtra,
+  nextId, esc, LONG, para, textRun, text, empty, caption, cap2, pic, picRun, table, sideTable, sidePic, capOf, rect, chart, objPos, objPara,
+  fillLines, fillEmpty, pagePic, tableRun,
+};
+/** --set 이름의 묶음을 CASE_SETS 에 올린다(이미 있으면 그대로). */
+export async function loadProbeSet(set) {
+  if (CASE_SETS[set]) return CASE_SETS[set];
+  if (!/^[a-z0-9_-]+$/i.test(set)) throw new Error(`묶음 이름은 영문·숫자·-_ 만: ${set}`);
+  const file = path.join(here, 'layout-probe-sets', `${set}.mjs`);
+  if (!fs.existsSync(file)) throw new Error(`--set 은 ${Object.keys(CASE_SETS).join('|')} 또는 scripts/layout-probe-sets/<이름>.mjs`);
+  const { pathToFileURL } = await import('node:url');
+  const made = (await import(pathToFileURL(file).href)).default(PROBE_HELPERS);
+  if (!Array.isArray(made?.cases) || !made.out) throw new Error(`${file}: { cases, out } 을 돌려주어야 한다`);
+  CASE_SETS[set] = made;
+  return made;
+}
 
 // ── 문서 만들기 ─────────────────────────────────────────────────────────
 function png(w, h) {
@@ -220,7 +306,7 @@ function png(w, h) {
 }
 
 export async function buildProbe(templatePath, outPath, set = 'objects') {
-  const { cases: CASES_OF_SET, extra = {} } = CASE_SETS[set];
+  const { cases: CASES_OF_SET, extra = {} } = await loadProbeSet(set);
   const zin = await JSZip.loadAsync(fs.readFileSync(templatePath));
   const section = await zin.file('Contents/section0.xml').async('string');
   // 첫 문단의 구역·단 정의만 남긴다(글·메모는 뺀다).
@@ -253,7 +339,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const template = args.includes('--template') ? args[args.indexOf('--template') + 1] : path.join(root, 'testdata', '매크로테스트용_저장.hwpx');
   const set = args.includes('--set') ? args[args.indexOf('--set') + 1] : 'objects';
-  if (!CASE_SETS[set]) throw new Error(`--set 은 ${Object.keys(CASE_SETS).join('|')}`);
+  await loadProbeSet(set);
   const outPath = args.includes('--out') ? args[args.indexOf('--out') + 1] : path.join(FIX, CASE_SETS[set].out);
   const cases = await buildProbe(template, outPath, set);
   console.log(`시험지: ${outPath} (사례 ${cases.length}개)`);

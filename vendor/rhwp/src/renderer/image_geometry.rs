@@ -161,8 +161,13 @@ pub(crate) fn picture_transform(picture: &Picture) -> ShapeTransform {
     }
     // imgRect는 그림의 저장 경계다. 꼭짓점 순서를 뒤집은 입력을 이미지
     // 반전으로 추정하지 않고, 실제 행렬이 변환한 두 기저축을 사용한다.
-    let u = [shape.render_sx, shape.render_c];
-    let v = [shape.render_b, shape.render_sy];
+    // [hwpx-cowork] 2026-11-30 구조 정리 K12b: 기저축은 그리기 틀(`draw_frame`)의 합성 C 하나에서 읽는다
+    // (점·축 = C). 유한하지 않은 행렬은 틀이 없어 아래 유한 판정과 같이 옛 변환 그대로.
+    let Some(frame) = crate::renderer::object_alignment::draw_frame::draw_frame(shape, None) else {
+        return transform;
+    };
+    let u = [frame.c[0], frame.c[3]];
+    let v = [frame.c[1], frame.c[4]];
     let (sin, cos) = transform.rotation.to_radians().sin_cos();
     // 직교·축 정렬 계약이 성립하는 사각형만 분해한다. 전단·묶음 행렬을
     // 두 개의 flip 플래그로 근사하지 않으며 기존 별도 경로를 유지한다.

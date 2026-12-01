@@ -2,7 +2,6 @@
 
 use super::{
     CellUnit, LayoutEngine, NestedTableCut, ResolvedStyleSet, RowCutResult,
-    ROW_CUT_CAPACITY_FP_EPSILON_PX,
 };
 use crate::model::{
     control::Control,
@@ -138,7 +137,8 @@ impl LayoutEngine {
         let (cut, _) =
             self.advance_row_cut_for_physical_band(table, row, start_cut, available, styles);
         let mut has_reflow_line = false;
-        for (slot, index) in Self::row_cut_cell_order(table, row).into_iter().enumerate() {
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        for (slot, index) in self.indexed_row_cut_cell_order(table, row).into_iter().enumerate() {
             let cell = &table.cells[index];
             let units = self.cell_units(cell, table, styles);
             let start = start_cut.get(slot).copied().unwrap_or(0).min(units.len());
@@ -248,7 +248,8 @@ impl LayoutEngine {
             .nested_table_ptrs
             .borrow()
             .contains(&(table as *const Table as usize))
-            && !Self::row_cut_cell_order(table, row).is_empty()
+            // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+            && !self.indexed_row_cut_cell_order(table, row).is_empty()
     }
 
     /// 현재 밴드가 실제로 소비하는 일반 글줄의 바깥 프레임이다.
@@ -272,7 +273,8 @@ impl LayoutEngine {
         let (cut, _) =
             self.advance_row_cut_for_physical_band(table, row, start_cut, available, styles);
         let mut has_content = false;
-        for (slot, index) in Self::row_cut_cell_order(table, row).into_iter().enumerate() {
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        for (slot, index) in self.indexed_row_cut_cell_order(table, row).into_iter().enumerate() {
             let units = self.cell_units(&table.cells[index], table, styles);
             let start = start_cut.get(slot).copied().unwrap_or(0).min(units.len());
             let end = cut
@@ -570,8 +572,11 @@ impl LayoutEngine {
                 CutHeight::Capacity,
             );
             let excess = (required - physical_budget).max(0.0);
-            if excess > ROW_CUT_CAPACITY_FP_EPSILON_PX && std::env::var("RHWP_DIAG_SCAN").is_ok() {
-                let owners: Vec<_> = Self::row_cut_cell_order(table, row)
+            // [hwpx-cowork] 2026-11-27 : 규칙 — 칸 줄 수용과 같은 HU 정수 비교.
+            let fits = crate::renderer::typeset::table_piece::cell_line_fits_hu(required, physical_budget, self.dpi);
+            if !fits && std::env::var("RHWP_DIAG_SCAN").is_ok() {
+                // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+                let owners: Vec<_> = self.indexed_row_cut_cell_order(table, row)
                     .iter()
                     .enumerate()
                     .map(|(slot, &index)| {
@@ -596,13 +601,13 @@ impl LayoutEngine {
             // 실제 상자가 예산을 넘으면 옛 저장 reset까지의 꼬리 흡수는
             // 현재 컷의 수용 근거가 아니다. 원래 물리 예산에서 다시 선택해
             // 초과를 일으킨 허용량 때문에 정상 앞부분까지 물러나지 않는다.
-            if excess > ROW_CUT_CAPACITY_FP_EPSILON_PX && allow_stored_tail {
+            if !fits && allow_stored_tail {
                 allow_stored_tail = false;
                 physical_cut_budget = physical_budget;
                 previous_cut = None;
                 continue;
             }
-            if excess <= ROW_CUT_CAPACITY_FP_EPSILON_PX
+            if fits
                 || physical_cut_budget <= 0.0
                 || previous_cut.as_ref() == Some(&cut.end_cut)
             {

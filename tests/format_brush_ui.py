@@ -31,7 +31,6 @@ def main():
                 ctx = br.new_context(viewport={'width': 1440, 'height': 960}, accept_downloads=True)
                 ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=srv.base)
                 ctx.add_init_script("localStorage.setItem('hwpx.token', " + json.dumps(token) + ");")
-                ctx.route('**/api/clipboard/status', lambda r: r.fulfill(json={'available': False}))
                 errors = []
                 def open_doc():
                     pg = ctx.new_page()

@@ -170,7 +170,17 @@ export class TableCellPropsDialog extends ModalDialog {
     this.cellProps = this.wasm.getCellProperties(sec, ppi, ci, this.cellIdx);
     this.tableProps = this.wasm.getTableProperties(sec, ppi, ci);
     this.populateFields();
+    // [hwpx-cowork] 2026-11-25 연 직후 대화상자가 보낼 값을 적어 둔다 — 확인 때 바뀐 항목만 보낸다(onConfirm).
+    this.baselineProps = this.collectProps();
   }
+
+  /**
+   * [hwpx-cowork] 2026-11-25 대화상자를 연 직후의 `collectProps()` 결과. 확인 때 이것과 다른 항목만 엔진에 보낸다.
+   * 종전에는 모든 탭 값을 늘 보냈고, 엔진(`set_table_properties_native`)은 테두리·배경 열쇠가 있으면 새 테두리/배경을
+   * 만들어 **모든 칸**에 입힌다 — 캡션 자리만 바꿔도 칸마다 다른 음영·선이 표 값 하나로 덮였다(사용자 보고 11-25).
+   * mm 소수 한 자리로 왕복하며 생기는 작은 값 차이(141 → 142HU)도 바꾸지 않은 항목은 보내지 않아 생기지 않는다.
+   */
+  private baselineProps: { cell: Record<string, unknown>; table: Record<string, unknown> } | null = null;
 
   protected createBody(): HTMLElement {
     const body = document.createElement('div');
@@ -1376,9 +1386,8 @@ export class TableCellPropsDialog extends ModalDialog {
     }
   }
 
-  protected onConfirm(): void {
-    const { sec, ppi, ci } = this.tableCtx;
-
+  /** [hwpx-cowork] 대화상자 입력에서 보낼 셀·표 속성을 만든다(부작용 없음 — 연 직후 기준값에도 쓴다). */
+  private collectProps(): { cell: Record<string, unknown>; table: Record<string, unknown> } {
     // 셀 속성 수정
     const newCellProps: Record<string, unknown> = {};
     if (this.cellApplySizeCheck.checked) {
@@ -1481,22 +1490,48 @@ export class TableCellPropsDialog extends ModalDialog {
       }
     }
 
-    // [hwpx-cowork] 블록의 다른 칸에는 앵커 칸 값에서 **바뀐 항목만** 적용한다 — 셀 탭은 앵커 칸 값으로
-    // 채워지므로 전부 덮으면 칸마다 다른 필드 이름·크기까지 앵커 값으로 바뀐다.
-    const before = this.cellProps as unknown as Record<string, unknown>;
-    const changedCellProps: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(newCellProps)) {
-      if (JSON.stringify(before?.[key]) !== JSON.stringify(value)) changedCellProps[key] = value;
+    return { cell: newCellProps, table: newTableProps };
+  }
+
+  protected onConfirm(): void {
+    const { sec, ppi, ci } = this.tableCtx;
+    const { cell: newCellProps, table: newTableProps } = this.collectProps();
+    const base = this.baselineProps ?? { cell: {}, table: {} };
+
+    // [hwpx-cowork] 2026-11-25 연 직후 값(baselineProps)과 다른 항목만 보낸다 — 앵커 칸·블록 칸·표 모두.
+    // (종전: 앵커 칸·표에는 모든 값, 블록 칸에는 원래 칸 값과 다른 값 — mm 왕복 오차도 '바뀐 값'으로 퍼졌다.)
+    const delta = (cur: Record<string, unknown>, prev: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(cur)) {
+        if (JSON.stringify(prev[key]) !== JSON.stringify(value)) out[key] = value;
+      }
+      return out;
+    };
+    const changedCellProps = delta(newCellProps, base.cell);
+    const changedTableProps = delta(newTableProps, base.table);
+    // 테두리·배경은 묶음으로 — 엔진은 받은 열쇠로 새 테두리/배경을 만들고 빠진 열쇠는 기본값(선 없음·채움 없음)이라
+    // 한 변만 보내면 나머지가 지워진다. 하나라도 바뀌었을 때만 그 묶음 전체를 보낸다.
+    const BORDER_FILL_KEYS = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom',
+      'fillType', 'fillColor', 'patternColor', 'patternType'];
+    for (const [changed, cur] of [[changedCellProps, newCellProps], [changedTableProps, newTableProps]] as const) {
+      if (BORDER_FILL_KEYS.some((key) => key in changed)) {
+        for (const key of BORDER_FILL_KEYS) if (key in cur) changed[key] = cur[key];
+      }
     }
-    const cellTargets: Array<[number, Record<string, unknown>]> = [[this.cellIdx, newCellProps]];
+
+    const cellTargets: Array<[number, Record<string, unknown>]> = [];
     if (Object.keys(changedCellProps).length > 0) {
+      cellTargets.push([this.cellIdx, changedCellProps]);
+      // 블록의 다른 칸에도 바뀐 항목만 — 칸마다 다른 필드 이름·크기는 그대로 둔다.
       for (const idx of this.blockCellIdxs) cellTargets.push([idx, changedCellProps]);
     }
+    const applyTable = Object.keys(changedTableProps).length > 0;
+    if (cellTargets.length === 0 && !applyTable) return; // 바뀐 것 없음 — 문서·되돌리기 기록을 건드리지 않는다
     const applyProps = () => {
       for (const [idx, props] of cellTargets) {
         this.wasm.setCellProperties(sec, ppi, ci, idx, props as Partial<CellProperties>);
       }
-      this.wasm.setTableProperties(sec, ppi, ci, newTableProps as Partial<TableProperties>);
+      if (applyTable) this.wasm.setTableProperties(sec, ppi, ci, changedTableProps as Partial<TableProperties>);
     };
     // 표/셀 속성 변경도 undo 대상이다 — 편집 라우터를 통과시켜 스냅샷으로
     // 기록한다 (#1320 계약, picture-props-dialog(#2027)와 동일 패턴).
@@ -1510,6 +1545,11 @@ export class TableCellPropsDialog extends ModalDialog {
           applyProps();
           return ih.getCursorPosition();
         },
+        // [hwpx-cowork] 2026-11-29 표 속성만 바꾸면 그 표의 칸 밖 속성만 보존한다 — 엔진이 표 가로 자리만 바꾸는 꼴일 때 받고
+        // (되돌리기·다시 하기가 앞으로 갈 때와 같은 행 창으로 쪽을 낸다), 아니면 종전 전체 스냅샷.
+        captureBefore: cellTargets.length === 0
+          ? (wasm) => wasm.saveTableAttrsUndo(sec, ppi, ci, changedTableProps)
+          : undefined,
       });
     } else {
       applyProps();

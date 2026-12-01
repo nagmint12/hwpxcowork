@@ -108,13 +108,13 @@ fn float_common(ctrl: &Control) -> Option<(&CommonObjAttr, [i32; 4])> {
 /// 쪽·종이 기준 위/안쪽 정렬 — 각주 맨 위에 놓이는 개체.
 fn anchors_note_top(c: &CommonObjAttr) -> bool {
     !matches!(c.vert_rel_to, VertRelTo::Para)
-        && matches!(c.vert_align, VertAlign::Top | VertAlign::Inside)
+        && matches!(c.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
 }
 
 /// 쪽·종이 기준 가운데·아래·바깥쪽 — 한/글 각주에서 보이지 않는 개체.
 fn hidden_in_note(c: &CommonObjAttr) -> bool {
     !matches!(c.vert_rel_to, VertRelTo::Para)
-        && !matches!(c.vert_align, VertAlign::Top | VertAlign::Inside)
+        && !matches!(c.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
 }
 
 impl LayoutEngine {
@@ -147,7 +147,22 @@ impl LayoutEngine {
             // [hwpx-cowork] 2026-11-04 표는 그리는 행 높이 합까지 — 한/글 재저장본은 쪽 끝에서 나뉜 각주 표의
             // `sz` 높이에 첫 조각 높이를 적는다(회귀 B footNote straddle: 칸 15000×2 인데 sz 7138).
             if let Control::Table(t) = ctrl {
-                h = h.max(self.note_table_row_bounds(t, styles).last().copied().unwrap_or(0.0));
+                let rows = self.note_table_row_bounds(t, styles).last().copied().unwrap_or(0.0);
+                // [hwpx-cowork]. 한/글 2022 각주의 미보호 가로쓰기 자리차지 표는
+                // 기록 높이 1/20000HU 모두 9000HU, 칸 간격 500이면 11000HU를 점유한다.
+                h = if t.common.hwpx_size_rule
+                    && t.common.text_wrap == TextWrap::TopAndBottom
+                    && t.common.vert_rel_to == VertRelTo::Para
+                    && t.caption.is_none()
+                    // [hwpx-cowork]. 각주에서도 보호한 세 행은 9300HU를 점유한다.
+                    && (crate::renderer::float_placement::reflow_table_uses_row_height_constraints(t)
+                        || t.protected_plain_grid_rows().is_some())
+                    && t.cells.iter().all(|cell| cell.text_direction == 0 && cell.row_span == 1)
+                {
+                    rows + px(t.outer_cell_spacing_hu())
+                } else {
+                    h.max(rows)
+                };
             }
             let h_off = px(c.horizontal_offset as i32);
             let v_off = px(c.vertical_offset as i32).max(0.0);

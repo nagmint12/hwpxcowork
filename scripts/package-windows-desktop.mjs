@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import JSZip from 'jszip';
 import { MACOS_COMPAT } from '../deploy/macos-compat.mjs';
 import { auditDesktopProduct } from './desktop-product-audit.mjs';
+import { stageDesktopDrive, bundleDesktopDriveKeys } from './stage-desktop-drive.mjs';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionTree } from './rhwp-original-font-policy.mjs';
 import { RUNNER_PAYLOAD_FILES } from '../deploy/desktop/runners.mjs';
@@ -78,17 +79,19 @@ fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, e
 // 설치판은 기존 사용자 프로필과 같은 앱 ID를 사용한다.
 const installedManifest = path.join(desktopSource, 'package.json');
 put(installedManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(installedManifest)), distribution: 'installed' }, null, 2) + '\n');
-const desktopManifestFile = path.join(desktopSource, 'package.json');
-const desktopManifest = JSON.parse(fs.readFileSync(desktopManifestFile, 'utf8'));
-put(desktopManifestFile, JSON.stringify({ ...desktopManifest, distribution: 'installed' }, null, 2) + '\n');
 // AI 실행기 창(2026-11-17 — 실행기 bat 을 대신한다): 창·관리 코드가 빠지면 메뉴 [AI → 실행기 관리]가 빈 창이 된다
-for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs']) {
+for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
 }
 
 // ── 3. 서버·편집기 묶음(personal-lite) — 허용 목록·비밀 검사는 package-portable 이 한다 ──
 const stage = path.join(out, 'payload-source');
 const inputs = [...(process.argv.includes('--studio-dir') ? ['--studio-dir', studioDir] : []), ...(process.argv.includes('--engine-pkg') ? ['--engine-pkg', enginePkg] : [])];
+// [hwpx-cowork] 2026-12-02 office 문서 기능(GenOffice 번들)을 함께 싣는다 — 번들이 없거나 --no-office 면 office 는 꺼진 채로 묶는다
+const officeCli = path.join(root, 'vendor/genoffice/packages/cli/dist/genoffice.cjs');
+const withOffice = !process.argv.includes('--no-office') && fs.existsSync(officeCli);
+if (withOffice) inputs.push('--with-office');
+log(withOffice ? 'office 문서 기능(GenOffice 번들) 싣기' : 'office 문서 기능 없이 묶음(' + (process.argv.includes('--no-office') ? '--no-office' : 'vendor/genoffice 번들 없음') + ')');
 log('서버·편집기 묶음(personal-lite) 만들기…');
 run(process.execPath, ['scripts/package-portable.mjs', '--target', 'personal-lite', '--out', stage, ...inputs], { stdio: 'inherit' });
 const lite = JSON.parse(fs.readFileSync(path.join(stage, 'release.json'))).packages[0];
@@ -102,7 +105,11 @@ put(path.join(payloadDir, 'app/scripts/desktop-ai.mjs'), fs.readFileSync(path.jo
 fs.copyFileSync(path.join(root, 'deploy/desktop/cli-versions.mjs'), path.join(payloadDir, 'app/scripts/cli-versions.mjs'));
 for (const name of ['release-downloads.js', 'download-page.js', 'download-page.css']) fs.copyFileSync(path.join(root, 'server', name), path.join(payloadDir, 'app/server', name));
 // AI 실행기(setup-worker → ai-worker → server/*·engine/*)가 도는 데 필요한 파일 — 없으면 실행기가 켜지자마자 끝난다
-for (const need of RUNNER_PAYLOAD_FILES) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
+for (const need of [...RUNNER_PAYLOAD_FILES, 'server/personal-stdio.js', 'server/desktop-pipe.js', 'server/desktop-service.js']) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
+await stageDesktopDrive(path.join(payloadDir, 'app'));
+// Google Drive 기본 열쇠는 Windows 앱에만(2026-11-24 사용자 결정). 없으면 묶지 않고 사용자 설정을 기다린다. --no-google-drive-keys 로 뺀다.
+const driveKeys = process.argv.includes('--no-google-drive-keys') ? { bundled: false, reason: '--no-google-drive-keys' } : bundleDesktopDriveKeys(path.join(payloadDir, 'app'));
+log('Google Drive 기본 열쇠: ' + (driveKeys.bundled ? '넣음(프로젝트 ' + driveKeys.projectNumber + ')' : '넣지 않음 — ' + driveKeys.reason));
 const productAudit = auditDesktopProduct({ payload: path.join(payloadDir, 'app'), studioDir, enginePkg, root });
 await assertFontDistributionTree(path.join(payloadDir, 'app'));
 put(path.join(payloadDir, 'desktop-product.json'), JSON.stringify({ ...productAudit, realMacTested: undefined, platform: 'win32' }, null, 2) + '\n');
@@ -165,6 +172,8 @@ const info = {
   product: 'Hwpx Cowork (Windows 앱)', version, revision: stamp, platform: 'win32', arch: 'x64', electron: ELECTRON, node: NODE, nodeArchiveSha256: nodeHash,
   installer: { file: artifactName, bytes: bytes.length, sha256: sha(bytes), kind: 'NSIS (electron-builder ' + BUILDER + '), per-user, Korean' },
   wasmSha256: productAudit.wasmSha256, webPatchCount: productAudit.editorPatches.length, coworkPlugin: true,
+  office: withOffice,
+  googleDriveKeys: driveKeys.bundled ? 'bundled (Desktop OAuth client + Picker key, project ' + driveKeys.projectNumber + ')' : 'none',
   signing: 'none (Windows SmartScreen 경고 — 추가 정보 → 실행 안내)', builtAt: new Date().toISOString(),
 };
 put(path.join(out, 'BUILD-INFO.json'), JSON.stringify(info, null, 2) + '\n');
@@ -177,6 +186,8 @@ put(path.join(installerDir, '설치 안내.txt'), '﻿' + [
   '3. 설치 마법사에서 [다음] → [설치] → [마침]을 누릅니다. 관리자 권한은 필요 없습니다.',
   '   기존 버전이 있으면 같은 설치 파일로 업데이트할 수 있습니다. 앱이 켜져 있으면 저장하고 종료한 뒤 설치를 계속합니다.',
   '4. 처음 실행하면 "혼자 쓰기", "여러 사람과 함께 쓰기", "AI 실행기만"(이미 있는 서버에 내 AI만 연결) 가운데 하나를 고릅니다.',
+  '   혼자 쓰기에서는 [개인 연결]에서 포트 없는 편집과 127.0.0.1 브라우저 연결을 선택할 수 있습니다.',
+  '   여러 사람과 함께 쓰기에서는 [서버 시작]을 누릅니다. [함께 쓰기 → 서버 관리]에서 서버를 중지하거나 다시 시작할 수 있습니다.',
   '5. AI를 쓰려면 메뉴 [AI → 실행기 관리]에서 실행기(Codex·Claude Code·Gemini CLI·Antigravity)를 추가하고 켭니다.',
   '   Codex·Claude Code는 처음 켤 때 연결 프로그램을 준비하고 브라우저에서 본인 구독 계정으로 로그인합니다(인터넷 필요, API 키 아님).',
   '   다른 서버(운영·공동 작업 서버)에 붙일 때는 그 서버 주소와 내 토큰을 적습니다. 토큰은 이 PC에 암호화해 보관합니다.',

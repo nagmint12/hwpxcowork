@@ -45,7 +45,7 @@ fn unaccounted_topbottom_band_hu(para: &Paragraph) -> Option<i64> {
         || common.treat_as_char
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || common.vertical_offset != 0
         || common.height == 0
         || common.height > i32::MAX as u32

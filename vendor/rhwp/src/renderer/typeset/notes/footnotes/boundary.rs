@@ -783,7 +783,7 @@ pub(in crate::renderer::typeset) fn native_hwp5_existing_footnote_reset_boundary
                         // 실제 등록도 이 저장 컷을 쓰므로 뒤조각의 공간을 중복 차감하지 않는다.
                         native_hwp5_footnote_reset_fragments(footnote, dpi)
                             .map(|split| split.prefix_height)
-                            .unwrap_or_else(|| note_measure.content_height(st, footnote))
+                            .unwrap_or_else(|| note_measure.content_height_in_section(st, footnote, paragraphs))
                     })
                     .sum::<f64>();
             let footnote_top = (st.layout.body_area.height - projected_footnote_height).max(0.0);
@@ -794,13 +794,13 @@ pub(in crate::renderer::typeset) fn native_hwp5_existing_footnote_reset_boundary
                 .map(|last| {
                     let leading: f64 = projected_current_notes[..projected_current_notes.len() - 1]
                         .iter()
-                        .map(|footnote| note_measure.content_height(st, footnote))
+                        .map(|footnote| note_measure.content_height_in_section(st, footnote, paragraphs))
                         .sum();
                     (st.layout.body_area.height
                         - (actual_footnote_height
                             + notes_margin
                             + leading
-                            + note_measure.first_line_content_height(st, last)))
+                            + note_measure.first_line_content_height(st, last, paragraphs)))
                         .max(0.0)
                 })
                 .unwrap_or(footnote_top);

@@ -13,6 +13,10 @@ export function auditDesktopProduct({ payload, studioDir, enginePkg, root }) {
   const visit = (source, relative) => {
     for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
       const from = path.join(source, entry.name), name = relative + '/' + entry.name;
+      if (/^web\/google-drive-config\.json(?:\.|$)/i.test(name)) {
+        assert(!fs.existsSync(path.join(payload, name)), 'Native package includes web OAuth configuration');
+        continue;
+      }
       // package-portable과 같은 배포 범위: 철회된 HFT 실험 보고서는 제품 자산이 아니다.
       // web/teaser·teaser3(체험 소개 화면)도 2026-11-16 부터 package-portable 이 묶지 않는다(TREE_EXCLUDE)
       // web/icons/hwpx-cowork.icns(Mac 앱 아이콘, 2026-11-18)도 package-portable 이 서버·Windows 묶음에서 뺀다
@@ -27,6 +31,7 @@ export function auditDesktopProduct({ payload, studioDir, enginePkg, root }) {
   };
   visit(path.join(root, 'web'), 'web');
   visit(studioDir, 'studio/dist');
+  visit(path.join(root, 'integrations/google-drive/desktop'), 'integrations/google-drive/desktop');
   const wasmSha256 = sha(path.join(enginePkg, 'rhwp_bg.wasm'));
   assert.equal(sha(path.join(payload, 'vendor/rhwp/pkg/rhwp_bg.wasm')), wasmSha256);
   assert.equal(sha(path.join(payload, 'studio/dist/rhwp_bg.wasm')), wasmSha256);

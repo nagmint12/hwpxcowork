@@ -8,7 +8,7 @@ use rhwp::schema_registry::ENVELOPE_SCHEMA_VERSION;
 use crate::{paths_refer_to_same_file, EXIT_OK, EXIT_RUNTIME, EXIT_USAGE};
 
 pub(crate) fn export_doclang(args: &[String]) -> i32 {
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일.
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일.
     let mut file_path: Option<&str> = None;
     let mut output_override: Option<std::path::PathBuf> = None;
     let mut assets_dir: Option<std::path::PathBuf> = None;

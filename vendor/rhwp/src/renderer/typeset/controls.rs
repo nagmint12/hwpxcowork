@@ -31,6 +31,7 @@ pub(super) mod empty_float;
 pub(super) mod flow_table;
 pub(super) mod host_wrap;
 pub(super) mod mixed_host_line;
+pub(super) mod object_place;
 pub(super) mod order;
 pub(super) mod paragraph_flow;
 pub(super) mod physical_tac;
@@ -180,6 +181,62 @@ pub(super) fn place_decoration_table_with_storage<S: crate::storage::Storage>(
     // 포맷은 Shape 발행 뒤, 앵커/가용 영역 조회 전에 수행한다.
     let origin = anchor_origin.unwrap_or_else(|| st.decoration_table_flow_height());
     let ft = format(origin < 1.0)?;
+    // [hwpx-cowork] 2026-12-01 K9e: 본문 제한(본문과 함께) 문단 기준 글 뒤·글 앞 표의 첫 행이 이 쪽 남은 자리에 들지 않으면 표 통째를
+    //
+    // (`deferred_float::try_defer` — 첫 행이 단보다 크면 통째 다음 쪽)와 같은 판정. 행 일부가 들면 종전 잔여 행 이월.
+    // host 줄은 이 쪽에 남고 흐름은 밀지 않는다(글 뒤·앞). 한/글 사용자 문서 mwr307 구역 0 문단 40(글 뒤 표 12행 72184,
+    // 앵커 72320): 표 다음 쪽 141(바깥 위 여백), 종전 이 쪽 73545 에서 본문 밖으로 넘침.
+    if anchor_origin.is_none()
+        && st.col_count == 1
+        && !table.common.treat_as_char
+        && table.common.flow_with_text
+        && matches!(table.common.vert_rel_to, crate::model::shape::VertRelTo::Para)
+        && matches!(
+            table.common.text_wrap,
+            crate::model::shape::TextWrap::BehindText | crate::model::shape::TextWrap::InFrontOfText
+        )
+    {
+        let v_off = crate::renderer::hwpunit_to_px(
+            crate::renderer::float_placement::signed_hwpunit(table.common.vertical_offset),
+            dpi,
+        );
+        let room = st.base_available_height() - (origin + v_off);
+        let first_row = ft.row_heights.first().copied().unwrap_or(ft.effective_height);
+        let table_top = crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
+        let bottom = table_top
+            + ft.effective_height
+            + crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi);
+        let emitted_last = matches!(
+            st.current_items.last(),
+            Some(crate::renderer::pagination::PageItem::Shape { para_index, control_index })
+                if (*para_index, *control_index) == (para_idx, ctrl_idx)
+        );
+        if emitted_last
+            && first_row > room + 0.5
+            && bottom.is_finite()
+            && bottom <= st.base_available_height() + 0.5
+        {
+            st.remove_last_item();
+            st.trace_fallback(para_idx, "object.defer.overlay_table_page_top");
+            st.defer_computed_frame(crate::renderer::typeset::DeferredStoredFrameControl {
+                kind: crate::renderer::typeset::DeferredStoredFrameKind::Table,
+                para_index: para_idx,
+                control_index: ctrl_idx,
+                placement: crate::renderer::float_placement::ParagraphFloatPlacement {
+                    // 흐름을 밀지 않는다(글 뒤·앞) — 다음 쪽 흐름 높이 0.
+                    flow: crate::renderer::float_placement::ParagraphFloatFlow::StoredPicture { next_flow_y: 0.0 },
+                    anchor_y: 0.0,
+                    stored_host_origin: None,
+                    stored_successor_line_origin: None,
+                    table_left: None,
+                    table_top,
+                    occupied_bottom: bottom,
+                },
+                following_body_para_index: None,
+            });
+            return Ok(());
+        }
+    }
     let continuation = decoration_table::continuation(
         para,
         table,
@@ -540,6 +597,9 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
     }
     // [#8660] 쪽 영역 안으로 제한한 문단 기준 개체가 본문 아래 끝을 넘으면 개체만 다음 쪽
     // 본문 맨 위에 놓는다. 표를 품은 기준 문단도 본문 문단과 같다(표 칸 안 개체는 무관).
+    // [hwpx-cowork] 2026-11-26 R6A: 표 문단 길은 1단만 그대로 둔다 — 다단의 표 host 도형은 OLE 다음 단 넘김
+    // (`defer_table_host_ole_to_next_column` — 첫 쪽 공통 띠 원점)이 맡고, 표 문단의 다단 넘김은 한/글 실측이 없다
+    // (본문 문단 길만 다단 넘김 — section/controls.rs, regression-20261103 column 묶음).
     if st.col_count == 1 {
         if let Some(placement) = st
             .restricted_object_host_top(para_idx, para, para_start_height, dpi)
@@ -548,10 +608,13 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
                     ctrl,
                     host_top,
                     st.available_height(),
+                    st.restricted_object_limit_extension(styles),
                     dpi,
                 )
             })
         {
+            // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.defer.table_host_shape
+            st.trace_fallback(para_idx, "object.defer.table_host_shape");
             st.defer_stored_frame(super::DeferredStoredFrameControl {
                 following_body_para_index: None,
                 kind: super::DeferredStoredFrameKind::Picture,
@@ -664,11 +727,13 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
     if let Some((top, height)) = below_own_lines {
         st.add_visible_float_exclusion(super::VisibleFloatExclusion {
             para_index: para_idx,
+            picture_before_after_clear: None,
+            computed_first_line: false,
             top,
             bottom: top + height,
         });
     }
-    st.register_side_wrap_picture(para_idx, ctrl_idx, para, Some(para_start_height), styles);
+    st.register_side_wrap_picture(para_idx, ctrl_idx, para, Some(para_start_height), styles, false);
     if spills_to_leaving_page {
         // 개체만 남기고 그 줄은 저장 리셋대로 다음 쪽에서 시작한다. 줄에 다른 내용이 없어도
         // 쪽은 열린다(156569782: 한컴 2쪽은 빈 줄 하나뿐인 쪽).

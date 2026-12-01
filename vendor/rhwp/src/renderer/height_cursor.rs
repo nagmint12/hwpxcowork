@@ -374,6 +374,16 @@ impl HeightCursor {
             super::float_placement::ParagraphFloatPlacement,
         >,
     ) -> bool {
+        // [hwpx-cowork] 공동 앵커가 확정한 뒤 글줄을 측정·그리기 모두 같은 원점에서
+        // 시작한다. 합성 vpos는 표의 저장 폭이 틀렸을 때 예전 두 줄 점유를 담을 수 있다.
+        if let Some(super::float_placement::ParagraphFloatFlow::SiblingObjects { next_flow_y }) =
+            item_para.checked_sub(1).and_then(|prev| placements.get(&(prev, 0))).map(|p| p.flow)
+        {
+            if let Some(line) = paragraphs.get(item_para).and_then(|p| p.line_segs.first()) {
+                self.seed_stored_flow_origin(line.vertical_pos, self.col_area_y + next_flow_y);
+                return true;
+            }
+        }
         if self.session_edited
             || self.uniform_filler_ladder
             || !self.dpi.is_finite()
@@ -678,7 +688,7 @@ impl HeightCursor {
                         && !common.treat_as_char
                         && common.text_wrap == TextWrap::Square
                         && common.vert_rel_to == VertRelTo::Para
-                        && common.vert_align == crate::model::shape::VertAlign::Top
+                        && common.layout_vert_align() == crate::model::shape::VertAlign::Top
                         && common.flow_with_text
                         && !common.allow_overlap
                         && height > 0
@@ -2248,10 +2258,6 @@ impl HeightCursor {
             && y_offset <= self.col_area_y + 48.0;
         let current_vpos_far_from_prev =
             matches!(curr_first_vpos, Some(v) if v - prev_vpos_end > 3200);
-        let previous_has_stale_hwpx_line_metrics = self.suppress_hwpx_stale_forward
-            && crate::renderer::paragraph_source_line_metrics_need_reflow(
-                prev_para, styles, self.dpi,
-            );
         let hwpx_page_start_stale_forward = self.suppress_hwpx_stale_forward
             && is_page_path
             && applied
@@ -2261,11 +2267,7 @@ impl HeightCursor {
             && ((prev_is_initial_empty_reset
                 && current_has_visible_text
                 && current_vpos_far_from_prev)
-                || (current_is_tac_table_host && end_y > y_offset + 180.0)
-                // 손상된 단일 줄의 저장 높이가 이후 문단의 절대 vpos까지 밀어 둔
-                // HWPX는 순차 조판 위치를 유지한다. 그렇지 않으면 앞 줄을 재조판해도
-                // 다음 문단에서 동일한 빈 공간이 다시 복원된다.
-                || (previous_has_stale_hwpx_line_metrics && current_has_visible_text));
+                || (current_is_tac_table_host && end_y > y_offset + 180.0));
         if hwpx_page_start_stale_forward {
             self.rejected_stored_forward_origin = curr_first_vpos;
         }

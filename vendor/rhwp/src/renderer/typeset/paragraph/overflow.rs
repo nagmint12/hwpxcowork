@@ -64,7 +64,7 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
     // [hwpx-cowork] 저장 줄이 없어 우리가 줄을 합성한 문단(편집기·AI 가 넣은 그림)은 한/글이 열 때 직접 조판한다 —
     // 글자처럼 취급한 그림 줄도 줄 높이(그림+바깥 여백+캡션, 뒤 줄간격 제외)가 본문 끝을 1HU 라도 넘으면 다음 쪽으로
     // 넘긴다(testdata/매크로테스트용: 42506+23393=65899 > 본문 65762 → [그림 1] 은 2쪽). 아래 60px 넘침 허용은
-    // 한/글이 저장한 줄(vpos)이 그렇게 놓은 문서(#409)의 증거라 저장 줄에만 쓴다.
+    // 한/글이 저장한 줄(vpos)이 그렇게 놓은 문서의 증거라 저장 줄에만 쓴다.
     // 경계는 **미만**이다 — 줄 끝이 본문 끝과 꼭 같으면 한/글도 다음 쪽으로 넘긴다(probe_objects `tac-fit-1` 은 그 쪽,
     // `tac-fit+0` 은 다음 쪽). 0.5HU 안쪽이어야 들어간다고 본다.
     let synthesized_lines = !para.line_segs.is_empty()
@@ -74,7 +74,13 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
             .all(super::super::is_synthetic_line_seg);
     if is_atomic_tac_singleton && synthesized_lines {
         let safety = super::fit::layout_drift_safety_px(paragraphs);
-        return page.current_height + fmt.height_for_fit < available + safety - 0.5 / 75.0;
+        // [hwpx-cowork] 2026-11-26 R5C: 줄이 쪽에 드는가 한 판단(`fit_boundary::body_fits_below` — HU 엄격). `available` 은
+        // 호출자가 1HU 자리(`layout_drift_safety_px`)를 뺀 값이라 되돌려 진짜 한계와 견준다.
+        return super::super::fit_boundary::body_fits_below(
+            page.current_height + fmt.height_for_fit,
+            available + safety,
+            dpi,
+        );
     }
     // 저장 vpos 가 이 문단에서 되감기고 통째로는 안 들어가면(#5755) 한글은 이 문단을
     // 다음 쪽 첫머리에 둔 것이다 — top-fit 스필은 저장 사다리가 쪽을 끊지 않은 자리의

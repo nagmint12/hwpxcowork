@@ -1,4 +1,5 @@
 import { executeFormButton, applyFormActionPlan } from './input-handler-form-action';
+import { screenPxToHu } from './page-units';
 import { assertFormActionsEnabled } from '../core/form-action-policy.ts';
 import { applyMarkpenSelection } from './input-handler-markpen'; // [hwpx-cowork] 한/글 형광펜(h2022-format)
 import type { FormActionPlan } from '../../../rhwp-shared/forms/action-runtime';
@@ -7,6 +8,7 @@ import { isBodyControl } from './picture-hit-policy';
 import { showToast } from '@/ui/toast';
 import { t } from '@/i18n/index';
 import { WasmBridge } from '@/core/wasm-bridge';
+import type { TableColumnBoundaryDrag } from '@/core/wasm-bridge';
 import { isCharFormatError, CharFormatRecoveryError } from '@/core/char-format-error';
 import type { DeferredFocusedPagePatch } from '@/core/wasm-bridge';
 import { EventBus } from '@/core/event-bus';
@@ -20,7 +22,7 @@ import { DeleteSelectionCommand, ApplyCharFormatCommand, ApplyParaFormatCommand,
 import { readFormatBrush, storeFormatBrush, formatBrushBytes } from './format-brush'; // [hwpx-cowork]
 import { showFormatCopyDialog } from '@/ui/format-copy-dialog';
 import type { OperationDescriptor, ParaFormatTarget, RefreshPolicy, TextMutationEffects, EditCommand, EditContext, HeaderFooterSelectionSnapshot, FormValueTarget } from './command';
-import { selectCellIndicesInRange, paraFormatTargetsForCellBlock, withCellPathTarget } from './cell-block-format';
+import { selectCellIndicesInRange, paraFormatTargetsForCellBlock, withCellPathTarget, excludedCellKey } from './cell-block-format';
 import type { SelectedCellBlock } from './cell-block-format';
 import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-target';
 import type { SelectedOleRefLike } from '@/core/chart-data-target';
@@ -348,6 +350,10 @@ export class InputHandler {
     bboxes: CellBbox[];
     pageBboxes: CellBbox[];
     affectedCellIndices: number[];
+    columnDrag?: TableColumnBoundaryDrag;
+    pointerStartX: number;
+    pointerStartY: number;
+    columnMarkerScale: number;
     borderOriginalPos: number;
     minResizePos: number;
     maxResizePos: number;
@@ -1732,7 +1738,7 @@ export class InputHandler {
   ): boolean {
     try {
       const bbox = this.wasm.getTableBBoxAtPage(sec, ppi, ci, pageIdx);
-      return isPointNearBoxBorder(pageX, pageY, bbox);
+      return isPointNearBoxBorder(pageX, pageY, bbox, this.viewportManager.getZoom());
     } catch {
       return false;
     }
@@ -1761,7 +1767,8 @@ export class InputHandler {
         maxX = Math.max(maxX, c.x + c.w);
         maxY = Math.max(maxY, c.y + c.h);
       }
-      return isPointNearBoxBorder(pageX, pageY, { x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+      return isPointNearBoxBorder(pageX, pageY, { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+        this.viewportManager.getZoom());
     } catch {
       return false;
     }
@@ -1825,7 +1832,7 @@ export class InputHandler {
     try {
       const layout = { controls: this.wasm.getPageControlLayout(pageIdx).controls.filter(isBodyControl) };
       const isNearBorder = (x: number, y: number, w: number, h: number): boolean => {
-        return isPointNearBoxBorder(pageX, pageY, { x, y, width: w, height: h });
+        return isPointNearBoxBorder(pageX, pageY, { x, y, width: w, height: h }, this.viewportManager.getZoom());
       };
 
       for (const item of layout.controls) {
@@ -1933,7 +1940,7 @@ export class InputHandler {
     if (ref?.type === 'ole' && this.isChartDataEditable(ref)) {
       items.push(
         { type: 'command', commandId: 'insert:chart-data-edit', label: '차트 데이터 편집...' },
-        // [hwpx-cowork] 한/글 2022 차트 영역 메뉴(IDC_ChartAreaMenu) — 차트 종류 변경·차트 구성 추가·줄/칸 전환
+        // [hwpx-cowork] 한/글 2022 차트 영역 빠른 메뉴 — 차트 종류 변경·차트 구성 추가·줄/칸 전환
         { type: 'command', commandId: 'chart:change-type', label: '차트 종류 변경...' },
         { type: 'command', commandId: 'chart:items', label: '차트 구성 추가...' },
         { type: 'command', commandId: 'chart:switch-row-col', label: '줄/칸 전환' },
@@ -1945,7 +1952,7 @@ export class InputHandler {
       { type: 'command', commandId: 'insert:arrange-forward', label: '앞으로' },
       { type: 'command', commandId: 'insert:arrange-backward', label: '뒤로' },
       { type: 'command', commandId: 'insert:arrange-back', label: '맨 뒤로' },
-      // [hwpx-cowork] 한/글 2022 빠른 메뉴(IDC_Drawing_Object·IDC_Picture) — 배치·개체 모양·보호
+      // [hwpx-cowork] 한/글 2022 그리기 개체·그림 빠른 메뉴 — 배치·개체 모양·보호
       { type: 'command', commandId: 'object:in-front-of-text', label: '글 앞으로' },
       { type: 'command', commandId: 'object:behind-text', label: '글 뒤로' },
       { type: 'separator' },
@@ -2241,37 +2248,42 @@ export class InputHandler {
    * 조건(to <= from)으로 건너뛴다.
    */
   private applyCharFormatToCellBlock(block: SelectedCellBlock, props: Partial<CharProperties>): void {
-    const propsJson = JSON.stringify(props);
-    const cursorBefore = this.cursor.getPosition();
-    this.executeOperation({
-      kind: 'snapshot',
-      operationType: 'applyCharFormatCellBlock',
-      operation: (wasm) => {
-        // 셀 수만큼 뮤테이터를 호출하므로 재페이지네이션을 묶는다(#4118).
-        wasm.runInBatch(() => {
-          for (const cellIdx of block.cellIndices) {
-            if (block.cellPath) {
-              const path = block.cellPath;
-              const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(path, cellIdx)));
-              for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
-                const pathJson = JSON.stringify(withCellPathTarget(path, cellIdx, cellParaIdx));
-                const len = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, pathJson);
-                if (len <= 0) continue;
-                wasm.applyCharFormatInCellByPath(block.sec, block.ppi, pathJson, 0, len, propsJson);
+    // [hwpx-cowork] 2026-11-28 바깥 표의 셀 블록은 칸 서식 한 건(엔진 표 칸 범위 — 보이는 쪽 칸부터, 나머지는 쉬는 동안).
+    // 칸마다 applyCharFormatInCell 을 부르고 문서 전체 스냅샷을 잡던 길은 중첩 표 셀 블록(cellPath)에만 남는다.
+    if (!this.applyCellRangeIfSupported(block, props, 'applyCharFormat')) {
+      // 중첩 표 셀 블록(cellPath)·옛 WASM — 칸마다 글자 서식(문서 스냅샷 하나로 되돌림).
+      const propsJson = JSON.stringify(props);
+      const cursorBefore = this.cursor.getPosition();
+      this.executeOperation({
+        kind: 'snapshot',
+        operationType: 'applyCharFormatCellBlock',
+        operation: (wasm) => {
+          // 셀 수만큼 뮤테이터를 호출하므로 재페이지네이션을 묶는다.
+          wasm.runInBatch(() => {
+            for (const cellIdx of block.cellIndices) {
+              if (block.cellPath) {
+                const path = block.cellPath;
+                const paraCount = wasm.getCellParagraphCountByPath(block.sec, block.ppi, JSON.stringify(withCellPathTarget(path, cellIdx)));
+                for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
+                  const pathJson = JSON.stringify(withCellPathTarget(path, cellIdx, cellParaIdx));
+                  const len = wasm.getCellParagraphLengthByPath(block.sec, block.ppi, pathJson);
+                  if (len <= 0) continue;
+                  wasm.applyCharFormatInCellByPath(block.sec, block.ppi, pathJson, 0, len, propsJson);
+                }
+                continue;
               }
-              continue;
+              const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
+              for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
+                const len = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx);
+                if (len <= 0) continue;
+                wasm.applyCharFormatInCell(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx, 0, len, propsJson);
+              }
             }
-            const paraCount = wasm.getCellParagraphCount(block.sec, block.ppi, block.ci, cellIdx);
-            for (let cellParaIdx = 0; cellParaIdx < paraCount; cellParaIdx++) {
-              const len = wasm.getCellParagraphLength(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx);
-              if (len <= 0) continue;
-              wasm.applyCharFormatInCell(block.sec, block.ppi, block.ci, cellIdx, cellParaIdx, 0, len, propsJson);
-            }
-          }
-        });
-        return { ...cursorBefore };
-      },
-    });
+          });
+          return { ...cursorBefore };
+        },
+      });
+    }
     // [#4151] 블록 적용 경로는 텍스트 선택 경로의 "적용 → 상태 재조회·방출" 후처리를 타지
     // 않아 툴바 눌림 상태가 이전 값으로 남는다. 적용 직후 앵커 셀 기준으로 방출해 동기화한다.
     try {
@@ -2279,6 +2291,28 @@ export class InputHandler {
     } catch {
       // 문서 상태 경합 시 다음 캐럿 이동에서 자연 동기화
     }
+  }
+
+  /** [hwpx-cowork] 2026-11-28 셀 블록 서식 한 건 — 엔진 표 칸 범위(`applyCellRangeFormat`). 쓸 수 없으면 false. */
+  private applyCellRangeIfSupported(
+    block: SelectedCellBlock, props: Record<string, unknown>, type: 'applyCharFormat' | 'applyParaFormat',
+  ): boolean {
+    if (block.cellPath || block.cellIndices.length === 0 || !this.wasm.supportsCellRangeFormat?.()) return false;
+    const position = this.cursor.getPosition();
+    const focus = () => {
+      const size = this.viewportManager?.getViewportSize?.();
+      const pages = size && this.virtualScroll?.getVisiblePages?.(
+        this.viewportManager.getScrollY(), size.height, this.viewportManager.getScrollX(), size.width,
+      );
+      return pages?.[0] ?? this.getCursorPageIndex();
+    };
+    this.executeOperation({
+      kind: 'command',
+      command: new BodyRangeFormatCommand(type, position, position, props, focus, {
+        sec: block.sec, ppi: block.ppi, ci: block.ci, cellIndices: [...block.cellIndices],
+      }),
+    });
+    return true;
   }
 
   /** [#4151] 셀 블록 서식의 토글 방향·툴바 상태 기준: 블록 첫 셀의 첫 글자 서식. */
@@ -2391,7 +2425,10 @@ export class InputHandler {
     try {
       if (this.applyParaFormatInNoteOrHeader(props)) return;
       const selection = this.getNonEmptySelection();
-      if (selection && !this.getSelectedCellBlock() && this.applyBodyRangeIfSupported(selection, props, 'applyParaFormat')) return;
+      // [hwpx-cowork] 2026-11-28 바깥 표의 셀 블록은 칸 서식 한 건(엔진 표 칸 범위). 블록은 한 번만 구한다.
+      const block = this.getSelectedCellBlock();
+      if (selection && !block && this.applyBodyRangeIfSupported(selection, props, 'applyParaFormat')) return;
+      if (block && this.applyCellRangeIfSupported(block, props, 'applyParaFormat')) return;
       const targets = this.getParaFormatTargetsAtCursor();
       this.executeParaFormatCommand(targets, props);
     } catch (err) {
@@ -2540,6 +2577,15 @@ export class InputHandler {
       return { sec: ctx.sec, ppi: ctx.ppi, ci: ctx.ci, cellIndices, cellPath: path };
     }
 
+    // [hwpx-cowork] 2026-11-28 범위 안의 칸을 엔진에서 한 번에 받는다(칸마다 getCellInfo 를 부르지 않음 — 결과는 같은 차례·같은 칸).
+    const flat = this.wasm.getCellBlockCells?.(ctx.sec, ctx.ppi, ctx.ci, range.startRow, range.startCol, range.endRow, range.endCol);
+    if (flat) {
+      const cellIndices: number[] = [];
+      for (let i = 0; i + 2 < flat.length; i += 3) {
+        if (!excluded.has(excludedCellKey(flat[i + 1], flat[i + 2]))) cellIndices.push(flat[i]);
+      }
+      return { sec: ctx.sec, ppi: ctx.ppi, ci: ctx.ci, cellIndices };
+    }
     const dims = this.wasm.getTableDimensions(ctx.sec, ctx.ppi, ctx.ci);
     const cellIndices = selectCellIndicesInRange(
       dims.cellCount,
@@ -4631,8 +4677,9 @@ export class InputHandler {
     const dy = y - top - state.startPageY * zoom;
     if (!state.hasMoved && Math.hypot(dx, dy) < threshold) return;
     state.hasMoved = true;
-    state.totalDeltaH = Math.round(dx * 75 / zoom);
-    state.totalDeltaV = Math.round(dy * 75 / zoom);
+    // [hwpx-cowork] 2026-11-30 K15 E-7: 화면 px → HU 는 `page-units.ts` 한 자리(같은 식).
+    state.totalDeltaH = screenPxToHu(dx, zoom);
+    state.totalDeltaV = screenPxToHu(dy, zoom);
     const page = this.virtualScroll.getPageAtPoint(x, y);
     state.dropPage = page;
     state.dropX = (x - (page === state.pageIndex ? left : this.virtualScroll.getPageLeftResolved(page, sc.clientWidth))) / zoom;
@@ -4993,12 +5040,14 @@ export class InputHandler {
   }
 
   canDeleteSelectionInFormMode(): boolean {
+    // [hwpx-cowork] Ordinary body edits use DeleteSelectionCommand's snapshot
+    // and deleteRangeAcross. Keep the single-field boundary only in form mode.
+    if (this.editMode !== 'form') return true;
     const sel = this.cursor.getSelectionOrdered();
     if (sel && sel.start.sectionIndex !== sel.end.sectionIndex) {
       showToast({ message: t('editor.crossSectionSelectionUnsupported') });
       return false;
     }
-    if (this.editMode !== 'form') return true;
     if (!sel) return this.canEditCurrentFormField();
     if (!this.isSameTextContainer(sel.start, sel.end)) return false;
     const fi = this.getFormFieldInfoAt(sel.start);
@@ -6576,7 +6625,7 @@ export class InputHandler {
    */
   /**
    * [hwpx-cowork] 지금 셀 블록의 범위를 (startRow,startCol)~(endRow,endCol)로 바꾼다(단계·표는 그대로). 블록 계산 뒤
-   * 한/글처럼 블록을 결과 칸까지 넓힐 때 쓴다(h2022 표 — 한/글 2022 COM: A1:B2 블록 합계 뒤 블록이 A1:C3).
+   * 한/글처럼 블록을 결과 칸까지 넓힐 때 쓴다(h2022 표 — 한/글 2022 COM: A1: 블록 합계 뒤 블록이 A1:C3).
    * 표 밖 범위면 `restoreCellSelection` 이 거절하고 거짓을 준다.
    */
   setCellSelectionRange(startRow: number, startCol: number, endRow: number, endCol: number): boolean {

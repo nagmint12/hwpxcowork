@@ -42,7 +42,7 @@ use crate::parser::tags;
 
 use super::utils::{
     attr_str, local_name, parse_bool, parse_color, parse_fill_alpha, parse_gradient_type,
-    parse_hatch_style, parse_i16, parse_i32, parse_i32_wrapping, parse_i8, parse_pos_offset, parse_u16, parse_u32,
+    parse_hatch_style, parse_i16, parse_i32, parse_i32_wrapping, parse_i8, parse_margin_hu, parse_pos_offset, parse_u16, parse_u32,
     parse_u8, skip_element,
 };
 use super::HwpxError;
@@ -886,7 +886,7 @@ fn parse_paragraph_body(
                     }
                     b"pic" => {
                         // 이미지 파싱
-                        let pic = parse_picture(ce, reader)?;
+                        let pic = parse_picture_with(ce, reader, true)?;
                         push_object_slot_placeholder(&mut text_parts);
                         para.controls.push(pic);
                     }
@@ -1085,18 +1085,15 @@ fn parse_paragraph_body(
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
                         char_shape_changes.push((utf16_pos, current_char_shape_id));
                     }
-                    b"lineBreak" | b"softHyphen" => {
-                        text_parts.push("\n".to_string());
-                    }
+                    // [hwpx-cowork] 2026-11-30 K9e: <hp:t> 밖 run 직속 줄바꿈·탭·소프트 하이픈은 글자가 아니다 — 한/글 2022(12.0.0.3146)는
+                    // 이 요소를 읽지 않고 다시 저장하면 지운다(<hp:t> 안 것은 남김). 실측 원자료
+                    // (break-probe: anchor-break-run·anchor-tab-run → [PIC]<t/>·빈 앵커 줄 1980 폭 0 / anchor-break-t·tab-t → 남고 줄 7980,
+                    // text-break-run·text-tab-run → '가나다라마바' 한 줄 / text-break-t → 두 줄), 한/글 2022 line-s2_more same-anchor-tab·break
+                    // (앵커 줄 1980 폭 0)·line_emptyanchorws ws-tab(<hp:t> 안 탭 — 4980). <hp:t> 안 것은 `read_text_content_with_tabs` 가 읽는다.
+                    // 서버 문서 엔진(`engine/section.js` INLINE_CHAR)도 같은 규칙 — 두 쪽 글자 위치가 같아야 한다.
+                    b"lineBreak" | b"softHyphen" | b"tab" => {}
                     b"columnBreak" => {
                         text_parts.push("\n".to_string());
-                    }
-                    b"tab" => {
-                        text_parts.push("\t".to_string());
-                        // [#7170] "데이터 없음" 마커(width=0, #4403)도 자리표로 실어 순번을
-                        // 지킨다 — 소비자가 `tab_ext_is_placeholder` 로 걸러 TabDef 기준으로
-                        // 다시 계산한다. 버리면 그 뒤 탭이 남의 확장을 쓴다.
-                        para.tab_extended.push(parse_tab_extension(ce));
                     }
                     b"lineseg" => {
                         // 단독 lineseg (linesegarray 밖에 나올 경우)
@@ -1291,9 +1288,17 @@ fn parse_paragraph_body(
     para.has_para_text =
         !para.text.is_empty() || !para.controls.is_empty() || !para.title_marks.is_empty();
 
+    // [hwpx-cowork] 빈 문단의 0길이 run들은 같은 끝 문자에 겹친다.
+    // 한/글 2022 재저장과 쪽 그림에서 끝 run의 글자모양만 그 줄 높이·간격에 쓰였다.
+    if !para.has_para_text && char_shape_changes.len() > 1 {
+        let last = *char_shape_changes.last().unwrap();
+        char_shape_changes.clear();
+        char_shape_changes.push(last);
+    }
+
     // char_shapes는 원본 문단 순서(text_parts)를 기준으로 계산한 위치를 그대로 사용한다.
     // 같은 char_shape_id라도 run 시작 위치가 다르면 HWP PARA_CHAR_SHAPE 의 의미 있는
-    // 경계다. secPr 템플릿 handoff만 run 시작 시점에 별도로 정규화한다 (#3739).
+    // 경계다. secPr 템플릿 handoff는 run 시작 시점에 별도로 정규화한다 .
     para.char_shapes = char_shape_changes
         .into_iter()
         .map(|(pos, id)| CharShapeRef {
@@ -1997,10 +2002,11 @@ fn parse_col_pr(e: &quick_xml::events::BytesStart) -> ColumnDef {
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"type" => {
+                // [hwpx-cowork] X1: 한/글 2022 재저장본과 OWPML의 단 유형을 읽는다.
+                // 이전 rhwp가 저장한 별칭도 같은 유형으로 연다.
                 cd.column_type = match attr_str(&attr).as_str() {
-                    "NEWSPAPER" => ColumnType::Normal,
-                    "BalancedNewspaper" => ColumnType::Distribute,
-                    "Parallel" => ColumnType::Parallel,
+                    "BALANCED_NEWSPAPER" | "BalancedNewspaper" => ColumnType::Distribute,
+                    "PARALLEL" | "Parallel" => ColumnType::Parallel,
                     _ => ColumnType::Normal,
                 };
             }
@@ -2585,6 +2591,7 @@ fn parse_table(
     // 표 내용 파싱 (행/셀)
     let mut buf = Vec::new();
     let mut current_row: u16 = 0;
+    let mut has_in_margin = false;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -2660,7 +2667,9 @@ fn parse_table(
                                     table.common.vert_rel_to = match attr_str(&attr).as_str() {
                                         "PAPER" => crate::model::shape::VertRelTo::Paper,
                                         "PAGE" => crate::model::shape::VertRelTo::Page,
-                                        _ => crate::model::shape::VertRelTo::Para,
+                                        "PARA" => crate::model::shape::VertRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => crate::model::shape::VertRelTo::Paper,
                                     };
                                 }
                                 b"horzRelTo" => {
@@ -2668,7 +2677,9 @@ fn parse_table(
                                         "PAPER" => crate::model::shape::HorzRelTo::Paper,
                                         "PAGE" => crate::model::shape::HorzRelTo::Page,
                                         "COLUMN" => crate::model::shape::HorzRelTo::Column,
-                                        _ => crate::model::shape::HorzRelTo::Para,
+                                        "PARA" => crate::model::shape::HorzRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => crate::model::shape::HorzRelTo::Paper,
                                     };
                                 }
                                 b"vertAlign" => {
@@ -2705,22 +2716,23 @@ fn parse_table(
                     b"outMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => table.outer_margin_left = parse_i16(&attr),
-                                b"right" => table.outer_margin_right = parse_i16(&attr),
-                                b"top" => table.outer_margin_top = parse_i16(&attr),
-                                b"bottom" => table.outer_margin_bottom = parse_i16(&attr),
+                                b"left" => table.outer_margin_left = parse_margin_hu(&attr),
+                                b"right" => table.outer_margin_right = parse_margin_hu(&attr),
+                                b"top" => table.outer_margin_top = parse_margin_hu(&attr),
+                                b"bottom" => table.outer_margin_bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
                     }
                     b"inMargin" => {
                         // 표 안쪽 여백 → table.padding
+                        has_in_margin = true;
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => table.padding.left = parse_i16(&attr),
-                                b"right" => table.padding.right = parse_i16(&attr),
-                                b"top" => table.padding.top = parse_i16(&attr),
-                                b"bottom" => table.padding.bottom = parse_i16(&attr),
+                                b"left" => table.padding.left = parse_margin_hu(&attr),
+                                b"right" => table.padding.right = parse_margin_hu(&attr),
+                                b"top" => table.padding.top = parse_margin_hu(&attr),
+                                b"bottom" => table.padding.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -2756,6 +2768,15 @@ fn parse_table(
             _ => {}
         }
         buf.clear();
+    }
+
+    // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` import-tbl-nomargin): `hp:inMargin` 이 없는
+    // 표는 한/글이 안 여백 왼·오른 510, 위·아래 141 로 읽고 그 값을 써 넣는다(2행 1000 표 → 높이 2764, 엔진 종전 2200).
+    if !has_in_margin {
+        table.padding.left = HWPX_DEFAULT_CELL_MARGIN_LR;
+        table.padding.right = HWPX_DEFAULT_CELL_MARGIN_LR;
+        table.padding.top = HWPX_DEFAULT_CELL_MARGIN_TB;
+        table.padding.bottom = HWPX_DEFAULT_CELL_MARGIN_TB;
     }
 
     // [Task #1772] outMargin → common.margin 동기화 (IR 계약).
@@ -3019,12 +3040,22 @@ fn parse_caption(
     Ok(caption)
 }
 
+/// [hwpx-cowork]: 한/글 2022 가 표 `hp:inMargin`·칸 `hp:cellMargin` 이 없을 때 쓰는 기본 여백(HU).
+const HWPX_DEFAULT_CELL_MARGIN_LR: i16 = 510;
+const HWPX_DEFAULT_CELL_MARGIN_TB: i16 = 141;
+
 fn parse_table_cell(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     current_row: u16,
 ) -> Result<Cell, HwpxError> {
     let mut cell = Cell::default();
+    // [hwpx-cowork](import-tbl-cell-nomargin): `hp:cellMargin` 이 없는 칸은 한/글이 510·510·141·141 로 읽고 써 넣는다.
+    // 아래에서 cellMargin 을 만나면 그 값으로 덮인다(hasMargin=0 칸은 표 안 여백을 쓰므로 이 값은 조판에 안 쓰인다).
+    cell.padding.left = HWPX_DEFAULT_CELL_MARGIN_LR;
+    cell.padding.right = HWPX_DEFAULT_CELL_MARGIN_LR;
+    cell.padding.top = HWPX_DEFAULT_CELL_MARGIN_TB;
+    cell.padding.bottom = HWPX_DEFAULT_CELL_MARGIN_TB;
     cell.row = current_row;
     cell.col_span = 1;
     cell.row_span = 1;
@@ -3090,10 +3121,10 @@ fn parse_table_cell(
                     b"cellMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => cell.padding.left = parse_i16(&attr),
-                                b"right" => cell.padding.right = parse_i16(&attr),
-                                b"top" => cell.padding.top = parse_i16(&attr),
-                                b"bottom" => cell.padding.bottom = parse_i16(&attr),
+                                b"left" => cell.padding.left = parse_margin_hu(&attr),
+                                b"right" => cell.padding.right = parse_margin_hu(&attr),
+                                b"top" => cell.padding.top = parse_margin_hu(&attr),
+                                b"bottom" => cell.padding.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -3220,10 +3251,10 @@ fn parse_table_cell(
                     b"cellMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => cell.padding.left = parse_i16(&attr),
-                                b"right" => cell.padding.right = parse_i16(&attr),
-                                b"top" => cell.padding.top = parse_i16(&attr),
-                                b"bottom" => cell.padding.bottom = parse_i16(&attr),
+                                b"left" => cell.padding.left = parse_margin_hu(&attr),
+                                b"right" => cell.padding.right = parse_margin_hu(&attr),
+                                b"top" => cell.padding.top = parse_margin_hu(&attr),
+                                b"bottom" => cell.padding.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -3257,6 +3288,15 @@ fn parse_table_cell(
 fn parse_picture(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
+) -> Result<Control, HwpxError> {
+    parse_picture_with(e, reader, false)
+}
+
+/// `run_level`: 문단 run 안의 그림(묶음 자식이 아님). 묶음 자식은 `hp:pos` 가 원래 없다.
+fn parse_picture_with(
+    e: &quick_xml::events::BytesStart,
+    reader: &mut Reader<&[u8]>,
+    run_level: bool,
 ) -> Result<Control, HwpxError> {
     let mut img_attr = ImageAttr::default();
     let mut common = CommonObjAttr::default();
@@ -3490,7 +3530,8 @@ fn parse_picture(
                                         "PAPER" => VertRelTo::Paper,
                                         "PAGE" => VertRelTo::Page,
                                         "PARA" => VertRelTo::Para,
-                                        _ => VertRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => VertRelTo::Paper,
                                     };
                                 }
                                 b"horzRelTo" => {
@@ -3499,7 +3540,8 @@ fn parse_picture(
                                         "PAGE" => HorzRelTo::Page,
                                         "COLUMN" => HorzRelTo::Column,
                                         "PARA" => HorzRelTo::Para,
-                                        _ => HorzRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => HorzRelTo::Paper,
                                     };
                                 }
                                 b"vertAlign" => {
@@ -3535,10 +3577,10 @@ fn parse_picture(
                     b"outMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => common.margin.left = parse_i16(&attr),
-                                b"right" => common.margin.right = parse_i16(&attr),
-                                b"top" => common.margin.top = parse_i16(&attr),
-                                b"bottom" => common.margin.bottom = parse_i16(&attr),
+                                b"left" => common.margin.left = parse_margin_hu(&attr),
+                                b"right" => common.margin.right = parse_margin_hu(&attr),
+                                b"top" => common.margin.top = parse_margin_hu(&attr),
+                                b"bottom" => common.margin.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -3546,10 +3588,10 @@ fn parse_picture(
                     b"inMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => padding.left = parse_i16(&attr),
-                                b"right" => padding.right = parse_i16(&attr),
-                                b"top" => padding.top = parse_i16(&attr),
-                                b"bottom" => padding.bottom = parse_i16(&attr),
+                                b"left" => padding.left = parse_margin_hu(&attr),
+                                b"right" => padding.right = parse_margin_hu(&attr),
+                                b"top" => padding.top = parse_margin_hu(&attr),
+                                b"bottom" => padding.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -3655,6 +3697,36 @@ fn parse_picture(
     // [hwpx-cowork] 2026-11-04 `hp:sz` 가 없는 그림은 한/글 기본 7200×7200(1인치) — 개체 변수 검정 picture 'sz 없음'.
     // 묶음 자식(pos 없음)은 묶음 행렬로 크기를 얻으므로 종전대로 둔다.
     apply_hwpx_missing_sz_default(&mut common, has_pos, 7200, 7200);
+    // [hwpx-cowork](11-04 개체 변수 검정 picture '요소 빼기 pos' + 2026-11-25 `probe_objects_import` import-pos-missing,
+    // 한/글 2022): 문단 안 그림에 `hp:pos` 가 없으면 한/글은 글자처럼 아님·본문 제한·문단(PARA)/단(COLUMN)·위/왼쪽·오프셋 0 으로
+    // 읽고 그렇게 써 넣는다(엔진 종전: 기본값 종이 기준이라 종이 왼쪽 위에 그렸다). 수식(위 equation)과 같은 규칙.
+    // [hwpx-cowork](2026-11-25 한/글 2022 실측 import-sz-width-zero·orgsz-zero·orgsz-missing — 11-04 검정 X10 과 같음):
+    // sz 폭·높이 가운데 하나가 0(음수는 이미 0)이거나 orgSz 가 0·없으면 한/글은 그림을 그리지 않고 자리도 두지 않는다
+    // (다음 글 = 앵커 빈 줄 뒤). 조판 크기를 0×0 으로 두고 파일 sz 는 저장용으로 남긴다. 문단 안 그림만(묶음 자식은 재지 않음).
+    if run_level
+        && common.hwpx_size_rule
+        && (common.width == 0
+            || common.height == 0
+            || shape_attr.original_width == 0
+            || shape_attr.original_height == 0)
+        && (common.width, common.height) != (0, 0)
+    {
+        common.hwpx_hidden_sz = Some((common.width, common.height));
+        common.width = 0;
+        common.height = 0;
+    }
+    if run_level && !has_pos {
+        common.treat_as_char = false;
+        common.affect_line_spacing = false;
+        common.flow_with_text = true;
+        common.allow_overlap = false;
+        common.vert_rel_to = VertRelTo::Para;
+        common.horz_rel_to = HorzRelTo::Column;
+        common.vert_align = VertAlign::Top;
+        common.horz_align = HorzAlign::Left;
+        common.vertical_offset = 0;
+        common.horizontal_offset = 0;
+    }
 
     materialize_shape_hwp_storage_defaults(&mut common, &mut shape_attr, ShapeStorageKind::Picture);
 
@@ -4230,7 +4302,8 @@ fn parse_object_layout_child(
                             "PAPER" => VertRelTo::Paper,
                             "PAGE" => VertRelTo::Page,
                             "PARA" => VertRelTo::Para,
-                            _ => VertRelTo::Para,
+                            // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                            _ => VertRelTo::Paper,
                         };
                     }
                     b"horzRelTo" => {
@@ -4239,7 +4312,8 @@ fn parse_object_layout_child(
                             "PAGE" => HorzRelTo::Page,
                             "COLUMN" => HorzRelTo::Column,
                             "PARA" => HorzRelTo::Para,
-                            _ => HorzRelTo::Para,
+                            // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                            _ => HorzRelTo::Paper,
                         };
                     }
                     b"vertAlign" => {
@@ -4292,10 +4366,10 @@ fn parse_object_layout_child(
         b"outMargin" => {
             for attr in ce.attributes().flatten() {
                 match attr.key.as_ref().as_bytes() {
-                    b"left" => common.margin.left = parse_i16(&attr),
-                    b"right" => common.margin.right = parse_i16(&attr),
-                    b"top" => common.margin.top = parse_i16(&attr),
-                    b"bottom" => common.margin.bottom = parse_i16(&attr),
+                    b"left" => common.margin.left = parse_margin_hu(&attr),
+                    b"right" => common.margin.right = parse_margin_hu(&attr),
+                    b"top" => common.margin.top = parse_margin_hu(&attr),
+                    b"bottom" => common.margin.bottom = parse_margin_hu(&attr),
                     _ => {}
                 }
             }
@@ -4964,10 +5038,10 @@ fn parse_draw_text_body(
                         text_box.text_margin_explicit = true;
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => text_box.margin_left = parse_i16(&attr),
-                                b"right" => text_box.margin_right = parse_i16(&attr),
-                                b"top" => text_box.margin_top = parse_i16(&attr),
-                                b"bottom" => text_box.margin_bottom = parse_i16(&attr),
+                                b"left" => text_box.margin_left = parse_margin_hu(&attr),
+                                b"right" => text_box.margin_right = parse_margin_hu(&attr),
+                                b"top" => text_box.margin_top = parse_margin_hu(&attr),
+                                b"bottom" => text_box.margin_bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -7699,7 +7773,9 @@ fn parse_form_object(
                                     form.common.vert_rel_to = match attr_str(&attr).as_str() {
                                         "PAPER" => VertRelTo::Paper,
                                         "PAGE" => VertRelTo::Page,
-                                        _ => VertRelTo::Para,
+                                        "PARA" => VertRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => VertRelTo::Paper,
                                     };
                                 }
                                 b"horzRelTo" => {
@@ -7707,7 +7783,9 @@ fn parse_form_object(
                                         "PAPER" => HorzRelTo::Paper,
                                         "PAGE" => HorzRelTo::Page,
                                         "COLUMN" => HorzRelTo::Column,
-                                        _ => HorzRelTo::Para,
+                                        "PARA" => HorzRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => HorzRelTo::Paper,
                                     };
                                 }
                                 b"vertAlign" => {
@@ -8281,7 +8359,9 @@ fn parse_common_shape_children(
                                     common.vert_rel_to = match attr_str(&attr).as_str() {
                                         "PAPER" => VertRelTo::Paper,
                                         "PAGE" => VertRelTo::Page,
-                                        _ => VertRelTo::Para,
+                                        "PARA" => VertRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => VertRelTo::Paper,
                                     };
                                 }
                                 b"horzRelTo" => {
@@ -8289,7 +8369,9 @@ fn parse_common_shape_children(
                                         "PAPER" => HorzRelTo::Paper,
                                         "PAGE" => HorzRelTo::Page,
                                         "COLUMN" => HorzRelTo::Column,
-                                        _ => HorzRelTo::Para,
+                                        "PARA" => HorzRelTo::Para,
+                                        // [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` — FOO·세로 COLUMN): 모르는 기준은 종이(PAPER).
+                                        _ => HorzRelTo::Paper,
                                     };
                                 }
                                 b"vertAlign" => {
@@ -8339,10 +8421,10 @@ fn parse_common_shape_children(
                     b"outMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => common.margin.left = parse_i32(&attr) as i16,
-                                b"right" => common.margin.right = parse_i32(&attr) as i16,
-                                b"top" => common.margin.top = parse_i32(&attr) as i16,
-                                b"bottom" => common.margin.bottom = parse_i32(&attr) as i16,
+                                b"left" => common.margin.left = parse_margin_hu(&attr),
+                                b"right" => common.margin.right = parse_margin_hu(&attr),
+                                b"top" => common.margin.top = parse_margin_hu(&attr),
+                                b"bottom" => common.margin.bottom = parse_margin_hu(&attr),
                                 _ => {}
                             }
                         }
@@ -9366,6 +9448,30 @@ mod tests {
         let para = &section.paragraphs[0];
         assert_eq!(para.text, "줄바꿈A\n줄바꿈B");
         assert_eq!(para.char_offsets, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// [hwpx-cowork] 2026-11-30 K9e: <hp:t> 밖 run 직속 줄바꿈·탭은 한/글 2022 가 읽지 않는다(다시 저장하면 사라짐 — 실측
+    /// text-break-run·text-tab-run → '가나다라마바'). <hp:t> 안 것은 남는다.
+    #[test]
+    fn test_parse_run_direct_linebreak_and_tab_are_not_text() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"
+        xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section">
+  <hp:p paraPrIDRef="0" styleIDRef="0">
+    <hp:run charPrIDRef="0"><hp:t>가나다</hp:t><hp:lineBreak/><hp:t>라마바</hp:t><hp:tab width="600" leader="0" type="0"/><hp:t>사</hp:t></hp:run>
+  </hp:p>
+  <hp:p paraPrIDRef="0" styleIDRef="0">
+    <hp:run charPrIDRef="0"><hp:t>가나다<hp:lineBreak/>라마바<hp:tab width="600" leader="0" type="0"/>사</hp:t></hp:run>
+  </hp:p>
+</hs:sec>"#;
+
+        let section = parse_hwpx_section(xml).unwrap();
+        let run_direct = &section.paragraphs[0];
+        assert_eq!(run_direct.text, "가나다라마바사");
+        assert!(run_direct.tab_extended.is_empty(), "버린 탭의 확장 자리도 없어야 함: {:?}", run_direct.tab_extended);
+        let in_t = &section.paragraphs[1];
+        assert_eq!(in_t.text, "가나다\n라마바\t사");
+        assert_eq!(in_t.tab_extended.len(), 1);
     }
 
     #[test]

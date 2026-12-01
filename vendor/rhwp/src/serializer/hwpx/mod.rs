@@ -1809,6 +1809,7 @@ mod tests {
     /// 자체 IR 생성 패턴(Document::default + 수동 push)을 회피하고,
     /// 한컴 origin 데이터에서 추출한 Equation을 입력으로 사용한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn equation_roundtrip_from_hancom_origin_hwp_sample() {
         use crate::model::control::{Control, Equation};
         use crate::parser::parse_hwp;
@@ -2577,6 +2578,7 @@ mod tests {
     /// section XML 에 반영되는지 확인하는 스모크 테스트.
     /// 실문서는 borderFillIDRef 가 복잡하여 full roundtrip 대신 직렬화 단계만 검증.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn tac_img_sample_has_pictures_and_bindata() {
         use crate::model::control::Control;
 

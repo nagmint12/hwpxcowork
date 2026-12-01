@@ -2,8 +2,13 @@
 use super::super::DocumentCore;
 use crate::error::HwpError;
 use crate::model::{
-    control::Control, document::Document, event::DocumentEvent, paragraph::Paragraph, Padding,
+    control::Control,
+    document::Document,
+    event::DocumentEvent,
+    paragraph::Paragraph,
+    shape::{CommonObjAttr, HorzRelTo, VertRelTo},
     table::Table,
+    Padding,
 };
 use std::collections::BTreeMap;
 
@@ -62,6 +67,47 @@ fn standalone_table(document: &Document) -> Option<(usize, usize)> {
 }
 
 impl DocumentCore {
+    // [hwpx-cowork] Only pasted objects that acquire a cell anchor are moved.
+    // Objects inside the copied table's own cells keep their original anchors.
+    pub(super) fn reanchor_pasted_cell_objects(
+        &self,
+        sec: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        paragraphs: &mut [Paragraph],
+    ) {
+        let is_table_cell = self
+            .resolve_table_by_path(sec, para, path)
+            .ok()
+            .zip(path.last())
+            .is_some_and(|(table, &(_, cell, _))| cell < table.cells.len());
+        if !is_table_cell {
+            return;
+        }
+        for paragraph in paragraphs {
+            for control in &mut paragraph.controls {
+                match control {
+                    Control::Table(table) => {
+                        let common = &mut table.common;
+                        if !table.raw_ctrl_data.is_empty() && table.raw_ctrl_seal.is_none() {
+                            // A changed common record is written from the model on HWP export.
+                            table.raw_ctrl_seal =
+                                Some(crate::model::raw_provenance::record_digest(common));
+                        }
+                        if reanchor_object_in_cell(common) {
+                            table.attr = (table.attr & !CELL_ANCHOR_BITS)
+                                | (common.attr & CELL_ANCHOR_BITS);
+                        }
+                    }
+                    Control::Picture(picture) => {
+                        reanchor_object_in_cell(&mut picture.common);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// [hwpx-cowork] A cell block travels in the existing portable clipboard as
     /// a real table. Widen the bounds around any intersected merged cell.
     pub fn copy_cell_block_native(
@@ -325,6 +371,37 @@ impl DocumentCore {
             "ok": true, "cellIndex": cell_index, "cellParaIdx": 0, "charOffset": 0,
         }).to_string())
     }
+}
+
+const CELL_ANCHOR_BITS: u32 = (0x03 << 3) | (0x03 << 8) | (1 << 13) | (1 << 14);
+
+fn reanchor_object_in_cell(common: &mut CommonObjAttr) -> bool {
+    if common.treat_as_char {
+        return false;
+    }
+    // [hwpx-cowork] Hancom 2022 (12.0.0.3146, saveblock → insertfile) keeps
+    // table/picture sizes and alignment. Paper/page references become relative
+    // to the cell and lose their offsets. Attaching to the cell paragraph's
+    // text flow also resets vertical offset and turns off overlap. Local
+    // alignment and any offsets whose reference stays local retain their values.
+    let new_horizontal_reference = matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page);
+    let new_vertical_reference = common.vert_rel_to != VertRelTo::Para || !common.flow_with_text;
+    if !new_horizontal_reference && !new_vertical_reference {
+        return false;
+    }
+    if new_horizontal_reference {
+        common.horz_rel_to = HorzRelTo::Column;
+        common.horizontal_offset = 0;
+    }
+    if new_vertical_reference {
+        common.vert_rel_to = VertRelTo::Para;
+        common.vertical_offset = 0;
+        common.flow_with_text = true;
+        common.allow_overlap = false;
+    }
+    let anchor = crate::serializer::control::pack_common_attr_bits(common) & CELL_ANCHOR_BITS;
+    common.attr = (common.attr & !CELL_ANCHOR_BITS) | anchor;
+    true
 }
 
 fn insert_row(table: &mut Table, edge: u16) -> Result<(), HwpError> {

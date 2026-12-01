@@ -26,6 +26,7 @@ export class ViewportManager {
   private zoom = 1.0;
   private container: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private resolutionQuery: MediaQueryList | null = null;
   private resizeAnimationFrame: number | null = null;
   private scrollAnimationFrame: number | null = null;
   private zoomAnimationFrame: number | null = null;
@@ -66,24 +67,34 @@ export class ViewportManager {
     // 뜰 수 있는, 기능에 영향 없는 잡음이라 uncaught error 로 새지 않게 막는다.
     window.addEventListener('error', this.onResizeObserverErrorBound);
 
-    this.resizeObserver = new ResizeObserver(() => {
-      if (this.resizeAnimationFrame !== null) return;
-
-      // 리스너가 레이아웃을 다시 계산해 컨테이너 크기가 같은 프레임에 또 바뀌면
-      // "ResizeObserver loop completed with undelivered notifications"가 발생한다.
-      // rAF 는 **같은 렌더링 프레임 안**(레이아웃·RO 전달 이전)에 실행되므로 이 루프를
-      // 벗어나지 못한다 — 실측으로 경고가 계속 발생했다. 매크로태스크(setTimeout 0)로
-      // 프레임 경계를 넘겨 변이를 다음 프레임의 관찰 사이클로 미룬다.
-      this.resizeAnimationFrame = window.setTimeout(() => {
-        this.resizeAnimationFrame = null;
-        if (!this.container) return;
-        this.updateViewportSize();
-        this.eventBus.emit('viewport-resize', this.viewportWidth, this.viewportHeight);
-      }, 0);
-    });
+    this.resizeObserver = new ResizeObserver(this.scheduleResize);
     this.resizeObserver.observe(container);
+    this.watchDisplayResolution();
     this.updateViewportSize();
   }
+
+  private readonly scheduleResize = (): void => {
+    if (this.resizeAnimationFrame !== null) return;
+    // ResizeObserver가 전달되는 프레임을 벗어난 뒤 새 배치와 화면 해상도를 함께 반영한다.
+    this.resizeAnimationFrame = window.setTimeout(() => {
+      this.resizeAnimationFrame = null;
+      if (!this.container) return;
+      this.updateViewportSize();
+      this.eventBus.emit('viewport-resize', this.viewportWidth, this.viewportHeight);
+    }, 0);
+  };
+
+  private watchDisplayResolution(): void {
+    // [hwpx-cowork] 창 크기를 유지하고 다른 DPI의 모니터로 옮겨도 용지와 표면을 함께 다시 맞춘다.
+    this.resolutionQuery?.removeEventListener('change', this.onResolutionChange);
+    this.resolutionQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`) ?? null;
+    this.resolutionQuery?.addEventListener('change', this.onResolutionChange);
+  }
+
+  private readonly onResolutionChange = (): void => {
+    this.watchDisplayResolution();
+    this.scheduleResize();
+  };
 
   /** 연결을 해제한다 */
   detach(): void {
@@ -93,6 +104,8 @@ export class ViewportManager {
     }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.resolutionQuery?.removeEventListener('change', this.onResolutionChange);
+    this.resolutionQuery = null;
     window.removeEventListener('error', this.onResizeObserverErrorBound);
     if (this.resizeAnimationFrame !== null) {
       clearTimeout(this.resizeAnimationFrame);
@@ -242,7 +255,7 @@ export class ViewportManager {
   private applyZoom(zoom: number, anchor: ZoomAnchor, fitMode: ZoomFitMode): void {
     this.cancelZoomAnimation();
     this.zoomAnchor = normalizeZoomAnchor(anchor);
-    this.zoom = this.clampZoom(zoom);
+    this.zoom = this.clampZoom(zoom, fitMode);
     this.zoomTarget = this.zoom;
     this.updateZoomFitMode(fitMode);
     const generation = this.zoomInputSettle.generation;
@@ -266,7 +279,7 @@ export class ViewportManager {
 
   private applySmoothZoomTo(zoom: number, anchor: ZoomAnchor, fitMode: ZoomFitMode): void {
     this.zoomAnchor = normalizeZoomAnchor(anchor);
-    this.zoomTarget = this.clampZoom(zoom);
+    this.zoomTarget = this.clampZoom(zoom, fitMode);
     if (Math.abs(this.zoomTarget - this.zoom) <= ZOOM_SETTLE_EPSILON) {
       this.applyZoom(this.zoomTarget, this.zoomAnchor, fitMode);
       return;
@@ -350,7 +363,9 @@ export class ViewportManager {
     this.zoomTarget = this.zoom;
   }
 
-  private clampZoom(zoom: number): number {
+  private clampZoom(zoom: number, fitMode: ZoomFitMode = 'none'): number {
+    // [hwpx-cowork] 10–500%는 직접 입력 범위다. 한/글의 20 mm 용지 폭 맞춤은 963%도 적용한다.
+    if (fitMode !== 'none' && Number.isFinite(zoom) && zoom > 0) return zoom;
     return Math.max(MIN_DOCUMENT_ZOOM, Math.min(MAX_DOCUMENT_ZOOM, zoom));
   }
 

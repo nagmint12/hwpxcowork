@@ -2,13 +2,21 @@
 import io
 import math
 import pathlib
-import runpy
+from unittest.mock import patch
+from runpy import run_path
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-prepare = runpy.run_path(str(ROOT / 'scripts/native-clipboard.py'))['prepare_native_fragment']
+HISTORICAL_HELPER = ROOT / 'tests/fixtures/layout/regression-20261103/reproduce/scripts/native-clipboard.py'
+
+def historical_helper():
+    # The snapshot omits its resource module. These tests do not invoke image repair.
+    with patch('runpy.run_path', return_value={}):
+        return run_path(str(HISTORICAL_HELPER))
+
+prepare = historical_helper()['prepare_native_fragment']
 SOURCE = (ROOT / 'tests/fixtures/shapes_hangul.hwpx').read_bytes()
 HP = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
 HC = '{http://www.hancom.co.kr/hwpml/2011/core}'

@@ -3,6 +3,7 @@
 //   node scripts/build-help-visuals.mjs            → web/help-assets/*.webp (그림마다 150KB 미만)
 //   node scripts/build-help-visuals.mjs --svg <폴더> → 그 폴더에 SVG 원본도 남김(고칠 때 보기용)
 //   --only 이름,이름 --out <폴더> → 고른 그림만 별도 폴더에 생성
+//   --readme [--out <폴더>] → README 소개 그림의 SVG와 무손실 WebP 생성
 // 글꼴: 저장소의 재배포 가능 글꼴(Pretendard·D2Coding, SIL OFL — vendor/rhwp/assets/fonts 의 woff2)을
 //   Python fontTools 로 풀어(임시 폴더) resvg 에 넘긴다. 그림은 자기 바탕(밝은 카드)을 갖고 바깥은 투명이라 밝은·어두운 화면 모두에서 읽힌다.
 // 글은 이름표만(docs/UI_TERMS.md §1) — 설명 문장은 설명서 본문에 둔다. 서버 주소·토큰·사람 이름은 그림에 넣지 않는다.
@@ -106,6 +107,52 @@ const ICONS = {
     + line(cx - 21, cy - 7, cx + 21, cy - 7, { stroke: c, sw: 2 }) + circle(cx - 15, cy - 11.5, 1.8, { fill: c }) + circle(cx - 10, cy - 11.5, 1.8, { fill: c }),
   send: (cx, cy, c = C.purple) => circle(cx, cy, 18, { fill: c }) + sparkle(cx, cy, 10),
 };
+
+function readmeOverview() {
+  const width = 272;
+  const columns = [17, 304, 591];
+  const cards = [
+    ['개인 구독 AI 협업', 'Codex · Claude Code'],
+    ['한/글과 양방향 복사', '표 · 그림 · 캡션 · 서식'],
+    ['조판과 엔진 개선', '줄·쪽 나눔과 편집 성능'],
+  ];
+  let body = cards.map(([title, subtitle], i) => {
+    const x = columns[i];
+    return rect(x, 17, width, 198, { rx: 14 })
+      + text(x + width / 2, 54, title, { size: 23, weight: 700, anchor: 'middle' })
+      + text(x + width / 2, 79, subtitle, { size: 16, fill: C.muted, anchor: 'middle' });
+  }).join('');
+
+  body += ICONS.doc(75, 132, C.purple)
+    + arrow(99, 132, 125, { color: C.purple, sw: 2.4 })
+    + ICONS.send(153, 132)
+    + arrow(181, 132, 207, { color: C.purple, sw: 2.4 })
+    + ICONS.doc(230, 132, C.purple)
+    + circle(244, 147, 9, { fill: C.green, stroke: C.white, sw: 1.4 })
+    + '<path d="M240 147l3 3 5-6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+    + text(153, 190, '요청 → 제안·메모 → 검토·반영', { size: 16, weight: 600, anchor: 'middle' });
+
+  const tablePage = (cx) => rect(cx - 30, 104, 60, 54, { rx: 6, stroke: C.blue })
+    + line(cx - 20, 114, cx + 8, 114, { stroke: C.blue })
+    + rect(cx - 20, 123, 40, 26, { rx: 2, fill: C.blueSoft, stroke: C.blue, sw: 1.2 })
+    + line(cx - 20, 131, cx + 20, 131, { stroke: C.blue, sw: 1.1 })
+    + line(cx - 20, 140, cx + 20, 140, { stroke: C.blue, sw: 1.1 })
+    + line(cx - 5, 131, cx - 5, 149, { stroke: C.blue, sw: 1.1 });
+  body += tablePage(369) + tablePage(511)
+    + '<path d="M412 124h56m-6-6 6 6-6 6m6 9h-56m6-6-6 6 6 6" fill="none"'
+    + ` stroke="${C.blue}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`
+    + text(369, 190, 'HWPX Cowork', { size: 16, weight: 600, anchor: 'middle' })
+    + text(511, 190, '한/글', { size: 16, weight: 600, anchor: 'middle' });
+
+  body += rect(650, 103, 49, 56, { rx: 6, stroke: C.blue })
+    + rect(754, 103, 49, 56, { rx: 6, stroke: C.blue })
+    + [113, 121, 129].map(y => line(660, y, 689, y, { stroke: C.blue, sw: 1.7 })).join('')
+    + line(660, 142, 689, 142, { stroke: C.blue, sw: 1.5, extra: ' stroke-dasharray="3 3"' })
+    + arrow(709, 132, 744, { color: C.blue, sw: 2.4 })
+    + [130, 138, 146].map(y => line(764, y, 793, y, { stroke: C.blue, sw: 1.7 })).join('')
+    + text(727, 190, '한/글 문서의 배치 호환성', { size: 16, weight: 600, anchor: 'middle' });
+  return { h: 232, body, title: 'HWPX Cowork 주요 기능', desc: '개인 구독 AI로 요청하고 제안과 메모를 검토해 반영합니다. 한/글과 HWPX Cowork 사이에서 표·그림·캡션·서식이 있는 내용을 양방향으로 복사합니다. 줄·쪽 나눔과 편집 성능을 개선했습니다.' };
+}
 
 /**
  * 단계 그림: [아이콘 + 번호 + 제목 + 보조 글] 카드를 화살표로 잇는다.
@@ -337,6 +384,7 @@ const PY_WEBP = [
   '        if os.path.getsize(dst) <= limit: break',
   'print(os.path.getsize(dst), im.size[0], im.size[1], mode)',
 ].join('\n');
+const PY_LOSSLESS_WEBP = 'import sys\nfrom PIL import Image\nwith Image.open(sys.argv[1]) as im:\n    im.save(sys.argv[2], "WEBP", lossless=True, method=6)\n';
 function python(code, args) {
   const r = spawnSync(process.env.PYTHON || 'python', ['-I', '-c', code, ...args], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`python 실패: ${(r.stderr || r.error?.message || '').trim()}`);
@@ -353,6 +401,32 @@ function prepareFonts(cacheDir) {
   });
 }
 
+function writeReadmeOverview(outDir, tmp, font) {
+  const { h, body, title, desc } = readmeOverview();
+  const renderer = new Resvg(svgDoc(h, body, { title }), { font, shapeRendering: 2, textRendering: 1 });
+  let outlined;
+  try {
+    // SVG를 img로 불러와도 시스템 글꼴이나 외부 글꼴 파일에 의존하지 않는다.
+    outlined = renderer.toString().replace(/<svg\b[^>]*>/, opening =>
+      `${opening.slice(0, -1)} role="img" aria-labelledby="title desc">\n  <title id="title">${esc(title)}</title>\n  <desc id="desc">${esc(desc)}</desc>`);
+  } finally {
+    renderer.free();
+  }
+  const raster = new Resvg(outlined, { fitTo: { mode: 'width', value: W * SCALE } });
+  const pngPath = path.join(tmp, 'readme-overview.png');
+  const webpPath = path.join(tmp, 'readme-overview.webp');
+  try {
+    fs.writeFileSync(pngPath, raster.render().asPng());
+  } finally {
+    raster.free();
+  }
+  python(PY_LOSSLESS_WEBP, [pngPath, webpPath]);
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'readme-overview.svg'), outlined);
+  fs.copyFileSync(webpPath, path.join(outDir, 'readme-overview.webp'));
+  console.log(`readme-overview.svg (${W}x${h}) · WebP (${W * SCALE}x${h * SCALE}, 무손실)`);
+}
+
 async function main() {
   function option(name) {
     const index = process.argv.indexOf(name);
@@ -363,7 +437,8 @@ async function main() {
   }
   const svg = option('--svg');
   const svgOut = svg ? path.resolve(svg) : null;
-  const outDir = path.resolve(option('--out') || OUT);
+  const readme = process.argv.includes('--readme');
+  const outDir = path.resolve(option('--out') || (readme ? path.join(root, 'docs', 'assets') : OUT));
   const selected = option('--only')?.split(',') || FIGURES.map(fig => fig.name);
   for (const name of selected) {
     if (!FIGURES.some(fig => fig.name === name)) throw new Error(`알 수 없는 그림: ${name}`);
@@ -372,6 +447,11 @@ async function main() {
   try {
     await initWasm(fs.readFileSync(require.resolve('@resvg/resvg-wasm/index_bg.wasm')));
     const fontBuffers = prepareFonts(path.join(os.tmpdir(), 'hwpx-help-visual-fonts'));
+    const font = { fontBuffers, loadSystemFonts: false, defaultFontFamily: SANS, sansSerifFamily: SANS, monospaceFamily: MONO };
+    if (readme) {
+      writeReadmeOverview(outDir, tmp, font);
+      return;
+    }
     fs.mkdirSync(outDir, { recursive: true });
     if (svgOut) fs.mkdirSync(svgOut, { recursive: true });
     const report = [];
@@ -379,7 +459,7 @@ async function main() {
       const { h, body, title } = fig.build();
       const svg = svgDoc(h, body, { title });
       if (svgOut) fs.writeFileSync(path.join(svgOut, `${fig.name}.svg`), svg);
-      const r = new Resvg(svg, { font: { fontBuffers, loadSystemFonts: false, defaultFontFamily: SANS, sansSerifFamily: SANS, monospaceFamily: MONO },
+      const r = new Resvg(svg, { font,
         fitTo: { mode: 'width', value: W * SCALE }, shapeRendering: 2, textRendering: 1 });
       const png = r.render().asPng(); r.free();
       const pngPath = path.join(tmp, `${fig.name}.png`);

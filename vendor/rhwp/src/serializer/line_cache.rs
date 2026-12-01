@@ -1,6 +1,6 @@
 //! 외부 소비자에게 전달할 문단 줄 캐시의 유효성.
 
-use crate::model::paragraph::{tab_ext_is_placeholder, Paragraph};
+use crate::model::paragraph::{tab_ext_is_placeholder, LineSeg, Paragraph};
 
 /// 원본 저장 위치의 스냅샷은 현재 줄 수와 대응할 때만 유효하다.
 pub(super) fn source_vertical_positions(para: &Paragraph) -> Option<&[i32]> {
@@ -36,4 +36,20 @@ pub(super) fn can_serialize_line_partition(para: &Paragraph) -> bool {
 /// HWPX 소비자가 표의 물리 상자로 줄을 다시 구성하도록 해당 캐시만 생략한다.
 pub(super) fn can_serialize_hwpx_line_partition(para: &Paragraph) -> bool {
     can_serialize_line_partition(para) && !para.rebased_single_table_row()
+}
+
+/// [hwpx-cowork] 계산한 흐름 좌표로 원본의 줄 크기·기준선·간격을 덮어쓰지 않는다.
+/// 편집으로 줄 구성이나 출처가 바뀌면 일반 저장 경로로 돌려보낸다.
+pub(super) fn hwpx_original_body_line(para: &Paragraph) -> Option<&LineSeg> {
+    let source = para.layout_original_body_line.as_deref()?;
+    let [current] = para.line_segs.as_slice() else {
+        return None;
+    };
+    (para.layout_source_text_partition && can_serialize_hwpx_line_partition(para)
+        && current.text_start == source.text_start
+        && current.text_height == source.text_height
+        && current.line_spacing == source.line_spacing
+        && current.baseline_distance == source.baseline_distance
+        && current.segment_width == source.segment_width)
+        .then_some(source)
 }

@@ -113,10 +113,29 @@ impl LayoutEngine {
                 return None;
             }
         }
+        //
+        // 앞 조각 높이를 U = min(선언, 남은 공간 A) 이상으로 확장하고 끝 줄간격으로 다시 접지 않는다
+        // (한/글 2022 실측: mwx9w ORIG R12· R15· R04· R17, SAVED// 모두 40443HU;
+        //
+        // table_partial.rs 의 fold_last_row 가 다시 접어 셀·테두리만 짧아지고 배경 Rect 가
+        // 돌출하던 결함을 막는다. cell_alignment_heights 는 비워 세로 정렬 계약(table_partial.rs:1853)은
+        // 유지한다. native HWP5 저장 조판은 종전대로 그림 앵커 정렬 계약만 따른다.
+        let hangul_hwpx_split_row = !reflowed
+            && table.common.hwpx_size_rule
+            && !self.profile.get().hwp5_stored_pagination_layout()
+            && !table.common.treat_as_char
+            && table.layout_page_break() == TablePageBreak::RowBreak
+            && end_cut.iter().any(|&unit| unit > 0);
         let cell_alignment_heights = if reflowed {
             Vec::new()
+        } else if let Some(alignment) =
+            self.stored_row_atomic_picture_alignment(table, row, end_cut, styles)
+        {
+            alignment
+        } else if hangul_hwpx_split_row {
+            Vec::new()
         } else {
-            self.stored_row_atomic_picture_alignment(table, row, end_cut, styles)?
+            return None;
         };
         let height = table
             .cells
@@ -228,5 +247,83 @@ impl LayoutEngine {
             alignment.push((index, content));
         }
         (!alignment.is_empty()).then_some(alignment)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        paragraph::{LineSeg, Paragraph},
+        provenance::LayoutCompatibilityProfile,
+        table::Cell,
+    };
+
+    fn make_stored_cell(row: u16, col: u16, height: u32, lines: usize) -> Cell {
+        let mut para = Paragraph::default();
+        para.text = (0..lines).map(|i| format!("L{i}")).collect::<Vec<_>>().join(" ");
+        for i in 0..lines {
+            para.line_segs.push(LineSeg {
+                text_start: (i * 3) as u32,
+                vertical_pos: (i as i32) * 1440,
+                line_height: 900,
+                text_height: 900,
+                baseline_distance: 765,
+                line_spacing: 540,
+                column_start: 0,
+                segment_width: 10000,
+                tag: 0,
+            });
+        }
+        let mut cell = Cell::default();
+        cell.row = row;
+        cell.col = col;
+        cell.row_span = 1;
+        cell.col_span = 1;
+        cell.width = 12000;
+        cell.height = height;
+        cell.paragraphs = vec![para];
+        cell
+    }
+
+    #[test]
+    fn hwpx_split_row_owns_declared_first_frame_without_alignment_override() {
+        let eng = LayoutEngine::new(96.0);
+        eng.set_layout_profile(LayoutCompatibilityProfile::new(
+            false, false, true, true, false, false,
+        ));
+        let styles = ResolvedStyleSet::default();
+        let mut table = Table::default();
+        table.row_count = 1;
+        table.col_count = 2;
+        table.common.hwpx_size_rule = true;
+        table.common.treat_as_char = false;
+        table.page_break = TablePageBreak::RowBreak;
+        table.cells = vec![
+            make_stored_cell(0, 0, 5502, 1),
+            make_stored_cell(0, 1, 5502, 4),
+        ];
+
+        //
+        // 단 cell_alignment_height 는 비어 있어 세로 정렬 계약을 건드리지 않는다.
+        let frame = eng
+            .row_declared_first_frame(&table, 0, hwpunit_to_px(5502, 96.0), &[1, 1], &styles)
+            .expect("HWPX RowBreak 나뉜 행은 선언 프레임을 소유해야 한다");
+        assert!((frame.height - hwpunit_to_px(5502, 96.0)).abs() < 1e-6);
+        assert_eq!(frame.cell_alignment_height(0), None);
+        assert_eq!(frame.cell_alignment_height(1), None);
+
+        // 통째로 끝난 행(end_cut 비어 있음)은 대상이 아니다.
+        assert!(eng
+            .row_declared_first_frame(&table, 0, hwpunit_to_px(5502, 96.0), &[], &styles)
+            .is_none());
+
+        // native HWP5 저장 조판은 종전대로 그림 앵커 정렬 계약이 없으면 None.
+        eng.set_layout_profile(LayoutCompatibilityProfile::new(
+            false, false, false, false, false, true,
+        ));
+        assert!(eng
+            .row_declared_first_frame(&table, 0, hwpunit_to_px(5502, 96.0), &[1, 1], &styles)
+            .is_none());
     }
 }

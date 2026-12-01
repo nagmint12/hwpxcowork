@@ -433,8 +433,16 @@ pub struct ResolvedParaStyle {
     pub condense_min_space: u8,
     /// 줄 나눔 기준 영어 단위 (0=단어, 1=하이픈, 2=글자) — attr1 bit 5-6
     pub english_break_unit: u8,
+    /// [hwpx-cowork] 2026-12-01 영문 줄 나눔이 낱말 유지(HWP5 attr1 bit5–6 = 0 이고 HWPX breakLatinWord 가 없거나 KEEP_WORD)인가.
+    /// 줄 채우기는 아직 HWPX breakLatinWord 를 `english_break_unit` 에 싣지 않는다(종전 그대로) — 이 값은 기호 + 영문 묶음 규칙
+    /// (`line_fill::tokens::char_mode_allows_break_after`)을 실측한 설정(KEEP_WORD)에만 걸기 위한 것.
+    pub latin_keep_word: bool,
     /// 줄 나눔 기준 한글 단위 (0=어절, 1=글자) — attr1 bit 7
     pub korean_break_unit: u8,
+    /// [hwpx-cowork] 한/글 2022 fontLineHeight, 문단 속성 bit 22.
+    pub font_line_height: bool,
+    /// [hwpx-cowork] 1200HU 구역 격자에 본문 글줄을 맞춘다.
+    pub snap_to_line_grid: bool,
     /// 외톨이줄 보호 — attr1 bit 16
     pub widow_orphan: bool,
     /// 다음 문단과 함께 — attr1 bit 17
@@ -472,7 +480,10 @@ impl Default for ResolvedParaStyle {
             auto_tab_right: false,
             condense_min_space: 0,
             english_break_unit: 0,
+            latin_keep_word: true,
             korean_break_unit: 0,
+            font_line_height: false,
+            snap_to_line_grid: false,
             widow_orphan: false,
             keep_with_next: false,
             keep_lines: false,
@@ -551,6 +562,8 @@ pub struct ResolvedStyleSet {
     /// [hwpx-cowork] Render-session policy, independent of serialized document font settings.
     pub hangul2024_missing_glyphs: bool,
     pub(crate) word_compat_target: bool,
+    // [hwpx-cowork] 한/글 대상별 문단·개체 서식 결정.
+    pub(crate) flow_options: crate::model::compatibility::FlowOptions,
     /// 문단 모양과 독립적인 현재 구역의 기본 탭 폭. 내부 composition/측정/배치
     /// 범위에서만 설정하며 문서의 공유 문단 모양을 변경하지 않는다.
     pub(crate) section_tab_width_bits: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -639,6 +652,7 @@ impl ResolvedStyleSet {
             space_usage: _, // 사용처 자체의 결과는 char_styles의 공백 폭에서 비교한다.
             hangul2024_missing_glyphs,
             word_compat_target,
+            flow_options,
             section_tab_width_bits: _,
             source_hwp3_native,
             source_program_projection_slots,
@@ -667,6 +681,7 @@ impl ResolvedStyleSet {
         let known_slot = |key: &(u32, usize)| (key.0 as usize) < old_char_count;
         *hangul2024_missing_glyphs == old.hangul2024_missing_glyphs
             && *word_compat_target == old.word_compat_target
+            && *flow_options == old.flow_options
             && *source_hwp3_native == old.source_hwp3_native
             && debug_eq(script_metrics, &old.script_metrics)
             && std::sync::Arc::ptr_eq(native_pua_fonts, &old.native_pua_fonts)
@@ -794,10 +809,10 @@ impl Drop for SectionTabScope {
 
 crate::storage::clone_fields!(ResolvedCharStyle, {text_paint, font_family, font_families, font_families_metric_trusted, font_families_glyph_fallback_advance_explicit, font_families_hft_hangul, font_families_source_hft, font_families_source_ttf, font_families_verified_hft_bold_tracking, font_families_hft_print_frame, font_families_preserve_glyph_ink, font_families_hft_fullwidth_dot, ascii_punct_latin_slot, explicit_latin_slot, font_families_metric_face, font_families_original_glyph_metric_face, font_space_em, font_size, font_sizes, font_positions, bold, italic, text_color, underline, underline_color, strike_color, strikethrough, letter_spacing, letter_spacings, ratio, ratios, border_fill_id, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, kerning, shade_color});
 
-crate::storage::clone_fields!(ResolvedParaStyle, {alignment, vertical_alignment, line_spacing, line_spacing_type, margin_left, margin_right, indent, spacing_before, spacing_after, head_type, para_level, numbering_id, border_fill_id, border_spacing, border_connect, border_ignore_margin, default_tab_width, tab_stops, auto_tab_left, auto_tab_right, condense_min_space, english_break_unit, korean_break_unit, widow_orphan, keep_with_next, keep_lines, page_break_before, line_wrap_squeeze});
+crate::storage::clone_fields!(ResolvedParaStyle, {alignment, vertical_alignment, line_spacing, line_spacing_type, margin_left, margin_right, indent, spacing_before, spacing_after, head_type, para_level, numbering_id, border_fill_id, border_spacing, border_connect, border_ignore_margin, default_tab_width, tab_stops, auto_tab_left, auto_tab_right, condense_min_space, english_break_unit, latin_keep_word, korean_break_unit, snap_to_line_grid, font_line_height, widow_orphan, keep_with_next, keep_lines, page_break_before, line_wrap_squeeze});
 
 crate::storage::clone_fields!(ResolvedBorderStyle, {borders, fill_color, pattern, gradient, image_fill, diagonal_attr, diagonal, center_line});
 
-crate::storage::clone_fields!(ResolvedStyleSet, {space_usage, hangul2024_missing_glyphs, word_compat_target, section_tab_width_bits, script_metrics, source_hwp3_native, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context});
+crate::storage::clone_fields!(ResolvedStyleSet, {space_usage, hangul2024_missing_glyphs, word_compat_target, flow_options, section_tab_width_bits, script_metrics, source_hwp3_native, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context});
 
 crate::storage::clone_fields!(ResolvedImageFill, {bin_data_id, fill_mode, brightness, contrast, effect});

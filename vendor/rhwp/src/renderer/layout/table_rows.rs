@@ -24,10 +24,21 @@ struct RowIndex {
     // [hwpx-cowork] 쪽을 넘긴 걸침 칸의 높이를 계산할 때만 끝 행별 원본 칸 순서를 만든다.
     spanning_by_end_row: OnceLock<HashMap<usize, Vec<usize>>>,
     raw_heights: OnceLock<Arc<Vec<HwpUnit>>>,
+    // [hwpx-cowork] 같은 불변 표의 모든 쪽에서 읽는 원본 행 시작 높이와 저장 컷 여부.
+    raw_height_prefix: OnceLock<Vec<i64>>,
+    stored_vpos_reset: OnceLock<bool>,
+    // [hwpx-cowork] 불변 표의 저장 쪽 프레임 존재 여부. 편집 뒤 새 행 색인에서 다시 판정한다.
+    stored_fragment_coordinates: OnceLock<bool>,
+    // [hwpx-cowork] 저장된 물리 조각에 쓰는 열 프레임과 모든 칸의 원본 글줄 유효성.
+    plain_fragment_source: OnceLock<bool>,
     declared_shrink: OnceLock<Arc<Vec<HwpUnit>>>,
     paragraph_widths: OnceLock<Arc<Vec<i32>>>,
     plain_object_row_frames: OnceLock<Option<Arc<Vec<i32>>>>,
     row_boxes_exceed_object_frame: OnceLock<bool>,
+    // [hwpx-cowork] 2026-11-27 첫 조각 저장 행 프레임(표만 읽는 판정). 행마다 묻는 `row_cut_height` 가
+    // 표 전체 판정을 행 수만큼 되풀이했다(1,000쪽 단일 표 열기).
+    opening_row_frame: OnceLock<Option<Arc<crate::renderer::float_placement::StoredOpeningRowFrame>>>,
+    row_boxes_exceed_first_frame: OnceLock<bool>,
 }
 
 impl RowIndex {
@@ -60,10 +71,16 @@ impl RowIndex {
             ordered: Vec::new(),
             spanning_by_end_row: OnceLock::new(),
             raw_heights: OnceLock::new(),
+            raw_height_prefix: OnceLock::new(),
+            stored_vpos_reset: OnceLock::new(),
+            stored_fragment_coordinates: OnceLock::new(), // [hwpx-cowork]
+            plain_fragment_source: OnceLock::new(), // [hwpx-cowork]
             declared_shrink: OnceLock::new(),
             paragraph_widths: OnceLock::new(),
             plain_object_row_frames: OnceLock::new(),
             row_boxes_exceed_object_frame: OnceLock::new(),
+            opening_row_frame: OnceLock::new(),
+            row_boxes_exceed_first_frame: OnceLock::new(),
         }
     }
 }
@@ -81,6 +98,14 @@ impl Drop for TableRows<'_> {
 }
 
 impl TableRows<'_> {
+    pub(super) fn stored_fragment_coordinates(&self, read_source: impl FnOnce() -> bool) -> bool {
+        *self.index.stored_fragment_coordinates.get_or_init(read_source)
+    }
+
+    pub(super) fn plain_fragment_source(&self, read_source: impl FnOnce() -> bool) -> bool {
+        *self.index.plain_fragment_source.get_or_init(read_source)
+    }
+
     fn ordered_row(&self, row: usize) -> Option<&[usize]> {
         if self.index.ordered.is_empty() {
             return None;
@@ -139,6 +164,27 @@ impl TableRows<'_> {
         )
     }
 
+    pub(super) fn raw_height_before(&self, row: usize) -> i64 {
+        let prefix = self.index.raw_height_prefix.get_or_init(|| {
+            let rows = self.raw_heights();
+            let mut prefix = Vec::with_capacity(rows.len() + 1);
+            let mut total = 0i64;
+            prefix.push(total);
+            for &h in rows.iter() {
+                total += i64::from(h);
+                prefix.push(total);
+            }
+            prefix
+        });
+        prefix[row.min(prefix.len() - 1)]
+    }
+
+    pub(super) fn stored_vpos_reset(&self) -> bool {
+        *self.index.stored_vpos_reset.get_or_init(|| {
+            crate::renderer::typeset::rowbreak_table_has_internal_saved_vpos_reset(self.table)
+        })
+    }
+
     /// 표 전체에서 해석한 문단 프레임 소유 폭을 같은 borrow 범위에서 재사용한다.
     pub(super) fn paragraph_widths(&self) -> Arc<Vec<i32>> {
         Arc::clone(
@@ -165,6 +211,26 @@ impl TableRows<'_> {
             .index
             .row_boxes_exceed_object_frame
             .get_or_init(|| super::LayoutEngine::stored_row_boxes_exceed_object_frame(self.table))
+    }
+
+    /// 첫 조각 저장 행 프레임. 재조판 여부는 호출자가 매번 따로 본다 — 여기는 표만 읽는 부분이다.
+    pub(super) fn opening_row_frame(
+        &self,
+    ) -> Option<Arc<crate::renderer::float_placement::StoredOpeningRowFrame>> {
+        self.index
+            .opening_row_frame
+            .get_or_init(|| {
+                crate::renderer::float_placement::stored_plain_opening_row_frame(self.table)
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// 저장 행 상자 합이 첫 개체 상자를 넘는지. 행마다 묻지만 표 단위 사실이다.
+    pub(super) fn row_boxes_exceed_first_frame(&self) -> bool {
+        *self.index.row_boxes_exceed_first_frame.get_or_init(|| {
+            super::LayoutEngine::stored_row_boxes_exceed_first_frame_uncached(self.table)
+        })
     }
 
     pub(super) fn declared_shrink(&self) -> Arc<Vec<HwpUnit>> {

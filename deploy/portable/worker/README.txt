@@ -41,9 +41,6 @@ macOS·Linux
     sh start-worker.sh
   --check는 연결·인증 준비 점검이며 실제 AI 요청 처리 성공을 뜻하지 않습니다.
 
-멀티에이전트(지휘자·작업자) 실행: app\docs\MULTI_AGENT_ORCHESTRATION.md
-  예) node app\scripts\orchestration-worker.mjs --agent-id codex --provider codex   (포함판은 runtime\node.exe)
-
 주의
   - 토큰은 문서 서버 로그인 수단, API 키는 AI 사용료가 걸린 인증 수단입니다. 다른 사람과 공유하지 마세요.
   - 요청의 문서 문맥·첨부는 내가 고른 AI 로 전달됩니다. 기관 정책에 맞는 계정을 쓰세요.

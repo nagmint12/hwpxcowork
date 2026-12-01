@@ -5,6 +5,7 @@ import type {
   WasmBridge,
   BodyRangeHistory,
   ParagraphHistory,
+  TableMoveResult,
 } from '@/core/wasm-bridge';
 import type { DocumentPosition, CharProperties, ParaProperties, CellPathLike, CellPathEntry, SectionDef, CellProperties } from '@/core/types';
 import type { HeaderFooterTextPosition, CellBlockSelectionState } from './cursor';
@@ -1411,6 +1412,9 @@ export class PageSourceCommand implements EditCommand {
 }
 
 /** [hwpx-cowork] 서식의 논리 범위·원래 속성을 엔진이 소유한다. 쪽은 조판 우선순위뿐이다. */
+/** [hwpx-cowork] 2026-11-28 셀 블록(F5·표 전체)의 칸들 — 본문 범위 대신 표 칸 범위로 같은 명령을 낸다. */
+export interface CellRangeTarget { sec: number; ppi: number; ci: number; cellIndices: number[] }
+
 export class BodyRangeFormatCommand implements EditCommand {
   readonly timestamp = Date.now();
   private history?: BodyRangeHistory;
@@ -1418,10 +1422,15 @@ export class BodyRangeFormatCommand implements EditCommand {
     readonly type: 'applyCharFormat' | 'applyParaFormat',
     private start: DocumentPosition, private end: DocumentPosition,
     private props: Record<string, unknown>, private focusPage: () => number,
+    private cells?: CellRangeTarget,
   ) {}
   execute(wasm: WasmBridge): DocumentPosition {
     if (this.history) return this.undo(wasm);
-    this.history = wasm.applyBodyRangeFormat(this.start, this.end, this.props, this.focusPage(), this.type === 'applyParaFormat');
+    const paragraph = this.type === 'applyParaFormat';
+    this.history = this.cells
+      ? wasm.applyCellRangeFormat(this.cells.sec, this.cells.ppi, this.cells.ci, this.cells.cellIndices,
+        this.props, this.focusPage(), paragraph)
+      : wasm.applyBodyRangeFormat(this.start, this.end, this.props, this.focusPage(), paragraph);
     return { ...this.start };
   }
   undo(wasm: WasmBridge): DocumentPosition {
@@ -2261,12 +2270,28 @@ export class MergeNextParagraphInCellCommand implements EditCommand {
 
 // ─── 표 이동 명령 ─────────────────────────────────────
 
+/** 떠 있는 표의 옮기기 전 자리(앵커 문단·그 안 글자 자리·오프셋). */
+export interface TableMoveBefore {
+  ppi: number;
+  charPos: number;
+  vertOffset: number;
+  horzOffset: number;
+}
+
 export class MoveTableCommand implements EditCommand {
   readonly type = 'moveTable';
   readonly timestamp: number;
 
   private resultPpi: number;
   private resultCi: number;
+  /** [hwpx-cowork] E1 e: 떠 있는 표의 옮기기 전 자리 — 되돌리기는 이 자리로 그대로 간다(반대로 다시 옮기지 않음). */
+  private before: TableMoveBefore | null;
+  /**
+   * [hwpx-cowork] E1 e: 떠 있는 표의 옮긴 뒤 자리 — 다시 하기는 이 자리로 그대로 간다. 합친 명령(mergeWith)의 다시 하기가
+   * 증감 합을 처음 자리에서 다시 옮기면, 앵커 규칙이 멈춘 자리(예: −20,000 → 문단 0 + 0 뒤 +525 → 0 + 525)를 거친 끌기는
+   * 다른 자리(−19,475 → 0 + 0)로 간다.
+   */
+  private after: TableMoveBefore | null;
 
   constructor(
     private sec: number,
@@ -2277,16 +2302,57 @@ export class MoveTableCommand implements EditCommand {
     resultPpi: number,
     resultCi: number,
     timestamp?: number,
+    before?: TableMoveBefore | null,
+    after?: TableMoveBefore | null,
   ) {
     this.resultPpi = resultPpi;
     this.resultCi = resultCi;
     this.timestamp = timestamp ?? Date.now();
+    this.before = before ?? null;
+    this.after = after ?? null;
+  }
+
+  /**
+   * 옮긴 뒤 자리를 읽는다 — 오프셋은 표 속성, 글자 자리는 앵커가 바뀌면 0(엔진은 새 앵커 문단 맨 앞에 붙인다),
+   * 그대로면 옮기기 전 자리. 떠 있는 표가 아니거나 읽지 못하면 null(다시 하기는 예전처럼 다시 옮김).
+   */
+  static afterFrom(wasm: WasmBridge, sec: number, result: TableMoveResult): TableMoveBefore | null {
+    const before = MoveTableCommand.beforeFrom(result);
+    if (!before) return null;
+    try {
+      const props = wasm.getTableProperties(sec, result.ppi, result.ci);
+      if (props.vertOffset === undefined || props.horzOffset === undefined) return null;
+      return {
+        ppi: result.ppi,
+        charPos: result.ppi === before.ppi ? before.charPos : 0,
+        vertOffset: props.vertOffset,
+        horzOffset: props.horzOffset,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** moveTableOffset 회신에서 되돌리기 자리를 꺼낸다(글자처럼 취급한 표는 null — 예전 반대 옮기기). */
+  static beforeFrom(result: TableMoveResult): TableMoveBefore | null {
+    if (!result.floating || result.fromPpi === undefined || result.fromPos === undefined
+      || result.fromVert === undefined || result.fromHorz === undefined) return null;
+    return { ppi: result.fromPpi, charPos: result.fromPos, vertOffset: result.fromVert, horzOffset: result.fromHorz };
   }
 
   execute(wasm: WasmBridge): DocumentPosition {
+    if (this.before && this.after) {
+      const restored = wasm.restoreTableAnchor(this.sec, this.ppi, this.ci, this.after.ppi, this.after.charPos,
+        this.after.horzOffset, this.after.vertOffset);
+      this.resultPpi = restored.ppi;
+      this.resultCi = restored.ci;
+      return { sectionIndex: this.sec, paragraphIndex: this.resultPpi, charOffset: 0 };
+    }
     const result = wasm.moveTableOffset(this.sec, this.ppi, this.ci, this.deltaH, this.deltaV);
     this.resultPpi = result.ppi;
     this.resultCi = result.ci;
+    this.before = MoveTableCommand.beforeFrom(result) ?? this.before;
+    this.after = MoveTableCommand.afterFrom(wasm, this.sec, result) ?? this.after;
     return { sectionIndex: this.sec, paragraphIndex: this.resultPpi, charOffset: 0 };
   }
 
@@ -2296,7 +2362,12 @@ export class MoveTableCommand implements EditCommand {
     // stale this.ppi/this.ci 를 그대로 반환했다. 표 이동과 문단 구조 변경(삽입/삭제/병합)이
     // 같은 세션에서 섞이면 undo 후 커서가 존재하지 않거나 엉뚱한 문단을 가리킬 수 있다 —
     // execute() 와 대칭으로 반환값을 캡처해 this.ppi/this.ci 를 갱신한다.
-    const result = wasm.moveTableOffset(this.sec, this.resultPpi, this.resultCi, -this.deltaH, -this.deltaV);
+    // [hwpx-cowork] E1 e: 떠 있는 표는 옮기기 전 자리로 그대로 되돌린다. 앵커 규칙이 멈추는 자리(구역 첫 문단 위 0,
+    // 쪽 첫 줄 앞·쪽 끝)에서는 반대로 다시 옮기면 처음 자리로 오지 않는다.
+    const result = this.before
+      ? wasm.restoreTableAnchor(this.sec, this.resultPpi, this.resultCi, this.before.ppi, this.before.charPos,
+        this.before.horzOffset, this.before.vertOffset)
+      : wasm.moveTableOffset(this.sec, this.resultPpi, this.resultCi, -this.deltaH, -this.deltaV);
     this.ppi = result.ppi;
     this.ci = result.ci;
     return { sectionIndex: this.sec, paragraphIndex: this.ppi, charOffset: 0 };
@@ -2315,6 +2386,8 @@ export class MoveTableCommand implements EditCommand {
       this.deltaV + other.deltaV,
       other.resultPpi, other.resultCi,
       this.timestamp,
+      this.before,
+      other.after,
     );
   }
 }

@@ -38,6 +38,14 @@ impl LayoutEngine {
         {
             return false;
         }
+        // [hwpx-cowork] 단마다 필요한 저장 좌표의 출처는 같은 불변 표에서 한 번만 확인한다.
+        if let Some(rows) = self.table_row_index_cache.lookup(table) {
+            return rows.stored_fragment_coordinates(|| self.source_has_stored_fragment_coordinates(table));
+        }
+        self.source_has_stored_fragment_coordinates(table)
+    }
+
+    fn source_has_stored_fragment_coordinates(&self, table: &Table) -> bool {
         let source_geometry = |cell: &Cell| {
             !cell.dirty_flag
                 && !cell.paragraphs.is_empty()
@@ -54,7 +62,7 @@ impl LayoutEngine {
         };
         // 셀 안에서 단조인 저장 좌표도 선언 첫 조각보다 큰 행 상자와 함께
         // 원본 분할 프레임을 나타낸다. 생성한 placeholder 높이로 인증하지 않는다.
-        if Self::stored_row_boxes_exceed_object_frame(table)
+        if self.indexed_stored_row_boxes_exceed_object_frame(table)
             && table.cells.iter().all(source_geometry)
         {
             return true;

@@ -50,7 +50,7 @@ export class GotoDialog extends ModalDialog {
     this.tabBtnBookmark.addEventListener('click', () => this.switchTab('bookmark'));
 
     tabBar.appendChild(this.tabBtnPage);
-    // [hwpx-cowork] 한/글 찾아가기의 구역·스타일·조판 부호(대화상자 정의 Hwp.UxXml.Dlg.dll IDS_Goto 차례: 쪽·구역·줄·스타일·조판 부호·책갈피)
+    // [hwpx-cowork] 한/글 찾아가기의 구역·스타일·조판 부호(대화상자 정의차례: 쪽·구역·줄·스타일·조판 부호·책갈피)
     for (const [tab, label] of [['section', '구역'], ['style', '스타일'], ['ctrl', '조판 부호']] as const) {
       const btn = document.createElement('button');
       btn.className = 'goto-tab-btn';

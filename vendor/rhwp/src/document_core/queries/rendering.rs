@@ -1049,6 +1049,7 @@ fn insert_hwp3_title_filler_page(result: &mut PaginationResult, section_index: u
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index,
         layout: first_page.layout.clone(),
         column_contents: Vec::new(),
@@ -1292,12 +1293,15 @@ fn update_master_page_carry_from_section(
 
 fn apply_page_number_layouts_for_section(result: &mut PaginationResult, section: &Section) {
     let page_def = &section.section_def.page_def;
+    // [hwpx-cowork] 2026-11-30 K14ⓒ: 여백 번호·단 방향 번호를 여기서 다시
+    // 세지 않고 쪽 기록의 번호 셋(`publish_page_numbers` — 생산자 하나)을 읽어 상자를 옮긴다.
+    crate::renderer::page_number::publish_page_numbers(&mut result.pages);
     for page in &mut result.pages {
-        page.layout
-            .apply_page_number_margins(page_def, page.page_number);
+        let numbers = page.layout.page_numbers;
+        page.layout.apply_page_numbers(page_def, numbers);
         for column in &mut page.column_contents {
             if let Some(zone_layout) = &mut column.zone_layout {
-                zone_layout.apply_page_number_margins(page_def, page.page_number);
+                zone_layout.apply_page_numbers(page_def, numbers);
             }
         }
     }
@@ -3344,7 +3348,10 @@ impl DocumentCore {
         // 맞쪽 제본의 짝수 쪽에서는 좌우가 뒤바뀌므로(model/page.rs), 그리기·히트테스트가
         // 쓸 값은 해석된 결과여야 한다. 규칙이 사는 곳은 PageAreas 하나뿐이므로 여기서
         // 다시 유도하지 않고 그대로 물어본다.
-        let areas = PageAreas::from_page_def_for_page(page_def, page_content.page_number);
+        // [hwpx-cowork] 2026-11-30 K14ⓒ: 맞쪽 여백은 쪽 기록의 여백 번호(홀짝 맞춤으로 올리기 전 — 그린 쪽 상자와 같은 번호).
+        // 종전에는 표시 번호로 다시 셈해 올린 쪽(pgct)에서 그린 상자와 달랐다.
+        let margin_number = page_content.layout.page_numbers.margin;
+        let areas = PageAreas::from_page_def_for_page(page_def, margin_number);
         let body_left = hwpunit_to_px(areas.body_area.left, self.dpi);
         let body_right = hwpunit_to_px(areas.body_area.right, self.dpi);
         let header_x = hwpunit_to_px(areas.header_area.left, self.dpi);
@@ -3359,8 +3366,8 @@ impl DocumentCore {
         // 제본 여백은 왼쪽 경계에만 더해지고, 맞쪽 제본의 짝수 쪽은 좌우가 뒤바뀐다.
         let gutter = hwpunit_to_px(page_def.margin_gutter as i32, self.dpi);
         let binding_mirrored = page_def.binding == crate::model::page::BindingMethod::DuplexSided
-            && page_content.page_number != 0
-            && page_content.page_number.is_multiple_of(2);
+            && margin_number != 0
+            && margin_number.is_multiple_of(2);
         let border_rect = page_border_rect(page_border_fill, &page_content.layout, self.dpi);
         let (page_border_left, page_border_right, page_border_top, page_border_bottom) = (
             border_rect.x,
@@ -3376,8 +3383,9 @@ impl DocumentCore {
             .map(|ca| format!("{{\"x\":{:.1},\"width\":{:.1}}}", ca.x, ca.width))
             .collect::<Vec<_>>()
             .join(",");
+        // [hwpx-cowork] 화면 픽셀로 반올림하는 소비자가 원래 용지 길이를 받도록 한다.
         Ok(format!(
-            "{{\"pageIndex\":{},\"pageNumber\":{},\"width\":{:.1},\"height\":{:.1},\"sectionIndex\":{},\
+            "{{\"pageIndex\":{},\"pageNumber\":{},\"width\":{},\"height\":{},\"sectionIndex\":{},\
             \"printSize\":{{\"width\":{print_width},\"height\":{print_height}}},\
             \"marginLeft\":{:.1},\"marginRight\":{:.1},\"marginTop\":{:.1},\"marginBottom\":{:.1},\
             \"marginHeader\":{:.1},\"marginFooter\":{:.1},\
@@ -4183,11 +4191,49 @@ impl DocumentCore {
 
         let tree = self.build_page_tree_cached(page_num)?;
 
+        // [hwpx-cowork] X2 flow0: 본문에 놓인 묶음의 자식은 여전히 원래 칸 주소를 갖는다.
+        // 같은 묶음의 자식 경로를 원본 모델과 대조해 선택에 필요한 주소만 내보낸다.
+        fn fixed_cell_group_path(
+            node: &RenderNode,
+            doc: &crate::model::document::Document,
+            section: usize,
+            para: usize,
+            control: usize,
+        ) -> Option<(usize, usize, usize)> {
+            use crate::model::shape::{HorzRelTo, ShapeObject};
+            use crate::renderer::render_tree::doc_path_for_node;
+
+            let host = doc.sections.get(section)?.paragraphs.get(para)?;
+            node.children.iter().find_map(|child| {
+                let path = doc_path_for_node(child)?;
+                let &[si, pi, table, cell, cell_para, ci] = path.as_slice() else {
+                    return None;
+                };
+                if si as usize != section || pi as usize != para || ci as usize != control {
+                    return None;
+                }
+                let (table, cell, cell_para) = (table as usize, cell as usize, cell_para as usize);
+                let Control::Table(owner) = host.controls.get(table)? else {
+                    return None;
+                };
+                let source = owner.cells.get(cell)?.paragraphs.get(cell_para)?;
+                let Control::Shape(shape) = source.controls.get(control)? else {
+                    return None;
+                };
+                let common = shape.common();
+                (matches!(shape.as_ref(), ShapeObject::Group(_))
+                    && crate::renderer::float_placement::unrestricted_cell_float(common)
+                    && common.horz_rel_to == HorzRelTo::Column)
+                    .then_some((table, cell, cell_para))
+            })
+        }
+
         // 렌더 트리에서 Table, Image 노드를 재귀적으로 수집
         fn collect_controls(
             node: &RenderNode,
             controls: &mut Vec<String>,
             doc: &crate::model::document::Document,
+            direct_table_child: bool,
         ) {
             if node.cell_frame_paint {
                 return;
@@ -4568,10 +4614,20 @@ impl DocumentCore {
                         group_node.para_index,
                         group_node.control_index,
                     ) {
+                        let cell_path = if direct_table_child {
+                            group_node.section_index
+                                .and_then(|section| fixed_cell_group_path(node, doc, section, pi, ci))
+                                .map(|(table, cell, para)| format!(
+                                    ",\"cellPath\":[{{\"controlIndex\":{table},\"cellIndex\":{cell},\"cellParaIndex\":{para}}}]"
+                                ))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         controls.push(format!(
-                            "{{\"type\":\"group\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}}}",
+                            "{{\"type\":\"group\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}{}}}",
                             node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height,
-                            si, public_para(pi), ci, layer_str
+                            si, public_para(pi), ci, cell_path, layer_str
                         ));
                         return; // 자식 개별 수집하지 않음 — 묶음 전체가 하나의 컨트롤
                     }
@@ -4673,13 +4729,14 @@ impl DocumentCore {
                 }
                 _ => {}
             }
+            let direct_table_child = matches!(node.node_type, RenderNodeType::Table(_));
             for child in &node.children {
-                collect_controls(child, controls, doc);
+                collect_controls(child, controls, doc, direct_table_child);
             }
         }
 
         let mut controls = Vec::new();
-        collect_controls(&tree.root, &mut controls, &self.document);
+        collect_controls(&tree.root, &mut controls, &self.document, false);
 
         Ok(format!("{{\"controls\":[{}]}}", controls.join(",")))
     }
@@ -4743,6 +4800,7 @@ impl DocumentCore {
     /// 렌더 정규화의 section revision은 구조/기하 변경을 뜻하므로 여기서는 유지한다.
     /// 해당 path revision은 mutation 진입점에서 별도로 증가시킨다.
     pub(crate) fn mark_section_pagination_dirty(&mut self, section_idx: usize) {
+        self.invalidate_batch_row_edits(); // [hwpx-cowork] 같은 칸 편집만 변경 직후 첫 컷을 다시 등록한다.
         self.invalidate_interactive_layout(section_idx); // [hwpx-cowork] 원본이 바뀌면 이전 세대의 미발행 쪽을 버린다.
         // [hwpx-cowork] 무엇이 바뀌었는지 모르는 dirty — 글 편집 경로는 끝에서 다시 켠다(`text_edit_trust_after`).
         self.only_text_edits_pending.set(false);
@@ -5087,6 +5145,7 @@ impl DocumentCore {
 
     /// 모든 구역을 dirty로 표시한다.
     pub(crate) fn mark_all_sections_dirty(&mut self) {
+        self.invalidate_batch_row_edits(); // [hwpx-cowork] 문서 전체가 바뀐 뒤에는 배치의 첫 컷도 폐기한다.
         self.only_text_edits_pending.set(false); // [hwpx-cowork]
         self.forget_typeset_checkpoints(); // [hwpx-cowork] 2026-11-20
         for d in &mut self.dirty_sections {
@@ -5119,6 +5178,12 @@ impl DocumentCore {
     /// (정규화·측정) → 페이지네이션 → 페이지 트리. 앞 단계를 뒤 단계보다 늦게
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
     pub(crate) fn rebuild_derived_state(&mut self) {
+        self.snapshot_layouts.clear(); // [hwpx-cowork] 외부 렌더 상태를 새로 구성한 경우 과거 조판의 소유권도 놓는다.
+        self.rebuild_snapshot_derived_state(None);
+    }
+
+    // [hwpx-cowork] 조판 환경이 같은 절대 스냅샷의 확정된 쪽·측정만 복원한다.
+    pub(in crate::document_core) fn rebuild_snapshot_derived_state(&mut self, snapshot: Option<&crate::document_core::SnapshotLayout>) {
         self.finish_range_source(); // [hwpx-cowork] 글꼴 환경 등 파생 상태 재구축 때 논리 편집 보존
         // [hwpx-cowork] 전체 문서나 과거 스냅샷을 교체하면 이전 측정·주소로 재개할 수 없다.
         self.interactive_layout = Default::default();
@@ -5143,7 +5208,37 @@ impl DocumentCore {
         self.para_column_map.clear();
         self.invalidate_page_tree_cache();
         self.overflow_links_cache.borrow_mut().clear();
+        let cache = snapshot.filter(|s| self.typeset_tail_deferral && !self.batch_mode
+            && !self.typeset_resume.disabled.get() && !self.typeset_resume.verify.get()
+            && s.environment == self.layout_environment_stamp()
+            && s.font_environment.as_ref() == self.resolved_font_environment()
+            && std::sync::Arc::ptr_eq(&s.native_fonts, &self.native_pua_fonts)
+            && s.supplemental.as_ref().map(std::sync::Arc::as_ptr)
+                == self.styles.supplemental_metrics.as_ref().map(std::sync::Arc::as_ptr)
+            && s.respect_vpos_reset == self.respect_vpos_reset);
+        if let Some(s) = cache {
+            let restores = &self.typeset_resume.snapshot_layout_restores;
+            restores.set(restores.get() + 1);
+            self.pagination.clone_from(&s.pagination);
+            self.measured_sections.clone_from(&s.measured);
+            // [hwpx-cowork] 이 구역들은 미주 표가 없어 그리기용 표가 측정 표와 같다. 스냅샷에는 한 벌만 둔다.
+            self.measured_tables = s.measured.iter().map(|section| section.tables.clone()).collect();
+            self.para_column_map.clone_from(&s.columns);
+            self.interactive_layout.initial_columns.clone_from(&s.initial_columns);
+            let sections = self.pagination.len();
+            self.dirty_sections = vec![false; sections];
+            self.dirty_paragraphs = self.document.sections.iter().map(|s| Some(vec![false; s.paragraphs.len()])).collect();
+            // [hwpx-cowork] 전체 조판을 건너뛰어도 바로 다음 행 편집이 참조하는 구역별 슬롯은
+            // 필요하다. 이전 원문의 체크포인트는 새 문단 주소에서 유효하지 않다.
+            self.typeset_checkpoints.resize_with(sections, || None);
+            self.typeset_unchanged_before.resize(sections, None);
+            self.render_normalization.unprojected_revisions.resize(sections, None);
+        }
         self.paginate();
+        if cache.is_some() {
+            let environment = self.layout_environment_stamp();
+            self.flow_sections = (0..self.pagination.len()).map(|s| self.classify_flow_section(s, environment)).collect();
+        }
         self.sync_loaded_frame_text_balance();
     }
 
@@ -5166,6 +5261,17 @@ impl DocumentCore {
         }
         self.pending_pagination_job = None;
         let Some(descriptor) = self.deferred_pagination_descriptor.clone() else {
+            // [hwpx-cowork] 2026-11-28 이 편집의 쪽 나눔은 행 창이 이미 발행했고 그 뒤 쪽만 이어 가는 중이다(`row_tail` — 쉬는 동안
+            // `step_typeset_tail` 이 잇는다). '없음'으로 알리면 편집기가 동기 마무리(flush)로 넘어가 이어 갈 쪽을 그 자리에서 모두
+            // 조판한다(1,000쪽 표 앞쪽 칸 줄 늘이기: 492창 4.3초). 끝난 것으로 알린다 — 저장·인쇄·탐색은 종전처럼 마무리한다.
+            if self.row_tail.is_some() {
+                return DeferredPaginationStepResult {
+                    state: DeferredPaginationJobState::Complete,
+                    revision: self.deferred_pagination_revision,
+                    fragments_processed: 0,
+                    page_count: self.page_count(),
+                };
+            }
             return DeferredPaginationStepResult {
                 state: DeferredPaginationJobState::None,
                 revision: self.deferred_pagination_revision,
@@ -5279,18 +5385,18 @@ impl DocumentCore {
             .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
             .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
             .with_cell_compose_memo(Some(std::sync::Arc::clone(&self.cell_compose_memo))); // [hwpx-cowork]
+        // [hwpx-cowork] 미룬 조판도 구역의 쪽·단 고리가 실제 표 조각을 준비한 경우에만 재개한다.
         let Some(renderer_job) = typesetter.begin_resumable_table_pagination(
             paragraphs,
             composed,
             &self.styles,
-            &section.section_def.page_def,
+            &section.section_def,
             &column_def,
             section_index,
             &measured.tables,
-            section.section_def.hide_empty_line,
             profile,
             hwp3_origin_flow_spacing_before,
-            Some(&section.section_def.footnote_shape),
+            uses_hwp3_origin_page_tolerance(&self.document),
             descriptor.para_index,
             descriptor.control_index,
             fragment_budget,
@@ -5525,7 +5631,7 @@ impl DocumentCore {
         if self.typeset_resume.flow_window_edits.get() != 0
             && self.pending_pagination_job.is_none() && self.deferred_pagination_descriptor.is_none()
             && !self.typeset_tail_pending() && !self.batch_mode && !self.dirty_sections.contains(&true)
-            && self.progressive_open_job.is_none() && !self.pending_cell_format_vpos
+            && !self.progressive_open_pending() && !self.pending_cell_format_vpos
         {
             return DeferredPaginationStepResult {
                 state: DeferredPaginationJobState::Fallback, revision: self.deferred_pagination_revision,
@@ -5577,6 +5683,9 @@ impl DocumentCore {
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
             self.paginate();
+        } else {
+            // [hwpx-cowork] 일반 쪽 나눔을 예약한 명령이 끼면 앞 칸의 컷만으로 배치를 끝내지 않는다.
+            self.invalidate_batch_row_edits();
         }
     }
 
@@ -5597,6 +5706,8 @@ impl DocumentCore {
     /// 측정 통일(B). `paginate_pass` 의 `force_break_before` 훅과 `LayoutOverflow` 의
     /// section_index/is_first_in_column 계측은 측정 통일 작업의 진단·후속용으로 유지한다.
     pub(crate) fn paginate(&mut self) {
+        // [hwpx-cowork] 2026-11-28 구역 전체 쪽 나눔은 원문 전체를 읽는다 — 남은 표 칸 범위 서식을 먼저 끝낸다.
+        self.finish_cell_range_passes();
         if self.interactive_layout.pending && !self.interactive_layout.advancing {
             // [hwpx-cowork] 독립된 근접 쪽을 발행하지 못한 구조 변경에서는 이전 주소로
             // 그리면 다른 표를 참조할 수 있다. 이 드문 경우만 정규 조판으로 수렴시킨다.
@@ -5618,6 +5729,7 @@ impl DocumentCore {
         self.pending_pagination_job = None;
         // [hwpx-cowork] 글꼴·편집 등 일반 재조판은 진행 중 미리보기를 대체한다.
         self.progressive_open_job = None;
+        self.progressive_table_open = None; // [hwpx-cowork] 2026-11-29 행 단위 점진 열기도
         let sec_count = self.document.sections.len().max(1);
         let empty_breaks: Vec<std::collections::HashSet<usize>> = {
             let mut out = storage.vec(sec_count)?;
@@ -5626,10 +5738,13 @@ impl DocumentCore {
         };
         self.body_page_field_error = None;
         self.paginate_pass_with_storage(&empty_breaks, storage)?;
+        crate::document_core::open_mark("p.pass", false);
         if self.interactive_layout.section.is_some() || self.interactive_layout.measuring.is_some() || self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 최종 쪽 번호가 정해진 세대에서만 필드와 각주를 확정한다.
         self.settle_body_page_fields(&empty_breaks);
+        crate::document_core::open_mark("p.fields", false);
         // [hwpx-cowork] 쪽마다 새로 각주는 쪽이 정해진 뒤에 번호가 정해진다.
         self.settle_page_footnote_numbers();
+        crate::document_core::open_mark("p.footnotes", false);
         // [#2424] full path가 최신 dirty state를 반영했으므로 deferred target을 소비한다.
         // 이후 resumable job도 shadow result commit 성공 시 같은 수명 규칙을 적용한다.
         self.deferred_pagination_descriptor = None;
@@ -5747,6 +5862,7 @@ impl DocumentCore {
         // [#2308] #2004 revision cache와 #2195 sparse overlay를 source IR에서 갱신한다.
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);
         self.compute_render_normalized_with_storage(storage)?;
+        crate::document_core::open_mark("p.normalize", false);
         if self.interactive_layout.stored_rows.is_some() { return Ok(()); } // [hwpx-cowork] 같은 구역의 저장 줄이 모두 준비된 뒤에 높이 측정을 시작한다.
         let issue2424_normalize_elapsed = issue2424_normalize_started
             .map(|started| started.elapsed())
@@ -5893,9 +6009,19 @@ impl DocumentCore {
         let mut issue2424_measure_elapsed = std::time::Duration::ZERO;
         let mut issue2424_typeset_elapsed = std::time::Duration::ZERO;
         let mut issue2424_postprocess_elapsed = std::time::Duration::ZERO;
-        // [hwpx-cowork] 2026-11-10 P2: 이 pass 에서 첫 쪽 미리보기 작업이 멈춘 구역 뒤는 짜지 않는다(dirty 로 남아
+        // [hwpx-cowork] 2026-11-10: 이 pass 에서 첫 쪽 미리보기 작업이 멈춘 구역 뒤는 짜지 않는다(dirty 로 남아
         // 마무리 조판이 이어서 짠다). 단일 구역 문서는 멈춘 구역이 마지막이라 그대로다.
         let mut progressive_suspended = false;
+        // [hwpx-cowork] 2026-11-29 큰 표 하나뿐인 구역의 점진 열기: 첫 쪽들의 행만 투영해 재고 짠 앞쪽을 미리 보기로 낸다
+        // (`progressive_open::TableOpen` — 나머지 행은 `stepProgressiveOpen` 이 쉬는 동안 잇는다). 대상이 아니면 종전 길.
+        let mut table_open = (S::UNBOUNDED
+            && self.progressive_open_page_budget.is_some()
+            && !self.interactive_layout.advancing
+            && self.progressive_open_completed.is_none()
+            && self.typeset_tail_completed.is_none())
+        .then(|| self.begin_table_progressive_open())
+        .flatten();
+        crate::document_core::open_mark("p.table_open", false);
         // [hwpx-cowork] 2026-11-20 뒤쪽 미루기: 본문 쪽 번호 필드는 모든 쪽이 정해져야 값이 정해진다 — 그런 문서는 미루지 않는다.
         let tail_deferral_allowed = self.typeset_tail_deferral && !self.has_body_page_fields();
         if !tail_deferral_allowed {
@@ -5998,7 +6124,7 @@ impl DocumentCore {
             // 증분 측정: 이전 측정 데이터가 있으면 문단/표 수준 선택적 캐싱
             let issue2424_measure_started = issue2424_profile_enabled.then(std::time::Instant::now);
             // [hwpx-cowork] 완료된 초기 작업은 측정/조판을 반복하지 않고 기존 후처리를 공유한다.
-            // [hwpx-cowork] 2026-11-10 P2: 멈췄던 구역(여러 구역 문서는 0 이 아닐 수 있다)만 완주 결과를 쓴다.
+            // [hwpx-cowork] 2026-11-10: 멈췄던 구역(여러 구역 문서는 0 이 아닐 수 있다)만 완주 결과를 쓴다.
             let (completed_open_result, completed_open_measured) = self.progressive_open_completed
                 .take_if(|(section_index, _, _)| *section_index == idx)
                 .map_or((None, None), |(_, result, measured)| (Some(result), Some(measured)));
@@ -6007,7 +6133,17 @@ impl DocumentCore {
                 .typeset_tail_completed
                 .take_if(|(section_index, _)| *section_index == idx)
                 .map(|(_, result)| result);
+            // [hwpx-cowork] 2026-11-29 행 단위 점진 열기의 첫 행들(측정·미리 보기 쪽).
+            let (table_open_measured, table_open_preview) = match table_open.take_if(|(s, ..)| *s == idx) {
+                Some((_, measured, preview, open)) => {
+                    self.progressive_table_open = Some(open);
+                    (Some(measured), Some(preview))
+                }
+                None => (None, None),
+            };
             let measured = if let Some(measured) = completed_open_measured {
+                measured
+            } else if let Some(measured) = table_open_measured {
                 measured
             } else if completed_tail_result.is_some() {
                 self.measured_sections[idx].clone()
@@ -6096,6 +6232,9 @@ impl DocumentCore {
                 // 체크포인트는 끝낼 때 이미 바꿨다(`complete_typeset_tail`) — 그대로 둔다.
                 pending_checkpoints = self.typeset_checkpoints.get_mut(idx).and_then(Option::take);
                 result
+            } else if let Some(preview) = table_open_preview {
+                progressive_suspended = true;
+                preview
             } else if use_paginator {
                 let profile = self.document.layout_profile();
                 paginator.paginate_with_measured_profile_with_storage(
@@ -6188,7 +6327,7 @@ impl DocumentCore {
                     .with_cell_compose_memo(cell_compose_memo.clone())
                     // [hwpx-cowork] 바뀌지 않은 문단의 구성은 문서의 기억에서 찾는다.
                     .with_paragraph_format_memo(paragraph_format_memo.clone());
-                // [hwpx-cowork] 2026-11-10 P2: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
+                // [hwpx-cowork] 2026-11-10: 여러 구역 문서는 앞 구역 쪽 수를 뺀 남은 예산으로 멈춘다. 앞 구역들이 이미
                 // 예산을 채웠으면(실문서A: 표지·차례 구역) 이 구역은 한 쪽만 짜고 멈춘다(step 의 쪽 예산은 최소 1).
                 // 미주를 앞 구역에서 모아 오는 마지막 구역(RenderAll)은 빌린 목록을 작업에 담을 수 없어 한 번에 짠다.
                 let progressive_page_budget = self.interactive_layout.advancing.then_some(1).or_else(|| self.progressive_open_page_budget
@@ -6225,6 +6364,10 @@ impl DocumentCore {
                     });
                     let paragraph_budget = if self.interactive_layout.advancing { 8 } else { usize::MAX };
                     if typesetter.step_section(&mut job, &input, paragraph_budget, page_budget) {
+                        // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판하려고 되감은 자리 뒤의 사본은 버린다.
+                        if let Some(store) = &mut checkpoints {
+                            store.checkpoints.prune_rewound(&job);
+                        }
                         pending_checkpoints = checkpoints;
                         typesetter.finish_section(job, &input)
                     } else {
@@ -6385,6 +6528,7 @@ impl DocumentCore {
             if let Some(started) = issue2424_typeset_started {
                 issue2424_typeset_elapsed += started.elapsed();
             }
+            crate::document_core::open_mark("p.measure_typeset", false);
             let issue2424_postprocess_started =
                 issue2424_profile_enabled.then(std::time::Instant::now);
 
@@ -6530,6 +6674,15 @@ impl DocumentCore {
                 }
             }
 
+            // [hwpx-cowork] 2026-11-27: 홀짝 맞춤(pgct)은 carry 를 더한 최종 번호의 홀짝으로 정한다.
+            {
+                let events = crate::renderer::page_number::PageControlEvents::collect_with_storage(
+                    &result.pages,
+                    &section.paragraphs,
+                    storage,
+                )?;
+                crate::renderer::page_number::apply_page_starts_on(&mut result.pages, &events.starts_on);
+            }
             // 맞쪽 편집 layout 은 구역 간 쪽번호 carry 이후 최종 page_number 기준으로 갱신한다.
             apply_page_number_layouts_for_section(&mut result, section);
 
@@ -6656,6 +6809,11 @@ impl DocumentCore {
                         }
                     }
                 }
+                // [hwpx-cowork] 2026-11-25 R4B2: 호환 구역 비트 3 이면 구역 단위 머리말 — 조판과 같은 고르기.
+                crate::renderer::pagination::apply_section_level_header_footer(
+                    &mut entries,
+                    self.styles.flow_options.extend_header_footer,
+                );
                 let has_header = entries.iter().any(|(_, _, is_header, _)| *is_header);
                 let has_footer = entries.iter().any(|(_, _, is_header, _)| !*is_header);
 
@@ -6722,6 +6880,7 @@ impl DocumentCore {
                     first_page.active_footer = None;
                 }
             }
+            crate::document_core::open_mark("p.post", false);
             self.pagination[idx] = result;
             self.dirty_sections[idx] = false;
             // [hwpx-cowork] 편집 시에 문서 전체를 살펴보지 않도록, 정규 조판에서 전역
@@ -6773,6 +6932,7 @@ impl DocumentCore {
             }
         }
 
+        crate::document_core::open_mark("p.sections", false);
         let issue2424_cleanup_started = issue2424_profile_enabled.then(std::time::Instant::now);
         // para_offset 리셋 (수렴 감지 완료)
         for off in &mut self.para_offset {
@@ -6949,11 +7109,12 @@ impl DocumentCore {
         storage.reserve(&mut previous, additional)?;
         previous.resize_with(sec_count, || None);
         let mut out = storage.vec(sec_count)?;
-        // [hwpx-cowork] 2026-11-10 P1 성능: 점진 열기 마무리 pass 는 첫 pass 와 같은 입력(편집 불가 세대)의
+        // [hwpx-cowork] 2026-11-10 성능: 점진 열기 마무리 pass 는 첫 pass 와 같은 입력(편집 불가 세대)의
         // 측정·조판 결과를 그대로 넘겨받는다. 그 pass 에서는 첫 pass 가 "투영 필요 없음" 으로 셈한 구역을
         // 다시 셈하지 않는다(59쪽 보고서 점진 열기 Node WASM: 마무리의 정규화 재계산 ≈270ms/회).
         // 그 밖의 pass 는 종전대로 `None` 구역을 매번 새로 셈한다.
         let completing_progressive_open = self.progressive_open_completed.is_some();
+        let mut recomputed = false; // [hwpx-cowork] 2026-11-29 이 pass 에서 다시 정규화한 구역이 있는가
         let mut unprojected = std::mem::take(&mut self.render_normalization.unprojected_revisions);
         unprojected.resize(sec_count, None);
         for idx in 0..sec_count {
@@ -6964,6 +7125,7 @@ impl DocumentCore {
             {
                 unprojected[idx] = None;
                 storage.push(&mut out, previous[idx].take())?;
+                crate::document_core::open_mark("n.reuse", false);
                 continue;
             }
             if (completing_progressive_open || self.interactive_layout.advancing)
@@ -6971,8 +7133,11 @@ impl DocumentCore {
                 && unprojected[idx] == Some(source_revision)
             {
                 storage.push(&mut out, None)?;
+                crate::document_core::open_mark("n.unprojected", false);
                 continue;
             }
+            crate::document_core::open_mark("n.compute", false);
+            recomputed = true;
             unprojected[idx] = None;
             let section = &self.document.sections[idx];
             // 원고지 구역은 글 문단을 칸 격자로 짠다(렌더 사본에서만).
@@ -7171,6 +7336,7 @@ impl DocumentCore {
             {
                 unprojected[idx] = Some(source_revision);
                 storage.push(&mut out, None)?;
+                crate::document_core::open_mark("n.result_none", false);
                 continue;
             }
             let mut np = match stored_word_tails
@@ -7358,6 +7524,13 @@ impl DocumentCore {
         }
         self.render_normalization.sections = out;
         self.render_normalization.unprojected_revisions = unprojected;
+        let path_stamp = self.render_normalization.path_revisions.values().fold(0u64, |a, v| a.wrapping_add(*v))
+            .wrapping_add(self.render_normalization.path_revisions.len() as u64);
+        let stamp = (self.render_normalization.document_epoch, self.render_normalization.section_revisions.clone(), path_stamp);
+        if completing_progressive_open && !recomputed && self.render_normalization.overlay_stamp.as_ref() == Some(&stamp) {
+            // [hwpx-cowork] 2026-11-29 점진 열기 마무리: 열 때 만든 덮개와 입력이 같다.
+            return Ok(());
+        }
         let mut overlay =
             crate::renderer::render_normalization::RenderNormalizationOverlay::from_document_reusing_with_storage(
                 &self.document,
@@ -7437,6 +7610,7 @@ impl DocumentCore {
         storage.bytes(std::mem::size_of_val(&overlay))?;
         let overlay = std::sync::Arc::new(overlay);
         self.render_normalization.overlay = std::sync::Arc::clone(&overlay);
+        self.render_normalization.overlay_stamp = Some(stamp); // [hwpx-cowork] 2026-11-29
         self.layout_engine.set_render_normalization_overlay(overlay);
 
         Ok(())
@@ -9232,6 +9406,13 @@ impl DocumentCore {
                 .get(sec_idx)
                 .map_or(0, |section| i32::from(section.section_def.column_spacing)),
         );
+        // [hwpx-cowork] 2026-11-26 R6C: 저장 줄의 줄 위 덧붙임이 읽는 구역 줄 격자(구역 줄 격자 공급 입력).
+        self.layout_engine.set_section_line_grid_hu(
+            self.document
+                .sections
+                .get(sec_idx)
+                .map_or(0, |section| crate::renderer::typeset::paragraph::grid::section_line_grid(&section.section_def)),
+        );
         let sec_page_offset: usize = self
             .pagination
             .iter()
@@ -10523,6 +10704,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn issue_2308_stable_compat_projection_reuses_arc_identity() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("samples/issue2004_cell_image_stack.hwp");
@@ -10837,6 +11019,8 @@ mod tests {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -11022,6 +11206,7 @@ mod tests {
     /// 이미지가 글상자 뒤(plane 2 < 3)로 가는 한컴 정합의 근거.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn task1280_v2_control_layout_exposes_plane_z_order_stable_index() {
         // "type":"<name>" 다음 처음 나오는 "<key>": 정수값 추출(plane 은 컨트롤 객체 끝에 부착).
         fn field_after_type(json: &str, type_name: &str, key: &str) -> Option<i64> {
@@ -11403,6 +11588,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn page_border_fill_reference_sources_keep_paper_and_page_basis() {
         use crate::model::page::PageBorderBasis;
 

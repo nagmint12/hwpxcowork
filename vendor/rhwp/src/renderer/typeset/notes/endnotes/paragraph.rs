@@ -204,6 +204,14 @@ impl TypesetEngine {
                 prev_en_bottom_vpos = None;
                 prev_en_content_bottom_vpos = None;
             }
+            // [hwpx-cowork] X2: an accepted endnote table keeps the gap above it.
+            // A subsequent text line starts below the band when its ink crosses the band.
+            if let Some((top, bottom)) = super::emit::endnote_wrapper_band(st, paragraphs.len()) {
+                let first_line_bottom = st.current_height + fmt.spacing_before + fmt.line_heights.first().copied().unwrap_or(0.0);
+                if para_has_visible_text(en_para) && st.current_height < bottom && first_line_bottom > top {
+                    st.align_flow_to(bottom);
+                }
+            }
             let available = st.available_height();
             // [Task #1082] 다단 미주 누적/판정을 렌더 vpos 정규화와 정합.
             // 렌더는 미주를 px(vpos − 단 첫아이템 vpos)에 배치하므로 단 used
@@ -2162,6 +2170,7 @@ impl TypesetEngine {
                 ssot_debug,
                 ssot_level,
                 tac_picture_rewind_height,
+                measured_tables,
             ) {
                 split_endnote_emitted = true;
             }

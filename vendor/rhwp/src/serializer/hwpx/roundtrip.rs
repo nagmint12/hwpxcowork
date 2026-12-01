@@ -848,7 +848,10 @@ fn normalize_paragraph_like_hwpx_export(para: &mut crate::model::paragraph::Para
     {
         para.remove_control_slot_like_hwpx_export(index);
     }
-    if super::section::line_segs_are_all_synthetic(&para.line_segs) {
+    if let Some(line) = crate::serializer::line_cache::hwpx_original_body_line(para) {
+        let source = line.clone();
+        para.replace_line_segs(vec![source]);
+    } else if super::section::line_segs_are_all_synthetic(&para.line_segs) {
         para.line_segs.clear();
     }
 }

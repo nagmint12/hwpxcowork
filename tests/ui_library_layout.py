@@ -114,6 +114,7 @@ def main():
         page = ctx.new_page(); watch(page)
         page.goto(f'{base}/?teaser=0#/t/{token}')
         page.locator('tr.doc', has_text='짧은 문서').wait_for(timeout=15000)
+        ok(page.locator('.doclist h1, [data-testid="lib-ai-page"]').count() == 0, '문서 목록에서 큰 제목과 AI 설정을 숨김')
         w0 = width(page, '.libside')
         ok(abs(w0 - 240) < 1.5, f'문서함 나무 기본 폭 240px (실제 {w0:.1f})')
         lname = page.locator('.libtree .lt-row', has_text=LONG_FOLDER).locator('.lt-name')
@@ -156,7 +157,14 @@ def main():
         page.screenshot(path=str(OUT / 'library_layout_wide.png'))
         dsp.dblclick(); page.wait_for_timeout(80)
         ok(abs(width(page, '.dx-sidebar') - 205) < 1.5 and store(page, 'hwpx.drive.sideW') is None, '드라이브 경계선 두 번 누르기 = 기본 폭')
-        page.locator('.libtree [data-root="public"]').click()
+        ai_nav = page.get_by_test_id('lib-ai-settings')
+        ok(ai_nav.evaluate('el => el.closest("section").previousElementSibling.dataset.testid === "lib-drive"'), '드라이브 바로 아래 AI 설정')
+        ai_nav.press('Enter')
+        page.get_by_test_id('lib-ai-page').wait_for()
+        ok(ai_nav.get_attribute('aria-current') == 'page' and page.locator('.list-drive, .libtable, .lib-tools').count() == 0, 'AI 설정만 본문에 표시')
+        page.get_by_test_id('office-library').click()
+        page.locator('tr.doc', has_text='짧은 문서').wait_for()
+        ok(page.get_by_test_id('lib-ai-page').count() == 0, '상단 문서함을 누르면 문서 목록으로 복귀')
         ctx.close()
 
         # ── 휴대전화 폭 ──

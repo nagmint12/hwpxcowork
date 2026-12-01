@@ -36,15 +36,14 @@ test('개인 실행기 ZIP은 지정 코드와 최소 package/안내만 담고 �
     assert.equal(manifest.version, rootPackage.version);
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['@modelcontextprotocol/sdk', 'zod']);
     for (const [name, version] of Object.entries(manifest.dependencies)) assert.equal(version, rootPackage.dependencies[name]);
-    assert.deepEqual(manifest.scripts, { worker: 'node scripts/ai-worker.mjs', orchestrator: 'node scripts/orchestration-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs' });
+    assert.deepEqual(manifest.scripts, { worker: 'node scripts/ai-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs' });
     for (const entry of Object.values(zip.files).filter((item) => !item.dir)) assert.ok(!(await entry.async('string')).includes('NEVER-'));
     const guide = await zip.file(`${WORKER_PACKAGE_PREFIX}README.md`).async('string');
     assert.match(guide, /본문에 자동 적용하지 않습니다/);
     assert.match(guide, /npm install/);
     assert.match(guide, /--model/);
     assert.match(guide, /서버를 시작할 필요가 없습니다/);
-    assert.match(guide, /npm run orchestrator/);
-    assert.match(await zip.file(`${WORKER_PACKAGE_PREFIX}docs/MULTI_AGENT_ORCHESTRATION.md`).async('string'), /claim_orchestration_task/);
+    assert.doesNotMatch(guide, /orchestrat|멀티에이전트/);
   } finally { cleanup(tmp); }
 });
 
@@ -69,9 +68,6 @@ test('생성한 ZIP을 실제 추출하면 코드 구문과 키·서버 없는 -
     assert.match(output, /개인 AI 자동 처리 실행기/);
     assert.match(output, /--provider openai\|anthropic\|gemini/);
     assert.match(output, /--model/);
-    const orchestrationHelp = execFileSync(process.execPath, ['scripts/orchestration-worker.mjs', '--help'], { cwd: packageRoot, env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
-    assert.match(orchestrationHelp, /--agent-id/);
-    assert.match(orchestrationHelp, /--gateway baze/);
   } finally {
     // 시험용 의존성 junction만 해제한다. 원본 node_modules에 대한 삭제·이동은 하지 않는다.
     if (fs.existsSync(dependencies)) fs.unlinkSync(dependencies);

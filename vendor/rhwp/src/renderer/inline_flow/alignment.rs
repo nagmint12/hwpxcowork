@@ -18,6 +18,10 @@ impl<'a> RowEnding<'a> {
         }
     }
 
+    pub(super) fn all_chars(self) -> &'a [char] {
+        self.chars()
+    }
+
     fn chars(self) -> &'a [char] {
         match self {
             Self::Soft(chars) | Self::Forced(chars) | Self::ParagraphEnd(chars) => chars,

@@ -70,6 +70,17 @@ fn issue_1481_json_usize(json: &str, key: &str) -> usize {
     parsed[key].as_u64().expect("usize 값") as usize
 }
 
+/// [hwpx-cowork] 2026-11-25( 다시 넣기의 근거): 저장 줄 없는 빈 앵커 문단의 문단 기준 자리차지 표에서 한/글 2022 는
+/// 앵커 줄을 **문단 위**에 두고 표를 바깥 위 여백만큼 아래에 놓는다 — createTable 기본 표(바깥 여백 283)와 같은 꼴의 시험지
+/// `tests/fixtures/layout/probe_objects_b09_hangul.json`(재저장 줄 vertpos 0·1980 = 문단 위, 표 위끝 136·162px = 문단 위 + 283HU,
+/// 줄 폭 0 = 표에 덮인 줄). 그래서 첫 조판부호(앵커 줄)의 기대 자리는 '표 위끝 − 바깥 위 여백'이다(종전 기대 '표 위끝과 1px 안'은
+/// 바깥 여백 3.77px 만큼 한/글과 달랐다). issue_1481 의 본뜻 — 표 위에 생성 경로의 빈 줄을 남기지 않음 — 은 이 줄보다 위의
+/// 조판부호가 없는지로 그대로 본다.
+fn issue_1481_anchor_line_y(doc: &HwpDocument, para_idx: usize, table_y: f64) -> f64 {
+    let margin_top = i32::from(issue_1481_table(doc, para_idx).outer_margin_top);
+    table_y - crate::renderer::hwpunit_to_px(margin_top, 96.0)
+}
+
 fn issue_1481_table<'a>(doc: &'a HwpDocument, para_idx: usize) -> &'a crate::model::table::Table {
     use crate::model::control::Control;
 
@@ -748,15 +759,16 @@ fn issue_1481_create_table_keeps_first_line_mark_for_escape() {
     );
     let table_y = table_y.expect("표 렌더 노드 y");
     let host_mark_y = host_mark_y.expect("표 host 문단부호 y");
+    let line_y = issue_1481_anchor_line_y(&doc, table_para_idx, table_y);
     assert!(
-        (table_y - host_mark_y).abs() < 1.0,
-        "기본 자리차지 표의 첫 조판부호는 빈 줄이 아니라 표 상단과 겹쳐야 한다: table_y={table_y}, mark_y={host_mark_y}"
+        (line_y - host_mark_y).abs() < 1.0,
+        "기본 자리차지 표의 첫 조판부호는 빈 줄이 아니라 표의 앵커 줄(표 위끝 − 바깥 위 여백, 한/글 2022 b09)에 있어야 한다: table_y={table_y}, line_y={line_y}, mark_y={host_mark_y}"
     );
     doc.set_show_paragraph_marks(true);
     let layer_marks = issue_1481_layer_control_mark_y(&doc);
     let layer_marks_above_table = layer_marks
         .iter()
-        .filter(|y| **y < table_y - 1.0)
+        .filter(|y| **y < line_y - 1.0)
         .copied()
         .collect::<Vec<_>>();
     assert!(
@@ -769,7 +781,7 @@ fn issue_1481_create_table_keeps_first_line_mark_for_escape() {
     issue_1481_collect_outside_empty_para_marks(&tree.root, &mut outside_marks);
     let marks_above_table = outside_marks
         .iter()
-        .filter(|(_, y)| *y < table_y - 1.0)
+        .filter(|(_, y)| *y < line_y - 1.0)
         .copied()
         .collect::<Vec<_>>();
     assert!(
@@ -821,15 +833,16 @@ fn issue_1481_create_table_keeps_first_line_mark_for_escape() {
     );
     let table_y_after = table_y_after.expect("Enter 후 표 렌더 노드 y");
     let host_mark_y_after = host_mark_y_after.expect("Enter 후 표 host 문단부호 y");
+    let line_y_after = issue_1481_anchor_line_y(&doc, table_para_idx, table_y_after);
     assert!(
-        (table_y_after - host_mark_y_after).abs() < 1.0,
-        "Enter 후에도 표 host 조판부호는 표 상단과 겹쳐야 한다: table_y={table_y_after}, mark_y={host_mark_y_after}"
+        (line_y_after - host_mark_y_after).abs() < 1.0,
+        "Enter 후에도 표 host 조판부호는 표의 앵커 줄에 있어야 한다: table_y={table_y_after}, line_y={line_y_after}, mark_y={host_mark_y_after}"
     );
     let mut outside_marks_after = Vec::new();
     issue_1481_collect_outside_empty_para_marks(&tree_after_enter.root, &mut outside_marks_after);
     let marks_above_table_after = outside_marks_after
         .iter()
-        .filter(|(_, y)| *y < table_y_after - 1.0)
+        .filter(|(_, y)| *y < line_y_after - 1.0)
         .copied()
         .collect::<Vec<_>>();
     assert!(
@@ -895,9 +908,10 @@ fn issue_1481_create_table_empty_para_ignores_stale_offset() {
     );
     let table_y = table_y.expect("표 렌더 노드 y");
     let host_mark_y = host_mark_y.expect("표 host 문단부호 y");
+    let line_y = issue_1481_anchor_line_y(&doc, table_para_idx, table_y);
     assert!(
-        (table_y - host_mark_y).abs() < 1.0,
-        "빈 문단 초과 offset에서도 첫 조판부호는 표 상단과 겹쳐야 한다: table_y={table_y}, mark_y={host_mark_y}"
+        (line_y - host_mark_y).abs() < 1.0,
+        "빈 문단 초과 offset에서도 첫 조판부호는 표의 앵커 줄(표 위끝 − 바깥 위 여백)에 있어야 한다: table_y={table_y}, line_y={line_y}, mark_y={host_mark_y}"
     );
 }
 
@@ -941,16 +955,17 @@ fn issue_1481_blank_template_create_table_has_no_generated_blank_above() {
     );
     let table_y = table_y.expect("표 렌더 노드 y");
     let host_mark_y = host_mark_y.expect("표 host 문단부호 y");
+    let line_y = issue_1481_anchor_line_y(&doc, table_para_idx, table_y);
     assert!(
-        (table_y - host_mark_y).abs() < 1.0,
-        "blank2010 경로에서도 첫 조판부호는 표 상단과 겹쳐야 한다: table_y={table_y}, mark_y={host_mark_y}"
+        (line_y - host_mark_y).abs() < 1.0,
+        "blank2010 경로에서도 첫 조판부호는 표의 앵커 줄(표 위끝 − 바깥 위 여백)에 있어야 한다: table_y={table_y}, line_y={line_y}, mark_y={host_mark_y}"
     );
 
     doc.set_show_paragraph_marks(true);
     let layer_marks = issue_1481_layer_control_mark_y(&doc);
     let layer_marks_above_table = layer_marks
         .iter()
-        .filter(|y| **y < table_y - 1.0)
+        .filter(|y| **y < line_y - 1.0)
         .copied()
         .collect::<Vec<_>>();
     assert!(
@@ -1865,7 +1880,7 @@ fn test_normalize_canvas_scale_rejects_invalid_page_dimensions() {
         (100.0, f64::INFINITY),
     ] {
         assert!(
-            normalize_canvas_scale(width, height, 1.0).is_err(),
+            normalize_canvas_scale(width, height, 1.0, crate::paint::RenderProfile::Screen).is_err(),
             "invalid page dimensions must fail: {width} x {height}"
         );
     }
@@ -1873,13 +1888,19 @@ fn test_normalize_canvas_scale_rejects_invalid_page_dimensions() {
 
 #[test]
 fn test_normalize_canvas_scale_clamps_request_and_canvas_extent() {
-    assert_eq!(normalize_canvas_scale(100.0, 100.0, 0.0), Ok(1.0));
-    assert_eq!(normalize_canvas_scale(100.0, 100.0, f64::NAN), Ok(1.0));
-    assert_eq!(normalize_canvas_scale(100.0, 100.0, f64::INFINITY), Ok(1.0));
-    assert_eq!(normalize_canvas_scale(100.0, 100.0, 0.1), Ok(0.25));
-    assert_eq!(normalize_canvas_scale(100.0, 100.0, 20.0), Ok(12.0));
+    use crate::paint::RenderProfile::{Print, Screen};
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, 0.0, Print), Ok(1.0));
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, f64::NAN, Print), Ok(1.0));
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, f64::INFINITY, Print), Ok(1.0));
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, 0.1, Print), Ok(0.25));
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, 20.0, Print), Ok(12.0));
+    // [hwpx-cowork] 화면 축척은 작은 배율도 그대로 사용하고, 축·면적 최대치로 제한한다.
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, 0.1, Screen), Ok(0.1));
+    assert_eq!(normalize_canvas_scale(100.0, 100.0, 20.0, Screen), Ok(20.0));
+    assert_eq!(normalize_canvas_scale(8192.0, 8192.0, 3.0, Screen), Ok(1.0));
+    assert_eq!(normalize_canvas_scale(100.0, 4096.0, 5.0, Screen), Ok(4.0));
 
-    let scale = normalize_canvas_scale(20_000.0, 10_000.0, 1.0)
+    let scale = normalize_canvas_scale(20_000.0, 10_000.0, 1.0, Print)
         .expect("large finite page should be scaled down");
     assert!((scale - (16_384.0 / 20_000.0)).abs() < f64::EPSILON);
 }
@@ -1891,6 +1912,25 @@ fn test_scaled_canvas_extent_keeps_fractional_a4_edge() {
     assert_eq!(scaled_canvas_extent(793.700_787, 1.5), 1191);
     assert_eq!(scaled_canvas_extent(1_122.519_685, 1.5), 1684);
     assert_eq!(scaled_canvas_extent(16_384.25, 1.0), 16_384);
+}
+
+#[test]
+fn test_page_canvas_extent_matches_hancom_screen_at_100_and_50_percent() {
+    use crate::paint::RenderProfile;
+    // [hwpx-cowork] 한/글 2022 창의 A4 종이 안쪽, Windows 유효 DPI 96.
+    let page = [59_528.0 / 75.0, 84_186.0 / 75.0];
+    for (zoom, expected) in [(1.0, [794, 1122]), (0.5, [397, 561])] {
+        assert_eq!(
+            page.map(|n| page_canvas_extent(n, zoom, RenderProfile::Screen)),
+            expected
+        );
+    }
+    assert_eq!(page_canvas_extent(page[1], 0.5, RenderProfile::Print), 562);
+    // [hwpx-cowork] 한/글 쪽 그림 360dpi의 16절지와 반 픽셀 바로 아래·위의 대조군.
+    assert_eq!(page_canvas_extent(45_070.0 / 75.0, 3.75, RenderProfile::Screen), 2254);
+    for (unit, expected) in [(9799.0, 122), (9800.0, 123), (9801.0, 123)] {
+        assert_eq!(page_canvas_extent(unit / 75.0, 0.75 * 1.25, RenderProfile::Screen), expected);
+    }
 }
 
 #[test]
@@ -5320,6 +5360,7 @@ fn test_paste_html_multi_paragraph() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_paste_html_table_as_control() {
     let mut doc = HwpDocument::create_empty();
     let mut document = Document::default();
@@ -5502,7 +5543,7 @@ fn test_diff1_empty_cell_nbsp() {
     // &nbsp; 만 포함된 셀이 있는 2×2 표 (셀2, 셀4는 빈 셀)
     let html = r#"<table><tr><td>내용1</td><td>&nbsp;</td></tr><tr><td>내용2</td><td>&nbsp;&nbsp;&nbsp;</td></tr></table>"#;
     let mut paragraphs = Vec::new();
-    doc.parse_table_html(&mut paragraphs, html, 42520, 0);
+    doc.parse_table_html(&mut paragraphs, html, 42520, 0, false);
 
     assert_eq!(paragraphs.len(), 1, "표 문단 1개");
     if let crate::model::control::Control::Table(ref tbl) = paragraphs[0].controls[0] {
@@ -15511,6 +15552,7 @@ fn test_save_table_1x1() {
     };
     let new_bf = BorderFill {
         raw_data: None,
+        break_cell_separate_line: false,
         attr: 0,
         borders: [solid_border, solid_border, solid_border, solid_border],
         diagonal: DiagonalLine {
@@ -17458,6 +17500,7 @@ fn test_save_pic_in_table() {
     };
     let new_bf = BorderFill {
         raw_data: None,
+        break_cell_separate_line: false,
         attr: 0,
         borders: [solid_border, solid_border, solid_border, solid_border],
         diagonal: DiagonalLine {
@@ -18097,7 +18140,7 @@ fn test_diag_clone_vs_parsed_table() {
     let mut doc_b = HwpDocument::from_bytes(&orig_data).unwrap();
     let table_html = r#"<table><tr><td style="border:1px solid black;">테스트A</td><td style="border:1px solid black;">&nbsp;</td></tr><tr><td style="border:1px solid black;">&nbsp;</td><td style="border:1px solid black;">테스트D</td></tr></table>"#;
     let mut parsed_paras = Vec::new();
-    doc_b.parse_table_html(&mut parsed_paras, table_html, 42520, 0);
+    doc_b.parse_table_html(&mut parsed_paras, table_html, 42520, 0, false);
     let parsed_para = &parsed_paras[0];
 
     // 문단 헤더 비교
@@ -18380,7 +18423,7 @@ fn test_parse_table_html_save() {
 
     // parse_table_html으로 표 문단 생성
     let mut table_paragraphs = Vec::new();
-    doc.parse_table_html(&mut table_paragraphs, table_html, 42520, 0);
+    doc.parse_table_html(&mut table_paragraphs, table_html, 42520, 0, false);
     assert_eq!(table_paragraphs.len(), 1, "표 문단 1개 생성");
 
     let table_para = &table_paragraphs[0];
@@ -19642,6 +19685,7 @@ fn test_hy002_textbox_non_tac_picture_keeps_declared_size() {
 
 /// 타스크 79: 투명선 표시 기능 — show_transparent_borders=true 시 추가 Line 노드 생성 검증
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_task79_transparent_border_lines() {
     use crate::model::style::BorderLineType;
     use crate::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -20115,6 +20159,7 @@ fn test_table_modification_empty_cell_serialization() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_task105_nested_table_path_api() {
     let data = std::fs::read("samples/inner-table-01.hwp").unwrap();
     let doc = HwpDocument::from_bytes(&data).unwrap();
@@ -21600,6 +21645,7 @@ fn test_serialize_event_log_format() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_find_next_editable_control_bookreview() {
     let data = std::fs::read("samples/basic/BookReview.hwp").expect("BookReview.hwp not found");
     let doc = HwpDocument::from_bytes(&data).unwrap();
@@ -21850,6 +21896,7 @@ fn test_task227_blank_doc_copy_paste_bug() {
 
 /// Task 228: h-pen-01.hwp 형광펜 데이터 분석
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_task228_highlight_data_analysis() {
     let data = std::fs::read("samples/h-pen-01.hwp").expect("파일 읽기 실패");
     let doc = crate::parser::parse_hwp(&data).expect("파싱 실패");
@@ -21893,6 +21940,7 @@ fn test_task228_highlight_data_analysis() {
 
 /// Task 228: 형광펜 렌더링 - 페이지 트리에 Rectangle 노드 확인
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_task228_highlight_render_tree() {
     let data = std::fs::read("samples/h-pen-01.hwp").expect("파일 읽기 실패");
     let doc = crate::DocumentCore::from_bytes(&data).expect("파싱 실패");
@@ -24035,6 +24083,7 @@ fn diag_raw_tail_dump() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn diag_memo_controls() {
     for path in &["samples/field-01.hwp", "samples/field-01-memo.hwp"] {
         let data = std::fs::read(path).expect("read");
@@ -24718,6 +24767,7 @@ fn test_reflow_linesegs_empty_document_returns_zero() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_create_blank_document_clears_previous_hwpx_validation_warnings() {
     let bytes = std::fs::read("samples/hwpx_sample2.hwpx").expect("HWPX 샘플 읽기");
     let mut doc = HwpDocument::new(&bytes).expect("HWPX 샘플 로드");
@@ -24946,6 +24996,7 @@ fn test_hml_open_metadata_reports_mixed_import_and_ir_loss() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn test_reflow_linesegs_keeps_hwpx_sample2_page_count_for_textrun_warnings() {
     let bytes = std::fs::read("samples/hwpx_sample2.hwpx").expect("HWPX 샘플 읽기");
     let mut doc = HwpDocument::new(&bytes).expect("HWPX 샘플 로드");
@@ -25579,6 +25630,7 @@ fn issue2214_flow_boundary_insert_count(label: &str) -> usize {
 /// #2214 Stage 3: scoped cache coherence는 deferred pagination geometry를 유지하면서
 /// warm tree/cursor만 최신 edit으로 복구하고, explicit flush에서만 cut/bounds를 갱신한다.
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn issue2214_scoped_cache_coherence_preserves_transient_pagination() {
     use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
@@ -25797,6 +25849,7 @@ fn issue2214_scoped_cache_coherence_preserves_transient_pagination() {
 /// #3137 Stage 3: stable cell edit가 돌려준 local x delta는 직전 absolute rect에 적용했을 때
 /// cache miss page-tree rebuild로 얻은 exact rect와 같아야 한다.
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn issue3137_focused_cell_geometry_matches_exact_rect() {
     #[derive(Debug, PartialEq, Eq)]
     struct FocusedRunSnapshot {
@@ -26293,6 +26346,7 @@ fn issue3137_focused_cell_geometry_matches_exact_rect() {
 /// #2424 Stage D: 공개 pagination을 유지한 채 한 호출당 한 fragment만 전진하고,
 /// 마지막 step에서만 full-pagination oracle과 같은 cut chain을 원자적으로 commit한다.
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn issue2424_resumable_pagination_commits_only_after_final_fragment() {
     for (label, relative) in [
         ("hwp", "samples/issue1949_giant_cell_nested_tables_perf.hwp"),
@@ -26369,6 +26423,7 @@ fn issue2424_resumable_pagination_commits_only_after_final_fragment() {
 /// #2424 리뷰 보정: line 5→4가 되는 삭제도 incomplete shadow cut을 게시하지 않고,
 /// 마지막 step에서 full-pagination oracle과 같은 continuation chain으로 돌아가야 한다.
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn issue2424_resumable_delete_commits_only_after_final_fragment() {
     for (label, relative) in [
         ("hwp", "samples/issue1949_giant_cell_nested_tables_perf.hwp"),
@@ -27303,6 +27358,7 @@ fn split_invalid_targets_rejected() {
 }
 
 #[test]
+#[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
 fn split_survives_hwpx_save_reload() {
     // create_empty 문서는 HWPX ID 맵 미등록으로 원래 export 불가(기존 한계) —
     // 실물 빈 문서를 기반으로 검증한다.

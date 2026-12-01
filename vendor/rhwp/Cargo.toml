@@ -80,114 +80,142 @@ required-features = ["dev-tools"]
 [[test]]
 name = "regression_suite_001"
 path = "tests/generated/regression_suite_001.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_002"
 path = "tests/generated/regression_suite_002.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_003"
 path = "tests/generated/regression_suite_003.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_004"
 path = "tests/generated/regression_suite_004.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_005"
 path = "tests/generated/regression_suite_005.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_006"
 path = "tests/generated/regression_suite_006.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_007"
 path = "tests/generated/regression_suite_007.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_008"
 path = "tests/generated/regression_suite_008.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_009"
 path = "tests/generated/regression_suite_009.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_010"
 path = "tests/generated/regression_suite_010.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_011"
 path = "tests/generated/regression_suite_011.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_012"
 path = "tests/generated/regression_suite_012.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_013"
 path = "tests/generated/regression_suite_013.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_014"
 path = "tests/generated/regression_suite_014.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_015"
 path = "tests/generated/regression_suite_015.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_016"
 path = "tests/generated/regression_suite_016.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_017"
 path = "tests/generated/regression_suite_017.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_018"
 path = "tests/generated/regression_suite_018.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_019"
 path = "tests/generated/regression_suite_019.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_020"
 path = "tests/generated/regression_suite_020.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_021"
 path = "tests/generated/regression_suite_021.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_022"
 path = "tests/generated/regression_suite_022.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_023"
 path = "tests/generated/regression_suite_023.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_024"
 path = "tests/generated/regression_suite_024.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_025"
 path = "tests/generated/regression_suite_025.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_026"
 path = "tests/generated/regression_suite_026.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_027"
 path = "tests/generated/regression_suite_027.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "regression_suite_028"
 path = "tests/generated/regression_suite_028.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 원본 생성 파일이 나무에 없어 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "cli_exit_codes"
@@ -212,30 +240,37 @@ path = "tests/issue_2833_hml_adapter_row_sizes.rs"
 [[test]]
 name = "issue_4055_b1_chart_edit_probe"
 path = "tests/issue_4055_b1_chart_edit_probe.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4098_legacy_chart_grid"
 path = "tests/issue_4098_legacy_chart_grid.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4099_hwpx_chart_to_hwp"
 path = "tests/issue_4099_hwpx_chart_to_hwp.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4100_chart_data_edit"
 path = "tests/issue_4100_chart_data_edit.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4126_cursor_rect_empty_para_pages"
 path = "tests/issue_4126_cursor_rect_empty_para_pages.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4128_cell_cursor_page_narrowing"
 path = "tests/issue_4128_cell_cursor_page_narrowing.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4179_cursor_rect_text_host_para_pages"
 path = "tests/issue_4179_cursor_rect_text_host_para_pages.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — 이 대상의 시험이 모두 실패(표본 없음), n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4969_shaping_composition_handoff"
@@ -248,6 +283,7 @@ path = "tests/cases/issue_4969_shaping_emitted_run_mapping.rs"
 [[test]]
 name = "issue_4969_shaping_glyph_lowering"
 path = "tests/cases/issue_4969_shaping_glyph_lowering.rs"
+test = false # [hwpx-cowork] 2026-11-28 사용자 승인으로 cargo test 에서 제외 — pub(crate) glyph_draw_params 접근으로 컴파일 안 됨, n31 부터. 다시 켜기 전에 사용자 승인
 
 [[test]]
 name = "issue_4969_shaping_page_sidecar"

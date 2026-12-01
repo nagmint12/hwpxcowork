@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { safeNext, appDestination } from '../web/onboarding-model.js';
 
 const source = fs.readFileSync(new URL('../web/intro.js', import.meta.url), 'utf8');
 function visit(href, values = new Map(), blocked = false) {
@@ -45,12 +46,14 @@ test('기존 로그인 토큰과 명시적 영상 생략은 바로 앱을 열고
 
 function playIntro(folder, search) {
   const html = fs.readFileSync(new URL(`../web/${folder}/index.html`, import.meta.url), 'utf8');
-  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/import \{ mount \} from '\.\/player\.js';/, '');
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1]
+    .replace("import { mount } from './player.js';", '')
+    .replace("import { safeNext, appDestination } from '../onboarding-model.js';", '');
   const redirects = []; const timers = []; const events = {};
   let options;
   vm.runInNewContext(script, {
-    URL, URLSearchParams, console, performance: { now: () => 0 },
-    location: { origin: 'https://example.test', search, replace: url => redirects.push(url) },
+    URL, URLSearchParams, safeNext, appDestination, console, performance: { now: () => 0 },
+    location: { origin: 'https://example.test', href: `https://example.test/${folder}/${search}`, search, replace: url => redirects.push(url) },
     window: { self: 1, top: 1 },
     document: { getElementById: () => ({}), querySelector: () => ({ addEventListener: (type, fn) => { events[type] = fn; } }) },
     addEventListener: (type, fn) => { events[type] = fn; },

@@ -478,7 +478,7 @@
           "args": {
             "proposals": [
               {
-                "ref": "@para:Cohen J.",
+                "ref": "@para:Statistical power analysis for the behavioral sciences",
                 "find": "Cohen J. 1988. Statistical power analysis for the behavioral sciences, 2nd ed. Lawrence Erlbaum Associates.",
                 "occurrence": 1,
                 "type": "format",
@@ -598,7 +598,7 @@
                 "reason": "APA 7판 참고문헌의 내어쓰기와 두 줄 간격을 적용함."
               },
               {
-                "ref": "@para:Cohen J.",
+                "ref": "@para:Statistical power analysis for the behavioral sciences",
                 "find": "Statistical power analysis for the behavioral sciences",
                 "occurrence": 1,
                 "type": "format",
@@ -667,14 +667,14 @@
                 "reason": "참고문헌과 저자 표기를 일치시키고 두 저자의 괄호형 인용에 &를 사용함."
               },
               {
-                "ref": "@para:Cohen J.",
+                "ref": "@para:Statistical power analysis for the behavioral sciences",
                 "find": "Cohen J. 1988.",
                 "occurrence": 1,
                 "replace": "Cohen, J. (1988).",
                 "reason": "저자 성과 이니셜 사이에 쉼표를 넣고 발행연도를 괄호로 표시함."
               },
               {
-                "ref": "@para:Cohen J.",
+                "ref": "@para:Statistical power analysis for the behavioral sciences",
                 "find": ", 2nd ed.",
                 "occurrence": 1,
                 "replace": " (2nd ed.).",
@@ -796,7 +796,7 @@
           "name": "add_memo",
           "args": {
             "ref": "@para:참고문헌",
-            "text": "참고문헌의 배열 순서는 추가 정리가 필요함. 영문 문헌은 첫 저자의 성을 기준으로 Barnett → Cohen → Cox → Rosenbaum 순으로 옮겨야 함. 국문·영문 문헌을 나누어 배열할지는 제출처 지침을 확인하고, 국문 문헌은 기관명 기준으로 교무처 → 대학정책팀 순으로 배열하기 바람. 이번 제안에는 문단 이동을 포함하지 않았음."
+            "text": "참고문헌 순서를 점검하세요. 영문 문헌은 Barnett → Cohen → Cox → Rosenbaum, 국문 문헌은 교무처 → 대학정책팀 순입니다."
           }
         },
         {
@@ -810,7 +810,7 @@
           "name": "add_memo",
           "args": {
             "ref": "@para:Cox, D. ",
-            "text": "학술지 논문 3편의 DOI가 원문 자료에 없어 임의로 추가하지 않았음. Cox(1972), Rosenbaum과 Rubin(1983), Barnett 등(2005)의 출판사 서지정보에서 DOI를 확인한 뒤, 존재하는 경우 각 항목 끝에 https://doi.org/ 형식으로 추가하기 바람."
+            "text": "학술지 논문의 DOI는 출판사 서지정보와 대조하고, 각 항목 끝에 https://doi.org/ 형식으로 적었는지 확인하세요."
           }
         }
       ]
@@ -1899,7 +1899,7 @@
           "args": {
             "after_ref": "@after:1>>@tablepara:재수강 학년도·학기 유형별 재수강 건수",
             "caption": "재수강 이유(복수 응답)",
-            "width_mm": 140,
+            "width_mm": 131,
             "chart": {
               "type": "hbar",
               "categories": [

@@ -41,7 +41,8 @@ impl TypesetEngine {
             )
             || !input.prepared.source_next_positive_rewind
             || !input.prepared.table_footnotes.is_empty()
-            || st.current_footnote_height > 0.0
+            // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`) — 이 파일의 다른 자리도 같다.
+            || st.note_share_px() > 0.0
             || !table.cells.iter().all(|cell| {
                 cell.row_span == 1
                     && !cell.dirty_flag
@@ -152,7 +153,7 @@ impl TypesetEngine {
             || !is_para_topbottom_float(&table.common)
             || table.common.allow_overlap
             || !table.common.flow_with_text
-            || table.common.vert_align != VertAlign::Top
+            || table.common.layout_vert_align() != VertAlign::Top
             // 아래 캡션은 마지막 조각의 종료 공간이며 문단 앵커를 바꾸지 않는다.
             // 위·옆 캡션은 별도 시작 프레임이 필요하므로 이 조회에서 인증하지 않는다.
             || table.caption.as_ref().is_some_and(|caption| {

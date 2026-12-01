@@ -23,6 +23,44 @@ pub(super) fn label(number: &AutoNumber) -> String {
     text
 }
 
+/// [hwpx-cowork] 2026-12-01 줄 시작 2: 결과 글이 빈 상호 참조 필드의 표시 글(`Field::layout_crossref_display` — 대상 표 번호)을
+/// 필드 끝 자리(뒤 글자 앞)에 끼워 넣은 표시 런으로 그린다. 모델 글·글자 축은 그대로다. 줄 채우기 폭은
+/// `inline_control_flow::push_crossref_display_controls` 가 같은 글·같은 글자 모양으로 넣는다. 근거는
+/// `parser::auto_numbers::resolve_crossref_displays`.
+pub(super) fn inject_crossref_display_text(composed: &mut ComposedParagraph, para: &Paragraph) {
+    for range in &para.field_ranges {
+        let Some(Control::Field(field)) = para.controls.get(range.control_idx) else {
+            continue;
+        };
+        let Some(text) = field.layout_crossref_display.as_ref() else {
+            continue;
+        };
+        if range.start_char_idx != range.end_char_idx {
+            continue;
+        }
+        let position = range.end_char_idx;
+        let utf16 = para
+            .char_offsets
+            .get(position)
+            .copied()
+            .unwrap_or_else(|| para.char_offsets.last().map_or(0, |o| o + 1));
+        let style = super::find_active_char_shape(&para.char_shapes, utf16);
+        let run = ComposedTextRun {
+            text: text.clone(),
+            char_style_id: style,
+            inserted_control_text: true,
+            space_metric: SpaceMetric::Stored,
+            regenerated_font_metrics: super::text_metric_origin::regenerated_row(para, 0),
+            literal_figure_space: false,
+            literal_soft_hyphen: false,
+            ..Default::default()
+        };
+        for run in super::split_runs_by_lang(vec![run]) {
+            insert_control_text_run(composed, position, run);
+        }
+    }
+}
+
 // Extended control의 원문 placeholder 한 scalar를 표시 문자열로 투영한다.
 // 원문 길이와 뒤 글자·TAC의 source 위치는 바뀌지 않는다.
 fn project_placeholder(

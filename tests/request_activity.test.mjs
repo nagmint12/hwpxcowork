@@ -24,7 +24,7 @@ test('activityItem: 도구 호출 → 줄 글(개수·범위만), 실패는 오�
   assert.equal(activityItem('add_memo', { text: '의견 글', reply_to: 'memo3' }).label, '답글');
   assert.deepEqual(activityItem('add_memo', { text: '문서에 있던 글' }, { text: '오류(NO_REF): 문단 주소가 필요합니다 — 문서에 있던 글', isError: true }), { tool: 'add_memo', label: '의견 남김 — 안 됨(NO_REF)', ok: false });
   for (const item of [activityItem('search_document', { query: '비밀 검색어' }, { value: [] }), activityItem('add_memo', { text: '문서에 있던 글' }, { text: '오류(X): 문서에 있던 글', isError: true })]) assert.ok(!/비밀|문서에 있던/.test(item.label), '줄 글에 검색어·문서 글 없음');
-  for (const skip of ['get_request', 'list_requests', 'list_documents', 'claim_orchestration_task', 'get_change_request']) { assert.equal(isActivityTool(skip), false); assert.equal(activityItem(skip, {}), null); }
+  for (const skip of ['get_request', 'list_requests', 'list_documents', 'get_change_request']) { assert.equal(isActivityTool(skip), false); assert.equal(activityItem(skip, {}), null); }
   for (const keep of ['start_request', 'claim_next_request', 'read_document', 'propose_changes', 'add_memo', 'complete_request', 'propose_toc_update', 'preview_figure']) assert.equal(isActivityTool(keep), true);
 });
 

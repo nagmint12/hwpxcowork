@@ -292,7 +292,7 @@ impl TypesetEngine {
                     mt.and_then(|mt| match table.page_break {
                         crate::model::table::TablePageBreak::None => None,
                         // [hwpx-cowork] 2026-11-04 값 1 의 단위는 첫 행 전체다. 칸 첫 내용이 글자처럼 중첩 표면 측정 행 높이가 그
-                        // 표 행으로 나뉘어(#1073) 작게 잡히므로 그 표 줄 + 위·아래 안 여백으로 바닥을 둔다(exp3 tac_r2_outerTABLE).
+                        // 표 행으로 나뉘어 작게 잡히므로 그 표 줄 + 위·아래 안 여백으로 바닥을 둔다(exp3 tac_r2_outerTABLE).
                         crate::model::table::TablePageBreak::CellBreak => mt.row_heights.first().copied().map(|row| {
                             mt.cells
                                 .iter()
@@ -361,7 +361,7 @@ impl TypesetEngine {
                 table.common.vert_rel_to,
                 crate::model::shape::VertRelTo::Para
             )
-            && matches!(table.common.vert_align, crate::model::shape::VertAlign::Top)
+            && matches!(table.common.layout_vert_align(), crate::model::shape::VertAlign::Top)
             && table.caption.is_none()
             && ft.table_footnotes.is_empty()
             && !self.render_normalization.table_text_reflowed(table)
@@ -485,7 +485,8 @@ impl TypesetEngine {
                     crate::model::table::TablePageBreak::RowBreak
                 )
                 && ft.table_footnotes.is_empty()
-                && st.current_footnote_height > 0.0
+                // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`) — 이 파일의 다른 자리도 같다.
+                && st.note_share_px() > 0.0
                 && (rowbreak_table_has_internal_saved_vpos_reset(table)
                     || (!st.profile.session_edited()
                         && !self.render_normalization.table_text_reflowed(table)
@@ -514,7 +515,7 @@ impl TypesetEngine {
                 && table.col_count == 1
                 && table.cells.len() == 1
                 && ft.table_footnotes.is_empty()
-                && st.current_footnote_height > 0.0
+                && st.note_share_px() > 0.0
                 && st.current_height + table_total
                     <= (st.base_available_height() - total_footnote - st.current_zone_y_offset)
                         .max(0.0)
@@ -549,7 +550,7 @@ impl TypesetEngine {
                 )
                 && table.row_count > 1
                 && ft.table_footnotes.is_empty()
-                && st.current_footnote_height > 0.0
+                && st.note_share_px() > 0.0
                 && st.current_height >= st.base_available_height() * 0.5
                 && table.cells.iter().all(|cell| cell.row_span == 1)
                 && next_rewinds_after_table;
@@ -557,7 +558,7 @@ impl TypesetEngine {
         // 표가 새 각주를 추가하지 않으면 같은 물리 경계를 통째 fit과 행 스캔이
         // 소비한다. 고정 안전 여유를 다시 빼서 마지막 행을 이월하지 않는다.
         let uses_reserved_footnote_boundary =
-            ft.table_footnote_count == 0 && st.current_footnote_height > 0.0;
+            ft.table_footnote_count == 0 && st.note_share_px() > 0.0;
         let mut available =
             (st.base_available_height() - total_footnote - st.current_zone_y_offset).max(0.0);
         // [hwpx-cowork] 저장 줄 없는 host(표 + 줄 바꿈 + 글)의 행 단위 표는 표 끝(아래 바깥 여백 포함)이 본문 끝보다 1pt(100HU)
@@ -712,6 +713,7 @@ impl TypesetEngine {
                         fmt,
                         para_start_height,
                         0.0,
+                        ft.effective_height,
                         is_first_placed,
                         is_last_placed,
                         ft.strict_following_plain_text_fit,
@@ -995,6 +997,7 @@ impl TypesetEngine {
                     fmt,
                     para_start_height,
                     0.0,
+                    ft.effective_height,
                     is_first_placed,
                     is_last_placed,
                     ft.strict_following_plain_text_fit,
@@ -1221,7 +1224,7 @@ impl TypesetEngine {
             && ft.table_footnotes.is_empty()
             && table.caption.is_none()
             && table.common.flow_with_text
-            && table.common.vert_align == crate::model::shape::VertAlign::Top
+            && table.common.layout_vert_align() == crate::model::shape::VertAlign::Top
             && table.outer_margin_top >= 0
             && table.outer_margin_bottom >= 0
             && !table.common.allow_overlap
@@ -1263,6 +1266,7 @@ impl TypesetEngine {
                         fmt,
                         frame.anchor_y,
                         frame.occupied_bottom - st.current_height,
+                        ft.effective_height,
                         is_first_placed,
                         is_last_placed,
                         ft.strict_following_plain_text_fit,
@@ -1511,7 +1515,7 @@ impl TypesetEngine {
                     && table.col_count == 1
                     && table.cells.len() == 1
                     && ft.table_footnotes.is_empty()
-                    && st.current_footnote_height > 0.0
+                    && st.note_share_px() > 0.0
                     && has_internal_saved_vpos_reset
                     && next_rewinds_after_table
                     && saved_span.is_some_and(|(_anchor_px, top_px, bottom_px)| {
@@ -1546,7 +1550,7 @@ impl TypesetEngine {
                     && !para_has_visible_text(para)
                     && table.row_count > 1
                     && ft.table_footnotes.is_empty()
-                    && st.current_footnote_height <= 0.5
+                    && st.note_share_px() <= 0.5
                     && declared_overflows_current
                     && !saved_object_bottom_fits_current
                     && has_internal_saved_vpos_reset
@@ -1600,7 +1604,7 @@ impl TypesetEngine {
                     && table.col_count == 1
                     && table.cells.len() == 1
                     && ft.table_footnotes.len() >= 2
-                    && st.current_footnote_height <= 0.5
+                    && st.note_share_px() <= 0.5
                     && table_total > declared_total * SINGLE_ROW_DECLARED_TRUST_MAX_RATIO
                     && st.current_height > 0.5
                     && st.current_height + declared_total
@@ -1881,6 +1885,30 @@ impl TypesetEngine {
                     && placement.stored_successor_line_origin == Some(placement.occupied_bottom)
             });
         if complete_source_frame_restarts_page || precedes_reserved_table_flow {
+            // [hwpx-cowork] 2026-11-27 R8T12: 저장 줄 하나뿐인 빈 앵커 + 세로 오프셋 > 0 위아래 표가 통째로 다음 쪽으로 넘어가도
+            //
+            // 개체와 따로다. 한/글 2022 r8fix ob-pageend(생성본·재저장본 같음): 앵커 줄 6쪽 63280, 표 7쪽 y 0,
+            // 뒤 글 7쪽 8000. 생성본은 이미 그렇고(앵커 줄을 먼저 내는 갈래), 재저장본은 이 저장 프레임 갈래가 앵커까지 넘겼다.
+            let stored_empty_anchor_stays = !para_has_non_whitespace_text(para)
+                && para.line_segs.len() == 1
+                && matches!(para.controls.as_slice(), [Control::Table(_)])
+                && !table.common.treat_as_char
+                && is_para_topbottom_float(&table.common)
+                && (table.common.vertical_offset as i32) > 0
+                && !st.pre_emitted_host_paras.contains(&para_idx)
+                && !fmt.line_heights.is_empty()
+                && st.current_height + fmt.line_heights[0] <= st.available_height();
+            if stored_empty_anchor_stays {
+                let host_h = fmt.line_advances_sum(0..fmt.line_heights.len());
+                st.append_item(PageItem::PartialParagraph {
+                    para_index: para_idx,
+                    start_line: 0,
+                    end_line: fmt.line_heights.len(),
+                });
+                let trailing = fmt.line_spacings.last().copied().unwrap_or(0.0).max(0.0);
+                st.record_pre_emitted_host_height(para_idx, host_h, host_h - trailing);
+                st.mark_pre_emitted_host(para_idx);
+            }
             st.advance_column_or_new_page();
             original_control_frame = self.query_original_control_table_frame(
                 st,
@@ -1962,7 +1990,8 @@ impl TypesetEngine {
         } else if let Some((source_top, source_bottom)) = saved_table_source_frame {
             source_bottom - source_top
         } else if is_para_topbottom_float(&table.common)
-            && (para_has_non_whitespace_text(para)
+            // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+            && (crate::renderer::float_placement::para_float_host_has_text(para)
                 || coanchored_visible_float
                 || hwpx_noninline_tac_measured_fit)
         {
@@ -2094,7 +2123,7 @@ impl TypesetEngine {
                 if host.controls.iter().any(|control| {
                     matches!(control, Control::Table(table)
                         if is_para_topbottom_float(&table.common)
-                            && table.common.vert_align == crate::model::shape::VertAlign::Top
+                            && table.common.layout_vert_align() == crate::model::shape::VertAlign::Top
                             && signed_hwpunit(table.common.vertical_offset) >= 0
                             && room < i64::from(table.common.height))
                 }) {
@@ -2121,7 +2150,8 @@ impl TypesetEngine {
         let source_text_origin = source_host_origin.filter(|_| {
             fmt.computed_host_lines.is_none() && fmt.line_heights.len() == para.line_segs.len()
         });
-        let unconstrained_host_placement = para_has_non_whitespace_text(para)
+        // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+        let unconstrained_host_placement = crate::renderer::float_placement::para_float_host_has_text(para)
             .then(|| {
                 let para_text_origin = placement_para_start_height
                     + if placement_para_start_height > 0.0 {
@@ -2309,8 +2339,17 @@ impl TypesetEngine {
             });
         // 저장 줄 없는 문단과 계산 줄은 같은 format 결과를 소비한다. 뒤의
         // 저장 호스트 복원 경로가 계산한 빈 줄 높이를 덮어쓰지 않게 한다.
+        // [hwpx-cowork] 2026-11-26 R8fix-2: 저장 줄 빈 앵커 + 오프셋 > 0 위아래 표도 같은 프레임. 2026-11-27 개체 조각 3: 저장 사다리와
+        // 흐름이 같은지로 가르지 않는다(원점 = 흐름 — `computed_host_frame::resolve_stored_offset_host`).
         let unconstrained_host_placement =
             super::computed_host_frame::resolve(input, placement_para_start_height, self.dpi)
+                .or_else(|| {
+                    super::computed_host_frame::resolve_stored_offset_host(
+                        input,
+                        placement_para_start_height,
+                        self.dpi,
+                    )
+                })
                 .or(unconstrained_host_placement);
         let unconstrained_host_placement = unconstrained_host_placement
             .or_else(|| {
@@ -2515,6 +2554,7 @@ impl TypesetEngine {
                 para,
                 table,
                 ctrl_idx,
+                placement_para_start_height,
                 text_origin,
                 lines,
                 ft.effective_height,
@@ -2673,7 +2713,13 @@ impl TypesetEngine {
             && st.current_height + (table_total - host_spacing_total).max(0.0)
                 > available + below_body_slack + 0.5;
         let stored_cell_frames_require_split =
-            self.stored_cell_page_frames_require_split(table, styles);
+            self.stored_cell_page_frames_require_split(table, styles)
+                // [hwpx-cowork]. 4행 표도 첫 조각 기록을 표 전체 높이로 소비하지 않는다.
+                || (total_footnote <= 0.0 && mt.is_some_and(|measured| {
+                    paragraphs_all.get(para_idx + 1).is_some_and(|next| {
+                        self.stored_terminal_row_band(st, para, next, table, &measured.row_heights).is_some()
+                    })
+                }));
         let legacy_whole_fits = !painted_rowbreak_exceeds_paper
             && !stored_cell_frames_require_split
             && (st.current_height + whole_fit_table_total <= available
@@ -2700,7 +2746,7 @@ impl TypesetEngine {
                     + self.dpi / 7200.0
             && legacy_whole_fits
             && ft.table_footnotes.is_empty()
-            && st.current_footnote_height <= 0.0
+            && st.note_share_px() <= 0.0
             && !self.render_normalization.table_text_reflowed(table)
         {
             available + below_body_slack
@@ -2880,7 +2926,9 @@ impl TypesetEngine {
                 st.current_height + whole_fit_table_total,
                 |p| p.occupied_bottom,
             ) > available
-                - crate::renderer::float_placement::synthetic_rowbreak_row_guard_px(self.dpi);
+                // [hwpx-cowork]. 한/글 2022 마지막 줄도 아래 여백 141HU에서
+                // 1242HU는 이월, 1243HU는 수용한다. 조각의 내용 예산과 같다.
+                - crate::renderer::float_placement::rowbreak_content_guard_px(table, self.dpi);
         if split_host_fragment.is_none()
             && !stored_cell_frames_require_split
             && !page_end_guard_rejects_whole
@@ -2895,7 +2943,7 @@ impl TypesetEngine {
                     || (p.flow == crate::renderer::float_placement::ParagraphFloatFlow::EmptyHost
                         && matches!(table.layout_page_break(), crate::model::table::TablePageBreak::None)
                         && ft.table_footnotes.is_empty()
-                        && st.current_footnote_height <= 0.0
+                        && st.note_share_px() <= 0.0
                         && p.table_top + ft.effective_height <= available + below_body_slack)
                     })))
         {
@@ -2915,6 +2963,16 @@ impl TypesetEngine {
                 ft.host_spacing.after - ft.host_spacing.after_for_fit
             } else {
                 0.0
+            };
+            // [hwpx-cowork] 2026-12-01 ③ T-tb-margin (줄·틀 담당이 (B) 영역 파일을 고침 — 지휘 승인): 글 없는 host 표의 아래 바깥 여백은
+            // typeset 끝 갈래(`synthetic_rowbreak_terminal_margin_px`, README 44)가 흐름에 더한다 — 그 갈래가 받을 표면 여기서는 넘기지 않는다
+            // (같은 아래 여백이 두 번 들던 것: 한/글 2022 줄 기록 mwoip342183149 구역 3 문단 729 → 730 = 283 + 5891 + 283, 엔진 +283).
+            let flow_tail_to_place = if crate::renderer::float_placement::synthetic_rowbreak_terminal_margin_owned(
+                para, table, ctrl_idx, self.dpi,
+            ) {
+                0.0
+            } else {
+                unreserved_flow_tail
             };
             // [#3674 진단] fit 분기 발동 사유 — 동작 불변.
             if std::env::var("RHWP_DIAG_SPLITSCAN").is_ok() {
@@ -2936,7 +2994,8 @@ impl TypesetEngine {
                 table,
                 fmt,
                 placement_para_start_height,
-                whole_placement_height + unreserved_flow_tail,
+                whole_placement_height + flow_tail_to_place,
+                ft.effective_height,
                 is_first_placed,
                 is_last_placed,
                 ft.strict_following_plain_text_fit,
@@ -2970,6 +3029,7 @@ impl TypesetEngine {
                 fmt,
                 para_start_height,
                 table_total,
+                ft.effective_height,
                 is_first_placed,
                 is_last_placed,
                 ft.strict_following_plain_text_fit,
@@ -3056,6 +3116,7 @@ impl TypesetEngine {
                 fmt,
                 para_start_height,
                 table_total,
+                ft.effective_height,
                 is_first_placed,
                 is_last_placed,
                 ft.strict_following_plain_text_fit,
@@ -3094,6 +3155,7 @@ impl TypesetEngine {
                 fmt,
                 para_start_height,
                 table_total,
+                ft.effective_height,
                 is_first_placed,
                 is_last_placed,
                 ft.strict_following_plain_text_fit,
@@ -3129,7 +3191,7 @@ impl TypesetEngine {
 }
 
 /// [hwpx-cowork] 2026-11-04 칸 (row, col) 의 첫 문단이 글 없이 글자처럼 취급한 2행 이상 중첩 표 하나만 품으면 그 표 줄의
-/// 높이(px, 바깥 여백 포함). 그 줄은 한 글자처럼 자를 수 없다 — 한/글 2022 실측(scratch/fix-cellsplit/exp3). 측정(#1073)은
+/// 높이(px, 바깥 여백 포함). 그 줄은 한 글자처럼 자를 수 없다 — 한/글 2022 실측(scratch/fix-cellsplit/exp3). 측정은
 /// 이런 칸을 안쪽 표 행으로 나눠 첫 줄만 단위로 보므로, 첫 나눔 단위를 잴 때 이것으로 바로잡는다.
 fn first_tac_nested_table_line_px(
     table: &crate::model::table::Table,

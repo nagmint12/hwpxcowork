@@ -7,8 +7,10 @@ export const WORKER_PACKAGE_PREFIX = 'hwpx-ai-worker/';
 export const WORKER_PACKAGE_FILES = Object.freeze([
   'server/worker.js', 'server/ai.js', 'server/codex-ai.js', 'server/codex-mcp.js', 'server/claude-cli-ai.js', 'server/google-cli-ai.js', 'server/aimock.js', 'server/bridge.js', 'server/format-schema.js', 'server/table-schema.js', 'scripts/ai-worker.mjs',
   'server/api-mcp-tools.js', 'server/api-responses-agent.js', 'server/api-messages-agent.js', 'server/api-gemini-agent.js', 'server/api-tool-loop.js', 'server/tool-profiles.js', 'server/image-integrity.js', 'engine/picture.js', 'engine/xmlscan.js', 'engine/table-edit.js', 'engine/errors.js',
+  'engine/caption-place.js',   // engine/table-edit.js 가 불러온다(2026-11-27 캡션 자리) — 빠져 있어 풀어 놓은 실행기가 시작하지 못했다(2026-12-01 넣음)
   'server/editor-instructions.js', 'server/lean.js', 'server/edit-usage.js', 'server/codex-model-selection.js', 'server/ai-debug.js', 'server/desktop-pipe.js',
-  'server/orchestration-worker.js', 'scripts/orchestration-worker.mjs', 'docs/MULTI_AGENT_ORCHESTRATION.md',
+  'server/office-agent-prompt.js',   // office(GenOffice) 요청의 모델 지침·첫 입력(codex-ai·claude-cli-ai 가 불러온다 — 2026-12-01)
+  'server/api-messages-stream.js',   // Claude Messages API 스트리밍 응답 조립(ai.js 가 불러온다 — 2026-12-01)
   'scripts/codex-agent.mjs', 'scripts/ai-debug.mjs', 'agent/.claude/ai-debug-hook.mjs', 'server/edit-workflow-runner.js',
 ]);
 const DEPENDENCIES = ['@modelcontextprotocol/sdk', 'zod'];   // Claude API 는 SDK 없이 fetch(api-messages-agent)
@@ -48,13 +50,6 @@ const README = [
   '개인 PC와 실행기가 켜져 있어야 하며, HWPX의 새 요청은 자동 또는 대기열로 보냅니다. ChatGPT 웹 대화창을 자동으로 조작하는 기능은 아닙니다. Codex와 API는 요청 전문·전체 문서 문맥·서식 목록을 읽고 MCP 편집 도구로 복합 작업을 수행합니다. 실제로 저장한 문단·표·그림·차례와 결과 파일을 확인한 뒤 완료합니다. 그림 원본은 download_attachment_file로 받고 결과를 upload_result_file로 올린 뒤 실행기가 propose_figure로 제안합니다. 모델이 임의로 제안을 승인하지 않으며 기존 자동 반영 설정은 그대로 적용됩니다.', '',
   '사용자 토큰은 중앙 문서 서버의 로그인 수단이고, API 키는 AI 제공자의 별도 인증 수단입니다. 각자 본인 값을 사용하고 ZIP·설정 파일·공유 URL에 넣지 마세요. 개인 API 사용료가 발생하며 ChatGPT·Claude·Gemini 웹 구독과 별도입니다. 문서·첨부 자료는 선택한 AI API로 전달됩니다.', '',
   '연결이 안 되면 중앙 서버 주소·본인 토큰·모델 ID·API 키와 서버가 최신 버전인지 확인합니다. 이 실행기에는 중앙 서버 설정이나 실제 문서가 들어 있지 않습니다.', '',
-  '## 멀티에이전트 문서 개선', '',
-  '웹 문서함의 **AI 협업**에서 내 지휘자와 작업자를 설정하고 문서 개선 작업을 시작합니다. 각 실행기의 agent-id를 프로필 ID에 맞추어 별도 터미널에서 실행합니다. 지휘자는 계획·통합을 수행하고 작업자는 초안·검토를 맡습니다.', '',
-  '```powershell',
-  'npm run orchestrator -- --agent-id codex --provider codex',
-  'npm run orchestrator -- --agent-id api-worker --provider openai --gateway baze --model "사용-가능한-모델-ID"',
-  '```', '',
-  'Claude Code는 MCP 채널에서 claim_orchestration_task로 참여할 수 있습니다. 자동 개선은 설정한 회차·시간·작업 수 한도 안에서 진행하고 마지막 결과를 기존 문서 제안으로 저장합니다. 자세한 설정과 복구 방법은 docs/MULTI_AGENT_ORCHESTRATION.md를 확인하세요.', '',
 ].join('\n');
 
 /** 지정된 코드 파일과 최소 manifest만 담은 ZIP 바이트. 파일 목록을 확장할 때 의존 관계를 함께 검토한다. */
@@ -77,7 +72,7 @@ export async function createWorkerPackage(root) {
   const manifest = {
     name: 'hwpx-ai-worker', version: rootPackage.version, private: true, type: 'module',
     description: '중앙 HWPX 서버의 내 검토 요청을 ChatGPT·Claude 구독 로그인 또는 개인 API로 자동 처리하는 실행기',
-    engines: { node: '>=22' }, scripts: { worker: 'node scripts/ai-worker.mjs', orchestrator: 'node scripts/orchestration-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs' }, dependencies,
+    engines: { node: '>=22' }, scripts: { worker: 'node scripts/ai-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs' }, dependencies,
   };
   const zip = new JSZip();
   const options = { date: ZIP_DATE, createFolders: true };

@@ -226,6 +226,27 @@ export class HwpDocument {
         }
     }
     /**
+     * @param {number} s
+     * @param {number} p
+     * @param {number} c
+     * @param {string} cells
+     * @param {string} props
+     * @param {number} page
+     * @param {boolean | null} [paragraph]
+     * @returns {BodyRangeFormatHistory}
+     */
+    applyCellRangeFormat(s, p, c, cells, props, page, paragraph) {
+        const ptr0 = passStringToWasm0(cells, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(props, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_applyCellRangeFormat(this.__wbg_ptr, s, p, c, ptr0, len0, ptr1, len1, page, isLikeNone(paragraph) ? 0xFFFFFF : paragraph ? 1 : 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return BodyRangeFormatHistory.__wrap(ret[0]);
+    }
+    /**
      * 스타일을 적용한다 (셀 내 문단).
      * @param {number} sec_idx
      * @param {number} parent_para_idx
@@ -4211,6 +4232,30 @@ export class HwpDocument {
         }
     }
     /**
+     * 표 셀의 행/열/병합 정보를 반환한다.
+     *
+     * 반환: JSON `{"row":N,"col":N,"rowSpan":N,"colSpan":N}`
+     * [hwpx-cowork] 2026-11-28 셀 블록 범위(행·열 양 끝 포함) 안의 칸 — `[칸 번호, 행, 열]` 을 이어 붙인 배열 하나.
+     * 편집기가 셀 블록을 칸마다 `getCellInfo` 로 훑던 것(126,000칸 표 약 50ms)을 한 번에 준다.
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {number} control_idx
+     * @param {number} start_row
+     * @param {number} start_col
+     * @param {number} end_row
+     * @param {number} end_col
+     * @returns {Uint32Array}
+     */
+    getCellBlockCells(section_idx, parent_para_idx, control_idx, start_row, start_col, end_row, end_col) {
+        const ret = wasm.hwpdocument_getCellBlockCells(this.__wbg_ptr, section_idx, parent_para_idx, control_idx, start_row, start_col, end_row, end_col);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * 셀 내부 문단의 글자 속성을 조회한다.
      * @param {number} sec_idx
      * @param {number} parent_para_idx
@@ -4266,9 +4311,6 @@ export class HwpDocument {
         }
     }
     /**
-     * 표 셀의 행/열/병합 정보를 반환한다.
-     *
-     * 반환: JSON `{"row":N,"col":N,"rowSpan":N,"colSpan":N}`
      * @param {number} section_idx
      * @param {number} parent_para_idx
      * @param {number} control_idx
@@ -6391,19 +6433,26 @@ export class HwpDocument {
     }
     /**
      * [hwpx-cowork] 쪽 나눔 결정 기록 — 모든 구역을 다시 쪽 나눔하면서 흐름 높이를 바꾼 자리(엔진 소스 `파일:줄`)·
-     * 쪽을 넘긴 자리·쪽에 넣은 항목을 차례대로 돌려준다(`renderer::layout_trace_log`). 결과 쪽 나눔은 평소와 같다.
+     * 쪽을 넘긴 자리·쪽에 넣은 항목을 차례대로 돌려준다. 조판과 그리기 계측은 별도 상태에서 실행한다.
+     * @param {boolean | null} [include_render]
      * @returns {string}
      */
-    getLayoutDecisions() {
-        let deferred1_0;
-        let deferred1_1;
+    getLayoutDecisions(include_render) {
+        let deferred2_0;
+        let deferred2_1;
         try {
-            const ret = wasm.hwpdocument_getLayoutDecisions(this.__wbg_ptr);
-            deferred1_0 = ret[0];
-            deferred1_1 = ret[1];
-            return getStringFromWasm0(ret[0], ret[1]);
+            const ret = wasm.hwpdocument_getLayoutDecisions(this.__wbg_ptr, isLikeNone(include_render) ? 0xFFFFFF : include_render ? 1 : 0);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
         } finally {
-            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -8662,6 +8711,36 @@ export class HwpDocument {
         return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
     }
     /**
+     * 모델 열 경계 끌기의 부호 있는 최소·최대 이동량(HU). 문서는 바꾸지 않는다.
+     * @param {number} section_idx
+     * @param {number} parent_para_idx
+     * @param {string} cell_path_json
+     * @param {string} json
+     * @returns {string}
+     */
+    getTableColumnDragLimits(section_idx, parent_para_idx, cell_path_json, json) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const ptr0 = passStringToWasm0(cell_path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_getTableColumnDragLimits(this.__wbg_ptr, section_idx, parent_para_idx, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
      * 표의 행/열/셀 수를 반환한다.
      *
      * 반환: JSON `{"rowCount":N,"colCount":N,"cellCount":N}`
@@ -9276,6 +9355,23 @@ export class HwpDocument {
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * [hwpx-cowork] 2026-11-23 한/글 클립보드 문서모델(hwpjson) → HWPX 조각 바이트
+     * (`pasteDocumentFragment` 로 넣는다 — Hwp Native·웹 조각과 같은 경로).
+     * @param {string} json
+     * @returns {Uint8Array}
+     */
+    hwpJsonToHwpx(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_hwpJsonToHwpx(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
     }
     /**
      * Import from a distinct, read-only document handle; no source bytes in JSON.
@@ -10780,6 +10876,22 @@ export class HwpDocument {
         return ret !== 0;
     }
     /**
+     * [hwpx-cowork] 2026-11-29 마지막 문서 열기의 단계별 ms(진단용): parse·prepare·repair·compose·paginate(normalize·table_open).
+     * @returns {string}
+     */
+    static lastOpenProfile() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_lastOpenProfile();
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * [hwpx-cowork] 조판 중간 결과 기억의 상태(시험·진단용):
      * `{"paragraphFormat":{entries,bytes,hits,misses,uncached,unstored,passes,environmentChanges,evictions,verifyChecks,verifyMismatches,firstMismatch},"storedRows":{…}}`.
      * hits = 내용·폭·조판 문맥이 같아 다시 계산하지 않은 횟수(문서를 연 뒤 누적).
@@ -12034,6 +12146,24 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔 배치 기록(object_size_position 기록) ↔ 그리기 자리 대조 통계(시험·진단용):
+     * `{"checks","mismatches","reads","maxDeltaHu","firstMismatch":[문단,조판 부호,Δx,Δy]|null,"read"}`.
+     * checks = 기록이 있는 본문 그림·도형을 그린 횟수, mismatches = 그리기가 다시 계산한 차지 상자 원점이 기록과 8HU 넘게 다른 횟수.
+     * @returns {string}
+     */
+    placementRecordStats() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_placementRecordStats(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * 미리 준비한 실제 face만 동기 공급하고 모든 선택을 한 번에 조판한다.
      * @param {Function} provider
      * @returns {boolean}
@@ -13028,6 +13158,12 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-11-26 R5A: 배치 기록 대조 통계를 비운다.
+     */
+    resetPlacementRecordStats() {
+        wasm.hwpdocument_resetPlacementRecordStats(this.__wbg_ptr);
+    }
+    /**
      * 개체 크기를 한 걸음 바꾼다 — 웹한글컨트롤 `ShapeObjResize*`(걸음 283 HWPUNIT).
      * @param {number} para_in_list
      * @param {number} control_index
@@ -13054,7 +13190,7 @@ export class HwpDocument {
         }
     }
     /**
-     * 여러 셀의 width/height를 한 번에 조절한다 (배치).
+     * 여러 셀의 width/height 또는 모델 열 경계를 조절한다.
      *
      * json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
      * 반환: JSON `{"ok":true}`
@@ -13190,6 +13326,37 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] E1 e: 떠 있는 표를 옮기기 전 자리(문단·글자 자리·오프셋)로 그대로 되돌린다(표 옮기기 되돌리기).
+     *
+     * 반환: JSON `{"ok":true,"ppi":N,"ci":N}`
+     * @param {number} section_idx
+     * @param {number} cur_ppi
+     * @param {number} cur_ci
+     * @param {number} ppi
+     * @param {number} char_pos
+     * @param {number} horz_offset
+     * @param {number} vert_offset
+     * @returns {string}
+     */
+    restoreTableAnchor(section_idx, cur_ppi, cur_ci, ppi, char_pos, horz_offset, vert_offset) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.hwpdocument_restoreTableAnchor(this.__wbg_ptr, section_idx, cur_ppi, cur_ci, ppi, char_pos, horz_offset, vert_offset);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @param {number} section
      * @param {number} para
      * @param {number} control
@@ -13224,6 +13391,70 @@ export class HwpDocument {
      */
     saveSnapshot() {
         const ret = wasm.hwpdocument_saveSnapshot(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @param {string} props_json
+     * @returns {number}
+     */
+    saveTableAttrsUndo(section, para, control, props_json) {
+        const ptr0 = passStringToWasm0(props_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_saveTableAttrsUndo(this.__wbg_ptr, section, para, control, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @param {string} cells_json
+     * @returns {number}
+     */
+    saveTableCellsUndo(section, para, control, cells_json) {
+        const ptr0 = passStringToWasm0(cells_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_saveTableCellsUndo(this.__wbg_ptr, section, para, control, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @param {number} col
+     * @param {string} action
+     * @returns {number}
+     */
+    saveTableColumnUndo(section, para, control, col, action) {
+        const ptr0 = passStringToWasm0(action, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_saveTableColumnUndo(this.__wbg_ptr, section, para, control, col, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @param {number} row
+     * @param {string} action
+     * @returns {number}
+     */
+    saveTableRowUndo(section, para, control, row, action) {
+        const ptr0 = passStringToWasm0(action, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_saveTableRowUndo(this.__wbg_ptr, section, para, control, row, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @returns {number}
+     */
+    saveTableWidthUndo(section, para, control) {
+        const ret = wasm.hwpdocument_saveTableWidthUndo(this.__wbg_ptr, section, para, control);
         return ret >>> 0;
     }
     /**
@@ -14907,6 +15138,14 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-11-26 R5A: 그리기가 배치 기록을 읽을지(R6A 부터 기본 켬 — page_placement_list 의 RECORD_READ 주석). 켜면 다시 계산한 자리가 기록과 다를 때 기록 자리에 놓는다.
+     * 끄면 대조만(전후 비교용). 값은 스레드 전역이다(문서마다가 아님).
+     * @param {boolean} enabled
+     */
+    setPlacementRecordRead(enabled) {
+        wasm.hwpdocument_setPlacementRecordRead(this.__wbg_ptr, enabled);
+    }
+    /**
      * 구역 정의(SectionDef)를 변경하고 재페이지네이션한다.
      *
      * 원고지 키: `lineGrid`·`charGrid`(줄·글자 격자, HWPUNIT, 0은 끔), `wonggojiFormat`(원고지 정서법).
@@ -15109,6 +15348,13 @@ export class HwpDocument {
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
+    }
+    /**
+     * [hwpx-cowork] 2026-11-26 R7A: 그리기가 표 조각 기록(표 배치 기록 위끝)을 읽을지. 값은 스레드 전역이다.
+     * @param {boolean} enabled
+     */
+    setTableRecordRead(enabled) {
+        wasm.hwpdocument_setTableRecordRead(this.__wbg_ptr, enabled);
     }
     /**
      * 개체에 글상자를 붙이거나 뗀다 — 웹한글컨트롤 `Run("ShapeObjAttach/DetachTextBox")`.

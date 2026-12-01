@@ -58,6 +58,8 @@ pub(in crate::renderer::typeset) struct BlockRowScanVars {
     pub(in crate::renderer::typeset) source_first_fragment_row_end: Option<usize>,
     pub(in crate::renderer::typeset) start_cut_is_block: bool,
     pub(in crate::renderer::typeset) start_row_height_override: Option<f64>,
+    /// [hwpx-cowork] 2026-12-01 K9e: 블록 컷의 자른 행 몫 `(행, px)` — 이어받은 행 상자(`RowBlockQuery::carried_row_box`)로.
+    pub(in crate::renderer::typeset) block_cut_row_box: Option<(usize, f64)>,
     pub(in crate::renderer::typeset) source_terminal_suffix_start: Option<usize>,
     /// 첫 조각에서 0행의 보호 rowspan 묶음을 0행 뒤에서 자른다(이월 게이트의 결정).
     pub(in crate::renderer::typeset) opening_block_cuts_after_first_row: bool,

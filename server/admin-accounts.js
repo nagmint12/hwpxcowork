@@ -1,6 +1,7 @@
 // 관리자: 사용자(이름·역할·접속 토큰) 관리와 AI 응답 크기 한도.
 // config 파일을 판(revision) 검사 뒤 원자적으로 고치고(admin-settings.js 와 같은 판), 실행 중인 설정에도 바로 반영한다(재시작 없음).
 // 토큰은 관리자가 직접 정한다(시험용이면 짧아도 됨). 비워 두면 무작위로 만든다. 만들거나 바꿀 때 한 번만 돌려주고, 목록에는 끝 4자리만 보인다.
+import { discoverThemes, motionPolicy } from './motion-themes.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ServiceError } from './service.js';
@@ -152,9 +153,11 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
   }
 
   // ── 기능 설정(2026-11-18): 개인 토큰 스스로 발급 ──
+  const themes = discoverThemes();
   const selfIssueOf = (raw) => normalizeSelfIssue(object(raw.accounts) ? raw.accounts.selfIssue : null);
   function features(current = read()) {
     return {
+      motionThemes: { ...motionPolicy(current.raw.motionThemes, themes), installed: themes.map(({id,name}) => ({id,name})) },
       selfIssue: { ...selfIssueOf(current.raw), issued: usersOf(current.raw).filter((u) => u.selfIssued).length },
       roles: [...SELF_ISSUE_ROLES], range: { max: [...SELF_ISSUE_MAX_RANGE] }, revision: current.revision,
     };
@@ -163,17 +166,21 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
   /** next = { selfIssue: { enabled?, role?, max? } } — 준 것만 바꾼다. 바로 적용(로그인 화면은 /api/config 로 다시 읽는다) */
   function saveFeatures(next, revision) {
     const s = object(next) && object(next.selfIssue) ? next.selfIssue : null;
-    if (!s || !Object.keys(s).length || Object.keys(s).some((k) => !['enabled', 'role', 'max'].includes(k))) throw fail('INVALID_FEATURES', '바꿀 수 있는 항목은 selfIssue 의 enabled·role·max 입니다');
-    if (s.enabled !== undefined && typeof s.enabled !== 'boolean') throw fail('INVALID_FEATURES', 'enabled 는 true 또는 false 입니다');
-    if (s.role !== undefined && !SELF_ISSUE_ROLES.includes(s.role)) throw fail('INVALID_FEATURES', '발급 계정의 역할은 편집자(editor) 또는 보기만(viewer)입니다');
+    const motion = next?.motionThemes;
+    if (motion !== undefined) motionPolicy(motion, themes, true);
+    if (!object(next) || Object.keys(next).some(k => !['selfIssue','motionThemes'].includes(k)) ||
+        (!s && !motion) || (next.selfIssue !== undefined && (!s || !Object.keys(s).length || Object.keys(s).some(k => !['enabled','role','max'].includes(k))))) throw fail('INVALID_FEATURES', '바꿀 수 있는 항목은 selfIssue 의 enabled·role·max 입니다');
+    if (s?.enabled !== undefined && typeof s.enabled !== 'boolean') throw fail('INVALID_FEATURES', 'enabled 는 true 또는 false 입니다');
+    if (s?.role !== undefined && !SELF_ISSUE_ROLES.includes(s.role)) throw fail('INVALID_FEATURES', '발급 계정의 역할은 편집자(editor) 또는 보기만(viewer)입니다');
     const [min, max] = SELF_ISSUE_MAX_RANGE;
-    if (s.max !== undefined && !(Number.isInteger(s.max) && s.max >= min && s.max <= max)) throw fail('INVALID_FEATURES', `발급 한도는 ${min}~${max} 사이의 정수입니다`);
+    if (s?.max !== undefined && !(Number.isInteger(s.max) && s.max >= min && s.max <= max)) throw fail('INVALID_FEATURES', `발급 한도는 ${min}~${max} 사이의 정수입니다`);
     const current = read();
     checkConfigRevision(revision, current);
     const merged = { ...selfIssueOf(current.raw), ...s };
     const accounts = { ...(object(current.raw.accounts) ? current.raw.accounts : {}), selfIssue: merged };
-    const written = writeConfigFile(file, { ...current.raw, accounts }, revision, fsImpl);
-    config.accounts = { ...(object(config.accounts) ? config.accounts : {}), selfIssue: normalizeSelfIssue(merged) };
+    const written = writeConfigFile(file, { ...current.raw, ...(s ? { accounts } : {}), ...(motion ? { motionThemes: motion } : {}) }, revision, fsImpl);
+    if (motion) config.motionThemes = motion;
+    if (s) config.accounts = { ...(object(config.accounts) ? config.accounts : {}), selfIssue: normalizeSelfIssue(merged) };
     return features(written);
   }
 

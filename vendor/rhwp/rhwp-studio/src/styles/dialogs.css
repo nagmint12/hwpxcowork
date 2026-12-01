@@ -533,7 +533,7 @@ pre.dialog-pdf-import-json { margin: 0; max-height: 160px; overflow: auto; }
 
 /* ── 제품 정보 다이얼로그 ── */
 
-/* 낮거나 좁은 화면에서도 제목 줄·닫기 버튼이 화면 안에 남도록 본문만 스크롤한다 (#8905). */
+/* 낮거나 좁은 화면에서도 제목 줄·닫기 버튼이 화면 안에 남도록 본문만 스크롤한다 . */
 .dialog-wrap.about-dialog {
   display: flex;
   flex-direction: column;

@@ -2,7 +2,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from '/vendor/vue.esm-brows
 import { api } from './util.js';
 import { defaultTutorialDefinition, normalizeTutorialDefinition, TUTORIAL_MODULES, TUTORIAL_SOURCES } from './tutorial-definition.js';
 import { TutorialStepEditor } from './tutorial-step-editor.js';
-import { validateTutorialStepReferences } from './tutorial-modules/compose.js';
+import { describeTutorialModule, validateTutorialStepReferences } from './tutorial-modules/compose.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const freshKey = (prefix, used) => { let n = 1; let key = prefix; while (used.includes(key)) key = `${prefix}-${++n}`; return key; };
@@ -32,6 +32,12 @@ export const TutorialEditor = {
           </nav>
           <div class="tutorial-course-detail" v-if="course">
             <div class="row"><h3>선택한 튜토리얼</h3><span class="spacer"></span><button @click="removeCourse" data-testid="tutorial-remove-course">목록에서 제거</button></div>
+            <div class="tutorial-course-stats" :class="{ warn: courseStepCount > 14 }">
+              <span>총 {{ course.modules.length }}개 모듈 · 활성 {{ courseStepCount }}단계 (약 {{ Math.max(1, Math.round(courseStepCount * 0.35)) }}분)</span>
+              <span v-if="courseStepCount > 14">· 단계가 많아 길어질 수 있습니다. 필요 없는 모듈이나 묶음을 빼서 가볍게 유지해 보세요.</span>
+              <span class="spacer"></span>
+              <button v-if="hasDisabledMotion" type="button" class="small" @click="enableAllMotion" data-testid="tutorial-enable-all-motion">모든 모듈 커서·타이핑 효과 켜기</button>
+            </div>
             <label class="tutorial-field">튜토리얼 제목<input v-model="course.title" maxlength="160" data-testid="tutorial-course-title"></label>
             <label class="tutorial-field">목록 설명<textarea v-model="course.description" rows="2" maxlength="1000"></textarea></label>
             <label class="tutorial-toggle"><input type="checkbox" v-model="course.enabled" @change="syncEntry">튜토리얼 메뉴에 표시</label>
@@ -72,6 +78,20 @@ export const TutorialEditor = {
     const moduleTitle = id => modules.value.find(item => item.id === id)?.title || id;
     const sourceTitle = id => sources.value.find(item => item.id === id)?.title || id;
     const sourceMissing = id => sources.value.find(item => item.id === id)?.available === false;
+    const moduleStepCount = entry => {
+      if (entry.moduleId === 'guide') return 1;
+      if (Array.isArray(entry.steps)) return entry.steps.filter(s => s.enabled !== false).length;
+      try { return describeTutorialModule(entry.moduleId).steps.length; } catch { return 0; }
+    };
+    const courseStepCount = computed(() => (course.value?.modules || []).reduce((sum, entry) => sum + moduleStepCount(entry), 0));
+    const hasDisabledMotion = computed(() => (course.value?.modules || []).some(entry => entry.motion === false || (entry.steps || []).some(step => step.motion === false)));
+    function enableAllMotion() {
+      for (const entry of course.value?.modules || []) {
+        if (entry.motion === false) delete entry.motion;
+        for (const step of entry.steps || []) if (step.motion === false) delete step.motion;
+      }
+      message.value = '이 튜토리얼의 모든 모듈·단계 커서·타이핑 효과를 켰습니다. [구성 저장]을 눌러 반영하세요.';
+    }
     async function load() {
       error.value = '';
       try {
@@ -114,6 +134,6 @@ export const TutorialEditor = {
     const beforeUnload = event => { if (dirty.value) { event.preventDefault(); event.returnValue = ''; } };
     onMounted(() => { load(); window.addEventListener('beforeunload', beforeUnload); });
     onBeforeUnmount(() => { active = false; window.removeEventListener('beforeunload', beforeUnload); });
-    return { draft, course, selectedId, error, message, saving, newSource, sources, dirty, enabledCourses, compatibleModules, moduleTitle, sourceTitle, sourceMissing, load, move, addCourse, syncEntry, removeCourse, addModule, resetDraft, restoreDefaults, save, close };
+    return { draft, course, selectedId, error, message, saving, newSource, sources, dirty, enabledCourses, compatibleModules, courseStepCount, hasDisabledMotion, enableAllMotion, moduleTitle, sourceTitle, sourceMissing, load, move, addCourse, syncEntry, removeCourse, addModule, resetDraft, restoreDefaults, save, close };
   },
 };

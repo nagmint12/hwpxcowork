@@ -2,8 +2,9 @@ import {ref,computed,inject,watch,nextTick,onMounted,onBeforeUnmount} from '/ven
 import {api,state,toast,fmt,fmtSize} from './util.js';
 import {ICON} from './icons.js';
 import {driveImportTargets,defaultDriveImportTarget,driveDocumentChoices} from './drive-library.js';
-import {canImportDriveFile,driveRows,driveTree,folderKey,importSpaceTargets} from './drive-explorer-model.js';
+import {canImportDriveFile as canImportFile,driveRows,driveTree,folderKey,importSpaceTargets} from './drive-explorer-model.js';
 import {SideSplitter,useSideWidth} from './side-splitter.js';
+const canImportDriveFile=f=>canImportFile(f,!!state.config?.features?.hwpImport);
 import {PAGES_HOST,PAGES_NO_SECRET} from './pages-host.js';
 
 // 2026-11-17 두레이 서비스 API 방식: 사용자가 두레이에서 직접 만든 개인 API 인증 토큰을 한 번 등록하면 서버가 내 개인 드라이브를 다룬다(확장프로그램 없음).

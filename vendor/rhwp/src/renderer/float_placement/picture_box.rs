@@ -15,6 +15,9 @@ pub(crate) struct PictureOuterBox {
 
 /// #6596의 상자 계약: 바깥 여백을 포함해 정렬하고 잉크는 그 안쪽에 놓는다.
 /// 실제 그림 크기는 호출자가 확정한 회전·표시 프레임을 그대로 받는다.
+///
+/// [hwpx-cowork] 2026-11-26 R5A: 상자는 쪽 나눔과 같은 공통 차지 상자(occupied_box — `object_alignment::OccupiedBox::picture`).
+/// 글자처럼 그림은 줄이 바깥 여백을 따로 세므로 여백을 뺀다(종전과 같음).
 pub(crate) fn picture_outer_box(
     picture: &Picture,
     width: f64,
@@ -22,43 +25,20 @@ pub(crate) fn picture_outer_box(
     caption_height: f64,
     dpi: f64,
 ) -> PictureOuterBox {
-    let (mut caption_width, mut caption_extra, mut caption_left, mut caption_top) =
-        (0.0, 0.0, 0.0, 0.0);
-    if let Some(caption) = &picture.caption {
-        let spacing = hwpunit_to_px(caption.spacing as i32, dpi);
-        match caption.direction {
-            CaptionDirection::Top | CaptionDirection::Bottom => {
-                caption_extra = caption_height + spacing;
-                if caption.direction == CaptionDirection::Top {
-                    caption_top = caption_extra;
-                }
-            }
-            CaptionDirection::Left | CaptionDirection::Right => {
-                caption_width = hwpunit_to_px(caption.width as i32, dpi) + spacing;
-                if caption.direction == CaptionDirection::Left {
-                    caption_left = caption_width;
-                }
-            }
-        }
-    }
-    let margin = &picture.common.margin;
-    let (left, right, top, bottom) = if picture.common.treat_as_char {
-        (0.0, 0.0, 0.0, 0.0)
+    let occupied =
+        crate::renderer::object_alignment::OccupiedBox::picture(picture, width, height, caption_height, dpi);
+    let occupied = if picture.common.treat_as_char {
+        occupied.without_margin()
     } else {
-        (
-            hwpunit_to_px(i32::from(margin.left), dpi),
-            hwpunit_to_px(i32::from(margin.right), dpi),
-            hwpunit_to_px(i32::from(margin.top), dpi),
-            hwpunit_to_px(i32::from(margin.bottom), dpi),
-        )
+        occupied
     };
     PictureOuterBox {
-        width: width + caption_width + left + right,
-        height: height + caption_extra + top + bottom,
-        margin_left: left,
-        margin_top: top,
-        caption_left,
-        caption_top,
+        width: occupied.outer_width(),
+        height: occupied.outer_height(),
+        margin_left: occupied.margin.left,
+        margin_top: occupied.margin.top,
+        caption_left: occupied.caption.left,
+        caption_top: occupied.caption.top,
     }
 }
 
@@ -114,7 +94,7 @@ pub(crate) fn paragraph_picture_band(para: &Paragraph, dpi: f64) -> Option<Parag
         let common = &picture.common;
         if !super::is_para_topbottom_float(common)
             || !common.flow_with_text
-            || common.vert_align != super::VertAlign::Top
+            || common.layout_vert_align() != super::VertAlign::Top
             || picture
                 .caption
                 .as_ref()

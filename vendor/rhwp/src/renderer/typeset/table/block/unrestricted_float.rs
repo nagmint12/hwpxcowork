@@ -86,7 +86,7 @@ pub(super) fn missing_frame(
 ) -> Option<ParagraphFloatPlacement> {
     if !owns_whole_object(input, frame_budget, fresh_height)
         || !input.para.text.is_empty()
-        || input.table.common.vert_align != VertAlign::Top
+        || input.table.common.layout_vert_align() != VertAlign::Top
     {
         return None;
     }

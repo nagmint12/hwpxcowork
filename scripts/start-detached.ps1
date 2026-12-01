@@ -41,7 +41,7 @@ public static class DetachedStart {
 }
 '@
 # 이 세션의 표식은 넘기지 않는다(띄운 프로그램이 이 세션의 일부처럼 굴지 않게 — scripts\agent-hidden.ps1 과 같은 무늬)
-Get-ChildItem env: | Where-Object { $_.Name -match '^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_AGENT_SDK|CLAUDE_PID|MCP_CONNECTION_)' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
+Get-ChildItem env: | Where-Object { $_.Name -match '^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_AGENT_SDK|CLAUDE_PID|MCP_CONNECTION_)' } | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
 $detached = $false; $code = 0
 $processId = [DetachedStart]::Start($Command, $WorkDir, [bool]$Hidden, [ref]$detached, [ref]$code)
 if ($processId -le 0) { throw "프로세스를 띄우지 못했습니다(오류 $code)." }

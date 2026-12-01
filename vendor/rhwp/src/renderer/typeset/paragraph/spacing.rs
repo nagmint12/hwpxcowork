@@ -34,18 +34,30 @@ pub(super) fn confirm_split_successor(
     if st.prefilled_line_prefixes.contains_key(&para_idx) {
         return;
     }
-    let Some(before) = computed_fragment_host(st, paragraphs).and_then(|host| {
+    let Some(before) = split_successor_spacing_before(st, para, paragraphs, fmt.spacing_before) else {
+        return;
+    };
+    st.record_float_pushed_line_spacing(para_idx, before);
+}
+
+/// [hwpx-cowork] 2026-11-30 K9e: 이어지는 문단 기준 자리차지 표 조각 바로 뒤 문단이 쓸 앞 간격 — 글줄 원점 `max(단 위끝 + 앞 간격, 조각 점유 끝)`
+///
+/// 옛 문단 흐름(`confirm_split_successor`)과 줄 짓기 계획(`typeset_inline_flow`)이 같은 판정 하나를 읽는다.
+pub(in crate::renderer::typeset) fn split_successor_spacing_before(
+    st: &TypesetState,
+    para: &Paragraph,
+    paragraphs: &[Paragraph],
+    spacing_before: f64,
+) -> Option<f64> {
+    computed_fragment_host(st, paragraphs).and_then(|host| {
         crate::renderer::float_placement::split_float_successor_spacing_before(
             host,
             para,
             st.current_start_height,
-            fmt.spacing_before,
+            spacing_before,
             st.current_height,
         )
-    }) else {
-        return;
-    };
-    st.record_float_pushed_line_spacing(para_idx, before);
+    })
 }
 
 /// fit·전진·줄 분할은 paint가 받는 같은 현재 단 기록을 소비한다.

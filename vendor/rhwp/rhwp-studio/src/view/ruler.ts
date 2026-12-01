@@ -19,7 +19,7 @@ import {
   resolveRulerPageIndex,
   type ActivePageSnapshot,
 } from './active-page.ts';
-import { resolveRulerScale } from './ruler-scale.ts';
+import { horizontalRulerTicks, resolveRulerScale, rulerTicks } from './ruler-scale.ts';
 import { isRulerLabelInsidePage } from './ruler-label-geometry.ts';
 
 export type { RulerPinCommit };
@@ -259,9 +259,9 @@ export class Ruler {
   /** 페이지 좌측 화면 좌표를 계산한다 (scroll-container 뷰포트 기준). */
   private getPageScreenLeft(pageIdx: number, scrollX: number): number {
     // getPageLeftResolved 는 scroll-content 내부 좌표를 준다. 콘텐츠가 컨테이너보다
-    // 좁으면 `margin: 0 auto` 가 콘텐츠를 중앙으로 밀어내므로(offsetLeft > 0),
-    // 그 오프셋을 더해야 눈금자(컨테이너 기준)와 편집 용지가 일치한다.
-    const contentLeft = this.scrollContent?.offsetLeft ?? 0;
+    // [hwpx-cowork] DPR 1.25 등의 장치 픽셀 여백은 소수 CSS px이다. offsetLeft는 정수로 줄어든다.
+    const margin = this.scrollContent?.style?.marginLeft;
+    const contentLeft = margin ? parseFloat(margin) : (this.scrollContent?.offsetLeft ?? 0);
     return contentLeft + this.virtualScroll.getPageLeftResolved(
       pageIdx,
       this.virtualScroll.getTotalWidth(),
@@ -642,12 +642,11 @@ export class Ruler {
     ctx.stroke();
 
     // 화면 밀도에 맞춘 mm 눈금 그리기
+    // [hwpx-cowork] 2026-11-24 0 은 본문 왼쪽 끝(한/글 2022 눈금자와 같게) — horizontalRulerTicks 주석.
     const mmPx = PX_PER_MM * zoom;
     const pageWidthMm = Math.ceil(pageInfo.width / PX_PER_MM);
     const scale = resolveRulerScale(zoom);
-    const labelEvery = Math.max(1, Math.round(scale.labelStepMm / scale.tickStepMm));
-    const middleEvery = Math.max(1, Math.round(labelEvery / 2));
-    const tickCount = Math.floor(pageWidthMm / scale.tickStepMm);
+    const originMm = mmPx > 0 ? (bodyLeftPx - pageScreenLeft) / mmPx : 0;
 
     ctx.strokeStyle = palette.tick;
     ctx.fillStyle = palette.text;
@@ -656,30 +655,26 @@ export class Ruler {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
-    for (let tickIndex = 0; tickIndex <= tickCount; tickIndex++) {
-      const mm = tickIndex * scale.tickStepMm;
-      const x = pageScreenLeft + mm * mmPx;
+    for (const tick of horizontalRulerTicks(pageWidthMm, originMm, scale)) {
+      const x = pageScreenLeft + tick.mm * mmPx;
 
       // 화면 밖 스킵
       if (x < -10 || x > canvasW + 10) continue;
 
       let tickH: number;
-      if (tickIndex % labelEvery === 0) {
+      if (tick.kind === 'label') {
         tickH = 10;
         // 숫자는 cm 단위. 저배율에서는 5cm·10cm처럼 더 큰 단계만 남는다.
-        const cm = mm / 10;
-        if (cm > 0) {
-          const label = `${cm}`;
-          if (isRulerLabelInsidePage(
-            x,
-            ctx.measureText(label).width,
-            pageScreenLeft,
-            pageDisplayWidth,
-          )) {
-            ctx.fillText(label, x, 1);
-          }
+        const label = tick.label ?? '';
+        if (label && isRulerLabelInsidePage(
+          x,
+          ctx.measureText(label).width,
+          pageScreenLeft,
+          pageDisplayWidth,
+        )) {
+          ctx.fillText(label, x, 1);
         }
-      } else if (tickIndex % middleEvery === 0) {
+      } else if (tick.kind === 'middle') {
         tickH = 6;
       } else {
         tickH = 3;
@@ -777,8 +772,6 @@ export class Ruler {
     const scrollY = this.viewportManager.getScrollY();
     const mmPx = PX_PER_MM * zoom;
     const scale = resolveRulerScale(zoom);
-    const labelEvery = Math.max(1, Math.round(scale.labelStepMm / scale.tickStepMm));
-    const middleEvery = Math.max(1, Math.round(labelEvery / 2));
 
     // 가로 눈금자와 같은 마지막 편집 focus 쪽 한 장만 그린다. 저배율에서 보이는 모든
     // 페이지의 숫자를 반복하면 세로 눈금자가 다시 한 덩어리로 뭉치고 #6107 focus 계약도 깨진다.
@@ -830,8 +823,13 @@ export class Ruler {
     }
 
     // mm 눈금 그리기
+    // [hwpx-cowork] 2026-11-24 0 은 본문 위 끝(위 여백 + 머리말 아래 — 한/글 2022 눈금자와 같게). 렌더러의 머리말 영역이
+    // 있으면 그 아래 끝을 쓴다(제본 여백 등이 들어간 실제 본문 시작). 핀(위 여백 경계)은 종전 자리 그대로다.
     const pageHeightMm = Math.ceil(pageInfo.height / PX_PER_MM);
-    const tickCount = Math.floor(pageHeightMm / scale.tickStepMm);
+    const bodyTopPage = pageInfo.headerArea
+      ? pageInfo.headerArea.y + pageInfo.headerArea.height
+      : pageInfo.marginTop + pageInfo.marginHeader;
+    const originMm = Number.isFinite(bodyTopPage) ? bodyTopPage / PX_PER_MM : 0;
 
     ctx.strokeStyle = palette.tick;
     ctx.fillStyle = palette.text;
@@ -840,25 +838,23 @@ export class Ruler {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    for (let tickIndex = 0; tickIndex <= tickCount; tickIndex++) {
-      const mm = tickIndex * scale.tickStepMm;
-      const y = pageScreenTop + mm * mmPx;
+    for (const tick of rulerTicks(pageHeightMm, originMm, scale)) {
+      const y = pageScreenTop + tick.mm * mmPx;
 
       // 화면 밖 스킵
       if (y < -10 || y > canvasH + 10) continue;
 
       let tickW: number;
-      if (tickIndex % labelEvery === 0) {
+      if (tick.kind === 'label') {
         tickW = 10;
-        const cm = mm / 10;
-        if (cm > 0) {
+        if (tick.label) {
           ctx.save();
           ctx.translate(canvasW / 2 - 2, y);
           ctx.rotate(-Math.PI / 2);
-          ctx.fillText(`${cm}`, 0, 0);
+          ctx.fillText(tick.label, 0, 0);
           ctx.restore();
         }
-      } else if (tickIndex % middleEvery === 0) {
+      } else if (tick.kind === 'middle') {
         tickW = 6;
       } else {
         tickW = 3;

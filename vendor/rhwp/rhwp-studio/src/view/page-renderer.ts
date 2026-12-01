@@ -24,6 +24,7 @@ import {
 import { FlowImageUrlCache } from './flow-image-url-cache';
 import { imageCropSelectionIsEmpty, imageCropSourceRect } from './image-crop-scale.ts';
 import { magnificationFiltering } from './image-sampling.ts';
+import { pageBitmapExtent } from './screen-pixels.ts';
 import {
   drawPageMarginGuides,
   shouldDrawPageMarginGuides,
@@ -477,8 +478,12 @@ export class PageRenderer {
       const tree = this.wasm.getPageLayerTreeObject(pageIdx, this.renderProfile);
       // 인쇄 종이는 원본 조판 상자와 다를 수 있다. Canvas2D와 같은 공통
       // paint 결과의 크기를 소비하고, 편집·여백 정보는 원본 pageInfo로 유지한다.
-      const width = Math.max(1, Math.ceil(tree.pageWidth * renderScale));
-      const height = Math.max(1, Math.ceil(tree.pageHeight * renderScale));
+      // [hwpx-cowork] Canvas2D와 같은 화면 픽셀 경계와 인쇄용 부분 픽셀 정책을 쓴다.
+      const screen = this.renderProfile === 'screen' || this.renderProfile === 'fastPreview';
+      const width = screen ? pageBitmapExtent(tree.pageWidth, renderScale)
+        : Math.max(1, Math.ceil(tree.pageWidth * renderScale));
+      const height = screen ? pageBitmapExtent(tree.pageHeight, renderScale)
+        : Math.max(1, Math.ceil(tree.pageHeight * renderScale));
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
       renderStarted = true;

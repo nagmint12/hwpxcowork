@@ -1696,6 +1696,7 @@ mod tests {
     /// 실제 사진(1701x2552 색 JPEG)에서 회색 판정이 맡긴 픽셀은 캔버스가 디코드할 픽셀과
     /// 버퍼 전체가 같고, 한 번만 꺼낸다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn grayscale_probe_hands_off_the_pixels_canvas_would_decode() {
         let photo = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),

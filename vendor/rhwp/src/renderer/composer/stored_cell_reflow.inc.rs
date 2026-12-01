@@ -236,7 +236,7 @@ pub(crate) fn recompose_stored_lines_in_frame_with_known_square_band_with_storag
                     known_square_band,
                     storage,
                 )?);
-        match line_breaking::resolve_stored_line_segs_in_frame_with_storage(
+        match line_breaking::build_line::admit_stored( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
             para,
             &mut frame,
             styles,
@@ -393,7 +393,7 @@ pub(crate) fn fresh_rows_absorb_stored_tail_with_storage<S: crate::storage::Stor
     Ok({
         let mut trial = crate::storage::try_clone(frame, storage)?;
         matches!(
-            line_breaking::resolve_stored_line_segs_in_frame_with_storage(
+            line_breaking::build_line::admit_stored( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 para,
                 &mut trial,
                 styles,
@@ -642,17 +642,17 @@ pub(crate) fn preserve_context_resolved_runs_with_storage<S: crate::storage::Sto
 /// reflow. NO_LS takes the same owner directly. Both body and cell state a
 /// [`ParagraphBox`] instead of passing a bare width.
 ///
-/// Cells are frames. §2.10 item 3 proves it exhaustively: enumerating all 2,057
-/// RTTI object locators, only three `CHwpList` subclasses return non-zero from
-/// `vtable+8`, and `CHwpCell` is not one of them — so **every** nested flow
+/// Cells are frames: every nested list (cell, note, text box, caption) uses
+/// the same list layout as the body.
+/// So **every** nested flow
 /// (cell, note, text box, caption) runs the same generic engine on the stack,
-/// re-entrantly. §2.13 fixes what that frame looks like: a cell's rect is
-/// cell-local, `left = 0`, `width = engine+0x40 = entry+0x10 − (marginLeft +
+/// re-entrantly. A cell's rect is
+/// cell-local, `left = 0`, `width = cell width − (marginLeft +
 /// marginRight)`. That is exactly [`ParagraphBox::content`] over
 /// `0..cell_inner_width`, which every call site now builds with
 /// [`ParagraphBox::content_width_px`], and it is why the content arm takes no
-/// geometry pitch (§2.10 item 5: for a nested list `ConfigureFrameBounds`
-/// returns straight after setting the rect — the column-continuation state is
+/// geometry pitch (a nested list keeps only its rect —
+/// the column-continuation state is
 /// body-only).
 ///
 /// The retired width-based rebuild is gone rather than kept beside this. It was
@@ -894,7 +894,11 @@ pub(crate) fn missing_lineseg_indented_cell_has_uniform_metrics_with_tracking(
 /// | 1440 초과 | 83,127 | 0.8% |
 ///
 /// 근거·재현: `mydocs/report/2026-08-28-cell-min-line-width.md`
-const HANGUL_MIN_CELL_LINE_WIDTH_HWPUNIT: f64 = 1440.0;
+// [hwpx-cowork] 2026-11-30: 이 하한은 문단 줄 상자 최소 폭 규칙에서 문단 여백 0 인 경우다 — 값·판정은
+// `layout_frame::paragraph_range_with_min_width` 한 곳에서 읽는다(두 번째 셈을 두지 않는다). 문단 여백이 있는 경우는
+// `ParagraphBox` 생성자가 같은 함수로 여백을 버린다.
+const HANGUL_MIN_CELL_LINE_WIDTH_HWPUNIT: f64 =
+    crate::renderer::layout_frame::PARAGRAPH_MIN_BOX_WIDTH_HWP as f64;
 
 /// 남는 폭이 하한선보다 좁으면 **오른쪽** 안 여백을 깎아 하한선을 확보한다.
 ///
@@ -922,7 +926,11 @@ pub(crate) fn floored_cell_line_width_padding(
     if cell_w <= 0.0 || available < 0.0 || available >= min_width {
         return (pad_left, pad_right);
     }
-    (pad_left, cell_w - pad_left - min_width)
+    // 칸 안쪽 상자(단)에 최소 폭 규칙을 문단 여백 0 으로 적용한 것과 같다 — 왼쪽(단 시작)은 그대로, 폭은 최소 폭.
+    let (_, floored_right) = crate::renderer::layout_frame::paragraph_margins_with_min_width_px(
+        available, 0.0, 0.0, dpi,
+    );
+    (pad_left, pad_right + floored_right)
 }
 
 /// 셀 안 글자 상자의 너비. 최소 줄 너비 하한선을 포함한다.

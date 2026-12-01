@@ -385,6 +385,8 @@ impl Paginator {
         storage: &S,
     ) -> Result<PaginationResult, S::Error> {
         let hide_empty_line = opts.hide_empty_line;
+        // [hwpx-cowork] 2026-11-28 단 K6( K6 — 기록만): 옛 Paginator(`pagination/*`) — 새 쪽 고리를 거치지 않는 옛 진입.
+        crate::renderer::layout_trace_log::fallback("column.legacy_entry.paginator", || (section_index, 0, 0));
         let respect_vpos_reset = opts.respect_vpos_reset;
         let is_hwp3_variant = opts.is_hwp3_variant;
         let source_uses_inline_field_reset = source_context.source_uses_inline_field_reset;
@@ -1986,7 +1988,7 @@ impl Paginator {
                                 | crate::model::shape::VertRelTo::Paper
                         )
                         && matches!(
-                            table.common.vert_align,
+                            table.common.layout_vert_align(),
                             crate::model::shape::VertAlign::Bottom
                                 | crate::model::shape::VertAlign::Center
                         )

@@ -396,11 +396,12 @@ impl LayoutEngine {
     }
 
     pub(super) fn stored_plain_text_cell_frame(&self, table: &Table, cell: &Cell) -> bool {
+        // [hwpx-cowork] X2 flow0: 배치가 본문 소유인 개체는 저장 칸의 줄 프레임에 속하지 않는다.
+        let fixed = self.fixed_cell_rowbreak_paragraph(table, cell);
         self.stored_body_text_cell_frame(table, cell)
-            && cell
-                .paragraphs
-                .iter()
-                .all(crate::renderer::cell_paragraph_has_only_text_metadata)
+            && cell.paragraphs.iter().enumerate().all(|(pi, para)| {
+                fixed == Some(pi) || crate::renderer::cell_paragraph_has_only_text_metadata(para)
+            })
     }
 
     /// 머리말·꼬리말 정의는 별도 쪽 영역의 소유자이며 셀 본문의 개체가 아니다.
@@ -418,6 +419,7 @@ impl LayoutEngine {
 
     fn stored_cell_content_frame(&self, table: &Table, cell: &Cell, inline_objects: bool) -> bool {
         let profile = self.profile.get();
+        let fixed = self.fixed_cell_rowbreak_paragraph(table, cell);
         (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
             && !profile.session_edited()
             && !self
@@ -428,10 +430,10 @@ impl LayoutEngine {
             && table.layout_page_break() == TablePageBreak::RowBreak
             && !cell.dirty_flag
             && !cell.paragraphs.is_empty()
-            && cell.paragraphs.iter().all(|para| {
+            && cell.paragraphs.iter().enumerate().all(|(pi, para)| {
                 !para.stored_text_partition_is_dirty()
                     && !para.cell_format_vpos_dirty
-                    && para.controls.iter().all(|control| {
+                    && (fixed == Some(pi) || para.controls.iter().all(|control| {
                         matches!(
                             control,
                             crate::model::control::Control::Header(_)
@@ -440,7 +442,7 @@ impl LayoutEngine {
                             || (inline_objects
                                 && control.is_treat_as_char_object()
                                 && !matches!(control, crate::model::control::Control::Table(_)))
-                    })
+                    }))
                     && !para.line_segs.is_empty()
                     && para.line_segs.iter().all(|line| {
                         line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0

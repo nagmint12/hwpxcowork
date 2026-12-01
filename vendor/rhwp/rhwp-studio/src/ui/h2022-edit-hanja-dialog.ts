@@ -127,7 +127,7 @@ export class HanjaDialog extends ModalDialog {
   }
 }
 
-/** 한글로 바꾸기(Alt+F9): 漢字를 한글로 / 漢字를 漢字(한글)로 — 한/글 메뉴 이름표(Hwp.String.ko-KR.dll) 그대로 */
+/** 한글로 바꾸기(Alt+F9): 漢字를 한글로 / 漢字를 漢字(한글)로 — 한/글 메뉴 이름표 그대로 */
 export class ConvertKoreanDialog extends ModalDialog {
   private static last: 'hangul' | 'hanjaHangul' = 'hangul';
   private radios: HTMLInputElement[] = [];

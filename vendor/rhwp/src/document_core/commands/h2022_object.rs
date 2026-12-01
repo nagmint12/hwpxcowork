@@ -8,7 +8,7 @@
 //!   앞으로·뒤로 = 바로 위·아래 개체와 자리 바꿈(겹치지 않아도 바꾼다). 묶음 안 개체(groupLevel>0)는 셈에 들지 않는다.
 //!   실측 문서: tests/fixtures/shapes_hangul.hwpx(도형 9) + 그림·표, REAL-police.hwpx(78개, 7구역, 칸 안 개체 포함).
 //!   남은 차이: 한/글이 COM 으로 새로 넣은 그림·표(zOrder 18·19)는 다시 열었을 때 zOrder 0 인 도형보다 아래로 셈했다
-//!   (원인 미확인 — ledger_object.md). 여기서는 저장된 zOrder 차례(같으면 문서 차례)를 따른다.
+//!   (원인 미확인). 여기서는 저장된 zOrder 차례(같으면 문서 차례)를 따른다.
 //! - **글 앞으로/글 뒤로**(ShapeObjBringInFrontOfText·CtrlSendBehindText): textWrap 만 바꾸고 zOrder 는 그대로.
 //!   글자처럼 취급한 개체와 이미 그 배치인 개체에는 한/글이 실패(False)를 돌려준다.
 //! - **개체 보호하기**(ShapeObjLock): lock="1" 을 쓰고 선택을 푼다. **모든 보호 개체 해제하기**(ShapeObjUnlockAll): 문서의 모든

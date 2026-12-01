@@ -159,7 +159,7 @@ impl ParagraphFloatPlacement {
                     TextWrap::InFrontOfText | TextWrap::BehindText
                 )
                 && table.common.vert_rel_to == VertRelTo::Para
-                && table.common.vert_align == VertAlign::Top
+                && table.common.layout_vert_align() == VertAlign::Top
         };
         if anchor >= host
             || !overlay(table)
@@ -259,7 +259,7 @@ impl ParagraphFloatPlacement {
                 TextWrap::InFrontOfText | TextWrap::BehindText
             )
             || table.common.vert_rel_to != VertRelTo::Para
-            || table.common.vert_align != VertAlign::Top
+            || table.common.layout_vert_align() != VertAlign::Top
             || signed_hwpunit(table.common.vertical_offset) < 0
             || table.caption.is_some()
             || para.line_segs.len() != 1
@@ -377,7 +377,7 @@ fn from_ladder(
             .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{FFFC}')
         || !(is_para_topbottom_float(&table.common) || paragraph_square)
         || next.column_type != ColumnBreakType::None
-        || table.common.vert_align != VertAlign::Top
+        || table.common.layout_vert_align() != VertAlign::Top
         || signed_hwpunit(table.common.vertical_offset) < 0
         || !origin.is_finite()
         || !spacing_before.is_finite()

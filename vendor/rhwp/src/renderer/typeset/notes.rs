@@ -5,6 +5,9 @@
 
 pub(super) mod endnotes;
 pub(super) mod footnotes;
+pub(super) mod table; // [hwpx-cowork] 2026-11-28 주석 K5j — 표 칸 각주 등록·높이(table/footnotes.rs 에서 옮김)
+pub(super) mod queue; // [hwpx-cowork] 2026-11-28 주석 K5o — 다음 쪽·단 각주 대기열 감싸는 자리(대기열 둘)
+pub(super) mod area; // [hwpx-cowork] 2026-11-28 주석 K13a — 각주 영역 기록 NoteArea(아무도 안 읽음)
 
 use super::TypesetState;
 use crate::model::footnote::Footnote;

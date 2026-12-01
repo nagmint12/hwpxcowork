@@ -162,8 +162,6 @@ def main():
             pg = ctx.new_page()
             pg.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
             pg.on('console', lambda m: errors.append(f'console.{m.type}: {m.text}') if m.type == 'error' else None)
-            http_fail = []
-            pg.on('response', lambda r: http_fail.append(f'{r.status} {r.url.split("?")[0]}') if r.status >= 400 else None)
             pg.goto(f'{BASE}/#/doc/{did}')
             pg.wait_for_function('(id) => !!(window.__doc && window.__doc.id === id && window.__doc.editor && (window.__doc.editor.ready || window.__doc.editor.error))', arg=did, timeout=120000)
             ok(not pg.evaluate('window.__doc.editor.error'), '편집기 준비')
@@ -638,10 +636,7 @@ def main():
             ok(cell_text() == '가나다라', '되돌리기')
             pg.screenshot(path=f'{OUT}/codes_ui_13_cells.png')
 
-            # 복사(Ctrl+C)는 같은 PC 한/글 클립보드 쓰기(/api/clipboard/native)도 해 보는데, 시험 환경(한/글·클립보드 없음)에서는
-            # 409 로 거절된다 — 편집기는 그 실패를 넘기고 브라우저 클립보드를 쓴다. 그 409 하나는 이 시험의 오류가 아니다.
-            native_409 = any(f.startswith('409 ') and f.endswith('/api/clipboard/native') for f in http_fail)
-            bad = [e for e in errors if 'favicon' not in e and not (native_409 and 'status of 409' in e)]
+            bad = [e for e in errors if 'favicon' not in e]
             ok(not bad, f'브라우저 오류 없음 {bad[:3]}')
             br.close()
     except Exception:  # noqa: BLE001

@@ -2,10 +2,8 @@
 # hwpx-cowork 아이콘 만들기(2026-11-18 — 사용자가 준 icon/hwpx-cowork.png 로 모든 아이콘을 바꿈).
 #   node scripts/make-icons.mjs        (= python -I scripts/make-icons.py, Pillow·numpy 필요)
 # 원본: icon/hwpx-cowork.png(1254px, 연보라 바탕 위 보라 문서 두 장 — 1MB). 원본은 그대로 두고 쓰임마다 알맞은 크기로 줄여 담는다.
-#   쓰는 모양 셋
-#     투명  = 문서 두 장과 그림자 — 웹의 128px 브랜드 그림·브라우저 탭·Windows·Mac·Android 예전 아이콘
-#     정사각 = 같은 구도의 불투명 정사각형 — 홈 화면과 편집기 apple-touch-icon
-#     적응형 = Android 8+ 적응형 아이콘 앞층(108dp, 문서 묶음이 가운데 66dp 안전 원 안) + 바탕색 층
+# 웹·편집기·홈 화면·데스크톱·Android 아이콘은 투명 바탕에 문서 두 장과 그림자를 담는다.
+# Android 8+ 적응형 아이콘은 108dp 앞층 가운데의 66dp 안전 원에 문서 묶음을 맞춘다.
 #   용량: 낱장 PNG 는 128px 이하는 그대로(트루컬러), 그보다 큰 것은 256색 팔레트(k-평균, 오차 확산 없음 — 원본과 PSNR 약 48dB)로 줄인다.
 #         ICO·ICNS 안의 그림은 32비트 RGBA PNG 그대로 둔다(Windows·macOS 호환).
 # 결과
@@ -81,25 +79,20 @@ def transparent_mark(img):
 MARK = transparent_mark(SRC_IMG)
 
 
-def framed(side_px, size, source=SRC_IMG):
-    """묶음 가운데를 중심으로 원본에서 side_px 정사각을 잘라 size 로 줄인다. 원본 밖은 바탕색으로 채운다."""
+def framed(side_px, size):
+    """투명 로고에서 묶음 가운데를 기준으로 정사각형을 잘라 지정한 크기로 줄인다."""
     cx, cy = CENTER
-    pad = int(math.ceil(max(0, side_px / 2 - min(cx, cy, SRC_IMG.width - cx, SRC_IMG.height - cy)))) + 2
-    base = source
+    pad = int(math.ceil(max(0, side_px / 2 - min(cx, cy, MARK.width - cx, MARK.height - cy)))) + 2
+    base = MARK
     if pad:
-        fill = (0, 0, 0, 0) if source.mode == 'RGBA' else BG
-        base = Image.new(source.mode, (source.width + 2 * pad, source.height + 2 * pad), fill)
-        base.paste(source, (pad, pad))
+        base = Image.new('RGBA', (MARK.width + 2 * pad, MARK.height + 2 * pad))
+        base.paste(MARK, (pad, pad))
     x0, y0 = cx + pad - side_px / 2, cy + pad - side_px / 2
     return base.resize((size, size), Image.LANCZOS, box=(x0, y0, x0 + side_px, y0 + side_px))
 
 
-def square(size):
-    return framed(SPAN / TILE_FRAC, size)
-
-
 def tile(size):
-    img = framed(SPAN / TILE_FRAC, size, MARK)
+    img = framed(SPAN / TILE_FRAC, size)
     if size <= SHARPEN_MAX:
         sharpened = img.convert('RGB').filter(ImageFilter.UnsharpMask(radius=0.6, percent=80, threshold=0))
         sharpened.putalpha(img.getchannel('A'))
@@ -108,11 +101,11 @@ def tile(size):
 
 
 def round_icon(size):
-    return framed(SPAN / ROUND_FRAC, size, MARK)
+    return framed(SPAN / ROUND_FRAC, size)
 
 
 def adaptive_foreground(size):
-    # 108dp 층 전체를 채운다(바탕색과 같은 연보라) — 묶음은 가운데 66dp 원 안
+    # 108dp 앞층 안에서 문서 묶음을 66dp 안전 원에 맞춘다.
     return framed(REACH / ADAPTIVE_SAFE, size)
 
 
@@ -290,8 +283,7 @@ def main():
     made.append(write('web/favicon.ico', ico_bytes([tile(s) for s in (16, 20, 24, 32, 40, 48, 64)])))
     made.append(write('web/icons/hwpx-cowork.ico', ico_bytes([tile(s) for s in (16, 20, 24, 32, 40, 48, 64, 256)])))
     for s in (128, 192, 256, 512):
-        # 웹 머리글의 브랜드 그림은 배경을 비운다. 홈 화면용 이미지는 플랫폼이 모서리를 그린다.
-        made.append(write(f'web/icons/icon-{s}.png', png_bytes(tile(s) if s == 128 else square(s))))
+        made.append(write(f'web/icons/icon-{s}.png', png_bytes(tile(s))))
     made.append(write('web/icons/hwpx-cowork.icns', icns_bytes()))
     remove('web/icons/icon.svg')   # 예전 도형 아이콘(파란 사각형) — 래스터 원본으로 바꾸며 뺐다
     # Android 앱(mobile-rhwp) — 앱 안 편집기 favicon·아이콘은 웹과 같은 파일
@@ -310,7 +302,7 @@ def main():
                 '<foreground android:drawable="@mipmap/ic_launcher_foreground"/></adaptive-icon>\n')
     for name in ('ic_launcher', 'ic_launcher_round'):
         write(f'{res}/mipmap-anydpi-v26/{name}.xml', adaptive.encode())
-    write(f'{res}/values/icon_colors.xml', ('<resources><color name="editor_icon_background">#%02X%02X%02X</color></resources>\n' % BG).encode())
+    write(f'{res}/values/icon_colors.xml', b'<resources><color name="editor_icon_background">#00000000</color></resources>\n')
     remove(f'{res}/drawable/ic_editor_foreground.xml')   # 예전 벡터 앞층(청록 문서·연필)
     for rel, n in made:
         print(f'{n:>8,}  {rel}')

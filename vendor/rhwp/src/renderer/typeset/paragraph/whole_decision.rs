@@ -3,6 +3,41 @@ use super::*;
 
 /// 저장 근거 조회 → 진단 → 빈 문단 spill 기록 → 전체 fit 선택 순서를 보존한다.
 #[allow(clippy::too_many_arguments)]
+/// [hwpx-cowork] 2026-11-28 단 sk20(지휘 1안 — x2notegrid 16 하위 시험 'following body fit decision'): 문단을 이 단에 통째로
+/// 받을지 판단한 자리의 결정 기록 `wholeFit` 하나. 옛 문단 흐름(`decide_whole_fit`)과 계획 길 수용(줄 조각
+/// `typeset/inline_flow.rs` — p2a 의 `exceeds_row_budget` 자리)이 **같은 이름·같은 앞 칸**(`total contentFit pageEndFit available
+/// trueAvailable body`)으로 남긴다 — `trueAvailable` = 각주 몫을 뺀 남은 높이, `body` = 각주를 빼기 전 본문 높이(시험이 둘의 차로
+/// 각주 예약을 잰다). 뒤 칸(`extra` — 앞에 빈칸)은 그 길만의 값. 기록 창이 켜졌을 때만, 자리(at)는 부른 곳(`#[track_caller]`).
+#[track_caller]
+pub(in crate::renderer::typeset) fn record_whole_fit(
+    st: &TypesetState,
+    total: f64,
+    content_fit: f64,
+    page_end_fit: f64,
+    available: f64,
+    extra: impl FnOnce() -> String,
+) {
+    if crate::renderer::layout_trace_log::enabled() {
+        crate::renderer::layout_trace_log::record(
+            st.pages.len(),
+            "wholeFit",
+            st.current_height,
+            st.current_height,
+            format!(
+                "total={} contentFit={} pageEndFit={} available={} trueAvailable={} body={}{}",
+                total,
+                content_fit,
+                page_end_fit,
+                available,
+                st.available_height(),
+                st.base_available_height(),
+                extra(),
+            ),
+            std::panic::Location::caller(),
+        );
+    }
+}
+
 pub(in crate::renderer::typeset) fn decide_whole_fit(
     st: &mut TypesetState,
     para_idx: usize,
@@ -107,25 +142,18 @@ pub(in crate::renderer::typeset) fn decide_whole_fit(
     // [hwpx-cowork] Record the actual fit operands when an explicit layout trace
     // is active. A page transition alone cannot distinguish a painted line
     // overflow from a spacing policy or a saved-frame decision.
-    if crate::renderer::layout_trace_log::enabled() {
-        crate::renderer::layout_trace_log::record(
-            st.pages.len(),
-            "wholeFit",
-            st.current_height,
-            st.current_height,
-            format!(
-                "total={} contentFit={} pageEndFit={} available={} trueAvailable={} body={} strict={} omitted={} savedLast={} savedSingle={} base={:?} rewind={} forced={:?} columns={} lines={:?} spacings={:?} controls={} bounds={:?}",
-                fmt.total_height, fmt.height_for_fit, page_end_fit_height, available,
-                st.available_height(), st.base_available_height(), strict_after_empty_host_float,
-                st.omit_fresh_recalc_doc, super::super::saved_flow_marks_page_last(paragraphs, para_idx),
-                saved_single_line_bottom_fits, current_page_vpos_base,
-                stored_vpos_rewind_break, forced_page_break_line,
-                st.col_count, fmt.line_heights, fmt.line_spacings, para.controls.len(),
-                current_page_vpos_base.and_then(|base| super::super::single_line_visible_bounds_px(para, base, dpi)),
-            ),
-            std::panic::Location::caller(),
-        );
-    }
+    // [hwpx-cowork] 2026-11-28 단 sk20: 기록은 `record_whole_fit` 하나(계획 길 수용도 같은 이름·같은 앞 칸).
+    record_whole_fit(st, fmt.total_height, fmt.height_for_fit, page_end_fit_height, available, || {
+        format!(
+            " strict={} omitted={} savedLast={} savedSingle={} base={:?} rewind={} forced={:?} columns={} lines={:?} spacings={:?} controls={} bounds={:?}",
+            strict_after_empty_host_float,
+            st.omit_fresh_recalc_doc, super::super::saved_flow_marks_page_last(paragraphs, para_idx),
+            saved_single_line_bottom_fits, current_page_vpos_base,
+            stored_vpos_rewind_break, forced_page_break_line,
+            st.col_count, fmt.line_heights, fmt.line_spacings, para.controls.len(),
+            current_page_vpos_base.and_then(|base| super::super::single_line_visible_bounds_px(para, base, dpi)),
+        )
+    });
     WholeFitDecision {
         fits: forced_page_break_line.is_none()
             && !stored_first_line_bottom_outside_body

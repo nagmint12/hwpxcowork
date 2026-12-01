@@ -6,12 +6,13 @@ import { buildComposedTutorialSteps, resolveTutorialPosition } from './tutorial-
 import { createTutorialProgress } from './tutorial-progress.js';
 import { api, state, toastError, docWorkEnv } from './util.js';
 import { tutorialNavigation } from './tutorial-navigation.js';
-import { tutorialDock, clippedRect } from './tutorial-layout.js';
+import { tutorialDock, clippedRect, fitTutorialCard, tutorialInlineHost } from './tutorial-layout.js';
 import { createAppliedReview, appliedReviewRange } from './tutorial-apply-review.js';
 import { createTutorialMotion, tutorialMotionSpec, typeTutorialInput } from './tutorial-motion.js';
 import { createTutorialTimeline, createTutorialRecoveryWatch, createTutorialRecoveryHistory, tutorialRecoveryPoint, tutorialViewSnapshot, tutorialStoredView, restoreTutorialView } from './tutorial-recovery.js';
 import { tutorialStepKey } from './tutorial-step-id.js';
-import { observeTutorialInput } from './tutorial-interaction.js';
+import * as motionThemes from './motion-preference-bridge.js';
+import { observeTutorialInput, createTutorialDrag } from './tutorial-interaction.js';
 
 const progress = createTutorialProgress({ request: api, token: () => state.token, onError: e => toastError(e, '안내 진행을 서버에 저장하지 못했습니다: ') });
 export const tourState = progress.state;
@@ -40,8 +41,10 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   }
   const ctx = st.ctx || (st.ctx = {});
   let motionStep = null;
-  const systemMotionReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const motionReduced = () => systemMotionReduced() || ctx.motionEnabled === false || motionStep?.motionEnabled === false;
+  // 모든 사용자에게 가상 커서·타이핑 안내를 기본 활성화한다(OS 동작 줄이기 설정만으로 안내 효과를 잠그지 않는다).
+  // 사용자가 원할 때 '잠시 멈춤' 또는 진행 목차에서 언제든 켜고 끌 수 있다.
+  const motionReduced = () => ctx.motionEnabled === false || motionStep?.motionEnabled === false;
+  let showRoadmap = false;
   const clipboard = { seq: 0, type: '', text: '', html: '', tables: 0, images: 0 };
   let stopped = false; let i = Math.max(0, Number(st.i) || 0); let entered = -1; let clickedAt = 0; let actionBusy = false; let actionError = '';
   let enterCleanup = null;
@@ -98,7 +101,16 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
           const last = pts[pts.length - 1]; const prev = pts.length > 1 ? pts[pts.length - 2] : null;
           const charW = prev && Math.abs(prev.y - last.y) < 3 && last.x > prev.x ? Math.min(30, last.x - prev.x) : 15;
           const z = Math.max(14, Math.min(30, charW * 1.7)); // 줄 높이 — 휴대폰처럼 축소한 화면에서는 글자 폭에 맞춰 작게
-          const xs = pts.map((p) => p.x); const ys = pts.map((p) => p.y);
+          // 1~2글자만 다음 줄로 넘어간 경우 전체 줄 앞쪽까지 감싸지 않도록 주 줄 구간을 우선 강조한다.
+          const lines = [];
+          for (const pt of pts) {
+            const group = lines.find(g => Math.abs(g.y - pt.y) < z * 0.65);
+            if (group) group.pts.push(pt);
+            else lines.push({ y: pt.y, pts: [pt] });
+          }
+          lines.sort((a, b) => b.pts.length - a.pts.length);
+          const usePts = lines.length > 1 && lines[0].pts.length >= Math.ceil(pts.length * 0.65) ? lines[0].pts : pts;
+          const xs = usePts.map((p) => p.x); const ys = usePts.map((p) => p.y);
           const x1 = Math.min(...xs); const x2 = Math.max(...xs) + charW; const y1 = Math.min(...ys); const y2 = Math.max(...ys);
           r = { x: f.x + x1 - 6, y: f.y + y1 - z / 2 - 4, w: x2 - x1 + 12, h: y2 - y1 + z + 8 };
         }
@@ -107,6 +119,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
         if (a && f) r = { x: f.x + a.x - 6, y: f.y + a.y - 17, w: [...phrase].length * 15 + 12, h: 34 };
       }
     } catch { r = null; }
+    r = clippedRect(r, frameRect());
     phraseCache.set(phrase, { t: now, r });
     return r;
   }
@@ -152,7 +165,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     locate, selectFor, activate, phraseRect, toolbarBtn, toolbarShown, selHas, clipboard, touch, dragHow, besideOrBelow, saveButton,
     advance: () => go(i + 1), isCurrentStep: (title, moduleKey) => !stopped && (STEPS[i]?.originalTitle || STEPS[i]?.title) === title && (moduleKey == null || STEPS[i]?.moduleKey === moduleKey),
     stepIdentity: () => stopped ? null : timeline.ticket(),
-    docEnv: () => docWorkEnv(s), motionReduced,
+    docEnv: () => docWorkEnv(s), motionReduced, motionThemes,
   };
   const STEPS = s.info?.tutorialModules
     ? buildComposedTutorialSteps({ sourceId: course, modules: s.info.tutorialModules, title: s.info.tutorialTitle || s.info.title, description: s.info.tutorialDescription }, env)
@@ -179,10 +192,17 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     return group.proposals.map(p => appliedReviewRange(p, s.paragraphs)).find(Boolean) || null;
   };
   let showing = false; let showSince = 0; let holdUntil = 0; let stepShownAt = 0;
+  // 반영·거절 모션(web/motion-fx.js — 예시 답변에도 그린다, 2026-11-27 사용자 지시): 도는 동안 안내 카드·초점 테두리·가상 커서를 숨기고
+  // 단계 이동·본문 보여 주기를 미룬다. 모션이 없거나 오류가 나면 예전 그대로다(아래 둘 다 false)
+  const fxPlaying = () => { try { return !!d.motion?.playing?.(); } catch { return false; } };
+  const fxShown = (pid) => { try { return !!d.motion?.shown?.(pid); } catch { return false; } };
+  // 모션이 끝난 직후: 곧바로 단계를 확인하고, 다음 단계 카드를 그릴 때까지(길어야 1초) 카드를 숨긴 채 둔다 — 지난 단계 카드가 잠깐 다시 비치지 않게
+  let fxWas = false; let fxAfter = null; let fxAfterAt = 0;
+  const fxHidden = () => fxPlaying() || (fxAfter != null && performance.now() - fxAfterAt < 1000);
   // 변경 추적 표시(지운 자리·넣은 글)와 그 앞뒤 낱말까지 함께 비춘다 — 바뀐 글자만 비추면 무엇이 달라졌는지 읽기 어렵다
   const CONTEXT = 12;
   const withContext = (range) => {
-    if (!range || range.object || range.start == null) return range;
+    if (!range || range.object || range.endRef || range.start == null) return range;
     const chars = [...String((s.paragraphs || []).find(p => p.ref === range.ref)?.text || '')];
     if (!chars.length) return range;
     let start = Math.max(0, range.start - CONTEXT); let end = Math.min(chars.length, Math.max(range.end, range.start) + CONTEXT);
@@ -193,9 +213,11 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   function showApplied() {
     showing = true;
     const range = reviewReady() ? withContext(reviewRange()) : null;
+    // 모션이 이 반영을 화면에서 보여 줬으면 같은 자리를 다시 옮겨 깜빡이지 않고 바로 다음으로 간다(모션이 끝난 프레임에 단계 확인 — updateFrame)
+    const byMotion = (appliedReview.current?.proposals || []).some(p => fxShown(p.pid));
     appliedReview.visit(); appliedReview.confirm(); saveCurrent();
     showSince = 0;
-    if (!range) { showing = false; return; }
+    if (!range || byMotion) { showing = false; return; }
     holdUntil = performance.now() + 2500;
     // 문서 갱신 직후의 사라진 주소 등으로 동기 예외가 나도 안내의 RAF 루프가 끊기지 않게 한다.
     Promise.resolve().then(() => d.editor?.focusRange?.({ ...range, flash: true })).catch(() => null).finally(() => { showing = false; });
@@ -206,7 +228,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     if (!appliedReview.observe(s.proposals || [], STEPS[i]?.reviewApplied?.() || [], s.paragraphs || [])) { showSince = 0; return false; }
     if (!showSince) showSince = performance.now();
     // 편집기가 새 본문을 불러온 뒤 이동한다(6초가 지나도 안 되면 이동 없이 넘어간다)
-    if (!showing && (reviewReady() || performance.now() - showSince > 6000)) showApplied();
+    if (!showing && !fxPlaying() && (reviewReady() || performance.now() - showSince > 6000)) showApplied();
     return appliedReview.active;
   };
   const displayStep = () => STEPS[i];
@@ -226,14 +248,16 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   const docChanged = () => entryMark == null || docMark() !== entryMark || !!(s.draft?.dirty || s.draft?.saving || d.editor?.dirty);
   const modeOf = () => exitChoice ? 'pause' : recoveryBusy ? 'busy' : progressChanged ? 'conflict'
     : !navigation.reviewing && (stepCrashed || entryFailed || lostTarget != null) ? 'retry' : 'guide';
+  const stepClickable = () => i === 0 || performance.now() >= stepShownAt + 400;
+  const guardedButtons = [];
   const signature = step => JSON.stringify([
     i, timeline.ticket(), stepCrashed ? null : typeof step.text === 'function' ? step.text() : step.text, stepCrashed ? null : actionOf(step)?.label,
     stepCrashed ? null : !!exampleOf(step), modeOf(), lostTarget, confirmRestart, entryFailed, !!progress.failure(docId),
     st.checkpointId, progressChanged, actionError, navigation.reviewing, appliedReview.active, ctx.motionEnabled, motionReduced(),
-    recoveryNote, exitChoice, !!leaveResolve, recoveryBusy, entryReady, actionBusy, finishing,
+    recoveryNote, exitChoice, !!leaveResolve, recoveryBusy, entryReady, actionBusy, finishing, showRoadmap, canInteract(),
   ]);
 
-  const canInteract = () => !stopped && entryReady && !progressChanged && !actionBusy && !recoveryBusy && !exitChoice && !finishing && !s.busy && !appliedReview.active && performance.now() >= holdUntil;
+  const canInteract = () => !stopped && entryReady && !progressChanged && !actionBusy && !recoveryBusy && !exitChoice && !finishing && !s.busy && !appliedReview.active && performance.now() >= holdUntil && !fxPlaying();
   async function runAction(run) {
     if (!canInteract() || navigation.reviewing) return;
     const step = STEPS[i];
@@ -255,6 +279,8 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   const root = document.createElement('div'); root.className = 'tour';
   const ring = document.createElement('div'); ring.className = 'tour-ring'; root.append(ring);
   const bubble = document.createElement('div'); bubble.className = 'tour-bubble'; bubble.setAttribute('role', 'region'); bubble.setAttribute('aria-label', '튜토리얼 안내'); bubble.setAttribute('aria-live', 'polite'); root.append(bubble);
+  const cardDrag = createTutorialDrag(bubble);
+  let placementKey;
   document.body.append(root);
   const motion = createTutorialMotion(root, { reduced: motionReduced });
   function nudge(note) {
@@ -266,18 +292,27 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   // 단추는 한 줄에만 둔다: 왼쪽 [‹ 이전] [↻ 다시 하기], 오른쪽 이 단계의 동작과 [다음]. 효과 끄기·처음부터 다시·닫기는 ✕ 의 '잠시 멈춤' 안으로.
   // 모드: guide(보통) · retry(대상이 사라짐·화면 오류 — 다시 하기 한 단추) · pause(✕) · busy(되돌리는 중) · conflict(다른 창이 진행을 바꿈)
   const make = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-  const motionLocked = step => step.motionEnabled === false || systemMotionReduced();
+  const motionLocked = step => step.motionEnabled === false;
+  const courseModuleKeys = [...new Set(STEPS.map(step => step.moduleKey).filter(Boolean))];
+  const multiModule = courseModuleKeys.length > 1;
+  const nextModuleIndexOf = index => {
+    const key = STEPS[index]?.moduleKey;
+    if (!key) return null;
+    for (let k = index + 1; k < STEPS.length; k++) if (STEPS[k].moduleKey !== key) return k;
+    return null;
+  };
   const serverRestore = () => !!s.info?.tutorialSession && !s.info?.tutorialCompletedAt && Number.isInteger(st.revision);
   const canRestartAll = () => serverRestore() && !leaveResolve && !!tutorialRecoveryPoint(0, 0, checkpointAt);
   // [다시 하기]는 사용자가 직접 무엇을 해야 넘어가는 단계(until·click)에만 — 소개·알림·보기만 하는 단계·AI 처리를 기다리는 동안·마지막에는 두지 않는다
   const retryable = step => i > 0 && !step.last && !step.center && !(step.wait && !step.idle?.()) && !!(step.until || step.click);
 
   function render(step) {
+    guardedButtons.length = 0;
     exampleCleanup?.(); exampleCleanup = null;
     const stepKey = String(i);
     const changedStep = bubble.dataset.step !== stepKey;
     const renderedTicket = timeline.ticket();
-    if (changedStep) stepShownAt = performance.now();
+    if (changedStep) { stepShownAt = performance.now(); showRoadmap = false; }
     const mode = modeOf();
     root.dataset.mode = mode;
     root.setAttribute('aria-label', '튜토리얼 안내');
@@ -286,15 +321,30 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     bubble.classList.toggle('tour-with-example', mode === 'guide' && !!step.example);
     // 반영을 감지해 바뀐 본문을 불러오는 동안(showApplied 전)에는 단계 이동 단추를 잠근다 — 이때 누른 [다음]이 단계를 건너뛰게 하지 않는다
     const loadingApplied = appliedReview.active;
-    const locked = loadingApplied || actionBusy || recoveryBusy || !entryReady || finishing;
+    const locked = !canInteract();
     const total = STEPS.length - 2; const num = Math.min(total, Math.max(0, i));
 
     const bar = make('div', 'tour-progress'); bar.setAttribute('aria-hidden', 'true');
     const fill = make('span'); fill.style.width = `${Math.round(Math.min(1, Math.max(0, i / Math.max(1, STEPS.length - 1))) * 100)}%`; bar.append(fill);
     const head = make('div', 'tour-head');
+    const headMain = make('div', 'tour-head-main');
+    if (mode === 'guide' && multiModule && step.moduleTitle && i > 0 && !step.last) {
+      headMain.append(make('span', 'tour-module-tag', step.moduleTitle));
+    }
     const headTitle = { pause: '잠시 멈춤', busy: '다시 준비하는 중', conflict: '다른 창에서 진행했습니다', retry: stepCrashed || (entryFailed && lostTarget == null) ? '화면을 다시 준비할게요' : '다시 해 볼까요?' }[mode] || step.title;
-    head.append(make('b', null, headTitle));
-    if (mode === 'guide' && i > 0 && !step.last && total > 0) head.append(make('span', 'tour-count', `${num} / ${total}`));
+    headMain.append(make('b', null, headTitle));
+    head.append(headMain);
+    if (mode === 'guide' && i > 0 && !step.last && total > 0) {
+      const countBtn = make('button', 'tour-count', `${num} / ${total} ${showRoadmap ? '▴' : '▾'}`);
+      countBtn.type = 'button';
+      countBtn.title = '전체 진행 순서 보기 · 모듈 건너뛰기';
+      countBtn.setAttribute('aria-expanded', String(showRoadmap));
+      countBtn.addEventListener('click', () => {
+        if (!timeline.current(renderedTicket)) return;
+        showRoadmap = !showRoadmap;
+      });
+      head.append(countBtn);
+    }
     const close = make('button', 'tour-close', '×'); close.type = 'button';
     const closeLabel = mode === 'pause' ? '안내 계속하기' : '잠시 멈춤 — 처음부터 다시·효과 끄기·안내 닫기';
     close.title = closeLabel; close.setAttribute('aria-label', closeLabel);
@@ -311,8 +361,9 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     // 첫 시작은 즉시 반응합니다. 이후 단계는 직전 버튼의 연속 클릭으로 두 단계를 넘기지 않게 잠깐 보호합니다.
     const btn = (parent, label, cls, fn, { guard = true } = {}) => {
       const b = make('button', `small ${cls}`, label); b.type = 'button';
+      if (guard && !stepClickable()) { b.disabled = true; guardedButtons.push(b); }
       b.addEventListener('click', e => {
-        if (!timeline.current(renderedTicket) || (guard && i !== 0 && performance.now() < stepShownAt + 400)) return;
+        if (!timeline.current(renderedTicket) || (guard && !stepClickable())) return;
         fn(e);
       });
       parent.append(b); return b;
@@ -362,6 +413,38 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
       if (act && act.exampleText == null) btn(foot, act.label, 'tour-act', () => runAction(act.run)).disabled = actionBusy || recoveryBusy || finishing;
       btn(foot, '↻ 다시 하기', 'primary tour-retry', () => retry(), { guard: false }).disabled = recoveryBusy || actionBusy || finishing;
     } else {
+      if (showRoadmap && i > 0 && !step.last) {
+        const rm = make('div', 'tour-roadmap');
+        const rmHead = make('div', 'tour-roadmap-head');
+        rmHead.append(make('strong', null, multiModule ? '모듈·단계 진행 순서' : '진행 순서'));
+        rm.append(rmHead);
+        const list = make('ol', 'tour-roadmap-list');
+        for (let k = 1; k < STEPS.length - 1; k++) {
+          const stItem = STEPS[k];
+          const li = make('li', `tour-roadmap-item${k < i ? ' done' : k === i ? ' current' : ''}`);
+          li.append(make('span', 'tour-rm-dot', k < i ? '✓' : k === i ? '▶' : String(k)));
+          const prefix = multiModule && stItem.moduleTitle && STEPS[k - 1]?.moduleKey !== stItem.moduleKey ? `[${stItem.moduleTitle}] ` : '';
+          li.append(make('span', null, `${prefix}${stItem.title}`));
+          list.append(li);
+        }
+        rm.append(list);
+        const rmActs = make('div', 'tour-roadmap-actions');
+        const nextMod = multiModule ? nextModuleIndexOf(i) : null;
+        if (nextMod != null && !navigation.reviewing) {
+          btn(rmActs, nextMod === STEPS.length - 1 ? '이 모듈 건너뛰고 완료로' : '이 모듈 건너뛰기 ›', 'tour-quiet tour-skip-module', () => {
+            showRoadmap = false;
+            go(nextMod, false, { branch: true });
+          }, { guard: false });
+        }
+        if (!motionLocked(step)) {
+          btn(rmActs, motionReduced() ? '커서·타이핑 효과 켜기' : '커서·타이핑 효과 끄기', 'tour-quiet tour-motion-toggle', () => {
+            ctx.motionEnabled = motionReduced();
+            saveCurrent();
+          }, { guard: false });
+        }
+        if (rmActs.childElementCount) rm.append(rmActs);
+        content.append(rm);
+      }
       const text = loadingApplied ? '반영했습니다. 바뀐 본문을 불러오는 중입니다…' : typeof step.text === 'function' ? step.text() : step.text;
       const body = say('tour-text', text || '');
       if (step.wait && !step.idle?.()) body.prepend(make('span', 'spin dark'));
@@ -413,47 +496,64 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
   }
 
   function place(step) {
-    const W = innerWidth; const H = innerHeight;
-    const viewport = { x: 0, y: 0, w: W, h: H };
-    // 반영한 본문을 보여 주는 동안은 테두리를 걷어 본문이 그대로 보이게 한다
+    if (guardedButtons.length && stepClickable() && canInteract()) {
+      for (const button of guardedButtons.splice(0)) button.disabled = false;
+    }
+    const visual = window.visualViewport;
+    const viewport = { x: visual?.offsetLeft ?? 0, y: visual?.offsetTop ?? 0, w: visual?.width ?? innerWidth, h: visual?.height ?? innerHeight };
     const bodyShown = performance.now() < holdUntil;
-    // 잠시 멈춤·다시 하기·준비 중에는 누를 곳을 가리키지 않고 카드를 화면 가운데에 둔다
-    const guide = modeOf() === 'guide'; const centered = !!step.center || !guide;
+    const mode = modeOf();
+    const guide = mode === 'guide';
+    const centered = !!step.center || !guide;
+    const centerCard = centered || !!step.centerCard;
     const open = centered || bodyShown ? null : clippedRect(step.open?.(), viewport);
     const target = centered || bodyShown ? null : clippedRect(step.ring?.(), viewport);
     root.classList.toggle('tour-body-shown', bodyShown);   // 본문을 보여 주는 동안 말풍선이 바뀐 글을 가리지 않게 잠깐 숨긴다
+    // 반영·거절 모션이 도는 동안: 카드(작업 창 안에 넣은 카드도)·초점 테두리를 숨긴다(web/tutorial.css), 가상 커서는 아래 motion.update(null)
+    const fx = fxHidden();
+    root.classList.toggle('tour-fx-playing', fx);
+    bubble.classList.toggle('tour-fx-hidden', fx);
     if (target) Object.assign(ring.style, { display: 'block', left: `${target.x}px`, top: `${target.y}px`, width: `${target.w}px`, height: `${target.h}px` });
     else ring.style.display = 'none';
     // press: 눌러야 할 단추(반영·보내기 등) — 금빛 대신 초록 테두리와 단추 이름표로 '여기를 누르세요'를 알린다(초점을 옮기지 않는다)
     // pressHidden: 누를 단추가 아니라 살펴볼 곳을 잠깐 가리킬 때(예: 요청 글을 치는 동안의 첨부 칸) 금빛 테두리만 둔다
     const press = target && entryReady && !step.review && !navigation.reviewing && !step.pressHidden?.() ? (typeof step.press === 'function' ? step.press() : step.press) : null;
     ring.classList.toggle('tour-ring-press', !!press);
+    ring.classList.toggle('tour-label-below', !!press && target.y - viewport.y < 38);
+    ring.classList.toggle('tour-label-left', !!press && target.x + target.w / 2 - viewport.x < 78);
+    ring.classList.toggle('tour-label-right', !!press && viewport.x + viewport.w - (target.x + target.w / 2) < 78);
     if (press) { if (ring.dataset.label !== press) ring.dataset.label = press; } else if (ring.dataset.label) delete ring.dataset.label;
-    const visual = window.visualViewport;
-    const vp = { x: visual?.offsetLeft || 0, y: visual?.offsetTop || 0, w: visual?.width || W, h: visual?.height || H };
-    // 가운데 안내(누를 곳 없음)는 화면 전체 높이를 쓴다 — 휴대폰에서 편집기 칸 안에만 갇혀 예시가 잘렸다
-    const large = guide && (course === 'ai-connect' || !!step.example); const editor = centered ? null : frameRect();
-    // 내용 높이를 재고(최대 높이까지) 지금 누를 곳 — 작업 창처럼 작은 열린 자리면 그 창 전체 — 을 가리지 않는 자리에 둔다
-    // 넓은 화면(PC)에서는 안내 카드를 요청·메모 창 안에 넣지 않고 그 창을 피한 자리에 띄운다 — 창 위에 안내·예시 상자가 겹겹이 쌓여 복잡했다(2026-11-18).
-    // 좁은 화면(휴대폰)은 떠 있는 창이 화면을 거의 덮으므로 같은 안내 요소를 그 창 맨 위에 얇게 넣는다(복제하지 않는다).
-    const host = vp.w <= 900 ? q('.composer-win') || q('.popover') || q('.quickreply') : null;
+    const large = guide && (course === 'ai-connect' || !!step.example || showRoadmap);
+    const editor = centerCard ? null : frameRect();
+    // 좁은 화면에서는 현재 단계가 가리키는 작업 창에만 안내를 넣는다.
+    const hosts = viewport.w <= 900 && !centerCard && !bodyShown
+      ? [q('.composer-win'), q('.popover:not(.quickreply)'), q('.quickreply')].filter(Boolean).map(element => ({ element, rect: rectOf(element) }))
+      : [];
+    const host = tutorialInlineHost(hosts, { open, target });
     const container = host?.querySelector('.fw-body') || host || root;
+    const anchorKey = `${i}/${mode}`;
+    if (placementKey !== anchorKey || bodyShown || container !== root) cardDrag.reset();
+    placementKey = anchorKey;
     if (bubble.parentElement !== container) container.prepend(bubble);
     bubble.classList.toggle('tour-inline', container !== root);
+    bubble.classList.toggle('tour-floating', container === root && !bodyShown);
     if (container === root) {
-      const limit = tutorialDock(vp, editor, large, { center: centered });
-      Object.assign(bubble.style, { width: `${Math.round(limit.w)}px`, maxHeight: `${Math.round(limit.max)}px`, height: 'auto' });
-      const avoid = open && open.w * open.h < W * H * 0.6 ? open : target;
-      const dock = tutorialDock(vp, editor, large, { height: bubble.offsetHeight, avoid, target, center: centered });
-      Object.assign(bubble.style, { left: `${Math.round(dock.x)}px`, top: `${Math.round(dock.y)}px` });
-    } else bubble.removeAttribute('style');
+      const clearance = press ? 26 : target ? 8 : 0;
+      const options = { avoid: open, target, center: centerCard, clearance };
+      const limit = tutorialDock(viewport, editor, large, options);
+      Object.assign(bubble.style, { width: `${Math.floor(limit.w)}px`, maxHeight: `${Math.floor(limit.max)}px` });
+      const dock = tutorialDock(viewport, editor, large, { ...options, height: bubble.offsetHeight });
+      const position = cardDrag.position ? fitTutorialCard(cardDrag.position, dock, viewport) : dock;
+      Object.assign(bubble.style, { left: `${position.x}px`, top: `${position.y}px` });
+    } else if (bubble.hasAttribute('style')) bubble.removeAttribute('style');
     // 모든 코스의 입력·선택·클릭 위치를 같은 가상 커서로 보여 준다.
     const example = bubble.querySelector('.tour-example-target');
     const exampleRect = example && clippedRect(rectOf(example), rectOf(bubble.querySelector('.tour-content')));
     const typing = q('[data-tutorial-typing="true"]') || (s.composer?.tutorialTyping ? q('.composer-win .cmp-instr') : null);
     const frameTyping = fdoc()?.querySelector('[data-tutorial-typing="true"]');
     const typingRect = typing ? clippedRect(rectOf(typing), viewport) : frameTyping ? inFrame(frameTyping) : null;
-    motion.update(bodyShown || !guide || navigation.reviewing || motionReduced() ? null : tutorialMotionSpec(step, { target, exampleRect, typingRect }), performance.now(), i);
+    const isControl = !!press || !!step.click || !!(target && editor && (target.y + target.h <= editor.y + 84 || target.x >= editor.x + editor.w - 4));
+    motion.update(bodyShown || fx || !guide || navigation.reviewing || motionReduced() ? null : tutorialMotionSpec(step, { target, exampleRect, typingRect, press, isControl }), performance.now(), i);
   }
 
   function go(k, previous = false, { branch = false } = {}) {
@@ -632,21 +732,24 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
     frameDocRef = null;
   }
   function detach() {
+    if (STEPS.some(step => step.moduleId === 'motion-themes')) dispatchEvent(new CustomEvent('hwpx-motion-trial-end', { detail:d }));
     enterCleanup?.(); enterCleanup = null; exampleCleanup?.(); exampleCleanup = null;
-    motion.destroy(); bubble.remove(); offDocument(); detachFrame();
+    cardDrag.reset(); motion.destroy(); bubble.remove(); offDocument(); detachFrame();
   }
 
   // 누를 곳이 화면 밖(휴대폰의 아래 작업 창 목록 끝 등)이면 보이게 굴린다 — 사용자가 굴리는 것과 다투지 않게 0.8초에 한 번
   let revealAt = 0;
   function revealTarget(step, t) {
-    if (!step.reveal || navigation.reviewing || t - revealAt < 800) return;
+    if (!step.reveal || modeOf() !== 'guide' || navigation.reviewing || t - revealAt < 800 || fxPlaying()) return;
     revealAt = t;
     let el = null; try { el = step.reveal(); } catch { el = null; }
     if (!el?.isConnected) return;
     // 편집기(iframe) 안 도구 단추는 그 문서 창 기준 — 오른쪽 끝의 접힌 도구 묶음 화살표(») 아래에 있으면 가려진 것으로 본다
     const win = el.ownerDocument?.defaultView || window; const edge = win === window ? 0 : 36;
-    const r = el.getBoundingClientRect(); const vh = (win === window && window.visualViewport?.height) || win.innerHeight;
-    if (r.top < 0 || r.bottom > vh || r.left < 0 || r.right > win.innerWidth - edge) el.scrollIntoView({ block: 'nearest', inline: edge ? 'center' : 'nearest' });
+    const r = el.getBoundingClientRect();
+    const visual = win === window ? win.visualViewport : null;
+    const x = visual?.offsetLeft ?? 0; const y = visual?.offsetTop ?? 0;
+    if (r.top < y || r.bottom > y + (visual?.height ?? win.innerHeight) || r.left < x || r.right > x + (visual?.width ?? win.innerWidth) - edge) el.scrollIntoView({ block: 'nearest', inline: edge ? 'center' : 'nearest' });
   }
 
   let lastTick = 0;
@@ -691,6 +794,15 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
       return;
     }
     attachFrame();
+    const fxNow = fxPlaying();
+    if (fxWas && !fxNow) { fxAfter = i; fxAfterAt = performance.now(); lastTick = 0; }   // 모션이 끝났다 — 이 프레임에 단계를 확인한다
+    fxWas = fxNow;
+    if (fxNow) {
+      // 반영 중 패널 단추를 다시 찾아 스크롤하면 문서의 도착점이 움직인다.
+      root.classList.add('tour-fx-playing'); bubble.classList.add('tour-fx-hidden');
+      motion.hide();
+      return;
+    }
     if (!exitChoice && !recoveryBusy && !actionBusy && entryReady && !navigation.reviewing) collectApplied();
     const step = displayStep();
     if (entered !== i && !entryPending && !exitChoice && !recoveryBusy) enterStep(step);
@@ -715,7 +827,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
         else nudge('진행을 보관하지 못했습니다. [다시 하기]를 눌러 다시 시도할 수 있습니다.');
       }
       const complete = () => step.until ? step.until() : step.click && clickedAt && t - clickedAt >= 400;
-      if (canInteract() && !navigation.reviewing && complete()) { go(i + 1); return; }
+      if (canInteract() && !navigation.reviewing && complete()) { go(i + 1); if (fxAfter != null) lastTick = 0; return; }   // 모션 뒤면 다음 프레임에 새 카드를 그린다
       // 연습 대상이 사라졌으면(잠깐의 갱신이 아니라 0.8초 넘게, 작업 중이 아닐 때) '다시 해 볼까요?'로 바꾼다.
       // 예전처럼 저절로 되돌려 새로 불러오지 않는다 — 사용자가 [다시 하기]로 고른다(2026-11-18)
       const back = entryReady && !exitChoice && !recoveryBusy && !step.review && !navigation.reviewing ? step.lost?.() : null;
@@ -724,6 +836,7 @@ export function runTour({ d, docId, host = document, topBar, me, config = {}, sh
       else if (recoveryWatch.poll({ step: i, target: back, version: s.info?.version, busy, now: t })) lostTarget = back;
       if (bubble.dataset.sig !== signature(step)) render(step);
       revealTarget(step, t);
+      fxAfter = null;   // 지금 단계의 카드를 그렸다 — 모션 뒤 숨김을 푼다
     }
     place(step);
   }

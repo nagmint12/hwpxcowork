@@ -64,10 +64,16 @@ export function attrs(xml, tok) {
   return map;
 }
 
+// [hwpx-cowork] 이름마다 정규식을 한 번만 만든다(전역 아님 — exec 가 상태를 남기지 않아 새로 만든 것과 같다, 2026-11-27: 칸 문단 수만 개의 지문)
+const ATTR_RES = new Map();
 export function attr(xml, tok, name) {
   if (tok.attrStart == null) return undefined;
   const s = xml.slice(tok.attrStart, tok.attrEnd);
-  const re = new RegExp('(?:^|\\s)' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')');
+  let re = ATTR_RES.get(name);
+  if (!re) {
+    re = new RegExp('(?:^|\\s)' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')');
+    if (ATTR_RES.size < 2000) ATTR_RES.set(name, re);
+  }
   const m = re.exec(s);
   return m ? decodeEntities(m[1] != null ? m[1] : m[2]) : undefined;
 }

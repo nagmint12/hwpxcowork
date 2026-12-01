@@ -275,6 +275,20 @@ fn build_fallback_row_col_x(
         base_rx[c + 1] = base_rx[c] + col_widths[c] + cell_spacing;
     }
 
+    // [hwpx-cowork] 2026-11-26 Axis: HWPX 표는 열 경계 격자 B[0..=col_count] 가
+    // 유일한 전역 격자다(행별 엇갈린 세로선을 허용하지 않음). 구 HWP5용 #5590/#5720 선언 행·
+    // 독립 셀 폭 덮어쓰기를 타지 않고 base_rx(뒤이어 apply_closing_rows 가 정확 HU 폭 채움)를 쓴다.
+    if table.common.hwpx_size_rule
+        && col_count == usize::from(table.col_count)
+        && table.hancom_column_boundaries_hu().is_some()
+    {
+        return Ok(RowColumnGeometry::new(
+            vec![base_rx; row_count],
+            vec![col_widths.to_vec(); row_count],
+            cell_spacing,
+        ));
+    }
+
     let target_total = if table.common.width > 0 {
         hwpunit_to_px(table.common.width as i32, dpi) * width_scale
     } else {

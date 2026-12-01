@@ -138,7 +138,26 @@ impl DocumentCore {
         Ok("{\"ok\":true}".into())
     }
 
+    /// [hwpx-cowork] 2026-11-29 바깥 표 칸(경로 하나)이면 쪽 나눔은 칸 하나 편집의 행 창(`with_cell_window`, 묶음 안이면 장부)으로 —
+    /// 칸 글자 서식(`apply_char_format_in_cell_by_path`)의 되돌리기·다시 하기가 이 길이다. 중첩 표 칸은 종전 그대로.
     pub fn set_char_shape_runs_in_cell_by_path_native(
+        &mut self,
+        sec: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        json: &str,
+    ) -> Result<String, HwpError> {
+        if let [(control, cell, _)] = *path {
+            return self.with_cell_window((sec, para, control, cell), false, |doc| {
+                doc.set_char_shape_runs_in_cell_by_path_apply(sec, para, path, start, end, json)
+            });
+        }
+        self.set_char_shape_runs_in_cell_by_path_apply(sec, para, path, start, end, json)
+    }
+
+    fn set_char_shape_runs_in_cell_by_path_apply(
         &mut self,
         sec: usize,
         para: usize,

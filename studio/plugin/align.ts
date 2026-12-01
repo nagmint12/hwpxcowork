@@ -168,7 +168,7 @@ export class Alignment {
   private draftMemo: DraftOut | null = null;
   /**
    * 맞추기가 보지 못하는 기준 글(머리말·꼬리말·각주 등 칸 지도 밖의 중첩 문단, 칸 안의 표 같은 2단 중첩)의 서명 — 문서를 연 뒤 첫 setBase 가
-   * 기준점이고, 그 뒤 setBase 에서 서명이 달라지면 unmappedStale(문서를 다시 열 때까지). 그때 맞추기는 STRUCTURE 다 — 편집기에 그 글을
+   * 기준점이고, 그 뒤 setBase 에서 서명이 달라지면 unmappedStale(문서를 다시 열 때까지). 그때 맞추기는 다 — 편집기에 그 글을
    * 들일 수 없어, 그대로 두면 다음 밀어 넣기가 남의 고침을 되돌린다(서버 diffDocs 는 중첩 문단을 모두 견준다).
    */
   private unmappedSig: string | null = null;
@@ -576,7 +576,7 @@ export class Alignment {
    *  - 짝지은 본문 문단·칸 문단의 글이 정확히(공백 무시 없이) 다르면 글자 차이 조각(charOps — 서버 mergeParagraphText 와 같은 조각)만
    *    바꾼다 — 손대지 않은 글의 서식은 그대로. 조각이 SYNC_MAX_OPS 보다 많으면 앞뒤 같은 부분을 뺀 가운데 하나로.
    *  - 편집기에만 있는 본문 문단은 지운다(글·빈 문단이고 컨트롤이 하나도 없을 때만), 기준에만 있는 본문 문단은 앞 짝 문단 뒤에 넣는다(글·빈 문단만).
-   * 못 하면 { ok: false, reason: 'STRUCTURE' } 이고 아무것도 고치지 않는다(호스트가 다시 연다): 구역 수가 다름, 표 격자가 다름,
+   * 못 하면 { ok: false, reason: '' } 이고 아무것도 고치지 않는다(호스트가 다시 연다): 구역 수가 다름, 표 격자가 다름,
    * 짝 없는 칸 문단(칸 지도 없음), 표·개체·조판 부호가 든 문단을 지우거나 표·개체 문단을 넣어야 함, 짝 문단이 없는 구역,
    * 넣을 자리를 안전하게 나눌 수 없음(끝에 표·그림이 붙은 문단 뒤이고 다음 문단도 글 문단이 아님).
    * issues 를 주면 첫 문제에서 멈추지 않고 모두 모은다(debug.syncPlan — 시험·문제 찾기).
@@ -741,7 +741,7 @@ export class Alignment {
    * 칸 접기 계획(syncPlan): 1단 표 칸(표 순번·행·열)마다 기준·편집기 칸 문단 수가 다르면(내가 칸 안에서 Enter·Backspace — 서버 diffDocs 는
    * 칸 문단 수를 그대로 두고 글을 '\n' 으로 접어 넣는다) 편집기 칸 문단마다 접혀 들어갈 기준 칸 문단을 서버와 같은 함수(foldOwners)로 정하고,
    * 묶음마다 합친 글('\n' 으로 이음)과 기준 글이 다르면(그새 남이 같은 칸의 다른 줄을 고침 등) 그 글 조각까지 낸다. 기준 칸 문단 안에 더 깊은
-   * 문단(칸 속 표·글상자)이 있거나 편집기 칸 문단 차례가 이어지지 않으면 그 칸은 넣지 않는다(→ 짝 없는 칸 문단 = STRUCTURE, 다시 열기).
+   * 문단(칸 속 표·글상자)이 있거나 편집기 칸 문단 차례가 이어지지 않으면 그 칸은 넣지 않는다(→ 짝 없는 칸 문단 =, 다시 열기).
    * → 칸 열쇠(cellKey) → 접기 계획
    */
   private cellFolds(nm: NestedMap): Map<string, CellFold> {
@@ -816,8 +816,38 @@ export class Alignment {
  * 나머지(격자가 같은 표의 칸, 캡션·글상자)는 전처럼: 모양(표·행·열)이 차례로 같으면 그대로, 아니면 글까지 같은 것 → 남은 틈은 같은 자리끼리.
  * 반환 pairs 는 [기준 번호, rhwp 번호], structure = 격자가 다르거나 줄이 밀린 표가 있다.
  */
+/**
+ * [hwpx-cowork] 2026-11-27 기준 목록에서만 나오는 값(격자·표마다 칸 글·줄 글·견줄 꼴)을 기준 배열마다 한 번만 구한다.
+ * 기준은 setBase 로 통째로 바뀌고 항목을 고치지 않는다(바뀌는 것은 편집기 쪽 items 의 글) — 같은 배열이면 값이 같다.
+ * 1,000쪽 표(칸 문단 18,000개)에서 키마다 두 번 부르는 pairNested 가 이 값을 매번 다시 구해 한 번에 약 0.1초였다.
+ */
+interface BaseMemo {
+  grid: Map<number, string>; ord: number[]; shapes: PairShape[];
+  cells: Map<number, CellText[]>; lines: Map<string, Map<string, number>>;
+}
+const baseMemos = new WeakMap<EngineParagraph[], BaseMemo>();
+function baseMemo(base: EngineParagraph[]): BaseMemo {
+  let m = baseMemos.get(base);
+  if (m) return m;
+  const ord = base.map((e) => (e.cell ? tableOrdOf(e.cell.table) : NaN));
+  const cells = new Map<number, CellText[]>();
+  base.forEach((e, i) => {
+    if (!e.cell) return;
+    const k = ord[i]; const list = cells.get(k) ?? []; list.push({ row: Number(e.cell.row), col: Number(e.cell.col), text: e.text }); cells.set(k, list);
+  });
+  m = {
+    grid: gridOf(base.filter((e) => e.cell).map(baseShape)), ord, cells, lines: new Map(),
+    shapes: base.map((e, i) => (e.cell
+      ? { cell: true, ord: ord[i], row: e.cell.row, col: e.cell.col, text: normText(e.text) }
+      : { cell: false, ord: NaN, row: undefined, col: undefined, text: normText(e.text) })),
+  };
+  baseMemos.set(base, m);
+  return m;
+}
+
 function pairNested(base: EngineParagraph[], items: RhItem[]): { pairs: Array<[number, number]>; structure: boolean } {
-  const bg = gridOf(base.filter((e) => e.cell).map(baseShape));
+  const memo = baseMemo(base);
+  const bg = memo.grid;
   const cg = gridOf(items.filter((r) => r.kind === 'cell').map(curShape));
   const shifted = bg.size !== cg.size || [...bg.keys()].some((k) => !cg.has(k));
   const bad = new Set<number>();
@@ -826,17 +856,21 @@ function pairNested(base: EngineParagraph[], items: RhItem[]): { pairs: Array<[n
   if (!shifted) {
     for (const k of bg.keys()) {
       if (bad.has(k)) continue;
-      const a = base.filter((e) => e.cell && tableOrdOf(e.cell.table) === k).map((e) => ({ row: Number(e.cell!.row), col: Number(e.cell!.col), text: e.text }));
+      const a = memo.cells.get(k) ?? [];
       const b = items.filter((r) => r.kind === 'cell' && r.tableOrd === k).map((r) => ({ row: Number(r.row), col: Number(r.col), text: r.text }));
       // 칸 자리·글이 차례로 다 같으면(그 표를 손대지 않음 — 거의 모든 표) 밀렸을 수 없다: 줄 글을 만들지 않는다
       if (a.length === b.length && a.every((x, i) => x.row === b[i].row && x.col === b[i].col && x.text === b[i].text)) continue;
-      if (linesMoved(a, b)) bad.add(k);
+      if (linesMoved(a, b, (axis) => {
+        const key = `${k}:${axis}`; let at = memo.lines.get(key);
+        if (!at) { at = uniqueLines(a, axis); memo.lines.set(key, at); }
+        return at;
+      })) bad.add(k);
     }
   }
   const structure = bad.size > 0;
   // 짝 후보(원래 목록 번호): 격자가 그대로인 표의 칸 + 칸이 아닌 것(캡션·글상자)
   const bi: number[] = []; const ri: number[] = [];
-  base.forEach((e, i) => { if (!e.cell || !bad.has(tableOrdOf(e.cell.table))) bi.push(i); });
+  base.forEach((e, i) => { if (!e.cell || !bad.has(memo.ord[i])) bi.push(i); });
   items.forEach((r, j) => { if (r.kind !== 'cell' || !bad.has(r.tableOrd ?? NaN)) ri.push(j); });
   const B = bi.map((i) => base[i]); const R = ri.map((j) => items[j]);
   const out: Array<[number, number]> = [];
@@ -844,9 +878,7 @@ function pairNested(base: EngineParagraph[], items: RhItem[]): { pairs: Array<[n
   // 2026-11-19 견줌에 쓰는 값(표 순번 — 정규식, 보이는 글 — normText)은 항목마다 한 번만 구한다. 판정은 shapeEq·normText 와 같다.
   // 칸 문단을 하나 넣거나 지우면(Enter·합치기) 아래 lcsPairs 가 두 목록의 모든 쌍을 견준다 — 칸 1,936개 표에서 375만 번이고,
   // 그때마다 정규식을 돌려 편집 뒤의 정렬 한 번이 0.2초였다(22쪽 문서 마지막 칸에서 Enter: 주 스레드 공백 약 200ms).
-  const Bs: PairShape[] = B.map((e) => (e.cell
-    ? { cell: true, ord: tableOrdOf(e.cell.table), row: e.cell.row, col: e.cell.col, text: normText(e.text) }
-    : { cell: false, ord: NaN, row: undefined, col: undefined, text: normText(e.text) }));
+  const Bs: PairShape[] = bi.map((i) => memo.shapes[i]);
   const Rs: PairShape[] = R.map((r) => ({ cell: r.kind === 'cell', ord: r.tableOrd, row: r.row, col: r.col, text: normText(r.text) }));
   // shapeEq(B[i], R[k]) 와 같은 값
   const sameShape = (b: PairShape, r: PairShape): boolean => (b.cell ? r.cell && b.ord === r.ord && b.row === r.row && b.col === r.col : !r.cell);
@@ -854,7 +886,8 @@ function pairNested(base: EngineParagraph[], items: RhItem[]): { pairs: Array<[n
     for (let k = 0; k < B.length; k++) out.push([bi[k], ri[k]]);
     return { pairs: out, structure };
   }
-  const strong = lcsPairsAfterCommonPrefix(Bs, Rs, (b, r) => sameShape(b, r) && b.text === r.text);
+  // [hwpx-cowork] 2026-11-27 칸만 있는 목록은 같은 칸끼리만 짝이 된다 — 칸 열쇠(표·행·열)로 LCS 값을 칸마다 따로 구한다(lcsPairsByKey).
+  const strong = lcsPairsAfterCommonPrefix(Bs, Rs, (b, r) => sameShape(b, r) && b.text === r.text, cellKeyOf);
   let pi = 0; let pj = 0;
   // 남은 틈은 같은 자리끼리(표 순번이 밀렸으면 하지 않는다 — 글이 같은 것만)
   const fill = (i2: number, j2: number) => {
@@ -879,15 +912,90 @@ interface PairShape { cell: boolean; ord: number | undefined; row: unknown; col:
  * 뒤에서부터 같은 부분은 미리 짝짓지 않는다(되짚기가 앞에서부터 가므로 같은 글이 겹치면 다른 짝이 될 수 있다).
  * 끝 칸에 문단을 넣는 보통의 편집에서 견줄 쌍이 n×m 에서 몇 개로 준다.
  */
-function lcsPairsAfterCommonPrefix<A, B>(a: A[], b: B[], eq: (x: A, y: B) => boolean): Array<[number, number]> {
+function lcsPairsAfterCommonPrefix<A, B>(a: A[], b: B[], eq: (x: A, y: B) => boolean,
+  keyOf?: (x: A | B) => number[] | null): Array<[number, number]> {
   const limit = Math.min(a.length, b.length);
   let p = 0;
   while (p < limit && eq(a[p], b[p])) p++;
-  if (p === 0) return lcsPairs(a, b, eq) as Array<[number, number]>;
+  const rest = (x: A[], y: B[]): Array<[number, number]> =>
+    (keyOf ? lcsPairsByKey(x, y, eq, keyOf) : null) ?? (lcsPairs(x, y, eq) as Array<[number, number]>);
+  if (p === 0) return rest(a, b);
   const out: Array<[number, number]> = [];
   for (let k = 0; k < p; k++) out.push([k, k]);
   if (p < a.length && p < b.length) {
-    for (const [i, j] of lcsPairs(a.slice(p), b.slice(p), eq) as Array<[number, number]>) out.push([i + p, j + p]);
+    for (const [i, j] of rest(a.slice(p), b.slice(p))) out.push([i + p, j + p]);
+  }
+  return out;
+}
+
+/** 칸 열쇠(표 순번·행·열 — 숫자). 칸이 아니거나 숫자가 아니면 null(그 목록은 lcsPairs 로). */
+function cellKeyOf(x: PairShape): number[] | null {
+  if (!x.cell) return null;
+  const k = [Number(x.ord), Number(x.row), Number(x.col)];
+  return k.every(Number.isFinite) ? k : null;
+}
+const cmpKey = (x: number[], y: number[]): number => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+
+/**
+ * [hwpx-cowork] 2026-11-27 lcsPairs 와 같은 짝을 같은 차례로 낸다 — 1,000쪽 표(칸 문단 18,000개)의 칸에 문단을 하나 넣으면
+ * lcsPairs 가 같은 앞부분 뒤의 약 9,000×9,000 칸 표를 채워 정렬 한 번이 1.2초였다(편집기 키마다 주 스레드 약 0.9초 멈춤).
+ * 조건: 두 목록 모두 칸이고 열쇠(표·행·열) 차례가 줄지 않는다(문서 차례), eq(x,y) 이면 열쇠가 같다(sameShape).
+ * 그러면 a[i:]·b[j:] 의 LCS 길이 = 열쇠마다의 LCS 길이의 합이다(다른 열쇠끼리는 짝이 없고, 열쇠마다 고른 짝을 차례로 이으면
+ * 공통 부분열이다). r = max(열쇠(a[i]), 열쇠(b[j])) 보다 작은 열쇠는 한쪽에 없고, r 은 한쪽 또는 양쪽이 그 칸의 중간부터,
+ * r 보다 큰 열쇠는 양쪽 다 칸 전체다. 그 값을 lcsPairs 의 L[i][j] 그대로 써서 lcsPairs 와 똑같이 되짚는다.
+ * 조건이 안 맞으면 null(부른 쪽이 lcsPairs).
+ */
+function lcsPairsByKey<A, B>(a: A[], b: B[], eq: (x: A, y: B) => boolean,
+  keyOf: (x: A | B) => number[] | null): Array<[number, number]> | null {
+  const n = a.length; const m = b.length;
+  if (!n || !m) return null;
+  const ka: number[][] = []; const kb: number[][] = [];
+  for (let i = 0; i < n; i++) { const k = keyOf(a[i]); if (!k || (i && cmpKey(ka[i - 1], k) > 0)) return null; ka.push(k); }
+  for (let j = 0; j < m; j++) { const k = keyOf(b[j]); if (!k || (j && cmpKey(kb[j - 1], k) > 0)) return null; kb.push(k); }
+  // 열쇠 → 차례 번호(두 목록의 열쇠를 합쳐 정렬)
+  const ids = new Map<string, number>(); const keys: number[][] = [];
+  const name = (k: number[]): string => `${k[0]}:${k[1]}:${k[2]}`;
+  { let i = 0; let j = 0;
+    while (i < n || j < m) {
+      const k = j >= m || (i < n && cmpKey(ka[i], kb[j]) <= 0) ? ka[i++] : kb[j++];
+      const s = name(k); if (!ids.has(s)) { ids.set(s, keys.length); keys.push(k); }
+    } }
+  const K = keys.length;
+  const ia = new Int32Array(n); const ib = new Int32Array(m);
+  const aStart = new Int32Array(K).fill(-1); const aLen = new Int32Array(K);
+  const bStart = new Int32Array(K).fill(-1); const bLen = new Int32Array(K);
+  for (let i = 0; i < n; i++) { const t = ids.get(name(ka[i]))!; ia[i] = t; if (aStart[t] < 0) aStart[t] = i; aLen[t]++; }
+  for (let j = 0; j < m; j++) { const t = ids.get(name(kb[j]))!; ib[j] = t; if (bStart[t] < 0) bStart[t] = j; bLen[t]++; }
+  // 열쇠마다 작은 표: T_t[x][y] = a 칸 t 의 x 번째부터 · b 칸 t 의 y 번째부터의 LCS 길이(lcsPairs 와 같은 점화식)
+  const tables: Array<Uint32Array | null> = new Array(K).fill(null);
+  const full = new Float64Array(K);
+  for (let t = 0; t < K; t++) {
+    const na = aLen[t]; const nb = bLen[t];
+    if (!na || !nb) continue;
+    const w = nb + 1; const T = new Uint32Array((na + 1) * w);
+    const a0 = aStart[t]; const b0 = bStart[t];
+    for (let x = na - 1; x >= 0; x--) for (let y = nb - 1; y >= 0; y--) {
+      T[x * w + y] = eq(a[a0 + x], b[b0 + y]) ? T[(x + 1) * w + y + 1] + 1 : Math.max(T[(x + 1) * w + y], T[x * w + y + 1]);
+    }
+    tables[t] = T; full[t] = T[0];
+  }
+  const after = new Float64Array(K); // after[t] = 열쇠 t 보다 뒤 열쇠들의 칸 전체 LCS 합
+  for (let t = K - 2; t >= 0; t--) after[t] = after[t + 1] + full[t + 1];
+  const L = (i: number, j: number): number => {
+    if (i >= n || j >= m) return 0;
+    const p = ia[i]; const q = ib[j]; const r = p > q ? p : q;
+    const T = tables[r];
+    let v = 0;
+    if (T) {
+      const x = p === r ? i - aStart[r] : 0; const y = q === r ? j - bStart[r] : 0;
+      v = T[x * (bLen[r] + 1) + y];
+    }
+    return v + after[r];
+  };
+  const out: Array<[number, number]> = []; let i = 0; let j = 0;
+  while (i < n && j < m) {
+    if (eq(a[i], b[j]) && L(i, j) === L(i + 1, j + 1) + 1) { out.push([i, j]); i++; j++; }
+    else if (L(i + 1, j) >= L(i, j + 1)) i++; else j++;
   }
   return out;
 }
@@ -899,9 +1007,9 @@ interface CellText { row: number; col: number; text: string }
  * (줄 하나 지우고 다른 줄 하나 넣으면 그 사이 줄이 한 칸씩 옮겨 간다). 칸 글만 고친 표는 줄 글이 바뀌거나 제자리에 남으므로
  * 밀렸다고 보지 않는다 — 다른 줄의 글을 옮겨 적은 경우만 밀렸다고 보는데, 그때도 자리로 짝지으면 엉뚱한 칸이라 짝짓지 않는 편이 맞다.
  */
-function linesMoved(a: CellText[], b: CellText[]): boolean {
+function linesMoved(a: CellText[], b: CellText[], baseLines?: (axis: 'row' | 'col') => Map<string, number>): boolean {
   for (const axis of ['row', 'col'] as const) {
-    const ua = uniqueLines(a, axis); const ub = uniqueLines(b, axis);
+    const ua = baseLines ? baseLines(axis) : uniqueLines(a, axis); const ub = uniqueLines(b, axis);
     for (const [t, i] of ua) { const j = ub.get(t); if (j !== undefined && j !== i) return true; }
   }
   return false;
@@ -942,7 +1050,7 @@ const cellKey = (ord: number, row: number | null | undefined, col: number | null
 /**
  * 기준 중첩 문단 중 맞추기가 편집기 칸 지도(refmap.rhwpNestedList)로 맞추는 것 — 표 칸·표 캡션(hp:tbl), 그림 캡션(hp:pic). 그 밖(머리말·꼬리말·
  * 각주·글상자·선 같은 그리기 개체·메모·칸 안의 표)은 지도 밖이다: rhwp 가 목록에 내지 않거나(선·꼬리말 — 짝이 없다) 칸 평면 API 로 고칠 수
- * 없다. 그런 문단은 짝이 없어도 막지 않고, 대신 그 글이 기준에서 바뀌면(setBase 의 unmappedStale) 맞추지 않는다(STRUCTURE — 다시 열기).
+ * 없다. 그런 문단은 짝이 없어도 막지 않고, 대신 그 글이 기준에서 바뀌면(setBase 의 unmappedStale) 맞추지 않는다( — 다시 열기).
  * container 가 없는 옛 서버 문단은 지도 안으로 본다.
  */
 const syncMapped = (e: EngineParagraph): boolean => !e.container || e.container === 'hp:tbl' || e.container === 'hp:pic';

@@ -149,6 +149,7 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     // 현재 <fontface lang="..."> 컨텍스트 추적
     // HANGUL=0, LATIN=1, HANJA=2, JAPANESE=3, OTHER=4, SYMBOL=5, USER=6
     let mut current_font_group: usize = 0;
+    let mut compatibility = None;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -156,6 +157,9 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                 let name = e.name();
                 let local = local_name(name.as_ref());
                 match local {
+                    b"compatibleDocument" => {
+                        compatibility = Some(read_compatibility(e, &mut reader, false)?);
+                    }
                     b"fontface" => {
                         // <hh:fontface lang="HANGUL"> → 언어 그룹 설정
                         for attr in e.attributes().flatten() {
@@ -188,7 +192,7 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                         parse_border_fill(e, &mut reader, &mut doc_info)?;
                     }
                     b"tabPr" => {
-                        parse_tab_def(e, &mut reader, &mut doc_info)?;
+                        parse_tab_def(e, &mut reader, &mut doc_info, physical_plain_margin)?;
                     }
                     b"numbering" => {
                         parse_numbering(e, &mut reader, &mut doc_info, xml)?;
@@ -214,6 +218,9 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                 let name = e.name();
                 let local = local_name(name.as_ref());
                 match local {
+                    b"compatibleDocument" => {
+                        compatibility = Some(read_compatibility(e, &mut reader, true)?);
+                    }
                     b"beginNum" => parse_begin_num(e, &mut doc_props),
                     b"font" => {
                         parse_font(e, &mut reader, &mut doc_info, current_font_group, false)?;
@@ -253,6 +260,17 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     // 문서 설정 tail(`</hh:refList>` ~ `</hh:head>`)을 원본 그대로 보존.
     // compatibleDocument/docOption/trackchageConfig 등은 본문과 무관한 전역
     // 설정이라 헤더 재생성 시 splice 로 무손실 복원한다.
+    // [hwpx-cowork]. 기존 HWP5 출력 묶음의 순서를 유지한다. linkinfo 없는 문서도 보존한다.
+    if let Some(settings) = compatibility {
+        doc_info.compatibility = settings;
+        for record in settings.records() {
+            if let Some(existing) = doc_info.extra_records.iter_mut().find(|r| r.tag_id == record.tag_id) {
+                *existing = record;
+            } else {
+                doc_info.extra_records.push(record);
+            }
+        }
+    }
     doc_info.hwpx_head_tail = extract_head_tail(xml);
     doc_info.memo_properties_xml = extract_memo_properties(xml);
 
@@ -288,6 +306,50 @@ fn extract_head_tail(xml: &str) -> Option<String> {
     let start = xml.find(REF_END)? + REF_END.len();
     let end = xml[start..].find(HEAD_END)? + start;
     Some(xml[start..end].to_string())
+}
+
+/// [hwpx-cowork]. 한/글이 이름으로 저장하는 5개 그룹의 직계 요소만 읽는다.
+fn read_compatibility(
+    element: &quick_xml::events::BytesStart,
+    reader: &mut Reader<&[u8]>,
+    empty: bool,
+) -> Result<crate::model::compatibility::DocumentCompatibility, HwpxError> {
+    use crate::model::compatibility::DocumentCompatibility;
+    let target = element.attributes().flatten()
+        .find(|a| a.key.as_ref().as_bytes() == b"targetProgram").map(|a| attr_str(&a));
+    let mut value = DocumentCompatibility::from_xml_target(target.as_deref());
+    let mut saw_flag = false;
+    let mut depth = 0;
+    let mut in_layout = false;
+    if !empty {
+        loop {
+            let event = reader.read_event().map_err(|e| HwpxError::XmlError(format!("layoutCompatibility: {e}")))?;
+            match event {
+                Event::Start(ref child) | Event::Empty(ref child) => {
+                    let name = child.name();
+                    let local = local_name(name.as_ref());
+                    if depth == 1 && in_layout {
+                        saw_flag = true;
+                        value.add_xml_option(local);
+                    }
+                    if matches!(event, Event::Start(_)) {
+                        if depth == 0 { in_layout = local == b"layoutCompatibility"; }
+                        depth += 1;
+                    }
+                }
+                Event::End(_) if depth == 0 => break,
+                Event::End(_) => depth -= 1,
+                Event::Eof => return Err(HwpxError::XmlError("unclosed compatibleDocument".into())),
+                _ => {}
+            }
+        }
+    }
+    if saw_flag {
+        value.retain_unrepresented_defaults();
+    } else {
+        value.use_target_defaults();
+    }
+    Ok(value)
 }
 
 fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut DocInfo) {
@@ -1062,7 +1124,11 @@ fn parse_plain_para_shape_child(
         && physical_units
         && ps.line_spacing_type != LineSpacingType::Percent
     {
-        ps.line_spacing = ps.line_spacing.saturating_mul(2);
+        // [hwpx-cowork]. 한/글 2022 HWPX 1.5 평문 고정 140 CHAR도 770HU로 전진한다.
+        let char_unit = ce.attributes().flatten().any(|attr| {
+            attr.key.as_ref().as_bytes() == b"unit" && attr.value.as_ref() == "CHAR"
+        });
+        ps.line_spacing = ps.line_spacing.saturating_mul(2).saturating_add(i32::from(char_unit));
     }
     kind
 }
@@ -1169,6 +1235,16 @@ fn parse_para_shape_child(
                         // 미보존 시 직렬화가 KEEP_WORD 로 고정해 꼬리말·표셀 재계산
                         // 줄나눔이 바뀌고 레이아웃(페이지 수)이 갈린다.
                         ps.break_latin_word = Some(attr_str(&attr));
+                        // [hwpx-cowork] 2026-12-01 줄·틀: 영문 줄 나눔 단위도 HWP5 ParaShape attr1 bit 5–6 에 싣는다(0 = 낱말 KEEP_WORD,
+                        // 1 = 하이픈 HYPHENATION, 2 = 글자 BREAK_WORD — `english_break_unit`). 종전에는 원문만 보존하고 줄 채우기는 늘 낱말
+                        // 단위였다. 한/글 2022 재저장 줄(합성 breakmodes: 서식 60·62 = 영문 BREAK_WORD 의 'ab12+cd'·'ab12→cd' 사례)이
+                        // 글자 단위로 끊는다.
+                        let unit = match attr_str(&attr).as_str() {
+                            "HYPHENATION" => 1u32,
+                            "BREAK_WORD" => 2u32,
+                            _ => 0u32,
+                        };
+                        ps.attr1 = (ps.attr1 & !(0x03 << 5)) | (unit << 5);
                     }
                     b"breakNonLatinWord" => {
                         // HWP5 ParaShape attr1 bit 7: non-Latin line-break unit.
@@ -1508,6 +1584,7 @@ fn parse_para_shape_switch(
                             had_margin = true;
                             let mut ls_type = None;
                             let mut ls_val = None;
+                            let mut char_unit = false;
                             for attr in ce.attributes().flatten() {
                                 match attr.key.as_ref().as_bytes() {
                                     b"type" => {
@@ -1524,6 +1601,7 @@ fn parse_para_shape_switch(
                                         });
                                     }
                                     b"value" => ls_val = Some(parse_i32(&attr)),
+                                    b"unit" => char_unit = attr.value.as_ref() == "CHAR",
                                     _ => {}
                                 }
                             }
@@ -1537,9 +1615,11 @@ fn parse_para_shape_switch(
                                     ps.line_spacing = match effective_type {
                                         LineSpacingType::Percent => v,
                                         // 손상 value 의 i32 곱셈 오버플로 패닉 차단.
-                                        _ => v.saturating_mul(2),
+                                        // [hwpx-cowork]. 한/글 2022가 고정 140 CHAR를 281로 저장한다.
+                                        _ => v.saturating_mul(2).saturating_add(i32::from(char_unit)),
                                     };
-                                    case_line_spacing = Some(v);
+                                    // CHAR가 명시되면 구버전용 물리 기본값으로 단위 비트를 덮지 않는다.
+                                    case_line_spacing = (!char_unit).then_some(v);
                                 }
                                 found_case = true;
                             } else if in_default {
@@ -1777,6 +1857,10 @@ fn parse_border_fill(
                 } else {
                     bf.attr &= !1;
                 }
+            }
+            // [hwpx-cowork] 2026-11-23 자동 나뉜 표 경계선 — 열어 저장할 때·클립보드로 옮길 때 보존한다.
+            b"breakCellSeparateLine" => {
+                bf.break_cell_separate_line = parse_bool(&attr);
             }
             _ => {}
         }
@@ -2097,6 +2181,7 @@ fn parse_tab_def(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     doc_info: &mut DocInfo,
+    physical_case_units: bool,
 ) -> Result<(), HwpxError> {
     let mut td = TabDef::default();
 
@@ -2144,7 +2229,14 @@ fn parse_tab_def(
                             // HwpUnitChar 값은 실제 HWPUNIT(1× 스케일)이므로
                             // HWP 바이너리와 동일한 2× 스케일로 변환.
                             // 손상 pos 의 u32 곱셈 오버플로 패닉 차단(정상값은 무영향).
-                            item.position = item.position.saturating_mul(2);
+                            // [hwpx-cowork] 2026-12-01 단 xmlVersion 1.4 미만 패키지(`physical_case_units` 거짓 — 문단 여백
+                            // [#7545]·평문 여백과 같은 판정, mod.rs `physical_para_margin_units_from_version` 한 곳)는 case 값도
+                            // 이미 바이너리 2× 단위로 읽는다 — 한/글 2022 와 같게. 근거: 사용자 문서 mwu30tgd600152(xmlVersion 1.2,
+                            // 탭 정의 case pos 42520 unit=HWPUNIT)를 한/글 2022 가 다시 저장하면 case 21260 으로 쓰고 차례 줄의 오른쪽 탭을
+                            // 21260 에 맞춘다(탭 앞 x 19400 넘으면 기본 왼쪽 탭); 같은 XML 을 xmlVersion 1.5 로 둔 시험지는 42520 그대로.
+                            if physical_case_units {
+                                item.position = item.position.saturating_mul(2);
+                            }
                             td.tabs.push(item);
                             found_case = true;
                         } else if in_default {
@@ -2999,7 +3091,7 @@ mod tests {
     /// 손상 HWPX 의 HwpUnitChar `<hp:case>` 값이 2× IR 스케일 변환에서 정수
     /// 곱셈 오버플로 패닉(DoS)을 일으키지 않고 saturating 으로 안전 처리되는지
     /// 검증한다. 종전에는 `value`/`pos` 극단값이 `parse_hwpx_header` 를 패닉시켜
-    /// info/export-text/export-structure/convert 전부가 손상 문서 한 건에
+    /// info/export-text/export- 전부가 손상 문서 한 건에
     /// 죽었다(header.rs:1288/1357/1907, `attempt to multiply with overflow`).
     #[test]
     fn hwpunitchar_oversized_value_saturates_without_panic() {

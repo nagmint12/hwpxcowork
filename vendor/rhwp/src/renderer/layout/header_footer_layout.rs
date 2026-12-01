@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "list_grid.rs"]
+pub(super) mod list_grid;
+
 impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_header_footer_paragraphs(
@@ -66,12 +69,6 @@ impl LayoutEngine {
         // 꼬리말 상자가 17.97px 더 내려가 한글과 멀어졌다(한글 A4 기준 쪽 하단에서
         // 82.1px 위 = A3 환산 116.2px; 종전 118.5px 가 맞고 변경 후 100.6px 는 틀림).
         // HWPX subList 가 `textHeight` 로 밴드를 명시할 때만 그 안에서 정렬한다.
-        let slack = if band_height_hu > 0 {
-            let band_h = hwpunit_to_px(band_height_hu as i32, self.dpi).min(area.height);
-            (band_h - content_h).max(0.0)
-        } else {
-            0.0
-        };
         // HWP5의 그림 혼합 footer는 저장 LINE_SEG가 footer 안 줄 grid를 완전히
         // 표현한다. `BOTTOM` subList에서 첫 줄의 vpos는 0이지만, 한컴은 첫 줄의
         // line_spacing을 footer 원점 뒤의 선행 여백으로 쓴다. 그림을 포함했다는
@@ -120,6 +117,40 @@ impl LayoutEngine {
         } else {
             hf_paragraphs
         };
+        let grid = self.section_line_grid_hu();
+        let list_alignment = (list_attr >> 21) & 0b11;
+        let grid_composed = (matches!(list_alignment, 0 | 2)
+            && list_grid::eligible_list(hf_paragraphs, grid, styles, true)
+            && hf_paragraphs.iter().any(|para| {
+                styles.para_styles[para.para_shape_id as usize].snap_to_line_grid
+            }))
+        .then(|| {
+            hf_paragraphs.iter().enumerate().map(|(i, para)| {
+                let mut composed = self.compose_header_footer_paragraph(para, page_number, styles);
+                let last = (i + 1 == hf_paragraphs.len())
+                    .then(|| composed.lines.len().checked_sub(1)).flatten();
+                list_grid::apply(&mut composed, styles, grid, self.dpi, last);
+                composed
+            }).collect::<Vec<_>>()
+        });
+        // [hwpx-cowork] X2: header/footer TOP/BOTTOM use the same list geometry
+        // as body text lines. BOTTOM aligns the occupied list end.
+        let content_h = grid_composed.as_ref().map_or(content_h, |list| {
+            list.iter().map(|para| {
+                let style = &styles.para_styles[para.para_style_id as usize];
+                let lines = para.lines.iter().map(|line| {
+                    hwpunit_to_px(line.line_height + line.line_spacing, self.dpi)
+                }).sum::<f64>();
+                lines + style.spacing_before.max(0.0) + style.spacing_after.max(0.0)
+            }).sum()
+        });
+        let slack = if band_height_hu > 0 {
+            let band_h = hwpunit_to_px(band_height_hu as i32, self.dpi).min(area.height);
+            (band_h - content_h).max(0.0)
+        } else {
+            0.0
+        };
+        let vert_align = grid_composed.as_ref().map_or(vert_align, |_| list_alignment);
         let mut y_offset = area.y
             + match vert_align {
                 1 => slack / 2.0,
@@ -287,7 +318,17 @@ impl LayoutEngine {
                     // 공존할 수 있다. 그림 출력이 해당 줄의 글자 출력을 대신하지 않는다.
                     // 그림의 y 누적은 다음 그림 배치용이므로, 인라인 필드는 원래
                     // 문단 기준선(text_y)에서 따로 레이아웃한다.
-                    let text_y = y_offset;
+                    // [hwpx-cowork] 2026-11-25 R4B2: 다만 위아래 자리차지·문단 기준 그림이 첫 줄과 겹치면 그 줄은 그림 아래에서
+                    // 시작한다 — 머리말·꼬리말 목록도 본문과 같은 줄 자리 규칙(줄 자리·가로 조각 깎기 자리차지, 빈 앵커 줄 특례 포함).
+                    // 한/글 2022 쪽 그림 compatlimitw 1쪽: 그림 7000 아래에 '머리말'·'꼬리말' 글 줄. 내용 높이 셈
+                    // (`header_footer_extension::list_extent_hu` — 본문 밀림 구역 머리말·꼬리말 늘림)과 같은 판정을 쓴다.
+                    let first_line_hu = comp.lines.first().map_or(0, |line| line.line_height);
+                    let host_shift_hu = crate::renderer::header_footer_extension::host_line_shift_hu(
+                        para,
+                        first_line_hu,
+                        styles,
+                    );
+                    let text_y = y_offset + hwpunit_to_px(host_shift_hu, self.dpi);
                     // 머리말/꼬리말 내 Picture: header/footer area 기준 배치
                     for (ci, ctrl) in para.controls.iter().enumerate() {
                         if let Control::Picture(pic) = ctrl {
@@ -473,21 +514,35 @@ impl LayoutEngine {
                 }
             } else {
                 // 일반 텍스트 문단 레이아웃 (필드 마커 치환 포함)
-                let comp = self.compose_header_footer_paragraph(para, page_number, styles);
-                y_offset = self.layout_paragraph(
-                    tree,
-                    area_node,
-                    para,
-                    Some(&comp),
-                    styles,
-                    area,
-                    y_offset,
-                    0,
-                    usize::MAX - i,
-                    None,
-                    None,
-                    None, // 머리말/꼬리말 컨텍스트 — wrap zone 무관
-                );
+                if let Some(composed) = grid_composed.as_ref().map(|list| &list[i]) {
+                    let style = &styles.para_styles[composed.para_style_id as usize];
+                    y_offset = self.layout_composed_paragraph_in_frame(
+                        tree, area_node, composed, styles, area, y_offset, 0,
+                        composed.lines.len(), 0, usize::MAX - i, None, true, false,
+                        0.0, None, Some(para), None, None, false, false,
+                        Some(super::ParagraphVerticalSpacing {
+                            before: style.spacing_before.max(0.0),
+                            after: style.spacing_after.max(0.0),
+                        }),
+                        None,
+                    );
+                } else {
+                    let comp = self.compose_header_footer_paragraph(para, page_number, styles);
+                    y_offset = self.layout_paragraph(
+                        tree,
+                        area_node,
+                        para,
+                        Some(&comp),
+                        styles,
+                        area,
+                        y_offset,
+                        0,
+                        usize::MAX - i,
+                        None,
+                        None,
+                        None, // 머리말/꼬리말 컨텍스트 — wrap zone 무관
+                    );
+                }
             }
             // 표/그림과 함께 있는 부동 도형도 같은 머리말·꼬리말 문단의 컨트롤이다.
             // 표 전진 뒤의 커서를 새 앵커로 쓰지 않고 원래 문단 원점을 소비한다.
@@ -621,6 +676,7 @@ impl LayoutEngine {
             paragraph_y: y,
             alignment: style.alignment,
             dpi: self.dpi,
+            extend_vert_limit: styles.flow_options.extend_vert_limit,
         };
         let mut plan =
             crate::renderer::inline_flow::plan(para, para_index, styles, &measured, &frame, &[])?;

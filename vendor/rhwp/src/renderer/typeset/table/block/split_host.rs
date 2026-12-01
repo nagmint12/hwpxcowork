@@ -90,7 +90,13 @@ impl TypesetEngine {
             st.base_available_height(),
         );
         let mut current_available = available.min(st.available_height());
+        // [hwpx-cowork] 한/글 2022는 글과 한 문단에 든 나눔 표도 현재 쪽의 행부터 놓는다.
+        // 본체가 경계를 넘으면 행 분할기가 첫 조각과 마지막 조각 뒤 글줄을 함께 소유한다.
+        let may_fragment_body = input.table.layout_page_break()
+            != crate::model::table::TablePageBreak::None
+            && placement.occupied_bottom > current_available;
         if !owns_whole_object
+            && !may_fragment_body
             && placement.occupied_bottom + suffix_fit > current_available
             && group_height <= st.base_available_height()
             && !st.current_items.is_empty()
@@ -118,6 +124,7 @@ impl TypesetEngine {
                 fmt,
                 input.para_start_height,
                 table_extent,
+                input.ft.effective_height,
                 input.is_first_placed,
                 input.is_last_placed,
                 input.ft.strict_following_plain_text_fit,

@@ -346,7 +346,12 @@ pub(crate) fn picture_extra_layout(extra: &[u8]) -> PictureExtraLayout {
     };
     let effects_len = match flags {
         PICTURE_EFFECT_SOFT_EDGE => 4,
-        _ => return legacy,
+        // [hwpx-cowork] 2026-11-23 그림자·네온·반사도 실측 차례로 길이를 셀 수 있다(`parse_picture_effects`).
+        // 셈이 꼬리 길이와 정확히 맞을 때만 쓴다(아래 match) — 모르는 색 종류 등은 종전 해석.
+        _ => match extra.get(FIXED_DIM_OFFSET..).and_then(|rest| parse_picture_effects(flags, rest)) {
+            Some((_, len)) => len,
+            None => return legacy,
+        },
     };
     let dim_offset = FIXED_DIM_OFFSET + effects_len;
     match extra.len().checked_sub(dim_offset) {
@@ -360,6 +365,119 @@ pub(crate) fn picture_extra_layout(extra: &[u8]) -> PictureExtraLayout {
         },
         _ => legacy,
     }
+}
+
+/// [hwpx-cowork] 2026-11-23 HWP5 그림 효과 정보(표 108~111) → HWPX `hp:effects` 모델.
+///
+/// `flags` 는 효과 플래그(1 그림자, 2 네온, 4 부드러운 가장자리, 8 반사), `b` 는 플래그 바로 뒤 바이트.
+/// 필드 차례는 한/글 2022 Hwp Native 실측으로 정했다(artifacts/clipboard-pure-20261123/fx-ctrl9 — 네 효과를 모두 켠
+/// 그림, 원본 HWPX corpus/effects.hwpx 와 값 대조):
+/// 그림자 = 모양 u32(0 OUTSIDE, 1 INSIDE), 투명도·흐림·방향·거리 f32, 정렬 u32, 기울기 x·y f32, 크기 x·y f32,
+/// 회전 u32, 색 / 네온 = 투명도·반경 f32, 색 / 부드러운 가장자리 = 반경 f32 / 반사 = 정렬 u32, 흐림·방향·거리 f32,
+/// 기울기 x·y f32, 크기 x·y f32, 회전 u32, 투명도 시작·끝 f32, 위치 시작·끝 f32, 사라짐 방향 f32.
+/// 색 = 종류 u32(0 RGB) + 값 u32(0x00RRGGBB) + 색 효과 수 u32. RGB 가 아니거나 색 효과가 있는 꼴은 실측이
+/// 없어 `None`(종전처럼 효과 없음)으로 둔다. 반환 길이는 플래그 뒤 효과 정보의 바이트 수.
+pub(crate) fn parse_picture_effects(flags: u32, b: &[u8]) -> Option<(PictureEffects, usize)> {
+    const ALIGN: [&str; 9] = ["TOP_LEFT", "TOP", "TOP_RIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOM_LEFT", "BOTTOM", "BOTTOM_RIGHT"];
+    if flags & !0xF != 0 {
+        return None;
+    }
+    let mut at = 0usize;
+    let u32_at = |at: &mut usize| -> Option<u32> {
+        let v = b.get(*at..*at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))?;
+        *at += 4;
+        Some(v)
+    };
+    // 한/글은 f32 를 소수 여섯째 자리로 적는다(0.39999998f32 → 문서모델 0.400000, HWPX 0.4) — 같게 반올림한다.
+    let f32_at = |at: &mut usize| -> Option<String> {
+        let v = b.get(*at..*at + 4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]]))?;
+        *at += 4;
+        if !v.is_finite() {
+            return None;
+        }
+        let s = format!("{:.6}", v);
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        Some(if s == "-0" || s.is_empty() { "0".to_string() } else { s.to_string() })
+    };
+    let align = |v: u32| ALIGN.get(v as usize).map(|s| s.to_string());
+    let color = |at: &mut usize| -> Option<EffectColor> {
+        let kind = u32_at(at)?;
+        let value = u32_at(at)?;
+        let count = u32_at(at)?;
+        if kind != 0 || count != 0 {
+            return None;
+        }
+        Some(EffectColor {
+            color_type: Some("RGB".to_string()),
+            scheme_idx: Some("-1".to_string()),
+            system_idx: Some("-1".to_string()),
+            preset_idx: Some("-1".to_string()),
+            rgb: Some(EffectRgb {
+                r: Some(((value >> 16) & 0xFF).to_string()),
+                g: Some(((value >> 8) & 0xFF).to_string()),
+                b: Some((value & 0xFF).to_string()),
+            }),
+        })
+    };
+    let mut effects = PictureEffects::default();
+    if flags & 0x1 != 0 {
+        let style = u32_at(&mut at)?;
+        let alpha = f32_at(&mut at)?;
+        let radius = f32_at(&mut at)?;
+        let direction = f32_at(&mut at)?;
+        let distance = f32_at(&mut at)?;
+        let align_style = align(u32_at(&mut at)?)?;
+        let skew = EffectPoint { x: Some(f32_at(&mut at)?), y: Some(f32_at(&mut at)?) };
+        let scale = EffectPoint { x: Some(f32_at(&mut at)?), y: Some(f32_at(&mut at)?) };
+        let rotation = u32_at(&mut at)?;
+        let color = color(&mut at)?;
+        effects.shadow = Some(PictureShadow {
+            style: Some(if style == 1 { "INSIDE" } else { "OUTSIDE" }.to_string()),
+            alpha: Some(alpha),
+            radius: Some(radius),
+            direction: Some(direction),
+            distance: Some(distance),
+            align_style: Some(align_style),
+            rotation_style: Some(rotation.to_string()),
+            skew: Some(skew),
+            scale: Some(scale),
+            color: Some(color),
+        });
+    }
+    if flags & 0x2 != 0 {
+        let alpha = f32_at(&mut at)?;
+        let radius = f32_at(&mut at)?;
+        let color = color(&mut at)?;
+        effects.glow = Some(PictureGlow { alpha: Some(alpha), radius: Some(radius), color: Some(color) });
+    }
+    if flags & 0x4 != 0 {
+        effects.soft_edge = Some(PictureSoftEdge { radius: Some(f32_at(&mut at)?) });
+    }
+    if flags & 0x8 != 0 {
+        let align_style = align(u32_at(&mut at)?)?;
+        let radius = f32_at(&mut at)?;
+        let direction = f32_at(&mut at)?;
+        let distance = f32_at(&mut at)?;
+        let skew = EffectPoint { x: Some(f32_at(&mut at)?), y: Some(f32_at(&mut at)?) };
+        let scale = EffectPoint { x: Some(f32_at(&mut at)?), y: Some(f32_at(&mut at)?) };
+        let rotation = u32_at(&mut at)?;
+        let alpha = (Some(f32_at(&mut at)?), Some(f32_at(&mut at)?));
+        let pos = (Some(f32_at(&mut at)?), Some(f32_at(&mut at)?));
+        let fade = f32_at(&mut at)?;
+        effects.reflection = Some(PictureReflection {
+            align_style: Some(align_style),
+            radius: Some(radius),
+            direction: Some(direction),
+            distance: Some(distance),
+            rotation_style: Some(rotation.to_string()),
+            fade_direction: Some(fade),
+            skew: Some(skew),
+            scale: Some(scale),
+            alpha: Some(alpha),
+            pos: Some(pos),
+        });
+    }
+    Some((effects, at))
 }
 
 /// 이미지 효과

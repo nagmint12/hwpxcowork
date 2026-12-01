@@ -187,7 +187,8 @@ impl LayoutEngine {
         cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> Option<usize> {
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.len() != cut.len() || cut.is_empty() {
             return None;
         }
@@ -222,7 +223,8 @@ impl LayoutEngine {
         cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> bool {
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         cells.len() == cut.len()
             && cells.iter().zip(cut).any(|(&index, &end)| {
                 let cell = &table.cells[index];
@@ -242,7 +244,8 @@ impl LayoutEngine {
         available: f64,
         styles: &ResolvedStyleSet,
     ) -> Option<f64> {
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.len() != cut.len() || cut.is_empty() || !available.is_finite() {
             return None;
         }
@@ -288,7 +291,8 @@ impl LayoutEngine {
         accepted_height: Option<f64>,
         styles: &ResolvedStyleSet,
     ) -> Option<f64> {
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.len() != cut.len() || cut.is_empty() {
             return None;
         }

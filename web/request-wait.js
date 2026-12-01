@@ -19,6 +19,9 @@ export function requestWait(r) {
 
 export function tutorialWaitText(r, environment = {}) {
   if (r?.status === 'failed') return `AI 처리에 실패했습니다: ${r.error || ''}`;
+  // 예시 답변 문서(서버 _exampleDoc — 모든 튜토리얼 연습 문서): 잠깐 대기여도 '연결된 AI 가 맡기를 기다림'처럼 말하지 않는다
+  const example = r?.route === 'example' || r?.example || r?.ownAi === true || environment.ownAi;
+  if (example && ['pending', 'working'].includes(r?.status)) return '미리 준비한 예시 답변을 문서에 넣고 있습니다.';
   if (r?.status === 'pending') return requestWait(r)?.text || (r.delivery ? '연결된 AI에 요청을 전달했습니다. AI가 작업을 시작하기를 기다리고 있습니다.' : '요청이 대기 중입니다. AI가 요청을 맡으면 처리가 시작됩니다.');
   // 튜토리얼 연습 문서는 준비된 예시 답변(서버 route 'example' — 2026-11-12 모든 튜토리얼)
   if (r?.status === 'working' && (r.route === 'example' || r.example)) return '미리 준비한 예시 답변을 문서에 넣고 있습니다.';

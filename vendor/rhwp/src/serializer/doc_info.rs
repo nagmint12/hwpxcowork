@@ -725,6 +725,10 @@ fn write_serialize_border_fill<W: std::io::Write>(
             | (1 << 13));
         attr |= center_line.hwp_binary_attr_bits();
     }
+    // [hwpx-cowork] 2026-11-23 자동 나뉜 표 경계선 = bit10(역사선이 없을 때 — parser/doc_info.rs 참조)
+    if bf.break_cell_separate_line && (attr >> 5) & 0x07 == 0 {
+        attr |= 1 << 10;
+    }
     w.write_u16(attr)?;
 
     // 4방향 테두리 (인터리브: 종류 + 굵기 + 색상)

@@ -54,6 +54,8 @@ mod section_ops;
 mod table_ops;
 mod table_paste; // [hwpx-cowork] 한/글의 셀 블록 복사와 셀 붙이기
 mod text_editing;
+// [hwpx-cowork] 2026-11-28 칸 문단 목록 하나의 vpos 사다리 — 표 칸 범위 서식(`range_format::cells`)도 쓴다.
+pub(super) use text_editing::ladder_cell_format_vpos;
 pub(crate) use text_editing::PageBreakUndo; // [hwpx-cowork] 쪽 나누기 전용 선형 실행 취소
 // [hwpx-cowork] 글상자 높이 자동 늘림(한/글 protect=0 규칙) — 조판 준비 때 한 번
 mod textbox_autogrow;

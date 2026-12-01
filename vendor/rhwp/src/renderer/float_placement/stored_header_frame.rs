@@ -67,7 +67,7 @@ pub(crate) fn stored_independent_table_frame_host(para: &Paragraph, table: &Tabl
         && line.vertical_pos >= 0
         && line.line_height > 0
         && table.common.vert_rel_to == VertRelTo::Para
-        && matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+        && matches!(table.common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         && super::signed_hwpunit(table.common.vertical_offset) >= line.line_height
 }
 
@@ -201,7 +201,7 @@ fn stored_flow_table_sequence_host(host: &Paragraph) -> bool {
                 && table.common.flow_with_text
                 && super::is_para_topbottom_float(&table.common)
                 && table.common.vert_rel_to == VertRelTo::Para
-                && matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+                && matches!(table.common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         }
         Control::Footnote(_)
         | Control::Endnote(_)
@@ -236,7 +236,7 @@ pub(crate) fn stored_whole_header_next_page_placement(
         || table.common.treat_as_char
         || !super::is_para_topbottom_float(&table.common)
         || table.common.vert_rel_to != VertRelTo::Para
-        || table.common.vert_align != crate::model::shape::VertAlign::Top
+        || table.common.layout_vert_align() != crate::model::shape::VertAlign::Top
         || table.layout_page_break() != TablePageBreak::RowBreak
         || !table.repeat_header
         || table.row_count <= 1

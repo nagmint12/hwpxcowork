@@ -103,6 +103,7 @@ mod tests {
             height: 8000,
             auto_grow_base_height: None,
             hwpx_size_rule: false,
+            hwpx_hidden_sz: None,
             z_order: 7,
             margin: Padding {
                 left: 100,

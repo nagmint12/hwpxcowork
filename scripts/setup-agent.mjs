@@ -28,7 +28,7 @@ export const MIN_CHANNELS = '2.1.80';           // 채널 기능이 처음 들�
 export const MIN_WINDOWS_SHUTDOWN = '2.1.296';  // Windows 에서 세션을 닫을 때 stdio MCP 서버를 깨끗하게 끝내는 판
 const TOKEN_REF = '${HWPX_COWORK_TOKEN}';       // .mcp.json 은 환경 변수 참조만 담는다
 /** agent/guides/ — 자주 하지 않는 일의 절차(agent/CLAUDE.md 가 그 일을 할 때만 읽게 한다) */
-export const AGENT_GUIDES = Object.freeze(['figure-files.md', 'orchestration.md', 'change-requests.md']);
+export const AGENT_GUIDES = Object.freeze(['figure-files.md', 'change-requests.md']);
 
 /** '2.1.143 (Claude Code)' → [2, 1, 143] */
 export function parseVersion(s) {
@@ -307,7 +307,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     else out('  ✓ CLAUDE.md 있음');
   }
 
-  // 2) 본보기(.claude/settings.json·guides/ — 그림 파일·멀티에이전트·변경 요청 절차) — agent/ 가 아닌 곳이면 없는 것만 복사(CLAUDE.md 는 위 1-1)
+  // 2) 본보기(.claude/settings.json·guides/ — 그림 파일·변경 요청 절차) — agent/ 가 아닌 곳이면 없는 것만 복사(CLAUDE.md 는 위 1-1)
   for (const rel of [path.join('.claude', 'settings.json'), path.join('.claude', 'ai-debug-hook.mjs'), ...AGENT_GUIDES.map((name) => path.join('guides', name))]) {
     const dst = path.join(dir, rel);
     if (fs.existsSync(dst)) { out(`  ✓ ${rel.split(path.sep).join('/')} 있음`); continue; }

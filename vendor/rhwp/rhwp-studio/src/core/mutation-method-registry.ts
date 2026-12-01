@@ -19,7 +19,7 @@
 
 /** 문서 IR(직렬화 결과)을 바꾸는 WasmBridge 공개 메서드 전수. */
 export const MUTATING_METHODS: readonly string[] = [
-  'applyBodyRangeFormat', 'swapBodyRangeFormat', // [hwpx-cowork] 선택 전체를 원본 좌표의 한 이력으로 기록한다.
+  'applyBodyRangeFormat', 'swapBodyRangeFormat', 'applyCellRangeFormat', // [hwpx-cowork] 선택 전체를 원본 좌표의 한 이력으로 기록한다.
   // 쪽/구역/다단
   'setPageDef', 'setPageMargin', 'setSectionDef', 'setSectionDefAll', 'setPageBorderFill', 'setColumnDef',
   // 본문 텍스트/문단

@@ -15,6 +15,7 @@ pub(crate) mod arrow;
 pub(crate) mod bitmap_raster;
 pub(crate) mod blank_band;
 pub mod canvas;
+pub(crate) mod canvas_embedded_bitmap;
 pub mod canvas_text_font;
 pub mod canvaskit_policy;
 pub(crate) mod cell_grid;
@@ -40,6 +41,7 @@ pub(crate) mod font_metrics_local;
 mod font_metrics_word;
 pub(crate) mod local_font_width;
 pub(crate) mod hancom_fontdb;
+pub(crate) mod header_footer_extension;
 // [hwpx-cowork] Outline-free HFT placement differences, rendered with TTF.
 pub(crate) mod hft_ttf;
 pub(crate) mod missing_glyph_policy;
@@ -77,6 +79,7 @@ pub mod layer_renderer;
 pub mod layout;
 pub(crate) mod layout_frame;
 pub(crate) mod legacy_font_advances;
+pub(crate) mod line_pieces;
 pub(crate) mod line_style;
 mod measured_glyph_supplier;
 pub(crate) mod metafile_geometry;
@@ -87,6 +90,8 @@ pub(crate) mod note_separator;
 pub(crate) mod object_alignment;
 pub mod page_layout;
 pub mod page_number;
+// [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록 — 쪽 나눔의 단일 출처.
+pub(crate) mod page_placement_list;
 pub mod pagination;
 pub(crate) mod paint_order;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -1725,6 +1730,12 @@ pub trait Renderer {
 pub const DEFAULT_DPI: f64 = 96.0;
 pub const HWPUNIT_PER_INCH: f64 = 7200.0;
 
+// [hwpx-cowork] 2026-11-28 줄 메트릭 K9c-2 ⓟ: 줄 메트릭 줄 메트릭 px 자리 셋(corrected_line_metrics_for_source·stored_picture_guide_line_height_px·
+// tac_object_stack_line_metrics_with_storage)은 composer/line_metrics/legacy_px.rs 로 옮겼다(몸통 그대로) — 이름은 아래 다시 내보내기로.
+#[path = "composer/line_metrics/legacy_px.rs"]
+mod legacy_px;
+pub use legacy_px::*;
+
 /// LINE_SEG line_height가 줄의 최대 글자 크기보다 작으면
 /// ParaShape의 줄간격 설정으로 재계산한다.
 /// height_measurer와 layout 양쪽에서 동일 로직을 사용해야 한다.
@@ -1990,10 +2001,8 @@ pub(crate) fn stored_line_flow_height(
     line_spacing: f64,
     flow_floor: f64,
     dpi: f64,
-    source_metrics_reflowed: bool,
 ) -> Option<f64> {
-    if source_metrics_reflowed
-        || (hwpunit_to_px(current.line_height, dpi) - rendered_line_height).abs() >= 0.5
+    if (hwpunit_to_px(current.line_height, dpi) - rendered_line_height).abs() >= 0.5
         || current.vertical_pos < 0
         || next.vertical_pos <= current.vertical_pos
     {
@@ -2026,6 +2035,7 @@ pub(crate) fn condensed_ratio_draw_params(font_size: f64, ratio: f64) -> (f64, f
 /// 원본 `baseline_distance`도 손상된 `line_height` 좌표계에 기록되므로, 줄 높이만
 /// 낮추고 baseline을 그대로 두면 SVG/Canvas 텍스트가 페이지 하단으로 이탈한다.
 #[inline]
+#[cfg(test)]
 pub(crate) fn corrected_line_baseline_for_source(
     raw_baseline: f64,
     max_fs: f64,
@@ -2098,43 +2108,6 @@ pub(crate) fn paragraph_source_line_metrics_need_reflow(
 /// 판정이 참이면 호출자는 (1) 줄 metrics 를 저장값이 아니라 글꼴·문단 스타일에서
 /// 다시 뽑고, (2) `vertical_pos` 앵커 스냅을 끈다. 원본 IR 은 건드리지 않는다.
 pub(crate) use stored_line_ladder::stored_line_ladder_is_uniform_filler;
-
-/// 저장된 순수 텍스트 줄은 `vertsize`에 내부 여백이 포함되어도 한컴의 줄 진행이
-/// `textheight + spacing`에 맞춰지는 사례가 있다. IR 값은 보존하고 렌더/조판용
-/// line height만 낮춘다.
-#[inline]
-pub fn corrected_line_metrics_for_source(
-    raw_lh: f64,
-    raw_text_height: f64,
-    raw_ls: f64,
-    max_fs: f64,
-    ls_type: LineSpacingType,
-    ls_val: f64,
-    use_stored_text_height: bool,
-    source_metrics_reflow_eligible: bool,
-) -> (f64, f64) {
-    if source_line_metrics_need_reflow(
-        raw_lh,
-        raw_text_height,
-        max_fs,
-        ls_type,
-        ls_val,
-        source_metrics_reflow_eligible,
-    ) {
-        return corrected_line_metrics(0.0, 0.0, max_fs, ls_type, ls_val);
-    }
-
-    let (lh, ls) = corrected_line_metrics(raw_lh, raw_ls, max_fs, ls_type, ls_val);
-    if use_stored_text_height
-        && raw_text_height > 0.0
-        && raw_text_height < lh
-        && (max_fs <= 0.0 || raw_text_height + 0.5 >= max_fs * 0.8)
-    {
-        (raw_text_height, ls)
-    } else {
-        (lh, ls)
-    }
-}
 
 /// HWP3-origin HWP5 conversions may omit PARA_LINE_SEG for body paragraphs.
 /// The composer then emits synthetic lines with a tiny raw line height. For
@@ -2231,7 +2204,7 @@ pub(crate) fn cell_paragraph_spacing_before(
 /// (#1770 계열: 국소 문맥 판별).
 #[inline]
 pub(crate) fn para_has_no_stored_line_segs(p: &crate::model::paragraph::Paragraph) -> bool {
-    p.line_segs.is_empty() || p.line_segs.iter().all(|s| s.tag & 0x8000_0000 != 0)
+    p.has_no_stored_line_segs()
 }
 
 /// [#8507] 글자 없는 host(텍스트 스트림이 비어 있는 문단)의 개체 줄을 rhwp 가 여러 줄로 재조판했는지.
@@ -2416,7 +2389,7 @@ pub(crate) fn unstored_host_text_follows_topbottom_table(
     if t.common.treat_as_char
         || !matches!(t.common.text_wrap, TextWrap::TopAndBottom)
         || !matches!(t.common.vert_rel_to, VertRelTo::Para)
-        || !matches!(t.common.vert_align, VertAlign::Top)
+        || !matches!(t.common.layout_vert_align(), VertAlign::Top)
         || v_off <= 0
         || p.control_text_positions()
             .get(table_index)
@@ -2464,7 +2437,7 @@ pub(crate) fn unstored_empty_square_table_host_geometry_px(
         || !p.text.trim().is_empty()
         || !is_square_float(&t.common)
         || !matches!(t.common.vert_rel_to, VertRelTo::Para)
-        || !matches!(t.common.vert_align, VertAlign::Top)
+        || !matches!(t.common.layout_vert_align(), VertAlign::Top)
         || !matches!(t.common.horz_rel_to, HorzRelTo::Column | HorzRelTo::Para)
         || !matches!(t.common.horz_align, HorzAlign::Left)
         || (t.common.vertical_offset as i32) < 0
@@ -2500,6 +2473,47 @@ pub(crate) fn unstored_empty_square_table_host_geometry_px(
         return None;
     }
 
+    let line_advance = unstored_empty_host_line_advance_px(p, styles, para_style)?;
+    let v_off = hwpunit_to_px(t.common.vertical_offset as i32, dpi);
+    if v_off >= line_advance {
+        return None;
+    }
+    let table_top = v_off + hwpunit_to_px(t.outer_margin_top as i32, dpi);
+    let outer_bottom = hwpunit_to_px(t.outer_margin_bottom as i32, dpi);
+    // [hwpx-cowork] 2026-11-10 공백만 있는 host 는 글줄 상자를 가진다(fork «공백도 글로 셈») — 옆 띠가 없으므로
+    // 그 줄은 장식 host 의 빈 줄처럼 표 **아래**로 내려가 `lh + ls` 를 차지한다. 한/글 2022 W 본문·다단 SQUARE
+    // top·mid·next 공백 host(재저장본 공백 줄 = 표 끝, 다음 문단 = 표 끝 + 1100 + 880; 생성본 다음 문단도 같은 값).
+    // [hwpx-cowork] 2026-12-01 K9e: 표만 가진 빈 host 라도 첫 줄 들여쓰기가 양수면 빈 앵커 특례가 없어 그 줄은 표 **아래**로 내려가
+    // `lh + ls` 를 차지한다(`line_pieces::empty_anchor_pushed_by_indent` — 그리기 표지와 같은 판정). 한/글 2022 값 사용자 문서
+    // mwu2xx1g9127bb 구역 3 문단 158: 앵커 줄 50862(표 아래끝)·줄 1100·간격 1100, 쪽 사용 51962 → 뒤 문단 159 는 다음 쪽 0.
+    let pushed_by_indent = p
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Table(table) if std::ptr::eq(table.as_ref(), t)))
+        .is_some_and(|index| line_pieces::empty_anchor_pushed_by_indent(p, index, styles));
+    if !has_overlay && p.text.is_empty() && !pushed_by_indent {
+        return Some((table_top, outer_bottom));
+    }
+    Some((table_top, outer_bottom + line_advance))
+}
+
+/// [hwpx-cowork] 2026-11-30 K9e: 저장 줄 없는 빈 host 한 줄의 `lh + ls` px(첫 글자 모양·문단 줄 간격).
+/// [`unstored_empty_square_table_host_geometry_px`] 와 host 간격(`host_spacing.rs`)이 같은 값을 쓴다.
+pub(crate) fn unstored_empty_host_line_advance_px(
+    p: &crate::model::paragraph::Paragraph,
+    styles: &style_resolver::ResolvedStyleSet,
+    para_style: Option<&style_resolver::ResolvedParaStyle>,
+) -> Option<f64> {
+    unstored_empty_host_line_metrics_px(p, styles, para_style).map(|(height, spacing)| height + spacing)
+}
+
+/// [hwpx-cowork] 2026-12-01 K9e: 저장 줄 없는 빈 host 의 빈 줄 (줄 높이, 줄 간격) px — 전진(`unstored_empty_host_line_advance_px`)과 쪽 끝 수용
+/// (줄 본체 아래끝만)이 같은 값을 읽는다.
+pub(crate) fn unstored_empty_host_line_metrics_px(
+    p: &crate::model::paragraph::Paragraph,
+    styles: &style_resolver::ResolvedStyleSet,
+    para_style: Option<&style_resolver::ResolvedParaStyle>,
+) -> Option<(f64, f64)> {
     let char_shape_id =
         p.char_shape_id_at(0)
             .or_else(|| p.char_shapes.first().map(|cs| cs.char_shape_id))? as usize;
@@ -2516,20 +2530,7 @@ pub(crate) fn unstored_empty_square_table_host_geometry_px(
         }),
         para_style.map_or(160.0, |s| s.line_spacing),
     );
-    let line_advance = line_height + line_spacing;
-    let v_off = hwpunit_to_px(t.common.vertical_offset as i32, dpi);
-    if v_off >= line_advance {
-        return None;
-    }
-    let table_top = v_off + hwpunit_to_px(t.outer_margin_top as i32, dpi);
-    let outer_bottom = hwpunit_to_px(t.outer_margin_bottom as i32, dpi);
-    // [hwpx-cowork] 2026-11-10 공백만 있는 host 는 글줄 상자를 가진다(fork «공백도 글로 셈») — 옆 띠가 없으므로
-    // 그 줄은 장식 host 의 빈 줄처럼 표 **아래**로 내려가 `lh + ls` 를 차지한다. 한/글 2022 W 본문·다단 SQUARE
-    // top·mid·next 공백 host(재저장본 공백 줄 = 표 끝, 다음 문단 = 표 끝 + 1100 + 880; 생성본 다음 문단도 같은 값).
-    if !has_overlay && p.text.is_empty() {
-        return Some((table_top, outer_bottom));
-    }
-    Some((table_top, outer_bottom + line_advance))
+    Some((line_height, line_spacing))
 }
 
 /// [`para_is_unstored_empty_overlay_table_host`] 문단의 em 줄 글자 크기.
@@ -2639,61 +2640,6 @@ fn para_text_is_picture_only_host(para: &crate::model::paragraph::Paragraph) -> 
             || ch <= '\u{001F}'
             || ('\u{E000}'..='\u{F8FF}').contains(&ch)
     })
-}
-
-/// 원본의 다음 줄 원점이 닫는 안내 줄 슬롯. 문단 전체 그림 높이를
-/// 앞 안내 줄의 소유로 취급하지 않는다. 같은 text_start의 그림 줄과
-/// 재조판 줄은 이 계약으로 축소하지 않는다.
-pub(crate) fn stored_picture_guide_line_height_px(
-    para: &crate::model::paragraph::Paragraph,
-    composed: &composer::ComposedParagraph,
-    line_index: usize,
-    dpi: f64,
-) -> Option<f64> {
-    use crate::model::{control::Control, paragraph::LineSeg};
-
-    if para.stored_text_partition_is_dirty()
-        || para.cell_format_vpos_dirty
-        || composed.lines.len() != para.line_segs.len()
-    {
-        return None;
-    }
-    let line = para.line_segs.get(line_index)?;
-    let next = para.line_segs.get(line_index + 1)?;
-    if (line.tag | next.tag) & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-        || line.vertical_pos < 0
-        || line.text_height <= 0
-        || line.text_height >= line.line_height
-        || line.line_spacing < 0
-        || next.text_start <= line.text_start
-        || line
-            .vertical_pos
-            .checked_add(line.text_height)?
-            .checked_add(line.line_spacing)?
-            != next.vertical_pos
-    {
-        return None;
-    }
-    let mut next_picture_owns_height = false;
-    for (index, control) in para.controls.iter().enumerate() {
-        let owner = layout::control_line_seg_index(para, index);
-        let inline = match control {
-            Control::Picture(picture) => picture.common.treat_as_char,
-            Control::Shape(shape) => shape.common().treat_as_char,
-            Control::Table(table) => table.common.treat_as_char,
-            _ => false,
-        };
-        if inline && owner == Some(line_index) {
-            return None;
-        }
-        if let Control::Picture(picture) = control {
-            next_picture_owns_height |= picture.common.treat_as_char
-                && owner == Some(line_index + 1)
-                && i64::from(picture.common.height) == i64::from(line.line_height)
-                && next.line_height == line.line_height;
-        }
-    }
-    next_picture_owns_height.then(|| hwpunit_to_px(line.text_height, dpi))
 }
 
 /// 쪽 분할 칸의 그림-only 문단에서, 합성 줄이 담은 TAC 그림의 흐름 높이.
@@ -2873,51 +2819,6 @@ pub(crate) fn tac_object_stack_line_metrics(
         Ok(value) => value,
         Err(never) => match never {},
     }
-}
-
-pub(crate) fn tac_object_stack_line_metrics_with_storage<S: crate::storage::Storage>(
-    para: &crate::model::paragraph::Paragraph,
-    dpi: f64,
-    available_width_px: Option<f64>,
-    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
-    para_style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
-    storage: &S,
-) -> Result<Option<Vec<(f64, f64)>>, S::Error> {
-    use crate::model::control::Control;
-    if !para_has_no_stored_line_segs(para) {
-        return Ok(None);
-    }
-    let objs: Vec<(f64, f64)> = storage.collect(para.controls.iter().filter_map(|c| {
-        let common = match c {
-            Control::Picture(pic) if pic.common.treat_as_char => &pic.common,
-            Control::Shape(s) if s.common().treat_as_char => s.common(),
-            _ => return None,
-        };
-        let w = hwpunit_to_px(common.width as i32, dpi);
-        let h = hwpunit_to_px(common.height as i32, dpi);
-        (h > 0.5).then_some((w, h))
-    }))?;
-    if objs.is_empty() {
-        return Ok(None);
-    }
-    let leading = tac_object_stack_line_leading_px(para, styles, para_style);
-    let avail = available_width_px.unwrap_or(f64::INFINITY).max(1.0);
-    let mut lines: Vec<(f64, f64)> = Vec::new();
-    let mut line_w = 0.0f64;
-    let mut line_h = 0.0f64;
-    for (w, h) in objs {
-        if line_w > 0.0 && line_w + w > avail + 0.5 {
-            storage.push(&mut lines, (line_h, leading))?;
-            line_w = 0.0;
-            line_h = 0.0;
-        }
-        line_w += w;
-        line_h = line_h.max(h);
-    }
-    if line_h > 0.0 {
-        storage.push(&mut lines, (line_h, leading))?;
-    }
-    Ok((!lines.is_empty()).then_some(lines))
 }
 
 /// [#7418] 저장 줄 없는 문단의 글자처럼 취급 **표** 줄 — `(표 높이, 줄 뒤 leading)`.
@@ -3407,7 +3308,7 @@ pub(crate) fn stored_empty_square_successor_strip(
     if table.common.treat_as_char
         || table.common.text_wrap != TextWrap::Square
         || table.common.vert_rel_to != VertRelTo::Para
-        || table.common.vert_align != VertAlign::Top
+        || table.common.layout_vert_align() != VertAlign::Top
         || table.common.horz_align != HorzAlign::Left
         || !matches!(
             table.common.horz_rel_to,
@@ -4706,8 +4607,43 @@ pub(crate) fn generated_empty_anchor_line_hu(
     let ls_type = para_style
         .map(|s| s.line_spacing_type)
         .unwrap_or(LineSpacingType::Percent);
+    // [hwpx-cowork]. WORD 빈 그림 앵커의 합성 줄도 글꼴 메트릭 2203+1760HU를 소비한다.
+    if styles.word_compat_target && para.controls.iter().any(|c| matches!(c,
+        crate::model::control::Control::Picture(pic) if !pic.common.treat_as_char)) {
+        if let Some(line) = para.line_segs.first() {
+            return Some(line.line_height.saturating_add(line.line_spacing));
+        }
+    }
     let (lh, ls) = corrected_line_metrics(0.0, 0.0, font_size, ls_type, ls_val);
     Some(px_to_hwpunit(lh + ls.max(0.0), dpi))
+}
+
+/// [hwpx-cowork] 2026-11-28 줄 조각 K9d R5: 합성 줄 빈 앵커 문단의 앵커 줄 **상자** 높이(HU — 줄 간격 뺌). 한/글은 막는 개체가
+/// 줄 상자 [y, y + 줄 높이) 와 겹치는지로 본다(`mark_absorbed_empty_anchor_line` 과 같은 상자). 전진(`generated_empty_anchor_line_hu`)과
+/// 같은 갈래·같은 셈에서 간격만 뺀다.
+fn generated_empty_anchor_line_box_hu(
+    para: &crate::model::paragraph::Paragraph,
+    styles: &style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) -> Option<i32> {
+    generated_empty_anchor_line_hu(para, styles, dpi)?;
+    if styles.word_compat_target && para.controls.iter().any(|c| matches!(c,
+        crate::model::control::Control::Picture(pic) if !pic.common.treat_as_char)) {
+        if let Some(line) = para.line_segs.first() {
+            return Some(line.line_height);
+        }
+    }
+    let char_shape_id = para
+        .char_shape_id_at(0)
+        .or_else(|| para.char_shapes.first().map(|cs| cs.char_shape_id))? as usize;
+    let font_size = styles.char_styles.get(char_shape_id)?.font_size;
+    let para_style = styles.para_styles.get(para.para_shape_id as usize);
+    let ls_val = para_style.map(|s| s.line_spacing).unwrap_or(160.0);
+    let ls_type = para_style
+        .map(|s| s.line_spacing_type)
+        .unwrap_or(LineSpacingType::Percent);
+    let (lh, _) = corrected_line_metrics(0.0, 0.0, font_size, ls_type, ls_val);
+    Some(px_to_hwpunit(lh, dpi))
 }
 
 /// [hwpx-cowork] 2026-11-04 X2 — 합성 줄 빈 앵커 문단에서 문단 기준 자리차지 개체가 앵커 줄 **뒤에** 더 미는 양(HU).
@@ -4721,6 +4657,7 @@ pub(crate) fn generated_empty_anchor_band_extra_hu(
     para: &crate::model::paragraph::Paragraph,
     common: &crate::model::shape::CommonObjAttr,
     caption: Option<&crate::model::shape::Caption>,
+    shadow_tb_hu: i32,
     styles: &style_resolver::ResolvedStyleSet,
     dpi: f64,
 ) -> Option<i32> {
@@ -4748,8 +4685,129 @@ pub(crate) fn generated_empty_anchor_band_extra_hu(
         .saturating_add(i32::from(common.margin.top).max(0))
         .saturating_add(common.height.min(i32::MAX as u32) as i32)
         .saturating_add(crate::renderer::composer::tac_caption_extra_height_hu(caption))
-        .saturating_add(i32::from(common.margin.bottom).max(0));
+        .saturating_add(i32::from(common.margin.bottom).max(0))
+        .saturating_add(shadow_tb_hu.max(0));
+    // [hwpx-cowork] 2026-11-28 줄 조각 K9d R5(줄 조각-2b): 위 '앵커 줄은 띠 위에 그대로' 는 빈 앵커 특례일 때만이다. 특례가
+    // 아니면(다른 부호 11 개체 — 글 뒤 그림 같이 듦, 문단머리, 겹침 허용, 공백 글, 호환) 한/글은 막는 개체와
+    // 겹친(반열린 [0, 줄 높이)) 앵커 줄을 띠 아래로 밀고 뒤 글은 그 줄 뒤에서 잇는다 — 더 미는 양 = 띠 아래(앵커 줄은 이미 흐름에
+    // 들었다). 한/글 2022 값 probe_objects_floats fl-same-behind-prev(글 뒤 그림 + 위아래 그림 6000): 앵커 줄 7980 = 1980 + 6000,
+    // 뒤 글 9960. 판정은 빈 앵커 줄 제자리 표지(`document.rs mark_absorbed_empty_anchor_line`)와 같은 함수(`empty_anchor_line_stays`).
+    // 이 개체를 문단에서 찾지 못하면(사본 등) 종전대로 둔다.
+    let control = para.controls.iter().position(|control| {
+        crate::renderer::page_placement_list::control_common(control).is_some_and(|cm| std::ptr::eq(cm, common))
+    });
+    if let Some(control) = control {
+        let line_box = generated_empty_anchor_line_box_hu(para, styles, dpi).unwrap_or(line);
+        if top < line_box
+            && !crate::renderer::line_pieces::empty_anchor_line_stays(
+                para,
+                Some(control),
+                styles,
+                crate::renderer::line_pieces::AnchorList::Other,
+            )
+        {
+            return Some(bottom.max(0));
+        }
+    }
     Some(bottom.saturating_sub(line).max(0))
+}
+
+/// [hwpx-cowork] 2026-11-25: 떠 있는 그리기 도형의 평행 그림자가 차지 상자 높이에 더하는 몫(위 + 아래, HU).
+/// 식은(`ShapeObject::shadow_extent_hu`) 그대로 — 그림·차트·OLE·묶음은 0.
+/// 한/글 2022 실측(tacobj-shadow-float, 자리차지 사각형 20000×3000): 오른아래 600 → 뒤 글 +1200,
+/// 오른아래 1500 → +2100, 왼위 −600 → +1200.
+pub(crate) fn float_shape_shadow_tb_hu(control: &crate::model::control::Control) -> i32 {
+    match control {
+        crate::model::control::Control::Shape(shape) => {
+            let (_, _, t, b) = shape.shadow_extent_hu();
+            t.saturating_add(b)
+        }
+        _ => 0,
+    }
+}
+
+/// [hwpx-cowork] 2026-11-25 — 합성 줄 빈 앵커 문단(그림 하나)의 띠 아래로 뒤 글을 보낼 때 이미 흐름에 든
+/// 간격(px): (앵커 위 간격, 뒤 글 위 간격). 한/글 2022(paraflow20 24/24): 뒤 글 위끝 =
+/// max(앵커 시작 + 앵커 위 간격 + 앵커 줄 + 뒤 글 위 간격, 앵커 시작 + 그림 아래끝) — 그림은 앵커 위 간격과 무관하게 문단
+/// 시작에 놓이고(오프셋 기준), 뒤 글의 위 간격은 먼저 더한 뒤 그림에 걸리면 그림 아래끝으로 간다.
+/// 뒤 글이 저장 줄 없는 글 문단(컨트롤 없음)일 때만 뒤 글 위 간격을 돌려준다(실측 범위).
+pub(crate) fn generated_empty_anchor_spacing_px(
+    para: &crate::model::paragraph::Paragraph,
+    next: Option<&crate::model::paragraph::Paragraph>,
+    styles: &style_resolver::ResolvedStyleSet,
+) -> (f64, f64) {
+    let before = |p: &crate::model::paragraph::Paragraph| {
+        styles
+            .para_styles
+            .get(p.para_shape_id as usize)
+            .map_or(0.0, |s| s.spacing_before.max(0.0))
+    };
+    let next_before = next
+        .filter(|n| {
+            n.controls.is_empty()
+                && para_has_no_stored_line_segs(n)
+                && n.text.chars().any(|c| !c.is_whitespace() && c > '\u{001F}')
+        })
+        .map_or(0.0, before);
+    // [hwpx-cowork]·03. 앵커 줄이 그림 아래라면 뒤 문단 위 700HU는 그 줄 다음에 더한다.
+    let subtract_next = !styles.flow_options.prev_spacing_beneath && !styles.flow_options.keep_empty_anchor_line;
+    (before(para), if subtract_next { next_before } else { 0.0 })
+}
+
+/// [hwpx-cowork]·03. Hunmin 1100HU, WORD 2203HU 줄은 그림 위끝과 변이 닿으면 그대로 선다.
+/// 뒤 줄도 같은 교차 조건을 쓴다. WORD는 그 뒤 위 여백 700HU를 회피 후에 적용한다.
+/// 결과는 뒤 문단이 자기 위 여백을 더하기 직전의 상대 흐름 원점(px)이다.
+pub(crate) fn compatible_picture_successor(
+    para: &crate::model::paragraph::Paragraph,
+    next: Option<&crate::model::paragraph::Paragraph>,
+    styles: &style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) -> Option<(f64, std::ops::Range<f64>)> {
+    use crate::model::control::Control;
+    use crate::model::shape::{TextWrap, VertAlign, VertRelTo};
+
+    let opts = styles.flow_options;
+    // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 앵커 줄이 그림 아래로 가는 계산은 빈 앵커 특례가 아닐 때(줄 조각 `empty_anchor_line_stays` 거짓)만.
+    // 종전 진입 조건 '호환 doNotAdjustEmptyAnchorLine 켬'은 그 함수의 이 보고, `text.trim()`(공백뿐 = 빈 앵커)은 한/글
+    // (공백·탭 = 글자 — 한/글 2022 `probe_objects_line_emptyanchorws_hangul.json`·E4 `anchor-space-*`)과 반대라 '글자는 공백만'으로 둔다:
+    // 공백·탭뿐 앵커는 특례가 거짓이라 이 계산을 탄다. 그림 하나 제한은 아래 꼴 맞춤 그대로(다른 부호 11 개체면 함수가 이미 거짓).
+    if !para_has_no_stored_line_segs(para)
+        || !para.text.trim().is_empty()
+        || crate::renderer::line_pieces::empty_anchor_line_stays(
+            para, Some(0), styles, crate::renderer::line_pieces::AnchorList::Other)
+    {
+        return None;
+    }
+    let [Control::Picture(pic)] = para.controls.as_slice() else { return None; };
+    let obj = &pic.common;
+    if obj.treat_as_char || !obj.flow_with_text || pic.caption.is_some()
+        || !matches!((obj.text_wrap, obj.vert_rel_to, obj.layout_vert_align()),
+            (TextWrap::TopAndBottom, VertRelTo::Para, VertAlign::Top)) {
+        return None;
+    }
+    let next = next?;
+    if !next.controls.is_empty() || !para_has_no_stored_line_segs(next) { return None; }
+    let [line] = para.line_segs.as_slice() else { return None; };
+    let next_line = next.line_segs.first()?;
+    let anchor_style = styles.para_styles.get(para.para_shape_id as usize)?;
+    let next_style = styles.para_styles.get(next.para_shape_id as usize)?;
+    if anchor_style.spacing_after != 0.0 || anchor_style.head_type != crate::model::style::HeadType::None {
+        return None;
+    }
+    let top = (obj.vertical_offset as i32).max(0);
+    let bottom = top.saturating_add(i32::from(obj.margin.top))
+        .saturating_add(i32::try_from(obj.height).ok()?).saturating_add(i32::from(obj.margin.bottom));
+    let origin = |cursor: i32, height: i32, before: f64| {
+        let margin = (before * HWPUNIT_PER_INCH / dpi).round() as i32;
+        let y = if opts.prev_spacing_beneath { cursor } else { cursor.saturating_add(margin) };
+        let clear = if y < bottom && y.saturating_add(height) > top { bottom } else { y };
+        if opts.prev_spacing_beneath { clear.saturating_add(margin) } else { clear }
+    };
+    let anchor = origin(0, line.line_height, anchor_style.spacing_before);
+    let after = anchor.saturating_add(line.line_height).saturating_add(line.line_spacing);
+    let successor = origin(after, next_line.line_height, next_style.spacing_before);
+    Some((hwpunit_to_px(successor, dpi) - next_style.spacing_before,
+        hwpunit_to_px(top, dpi)..hwpunit_to_px(bottom, dpi)))
 }
 
 pub(crate) fn empty_host_line_absorbed_by_topbottom_float(
@@ -4765,9 +4823,6 @@ pub(crate) fn empty_host_line_absorbed_by_topbottom_float(
     if common.treat_as_char
         || !matches!(common.text_wrap, TextWrap::TopAndBottom)
         || !matches!(common.vert_rel_to, VertRelTo::Para)
-        // [hwpx-cowork] 음수 오프셋은 한/글이 0 으로 둔다(`ObjectPlacementFrame::position`) — 띠가 앵커에서
-        // 시작하는 것과 같다(조판 회귀 시험 B 본문 그림 `empty`·`offset-negative`: 뒤 문단 = 오프셋 0 과 같은 23960).
-        || crate::renderer::float_placement::signed_hwpunit(common.vertical_offset) > 0
     {
         return false;
     }
@@ -4775,7 +4830,11 @@ pub(crate) fn empty_host_line_absorbed_by_topbottom_float(
     if has_visible_text || para.line_segs.len() != 1 {
         return false;
     }
-    // [hwpx-cowork] 합성 줄도 폭 0 이면 같다 — 머리 없는 빈 앵커 줄에만 로드 때 폭 0 을 남긴다(`mark_absorbed_empty_anchor_line`).
+    // [hwpx-cowork] 합성 줄도 폭 0 이면 같다 — 빈 앵커 줄 제자리 판정(`mark_absorbed_empty_anchor_line` → 줄 조각 `empty_anchor_line_stays`)이
+    // 로드 때 폭 0 을 남긴다. [hwpx-cowork] 2026-11-27 줄 조각(2-b): 개체가 줄 상자를 막는지(반열린 겹침)는 그 표지를 쓸 때 이미
+    // 정했으므로 여기서 세로 오프셋으로 다시 가르지 않는다 — 종전 '오프셋 > 0 이면 아님'은 지웠다(한/글 2022 값
+    // `probe_objects_line_emptyanchor2b_hangul.json`: 오프셋 500·1099 도 앵커 줄 제자리 폭 0, 뒤 글 = 그림 아래). 음수 오프셋은 0 으로 둔다
+    // (`ObjectPlacementFrame::position`, 회귀 시험 B `offset-negative`) — 판정 쪽 띠도 `max(오프셋, 0)`.
     para.line_segs[0].segment_width == 0
 }
 

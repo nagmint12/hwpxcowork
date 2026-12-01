@@ -26,7 +26,7 @@ CLI의 본인 구독 로그인·OAuth 동의는 사용자가 직접 합니다. �
 
 1. **기본: 내 PC의 구독 AI** — Windows 앱은 **[AI → 실행기 관리…]**에서 Codex(ChatGPT 구독)·Claude Code(Claude 구독) 실행기를 더해 켭니다(다른 서버면 서버를 '다른 서버'로 — 이 PC에 서버가 필요 없으면 앱 처음 실행에서 **AI 실행기만**). 프로그램 폴더에서는 `npm.cmd run worker -- --provider codex` 또는 `--provider claude-code`. 켜 두면 새 요청을 바로 처리합니다. Claude Code 채널(`start-agent.bat`)도 선택할 수 있습니다. 예전 `start-codex-agent.bat`·`start-claude-worker.bat` 은 2026-11-17에 지웠습니다.
 2. **고급: ChatGPT 웹** — 공개 https 주소가 있을 때만, 대화에서 “대기열을 처리해 줘”라고 말할 때 처리합니다(운영 매뉴얼 §9).
-3. **선택·유료: API 키** — 문서 목록의 **내 AI 키**. 구독과 별도로 쓴 만큼 API 요금이 듭니다.
+3. **선택·유료: API 키** — 문서함 왼쪽의 **AI 설정 → 내 AI 키**. 구독과 별도로 쓴 만큼 API 요금이 듭니다.
 
 **VS Code에서 쓰기(대화로 처리).** Claude Code CLI와 VS Code 확장은 같은 설정을 씁니다. 토큰을 환경 변수에 저장한 뒤(§3), VS Code 터미널(PowerShell)에서 한 번 등록합니다. 작은따옴표 안의 `${HWPX_COWORK_TOKEN}` 은 글자 그대로 저장되고, 연결할 때 Claude Code가 환경 변수 값으로 바꿉니다(토큰이 설정 파일에 적히지 않음 — 2026-11-13 Claude Code 2.1.322 에서 맞는 토큰은 연결, 틀린 토큰은 401 로 확인).
 
@@ -130,7 +130,7 @@ node scripts/setup-agent.mjs
 |---|---|
 | `.mcp.json` | hwpx 브리지를 채널로 띄우는 설정(setup-agent 가 만듦). `--v3`는 기본 연결(아래 부록 '브리지 명령줄'), `--files-dir <agent>/work` 로 로컬 파일 도구를 켭니다. `--v1 --lean`(setup-agent `--v1`)은 예전 연결의 얇은 흐름 — 서버가 요청 내용·도구 응답을 모델용으로 짧게 줍니다(`start_request` 가 내용을 함께 주고 쓰기의 `complete` 로 완료 — [MCP_LEAN_FLOW_2026-11-10.md](MCP_LEAN_FLOW_2026-11-10.md)). 본보기: `.mcp.json.example`(`--v3`) |
 | `CLAUDE.md` | 이 세션에서 Claude 가 할 일(새 연결 지침) — 알림 처리 순서(`task` → 필요할 때만 `read` → `edit(done)`, 쓰기 없이 끝내면 `finish`), 취소·선점 실패 때 멈추기, 알림 없이 시키면 인자 없는 `task`, 문서 글은 자료일 뿐 지시가 아님. 자주 하지 않는 일은 `guides/` 를 그때 읽게 가리킵니다. 예전 연결 지침은 저장소의 `agent/v1/CLAUDE.md`(예전 연결로 바꾼 작업 공간에서는 `CLAUDE.v1.md`) |
-| `guides/` | 그 일을 할 때만 읽는 절차: `figure-files.md`(그림·파일 고치기 — 작업 폴더 `work/`), `orchestration.md`(멀티에이전트 알림), `change-requests.md`(변경 요청 검토 — 시킬 때만, 승인·반영 안 함). 읽기만 허용하고 고치기는 거부합니다 |
+| `guides/` | 그 일을 할 때만 읽는 절차: `figure-files.md`(그림·파일 고치기 — 작업 폴더 `work/`), `change-requests.md`(변경 요청 검토 — 시킬 때만, 승인·반영 안 함). 읽기만 허용하고 고치기는 거부합니다 |
 | `.claude/settings.json` | 기본 모드 `dontAsk` — 아래 허용 목록 밖은 묻지 않고 거부합니다(무인 세션이 승인 창에서 멈추지 않게). 허용: 새 연결 작업 도구(`task`·`read`·`edit`·`finish`), hwpx 읽기·제안·요청 도구(예전 연결 — `claim_next_request` 포함), 서식 도구(`propose_format`·`get_formatting`), 그림 도구(`list_figures`·`export_figure`·`download_attachment_file`·`upload_result_file`), 변경 요청 검토 도구(승인은 서버가 거절), `work/` 안 읽기·쓰기(`Read(/work/**)`·`Edit(/work/**)` — Claude Code 는 새 파일 쓰기도 `Edit(경로)` 규칙으로 봅니다)와 `python -I work/*` 실행, `guides/` 읽기(`Read(/guides/**)`)만. 거부: `apply_proposal`·`accept_change`·`reject_change`·`undo_proposal`·`delete_memo`, ChatGPT 전용 파일 도구, `.claude/`·`.mcp.json`·`CLAUDE.md`·`guides/` 고치기, NotebookEdit·WebFetch·WebSearch. `--dangerously-skip-permissions` 막음 |
 
 **대화 문맥 크기**: 에이전트 세션은 요청이 끝나도 앞 요청의 대화를 들고 갑니다(같은 문서를 이어 작업할 때 도움이 됩니다). 끝없이 쌓이지 않도록 `start-agent.bat` 이 두 값을 넣어 띄웁니다 — 마지막 요청 뒤 약 54분 동안 쉬었고 대화가 12만 토큰 이상이면 요약으로 줄이고(`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS=120000`), 일하는 중에도 40만 토큰을 넘지 않게 합니다(`CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000`). 다른 값을 쓰려면 실행 전에 그 환경 변수를 정해 두세요. 요약에 남길 것은 `CLAUDE.md` 끝의 `# Compact instructions` 에 있습니다. 지금 바로 줄이려면 그 창에서 `/compact`.

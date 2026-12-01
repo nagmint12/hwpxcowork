@@ -1,5 +1,5 @@
 /**
- * [hwpx-cowork] Backspace/Delete 로 조판 부호를 지운다 — 한/글 2022 실측(2026-10-30, 숨긴 한글 HAction DeleteBack/Delete)과 같게.
+ * [hwpx-cowork] Backspace/Delete 로 조판 부호를 지운다 — 한/글 2022 실측(2026-10-30, COM HAction DeleteBack/Delete)과 같게.
  *
  * 캐럿 = (논리 자리, 틈 자리 codeGap). 틈 자리는 그 자리 앞 틈의 폭 없는 부호(감추기·선·자리차지 표·머리말·새 번호·책갈피·메모 시작/끝 …)
  * 가운데 캐럿 앞에 있는 개수다(없으면 틈 끝 = 부호 뒤). 지울 것은 엔진 getCodeDeleteTarget 이 정한다:

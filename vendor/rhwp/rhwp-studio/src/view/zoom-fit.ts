@@ -9,6 +9,16 @@ const HORIZONTAL_FRAME_PADDING = 40;
 const VERTICAL_FRAME_PADDING = 20;
 const DEFAULT_PAGE_GAP = 10;
 
+// [hwpx-cowork] 한/글 2022의 한 쪽 맞춤은 문서 좌표의 여유 공간까지 확대하고
+// 편집창 안에 들어가는 정수 백분율을 택한다. 한/글 편집창 크기와 ViewZoom을 함께 실측했다.
+const SINGLE_PAGE_FIT_MARGIN_X = 64;
+const SINGLE_PAGE_FIT_MARGIN_Y = 28;
+
+function wholeFitPercent(ratio: number): number {
+  const percent = ratio * 100;
+  return Math.max(1, Math.floor(percent + percent * Number.EPSILON)) / 100;
+}
+
 function clampRequestedZoom(zoom: number): number {
   return Math.max(MIN_DOCUMENT_ZOOM, Math.min(MAX_DOCUMENT_ZOOM, zoom));
 }
@@ -66,6 +76,9 @@ export function calculateArrangementFitWidthZoom(
     || !isPositiveFinite(input.pageWidth)
   ) return 1;
   const { columns } = pageGridForArrangement(input.arrangement);
+  if (columns === 1) {
+    return wholeFitPercent(input.containerWidth / (input.pageWidth + SINGLE_PAGE_FIT_MARGIN_X));
+  }
   const pageGap = normalizePageGap(input.pageGap);
   const availableWidth = input.containerWidth
     - HORIZONTAL_FRAME_PADDING
@@ -90,6 +103,12 @@ export function calculateArrangementFitPageZoom(
   ) return 1;
 
   const { columns, rows } = pageGridForArrangement(input.arrangement);
+  if (columns === 1 && rows === 1) {
+    return wholeFitPercent(Math.min(
+      input.containerWidth / (input.pageWidth + SINGLE_PAGE_FIT_MARGIN_X),
+      input.containerHeight / (input.pageHeight + SINGLE_PAGE_FIT_MARGIN_Y),
+    ));
+  }
   const pageGap = normalizePageGap(input.pageGap);
   const availableWidth = input.containerWidth
     - HORIZONTAL_FRAME_PADDING

@@ -77,7 +77,7 @@ function personalKey({ service, config, user }, provider, script, { model = MODE
 
 test('순수: 도구 범위·지침·첫 입력·연결 값 고르기', async () => {
   // 도구 범위: 새 연결 core 의 도구에서 task(맡기 — 실행기가 한다)만 뺀 것. 이름은 server/mcp2.js 와 같아야 한다(개인 실행기 ZIP 에는 mcp2.js 가 없어 따로 적는다)
-  const server = createMcpServer({ service: { orchestration: {}, drive: { aiEnabled: true } }, user: { name: '시험' }, surface: 'v2', toolset: 'core' });
+  const server = createMcpServer({ service: { drive: { aiEnabled: true } }, user: { name: '시험' }, surface: 'v2', toolset: 'core' });
   const client = new Client({ name: 'api-v2-profile', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
@@ -99,6 +99,7 @@ test('순수: 도구 범위·지침·첫 입력·연결 값 고르기', async ()
   // 연결 값: 'v2'·'2' = 새, 'v1'·'1'·false = 예전, 비움 = 정하지 않음, 그 밖은 오류
   assert.deepEqual(['v2', '2', 2, 'v1', '1', false, null, undefined, ''].map(normalizeMcp), ['v2', 'v2', 'v2', 'v1', 'v1', 'v1', null, null, null]);
   assert.throws(() => normalizeMcp('4'), /v2/);
+  assert.throws(() => normalizeMcp('5'), /v2/);
   // 개인 실행기가 보는 값(mcpSurface): 'v2' 를 밝혔을 때만 — 정하지 않은 값(시험의 AiProposer 등)은 예전 연결, 모의 AI 는 도구가 없어 늘 예전
   const make = (mcp, extra = {}) => new AiProposer({ ai: { provider: 'openai', model: 'm', enabled: true, mcp, ...extra } }, { key: 'k' });
   assert.deepEqual([make('v2').mcpSurface, make('2').mcpSurface, make(null).mcpSurface, make(undefined).mcpSurface, make('v1').mcpSurface], ['v2', 'v2', null, null, null]);
@@ -287,7 +288,7 @@ test('개인 API 실행기: 모델이 끝내지 않으면 API_MCP_INCOMPLETE 로
 test('도구 정의 크기: 새 연결(apiV2)이 예전 연결(api 프로필)보다 작다 — 라운드마다 다시 보내는 글', async () => {
   const sizes = {};
   for (const [surface, profile] of [[null, 'api'], ['v2', 'apiV2']]) {
-    const server = createMcpServer({ service: { orchestration: {}, drive: { aiEnabled: true } }, user: { name: '시험' }, ...(surface ? { surface, toolset: 'core' } : {}) });
+    const server = createMcpServer({ service: { drive: { aiEnabled: true } }, user: { name: '시험' }, ...(surface ? { surface, toolset: 'core' } : {}) });
     const client = new Client({ name: 'api-v2-size', version: '1' });
     const [a, b] = InMemoryTransport.createLinkedPair();
     await server.connect(b); await client.connect(a);

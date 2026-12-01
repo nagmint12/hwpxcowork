@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "builtAt": "2026-11-17T08:19:04.753Z",
+  "builtAt": "2026-11-23T07:00:38.815Z",
   "folder": "따라하기 설명서",
   "format": "표준서식",
   "documents": [
@@ -15,7 +15,7 @@
       "order": 1,
       "file": "01 따라하기 — 한글과 복사·붙여넣기.hwpx",
       "scenario": null,
-      "bytes": 27229,
+      "bytes": 27868,
       "pages": 9
     },
     {

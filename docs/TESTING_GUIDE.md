@@ -49,14 +49,14 @@
 | 개체 → 본문 `engine/layout.js`·`engine/flow.js`, 쪽 구성 op `objects_to_body`(`engine/page-layout.js`·`server/page-layout-schema.js`), `_layoutRemap` 의 지워진 문단 | `objects_to_body`·`page_layout_skill` | 한/글 왕복: 결과 HWPX 를 숨은 한/글로 열어 쪽 수·다시 저장한 표(줄·칸·합친 칸·칸 글) 대조 — 2026-11-16 기록 `artifacts/mcp-redesign-20261116/hangul-check/` |
 | AI 수신 원문 진단 `ai-debug.js`·API/CLI/worker/MCP/채널 경계 | `ai_debug`(원문 바이트·해시·검사 원인·동시 요청 분리·부분 저장 뒤 실패·CLI 취소/출력 한도·SDK HTTP·채널 hook) | 관련 `ai_providers`·`api_tool_providers`·`codex_ai`·`claude_cli_ai`·`google_cli_ai`·`mcp_sessions`·`mcp_lean_flow`·`test:channel`·`test:e2e:channel`. 실제 API/로그인 없이, 기존 기록을 읽는 inspector는 `node scripts/ai-debug.mjs --dir <진단 폴더>` |
 | 실시간 밀어 넣기 `server/live.js`, 개체·구역 지문(`engine/doc.js` `diffDocs`·`paragraphCodes`·그림 정규 지문) | `edit_preservation`(편집기 엔진 API → 실제 `PUT /live` 왕복 보존, 2026-11-12)·`live_bulk_insert`·`live_track_batch`·`live_memo_copy`·`live_styles`·`sections` | `npm run test:live`(아래 기존 실패 참고), 큰 문서 묶음 비교 `scripts/check-live-batch.mjs`, 큰 개체 문서 밀어 넣기 시간 `research/edit-preservation-20261112/preserve/big_push_bench.mjs` |
-| 편집 뒤 검증 `server/edit-verify.js`(V1 구조 → `VERIFY_STRUCTURE` 로 저장 막음, V2 의도 → lean 영수증 경고 한 줄) | `edit_verify`(결함 주입 V1 8·V2 3 + 정상 대조 17) | `node scripts/measure-lean-flow.mjs`(영수증 글자 수 불변), 지연 `research/edit-preservation-20261112/verify/latency.mjs` |
+| 편집 뒤 검증 `server/edit-verify.js`(V1 구조 → `VERIFY_` 로 저장 막음, V2 의도 → lean 영수증 경고 한 줄) | `edit_verify`(결함 주입 V1 8·V2 3 + 정상 대조 17) | `node scripts/measure-lean-flow.mjs`(영수증 글자 수 불변), 지연 `research/edit-preservation-20261112/verify/latency.mjs` |
 | 편집 뒤 조판 검사(V3) `server/layout-check.js`·`layout-worker.js`(worker 스레드) | `edit_verify_layout`(중첩 칸·표 짝짓기·큐 합치기·지연) | 측정 `research/edit-preservation-20261112/verify/v3-measure.mjs` |
 | 편집기 한컴 호환 누름틀 API `rhwp-studio/src/hwpctl/field-api.ts` | `hwpctl_put_field_text`(한/글 2022 PutFieldText 실측 글과 대조) | 형 검사 `research/hangul2022-features-20261111/impl/typecheck.mjs` |
 | 누름틀 채우기 `engine/fields.js`·`list_fields`/`propose_fill_fields` | `field_fill` | 한/글 왕복 `research/edit-preservation-20261112/range/export_for_hangul.mjs` |
 | 변경 추적 엔진 `engine/doc.js`(넣기·지우기·나눔·개체) | `engine*`·`engine_track_breaks`·`engine_track_objects`·`memo_delete`·`page_break`·`table_edit`·`shapes_sync` | 위와 같음 |
 | 작업본(편집기 열기) `acceptAll`·`viewerCopy`·`flattened` | `viewer_copy_batch` | `scripts/check-viewer-copy.mjs`(운영 문서 사본 포함), `node tests/api_smoke.mjs`, `npm run smoke` |
 | 편집기 엔진 `vendor/rhwp/src`(Rust) | `npm run test:objects`, `empty_object_caret`(캐럿), `object_numbering` | `cargo test --lib <이름>`(일부는 이 PC 에 없는 upstream 샘플로 실패), `npm run test:layout`, `npm run test:layout:regression`(한/글 정답 대비 조판 회귀 두 묶음 — `regression-20261103` 17,467회 + `regression-20261104` 개체 폭·각주 쪽 나눔·실문서A 관찰점, 합쳐 약 2분, 새 차이·악화면 실패) |
-| 웹 ↔ 한/글 클립보드 | `clipboard*`·`hancom_board`·`native_paste_format`·`hyperlink_clipboard` | `python -I tests/native_clipboard_bridge.py`·`native_clipboard_rotation.py`·`clipboard_resources.py`(도우미), `npm run test:clipboard:hancom`(시스템 클립보드·한글), 아래 4절 한글 받침 |
+| 웹 ↔ 한/글 클립보드 | `clipboard*`·`hancom_board`·`native_paste_format`·`hyperlink_clipboard` | `python -I tests/native_clipboard_bridge.py`·`npm run test:clipboard:ui`(클립보드 붙여넣기), `npm run test:clipboard:hancom`(시스템 클립보드·한글), 아래 4절 한글 받침 |
 | 상단 칩·보기 글 `web/view.js` | `view` | — |
 | PC 폴더 연결·함께 검토 `server/local-folders.js`·`routes/local.js`, 저장소의 정한 id·`afterCommit`, 문서 만들기·이름·옮기기·지우기의 PC 폴더 갈래, 개인용 앱 `deploy/portable/personal.mjs` | `local_folders`·`personal_app`(= `npm run test:personal`) | 화면 `python -I tests/ui_local.py`(빈 포트 둘), 문서함 `npm run test:library`, 묶음 `npm run package:personal` 뒤 풀어서 `personal.mjs --no-window` 로 켜 보기(`docs/LOCAL_FOLDER_APP_2026-11-10.md` 8절) |
 
@@ -73,7 +73,7 @@
 | 같은 폴더 `ui-repro.py` | headless Chromium + 임시 서버로 실제 Ctrl+A/C/X/V 재현, PUT /live 시작·끝, 상단 칩 글, 주 스레드 막힘 | `python -I ui-repro.py <hwpx> cut-paste <out.json>` |
 | 같은 폴더 `caret-node.mjs` | Node 에서 rhwp 로 작업본의 캐럿 자리(getCursorRect) 확인 | `node caret-node.mjs <hwpx...>` |
 | `artifacts/toc-font-paste-20261103/bench-copy.mjs`·`bench-browser.py` | 복사 시간(엔진·브라우저), 편집기 준비 시간(운영 빌드 vs 새 빌드 교대) | 각 파일 머리 주석 |
-| `scripts/benchmark-clipboard.mjs`·`scripts/benchmark-native-clipboard.py` | 클립보드 변환 시간 | 각 파일 머리 주석 |
+| `scripts/benchmark-clipboard.mjs` | 클립보드 변환 시간 | 각 파일 머리 주석 |
 | `scripts/layout-trace.mjs`·`scripts/layout-probe.mjs` | 조판이 한/글과 갈라지는 문단 찾기·조판 시험지 | `CLAUDE.md` 참고 |
 
 `artifacts/` 의 도구는 그 작업 때의 사본이다(경로가 `<repo>` 로 고정된 것이 있다). 여러 번 쓸 것은 `scripts/` 로 옮긴다.
@@ -132,6 +132,9 @@
 
 ### 8.0 모든 종류에 공통
 
+  `FullName` 배열을 인자로 넘긴다. CPU 상한은 그대로 적용한다.
+  같은 파일을 후보 엔진과 비교한다. 엔진 출력을 새 정답으로 삼지 않는다. 과거 COM/PDF/쪽 그림의 측정 기록은 독립 근거로 재사용할 수 있지만
+
 **웹 환경 확인 — 모든 검사 단계의 기본 방식**
 - 웹에 표시될 결과는 엔진 내부 계산값으로 확인한다. 사용자가 확인한 엔진 예상값과 웹 실측값의 일치를 근거로 정한
   검증 방침이며, 조사·수정 전후·부분 검사·전체 회귀·최종 확인에 모두 적용한다.
@@ -161,7 +164,6 @@
 **장시간·한/글 COM·벤치마크**
 - 시작 전에 같은 작업이 이미 도는지 확인한다(프로세스, 잠금, `status.json`). 상태를 묻는다는 이유로 다시 시작하지 않는다.
 - CPU 는 PC 전체의 50% 까지(`CLAUDE.md`, `scripts/cpu-cap.ps1`). 한/글은 내가 띄운 인스턴스만 다룬다(`tests/helpers/hangul_com.py` — DispatchEx·소유 PID 확인·
-  파일 열기 전 보안 모듈 `RegisterModule('FilePathCheckDLL', 'HwpxCoworkFilePathCheck')`). 사용자가 띄운 한/글 창과 시스템 클립보드는 공유 자원이다.
 
 **기준값·발견 기록 갱신과 새 회귀 사례 추가**
 1. 기대값은 한/글 실측에서 가져온다. **어느 판·빌드**(이 PC 한/글 2022 `12.0.0.3146`, 외부 PC 한/글 2024 `13.0.0.564`)인지, **어떤 출력**
@@ -283,8 +285,12 @@
 
 ### 8.8 웹 ↔ 한/글 클립보드
 
+- **현재 제품 계약(2026-11-26)**: 서버 OS 클립보드·Python 도우미·`read-native`를 쓰지 않는다. 한/글에서 실제 Copy 후 브라우저의
+  실제 Ctrl+V로 받은 hwpjson/HTML/RTF를 확인한다. 클립보드 전용 입력 검사는 실제 브라우저에서, 표시·조판 판정은 같은 결과 파일의 엔진 계산값과
 - **한/글 없이**: `npm run test:clipboard`, `npm run test:hancom-board`(엔진만, 수 초), `npm run test:format-copy`.
-- **한/글 2022**: `npm run test:clipboard:hangul`, `npm run test:clipboard:hancom`(실제 Chromium → 시스템 클립보드 → 숨은 한/글 붙여넣기, 한/글 자체 복사와 비교, 1~2분).
+- **브라우저 복사·잘라내기** — `npm run test:clipboard:copy-ui`로 headless Chromium의 클립보드에서 HWPX 조각·hwpjson을 확인하고 복사용 서버 요청이 없는지 확인한다. `HWPX_COWORK_STUDIO_DIR`로 후보 Studio 빌드를 지정할 수 있다. Playwright가 관리하는 Chromium 외에 별도 실행 파일을 쓸 때는 `HWPX_TEST_CHROMIUM`을 지정한다.
+- **브라우저 붙여넣기** — `npm run test:clipboard:ui`로 headless Chromium에서 붙여넣기를 확인한다. `-- --external-only`를 붙이면 `Hwp Native`·hwpjson·HTML·텍스트로 외부 붙여넣기와 변환 API 요청 여부를 확인한다. 보관한 한/글 복사 데이터를 재생할 때는 `HWPX_TEST_HANCOM_HTML`과 `HWPX_TEST_HANCOM_NATIVE`에 같은 기록의 CF_HTML 파일과 네이티브 바이트 파일을 지정한다.
+- **한/글 2022**: `npm run test:clipboard:hancom`(실제 Chromium → 시스템 클립보드 → 숨은 한/글 붙여넣기, 한/글 자체 복사와 비교, 1~2분).
   `test:clipboard:hancom` 은 `studio/dist` 를 쓰므로 편집기를 바꿨으면 먼저 `npm run build:studio` 를 한다(`STALE_TESTS` 문서).
 - **주의**: 기본은 엔진의 복사 보드·변환·내보내기 결과를 확인한다. 실제 브라우저 클립보드 API나 한/글 붙여넣기를 확인해야 할 때만
   브라우저 예외를 적용한다. 시스템 클립보드는 다른 세션과 같이 쓰므로 조율한 뒤 사용한다.

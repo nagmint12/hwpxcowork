@@ -24,7 +24,11 @@ export function automationStatus({ user, service, events, ai, config, personalAi
   const personalReady = !apiOnly && !!(personal?.configured && personal.active && service.personalAi?.forUser(user.name)?.enabled);
   const queue = { pending: 0, working: 0, expiredWorking: 0, pendingByRoute: { queue: 0, agent: 0, server: 0 } };
   // 진행 중인 튜토리얼은 문서함 밖에 있다. 완료·이동 중 중복 문서는 한 번만 센다.
-  const documents = new Map([...service.store.list(), ...(service.store.listSessions?.() || [])].map(doc => [doc.id, doc]));
+  // 요청 수만 센다 — 읽기 전용 meta(service._metaViews): 화면이 15초마다·문서를 열 때마다 부르는 길이라, 모든 문서의 meta.json 을 그때마다
+  // 다시 해석하면 그동안 서버가 멈춘다(2026-11-24 — 문서 45개에서 요청 한 번에 약 240ms)
+  const metas = typeof service._metaViews === 'function' ? service._metaViews({ sessions: true })
+    : [...service.store.list(), ...(service.store.listSessions?.() || [])];
+  const documents = new Map(metas.map(doc => [doc.id, doc]));
   for (const doc of documents.values()) for (const request of doc.requests || []) {
     // 준비된 대기 요청(튜토리얼 4 예시)은 실제 실행 큐에 들어가지 않는다.
     if (request.by !== user.name || request.example) continue;

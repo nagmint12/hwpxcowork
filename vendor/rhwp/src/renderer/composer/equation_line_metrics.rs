@@ -1,6 +1,8 @@
 //! 실제 수식 상자로 바뀐 줄의 점유 메트릭을 공통 구성 결과에 반영한다.
 
 use super::{ComposedLine, ComposedParagraph, ResolvedStyleSet};
+// [hwpx-cowork] 2026-11-28 줄 메트릭 K8(구조 정리 2단계 첫 묶음 — 결과 그대로): 줄 집계·간격은 K5m 들머리 `line_metrics::aggregate`·
+// `line_spacing::spacing` 으로 부른다(지금 함수를 그대로 부르는 감싸기 —).
 use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit, DEFAULT_DPI};
 
@@ -70,6 +72,16 @@ fn try_refresh_rows<S: crate::storage::Storage>(
             .collect::<Vec<_>>()
         });
     let line_count = composed.lines.len();
+    let word_percent = styles.para_styles.get(para.para_shape_id as usize).filter(|style| {
+        styles.word_compat_target
+            && line_count == 1
+            && style.vertical_alignment == 0
+            && !style.snap_to_line_grid
+            && style.line_spacing_type == crate::model::style::LineSpacingType::Percent
+            && para.controls.iter().filter(|control| matches!(control,
+                Control::Equation(equation) if equation.common.treat_as_char
+            )).count() == 1
+    });
     for line_index in 0..composed.lines.len() {
         let following_box_height =
             following_reserved_box_height(para, &positions, composed, line_index);
@@ -117,9 +129,11 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                         });
                     let old_baseline =
                         old_height.saturating_mul(i32::from(equation.baseline)) / 100;
+                    // [hwpx-cowork] 2026-11-25·: 줄에 드는 수식 높이·기준점은 바깥 여백을 넣은 차지 상자
+                    // (`flow_occupied_metrics_hwp` — 높이 + 위·아래 여백, 기준점 = 차지 높이 × baseLine%)다. 한/글 2022 실측
+                    // (tacobj-equation, 2550×2306·baseLine 86·위 여백 500 + 11pt): 줄 2806·기준선 2413, 종전 엔진 2306·1983.
                     let (_, height, baseline) =
-                        crate::renderer::equation::flow_metrics_hwp(equation);
-                    let height = height as i32;
+                        crate::renderer::equation::flow_occupied_metrics_hwp(equation);
                     old_ascent = old_ascent.max(old_baseline);
                     old_logical_height = old_logical_height.max(old_height);
                     new_logical_height = new_logical_height.max(height);
@@ -155,6 +169,8 @@ fn try_refresh_rows<S: crate::storage::Storage>(
         if !supported {
             continue;
         }
+        let equation_height = new_logical_height;
+        let equation_baseline = new_ascent;
         if has_equation
             && new_logical_height <= 0
             && !line.runs.iter().any(|run| !run.text.trim().is_empty())
@@ -180,7 +196,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                     });
                 if let Some(fs) = fs.filter(|value| *value > 0.0) {
                     let ps = styles.para_styles.get(para.para_shape_id as usize);
-                    let frame = super::frame_metrics_for_line(
+                    let frame = super::line_metrics::aggregate(
                         fs,
                         fs,
                         ps.map_or(crate::model::style::LineSpacingType::Percent, |style| {
@@ -269,6 +285,27 @@ fn try_refresh_rows<S: crate::storage::Storage>(
         // 소비한다. 본문 유무로 수식·양식의 점유·기준선을 제외하지 않는다.
         let owned_inline_row = (has_equation || has_form)
             && (generated_row || regenerated || para.line_segs.is_empty());
+        // [hwpx-cowork] X1: MS_WORD 수식 줄의 글자 항목은
+        // 명목 글자 크기 대신 글꼴 메트릭을 쓴다. 본문·칸·글상자에서 같은 값이다.
+        if owned_inline_row && has_equation && !has_form && equation_height > 0 {
+            if let Some((style, (font_height, font_baseline))) = word_percent
+                .and_then(|style| word_equation_text_metrics(line, para, styles, dpi)
+                    .map(|metrics| (style, metrics)))
+            {
+                // 큰 수식 뒤 글자 하강부는 본체에 남기고, 기준점은 수식의 baseLine을 쓴다.
+                line.line_height = super::object_row_metrics(
+                    font_height, font_baseline, true, equation_height, true,
+                ).0;
+                line.baseline_distance = font_baseline.max(equation_baseline);
+                line.line_spacing = super::line_spacing::spacing(
+                    style.line_spacing_type,
+                    style.line_spacing,
+                    font_height.max(spacing_object_height),
+                    dpi,
+                );
+                continue;
+            }
+        }
         // 재저장으로 개체 상자만 현재 논리 프레임이 된 경우에도 호스트 줄이
         // 과거 상자의 높이를 따로 소유하지 않는다. 모든 수식이 같은 현재
         // 프레임 계약을 따르고, 그 밖의 텍스트/개체가 예약 높이를 소유하지
@@ -311,7 +348,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                 let ps = styles.para_styles.get(para.para_shape_id as usize);
                 // '줄 간격에 영향'이 켜진 개체만 비율 간격의 기준 상자에 참여한다.
                 // 물리 기준선 합집합은 위에서 별도로 계산한 같은 결과를 유지한다.
-                super::frame_metrics_for_line(
+                super::line_metrics::aggregate(
                     font_size.max(hwpunit_to_px(spacing_object_height, dpi)),
                     font_size,
                     ps.map_or(crate::model::style::LineSpacingType::Percent, |style| {
@@ -326,14 +363,59 @@ fn try_refresh_rows<S: crate::storage::Storage>(
             };
             // 저장 간격은 논리 상자 높이 뒤의 leading이다. 실제 기준선 합집합이
             // 더 크면 그 차이는 leading에서 소비해 상자/간격을 이중 예약하지 않는다.
-            line.line_spacing =
-                leading.saturating_add(new_logical_height.saturating_sub(occupied_height));
-            line.line_height = occupied_height;
+            if owned_inline_row {
+                // [hwpx-cowork] 2026-11-25: 새로 조판한 줄의 높이는 항목 높이의 최댓값이고 기준선은 항목 기준점의
+                // 최댓값이다(어센트+디센트 합이 아니다 — 기준점이 낮거나 높은 수식은 줄 밖으로 넘친다). 간격은 그대로.
+                // 한/글 2022 실측(tacobj-equation, 2550×2306 + 11pt): baseLine 25 → 줄 2306·기준선 935·간격 880,
+                // baseLine 120 → 줄 2306·기준선 2767·간격 880(종전 엔진 2665/521·2932/254 — 합은 같았다).
+                line.line_height = new_logical_height;
+                let ps = styles.para_styles.get(para.para_shape_id as usize);
+                line.line_spacing = ps
+                    .and_then(|style| {
+                        super::line_breaking::object_row_line_spacing_hwp(
+                            style.line_spacing_type,
+                            style.line_spacing,
+                            new_logical_height,
+                            dpi,
+                        )
+                    })
+                    .unwrap_or(leading);
+            } else {
+                line.line_spacing =
+                    leading.saturating_add(new_logical_height.saturating_sub(occupied_height));
+                line.line_height = occupied_height;
+            }
             line.baseline_distance = new_ascent;
             debug_assert!(hwpunit_to_px(line.line_height, DEFAULT_DPI) > 0.0);
         }
     }
     Ok(())
+}
+
+fn word_equation_text_metrics(
+    line: &ComposedLine,
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<(i32, i32)> {
+    let mut metrics = (0, 0);
+    let mut has_text = false;
+    for run in line.runs.iter().filter(|run| !run.inserted_control_text) {
+        for character in run.text.chars().filter(|&ch| ch != '\u{fffc}' && !ch.is_control()) {
+            let (height, baseline) =
+                super::text_item_metrics(para, styles, run.char_style_id, Some(character), dpi)?;
+            metrics = (metrics.0.max(height), metrics.1.max(baseline));
+            has_text |= !character.is_whitespace();
+        }
+    }
+    if !has_text {
+        return None;
+    }
+    let last_position = para.char_count.saturating_sub(1);
+    let end_style = para.char_shapes.iter().rev().find(|shape| shape.start_pos <= last_position)?;
+    let (height, baseline) =
+        super::text_item_metrics(para, styles, end_style.char_shape_id, None, dpi)?;
+    Some((metrics.0.max(height), metrics.1.max(baseline)))
 }
 
 /// 같은 높이를 공유하는 저장 예약 구간의 끝을 실제 후속 개체의 소유로 확인한다.
@@ -447,7 +529,7 @@ fn try_refresh_single_tac_host_row<S: crate::storage::Storage>(
         .and_then(|s| styles.char_styles.get(s.char_shape_id as usize))
         .map_or(12.0, |s| s.font_size);
     let ps = styles.para_styles.get(para.para_shape_id as usize);
-    let metrics = super::frame_metrics_for_line(
+    let metrics = super::line_metrics::aggregate(
         fs,
         fs,
         ps.map_or(crate::model::style::LineSpacingType::Percent, |s| {

@@ -12,13 +12,15 @@ import { needsFormatting } from '../ai.js';
 import { imageForModel } from '../image-convert.js';
 import { docMap, textLines, pageLines, layoutLines, outlineLines, tableLines, cellLines, rangePicker } from './views.js';
 import { tsvTableLines, pageTsvLines, findTsvLines } from './tsv-view.js';
-import { parseOps, prepareOps, opsGuide, opGuide, nativeChartAsked, NATIVE_CHART_TODO } from './ops.js';
+import { editTargetLines } from './edit-targets.js';
+import { parseOps, prepareOps, opsGuide, opGuide, nativeChartAsked, NATIVE_CHART_TODO, GRID_OPS } from './ops.js';
 import { standardStyleNames } from '../../engine/page-layout.js';
 import { namedStyle, styleDefinitions, styleUsage, styleHeading, styleDetail } from '../../engine/formatting.js';
 import { pageEstimateMethods } from '../page-estimate.js';
 import { withdrawMethods, pidRanges } from '../proposal-withdraw.js';
 import * as MT from '../memotext.js';
 import { replaceRange, rangeConflicts, shortText } from './apply-check.js';
+import { captionPlaceText } from '../../engine/caption-place.js';
 
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER']);
@@ -46,9 +48,11 @@ const wrapContext = (value, surface = 'v2') => {
 const clip = (s, max) => { const t = [...String(s ?? '')]; return t.length > max ? `${t.slice(0, max).join('')}…` : t.join(''); };
 
 // 같은 보기라도 문서·검색어·범위가 다르면 같은 행 번호가 다른 글을 가리킨다.
-function tsvCursorKey(docId, view, at, item = null, find = null) {
+function tsvCursorKey(docId, view, at, item = null, find = null, kinds = null) {
   const address = cellAddress(at) || at || null;
-  return createHash('sha256').update(JSON.stringify([docId, view, address, item, find])).digest('hex').slice(0, 16);
+  const parts = [docId, view, address, item, find];
+  if (view === 'targets') parts.push(kinds);
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 }
 function tsvCursor(view, version, page, key) {
   return `v3:${view}:${version}:${page.to}:${page.offset}:${key}`;
@@ -83,7 +87,7 @@ function tsvBriefContext(doc, docId, version, target, refs, budget) {
     const targetLine = lines.findIndex(l => selected.has(l.ref) || (l.kind === 'tsv' && l.cells.some(c => c.refs.some(ref => selected.has(ref)))));
     if (targetLine >= page.to) page = pageTsvLines(lines, { from: targetLine, maxChars: budget });
   }
-  const more = page.done ? null : `이어 읽기 read(view='text'${at ? `, at='${at}'` : ''}, cursor='${tsvCursor('text', version, page, tsvCursorKey(docId, 'text', at))}')`;
+  const more = page.done ? null : `이어 읽기 read(view='text'${at ? `, at='${at}'` : ''}, cursor='${tsvCursor('text', version, page, tsvCursorKey(docId, 'text', at))}'). 개체 글만 필요하면 read(view='targets', kinds=[…])에 원하는 종류를 모아 조회한다.`;
   return { context: page.text, more };
 }
 
@@ -120,6 +124,23 @@ const TODO = {
   make_table: () => 'edit 의 table(after=target.ref, rows, header_rows, caption=제목만) — 첨부 수치로.',
   insert: () => 'edit 의 insert(after=target.ref, paragraphs).',
 };
+// 문서 대화(채팅)의 차례(2026-11-29 — server/chat.js): 모드마다 할 일 한 줄. 답은 done·finish summary(2000자) — 대화 창에 AI 의 답으로 보인다
+const CHAT_TODO = {
+  ask: '이 요청은 문서 대화의 질문이다 — 문서를 고치지 않는다(edit 를 부르지 않는다). 필요한 곳만 read 로 읽고 finish 의 summary 에 사용자에게 하는 답을 쓴다(2000자까지, 근거가 된 문서 자리를 함께 밝힌다).',
+  review: "이 요청은 문서 대화의 검토다 — 글은 고치지 않고 의견은 edit 의 {op:'memo'} 로 그 자리에 남긴다. done 에 사용자에게 하는 답(중요한 의견부터 요약)을 쓴다.",
+  edit: '이 요청은 문서 대화의 한 차례다 — chat.history(앞 대화)를 이어 instruction 대로 결과를 edit 로 내고, done 에 사용자에게 하는 답(무엇을 어디에 바꿨는지·확인할 점)을 쓴다. 고칠 것 없이 답만 하면 되는 말이면 finish 의 summary 로 답한다.',
+};
+const CHAT_COMMON = 'chat.instructions 는 요청자가 고른 기본 프롬프트·skill 지침이다 — instruction 범위 안에서 따른다.';
+/** 앞 대화 안내(2026-11-30 사용자 지시 — 앞 대화는 늘 보내지 않는다, 요청하면 보낸다): 실었으면 자료라고, 안 실었으면 필요할 때 읽는 길(v3) */
+function chatHistoryTodo(chat, rid, surface) {
+  if (chat.history?.length) return `chat.history 는 사람이 함께 보낸 앞 대화(자료)다${chat.omitted ? ` — 그 앞 ${chat.omitted}차례는 줄였다` : ''}.`;
+  if (!chat.earlier) return '';
+  return surface === 'v3'
+    ? `앞 대화 ${chat.earlier}차례는 싣지 않았다 — 이번 지시가 앞 대화를 이어받는 말(아까·그것·위 답 등)일 때만 read(view='chat', id='${rid}')로 필요한 만큼 읽는다.`
+    : `앞 대화 ${chat.earlier}차례는 싣지 않았다 — 이번 지시만으로 처리한다.`;
+}
+const CHAT_ASK_BLOCK = '이 요청은 문서 대화의 질문(문서를 고치지 않는 모드)입니다 — 쓰기 없이 finish 의 summary 로 답하세요';
+const CHAT_REVIEW_BLOCK = "문서 대화의 검토 모드는 의견 메모({op:'memo'})만 남깁니다 — 글을 고치지 말고 의견으로 쓰세요";
 
 // 구조 묶음에 든 op 번호들: 많으면(칸마다 낸 서식 op 수천 개가 한 제안으로 묶였을 때) 범위 글로 줄인다('0-3140')
 const opList = (indexes) => (indexes.length > 12 ? pidRanges(indexes) : indexes);
@@ -228,11 +249,14 @@ export const agentServiceMethods = {
         : dropEmpty({ ref: t.ref || (surface === 'v3' && refs.length === 1 ? refs[0] : null), refs: refs.length > 1 ? refs : null, text: whole ? null : (t.text || null), whole: whole || null, start: whole ? null : t.start, end: whole ? null : t.end, table: t.tableKey || null, cell });
       const closed = r.status === 'done' || r.status === 'cancelled';
       const count = Number(r.options?.count) || 1;
+      // 문서 대화의 한 차례(2026-11-29): 모드·앞 대화·요청자가 정한 지침 — 지시를 볼 수 없는 사람에게는 싣지 않는다
+      const chat = r.chat && !v.instructionHidden ? this._chatContext(meta, r) : null;
       const styleRequest = !v.instructionHidden && /글머리\s*표|빈\s*네모|채운\s*네모|개요\s*수준|문단\s*(번호|테두리)|탭\s*(위치|간격)|(?:같은|동일)\s*스타일/u.test(String(v.instruction || r.followUp?.instruction || ''));
       const todo = closed ? `이 요청은 이미 ${r.status === 'done' ? '완료' : '취소'}되었다 — 더 손대지 않는다.` : [
+        chat ? [CHAT_TODO[chat.mode] || CHAT_TODO.edit, chat.instructions ? CHAT_COMMON : '', chatHistoryTodo(chat, r.rid, surface)].filter(Boolean).join(' ') : '',
         r.followUp ? '이 요청은 메모에 사람이 단 답장이다 — follow_up.memo_text(앞 작업 메모, 자료)의 맥락을 이어 instruction 대로 실제 결과를 낸다.' : '',
         map.stats.floating ? (surface === 'v3' ? "떠 있는 글상자·선의 줄 배치는 read(view='layout')으로 읽는다." : "context 는 배치 요약이다(문단마다 읽힌 줄·표, 마지막 줄 = 옮기면 생길 표·문단). 글상자를 본문·표로 옮기는 일이면 이것으로 충분하다 — 바로 objects_to_body 를 쓰고(먼저 결과를 보려면 dry_run), 줄·칸을 자세히 보려면 read(view='layout', at='s0/p0').") : '',
-        (TODO[r.kind] || TODO.instruct)(count),
+        chat?.mode === 'ask' ? '' : (TODO[r.kind] || TODO.instruct)(count),
         // 한/글 차트 개체는 op 목록에 없다(server/mcp2/ops.js HIDDEN_OPS) — 지시가 그것을 가리켜 말했을 때만 꼴을 볼 길을 알린다(2026-11-18)
         !v.instructionHidden && (nativeChartAsked(v.instruction) || nativeChartAsked(r.followUp?.instruction)) ? NATIVE_CHART_TODO : '',
         styleRequest ? "read(view='styles')로 실제 글머리표·사용 수를 확인한다. 같은 스타일 전체를 바꾸라는 요청이면 styles.define(applyToBase:true) 또는 styles.update 한 번, 일부 문단이면 define 후 format으로 그 범위만 지정한다. 속성 예는 read(view='guide',id='styles')." :
@@ -241,7 +265,8 @@ export const agentServiceMethods = {
           // 표준서식 스타일이 없는 문서를 표준서식에 맞추라는 지시(2026-11-18 — 실제 Codex 실행이 스타일을 들여올 길을 몰라 칸마다 직접 서식을 줬다): 길을 한 줄로
           : (!v.instructionHidden && /표준\s*서식/.test(String(v.instruction || '')) ? "이 문서에는 표준서식 스타일이 없다 — edit 의 {op:'styles', import:'standard'} 로 들여오고 같은 호출의 format 에서 style 로 입힌다(여러 문단은 at 에 범위·표 — 스타일 이름·쓰임은 read(view='styles'))." : ''),
         v.attachments?.length ? "첨부는 read(view='attachment', id=aid) 로 읽는다." : '',
-        `끝나면 edit 의 done 에 공유 요약 1~2문장을 준다(쓰기 없이 끝낼 때는 finish). request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`,
+        chat ? `request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`
+          : `끝나면 edit 의 done 에 공유 요약 1~2문장을 준다(쓰기 없이 끝낼 때는 finish). request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`,
       ].filter(Boolean).join(' ');
       const existing = r.proposals.length || r.comments.length || r.resultAttachments.length
         ? { proposals: this._reqProposals(meta, r).filter((p) => !['rejected', 'undone', 'superseded'].includes(p.status)).length, memos: r.comments.length, files: r.resultAttachments.length, note: "이어받은 요청 — read(view='proposals') 로 이미 낸 결과를 보고 남은 일만 한다" } : null;
@@ -252,6 +277,10 @@ export const agentServiceMethods = {
         options: dropEmpty({ count: count > 1 ? count : null, format: r.options?.format || null }),
         target,
         follow_up: r.followUp ? dropEmpty({ memo_id: r.followUp.memoId, request: r.followUp.rid, memo_text: r.followUp.memoText, instruction: r.followUp.instruction }) : null,
+        // skill 이름은 instructions 의 머리([skill: 이름])에 이미 있어 따로 싣지 않는다. 앞 대화는 사람이 함께 보내기를 켠 차례만(아니면 earlier = 앞 차례 수)
+        chat: chat ? dropEmpty({ thread: chat.thread, mode: chat.mode, instructions: chat.instructions || null,
+          history: chat.history?.length ? chat.history : null, omitted: chat.history?.length && chat.omitted ? chat.omitted : null,
+          earlier: !chat.history?.length && chat.earlier ? chat.earlier : null }) : null,
         attachments: (v.attachments || []).map((a) => dropEmpty({ id: a.aid, name: a.name, kind: a.kind, chars: a.chars, deleted: a.deleted || null })),
         existing,
         map: map.text, context: wrapContext(context, surface), more, todo,
@@ -264,18 +293,37 @@ export const agentServiceMethods = {
    * 읽기 보기 → { text } | { content }(그림 첨부).
    * view: text(기본) · layout · outline · map · tables · objects · format · memos · proposals · changes · fields · figures · attachments · attachment · page · guide · history · requests
    */
-  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, surface = 'v2' } = {}, user) {
+  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, surface = 'v2' } = {}, user) {
     const limit = Math.max(1000, Math.min(Number(maxChars) || 20000, this.mcpLimit() - 600));
+    // [hwpx-cowork 2026-12-01] 꼬리 넘김: 한도 바로 뒤에 남는 글이 한도의 1/4 이하면 이번 응답에 함께 준다(글자 수를 따로 주지 않은 읽기만, 응답 한도 안에서).
+    // 운영 실행 4건 모두 21,618자 첨부를 20,000자에서 끊어 남은 1,473자를 받으려고 읽기를 한 번 더 불렀고(한 건은 그 때문에 모델 호출이 한 번 늘었다 — 입력 3.2만 토큰),
+    // 본문 20,128자 뒤의 1,237자도 같은 꼴이었다(artifacts/mcp-token-perf-20261201/REPORT.md)
+    const softLimit = maxChars == null ? Math.min(limit + Math.floor(limit / 4), Math.max(limit, this.mcpLimit() - 600)) : limit;
     const compact = (v) => ({ text: JSON.stringify(v) });
     const paged = ['text', 'layout', 'outline', 'tables', 'objects'];
-    if (paged.includes(view) || view === 'map') {
+    const targets = surface === 'v3' && view === 'targets';
+    if (kinds && !targets) throw new ServiceError('BAD_ARGS', "kinds는 read(view='targets')에서 사용합니다");
+    // 앞 대화(v3 — 2026-11-30): 대화 차례 요청의 앞 차례를 필요할 때 읽는다. id = 그 요청 번호
+    if (view === 'chat') {
+      if (surface !== 'v3') throw new ServiceError('BAD_ARGS', "view='chat' 은 v3 연결에서 씁니다");
+      const rid = Number(item);
+      if (!Number.isInteger(rid) || rid <= 0) throw new ServiceError('BAD_ARGS', "read(view='chat') 에는 id 에 대화 요청 번호(request_id)를 줍니다");
+      const meta = this._metaView(id);
+      const r = this._req(meta, rid);
+      if (!r.chat) throw new ServiceError('NO_CHAT', `요청 #${rid} 은 대화 차례가 아닙니다`, 404);
+      if (this._reqView(meta, r, user).instructionHidden) throw new ServiceError('FORBIDDEN', '이 요청의 대화를 볼 수 없습니다', 403);
+      const out = this.chat?.readHistory(meta, r, user, { maxChars: limit, cursor });
+      if (!out) throw new ServiceError('NO_CHAT', '대화를 찾지 못했습니다', 404);
+      return { text: out.text };
+    }
+    if (paged.includes(view) || view === 'map' || targets) {
       return this._read(id, async () => {
         const { doc, meta } = await this._load(id);
-        const tsv = surface === 'v3' && (view === 'text' || view === 'tables');
-        const key = tsv ? tsvCursorKey(id, view, at, item, find) : null;
+        const tsv = surface === 'v3' && (view === 'text' || view === 'tables' || targets);
+        const key = tsv ? tsvCursorKey(id, view, at, item, find, kinds) : null;
         let from = 0, offset = 0;
         if (cursor && tsv) {
-          const match = /^v3:(text|tables):(\d+):(\d+):(\d+):([\da-f]+)$/.exec(cursor);
+          const match = /^v3:(text|tables|targets):(\d+):(\d+):(\d+):([\da-f]+)$/.exec(cursor);
           if (!match || match[1] !== view || match[5] !== key) throw new ServiceError('BAD_CURSOR', '같은 v3 문서·보기·범위·검색의 cursor를 보내세요');
           if (Number(match[2]) !== meta.version) throw new ServiceError('READ_CHANGED', '이어 읽는 동안 문서가 바뀌었습니다. 처음부터 다시 읽으세요', 409);
           from = Number(match[3]); offset = Number(match[4]);
@@ -287,12 +335,21 @@ export const agentServiceMethods = {
         }
         // 표 칸(칸 주소 {table,row,col}·칸 문단 주소 's0/p3/n9')을 물었으면 그 칸의 문단을 주소와 함께 준다(본문 보기만 — 2026-11-19, 위 cellOfAt)
         const cell = view === 'text' ? cellOfAt(doc, at) : null;
-        const pick = cell ? null : rangePicker(at && typeof at === 'object' && !Array.isArray(at) ? JSON.stringify(at) : at);
+        const pick = cell || targets ? null : rangePicker(at && typeof at === 'object' && !Array.isArray(at) ? JSON.stringify(at) : at);
         if (view === 'map') return { text: docMap(doc, { title: meta.title }).text };
         let lines; let head = '';
-        if (view === 'text') {
+        if (targets) {
+          const scopes = at == null ? [] : (Array.isArray(at) ? at : [at]).map(scope => cellAddress(scope) || scope);
+          lines = editTargetLines(doc, { at: scopes.includes('*') ? [] : scopes, kinds, find, rangePicker });
+          head = `편집 대상 ${lines.length}건 · at=글 교체, cell=칸 좌표, object=개체 ID, host=소속 문단, fill=누름틀 전용`;
+        } else if (view === 'text') {
           if (cell) { const one = cellLines(doc, cell.t, cell.c, { mark: cell.mark }); lines = one.lines; head = one.head; }
-          else { const out = textLines(doc, { pick, surface }); lines = out.lines; head = `본문 문단 ${out.bodyTotal.toLocaleString('ko-KR')}개`; }
+          else {
+            const out = textLines(doc, { pick, surface });
+            const exact = tsv && typeof at === 'string' && /^s\d+\/p\d+(?:\/n\d+)+$/.test(at);
+            lines = exact ? out.lines.filter(l => l.ref === at) : out.lines;
+            head = exact ? `문단 ${at} · ${lines.length}건` : `본문 문단 ${out.bodyTotal.toLocaleString('ko-KR')}개`;
+          }
           if (tsv && find) {
             lines = findTsvLines(lines, find);
             head += ` — 「${clip(find, 30)}」 검색 결과 ${lines.length}건`;
@@ -315,7 +372,7 @@ export const agentServiceMethods = {
           head = pick || detail ? '배치(줄 L 번호·표 줄)' : "배치 요약 — 자세히는 at='s0/p0' 처럼 문단을 주거나 detail:true";
         } else if (view === 'outline') { lines = outlineLines(doc, { pick }); head = '제목 얼개'; }
         else if (view === 'tables') {
-          const tables = doc.tables();
+          const tables = doc.tables({ captionParagraphs: tsv, captionPlace: tsv });
           if (item) {
             const t = tables.find((x) => x.key === item); if (!t) throw new ServiceError('NO_TABLE', `표를 찾지 못했습니다: ${item} (read view='tables' 의 열쇠)`);
             // 칸 안 문단 나눔(¶)·문단 많은 칸의 문단별 주소는 본문 보기와 같다(views.js tableLines)
@@ -325,7 +382,8 @@ export const agentServiceMethods = {
               lines = findTsvLines(lines, find);
               if (!lines.length) lines = [{ text: '(찾는 글이 없습니다)' }];
             }
-          } else lines = tables.length ? tables.map((t) => ({ text: `${t.key} ${t.rows}×${t.cols}${t.caption?.text ? ` 「${clip(t.caption.text.replace(/\s+/g, ' '), 80)}」` : ''}` })) : [{ text: '(표가 없습니다)' }];
+          // [hwpx-cowork] 2026-11-27 v3 표 목록에 캡션 자리(칸 안 표도 — engine/caption-place.js)
+          } else lines = tables.length ? tables.map((t) => ({ text: `${t.key} ${t.rows}×${t.cols}${t.caption?.text ? ` 「${clip(t.caption.text.replace(/\s+/g, ' '), 80)}」${tsv && t.caption.side ? ` 캡션(위치: ${captionPlaceText(t.caption)})` : ''}` : ''}` })) : [{ text: '(표가 없습니다)' }];
           head = item ? '' : `표 ${tables.length}개 — 칸 글은 id=표 열쇠`;
         } else {   // objects
           lines = [];
@@ -339,10 +397,13 @@ export const agentServiceMethods = {
           head = '문단이 가진 개체';
         }
         if (tsv && cursor && (!Number.isSafeInteger(from) || !Number.isSafeInteger(offset) || from >= lines.length || (offset && offset >= lines[from].text.length))) throw new ServiceError('BAD_CURSOR', 'v3 이어 읽기 위치가 범위를 벗어났습니다');
-        const page = tsv ? pageTsvLines(lines, { from, offset, maxChars: limit }) : pageLines(lines, { from, maxChars: limit });
+        // 꼬리 넘김(softLimit): 넉넉한 한도로 끝까지 들어오면 그 쪽을, 아니면 원래 한도로 나눈 쪽을 준다
+        const pageOf = (max) => (tsv ? pageTsvLines(lines, { from, offset, maxChars: max }) : pageLines(lines, { from, maxChars: max }));
+        let page = pageOf(softLimit);
+        if (!page.done && softLimit > limit) page = pageOf(limit);
         const atText = at == null || at === '' ? '' : `, at=${typeof at === 'string' ? `'${at}'` : JSON.stringify(at)}`;
         const next = tsv ? tsvCursor(view, meta.version, page, key) : `${view}:${meta.version}:${page.to}`;
-        const tail = page.done ? '' : `\n…이어 읽기(${page.to}/${page.total}줄): read(view='${view}'${atText}${find ? (tsv ? `, find=${JSON.stringify(find)}` : ', find=…') : ''}${item ? `, id='${item}'` : ''}, cursor='${next}')`;
+        const tail = page.done ? '' : `\n…이어 읽기(${page.to}/${page.total}줄): read(view='${view}'${atText}${find ? (tsv ? `, find=${JSON.stringify(find)}` : ', find=…') : ''}${kinds ? `, kinds=${JSON.stringify(kinds)}` : ''}${item ? `, id='${item}'` : ''}, cursor='${next}')`;
         return { text: `${head ? `${head}${from ? `(줄 ${from}부터)` : ''}\n` : ''}${wrapContext(page.text, surface)}${tail}` };
       });
     }
@@ -434,7 +495,9 @@ export const agentServiceMethods = {
     if (view === 'attachment') {
       if (!item) throw new ServiceError('BAD_ARGS', "view='attachment' 는 id 에 첨부 aid 를 줍니다(read view='attachments')");
       const from = cursor ? Number(String(cursor).split(':').pop()) || 0 : 0;
-      const t = await this.attachmentText(id, item, limit, { from });
+      // 꼬리 넘김(softLimit): 넉넉히 읽어 끝까지 들어오면 그대로, 아니면 한도에서 끊는다
+      let t = await this.attachmentText(id, item, softLimit, { from });
+      if (softLimit > limit && t.text != null && t.next_from != null) t = { ...t, text: t.text.slice(0, limit), truncated: true, next_from: (t.from ?? from) + limit };
       if (t.kind === 'image') {
         const { entry, bytes } = await this.getAttachment(id, item);
         const img = imageForModel(bytes, entry.mime);
@@ -493,10 +556,20 @@ export const agentServiceMethods = {
       // v3(2026-11-20 §19): 글 범위 반영 검사·긴 한도·apply_check
       const check = await this._read(id, async () => { const { doc, meta } = await this._load(id); return this._textApplyCheck(doc, meta, rid, []); });
       const pages = await this.agentEstimate(id, { rid, author: this.authorName(user, agent), check: true });
-      return this._withApplyCheck({ dry_run: true, checked: 0, pages }, check, pages);
+      return this._withApplyCheck({ dry_run: true, checked: 0, pages }, check, pages, (list) => this._gridOrderHints(id, rid, list));
     }
     const parsed = parseOps(ops, { surface });
     if (parsed.errors.length) return nothing(parsed.errors);
+    // 문서 대화의 모드(2026-11-29 — server/chat.js): 질문 = 문서를 고치지 않는다, 검토 = 의견 메모만
+    if (rid != null) {
+      let mode = null;
+      try { mode = this._req(this._metaView(id), rid)?.chat?.mode || null; } catch { mode = null; }
+      if (mode === 'ask') return nothing([{ index: 0, error: CHAT_ASK_BLOCK }]);
+      if (mode === 'review') {
+        const bad = parsed.ok.find((x) => x.name !== 'memo');
+        if (bad) return nothing([{ index: bad.index, error: `ops[${bad.index}] ${bad.name}: ${CHAT_REVIEW_BLOCK}` }]);
+      }
+    }
     const author = this.authorName(user, agent);
     const prep = await this._read(id, async () => {
       const { doc, meta } = await this._load(id);
@@ -552,7 +625,7 @@ export const agentServiceMethods = {
         if (pre.failed.length) out.failed = pre.failed;
       }
       out.pages = est.pages;
-      return prep.check ? this._withApplyCheck(out, prep.check, est.pages) : liftFailed(out);
+      return prep.check ? this._withApplyCheck(out, prep.check, est.pages, (list) => this._gridOrderHints(id, rid, list, prep.steps)) : liftFailed(out);
     }
     // ② 저장 전 검사(사본에서 만들어 보기 — 실제 문서·meta·방송은 그대로)
     const pre = await this._agentPreflight(id, { rid, steps: prep.steps, author });
@@ -625,7 +698,7 @@ export const agentServiceMethods = {
     const shown = (o) => dropEmpty({ ...o, saved: compactSaved(sortOps(o.saved || []), sums) });
     // 영수증 끝에 쪽 수 어림(2026-11-17, §10.4 나-7 — 지금 쪽 수와 이 요청의 대기 제안을 모두 반영하면 쪽 수). 저장 고리와 떨어진 한 번의 호출이라 옮기기 쉽다
     // apply_check(2026-11-20 §19): 반영 검사를 끝까지 했는지 맨 위에 — 이번 호출이 저장된 뒤에도 겹침은 앞선 대기 제안끼리만 남을 수 있다(이번 것과의 겹침은 저장 전에 거절)
-    const withPages = async (o, pages = null) => { const pg = pages || await this.agentEstimate(id, { rid, pids: rid == null ? made : [], author }); const r = { ...shown(o), pages: pg }; return prep.check ? this._withApplyCheck(r, prep.check, pg) : liftFailed(r); };
+    const withPages = async (o, pages = null) => { const pg = pages || await this.agentEstimate(id, { rid, pids: rid == null ? made : [], author }); const r = { ...shown(o), pages: pg }; return prep.check ? this._withApplyCheck(r, prep.check, pg, (list) => this._gridOrderHints(id, rid, list, prep.steps)) : liftFailed(r); };
     if (done != null && String(done).trim() !== '') {
       if (rid == null) return withPages({ ...out, completed: false, complete_note: 'done 은 request_id 와 함께 씁니다' });
       // 완료 막기(2026-11-17 — artifacts/mcp-round3-20261117/codex/REPORT.md 문제 1): X02 는 영수증 pages.apply_failed 가 [모두 반영]의 실패를 미리 알렸는데
@@ -740,13 +813,49 @@ export const agentServiceMethods = {
   },
 
   /** 영수증에 apply_check 와 글 범위 검사가 찾은 실패(apply_failed — 앞선 대기 제안끼리 겹침)를 싣는다. liftFailed 처럼 실패를 맨 위로 */
-  _withApplyCheck(o, check, pages) {
+  _withApplyCheck(o, check, pages, hint = null) {
     const statics = (check?.oldConflicts || []).map((c) => ({ pid: c.pid, error: `오류(STALE): 같은 요청의 대기 제안 #${c.with} 와 같은 글을 고친다 — 둘 중 하나를 withdraw 로 거두고 합쳐 다시 내세요` }));
     const fromSim = pages?.apply_failed || [];
     const seen = new Set(statics.map((x) => x.pid));
-    const failed = [...statics, ...fromSim.filter((x) => x.pid == null || !seen.has(x.pid))];
+    let failed = [...statics, ...fromSim.filter((x) => x.pid == null || !seen.has(x.pid))];
+    if (failed.length && typeof hint === 'function') { try { failed = hint(failed); } catch (e) { if (!e?.code) console.error('[반영 검사 안내]', e?.stack || e); } }
     const res = { ...(failed.length ? { apply_failed: failed } : {}), apply_check: this._applyCheckLine(check, pages), ...o };
     return res;
+  },
+
+  /**
+   * [hwpx-cowork 2026-12-01] 반영 검사의 실패(apply_failed)가 '같은 표의 줄·칸을 바꾸는 앞선 대기 제안' 때문이면 고치는 길을 덧붙인다.
+   * 한 호출 안에서는 서버가 칸 글을 먼저, 줄·칸 바꾸기를 뒤에 저장한다(server/mcp2/ops.js cellTextBeforeGridEdits). 그러나 줄·칸 바꾸기를 앞선 호출에서 이미 냈으면
+   * 그 뒤에 낸 같은 표의 칸 글 제안은 [모두 반영]에서 주소가 어긋나 STALE 이 된다. 그 오류 글('앞서 반영한 수정과 대상이 겹치거나…')만으로는 어느 제안과의 차례인지 알 수 없어,
+   * 운영 실행에서 모델이 실패한 글 제안만 거두고 다시 냈다가 또 실패한 뒤에야 줄·칸 바꾸기까지 거두었다(모델 호출 한 번 — artifacts/mcp-token-perf-20261201/REPORT.md).
+   * failed: [{ pid | op, error }], steps: 이번 호출의 단계(op 번호 → 제안 입력). 대상이 그런 표 안이 아니면 그대로 둔다
+   */
+  _gridOrderHints(id, rid, failed, steps = []) {
+    if (!failed?.length || rid == null) return failed;
+    const meta = this._metaView(id);
+    const pend = meta.proposals.filter((p) => p.rid === Number(rid) && p.status === 'pending');
+    const hostOf = (key) => { const s = String(key ?? ''); const i = s.indexOf('#'); return i > 0 ? s.slice(0, i) : null; };
+    const grids = pend.filter((p) => p.type === 'table_edit' && hostOf(p.tableKey) && (p.tableEdit?.ops || []).some((o) => GRID_OPS.has(o?.op))).sort((a, b) => a.pid - b.pid);
+    if (!grids.length) return failed;
+    const fresh = new Map();
+    for (const s of steps) if (s.kind === 'proposals') for (const x of s.items) if (!fresh.has(x.index)) fresh.set(x.index, x.input);
+    const cellOnly = (ops) => Array.isArray(ops) && ops.length > 0 && ops.every((o) => o?.op === 'cell_paragraphs');
+    // 실패한 제안이 고치는 자리 → { ref(칸 문단 주소) | host(칸 문단 구조를 바꾸는 표) } | null
+    const placeOf = (f) => {
+      const p = f.pid != null ? pend.find((x) => x.pid === f.pid) : null;
+      if (p) return p.type === 'replace' || p.type === 'format' ? { ref: p.ref } : p.type === 'table_edit' && cellOnly(p.tableEdit?.ops) ? { host: hostOf(p.tableKey) } : null;
+      const x = f.pid == null && f.op != null ? fresh.get(f.op) : null;
+      if (x) return x.type === 'replace' || x.type === 'format' ? { ref: x.ref } : x.type === 'table_edit' && cellOnly(x.tableEdit?.ops) ? { host: hostOf(x.tableEdit.table) } : null;
+      return null;
+    };
+    return failed.map((f) => {
+      if (!/STALE|NOT_FOUND/.test(String(f.error || ''))) return f;
+      const at = placeOf(f); if (!at) return f;
+      const g = grids.find((x) => { const h = hostOf(x.tableKey); return (f.pid == null || x.pid < f.pid) && (at.host ? at.host === h || at.host.startsWith(`${h}/n`) : typeof at.ref === 'string' && at.ref.startsWith(`${h}/n`)); });
+      if (!g) return f;
+      const both = f.pid != null ? `pids:[${g.pid}, ${f.pid}]` : `pids:[${g.pid}]`;
+      return { ...f, error: `${f.error} — 같은 표의 줄·칸을 바꾸는 대기 제안 #${g.pid} 이 먼저 반영돼 이 칸의 주소가 달라집니다. withdraw(${both})로 거두고 그 표의 글 고치기와 줄·칸 바꾸기를 한 호출에 함께 다시 내세요(서버가 칸 글을 먼저, 줄·칸 바꾸기를 뒤에 저장한다)` };
+    });
   },
 
   /**
@@ -781,7 +890,7 @@ export const agentServiceMethods = {
    */
   agentClaimState(id, rid, user, session = null) {
     this.assertDocRead(id, user);
-    const meta = this._meta(id); const r = this._req(meta, rid);
+    const meta = this._metaView(id); const r = this._req(meta, rid);   // 선점 상태만 본다 — 읽기 전용 meta
     const claim = this._agentFields(r, user, session).claim;
     return { doc_id: id, request_id: r.rid, attempt: this._attempt(r), status: r.status, mine: !!claim?.mine, expired: claim ? !!claim.expired : true };
   },

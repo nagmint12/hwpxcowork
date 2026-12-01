@@ -16,7 +16,7 @@ export function buildCustomAction(ref, env) {
   if (ref.actionId === 'type-text') return {
     ...base, ring: () => env.pad(targetRect(), 4), open: () => params.scope === 'editor' ? env.frameRect() : targetRect(),
     motion: () => ({ rect: targetRect(), mode: 'typing' }),
-    action: tutorialExampleAction(params.value, () => typeInTutorialField(env, target(), params.value, ref.title, { instant: true })),
+    action: tutorialExampleAction(params.value, () => typeInTutorialField(env, target(), params.value, ref.title)),
     until: () => !!target() && String(target().value) === params.value };
   if (ref.actionId === 'select-text') return {
     ...base, ring: () => env.phraseRect(params.text), open: env.frameRect, 

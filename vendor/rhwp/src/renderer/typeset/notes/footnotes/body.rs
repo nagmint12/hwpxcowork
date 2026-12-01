@@ -15,7 +15,163 @@ fn footnote_suffix_height(lines: &[(f64, f64)], k: usize) -> f64 {
     super::boundary::footnote_prefix_height(&lines[k.min(lines.len())..], lines.len())
 }
 
+fn marker_content_bottom(st: &TypesetState, para_idx: usize, para: &Paragraph) -> f64 {
+    use crate::renderer::pagination::PageItem;
+    match st.current_items.last() {
+        Some(PageItem::FullParagraph { para_index }) if *para_index == para_idx => st
+            .footnote_host_content_bottom
+            .filter(|(host, _)| *host == para_idx)
+            .map(|(_, bottom)| bottom),
+        Some(PageItem::PartialParagraph { para_index, end_line, .. })
+            if *para_index == para_idx && *end_line >= para.line_segs.len() => st
+                .paragraph_fragment_content_bottoms
+                .get(&(para_idx, *end_line))
+                .map(|bounds| bounds.content_bottom),
+        _ => None,
+    }.filter(|bottom| *bottom <= st.current_height).unwrap_or(st.current_height)
+}
+
+/// Account for the marker's occupied grid cells when it starts this column.
+/// The body flow cursor can still carry ungridded advances in a multi-column zone.
+fn opening_grid_marker_bottom(
+    st: &TypesetState,
+    para_idx: usize,
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    section_grid: i32,
+    dpi: f64,
+) -> Option<f64> {
+    use crate::model::style::LineSpacingType;
+    use crate::renderer::pagination::PageItem;
+    use crate::renderer::typeset::paragraph::grid::{LineGridLine, LineGridRule};
+
+    if !matches!(st.current_items.as_slice(), [PageItem::FullParagraph { para_index }]
+        if *para_index == para_idx)
+    {
+        return None;
+    }
+    let style = styles.para_styles.get(para.para_shape_id as usize)?;
+    let rule = LineGridRule::for_paragraph(section_grid, styles.flow_options, Some(style));
+    if !rule.supports_saved_body_grid(style) || style.line_spacing_type != LineSpacingType::Percent
+        || style.spacing_before != 0.0 || style.spacing_after != 0.0
+    {
+        return None;
+    }
+    let (last, earlier) = para.line_segs.split_last()?;
+    // [hwpx-cowork] 2026-11-28 주석 K8(결과 그대로): 줄 격자 걸음·본체는 줄 간격 들머리
+    // `line_spacing::advance`(K5m, 안에서 같은 `grid::line_cell`)를 거친다.
+    let cell = |line: &crate::model::paragraph::LineSeg| crate::renderer::composer::line_spacing::advance(
+        rule,
+        LineGridLine::of_style(
+            line.line_height, line.line_spacing, line.baseline_distance, style, dpi,
+        ),
+    );
+    let advance = earlier.iter().fold(0_i32, |sum, line| sum.saturating_add(cell(line).pitch));
+    let occupied = advance.saturating_add(cell(last).body);
+    Some(st.current_start_height + hwpunit_to_px(occupied, dpi))
+}
+
+fn record_grid_note_reservation(st: &TypesetState, before: f64) {
+    if crate::renderer::layout_trace_log::enabled() {
+        crate::renderer::layout_trace_log::record(
+            st.pages.len(),
+            "footnoteReserve",
+            before,
+            st.current_footnote_height,
+            format!("column={}", st.current_column),
+            std::panic::Location::caller(),
+        );
+    }
+}
+
 impl TypesetEngine {
+    #[allow(clippy::too_many_arguments)]
+    fn split_grid_note_between_columns(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        paragraphs: &[Paragraph],
+        note: &Footnote,
+        styles: &ResolvedStyleSet,
+        source: &FootnoteSource,
+        layout: &crate::renderer::layout::LayoutEngine,
+    ) -> bool {
+        use crate::model::footnote::FootnotePlacement;
+        use crate::renderer::typeset::paragraph::grid::ceil_to_grid;
+
+        let policy = st.footnote_frame_policy();
+        let next_column = st.current_column + 1;
+        let host = &paragraphs[para_idx];
+        if policy.placement != FootnotePlacement::EachColumn
+            || next_column >= policy.columns
+            || !matches!(host.controls.as_slice(), [Control::Footnote(_)])
+            || st.pages.last().is_none()
+            || st.footnote_frames.get(usize::from(next_column)).is_some_and(|frame| frame.count != 0)
+        {
+            return false;
+        }
+        let width = st.footnote_area_width();
+        let zone = st.current_zone_layout.as_ref().unwrap_or(&st.layout);
+        if (policy.area(zone, next_column).width - width).abs() > 0.01 {
+            return false;
+        }
+        // [hwpx-cowork] X2: Hangul subtracts the marker's occupied body
+        // height before computing the note budget.
+        let section_grid = layout.section_line_grid_hu();
+        let bottom = marker_content_bottom(st, para_idx, host).max(
+            opening_grid_marker_bottom(st, para_idx, host, styles, section_grid, self.dpi)
+                .unwrap_or(0.0),
+        );
+        // [hwpx-cowork] 2026-11-27 주석: 첫 각주 몫(위 + 아래 여백)에 굵기가 없어
+        // 굵기 빼기를 지움.
+        let fits = |height| st.footnote_fragment_fits_body_bottom(
+            height, true, false, bottom, false,
+        );
+        let full = FootnoteRef {
+            column_index: st.current_column,
+            number: note.number,
+            source: source.clone(),
+            fragment: None,
+        };
+        let Some((head, head_height, tail, tail_height)) =
+            layout.split_footnote_for_capacity(&full, paragraphs, styles, width, &fits)
+        else {
+            return false;
+        };
+        let room = st.base_available_height()
+            - st.current_zone_y_offset - st.current_bottom_fixed_exclusion;
+        let reserved = st.projected_footnote_fragment_height(head_height, true);
+        // [hwpx-cowork] X2: the note list closes the current fragment at the
+        // last occupied cell. Use the normal column transition if the next
+        // body line cannot occupy even one cell at the next grid origin.
+        let available = room - reserved;
+        if st.current_height < available {
+            let next_is_grid_text = paragraphs.get(para_idx + 1).is_some_and(|next| {
+                next.controls.is_empty() && !next.text.trim().is_empty()
+                    && styles.para_styles.get(next.para_shape_id as usize)
+                        .is_some_and(|style| style.snap_to_line_grid)
+            });
+            let cursor_hu = crate::renderer::px_to_hwpunit(st.current_height.max(bottom), self.dpi);
+            let first_cell_bottom = ceil_to_grid(cursor_hu, section_grid).saturating_add(section_grid);
+            if !next_is_grid_text || hwpunit_to_px(first_cell_bottom, self.dpi) <= available {
+                return false;
+            }
+        }
+        if tail_height + st.footnote_separator_overhead > room + 0.5 {
+            return false;
+        }
+        st.record_current_footnote(FootnoteRef { fragment: Some(head), ..full.clone() });
+        let before = st.current_footnote_height;
+        st.add_footnote_fragment_height(head_height, head.draw_separator);
+        record_grid_note_reservation(st, before);
+        st.advance_column_or_new_page();
+        st.record_current_footnote(FootnoteRef { fragment: Some(tail), ..full });
+        let before = st.current_footnote_height;
+        st.add_footnote_fragment_height(tail_height, tail.draw_separator);
+        record_grid_note_reservation(st, before);
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::renderer::typeset) fn register_body_footnote(
         &self,
@@ -77,7 +233,9 @@ impl TypesetEngine {
         };
         let block_content_height = note_measure.block_content_height(st, fn_ctrl, None);
         let content_height =
-            block_content_height.unwrap_or_else(|| note_measure.content_height(st, fn_ctrl));
+            block_content_height.unwrap_or_else(|| note_measure.content_height_in_section(st, fn_ctrl, paragraphs));
+        let grid_layout = note_measure.configured_layout_for_section(st, paragraphs);
+        let grid_note = grid_layout.footnote_text_grid_enabled(&fn_ctrl.paragraphs, styles);
         // 번호는 문서 순서다. 앞 각주의 저장 suffix가 다음 쪽 lane을 열었으면
         // 뒤 번호를 현재 쪽에 끼워 넣지 않고 같은 lane에서 이어받는다.
         // 본문 marker의 소유 쪽은 이 예약으로 바뀌지 않는다.
@@ -202,6 +360,11 @@ impl TypesetEngine {
             // 최상위 본문 control의 각주는 같은 문단의 형제 표와 독립적이다.
             // 셀 내부 각주는 별도의 fragment queue에서 등록한다.
             let fn_height = content_height;
+            if grid_note && self.split_grid_note_between_columns(
+                st, para_idx, paragraphs, fn_ctrl, styles, &source, &grid_layout,
+            ) {
+                return;
+            }
             // [hwpx-cowork] A following body-page reset does not assign an
             // entire object note to that page. Its accepted float/table cut
             // owns a prefix on the marker page (Hancom saved B straddle).
@@ -541,7 +704,7 @@ impl TypesetEngine {
             if !move_to_next_reset_page && !hwpx_note_overflows_current_page && st.col_count == 1 {
                 // [hwpx-cowork] Split and whole-note measurement share the same
                 // section/column/profile/normalization context and float plans.
-                let engine = note_measure.configured_layout(st);
+                let engine = &grid_layout;
                 let full = FootnoteRef {
                     // [hwpx-cowork] Current/deferred registration resolves the owning column.
                     column_index: 0,
@@ -553,28 +716,11 @@ impl TypesetEngine {
                 // 겹쳐도 된다 — 한/글 2022 회귀 F(채움 28, 한 줄 표시 문단이 쪽 끝 줄): 줄 바닥 62480HU 아래에
                 // 각주 첫 줄(구분선 포함 2558HU)이 들어가 0쪽에 한 줄, 줄간격 880 까지 치면 들어가지 않는다.
                 // 실문서A 각주 13(문단 아래 간격 6.7px)도 표시 쪽 바닥에 한 줄로 든다.
-                let content_bottom = match st.current_items.last() {
-                    Some(crate::renderer::pagination::PageItem::FullParagraph { para_index })
-                        if *para_index == para_idx =>
-                    {
-                        st.footnote_host_content_bottom
-                            .filter(|(host, _)| *host == para_idx)
-                            .map(|(_, bottom)| bottom)
-                    }
-                    Some(crate::renderer::pagination::PageItem::PartialParagraph {
-                        para_index,
-                        end_line,
-                        ..
-                    }) if *para_index == para_idx && *end_line >= para.line_segs.len() => st
-                        .paragraph_fragment_content_bottoms
-                        .get(&(para_idx, *end_line))
-                        .map(|bounds| bounds.content_bottom),
-                    _ => None,
-                }
-                .filter(|bottom| *bottom <= st.current_height)
-                .unwrap_or(st.current_height);
+                let content_bottom = marker_content_bottom(st, para_idx, para);
                 let fits = |h: f64| {
-                    st.footnote_fragment_fits_body_bottom(h, true, false, content_bottom, false)
+                    st.footnote_fragment_fits_body_bottom(
+                        h, true, false, content_bottom, false,
+                    )
                 };
                 let split = engine.split_footnote_for_capacity(
                     &full,

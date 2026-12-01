@@ -401,6 +401,11 @@ impl Hasher for Fingerprint {
 pub(crate) enum FingerprintScope {
     /// 칸 문단의 줄 구성(이 파일의 기억). 번호 머리·탭·영역 표지가 있는 문단은 기억하지 않는다.
     Cell,
+    /// [hwpx-cowork] 같은 폭에서 실제로 한 줄이었던 단순 영숫자 단어의 세로 조판만 비교한다.
+    /// 호출자는 기존 줄 수·높이·여백도 대조하며 이 키로 글자나 그리기 결과를 재사용하지 않는다.
+    MeasuredSingleLine,
+    /// [hwpx-cowork] 같은 칸 조판의 원문·모양은 모두 대조하고 저장 ID는 0/실재 여부를 구분한다.
+    CellLayout,
     /// 본문·칸 흐름의 저장 줄 투영(`render_normalization::stored_word_tail`). 번호 머리·탭·표지는 값으로 넣고
     /// 저장 줄의 세로 좌표는 그대로(절대값) 넣는다 — 결과 줄이 그 좌표를 싣는다.
     FlowExact,
@@ -454,6 +459,7 @@ pub(crate) fn paragraph_fingerprint(
         source_line_seg_vertical_pos,
         layout_rebased_body_axis,
         layout_source_text_partition,
+        layout_original_body_line: _,
         layout_cell_grid,
         range_tags,
         field_ranges,
@@ -484,7 +490,7 @@ pub(crate) fn paragraph_fingerprint(
     {
         return None;
     }
-    let flow = scope != FingerprintScope::Cell;
+    let flow = matches!(scope, FingerprintScope::FlowExact | FingerprintScope::FlowFormat);
     if flow {
         // 번호를 아직 정하지 않은 문단은 배치가 자기 계수기로 번호를 만든다(문단 밖 상태).
         if matches!(numbering_marker, NumberingMarker::Unresolved) {
@@ -575,7 +581,12 @@ pub(crate) fn paragraph_fingerprint(
     fp.put(&std::mem::discriminant(column_type));
     fp.put(raw_break_type);
     fp.put(page_break_synthesized);
-    fp.put(text.as_str());
+    if scope == FingerprintScope::MeasuredSingleLine && !text.is_empty()
+        && text.bytes().all(|ch| ch.is_ascii_alphanumeric()) && char_shapes.len() <= 1 {
+        fp.put(&0x100u16);
+    } else {
+        fp.put(text.as_str());
+    }
     fp.put(text_element_origins);
     fp.put(char_offsets);
     fp.put(literal_figure_spaces);
@@ -629,7 +640,14 @@ pub(crate) fn paragraph_fingerprint(
     fp.put(layout_rebased_body_axis);
     fp.put(layout_source_text_partition);
     fp.put(char_count_msb);
-    fp.put(raw_header_extra);
+    // [hwpx-cowork] HWPX hp:p id는 저장용 문단 인스턴스 번호다. 쪼갠 빈 칸 여부를 가르는
+    // 한/글 조판의 0/실재 구분은 보존한다. 원본·공동편집·저장에 쓰는 번호는 바꾸지 않는다.
+    if matches!(scope, FingerprintScope::CellLayout | FingerprintScope::MeasuredSingleLine) && raw_header_extra.len() == 10 {
+        fp.put(&raw_header_extra[..6]);
+        fp.put(&(raw_header_extra[6..10] != [0; 4]));
+    } else {
+        fp.put(raw_header_extra);
+    }
     fp.put(has_para_text);
     fp.put(stored_text_partition_dirty);
     fp.put(cell_format_vpos_dirty);
@@ -649,6 +667,8 @@ pub(crate) fn composed_payload_bytes(composed: &ComposedParagraph) -> Option<usi
 /// 경로(정규화본·임시 구성)를 열쇠에서 갈라 두려고 줄·런의 값을 모두 넣는다. 필드는 `..` 없이 풀어 쓴다.
 pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
     let ComposedParagraph {
+        grid_spacing,
+        line_top_extra,
         cell_line_wrap_squeeze,
         lines,
         para_style_id,
@@ -661,6 +681,10 @@ pub(crate) fn composed_digest(composed: &ComposedParagraph) -> u64 {
         horizontal_shaping,
     } = composed;
     let mut hasher = Fingerprint::new();
+    // [hwpx-cowork]. 확정 격자 원점도 구성 결과의 일부다.
+    grid_spacing.map(|(a,b)| (a.to_bits(), b.to_bits())).hash(&mut hasher);
+    // [hwpx-cowork] 2026-11-26 R6C: 격자 줄 위 덧붙임도 구성 결과의 일부다.
+    line_top_extra.hash(&mut hasher);
     cell_line_wrap_squeeze.hash(&mut hasher);
     para_style_id.hash(&mut hasher);
     inline_controls.len().hash(&mut hasher);

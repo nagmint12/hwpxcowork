@@ -1,4 +1,5 @@
-export const canImportDriveFile=f=>f?.type==='file'&&/\.hwpx$/i.test(f.name||'');
+// allowHwp: 서버가 .hwp 를 올릴 때 HWPX 로 바꾸는 판(features.hwpImport, 2026-11-26)
+export const canImportDriveFile=(f,allowHwp=false)=>f?.type==='file'&&(allowHwp?/\.hwpx?$/i:/\.hwpx$/i).test(f.name||'');
 export function driveRows(items,query='',descending=false){
   const q=String(query).trim().toLocaleLowerCase('ko-KR');
   return (items||[]).filter(f=>!q||f.name.toLocaleLowerCase('ko-KR').includes(q)).slice().sort((a,b)=>a.type===b.type?(descending?-1:1)*a.name.localeCompare(b.name,'ko-KR'):a.type==='folder'?-1:1);

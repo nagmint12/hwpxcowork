@@ -46,6 +46,7 @@ impl TypesetEngine {
             source_first_fragment_row_end,
             start_cut_is_block,
             start_row_height_override,
+            block_cut_row_box,
             ..
         } = v;
         let ScanProgress {
@@ -76,10 +77,10 @@ impl TypesetEngine {
             cut_row_h,
             rowspan_touched,
             cs,
-            carried_row_box: start_cut_is_block
+            carried_row_box: block_cut_row_box.or(start_cut_is_block
                 .then_some(start_row_height_override)
                 .flatten()
-                .map(|height| (cursor_row, height)),
+                .map(|height| (cursor_row, height))),
             straddle_page_bands,
         };
         let table::scan::RowBlockCandidate {
@@ -120,7 +121,7 @@ impl TypesetEngine {
             // rowspan 블록은 hard-break(vpos reset)를 만난 경우에만 중간
             // 분할을 허용해 일반 RowBreak 행 경계 정책의 blast radius 를 줄인다.
             // [hwpx-cowork] Vertical columns cannot use a horizontal line-cut
-            // ledger (Hancom M03/M05/M43/M45). Move the whole rowspan block
+            // ledger (measured in Hancom Office 2022). Move the whole rowspan block
             // once; retain oversized-object admission on an empty page.
             if table.cells.iter().any(|cell| {
                 cell.text_direction != 0 && (cell.row as usize) < b_end

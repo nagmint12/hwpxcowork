@@ -13,9 +13,13 @@ use crate::renderer::composer::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+// [hwpx-cowork] 2026-11-28 표 칸 범위(셀 블록) 서식 — 같은 대기열·같은 처음 방문·같은 유휴 단계.
+mod cells;
+
 type Pos = (usize, usize, usize);
 type Address = (usize, usize);
 
+#[derive(Clone)]
 enum Previous {
     Character {
         start: usize,
@@ -25,6 +29,7 @@ enum Previous {
     Paragraph(u16),
 }
 
+#[derive(Clone)]
 enum Format {
     Character(crate::model::style::CharShapeMods),
     Paragraph(crate::model::style::ParaShapeMods, Option<String>),
@@ -32,6 +37,7 @@ enum Format {
 
 // [hwpx-cowork] 미방문 문단은 범위와 서식만으로 표현한다. 이력 핸들과 미완 작업은 같은
 // 원본 값을 소유하므로 Studio에서 이력을 비워도 이미 요청한 서식은 끝까지 적용된다.
+#[derive(Clone)]
 struct RangeChange {
     start: Pos,
     end: Pos,
@@ -39,6 +45,9 @@ struct RangeChange {
     reflow: bool,
     applied: bool,
     original: HashMap<Address, Previous>,
+    // [hwpx-cowork] 2026-11-28 표 칸 범위면 그 표와 칸들(`cells::CellSpan`), 칸 문단별 원래 값.
+    cells: Option<cells::CellSpan>,
+    cell_original: HashMap<(usize, usize), cells::CellPrevious>,
 }
 
 #[derive(Clone)]
@@ -64,6 +73,10 @@ pub(super) struct RangePass {
     visited: std::collections::HashSet<Address>,
     // 문단 구조가 바뀌면 새 좌표를 이 명령을 내렸던 순간의 좌표로 역변환한다.
     edits: Vec<(usize, usize, bool)>,
+    // [hwpx-cowork] 2026-11-28 표 칸 범위 명령에서 이미 방문한 칸.
+    cell_visited: std::collections::HashSet<usize>,
+    // [hwpx-cowork] 2026-11-28 쉬는 동안 이어 볼 칸 목록의 자리.
+    cell_next: usize,
 }
 
 impl RangePass {
@@ -90,17 +103,47 @@ fn invalid() -> HwpError {
 }
 
 impl DocumentCore {
-    pub(crate) fn apply_body_range_format(
+    // [hwpx-cowork] T1b: Preserve undo/redo history aliases within the layout
+    // snapshot. Resolving a range on the snapshot must not write live history or events.
+    pub(super) fn copy_range_format_for_layout_trace(&self, target: &mut Self) {
+        let mut histories = HashMap::new();
+        let source = &self.interactive_layout;
+        let target = &mut target.interactive_layout;
+        target.initial_columns = source.initial_columns.clone();
+        target.format_cursor = source.format_cursor;
+        target.range_numbering_dirty = source.range_numbering_dirty;
+        target.ranges = source
+            .ranges
+            .iter()
+            .map(|pass| {
+                use std::sync::{Arc, Mutex};
+                let history = pass.history.0.as_ref().unwrap();
+                let copy = histories.entry(Arc::as_ptr(history)).or_insert_with(|| {
+                    Arc::new(Mutex::new(history.lock().unwrap().clone()))
+                });
+                RangePass {
+                    history: BodyFormat(Some(Arc::clone(copy))),
+                    forward: pass.forward,
+                    char_ids: pass.char_ids.clone(),
+                    para_ids: pass.para_ids.clone(),
+                    events: Default::default(),
+                    visited: pass.visited.clone(),
+                    edits: pass.edits.clone(),
+                    cell_visited: pass.cell_visited.clone(),
+                    cell_next: pass.cell_next,
+                }
+            })
+            .collect();
+    }
+
+    // [hwpx-cowork] 2026-11-28 본문 범위와 표 칸 범위가 같은 해석기를 쓴다(종전 `apply_body_range_format` 앞부분).
+    fn parse_range_format(
         &mut self,
-        start: Pos,
-        end: Pos,
         properties: &str,
-        focus_page: u32,
         paragraph: Option<bool>,
-    ) -> Result<BodyFormat, HwpError> {
+    ) -> Result<Option<(Format, bool)>, HwpError> {
         let props: serde_json::Value = serde_json::from_str(properties).map_err(|_| invalid())?;
         let map = props.as_object().ok_or_else(invalid)?;
-        self.validate_format_bounds(start, end)?;
         // [hwpx-cowork] 기존 호출은 네 가지 서식을 이름으로 구분했다. 최신 Studio는
         // 글자/문단 종류를 전달하므로 복합 속성도 단일 문단과 같은 해석기를 사용한다.
         let paragraph = match paragraph {
@@ -144,7 +187,7 @@ impl DocumentCore {
         };
         let (format, reflow) = if paragraph {
             if !para_format_props_have_effect(properties) {
-                return Ok(BodyFormat(None));
+                return Ok(None);
             }
             let mut mods = parse_para_shape_mods(properties);
             if json_has_border_keys(properties) {
@@ -163,7 +206,7 @@ impl DocumentCore {
             )
         } else {
             if !char_format_props_have_effect(properties) {
-                return Ok(BodyFormat(None));
+                return Ok(None);
             }
             let mut mods = parse_char_shape_mods(properties);
             if json_has_border_keys(properties) {
@@ -171,6 +214,21 @@ impl DocumentCore {
             }
             let reflow = char_shape_mods_affect_text_flow(&mods);
             (Format::Character(mods), reflow)
+        };
+        Ok(Some((format, reflow)))
+    }
+
+    pub(crate) fn apply_body_range_format(
+        &mut self,
+        start: Pos,
+        end: Pos,
+        properties: &str,
+        focus_page: u32,
+        paragraph: Option<bool>,
+    ) -> Result<BodyFormat, HwpError> {
+        self.validate_format_bounds(start, end)?;
+        let Some((format, reflow)) = self.parse_range_format(properties, paragraph)? else {
+            return Ok(BodyFormat(None));
         };
         if start == end && matches!(format, Format::Character(_)) {
             return Ok(BodyFormat(None));
@@ -183,6 +241,8 @@ impl DocumentCore {
                 reflow,
                 applied: true,
                 original: Default::default(),
+                cells: None,
+                cell_original: Default::default(),
             },
         ))));
         self.queue_range_pass(&history, true, start, focus_page);
@@ -214,6 +274,15 @@ impl DocumentCore {
         };
         let mut change = shared.lock().unwrap();
         let (start, end) = (change.start, change.end);
+        // [hwpx-cowork] 2026-11-28 표 칸 범위는 그 표의 칸으로 검사하고 칸 범위 대기열로 보낸다.
+        if let Some(span) = change.cells.clone() {
+            self.validate_cell_span(&span)?;
+            change.applied = !change.applied;
+            let forward = change.applied;
+            drop(change);
+            self.queue_cell_range_pass(history, forward, focus);
+            return Ok(());
+        }
         self.validate_format_bounds(start, end)?;
         change.applied = !change.applied;
         let forward = change.applied;
@@ -225,6 +294,8 @@ impl DocumentCore {
     fn queue_range_pass(&mut self, history: &BodyFormat, forward: bool, start: Pos, focus: u32) {
         // [hwpx-cowork] 명령 등록과 Undo/Redo는 같은 경로다. 전체 구역의 스타일·수식·번호를
         // 다시 풀지 않고, 실제로 읽히는 문단에서만 모양을 만들고 이전 값을 기록한다.
+        // [hwpx-cowork] 2026-11-28 본문 범위의 쪽 나눔(`interactive_layout`)은 구역 전체를 다시 잰다 — 남은 표 칸 범위를 먼저 끝낸다.
+        self.finish_cell_range_passes();
         self.invalidate_interactive_layout(start.0);
         let work = &mut self.interactive_layout;
         let events = RangeEvents::default();
@@ -238,6 +309,8 @@ impl DocumentCore {
             events,
             visited: Default::default(),
             edits: Vec::new(),
+            cell_visited: Default::default(),
+            cell_next: 0,
         });
         let first = (start.0, start.1);
         work.format_cursor = Some(work.format_cursor.map_or(first, |v| v.min(first)));
@@ -282,6 +355,10 @@ impl DocumentCore {
                 continue;
             };
             let mut c = pass.history.0.as_ref().unwrap().lock().unwrap();
+            // [hwpx-cowork] 2026-11-28 표 칸 범위는 표를 품은 문단 자체가 아니라 칸 문단을 고친다(`cells`).
+            if c.cells.is_some() {
+                continue;
+            }
             if key < (c.start.0, c.start.1) || key > (c.end.0, c.end.1) || !pass.visited.insert(key)
             {
                 continue;
@@ -461,6 +538,12 @@ impl DocumentCore {
         for pass in &self.interactive_layout.ranges {
             let change = pass.history.0.as_ref().unwrap().lock().unwrap();
             let mut events = pass.events.lock().unwrap();
+            // [hwpx-cowork] 2026-11-28 표 칸 범위의 이벤트는 표를 품은 문단 하나로 적는다(종전 칸 서식 이벤트의 문단 번호).
+            if let Some(span) = &change.cells {
+                let key = (span.section, span.para);
+                events.entry(key).or_insert_with(|| cells::cell_span_event(&change.format, key));
+                continue;
+            }
             for (s, section) in self.document.sections.iter().enumerate() {
                 for (p, para) in section.paragraphs.iter().enumerate() {
                     let Some(key) = pass.original_address(s, p) else {
@@ -519,6 +602,7 @@ impl DocumentCore {
         if self.interactive_layout.ranges.is_empty() {
             return;
         }
+        self.finish_cell_range_passes(); // [hwpx-cowork] 2026-11-28 표 칸 범위도 원문까지 확정
         for s in 0..self.document.sections.len() {
             for p in 0..self.document.sections[s].paragraphs.len() {
                 self.resolve_body_format_at(s, p);
@@ -529,6 +613,8 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 전체 선택이 커서를 끝으로 옮긴 뒤에도 실제로 요청한 쪽의 줄부터 계산한다.
     pub(crate) fn prepare_format_page(&mut self, page: u32) {
+        self.prepare_column_page(page); // [hwpx-cowork] 화면 및 hit-test가 같은 최신 쪽과 인접 쪽을 읽는다.
+        self.prepare_cell_format_page(page); // [hwpx-cowork] 2026-11-28 보이는 쪽 표 행의 칸 범위 서식
         if self.interactive_layout.format_cursor.is_none()
             && self.interactive_layout.formatted_rows.is_empty()
         {
@@ -880,7 +966,7 @@ impl DocumentCore {
     // [hwpx-cowork] 한 본문 문단 안의 개체를 고친 경우에는 원본·표식 문단과
     // 보이는 독립 쪽만 갱신하고, 뒤쪽의 감싸기와 쪽 나눔은 같은 조판 작업에 넘긴다.
     pub(crate) fn recompose_edited_object_owner(&mut self, section: usize, paragraph: usize) {
-        if !self.typeset_tail_deferral || self.batch_mode || self.progressive_open_job.is_some() {
+        if !self.typeset_tail_deferral || self.batch_mode || self.progressive_open_pending() {
             self.recompose_section(section);
             self.paginate_if_needed();
             return;
@@ -1069,7 +1155,8 @@ impl DocumentCore {
             s += 1;
             p = 0;
         }
-        self.interactive_layout.ranges.clear();
+        // [hwpx-cowork] 2026-11-28 본문 문단은 모두 방문했다 — 남은 표 칸 범위(`cells`)는 그 단계가 잇는다.
+        self.interactive_layout.ranges.retain(|pass| pass.cell_span_pending());
         if std::mem::take(&mut self.interactive_layout.range_numbering_dirty) {
             crate::renderer::layout::assign_numbering_markers(
                 &mut self.document.sections,

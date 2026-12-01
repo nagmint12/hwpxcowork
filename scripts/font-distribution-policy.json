@@ -2003,109 +2003,109 @@
     },
     {
       "name": "u300_cjk.dat",
-      "source": "fontdata/구조해독/hft-native-decoder/character-tables/u300_cjk.dat",
+      "source": "fontdata/hft-native/character-tables/u300_cjk.dat",
       "bytes": 57029,
       "sha256": "607674cf5f819cb5c7f92c4a20883e64ff02276ffd79a6d05f12add0d191402f"
     },
     {
       "name": "u300_com.dat",
-      "source": "fontdata/구조해독/hft-native-decoder/character-tables/u300_com.dat",
+      "source": "fontdata/hft-native/character-tables/u300_com.dat",
       "bytes": 6861,
       "sha256": "4f7ec788853285b9c4d7143cfc5cba1a29ae428326d7692946f5d7a9a1b94e8c"
     },
     {
       "name": "u300_gen.dat",
-      "source": "fontdata/구조해독/hft-native-decoder/character-tables/u300_gen.dat",
+      "source": "fontdata/hft-native/character-tables/u300_gen.dat",
       "bytes": 32975,
       "sha256": "09ddbee55a8f9a4ac9df25fa0484fdbab10921e576132b4c41874564904dd85a"
     },
     {
       "name": "u300_h2u.dat",
-      "source": "fontdata/구조해독/hft-native-decoder/character-tables/u300_h2u.dat",
+      "source": "fontdata/hft-native/character-tables/u300_h2u.dat",
       "bytes": 3176,
       "sha256": "2f78ab7ec0765ea638324024b576e5937e36b42abba872b33dd4c90600abe857"
     },
     {
       "name": "u300_u2h.dat",
-      "source": "fontdata/구조해독/hft-native-decoder/character-tables/u300_u2h.dat",
+      "source": "fontdata/hft-native/character-tables/u300_u2h.dat",
       "bytes": 3496,
       "sha256": "fc5fbf6cc1b28122822a9fe6b3863b2c8e31b3e6dc8735ef3a1e689c3ff8a062"
     },
     {
       "name": "ENFUTUBK.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENFUTUBK.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENFUTUBK.HFT",
       "bytes": 7115,
       "sha256": "2864068324e9d634fbcb79e9527ee76c902e38c02fa91fca0dda37d91c2b8a48"
     },
     {
       "name": "ENJGT.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENJGT.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENJGT.HFT",
       "bytes": 74218,
       "sha256": "067cf9d952613a01de01290080016b1b8ffecb7c077e430d0f8c3aa2a71f0dd0"
     },
     {
       "name": "ENJGTI.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENJGTI.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENJGTI.HFT",
       "bytes": 8955,
       "sha256": "c4834d57cb084c700e25bac90c15345cc6e119651e44e14e0cd6b47c52522a71"
     },
     {
       "name": "ENPENHL.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENPENHL.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENPENHL.HFT",
       "bytes": 14208,
       "sha256": "3334015749e0bd2379b3c5ee46b7cd0fb4b838321a28f81c010f10bd49124cf9"
     },
     {
       "name": "ENSMJ.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENSMJ.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENSMJ.HFT",
       "bytes": 107647,
       "sha256": "1fd68a78e75c3214e422f116cd86f20e601fc5f577b223817ae8555a3304ec1c"
     },
     {
       "name": "ENSMJI.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/ENSMJI.HFT",
+      "source": "fontdata/hft-native/original-fonts/ENSMJI.HFT",
       "bytes": 11788,
       "sha256": "90e72b94e6c4f896e4d6e047a7c7940ca257ade745724c8f3020b30618afe448"
     },
     {
       "name": "FLSMJ.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/FLSMJ.HFT",
+      "source": "fontdata/hft-native/original-fonts/FLSMJ.HFT",
       "bytes": 28508,
       "sha256": "90f1037d5200087ed92c244951072ff643737c8f97562aa73e11872b0b0f9827"
     },
     {
       "name": "HGJGT.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/HGJGT.HFT",
+      "source": "fontdata/hft-native/original-fonts/HGJGT.HFT",
       "bytes": 347156,
       "sha256": "0b270e27df3889727dd70b4a62fb61c4379c8739b7e4a3b2f886bf3eb7e71568"
     },
     {
       "name": "HJJGT.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/HJJGT.HFT",
+      "source": "fontdata/hft-native/original-fonts/HJJGT.HFT",
       "bytes": 1357654,
       "sha256": "99681fe18030c8c6ed73aadd096393c7f583b298b37c060473acea5788c1645f"
     },
     {
       "name": "HMEAC.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/HMEAC.HFT",
+      "source": "fontdata/hft-native/original-fonts/HMEAC.HFT",
       "bytes": 9496,
       "sha256": "f61211818f24873c0a7926f3eacdddc8a378a01a65a0ecfebe30ab8e677e0f43"
     },
     {
       "name": "JPJGT.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/JPJGT.HFT",
+      "source": "fontdata/hft-native/original-fonts/JPJGT.HFT",
       "bytes": 21176,
       "sha256": "276a276bc154346c92e460dbe86ae479c92f629cd4ee9b680ac4268c6b9a771e"
     },
     {
       "name": "SPJGT.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/SPJGT.HFT",
+      "source": "fontdata/hft-native/original-fonts/SPJGT.HFT",
       "bytes": 85292,
       "sha256": "8c33c27f1c301fed311a7c18a24abd0a2eb07cfc02c0e2b04e186197510af908"
     },
     {
       "name": "SPSMJ.HFT",
-      "source": "fontdata/구조해독/hft-native-decoder/original-fonts/SPSMJ.HFT",
+      "source": "fontdata/hft-native/original-fonts/SPSMJ.HFT",
       "bytes": 180333,
       "sha256": "7937877f3bbebd97159e6be6e2def84ec2ead2f65d510e61721a1aab4087b0c1"
     },

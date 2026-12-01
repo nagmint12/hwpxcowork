@@ -203,7 +203,7 @@ export function createTutorialRecovery({ service }) {
         try { writeFileAtomic(currentFile, fs.readFileSync(path.join(operationDir, 'document.hwpx'))); }
         catch { rollbackFailures.push('current.hwpx'); }
         store.cache.delete(meta.id);
-        if (service._wc?.id === meta.id) service._wc = null;
+        service._wcDrop?.(meta.id);
       }
       for (const previous of previousAssets) {
         if (previous.bytes == null) continue; // 새로 생긴 참조 없는 파일은 지우지 않는다.
@@ -215,7 +215,7 @@ export function createTutorialRecovery({ service }) {
       throw new ServiceError('TUTORIAL_RESTORE_IO', '단계 복구를 저장하지 못했습니다. 복구 전 사본을 보존했습니다', 500,
         { archiveId: archive.checkpointId, committed: false, recoveryRequired: rollbackFailures.length > 0 });
     }
-    if (service._wc?.id === meta.id) service._wc = null;
+    service._wcDrop?.(meta.id);
     service.hub.broadcast(meta.id, { type: 'doc', action: 'changed', version: next.version,
       formatVersion: next.version, formatting: true, tutorialRestored: true, by: user.name });
     return { ...tutorialProgress(next), version: next.version, restored: true, ...(recoveryFallback ? { recoveryFallback } : {}) };

@@ -532,7 +532,12 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                 && comp
                     .tac_controls
                     .iter()
-                    .any(|(pos, _, _)| *pos == line.char_start);
+                    .any(|(pos, _, _)| *pos == line.char_start)
+                // [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 폭 0 줄 항목 부호(`control_is_zero_width_line_item`)를 담은
+                // 줄은 안내 줄이 아니라 그 부호가 놓인 줄이다 — 한/글은 이 줄을 글자 높이로 쌓는다(한/글 줄 기록
+                // probe_objects_tallline: 감추기만 든 줄 [0,8) 높이 1100, 표 줄 vpos 1980). 부호는 글자가 아니라
+                // 조판 글자 위치(char_start)가 다음 줄과 같아도 저장·합성 줄의 원시 범위로 가린다.
+                && !line_owns_page_marker(para, line_idx);
             if empty_tac_guide_line {
                 storage.push(&mut pairs, (0.0, 0.0))?;
                 prev_line_reserved_tac_picture_height = None;
@@ -629,10 +634,13 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
             }
             // [#5854] 통짜 합성 사다리 문서는 저장 `line_height` 가 글자 크기보다
             // 크든 작든 실측이 아니다 — 항상 글꼴·문단 스타일로 다시 뽑는다.
+            // [hwpx-cowork] 2026-11-27 R8T compatlimit 원인 1: 글꼴 메트릭 줄 문단(MS_WORD 호환 등 — `font_metric_mode`)의
+            // 빈 앵커 줄은 계산 줄이 이미 그 메트릭(2203 + 180% 1760HU)을 담았다 — 글자 크기(1100 + 880)로 다시 뽑지 않는다.
+            // 한/글 2022 값 compatlimitw table-edge-*: 앵커 줄 높이 2203, 뒤 글 = 앵커 줄 + 3963(오프셋 2000 은 줄이 표에 걸림).
             let computed_empty_host = para.controls.iter().any(|control| {
                 matches!(control, Control::Table(table)
                     if crate::renderer::float_placement::computed_empty_table_host(para, table))
-            });
+            }) && crate::renderer::composer::font_metric_mode(para, styles).is_none();
             let recompute_lh = text_before_picture_line
                 || (max_fs > 0.0
                     && (raw_lh < max_fs || ctx.uniform_filler_ladder() || computed_empty_host));
@@ -670,7 +678,7 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                     ls_type,
                     ls_val,
                     para.controls.is_empty(),
-                    crate::renderer::controls_mark_section_start(&para.controls),
+                    false,
                 )
             };
             let extra_rows =
@@ -831,4 +839,25 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
     }
 
     Ok((line_heights, line_spacings))
+}
+
+/// [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 줄 `line_idx` 의 원시 범위(이 줄 `text_start` ~ 다음 줄 `text_start`)에
+/// 폭 0 줄 항목 부호가 있는가(`composer::control_is_zero_width_line_item`).
+fn line_owns_page_marker(para: &Paragraph, line_idx: usize) -> bool {
+    let (Some(start), Some(end)) = (
+        para.line_segs.get(line_idx).map(|seg| seg.text_start),
+        para.line_segs.get(line_idx + 1).map(|seg| seg.text_start),
+    ) else {
+        return false;
+    };
+    end > start
+        && para
+            .controls
+            .iter()
+            .zip(para.control_utf16_positions())
+            .any(|(control, position)| {
+                position >= start
+                    && position < end
+                    && crate::renderer::composer::control_is_zero_width_line_item(control)
+            })
 }

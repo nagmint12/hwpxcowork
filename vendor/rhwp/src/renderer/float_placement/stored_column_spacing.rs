@@ -117,3 +117,72 @@ pub(crate) fn stored_column_top_spacing_before(
     ((hwpunit_to_px(gap, dpi) - previous_after - spacing_before).abs() <= one_source_unit)
         .then_some(frame)
 }
+
+/// [hwpx-cowork] 2026-11-24 단 첫머리로 넘어온 'TAC 표 줄 + 뒤 글 줄' 문단의 저장 위 간격.
+/// 첫 저장 줄(표 바깥 상자 전체를 소유한 개체 줄)의 vpos 가 정확히 이 문단의 위 간격이면,
+/// 한/글은 그 쪽·단 첫머리에서도 위 간격 아래에 표를 두었다 — 조판 회귀 20261104 W 'straddle'
+/// 'textPrev' 한/글 2022 재저장본: 위 간격 830 문단이 다음 쪽·단으로 넘어가 표 줄 vertpos 830,
+/// 글 줄 31710, 다음 문단 33690(표 30000 + 줄간격 880). 한 줄짜리 개체 문단은
+/// `closed_inline_object_line` 경로가 맡으므로 여기서는 뒤 줄이 있는 문단만 본다.
+/// 원점은 0(단 원점)이고, 호출자는 단 첫머리임을 따로 확인한다.
+pub(crate) fn stored_opening_object_line_top_spacing(
+    para: &Paragraph,
+    control_index: usize,
+    spacing_before: f64,
+    dpi: f64,
+) -> Option<StoredColumnTopSpacing> {
+    use crate::model::paragraph::LineSeg;
+    let Some(Control::Table(table)) = para.controls.get(control_index) else {
+        return None;
+    };
+    if para.line_segs.len() < 2
+        || !table.common.treat_as_char
+        || para.stored_text_partition_is_dirty()
+        || para.cell_format_vpos_dirty
+        || !spacing_before.is_finite()
+        || spacing_before <= 0.0
+        || para.line_segs.iter().any(|line| {
+            line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                || line.vertical_pos < 0
+                || line.line_height <= 0
+                || line.line_spacing < 0
+        })
+        || crate::renderer::layout::control_line_seg_index(para, control_index) != Some(0)
+    {
+        return None;
+    }
+    // 줄 0 은 이 표 하나가 바깥 상자 전체로 소유한다 — 같은 줄의 다른 개체·앞 글자가 없다.
+    let first = &para.line_segs[0];
+    let outer_band = i64::from(table.common.height)
+        + i64::from(table.outer_margin_top)
+        + i64::from(table.outer_margin_bottom);
+    let second_start = para.line_segs[1].text_start;
+    if i64::from(first.line_height) != outer_band
+        || para.char_offsets.len() != para.text.chars().count()
+        || para
+            .text
+            .chars()
+            .zip(para.char_offsets.iter())
+            .any(|(ch, offset)| *offset < second_start && !ch.is_whitespace())
+        || para.controls.iter().enumerate().any(|(index, control)| {
+            index != control_index
+                && matches!(
+                    control,
+                    Control::Table(_)
+                        | Control::Picture(_)
+                        | Control::Shape(_)
+                        | Control::Equation(_)
+                )
+                && crate::renderer::layout::control_line_seg_index(para, index) == Some(0)
+        })
+    {
+        return None;
+    }
+    let source = source_line_position(para, 0)?;
+    ((hwpunit_to_px(source, dpi) - spacing_before).abs() <= dpi / 7200.0).then_some(
+        StoredColumnTopSpacing {
+            before: spacing_before,
+            source_origin_hu: 0,
+        },
+    )
+}

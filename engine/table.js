@@ -57,6 +57,10 @@ export function scanTables(sec) {
       }
     } else if (top && top.table && !top.cell && (t.name === 'hp:tr' || t.name === 'hp:caption') && top.name === 'hp:tbl') {
       fr.table = top.table;
+      // [hwpx-cowork] 2026-11-27 캡션 자리(side·폭·간격 — 여는 태그). 칸 안 표의 캡션은 그 표 자신의 hp:tbl 아래에서만 잡힌다
+      if (t.name === 'hp:caption') top.table.captionTag = xml.slice(t.start, t.end);
+    } else if (t.name === 'hp:subList' && top && top.name === 'hp:caption' && top.table && !top.cell) {
+      top.table.captionSubList = attrs(xml, t);   // 옆(왼쪽·오른쪽) 캡션의 세로 맞춤 = 캡션 목록의 vertAlign
     } else if (t.name === 'hp:tc' && top && top.name === 'hp:tr' && top.table) {
       const a = attrs(xml, t);
       fr.cell = { table: top.table, row: null, col: null, rowSpan: 1, colSpan: 1, header: a.get('header') === '1', attrs: a, start: t.start, end: t.end, paras: [], parts: {} };

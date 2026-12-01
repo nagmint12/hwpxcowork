@@ -18,7 +18,9 @@ pub(crate) fn inline_picture_occupied_size_hu(picture: &Picture) -> (i32, i32) {
     (
         width
             .saturating_add(i32::from(margin.left))
-            .saturating_add(i32::from(margin.right)),
+            .saturating_add(i32::from(margin.right))
+            // [hwpx-cowork] 2026-11-24 왼/오른 캡션 폭 + 간격도 그림 줄의 폭(`tac_caption_extra_width_hu`).
+            .saturating_add(super::line_breaking::tac_caption_extra_width_hu(picture.caption.as_ref())),
         // [hwpx-cowork] 한/글 저장 LineSeg: 위·아래 캡션도 그림 줄의 점유 높이.
         // 공통 상자에서 한 번만 계상해 프레임·scalar·빈 문단이 같은 높이를 쓴다.
         height.saturating_add(super::line_breaking::picture_flow_extra_height_hu(picture)),
@@ -139,7 +141,8 @@ pub(super) fn refresh_picture_rows_with_storage<S: crate::storage::Storage>(
         ) {
             spacing_height = ascent + descent;
         }
-        let metrics = super::frame_metrics_for_line(
+        // [hwpx-cowork] 2026-11-28 줄 메트릭 K8: 줄 메트릭 들머리(K5m)로 — 결과 그대로.
+        let metrics = super::line_metrics::aggregate(
             hwpunit_to_px(spacing_height, dpi),
             font,
             style.line_spacing_type,
@@ -148,7 +151,15 @@ pub(super) fn refresh_picture_rows_with_storage<S: crate::storage::Storage>(
         );
         line.line_height = ascent + descent;
         line.baseline_distance = ascent;
-        line.line_spacing = metrics.line_spacing;
+        // [hwpx-cowork] 2026-11-25: 고정 간격은 개체를 넣은 줄 높이에서 빼고 0 아래로 자르지 않는다
+        // (한/글 tacobj-spacing-types 고정 2000 + 그림 3000 → 간격 −1000).
+        line.line_spacing = super::line_breaking::object_row_line_spacing_hwp(
+            style.line_spacing_type,
+            style.line_spacing,
+            line.line_height,
+            dpi,
+        )
+        .unwrap_or(metrics.line_spacing);
     }
     Ok(())
 }

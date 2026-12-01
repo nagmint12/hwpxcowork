@@ -2,7 +2,6 @@
 //! 기존 저장 앵커와 형제 표 판별을 보존하며 페이지·lane 상태는 변경하지 않는다.
 
 use super::super::{
-    is_single_rowbreak_table_with_trustworthy_declared_height, is_stored_anchor_picture_table,
     is_synthetic_line_seg, para_has_visible_text, stored_single_topbottom_top_px, FormattedTable,
 };
 use crate::model::{
@@ -200,15 +199,6 @@ pub(super) fn prepare(
                 .filter(|top| *top >= 0.0 && *top <= available)
         })
         .flatten();
-    // empty-host TopAndBottom 그림 표(두 프로필) 또는 선언 높이를 신뢰할 수 있는
-    // 1×1 표(native HWP5)는 다음 문단의 저장 vpos까지 증가할 때만
-    // raw vpos를 물리 page anchor로 해석한다. 다음 vpos가 되감기는 p14 그림 8
-    // 같은 page-boundary 형상은 이전 anchor가 남아 있을 수 있으므로 기존 flow를
-    // 보존한다. native HWP5와 원본 HWPX가 모두 이 저장 형상을 제공한다. HWPX를
-    // 일반 block fit으로 보내면 각주 안전 여유 수 px 때문에 실제로는 들어가는
-    // 그림 11이 다음 쪽으로 이월된다 (#3738).
-    let single_rowbreak_declared_height_is_trustworthy =
-        is_single_rowbreak_table_with_trustworthy_declared_height(table, ft.effective_height, dpi);
     let stored_outer_box = !page.profile.session_edited()
         && (page.profile.hwp5_stored_pagination_layout() || page.profile.hwpx_stored_layout())
         && !table_reflowed
@@ -219,33 +209,9 @@ pub(super) fn prepare(
             Some(ft.effective_height),
             dpi,
         );
-    // HWPX 원본의 일반 1×1 텍스트 표까지 raw anchor로 보내면 뒤의 다행 표
-    // fragment가 흔들린다(#1891). 그림 구조는 두 원본에서 같은 저장 계약을
-    // 따르지만, 선언 높이 신뢰 특례는 native HWP5에서만 허용한다.
-    let is_stored_anchor_table = is_stored_anchor_picture_table(table)
-        || (page.profile.hwp5_stored_pagination_layout()
-            && single_rowbreak_declared_height_is_trustworthy);
-    // [#3820 Stage 11/#3925] raw anchor는 원본 종류가 아니라 저장 사다리가 표 선언
-    // 높이를 실제로 비울 때만 물리 flow anchor다. 비우지 않는 native HWP5 host
-    // (pi=1797)도 raw vpos를 쓰면 논리 flow가 300px 이상 부풀어 뒤 본문이 다음 쪽으로
-    // 밀린다. HWPX의 같은 형상(36324768)과 동일한 저장 계약으로 묶는다.
-    //
-    // [#7203] 판정과 원점은 `stored_float_anchor` 가 정본이다. 종전에는 이 자리가
-    // `need = 높이 + 위여백 + 아래여백`, 윗변 = raw `vpos` 였고 렌더는 각각
-    // `높이 + 아래여백 − 위여백`, `vpos − 위여백` 이라 같은 표에서 두 경로가 갈렸다.
-    let legacy_stored_top =
-        (is_topbottom_para_float && topbottom_float_count == 1 && is_stored_anchor_table)
-            .then(|| {
-                stored_single_topbottom_top_px(
-                    para,
-                    next_para,
-                    table,
-                    available,
-                    dpi,
-                    page.profile.hwpx_stored_layout(),
-                )
-            })
-            .flatten();
+    // [hwpx-cowork] 2026-11-27 표 조각 차례 2-c: 1×1·2×1 그림 표만 저장 vpos 를 물리 앵커로 읽던
+    // `legacy_stored_top` 갈래 지움. 남은 저장 상자 길(`stored_empty_topbottom_outer_box_is_valid`)은 지문 없이 판정하지만 조건이 같지는 않다
+    // (옛 갈래는 그림 표에서 HWP5 조건·바깥 상자 유효성을 요구하지 않았다) — 그림 표 앵커가 바뀔 수 있다(G2 발견 6, HWP5·HWPX 표본으로 확인).
     // 다음 저장 위치와의 차이는 높이 증거이며 절대 쪽 원점의 증거가 아니다.
     // 새로 수용하는 바깥 상자는 현재 문단의 흐름 원점에서 배치한다.
     let mut restored_stored_outer_box = false;
@@ -285,7 +251,7 @@ pub(super) fn prepare(
             .inspect(|_| restored_stored_outer_box = true)
             .unwrap_or(flow_top)
     });
-    let stored_single_topbottom_top = legacy_stored_top.or(outer_box_flow_top);
+    let stored_single_topbottom_top = outer_box_flow_top;
     // 원본 후속 줄이 본체·캡션·양쪽 여백의 바깥 상자를 정확히 닫으면 그 원점·끝을
     // lane 예약과 실제 출력에 공유한다. 일반 캡션 측정 원점은 증거가 없을 때 쓴다.
     // 직전 문단의 저장 위치보다 되감긴 호스트는 새 쪽의 저장 원점을 가진다.
@@ -386,28 +352,8 @@ pub(super) fn prepare(
     {
         return None;
     }
-    // 저장 LINE_SEG가 가리키는 선언 객체 높이만으로 단일 빈 앵커 표를 lane에
-    // 예약하는 경로는, 셀 내용 측정치가 선언 크기와 같은 범위일 때만 안전하다.
-    // 1행 1열 RowBreak 표의 실측이 선언의 1.5배를 넘으면 폰트 대체 드리프트가
-    // 아니라 실제 셀 본문이 큰 경우다. 이때 선언 높이로 통째 배치하면 렌더러는
-    // 확장된 행(예: 363.8px 선언 / 1163.8px 실측)을 그려 page frame 밖으로
-    // 내보내므로, 아래 일반 block 경로가 cell-unit fragment를 만들도록 우회한다.
-    // `single_row_object_declared_fits_current`와 같은 한도를 공유해 두 특례의
-    // 판정이 엇갈리지 않게 한다.
-    let stored_single_rowbreak_declared_height_is_trustworthy = stored_single_topbottom_top
-        .is_none()
-        || table.common.treat_as_char
-        || table.row_count != 1
-        || table.col_count != 1
-        || table.cells.len() != 1
-        || !matches!(
-            table.layout_page_break(),
-            crate::model::table::TablePageBreak::RowBreak
-        )
-        || single_rowbreak_declared_height_is_trustworthy;
-    if !stored_single_rowbreak_declared_height_is_trustworthy {
-        return None;
-    }
+    // [hwpx-cowork] 2026-11-27 표 조각 차례 2-c: 1×1 RowBreak 선언 높이 1.5배 가드 지움 — 저장 상자 길은
+    // 실측 ≤ 선언 + 0.5px 일 때만 서므로(`stored_empty_topbottom_outer_box_is_valid`) 이 가드는 지문으로만 남아 있었다.
     let saved_page_top = saved_page_top.map(|top| {
         if square_outer_frame && signed_hwpunit(table.common.vertical_offset) > 0 {
             top + v_offset_px
@@ -436,7 +382,6 @@ pub(super) fn prepare(
                 .filter(|_| closed_source_placement.is_none())
                 .map(|frame| frame.anchor_y)
         })
-        .or(legacy_stored_top)
         .or_else(|| closed_source_placement.map(|placement| placement.table_top))
         .or(stored_single_topbottom_top)
         .unwrap_or_else(|| (para_start_height + v_offset_px).max(para_start_height));

@@ -1,10 +1,18 @@
 // 튜토리얼 공통: 실제 반영을 감지해 본문을 확인할 때까지 단계 이동을 막는다.
 // 진행 번호는 바꾸지 않고 확인 대기열만 ctx에 저장해 새로고침 후에도 이어 본다.
+import { proposalPlace } from './proposal-place.js';
 const stamp = p => `${p.pid}:${[...(p.log || [])].reverse().find(e => ['apply', 'applied'].includes(e.action))?.at || p.appliedAt || 'applied'}`;
 const tableOf = p => p.tableKey || /^(s\d+\/p\d+(?:\/n\d+)*#t\d+)/.exec(p.ref || '')?.[1];
 
 export function appliedReviewRange(p, paragraphs = []) {
   if (!p || p.refGone || p.insertedGone) return null;
+  if (p.type === 'toc') {
+    const place = proposalPlace(p);
+    const first = paragraphs.find(row => row.ref === place.ref);
+    if (place.gone || !first) return null;
+    const last = place.endRef && paragraphs.find(row => row.ref === place.endRef);
+    return { ref:first.ref, start:0, ...(last ? { endRef:last.ref } : {}), end:[...String((last || first).text || '')].length };
+  }
   const splitRef = p.type === 'replace' && /^[\r\n]/.test(p.replace || '') ? p.split?.refs?.[0] : null;
   const ref = splitRef || p.appliedRange?.ref || p.insertedRef || p.ref || p.afterRef;
   const paragraph = paragraphs.find(x => x.ref === ref);

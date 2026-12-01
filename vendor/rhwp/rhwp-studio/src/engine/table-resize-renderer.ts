@@ -11,6 +11,8 @@ export interface BorderEdge {
   /** 경계선 인덱스 (행: 0=첫 행 상단, 열: 0=첫 열 좌측) */
   index: number;
   pageIndex: number;
+  /** 적중 판정이 고른 세로 경계의 모델 셀 번호, 면, 실제 쪽 좌표. */
+  anchor?: { cellIdx: number; side: 'start' | 'end'; x: number };
 }
 
 /**
@@ -22,6 +24,41 @@ export interface BorderEdge {
  * 그 구간에 마우스를 올리면 잡히지 않았다(3147199 1쪽 `x=374.0`·`x=446.5`).
  * 이제 둘 다 칸 상자에서 나온다.
  */
+// [hwpx-cowork] E1 e: 한/글 2022 의 표 경계 잡힘 띠는 화면 px 로 선 ±1px(3px)이고 배율과 상관없다 — 한/글 2022 화면
+// 실측: 안쪽 열선 547–549(116%)·423–425(200%), 행 경계 810–812,
+// 오른쪽 바깥선 639–640·583–584, 왼쪽 바깥선 446–448, 위 바깥선 409–411. 편집기 좌표는 쪽 px 이므로 배율로 나눈다.
+export const BORDER_GRAB_SCREEN_PX = 1.5;
+
+export function borderGrabTolerance(zoom: number): number {
+  return BORDER_GRAB_SCREEN_PX / (zoom > 0 ? zoom : 1);
+}
+
+/**
+ * 오른쪽·아래 바깥선 바로 바깥 3 화면 px 는 한/글에서 표 옮기기 띠다 — 한/글 2022 화면 실측:
+ * 오른쪽 116% 641–643 → horzOffset +912, 200% 585–587 → +525(칸 폭 그대로), 아래 200% 822–824 → vertOffset +525
+ * (hangul-scope-band·-band200·-drag-small), 칸 안 표도 같다(hangul-scope-drag-nested 592–594). 선 위(오른쪽은 선과
+ * 안쪽 1px)는 폭·높이 조절로 남는다. 아래 띠는 표의 마지막 행이 든 조각에서만 잰 것이라 `tableRowCount` 를 주고
+ * 그 조각일 때만 본다(이어지는 쪽 조각의 아래선은 미실측).
+ */
+export function isTableMoveBand(
+  pageX: number, pageY: number, bboxes: CellBbox[], zoom: number, tableRowCount?: () => number | undefined,
+): boolean {
+  if (bboxes.length === 0) return false;
+  const scale = zoom > 0 ? zoom : 1;
+  const left = Math.min(...bboxes.map(b => b.x));
+  const right = Math.max(...bboxes.map(b => b.x + b.w));
+  const bottom = Math.max(...bboxes.map(b => b.y + b.h));
+  const band = (outside: number) => outside > 0.5 && outside <= 3.5;
+  if (band((pageX - right) * scale)) {
+    return bboxes.some(b => Math.abs(b.x + b.w - right) < 0.5 && pageY >= b.y && pageY <= b.y + b.h);
+  }
+  if (band((pageY - bottom) * scale) && pageX >= left && pageX <= right) {
+    const rows = tableRowCount?.();
+    return rows !== undefined && bboxes.some(b => Math.abs(b.y + b.h - bottom) < 0.5 && b.row + b.rowSpan === rows);
+  }
+  return false;
+}
+
 interface RowLine { y: number; spans: BorderSpan[]; index: number }
 interface ColLine { x: number; spans: BorderSpan[]; index: number }
 
@@ -147,7 +184,7 @@ export class TableResizeRenderer {
       const leftIndex = colIndexByX.get(rounded(b.x));
       if (leftIndex !== undefined && Math.abs(pageX - b.x) <= tolerance) {
         candidates.push({
-          edge: { type: 'col', index: leftIndex, pageIndex },
+          edge: { type: 'col', index: leftIndex, pageIndex, anchor: { cellIdx: b.cellIdx, side: 'start', x: b.x } },
           distance: Math.abs(pageX - b.x),
           priority: 0,
         });
@@ -157,7 +194,7 @@ export class TableResizeRenderer {
       const rightIndex = colIndexByX.get(rounded(rightX));
       if (rightIndex !== undefined && Math.abs(pageX - rightX) <= tolerance) {
         candidates.push({
-          edge: { type: 'col', index: rightIndex, pageIndex },
+          edge: { type: 'col', index: rightIndex, pageIndex, anchor: { cellIdx: b.cellIdx, side: 'end', x: rightX } },
           distance: Math.abs(pageX - rightX),
           priority: 0,
         });
@@ -169,7 +206,12 @@ export class TableResizeRenderer {
     return candidates[0].edge;
   }
 
-  /** 경계선 위에 마커(하이라이트 라인)를 표시한다 */
+  /** 경계선 위에 마커(하이라이트 라인)를 표시한다.
+   *
+   * [hwpx-cowork] 2026-11-30 hover 경로(handleResizeHover)는 이 함수를 부르지 않는다 — 한/글 2022 처럼
+   * hover 는 커서 모양만 바꾼다(input-handler-mouse.ts 같은 날짜 주석). 위치 계산 시험(#7025 e2e·#7191)과
+   * upstream 병합을 위해 함수는 남긴다.
+   */
   showMarker(
     edge: BorderEdge,
     bboxes: CellBbox[],
@@ -207,7 +249,7 @@ export class TableResizeRenderer {
           `width:${width}px;height:${t}px;` +
           `background:${TableResizeRenderer.MARKER_COLOR};pointer-events:none;`;
       } else {
-        const left = pageLeft + (line as ColLine).x * zoom - t / 2;
+        const left = pageLeft + (edge.anchor?.x ?? (line as ColLine).x) * zoom - t / 2;
         const top = pageOffset + span.start * zoom;
         const height = (span.end - span.start) * zoom;
         seg.style.cssText =

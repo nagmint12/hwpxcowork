@@ -264,7 +264,8 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
 
     let mut line_seg_height = 0.0f64;
     let mut composed_height = 0.0f64;
-    for para in &caption.paragraphs {
+    let last_para = caption.paragraphs.len() - 1;
+    for (para_index, para) in caption.paragraphs.iter().enumerate() {
         if let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) {
             let para_top = first.vertical_pos.min(0);
             let para_bottom = last.vertical_pos.saturating_add(last.line_height);
@@ -289,10 +290,14 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
         } else {
             for (i, line) in composed.lines.iter().enumerate() {
                 let line_h = hwpunit_to_px(line.line_height, dpi);
-                let spacing = if i < composed.lines.len() - 1 {
+                // [hwpx-cowork] 2026-11-30 K9e (mwoip (나)): 줄 간격을 빼는 것은 캡션 목록의 **마지막 문단**의 마지막 줄뿐이다 —
+                // 캡션 높이 = 목록 사용 높이(마지막 줄 아래끝)이고, 그리기(`layout_caption`)도 앞 문단 끝 줄 간격 뒤에 다음 문단을
+                // 놓는다. 문단마다 끝 줄 간격을 빼면 빈 문단 + 글 문단 위 캡션(10pt·160%)이 2600 이 아니라 2000HU 로 재어져 표가 600HU 위로
+                // 올라갔다(사용자 문서 사본 mwoip 구역 3 표 28: 한/글 표 위끝 = 차지 위 + 283 + 캡션 2600 + 간격 850, 그린 캡션 둘째 줄도 1600 아래).
+                let spacing = if i < composed.lines.len() - 1 || para_index < last_para {
                     hwpunit_to_px(line.line_spacing, dpi)
                 } else {
-                    0.0 // 마지막 줄은 line_spacing 제외
+                    0.0 // 캡션 마지막 줄은 line_spacing 제외
                 };
                 composed_height += line_h + spacing;
             }
@@ -307,7 +312,9 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
 /// 왼쪽·오른쪽 캡션은 개체 옆에 자기 상자(폭 + 개체와의 간격)를 갖고, 한/글은 개체와 캡션을
 /// 합친 폭을 한 글자처럼 줄에 놓는다. 위·아래 캡션은 가로 폭을 늘리지 않는다.
 pub(crate) fn inline_shape_width_hu(shape: &ShapeObject) -> i32 {
-    let width = shape.common().width as i32;
+    // [hwpx-cowork] 2026-11-25: 평행 그림자의 왼·오른 몫도 줄 폭에 든다(한/글 tacobj3: 오른아래 600 → 뒤 그림 +1200HU).
+    let (shadow_l, shadow_r, _, _) = shape.shadow_extent_hu();
+    let width = (shape.common().width as i32).saturating_add(shadow_l + shadow_r);
     match shape_caption_for_layout(shape) {
         Some(caption)
             if matches!(

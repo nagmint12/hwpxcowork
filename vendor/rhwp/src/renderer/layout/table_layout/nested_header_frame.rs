@@ -106,7 +106,8 @@ impl LayoutEngine {
             return height;
         }
         for row in cut.start_row..cut.end_row.min(usize::from(table.row_count)) {
-            let cells = Self::row_cut_cell_order(table, row);
+            // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+            let cells = self.indexed_row_cut_cell_order(table, row);
             let mut row_height = 0.0f64;
             for (index, cell_index) in cells.into_iter().enumerate() {
                 let Some(cell) = table.cells.get(cell_index) else {

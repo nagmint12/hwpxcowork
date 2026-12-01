@@ -230,6 +230,8 @@ pub struct DocInfo {
     pub styles: Vec<Style>,
     /// 파서가 모델링하지 않는 추가 레코드 (DOC_DATA, FORBIDDEN_CHAR 등)
     pub extra_records: Vec<RawRecord>,
+    /// [hwpx-cowork]. 한/글 재저장 호환 워드 5개. 원본 레코드와 HWPX tail은 별도 보존한다.
+    pub compatibility: super::compatibility::DocumentCompatibility,
     /// [Issue #6208] 문서에 실린 **인쇄 방식**(모아 찍기 등).
     ///
     /// HWP5 는 `DocInfo`/`HWPTAG_DOC_DATA`(tag 27)의 `(u32 key, u32 value)` 목록 중
@@ -523,6 +525,7 @@ impl Document {
             hwp5_origin_hwpx,
             hwp5_container && !self.provenance.hwpx_lineage,
         )
+        .with_flow_stamp(self.doc_info.compatibility.flow_options().stamp())
         .with_hwp5_container(hwp5_container)
         .with_hwp3_external_realign(
             self.extra_streams

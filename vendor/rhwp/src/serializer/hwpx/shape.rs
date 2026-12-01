@@ -1401,6 +1401,9 @@ where
             let cy = xml_value(storage, grad.center_y)?;
             let step = xml_value(storage, grad.blur)?;
             let step_center = xml_value(storage, grad.step_center)?;
+            // [hwpx-cowork] 2026-11-23 한/글 2022 저장본처럼 colorNum(색 수)을 step 과 stepCenter 사이에 싣는다.
+            // 종전에는 빠져 열어 저장한 HWPX·클립보드 조각에서 이 속성이 사라졌다.
+            let color_num = xml_value(storage, grad.colors.len())?;
             let alpha = fill_alpha_str_with_storage(fill.alpha, storage)?;
             start_tag(w, "hc:fillBrush", storage)?;
             start_tag_attrs(
@@ -1412,6 +1415,7 @@ where
                     ("centerX", &cx),
                     ("centerY", &cy),
                     ("step", &step),
+                    ("colorNum", &color_num),
                     ("stepCenter", &step_center),
                     ("alpha", &alpha),
                 ],

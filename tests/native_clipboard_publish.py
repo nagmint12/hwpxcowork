@@ -1,10 +1,18 @@
 """Publication rollback/ownership tests; never touch the real clipboard."""
-import pathlib,runpy,types,sys,unittest
+import pathlib,types,sys,unittest
 from unittest.mock import patch
+from runpy import run_path
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+HISTORICAL_HELPER = ROOT / 'tests/fixtures/layout/regression-20261103/reproduce/scripts/native-clipboard.py'
+
+def historical_helper():
+    # The snapshot omits its resource module. These tests do not invoke image repair.
+    with patch('runpy.run_path', return_value={}):
+        return run_path(str(HISTORICAL_HELPER))
+
 class NativePublication(unittest.TestCase):
  def publish(self,markers,fail=False):
-  api=runpy.run_path(str(ROOT/'scripts/native-clipboard.py'));fn=api['publish_native'];events=[];original=[(49343,'memory',b'HTML marker'),(16,'memory',b'\x12\x04\0\0'),(50060,'memory',b'old native')];calls=[];pending=iter(markers)
+  api=historical_helper();fn=api['publish_native'];events=[];original=[(49343,'memory',b'HTML marker'),(16,'memory',b'\x12\x04\0\0'),(50060,'memory',b'old native')];calls=[];pending=iter(markers)
   fn.__globals__['current_marker']=lambda token:next(pending)
   fn.__globals__['open_clipboard']=lambda window:events.append(('open',window))
   def freeze(cb,items):items.extend(original)

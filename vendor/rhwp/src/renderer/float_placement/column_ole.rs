@@ -17,7 +17,7 @@ pub(crate) fn column_ole_placement(
         || !common.flow_with_text
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || common.horz_rel_to != HorzRelTo::Column
         || ole.caption.is_some()
         || ole.drawing.caption.is_some()

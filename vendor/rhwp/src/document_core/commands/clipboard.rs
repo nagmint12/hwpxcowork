@@ -844,7 +844,11 @@ impl DocumentCore {
                 };
                 // [hwpx-cowork] HTML 표시 사본에만 자동 경계를 명시한다. 원본 문단과
                 // portable 조각은 자동 경계를 강제 나누기로 바꾸지 않는다.
-                if i > first && page_starts.contains(&i) && !copied.has_section_break() {
+                // [hwpx-cowork] 2026-11-23 구역 전체 복사에는 싣지 않는다. 한/글은 그 복사에 원본 구역 정의를
+                // 싣고 빈 문서에서 같은 쪽 설정으로 다시 조판하므로 강제 나누기가 필요 없다. 실으면 한/글이 붙일 때
+                // 바꾼 스타일 때문에 자연 경계가 한 문단 앞당겨진 자리 뒤에 빈 쪽 하나가 더 생겼다(주간회의 문서:
+                // 한/글 자체 복사·붙여넣기 8쪽, 우리 보드 9쪽 — artifacts/clipboard-pure-20261123/cand).
+                if !whole_section && i > first && page_starts.contains(&i) && !copied.has_section_break() {
                     presentation_page_breaks.push(clip_paragraphs.len());
                 }
                 clip_paragraphs.push(copied);
@@ -907,6 +911,27 @@ impl DocumentCore {
         end_cell_para_idx: usize,
         end_char_offset: usize,
     ) -> Result<String, HwpError> {
+        let is_table = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|section| section.paragraphs.get(parent_para_idx))
+            .is_some_and(|para| matches!(para.controls.get(control_idx), Some(Control::Table(_))));
+        if !is_table {
+            // [hwpx-cowork] 2026-11-24 글상자(그리기 개체의 글) 안 선택도 이 진입점으로 온다 — 편집기는 한 단계
+            // 경로(표 칸·글상자)를 이 함수로 복사한다. 종전에는 '표가 아님'으로 멈춰 클립보드가 비었다(사용자 문서
+            // 1쪽 제목 글상자 — 드래그·Ctrl+A 뒤 복사가 아무것도 싣지 않음). 표가 아니면 같은 자리를 가리키는
+            // 경로 함수(글상자를 아는 `resolve_paragraph_by_path`)로 넘긴다.
+            return self.copy_selection_in_cell_by_path_native(
+                section_idx,
+                parent_para_idx,
+                &[(control_idx, cell_idx, start_cell_para_idx)],
+                start_cell_para_idx,
+                start_char_offset,
+                end_cell_para_idx,
+                end_char_offset,
+            );
+        }
         // 셀 문단 리스트 접근
         let cell_paragraphs = {
             let section =
@@ -1484,6 +1509,12 @@ impl DocumentCore {
             _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
         };
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
+        self.reanchor_pasted_cell_objects(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+            &mut clip_paras,
+        );
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
         let (last_para_idx, merge_point) = {
@@ -1566,6 +1597,7 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
+        self.reanchor_pasted_cell_objects(section_idx, parent_para_idx, path, &mut clip_paras);
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
         let cell_para_idx = path[path.len() - 1].2;
@@ -1640,10 +1672,15 @@ impl DocumentCore {
             let cs = &clip_char_shapes[i];
 
             // UTF-16 위치를 char 인덱스로 변환
+            // [hwpx-cowork] 2026-11-24 글 끝에서 시작하는 모양(한/글이 문단 끝에 남기는 빈 run — 예:
+            // `<hp:run charPrIDRef="51"><hp:t>…</hp:t></hp:run><hp:run charPrIDRef="52"/>`)은 붙인 글자에
+            // 닿지 않는다. 종전 `unwrap_or(0)` 은 그 run 을 글 맨 앞부터 끝까지 덮어, 문단 전체를 복사해
+            // 붙이면 글자가 모두 문단 끝 모양(사용자 문서 1쪽 제목: 22pt → 17pt)이 되었다. 다른 변환
+            // (`utf16_pos_to_char_idx`·조판 runs)과 같이 '글 끝'으로 본다.
             let start_char_idx = clip_char_offsets
                 .iter()
                 .position(|&off| off >= cs.start_pos)
-                .unwrap_or(0);
+                .unwrap_or(inserted_chars);
 
             let end_char_idx = if i + 1 < clip_char_shapes.len() {
                 clip_char_offsets
@@ -1951,7 +1988,21 @@ impl DocumentCore {
             .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para_idx)))?;
         let table = match para.controls.get(control_idx) {
             Some(Control::Table(t)) => t,
-            _ => return Err(HwpError::RenderError("표가 아님".to_string())),
+            _ => {
+                // [hwpx-cowork] 2026-11-24 글상자(그리기 개체의 글) 안 선택도 이 진입점으로 온다 — 편집기는 한 단계
+                // 경로(표 칸·글상자)를 이 함수로 복사한다. 종전에는 '표가 아님'으로 멈춰 클립보드가 비었다(사용자 문서
+                // 1쪽 제목 글상자 — 드래그·Ctrl+A 뒤 복사가 아무것도 싣지 않음). 표가 아니면 같은 자리를 가리키는
+                // 경로 함수(글상자를 아는 `resolve_paragraph_by_path`)로 넘긴다.
+                return self.export_selection_in_cell_html_by_path_native(
+                    section_idx,
+                    parent_para_idx,
+                    &[(control_idx, cell_idx, start_cell_para_idx)],
+                    start_cell_para_idx,
+                    start_char_offset,
+                    end_cell_para_idx,
+                    end_char_offset,
+                );
+            }
         };
         // [hwpx-cowork] Caption editing uses the same sentinel as native copy.
         let paragraphs = if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {

@@ -86,6 +86,9 @@ impl TypesetState {
         paragraphs: &[Paragraph],
     ) {
         super::finalize::discard_terminal_blank_only_page(&mut self.data.pages, paragraphs);
+        // [hwpx-cowork] 2026-11-28 K14ⓟ: 버린 끝 쪽의 기록도 뺀다(읽는 곳 없음).
+        let count = self.data.value.pages.len();
+        self.data.value.page_records.truncate(count);
     }
     pub(in crate::renderer::typeset) fn finalize_pages(
         &mut self,
@@ -124,6 +127,8 @@ impl TypesetState {
         control_index: usize,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.picture_pile
+        self.trace_fallback(para_index, "object.queue.picture_pile");
         storage.push(&mut self.data.pending_picture_pile, (para_index, control_index))
     }
 
@@ -165,6 +170,46 @@ impl TypesetState {
         self.data
             .column_generated_para_starts
             .push((para_index, start));
+    }
+    /// [hwpx-cowork] 2026-11-25 R4A: 저장 줄 없는 문단이 현재 단에서 실제로 시작한 흐름(단 상대 px) — 줄 짓기 계획이
+    /// 소유한 문단은 그 계획의 시작, 아니면 맞춤 전에 띠 아래로 옮긴 시작(`record_generated_para_start`). 문단 기준 개체의
+    /// 자리식이 쓰는 문단 위이고 배치의 문단 위와 같다.
+    pub(in crate::renderer::typeset) fn generated_paragraph_top(&self, para_index: usize) -> Option<f64> {
+        self.data
+            .inline_flow_plans
+            .get(&para_index)
+            .map(|plan| plan.start)
+            .or_else(|| {
+                self.data
+                    .column_generated_para_starts
+                    .iter()
+                    .rev()
+                    .find(|(pi, _)| *pi == para_index)
+                    .map(|(_, start)| *start)
+            })
+    }
+    /// [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록의 겹침 피하기로 내린 개체의 차지 상자 위끝(단 상대 px).
+    pub(in crate::renderer::typeset) fn page_list_pushed_top(&self, para_index: usize, control_index: usize) -> Option<f64> {
+        self.data
+            .paragraph_float_placements
+            .get(&(para_index, control_index))
+            .filter(|placement| {
+                matches!(
+                    placement.flow,
+                    crate::renderer::float_placement::ParagraphFloatFlow::PageListPushed { .. }
+                )
+            })
+            .map(|placement| placement.table_top)
+    }
+    /// [hwpx-cowork] 현재 단에서 같은 항목 하나를 뺀다(다음 쪽으로 미룬 개체).
+    pub(in crate::renderer::typeset) fn remove_shape_item(&mut self, para_index: usize, control_index: usize) -> bool {
+        let Some(at) = self.data.current_items.iter().rposition(|it| {
+            matches!(it, PageItem::Shape { para_index: p, control_index: c } if *p == para_index && *c == control_index)
+        }) else {
+            return false;
+        };
+        self.data.current_items.remove(at);
+        true
     }
     pub(in crate::renderer::typeset) fn remove_last_item(&mut self) -> Option<PageItem> {
         self.data.current_items.pop()
@@ -220,12 +265,6 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn suppress_endnotes(&mut self) {
         self.data.endnotes.clear();
     }
-    pub(in crate::renderer::typeset) fn extend_synthetic_wrap_rects(
-        &mut self,
-        rects: Vec<(f64, f64, f64, f64)>,
-    ) {
-        self.data.wrap_synth_rects.extend(rects);
-    }
     pub(in crate::renderer::typeset) fn defer_behind_wrap_absorption(
         &mut self,
         para: crate::renderer::pagination::WrapAroundPara,
@@ -244,6 +283,8 @@ impl TypesetState {
         &mut self,
         picture: DeferredSquarePictureControl,
     ) {
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.square_picture
+        self.trace_fallback(picture.para_index, "object.queue.square_picture");
         self.data.deferred_next_page_square_pictures.push(picture);
     }
     /// 저장 프레임의 다음 쪽 소유를 현재 호스트 흐름과 분리해 보관한다.
@@ -266,6 +307,45 @@ impl TypesetState {
         }
         data.deferred_next_page_stored_frames.push(picture);
     }
+    /// [hwpx-cowork] 2026-11-27 G2: 다음 쪽(단) 대기열(다음 쪽 대기열)에 표 이어 놓기를 넣는다.
+    pub(in crate::renderer::typeset) fn enqueue_table_continuation(
+        &mut self,
+        entry: crate::renderer::typeset::QueuedTableContinuation,
+    ) {
+        self.data.queued_table_continuations.push(entry);
+    }
+    /// [hwpx-cowork] 2026-11-27 G2: 대기 중인 표 이어 놓기가 남아 있는가.
+    pub(in crate::renderer::typeset) fn has_queued_table_continuations(&self) -> bool {
+        !self.data.queued_table_continuations.is_empty()
+    }
+    /// [hwpx-cowork] 2026-11-27 G2: 현재 단/쪽에서 꺼낼 준비가 된(넣은 단/쪽을 떠난) 표 이어 놓기를 FIFO 로 꺼낸다.
+    pub(in crate::renderer::typeset) fn take_ready_table_continuations(
+        &mut self,
+    ) -> Vec<crate::renderer::typeset::QueuedTableContinuation> {
+        if self.data.queued_table_continuations.is_empty() {
+            return Vec::new();
+        }
+        let current = (self.data.pages.len(), self.data.current_column);
+        if !self
+            .data
+            .queued_table_continuations
+            .iter()
+            .any(|entry| entry.origin_column != current)
+        {
+            return Vec::new();
+        }
+        let mut ready = Vec::new();
+        let mut remaining = Vec::new();
+        for entry in std::mem::take(&mut self.data.queued_table_continuations) {
+            if entry.origin_column != current {
+                ready.push(entry);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.data.queued_table_continuations = remaining;
+        ready
+    }
     // [hwpx-cowork] A computed overflow belongs to the next flow column, whereas
     // a stored successor-page witness may require a physical page. Hancom's
     // two-column straddle cases place the object above the second-column body.
@@ -274,6 +354,8 @@ impl TypesetState {
         frame: crate::renderer::typeset::DeferredStoredFrameControl,
     ) {
         if self.data.current_column + 1 < self.data.col_count {
+            // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.computed_column
+            self.trace_fallback(frame.para_index, "object.queue.computed_column");
             self.data.deferred_next_column_stored_frames.push(frame);
         } else {
             self.defer_stored_frame(frame);
@@ -324,6 +406,8 @@ impl TypesetState {
         {
             return false;
         }
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.queue.table_host_ole
+        self.trace_fallback(para_idx, "object.queue.table_host_ole");
         self.data.deferred_next_column_stored_frames.push(
             crate::renderer::typeset::DeferredStoredFrameControl {
                 kind: crate::renderer::typeset::DeferredStoredFrameKind::Picture,
@@ -394,7 +478,8 @@ impl TypesetState {
     ) -> Result<(), S::Error> {
         if !self.data.deferred_next_column_stored_frames.is_empty() {
             self.advance_column_or_new_page_with_storage(storage)?;
-            self.flush_column_with_storage(storage)?;
+            // [hwpx-cowork] 2026-11-28 K5p 권고 2): 단 마감 `close_column`.
+            self.close_column_with_storage(storage)?;
         }
         Ok(())
     }
@@ -515,6 +600,11 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn allow_tail_safety_margin_once(&mut self) {
         self.data.skip_safety_margin_once = true;
     }
+    /// [hwpx-cowork] 2026-11-30 K9e: 옛 문단 흐름 fit 의 1회 몫(안전 여유 끔·저장 꼬리 하단)을 버린다 — 줄 짓기 계획이 문단을 받았을 때.
+    pub(in crate::renderer::typeset) fn discard_paragraph_fit_once(&mut self) {
+        self.data.skip_safety_margin_once = false;
+        self.data.tail_saved_bounds_once = None;
+    }
     pub(in crate::renderer::typeset) fn mark_page_absolute_top_table(&mut self) {
         self.data.page_has_page_abs_top_table = true;
     }
@@ -549,6 +639,10 @@ impl TypesetState {
     ) {
         self.data.vpos_snapped_flow_start = Some((para_idx, y));
     }
+    /// [hwpx-cowork] 2026-11-30 K9e 갈래 1: 들머리 스냅 앞의 진행 y(`vpos_snap_pre_flow`).
+    pub(in crate::renderer::typeset) fn record_vpos_snap_pre_flow(&mut self, para_idx: usize, y: f64) {
+        self.data.vpos_snap_pre_flow = Some((para_idx, y));
+    }
     pub(in crate::renderer::typeset) fn record_vpos_lazy_origin(&mut self, value: Option<i32>) {
         self.data.vpos_lazy_base = value;
     }
@@ -573,6 +667,14 @@ impl TypesetState {
         self.data
             .computed_paragraphs
             .insert(index, composed.clone());
+    }
+
+    // [hwpx-cowork]. 격자 문단의 수용된 줄 구성을 전체·부분 배치가 공유한다.
+    pub(in crate::renderer::typeset) fn record_grid_paragraph_with_storage<S: crate::storage::Storage>(
+        &mut self, index: usize, paragraph: &crate::renderer::composer::ComposedParagraph, storage: &S,
+    ) -> Result<(), S::Error> {
+        storage.insert_map(&mut self.data.computed_paragraphs, index, crate::storage::try_clone(paragraph, storage)?)?;
+        Ok(())
     }
 
     pub(in crate::renderer::typeset) fn discard_pending_paragraph_origins(&mut self) {
@@ -993,9 +1095,11 @@ impl TypesetState {
     }
     pub(in crate::renderer::typeset) fn install_zone_layout(
         &mut self,
-        layout: crate::renderer::page_layout::PageLayoutInfo,
+        mut layout: crate::renderer::page_layout::PageLayoutInfo,
         column_type: crate::model::page::ColumnType,
     ) {
+        // [hwpx-cowork] 2026-11-25 R4B2: 단 정의로 새로 만든 배치도 같은 쪽의 머리말·꼬리말 늘림을 잇는다.
+        layout.inherit_header_footer_extension(&self.data.layout);
         self.data.current_zone_layout = Some(layout.clone());
         self.data.layout = layout;
         self.data.current_zone_column_type = column_type;
@@ -1004,19 +1108,46 @@ impl TypesetState {
     /// 쪽 중간 영역 전환은 install_zone_layout을 사용해 기존 쪽 정보를 보존한다.
     pub(in crate::renderer::typeset) fn install_page_start_layout(
         &mut self,
-        layout: crate::renderer::page_layout::PageLayoutInfo,
+        mut layout: crate::renderer::page_layout::PageLayoutInfo,
         column_type: crate::model::page::ColumnType,
     ) {
+        layout.inherit_header_footer_extension(&self.data.layout);
         if let Some(page) = self.data.pages.last_mut() {
             page.layout = layout.clone();
         }
         self.install_zone_layout(layout, column_type);
     }
+    /// [hwpx-cowork] 2026-11-25 R4B2: 구역 머리말·꼬리말 늘림(호환 applyExtendHeaderFooterEachSection)을 구역 첫 쪽 배치에 건다.
+    /// 다음 쪽부터는 `push_new_page` 가 그 쪽 홀짝 값으로 옮긴다 — 한/글이 쪽마다 머리말·꼬리말 늘림을 다시 셈하는 것과 같다.
+    pub(in crate::renderer::typeset) fn install_header_footer_extension(
+        &mut self,
+        extension: crate::renderer::page_layout::HeaderFooterExtension,
+    ) {
+        if extension.is_empty() {
+            return;
+        }
+        self.data.layout.header_footer_extension = extension;
+        let page_number = (self.data.pages.len() as u32).max(1);
+        self.data.layout.apply_header_footer_extension(page_number);
+    }
     pub(in crate::renderer::typeset) fn advance_zone_origin(&mut self, height: f64) {
-        self.data.current_zone_y_offset += height;
+        self.move_zone_origin(self.data.current_zone_y_offset + height);
     }
     pub(in crate::renderer::typeset) fn align_zone_origin(&mut self, height: f64) {
-        self.data.current_zone_y_offset = height;
+        self.move_zone_origin(height);
+    }
+    /// [hwpx-cowork] 2026-11-30 K9d: 영역 원점을 옮기면 쪽·종이 기준 띠(`page_anchored_bands` — 영역 상대 px)도 같은 쪽 자리에 남게 옮긴다.
+    /// 쪽 배치 목록의 기록은 쪽 축이라(단의 줄마다 그 쪽 기록을 본다) 단 정의 전환으로 내려온 영역의 줄은 그 띠와 쪽에서 겹칠
+    /// 때만 피한다 — 위 영역에서 넣은 띠(object-r-band-* 다시 조판 뒤 쪽 처음 띠 0..4000)를 새 영역 0..4000 으로 다시 읽어 2단 첫 줄을 또 밀던 것.
+    fn move_zone_origin(&mut self, offset: f64) {
+        let shift = offset - self.data.current_zone_y_offset;
+        self.data.current_zone_y_offset = offset;
+        if shift != 0.0 {
+            for zone in &mut self.data.page_anchored_bands {
+                zone.top -= shift;
+                zone.bottom -= shift;
+            }
+        }
     }
     pub(in crate::renderer::typeset) fn restart_zone_columns(&mut self) {
         self.data.current_column = 0;
@@ -1176,6 +1307,14 @@ impl TypesetState {
 }
 
 impl TypesetState {
+    #[inline]
+    #[track_caller]
+    pub(in crate::renderer::typeset) fn trace_fallback(&self, para_index: usize, site: &'static str) {
+        crate::renderer::layout_trace_log::fallback(site, || {
+            (self.section_index, self.pages.len(), para_index)
+        });
+    }
+
     pub(in crate::renderer::typeset) fn record_reclaimed_host_spacing(&mut self, height: f64) {
         self.data.hangul2024_reclaimed += height;
     }
@@ -1253,6 +1392,7 @@ impl TypesetState {
             0.0
         }
     }
+
     pub(in crate::renderer::typeset) fn append_routed_item(
         &mut self,
         page_idx: usize,
@@ -1280,6 +1420,12 @@ impl TypesetState {
         spacing_after: f64,
     ) {
         let flow_before = self.data.current_height;
+        // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): host 줄을 줄 짓기 틀 길이 지은 표 host 문단은 흐름 끝 = 그 줄 기록 끝 + 아래 간격(들머리
+        // `place_object_host_text_with_storage` 가 정함)이라 개체 배치 기록으로 끝을 다시 셈하지 않는다(이중 금지 — k9eb-4 mwmovzmt
+        // 3/254: 틀 길 끝 19330 을 표 배치 기록 끝 17730 이 덮어 다음 문단이 host 줄과 겹침, 저장 19351).
+        if self.take_frame_host_line(para_idx) {
+            return;
+        }
         self.close_paragraph_float_flow(para_idx, spacing_after);
         if crate::renderer::layout_trace_log::enabled()
             && (self.data.current_height - flow_before).abs() > 0.05

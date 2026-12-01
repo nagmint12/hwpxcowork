@@ -720,8 +720,13 @@ pub(super) fn write_sz_with_storage<W: Write, S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    let width = xml_value(storage, c.width)?;
-    let height = xml_value(storage, c.height)?;
+    // [hwpx-cowork]: 그리지 않는 크기 0 그림은 파일의 sz 를 그대로 되돌려 쓴다(한/글 재저장과 같음).
+    let (sz_w, sz_h) = match c.hwpx_hidden_sz {
+        Some(raw) if c.width == 0 && c.height == 0 => raw,
+        _ => (c.width, c.height),
+    };
+    let width = xml_value(storage, sz_w)?;
+    let height = xml_value(storage, sz_h)?;
     // [#2712] widthRelTo/heightRelTo/protect 는 IR 을 보존한다. 종전 "ABSOLUTE"/"0"
     // 하드코딩은 HWP5 입력(parser/control/shape.rs:348/380/388 이 attr bit 20/15-17/18-19
     // 에서 채움)과 문서 코어 편집(set_cell_picture_properties 의 sizeProtect,

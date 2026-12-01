@@ -139,10 +139,10 @@ impl DocumentCore {
     }
 
     pub(super) fn settle_body_page_fields(&mut self, force_breaks: &[HashSet<usize>]) {
-        // [hwpx-cowork] 2026-11-10 P2: 첫 쪽 미리보기(점진 열기 진행 중)는 쪽이 다 정해지지 않았다 — 본문 쪽번호 필드는
+        // [hwpx-cowork] 2026-11-10: 첫 쪽 미리보기(점진 열기 진행 중)는 쪽이 다 정해지지 않았다 — 본문 쪽번호 필드는
         // 마무리 조판 뒤 한 번 정한다(쪽마다 새로 각주 번호 settle 과 같은 규칙). 여러 구역 미리보기에서 아직 짜지 않은
         // 문단의 필드를 «줄 소속 없음» 오류로 남기던 것(endnotes_no_footnote·notes·notes_begin77)을 막는다.
-        if self.progressive_open_job.is_some() {
+        if self.progressive_open_pending() {
             return;
         }
         let candidates = fields(self);

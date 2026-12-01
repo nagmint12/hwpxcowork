@@ -80,7 +80,7 @@ export const MemoEditor = {
   // askLabel 을 주면 [AI에게 요청] 단추(보라 ✦ — 같은 글을 AI 작업으로 이어 맡김, emit 'ask')가 [답글 달기] 앞에 붙는다
   props: { value: String, modelValue: { type: String, default: undefined }, placeholder: String, rows: { type: Number, default: 4 }, okLabel: { type: String, default: '저장' }, busy: Boolean, autofocus: { type: Boolean, default: true }, askLabel: { type: String, default: '' }, askTip: { type: String, default: '' } },
   emits: ['save', 'cancel', 'ask', 'update:modelValue'],
-  template: `<div class="memoedit" :data-office-unsent="text !== (value || '') && !!text.trim()"><textarea ref="ta" v-model="text" :rows="rows" :placeholder="placeholder" @keydown.ctrl.enter.prevent="save" @keydown.meta.enter.prevent="save" @keydown.esc.stop.prevent="$emit('cancel')"></textarea>
+  template: `<div class="memoedit"><textarea ref="ta" v-model="text" :rows="rows" :placeholder="placeholder" @keydown.ctrl.enter.prevent="save" @keydown.meta.enter.prevent="save" @keydown.esc.stop.prevent="$emit('cancel')"></textarea>
     <div class="row end"><span class="muted kbd">Ctrl+Enter</span><button class="small" @click="$emit('cancel')">취소</button><button v-if="askLabel" class="small ai-send me-ask" :disabled="busy || !text.trim()" :title="askTip || null" @click="ask">{{ askLabel }}</button><button class="small primary" :disabled="busy || !text.trim()" @click="save">{{ okLabel }}</button></div></div>`,
   setup(props, { emit }) {
     const local = ref(props.modelValue ?? props.value ?? ''); const ta = ref(null);
@@ -203,11 +203,12 @@ export function agentPrompt(d, r) {
 export const FormatPreview = {
   props: { proposal: Object },
   template: `<div class="format-preview" v-if="rich" title="지정하지 않은 속성은 기존 모양을 유지합니다"><div><b>서식 변경</b><span v-if="summary.length"> · {{ summary.join(' · ') }}</span><span v-if="whole" class="muted"> · 문단 전체</span></div>
-    <div class="format-runs" v-if="proposal.runs?.length"><span class="muted">글자별 모양: </span><span v-for="(run,i) in proposal.runs" :key="i" :style="runStyle(run)" :title="run.charPrId != null ? '글자 모양 #' + run.charPrId : ''">{{ run.text }}</span></div></div>`,
+    <div class="format-runs" v-if="proposal.runs?.length"><span class="muted">글자별 모양: </span><span class="format-run" v-for="(run,i) in proposal.runs" :key="i" :style="runStyle(run)" :title="runTitle(run)">{{ run.text }}</span></div></div>`,
   setup(props) {
     const d = inject('doc', null);
     onMounted(() => { if (props.proposal?.format?.styleId != null) d?.loadFormatting?.().catch(() => {}); });
-    return { rich: computed(() => isRichProposal(props.proposal)), summary: computed(() => formatSummary(props.proposal?.format, d?.s?.formatting)), whole: computed(() => paragraphFormatRequested(props.proposal?.format, d?.s?.formatting)), runStyle: runPreviewStyle };
+    return { rich: computed(() => isRichProposal(props.proposal)), summary: computed(() => formatSummary(props.proposal?.format, d?.s?.formatting)), whole: computed(() => paragraphFormatRequested(props.proposal?.format, d?.s?.formatting)), runStyle: runPreviewStyle,
+      runTitle: run => formatSummary(run, d?.s?.formatting).join(' · ') };
   },
 };
 
@@ -311,16 +312,19 @@ export const Composer = {
     }));
     // 고른 환경이 끊기면(선택 칸에서 빠짐) 자동으로 — 빈 선택 칸을 남기지 않는다
     watch(routeOpts, (opts) => { if (m.phase !== 'sending' && !opts.some((o) => o.value === (m.route || 'auto'))) m.route = 'auto'; }, { immediate: true });
-    const routeTip = computed(() => runSettings.value ? `${runName.value} 실행기가 처리합니다` : `보낼 곳 — 자동: ${env.value.connected || '연결된 AI'}, 없으면 대기열`);
+    // 예시 답변 문서(튜토리얼 연습 문서 — 서버 _exampleDoc)는 연결된 AI 로 가지 않는다: 보낼 곳 설명도 예시 답변으로(2026-11-24)
+    const EXAMPLE_TIP = '보낼 곳 — 예시 답변: 튜토리얼 연습 문서라 미리 준비한 답변으로 처리합니다. AI를 부르지 않고 사용료도 없습니다.';
+    const routeTip = computed(() => env.value.ownAi ? EXAMPLE_TIP : runSettings.value ? `${runName.value} 실행기가 처리합니다` : `보낼 곳 — 자동: ${env.value.connected || '연결된 AI'}, 없으면 대기열`);
     // 연결 안내는 내 PC 의 구독 AI 먼저(util.js 'AI 연결 차례' — 2026-11-13): 내 AI 키·ChatGPT 앱은 그다음 선택
-    const routeHelp = `보낼 곳: 자동은 연결된 AI로 보냅니다 — 내 PC의 Codex·Claude Code 실행기(구독, 추가 비용 없음)가 먼저, 다음 내 AI 키(사용료 별도). 연결이 없으면 대기열에 두었다가 실행기를 켜면 처리합니다. ChatGPT 앱에서는 [프롬프트 복사] 뒤 붙여 넣으면 처리됩니다 — 누르면 연결 방법`;
+    const ROUTE_HELP = `보낼 곳: 자동은 연결된 AI로 보냅니다 — 내 PC의 Codex·Claude Code 실행기(구독, 추가 비용 없음)가 먼저, 다음 내 AI 키(사용료 별도). 연결이 없으면 대기열에 두었다가 실행기를 켜면 처리합니다. ChatGPT 앱에서는 [프롬프트 복사] 뒤 붙여 넣으면 처리됩니다 — 누르면 연결 방법`;
+    const routeHelp = computed(() => env.value.ownAi ? `${EXAMPLE_TIP} 실제 작업은 내 문서에서 내 AI 연결로 합니다 — 누르면 연결 방법` : ROUTE_HELP);
     // 연결된 AI 가 하나도 없을 때만 한 줄(체험 계정·예시 답변 문서·공용 서버 AI 가 받는 때는 숨김)
     const noAi = computed(() => !runSettings.value && !env.value.apiOnly && !env.value.ownAi && env.value.autoRoute === 'queue' && !agent.value.online);
     const routeName = computed(() => (route.value === 'agent' ? (runSettings.value ? runName.value : env.value.agent || agent.value.agent)
       : route.value === 'server' ? env.value.server || 'AI' : route.value === 'example' ? '예시 답변' : '대기열'));
     // 보낼 곳은 선택 칸이 이미 보인다(§1-2 한 번만) — 단추는 '보내기', 어디로 가는지는 title
     const sendLabel = computed(() => (m.phase === 'sending' ? (route.value === 'server' ? 'AI 작업 중…' : '보내는 중…') : '보내기'));
-    const sendTip = computed(() => `${route.value === 'queue' ? (runSettings.value ? `${runName.value} 실행기 대기열에 넣습니다` : noAi.value ? `대기열에 넣습니다 — ${SUB_AI_TIP}` : '대기열에 넣습니다') : `${routeName.value}에 보냅니다`} (Ctrl+Enter)`);
+    const sendTip = computed(() => m.tutorialPreview ? '튜토리얼 연습에서는 보내지 않습니다' : `${route.value === 'queue' ? (runSettings.value ? `${runName.value} 실행기 대기열에 넣습니다` : noAi.value ? `대기열에 넣습니다 — ${SUB_AI_TIP}` : '대기열에 넣습니다') : `${routeName.value}에 보냅니다`} (Ctrl+Enter)`);
     const isCell = computed(() => !!m.target && (d.isCellRef(m.target.ref) || !!m.target.tableKey));
     const tableOk = computed(() => isCell.value || (!!m.target && d.hasTable(m.target.ref)));
     const ctxKind = computed(() => {
@@ -343,6 +347,8 @@ export const Composer = {
     // 대상 문제(store targetProblem): 지금 문서에 없는 문단·바뀐 글(최신으로 맞추기 전), 내 수정본에서만 고친 글(AI 는 공유 문서 글만 본다) — 보내지 않는다
     const problem = computed(() => (typeof d.targetProblem === 'function' ? d.targetProblem(m.target, m.kind) : ''));
     const warn = computed(() => {
+      // 튜토리얼에서 보여 주기만 하는 요청 창(web/tutorial-modules/ai-review.js — AI 계약 prepared): 보내지 않는다
+      if (m.tutorialPreview) return '튜토리얼 연습 — 준비된 결과를 보므로 이 요청은 보내지 않습니다';
       if (runError.value && !runOpen.value) return runError.value;
       if (problem.value) return problem.value;
       if (multiSuggest.value) return '문장 제안은 한 문단 안에서 골라 주세요';
@@ -352,7 +358,7 @@ export const Composer = {
       return '';
     });
     const busyNames = computed(() => [...uploading.value, ...(m.pending || [])]);
-    const canSend = computed(() => !!m.target && m.phase === 'edit' && !m.tutorialTyping && !needsInstr.value && !multiSuggest.value && !problem.value && !busyNames.value.length && !runError.value);
+    const canSend = computed(() => !!m.target && m.phase === 'edit' && !m.tutorialTyping && !m.tutorialPreview && !needsInstr.value && !multiSuggest.value && !problem.value && !busyNames.value.length && !runError.value);
     watch(() => m.target?.scope, (sc) => { if (sc === 'document' && !DOC_KINDS.includes(m.kind)) m.kind = 'review'; });
     const bodyRef = (ref_) => (/^(s\d+\/p\d+)/.exec(ref_ || '') || [])[1] || ref_;
     function setKind(id) {
@@ -526,7 +532,7 @@ export const ResultItem = {
     function goPlace() {
       const pl = place.value; if (!pl.ref || pl.gone) return;
       const para = d.byRef(pl.ref);
-      if (para?.container === 'hp:footNote' && !pl.endRef) {
+      if ((para?.container === 'hp:footNote' || para?.container === 'hp:endNote') && !pl.endRef) {
         const row = p.value;
         const range = row.status === 'applied' ? appliedRange(row, para, d.s.paraVersion)
           : proposalRange(row, new Map((d.s.memos || []).map(m => [m.id, m])), paragraphGeo([para]));

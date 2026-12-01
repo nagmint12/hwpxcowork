@@ -12,7 +12,12 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT_RS = path.join(root, 'vendor', 'rhwp', 'src', 'renderer', 'font_metrics_local.rs');
+// [hwpx-cowork] 2026-12-01 `--rhwp <rhwp 나무>`: 표를 그 나무(작업 폴더)에 쓴다 — 기본은 vendor/rhwp. 다른 나무에 쓸 때는
+// FontDB 다시 만들기(vendor/rhwp 의 hancom_fontdb_data.json 을 씀)를 건너뛴다. 글꼴 목록·이름은 바뀌지 않는 갈래(글자 범위만 넓힘)에서 쓴다.
+const rhwpArgAt = process.argv.indexOf('--rhwp');
+const RHWP_ROOT = rhwpArgAt > 0 ? path.resolve(process.argv[rhwpArgAt + 1]) : path.join(root, 'vendor', 'rhwp');
+const OTHER_RHWP = path.resolve(RHWP_ROOT) !== path.resolve(root, 'vendor', 'rhwp');
+const OUT_RS = path.join(RHWP_ROOT, 'src', 'renderer', 'font_metrics_local.rs');
 const OUT_JSON = OUT_RS.replace(/\.rs$/, '.json');
 
 const args = process.argv.slice(2);
@@ -20,6 +25,11 @@ const args = process.argv.slice(2);
 // The former Korean/common-Latin filter silently omitted decorative and symbol faces.
 const all = !args.includes('--common-only');
 const extraDirs = args.flatMap((a, i) => (a === '--dir' ? [args[i + 1]] : [])).filter(Boolean);
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--dir' || args[i] === '--rhwp') { i++; continue; }
+  if (!['--all', '--common-only', '--with-default', '--pin-faces'].includes(args[i])) throw new Error(`모르는 인자: ${args[i]}`);
+}
+if (rhwpArgAt > 0 && !fs.existsSync(path.join(RHWP_ROOT, 'src', 'renderer'))) throw new Error(`--rhwp 에 src/renderer 가 없음: ${RHWP_ROOT}`);
 
 // 한글 글꼴이 아니어도 한국 문서에 흔히 쓰이는 영문 글꼴(가족 이름, 소문자·공백 무시)
 const COMMON_LATIN = new Set(['arial', 'arialnarrow', 'timesnewroman', 'calibri', 'calibrilight', 'cambria', 'consolas',
@@ -178,7 +188,21 @@ const norm = (s) => s.replace(/\s+/g, '').toLowerCase();
 // ── 글꼴 모으기 ────────────────────────────────────────────────────
 const faces = [];
 const seenFiles = new Set();
-for (const dir of fontDirs()) {
+// [hwpx-cowork] 2026-12-01 `--pin-faces`: 글꼴 목록·차례·이름을 그 나무의 지금 표(font_metrics_local.json)에 묶고 글자 범위(BLOCKS)만 다시 읽는다.
+// FontDB 표(hancom_fontdb_data.json 의 metricIndex)가 그 차례 번호를 가리키므로, 이 PC 에 글꼴이 더해지거나(같은 이름의 사용자 설치본 등)
+// 정렬이 바뀌어도 FontDB 를 다시 만들지 않고 글자 범위만 넓힐 때 쓴다. 지금 표에 적힌 글꼴 파일이 없으면 멈춘다.
+const pinFaces = args.includes('--pin-faces');
+const pinned = pinFaces ? JSON.parse(fs.readFileSync(OUT_JSON, 'utf8')) : null;
+if (pinned) {
+  for (const pf of pinned.faces) {
+    const f = readFontFile(pf.file).find((x) => x.index === pf.index);
+    if (!f) throw new Error(`--pin-faces: 글꼴 없음 ${pf.file}#${pf.index}`);
+    let hangul = 0;
+    for (let c = 0xAC00; c <= 0xD7A3; c++) if (f.map.has(c)) hangul++;
+    faces.push({ ...f, hangul, pinnedNames: pf.names });
+  }
+}
+for (const dir of pinned ? [] : fontDirs()) {
   for (const file of walk(dir)) {
     const key = path.basename(file).toLowerCase();
     if (seenFiles.has(file.toLowerCase())) continue;
@@ -202,7 +226,8 @@ for (const dir of fontDirs()) {
 // [hwpx-cowork] 전체 face 이름은 진하게·기울임 파일도 자기 cmap/hmtx를 보존한다.
 const nameMap = new Map(); // norm → { face, rank }
 const rank = (f) => (f.italic ? 2 : 0) + (f.bold ? 1 : 0) + Math.abs(f.weight - 400) / 1000;
-for (const f of faces) {
+if (pinned) for (const f of faces) for (const n of f.pinnedNames) nameMap.set(norm(n), { face: f, rank: 0, display: n });
+for (const f of pinned ? [] : faces) {
   for (const n of f.names) {
     if (n.nameId !== 1) continue;
     const k = norm(n.s);
@@ -210,7 +235,7 @@ for (const f of faces) {
     if (!cur || rank(f) < cur.rank || (rank(f) === cur.rank && f.hangul > cur.face.hangul)) nameMap.set(k, { face: f, rank: rank(f), display: n.s });
   }
 }
-for (const f of faces) {
+for (const f of pinned ? [] : faces) {
   for (const n of f.names) {
     if (n.nameId !== 4) continue;
     const k = norm(n.s);
@@ -218,12 +243,25 @@ for (const f of faces) {
   }
 }
 const used = [...new Set([...nameMap.values()].map(v => v.face))];
-used.sort((a, b) => a.file.localeCompare(b.file) || a.index - b.index);
+// [hwpx-cowork] 2026-12-01 글꼴 차례는 이미 있는 표(font_metrics_local.json)의 차례를 지킨다 — FontDB 표(hancom_fontdb_data.json 의
+// metricIndex)가 이 차례 번호를 가리키므로, `localeCompare` 가 Node·ICU 판에 따라 차례를 바꾸면 FontDB 를 다시 만들지 않은 나무에서
+// 글리프 선택이 엉뚱한 글꼴을 가리킨다(11-05 표와 12-01 다시 만든 표: 같은 653 글꼴, 차례만 바뀜). 새 글꼴은 뒤에 붙인다.
+let priorOrder = new Map();
+try {
+  const prior = JSON.parse(fs.readFileSync(OUT_RS.replace(/\.rs$/, '.json'), 'utf8'));
+  prior.faces.forEach((f, i) => priorOrder.set(`${path.resolve(f.file).toLowerCase()}#${f.index}`, i));
+} catch { priorOrder = new Map(); }
+const priorAt = (f) => priorOrder.get(`${path.resolve(f.file).toLowerCase()}#${f.index}`) ?? Infinity;
+used.sort((a, b) => (priorAt(a) - priorAt(b)) || a.file.localeCompare(b.file) || a.index - b.index);
 const faceIndex = new Map(used.map((f, i) => [f, i]));
 
 // 한국어 문서에 나오는 블록만 싣는다(라틴·그리스·키릴·문장부호·기호·도형·한글·한자·전각).
 const BLOCKS = [[0x0020, 0x024F], [0x0370, 0x03FF], [0x0400, 0x045F], [0x1100, 0x11FF], [0x2000, 0x27BF],
-  [0x2E80, 0x33FF], [0x3400, 0x4DBF], [0x4E00, 0x9FFF], [0xA960, 0xA97F], [0xAC00, 0xD7FF], [0xF900, 0xFAFF], [0xFE30, 0xFE4F], [0xFF00, 0xFFEF]];
+  [0x2E80, 0x33FF], [0x3400, 0x4DBF], [0x4E00, 0x9FFF], [0xA960, 0xA97F], [0xAC00, 0xD7FF], [0xF900, 0xFAFF], [0xFE30, 0xFE4F], [0xFF00, 0xFFEF],
+  // [hwpx-cowork] 2026-12-01 보충 사용자 영역 A(U+F0000–FFFFD — 한컴 기호 PUA). 글꼴 cmap 에 실제로 든 글자만 표에 오른다(runs 는 map 의 글자만).
+  // 한/글 2022 줄 기록 probe_objects_puawidth: KoPubWorld바탕체 Light 에 없는 U+F02EA·U+F0288 을 1100HU(11pt, 1em) = 한컴바탕(HBATANG.TTF)
+  // 전진폭 1024/1024 로 잰다(엔진은 이 범위가 표에 없어 대체 글꼴 폭을 못 찾고 반각 어림 550HU). 사용자 문서 mwn9gwlfa6a7f9 구역 0 문단 336.
+  [0xF0000, 0xFFFFD]];
 const inBlocks = (c) => BLOCKS.some(([a, b]) => c >= a && c <= b);
 
 // 같은 폭이 이어지는 코드 구간으로 줄인다. 한자 블록은 빠진 글자를 건너 이어 붙인다(KS X 1001 한자처럼
@@ -313,18 +351,20 @@ rs += '];\n';
 fs.writeFileSync(OUT_RS, rs.replace(/\r?\n/g, '\r\n'));
 fs.writeFileSync(OUT_JSON, JSON.stringify({
   generatedAt: new Date().toISOString(),
-  dirs: fontDirs(),
+  dirs: pinned ? pinned.dirs : fontDirs(),
   faces: used.map((f) => ({ file: f.file, index: f.index, upm: f.upm, hangul: f.hangul,
     names: names.filter(([, v]) => v.face === f).map(([, v]) => v.display) })),
 }, null, 1) + '\n');
 console.log(`[gen-font-metrics] 글꼴 ${used.length}개 · 이름 ${names.length}개 → ${path.relative(root, OUT_RS)} (${(rs.length / 1024).toFixed(0)} KB)`);
 const wordMetrics = spawnSync(process.execPath, [
-  path.join(root, 'vendor', 'rhwp', 'scripts', 'gen-word-font-metrics.mjs'),
+  path.join(RHWP_ROOT, 'scripts', 'gen-word-font-metrics.mjs'),
 ], { cwd: root, stdio: 'inherit' });
 if (wordMetrics.status !== 0) throw new Error('Word line metrics regeneration failed');
 // [hwpx-cowork] FontDB styles refer to this exact face inventory. Keep the
 // generated index/style metadata synchronized when fonts are installed/removed.
-if (fs.existsSync(path.join(root, 'FontDB', 'fontinfo.dat'))) {
+if (OTHER_RHWP) {
+  console.log('[gen-font-metrics] --rhwp: FontDB 다시 만들기는 건너뜀(vendor/rhwp 를 쓰지 않음)');
+} else if (fs.existsSync(path.join(root, 'FontDB', 'fontinfo.dat'))) {
   const r = spawnSync('python', ['-X', 'utf8', path.join(root, 'scripts', 'gen-hancom-fontdb.py')], { cwd: root, stdio: 'inherit' });
   if (r.status !== 0) throw new Error('FontDB regeneration failed after font metrics');
 }

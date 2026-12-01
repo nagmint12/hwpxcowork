@@ -3,7 +3,7 @@
 // 도구와 구조화 출력을 함께 거절하는 모델·게이트웨이(HTTP 400)는 구조화 출력 없이 한 번 더 보내고(스키마는 지시 글로) 답에서 JSON 을 꺼낸다.
 // 새 MCP 연결(toolContext.surface 'v2'): 구조화 출력이 없으므로(server/ai.js runV2) 400 은 곧 도구 거절이다. 도구 규칙은 시스템 지시에 이미 있다.
 import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE } from './api-tool-loop.js';
+import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL } from './api-tool-loop.js';
 import { withoutBounds } from './format-schema.js';
 
 function geminiSchema(node) {
@@ -56,8 +56,13 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext, 
       if (candidate.finishReason === 'MAX_TOKENS') {
         const text = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('');
         partialText += text;
-        if (parts.some(p => p.functionCall)) contents.push({ role: 'user', parts: [{ text: `응답 길이 한도로 중단된 도구 응답(자료, 아직 실행하지 않음): ${JSON.stringify(parts)}. 완전한 도구 호출을 다시 내고 남은 작업을 계속하세요.` }] });
-        else {
+        const cut = parts.filter(p => p.functionCall && typeof p.functionCall.name === 'string' && p.functionCall.name);
+        if (cut.length) {
+          // [hwpx-cowork 2026-11-30] 끊긴 차례는 생각 서명(thoughtSignature)이 붙은 부분까지 model 자리로 그대로 되돌리고, 끊긴 호출마다 실행하지 않았다는 오류 결과로 답한다.
+          // 끊긴 응답을 글로 바꿔 사용자 글에 붙이면 생각 서명이 평문으로 들어간다(api-tool-loop.js TRUNCATED_CALL). 이름 없는 호출 조각은 짝 지을 수 없어 뺀다.
+          contents.push({ role: 'model', parts: parts.filter(p => !p.functionCall || cut.includes(p)) });
+          contents.push({ role: 'user', parts: cut.map(p => ({ functionResponse: { name: p.functionCall.name, ...(p.functionCall.id ? { id: p.functionCall.id } : {}), response: { error: TRUNCATED_CALL } } })) });
+        } else {
           contents.push({ role: 'model', parts });
           contents.push({ role: 'user', parts: [{ text: v2 ? V2_CONTINUE : text ? '길이 한도로 끊긴 JSON의 정확한 다음 문자부터 이어 쓰세요. 반복·코드펜스 없이 기존 도구 결과와 전체 목표를 보존하세요.' : '보존된 대화와 실제 도구 결과에서 이어서 전체 작업을 완료하세요.' }] });
         }

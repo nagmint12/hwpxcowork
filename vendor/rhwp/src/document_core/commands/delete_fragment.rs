@@ -139,7 +139,7 @@ impl DocumentCore {
     ) -> Result<Option<u32>, HwpError> {
         if !self.typeset_tail_deferral
             || self.batch_mode
-            || self.progressive_open_job.is_some()
+            || self.progressive_open_pending()
             || !self.interactive_layout.pending
             || self.interactive_layout.format_cursor.is_none()
             || self.document.sections.len() != 1

@@ -77,7 +77,9 @@ test('직접 선택 단계는 다시 진입해도 대행 선택이나 창 열기
     e.selectFor = e.d.openComposer = e.d.openPopover = () => { calls++; };
     const steps = build(e);
     const pick = steps.find(s => /고칠 글 고르기|의견을 남길 글 선택|글을 골라 요청 준비하기/.test(s.title));
-    assert.equal(pick.action, undefined); assert.equal(pick.quick, undefined);
+    // 2026-11-24: 사용자가 명시적으로 누르는 선택 보조 버튼(action)은 제공하되, enter()/재진입 시 자동 실행이나 대행 완료(quick)는 하지 않는다.
+    assert.equal(pick.quick, undefined);
+    assert.equal(typeof pick.action?.run, 'function');
     pick.enter?.(); pick.until(); pick.enter?.(); pick.until(); assert.equal(calls, 0);
   }
 });

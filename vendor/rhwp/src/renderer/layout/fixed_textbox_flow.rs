@@ -20,7 +20,7 @@ pub(super) fn is_fixed_flow_textbox(control: &Control) -> bool {
         && matches!(common.text_wrap, TextWrap::TopAndBottom)
         && matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page)
         && matches!(common.vert_rel_to, VertRelTo::Paper | VertRelTo::Page)
-        && matches!(common.vert_align, VertAlign::Top)
+        && matches!(common.layout_vert_align(), VertAlign::Top)
         && rectangle.drawing.shape_attr.rotation_angle == 0
         && rectangle.drawing.shape_attr.render_b.abs() <= 1e-6
         && rectangle.drawing.shape_attr.render_c.abs() <= 1e-6

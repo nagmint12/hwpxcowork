@@ -26,6 +26,10 @@ pub const MAX_TABLE_GRID_CELLS: usize = 4_000_000;
 
 /// [#6145] 칸 줄바꿈 방식 "한 줄로 입력" — 자간을 조절해 한 줄을 유지한다.
 pub const CELL_LINE_WRAP_SQUEEZE: u8 = 1;
+/// [hwpx-cowork] 2026-11-26 R7B: 칸 줄바꿈 방식 KEEP("줄 나눔 안 함") — 한 줄로 두되 자간을 줄이지 않는다.
+///
+/// (master-table axis-cell-wrap-keep, D5).
+pub const CELL_LINE_WRAP_KEEP: u8 = 2;
 
 pub const CELL_FLAG_HAS_MARGIN: u16 = 0x0001;
 pub const CELL_FLAG_PROTECT: u16 = 0x0002;
@@ -622,11 +626,77 @@ impl Table {
     /// 그린다. 걸침 유무·걸침 위치·넘침량과 무관하다(docs#333 합성 실측, 한/글 2020
     /// 엔진 `samples/issue8470/`). 저장 값 `page_break` 는 그대로 두어 저장 왕복을 지킨다.
     pub fn layout_page_break(&self) -> TablePageBreak {
-        if self.page_break != TablePageBreak::None && self.has_vertical_cell() {
+        // [hwpx-cowork]. 보호한 일반 격자는 TABLE/CELL 양쪽에서 한 덩어리였다.
+        if self.page_break != TablePageBreak::None
+            && (self.has_vertical_cell()
+                || (self.caption.is_none() && self.protected_plain_grid_rows().is_some()))
+        {
             TablePageBreak::None
         } else {
             self.page_break
         }
+    }
+
+    /// [hwpx-cowork]. 한/글 2022에서 크기를 보호한 일반 격자는 칸의 선언 높이를
+    /// 지키고 한 덩어리로 넘어간다. 각각의 행 높이와 쪽 나눔 판정이 같은 자료를 본다.
+    pub(crate) fn protected_plain_grid_rows(&self) -> Option<impl Iterator<Item = i32> + '_> {
+        use super::shape::{TextWrap, VertRelTo};
+        let cols = usize::from(self.col_count);
+        if !self.common.size_protect
+            || !self.common.hwpx_size_rule
+            || self.common.treat_as_char
+            || self.common.text_wrap != TextWrap::TopAndBottom
+            || self.common.vert_rel_to != VertRelTo::Para
+            // [hwpx-cowork] 2026-11-26 R7C D4: 캡션은 보호 행의 크기를 바꾸지 않는다 — 한/글 표 크기
+            // = Σ 선언 행 + (행 수 + 1)·칸 간격. 한/글 2022 r7cbase r7cb-protect-all-top(보호 + 위 캡션 + 간격 353 +
+            // 오프셋 359 + 바깥 여백): 표 높이 5059 — 캡션 없는 r7cb-protect-spacing 과 같다(종전 엔진은 캡션이 있으면
+            // 이 규칙을 건너뛰고 기록 높이 4000 으로 행을 눌러 그린 높이 −356·뒤 문단 −1062). 한 덩어리 나눔(아래
+            // `layout_page_break`)은 캡션 있는 꼴을 재지 않아 종전대로 캡션 없는 표만.
+            || (self.attr | self.raw_table_record_attr) & 0x08 != 0
+            || self.cell_spacing < 0
+            || cols == 0
+            || self.row_count == 0
+            || self.cells.len() != usize::from(self.row_count) * cols
+        {
+            return None;
+        }
+        let rows = self.cells.chunks_exact(cols);
+        let mut any_saved = false;
+        let mut any_fresh = false;
+        let mut fixed_height = i64::from(self.cell_spacing) * (i64::from(self.row_count) + 1);
+        for (r, row) in rows.clone().enumerate() {
+            let height = row[0].height;
+            fixed_height += i64::from(height);
+            let plain = row.iter().enumerate().all(|(c, cell)| {
+                usize::from(cell.row) == r && usize::from(cell.col) == c
+                    && cell.row_span == 1 && cell.col_span == 1 && cell.text_direction == 0
+                    && cell.height == height && !cell.paragraphs.is_empty()
+                    && cell.paragraphs.iter().all(|p| {
+                        if !p.controls.is_empty() {
+                            return false;
+                        }
+                        if p.has_no_stored_line_segs() {
+                            any_fresh = true;
+                            return true;
+                        }
+                        // [hwpx-cowork]. 한/글 재저장 9300/10300HU 보호 표:
+                        // 각 칸에 높이가 있는 한 줄이 원점에서 시작하고 행 합과 표 기록이 맞는다.
+                        any_saved = true;
+                        cell.paragraphs.len() == 1 && !p.stored_text_partition_is_dirty()
+                            && !p.cell_format_vpos_dirty
+                            && matches!(p.line_segs.as_slice(), [line] if line.text_start == 0
+                                && line.vertical_pos == 0 && line.text_height > 0
+                                && line.baseline_distance > 0 && line.baseline_distance <= line.line_height)
+                    })
+            });
+            if height == 0 || height > i32::MAX as u32 || !plain {
+                return None;
+            }
+        }
+        if any_saved && (any_fresh || fixed_height != i64::from(self.common.height)) {
+            return None;
+        }
+        Some(rows.map(|row| row[0].height as i32))
     }
 
     fn has_vertical_cell(&self) -> bool {
@@ -824,6 +894,23 @@ impl Table {
         // [hwpx-cowork] 같은 물리 열로 빈틈 없이 닫힌 행에는 화해할 잔여 폭이 없다.
         if self.has_direct_cell_widths() {
             return storage.collect(self.cells.iter().map(|c| c.width as i32));
+        }
+        // [hwpx-cowork] 2026-11-26 Axis: HWPX 표는 한/글 방식으로 셈한 열 경계 B[0..=col_count] 에서
+        // 모든 칸의 문단 소유 폭 `B[col+span] - B[col] - spacing` 을 직접 얻는다(측정·배치·리플로우 공통).
+        if self.common.hwpx_size_rule {
+            if let Some(bounds) = self.hancom_column_boundaries_hu_with_storage(storage)? {
+                let spacing = i64::from(self.cell_spacing);
+                let n = bounds.len().saturating_sub(1);
+                return storage.collect(self.cells.iter().map(|cell| {
+                    let start = usize::from(cell.col);
+                    let end = start.saturating_add(usize::from(cell.col_span.max(1)));
+                    if cell.col_span > 0 && end <= n {
+                        (bounds[end] - bounds[start] - spacing).clamp(0, i64::from(i32::MAX)) as i32
+                    } else {
+                        cell.width.min(i32::MAX as u32) as i32
+                    }
+                }));
+            }
         }
         let mut owners = self.fallback_paragraph_frame_owner_widths_with_storage(storage)?;
         for (row, frames) in self
@@ -1469,7 +1556,14 @@ impl Table {
     ///   [12..16] width, [16..20] height, [20..24] z_order,
     ///   [24..32] outer_margin (i16×4), [32..36] instance_id
     pub fn update_ctrl_dimensions(&mut self) {
-        let total_width: HwpUnit = self.base_grid_column_widths().iter().sum();
+        // [hwpx-cowork] 2026-11-26 Axis: col_span==1 칸만 보는 base_grid_column_widths()는
+        // 단일 칸이 없는 열에 1800HU 폴백을 넣어 병합·엇갈린 표의 sz.width 를 망가뜨린다
+        // (mwx87qvr002b65 TBL[1]: 42001 → 29451). 한/글 방식으로 셈한 열 경계의 총폭 B[col_count] 을 쓴다.
+        let total_width: HwpUnit = self
+            .hancom_column_boundaries_hu()
+            .and_then(|bounds| bounds.last().copied())
+            .map(|w| w.clamp(0, i64::from(u32::MAX)) as HwpUnit)
+            .unwrap_or_else(|| self.base_grid_column_widths().iter().sum());
         let total_height: HwpUnit = self.get_row_heights().iter().sum();
         self.sync_ctrl_dimensions(total_width, total_height);
     }
@@ -1557,9 +1651,14 @@ impl Table {
     ///
     /// 한/글 2022 실측(개체 변수 검정 표 X4, docs/TABLE_VARIABLES_2026-11-04.md E1): HWPX 표의 높이는
     /// `Σ max(칸 높이, 내용 + 여백)` 으로 다시 계산하고 `hp:sz height` 는 쓰지 않는다(재저장 때 고쳐 적음,
-    /// 쪽에 걸친 표는 첫 쪽 조각 높이를 적는다 — 최소 높이로 쓰면 첫 조각이 넘친다). 예외: `hp:sz@protect=1`
-    /// 이면 그 높이를 지킨다(T125). HWP5 등 다른 출신은 종전대로 기록값을 쓴다.
+    /// 쪽에 걸친 표는 첫 쪽 조각 높이를 적는다). [hwpx-cowork] 크기를 보호한
+    /// 일반 격자는 고정한 칸 높이와 간격을 더한다. 다른 보호 표는 기존 기록값을 쓴다.
     pub fn declared_height_hu(&self) -> Option<HwpUnit> {
+        // [hwpx-cowork]. 표 전체의 낡은 높이와 관계없이 칸 간격을 포함한 행 합을 쓴다.
+        if let Some(rows) = self.protected_plain_grid_rows() {
+            let spacing = i64::from(self.cell_spacing) * (i64::from(self.row_count) + 1);
+            return u32::try_from(rows.map(i64::from).sum::<i64>() + spacing).ok();
+        }
         // 임시 예외: 칸 안에 떠 있는(글자처럼 아닌) 그림·도형·표가 있으면 엔진이 그 앵커 빈 줄을 한 줄 더
         // 쌓아 칸을 한/글보다 크게 잰다(검정 picture '표 칸 안 자리차지 그림 뒤 한 줄 더', X2 — r5/flow 과제).
         // 그 결함을 지금은 기록 높이가 가리고 있어(회귀 W-0d0f2673e4f3 등 재저장본 칸 그림 표 +14px) 이런 표는
@@ -1611,13 +1710,20 @@ impl Table {
         &self,
         storage: &S,
     ) -> Result<HwpUnit, S::Error> {
+        // [hwpx-cowork] 2026-11-26 Axis: HWPX 표의 흐름 폭은 한/글 방식으로 셈한 열 경계의 B[col_count] 다.
+        // 완결된 일반 격자에서는 기존 closed_cell_grid_width_hu 와 같고, 병합·모순·간격 표에서도 일치한다.
+        if self.common.hwpx_size_rule {
+            if let Some(bounds) = self.hancom_column_boundaries_hu_with_storage(storage)? {
+                if let Some(&total) = bounds.last() {
+                    return Ok(total.clamp(0, i64::from(u32::MAX)) as HwpUnit);
+                }
+            }
+            return Ok(self.layout_width_hu());
+        }
         // [hwpx-cowork] 한/글 2022는 완결된 HWPX 표의 줄 점유에도 셀 안 여백과
         // 최소 내용 폭을 적용한다. 행 구획이 열려 있으면 기존 HWPX 행 합을 쓴다.
         if let Some(width) = self.closed_cell_grid_width_hu_with_storage(storage)? {
             return Ok(width);
-        }
-        if self.common.hwpx_size_rule {
-            return Ok(self.layout_width_hu());
         }
         if self.common.width > 0 {
             return Ok(self.common.width);
@@ -2104,33 +2210,22 @@ impl Table {
 
         // 새 셀 생성: 병합 셀에 의해 커버되지 않는 행에만
         // 삽입 지점 오른쪽 열의 셀을 템플릿으로 우선 사용, 없으면 왼쪽, 그래도 없으면 아무 셀
+        // [hwpx-cowork] 2,002쪽 표의 열 삽입도 행마다 표 전체를 검색하지 않는다. 같은 순위의
+        // 후보 중 원본 순서상 첫 칸을 택하므로 병합·비정렬 원본의 서식 상속 순서도 보존한다.
+        let mut templates = vec![None; usize::from(self.row_count)];
+        for (i, cell) in self.cells.iter().enumerate().filter(|(_, c)| c.row_span == 1) {
+            let Some(slot) = templates.get_mut(usize::from(cell.row)) else { continue };
+            let rank = if cell.col == target_col.saturating_add(1) { 0 }
+                else if target_col.checked_sub(1) == Some(cell.col) { 1 }
+                else { 2 };
+            if slot.is_none_or(|(best, _)| rank < best) {
+                *slot = Some((rank, i));
+            }
+        }
         for r in 0..self.row_count {
             if !covered_rows[r as usize] {
                 let height = row_heights[r as usize];
-                let template = self
-                    .cells
-                    .iter()
-                    .find(|cell| {
-                        cell.row == r
-                            && cell.row_span == 1
-                            && cell.col == target_col.saturating_add(1)
-                    })
-                    .or_else(|| {
-                        if target_col > 0 {
-                            self.cells.iter().find(|cell| {
-                                cell.row == r && cell.row_span == 1 && cell.col == target_col - 1
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .or_else(|| {
-                        self.cells
-                            .iter()
-                            .find(|cell| cell.row == r && cell.row_span == 1)
-                    })
-                    // 행 r 이 전부 병합 셀이면 위 탐색이 모두 실패한다. 서식 0 짜리 셀을
-                    // 만드느니 표의 아무 셀이나 템플릿으로 쓴다 (주석의 "아무 셀").
+                let template = templates[usize::from(r)].map(|(_, i)| &self.cells[i])
                     .or_else(|| self.cells.first());
                 let new_cell = if let Some(tpl) = template {
                     let cell = Cell::new_from_template(target_col, r, new_col_width, height, tpl);

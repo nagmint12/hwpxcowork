@@ -543,7 +543,7 @@ pub(in crate::renderer::typeset) fn stored_body_reset_fragment_matches_current_f
                         !common.treat_as_char
                             && common.flow_with_text
                             && common.vert_rel_to == VertRelTo::Para
-                            && common.vert_align == VertAlign::Top
+                            && common.layout_vert_align() == VertAlign::Top
                             && common.text_wrap == TextWrap::TopAndBottom
                             && top >= previous_bottom
                             && end <= page.body_height

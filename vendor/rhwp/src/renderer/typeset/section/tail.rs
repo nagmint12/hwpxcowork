@@ -4,8 +4,30 @@ use crate::renderer::typeset::{
     hwpunit_to_px, is_para_topbottom_float, is_synthetic_line_seg, para_has_visible_text,
     paragraph_saved_visible_bounds, paragraph_saved_vpos_reset_starts_new_page_after,
     stored_vpos_rewinds, ColumnBreakType, Control, PageItem, Paragraph, ResolvedStyleSet,
-    TypesetEngine, TypesetState,
+    TypesetEngine, TypesetState, LADDER_FIT_EPSILON_PX,
 };
+
+// [hwpx-cowork] 한/글 2022에서는 빈 문단도 실제 줄 상자를 차지한다.
+// 다음 쪽으로 간 문단의 앞 간격까지 현재 쪽에 들일 필요는 없다.
+fn stored_empty_line_fits_current_page(st: &TypesetState, para: &Paragraph, dpi: f64) -> bool {
+    if !st.profile.hwpx_stored_layout() || st.col_count != 1 || st.wrap_around_cs >= 0
+        || !para.text.is_empty() || !para.controls.is_empty()
+    {
+        return false;
+    }
+    let [line] = para.line_segs.as_slice() else {
+        return false;
+    };
+    if is_synthetic_line_seg(line) || line.line_height <= 0 {
+        return false;
+    }
+    let origin = st.vpos_page_base.unwrap_or(0);
+    let top = st.vpos_col_anchor + hwpunit_to_px(line.vertical_pos.saturating_sub(origin), dpi);
+    let bottom = top + hwpunit_to_px(line.line_height, dpi);
+    (top - st.current_height).abs() <= LADDER_FIT_EPSILON_PX
+        && bottom <= st.available_height() + LADDER_FIT_EPSILON_PX
+}
+
 impl TypesetEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn absorb_section_tail(
@@ -143,7 +165,9 @@ impl TypesetEngine {
         // 빈 줄 뒤 첫 본문이 소유한 경계만 확인한다. 현재 빈 문단이
         // 이미 페이지 하단 vpos 를 가지고 있고, 뒤쪽 저장 flow 가 reset 을 명확히 보일 때만
         // 0-높이로 흡수한다.
+        let empty_line_fits = stored_empty_line_fits_current_page(st, para, self.dpi);
         let empty_tail_bridge_to_reset = !next_will_vpos_reset
+            && !empty_line_fits
             && !st.current_items.is_empty()
             && !st
                 .current_items
@@ -154,26 +178,18 @@ impl TypesetEngine {
             && para.line_segs.first().is_some_and(|seg| {
                 let body_h_hu =
                     crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
-                seg.vertical_pos > body_h_hu * 70 / 100
+                !is_synthetic_line_seg(seg) && seg.vertical_pos > body_h_hu * 70 / 100
             })
             && {
                 let mut idx = para_idx + 1;
                 let mut prev = para;
                 let mut found = false;
-                let mut empty_advance_hu: i32 = para
-                    .line_segs
-                    .iter()
-                    .map(|line| line.line_height.saturating_add(line.line_spacing))
-                    .sum();
+                // [hwpx-cowork] 2026-11-28 단 K9c: 빈 줄 전진 = 줄 기록의 전진 합(물리 줄마다 한 번).
+                let mut empty_advance_hu: i32 = crate::renderer::typeset::line_advance::rows_advance_hu(&para.line_segs);
                 while let Some(next_para) = paragraphs.get(idx) {
                     if next_para.text.is_empty() && next_para.controls.is_empty() {
-                        empty_advance_hu = empty_advance_hu.saturating_add(
-                            next_para
-                                .line_segs
-                                .iter()
-                                .map(|line| line.line_height.saturating_add(line.line_spacing))
-                                .sum(),
-                        );
+                        empty_advance_hu = empty_advance_hu
+                            .saturating_add(crate::renderer::typeset::line_advance::rows_advance_hu(&next_para.line_segs));
                         prev = next_para;
                         idx += 1;
                         continue;
@@ -283,6 +299,9 @@ impl TypesetEngine {
             //  잘못 skip 되어 표 누락).
             let is_empty_no_ctrl = para.text.is_empty() && para.controls.is_empty();
             if is_empty_no_ctrl {
+                if empty_line_fits {
+                    return Ok(false);
+                }
                 // 페이지 하단 vpos 를 가진 빈 문단이 다음 vpos=0 본문을 잇는 경우.
                 // fit 가능으로 emit 하더라도 뒤쪽 overflow 방어에서 빈 문단 단독 페이지로
                 // 이동할 수 있으므로, fit 판정 전에 0-높이로 흡수한다.
@@ -311,15 +330,9 @@ impl TypesetEngine {
                 //   (#1643 rhwp_pNone).
                 //
                 // 1) height fit: 합산 current_height 기준 (종전 #1648 판정).
-                let empty_h_px = para
-                    .line_segs
-                    .first()
-                    .map(|s| {
-                        hwpunit_to_px(
-                            (s.line_height.saturating_add(s.line_spacing)) as i32,
-                            self.dpi,
-                        )
-                    })
+                // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+                let empty_h_px = crate::renderer::typeset::line_advance::first_line_advance_hu(&para.line_segs)
+                    .map(|advance| hwpunit_to_px(advance, self.dpi))
                     .unwrap_or(0.0);
                 let height_fits = empty_h_px <= st.available_height() - st.current_height;
 
@@ -433,15 +446,9 @@ impl TypesetEngine {
                 para.line_segs.iter().any(|seg| !is_synthetic_line_seg(seg));
             if next_force_break && is_curr_empty && empty_tail_placement_is_stored {
                 // empty paragraph 의 예상 height = first line_seg 의 lh + ls
-                let empty_h_px = para
-                    .line_segs
-                    .first()
-                    .map(|s| {
-                        hwpunit_to_px(
-                            (s.line_height.saturating_add(s.line_spacing)) as i32,
-                            self.dpi,
-                        )
-                    })
+                // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+                let empty_h_px = crate::renderer::typeset::line_advance::first_line_advance_hu(&para.line_segs)
+                    .map(|advance| hwpunit_to_px(advance, self.dpi))
                     .unwrap_or(0.0);
                 let avail = st.available_height() - st.current_height;
                 if empty_h_px > avail {
@@ -499,15 +506,9 @@ impl TypesetEngine {
             && !force_page_break
             && !para_style_break;
         if is_trailing_empty {
-            let empty_h_px = para
-                .line_segs
-                .first()
-                .map(|s| {
-                    hwpunit_to_px(
-                        (s.line_height.saturating_add(s.line_spacing)) as i32,
-                        self.dpi,
-                    )
-                })
+            // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+            let empty_h_px = crate::renderer::typeset::line_advance::first_line_advance_hu(&para.line_segs)
+                .map(|advance| hwpunit_to_px(advance, self.dpi))
                 .unwrap_or(0.0);
             let avail = st.available_height() - st.current_height;
             if empty_h_px > avail {

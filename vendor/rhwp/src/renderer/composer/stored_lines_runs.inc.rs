@@ -183,8 +183,33 @@ fn try_compose_lines<S: crate::storage::Storage>(
         // 강제 줄넘김(\n) + TAC 표 문단 처리 (Task #19/Task #20)
         // 아래 범위와 take/skip은 문자 인덱스다. UTF-8 바이트 위치를 쓰면
         // 한글 제목 뒤 개행이 줄 끝을 넘어 표 줄까지 제목에 합쳐진다.
+        // [hwpx-cowork] 2026-11-24 이 병합 분기는 **같은 저장 줄 안에서** `\n` 뒤에 TAC 표가
+        // 이어지는 HWP5 형식(`제목\n<표>`, Task #20) 전용이다. 표가 이미 앞 줄(또는 `\n` 앞)에 있고
+        // 뒤 줄에 `주1: ...\n` 처럼 강제 개행이 끝나는 문단에서는 표 뒤 글줄을 앞의 표 줄로 합쳐
+        // 뒤 줄을 비워 버렸다(한/글 2022 실측: `<table>\n주1:...\n` 은 3줄 1:1 구성).
         let newline_pos = line_text.chars().position(|ch| ch == '\n');
-        if let (true, Some(nl_pos)) = (has_tac, newline_pos) {
+        let tac_table_after_newline = match (has_tac, newline_pos) {
+            (true, Some(nl_pos)) => {
+                if para.char_offsets.is_empty() {
+                    true
+                } else {
+                    let nl_utf16 = para
+                        .char_offsets
+                        .get(text_start + nl_pos)
+                        .copied()
+                        .unwrap_or(utf16_start);
+                    let ctrl_utf16 = para.control_utf16_positions_with_storage(storage)?;
+                    para.controls.iter().enumerate().any(|(ci, c)| {
+                        matches!(c, crate::model::control::Control::Table(t) if t.common.treat_as_char)
+                            && ctrl_utf16
+                                .get(ci)
+                                .is_some_and(|&pos| pos > nl_utf16 && pos < utf16_end)
+                    })
+                }
+            }
+            _ => false,
+        };
+        if let (true, Some(nl_pos)) = (tac_table_after_newline, newline_pos) {
             let pre_text = storage.chars(line_text.chars().take(nl_pos))?;
             let pre_end = text_start + nl_pos;
             let post_start = text_start + nl_pos + 1;

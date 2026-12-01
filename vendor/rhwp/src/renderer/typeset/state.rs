@@ -93,7 +93,7 @@ impl TypesetState {
             profile: self.data.profile,
             col_count: self.data.col_count,
             current_items: &self.data.current_items,
-            current_footnote_height: self.data.current_footnote_height,
+            current_footnote_height: self.note_share_px(), // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`).
             current_height: self.data.current_height,
         }
     }
@@ -330,8 +330,21 @@ impl TypesetState {
     }
 
     /// 기존 배타 영역을 소비한 뒤 그 시점의 가용 단 너비를 반환한다.
-    pub(super) fn prepare_table_paragraph_column(&mut self) -> f64 {
+    pub(super) fn prepare_table_paragraph_column(&mut self, para_index: usize) -> f64 {
+        let before = self.data.current_height;
         self.apply_visible_float_exclusions(0.0, None);
+        // [hwpx-cowork] 2026-11-26 R8fix: 줄 고리 계획이 놓은 앞 문단 자리차지 표의 띠(`register_planned_own_table`)가 이 문단의 앵커
+        // 줄을 띠 아래로 밀었으면 그 시작을 배치에도 넘긴다 — 쪽·종이 띠와 같은 계약(`page_band_flow_starts`, 그리기가
+        //
+        // 앵커 줄 63280, 표 B 다음 쪽 0).
+        let after = self.data.current_height;
+        if after > before + 0.5
+            && self.data.visible_float_exclusions.iter().any(|zone| {
+                (zone.bottom - after).abs() <= 0.5 && self.data.inline_flow_plans.contains_key(&zone.para_index)
+            })
+        {
+            self.data.page_band_flow_starts.insert(para_index, after);
+        }
         self.data
             .layout
             .column_areas
@@ -721,6 +734,8 @@ impl TypesetState {
             para_index: para_idx,
             control_index: ctrl_idx,
         });
+        // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.overlap.table_lane
+        self.trace_fallback(para_idx, "object.overlap.table_lane");
         lanes.place(Some(ctrl_idx), x_start, x_end, raw_top, reserved_height);
         self.data.current_height = self.data.current_height.max(lanes.max_bottom());
     }
@@ -869,7 +884,7 @@ impl TypesetState {
             current_height: self.data.current_height,
             body_height: self.base_available_height(),
             current_zone_y_offset: self.data.current_zone_y_offset,
-            current_footnote_height: self.data.current_footnote_height,
+            current_footnote_height: self.note_share_px(), // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`).
             painted_footnote_area_reserved: self.data.current_footnote_body_bottom_reserved,
         }
     }
@@ -1131,6 +1146,7 @@ impl TypesetState {
         self.data.current_height += advance;
         self.data.flow_underrun += (total_height - advance).max(0.0);
         self.data.vpos_prev_flow_trim_px = 0.0;
+        self.data.vpos_pending_flow_trim_px = 0.0;
         if let Some(v) = body_bottom_vpos {
             self.data.prev_body_bottom_vpos = Some(v);
         }
@@ -1169,6 +1185,7 @@ impl TypesetState {
         )?;
         self.data.vpos_prev_trimmed_sb_px = 0.0;
         self.data.vpos_prev_flow_trim_px = 0.0;
+        self.data.vpos_pending_flow_trim_px = 0.0;
         self.data.current_height += total_height;
         let _: () = if let Some(v) = body_bottom_vpos {
             self.data.prev_body_bottom_vpos = Some(v);
@@ -1215,6 +1232,29 @@ impl TypesetState {
         Ok(())
     }
 
+    /// [hwpx-cowork] 2026-11-27 줄 조각: 앞 통 문단이 흐름에서 트림해 둔 꼬리(`vpos_prev_flow_trim_px` — 다음 문단 시작의 스냅이
+    /// 되돌리는 몫)를, 다음 문단이 계획 길에서 그 몫을 진행 y 에 이미 되돌렸을 때 비운다(두 번 되돌리지 않게).
+    pub(super) fn consume_prev_flow_trim(&mut self) {
+        self.data.vpos_prev_flow_trim_px = 0.0;
+        self.data.vpos_pending_flow_trim_px = 0.0;
+    }
+
+    /// [hwpx-cowork] 2026-11-29 K9d: 저장 기준이 있는 vpos 스냅이 흐름을 한/글 저장 진행 y 로 맞췄거나, 이 문단이 통 문단 바로 뒤가
+    /// 아니어서 앞 꼬리 트림이 이 문단의 진행 y 와 이어지지 않을 때 — 되돌릴 몫이 없다(`vpos_pending_flow_trim_px`).
+    pub(in crate::renderer::typeset) fn settle_pending_flow_trim(&mut self) {
+        self.data.vpos_pending_flow_trim_px = 0.0;
+    }
+
+    /// [hwpx-cowork] 2026-11-29 K9d: 이 문단의 들머리 스냅이 저장 기준으로 셌다(`vpos_snap_witnessed_para`).
+    pub(in crate::renderer::typeset) fn record_vpos_snap_witness(&mut self, para_idx: usize) {
+        self.data.vpos_snap_witnessed_para = Some(para_idx);
+    }
+
+    /// [hwpx-cowork] 2026-11-29 K9d: 이 문단의 시작은 증언이 없다(앞이 표·개체 문단이거나 앞 문단도 증언이 없음).
+    pub(in crate::renderer::typeset) fn clear_vpos_snap_witness(&mut self) {
+        self.data.vpos_snap_witnessed_para = None;
+    }
+
     /// 일반 전체/빈 구성 결과 경로에서 계산한 trim, 높이, underrun, 저장 하단을 순서대로 반영한다.
     pub(super) fn apply_full_paragraph_flow(
         &mut self,
@@ -1225,6 +1265,8 @@ impl TypesetState {
     ) {
         self.data.vpos_prev_trimmed_sb_px = trimmed_spacing_before;
         self.data.vpos_prev_flow_trim_px = (total_height - advance).max(0.0);
+        // [hwpx-cowork] 2026-11-29 K9d: 되돌릴 꼬리 트림의 합 — 계획 길 진행 y 가 읽음.
+        self.data.vpos_pending_flow_trim_px += (total_height - advance).max(0.0);
         self.data.current_height += advance;
         self.data.flow_underrun += (total_height - advance).max(0.0);
         if let Some(v) = body_bottom_vpos {
@@ -1268,6 +1310,7 @@ impl TypesetState {
         storage.push(&mut self.data.current_items, fragment.item)?;
         self.data.vpos_prev_trimmed_sb_px = 0.0;
         self.data.vpos_prev_flow_trim_px = 0.0;
+        self.data.vpos_pending_flow_trim_px = 0.0;
         self.data.current_height += fragment.height;
 
         Ok(())
@@ -1311,7 +1354,8 @@ impl TypesetState {
         let _: () = if self.data.current_column + 1 < self.data.col_count
             && self.data.deferred_column_shapes.is_empty()
         {
-            self.flush_column_with_storage(storage)?;
+            // [hwpx-cowork] 2026-11-28 K5p 권고 2): 단 마감 `close_column`.
+            self.close_column_with_storage(storage)?;
             self.data.current_column += 1;
             self.data.current_height = 0.0;
             self.activate_next_column_stored_frames_with_storage(storage)?;
@@ -1332,7 +1376,7 @@ impl TypesetState {
             has_items: !self.data.current_items.is_empty(),
             vpos_ladder_dirty: self.data.vpos_ladder_dirty,
             stored_vpos_base: self.data.vpos_page_base,
-            current_footnote_height: self.data.current_footnote_height,
+            current_footnote_height: self.note_share_px(), // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`).
             footnote_separator_overhead: self.data.footnote_separator_overhead,
             footnote_between_notes_margin: self.data.footnote_between_notes_margin,
             current_zone_y_offset: self.data.current_zone_y_offset,
@@ -1389,9 +1433,17 @@ impl TypesetState {
             page_width: self.data.layout.page_width,
             page_height: self.data.layout.page_height,
             start,
-            exclusions: preceding.then_some(&self.data.side_wrap_exclusions),
+            exclusions: preceding.then_some(&self.data.placement_list),
             visible_float_exclusions: preceding.then_some(&self.data.visible_float_exclusions),
+            page_bands: preceding.then_some(&self.data.page_anchored_bands),
             reflow_stored_text: false,
+            line_grid: 0,
+            stored_float_host: false,
+            left_behind: Vec::new(),
+            empty_anchor_host: false,
+            host_text_only: false,
+            // [hwpx-cowork] 2026-11-30 K9e (A)·개체: 들어감 검사 한계 늘림 몫의 원료(쪽 배치의 꼬리말 영역 — `object_limit_extension_px`).
+            footer_area_height: self.data.layout.footer_area.height,
         }
     }
 
@@ -1447,27 +1499,98 @@ impl TypesetState {
     }
 
     /// fit을 통과한 동일 plan을 배치 metadata와 높이에 함께 반영한다.
-    pub(super) fn commit_inline_flow(&mut self, para_index: usize, plan: InlineFlowPlan) {
-        match self.commit_inline_flow_with_storage(para_index, plan, &crate::storage::Unbounded) {
+    pub(super) fn commit_inline_flow(&mut self, para_index: usize, para: &Paragraph, plan: InlineFlowPlan) {
+        match self.commit_inline_flow_with_storage(para_index, para, plan, &crate::storage::Unbounded) {
             Ok(value) => value,
             Err(never) => match never {},
         }
     }
 
+    /// [hwpx-cowork] 2026-11-27 개체(되감기): 문단을 다음 단으로 되감을 때 회수하지 않는 자기 개체(본문 제한을 끈 개체)는
+    /// 떠나는 단에 그 자리(계획이 겹침 피하기로 정한 차지 상자)로 남는다 — 쪽 배치 목록에 끼우고 그리기 항목을 내며, 뒤에서 다시
+    /// 놓지 않게 표시한다(순차 고리의 도형 길도 같은 표시를 읽는다 — `has_spilled_page_tail_float`). 표는 순차 고리 표 항목과 같은
+    /// 배치 기록(`paragraph_float_placements` — 흐름을 쓰지 않는 배제)으로 그린다.
+    pub(super) fn leave_object_on_leaving_column<S: crate::storage::Storage>(
+        &mut self,
+        para_index: usize,
+        control_index: usize,
+        common: &crate::model::shape::CommonObjAttr,
+        occupied: crate::renderer::layout_frame::FrameExclusion,
+        table: Option<&crate::model::table::Table>,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        let dpi = self.data.layout.dpi;
+        let column_y = self.inline_flow_column().y;
+        let top = crate::renderer::hwpunit_to_px(occupied.vertical.start, dpi) - column_y;
+        let bottom = crate::renderer::hwpunit_to_px(occupied.vertical.end, dpi) - column_y;
+        self.data.placement_list.place_with_storage(
+            para_index,
+            control_index,
+            common,
+            occupied,
+            false,
+            false,
+            storage,
+        )?;
+        let item = match table {
+            Some(table) => {
+                // 표는 순차 고리의 표 항목과 같은 기록 — 차지 상자 위 + 위 바깥 여백이 표 상자 위(단 상대 px).
+                self.record_paragraph_float_placement(
+                    (para_index, control_index),
+                    crate::renderer::float_placement::ParagraphFloatPlacement {
+                        flow: crate::renderer::float_placement::ParagraphFloatFlow::Exclusion,
+                        anchor_y: top,
+                        stored_host_origin: None,
+                        stored_successor_line_origin: None,
+                        table_left: None,
+                        table_top: top
+                            + crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_top), dpi),
+                        occupied_bottom: bottom,
+                    },
+                );
+                PageItem::Table {
+                    para_index,
+                    control_index,
+                }
+            }
+            None => PageItem::Shape {
+                para_index,
+                control_index,
+            },
+        };
+        storage.push(&mut self.data.current_items, item)?;
+        self.data
+            .page_tail_spilled_floats
+            .insert((para_index, control_index));
+        Ok(())
+    }
+
     pub(super) fn commit_inline_flow_with_storage<S: crate::storage::Storage>(
         &mut self,
         para_index: usize,
+        para: &Paragraph,
         plan: InlineFlowPlan,
         storage: &S,
     ) -> Result<(), S::Error> {
         for item in &plan.floating_shapes {
             if let Some(exclusion) = &item.exclusion {
                 let exclusion = crate::storage::try_clone(exclusion, storage)?;
-                storage.insert_tree_map(
-                    &mut self.data.side_wrap_exclusions,
-                    (para_index, item.control),
-                    exclusion,
-                )?;
+                // [hwpx-cowork] R4A: 계획이 확정한 도형의 자리를 쪽 배치 목록에 끼운다(겹침 피하기는 계획 밖 — 기존 자리).
+                if let Some(common) = para
+                    .controls
+                    .get(item.control)
+                    .and_then(crate::renderer::page_placement_list::control_common)
+                {
+                    self.data.placement_list.place_with_storage(
+                        para_index,
+                        item.control,
+                        common,
+                        exclusion,
+                        false,
+                        false,
+                        storage,
+                    )?;
+                }
             }
             storage.insert_map(
                 &mut self.data.paragraph_float_placements,
@@ -1494,8 +1617,43 @@ impl TypesetState {
         Ok(())
     }
 
+    /// [hwpx-cowork] 2026-12-01 K9e 줄 범위: 줄 고리가 두 단에 나눈 계획의 이 단 몫을 확정한다 — 쪽 항목은 줄 범위
+    /// (`PartialParagraph`), 계획은 이 단 기록(`inline_flow_plans` — 그리기가 `line_range` 의 줄만 그림), 흐름은 그 몫의 끝.
+    /// 글 계획만(개체·도형 없는 계획 — 부르는 쪽이 가름).
+    pub(super) fn commit_inline_flow_rows_with_storage<S: crate::storage::Storage>(
+        &mut self,
+        para_index: usize,
+        _para: &Paragraph,
+        plan: InlineFlowPlan,
+        start_line: usize,
+        end_line: usize,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        storage.push(
+            &mut self.data.current_items,
+            PageItem::PartialParagraph { para_index, start_line, end_line },
+        )?;
+        self.data.current_height = plan.end;
+        self.data.inline_box_flow_bottom = self.data.inline_box_flow_bottom.max(plan.end);
+        storage.insert_map(&mut self.data.inline_flow_plans, para_index, plan)?;
+        self.data.vpos_ladder_dirty = true;
+        Ok(())
+    }
+
+    /// [hwpx-cowork] 2026-11-28 줄 조각 K9d sk20: 계획 확정 뒤 흐름을 계획 시작으로 되돌리고 수용한 문단의 흐름 전진(단 `accepted_paragraph_flow`)
+    /// 으로 다시 나아간다 — 옛 문단 흐름과 같은 `apply_full_paragraph_flow`(간격 트림 몫을 다음 들머리 스냅이 되돌림).
+    pub(super) fn settle_inline_flow_advance(&mut self, start: f64, flow: super::paragraph::AcceptedFlow) {
+        self.data.current_height = start;
+        self.apply_full_paragraph_flow(
+            flow.advance,
+            flow.total_height,
+            flow.trimmed_spacing_before,
+            flow.body_bottom_vpos,
+        );
+    }
+
     /// Preserve host-only rows; the table item owns the object and flow advance.
-    pub(super) fn record_square_host_flow(&mut self, para_index: usize, plan: InlineFlowPlan) {
+    pub(super) fn record_square_host_flow(&mut self, para_index: usize, para: &Paragraph, plan: InlineFlowPlan) {
         if let (Some(control), Some(mut exclusion)) =
             (plan.square_host_control, plan.square_host_exclusion.clone())
         {
@@ -1506,9 +1664,25 @@ impl TypesetState {
             exclusion.horizontal.end += dx;
             exclusion.vertical.start += dy;
             exclusion.vertical.end += dy;
-            self.data
-                .side_wrap_exclusions
-                .insert((para_index, control), exclusion);
+            // [hwpx-cowork] R4A: 쪽 배치 목록에 끼운다(저장 증언으로 확정한 자리 — 겹침 피하기 없음).
+            if let Some(common) = para
+                .controls
+                .get(control)
+                .and_then(crate::renderer::page_placement_list::control_common)
+            {
+                match self.data.placement_list.place_with_storage(
+                    para_index,
+                    control,
+                    common,
+                    exclusion,
+                    false,
+                    false,
+                    &crate::storage::Unbounded,
+                ) {
+                    Ok(_) => {}
+                    Err(never) => match never {},
+                }
+            }
         }
         if let Some(placement) = plan.square_host_placement {
             if let Some(control) = plan.square_host_control {
@@ -1571,7 +1745,7 @@ impl TypesetState {
                         self.data.current_height,
                         fit_height,
                         self.base_available_height(),
-                        self.data.current_footnote_height,
+                        self.note_share_px(),
                     )
                 })
                 .unwrap_or(0.0)
@@ -1587,14 +1761,41 @@ pub(super) mod finalize;
 mod footnote_frames;
 mod mixed_host_line;
 mod notes;
+mod object_queue;
+mod object_records;
+pub(super) use notes::ColumnNoteFit;
+pub(super) use notes::note_list_accepts;
 mod paragraph_fragment;
 mod stored_tac;
 mod transition;
 mod whole_float_successor;
+//
+pub(super) use data::{PageBandRecord, PageBandVerdict, ReflowSnapshotPages};
 
-#[derive(Clone)]
 pub(super) struct TypesetState {
     data: Revised<data::StateView>,
+    // [hwpx-cowork] 한 단의 실제 표 조각 하나 진입에서 준비한 표 상태를 그 편집 작업에만 넘긴다.
+    pub(super) table_start: TableStart,
+}
+
+#[derive(Default)]
+pub(super) enum TableStart {
+    #[default]
+    None,
+    Requested(usize, usize),
+    // [hwpx-cowork] 마지막 표 조각과 뒤 본문을 같은 한/글 단에서 잇는 로컬 구역 입력.
+    Resume(usize, usize, Vec<usize>, Option<f64>),
+    // [hwpx-cowork] 체크포인트는 작업자 사이에 공유되지만, 준비된 LayoutEngine은
+    // 원래 작업 한 곳에서 꺼내 소유한다. into_inner로 옮기므로 조각 루프에 잠금은 없다.
+    Prepared(Box<std::sync::Mutex<super::BlockTableContinuationContext>>),
+}
+
+impl Clone for TypesetState {
+    fn clone(&self) -> Self {
+        // [hwpx-cowork] 사본은 배치 기록·커서를 소유한다. 한 번만 받는 작업 요청은
+        // 실제 단이 소유해야 되감기 사본이나 가상 맞춤 검사가 표 작업을 가로채지 않는다.
+        Self { data: self.data.clone(), table_start: TableStart::None }
+    }
 }
 
 impl std::ops::Deref for TypesetState {

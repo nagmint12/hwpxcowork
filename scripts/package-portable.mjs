@@ -23,7 +23,6 @@ import { removeFile } from '../server/fs-safe.js';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionBundle } from './rhwp-original-font-policy.mjs';
 import { inspectPublicBytes, publicOnboardingText } from './public-export-safety.mjs';
-import { buildStudioEmbed } from './build-studio-embed.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoots = new Map();
@@ -54,15 +53,15 @@ const WORKER_DEPENDENCIES = ['@modelcontextprotocol/sdk', 'zod'];   // Claude AP
 const SERVER_TREES = ['server', 'engine', 'web', 'studio/dist', 'cli'];   // 2026-11-17 두레이 확장(extensions/drive-bridge)은 두레이 API 방식으로 바꾸며 뺐다
 const SERVER_FILES = [
   // 웹 설명서(/manual.md·/manual-resources)·실행기 ZIP 이 읽는 안내
-  'docs/DEPLOYMENT_AND_AI_GUIDE.md', 'docs/AGENT_SETUP.md', 'docs/MCP_EVENTS_GUIDE.md', 'docs/CHATGPT_WORK_FILES.md', 'docs/AUTOMATIC_AI_GUIDE.md', 'docs/MULTI_AGENT_ORCHESTRATION.md',
+  'docs/DEPLOYMENT_AND_AI_GUIDE.md', 'docs/AGENT_SETUP.md', 'docs/MCP_EVENTS_GUIDE.md', 'docs/CHATGPT_WORK_FILES.md', 'docs/AUTOMATIC_AI_GUIDE.md',
   // 표준서식 작성 지침(get_writing_guide) — 기관 이름은 묶을 때 지운다(TEXT_TRANSFORMS)
   'skill/hwpx-standard-report/reference/AI_작성지침.md', 'skill/hwpx-standard-report/reference/서식명세.md',
   'deploy/Caddyfile.example',
   'scripts/ai-debug.mjs',
-  // 웹에서 내려 주는 개인 실행기 ZIP·연결 점검·임시 터널·한글 클립보드 도우미·Claude Code 채널 준비
-  'scripts/ai-worker.mjs', 'scripts/orchestration-worker.mjs', 'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/setup-user.bat', 'scripts/setup-user.ps1', 'scripts/run-settings.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs', 'scripts/native-clipboard.py',
+  // 웹에서 내려 주는 개인 실행기 ZIP·연결 점검·임시 터널·Claude Code 채널 준비
+  'scripts/ai-worker.mjs', 'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/setup-user.bat', 'scripts/setup-user.ps1', 'scripts/run-settings.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs',
   // agent/CLAUDE.md = 새 MCP 연결(기본 — 2026-11-17)의 채널 에이전트 지침, agent/v1/CLAUDE.md = 예전 연결(setup-agent.mjs --v1)의 지침 — 없으면 --v1 로 준비할 때 지침을 쓰지 못한다
-  'agent/CLAUDE.md', 'agent/v1/CLAUDE.md', 'agent/.claude/settings.json', 'agent/.claude/ai-debug-hook.mjs', 'agent/guides/figure-files.md', 'agent/guides/orchestration.md', 'agent/guides/change-requests.md',
+  'agent/CLAUDE.md', 'agent/v1/CLAUDE.md', 'agent/.claude/settings.json', 'agent/.claude/ai-debug-hook.mjs', 'agent/guides/figure-files.md', 'agent/guides/change-requests.md',
   // 편집기 엔진(서버 차례 새로 고침 + /vendor/rhwp-core)과 편집기 연결 모듈(/vendor/rhwp-editor)
   'vendor/rhwp/pkg/rhwp.js', 'vendor/rhwp/pkg/rhwp_bg.wasm', 'vendor/rhwp/pkg/cowork-engine.json',
   'vendor/rhwp/npm/editor/index.js', 'vendor/rhwp/npm/editor/transport.js', 'vendor/rhwp/npm/editor/document-agent-contract.js', 'vendor/rhwp/npm/editor/package.json',
@@ -70,12 +69,39 @@ const SERVER_FILES = [
   // 관리자 MCP(server/admin-mcp.js)가 불러오는 실험 게이트웨이 — 없으면 서버가 시작하지 못한다(2026-11-10 개인용 앱 묶음을 풀어 켜 보다 발견: 11-05 에 생긴 import 가 목록에 없었다)
   'experiments/mcp-lab/gateway.mjs', 'experiments/mcp-lab/instructions.mjs', 'experiments/mcp-lab/metrics.mjs', 'experiments/mcp-lab/local-files.mjs',
   'experiments/mcp-lab/figures.mjs', 'experiments/mcp-lab/formatting.mjs',
+  // DOCX·PPTX·PDF(GenOffice) 연결 모듈 — server/office.js 가 불러온다(2026-11-30, 없으면 서버가 시작하지 못한다).
+  // GenOffice CLI 번들(vendor/genoffice)은 묶지 않으므로 묶음판에서는 office 기능이 꺼진 채다(config.office.enabled 여도 genofficeAvailable false)
+  'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/ai-tools.mjs',
+  // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
+  'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
 ];
+// [hwpx-cowork] 2026-12-02 --with-office: office 문서 기능(DOCX·PPTX·XLSX·PDF·MD·HTML)을 켤 수 있게 GenOffice 번들도 싣는다(Windows 앱).
+// GenOffice(Apache-2.0, vendor/genoffice — 상용 라이선스 ee/ 는 싣지 않음)의 번들 CLI·Excel 보조 실행 파일, 우리 연결부의 앱 메인 묶음·편집기 화면 빌드.
+const OFFICE_TREES = ['integrations/genoffice/electron-host/dist', 'integrations/genoffice/web-docs/dist',
+  ...['html', 'markdown', 'pdf', 'sheets', 'slides'].map((app) => `integrations/genoffice/web-apps/${app}/dist`)];
+const OFFICE_FILES = ['vendor/genoffice/apps/sheets/native/xlsx-engine/target/release/xlsx-sidecar.exe',
+  'integrations/genoffice/electron-host/host-process.cjs', 'integrations/genoffice/electron-host/electron.cjs'];
+// GenOffice CLI 는 GenOffice 앱의 'packaged' 꼴(<묶음>/cli/genoffice.cjs·cli/node_modules·wasm/pdfium.wasm)이라야 jsdom·pdfium 을 찾는다
+// → vendor/genoffice-cli/ 에 그 꼴로 옮겨 싣는다(integrations/genoffice/runtime.mjs genofficeCli). [원본, 묶음 안 자리] — 끝이 / 면 폴더
+const OFFICE_CLI_LAYOUT = [
+  ['vendor/genoffice/packages/cli/dist/genoffice.cjs', 'vendor/genoffice-cli/cli/genoffice.cjs'],
+  ['vendor/genoffice/packages/cli/dist/node_modules/', 'vendor/genoffice-cli/cli/node_modules/'],
+  ['vendor/genoffice/skills/genoffice/SKILL.md', 'vendor/genoffice-cli/cli/skills/genoffice/SKILL.md'],
+  ['vendor/genoffice/node_modules/@embedpdf/pdfium/dist/pdfium.wasm', 'vendor/genoffice-cli/wasm/pdfium.wasm'],
+  ['vendor/genoffice/node_modules/@embedpdf/pdfium/LICENSE', 'vendor/genoffice-cli/wasm/LICENSE'],
+  ['vendor/genoffice/node_modules/@embedpdf/pdfium/LICENSE.pdfium', 'vendor/genoffice-cli/wasm/LICENSE.pdfium'],
+  ['vendor/genoffice/LICENSE', 'vendor/genoffice-cli/LICENSE'], ['vendor/genoffice/NOTICE', 'vendor/genoffice-cli/NOTICE'],
+  ['vendor/genoffice/LICENSE-UNICODE.txt', 'vendor/genoffice-cli/LICENSE-UNICODE.txt'],
+];
+// 글꼴 파일은 싣지 않는다(2026-11-14 사용자 결정 — 원본 rhwp 글꼴·공식 구성요소 내부 글꼴 밖의 따로 더한 글꼴 금지, scripts/rhwp-original-font-policy.mjs).
+// GenOffice 편집기 화면이 부르는 글꼴(폭 맞춤 대체·KaTeX 등)은 없으면 PC 에 설치된 글꼴로 그린다
+const OFFICE_FONT_FILE = /\.(?:ttf|otf|ttc|otc|woff2?|eot|pfb|pfm|afm)$/i;
+let withOffice = false;
 // 서버 app 의 시작 파일 — 여기서부터 상대 import 를 따라가 빠진 파일이 없는지 묶기 전에 확인한다(checkRelativeImports)
-const SERVER_ENTRIES = ['server/launcher.js', 'server/index.js', 'server/control-cli.js', 'server/mcp-stdio.js', 'scripts/ai-worker.mjs', 'scripts/orchestration-worker.mjs',
+const SERVER_ENTRIES = ['server/motion-themes.js', 'server/launcher.js', 'server/index.js', 'server/control-cli.js', 'server/mcp-stdio.js', 'scripts/ai-worker.mjs',
   'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs', 'portable/portable.mjs', 'portable/manager.mjs', 'portable/personal.mjs', 'cli/hwpx-mcp.mjs'];
 const WORKER_FILES = [...WORKER_PACKAGE_FILES, 'server/mcp-stdio.js', 'scripts/setup-agent.mjs', 'scripts/run-settings.mjs', 'docs/AGENT_SETUP.md', 'agent/CLAUDE.md', 'agent/v1/CLAUDE.md', 'agent/.claude/settings.json',
-  'agent/guides/figure-files.md', 'agent/guides/orchestration.md', 'agent/guides/change-requests.md'];
+  'agent/guides/figure-files.md', 'agent/guides/change-requests.md'];
 // 트리 안에서 빼는 것: 편집기 빌드의 rhwp 예제 문서·쓰지 않는 옛 사본, 파이썬 캐시
 // web/quick/ = 운영 주소에 올리는 조사 보고 페이지(2026-11-12 한/글 2022 기능 대조 등) — 제품 묶음에는 넣지 않는다.
 // web/tutorial-media/ = 예전 복사 튜토리얼 촬영 영상 — 2026-11-12 웹 그림 장면(web/tutorial-scenes.js)으로 바뀌어 부르지 않는다(원본은 개발 폴더에만 보관)
@@ -106,6 +132,7 @@ function parseArgs(argv) {
     else if (a === '--node-cache') o.nodeCache = path.resolve(value());
     else if (a === '--download-base') { const url = new URL(value()); if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash || url.username || url.password) throw new Error('다운로드 주소는 인증·쿼리 없는 HTTP(S) 주소여야 합니다'); o.downloadBase = url.href.replace(/\/$/, ''); }
     else if (a === '--keep-staging') o.keepStaging = true;
+    else if (a === '--with-office') o.withOffice = true;
     else if (a === '--server-url') { o.serverUrl = value(); if (!/^https?:\/\/[^\s"'<>]+$/.test(o.serverUrl)) throw new Error(`서버 주소 형식이 아닙니다: ${o.serverUrl}`); }
     else throw new Error(`모르는 인자: ${a}`);
   }
@@ -150,6 +177,7 @@ function copyTrees(stage, trees, files) {
   for (const tree of trees) {
     for (const rel of walk(sourceFile(tree))) {
       const relative = `${tree}/${rel}`;
+      if (/^web\/google-drive-config\.json(?:\.|$)/i.test(relative)) continue;
       if (!relative.startsWith('web/reports/hft-native-20261106/') && !TREE_EXCLUDE.some((re) => re.test(relative))) copyInto(stage, relative);
     }
   }
@@ -547,10 +575,27 @@ function buildInfo(kind, nodeVersion) {
 /** 서버 app/ 폴더를 staging 에 만든다 → 통계 */
 function stageServerApp(stage, install = false) {
   copyTrees(stage, SERVER_TREES, install ? SERVER_FILES.filter((f) => !f.startsWith('node_modules/')) : SERVER_FILES);
-  buildStudioEmbed(path.join(stage, 'studio/dist'));
+  if (withOffice && !install) {
+    for (const rel of [...OFFICE_TREES, ...OFFICE_FILES, ...OFFICE_CLI_LAYOUT.map(([from]) => from)]) if (!fs.existsSync(sourceFile(rel))) throw new Error(`--with-office: GenOffice 묶음이 없습니다 — ${rel}`);
+    // 번들 도구(esbuild)가 남긴 빌드 PC 절대 경로(주석 '// raw-text:·// asset-path:' 와 같은 글로 된 모듈 이름 — 실행 때 파일로 읽지 않음)에서
+    // 'vendor/genoffice/' 앞의 PC 경로를 뺀다. 한 파일 안에서 모두 같은 꼴로 바뀌므로 모듈 이름끼리는 그대로 맞는다
+    const pcPath = /[A-Za-z]:(\\\\|\\|\/)(?:[^\\/"'`\r\n:*?<>|]+\1)*?(?=vendor\1genoffice\1)/g;
+    const scrub = (rel) => (/\.(c|m)?js$/.test(rel) ? (buf) => Buffer.from(buf.toString('utf8').replace(pcPath, '')) : undefined);
+    for (const tree of OFFICE_TREES) for (const rel of walk(sourceFile(tree))) if (!OFFICE_FONT_FILE.test(rel)) copyInto(stage, `${tree}/${rel}`, scrub(rel));
+    for (const rel of OFFICE_FILES) copyInto(stage, rel, scrub(rel));
+    const put = (from, to) => {
+      const data = fs.readFileSync(sourceFile(from)); const t = scrub(from);
+      fs.mkdirSync(path.dirname(path.join(stage, to)), { recursive: true });
+      fs.writeFileSync(path.join(stage, to), t ? t(data) : data);
+    };
+    for (const [from, to] of OFFICE_CLI_LAYOUT) {
+      if (from.endsWith('/')) { for (const rel of walk(sourceFile(from.slice(0, -1)))) if (!OFFICE_FONT_FILE.test(rel)) put(from + rel, to + rel); }
+      else put(from, to);
+    }
+  }
   const deps = install ? { packages: 0, stripped: 0 } : copyDependencies(stage, SERVER_DEPENDENCIES);
   fs.writeFileSync(path.join(stage, 'package.json'), appManifest('hwpx-cowork', 'HWPX 공동 검토·편집 서버(포터블)', [...SERVER_DEPENDENCIES, 'vue'], {
-    start: 'node server/launcher.js', setup: 'node scripts/setup-personal.mjs', 'setup:personal': 'node scripts/setup-personal.mjs', worker: 'node scripts/ai-worker.mjs', orchestrator: 'node scripts/orchestration-worker.mjs',
+    start: 'node server/launcher.js', setup: 'node scripts/setup-personal.mjs', 'setup:personal': 'node scripts/setup-personal.mjs', worker: 'node scripts/ai-worker.mjs',
     connections: 'node scripts/connection-info.mjs', tunnel: 'node scripts/quick-tunnel.mjs', 'mcp-stdio': 'node server/mcp-stdio.js',
   }));
   // 직접 실행해도(포터블 도우미 없이) 예제 토큰·모든 주소 듣기로 켜지지 않는 안전한 예제
@@ -574,7 +619,7 @@ function stageWorkerApp(stage, install = false) {
   for (const relative of WORKER_FILES) copyInto(stage, relative);
   const deps = install ? { packages: 0, stripped: 0 } : copyDependencies(stage, WORKER_DEPENDENCIES);
   fs.writeFileSync(path.join(stage, 'package.json'), appManifest('hwpx-ai-worker', '중앙 HWPX 서버의 내 검토 요청을 ChatGPT 로그인·개인 API 로 자동 처리하는 실행기(포터블)', WORKER_DEPENDENCIES, {
-    worker: 'node scripts/ai-worker.mjs', orchestrator: 'node scripts/orchestration-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs', 'setup-agent': 'node scripts/setup-agent.mjs',
+    worker: 'node scripts/ai-worker.mjs', 'agent:codex': 'node scripts/codex-agent.mjs', 'setup-agent': 'node scripts/setup-agent.mjs',
   }));
   if (install) stageInstallDependencies(stage); else checkImports(stage, WORKER_DEPENDENCIES);
   return deps;
@@ -604,8 +649,9 @@ function noticeEntries(stage, extra = []) {
 
 async function main() {
   const o = parseArgs(process.argv.slice(2));
+  withOffice = !!o.withOffice;
   if (o.help) {
-    console.log(`사용법: node scripts/package-portable.mjs [--target all|${TARGETS.join(',')}] [--out <폴더>] [--node-version x.y.z] [--node-cache <폴더>] [--keep-staging]`);
+    console.log(`사용법: node scripts/package-portable.mjs [--target all|${TARGETS.join(',')}] [--out <폴더>] [--node-version x.y.z] [--node-cache <폴더>] [--keep-staging] [--with-office]`);
     console.log('  기본: server-install·worker-install·user-app. 설치형은 Node·npm 모듈을 제외하고 실제 PC에서 install-dependencies.bat/sh로 설치합니다.');
     console.log('  server-lite: 서버(ZIP·tar.gz, 런타임 없음 — 설치된 Node 22+ 를 쓰고, 없으면 처음 켤 때 공식 Node 를 받음) — 기본 권장');
     console.log('  worker-lite: 개인 AI 실행기(ZIP, 런타임 없음, 같은 방식)  (옛 이름 worker-node 도 됨)');

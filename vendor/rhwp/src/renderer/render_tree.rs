@@ -170,6 +170,12 @@ pub struct RenderLayerInfo {
     /// 분류는 이 플래그로 BehindText 상한을 적용한다 (#2318, SVG node_z_plane 계약).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub master_page: bool,
+    /// [hwpx-cowork](2026-11-25) 그리기 동률 차례 등급(0·1·2 — 배치 방식·기준으로 정함).
+    /// 층·zOrder 가 같으면 한/글 2022 는 이 등급 차례로 그린다(실측).
+    /// 같은 문단 안에서는 등급 0 → 1 → 2, 등급 안은 조판 부호 차례라 그리기 동률 열쇠에 문서 위치보다 먼저 쓴다.
+    /// 실측 시험지 paint c2: 쪽 기준 글 뒤 빨강(등급 2, 문서 앞)이 문단 기준 글 뒤 초록(등급 1, 문서 뒤) 위.
+    #[serde(skip)]
+    pub(crate) placement_level: u8,
 }
 
 impl RenderLayerInfo {
@@ -180,7 +186,14 @@ impl RenderLayerInfo {
             z_order,
             stable_index,
             master_page: false,
+            placement_level: 0,
         }
+    }
+
+    /// [hwpx-cowork] — 차수를 붙인 사본(`placement_level` 참고).
+    pub(crate) fn with_placement_level(mut self, level: u8) -> Self {
+        self.placement_level = level;
+        self
     }
 
     /// 바탕쪽 유래 표시를 부여한 사본을 반환한다 (#2318).
@@ -1025,6 +1038,13 @@ impl CaptionOwner {
     }
 }
 
+/// [hwpx-cowork] X2: 줄 안 내용의 원점과 그 원점에서 잰 기준선.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LineGridContent {
+    pub top_offset: f64,
+    pub baseline: f64,
+}
+
 /// 텍스트 줄 노드
 #[derive(Debug, Clone, Serialize)]
 pub struct TextLineNode {
@@ -1043,6 +1063,8 @@ pub struct TextLineNode {
     pub line_index: Option<u32>,
     /// LINE_SEG vertical_pos (HWPUNIT, 디버그 오버레이/vpos-reset 검출용)
     pub vpos: Option<i32>,
+    #[serde(skip)]
+    pub(crate) grid_content: Option<LineGridContent>,
 }
 
 impl TextLineNode {
@@ -1050,6 +1072,7 @@ impl TextLineNode {
     pub fn new(line_height: f64, baseline: f64) -> Self {
         Self {
             caption_owner: None,
+            grid_content: None,
             line_height,
             baseline,
             section_index: None,
@@ -1074,6 +1097,7 @@ impl TextLineNode {
             line_index: None,
             vpos: None,
             caption_owner: None,
+            grid_content: None,
         }
     }
 
@@ -1094,7 +1118,27 @@ impl TextLineNode {
             line_index: Some(line_index),
             vpos: Some(vpos),
             caption_owner: None,
+            grid_content: None,
         }
+    }
+
+    /// [hwpx-cowork] X2: 줄 간격·격자 셈의 기본 격자 덧붙임을 캐럿·배경에 전달한다.
+    /// 기존 글리프 기준선과 줄 상자는 다른 소비자도 읽으므로 그대로 보관한다.
+    pub(crate) fn with_grid_content(
+        mut self,
+        top_offset: f64,
+        baseline: f64,
+        flow: crate::model::compatibility::FlowOptions,
+    ) -> Self {
+        if top_offset != 0.0 && !flow.adjust_vert_pos_of_line {
+            self.grid_content = Some(LineGridContent { top_offset, baseline });
+        }
+        self
+    }
+
+    /// [hwpx-cowork] X2: 캐럿 줄 원점의 캐럿 줄 원점 = 줄 위끝.
+    pub(crate) fn grid_content_top(&self, top: f64) -> Option<f64> {
+        self.grid_content.map(|content| top + content.top_offset)
     }
 }
 
@@ -2086,6 +2130,19 @@ fn doc_path_single_cell_level(
 /// `TextLine`/`Body` 같은 구조 노드), 필드는 있지만 값이 없으면(#4334 stage3 가 실측한
 /// 42개 노드류) `None` — 호출부가 무엇으로 대체할지 결정한다(`node.id` 로 되돌아가지
 /// 않는 것이 이 이슈의 목적이다).
+/// [hwpx-cowork](2026-11-25) 그리기 동률 열쇠 — 층·zOrder 가 같은 개체를 한/글 2022 가 그리는 차례로 놓는다.
+/// 문서 경로의 마지막 원소(조판 부호 번호) 앞에 등급(`RenderLayerInfo::placement_level`)을 넣어, 같은 문단 안에서는
+/// 등급 0 → 1 → 2, 등급 안은 조판 부호 차례가 되게 한다. 다른 문단 사이는 문서 차례 그대로.
+/// layer 가 없는 노드는 문서 경로 그대로다.
+pub(crate) fn paint_tie_path_for_node(node: &RenderNode) -> DocPath {
+    let mut path = doc_path_for_node(node).unwrap_or_default();
+    if let (Some(layer), Some(last)) = (node.layer, path.pop()) {
+        path.push(layer.placement_level as u32);
+        path.push(last);
+    }
+    path
+}
+
 pub(crate) fn doc_path_for_node(node: &RenderNode) -> Option<DocPath> {
     match &node.node_type {
         RenderNodeType::Table(t) => doc_path_full(
@@ -2620,6 +2677,13 @@ impl PageRenderTree {
                 if a_bottom - bbox_b.y <= epsilon {
                     continue;
                 }
+                // [hwpx-cowork] 2026-11-25 R4B2: 위 그림 B 가 A 의 남은 아래쪽을 다 덮을 때만 자른다. 한/글은 그림마다 온 상자를
+                // 그리고 겹침은 그리기 차례로만 가린다(그리기 차례대로 위에 칠함).
+                // B 가 A 보다 짧으면 A 의 B 아래 부분은 한/글 쪽 그림에 보이는데, 종전 자르기는 그 잉크까지 지웠다
+                // (probe_objects_paraflow22 5000-1000: 그림 5000 위에 그림 1000 → 엔진은 첫 그림을 2085 로 잘라 아래 2915HU 가 사라짐).
+                if bbox_b.y + bbox_b.height < a_bottom - epsilon {
+                    continue;
+                }
                 // Clip 계산: A 의 new_height = B.y - A.y
                 let new_height = bbox_b.y - bbox_a.y;
                 if new_height <= 0.0 || new_height >= bbox_a.height {
@@ -3041,6 +3105,31 @@ mod tests {
         assert!(image_crop(&tree.root.children[0]).is_none());
         // UPPER 은 변경 없음
         assert!((image_bbox(&tree.root.children[1]).height - 100.0).abs() < 0.01);
+    }
+
+    /// [hwpx-cowork] 2026-11-25 R4B2: 위 그림이 아래 그림의 남은 아래쪽을 다 덮지 못하면 자르지 않는다
+    /// (한/글은 온 상자를 그리고 겹친 곳만 위 그림이 가린다 — probe_objects_paraflow22 5000-1000).
+    #[test]
+    fn test_clip_partial_cover_keeps_lower_ink() {
+        let mut tree = PageRenderTree::new(0, 1122.5, 1587.4);
+        let _id = tree.next_id();
+        tree.root.children.push(make_image_node(
+            _id,
+            BoundingBox::new(100.0, 100.0, 40.0, 66.7),
+            1,
+            Some((0, 0, 1000, 5000)),
+        ));
+        let _id = tree.next_id();
+        tree.root.children.push(make_image_node(
+            _id,
+            BoundingBox::new(100.0, 127.8, 40.0, 13.3),
+            1,
+            Some((0, 0, 1000, 1000)),
+        ));
+        tree.clip_overlapping_same_bin_images();
+        assert_eq!(image_bbox(&tree.root.children[0]).height, 66.7);
+        assert_eq!(image_crop(&tree.root.children[0]), Some((0, 0, 1000, 5000)));
+        assert_eq!(image_bbox(&tree.root.children[1]).height, 13.3);
     }
 
     /// 3 개 이미지 중첩: 가장 위 → 중간 → 아래 (A < B < C)

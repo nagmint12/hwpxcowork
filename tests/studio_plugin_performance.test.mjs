@@ -265,3 +265,68 @@ test('칸 짝짓기: 큰 표의 칸에 문단을 넣어도 모든 쌍을 견주�
     assert.ok(reads <= items.length * 8, `표 순번 읽기 ${reads}회(항목 ${items.length}개) — 쌍마다 읽지 않는다`);
   }
 });
+// ───────── [hwpx-cowork] 2026-11-28 자리 기억: 한 쪽 글 편집은 그 쪽만, 멀리 있는 칸 서술은 쉬는 동안 ─────────
+function geomController() {
+  const cw = new CoworkController({});
+  cw.align = { invalidate() {}, invalidateText() {}, ensure: () => true, get stale() { return false; }, cachedEditingRef: () => null };
+  cw.geo = { fromPosition: () => ({ sec: 0, para: 0, offset: 1, cell: { ci: 0, cell: 1, cpara: 0, kind: 'cell' } }), ready: () => true, invalidate() {}, visiblePages: () => [10] };
+  cw.toolbar = { hide() {}, visible: false };
+  cw.emitter = { has: () => false, emit() {} };
+  cw.viewReady = true;
+  cw.renderNow = () => {};
+  cw.draftNow = () => ({ dirty: true, changed: [], inserted: [], deleted: [] });
+  cw.ih = () => ({ getCursorPosition: () => ({}) });
+  const rect = (page) => ({ rects: [{ pageIndex: page, x: 0, y: 0, width: 1, height: 1 }] });
+  cw.geomCache.set('p3', rect(3)); cw.geomCache.set('p10', rect(10)); cw.geomCache.set('p500', rect(500)); cw.geomCache.set('none', null);
+  return cw;
+}
+const textHint = { kind: 'text', position: { sectionIndex: 0, paragraphIndex: 0, parentParaIndex: 0, controlIndex: 0, cellIndex: 1, cellParaIndex: 0, charOffset: 1 } };
+const stopTimers = (cw) => { for (const key of ['layoutTimer', 'draftTimer', 'selTimer', 'editingTimer', 'editingIdle', 'renderRaf']) cw[key].cancel(); if (cw.lazyTimer) clearTimeout(cw.lazyTimer); };
+
+test('자리 기억: 입력기가 한 쪽만 다시 그린 글 편집은 그 쪽 자리만 버린다', async () => {
+  const cw = geomController();
+  try {
+    cw.onMutated('input-handler-edit', textHint);
+    cw.onPageInvalidated({ pageIndex: 10, reason: 'text-edit' });
+    await Promise.resolve();
+    assert.deepEqual([...cw.geomCache.keys()].sort(), ['p3', 'p500']);
+    assert.equal(cw.perf.pageEvictions, 1);
+  } finally { stopTimers(cw); }
+});
+
+test('자리 기억: 쪽 알림이 따라오지 않은 글 편집·구조 편집·쪽 배치 알림은 모두 버린다', async () => {
+  let cw = geomController();
+  try { cw.onMutated('input-handler-edit', textHint); await Promise.resolve(); assert.equal(cw.geomCache.size, 0); } finally { stopTimers(cw); }
+  cw = geomController();
+  try { cw.onMutated('input-handler-edit'); assert.equal(cw.geomCache.size, 0); } finally { stopTimers(cw); }
+  cw = geomController();
+  try { cw.onPageInvalidated({ pageIndex: 10, reason: 'text-edit' }); assert.equal(cw.geomCache.size, 0, '글 편집 알림 없이 온 쪽 알림'); } finally { stopTimers(cw); }
+  cw = geomController();
+  try { cw.onMutated('input-handler-edit', textHint); cw.onPageInvalidated({ pageIndex: 10, reason: 'structure' }); assert.equal(cw.geomCache.size, 0); } finally { stopTimers(cw); }
+  cw = geomController();
+  try { cw.onMutated('input-handler-resumable-pagination'); assert.equal(cw.geomCache.size, 0); } finally { stopTimers(cw); }
+});
+
+test('자리 기억: 지난번 자리가 보이는 쪽에서 먼 칸 서술은 쉬는 동안 풀고, 가까운 것·처음 보는 것은 바로 푼다', async (t) => {
+  const cw = geomController();
+  cw.geomCache.clear();
+  const calls = [];
+  cw.resolveGeom = (g) => { calls.push(g.p.cell.cell); return { rects: [], band: [{ pageIndex: g.page, x: 0, y: 0, width: 1, height: 1 }] }; };
+  const spec = (cell, page) => ({ item: { key: `k${cell}`, kind: 'mine', id: '', ref: '' }, geom: { t: 'band', p: { sec: 0, para: 0, cell: { ci: 0, cell, cpara: 0, kind: 'cell' } }, len: 1, page }, gk: `g${cell}`, sec: 0, from: 0, to: 0 });
+  const far = spec(1, 500); const near = spec(2, 11); const fresh = spec(3, 700);
+  cw.geomPages.set('g1', [500, 500]); cw.geomPages.set('g2', [11, 11]);
+  cw.specs = [far, near, fresh];
+  cw.specPages = () => [0, 1000];
+  try {
+    const items = cw.visibleItems([10]);
+    assert.deepEqual(calls, [2, 3], '먼 칸(1)은 미루고 가까운 칸(2)·처음 보는 칸(3)은 바로');
+    assert.deepEqual(plain(items.map((x) => x.key)), ['k2', 'k3']);
+    assert.equal(cw.perf.lazyDeferred, 1);
+    assert.ok(cw.lazySpecs.has('g1'));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(calls, [2, 3, 1], '쉬는 동안 먼 칸도 푼다');
+    assert.equal(cw.perf.lazyResolved, 1);
+    assert.equal(cw.lazySpecs.size, 0);
+    assert.ok(cw.geomCache.has('g1'));
+  } finally { stopTimers(cw); }
+});

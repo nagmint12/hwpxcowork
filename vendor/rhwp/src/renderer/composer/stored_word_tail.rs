@@ -65,7 +65,7 @@ pub(crate) fn project_current_marker_height_rows_with_storage<S: crate::storage:
         }
         let mut frame = box_.frame(first.vertical_pos);
         let rows = crate::storage::optional(
-            line_breaking::layout_paragraph_in_frame_with_storage(
+            line_breaking::build_line::fill_frame( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 para, &mut frame, styles, dpi, storage,
             ),
             failure,
@@ -204,7 +204,7 @@ pub(crate) fn project_current_source_program_rows_with_storage<S: crate::storage
     project_current_source_program_rows_with_scratch(para, box_, styles, &scratch, dpi, storage)
 }
 
-/// [hwpx-cowork] 2026-11-10 P1 성능: 대체 프로그램 스타일 세트의 작업본.
+/// [hwpx-cowork] 2026-11-10 성능: 대체 프로그램 스타일 세트의 작업본.
 /// 종전에는 문단마다 `ResolvedStyleSet` 전체(글자 모양 수백 개)를 복제하고 버렸다 — 59쪽
 /// `2025년_전체종합보고서` 렌더 정규화 한 번에 복제·해제만 ≈100ms(Node WASM). 같은 `styles` 로 도는
 /// 한 정규화 흐름 안에서는 `source_program_projection_slots` 를 비운 복제 하나를 두고, 문단마다
@@ -302,7 +302,7 @@ pub(crate) fn project_current_source_program_rows_with_scratch<S: crate::storage
         if fallbacks.is_empty() {
             return None;
         }
-        // [hwpx-cowork] 2026-11-10 P1 성능: 문단마다 전체 복제 대신 흐름의 작업본에 바꿔 끼운다
+        // [hwpx-cowork] 2026-11-10 성능: 문단마다 전체 복제 대신 흐름의 작업본에 바꿔 끼운다
         // (`SourceProgramScratch` 설명). 겹쳐 빌릴 수 없으면 이 문단만 종전처럼 따로 복제한다.
         let mut local_scratch = None;
         let mut shared = scratch.try_borrow_mut().ok();
@@ -333,7 +333,7 @@ pub(crate) fn project_current_source_program_rows_with_scratch<S: crate::storage
         // 저장 줄이 다른 프로그램의 캐시라는 증거가 아니다. 문서가 지정한 대체
         // 프로그램이 같은 상자에서 저장 줄 전체를 재현하는지 먼저 확인한다.
         let fallback_rows = crate::storage::optional(
-            line_breaking::layout_paragraph_in_frame_with_storage(
+            line_breaking::build_line::fill_frame( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 para,
                 &mut crate::storage::optional(crate::storage::try_clone(&frame, storage), failure)?,
                 &*fallback_styles.styles,
@@ -648,7 +648,7 @@ fn project_stored_rows_with_storage<S: crate::storage::Storage>(
         // 채움은 새 줄을 만들지만 원본의 줄별 들여쓰기 기록도 소비한다. 저장 줄을
         // 비워 입력의 근거까지 없애면 명시적으로 꺼진 들여쓰기가 다시 적용된다.
         let rows = crate::storage::optional(
-            line_breaking::layout_paragraph_in_frame_with_storage(
+            line_breaking::build_line::fill_frame( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 para, &mut probe, styles, dpi, storage,
             ),
             failure,

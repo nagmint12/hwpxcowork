@@ -29,11 +29,12 @@ import { inlineOfficeClipboardImages, liftImagesToBlockLevel, needsRtfImageInlin
 import { sanitizeOfficeHtmlForCore } from './office-html-sanitize';
 import { scrollByPageStep, type PageScrollDirection } from '@/view/page-scroll';
 import { emitHeaderFooterModeChanged } from './header-footer-mode';
-import { queueNativeClipboard, readHancomNativeClipboard } from './native-clipboard'; // [hwpx-cowork]
+import { readRtfPageSetup, clipboardBodyWidth, type ClipboardPageMode } from './clipboard-page-setup'; // [hwpx-cowork]
 import { appendHancomBoard, portableClipboardHtml, readPortableClipboard } from './portable-clipboard';
 import { unwrapEngineHtmlFragment } from '@/command/export-html'; // [hwpx-cowork]
 import { showToast } from '@/ui/toast';
 import { CellPasteDialog } from '@/ui/cell-paste-dialog'; // [hwpx-cowork]
+import { ClipboardPageDialog } from '@/ui/clipboard-page-dialog'; // [hwpx-cowork]
 
 const RHWP_CLIPBOARD_MARKER_RE = /<!--\s*rhwp-studio-clipboard:([A-Za-z0-9._:-]+)\s*-->/;
 const PAGINATION_BOUNDARY_KEYS = new Set([
@@ -658,7 +659,6 @@ export function prepareRhwpInternalClipboardHtml(self: any, html: string, text =
   // [hwpx-cowork] Keep the marker and native document INSIDE StartFragment.
   // Browsers expose that range on paste and discard comments outside it.
   const fragment = self.wasm.exportClipboardHwpx();
-  queueNativeClipboard(self, token, fragment);
   // 한글 Ctrl+V 용 문서모델 — 설치 없이 표·그림·자동번호를 원본 구조로 옮긴다. 실패해도 일반 HTML 은 유지.
   let board = '';
   try { board = self.wasm.exportClipboardHancomHtml(); } catch (error) { console.warn('[copy] 한글 문서모델 생성 실패', error); }
@@ -2404,7 +2404,9 @@ export function onPaste(this: any, e: ClipboardEvent): void {
     showToast({ message: '복사 원본을 읽지 못했습니다. 다시 복사해 주세요.', durationMs: 5000 });
     return;
   }
-  if (portable) {
+  // [hwpx-cowork] Browser-only clipboard on every host. Portable web HWPX
+  // fragments are ZIPs; never consume an OS helper's Hwp Native payload.
+  if (portable?.[0] === 0x50 && portable[1] === 0x4b) {
     pasteDocumentFragment.call(this, portable, hasSelection);
     return;
   }
@@ -2473,27 +2475,24 @@ export function onPaste(this: any, e: ClipboardEvent): void {
     return;
   }
 
-  // [hwpx-cowork] HWP offers preview images alongside the actual document.
-  // Read its structure before considering those images or generic HTML.
+  // [hwpx-cowork] Use only formats delivered by this browser paste event.
   const model = extractHwpJsonModel(html);
   if (model || /hancom|hwp/i.test(html)) {
     const guard = guardPasteTarget.call(this);
     void (async () => {
       try {
-        let native: Uint8Array | null = null;
-        try { native = await readHancomNativeClipboard(text, model); } catch { /* use embedded HWP model */ }
         if (!guard.current()) return;
-        if (native && pasteDocumentFragment.call(this, native, hasSelection, false)) return;
-        if (model && pasteHwpJsonModel.call(this, model, hasSelection)) return;
         if (model) {
-          showToast({ message: '한글 원본 구조를 읽지 못했습니다. 원본 문서를 HWPX로 열어 복사해 주세요.', durationMs: 6000 });
-          return;
+          if (pasteHwpJsonModel.call(this, model, hasSelection)) return;
+          // [hwpx-cowork] 2026-11-23 코어가 문서모델을 거절하면(아직 옮기지 못하는 개체) 아무것도 붙이지 않던 것을
+          // 한/글이 함께 실은 HTML 로 붙이고 알린다 — 글·표는 남고 서식·개체 일부가 단순해진다.
+          showToast({ message: '한글 원본 구조 중 옮길 수 없는 개체가 있어 HTML과 RTF에 담긴 내용으로 붙입니다.', durationMs: 7000 });
         }
         let fallback = html;
         if (needsRtfImageInlining(html, rtf)) {
           try { fallback = await inlineOfficeClipboardImages(html, rtf); } catch { /* ordinary HTML fallback */ }
         }
-        if (guard.current()) pasteExternalHtml.call(this, liftImagesToBlockLevel(fallback), text, hasSelection);
+        if (guard.current()) pasteExternalHtml.call(this, liftImagesToBlockLevel(fallback), text, hasSelection, rtf);
       } finally {
         guard.stop();
       }
@@ -2531,14 +2530,14 @@ export function onPaste(this: any, e: ClipboardEvent): void {
           console.warn('[paste] RTF 그림 삽입 실패 — 그림 없이 붙여넣기:', error);
         }
         try {
-          if (guard.current()) pasteExternalHtml.call(this, liftImagesToBlockLevel(merged), text, hasSelection);
+          if (guard.current()) pasteExternalHtml.call(this, liftImagesToBlockLevel(merged), text, hasSelection, rtf);
         } finally {
           guard.stop();
         }
       })();
       return;
     }
-    pasteExternalHtml.call(this, liftImagesToBlockLevel(html), text, hasSelection);
+    pasteExternalHtml.call(this, liftImagesToBlockLevel(html), text, hasSelection, rtf);
     return;
   }
 
@@ -2626,26 +2625,53 @@ function chooseCellPaste(
   return true;
 }
 
-function pasteDocumentFragment(this: any, bytes: Uint8Array, hasSelection: boolean, reportFailure = true, checkCells = true): boolean {
-  if (checkCells && chooseCellPaste.call(this, 'document', bytes, hasSelection)) return true;
+function pasteDocumentFragment(this: any, bytes: Uint8Array, hasSelection: boolean, pageMode?: ClipboardPageMode): void {
+  if (chooseCellPaste.call(this, 'document', bytes, hasSelection)) return;
+  if (!pageMode && chooseClipboardPage.call(this, bytes, hasSelection)) return;
   releasePasteCellBlock.call(this);
-  let applied = false;
   try {
     this.executeOperation({ kind: 'snapshot', operationType: 'pasteDocumentFragment', operation: (wasm: WasmBridge) => {
       if (hasSelection) this.deleteSelection({ deferRecord: true });
       const p = this.cursor.getPosition();
       const target = fragmentTarget(p);
-      const result = JSON.parse(wasm.pasteDocumentFragment(p.sectionIndex, target.para, target.path, p.charOffset, bytes));
+      const mode = pageMode ?? (wasm.canAdoptDocumentFragment(p.sectionIndex, target.para, target.path, p.charOffset) ? 'source' : 'destination');
+      const result = JSON.parse(wasm.pasteClipboardWithPage(p.sectionIndex, target.para, target.path, p.charOffset, bytes, mode));
       if (!result.ok) throw new Error(result.error || '붙여넣기 실패');
-      applied = true;
       return positionAfterPasteResult(p, result);
     }});
-    return applied;
   } catch (error) {
     console.warn('[paste] 원본 문서 구조 붙여넣기 실패:', error);
-    if (reportFailure) showToast({ message: '표·그림·조판 부호의 원본을 붙여넣지 못했습니다. 다시 복사해 주세요.', durationMs: 5000 });
-    return false;
+    showToast({ message: '표·그림·조판 부호의 원본을 붙여넣지 못했습니다. 다시 복사해 주세요.', durationMs: 5000 });
   }
+}
+
+function chooseClipboardPage(this: any, bytes: Uint8Array, hasSelection: boolean): boolean {
+  const p = this.cursor.getPosition();
+  if (p.parentParaIndex !== undefined || this.cursor.isInFootnote() || !this.wasm.inspectClipboard) return false;
+  const source = this.wasm.inspectClipboard(bytes);
+  const destination = this.wasm.getPageDef(p.sectionIndex);
+  const empty = this.wasm.canAdoptDocumentFragment(p.sectionIndex, p.paragraphIndex, '[]', p.charOffset);
+  const page = empty ? source.page : destination;
+  const overflow = source.width > clipboardBodyWidth(page);
+  const different = ['width','height','landscape','marginLeft','marginRight','marginTop','marginBottom','marginHeader','marginFooter','marginGutter','binding']
+    // RTF dimensions are quantized to 1 twip = 5 HU; that rounding alone is
+    // not a different paper setting.
+    .some(key => typeof source.page[key] === 'boolean' ? source.page[key] !== destination[key]
+      : Math.abs(Number(source.page[key]) - Number(destination[key])) > 5);
+  if (!overflow && (empty || !different)) return false;
+  const guard = guardPasteTarget.call(this);
+  const initial: ClipboardPageMode = overflow ? (source.width <= clipboardBodyWidth({...source.page, landscape: true}) ? 'landscape' : 'fit') : 'source';
+  const dialog = new ClipboardPageDialog(overflow, mode => {
+    if (!guard.current()) {
+      showToast({message: '붙일 위치가 바뀌었습니다. 다시 붙여넣어 주세요.', durationMs: 4000});
+      return true;
+    }
+    pasteDocumentFragment.call(this, bytes, hasSelection, mode);
+    return true;
+  }, initial);
+  dialog.afterClose = guard.stop;
+  dialog.show();
+  return true;
 }
 
 
@@ -2667,10 +2693,28 @@ export function extractHwpJsonModel(html: string): string | null {
 }
 
 /**
- * 문서 모델 붙여넣기. 코어가 이 경로를 못 다루면 false 를 돌려
- * 호출한 쪽이 종전 HTML 경로로 되돌아가게 한다.
+ * 문서 모델 붙여넣기. 코어가 거절하면 스냅샷을 복원하고 false를 돌려준다.
  */
 function pasteHwpJsonModel(this: any, model: string, hasSelection: boolean): boolean {
+  // [hwpx-cowork] 2026-11-23 문서모델을 HWPX 조각으로 바꿔 Hwp Native·웹 조각과 같은 붙여넣기 경로를 쓴다 —
+  // 셀 붙이기 선택, 빈 문단의 원본 문단 모양, 빈 문서의 원본 구역 정의(쪽 여백) 채택이 함께 적용된다.
+  // 바꾸지 못하면 아래 종전 경로(코어에 문서모델을 바로 넣기)를 쓴다.
+  let bytes: Uint8Array | null = null;
+  let converterRejected = false;
+  try {
+    if (typeof this.wasm.hwpJsonToHwpx === 'function') bytes = this.wasm.hwpJsonToHwpx(model);
+  } catch (error) {
+    converterRejected = true;
+    console.warn('[paste] 문서모델 → HWPX 변환 실패 — HTML 로 붙입니다:', error);
+  }
+  if (bytes && bytes.length) {
+    pasteDocumentFragment.call(this, bytes, hasSelection);
+    return true;
+  }
+  // [hwpx-cowork] 2026-11-24 변환기가 거절한 문서모델(모르는 개체)은 아래 종전 경로도 같은 변환기로 거절한다.
+  // 그 실패한 편집 명령이 명령 오류 경계를 멈춰 뒤의 HTML 붙여넣기까지 막았으므로(격리 Chromium 확인:
+  // 'HTML 붙여넣기 실패 — StudioCommandError') 바로 HTML 로 넘긴다.
+  if (converterRejected) return false;
   if (this.cursor.getPosition().parentParaIndex !== undefined
     && chooseCellPaste.call(this, 'model', new TextEncoder().encode(model), hasSelection)) return true;
   releasePasteCellBlock.call(this);
@@ -2693,18 +2737,28 @@ function pasteHwpJsonModel(this: any, model: string, hasSelection: boolean): boo
       },
     });
   } catch (error) {
-    console.warn('[paste] 문서모델 붙여넣기 실패 — HTML 경로로 되돌아감:', error);
+    console.warn('[paste] 문서모델 붙여넣기 실패:', error);
     return false;
   }
-  if (!ok) console.debug('[paste] 문서모델 경로 미적용 — HTML 경로로 되돌아감');
   return ok;
 }
 
 /** jb: 외부 HTML 붙여넣기 본체 — 코어 정리 → pasteHtml → 실패 시 text/plain 폴백. */
-function pasteExternalHtml(this: any, html: string, text: string, hasSelection: boolean): void {
+function pasteExternalHtml(this: any, html: string, text: string, hasSelection: boolean, rtf = ''): void {
   const htmlForCore = sanitizeOfficeHtmlForCore(html);
   if (/<table[\s>]/i.test(htmlForCore) && this.cursor.getPosition().parentParaIndex !== undefined
     && chooseCellPaste.call(this, 'html', new TextEncoder().encode(htmlForCore), hasSelection)) return;
+  // [hwpx-cowork] RTF carries the first section's paper size/direction even
+  // when Hancom HTML lacks a document model. Do not query the server clipboard.
+  if (this.cursor.getPosition().parentParaIndex === undefined && this.wasm.htmlClipboardFragment) {
+    try {
+      const p = this.cursor.getPosition();
+      const page = {...this.wasm.getPageDef(p.sectionIndex), ...(readRtfPageSetup(rtf) || {})};
+      const fragment = this.wasm.htmlClipboardFragment(htmlForCore, page);
+      pasteDocumentFragment.call(this, fragment, hasSelection);
+      return;
+    } catch (error) { console.warn('[paste] HTML 문서 조각을 만들지 못했습니다:', error); }
+  }
   releasePasteCellBlock.call(this);
   console.debug(`[paste] HTML 붙여넣기 시작: 원본 ${html.length}자 → 정리 ${htmlForCore.length}자, img ${(htmlForCore.match(/<img\b/gi) ?? []).length}개`);
   let htmlPasted = false;
@@ -2938,7 +2992,7 @@ export function handleF11(this: any): void {
   }
 }
 
-/** Shift+F11: 순방향(→) 가장 가까운 컨트롤 선택 */
+/** Shift+: 순방향(→) 가장 가까운 컨트롤 선택 */
 export function handleShiftF11(this: any): void {
   try {
     let searchSec: number, searchPara: number, searchCharOffset: number;

@@ -102,7 +102,6 @@ node --test scripts/tests/pdf-import-wasm.test.mjs
 생성자·엄격한 선택 옵션·진단·전쪽 SVG·HWP/HWPX 재열기·같은 Worker의 실패 후 복구·후보
 취소/시간 초과·재생성을 확인한다. 자동화는 시각 일치율과 사용자 판정을 대신하지 않는다.
 
-
 ### 첫 저장과 전송 한도
 
 제품 Worker는 `PdfImportRequest`에서 Native와 같은 Rust 요청을 첫 저장·진단까지 유지한다.

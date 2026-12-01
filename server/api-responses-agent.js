@@ -3,7 +3,7 @@ import { validateImage } from './image-integrity.js';
 import { imageInfo } from '../engine/picture.js';
 import { mcpOutput } from './api-mcp-tools.js';
 import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE } from './api-tool-loop.js';
+import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL } from './api-tool-loop.js';
 
 const MAX_BYTES = 10 * 1048576;
 const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
@@ -64,10 +64,16 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
       if (continuation) {
         const text = output.filter(o => o.type === 'message').flatMap(o => o.content || []).filter(b => b.type === 'output_text').map(b => b.text).join('');
         partialText += text;
-        // 완성되지 않은 도구 인수는 실행하지 않는다. 원 응답도 자료로 보존하여 완전한 호출을 다시 받는다.
-        if (output.some(o => o.type === 'function_call')) messages.push({ role: 'user', content: `응답 길이 한도로 중단된 도구 응답(자료, 아직 실행하지 않음): ${JSON.stringify(output)}. 인수를 완성한 도구 호출을 다시 내고 남은 작업을 계속하세요.` });
-        else {
-          messages.push(...output);
+        // 완성되지 않은 도구 인수는 실행하지 않는다. 답할 call_id 가 없는 호출 조각은 버린다(짝 없는 function_call 은 다음 요청을 거절당한다).
+        const items = output.filter(o => o.type !== 'function_call' || id(o.call_id));
+        const cut = items.filter(o => o.type === 'function_call');
+        if (cut.length) {
+          // [hwpx-cowork 2026-11-30] 끊긴 차례는 추론 항목째 그 자리로 되돌리고(추론 항목은 바꾸지 않는다) 끊긴 호출마다 실행하지 않았다는 오류 결과로 답한다.
+          // 끊긴 인수는 JSON 이 아닐 수 있으므로 '{}' 로 둔다. 끊긴 응답을 글로 바꿔 사용자 글에 붙이면 암호화된 추론이 평문으로 들어간다(api-tool-loop.js TRUNCATED_CALL).
+          messages.push(...items.map(o => o.type === 'function_call' ? { type: 'function_call', ...(o.id ? { id: o.id } : {}), call_id: o.call_id, name: o.name, arguments: '{}' } : replayItem(o)));
+          messages.push(...cut.map(o => ({ type: 'function_call_output', call_id: o.call_id, output: TRUNCATED_CALL })));
+        } else {
+          messages.push(...items);
           messages.push({ role: 'user', content: v2 ? V2_CONTINUE : text ? '응답 길이 한도로 끊겼습니다. 앞서 출력한 JSON의 정확한 다음 문자부터 이어 쓰세요. 처음부터 반복하거나 코드펜스를 넣지 마세요. 기존 도구 결과와 전체 목표를 보존하세요.' : '응답 길이 한도로 끊겼습니다. 보존된 대화와 도구 결과에서 이어서 전체 작업을 완료하세요.' });
         }
         return { calls: [], more: true, text: '', usage: { input: res.usage?.input_tokens, output: res.usage?.output_tokens, cacheRead: res.usage?.input_tokens_details?.cached_tokens }, model: res.model };

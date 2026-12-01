@@ -32,7 +32,7 @@ impl LayoutEngine {
             || !matches!(table.layout_page_break(), TablePageBreak::RowBreak)
             || cell.row_span != 1
             || cell.dirty_flag
-            || Self::row_has_prior_rowspan_cover(table, usize::from(cell.row))
+            || self.row_has_prior_rowspan_cover(table, usize::from(cell.row))
         {
             return None;
         }
@@ -172,7 +172,8 @@ impl LayoutEngine {
         let stored_height = crate::renderer::hwpunit_to_px(frame.line_height_hu, self.dpi);
         (content_height.is_finite()
             && content_height > 0.0
-            && content_height <= stored_height + spacing + super::ROW_CUT_CAPACITY_FP_EPSILON_PX)
+            // [hwpx-cowork] 2026-11-27 표 조각 원칙 6(HU 통일): 저장 줄 프레임 대조 — 남은 자리(`stored_*_frame.rs` 묶음, 단 ③ 경계).
+            && crate::renderer::typeset::table_piece::engine_hu_le(content_height, stored_height + spacing, self.dpi))
             .then_some(content_height)
     }
 
@@ -290,8 +291,12 @@ impl LayoutEngine {
             || !first.height.is_finite()
             || frame.line_top_hu != crate::renderer::px_to_hwpunit(before, self.dpi)
             || (first.nested_row.is_none()
-                && first.height + super::ROW_CUT_CAPACITY_FP_EPSILON_PX
-                    < crate::renderer::hwpunit_to_px(frame.line_height_hu, self.dpi) + before)
+                // [hwpx-cowork] 2026-11-27 표 조각 원칙 6(HU 통일): 저장 줄 프레임 대조 — 남은 자리(단 ③ 경계).
+                && !crate::renderer::typeset::table_piece::engine_hu_le(
+                    crate::renderer::hwpunit_to_px(frame.line_height_hu, self.dpi) + before,
+                    first.height,
+                    self.dpi,
+                ))
         {
             return None;
         }
@@ -325,7 +330,8 @@ impl LayoutEngine {
             return None;
         }
         let height = crate::renderer::hwpunit_to_px(table.common.height as i32, self.dpi) - prefix;
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.is_empty() || cells.len() != end.len() || height <= 0.0 {
             return None;
         }
@@ -415,7 +421,8 @@ impl LayoutEngine {
         {
             return None;
         }
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.is_empty()
             || cells.len() != end.len()
             || (!start.is_empty() && cells.len() != start.len())

@@ -51,7 +51,7 @@ pub(in crate::renderer::typeset) fn next_page_owner(
         || common.allow_overlap
         || !matches!(common.text_wrap, TextWrap::Square)
         || !matches!(common.vert_rel_to, VertRelTo::Para)
-        || !matches!(common.vert_align, VertAlign::Top)
+        || !matches!(common.layout_vert_align(), VertAlign::Top)
         || !matches!(common.horz_rel_to, HorzRelTo::Column)
         || !matches!(common.horz_align, HorzAlign::Left)
         || common.horizontal_offset == 0

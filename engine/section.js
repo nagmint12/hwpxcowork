@@ -212,6 +212,7 @@ export class Section {
           if (!cur) this._cont = null;
           const rec = {
             idx: idxBase + paraById.length, body: null, parent: cur, container: containerOf(stack, cur),
+            textRole: cur ? nestedTextRole(stack) : null,
             children: [], start: t.start, end: t.end, openTok: ti, closeTok: ti,
             chars: [], anchors: [], runs: [], ts: [], _ctrlStack: [], _inT: null, _run: null,
             _ins: null, _del: null, lineseg: null,
@@ -337,6 +338,13 @@ export class Section {
         return;
       }
       p.anchors.push({ kind: 'inline', name: t.name, pos: p.chars.length, start: t.start, end: t.end, tok: ti, attrs: a, t: p._inT, run: p._run });
+      return;
+    }
+    // [hwpx-cowork] 2026-11-30 <hp:t> 밖 run 직속 줄바꿈·탭·소프트 하이픈은 글자도 개체도 아니다 — 한/글 2022 는 읽지 않고 다시 저장하면
+    // 지운다(실측 — <hp:t> 안 것만 남음). 글자로 세지 않고(종전과 같음) 개체(ctrl) 표식으로도 두지 않아
+    // 0폭 인라인 표식으로만 남긴다(원문은 그대로). rhwp 파서(vendor/rhwp src/parser/hwpx/section.rs parse_paragraph_body)도 같은 규칙.
+    if (inRun && (INLINE_CHAR[t.name] || t.name === 'hp:softHyphen')) {
+      p.anchors.push({ kind: 'inline', name: t.name, pos: p.chars.length, start: t.start, end: t.end, tok: ti, attrs: attrs(xml, t), t: null, run: p._run, level: 'run' });
       return;
     }
     if (inRun) {
@@ -795,6 +803,20 @@ function verifyPartial(sec, xml, next) {
   const bad = diff(A.tokens, B.tokens, '토큰') || diff(A.paras, B.paras, '문단') || diff(A.body, B.body, '본문 문단')
     || (shapeA !== shapeB ? `구역 모양 다름 ${shapeA} ≠ ${shapeB}` : null);
   if (bad) throw new Error(`SECTION_PARTIAL_MISMATCH s${sec.index}: ${bad}`);
+}
+
+// The enclosing display container may be hp:switch or a grouped shape. Inspect the actual
+// paragraph ancestry rather than treating a fallback chart picture or the first nested paragraph as a caption.
+function nestedTextRole(stack) {
+  let caption = false;
+  for (let i = stack.length - 1; i >= 0 && stack[i].name !== 'hp:p'; i--) {
+    const name = stack[i].name;
+    if (name === 'hp:caption') caption = true;
+    if (caption && name === 'hp:chart') return 'chart_caption';
+    if (caption && OBJECT_TAGS.has(name)) return name === 'hp:pic' ? 'figure_caption' : 'shape_caption';
+    if (name === 'hp:drawText') return 'textbox';
+  }
+  return null;
 }
 
 function containerOf(stack, cur) {

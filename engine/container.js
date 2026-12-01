@@ -10,6 +10,7 @@ const zipDate = () => new Date(1980, 0, 1);
 // JSZip은 읽은 ZipObject를 다시 생성할 때 압축 방식이 같으면 압축 데이터를 재사용한다.
 // files는 공개 Map이고 getBytes도 가변 배열을 반환하므로 참조/수정 횟수만 비교하면 안 된다.
 const compression = (name, bytes) => !bytes.length || name === 'mimetype' || name === 'version.xml' ? 'STORE' : 'DEFLATE';
+const zipOut = () => ({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 
 export class HwpxContainer {
   /** @param {Map<string, Uint8Array>} files @param {string[]} order */
@@ -51,13 +52,19 @@ export class HwpxContainer {
     return names;
   }
 
-  async save() {
+  /**
+   * 묶음 만들기(save·saveWith 공용) → { zip, hashes }. overrides(이름 → 바이트 또는 글)가 있으면 그 이름은 그 내용으로 싣는다
+   * (이 컨테이너에 있는 이름만 — 없는 이름을 더하지 않는다). files·_savedEntries 는 여기서 바꾸지 않는다.
+   */
+  _pack(overrides) {
     const zip = new JSZip();
     const hashes = new Map();
     // 직접 files.set()으로 추가된 파일도 빠뜨리지 않으며 기존 파일 순서는 유지한다.
     const names = [...new Set(['mimetype', 'version.xml', ...this.order, ...this.files.keys()])];
     for (const name of names) {
-      const bytes = this.files.get(name); if (bytes == null) continue;
+      let bytes = this.files.get(name); if (bytes == null) continue;
+      const over = overrides?.get(name);
+      if (over != null) bytes = typeof over === 'string' ? enc.encode(over) : over;
       const hash = digest(bytes); hashes.set(name, hash);
       const saved = this._savedEntries.get(name);
       const reuse = saved?.hash === hash;
@@ -72,12 +79,27 @@ export class HwpxContainer {
         zip.files[name] = saved.entry;
       }
     }
-    const output = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+    return { zip, hashes };
+  }
+
+  async save() {
+    const { zip, hashes } = this._pack();
+    const output = await zip.generateAsync(zipOut());
     // 변경 파일도 이후 저장에서는 재압축하지 않는다. 여기서는 ZIP 목록만 읽고 압축을 풀지 않는다.
     const savedZip = await JSZip.loadAsync(Uint8Array.from(output));
     const savedEntries = new Map();
     for (const [name, hash] of hashes) savedEntries.set(name, { hash, entry: savedZip.files[name] });
     this._savedEntries = savedEntries;
     return output;
+  }
+
+  /**
+   * [hwpx-cowork] (2026-11-24 문서 열기 속도) 일부 파일만 바꾼 **사본** 묶음: save() 와 같은 이름·차례·압축으로 묶되 overrides(Map: 이름 → 바이트 또는 글)의
+   * 이름은 그 내용으로 싣는다. 이 컨테이너는 그대로다(files·_savedEntries — 다음 save() 가 무엇을 다시 압축할지는 바뀌지 않는다). 바꾸지 않은 파일은
+   * 저장해 둔 압축 결과를 그대로 싣는다. 같은 내용을 '저장 → 다시 읽기 → 그 파일만 고쳐 저장'한 것과 같은 바이트가 나온다(tests/viewer_bytes.test.mjs).
+   */
+  async saveWith(overrides) {
+    const { zip } = this._pack(overrides);
+    return zip.generateAsync(zipOut());
   }
 }

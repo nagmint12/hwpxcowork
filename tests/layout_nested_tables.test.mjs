@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import JSZip from 'jszip';
 import { loadEngine } from '../scripts/layout-trace.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,6 +16,10 @@ const huPerPx = 75;
 
 function firstPage(fixture) {
   const bytes = new Uint8Array(fs.readFileSync(path.join(fixtureDir, `${fixture}.hwpx`)));
+  return renderFirstPage(bytes);
+}
+
+function renderFirstPage(bytes) {
   const doc = new engine.HwpDocument(bytes);
   try {
     doc.convertToEditable();
@@ -87,3 +92,48 @@ for (const mode of ['inline', 'float']) {
     });
   }
 }
+
+for (const stored of [true, false]) {
+  test(`병합 칸에서 쪽 영역 제한이 다른 두 표의 위치와 점유를 구분한다 (${stored ? '저장 줄' : '재조판'})`, async () => {
+    let bytes = fs.readFileSync(path.join(fixtureDir, 'synthetic-mixed.hwpx'));
+    if (!stored) {
+      const zip = await JSZip.loadAsync(bytes);
+      const section = 'Contents/section0.xml';
+      const xml = await zip.file(section).async('string');
+      const lines = /<hp:linesegarray>[^]*?<\/hp:linesegarray>/g;
+      assert.equal([...xml.matchAll(lines)].length, 1);
+      zip.file(section, xml.replace(lines, ''));
+      bytes = await zip.generateAsync({ type: 'uint8array' });
+    }
+    const page = renderFirstPage(bytes);
+    const frames = tables(page);
+    assert.equal(frames.length, 3);
+    const outer = frames[0];
+    const external = outer.children.find((node) => node.type === 'Table');
+    const host = cells(outer).find(({ row, col }) => row === 0 && col === 1);
+    const confined = host?.children.find((node) => node.type === 'Table');
+    assert.ok(host && !cells(outer).some(({ row, col }) => row === 1 && col === 1));
+    const next = cells(outer).find(({ row, col }) => row === 2 && col === 1);
+    near(host.bbox.y + host.bbox.h, next.bbox.y, '병합 칸의 아래쪽');
+    assert.ok(confined && external, '두 표는 각각 병합 칸과 본문 앵커에 한 번씩 놓인다');
+    assert.ok(right(external.bbox) < host.bbox.x);
+    assert.ok(confined.bbox.y + confined.bbox.h < host.bbox.y + host.bbox.h);
+    // 한/글 12.0.0.3146 재저장 표 높이 8074HU, 96dpi 쪽 그림 주황/파랑 채움 경계.
+    near(outer.bbox.h, 8074 / huPerPx, '바깥 표 높이');
+    near(confined.bbox.x, 248, '칸 안쪽 표 x');
+    near(confined.bbox.y, 194, '칸 안쪽 표 y');
+    near(external.bbox.x, 127, '본문 기준 표 x');
+    near(external.bbox.y, 193, '본문 기준 표 y');
+  });
+}
+
+test('가운데 정렬 칸 안에서 캡션과 표를 같은 상자로 재고 칸 너비로 자른다', () => {
+  const [outer, inner] = tables(firstPage('synthetic-caption'));
+  const host = cells(outer).find(({ row, col }) => row === 0 && col === 0);
+  assert.ok(host?.clip && host.children.includes(inner));
+  assert.ok(right(inner.bbox) > right(host.clip));
+  // 한/글 12.0.0.3146 쪽 그림의 두 색 채움 y=219..299, 호스트 오른쪽 x=237.
+  near(inner.bbox.y, 219, '캡션 아래 표 위쪽');
+  near(inner.bbox.y + inner.bbox.h, 299, '캡션 아래 표 아래쪽');
+  near(right(host.clip), 237, '실제 칸 클립 오른쪽');
+});

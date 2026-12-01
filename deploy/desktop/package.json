@@ -1,7 +1,7 @@
 {
   "name": "hwpx-cowork-personal",
   "productName": "HWPX Cowork",
-  "version": "0.6.18",
+  "version": "0.7.0",
   "distribution": "portable",
   "private": true,
   "type": "module",

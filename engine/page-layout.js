@@ -126,6 +126,8 @@ function opRefs(op) {
   const walk = (v) => { if (typeof v === 'string') { if (PARA_REF.test(v)) out.push(v); } else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
   if (REF_OPS.has(op?.op)) walk(op);
   if (op?.op === 'restyle') out.push(...restyleBodyRefs(op));
+  // [hwpx-cowork] 그림 고치기(figure_edit — 2026-11-27)의 그림 주소 's0/p12#1'·'s0/p3/n2#1' → 본문 문단
+  if (op?.op === 'figure_edit') { const m = RESTYLE_ONE.exec(String(op.figure || '')); if (m) out.push(m[1]); }
   return out;
 }
 /** ops 의 문단 주소 쓰임: lead = 지금 문서 주소를 쓰는 op 차례(주소를 바꾸는 op 앞 — 그 op 자신 포함), trailing = 그 뒤 op 가 주소를 쓰는가 */
@@ -223,7 +225,14 @@ export function remapLayoutOps(ops, mapRef) {
     if ((op.at || []).length && !at.length) lost = true;
     return { ...op, at };
   };
-  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'restyle' ? restyle(op) : fix(op)));
+  // 그림 고치기(figure_edit)의 그림 주소: 본문 번호만 옮기고 꼬리('/n2#1')는 그대로, 그림이 든 문단이 지워졌으면 lost
+  const figureEdit = (op) => {
+    const m = RESTYLE_ONE.exec(String(op.figure || '')); if (!m) return op;
+    const to = mapRef(m[1]); if (to == null) { lost = true; return op; }
+    if (to === m[1]) return op;
+    changed = true; return { ...op, figure: to + m[2] };
+  };
+  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'restyle' ? restyle(op) : op?.op === 'figure_edit' ? figureEdit(op) : fix(op)));
   return { ops: changed || lost ? next : ops, changed, lost };
 }
 
@@ -416,6 +425,12 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       notes.set(op, { ...out, style: op.style ?? null, char: Object.keys(char).length > 0, paragraph: Object.keys(paragraph).length > 0 });
       continue;
     }
+    // [hwpx-cowork] 그림 캡션 자리(2026-11-27 §25 — engine/doc.js setFigureCaption): 그 그림 XML 만 고친다(문단·주소 그대로). 2026-11-28 캡션 넣기(caption — §26)도
+    if (op.op === 'figure_edit') {
+      const r = doc.setFigureCaption(op.figure, { side: op.caption_position ?? null, align: op.caption_align ?? null, widthMm: op.caption_width_mm ?? null, caption: op.caption ?? null });
+      notes.set(op, `${r.labels.join(' · ')}(${op.figure})`);
+      continue;
+    }
     if (op.op === 'objects_to_body') {
       // 개체 → 본문(engine/flow.js): 문단을 넣고 지우고 구역을 합친다 — 그 옮김표를 지금까지의 옮김표에 잇는다
       const out = objectsToBody(doc, { refs: structureRefs(doc, op.at), joinPages: op.join_pages, keepPageNumbers: op.keep_page_numbers, drop: op.drop, headerRows: op.header_rows,
@@ -547,6 +562,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
     if (op.op === 'objects_to_body') return structureLabel(reports.get(op));
     if (op.op === 'insert_document') { const r = reports.get(op) || {}; return `문서 끼워 넣기(${op.after} 뒤): 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.first ? ` — 「${r.first}」` : ''}`; }
     if (op.op === 'styles' || op.op === 'restyle') return formatLabel(op);
+    if (op.op === 'figure_edit') return notes.get(op);
     const name = ({ paper:'용지·여백', section:'구역 설정', split_section:'구역 나누기', merge_section:'구역 합치기', header:'머리말', footer:'꼬리말', page_number:'쪽 번호', master_page:'바탕쪽' })[op.op];
     if (op.op === 'split_section') return `${op.before_ref} 앞에서 구역 나누기`;
     const extra = op.clear ? '삭제' : [op.orientation === 'landscape' ? '가로' : op.orientation === 'portrait' ? '세로' : '', op.width_mm ? `${op.width_mm}×${op.height_mm || '기존'}mm` : '', op.margins ? Object.entries(op.margins).map(([k,v]) => `${({left:'왼쪽',right:'오른쪽',top:'위',bottom:'아래',header:'머리말',footer:'꼬리말',gutter:'제본'})[k]} ${v}mm`).join(' · ') : '', op.text?.slice(0,40), op.position, op.start != null ? `${op.start}부터` : '', op.attachment_id ? '배경 그림' : ''].filter(Boolean).join(' · ');

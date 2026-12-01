@@ -3,13 +3,14 @@
 use crate::renderer::typeset::{
     cell_unit_row_is_atomic_here, controls, hwpunit_to_px,
     hwpx_stored_tac_table_starts_at_page_top, is_para_topbottom_float, is_synthetic_line_seg,
-    is_two_row_picture_caption_rowbreak_table, line_seg_visible_bounds_px,
+    line_seg_visible_bounds_px,
     native_hwp5_rowbreak_host_precedes_first_fragment, native_terminal_child_host_line_spacing,
-    none_table_is_atomic_here, notes, para_has_non_whitespace_text, para_has_visible_text,
+    none_table_is_atomic_here, notes, para_has_visible_text,
     paragraph, partial_rowbreak_fragment_spacing_px, rowbreak_table_has_internal_saved_vpos_reset,
     stored_square_picture_has_adjacent_text, table, BlockTableContinuationContext,
-    BlockTableContinuationPreparedState, BlockTableContinuationSource, CaptionDirection, Control,
-    PageItem, TypesetEngine, TypesetState, MIN_TOP_KEEP_PX, SINGLE_ROW_DECLARED_TRUST_MAX_RATIO,
+    BlockTableContinuationPreparedData, BlockTableContinuationPreparedState,
+    BlockTableContinuationSource, CaptionDirection, Control, PageItem, TypesetEngine,
+    TypesetState, MIN_TOP_KEEP_PX, SINGLE_ROW_DECLARED_TRUST_MAX_RATIO,
 };
 
 use super::{BlockTableInput, SplitTableEntry};
@@ -25,6 +26,10 @@ impl TypesetEngine {
         BlockTableContinuationSource<'a>,
     ) {
         let mut first_anchor_offset_consumed = false;
+        //
+        let mut first_row_deferred_to_next = false;
+        // [hwpx-cowork] 2026-11-27 R8T15 Q2·Q3: 표 통째를 다음 쪽(단) 대기열에 맡겼는가(앵커 줄은 이 쪽에 냄).
+        let mut queue_whole_table = false;
         let BlockTableInput {
             para_idx,
             ctrl_idx,
@@ -62,6 +67,27 @@ impl TypesetEngine {
             ..
         } = entry;
         let row_count = mt.row_heights.len();
+        // [hwpx-cowork] 2026-11-30 K9e ③ —: 문단 들머리(틀 길 host)가 맡긴 문단에서 앞 개체에 밀려 넘치는 나뉘는 표는 통째로 다음 쪽 대기열
+        //
+        // 짓는다(여기서 앵커 줄을 내지 않음).
+        // [hwpx-cowork] 2026-12-01 K9e: 같은 판정을 저장 줄 없는 빈 앵커(표 하나뿐인 문단)에도 — 앞 문단 표가 띠 대기열(`TopBottomBand`)로
+        // 이 쪽 목록에 띠를 올렸으면 그 띠에 밀려 넘치는 나뉘는 표는 통째로 다음 쪽 대기열, 빈 앵커 줄은 이 쪽에 남는다(아래 `pre_emit_deferred_host_lines`).
+        //
+        let empty_unstored_host = !para_has_visible_text(para)
+            && crate::renderer::para_has_no_stored_line_segs(para)
+            && para.controls.len() == 1;
+        let frame_pushed_queue = (st.frame_host_line_owed(para_idx) || empty_unstored_host)
+            && crate::renderer::typeset::controls::object_place::split_table_pushed_by_earlier(
+                st,
+                para,
+                para_idx,
+                ctrl_idx,
+                table,
+                input.para_start_height,
+                styles,
+                std::slice::from_ref(mt),
+                self.dpi,
+            );
         let cs = mt.cell_spacing;
         let can_intra_split = !mt.cells.is_empty()
             || super::unrestricted_float::independent_child_can_split(
@@ -360,10 +386,8 @@ impl TypesetEngine {
             );
         }
 
-        let actual_first_boundary = st.base_available_height()
-            - st.current_footnote_height
-            - st.current_zone_y_offset
-            - st.current_bottom_fixed_exclusion;
+        // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 기록(`note_share_px`) — 본문 한도 셈은 `note_limited_body_height` 하나.
+        let actual_first_boundary = st.note_limited_body_height();
         let source_single_cell_row_frames = paragraphs_all.get(para_idx + 1).and_then(|next| {
             layout_engine.native_single_cell_source_row_frames(para, next, table, styles)
         });
@@ -543,8 +567,9 @@ impl TypesetEngine {
         // 계산된 호스트 배치는 이미 현재 글줄의 점유 끝으로 인증됐다.
         // 저장 줄 전용 질의로 다시 거부하면 편집 후 호스트가 표 뒤에 중복 방출된다.
         // 빈 개체 앵커는 계산 줄이 있어도 별도 텍스트 공간을 소유하지 않는다.
+        // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
         let host_owns_opening_line = (fmt.computed_host_lines.is_some()
-            && para_has_non_whitespace_text(para))
+            && crate::renderer::float_placement::para_float_host_has_text(para))
             || crate::renderer::float_placement::partial_table_opening_host_owns_lead(
                 para, table, ctrl_idx, false,
             );
@@ -588,7 +613,7 @@ impl TypesetEngine {
                             para, table, Some(&placement),
                         );
                     let keeps_empty_outer_box = reflow_empty_host
-                        || (!host_owns_opening_line && !para_has_non_whitespace_text(para));
+                        || (!host_owns_opening_line && !crate::renderer::float_placement::para_float_host_has_text(para));
                     let mut fragment = if keeps_empty_outer_box {
                         // 빈 앵커의 앞 간격·바깥 위 여백은 이미 개체 상자에 있다.
                         // 글줄 하한으로 재변환하면 그 원점을 버리므로 상자를 보존한다.
@@ -641,7 +666,7 @@ impl TypesetEngine {
                         && matches!(table.layout_page_break(), crate::model::table::TablePageBreak::RowBreak)
                         && crate::renderer::float_placement::ParagraphFloatPlacement::stored_host_lines_are_valid(
                             para, table, ctrl_idx,
-                        )) || (para_has_non_whitespace_text(para)
+                        )) || (crate::renderer::float_placement::para_float_host_has_text(para)
                         && fmt.computed_host_lines.is_some())) {
                         let top_margin = hwpunit_to_px(table.outer_margin_top as i32, self.dpi);
                         fragment.table_top += top_margin;
@@ -662,7 +687,7 @@ impl TypesetEngine {
                 table,
                 fragment_host_placement.as_ref(),
             )
-            && (source_control_frame.is_none() || para_has_non_whitespace_text(para));
+            && (source_control_frame.is_none() || crate::renderer::float_placement::para_float_host_has_text(para));
         if std::env::var("RHWP_TABLE_DRIFT").is_ok() {
             eprintln!(
                 "TABLE_FRAGMENT_HOST pi={para_idx} ci={ctrl_idx} source={source_control_frame:?} placement={fragment_host_placement:?} owns_lines={host_owns_text_lines} line_count={} computed_lines={} flow={:.6} origin={placement_para_start_height:.6}",
@@ -672,6 +697,9 @@ impl TypesetEngine {
             );
         }
         if host_owns_text_lines
+            // [hwpx-cowork] 2026-11-30 K9e ③: 들머리가 맡긴 문단의 표를 대기열로 보낼 때는 앞 글을 여기서 내지 않는다 — 들머리가 이 단에 든다고
+            // 확인한 글줄 계획을 고리 끝 틀 길이 짓는다(두 번 내지 않음).
+            && !frame_pushed_queue
             && fragment_host_placement.is_some()
             && !st.pre_emitted_host_paras.contains(&para_idx)
         {
@@ -753,6 +781,7 @@ impl TypesetEngine {
         // (host_before_overhead/vert_offset_overhead) 와 동일 overhead 를 가드에도 적용.
         let (first_frag_overhead, first_fragment_outer_bottom) = {
             let (host_before, fragment_outer_bottom) = partial_rowbreak_fragment_spacing_px(
+                Some(para),
                 table,
                 ft.host_spacing.before,
                 false,
@@ -770,7 +799,9 @@ impl TypesetEngine {
                     !table.common.treat_as_char && matches!(table.common.vert_rel_to, VR::Para);
                 let v = table.common.vertical_offset as i32;
                 if is_para_relative_table && v > 0 {
-                    hwpunit_to_px(v, self.dpi)
+                    // [hwpx-cowork] 2026-11-26 R7A: host 간격(`before`)에 이미 든 오프셋은 다시 빼지 않는다 — vertical_offset 오프셋은
+                    // 개체 자리에 한 번. 한/글 2022 tables20 squarefirst-1382·1874·1876: 남은 높이 = 쪽 끝 − 앵커 − 오프셋 한 번.
+                    (hwpunit_to_px(v, self.dpi) - ft.host_spacing.before_vertical_offset).max(0.0)
                 } else {
                     0.0
                 }
@@ -962,7 +993,7 @@ impl TypesetEngine {
         // [#7732] 이 쪽에 표가 다 들어가지 않으면 표 각주는 첫 조각 쪽에 오지 않는다 — 한/글은
         // 행을 칸 각주 때문에 줄이지 않고, 칸 각주는 조각 뒤 남는 공간이나 표가 끝나는 쪽에
         // 놓는다(합성 `samples/issue1937/gen_cell_notes_multipage.py`, 한/글 2020·2024).
-        let table_fn_reserved = (total_footnote - st.current_footnote_height).max(0.0);
+        let table_fn_reserved = (total_footnote - st.note_share_px()).max(0.0);
         let table_continues_past_page = all_rows_h > remaining_with(table_fn_reserved) + 0.5;
         let first_unit_note_release = if table_fn_reserved > 0.5
             && !ft.table_footnotes.is_empty()
@@ -999,23 +1030,8 @@ impl TypesetEngine {
                 st.current_items.len(),
             );
         }
-        let native_picture_caption_fits_actual_footnote_boundary =
-            st.profile.hwp5_stored_pagination_layout()
-                && !table.common.treat_as_char
-                && is_para_topbottom_float(&table.common)
-                && matches!(
-                    table.layout_page_break(),
-                    crate::model::table::TablePageBreak::RowBreak
-                )
-                && ft.table_footnotes.is_empty()
-                && st.current_footnote_height > 0.0
-                && is_two_row_picture_caption_rowbreak_table(table)
-                && st.current_height + table_total
-                    <= st.base_available_height()
-                        - st.current_footnote_height
-                        - st.current_zone_y_offset
-                        - st.current_bottom_fixed_exclusion
-                        + 0.5;
+        // [hwpx-cowork] 2026-11-27 표 조각 차례 2-c( 차례 3 행): native HWP5 2×1 그림+캡션 표 지문으로 각주 안전 여유를 덜던
+        // `native_picture_caption_fits_actual_footnote_boundary` 지움(다행 표 이월·대기열·첫 조각 각주 경계 세 소비 갈래 함께).
         let stored_page_top_tac_table = st.profile.hwpx_stored_layout()
             && hwpx_stored_tac_table_starts_at_page_top(
                 para,
@@ -1052,12 +1068,36 @@ impl TypesetEngine {
                 ),
                 _ => false,
             });
+        // [hwpx-cowork] 2026-11-27 R8T15 Q3: 앞 그림·도형에 밀린 빈 쪽보다 큰 표는 남은 자리에서 쪼개지 않고 다음 쪽 처음에서
+        // 나눈다(`deferred_float::pushed_by_order_sibling_oversize`). 아래 이월 갈래(뒤 글 미리 채우기 + 쪽 넘김)를 그대로 탄다.
+        let pushed_oversize_waits = super::deferred_float::pushed_by_order_sibling_oversize(st, &input, self.dpi)
+            && st.current_height + table_total > table_available + 0.5;
+        // [hwpx-cowork] 2026-11-30 K9e (mwoi74 표 291): 되풀이 머리행은 첫 조각에서 자르지 않고, 캡션 + 머리행이 이 쪽에 안 들면 표를 통째로
+        // 넘긴다(표 조각 하나 + 개체 크기·자리 — 판정 `object_place::repeated_header_rows_overflow`).
+        let repeated_header_overflow = !st.current_items.is_empty()
+            && crate::renderer::typeset::controls::object_place::repeated_header_rows_overflow(
+                row_geometry_table,
+                &(0..row_count)
+                    .map(|row| {
+                        mt.row_heights
+                            .get(row)
+                            .copied()
+                            .unwrap_or(0.0)
+                            .max(cut_row_h.get(row).copied().unwrap_or(0.0))
+                    })
+                    .collect::<Vec<_>>(),
+                cs,
+                remaining_on_page_for_first_unit,
+            );
         if empty_opening_row_frame.is_none()
             // The same authenticated opening box that scan/paint consume fits
             // the real note boundary. An earlier safety-band probe must not
             // discard its page owner before that shared plan is consulted.
             && !source_single_cell_first_frame_fits
             && (stored_page_top_tac_table
+                || pushed_oversize_waits
+                || frame_pushed_queue
+                || repeated_header_overflow
                 || (remaining_on_page_for_first_unit < split_unit_h && !st.current_items.is_empty()))
         {
             // [#7288] 원자 단위가 새 쪽에 통째로 들어가면 여기서 자르지 않고 이월한다.
@@ -1070,7 +1110,14 @@ impl TypesetEngine {
             let atomic_band_h = atomic_host_band_h.unwrap_or(split_unit_h);
             let unit_fits_fresh_page =
                 atomic_band_h <= (base_available - first_row_overhead).max(0.0);
-            let intra_row_cut_here = !atomic_rule_applies || !unit_fits_fresh_page;
+            // [hwpx-cowork] 2026-11-27 R8T15 Q2: 빈 쪽보다 큰 첫 행도 행 안을 자르지 않고 표를 다음 쪽 처음으로(앵커 줄·뒤 글은
+            // 아래 이월 갈래의 미리 채우기로 이 쪽) — `cell_unit_oversize_row_stays_whole`.
+            let intra_row_cut_here = !atomic_rule_applies
+                || (!unit_fits_fresh_page
+                    && !crate::renderer::typeset::cell_unit_oversize_row_stays_whole(
+                        table,
+                        st.col_count,
+                    ));
             let first_row_splittable = (first_block_is_single_row || !first_block_protected)
                 && can_intra_split
                 && intra_row_cut_here
@@ -1124,7 +1171,25 @@ impl TypesetEngine {
                 && intra_row_cut_here
                 && remaining_on_page_for_first_unit > 0.0
                 && !rewound_empty_figure_float_should_defer;
-            let min_content = if first_row_splittable {
+            // [hwpx-cowork] 2026-11-25 R4B1b: «나눔»(CELL) 표가 쪽 중간에서 시작할 때 첫 행의 수용 = 칸마다 첫 줄 판단 —
+            //
+            //
+            //. 종전 추정 — 첫 줄을 '행 높이와 20px 중 작은 값'으로 잡거나 칸 첫 줄의 최솟값을 씀 —
+            // 을 칸들의 실제 첫 줄 요구 높이의 최댓값(`row_first_lines_need`)으로 바꾸고, 행 스캐너와 같은 쪽 끝 경계
+            // (`rowbreak_content_guard_px` — 표 조각 하나 하단 여유 100HU·remaining_height −1 에 반 HU 경계)를 더한다.
+            // 한/글 2022 tables20 first-1381·1382·1383(자리차지, 한 줄 칸 K = 1382): A = 1381 이면 표 통째로 다음 쪽, 1382·1383 이면
+            // 이 쪽에서 첫 조각 A, 다음 조각 (6000 − A) + 3000.
+            let hangul_first_row_guard = crate::renderer::float_placement::rowbreak_content_guard_px(table, self.dpi);
+            let hangul_first_row_need = (mt.allows_row_break_split()
+                && !table.common.treat_as_char
+                && !st.profile.hwp5_stored_pagination_layout()
+                && (first_row_splittable || first_row_force_splittable))
+                .then(|| layout_engine.row_first_lines_need(row_geometry_table, 0, styles))
+                .filter(|need| *need > 0.0)
+                .map(|need| need + hangul_first_row_guard);
+            let min_content = if let Some(need) = hangul_first_row_need {
+                need
+            } else if first_row_splittable {
                 mt.min_first_line_height_for_row(0, 0.0) + mt.max_padding_for_row(0)
             } else if first_row_force_splittable {
                 // force-split 케이스: 콘텐츠 한 줄 + padding 정도면 분할 가능
@@ -1227,11 +1292,10 @@ impl TypesetEngine {
             // `MIN_TOP_KEEP_PX` 이상일 때만. fork 규칙(한/글 2022 실측 2026-11-03, «나눔»(CELL) 표는 첫 행 칸의
             // 첫 줄이 남은 자리에 들면 쪽 끝에서 자른다 — 회귀 20261103 B·20261104 W 본문·다단 SQUARE straddle:
             // 앞 쪽 163px + 다음 쪽 238px)이 자리차지 한정으로 좁혀져 어울림 표가 통째로 다음 쪽으로 갔다.
+            // [hwpx-cowork] 2026-11-25 R4B1b: 어울림 표의 25px 하한을 지운다 — 행 스캐너의 선언 초과 행 갈래와 같은 판단
+            //
+            // 25px 미만의 남은 높이에 한 줄 칸(1382HU)을 받는다. 남은 높이는 행 스캐너처럼 쪽 끝 경계를 뺀 값이다.
             let first_row_content_fits_here = mt.allows_row_break_split()
-                && (matches!(
-                    table.common.text_wrap,
-                    crate::model::shape::TextWrap::TopAndBottom
-                ) || remaining_on_page_for_first_unit >= MIN_TOP_KEEP_PX)
                 && first_block_is_single_row
                 && !first_row_is_repeated_header
                 && !host_starts_new_stored_page
@@ -1248,7 +1312,8 @@ impl TypesetEngine {
                         && !res.end_cut.is_empty()
                         && layout_engine.row_content_fits_page_rest(
                             res.consumed_height + mt.max_padding_for_row(0),
-                            remaining_on_page_for_first_unit,
+                            remaining_on_page_for_first_unit
+                                - hangul_first_row_need.map_or(0.0, |_| hangul_first_row_guard),
                         )
                 };
             let multirow_clean_defer = !first_row_splittable
@@ -1268,17 +1333,7 @@ impl TypesetEngine {
                 && next_rewinds_after_table
                 && first_row_force_splittable
                 && remaining_on_page_for_first_unit >= min_content;
-            // native HWP5 2행 그림+caption 표는 첫 그림 행만으로 계산한 일반
-            // clean-defer budget이 기존 각주의 40px safety buffer 때문에 소폭 부족해도,
-            // 표 전체가 실제 FootnoteArea 앞에 끝날 수 있다. 이 경우까지 다음 page로
-            // 미루면 그림 49처럼 빈 page와 이후 page drift가 생긴다. 표 안 각주·span·
-            // 일반 다행 표에는 적용하지 않고, safety buffer를 빼기 전 physical boundary를
-            // 실제 table total로 다시 확인한다.
-            let native_picture_caption_fits_actual_footnote =
-                multirow_clean_defer && native_picture_caption_fits_actual_footnote_boundary;
-            let multirow_clean_defer = multirow_clean_defer
-                && !native_picture_caption_fits_actual_footnote
-                && !source_owned_atomic_first_fragment;
+            let multirow_clean_defer = multirow_clean_defer && !source_owned_atomic_first_fragment;
             // [#2097 진단] 첫 행 이월 결정 입력 — 동작 불변.
             if std::env::var("RHWP_DIAG_SCAN").is_ok() {
                 eprintln!(
@@ -1293,6 +1348,9 @@ impl TypesetEngine {
                 );
             }
             if stored_page_top_tac_table
+                || pushed_oversize_waits
+                || frame_pushed_queue
+                || repeated_header_overflow
                 || (!first_row_splittable && !first_row_force_splittable)
                 || (remaining_on_page_for_first_unit < min_content
                     && !first_unit_before_stored_break_fits)
@@ -1302,6 +1360,55 @@ impl TypesetEngine {
                 // 마찬가지로 자기 글줄과 들어가는 후속 본문을 원래 쪽에 남긴다.
                 // 표와 함께 본문 cursor까지 넘기면 앞 쪽에 들어간 빈 줄을 뒤 쪽에
                 // 다시 예약한다. 저장 원점·음수 offset·어울림 개체는 기존 계약을 유지한다.
+                // [hwpx-cowork] 2026-11-27 R8T15 Q2·Q3: 빈 쪽보다 큰 첫 행의 셀 단위 나눔 표(Q2)·앞 그림에 밀린 빈 쪽보다 큰 표(Q3)는
+                // 미리 채우기(뒤 문단 몇 개만 이 쪽에) + 쪽 넘김 대신 한/글 구조 그대로 — 앵커 줄만 이 쪽에 내고 표는 다음 쪽(단) 대기열
+                //
+                // 한/글 2022 실측: G2 C5(앵커 쪽에 뒤 글 35문단이 쪽 끝 63360 까지), r6b3-pic-big(앵커 줄 7980·뒤 글 9960 이 7쪽).
+                //
+                // 그 차례가 무엇이든(빈 쪽보다 큰 첫 행·밀린 표뿐 아니라 보통 표도) 표만 대기열로 가고 빈 앵커 줄은 이 쪽에 남는다 — 한/글 2022 값
+                // tables20(_resaved) squarefirst-1381 문단 839: 앵커 줄 56쪽 63360, 표 57쪽 0..9000, 뒤 글 840 = 9000. 저장 줄이 있는 문단도 같다
+                // (저장 줄은 그 자리의 증언). 종전에는 이 두 갈래만 대기열이고 나머지는 앵커 줄까지 다음 쪽으로 넘겨(쪽 넘김) 앵커 줄이 사라지고
+                // 뒤 글이 표 + 줄 간격 아래(9878)였다.
+                // 저장 줄 없는 보통 이월 표의 빈 앵커는 아직 넓히지 않는다 — 그 줄 높이를 `pre_emit_deferred_host_lines` 의 다시 짠 줄
+                // (`format_paragraph`)이 어울림 표 앵커 줄에서 5.33px 로 내어(1100 + 880) 뒤 글이 이 쪽에 들어왔다(k9eb3-1 tables20 840
+                // 56쪽 65340 ↔ 한/글 57쪽 9000). 그 줄 높이를 틀 길 앵커 줄로 바꿀 때 함께 넓힌다.
+                let stored_host = !crate::renderer::para_has_no_stored_line_segs(para);
+                //
+                // 주석의 어울림 앵커 줄 높이 문제(다시 짠 줄 5.33px)는 어울림 표의 것이라 자리차지만 넓힌다. 한/글 2022 값 mwk6n90e88937c 문단 16
+                //
+                let empty_topbottom_host = empty_unstored_host
+                    && !table.common.treat_as_char
+                    && table.layout_text_wrap() == crate::model::shape::TextWrap::TopAndBottom;
+                let queue_candidate = (pushed_oversize_waits
+                    || (crate::renderer::typeset::cell_unit_oversize_row_stays_whole(table, st.col_count)
+                        && !unit_fits_fresh_page)
+                    || stored_host
+                    || empty_topbottom_host)
+                    && !stored_page_top_tac_table
+                    && !para_has_visible_text(para)
+                    && (stored_host || crate::renderer::para_has_no_stored_line_segs(para));
+                // 앞 그림·도형에 밀린 표(Q3)의 빈 앵커 줄은 그 개체의 그리기가 개체 아래에 낸다(`shape_item` 의 호스트 줄 —
+                // 줄 항목을 따로 두면 그림 높이를 한 번 더 내려 그린다). 조판 흐름만 앵커 줄만큼 내린다.
+                let host_fit = fmt.height_for_fit.min(fmt.total_height);
+                let host_line_kept = queue_candidate
+                    && fmt.line_count() > 0
+                    && if pushed_oversize_waits {
+                        st.current_height + host_fit <= st.available_height() && {
+                            st.advance_flow_by(fmt.total_height);
+                            st.mark_pre_emitted_host(para_idx);
+                            true
+                        }
+                    } else {
+                        self.pre_emit_deferred_host_lines(st, para_idx, para, composed_all, styles)
+                    };
+                // [hwpx-cowork] 2026-12-01 K9e: 빈 앵커의 밀린 표도 앵커 줄은 이 쪽에(들머리가 맡은 문단은 고리 끝 틀 길이 지음).
+                if frame_pushed_queue && !st.frame_host_line_owed(para_idx) && fmt.line_count() > 0 {
+                    self.pre_emit_deferred_host_lines(st, para_idx, para, composed_all, styles);
+                }
+                if frame_pushed_queue || host_line_kept {
+                    queue_whole_table = true;
+                    first_row_deferred_to_next = true;
+                } else {
                 let computed_empty_float = is_para_topbottom_float(&table.common)
                     && table.common.flow_with_text
                     && crate::renderer::float_placement::signed_hwpunit(
@@ -1360,7 +1467,9 @@ impl TypesetEngine {
                         <= (declared_object_total - host_spacing_total).max(0.0) + 0.5
                     && !table.common.allow_overlap
                     && (table.common.vertical_offset as i32) > 0;
+                first_row_deferred_to_next = true;
                 st.advance_column_or_new_page();
+                }
             }
         }
 
@@ -1405,12 +1514,10 @@ impl TypesetEngine {
                 Some(Control::Table(t)) if is_para_topbottom_float(&t.common)
             )
         });
-        if row_count > 1 && preceded_by_same_para_float {
+        if row_count > 1 && preceded_by_same_para_float && !queue_whole_table {
             let remaining_now =
                 (table_available - st.current_height - first_frag_overhead).max(0.0);
-            if total_rows_h + caption_base_overhead > remaining_now
-                && !native_picture_caption_fits_actual_footnote_boundary
-            {
+            if total_rows_h + caption_base_overhead > remaining_now {
                 self.prefill_before_deferred_table(
                     st,
                     para_idx,
@@ -1625,211 +1732,291 @@ impl TypesetEngine {
         // 포맷돼 앞 간격 6.7px 를 흐름에 더해 뒤 표 271 이 그만큼 내려갔다.
         let deferred_column_top_released_before = if st.flow_table_column_top() {
             (ft.host_spacing.before - ft.host_spacing.column_top_before).max(0.0)
+                // [hwpx-cowork] 2026-11-26 R7A: 첫 행이 안 들어 다음 쪽(단) 맨 위로 넘긴 표는 host 간격에 든 세로 오프셋도 버린다 —
+                //
+                // 한/글 2022 tables20 squarefirst-1381: 어울림 표 다음 쪽 y 0, 뒤 문단 = 표 끝.
+                + if first_row_deferred_to_next {
+                    ft.host_spacing.before_vertical_offset
+                } else {
+                    0.0
+                }
         } else {
             0.0
         };
+        let side_wrap_host_style = styles.para_styles.get(para.para_shape_id as usize);
+        let side_wrap_host_advance = side_wrap_host_style.map_or(0.0, |s| s.spacing_before)
+            + fmt.line_advances_sum(0..fmt.line_count())
+            + side_wrap_host_style.map_or(0.0, |s| s.spacing_after);
+        // [hwpx-cowork] 2026-11-27 G2: 옆 줄 조각(>= 1440 HU)이 남는 문단 기준 어울림(SQUARE) 표가
+        // 쪽/단 끝에서 나뉠 때는 첫 조각만 현재 단/쪽에 놓고 뒤 조각은 다음 쪽(단) 대기열
+        // (`StateView::queued_table_continuations`, 다음 쪽 대기열)으로 보낸다.
+        // 근거: 한/글 2022 regression-20261103 B 본문·다단 tbl SQUARE straddle 32사례 +
+        // 합성 경계 실측(probes/g2_nextpage_queue_hangul.json C1~C4).
+        let side_wrap_square_queue = !first_row_deferred_to_next
+            && !table.common.treat_as_char
+            && table.layout_text_wrap() == crate::model::shape::TextWrap::Square
+            && table.common.vert_rel_to == crate::model::shape::VertRelTo::Para
+            && matches!(
+                table.common.layout_vert_align(),
+                crate::model::shape::VertAlign::Top | crate::model::shape::VertAlign::Inside
+            )
+            && table.caption.is_none()
+            && ft.table_footnotes.is_empty()
+            && crate::renderer::para_has_no_stored_line_segs(para)
+            && para.controls.len() == 1
+            && st.square_table_has_side_line_slice(para, table, styles)
+            // [hwpx-cowork] 2026-11-27 R8T15: 뒤 문단 줄이 조각 옆으로 흐르는 소비 지점은 인라인 흐름 계획(쪽 배치 목록의
+            // 차지 상자로 줄 조각을 자름 — 어울림 가로 조각 깎기)이다. 그 계획이 받지 않는 문단(머리 번호·개요
+            // 문단, 개체를 품은 문단)은 쪽 나눔이 옆 자리에 두어도 그리기가 조각 아래로 밀어 본문 끝을 넘긴다(G2 시험지 C1:
+            // 번호 문단 줄 65663~79740 / 본문 65761). 그런 문단이 같은 쪽 안에 이어질 수 있으면 종전 길(표를 따라 다음 쪽)로 둔다.
+            && paragraphs_all
+                .iter()
+                .skip(para_idx + 1)
+                .take(64)
+                .take_while(|next| !next.has_page_break())
+                .all(|next| {
+                    // [hwpx-cowork] 2026-11-27 R8T16: 받는 머리는 계획과 같은 판정(번호·개요 문단 포함).
+                    let plain_style = styles
+                        .para_styles
+                        .get(next.para_shape_id as usize)
+                        .is_some_and(|s| crate::renderer::inline_flow::inline_plan_accepts_head(next, s));
+                    plain_style
+                        && next.controls.is_empty()
+                        && crate::renderer::para_has_no_stored_line_segs(next)
+                });
+        //
+        // 앵커 줄 아래에 자리를 남기는 문단 기준 자리차지 나뉘는 표(저장 줄 없는 빈 앵커, 표 하나, 캡션·칸 각주 없음, 한 단)는 첫 조각만 이 쪽에
+        // 놓고 띠를 배치 목록에 올린 뒤 흐름을 앵커 줄 끝으로 — 뒤 조각은 다음 쪽(단) 대기열(`TopBottomBand`). 한/글 2022 값 mwk6n90e88937c
+        // 문단 1(오프셋 10879): 뒤 문단 2~7 첫 줄이 쪽 0 의 띠 위(2600~11280), 표는 쪽 0~4, 문단 7 둘째 줄 = 쪽 4 17881.
+        let anchor_bottom = input.para_start_height
+            + fmt.spacing_before
+            + fmt.line_heights.first().copied().unwrap_or(0.0);
+        let topbottom_band_queue = !first_row_deferred_to_next
+            && !queue_whole_table
+            && !side_wrap_square_queue
+            && st.col_count == 1
+            // [hwpx-cowork] 2026-12-01: 빈 앵커가 조판 부호 하나뿐인 꼴(종전 `empty_unstored_host`)에서, 구역·단 정의와 이 단에 먼저 놓인
+            // 어울림·글 뒤·글 앞 표가 함께 든 빈 앵커까지(`band_anchor_host_controls` — 줄 자리·가로 조각 깎기 앵커 줄은 그 상자를 옆으로만 피함, mwy9ont77526ec 문단 0).
+            && crate::renderer::typeset::controls::object_place::band_anchor_host_controls(st, para, para_idx, ctrl_idx)
+            && table.caption.is_none()
+            && ft.table_footnotes.is_empty()
+            && crate::renderer::typeset::controls::object_place::split_table_leaves_band_room(
+                st,
+                para,
+                para_idx,
+                ctrl_idx,
+                table,
+                input.para_start_height,
+                anchor_bottom,
+                styles,
+                std::slice::from_ref(mt),
+                self.dpi,
+            );
         let prepared = BlockTableContinuationPreparedState {
-            computed_host_tail,
-            first_anchor_offset_consumed,
-            opening_rowspan_block_cuts_after_first_row,
-            host_placement: source_single_cell_first_placement.or(fragment_host_placement),
-            host_frame,
-            empty_opening_row_frame,
-            row_count,
-            cell_spacing: cs,
-            can_intra_split,
-            base_available,
-            table_available,
-            layout_engine,
-            // Native 개체의 선언 높이를 첫 텍스트 프레임 예산으로 쓰는 계약이다.
-            // HWPX에서는 저장 원점이 유효해도 inline 개체 줄의 마지막 간격이
-            // cut 전진 높이에 포함되므로 같은 선언 높이가 cut의 상한은 아니다.
-            // 그 포맷의 첫 물리 상자는 saved_single_cell_opening_frame_cut이
-            // 종료 줄·패딩과 선언 상자를 독립적으로 인증한 경로에서 예약한다.
-            source_text_first_frame_height: source_text_frame_top
-                .filter(|_| st.profile.hwp5_stored_pagination_layout())
-                .map(|_| hwpunit_to_px(table.common.height as i32, self.dpi)),
-            source_single_cell_row_frames,
-            rowspan_touched,
-            cut_row_heights: cut_row_h,
-            whole_row_fit_heights: whole_row_fit_h,
-            stored_rewinding_rowbreak_uses_painted_row_footprint,
-            first_fragment_painted_row_footer_guard,
-            caption_is_top,
-            caption_overhead,
-            total_rows_height: total_rows_h,
-            total_footnote_height: total_footnote,
-            queue_table_footnotes,
-            table_footnotes: ft.table_footnotes.clone(),
-            host_spacing_total: host_spacing_total - deferred_column_top_released_before,
-            host_spacing_before: ft.host_spacing.before - deferred_column_top_released_before,
-            host_spacing_after_only: ft.host_spacing.spacing_after_only,
-            terminal_outer_bottom_flow: ft.host_spacing.terminal_outer_bottom_flow,
-            terminal_host_spacing,
-            strict_following_plain_text_fit: ft.strict_following_plain_text_fit,
-            budget_para_start_height,
-            first_fragment_actual_footnote_boundary:
-                (native_picture_caption_fits_actual_footnote_boundary
-                    || stored_ordinary_rowbreak_rewind_uses_actual_footnote_boundary
-                    || native_hwp5_internal_reset_rewind_needs_anchor_resync
-                    // An authenticated first text frame is capped by its source
-                    // object box. Reserve actual existing notes, rather than
-                    // shortening that box again by a heuristic safety band.
-                    // The cut and paint consume the same saved origin and cap;
-                    // queued new notes still require their own physical fit.
-                    || (st.profile.hwp5_stored_pagination_layout()
-                        && source_text_frame_top.is_some())
-                    || empty_opening_row_frame.is_some()
-                    || source_single_cell_first_placement.is_some()
-                    // [#8105] 한/글 실측(사다리 D): 쪽 끝 경계는 이미 놓인 각주 영역의 위(구분선 위
-                    // 여백 포함)다 — 보수 안전띠는 없다(1130000 50쪽 표 pi=532 행 0 이 각주 위까지
-                    // 통째로 든다). 각주가 없는 쪽은 띠도 없어 그대로 두고, 표 자신의 각주는 따로
-                    // 수용을 판정하므로 제외한다.
-                    || (st.current_footnote_height > 0.0 && ft.table_footnotes.is_empty()))
+            data: BlockTableContinuationPreparedData {
+                computed_host_tail,
+                first_anchor_offset_consumed,
+                opening_rowspan_block_cuts_after_first_row,
+                host_placement: source_single_cell_first_placement.or(fragment_host_placement),
+                host_frame,
+                empty_opening_row_frame,
+                row_count,
+                cell_spacing: cs,
+                can_intra_split,
+                base_available,
+                table_available,
+                // Native 개체의 선언 높이를 첫 텍스트 프레임 예산으로 쓰는 계약이다.
+                // HWPX에서는 저장 원점이 유효해도 inline 개체 줄의 마지막 간격이
+                // cut 전진 높이에 포함되므로 같은 선언 높이가 cut의 상한은 아니다.
+                // 그 포맷의 첫 물리 상자는 saved_single_cell_opening_frame_cut이
+                // 종료 줄·패딩과 선언 상자를 독립적으로 인증한 경로에서 예약한다.
+                source_text_first_frame_height: source_text_frame_top
+                    .filter(|_| st.profile.hwp5_stored_pagination_layout())
+                    .map(|_| hwpunit_to_px(table.common.height as i32, self.dpi)),
+                source_single_cell_row_frames,
+                rowspan_touched,
+                cut_row_heights: cut_row_h,
+                splittable_rows: mt.splittable_rows(row_count), // [hwpx-cowork]
+                stored_row_heights: Default::default(),
+                stored_coordinate_evidence: Default::default(),
+                page_end_guard: Default::default(), // [hwpx-cowork]
+                whole_row_fit_heights: whole_row_fit_h,
+                stored_rewinding_rowbreak_uses_painted_row_footprint,
+                first_fragment_painted_row_footer_guard,
+                caption_is_top,
+                caption_overhead,
+                total_rows_height: total_rows_h,
+                total_footnote_height: total_footnote,
+                queue_table_footnotes,
+                table_footnotes: ft.table_footnotes.clone(),
+                host_spacing_total: host_spacing_total - deferred_column_top_released_before,
+                host_spacing_before: ft.host_spacing.before - deferred_column_top_released_before,
+                host_spacing_owns_vertical_offset: ft.host_spacing.before_vertical_offset > 0.0,
+                first_row_deferred_to_next,
+                host_spacing_after_only: ft.host_spacing.spacing_after_only,
+                terminal_outer_bottom_flow: ft.host_spacing.terminal_outer_bottom_flow,
+                terminal_host_spacing,
+                strict_following_plain_text_fit: ft.strict_following_plain_text_fit,
+                budget_para_start_height,
+                first_fragment_actual_footnote_boundary:
+                    (stored_ordinary_rowbreak_rewind_uses_actual_footnote_boundary
+                        || native_hwp5_internal_reset_rewind_needs_anchor_resync
+                        // An authenticated first text frame is capped by its source
+                        // object box. Reserve actual existing notes, rather than
+                        // shortening that box again by a heuristic safety band.
+                        // The cut and paint consume the same saved origin and cap;
+                        // queued new notes still require their own physical fit.
+                        || (st.profile.hwp5_stored_pagination_layout()
+                            && source_text_frame_top.is_some())
+                        || empty_opening_row_frame.is_some()
+                        || source_single_cell_first_placement.is_some()
+                        // [#8105] 한/글 실측(사다리 D): 쪽 끝 경계는 이미 놓인 각주 영역의 위(구분선 위
+                        // 여백 포함)다 — 보수 안전띠는 없다(1130000 50쪽 표 pi=532 행 0 이 각주 위까지
+                        // 통째로 든다). 각주가 없는 쪽은 띠도 없어 그대로 두고, 표 자신의 각주는 따로
+                        // 수용을 판정하므로 제외한다.
+                        || (st.note_share_px() > 0.0 && ft.table_footnotes.is_empty()))
+                    .then(|| st.note_limited_body_height()),
+                source_next_positive_rewind: next_rewinds_after_table && !next_starts_new_page,
+                source_terminal_suffix_start: (st.profile.hwp5_stored_pagination_layout()
+                    || st.profile.hwpx_stored_layout())
                 .then(|| {
-                    st.base_available_height()
-                        - st.current_footnote_height
-                        - st.current_zone_y_offset
-                        - st.current_bottom_fixed_exclusion
+                    if st.profile.session_edited()
+                        || !std::ptr::eq(table, row_geometry_table)
+                        || self.render_normalization.table_text_reflowed(table)
+                    {
+                        return None;
+                    }
+                    crate::renderer::float_placement::stored_table_terminal_suffix_start(
+                        para,
+                        paragraphs_all.get(para_idx + 1)?,
+                        table,
+                    )
+                })
+                .flatten(),
+                first_fragment_saved_offset: {
+                    let column = st.inline_flow_column();
+                    source_single_cell_first_placement
+                        .map(|placement| placement.anchor_y)
+                        .or_else(|| {
+                            source_text_frame_top
+                                .or(legacy_source_top)
+                                .map(|top| top - column.y)
+                        })
+                        .or_else(|| {
+                            // HWPX의 한 줄 캡션 다음에 오는 빈 호스트의 Square RowBreak 표는
+                            // 저장 LineSeg 사다리에서 표의 첫 원점이 확정된다. 앞 문단을
+                            // 재측정한 흐름이 한 줄 이상 길어져도 분할 스캐너는 paint와
+                            // 같은 저장 원점에서 남은 쪽 높이를 계산해야 한다.
+                            let prev = para_idx
+                                .checked_sub(1)
+                                .and_then(|i| paragraphs_all.get(i))?;
+                            if !st.profile.hwpx_stored_layout()
+                                || st.profile.session_edited()
+                                || !prev.controls.is_empty()
+                                || !para_has_visible_text(prev)
+                                || para_has_visible_text(para)
+                                || para.controls.len() != 1
+                                || table.common.treat_as_char
+                                || !matches!(
+                                    table.layout_text_wrap(),
+                                    crate::model::shape::TextWrap::Square
+                                )
+                                || !matches!(
+                                    table.common.vert_rel_to,
+                                    crate::model::shape::VertRelTo::Para
+                                )
+                                || table.common.vertical_offset != 0
+                                || !matches!(
+                                    table.layout_page_break(),
+                                    crate::model::table::TablePageBreak::RowBreak
+                                )
+                                || table.row_count <= 1
+                            {
+                                return None;
+                            }
+                            let mut previous_lines = prev
+                                .line_segs
+                                .iter()
+                                .filter(|seg| !is_synthetic_line_seg(seg));
+                            let previous = previous_lines.next()?;
+                            if previous_lines.next().is_some() {
+                                return None;
+                            }
+                            let mut host_lines = para
+                                .line_segs
+                                .iter()
+                                .filter(|seg| !is_synthetic_line_seg(seg));
+                            let host = host_lines.next()?;
+                            if host_lines.next().is_some()
+                                || previous
+                                    .vertical_pos
+                                    .saturating_add(previous.line_height)
+                                    .saturating_add(previous.line_spacing)
+                                    != host.vertical_pos
+                            {
+                                return None;
+                            }
+                            let (saved_top, _) = line_seg_visible_bounds_px(
+                                host,
+                                st.vpos_page_base.unwrap_or(0),
+                                self.dpi,
+                            )?;
+                            (saved_top <= st.current_height && saved_top < table_available)
+                                .then_some(saved_top)
+                        })
+                },
+                next_para_stored_top: paragraphs_all.get(para_idx + 1).and_then(|next| {
+                    let seg = next
+                        .line_segs
+                        .first()
+                        .filter(|seg| !is_synthetic_line_seg(seg))?;
+                    let spacing_before = styles
+                        .para_styles
+                        .get(next.para_shape_id as usize)
+                        .map_or(0.0, |style| style.spacing_before);
+                    Some((seg.vertical_pos, spacing_before))
                 }),
-            source_next_positive_rewind: next_rewinds_after_table && !next_starts_new_page,
-            source_terminal_suffix_start: (st.profile.hwp5_stored_pagination_layout()
-                || st.profile.hwpx_stored_layout())
-            .then(|| {
-                if st.profile.session_edited()
-                    || !std::ptr::eq(table, row_geometry_table)
-                    || self.render_normalization.table_text_reflowed(table)
-                {
-                    return None;
-                }
-                crate::renderer::float_placement::stored_table_terminal_suffix_start(
-                    para,
-                    paragraphs_all.get(para_idx + 1)?,
-                    table,
-                )
-            })
-            .flatten(),
-            first_fragment_saved_offset: {
-                let column = st.inline_flow_column();
-                source_single_cell_first_placement
-                    .map(|placement| placement.anchor_y)
-                    .or_else(|| {
-                        source_text_frame_top
-                            .or(legacy_source_top)
-                            .map(|top| top - column.y)
-                    })
-                    .or_else(|| {
-                        // HWPX의 한 줄 캡션 다음에 오는 빈 호스트의 Square RowBreak 표는
-                        // 저장 LineSeg 사다리에서 표의 첫 원점이 확정된다. 앞 문단을
-                        // 재측정한 흐름이 한 줄 이상 길어져도 분할 스캐너는 paint와
-                        // 같은 저장 원점에서 남은 쪽 높이를 계산해야 한다.
-                        let prev = para_idx
-                            .checked_sub(1)
-                            .and_then(|i| paragraphs_all.get(i))?;
-                        if !st.profile.hwpx_stored_layout()
-                            || st.profile.session_edited()
-                            || !prev.controls.is_empty()
-                            || !para_has_visible_text(prev)
-                            || para_has_visible_text(para)
-                            || para.controls.len() != 1
-                            || table.common.treat_as_char
-                            || !matches!(
-                                table.layout_text_wrap(),
-                                crate::model::shape::TextWrap::Square
-                            )
-                            || !matches!(
-                                table.common.vert_rel_to,
-                                crate::model::shape::VertRelTo::Para
-                            )
-                            || table.common.vertical_offset != 0
-                            || !matches!(
-                                table.layout_page_break(),
-                                crate::model::table::TablePageBreak::RowBreak
-                            )
-                            || table.row_count <= 1
-                        {
-                            return None;
-                        }
-                        let mut previous_lines = prev
-                            .line_segs
-                            .iter()
-                            .filter(|seg| !is_synthetic_line_seg(seg));
-                        let previous = previous_lines.next()?;
-                        if previous_lines.next().is_some() {
-                            return None;
-                        }
-                        let mut host_lines = para
-                            .line_segs
-                            .iter()
-                            .filter(|seg| !is_synthetic_line_seg(seg));
-                        let host = host_lines.next()?;
-                        if host_lines.next().is_some()
-                            || previous
-                                .vertical_pos
-                                .saturating_add(previous.line_height)
-                                .saturating_add(previous.line_spacing)
-                                != host.vertical_pos
-                        {
-                            return None;
-                        }
-                        let (saved_top, _) = line_seg_visible_bounds_px(
-                            host,
-                            st.vpos_page_base.unwrap_or(0),
-                            self.dpi,
-                        )?;
-                        (saved_top <= st.current_height && saved_top < table_available)
-                            .then_some(saved_top)
-                    })
+                source_cellbreak_row_end: (self.profile.get().hwp5_stored_pagination_layout()
+                    && !self.profile.get().session_edited())
+                .then(|| paragraphs_all.get(para_idx + 1))
+                .flatten()
+                .and_then(|next| {
+                    crate::renderer::float_placement::stored_cellbreak_fragment_row_end(
+                        table, para, next,
+                    )
+                })
+                .or_else(|| {
+                    let end = declared_cellbreak_prefix_end?;
+                    let frame = hwpunit_to_px(table.common.height as i32, self.dpi);
+                    let top = fragment_host_placement.map_or(
+                        st.current_height
+                            + ft.host_spacing.before
+                            + hwpunit_to_px(table.common.vertical_offset as i32, self.dpi),
+                        |placement| placement.table_top,
+                    );
+                    // 같은 선언이어도 현재 호스트·캡션·바깥 여백이 본문 안에 들어야 한다.
+                    (top >= st.current_height
+                        && top
+                            + caption_overhead
+                            + frame
+                            + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
+                            <= table_available + 0.5)
+                        .then_some(end)
+                }),
+                // 표 25처럼 저장 table 높이 안에는 들어가지만 셀 원문은 그보다 훨씬 긴
+                // HWP5 RowBreak 표는 PDF가 마지막 continuation 표와 URL 각주 사이에
+                // 일반 40px safety margin을 두지 않는다. 이 예외는 셀 각주가 많은
+                // 고정-height 표로 한정한다. 실제 FootnoteArea 높이는 queue의 composed
+                // line 측정으로 계속 예약하므로 본문/각주 충돌을 허용하지 않는다.
+                relax_terminal_table_footnote_fit: st.profile.hwp5_stored_pagination_layout()
+                    && queue_table_footnotes
+                    && ft.table_footnotes.len() >= 8
+                    && declared_table_height > 0.0
+                    && total_rows_h > declared_table_height * 2.0,
+                host_line_trails_table,
+                side_wrap_host_advance,
             },
-            next_para_stored_top: paragraphs_all.get(para_idx + 1).and_then(|next| {
-                let seg = next
-                    .line_segs
-                    .first()
-                    .filter(|seg| !is_synthetic_line_seg(seg))?;
-                let spacing_before = styles
-                    .para_styles
-                    .get(next.para_shape_id as usize)
-                    .map_or(0.0, |style| style.spacing_before);
-                Some((seg.vertical_pos, spacing_before))
-            }),
-            source_cellbreak_row_end: (self.profile.get().hwp5_stored_pagination_layout()
-                && !self.profile.get().session_edited())
-            .then(|| paragraphs_all.get(para_idx + 1))
-            .flatten()
-            .and_then(|next| {
-                crate::renderer::float_placement::stored_cellbreak_fragment_row_end(
-                    table, para, next,
-                )
-            })
-            .or_else(|| {
-                let end = declared_cellbreak_prefix_end?;
-                let frame = hwpunit_to_px(table.common.height as i32, self.dpi);
-                let top = fragment_host_placement.map_or(
-                    st.current_height
-                        + ft.host_spacing.before
-                        + hwpunit_to_px(table.common.vertical_offset as i32, self.dpi),
-                    |placement| placement.table_top,
-                );
-                // 같은 선언이어도 현재 호스트·캡션·바깥 여백이 본문 안에 들어야 한다.
-                (top >= st.current_height
-                    && top
-                        + caption_overhead
-                        + frame
-                        + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
-                        <= table_available + 0.5)
-                    .then_some(end)
-            }),
-            // 표 25처럼 저장 table 높이 안에는 들어가지만 셀 원문은 그보다 훨씬 긴
-            // HWP5 RowBreak 표는 PDF가 마지막 continuation 표와 URL 각주 사이에
-            // 일반 40px safety margin을 두지 않는다. 이 예외는 셀 각주가 많은
-            // 고정-height 표로 한정한다. 실제 FootnoteArea 높이는 queue의 composed
-            // line 측정으로 계속 예약하므로 본문/각주 충돌을 허용하지 않는다.
-            relax_terminal_table_footnote_fit: st.profile.hwp5_stored_pagination_layout()
-                && queue_table_footnotes
-                && ft.table_footnotes.len() >= 8
-                && declared_table_height > 0.0
-                && total_rows_h > declared_table_height * 2.0,
-            host_line_trails_table,
+            layout_engine,
         };
         let source = BlockTableContinuationSource {
             para_index: para_idx,
@@ -1844,9 +2031,19 @@ impl TypesetEngine {
         };
         let placeholder = st.transfer_placeholder();
         let flow_state = std::mem::replace(st, placeholder);
-        (
-            BlockTableContinuationContext::new(continuation_fragment_budget, prepared, flow_state),
-            source,
-        )
+        let mut context =
+            BlockTableContinuationContext::new(continuation_fragment_budget, prepared, flow_state);
+        if topbottom_band_queue {
+            context.yield_mode =
+                Some(crate::renderer::typeset::QueuedTableContinuationMode::TopBottomBand);
+        } else if side_wrap_square_queue {
+            context.yield_mode =
+                Some(crate::renderer::typeset::QueuedTableContinuationMode::SideWrapSquare);
+        } else if queue_whole_table {
+            context.yield_mode =
+                Some(crate::renderer::typeset::QueuedTableContinuationMode::DeferredTableBreak);
+            context.yield_before_first = true;
+        }
+        (context, source)
     }
 }

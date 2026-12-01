@@ -49,11 +49,10 @@ function parseArgs(argv) {
 }
 
 // ── rhwp ───────────────────────────────────────────────────────────────────
-let engine = null;
 export async function loadEngine(pkgDir) {
-  if (engine) return engine;
+  pkgDir = path.resolve(pkgDir);
   if (typeof globalThis.measureTextWidth !== 'function') globalThis.measureTextWidth = (font, text) => text.length * 10; // 그리기용 스텁(조판은 엔진 내장 폭)
-  engine = await import(pathToFileURL(path.join(pkgDir, 'rhwp.js')).href);
+  const engine = await import(pathToFileURL(path.join(pkgDir, 'rhwp.js')).href);
   // 같은 엔진을 이미 띄운 쪽(시험 파일)이 있으면 다시 초기화하지 않는다.
   if (!globalThis.__rhwpEngineReady?.has(pkgDir)) {
     engine.initSync({ module: fs.readFileSync(path.join(pkgDir, 'rhwp_bg.wasm')) });
@@ -68,6 +67,7 @@ export async function rhwpLayout(file, pkgDir, { decisions = false } = {}) {
   const doc = new mod.HwpDocument(new Uint8Array(fs.readFileSync(file)));
   try {
     doc.convertToEditable(); // 편집기와 같은 경로
+    const events = decisions ? JSON.parse(doc.getLayoutDecisions(true)) : null;
     const pageCount = doc.pageCount();
     const trace = JSON.parse(doc.getLayoutTrace());
     const pageSection = trace.pages.map((p) => p.section);
@@ -105,7 +105,7 @@ export async function rhwpLayout(file, pkgDir, { decisions = false } = {}) {
       pages.push({ index: pg, section: sec, body, images: collectImages(tree) });
     }
     // 쪽 나눔 결정 기록(엔진의 흐름 높이를 바꾼 소스 줄·쪽 넘김·항목) — 다시 쪽 나눔하므로 요청할 때만.
-    const events = decisions ? JSON.parse(doc.getLayoutDecisions()) : null;
+
     return { pageCount, trace, drawn, pages, events };
   } finally {
     doc.free();
@@ -364,11 +364,29 @@ export async function layoutTrace(opts) {
   if (hangulDir) {
     const isDir = fs.statSync(hangulDir).isDirectory();
     hangul = await hangulLayout(isDir ? path.join(hangulDir, 'saved.hwpx') : hangulDir);
-    if (isDir && fs.existsSync(path.join(hangulDir, 'page_images.json')) && fs.existsSync(path.join(hangulDir, 'markers.json'))) {
+    const vposPageCount = hangul.pageCount;
+    const imagesJson = isDir ? path.join(hangulDir, 'page_images.json') : null;
+    if (imagesJson && fs.existsSync(imagesJson) && fs.existsSync(path.join(hangulDir, 'markers.json'))) {
       view = await hangulView(hangulDir);
       const { alignPagesWithParaPages } = await import('./hangul-oracle.mjs');
       alignPagesWithParaPages(hangul, view.paraPages);
     } else if (isDir && !opts.pdf && fs.existsSync(path.join(hangulDir, 'view.pdf'))) opts.pdf = path.join(hangulDir, 'view.pdf'); // 예전 결과 폴더(진단)
+    // [2026-11-27 R8C-14] 재저장본 줄 vpos 되감김만으로는 쪽을 넘는 표 안의 쪽 나눔이 보이지 않는다(그 뒤 문단 vpos 가
+    // 되감기지 않는다 — 사용자 문서 사본: 한/글 22쪽인데 vpos 셈 17쪽). 한/글 결과 폴더의 page_images.json 에 한/글이 센
+    // 쪽 수(pages)·문단 쪽(paraPages)이 있으면 그것을 쓰고, vpos 셈과 다르면 경고한다(markers.json 이 없어도).
+    if (imagesJson && fs.existsSync(imagesJson)) {
+      const pageImages = JSON.parse(fs.readFileSync(imagesJson, 'utf8'));
+      if (!view && pageImages.paraPages && typeof pageImages.paraPages === 'object') {
+        const { alignPagesWithParaPages } = await import('./hangul-oracle.mjs');
+        alignPagesWithParaPages(hangul, pageImages.paraPages);
+      }
+      if (Number.isInteger(pageImages.pages) && pageImages.pages > 0) {
+        if (pageImages.pages !== vposPageCount) {
+          console.warn(`경고: 한/글 쪽 수 — page_images.json ${pageImages.pages}쪽, 재저장본 줄 vpos 셈 ${vposPageCount}쪽(쪽을 넘는 표 안의 쪽 나눔 등). page_images.json 을 씁니다.`);
+        }
+        hangul.pageCount = pageImages.pages;
+      }
+    }
   }
   if (opts.pdf) { view = hangulPdfBoxes(opts.pdf); if (hangul) alignPagesWithPdf(hangul, view); }
 

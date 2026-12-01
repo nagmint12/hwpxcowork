@@ -277,6 +277,11 @@ export class ChangeRequests {
   // ───────── 공통 ─────────
 
   _meta(id) { return this.service._meta(id); }
+  /**
+   * 읽기 전용 meta(service._metaView — 공유 사본, 고치지 않는다): 목록·보기처럼 읽기만 하는 길. 변경 요청의 기본값(_norm)은 서비스가 사본마다 한 번
+   * 채워 둔다(service.crs 가 이 객체일 때 — 아니면 예전처럼 새 사본)
+   */
+  _metaView(id) { return this.service.crs === this && typeof this.service._metaView === 'function' ? this.service._metaView(id) : this.service._meta(id); }
 
   /** 옛 자료에도 필드가 있게 */
   _norm(cr) {
@@ -804,7 +809,7 @@ export class ChangeRequests {
   /** GET /drafts/mine → { cr: CRView|null, file: { baseVersion, size, updatedAt }|null, rev }(rev = 내 수정본 판 — 다음 PUT ?rev= 에) */
   async mine(id, user) {
     return this.store.withDoc(id, async () => {
-      const meta = this._meta(id);
+      const meta = this._metaView(id);
       const rev = this._rev(meta, user.name);
       const cr = this._mine(meta, user.name);
       if (!cr) return { cr: null, file: null, rev };
@@ -817,7 +822,7 @@ export class ChangeRequests {
   /** GET /drafts/mine/file → { bytes, cid, baseVersion, title, rev } (없으면 404). rev = 이 바이트의 판(같은 큐에서 함께 읽음) */
   async mineFile(id, user) {
     return this.store.withDoc(id, async () => {
-      const meta = this._meta(id);
+      const meta = this._metaView(id);
       const cr = this._mine(meta, user.name);
       if (!cr) throw new ServiceError('NO_DRAFT', '내 수정본이 없습니다', 404);
       const bytes = this.store.readDraft(id, cr.cid);
@@ -1059,7 +1064,7 @@ export class ChangeRequests {
   async list(id, { status, hunks = false } = {}, user) {
     const want = status ? new Set(String(status).split(',').map((s) => s.trim()).filter(Boolean)) : null;
     return this.store.withDoc(id, async () => {
-      const meta = this._meta(id);
+      const meta = this._metaView(id);
       const list = meta.changeRequests.map((c) => this._norm(c)).filter((c) => !want || want.has(c.status));
       return this._views(meta, list, user, { withHunks: !!hunks });
     });
@@ -1067,7 +1072,7 @@ export class ChangeRequests {
 
   async get(id, cid, user) {
     return this.store.withDoc(id, async () => {
-      const meta = this._meta(id);
+      const meta = this._metaView(id);
       return (await this._views(meta, [this._get(meta, cid)], user))[0];
     });
   }

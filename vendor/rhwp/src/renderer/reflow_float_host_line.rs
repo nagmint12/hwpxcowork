@@ -70,7 +70,7 @@ pub(crate) fn trailing_advance(
     if !super::para_has_no_stored_line_segs(para)
         || !is_para_topbottom_float(&table.common)
         || !table.common.flow_with_text
-        || table.common.vert_align != VertAlign::Top
+        || table.common.layout_vert_align() != VertAlign::Top
         || !para.text.is_empty()
         || para.controls.iter().any(|control| {
             !matches!(

@@ -11,10 +11,11 @@ const norm=f=>({id:f.id,name:f.name,type:f.mimeType==='application/vnd.google-ap
 export async function googleLogin(clientId) {
   if(!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId))throw Error('Google OAuth 클라이언트 ID를 확인하세요.');
   const state=crypto.randomUUID();const u=new URL('https://accounts.google.com/o/oauth2/v2/auth');
-  u.search=new URLSearchParams({client_id:clientId,redirect_uri:chrome.identity.getRedirectURL(),response_type:'token',scope:'https://www.googleapis.com/auth/drive',state,prompt:'select_account'});
+  const scope='https://www.googleapis.com/auth/drive.file';
+  u.search=new URLSearchParams({client_id:clientId,redirect_uri:chrome.identity.getRedirectURL(),response_type:'token',scope,state,prompt:'select_account'});
   const response=await chrome.identity.launchWebAuthFlow({url:u.href,interactive:true});const result=new URL(response);const p=new URLSearchParams(result.hash.slice(1));
   if(result.origin!==new URL(chrome.identity.getRedirectURL()).origin||p.get('state')!==state||!p.get('access_token'))throw Error(p.get('error')||'Google 인증 응답을 확인하지 못했습니다.');
-  if(!(p.get('scope')||'').split(' ').includes('https://www.googleapis.com/auth/drive'))throw Error('파일 탐색과 수정을 위한 Drive 권한이 필요합니다.');
+  if(p.get('scope')?.trim()!==scope)throw Error('선택한 파일의 Drive 권한을 다시 확인해 주세요.');
   await chrome.storage.session.set({google:{token:p.get('access_token'),expires:Date.now()+Number(p.get('expires_in')||3600)*1000}});
   await chrome.storage.local.set({googleClientId:clientId});
 }

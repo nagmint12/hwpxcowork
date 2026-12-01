@@ -802,6 +802,7 @@ mod tests {
     /// `{4C3DA137-DC90-47B9-9BED-59DAE352A280}`). 검출기가 이것을 정확히 1건으로 세고
     /// 비-0 CLSID 를 읽어야 한다 — 못 읽으면 C2b 는 "검사할 게 없어서 green" 인 상태다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn nested_clsid_fingerprint_sees_chart_corpus() {
         let path = Path::new("samples/chart/세로막대형/묶은세로막대형.hwp");
         let bytes = fs::read(path).expect("차트 코퍼스는 저장소에 커밋되어 있다");

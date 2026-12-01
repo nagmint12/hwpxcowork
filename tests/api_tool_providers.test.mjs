@@ -37,14 +37,14 @@ function tempService(t) {
 }
 
 test('도구 프로필: 모든 MCP 도구가 실행기 프로필·제외 목록·오케스트레이션 중 한 곳에 있고, API 프로필에는 사람이 정할 도구·요청 흐름이 없다', async () => {
-  const server = createMcpServer({ service: { orchestration: {}, drive: { aiEnabled: true } }, user: { name: '시험' } });
+  const server = createMcpServer({ service: { drive: { aiEnabled: true } }, user: { name: '시험' } });
   const client = new Client({ name: 'profile-test', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
   try {
     const names = (await client.listTools()).tools.map(t => t.name);
     const known = new Set([...TOOL_PROFILES.api, ...TOOL_PROFILES.codex, ...Object.keys(RUNNER_EXCLUDED)]);
-    assert.deepEqual(names.filter(n => !known.has(n) && !/orchestration/.test(n)), [], '새 MCP 도구는 server/tool-profiles.js 에 분류한다');
+    assert.deepEqual(names.filter(n => !known.has(n)), [], '새 MCP 도구는 server/tool-profiles.js 에 분류한다');
     assert.deepEqual(TOOL_PROFILES.api.filter(n => !names.includes(n)), [], 'API 프로필의 도구는 MCP 서버에 있다');
     for (const n of [...Object.keys(RUNNER_EXCLUDED), ...REQUEST_FLOW, ...HUMAN]) assert.ok(!TOOL_PROFILES.api.includes(n), n);
     for (const n of Object.keys(RUNNER_EXCLUDED)) assert.ok(!TOOL_PROFILES.codex.includes(n), n);

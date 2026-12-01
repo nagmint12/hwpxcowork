@@ -136,6 +136,28 @@ export function mockRun(input) {
   const ref = target.ref;
   const bodyRef = (r) => (/^s\d+\/p\d+/.exec(r || '') || [r])[0];
   let summary = '';
+  // 문서 대화(2026-11-29): 질문 = 답만, 검토 = 의견 1건, 편집 = 지시 처리(아래 instruct) + 받은 맥락을 답에 적는다(시험이 앞 대화·지침 전달을 본다)
+  if (input.chat) {
+    const c = input.chat;
+    const turns = Math.floor((c.history || []).length / 2);
+    const layers = (String(c.instructions || '').match(/^\[[^\]\n]+\]$/gm) || []).map((s) => s.slice(1, -1));
+    // 앞 대화: 함께 보낸 차례 수, 안 보냈으면 '앞 대화 n차례 안 받음'(2026-11-30 — 기본은 보내지 않는다)
+    const hist = turns ? `앞 대화 ${turns}차례` : c.earlier ? `앞 대화 ${c.earlier}차례 안 받음` : '';
+    const got = [hist, layers.length ? `지침 ${layers.length}개(${layers.join(', ')})` : ''].filter(Boolean).join('·');
+    const ask = String(input.instruction || '').replace(/\s+/g, ' ').trim();
+    const head = `「${[...ask].slice(0, 30).join('')}${[...ask].length > 30 ? '…' : ''}」`;
+    if (c.mode === 'ask') {
+      return { ...EMPTY(), summary: `(모의 AI) ${head}에 답합니다 — 대상 글 ${[...String(sel || '')].length}자를 읽었습니다.${got ? ` 받은 맥락: ${got}.` : ''}`,
+        instructionSummary: '(모의 AI) 대화 질문', usage: { input: 0, output: 0 }, model: 'mock' };
+    }
+    if (c.mode === 'review') {
+      out.comments.push({ ref, find: '', text: '(모의 AI) 이 부분의 수치·용어가 앞뒤 문단과 맞는지 확인해 주세요.' });
+      return { ...out, summary: `(모의 AI) ${head} 검토 의견 1건을 남겼습니다.${got ? ` 받은 맥락: ${got}.` : ''}`,
+        instructionSummary: '(모의 AI) 대화 검토', usage: { input: 0, output: 0 }, model: 'mock' };
+    }
+    const res = mockRun({ ...input, chat: null });
+    return { ...res, summary: `${res.summary}${got ? ` — 받은 맥락: ${got}` : ''}` };
+  }
   switch (kind) {
     case 'suggest': {
       out.alternatives = alternativesFor(sel, Math.max(1, Math.min(5, options.count || 1)));

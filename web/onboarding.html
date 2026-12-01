@@ -6,10 +6,13 @@
   <title>나에게 맞게 시작하기 · HWPX 공동 검토</title>
   <link rel="icon" href="/favicon.ico?v=20261118">
   <link rel="stylesheet" href="/onboarding.css">
+  <link rel="stylesheet" href="/office-appearance.css">
+  <script type="module" blocking="render" src="/office-appearance.js"></script>
 </head>
 <body>
   <header class="welcome-header"><div class="shell header-inner">
     <a class="brand" href="/?teaser=0"><img src="/icons/icon-128.png?v=20261118" width="32" height="32" alt=""><span>hwpx<span class="brand-dot">.</span>cowork</span></a>
+    <office-theme-picker></office-theme-picker>
     <a id="skip" href="/?teaser=0&welcome=start">웹에서 바로 시작 <span aria-hidden="true">↗</span></a>
   </div></header>
   <main id="welcome" class="shell" aria-labelledby="step-title"></main>

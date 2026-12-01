@@ -296,9 +296,9 @@ pub(super) fn inspect(
             let need: f64 = if !para_has_visible_text(para) && para.controls.is_empty() {
                 0.0
             } else {
-                para.line_segs
-                    .first()
-                    .map(|s| hwpunit_to_px(s.line_height.saturating_add(s.line_spacing), dpi))
+                // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+                crate::renderer::typeset::line_advance::first_line_advance_hu(&para.line_segs)
+                    .map(|advance| hwpunit_to_px(advance, dpi))
                     .unwrap_or(page_end_fit_height)
                     .min(page_end_fit_height)
             };

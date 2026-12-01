@@ -121,5 +121,19 @@ export function lineCountsInEngine(bytes, sec, from, to) {
   } finally { d.free?.(); }
 }
 
+/**
+ * [hwpx-cowork] HWP(한/글 5.x 바이너리) → HWPX(2026-11-26). 편집기와 같은 엔진(rhwp)이 HWP 를 읽어 HWPX 로 내보낸다 —
+ * GitHub Pages 개인 편집기(deploy/github-pages/browser/service.js)가 쓰던 길과 같다. 서버 문서는 HWPX 로만 보관하므로 올릴 때 한 번 바꾼다.
+ */
+export function hwpToHwpxInEngine(bytes) {
+  const m = engine();
+  let d;
+  try { d = new m.HwpDocument(new Uint8Array(bytes)); }
+  catch (e) { throw new TocEngineError('BAD_FILE', `HWP 를 읽지 못했습니다: ${e?.message || e}`); }
+  try { return Buffer.from(d.exportHwpx()); }
+  catch (e) { throw new TocEngineError('ENGINE', `HWP 를 HWPX 로 바꾸지 못했습니다: ${e?.message || e}`); }
+  finally { d.free?.(); }
+}
+
 // [hwpx-cowork] 차트 작업도 같은 WASM 인스턴스를 쓴다(중복 initSync 는 살아 있는 문서를 무효화한다).
 export { TocEngineError, engine as editorEngine };

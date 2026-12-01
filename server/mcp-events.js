@@ -175,7 +175,9 @@ export function createMcpEvents({ config, service, hub, oauth, now = () => Date.
   }
   function occurrences() {
     const list = [];
-    const metas = new Map([...service.store.list(), ...(service.store.listSessions?.() || [])].map(m => [m.id, m]));
+    // 읽기 전용 meta(service._metaViews): 구독이 있으면 1초마다 도는 길이라 모든 meta.json 을 그때마다 다시 해석하지 않는다
+    const all = typeof service._metaViews === 'function' ? service._metaViews({ sessions: true }) : [...service.store.list(), ...(service.store.listSessions?.() || [])];
+    const metas = new Map(all.map(m => [m.id, m]));
     for (const meta of metas.values()) for (const request of meta.requests || []) {
       if (request.status !== 'pending' || request.route !== 'queue' || request.example) continue;
       const attempt = service._attempt(request);

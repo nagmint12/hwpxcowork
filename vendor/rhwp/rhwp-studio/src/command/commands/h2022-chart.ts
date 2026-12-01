@@ -2,7 +2,7 @@
  * [hwpx-cowork] 한/글 2022 차트 명령(2026-11-11, 차트 영역) — 차트 종류 변경·차트 구성 추가(한 창)·줄/칸 전환.
  *
  * 한/글: 차트 디자인 도구 상자 ChangeChartButton·ChartItemButton·ChangeChartRowCol, 차트 영역 오른쪽 단추 메뉴 '차트 종류 변경'
- * (data/uxxml hwp_context_menus.xml IDC_ChartAreaMenu). 저장 꼴은 한/글 COM 실측(엔진 format.rs). 근거·한계: impl/ledger_chart.md.
+ * (한/글 2022 차트 영역 빠른 메뉴). 저장 꼴은 한/글 COM 실측(엔진 format.rs). 근거·한계: impl/ledger_chart.md.
  */
 import type { CommandDef, CommandServices } from '../types';
 import type { WasmBridge } from '@/core/wasm-bridge';

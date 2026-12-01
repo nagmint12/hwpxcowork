@@ -35,7 +35,8 @@ impl LayoutEngine {
         {
             return None;
         }
-        let indices = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let indices = self.indexed_row_cut_cell_order(table, row);
         if indices.is_empty() || indices.len() != cut.len() {
             return None;
         }
@@ -142,7 +143,8 @@ impl LayoutEngine {
         }
         // 같은 원본 소유 질의가 다음 그림의 닫힌 최종 프레임도 검증한다.
         self.stored_inline_picture_closing_row_height(table, row, end, styles)?;
-        let owners = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let owners = self.indexed_row_cut_cell_order(table, row);
         if !start.is_empty() && start.len() != owners.len() {
             return None;
         }

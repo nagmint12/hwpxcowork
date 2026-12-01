@@ -187,7 +187,7 @@ export const h2022ObjectCommands: CommandDef[] = [
       if (!ih || !hasObjectApi(services.wasm)) return;
       let count = 0;
       mutateObject(ih, 'unlockAllObjects', (wasm) => { count = unlockAllObjects(wasm).count; return count > 0; });
-      if (count === 0) showToast({ message: '보호된 개체가 없습니다.', durationMs: 3000 }); // 한/글 IDS_SO_UNLOCK_WARNING
+      if (count === 0) showToast({ message: '보호된 개체가 없습니다.', durationMs: 3000 }); // 한/글 2022 안내 문구
       else services.eventBus.emit('document-changed');
     },
   },

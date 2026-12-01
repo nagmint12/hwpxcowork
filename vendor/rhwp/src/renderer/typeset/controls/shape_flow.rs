@@ -65,36 +65,24 @@ pub(super) fn prepare(
     // 한컴: 객체가 현재 단 잔여 영역을 넘으면 다음 단 상단으로 이동.
     // (객체 점유 크기 = common 높이 80mm, spec/한컴/HWPX hp:sz 3중 일치)
     use crate::model::shape::{TextWrap, VertRelTo};
+    // [hwpx-cowork] 2026-11-26 R5A: 높이는 공통 차지 상자(occupied_box — `float_placement::occupied_box`: 그림 표시 틀·도형 평행
+    // 그림자·위/아래 캡션·바깥 여백). 이 흐름 몫은 종전대로 위 여백을 빼고 센다(앵커 오프셋 쪽 몫은 부른 쪽의 원점 계약).
+    // 종전: 도형 그림자 몫이 빠졌고(한/글은 뒤 글을 그림자만큼 더 민다) 옆 캡션은 높이 max 로 셌다.
     let non_tac_pushdown_h: Option<f64> = if tac_separate_line_h.is_none() {
-        match ctrl {
-            Control::Picture(p)
-                if !p.common.treat_as_char
-                    && matches!(p.common.text_wrap, TextWrap::TopAndBottom)
-                    && matches!(p.common.vert_rel_to, VertRelTo::Para) =>
-            {
-                topbottom_pushdown_height(&p.common, dpi).map(|height| {
-                    height - hwpunit_to_px(p.common.height as i32, dpi)
-                        + crate::renderer::composer::captioned_picture_height_px(p, dpi)
-                })
-            }
-            Control::Shape(s)
-                if !s.common().treat_as_char
-                    && matches!(s.common().text_wrap, TextWrap::TopAndBottom)
-                    && matches!(s.common().vert_rel_to, VertRelTo::Para) =>
-            {
-                let common = s.common();
-                topbottom_pushdown_height(common, dpi).map(|height| {
-                    let shape_height = hwpunit_to_px(common.height as i32, dpi);
-                    height - shape_height
-                        + crate::renderer::composer::captioned_shape_height_px(
-                            shape_height,
-                            &crate::renderer::composer::shape_caption_for_layout(s),
-                            dpi,
-                        )
-                })
-            }
+        let common = match ctrl {
+            Control::Picture(p) => Some(&p.common),
+            Control::Shape(s) => Some(s.common()),
             _ => None,
-        }
+        };
+        common
+            .filter(|common| {
+                !common.treat_as_char
+                    && matches!(common.text_wrap, TextWrap::TopAndBottom)
+                    && matches!(common.vert_rel_to, VertRelTo::Para)
+            })
+            .and_then(|common| topbottom_pushdown_height(common, dpi))
+            .and_then(|_| crate::renderer::float_placement::occupied_box(ctrl, dpi))
+            .map(|occupied| occupied.outer_height() - occupied.margin.top)
     } else {
         None
     };
@@ -154,7 +142,7 @@ impl TableHostShapeFlow {
         // Nonzero offsets and bottom/center alignment need their own anchor
         // resolution, rather than substituting the sequential flow origin.
         if common.vertical_offset != 0
-            || !matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+            || !matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         {
             return None;
         }
@@ -298,7 +286,7 @@ pub(super) fn para_offset_top_px(ctrl: &Control, dpi: f64) -> Option<f64> {
     };
     if common.treat_as_char
         || !matches!(common.vert_rel_to, VertRelTo::Para)
-        || !matches!(common.vert_align, VertAlign::Top)
+        || !matches!(common.layout_vert_align(), VertAlign::Top)
     {
         return None;
     }
@@ -339,7 +327,7 @@ pub(super) fn below_own_lines_top_px(ctrl: &Control, para: &Paragraph, dpi: f64)
     };
     if common.treat_as_char
         || !matches!(common.vert_rel_to, VertRelTo::Para)
-        || !matches!(common.vert_align, VertAlign::Top)
+        || !matches!(common.layout_vert_align(), VertAlign::Top)
         || para.stored_text_partition_is_dirty()
         || para.cell_format_vpos_dirty
     {

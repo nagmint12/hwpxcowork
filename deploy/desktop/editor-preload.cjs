@@ -1,4 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
+if (process.isMainFrame && location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname) && location.pathname === '/') {
+  contextBridge.exposeInMainWorld('hwpxGoogleDrive', { available: true });
+}
 // Only the top-level Office Tabs page receives files or controls the save handshake.
 const officePage = process.isMainFrame && location.protocol === 'http:' && location.hostname === 'localhost' && location.pathname === '/';
 const environment = { automaticLocalFonts: true, portless: process.argv.includes('--hwpx-personal-stdio') };

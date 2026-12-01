@@ -19,6 +19,7 @@ use super::composer::{
 use super::float_placement::{
     empty_host_physical_ladder_extras_hu, empty_offset_float_deferred_text_ladder_hu,
     horizontal_range, is_para_topbottom_float, is_textless_coanchored_float_host,
+    para_float_host_has_text,
     native_empty_host_physical_outer_box_paint_inset, native_empty_host_rowbreak_line_advance_hu,
     native_empty_topbottom_rewind_anchor_saved_para_y,
     original_hwpx_column_rowbreak_equal_outer_margin_hu,
@@ -199,7 +200,6 @@ impl ColumnItemCtx<'_> {
 }
 
 pub(crate) const ENDNOTE_BETWEEN_NOTES_BASE_FLOW_HU: i32 = 1984;
-const SINGLE_ROW_DECLARED_TRUST_MAX_RATIO: f64 = 1.5;
 
 /// 빈 host의 full-band TAC 표가 두 번째 저장 줄을 온전히 점유했을 때 표의 실제
 /// 상단을 복원한다. 한컴은 그 줄의 `text_height`를 `표 높이 + 위·아래 outMargin`으로
@@ -406,7 +406,7 @@ fn deferred_page_start_square_picture_uses_body_top(
         || !common.flow_with_text
         || !matches!(common.text_wrap, TextWrap::Square)
         || !matches!(common.vert_rel_to, VertRelTo::Para)
-        || !matches!(common.vert_align, VertAlign::Top)
+        || !matches!(common.layout_vert_align(), VertAlign::Top)
     {
         return false;
     }
@@ -1028,6 +1028,18 @@ pub struct CellPathEntry {
     pub text_direction: u8,
 }
 
+/// [hwpx-cowork] X2 flow0: 본문에 놓인 칸 개체의 실제 위치와 원래 칸 주소.
+#[derive(Clone, Copy)]
+struct FixedCellBodyPlacement {
+    parent_para: usize,
+    outer_control: usize,
+    cell: usize,
+    cell_para: usize,
+    control: usize,
+    x: f64,
+    y: f64,
+}
+
 /// 표 셀 내부 문단 편집용 컨텍스트 (중첩 표 경로 지원)
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CellContext {
@@ -1193,35 +1205,12 @@ fn para_has_visible_text(para: &Paragraph) -> bool {
     para.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}')
 }
 
-/// 저장 LINE_SEG가 없는 공백 전용 ViewText 문단에서 첫 RowBreak TAC 표는 한/글이
-/// 좌우 대칭 기본 padding을 표 시작 inset으로 보존한다. PageItem TAC fallback의
-/// 좌표에만 적용해, 저장 줄·후행 표·비대칭 padding의 기존 배치를 유지한다.
-fn viewtext_first_rowbreak_table_left_inset(
-    para: &Paragraph,
-    control_index: usize,
-    table: &crate::model::table::Table,
-    dpi: f64,
-) -> f64 {
-    if crate::renderer::para_has_no_stored_line_segs(para)
-        && !para.text.is_empty()
-        && para.text.chars().all(char::is_whitespace)
-        && control_index == 0
-        && table.common.treat_as_char
-        && matches!(
-            table.layout_page_break(),
-            crate::model::table::TablePageBreak::RowBreak
-        )
-        && table.padding.left > 0
-        && table.padding.left == table.padding.right
-    {
-        hwpunit_to_px(
-            i32::from(table.padding.left) + i32::from(table.outer_margin_left),
-            dpi,
-        )
-    } else {
-        0.0
-    }
-}
+// [hwpx-cowork] 2026-11-24 `viewtext_first_rowbreak_table_left_inset`(#7365 메인터너 보정 — 저장 줄 없는 공백뿐 문단의
+// 첫 RowBreak 글자처럼 표를 '안쪽 여백 + 바깥 왼 여백'만큼 오른쪽에 그리던 규칙)를 걷어냈다.
+// 한/글 2022(12.0.0.3146) 실측: 저장 줄 없는 HWPX(한컴 12.90 리눅스판 저장)에서 글자처럼 표 뒤에 공백만 있는 문단의 표는
+// 늘 '본문 왼쪽 + 바깥 왼 여백'에 놓였다 — 공백 1·2칸, 안쪽 여백 141/510/1000 모두 42px(엔진은 47.2/52.1/58.7 로 밀었다).
+// 규칙의 근거 문서(samples/task1768/distribution_doc.hwpx)에서는 지금 이 조건에 드는 문단이 하나도 없다(공백뿐 문단 p28 은
+// 표가 없다). 실측·변형 문서: artifacts/clipboard-pure-20261123/p3/variants/result.json(실제 문서 사본 — 공개 금지).
 
 /// [#7203] 쪽(단) 맨 위에 앉은 어울림(TAC) 표 호스트의 저장 첫 줄 `vertical_pos`(px).
 ///
@@ -1514,7 +1503,7 @@ pub(crate) fn stored_pushed_anchor_line_offset_hu(
     if common.treat_as_char
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || v_off < 0
         || para.stored_text_partition_is_dirty()
         || para.cell_format_vpos_dirty
@@ -1690,9 +1679,8 @@ fn empty_host_float_raw_top(
 /// 과이동한다. 그래서 차감을 끄는 대신 **기준점을 흐름 커서로 되돌리고** 선언 바깥여백만
 /// 얹는다.
 ///
-/// 저장 사다리 증인(`native_empty_single_topbottom_table_saved_top`)이 있는 표는 이 앞
-/// 갈래에서 이미 절대 좌표를 받으므로 여기 오지 않는다 — 같은 문서에서 그 갈래가 32건,
-/// 이 갈래가 8건이고, 정본과 어긋나는 것은 이 갈래 쪽이다.
+/// 저장 상자(`ParagraphFloatPlacement::from_empty_stored_ladder_host`)가 닫힌 표는 이 앞 갈래에서 이미 절대 좌표를 받으므로
+/// 여기 오지 않는다([hwpx-cowork] 2026-11-27 표 조각 차례 2-c 가 1×1·2×1 그림 표 지문 앵커를 지웠다).
 fn empty_float_vpos_snap_flow_top(
     para: &Paragraph,
     table: &crate::model::table::Table,
@@ -1870,7 +1858,7 @@ pub(crate) fn stored_head_float_pushdown_hu(
                     TextWrap::TopAndBottom | TextWrap::Square | TextWrap::Tight | TextWrap::Through
                 )
                 && common.vert_rel_to == VertRelTo::Para
-                && matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+                && matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         })
         .map(|(common, current_height)| {
             i64::from(signed_hwpunit(common.vertical_offset).max(0))
@@ -1908,7 +1896,7 @@ pub(crate) fn stored_empty_square_table_pushdown_hu(
     if common.treat_as_char
         || !matches!(common.text_wrap, TextWrap::Square | TextWrap::Tight | TextWrap::Through)
         || common.vert_rel_to != VertRelTo::Para
-        || !matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+        || !matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
     {
         return None;
     }
@@ -2087,150 +2075,15 @@ fn empty_square_sibling_table_saved_top(
     (top >= col_area.y && top <= col_area.y + col_area.height).then_some(top)
 }
 
-/// empty-host TopAndBottom 그림 표 또는 신뢰 가능한 1×1 표가 native HWP의 raw page vpos와 선언 높이로
-/// 현재 본문 안에 완전히 들어가는 경우의 paint anchor. `TopAndBottom`만으로는
-/// CellBreak/RowBreak 데이터 표도 포함하므로, 일반 block/partial-table 분할을 우회할 수
-/// 있는 이 특례는 그림을 담은 1×1, 그림+caption 2×1, 또는 실측 높이를 신뢰할 수 있는
-/// 단순 1×1 RowBreak 표에만 적용한다.
-fn is_single_noninline_picture_table(table: &crate::model::table::Table) -> bool {
-    if table.common.treat_as_char
-        || table.row_count != 1
-        || table.col_count != 1
-        || table.cells.len() != 1
-        || !matches!(table.layout_page_break(), TablePageBreak::RowBreak)
-    {
-        return false;
-    }
-
-    let Some(cell) = table.cells.first() else {
-        return false;
-    };
-    cell.row == 0
-        && cell.col == 0
-        && cell.row_span == 1
-        && cell.col_span == 1
-        && cell.paragraphs.len() == 1
-        && cell.paragraphs.first().is_some_and(|cell_para| {
-            cell_para.text.trim().is_empty()
-                && cell_para.controls.len() == 1
-                && matches!(
-                    cell_para.controls.first(),
-                    Some(Control::Picture(picture)) if !picture.common.treat_as_char
-                )
-        })
-}
-
-fn is_two_row_picture_caption_rowbreak_table(table: &crate::model::table::Table) -> bool {
-    if table.row_count != 2
-        || table.col_count != 1
-        || table.cells.len() != 2
-        || table
-            .cells
-            .iter()
-            .any(|cell| cell.col != 0 || cell.row > 1 || cell.row_span != 1 || cell.col_span != 1)
-    {
-        return false;
-    }
-
-    let has_illustration = table.cells.iter().any(|cell| {
-        cell.row == 0
-            && cell.paragraphs.iter().any(|para| {
-                // 표 자체가 비-TAC TopAndBottom float이면, 셀 내부의 도형/그림은
-                // 글자처럼 취급돼도 그림 행의 paint 하단을 구성한다. 이 case를
-                // 제외하면 묶음 Shape 다이어그램의 caption만 다음 본문과 겹친다.
-                para.controls
-                    .iter()
-                    .any(|control| matches!(control, Control::Picture(_) | Control::Shape(_)))
-            })
-    });
-    let has_caption_text = table
-        .cells
-        .iter()
-        .any(|cell| cell.row == 1 && cell.paragraphs.iter().any(para_has_visible_text));
-    has_illustration && has_caption_text
-}
-
-/// 일반 RowBreak 데이터 표가 raw page anchor 특례를 타지 않도록, 저장 좌표를
-/// 신뢰할 수 있는 그림 표 구조만 통과시킨다.
-fn is_stored_anchor_picture_table(table: &crate::model::table::Table) -> bool {
-    !table.common.treat_as_char
-        && matches!(table.layout_page_break(), TablePageBreak::RowBreak)
-        && (is_single_noninline_picture_table(table)
-            || is_two_row_picture_caption_rowbreak_table(table))
-}
-
-/// 그림이 아닌 1×1 RowBreak 표도 실측 높이가 선언 객체 높이와 같은 범위면 한컴의
-/// empty-host raw anchor를 따른다. 셀 내용이 크게 팽창한 표는 일반 fragment 경로로
-/// 보내야 하므로, 선언 높이의 1.5배 이내만 허용한다.
-fn is_single_rowbreak_table_with_trustworthy_declared_height(
-    table: &crate::model::table::Table,
-    effective_height: Option<f64>,
-    dpi: f64,
-) -> bool {
-    if table.common.treat_as_char
-        || table.row_count != 1
-        || table.col_count != 1
-        || table.cells.len() != 1
-        || !matches!(table.layout_page_break(), TablePageBreak::RowBreak)
-    {
-        return false;
-    }
-
-    let Some(cell) = table.cells.first() else {
-        return false;
-    };
-    if cell.row != 0 || cell.col != 0 || cell.row_span != 1 || cell.col_span != 1 {
-        return false;
-    }
-
-    let declared_height = hwpunit_to_px(table.common.height as i32, dpi).max(0.0);
-    declared_height > 0.0
-        && effective_height
-            .is_some_and(|height| height <= declared_height * SINGLE_ROW_DECLARED_TRUST_MAX_RATIO)
-}
-
+// [hwpx-cowork] 2026-11-27 표 조각 차례 2-c: 그리기 쪽 같은 이름의 지문 사본(`is_single_noninline_picture_table`·
+// `is_two_row_picture_caption_rowbreak_table`·`is_stored_anchor_picture_table`·`is_single_rowbreak_table_with_trustworthy_declared_height`)
+// 과 그 앵커 `native_empty_single_topbottom_table_saved_top` 지움 — 조판 쪽 `legacy_stored_top` 과 짝.
 // [#7203] `stored_topbottom_object_span` · `stored_ladder_leaves_object_room` 은
 // `renderer::stored_float_anchor` 가 정본이다 — 조판(typeset)과 렌더가 같은 값을 쓴다.
 use crate::renderer::stored_float_anchor::{
     stored_ladder_leaves_object_room, stored_single_topbottom_top_px,
     stored_topbottom_flow_advance_hu, stored_topbottom_object_span,
 };
-
-/// empty-host TopAndBottom 그림 표가 native HWP의 raw page vpos와 선언 높이로
-/// 현재 본문 안에 완전히 들어가는 경우의 paint anchor.
-fn native_empty_single_topbottom_table_saved_top(
-    native_hwp5_layout: bool,
-    para: &Paragraph,
-    next_para: Option<&Paragraph>,
-    table: &crate::model::table::Table,
-    effective_height: Option<f64>,
-    col_area: &LayoutRect,
-    dpi: f64,
-) -> Option<f64> {
-    if !native_hwp5_layout
-        || para_has_visible_text(para)
-        || !is_para_topbottom_float(&table.common)
-        || !(is_stored_anchor_picture_table(table)
-            || is_single_rowbreak_table_with_trustworthy_declared_height(
-                table,
-                effective_height,
-                dpi,
-            ))
-        || para
-            .controls
-            .iter()
-            .filter(|control| matches!(control, Control::Table(_)))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    // [#7203] 원점·수용 조건은 `stored_float_anchor` 한 곳이 정한다. 종전에는 여기와
-    // typeset 이 각자 판정해, 같은 표를 두고 렌더는 저장 앵커를 쓰고 조판은 안 쓰는
-    // 구간이 생겼다.
-    stored_single_topbottom_top_px(para, next_para, table, col_area.height, dpi, false)
-        .map(|top| col_area.y + top)
-}
 
 /// native HWP5의 빈-host 1×1 RowBreak 표에서 cell paragraph 경계를 넘는 저장
 /// vpos reset은 첫 fragment의 raw page anchor를 명시한다. cell 전체 실측 높이는
@@ -3044,7 +2897,7 @@ fn square_wrap_table_line_anchor_y(
             crate::model::shape::TextWrap::Square
         )
         || !matches!(table.common.vert_rel_to, VertRelTo::Para)
-        || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+        || !matches!(table.common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         || !matches!(
             table.common.horz_align,
             HorzAlign::Right | HorzAlign::Outside
@@ -3389,9 +3242,16 @@ fn push_empty_para_end_mark(
     let line_height = line_height.max(font_size);
     let baseline = ensure_min_baseline(font_size * 0.8, font_size);
     let line_id = tree.next_id();
+    // [hwpx-cowork] 2026-11-30 K9e: 줄 마디도 그 TextRun 과 같은 구역·문단 번호를 싣는다 — 없으면 그리기 나무 pi=0 으로
+    // 나가 편집기가 pi 로 문단을 찾는 길(커서·선택)이 엉뚱한 문단(0)을 본다(사용자 문서 mwoi74·mwoip).
     let mut line_node = RenderNode::new(
         line_id,
-        RenderNodeType::TextLine(TextLineNode::new(line_height, font_size)),
+        RenderNodeType::TextLine(TextLineNode::with_para(
+            line_height,
+            font_size,
+            section_index,
+            para_index,
+        )),
         BoundingBox::new(x, y, font_size, line_height),
     );
 
@@ -3703,6 +3563,8 @@ pub(crate) fn stored_page_square_preserves_source_origin(
         paragraph_y: layout.body_area.y,
         alignment: crate::model::style::Alignment::Left,
         dpi,
+        // 쪽·종이 기준 어울림 표만 다룬다(문단 기준 개체는 다루지 않는다).
+        extend_vert_limit: false,
     };
     let body_top = px_to_hwpunit(layout.body_area.y, dpi);
     let mut previous = first_seg.vertical_pos;
@@ -4012,6 +3874,9 @@ pub(crate) fn split_cell_deferred_bands_get(cell_key: usize, cut: usize) -> Opti
 
 pub struct LayoutEngine {
     section_column_spacing_hu: std::cell::Cell<Option<i32>>,
+    /// [hwpx-cowork] 2026-11-26 R6C: 그리는 쪽 구역의 줄 격자(HU, 0 = 없음 — `typeset::paragraph::grid::section_line_grid`).
+    /// 저장 줄의 줄 위 덧붙임을 그리기가 셀 때 쓴다(`line_top_extra_px`).
+    section_line_grid_hu: std::cell::Cell<i32>,
     /// DPI
     dpi: f64,
     /// Font selection이 확정한 slot→exact source를 layout session 수명에 공급한다.
@@ -4039,6 +3904,8 @@ pub struct LayoutEngine {
     /// 문단마다 설정하고 끝에서 되돌린다. `compute_table_x_position` 의 중첩 분기가 소비한다.
     pub(crate) nested_float_frame:
         std::cell::Cell<Option<super::float_placement::NestedFloatFrame>>,
+    fixed_cell_body_placement: std::cell::Cell<Option<FixedCellBodyPlacement>>,
+    fixed_cell_rowbreak_table: std::cell::Cell<Option<usize>>,
     /// [hwpx-cowork] 지금 놓는 본문·머리말 도형의 쪽 기준 영역(단, 본문, 용지) — `layout_shape` 가
     /// 설정하고 끝에서 되돌린다. 마지막 값은 그 도형의 앵커 문단 위 y. 글상자(·그 안 표 칸) 안에서
     /// 세로 기준이 쪽·종이이거나 '쪽 영역 안으로 제한'이 꺼진 개체는 한/글처럼 그릇을 벗어나 이 영역에 놓는다.
@@ -4132,6 +3999,16 @@ pub struct LayoutEngine {
     pre_emitted_host_paras: std::cell::RefCell<std::collections::HashSet<usize>>,
     /// [#2015] pre-emit 한 host 텍스트 높이(px) — vert_offset 이중계상 보정용.
     pre_emitted_host_heights: std::cell::RefCell<std::collections::HashMap<usize, f64>>,
+    /// [hwpx-cowork] 2026-11-25 R4A: 지금 단에서 쪽 배치 목록의 겹침 피하기가 내린 개체 → 내린 양(px).
+    /// 저장 줄 없는 문단의 글줄 띠(`generated_para_float_push_bands`)가 측정과 같은 자리를 쓴다.
+    page_list_pushed: std::cell::RefCell<std::collections::HashMap<(usize, usize), f64>>,
+    /// [hwpx-cowork] 2026-11-26 R5A: 지금 단의 배치 기록(쪽 나눔이 쓴 기록 — `ColumnContent::placement_records`).
+    /// 본문 그림·도형 그리기가 다시 계산한 자리를 이 기록과 견주고 다르면 기록을 읽는다(`page_placement_list::record_check`).
+    placement_records: std::cell::RefCell<
+        std::collections::HashMap<(usize, usize), super::pagination::PlacementRecord>,
+    >,
+    /// [hwpx-cowork] 2026-11-26 R6A: 지금 단의 그릇 안 쪽 기준 개체 기록(`ColumnContent::nested_page_owners`) — 나뉜 칸 그리기가 기록의 쪽 조각에서 그린다.
+    pub(crate) nested_page_owners: std::cell::RefCell<Vec<(usize, usize, usize, bool)>>,
     /// [#7418] 같은 host 글의 내용 높이(마지막 줄간격 제외) — typeset 과 같은 값.
     pub(crate) pre_emitted_host_content_heights:
         std::cell::RefCell<std::collections::HashMap<usize, f64>>,
@@ -4170,6 +4047,9 @@ pub struct LayoutEngine {
     /// 현재 페이지 본문 영역 (표 HorzRelTo::Page / VertRelTo::Page 위치 계산용)
     /// (x, y, width, height). 미설정 시 (0, 0, 0, 0) — 호출부에서 col_area로 폴백.
     current_body_area: std::cell::Cell<(f64, f64, f64, f64)>,
+    /// [hwpx-cowork] 2026-11-26 R5A: 호환 `extendVertLimitToPageMargins`(세로 오프셋 셈이 읽는 호환 옵션) — `build_render_tree` 가
+    /// 문서 스타일의 `flow_options` 로 정한다. 자리 식(`compute_object_position`)이 문단 기준 음수 세로 오프셋에 쓴다.
+    extend_vert_limit: std::cell::Cell<bool>,
     /// 셀 제한을 해제한 NO_LS 자식이 참조하는 외부 호스트 문단 원점.
     reflow_block_host_anchor: std::cell::Cell<Option<(f64, f64)>>,
     /// 현재 페이지의 물리 높이 (px).
@@ -4305,6 +4185,7 @@ mod header_footer_layout;
 mod hidden_paragraph_marker;
 mod nested_table_origin;
 mod note_reference;
+pub(crate) use note_reference::note_marker_advance_px; // [hwpx-cowork] 2026-12-01 줄 채우기도 읽음
 mod note_separator;
 mod paragraph_border;
 mod paragraph_layout;
@@ -4328,7 +4209,7 @@ mod paragraph_frame_widths;
 mod square_host_flow;
 mod table_partial;
 mod table_rows;
-mod terminal_tracking;
+pub(crate) mod terminal_tracking;
 mod text_measurement;
 mod utils;
 
@@ -4389,6 +4270,11 @@ include!("layout/shape_item.inc.rs");
 include!("layout/tac_picture_item.inc.rs");
 
 impl LayoutEngine {
+    /// [hwpx-cowork] 2026-11-27 표 조각: 표 조각 노드(typeset::table_piece)의 HU 경계 변환에 쓰는 dpi.
+    pub(crate) fn layout_dpi(&self) -> f64 {
+        self.dpi
+    }
+
     pub fn new(dpi: f64) -> Self {
         Self {
             dpi,
@@ -4403,9 +4289,12 @@ impl LayoutEngine {
             hidden_header_footer: std::cell::RefCell::new(std::collections::HashSet::new()),
             cell_has_square_float: std::cell::Cell::new(false),
             nested_float_frame: std::cell::Cell::new(None),
+            fixed_cell_body_placement: std::cell::Cell::new(None),
+            fixed_cell_rowbreak_table: std::cell::Cell::new(None),
             hc_page_frame: std::cell::Cell::new(None),
             body_float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             section_column_spacing_hu: std::cell::Cell::new(None),
+            section_line_grid_hu: std::cell::Cell::new(0),
             total_pages: std::cell::Cell::new(0),
             current_page_number: std::cell::Cell::new(0),
             current_page_is_section_first: std::cell::Cell::new(true),
@@ -4426,6 +4315,9 @@ impl LayoutEngine {
             hidden_empty_paras: std::cell::RefCell::new(std::collections::HashSet::new()),
             pre_emitted_host_paras: std::cell::RefCell::new(std::collections::HashSet::new()),
             pre_emitted_host_heights: std::cell::RefCell::new(std::collections::HashMap::new()),
+            page_list_pushed: std::cell::RefCell::new(std::collections::HashMap::new()),
+            placement_records: std::cell::RefCell::new(std::collections::HashMap::new()),
+            nested_page_owners: std::cell::RefCell::new(Vec::new()),
             pre_emitted_host_content_heights: std::cell::RefCell::new(
                 std::collections::HashMap::new(),
             ),
@@ -4442,6 +4334,7 @@ impl LayoutEngine {
             show_control_codes: std::cell::Cell::new(false),
             current_paper_width: std::cell::Cell::new(0.0),
             current_body_area: std::cell::Cell::new((0.0, 0.0, 0.0, 0.0)),
+            extend_vert_limit: std::cell::Cell::new(false),
             reflow_block_host_anchor: std::cell::Cell::new(None),
             current_page_height: std::cell::Cell::new(0.0),
             overflow_cell_lines: std::cell::Cell::new(0),
@@ -4549,6 +4442,9 @@ impl LayoutEngine {
         self.table_row_index_cache.scope(table)
     }
 
+    /// [hwpx-cowork] 2026-11-27 `table.cells.iter().filter(|c| c.row == row)` 와 같은 칸을 같은(원본) 순서로 준다 —
+    /// 행 색인이 있으면 그 행 몫만, 없으면 같은 훑기. 행마다 부르는 판정이 표 전체를 훑지 않게 `table_layout.rs` 의
+    /// 행 판정 23곳이 이것을 쓴다(1,000쪽 단일 표 열기에서 행×칸 훑기였다).
     pub(crate) fn cells_starting_on_row<'a>(
         &self,
         table: &'a crate::model::table::Table,
@@ -4569,7 +4465,8 @@ impl LayoutEngine {
         indices.into_iter().map(move |index| &table.cells[index])
     }
 
-    fn spanning_cells<'a>(
+    /// [hwpx-cowork] 2026-11-27 `row_span > 1` 칸을 원본 순서로(행 색인 — 조판 행 훑기도 쓴다).
+    pub(crate) fn spanning_cells<'a>(
         &self,
         table: &'a crate::model::table::Table,
     ) -> impl Iterator<Item = &'a crate::model::table::Cell> {
@@ -4588,7 +4485,32 @@ impl LayoutEngine {
         indices.into_iter().map(move |index| &table.cells[index])
     }
 
-    fn indexed_row_cut_cell_order(
+    // [hwpx-cowork] 한/글의 물리 행은 이 행에서 시작한 칸과 앞 행에서 넘어온 병합 칸을 함께 읽는다.
+    // 열 번호가 같은 비정형 입력도 원래의 안정 정렬(같은 열이면 파일 순서)을 보존한다.
+    fn cells_covering_row_by_column<'a>(
+        &self,
+        table: &'a crate::model::table::Table,
+        row: usize,
+    ) -> Vec<&'a crate::model::table::Cell> {
+        let mut owners: Vec<usize> = if let Some(rows) = self.table_row_index_cache.lookup(table) {
+            let starting = rows.starting(row).iter().copied().filter(|&i| table.cells[i].row_span > 0);
+            let carried = rows.spanning().iter().copied().filter(|&i| {
+                let cell = &table.cells[i];
+                let start = usize::from(cell.row);
+                start < row && row < start + usize::from(cell.row_span)
+            });
+            starting.chain(carried).collect()
+        } else {
+            table.cells.iter().enumerate().filter_map(|(i, cell)| {
+                let start = usize::from(cell.row);
+                (start <= row && row < start + usize::from(cell.row_span)).then_some(i)
+            }).collect()
+        };
+        owners.sort_unstable_by_key(|&i| (table.cells[i].col, i));
+        owners.into_iter().map(|i| &table.cells[i]).collect()
+    }
+
+    pub(in crate::renderer) fn indexed_row_cut_cell_order(
         &self,
         table: &crate::model::table::Table,
         row: usize,
@@ -4612,6 +4534,29 @@ impl LayoutEngine {
         )
     }
 
+    /// [hwpx-cowork] 2026-11-27 `RenderNormalizationOverlay::stored_opening_row_frame` 과 같은 값.
+    /// 재조판 출처 검사는 매번 하고, 표만 읽는 판정은 표를 빌린 범위의 행 색인에 한 번만 둔다.
+    fn indexed_stored_opening_row_frame(
+        &self,
+        table: &crate::model::table::Table,
+    ) -> Option<std::sync::Arc<crate::renderer::float_placement::StoredOpeningRowFrame>> {
+        {
+            let normalization = self.render_normalization.borrow();
+            if normalization.table_text_reflowed(table)
+                || normalization.nested_table_has_reflowed_host(table)
+            {
+                return None;
+            }
+        }
+        self.table_row_index_cache.lookup(table).map_or_else(
+            || {
+                crate::renderer::float_placement::stored_plain_opening_row_frame(table)
+                    .map(std::sync::Arc::new)
+            },
+            |rows| rows.opening_row_frame(),
+        )
+    }
+
     fn indexed_stored_row_boxes_exceed_object_frame(
         &self,
         table: &crate::model::table::Table,
@@ -4622,7 +4567,22 @@ impl LayoutEngine {
         )
     }
 
-    fn indexed_raw_row_heights(
+    // [hwpx-cowork] 저장 세로 좌표와 행 높이는 같은 원본 표를 빌린 동안만 재사용한다.
+    pub(crate) fn indexed_table_vpos_reset(&self, table: &crate::model::table::Table) -> bool {
+        self.table_row_index_cache.lookup(table).map_or_else(
+            || crate::renderer::typeset::rowbreak_table_has_internal_saved_vpos_reset(table),
+            |rows| rows.stored_vpos_reset(),
+        )
+    }
+
+    fn indexed_raw_height_before(&self, table: &crate::model::table::Table, row: usize, heights: &[crate::model::HwpUnit]) -> i64 {
+        self.table_row_index_cache.lookup(table).map_or_else(
+            || heights.iter().take(row).map(|&h| i64::from(h)).sum(),
+            |rows| rows.raw_height_before(row),
+        )
+    }
+
+    pub(in crate::renderer) fn indexed_raw_row_heights(
         &self,
         table: &crate::model::table::Table,
     ) -> std::sync::Arc<Vec<crate::model::HwpUnit>> {
@@ -4723,6 +4683,15 @@ impl LayoutEngine {
         crate::renderer::kerning::KerningLayoutSession::new(&self.exact_font_sources)
     }
 
+    /// [hwpx-cowork] T1b: Copy the font inputs and start with empty layout and shaping caches.
+    pub(crate) fn for_layout_trace(&self) -> Self {
+        let mut layout = Self::new(self.dpi);
+        layout.exact_font_sources = self.exact_font_sources.clone();
+        layout.horizontal_shaping_instance_requests =
+            self.horizontal_shaping_instance_requests.clone();
+        layout
+    }
+
     /// HeightMeasurer, TypesetEngine, page-tree LayoutEngine, edit reflow가 한
     /// transaction에서 같은 slot/source 결정을 읽도록 immutable snapshot을 만든다.
     /// Source payload는 Arc라 복제되지 않는다.
@@ -4808,6 +4777,17 @@ impl LayoutEngine {
         }
     }
 
+    /// [hwpx-cowork] 2026-11-26 R6C: 구역 줄 격자 — 바뀌면 그리기 기억을 비운다(구역 단 간격과 같은 꼴).
+    pub(crate) fn set_section_line_grid_hu(&self, grid: i32) {
+        if self.section_line_grid_hu.replace(grid) != grid {
+            self.clear_layout_caches();
+        }
+    }
+
+    pub(crate) fn section_line_grid_hu(&self) -> i32 {
+        self.section_line_grid_hu.get()
+    }
+
     #[inline]
     pub(crate) fn render_table_width_scale(&self, table: &crate::model::table::Table) -> f64 {
         self.render_normalization
@@ -4874,6 +4854,23 @@ impl LayoutEngine {
             common.z_order,
             Self::object_stable_index(para_index, control_index),
         )
+        .with_placement_level(Self::placement_level_from_common(common))
+    }
+
+    /// [hwpx-cowork](2026-11-25) 같은 층·zOrder 개체를 그리는 차례 등급(0 → 1 → 2 차례로 그림, 표와 같음):
+    /// 글자처럼 → 2, 문단 기준이면 '본문 제한 끔 + 글 뒤/앞' → 2 아니면 1, 그 밖(쪽·종이 기준)은 글 뒤/앞 → 2 아니면 0.
+    /// 그리기 동률(같은 층·같은 zOrder)의 열쇠로만 쓴다(`paint_tie_path_for_node`) — 조판 좌표는 바꾸지 않는다.
+    fn placement_level_from_common(common: &CommonObjAttr) -> u8 {
+        let behind_or_front = matches!(common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText);
+        if common.treat_as_char {
+            2
+        } else if matches!(common.vert_rel_to, VertRelTo::Para) {
+            if !common.flow_with_text && behind_or_front { 2 } else { 1 }
+        } else if behind_or_front {
+            2
+        } else {
+            0
+        }
     }
 
     fn render_layer_from_control(
@@ -5014,9 +5011,31 @@ impl LayoutEngine {
     pub(crate) fn paper_node_sort_key(node: &RenderNode) -> (u8, i32, DocPath) {
         let layer = node.layer;
         let z_order = layer.map(|layer| layer.z_order).unwrap_or(0);
-        let doc_path = crate::renderer::render_tree::doc_path_for_node(node).unwrap_or_default();
+        // [hwpx-cowork] 동률은 차례 등급 → 조판 부호 차례 — `paint_tie_path_for_node`.
+        let doc_path = crate::renderer::render_tree::paint_tie_path_for_node(node);
 
         (Self::render_layer_plane(layer), z_order, doc_path)
+    }
+
+    /// [hwpx-cowork] — 본문 단의 층 있는 떠 있는 개체를 쪽 배치 목록(`paper_images`)으로 옮긴다(위 호출부 주석).
+    fn lift_body_layered_objects(body_node: &mut RenderNode, paper_images: &mut Vec<RenderNode>) {
+        for column in body_node.children.iter_mut() {
+            if !matches!(column.node_type, RenderNodeType::Column(_)) {
+                continue;
+            }
+            let lifts = |child: &RenderNode| {
+                child
+                    .layer
+                    .is_some_and(|layer| !layer.master_page && layer.text_wrap.is_some())
+            };
+            if !column.children.iter().any(lifts) {
+                continue;
+            }
+            let (lifted, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut column.children).into_iter().partition(lifts);
+            column.children = kept;
+            paper_images.extend(lifted);
+        }
     }
 
     fn sort_paper_render_nodes(paper_images: &mut [RenderNode]) {
@@ -5333,6 +5352,12 @@ impl LayoutEngine {
         wrap_around_paras: &[super::pagination::WrapAroundPara],
     ) -> PageRenderTree {
         let layout = &page_content.layout;
+        // [hwpx-cowork] 2026-11-25 R4A: 앞 쪽(또는 측정용 단)의 쪽 배치 목록 내린 양을 머리말 문단이 읽지 않게 비운다.
+        self.page_list_pushed.borrow_mut().clear();
+        self.placement_records.borrow_mut().clear();
+        self.nested_page_owners.borrow_mut().clear();
+        // [hwpx-cowork] 2026-11-26 R5A: 자리 식이 읽는 호환 옵션.
+        self.extend_vert_limit.set(styles.flow_options.extend_vert_limit);
         // [hwpx-cowork] 2026-11-04 INSIDE/OUTSIDE 가로 정렬을 이 쪽의 홀짝으로 풀도록 쪽 색인을 정한다.
         let _page_index_scope =
             super::float_placement::layout_page_index_scope(page_content.page_index as u32);
@@ -5444,6 +5469,11 @@ impl LayoutEngine {
             outline_numbering_id,
             wrap_around_paras,
         );
+        // [hwpx-cowork] 2026-11-25 R4A: 본문 단의 쪽 배치 목록 내린 양은 본문 문단 번호의 것 — 뒤 꼬리말·각주 문단이 읽지 않게 비운다.
+        self.page_list_pushed.borrow_mut().clear();
+        // [hwpx-cowork] 2026-11-26 R5A: 배치 기록도 본문 문단 번호의 것.
+        self.placement_records.borrow_mut().clear();
+        self.nested_page_owners.borrow_mut().clear();
 
         // 단 구분선은 build_columns 내부의 emit_zone_column_separators 가 zone(또는
         // page layout 폴백)별 콘텐츠 높이로 그린다. 과거 page-level build_column_separators
@@ -5652,16 +5682,16 @@ impl LayoutEngine {
             };
         }
 
+        // [hwpx-cowork](2026-11-25) 한/글 2022 는 쪽의 떠 있는 개체를 기준(문단·쪽·종이)과 무관하게 **한데 모아**
+        // (층, zOrder, 놓인 차례)로 정렬해 그린다. 엔진은 쪽·종이 기준 개체를 본문 뒤
+        // `paper_images` 로 따로 그려, 같은 글 뒤·글 앞 층에서 쪽·종이 기준 개체가 zOrder 와 무관하게 본문 단 개체 위에 왔다.
+        // 층 있는 단 자식(떠 있는 표·그림·도형)을 같은 목록으로 옮겨 함께 정렬한다(좌표·편집 주소는 노드에 그대로).
+        // 보통 층도 옮긴다 — 한/글은 보통 층 떠 있는 개체를 본문 글자 전부(뒤 문단·글자처럼 개체 포함)와 각주 뒤에 그린다 확인).
+        // 실측 paint2 g1(종이 기준 글 뒤 사각형 z5 < 문단 기준 글 뒤 그림 z10: 그림 위), g3(종이 기준 글 앞 표 z5 < 문단 기준 글 앞 그림 z10: 그림 위).
+        Self::lift_body_layered_objects(&mut body_node, &mut paper_images);
         tree.root.children.push(body_node);
 
         Self::sort_paper_render_nodes(&mut paper_images);
-
-        // [Task #604 Stage 6] 용지 기준 개체: body 위 z-layer 로 배치 (한컴 변환 메커니즘
-        // 정합). Task #1197 부터 Picture/Table/Shape 공통 layer 메타데이터로 같은
-        // text-wrap/z-order 축을 보존한다.
-        for img_node in paper_images {
-            tree.root.children.push(img_node);
-        }
 
         // 각주 영역
         self.build_footnote_area(
@@ -5708,6 +5738,17 @@ impl LayoutEngine {
             page_border_fill,
         );
         tree.root.children.push(footer_node);
+
+        // [Task #604 Stage 6] 용지 기준 개체: body 위 z-layer 로 배치 (한컴 변환 메커니즘
+        // 정합). Task #1197 부터 Picture/Table/Shape 공통 layer 메타데이터로 같은
+        // text-wrap/z-order 축을 보존한다.
+        // [hwpx-cowork](2026-11-25) 쪽 배치 목록은 각주 영역·꼬리말·쪽 번호 **뒤**에 둔다 — 한/글 쪽 그리기
+        // 순서: 글 뒤 개체 → 머리말·꼬리말·쪽 번호 → 본문 글자(글자처럼 개체 포함)·각주 → 보통 층 개체 → 글 앞 개체.
+        // 재생 평면(글 뒤·흐름·글 앞)이 층을 나누므로 흐름 평면 안 나무 차례만 맞추면 된다.
+        // (실측 s1paint): 각주·꼬리말 글자 위에 종이 기준 자리차지 사각형이 온다(4/4).
+        for img_node in paper_images {
+            tree.root.children.push(img_node);
+        }
 
         // composer를 거치지 않고 직접 만들어진 표 셀/머리말 TextRun까지 같은
         // 한컴 PDF 표시 계약을 적용한다. 원문 IR과 char offset은 변경하지 않는다.
@@ -7662,7 +7703,13 @@ impl LayoutEngine {
                 } else {
                     0.0
                 };
-                if col_content.zone_y_offset > 0.0 {
+                // [hwpx-cowork] X1: 다단 다시 채우기가 확정한 띠 원점은 영역 사본에 발행된다.
+                if col_content.zone_y_offset > 0.0
+                    && (col_area_base.y - zone_layout.body_area.y - col_content.zone_y_offset)
+                        .abs() < 1e-7
+                {
+                    current_zone_start_y = col_area_base.y;
+                } else if col_content.zone_y_offset > 0.0 {
                     current_zone_start_y = prev_zone_y_end
                         + prev_zone_design_px / 2.0
                         + new_zone_design / 2.0
@@ -8019,6 +8066,9 @@ impl LayoutEngine {
                         separator_width: 0,
                         separator_color: 0,
                         pagination_tolerance_px: 0.0,
+                        header_footer_extension: Default::default(),
+                        header_footer_extension_page: 0,
+                        page_numbers: Default::default(),
                     },
                     column_y,
                 )
@@ -8039,6 +8089,9 @@ impl LayoutEngine {
                     separator_width: 0,
                     separator_color: 0,
                     pagination_tolerance_px: 0.0,
+                    header_footer_extension: Default::default(),
+                    header_footer_extension_page: 0,
+                    page_numbers: Default::default(),
                 },
                 0.0,
             ),
@@ -8058,6 +8111,8 @@ impl LayoutEngine {
             wrap_anchors: placements.wrap_anchors,
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: placements.inline_placements,
             inline_flow_plans: placements.inline_flow_plans,
             host_compositions: placements.host_compositions,
@@ -8071,6 +8126,7 @@ impl LayoutEngine {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
+            page_starts_on_bump: false,
             section_index,
             layout: layout_info.clone(),
             // 렌더는 쪽의 단 내용으로 빈 float host 문단의 줄 예약을 판정한다
@@ -8679,6 +8735,17 @@ impl LayoutEngine {
         wrap_around_paras: &[super::pagination::WrapAroundPara],
         body_wide_reserved: &[(usize, f64)],
     ) -> (RenderNode, f64, f64) {
+        *self.page_list_pushed.borrow_mut() = col_content
+            .paragraph_float_placements
+            .iter()
+            .filter_map(|(key, placement)| match placement.flow {
+                super::float_placement::ParagraphFloatFlow::PageListPushed { dy } => Some((*key, dy)),
+                _ => None,
+            })
+            .collect();
+        // [hwpx-cowork] 2026-11-26 R5A: 이 단의 배치 기록(쪽 나눔이 쓴 자리) — 본문 그림·도형 그리기가 읽는다.
+        *self.placement_records.borrow_mut() = col_content.placement_records.clone();
+        *self.nested_page_owners.borrow_mut() = col_content.nested_page_owners.clone();
         let col_node_id = tree.next_id();
         let mut col_node = RenderNode::new(
             col_node_id,
@@ -8988,6 +9055,8 @@ impl LayoutEngine {
                                     paragraph_y: col_area.y,
                                     alignment: crate::model::style::Alignment::Left,
                                     dpi: self.dpi,
+                                    // 쪽·종이 기준 자리차지 띠만 본다(문단 기준 개체는 보지 않는다).
+                                    extend_vert_limit: false,
                                 };
                                 frame
                                     .stored_topbottom_host_line_origin(para)
@@ -9065,7 +9134,10 @@ impl LayoutEngine {
                     0
                 } else if let Some(frame) = first_flow_item.and_then(|item| match item {
                     PageItem::FullParagraph { para_index }
-                    | PageItem::PartialParagraph { para_index, start_line: 0, .. } =>
+                    | PageItem::PartialParagraph { para_index, start_line: 0, .. }
+                    // [hwpx-cowork] 2026-11-24 단 첫머리 'TAC 표 줄 + 뒤 글 줄' 문단도 조판이 기록한 같은 원점을 쓴다
+                    // (`stored_opening_object_line_top_spacing`).
+                    | PageItem::Table { para_index, .. } =>
                         col_content.stored_column_top_spacings.get(para_index),
                     _ => None,
                 }) {
@@ -10890,7 +10962,7 @@ impl LayoutEngine {
                         (!para_has_visible_text(para)
                             && !table.common.treat_as_char
                             && table.common.vert_rel_to == crate::model::shape::VertRelTo::Para
-                            && table.common.vert_align == crate::model::shape::VertAlign::Top
+                            && table.common.layout_vert_align() == crate::model::shape::VertAlign::Top
                             && table.common.vertical_offset == 0)
                             .then_some(table)
                     });
@@ -11376,6 +11448,12 @@ impl LayoutEngine {
                         .collect::<Vec<_>>()
                 );
             }
+            // [hwpx-cowork] X2 flow0: 타입셋이 확정한 띠 끝과 개체의 원래 칸 주소.
+            let fixed_picture = self.fixed_cell_tac_object_for_item(item, paragraphs, col_content, col_area);
+            if let Some((_, start)) = fixed_picture {
+                y_offset = col_area.y + start;
+            }
+            let previous_fixed_picture = self.fixed_cell_body_placement.replace(fixed_picture.map(|(picture, _)| picture));
             let (mut new_y, was_tac) = self.layout_column_item(
                 tree,
                 &mut col_node,
@@ -11409,6 +11487,7 @@ impl LayoutEngine {
                 &col_content.stored_column_top_spacings,
                 &col_content.float_pushed_line_spacings,
             );
+            self.fixed_cell_body_placement.set(previous_fixed_picture);
             // 같은 TAC 호스트가 소비한 빈 줄 상자는 뒤의 제어 방출에도 남는다.
             let is_inline_control = match item {
                 PageItem::Shape { control_index, .. } => paragraphs
@@ -11569,7 +11648,29 @@ impl LayoutEngine {
                             crate::renderer::generated_empty_anchor_line_hu(para, styles, self.dpi),
                             para_start_y.get(para_index).copied(),
                         ) {
-                            new_y = new_y.max(top + hwpunit_to_px(line_hu, self.dpi));
+                            if matches!(para.controls.as_slice(), [Control::Picture(_)]) {
+                                // [hwpx-cowork] 2026-11-25 (한/글 paraflow20 24/24): 앵커 줄 끝은 앵커 위 간격을
+                                // 넣은 자리이고, 뒤 글은 자기 위 간격을 먼저 더한 뒤 그림 띠에 걸리면 띠 아래끝으로 간다 —
+                                // 뒤 글 문단이 위 간격을 더하므로 여기서는 띠 아래끝에서 그 간격을 뺀다(조판 `controls.rs` 와 같은 몫).
+                                let (anchor_before, next_before) = crate::renderer::generated_empty_anchor_spacing_px(
+                                    para,
+                                    paragraphs.get(*para_index + 1),
+                                    styles,
+                                );
+                                let line_end = top + anchor_before + hwpunit_to_px(line_hu, self.dpi);
+                                // [hwpx-cowork] 쪽 배정에서 쓴 그림 띠와 글줄 교차 결과를 소비한다.
+                                new_y = if let Some((after, _)) = crate::renderer::compatible_picture_successor(
+                                    para, paragraphs.get(*para_index + 1), styles, self.dpi,
+                                ) {
+                                    top + after
+                                } else if new_y > line_end + 0.5 {
+                                    (new_y - next_before).max(line_end)
+                                } else {
+                                    line_end.max(new_y)
+                                };
+                            } else {
+                                new_y = new_y.max(top + hwpunit_to_px(line_hu, self.dpi));
+                            }
                         }
                     }
                 }
@@ -11783,6 +11884,7 @@ impl LayoutEngine {
                         && matches!(
                             placement.flow,
                             super::float_placement::ParagraphFloatFlow::StoredPicture { .. }
+                                | super::float_placement::ParagraphFloatFlow::SiblingObjects { .. } // [hwpx-cowork] 측정이 확정한 뒤 글줄 원점.
                                 | super::float_placement::ParagraphFloatFlow::StoredBeforeHost { .. }
                                 | super::float_placement::ParagraphFloatFlow::StoredPictureGroup { .. }
                                 | super::float_placement::ParagraphFloatFlow::InlineHostPicture { .. }
@@ -13305,6 +13407,38 @@ impl LayoutEngine {
                                 .text
                                 .chars()
                                 .any(|c| c > '\u{001F}' && c != '\u{FFFC}' && !c.is_whitespace());
+                        // [hwpx-cowork] 2026-12-01 K9e H-behindtext-host: 글자 없는 host 의 문단 끝 표지는 표 항목이 그 표 자리에서 그린다.
+                        // 그 표가 이 쪽에 없으면(본문 제한 글 뒤·앞 표를 다음 쪽 맨 위로 넘김 — `controls::place_decoration_table`) 이 문단
+                        // 항목이 자기 줄 자리에 그린다. 한/글 사용자 문서 mwr307 구역 0 문단 40: host 줄 72320(이 쪽), 표 다음 쪽 141.
+                        if !has_real_text {
+                            let table_here = para.controls.iter().enumerate().any(|(index, control)| {
+                                matches!(control, Control::Table(t) if !t.common.treat_as_char)
+                                    && page_content.column_contents.iter().any(|column| {
+                                        column.items.iter().any(|item| match item {
+                                            PageItem::Shape { para_index: p, control_index: c }
+                                            | PageItem::Table { para_index: p, control_index: c }
+                                            | PageItem::PartialTable { para_index: p, control_index: c, .. } => {
+                                                *p == *para_index && *c == index
+                                            }
+                                            _ => false,
+                                        })
+                                    })
+                            });
+                            if !table_here {
+                                para_start_y.entry(*para_index).or_insert(y_offset);
+                                push_empty_para_end_mark(
+                                    tree,
+                                    col_node,
+                                    para,
+                                    styles,
+                                    page_content.section_index,
+                                    *para_index,
+                                    col_area.x,
+                                    y_offset,
+                                    self.dpi,
+                                );
+                            }
+                        }
                         if has_real_text {
                             if let Some(comp) = comp {
                                 // 컨트롤 전용 줄(runs가 모두 제어문자)을 건너뛰고 텍스트 줄부터 렌더링
@@ -13662,12 +13796,14 @@ impl LayoutEngine {
                 end_line,
             } => {
                 if let Some(plan) = inline_flow_plans.get(para_index).filter(|plan| {
-                    plan.stored_float_host
+                    (plan.stored_float_host
                         && *start_line == 0
                         && plan
                             .text_rows
                             .as_ref()
-                            .is_some_and(|rows| rows.len() == *end_line)
+                            .is_some_and(|rows| rows.len() == *end_line))
+                        // [hwpx-cowork] 2026-12-01 K9e 줄 범위: 줄 고리가 두 단에 나눈 계획 — 이 단 계획의 줄 범위가 항목과 같다.
+                        || plan.line_range == Some((*start_line, *end_line))
                 }) {
                     let para = &paragraphs[*para_index];
                     self.apply_paragraph_numbering(
@@ -13713,11 +13849,21 @@ impl LayoutEngine {
                     // 저장 줄이 없고 표 옆에 글자 띠가 없는 host(표가 단 폭을 채움)는
                     // 글자가 표 아래로 흐른다 — typeset 이 post-text 로 소유시킨 이 줄을
                     // 일반 경로로 그린다. 띠가 있으면 표 경로가 띠에 그린다.
+                    // [hwpx-cowork] 2026-11-26 R8T: 옆 줄 조각이 없는 어울림 표가 쪽을 넘겼으면 앵커 줄은 쪽 나눔이 끝 조각 뒤에
+                    // 낸 이 항목이 그린다(`partial_table_defers_visible_host` — 저장 줄·공백 host 도, 줄 짓기).
+                    // 종전에는 저장 줄·공백 host 를 어울림 띠 경로 몫으로 보고 건너뛰어 앵커 글이 사라지고 뒤 문단이 한 줄 올라갔다.
                     let host_text_follows_table = is_wrap_host
-                        && crate::renderer::no_lineseg_host_text_flows_below_square_table(
+                        && (crate::renderer::no_lineseg_host_text_flows_below_square_table(
                             para,
                             px_to_hwpunit(col_area.width, self.dpi),
-                        );
+                        ) || para.controls.iter().enumerate().any(|(ci, c)| {
+                            matches!(c, Control::Table(t)
+                                if crate::renderer::float_placement::partial_table_defers_visible_host(para, t, ci)
+                                    // 끝 조각(이어진 조각)이 이 쪽에 있을 때만 — 통째로 놓인 표의 host 줄은 어울림 띠 경로가 그린다.
+                                    && page_content.column_contents.iter().any(|cc| cc.items.iter().any(|it| matches!(it,
+                                        PageItem::PartialTable { para_index: pi, control_index: cj, is_continuation: true, .. }
+                                            if pi == para_index && *cj == ci))))
+                        }));
                     // [hwpx-cowork] 표가 이 쪽에 없으면(표만 다음 쪽·단으로 이월 — `computed_table_next_page_placement`)
                     // 어울림 띠 경로가 이 쪽에서 앵커 줄을 그리지 않는다 — 일반 줄로 그린다(한/글: 앵커 줄은 이 쪽 전폭 줄).
                     let wrap_table_on_page = page_content.column_contents.iter().any(|cc| {
@@ -14012,7 +14158,19 @@ impl LayoutEngine {
                     if let Some(crate::model::control::Control::Table(table)) =
                         para.controls.get(*control_index)
                     {
-                        if !para_has_non_whitespace_text(para) {
+                        // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
+                        // [hwpx-cowork] 2026-11-26 R8T: 쪽 나눔이 '다음 줄' 배치(`ParagraphFloatFlow::NextLine` — 차지 상자 =
+                        // 바깥 위 여백 + 위 캡션·간격 + 표 + 아래 캡션 + 바깥 아래 여백)를 남겼으면 그 아래끝이 뒤 문단 시작이고
+                        // 그리기도 그 끝을 이미 읽었다(`empty_rowbreak_flow_end`) — 아래 바깥 여백을 다시 더하지 않는다. 한/글 2022
+                        // 실측(R7C D4, probe_objects_r7cbase 빈 앵커 + 위/아래 캡션 + 바깥 여백 389: 뒤 문단 8152 = 쪽 나눔 흐름,
+                        // 종전 그리기 +385~+393).
+                        let placement_owns_outer_bottom = ctx
+                            .paragraph_float_placements
+                            .get(&(*para_index, *control_index))
+                            .is_some_and(|placement| {
+                                placement.flow == crate::renderer::float_placement::ParagraphFloatFlow::NextLine
+                            });
+                        if !para_float_host_has_text(para) && !placement_owns_outer_bottom {
                             if let Some(margin) =
                                 crate::renderer::float_placement::synthetic_rowbreak_terminal_margin_px(
                                     para,
@@ -14072,7 +14230,16 @@ impl LayoutEngine {
                     y_offset,
                 );
                 // [hwpx-cowork] 쪽을 넘긴 표의 마지막 조각 뒤에 글 없는 host 의 앵커 줄 — 쪽 나눔(`emit_table_fragment`)과 같은 값.
-                if *is_continuation {
+                // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 쪽 나눔이 그 host 줄을 줄 짓기 틀 길로 지었으면(이 쪽에 그 문단의 FullParagraph 항목과
+                // 계획 `inline_flow_plans` — 그 항목이 줄을 그린다) 여기서 앵커 줄을 또 그리거나 흐름을 더하지 않는다(이중 금지 — k9eb-4
+                // mwoip 문단 1213 줄 둘 4163·3885).
+                let frame_host_line_drawn = ctx.page_content.column_contents.iter().any(|cc| {
+                    cc.inline_flow_plans.contains_key(para_index)
+                        && cc.items.iter().any(|item| {
+                            matches!(item, PageItem::FullParagraph { para_index: pi } if pi == para_index)
+                        })
+                });
+                if *is_continuation && !frame_host_line_drawn {
                     if let Some(para) = ctx.paragraphs.get(*para_index) {
                         if let Some(crate::model::control::Control::Table(table)) =
                             para.controls.get(*control_index)
@@ -14234,6 +14401,46 @@ impl LayoutEngine {
         y_offset + geometry.advance
     }
 
+    fn fixed_cell_tac_object_for_item(
+        &self,
+        item: &PageItem,
+        paragraphs: &[Paragraph],
+        column: &super::pagination::ColumnContent,
+        area: &LayoutRect,
+    ) -> Option<(FixedCellBodyPlacement, f64)> {
+        let PageItem::Table { para_index, control_index } = *item else { return None; };
+        let control = paragraphs.get(para_index)?.controls.get(control_index)?;
+        let Control::Table(table) = control else { return None; };
+        let (cell, cell_para, child, common) = super::float_placement::fixed_cell_tac_object(table)?;
+        let nested = super::float_placement::nested_escaped_page_objects(control).len() + 1;
+        if !column.nested_page_owners.contains(&(para_index, control_index, nested, true)) {
+            return None;
+        }
+        let start = *column.page_band_flow_starts.get(&para_index)?;
+        let band = super::float_placement::fixed_cell_body_band(common, area, 0.0, self.dpi)?;
+        Some((FixedCellBodyPlacement {
+            parent_para: para_index,
+            outer_control: control_index,
+            cell,
+            cell_para,
+            control: child,
+            x: band.x,
+            y: area.y + start - band.height,
+        }, start))
+    }
+
+    fn fixed_cell_body_origin(&self, context: Option<&CellContext>, control: usize) -> Option<(f64, f64)> {
+        let placement = self.fixed_cell_body_placement.get()?;
+        let context = context?;
+        let [cell] = context.path.as_slice() else { return None; };
+        (context.parent_para_index == placement.parent_para
+            && cell.control_index == placement.outer_control
+            && cell.cell_index == placement.cell
+            && cell.cell_para_index == placement.cell_para
+            && control == placement.control)
+            .then_some((placement.x, placement.y))
+    }
+
     /// [Task #2091] 표 컨트롤(anchor/TAC/float) 블록 배치 — 원본 무변경 통이동.
     /// 원본의 함수 조기 return 은 `TableControlOut::early_return` 으로 반환.
     #[allow(clippy::too_many_arguments)]
@@ -14340,17 +14547,33 @@ impl LayoutEngine {
             };
             let mt = fitted_visible_mt.as_ref().or(raw_mt);
             let declared_height = hwpunit_to_px(signed_hwpunit(t.common.height), self.dpi);
+            let stored_captioned_outer_box = is_current_empty_para_float
+                && *zone_column_count == 1
+                && self.profile.get().hwpx_stored_layout()
+                && !self.profile.get().session_edited()
+                && !para.stored_text_partition_is_dirty()
+                && mt.zip(paragraphs.get(para_index + 1)).is_some_and(|(measured, next)| {
+                    anchor_box_flow::captioned_table_has_stored_outer_box(
+                        para,
+                        t,
+                        next,
+                        px_to_hwpunit(measured.total_height, self.dpi),
+                    )
+                });
             // 확정 표 원점은 위여백을 이미 소비했다. 같은 계획이 없는 저장 표만
             // 기존 출력 보정을 적용하며, 아래 흐름 끝에서도 그 보정만 되돌린다.
-            let physical_outer_box_paint_inset = !ctx
-                .paragraph_float_placements
-                .contains_key(&(para_index, control_index))
-                && physical_outer_box_paint_inset_layout_gate(
+            let physical_outer_box_paint_inset = if !is_current_empty_para_float
+                || ctx.paragraph_float_placements.contains_key(&(para_index, control_index))
+            {
+                false
+            } else if stored_captioned_outer_box {
+                true
+            } else {
+                physical_outer_box_paint_inset_layout_gate(
                     *zone_column_count,
                     mt.map(|measured| measured.total_height),
                     declared_height,
                 )
-                && is_current_empty_para_float
                 && (native_empty_host_physical_outer_box_paint_inset(
                     self.profile.get().hwp5_stored_pagination_layout(),
                     para,
@@ -14369,7 +14592,8 @@ impl LayoutEngine {
                 )
                 .is_some_and(|top| top > 0)
                     || self.render_normalization.borrow().table_host(t)
-                        .is_some_and(|host| host.top_inset_hu > 0));
+                        .is_some_and(|host| host.top_inset_hu > 0))
+            };
             let physical_outer_box_paint_inset_y = if physical_outer_box_paint_inset {
                 hwpunit_to_px(t.outer_margin_top as i32, self.dpi)
             } else {
@@ -14711,28 +14935,27 @@ impl LayoutEngine {
                 // 바깥 여백이 이미 들어 있다고 간주하지 않고 개체 여백을 별도로 더한다.
                 let om_l = hwpunit_to_px(t.outer_margin_left as i32, self.dpi);
                 let om_r = hwpunit_to_px(t.outer_margin_right as i32, self.dpi);
-                let base_x = col_area.x
-                    + effective_margin
-                    + leading
-                    + om_l
-                    + if computed_own_line {
-                        0.0
-                    } else {
-                        viewtext_first_rowbreak_table_left_inset(para, control_index, t, self.dpi)
-                    };
+                // [hwpx-cowork] 2026-11-24 공백뿐 문단의 안쪽 여백 inset 을 더하지 않는다(위 걷어낸 규칙의 주석).
+                let base_x = col_area.x + effective_margin + leading + om_l;
                 // [Issue #291] ParaShape align 반영:
                 // TAC 표가 inline_shape_position 미설정 상태에서 단/문단 좌측에
                 // 붙어버리는 회귀를 막는다. ParaShape align=Right 인 경우 표를
                 // 단의 우측 끝 - 표 폭 - margin_right 위치로 이동시켜 한컴과 일치.
                 // align=Center 도 동일 원리로 처리.
+                // [hwpx-cowork] 2026-11-24 왼/오른 캡션 폭 + 간격도 그 줄에서 표와 함께 정렬된다(한/글 2022 실측 —
+                // `composer::tac_caption_extra_width_hu`). 왼 캡션의 표 이동은 표 배치(`table_x += 캡션`)가 더한다.
+                let side_caption = hwpunit_to_px(
+                    crate::renderer::composer::tac_caption_extra_width_hu(t.caption.as_ref()),
+                    self.dpi,
+                );
                 let aligned_x = match para_style.map(|s| s.alignment) {
                     Some(crate::model::style::Alignment::Right) => {
-                        let tbl_w = hwpunit_to_px(t.common.width as i32, self.dpi);
+                        let tbl_w = hwpunit_to_px(t.common.width as i32, self.dpi) + side_caption;
                         let avail_right = col_area.x + col_area.width - margin_right;
                         (avail_right - om_r - tbl_w).max(base_x)
                     }
                     Some(crate::model::style::Alignment::Center) => {
-                        let tbl_w = hwpunit_to_px(t.common.width as i32, self.dpi);
+                        let tbl_w = hwpunit_to_px(t.common.width as i32, self.dpi) + side_caption;
                         // 공백도 표 앞에서 줄 폭을 소비한다. 선행 전진량과 표의
                         // 여백 상자를 함께 가운데 정렬한 뒤 표의 pen으로 전진한다.
                         let line_width =
@@ -14780,7 +15003,10 @@ impl LayoutEngine {
                 })
                 .or(tbl_inline_x);
             let tac_detached_line_shift =
-                if is_tac && inline_pos.is_none() && table_has_detached_para_flow_object(t) {
+                if is_tac && inline_pos.is_none()
+                    && self.fixed_cell_body_placement.get().is_none()
+                    && table_has_detached_para_flow_object(t)
+                {
                     para.line_segs
                         .first()
                         .filter(|seg| seg.vertical_pos > 0)
@@ -14846,7 +15072,7 @@ impl LayoutEngine {
                     } else {
                         0.0
                     };
-                Some(match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.vert_align) {
+                Some(match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.layout_vert_align()) {
                     crate::model::shape::VertAlign::Top
                     | crate::model::shape::VertAlign::Inside => ref_y + v_off + om_top,
                     crate::model::shape::VertAlign::Center => {
@@ -14877,7 +15103,7 @@ impl LayoutEngine {
                 && {
                     let tbl_h = hwpunit_to_px(t.common.height as i32, self.dpi);
                     let v_off = hwpunit_to_px(t.common.vertical_offset as i32, self.dpi);
-                    let tbl_y = match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.vert_align) {
+                    let tbl_y = match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.layout_vert_align()) {
                         crate::model::shape::VertAlign::Top
                         | crate::model::shape::VertAlign::Inside => v_off,
                         crate::model::shape::VertAlign::Center => {
@@ -14903,8 +15129,14 @@ impl LayoutEngine {
                         .with_host_margins(effective_margin, margin_right);
                     let (x_start, x_end) =
                         horizontal_range(&t.common, width_px, placement_ctx, self.dpi);
-                    let v_offset_px =
-                        hwpunit_to_px(signed_hwpunit(t.common.vertical_offset), self.dpi);
+                    // [hwpx-cowork] 2026-12-01 ③ T-tb-margin: 빈 host 표의 세로 오프셋도 `object_alignment::vertical_offset_hu`
+                    // 값 — 문단 기준·본문 제한 표의 음수 저장값은 0(한/글 2022 실측 mwoip342183149 구역 3 표 804, vertOffset −99:
+                    // 상자 위끝 = 문단 위 + 바깥 위 여백 283 — 오프셋 0 인 표 729 와 같은 자리).
+                    let effective_v_offset_hu = crate::renderer::object_alignment::vertical_offset_hu(
+                        &t.common,
+                        self.extend_vert_limit.get(),
+                    );
+                    let v_offset_px = hwpunit_to_px(effective_v_offset_hu, self.dpi);
                     let fragment_outer_top_px = native_empty_host_rowbreak_line_advance_hu(
                         self.profile.get().hwp5_stored_pagination_layout(),
                         para,
@@ -14933,27 +15165,12 @@ impl LayoutEngine {
                         original_hwpx_column_rowbreak_equal_outer_margin_hu(
                             !self.profile.get().hwp5_stored_pagination_layout(),
                             t,
+                            effective_v_offset_hu,
                         )
                         .map(|hu| hwpunit_to_px(hu, self.dpi))
                         .unwrap_or(0.0)
                     });
-                    let stored_top = (!is_current_empty_square_sibling_float)
-                        .then(|| {
-                            native_empty_single_topbottom_table_saved_top(
-                                self.profile.get().hwp5_stored_pagination_layout(),
-                                para,
-                                paragraphs.get(para_index + 1),
-                                t,
-                                mt.map(|measured| measured.total_height),
-                                col_area,
-                                self.dpi,
-                            )
-                        })
-                        .flatten();
-                    // 완전한 세로 저장 상자가 닫힌 작은 HWPX 표도 같은
-                    // 바깥 위 여백을 그린다. 배치 계획이 없는 whole float는
-                    // native-only 폴백 대신 원본 앞·뒤 줄의 공통 Query를 소비한다.
-                    let stored_top = stored_top.or_else(|| {
+                    let stored_top = (|| -> Option<f64> {
                         if self.profile.get().session_edited()
                             || !(self.profile.get().hwp5_stored_pagination_layout()
                                 || self.profile.get().hwpx_stored_layout())
@@ -14969,7 +15186,7 @@ impl LayoutEngine {
                             // [hwpx-cowork] 2026-11-09 K4: 이 표 항목의 흐름 커서(`para_y_for_table`)는 문단 위끝이다 —
                             // 앞 간격은 아래 '표 위 간격'에서야 더하고, 저장 vpos 보정도 앞 문단 끝(= 이 문단 위끝)으로 맞춘다.
                             // 조판(`empty_float.rs`·`entry.rs`)도 같은 표에 문단 위끝을 넘긴다. 앞 간격을 한 번 더 빼면 쪽·단
-                            // 첫머리(쪽 나눔 조합 저장 경로 B002·B050·C002)와 다단 중간(C006·C054)의 빈 host 자리차지 표 원점이
+                            // 첫머리(쪽 나눔 조합 저장 경로··C002)와 다단 중간(C006·C054)의 빈 host 자리차지 표 원점이
                             // 앞 간격(830HU)만큼 위로 가고 뒤 글이 그만큼 내려간다(한/글 2022: 표 = 문단 위끝, 뒤 글 = 표 끝).
                             para_y_for_table - col_area.y,
                             spacing_before,
@@ -14978,7 +15195,7 @@ impl LayoutEngine {
                             // 조판(`entry.rs`)이 앞 항목으로 정하므로 여기서는 종전대로 받는다.
                             true,
                             self.dpi,).map(|placement| col_area.y + placement.table_top)
-                    });
+                    })();
                     let stored_flow_advance = stored_top.and_then(|_| {
                         stored_topbottom_flow_advance_hu(para, paragraphs.get(para_index + 1), t)
                             .map(|height| hwpunit_to_px(height as i32, self.dpi))
@@ -15401,8 +15618,9 @@ impl LayoutEngine {
                     // 밀린 para 흐름) + 제목 줄높이 아래로 표를 내려 겹침을 막는다. 큰 offset 으로 표가
                     // 이미 더 아래면 max 라 영향 없다. 글 없는 공동 앵커도 위의 배제 경로를
                     // 공유하지만, 실제 제목은 없으므로 이 줄 높이 예약은 적용하지 않는다.
+                    // [hwpx-cowork] 2026-11-24 저장 줄 없는 공백뿐 host 도 글 있는 host(`para_float_host_has_text`).
                     let table_y_start = if is_current_visible_para_float
-                        && para_has_non_whitespace_text(para)
+                        && para_float_host_has_text(para)
                         && signed_hwpunit(t.common.vertical_offset) > 0
                         && !crate::renderer::float_placement::visible_host_text_flows_below_offset_float(
                             para,
@@ -15484,11 +15702,31 @@ impl LayoutEngine {
                     } else {
                         None
                     };
+                // [hwpx-cowork] 2026-11-30 mwoip ⑥: 조판이 같은 문단의 앞 줄을 앞 쪽(단)에 따로 싣고(PartialParagraph 0..표 줄,
+                // `pre_emitted_host_paras`) 표 줄만 이 단으로 넘겼으면, 이 단에서 표 줄은 단 처음이다 — 앞 줄 높이를 다시 더하지
+                // 않는다(조판 `typeset_tac_table` 의 앞 줄 싣기와 같은 값). 한/글 2022 실측 probe_objects_tallline
+                // 문단 2·44: 표 조각 y 0(다음 쪽).
+                let prefix_rows_on_earlier_page = self.pre_emitted_host_paras.borrow().contains(&para_index)
+                    && !page_content.column_contents.iter().flat_map(|cc| cc.items.iter()).any(|it| {
+                        matches!(it, PageItem::PartialParagraph { para_index: q, start_line: 0, .. }
+                            if *q == para_index)
+                    });
                 let table_y_start = if is_tac && inline_pos.is_none() {
                     stored_empty_full_band_tac_table_top(para, control_index, t, col_area, self.dpi)
                         .or_else(|| {
                             composed_empty_host_tac_line_offset(para, control_index, self.dpi)
-                                .map(|offset| table_y_start + offset)
+                                .filter(|_| !prefix_rows_on_earlier_page)
+                                // [hwpx-cowork] 2026-12-01 T-tacsq-line: 줄 자리(문단 첫 줄 위에서 이 줄 위까지 — 지은 줄 사다리)는 **문단 원점**에서
+                                // 잰다: 표 상자 위 = 문단 위 + 줄 자리 + 바깥 위 여백. 흐름 커서(`table_y_start`)는 앞 표 줄 항목이 이미 전진시킨
+                                // 자리라 거기에 줄 자리를 더하면 앞 줄이 두 번 든다. 한/글 2022 실측 mwu2xx1g9127bb 구역 3 문단 125
+                                // (글자처럼 표 둘, 줄 0·줄 1): 둘째 표 상자 24677 = 줄 1 위 24394 + 283, 종전 엔진 49268.
+                                .map(|offset| {
+                                    table_y_start.max(
+                                        para_y_for_table
+                                            + offset
+                                            + hwpunit_to_px(t.outer_margin_top as i32, self.dpi),
+                                    )
+                                })
                         })
                         .unwrap_or(table_y_start)
                 } else {
@@ -15604,11 +15842,93 @@ impl LayoutEngine {
                         self.dpi,
                     );
                 }
-                if is_first_empty_para_float_control && !is_tac {
+                // [hwpx-cowork] 2026-11-25: 앵커 줄을 앞 쪽에 먼저 낸(pre-emit) 표가 다음 쪽 맨 위에 놓일 때는
+                // 그 쪽에 앵커 줄 표지를 다시 그리지 않는다 — 한/글 2022 floats2 fl2-bigrow-none-lead·tables6 NONE-70000:
+                // 앵커 줄은 앞 쪽 한 번(전폭), 다음 쪽에는 표만.
+                if is_first_empty_para_float_control
+                    && !is_tac
+                    && !self.pre_emitted_host_paras.borrow().contains(&para_index)
+                {
                     let marker_x = tbl_inline_x.unwrap_or(col_area.x + effective_margin);
                     // FullParagraph에서 빈 줄 진행을 생략한 대신, 표와 같은 줄에
                     // host 문단부호를 렌더링한다. 표 뒤 빈 문단은 그대로 남아
                     // 아래쪽 탈출 위치를 제공한다.
+                    // [hwpx-cowork] 2026-11-25: 저장 줄 없는 빈 앵커 문단의 문단 기준 자리차지 표는 빈 앵커 줄
+                    // 특례대로 줄이 문단 위(+ 위 간격)에 남는다 — 표가 바깥 위 여백·세로 오프셋으로 내려가도 줄은
+                    // 따라가지 않는다. 한/글 2022 floats fl-anchor-table-margin-top·capvalign capv-table-margin-right/left:
+                    // 줄 1980(문단 위), 표 2547(위 여백 567). 흐름(뒤 글)은 이미 같다 — 그리는 자리만.
+                    let mark_y = if crate::renderer::para_has_no_stored_line_segs(para)
+                        && matches!(t.common.vert_rel_to, crate::model::shape::VertRelTo::Para)
+                        && !t.common.treat_as_char
+                    {
+                        let spacing_before = styles
+                            .para_styles
+                            .get(para.para_shape_id as usize)
+                            .map_or(0.0, |style| style.spacing_before.max(0.0));
+                        // [hwpx-cowork] 2026-11-27 R8T compatlimit 원인 1: doNotAdjustEmptyAnchorLine 이면 특례 없이 조판이 표 아래로
+                        // 내린 앵커 줄 자리(`ComputedEmptyHost::host_line_drop`)에 그린다 — 조판 흐름 끝과 같은 값.
+                        let host_line_drop = ctx
+                            .paragraph_float_placements
+                            .get(&(para_index, control_index))
+                            .and_then(|placement| match placement.flow {
+                                super::float_placement::ParagraphFloatFlow::ComputedEmptyHost { host_line_drop, .. }
+                                    if host_line_drop > 0.0 => Some(host_line_drop),
+                                _ => None,
+                            });
+                        // [hwpx-cowork] 2026-12-01 K9e ①: 첫 줄 들여쓰기가 양수인 빈 앵커 표 host 의 앵커 줄은 특례 없이 표 아래로
+                        // 밀린다 — 표 바깥 상자 아래끝. 한/글 2022 12.0.0.3146 실측(저장 줄 없는 사용자 문서 사본 구역 3 문단 82,
+                        // 문단 모양만 바꿔 재저장): 들여쓰기 2000·500 → 표 아래(33318 = 표 조각 20980 + 차지 12338), 들여쓰기 0·
+                        // 내어쓰기 −2000(왼 여백 2000)·왼 여백 2000 → 문단 위 폭 0. 줄 격자·문단 테두리·문단 뒤 간격·글자 모양·
+                        // 표 여백·repeatHeader·noAdjust 는 무관(시험지 emptyanchorfull 9사례 — 들여쓰기 0 — 모두 특례).
+                        // 이 실측은 자리차지 표 host 의 그리기 표지만 덮는다 — 줄 짓기 특례(`line_pieces::empty_anchor_line_stays`)에
+                        // 넓히면 그림·도형 host 까지 바뀌어 사용자 문서 6개가 크게 멀어졌다(k9eh-21).
+                        // - 실측은 TOP_AND_BOTTOM 표 host 하나다. 그림·도형 host 의 들여쓰기 갈래는 미측정.
+                        // - 들여쓰기를 읽는 다른 갈래는 미확인.
+                        // - 표지와 흐름이 다른 판정을 읽는 까닭: 이 꼴의 흐름(뒤 문단 자리)은 저장 줄·옛 표 길이 이미 한/글과 같게 놓아
+                        //   (사용자 문서 s3/83 = 한/글), 여기서는 그리기 표지(커서 자리)만 같은 자리로 옮긴다.
+                        // 특례 판정이 참인 꼴에서 들여쓰기만 가른다 — 특례가 이미 거짓인 꼴(호환 doNotAdjustEmptyAnchorLine 등)은
+                        // 종전 표지 그대로(시험지 compatlimith Hunmin: 한/글 문단 위 — 실측 범위 밖이라 건드리지 않는다).
+                        let pushed_by_indent =
+                            crate::renderer::line_pieces::empty_anchor_pushed_by_indent(para, control_index, styles);
+                        match host_line_drop {
+                            Some(drop) => para_y_for_table + spacing_before + drop,
+                            None if pushed_by_indent => table_visual_end + hwpunit_to_px(t.outer_margin_bottom as i32, self.dpi),
+                            None => (para_y_for_table + spacing_before).min(table_y_start + column_top_outer_box_inset_y),
+                        }
+                    } else if let Some(anchor_y) = para
+                        .line_segs
+                        .first()
+                        .filter(|seg| {
+                            // [hwpx-cowork] 2026-11-27 R8fix-3: 저장 줄 있는 빈 앵커 + 세로 오프셋 > 0 위아래 표 하나도 같은 특례로
+                            // 앵커 줄은 제자리(저장 줄 = 한/글 조판 — 그 원점은 조판도 받아 들인다: `resolve_stored_offset_host`)에
+                            // 그린다. 표는 오프셋·앞 개체 피하기로 내려가도 줄은 따라가지 않는다. 한/글 2022 재저장본 한/글 기준값
+                            // r8fix: ob-text-empty 앵커 줄 11280(표 12580), ob-big-text-empty 3960(표 15980), ob-empty-empty
+                            // 1980·11280(표 3280·12580) — 종전은 표 위끝. 오프셋 0(줄이 표에 덮이는 종전 저장 계약)은 그대로.
+                            // [hwpx-cowork] 2026-12-01 K9e ①: 저장 앵커 줄은 오프셋 0 이어도 그 자리다(저장 줄 승인 — 한/글이 표 아래로
+                            // 민 줄도 저장 vpos 가 그 자리: 사용자 문서 mwmovzmt 구역 3 문단 82 저장 33318 = 한/글). 종전에는 오프셋 0 을
+                            // '줄이 표에 덮이는 저장 계약'으로 보고 표 위끝에 그렸다.
+                            para.line_segs.len() == 1
+                                && para.text.is_empty()
+                                && !para.stored_text_partition_is_dirty()
+                                && !self.profile.get().session_edited()
+                                && seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                                && signed_hwpunit(t.common.vertical_offset) >= 0
+                                && matches!(t.common.vert_rel_to, crate::model::shape::VertRelTo::Para)
+                                && !t.common.treat_as_char
+                                && para
+                                    .controls
+                                    .iter()
+                                    .filter(|control| matches!(control, Control::Table(_)))
+                                    .count()
+                                    == 1
+                        })
+                        .map(|seg| hwpunit_to_px(seg.vertical_pos, self.dpi))
+                        .filter(|&vpos| vpos >= 0.0 && vpos <= col_area.height + 0.5)
+                    {
+                        col_area.y + anchor_y
+                    } else {
+                        table_y_start + column_top_outer_box_inset_y
+                    };
                     push_empty_para_end_mark(
                         tree,
                         col_node,
@@ -15617,7 +15937,7 @@ impl LayoutEngine {
                         page_content.section_index,
                         para_index,
                         marker_x,
-                        table_y_start + column_top_outer_box_inset_y,
+                        mark_y,
                         self.dpi,
                     );
                 }
@@ -16203,7 +16523,13 @@ impl LayoutEngine {
                         && !crate::renderer::no_lineseg_host_text_flows_below_square_table(
                             para,
                             px_to_hwpunit(col_area.width, self.dpi),
-                        ));
+                        ))
+                    // [hwpx-cowork] 2026-12-01 K9e: 저장 줄 없는 빈 host 라도 들여쓰기 양수로 표 아래에 내려간 앵커 줄은 흐름을 차지하는 줄이다
+                    // (`line_pieces::empty_anchor_pushed_by_indent` — 조판 `unstored_empty_square_table_host_geometry_px` 와 같은 판정) — 그 줄의
+                    // 문단 부호(커서 자리)를 그 자리에 그린다(`layout_wrap_around_paras` 빈 host 갈래). 한/글 2022 값 mwu2xx1g9127bb 구역 3
+                    // 문단 158: 앵커 줄 50862. 특례로 문단 위에 남는 빈 host(들여쓰기 0)의 폭 0 줄은 종전대로 그리지 않는다(실측 범위 밖).
+                    || (para.text.is_empty()
+                        && crate::renderer::line_pieces::empty_anchor_pushed_by_indent(para, control_index, styles));
                 let wrap_text_x = col_area.x + hwpunit_to_px(wrap_cs, self.dpi);
                 let wrap_text_width = hwpunit_to_px(wrap_sw, self.dpi);
                 // [Task #1745] 텍스트 혼합 anchor: 후속 어울림 문단 띠는 표 geometry 로.
@@ -16418,6 +16744,45 @@ impl LayoutEngine {
             wrap_anchors,
             ..
         } = ctx;
+        // [hwpx-cowork] 저장 줄 없는 문단의 쪽 기준 자리차지 표 — 앵커 문단은 앞 FullParagraph 항목이
+        // 보통 문단으로 그렸고(조판 `section.rs` 의 같은 술어), 표는 쪽 자리에만 그린다. 흐름 y 를 옮기지 않는다
+        // (뒤 글이 띠에 걸리면 조판이 정한 `page_band_flow_starts` 로 내려간다 — 쪽 기준 그림과 같은 길).
+        if ctx.zone_column_count == 1 {
+            if let Some(para) = paragraphs
+                .get(para_index)
+                .filter(|para| crate::renderer::float_placement::page_band_table(para).is_some())
+            {
+                let para_y_for_table = *para_start_y.entry(para_index).or_insert(y_offset);
+                let _ = self.layout_table_control_block(
+                    tree,
+                    col_node,
+                    paper_images,
+                    para_start_y,
+                    para_float_lanes,
+                    visible_float_exclusions,
+                    ctx,
+                    para,
+                    TableControlVars {
+                        y_offset,
+                        para_y_for_table,
+                        tac_table_y_before: y_offset,
+                        is_tac: false,
+                        is_current_empty_para_float: false,
+                        is_current_empty_square_sibling_float: false,
+                        is_current_visible_para_float: false,
+                        is_first_empty_para_float_control: false,
+                        rewind_anchor_snapped: false,
+                        para_index,
+                        control_index,
+                    },
+                );
+                // 글 없는 앵커의 빈 줄은 문단 항목이 전진하지 않으므로(쪽 기준 그림의 X2 경로와 같이) 여기서
+                // 앵커 줄 끝까지 전진한다 — 한/글 floats: 빈 앵커 줄 1980, 뒤 글 3960.
+                let line_end = crate::renderer::generated_empty_anchor_line_hu(para, styles, self.dpi)
+                    .map_or(y_offset, |line_hu| para_y_for_table + hwpunit_to_px(line_hu, self.dpi));
+                return (y_offset.max(line_end), false);
+            }
+        }
         // 표 앵커 문단의 y 위치 등록
         // TAC 표: 이전 TAC가 y_offset을 진행시킨 경우 갱신 (같은 문단 TAC+블록 구조)
         // 비-TAC 표: 문단 시작 y를 유지 (각 표가 독립적으로 vert offset 기준 배치)
@@ -16511,11 +16876,17 @@ impl LayoutEngine {
         } else if let Some(existing_y) = para_start_y.get(&para_index) {
             // A preceding host fragment owns the paragraph origin; advancing
             // the table cursor does not create a new origin for its later row.
+            // [hwpx-cowork] 2026-12-01 T-tacsq-line: 지은 줄 사다리(저장 줄 없는 개체 줄)의 뒤 줄 표는 문단 원점을 옮기지 않는다 —
+            // 그 표 자리는 원점 + 줄 자리(`composed_empty_host_tac_line_offset`)다(mwu2xx 구역 3 문단 125).
+            let composed_row_owns_origin = paragraphs.get(para_index).is_some_and(|para| {
+                composed_empty_host_tac_line_offset(para, control_index, self.dpi).is_some()
+            });
             if tac_in_front_decoration_line_shift.is_none()
                 && is_current_tac
                 && self.table_push_floor.get().is_none()
                 && y_offset > *existing_y + 1.0
                 && !tac_line_fits_above_offset_float
+                && !composed_row_owns_origin
             {
                 para_start_y.insert(para_index, y_offset);
             }
@@ -16615,7 +16986,8 @@ impl LayoutEngine {
                         c,
                         Control::Table(t)
                             if is_para_topbottom_float(&t.common)
-                                && (para_has_non_whitespace_text(para)
+                                // [hwpx-cowork] 2026-11-24 조판 `place_table_with_text` 와 같은 술어 — 저장 줄 없는 공백뿐 host 도 글 있는 host.
+                                && (para_float_host_has_text(para)
                                     || is_textless_coanchored_host)
                     )
                 })
@@ -16677,6 +17049,11 @@ impl LayoutEngine {
                 || page_content.column_contents.iter().any(|cc| {
                     cc.items.iter().any(|it| {
                         matches!(it, PageItem::PartialParagraph { para_index: pi, .. } if *pi == para_index)
+                            // [hwpx-cowork] 2026-11-30 K9e (B)②: 표 host 들머리가 host 줄을 줄 짓기 틀 길로 지은 문단(FullParagraph + 계획
+                            // `inline_flow_plans` — 그 항목이 줄을 그린다)도 자기 항목이 있다 — 통째 표 그리기가 host 글을 또 그리지 않는다
+                            // (k9eb2-1 mwmovzmt 3/307 줄 둘 51735·51593 — ① 끝 조각 그리기 `host_item_emitted` 와 같은 판별).
+                            || (matches!(it, PageItem::FullParagraph { para_index: pi } if *pi == para_index)
+                                && cc.inline_flow_plans.contains_key(&para_index))
                     })
                 });
             // 항목이 있어도 Square 호스트처럼 실제 글줄 흐름이 생략될 수 있다.
@@ -16747,7 +17124,11 @@ impl LayoutEngine {
                                 }
                             }
                         }
-                        if !is_column_top && !host_text_precedes {
+                        // [hwpx-cowork] 2026-11-24 단 첫머리라도 조판이 저장 위 간격을 확인해 기록했으면 그 간격을 둔다
+                        // (`stored_opening_object_line_top_spacing` — 한/글 2022 재저장 vpos 830).
+                        let stored_column_top_spacing =
+                            ctx.stored_column_top_spacings.contains_key(&para_index);
+                        if (!is_column_top || stored_column_top_spacing) && !host_text_precedes {
                             let spacing_before = styles
                                 .para_styles
                                 .get(ps_id)
@@ -17027,7 +17408,7 @@ impl LayoutEngine {
                     && {
                         let tbl_h = hwpunit_to_px(t.common.height as i32, self.dpi);
                         let v_off = hwpunit_to_px(t.common.vertical_offset as i32, self.dpi);
-                        let tbl_y = match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.vert_align) {
+                        let tbl_y = match crate::renderer::float_placement::effective_vert_align(t.common.vert_rel_to, t.common.layout_vert_align()) {
                             crate::model::shape::VertAlign::Top
                             | crate::model::shape::VertAlign::Inside => v_off,
                             crate::model::shape::VertAlign::Center => {
@@ -17400,25 +17781,12 @@ impl LayoutEngine {
                     // 다시 세로로 누적되지 않는다.
                     lanes.max_bottom()
                 } else if is_current_empty_para_float {
-                    let is_native_picture_caption_float =
-                        self.profile.get().hwp5_stored_pagination_layout()
-                            && para.controls.get(control_index).is_some_and(|control| {
-                                matches!(control, Control::Table(table)
-                                    if is_two_row_picture_caption_rowbreak_table(table)
-                                        && signed_hwpunit(table.common.vertical_offset) > 0)
-                            });
                     // Empty-anchor TopAndBottom tables can encode a visual
                     // vertical offset separately from the flow height measured
                     // by pagination. Keep the table painted at lane_top, but
                     // advance following items by the reserved table height only.
                     //
-                    // 단, native HWP의 2행 그림+caption RowBreak 표는 caption 행까지
-                    // 표의 실제 paint 영역이다. 표 뒤에 빈 guide 문단이 끼고 그 다음
-                    // 본문이 과거 vpos로 되감기는 형상에서는 `global + reserved`가
-                    // 양수 vertical offset만큼 caption 하단보다 위에 남는다. 그 상태로
-                    // 후속 본문을 배치하면 caption과 겹친다(정책연구 p182, pi=1904).
-                    // 이 구조만 lane의 물리 하단을 flow floor로 삼는다. 일반 empty
-                    // float의 offset-only 예약 계약은 그대로 유지한다.
+                    // [hwpx-cowork] 2026-11-27 표 조각 차례 2-c: native HWP5 2×1 그림+캡션 표 지문(lane 물리 하단을 흐름 바닥으로) 갈래 지움.
                     //
                     // [#5870] 저장 사다리가 물리 공식(v_off + outer_top + 표높이 +
                     // outer_bottom)과 정확히 일치하는 문단은 한글이 그 합만큼 흐름을
@@ -17470,8 +17838,6 @@ impl LayoutEngine {
                     // 앵커는 기존 offset/예약 계약으로 처리한다.
                     if let Some(advance) = stored_flow_advance {
                         global_y_before + advance
-                    } else if is_native_picture_caption_float {
-                        lanes.max_bottom()
                     } else {
                         global_y_before + reserved_height + physical_ladder_extras_px.unwrap_or(0.0)
                     }
@@ -18031,9 +18397,13 @@ impl LayoutEngine {
         // [#7677] typeset 이 마지막 조각 뒤 host 글줄을 이 쪽에 `PartialParagraph` 로 예약했으면
         // (`post_emit_visible_rowbreak_host_text`) 그 항목이 그 줄을 그린다 — 조각 끝에서 문단을
         // 새로 시작하듯 앞 간격을 다시 더하는 지연 렌더를 하지 않는다.
+        // [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 쪽 나눔이 host 줄을 줄 짓기 틀 길로 지은 문단(FullParagraph + 계획 `inline_flow_plans`)도
+        // 그 항목이 줄을 그린다(k9eb-7 mwoip 문단 1213 — 공백뿐 host 줄이 지연 렌더로 한 번 더 그려짐 4163·3885).
         let host_item_emitted = page_content.column_contents.iter().any(|cc| {
             cc.items.iter().any(|item| {
                 matches!(item, PageItem::PartialParagraph { para_index: pi, .. } if *pi == para_index)
+                    || (matches!(item, PageItem::FullParagraph { para_index: pi } if *pi == para_index)
+                        && cc.inline_flow_plans.contains_key(&para_index))
             })
         });
         let render_deferred_rowbreak_host_text_after = !computed_fragment_frame
@@ -18505,7 +18875,13 @@ impl LayoutEngine {
                     };
                     if let Some(gap) = source_terminal_gap {
                         y_offset += gap;
-                    } else if para_style.spacing_after > 0.0 && !at_top && !deferred_host_spacing_after_drawn {
+                    } else if para_style.spacing_after > 0.0
+                        && !at_top
+                        && !computed_fragment_frame
+                        && !deferred_host_spacing_after_drawn
+                    {
+                        // [hwpx-cowork] 계산한 뒤 글줄이 있는 분할 표는 그 줄이
+                        // 문단 아래 간격을 소유한다(한/글 2022의 문단 간격 대조).
                         y_offset += para_style.spacing_after;
                     }
                 }
@@ -18601,6 +18977,22 @@ impl LayoutEngine {
                         para_index,
                         control_index,
                     );
+                    // [hwpx-cowork] 2026-11-26 R8T2: 첫 조각의 어울림 문단 기준(저장 vpos 기준 = host 첫 줄)은 문단 위 + 앞 간격이다 —
+                    // 표는 문단 위에 놓이지만(R7A) 첫 줄은 앞 간격 아래(줄 짓기). 통째 표 경로는 표 위
+                    // 간격을 흐름에 더한 값을 넘긴다(`layout_table_item`). host 글을 이미 '분할 표 첫 부분' 경로가 그렸으면
+                    // (`opening_host_owns_lead`) 다시 그리지 않는다. 한/글 2022 회귀 20261103 B 본문·다단 tbl SQUARE straddle 위간격
+                    // 재저장본: 앵커 줄 54290, 옆 문단 56270(종전 55443 = 앞 간격 빠짐, 앵커 글 두 번).
+                    let first_fragment_spacing_before = if !is_continuation
+                        && (pt_y_before - col_area.y).abs() >= 1.0
+                    {
+                        styles
+                            .para_styles
+                            .get(para.para_shape_id as usize)
+                            .map_or(0.0, |style| style.spacing_before.max(0.0))
+                    } else {
+                        0.0
+                    };
+                    let host_drawn_by_opening = !is_continuation && opening_host_owns_lead;
                     let host_flow_end = self.layout_wrap_around_paras(
                         tree,
                         col_node,
@@ -18611,13 +19003,13 @@ impl LayoutEngine {
                         page_content.section_index,
                         para_index,
                         wrap_around_paras,
-                        pt_y_before,
+                        pt_y_before + first_fragment_spacing_before,
                         y_offset,
                         wrap_text_x,
                         wrap_text_width,
                         strip_x,
                         strip_width,
-                        strip.is_none(),
+                        strip.is_none() && !host_drawn_by_opening,
                         content_offset,
                         bin_data_content,
                         tbl_x_right,
@@ -18848,6 +19240,16 @@ impl LayoutEngine {
                         .get(*para_index)
                         .map(|para| {
                             preceding_topbottom_band_height_px(para, *control_index, self.dpi)
+                        })
+                        .unwrap_or(0.0);
+                // [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록의 겹침 피하기가 측정에서 내린 양.
+                let para_y = para_y
+                    + col_content
+                        .paragraph_float_placements
+                        .get(&(*para_index, *control_index))
+                        .and_then(|placement| match placement.flow {
+                            super::float_placement::ParagraphFloatFlow::PageListPushed { dy } => Some(dy),
+                            _ => None,
                         })
                         .unwrap_or(0.0);
                 let comp = composed.get(*para_index);
@@ -19195,6 +19597,7 @@ impl LayoutEngine {
                     paper_images.append(&mut temp_parent.children);
                 }
             } else {
+                let first_shape_node = col_node.children.len();
                 self.layout_shape(
                     tree,
                     col_node,
@@ -19213,6 +19616,20 @@ impl LayoutEngine {
                     false,
                     stored_frame_origin,
                 );
+                // [hwpx-cowork](2026-11-25) 단 안의 떠 있는 도형도 쪽의 떠 있는 개체와 함께 그린다
+                // (층 → zOrder → 놓인 차례). 층이 없으면 글 앞·글 뒤 도형도 흐름 평면에 그려지고 zOrder 를 잃었다 —
+                // 실측 paint a2(글 앞 사각형 z1 이 보통 표 z50 위), b1(그림 z10 이 사각형 z5 위), c2(동률은 끼운 차례).
+                if let Some(Control::Shape(shape)) = ctrl {
+                    if !shape.common().treat_as_char {
+                        let layer =
+                            Self::render_layer_from_common(shape.common(), para_index, control_index);
+                        for node in &mut col_node.children[first_shape_node..] {
+                            if node.layer.is_none() {
+                                node.set_layer(layer);
+                            }
+                        }
+                    }
+                }
             }
             // [Task #525] 비-TAC Picture/Shape Square wrap 의 어울림 문단 렌더링은
             // layout_shape_item:3106 (PageItem::Shape 처리 시) 에서 수행. 본 패스에서

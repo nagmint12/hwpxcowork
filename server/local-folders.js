@@ -402,7 +402,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       });
     } catch (e) {
       store.cache.delete(id);
-      if (service._wc?.id === id) service._wc = null;
+      service._wcDrop?.(id);
       if (!(e instanceof ServiceError)) throw e;
       const cur = store.readMeta(id);
       if (cur?.local) { cur.local.badHash = hash; setState(cur, 'unreadable', e.message); }

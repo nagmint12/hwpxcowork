@@ -34,6 +34,16 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     engine: &TypesetEngine,
     storage: &S,
 ) -> Result<(), S::Error> {
+    place_with_note_marker(st, input, engine, false, storage)
+}
+
+pub(in crate::renderer::typeset) fn place_with_note_marker<S: crate::storage::Storage>(
+    st: &mut TypesetState,
+    input: ParagraphFlowInput<'_>,
+    engine: &TypesetEngine,
+    note_marker: bool,
+    storage: &S,
+) -> Result<(), S::Error> {
     let dpi = engine.dpi;
     let ParagraphFlowInput {
         para_idx,
@@ -43,7 +53,58 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         styles,
         is_last_in_section,
     } = input;
-    collect_own_line_notes(st, engine, para_idx, para, fmt, styles);
+    // [hwpx-cowork] X1: 구역 줄 격자, 동일 폭 신문형 두 단과 바로 앞 평문 한 단.
+    // 앞 한 단의 저장 격자 본체까지 복원해야 다단 다시 채우기에서 같은 띠 원점을 쓴다.
+    let newspaper = st.current_zone_column_type == crate::model::page::ColumnType::Normal
+        && st.profile.hwpx_container()
+        && !styles.flow_options.base_line_spacing_on_line_grid
+        && !styles.flow_options.adjust_vert_pos_of_line
+        && styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .is_some_and(|style| style.snap_to_line_grid && super::grid::is_plain_column_text(para, style))
+        && match st.col_count {
+            1 => paragraphs.get(para_idx + 1).is_some_and(|next| {
+                use crate::model::{control::Control, paragraph::ColumnBreakType};
+                matches!(next.column_type, ColumnBreakType::Column | ColumnBreakType::MultiColumn)
+                    && next.controls.iter().any(|control| matches!(control, Control::ColumnDef(_)))
+                    && styles.para_styles.get(next.para_shape_id as usize)
+                        .is_some_and(|style| super::grid::is_plain_column_text(next, style))
+                    && super::grid::has_equal_newspaper_columns(std::slice::from_ref(next))
+            }),
+            2 => super::grid::has_equal_newspaper_columns(&paragraphs[..=para_idx]),
+            _ => false,
+        };
+    // [hwpx-cowork] 1200HU 격자의 본체·피치와 단 진입 위끝을 따로 올린다.
+    let at_height = |state: &TypesetState| {
+        super::grid::at_height_with_following(
+            state, state.current_height, newspaper, fmt, para,
+            paragraphs.get(para_idx + 1), paragraphs, styles, dpi, storage,
+        )
+    };
+    let mut grid_format = at_height(st)?;
+    if let Some(grid) = &grid_format {
+        // [hwpx-cowork] 962HU 남은 곳에 900HU 글자가 있으면 격자 본체 1200HU를 다시 배치한다.
+        // [hwpx-cowork] 2026-11-26 R5C: 줄이 쪽에 드는가 한 판단(`fit_boundary::body_fits_below` — HU 엄격).
+        if !st.current_items.is_empty()
+            && !super::super::fit_boundary::body_fits_below(
+                st.current_height + grid.spacing_before + grid.line_heights[0],
+                st.available_height(),
+                dpi,
+            )
+        {
+            st.advance_column_or_new_page_with_storage(storage)?;
+            grid_format = at_height(st)?;
+        }
+    }
+    let fmt = grid_format.as_ref().unwrap_or(fmt);
+    if note_marker {
+        // [hwpx-cowork] Hangul registers this paragraph's only note after
+        // the marker line has a page and column.
+        st.replace_own_line_notes(Vec::new(), None);
+    } else {
+        collect_own_line_notes(st, engine, para_idx, para, fmt, styles, paragraphs);
+    }
     let stored_frame_shared_spacing =
         crate::renderer::float_placement::stored_frame_successor_shared_spacing_px(
             &st.paragraph_float_placements,
@@ -137,9 +198,15 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
 
     let early_format = paragraph::spacing::confirmed_format(st, para_idx, fmt, paragraphs);
     let early_format = early_format.as_ref().unwrap_or(fmt);
-    if paragraph::try_place_multicolumn_paragraph_with_storage(
-        st, para_idx, para, fmt, dpi, storage,
-    )? {
+    // [hwpx-cowork] column start: drain queued EACH_COLUMN notes
+    // before fitting body lines in the selected column, even on saved HWPX.
+    let needs_column_note_fit =
+        st.column_body_notes.enabled && st.has_deferred_body_footnotes();
+    if !needs_column_note_fit
+        && paragraph::try_place_multicolumn_paragraph_with_storage(
+            st, para_idx, para, fmt, dpi, storage,
+        )?
+    {
         return Ok(());
     }
 
@@ -368,10 +435,12 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
             dpi,
             storage,
         )?;
+        let trailing_slack = (fmt.total_height - fmt.height_for_fit).max(0.0);
+        st.prepare_unequal_body_note_tail(engine, para_idx, para, styles, trailing_slack);
         st.register_own_line_notes_with_storage(
             para_idx,
             0..fmt.line_count(),
-            (fmt.total_height - fmt.height_for_fit).max(0.0),
+            trailing_slack,
             storage,
         )?;
         return Ok(());
@@ -397,6 +466,8 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         return Ok(());
     }
 
+    // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — column.fit.paragraph_split
+    st.trace_fallback(para_idx, "column.fit.paragraph_split");
     paragraph::place_after_failed_fit_with_storage(
         st,
         para_idx,
@@ -431,16 +502,22 @@ fn collect_own_line_notes(
     para: &Paragraph,
     fmt: &FormattedParagraph,
     styles: &ResolvedStyleSet,
+    paragraphs: &[Paragraph],
 ) {
     let mut notes = Vec::new();
+    if st.column_body_notes.enabled {
+        st.set_note_column_body_line(fmt.line_heights.iter().copied().reduce(f64::min));
+    }
+    let mut column_fit = None;
     if fmt.line_count() == 0 || fmt.line_count() != para.line_segs.len() {
-        st.replace_own_line_notes(notes);
+        st.replace_own_line_notes(notes, None);
         return;
     }
     let stored_profile =
         st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout();
     let measure =
         crate::renderer::typeset::notes::footnotes::measure::BodyFootnoteMeasure { engine, styles };
+    let section_grid = super::grid::paragraphs_line_grid(paragraphs);
     for (control_index, control) in para.controls.iter().enumerate() {
         let crate::model::control::Control::Footnote(footnote) = control else {
             continue;
@@ -462,6 +539,16 @@ fn collect_own_line_notes(
         else {
             continue;
         };
+        // [hwpx-cowork] X2: Hangul registers the last line's note after the
+        // marker line is placed. Use register_body_footnote so the note list's
+        // occupied height and fragment capacity are shared with note paint.
+        if line + 1 == fmt.line_count()
+            && section_grid > 0
+            && measure.configured_layout_for_section(st, paragraphs)
+                .footnote_text_grid_enabled(&footnote.paragraphs, styles)
+        {
+            continue;
+        }
         let content_height = measure
             .block_content_height(st, footnote, None)
             .unwrap_or_else(|| measure.content_height(st, footnote));
@@ -493,6 +580,24 @@ fn collect_own_line_notes(
         if lines.is_empty() && stored_split.is_none() {
             continue;
         }
+        if let Some(width) = st.next_body_note_column_width() {
+            let same_width = (width - st.footnote_area_width()).abs() < 1e-6;
+            let whole_height = if same_width {
+                content_height
+            } else {
+                measure.configured_layout(st).footnote_paragraphs_content_height(
+                    &footnote.paragraphs, styles, width, None, 0.0, false,
+                )
+            };
+            column_fit = Some(crate::renderer::typeset::state::ColumnNoteFit {
+                para_index: para_idx,
+                control_index,
+                whole_height,
+                same_width,
+                allow_partial: matches!(footnote.paragraphs.as_slice(), [p] if p.controls.is_empty()),
+                text_tail: None,
+            });
+        }
         notes.push(crate::renderer::typeset::OwnLineNote {
             para_index: para_idx,
             line,
@@ -503,5 +608,5 @@ fn collect_own_line_notes(
             stored_split,
         });
     }
-    st.replace_own_line_notes(notes);
+    st.replace_own_line_notes(notes, column_fit);
 }

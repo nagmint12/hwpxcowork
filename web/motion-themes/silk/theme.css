@@ -1,0 +1,46 @@
+[data-fx-theme="silk"] {
+  --cfx-writing-ink: linear-gradient(90deg, #06b6d4, #6366f1, #2dd4bf);
+  --cfx-tail-paint: linear-gradient(180deg, rgba(6,182,212,.85), rgba(99,102,241,.42) 55%, transparent);
+  --cfx-tail-length: 14px;
+}
+[data-fx-theme="silk"] .cfx-lock {
+  border: 1.5px solid rgba(6,182,212,.58);
+  background: linear-gradient(115deg, rgba(236,254,255,.55), rgba(224,231,255,.28));
+  border-radius: 5px;
+  box-shadow: 0 2px 12px rgba(6,182,212,.14);
+}
+[data-fx-theme="silk"] .cfx-wash {
+  background: linear-gradient(102deg, rgba(6,182,212,.22) 0%, rgba(99,102,241,.16) 62%, rgba(45,212,191,.18) 100%);
+  border-bottom: var(--cfx-ul-h, 2px) solid #06b6d4;
+  border-radius: 4px;
+  -webkit-backdrop-filter: blur(3px) saturate(1.18);
+  backdrop-filter: blur(3px) saturate(1.18);
+  box-shadow: 0 4px 16px rgba(6,182,212,.2), inset 0 1px 0 rgba(255,255,255,.65);
+}
+[data-fx-theme="silk"] .cfx-silk-ribbon {
+  position: absolute; top: 0; bottom: 0; width: 16%; min-width: 10px; pointer-events: none;
+  background: linear-gradient(90deg, rgba(6,182,212,0), rgba(103,232,249,.82) 50%, rgba(255,255,255,.92) 72%, rgba(6,182,212,0));
+}
+[data-fx-theme="silk"] .cfx-done {
+  border-bottom: var(--cfx-ul-h, 2px) solid transparent;
+  background: linear-gradient(90deg, #06b6d4, #6366f1, #10b981) left bottom / 100% var(--cfx-ul-h, 2px) no-repeat;
+}
+[data-fx-theme="silk"] .cfx-done.cfx-frame {
+  border: 1.5px solid rgba(6,182,212,.78);
+  background: rgba(6,182,212,.04);
+  border-radius: 6px;
+  box-shadow: 0 0 14px rgba(6,182,212,.18);
+}
+.cfx-cur[data-fx-theme="silk"] path { fill: var(--cfx-accent, #0891b2) !important; }
+[data-fx-theme="silk"] .cfx-cur-l, .cfx-cur[data-fx-theme="silk"] .cfx-cur-l, .cfx-sum[data-fx-theme="silk"] {
+  background: linear-gradient(125deg, #0e7490, #4f46e5);
+  border: 1px solid rgba(255,255,255,.32);
+  box-shadow: 0 4px 14px rgba(6,182,212,.3);
+}
+[data-fx-theme="silk"] .cfx-mk, [data-fx-theme="silk"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #06b6d4, #10b981);
+}
+[data-fx-theme="silk"] .cfx-hl { background: rgba(244,63,94,.08); border-bottom: var(--cfx-ul-h, 2px) solid rgba(244,63,94,.52); }
+[data-fx-theme="silk"] .cfx-strike { background: linear-gradient(90deg, #fb7185, #e11d48); height: 2px; }
+[data-fx-theme="silk"] .cfx-lock.cfx-err { border-color: #f59e0b; background: rgba(254,243,199,.52); }
+[data-fx-theme="silk"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #d97706); }

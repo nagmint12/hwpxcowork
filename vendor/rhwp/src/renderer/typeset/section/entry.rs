@@ -1,12 +1,13 @@
 //! 구역 문단 처리의 prepare_paragraph_boundary 단계. 조건·예약·발행 순서를 유지한다.
+use super::SectionTypesetInput;
 use crate::renderer::typeset::{
     column_def_design_spacing_px, columndef_separator_between_floating_overlays,
     empty_table_carrier_column_break_before_page_table,
     native_hwp5_figure_table_overlay_guide_empty, para_has_visible_text,
     para_is_columndef_only_separator, para_is_non_tac_overlay_table_anchor,
     para_is_post_paper_page_square_table_scaffold, para_is_pre_paper_page_square_table_scaffold,
-    ColumnBreakType, ColumnDef, ColumnType, Control, PageDef, PageItem, PageLayoutInfo, Paragraph,
-    ResolvedStyleSet, TypesetEngine, TypesetState,
+    ColumnBreakType, ColumnDef, ColumnType, Control, PageItem, PageLayoutInfo, Paragraph,
+    TypesetEngine, TypesetState,
 };
 pub(super) struct ParagraphBoundary<'a> {
     pub para_style: Option<&'a crate::renderer::style_resolver::ResolvedParaStyle>,
@@ -16,58 +17,21 @@ pub(super) struct ParagraphBoundary<'a> {
     pub overlay_columndef_separator_break: bool,
 }
 impl TypesetEngine {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_paragraph_boundary<'a>(
-        &self,
-        st: &mut TypesetState,
-        para_idx: usize,
-        para: &Paragraph,
-        paragraphs: &[Paragraph],
-        styles: &'a ResolvedStyleSet,
-        page_def: &PageDef,
-        column_def: &ColumnDef,
-        profile: crate::model::provenance::LayoutCompatibilityProfile,
-        variant_prev_para_idx: Option<usize>,
-        body_height_hu_for_variant: i32,
-        force_break_before: &std::collections::HashSet<usize>,
-        has_table: bool,
-    ) -> Option<ParagraphBoundary<'a>> {
-        match self.prepare_paragraph_boundary_with_storage(
-            st,
-            para_idx,
-            para,
-            paragraphs,
-            styles,
-            page_def,
-            column_def,
-            profile,
-            variant_prev_para_idx,
-            body_height_hu_for_variant,
-            force_break_before,
-            has_table,
-            &crate::storage::Unbounded,
-        ) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
     pub(super) fn prepare_paragraph_boundary_with_storage<'a, S: crate::storage::Storage>(
         &self,
         st: &mut TypesetState,
         para_idx: usize,
         para: &Paragraph,
-        paragraphs: &[Paragraph],
-        styles: &'a ResolvedStyleSet,
-        page_def: &PageDef,
-        column_def: &ColumnDef,
-        profile: crate::model::provenance::LayoutCompatibilityProfile,
+        input: &SectionTypesetInput<'a>,
+        balanced_band_origins: &mut Vec<(usize, f64)>,
         variant_prev_para_idx: Option<usize>,
         body_height_hu_for_variant: i32,
-        force_break_before: &std::collections::HashSet<usize>,
         has_table: bool,
         storage: &S,
     ) -> Result<Option<ParagraphBoundary<'a>>, S::Error> {
+        let SectionTypesetInput {
+            paragraphs, composed, styles, measured_tables, page_def, column_def, profile, force_break_before, ..
+        } = *input;
         // [Task #702] 새 ColumnDef 검출. shortcut.hwp p2/p3 파일/미리보기/편집 등은
         // [쪽나누기]+단정의:1단 (header) → [단나누기]+단정의:2단 (content) 패턴 사용.
         // [다단나누기] 외에도 Page/Column break 의 ColumnDef 차이도 zone 재정의 신호로 인식.
@@ -211,7 +175,7 @@ impl TypesetEngine {
 
         // 다단 나누기
         if para.column_type == ColumnBreakType::MultiColumn {
-            self.process_multicolumn_break(st, para_idx, paragraphs, page_def, styles);
+            self.switch_column_definition(st, input, para_idx, balanced_band_origins, storage)?;
         }
 
         // 단 나누기
@@ -246,7 +210,7 @@ impl TypesetEngine {
         if para.column_type == ColumnBreakType::Column && !suppress_floating_anchor_column_break {
             if has_diff_col_def {
                 // [Task #702] 단나누기 + 새 ColumnDef = zone 재정의 (MultiColumn 등가 처리)
-                self.process_multicolumn_break(st, para_idx, paragraphs, page_def, styles);
+                self.switch_column_definition(st, input, para_idx, balanced_band_origins, storage)?;
             } else if !st.current_items.is_empty()
                 // [hwpx-cowork] #9009 한/글 2022: 이어진 표 뒤 제목은 8쪽에 있다.
                 // 단 나누기는 앞 문단의 마지막 줄이 놓인 단의 다음 단에서 시작한다. 이 단에
@@ -278,6 +242,14 @@ impl TypesetEngine {
                     self.start_new_column_band(st, para_idx, paragraphs);
                 } else {
                     st.advance_column_or_new_page_with_storage(storage)?;
+                    // [hwpx-cowork] 2026-11-27 G2: 단나누기 뒤 새 단 처음에 대기열 표 조각을 먼저 놓는다.
+                    self.drain_fill_column_entry_queue_parts(
+                        st,
+                        paragraphs,
+                        composed,
+                        styles,
+                        measured_tables,
+                    );
                 }
             }
         }
@@ -340,8 +312,19 @@ impl TypesetEngine {
         // [hwpx-cowork] 앞 쪽에서 이월해 이 쪽 맨 위에 둔 그림(page_start_stored_frames)도 이 쪽의 내용이다 — 쪽나누기를
         // 생략하면 그림만 있는 쪽에 다음 글이 올라붙는다(probe_objects `topbottom-near-end-empty-host` 뒤 쪽).
         if (force_page_break || para_style_break || variant_vpos_reset_break)
-            && (!st.current_items.is_empty() || !st.page_start_stored_frames.is_empty())
+            && (!st.current_items.is_empty()
+                || !st.page_start_stored_frames.is_empty()
+                || st.has_queued_table_continuations())
         {
+            if force_page_break
+                && para.column_type == ColumnBreakType::Page
+                && new_col_def_opt.is_none()
+            {
+                self.close_band_with_storage(st, input, para_idx, false, storage)?;
+            }
+            if force_page_break || para_style_break {
+                Self::fill_remaining_note_column_with_storage(st, storage)?;
+            }
             st.force_new_page_with_storage(storage)?;
             // [hwpx-cowork] Deferred picture-only page precedes the explicit break.
             if !st.page_start_stored_frames.is_empty() {
@@ -352,6 +335,25 @@ impl TypesetEngine {
                 && st.page_start_owns_deferred_table_before(para_idx)
             {
                 st.force_new_page_with_storage(storage)?;
+            }
+            // [hwpx-cowork] 2026-11-27 G2: 명시적 쪽나누기 전에 다음 쪽 대기열 표 조각을
+            // 각자의 쪽으로 먼저 배출한 뒤, 쪽나누기 문단이 시작할 새 쪽을 연다
+            // (한/글 2022 실측 C2 g2-sq-pagebreak-after · floats2 fl2-bigrow-table-2rows).
+            let mut drain_guard = 0usize;
+            while st.has_queued_table_continuations() && drain_guard < 128 {
+                drain_guard += 1;
+                self.drain_fill_column_entry_queue_parts(
+                    st,
+                    paragraphs,
+                    composed,
+                    styles,
+                    measured_tables,
+                );
+                if force_page_break || para_style_break {
+                    st.force_new_page_with_storage(storage)?;
+                } else {
+                    break;
+                }
             }
             // [Task #702] 쪽나누기 + 새 ColumnDef = 새 페이지에서 col 정의 적용.
             // 단 수·종류가 같아도 단 너비·방향·구분선이 바뀐 정의는 새 쪽부터 그 배치를 쓴다.

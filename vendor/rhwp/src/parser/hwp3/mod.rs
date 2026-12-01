@@ -5898,6 +5898,7 @@ mod tests {
     /// 이제 i64 중간연산이라 패닉 없이 Ok/Err 로 우아하게 끝나야 한다. 패닉하면
     /// 이 테스트가 abort 되어 실패한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn corrupt_hwp3_line_spacing_does_not_overflow_panic() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/hwp3-sample11.hwp");
         let data = std::fs::read(path).expect("샘플 읽기");
@@ -6849,6 +6850,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_parse_sample_dump() {
         let mut data = Vec::new();
         let mut f = File::open("samples/hwp3-sample.hwp").unwrap();

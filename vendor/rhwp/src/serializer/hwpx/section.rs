@@ -1173,7 +1173,10 @@ where
         hwp5_only_slot_positions.sort_unstable();
         hwp5_only_slot_positions.dedup();
         let hwp5_only_units = 8 * hwp5_only_slot_positions.len() as u32;
-        let serializable_line_segs = para.serializable_line_segs();
+        let original_body_line = crate::serializer::line_cache::hwpx_original_body_line(para);
+        let serializable_line_segs = original_body_line
+            .map(std::slice::from_ref)
+            .unwrap_or_else(|| para.serializable_line_segs());
         let rebased_line_segs: Option<Vec<LineSeg>> = if (!hwp5_only_slot_positions.is_empty()
             || ctx.line_segs_on_paragraph_axis)
             && !serializable_line_segs.is_empty()
@@ -1241,7 +1244,9 @@ where
                 // 쪽-상대 좌표로 되돌려 낸다 — 누적 좌표가 파일로 나가면 한글 2022 가
                 // 캐시를 신뢰해 조판을 폐기한다(08818: 81쪽 → 5쪽). axis 절단은 앞
                 // 접두 슬라이스라 인덱스가 그대로 대응한다.
-                let source_vpos = crate::serializer::line_cache::source_vertical_positions(para)
+                let source_vpos = original_body_line.is_none()
+                    .then(|| crate::serializer::line_cache::source_vertical_positions(para))
+                    .flatten()
                     .map(|v| &v[..axis_line_segs.len()]);
                 let linesegs = xml_value(
                     storage,
@@ -3834,9 +3839,10 @@ fn render_col_pr_ctrl_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
+    // [hwpx-cowork] X1: 한/글 2022 재저장본과 OWPML의 표준 단 유형 토큰을 쓴다.
     let col_type = match cd.column_type {
-        ColumnType::Distribute => "BalancedNewspaper",
-        ColumnType::Parallel => "Parallel",
+        ColumnType::Distribute => "BALANCED_NEWSPAPER",
+        ColumnType::Parallel => "PARALLEL",
         ColumnType::Normal => "NEWSPAPER",
     };
     let layout = match cd.direction {

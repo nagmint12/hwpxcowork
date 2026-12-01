@@ -173,7 +173,23 @@ impl crate::document_core::DocumentCore {
         &mut self, section_idx: usize, para_idx: usize,
         path: &[(usize, usize, usize)], char_offset: usize, json: &str,
     ) -> Result<String, HwpError> {
+        // [hwpx-cowork] 2026-11-23 빈 문서에 붙일 때는 Hwp Native·HWPX 조각과 같이 원본 구역 정의·서식표를
+        // 통째로 받는다(한/글 2022 도 빈 문서에 붙이면 클립보드의 구역 정의를 쓴다 — 실측
+        // `artifacts/clipboard-pure-20261123/ref/hh-all.hwpx` 쪽 여백 = 원본). 종전에는 이 갈래가 없어
+        // 문서모델로 붙인 문서만 받는 문서의 쪽 여백(8504)으로 조판돼 쪽 수가 달라졌다.
+        if self.can_adopt_document_fragment_native(section_idx, para_idx, path, char_offset) {
+            let bytes = Self::hwp_json_to_hwpx_native(json)?;
+            return self.paste_document_fragment_native(section_idx, para_idx, path, char_offset, &bytes);
+        }
         self.paste_fragment_document(section_idx, para_idx, path, char_offset, Self::clipboard_model_document(json)?)
+    }
+
+    /// [hwpx-cowork] 2026-11-23 한/글 클립보드 문서모델 → HWPX 조각 바이트. 편집기가 문서모델도
+    /// Hwp Native·웹 조각과 같은 붙여넣기 경로(셀 붙이기 선택·빈 문단 서식·빈 문서 채택)로 넣게 한다.
+    pub fn hwp_json_to_hwpx_native(json: &str) -> Result<Vec<u8>, HwpError> {
+        let document = Self::clipboard_model_document(json)?;
+        crate::serializer::serialize_hwpx(&document)
+            .map_err(|e| HwpError::InvalidFile(format!("한글 문서모델을 HWPX 로 옮기지 못했습니다: {e}")))
     }
 
     pub(super) fn clipboard_model_document(json: &str) -> Result<Document, HwpError> {
@@ -1487,16 +1503,99 @@ impl crate::document_core::DocumentCore {
 ///
 /// zip 패키지를 만들지 않는다 — 파서가 XML 문자열 진입점을 이미 갖고 있어
 /// (`parse_hwpx_header` / `parse_hwpx_section`) 그대로 태우는 편이 빠르고 실패 지점도 적다.
+/// 최상위 `<hp:p>` 가운데 첫 문단이 아니면서 `<hp:secPr` 를 품은 문단에서 구역 XML 을 나눈다.
+/// 나눌 자리가 없으면 원문 하나를 그대로 돌려준다.
+fn split_section_xml_at_section_defs(xml: &str) -> Vec<String> {
+    let Some(root_start) = xml.find("<hs:sec") else { return vec![xml.to_string()] };
+    let Some(root_open_end) = xml[root_start..].find('>').map(|i| root_start + i + 1) else {
+        return vec![xml.to_string()];
+    };
+    let Some(root_close) = xml.rfind("</hs:sec>") else { return vec![xml.to_string()] };
+    let head = &xml[..root_open_end];
+    let body = &xml[root_open_end..root_close];
+    let tail = &xml[root_close..];
+    // 최상위 문단 경계 — 칸·글상자 안 문단도 <hp:p 이므로 깊이로 가른다.
+    let bytes = body.as_bytes();
+    let mut depth = 0usize;
+    let mut top: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while let Some(off) = body[i..].find("<") {
+        let at = i + off;
+        let rest = &body[at..];
+        let is_open = rest.starts_with("<hp:p") && matches!(bytes.get(at + 5), Some(b' ' | b'>' | b'/'));
+        let is_close = rest.starts_with("</hp:p>");
+        if is_open {
+            let end = rest.find('>').map_or(body.len(), |e| at + e);
+            let self_closing = bytes.get(end.saturating_sub(1)) == Some(&b'/');
+            if depth == 0 {
+                start = at;
+            }
+            if self_closing {
+                if depth == 0 {
+                    top.push((start, end + 1));
+                }
+            } else {
+                depth += 1;
+            }
+            i = end + 1;
+        } else if is_close {
+            depth = depth.saturating_sub(1);
+            let end = at + "</hp:p>".len();
+            if depth == 0 {
+                top.push((start, end));
+            }
+            i = end;
+        } else {
+            i = at + 1;
+        }
+    }
+    let cuts: Vec<usize> = top
+        .iter()
+        .skip(1)
+        .filter(|(a, b)| body[*a..*b].contains("<hp:secPr"))
+        .map(|(a, _)| *a)
+        .collect();
+    if cuts.is_empty() {
+        return vec![xml.to_string()];
+    }
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    let mut from = 0usize;
+    for cut in cuts.into_iter().chain(std::iter::once(body.len())) {
+        out.push(format!("{head}{}{tail}", &body[from..cut]));
+        from = cut;
+    }
+    out
+}
+
 fn parts_to_document(
     parts: &crate::document_core::hwpjson::HwpxParts,
 ) -> Result<Document, HwpError> {
     let (doc_info, doc_properties) =
         crate::parser::hwpx::header::parse_hwpx_header(&parts.header_xml)?;
-    let section = crate::parser::hwpx::section::parse_hwpx_section(&parts.section_xml)?;
+    // [hwpx-cowork] 2026-11-23 문서모델은 본문 한 덩어리에 구역 정의(secd)를 문단마다 싣는다. 한/글은 붙일 때
+    // 그 자리에서 구역을 나눠 구역 파일을 따로 만든다(한/글 2022 자체 복사·붙여넣기 재저장본: 구역 2개).
+    // 한 구역으로 읽으면 뒤 구역의 쪽 설정·쪽 번호 시작이 앞 구역 것으로 조판되므로 같은 자리에서 나눈다.
+    let section_xmls = split_section_xml_at_section_defs(&parts.section_xml);
+    let mut sections = section_xmls
+        .iter()
+        .map(|xml| crate::parser::hwpx::section::parse_hwpx_section(xml))
+        .collect::<Result<Vec<_>, _>>()?;
+    // [hwpx-cowork] 2026-11-24 바탕쪽 — HWPX 패키지 읽기(`parser/hwpx/mod.rs attach_hwpx_master_page`)와 같이 구역의
+    // `hp:masterPage idRef` 차례로 붙인다.
+    for (section, xml) in sections.iter_mut().zip(&section_xmls) {
+        for id in crate::parser::hwpx::section::collect_hwpx_section_master_page_refs(xml).unwrap_or_default() {
+            if let Some((_, page_xml)) = parts.master_pages.iter().find(|(key, _)| *key == id) {
+                if let Ok(page) = crate::parser::hwpx::section::parse_hwpx_master_page(page_xml) {
+                    section.section_def.master_pages.push(page);
+                }
+            }
+        }
+    }
     let mut doc = Document {
         doc_info,
         doc_properties,
-        sections: vec![section],
+        sections,
         is_hwpx_variant: true,
         ..Default::default()
     };

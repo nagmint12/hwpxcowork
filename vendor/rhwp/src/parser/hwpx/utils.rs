@@ -82,6 +82,14 @@ pub fn parse_i16(attr: &quick_xml::events::attributes::Attribute) -> i16 {
     attr_str(attr).parse().unwrap_or(0)
 }
 
+/// [hwpx-cowork](2026-11-25 한/글 2022 실측 `probe_objects_import` + 11-04 개체 변수 검정 X10):
+/// 개체 바깥 여백·표 안 여백·칸 여백·글상자 안 여백의 음수는 한/글이 열 때 0 으로 읽고 0 으로 다시 저장한다
+/// (outMargin 위·아래 −1000 → 0, 표 inMargin 위·아래 −500 → 0). 부호 없는 32비트 꼴(4294966296)은 종전대로
+/// i16 범위 밖이라 0.
+pub fn parse_margin_hu(attr: &quick_xml::events::attributes::Attribute) -> i16 {
+    parse_i16(attr).max(0)
+}
+
 pub fn parse_u32(attr: &quick_xml::events::attributes::Attribute) -> u32 {
     attr_str(attr).parse().unwrap_or(0)
 }

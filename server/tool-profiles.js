@@ -17,8 +17,6 @@ export const REQUEST_WRITE = Object.freeze(['propose_change', 'propose_changes',
 export const REQUEST_FLOW = Object.freeze(['start_request', 'complete_request', 'fail_request', 'record_edit_stage']);
 /** 개인 브리지(--files-dir)의 내 PC 작업 폴더 파일 도구 */
 export const LOCAL_FILES = Object.freeze(['download_attachment_file', 'upload_result_file']);
-/** 오케스트레이션 작업 하나(Codex 작업자) — 그 밖의 *_orchestration_* 도구는 지휘·관리용 */
-export const ORCHESTRATION_TASK = Object.freeze(['get_orchestration_run', 'get_orchestration_profile', 'plan_orchestration_run', 'submit_orchestration_task']);
 
 /**
  * 실행기에 주지 않는 도구와 그 까닭. 새 MCP 도구는 프로필 또는 여기 중 한 곳에 넣는다(tests/api_tool_providers.test.mjs 가 빠진 도구를 잡는다)

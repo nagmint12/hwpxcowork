@@ -89,6 +89,70 @@ fn paragraph_json(pi: usize, para: &Paragraph) -> serde_json::Value {
 }
 
 impl DocumentCore {
+    /// [hwpx-cowork] T1b: Collect decisions on detached source and range-format
+    /// state. Published pages, pending jobs, checkpoints and memo tables stay with the live core.
+    pub(crate) fn layout_decision_events(
+        &self,
+        include_render: bool,
+    ) -> Result<Vec<crate::renderer::layout_trace_log::TraceEvent>, crate::error::HwpError> {
+        use crate::renderer::layout_trace_log as trace;
+
+        let mut snapshot = self.layout_trace_snapshot();
+        while !snapshot.step_format_rows(0.0, f64::INFINITY) {}
+
+        trace::start();
+        snapshot.paginate();
+        let rendered: Result<(), crate::error::HwpError> = if include_render {
+            (|| {
+                for page_num in 0..snapshot.page_count() {
+                    let (page, _, _) = snapshot.find_page(page_num)?;
+                    trace::set_render_page(Some((page.section_index, page.page_index as usize)));
+                    snapshot.build_page_tree(page_num)?;
+                    trace::set_render_page(None);
+                }
+                Ok(())
+            })()
+        } else {
+            Ok(())
+        };
+        let events = trace::finish();
+        crate::renderer::layout::split_cell_deferred_bands_clear_doc(snapshot.split_cell_doc_id);
+        rendered?;
+        Ok(events)
+    }
+
+    fn layout_trace_snapshot(&self) -> Self {
+        let mut snapshot = Self::new_empty();
+        snapshot.document = self.document.clone();
+        snapshot.composed = self.composed.clone();
+        snapshot.styles = self.styles.clone();
+        snapshot.styles.section_tab_width_bits =
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        snapshot.layout_engine = self.layout_engine.for_layout_trace();
+        let (kerning, shaping) = snapshot.layout_engine.exact_font_measurement_context_snapshots();
+        snapshot.styles.kerning_measurement_context = kerning;
+        snapshot.styles.horizontal_shaping_context = shaping;
+        snapshot.native_pua_fonts = self.native_pua_fonts.clone();
+        snapshot.font_environment = self.font_environment.clone();
+        snapshot.host_font_environment = self.host_font_environment.clone();
+        snapshot.dpi = self.dpi;
+        snapshot.respect_vpos_reset = self.respect_vpos_reset;
+        snapshot.hangul2024_compat = self.hangul2024_compat;
+        snapshot.source_format = self.source_format;
+        snapshot.show_control_codes = self.show_control_codes;
+        snapshot.show_transparent_borders = self.show_transparent_borders;
+        snapshot.clip_enabled = self.clip_enabled;
+        snapshot.hidden_header_footer = self.hidden_header_footer.clone();
+        snapshot.active_field = self.active_field.clone();
+        snapshot.file_name = self.file_name.clone();
+        snapshot.dirty_sections = vec![true; snapshot.document.sections.len()];
+        snapshot.restore_text_reflowed_tables_from_snapshot(
+            &self.text_reflowed_table_paths_for_snapshot(),
+        );
+        self.copy_range_format_for_layout_trace(&mut snapshot);
+        snapshot
+    }
+
     /// 구역별 문단 줄·개체 + 쪽별 조판 항목. 쪽 번호는 0부터(전체 문서 기준).
     pub fn layout_trace_json(&self) -> serde_json::Value {
         use crate::renderer::hwpunit_to_px;

@@ -97,9 +97,10 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) footnote_placement: crate::model::footnote::FootnotePlacement,
     pub(in crate::renderer::typeset) footnote_frames:
         Vec<crate::renderer::footnote_frames::Reservation>,
-    /// 저장 각주 reset 뒤 조각과 그 뒤 번호는 다음 물리 쪽을 소유한다.
-    /// 현재 본문을 먼저 이월하지 않고 실제 쪽 전환 때 같은 순서로 예약한다.
-    pub(in crate::renderer::typeset) deferred_body_footnotes: Vec<(FootnoteRef, f64)>,
+    /// 다음 단 또는 물리 쪽에서 인출할 본문 각주를 문서 순서대로 보관한다.
+    pub(in crate::renderer::typeset) deferred_body_footnotes:
+        std::collections::VecDeque<super::notes::DeferredBodyFootnote>,
+    pub(in crate::renderer::typeset) column_body_notes: super::notes::ColumnBodyNotes,
     /// 지금 배치 중인 문단의 본문 각주와 그 참조가 든 줄. 분할 판정이 앞 줄의
     /// 각주 높이를 뒤 줄보다 먼저 예약하고, 조각 확정 때 그 쪽에 등록한다.
     pub(in crate::renderer::typeset) own_line_notes: Vec<crate::renderer::typeset::OwnLineNote>,
@@ -110,6 +111,9 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) current_footnote_body_bottom_reserved: bool,
     /// 현재 쪽은 그림 표시가 있는 앞쪽에서 이월된 HWPX 각주 본문을 소유한다.
     pub(in crate::renderer::typeset) deferred_hwpx_note_body: bool,
+    /// [hwpx-cowork] 2026-11-30 표 조각 K9e (B): 이 문단(표 끝 조각을 가진 빈 host)의 host 줄을 줄 짓기 틀 길이 문단 개체 고리 끝에서 짓는다
+    /// (`emit.rs` 끝 조각이 정하고 `controls/paragraph_flow.rs` 고리 끝이 소비 — 문단 하나 안에서만 산다, 문단 사이에는 늘 `None`).
+    pub(in crate::renderer::typeset) frame_host_line_para: Option<usize>,
     /// [Task #1658 v3] 페이지 하단 고정 표(vert=쪽·valign=Bottom, 결재/서명 틀)의
     /// 하단 배타 영역 높이 — 겹침 허용이므로 합이 아닌 max(union). 본문 텍스트는
     /// 이 영역 위까지만 흐른다 (available_height 차감). 페이지 전환 시 리셋.
@@ -159,9 +163,34 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 쪽·종이 기준 자리차지 개체가 **앵커 앞 문단**의 시작을 덮을 때 그 문단부터 밀기 위해
     /// `register_page_anchored_topbottom_band` 만 읽는다.
     pub(in crate::renderer::typeset) column_generated_para_starts: Vec<(usize, f64)>,
+    ///
+    /// 보통 층 기록). 그 쪽이 열리면 첫 줄보다 먼저 띠로 넣고(`install_reflow_kept`), 그 개체는 다시 판정하지 않는다
+    /// (여기 적힌 개체는 다시 놓지 않음). 구역 고리가 되감아도 유지한다.
+    pub(in crate::renderer::typeset) reflow_kept: Vec<PageBandRecord>,
+    /// [hwpx-cowork] 2026-11-28 K14ⓟ: 쪽마다 쪽·단 기록(`skeleton/records.rs PageRecord`) — `pages` 와 같은 차례,
+    /// 쪽이 열리거나 단이 닫힐 때 그 쪽 것을 다시 싣는다(`sync_page_record`). 아직 아무도 읽지 않는다.
+    pub(in crate::renderer::typeset) page_records: Vec<crate::renderer::typeset::skeleton::records::PageRecord>,
+    ///
+    pub(in crate::renderer::typeset) page_band_preplaced: Vec<PageBandRecord>,
+    ///
+    /// 낸 개체는 다음 쪽 단 처음에 첫 줄보다 먼저 같은 쪽 자리(세로 오프셋 그대로)에 놓인다. 쪽을 열 때 띠로 넣고 비운다.
+    ///
+    pub(in crate::renderer::typeset) page_band_queue: Vec<PageBandRecord>,
+    ///
+    pub(in crate::renderer::typeset) reflow_request: Option<PageBandRecord>,
+    /// [hwpx-cowork] 2026-11-26 R4P3: 구역 고리가 쥔 다시 조판 사본의 쪽 — 지금 쪽을 처음부터 다시 할 수 있는지(`reflow_ready`).
+    pub(in crate::renderer::typeset) reflow_snapshot_pages: Option<ReflowSnapshotPages>,
     /// 현재 쪽에 실제 배치된 그림의 점유 영역(용지 좌표). 다음 단에도 간섭할 수 있다.
-    pub(in crate::renderer::typeset) side_wrap_exclusions:
-        std::collections::BTreeMap<(usize, usize), crate::renderer::layout_frame::FrameExclusion>,
+    /// [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록 — 앞 문단 개체까지 줄 조각과
+    /// 겹침 피하기가 이 목록 하나를 읽는다. 예전 `side_wrap_exclusions`(어울림 배제 지도)를 대신한다.
+    pub(in crate::renderer::typeset) placement_list:
+        crate::renderer::page_placement_list::PagePlacementList,
+    /// [hwpx-cowork] 2026-11-26 R7A: 이 단에서 낸 표 조각 기록(`emit_table_fragment` 가 씀). 단을 닫을 때
+    /// 그 단의 표 항목 기록(`ColumnContent::placement_records`)에 옮기고 비운다.
+    pub(in crate::renderer::typeset) table_fragments:
+        std::collections::HashMap<(usize, usize), crate::renderer::pagination::TableFragmentRecord>,
+    /// [hwpx-cowork] 2026-11-26 R7A: 표마다 지금까지 낸 조각 수(조각 번호).
+    pub(in crate::renderer::typeset) table_fragment_counts: std::collections::HashMap<(usize, usize), u32>,
     /// [#8282] 저장 줄 없는 host 의 배제 영역. 한/글이 그 개체 둘레로 뒤 문단을 조판한 적이
     /// 없으므로 뒤 문단의 저장 줄은 이 개체를 증언하지 않는다.
     pub(in crate::renderer::typeset) unwitnessed_side_wraps:
@@ -221,6 +250,10 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 본문은 현재 단에 남고 개체 상자만 바로 다음 단으로 넘어간다.
     pub(in crate::renderer::typeset) deferred_next_column_stored_frames:
         Vec<crate::renderer::typeset::DeferredStoredFrameControl>,
+    /// [hwpx-cowork] 2026-11-27 G2: 다음 쪽(단) 대기열(다음 쪽 대기열)에 보관한 표 이어 놓기 상태.
+    /// 옆 조각 남는 어울림 표 뒤 조각과 `pageBreak=TABLE` 첫 행 > 쪽 붙든 표가 같은 대기열을 쓴다.
+    pub(in crate::renderer::typeset) queued_table_continuations:
+        Vec<crate::renderer::typeset::QueuedTableContinuation>,
     /// Source paragraph -> first physical page after its deferred object.
     pub(in crate::renderer::typeset) deferred_source_frame_body_pages:
         std::collections::HashMap<usize, usize>,
@@ -236,7 +269,7 @@ pub(in crate::renderer::typeset) struct StateView {
     /// per physical page. They leave the beside-text lane intact.
     pub(in crate::renderer::typeset) pending_picture_pile: Vec<(usize, usize)>,
     pub(in crate::renderer::typeset) picture_pile_next: usize,
-    pub(super) page_start_pile_picture: Option<(usize, usize)>,
+    pub(in crate::renderer::typeset) page_start_pile_picture: Option<(usize, usize)>,
     /// 표 조판 중 fragment별로 각주를 등록한 source 키. caller의 기존 표 완료 뒤
     /// 일괄 등록을 건너뛰어 중복을 막는다.
     pub(in crate::renderer::typeset) fragment_queued_table_footnotes:
@@ -319,12 +352,6 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) endnote_separator_below_hu: i32,
     /// [Task #362] Square wrap 표의 column_start (HU). -1 = 비활성. 후속 같은 cs/sw paragraph 흡수용.
     pub(in crate::renderer::typeset) wrap_around_cs: i32,
-    /// NO_LS 문서용 합성 어울림 배제 사각형들.
-    /// (x0, x1, flow_top, flow_bottom) — x 는 페이지 px, y 는 단 공통 flow 좌표(px).
-    /// Square 그림은 앵커 단 밖(다른 단 위)에 놓일 수 있으므로 페이지 공간으로 기억해
-    /// 두고, 각 문단 배치 시 현재 단과의 교차로 텍스트 존(cs/sw)을 산출한다.
-    /// 쪽이 바뀌면 비운다.
-    pub(in crate::renderer::typeset) wrap_synth_rects: Vec<(f64, f64, f64, f64)>,
     /// [Task #362] Square wrap 표의 segment_width (HU). -1 = 비활성.
     pub(in crate::renderer::typeset) wrap_around_sw: i32,
     /// [Task #362] Square wrap 표가 있는 paragraph 인덱스 (WrapAroundPara 에 기록).
@@ -419,6 +446,9 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 저장 vpos 스냅(VPOS_CORR)을 마친 문단 시작 커서 `(문단, y)`.
     /// 측정 누적의 sb·trailing_ls drift 가 걷힌 실제 앞 커서다.
     pub(in crate::renderer::typeset) vpos_snapped_flow_start: Option<(usize, f64)>,
+    /// [hwpx-cowork] 2026-11-30 K9e 갈래 1: 들머리 스냅 앞의 진행 y `(문단, y)` — 앞 문단 끝(되돌릴 꼬리 트림 포함). 자기 자리차지 개체가 첫 줄을
+    /// 민 저장 줄 문단은 저장 첫 줄 vpos 가 문단 위가 아니다(#7351 표 host 와 같은 뜻) — 줄 고리 계획(`typeset_inline_flow`)이 이 값에서 시작한다.
+    pub(in crate::renderer::typeset) vpos_snap_pre_flow: Option<(usize, f64)>,
     /// 공통 vpos 질의가 현재 문단에서 거절한 저장 원점 `(문단, source HU)`.
     pub(in crate::renderer::typeset) rejected_stored_forward_origin: Option<(usize, i32)>,
     pub(in crate::renderer::typeset) vpos_prev_layout_para: Option<usize>,
@@ -433,6 +463,75 @@ pub(in crate::renderer::typeset) struct StateView {
     /// [hwpx-cowork] 2026-11-04 직전 통 문단이 흐름에서 뺀 간격 전체(total − advance, px). 쪽(단)에 저장 기준이 하나도
     /// 없어 스냅이 복원하지 못하면 `vpos_snap_current_height` 가 되돌린다.
     pub(in crate::renderer::typeset) vpos_prev_flow_trim_px: f64,
+    /// [hwpx-cowork] 2026-11-29 K9d(n40 위): 아직 아무도 되돌리지 않은 통 문단 꼬리 트림의 합(px) — 이어진 통 문단들이 흐름에서 뺀
+    /// `total − advance` 를 더하고, 저장 기준이 있는 vpos 스냅(그 스냅의 y 가 한/글 저장 줄의 진행 y 다)·단 처음·조각·계획 길이 비운다.
+    /// 계획 길의 진행 y(줄 자리 y = 앞 문단 끝, 저장 vpos 를 따르지 않음)는 `current_height + 이 값`이다. 앞 문단 하나만 보는
+    /// `vpos_prev_flow_trim_px` 는 스냅이 이미 되돌린 몫까지 다시 더했고(number-bullet +660·mwmovzmt +1040 → 127→130쪽), 다단처럼
+    /// 스냅이 없는 단에서는 그 앞 문단들의 몫을 잃었다(mwypiy −692).
+    pub(in crate::renderer::typeset) vpos_pending_flow_trim_px: f64,
+    /// [hwpx-cowork] 2026-11-29 K9d: 들머리 vpos 스냅이 저장 기준(쪽·지연 원점)으로 흐름을 한/글 저장 진행 y 에 맞춘 문단 — 계획 길이
+    /// 그 문단의 시작을 진행 y 로 믿어도 되는 증거(`typeset/inline_flow.rs` 의 시작 증언 판정).
+    pub(in crate::renderer::typeset) vpos_snap_witnessed_para: Option<usize>,
+}
+
+/// [hwpx-cowork] 2026-11-26 R4P3: 쪽·종이 기준 자리차지 개체 하나의 쪽 배치 기록(띠는 단 상대 px).
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::renderer::typeset) struct PageBandRecord {
+    /// 놓은 쪽(`pages.len()` — 1부터).
+    pub(in crate::renderer::typeset) page: usize,
+    pub(in crate::renderer::typeset) para_index: usize,
+    pub(in crate::renderer::typeset) control_index: usize,
+    /// [hwpx-cowork] 2026-11-26 R6A: 0 = 그 조판 부호 자신, n ≥ 1 = 그 조판 부호(글상자·표) 안 n 번째 그릇 밖 쪽·종이 기준
+    /// 자리차지 개체(`float_placement::nested_escaped_page_objects` 차례 — 목록 안 개체의 쪽 배치 목록 기록).
+    pub(in crate::renderer::typeset) nested: usize,
+    pub(in crate::renderer::typeset) top: f64,
+    pub(in crate::renderer::typeset) bottom: f64,
+    /// [hwpx-cowork] 2026-11-30 K9d: 띠(`top`·`bottom`)의 축 — 기록을 만든 영역의 단 기준 y(`current_zone_y_offset`, px). 같은 쪽 단
+    /// 정의 전환 뒤 영역에서 판정한 기록을 쪽 처음(다시 조판·다음 쪽 대기열)으로 옮길 때 쓴다.
+    pub(in crate::renderer::typeset) zone_offset: f64,
+}
+
+impl PageBandRecord {
+    /// 쪽 처음 영역(단 기준 y 0)의 축으로 옮긴 기록 — 쪽 다시 조판·다음 쪽 처음 대기 개체는 쪽 맨 위 영역에서 다시 돈다.
+    pub(in crate::renderer::typeset) fn at_page_start(self) -> Self {
+        Self { top: self.top + self.zone_offset, bottom: self.bottom + self.zone_offset, zone_offset: 0.0, ..self }
+    }
+}
+
+///
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::renderer::typeset) enum PageBandVerdict {
+    /// 0 — 그대로 놓음(띠는 앵커 첫 줄보다 먼저).
+    Place,
+    ///
+    Reflow,
+    /// 넘김 + 붙들기 — 개체는 다음 쪽 대기열, 앵커 줄에서 쪽을 넘긴다.
+    NextPageWithAnchor,
+    ///
+    NextPage,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::renderer::typeset) struct PageBandJudgement {
+    pub(in crate::renderer::typeset) verdict: PageBandVerdict,
+    pub(in crate::renderer::typeset) record: PageBandRecord,
+}
+
+/// [hwpx-cowork] 2026-11-26 R4P3: 구역 고리가 쥔 다시 조판 사본 두 벌의 쪽(마지막 것이 그 쪽 처음인지).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::renderer::typeset) struct ReflowSnapshotPages {
+    pub(in crate::renderer::typeset) last_page: usize,
+    pub(in crate::renderer::typeset) last_fresh: bool,
+    pub(in crate::renderer::typeset) prev_page: Option<usize>,
+}
+
+impl ReflowSnapshotPages {
+    /// 쪽 `page` 를 처음부터 다시 조판할 사본이 있는가 — 그 쪽 처음에 남긴 사본이거나 앞 쪽 사본(그 쪽까지 같은 길로 다시 감).
+    pub(in crate::renderer::typeset) fn covers(&self, page: usize) -> bool {
+        self.last_page < page
+            || (self.last_page == page && self.last_fresh)
+            || self.prev_page.is_some_and(|prev| prev < page)
+    }
 }
 
 #[derive(Clone)]
@@ -442,4 +541,26 @@ pub(super) struct DeferredTableTerminalGap {
     pub(super) flow_end: f64,
     pub(super) page_index: usize,
     pub(super) column_index: u16,
+}
+
+#[cfg(test)]
+mod reflow_snapshot_pages_tests {
+    use super::ReflowSnapshotPages;
+
+    // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판으로 쪽 N 을 처음부터 다시 조판할 사본 — 그 쪽 처음 사본이거나 앞 쪽 사본(같은 길로 다시 와서 그 쪽을 연다).
+    #[test]
+    fn covers_page_start_or_earlier_page() {
+        let fresh = ReflowSnapshotPages { last_page: 3, last_fresh: true, prev_page: Some(2) };
+        assert!(fresh.covers(3));
+        assert!(fresh.covers(4));
+        // 그 쪽에 이미 글이 있는 사본이면 앞 쪽 사본으로 간다.
+        let mid = ReflowSnapshotPages { last_page: 3, last_fresh: false, prev_page: Some(2) };
+        assert!(mid.covers(3));
+        let only_mid = ReflowSnapshotPages { last_page: 3, last_fresh: false, prev_page: None };
+        assert!(!only_mid.covers(3));
+        assert!(only_mid.covers(4));
+        // 구역 처음(쪽 0 — 아직 쪽이 없음) 사본은 모든 쪽을 덮는다.
+        let start = ReflowSnapshotPages { last_page: 0, last_fresh: true, prev_page: None };
+        assert!(start.covers(1));
+    }
 }

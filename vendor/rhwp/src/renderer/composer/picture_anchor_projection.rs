@@ -6,6 +6,11 @@ use crate::model::{control::Control, paragraph::Paragraph};
 pub(super) enum FramePurpose {
     Body,
     PictureAnchor,
+    /// [hwpx-cowork] X1: 글상자 격자 혼합 줄의 개체를 원시 슬롯으로 채운다.
+    TextboxGrid,
+    /// [hwpx-cowork] 2026-11-26 R4P2: 자기 떠 있는 개체가 있는 글 문단(`inline_flow::supports_float_host`) — 본문과 같은
+    /// 채움이고 받는 문단만 다르다(떠 있는 개체는 글자 토큰이 없고 줄 조각 배제로만 줄을 막는다).
+    FloatHost,
 }
 
 /// 선두 Endnote의 표시 prefix만 별도 점유로 전달한다.

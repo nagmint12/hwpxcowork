@@ -1,0 +1,15 @@
+/* [hwpx-cowork] GenOffice Docs 웹 탭 — GenOffice 자체 AI 진입점을 숨긴다(AI 는 hwpx-cowork 의 AI 작업 창·대화로만, 사용자 결정 '내 방식 그대로').
+   build.mjs 가 dist/hwpx-bridge.css 로 복사하고 index.html 에 잇는다. 숨기기만 하고 문서 내용·출력에는 손대지 않는다. */
+.ai-entry { display: none !important; }
+/* Slides: 슬라이드 위 AI 막대(Genspark AI·AI 꾸미기·팩트체크·이미지) */
+.stage-ai-bar { display: none !important; }
+/* PDF: 글 선택 띄움 막대의 'AI에게 질문'과 그 앞 구분선, 질문 창 */
+.pdf-sel-ask, .pdf-sel-ask + *, .ai-ask-pop { display: none !important; }
+.pdf-sel-popup-sep:has(+ .pdf-sel-ask) { display: none !important; }
+.ribbon-group:has(> .ribbon-group-items > .ai-entry), .ribbon-group:has(> .ribbon-group-content > .ai-entry) { display: none !important; }
+/* Sheets: 빠른 실행 막대의 'AI 로 이름 짓기' */
+.qa-name-with-ai { display: none !important; }
+/* AI 작업 창의 제안 카드를 누르면 그 제안(작성자 = 제안 번호)의 자리를 잠깐 밝힌다(genoffice-view.js reveal) */
+.hwpx-flash { outline: 2px solid #d9700b; outline-offset: 2px; border-radius: 2px; transition: outline-color .3s; }
+/* Markdown: '이미지 호스트 설정'(모든 사용자가 함께 쓰는 서버 설정·바깥 올리기 — 웹 탭에서는 막음, channels.mjs) — 화면 말은 늘 한국어(app:get-language) */
+button[aria-label="이미지 호스트 설정"] { display: none !important; }

@@ -5,40 +5,27 @@ import { isBodyControl } from './picture-hit-policy';
 import { MoveTableCommand, MovePictureCommand, MoveShapeCommand } from './command';
 import { getObjectProperties, setObjectProperties } from './input-handler-picture';
 import type { CellBbox } from '@/core/types';
-import type { WasmBridge } from '@/core/wasm-bridge';
+import type { TableCellResizeResult, TableCellResizeUpdate, TableColumnBoundaryDrag, WasmBridge } from '@/core/wasm-bridge';
 import type { TableRef } from './table-bbox-cache';
 import type { BorderEdge } from './table-resize-renderer';
 import {
   buildColumnResizeUpdates,
-  buildCellSelectionColumnDragUpdates,
-  cellOverlapsSelectionRange,
   findResizeCompensationNeighbors,
   type CellSelectionRange,
   type LocalResizeUpdate,
   type ResizeArrowKey,
 } from './table-resize-updates';
 import { showToast } from '@/ui/toast';
+import { HU_PER_PAGE_PX, huToPagePx, pagePxToHu } from './page-units';
 
 const MIN_TABLE_CELL_SIZE_HWP = 200;
-
-function isOuterResizeEdge(self: any, edge: BorderEdge, pageBboxes: CellBbox[]): boolean {
-  try {
-    const { rowLines, colLines } = self.tableResizeRenderer.computeBorderLines(pageBboxes);
-    if (edge.type === 'row') {
-      return edge.index === 0 || edge.index === rowLines.length - 1;
-    }
-    return edge.index === 0 || edge.index === colLines.length - 1;
-  } catch {
-    return false;
-  }
-}
 
 function computeResizePositionBounds(
   self: any,
   edge: BorderEdge,
   pageBboxes: CellBbox[],
 ): { min: number; max: number } {
-  const minSizePx = MIN_TABLE_CELL_SIZE_HWP / 75;
+  const minSizePx = huToPagePx(MIN_TABLE_CELL_SIZE_HWP);
   const { rowLines, colLines } = self.tableResizeRenderer.computeBorderLines(pageBboxes);
   const lines = edge.type === 'row'
     ? rowLines.map((line: any) => ({ pos: line.y, index: line.index }))
@@ -56,6 +43,42 @@ function computeResizePositionBounds(
 
 function clampResizePosition(pos: number, bounds: { min: number; max: number }): number {
   return Math.min(Math.max(pos, bounds.min), bounds.max);
+}
+
+// [hwpx-cowork] E1 e: 한/글 2022 마우스 표 크기 조절의 증감은 (끝 − 시작) 을 283HU 단위로 0 쪽으로 자른 값이다.
+// 시작은 누른 자리가
+// 아니라 경계선 자리다. 실측(한/글 2022 화면):
+// 오른쪽 바깥선 +7·+28·−14 px → +283·+1,698·−849, 안쪽 열선 +5 px 는 선 오른쪽에서 누르면 +283·왼쪽에서 누르면 0,
+// −5 px 는 그 반대, 행 경계 +4·+7·+14·+28·−5·−7·−14·−28 px → +283·+283·+849·+1,698·−283·−283·−566·−1,698
+// (아래 행이 반대로 보상) — 모두 '놓은 자리 − 경계선' 을 자른 값이다. 왼쪽 바깥선은 표 옮기기라 자르지 않고
+// 누른 자리부터 잰다(실측 x 446·447·448 에서 +14 px → horzOffset 912 로 같음). 클릭 판정은 누른 자리부터의 이동이다.
+const MOUSE_RESIZE_STEP_HU = 0x11b;
+
+function snapMouseResize(deltaHu: number): number {
+  return Math.trunc(deltaHu / MOUSE_RESIZE_STEP_HU) * MOUSE_RESIZE_STEP_HU;
+}
+
+function resolveResizeDrag(state: {
+  edge: BorderEdge; borderOriginalPos: number; pointerStartX: number; pointerStartY: number;
+  columnMarkerScale: number; minResizePos: number; maxResizePos: number;
+}, pageX: number, pageY: number) {
+  const isColumn = state.edge.type === 'col';
+  const origin = state.borderOriginalPos;
+  // 1 page px (96 DPI) = 75 HWPUNIT(`page-units.ts` — K15 E-7, 바꾸기는 그 한 자리). 열 입력은 모델 증감량이고 마커는 실제 선의 이동이다.
+  const minDelta = pagePxToHu(state.minResizePos - origin);
+  const maxDelta = pagePxToHu(state.maxResizePos - origin);
+  const clamp = (delta: number) => Math.min(Math.max(delta, minDelta), maxDelta);
+  const moved = isColumn ? pageX - state.pointerStartX : pageY - state.pointerStartY;
+  const isClick = Math.abs(pagePxToHu(moved)) < HU_PER_PAGE_PX;
+  if (!isColumn) {
+    const deltaHwpUnit = clamp(snapMouseResize(pagePxToHu(pageY - origin)));
+    return { deltaHwpUnit, isClick, markerPos: origin + huToPagePx(isClick ? 0 : deltaHwpUnit) };
+  }
+  const deltaHwpUnit = clamp(state.edge.index === 0
+    ? pagePxToHu(moved)
+    : snapMouseResize(pagePxToHu(pageX - origin)));
+  const markerPos = origin + huToPagePx((isClick ? 0 : deltaHwpUnit) * state.columnMarkerScale);
+  return { deltaHwpUnit, isClick, markerPos };
 }
 
 function selectTableObjectFromResize(this: any, tableRef: TableRef): void {
@@ -78,8 +101,78 @@ function selectTableObjectFromResize(this: any, tableRef: TableRef): void {
   this.textarea.focus();
 }
 
-function findSingleCellResizeTarget(
-  edge: BorderEdge,
+/**
+ * [hwpx-cowork] E1 e: 한/글 2022 에서 위 바깥선(116% y 409–411)과 오른쪽 바깥선 바깥 띠를 끌면 표를 옮긴다 — 크기는
+ * 그대로, 옮긴 양은 누른 자리부터의 포인터 이동(자르지 않음: +14 px → vertOffset +912, horzOffset +912). 편집기의
+ * 표 개체 옮기기(`moveTableOffset`, 놓을 때 한 번)를 그대로 쓴다. 칸 안 표는 그 길이 없어 옮기지 않는다(false).
+ */
+export function startTableMoveFromBorder(
+  this: any, tableRef: TableRef, pageIndex: number, pageX: number, pageY: number,
+): boolean {
+  if (!tableRef || (tableRef.path && tableRef.path.length > 1)) return false;
+  selectTableObjectFromResize.call(this, tableRef);
+  this.isMoveDragging = true;
+  this.moveDragState = {
+    tableRef: { sec: tableRef.sec, ppi: tableRef.ppi, ci: tableRef.ci },
+    pageIndex,
+    startPageX: pageX, startPageY: pageY,
+    totalDeltaH: 0, totalDeltaV: 0,
+    pendingEnterCellHit: null,
+  };
+  this.container.style.cursor = 'move';
+  document.addEventListener('mouseup', this.onMouseUpBound, { once: true });
+  return true;
+}
+
+/**
+ * 쪽 조각의 위 바깥선은 한/글에서 표 옮기기다 — 첫 조각(116% y 409–411 → vertOffset +912)도, 쪽을 넘어
+ * 이어지는 조각의 위선(200% y 80–82 → +525)도 같다(hangul-scope-band·-drag-page2).
+ */
+export function isTableTopBorder(edge: BorderEdge, _pageBboxes: CellBbox[]): boolean {
+  return edge.type === 'row' && edge.index === 0;
+}
+
+/**
+ * 표를 옮기는 가로선인지 — 쪽 조각의 위선, 그리고 표가 다음 쪽으로 이어지는 조각의 아래선.
+ * 한/글 2022: 2쪽으로 이어지는 1쪽 조각의 아래선(200% y 402–404)을 끌면 표를 옮긴다(+14 px → vertOffset +525,
+ * −14 px → 앞 문단으로 앵커가 옮겨 1,075). 그 선에는 높이 조절 자리가 없다(hangul-scope-scan-view2·-view3,
+ * -drag-view3). 표의 마지막 행이 든 조각의 아래선은 마지막 행 높이 조절이다(바깥 띠는 `isTableMoveBand`).
+ * `rowLineCount` 는 이 쪽 조각의 가로선 수, `rowCount` 는 표 전체 행 수(모르면 아래선은 옮기기로 보지 않는다).
+ */
+export function isTableMoveBorder(
+  edge: BorderEdge, pageBboxes: CellBbox[], rowLineCount: number, rowCount: () => number | undefined,
+): boolean {
+  if (edge.type !== 'row') return false;
+  if (edge.index === 0) return true;
+  if (edge.index !== rowLineCount - 1 || pageBboxes.length === 0) return false;
+  const rows = rowCount();
+  return rows !== undefined && Math.max(...pageBboxes.map(box => box.row + box.rowSpan)) < rows;
+}
+
+/** 표 전체 행 수(칸 안 표는 옮기는 길이 없어 undefined). */
+export function topLevelTableRowCount(self: any, ref: TableRef | null | undefined): number | undefined {
+  if (!ref || (ref.path && ref.path.length > 1)) return undefined;
+  try {
+    return self.wasm.getTableDimensions(ref.sec, ref.ppi, ref.ci).rowCount;
+  } catch {
+    return undefined;
+  }
+}
+
+function rowLineCountOf(self: any, pageBboxes: CellBbox[]): number {
+  try {
+    return self.tableResizeRenderer.computeBorderLines(pageBboxes).rowLines.length;
+  } catch {
+    return 0;
+  }
+}
+
+/** 편집기 경로에서 쓰는 꼴: 이 쪽 조각과 표 참조로 옮기는 가로선인지 본다. */
+export function isTableMoveBorderAt(self: any, edge: BorderEdge, pageBboxes: CellBbox[], ref: TableRef | null): boolean {
+  return isTableMoveBorder(edge, pageBboxes, rowLineCountOf(self, pageBboxes), () => topLevelTableRowCount(self, ref));
+}
+
+function findRowResizeTarget(
   pageX: number,
   pageY: number,
   bboxes: CellBbox[],
@@ -91,33 +184,21 @@ function findSingleCellResizeTarget(
   const candidates: Array<{ cellIdx: number; side: 'start' | 'end'; score: number }> = [];
 
   for (const b of bboxes) {
-    if (edge.type === 'col') {
-      if (pageY < b.y - tolerance || pageY > b.y + b.h + tolerance) continue;
-      const startDistance = Math.abs(rounded(b.x) - border);
-      const endDistance = Math.abs(rounded(b.x + b.w) - border);
-      if (startDistance <= tolerance) {
-        candidates.push({ cellIdx: b.cellIdx, side: 'start', score: Math.abs(pageY - (b.y + b.h / 2)) });
-      }
-      if (endDistance <= tolerance) {
-        candidates.push({ cellIdx: b.cellIdx, side: 'end', score: Math.abs(pageY - (b.y + b.h / 2)) });
-      }
-    } else {
-      if (pageX < b.x - tolerance || pageX > b.x + b.w + tolerance) continue;
-      const startDistance = Math.abs(rounded(b.y) - border);
-      const endDistance = Math.abs(rounded(b.y + b.h) - border);
-      if (startDistance <= tolerance) {
-        candidates.push({ cellIdx: b.cellIdx, side: 'start', score: Math.abs(pageX - (b.x + b.w / 2)) });
-      }
-      if (endDistance <= tolerance) {
-        candidates.push({ cellIdx: b.cellIdx, side: 'end', score: Math.abs(pageX - (b.x + b.w / 2)) });
-      }
+    if (pageX < b.x - tolerance || pageX > b.x + b.w + tolerance) continue;
+    const startDistance = Math.abs(rounded(b.y) - border);
+    const endDistance = Math.abs(rounded(b.y + b.h) - border);
+    if (startDistance <= tolerance) {
+      candidates.push({ cellIdx: b.cellIdx, side: 'start', score: Math.abs(pageX - (b.x + b.w / 2)) });
+    }
+    if (endDistance <= tolerance) {
+      candidates.push({ cellIdx: b.cellIdx, side: 'end', score: Math.abs(pageX - (b.x + b.w / 2)) });
     }
   }
 
   if (candidates.length === 0) return null;
 
   const preferredSide: 'start' | 'end' =
-    (edge.type === 'col' ? pageX : pageY) <= borderOriginalPos ? 'end' : 'start';
+    pageY <= borderOriginalPos ? 'end' : 'start';
   const preferred = candidates
     .filter(c => c.side === preferredSide)
     .sort((a, b) => a.score - b.score)[0];
@@ -125,64 +206,6 @@ function findSingleCellResizeTarget(
 
   const fallback = candidates.sort((a, b) => a.score - b.score)[0];
   return { cellIdx: fallback.cellIdx, side: fallback.side };
-}
-
-function findSingleCellResizeNeighbor(
-  edge: BorderEdge,
-  target: { cellIdx: number; side: 'start' | 'end' },
-  bboxes: CellBbox[],
-): number | null {
-  const targetBox = bboxes.find(b => b.cellIdx === target.cellIdx);
-  if (!targetBox) return null;
-
-  if (edge.type === 'col') {
-    const neighbor = target.side === 'end'
-      ? bboxes.find(b => b.row === targetBox.row && b.col === targetBox.col + targetBox.colSpan)
-      : bboxes.find(b => b.row === targetBox.row && b.col + b.colSpan === targetBox.col);
-    return neighbor?.cellIdx ?? null;
-  }
-
-  const neighbor = target.side === 'end'
-    ? bboxes.find(b => b.col === targetBox.col && b.row === targetBox.row + targetBox.rowSpan)
-    : bboxes.find(b => b.col === targetBox.col && b.row + b.rowSpan === targetBox.row);
-  return neighbor?.cellIdx ?? null;
-}
-
-function findAlignedLogicalResizeAffectedCells(
-  edge: BorderEdge,
-  target: { cellIdx: number; side: 'start' | 'end' },
-  bboxes: CellBbox[],
-): number[] {
-  const targetBox = bboxes.find(b => b.cellIdx === target.cellIdx);
-  if (!targetBox) return [];
-  const tolerance = 1.0;
-  const rounded = (v: number) => Math.round(v / tolerance) * tolerance;
-
-  if (edge.type === 'col') {
-    const boundaryCol = target.side === 'end'
-      ? targetBox.col + targetBox.colSpan
-      : targetBox.col;
-    const targetCoord = rounded(target.side === 'end' ? targetBox.x + targetBox.w : targetBox.x);
-    return [...new Set(
-      bboxes
-        .filter(b =>
-          b.col + b.colSpan === boundaryCol &&
-          Math.abs(rounded(b.x + b.w) - targetCoord) <= tolerance)
-        .map(b => b.cellIdx),
-    )];
-  }
-
-  const boundaryRow = target.side === 'end'
-    ? targetBox.row + targetBox.rowSpan
-    : targetBox.row;
-  const targetCoord = rounded(target.side === 'end' ? targetBox.y + targetBox.h : targetBox.y);
-  return [...new Set(
-    bboxes
-      .filter(b =>
-        b.row + b.rowSpan === boundaryRow &&
-        Math.abs(rounded(b.y + b.h) - targetCoord) <= tolerance)
-      .map(b => b.cellIdx),
-  )];
 }
 
 function clampCompensatedResizeDelta(
@@ -230,55 +253,58 @@ export function startResizeDrag(this: any,
   pageBboxes: CellBbox[],
 ): void {
   if (!this.cachedTableRef || !this.cachedCellBboxes || !this.tableResizeRenderer) return;
+  if (isTableMoveBorderAt(this, edge, pageBboxes, this.cachedTableRef)
+    && startTableMoveFromBorder.call(this, this.cachedTableRef, edge.pageIndex, pageX, pageY)) return;
 
-  // 경계선 원래 위치 계산
-  const { rowLines, colLines } = this.tableResizeRenderer.computeBorderLines(pageBboxes);
   let borderOriginalPos: number;
-  if (edge.type === 'row') {
-    const line = rowLines.find((l: any) => l.index === edge.index);
+  let columnDrag: TableColumnBoundaryDrag | undefined;
+  let columnMarkerScale = 1;
+  let resizeBounds: { min: number; max: number };
+  let affectedCellIndices: number[] = [];
+  if (edge.type === 'col') {
+    // [hwpx-cowork] 2026-11-27 E1: 열 경계 끌기는 그 경계를 공유하는 모든 행 — 한/글 2022 실측
+    // 쪽 좌표에서는 경계의 셀과 방향만 찾는다. 수정 대상은 엔진이 표 모델에서 구한다.
+    if (!edge.anchor) return;
+    const { x, cellIdx, side } = edge.anchor;
+    borderOriginalPos = x;
+    columnDrag = {
+      cellIdx,
+      side,
+      widthDelta: 0,
+      selection: this.cursor.isInCellSelectionMode() ? this.cursor.getSelectedCellRange() : null,
+    };
+    const ref: TableRef = this.cachedTableRef;
+    const path = ref.path?.length ? ref.path : [{ controlIndex: ref.ci, cellIndex: 0, cellParaIndex: 0 }];
+    try {
+      // [hwpx-cowork] E1 e: 오른쪽선 미리보기는 그 쪽에서 엔진이 표를 놓는 정렬을 따른다(안쪽·바깥쪽은 홀짝 쪽).
+      const { minDelta, maxDelta, edgeDeltaPerWidthDelta } = this.wasm.getTableColumnDragLimits(
+        ref.sec, ref.ppi, path, { ...columnDrag, pageIndex: edge.pageIndex },
+      );
+      resizeBounds = { min: borderOriginalPos + huToPagePx(minDelta), max: borderOriginalPos + huToPagePx(maxDelta) };
+      columnMarkerScale = edgeDeltaPerWidthDelta;
+    } catch (err) {
+      console.warn('[InputHandler] getTableColumnDragLimits 실패:', err);
+      return;
+    }
+  } else {
+    const { rowLines } = this.tableResizeRenderer.computeBorderLines(pageBboxes);
+    const line = rowLines.find((l: { index: number }) => l.index === edge.index);
     if (!line) return;
     borderOriginalPos = line.y;
-  } else {
-    const line = colLines.find((l: any) => l.index === edge.index);
-    if (!line) return;
-    borderOriginalPos = line.x;
+    const rowTarget = findRowResizeTarget(pageX, pageY, this.cachedCellBboxes, borderOriginalPos);
+    if (!rowTarget) return;
+    const targetBox = this.cachedCellBboxes.find((box: CellBbox) => box.cellIdx === rowTarget.cellIdx);
+    if (!targetBox) return;
+    const boundaryRow = rowTarget.side === 'end' ? targetBox.row + targetBox.rowSpan : targetBox.row;
+    const targetCoord = Math.round(rowTarget.side === 'end' ? targetBox.y + targetBox.h : targetBox.y);
+    const aligned = this.cachedCellBboxes.filter((box: CellBbox) =>
+      box.row + box.rowSpan === boundaryRow && Math.abs(Math.round(box.y + box.h) - targetCoord) <= 1);
+    const candidates = aligned.length > 0 ? aligned : this.cachedCellBboxes.filter((box: CellBbox) =>
+      Math.abs(Math.round((box.y + box.h) * 10) / 10 - Math.round(borderOriginalPos * 10) / 10) <= 1);
+    affectedCellIndices = [...new Set<number>(candidates.map((box: CellBbox) => box.cellIdx))];
+    if (affectedCellIndices.length === 0) return;
+    resizeBounds = computeResizePositionBounds(this, edge, pageBboxes);
   }
-
-  // 영향받는 셀: 경계선에 해당하는 edge에 맞닿은 셀
-  const tolerance = 1.0;
-  const ry = (v: number) => Math.round(v * 10) / 10;
-  const coordinateAffectedCellIndices: number[] = [];
-
-  for (const b of this.cachedCellBboxes) {
-    if (edge.type === 'col') {
-      if (Math.abs(ry(b.x + b.w) - ry(borderOriginalPos)) <= tolerance) {
-        coordinateAffectedCellIndices.push(b.cellIdx);
-      }
-    } else {
-      if (Math.abs(ry(b.y + b.h) - ry(borderOriginalPos)) <= tolerance) {
-        coordinateAffectedCellIndices.push(b.cellIdx);
-      }
-    }
-  }
-
-  const resizeTarget = findSingleCellResizeTarget(
-    edge,
-    pageX,
-    pageY,
-    this.cachedCellBboxes,
-    borderOriginalPos,
-  );
-  if (!resizeTarget) return;
-  const logicalAffectedCellIndices = findAlignedLogicalResizeAffectedCells(
-    edge,
-    resizeTarget,
-    this.cachedCellBboxes,
-  );
-  const affectedCellIndices = logicalAffectedCellIndices.length > 0
-    ? logicalAffectedCellIndices
-    : coordinateAffectedCellIndices;
-  if (affectedCellIndices.length === 0) return;
-  const resizeBounds = computeResizePositionBounds(this, edge, pageBboxes);
 
   this.isResizeDragging = true;
   this.resizeDragState = {
@@ -287,6 +313,10 @@ export function startResizeDrag(this: any,
     bboxes: this.cachedCellBboxes,
     pageBboxes,
     affectedCellIndices,
+    columnDrag,
+    pointerStartX: pageX,
+    pointerStartY: pageY,
+    columnMarkerScale,
     borderOriginalPos,
     minResizePos: resizeBounds.min,
     maxResizePos: resizeBounds.max,
@@ -307,20 +337,15 @@ export function updateResizeDrag(this: any, e: MouseEvent): void {
   const contentY = e.clientY - contentRect.top;
   const pageIdx = this.resizeDragState.edge.pageIndex;
   const pageOffset = this.virtualScroll.getPageOffset(pageIdx);
-  const pageDisplayWidth = this.virtualScroll.getPageWidth(pageIdx);
   const pageLeft = this.virtualScroll.getPageLeftResolved(pageIdx, scrollContent.clientWidth);
   const pageX = (contentX - pageLeft) / zoom;
   const pageY = (contentY - pageOffset) / zoom;
 
-  const rawNewPos = this.resizeDragState.edge.type === 'row' ? pageY : pageX;
-  const newPos = clampResizePosition(rawNewPos, {
-    min: this.resizeDragState.minResizePos,
-    max: this.resizeDragState.maxResizePos,
-  });
+  const { markerPos } = resolveResizeDrag(this.resizeDragState, pageX, pageY);
   // 드래그 마커 표시
   this.tableResizeRenderer.showDragMarker(
     this.resizeDragState.edge.type,
-    newPos,
+    markerPos,
     pageIdx,
     this.resizeDragState.pageBboxes,
     zoom,
@@ -347,23 +372,15 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
   const contentY = e.clientY - contentRect.top;
   const pageIdx = state.edge.pageIndex;
   const pageOffset = this.virtualScroll.getPageOffset(pageIdx);
-  const pageDisplayWidth = this.virtualScroll.getPageWidth(pageIdx);
   const pageLeft = this.virtualScroll.getPageLeftResolved(pageIdx, scrollContent.clientWidth);
   const pageX = (contentX - pageLeft) / zoom;
   const pageY = (contentY - pageOffset) / zoom;
 
-  const rawNewPos = state.edge.type === 'row' ? pageY : pageX;
-  const newPos = clampResizePosition(rawNewPos, {
-    min: state.minResizePos,
-    max: state.maxResizePos,
-  });
-  const deltaPagePx = newPos - state.borderOriginalPos;
-  // 1 page px (96 DPI) = 75 HWPUNIT (7200/96)
-  const deltaHwpUnit = Math.round(deltaPagePx * 75);
-
-  // 너무 작은 드래그는 무시 (1px 미만)
-  if (Math.abs(deltaHwpUnit) < 75) {
-    const shouldSelectTable = isOuterResizeEdge(this, state.edge, state.pageBboxes);
+  const { deltaHwpUnit, isClick } = resolveResizeDrag(state, pageX, pageY);
+  if (isClick) {
+    // [hwpx-cowork] E1 e: 한/글 정지 클릭 — 왼쪽 바깥선 ±1 px 는 표 선택(446–448), 오른쪽·아래 바깥선 위
+    // (639–640, 200% 583–584·821)와 안쪽선·행 경계는 아무것도 하지 않는다(hangul-scope-scan·-scan-small).
+    const shouldSelectTable = state.edge.type === 'col' && state.edge.index === 0;
     const tableRef = { ...state.tableRef };
     this.cleanupResizeDrag();
     if (shouldSelectTable) {
@@ -372,117 +389,76 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
     return;
   }
 
-  // 지속 가능한 geometry만 구성한다. 일반 세로 경계는 셀 선택 상태와
-  // 무관하게 행 전체 높이 조절로 처리한다.
-  let updates: Array<{
-    cellIdx: number;
-    widthDelta?: number;
-    heightDelta?: number;
-    localResize?: boolean;
-    renderWidth?: number;
-    renderHeight?: number;
-  }>;
   const inCellSel = this.cursor.isInCellSelectionMode();
-  const range = inCellSel ? this.cursor.getSelectedCellRange() : null;
+  let updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag;
 
-  if (state.edge.type === 'col' && inCellSel && range) {
-    // 선택 셀만 추출 — 병합 셀은 시작 좌표가 아니라 겹침으로 판정한다
-    const selectedBboxes = state.affectedCellIndices
-      .map((cellIdx: any) => state.bboxes.find((b: any) => b.cellIdx === cellIdx))
-      .filter((b: any): b is CellBbox => b !== undefined && cellOverlapsSelectionRange(b, range));
-    if (selectedBboxes.length === 0) {
+  if (state.edge.type === 'col') {
+    if (!state.columnDrag || deltaHwpUnit === 0) {
       this.cleanupResizeDrag();
       return;
     }
-    // 오른쪽 이웃 보상은 병합 셀이 걸친 모든 행을 쓸어야 한다 — 시작 행만 보상하면
-    // 행별 열 폭 합이 어긋나 표가 깨진다. (이 분기는 edge.type === 'col' 전용이다)
-    updates = buildCellSelectionColumnDragUpdates(selectedBboxes, state.bboxes, deltaHwpUnit);
-    if (updates.length === 0) {
-      this.cleanupResizeDrag();
-      return;
-    }
+    updates = { ...state.columnDrag, widthDelta: deltaHwpUnit };
   } else {
-    // 일반 모드: 균일한 내부 경계 전체를 움직이되, 반대편 이웃 셀을 보상해 표 외곽을 유지
-    if (state.affectedCellIndices.length === 0) {
-      this.cleanupResizeDrag();
-      return;
-    }
-    const targetBboxes = state.affectedCellIndices
-      .map((cellIdx: any) => state.bboxes.find((b: any) => b.cellIdx === cellIdx))
-      .filter((b: any): b is CellBbox => b !== undefined);
-    const pairs: Array<{ targetCellIdx: number; neighborCellIdxs: number[] }> =
-      targetBboxes.map((bbox: CellBbox) => ({
-      targetCellIdx: bbox.cellIdx,
-      neighborCellIdxs: findResizeCompensationNeighbors(state.edge, bbox, state.bboxes)
-        .map(neighbor => neighbor.cellIdx),
-    }));
-    const delta = clampCompensatedResizeDelta(
-      this.wasm,
-      state.tableRef,
-      state.edge,
-      pairs,
-      deltaHwpUnit,
-    );
+    const pairs = state.affectedCellIndices.map((cellIdx: number) => {
+      const bbox = state.bboxes.find((box: CellBbox) => box.cellIdx === cellIdx);
+      return {
+        targetCellIdx: cellIdx,
+        neighborCellIdxs: bbox ? findResizeCompensationNeighbors(state.edge, bbox, state.bboxes)
+          .map(neighbor => neighbor.cellIdx) : [],
+      };
+    });
+    const delta = clampCompensatedResizeDelta(this.wasm, state.tableRef, state.edge, pairs, deltaHwpUnit);
     if (delta === 0) {
       this.cleanupResizeDrag();
       return;
     }
-    updates = [];
-    const addedNeighbors = new Set<number>();
-    for (const pair of pairs) {
-      if (state.edge.type === 'col') {
-        updates.push({ cellIdx: pair.targetCellIdx, widthDelta: delta });
-        for (const neighborCellIdx of pair.neighborCellIdxs) {
-          if (addedNeighbors.has(neighborCellIdx)) continue;
-          updates.push({ cellIdx: neighborCellIdx, widthDelta: -delta });
-          addedNeighbors.add(neighborCellIdx);
-        }
-      } else {
-        updates.push({ cellIdx: pair.targetCellIdx, heightDelta: delta });
-        for (const neighborCellIdx of pair.neighborCellIdxs) {
-          if (addedNeighbors.has(neighborCellIdx)) continue;
-          updates.push({ cellIdx: neighborCellIdx, heightDelta: -delta });
-          addedNeighbors.add(neighborCellIdx);
-        }
-      }
-    }
-  }
-
-  if (updates.some(update => update.localResize === true)) {
-    // Legacy local geometry stays outside the source model. This guard is a
-    // non-blocking safety net for any stale drag state.
-    this.cleanupResizeDrag();
-    return;
+    const neighbors = new Set<number>();
+    const rowUpdates: TableCellResizeUpdate[] = pairs.map(({ targetCellIdx, neighborCellIdxs }: { targetCellIdx: number; neighborCellIdxs: number[] }) => {
+      for (const neighbor of neighborCellIdxs) neighbors.add(neighbor);
+      return { cellIdx: targetCellIdx, heightDelta: delta };
+    });
+    for (const neighbor of neighbors) rowUpdates.push({ cellIdx: neighbor, heightDelta: -delta });
+    updates = rowUpdates;
   }
 
   // WASM 배치 API 호출 (복합 셀 보상 변경은 스냅샷으로 Undo 기록)
   try {
+    let result: TableCellResizeResult | undefined;
     this.executeOperation({
       kind: 'snapshot',
       operationType: 'resizeTableCells',
+      // [hwpx-cowork] 가로선 이동은 문단 원문을 보존하며 격자·줄 기록만 이력에 필요하다.
+      captureBefore: !Array.isArray(updates) && !(state.tableRef.path?.length > 1)
+        ? (wasm: any) => wasm.saveTableWidthUndo(state.tableRef.sec, state.tableRef.ppi, state.tableRef.ci)
+        : undefined,
       operation: (wasm: any) => {
         // [#7189] 중첩 표는 경로로 확정한다. 평면 API 는 `(sec, ppi, ci)` 로 최외곽 표만
         // 가리켜, 안쪽 표에서 얻은 셀 번호가 **바깥 표에 적용**된다.
         const path = state.tableRef.path;
         if (path && path.length > 1) {
-          wasm.resizeTableCellsByPath(
+          result = wasm.resizeTableCellsByPath(
             state.tableRef.sec,
             state.tableRef.ppi,
             JSON.stringify(path),
             updates,
           );
         } else {
-          wasm.resizeTableCells(
+          result = wasm.resizeTableCells(
             state.tableRef.sec,
             state.tableRef.ppi,
             state.tableRef.ci,
             updates,
           );
         }
-        return this.cursor.getPosition();
+        return result?.moved === false ? null : this.cursor.getPosition();
       },
     });
-    if (inCellSel) this.updateCellSelection();
+    if (result?.moved !== false && inCellSel) {
+      if (result?.columnChanges?.length) this.cursor.remapCellSelectionColumns(result.columnChanges);
+      this.updateCellSelection();
+    } else if (result?.movedTable) {
+      selectTableObjectFromResize.call(this, state.tableRef);
+    }
   } catch (err) {
     console.warn('[InputHandler] resizeTableCells 실패:', err);
   }
@@ -705,7 +681,8 @@ export function moveSelectedTable(this: any, key: 'ArrowUp' | 'ArrowDown' | 'Arr
     const result = this.wasm.moveTableOffset(ref.sec, ref.ppi, ref.ci, deltaH, deltaV);
     // Undo 기록
     this.executeOperation({ kind: 'record', command:
-      new MoveTableCommand(ref.sec, ref.ppi, ref.ci, deltaH, deltaV, result.ppi, result.ci),
+      new MoveTableCommand(ref.sec, ref.ppi, ref.ci, deltaH, deltaV, result.ppi, result.ci,
+        undefined, MoveTableCommand.beforeFrom(result), MoveTableCommand.afterFrom(this.wasm, ref.sec, result)),
     });
     // 문단 경계를 넘어 이동한 경우 selectedTableRef 갱신
     if (result.ppi !== ref.ppi || result.ci !== ref.ci) {
@@ -780,7 +757,8 @@ export function finishMoveDrag(this: any): void {
         this.cursor.updateSelectedTableRef(ref.sec, result.ppi, result.ci);
       }
       this.executeOperation({ kind: 'record', command:
-        new MoveTableCommand(ref.sec, ref.ppi, ref.ci, totalDeltaH, totalDeltaV, result.ppi, result.ci),
+        new MoveTableCommand(ref.sec, ref.ppi, ref.ci, totalDeltaH, totalDeltaV, result.ppi, result.ci,
+          undefined, MoveTableCommand.beforeFrom(result), MoveTableCommand.afterFrom(this.wasm, ref.sec, result)),
       });
       this.eventBus.emit('document-changed');
     } catch (err) {
@@ -877,9 +855,10 @@ export function resizeTableProportional(this: any, key: 'ArrowUp' | 'ArrowDown' 
       if (processed.has(bbox.cellIdx)) continue;
       processed.add(bbox.cellIdx);
       if (isHoriz) {
-        updates.push({ cellIdx: bbox.cellIdx, widthDelta: delta });
+        // [hwpx-cowork] 2026-11-26 Axis: 병합 셀은 걸친 열 수만큼 늘려야 행별 총폭이 어긋나지 않는다.
+        updates.push({ cellIdx: bbox.cellIdx, widthDelta: delta * Math.max(1, bbox.colSpan || 1) });
       } else {
-        updates.push({ cellIdx: bbox.cellIdx, heightDelta: delta });
+        updates.push({ cellIdx: bbox.cellIdx, heightDelta: delta * Math.max(1, bbox.rowSpan || 1) });
       }
     }
 

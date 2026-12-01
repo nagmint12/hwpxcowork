@@ -12,7 +12,7 @@ use crate::renderer::{
     style_resolver::ResolvedStyleSet,
 };
 
-fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> u32 {
+fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64, fixed_layout: bool) -> u32 {
     let style = styles.para_styles.get(para.para_shape_id as usize);
     let chars: Vec<_> = para.text.chars().collect();
     // 재측정 규칙을 만들지 않고 현재 줄 나눔의 동일한 어절·글자 토큰을 소비한다.
@@ -58,7 +58,12 @@ fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64
         })
         .max()
         .unwrap_or(0);
-    text_width.max(object_width)
+    // [hwpx-cowork] CSS fixed table layout uses declared column widths, not
+    // the longest word's min-content width. Hancom's actual clipboard HTML
+    // declares fixed layout; reserving a complete URL enlarged its 65508-HU
+    // table to 78565 HU. Keep hard child-object requirements shared with auto
+    // layout, so a nested table/image is never silently clipped to the column.
+    if fixed_layout { object_width } else { text_width.max(object_width) }
 }
 
 pub(super) fn reserve_content_widths(
@@ -67,6 +72,7 @@ pub(super) fn reserve_content_widths(
     table_padding: &crate::model::Padding,
     styles: &ResolvedStyleSet,
     dpi: f64,
+    fixed_layout: bool,
 ) {
     // 자식 표는 재귀 import를 마친 상태다. 해당 폭을 아래에서 위로 부모 열에 예약한다.
     for cell in cells.iter() {
@@ -75,7 +81,7 @@ pub(super) fn reserve_content_widths(
         let required = cell
             .paragraphs
             .iter()
-            .map(|para| paragraph_minimum_width(para, styles, dpi))
+            .map(|para| paragraph_minimum_width(para, styles, dpi, fixed_layout))
             .max()
             .unwrap_or(0)
             .saturating_add(padding);

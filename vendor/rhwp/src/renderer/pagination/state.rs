@@ -109,6 +109,8 @@ impl PaginationState {
             // 아직 만들지 않는다 — TypesetEngine 경로만 채운다.
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -150,6 +152,8 @@ impl PaginationState {
             // 아직 만들지 않는다 — TypesetEngine 경로만 채운다.
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -430,6 +434,7 @@ impl PaginationState {
             page_index: self.pages.len() as u32,
             page_number: 0,
             page_number_restarted: false,
+            page_starts_on_bump: false,
             section_index: self.section_index,
             layout: crate::storage::try_clone(&self.layout, storage)?,
             column_contents,

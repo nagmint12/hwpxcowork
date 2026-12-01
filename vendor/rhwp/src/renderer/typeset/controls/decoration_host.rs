@@ -133,9 +133,6 @@ fn stored_decoration_host_line_advance_hu(
     let (host_vpos, host_line_height, host_line_spacing) = real_first(para)?;
     let (next_vpos, _, _) = real_first(next)?;
     let delta = next_vpos - host_vpos;
-    if delta <= 0 {
-        return None;
-    }
     let spacing_hu = |p: &Paragraph, after: bool| -> i32 {
         styles
             .para_styles
@@ -150,6 +147,13 @@ fn stored_decoration_host_line_advance_hu(
             })
             .unwrap_or(0)
     };
+    // [hwpx-cowork] 2026-12-01 K9e(글 뒤 표 host): 다음 문단의 저장 줄이 새 쪽에서 다시 시작하면(사다리 되감김 — 다음 문단은
+    // 다음 쪽) host 저장 줄은 이 쪽 끝에 그대로 있다(저장 줄 승인). 사다리가 증언할 '다음 문단까지의 거리'가 없으니 host 줄 자기
+    // 몫(줄 높이 + 줄 간격 + 뒤 간격)을 낸다. 한/글 사용자 문서 mwr307 구역 0 문단 40(글 뒤 표만 든 빈 host, 저장 줄 72320, 다음 문단은
+    // 다음 쪽 0): 종전에는 항목이 없어 host 줄을 그리지 않았다.
+    if delta <= 0 {
+        return Some(host_line_height + host_line_spacing.max(0) + spacing_hu(para, true));
+    }
     let expected = host_line_height
         + host_line_spacing.max(0)
         + spacing_hu(para, true)

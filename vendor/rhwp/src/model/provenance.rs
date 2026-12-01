@@ -96,6 +96,10 @@ pub struct LayoutCompatibilityProfile {
     /// 저장 시점 형상 전용 보정(선언 높이 fit-down 등)은 편집 문서에서 꺼야 한다 —
     /// 한글 편집기도 편집 중에는 측정 기반으로 재조판한다.
     session_edited: bool,
+    // [hwpx-cowork]. 실제 조판에 쓰는 호환 옵션도 기억 환경을 구별한다.
+    // [hwpx-cowork] 2026-11-27 줄 메트릭-2: u16 → u32(`FlowOptions::stamp` 비트 배치표 — 12비트를 넘음). memo_stamp 에서는 << 16 이라
+    // u64 의 16–47 비트를 쓰고 정책 비트(0–11)·표지 비트 63 과 겹치지 않는다.
+    flow_stamp: u32,
 }
 
 impl LayoutCompatibilityProfile {
@@ -120,6 +124,7 @@ impl LayoutCompatibilityProfile {
             hangul2024_layout: false,
             stored_rows_before_hancom_2020: false,
             session_edited: false,
+            flow_stamp: 0,
         }
     }
 
@@ -146,6 +151,12 @@ impl LayoutCompatibilityProfile {
         self.session_edited
     }
 
+    /// [hwpx-cowork]. 문서 호환 설정에서 실제 소비하는 비트를 함께 기억한다.
+    pub(crate) fn with_flow_stamp(mut self, stamp: u32) -> Self {
+        self.flow_stamp = stamp;
+        self
+    }
+
     /// [hwpx-cowork] 조판 중간 결과 기억(`renderer::layout_memo`)의 열쇠에 넣는 표지 — 모든 정책 값을 담는다.
     /// 필드를 `..` 없이 풀어 쓰므로 정책이 늘면 여기서 컴파일이 멈춘다.
     pub(crate) fn memo_stamp(&self) -> u64 {
@@ -162,6 +173,7 @@ impl LayoutCompatibilityProfile {
             hangul2024_layout,
             stored_rows_before_hancom_2020,
             session_edited,
+            flow_stamp,
         } = *self;
         [
             hwp3_layout,
@@ -179,7 +191,7 @@ impl LayoutCompatibilityProfile {
         ]
         .iter()
         .enumerate()
-        .fold(1_u64 << 63, |bits, (index, on)| bits | (u64::from(*on) << index))
+        .fold((1_u64 << 63) | (u64::from(flow_stamp) << 16), |bits, (index, on)| bits | (u64::from(*on) << index))
     }
 
     /// HWP3 좌표 호환 경로 적용 여부. 실제 HWP5 컨테이너는 자체 저장 계약을 쓴다.

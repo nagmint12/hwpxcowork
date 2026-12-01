@@ -3,6 +3,141 @@
 use crate::model::paragraph::Paragraph;
 
 impl super::LayoutEngine {
+    // [hwpx-cowork]. 한/글 2022 각주·글상자의 빈 표 문단에서
+    // 기록 1/20000HU 모두 실제 3행을 쓴다. 여백 283×2면 줄 높이 9566HU.
+    pub(in crate::renderer::layout) fn sole_fresh_nested_inline_table(
+        para: &Paragraph,
+    ) -> Option<&crate::model::table::Table> {
+        let [crate::model::control::Control::Table(table)] = para.controls.as_slice() else {
+            return None;
+        };
+        (para.text.is_empty()
+            && crate::renderer::para_has_no_stored_line_segs(para)
+            && table.common.hwpx_size_rule
+            && table.common.treat_as_char
+            && !table.common.size_protect
+            && table.caption.is_none()
+            && crate::renderer::composer::table_cells_have_no_stored_lines(table)
+            && table.cells.iter().all(|cell| {
+                    cell.text_direction == 0 && cell.row_span == 1 && cell.col_span == 1
+                    && cell.paragraphs.iter().all(|p| p.controls.is_empty())
+            }))
+        .then_some(table)
+    }
+
+    pub(in crate::renderer::layout) fn plain_cell_keep_cut(
+        &self,
+        table: &crate::model::table::Table,
+        cell: &crate::model::table::Cell,
+        units: &[super::CellUnit],
+        start: usize,
+        end: usize,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    ) -> Option<usize> {
+        // [hwpx-cowork]·. 한/글 2022, 저장 줄 없는 가로쓰기 일반 칸의
+        // 첫 조각. 보호한 3줄 문단은 맨 위면 1+2, 한 줄 뒤면 0+3이었다.
+        if start != 0
+            || end == 0
+            || end >= units.len()
+            || cell.row_span != 1
+            || cell.text_direction != 0
+            || table.common.treat_as_char
+            || !self.profile.get().hwpx_container()
+            || table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
+        {
+            return None;
+        }
+        let para = units[end - 1].para_idx;
+        let style_of = |p: usize| {
+            styles.para_styles.get(cell.paragraphs.get(p)?.para_shape_id as usize)
+        };
+        let style = style_of(para)?;
+        if !style.keep_lines && !style.widow_orphan && !style.keep_with_next {
+            return Some(end);
+        }
+        if cell.paragraphs.iter().any(|p| !p.controls.is_empty()) {
+            return None;
+        }
+        let mut cut = end;
+        if units[end - 1].continues_same_paragraph(&units[end]) {
+            let first = units.partition_point(|u| u.para_idx < para);
+            let after = units.partition_point(|u| u.para_idx <= para);
+            if first > start
+                && (style.keep_lines || (style.widow_orphan && (after - first <= 3 || end == first + 1)))
+            {
+                cut = first;
+            } else if style.widow_orphan && after - first > 3 && after == end + 1 {
+                // [hwpx-cowork]. 한/글 2022 외톨이 5줄은 4+1 대신 3+2다.
+                cut -= 1;
+            } else {
+                return Some(end);
+            }
+        }
+        if units[cut - 1].para_idx != units[cut].para_idx {
+            // [hwpx-cowork]. 연결 문단 2개가 조각 맨 위에 닿으면
+            // 그대로 남고, 한 줄 뒤의 사슬은 둘 다 넘어간다(뒤 문단 23468HU).
+            let mut linked = cut;
+            while linked > start {
+                let previous = units[linked - 1].para_idx;
+                if !style_of(previous)?.keep_with_next {
+                    break;
+                }
+                linked = units.partition_point(|u| u.para_idx < previous);
+            }
+            if linked > start {
+                cut = linked;
+            }
+        }
+        // [hwpx-cowork] 한/글 재저장본의 둘째 보호 문단은
+        // 첫 줄이 직전 줄 상자 안에서 0HU로 되감긴다. 같은 물리 경계를 가리키는
+        // 경우에만 저장 줄의 소유권을 옮긴다. 편집으로 무효가 된 줄은 쓰지 않는다.
+        if cut < end && !cell.paragraphs.iter().all(crate::renderer::para_has_no_stored_line_segs) {
+            let previous = &units[cut - 1];
+            let next = &units[cut];
+            let stored = |u: &super::CellUnit, line: usize| {
+                let p = cell.paragraphs.get(u.para_idx)?;
+                if u.reflowed_line_slot || p.stored_text_partition_is_dirty() || p.cell_format_vpos_dirty {
+                    return None;
+                }
+                p.line_segs.get(line).filter(|s| {
+                    s.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && s.line_height > 0
+                })
+            };
+            let a = stored(previous, previous.vis_end.checked_sub(1)?)?;
+            let b = stored(next, next.vis_start)?;
+            if b.vertical_pos != 0 || a.vertical_pos.saturating_add(a.line_height) <= b.vertical_pos {
+                return None;
+            }
+        }
+        Some(cut)
+    }
+
+    /// [hwpx-cowork] 2026-12-01 (mwoa36 표 419): 이 조각의 끝 행에서 끝나는 병합 칸(행 걸침 칸)이 이 조각에서 자기 유닛을 다 담지 못했는가.
+    ///
+    ///
+    /// 닫아 다음 조각이 그 행(병합 칸의 마지막 행)에서 다시 시작한다. 끝 행 자신의 일반 칸이 모두 끝났어도 같다.
+    /// 한/글 2022 실측(사용자 문서 사본 mwoa36 구역 2 표 419, 행 64–67 의 rowSpan 4 칸에 16줄): 셋째 조각 행 67 = 6576,
+    /// 넷째 조각 행 67 = 6612(남은 6줄) 뒤 행 68. 엔진은 행 67 의 일반 칸(빈 칸 둘)만 보고 '내용을 다 담은 컷'으로 닫아 남은 6줄을 버렸다.
+    pub(crate) fn ending_span_leaves_units(
+        &self,
+        table: &crate::model::table::Table,
+        end_row: usize,
+        accepted: &[crate::renderer::pagination::StraddleCellCarry],
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    ) -> bool {
+        accepted.iter().any(|carry| {
+            let Some(cell) = table.cells.get(carry.cell_index) else {
+                return false;
+            };
+            cell.row_span > 1
+                && usize::from(cell.row) + usize::from(cell.row_span) == end_row
+                && carry
+                    .fragment_cut
+                    .is_some_and(|(_, end)| end < self.cell_units(cell, table, styles).len())
+        })
+    }
+
     /// 내용이 끝난 종료 병합 칸의 미소비 최소 공간만 보존한다.
     /// 남은 글줄은 기존 유닛 원장과 이어받기 요구가 소유한다. 저장 줄 칸도 같다 —
     /// 한/글 2020 1342000 61·62쪽 첫 빈 띠(51.6·84.1px)는 일반 행 꼬리가 아니라 그 행에서
@@ -92,15 +227,45 @@ impl super::LayoutEngine {
     }
 
     /// 셀 단위로 나누는 표의 쪽 끝 행을 이 쪽에 둘 수 있는가 — 선언 높이가 아니라 행 내용
-    /// (글줄과 칸 안 여백)이 남은 공간보다 **작아야** 한다. 비교는 HU 격자에서 한다.
+    /// (글줄과 칸 안 여백)이 남은 공간에 드는가. 비교는 HU 격자에서 한다(`cell_lines_fit_hu`).
     ///
-    /// 한/글 2020 Print 합성(`samples/issue8464/gen_row_content_fit.py`, 12pt 한 줄 행,
-    /// 내용 1200 + 칸 여백 141×2 = 1482HU): 남은 공간이 내용보다 2·4·6·8·12HU 크면 행을
-    /// 이 쪽에 두고, 같거나(0HU) 작으면 다음 쪽으로 넘긴다. 10pt(1282HU)도 같은 경계다.
-    /// 선언 높이·줄간격·저장 줄 유무(한/글이 HWP 로 다시 저장한 입력)와 무관했다.
+    ///
+    /// 칸 안 줄의 한도 L = A − 위아래 안 여백, 줄 끝 y ≤ L 이면
+    /// 든다. 곧 내용 + 안 여백 ≤ A 이고 **같으면 든다**. 한/글 2022 실측: tables18(첫 조각 3행·60행 표),
+    /// tables20(이어지는 조각·칸 간격 250·어울림 표·문단 둘 칸·표 첫 행) 모두 A = K 수용, A = K − 1 이월.
+    /// 예전의 '엄격하게 작아야'(#8464 한/글 2020 Print 합성 — 남은 공간이 2·4·6·8·12HU 크면 수용, 0HU 이월)는
+    /// 그 합성 문서가 적은 이론 예산이 실제 수용 높이보다 1HU 컸던 탓이다(d14·d15·d16 의 실제 A =
+    /// 1483·1482·1481, d15 동률 수용).
     pub(crate) fn row_content_fits_page_rest(&self, content: f64, rest: f64) -> bool {
-        crate::renderer::px_to_hwpunit(content, self.dpi)
-            < crate::renderer::px_to_hwpunit(rest, self.dpi)
+        cell_lines_fit_hu(content, rest, self.dpi)
+    }
+
+    /// [hwpx-cowork] 2026-11-25 R4B1b: 행에서 시작하는 칸(병합 칸 포함)마다 첫 줄 + 위아래 안 여백 중 가장 큰 값 — 행의 첫 줄이
+    ///
+    /// 들 자리를 정하는 최댓값이다(쪽 중간에서 시작하는 표의 첫 행 — 조각의 첫 행이 들지 않으면 표 통째로 다음 쪽). 세로쓰기 칸은 이 셈에서 뺀다.
+    pub(crate) fn row_first_lines_need(
+        &self,
+        table: &crate::model::table::Table,
+        row: usize,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    ) -> f64 {
+        table
+            .cells
+            .iter()
+            .filter(|cell| usize::from(cell.row) == row && cell.text_direction == 0)
+            .filter(|cell| !self.cell_units(cell, table, styles).is_empty())
+            .map(|cell| self.cell_cut_visible_height(cell, table, styles, 0, 1))
+            .fold(0.0, f64::max)
+    }
+
+    /// [hwpx-cowork] 2026-11-25 R4B1: 칸 내용 유닛 수 — 쪽 나눔 행 스캔이 칸 판단의 진행 여부를 본다.
+    pub(crate) fn cell_unit_count(
+        &self,
+        cell: &crate::model::table::Cell,
+        table: &crate::model::table::Table,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    ) -> usize {
+        self.cell_units(cell, table, styles).len()
     }
 
     /// 현재 행을 넘어 계속되는 병합 칸의 독립적인 빈 최소 공간.
@@ -111,7 +276,8 @@ impl super::LayoutEngine {
         row: usize,
         styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     ) -> bool {
-        table.cells.iter().any(|cell| {
+        // [hwpx-cowork] 다음 행까지 계속되는 칸은 세로 병합 칸뿐이다. 이미 열린 표 행 색인을 함께 쓴다.
+        self.spanning_cells(table).any(|cell| {
             if usize::from(cell.row) > row
                 || usize::from(cell.row) + usize::from(cell.row_span) <= row + 1
                 || cell.height >= 0x8000_0000
@@ -317,9 +483,12 @@ impl super::LayoutEngine {
     pub(crate) fn cell_has_plain_reflow_line_paragraphs(
         cell: &crate::model::table::Cell,
         table_reflowed: bool,
+        fixed_child_para: Option<usize>,
     ) -> bool {
-        cell.paragraphs.iter().all(|paragraph| {
-            paragraph_has_plain_line_flow(paragraph)
+        cell.paragraphs.iter().enumerate().all(|(pi, paragraph)| {
+            // [hwpx-cowork] X2 flow0: 본문 소유 개체는 칸의 글줄 판정에서 제외한다.
+            // [hwpx-cowork] n29 병합: R8C-17 칸 안쪽 폭 판정과 함께.
+            (fixed_child_para == Some(pi) || paragraph_has_plain_line_flow_in_cell(paragraph, cell))
                 && (table_reflowed || crate::renderer::para_has_no_stored_line_segs(paragraph))
         })
     }
@@ -397,7 +566,17 @@ impl super::CellUnit {
 /// 표 기본 칸 여백 141·400, 칸 글자 10·16pt, 병합 칸·저장 줄 유무와 무관했다 — 칸의 줄 높이가
 /// 기준이 아니다. 한/글 2020 #7642 stage3197 의 13.33px 흡수 · 21.33px 이월과도 맞는다.
 /// 1282HU 는 기본 10pt 줄(1000)과 기본 칸 위아래 여백(141×2)의 합이다.
-pub(crate) const COMPLETE_ROW_BLANK_TAIL_ABSORB_HU: i32 = 1282;
+/// [hwpx-cowork] 2026-11-27 : 규칙 — 빈 꼬리 이월 문턱(1,283 이상이면 이월) 한 값에서.
+pub(crate) const COMPLETE_ROW_BLANK_TAIL_ABSORB_HU: i32 =
+    crate::renderer::typeset::table_piece::HANGUL_BLANK_TAIL_CARRY_HU - 1;
+
+/// [hwpx-cowork] 2026-11-25 R4B1b: 칸 줄(내용 + 위아래 안 여백 `need`)이 남은 높이 `available` 에 드는가 — 칸 줄 수용 한도
+/// 의 닫힌 상한(같으면 든다)을 HU 정수로 비교한다. 줄 높이·안 여백은 HU 정수의 합이라 가까운 정수로, 남은 높이는 내림한다.
+/// [hwpx-cowork] 2026-11-27 : 규칙 — 칸 줄 수용 한 곳(`typeset::table_piece::cell_line_fits_hu`).
+#[inline]
+pub(crate) fn cell_lines_fit_hu(need: f64, available: f64, dpi: f64) -> bool {
+    crate::renderer::typeset::table_piece::cell_line_fits_hu(need, available, dpi)
+}
 
 fn complete_row_blank_tail_is_absorbed(tail: f64, dpi: f64) -> bool {
     tail <= super::hwpunit_to_px(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU, dpi)
@@ -429,6 +608,41 @@ pub(super) fn paragraph_has_plain_flow(paragraph: &Paragraph) -> bool {
 /// (글자처럼 취급 아님) 그림·도형·수식 앵커도 허용한다. 그 개체의 흐름 점유는 문단이 아니라 따로 표시된
 /// 칸 유닛(`top_and_bottom_flow`·`non_inline_control_range`)이 소유하므로, 유닛 분류와 함께 쓸 때만 쓴다.
 /// 표(중첩)·글자처럼 취급 개체는 글줄 상자를 바꾸므로 종전처럼 일반이 아니다.
+/// [hwpx-cowork] 2026-11-27 R8C-17: `paragraph_has_plain_line_flow` 에 더해 나뉜 칸에서 흐름 몫이 없는 옆 자리 남는 어울림 표
+/// (`split_cell_nested_table_is_flowless_in` — 칸 안 폭으로 판정, 글 뒤·앞·쪽/종이 기준 표처럼 원래 흐름 몫 없는 표 포함)도
+/// 글줄을 일반 글줄로 둔다. 그 표는 칸 유닛을 만들지 않으므로
+/// 쪽 끝 글줄의 뒤 줄간격 회수·비끝 조각 상자(본문 끝 − 100HU)·행 선언 잔여 이어받기가 글 앞/뒤 표 칸과 같아야 한다.
+/// 한/글 2022 (regression-20261103 A-277412be06ee): 첫 조각 61701(= 본문 끝 − 101), 둘째 28299 = 선언 90000 − 61701,
+/// 쪽 끝 줄 59400 이 앞 쪽 — 종전 엔진 첫 조각 61802·한 줄 다음 쪽·둘째 27405.
+pub(super) fn paragraph_has_plain_line_flow_in_cell(
+    paragraph: &Paragraph,
+    cell: &crate::model::table::Cell,
+) -> bool {
+    use crate::model::control::Control;
+    let inner = i64::from(cell.width)
+        - i64::from(cell.padding.left)
+        - i64::from(cell.padding.right);
+    paragraph.controls.iter().all(|control| match control {
+        Control::Table(table) => {
+            crate::renderer::layout::LayoutEngine::split_cell_nested_table_is_flowless_in(table, inner)
+        }
+        _ => true,
+    }) && {
+        // 표 밖의 조판 부호는 종전 판정 그대로.
+        let mut probe = paragraph_has_plain_line_flow(paragraph);
+        if !probe {
+            probe = paragraph.controls.iter().all(|control| match control {
+                Control::Table(table) => crate::renderer::layout::LayoutEngine::split_cell_nested_table_is_flowless_in(table, inner),
+                Control::Picture(picture) => !picture.common.treat_as_char,
+                Control::Shape(shape) => !shape.common().treat_as_char,
+                Control::Equation(equation) => !equation.common.treat_as_char,
+                other => paragraph_has_plain_flow_control(other),
+            });
+        }
+        probe
+    }
+}
+
 pub(super) fn paragraph_has_plain_line_flow(paragraph: &Paragraph) -> bool {
     use crate::model::control::Control;
     paragraph.controls.iter().all(|control| {

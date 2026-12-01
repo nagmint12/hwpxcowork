@@ -108,10 +108,37 @@ test('휴대폰 복사 실습은 도구 막대 안내 후 직접 실습과 붙�
   const steps = buildTutorialSteps('clipboard', { ...environment(), touch: true });
   assert.equal(steps[1].title, '편집 도구 막대 켜기');
   const select = steps.find(s => s.title === '복사할 내용을 직접 선택하기');
-  assert.equal(select.action, undefined);
+  // 2026-11-24: 원클릭 유도 보조([예시 영역 바로 선택하기])는 선택만 돕고 자동 복사하지 않는다.
+  assert.equal(select.action?.label, '예시 영역 바로 선택하기');
   assert.equal(select.next, '붙여넣기 흐름 보기');
   assert.equal(steps[steps.findIndex(s => s.title === select.nextTo)].scene, 'hangul-paste');
   assert.ok(!buildTutorialSteps('clipboard', environment()).some(s => s.title === '편집 도구 막대 켜기'), 'PC 는 그대로');
+});
+
+test('복사 단계는 숨겨진 도구 막대 대신 현재 열 수 있는 메뉴를 가리킨다', () => {
+  const env = environment();
+  const docMenu = { id: 'document-menu' };
+  const editMenu = { id: 'edit-menu', getBoundingClientRect: () => ({ width: 40 }) };
+  const copyItem = { id: 'copy-menu-item', getBoundingClientRect: () => ({ width: 80 }) };
+  let showEdit = false;
+  let showCopy = false;
+  env.q = selector => selector === '[data-testid="bar-more-toggle"]' ? docMenu : null;
+  env.fdoc = () => ({
+    querySelectorAll: () => [],
+    querySelector: selector => {
+      if (showEdit && selector.includes('menu.edit')) return editMenu;
+      if (showCopy && selector.includes('edit:copy')) return copyItem;
+      return null;
+    },
+  });
+  env.s.selection = { collapsed: false, text: '영역 시작 ... 영역 끝' };
+  const copy = buildTutorialSteps('clipboard', env).find(s => s.title === '선택한 내용을 실제로 복사하기');
+  assert.equal(copy.reveal(), docMenu);
+  assert.match(copy.text(), /Ctrl\+C.*도구 막대/);
+  showEdit = true;
+  assert.equal(copy.reveal(), editMenu);
+  showCopy = true;
+  assert.equal(copy.reveal(), copyItem);
 });
 
 test('AI 검토는 직접 반영·거절·되돌린 결과를 따라 진행한다', async () => {
@@ -139,7 +166,8 @@ test('실제 AI 요청은 예시 본문 일부를 직접 골라도 진행하며 
   env.selectFor = async phrase => { chosen = phrase; return { ref: 's1/p10', text: phrase, start: 11, end: 11 + phrase.length }; };
   env.d.openComposer = (target, kind, options) => { opened = { target, kind, options }; };
   const step = buildTutorialSteps('ai-requests', env).find(s => s.title === '글을 골라 요청 준비하기');
-  assert.equal(step.action, undefined); assert.equal(chosen, undefined); assert.equal(opened, undefined);
+  // 2026-11-24: 원클릭 유도 보조([예시 문단 바로 선택하기])는 명시적 클릭 때만 선택하고 창을 자동 열지 않는다.
+  assert.equal(step.action?.label, '예시 문단 바로 선택하기'); assert.equal(chosen, undefined); assert.equal(opened, undefined);
   env.s.composer = { kind: 'instruct', target: { ref: 's1/p2/n1', text } }; assert.equal(step.until(), false);
   env.s.composer.target = { ref: 's1/p10', text: text.slice(0, 10) }; assert.equal(step.until(), true);
 });

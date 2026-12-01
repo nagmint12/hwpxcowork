@@ -134,6 +134,7 @@ fn parse_field_control(ctrl_id: u32, ctrl_data: &[u8]) -> Control {
     }
 
     Control::Field(Field {
+        layout_crossref_display: None,
         field_type,
         command,
         properties,

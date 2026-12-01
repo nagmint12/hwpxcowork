@@ -200,12 +200,16 @@ export const editWorkspaceMethods = {
       if (w?.stage !== 'ready') throw error('EDIT_INCOMPLETE', '내용과 형식 두 단계를 모두 끝낸 뒤 제안으로 저장하세요');
       if (documentEditHash(doc) !== w.baseHash) throw error('EDIT_SOURCE_CHANGED', '원문이 바뀌어 제안으로 저장하지 않았습니다. 사본은 보존했습니다');
       if (stage_usage) w.runnerStages = structuredClone(stage_usage);
+      const targets = [...new Set(w.operations.flatMap(o => {
+        const a = o?.args || {};
+        return [a.ref, a.after_ref, a.table, ...(Array.isArray(a.refs) ? a.refs.slice(0, 4) : [])].filter(x => typeof x === 'string' && x);
+      }))].slice(0, 12);
       const p = this._proposeCore(this._ctx(id, doc, meta, this.authorName(user, agent)), { type: 'edit_batch', rid: r.rid, memo: false,
         [EDIT_BATCH_SOURCE]: true,
-        ref: r.target.ref, reason: w.stages.map(s => s.summary || s.noChangesReason).filter(Boolean).join('\n'),
+        ref: r.target.ref || targets[0] || 's0/p0', reason: w.stages.map(s => s.summary || s.noChangesReason).filter(Boolean).join('\n'),
         batchSnapshot: { baseHash: w.baseHash, bodyHash: contentEditHash(this._editWorkspaceDoc(id, r)), operations: w.operations },
         batch: { attempt: w.attempt, revision: w.revision, contentOperations: w.operations.filter(o => o.stage === 'content').length, formatOperations: w.operations.filter(o => o.stage === 'format').length,
-          features: [...new Set(w.operations.map(o => o.op))] } }, this.authorName(user, agent));
+          features: [...new Set(w.operations.map(o => o.op))], ...(targets.length ? { targets } : {}) } }, this.authorName(user, agent));
       w.proposalId = p.pid; w.stage = 'published'; this.store.saveMeta(meta);
       this.hub.broadcast(id, { type: 'proposal', action: 'created', pid: p.pid, rid: r.rid, by: p.by, version: meta.version });
       return { pid: p.pid, status: p.status, stage: w.stage, batch: p.batch, originalChanged: false };

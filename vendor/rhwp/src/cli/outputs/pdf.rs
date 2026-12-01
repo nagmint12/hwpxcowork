@@ -31,7 +31,7 @@ struct PdfExportArgs<'a> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_export_pdf_args<'a>(args: &'a [String]) -> Result<PdfExportArgs<'a>, i32> {
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일.
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일.
     let mut file_path: Option<&str> = None;
     let mut output_file = String::new();
     let mut target_page: Option<u32> = None;

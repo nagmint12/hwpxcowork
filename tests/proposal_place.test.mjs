@@ -12,6 +12,18 @@ import { Store } from '../server/store.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { fixture } from './helpers/server.mjs';
 
+test('새 차례는 기준 문단 뒤에 생기고 갱신한 차례는 실제 필드의 처음과 끝까지 가리킨다', () => {
+  const p = { type:'toc', status:'pending', ref:'s1/p4', toc:{ create:true } };
+  assert.equal(proposalPlace(p).after, true);
+  const old = { ...p, status:'applied', appliedVersion:20, tocResult:{ created:true, paragraphs:3 } };
+  assert.deepEqual(proposalPlace(old,20), {ref:'s1/p5',endRef:'s1/p7',after:false,gone:false,count:3});
+  assert.equal(proposalPlace(old,21).endRef,null);
+  const applied = { ...old, tocResult:{ paragraphs:3, startRef:'s1/p8',endRef:'s1/p10' } };
+  assert.deepEqual(proposalPlace(applied,22), {ref:'s1/p8',endRef:'s1/p10',after:false,gone:false,count:3});
+  applied.tocResult.startRef = null;
+  assert.equal(proposalPlace(applied).gone,true);
+});
+
 test('넣기 제안: 대기 중이면 그 뒤에 넣을 문단, 반영하면 넣은 문단(여러 문단이면 끝 문단까지), 지워졌으면 자리 없음', () => {
   assert.deepEqual(proposalPlace({ type: 'insert', status: 'pending', ref: 's0/p655', afterRef: 's0/p655' }), { ref: 's0/p655', endRef: null, after: true, gone: false, count: 1 });
   // 차례로 쌓아 넣은 서른한 번째: 기준(ref)은 처음 그대로, 실제 자리는 insertedRef

@@ -14,6 +14,7 @@ import { createPersonalAi } from '../server/personal-ai.js';
 import { createTutorial } from '../server/tutorial.js';
 import { EXAMPLE_AGENT, loadSourceAnswers, whenMatches, resolveAnchors } from '../server/tutorial-advanced.js';
 import { HwpxDoc } from '../engine/doc.js';
+import { tocRegions } from '../engine/toc.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPORT = path.join(ROOT, 'tutorial', '결과보고서.hwpx');
@@ -120,6 +121,9 @@ test('결과보고서 연습: 글 고치기·메모 답글·차례 새로 고침
   const p3 = s.service._meta(id).proposals.filter((p) => p.rid === r3.rid);
   assert.ok(p3.length >= 1 && p3.every((p) => p.type === 'toc'), JSON.stringify(p3.map((p) => [p.type, p.status])));
   assert.ok(p3.every((p) => p.status === 'applied'), '차례는 바로 적용된다');
+  const field = tocRegions(await s.store.doc(id)).find(r => r.fieldId === p3[0].toc.fieldId);
+  assert.deepEqual([p3[0].tocResult.startRef, p3[0].tocResult.endRef], [field.startRef, field.endRef]);
+  assert.notEqual(field.startRef, field.endRef, '제목 한 문단을 넘어 항목과 쪽 번호까지 포함한다');
   const after = (await s.store.doc(id)).paragraphs({ view: 'final' }).map((p) => p.text);
   assert.notDeepEqual(after, before, '차례 문단이 바뀐다');
   assert.ok(after.some((x) => /영역별 만족도/.test(x) && /\d\s*$/.test(x)), `표 차례 항목과 쪽 번호: ${after.filter((x) => /만족도/.test(x)).join(' | ')}`);

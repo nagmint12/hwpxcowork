@@ -38,20 +38,21 @@ const TreeNode = {
 
 export const LibraryTree = {
   components: { TreeNode },
-  props: { lib: Object, cur: Object, me: Object, driveActive: Boolean },
-  emits: ['go', 'drive'],
+  props: { lib: Object, cur: Object, me: Object, section: String },
+  emits: ['go', 'drive', 'ai'],
   template: `<nav class="libtree" aria-label="문서함">
     <section v-for="r in roots" :key="r.key" class="lt-sec">
       <div class="lt-row lt-root" :class="{ on: isCur(r.loc) }" :data-root="r.key" @click="go(r.loc)" :title="r.title">
         <span class="lt-ic" v-html="ICON[r.icon]"></span><span class="lt-name">{{ r.label }}</span><span class="lt-count muted" v-if="r.count">{{ r.count }}</span></div>
-      <ul><TreeNode v-for="f in r.folders" :key="f.id" :lib="lib" :folder="f" :cur="cur" :active="!driveActive" :open="open" :depth="1" @go="go" @toggle="toggle"/></ul>
+      <ul><TreeNode v-for="f in r.folders" :key="f.id" :lib="lib" :folder="f" :cur="cur" :active="section === 'library'" :open="open" :depth="1" @go="go" @toggle="toggle"/></ul>
     </section>
-    <section v-if="!me.browserPersonal" class="lt-sec" data-testid="lib-drive"><button class="lt-row lt-root lt-drive" :class="{on:driveActive}" :aria-current="driveActive?'page':undefined" @click="$emit('drive')" title="두레이 드라이브 탐색"><span class="lt-ic" v-html="ICON.folder"></span><span class="lt-name">드라이브</span></button></section>
+    <section v-if="!me.browserPersonal" class="lt-sec" data-testid="lib-drive"><button class="lt-row lt-root lt-drive" :class="{on: section === 'drive'}" :aria-current="section === 'drive' ? 'page' : undefined" @click="$emit('drive')" title="Google Drive 또는 두레이 드라이브 열기"><span class="lt-ic" aria-hidden="true" v-html="ICON.folder"></span><span class="lt-name">드라이브</span></button></section>
+    <section v-if="!me.browserPersonal" class="lt-sec"><button class="lt-row lt-root" :class="{on: section === 'ai'}" :aria-current="section === 'ai' ? 'page' : undefined" data-testid="lib-ai-settings" @click="$emit('ai')"><span class="lt-ic" aria-hidden="true" v-html="ICON.suggest"></span><span class="lt-name">AI 설정</span></button></section>
     <section class="lt-sec" v-if="shared.length" data-testid="lib-shared">
       <div class="lt-head muted">{{ me.role === 'admin' ? '다른 사람 문서함' : '공유받은 문서함' }}</div>
       <template v-for="r in shared" :key="r.key">
         <div class="lt-row" :class="{ on: isCur(r.loc) }" :style="{ paddingLeft: '4px' }" @click="go(r.loc)" :title="r.label + '의 개인 문서함'"><span class="lt-tog sp"></span><span class="lt-ic" v-html="ICON.people"></span><span class="lt-name">{{ r.label }}</span></div>
-        <ul><TreeNode v-for="f in r.folders" :key="f.id" :lib="lib" :folder="f" :cur="cur" :active="!driveActive" :open="open" :depth="1" @go="go" @toggle="toggle"/></ul>
+        <ul><TreeNode v-for="f in r.folders" :key="f.id" :lib="lib" :folder="f" :cur="cur" :active="section === 'library'" :open="open" :depth="1" @go="go" @toggle="toggle"/></ul>
       </template>
     </section>
   </nav>`,
@@ -63,7 +64,7 @@ export const LibraryTree = {
       { key: 'private', loc: mine.value, label: '개인 문서함', icon: 'lock', title: '나만 보는 문서함 — 폴더·문서를 골라 공유', folders: foldersAt(props.lib, mine.value), count: docsAt(props.lib, mine.value).length },
     ]);
     const shared = computed(() => sharedOwners(props.lib, props.me).map((o) => { const loc = { space: 'private', owner: o, folderId: null }; return { key: `p:${o}`, label: o, loc, folders: foldersAt(props.lib, loc) }; }));
-    const isCur = (loc) => !props.driveActive && sameLoc(props.cur, loc);
+    const isCur = (loc) => props.section === 'library' && sameLoc(props.cur, loc);
     function toggle(id) { if (open.has(id)) open.delete(id); else open.add(id); writeOpen(open); }
     // 고른 폴더의 위는 펴 둔다(목록에서 폴더를 눌러 들어갔을 때도 나무에서 보이게)
     function go(loc) {

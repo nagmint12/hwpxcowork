@@ -362,6 +362,8 @@ export class CanvasKitGlyphRunFontCache {
     try {
       font = new this.canvasKit.Font(typeface, instance.sizePx);
       if (!font) return null;
+      // [hwpx-cowork] 2026-11-24 바탕·굴림 등 내장 1-bit 비트맵(EBLC) 대신 벡터 외곽선을 일관 사용한다.
+      font.setEmbeddedBitmaps?.(false);
       font.setSubpixel(true);
       font.setEmbolden(instance.syntheticBold === true);
       font.setSkewX(instance.syntheticItalic === true ? BODY_SYNTHETIC_ITALIC_SKEW_X : 0);

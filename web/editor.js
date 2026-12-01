@@ -42,12 +42,13 @@
 //  맞추기(live·follow): 남의 고침(WS doc changed — 내 밀어 넣기는 seq 로 가린다)이나 섞인 밀어 넣기 뒤 '맞춤 대기' → 치는 중이면 기다린다(쉼 700ms,
 //  8초가 넘으면 다음 쉼 400ms) → ① 저장 안 된 내 편집 먼저 밀어 넣기 ② 지금 기준 문단(같은 판 읽기)으로 setBase ③ 플러그인 syncToBase(바뀐 문단만 —
 //  캐럿·스크롤 그대로, 되돌리기 기록 비움 = Ctrl+Z 는 그 뒤에 친 내 글만) ④ markClean ⑤ 남이 바꾼 자리를 그 사람 색으로 잠깐 밑줄(flash).
-//  맞추지 못하면(STRUCTURE·ERROR·UNSUPPORTED, BUSY 가 되풀이됨) 조용히 다시 열기(스크롤·캐럿 되살림 — 플러그인 선택 자리를 새 기준으로 옮겨).
+//  맞추지 못하면(ERROR·UNSUPPORTED, BUSY 가 되풀이됨) 조용히 다시 열기(스크롤·캐럿 되살림 — 플러그인 선택 자리를 새 기준으로 옮겨).
 //  '조용한 잠금'은 iframe inert 를 쓰지 않는다(inert 는 편집기 포커스를 빼 맞춘 뒤 이어 친 글이 편집기로 가지 않는다) — 대신 맞추기 직전(같은 작업 안)에
 //  판(changeSeq)을 견줘 그새 친 글이 있으면 맞추지 않고 다음 쉼에 다시(먼저 밀어 넣기). syncToBase 는 플러그인 안에서 한 번에 끝나 키 입력이 끼지 않는다.
 //  문서 설정이 바뀌면(WS doc settings → s.settings·s.canEdit) 저장 안 된 것을 지금 방식으로 먼저 보내고(못 보내면 새 방식으로 옮겨 넣고) 새 방식으로 다시 연다.
 import { reactive, watch, toRaw } from '/vendor/vue.esm-browser.prod.js';
 import { createStudio } from '/vendor/rhwp-editor/index.js';
+import { manualZoom, restoreManualZoom } from './motion-themes/editor-viewport.js';
 import { state, api, toast, cpLen, cpSlice, josa, docWorkEnv, autoSendLabel } from './util.js';
 import { submitDeparture } from './departure-transport.js';
 import { buildAnnotations } from './annotations.js';
@@ -71,8 +72,13 @@ const SYNC_LATE_IDLE_MS = 400;   // 그때는 이만큼만 쉬어도
 const SYNC_RETRY_MS = 150;   // 밀어 넣기·열기 중이면 이만큼 뒤 다시 본다
 const SYNC_BUSY_MS = 300;    // 플러그인이 BUSY(한글 조합·머리말 편집 중)면 이만큼 뒤 다시
 const SYNC_BUSY_MAX = 10;    // BUSY 가 이만큼 되풀이되면 다시 열기로
+// (2026-11-27) 실시간 저장 켬/끔 기억: 이 사람·이 문서마다 이 브라우저에(기본 켜짐 = 값 없음). 저장소를 못 쓰면 켜짐으로
+const LIVE_PAUSE_KEY = (me, id) => `hwpx.livePause:${encodeURIComponent(me || '')}:${encodeURIComponent(id || '')}`;
+export function readLivePause(me, id) { try { return localStorage.getItem(LIVE_PAUSE_KEY(me, id)) === '1'; } catch { return false; } }
+export function writeLivePause(me, id, paused) {
+  try { if (paused) localStorage.setItem(LIVE_PAUSE_KEY(me, id), '1'); else localStorage.removeItem(LIVE_PAUSE_KEY(me, id)); } catch { /* 이 창에서만 */ }
+}
 const EVENTS = ['ready', 'selection', 'menu-action', 'annotation-click', 'annotation-hover', 'anchors', 'edited', 'draft', 'editing', 'key'];
-const DOCUMENT_INPUT = 'textarea[aria-label="문서 편집 입력"], [contenteditable="true"][aria-label="문서 편집 입력"]';
 
 /** 이 동작의 WS cr 알림은 서버 내 수정본(작성자 = 나)의 글·상태를 바꾼다 → 이 창이 아는 것과 같은지 확인한다 */
 const MINE_ACTIONS = new Set(['draft', 'deleted', 'rebased', 'reopened', 'closed', 'merged']);
@@ -339,9 +345,13 @@ export function buildBaseMap(ePars, cPars) {
   };
 }
 
-/** 인증 머리글을 붙여 파일 바이트와 머리글을 받는다(실패하면 서버 오류 글로 던진다) */
-async function fetchBytes(path) {
-  const r = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` }, cache: 'no-store' });
+/**
+ * 인증 머리글을 붙여 파일 바이트와 머리글을 받는다(실패하면 서버 오류 글로 던진다).
+ * revalidate: 브라우저가 가진 사본을 서버에 물어(ETag) 그대로면 다시 받지 않는다 — 기록 번호가 곧 내용인 작업본(/file?kind=working)에만 쓴다
+ * (2026-11-24: 같은 문서를 다시 열 때마다 수 MB 를 다시 받았다). 그 밖(내 수정본 등)은 늘 새로 받는다(no-store)
+ */
+async function fetchBytes(path, { revalidate = false } = {}) {
+  const r = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` }, cache: revalidate ? 'no-cache' : 'no-store' });
   if (!r.ok) {
     let data = null; try { data = await r.json(); } catch { /* 본문 없음 */ }
     throw Object.assign(new Error(data?.message || `HTTP ${r.status}`), { status: r.status, code: data?.error, data });
@@ -353,11 +363,12 @@ async function fetchBytes(path) {
  * @param el 편집기를 넣을 요소(iframe 이 100% 로 들어간다)
  * @param d 문서 store(web/store.js) — d.editor 에 손잡이를 단다
  */
-export function mountEditor(el, d, { foreground = true } = {}) {
+export function mountEditor(el, d) {
   const s = d.s;
   let studio = null; let cw = null; let iframe = null; let destroyed = false;
   const offs = []; const stops = [];
   let loadGen = 0;
+  let prefetched = null;   // 편집기가 뜨는 동안 미리 받아 둔 읽기(start → 첫 openBody 가 한 번 쓴다)
   // 진행 중인 저절로 다시 열기의 loadGen(없으면 0). 그동안 기준이 또 바뀌어도 새로 열지 않는다 — 여는 쪽이 끝에서
   // onBaseMaybeChanged 로 다시 본다. (2026-11-04) 없을 때는 다시 열기가 applyInfo 로 s.info 를 갈아 감시를 깨우고,
   // 감시가 새 열기를 불러 앞 열기를 그만두게 하는 고리가 끝없이 돌았다(서식 커밋 뒤 20초에 약 2,000번, 매번 작업본 전체 받기).
@@ -408,6 +419,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     opens: 0,        // 편집기에 파일을 실은 횟수(시험 — 맞추기는 다시 열지 않는다)
     locked: '',      // 잠금 글(잠근 동안 셸이 편집기를 덮는다) — lock()
     focusRange: (p) => { const q = rangeToEd(p); return q ? call('focusRange', q, false) : Promise.resolve(false); },
+    /** [motion] 범위의 화면 사각형(iframe client 좌표 — web/motion-fx.js). 지금 기준 범위를 편집기 기준으로 옮겨 묻는다. 짝이 없으면 [] */
+    rangeRects: (p) => { const q = rangeToEd(p); return q ? call('rangeRects', q, []) : Promise.resolve([]); },
     setActive: (p) => call('setActive', p ? { kind: String(p.kind), id: String(p.id) } : null, undefined),
     applyText: (p) => { const q = applyToEd(p); return q ? call('applyText', q, { ok: false, reason: 'READONLY' }) : Promise.resolve({ ok: false, reason: 'NO_PARAGRAPH' }); },
     insertParagraphAfter: (p) => { const q = afterToEd(p); return q ? call('insertParagraphAfter', q, { ok: false, reason: 'READONLY' }) : Promise.resolve({ ok: false, reason: 'NO_PARAGRAPH' }); },
@@ -422,7 +435,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     syncDraft,
     anchorToPage,
     reload: (o) => open(o || {}),
-    saveNow, saveSoon, cancelSave, destroy, lock, carryOver, setForeground, focusDocumentInput,
+    saveNow, saveSoon, cancelSave, destroy, lock, carryOver,
+    setLivePaused,
     /** 시험·문제 찾기용: 지금 쓰는 기준 지도가 있는가(편집기 기준 ≠ 지금 기준) */
     mapping: () => !!edMap(),
     frame: () => iframe,
@@ -430,6 +444,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     setChrome: (v) => (studio?.chrome ? Promise.resolve(studio.chrome.set(v)).catch(() => null) : Promise.resolve(null)),
   });
   d.editor = h;
+  s.live.paused = readLivePause(d.me, s.id);
 
   // 첫 쪽은 보이되 전체 조판과 협업 기준 설정 전에는 편집/저장을 열지 않는다.
   const onProgressiveOpen = (event) => {
@@ -462,25 +477,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
 
   /** 잠금·입력 막기가 하나라도 있으면 iframe 을 inert 로(포커스가 안에 있으면 먼저 뺀다 — 키 입력이 편집기로 가지 않게) */
   function applyInert() {
-    const on = !foreground || locks + holds > 0 || (h.loading && h.previewReady);
+    const on = locks + holds > 0 || (h.loading && h.previewReady);
     try { if (iframe) { if (on && document.activeElement === iframe) iframe.blur(); iframe.inert = on; } } catch { /* iframe 없음 */ }
-  }
-  function setForeground(value) {
-    foreground = value;
-    applyInert();
-    if (!foreground) { editPending = null; flushEditing(); }
-  }
-  function focusDocumentInput() {
-    if (destroyed || !foreground || !h.ready || h.loading || h.locked || !iframe || iframe.inert) return false;
-    try {
-      const doc = iframe.contentDocument;
-      if (!doc || doc.querySelector('dialog[open], .modal-overlay, [aria-modal="true"]')) return false;
-      const input = doc.querySelector(DOCUMENT_INPUT);
-      if (!input) return false;
-      // 기존 캐럿과 선택을 그대로 두고 실제 키 입력만 Studio로 돌려보낸다.
-      input.focus({ preventScroll: true });
-      return doc.activeElement === input && document.activeElement === iframe;
-    } catch { return false; }
   }
   /**
    * 편집기 잠그기 → 푸는 함수(여러 번 불러도 한 번만 푼다). 잠근 동안 iframe 은 inert(입력·포커스·우클릭 없음)이고
@@ -601,7 +599,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   /**
    * v0.4(V4 §2.5): 편집기 글을 setBase 로 준 기준 글로 맞춘다(플러그인 syncToBase — 다시 열지 않음, 캐럿·스크롤 그대로, 되돌리기 기록 비움,
    * 'edited' 없음·끝나면 깨끗함). → { ok, changed, inserted, deleted, reason?, message? } — changed·inserted 는 지금 기준 ref(편집기 기준 =
-   * 지금 기준이면 그대로, 아니면 기준 지도로 옮기고 짝이 없으면 뺀다), deleted 는 지운 편집기 문단 수. reason: STRUCTURE(다시 열어 맞출 것)·
+   * 지금 기준이면 그대로, 아니면 기준 지도로 옮기고 짝이 없으면 뺀다), deleted 는 지운 편집기 문단 수. reason:(다시 열어 맞출 것)·
    * BUSY(한글 조합·머리말 편집 중 — 잠시 뒤 다시)·READONLY(편집기 없음)·ERROR, 옛 편집기 빌드면 UNSUPPORTED
    */
   async function syncToBase() {
@@ -738,7 +736,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     let doc = null; try { doc = iframe?.contentDocument || null; } catch { doc = null; }
     const view = doc?.defaultView;
     if (!doc || !view?.matchMedia?.('(pointer: coarse)')?.matches) return;
-    const input = doc.querySelector(DOCUMENT_INPUT);
+    const input = doc.querySelector('textarea[aria-label="문서 편집 입력"], [contenteditable="true"][aria-label="문서 편집 입력"]');
     if (!input) return;
     // iOS(contentEditable div — 16px 라 확대는 없다)는 자리만, 나머지(textarea)는 글자도 크게. 캐럿을 아직 모르면 화면 가운데
     const big = input.tagName === 'TEXTAREA' ? { width: '1px', height: '1.2em', fontSize: '72px', lineHeight: '1.2', padding: '0', border: '0', opacity: '0', resize: 'none', overflow: 'hidden' } : {};
@@ -800,11 +798,13 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   async function start() {
     try {
       if (state.config?.studio?.mode === 'remote') { await startRemote(); return; }
-      studio = await createStudio(el, { studioUrl: `${location.origin}/studio/cowork-embed.html?chrome=embed`, plugins: ['cowork'], renderer: 'canvas2d', requestTimeoutMs: 120000 });
+      // 편집기(iframe·WASM)가 뜨는 동안 문서 파일·문단 목록을 미리 받는다(2026-11-24 — 예전에는 편집기가 다 뜬 뒤에야 받기 시작해
+      // 그만큼 늦게 열렸다). 실패는 첫 openBody 가 다시 읽으며 알린다
+      prefetched = readOnce(); prefetched.catch(() => {});
+      studio = await createStudio(el, { studioUrl: `${location.origin}/studio/?chrome=embed`, plugins: ['cowork'], renderer: 'canvas2d', requestTimeoutMs: 120000 });
       if (destroyed) { try { studio.destroy(); } catch { /* 이미 없음 */ } studio = null; return; }
       iframe = studio.element || el.querySelector('iframe');
       iframe?.setAttribute('title', '문서 편집기');
-      applyInert();
       cw = await waitCowork();
       if (!cw) throw new Error('편집기에 cowork 플러그인이 없습니다(npm run build:studio 로 다시 빌드하세요)');
       hookFrame();
@@ -827,7 +827,6 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     studio = await createStudio(el, { studioUrl: state.config.studioUrl, plugins: [], requestTimeoutMs: 120000 });
     if (destroyed) { try { studio.destroy(); } catch { /* 이미 없음 */ } studio = null; return; }
     iframe = studio.element || el.querySelector('iframe');
-    applyInert();
     const f = await fetchBytes(`${d.base}/file?kind=working`);
     await studio.loadFile(f.bytes, fileName(), { skipUnsavedGuard: true, suppressDialogs: true });
     h.baseVersion = Number(f.headers.get('X-Doc-Version')) || 0; h.source = 'working';
@@ -837,9 +836,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
 
   /** iframe 안 window.rhwpCowork(같은 출처) — 플러그인이 올라오면 바로 있다. 늦으면 잠깐 기다린다 */
   async function waitCowork() {
-    for (let i = 0; i < 100 && !destroyed; i++) {
+    for (let i = 0; i < 500 && !destroyed; i++) {
       try { const x = iframe?.contentWindow?.rhwpCowork; if (x) return x; } catch { return null; }
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 20));
     }
     return null;
   }
@@ -889,8 +888,76 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     s.readOnly = m === 'follow';
     s.live.on = m === 'live';
   }
+  /**
+   * 열기의 받기 한 번: 문서 정보 → (내 수정본 | 작업본 파일)과 문단 목록을 **함께** → 문서 정보(2026-11-24 — 예전에는 하나씩 차례로 받았다).
+   * 앞뒤 문서 정보의 기록 번호가 같으면 그 사이에 받은 파일·문단 목록은 그 기록의 것이다(openBody 가 견준다)
+   */
+  async function readOnce() {
+    const info1 = await api(d.base);
+    const v1 = Number(info1?.version) || 0;
+    const next = modeOfInfo(info1);
+    let mine = null; let bytes = null; let version = 0; let source = 'working'; let fileRev = null;
+    const fileJob = (async () => {
+      if (next === 'review') {
+        try { mine = await api(`${d.base}/drafts/mine`); } catch (e) { if (e.status && e.status !== 404) throw e; }
+        if (mine?.cr && mine.file) {
+          try {
+            const f = await fetchBytes(`${d.base}/drafts/mine/file`);
+            bytes = f.bytes; version = Number(f.headers.get('X-Base-Version')) || Number(mine.cr.baseVersion) || 0; source = 'draft';
+            fileRev = revOf({ rev: f.headers.get('X-Draft-Rev') });   // 이 바이트의 판(다음 PUT ?rev= 에)
+          } catch (e) { if (e.status !== 404) throw e; }
+        }
+      }
+      if (!bytes) {
+        const f = await fetchBytes(`${d.base}/file?kind=working`, { revalidate: true });
+        bytes = f.bytes; version = Number(f.headers.get('X-Doc-Version')) || 0; source = 'working';
+      }
+    })();
+    const [, paragraphs] = await Promise.all([fileJob, readParagraphsFor(v1)]);
+    const info2 = await api(d.base);
+    return { info1, v1, next, mine, bytes, version, source, fileRev, paragraphs, info2 };
+  }
+  /**
+   * 기록 v 의 문단 목록(최종 보기): 문서 화면(store)이 그 기록의 목록을 이미 가졌거나 지금 받고 있으면 그것을 쓴다 — 문서를 열 때 같은 목록
+   * (큰 문서는 수 MB)을 문서 화면과 편집기가 따로 두 번 받았다. 기록이 다르면(그사이 커밋) 예전처럼 직접 받는다
+   */
+  async function readParagraphsFor(v) {
+    if (v > 0 && Number(s.paraVersion) === v && Array.isArray(s.paragraphs)) return toRaw(s.paragraphs);
+    if (v > 0 && typeof d.readParagraphs === 'function') {
+      try {
+        const got = await d.readParagraphs();
+        if (got && Number(got.version) === v && Array.isArray(got.list)) return got.list;
+      } catch { /* 아래에서 직접 받는다(오류도 거기서 난다) */ }
+    }
+    return api(`${d.base}/paragraphs?view=final`);
+  }
+  /**
+   * 미리 받아 둔 읽기(start 의 prefetched)를 한 번만 쓴다 — 지금 문서 정보의 기록·방식(그리고 승인 방식이면 내 수정본의 판)이 받을 때와 같을 때만.
+   * 다르거나 미리 받기가 실패했으면 버리고 새로 읽는다
+   */
+  async function takeRead() {
+    const pre = prefetched; prefetched = null;
+    if (pre) {
+      let r = null; try { r = await pre; } catch { r = null; }
+      if (r) {
+        try {
+          const now = await api(d.base);
+          let same = (Number(now?.version) || 0) === (Number(r.info2?.version) || 0) && modeOfInfo(now) === r.next;
+          if (same && r.next === 'review') {
+            let mine2 = null; try { mine2 = await api(`${d.base}/drafts/mine`); } catch (e) { if (e.status && e.status !== 404) throw e; }
+            same = !!mine2?.cr === !!r.mine?.cr && String(revOf(mine2)) === String(revOf(r.mine));
+          }
+          if (same) return { ...r, info2: now };
+        } catch { /* 아래에서 새로 읽는다 */ }
+      }
+    }
+    return readOnce();
+  }
+
   async function openBody({ gen, quiet, auto, sync, live, seq0, keepScroll, hold }) {
     const scroll = keepScroll ? readScroll() : null;
+    const zoom = keepScroll && h.opens > 0 ? manualZoom(iframe) : null;
+    let fxOpen = false;   // [motion] 이 열기가 모션에 다시 열기를 알렸는가(끝도 꼭 알린다)
     previewOpenActive = false;
     h.previewReady = false; h.previewPages = 0; h.previewPageCount = null;
     if (!quiet) { h.loading = true; h.ready = false; }
@@ -901,26 +968,10 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       // v0.4: 방식(next)도 같은 문서 정보로 정한다 — 실시간·읽기 전용이면 내 수정본을 보지 않고 작업본을 연다
       let mine = null; let bytes = null; let version = 0; let source = 'working'; let paragraphs = []; let sigOk = false; let paraVersion = 0; let fileRev = null; let next = mode; let formatVersion = 0;
       for (let attempt = 0; attempt < 3; attempt++) {
-        const info1 = await api(d.base);
-        const v1 = Number(info1?.version) || 0;
-        next = modeOfInfo(info1);
-        mine = null; bytes = null; source = 'working'; fileRev = null;
-        if (next === 'review') {
-          try { mine = await api(`${d.base}/drafts/mine`); } catch (e) { if (e.status && e.status !== 404) throw e; }
-          if (mine?.cr && mine.file) {
-            try {
-              const f = await fetchBytes(`${d.base}/drafts/mine/file`);
-              bytes = f.bytes; version = Number(f.headers.get('X-Base-Version')) || Number(mine.cr.baseVersion) || 0; source = 'draft';
-              fileRev = revOf({ rev: f.headers.get('X-Draft-Rev') });   // 이 바이트의 판(다음 PUT ?rev= 에)
-            } catch (e) { if (e.status !== 404) throw e; }
-          }
-        }
-        if (!bytes) {
-          const f = await fetchBytes(`${d.base}/file?kind=working`);
-          bytes = f.bytes; version = Number(f.headers.get('X-Doc-Version')) || 0; source = 'working';
-        }
-        paragraphs = await api(`${d.base}/paragraphs?view=final`);
-        const info2 = await api(d.base);
+        // 처음 한 번은 편집기가 뜨는 동안 미리 받아 둔 것(takeRead), 그 뒤는 새로(readOnce — 파일과 문단 목록을 함께 받는다)
+        const r = attempt === 0 ? await takeRead() : await readOnce();
+        const v1 = r.v1; const info2 = r.info2;
+        next = r.next; mine = r.mine; bytes = r.bytes; version = r.version; source = r.source; fileRev = r.fileRev; paragraphs = r.paragraphs;
         const v2 = Number(info2?.version) || 0;
         formatVersion = Number(info2?.formatVersion) || 0;
         if (!s.info || v2 >= (Number(s.info.version) || 0)) d.applyInfo?.(info2);
@@ -946,6 +997,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       if (sync && (lastSeq !== seq0 || saving || h.dirty)) { stopForElsewhere(!!mine?.cr, newerBase(mine)); return; }
       // 여기부터 파일을 싣는다 — 저절로 다시 여는 것도 끝날 때까지 잠근다(머리 주석 7: 싣는 동안 친 글이 엉뚱한 자리로 가지 않게)
       if (quiet) hold(auto ? '새 버전으로 여는 중…' : '바뀐 수정본을 여는 중…');
+      // [motion] 다시 열기를 모션에 알린다(어느 길로 다시 열든 — 실시간 reopenKeep·승인 방식의 저절로 열기·바뀐 수정본 열기).
+      // 모션은 그리던 반영이 있으면 지금 화면을 멈춰 보이고(1쪽으로 뛰는 모습을 가림) 다시 열린 뒤 새 자리에서 잇는다
+      if (h.opens > 0) { try { d.motion?.reopening(); fxOpen = true; } catch { /* [motion] */ } }
       clearTimeout(saveTimer); saveTimer = null; firstEditAt = 0;
       // 방식을 먼저 정한다 — 읽기 전용이면 싣기 전에 양식 모드로(실은 문서에 바로 치지 못하게)
       setMode(next);
@@ -959,8 +1013,10 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       h.openPhase = 'ready';
       await ready;
       if (gen !== loadGen || destroyed) return;
+      // 같은 문서의 새 판은 사용자가 보던 수치 배율에서 스크롤·제안 위치를 다시 잰다.
+      restoreManualZoom(iframe,zoom);
       h.openPhase = 'setBase';
-      await cw.setBase({ version, paragraphs: plain(paragraphs) });
+      await cw.setBase({ version, paragraphs: toRaw(paragraphs) });
       h.openPhase = 'markClean';
       await cw.markClean();
       // 바꾼 문단(플러그인 draftState)을 먼저 받아 s.draft 를 한 번에 채운다 — 플러그인 'draft'(setBase 뒤 600ms 쉼)를 기다리거나 빈 값을 거치면
@@ -990,6 +1046,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       pushAnnotations(true);
       if (s.active) h.setActive(s.active);
       if (scroll) await restoreScroll(scroll);
+      if (fxOpen) { fxOpen = false; try { d.motion?.reopened(); } catch { /* [motion] */ } }
       // 연 사이 기준이 또 바뀌었으면 맞춘다 · 연 사이 문서 설정이 또 바뀌었으면(WS doc settings) 새 방식으로(잠금이 풀린 뒤)
       if (autoOpening && autoOpening <= gen) autoOpening = 0;   // 이 열기와 그보다 앞선(이미 그만둔) 저절로 열기
       onBaseMaybeChanged();
@@ -1005,6 +1062,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       h.error = `문서를 편집기에 열지 못했습니다: ${e.message}`;
       h.loading = false;
       previewOpenActive = false; h.previewReady = false; applyInert();
+    } finally {
+      // [motion] 중간에 그만둔 열기(더 새 열기가 이어받음·오류)도 다시 열기 끝을 알린다 — 모션이 멈춘 화면을 풀고 기다림을 끝낸다
+      if (fxOpen) { try { d.motion?.reopened(); } catch { /* [motion] */ } }
     }
   }
 
@@ -1085,7 +1145,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       }
     },
     // 타이핑 중 문단도 지금 기준 ref 로 알린다(편집기 기준에만 있는 문단이면 null — 남의 화면에 엉뚱한 문단을 표시하지 않게). 읽기 전용은 알리지 않는다
-    editing(p) { if (!foreground || mode === 'follow') return; const M = edMap(); editPending = p?.ref ? (M ? M.ref('c', p.ref) : p.ref) : null; flushEditing(); },
+    editing(p) { if (mode === 'follow') return; const M = edMap(); editPending = p?.ref ? (M ? M.ref('c', p.ref) : p.ref) : null; flushEditing(); },
     key(p) { if (p) d.emit('editor-key', p); },
     ready() { /* nextReady 가 받는다 */ },
   };
@@ -1111,8 +1171,25 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     const wait = Math.max(0, Math.min(ms, firstEditAt + MAX_MS - now));
     saveTimer = setTimeout(() => { saveTimer = null; doSave().catch(() => { /* 칩이 보여 준다 */ }); }, wait);
   }
-  /** 곧 저장(제안을 반영한 뒤 등) — 실시간이면 곧 밀어 넣기, 읽기 전용이면 아무것도 안 함 */
-  function saveSoon() { if (mode === 'live') schedulePush(400); else if (mode === 'review') scheduleSave(400); }
+  /** 곧 저장(제안을 반영한 뒤 등) — 실시간이면 곧 밀어 넣기(o.force: 실시간 저장이 꺼져 있어도), 읽기 전용이면 아무것도 안 함 */
+  function saveSoon(o = {}) { if (mode === 'live') schedulePush(400, { force: !!o.force }); else if (mode === 'review') scheduleSave(400); }
+  /**
+   * (2026-11-27) 실시간 저장 켜기·끄기(상단 칩 왼쪽 스위치). 끄면 편집마다 올리던 예약을 거두고(실패 뒤 다시는 그대로), 켜면 쌓인 편집을 곧 올린다.
+   * 이 사람·이 문서마다 이 브라우저에 기억한다(기본 켜짐). 실시간 문서가 아니면 기억만 바꾼다(다시 실시간이 되면 그 값으로)
+   */
+  function setLivePaused(paused) {
+    const on = !!paused;
+    writeLivePause(d.me, s.id, on);
+    if (!!s.live.paused === on) return on;
+    s.live.paused = on;
+    if (on) {
+      if (pushTimer && !s.live.error) { clearTimeout(pushTimer); pushTimer = null; pushFirstAt = 0; }
+    } else if (mode === 'live' && !destroyed) {
+      if (lastSeq > savedSeq) schedulePush(0);
+      else if (syncWant) scheduleSync();
+    }
+    return on;
+  }
   /**
    * 지금 저장(저장 안 된 것이 있으면). 저장 중이면 끝난 뒤 남은 것을. 저장을 멈춘 상태(s.draft.stale)면 던진다(STALE_BASE·CHANGED_ELSEWHERE) —
    * 부른 쪽(반영·닫기·최신 반영·검토 요청)이 그 동작을 하지 않게. o.force: 다른 곳에서 바뀐 서버 수정본을 이 창 글로 덮어쓴다(칩 [이 글로 저장])
@@ -1279,9 +1356,14 @@ export function mountEditor(el, d, { foreground = true } = {}) {
 
   // ───────── v0.4 실시간 수정: 밀어 넣기(§2.2) ─────────
 
-  /** 밀어 넣기 예약: 쉼 ms(기본 800ms) — 쉬지 않고 쳐도 첫 입력 뒤 3초 안에 한 번. o.exact: 그 시간 그대로(실패 뒤 다시 — 5·10·15초) */
+  /**
+   * 밀어 넣기 예약: 쉼 ms(기본 800ms) — 쉬지 않고 쳐도 첫 입력 뒤 3초 안에 한 번. o.exact: 그 시간 그대로(실패 뒤 다시 — 5·10·15초)
+   * (2026-11-27) 실시간 저장 꺼짐(s.live.paused)이면 편집마다의 예약은 하지 않는다 — 올리기는 저장(Ctrl+S·메뉴 → saveNow)·떠날 때·닫을 때만.
+   * 실패 뒤 다시(exact — 그 앞 올리기는 사람이 누른 저장)·o.force(저장에서 이어진 옮겨 넣기 뒤)는 꺼져 있어도 예약한다
+   */
   function schedulePush(ms = PUSH_IDLE_MS, o = {}) {
     if (destroyed || mode !== 'live' || reopenRequired()) return;
+    if (s.live.paused && !o.exact && !o.force) return;
     const now = Date.now();
     if (!pushFirstAt) pushFirstAt = now;
     clearTimeout(pushTimer);
@@ -1346,8 +1428,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (Array.isArray(res?.skipped) && res.skipped.length) toast(`이 창에서 고친 ${res.skipped.length}문단은 그사이 다른 사람이 지워 문서에 넣지 못했습니다`, { kind: 'warn', ms: 7000 });
     if (Number(res?.unsupported) > 0 && !warnedUnsupported) {
       warnedUnsupported = true;
-      // (그림·표·도형·글상자·차트의 넣기·지우기·옮기기·크기는 반영된다(2026-10-30) — 남은 것은 글맵시 같은 개체·머리말 안 도형 등)
-      toast('글맵시 같은 일부 개체 변경은 아직 공유 문서에 들어가지 않습니다 — 그 부분은 한글에서 고쳐 주세요', { kind: 'warn', ms: 8000 });
+      // (그림·표·도형·글상자·차트의 넣기·지우기·옮기기·크기는 반영된다(2026-10-30), 글맵시도(2026-11-24) — 남은 것은 수식·동영상 같은 개체·머리말 안 도형 등)
+      toast('수식·동영상 같은 일부 개체 변경은 아직 공유 문서에 들어가지 않습니다 — 그 부분은 한글에서 고쳐 주세요', { kind: 'warn', ms: 8000 });
     }
     if (!res?.clean) { wantSync({ version: v, force: true }); return; }
     // 이 밀어 넣기가 서식·그림 속성·조판 부호를 바꾼 커밋(formatVersion = 이 판)이고 서버 문서 = 보낸 문서(clean)면 편집기는 이미 그 모습이다 —
@@ -1419,7 +1501,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   }
   /** 편집기 기준을 그 판·문단으로(플러그인 setBase) */
   async function setBaseTo(version, paragraphs) {
-    await cw.setBase({ version, paragraphs: plain(paragraphs) });
+    await cw.setBase({ version, paragraphs: toRaw(paragraphs) });
     base = { version, sig: textSig(paragraphs), pars: paragraphs };
     h.baseVersion = version; s.draft.baseVersion = version; s.draft.behind = 0;
     savedShape = { texts: new Map(), inserted: new Set(), deleted: new Set() };
@@ -1455,6 +1537,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     const w = syncWant;
     if (!w || destroyed || syncRun) return;
     if (!w.force && w.version && w.version <= base.version) { syncWant = null; return; }
+    // (2026-11-27) 실시간 저장 꺼짐 + 올리지 않은 내 글: 맞추려면 그 글을 먼저 올려야 한다(runSync ①) — 올리지 않고 기다린다.
+    // 맞춤 대기는 남겨 두고 타이머는 걸지 않는다(저장·다시 켬 뒤 pushOnce 끝·setLivePaused 가 다시 부른다)
+    if (mode === 'live' && s.live.paused && lastSeq > savedSeq) return;
     if (syncBusy()) { scheduleSync(SYNC_RETRY_MS); return; }
     const now = Date.now();
     const need = now - w.since > SYNC_LATE_MS ? SYNC_LATE_IDLE_MS : SYNC_IDLE_MS;
@@ -1510,7 +1595,10 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       if (mode === 'live' && lastSeq !== seq0) r = { ok: false, reason: 'TYPED' };
       else if (typeof cw?.syncToBase !== 'function') r = { ok: false, reason: 'UNSUPPORTED' };
       // ③ 편집기 글을 기준 글로(바뀐 문단만 — 캐럿·스크롤 그대로, 되돌리기 기록 비움). 플러그인 안에서 한 번에 끝난다
-      else r = (await call('syncToBase', undefined, null)) || { ok: false, reason: 'READONLY' };
+      else {
+        try { d.motion?.syncing(); } catch { /* [motion] 모션은 맞추기에 닿지 않는다 */ }
+        r = (await call('syncToBase', undefined, null)) || { ok: false, reason: 'READONLY' };
+      }
       if (gen !== loadGen || destroyed) return;
       if (r.ok) {
         // ④ 깨끗함(편집기 = 새 기준)
@@ -1523,10 +1611,11 @@ export function mountEditor(el, d, { foreground = true } = {}) {
         s.live.lastSync = { at: new Date().toISOString(), version: rb.version, changed: r.changed || [], inserted: r.inserted || [], deleted: Number(r.deleted) || 0, by: w.last || null };
         // ⑤ 남이 바꾼 자리를 그 사람 색으로 잠깐 밑줄(스크롤하지 않음)
         flashChanged(r, w);
+        try { d.motion?.synced(); } catch { /* [motion] */ }
         return;
       }
       // 맞추지 못했다 — 기준을 되돌린다(편집기 글은 그대로 옛 기준 — 그 기준으로 밀어 넣어야 남의 글을 되돌리지 않는다)
-      try { await cw.setBase({ version: prev.version, paragraphs: plain(prev.pars) }); } catch { /* 다시 열기가 맞춘다 */ }
+      try { await cw.setBase({ version: prev.version, paragraphs: toRaw(prev.pars) }); } catch { /* 다시 열기가 맞춘다 */ }
       base = prev; h.baseVersion = prev.version; s.draft.baseVersion = prev.version;
       if (r.reason === 'TYPED') { requeue(w); return; }
       if (r.reason === 'BUSY' && ++syncBusyTries <= SYNC_BUSY_MAX) { requeue(w, SYNC_BUSY_MS); return; }
@@ -1542,6 +1631,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (!refs.length) return;
     const groups = new Map();
     for (const ref of refs) {
+      try { if (d.motion?.owns(ref)) continue; } catch { /* [motion] 반영 모션이 보여 주는 자리는 밑줄을 겹쳐 그리지 않는다 */ }
       const by = w?.by?.get(ref) || w?.last || '';
       const color = by ? d.colorOf?.(by) || '' : '';
       if (!groups.has(color)) groups.set(color, []);
@@ -1565,6 +1655,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       const sel = await call('getSelection', undefined, null);
       if (sel && sel.ref) caret = { ref: sel.ref, start: Number(sel.start) || 0, end: Number(sel.end ?? sel.start) || 0, endRef: sel.endRef && sel.endRef !== sel.ref ? sel.endRef : null, pars: base.pars };
       s.live.reopens++;
+      // [motion] 다시 열기 시작·끝은 openBody 가 알린다(파일을 싣기 직전 ~ 스크롤을 되살린 뒤)
       await open({ keepScroll: true, auto: true, live: true });
     } finally { release(); }
     if (caret && h.ready && !destroyed) await restoreCaret(caret, hadFocus, prevActive);
@@ -1579,7 +1670,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       cw.debug.select(rg.ref, rg.start ?? 0, rg.end ?? rg.start ?? 0, rg.endRef && rg.endRef !== rg.ref ? rg.endRef : undefined);
       if (sc) await restoreScroll(sc);
       // 편집기 밖(메모 창 등)에 포커스가 있었으면 돌려준다(선택은 편집기로 포커스를 옮긴다)
-      if (foreground && !hadFocus && prevActive && typeof prevActive.focus === 'function' && prevActive !== document.body && prevActive.isConnected) prevActive.focus({ preventScroll: true });
+      if (!hadFocus && prevActive && typeof prevActive.focus === 'function' && prevActive !== document.body) prevActive.focus({ preventScroll: true });
     } catch (e) { console.warn('[editor] 캐럿 되살리기:', e); }
   }
 
@@ -1601,7 +1692,6 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (destroyed || !h.ready) return;
     if (switching) { switchAgain = true; return; }
     switching = true;
-    let deferred = false;
     try {
       let carry = false;
       if (mode === 'live' && lastSeq > savedSeq) {
@@ -1615,20 +1705,12 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       if (info && (!s.info || (Number(info.version) || 0) >= (Number(s.info.version) || 0))) d.applyInfo?.(info);
       const next = info ? modeOfInfo(info) : null;
       if (carry && next === 'review') { await carryOver({ quiet: true }); return; }
-      if (next && next !== mode && (h.dirty || lastSeq > savedSeq)) {
-        deferred = true;
-        const message = '저장하지 못한 변경이 이 탭에 남아 있습니다. 변경을 저장한 뒤 편집 방식을 바꿀 수 있습니다.';
-        if (s.draft.error !== message) {
-          s.draft.error = message;
-          toast(message, { kind: 'warn', ms: 9000 });
-        }
-        return;
-      }
+      if (carry && next === 'follow') toast('이 문서의 수정 권한이 없어져 이 창에서 고친 글을 문서에 넣지 못했습니다 — 읽기 전용으로 엽니다', { kind: 'error', ms: 9000 });
       if (next && next !== mode) await reopenKeep();
     } finally {
       switching = false; switchAgain = false;
       // 바꾸는 사이 설정이 또 바뀌었으면(그때 온 알림은 기다리지 않았다) 한 번 더 본다
-      if (!deferred) setTimeout(() => maybeSwitchMode(), 0);
+      setTimeout(() => maybeSwitchMode(), 0);
     }
   }
 
@@ -1783,7 +1865,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       }
       // 이 창에서 지운 문단 중 연 수정본에 아직 있는 것(다른 곳에서 지운 것은 이미 없다)
       const stillThere = deleted.filter((x) => { const r2 = to(x.ref); return r2 && readCur(r2) != null; }).length;
-      if (applied || marked || added) { h.dirty = true; s.draft.dirty = true; saveSoon(); }
+      // (실시간 옮겨 넣기는 올리기가 기준 기록을 잃어 시작된다 — 실시간 저장이 꺼져 있어도 그 올리기는 저장에서 왔으므로 마저 올린다)
+      if (applied || marked || added) { h.dirty = true; s.draft.dirty = true; saveSoon({ force: !!o.live }); }
       const parts = [];
       if (applied + added) parts.push(`이 창에서 고친 ${applied + added}문단을 ${where}에 옮겨 넣었습니다`);
       if (marked) parts.push(`다른 곳에서도 바뀐 ${marked}문단은 덮어쓰지 않고 바로 뒤에 '${MARK.trim()}' 문단으로 넣었습니다 — 맞춰 고친 뒤 그 문단을 지우세요`);
@@ -1900,7 +1983,6 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     stops.push(watch(() => [s.memos, s.proposals, s.changes, s.requests, s.crs, s.editing, s.paragraphs, s.view, s.settings?.editMode, s.canEdit], () => pushAnnotations()));
     // v0.4 문서 설정(WS doc settings·문서 정보)이 바뀌어 방식(실시간·승인·읽기 전용)이 달라지면 지금 방식으로 저장한 뒤 새 방식으로 다시 연다
     stops.push(watch(() => [s.settings?.editMode, s.canEdit], () => maybeSwitchMode()));
-    stops.push(watch(() => s.draft.dirty, dirty => { if (!dirty) maybeSwitchMode(); }));
     stops.push(watch(() => (s.active ? `${s.active.kind}\u0000${s.active.id}` : ''), () => { if (h.ready) h.setActive(s.active); }));
     stops.push(watch(() => s.focus, (f) => {
       if (!f?.ref || !h.ready) return;

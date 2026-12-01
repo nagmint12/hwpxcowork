@@ -29,7 +29,7 @@ pub(super) fn original_plain_cell(cell: &Cell) -> bool {
         })
 }
 
-fn restarts_after_first_line(cell: &Cell) -> bool {
+pub(crate) fn restarts_after_first_line(cell: &Cell) -> bool {
     let Some(para) = cell.paragraphs.first() else {
         return false;
     };
@@ -48,12 +48,14 @@ fn restarts_after_first_line(cell: &Cell) -> bool {
         && first.segment_width == next.segment_width
 }
 
-pub(crate) fn stored_span_opening_frame(
+pub(crate) fn stored_span_opening_frame<'a>(
     table: &Table,
     row: usize,
     original_stored_layout: bool,
     session_edited: bool,
     table_reflowed: bool,
+    // [hwpx-cowork] 측정과 배치가 같은 원본 행의 칸을 저장 순서대로 넘긴다.
+    row_cells: impl FnOnce() -> Vec<&'a Cell>,
 ) -> Option<StoredSpanOpeningFrame> {
     if !original_stored_layout
         || session_edited
@@ -67,11 +69,7 @@ pub(crate) fn stored_span_opening_frame(
     {
         return None;
     }
-    let cells: Vec<_> = table
-        .cells
-        .iter()
-        .filter(|cell| usize::from(cell.row) == row)
-        .collect();
+    let cells = row_cells();
     let restart_columns: BTreeSet<_> = cells
         .iter()
         .filter(|cell| restarts_after_first_line(cell))

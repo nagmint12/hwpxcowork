@@ -143,7 +143,7 @@ test('취소·제한 시간은 띄운 claude 프로세스를 끝내고 임시 �
 
 test('범위·입력 검사: 협업 작업·다른 요청의 문맥·잘못된 주소·모델·추론 강도를 거절한다', async () => {
   const ai = new ClaudeCodeProposer({}, { resolveCommand: async () => assert.fail('실행하지 않아야 함') });
-  await assert.rejects(ai.runMcp({ type: 'orchestration', docId: 'd', runId: 'r', taskId: 't', agentId: 'a', taskKind: 'work', leaseToken: 'l', attempt: 1 }, connection), { code: 'CLAUDE_INPUT_INVALID' });
+  await assert.rejects(ai.runMcp({ type: 'orchestration', docId: 'd', runId: 'r', taskId: 't', agentId: 'a', taskKind: 'work', leaseToken: 'l', attempt: 1 }, connection), { code: 'MCP_SCOPE' });   // 협업 작업 종류는 2026-12-01 지워 작업 검사(validateCodexJob)가 먼저 거절한다
   await assert.rejects(ai.runMcp(job, { ...connection, requestContext: { docId: job.docId, rid: job.requestId, attempt: 1 } }), { code: 'CLAUDE_INPUT_INVALID' });
   await assert.rejects(ai.runMcp(job, { ...connection, url: 'http://user:pw@localhost:8787/mcp' }), { code: 'CLAUDE_INPUT_INVALID' });
   assert.throws(() => new ClaudeCodeProposer({ model: '--dangerously-skip-permissions' }), { code: 'CLAUDE_INPUT_INVALID' });
@@ -281,8 +281,8 @@ test('새 연결(--mcp 2): 실행기 인자는 codex 와 같은 규칙, 기본�
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'claude-cli', '--mcp', '1'], { ...env, HWPX_COWORK_MCP: '2' }), env).mcpSurface, null, '명령줄이 환경 변수보다 먼저');
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'claude-code', '--mcp', '2'], { ...env, HWPX_COWORK_MCP: '1' }), env).mcpSurface, 'v2', '명령줄이 환경 변수보다 먼저');
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'claude-code'], { ...env, HWPX_COWORK_MCP: '1' }), env).mcpSurface, null);
-  for (const bad of ['4', '0', 'v2']) assert.throws(() => parseWorkerArgs(['--provider', 'claude-code', '--mcp', bad], env), /--mcp.*1.*2.*3/);
-  assert.throws(() => parseWorkerArgs(['--provider', 'claude-code'], { ...env, HWPX_COWORK_MCP: '4' }), /--mcp.*1.*2.*3/);
+  for (const bad of ['5', '0', 'v2']) assert.throws(() => parseWorkerArgs(['--provider', 'claude-code', '--mcp', bad], env), /--mcp.*1.*2.*3/);
+  assert.throws(() => parseWorkerArgs(['--provider', 'claude-code'], { ...env, HWPX_COWORK_MCP: '5' }), /--mcp.*1.*2.*3/);
   assert.equal(new ClaudeCodeProposer({ mcp: 'v2' }).mcpSurface, 'v2'); assert.equal(new ClaudeCodeProposer({}).mcpSurface, null);
 });
 

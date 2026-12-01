@@ -2,7 +2,6 @@
 
 use super::super::{is_synthetic_line_seg, LADDER_FIT_EPSILON_PX};
 use super::metrics::FormattedParagraph;
-use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::renderer::hwpunit_to_px;
 
@@ -35,46 +34,12 @@ pub(in crate::renderer::typeset) fn refine_split_boundary(
         end_line = cursor_line + 1;
     }
 
-    let next_para_is_rowbreak_anchor_table = next_para
-        .map(|next_para| {
-            next_para.controls.iter().any(|ctrl| {
-                if let Control::Table(table) = ctrl {
-                    !table.common.treat_as_char
-                        && matches!(
-                            table.common.text_wrap,
-                            crate::model::shape::TextWrap::TopAndBottom
-                        )
-                        && matches!(
-                            table.common.vert_rel_to,
-                            crate::model::shape::VertRelTo::Para
-                        )
-                        && matches!(
-                            table.layout_page_break(),
-                            crate::model::table::TablePageBreak::RowBreak
-                        )
-                } else {
-                    false
-                }
-            })
-        })
-        .unwrap_or(false);
-    if cursor_line == 0
-        && end_line > cursor_line + 1
-        && end_line < line_count
-        && next_para_is_rowbreak_anchor_table
-        // HWP가 다음 source line을 새 physical page top(vpos=0)으로
-        // 기록했으면, 그 직전 줄들은 현 페이지의 마지막 본문이다. 표를
-        // 다음 페이지의 page-top에 보존하려고 한 줄을 되돌리면 이 tail까지
-        // 불필요하게 이월돼 이후 표 owner가 한 줄씩 밀린다.
-        && para
-            .line_segs
-            .get(end_line)
-            .map(|next| next.vertical_pos != 0)
-            .unwrap_or(true)
-    {
-        end_line -= 1;
-        cumulative = fmt.line_advances_sum(cursor_line..end_line);
-    }
+    // [hwpx-cowork] 2026-11-30 K9e: 다음 문단이 자리차지·문단 기준·나눔(RowBreak) 표이면 한 줄을
+    // 다음 쪽으로 되돌리던 갈래(upstream v0.7.18 `next_para_is_rowbreak_anchor_table`)를 지웠다.
+    // 한/글 2022 는 줄이 본문 하한 안이면 쪽 끝 줄을 받고, 다음 문단의 표를 보고
+    // 줄을 되돌리지 않는다. 사용자 문서 mwoi74 구역 1 문단 129(10줄, 다음 문단 = 나눔 자리차지 표):
+    // 한/글 9+1, 이 갈래는 8+2로 나눠 뒤 문단 25개·표가 한 줄씩(+1868HU) 밀렸다.
+    let _ = next_para;
 
     // [#6542] 문단 **안**에서 저장 `vertical_pos` 가 되감기면 그 줄부터 다음 쪽이다.
     //

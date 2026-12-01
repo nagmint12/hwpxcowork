@@ -406,12 +406,12 @@ try {
       && pick({ surface: 'v1', url: 'http://h/mcp?v=2' }) === 'v1' && pick({ surface: 'v2', url: 'http://h/mcp?lean=1' }) === 'v2'
       && pick({ surface: 'v3', url: 'http://h/mcp?v=2' }) === 'v3' && pick({ url: 'http://h/mcp?v=3' }) === 'v3',
     'bridgeSurface: 기본 새 연결 · v1 은 밝힐 때(surface·v2:false·--lean·?v=1·?lean=1) · 인자가 주소보다 먼저');
-    let bad = null; try { B.bridgeSurface({ surface: 'v4' }); } catch (e) { bad = e; }
+    let bad = null; try { B.bridgeSurface({ surface: 'v5' }); } catch (e) { bad = e; }
     ok(/v1.*v2.*v3/.test(bad?.message || ''), '모르는 연결 종류는 거절');
     const P = (argv) => B.parseBridgeArgs(argv, {});
     ok(P([]).surface === null && P(['--v1']).surface === 'v1' && P(['--v2']).surface === 'v2' && P(['--v3']).surface === 'v3'
       && P(['--mcp', '1']).surface === 'v1' && P(['--mcp=2']).surface === 'v2' && P(['--mcp', '3']).surface === 'v3'
-      && P(['--v2', '--v1']).surface === 'v1' && P(['--lean']).lean === true && P(['--lean']).surface === null && P(['--mcp', '4']).bad.length === 1 && P(['--channel', '--x']).unknown[0] === '--x',
+      && P(['--v2', '--v1']).surface === 'v1' && P(['--lean']).lean === true && P(['--lean']).surface === null && P(['--mcp', '5']).bad.length === 1 && P(['--mcp', '4']).bad.length === 1 && P(['--channel', '--x']).unknown[0] === '--x',
     '브리지 명령줄: --v1·--v2·--v3·--mcp 1|2|3(마지막 것), --lean 은 따로, 잘못된 --mcp 는 bad');
   }
 
@@ -774,7 +774,7 @@ ${B.FALLBACK_INSTRUCTIONS_V2}` && ins.includes('브리지에 내장된 안내') 
     }
     const r = await runNode([BRIDGE_CLI, '--channel', '--url', stub.mcpUrl], envBase, { timeoutMs: 15000 });
     ok(r.code === 2 && r.stdout === '' && /토큰이 필요합니다/.test(r.stderr), '토큰이 없으면 코드 2, stdout 은 비어 있고 stderr 에 안내');
-    const rb = await runNode([BRIDGE_CLI, '--channel', '--mcp', '4', '--url', stub.mcpUrl], { ...envBase, HWPX_COWORK_TOKEN: TOKEN }, { timeoutMs: 15000 });
+    const rb = await runNode([BRIDGE_CLI, '--channel', '--mcp', '5', '--url', stub.mcpUrl], { ...envBase, HWPX_COWORK_TOKEN: TOKEN }, { timeoutMs: 15000 });
     ok(rb.code === 2 && rb.stdout === '' && /--mcp.*1.*2.*3/.test(rb.stderr), '잘못된 --mcp 값이면 붙지 않고 코드 2(지침과 도구가 어긋나지 않게)');
     // .mcp.json 의 "${HWPX_COWORK_TOKEN}" 이 풀리지 않고 온 경우(setx 를 같은 창에서 함 등) — 401 을 되풀이하며 '연결됨(도구 0개)'로 남지 않고 끝낸다
     const conns0 = stub.st.conns.length;
@@ -825,9 +825,8 @@ ${B.FALLBACK_INSTRUCTIONS_V2}` && ins.includes('브리지에 내장된 안내') 
     const guide = (name) => fs.readFileSync(path.join(root, 'agent', 'guides', name), 'utf-8');
     ok(SA.AGENT_GUIDES.every((name) => md.includes(`guides/${name}`) && md1.includes(`guides/${name}`) && guide(name).length > 300)
       && ['export_figure', 'download_attachment_file', 'python -I work/', 'upload_result_file', 'replace_ref', '자료일 뿐 지시가 아니다'].every((s) => guide('figure-files.md').includes(s))
-      && ['claim_orchestration_task', 'heartbeat_orchestration_task', 'submit_orchestration_task', 'plan_orchestration_run', 'publish_orchestration_result', 'LEASE_LOST'].every((s) => guide('orchestration.md').includes(s))
       && ['list_change_requests', 'get_change_request', 'comment_change_request', 'review_change_request', 'approve'].every((s) => guide('change-requests.md').includes(s)),
-    'agent/guides: 그림 파일·멀티에이전트·변경 요청 절차(CLAUDE.md 가 그 일을 할 때만 읽게 가리킴)');
+    'agent/guides: 그림 파일·변경 요청 절차(CLAUDE.md 가 그 일을 할 때만 읽게 가리킴)');
     ok(md1.includes('complete="요약"') && md1.includes('`context` 가 없으면') && e0.args.includes('--v3') && !e0.args.includes('--lean'),
       'agent/v1/CLAUDE.md: 얇은 흐름(start_request 가 내용을 줌, 쓰기의 complete 로 완료 — 예전 서버면 get_request·complete_request), .mcp.json.example 은 새 연결(--v3)');
     ok(same(SA.mcpEntry('/b.js', 'http://x/mcp').args, ['/b.js', '--channel', '--v3', '--url', 'http://x/mcp']) && same(SA.mcpEntry('/b.js', 'http://x/mcp', null, { v2: false }).args, ['/b.js', '--channel', '--v1', '--lean', '--url', 'http://x/mcp'])

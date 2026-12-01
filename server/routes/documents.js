@@ -3,6 +3,7 @@ import { ServiceError } from '../service.js';
 import { cleanName } from '../mcp.js';
 import { fmtTime } from '../memotext.js';
 import { requestedSurface } from '../mcp2.js';
+import { acceptedEncoding, etagMatches } from '../json-compress.js';
 
 export function installDocumentRoutes(routeCtx) {
   const { app, service, store, wrap, auth, raw, rawAttachment, bodyBytes, safeDecode } = routeCtx;
@@ -53,11 +54,21 @@ export function installDocumentRoutes(routeCtx) {
       return res.send(Buffer.from(out.bytes));
     }
     // working(final 도 같음): 사본과 버전을 같은 커밋 상태에서 함께 뽑는다(X-Doc-Version 이 바이트와 어긋나지 않게)
-    let bytes; let version = null;
+    let bytes; let version = null; let tag = null;
+    // 편집기가 여는 작업본(kind=working)에는 ETag(기록 번호 + 바이트의 내용 지문)를 주고, 브라우저가 가진 것이 그대로면 보내지 않고 304 로 답한다
+    // (2026-11-24: 같은 문서를 다시 열 때마다 수 MB 를 다시 받았다). 서버가 그 기록의 작업본을 기억하고 있으면 사본을 만들지도 문서 큐를 기다리지도
+    // 않는다. ETag 는 **내용**으로 정한다 — 같은 id·같은 기록 번호가 다른 내용일 수 있어도(PC 폴더 문서를 지우고 같은 자리에 다시 만든 경우) 옛 사본에
+    // 304 를 주지 않는다. 옛 화면(no-store)은 If-None-Match 를 보내지 않는다
+    const workingTag = (v, t) => `W/"w${v}-${t}"`;
+    const workingHead = (v, t) => { if (t) res.setHeader('ETag', workingTag(v, t)); res.setHeader('Cache-Control', 'private, no-cache'); res.setHeader('X-Doc-Version', String(v)); };
+    if (kind === 'working' && req.headers['if-none-match'] && typeof service.workingTag === 'function') {
+      const known = service.workingTag(req.params.id);
+      if (known && etagMatches(req, workingTag(known.version, known.tag))) { workingHead(known.version, known.tag); return res.status(304).end(); }
+    }
     if (kind === 'tracked') bytes = service.trackedCopy(req.params.id);
     else if (kind === 'version') bytes = service.versionCopy(req.params.id, req.query.n);
-    else ({ bytes, version } = await service.workingSnapshot(req.params.id));
-    const meta = store.readMeta(req.params.id);
+    else ({ bytes, version, tag = null } = await service.workingSnapshot(req.params.id));
+    const meta = typeof store.peekMeta === 'function' ? store.peekMeta(req.params.id) : store.readMeta(req.params.id);   // 제목·버전만 본다
     // 기록(kind=version&n=기록 번호) 내려받기 이름은 웹과 같은 꼴(V3 §9.7): 그 기록이 사람용 버전이면 '_v3', 아니면 '_10-23_0116' —
     // 기록 번호(내부 판)를 'v' 로 이름에 쓰지 않는다
     const versionTag = () => {
@@ -70,9 +81,36 @@ export function installDocumentRoutes(routeCtx) {
     res.setHeader('Content-Type', 'application/vnd.hancom.hwpx');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent((meta?.title || 'document') + (kind === 'tracked' ? '_변경추적' : kind === 'version' ? versionTag() : kind === 'final' ? '_최종' : '_최종본') + '.hwpx')}`);
     res.setHeader('X-Doc-Version', String(version ?? meta?.version ?? 0));
+    if (kind === 'working' && version != null) {
+      workingHead(version, tag);
+      if (tag && etagMatches(req, workingTag(version, tag))) return res.status(304).end();   // 방금 뽑은 것이 브라우저가 가진 것과 같다
+    }
     res.send(Buffer.from(bytes));
   }));
-  app.get('/api/docs/:id/paragraphs', auth, wrap(async (req, res) => res.json(await service.paragraphs(req.params.id, { view: req.query.view || 'final', nested: req.query.nested !== '0' }))));
+  // 문단 목록: 기록마다 한 번만 만든 본문(service.paragraphsPayload)을 압축본으로 보낸다. ETag = 기록 번호 + 보기 + 본문의 내용 지문 —
+  // 브라우저가 가진 것이 그대로면 보내지 않고 304(서버가 그 기록의 본문을 기억하고 있으면 만들지도 문서 큐를 기다리지도 않는다).
+  // X-Doc-Version = 이 목록의 기록 번호(같은 문서 큐에서 읽은 값)
+  app.get('/api/docs/:id/paragraphs', auth, wrap(async (req, res) => {
+    const opts = { view: req.query.view || 'final', nested: req.query.nested !== '0' };
+    if (typeof service.paragraphsPayload !== 'function') return res.json(await service.paragraphs(req.params.id, opts));
+    const tagged = /^[a-z]{1,16}$/.test(String(opts.view));   // 머리글에 그대로 실어도 되는 보기 이름일 때만 ETag
+    const tagOf = (v, t) => (tagged && t ? `W/"p${v}-${opts.view}-${opts.nested ? 1 : 0}-${t}"` : null);
+    const head = (v, etag) => { res.setHeader('Cache-Control', 'private, no-cache'); res.setHeader('X-Doc-Version', String(v)); res.vary('Accept-Encoding'); if (etag) res.setHeader('ETag', etag); };
+    if (tagged && req.headers['if-none-match'] && typeof service.paragraphsTag === 'function') {
+      const known = service.paragraphsTag(req.params.id, opts);
+      const etag = known ? tagOf(known.version, known.tag) : null;
+      if (etag && etagMatches(req, etag)) { head(known.version, etag); return res.status(304).end(); }
+    }
+    const { version, item } = await service.paragraphsPayload(req.params.id, opts);
+    const etag = tagOf(version, item.tag);
+    head(version, etag);
+    if (etag && etagMatches(req, etag)) return res.status(304).end();   // 방금 만든 본문이 브라우저가 가진 것과 같다
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    let body = item.buf;
+    const enc = body.length >= 1024 ? acceptedEncoding(req) : null;
+    if (enc) { try { body = await service.payloadEncoded(item, enc); res.setHeader('Content-Encoding', enc); } catch { body = item.buf; } }
+    res.send(body);
+  }));
   app.get('/api/docs/:id/tables', auth, wrap(async (req, res) => res.json(await service.tables(req.params.id))));
   app.get('/api/docs/:id/search', auth, wrap(async (req, res) => res.json(await service.search(req.params.id, req.query.q))));
   app.get('/api/docs/:id/history', auth, wrap(async (req, res) => res.json(await service.history(req.params.id))));
@@ -178,6 +216,8 @@ export function installDocumentRoutes(routeCtx) {
   app.post('/api/docs/:id/requests/:rid/recover', auth, wrap(async (req, res) => res.json(await service.recoverRequest(req.params.id, req.params.rid, req.user))));
   // AI 작업 하나를 한 번에 정하기(V3 §9.5): { adopt?, apply?: pid[]|'rest', reject?: pid[]|'rest', cid? } → { request, results, counts, version, milestone }
   app.post('/api/docs/:id/requests/:rid/resolve', auth, wrap(async (req, res) => res.json(await service.resolveRequest(req.params.id, req.params.rid, req.body || {}, req.user))));
+  // 요청 하나의 반영 모두 되돌리기(2026-11-30 — [모두 반영]의 짝, server/service.js undoRequest)
+  app.post('/api/docs/:id/requests/:rid/undo', auth, wrap(async (req, res) => res.json(await service.undoRequest(req.params.id, req.params.rid, req.user))));
   app.post('/api/docs/:id/locks', auth, wrap(async (req, res) => res.json(await service.lock(req.params.id, req.body?.ref, req.user))));
   app.delete('/api/docs/:id/locks', auth, wrap(async (req, res) => res.json({ ok: await service.unlock(req.params.id, req.query.ref, req.user) })));
 }

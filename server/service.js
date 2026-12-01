@@ -28,10 +28,11 @@ import { normalizeTableOps } from './table-schema.js';
 import { normalizePageLayoutOps } from './page-layout-schema.js';
 import { getPageLayout, editPageLayout, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, remapLayoutOps } from '../engine/page-layout.js';
 import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES } from '../engine/toc.js';
-import { refreshTocInEngine, createTocInEngine, lineCountsInEngine } from './toc-engine.js';
+import { refreshTocInEngine, createTocInEngine, lineCountsInEngine, hwpToHwpxInEngine } from './toc-engine.js';
 import { tutorialConfig, shareAgentMatches } from './tutorial.js';
 import { legacyTutorialFolder, legacyTutorialTemplate } from './tutorial-catalog.js';
 import { openServiceApiTools } from './api-service-tools.js';
+import { ownsTutorial } from './tutorial-identity.js';
 import { exampleAi, stepId } from './tutorial-advanced.js';
 import { LIMIT_DEFAULTS, serverAiAllowed, serverAiRestricted } from './config.js';
 import { validateImage } from './image-integrity.js';
@@ -48,12 +49,46 @@ import { paragraphOpMethods, PARA_TYPES, PARA_TRACK } from './paragraph-ops.js';
 import { contentMarkdown as contentMarkdownForWorkspace, documentEditHash } from './document-edit.js';
 import { runEditWorkflow } from './edit-workflow-runner.js';
 import { withAiDebug, debugRecord, debugError, debugServiceState } from './ai-debug.js';
+import { VersionedPayloads, PAYLOAD_CACHE_ON, contentTag } from './json-compress.js';
 
 // 외부 JSON/HTTP에서 만들 수 없는 서버 API 실행 표식. 서버 AI 선점의 run과 함께 검사한다.
 const API_SERVER_RUN = Symbol('api-server-run');
 
+// 기록마다 한 번만 만드는 문단 목록 본문(paragraphsPayload)을 기억하는 보기
+const PARAGRAPH_VIEWS = new Set(['final', 'original', 'markup']);
+// 편집기용 최종본 사본 캐시(_viewerBytes)의 크기: 최근 문서 수·바이트 합
+const WC_MAX_DOCS = 12;
+const WC_MAX_BYTES = 96 * 1024 * 1024;
+// 변경 추적 표식이 없는 문서의 최종본 사본을 사본 없이 묶는 빠른 길(engine/doc.js viewerBytes) — 끄기 HWPX_VIEWER_FAST=0(예전 길: viewerCopy → save)
+const VIEWER_FAST = process.env.HWPX_VIEWER_FAST !== '0';
+
+// 읽기 전용 meta 사본(_metaView)을 얼린다 — 시험용: 보기 경로가 공유 사본을 고치면 곧바로 TypeError 로 드러난다(운영에서는 켜지 않는다)
+const META_FREEZE = process.env.HWPX_META_FREEZE === '1';
+function deepFreeze(root) {
+  const stack = [root];
+  while (stack.length) {
+    const o = stack.pop();
+    if (!o || typeof o !== 'object' || Object.isFrozen(o)) continue;
+    Object.freeze(o);
+    for (const v of Object.values(o)) if (v && typeof v === 'object') stack.push(v);
+  }
+  return root;
+}
+
 export class ServiceError extends Error {
   constructor(code, message, status = 400, extra = null) { super(message); this.code = code; this.status = status; if (extra) this.extra = extra; }
+}
+
+/**
+ * 문서 대화 모드에 맞춘 서버 AI(예전 길 — 최종 JSON) 결과: 질문 = 답(요약)만, 검토 = 의견 메모만(2026-11-29 — server/chat.js).
+ * 요약·사용량·모델·실행 경로 같은 칸은 그대로 둔다
+ */
+function chatModeResult(result, mode) {
+  if (!result || typeof result !== 'object') return result;
+  const keep = new Set(['summary', 'instructionSummary', 'usage', 'model', 'execution', 'noChangesReason', ...(mode === 'review' ? ['comments'] : [])]);
+  const out = {};
+  for (const [k, v] of Object.entries(result)) out[k] = keep.has(k) || !Array.isArray(v) ? v : [];
+  return out;
 }
 
 const KIND_IDS = new Set(MT.KINDS.map((k) => k.id));
@@ -490,10 +525,12 @@ export class Service {
 
   /** 실행기가 요청을 고를 문서: 문서함 + (shareAgent 면) 진행 중인 연습 문서(store.listSessions — 문서함 목록에는 없다) */
   _requestMetas() {
-    const all = this.store.list();
+    // 읽기 전용 meta(_metaViews — 기본값이 채워져 있다, 고치지 않는다): 실행기가 30초마다·깨울 때마다 부르는 길이라 모든 문서의 meta.json 을
+    // 그때마다 다시 해석하면 서버가 멈춘다(2026-11-24). 고를 요청을 정한 뒤의 쓰기(startRequest)는 그 문서의 새 사본(_meta)으로 한다
+    const all = this._metaViews();
     if (!tutorialConfig(this.cfg).shareAgent && !this.cfg.users?.some(u => this.tutorialChatGPTUser(u))) return all;
     const seen = new Set(all.map((m) => m.id));
-    return [...all, ...(this.store.listSessions?.() || []).filter((m) => !seen.has(m.id))];
+    return [...all, ...this._metaViews({ list: false, sessions: true }).filter((m) => !seen.has(m.id))];
   }
 
   /**
@@ -572,7 +609,8 @@ export class Service {
   /** 볼 수 없는 문서는 없는 것처럼(404 NO_DOC — 남의 개인 문서가 있는지도 알리지 않는다). 문서가 정말 없으면 그대로 둔다(부르는 쪽이 알린다) */
   assertDocRead(id, user) {
     let meta = null;
-    try { meta = this.store.readMeta(id); } catch { meta = null; }
+    // 읽기 권한만 본다 — 읽기 전용 사본으로(문서 API 마다 지나는 문이라 meta.json 을 다시 해석하지 않는다)
+    try { meta = typeof this.store.peekMeta === 'function' ? this.store.peekMeta(id) : this.store.readMeta(id); } catch { meta = null; }
     if (meta && !this.canRead(user, meta)) throw new ServiceError('NO_DOC', `문서가 없습니다: ${MT.clip(String(id ?? ''), 64)}`, 404);
   }
 
@@ -610,7 +648,10 @@ export class Service {
     const b = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
     const out = await this._tx(id, async () => {
       const meta = this._meta(id);
-      if (!this.canConfigure(user, meta)) throw new ServiceError('FORBIDDEN', '문서 설정은 관리자나 문서를 올린 사람만 바꿀 수 있습니다', 403);
+      // 연습 사본 소유자가 반영 효과 체험에서 두 방식을 비교할 때 editMode 하나만 허용한다.
+      const practiceMode = meta.tutorialSession && ownsTutorial(user, meta) &&
+        meta.tutorialModules?.some(m => m.moduleId === 'motion-themes') && b && Object.keys(b).length === 1 && Object.hasOwn(b, 'editMode');
+      if (!practiceMode && !this.canConfigure(user, meta)) throw new ServiceError('FORBIDDEN', '문서 설정은 관리자나 문서를 올린 사람만 바꿀 수 있습니다', 403);
       if (!b || !SETTING_KEYS.some((k) => b[k] !== undefined)) throw new ServiceError('BAD_SETTING', `바꿀 설정이 없습니다(${SETTING_KEYS.join('·')})`);
       const next = { ...this._settings(meta) };
       for (const k of SETTING_KEYS) {
@@ -645,7 +686,7 @@ export class Service {
 
   /** MCP read_document 의 문서 정보(§1): { settings, canEdit } */
   docAccess(id, user) {
-    const meta = this._meta(id);
+    const meta = this._metaView(id);
     return { settings: this._settingsView(meta), canEdit: this.canEdit(user, meta) };
   }
 
@@ -710,10 +751,76 @@ export class Service {
 
   _meta(id) { const m = this.store.readMeta(id); if (!m) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404); return this._norm(m); }
 
+  /**
+   * 읽기 전용 meta(2026-11-24 문서 열기 속도 — store.peekMeta 의 공유 사본에 기본값만 채운 것). **돌려준 객체와 그 안쪽 값을 고치지 않는다**
+   * (여러 요청이 같은 객체를 본다 — 고쳐서 저장할 때는 _meta 로 새 사본을 읽는다). 보기만 하는 경로(문서 정보·제안·요청·메모·이력 목록, 읽기 권한,
+   * 문서 목록, 자동 처리 상태)가 쓴다: 예전에는 그런 요청마다 meta.json(제안이 많은 문서는 수 MB)을 두세 번씩 다시 해석해 서버가 그동안 멈췄다.
+   * 기본값(_norm)은 사본마다 한 번만 채우고, 기본값을 정하는 설정(문서 설정 기본·튜토리얼 예시)이 바뀌면 파일을 다시 읽는다.
+   * 시험: HWPX_META_FREEZE=1 이면 사본을 얼려, 보기 경로가 고치려 들면 곧바로 던진다(TypeError)
+   */
+  _metaView(id) {
+    if (typeof this.store.peekMeta !== 'function') return this._meta(id);
+    const m = this._sharedNorm(this.store.peekMeta(id));
+    if (!m) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
+    return m;
+  }
+
+  /** 공유 사본 하나에 기본값을 채운다(한 번만). 없으면 null */
+  _sharedNorm(m, epoch = this._normEpoch()) {
+    if (!m) return null;
+    const had = (this._normed ??= new WeakMap()).get(m);
+    if (had === epoch) return m;
+    if (had !== undefined) {
+      // 기본값을 정하는 설정이 바뀌었다 — 이 사본에는 옛 기본값이 채워져 있다. 파일을 다시 읽는다
+      this.store.dropPeek(m.id);
+      m = this.store.peekMeta(m.id);
+      if (!m) return null;
+      if (this._normed.get(m) === epoch) return m;
+    }
+    this._norm(m);
+    // 변경 요청의 기본값도 여기서 채운다(crs._norm — 보기 경로가 얼린 사본에 다시 쓰지 않게)
+    if (typeof this.crs?._norm === 'function') for (const c of m.changeRequests) this.crs._norm(c);
+    this._normed.set(m, epoch);
+    if (META_FREEZE) deepFreeze(m);
+    return m;
+  }
+
+  /** _norm 이 채우는 기본값을 정하는 설정의 지문(문서 설정 기본값·튜토리얼 예시 답변 켬/끔) */
+  _normEpoch() {
+    let examples = false; try { examples = !!tutorialConfig(this.cfg).examples; } catch { examples = false; }
+    return `${JSON.stringify(this._settingDefaults())}|${examples ? 1 : 0}`;
+  }
+
+  /**
+   * 모든 문서의 읽기 전용 meta(_metaView 와 같은 약속 — 고치지 않는다). list = 문서함 문서(store.list 와 같은 것), sessions = 진행 중인 튜토리얼 연습 문서
+   * (store.listSessions 와 같은 것 — 둘 다 고르면 겹치는 문서가 두 번 나올 수 있다, 부르는 쪽이 id 로 거른다)
+   */
+  _metaViews({ list = true, sessions = false } = {}) {
+    const s = this.store;
+    if (typeof s.peekList !== 'function') {
+      return [...(list ? s.list() : []), ...(sessions ? s.listSessions?.() || [] : [])].map((m) => this._norm(m));
+    }
+    const epoch = this._normEpoch();
+    const both = list && sessions && typeof s.peekAll === 'function' ? s.peekAll() : null;
+    const out = [];
+    if (list) for (const m of both ? both.list : s.peekList()) { const v = this._sharedNorm(m, epoch); if (v) out.push(v); }
+    if (sessions) for (const m of both ? both.sessions : s.peekSessions?.() || []) { const v = this._sharedNorm(m, epoch); if (v) out.push(v); }
+    return out;
+  }
+
   async _load(id) {
     const meta = this._meta(id); const doc = await this.store.doc(id);
     if (!doc) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
     if (meta.breakView !== 1) await this._migrateBreakView(id, meta, doc);
+    return { meta, doc };
+  }
+
+  /** _load 의 읽기 전용 꼴(meta = _metaView — 고치지 않는다). 한 번짜리 옮기기(_migrateBreakView)가 남은 문서는 _load 로 넘긴다(meta 를 고쳐 저장한다) */
+  async _loadView(id) {
+    const meta = this._metaView(id);
+    if (meta.breakView !== 1) return this._load(id);
+    const doc = await this.store.doc(id);
+    if (!doc) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
     return { meta, doc };
   }
 
@@ -748,7 +855,7 @@ export class Service {
   /** 문서별 직렬화 + 실패하면 메모리의 doc 과 그 문서의 최종본 사본 캐시를 버린다(반쯤 고친 상태가 남지 않게) */
   async _tx(id, fn) {
     return this.store.withDoc(id, async () => {
-      try { return await fn(); } catch (e) { debugRecord('engine.transaction.error', debugError(e), { docId: id, stage: 'before-cache-invalidation' }); this.store.cache.delete(id); if (this._wc?.id === id) this._wc = null; throw e; }
+      try { return await fn(); } catch (e) { debugRecord('engine.transaction.error', debugError(e), { docId: id, stage: 'before-cache-invalidation' }); this.store.cache.delete(id); this._wcDrop(id); throw e; }
     });
   }
 
@@ -798,7 +905,7 @@ export class Service {
       keep.restore();
     }
     const ms = this._txMilestone(ctx);
-    // 편집 뒤 검증(server/edit-verify.js — 서버가 고친 커밋만): 저장할 바이트로 V1 구조가 새로 깨졌으면 저장하지 않고 VERIFY_STRUCTURE,
+    // 편집 뒤 검증(server/edit-verify.js — 서버가 고친 커밋만): 저장할 바이트로 V1 구조가 새로 깨졌으면 저장하지 않고 VERIFY_,
     // V2 의도(이번에 적용된 제안)는 제안 객체의 기호 키 → lean 영수증 경고. 검사한 바이트를 그대로 기록한다(두 번 저장하지 않음)
     const checked = shouldVerify(ctx, note) ? await verifyBeforeCommit(this.store, ctx, (code, message, status, extra) => new ServiceError(code, message, status, extra)) : null;
     if (ctx.dirty) {
@@ -993,7 +1100,7 @@ export class Service {
 
   /** WS 'request' 방송의 owner(요청자 r.by, §2.2). 요청자는 바뀌지 않으므로 방송할 때 저장된 meta 에서 찾는다 */
   _reqOwner(id, rid) {
-    try { return this.store.readMeta(id)?.requests?.find((x) => x.rid === Number(rid))?.by ?? null; } catch { return null; }
+    try { return (typeof this.store.peekMeta === 'function' ? this.store.peekMeta(id) : this.store.readMeta(id))?.requests?.find((x) => x.rid === Number(rid))?.by ?? null; } catch { return null; }
   }
 
   _prop(meta, pid) {
@@ -1100,7 +1207,8 @@ export class Service {
       if (m.text !== text) { this._engine(() => doc.setMemoText(r.memoId, text)); ctx.dirty = true; }
       return;
     }
-    if (!create || !MT.shouldCreateRequestMemo(r, proposals, this._settings(meta).aiMemo)) return;
+    // 문서 대화의 차례는 대화에 기록이 남으므로 한/글 문서에 작업 기록 메모를 새로 만들지 않는다(대화 설정 '작업 기록 메모'를 켠 차례만 — r.chat.memo)
+    if (!create || (r.chat && !r.chat.memo) || !MT.shouldCreateRequestMemo(r, proposals, this._settings(meta).aiMemo)) return;
     const loc = this._targetLoc(doc, r); if (!loc) return;
     r.memoId = this._engine(() => doc.addMemo(loc.ref, { start: loc.start, end: loc.end, author: r.by, text: render(r, proposals, opts) }));
     ctx.dirty = true;
@@ -1215,9 +1323,24 @@ export class Service {
       // 넣은 문단·캡션·표 자리는 비운다(되돌리기가 그 번호의 다른 문단을 지우거나 고치지 않게)
       const lost = () => { if (p.status === 'pending') p.lost = true; else p.refGone = true; };
       for (const k of ['ref', 'afterRef']) if (p[k]) p[k] = map(p[k], lost);
+      if (p.type === 'toc' && p.tocResult) {
+        for (const key of ['startRef', 'endRef']) {
+          if (!p.tocResult[key]) continue;
+          let gone = false;
+          const ref = map(p.tocResult[key], () => { gone = true; });
+          p.tocResult[key] = gone ? null : ref;
+        }
+      }
       if (p.figure?.sourceTable?.table) p.figure.sourceTable.table = map(p.figure.sourceTable.table, lost);
       // 표 제안의 본보기 표(like — 2026-11-20 §20 검증): 그 앞에 문단이 들고 나면 열쇠를 따라 옮긴다. 본보기 표가 지워졌으면 like 만 뺀다(제안은 기본 본보기로)
       if (p.table?.like) { let gone = false; const v = map(p.table.like, () => { gone = true; }); if (gone) delete p.table.like; else p.table.like = v; }
+      // [hwpx-cowork] 2026-11-27 칸 안 새 표(표 고치기 cell_paragraphs 의 {table}) 본보기도 같게 — 앞에 문단이 들면 엉뚱한 표(또는 기본 본보기)를 본떠 캡션 자리가 바뀌었다
+      if (p.type === 'table_edit' && Array.isArray(p.tableEdit?.ops)) {
+        for (const o of p.tableEdit.ops) for (const e of (o?.op === 'cell_paragraphs' && Array.isArray(o.paragraphs) ? o.paragraphs : [])) {
+          if (!e?.table?.like) continue;
+          let gone = false; const v = map(e.table.like, () => { gone = true; }); if (gone) delete e.table.like; else e.table.like = v;
+        }
+      }
       for (const k of ['insertedRef', 'captionRef', 'tableKey']) {
         if (!p[k]) continue;
         let gone = false; const v = map(p[k], () => { gone = true; });
@@ -1706,7 +1829,7 @@ export class Service {
   async listDocuments(user = null) {
     if (this.local) await this.local.scan();
     const out = [];
-    for (const m of this.store.list()) if (!legacyTutorialTemplate(m, this.library) && this._listed(m) && (!user || this.library.canReadDoc(user, m))) out.push(this._summary(this._norm(m), user));
+    for (const m of this._metaViews()) if (!legacyTutorialTemplate(m, this.library) && this._listed(m) && (!user || this.library.canReadDoc(user, m))) out.push(this._summary(m, user));   // 보기만 — 읽기 전용 meta
     // PC 폴더의 아직 열지 않은 파일도 문서로 보인다(그 id 로 부르면 그때 등록한다 — local.ensure). 안쪽 호출(user 없음)에는 싣지 않는다
     if (user) for (const m of this.local?.pseudoMetas() || []) if (this.library.canReadDoc(user, m)) out.push(this._summary(this._norm(m), user));
     return out;
@@ -1727,14 +1850,14 @@ export class Service {
   async libraryView(user, { includeTutorialTemplates = false } = {}) {
     const legacy = includeTutorialTemplates && user.role === 'admin';
     if (this.local) await this.local.scan();
-    const metas = this.store.list().filter((m) => (legacy || !legacyTutorialTemplate(m, this.library)) && this._listed(m) && this.library.canReadDoc(user, m));
-    for (const m of this.local?.pseudoMetas() || []) if (this.library.canReadDoc(user, m)) metas.push(m);
+    const metas = this._metaViews().filter((m) => (legacy || !legacyTutorialTemplate(m, this.library)) && this._listed(m) && this.library.canReadDoc(user, m));   // 보기만 — 읽기 전용 meta
+    for (const m of this.local?.pseudoMetas() || []) if (this.library.canReadDoc(user, m)) metas.push(this._norm(m));
     return {
       me: { name: user.name, role: user.role },
       publicRoot: this.library.publicRootFor(user),
       folders: this.library.foldersFor(user, metas).filter(f => legacy || !legacyTutorialFolder(f) || metas.some(m => m.folderId === f.id) || this.library.children(f.id).length)
         .map(f => !legacy && legacyTutorialFolder(f) ? { ...f, name: '이전 튜토리얼 기록' } : f),
-      docs: metas.map((m) => this._summary(this._norm(m), user)),
+      docs: metas.map((m) => this._summary(m, user)),
     };
   }
 
@@ -1883,7 +2006,13 @@ export class Service {
 
   /** location = { space?, owner?, folderId? }(없으면 공용 문서함 맨 위 — 거기 작성 권한이 없으면 내 개인 문서함, _uploadLocation) */
   async createDocument({ fileName, bytes, user, location = null, title = null, note, extra = null }) {
-    if (!/\.hwpx$/i.test(fileName || '')) throw new ServiceError('NOT_HWPX', 'HWPX 파일만 올릴 수 있습니다(.hwp 는 한글에서 HWPX 로 저장해 주세요)');
+    // .hwp(한/글 바이너리)는 편집기 엔진으로 HWPX 로 바꿔 올린다(2026-11-26) — 문서는 HWPX 로만 보관한다
+    if (/\.hwp$/i.test(fileName || '')) {
+      try { bytes = hwpToHwpxInEngine(bytes); }
+      catch (e) { throw new ServiceError(e.code === 'NOT_READY' ? 'NOT_READY' : 'BAD_FILE', e.message, e.code === 'NOT_READY' ? 503 : 400); }
+      fileName = `${fileName}x`;
+    }
+    if (!/\.hwpx$/i.test(fileName || '')) throw new ServiceError('NOT_HWPX', 'HWPX·HWP 파일만 올릴 수 있습니다');
     const loc = this._uploadLocation(user, location);
     let doc;
     try { doc = await HwpxDoc.load(bytes); } catch (e) { throw new ServiceError('BAD_FILE', `HWPX 를 읽지 못했습니다: ${e.message}`); }
@@ -1948,13 +2077,29 @@ export class Service {
 
   async getDocument(id, user = null) {
     return this._read(id, async () => {
-      const { meta, doc } = await this._load(id);
+      const { meta, doc } = await this._loadView(id);   // 보기만 — 읽기 전용 meta
       return {
-        ...this._summary(meta, user), tracking: doc.trackingEnabled(), authors: doc.authors().map((a) => a.name),
-        changes: doc.changes().length, memos: doc.memos().length, sections: doc.sections.length,
-        bodyParagraphs: doc.sections.reduce((n, s) => n + s.bodyParas.length, 0), versions: meta.versions.slice(-20), locks: meta.locks || {},
+        ...this._summary(meta, user), ...this._docStats(id, meta, doc),
+        versions: meta.versions.slice(-20), locks: meta.locks || {},
       };
     });
+  }
+
+  /**
+   * 문서 정보에 싣는 문서 쪽 셈(변경 추적 켬·작성자·변경 수·메모 수·구역 수·본문 문단 수) — 기록(버전)마다 한 번만 센다.
+   * 문서를 열면 문서 정보를 대여섯 번 읽는데(문서 화면·편집기) 그때마다 변경·메모 목록을 다시 훑었다. 문서 큐 안(_read)에서만 부른다(메모리 문서 = 그 버전의 커밋 상태)
+   */
+  _docStats(id, meta, doc) {
+    const copy = (v) => ({ ...v, authors: [...v.authors] });
+    const hit = (this._stats ??= new WeakMap()).get(doc);   // 메모리 문서 객체에 달아 둔다(문서를 다시 읽으면 함께 사라진다)
+    if (hit && hit.version === meta.version) return copy(hit.value);
+    const value = {
+      tracking: doc.trackingEnabled(), authors: doc.authors().map((a) => a.name),
+      changes: doc.changes().length, memos: doc.memos().length, sections: doc.sections.length,
+      bodyParagraphs: doc.sections.reduce((n, s) => n + s.bodyParas.length, 0),
+    };
+    this._stats.set(doc, { version: meta.version, value });
+    return copy(value);
   }
 
   async deleteDocument(id, user) {
@@ -1973,17 +2118,61 @@ export class Service {
   async paragraphs(id, { view = 'final', nested = true } = {}) {
     return this._read(id, async () => {
       const doc = await this.store.doc(id); if (!doc) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
-      const items = doc.paragraphs({ view, nested }).map(p => ({ ...p, ...automaticNumberFields(doc, p.ref, view) }));
-      // 본문 문단에 kind·sig(V3 §4.1 bodyEntries): studio 플러그인이 기준↔수정본 정렬 때 그림·표 문단과 빈 줄을 가른다
-      if (typeof doc.bodyEntries === 'function') {
-        const be = doc.bodyEntries();
-        for (const p of items) {
-          if (p.parent || p.body == null) continue;
-          const e = be[p.section]?.[p.body]; if (e) { p.kind = e.kind; p.sig = e.sig; }
-        }
-      }
-      return items;
+      return this._paragraphItems(doc, view, nested);
     });
+  }
+
+  _paragraphItems(doc, view, nested) {
+    const items = doc.paragraphs({ view, nested }).map(p => ({ ...p, ...automaticNumberFields(doc, p.ref, view) }));
+    // 본문 문단에 kind·sig(V3 §4.1 bodyEntries): studio 플러그인이 기준↔수정본 정렬 때 그림·표 문단과 빈 줄을 가른다
+    if (typeof doc.bodyEntries === 'function') {
+      const be = doc.bodyEntries();
+      for (const p of items) {
+        if (p.parent || p.body == null) continue;
+        const e = be[p.section]?.[p.body]; if (e) { p.kind = e.kind; p.sig = e.sig; }
+      }
+    }
+    return items;
+  }
+
+  /**
+   * GET /paragraphs 의 본문(2026-11-24 문서 열기 속도): 문단 목록의 JSON 바이트와 그 기록 번호 → { version, item }(item = json-compress.js VersionedPayloads 항목,
+   * 압축본은 payloadEncoded). 기록마다(view·nested 별) 한 번만 만든다 — 문서를 열 때마다 문단 목록(큰 문서 3만 문단·6.7MB)을 다시 만들고 글자로 바꾸는 동안
+   * (212쪽 문서 한 번에 약 220ms, 열 때마다 두 번) 서버가 멈췄다. 문서 큐 안에서 읽으므로 메모리 문서 = 그 기록의 커밋 상태다(paragraphs 와 같은 내용).
+   * 아는 보기(final·original·markup)만 기억한다
+   */
+  async paragraphsPayload(id, { view = 'final', nested = true } = {}) {
+    return this._read(id, async () => {
+      const doc = await this.store.doc(id); if (!doc) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
+      const version = Number(this._metaView(id).version) || 0;
+      const make = () => Buffer.from(JSON.stringify(this._paragraphItems(doc, view, nested)), 'utf8');
+      if (!PAYLOAD_CACHE_ON || !PARAGRAPH_VIEWS.has(view)) { const buf = make(); return { version, item: { version, buf, tag: contentTag(buf), encoded: new Map() } }; }
+      const cache = (this._payloads ??= new VersionedPayloads());
+      const key = `paragraphs|${view}|${nested ? 1 : 0}`;
+      return { version, item: cache.get(id, version, doc, key) || cache.put(id, version, doc, key, make()) };
+    });
+  }
+
+  /**
+   * 기억해 둔 문단 목록 본문의 { version, tag(내용 지문) } — 지금 기록의 본문을 이미 만들어 두었을 때만(없으면 null, 만들지 않는다).
+   * 브라우저가 가진 것이 그대로인지(If-None-Match) 본문을 만들지도 문서 큐를 기다리지도 않고 견줄 때 쓴다. 기억한 본문은 기록 번호와
+   * 메모리 문서 객체가 모두 같을 때만 유효하다(json-compress.js VersionedPayloads) — 문서를 다시 읽었으면(반쯤 고친 문서를 버림·같은 id 로 다시 만듦) 없다
+   */
+  paragraphsTag(id, { view = 'final', nested = true } = {}) {
+    if (!PAYLOAD_CACHE_ON || !this._payloads || !PARAGRAPH_VIEWS.has(view)) return null;
+    const version = Number(this._metaView(id).version) || 0;
+    const cached = this.store.cache.get(id);
+    if (!cached || cached.version !== version) return null;
+    const item = this._payloads.get(id, version, cached.doc, `paragraphs|${view}|${nested ? 1 : 0}`);
+    return item ? { version, tag: item.tag } : null;
+  }
+
+  /** 지금 기록 번호(meta 만 본다 — 문서 큐를 기다리지 않는다) */
+  docVersion(id) { return Number(this._metaView(id).version) || 0; }
+
+  /** 본문 항목의 압축본(br|gzip) — 기억하는 항목이면 한 번만 만든다 */
+  payloadEncoded(item, enc) {
+    return (this._payloads ??= new VersionedPayloads()).encoded(item, enc);
   }
 
   async tables(id) {
@@ -2124,7 +2313,7 @@ export class Service {
 
   async memos(id, user) {
     return this._read(id, async () => {
-      const { meta, doc } = await this._load(id);
+      const { meta, doc } = await this._loadView(id);   // 보기만 — 읽기 전용 meta
       return this._memoItems(doc, meta, user);
     });
   }
@@ -2489,7 +2678,7 @@ export class Service {
    * (cid = 묶인 변경 요청, 그 사람의 변경 요청이 아직 없으면 null — 수정본을 저장해 변경 요청이 생길 때 묶인다)
    */
   async listProposals(id, status) {
-    const meta = this._meta(id);
+    const meta = this._metaView(id);   // 보기만 — 읽기 전용 meta(publicProposal 이 새 객체로 내보낸다)
     // 에이전트가 거둔 제안(withdrawn — server/proposal-withdraw.js, 2026-11-17 MCP_REDESIGN §10.4 나-4)은 status='withdrawn' 으로 물을 때만 — 화면·예전 도구에는 없던 것
     return meta.proposals.filter((p) => (status ? p.status === status : p.status !== 'withdrawn'))
       .map((p) => (p.adopted ? { ...publicProposal(p), adopted: { by: p.adopted.by ?? null, cid: p.adopted.cid ?? null, at: p.adopted.at ?? null } } : publicProposal(p)));
@@ -2581,9 +2770,10 @@ export class Service {
       const restyleOnly = ops.every((op) => op.op === 'styles' || op.op === 'restyle');
       if (restyleOnly) p.pageLayout.title = '서식';
       else if (ops.every((op) => op.op === 'insert_document')) p.pageLayout.title = '본문 추가';   // 문서 끼워 넣기(v3 실험 §21) — 카드 머리말
-      // 카드가 놓일 자리: 구역 op 는 그 구역 첫 문단, 서식 op 는 첫 대상의 본문 문단
+      else if (ops.every((op) => op.op === 'figure_edit')) p.pageLayout.title = '그림 캡션';   // 그림 고치기(v3 §25) — 카드 머리말
+      // 카드가 놓일 자리: 구역 op 는 그 구역 첫 문단, 서식 op 는 첫 대상의 본문 문단, 그림 고치기는 그 그림의 본문 문단
       const firstAt = ops.find((op) => op.op === 'restyle')?.at?.[0]; const firstRef = typeof firstAt === 'string' ? firstAt : firstAt?.table;
-      const insertAt = ops.find((op) => op.op === 'insert_document')?.after;   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
+      const insertAt = ops.find((op) => op.op === 'insert_document')?.after ?? /^s\d+\/p\d+/.exec(String(ops.find((op) => op.op === 'figure_edit')?.figure ?? ''))?.[0];   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
       const anchor = restyleOnly ? /^s\d+\/p\d+/.exec(String(firstRef ?? ''))?.[0] || (/^s(\d+)$/.test(String(firstRef ?? '')) ? `${firstRef}/p0` : null) : (insertAt || null);
       const section = ops[0].section ?? Number(/^s(\d+)/.exec(ops[0].before_ref)?.[1] || 0);
       p.ref = anchor && (() => { try { doc.resolve(anchor); return true; } catch { return false; } })() ? anchor : `s${section}/p0`; p.afterRef = p.ref;
@@ -2933,7 +3123,7 @@ export class Service {
     const quality = validateTocQuality(doc, currentRegion, { expectedEntries: out.entries, checkLinks: true });
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `차례 결과 검증에 실패했습니다: ${quality.issues.map(i => i.code).slice(0, 4).join(', ')}`, 409);
     p.tocUndo = { before, fieldId: reg.fieldId, afterText: this._tocText(doc, refs), count };
-    p.tocResult = { entries: out.entries, paragraphs: count, styled, squeezed, formatting: preserved.receipt, validation: quality, ...(kept.length ? { memos: kept.length } : {}) };
+    p.tocResult = { entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, formatting: preserved.receipt, validation: quality, ...(kept.length ? { memos: kept.length } : {}) };
     p.changeIds = [];
     ctx.changed.add(p.afterRef || refs[0]);
   }
@@ -2996,7 +3186,7 @@ export class Service {
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `새 차례 검증 실패: ${quality.issues.map(i => i.code).join(', ')}`, 409);
     p.toc.fieldId = created.fieldId;
     p.tocUndo = { created: true, fieldId: created.fieldId, afterText: this._tocText(doc, refs), count };
-    p.tocResult = { created: true, entries: out.entries, paragraphs: count, styled, squeezed, validation: quality };
+    p.tocResult = { created: true, entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, validation: quality };
     p.changeIds = []; ctx.changed.add(refs[0]);
   }
 
@@ -3956,6 +4146,7 @@ export class Service {
         const lost = this._remapCellMoves(meta, res.cellMoves);
         p.tableUndo.cellMoves = res.cellMoves; if (lost.length) p.tableUndo.cellLost = lost;
       }
+      if (res.captionRef) p.captionRef = res.captionRef;
       packTableUndo(p.tableUndo);   // 큰 표 XML 은 눌러서(meta.json 이 제안마다 표 크기만큼 커지지 않게)
       p.changeIds = [];
       ctx.formatting = true; ctx.changed.add(bodyRefOf(res.ref));
@@ -4370,24 +4561,7 @@ export class Service {
       }
       else if (action === 'undo') { this._undoCore(ctx, p, by); note = `제안 ${p.pid} 복구`; }
       else if (action === 'reject') { this._rejectCore(ctx, p, by); note = `제안 ${p.pid} 거절`; }
-      else if (action === 'reopen') {
-        if (p.status !== 'rejected' && p.status !== 'undone' && !(p.status === 'superseded' && p.supersededByRequest)) throw new ServiceError('STATE', `거절·복구·재검토로 보관된 제안만 다시 열 수 있습니다(지금: ${p.status})`, 409);
-        delete p.supersededByRequest; delete p.autoAccepted;
-        const ap = p.gid != null ? meta.proposals.find((x) => x.gid === p.gid && x.pid !== p.pid && x.status === 'applied') : null;
-        p.status = ap ? 'superseded' : 'pending'; if (ap) p.supersededBy = ap.pid;
-        p.changeIds = []; delete p.insertedRef; delete p.captionRef; if (p.type !== 'table_edit') delete p.tableKey; delete p.binId; delete p.replaced; delete p.insertedGone; delete p.tableUndo; delete p.tocUndo; delete p.tocResult; delete p.objectUndo; delete p.childSnapshot;
-        // 대상 문단이 그새 통째로 지워졌으면(refGone — ref 는 이제 다음 문단을 가리킨다) 다시 연 제안은 적용하지 못한다(GONE)
-        if (p.refGone) { p.lost = true; delete p.refGone; }
-        // 거절·복구 전에 남은 '수정본에 반영' 기록(adoptedBy·adopted — 거절할 때 편집기 글은 되돌렸다, §9.7)은 낡았다: 다시 연 제안은 '남음'에서
-        // 시작한다. 그대로 두면 다시 열자마자 반영으로 세어(§9.2) 요청이 다시 열리지 않고 작업 기록 메모에 '— 변경 요청 #n' 으로 적힌다.
-        // (변경 요청의 adopted 목록은 그대로 — 그 수정본이 반영될 때 글이 들어갔으면 적용으로 정리된다, crs._settleAdopted)
-        delete p.adopted; delete p.adoptedBy;
-        p.log.push({ at, by, action: 'reopen', detail: '다시 열기' });
-        this._writeProposalMemo(ctx, p);
-        // 요청 기록의 action 은 'proposal-reopen'(요청 자체의 다시 열림 'reopen' 과 가른다 — §9.3-3)
-        this._reqEvent(ctx, p.rid, 'proposal-reopen', `#${p.pid} 다시 열기`, by);
-        note = `제안 ${p.pid} 다시 열기`;
-      }
+      else if (action === 'reopen') { this._reopenCore(ctx, p, by, at); note = `제안 ${p.pid} 다시 열기`; }
       this.store.log(meta, by, `proposal.${action}`, `#${p.pid}`);
       const version = await this._finish(ctx, note);
       return { p, version, changed: [...ctx.changed], dirty: ctx.dirty, resolved: ctx.resolvedNow.some((x) => x.rid === p.rid), v: ctx.madeMilestone?.v ?? null };
@@ -4397,6 +4571,75 @@ export class Service {
     if (action === 'apply' || action === 'undo') this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, changed: out.changed, by, ...(out.v != null ? { v: out.v } : {}) });
     if (out.p.rid != null) this.hub.broadcast(id, { type: 'request', action: 'update', rid: out.p.rid, by, owner: this._reqOwner(id, out.p.rid), ...(out.resolved ? { resolved: true } : {}) });
     return publicProposal(out.p);
+  }
+
+  /**
+   * 제안 다시 열기(거절·복구·재검토로 보관된 것 → 대기, 같은 여러 안 중 반영된 안이 있으면 superseded) — 하나씩 [다시 열기]와 [모두 되돌리기]가 함께 쓴다.
+   * event: false 면 요청 기록에 차례마다 적지 않는다(모두 되돌리기는 한 줄로 적는다)
+   */
+  _reopenCore(ctx, p, by, at = nowIso(), { event = true } = {}) {
+    const { meta } = ctx;
+    if (p.status !== 'rejected' && p.status !== 'undone' && !(p.status === 'superseded' && p.supersededByRequest)) throw new ServiceError('STATE', `거절·복구·재검토로 보관된 제안만 다시 열 수 있습니다(지금: ${p.status})`, 409);
+    delete p.supersededByRequest; delete p.autoAccepted;
+    const ap = p.gid != null ? meta.proposals.find((x) => x.gid === p.gid && x.pid !== p.pid && x.status === 'applied') : null;
+    p.status = ap ? 'superseded' : 'pending'; if (ap) p.supersededBy = ap.pid;
+    p.changeIds = []; delete p.insertedRef; delete p.captionRef; if (p.type !== 'table_edit') delete p.tableKey; delete p.binId; delete p.replaced; delete p.insertedGone; delete p.tableUndo; delete p.tocUndo; delete p.tocResult; delete p.objectUndo; delete p.childSnapshot;
+    // 대상 문단이 그새 통째로 지워졌으면(refGone — ref 는 이제 다음 문단을 가리킨다) 다시 연 제안은 적용하지 못한다(GONE)
+    if (p.refGone) { p.lost = true; delete p.refGone; }
+    // 거절·복구 전에 남은 '수정본에 반영' 기록(adoptedBy·adopted — 거절할 때 편집기 글은 되돌렸다, §9.7)은 낡았다: 다시 연 제안은 '남음'에서
+    // 시작한다. 그대로 두면 다시 열자마자 반영으로 세어(§9.2) 요청이 다시 열리지 않고 작업 기록 메모에 '— 변경 요청 #n' 으로 적힌다.
+    // (변경 요청의 adopted 목록은 그대로 — 그 수정본이 반영될 때 글이 들어갔으면 적용으로 정리된다, crs._settleAdopted)
+    delete p.adopted; delete p.adoptedBy;
+    p.log.push({ at, by, action: 'reopen', detail: '다시 열기' });
+    this._writeProposalMemo(ctx, p);
+    // 요청 기록의 action 은 'proposal-reopen'(요청 자체의 다시 열림 'reopen' 과 가른다 — §9.3-3)
+    if (event) this._reqEvent(ctx, p.rid, 'proposal-reopen', `#${p.pid} 다시 열기`, by);
+  }
+
+  /**
+   * 요청 하나의 반영·거절을 모두 처음(남은 제안)으로 되돌린다(2026-11-30 사용자 요청 — [모두 반영]·[모두 거절]을 잘못 눌렀으면 돌아가서 다시 고르게):
+   *  ① 문서에 적용된(applied) 제안을 적용한 반대 차례(appliedVersion·appliedAt·pid 큰 것부터)로 _undoCore(같은 여러 안의 다른 안도 대기로)
+   *  ② 그 제안과 거절·복구(rejected·undone)된 제안을 _reopenCore — 대기(pending)로 돌아와 [반영]·[거절]·[모두 반영]을 다시 누를 수 있다.
+   * 하나씩 [되돌리기] → [다시 열기]를 그 차례로 누른 것과 같고, 버전·알림은 한 번. 권한은 문서 수정 권한. 미리 거르는 STATE·STALE 은 건너뛰고 알린다.
+   * 다른 요청의 재검토로 보관된 것(superseded + supersededByRequest)은 그 재검토의 제안과 겹치므로 열지 않는다.
+   * 승인 방식의 '내 수정본에 반영'(adopted — 아직 pending)은 편집기 글이라 여기서 되돌리지 않는다(편집기 Ctrl+Z)
+   */
+  async undoRequest(id, rid, user) {
+    const by = this.authorName(user, null);
+    const out = await this._tx(id, async () => {
+      const { doc, meta } = await this._load(id);
+      this._assertCanEdit(user, meta);
+      const r = this._req(meta, rid);
+      const ps = this._reqProposals(meta, r);
+      const applied = ps.filter((p) => p.status === 'applied')
+        .sort((a, b) => (Number(b.appliedVersion) || 0) - (Number(a.appliedVersion) || 0) || String(b.appliedAt || '').localeCompare(String(a.appliedAt || '')) || b.pid - a.pid);
+      const decided = ps.filter((p) => ['applied', 'rejected', 'undone'].includes(p.status));
+      if (!decided.length) throw new ServiceError('NOTHING', `AI 작업 #${r.rid}에 되돌릴 반영·거절이 없습니다`, 409);
+      const ctx = this._ctx(id, doc, meta, by); const at = nowIso();
+      const undone = []; const reopened = []; const skipped = [];
+      const guard = (p, fn) => {
+        try { fn(); return true; } catch (e) {
+          // 바꾸기 전에 거르는 오류만 건너뛴다(그 밖의 오류는 하나씩 되돌리기처럼 이 거래 전체를 그만둔다)
+          if (e instanceof ServiceError && ['STATE', 'STALE'].includes(e.code)) { skipped.push({ pid: p.pid, error: e.message }); return false; }
+          throw e;
+        }
+      };
+      for (const p of applied) if (guard(p, () => this._undoCore(ctx, p, by))) { undone.push(p.pid); this.store.log(meta, by, 'proposal.undo', `#${p.pid}`); }
+      const rejectedBefore = decided.filter((p) => p.status === 'rejected').map((p) => p.pid);
+      for (const p of ps.filter((x) => ['rejected', 'undone'].includes(x.status)).sort((a, b) => a.pid - b.pid)) {
+        if (guard(p, () => this._reopenCore(ctx, p, by, at, { event: false }))) { reopened.push(p.pid); this.store.log(meta, by, 'proposal.reopen', `#${p.pid}`); }
+      }
+      if (!reopened.length) throw new ServiceError('NOTHING', `되돌리지 못했습니다: ${skipped.map((x) => `#${x.pid} ${x.error}`).join(' · ')}`, 409);
+      const rejectedBack = rejectedBefore.filter((pid) => reopened.includes(pid)).length;
+      const what = [undone.length ? `반영 ${undone.length}건` : '', rejectedBack ? `거절 ${rejectedBack}건` : ''].filter(Boolean).join('·') || `${reopened.length}건`;
+      this._reqEvent(ctx, r.rid, 'undo-all', `${what}을 처음으로 되돌림`, by);
+      const version = await this._finish(ctx, `AI 작업 #${r.rid} ${what} 되돌림`);
+      return { rid: r.rid, undone, reopened, rejected: rejectedBack, skipped, version, changed: [...ctx.changed], v: ctx.madeMilestone?.v ?? null, owner: r.by };
+    });
+    this.hub.broadcast(id, { type: 'proposal', action: 'batch', pids: out.reopened, by, version: out.version });
+    if (out.undone.length) this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, changed: out.changed, by, ...(out.v != null ? { v: out.v } : {}) });
+    this.hub.broadcast(id, { type: 'request', action: 'update', rid: out.rid, by, owner: out.owner });
+    return { rid: out.rid, undone: out.undone, reopened: out.reopened, rejected: out.rejected, skipped: out.skipped, version: out.version };
   }
 
   async applyProposal(id, pid, user, agent) {
@@ -4611,18 +4854,52 @@ export class Service {
    * fillCache: 만든 바이트를 공유 캐시(_wc)에 넣을지. 메모리 문서가 그 버전의 커밋 상태임이 보장될 때(문서 큐 안,
    * _tx 밖 = workingSnapshot)만 넣는다 — 아니면 진행 중인 _tx 가 고친(아직 커밋 안 된) 바이트가 커밋된 버전으로 남는다.
    */
-  async _viewerBytes(id, meta, { fillCache = false } = {}) {
+  async _viewerBytes(id, meta, opts) { return (await this._viewerEntry(id, meta, opts)).bytes; }
+
+  /** _viewerBytes 의 몸통 → { bytes, tag }(tag = 바이트의 내용 지문 — 캐시에 넣은 것만 있다, 아니면 null) */
+  async _viewerEntry(id, meta, { fillCache = false } = {}) {
     const key = `${id}:${meta.version}`;
-    if (this._wc && this._wc.key === key) return this._wc.bytes;
+    const hit = this._wcGet(id, key); if (hit) return hit;
     const doc = await this.store.doc(id);
     if (!doc) throw new ServiceError('NO_DOC', `문서가 없습니다: ${id}`, 404);
     // 최종본 + rhwp 조판 보정(검토 보기·편집 보기가 rhwp 로 그린다. 한글에는 영향 없음).
     // tolerant: 수락할 수 없는 변경은 건너뛰고 던지지 않는다(§4.3 — 엔진이 지원하기 전에는 무시되는 옵션)
-    const flat = typeof doc.viewerCopy === 'function' ? await doc.viewerCopy({ tolerant: true }) : await doc.flattened({ tolerant: true });
-    const bytes = await flat.save();
-    if (fillCache) this._wc = { id, key, bytes };
-    return bytes;
+    // 변경 추적 표식이 없는 문서(보통의 상태)는 사본을 뜨지 않고 묶는다(viewerBytes — 결과 파일은 예전 길과 같다: tests/viewer_bytes.test.mjs).
+    // 예전 길은 저장 → 문서 통째 다시 읽기 → 모두 수락 → 저장이라 큰 문서를 처음 열 때 0.25초쯤 서버가 멈췄다(2026-11-24)
+    let bytes;
+    if (VIEWER_FAST && typeof doc.viewerBytes === 'function') bytes = await doc.viewerBytes({ tolerant: true });
+    else {
+      const flat = typeof doc.viewerCopy === 'function' ? await doc.viewerCopy({ tolerant: true }) : await doc.flattened({ tolerant: true });
+      bytes = await flat.save();
+    }
+    return fillCache ? this._wcPut(id, key, bytes, doc) : { bytes, tag: null };
   }
+
+  // 편집기용 최종본 사본 캐시: 문서마다 하나(그 버전의 바이트), 최근 쓴 문서 몇 개(WC_MAX_DOCS·WC_MAX_BYTES). 예전에는 문서 하나뿐이라
+  // 두 문서를 번갈아 열거나 여럿이 서로 다른 문서를 열면 열 때마다 사본을 다시 만들었다(2026-11-24).
+  // 항목은 그 바이트를 만든 **메모리 문서 객체**가 지금도 저장소 캐시의 문서일 때만 유효하다: 같은 id·같은 기록 번호라도 문서를 다시 읽었으면
+  // (반쯤 고친 문서를 버림, PC 폴더 문서를 지우고 같은 자리에 다시 만듦 — id 가 같고 기록이 1부터다) 옛 바이트를 주지 않는다
+  _wcGet(id, key) {
+    const hit = this._wcs?.get(id);
+    if (!hit || hit.key !== key) return null;
+    const cached = this.store.cache.get(id);
+    if (!cached || hit.doc.deref() !== cached.doc) { this._wcs.delete(id); return null; }
+    this._wcs.delete(id); this._wcs.set(id, hit);   // 최근 쓴 것을 뒤로
+    return hit;
+  }
+  _wcPut(id, key, bytes, doc) {
+    const map = (this._wcs ??= new Map());
+    const entry = { key, bytes, tag: contentTag(bytes), doc: new WeakRef(doc) };
+    map.delete(id); map.set(id, entry);
+    let total = 0; for (const v of map.values()) total += v.bytes.length;
+    for (const [k, v] of map) {
+      if ((map.size <= WC_MAX_DOCS && total <= WC_MAX_BYTES) || k === id) break;
+      map.delete(k); total -= v.bytes.length;
+    }
+    return entry;
+  }
+  /** 그 문서의 최종본 사본 캐시를 버린다(반쯤 고친 문서·파일을 통째로 바꾼 뒤) */
+  _wcDrop(id) { this._wcs?.delete(id); }
 
   /**
    * 최종본 사본(바이트만). 문서 큐를 기다리지 않는다(큐 밖에서 쓸 것). 공유 캐시는 읽기만 한다.
@@ -4638,9 +4915,20 @@ export class Service {
    */
   async workingSnapshot(id) {
     return this.store.withDoc(id, async () => {
-      const meta = this._meta(id);
-      return { bytes: await this._viewerBytes(id, meta, { fillCache: true }), version: meta.version };
+      const meta = this._metaView(id);   // 버전만 본다 — 읽기 전용 meta
+      const { bytes, tag } = await this._viewerEntry(id, meta, { fillCache: true });
+      return { bytes, version: meta.version, tag };
     });
+  }
+
+  /**
+   * 기억해 둔 작업본의 { version, tag(내용 지문) } — 지금 기록의 작업본을 이미 만들어 두었을 때만(없으면 null, 만들지 않는다).
+   * 브라우저가 가진 것이 그대로인지(If-None-Match) 사본을 만들지도 문서 큐를 기다리지도 않고 견줄 때 쓴다
+   */
+  workingTag(id) {
+    const version = Number(this._metaView(id).version) || 0;
+    const hit = this._wcGet(id, `${id}:${version}`);
+    return hit ? { version, tag: hit.tag } : null;
   }
 
   trackedCopy(id) { this._meta(id); return this.store.currentBytes(id); }
@@ -4781,8 +5069,8 @@ export class Service {
 
   /** 이력(§9.4): versions = 기록(내부 판 n — 이정표가 된 기록은 v), activity = 최근 활동, milestones = 사람용 버전(오래된 것부터) */
   async history(id) {
-    const meta = this._meta(id);
-    return { versions: meta.versions, activity: (meta.activity || []).slice(-100).reverse(), milestones: meta.milestones || [] };
+    const meta = this._metaView(id);   // 보기만 — 읽기 전용 meta(목록은 새 배열로 내보낸다)
+    return { versions: [...meta.versions], activity: (meta.activity || []).slice(-100).reverse(), milestones: [...(meta.milestones || [])] };
   }
 
   /**
@@ -4868,7 +5156,7 @@ export class Service {
     return out;
   }
 
-  async listAttachments(id) { const meta = this._meta(id); return meta.attachments.map((a) => this._attView(meta, a)); }
+  async listAttachments(id) { const meta = this._metaView(id); return meta.attachments.map((a) => this._attView(meta, a)); }
 
   async addAttachment(id, { name, bytes }, user) {
     if (!bytes || !bytes.length) throw new ServiceError('EMPTY', '빈 파일입니다');
@@ -5207,6 +5495,7 @@ export class Service {
     }
     return {
       kind: r.kind, preset: r.preset, label: r.label, instruction: r.instruction, target, ...(r.followUp ? { followUp: r.followUp } : {}),
+      ...(r.chat ? { chat: this._chatContext(meta, r) } : {}),
       ...(this._isStandardFormat(doc) ? { writingGuide: (() => { try { return this.writingGuideText('guide'); } catch { return null; } })() } : {}),
       context, tables: this._tablesFor(doc, r),
       tableInventory: { total: typeof doc.tables === 'function' ? doc.tables().length : 0, howTo: 'tables는 대상 근처 상세 일부입니다. 전체 표는 list_tables의 모든 페이지로 확인하세요.' },
@@ -5435,8 +5724,7 @@ export class Service {
   agentSnapshot(user) {
     const name = typeof user === 'string' ? user : user?.name;
     const now = Date.now(); const out = [];
-    for (const m0 of this._requestMetas()) {
-      const m = this._norm(m0);
+    for (const m of this._requestMetas()) {
       for (const r of m.requests) {
         const tour = this._tutorialTour(m, r);
         if (tour ?!this._tutorialAgentTakes({ name }, r) : r.by !== name && !this._sharesWith(name, r.by, r)) continue;
@@ -5453,7 +5741,7 @@ export class Service {
    * POST /requests (§3.4·V3 §2.2). 경로(this.routeRequest): server 면 서버 AI 가 바로 처리, agent 면 대기 + 요청자의 에이전트에
    * ai_request 알림(WS 'delivered'), queue 면 대기열. 응답에 route, 요청에 route·routeWanted·delivery·claim.
    */
-  async createRequest(id, body, user, { followUp = null, recoveryOf = null } = {}) {
+  async createRequest(id, body, user, { followUp = null, recoveryOf = null, chat = null } = {}) {
     body = this._legacyBody(body || {});
     const wanted = body.route == null || body.route === '' ? 'auto' : String(body.route);
     if (!ROUTES.has(wanted)) throw new ServiceError('BAD_ROUTE', `요청 경로가 올바르지 않습니다: ${wanted} (auto·agent·server·queue)`);
@@ -5528,6 +5816,8 @@ export class Service {
         route: null, routeWanted: wanted, delivery: null, claim: null,   // §2.2: 정한 경로·고른 경로(다시 요청할 때 씀)·에이전트 전달·선점
         resolvedAt: null, resolvedBy: null,   // §9.2 해결 상태(_finish 가 다시 세어 적는다)
         ...(followUp ? { followUp } : {}),   // 메모 답장으로 이어 맡긴 요청(askAiFromMemo)
+        // 문서 대화의 한 차례(server/chat.js send — 2026-11-29): 가리키는 값만. 앞 대화·지침은 대화 파일에서 읽어 요청 내용에 싣는다(_chatContext)
+        ...(chat?.thread ? { chat: { thread: String(chat.thread), turn: String(chat.turn), mode: ['ask', 'edit', 'review'].includes(chat.mode) ? chat.mode : 'edit', memo: chat.memo === true } } : {}),
         ...(recoveryOf ? { recoveryOf, recoveryOwner: meta.requests.find(x => x.rid === recoveryOf.rid)?.recoveryOwner || meta.requests.find(x => x.rid === recoveryOf.rid)?.by } : {}),
         ...(meta.tutorial === true ? { tutorial: true } : {}),   // 체험 문서의 요청 — 공유 AI 연결(server/tutorial.js)
         ...(meta.tutorialSession === true ? { tutorialSession: true } : {}),
@@ -5681,6 +5971,8 @@ export class Service {
         debugRecord('service.request.failed', { error: debugError(err), request: { status: r.status, error: r.error, usage: r.usage }, version });
         return { failed: true, request: this._reqView(meta, r, user), version };
       }
+      // 문서 대화의 질문 모드는 문서를 고치지 않는다(답만), 검토 모드는 의견 메모만 받는다(v1 결과 — v2·v3 는 agentEdit 가 막는다)
+      if (r.chat?.mode === 'ask' || r.chat?.mode === 'review') result = chatModeResult(result, r.chat.mode);
       const res = this._applyAiResult(ctx, r, result);
       debugRecord('service.result.applied', res, { version: meta.version });
       res.skipped.push(...figureSkipped);
@@ -5694,7 +5986,8 @@ export class Service {
       if (result.instructionSummary) { r.instructionSummary = result.instructionSummary; r.instructionSummaryBy = 'ai'; }
       r.usage = result.usage || null; r.model = result.model || null;
       if (result.execution) r.execution = result.execution;
-      const unchangedReason = String(result.noChangesReason || '').trim();
+      // 문서 대화의 차례는 결과 없이 답(summary)만 있어도 완료다
+      const unchangedReason = String(result.noChangesReason || '').trim() || (r.chat && String(result.summary || '').trim() ? '대화 답변' : '');
       if (!this._hasRequestResults(meta, r) && !unchangedReason || res.skipped.length > 0) {
         r.status = 'failed'; r.error = res.skipped.length ? '일부 문서 결과를 저장하지 못했습니다. 저장된 제안과 오류를 확인해 주세요.' : '실제 저장된 결과가 없습니다. 변경 불필요 사유도 없어 완료로 처리하지 않았습니다.';
         r.skipped = res.skipped;
@@ -5703,8 +5996,12 @@ export class Service {
         return { failed: true, request: this._reqView(meta, r, user), version };
       }
       if (!this._hasRequestResults(meta, r)) {
-        r.noChangesReason = unchangedReason; r.aiSummary = `문서 변경 없음: ${unchangedReason}`;
-        if (r.summaryBy !== 'user') { r.summary = r.aiSummary; r.summaryBy = 'ai'; }
+        r.noChangesReason = unchangedReason;
+        // 문서 대화의 답은 그대로 둔다(위에서 r.aiSummary = result.summary)
+        if (!(r.chat && String(result.summary || '').trim())) {
+          r.aiSummary = `문서 변경 없음: ${unchangedReason}`;
+          if (r.summaryBy !== 'user') { r.summary = r.aiSummary; r.summaryBy = 'ai'; }
+        }
       }
       const nAlt = res.created.filter((p) => p.gid != null).length; const nP = res.created.length - nAlt;
       const detail = r.kind === 'suggest' ? (nAlt ? `안 ${nAlt}개` : nP ? `권장안 ${nP}개` : '고칠 곳 없음') : ([nAlt ? `안 ${nAlt}개` : '', nP ? `제안 ${nP}건` : '', res.comments.length ? `의견 ${res.comments.length}건` : ''].filter(Boolean).join(' · ') || '고칠 곳 없음');
@@ -5875,11 +6172,11 @@ export class Service {
 
   /** GET /requests — 요청 보기 목록(해결 상태 outcome 포함) */
   async listRequests(id, { status } = {}, user) {
-    const meta = this._meta(id);
+    const meta = this._metaView(id);   // 보기만 — 읽기 전용 meta(_reqView 가 새 객체로 내보낸다)
     return meta.requests.filter((r) => !status || r.status === status).map((r) => this._reqView(meta, r, user));
   }
 
-  async getRequestView(id, rid, user) { const meta = this._meta(id); return this._reqView(meta, this._req(meta, rid), user); }
+  async getRequestView(id, rid, user) { const meta = this._metaView(id); return this._reqView(meta, this._req(meta, rid), user); }
 
   /**
    * AI 작업 진행 기록(server/activity.js): MCP 도구 호출 하나를 그 요청의 기록에 남기고 편집기에 알린다({ type:'activity', rid, item }).
@@ -5889,7 +6186,7 @@ export class Service {
   noteActivity(docId, { rid = null, session = null, user = null, tool, args = null, value = null, text = '', isError = false, ms = null } = {}) {
     const item = activityItem(tool, args, { value, text, isError });
     if (!item || !docId) return null;
-    let meta; try { meta = this._meta(docId); } catch { return null; }
+    let meta; try { meta = this._metaView(docId); } catch { return null; }   // 요청을 찾기만 — 읽기 전용 meta(AI 도구 호출마다 지난다)
     let r = rid != null ? meta.requests.find((x) => x.rid === Number(rid)) : null;
     if (!r && rid == null) {
       // 서버 AI(메모리 연결)의 세션은 'api-<요청 번호>'(server/api-service-tools.js)
@@ -5907,7 +6204,7 @@ export class Service {
   /** 요청 하나의 진행 기록(문서를 볼 수 있는 사람 — 줄 글에 문서 글·지시가 없다) */
   requestActivity(id, rid, user) {
     this.assertDocRead(id, user);
-    const meta = this._meta(id); const r = this._req(meta, rid);
+    const meta = this._metaView(id); const r = this._req(meta, rid);
     return { rid: r.rid, status: r.status, items: this.activity.list(id, r.rid) };
   }
 
@@ -5976,6 +6273,13 @@ export class Service {
       if (this._exampleDoc(meta)) r.ownAi = true;
       if (this._tutorialApiOnly(r.by, r) && !this.aiFor(r.by, r) && !this._tutorialAgent(r.by, r) && !this._tutorialQueueFallback(r)) throw this._tutorialApiUnavailable();
       const at = nowIso();
+      // [hwpx-cowork 2026-12-01] 끝난 시도의 사용량을 시도 기록(usagePast)으로 옮긴다. 다시 요청한 실행이 r.usage 를 덮어써, 실패한 시도가 쓴 토큰이 'AI 사용량'에서 빠졌다
+      // (운영 요청 하나: 1차 시도 입력 63만·출력 7.2만 토큰이 기록에 없고 2차 시도 것만 남았다 — artifacts/mcp-token-perf-20261201/REPORT.md). 보고서는 둘을 더한다(server/usage-report.js)
+      if (validEditUsage(r.usage)) {
+        const past = Array.isArray(r.usagePast) ? r.usagePast : [];
+        r.usagePast = [...past, { attempt: this._attempt(r), status: r.status, model: r.model || null, agent: r.handledBy || null, doneAt: r.doneAt || null, usage: { ...r.usage } }].slice(-200);
+        delete r.usage;
+      }
       r.error = null; r.doneAt = null; r.takeovers = 0; r.log.push({ at, by: user.name, action: 'retry', detail: '다시 요청' });
       // 쓰지 않는 실험 방식으로 만들었던 요청은 보통 방식으로 다시 돌린다(_contentFormatOn — 앞 시도의 작업 사본 기록은 그대로 둔다)
       if (r.options?.workflow === 'content_format' && !this._contentFormatOn()) delete r.options.workflow;
@@ -6187,12 +6491,23 @@ export class Service {
       // 메모 답장으로 이어 맡긴 요청(AI에게 요청하기): 앞 작업의 메모 글(자료 — 지시는 instruction)
       ...(r.followUp ? { followUp: { ...r.followUp } } : {}),
       ...(r.recoveryOf ? { recoveryOf: { ...r.recoveryOf }, recoveryOwner: r.recoveryOwner } : {}),
+      // 문서 대화의 한 차례: 모드·앞 대화·요청자가 정한 지침(기본 프롬프트·skill — 지시 범위 안에서 따른다)
+      // (끝난 요청은 모드만 — 목록(status 'all')이 대화 요청마다 대화 파일을 읽지 않게)
+      ...(r.chat && !v.instructionHidden ? { chat: ['pending', 'working'].includes(r.status) ? this._chatContext(m, r) : { mode: r.chat.mode || 'edit' } } : {}),
     };
+  }
+
+  /** 문서 대화 맥락(server/chat.js contextFor) — 대화 파일이 없거나 읽지 못하면 모드만 */
+  _chatContext(meta, r) {
+    if (!r?.chat) return null;
+    let c = null;
+    try { c = this.chat?.contextFor(meta, r) || null; } catch (e) { console.error('[문서 대화 맥락]', e); c = null; }
+    return c || { mode: r.chat.mode || 'edit', history: [], instructions: '' };
   }
 
   /** MCP list_requests: 내 요청(기본) 또는 전부, 상태 기본 = 대기·처리 중. 항목마다 경로·선점(claim.mine = 이 세션이 맡음) */
   async mcpListRequests(docId, { mine = true, status, session } = {}, user) {
-    const metas = docId ? [this._meta(docId)] : this.store.list().filter((m) => this.canRead(user, m)).map((m) => this._norm(m));
+    const metas = docId ? [this._metaView(docId)] : this._metaViews().filter((m) => this.canRead(user, m));   // 보기만 — 읽기 전용 meta
     const want = status === 'all' ? null : status ? [status] : ['pending', 'working'];
     const out = [];
     for (const m of metas) for (const r of m.requests) {
@@ -6405,7 +6720,7 @@ export class Service {
    */
   async claimNextRequest(user, agent, session, docId, { tutorialOnly = false, workflows = [], light = false, runKind } = {}) {
     const sess = this._sessionOf(user, agent, session) || `${user.name}|${agent || ''}`;
-    const metas = docId ? [this._meta(docId)] : this._requestMetas().filter((m) => this.canRead(user, m)).map((m) => this._norm(m));
+    const metas = docId ? [this._metaView(docId)] : this._requestMetas().filter((m) => this.canRead(user, m));   // 후보만 고른다 — 읽기 전용 meta
     const cands = [];
     const now = Date.now();
     const takes = (m, r) => {
@@ -6459,8 +6774,12 @@ export class Service {
         return { view: this._reqView(meta, r, user), version: meta.version, unchanged: true }; }
       if (!this._hasRequestResults(meta, r)) {
         const reason = String(noChangesReason || '').trim();
-        if (!reason) throw new ServiceError('NO_RESULTS', '실제 저장된 문서 결과가 없습니다. 변경이 불필요한 검토라면 no_changes_reason에 그 근거를 명시하세요.', 409);
-        r.noChangesReason = reason; summary = `문서 변경 없음: ${reason}`;
+        // 문서 대화의 차례는 답만으로 끝날 수 있다(질문 모드·설명 요청) — 요약(summary)이 곧 대화의 답이다
+        if (r.chat && (String(summary || '').trim() || reason)) { r.noChangesReason = reason || '대화 답변'; if (!String(summary || '').trim()) summary = reason; }
+        else {
+          if (!reason) throw new ServiceError('NO_RESULTS', '실제 저장된 문서 결과가 없습니다. 변경이 불필요한 검토라면 no_changes_reason에 그 근거를 명시하세요.', 409);
+          r.noChangesReason = reason; summary = `문서 변경 없음: ${reason}`;
+        }
       }
       const at = nowIso();
       r.status = 'done'; r.doneAt = at; r.doneBy = by; r.handledBy = r.handledBy || agent || user.name; r.error = null;

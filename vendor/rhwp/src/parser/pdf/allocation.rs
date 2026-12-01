@@ -315,6 +315,7 @@ impl Allocation<'_> {
             para_shapes,
             styles,
             extra_records,
+            compatibility: _, // [hwpx-cowork]. 원문 설정에서 얻은 고정 크기 파생값.
             print_method: _,
             raw_stream,
             bullet_count: _,

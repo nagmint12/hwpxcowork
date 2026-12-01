@@ -5,7 +5,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { GoogleCliProposer, parseGoogleCliResult, resolveGoogleCli } from '../server/google-cli-ai.js';
 import { parseWorkerArgs, createWorkerAi, workerAgentName } from '../scripts/ai-worker.mjs';
-import { parseOrchestrationArgs, createOrchestrationAi } from '../scripts/orchestration-worker.mjs';
 
 const reply = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '검토 완료', instructionSummary: '검토' };
 const input = { kind: 'review', instruction: '표현 확인', target: { ref: 's0/p1' }, context: [{ ref: 's0/p1', text: '검토할 문장입니다.' }], attachments: [] };
@@ -38,8 +37,6 @@ test('Google CLI는 API 키·API 모델 환경과 구분하고 기존 gemini API
     assert.ok(createWorkerAi(parsed, env) instanceof GoogleCliProposer);
     assert.match(workerAgentName(parsed), /CLI/);
     assert.throws(() => parseWorkerArgs(['--provider', provider, '--gateway', 'baze'], env), /API/);
-    const orchestrator = parseOrchestrationArgs(['--provider', provider, '--agent-id', 'google-worker'], env);
-    assert.ok(createOrchestrationAi(orchestrator, {}, env) instanceof GoogleCliProposer);
   }
   const api = parseWorkerArgs(['--provider', 'gemini'], env);
   assert.equal(api.key, 'api-secret'); assert.equal(api.model, 'api-model');

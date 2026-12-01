@@ -380,16 +380,20 @@ impl RenderNormalizationOverlay {
             // 폭을 바꿔 저장한 부모 셀의 상속 프레임은 자식의 현재 총높이를
             // 인증하지 않는다. 자식의 셀·글줄은 보존하되 그 선언 총높이에
             // 맞추려고 내용/행 선언으로 얻은 자연 높이를 다시 축소하지 않는다.
-            let host_reflowed = crate::renderer::typeset::is_reparsed_single_column_cell_split_row(
-                owner_table,
-                usize::from(cell.row),
-            );
+            // [hwpx-cowork] 2026-11-29 중첩 표가 있는 칸에서만 잰다 — 이 판정은 표 칸 전체를 훑으므로 칸마다 재면 덮개 만들기가
+            // 칸 수의 제곱이 된다(2,002쪽 2열 표 36,000칸: 덮개 다시 만들기 ≈830ms — 열기·쪽 나눔·스냅샷 복원·저장 앞 마무리마다).
+            let mut host_reflowed = None;
             for (paragraph_index, paragraph) in cell.paragraphs.iter().enumerate() {
                 for (control_index, control) in paragraph.controls.iter().enumerate() {
                     let Control::Table(nested) = control else {
                         continue;
                     };
-                    if host_reflowed {
+                    if *host_reflowed.get_or_insert_with(|| {
+                        crate::renderer::typeset::is_reparsed_single_column_cell_split_row(
+                            owner_table,
+                            usize::from(cell.row),
+                        )
+                    }) {
                         storage.reserve_set(&mut self.nested_tables_with_reflowed_hosts, 1)?;
                         self.nested_tables_with_reflowed_hosts
                             .insert(nested.as_ref() as *const Table as usize);
@@ -812,6 +816,16 @@ impl RenderNormalizationOverlay {
             || (scoped_cells.is_none() && self.text_reflowed_tables_by_pointer.contains(&pointer));
         if !every_cell && scoped_cells.is_none_or(|cells| cells.is_empty()) {
             return false;
+        }
+        // [hwpx-cowork] 격자의 첫 열에서 실제로 이 행을 덮는 변경 칸을 찾으면
+        // 아래 존재 판정의 증인이므로 즉시 끝난다. 비어 있거나 겹치는 격자는 원본도 검사한다.
+        if let Some(cell) = u16::try_from(row).ok().and_then(|r| table.cell_at(r, 0)) {
+            if usize::from(cell.row) <= row
+                && row < usize::from(cell.row) + usize::from(cell.row_span)
+                && (every_cell || scoped_cells.is_some_and(|set| set.contains(&(cell.row, cell.col))))
+            {
+                return true;
+            }
         }
         table.cells.iter().any(|cell| {
             usize::from(cell.row) <= row

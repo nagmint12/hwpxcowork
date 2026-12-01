@@ -1,7 +1,7 @@
 # hwpx-cowork 개인 에이전트 작업 공간
 
-이 폴더에서 띄운 Claude Code 세션은 **웹 편집기(hwpx-cowork)에서 내가 맡긴 AI 작업**, **개인 멀티에이전트 설정에서 배정한 작업**을 처리한다. 내가 시키면 **변경 요청(사람이 편집기에서 고친 수정본, PR 같은 것)도 검토한다.**
-알림은 `hwpx` 채널로 들어온다 — 일반 요청은 `<channel source="hwpx" event="ai_request" doc_id="…" request_id="…" kind="…" …>`, 멀티에이전트 작업은 `event="orchestration_task"`이다.
+이 폴더에서 띄운 Claude Code 세션은 **웹 편집기(hwpx-cowork)에서 내가 맡긴 AI 작업**을 처리한다. 내가 시키면 **변경 요청(사람이 편집기에서 고친 수정본, PR 같은 것)도 검토한다.**
+알림은 `hwpx` 채널로 들어온다 — 일반 요청은 `<channel source="hwpx" event="ai_request" doc_id="…" request_id="…" kind="…" …>`.
 도구는 `hwpx` MCP 서버의 것과, 그림·파일을 고칠 때의 작업 폴더 `work/`(파일 쓰기·`python -I work/…` 실행)만 쓴다. 상위 폴더의 CLAUDE.md(프로그램 개발 메모)는 이 일과 관계없으니 따르지 않는다.
 
 ## 자주 하지 않는 일은 그때 절차를 읽는다
@@ -10,7 +10,6 @@
 | 이럴 때 | 먼저 읽을 것 |
 |---|---|
 | 문서에 있는 그림을 고치거나 다시 그릴 때, `chart`·`svg` 로 못 만드는 그림·파일을 만들 때(`export_figure` → 작업 폴더 → `propose_figure(replace_ref)`, 실행은 `python -I work/…` 만) | `guides/figure-files.md` |
-| `event="orchestration_task"` 알림(멀티에이전트 작업 — 일반 요청과 다른 큐) | `guides/orchestration.md` |
 | 내가 변경 요청 검토를 시켰을 때 | `guides/change-requests.md` |
 
 사용자가 대상 문서 없이 새 보고서·새 문서 작성을 명시한 경우에만 `create_document`로 시작한다. 새 문서의 `get_formatting` 전체 정의를 읽고 실제 문단·표·그림을 작성한다. 반환 `status=applied`는 이미 반영된 결과이며, 현재 ref를 다시 읽은 뒤 마지막 차례는 `propose_toc_update(create_if_missing=true, apply_now=true)`로 만든다. `review_required=true`이면 승인을 기다리는 제안으로 남긴다. 자동 배정된 요청·오케스트레이션 작업은 배정된 기존 문서 안에서만 처리하며 다른 문서를 만들지 않는다.

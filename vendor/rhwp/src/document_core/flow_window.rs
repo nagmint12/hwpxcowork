@@ -23,6 +23,9 @@ pub(crate) struct FlowSection {
     column: ColumnDef,
     origin_tolerance: bool,
     row_table: Option<usize>, // [hwpx-cowork] 열 폭과 행이 독립인 단독 표의 컨트롤 번호.
+    // [hwpx-cowork] 2026-11-28 그 표를 품은 본문 문단 번호. 표 앞뒤에 보통 문단이 있는 구역도 행 창으로 고친다
+    // (1,000쪽 표 앞에 제목 문단이 있으면 칸 줄이 늘 때마다 구역 전체 쪽 나눔 39초 — `table_window` 모듈 설명).
+    row_table_para: usize,
     // 뒤쪽 쪽 목록 자체의 상태다. 다음 키가 실행 작업을 무효화해도 이 경계는 남는다.
     provisional_from: Option<usize>,
 }
@@ -204,14 +207,22 @@ impl DocumentCore {
             return None;
         }
         let column = Self::find_initial_column_def(&section.paragraphs);
-        let row_table = match section.paragraphs.as_slice() {
-            [p] if self.document.sections.len()==1 => p.controls.iter().enumerate().find_map(|(ci,c)|
-                matches!(c,Control::Table(t) if TypesetEngine::resumable_table_pagination_shape_supported(
-                    &section.paragraphs,&column,0,ci) && super::table_window::independent_rows(t)).then_some(ci)),
-            _=>None,
+        // [hwpx-cowork] 2026-11-28 구역에 그런 표 문단이 하나뿐이면 그 문단이 어디 있든 행 창 대상이다(종전: 문단이 하나인 구역만).
+        // 표 문단 자체의 조건은 종전과 같다 — 그 문단 하나만 떼어 재개형 표 쪽 나눔이 받는 꼴인지 본다.
+        // [hwpx-cowork] 행의 측정·쪽 컷은 구역 소속이다. 뒤 구역의 쪽 번호 의존성은 실제로 쪽 수가 바뀔 때 확인한다.
+        let mut hosts = section.paragraphs.iter().enumerate().filter_map(|(pi, p)| {
+            p.controls.iter().enumerate().find_map(|(ci, c)| {
+                matches!(c, Control::Table(t) if TypesetEngine::resumable_table_pagination_shape_supported(
+                    std::slice::from_ref(p), &column, 0, ci) && super::table_window::independent_rows(t)).then_some((pi, ci))
+            })
+        });
+        let (row_table_para, row_table) = match (hosts.next(), hosts.next()) {
+            (Some((pi, ci)), None) => (pi, Some(ci)),
+            _ => (0, None),
         };
         (column.column_count <= 1).then(|| FlowSection {
             row_table,
+            row_table_para,
             revision: self.render_normalization.section_revisions[idx],
             environment,
             column,
@@ -230,12 +241,14 @@ impl DocumentCore {
             && !self.typeset_resume.disabled.get()
             && !self.typeset_resume.verify.get()
             && self.typeset_tail_job.is_none()
+            && self.row_tail.as_ref().is_none_or(|job| job.section == idx)
+            && self.dirty_sections.iter().enumerate().all(|(i, dirty)| i == idx || !dirty)
             && self
                 .flow_sections
                 .get(idx)
                 .and_then(Option::as_ref)
                 .is_some_and(|s| {
-                    para == 0
+                    para == s.row_table_para // [hwpx-cowork] 2026-11-28 종전 `para == 0`
                         && s.row_table == Some(ci)
                         && s.environment == self.layout_environment_stamp()
                         && s.revision == self.render_normalization.section_revisions[idx]
@@ -265,7 +278,11 @@ impl DocumentCore {
         }
         let stamp = self.flow_sections.get(idx)?.as_ref()?;
         // [hwpx-cowork] 구역 전체가 한 표인 경우 일반 문단 구간은 쪼갤 수 없다.
-        if stamp.row_table.is_some() {
+        // [hwpx-cowork] 2026-11-28 표 앞뒤에 보통 문단이 있는 구역은 종전처럼(행 창 대상이 아니던 때처럼) 보통 문단 구간을 쓴다.
+        // 다만 아직 발행하지 않은 행 창 입력이 있으면 그 구간 조판에 섞지 않는다(전체 쪽 나눔이 함께 확정한다).
+        if stamp.row_table.is_some()
+            && (self.document.sections[idx].paragraphs.len() == 1 || self.row_text.is_some())
+        {
             return None;
         }
         // [hwpx-cowork] 이 구간의 보류 중인 글 입력도 이번 측정에 함께 반영한다.
@@ -493,6 +510,8 @@ impl DocumentCore {
             force_break_before: &no_breaks,
             endnote_deferral: EndnoteDeferral::None,
         };
+        // [hwpx-cowork] 2026-11-28 K6(기록만): 본문 흐름 창(구역 중간 문단 구간을 새 일로 — 구역 처음 쪽 준비 없이) — 구역 처음부터 쪽을 짓는 길을 거치지 않는 옛 진입.
+        crate::renderer::layout_trace_log::fallback("column.legacy_entry.flow_window", || (idx, 0, start));
         let mut job = engine.begin_section(&input);
         engine.step_section(&mut job, &input, usize::MAX, usize::MAX);
         let local = engine.finish_section(job, &input);

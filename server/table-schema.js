@@ -39,6 +39,18 @@ export const TableOpSchema = z.object({
 }).strict();
 
 /**
+ * [hwpx-cowork] 2026-11-27 캡션 자리(v3 실험 연결의 table_edit 만 — 예전 연결·v2 의 도구 꼴 TableOpSchema 는 그대로). engine/table-edit.js 의 table op 가 받는다.
+ * 서비스 검사(normalizeTableOps)는 이 꼴로 받는다 — v1·v2 도구 꼴이 먼저 거절하므로 그 연결에서는 들어오지 않는다
+ */
+export const TableOpSchemaV3 = TableOpSchema.extend({
+  // [hwpx-cowork] 2026-11-28 캡션 넣기(§26 — engine/table-edit.js 의 table op caption, 꼴은 engine/doc.js _tableCaptionFactory)
+  caption: opt(z.string().min(1).max(500)).describe("table: 캡션 글(제목만 — 번호 '[표 N]' 은 자동). 캡션 없는 표에 새로 넣는다(칸 안 표도) — 자리는 같은 op 의 caption_position(생략하면 문서 표 캡션 꼴, 보통 위). 있는 캡션의 글은 그 캡션 문단 [주소]의 replace"),
+  caption_position: opt(z.enum(['TOP', 'BOTTOM', 'LEFT', 'RIGHT'])).describe("table: 캡션 자리 — TOP 위 · BOTTOM 아래 · LEFT 왼쪽 · RIGHT 오른쪽(그 표 자신의 캡션, 칸 안 표도 그 표 열쇠로). read 의 '캡션(위치: …)'이 지금 자리 — 캡션이 없는 표는 caption 을 함께 주면 새 캡션을 그 자리에"),
+  caption_align: opt(z.enum(['TOP', 'CENTER', 'BOTTOM'])).describe('table: 왼쪽·오른쪽 캡션의 세로 맞춤(왼쪽 위·오른쪽 아래 등). 생략하면 지금 맞춤, 위·아래에서 옆으로 옮기면 TOP'),
+  caption_width_mm: opt(z.number().min(5).max(200)).describe('table: 왼쪽·오른쪽 캡션의 폭 mm(생략하면 지금 폭 — 보통 30). 옆 캡션이 자리를 넘으면 서버가 표 폭을 줄여 맞춘다'),
+}).strict();
+
+/**
  * [hwpx-cowork] 칸 문단 다시 짜기(2026-11-19 — engine/table-edit.js CELL_OPS·rebuildCell, docs/MCP_REDESIGN_2026-11-16.md §17).
  * 새 MCP 연결(server/mcp2/ops.js)이 칸 통째로 다시 쓰기·칸 안 문단 넣기·지우기를 이 op 로 풀어 표 고치기 제안으로 낸다. 도구 입력 꼴(TableOpSchema)에는 싣지 않는다 —
  * 예전 연결의 propose_table_edit·새 연결의 table_edit 도구 꼴은 그대로다(모델은 replace·insert·delete_paragraphs 를 쓴다).
@@ -50,7 +62,8 @@ export const CellParagraphsOpSchema = z.object({
   paragraphs: z.array(z.union([z.object({ keep: n0 }).strict(), z.object({ text: z.string().max(20000), like: opt(n0), near: opt(n0) }).strict(),
     // 칸 안 새 표(2026-11-20 §22 — engine/doc.js _cellTableFactory): 표만 든 문단. near = 문단·글자 모양을 따를 칸 문단(넣을 자리)
     z.object({ table: z.object({ rows: z.array(z.array(z.string().max(2000)).min(1).max(30)).min(1).max(200), headerRows: opt(z.number().int().min(0).max(200)),
-      merges: opt(z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(500)), like: opt(z.string().min(1).max(200)) }).strict(), near: opt(n0) }).strict()])).min(1).max(500),
+      merges: opt(z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(500)), like: opt(z.string().min(1).max(200)),
+      caption: opt(z.string().max(500)) }).strict(), near: opt(n0) }).strict()])).min(1).max(500),   // caption: 2026-11-27 칸 안 새 표의 캡션(v3 — 꼴은 like 표 그대로)
   expect: opt(z.array(z.string().max(64)).max(5000)),
 }).strict();
 
@@ -67,7 +80,7 @@ export function normalizeTableOps(ops) {
   };
   // 칸 문단 다시 짜기가 든 목록만 그 꼴을 함께 받는다(그 밖의 입력은 예전 그대로 — 오류 글도 같다)
   if (Array.isArray(ops) && ops.some((o) => o && typeof o === 'object' && o.op === 'cell_paragraphs')) {
-    return z.array(z.union([CellParagraphsOpSchema, TableOpSchema])).min(1).max(40).parse(ops).map(clean);
+    return z.array(z.union([CellParagraphsOpSchema, TableOpSchemaV3])).min(1).max(40).parse(ops).map(clean);
   }
-  return z.array(TableOpSchema).min(1).max(40).parse(ops).map(clean);
+  return z.array(TableOpSchemaV3).min(1).max(40).parse(ops).map(clean);
 }

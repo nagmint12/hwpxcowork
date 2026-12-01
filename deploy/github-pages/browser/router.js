@@ -28,6 +28,13 @@ export function createRouter(user) {
     const res = {
       setHeader(key, value) { headers.set(key, value); return res; },
       set(key, value) { return res.setHeader(key, value); },
+      // 개인 편집기도 문단 응답의 Vary 헤더를 유지한다.
+      vary(name) {
+        const fields=(headers.get('Vary') || '').split(',').map(value => value.trim()).filter(Boolean);
+        if (name === '*') headers.set('Vary','*');
+        else if (!fields.some(value => value === '*' || value.toLowerCase() === name.toLowerCase())) headers.append('Vary',name);
+        return res;
+      },
       type(value) { return res.setHeader('Content-Type', value); },
       status(code) { status = code; return res; },
       json(value) { res.type('application/json; charset=utf-8'); return res.send(JSON.stringify(value)); },

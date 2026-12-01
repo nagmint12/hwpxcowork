@@ -14,6 +14,7 @@ impl DocumentCore {
         table_html: &str,
         container_width: u32,
         depth: u32,
+        body_table: bool,
     ) {
         use crate::model::control::Control;
         use crate::model::table::{Cell, Table, TablePageBreak};
@@ -41,6 +42,8 @@ impl DocumentCore {
         // [hwpx-cowork] #9017 한/글 HTML 가져오기: 양수 table border는
         // 칸에 1px 실선을 기본으로 적용한다. 칸별 CSS는 아래에서 우선한다.
         let table_tag = &table_html[..table_html.find('>').map_or(0, |end| end + 1)];
+        let table_css = parse_inline_style(table_tag).to_lowercase();
+        let fixed_layout = parse_css_value(&table_css, "table-layout").is_some_and(|v| v.trim() == "fixed");
         let table_border = match parse_html_attr_f64(table_tag, "border") {
             Some(width) if width > 0.0 => 0.75,
             _ => 0.0,
@@ -49,6 +52,8 @@ impl DocumentCore {
         let mut pos = 0;
         while let Some(tr_start) = table_lower[pos..].find("<tr") {
             let tr_abs = pos + tr_start;
+            let in_header_group = table_lower[..tr_abs].rfind("<thead")
+                .is_some_and(|start| table_lower[..tr_abs].rfind("</thead>").is_none_or(|end| start > end));
             let tr_end = find_closing_tag(table_html, tr_abs, "tr");
             let tr_inner = &table_html[tr_abs..tr_end.min(table_html.len())];
             let tr_inner_lower = tr_inner.to_lowercase();
@@ -161,7 +166,7 @@ impl DocumentCore {
                         border_styles,
                         background_color,
                         content_html,
-                        is_header: is_th,
+                        is_header: is_th || in_header_group,
                         vertical_align,
                     });
 
@@ -397,6 +402,7 @@ impl DocumentCore {
                     &pc.content_html,
                     depth + 1,
                     inner_width,
+                    true,
                 );
                 if parsed.is_empty()
                     || parsed
@@ -414,10 +420,13 @@ impl DocumentCore {
             for cp_para in &mut cell_paragraphs {
                 cp_para.char_count_msb = true; // 셀 문단은 항상 MSB 설정
                                                // char_count에 문단끝 마커(+1) 포함
-                let text_chars = cp_para.text.chars().count() as u32;
+                let text_chars = cp_para.text.encode_utf16().count() as u32;
                 // 컨트롤(그림·중첩 표)은 확장 제어문자 8 코드유닛을 차지한다.
                 // 그 자리를 빼먹으면 저장 때 컨트롤이 통째로 사라진다(셀 안 그림 실측).
-                let control_units = cp_para.controls.len() as u32 * 8;
+                // [hwpx-cowork] A hyperlink has both an 8-unit BEGIN control
+                // and an 8-unit END marker. Dropping END from char_count moved
+                // imported links behind their text on HWPX save/reopen.
+                let control_units = (cp_para.controls.len() + cp_para.field_ranges.len()) as u32 * 8;
                 cp_para.char_count = text_chars + control_units + 1;
 
                 // [#4275] CSS 에서 만든 para_shape_id 를 보존한다. 종전에는 무조건 0 으로
@@ -553,6 +562,7 @@ impl DocumentCore {
             &table_padding,
             &self.resolve_render_styles(),
             self.dpi,
+            fixed_layout,
         );
 
         // 행 우선 순서로 정렬
@@ -566,7 +576,18 @@ impl DocumentCore {
         // 0x082A2311 = treat_as_char | vert_rel_to=Para | horz_rel_to=Column |
         //              allow_overlap | width_criterion | various layout flags
         // 정상 HWP 파일의 모든 표에서 사용되는 표준값
-        let table_attr: u32 = 0x082A2311;
+        // [hwpx-cowork] HTML block tables participate in body pagination. The
+        // previous unconditional inline + NONE pair clipped long imported
+        // Hancom tables below one page. Explicit CSS avoidance and nested
+        // tables keep their containing object's flow contract.
+        let avoid_break = ["break-inside", "page-break-inside"].iter()
+            .any(|key| parse_css_value(&table_css, key).is_some_and(|v| v.trim() == "avoid"));
+        // [hwpx-cowork] DOM depth is not a body/cell boundary: a block table
+        // inside <div> still paginates in the body; a cell's nested table does
+        // not become a floating body object. Carry that ownership explicitly.
+        let inline_table = parse_css_value(&table_css, "display").is_some_and(|v| v.trim() == "inline-table");
+        let split_body_table = body_table && !inline_table && !avoid_break;
+        let table_attr: u32 = if split_body_table { 0x082A2311 & !1 } else { 0x082A2311 };
 
         // raw_ctrl_data: CommonObjAttr 전체 (attr 포함, parse_common_obj_attr 정합)
         // [0..4] attr, [4..8] vertical_offset, [8..12] horizontal_offset,
@@ -624,7 +645,8 @@ impl DocumentCore {
         // bit 1: 셀 분리 금지 (항상 설정), bit 2: repeat_header
         // bit 26: 추가 레이아웃 속성
         // 정상 HWP 파일에서 모든 표는 bit 1 (셀 분리 금지) 이 항상 설정됨
-        let tbl_rec_attr: u32 = 0x04000006; // bit 1(셀분리금지) + bit 2 + bit 26
+        let tbl_rec_attr: u32 = 0x04000000 | if split_body_table { 2 } else { 0 }
+            | if has_header_row { 4 } else { 0 };
 
         let mut table = Table {
             attr: table_attr,
@@ -637,7 +659,7 @@ impl DocumentCore {
             zones: Vec::new(),
             cells,
             cell_grid: Vec::new(),
-            page_break: TablePageBreak::None,
+            page_break: if split_body_table { TablePageBreak::RowBreak } else { TablePageBreak::None },
             repeat_header: has_header_row,
             caption: None,
             // [hwpx-cowork] raw 속성 parser 결과와 새 표 번호 종류를 함께 사용한다.
@@ -788,6 +810,7 @@ impl DocumentCore {
             center_line: CenterLine::None,
             fill,
             three_d: false,
+            break_cell_separate_line: false,
         };
 
         // 기존 BorderFill에서 동일한 항목 검색
@@ -849,6 +872,7 @@ impl DocumentCore {
                 center_line: CenterLine::None,
                 fill: Fill::default(),
                 three_d: false,
+                break_cell_separate_line: false,
             });
         bf.raw_data = None;
 
@@ -1172,7 +1196,7 @@ mod nested_table_cell_boundary_tests {
         let html =
             r#"<table><tr><td>OUTER<table><tr><td>INNER</td></tr></table></td></tr></table>"#;
         let mut paragraphs: Vec<Paragraph> = Vec::new();
-        core.parse_table_html(&mut paragraphs, html, 42520, 0);
+        core.parse_table_html(&mut paragraphs, html, 42520, 0, true);
 
         assert_eq!(paragraphs.len(), 1, "표 문단 1개가 나와야 함");
         let outer_table = match &paragraphs[0].controls.first() {

@@ -122,27 +122,58 @@ def test_app(pw, url, profile, channel):
     assert urllib.parse.urlsplit(page.url).path == urllib.parse.urlsplit(url).path
     print('PASS onboarding, teaser, tutorial and document library navigation', flush=True)
     toolbar = page.get_by_test_id('office-app-menu')
+    library = page.get_by_test_id('office-library')
     top = toolbar.bounding_box()
-    home = page.get_by_test_id('office-library').bounding_box()
+    home = library.bounding_box()
     assert abs(top['y'] + top['height'] / 2 - home['y'] - home['height'] / 2) <= 0.5, (top, home)
     assert page.get_by_test_id('office-new-document').locator('svg').is_visible()
     assert page.get_by_test_id('lib-upload').locator('svg').is_visible()
     page.set_viewport_size({'width': 390, 'height': 844})
     assert toolbar.get_attribute('aria-label') == 'HWPX Cowork 메뉴'
     assert toolbar.locator('.office-product-icon').is_visible()
-    assert toolbar.locator('.office-action-text').bounding_box()['width'] <= 1
+    assert toolbar.inner_text() == ''
     page.set_viewport_size({'width': 1500, 'height': 900})
     assert '브라우저에 저장' in page.locator('.pages-storage-note').inner_text()
-    assert page.get_by_test_id('office-library').get_attribute('aria-current') == 'page'
+    assert library.get_attribute('aria-current') == 'page'
+    library_background = library.evaluate('e => getComputedStyle(e).backgroundColor')
     assert page.locator('.office-product-icon').evaluate('img => img.decode().then(() => img.naturalWidth > 0)')
     page.get_by_test_id('office-app-menu').click()
     product_menu = page.get_by_test_id('office-product-menu')
+    items = product_menu.locator(':scope > *')
+    assert items.all_inner_texts() == ['문서함', '다운로드', '튜토리얼', '소개 영상 보기', 'HWPX Cowork 정보']
+    assert items.evaluate_all("""items => {
+        const rows = items.map(e => {
+            const text = document.createRange();
+            text.selectNodeContents(e);
+            return { left: text.getBoundingClientRect().left, box: e.getBoundingClientRect() };
+        });
+        const menu = items[0].parentElement.getBoundingClientRect();
+        return rows.every(row => row.left === rows[0].left && row.box.height === rows[0].box.height)
+            && rows[0].box.top - menu.top === menu.bottom - rows.at(-1).box.bottom;
+    }""")
     assert product_menu.get_by_role('link', name='다운로드').get_attribute('href') == 'https://github.com/nagmint12/hwpxcowork/releases/latest'
     assert product_menu.get_by_role('link', name='HWPX Cowork 정보').is_visible()
     page.keyboard.press('Escape')
+    assert toolbar.get_attribute('aria-expanded') == 'false'
     page.get_by_test_id('office-file-input').set_input_files(FIXTURE)
     frame = editor(page)
     doc = page.evaluate('window.__doc.id')
+    doc_tab = page.locator(f'[data-testid=office-tab][data-doc-id="{doc}"]')
+    page.mouse.move(0, 0)
+    assert library.get_attribute('aria-current') is None
+    assert library.evaluate('e => getComputedStyle(e).color') == 'rgb(255, 255, 255)'
+    assert library.evaluate('e => getComputedStyle(e).backgroundColor') != library_background
+    toolbar.click()
+    assert doc_tab.get_attribute('aria-selected') == 'true'
+    product_menu.get_by_role('button', name='문서함', exact=True).click()
+    page.wait_for_url('**#/')
+    assert library.get_attribute('aria-current') == 'page'
+    doc_tab.click()
+    editor(page, doc)
+    library.click()
+    page.wait_for_url('**#/')
+    doc_tab.click()
+    editor(page, doc)
     title = page.get_by_test_id('doc-title')
     field = page.get_by_role('textbox', name='문서 제목', exact=True)
     title.click()

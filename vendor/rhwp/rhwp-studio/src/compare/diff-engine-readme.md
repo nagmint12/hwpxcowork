@@ -380,11 +380,11 @@ flowchart LR
 
 ## 5. 튜닝 상수와 의존 관계
 
-**`const` 블록**은 파일 **95**행부터 (`WINDOW_SIZE`, `ANCHOR_*`, `SEGMENT_DP_MAX`, `MATCH_*`, `NEAR_STRUCTURE_*`, `GREEDY_*`, `REMOVED_ADDED_*`, `CHAR_DIFF_*` 등).
+**`const` 블록**은 파일 **95**행부터 (`WINDOW_SIZE`, `ANCHOR_*`, `SEGMENT_DP_MAX`, `MATCH_*`, `NEAR__*`, `GREEDY_*`, `REMOVED_ADDED_*`, `CHAR_DIFF_*` 등).
 
 의존 요약:
 
-- **`isNearStructure` (1413)** 가 true일 때 NEAR_STRUCTURE 계열이 강하게 작동.
+- **`isNearStructure` (1413)** 가 true일 때 NEAR_ 계열이 강하게 작동.
 - `globalIndex` 밀림으로 구조 근접이 깨지면 **`shouldMergeRemovedAddedAsModify` (1830)** 등이 보완층.
 
 ---

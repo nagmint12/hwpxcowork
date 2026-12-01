@@ -64,6 +64,7 @@ fn test_build_empty_page() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: Vec::new(),
@@ -563,6 +564,7 @@ fn test_build_page_with_paragraph() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -579,6 +581,8 @@ fn test_build_page_with_paragraph() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -652,6 +656,7 @@ fn partial_paragraph_start_line_beyond_lines_does_not_panic() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -673,6 +678,8 @@ fn partial_paragraph_start_line_beyond_lines_does_not_panic() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -742,6 +749,7 @@ fn test_layout_with_composed_styles() {
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
 
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
         source_program_projection_slots: Default::default(),
@@ -780,6 +788,7 @@ fn test_layout_with_composed_styles() {
         horizontal_shaping_context: None,
         supplemental_metrics: None,
         hangul2024_missing_glyphs: false,
+        flow_options: Default::default(), // [hwpx-cowork], HWP201X 대조군
         word_compat_target: false, // [hwpx-cowork] These fixtures use the default compatibility target.
     };
 
@@ -787,6 +796,7 @@ fn test_layout_with_composed_styles() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -803,6 +813,8 @@ fn test_layout_with_composed_styles() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -907,6 +919,7 @@ fn test_layout_multi_run_x_position() {
 
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
         source_program_projection_slots: Default::default(),
@@ -940,6 +953,7 @@ fn test_layout_multi_run_x_position() {
         horizontal_shaping_context: None,
         supplemental_metrics: None,
         hangul2024_missing_glyphs: false,
+        flow_options: Default::default(), // [hwpx-cowork], HWP201X 대조군
         word_compat_target: false,
     };
 
@@ -947,6 +961,7 @@ fn test_layout_multi_run_x_position() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -963,6 +978,8 @@ fn test_layout_multi_run_x_position() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -1022,6 +1039,7 @@ fn test_resolved_to_text_style() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
         source_program_projection_slots: Default::default(),
@@ -1055,6 +1073,7 @@ fn test_resolved_to_text_style() {
         horizontal_shaping_context: None,
         supplemental_metrics: None,
         hangul2024_missing_glyphs: false,
+        flow_options: Default::default(), // [hwpx-cowork], HWP201X 대조군
         word_compat_target: false,
     };
 
@@ -1074,6 +1093,7 @@ fn test_resolved_to_text_style_with_ratio() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
         source_program_projection_slots: Default::default(),
@@ -1103,6 +1123,7 @@ fn test_resolved_to_text_style_with_ratio() {
         horizontal_shaping_context: None,
         supplemental_metrics: None,
         hangul2024_missing_glyphs: false,
+        flow_options: Default::default(), // [hwpx-cowork], HWP201X 대조군
         word_compat_target: false,
     };
 
@@ -1275,6 +1296,17 @@ fn test_tab_not_affected_by_extra_spacing() {
     assert!((positions[1] - 64.0).abs() < 0.01);
 }
 
+/// [hwpx-cowork] 2026-11-25 쪽 나무에서 조건에 맞는 첫 노드(깊이 우선, 그리는 차례).
+fn find_render_node<'a>(
+    node: &'a crate::renderer::render_tree::RenderNode,
+    pred: &dyn Fn(&crate::renderer::render_tree::RenderNode) -> bool,
+) -> Option<&'a crate::renderer::render_tree::RenderNode> {
+    if pred(node) {
+        return Some(node);
+    }
+    node.children.iter().find_map(|c| find_render_node(c, pred))
+}
+
 #[test]
 fn test_layout_table_basic() {
     use crate::model::control::Control;
@@ -1363,6 +1395,7 @@ fn test_layout_table_basic() {
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
     // border_fill_id=1은 styles.border_styles[0]을 참조 (1-indexed)
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
@@ -1376,6 +1409,7 @@ fn test_layout_table_basic() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -1398,6 +1432,8 @@ fn test_layout_table_basic() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -1433,19 +1469,11 @@ fn test_layout_table_basic() {
         &[],
     );
 
-    // Body > Column 내에 Table 노드가 있어야 함
-    let body = tree
-        .root
-        .children
-        .iter()
-        .find(|n| matches!(n.node_type, RenderNodeType::Body { .. }))
-        .unwrap();
-    let col = &body.children[0];
-
-    let table_node = col
-        .children
-        .iter()
-        .find(|n| matches!(n.node_type, RenderNodeType::Table(_)))
+    // [hwpx-cowork] 2026-11-25 이 시험의 표는 기본값(글자처럼 아님 — 보통 층 떠 있는 표)이다. 한/글은 보통 층 떠 있는
+    // 개체를 본문 글자·각주·꼬리말 뒤에 그리므로(실측 paint·paint2·s1paint — 엔진은
+    // `lift_body_layered_objects`) 표 노드는 Body > Column 이 아니라 쪽 배치 목록(`paper_images`)에 있다. 시험의 뜻(칸 4개·테두리 선)은
+    // 그대로 보고 표 노드는 쪽 나무 어디서든 찾는다.
+    let table_node = find_render_node(&tree.root, &|n| matches!(n.node_type, RenderNodeType::Table(_)))
         .expect("Table node should exist");
 
     // 4개 셀 + 엣지 기반 테두리 Line 노드들
@@ -1541,6 +1569,7 @@ fn test_layout_table_cell_positions() {
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: vec![ColumnContent {
@@ -1563,6 +1592,8 @@ fn test_layout_table_cell_positions() {
             wrap_anchors: std::collections::HashMap::new(),
             overlay_continuations: Vec::new(),
             overlay_cuts: Vec::new(),
+            placement_records: Default::default(),
+            nested_page_owners: Default::default(),
             inline_placements: Default::default(),
             inline_flow_plans: Default::default(),
             stored_paragraph_flow_ends: Default::default(),
@@ -1598,18 +1629,9 @@ fn test_layout_table_cell_positions() {
         &[],
     );
 
-    let body = tree
-        .root
-        .children
-        .iter()
-        .find(|n| matches!(n.node_type, RenderNodeType::Body { .. }))
-        .unwrap();
-    let col = &body.children[0];
-    let table_node = col
-        .children
-        .iter()
-        .find(|n| matches!(n.node_type, RenderNodeType::Table(_)))
-        .unwrap();
+    // [hwpx-cowork] 2026-11-25 보통 층 떠 있는 표는 쪽 배치 목록에 있다(test_layout_table_basic 주석과 같음).
+    let table_node =
+        find_render_node(&tree.root, &|n| matches!(n.node_type, RenderNodeType::Table(_))).unwrap();
 
     // 셀 (1,0)의 x좌표는 셀 (0,0)의 x + width 이후
     let cell_00 = &table_node.children[0];
@@ -2153,6 +2175,8 @@ fn test_tac_leading_width_block_table_full_line() {
         char_start: 0,
     };
     let composed = ComposedParagraph {
+        grid_spacing: None,
+        line_top_extra: Vec::new(),
         cell_line_wrap_squeeze: false,
         lines: vec![line],
         para_style_id: 0,
@@ -2165,6 +2189,7 @@ fn test_tac_leading_width_block_table_full_line() {
         frame_geometry: None,
     };
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
@@ -2255,6 +2280,8 @@ fn test_tac_leading_width_inline_table_partial() {
         char_start: 0,
     };
     let composed = ComposedParagraph {
+        grid_spacing: None,
+        line_top_extra: Vec::new(),
         cell_line_wrap_squeeze: false,
         lines: vec![line],
         para_style_id: 0,
@@ -2267,6 +2294,7 @@ fn test_tac_leading_width_inline_table_partial() {
         frame_geometry: None,
     };
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
@@ -2970,6 +2998,7 @@ fn render_tree_with_header_control(control: Control) -> PageRenderTree {
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: Vec::new(),
@@ -3004,7 +3033,7 @@ fn render_tree_with_header_control(control: Control) -> PageRenderTree {
     )
 }
 
-/// [hwpx-cowork] 머리말 안 용지 기준 도형도 그림(#6608)과 같이 **머리말 틀 원점**에서 잰다.
+/// [hwpx-cowork] 머리말 안 용지 기준 도형도 그림과 같이 **머리말 틀 원점**에서 잰다.
 /// 조판 회귀 시험(tests/fixtures/layout/regression-20261103, 한/글 2022 CreatePageImage)의
 /// 머리말·꼬리말 사각형·글상자·묶음 × 가로·세로 PAPER 120회가 모두 틀 원점 + 오프셋이다.
 /// 종전 이름·기대값(용지 원점)은 PR #1682 의 바탕쪽 유추였다.
@@ -3097,6 +3126,7 @@ fn page_bg_color_and_image_present(
         page_index: 0,
         page_number: 0,
         page_number_restarted: false,
+        page_starts_on_bump: false,
         section_index: 0,
         layout,
         column_contents: Vec::new(),
@@ -3111,6 +3141,7 @@ fn page_bg_color_and_image_present(
     };
 
     let styles = ResolvedStyleSet {
+        space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),

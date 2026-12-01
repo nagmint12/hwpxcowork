@@ -9,6 +9,8 @@ pub(super) struct InlineTextAdvance {
     widths: Vec<f64>,
     prefix: Vec<f64>,
     languages: Vec<usize>,
+    /// [hwpx-cowork] 2026-11-25 R4B2: 글자가 줄의 가시 끝일 때 정렬 폭에서 뺄 끝 자간(`glyph_terminal_tracking`).
+    terminal: Vec<f64>,
 }
 
 impl InlineTextAdvance {
@@ -21,6 +23,7 @@ impl InlineTextAdvance {
         let cluster_len = build_cluster_len(chars);
         let mut widths = vec![0.0; chars.len()];
         let mut languages = vec![0; chars.len()];
+        let mut terminal = vec![0.0; chars.len()];
         for &(start, end) in segments {
             let mut language = 0;
             for index in start..end {
@@ -35,6 +38,13 @@ impl InlineTextAdvance {
                 } else {
                     char_width_decision(chars, &cluster_len, index, &style, true).final_width_px
                 };
+                if chars[index] != '\t' {
+                    let mut glyph = [0u8; 4];
+                    terminal[index] = super::super::terminal_tracking::glyph_terminal_tracking(
+                        chars[index].encode_utf8(&mut glyph),
+                        &style,
+                    );
+                }
             }
         }
         let mut prefix = Vec::with_capacity(chars.len() + 1);
@@ -46,7 +56,12 @@ impl InlineTextAdvance {
             widths,
             prefix,
             languages,
+            terminal,
         }
+    }
+
+    pub(super) fn terminal(&self, index: usize) -> f64 {
+        self.terminal.get(index).copied().unwrap_or(0.0)
     }
 
     pub(super) fn advance(&self, index: usize) -> f64 {

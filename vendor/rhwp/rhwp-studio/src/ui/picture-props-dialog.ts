@@ -2105,7 +2105,7 @@ export class PicturePropsDialog {
     }
   }
 
-  // [hwpx-cowork] 한/글 2022 개체 속성 '기본 > 개체 보호하기'(IDH_OBJATT_BASIC_PROTECT) — lock 읽기·쓰기(engine/object-h2022.ts).
+  // [hwpx-cowork] 한/글 2022 개체 속성 '기본 > 개체 보호하기' — lock 읽기·쓰기(engine/object-h2022.ts).
   // 머리말·꼬리말 안 개체는 본문 주소로 찾지 못하므로 칸을 그대로 끈다.
   private h2022LockAddr(): ObjectAddrLike | null {
     if (this.headerFooter) return null;

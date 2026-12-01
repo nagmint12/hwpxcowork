@@ -33,7 +33,15 @@ pub(crate) fn project_with_storage<S: crate::storage::Storage>(
                 // 머리말/꼬리말 내용은 별도 프레임이 그리지만 본문에 있는
                 // 8-unit 기준 문자는 폭 0인 줄 토큰이다. 넘친 TAC 개체 뒤의
                 // 기준 문자를 지우면 한/글이 남기는 다음 줄까지 사라진다.
-                Control::Header(_) | Control::Footer(_) => (0, 0),
+                // [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 폭 0 줄 항목 부호(`control_is_zero_width_line_item`)도 같은
+                // 폭 0 줄 토큰이다 — 부호 뒤의 넘치는 글자처럼 개체는 그 앞에서 줄이 끊긴다
+                // (한/글 2022 값 tallline·tallline2).
+                marker
+                    if matches!(marker, Control::Header(_) | Control::Footer(_))
+                        || super::control_is_zero_width_line_item(marker) =>
+                {
+                    (0, 0)
+                }
                 _ => {
                     let Some(size) = inline_control_occupied_size_hwp_with_storage(
                         control, styles, dpi, storage,
@@ -78,7 +86,7 @@ pub(crate) fn project_with_storage<S: crate::storage::Storage>(
                         width_hwp: width,
                         height_hwp: height,
                         baseline_distance_hwp: flow_inline_baseline_hwp(control, height),
-                        spacing_height_hwp: inline_control_spacing_height_hwp(control),
+                        spacing_height_hwp: inline_control_spacing_height_hwp(control, height),
                     },
                 )?;
                 scalar_index += 1;

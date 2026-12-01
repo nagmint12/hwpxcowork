@@ -1,6 +1,14 @@
 # 구역을 넘는 편집 — 정의와 계약 (2026-10-29)
 
 편집기(rhwp)·서버(engine/·server/)·플러그인이 구역(section)을 넘는 선택과 편집을 **한 가지 정의로** 다룬다. 목표는 한/글 2022 와 같은 결과다.
+
+2026-11-26: 상위 편집기의 교차 구역 선택 거절 검사가 양식 검사 앞에 남아 일반 본문 편집도 차단하던 것을 바로잡았다.
+일반 본문은 아래 `deleteRangeAcross` 계약을 따르고, 양식 모드는 같은 누름틀 안에서만 편집하는 경계를 유지한다.
+용지 포함 붙여넣기를 명시하면 복사한 내용 전후를 구역으로 분리해 앞뒤 용지를 유지한다. 일반 붙여넣기는 종전처럼
+복사 범위 안에 실제로 들어 있는 뒤쪽 구역 나누기만 옮긴다. 로컬 클립보드 도우미는 사용하지 않는다.
+최종 빌드의 실제 Chromium 입력에서 교차 구역 Delete·Undo/Redo·잘라 붙이기·문자 치환과 서버 저장을 확인했다.
+용지 포함 붙여넣기의 서버 저장 뒤에도 Undo/Redo로 2구역 ↔ 4구역이 돌아왔다. 근거와 WASM 해시는
+`docs/CLIPBOARD_AND_FORMAT_COPY.md`의 2026-11-26 확인 결과와 `artifacts/remote-clipboard-20261126/browser-final-*.log`에 있다.
 기준은 한/글 COM 실측(`tests/fixtures/sections/` — 두 구역 문서 `base.hwpx` 와 같은 편집을 한/글에서 한 결과 `hangul_*.hwpx`, 한/글 자체 복사의
 클립보드 문서모델 `hangul_clip_*.json`), 시험은 `tests/sections.test.mjs`(`npm run test:sections`).
 

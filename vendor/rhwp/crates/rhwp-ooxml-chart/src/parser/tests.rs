@@ -289,7 +289,7 @@ fn test_parse_combo_dual_axis() {
     assert_eq!(c.series.len(), 2);
     assert_eq!(c.series[0].name, "금액");
     assert_eq!(c.series[0].series_type, OoxmlChartType::Column);
-    // [hwpx-cowork] 2026-11-12 기대값 변경: accent1 = 한/글 2022 테마 파랑 #6183D7(종전 0x70AD47 녹색).
+    //
     // 근거: 한/글 2022 COM 실측 — 모든 계열 accent1 인 '차트 계열색' 5번 차트를 한/글 PDF 로 내면 모든 막대가 파랑(#6184D8 래스터),
     // accent6 단색 조합 → 보라, 원형 dPt accent1~3 → 파랑·주황·회색(ledger_chart.md 5절). c14:style 102 차트(한/글 기본)도 같다.
     assert_eq!(c.series[0].color, Some(0x6183D7));

@@ -474,14 +474,27 @@ impl LayoutEngine {
             // 원본 Common 상자가 첫 내용 컷의 물리 공간을 함께 증언한
             // 경우에만 선언 최소의 잔여를 유지한다. 그 근거가 없는 후속
             // 원본 행의 마지막 프레임을 전체 전진 합의 잔여로 늘리지 않는다.
-            let content = self.row_cut_content_height(table, row, &[], &end, styles);
-            let source_minimum = cells
-                .iter()
-                .any(|cell| self.first_source_frame_owner(table, cell, styles).is_some());
-            let minimum = if declared > content && source_minimum {
-                (carried.unwrap_or(declared) - accepted).max(0.0)
+            //
+            // 모든 나뉜 행(첫 행이 아니어도, 선언 <= 전체 내용이어도)에서 항상
+            // `max(선언 높이 − 앞 조각 합, 남은 내용)` 을 유지한다
+            // (한/글 2022 실측 a1_mwx9w_resaved T1 R8: 선언 7982 − 3234 = 4748HU vs 남은 내용 2700HU;
+            // g1_a9: 전체 내용 6942 >= 선언 6900 이어도 2649 뒤 = 6900 − 2649 = 4251HU > 남은 3줄 4062HU).
+            // native HWP5 저장 조판은 종전 조건(`declared > content && source_minimum`)을 유지한다.
+            let hwpx_hangul_remainder =
+                table.common.hwpx_size_rule && !self.profile.get().hwp5_stored_pagination_layout();
+            let (content, minimum) = if hwpx_hangul_remainder {
+                (0.0, (carried.unwrap_or(declared) - accepted).max(0.0))
             } else {
-                0.0
+                let content = self.row_cut_content_height(table, row, &[], &end, styles);
+                let source_minimum = cells
+                    .iter()
+                    .any(|cell| self.first_source_frame_owner(table, cell, styles).is_some());
+                let minimum = if declared > content && source_minimum {
+                    (carried.unwrap_or(declared) - accepted).max(0.0)
+                } else {
+                    0.0
+                };
+                (content, minimum)
             };
             #[cfg(not(target_arch = "wasm32"))]
             if std::env::var_os("RHWP_DIAG_ROW_TAIL").is_some() {
@@ -647,5 +660,119 @@ impl LayoutEngine {
                     ) || self.stored_single_line_row_is_fragmentable(table, row, styles)
                         || self.row_cut_consumes_all_ordinary_units(table, row, cut, styles))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        paragraph::{LineSeg, Paragraph},
+        provenance::LayoutCompatibilityProfile,
+        table::TablePageBreak,
+    };
+
+    fn make_rewind_cell(row: u16, col: u16, height: u32, lines: usize, rewind_at: Option<usize>) -> Cell {
+        let mut para = Paragraph::default();
+        para.text = (0..lines).map(|i| format!("L{i}")).collect::<Vec<_>>().join(" ");
+        let mut vpos = 0;
+        for i in 0..lines {
+            if rewind_at == Some(i) {
+                vpos = 0;
+            }
+            para.line_segs.push(LineSeg {
+                text_start: (i * 3) as u32,
+                vertical_pos: vpos,
+                line_height: 900,
+                text_height: 900,
+                baseline_distance: 765,
+                line_spacing: 540,
+                column_start: 0,
+                segment_width: 10000,
+                tag: 0,
+            });
+            vpos += 1440;
+        }
+        let mut cell = Cell::default();
+        cell.row = row;
+        cell.col = col;
+        cell.row_span = 1;
+        cell.col_span = 1;
+        cell.width = 12000;
+        cell.height = height;
+        cell.apply_inner_margin = true;
+        cell.padding = crate::model::Padding {
+            left: 510,
+            right: 510,
+            top: 141,
+            bottom: 141,
+        };
+        cell.paragraphs = vec![para];
+        cell
+    }
+
+    #[test]
+    fn hwpx_remainder_keeps_declared_minus_accepted_when_declared_le_content() {
+        let styles = ResolvedStyleSet::default();
+        let mut table = Table::default();
+        table.row_count = 2;
+        table.col_count = 2;
+        table.common.hwpx_size_rule = true;
+        table.common.treat_as_char = false;
+        table.common.height = 23899;
+        table.page_break = TablePageBreak::RowBreak;
+        // R0 = 21250, R1 선언 = 6900 (합 28150 > common.height 23899 -> 재저장 분할 표).
+        // R1 C1 은 5줄(전체 전진 6942 > 선언 6900)이고 2번 줄에서 vpos=0 되감김.
+        table.cells = vec![
+            make_rewind_cell(0, 0, 21250, 1, None),
+            make_rewind_cell(0, 1, 21250, 1, None),
+            make_rewind_cell(1, 0, 6900, 1, None),
+            make_rewind_cell(1, 1, 6900, 5, Some(2)),
+        ];
+
+        // HWPX: 한/글 2022 처럼 declared <= full_content 여도 max(6900 - 2649, 4062) = 4251HU.
+        let eng = LayoutEngine::new(96.0);
+        eng.set_layout_profile(LayoutCompatibilityProfile::new(
+            false, false, true, true, false, false,
+        ));
+        let rem_hwpx = eng
+            .stored_ordinary_row_remainder(
+                &table,
+                1,
+                &[1, 2],
+                hwpunit_to_px(2649, 96.0),
+                None,
+                &styles,
+            )
+            .expect("HWPX 저장 되감김 행 잔여가 계산돼야 한다");
+        let expected_hwpx = hwpunit_to_px(4251, 96.0);
+        assert!(
+            (rem_hwpx - expected_hwpx).abs() < 0.05,
+            "got {:.4}px, expected {:.4}px (4251 HU)",
+            rem_hwpx,
+            expected_hwpx
+        );
+
+        // native HWP5 저장 조판: 종전 규칙(declared <= content 이므로 closing 4062HU)을 유지한다.
+        eng.set_layout_profile(LayoutCompatibilityProfile::new(
+            false, false, false, false, false, true,
+        ));
+        let rem_hwp5 = eng
+            .stored_ordinary_row_remainder(
+                &table,
+                1,
+                &[1, 2],
+                hwpunit_to_px(2649, 96.0),
+                None,
+                &styles,
+            )
+            .expect("HWP5 closing 잔여가 계산돼야 한다");
+        let expected_closing = hwpunit_to_px(4062, 96.0);
+        assert!(
+            (rem_hwp5 - expected_closing).abs() < 0.05,
+            "got {:.4}px, expected {:.4}px (4062 HU)",
+            rem_hwp5,
+            expected_closing
+        );
     }
 }

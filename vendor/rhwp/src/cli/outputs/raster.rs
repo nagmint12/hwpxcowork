@@ -40,7 +40,7 @@ struct PngExportArgs<'a> {
 fn parse_export_png_args<'a>(args: &'a [String]) -> Result<PngExportArgs<'a>, i32> {
     use rhwp::document_core::queries::rendering::VlmTarget;
 
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일.
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일.
     let mut file_path: Option<&str> = None;
     let mut output_dir = "output".to_string();
     let mut target_pages: Vec<u32> = Vec::new();

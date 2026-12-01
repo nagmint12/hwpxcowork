@@ -54,7 +54,8 @@ def main():
                 ok(page.locator('h1').inner_text() == '시작하기' and page.locator('#start [data-copy="agent-setup-prompt"]').is_visible(), '로그인 없이 시작하기에서 에이전트 설치 요청문에 접근')
                 order = page.evaluate("[...document.querySelectorAll('main > section:not([hidden])')].map(s => s.id)")
                 # 2026-11-13: 내 PC 의 AI(Codex·Claude Code, 기본) → ChatGPT 웹(고급) → API 키(유료) 순서
-                ok(order[:6] == ['start', 'install', 'join', 'library', 'review', 'ai'] and order.index('agents') < order.index('chatgpt-oauth') < order.index('personal-key'), '시작 → 설치·접속·문서함 → 연결(내 PC 의 AI → ChatGPT 웹 → API 키) 순서: ' + ','.join(order))
+                # 2026-11-29: 문서와 대화(#chat)는 AI에게 맡기기 바로 뒤
+                ok(order[:7] == ['start', 'install', 'join', 'library', 'review', 'chat', 'ai'] and order.index('agents') < order.index('chatgpt-oauth') < order.index('personal-key'), '시작 → 설치·접속·문서함 → 연결(내 PC 의 AI → ChatGPT 웹 → API 키) 순서: ' + ','.join(order))
                 ok(page.locator('.method-grid a').count() == 3 and 'API' in page.locator('.method-grid').inner_text(), '연결 3가지 방법을 한눈에 비교하는 카드')
                 ok(all(page.locator('#' + a).count() == 1 for a in ['start', 'join', 'review', 'ai', 'automatic', 'worker', 'codex', 'chatgpt-oauth', 'personal-key']), '다른 화면이 거는 설명서 주소 유지')
                 # 2026-11-17: MCP 기본 연결이 새 연결(v2 — server/mcp2.js mcpSurface)이라 ChatGPT 프롬프트는 인자 없는 task 를 되풀이한다(claim_next_request 는 예전 연결에만)
@@ -114,6 +115,7 @@ def main():
                 pg = auth.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
                 pg.goto(remote)
                 pg.wait_for_selector('[data-testid="help-list"]')
+                pg.get_by_test_id('lib-ai-settings').click()
                 pg.click('.list-connections > summary')
                 ok(remote + '/mcp' in pg.locator('.list-connections').inner_text(), '원격 목록에서 중앙 localhost 대신 실제 접속 주소 사용')
                 uploaded = pg.evaluate("""async () => { const data = await fetch('/help.html').then(r=>r.text()); return data.includes('연결 창구') && data.includes('내 토큰의 권한으로만'); }""")

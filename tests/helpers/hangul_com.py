@@ -4,9 +4,27 @@
 """
 from contextlib import contextmanager
 from pathlib import Path
-import runpy
 import threading
 import time
+
+
+def find_security_module():
+    """Use an explicitly installed Automation module; never disable global checks."""
+    import winreg
+    names = ['HwpxCoworkFilePathCheck', 'FilePathCheckerModuleExample', 'FilePathCheckerModule']
+    for view in [winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY]:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\HNC\HwpAutomation\Modules', 0, winreg.KEY_READ | view) as key:
+                for name in names:
+                    try:
+                        path, kind = winreg.QueryValueEx(key, name)
+                        if kind == winreg.REG_SZ and Path(path).is_file():
+                            return name
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return None
 
 
 @contextmanager
@@ -61,8 +79,7 @@ def owned_hwp(result):
             result['hwp_version'] = str(hwp.Version)
             window.Visible = False
             hwp.SetMessageBoxMode(0x00011011)
-            security = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts' / 'native-clipboard.py'))
-            module_name = security['find_security_module']()
+            module_name = find_security_module()
             if not module_name:
                 raise RuntimeError('한/글 Automation 파일 접근 보안 모듈이 없습니다. HKCU\\Software\\HNC\\HwpAutomation\\Modules 등록을 확인하세요')
             result['security_module'] = module_name

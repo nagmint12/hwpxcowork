@@ -428,6 +428,7 @@ impl TypesetEngine {
                 // source boxes retain their complete measured-frame contract.
                 let ordinary_blank_tail = ordinary_owners
                     && crate::renderer::typeset::table::scan::row::ordinary_band_row_shape(
+                        &input.prepared.layout_engine,
                         source.row_geometry_table,
                         row,
                         *row_height,

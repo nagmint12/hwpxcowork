@@ -9,6 +9,17 @@
 실행기 `deploy/portable/personal.mjs` + `deploy/portable/personal/`(시작 파일·안내), 묶음 `scripts/package-portable.mjs --target personal-lite`.
 시험 `npm run test:personal`(= `tests/local_folders.test.mjs` + `tests/personal_app.test.mjs`).
 
+## 데스크톱 0.6.12의 개인 연결과 공동 작업 서버
+
+새 개인 문서함은 **혼자 쓰기 → 포트 없이 편집**으로 열립니다. 기존 개인 문서함은 처음에 기존 브라우저 연결을 사용합니다. 앱의 **개인 연결**에서 방식을 바꾸면 저장을 마친 뒤 같은 문서함을 다시 엽니다. 브라우저로도 접속하려면 **브라우저 연결 (127.0.0.1)**을 선택하세요. 두 방식 모두 앱에 포함된 Node를 사용합니다.
+
+- 개인용 로컬 AI는 **개인 연결 → AI 앱의 MCP 설정 복사**에서 Codex용 TOML 또는 JSON을 복사합니다. 앱을 열어 두고 같은 사용자 계정의 로컬 AI 클라이언트에 이 설정을 등록합니다. 앱이 실행 경로와 프로필 경로를 채웁니다. 문서 폴더는 **파일 → 문서 폴더 연결**에서 고릅니다.
+- stdio 실행 파일은 표준 입출력의 MCP 메시지를 인증된 OS 파이프로 현재 편집기가 소유한 문서 서비스에 전달합니다. 앱의 편집 화면과 개인 실행기도 이 파이프를 사용합니다. TCP 수신 포트가 필요하지 않습니다. 여러 클라이언트가 같은 서비스의 문서 큐를 사용합니다. 도구 버전은 서버 기본값을 따르며 명령 인자에 <code>--mcp 1|2|3</code>, <code>--tools core|all</code>을 지정할 수 있습니다.
+- 문서별 AI 수동·자동 반영, 요청별 모델·추론 강도, 메모·변경 추적·버전 및 연결 파일 쓰기는 기존 서비스가 처리합니다. 수동 반영을 고르면 제안 메모가 먼저 저장될 수 있으며, 본문에는 승인 후 반영됩니다. 호스팅된 AI와 다른 PC에서 접속할 때는 공유 서버 주소를 사용합니다.
+- **여러 사람과 함께 쓰기 → 서버 시작**을 누르면 내장 Node로 공동 작업 서버가 열립니다. **문서함 열기**로 편집하고 **함께 쓰기 → 서버 관리**로 돌아옵니다. 서버 관리 화면에서 외부 접속·AI 실행기를 관리하고 **서버 중지**로 저장을 마칩니다. 서버가 중지되어도 같은 앱에서 다시 시작할 수 있습니다.
+
+직접 연결은 <code>server/personal-stdio.js</code>와 <code>server/desktop-service.js</code>에서 같은 <code>createMcpServer</code>를 엽니다. HTTP 클라이언트용 <code>server/mcp-stdio.js</code>는 기존 원격 중계 명령입니다. 회귀시험은 <code>tests/desktop_stdio.test.mjs</code>입니다.
+
 ## Mac의 전체 Cowork 앱으로 통합 — 0.5.1 후보 (2026-11-14)
 
 사용자가 Safari의 개선 기능과 설치 앱의 기능이 다르다고 확인했다. 원인은 같은 WASM 여부보다 **제품 구성**이었다.

@@ -247,7 +247,14 @@ impl LayoutEngine {
                                 // 여기서 상쇄한다 (#3820 p127 Figure 56).
                                 para_base_y
                                     // [hwpx-cowork] position 이 음수 오프셋을 0 으로 두므로 상쇄도 0 이상만.
-                                    - hwpunit_to_px((pic.common.vertical_offset as i32).max(0), self.dpi)
+                                    // 2026-11-26 R5A: position 과 같은 vertical_offset(`vertical_offset_hu`).
+                                    - hwpunit_to_px(
+                                        crate::renderer::object_alignment::vertical_offset_hu(
+                                            &pic.common,
+                                            styles.flow_options.extend_vert_limit,
+                                        ),
+                                        self.dpi,
+                                    )
                             } else {
                                 para_base_y
                             };
@@ -271,8 +278,10 @@ impl LayoutEngine {
                             // gap 은 이미 소비된 공간이라, 그림을 gap 안(base 위)으로
                             // 올리면 커진 표 하단에 겹친다(셀 Enter 재현: 그림이
                             // 표 하단 위에 그려짐).
+                            // [hwpx-cowork] 2026-11-25 합성 줄 문단은 쓰지 않는다(조판 `already_accounted` 와 같은 판별).
                             let vpos_accounts_for_height =
-                                !self.profile.get().session_edited() && para_index > 0 && {
+                                !self.profile.get().session_edited() && para_index > 0
+                                    && !crate::renderer::para_has_no_stored_line_segs(&paragraphs[para_index]) && {
                                     const PUSHDOWN_GAP_TOL_PX: f64 = 8.0;
                                     let obj_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
                                     let v_cur = paragraphs[para_index]
@@ -312,13 +321,34 @@ impl LayoutEngine {
                                 .get(&(para_index, control_index))
                                 .filter(|placement| matches!(placement.flow,
                                     super::float_placement::ParagraphFloatFlow::StoredPicture { .. }
+                                        | super::float_placement::ParagraphFloatFlow::SiblingObjects { .. } // [hwpx-cowork] 한/글 공동 앵커.
                                         | super::float_placement::ParagraphFloatFlow::StoredPictureGroup { .. }
                                         | super::float_placement::ParagraphFloatFlow::InlineHostPicture { .. })
                                     || (placement.flow == super::float_placement::ParagraphFloatFlow::Exclusion
                                         && placement.stored_host_origin.is_some()));
                             let (vpos_accounts_for_height, pic_y) = stored_picture
-                                .map(|placement| (false, col_area.y + placement.anchor_y))
+                                .map(|placement| {
+                                    // [hwpx-cowork] 확정 외곽에는 원본 세로 오프셋이 포함된다.
+                                    // layout_body_picture가 그 오프셋을 정확히 한 번 더하도록 원점을 넘긴다.
+                                    let origin = if matches!(placement.flow, super::float_placement::ParagraphFloatFlow::SiblingObjects { .. }) {
+                                        placement.table_top - hwpunit_to_px(pic.common.vertical_offset as i32, self.dpi)
+                                    } else {
+                                        placement.anchor_y
+                                    };
+                                    (false, col_area.y + origin)
+                                })
                                 .unwrap_or((vpos_accounts_for_height, pic_y));
+                            // [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록의 겹침 피하기가 측정에서 내린 양을 그대로 더한다
+                            // (자리식은 아래 layout_body_picture 가 측정과 같은 문단 위·오프셋으로 다시 낸다).
+                            let page_list_pushed = ctx.paragraph_float_placements
+                                .get(&(para_index, control_index))
+                                .and_then(|placement| match placement.flow {
+                                    super::float_placement::ParagraphFloatFlow::PageListPushed { dy } => {
+                                        Some((dy, col_area.y + placement.table_top))
+                                    }
+                                    _ => None,
+                                });
+                            let pic_y = pic_y + page_list_pushed.map_or(0.0, |(dy, _)| dy);
                             // typeset의 ObjectPlacementFrame과 같은 문단 좌우 여백을
                             // Para 기준 그림에도 준다. paint만 단 전체를 기준으로
                             // 두면 TIFF 그림과 캡션이 저장 1000HU만큼 왼쪽으로 간다
@@ -338,6 +368,7 @@ impl LayoutEngine {
                             );
                             let page_paper = LayoutRect { x: 0.0, y: 0.0,
                                 width: layout.page_width, height: layout.page_height };
+                            let first_picture_node = col_node.children.len();
                             let picture_placement = self.layout_body_picture(
                                 tree,
                                 col_node,
@@ -355,6 +386,16 @@ impl LayoutEngine {
                                 control_index,
                                 vpos_accounts_for_height,
                             );
+                            // [hwpx-cowork] 2022는 같은 앵커의 두 그림이 겹치면 zOrder가 큰 쪽을
+                            // 위에 그린다. 좌표 산정 순서는 유지하고 공통 paint 정렬에 층을 전달한다.
+                            // (2026-11-25): 같은 앵커뿐 아니라 단 안의 떠 있는 그림 모두 — 한/글은 쪽의 떠 있는 개체를
+                            // (층, zOrder, 놓인 차례)로 정렬해 그린다. 층이 없으면 그림은
+                            // 흐름 차례로 그려져 표(늘 층 있음)에 가렸다 — 실측 tables17(z 0·0 표→그림: 그림 위, z 6·7 그림→표: 그림 위),
+                            // paint b1(그림 z10 > 사각형 z5: 그림 위)·b6(글 뒤 그림 z10 > 글 뒤 사각형 z5)·b7(글 앞 그림 z10 > 글 앞 표 z5).
+                            let layer = Self::render_layer_from_common(&pic.common, para_index, control_index);
+                            for node in &mut col_node.children[first_picture_node..] {
+                                node.set_layer(layer);
+                            }
                             result_y = picture_placement.flow_end;
                             if matches!(pic.common.vert_rel_to, VertRelTo::Para)
                                 && matches!(pic.common.text_wrap, TextWrap::TopAndBottom)
@@ -521,9 +562,22 @@ impl LayoutEngine {
                                         .then_some(stored_y)
                                 })
                                 .flatten();
+                                // [hwpx-cowork] 2026-11-25 표 갈래: 밀린 표를 다음 쪽으로 넘기며 빈 앵커 줄을
+                                // 이 쪽에 먼저 낸(PartialParagraph, 조판 `deferred_float::try_defer`) 문단은 그 줄 항목이 호스트 줄을
+                                // 소유한다 — 그림 뒤에 같은 줄을 다시 더하지 않는다(조판은 그림 높이만 더했다). 한/글 2022 floats2
+                                // fl2-push-table-*: 그림 49500..59500, 앵커 줄 59500, 뒤 글 61480.
+                                let host_line_owned_by_partial = self
+                                    .pre_emitted_host_paras
+                                    .borrow()
+                                    .contains(&para_index)
+                                    && page_content.column_contents.iter().flat_map(|cc| cc.items.iter()).any(|it| {
+                                        matches!(it, PageItem::PartialParagraph { para_index: q, start_line: 0, .. }
+                                            if *q == para_index)
+                                    });
                                 if let Some(stored_y) = endnote_stored_successor_y {
                                     result_y = stored_y;
                                 } else if !has_visible_text
+                                    && !host_line_owned_by_partial
                                     // [#7470] host 줄이 그림 띠에 흡수된 빈 host(`sw=0`)는 더하지 않는다.
                                     && (self.column_is_endnote_flow.get()
                                         || !crate::renderer::empty_host_line_absorbed_by_topbottom_float(
@@ -578,6 +632,27 @@ impl LayoutEngine {
                                 .any(|c| c > '\u{001F}' && c != '\u{FFFC}' && !c.is_whitespace())
                             {
                                 result_y = result_y.max(saved_y_offset);
+                            }
+                            // [hwpx-cowork] 2026-11-25 R4A: 쪽 배치 목록의 겹침 피하기로 앵커 줄 끝 아래로 내린 자리차지 그림은
+                            // 앵커 줄을 덮지 않는다 — 흐름은 앵커 문단 뒤 그대로(조판 `page_list_pushed_clear_of_flow` 와 같은 판별).
+                            if pic.common.text_wrap == TextWrap::TopAndBottom {
+                                let anchor_line_end = para_start_y.get(&para_index).copied().unwrap_or(y_offset)
+                                    + para
+                                        .line_segs
+                                        .first()
+                                        .map(|ls| hwpunit_to_px(ls.line_height.saturating_add(ls.line_spacing), self.dpi))
+                                        .unwrap_or(0.0);
+                                let flow = y_offset.max(anchor_line_end);
+                                if page_list_pushed.is_some_and(|(_, top)| top >= flow + 0.5) {
+                                    result_y = flow;
+                                }
+                                // [hwpx-cowork] 2026-11-26 R4P2: 줄 짓기 계획이 자기 자리차지 그림을 피해 줄을 놓은 문단(조판
+                                // `owns_lines` 와 같은 판별)은 흐름이 그 문단 줄 뒤 그대로다. 그림 자리는 위와 같다.
+                                if ctx.inline_flow_plans.contains_key(&para_index)
+                                    && crate::renderer::inline_flow::plan_owns_topbottom_lines(para)
+                                {
+                                    result_y = saved_y_offset;
+                                }
                             }
                             // [Task #525] Picture Square wrap 의 호스트 paragraph 텍스트는
                             // 정상 PageItem::FullParagraph 경로 (layout_composed_paragraph 의
@@ -752,19 +827,22 @@ impl LayoutEngine {
                                     crate::renderer::float_placement::ParagraphFloatFlow::StoredPicture { .. }
                                 )
                             })
+                        // [hwpx-cowork] 2026-11-26 R4P2: 줄 짓기 계획이 자기 자리차지 도형을 피해 줄을 놓은 문단은 흐름을 밀지 않는다
+                        // (조판 `owns_lines` 와 같은 판별).
+                        && !(ctx.inline_flow_plans.contains_key(&para_index)
+                            && crate::renderer::inline_flow::plan_owns_topbottom_lines(para))
                     {
                         // [Issue #1156] 비-TAC 자리차지(TopAndBottom) 객체(차트 OLE 등):
                         // 자리차지 객체는 본문 텍스트를 위/아래로 밀어내므로, 후속 콘텐츠
                         // 시작 y(result_y)를 객체 높이 + 위·아래 여백만큼 진행시켜 텍스트가
                         // 객체 영역과 겹치지 않게 한다. (typeset.rs Stage 2 의 current_height
                         // 가산과 layout 정합 — 단 이동 후 단 시작 y_offset 기준.)
+                        // [hwpx-cowork] 2026-11-25: 평행 그림자 몫(위 + 아래)도 차지 높이(조판 `controls.rs` 와 같은 값).
+                        let (_, _, shadow_t, shadow_b) = shape.shadow_extent_hu();
+                        let shadow_tb = shadow_t.saturating_add(shadow_b);
                         let shape_h = super::composer::captioned_shape_height_px(
-                            hwpunit_to_px(common.height as i32, self.dpi),
+                            hwpunit_to_px(common.height as i32 + shadow_tb, self.dpi),
                             &super::composer::shape_caption_for_layout(shape),
-                            self.dpi,
-                        );
-                        let margin_top = hwpunit_to_px(
-                            super::float_placement::topbottom_shape_top_margin_hu(common),
                             self.dpi,
                         );
                         let margin_bottom = hwpunit_to_px(common.margin.bottom as i32, self.dpi);
@@ -788,11 +866,21 @@ impl LayoutEngine {
                                     para_index.checked_sub(1).and_then(|index| paragraphs.get(index)), para,
                                 )).flatten().map(|hu| hwpunit_to_px(hu, self.dpi)).unwrap_or(0.0);
                             if let Some((line, extra)) = crate::renderer::generated_empty_anchor_line_hu(para, styles, self.dpi)
-                                .zip(crate::renderer::generated_empty_anchor_band_extra_hu(para, common, shape.caption(), styles, self.dpi)) {
+                                .zip(crate::renderer::generated_empty_anchor_band_extra_hu(para, common, shape.caption(), shadow_tb, styles, self.dpi)) {
                                 top + hwpunit_to_px(line.saturating_add(extra), self.dpi)
                             } else {
-                                top - pushdown + hwpunit_to_px(signed_hwpunit(common.vertical_offset).max(0), self.dpi)
-                                    + margin_top + shape_h + margin_bottom
+                                // [hwpx-cowork] 2026-11-26 R5A: 차지 상자(occupied_box — 바깥 여백 + 그림자 + 캡션)와 세로 오프셋(vertical_offset)은
+                                // 조판과 같은 공통 함수(`shape_occupied_box`·`vertical_offset_hu`).
+                                top - pushdown
+                                    + hwpunit_to_px(
+                                        crate::renderer::object_alignment::vertical_offset_hu(
+                                            common,
+                                            styles.flow_options.extend_vert_limit,
+                                        ),
+                                        self.dpi,
+                                    )
+                                    + crate::renderer::float_placement::shape_occupied_box(shape, self.dpi)
+                                        .outer_height()
                             }
                         } else { occupied_bottom };
                         result_y = result_y.max(occupied_bottom);

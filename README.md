@@ -164,7 +164,7 @@ npm run worker -- --provider claude-code --url 'https://서버주소/mcp'
 사람이 보는 짧은 설명과 WebP 그림, **VS Code에 붙여넣을 내용** 복사 상자는 웹의 **사용 설명서 → 내 PC의 구독 AI**에 있습니다. 대화창에서도 쓰려면 그곳의 MCP 등록 명령·설정을 복사합니다. ChatGPT 웹의 URL·OAuth 안내는 접힌 고급 안내에서 펼쳐 봅니다. API 키는 구독과 별도 과금이므로 마지막에 고릅니다.
 
 자세한 안내: [운영·AI 연결 매뉴얼](docs/DEPLOYMENT_AND_AI_GUIDE.md) · [개인 에이전트 연결](docs/AGENT_SETUP.md) ·
-[자동 처리 선택](docs/AUTOMATIC_AI_GUIDE.md) · [API 실행기](docs/API_MCP_AGENT.md) · [멀티에이전트](docs/MULTI_AGENT_ORCHESTRATION.md) ·
+[자동 처리 선택](docs/AUTOMATIC_AI_GUIDE.md) · [API 실행기](docs/API_MCP_AGENT.md) ·
 [문서함 권한](docs/LIBRARY_SPEC.md) · [설계 계약](docs/V4_SPEC.md)
 
 ## 보안 — 꼭 지켜 주세요

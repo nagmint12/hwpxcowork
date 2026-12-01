@@ -1,12 +1,10 @@
 //! 표 도메인 조정. 기존 평가·상태 쓰기 순서를 보존한다.
 
 use crate::renderer::typeset::{
-    column_def_design_spacing_px, controls, footnote_between_notes_margin_px,
-    footnote_separator_overhead_px, hwpunit_to_px, is_synthetic_line_seg, para_has_visible_text,
-    paragraph, state, table, BlockTableContinuationSource, ColumnDef, ComposedParagraph, Control,
-    FootnoteShape, MeasuredTable, PageDef, PageLayoutInfo, PaginationResult, Paragraph,
-    ResolvedStyleSet, ResumablePaginationStep, ResumableTablePaginationJob, TypesetEngine,
-    TypesetState,
+    para_has_visible_text, BlockTableContinuationSource, ColumnDef, ComposedParagraph, Control,
+    EndnoteDeferral, MeasuredTable, PaginationResult, Paragraph,
+    ResolvedStyleSet, ResumablePaginationStep, ResumableTablePaginationJob, SectionTypesetInput,
+    TypesetEngine,
 };
 
 impl TypesetEngine {
@@ -62,18 +60,22 @@ impl TypesetEngine {
         paragraphs: &[Paragraph],
         composed: &[ComposedParagraph],
         styles: &ResolvedStyleSet,
-        page_def: &PageDef,
+        section_def: &crate::model::document::SectionDef,
         column_def: &ColumnDef,
         section_index: usize,
         measured_tables: &[MeasuredTable],
-        hide_empty_line: bool,
         profile: crate::model::provenance::LayoutCompatibilityProfile,
         skip_spacing_before_prededuct: bool,
-        footnote_shape: Option<&FootnoteShape>,
+        hwp3_origin_page_tolerance: bool,
         paragraph_index: usize,
         control_index: usize,
         fragment_budget: usize,
     ) -> Option<ResumableTablePaginationJob> {
+        // [hwpx-cowork] 2026-11-25 R4B2: 호환 옵션(머리말·꼬리말 늘림, 구역 단위 머리말)이면 쪽마다 본문 틀이 바뀌고 머리말
+        // 고르기도 다르다 — 이 지름길은 그 단계를 갖지 않으므로 전체 조판(`typeset::section`)으로 물러난다.
+        if styles.flow_options.extend_header_footer {
+            return None;
+        }
         // [hwpx-cowork] 형상 검사는 측정 전에도 쓰는 한 곳(`resumable_table_pagination_shape_supported`)에 둔다.
         if !Self::resumable_table_pagination_shape_supported(
             paragraphs,
@@ -83,91 +85,21 @@ impl TypesetEngine {
         ) {
             return None;
         }
-        let para = paragraphs.get(paragraph_index)?;
-        let table = match para.controls.get(control_index)? {
-            Control::Table(table) => table,
-            _ => return None,
+        let no_breaks = Default::default();
+        //
+        // 원래 단의 줄·개체 판정이 만든 상태를 넘겨받는다. 가상의 단을 따로 만들지 않는다.
+        let input = SectionTypesetInput {
+            paragraphs, composed, styles, page_def: &section_def.page_def, column_def, section_index, measured_tables,
+            hide_empty_line: section_def.hide_empty_line, profile, skip_spacing_before_prededuct, hwp3_origin_page_tolerance,
+            footnote_shape: Some(&section_def.footnote_shape), endnote_shape: Some(&section_def.endnote_shape),
+            force_break_before: &no_breaks, endnote_deferral: EndnoteDeferral::None,
         };
-        let measured_table = measured_tables.iter().find(|measured| {
-            measured.para_index == paragraph_index && measured.control_index == control_index
-        })?;
-        if measured_table.row_heights.is_empty() {
-            return None;
-        }
-
-        let layout = PageLayoutInfo::from_page_def(page_def, column_def, self.dpi);
-        self.profile.set(profile);
-        let default_footnote_shape = FootnoteShape::default();
-        let footnote_shape = footnote_shape.unwrap_or(&default_footnote_shape);
-        let mut state = TypesetState::new(
-            layout,
-            1,
-            section_index,
-            footnote_separator_overhead_px(footnote_shape, self.dpi),
-            footnote_between_notes_margin_px(footnote_shape, self.dpi),
-            column_def.column_type,
-        );
-        state.configure_footnote_placement(footnote_shape.placement);
-        state.initialize_source(
-            hide_empty_line,
-            profile,
-            para.line_segs
-                .iter()
-                .any(|line| !is_synthetic_line_seg(line)),
-            skip_spacing_before_prededuct,
-        );
-        state.initialize_zone_spacing(column_def_design_spacing_px(column_def, self.dpi), false);
-        state.ensure_page();
-
-        let column_width = state
-            .layout
-            .column_areas
-            .first()
-            .map(|area| area.width)
-            .unwrap_or(state.layout.body_area.width);
-        let formatted_para = self.format_paragraph(
-            para,
-            composed.get(paragraph_index),
-            styles,
-            Some(column_width),
-        );
-        let formatted_table = self.format_table(
-            para,
-            paragraph_index,
-            control_index,
-            table,
-            measured_tables,
-            styles,
-            composed.get(paragraph_index),
-            None,
-            true,
-            Some(column_width),
-        );
-        let context = self.typeset_block_table_inner(
-            &mut state,
-            paragraph_index,
-            control_index,
-            para,
-            table,
-            &formatted_table,
-            &formatted_para,
-            Some(measured_table),
-            styles,
-            0.0,
-            0.0,
-            true,
-            true,
-            paragraphs,
-            composed,
-            true,
-        )?;
-        let mut job = ResumableTablePaginationJob {
-            context,
-            paragraph_index,
-            control_index,
-        };
-        job.context.fragment_budget = fragment_budget.max(1);
-        Some(job)
+        crate::document_core::open_mark("b.state", false);
+        let mut context = self.begin_table_from_section(&input, paragraph_index, control_index)?;
+        // [hwpx-cowork] 2026-11-29 점진 열기 진단 — 표 시작(앞 단 판정 + 표 준비) 걸음.
+        crate::document_core::open_mark("b.inner", false);
+        context.fragment_budget = fragment_budget.max(1);
+        Some(ResumableTablePaginationJob { context, first_column_pending: true, paragraph_index, control_index })
     }
 
     pub(crate) fn step_resumable_table_pagination(
@@ -181,7 +113,6 @@ impl TypesetEngine {
         fragment_budget: usize,
     ) -> ResumablePaginationStep {
         self.profile.set(job.context.flow_state.profile);
-        job.context.fragment_budget = fragment_budget.max(1);
         let before = job.context.cursor.fragments_emitted;
         let source = BlockTableContinuationSource {
             para_index: job.paragraph_index,
@@ -195,7 +126,8 @@ impl TypesetEngine {
             measured_table,
             styles,
         };
-        self.step_block_table_continuation(&mut job.context, source);
+        let in_current_column = std::mem::take(&mut job.first_column_pending);
+        self.advance_table_columns(&mut job.context, source, fragment_budget, in_current_column);
         ResumablePaginationStep {
             fragments_processed: job.context.cursor.fragments_emitted.saturating_sub(before),
             complete: job.context.is_complete(),
@@ -222,13 +154,21 @@ impl TypesetEngine {
         cut: &[usize],
         height: Option<f64>,
     ) {
-        let cursor = &mut job.context.cursor;
+        Self::resume_block_at_cut(&mut job.context, row, cut, height);
+    }
+
+    // [hwpx-cowork] 표만 담긴 창과 뒤 문단을 포함한 마지막 창은 같은 표 조각 하나 입구를 복원한다.
+    pub(in crate::renderer::typeset) fn resume_block_at_cut(
+        context: &mut crate::renderer::typeset::BlockTableContinuationContext,
+        row: usize, cut: &[usize], height: Option<f64>,
+    ) {
+        let cursor = &mut context.cursor;
         cursor.row = row;
         cursor.is_continuation = true;
         cursor.fragments_emitted = 1;
         cursor.start_cut = cut.to_vec();
         cursor.start_row_height_override = height;
-        job.context.prepared.first_anchor_offset_consumed = true;
+        context.prepared.first_anchor_offset_consumed = true;
     }
 
     // [hwpx-cowork] 다음 입력/유휴 조각은 마지막으로 발행한 실제 컷에서 이어간다.

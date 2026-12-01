@@ -61,7 +61,7 @@ impl LayoutEngine {
             || !child.common.flow_with_text
             || child.common.allow_overlap
             || child.common.vert_rel_to != VertRelTo::Para
-            || child.common.vert_align != VertAlign::Top
+            || child.common.layout_vert_align() != VertAlign::Top
             || !matches!(
                 child.common.text_wrap,
                 TextWrap::TopAndBottom | TextWrap::Square

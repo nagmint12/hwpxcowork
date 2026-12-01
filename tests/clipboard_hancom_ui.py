@@ -1,8 +1,7 @@
 """웹 → 한글, 설치 없는 원본 구조 붙여넣기(한글 문서모델 hwpjson) 실제 경로 시험.
 
 실제 Chromium 에서 Ctrl+C → Windows 클립보드(HTML Format) → 숨은 한글 Ctrl+V → 저장한 HWPX 를
-같은 범위를 한글이 직접 복사·붙여넣은 결과와 비교한다. 원격 접속자처럼 로컬 한글 변환기는 끈다
-(/api/clipboard/status → available:false), 그래서 클립보드에 Hwp Native 가 없어야 한다.
+같은 범위를 한글이 직접 복사·붙여넣은 결과와 비교한다. 로컬 접속에서도 클립보드에 Hwp Native가 없어야 한다.
 시험 내용으로 시스템 클립보드를 바꾸며, 끝나면 원래 글을 되돌린다. 한글·pywin32 필요.
 """
 import json
@@ -18,7 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from playwright.sync_api import sync_playwright
 _pagebreak = runpy.run_path(str(pathlib.Path(__file__).with_name('clipboard_pagebreak_check.py')))
-verify_pdf, inspect_pdf = _pagebreak['verify_pdf'], _pagebreak['inspect_pdf']
+verify_pdf = _pagebreak['verify_pdf']
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHROME = '%USERPROFILE%/AppData/Local/ms-playwright/chromium-1223/chrome-win64/chrome.exe'
@@ -27,7 +26,6 @@ SOURCE = ROOT / 'testdata' / '매크로테스트용_저장.hwpx'
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 # 하위 프로세스마다 숨은 한글 하나: 지금 클립보드를 그대로 붙여 저장(paste) 또는 범위를 복사(copy),
-# 또는 한/글 자체로 본문 문단 a 처음 ~ b 끝을 복사해 같은 한/글의 새 문서에 붙여 저장(copy-paste-pdf — Native 범위의 정답)
 HANGUL = r'''
 import pathlib, sys, time
 import win32com.client, win32api, win32con, win32job, win32process
@@ -63,18 +61,6 @@ try:
             cb.SetClipboardData(fmt, html if isinstance(html, bytes) else html.encode('utf-8'))
         finally:
             cb.CloseClipboard()
-    elif mode == 'copy-paste-pdf':
-        assert hwp.Open(str(pathlib.Path(sys.argv[4]).resolve()), 'HWPX', 'forceopen:true')
-        a, b = [int(x) for x in arg.split(',')]
-        hwp.SetPos(0, a, 0)
-        hwp.HAction.Run('Select')
-        hwp.SetPos(0, b, 0)
-        hwp.HAction.Run('MoveParaEnd')
-        assert hwp.HAction.Run('Copy')
-        hwp.HAction.Run('FileNew')
-        assert hwp.HAction.Run('Paste'), 'paste failed'
-        assert hwp.SaveAs(str(out), 'HWPX', '')
-        assert hwp.SaveAs(str(out.with_suffix('.pdf')), 'PDF', ''), 'PDF save failed'
     else:
         hwp.HAction.Run('FileNew')
         assert hwp.HAction.Run('Paste'), 'paste failed'
@@ -234,8 +220,6 @@ def main():
                 ctx = br.new_context(viewport={'width': 1440, 'height': 960})
                 ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=srv.base)
                 ctx.add_init_script("localStorage.setItem('hwpx.token', " + json.dumps(token) + ");")
-                # 원격 접속자: 로컬 한글 변환기 없음 → Hwp Native 없이 HTML 만으로 옮겨야 한다
-                ctx.route('**/api/clipboard/status', lambda route: route.fulfill(json={'available': False}))
                 errors = []
                 pg = ctx.new_page()
                 pg.on('pageerror', lambda e: errors.append(str(e)))
@@ -267,7 +251,7 @@ def main():
                             break
                         time.sleep(0.2)
                     assert b'hwpEditorBoardContent' in html, f'{name}: 클립보드 HTML 에 한글 문서모델이 없다'
-                    assert not native, f'{name}: 원격 조건인데 Hwp Native 가 있다'
+                    assert not native, f'{name}: Hwp Native가 있다'
                     m = re.search(rb"data-jsonlen='(\d+)'><!--\[data-hwpjson\]", html)
                     json_start = m.end()
                     json_end = html.index(b'-->', json_start)
@@ -316,76 +300,55 @@ def main():
                 fetch = urllib.request.Request(srv.base + f'/api/docs/{session}/file?kind=working', headers={'Authorization': 'Bearer ' + token})
                 with urllib.request.urlopen(fetch) as response:
                     tutorial_bytes = response.read()
-                tutorial_source = tmp / 'clipboard-tutorial.hwpx'  # Native 범위 정답(한/글 자체 복사·붙여넣기)의 원본
-                tutorial_source.write_bytes(tutorial_bytes)
                 upload = urllib.request.Request(srv.base + '/api/docs', data=tutorial_bytes, method='POST', headers={
                     'Authorization': 'Bearer ' + token, 'Content-Type': 'application/octet-stream', 'x-file-name': 'clipboard-tutorial.hwpx'})
                 with urllib.request.urlopen(upload) as response:
                     tutorial = json.load(response)['id']
-                for remote in [True, False]:
-                    if not remote:
-                        ctx.unroute('**/api/clipboard/status')
-                    pg.goto(srv.base + '/#/doc/' + tutorial)
-                    pg.reload()  # capability 캐시는 문서마다 새로 만든다.
-                    pg.wait_for_function('window.__doc?.editor?.ready === true', timeout=120000)
-                    assert pg.evaluate('() => window.__doc?.id') == tutorial, '튜토리얼 내용 문서가 아닌 다른 문서가 열렸다'
-                    pg.wait_for_function(FRAME + '?.contentWindow?.rhwpCowork', timeout=30000)
-                    pg.evaluate('''async () => {
-                      const w=document.querySelector('.editorhost iframe').contentWindow;
-                      w.rhwpStudio.automation.registerCommand({id:'ext:clipboard-pages',label:'쪽 나눔 시험',
-                        execute(s){w.__clipboardPages=s.wasm;}});
-                      await w.rhwpStudio.automation.execute('ext:clipboard-pages');
-                    }''')
-                    ranges = pg.evaluate('''() => {
-                      const w=document.querySelector('.editorhost iframe').contentWindow,d=w.__clipboardPages;
-                      const ps=[];
-                      for(let s=0;s<d.getSectionCount();s++)for(let p=0;p<d.getParagraphCount(s);p++){
-                        const n=d.getParagraphLength(s,p);ps.push({ref:`s${s}/p${p}`,n,text:d.getTextRange(s,p,0,n)});
-                      }
-                      return {counts:Array.from({length:d.getSectionCount()},(_,s)=>d.getParagraphCount(s)),
-                        start:ps.find(p=>p.text.startsWith('▼')),end:ps.find(p=>p.text.startsWith('▲')),
-                        before:ps.find(p=>p.text.startsWith('쪽 아래 꼬리말에는')),
-                        formats:ps.find(p=>p.text.startsWith('굵게 · 기울임'))};
-                    }''')
-                    point = pg.evaluate('() => {const f=document.querySelector(".editorhost iframe"),r=f.getBoundingClientRect(),p=f.contentWindow.rhwpCowork.debug.pointFor("s0/p0",0);return{x:p.x+r.left+2,y:p.y+r.top+2};}')
-                    pg.mouse.click(point['x'], point['y'])
-                    for label, first, last in [('full', None, None),
-                            ('tutorial-range', ranges['start'], ranges['end']),
-                            ('boundary-range', ranges['before'], ranges['formats'])]:
-                        if first:
-                            assert pg.evaluate('([a,b]) => document.querySelector(".editorhost iframe").contentWindow.rhwpCowork.debug.select(a.ref,0,b.n,b.ref)', [first, last])
-                        else:
-                            pg.keyboard.press('Control+a')
-                        clipboard(lambda cb: cb.EmptyClipboard())
-                        pg.keyboard.press('Control+c')
-                        deadline = time.time() + 30
-                        while True:
-                            html, native = read_formats()
-                            if b'hwpEditorBoardContent' in html and (remote or native):
-                                break
-                            assert time.time() < deadline, f'{label}: 클립보드 준비 시간 초과'
-                            time.sleep(0.05)
-                        assert b'hwpEditorBoardContent' in html
-                        assert native is not remote, f'{label}: 네이티브 클립보드 경로가 다르다'
-                        pasted = tmp / f'tutorial-{remote}-{label}.hwpx'
-                        hangul('paste-pdf', '', pasted)
-                        if remote or not first:
-                            result = verify_pdf(pasted.with_suffix('.pdf'))
-                        else:
-                            # 2026-11-04 낡은 기대값: 11-02 결정(artifacts/format-match-resumed-20261102/PAGE-BREAK-DECISION.md, 사용자 요구
-                            # '서식 보존')으로 화면의 자동 쪽 경계는 HTML 대체 경로의 표시 사본에만 강제 쪽 나눔으로 싣고, 같은 PC 의 Hwp Native
-                            # 변환 조각(exportClipboardHwpxHancom)은 원본의 강제 나눔만 싣는다(clipboard.rs export_clipboard_hwpx_with_presentation,
-                            # tests/clipboard_fidelity.test.mjs). 그래서 Native 범위 붙여넣기의 정답은 '다음 쪽'이 아니라 한/글이 같은 범위를 직접
-                            # 복사·붙여넣은 결과다(2026-11-04 실측: 두 범위 모두 제목이 안내 문장과 같은 1쪽 — 우리 Native 와 같음).
-                            # 쪽수·안내 쪽·제목 쪽·서식 예시 쪽을 모두 견주고, 내용이 실제로 붙었는지(안내·제목이 있음)도 본다.
-                            result = inspect_pdf(pasted.with_suffix('.pdf'))
-                            flat = lambda ref: sum(ranges['counts'][:int(ref.split('/')[0][1:])]) + int(ref.split('/')[1][1:])
-                            oracle = tmp / f'hangul-{label}.hwpx'
-                            hangul('copy-paste-pdf', f"{flat(first['ref'])},{flat(last['ref'])}", oracle, tutorial_source)
-                            expected = inspect_pdf(oracle.with_suffix('.pdf'))
-                            assert result['beforePage'] and result['headingPage'], f'{label}: 붙인 결과에 안내·제목이 없다 {result}'
-                            assert result == expected, f'{label}: Native 쪽 배치가 한/글 자체 복사·붙여넣기와 다르다\n ours={result}\n hangul={expected}'
-                        print(f'튜토리얼 {"HTML" if remote else "Native"} {label}: {result}', flush=True)
+                pg.goto(srv.base + '/#/doc/' + tutorial)
+                pg.wait_for_function('window.__doc?.editor?.ready === true', timeout=120000)
+                assert pg.evaluate('() => window.__doc?.id') == tutorial, '튜토리얼 내용 문서가 아닌 다른 문서가 열렸다'
+                pg.wait_for_function(FRAME + '?.contentWindow?.rhwpCowork', timeout=30000)
+                pg.evaluate('''async () => {
+                  const w=document.querySelector('.editorhost iframe').contentWindow;
+                  w.rhwpStudio.automation.registerCommand({id:'ext:clipboard-pages',label:'쪽 나눔 시험',
+                    execute(s){w.__clipboardPages=s.wasm;}});
+                  await w.rhwpStudio.automation.execute('ext:clipboard-pages');
+                }''')
+                ranges = pg.evaluate('''() => {
+                  const w=document.querySelector('.editorhost iframe').contentWindow,d=w.__clipboardPages;
+                  const ps=[];
+                  for(let s=0;s<d.getSectionCount();s++)for(let p=0;p<d.getParagraphCount(s);p++){
+                    const n=d.getParagraphLength(s,p);ps.push({ref:`s${s}/p${p}`,n,text:d.getTextRange(s,p,0,n)});
+                  }
+                  return {
+                    start:ps.find(p=>p.text.startsWith('▼')),end:ps.find(p=>p.text.startsWith('▲')),
+                    before:ps.find(p=>p.text.startsWith('쪽 아래 꼬리말에는')),
+                    formats:ps.find(p=>p.text.startsWith('굵게 · 기울임'))};
+                }''')
+                point = pg.evaluate('() => {const f=document.querySelector(".editorhost iframe"),r=f.getBoundingClientRect(),p=f.contentWindow.rhwpCowork.debug.pointFor("s0/p0",0);return{x:p.x+r.left+2,y:p.y+r.top+2};}')
+                pg.mouse.click(point['x'], point['y'])
+                for label, first, last in [('full', None, None),
+                        ('tutorial-range', ranges['start'], ranges['end']),
+                        ('boundary-range', ranges['before'], ranges['formats'])]:
+                    if first:
+                        assert pg.evaluate('([a,b]) => document.querySelector(".editorhost iframe").contentWindow.rhwpCowork.debug.select(a.ref,0,b.n,b.ref)', [first, last])
+                    else:
+                        pg.keyboard.press('Control+a')
+                    clipboard(lambda cb: cb.EmptyClipboard())
+                    pg.keyboard.press('Control+c')
+                    deadline = time.time() + 30
+                    while True:
+                        html, native = read_formats()
+                        if b'hwpEditorBoardContent' in html:
+                            break
+                        assert time.time() < deadline, f'{label}: 클립보드 준비 시간 초과'
+                        time.sleep(0.05)
+                    assert b'hwpEditorBoardContent' in html
+                    assert not native, f'{label}: Hwp Native가 있다'
+                    pasted = tmp / f'tutorial-{label}.hwpx'
+                    hangul('paste-pdf', '', pasted)
+                    result = verify_pdf(pasted.with_suffix('.pdf'))
+                    print(f'튜토리얼 HTML {label}: {result}', flush=True)
                 assert not errors, errors
                 br.close()
         finally:

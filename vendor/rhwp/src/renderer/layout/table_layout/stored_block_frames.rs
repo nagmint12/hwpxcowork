@@ -300,7 +300,7 @@ impl LayoutEngine {
             || child.common.treat_as_char
             || !child.common.flow_with_text
             || child.common.allow_overlap
-            || child.common.vert_align != VertAlign::Top
+            || child.common.layout_vert_align() != VertAlign::Top
             || !crate::renderer::float_placement::is_para_topbottom_float(&child.common)
             || child.caption.is_some()
             || child.common.height == 0

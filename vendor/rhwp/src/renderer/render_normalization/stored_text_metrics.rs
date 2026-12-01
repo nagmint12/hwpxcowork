@@ -8,7 +8,7 @@ use crate::model::{
     table::{Cell, TablePageBreak},
 };
 use crate::renderer::{
-    composer::compute_line_spacing_hwp,
+    composer::line_spacing,
     float_placement::{is_para_topbottom_float, stored_inline_host_has_separate_float_frame},
     px_to_hwpunit,
     style_resolver::{detect_lang_category, ResolvedStyleSet},
@@ -273,7 +273,8 @@ fn managed_cell_line(
     if !style.line_spacing.is_finite() {
         return None;
     }
-    let spacing = compute_line_spacing_hwp(style.line_spacing_type, style.line_spacing, height, dpi);
+    // [hwpx-cowork] 2026-11-28 줄 메트릭 K8: K5m 들머리 `line_spacing::spacing`(= compute_line_spacing_hwp, 결과 그대로).
+    let spacing = line_spacing::spacing(style.line_spacing_type, style.line_spacing, height, dpi);
     // 저장 높이와 전진값이 둘 다 다를 때만 캐시가 낡았다고 판정한다.
     // 1HU는 높이와 간격을 따로 저장할 때 생기는 반올림 오차다.
     let saved_advance = i64::from(line.line_height) + i64::from(line.line_spacing);

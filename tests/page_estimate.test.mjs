@@ -258,9 +258,13 @@ test('마지막 쪽이 거의 차면(0.9 이상) pages.note 에 한/글 넘침 �
   const { service, docId } = setup(t);
   const rid = await request(service, docId);
   // 문단 수를 늘려 가며 마지막 쪽 채움이 0.9 이상인 것과 아래인 것을 하나씩 찾는다(dry_run — 저장하지 않음)
+  // 2026-12-01: 긴 문단만으로는 채움이 한 문단만큼씩(약 0.11) 뛰어 0.9~1.0 구간을 건너뛸 수 있다 — 지금 엔진에서는 0.78 → 0.89 → 다음 쪽 0.02 라
+  // 0.9 이상인 경우가 한 번도 나오지 않아 이 시험이 실패했다(이전 엔진 n52 에서도 같음 — 판정 규칙이 아니라 찾는 걸음의 문제). 짧은 한 줄 문단을 0~4개
+  // 덧붙여 가며 찾는다(8문단 + 1줄 = 0.92). 확인하는 것(0.9 이상일 때만 알림)은 그대로다
   const seen = { high: null, low: null };
-  for (let n = 4; n <= 40 && !(seen.high && seen.low); n += 1) {
-    const dry = await service.agentEdit(docId, { ops: [{ op: 'insert', after: 's0/p0', paragraphs: paras(n) }], rid, dryRun: true }, user, AGENT);
+  const shorts = (k) => Array.from({ length: k }, (_, i) => ({ text: `짧은 줄 ${i + 1}` }));
+  for (let n = 4; n <= 40 && !(seen.high && seen.low); n += 1) for (let k = 0; k <= 4 && !(seen.high && seen.low); k += 1) {
+    const dry = await service.agentEdit(docId, { ops: [{ op: 'insert', after: 's0/p0', paragraphs: [...paras(n), ...shorts(k)] }], rid, dryRun: true }, user, AGENT);
     const p = dry.pages; assert.ok(!p.skipped, p.skipped);
     if (p.last_page_fill >= 0.9) seen.high ??= p; else seen.low ??= p;
   }

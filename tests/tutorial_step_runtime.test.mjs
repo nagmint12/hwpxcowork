@@ -39,7 +39,7 @@ test('개별 문구를 수정하고 안내를 끼워 넣어도 직접 선택은 
   assert.equal(steps[1].text, '수정한 안내');
   assert.equal(steps[1].originalTitle, '1. 고칠 글 고르기');
   assert.equal(steps[1].next, undefined, '버튼 문구는 자동 완료 조건을 없애지 않음');
-  assert.equal(steps[1].action, undefined); env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
+  assert.equal(steps[1].action?.label, '예시 문구 바로 선택하기'); env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
   assert.equal(steps[1].until(), true);
   assert.equal(steps[2].title, '선택 확인');
 });
@@ -62,7 +62,7 @@ test('등록된 custom 동작은 복잡한 기존 행동과 상태를 그대로 
   const env = environment(); const at = { ref: 's0/p1', start: 0, end: 17 };
   env.locate = () => at; env.selHas = text => !!env.s.selection?.text?.includes(text);
   const steps = buildComposedTutorialSteps(course([entry(refs)]), env);
-  assert.equal(steps[1].action, undefined); env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
+  assert.equal(steps[1].action?.label, '예시 문구 바로 선택하기'); env.s.selection = { ...at, text: '일정 부분 기여한 것으로 보인다' }; env.selHas = text => env.s.selection.text.includes(text);
   assert.equal(steps[1].until(), true);
   assert.equal(steps[2].title, 'AI에게 맡기기');
   assert.equal(steps[1].id, 'report/custom/custom-select');

@@ -11,12 +11,86 @@
 - `rhwp-studio/node_modules/` — 빌드 도구(vite, typescript 등). `rhwp-studio/package-lock.json` 그대로 `npm ci` 로 설치.
 
 ### 고치는 법
+
+- 2026-11-26 원격 클립보드·구역 편집: HTML 본문 표의 쪽 분할(CELL, 셀 안 표와 소속 구분), fixed-layout 명시 열 폭,
+  하이퍼링크의 필드 ID/UTF-16 길이·저장 왕복을 엔진에서 바로잡았다. 편집기는 hwpjson 또는 HTML+RTF의 용지를 가져오고,
+  본문 교차 구역 편집을 허용한다. 제품의 Python/OS 클립보드 보조는 제거했다. 실제 한/글 2022 Copy → Chromium Ctrl+V,
+
 - Rust 엔진: `vendor/rhwp/src` 를 직접 고치고 자리마다 `// [hwpx-cowork]` 주석(왜·한글 실측 근거)을 단다. 바뀐 것은 `git -C vendor/rhwp diff`.
 - 빌드: `npm run build:engine`(release, LTO — 수 분) 또는 `npm run build:engine -- --fast`(release-test — 약 2분) → `vendor/rhwp/pkg` → `npm run build:studio` → `studio/dist/`.
   - 필요 도구: rustup(툴체인은 `rust-toolchain.toml` 고정 1.93.1 + wasm32-unknown-unknown), `cargo install wasm-bindgen-cli --version 0.2.127 --locked`(Cargo.lock 의 wasm-bindgen 과 같은 판).
   - `Cargo.toml` 은 스냅샷에 없는 workspace 멤버(tools/·bindings/)와 `vendor/svg2pdf` patch(네이티브 PDF 전용)를 주석으로 뺐다. `Cargo.lock` 은 그에 맞춰 cargo 가 정리했다.
   - 단위 시험(`cargo test`)은 스냅샷에 없는 samples/·tests/ 자료를 `include_bytes!` 로 읽어 컴파일되지 않는다 — 조판 회귀는 `npm run test:layout`(한글 PDF 줄 기준)으로 본다.
 - 편집기 TS 쪽은 `studio/`(cowork 통합 층)도 계속 쓴다: 빌드 설정(`scripts/build-studio.mjs`), 빌드 시점 패치(`studio/build/patches.mjs`, 기준 글이 없으면 빌드 실패), studio 플러그인(`studio/plugin/`). 패치 기준 글만 확인: `node scripts/build-studio.mjs --check`.
+
+### 2026-11-24 개체 차지 상자(옆·위·아래 캡션, 바깥 여백)와 글자처럼 표 줄의 위 간격 (23:41 운영 편집기 반영, 엔진 `e46f187139`, WASM `033edf2a`)
+
+반영: `py -3.11 -B artifacts/engine-merge-20261124/publish-night.py publish`(로컬·공개 주소 파일 92개 대조, `release-night.json`), 되돌리기 `… publish-night.py rollback`(이전 운영 WASM `d8d2219e`·merge-090 `545cf6e3fa`). 확인(릴리스 WASM `033edf2a…`): 한/글 기준 회귀 29,949건 — 같은 재기 도구로 운영 대비 20261104 의 228건이 '같음'으로 바뀌고 나빠진 판정 0, newOrWorse 32·38 그대로 / `npm run test:rhwp091` 7묶음 통과(알려진 차이 1) / `tests/layout_fidelity.test.mjs` 10/10(운영 엔진은 새 시험 둘 실패) / `tests/layout_*` 279/280(남은 1개는 운영에서도 나는 기존 실패) / 편집 차례 403문서 조판 기억 검증 불일치 0 / 반영 뒤 Rust lib 3,877 통과·57 실패·12 제외(실패 57개 이름이 기준 목록과 같음 — 새 실패 0). 검증 자료 `artifacts/engine-merge-20261124/check5/`.
+
+한/글 2022 에서 개체가 차지하는 상자 = 안쪽 크기 + 바깥 여백 네 변 + 캡션(옆 캡션은 폭에, 위·아래 캡션은 높이에)이고, 정렬은 이 상자로 하며 개체는 상자에서 바깥 여백(왼 캡션이면 캡션 폭 + 간격도)만큼 들어가 그린다. 문단 첫 줄은 쪽·단 맨 위에서도 문단 위 간격 아래에 놓인다.
+
+- 옆 캡션(시험지 `tests/fixtures/layout/probe_objects_captalign*`): 가운데 정렬 문단의 글자처럼 그림·표, 단 기준 가운데·오른쪽 자리차지 그림·표가 캡션 폭 + 간격(8503 + 850)을 넣은 상자로 정렬된다(오른 캡션 그림 x 201·표 194px, 왼 캡션 326·319px). 왼 캡션이면 개체는 캡션 뒤(양쪽 정렬 줄 시작 + 8503 + 850 = 238px). 글자처럼 표·그림의 줄 나눔 폭, 그리기 자리, 저장 줄 펜 모두 같은 폭(`composer::tac_caption_extra_width_hu`)을 쓴다. 글자처럼 도형·묶음은 구성(`inline_shape_width_hu`)이 이미 넣고 있어 그리기에서 다시 더하지 않는다(rhwp 0.9.1 비교 묶음 `tac-side-caption-isolated`: 묶음 x 83·캡션 484px).
+- 위·아래 캡션과 바깥 여백(시험지 `probe_objects_capvalign*`, 새로 잼): 쪽 기준 세로 가운데 표는 아래 캡션 532px·위 캡션 556px, 쪽 아래 + 위 캡션 표의 아래끝 = 본문 아래끝 1009px(종전 엔진: 캡션을 빼고 정렬해 가운데는 12px 아래, 아래 정렬은 본문 밖 1033px). 단 기준 가운데 자리차지 표 + 바깥 왼 1700·오른 850 + 옆 캡션은 200px(종전 194.5 — 여백을 상자에서 뺐다). 그림은 같은 규칙을 이미 따르고 있었다.
+- 위 간격: 저장 줄 없는 'TAC 표 줄 + 글 줄' 문단의 계산 개체 줄은 쪽·단 맨 위에서도 위 간격 아래에서 시작하고(종전 가드 제거), 한/글이 저장한 같은 꼴 문단이 다음 쪽·단 첫머리로 넘어가 첫 줄 vpos 가 위 간격과 같으면 그 간격을 둔다(`float_placement::stored_opening_object_line_top_spacing` — 조판·그리기가 같은 기록을 쓴다). 한/글 기준 회귀 20261104 W 'straddle'·'textPrev'(위 간격 830): 표 줄 vertpos 830, 글 줄 31710, 다음 문단 33690.
+- 시험 도구 고침: `scripts/layout-regression.mjs` 의 앵커 줄 재기에서 투명 래퍼(1×1 표)의 안쪽 표는 래퍼 Cell 상자 위끝으로 잰다. 종전에는 안쪽 표 위끝을 줄 위끝으로 읽어, 엔진 래퍼 위끝(23763)이 한/글 첫 줄(23760)과 같은데도 `anchor-y +280~283` 으로 셌다(운영 엔진에도 132건, Neon 반영 뒤 240건). 판정 기준·허용치는 그대로다.
+
+### 2026-11-24 같은 본문 문단에 붙은 표·그림의 겹침과 다음 글줄
+
+한 단의 빈 본문 줄에서 뒤 개체의 본문 제한이 켜져 있고 양쪽 모두 겹침을 불허하면, 앞 개체의 실제 외곽 아래까지 내린다. 표는 칸 격자의 폭을 사용하고, 위치는 문서 제어 순서로 결정한다. 겹친 그림을 표시하는 순서는 `zOrder`를 사용한다.
+
+한/글 2022 12.0.0.3146과 로컬 검증 WASM `8bde12be`를 비교했다. 42문서의 다음 글줄 위치는 수정 전 23개, 수정 후 42개가 재저장 좌표와 맞았다. 개체 간 위끝 차이를 96dpi 색 경계와 대조하면 39개가 같고 3개는 1~2px 차이다. 쪽 경계, 다단, 캡션 있는 개체는 이 수정 범위 밖이다. 회귀 입력은 `tests/fixtures/layout/sibling-objects-20261124/`에 있다.
+
+### 2026-11-24 저장 줄이 없는 HWPX의 본문·표 흐름 (21:19 운영 편집기 반영, WASM `d8d2219e`)
+
+단독 검증 빌드 `3c5562fe`의 변경 전체가 커밋 `f68a983b46`에 들어갔다. 운영 빌드 `431423e971`은 이 커밋과 쪽 끝에서 마지막 줄이 들어가는지 판단하는 수정을 함께 담았다. 한/글 회귀 29,949건의 결과가 단독 후보와 같았다. 로컬·공개 주소의 편집기와 엔진 패키지에서 받은 WASM의 SHA-256이 운영 배포 기록과 일치했다. [운영 배포 기록](../artifacts/engine-merge-20261124/release-astra.json) · [운영 빌드 검증](../artifacts/engine-merge-20261124/V2/summary.json)
+
+글이 있는 문단에 붙은 긴 표는 현재 쪽에 들어가는 행부터 배치한다. 같은 빈 문단에 붙은 여러 표는 가로 범위가 겹칠 때만 아래로 쌓는다. 공백 줄이나 뒤 본문은 실제 줄 높이가 표 위 틈에 들어가면 거기서 시작한다. 표가 나뉘어도 마지막 글줄의 문단 아래 간격은 한 번만 적용한다.
+
+비교 기준은 한/글 2022(12.0.0.3146)의 실제 물리 쪽 번호, 다시 저장한 HWPX의 본문 첫 줄 위치, 96dpi 쪽 그림에서 잰 표 경계다. 엔진 쪽에서는 같은 원본을 편집용으로 열어 각 쪽의 렌더 트리를 읽었다. 합성 문서와 한/글 기준값은 `tests/fixtures/layout/body-table-flow-20261124/`에 있다.
+
+- 줄 정보가 없는 실문서는 직전 운영 WASM `8eb94b4b`에서 128쪽, 후보 `3c5562fe`에서 한/글과 같은 127쪽이다. 글이 있어 첫 줄을 대조한 본문 513개 문단 중 쪽이 맞은 문단은 238개에서 506개로, 같은 쪽이면서 첫 줄의 세로 위치도 113 HWPUNIT(약 1.5px) 이내인 문단은 141개에서 413개로 늘었다. 기존에 두 조건을 만족한 문단은 모두 계속 맞았고, 후보는 513개 문단을 모두 그렸다.
+- 페이지 경계에 걸친 긴 표 6개에서 마지막 열의 행 조각 70개를 추적했다. 같은 쪽에서 확인한 행 조각은 44개에서 70개로 늘었다. 후보의 51개는 위·아래 경계도 각각 1.5px 이내였다. 빈 첫 문단도 행의 첫 줄로 세고 셀 안 여백까지 들어가는 경우에 앞쪽 조각의 공간을 예약했다. 다음 쪽에서는 이미 배치한 줄과 높이를 차감한다.
+- 한 쪽에 들어간 표 뒤에 글이 이어지면 마지막 글줄의 문단 아래 간격을 다음 본문의 쪽 계산에 반영한다. 실문서의 여섯 줄 문단이 이전에는 두 쪽에 5줄과 1줄로 나뉘었고, 후보에서는 한/글과 같이 4줄과 2줄로 나뉘었다. 표의 마지막 행이 앞쪽 조각에서 끝날 때 뒤 글줄이 누락되던 별도 경계도 수정했다. 단·문단 기준 가로 배치 44개에서 뒤 글이 한 번씩 나온 사례는 38개에서 44개로 늘었다. 그중 39개는 한/글과 같은 쪽이었다.
+- 실문서에 남은 차이는 첫 줄의 쪽이 다른 7개 문단과, 쪽은 같지만 세로 위치가 허용 범위 밖인 93개 문단이다. 셀 안의 긴 문단에 ‘문단 보호’를 지정한 별도 경계 시험에서는 10개 중 6개에서 표 경계나 뒤 본문 위치가 한/글과 달랐다. 이 차이는 이전 운영 엔진에서도 재현됐다.
+- 같은 실문서를 한/글에서 다시 저장해 줄 정보가 들어간 사본도 비교했다. 두 엔진 모두 127쪽이고, 712개 본문 문단의 그려진 줄·개체 좌표가 전부 같았다. 원본과 재저장 사본의 비교 결과는 `artifacts/body-table-flow-20261124/`에 있다.
+- 후보 WASM과 로컬 편집기 빌드의 SHA-256은 `3c5562fe0e7c910a78c10ceb658e7a1d96472aaa7c59bc22f24d0f3d31aa3998`이다. 본문·표 집중 시험은 운영 엔진 72/122에서 후보 122/122로 바뀌었다. 조판·편집 비교 묶음 7개가 통과했다. 관련 Node 시험은 267/268개 통과했고, 남은 1개는 운영 엔진에서도 같은 이유로 실패하는 저장 조판 시험이다.
+- 기존 한/글 기준 회귀 29,949건은 운영 엔진과 후보에서 판정과 차이 항목이 모두 같았다. 원시 관측값이 달라진 36건의 최대 변화는 상자 좌표 0.3px, 다음 문단 위치 15 HWPUNIT(0.2px)였다. 기준과 허용 범위는 기존 값을 사용했다.
+- Rust 라이브러리 전체 시험은 3,877개 통과, 57개 실패, 12개 제외였다. 실패한 시험 57개의 이름은 직전 운영 엔진의 기록과 일치했다. 단독 후보의 측정 방법·빌드 해시·남은 차이는 `artifacts/body-table-flow-20261124/verification.json`에, 검증한 엔진 변경은 같은 폴더의 `c9/source.patch`에 남겼다.
+
+### 2026-11-24 글상자 안 복사·붙여넣기·클릭 자리와 늘린 글상자 줄 높이(운영 웹 편집기 16:26 반영, 엔진 `0ec9845767`, WASM `8eb94b4b`)
+
+사용자 문서(`mwu5yimae6429e` — 한글 2018 저장 xmlVersion 1.2, 줄 정보를 지운 사본)와 그 문서를 한/글 2022 가 그대로 다시 저장한 `mwu6clou7c9b45` 의 1쪽 제목 글상자.
+- **저장 꼴 비교**: 1.2 는 문단 모양의 여백·줄 간격을 `hp:switch` 없이 직접 적고 줄 정보(linesegarray)가 없다. 한/글 2022 재저장본은 제목 줄을 높이 2200·간격 660(130%)으로 적는다. 엔진이 읽은 문단 모양은 두 파일이 712문단 모두 같았다(1.2 읽기 문제 아님). 글자 모양은 번호만 다시 매겨지고 그림자 꺼짐 값(0,0 ↔ 10,10)만 다르다.
+- **줄 간격 원인**: 늘린 글상자(15541×7024 → 39960×16426, 2.57×·2.34×) 안 글자를 2/늘림 배로 줄여 줄을 짜는 규칙(#874/#930, shortcut.hwp 쪽 번호 근거)이 저장 줄 없는 문단의 줄 높이만 바꿨다(글자는 22pt 그대로 그림 — 줄 사이 29.7px, 한/글 38.1px). 한/글 2022(12.0.0.3146) 재저장 줄로 잰 세 경우(사용자 문서·합성 문서의 글만/자동 번호 글상자·shortcut.hwp 쪽 번호 글상자 25400)가 모두 원래 크기라 규칙을 걷었다(`renderer/layout/shape_layout.rs`). 이 규칙은 우리 엔진에서 그려지는 글자 크기를 바꾸지 않았다(shortcut '1' 338.67px 그대로).
+- **복사 원인**: ① 편집기는 한 단계 경로(표 칸·글상자) 선택을 `copySelectionInCell`·`exportSelectionInCellHtml` 로 복사하는데 엔진이 글상자를 '표가 아님'으로 거절해 클립보드가 비었다 → 표가 아니면 경로 함수로 넘김(`document_core/commands/clipboard.rs`). ② 글상자 안 글자 밖(가운데 정렬 줄 옆·줄 사이)을 누르면 늘 글상자 첫 자리라 드래그가 빈 선택이 됐다 → 그 글상자의 가장 가까운 줄·자리(`document_core/queries/cursor_rect.rs`, 표 칸 클릭과 같은 규칙). ③ 붙여넣기: 한/글이 문단 끝에 남기는 다른 모양의 빈 run(`<hp:run charPrIDRef="52"/>`)이 붙인 글 전체를 덮어 22pt 제목이 17pt 로 붙었다(`apply_clipboard_char_shapes_to_para` 의 `unwrap_or(0)` → 글 끝) — 같은 문서·다른 문서 조각·한/글 문서모델 읽기 모두 이 함수를 지난다. 1.2 판과는 관계없다(한/글 2022 재저장본도 같았다).
+- **기준·시험**: 합성 문서 `tests/helpers/scaled-textbox-doc.mjs`(늘린 글상자·늘리지 않은 글상자·자동 번호 글상자, 저장 줄 없음, 문단 끝 빈 run) → 한/글 기준 `tests/fixtures/layout/scaled-textbox-20261124/hangul.json`(다시 재기 `node artifacts/lineinfo-copy-20261124/tools/measure-scaled-textbox.mjs`), 시험 `tests/textbox_copy_scaled.test.mjs` 5개(이전 운영 엔진 4개 실패 — 줄 높이·'표가 아님'·클릭 자리, 후보 5/5). 사용자 문서 사본(`artifacts/lineinfo-copy-20261124/` — 공개 금지)의 1·2쪽 줄이 한/글 재저장본과 ±1px 같아졌다. 나머지 쪽은 줄 정보 없는 본문 조판 차이가 남는다(128쪽 대 한/글 127쪽, 이전 운영 엔진 기준 47쪽만 같음 — 이 작업 밖).
+- 16:26에 파일 18개를 반영하고 `merge-090`을 `0ec9845767`까지 옮겼다. 검증 뒤 반영된 테마 설정을 보존하려고 `office-tabs/build-studio-embed.mjs`로 기준·후보의 `cowork-embed.html`을 각각 재생성했다. 기준은 당시 운영 파일과 바이트가 같았고, 후보는 그 파일에서 모듈 주소 한 줄만 바뀌었다.
+- 로컬과 공개 HTTPS에서 주소별 68개의 SHA-256이 배포 기록과 일치했다. 공개 편집기가 참조하는 WASM을 내려받아 Node에서 글상자 시험 5개를 모두 통과했다. 서버 프로세스에 이미 올라간 WASM은 다음 재시작 때 전환된다. 검증 기록은 `artifacts/lineinfo-copy-20261124/V/summary.json`, 배포 기록은 같은 폴더의 상위에 있는 `release.json`이다. 백업은 `backups/textbox_copy_deploy_2026-11-24_162635/`이며 되돌리기 명령은 `py -3.11 -B artifacts/lineinfo-copy-20261124/publish.py rollback`이다.
+
+### 2026-11-24 바탕·굴림 등 내장 비트맵(EBLC) 글꼴 배율별 모양 불일치 해결(엔진 커밋 `0d9991ac28`, 운영 반영 11-24 12:53 — WASM `3e863550`)
+
+문서(`mwu30tgd600152` 9쪽 등)를 140%와 150%로 볼 때 `바탕` 글꼴의 모양 자체가 달라지던 현상.
+- **원인**: Windows `batang.ttc`(바탕·바탕체·궁서·궁서체)·`gulim.ttc`(굴림·굴림체·돋움·돋움체)·`NGULIM.TTF`(새굴림) 등은 SFNT `EBLC`/`EBDT`에 11~25 ppem 1-bit 비트맵을 내장하고 `gasp={10:2, 25:1, 65535:3}`(11~25 ppem은 `GRIDFIT` 전용·안티앨리어싱 없음)을 선언한다. Chromium Canvas2D(Skia + DirectWrite)는 축 정렬 CTM(`|m21| < 1/2048`)에서 물리 크기 약 26.0px 이하를 내장 1-bit 비트맵(또는 리샘플링)으로, 26.5px 이상을 TrueType 벡터 외곽선으로 전환한다. 이로 인해 11pt 바탕 본문이 DPR 1.25의 140%(25.67px)↔150%(27.50px)에서, 9pt 각주가 DPR 1.50의 140%(25.20px)↔150%(27.00px)에서 모양이 급변했고, DPR 1.0의 100%~150%(14.67~22.00px)는 전부 1-bit 도트 비트맵으로 그려졌다. 한/글 2022(12.0.0.3146) 실측: 96~144 DPI에서는 GDI 역시 1-bit 비트맵을 쓰나, 192 DPI(200% 배율 화면)에서는 100%부터 29.33px 이상이라 전 배율에서 ClearType 벡터 외곽선으로 균일했다.
+- **수정**:
+  - `src/renderer/canvas_embedded_bitmap.rs`(신규) · `src/renderer/web_canvas.rs`: Windows 레거시 EBLC CJK 패밀리(바탕·바탕체·궁서·궁서체·굴림·굴림체·돋움·돋움체·새굴림·MS Mincho/Gothic·SimSun·MingLiU)가 축 정렬 CTM이고 유효 물리 크기가 `max_ppem + 2.0` 이하일 때만 글자 원점 `(0, 0)`에서 장치 공간 수평 전단 `|m21| = 0.0008`(`TARGET_DEVICE_SHEAR / dev_scale_x`, DirectWrite 임계치 `1/2048 ≈ 0.000488` 초과, 27px 기준 꼭대기 이동 ~0.022 물리 px·기준선 이동 0px)을 기존 scale transform에 합쳐 DirectWrite가 `NATURAL_SYMMETRIC` 벡터 외곽선을 일관 사용하게 했다. 비대상 글꼴(`휴먼명조`·`맑은 고딕`·`함초롬바탕`·`한컴바탕`·`HY*`·`KoPub*` 등)은 `get_transform()` 호출 없이 즉시 건너뛴다. `paint_override`/`measured_glyph_supplier`/`old_hangul_font` 적용 뒤의 실제 패밀리를 판별한다.
+  - `rhwp-studio/src/view/canvaskit/glyph-run-fonts.ts`: CanvasKit 경로도 `font.setEmbeddedBitmaps?.(false)` 로 일관 처리.
+- **검증**: Rust 단위 시험 `renderer::canvas_embedded_bitmap` 3/3, `rhwp-studio` 글꼴 단위 시험 19/19, 조판 회귀(`test:layout` 48/48, `test:layout:pagesplit` 2/2 새 차이 0, `layout_float_host` 16/16), 임시 서버 + Playwright Chromium 9쪽 DPR 1.0/1.25/1.5/2.0 × 100%~150% 전 배율에서 비트맵↔외곽선 단차 해소 및 대조 글꼴(`HY견명조`) 무영향 확인. 되돌리기 백업 `backups/eblc_batang_deploy_2026-11-24_125314/`.
+
+### 2026-11-24 저장 줄 없는 공백뿐 문단의 표 — 제목 띠 가로 자리·위아래 표 쌓기(엔진 커밋 `dd2255cf3d`·`da498cdd9a`, 편집기 `3e37c753b9`, 운영 반영 11-24 12:04 — WASM `a997dfda`)
+
+사용자 문서(한컴 12.90 리눅스판이 저장한 HWPX — 처음부터 `linesegarray` 없음) 3·5쪽 제목 띠가 한/글보다 10.5px 오른쪽, 7쪽 위아래 표 셋이 5.3px 아래·표 사이 간격 0·뒤 문단 6.9px 위였다.
+- **제목 띠**: 글자처럼 취급 표 뒤에 공백만 있는 문단에 엔진이 `viewtext_first_rowbreak_table_left_inset`(#7365 메인터너 보정 — '안쪽 여백 + 바깥 왼 여백' 만큼 오른쪽)을 걸었다. 한/글 2022(12.0.0.3146)는 공백 1·2칸, 안쪽 여백 141/510/1000 모두 '본문 왼쪽 + 바깥 왼 여백'. 규칙의 근거 문서 `samples/task1768/distribution_doc.hwpx` 에는 지금 이 조건에 드는 문단이 없다 → 규칙을 지웠다(한/글 기준 회귀에서 글자처럼 래퍼 표 48건이 고쳐졌다).
+- **공백뿐 host 의 문단 기준 위아래 표**: 저장 줄이 없고 글이 공백뿐인 문단은, 그 줄이 첫 표의 세로 오프셋 안(표 위 틈)에 **들어가지 않을 때** '글 있는 host' 로 본다(`float_placement::para_float_host_has_text` — 조판·그리기의 자리차지 표 결정 자리에서 `para_has_non_whitespace_text` 대신). 한/글 2022 실측: 그런 host 는 표 1~3개·공백 자리(표 앞·뒤)와 관계없이 글 있는 host 와 같은 자리(첫 표 = 문단 위 + 오프셋 + 바깥 위 여백, 뒤 표 = 앞 표 바깥 상자 아래 + 바깥 위 여백, host 줄은 마지막 표 아래). 줄이 틈에 들어가는 경우(오프셋 2000·3000)는 종전 경로가 한/글 기준 회귀(anchor=space·offset-positive)와 맞아서 그대로 둔다 — 처음 후보(`dd2255cf3d`)는 그 경우까지 넓혀 회귀 78건(뒤 문단 +1980HU)이 났고 `da498cdd9a` 에서 좁혔다. 저장 줄이 있는 문단은 종전대로(#5871·#7687).
+- 시험: `tests/layout_float_host.test.mjs`(합성 문서 `tests/helpers/float-host-doc.mjs`, 한/글 기준 `tests/fixtures/layout/float-host-20261124/hangul.json` — 다시 재기 `node artifacts/layout-banner-20261124/tools/measure-float-host.mjs`). 운영 엔진 9 통과·7 실패, 후보 16 통과·todo 2. 한/글 기준 회귀 newOrWorse 그대로(32·38, 같은 집합), fixed 817→829·2860→2932.
+- **남은 차이(todo, 운영 엔진도 같음)**: ① 공백뿐 host 의 줄이 표 위 틈에 들어가고 뒤 문단도 틈에 들어갈 수 있을 때(오프셋 3000) 엔진은 뒤 문단을 표 아래로 보낸다. ② 빈 host 에 표 둘(오프셋 524)이면 host 줄 전진이 빠져 뒤 문단이 한 줄 위 — 빈 host 다중 표의 다른 형상 근거가 모자라 이번에는 고치지 않았다.
+- 이후 같은 날 본문·표 흐름 후보 `3c5562fe`에서 두 사례를 모두 수정했다. `layout_float_host.test.mjs`의 18개 시험이 모두 일반 시험으로 통과했다. 위의 16개 통과·2개 보류는 12:04 배포 때의 기록이다.
+- 편집기 눈금자: 가로는 본문 왼쪽 끝, 세로는 본문 위 끝(위 여백 + 머리말 아래 — 렌더러 머리말 영역의 아래 끝)이 0, 여백 쪽은 0 에서 멀어질수록 커진다(`rhwp-studio/src/view/ruler-scale.ts rulerTicks`, 단위 시험 `rhwp-studio/tests/ruler-scale.test.ts`). 여백 핀 자리는 종전대로.
+
+### 2026-11-23 HWPX 본문 줄 정보 복원과 빈 문단의 쪽 나눔
+
+- 한/글 2022는 복원한 줄이 뒤의 저장 원점과 정확히 이어지면 다음 쪽 경계를 유지한다. 실제 삽입이나 줄 점유 증가로 원점이 어긋나면 후속 흐름을 다시 계산한다.
+- 본문 글줄에서 높이와 글 높이가 갈리면 글 높이와 저장 간격으로 전진한다. 큰 글 높이·기준선·간격이 실제로 들어 있는 줄은 저장에도 보존한다. 단독 글자 취급 표의 줄 높이는 본체와 바깥 여백에서 다시 계산한다.
+- 2쪽 마지막 빈 줄과 3쪽 제목 이동의 원인, 한/글 쪽 그림·재저장 HWPX 실측, 구역 첫 줄의 가로 폭 대조를 보고서에 기록했다. [실측 보고서](../reports/line-information-hancom-2026-11-23.html)
 
 ### 2026-10-27 엔진 개선(조판 충실도 — 저장 LINE_SEG 없는 생성계 HWPX)
 `testdata/데이터 분석계획서_재수강분석.hwpx` 가 한글에서는 2쪽(표가 1쪽을 채우고 서명란이 2쪽), rhwp 에서는 표가 한 쪽에 눌리고 칸 글이 겹치던 문제.
@@ -165,7 +239,7 @@ rhwp 의 글자 지우기(`Paragraph::delete_text_at`)는 컨트롤을 건드리
       건드리지 않는다(`starts_at_stored_page_top` — 구역 첫 문단 처음에서 가른 경우 등).
       결과(편집기 화면 = 한/글): 매크로테스트용 처음·끝·가운데·셋·두 번·마지막 끝·구역 첫 문단·단 나누기·넣고 지우기 12경우 쪽 수와 문단별 쪽이 같다,
       표본 보고서 넣기·지우기 11경우 쪽 수가 같고 4경우는 문단별 쪽(479문단)까지 같다. 실시간 저장 뒤 다른 창이 여는 서버 작업본(서버는 나누기 문단의
-      줄 캐시만 지움)도 같다. **남은 차이**: 합성 줄만인 문단은 저장기가 줄 캐시를 내지 않으므로(#5847) 편집기 내보내기를 그대로 다시 열면(승인 방식의
+      줄 캐시만 지움)도 같다. **남은 차이**: 합성 줄만인 문단은 저장기가 줄 캐시를 내지 않으므로 편집기 내보내기를 그대로 다시 열면(승인 방식의
       내 수정본 다시 열기) 앞쪽 저장 문단의 쪽 끝 판정이 달라질 수 있다(매크로테스트용: 쪽 끝 글자처럼 그림 하나가 앞 쪽에 남아 7 → 6쪽).
     시험 `tests/page_break.test.mjs`(엔진 규칙·쪽 수 = 한/글 실측, 서버 작업본 다시 열기 = 보낸 편집기).
 
@@ -233,7 +307,7 @@ rhwp 의 글자 지우기(`Paragraph::delete_text_at`)는 컨트롤을 건드리
 43. **행 단위(CELL) 표 + 글 host**(표가 문단 첫머리, 저장 줄 없음 — `synthetic_rowbreak_host_text_after_px`): 표를 다 놓은 뒤 아래 바깥 여백을 두고
     host 줄을 줄마다 쪽 끝을 보며 놓는다(`emit_synthetic_host_lines_after_table`, 통째 표·끝 조각·typeset 표 뒤 글 세 경로, host 는 '이미 그림'
     표시로 그리기 쪽 대체 그리기를 막는다). 종전에는 쪽 나눔이 끝 조각 뒤 글줄을 세지 않아(그리기만 함) 뒤 흐름이 50px 어긋나 쪽 끝 밖에 그렸다.
-    조각마다 아래 바깥 여백까지 쪽 안에 두고(`partial_rowbreak_fragment_spacing_px` 반복 여백), 쪽 맨 위 통째 표의 2px 드리프트 허용(#1831)을 끄며,
+    조각마다 아래 바깥 여백까지 쪽 안에 두고(`partial_rowbreak_fragment_spacing_px` 반복 여백), 쪽 맨 위 통째 표의 2px 드리프트 허용을 끄며,
     통째 표는 끝이 본문 끝보다 1pt(100HU) 넘게 위여야 담는다(`synthetic_rowbreak_row_guard_px`). 한/글 실측(조판 시험 73사례, 2026-10-29):
     마지막 행 끝이 본문 끝 X HU 앞일 때 여백 57 → X≤156 다음 쪽·X≥160 이 쪽 / 여백 0 → X≤100·X≥130, 앵커 글자 크기·칸 줄간격·세로 병합과 무관.
 44. **글 없는 host 표 뒤 아래 여백** — 저장 줄 없는 host 의 자리차지 행 단위 표는 통째·끝 조각 모두 표 뒤에 아래 바깥 여백(한/글 +57)
@@ -379,7 +453,7 @@ rhwp 의 글자 지우기(`Paragraph::delete_text_at`)는 컨트롤을 건드리
     - 본문 각주 예약 높이를 그리는 값(`estimate_footnote_area_height_with_metrics`)으로 잰다. 저장 줄 높이 합만 쓰면 줄 사이 간격이 빠져
       여러 줄 각주의 실제 영역이 예약보다 커지고 본문 끝 줄과 겹쳤다(`typeset/notes/footnotes/body.rs`; rhwp 단위 시험
       `footnote_area_reserve_uses_section_shape_metrics` 의 기대값도 이 값으로).
-    - HWPX 는 빈 꼬리말 밴드 회수(#2559)와 각주 안전 여백(40px)을 쓰지 않는다 — 둘이 서로를 상쇄하던 보정이고, 그리기는 각주 영역을 본문
+    - HWPX 는 빈 꼬리말 밴드 회수와 각주 안전 여백(40px)을 쓰지 않는다 — 둘이 서로를 상쇄하던 보정이고, 그리기는 각주 영역을 본문
       바닥에서 위로 잡으므로 본문이 각주 영역 안으로 들어갔다. 한/글 2022 는 각주 끝 줄이 본문 바닥에 닿고 본문 줄은 그 위에 들어갈 때만
       둔다(`typeset/state/notes.rs`, `typeset/section.rs`; HWP5·HWP3 는 종전).
     - 표시 줄을 놓는 때에 각주 자리를 잡는다: 표시 줄 아래 들어가는 만큼(되도록 통째, 아니면 앞 몇 줄) 각주를 두고 표시 문단 뒤 줄은 그 위에
@@ -512,9 +586,9 @@ Android15의 실제 오프라인 WebView에서5쪽 로딩·native60개 로딩·�
 기존 한/글 차이5,927개와 미지원61개 등 한계는 그대로다. 최종 배포/공개 다운로드 근거는
 `artifacts/hft-native-20261106/release-check/deploy/completion.json`이다. 아래 미배포·보류 문장은 그때의 이력이다.
 
-`fontdata/구조해독/hft-native-decoder`를 사용해 설치된 한/글 2022 HFT 중 326개에서 Unicode 전진폭 항목
+HFT 변환 도구로 설치된 한/글 2022 HFT 중 326개에서 Unicode 전진폭 항목
 388,461개와 기준선 좌표의 원곡선을 추출했다. `assets/fonts/hft/*.otf`는 3차 곡선을 그대로 보존한 OpenType CFF이며,
-`renderer/native_hft_data.json`과 같은 폭을 쓴다. 빌드·실행에서 HFT 원본/Code 표/Python/DLL은 사용하지 않는다.
+`renderer/native_hft_data.json`과 같은 폭을 쓴다.
 선택은 명시적 HFT 슬롯·실제 glyph coverage·변형 프로그램으로 결정한다. 미지원 음절은 기존 SFNT 대체를 유지하고,
 HY중고딕 TTF에 없는 기호는 사용자 지정 `fontdata/hft-font-policy.json`에 따라 추출 SPJGT를 선택한다.
 문서에 저장되는 원래 글꼴 선언은 바꾸지 않는다.
@@ -663,3 +737,9 @@ SamsungOneUI 등)의 굵기를 한 가족으로 묶었다 — KoPubWorld 돋움�
 - 공개 WASM의 rhwp 0.9.1 비교시험 7묶음에서 310개가 통과했다. 기존 차이 #8971 한 건이 남았고 실패와 미검증은 각각 0건이었다. [7묶음 결과](../artifacts/layout-mwonrmype829b3-20261120/release/rhwp091-verification-6e5d71b8419a/summary.json)
 - 18:08 KST 같은 커밋을 전용 캐시로 빌드한 `1389174865d03d71…`를 운영에 반영했다. 이전 WASM과의 512바이트 차이는 JPEG 소스 경로, 경로 길이, 정렬과 주소 이동에서 나왔다. 14,976사례·29,949개 관측과 판정은 이전 두 공개판과 각각 같았다. 공개 HTTPS 10건의 파일 무결성을 확인했다. [전용 빌드 배포 기록](../artifacts/layout-mwonrmype829b3-20261120/reproducible/deployment.json) · [회귀시험](../artifacts/layout-mwonrmype829b3-20261120/reproducible/regression-suite-1389174865d0/summary.json) · [바이너리 비교](../artifacts/layout-mwonrmype829b3-20261120/reproducible/wasm-data-address-proof.json)
 - 18:11에 받은 공개 작업본에는 1쪽 바깥 표의 본문 배치·안 여백과 일부 셀 내용 등이 바뀌어 있었다. 배포된 JS·WASM과 이 작업본으로 세 쪽을 다시 계산하고, 같은 입력을 한/글 2022에서 열어 96dpi 테두리·부모 클립을 비교했다. 세 쪽 15개 표 모두 1.5px 기준 이내였다. [두 작업본의 변경점](../artifacts/layout-mwonrmype829b3-20261120/reproducible/public-verification-20261120091155745/zip-and-section-diff.json) · [현재 작업본 한/글 대조](../artifacts/layout-mwonrmype829b3-20261120/reproducible/public-verification-20261120091155745/live-hancom-comparison.json)
+
+#### 2026-11-23 한 칸에 놓인 표의 쪽 영역 제한과 캡션
+
+- 운영 작업본 30판의 두 번째와 세 번째 표는 병합 칸 하나에 일반 표 두 개가 있었다. 한/글 2022 12.0.0.3146의 `CreatePageImage`에서 쪽 영역 제한을 켠 표는 칸 안에 놓였고, 제한을 해제한 표는 바깥 본문 문단에 앵커를 두었다. 제한된 표 아래의 빈 줄은 칸 높이에 포함됐다. 제한 전환, 오프셋, 컨트롤 순서, 저장 줄 유무를 바꾼 사본으로 대조했다. [실제 문서 쪽 그림](../artifacts/table-2-3-oracle-20261123/hancom-reference/page-1.png) · [표별 표시색 쪽 그림](../artifacts/table-2-3-oracle-20261123/variants/marked-both-com/page-1.png)
+- `318f558037`의 `reflow_block_cell_flow`가 칸 안의 점유와 본문 기준 원점을 만들고, 행 높이 측정과 표 배치가 같은 결과를 사용한다. 표 위아래 캡션을 칸의 세로 정렬에 포함했다. 캡션 표 앞의 단일 단 정의를 뺀 사본은 한/글 쪽 그림이 픽셀 단위로 같았다. HWPX 빈 문단에서는 같은 위치에 겹친 0길이 run 중 문단 끝의 글자 모양을 적용한다.
+- 운영 릴리스 `d2f20f82127f72621e23826faee7a9bdea258cd71bd7468eb1b5129f8f9ef643`에서 원본과 한/글 재저장본의 표 경계 45개를 각각 비교했다. 최대 편차는 96dpi 기준 0.5px였다. 조판·붙여넣기·저장 시험 97개가 통과했고, 관련 조판 384사례의 768개 관측에는 운영 이전판 대비 새 차이와 악화가 없었다. 공개 웹에서 받은 WASM으로 30판을 다시 계산한 결과도 0.5px 이내였다. 같은 입력에서 바깥 표를 글자처럼 취급으로 전환한 대조본에는 세로 배치 차이가 남아 있다. [쪽 그림 대조](../artifacts/table-2-3-oracle-20261123/comparison-release-resaved-com.json) · [조판 회귀](../artifacts/table-2-3-oracle-20261123/frame-audit/versus-production.json) · [공개 검증](../artifacts/table-2-3-oracle-20261123/comparison-public-com.json) · [배포 기록](../artifacts/table-2-3-oracle-20261123/deployed.json)

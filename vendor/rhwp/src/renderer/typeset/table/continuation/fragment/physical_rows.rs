@@ -198,8 +198,24 @@ impl TypesetEngine {
             })
             .fold(f64::NEG_INFINITY, f64::max);
         // 앞 행 상자를 아는 걸침 칸이 하나도 없으면 몫을 정할 수 없다 — 종전처럼 쪽 끝까지 준다.
+        // [hwpx-cowork] 2026-11-27 R8T11: 단 이 행 너머로 이어지는 걸침 칸이 없고 나뉜 행의 한 행 칸 선언이 내용보다 작으면
+        // (H = 내용) 이 조각의 몫은 컷까지의 내용이다 — 쪼갠 행 몫 규칙(R8C-10 시험지, 선언 < 내용 → 첫 몫 = 첫 쪽에 든
+        // 줄까지). 한/글 2022 재저장본 merge lo 문단 앞 간격 500·1000: 첫 몫 25162·25162·27162HU, 엔진 쪽 끝까지 27255·25275·27255.
         if span_share == f64::NEG_INFINITY {
-            return Some(band);
+            let declared_short = table
+                .cells
+                .iter()
+                .any(|cell| usize::from(cell.row) == row && cell.row_span == 1)
+                && !layout.row_single_cells_declared_cover_content(
+                    table,
+                    row,
+                    source.measured_table.row_heights.get(row).copied().unwrap_or(0.0),
+                );
+            if !declared_short {
+                return Some(band);
+            }
+            let slack = current.max(declared_row).max(current + row_slack) - current;
+            return (slack > 0.5).then(|| band.min(slack));
         }
         let row_box = current
             .max(declared_row)

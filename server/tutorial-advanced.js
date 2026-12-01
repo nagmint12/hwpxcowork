@@ -136,6 +136,20 @@ function resolveCall(doc, figures, call, attachments = []) {
 /** 작업(S1~S5·R1·X1·K1)이나 예전 단계(A1~C5)의 예시 답변 { summary, instructionSummary, calls } — 작업은 presets 단계를 이어 붙이고
  *  preCalls(첨부·스킬 읽기)를 앞에 둔다. 없으면 null */
 export function answerFor(root, step) {
+  // 두 방식은 같은 답을 사용한다. 연습 문서의 @문구는 기존 실행기가 현재 주소로 다시 찾는다.
+  if (step === 'M1' || step === 'M2') {
+    const pack = loadFile(root, 'tutorial/motion-answers.json', '반영 효과');
+    if (!pack.steps?.motion || !pack.insertAfter?.[step]) return null;
+    // 두 회차의 같은 글을 바로 이웃에 두면 수정본에서 새로 넣은 문단을 구별할 수 없다.
+    const answer = structuredClone(pack.steps.motion);
+    const anchor = pack.insertAfter[step];
+    for (const call of answer.calls) {
+      if (call.name === 'propose_insert') call.args.after_ref = anchor;
+      if (call.name === 'propose_format') call.args.ref = anchor;
+      if (call.name === 'propose_changes') for (const p of call.args.proposals) p.ref = anchor;
+    }
+    return answer;
+  }
   const steps = loadAnswers(root).steps || {};
   if (steps[step]) return steps[step];
   const task = TUTORIAL_AI_TASKS.find((t) => t.id === step);

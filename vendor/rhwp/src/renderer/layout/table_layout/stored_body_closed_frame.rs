@@ -31,7 +31,8 @@ impl LayoutEngine {
         cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> bool {
-        let owners = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let owners = self.indexed_row_cut_cell_order(table, row);
         !owners.is_empty()
             && owners.len() == cut.len()
             && owners.iter().zip(cut).all(|(&index, &end)| {
@@ -50,7 +51,8 @@ impl LayoutEngine {
         row_heights: &[f64],
         styles: &ResolvedStyleSet,
     ) -> bool {
-        let owners = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let owners = self.indexed_row_cut_cell_order(table, row);
         if owners.is_empty() || owners.len() != cut.len() || row >= row_heights.len() {
             return false;
         }
@@ -193,7 +195,7 @@ impl LayoutEngine {
             || !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
             || !table.common.flow_with_text
             || table.common.allow_overlap
-            || table.common.vert_align != VertAlign::Top
+            || table.common.layout_vert_align() != VertAlign::Top
             || table.common.height == 0
             || table.common.height > i32::MAX as u32
             || table.row_count <= 1
@@ -279,7 +281,8 @@ impl LayoutEngine {
         cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> bool {
-        let owners = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let owners = self.indexed_row_cut_cell_order(table, row);
         // 일반 행 컷은 row_span == 1 소유자만 표현한다. 이 행을 가로지르는
         // 병합 셀이 있으면 블록 컷의 별도 소유 관계가 필요하므로 추정하지 않는다.
         if owners.is_empty()

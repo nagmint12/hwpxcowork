@@ -68,10 +68,10 @@ export function runPreviewStyle(run) {
   if (typeof c.bold === 'boolean') style.fontWeight = c.bold ? '700' : '400';
   if (typeof c.italic === 'boolean') style.fontStyle = c.italic ? 'italic' : 'normal';
   if (typeof c.underline === 'boolean') style.textDecoration = c.underline ? 'underline' : 'none';
-  if (/^#[\da-f]{6}$/i.test(c.color || '')) style.color = c.color;
+  if (/^#[\da-f]{6}$/i.test(c.color || '')) style['--run-ink'] = c.color;
   if (c.strikeout === true) style.textDecoration = style.textDecoration === 'underline' ? 'underline line-through' : 'line-through';
   if (c.superscript === true) style.verticalAlign = 'super';
   if (c.subscript === true) style.verticalAlign = 'sub';
-  if (/^#[\da-f]{6}$/i.test(c.shadeColor || '')) style.background = c.shadeColor;
+  if (/^#[\da-f]{6}$/i.test(c.shadeColor || '')) style['--run-shade'] = c.shadeColor;
   return style;
 }

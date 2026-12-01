@@ -82,7 +82,7 @@ pub(in crate::renderer::typeset) fn prepare(
         || common.allow_overlap
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
-        || common.vert_align != VertAlign::Top
+        || common.layout_vert_align() != VertAlign::Top
         || picture.caption.is_some()
         || table.caption.is_some()
         || table
@@ -115,7 +115,9 @@ pub(in crate::renderer::typeset) fn prepare(
         .first()
         .and_then(|r| styles.char_styles.get(r.char_shape_id as usize))?
         .font_size;
-    let blank = crate::renderer::composer::frame_metrics_for_line(
+    // [hwpx-cowork] 2026-11-28 구조 정리 K8(줄 메트릭 보고): 줄 메트릭 들머리 `line_metrics::aggregate`(K5m) — 안에서 같은
+    // `frame_metrics_for_line` 을 같은 값으로 부른다(결과 그대로).
+    let blank = crate::renderer::composer::line_metrics::aggregate(
         font,
         font,
         style.line_spacing_type,

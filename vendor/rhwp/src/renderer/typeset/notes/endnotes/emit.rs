@@ -1,9 +1,17 @@
 //! 확정한 미주 분할/전체 배치와 단 전환 적용.
 
+use crate::model::shape::{HorzAlign, HorzRelTo, VertAlign};
+use crate::model::table::TablePageBreak;
+use crate::renderer::float_placement::{
+    is_para_topbottom_float, rowbreak_fragment_bottom_inset_hu, signed_hwpunit,
+    ParagraphFloatFlow, ParagraphFloatPlacement,
+};
+use crate::renderer::height_measurer::sole_nested_table_in_paragraph;
 use crate::renderer::typeset::notes::endnotes::profile::EnSsotLevel;
 use crate::renderer::typeset::{
-    Control, FormattedParagraph, PageItem, Paragraph, ResolvedStyleSet, TypesetEngine,
-    TypesetState, ENDNOTE_COLUMN_BOTTOM_BLEED_TOLERANCE_PX,
+    hwpunit_to_px, para_has_visible_text, Control, DeferredStoredFrameControl,
+    DeferredStoredFrameKind, FormattedParagraph, MeasuredTable, PageItem, Paragraph,
+    ResolvedStyleSet, TypesetEngine, TypesetState, ENDNOTE_COLUMN_BOTTOM_BLEED_TOLERANCE_PX,
 };
 
 /// 문단과 그 개체를 실제 방출 순서로 묶는다. fit 측정도 같은 항목을 소비한다.
@@ -45,7 +53,110 @@ pub(super) fn endnote_paragraph_items(
     items
 }
 
+pub(super) fn endnote_wrapper_band(st: &TypesetState, body_count: usize) -> Option<(f64, f64)> {
+    st.paragraph_float_placements
+        .iter()
+        .find(|(&(index, _), placement)| {
+            index >= body_count && placement.flow == ParagraphFloatFlow::Exclusion
+        })
+        .map(|(_, placement)| (placement.table_top, placement.occupied_bottom))
+}
+
 impl TypesetEngine {
+    /// [hwpx-cowork] X2 미주 래퍼: 본문 제한을 켠 양수 오프셋 래퍼의 현재 쪽 수용과
+    ///
+    #[allow(clippy::too_many_arguments)]
+    fn plan_endnote_wrapper(
+        &self,
+        st: &TypesetState,
+        paragraph: &Paragraph,
+        fmt: &FormattedParagraph,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+        column_width: f64,
+        measured_tables: &[MeasuredTable],
+    ) -> Option<ParagraphFloatPlacement> {
+        let [Control::Table(table)] = paragraph.controls.as_slice() else {
+            return None;
+        };
+        let common = &table.common;
+        if st.col_count != 1
+            || !st.profile.hwpx_container()
+            || !common.hwpx_size_rule
+            || !common.flow_with_text
+            || common.allow_overlap
+            || !is_para_topbottom_float(common)
+            || common.horz_rel_to != HorzRelTo::Column
+            || common.horz_align != HorzAlign::Left
+            || common.horizontal_offset != 0
+            || common.layout_vert_align() != VertAlign::Top
+            || table.layout_page_break() != TablePageBreak::RowBreak
+            || table.row_count != 1
+            || table.col_count != 1
+            || table.caption.is_some()
+            || fmt.line_count() != 1
+            || !st.deferred_next_page_stored_frames.is_empty()
+            || st.paragraph_float_placements.iter().any(|(&(index, _), placement)| {
+                index >= paragraphs.len() && placement.flow == ParagraphFloatFlow::Exclusion
+            })
+        {
+            return None;
+        }
+        let offset = hwpunit_to_px(signed_hwpunit(common.vertical_offset), self.dpi);
+        if offset < fmt.height_for_fit {
+            return None;
+        }
+        let [cell] = table.cells.as_slice() else {
+            return None;
+        };
+        let [cell_para] = cell.paragraphs.as_slice() else {
+            return None;
+        };
+        if para_has_visible_text(cell_para)
+            || !sole_nested_table_in_paragraph(cell_para)
+                .is_some_and(|inner| inner.common.treat_as_char && inner.caption.is_none())
+        {
+            return None;
+        }
+
+        let height = hwpunit_to_px(
+            signed_hwpunit(common.height).max(signed_hwpunit(cell.height)),
+            self.dpi,
+        );
+        let top = hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi);
+        let bottom = top + height + hwpunit_to_px(i32::from(table.outer_margin_bottom), self.dpi);
+        let physical_body = st.layout.physical_body_height();
+        if height <= 0.0 || bottom > physical_body {
+            return None;
+        }
+
+        let available = st.available_height().min(physical_body);
+        let anchor = self
+            .measure_endnote_column_with_item(
+                st, paragraphs, styles, available, column_width, None, true, None, measured_tables,
+            )
+            .map_or(st.current_height, |geometry| geometry.flow_bottom);
+        if anchor + fmt.height_for_fit > available {
+            return None;
+        }
+
+        // The remaining height is the integer HU minus one, with the same
+        // CELL guard as body tables, with a one-HU floor for noAdjust.
+        let to_hu = |px| i64::from(crate::renderer::px_to_hwpunit(px, self.dpi));
+        let row_guard = 1 + i64::from(rowbreak_fragment_bottom_inset_hu(table).max(1));
+        let fits = to_hu(anchor + offset + bottom) + row_guard <= to_hu(available);
+        let frame_origin = if fits { anchor + offset } else { 0.0 };
+        Some(ParagraphFloatPlacement {
+            flow: if fits { ParagraphFloatFlow::Exclusion } else { ParagraphFloatFlow::NextLine },
+            anchor_y: if fits { anchor } else { 0.0 },
+            stored_host_origin: fits.then_some(anchor + fmt.spacing_before),
+            stored_successor_line_origin: None,
+            table_left: Some(0.0),
+            table_top: frame_origin + top,
+            occupied_bottom: frame_origin + bottom,
+        })
+    }
+
     /// [#2064 추출] P8: split 후보가 확정된 미주 문단의 PartialParagraph 방출 —
     /// 원본 무변경 이동. 반환: split 방출 수행 여부 (caller 의 split_endnote_emitted).
     #[allow(clippy::too_many_arguments)]
@@ -73,6 +184,7 @@ impl TypesetEngine {
         ssot_debug: bool,
         ssot_level: EnSsotLevel,
         tac_picture_rewind_height: Option<f64>,
+        measured_tables: &[MeasuredTable],
     ) -> bool {
         let mut emitted = false;
         if let Some(split_line) = split_candidate {
@@ -113,7 +225,39 @@ impl TypesetEngine {
                     .iter()
                     .any(|ctrl| matches!(ctrl, Control::Equation(_)));
             let floating_tables_first = !table_only_endnote_para;
-            if floating_tables_first {
+            let wrapper = (floating_tables_first && para_has_visible_text(en_para))
+                .then(|| self.plan_endnote_wrapper(
+                    st, en_para, fmt, paragraphs, styles, en_col_w, measured_tables,
+                ))
+                .flatten();
+            if let Some(placement) = wrapper {
+                st.mark_pre_emitted_host(en_para_idx);
+                if placement.flow == ParagraphFloatFlow::Exclusion {
+                    // The anchor stays above the object. Later lines may use the
+                    // gap, so this item records the band without advancing to its bottom.
+                    st.record_paragraph_float_placement((en_para_idx, 0), placement);
+                    // The table item uses the recorded frame. Its host text item
+                    // owns the saved line advance, including on a reopened document.
+                    st.append_item(PageItem::Table {
+                        para_index: en_para_idx,
+                        control_index: 0,
+                    });
+                    st.append_item(PageItem::FullParagraph {
+                        para_index: en_para_idx,
+                    });
+                    st.align_flow_to(placement.anchor_y + fmt.total_height);
+                    st.mark_endnote_flow();
+                    return false;
+                }
+                st.defer_stored_frame(DeferredStoredFrameControl {
+                    kind: DeferredStoredFrameKind::Table,
+                    para_index: en_para_idx,
+                    control_index: 0,
+                    placement,
+                    following_body_para_index: None,
+                });
+            }
+            if floating_tables_first && wrapper.is_none() {
                 for (ctrl_idx, ctrl) in en_para.controls.iter().enumerate() {
                     if let Control::Table(t) = ctrl {
                         if !t.common.treat_as_char {

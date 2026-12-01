@@ -1,4 +1,6 @@
 // MCP v3 본문. 표의 읽기 표현만 만든다. 편집 주소·서식은 원래 HWPX에서 조회한다.
+import { captionPlaceText } from '../../engine/caption-place.js';
+
 function tsvField(value) {
   return /[\t\r\n"]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
 }
@@ -20,7 +22,13 @@ export function tsvTableLines(t, parentCell = null) {
     }
   }
   const out = [];
-  if (longCaption) out.push({ text: `${label} · 캡션 ${caption}`, table: t.key, kind: 'caption' });
+  // [hwpx-cowork] 2026-11-27 캡션 자리(위·아래·왼쪽 위·오른쪽 아래 …): 이 줄은 늘 표 내용 앞에 찍히므로 차례로 자리를 짐작하지 않게 저장된 자리를 적는다
+  // (운영 문서 mwuel3wt1692f9 #3 — 오른쪽 캡션을 '위'라고 답했다). 칸 안 표도 그 표 자신의 캡션 자리
+  const place = t.caption?.side ? `(위치: ${captionPlaceText(t.caption)})` : '';
+  for (const p of t.caption?.paragraphs || []) {
+    out.push({ text: `▦ ${t.key} 표 ${t.rows}×${t.cols} · 캡션${place} [${p.ref}] ${p.text}`, ref: p.ref, table: t.key, kind: 'caption' });
+  }
+  if (longCaption && !t.caption?.paragraphs) out.push({ text: `${label} · 캡션${place} ${caption}`, table: t.key, kind: 'caption' });
   // 병합과 빈 칸은 TSV에서는 모두 빈 필드다. 병합의 양 끝만 별도 줄에 둔다.
   for (let i = 0; i < merges.length; i += 16) {
     out.push({ text: `${label} · 병합 ${merges.slice(i, i + 16).join(', ')}`, table: t.key, kind: 'merges' });

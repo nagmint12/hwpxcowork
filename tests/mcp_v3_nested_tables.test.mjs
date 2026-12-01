@@ -74,10 +74,14 @@ test('칸 안 문단을 after 로 준 표·그림: v2 는 거절(조용히 표 �
   const item = v3t.steps.flatMap((x) => x.items || []).find((x) => x.input.type === 'table_edit');
   assert.ok(item, JSON.stringify(v3t.steps));
   assert.deepEqual(item.input.tableEdit.ops, [{ op: 'cell_paragraphs', row: 4, col: 2, count: 1, paragraphs: [{ table: { rows: [['가', '나']], headerRows: 1 }, near: 0 }, { text: '', near: 0 }] }]);
-  // 캡션·단위·주석은 칸 안 표에 받지 않는다(v3 오류의 꼴은 v3 표 꼴 — 단위·주석 자리를 정하지 않는다)
-  const cap = prepareOps(doc, parseOps([{ ...ops[0], caption: '제목' }], { surface: 'v3' }).ok, { surface: 'v3' });
-  assert.match(cap.errors[0]?.error || '', /칸 안 표에는 caption·unit·notes 를 줄 수 없습니다/);
+  // 단위·주석은 칸 안 표에 받지 않는다(v3 오류의 꼴은 v3 표 꼴 — 단위·주석 자리를 정하지 않는다).
+  // 캡션은 2026-11-27 부터 받는다(사용자 결정 — 칸 안 표도 캡션 자리까지 본뜬다, tests/mcp_caption_position.test.mjs)
+  const cap = prepareOps(doc, parseOps([{ ...ops[0], unit: '명' }], { surface: 'v3' }).ok, { surface: 'v3' });
+  assert.match(cap.errors[0]?.error || '', /칸 안 표에는 unit·notes 를 줄 수 없습니다/);
   assert.doesNotMatch(cap.errors[0].error, /insert 로 따로 넣지 않는다/);
+  const titled = prepareOps(doc, parseOps([{ ...ops[0], caption: '제목' }], { surface: 'v3' }).ok, { surface: 'v3' });
+  assert.deepEqual(titled.errors, []);
+  assert.equal(titled.steps.flatMap((x) => x.items || []).find((x) => x.input.type === 'table_edit').input.tableEdit.ops[0].paragraphs[0].table.caption, '제목');
   // 본문 문단 뒤는 예전 그대로(두 연결)
   for (const surface of ['v2', 'v3']) assert.deepEqual(prepareOps(doc, parseOps([{ op: 'table', after: 's0/p2', rows: [['가', '나']] }], { surface }).ok, { surface }).errors, []);
 });

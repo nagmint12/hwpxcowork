@@ -1,11 +1,11 @@
 //! 줄 분할 진입 전 첫 줄/저장 경계 판정. 쪽 전환과 호환성 상태 기록은 호출자가 맡는다.
 use super::super::{
-    is_synthetic_line_seg, line_seg_visible_bounds_px, page_item_para_index, para_has_visible_text,
+    is_synthetic_line_seg, line_seg_visible_bounds_px, para_has_visible_text,
     stored_vpos_restarts_near_body_top,
 };
 use super::metrics::FormattedParagraph;
 use crate::model::{paragraph::Paragraph, provenance::LayoutCompatibilityProfile};
-use crate::renderer::{pagination::PageItem, style_resolver::ResolvedStyleSet};
+use crate::renderer::pagination::PageItem;
 
 pub(in crate::renderer::typeset) struct SplitEntryPage<'a> {
     pub profile: LayoutCompatibilityProfile,
@@ -52,7 +52,6 @@ pub(in crate::renderer::typeset) fn inspect_entry(
     para: &Paragraph,
     fmt: &FormattedParagraph,
     paragraphs: &[Paragraph],
-    styles: &ResolvedStyleSet,
     para_idx: usize,
     line_count: usize,
     available: f64,
@@ -116,26 +115,9 @@ pub(in crate::renderer::typeset) fn inspect_entry(
     // 첫 줄이 이전 쪽 말미에 남는다 (3024019 pi22: ls[0] vpos=700, 한글도
     // 문단 전체를 새 쪽 배치). 전체 배치가 이미 실패한 분할 직전에만 적용해
     // 일반 흐름(#418/#321 보수 기준)은 건드리지 않는다.
-    let current_page_has_stale_hwpx_line_metrics = page.profile.hwpx_stored_layout()
-        && page
-            .current_items
-            .iter()
-            .filter_map(page_item_para_index)
-            .any(|placed_para_idx| {
-                paragraphs.get(placed_para_idx).is_some_and(|placed_para| {
-                    crate::renderer::paragraph_source_line_metrics_need_reflow(
-                        placed_para,
-                        styles,
-                        dpi,
-                    )
-                })
-            });
     let stored_whole_para_reset = page.col_count == 1
         && para_idx > 0
         && !stored_frame_prefix_consumed
-        // 앞 문단의 손상 HWPX 줄을 순차 조판으로 접은 경우, 그 뒤 문단의
-        // 작은 vpos는 새 쪽이 아니라 같은 손상 좌표계의 잔여값이다.
-        && !current_page_has_stale_hwpx_line_metrics
         && !super::stored_lines::stored_page_boundary_invalidated_by_reflow(
             page.profile, page.col_count, page.current_items, paragraphs,
             para_idx, page.current_height, dpi,

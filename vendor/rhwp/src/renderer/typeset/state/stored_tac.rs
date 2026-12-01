@@ -191,7 +191,7 @@ impl TypesetState {
             vpos_col_anchor: self.data.vpos_col_anchor,
             vpos_page_base: self.data.vpos_page_base,
             vpos_lazy_base: self.data.vpos_lazy_base,
-            side_wrap_empty: self.data.side_wrap_exclusions.is_empty(),
+            side_wrap_empty: !self.data.placement_list.has_line_exclusions(),
             previous_content_bottom: self.previous_text_content_bottom(paragraphs),
             previous_page_tail: (self.data.col_count == 1 && self.data.current_items.is_empty())
                 .then(|| {

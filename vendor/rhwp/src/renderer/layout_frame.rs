@@ -3,6 +3,8 @@
 use crate::renderer::style_resolver::storage::{Storage, Unbounded};
 use std::ops::Range;
 
+use crate::renderer::line_pieces::CarveRecord;
+
 use crate::model::paragraph::{LineSeg, SpaceMetric};
 
 const SEGMENT_BOUNDARY_TAGS: u32 = LineSeg::TAG_FIRST_SEGMENT | LineSeg::TAG_LAST_SEGMENT;
@@ -29,6 +31,43 @@ const MINIMUM_USABLE_INTERVAL_HWP: i32 = 1_440;
 /// `bw%4==2` documents and broke the `bw%4==0` ones.
 ///
 pub(crate) const COLUMN_WIDTH_QUANTUM_HWP: i32 = 4;
+
+/// [hwpx-cowork] 2026-11-30 mwoip 둘째 갈림: 문단 줄 상자의 최소 폭(HU) —
+/// 단(칸 안쪽·글상자 등 흐름의 상자)에서 문단 왼·오른 여백을 뺀 폭이 이 값보다 좁으면 원래 여백 양쪽을 버리고
+/// 단 시작에서 이 폭의 상자를 잡는다(폭 = 최소이면 여백 유지). 한/글 2022 재저장 줄 기록
+/// `tests/fixtures/layout/probe_objects_narrowcell*`: 칸 안쪽 폭 − 여백 = −200…1439 → horzpos 0·horzsize 1440,
+/// 1440 → 여백 500 그대로, 본문 여백 20000/21500(줄 폭 1020) → [0, 1440). 호환 applyMinColumnWidthTo1mm 문서의
+/// 283은 이 상자 생성자에 호환 값이 오지 않아 아직 1440 으로 둔다(미실측 — 그 호환 문서의 좁은 여백 문단).
+pub(crate) const PARAGRAPH_MIN_BOX_WIDTH_HWP: i32 = 1_440;
+
+/// 단 시작이 `origin` 인 흐름에서 문단 여백을 적용한 줄 상자 `start..end` 에 을 적용한다 — 측정·배치·그리기가
+/// 모두 이 한 함수(또는 그 px 판 [`paragraph_margins_with_min_width_px`])를 읽는다.
+pub(crate) fn paragraph_range_with_min_width(origin: i32, start: i32, end: i32) -> Range<i32> {
+    if end.saturating_sub(start) < PARAGRAPH_MIN_BOX_WIDTH_HWP {
+        origin..origin.saturating_add(PARAGRAPH_MIN_BOX_WIDTH_HWP)
+    } else {
+        start..end
+    }
+}
+
+/// [`paragraph_range_with_min_width`] 의 그리기 판: 흐름 상자 폭 `container_px` 와 문단 여백(px)을 받아, 상자가
+/// 최소 폭보다 좁으면 (왼 0, 오른 = 상자 − 최소 폭)을 돌려준다(오른쪽이 음수면 줄이 상자 밖으로 나간다 — 한/글도 같다).
+pub(crate) fn paragraph_margins_with_min_width_px(
+    container_px: f64,
+    margin_left_px: f64,
+    margin_right_px: f64,
+    dpi: f64,
+) -> (f64, f64) {
+    let width = crate::renderer::px_to_hwpunit(container_px, dpi);
+    let left = crate::renderer::px_to_hwpunit(margin_left_px, dpi);
+    let right = crate::renderer::px_to_hwpunit(margin_right_px, dpi);
+    let styled = left..width.saturating_sub(right);
+    if paragraph_range_with_min_width(0, styled.start, styled.end) == styled {
+        (margin_left_px, margin_right_px)
+    } else {
+        (0.0, container_px - crate::renderer::hwpunit_to_px(PARAGRAPH_MIN_BOX_WIDTH_HWP, dpi))
+    }
+}
 
 /// Snap a base edge down to `pitch`.
 ///
@@ -124,7 +163,12 @@ impl ParagraphBox {
         );
         let margin_left_hwp = crate::renderer::px_to_hwpunit(margin_left_px, dpi);
         let margin_right_hwp = crate::renderer::px_to_hwpunit(margin_right_px, dpi);
-        Self::column(margin_left_hwp..column_width_hwp.saturating_sub(margin_right_hwp))
+        // [hwpx-cowork] 2026-11-30 최소 폭(`paragraph_range_with_min_width`).
+        Self::column(paragraph_range_with_min_width(
+            0,
+            margin_left_hwp,
+            column_width_hwp.saturating_sub(margin_right_hwp),
+        ))
     }
 
     /// [`ParagraphBox::body`] for a paragraph whose resolved style is known.
@@ -268,6 +312,18 @@ impl ParagraphBox {
         style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
         dpi: f64,
     ) -> Self {
+        Self::content_for_style_in_flow(content_width_px, style, dpi, false)
+    }
+
+    /// [hwpx-cowork] 2026-11-30: 세로쓰기 칸(글 진행 축 = 칸 높이)은 최소 폭을 적용하지 않는다 — 한/글 2022 
+    /// 칸 기록 `tests/fixtures/layout/probe_objects_cell_s2_window_hangul.json` cell-window-empty: 세로쓰기 칸 높이 1382(안쪽 1100)
+    /// 그대로, 내용 1100. 가로쓰기의 1440 상자를 세로 축에 쓰면 칸이 1590 으로 자란다. 세로 축의 최소 폭 규칙은 미실측.
+    pub(crate) fn content_for_style_in_flow(
+        content_width_px: f64,
+        style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
+        dpi: f64,
+        vertical_text: bool,
+    ) -> Self {
         use crate::model::style::HeadType;
         let margin_left = style.map(|s| s.margin_left).unwrap_or(0.0);
         let margin_right = style.map(|s| s.margin_right).unwrap_or(0.0);
@@ -278,7 +334,13 @@ impl ParagraphBox {
         );
         let margin_left_hwp = crate::renderer::px_to_hwpunit(margin_left, dpi);
         let margin_right_hwp = crate::renderer::px_to_hwpunit(margin_right, dpi);
-        Self::content(margin_left_hwp..width_hwp.saturating_sub(margin_right_hwp))
+        // [hwpx-cowork] 2026-11-30 최소 폭(`paragraph_range_with_min_width`) — 칸·글상자 등 흐름의 상자 시작이 0.
+        let styled = margin_left_hwp..width_hwp.saturating_sub(margin_right_hwp);
+        Self::content(if vertical_text {
+            styled
+        } else {
+            paragraph_range_with_min_width(0, styled.start, styled.end)
+        })
             .with_derivable_origin(matches!(head_type, HeadType::None | HeadType::Outline))
     }
 
@@ -307,10 +369,11 @@ impl ParagraphBox {
     /// `effective()`, so it also catches a box the geometry pitch itself
     /// inverted — `snap_base_left(1)..snap_base_right(3)` is `4..0`.
     ///
-    /// **Refusal, not a floor, and the distinction is load-bearing.** The
-    /// narrow-base fallback that would discard paragraph margins and create a
-    /// minimum-width row is not implemented. Flooring here would invent a
-    /// different third behavior and hide that missing owner.
+    /// **Refusal, not a floor, and the distinction is load-bearing.**
+    /// [hwpx-cowork] 2026-11-30: the narrow-base fallback (discard paragraph margins and
+    /// take a 1440 HU row at the flow start) now lives in the constructors
+    /// (`paragraph_range_with_min_width`), so a box built there is never narrower than that minimum.
+    /// Flooring here would still invent a different third behavior.
     ///
     /// A floor is also what hid this: the retired
     /// `(col_width - margin_left - margin_right).max(1.0)` turned an impossible
@@ -392,46 +455,26 @@ impl RowSegment {
 pub(crate) struct PhysicalRow {
     metrics: FrameRowMetrics,
     segments: Vec<RowSegment>,
+    /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 위 덧붙임 grid_top_pad(HU, 줄 간격·격자 셈 → 줄 기록) — 틀에 줄 격자가 있을 때만(없으면 0).
+    top_extra: i32,
+    /// [hwpx-cowork] 2026-11-29 K9d: 줄 본체(HU, 줄 간격·격자 셈 `LineCell.body` = G(H)) — 쪽 끝 수용(줄 본체 아래끝)이 읽는다. 격자 없으면 H.
+    body: i32,
 }
-crate::storage::clone_fields!(PhysicalRow, {metrics, segments});
+crate::storage::clone_fields!(PhysicalRow, {metrics, segments, top_extra, body});
 
-/// Whether a stored row is the row this frame expected.
-///
-/// Exact equality covers interval count, `column_start`, and `segment_width`.
-///
-/// Stored geometry is reusable only when the current Frame reproduces it. Row
-/// metrics (`vertical_pos`, height, baseline, spacing, and overhangs) are a
-/// separate lane and do not widen this cache key. There is no geometry
-/// tolerance.
-///
-/// Two things this predicate must therefore **not** absorb, because a
-/// difference here is a bug in our carve or a gap in our inputs, and hiding it
-/// destroys the evidence:
-///
-/// - Glyph shaping and kerning line-boundary differences → #4439.
-/// - Column-solver quantization belongs in `ParagraphBox::body`, before
-///   paragraph margins. This predicate must not absorb it a second time.
-///
-/// 원점을 보류한 경우를 제외하면 프레임의 원점이 확정되므로 `origin_shift`는
-/// `0`이다. [`LayoutFrame::origin_is_authoritative`]를 참조한다. 이동량이 0이면
-/// 위 규칙대로 `column_start`와 `segment_width`가 허용 오차 없이 같아야 한다.
-fn stored_row_matches_frame_expectation(
-    expected: &Range<i32>,
-    stored: &LineSeg,
-    origin_shift: i32,
-) -> bool {
-    let Some(start) = expected.start.checked_add(origin_shift) else {
-        return false;
-    };
-    let Some(end) = expected.end.checked_add(origin_shift) else {
-        return false;
-    };
-    start == stored.column_start
-        && stored
-            .column_start
-            .checked_add(stored.segment_width)
-            .is_some_and(|stored_end| end == stored_end)
+/// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 틀의 줄 격자 — 줄 간격·격자 셈(`line_spacing::advance` = `grid::line_cell`)이 줄을 닫을 때 쓰는
+/// 규칙과 문단의 간격 종류·값·세로 정렬(`line` 의 높이·간격·기준선 칸은 줄마다 채운다). 그림 줄 계획(`inline_flow::plan_in_list`)과
+/// 같은 규칙(`LineGridRule::for_paragraph`)·같은 함수.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameLineGrid {
+    pub(crate) rule: crate::renderer::typeset::paragraph::grid::LineGridRule,
+    pub(crate) line: crate::renderer::typeset::paragraph::grid::LineGridLine,
 }
+// 칸이 모두 정수·바탕 열거형이라 같음이 전순서다(`LineGridLine` 은 `Eq` 를 파생하지 않았을 뿐).
+impl Eq for FrameLineGrid {}
+crate::storage::clone_copy!(FrameLineGrid);
+
+// [hwpx-cowork] 2026-11-27 줄 조각: 저장 조각 대조는 `line_pieces::stored_piece_matches`(저장 줄 승인의 한 규칙)로 옮겼다.
 
 /// The side-wrap choices represented by this physical-row frame. This is
 /// layout geometry, rather than a mirror of model `TextFlow`.
@@ -451,6 +494,26 @@ pub(crate) struct FrameExclusion {
     pub(crate) policy: FrameExclusionPolicy,
 }
 crate::storage::clone_fields!(FrameExclusion, {horizontal, vertical, policy});
+
+/// [hwpx-cowork] 2026-11-27 줄 조각: 지금의 배제 입력을 줄 조각의 기록 입력으로(개체 배치 기록이 직접 공급하면 지운다 — 경계 연결부).
+/// 글 흐름은 정책 그대로, 배치 깃발은 입력에 없어 기본값 0.
+impl From<&FrameExclusion> for crate::renderer::line_pieces::CarveRecord {
+    fn from(exclusion: &FrameExclusion) -> Self {
+        use crate::renderer::line_pieces::TextFlow;
+        Self {
+            horizontal: exclusion.horizontal.clone(),
+            vertical: exclusion.vertical.clone(),
+            flow: match exclusion.policy {
+                FrameExclusionPolicy::BothSides => TextFlow::BothSides,
+                FrameExclusionPolicy::LeftSide => TextFlow::LeftOnly,
+                FrameExclusionPolicy::RightSide => TextFlow::RightOnly,
+                FrameExclusionPolicy::LargestSide => TextFlow::LargestOnly,
+            },
+            placed_split_flag: false,
+            empty_anchor: false,
+        }
+    }
+}
 
 /// Mutable geometry of one layout flow.
 ///
@@ -476,8 +539,15 @@ pub(crate) struct LayoutFrame {
     /// 본문은 [`ParagraphBox::body`]가 단 폭을, 셀 등 내용 흐름은
     /// [`ParagraphBox::content_width_px`]가 내용 폭을 4 HWPUNIT 격자로 내린다(#7412).
     rows: Vec<PhysicalRow>,
+    /// [hwpx-cowork] 2026-11-27 줄 조각–(2-b): 이 문단의 빈 앵커 특례 개체가 낸 배제의 순번(`exclusions` 안). 부르는 쪽
+    /// (줄 고리 계획)이 `line_pieces::empty_anchor_line_stays` 로 정해 둔다. 첫 물리 줄에서 호출 진입 때 그 기록에 표지를 켜고 재시도에도 둔다.
+    pub(crate) empty_anchor_exclusion: Option<usize>,
+    /// [hwpx-cowork] 2026-11-27 줄 조각: 마지막 깎기가 빈 앵커 특례로 폭 0 조각 하나를 확정했는가 — 그 줄은 쓸 수 있는 줄이다.
+    empty_anchor_row: bool,
+    /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 격자(없으면 `None` — 종전 그대로). 부르는 쪽(글 계획)이 정해 둔다.
+    pub(crate) line_grid: Option<FrameLineGrid>,
 }
-crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows});
+crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows, empty_anchor_exclusion, empty_anchor_row, line_grid});
 
 /// Snapshot for operations that only carve geometry and append physical rows.
 /// Previously committed rows and immutable frame geometry remain in the frame.
@@ -502,6 +572,9 @@ impl LayoutFrame {
             kopub_justified_space: false,
             origin_is_authoritative: true,
             rows: Vec::new(),
+            empty_anchor_exclusion: None,
+            empty_anchor_row: false,
+            line_grid: None,
         }
     }
 
@@ -576,6 +649,10 @@ impl LayoutFrame {
         band_height: i32,
         storage: &S,
     ) -> Result<&[Range<i32>], S::Error> {
+        // [hwpx-cowork] 2026-11-27 줄 조각/: 한 물리 줄의 조각과 재시도 — 한 시도의 조각은
+        // `line_pieces::carve_line`이 낸다. 앞 시도가 다음 y 를 남겼으면 그 조각 폭들의 최댓값이
+        // 진입 비교 폭. 최소 폭 이상 조각이 없거나 새 최대 폭이 비교 폭보다 좁으면 개체가 제안한 다음 y 에서 다시 시도하고,
+        // 아니면 이 y 에서 확정한다(제안 y 가 없으면 확정).
         let old_max = self.next_geometry_event.map(|_| {
             self.current_intervals
                 .iter()
@@ -583,103 +660,43 @@ impl LayoutFrame {
                 .max()
                 .unwrap_or(0)
         });
+        let mut records = storage.collect(self.exclusions.iter().map(CarveRecord::from))?;
         let mut candidate_top = self.top;
+        // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 빈 앵커 후보는 줄 시도를 시작할 때 정한다 — 문단의 첫 물리 줄(이 프레임에 확정된 줄 없음)이고
+        // 앞 시도가 남긴 다음 y 가 없을 때. **같은 줄의 재시도(앞 기록에 밀려 다시 시도)도 이 후보를
+        // 유지한다**. 종전 첫 판(`3266aa23d8`)은 첫 시도에만 켜, 앞 개체
+        // 띠에 먼저 밀린 빈 앵커가 재시도에서 자기 개체 아래로 내려갔다 — object-h 실문서 doc-mwtaqv 문단 1:20(한/글 65288 = 앞 띠에 밀린 자리에
+        // 폭 0, 엔진 73928 = 자기 표 아래), 시험 offsetband `ob-text-empty`(11280, 엔진 15278).
+        let anchor = self
+            .empty_anchor_exclusion
+            .filter(|_| self.rows.is_empty() && self.next_geometry_event.is_none());
+        self.empty_anchor_row = false;
+        for (index, record) in records.iter_mut().enumerate() {
+            record.empty_anchor = anchor == Some(index);
+        }
 
         loop {
             let bottom = candidate_top.saturating_add(band_height.max(0));
-            let base = self.horizontal.clone();
-            let mut intervals = storage.collect([base.clone()])?;
-            let mut next_geometry_event = None;
-            let minimum_width = self.minimum_width.max(0);
-            let mut adequate = base.end - base.start >= minimum_width;
-
-            for exclusion in &self.exclusions {
-                if exclusion.vertical.start >= bottom || candidate_top >= exclusion.vertical.end {
-                    continue;
-                }
-
-                let left = exclusion.horizontal.start;
-                let right = exclusion.horizontal.end;
-                let mut carved = storage.vec(intervals.len())?;
-
-                for interval in &intervals {
-                    if interval.end <= left || right <= interval.start {
-                        storage.push(&mut carved, interval.clone())?;
-                    } else if interval.start < left && right < interval.end {
-                        let left_interval = interval.start..left;
-                        let right_interval = right..interval.end;
-                        if exclusion.policy == FrameExclusionPolicy::LeftSide {
-                            storage.push(&mut carved, left_interval)?;
-                        } else if exclusion.policy == FrameExclusionPolicy::RightSide {
-                            storage.push(&mut carved, right_interval)?;
-                        } else if exclusion.policy == FrameExclusionPolicy::LargestSide {
-                            let left_width = left_interval.end - left_interval.start;
-                            let right_width = right_interval.end - right_interval.start;
-                            // HWP's `LargestOnly` choice normally keeps the
-                            // widest side, ties left, and has one recovered
-                            // narrow-lane exception: a 1,440-HWP left lane
-                            // chooses the right side even when it is shorter.
-                            if left_width == MINIMUM_USABLE_INTERVAL_HWP || left_width < right_width
-                            {
-                                storage.push(&mut carved, right_interval)?;
-                            } else {
-                                storage.push(&mut carved, left_interval)?;
-                            }
-                        } else {
-                            storage.push(&mut carved, left_interval)?;
-                            storage.push(&mut carved, right_interval)?;
-                        }
-                    } else if interval.start < left
-                        && exclusion.policy != FrameExclusionPolicy::RightSide
-                    {
-                        storage.push(&mut carved, interval.start..left)?;
-                    } else if right < interval.end
-                        && exclusion.policy != FrameExclusionPolicy::LeftSide
-                    {
-                        storage.push(&mut carved, right..interval.end)?;
-                    } else {
-                        storage.push(&mut carved, interval.start..interval.start)?;
-                    }
-                }
-
-                let changed = intervals != carved;
-                intervals = carved;
-                if changed {
-                    next_geometry_event = Some(
-                        next_geometry_event.map_or(exclusion.vertical.end, |event: i32| {
-                            event.min(exclusion.vertical.end)
-                        }),
-                    );
-                }
-
-                adequate = intervals
-                    .iter()
-                    .any(|interval| interval.end - interval.start >= minimum_width);
-                if !adequate {
-                    break;
-                }
-            }
-
-            let mut index = 0;
-            while intervals.len() > 1 && index < intervals.len() {
-                if intervals[index].end - intervals[index].start < minimum_width {
-                    intervals.remove(index);
-                } else {
-                    index += 1;
-                }
-            }
-
-            let retry = if !adequate {
-                next_geometry_event.filter(|event| *event > candidate_top)
+            let attempt = crate::renderer::line_pieces::carve_line(
+                self.horizontal.clone(),
+                candidate_top,
+                bottom,
+                self.minimum_width,
+                &records,
+                storage,
+            )?;
+            let retry = if !attempt.adequate {
+                attempt.next_y.filter(|event| *event > candidate_top)
             } else {
-                let new_max = intervals
+                let new_max = attempt
+                    .pieces
                     .iter()
                     .map(|interval| interval.end - interval.start)
                     .max()
                     .unwrap_or(0);
                 old_max
                     .filter(|previous| *previous > new_max)
-                    .and(next_geometry_event)
+                    .and(attempt.next_y)
                     .filter(|event| *event > candidate_top)
             };
 
@@ -689,8 +706,9 @@ impl LayoutFrame {
             }
 
             self.top = candidate_top;
-            self.current_intervals = intervals;
-            self.next_geometry_event = next_geometry_event;
+            self.current_intervals = attempt.pieces;
+            self.next_geometry_event = attempt.next_y;
+            self.empty_anchor_row = attempt.empty_anchor;
             return Ok(&self.current_intervals);
         }
     }
@@ -754,8 +772,8 @@ impl LayoutFrame {
     /// Note also that §1.4.1's prose and its own pseudocode disagree about
     /// which lanes the accept branch writes: the prose names `vertical_pos`,
     /// `line_height`, `text_height`, `baseline_distance`, `line_spacing` and
-    /// the overhangs, while the pseudocode writes `+0x04` and `+0x4c…+0x58` —
-    /// i.e. `vertical_pos` and the overhang block, but **not** the `+0x08…+0x14`
+    /// the overhangs, while the pseudocode writes  and `…` —
+    /// i.e. `vertical_pos` and the overhang block, but **not** the `…`
     /// row-metric lanes that §1.3 maps to `line_height`/`text_height`/
     /// `baseline`/`line_spacing`. The lanes rhwp's render path can actually
     /// write (`ComposedLine` carries `line_height`, `baseline_distance`,
@@ -869,7 +887,7 @@ impl LayoutFrame {
             };
             if intervals.len() != count
                 || intervals.iter().zip(stored_row).any(|(expected, stored)| {
-                    !stored_row_matches_frame_expectation(expected, stored, origin_shift)
+                    !crate::renderer::line_pieces::stored_piece_matches(expected, stored, origin_shift)
                 })
             {
                 return Ok(None);
@@ -916,6 +934,10 @@ impl LayoutFrame {
     /// inverted interval published a negative width — the same corrupt record
     /// `ParagraphBox::is_usable` refuses upstream.
     pub(crate) fn carved_row_is_usable(&self) -> bool {
+        // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 빈 앵커 특례가 확정한 폭 0 조각 하나는 그 줄의 자리다(한/글은 폭 0 줄로 저장).
+        if self.empty_anchor_row {
+            return self.current_intervals.len() == 1;
+        }
         !self.current_intervals.is_empty()
             && self
                 .current_intervals
@@ -956,8 +978,29 @@ impl LayoutFrame {
         }
 
         metrics.vertical_pos = self.top;
+        // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 격자가 있으면 줄을 닫을 때 줄 간격·격자 셈 한 식(`line_spacing::advance`) — 다음 줄 위끝 =
+        // 이 줄 위끝 + 칸(줄 간격 = 칸 − 줄 높이, 글줄 조판 `grid::at_height` 와 같은 꼴), 줄 위 덧붙임 grid_top_pad 은 줄 기록에. 한/글 2022 값
+        // r6cgrid·x1storedgrid(줄 1 위끝 2400 = 1100 + 880 을 1200 격자로 올린 칸).
+        let mut body = metrics.line_height;
+        let top_extra = match self.line_grid {
+            Some(grid) => {
+                let cell = crate::renderer::composer::line_spacing::advance(
+                    grid.rule,
+                    crate::renderer::typeset::paragraph::grid::LineGridLine {
+                        height: metrics.line_height,
+                        spacing: metrics.line_spacing,
+                        baseline: metrics.baseline_distance,
+                        ..grid.line
+                    },
+                );
+                metrics.line_spacing = cell.pitch.saturating_sub(metrics.line_height);
+                body = cell.body;
+                cell.top_extra
+            }
+            None => 0,
+        };
         let row_index = self.rows.len();
-        storage.push(&mut self.rows, PhysicalRow { metrics, segments })?;
+        storage.push(&mut self.rows, PhysicalRow { metrics, segments, top_extra, body })?;
         self.top = self
             .top
             .saturating_add(metrics.line_height)
@@ -1129,6 +1172,22 @@ impl LayoutFrame {
         }))
     }
 
+    /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 위 덧붙임 grid_top_pad(HU)을 `LineSeg` 투영과 같은 조각 차례로(그리기 `line_top_extra` 의 줄 차례).
+    pub(crate) fn project_top_extras(&self) -> Vec<i32> {
+        self.rows
+            .iter()
+            .flat_map(|row| std::iter::repeat(row.top_extra).take(row.segments.len()))
+            .collect()
+    }
+
+    /// [hwpx-cowork] 2026-11-29 K9d: 줄 본체(HU, 줄 간격·격자 셈 `LineCell.body`)를 `LineSeg` 투영과 같은 조각 차례로 — 계획의 쪽 끝 수용이 읽는다.
+    pub(crate) fn project_bodies(&self) -> Vec<i32> {
+        self.rows
+            .iter()
+            .flat_map(|row| std::iter::repeat(row.body).take(row.segments.len()))
+            .collect()
+    }
+
     /// Flatten only rows appended after a paragraph-local checkpoint.
     pub(crate) fn project_line_segs_since(&self, first_row: usize) -> Vec<LineSeg> {
         match self.try_project_line_segs_since(first_row, &Unbounded) {
@@ -1176,6 +1235,9 @@ mod tests {
             kopub_justified_space: false,
             origin_is_authoritative: true,
             rows: Vec::new(),
+            empty_anchor_exclusion: None,
+            empty_anchor_row: false,
+            line_grid: None,
         }
     }
 
@@ -1185,7 +1247,7 @@ mod tests {
     /// `body` skips it. For a list paragraph with `margin_left > 0` that is not
     /// a cosmetic difference: the edit route publishes `column_start = 0` while
     /// the render route's frame carves at `snap_base_left(margin_left)`, and
-    /// `stored_row_matches_frame_expectation` compares by exact equality — so
+    /// `line_pieces::stored_piece_matches` compares by exact equality — so
     /// every row of an edited list paragraph fails admission, systematically.
     /// `with_derivable_origin`'s own doc claims the withheld origin stays
     /// "consistent between the record and the frame"; that was true on one
@@ -1281,9 +1343,14 @@ mod tests {
         assert_eq!(carved(&content), vec![misaligned.clone()]);
 
         // The production body constructor owns the column-solver quantization.
-        let body = ParagraphBox::body(1_002.0, 1.0, 0.0, crate::renderer::HWPUNIT_PER_INCH);
-        assert_eq!(body.effective(), 1..1_000);
-        assert_eq!(carved(&body), vec![1..1_000]);
+        // [hwpx-cowork] 2026-11-30: 폭 ≥ 1440 으로 '여백 전에 단 폭을 4 단위로 자르기'를 본다(종전 1_002 → 1..1_000 은 이제
+        // 최소 폭에 걸린다 — 아래 따로 단언, docs/RHWP_TEST_CHANGES.md).
+        let body = ParagraphBox::body(10_002.0, 1.0, 0.0, crate::renderer::HWPUNIT_PER_INCH);
+        assert_eq!(body.effective(), 1..10_000);
+        assert_eq!(carved(&body), vec![1..10_000]);
+        // 여백 뺀 줄 폭 999 < 1440 → 여백을 버리고 단 시작에서 1440.
+        let narrow = ParagraphBox::body(1_002.0, 1.0, 0.0, crate::renderer::HWPUNIT_PER_INCH);
+        assert_eq!(narrow.effective(), 0..PARAGRAPH_MIN_BOX_WIDTH_HWP);
         let cell = ParagraphBox::content_width_px(1_002.0, crate::renderer::HWPUNIT_PER_INCH);
         assert_eq!(
             cell.effective(),
@@ -1420,7 +1487,7 @@ mod tests {
                 ..Default::default()
             }];
             assert!(
-                stored_row_matches_frame_expectation(&horizontal, &stored[0], 0),
+                crate::renderer::line_pieces::stored_piece_matches(&horizontal, &stored[0], 0),
                 "{what}: precondition — the predicate alone would admit this"
             );
             assert!(
@@ -1624,7 +1691,7 @@ mod tests {
 
     fn any_horizontal_difference_falls_through_to_the_strict_reflow() {
         // The predicate is exact equality today and is an open question
-        // (`stored_row_matches_frame_expectation`). Both directions are
+        // (`line_pieces::stored_piece_matches`). Both directions are
         // rejections: a stored row wider than the frame's expectation and one
         // narrower than it are equally "not the row the frame expected".
         let original = frame(0..100, 200, Vec::new());

@@ -2463,6 +2463,7 @@ mod tests {
     /// 과거 누적 vpos 정규화의 오버플로 재현 바이트를 그대로 보존한다.
     /// 저장 원점 보존 이후에도 원본 파서 진입점으로 같은 손상을 검사한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn corrupt_variant_vpos_does_not_overflow_panic() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3133,6 +3134,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_parse_document_issue_265_sample() {
         // Issue #265: 실제 제보 파일 samples/issue_265.hwp 가 HWP 3.0 으로
         // 감지되고 정상적으로 파싱되는지 확인.
@@ -3392,6 +3394,7 @@ mod tests {
     /// 공개 `parse_hwp` 진입점이 low-level CFB 기본값이 아니라 문서 열기 정책을
     /// 선택하고, DocInfo의 압축 해제 출력을 그 정책으로 차단하는지 검증한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_rejects_doc_info_past_e2e_limit() {
         const LIMIT: usize = 1024;
 
@@ -3417,6 +3420,7 @@ mod tests {
     /// trailing bytes는 raw deflate decoder가 본문을 정상 해제할 수 있어도, 이전 구현에서는
     /// 불필요하게 모두 materialize했으므로 원시 입력 제한의 회귀 fixture로 사용한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_rejects_doc_info_raw_input_before_decode() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let mut oversized_raw_doc_info = hwp5_raw_doc_info(&source);
@@ -3439,6 +3443,7 @@ mod tests {
     /// strict CFB가 거부되어 lenient fallback을 타는 경우도 같은 raw 입력 상한을
     /// 디코딩 전에 적용해야 한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_lenient_rejects_doc_info_raw_input_before_decode() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let mut oversized_raw_doc_info = hwp5_raw_doc_info(&source);
@@ -3462,6 +3467,7 @@ mod tests {
     /// 배포 플래그가 있지만 ViewText가 없는 손상 HWP5는 BodyText로 fallback해
     /// 무제한 해제하지 않고, 공개 문서 열기 경계에서 missing ViewText 오류로 끝나야 한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_rejects_missing_viewtext_without_bodytext_fallback() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let (doc_info, _) = hwp5_doc_info_and_first_section(&source);
@@ -3488,6 +3494,7 @@ mod tests {
     /// strict CFB 검증을 통과하지 못해 lenient fallback으로 연 문서도 공개 자동 감지
     /// 경로에서 같은 DocInfo 출력 상한을 적용해야 한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_lenient_path_rejects_doc_info_past_e2e_limit() {
         const LIMIT: usize = 1024;
 
@@ -3521,6 +3528,7 @@ mod tests {
     /// Lenient fallback에서도 배포 플래그가 켜졌다면 정확한 ViewText hierarchy만
     /// 읽어야 한다. 손상된 BodyText를 fallback으로 해제하면 안 된다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_lenient_distribution_rejects_missing_viewtext() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let (doc_info, _) = hwp5_doc_info_and_first_section(&source);
@@ -3548,6 +3556,7 @@ mod tests {
     /// 자동 감지 공개 진입점에서 DocInfo와 첫 BodyText가 각각의 단일 스트림 상한은
     /// 넘지 않아도 같은 문서 열기 누적 예산을 공유하는지 검증한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_rejects_cumulative_output_through_parse_document() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let (doc_info, section) = hwp5_doc_info_and_first_section(&source);
@@ -3581,6 +3590,7 @@ mod tests {
     /// 비밀번호 보호 HWP5도 공개 `parse_document_with_password` 경로에서 같은
     /// 문서 열기 정책의 명시적 상한을 crypto helper에 전달하는지 검증한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_decompression_encrypted_doc_info_uses_e2e_limit() {
         const PASSWORD: &[u8] = b"e2e-open-budget";
 
@@ -3609,6 +3619,7 @@ mod tests {
 
     /// 비밀번호 문서도 복호화 helper에 전달하기 전에 암호문 raw 입력 크기를 차단해야 한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp5_open_encrypted_doc_info_rejects_raw_input_before_decrypt() {
         let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let password = hwp5_raw_doc_info(&source)
@@ -3646,6 +3657,7 @@ mod tests {
     /// HWP3도 public `parse_document` 자동 감지 경로에서 작은 문서 열기 상한을
     /// HWP3 본문 압축 해제 helper로 전달하는지 실제 압축 fixture로 검증한다.
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn hwp3_open_decompression_rejects_compressed_body_through_parse_document() {
         let source = std::fs::read("samples/issue_265.hwp").expect("HWP3 sample 존재");
         assert_eq!(detect_format(&source), FileFormat::Hwp3);
@@ -3727,6 +3739,7 @@ mod tests {
     /// - 비밀번호 제공(틀림) → 실제 복호화 시도 후 WrongPassword (압축 해제 실패)
     /// - 원본은 여전히 정상 파싱 (회귀 없음)
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_encrypted_flag_routes_password_paths() {
         let original = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         // 원본 정상 파싱 (회귀 가드)
@@ -3751,6 +3764,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_encrypted_document_rejects_unsupported_encrypt_version() {
         let original = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
         let modified = set_password_header(&original, 3);
@@ -3817,6 +3831,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "[hwpx-cowork] 2026-11-28 사용자 승인으로 제외 — n31 부터 이 PC 에서 실패(표본 없음 등). 다시 켜기 전에 사용자 승인"]
     fn test_password_encrypted_hwp_full_stream_roundtrip() {
         use crate::model::bin_data::{
             BinData, BinDataCompression, BinDataContent, BinDataStatus, BinDataType,

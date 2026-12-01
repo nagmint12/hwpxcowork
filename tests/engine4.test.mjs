@@ -592,14 +592,14 @@ test('diffDocs: 표 구조 바뀜·표 지움·표 넣음은 표째 덩어리(20
   const added = await base.clone(); added.insertTableAfter(0, 3, { rows: [['새 표', '칸']] }, { author });
   r = await diffDocs(base, added);
   assert.deepEqual([hs(r), ws(r.unsupported)], [[['insert', 's0/p3', true, '']], []]);
-  // 글 문단에 글맵시(편집기가 읽지 못하는 개체)가 생김: 글은 같아 덩어리 없음, 개체는 unsupported(그림은 2026-10-28 부터, 도형·글상자는
-  // 2026-10-30 부터 object 덩어리 — objects_codes·shapes_sync 시험)
-  const pic = await base.clone(); injectObject(pic, 's0/p3', 'hp:textart');
+  // 글 문단에 서버가 옮기지 못하는 개체(동영상)가 생김: 글은 같아 덩어리 없음, 개체는 unsupported(그림은 2026-10-28 부터, 도형·글상자는
+  // 2026-10-30 부터, 글맵시는 2026-11-24 부터 object 덩어리 — objects_codes·shapes_sync·textart_sync 시험. 종전 이 자리의 예는 글맵시였다)
+  const pic = await base.clone(); injectObject(pic, 's0/p3', 'hp:video');
   r = await diffDocs(base, pic);
   assert.deepEqual([r.hunks, ws(r.unsupported)], [[], [['s0/p3', 'object']]]);
   assert.match(r.unsupported[0].detail, /개체\(그림 말고\) 0개 → 1개/);
   // 글 문단을 지웠는데 그 문단에 (그림·도형 말고) 개체가 있으면 delete + 개체 unsupported
-  const picBase = await base.clone(); injectObject(picBase, 's0/p4', 'hp:textart');
+  const picBase = await base.clone(); injectObject(picBase, 's0/p4', 'hp:video');
   const gone = await picBase.clone(); gone.removeBodyParagraph(0, 4);
   r = await diffDocs(picBase, gone);
   assert.deepEqual([r.hunks.map((h) => [h.type, h.ref]), ws(r.unsupported)], [[['delete', 's0/p4']], [['s0/p4', 'object']]]);
@@ -619,13 +619,14 @@ test('diffDocs: 같은 자리에서 표·그림만 없어지거나 생긴 문단
   let r = await diffDocs(base, noTable);
   assert.deepEqual([r.hunks.map((h) => [h.type, h.ref, h.objectSummary]), ws(r.unsupported)], [[['object', 's0/p2', '표 지움']], []]);
   assert.deepEqual(await merged(noTable), [5, [], [], [], ['s0/p2']], '빈 문단을 더하지 않는다(표 칸은 구조가 달라 건너뜀)');
-  // 빈 줄에 개체(글맵시)를 넣음 — 그림·도형은 object 덩어리(objects_codes·shapes_sync 시험), 그 밖의 개체는 unsupported
-  const pic = await base.clone(); injectObject(pic, 's0/p1', 'hp:textart');
+  // 빈 줄에 개체(동영상)를 넣음 — 그림·도형·글맵시는 object 덩어리(objects_codes·shapes_sync·textart_sync 시험), 그 밖의 개체는 unsupported
+  // (종전 이 자리의 예는 글맵시였다 — 2026-11-24 부터 서버가 옮긴다)
+  const pic = await base.clone(); injectObject(pic, 's0/p1', 'hp:video');
   r = await diffDocs(base, pic);
   assert.deepEqual([r.hunks, ws(r.unsupported)], [[], [['s0/p1', 'object']]]);
   assert.match(r.unsupported[0].detail, /개체\(그림 말고\) 0개 → 1개/);
   assert.deepEqual(await merged(pic), [5, [], [], [], []]);
-  // 거꾸로(빈 줄 → 표: 표 넣음, 글맵시 → 빈 줄: 덩어리 없음 + unsupported)
+  // 거꾸로(빈 줄 → 표: 표 넣음, 동영상 → 빈 줄: 덩어리 없음 + unsupported)
   r = await diffDocs(noTable, base);
   assert.deepEqual([r.hunks.map((h) => [h.type, h.ref, h.objectSummary]), r.unsupported], [[['object', 's0/p2', '표 넣음']], []]);
   assert.deepEqual((await diffDocs(pic, base)).hunks, []);

@@ -10,28 +10,45 @@ export const TUTORIAL_SOURCES = [
   { id: 'admin', title: '관리자 참고 문서' },
 ];
 
+/**
+ * 모듈마다의 AI 계약(ai) — 튜토리얼은 실제 AI(관리자·본인 연결·유료 API)를 부르지 않는다(2026-11-12 사용자 결정, 서버 service._exampleDoc).
+ *  example  : 요청을 보낸다. 서버가 연습 문서의 요청을 늘 '예시 답변'(route example)으로 끝낸다 — 준비된 답(tutorial/*-answers.json)이 있어야 한다.
+ *             안내 글은 '미리 준비한 예시 답변'이라고 말한다. '연결된 AI·관리자 API 가 처리'처럼 말하지 않는다.
+ *  prepared : 요청을 보내지 않는다. 미리 넣어 둔 요청·제안으로만 연습한다. 요청 창을 보여 줄 때는 tutorialPreview 로 [보내기]를 잠근다.
+ *  connect  : 실제 연결 방법을 글로 안내만 한다(이 모듈 안에서 요청을 보내지 않는다).
+ *  none     : AI 요청과 관계없다.
+ * 시험 tests/tutorial_ai_contract.test.mjs, 설명 docs/TUTORIAL_MODULES.md '튜토리얼의 AI 계약'.
+ */
+export const TUTORIAL_AI_MODES = Object.freeze(['example', 'prepared', 'connect', 'none']);
+
 export const TUTORIAL_MODULES = [
-  { id: 'report-flow', title: '보고서로 AI 협업 시작', description: '글 선택부터 AI 요청, 메모, 차례 갱신까지 실습합니다.', sourceId: 'report', version: 1 },
-  { id: 'editor-basics', title: '기본 편집과 메모', description: '글 고치기, 되돌리기, 메모와 답글, 저장을 실습합니다.', sourceId: 'overview', version: 1 },
-  { id: 'clipboard-transfer', title: '한글과 복사·붙여넣기', description: '표·그림을 포함한 영역을 복사하고 붙여넣은 결과를 확인합니다.', sourceId: 'clipboard', version: 2 },
-  { id: 'editing-commands', title: '편집 명령', description: '표·그림, 조판 부호, 글자·문단 모양, 표 단축키와 모양 복사를 익힙니다.', sourceId: 'clipboard', version: 1 },
-  { id: 'ai-review', title: 'AI 요청과 제안 검토', description: '준비된 제안을 반영·거절·되돌리며 판단을 연습합니다.', sourceId: 'ai-requests', version: 1 },
-  { id: 'ai-connections', title: '내 AI 연결', description: '내 PC의 Codex·Claude Code를 MCP로 먼저 연결하고, 필요하면 ChatGPT 웹(고급)·API 키(유료)를 고릅니다.', sourceId: 'ai-connect', version: 2 },
-  { id: 'image-create', title: '그림 생성', description: '분석 기준 표를 바탕으로 그림을 생성하는 요청과 반영을 연습합니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'image-replace', title: '그림 변경', description: '기존 그림의 값과 위치를 유지하며 색을 바꾸는 연습입니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'table-format', title: '표 서식과 오탈자', description: '표 서식을 맞추고 문서의 오탈자를 고칩니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'document-proofread', title: '문서 교정', description: '표와 본문의 수치를 대조하고 과도한 해석을 검토합니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'conclusion', title: '결론 쓰기', description: '자료를 근거로 시사점과 정책 제언을 작성합니다.', sourceId: 'ai-advanced', version: 1 },
+  { id:'motion-themes', title:'AI 적용 방식과 반영 효과', description:'같은 예시를 실시간 문서와 내 수정본에서 반영하고 효과를 고릅니다.', sourceId:'ai-advanced', version:1, ai:'example' },
+  { id: 'report-flow', title: '보고서로 AI 협업 시작', description: '글 선택부터 AI 요청, 메모, 차례 갱신까지 전체 흐름을 실습합니다.', sourceId: 'report', version: 1, ai: 'example' },
+  // 2026-11-24: 결과보고서의 독립 묶음 4개를 개별 모듈로도 조합·삭제할 수 있게 분리(기존 report-flow 완전 호환)
+  { id: 'report-ai-edit', title: 'AI 문장 수정 (결과보고서)', description: '문장을 골라 AI에게 맡기고 제안을 반영합니다(5단계).', sourceId: 'report', version: 1, ai: 'example' },
+  { id: 'report-memo-ai', title: '메모와 답글 AI 요청 (결과보고서)', description: '메모를 남기고 답글로 AI에게 요청해 반영합니다(7단계).', sourceId: 'report', version: 1, ai: 'example' },
+  { id: 'report-toc', title: '차례 새로 고침 (결과보고서)', description: '제목 차례를 AI에게 맡겨 자동으로 갱신합니다(2단계).', sourceId: 'report', version: 1, ai: 'example' },
+  { id: 'report-export', title: '한/글 파일로 저장 (결과보고서)', description: '고친 문서를 한/글 파일(HWPX)로 내려받습니다(1단계).', sourceId: 'report', version: 1, ai: 'none' },
+  { id: 'editor-basics', title: '기본 편집과 메모', description: '글 고치기, 되돌리기, 메모와 답글, 저장을 실습합니다.', sourceId: 'overview', version: 1, ai: 'none' },
+  { id: 'clipboard-transfer', title: '한글과 복사·붙여넣기', description: '표·그림을 포함한 영역을 복사하고 붙여넣은 결과를 확인합니다.', sourceId: 'clipboard', version: 2, ai: 'none' },
+  { id: 'editing-commands', title: '편집 명령', description: '표·그림, 조판 부호, 글자·문단 모양, 표 단축키와 모양 복사를 익힙니다.', sourceId: 'clipboard', version: 1, ai: 'none' },
+  { id: 'ai-review', title: 'AI 요청과 제안 검토', description: '준비된 제안을 반영·거절·되돌리며 판단을 연습합니다.', sourceId: 'ai-requests', version: 1, ai: 'prepared' },
+  { id: 'ai-connections', title: '내 AI 연결', description: '내 PC의 Codex·Claude Code를 MCP로 먼저 연결하고, 필요하면 ChatGPT 웹(고급)·API 키(유료)를 고릅니다.', sourceId: 'ai-connect', version: 2, ai: 'connect' },
+  { id: 'image-create', title: '그림 생성', description: '분석 기준 표를 바탕으로 그림을 생성하는 요청과 반영을 연습합니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'image-replace', title: '그림 변경', description: '기존 그림의 값과 위치를 유지하며 색을 바꾸는 연습입니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'table-format', title: '표 서식과 오탈자', description: '표 서식을 맞추고 문서의 오탈자를 고칩니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'document-proofread', title: '문서 교정', description: '표와 본문의 수치를 대조하고 과도한 해석을 검토합니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'conclusion', title: '결론 쓰기', description: '자료를 근거로 시사점과 정책 제언을 작성합니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
   // 'AI로 보고서 만들기'(2026-11-12): AI 작업 카드 3개(같은 연습 보고서·첨부 엑셀·예시 .skill)와 어느 튜토리얼에나 넣는 그림 장면 모듈 3개
-  { id: 'topic-research', title: '주제 조사해 문단 쓰기', description: '주제를 조사해 출처와 함께 보고서 문체의 문단으로 넣습니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'excel-report', title: '엑셀로 절 쓰기', description: '첨부한 엑셀로 절 하나(본문·표 2개·그래프)를 한 번에 씁니다.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'skill-conclusion', title: '내 skill로 결론 쓰기', description: '첨부한 .skill의 작성 규칙대로 시사점·정책제언을 쓰고 차례를 새로 고칩니다. ‘결론 쓰기’와 같은 자리에 쓰므로 둘 중 하나만 넣으세요.', sourceId: 'ai-advanced', version: 1 },
-  { id: 'ai-place', title: '한자리에서 하는 AI 작업', description: '자료·내 AI·제안·한/글 파일이 한 화면에서 이어지는 흐름을 그림으로 봅니다.', sourceId: null, version: 1 },
-  { id: 'hangul-export', title: '한/글 파일로 가져가기', description: '반영한 문서를 한/글 파일로 저장하는 흐름을 그림으로 보고 [한글로 저장]을 누릅니다.', sourceId: null, version: 1 },
-  { id: 'own-ai', title: '내 AI와 skill 그대로', description: '내가 쓰는 AI와 그 AI의 skill을 연결해 같은 작업을 맡기는 방법을 그림으로 봅니다.', sourceId: null, version: 1 },
-  { id: 'admin-reference', title: '관리자 참고', description: '관리자 문서의 내용을 확인합니다.', sourceId: 'admin', version: 1 },
-  { id: 'guide', title: '직접 작성한 안내', description: '어느 위치에나 제목과 설명을 직접 작성해 넣습니다.', sourceId: null, version: 1 },
-  { id: 'custom', title: '직접 구성한 행동', description: '클릭·입력·글 선택·등록된 custom 동작을 단계별로 조합합니다.', sourceId: null, version: 1 },
+  { id: 'topic-research', title: '주제 조사해 문단 쓰기', description: '주제를 조사해 출처와 함께 보고서 문체의 문단으로 넣습니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'excel-report', title: '엑셀로 절 쓰기', description: '첨부한 엑셀로 절 하나(본문·표 2개·그래프)를 한 번에 씁니다.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'skill-conclusion', title: '내 skill로 결론 쓰기', description: '첨부한 .skill의 작성 규칙대로 시사점·정책제언을 쓰고 차례를 새로 고칩니다. ‘결론 쓰기’와 같은 자리에 쓰므로 둘 중 하나만 넣으세요.', sourceId: 'ai-advanced', version: 1, ai: 'example' },
+  { id: 'ai-place', title: '한자리에서 하는 AI 작업', description: '자료·내 AI·제안·한/글 파일이 한 화면에서 이어지는 흐름을 그림으로 봅니다.', sourceId: null, version: 1, ai: 'none' },
+  { id: 'hangul-export', title: '한/글 파일로 가져가기', description: '반영한 문서를 한/글 파일로 저장하는 흐름을 그림으로 보고 [한글로 저장]을 누릅니다.', sourceId: null, version: 1, ai: 'none' },
+  { id: 'own-ai', title: '내 AI와 skill 그대로', description: '내가 쓰는 AI와 그 AI의 skill을 연결해 같은 작업을 맡기는 방법을 그림으로 봅니다.', sourceId: null, version: 1, ai: 'none' },
+  { id: 'admin-reference', title: '관리자 참고', description: '관리자 문서의 내용을 확인합니다.', sourceId: 'admin', version: 1, ai: 'none' },
+  { id: 'guide', title: '직접 작성한 안내', description: '어느 위치에나 제목과 설명을 직접 작성해 넣습니다.', sourceId: null, version: 1, ai: 'none' },
+  { id: 'custom', title: '직접 구성한 행동', description: '클릭·입력·글 선택·등록된 custom 동작을 단계별로 조합합니다.', sourceId: null, version: 1, ai: 'example' },
 ];
 
 const refs = (...ids) => ids.map(moduleId => ({ key: moduleId, moduleId }));
@@ -42,6 +59,7 @@ export const DEFAULT_TUTORIAL_DEFINITION = {
     { id: 'report', title: '결과보고서', description: 'AI 요청·제안 반영·메모·차례 갱신을 화면 안내로 연습합니다(3~5분).', sourceId: 'report', enabled: true, modules: refs('report-flow') },
     // 2026-11-12: AI 작업 중심으로 재구성 — 조사·엑셀·검토·skill 결론을 준비된 예시 답변으로 맡기고 한/글 파일로 가져간다(유료 호출 없음)
     { id: 'ai-work', title: 'AI로 보고서 만들기 — 조사·엑셀·검토', description: '주제 조사, 엑셀로 절 쓰기, 문서 교정, 내 skill로 결론 쓰기를 AI에게 맡기고 반영해 한/글 파일로 가져갑니다. 작업마다 [보내기]·[모두 반영] 두 번이면 됩니다(약 5분).', sourceId: 'ai-advanced', enabled: true, modules: refs('ai-place', 'topic-research', 'excel-report', 'document-proofread', 'skill-conclusion', 'hangul-export', 'own-ai') },
+    { id:'motion-themes', title:'AI 적용 방식과 반영 효과', description:'문단·제목·서식에 두 가지 적용 방식과 반영 효과를 체험합니다.', sourceId:'ai-advanced', enabled:true, modules:refs('motion-themes') },
     { id: 'ai-requests', title: 'AI 작업 맡기기', description: 'AI 요청, 제안 검토와 반영, 메모와 답글을 연습합니다.', sourceId: 'ai-requests', enabled: true, modules: refs('ai-review') },
     // 2026-11-13: 연결 우선순위 — 내 PC의 구독 에이전트(Codex·Claude Code) 먼저, ChatGPT 웹(고급)·API 키(유료)는 선택
     { id: 'ai-connect', title: 'AI 연결 — 내 PC의 Codex·Claude Code', description: '내 PC에서 쓰는 Codex·Claude Code를 연결해 요청을 바로 처리하게 합니다. 구독 요금제 그대로라 추가 비용이 없습니다. ChatGPT 웹(고급)과 API 키(유료)는 필요할 때만 고릅니다.', sourceId: 'ai-connect', enabled: true, modules: refs('ai-connections') },

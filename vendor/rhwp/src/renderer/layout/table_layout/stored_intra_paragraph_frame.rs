@@ -296,7 +296,8 @@ impl LayoutEngine {
         if !start_cut.is_empty() || end_cut.is_empty() {
             return None;
         }
-        let cells = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         if cells.len() != end_cut.len() {
             return None;
         }
@@ -339,7 +340,8 @@ impl LayoutEngine {
         available: f64,
         styles: &ResolvedStyleSet,
     ) -> Option<f64> {
-        let order = Self::row_cut_cell_order(table, row);
+        // [hwpx-cowork] 같은 표 조각에서 인증된 행 색인의 칸 차례를 재사용한다.
+        let order = self.indexed_row_cut_cell_order(table, row);
         if order.is_empty() || order.len() != end_cut.len() || !available.is_finite() {
             return None;
         }

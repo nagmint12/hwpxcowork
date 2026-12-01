@@ -102,19 +102,70 @@ fn border_line(tag: &str, t: i64, w: i64, c: i64) -> String {
     )
 }
 
-/// `bf.fi` → `<hc:fillBrush>`. 빈 객체면 요소 자체를 생략한다(원본과 동일).
-fn fill_brush(fi: &Value) -> String {
-    let Some(wb) = fi.get("wb").filter(|v| v.is_object()) else {
-        return String::new();
-    };
-    format!(
-        "<hc:fillBrush><hc:winBrush{}/></hc:fillBrush>",
-        attrs(&[
-            ("faceColor", av(colorref(geti(wb, "fc", 0)))),
-            ("hatchColor", av(colorref(geti(wb, "hc", 0)))),
-            ("alpha", av(geti(wb, "al", 0))),
-        ])
-    )
+/// 무늬 종류 — HWP5 값 0~5(-1 = 무늬 없음). `export.rs HATCH_STYLE` 과 같은 차례.
+// [hwpx-cowork] 2026-11-23 HWP5 무늬 번호 차례(2 = SLASH, 3 = BACK_SLASH — `model/style.rs SolidFill::pattern_from_hwp5`,
+// #8978 한/글 2022 실측). 문서모델도 같은 번호를 쓴다: 3 을 실어 보내면 한/글이 BACK_SLASH 로 받았다
+// (artifacts/clipboard-pure-20261123/runs/fills — 원본 SLASH 도형이 BACK_SLASH 로 붙던 원인).
+const HATCH_STYLE: [&str; 6] = ["HORIZONTAL", "VERTICAL", "SLASH", "BACK_SLASH", "CROSS", "CROSS_DIAGONAL"];
+/// 그러데이션 종류 — HWP5 값 1~4. 한/글 2022 클립보드 `gr.ty` 1 = 원본 HWPX `LINEAR` (실측).
+const GRADATION_TYPE: [&str; 5] = ["", "LINEAR", "RADIAL", "CONICAL", "SQUARE"];
+
+/// `fi`(테두리/배경·도형 채우기) → `<hc:fillBrush>`. 빈 객체면 요소 자체를 생략한다(원본과 동일).
+///
+/// [hwpx-cowork] 2026-11-23 단색(`wb`)만 옮기던 것을 무늬(`wb.hs`)·그러데이션(`gr`)까지 옮긴다.
+/// 한/글 2022 가 복사한 문서모델(`artifacts/clipboard-pure-20261123/hancom/all`)의 표 칸 그러데이션
+/// `{"gr":{"ty":1,"an":90,"cx":0,"cy":0,"st":255,"cn":2,"sc":50,"al":0,"co":[{"va":6438172},{"va":16777215}]}}`
+/// 가 원본 HWPX `<hc:gradation type="LINEAR" angle="90" … colorNum="2" stepCenter="50">` 두 색과 같다.
+/// 그림 채우기(`im`)는 표본이 없어 옮기지 않는다(미검증).
+pub(super) fn fill_brush(fi: &Value) -> String {
+    let mut inner = String::new();
+    if let Some(wb) = fi.get("wb").filter(|v| v.is_object()) {
+        let hs = geti(wb, "hs", -1);
+        inner.push_str(&format!(
+            "<hc:winBrush{}/>",
+            attrs(&[
+                ("faceColor", av(colorref(geti(wb, "fc", 0)))),
+                ("hatchColor", av(colorref(geti(wb, "hc", 0)))),
+                ("hatchStyle", usize::try_from(hs).ok().and_then(|h| HATCH_STYLE.get(h)).and_then(|h| av(h))),
+                ("alpha", av(geti(wb, "al", 0))),
+            ])
+        ));
+    }
+    if let Some(gr) = fi.get("gr").filter(|v| v.is_object()) {
+        let colors: Vec<&Value> = gr
+            .get("co")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        let ty = usize::try_from(geti(gr, "ty", 1))
+            .ok()
+            .and_then(|t| GRADATION_TYPE.get(t))
+            .filter(|t| !t.is_empty())
+            .copied()
+            .unwrap_or("LINEAR");
+        inner.push_str(&format!(
+            "<hc:gradation{}>",
+            attrs(&[
+                ("type", av(ty)),
+                ("angle", av(geti(gr, "an", 0))),
+                ("centerX", av(geti(gr, "cx", 0))),
+                ("centerY", av(geti(gr, "cy", 0))),
+                ("step", av(geti(gr, "st", 255))),
+                ("colorNum", av(colors.len())),
+                ("stepCenter", av(geti(gr, "sc", 50))),
+                ("alpha", av(geti(gr, "al", 0))),
+            ])
+        ));
+        for c in colors {
+            inner.push_str(&format!("<hc:color value=\"{}\"/>", colorref(geti(c, "va", 0))));
+        }
+        inner.push_str("</hc:gradation>");
+    }
+    if inner.is_empty() {
+        String::new()
+    } else {
+        format!("<hc:fillBrush>{inner}</hc:fillBrush>")
+    }
 }
 
 /// `<hh:borderFills>` 를 만들고 `ids.borderfill_id[objid]` 를 채운다.

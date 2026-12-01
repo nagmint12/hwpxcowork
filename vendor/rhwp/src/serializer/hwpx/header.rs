@@ -42,7 +42,7 @@ pub(crate) fn write_header_with_storage<S: crate::storage::Storage>(
     doc: &Document,
     ctx: &SerializeContext,
     storage: &S,
-    for_hancom_clipboard: bool,
+    _for_hancom_clipboard: bool, // [hwpx-cowork] 2026-12-01 탭 옛 꼴은 이제 판(physical_units)만 본다
 ) -> Result<Vec<u8>, SerializeError>
 where
     S::Error: std::fmt::Display,
@@ -104,7 +104,11 @@ where
     write_fontfaces(&mut w, &doc.doc_info, ctx, storage)?;
     write_border_fills(&mut w, &doc.doc_info, ctx, storage)?;
     write_char_properties(&mut w, &doc.doc_info, ctx, storage)?;
-    write_tab_properties(&mut w, &doc.doc_info, for_hancom_clipboard && !physical_units, storage)?;
+    // [hwpx-cowork] 2026-12-01 줄·틀: xmlVersion 1.4 미만 패키지(`physical_units` 거짓)는 저장(내보내기)도 클립보드처럼 옛 꼴 tabItem
+    // (바이너리 2× 단위 원값, switch 없음)으로 쓴다 — 파서가 그 판의 HwpUnitChar case 값을 2배 하지 않고 읽으므로(1b24d2d1ea `parse_tab_def`,
+    // 한/글 2022 와 같은 규칙) 절반 case 를 쓰면 다시 열 때 탭이 절반 자리로 간다. editcheck 'fresh DIFF'(편집 뒤 내보내 다시 연 조판 ≠
+    // 편집한 조판): mwmovzmt6fa5d2·mwu2xx1g9127bb·mwu30tgd600152·mwu5yimae6429e(xmlVersion 1.2, 원본 탭 = switch 없는 tabItem).
+    write_tab_properties(&mut w, &doc.doc_info, !physical_units, storage)?;
     write_numberings(&mut w, &doc.doc_info, storage)?;
     write_bullets(&mut w, &doc.doc_info, ctx, storage)?;
     write_para_properties(&mut w, &doc.doc_info, ctx, physical_units, storage)?;
@@ -129,7 +133,7 @@ where
                 .map_err(|e| SerializeError::XmlError(format!("head tail splice: {e}")))?;
         }
         None => {
-            write_compatible_document(&mut w, storage)?;
+            write_compatible_document(&mut w, doc.doc_info.compatibility, storage)?;
             write_doc_option(&mut w, storage)?;
             write_track_change_config(&mut w, doc.doc_info.track_change_flags(), storage)?;
         }
@@ -433,7 +437,8 @@ where
             ("threeD", three_d),
             ("shadow", shadow),
             ("centerLine", center_line_type(bf)),
-            ("breakCellSeparateLine", "0"),
+            // [hwpx-cowork] 2026-11-23 원본 값을 싣는다(종전 0 고정).
+            ("breakCellSeparateLine", bool01(bf.break_cell_separate_line)),
         ],
         storage,
     )?;
@@ -1469,8 +1474,11 @@ fn write_para_line_spacing<W: Write, S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    let value = if case && !matches!(ps.line_spacing_type, LineSpacingType::Percent) {
-        ps.line_spacing / 2
+    // [hwpx-cowork]. 한/글 2022 재저장 고정 140 CHAR는 case=140, default=281.
+    let sized_case = case && ps.line_spacing_type != LineSpacingType::Percent;
+    let char_unit = sized_case && ps.line_spacing & 1 != 0;
+    let value = if sized_case {
+        ps.line_spacing >> 1
     } else {
         ps.line_spacing
     };
@@ -1480,7 +1488,7 @@ where
         &[
             ("type", line_spacing_type_str(ps.line_spacing_type)),
             ("value", &xml_value(storage, value)?),
-            ("unit", "HWPUNIT"),
+            ("unit", if char_unit { "CHAR" } else { "HWPUNIT" }),
         ],
         storage,
     )
@@ -1651,23 +1659,33 @@ where
 // =====================================================================
 fn write_compatible_document<W: Write, S: crate::storage::Storage>(
     w: &mut Writer<W>,
+    settings: crate::model::compatibility::DocumentCompatibility,
     storage: &S,
 ) -> Result<(), SerializeError>
 where
     S::Error: std::fmt::Display,
 {
-    start_tag_attrs(
-        w,
-        "hh:compatibleDocument",
-        &[("targetProgram", "HWP201X")],
-        storage,
-    )?;
+    // [hwpx-cowork]. HWP5 → HWPX. 한/글 재저장 MS_WORD 35개, HWP200X 12개, Hunmin 6개.
+    if let Some(target) = settings.xml_target() {
+        start_tag_attrs(w, "hh:compatibleDocument", &[("targetProgram", target)], storage)?;
+    } else {
+        start_tag(w, "hh:compatibleDocument", storage)?;
+    }
     // 한컴 산출물(2014 저장 빈 문서 · samples/hwpx/ref/ref_empty.hwpx)과 같이 자기닫힘으로
     // 쓴다. 종전의 <hh:char/><hh:paragraph/><hh:section/><hh:object/><hh:field/> 다섯은
     // HWP5 LayoutCompatibility 레코드의 필드 묶음 이름이지 HWPX 요소가 아니며, 엄격한
     // 소비자(한글 2014)는 이 다섯이 있으면 열기에서 종료한다. 원본 꼬리를 splice 하는
     // 경로(`write_header_splices_doc_settings_tail_verbatim`)와 같은 꼴이 된다.
-    empty_tag(w, "hh:layoutCompatibility", &[], storage)?;
+    let mut options = settings.xml_options().peekable();
+    if options.peek().is_none() {
+        empty_tag(w, "hh:layoutCompatibility", &[], storage)?;
+    } else {
+        start_tag(w, "hh:layoutCompatibility", storage)?;
+        for name in options {
+            empty_tag(w, &format!("hh:{name}"), &[], storage)?;
+        }
+        end_tag(w, "hh:layoutCompatibility", storage)?;
+    }
     end_tag(w, "hh:compatibleDocument", storage)?;
     Ok(())
 }

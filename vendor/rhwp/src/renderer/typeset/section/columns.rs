@@ -1,18 +1,228 @@
 //! 구역 columns 책임. 기존 조건과 호출 순서를 보존한다.
+use super::SectionTypesetInput;
+use crate::model::page::ColumnDirection;
 use crate::renderer::typeset::{
-    column_def_design_spacing_px, hwpunit_to_px, paper_overlay_object_bottom_abs_px,
-    ColumnBreakType, Control, PageDef, PageItem, PageLayoutInfo, Paragraph, ResolvedStyleSet,
-    TypesetEngine, TypesetState,
+    column_def_design_spacing_px, fit_boundary::hu, hwpunit_to_px,
+    paper_overlay_object_bottom_abs_px, paragraph::grid, ColumnBreakType, ColumnType, Control,
+    PageDef, PageItem, PageLayoutInfo, Paragraph, ResolvedStyleSet, TypesetEngine, TypesetState,
 };
+
 impl TypesetEngine {
-    pub(in crate::renderer::typeset) fn process_multicolumn_break(
+    /// [hwpx-cowork] X1: 다단 다시 채우기·배분 단 균형 (신문형 단 정의 전환은 단 정의 전환).
+    /// 같은 쪽의 완전한 일반 본문 문단만 다시 채우고, 수용한 줄을 그리기에 넘긴다.
+    pub(super) fn refill_plain_two_columns<S: crate::storage::Storage>(
+        &self,
+        st: &mut TypesetState,
+        input: &SectionTypesetInput<'_>,
+        before: usize,
+        definition_change: bool,
+        storage: &S,
+    ) -> Result<Option<f64>, S::Error> {
+        if !st.profile.hwpx_container()
+            || st.col_count != 2
+            || st.current_zone_y_offset != 0.0
+            || st.current_start_height != 0.0
+            // [hwpx-cowork] 2026-11-30 주석 K13b: 각주 몫은 각주 영역 기록(`NoteArea::share_hu`)을 읽는다(`note_share_px`·`note_share_hu`) — 이 파일의 다른 자리도 같다.
+            || st.note_share_px() != 0.0
+            || st.current_bottom_fixed_exclusion != 0.0
+            || st.current_endnote_flow
+            || !st.deferred_column_shapes.is_empty()
+            || !st.page_start_stored_frames.is_empty()
+            || !st.deferred_next_column_stored_frames.is_empty()
+            || st.wrap_around_cs >= 0
+            || !st.current_column_wrap_around_paras.is_empty()
+            || !st.current_column_overlay_continuations.is_empty()
+            || !st.visible_float_exclusions.is_empty()
+            || !st.page_anchored_bands.is_empty()
+            || grid::paragraphs_line_grid(input.paragraphs) != 0
+        {
+            return Ok(None);
+        }
+        let previous_columns = st
+            .pages
+            .last()
+            .map_or(&[][..], |page| page.column_contents.as_slice());
+        let [current] = st.current_items.as_slice() else {
+            return Ok(None);
+        };
+        let index = current.para_index();
+        if index + 1 != before {
+            return Ok(None);
+        }
+        let para = &input.paragraphs[index];
+        let definition = input.paragraphs[..before]
+            .iter()
+            .rev()
+            .find_map(|para| para.controls.iter().find_map(|control| match control {
+                Control::ColumnDef(definition) => Some(definition),
+                _ => None,
+            }))
+            .unwrap_or(input.column_def);
+        if !definition.same_width
+            || definition.column_count != 2
+            || definition.direction != ColumnDirection::LeftToRight
+            || definition.column_type != st.current_zone_column_type
+            || !(definition.column_type == ColumnType::Distribute
+                || (definition_change && definition.column_type == ColumnType::Normal))
+            || !input.styles.para_styles.get(para.para_shape_id as usize)
+                .is_some_and(|style| grid::is_plain_column_text(para, style))
+            || (para.column_type == ColumnBreakType::Column
+                && !para.controls.iter().any(|ctrl| matches!(ctrl, Control::ColumnDef(_))))
+        {
+            return Ok(None);
+        }
+
+        let width = st.layout.column_areas.first().map(|area| area.width);
+        let formatted = self.format_paragraph_with_known_square_band_with_storage(
+            para, input.composed.get(index), input.styles, width, false, storage,
+        )?;
+        let count = formatted.line_count();
+        let original_cut = match (st.current_column, previous_columns, current) {
+            (0, [], PageItem::FullParagraph { .. }) => count,
+            (1, [left], PageItem::PartialParagraph { start_line, end_line, .. })
+                if *end_line == count
+                    && left.column_index == 0
+                    && left.zone_y_offset == 0.0
+                    && left.start_height == 0.0
+                    && !left.endnote_flow
+                    && left.wrap_anchors.is_empty()
+                    && left.placement_records.is_empty()
+                    && left.overlay_continuations.is_empty()
+                    && matches!(left.items.as_slice(),
+                        [PageItem::PartialParagraph { para_index, start_line: 0, end_line }]
+                            if *para_index == index && end_line == start_line) => *start_line,
+            _ => return Ok(None),
+        };
+        if count == 0
+            || formatted.spacing_before != 0.0
+            || formatted.spacing_after != 0.0
+            || formatted.line_heights.iter().any(|height| *height <= 0.0)
+            || formatted.line_spacings.iter().any(|gap| *gap < 0.0)
+        {
+            return Ok(None);
+        }
+
+        // 줄 사이 간격은 앞 줄을 전진시킬 때만 사용한다. 마지막 줄의 점유 끝이 단 사용량이다.
+        let mut ends = Vec::new();
+        storage.reserve(&mut ends, count)?;
+        let mut top = 0_i64;
+        for line in 0..count {
+            let bottom = top + hu(formatted.line_heights[line], self.dpi);
+            ends.push((top, bottom));
+            top = bottom + hu(formatted.line_spacings[line], self.dpi);
+        }
+        let used = |start: usize, end: usize| {
+            if start == end {
+                0
+            } else {
+                ends[end - 1].1 - ends[start].0
+            }
+        };
+        let left_used = used(0, original_cut);
+        let right_used = used(original_cut, count);
+        let maximum = left_used.max(right_used);
+        let mut cut = original_cut;
+        if maximum >= 1000 {
+            // 단 남은 높이 평균/단 남은 높이: 최댓값에서 두 단의 평균 여유(반올림)를 뺀 한도.
+            let mut limit = maximum - ((maximum - left_used) + (maximum - right_used) + 1) / 2;
+            if limit > 0 && limit < maximum {
+                loop {
+                    // 단 처음: 비어 있는 첫 단에는 첫 줄을 놓는다.
+                    cut = ends.partition_point(|&(_, bottom)| bottom <= limit).max(1);
+                    if used(0, cut).max(used(cut, count)) <= limit || limit == maximum {
+                        break;
+                    }
+                    limit = (limit + 1000).min(maximum);
+                }
+            }
+        }
+        let (Ok(left_hu), Ok(right_hu)) =
+            (i32::try_from(used(0, cut)), i32::try_from(used(cut, count)))
+        else {
+            return Ok(None);
+        };
+        let left_height = hwpunit_to_px(left_hu, self.dpi);
+        let right_height = hwpunit_to_px(right_hu, self.dpi);
+        if cut != original_cut {
+            // 독립 재저장본의 단 나눔은 이미 확정되어 있다. 처음 한 단에 채운 본문만 새로 자른다.
+            if st.current_column != 0
+                || st.host_compositions.contains_key(&index)
+                || st.stored_column_top_spacings.contains_key(&index)
+            {
+                return Ok(None);
+            }
+            let accepted = st
+                .computed_paragraphs
+                .get(&index)
+                .or(formatted.computed_paragraph.as_ref())
+                .or_else(|| input.composed.get(index))
+                .filter(|comp| comp.lines.len() == count);
+            let Some(accepted) = accepted else {
+                return Ok(None);
+            };
+            let accepted = crate::storage::try_clone(accepted, storage)?;
+            st.remove_last_item();
+            for (start_line, end_line, height) in [(0, cut, left_height), (cut, count, right_height)] {
+                st.record_grid_paragraph_with_storage(index, &accepted, storage)?;
+                st.append_item_with_storage(
+                    PageItem::PartialParagraph { para_index: index, start_line, end_line },
+                    storage,
+                )?;
+                st.align_flow_to(height);
+                if start_line == 0 {
+                    st.advance_after_multicolumn_fragment_with_storage(storage)?;
+                }
+            }
+        }
+        Ok(Some(left_height.max(right_height)))
+    }
+
+    pub(super) fn switch_column_definition<S: crate::storage::Storage>(
+        &self,
+        st: &mut TypesetState,
+        input: &SectionTypesetInput<'_>,
+        index: usize,
+        origins: &mut Vec<(usize, f64)>,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        let para = &input.paragraphs[index];
+        let gap = self.section_column_spacing_hu.get().filter(|gap| *gap >= 0);
+        let origin = if let Some(gap) = gap.filter(|gap| {
+            st.col_count == 2 && para.controls.iter().any(|control| {
+                matches!(control, Control::ColumnDef(cd)
+                    if cd.column_count == 1 && cd.column_type == ColumnType::Normal && cd.spacing == 0)
+            })
+                && input.paragraphs[index..].iter().enumerate()
+                    .take_while(|(offset, next)| *offset == 0 || (
+                        next.column_type == ColumnBreakType::None
+                            && !next.controls.iter().any(|control| matches!(control, Control::ColumnDef(_)))
+                    ))
+                    .all(|(_, next)| input.styles.para_styles.get(next.para_shape_id as usize)
+                        .is_some_and(|style| grid::is_plain_column_text(next, style)))
+                && st.current_height + hwpunit_to_px(*gap, self.dpi) < st.base_available_height()
+        }) {
+            self.close_band_with_storage(st, input, index, true, storage)?
+                .map(|height| height + hwpunit_to_px(gap, self.dpi))
+        } else {
+            None
+        };
+        if let Some(origin) = self.process_multicolumn_break(
+            st, index, input.paragraphs, input.page_def, input.styles, origin,
+        ) {
+            storage.push(origins, (st.pages.len() - 1, origin))?;
+        }
+        Ok(())
+    }
+
+    fn process_multicolumn_break(
         &self,
         st: &mut TypesetState,
         para_idx: usize,
         paragraphs: &[Paragraph],
         page_def: &PageDef,
         styles: &ResolvedStyleSet,
-    ) {
+        balanced_origin: Option<f64>,
+    ) -> Option<f64> {
         st.finish_deferred_column_shapes();
         let closing_column_type = st
             .current_items
@@ -20,12 +230,52 @@ impl TypesetEngine {
             .map(PageItem::para_index)
             .and_then(|index| crate::renderer::declared_column_type_at(paragraphs, index))
             .filter(|kind| *kind == st.current_zone_column_type);
-        let plain_text_zone = crate::renderer::plain_text_column_zone(
+        let plain_text_zone = balanced_origin.is_some() || crate::renderer::plain_text_column_zone(
             paragraphs,
             para_idx,
             closing_column_type,
             styles,
         );
+        // [hwpx-cowork] X1: 다단 다시 채우기. 검증한 한 단→신문형 두 단의 평문 띠는
+        // 앞 띠 마지막 줄의 본체 하단(뒤 줄간격 제외)과 구역 spaceColumns를 쓴다.
+        let newspaper_origin = (st.col_count == 1
+            && st.current_zone_y_offset == 0.0
+            && st.note_share_px() == 0.0
+            && plain_text_zone
+            && st.profile.hwpx_container()
+            && !styles.flow_options.base_line_spacing_on_line_grid
+            && !styles.flow_options.adjust_vert_pos_of_line
+            && grid::paragraphs_line_grid(paragraphs) > 0
+            && grid::has_equal_newspaper_columns(&paragraphs[..=para_idx]))
+            .then(|| {
+                let gap = self.section_column_spacing_hu.get().filter(|gap| *gap >= 0)?;
+                let PageItem::FullParagraph { para_index } = *st.current_items.last()? else {
+                    return None;
+                };
+                let paragraph = &paragraphs[para_index];
+                let is_plain = |index: usize| {
+                    let para = &paragraphs[index];
+                    styles.para_styles.get(para.para_shape_id as usize)
+                        .is_some_and(|style| grid::is_plain_column_text(para, style))
+                };
+                if !is_plain(para_idx) || !st.current_items.iter().all(|item| {
+                    matches!(item, PageItem::FullParagraph { para_index } if is_plain(*para_index))
+                }) {
+                    return None;
+                }
+                let end_line = st.computed_paragraphs.get(&para_index)
+                    .map_or(paragraph.line_segs.len(), |comp| comp.lines.len());
+                let bounds = st.paragraph_fragment_content_bottoms.get(&(para_index, end_line))?;
+                ((bounds.flow_end - st.current_height).abs() <= self.dpi / 14400.0)
+                    .then_some((para_index, bounds.content_bottom, gap))
+            }).flatten();
+        if let Some((para_index, content_bottom, _)) = newspaper_origin {
+            // [hwpx-cowork] X1: 기존 그리기 경로는 띠를 닫을 때 원본 줄간격을 뺀다.
+            // 그 경로에 수용한 본체 끝과 그 줄간격을 함께 발행해 앞 띠 높이를 공유한다.
+            let spacing = paragraphs[para_index].line_segs.last()
+                .map_or(0.0, |seg| hwpunit_to_px(seg.line_spacing.max(0), self.dpi));
+            st.record_stored_paragraph_flow_end(para_index, content_bottom + spacing);
+        }
         // 저장 줄의 내용 하단을 인증한 경우에만 영역 간격과 겹치는 문단 꼬리 여백을 제외한다.
         let closing_text_bounds = (st.col_count == 1 && plain_text_zone)
             .then(|| {
@@ -263,13 +513,19 @@ impl TypesetEngine {
                 self.dpi,
             )
         });
-        let candidate_offset = st.current_zone_y_offset
-            + (vpos_zone_height - blank_tail_excess - header_entry_pad.unwrap_or(0.0) * 2.0)
-                .max(0.0)
-            + tac_band_extra
-            + st.current_zone_design_spacing_px / 2.0
-            + new_ds / 2.0
-            + solo_zone_pad;
+        let candidate_offset = if let Some(origin) = balanced_origin {
+            origin
+        } else if let Some((_, content_bottom, gap)) = newspaper_origin {
+            st.current_zone_y_offset + content_bottom + hwpunit_to_px(gap, self.dpi)
+        } else {
+            st.current_zone_y_offset
+                + (vpos_zone_height - blank_tail_excess - header_entry_pad.unwrap_or(0.0) * 2.0)
+                    .max(0.0)
+                + tac_band_extra
+                + st.current_zone_design_spacing_px / 2.0
+                + new_ds / 2.0
+                + solo_zone_pad
+        };
         let paper_overlay_tail_overflows_page = paragraphs[para_idx].column_type
             == ColumnBreakType::Column
             && Self::upcoming_paper_overlay_tail_overflows_page(
@@ -287,9 +543,9 @@ impl TypesetEngine {
         } else {
             hwpunit_to_px(6000, self.dpi)
         };
-        if paper_overlay_tail_overflows_page
-            || candidate_offset > st.base_available_height() - reserved_height
-        {
+        let starts_new_page = paper_overlay_tail_overflows_page
+            || candidate_offset > st.base_available_height() - reserved_height;
+        if starts_new_page {
             st.push_new_page();
             // 새 페이지 첫 zone: 새 zone 디자인 spacing /2 만 (이전 zone 은 이전 페이지).
             st.align_zone_origin(new_ds / 2.0);
@@ -309,6 +565,7 @@ impl TypesetEngine {
                 break;
             }
         }
+        balanced_origin.filter(|_| !starts_new_page)
     }
     /// [#2019 v3] 명시 단나누기 뒤에 이어지는 Paper-overlay footer band 가
     /// body frame 하단을 넘고, 곧 명시 쪽나누기가 이어지면 그 band 는 현재 쪽
@@ -420,8 +677,9 @@ impl TypesetEngine {
 
         let first_line_h = paragraphs
             .get(para_idx)
-            .and_then(|p| p.line_segs.first())
-            .map(|s| hwpunit_to_px(s.line_height.saturating_add(s.line_spacing), self.dpi))
+            // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.
+            .and_then(|p| crate::renderer::typeset::line_advance::first_line_advance_hu(&p.line_segs))
+            .map(|advance| hwpunit_to_px(advance, self.dpi))
             .filter(|h| *h > 0.0)
             .unwrap_or(1.0);
         let room_after_band = st.available_height() - band_height_px;

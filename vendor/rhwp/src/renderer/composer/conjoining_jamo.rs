@@ -147,7 +147,7 @@ pub(crate) fn project_stored_rows_with_selected_program_with_storage<S: crate::s
             .for_stored_body_rows(para)
             .frame(first.vertical_pos);
         let rows = crate::storage::optional(
-            super::line_breaking::layout_paragraph_in_frame_with_storage(
+            super::line_breaking::build_line::fill_frame( // [hwpx-cowork] 2026-11-28 줄 조각 K8: line_build 들머리(build_line)로 — 결과 그대로
                 para, &mut frame, styles, dpi, storage,
             ),
             failure,

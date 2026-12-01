@@ -87,7 +87,7 @@ def hwp_pids():
 class Server:
     """node server/index.js 를 임시 config·data·모의 AI·포트 0 으로 띄운다(tests/helpers/server.mjs 와 같은 규칙)"""
 
-    def __init__(self, tmp):
+    def __init__(self, tmp, studio_dir=None):
         self.tmp = tmp
         self.data = tmp / 'data'
         self.data.mkdir()
@@ -105,6 +105,8 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('HWPX_COWORK_')}
         env.update(HWPX_COWORK_CONFIG=str(self.config), HWPX_COWORK_DATA_DIR=str(self.data), HWPX_COWORK_AI_MOCK='1',
                    HWPX_COWORK_PORT='0', HWPX_COWORK_HOST='127.0.0.1')
+        if studio_dir is not None:
+            env['HWPX_COWORK_STUDIO_DIR'] = str(pathlib.Path(studio_dir).resolve())
         # stdout 은 시작 줄(LISTENING·NONCE)을 읽느라 이 프로세스가 받아 server.out.log 로, stderr 는 서버가 바로 server.err.log 로
         self.proc = None
         self.log = open(tmp / 'server.out.log', 'w', encoding='utf-8', newline='')

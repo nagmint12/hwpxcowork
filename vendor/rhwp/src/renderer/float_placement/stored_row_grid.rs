@@ -9,7 +9,7 @@ use super::{
 pub(super) fn owns_fragment_outer_frame(para: &Paragraph, table: &Table) -> bool {
     if table.layout_page_break() != TablePageBreak::RowBreak
         || !is_para_topbottom_float(&table.common)
-        || table.common.vert_align != VertAlign::Top
+        || table.common.layout_vert_align() != VertAlign::Top
         || table.caption.is_some()
         || !para.text.is_empty()
         || table.row_count < 2

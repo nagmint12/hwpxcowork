@@ -30,6 +30,7 @@ pub use native_pua_fonts::NativePuaFontRequest;
 mod font_environment;
 // [hwpx-cowork] 문서 열기의 읽기 전용 미리보기와 최종 조판 작업.
 mod progressive_open;
+pub(crate) use progressive_open::{open_mark, open_profile_json}; // [hwpx-cowork] 2026-11-29 열기 단계 진단
 pub(crate) mod master_edit; // [hwpx-cowork] 실제 바탕쪽·표 셀·글상자 원본 주소
 mod interactive_layout; // [hwpx-cowork] 편집 원본과 마지막 발행된 쪽의 수명을 구분한다.
 pub(crate) mod range_format;
@@ -199,6 +200,11 @@ pub(crate) struct TypesetResumeControl {
     pub(crate) tail_parked: std::cell::Cell<u64>,
     pub(crate) flow_window_edits: std::cell::Cell<u64>, // [hwpx-cowork]
     pub(crate) table_windows: std::cell::Cell<u64>, // [hwpx-cowork] 실제 표 조각 발행 수·최근 작업량
+    pub(crate) snapshot_layout_captures: std::cell::Cell<u64>, // [hwpx-cowork] 되돌리기의 확정 조판 횟수 대조
+    pub(crate) snapshot_layout_restores: std::cell::Cell<u64>,
+    pub(crate) column_run_rows: std::cell::Cell<usize>, // [hwpx-cowork] 현재 열 구조로 동일한 조판 입력이 확인된 행
+    pub(crate) column_transitions: std::cell::Cell<u64>, // [hwpx-cowork] 같은 논리 컷으로 돌아온 실제 창
+    pub(crate) column_reused_pages: std::cell::Cell<u64>, // [hwpx-cowork] 같은 행 전이로 발행한 열 편집 쪽
     pub(crate) window_pages: std::cell::Cell<usize>,
     pub(crate) table_paints: std::cell::Cell<u64>, // [hwpx-cowork] 측정한 행 조각으로 실제 그린 쪽
     pub(crate) window_rows: std::cell::Cell<usize>,
@@ -250,13 +256,17 @@ pub(crate) struct RenderNormalizationState {
     pub(crate) document_epoch: u64,
     pub(crate) section_revisions: Vec<u64>,
     pub(crate) sections: Vec<Option<RenderNormalizedSection>>,
-    /// [hwpx-cowork] 2026-11-10 P1 성능: 정규화를 계산했으나 투영이 필요 없었던(`None`) 구역의 그때
+    /// [hwpx-cowork] 2026-11-10 성능: 정규화를 계산했으나 투영이 필요 없었던(`None`) 구역의 그때
     /// source revision. `sections[i] == None` 은 "아직 안 셈" 과 "셈했고 바꿀 것 없음" 을 가르지 못해
     /// 점진 열기 마무리 조판이 같은 입력의 정규화를 한 번 더 계산했다(59쪽 보고서 ≈270ms). 이 기록은
     /// 점진 열기 마무리 pass(`progressive_open_completed` 가 있는 pass — 같은 입력의 측정·조판 결과도
     /// 그대로 재사용하는 pass)에서만 읽는다. `sections` 를 비우는 곳에서 함께 비운다.
     pub(crate) unprojected_revisions: Vec<Option<u64>>,
     pub(crate) path_revisions: HashMap<RenderPath, u64>,
+    /// [hwpx-cowork] 2026-11-29 마지막으로 덮개(`overlay`)를 만든 입력의 표지(문서 세대·구역 revision·경로 revision 합).
+    /// 점진 열기 마무리 pass 는 구역을 하나도 다시 정규화하지 않고 이 표지가 같으면 덮개를 다시 만들지 않는다
+    /// (2,002쪽 표 문서: 덮개 다시 만들기 ≈830ms — 열기 중에는 문서를 고칠 수 없다).
+    pub(crate) overlay_stamp: Option<(u64, Vec<u64>, u64)>,
     /// Stable live Box identities whose stored frame was superseded by text
     /// reflow. Box pointees survive paragraph/control-vector moves; clones are
     /// admitted only by explicit split/clipboard inheritance.
@@ -273,6 +283,12 @@ pub(crate) enum UndoSnapshot {
     PageBreak(Box<commands::PageBreakUndo>),
     InsertRow(Box<table_window::InsertRowUndo>), // [hwpx-cowork]
     RedoRow(Box<table_window::InsertRowRedo>),   // [hwpx-cowork] Undo 직전의 행 상태
+    // [hwpx-cowork] 2026-11-29 표 가로 자리만 바꾸는 표 속성의 되돌리기·다시 하기 — 표 한 개의 칸 밖 속성만 보존한다.
+    TableAttrs(Box<table_window::TableAttrsUndo>),
+    // [hwpx-cowork] 2026-11-29 표 한 개의 몇 칸(칸 통째)의 되돌리기·다시 하기 — 격자가 그대로일 때만.
+    TableCells(Box<table_window::TableCellsUndo>),
+    Width(table_window::WidthUndo), // [hwpx-cowork] 표 너비와 줄 기록
+    Column(table_window::ColumnUndo), // [hwpx-cowork] 직사각 표의 열 구조 이력
 }
 
 /// HWP 문서 핵심 도메인 모델
@@ -358,6 +374,8 @@ pub struct DocumentCore {
     pub(crate) row_tail: Option<table_window::RowTail>, // [hwpx-cowork]
     row_paint: Option<table_window::RowPaint>, // [hwpx-cowork] 지금 편집한 두 쪽의 측정 원본
     row_text: Option<(u64, table_window::RowTail)>,     // [hwpx-cowork] 지연 입력의 원본 쪽 진입 컷
+    /// [hwpx-cowork] 2026-11-28 표 칸 범위 서식이 칸을 이어 고치는 동안 칸 리플로우가 쓸 해소(`range_format::cells`).
+    pub(crate) cell_reflow_styles: Option<([usize; 4], std::sync::Arc<ResolvedStyleSet>)>,
     /// 구역마다 '이 번호 앞의 문단은 지난 구역 조판 뒤로 바뀌지 않았다'. `None` = 모름(처음부터 조판),
     /// `Some(usize::MAX)` = 알려진 변경 없음(구역이 다른 길로 dirty 가 됐으면 역시 처음부터).
     pub(crate) typeset_unchanged_before: Vec<Option<usize>>,
@@ -391,8 +409,12 @@ pub struct DocumentCore {
     pub(crate) only_text_edits_pending: std::cell::Cell<bool>,
     pub(crate) progressive_open_page_budget: Option<usize>,
     pub(crate) progressive_open_job: Option<progressive_open::ProgressiveOpenJob>,
+    /// [hwpx-cowork] 2026-11-29 큰 표 하나뿐인 구역의 행 단위 점진 열기(`progressive_open::TableOpen`).
+    pub(crate) progressive_table_open: Option<progressive_open::TableOpen>,
+    /// [hwpx-cowork] 2026-11-29 행 단위 점진 열기가 알린 마지막 진행 단위 수(끝난 뒤의 상태도 같은 단위로 알린다 — 편집기는 진행이 줄면 멈춘다).
+    pub(crate) progressive_table_open_units: usize,
     pub(crate) interactive_layout: interactive_layout::InteractiveLayout,
-    /// [hwpx-cowork] 2026-11-10 P2: (구역 번호, 완주한 조판, 측정) — 여러 구역 문서의 점진 열기.
+    /// [hwpx-cowork] 2026-11-10: (구역 번호, 완주한 조판, 측정) — 여러 구역 문서의 점진 열기.
     pub(crate) progressive_open_completed: Option<(usize, PaginationResult, MeasuredSection)>,
     /// 페이지별 렌더 트리 캐시 (지연 구축, 부분 무효화)
     pub(crate) page_tree_cache: RefCell<Vec<Option<PageRenderTree>>>,
@@ -424,6 +446,8 @@ pub struct DocumentCore {
     pub(crate) loaded_unreferenced_bin_data: std::collections::BTreeSet<u16>,
     /// Batch 모드 플래그 — true이면 paginate() 스킵
     pub(crate) batch_mode: bool,
+    // [hwpx-cowork] 실제 beginBatch에서만 바뀐 칸과 원래 쪽 컷을 보존한다. 다른 편집이 섞이면 폐기한다.
+    batch_row_edits: Option<table_window::BatchRowEdits>,
     /// 셀 문단 서식으로 무효화된 vpos. RowBreak 조각별 첫 변경부터 한 번만 갱신한다.
     pub(crate) pending_cell_format_vpos: bool,
     /// 이벤트 로그 (Command 실행 시 누적)
@@ -435,6 +459,8 @@ pub struct DocumentCore {
         RefCell<HashMap<usize, Vec<queries::doc_tree_nav::OverflowLink>>>,
     /// [hwpx-cowork] 전체 스냅샷과 쪽 나누기용 선형 역연산이 같은 메모리 예산을 쓴다.
     pub(crate) snapshot_store: Vec<(u32, UndoSnapshot)>,
+    // [hwpx-cowork] 원문 스냅샷 중 최근 실행 취소·다시 실행 한 쌍만 확정된 조판도 보관한다.
+    snapshot_layouts: std::collections::VecDeque<(u32, std::sync::Arc<SnapshotLayout>)>,
     /// 다음 스냅샷 ID
     pub(crate) next_snapshot_id: u32,
     /// [#5769] Undo/Redo용 삭제 조각 저장소 (ID → DeleteFragment).
@@ -477,6 +503,20 @@ pub struct DocumentCore {
     /// HWPX 비표준 감지 등 문서 검증 경고.
     /// `from_bytes` 에서 자동 생성되며, 사용자 고지·선택적 reflow 에 사용 (#177).
     pub(crate) validation_report: validation::ValidationReport,
+}
+
+// [hwpx-cowork] 포인터를 열쇠로 쓰는 정규화·그리기 캐시는 담지 않는다. 복원된 원문에서 다시 만든다.
+struct SnapshotLayout {
+    environment: u64,
+    // [hwpx-cowork] 다시 여는 절차 자체가 기억 세대를 올릴 수 있다. 실제 글꼴 입력을 보존해 대조한다.
+    font_environment: Option<crate::renderer::font_environment::FontEnvironment>,
+    native_fonts: std::sync::Arc<crate::renderer::native_pua_fonts::NativePuaFonts>,
+    supplemental: Option<std::sync::Arc<crate::renderer::supplemental_metrics::SupplementalMetricSnapshot>>,
+    respect_vpos_reset: bool,
+    pagination: Vec<crate::renderer::pagination::PaginationResult>,
+    measured: Vec<crate::renderer::height_measurer::MeasuredSection>,
+    columns: Vec<Vec<u16>>,
+    initial_columns: Vec<crate::model::page::ColumnDef>,
 }
 
 impl DocumentCore {
@@ -858,6 +898,7 @@ impl DocumentCore {
             row_tail: None,
             row_paint: None,
             row_text: None,
+            cell_reflow_styles: None,
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
             typeset_tail_deferral: false,
@@ -873,6 +914,8 @@ impl DocumentCore {
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,
+            progressive_table_open: None,
+            progressive_table_open_units: 0,
             interactive_layout: Default::default(), // [hwpx-cowork]
             progressive_open_completed: None,
             page_tree_cache: RefCell::new(Vec::new()),
@@ -882,11 +925,13 @@ impl DocumentCore {
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
             batch_mode: false,
+            batch_row_edits: None,
             pending_cell_format_vpos: false,
             event_log: Vec::new(),
             range_event_log: Vec::new(),
             overflow_links_cache: RefCell::new(HashMap::new()),
             snapshot_store: Vec::new(),
+            snapshot_layouts: Default::default(),
             next_snapshot_id: 0,
             fragment_store: Vec::new(),
             next_fragment_id: 0,

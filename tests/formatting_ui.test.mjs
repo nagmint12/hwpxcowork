@@ -25,6 +25,9 @@ test('서식 미리보기: false 해제를 표시하고 안전한 문자 스타�
   const summary = formatSummary({ char: { bold: false, sizePt: 12 }, paragraph: { align: 'CENTER' } });
   assert.ok(summary.includes('굵게 끔')); assert.ok(summary.includes('12pt')); assert.ok(summary.includes('가운데 정렬'));
   assert.deepEqual(runPreviewStyle({ char: { bold: false, color: 'url(bad)', font: 'injected' } }), { fontWeight: '400' });
+  assert.deepEqual(runPreviewStyle({ char: { color: '#000000', shadeColor: '#ffe800', underline: true } }), {
+    textDecoration: 'underline', '--run-ink': '#000000', '--run-shade': '#ffe800',
+  });
   assert.equal(isRichProposal({ type: 'format' }), true);
   assert.equal(isRichProposal({ type: 'replace', format: { char: { bold: false } } }), true);
   assert.equal(isRichProposal({ type: 'replace' }), false);

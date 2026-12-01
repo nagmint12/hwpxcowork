@@ -45,7 +45,7 @@ struct SvgExportArgs<'a> {
 }
 
 fn parse_export_svg_args<'a>(args: &'a [String]) -> Result<SvgExportArgs<'a>, i32> {
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일 —
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일 —
     // 첫 비플래그 토큰이 파일이고 옵션은 위치 무관이다.
     let mut file_path: Option<&str> = None;
     let mut output_dir = "output".to_string();
@@ -552,7 +552,7 @@ pub(crate) fn export_render_tree(args: &[String]) -> i32 {
         Err(code) => return code,
     };
     let args = filtered_args.as_slice();
-    // [#3359] 위치 인자 파싱은 export-structure/export-text(#3349) 규약과 동일.
+    // [#3359] 위치 인자 파싱은 export-(#3349) 규약과 동일.
     let mut file_path: Option<&str> = None;
     let mut output_dir = "output".to_string();
     let mut target_page: Option<u32> = None;

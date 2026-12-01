@@ -12,7 +12,7 @@ const config = JSON.parse(before.toString('utf8').replace(/^\uFEFF/, ''));
 const admin = config.users.find(user => user.role === 'admin' && user.token);
 if (!admin) throw new Error('관리자 인증이 설정되어 있지 않습니다.');
 const local = `http://127.0.0.1:${config.port || 8787}`;
-const publicBase = 'https://cowork.example.com';
+const publicBase = (process.env.HWPX_PUBLIC_BASE || local).replace(/\/$/, '');
 const headers = { Authorization: `Bearer ${admin.token}`, 'Content-Type': 'application/json' };
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const get = (url, options = {}) => fetch(url, { signal: AbortSignal.timeout(15000), ...options });
@@ -47,12 +47,13 @@ if (!manifestResponse.ok) throw new Error(`외부 다운로드 명세 확인 실
 const manifest = await manifestResponse.json();
 for (const target of ['server-install', 'worker-install', 'user-app']) {
   const item = manifest.packages.find(p => p.target === target && p.file.endsWith('.zip'));
-  if (!item || !item.downloadUrl.startsWith(publicBase + '/download/')) throw new Error(`HTTPS 다운로드 항목 누락: ${target}`);
-  const response = await get(item.downloadUrl, { signal: AbortSignal.timeout(45000) });
+  if (!item) throw new Error(`다운로드 항목 누락: ${target}`);
+  const url = `${publicBase}/download/${encodeURIComponent(item.file)}`;
+  const response = await get(url, { signal: AbortSignal.timeout(45000) });
   if (!response.ok) throw new Error(`외부 파일 다운로드 실패: ${target}, ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) throw new Error(`외부 파일 무결성 확인 실패: ${target}`);
-  report.downloads.push({ target, url: item.downloadUrl, bytes: bytes.length, sha256Matches: true });
+  report.downloads.push({ target, url, bytes: bytes.length, sha256Matches: true });
 }
 const out = path.join(root, 'artifacts', 'review-final-20261031');
 fs.mkdirSync(out, { recursive: true });

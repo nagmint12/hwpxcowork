@@ -27,8 +27,6 @@ pub(in crate::renderer::typeset) struct WholeRowBudget {
 }
 
 pub(in crate::renderer::typeset) struct SourceFrameSelection {
-    pub(in crate::renderer::typeset) terminal_response_before_empty_spacer: bool,
-    pub(in crate::renderer::typeset) two_line_terminal_response_source_frame: Option<f64>,
     pub(in crate::renderer::typeset) stored_source_frame: Option<RowCutResult>,
     pub(in crate::renderer::typeset) terminal_source_frame: bool,
     pub(in crate::renderer::typeset) continued_source_frame: bool,
@@ -64,7 +62,9 @@ impl SourceFrameQuery<'_> {
             mt,
             table,
             styles,
+            cut_row_h,
             rowspan_touched,
+            cs,
             ..
         } = *rows;
         let WholeRowBudget {
@@ -77,22 +77,9 @@ impl SourceFrameQuery<'_> {
             source_first_fragment_row_end,
             ordinary_declared_band_can_split,
         } = budget;
-        // The final visible response is followed by a row without text or
-        // controls. Its stored row height is authoritative for whole-row ownership;
-        // browser-composed height may be larger solely because of font
-        // metrics and must not create a tail-only physical page.
-        let terminal_response_before_empty_spacer = mt.allows_row_break_split()
-            && r + 2 == row_count
-            && row_start_cut.is_empty()
-            && !rowspan_touched.get(r).copied().unwrap_or(true)
-            && (row_has_no_text_or_controls(r + 1)
-                || layout_engine.row_has_only_empty_spacer_units(table, r + 1, styles));
-        let two_line_terminal_response_source_frame = (profile.hwpx_stored_layout()
-            && r > cursor_row
-            && terminal_response_before_empty_spacer
-            && table.outer_margin_bottom > 0)
-            .then(|| layout_engine.row_two_line_source_frame_height(table, r, styles))
-            .flatten();
+        // [hwpx-cowork] 2026-11-27: 마지막 응답 행 + 빈 끝 행 갈래(`terminal_response_before_empty_spacer`·
+        // `two_line_terminal_response_source_frame`)와 그 예산 검사는 지웠다 — 한/글 2022 는 빈 끝 행도
+        // 다른 행과 같은 규칙으로 놓는다.
         // Same-paragraph HWPX resets and original Native plain-text frame
         // boundaries retain their physical fragment ownership. Native paragraph
         // resets require a coherent cell coordinate stream and original row
@@ -220,8 +207,6 @@ impl SourceFrameQuery<'_> {
                 || source_frame_whole_row_fits);
 
         SourceFrameSelection {
-            terminal_response_before_empty_spacer,
-            two_line_terminal_response_source_frame,
             stored_source_frame,
             terminal_source_frame,
             continued_source_frame,

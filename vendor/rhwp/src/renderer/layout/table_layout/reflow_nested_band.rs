@@ -154,7 +154,8 @@ impl LayoutEngine {
             let parent_height = available - trailing_outer;
             let full = self.row_cut_content_height(table, row, start, end, styles);
             let last_row_height = declared + parent_height - full - trailing_outer;
-            if last_row_height + super::ROW_CUT_CAPACITY_FP_EPSILON_PX < content_minimum
+            // [hwpx-cowork] 2026-11-27 표 조각 원칙 6(HU 통일): 자식 표 끝 행 최소 내용 대 행 높이 — 남은 자리.
+            if !crate::renderer::typeset::table_piece::engine_hu_le(content_minimum, last_row_height, self.dpi)
                 || last_row_height >= declared
                 || last_row_height <= 0.0
             {

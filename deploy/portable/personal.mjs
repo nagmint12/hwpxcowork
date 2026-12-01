@@ -94,6 +94,14 @@ export function sharedConfig(example, options) {
   return { ...personalConfig(example, options), local: { enabled: false }, changeRequests: example.changeRequests, personal: { app: false } };
 }
 
+/** [hwpx-cowork] 2026-12-02 office(DOCX·PPTX·XLSX·PDF·MD·HTML) 문서: 이 묶음에 GenOffice 번들(vendor/genoffice CLI)이 있으면 기본으로 켠다.
+ *  설정에 office 가 이미 있으면(사용자가 끈 것 포함) 그대로 둔다 → 바뀐 설정 | null */
+export function withOfficeDefault(cfg, available) {
+  if (!available || !cfg || Object.hasOwn(cfg, 'office')) return null;
+  return { ...cfg, office: { enabled: true } };
+}
+export const officeBundled = () => ['vendor/genoffice/packages/cli/dist/genoffice.cjs', 'vendor/genoffice-cli/cli/genoffice.cjs'].some((rel) => fs.existsSync(path.join(appDir, rel)));
+
 function readConfig() {
   const text = fs.readFileSync(configFile, 'utf8');
   return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -177,6 +185,8 @@ async function main() {
     writeConfig((o.shared ? sharedConfig : personalConfig)(example, { name: authorName(o.name), port, token: randomToken() }));
   }
   let cfg = readConfig();
+  const officeCfg = withOfficeDefault(cfg, officeBundled());
+  if (officeCfg) { cfg = officeCfg; writeConfig(cfg); say('DOCX·PPTX·XLSX·PDF 문서 기능을 켰습니다(설정 office.enabled).'); }
   const admin = adminOf(cfg);
   if (!admin?.token) throw new Error(`${configFile} 에 관리자 사용자가 없습니다`);
   if (o.port && Number(cfg.port) !== o.port) { cfg = { ...cfg, port: o.port }; writeConfig(cfg); }

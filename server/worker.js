@@ -235,7 +235,125 @@ class ApiWorker {
         if (req.none) break;
         await this.process(req);
       }
+      // [office] HWPX 대기열이 빈 뒤에만 office(DOCX·PPTX·XLSX) 요청 하나 — 처리한 뒤에는 HWPX 대기열부터 다시 본다(HWPX 처리 순서·도구는 그대로, 2026-12-01)
+      if (!this.stopped && await this.drainOffice()) this.wakeRequested = true;
     } while (this.wakeRequested && !this.stopped);
+  }
+
+  // ── office(GenOffice 문서) 요청 — 2026-12-01 사용자 결정 '실행기가 office 도 맡기'. HWPX 의 MCP 도구·대기열·프롬프트는 쓰지 않는다:
+  //    맡기·상태·맡은 시간 늘리기·사용량·실패는 REST(/api/office-agent/…, 이 실행기 세션 머리글), 모델은 office 작업 꼴(job.type 'office', job.kind)로 띄워
+  //    그 종류의 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js, HWPX v3 와 같은 네 도구)에 같은 세션으로 붙인다(server/codex-mcp.js)
+
+  /** office 요청도 맡는가 — v3 MCP 로 모델을 띄우는 CLI 실행기(Codex·Claude Code)만. 튜토리얼 전용 실행기는 맡지 않는다 */
+  get officeCapable() { return typeof this.ai.runMcp === 'function' && this.ai.mcpSurface === 'v3' && ['codex', 'claude-code'].includes(this.runKind) && !this.tutorialOnly; }
+
+  /** office 요청 하나를 맡아 처리했으면 true. 서버가 office 를 모르거나 꺼져 있으면(404) 10분 동안 묻지 않는다. 오류는 HWPX 처리를 막지 않는다 */
+  async drainOffice() {
+    if (!this.officeCapable || Date.now() < (this.officeRetryAt || 0)) return false;
+    let task;
+    try {
+      const res = await this.fetch(`${apiBaseFrom(this.url)}/api/office-agent/claim`, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' },
+        // format 2 = 맡기 응답 { doc, kind, rid, attempt, expires, run_settings, brief }(종류별 MCP 서버 — 12-01 저녁). 서버는 이 표시가 없는 옛 실행기에 맡기지 않는다
+        body: JSON.stringify({ format: 2, ...(this.requestRunKind ? { run_kind: this.requestRunKind } : {}), agent: this.agent }), redirect: 'error', signal: this.shutdown.signal });
+      if (res.status === 404) { this.officeRetryAt = Date.now() + 10 * 60 * 1000; return false; }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      task = await res.json();
+    } catch { if (!this.stopped) { this.officeRetryAt = Date.now() + 60 * 1000; this.say('DOCX·PPTX·XLSX 요청 확인에 실패해 1분 뒤 다시 봅니다.'); } return false; }
+    if (!task || task.none || !task.doc || !Number.isSafeInteger(task.rid) || !task.brief) return false;
+    // 맡기 응답이 예전 꼴(종류별 MCP 서버가 없는 서버)이면 처리하지 않는다 — 그 요청은 맡은 시간이 끝나면 다른 연결이 이어받는다
+    if (!['docx', 'pptx', 'xlsx'].includes(task.kind)) { this.officeRetryAt = Date.now() + 10 * 60 * 1000; return false; }
+    await this.processOffice(task);
+    return true;
+  }
+
+  async processOffice(task) {
+    return withAiDebug({ context: { route: 'worker-office', docId: task.doc, requestId: task.rid, attempt: task.attempt, agent: this.agent, session: this.session } }, () => this.processOfficeRecorded(task));
+  }
+
+  async processOfficeRecorded(task) {
+    debugRecord('worker.office', { doc: task.doc, rid: task.rid, kind: task.kind, attempt: task.attempt });
+    const attempt = Number(task.attempt) || 1;
+    const request = { docId: task.doc, rid: task.rid, attempt, office: true };
+    const controller = new AbortController(); const signal = AbortSignal.any([controller.signal, this.shutdown.signal]);
+    const active = { request, controller }; this.active = active;
+    const base = `${apiBaseFrom(this.url)}/api/office-agent/${encodeURIComponent(task.doc)}/requests/${task.rid}`;
+    const post = (sub, body) => this.fetch(`${base}/${sub}`, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), redirect: 'error', signal: this.shutdown.signal });
+    const state = async () => {
+      const res = await this.fetch(base, { headers: this.headers(), redirect: 'error', signal: this.shutdown.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    };
+    const fail = async (error) => { try { await post('fail', { error, agent: this.agent }); } catch { this.say('실패 상태를 전송하지 못했습니다.'); } };
+    const label = { docx: 'Word', pptx: 'PowerPoint', xlsx: 'Excel' }[task.kind] || 'office';
+    // 맡은 시간 늘리기(HWPX 실행기와 같은 박자 — 남은 시간의 1/3, 많아야 30초마다). 사람이 [취소]했거나 시도가 바뀌었거나 다른 연결이 맡았으면 모델을 멈춘다.
+    // 모델이 끝낸(done·failed) 직후 CLI 가 끝나기까지는 늘리지도 멈추지도 않는다
+    let timer = null;
+    const schedule = (expires) => {
+      const remaining = Date.parse(expires || '') - Date.now();
+      const delay = Number.isFinite(remaining) ? Math.max(10, Math.min(30000, remaining / 3)) : 30000;
+      timer = setTimeout(async () => {
+        try {
+          const s = await state();
+          if (['done', 'failed'].includes(s.status)) return;
+          if (s.status !== 'working' || !s.mine || Number(s.attempt) !== attempt) { controller.abort(); return; }
+          const res = await post('renew', { attempt });
+          if (res.ok) { schedule((await res.json()).expires); return; }
+          const s2 = await state().catch(() => null);
+          if (!s2 || !['done', 'failed'].includes(s2.status)) controller.abort();
+        } catch { if (!signal.aborted && !this.stopped) schedule(null); }
+      }, delay);
+      timer.unref?.();
+    };
+    schedule(task.expires);
+    let completed;
+    try {
+      await this.applyRunSettings(signal, task.run_settings);
+      this.say(`${this.who()}가 ${label} 문서 요청 #${task.rid}을 작업 도구(task·read·edit·finish — GenOffice op)로 처리합니다.`);
+      completed = await this.ai.runMcp({ type: 'office', kind: task.kind, docId: task.doc, requestId: task.rid, attempt, surface: 'v3' },
+        { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief });
+      this.reportModelSelection(completed);
+      this.reportUsage(completed?.usage, completed?.execution);
+      const s = await state();
+      if (s.status === 'working') {
+        await fail(`${this.who()}가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 남은 제안을 확인한 뒤 다시 요청해 주세요.`);
+        this.statsValue.failed++; this.say(`${this.who()}가 ${label} 요청의 완료를 등록하지 않아 실패로 표시했습니다.`);
+      } else {
+        this.statsValue[s.status === 'done' ? 'completed' : s.status === 'failed' ? 'failed' : 'cancelled']++;
+        this.say(s.status === 'done' ? `${label} 문서 요청을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.` : `${label} 문서 요청이 ${s.status === 'failed' ? '실패로' : '취소로'} 끝났습니다.`);
+      }
+      await this.persistOfficeUsage(post, completed);
+    } catch (e) {
+      debugRecord('worker.office.error', debugError(e));
+      this.reportModelSelection(e);
+      let final = null; try { final = await state(); } catch { /* 아래 공통 처리 */ }
+      if (final && ['done', 'failed', 'cancelled'].includes(final.status)) {
+        this.statsValue[final.status === 'done' ? 'completed' : final.status === 'failed' ? 'failed' : 'cancelled']++;
+        if (final.status !== 'cancelled') await this.persistOfficeUsage(post, completed || e);
+        return;
+      }
+      if (signal.aborted || this.stopped || e?.code === 'ABORTED') { this.statsValue.cancelled++; return; }
+      this.statsValue.failed++;
+      if (e?.usage) this.reportUsage(e.usage, e.execution);
+      const message = e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
+        : '개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code)·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.';
+      await fail(message);
+      await this.persistOfficeUsage(post, e);
+      this.say(message);
+      if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED'].includes(e?.code)) {
+        this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
+        void this.stop();
+      }
+    } finally {
+      clearTimeout(timer);
+      if (this.active === active) this.active = null;
+    }
+  }
+
+  /** office 요청의 사용량·모델(HWPX 실행기의 persistNativeUsage 와 같은 뜻 — 모델이 끝낸 뒤 실행기가 덧붙인다). 실패해도 요청 처리에는 영향 없음 */
+  async persistOfficeUsage(post, result) {
+    if (!result?.usage && !result?.model && !result?.execution) return;
+    try { await post('usage', { ...(result.usage ? { usage: result.usage } : {}), ...(result.model ? { model: result.model } : {}), execution: result.execution || 'tool-agent' }); }
+    catch { /* 사용량 기록 실패는 무시 */ }
   }
 
   async listen() {
@@ -252,7 +370,7 @@ class ApiWorker {
         arm(this.timing.deadMs);
         const parser = createSseParser(({ event, data }) => {
           let value; try { value = JSON.parse(data); } catch { return; }
-          if (event === 'snapshot' || event === 'ai_request') this.wake();
+          if (event === 'snapshot' || event === 'ai_request' || (event === 'office_request' && this.officeCapable)) this.wake();
           if (event === 'ai_request_cancelled' && this.active && identity(value) === identity(this.active.request)
             && Number(value.attempt || 1) === Number(this.active.request.attempt || 1)) this.active.controller.abort();
         });
