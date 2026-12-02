@@ -91,8 +91,13 @@ test('교정 재요청 직전 취소되면 모델을 다시 호출하지 않는�
   let rounds = 0;
   const controller = new AbortController();
   const ai = makeAi(async () => { rounds++; return message('완료했습니다.'); });
-  // 응답 JSON을 읽은 직후 취소되는 경합을 재현한다.
-  ai._fetch = async () => { rounds++; const result = message('완료했습니다.'); const read = result.json.bind(result); result.json = async () => { const value = await read(); controller.abort(); return value; }; return result; };
+  // 응답 본문을 읽은 직후 취소되는 경합을 재현한다. 2026-12-02 부터 OpenAI Responses 길은 스트리밍(_sseRequest — res.text())으로
+  // 받고 예전 길(_jsonRequest)은 res.json() 으로 받으므로, 어느 쪽으로 읽든 다 읽은 뒤에 취소되게 둘 다 감싼다.
+  ai._fetch = async () => {
+    rounds++; const result = message('완료했습니다.');
+    for (const name of ['json', 'text']) { const read = result[name].bind(result); result[name] = async () => { const value = await read(); controller.abort(); return value; }; }
+    return result;
+  };
   await assert.rejects(ai.run(input, { signal: controller.signal }), { code: 'ABORTED' });
   assert.equal(rounds, 1);
 });

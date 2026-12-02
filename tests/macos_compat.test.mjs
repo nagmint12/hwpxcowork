@@ -12,7 +12,8 @@ test('Monterey does not expose CLI versions lacking required isolation flags',()
   }
   assert.equal(desktopAiSupport('darwin','22.1.0').available,true);
   assert.equal(desktopAiSupport('win32','21.2.0').available,true);
-  assert.deepEqual(desktopCliPackages(),{codex:'@openai/codex@0.169.0','claude-code':'@anthropic-ai/claude-code@2.1.323'});
+  // 2026-12-02 앱이 Gemini CLI 도 설치·로그인을 돕게 되어(deploy/desktop/desktop-ai.mjs 가 이 목록으로 npm 설치) 판 고정 목록에 gemini-cli 가 더해졌다
+  assert.deepEqual(desktopCliPackages(),{codex:'@openai/codex@0.169.0','claude-code':'@anthropic-ai/claude-code@2.1.323','gemini-cli':'@google/gemini-cli@0.66.0'});
 });
 test('Mac binary gate checks actual load command rather than app label',()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hwpx-macos-gate-'));
