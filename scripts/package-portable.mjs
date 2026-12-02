@@ -733,6 +733,9 @@ async function main() {
     console.log(`실행기 app 준비: 의존성 ${deps.packages}개(소스맵·타입 등 ${mib(deps.stripped)} 제외)`);
   }
   const rhwpNotices = [
+    // hwpx-cowork 자체 — Apache-2.0: 라이선스 전문과 원작자 NOTICE
+    // 공개 저장소 나무에서는 루트에, 개발 폴더에서는 deploy/github/ 에 있다
+    ...['LICENSE', 'NOTICE'].map((n) => ({ path: `NOTICES/hwpx-cowork-${n}.txt`, src: [path.join(root, n), path.join(root, 'deploy/github', n)].find((p) => fs.existsSync(p)) })),
     { path: 'NOTICES/rhwp-LICENSE.txt', src: path.join(root, 'vendor/rhwp/LICENSE') },
     { path: 'NOTICES/rhwp-THIRD_PARTY_LICENSES.md', src: path.join(root, 'vendor/rhwp/THIRD_PARTY_LICENSES.md') },
     { path: 'NOTICES/FONTS.md', src: path.join(root, 'studio/dist/fonts/FONTS.md') },

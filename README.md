@@ -254,7 +254,7 @@ npm test            # 단위·API·MCP 시험(임시 data 폴더·빈 포트, �
 
 ## 라이선스
 
-MIT — [`LICENSE`](LICENSE) (Copyright (c) 2026 nagmint12). 제3자 고지: [`NOTICE.md`](NOTICE.md).
+Apache License 2.0 — [`LICENSE`](LICENSE) (Copyright 2026 nagmint12). 고치거나 다시 배포할 때는 [`NOTICE`](NOTICE) 의 원작자 표기를 함께 실어야 합니다. 제3자 고지: [`NOTICE.md`](NOTICE.md).
 제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
 
 ### 글꼴

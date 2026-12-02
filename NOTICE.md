@@ -20,7 +20,7 @@ office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML 편집과 그 AI 도�
 >
 > This product includes software developed at Mainfunc, Inc.
 
-- 이 저장소에는 GenOffice 소스를 넣지 않았습니다. `integrations/genoffice/` 는 hwpx-cowork 가 만든 연결 코드(MIT)이고,
+- 이 저장소에는 GenOffice 소스를 넣지 않았습니다. `integrations/genoffice/` 는 hwpx-cowork 가 만든 연결 코드(Apache-2.0)이고,
   `node scripts/prepare-genoffice.mjs` 가 정한 커밋(`2c17f6a8ec`)의 GenOffice 를 `vendor/genoffice` 에 받아 빌드합니다.
 - Windows 앱 설치 파일에는 그 빌드(GenOffice CLI·Excel 계산 엔진 xlsx-sidecar·편집기 화면과 앱 메인 코드)가 들어 있고,
   설치 폴더의 `resources\payload\NOTICES\` 에 GenOffice 의 LICENSE·NOTICE, GenOffice 가 묶은 제3자 구성 요소 고지(`genoffice-THIRD-PARTY-NOTICES.txt`),

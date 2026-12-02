@@ -1,0 +1,12 @@
+hwpx-cowork
+Copyright 2026 nagmint12
+
+This product includes software developed by nagmint12
+(https://github.com/nagmint12/hwpxcowork).
+
+이 제품은 nagmint12 가 만든 hwpx-cowork 를 포함합니다.
+이 소스를 고치거나 다시 배포할 때는 Apache License 2.0 제4조에 따라
+이 NOTICE 의 내용을 함께 실어야 합니다.
+
+Third-party components (rhwp — MIT, GenOffice — Apache License 2.0,
+fonts and npm packages) keep their own licenses. See NOTICE.md.
