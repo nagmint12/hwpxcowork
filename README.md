@@ -2,16 +2,16 @@
 
 **한/글 문서를 웹에서 함께 편집하고, 각자의 구독 AI로 검토하는 도구입니다.**
 
-**[다운로드](#다운로드)** · **[설치 없이 웹에서 열기](https://nagmint12.github.io/hwpxcowork/)** · **[데모](#데모)** · [앱 소개](https://nagmint12.github.io/hwpxcowork/about.html) · [개인정보처리방침](https://nagmint12.github.io/hwpxcowork/privacy.html) · [서비스 이용약관](https://nagmint12.github.io/hwpxcowork/terms.html)
+**[다운로드](#1-다운로드)** · **[설치 없이 웹에서 열기](https://nagmint12.github.io/hwpxcowork/)** · **[데모](#2-데모)** · [앱 소개](https://nagmint12.github.io/hwpxcowork/about.html) · [개인정보처리방침](https://nagmint12.github.io/hwpxcowork/privacy.html) · [서비스 이용약관](https://nagmint12.github.io/hwpxcowork/terms.html)
 
-## 다운로드
+## 1. 다운로드
 
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장 |
 
-### 설치
+### (1) 설치
 
 1. 받은 설치 파일을 실행합니다. 관리자 권한은 필요 없습니다.
 2. **Windows의 PC 보호** 창이 뜨면 [**추가 정보**] → [**실행**]을 누릅니다(설치 파일에 아직 코드 서명이 없습니다).
@@ -23,41 +23,41 @@
 
 업데이트할 때는 새 설치 파일을 다시 실행합니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
 
-## 데모
+## 2. 데모
 
 [rhwp](https://github.com/edwardkim/rhwp) 편집기를 바탕으로 다음 기능을 더했습니다.
 
-### AI 반영
+### (1) AI 반영
 
 <img src="docs/assets/readme-ai-apply.webp" width="100%" alt="AI 제안을 [모두 반영]하자 본문의 21,199명이 21,135명으로 글자 모핑되고, 새 문장이 한 글자씩 입력되는 화면">
 
 AI 제안을 [**모두 반영**]하면 바뀐 숫자는 글자 모핑으로, 새로 들어간 글은 한 글자씩 입력되는 모습으로 반영됩니다. 튜토리얼 **AI로 보고서 만들기 → 문서 교정**을 실제로 녹화한 화면입니다.
 
-### 내 구독 AI로 검토
+### (2) 내 구독 AI로 검토
 
 글을 골라 AI에게 맡기면 제안과 메모가 돌아오고, 반영과 거절은 사람이 정합니다. Codex(ChatGPT 구독)나 Claude Code(Claude 구독)를 연결하므로 API 키나 별도 요금이 필요 없습니다.
 
-### 한/글과 복사·붙여넣기
+### (3) 한/글과 복사·붙여넣기
 
 글자 서식·표·그림·캡션을 한/글과 주고받습니다. 지원 범위는 복사 방향과 환경에 따라 다릅니다.
 
-### 한/글과 같은 쪽 배치
+### (4) 한/글과 같은 쪽 배치
 
 줄·쪽 나눔과 표·그림 배치를 한/글에 맞추고, 긴 문서의 편집 지연을 줄였습니다.
 
-### 여러 문서 탭과 office 문서
+### (5) 여러 문서 탭과 office 문서
 
 HWPX와 함께 DOCX·PPTX·XLSX·PDF·Markdown·HTML을 탭으로 열어 편집합니다([GenOffice](https://github.com/genspark-ai/genoffice) 사용).
 
-### 함께 쓰기
+### (6) 함께 쓰기
 
 이 PC를 공동 작업 서버로 열고 참여자를 추가합니다. 참여자는 각자의 토큰과 구독 AI로 참여합니다.
 
-### 튜토리얼
+### (7) 튜토리얼
 
 **HWPX Cowork** 메뉴의 **튜토리얼**에서 요청·반영·메모를 연습합니다. 연습 요청은 준비된 예시 답변으로 끝나며 실제 AI를 부르지 않습니다.
 
-## AI 연결
+## 3. AI 연결
 
 **Windows 앱**: 메뉴 [**AI → 실행기 관리…**]에서 실행기를 더하고 Codex 또는 Claude Code를 고른 뒤, 브라우저에서 본인 계정으로 로그인합니다. 다른 서버에 참여할 때는 서버를 **다른 서버**로 고르고 서버 주소와 내 토큰을 넣습니다.
 
@@ -74,7 +74,7 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 
 자세한 안내: [운영·AI 연결 매뉴얼](docs/DEPLOYMENT_AND_AI_GUIDE.md) · [개인 에이전트 연결](docs/AGENT_SETUP.md) · [API 실행기](docs/API_MCP_AGENT.md) · [문서함 권한](docs/LIBRARY_SPEC.md)
 
-## 개발
+## 4. 개발
 
 엔진(`vendor/rhwp/pkg`)과 편집기(`studio/dist`)는 미리 빌드되어 있어 Rust 없이 실행됩니다.
 
@@ -108,25 +108,25 @@ node scripts/package-windows-desktop.mjs   # → artifacts/windows-desktop-<날�
 
 </details>
 
-## 보안
+## 5. 보안
 
 - 토큰이 곧 로그인입니다. 관리자 화면의 **자동** 단추로 32자 이상 무작위 토큰을 만드세요(서버는 틀린 토큰 시도를 세지 않습니다).
 - `config.json`·`data/`·`.hwpx-cowork-secret`은 저장소에 올리지 않습니다(`.gitignore`에 들어 있음).
 - 인터넷에 열 때는 HTTPS 뒤에 두고(`deploy/Caddyfile.example`), 서버는 `host: "127.0.0.1"`로 묶습니다.
 
-## 라이선스
+## 6. 라이선스
 
 Apache License 2.0 — [`LICENSE`](LICENSE) (Copyright 2026 nagmint12). 고치거나 다시 배포할 때는 [`NOTICE`](NOTICE) 의 원작자 표기를 함께 실어야 합니다. 제3자 고지: [`NOTICE.md`](NOTICE.md).
 제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
 
-### 글꼴
+### (1) 글꼴
 
 문서가 쓰는 글꼴이 PC 에 설치돼 있으면 그 글꼴을 쓰고, 없을 때만 함께 실린 공개 라이선스 글꼴로 대신 그립니다. HWPX 편집기는 문서가 쓰는 글꼴이 PC 에 있으면 그 글꼴로 그리고, 없으면(예: 한/글이 없는 PC 의 함초롬·HY 글꼴) 함께 실린 공개 라이선스 웹 글꼴(`studio/dist/fonts/` — Noto·나눔·Pretendard 등)로 대신 그립니다.
 줄·쪽 나눔은 엔진에 든 글자 폭 표로 계산하므로 글꼴이 대신 그려져도 같습니다(글자 모양만 달라집니다).
 office 편집기(GenOffice)는 문서가 쓰는 글꼴이 PC 에 없으면 GenOffice 가 원본에 넣어 둔 공개 라이선스 글꼴(Word 기본 글꼴과 폭이 같은 Liberation·Carlito·Caladea, GenOffice 한글 폭 맞춤 글꼴, Noto CJK 일부, 수식용 KaTeX, PDF 표준 글꼴)로 대신 그립니다(글꼴을 고르는 차례는 GenOffice 규칙 그대로).
 이 글꼴들은 Windows 앱에 고치지 않은 그대로 들어 있고(목록 `scripts/genoffice-approved-fonts.json`), 저장소에서 쓸 때는 `scripts/prepare-genoffice.mjs` 가 GenOffice 와 함께 받습니다.
 
-### 한글과컴퓨터 권리 고지
+### (2) 한글과컴퓨터 권리 고지
 
 본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. [한컴 HWP·OWPML 문서 형식 공개](https://www.hancom.com/support/downloadCenter/hwpOwpml)
 
