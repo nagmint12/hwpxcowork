@@ -1,0 +1,1020 @@
+{
+  "format": "cowork.genoffice-approved-fonts",
+  "schema": 1,
+  "authorization": "2026-12-02 사용자 승인: GenOffice(Apache-2.0) 원본에 든 글꼴 파일을 고치지 않은 그대로 office 편집기와 함께 배포한다(GenOffice 빌드 결과 안 자리만). 글꼴을 싣거나 더할 때는 저작권(재배포 허용 라이선스)에 문제가 없는지 주의한다.",
+  "genoffice": {
+    "repo": "https://github.com/genspark-ai/genoffice",
+    "commit": "2c17f6a8ece77e646853f80fa29e5d12a93d886b"
+  },
+  "places": "integrations/genoffice/{electron-host,web-docs,web-apps/<앱>}/dist · vendor/genoffice-cli (scripts/font-distribution-policy.mjs GENOFFICE_FONT_PLACES)",
+  "fonts": [
+    {
+      "file": "AptosDisplayGO-Bold.ttf",
+      "bytes": 79940,
+      "sha256": "2634334da6f68393602dc8d725737796a62304ab52b1e9089289d50919ba6aad",
+      "origin": "apps/docs/src/renderer/fonts/AptosDisplayGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosDisplayGO-BoldItalic.ttf",
+      "bytes": 76012,
+      "sha256": "fb426627e3128302bd946600cc1c137dd3a3bb06b15406edf25e8cb463113b83",
+      "origin": "apps/docs/src/renderer/fonts/AptosDisplayGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosDisplayGO-Italic.ttf",
+      "bytes": 80208,
+      "sha256": "d9022011e444b13334d148db89a42b3ffb9ea3ae552ddc18ca30a8b4c942f661",
+      "origin": "apps/docs/src/renderer/fonts/AptosDisplayGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosDisplayGO-Regular.ttf",
+      "bytes": 79196,
+      "sha256": "3c3e937f80d4ef9874e8073b8fb3bad1ad833dae52ad0c13057b2f2a87b4cb7c",
+      "origin": "apps/docs/src/renderer/fonts/AptosDisplayGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosGO-Bold.ttf",
+      "bytes": 80172,
+      "sha256": "5b4a666c9df686840ced68062df3c8cf8b8e490a778732e89b4dc9e3fbcbea9d",
+      "origin": "apps/docs/src/renderer/fonts/AptosGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosGO-BoldItalic.ttf",
+      "bytes": 76104,
+      "sha256": "bff8e28e70713f1bd1559c9f3b4951c84523ba6c7ccbf9fb2fabccb76ad8056b",
+      "origin": "apps/docs/src/renderer/fonts/AptosGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosGO-Italic.ttf",
+      "bytes": 80204,
+      "sha256": "c6ae569c47cf9c7da760097c0791d8d2d6904dfa6cb36d492a0071d6a2284ea3",
+      "origin": "apps/docs/src/renderer/fonts/AptosGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosGO-Regular.ttf",
+      "bytes": 79212,
+      "sha256": "01bd71b913a07ce4ab94745a56c6498eedd579e88eb747af654c624c7f3248a4",
+      "origin": "apps/docs/src/renderer/fonts/AptosGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosNarrowGO-Bold.ttf",
+      "bytes": 79796,
+      "sha256": "a2f8584adb15fb1c8422ba91b08c2404d9703defb0e2245ee5af8d3c9330a02a",
+      "origin": "apps/docs/src/renderer/fonts/AptosNarrowGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosNarrowGO-BoldItalic.ttf",
+      "bytes": 75836,
+      "sha256": "6265d496b5c65589f12df01494b1e104b35c02c5ce1c7db7a66ff85f6f072f08",
+      "origin": "apps/docs/src/renderer/fonts/AptosNarrowGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosNarrowGO-Italic.ttf",
+      "bytes": 80184,
+      "sha256": "b724b77f72709f43b1fd62d7c01f3dd094fdc3c983f4deb1e24e10db90f5e26d",
+      "origin": "apps/docs/src/renderer/fonts/AptosNarrowGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "AptosNarrowGO-Regular.ttf",
+      "bytes": 79192,
+      "sha256": "5c41ab90a7777910b9b79f45a8215eeeb193d9dbddd73db17b56ddff32707629",
+      "origin": "apps/docs/src/renderer/fonts/AptosNarrowGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "BookmanOldStyleGO-Bold.ttf",
+      "bytes": 41772,
+      "sha256": "630237df475d8f88ded563e90dad4024b9a3af4514a0422f47b68a1c63243208",
+      "origin": "apps/docs/src/renderer/fonts/BookmanOldStyleGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "BookmanOldStyleGO-BoldItalic.ttf",
+      "bytes": 43824,
+      "sha256": "e59e9e958710314d54c8530180c7d589afb2edd8420417dc01295dc0bfa83146",
+      "origin": "apps/docs/src/renderer/fonts/BookmanOldStyleGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "BookmanOldStyleGO-Italic.ttf",
+      "bytes": 44156,
+      "sha256": "1483b5a0fa2d6d3b4fc778670156d5826d3dbdc0a073c24d1b5cf4b4cdf3555e",
+      "origin": "apps/docs/src/renderer/fonts/BookmanOldStyleGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "BookmanOldStyleGO-Regular.ttf",
+      "bytes": 42236,
+      "sha256": "bc8d1f42d7bb29e7c7c37eff6f4c18f2fd65999d7466ad455b948e66da5939ab",
+      "origin": "apps/docs/src/renderer/fonts/BookmanOldStyleGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Caladea-Bold.ttf",
+      "bytes": 58892,
+      "sha256": "74eda4fc5ffba0d8dc4aa76d41499f5ab76168d9ed6141c6417064c6244db9b6",
+      "origin": "apps/docs/src/renderer/fonts/Caladea-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Caladea-BoldItalic.ttf",
+      "bytes": 61828,
+      "sha256": "f47a35ad6cd0efa9914d93f9d03c93e30c55da43674bccfabac73b3c0d522c01",
+      "origin": "apps/docs/src/renderer/fonts/Caladea-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Caladea-Italic.ttf",
+      "bytes": 61860,
+      "sha256": "9c968bf60ba1e851cdfea77c71e3540c57792f77482dd241acc29d1425569c4e",
+      "origin": "apps/docs/src/renderer/fonts/Caladea-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Caladea-Regular.ttf",
+      "bytes": 58964,
+      "sha256": "d2f6cad33f191e65b68bd74e6d4f7708080a41b32db635866109df3090265d91",
+      "origin": "apps/docs/src/renderer/fonts/Caladea-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CambriaCyrillicGO-Bold.ttf",
+      "bytes": 37608,
+      "sha256": "1e0df04900187dd7468f47aab3a869c4eb813bccaf74997aa3b455a1744d844a",
+      "origin": "apps/docs/src/renderer/fonts/CambriaCyrillicGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CambriaCyrillicGO-BoldItalic.ttf",
+      "bytes": 40576,
+      "sha256": "bd881315fc28ff6590ab105814ed01b0512e596e216c4840216cf0278310a74a",
+      "origin": "apps/docs/src/renderer/fonts/CambriaCyrillicGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CambriaCyrillicGO-Italic.ttf",
+      "bytes": 40520,
+      "sha256": "4eb095cbbbc73ace67c207ab1a66f342666a5082c9268feda02901d4eb5de0fa",
+      "origin": "apps/docs/src/renderer/fonts/CambriaCyrillicGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CambriaCyrillicGO-Regular.ttf",
+      "bytes": 37560,
+      "sha256": "b92ca217748f3b6871dbf2b3bde392874b60d90b3a0d6116b3730772ace12f54",
+      "origin": "apps/docs/src/renderer/fonts/CambriaCyrillicGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CenturyGothicGO-Bold.ttf",
+      "bytes": 38268,
+      "sha256": "969ee748d20e6c4d77fb189f6c70ac1ad8e9b9fdac5c2beee9dd7ec46fea151f",
+      "origin": "apps/docs/src/renderer/fonts/CenturyGothicGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CenturyGothicGO-BoldItalic.ttf",
+      "bytes": 40772,
+      "sha256": "52a3741bc259624793ea202a77dbebe1e1cb9045c14ec517f0b476af24d59410",
+      "origin": "apps/docs/src/renderer/fonts/CenturyGothicGO-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CenturyGothicGO-Italic.ttf",
+      "bytes": 40440,
+      "sha256": "5c8cee83ff13b4fdc4125480d9830506614523ceb6548675f5e8e2db6d9cb4fe",
+      "origin": "apps/docs/src/renderer/fonts/CenturyGothicGO-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "CenturyGothicGO-Regular.ttf",
+      "bytes": 38296,
+      "sha256": "d371161bf24039b4245c17e1f7965011946d66bb1bce267e7ae1530b31a6617f",
+      "origin": "apps/docs/src/renderer/fonts/CenturyGothicGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "DavidGO-Bold.ttf",
+      "bytes": 40408,
+      "sha256": "ffa2f8fca40364bdaceb7e2eafeadedf96fa5f8b1f7a2660c642ed0758d5ab5c",
+      "origin": "apps/docs/src/renderer/fonts/DavidGO-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "DavidGO-Regular.ttf",
+      "bytes": 40252,
+      "sha256": "ab7d336b92b5209d5b48f63d0e90f05b30a5d83833478630f9ef67d75ac81eb5",
+      "origin": "apps/docs/src/renderer/fonts/DavidGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeBarlow-Bold-subset.woff2",
+      "bytes": 38348,
+      "sha256": "3d4b654b8c1e526f59bb15f77ddba337098f6993cbf7acd8aed9ee747e8d152d",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeBarlow-Bold-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeBarlow-Regular-subset.woff2",
+      "bytes": 37232,
+      "sha256": "d2e24120138ca103408c7176db10ad0c7daefc4661b36f9a5ab372316e68175f",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeBarlow-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeBengali-Bold.woff2",
+      "bytes": 64616,
+      "sha256": "ace0aa228915eca922faec43312a9ee0a4c3424efb1135f1a5b69830eaceaa83",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeBengali-Bold.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeBengali-Regular.woff2",
+      "bytes": 61564,
+      "sha256": "75edd63c608052e1583900537053a839c685e8fa8e0bbb0ac0ed9582c3c0e75e",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeBengali-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeCheLatinKR.woff2",
+      "bytes": 8720,
+      "sha256": "b7513082199d4adf3d690349dfcb0809f7c24322b478a2e8b6944c96b4b0bdd6",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeCheLatinKR.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeCordia-Bold.woff2",
+      "bytes": 10320,
+      "sha256": "320dd3a97926116424b986207fdf2d00f0cadf31ab095625546c01017bc4e946",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeCordia-Bold.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeCordia-Regular.woff2",
+      "bytes": 10296,
+      "sha256": "37043df2b1b571b2afd11ac7447ea590547d10236a4096a9bc8edd98359bfb7d",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeCordia-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeDMSans-Bold-subset.woff2",
+      "bytes": 28428,
+      "sha256": "2a6f9734e8159cbdccc6b5f6e231df46951dca421f952ca8df092094ff5fbd2b",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeDMSans-Bold-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeDMSans-Regular-subset.woff2",
+      "bytes": 28632,
+      "sha256": "f1bcc5ed226ad133fb270f11d78ea5b838570e910f3db3f1a00c1bc2fe9547fa",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeDMSans-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeGothicKR-Regular-subset.woff2",
+      "bytes": 281980,
+      "sha256": "c72779cf46f16c8d45e8db2b1377f4e627d43264e906107666f2c2621e9423b6",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeGothicKR-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficePMinchoKanaJP-Regular.woff2",
+      "bytes": 28456,
+      "sha256": "99b96d667f6b79736894f6c828e95516d3179094c691bdd615659f5ddfd44c53",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficePMinchoKanaJP-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficePoppins-Bold-subset.woff2",
+      "bytes": 14128,
+      "sha256": "ec6c07101aa4d62b559847a93e3e9358554bd253e153f7fdfbf74d866b59a024",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficePoppins-Bold-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficePoppins-Regular-subset.woff2",
+      "bytes": 14160,
+      "sha256": "a43b5060988c6400673f99ce795ea6814ecc86dcb9adb33a5b78f9308708344b",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficePoppins-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeSansKR-Regular-subset.woff2",
+      "bytes": 298464,
+      "sha256": "c87a603e5a7149c7b510df6c1cb50482db23aed13ddc172e5eb8e5f7992891ce",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeSansKR-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeSarabun-Bold.woff2",
+      "bytes": 10136,
+      "sha256": "7d482ca65151fd9bf3a08c101f1f5aef90eab01bf3529db34f72a09d53129013",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeSarabun-Bold.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeSarabun-Regular.woff2",
+      "bytes": 10208,
+      "sha256": "5ac8bb6eadcd73b6ee78032e10d982d5c6066a6613726d2c387e369fa445653b",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeSarabun-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeSerifKR-Regular-subset.woff2",
+      "bytes": 591860,
+      "sha256": "c32385f2503d99e33433e3c8557079efc6f05561c3f7dc23faa27b850168ef38",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeSerifKR-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeTamil-Regular.woff2",
+      "bytes": 33072,
+      "sha256": "b1571cf888c26f1c7822d169bfa201f3e4cf58f03d5eb76885f10c3cc2b5c1ef",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeTamil-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeUIKanaJP-Bold.woff2",
+      "bytes": 26204,
+      "sha256": "68e149ce17eeb14bbdfaf7775e157439f34baab027d29d72e7e4de549cc7a78c",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeUIKanaJP-Bold.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "GenOfficeUIKanaJP-Regular.woff2",
+      "bytes": 25288,
+      "sha256": "3910237ea1074a33fb3b16a18f9df166573895e3a3f9914e837ab9215226ee05",
+      "origin": "apps/docs/src/renderer/fonts/GenOfficeUIKanaJP-Regular.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "KristenITCGO-Regular.ttf",
+      "bytes": 22848,
+      "sha256": "29afbdc9efe73dfa66e6a724113a41dbdd29eade8ffee95f5866c33beec7380b",
+      "origin": "apps/docs/src/renderer/fonts/KristenITCGO-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationMono-Bold.ttf",
+      "bytes": 307996,
+      "sha256": "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb",
+      "origin": "apps/docs/src/renderer/fonts/LiberationMono-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationMono-BoldItalic.ttf",
+      "bytes": 284068,
+      "sha256": "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130",
+      "origin": "apps/docs/src/renderer/fonts/LiberationMono-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationMono-Italic.ttf",
+      "bytes": 281536,
+      "sha256": "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1",
+      "origin": "apps/docs/src/renderer/fonts/LiberationMono-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationMono-Regular.ttf",
+      "bytes": 319508,
+      "sha256": "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1",
+      "origin": "apps/docs/src/renderer/fonts/LiberationMono-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSans-Bold.ttf",
+      "bytes": 414456,
+      "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSans-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSans-BoldItalic.ttf",
+      "bytes": 408996,
+      "sha256": "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSans-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSans-Italic.ttf",
+      "bytes": 415816,
+      "sha256": "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSans-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSans-Regular.ttf",
+      "bytes": 410712,
+      "sha256": "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSans-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSerif-Bold.ttf",
+      "bytes": 370096,
+      "sha256": "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSerif-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSerif-BoldItalic.ttf",
+      "bytes": 376772,
+      "sha256": "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSerif-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSerif-Italic.ttf",
+      "bytes": 375632,
+      "sha256": "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSerif-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "LiberationSerif-Regular.ttf",
+      "bytes": 393576,
+      "sha256": "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74",
+      "origin": "apps/docs/src/renderer/fonts/LiberationSerif-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "NotoNaskhArabic-Regular-subset.woff2",
+      "bytes": 69624,
+      "sha256": "9c90d66fa736481513d86f17927ca22f5054bcd4c702d3cc7c8a611ca9a091ec",
+      "origin": "apps/docs/src/renderer/fonts/NotoNaskhArabic-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "NotoSansArabic-Regular-subset.woff2",
+      "bytes": 63672,
+      "sha256": "3ae72fd620251f4c1da3f295ea49a4d949eadc08c16fc83b36d0959f09c72ed3",
+      "origin": "apps/docs/src/renderer/fonts/NotoSansArabic-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "NotoSansCJKsc-Regular-subset.woff2",
+      "bytes": 2102776,
+      "sha256": "c3ed44a467b3a42ad06bd1d95147f169753b6675d244a63c1f1101899de48c42",
+      "origin": "apps/docs/src/renderer/fonts/NotoSansCJKsc-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "NotoSerifCJKsc-Regular-subset.woff2",
+      "bytes": 2809656,
+      "sha256": "8805e730c330fd4940eefa8618b57abc196a0bd1dfe393b7492b88aad0130f37",
+      "origin": "apps/docs/src/renderer/fonts/NotoSerifCJKsc-Regular-subset.woff2",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "KaTeX_AMS-Regular.ttf",
+      "bytes": 63632,
+      "sha256": "68534840bcfdd2bffb6f0e8deb48684dd01e7f04ea2813267577afb906de1d13",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_AMS-Regular.woff",
+      "bytes": 33516,
+      "sha256": "30da91e84c893f875e252689faebdc590b2871145e8adc7f9a9d4dbd8ce0b251",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_AMS-Regular.woff2",
+      "bytes": 28076,
+      "sha256": "0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Bold.ttf",
+      "bytes": 12368,
+      "sha256": "07d8e303ce4fc12b4bb54f1004170dd190a1f3db45d400fe68060df3e0897268",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Bold.woff",
+      "bytes": 7716,
+      "sha256": "1ae6bd7475590e97e7f145a89e09ccde322f7a6bc0b91607b1c8b8ee28290fed",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Bold.woff2",
+      "bytes": 6912,
+      "sha256": "de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Regular.ttf",
+      "bytes": 12344,
+      "sha256": "ed0b74372feefcbb9c0666b2e210da37b7e49fa7fbbf3eeb11db5f693dacfbb7",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Regular.woff",
+      "bytes": 7656,
+      "sha256": "3398dd02302557a793f2863f88e02d96ce10df2abffa07c8e9fa90775116e65c",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Caligraphic-Regular.woff2",
+      "bytes": 6908,
+      "sha256": "5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Bold.ttf",
+      "bytes": 19584,
+      "sha256": "9163df9c7122432e6495b4229fa9071cf9ae86a758ae5efc4924ec2e1a6dbce1",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Bold.woff",
+      "bytes": 13296,
+      "sha256": "9be7ceb88004ab8ad124082246fbfcca4091e36385d4ec6ed1df67375dad50fb",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Bold.woff2",
+      "bytes": 11348,
+      "sha256": "74444efd593c005e3f4573b44524704c0af0a937fe911cca9e94068d0d140d3f",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Regular.ttf",
+      "bytes": 19572,
+      "sha256": "1e6f9579e90e2cac37f8f60a597c436e075c114385652b7cbeb0dec0421291b3",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Regular.woff",
+      "bytes": 13208,
+      "sha256": "5e28753be717dac97f559f49bc10be9cf3c124ddcabda6659d11cb68febc6463",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Fraktur-Regular.woff2",
+      "bytes": 11316,
+      "sha256": "51814d270d06ff0255dba0799994fa4d8c84d11f09951d47595f4abb1f3602dc",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Bold.ttf",
+      "bytes": 51336,
+      "sha256": "138ac28d1663b3037e9c5f52371fa5c63d8324f4a38d22cd573e6ea3a3fd0cf8",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Bold.woff",
+      "bytes": 29912,
+      "sha256": "c76c5d696297d51b9cb1639c7da4334f0e7dec81b42b11213b5e25ef671bb822",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Bold.woff2",
+      "bytes": 25324,
+      "sha256": "0f60d1b897938ec918c8ce073092411baf9438f6739465693ff18b0f9d20b021",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-BoldItalic.ttf",
+      "bytes": 32968,
+      "sha256": "70ee1f64a20f2048c21940ef46d0144fd215baa953ca69afd1e31e98544f708f",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-BoldItalic.woff",
+      "bytes": 19412,
+      "sha256": "a6f7ec0d846ac7ad975adb8959c37ed49b94acbc4ae436db9ce9e20287e4a64c",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-BoldItalic.woff2",
+      "bytes": 16780,
+      "sha256": "99cd42a3c072d918f2f44984a807cf7aa16e13545fd0875fc07c6c65f99e715b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Italic.ttf",
+      "bytes": 33580,
+      "sha256": "0d85ae7cc30f23790a7f1a58c4a112fdca8aae769b6ba11429af1d98b1b6cb3a",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Italic.woff",
+      "bytes": 19676,
+      "sha256": "f1d6ef86f3b11a528bd5185199bd2443ecb2b0dead96d88674b5a2c12be24bdf",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Italic.woff2",
+      "bytes": 16988,
+      "sha256": "97479ca6cce906abc961ecac96faa5f9ca2e61b8e7670d475826bcdee9a7c267",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Regular.ttf",
+      "bytes": 53580,
+      "sha256": "d0332f52868370fd83ae7fa46470f90c8f2eab2fcf12bc4f88080b340c95a830",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Regular.woff",
+      "bytes": 30772,
+      "sha256": "c6368d87e8a1a3a5d337623d83d8dc4b868f242a9ad476237d6f8d1e0f168cdc",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Main-Regular.woff2",
+      "bytes": 26272,
+      "sha256": "c2342cd8b869e01752a9321dc17213fc40d4d04c79688c1d43f2cf316abd7866",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-BoldItalic.ttf",
+      "bytes": 31196,
+      "sha256": "f9377ab0271cda59af24bcffbd46a4d0c8a3572ffafdbb38de2ad5ea7b0d5ee5",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-BoldItalic.woff",
+      "bytes": 18668,
+      "sha256": "850c0af5c2238497febaf5e461d880bf458c341f42f4f330f1b1ab5698b1998e",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-BoldItalic.woff2",
+      "bytes": 16400,
+      "sha256": "dc47344dbb6cb5b655c8460d561f4df5f501b90c804ad3c6cec65fe322351ab1",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-Italic.ttf",
+      "bytes": 31308,
+      "sha256": "08ce98e51b04d58945a301e639e02b6998af29fdfd61a7b8afdd07bbfc479d4a",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-Italic.woff",
+      "bytes": 18748,
+      "sha256": "8a8d244581371912b8f3f5a23e2437cb2a59cd9bcaebb0346e722c05737a2571",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Math-Italic.woff2",
+      "bytes": 16440,
+      "sha256": "7af58c5ec8f132a2ddde9027c6d7814decce4d3b822a11192a42a20e2e973264",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Bold.ttf",
+      "bytes": 24504,
+      "sha256": "1ece03f79f95277d57dc7f6b435a74e1379b0d46104a8530286b60ff49369ea0",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Bold.woff",
+      "bytes": 14408,
+      "sha256": "ece03cfd83e22c212cdef66feb8442d25a083beb988db3f1883f3f9738d750ba",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Bold.woff2",
+      "bytes": 12216,
+      "sha256": "e99ae51144bf1232efcc1bfe5add36262c6866b0faab24fa75740e1b98577a62",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Italic.ttf",
+      "bytes": 22364,
+      "sha256": "3931dd81faed86ba021bb2bbdc36f5bed9a38d6b4f4077aca59b265aa1b02083",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Italic.woff",
+      "bytes": 14112,
+      "sha256": "91ee67500cc0129aa0ace3ac5c61ff1692102f0f31d02b69347fba35dcb75bf2",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Italic.woff2",
+      "bytes": 12028,
+      "sha256": "00b26ac825e2095056396e0553b8ac26d3f8ad158c3826e28b4c45b385c4714a",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Regular.ttf",
+      "bytes": 19436,
+      "sha256": "f36ea897e19f4a2e571d1e900e4e3710e438deb05a842486045ba0a3e616a4ad",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Regular.woff",
+      "bytes": 12316,
+      "sha256": "11e4dc8a6471ff6d6ee561d53d10fde8f7489e798257ff449c5d37c197435605",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_SansSerif-Regular.woff2",
+      "bytes": 10344,
+      "sha256": "68e8c73ef42afd3ccec58bf0fba302cce448938e7fc020a5e31f8a952eee1342",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Script-Regular.ttf",
+      "bytes": 16648,
+      "sha256": "1c67f068fea8bb09bf099c088b1cf64bd27516a6e07f4684344873564bb66a67",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Script-Regular.woff",
+      "bytes": 10588,
+      "sha256": "d96cdf2b3bdd4d64a8fd5f74a4c467f123a8a73931cd435889f08ffaf9bf947a",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Script-Regular.woff2",
+      "bytes": 9644,
+      "sha256": "036d4e95149b69ff9bcc0cd55771efeb25ffa3947293e69acd78d5ac328c684b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size1-Regular.ttf",
+      "bytes": 12228,
+      "sha256": "95b6d2f1a50173bfedb8c63e1d1c99b10427d0a4df4201cb44513b226951a22b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size1-Regular.woff",
+      "bytes": 6496,
+      "sha256": "c943cc986384f59e86bea5fd7dc50a9c4dfe567a7c05eb40d6790720dead97c9",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size1-Regular.woff2",
+      "bytes": 5468,
+      "sha256": "6b47c40166b6dbe21a5dfca7718413f2147fd2399be1ba605d8ad39cedf25dfe",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size2-Regular.ttf",
+      "bytes": 11508,
+      "sha256": "a6b2099fb555c60e3a0db3a08842ebf1d732c6eb4e4bf44913613bed4fc4e39b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size2-Regular.woff",
+      "bytes": 6188,
+      "sha256": "2014c523c3210bcc166648c4d4cc57f05b747df07a24277bf71c51e67dc79e3d",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size2-Regular.woff2",
+      "bytes": 5208,
+      "sha256": "d04c54219f9eaec6d4d4fd42dfb28785975a4794d6b2fc71e566b9cd6db842dd",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size3-Regular.ttf",
+      "bytes": 7588,
+      "sha256": "500e04d54f0d51666332c9d2089aa803be22aa878eca539e59fa53c6e522b082",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size3-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size3-Regular.woff",
+      "bytes": 4420,
+      "sha256": "6ab6b62e9b62dae2c00dd90f791bd10950be0ecc3490d7d6045f51c2e8fe0949",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size3-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size4-Regular.ttf",
+      "bytes": 10364,
+      "sha256": "c647367d1dd4e162468717d020e1fc0f1dc5c26ebfdffbe55261713bf88c5877",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size4-Regular.woff",
+      "bytes": 5980,
+      "sha256": "99f9c6750b489c9462bf04900bd3f939df9b829339daaaaa99ef5495cdddea58",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Size4-Regular.woff2",
+      "bytes": 4928,
+      "sha256": "a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Typewriter-Regular.ttf",
+      "bytes": 27556,
+      "sha256": "f01f3e87d9c6a61c0c081ceb577abd864eb00a612f7ac1620dd6915fad2ef5aa",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.ttf",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Typewriter-Regular.woff",
+      "bytes": 16028,
+      "sha256": "e14fed02b1aba7ce9f5afd5844b5d0321b22351febc720e0de8b8723527609f7",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.woff",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "KaTeX_Typewriter-Regular.woff2",
+      "bytes": 13568,
+      "sha256": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
+      "origin": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.woff2",
+      "license": "OFL-1.1 (KaTeX)"
+    },
+    {
+      "file": "FoxitDingbats.pfb",
+      "bytes": 29513,
+      "sha256": "845c752392b6c914fb989c75a08b7792b88f542d2499042ef2889f8c814a16ed",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitDingbats.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitFixed.pfb",
+      "bytes": 17597,
+      "sha256": "b6c8fe53f134b8b6d4578cd2d544df4cee9624c4efa8d51a560fb40ea296101b",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitFixed.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitFixedBold.pfb",
+      "bytes": 18055,
+      "sha256": "f1b7159702973f54fc86254ea38bcf3712b2a736eb3a0995751e9f4bb45ad603",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitFixedBold.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitFixedBoldItalic.pfb",
+      "bytes": 19151,
+      "sha256": "8a000945843bd31add06aee63bf9fd41b7578b4f3242a4b7cd46349ad9d24d4d",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitFixedBoldItalic.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitFixedItalic.pfb",
+      "bytes": 18746,
+      "sha256": "5007faf8320fa1fcc08b8894b356ad976f60b992ba29ee5272578bbdebaf3876",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitFixedItalic.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitSerif.pfb",
+      "bytes": 19469,
+      "sha256": "4f57d2b9d884af8f907bf22df6019b52d86cbf6214fdbd02b1ae05472a543f35",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitSerif.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitSerifBold.pfb",
+      "bytes": 19395,
+      "sha256": "0bdf4b04e964139818d51eda03d566ba999fc3ba2421b1c6c51f9dc969022e80",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitSerifBold.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitSerifBoldItalic.pfb",
+      "bytes": 20733,
+      "sha256": "a406cac82583bf98175cb62c87ed5e95c45fbb34eece63a10b0a13e793cb2e10",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitSerifBoldItalic.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitSerifItalic.pfb",
+      "bytes": 21227,
+      "sha256": "610ae0687198045c4db5d1a6650fd5e92536631706382eb8b72e38df578d0ae9",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitSerifItalic.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "FoxitSymbol.pfb",
+      "bytes": 16729,
+      "sha256": "47967d055530e7357088a08403115425643ec2cdfd6201ba8af0fbd7116c1539",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/FoxitSymbol.pfb",
+      "license": "pdf.js standard_fonts/LICENSE_FOXIT"
+    },
+    {
+      "file": "LiberationSans-Bold.ttf",
+      "bytes": 137052,
+      "sha256": "361c61b82d575c5c35fd9157fda8b0194bcfcd0d88ea8521a4fb5dd53d33dddc",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf",
+      "license": "OFL-1.1 (pdf.js standard_fonts/LICENSE_LIBERATION)"
+    },
+    {
+      "file": "LiberationSans-BoldItalic.ttf",
+      "bytes": 135124,
+      "sha256": "a224075ac17495ad0a3af3bc0a419ac0704a8b3fd1095456201fb9b095fc281d",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/LiberationSans-BoldItalic.ttf",
+      "license": "OFL-1.1 (pdf.js standard_fonts/LICENSE_LIBERATION)"
+    },
+    {
+      "file": "LiberationSans-Italic.ttf",
+      "bytes": 162036,
+      "sha256": "832b4406dbef23628800d3aaad21048534ac84d7e3ad955be83b8172ed8ef512",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Italic.ttf",
+      "license": "OFL-1.1 (pdf.js standard_fonts/LICENSE_LIBERATION)"
+    },
+    {
+      "file": "LiberationSans-Regular.ttf",
+      "bytes": 139512,
+      "sha256": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f",
+      "origin": "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf",
+      "license": "OFL-1.1 (pdf.js standard_fonts/LICENSE_LIBERATION)"
+    },
+    {
+      "file": "Carlito-Bold.ttf",
+      "bytes": 686240,
+      "sha256": "ed778b78ce652f5b17647344fb9a4c4dcb2e6f8bafe75a0366300da7f8c199ac",
+      "origin": "packages/ui/src/fonts/Carlito-Bold.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Carlito-BoldItalic.ttf",
+      "bytes": 812344,
+      "sha256": "0468067dde1d54111862f20f3fc4a5e8dcbc0ad4549e318c601b8ff7bdec935d",
+      "origin": "packages/ui/src/fonts/Carlito-BoldItalic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Carlito-Italic.ttf",
+      "bytes": 619052,
+      "sha256": "de59348ac812a347537b90a3d70796cfd5369048ecf9c78f5bca79ab55dd28a7",
+      "origin": "packages/ui/src/fonts/Carlito-Italic.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    },
+    {
+      "file": "Carlito-Regular.ttf",
+      "bytes": 631712,
+      "sha256": "cca497a63f1cf8111d2189424ec38b95002e43799efe4f1486ec7f8063bb93c1",
+      "origin": "packages/ui/src/fonts/Carlito-Regular.ttf",
+      "license": "OFL-1.1 또는 Apache-2.0 — GenOffice 글꼴 README(apps/docs/src/renderer/fonts·packages/ui/src/fonts)"
+    }
+  ]
+}

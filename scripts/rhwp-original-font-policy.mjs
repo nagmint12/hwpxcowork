@@ -1,8 +1,8 @@
-// 원본 rhwp 글꼴과 사용자가 허용한 공식 CLI/Electron 내부 글꼴만 배포한다.
+// 원본 rhwp 글꼴과 사용자가 허용한 공식 CLI/Electron 내부 글꼴, GenOffice 원본 글꼴(2026-12-02 사용자 승인 — office 편집기 자리만)만 배포한다.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import {assertFontDistributionEntry as checkSource} from './font-distribution-policy.mjs';
+import {assertFontDistributionEntry as checkSource,isGenofficeFont} from './font-distribution-policy.mjs';
 import {embeddedFontOffset,isFontAssetPath} from './font-free-downloads.mjs';
 const original=JSON.parse(fs.readFileSync(new URL('./rhwp-original-fonts.json',import.meta.url),'utf8'));
 const runtimes=JSON.parse(fs.readFileSync(new URL('./rhwp-approved-runtime-fonts.json',import.meta.url),'utf8'));
@@ -16,7 +16,8 @@ export function assertFontDistributionEntry(name,bytes){
   const normalized=name.replaceAll('\\','/');
   if(runtimes.officialExecutables.some(e=>normalized.endsWith('/'+e.file)&&bytes.length===e.bytes&&sha(bytes)===e.sha256))return;
   if(isFontAssetPath(name)||signatures.has(bytes.subarray(0,4).toString('hex'))){
-    if(!known.has(sha(bytes)))throw Error(`Font differs from original rhwp ${original.originalTag}: ${name}`);
+    // [hwpx-cowork] 2026-12-02 사용자 승인: GenOffice 원본 글꼴(scripts/genoffice-approved-fonts.json)은 GenOffice 빌드 결과 자리에서만
+    if(!known.has(sha(bytes))&&!isGenofficeFont(normalized,sha(bytes)))throw Error(`Font differs from original rhwp ${original.originalTag}: ${name}`);
     return;
   }
   let cursor=0;

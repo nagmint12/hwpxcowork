@@ -91,6 +91,10 @@ for (const script of ['electron-host/build.mjs', 'web-apps/build.mjs', 'web-docs
 // 6) GenOffice 가 묶은 제3자 구성 요소 고지(앱 묶음의 NOTICES 에 들어간다)
 run(node, ['tools/gen-third-party-notices.mjs']);
 
+// 7) 빌드에 든 글꼴이 GenOffice 원본 글꼴 허용 목록(scripts/genoffice-approved-fonts.json)에 있는지 — 없으면 Windows 앱 묶음이 멈춘다(서버로 쓰는 데는 상관없음)
+const fonts = spawnSync(node, [path.join(ROOT, 'scripts', 'genoffice-fonts.mjs'), 'check'], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+log(fonts.status === 0 ? fonts.stdout.trim() : `주의: ${(fonts.stderr || fonts.stdout).trim().split('\n')[0]} — Windows 앱으로 묶으려면 원본을 확인하고 node scripts/genoffice-fonts.mjs write`);
+
 const sidecar = path.join(GO, 'apps/sheets/native/xlsx-engine/target/release', win ? 'xlsx-sidecar.exe' : 'xlsx-sidecar');
 const outputs = [
   'packages/cli/dist/genoffice.cjs', 'apps/shell/build/THIRD-PARTY-NOTICES.txt',

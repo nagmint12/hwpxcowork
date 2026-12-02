@@ -10,15 +10,18 @@ export async function offerLocalFontAccess(services: CommandServices): Promise<v
   if (!isLocalFontAccessSupported()) return;
 
   let permission: PermissionState = 'prompt';
+  let status: PermissionStatus | null = null;
   try {
-    permission = (await navigator.permissions.query({ name: 'local-fonts' as PermissionName })).state;
+    status = await navigator.permissions.query({ name: 'local-fonts' as PermissionName });
+    permission = status.state;
   } catch {
     if (getLocalFontState().source === 'local-font-access') return;
   }
-  if (permission === 'denied') return;
-  if (permission === 'granted' && getLocalFontState().source === 'local-font-access') return;
 
+  let detecting = false;
   const detect = async () => {
+    if (detecting) return;
+    detecting = true;
     try {
       const before = getLocalFontRecords({ includeRegistered: true });
       const fonts = await detectLocalFonts({ force: true, candidateFamilies: services.wasm.getDocumentFontCandidates() });
@@ -29,8 +32,25 @@ export async function offerLocalFontAccess(services: CommandServices): Promise<v
       showToast({ message: blocked
         ? '로컬 글꼴을 사용하려면 주소 표시줄의 사이트 설정에서 글꼴 접근을 허용해 주세요.'
         : '로컬 글꼴을 읽지 못했습니다. 도구 → 환경 설정 → 글꼴에서 다시 감지할 수 있습니다.' });
+    } finally {
+      detecting = false;
     }
   };
+
+  // [hwpx-cowork] 2026-12-02 안내 단추 대신 주소 표시줄의 사이트 설정에서 허용하면(위 안내 글이 그렇게 권한다) 권한만 바뀌고
+  // 감지는 문서를 다시 열 때까지 돌지 않아 '허용해도 로컬 글꼴을 못 읽는다'로 보였다(GitHub Pages 개인 편집기에서 재현)
+  // → 권한이 허용으로 바뀌는 대로 한 번 감지한다.
+  if (status && permission !== 'granted') {
+    const watched = status;
+    watched.onchange = () => {
+      if (watched.state !== 'granted') return;
+      watched.onchange = null;
+      void detect();
+    };
+  }
+  if (permission === 'denied') return;
+  if (permission === 'granted' && getLocalFontState().source === 'local-font-access') return;
+
   if (permission === 'granted') {
     await detect();
     return;

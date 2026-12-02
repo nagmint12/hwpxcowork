@@ -22,6 +22,7 @@ import { WORKER_PACKAGE_FILES } from '../server/worker-package.js';
 import { removeFile } from '../server/fs-safe.js';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionBundle } from './rhwp-original-font-policy.mjs';
+import { isGenofficeFont } from './font-distribution-policy.mjs';
 import { inspectPublicBytes, publicOnboardingText } from './public-export-safety.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -71,7 +72,7 @@ const SERVER_FILES = [
   'experiments/mcp-lab/figures.mjs', 'experiments/mcp-lab/formatting.mjs',
   // DOCX·PPTX·PDF(GenOffice) 연결 모듈 — server/office.js 가 불러온다(2026-11-30, 없으면 서버가 시작하지 못한다).
   // GenOffice CLI 번들(vendor/genoffice)은 묶지 않으므로 묶음판에서는 office 기능이 꺼진 채다(config.office.enabled 여도 genofficeAvailable false)
-  'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/ai-tools.mjs',
+  'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
 ];
@@ -93,8 +94,8 @@ const OFFICE_CLI_LAYOUT = [
   ['vendor/genoffice/LICENSE', 'vendor/genoffice-cli/LICENSE'], ['vendor/genoffice/NOTICE', 'vendor/genoffice-cli/NOTICE'],
   ['vendor/genoffice/LICENSE-UNICODE.txt', 'vendor/genoffice-cli/LICENSE-UNICODE.txt'],
 ];
-// 글꼴 파일은 싣지 않는다(2026-11-14 사용자 결정 — 원본 rhwp 글꼴·공식 구성요소 내부 글꼴 밖의 따로 더한 글꼴 금지, scripts/rhwp-original-font-policy.mjs).
-// GenOffice 편집기 화면이 부르는 글꼴(폭 맞춤 대체·KaTeX 등)은 없으면 PC 에 설치된 글꼴로 그린다
+// 글꼴: GenOffice 원본에 든 글꼴만 고치지 않은 그대로 싣는다(2026-12-02 사용자 승인 — 허용 목록 scripts/genoffice-approved-fonts.json,
+// 만들기·검사 scripts/genoffice-fonts.mjs). 글꼴을 싣거나 더할 때는 저작권(재배포 허용 라이선스)에 문제가 없는지 주의한다(scripts/rhwp-original-font-policy.mjs).
 const OFFICE_FONT_FILE = /\.(?:ttf|otf|ttc|otc|woff2?|eot|pfb|pfm|afm)$/i;
 let withOffice = false;
 // [hwpx-cowork] 2026-12-02 GenOffice 고지(Apache-2.0 §4): 라이선스·NOTICE 와 GenOffice 가 묶은 제3자 구성 요소 고지(THIRD-PARTY-NOTICES —
@@ -117,7 +118,7 @@ function genofficeNotices() {
     '',
     '- 라이선스 전문: genoffice-LICENSE.txt · NOTICE: genoffice-NOTICE.txt · 유니코드 자료: genoffice-LICENSE-UNICODE.txt',
     '- GenOffice 가 묶은 제3자 구성 요소(npm 패키지·Rust crate·PDFium 등)의 고지: genoffice-THIRD-PARTY-NOTICES.txt',
-    '  (GenOffice 의 tools/gen-third-party-notices.mjs 가 만든 것 — 3절의 글꼴 파일은 이 묶음에 싣지 않았습니다)',
+    '  (GenOffice 의 tools/gen-third-party-notices.mjs 가 만든 것 — 3절이 글꼴. pdf.js 표준 글꼴의 라이선스는 app/integrations/genoffice/web-apps/pdf/dist/pdfjs/standard_fonts/LICENSE_FOXIT·LICENSE_LIBERATION)',
     '',
     '실린 것: app/vendor/genoffice-cli/(GenOffice CLI 번들·jsdom 등 런타임 모듈·PDFium WASM), app/vendor/genoffice/apps/sheets/native/xlsx-engine/(Excel 계산 엔진 xlsx-sidecar),',
     'app/integrations/genoffice/electron-host/dist·web-apps/*/dist·web-docs/dist(GenOffice 앱 메인 코드와 편집기 화면의 빌드).',
@@ -125,7 +126,7 @@ function genofficeNotices() {
     'hwpx-cowork 가 바꾼 점(GenOffice 원본 소스 파일은 고치지 않았습니다):',
     '- 편집기 화면·앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 hwpx-cowork 의 연결 코드(integrations/genoffice 의 electron.cjs·electron-renderer.js·bridge-template.js)를 끼웠고, 편집기 안 GenOffice 자체 AI 단추를 숨겼습니다.',
     '- 빌드 결과에 남은 빌드 PC 의 경로 글자를 지웠습니다.',
-    '- GenOffice 의 글꼴 파일은 싣지 않았습니다(편집기는 PC 에 설치된 글꼴로 그립니다).',
+    '- 글꼴 파일은 GenOffice 원본(GenOffice 소스와 그 npm 패키지 KaTeX·pdf.js)에 든 것을 고치지 않은 그대로 실었습니다.',
     '',
   ].join('\n');
   return [
@@ -620,7 +621,13 @@ function stageServerApp(stage, install = false) {
     // 'vendor/genoffice/' 앞의 PC 경로를 뺀다. 한 파일 안에서 모두 같은 꼴로 바뀌므로 모듈 이름끼리는 그대로 맞는다
     const pcPath = /[A-Za-z]:(\\\\|\\|\/)(?:[^\\/"'`\r\n:*?<>|]+\1)*?(?=vendor\1genoffice\1)/g;
     const scrub = (rel) => (/\.(c|m)?js$/.test(rel) ? (buf) => Buffer.from(buf.toString('utf8').replace(pcPath, '')) : undefined);
-    for (const tree of OFFICE_TREES) for (const rel of walk(sourceFile(tree))) if (!OFFICE_FONT_FILE.test(rel)) copyInto(stage, `${tree}/${rel}`, scrub(rel));
+    // GenOffice 원본 글꼴은 허용 목록(scripts/genoffice-approved-fonts.json)에 있는 것만 — 묶기 전에 알기 쉬운 오류로 멈춘다(묶음 전체 검사는 아래 assertFontDistributionBundle)
+    const fontCheck = (src, dest) => {
+      if (!OFFICE_FONT_FILE.test(dest)) return;
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(sourceFile(src))).digest('hex');
+      if (!isGenofficeFont(dest, hash)) throw new Error(`GenOffice 글꼴 허용 목록에 없는 글꼴입니다(GenOffice 판을 바꿨으면 node scripts/genoffice-fonts.mjs check): ${src}`);
+    };
+    for (const tree of OFFICE_TREES) for (const rel of walk(sourceFile(tree))) { fontCheck(`${tree}/${rel}`, `${tree}/${rel}`); copyInto(stage, `${tree}/${rel}`, scrub(rel)); }
     for (const rel of OFFICE_FILES) copyInto(stage, rel, scrub(rel));
     const put = (from, to) => {
       const data = fs.readFileSync(sourceFile(from)); const t = scrub(from);
@@ -628,7 +635,7 @@ function stageServerApp(stage, install = false) {
       fs.writeFileSync(path.join(stage, to), t ? t(data) : data);
     };
     for (const [from, to] of OFFICE_CLI_LAYOUT) {
-      if (from.endsWith('/')) { for (const rel of walk(sourceFile(from.slice(0, -1)))) if (!OFFICE_FONT_FILE.test(rel)) put(from + rel, to + rel); }
+      if (from.endsWith('/')) { for (const rel of walk(sourceFile(from.slice(0, -1)))) { fontCheck(from + rel, to + rel); put(from + rel, to + rel); } }
       else put(from, to);
     }
   }

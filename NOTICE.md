@@ -26,7 +26,10 @@ office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML 편집과 그 AI 도�
   설치 폴더의 `resources\payload\NOTICES\` 에 GenOffice 의 LICENSE·NOTICE, GenOffice 가 묶은 제3자 구성 요소 고지(`genoffice-THIRD-PARTY-NOTICES.txt`),
   바꾼 점(`genoffice.md`)을 함께 둡니다.
 - 바꾼 점: GenOffice 원본 소스 파일은 고치지 않았습니다. 편집기 화면과 앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 연결 코드를 끼웠고,
-  편집기 안 GenOffice 자체 AI 단추를 숨겼으며, GenOffice 의 글꼴 파일은 싣지 않았습니다(PC 에 설치된 글꼴로 그립니다).
+  편집기 안 GenOffice 자체 AI 단추를 숨겼습니다.
+- 글꼴: GenOffice 원본에 든 글꼴(문서 편집기의 Liberation·Carlito·Caladea 와 그 폭 맞춤 글꼴, GenOffice 한글 폭 맞춤 글꼴, Noto CJK 일부, KaTeX, pdf.js 표준 글꼴 —
+  SIL OFL 1.1·Apache-2.0 등)을 고치지 않은 그대로 office 편집기와 함께 싣습니다. 목록과 지문은 `scripts/genoffice-approved-fonts.json`,
+  라이선스는 `genoffice-THIRD-PARTY-NOTICES.txt` 3절과 pdf.js `standard_fonts/LICENSE_FOXIT`·`LICENSE_LIBERATION` 에 있습니다.
 - GenOffice 의 상용 라이선스 부분(`ee/`)은 쓰지 않습니다.
 
 ## 편집기 글꼴

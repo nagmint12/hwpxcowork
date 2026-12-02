@@ -259,9 +259,10 @@ MIT — [`LICENSE`](LICENSE) (Copyright (c) 2026 nagmint12). 제3자 고지: [`N
 
 ### 글꼴
 
-글꼴 파일은 각 PC 에 설치된 것을 씁니다. HWPX 편집기는 문서가 쓰는 글꼴이 PC 에 있으면 그 글꼴로 그리고, 없으면(예: 한/글이 없는 PC 의 함초롬·HY 글꼴) 함께 실린 공개 라이선스 웹 글꼴(`studio/dist/fonts/` — Noto·나눔·Pretendard 등)로 대신 그립니다.
+문서가 쓰는 글꼴이 PC 에 설치돼 있으면 그 글꼴을 쓰고, 없을 때만 함께 실린 공개 라이선스 글꼴로 대신 그립니다. HWPX 편집기는 문서가 쓰는 글꼴이 PC 에 있으면 그 글꼴로 그리고, 없으면(예: 한/글이 없는 PC 의 함초롬·HY 글꼴) 함께 실린 공개 라이선스 웹 글꼴(`studio/dist/fonts/` — Noto·나눔·Pretendard 등)로 대신 그립니다.
 줄·쪽 나눔은 엔진에 든 글자 폭 표로 계산하므로 글꼴이 대신 그려져도 같습니다(글자 모양만 달라집니다).
-office 편집기(GenOffice)는 글꼴 파일을 싣지 않아 PC 에 설치된 글꼴로만 그립니다 — 문서가 쓰는 글꼴이 없는 PC 에서는 모양과 줄 나눔이 Word·PowerPoint 와 다를 수 있습니다.
+office 편집기(GenOffice)는 문서가 쓰는 글꼴이 PC 에 없으면 GenOffice 가 원본에 넣어 둔 공개 라이선스 글꼴(Word 기본 글꼴과 폭이 같은 Liberation·Carlito·Caladea, GenOffice 한글 폭 맞춤 글꼴, Noto CJK 일부, 수식용 KaTeX, PDF 표준 글꼴)로 대신 그립니다(글꼴을 고르는 차례는 GenOffice 규칙 그대로).
+이 글꼴들은 Windows 앱에 고치지 않은 그대로 들어 있고(목록 `scripts/genoffice-approved-fonts.json`), 저장소에서 쓸 때는 `scripts/prepare-genoffice.mjs` 가 GenOffice 와 함께 받습니다.
 
 ### 한글과컴퓨터 권리 고지
 

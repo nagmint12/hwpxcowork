@@ -26,6 +26,19 @@ test('nested downloads keep original fonts and reject additions',async()=>{
   outer.file('nested.zip',await inner.generateAsync({type:'nodebuffer'}));
   await assert.rejects(assertFontDistributionZip(await outer.generateAsync({type:'nodebuffer'})));
 });
+// 2026-12-02 사용자 승인: GenOffice 원본 글꼴은 GenOffice 빌드 결과 자리(office 편집기)에서만, 고치지 않은 그대로만
+const genofficeList=JSON.parse(fs.readFileSync('scripts/genoffice-approved-fonts.json','utf8'));
+const genofficeSample=genofficeList.fonts.map(f=>`vendor/genoffice/${f.origin}`).find(p=>fs.existsSync(p));
+test('GenOffice original fonts ship only inside the GenOffice bundle places',{skip:!genofficeSample&&'vendor/genoffice 없음(node scripts/prepare-genoffice.mjs)'},()=>{
+  assert(genofficeList.fonts.length>0&&genofficeList.fonts.every(f=>/^[0-9a-f]{64}$/.test(f.sha256)&&f.origin));
+  const font=fs.readFileSync(genofficeSample),base=genofficeSample.split('/').at(-1);
+  for(const place of ['app/integrations/genoffice/web-docs/dist/assets/','integrations/genoffice/web-apps/markdown/dist/assets/','app/vendor/genoffice-cli/cli/node_modules/x/'])
+    assert.doesNotThrow(()=>assertFontDistributionEntry(place+base,font),place);
+  for(const place of ['app/web/fonts/','studio/dist/fonts/','app/integrations/genoffice/web-docs/src/'])
+    assert.throws(()=>assertFontDistributionEntry(place+base,font),undefined,place);
+  const changed=Buffer.from(font);changed[changed.length-1]^=1;
+  assert.throws(()=>assertFontDistributionEntry('app/integrations/genoffice/web-docs/dist/assets/'+base,changed));
+});
 test('official Electron embedded fonts remain scoped to its framework, not new font assets',()=>{
   const data=JSON.parse(fs.readFileSync('scripts/rhwp-approved-runtime-fonts.json','utf8'));
   assert(data.embeddedFonts.every(f=>f.component==='electron'));

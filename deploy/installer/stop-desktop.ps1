@@ -15,11 +15,51 @@ if (!$roots.Count) { exit 0 }
 $apps = @($roots | ForEach-Object { Join-Path $_ 'Hwpx Cowork.exe' })
 $nodes = @($roots | ForEach-Object { Join-Path $_ 'resources\runtime\node.exe' })
 $setups = @($roots | ForEach-Object { Join-Path $_ 'resources\payload\app\scripts\setup-personal.mjs' })
+$prefixes = @($roots | ForEach-Object { $_ + '\' })
 $session = (Get-Process -Id $PID).SessionId
 
+# 2026-12-02: every program started from the installation counts, not only the app and its Node runtime.
+# Office helpers (xlsx-sidecar.exe and the GenOffice processes) also run from here, and one left behind
+# kept the previous uninstaller from moving the old files, which then failed with "cannot be closed".
+# The uninstaller of this installation may run in place, so it is not counted.
+function Test-InRoots($file) {
+    if (!$file) { return $false }
+    foreach ($prefix in $prefixes) { if ($file.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
 function Get-InstalledProcesses {
-    Get-CimInstance Win32_Process -Filter "Name='Hwpx Cowork.exe' OR Name='node.exe'" |
-        Where-Object { $_.ExecutablePath -in $apps -or $_.ExecutablePath -in $nodes }
+    Get-CimInstance Win32_Process |
+        Where-Object { (Test-InRoots $_.ExecutablePath) -and ([IO.Path]::GetFileName($_.ExecutablePath) -notlike 'Uninstall *.exe') }
+}
+
+# The previous uninstaller moves every file out of the installation and gives up on the first one that
+# another program still holds open (for example a scanner reading files right after the app closed).
+# Wait until no file is held, so that the uninstaller does not fail with "cannot be closed".
+function Get-BusyFiles {
+    $busy = New-Object System.Collections.Generic.List[string]
+    foreach ($root in $roots) {
+        try { $files = [IO.Directory]::EnumerateFiles($root, '*', [IO.SearchOption]::AllDirectories) } catch { continue }
+        foreach ($file in $files) {
+            if ([IO.Path]::GetFileName($file) -like 'Uninstall *.exe') { continue }
+            # Open the way a rename does (delete access, sharing everything): only a handle that does not
+            # share delete makes this fail, and it does not read the file (no virus scan of 10,000 files).
+            try { $stream = [IO.FileStream]::new($file, [IO.FileMode]::Open, [Security.AccessControl.FileSystemRights]::Delete, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::None); $stream.Dispose() }
+            catch {
+                # 0x80070020 = sharing violation; other failures (permissions) are left to the uninstaller
+                if ($_.Exception.GetBaseException().HResult -eq -2147024864) { $busy.Add($file); if ($busy.Count -ge 5) { return ,$busy.ToArray() } }
+            }
+        }
+    }
+    return ,$busy.ToArray()
+}
+function Wait-FilesFree([int]$Seconds) {
+    $until = [datetime]::UtcNow.AddSeconds($Seconds)
+    while ($true) {
+        $busy = Get-BusyFiles
+        if (!$busy.Count) { return $true }
+        if ([datetime]::UtcNow -ge $until) { foreach ($file in $busy) { [Console]::Error.WriteLine("busy: $file") }; return $false }
+        Start-Sleep -Milliseconds 1000
+    }
 }
 
 # The previous uninstaller can match paths by prefix. Do not let it close
@@ -32,7 +72,10 @@ foreach ($process in Get-CimInstance Win32_Process -Property ExecutablePath) {
     }
 }
 $active = @(Get-InstalledProcesses)
-if (!$active.Count) { exit 0 }
+if (!$active.Count) {
+    if (Wait-FilesFree 30) { exit 0 }
+    exit 1
+}
 if ($Action -eq 'Check') { exit 10 }
 
 # Close the editor's unowned window even when its child runner window is in
@@ -99,6 +142,7 @@ function Request-SetupStop($process) {
 
 $requested = @{}
 $limit = [datetime]::UtcNow.AddSeconds(90)
+$ownersGoneAt = $null
 do {
     foreach ($process in $active) {
         if ($process.SessionId -ne $session) { continue }
@@ -113,6 +157,20 @@ do {
     }
     Start-Sleep -Milliseconds 500
     $active = @(Get-InstalledProcesses)
-    if (!$active.Count) { exit 0 }
+    if (!$active.Count) {
+        if (Wait-FilesFree 30) { exit 0 }
+        exit 1
+    }
+    # Once the app windows and the setup helpers have finished (their own save dialogs included),
+    # helpers still running from the installation are left behind by them: give them 10 seconds, then end them.
+    $owners = @($active | Where-Object { ($_.ExecutablePath -in $apps -and $_.CommandLine -notmatch '\s--type=') -or
+        ($_.ExecutablePath -in $nodes -and $_.CommandLine -match 'setup-personal\.mjs') })
+    if ($owners.Count) { $ownersGoneAt = $null }
+    elseif (!$ownersGoneAt) { $ownersGoneAt = [datetime]::UtcNow }
+    elseif ([datetime]::UtcNow -ge $ownersGoneAt.AddSeconds(10)) {
+        foreach ($process in $active) {
+            if ($process.SessionId -eq $session) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+    }
 } while ([datetime]::UtcNow -lt $limit)
 exit 1
