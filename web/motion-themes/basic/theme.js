@@ -15,7 +15,7 @@ const CURSOR_CSS = `
 .cfx-cur .cfx-grid { position:absolute; left:22px; top:24px; z-index:2; display:grid; gap:2px; padding:7px; background:#fff; border:1px solid #a5b5cc; box-shadow:0 3px 10px #29354b33; border-radius:5px; }
 .cfx-grid i { width:8px; height:8px; box-sizing:border-box; background:#e5edfa; border:1px solid var(--cfx-accent,#6485ba); border-radius:1px; }
 .cfx-grid b { grid-column:1/-1; width:max-content; font:600 10px/1.4 sans-serif; color:#243755; }
-.cfx-cur-l { position: absolute; left: 14px; top: 19px; white-space: nowrap; font: 700 11px/1 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; background: rgb(var(--cfx-rgb, ${AI_RGB})); padding: 4px 8px; border-radius: 6px; box-shadow: 0 3px 10px rgba(var(--cfx-rgb, ${AI_RGB}), .34), inset 0 1px 0 rgba(255,255,255,.26); transition: transform .16s cubic-bezier(.16,1,.3,1); letter-spacing: -.01em; }
+.cfx-cur-l { position: absolute; left: 14px; top: 19px; white-space: nowrap; font: 700 11px/1 var(--font, "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif); color: #fff; background: rgb(var(--cfx-rgb, ${AI_RGB})); padding: 4px 8px; border-radius: 6px; box-shadow: 0 3px 10px rgba(var(--cfx-rgb, ${AI_RGB}), .34), inset 0 1px 0 rgba(255,255,255,.26); transition: transform .16s cubic-bezier(.16,1,.3,1); letter-spacing: -.01em; }
 .cfx-cur.cfx-flip .cfx-cur-l { transform: translateX(calc(-100% - 22px)); }
 .cfx-cur[data-fx-cursor="badge"] .cfx-cur-l { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); }
 .cfx-cur[data-fx-cursor="badge"] .cfx-cur-dot { width: 6px; height: 6px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px #fff; flex: none; }
@@ -28,7 +28,7 @@ const CURSOR_CSS = `
 .cfx-cur[data-fx-glow="0"] .cfx-cur-l { box-shadow: 0 1px 3px rgba(0,0,0,.22) !important; }
 `;
 export const TOP_CSS = `#cowork-fx-fly { position: fixed; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 8990; }
-.cfx-sum { position: absolute; transform: translate(-50%, 0); padding: 7px 14px; border-radius: 999px; background: rgba(24, 28, 36, .92); color: #fff; font: 700 12px/1.2 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; white-space: nowrap; box-shadow: 0 6px 20px rgba(15, 23, 42, .32), inset 0 1px 0 rgba(255,255,255,.16); opacity: 0; letter-spacing: -.01em; }${CURSOR_CSS}`;
+.cfx-sum { position: absolute; transform: translate(-50%, 0); padding: 7px 14px; border-radius: 999px; background: rgba(24, 28, 36, .92); color: #fff; font: 700 12px/1.2 var(--font, "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif); white-space: nowrap; box-shadow: 0 6px 20px rgba(15, 23, 42, .32), inset 0 1px 0 rgba(255,255,255,.16); opacity: 0; letter-spacing: -.01em; }${CURSOR_CSS}`;
 
 export const FRAME_CSS = TEXT_CSS + `
 #scroll-content > .cowork-fx { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 9; }
@@ -44,7 +44,7 @@ export const FRAME_CSS = TEXT_CSS + `
 .cfx-hl.cfx-after { background: none; }
 .cfx-strike { position: absolute; display: block; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: #e03131; transform-origin: 0 50%; transform: scaleX(0); border-radius: 2px; }
 .cfx-strike.cfx-on { transform: none; }
-.cfx-stamp { padding: 3px 9px; border-radius: 999px; font: 700 11px/1.55 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: #fff; white-space: nowrap; box-shadow: 0 6px 16px rgba(15, 23, 42, .24), inset 0 1px 0 rgba(255,255,255,.22); opacity: 0; z-index: 5; letter-spacing: -.01em; }
+.cfx-stamp { padding: 3px 9px; border-radius: 999px; font: 700 11px/1.55 var(--font, "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif); color: #fff; white-space: nowrap; box-shadow: 0 6px 16px rgba(15, 23, 42, .24), inset 0 1px 0 rgba(255,255,255,.22); opacity: 0; z-index: 5; letter-spacing: -.01em; }
 .cfx-stamp.cfx-ok { background: var(--cfx-done, #2b8a3e); }
 .cfx-stamp.cfx-undo { background: #405476; }
 .cfx-stamp.cfx-err { background: linear-gradient(135deg, #e67700, #d9480f); }

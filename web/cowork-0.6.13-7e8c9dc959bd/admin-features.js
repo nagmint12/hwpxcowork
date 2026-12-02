@@ -1,46 +1,84 @@
 // 관리자 설정의 '기능 설정' 탭(2026-11-18). 저장하면 서버에 바로 적용된다(재시작 없음).
 // 개인 토큰 발급: 켜면 로그인 화면에 [개인 토큰 발급받기]가 생기고, 누구나 이름을 넣어 자기 접속 토큰을 받는다(POST /api/self-token).
+// 2026-12-02 0.7.1: 설정 양식 꼴(체크 상자는 이름 바로 왼쪽, 도움말은 그 아래 — 꾸밈은 /admin-features.css, 이 탭 안에서만),
+//   혼자 쓰기(개인용 설치 — 서버 features.personal·/api/config personal)면 개인 토큰 발급 대신 안내 한 줄,
+//   Windows 앱(preload 의 hwpxDesktopEnvironment.resetAll 이 있을 때만)에는 맨 아래 '모든 사용 내역 초기화'.
 import { ref, computed, onMounted } from '/vendor/vue.esm-browser.prod.js';
-import { api, state } from './util.js';
+import { api, state, toastError } from './util.js';
 
 const ROLE_LABELS = { editor: '편집자', viewer: '보기만' };
 const changedMessage = '다른 곳에서 설정이 바뀌었습니다. 최신 상태를 다시 읽었습니다. 확인한 뒤 다시 저장하세요.';
+const CSS_HREF = '/admin-features.css?v=20261202b';
+function ensureCss() {
+  if (typeof document === 'undefined' || document.querySelector('link[data-admin-features-css]')) return;
+  const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = CSS_HREF; l.dataset.adminFeaturesCss = '1';
+  document.head.appendChild(l);
+}
+// Windows 앱의 창(편집기 preload — deploy/desktop/editor-preload.cjs)인가. 메뉴 [사용 방식]은 앱에만 있다
+const desktopEnv = () => (typeof window !== 'undefined' ? window.hwpxDesktopEnvironment : null) || null;
 
 export const AdminFeaturesPanel = {
-  template: `<section class="admin-tabpanel" data-testid="admin-features" aria-labelledby="admin-features-title">
+  template: `<section class="admin-tabpanel admin-features" data-testid="admin-features" aria-labelledby="admin-features-title">
     <h2 id="admin-features-title" class="admin-subtitle">기능 설정</h2>
+    <p class="muted">저장하면 서버에 바로 적용됩니다(재시작 없음).</p>
     <p v-if="loading" class="admin-message" role="status">설정을 읽는 중입니다…</p>
     <template v-else-if="data">
-      <form class="admin-form" @submit.prevent="save" novalidate>
-        <fieldset :disabled="busy"><legend class="admin-subtitle admin-feature-title">개인 토큰 발급</legend>
-          <label class="admin-feature-switch"><input type="checkbox" v-model="enabled" data-testid="admin-self-issue"/>
-            <span>로그인 화면에서 개인 토큰 발급받기</span></label>
-          <p class="muted">켜면 접속 주소를 아는 사람은 누구나 이름을 넣고 자기 접속 토큰을 받습니다. 토큰은 서버가 무작위로 만듭니다.</p>
-          <div class="admin-field"><label for="admin-self-issue-role">발급 계정 역할</label>
-            <select id="admin-self-issue-role" v-model="role" data-testid="admin-self-issue-role"><option v-for="r in data.roles" :key="r" :value="r">{{ roleLabel(r) }}</option></select></div>
-          <div class="admin-field"><label for="admin-self-issue-max">발급 한도</label>
-            <input id="admin-self-issue-max" v-model="max" type="text" inputmode="numeric" autocomplete="off" data-testid="admin-self-issue-max"/>
-            <p class="muted" data-testid="admin-self-issue-count">{{ data.range.max[0] }}–{{ data.range.max[1] }}개 · 지금까지 발급 {{ data.selfIssue.issued }}개</p></div>
-        </fieldset>
-        <p v-if="enabled && publicOpen" class="admin-message pending" data-testid="admin-self-issue-public">외부 주소로 열린 서버입니다. 발급받은 계정은 [사용자] 탭에서 확인하고 삭제할 수 있습니다.</p>
+      <form class="admin-form af-form" @submit.prevent="save" novalidate>
+        <section class="af-section" aria-labelledby="af-token-title">
+          <h3 id="af-token-title" class="af-title">개인 토큰 발급</h3>
+          <p v-if="personal" class="muted af-note" data-testid="admin-self-issue-personal">{{ personalNote }}</p>
+          <fieldset v-else :disabled="busy"><legend class="sr-only">개인 토큰 발급</legend>
+            <label class="af-check"><input type="checkbox" v-model="enabled" aria-describedby="admin-self-issue-help" data-testid="admin-self-issue"/><span>로그인 화면에서 개인 토큰 발급받기</span></label>
+            <p id="admin-self-issue-help" class="muted af-help">켜면 접속 주소를 아는 사람은 누구나 이름을 넣고 자기 접속 토큰을 받습니다. 토큰은 서버가 무작위로 만듭니다.</p>
+            <div class="af-row">
+              <div class="admin-field"><label for="admin-self-issue-role">발급 계정 역할</label>
+                <select id="admin-self-issue-role" v-model="role" data-testid="admin-self-issue-role"><option v-for="r in data.roles" :key="r" :value="r">{{ roleLabel(r) }}</option></select></div>
+              <div class="admin-field"><label for="admin-self-issue-max">발급 한도</label>
+                <input id="admin-self-issue-max" v-model="max" type="text" inputmode="numeric" autocomplete="off" aria-describedby="admin-self-issue-count" data-testid="admin-self-issue-max"/>
+                <p id="admin-self-issue-count" class="muted" data-testid="admin-self-issue-count">{{ data.range.max[0] }}–{{ data.range.max[1] }}개 · 지금까지 발급 {{ data.selfIssue.issued }}개</p></div>
+            </div>
+          </fieldset>
+          <p v-if="!personal && enabled && publicOpen" class="admin-message pending" data-testid="admin-self-issue-public">외부 주소로 열린 서버입니다. 발급받은 계정은 [사용자] 탭에서 확인하고 삭제할 수 있습니다.</p>
+        </section>
+        <section v-if="data.motionThemes" class="af-section" aria-labelledby="af-motion-title">
+          <h3 id="af-motion-title" class="af-title">반영 효과</h3>
+          <fieldset :disabled="busy"><legend class="sr-only">사용자가 고를 수 있는 반영 효과 테마</legend>
+            <p class="muted af-lead">사용자가 고를 수 있는 테마입니다. 기본 테마는 아직 테마를 고르지 않은 사용자에게 쓰입니다.</p>
+            <div class="af-themes" data-testid="admin-motion-themes">
+              <label v-for="t in data.motionThemes.installed" :key="t.id" class="af-check"><input type="checkbox" v-model="allowed" :value="t.id"/><span>{{ t.name }}</span></label>
+            </div>
+            <div class="admin-field af-default"><label for="admin-motion-default">기본 테마</label>
+              <select id="admin-motion-default" v-model="defaultTheme" data-testid="admin-motion-default"><option v-for="t in data.motionThemes.installed.filter(t => allowed.includes(t.id))" :key="t.id" :value="t.id">{{ t.name }}</option></select></div>
+          </fieldset>
+        </section>
         <p v-if="error" class="admin-message err" role="alert">{{ error }}</p>
         <p v-if="notice" class="admin-message" role="status" data-testid="admin-features-notice">{{ notice }}</p>
-        <fieldset v-if="data.motionThemes" :disabled="busy"><legend>반영 효과</legend>
-          <label v-for="t in data.motionThemes.installed" :key="t.id"><input type="checkbox" v-model="allowed" :value="t.id">{{ t.name }}</label>
-          <label>기본 테마 <select v-model="defaultTheme"><option v-for="t in data.motionThemes.installed.filter(t => allowed.includes(t.id))" :value="t.id">{{ t.name }}</option></select></label>
-        </fieldset>
         <div class="admin-actions"><button type="submit" class="primary" :disabled="busy || !dirty" data-testid="admin-features-save">저장</button></div>
       </form>
     </template>
     <div v-else class="admin-message" data-testid="admin-load-failed"><p class="err" role="alert">{{ error }}</p><button type="button" @click="load">다시 읽기</button></div>
+    <section v-if="canReset" class="af-danger" aria-labelledby="af-reset-title" data-testid="admin-reset">
+      <h3 id="af-reset-title" class="af-title">모든 사용 내역 초기화</h3>
+      <p>이 PC 앱의 사용자·로그인·접속 토큰, 서버 설정, 연결한 PC 폴더 목록, 문서함 기록, AI 실행기 설정을 처음 상태로 되돌립니다.
+        이 앱 서버에 저장된 문서와 기록도 목록에서 사라집니다(지우지 않고 앱 설정 폴더 안 reset-backup-&lt;시각&gt; 폴더로 옮겨 보관합니다).
+        PC 폴더의 파일은 지우지 않으며 연결만 끊습니다. 앱이 다시 시작되고 처음 사용 방식 고르기부터 시작합니다.</p>
+      <div class="af-danger-actions"><button type="button" class="danger" :disabled="!!resetState" data-testid="admin-reset-all" @click="resetAll">모든 사용 내역 초기화…</button>
+        <span v-if="resetState === 'started'" class="af-danger-status" role="status" data-testid="admin-reset-started">앱을 다시 시작합니다…</span></div>
+    </section>
   </section>`,
   setup() {
+    ensureCss();
     const data = ref(null); const loading = ref(true); const busy = ref(false); const error = ref(''); const notice = ref('');
     const allowed = ref([]); const defaultTheme = ref('basic');
     const enabled = ref(false); const role = ref('editor'); const max = ref('');
     const roleLabel = (r) => ROLE_LABELS[r] || r;
+    // 혼자 쓰기(개인용 설치): 서버가 알려 준 값(기능 설정 응답 personal, 없으면 /api/config personal). 옛 서버면 둘 다 없어 예전 화면 그대로
+    const personal = computed(() => data.value?.personal === true || (data.value?.personal === undefined && state.config?.personal === true));
+    const personalNote = desktopEnv()
+      ? '개인 토큰 발급은 여러 사람과 함께 쓸 때만 필요합니다. 메뉴 [사용 방식]에서 함께 쓰기로 바꾸면 켤 수 있습니다.'
+      : '개인 토큰 발급은 여러 사람과 함께 쓸 때만 필요합니다. 함께 쓰기(공동 작업용)로 설치한 서버에서 켤 수 있습니다.';
     const saved = computed(() => data.value?.selfIssue || {});
-    const tokenChanged = computed(() => enabled.value !== saved.value.enabled || role.value !== saved.value.role || String(max.value).trim() !== String(saved.value.max));
+    const tokenChanged = computed(() => !personal.value && (enabled.value !== saved.value.enabled || role.value !== saved.value.role || String(max.value).trim() !== String(saved.value.max)));
     const themeChanged = computed(() => data.value?.motionThemes && (defaultTheme.value !== data.value.motionThemes.defaultTheme || allowed.value.slice().sort().join() !== data.value.motionThemes.allowed.slice().sort().join()));
     const dirty = computed(() => !!data.value && (tokenChanged.value || themeChanged.value));
     // 공유 주소가 있거나 이 PC 밖 주소로 들어왔으면 외부에 열린 서버로 본다(안내 한 줄만)
@@ -53,7 +91,7 @@ export const AdminFeaturesPanel = {
     async function save() {
       error.value = ''; notice.value = '';
       const [lo, hi] = data.value.range.max; const n = Number(String(max.value).trim());
-      if (!/^\d+$/.test(String(max.value).trim()) || n < lo || n > hi) { error.value = `발급 한도는 ${lo}–${hi} 사이의 정수로 입력하세요.`; return; }
+      if (tokenChanged.value && (!/^\d+$/.test(String(max.value).trim()) || n < lo || n > hi)) { error.value = `발급 한도는 ${lo}–${hi} 사이의 정수로 입력하세요.`; return; }
       if (data.value.motionThemes && !allowed.value.includes(defaultTheme.value)) { error.value = '허용한 테마 중 기본 테마를 고르세요.'; return; }
       busy.value = true;
       try {
@@ -61,14 +99,25 @@ export const AdminFeaturesPanel = {
         if (themeChanged.value) features.motionThemes = {allowed:allowed.value,defaultTheme:defaultTheme.value};
         if (tokenChanged.value) features.selfIssue = {enabled:enabled.value,role:role.value,max:n};
         fill(await api('/api/admin/features', { method: 'PATCH', body: { features, revision: data.value.revision } }));
-        // 로그인 화면이 보는 값(/api/config selfIssue)도 이 화면에 맞춘다
-        if (state.config) state.config = { ...state.config, selfIssue: data.value.selfIssue.enabled };
+        // 로그인 화면이 보는 값(/api/config selfIssue)도 이 화면에 맞춘다(혼자 쓰기면 늘 끔 — 서버도 받지 않는다)
+        if (state.config) state.config = { ...state.config, selfIssue: data.value.selfIssue.enabled && data.value.personal !== true };
         notice.value = features.selfIssue ? (data.value.selfIssue.enabled ? '저장했습니다. 로그인 화면에 [개인 토큰 발급받기]가 보입니다.' : '저장했습니다. 개인 토큰 발급을 받지 않습니다.') : '반영 효과를 저장했습니다.';
         if (features.motionThemes) dispatchEvent(new Event('hwpx-motion-policy'));
       } catch (e) { if (e.code === 'CONFIG_CHANGED') { await load(); error.value = changedMessage; } else error.value = `저장하지 못했습니다: ${e.message}`; }
       finally { busy.value = false; }
     }
+    // 모든 사용 내역 초기화(2026-12-02 0.7.1 — Windows 앱만): 확인 창은 앱이 직접 띄운다. resetAll() → { cancelled: true } | { started: true }
+    const canReset = typeof desktopEnv()?.resetAll === 'function';
+    const resetState = ref('');   // '' | 'busy'(앱 확인 창을 기다리는 중) | 'started'(앱이 다시 시작하는 중 — 단추 잠금)
+    async function resetAll() {
+      if (resetState.value || !canReset) return;
+      resetState.value = 'busy';
+      try {
+        const r = await desktopEnv().resetAll();
+        resetState.value = r?.started ? 'started' : '';
+      } catch (e) { resetState.value = ''; toastError(e, '초기화하지 못했습니다: '); }
+    }
     onMounted(load);
-    return { data, loading, busy, error, notice, allowed, defaultTheme, enabled, role, max, dirty, publicOpen, roleLabel, load, save };
+    return { data, loading, busy, error, notice, allowed, defaultTheme, enabled, role, max, dirty, publicOpen, personal, personalNote, roleLabel, load, save, canReset, resetState, resetAll };
   },
 };

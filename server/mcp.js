@@ -28,7 +28,7 @@ import { newBundleId } from './mcp2/ops.js';
 
 const EditUsageSchema = z.object({ ...Object.fromEntries(EDIT_USAGE_FIELDS.map(k => [k, z.number().int().min(0).max(1e12).optional()])), modelCallsUnknown: z.boolean().optional() }).strict();
 
-export const AGENT_NAMES = { 'claude-ai': 'Claude', 'claude': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude', 'chatgpt': 'ChatGPT', 'openai-mcp': 'ChatGPT', 'cursor': 'Cursor', 'codex': 'Codex', 'gemini-cli': 'Gemini' };
+export const AGENT_NAMES = { 'claude-ai': 'Claude', 'claude': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude', 'chatgpt': 'ChatGPT', 'openai-mcp': 'ChatGPT', 'cursor': 'Cursor', 'codex': 'Codex', 'gemini-cli': 'Gemini', 'gemini': 'Gemini', 'antigravity': 'Antigravity', 'agy': 'Antigravity' };
 
 /** 요청에서 에이전트 이름 힌트를 찾는다: ?agent= > 경로 > User-Agent */
 export function agentFromRequest(req, pathAgent) {
@@ -39,6 +39,7 @@ export function agentFromRequest(req, pathAgent) {
   if (/chatgpt|openai/.test(ua)) return 'ChatGPT';
   if (/cursor/.test(ua)) return 'Cursor';
   if (/codex/.test(ua)) return 'Codex';
+  if (/antigravity|\bagy\b/.test(ua)) return 'Antigravity';
   if (/gemini/.test(ua)) return 'Gemini';
   return null;
 }
@@ -117,7 +118,7 @@ export function createMcpServer({ service, user, version = '0.2.0', agentName = 
   // 힌트는 안내이며 실제 인증·권한 검사는 서비스가 계속 수행한다.
   const registerBase = server.registerTool.bind(server);
   const register = (name, config, handler) => {
-    if (v2 && !v2Keeps(name, toolset)) return undefined;   // 새 연결: 읽기·제안·요청 흐름의 예전 도구는 싣지 않는다(task·read·edit·finish 가 대신한다)
+    if (v2 && !v2Keeps(name, toolset, surface)) return undefined;   // 새 연결: 읽기·제안·요청 흐름의 예전 도구와 v3 의 사람 결정 도구는 싣지 않는다
     const readOnly = /^(list_|read_|search_|get_)/.test(name);
     const destructive = /^(delete_|update_|apply_|accept_|reject_|undo_)/.test(name);
     const receipt = lean && hasLeanReceipt(name);

@@ -16,6 +16,10 @@ if (officePage) {
     const rect = button?.getBoundingClientRect();
     ipcRenderer.send('office-tabs:application-menu', rect ? { x: rect.left, y: rect.bottom } : null);
   };
+  // 2026-12-02 앱 아이콘 메뉴의 [실행기 관리] — AI 실행기를 지원하는 앱만(main.mjs 가 그때만 --hwpx-runner-manager 를 준다)
+  if (process.argv.includes('--hwpx-runner-manager')) environment.openRunnerManager = () => ipcRenderer.send('office-tabs:runners');
+  // 2026-12-02 관리자 설정 [모든 사용 내역 초기화] — 확인 창·옮겨 보관·다시 시작은 main.mjs 가 한다(파일은 지우지 않음)
+  environment.resetAll = () => ipcRenderer.invoke('office-tabs:reset-all');
   ipcRenderer.on('office-tabs:command', (_event, command) => emit('hwpx-office-command', command));
   ipcRenderer.on('office-tabs:prepare-close', (_event, token) => emit('hwpx-office-prepare-close', token));
   ipcRenderer.on('office-tabs:cancel-close', (_event, token) => emit('hwpx-office-cancel-close', token));

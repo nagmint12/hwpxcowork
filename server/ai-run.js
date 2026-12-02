@@ -15,6 +15,7 @@ import { AI_EFFORTS } from './ai.js';
 import { CODEX_EFFORTS } from './codex-ai.js';
 import { MODEL_SELECTION_MODES } from './codex-model-selection.js';
 import { CLAUDE_EFFORTS } from './claude-cli-ai.js';
+import { GOOGLE_CLI_EFFORTS } from './google-cli-ai.js';
 import { ServiceError } from './service.js';
 import { writeFileAtomic } from './store.js';
 
@@ -27,6 +28,20 @@ const CLAUDE_CODE_MODELS = Object.freeze([
   { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' }, { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
 ]);
+// [hwpx-cowork 2026-12-02] Gemini CLI·Antigravity(agy) 기본 목록 — Antigravity 실행기는 켤 때 `agy models` 로 최신 목록을 덮어쓴다.
+const GEMINI_CLI_MODELS = Object.freeze([
+  { id: 'auto', label: 'Gemini 최신 (자동)' },
+  { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+]);
+const ANTIGRAVITY_MODELS = Object.freeze([
+  { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+  { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+  { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
+  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+]);
 
 /** 연결 종류 — applies: 'request'(요청마다 적용) | 'launch'(다음 실행부터), launchNote: 같은 값을 띄울 때 쓰는 다른 연결(채널)의 안내.
  *  차례 = 웹 표의 차례: 구독 AI(Codex·Claude Code — 추가 비용 없음) 먼저, API 실행기(사용료 별도) 마지막(2026-11-13 운영 결정) */
@@ -37,8 +52,8 @@ const workerCmd = (provider) => `npm run worker -- --provider ${provider}`;
 export const RUN_KINDS = Object.freeze([
   { id: 'codex', label: 'Codex (ChatGPT 로그인)', efforts: CODEX_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('codex')}` },
   { id: 'claude-code', label: 'Claude Code (Claude 로그인)', efforts: CLAUDE_CODE_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('claude-code')}`, launchNote: '채널(start-agent.bat)은 다음에 띄울 때부터', models: CLAUDE_CODE_MODELS },
-  { id: 'gemini-cli', label: 'Gemini CLI', efforts: [], applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}` },
-  { id: 'antigravity', label: 'Antigravity', efforts: [], applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('antigravity')}` },
+  { id: 'gemini-cli', label: 'Gemini CLI (Google 로그인)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}`, models: GEMINI_CLI_MODELS },
+  { id: 'antigravity', label: 'Antigravity (agy -p)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('antigravity')}`, models: ANTIGRAVITY_MODELS },
   { id: 'api', label: 'API 실행기 (사용료 별도)', efforts: AI_EFFORTS.filter((e) => e !== 'none' && e !== 'minimal'), applies: 'request', start: `${workerCmd('openai|anthropic|gemini')} --model <모델 ID> · 실행기 ZIP 의 start-worker.bat` },
 ]);
 const KIND = new Map(RUN_KINDS.map((k) => [k.id, k]));

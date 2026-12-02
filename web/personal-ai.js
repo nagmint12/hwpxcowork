@@ -13,10 +13,10 @@ import { PAGES_HOST } from './pages-host.js';
 export const PERSONAL_AI_CHOICES = [
   { id: 'baze-openai', label: 'API · GPT 모델', group: 'gateway', gateway: 'baze', provider: 'openai', model: 'gpt-6.1-sol', effort: 'medium' },
   { id: 'baze-anthropic', label: 'API · Claude 모델', group: 'gateway', gateway: 'baze', provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium' },
-  { id: 'baze-gemini', label: 'API · Gemini 모델', group: 'gateway', gateway: 'baze', provider: 'gemini', model: 'gemini-3.8-flash', effort: '' },
-  { id: 'direct-openai', label: 'OpenAI API 직접', group: 'direct', gateway: 'direct', provider: 'openai', model: '', effort: '' },
+  { id: 'baze-gemini', label: 'API · Gemini 모델', group: 'gateway', gateway: 'baze', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'medium' },
+  { id: 'direct-openai', label: 'OpenAI API 직접', group: 'direct', gateway: 'direct', provider: 'openai', model: '', effort: 'medium' },
   { id: 'direct-anthropic', label: 'Claude API 직접', group: 'direct', gateway: 'direct', provider: 'anthropic', model: '', effort: 'medium' },
-  { id: 'direct-gemini', label: 'Gemini API 직접', group: 'direct', gateway: 'direct', provider: 'gemini', model: '', effort: '' },
+  { id: 'direct-gemini', label: 'Gemini API 직접', group: 'direct', gateway: 'direct', provider: 'gemini', model: '', effort: 'medium' },
   { id: 'local-openai', label: '로컬 AI · OpenAI 호환 API', group: 'direct', gateway: 'local', provider: 'openai', baseUrl: 'http://localhost:1234/v1', model: '', effort: '' },
 ];
 const choiceOf = (s) => PERSONAL_AI_CHOICES.find((c) => c.gateway === s?.gateway && c.provider === s?.provider) || PERSONAL_AI_CHOICES[0];
@@ -26,8 +26,8 @@ export const PersonalAiPanel = {
   // 체험 계정(config.tutorial)이 관리자가 공유한 키를 쓰면(shared) 등록 칸 대신 한 줄만 — 남의 키를 지우거나 확인하는 단추를 보이지 않는다
   template: `<p v-if="st.shared" class="muted personal-ai-shared" data-testid="personal-ai-shared" title="체험 계정은 관리자가 공유한 API로만 요청을 처리합니다">AI: {{ st.active ? '관리자가 공유한 API · ' + sharedLabel : '체험용 관리자 API 연결 필요' }}</p>
   <details v-else class="personal-ai" data-testid="personal-ai">
-    <summary>내 AI 키 <span class="muted" title="기본은 내 PC의 Codex·Claude Code(구독 — 추가 비용 없음)입니다. 내 AI 키는 사용료가 따로 듭니다">· 선택 · 사용료 별도 — {{ summary }}</span></summary>
-    <p class="muted">기본은 <b>내 PC의 Codex·Claude Code</b>(구독 — 추가 비용 없음)입니다. 그 PC를 켜 두기 어려우면 <b>API·제공업체 API 키 또는 로컬 AI 주소</b>를 등록해 서버가 바로 처리하게 할 수 있습니다. API는 크레딧이 차감되고 제공업체 API는 해당 요금이 적용됩니다. 키는 서버에 암호로 잠가 보관하며 다시 보여 주지 않습니다.</p>
+    <summary>내 AI 키 <span class="muted" title="기본은 내 PC의 Codex·Claude Code·Gemini CLI·Antigravity(구독 — 추가 비용 없음)입니다. 내 AI 키는 사용료가 따로 듭니다">· 선택 · 사용료 별도 — {{ summary }}</span></summary>
+    <p class="muted">기본은 <b>내 PC의 Codex·Claude Code·Gemini CLI·Antigravity</b>(구독 — 추가 비용 없음)입니다. 그 PC를 켜 두기 어려우면 <b>API·제공업체 API 키 또는 로컬 AI 주소</b>를 등록해 서버가 바로 처리하게 할 수 있습니다. API는 크레딧이 차감되고 제공업체 API는 해당 요금이 적용됩니다. 키는 서버에 암호로 잠가 보관하며 다시 보여 주지 않습니다.</p>
     <p v-if="pagesHost" class="muted" data-testid="personal-ai-pages">GitHub 페이지에서는 API 키를 저장하지 않습니다. <a :href="serverUrl" target="_blank" rel="noopener">서버 주소에서 열기</a></p>
     <div v-else class="pai-form">
       <label>연결<select v-model="f.choice" @change="pick" aria-label="AI 연결 방식"><optgroup label="API"><option v-for="c in gatewayChoices" :key="c.id" :value="c.id">{{ c.label }}</option></optgroup><optgroup label="제공업체·로컬 API 직접"><option v-for="c in directChoices" :key="c.id" :value="c.id">{{ c.label }}</option></optgroup></select></label>

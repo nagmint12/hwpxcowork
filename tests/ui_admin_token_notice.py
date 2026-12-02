@@ -79,6 +79,7 @@ def main():
             page.goto(f'{base}/?teaser=0#/t/{mine}'); page.reload()
             page.wait_for_selector('.listpage', timeout=30000)
             ok(not page.is_visible('[data-testid=admin-token-notice]'), '확인한 브라우저에는 다시 띄우지 않는다')
+            page.click('[data-testid=office-app-menu]')   # 2026-12-02 나가기는 앱 아이콘 메뉴 안
             page.click('text=나가기')
             page.wait_for_selector('.login', timeout=10000)
             ok(page.evaluate("localStorage.getItem('hwpx.token')") is None, '나가기는 이 브라우저의 토큰을 지운다')

@@ -164,7 +164,8 @@ const Login = {
     const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
     // 개인 토큰 스스로 발급(관리자가 [기능 설정]에서 켰을 때만 — /api/config selfIssue, 2026-11-18). 이름만 보내고 토큰은 서버가 만든다.
     // 토큰은 이 응답에 한 번만 오므로 복사하거나 바로 들어가게 한다
-    const selfIssue = computed(() => state.config?.selfIssue === true);
+    // 혼자 쓰기(개인용 설치 — /api/config personal)에서는 보이지 않는다(2026-12-02 0.7.1 — 서버도 받지 않는다)
+    const selfIssue = computed(() => state.config?.selfIssue === true && state.config?.personal !== true);
     const issuing = ref(false); const issueName = ref(''); const issueErr = ref(''); const issueBusy = ref(false); const issued = ref(null); const copied = ref(false);
     async function issue() {
       if (issueBusy.value || !issueName.value.trim()) return;
@@ -189,7 +190,8 @@ const DocList = {
   template: `<div class="listpage">
     <header class="topbar listbar"><div class="listbar-inner">
       <div class="listbar-identity"><a class="entry-brand" href="#/" @click="showDocuments"><img src="/icons/icon-128.png?v=20261118" width="32" height="32" alt=""><span>hwpx<span class="brand-dot">.</span>cowork</span></a>
-        <span class="muted me-role" :data-role="me.role">{{ me.name }} · {{ roleLabel(me.role) }}</span></div>
+        <span v-if="soloTip" class="muted me-role me-solo" data-role="solo" :title="soloTip" data-testid="me-solo">혼자 쓰기</span>
+        <span v-else class="muted me-role" :data-role="me.role">{{ me.name }} · {{ roleLabel(me.role) }}</span></div>
       <nav class="listbar-nav" aria-label="문서함 메뉴">
         <a v-if="me.role==='admin'" class="btnlike small admin-nav" href="#/admin" data-testid="admin-list">관리자</a>
         <button type="button" class="small" data-testid="motion-studio-list" @click="openMotionStudio()">✦ 반영 효과</button>
@@ -253,7 +255,7 @@ const DocList = {
             <p v-if="personalLine">{{ personalLine }}</p>
             <ol class="ai-ways" data-testid="ai-ways">
               <li data-way="subscription" :title="WAY_TIPS.subscription"><b>내 PC의 구독 AI</b> — Codex·Claude Code 실행기 <a href="/help.html#agents" target="_blank" rel="noopener">설정 방법</a></li>
-              <li v-if="portless"><b>로컬 AI 클라이언트</b> · 앱의 [개인 연결 → AI 앱의 MCP 설정 복사]에서 연결합니다.</li>
+              <li v-if="portless"><b>로컬 AI 클라이언트</b> · 앱의 [AI → AI 앱의 MCP 설정 복사]에서 연결합니다.</li>
               <li v-else data-way="chatgpt-app" :title="WAY_TIPS.app"><b>ChatGPT 앱</b> — MCP 주소 <code>{{ urls.mcpUrl }}</code> <a href="/help.html#chatgpt-oauth" target="_blank" rel="noopener">설정 방법</a></li>
               <li data-way="api-key" :title="WAY_TIPS.key"><b>내 AI 키</b> <span class="muted">· 사용료 별도</span><span v-if="keyLine"> — {{ keyLine }}</span></li>
             </ol>
@@ -481,8 +483,15 @@ const DocList = {
     });
     const connTip = computed(() => { const st = conn.value; const a = st?.automatic; if (!a) return ''; return a.method == null && !st.apiOnly ? NO_AI_TIP : a.message || ''; });
     const folderLoc = (f) => ({ space: f.space, owner: f.space === 'private' ? f.owner : null, folderId: f.id });
+    // 문서함 위 표시(2026-12-02 0.7.1 사용자 지시): 혼자 쓰기(개인용 설치 — /api/config personal, 브라우저 개인판 browserPersonal)면
+    // '이름 · 역할'(owner · 관리자) 대신 '혼자 쓰기'와 설명 글. 메뉴 [사용 방식]은 Windows 앱에만 있어 앱일 때만 그 안내를 붙인다.
+    // personal 칸을 모르는 옛 서버·여럿이 쓰는 서버는 예전 표시 그대로
+    const soloTip = computed(() => {
+      if (state.config?.personal !== true && !state.config?.browserPersonal && !me.browserPersonal) return '';
+      return window.hwpxDesktopEnvironment ? '혼자 쓰기 — 이 PC에서 나만 쓰는 중입니다 (메뉴 [사용 방식]에서 바꿀 수 있습니다)' : '혼자 쓰기 — 이 기기에서 나만 쓰는 중입니다';
+    });
     return {
-      lib, loaded, cur, query, dlg, section, showDocuments, sideW, saveSideW, SIDE_W: LIB_SIDE_W, selectedDoc, me, config: state.config, urls, portless: !!window.hwpxDesktopEnvironment?.portless, personalLine, keyLine, WAY_TIPS, connSummary, connTip, onConnToggle, crumbList, subfolders, shownDocs, curAccess, placeNote,
+      lib, loaded, cur, query, dlg, section, showDocuments, sideW, saveSideW, SIDE_W: LIB_SIDE_W, selectedDoc, me, soloTip, config: state.config, urls, portless: !!window.hwpxDesktopEnvironment?.portless, personalLine, keyLine, WAY_TIPS, connSummary, connTip, onConnToggle, crumbList, subfolders, shownDocs, curAccess, placeNote,
       sort, sortField, sortArrow, sortBy, ariaSort, SORTS,
       go, goLibrary, can, has, badge, placeOf, locOfDoc, parentOf, folderLoc, folderTarget, docTarget, upload, uploading, saveName, nameDlg, canRename, removeFolder, remove, open, logout, load, driveImported,
       localChanged, linkTip, reviewTip, unlinkFolder, localTip, localLabel,

@@ -1,6 +1,13 @@
 // 로그인·문서함·편집기·시작 안내에서 같은 기본 select를 쓴다.
 import { followOfficeTheme, readOfficeThemeMode, setOfficeThemeMode } from './office-theme.js';
 
+// 2026-12-02 Windows 화면 글꼴: 이 모듈은 첫 그리기 전에 도는(blocking="render") 공통 모듈이라 여기서 OS 를 표시한다.
+// (0.7.1 부터 글꼴은 모든 OS 에서 Pretendard 9굵기 — office-appearance.css. 표시는 OS 별 꾸밈이 필요할 때를 위해 남긴다.)
+try {
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  if (/^win/i.test(platform) || /Windows/.test(navigator.userAgent)) document.documentElement.dataset.clientOs = 'windows';
+} catch { /* 표시 실패는 기본 글꼴 그대로 */ }
+
 const markup = `
   <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <g class="theme-system"><rect x="2" y="3" width="16" height="11" rx="2"/><path d="M10 14v3m-4 0h8"/></g>

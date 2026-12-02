@@ -30,56 +30,72 @@ export class OfficeAppHost {
   constructor(office, cfg) {
     this.office = office; this.cfg = cfg;
     this.dir = path.join(cfg.dataDir, 'office', '.host');
-    this.child = null; this.ready = null; this.seq = 0; this.pending = new Map();
+    this.hosts = new Map();      // userName → { user, child, ready, seq, pending, lastUsed } (사용자별 격리 — 슬라이드·요소 클립보드·서명·시트 범위가 사람끼리 섞이지 않는다)
     this.sessions = new Map();   // sid → { docId, app, user, canEdit, file, version, lastSeen, events[], eseq, waiters[] }
     this._deniedSeen = new Set();
     this.sweeper = setInterval(() => this._sweep(), 60000); this.sweeper.unref?.();
   }
 
-  _start() {
-    if (this.ready) return this.ready;
-    this.ready = new Promise((resolve, reject) => {
-      const env = { ...process.env, HWPX_GENOFFICE_HOST_DIR: path.join(this.dir, 'appdata') };
+  _hostKey(user) { return String(user || 'default'); }
+
+  _start(user) {
+    const key = this._hostKey(user);
+    let slot = this.hosts.get(key);
+    if (slot?.ready) { slot.lastUsed = Date.now(); return slot.ready; }
+    slot = { user: key, child: null, ready: null, seq: 0, pending: new Map(), lastUsed: Date.now() };
+    this.hosts.set(key, slot);
+    const userHash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+    slot.ready = new Promise((resolve, reject) => {
+      const env = { ...process.env, HWPX_GENOFFICE_HOST_DIR: path.join(this.dir, 'appdata', userHash) };
       const child = fork(path.join(HOST_DIR, 'host-process.cjs'), [], { serialization: 'advanced', env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });
-      this.child = child;
+      slot.child = child;
       const t = setTimeout(() => reject(new Error('GenOffice 편집기 하위 프로세스가 뜨지 않습니다')), 30000);
       child.on('message', (m) => {
-        if (m?.event === 'ready') { clearTimeout(t); resolve(child); return; }
+        if (m?.event === 'ready') { clearTimeout(t); resolve(slot); return; }
         if (m?.event === 'send') { this._push(m.sid, m.ch, m.args); return; }
         if (m?.event === 'download') { this._offerDownload(m.sid, m.file, m.name); return; }
         if (m?.event === 'pick') { this._askPick(m); return; }
-        const w = m?.id != null && this.pending.get(m.id);
+        const w = m?.id != null && slot.pending.get(m.id);
         if (!w) return;
-        this.pending.delete(m.id);
+        slot.pending.delete(m.id);
         if (m.ok) w.resolve(m.result); else w.reject(Object.assign(new Error(m.error?.message || 'GenOffice 오류'), { code: m.error?.code || null }));
       });
       child.on('exit', (code) => {
         clearTimeout(t);
         const err = new Error(`GenOffice 편집기 하위 프로세스가 끝났습니다(code ${code}) — 탭을 다시 여세요`);
-        for (const w of this.pending.values()) w.reject(err);
-        this.pending.clear();
-        for (const s of this.sessions.values()) { s.dead = true; this._wake(s); }
-        this.sessions.clear(); this.byMediaKey?.clear();
-        this.child = null; this.ready = null;
+        for (const w of slot.pending.values()) w.reject(err);
+        slot.pending.clear();
+        for (const [sid, s] of [...this.sessions.entries()]) {
+          if (this._hostKey(s.user) === key) {
+            s.dead = true; this._wake(s);
+            this.sessions.delete(sid); this.byMediaKey?.delete(s.mediaKey);
+          }
+        }
+        if (this.hosts.get(key) === slot) this.hosts.delete(key);
+        slot.child = null; slot.ready = null;
         reject(err);
       });
     });
-    return this.ready;
+    return slot.ready;
   }
 
-  async _req(op, msg = {}, timeoutMs = 120000) {
-    const child = await this._start();
-    const id = ++this.seq;
+  async _req(user, op, msg = {}, timeoutMs = 120000) {
+    const slot = await this._start(user);
+    slot.lastUsed = Date.now();
+    const id = ++slot.seq;
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.pending.delete(id); reject(new Error(`GenOffice 편집기 응답 시간 초과: ${op}`)); }, timeoutMs);
-      this.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
-      child.send({ id, op, ...msg });
+      const t = setTimeout(() => { slot.pending.delete(id); reject(new Error(`GenOffice 편집기 응답 시간 초과: ${op}`)); }, timeoutMs);
+      slot.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
+      slot.child.send({ id, op, ...msg });
     });
   }
 
   async close() {
     clearInterval(this.sweeper);
-    if (this.child) { try { this.child.kill(); } catch { /* 끝남 */ } }
+    for (const slot of this.hosts.values()) {
+      if (slot.child) { try { slot.child.kill(); } catch { /* 끝남 */ } }
+    }
+    this.hosts.clear();
   }
 
   // ───────── 세션 ─────────
@@ -105,7 +121,7 @@ export class OfficeAppHost {
     const s = { sid, mediaKey, docId, app, user: user.name, userObj: user, canEdit: (view.perms || []).includes('edit'), file, version: view.version, lastSeen: Date.now(), events: [], eseq: 0, waiters: [] };
     this.sessions.set(sid, s);
     (this.byMediaKey ||= new Map()).set(mediaKey, sid);
-    try { await this._req('open', { sid, app, path: file, user: user.name }); }
+    try { await this._req(s.user, 'open', { sid, app, path: file, user: user.name }); }
     catch (e) { this.sessions.delete(sid); this.byMediaKey.delete(mediaKey); await fs.rm(dir, { recursive: true, force: true }); throw e; }
     return { sid, mediaKey, app, version: view.version, canEdit: s.canEdit };
   }
@@ -129,6 +145,14 @@ export class OfficeAppHost {
     return s;
   }
 
+  /** 세션 폴더 안(또는 사본 그 자체) 경로인지 확인 — 서버의 다른 파일에 닿지 않게 지킨다 */
+  _insideSession(s, candidate, sub = '') {
+    if (typeof candidate !== 'string' || !candidate) return false;
+    const root = sub ? path.resolve(path.dirname(s.file), sub) : path.resolve(path.dirname(s.file));
+    const resolved = path.resolve(candidate);
+    return resolved === root || resolved.startsWith(root + path.sep);
+  }
+
   async invoke(user, docId, sid, ch, args = []) {
     const s = this._session(user, sid, docId);
     if (!channelAllowed(s.app, ch, 'invoke')) {
@@ -136,11 +160,25 @@ export class OfficeAppHost {
       if (!this._deniedSeen.has(ch)) { this._deniedSeen.add(ch); console.warn(`[office-host] 막은 채널: ${ch}`); }
       return Object.hasOwn(DENIED_DEFAULTS, ch) ? DENIED_DEFAULTS[ch] : null;
     }
+    // 파일 경로를 직접 받는 채널은 이 세션 폴더 안 경로만 허용한다(서버의 다른 파일 열기 방지)
+    if (ch === 'workbook:open-encrypted' && !this._insideSession(s, args[0]?.path)) return null;
+    if (ch === 'workbook:reopen' && !this._insideSession(s, args[0])) return null;
+    if (ch === 'workbook:open-for-merge') {
+      const list = Array.isArray(args[0]) ? args[0] : Array.isArray(args[0]?.paths) ? args[0].paths : null;
+      if (!list || !list.every((p) => this._insideSession(s, p, 'in'))) return null;
+    }
+    if (ch === 'pdf:compare-read-open' && !this._insideSession(s, args[0])) return null;
+    if (ch === 'slides:export-images' && !this._insideSession(s, args[0]?.dir, 'out')) return { ok: false, error: '세션 내보내기 폴더가 아닙니다' };
     const saving = SAVE_CHANNELS[s.app]?.has(ch);
     if (saving && !s.canEdit) throw new ServiceError('FORBIDDEN', '이 문서를 고칠 권한이 없습니다', 403);
-    // 대화상자를 브라우저 길로 바꾸는 채널(DIALOG_CHANNELS) — 열기(파일 고르기)는 사람이 고를 때까지 기다리므로 넉넉히
-    const dialogs = { save: DIALOG_CHANNELS.save.has(ch), open: DIALOG_CHANNELS.open.has(ch) };
-    const result = await this._req('invoke', { sid: s.sid, ch, args, dialogs }, dialogs.open ? 6 * 60 * 1000 : 120000);
+    // 대화상자·생성 파일을 브라우저 길로 바꾸는 채널(DIALOG_CHANNELS) — 열기(파일 고르기)는 사람이 고를 때까지 기다리므로 넉넉히
+    const dialogs = {
+      save: DIALOG_CHANNELS.save.has(ch),
+      open: DIALOG_CHANNELS.open.has(ch),
+      saveDir: DIALOG_CHANNELS.saveDir?.has(ch) || false,
+      generated: DIALOG_CHANNELS.generated?.has(ch) || false,
+    };
+    const result = await this._req(s.user, 'invoke', { sid: s.sid, ch, args, dialogs }, dialogs.open ? 6 * 60 * 1000 : 120000);
     // 저장 대화상자를 '취소'한 답({ok:true, canceled:true})은 저장이 아니다
     if (saving && result && result.ok !== false && !result.canceled) await this._syncSaved(s);
     return result;
@@ -149,7 +187,7 @@ export class OfficeAppHost {
   async send(user, docId, sid, ch, args = []) {
     const s = this._session(user, sid, docId);
     if (!channelAllowed(s.app, ch, 'send')) return null;
-    return this._req('send', { sid: s.sid, ch, args });
+    return this._req(s.user, 'send', { sid: s.sid, ch, args });
   }
 
   /**
@@ -176,7 +214,7 @@ export class OfficeAppHost {
   /** 저장 안 한 고침 — 저장이 판 충돌로 막힌 세션은 늘 '있음'(탭이 새 판으로 다시 열어 버리지 않게) */
   async dirty(user, docId, sid) {
     const s = this._session(user, sid, docId);
-    return { dirty: !!s.conflict || !!(await this._req('dirty', { sid: s.sid })), conflict: !!s.conflict, version: s.version };
+    return { dirty: !!s.conflict || !!(await this._req(s.user, 'dirty', { sid: s.sid })), conflict: !!s.conflict, version: s.version };
   }
 
   /** 판 충돌 뒤 내 고침(세션 사본)을 파일로 받기 — 세션 주인만 */
@@ -188,7 +226,7 @@ export class OfficeAppHost {
   async save(user, docId, sid) {
     const s = this._session(user, sid, docId);
     if (!s.canEdit) throw new ServiceError('FORBIDDEN', '이 문서를 고칠 권한이 없습니다', 403);
-    const r = await this._req('save', { sid: s.sid });
+    const r = await this._req(s.user, 'save', { sid: s.sid });
     if (r && r.ok !== false) await this._syncSaved(s);
     return { ok: !!r && r.ok !== false, version: s.version };
   }
@@ -197,7 +235,7 @@ export class OfficeAppHost {
   async media(key, url) {
     const s = this._mediaSession(key);
     if (!/^(genoffice-[a-z-]+|md-asset|html-asset|html-preview):/.test(String(url))) throw new ServiceError('BAD_URL', '전용 주소가 아닙니다', 400);
-    const r = await this._req('media', { sid: s.sid, url });
+    const r = await this._req(s.user, 'media', { sid: s.sid, url });
     // HTML 미리보기 문서의 <base href="html-asset://local/<세션 폴더>/"> → 경로꼴 서버 주소 /api/office-app/a/<그림 열쇠>/ (서버 경로를 싣지 않는다 —
     // routes/office.js sendMedia 가 바꿔 낸다). 문서 안 다른 절대 html-asset: 주소도 같은 앞부분이면 함께 바뀐다
     if (r && /^html-preview:/.test(String(url))) r.base = { from: this._assetBase(s), to: `/api/office-app/a/${s.mediaKey}/` };
@@ -259,7 +297,7 @@ export class OfficeAppHost {
     const p = s.picks?.get(String(token || ''));
     if (!p) return { ok: false };
     s.picks.delete(String(token));
-    return this._req('picked', { sid: s.sid, token: String(token), paths: cancel ? [] : p.files });
+    return this._req(s.user, 'picked', { sid: s.sid, token: String(token), paths: cancel ? [] : p.files });
   }
 
   // ───────── 브라우저 인쇄(인쇄·PDF 로 내보내기) ─────────
@@ -307,7 +345,7 @@ export class OfficeAppHost {
     this.sessions.delete(s.sid);
     this.byMediaKey?.delete(s.mediaKey);
     s.dead = true; this._wake(s);
-    try { await this._req('close', { sid: s.sid }, 15000); } catch { /* 하위 프로세스가 없음 */ }
+    try { await this._req(s.user, 'close', { sid: s.sid }, 15000); } catch { /* 하위 프로세스가 없음 */ }
     await fs.rm(path.dirname(s.file), { recursive: true, force: true }).catch(() => {});
     return { ok: true };
   }
@@ -315,6 +353,13 @@ export class OfficeAppHost {
   _sweep() {
     const now = Date.now();
     for (const s of [...this.sessions.values()]) if (now - s.lastSeen > IDLE_MS) this.closeSession(s.sid);
+    for (const [key, slot] of [...this.hosts.entries()]) {
+      const hasSession = [...this.sessions.values()].some((s) => this._hostKey(s.user) === key);
+      if (!hasSession && now - slot.lastUsed > IDLE_MS) {
+        this.hosts.delete(key);
+        if (slot.child) { try { slot.child.kill(); } catch { /* 끝남 */ } }
+      }
+    }
   }
 
   // ───────── 알림(메인 → 화면) ─────────

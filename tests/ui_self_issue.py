@@ -1,5 +1,7 @@
 """개인 토큰 스스로 발급(2026-11-18): 관리자 [기능 설정] 탭에서 켜고 → 로그인 화면 [개인 토큰 발급받기] → 이름 → 토큰 한 번 보기·복사 →
 [이 토큰으로 들어가기]로 문서함까지. 끄면 로그인 화면에서 사라진다. 관리자 [사용자] 탭에 '스스로 발급' 표시.
+2026-12-02 0.7.1: 발급은 함께 쓰기(공동 작업용 — personal.mjs --shared) 서버에서 본다. 혼자 쓰기(개인용 — personal.app)에서는
+[기능 설정]에 발급 대신 안내 한 줄, 로그인 화면에 발급 단추 없음, 문서함 위 표시는 '혼자 쓰기'.
 화면 틀(탭·단추·입력)·클립보드·저장소(localStorage)는 브라우저에서만 동작하므로 브라우저로 확인한다(AGENTS.md §2.1 예외 — 임시 개인 서버, 빈 포트).
    python -I tests/ui_self_issue.py
 """
@@ -26,13 +28,32 @@ def status(url, token=None):
         return e.code
 
 
-def main():
+def start(shared):
+    """임시 앱 서버(personal.mjs — shared 면 함께 쓰기 첫 설정) → (proc, tmp, port)"""
     tmp = Path(tempfile.mkdtemp(prefix='hwpx_selfissue_ui_'))
     atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True) if tmp.name.startswith('hwpx_selfissue_ui_') else None)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('HWPX_', 'ELECTRON_'))}
     env.update(HWPX_COWORK_USERDATA=str(tmp))
-    proc = subprocess.Popen(['node', str(ROOT / 'deploy/portable/personal.mjs'), '--no-window', '--port', str(free_port())], cwd=str(ROOT), env=env,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+    args = ['node', str(ROOT / 'deploy/portable/personal.mjs'), '--no-window', '--port', str(free_port())] + (['--shared'] if shared else [])
+    proc = subprocess.Popen(args, cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+    port = None
+    for _ in range(2000):
+        line = proc.stdout.readline()
+        if not line: break
+        if line.startswith('PERSONAL '): port = int(line.split()[1]); break
+    return proc, tmp, port
+
+
+def stop(proc):
+    try:
+        proc.stdin.write('quit\n'); proc.stdin.flush(); proc.wait(timeout=30)
+    except Exception:
+        proc.kill()
+
+
+def main():
+    proc, tmp, port = start(shared=True)
+    personal_proc = None
     count = 0
 
     def ok(value, message):
@@ -41,12 +62,7 @@ def main():
         count += 1; print('  ✓ ' + message, flush=True)
 
     try:
-        port = None
-        for _ in range(2000):
-            line = proc.stdout.readline()
-            if not line: break
-            if line.startswith('PERSONAL '): port = int(line.split()[1]); break
-        assert port, '임시 개인 서버가 켜지지 않았습니다'
+        assert port, '임시 공동 작업 서버가 켜지지 않았습니다'
         cfg_file = tmp / 'config.json'
         token = json.loads(cfg_file.read_text(encoding='utf-8'))['users'][0]['token']
         base = f'http://localhost:{port}'
@@ -63,6 +79,7 @@ def main():
 
             a = admin_ctx.new_page()
             a.goto(f'{base}/?teaser=0#/t/{token}'); a.wait_for_selector('.listpage', timeout=30000)
+            ok(a.locator('[data-testid=me-solo]').count() == 0 and ' · 관리자' in a.inner_text('.listpage .me-role'), f"함께 쓰기: 문서함 위 표시는 이름 · 역할 「{a.inner_text('.listpage .me-role').strip()}」")
             a.goto(f'{base}/?teaser=0#/admin/features'); a.reload()
             a.wait_for_selector('[data-testid=admin-features]', timeout=15000)
             ok(a.is_visible('[data-testid=admin-tab-features]') and a.get_attribute('[data-testid=admin-tab-features]', 'aria-selected') == 'true', '관리자 설정에 [기능 설정] 탭이 있고 주소로 바로 열린다')
@@ -110,13 +127,40 @@ def main():
             other.goto(f'{base}/?teaser=0'); other.wait_for_selector('.login', timeout=30000)
             ok(not other.is_visible('[data-testid=login-self-issue]'), '끄면 로그인 화면에서 사라진다')
             ok(status(f'{base}/api/me', issued) == 200, '끈 뒤에도 이미 받은 토큰은 그대로 쓴다')
+
+            # 혼자 쓰기(개인용 첫 설정 — personal.app): 발급 대신 안내, 로그인 화면에 단추 없음, 문서함 위 '혼자 쓰기'
+            personal_proc, ptmp, pport = start(shared=False)
+            assert pport, '임시 개인 서버가 켜지지 않았습니다'
+            ptoken = json.loads((ptmp / 'config.json').read_text(encoding='utf-8'))['users'][0]['token']
+            pbase = f'http://localhost:{pport}'
+            pctx = browser.new_context(); pctx.add_init_script("try { localStorage.setItem('hwpx.adminTokenNotice', '1') } catch (e) {}")
+            pa = pctx.new_page()
+            pa.goto(f'{pbase}/?teaser=0#/t/{ptoken}'); pa.wait_for_selector('.listpage', timeout=30000)
+            solo = pa.locator('[data-testid=me-solo]')
+            ok(solo.count() == 1 and solo.inner_text().strip() == '혼자 쓰기' and (solo.get_attribute('title') or '').startswith('혼자 쓰기 — 이 PC에서 나만 쓰는 중입니다'), f"혼자 쓰기: 문서함 위 표시 「{solo.inner_text().strip()}」 · 설명 「{solo.get_attribute('title')}」")
+            pa.goto(f'{pbase}/?teaser=0#/admin/features'); pa.reload()
+            pa.wait_for_selector('[data-testid=admin-self-issue-personal]', timeout=15000)
+            ok(pa.locator('[data-testid=admin-self-issue]').count() == 0 and '함께 쓸 때만' in pa.inner_text('[data-testid=admin-self-issue-personal]'), '혼자 쓰기: [기능 설정]에 개인 토큰 발급 대신 안내 한 줄')
+            ok(pa.locator('[data-testid=admin-reset]').count() == 0, '브라우저(앱의 resetAll 없음)에는 [모든 사용 내역 초기화]가 없다')
+            # Windows 앱처럼: preload 의 hwpxDesktopEnvironment.resetAll(가짜 — 부른 횟수, { started: true })
+            dctx = browser.new_context(); dctx.add_init_script("try { localStorage.setItem('hwpx.adminTokenNotice', '1') } catch (e) {}")
+            dctx.add_init_script("window.__resetCalls = 0; window.hwpxDesktopEnvironment = { automaticLocalFonts: true, portless: false, resetAll: () => { window.__resetCalls++; return Promise.resolve({ started: true }); } };")
+            da = dctx.new_page()
+            da.goto(f'{pbase}/?teaser=0#/t/{ptoken}'); da.wait_for_selector('.listpage', timeout=30000)
+            ok('메뉴 [사용 방식]' in (da.get_attribute('[data-testid=me-solo]', 'title') or ''), '앱: 혼자 쓰기 설명에 메뉴 [사용 방식] 안내')
+            da.goto(f'{pbase}/?teaser=0#/admin/features'); da.reload()
+            da.wait_for_selector('[data-testid=admin-reset-all]', timeout=15000)
+            da.click('[data-testid=admin-reset-all]')
+            da.wait_for_selector('[data-testid=admin-reset-started]', timeout=5000)
+            ok(da.evaluate('window.__resetCalls') == 1 and da.is_disabled('[data-testid=admin-reset-all]'), '앱: [모든 사용 내역 초기화…]를 누르면 resetAll 을 한 번 부르고, 다시 시작하는 동안 단추를 잠근다')
+            pv = browser.new_context().new_page()
+            pv.goto(f'{pbase}/?teaser=0'); pv.wait_for_selector('.login', timeout=30000)
+            ok(not pv.is_visible('[data-testid=login-self-issue]'), '혼자 쓰기: 로그인 화면에 발급 단추가 없다')
             browser.close()
         print(f'통과 {count}개')
     finally:
-        try:
-            proc.stdin.write('quit\n'); proc.stdin.flush(); proc.wait(timeout=30)
-        except Exception:
-            proc.kill()
+        stop(proc)
+        if personal_proc: stop(personal_proc)
 
 
 if __name__ == '__main__':

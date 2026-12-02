@@ -80,7 +80,7 @@ fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, e
 const installedManifest = path.join(desktopSource, 'package.json');
 put(installedManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(installedManifest)), distribution: 'installed' }, null, 2) + '\n');
 // AI 실행기 창(2026-11-17 — 실행기 bat 을 대신한다): 창·관리 코드가 빠지면 메뉴 [AI → 실행기 관리]가 빈 창이 된다
-for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs']) {
+for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
 }
 
@@ -105,7 +105,8 @@ put(path.join(payloadDir, 'app/scripts/desktop-ai.mjs'), fs.readFileSync(path.jo
 fs.copyFileSync(path.join(root, 'deploy/desktop/cli-versions.mjs'), path.join(payloadDir, 'app/scripts/cli-versions.mjs'));
 for (const name of ['release-downloads.js', 'download-page.js', 'download-page.css']) fs.copyFileSync(path.join(root, 'server', name), path.join(payloadDir, 'app/server', name));
 // AI 실행기(setup-worker → ai-worker → server/*·engine/*)가 도는 데 필요한 파일 — 없으면 실행기가 켜지자마자 끝난다
-for (const need of [...RUNNER_PAYLOAD_FILES, 'server/personal-stdio.js', 'server/desktop-pipe.js', 'server/desktop-service.js']) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
+// 예시 문서 묶음(2026-12-02 — 처음 켤 때 개인 문서함에 넣는다, server/example-docs.js)도 함께 본다
+for (const need of [...RUNNER_PAYLOAD_FILES, 'server/personal-stdio.js', 'server/desktop-pipe.js', 'server/desktop-service.js', 'server/example-docs.js', 'server/examples/paper-5p/example.json']) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
 await stageDesktopDrive(path.join(payloadDir, 'app'));
 // Google Drive 기본 열쇠는 Windows 앱에만(2026-11-24 사용자 결정). 없으면 묶지 않고 사용자 설정을 기다린다. --no-google-drive-keys 로 뺀다.
 const driveKeys = process.argv.includes('--no-google-drive-keys') ? { bundled: false, reason: '--no-google-drive-keys' } : bundleDesktopDriveKeys(path.join(payloadDir, 'app'));
@@ -186,7 +187,6 @@ put(path.join(installerDir, '설치 안내.txt'), '﻿' + [
   '3. 설치 마법사에서 [다음] → [설치] → [마침]을 누릅니다. 관리자 권한은 필요 없습니다.',
   '   기존 버전이 있으면 같은 설치 파일로 업데이트할 수 있습니다. 앱이 켜져 있으면 저장하고 종료한 뒤 설치를 계속합니다.',
   '4. 처음 실행하면 "혼자 쓰기", "여러 사람과 함께 쓰기", "AI 실행기만"(이미 있는 서버에 내 AI만 연결) 가운데 하나를 고릅니다.',
-  '   혼자 쓰기에서는 [개인 연결]에서 포트 없는 편집과 127.0.0.1 브라우저 연결을 선택할 수 있습니다.',
   '   여러 사람과 함께 쓰기에서는 [서버 시작]을 누릅니다. [함께 쓰기 → 서버 관리]에서 서버를 중지하거나 다시 시작할 수 있습니다.',
   '5. AI를 쓰려면 메뉴 [AI → 실행기 관리]에서 실행기(Codex·Claude Code·Gemini CLI·Antigravity)를 추가하고 켭니다.',
   '   Codex·Claude Code는 처음 켤 때 연결 프로그램을 준비하고 브라우저에서 본인 구독 계정으로 로그인합니다(인터넷 필요, API 키 아님).',

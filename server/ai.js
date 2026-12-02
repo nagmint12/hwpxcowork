@@ -8,7 +8,7 @@ import { mockRun } from './aimock.js';
 import { FormatSchema, RunsSchema, normalizeFormat, normalizeRuns, strictOutputSchema, withoutBounds, formatHinted } from './format-schema.js';
 import { runResponsesAgent } from './api-responses-agent.js';
 import { runMessagesAgent } from './api-messages-agent.js';
-import { messageFromSse } from './api-messages-stream.js';
+import { messageFromSse, responseFromSse, geminiResponseFromSse } from './api-messages-stream.js';
 import { LEGACY_MAX_TOKENS } from './api-tool-loop.js';
 import { runGeminiAgent } from './api-gemini-agent.js';
 import { normalizeTableOps } from './table-schema.js';
@@ -34,21 +34,49 @@ export function normalizeMcp(value) {
 
 export { LEGACY_MAX_TOKENS };
 /**
- * Claude 한 응답의 길이 한도(max_tokens — 생각 토큰도 여기에 든다). 2026-12-01: 스트리밍으로 받으므로(_messagesRequest) 64,000.
- * 16,000 이던 때 운영 실행 6건(xhigh)에서 모델 호출 62번 가운데 12번이 한도에 걸렸다 — 생각만 16,000 토큰을 쓰고 끊기거나(다시 불러 이어 감),
- * 큰 edit 호출을 쓰다 끊겨 그 출력이 통째로 버려졌다(출력의 61%, 걸린 시간의 59%가 끊긴 호출 — artifacts/mcp-token-perf-20261201/REPORT.md).
- * 값은 config.ai.maxTokens(1,024~128,000 정수)로 바꿀 수 있다. 출력 한도가 작은 옛 모델은 그 한도 안으로:
- * Opus 4·4.1 = 32,000, Claude 3.x(3.7 제외)·2.x = 예전 값 그대로. 한 번의 생성이 선점 기간(15분)을 넘지 않게 64,000 을 넘는 기본값은 쓰지 않는다
+ * [hwpx-cowork 2026-12-02] 모든 API 제공자(Claude·OpenAI·Gemini) 공통 한 응답의 길이 한도(생각 토큰 포함).
+ * 세 제공자 모두 스트리밍(_messagesRequest·_responsesRequest·_geminiStreamRequest)으로 받으므로 기본 64,000.
+ * 값은 config.ai.maxTokens(1,024~128,000 정수)로 바꿀 수 있고, 출력 한도가 작은 옛 모델만 그 한도 안으로 제한한다.
+ * 한도를 거절(HTTP 400)하는 모델·게이트웨이는 어댑터가 비스트리밍·16,000(LEGACY_MAX_TOKENS)으로 자동 물러난다.
  */
-export function claudeMaxTokens(model, configured) {
+export function apiMaxTokens(provider, model, configured) {
   const n = Number(configured);
   if (Number.isInteger(n) && n >= 1024 && n <= 128000) return n;
   const name = String(model || '').toLowerCase();
+  if (provider === 'openai') {
+    if (/^(gpt-3\.5|gpt-4-turbo|gpt-4-\d|gpt-4o\b)/.test(name)) return LEGACY_MAX_TOKENS;
+    if (/^gpt-4\.1\b/.test(name)) return 32768;
+    return 64000;
+  }
+  if (provider === 'gemini') {
+    if (/gemini-(1\.|2\.0)/.test(name)) return 8192;
+    return 64000;
+  }
   if (/claude-3-7/.test(name)) return 64000;
   if (/claude-(3|2|instant)/.test(name)) return LEGACY_MAX_TOKENS;
   const m = /claude-opus-(\d+)(?:-(\d{1,2}))?(?=$|[-@:.])/.exec(name);
   if (m && Number(m[1]) === 4 && (m[2] == null || Number(m[2]) <= 1)) return 32000;
   return 64000;
+}
+
+export function claudeMaxTokens(model, configured) {
+  return apiMaxTokens('anthropic', model, configured);
+}
+
+/**
+ * [hwpx-cowork 2026-12-02] Gemini API 추론 강도(effort) → generationConfig.thinkingConfig.
+ * Gemini 2.5 계열은 thinkingBudget(정수 토큰), Gemini 3·4+ 계열은 thinkingLevel(minimal|low|medium|high)을 쓴다.
+ * 두 키는 섞어 보낼 수 없으며, thinkingConfig 를 받지 않는 옛 모델·게이트웨이는 어댑터가 400 때 자동으로 빼고 한 번 더 보낸다.
+ */
+export function geminiThinkingConfig(model, effort) {
+  const e = String(effort || '').trim().toLowerCase();
+  if (!e) return null;
+  if (/gemini-2\.5/i.test(String(model || ''))) {
+    const budgets = { none: 0, minimal: 512, low: 1024, medium: 4096, high: 16384, xhigh: 24576, max: 32768 };
+    return budgets[e] !== undefined ? { thinkingBudget: budgets[e] } : null;
+  }
+  const levels = { none: 'minimal', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' };
+  return levels[e] ? { thinkingLevel: levels[e] } : null;
 }
 
 const TABLE_OP_HINT = 'delete_rows{rows} · delete_cols{cols,keep_width?} · insert_rows{row,count?,position:below|above} · insert_cols{col,count?,position:right|left,keep_width?} · merge{range} · unmerge{row,col} · '
@@ -370,7 +398,7 @@ export class AiProposer {
     // effort 는 추론 모델에만 보낸다(지정했을 때만 — 추론이 없는 모델은 reasoning 을 거절한다)
     return runResponsesAgent(this, input, {
       model: this.cfg.model, store: false, instructions: systemText(input),
-      input: [{ role: 'user', content }], max_output_tokens: 16000,
+      input: [{ role: 'user', content }], max_output_tokens: apiMaxTokens('openai', this.cfg.model, this.cfg.maxTokens),
       ...(this.cfg.effort ? { reasoning: { effort: this.cfg.effort } } : {}),
       text: { format: { type: 'json_schema', name: 'hwpx_review', strict: true, schema: outputJsonSchema() } },
     }, { signal, toolContext, parse: text => parseResult(text) });
@@ -388,9 +416,14 @@ export class AiProposer {
     parts.push({ text: taskText(input, { guide: false }) });
     const model = String(this.cfg.model).replace(/^models\//, '');
     if (!/^[A-Za-z0-9._-]+$/.test(model)) throw new Error('Gemini 모델 ID가 올바르지 않습니다');
+    const thinkingConfig = geminiThinkingConfig(model, this.cfg.effort);
     return runGeminiAgent(this, input, {
       model, system: systemText(input), contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: looseOutputJsonSchema(), maxOutputTokens: 16000 },
+      generationConfig: {
+        responseMimeType: 'application/json', responseJsonSchema: looseOutputJsonSchema(),
+        maxOutputTokens: apiMaxTokens('gemini', model, this.cfg.maxTokens),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
+      },
     }, { signal, toolContext, parse: text => parseResult(text) });
   }
 
@@ -410,7 +443,8 @@ export class AiProposer {
     if (!this.enabled) throw new Error(`서버 AI 호출이 꺼져 있습니다 (${this.reason})`);
     if (this.mock || !isTaskSurface(toolContext?.surface)) throw Object.assign(new Error('새 MCP 연결 실행에는 작업 도구(read·edit·finish) 연결이 필요합니다'), { code: 'API_TOOL_UNSUPPORTED' });
     const brief = input?.brief;
-    if (!brief || typeof brief !== 'object' || (toolContext.surface === 'v3' && brief.surface !== 'v3')) throw Object.assign(new Error('요청 내용(brief)을 받지 못했습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
+    const expectedSurface = input?.office ? 'office' : 'v3';
+    if (!brief || typeof brief !== 'object' || (toolContext.surface === 'v3' && brief.surface !== expectedSurface)) throw Object.assign(new Error('요청 내용(brief)을 받지 못했습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
     if (brief.instruction_hidden) throw Object.assign(new Error('지시를 볼 수 없는 요청입니다'), { code: 'API_INPUT_INVALID' });
     signal?.throwIfAborted();
     const attachments = (input.attachments || []).filter(a => a?.base64 && (a.kind === 'pdf' || (a.kind === 'image' && /^image\/(png|jpeg|gif|webp)$/.test(a.mime || ''))));
@@ -428,22 +462,27 @@ export class AiProposer {
       out.push(provider === 'openai' ? { type: 'input_text', text } : provider === 'gemini' ? { text } : { type: 'text', text });
       return out;
     };
-    const system = taskEditorInstructions(toolContext.surface, { api: true }) + (this.provider === 'openai' && this.cfg.workspace === 'hosted' ? API_V2_HOSTED_NOTE : '');
-    // 최종 JSON 이 없으니 parse 는 없다(api-tool-loop 가 새 연결이면 finished 로 끝낸다). 추론 강도는 예전 연결과 같다.
-    // 응답 길이 한도: OpenAI·Gemini 는 예전 값(비스트리밍 요청이라 한 번의 생성이 길어지면 연결 대기 한도에 걸린다), Claude 는 스트리밍이라 넉넉히(claudeMaxTokens).
-    // 모델은 이 한도를 모르므로 지침 끝에 값을 알린다(outputLimitNote)
+    const system = (typeof input.system === 'string' && input.system.trim() ? input.system : taskEditorInstructions(toolContext.surface, { api: true }))
+      + (this.provider === 'openai' && this.cfg.workspace === 'hosted' ? API_V2_HOSTED_NOTE : '');
+    // [hwpx-cowork 2026-12-02] 세 제공자 모두 스트리밍 + 64,000 토큰 기본(apiMaxTokens) + 추론 강도(effort) + 지침 한도 안내(outputLimitNote)를 동등하게 적용한다.
     if (this.provider === 'openai') {
+      const maxTokens = apiMaxTokens('openai', this.cfg.model, this.cfg.maxTokens);
       return runResponsesAgent(this, { attachments: input.attachments || [] }, {
-        model: this.cfg.model, store: false, instructions: system + outputLimitNote(LEGACY_MAX_TOKENS), input: [{ role: 'user', content: blocks('openai') }], max_output_tokens: LEGACY_MAX_TOKENS,
+        model: this.cfg.model, store: false, instructions: system + outputLimitNote(maxTokens), input: [{ role: 'user', content: blocks('openai') }], max_output_tokens: maxTokens,
         ...(this.cfg.effort ? { reasoning: { effort: this.cfg.effort } } : {}),
       }, { signal, toolContext, parse: null });
     }
     if (this.provider === 'gemini') {
       const model = String(this.cfg.model).replace(/^models\//, '');
       if (!/^[A-Za-z0-9._-]+$/.test(model)) throw new Error('Gemini 모델 ID가 올바르지 않습니다');
-      return runGeminiAgent(this, input, { model, system: system + outputLimitNote(LEGACY_MAX_TOKENS), contents: [{ role: 'user', parts: blocks('gemini') }], generationConfig: { maxOutputTokens: LEGACY_MAX_TOKENS } }, { signal, toolContext, parse: null });
+      const maxTokens = apiMaxTokens('gemini', model, this.cfg.maxTokens);
+      const thinkingConfig = geminiThinkingConfig(model, this.cfg.effort);
+      return runGeminiAgent(this, input, {
+        model, system: system + outputLimitNote(maxTokens), contents: [{ role: 'user', parts: blocks('gemini') }],
+        generationConfig: { maxOutputTokens: maxTokens, ...(thinkingConfig ? { thinkingConfig } : {}) },
+      }, { signal, toolContext, parse: null });
     }
-    const maxTokens = claudeMaxTokens(this.cfg.model || 'claude-opus-5-5', this.cfg.maxTokens);
+    const maxTokens = apiMaxTokens('anthropic', this.cfg.model || 'claude-opus-5-5', this.cfg.maxTokens);
     return runMessagesAgent(this, input, {
       model: this.cfg.model || 'claude-opus-5-5', max_tokens: maxTokens, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
       system: system + outputLimitNote(maxTokens), output_config: { effort: this.cfg.effort || 'medium' }, messages: [{ role: 'user', content: blocks('anthropic') }],
@@ -520,15 +559,8 @@ export class AiProposer {
     try { return await res.json(); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
   }
 
-  /**
-   * Claude Messages API 한 번 — 스트리밍으로 받아 비스트리밍 응답과 같은 메시지 객체로 돌려준다(server/api-messages-stream.js).
-   * [hwpx-cowork 2026-12-01] 비스트리밍 요청은 생성이 끝날 때까지 응답 머리글이 오지 않아 Node fetch 의 기본 대기 한도(5분)에 걸리므로 응답 한도를
-   * 16,000 토큰으로 묶어 두었고, 생각이 늘 켜진 모델(생각도 한도에 든다)의 xhigh 실행에서 호출 62번 가운데 12번이 한도에 걸려 끊겼다
-   * (artifacts/mcp-token-perf-20261201/REPORT.md). 스트리밍은 머리글이 바로 오고 본문이 계속 흐르므로 한도를 넉넉히 줄 수 있다.
-   * 스트리밍을 모르는 호환 서버가 JSON 으로 답하면 그 JSON 을 그대로 쓴다.
-   */
-  async _messagesRequest(url, body, headers, signal) {
-    const { res, combined, stopped } = await this._post(url, { ...body, stream: true }, headers, signal);
+  async _sseRequest(url, body, headers, signal, parseSse) {
+    const { res, combined, stopped } = await this._post(url, body, headers, signal);
     let text;
     try { text = await res.text(); }
     catch (e) {
@@ -537,13 +569,32 @@ export class AiProposer {
       throw new Error(`${this.agentName} 응답을 받는 도중 연결이 끊겼습니다`);
     }
     if (/text\/event-stream/i.test(String(res.headers.get('content-type') || ''))) {
-      try { return messageFromSse(text); }
+      try { return parseSse(text); }
       catch (e) {
         debugRecord('http.error', debugError(e), { stage: 'stream', provider: this.provider });
         throw new Error(e.code === 'API_STREAM_ERROR' ? `${this.agentName} 응답이 오류로 끝났습니다(${e.type} — 잠시 뒤 다시 요청해 주세요)` : `${this.agentName} 응답이 끝나기 전에 끊겼습니다`);
       }
     }
     try { return JSON.parse(text); } catch { throw new Error(`${this.agentName} 응답이 JSON이 아닙니다`); }
+  }
+
+  /**
+   * Claude Messages API 한 번 — 스트리밍으로 받아 비스트리밍 응답과 같은 메시지 객체로 돌려준다(server/api-messages-stream.js).
+   * 스트리밍을 모르는 호환 서버가 JSON 으로 답하면 그 JSON 을 그대로 쓴다.
+   */
+  async _messagesRequest(url, body, headers, signal) {
+    return this._sseRequest(url, { ...body, stream: true }, headers, signal, messageFromSse);
+  }
+
+  /** [hwpx-cowork 2026-12-02] OpenAI Responses API 스트리밍(SSE) 요청 — Claude 와 동일한 64K·장시간 생성 지원 */
+  async _responsesRequest(url, body, headers, signal) {
+    return this._sseRequest(url, { ...body, stream: true }, headers, signal, responseFromSse);
+  }
+
+  /** [hwpx-cowork 2026-12-02] Gemini streamGenerateContent(?alt=sse) 스트리밍 요청 — Claude 와 동일한 64K·장시간 생성 지원 */
+  async _geminiStreamRequest(url, body, headers, signal) {
+    const streamUrl = String(url).replace(/:generateContent(\?.*)?$/, (_m, q) => `:streamGenerateContent${q ? `${q}&alt=sse` : '?alt=sse'}`);
+    return this._sseRequest(streamUrl, body, headers, signal, geminiResponseFromSse);
   }
 
   /** 예전 API: 문단 목록 + 지시 → { proposals, summary, usage, model } */

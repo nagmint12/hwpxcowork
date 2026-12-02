@@ -416,6 +416,7 @@ test('Codex 실행기: 새 연결의 도구 허용·고정과 첫 입력', async
   const job = { type: 'request', docId: 'doc_1', requestId: 3, attempt: 2, surface: 'v2' };
   assert.equal(validateCodexJob(job), job);
   assert.throws(() => validateCodexJob({ ...job, surface: 'v5' }));
+  assert.throws(() => validateCodexJob({ ...job, surface: 'v4' }));   // v4(2026-12-01 실험)는 2026-12-02 보류로 지웠다
   assert.throws(() => validateCodexJob({ ...job, workflow: 'content_format' }));
   const calls = [];
   const policy = codexToolPolicy(job, async (name, args) => { calls.push([name, args]); return { attempt: 2, status: 'working', claim: { mine: true, expired: false } }; });
@@ -478,6 +479,7 @@ test('개인 실행기(Codex): --mcp 2 는 짧은 요청 내용을 첫 입력에
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex', '--mcp', '1'], env), env).mcpSurface, null);
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex'], { ...env, HWPX_COWORK_MCP: '1' }), env).mcpSurface, null);
   assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--mcp', '5'], env));
+  assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--mcp', '4'], env));   // v4 는 2026-12-02 보류로 지웠다
 
   const api = srv.api('a');
   const COLS = [5200, 14000, 11000, 17600];

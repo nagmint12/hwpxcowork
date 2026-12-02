@@ -1,13 +1,13 @@
-// [hwpx-cowork] DOCX·PPTX·PDF 문서의 AI 제안 → [반영]·[거절]·[되돌리기] (GenOffice 엔진, 시험판 — 운영 서버에 붙이지 않음)
+// [hwpx-cowork] DOCX·PPTX·XLSX 문서의 AI 제안과 [반영]·[거절]·[되돌리기]. PDF는 읽기 전용이다.
 //
 // hwpx-cowork 의 제안 흐름(server/service.js _proposalAction)을 GenOffice 의 편집 방식 그대로 옮긴 것이다.
-// AI 는 GenOffice 도구(docs_apply·slides_apply)의 ops 를 그대로 내고, 여기서 그것을 '제안'으로 붙잡는다.
+// AI는 GenOffice 편집 op와 서버가 지원하는 첨부 편집 op를 제안한다.
 //  - DOCX = 변경 추적 제안(mode 'tracked'): GenOffice `docs_apply --track --author "<이름> · 제안 #n"` 으로 문서에 Word 변경 추적으로
 //    넣는다. 제안마다 작성자 이름이 하나라(정확히 일치 — #1 이 #12 를 잡지 않음, 실측) [반영] = accept_changes{author},
 //    [거절] = reject_changes{author}. 문서 안에 제안이 들어가 있으므로 뒤 제안의 문단 번호가 앞 제안 때문에 어긋나지 않고,
 //    Word·GenOffice 편집기에서도 그대로 변경 추적으로 보인다. 추적으로 남지 않는 op(그 결과 변경 추적 0건)는 'held' 로 되돌려 붙잡는다.
 //  - PPTX = 붙잡은 제안(mode 'held'): PowerPoint 에는 변경 추적이 없다. ops 를 dry-run 으로 검사하고 사본(preview)에 적용해 둔다.
-//    [반영] = 그 ops 를 작업 파일에 적용. 슬라이드 s_n·요소 e_* 는 GenOffice 의 고정 ID 라 다른 제안이 먼저 반영돼도 대상이 밀리지 않는다.
+//    기준 판이 같으면 검증된 사본을 반영한다. 다른 판에서는 대상이 그대로인지 검사한 뒤 작업을 재적용한다.
 //    같은 요소를 그새 바꿨으면 STALE(우리 제안의 STALE 과 같은 뜻).
 //  - XLSX = 붙잡은 제안(mode 'held'): Excel 에도 변경 추적이 없다. GenOffice sheet_apply 의 cells(칸 주소) 또는 ops(통합 문서 DSL)를
 //    PPTX 처럼 붙잡는다. 칸 주소만 쓰는 제안은 그 칸이 그새 바뀌었으면 STALE, 범위·행열·서식 같은 다른 op 가 든 제안은
@@ -15,10 +15,23 @@
 //  - PDF = 읽기만(pdf_read). GenOffice 도 PDF 편집은 앱 안 AI 도구(PDFium)로만 하고, 헤드리스 CLI·MCP 에는 없다.
 //  - 되돌리기 = 반영 직전 사본 + 그 뒤 단계(steps)의 ops 다시 적용. GenOffice 에 역연산이 없어서다(그쪽 slides-op-journal.md 도
 //    snapshot 되돌리기). 뒤에 파일 통째 저장·다른 되돌리기·(DOCX) 위치 기준 op 가 있으면 STALE — 우리 '적용 뒤 파일 교체' 규칙과 같다.
-import { promises as fs, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createReadStream, promises as fs, existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { GenofficeMcp, GenofficeError } from './runtime.mjs';
+import { applyTemplate, TemplateError, pptxSlideCount } from './pptx-template.mjs';
+import { pptxVisualFingerprints, replaceOfficePicture, refreshWorkbookCharts } from './office-objects.mjs';
+
+/** 우리 op — 첨부 PPTX 의 테마·마스터·레이아웃을 들이기(GenOffice 에 없는 일, 2026-12-02 사용자 지시) */
+export const TEMPLATE_OP = 'applyTemplate';
+// op 안에서 파일을 받는 칸 이름(GenOffice: PPTX addPicture·replacePicture bytes, setBackground source, DOCX insert_image url·워터마크 image, XLSX add_image path)
+const FILE_KEY_RE = /^(?:bytes|source|url|path|image|imagePath|image_path|src|file|out)$/i;
+export const isTemplateOp = (o) => o?.op === TEMPLATE_OP;
+const summarizeLinks = (slides) => {
+  const by = new Map();
+  for (const s of slides || []) { if (!by.has(s.layout)) by.set(s.layout, []); by.get(s.layout).push(s.slide); }
+  return [...by].map(([l, xs]) => `${l}: ${xs.join(',')}`).join('; ');
+};
 
 export const OFFICE_KINDS = {
   docx: { ext: '.docx', read: ['docs_read', 'docs_check', 'info'], apply: 'docs_apply', mode: 'tracked' },
@@ -108,6 +121,60 @@ function docxPositional(step) {
   return step.ops.some((o) => !((o.op === 'accept_changes' || o.op === 'reject_changes') && o.author && o.ids == null && o.blockIndex == null && o.blockRange == null));
 }
 
+// 스냅샷 뒤에 제안과 취소가 모두 있는 경우 복원할 편집만 남긴다.
+function stepsAfterApply(meta, at) {
+  // 다시 반영하면 해당 되돌리기 직전의 문서 전체로 돌아간다.
+  // 그 되돌리기도 기준점 뒤에 있다면 두 단계 사이의 편집까지 원래 상태와 같다.
+  const after = [];
+  for (let i = meta.steps.length - 1; i > at; i--) {
+    const step = meta.steps[i];
+    if (step.restoresUndo > meta.steps[at].v) {
+      const undoAt = meta.steps.findIndex((s) => s.v === step.restoresUndo && s.kind === 'undo' && s.pid === step.pid);
+      if (undoAt > at) { i = undoAt; continue; }
+    }
+    after.push(step);
+  }
+  after.reverse();
+  const proposed = new Set(after.filter((s) => s.kind === 'propose').map((s) => s.pid));
+  const applied = new Map(after.filter((s) => s.kind === 'apply').map((s) => [s.pid, s]));
+  const undone = new Set(after.filter((s) => s.kind === 'undo').map((s) => s.pid));
+  const proposals = new Map(meta.proposals.map((p) => [p.pid, p]));
+  return after.flatMap((s) => {
+    const p = proposals.get(s.pid);
+    if (p?.status === 'rejected' && proposed.has(s.pid) && ['propose', 'reject'].includes(s.kind)) return [];
+    if (!undone.has(s.pid) || !applied.has(s.pid)) return [s];
+    if (s.kind === 'apply' || s.kind === 'propose') return [];
+    if (s.kind !== 'undo') return [s];
+    // 스냅샷에 이미 들어 있던 Word 변경 추적은 해당 작성자의 것만 거절해야 취소 상태가 된다.
+    if (p?.mode === 'tracked' && !proposed.has(s.pid) && !applied.get(s.pid).restoresUndo) return [{ ...s, kind: 'reject', ops: [{ op: 'reject_changes', author: p.author }] }];
+    return [];
+  });
+}
+
+export function officeReviewActions(status) {
+  if (status === 'pending' || status === 'undone') return ['apply', 'reject'];
+  return status === 'applied' ? ['undo'] : [];
+}
+
+// 종전 클라이언트의 반영·거절은 대기 중인 제안에만 쓴다. 새 화면은 눌렀을 때의 상태와 결정 기록 길이를 보낸다.
+function checkDecision(p, action, expected) {
+  const status = expected?.expectedStatus ?? (action === 'undo' ? 'applied' : 'pending');
+  if (p.status !== status || !officeReviewActions(status).includes(action) || (expected?.expectedDecision != null && expected.expectedDecision !== (p.log?.length || 0))) {
+    throw new OfficeError('STATE', `제안 #${p.pid}의 상태가 바뀌었습니다. 현재 상태를 확인해 주세요.`, 409);
+  }
+}
+
+async function fileDigest(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// 그림·차트의 파일 관계와 차트 데이터는 Word의 텍스트 변경 추적에 기록되지 않는다.
+// 여러 op를 한꺼번에 거절해도 전체가 복원되는 본문 작업만 변경 추적으로 묶는다.
+const TRACKED_BODY_OPS = new Set(['findReplace', 'insert_content', 'replace_blocks', 'deleteBlocks', 'setFont', 'setMatchedFont', 'setParagraphFormat', 'setHeadingLevel']);
+const FILE_OBJECT_OPS = new Set(['insert_image', 'insert_picture', 'replace_image', 'setImageProperties', 'insert_chart', 'edit_chart', 'set_watermark']);
+
 export class OfficeStore {
   /**
    * @param {{dir:string, mcp?:GenofficeMcp, authorLabel?:(by:string,pid:number)=>string}} o
@@ -121,6 +188,8 @@ export class OfficeStore {
     this.runtimes = runtimes || {};
     this.authorLabel = authorLabel || ((by, pid) => `${by || 'AI'} · 제안 #${pid}`);
     this.queues = new Map();
+    // 저장 뒤 알림(2026-12-02 — PC 폴더 연결: server/local-folders.js 가 meta.local 문서의 바뀐 작업 파일을 PC 파일에 다시 쓴다). (meta) => void
+    this.afterSave = null;
   }
 
   /** 그 종류의 GenOffice(따로 띄운 것이 있으면 그것, 없으면 공용) */
@@ -150,12 +219,19 @@ export class OfficeStore {
     return JSON.parse(await fs.readFile(file, 'utf8'));
   }
 
-  async _save(meta) {
-    meta.updatedAt = nowIso();
+  /** quiet = 표시만 고침(PC 파일 맞춤 상태 등 — 고친 시각을 올리지 않고 저장 뒤 알림도 하지 않는다, HWPX store.saveMetaQuiet 와 같은 뜻) */
+  async _save(meta, { quiet = false } = {}) {
+    if (!quiet) meta.updatedAt = nowIso();
     const file = path.join(this._docDir(meta.id), 'meta.json');
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(meta, null, 1));
     await fs.rename(tmp, file);
+    if (!quiet && this.afterSave) { try { this.afterSave(meta); } catch { /* 알림만 */ } }
+  }
+
+  /** 이 id 의 문서가 저장소에 있는가(동기) */
+  has(id) {
+    try { return existsSync(path.join(this._docDir(id), 'meta.json')); } catch { return false; }
   }
 
   /** GenOffice 결과의 서버 경로를 문서 이름으로 — AI·화면에 서버 폴더를 내보이지 않는다 */
@@ -184,9 +260,52 @@ export class OfficeStore {
     meta.steps.push({ v: meta.version, at: nowIso(), snap: path.basename(this._snap(meta, before)), ...step });
   }
 
+  /** 이 문서 첨부(aid)의 서버 파일 — 첨부 entry 와 경로. 없거나 지웠으면 NO_ATTACHMENT */
+  _attachmentFile(meta, aid) {
+    const id = String(aid ?? '').replace(/^attachment:/, '');
+    const a = (meta.attachments || []).find((x) => x.aid === id);
+    if (!a || !a.file) throw new OfficeError('NO_ATTACHMENT', `이 문서에 첨부 ${id || '(빈 id)'} 가 없습니다 — read(view='attachments') 의 id 를 쓴다`, 404);
+    const file = path.join(this._docDir(meta.id), 'attachments', path.basename(a.file));
+    if (!existsSync(file)) throw new OfficeError('NO_ATTACHMENT', `첨부 ${id} 의 파일이 없습니다`, 404);
+    return { entry: a, file };
+  }
+
+  /**
+   * op 안의 첨부 참조 'attachment:<aid>' 를 GenOffice 가 읽을 값으로 바꾼다(2026-12-02 — AI 는 서버 경로를 모른다. HWPX 의 figure attachment_id 와 같은 뜻).
+   * 그림 바이트를 받는 칸(bytes·source — PPTX addPicture·replacePicture·setBackground 등)은 data: URL, 그 밖(DOCX insert_image url·워터마크 image,
+   * XLSX add_image path 등)은 이 문서 폴더 안 첨부 파일 경로. 제안·단계 기록에는 'attachment:<aid>' 그대로 둔다(경로가 바뀌어도 다시 적용된다)
+   */
+  _resolveAttachments(meta, value, key = '') {
+    if (typeof value === 'string') {
+      // 파일을 받는 칸만 본다 — 글 칸(text 등)에 같은 글이 와도 바꾸지 않는다(문서에 서버 경로가 적히지 않게)
+      if (!FILE_KEY_RE.test(key)) return value;
+      const m = /^attachment:([A-Za-z0-9_-]{1,64})$/.exec(value);
+      if (!m) {
+        // 서버 파일 경로는 받지 않는다(GenOffice 는 저장 폴더 전체를 읽을 수 있어 다른 문서 첨부까지 닿는다) — 첨부는 'attachment:<aid>' 로
+        if (/^(?:[A-Za-z]:|[\\/]|file:)/i.test(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) throw new OfficeError('BAD_PATH', `파일 칸(${key})에 서버 경로를 줄 수 없습니다 — 첨부는 'attachment:<첨부 id>' 로 쓴다`, 400);
+        return value;
+      }
+      const { entry, file } = this._attachmentFile(meta, m[1]);
+      if (/^(bytes|source)$/.test(key)) {
+        const mime = entry.mime || ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml' })[path.extname(file).toLowerCase()] || 'application/octet-stream';
+        return `data:${mime};base64,${readFileSync(file).toString('base64')}`;
+      }
+      return file;
+    }
+    if (Array.isArray(value)) return value.map((v) => this._resolveAttachments(meta, v, key));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this._resolveAttachments(meta, v, k)]));
+    return value;
+  }
+
   /** ops = op 배열, 또는(sheet_apply) { sheet?, cells?, ops? } 묶음 — 묶음이면 그 칸들을 그대로 도구 인자로 */
   async _apply(meta, file, ops, extra = {}) {
-    const payload = Array.isArray(ops) ? { ops } : { ...(ops || {}) };
+    const list = Array.isArray(ops) ? ops : ops?.ops;
+    if (meta.kind === 'xlsx' && ops?.cells?.length && list?.length) throw new OfficeError('BAD_OPS', 'cells와 ops는 한 번에 하나만 보냅니다. 칸 값과 개체를 함께 제안할 때는 ops에 set_cell을 넣으세요.');
+    const custom = (op) => meta.kind === 'pptx' ? isTemplateOp(op) : op?.op === 'replace_image';
+    if (Array.isArray(list) && list.some(custom)) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
+    // 묶음 꼴(sheet_apply)의 파일 칸은 서버가 정한다 — AI 가 준 file·out·force 는 버린다
+    const { file: _f, out: _o, force: _fo, ...given } = Array.isArray(ops) ? {} : (ops || {});
+    const payload = this._resolveAttachments(meta, Array.isArray(ops) ? { ops } : given);
     const tool = OFFICE_KINDS[meta.kind].apply;
     if (extra.dry_run && meta.kind === 'xlsx' && Array.isArray(payload.cells) && payload.cells.length) {
       // GenOffice sheet_apply 의 cells 꼴은 dry_run 을 무시하고 파일을 실제로 쓴다(2026-11-30 실측 — ops 꼴은 지킴).
@@ -200,7 +319,76 @@ export class OfficeStore {
         return { ...r, summary: `dry run: ${n} cell(s) validated, nothing written`, output_path: undefined, detail: { ...(r.detail || {}), plan: [`${n} cell change(s)`] } };
       } finally { await fs.rm(tmp, { force: true }); }
     }
-    return this._mcp(meta.kind).call(tool, { file, ...payload, ...extra });
+    const original = meta.kind === 'xlsx' && !extra.dry_run ? await fs.readFile(file) : null;
+    const result = await this._mcp(meta.kind).call(tool, { file, ...payload, ...extra });
+    if (original?.includes('xl/charts/')) await refreshWorkbookCharts(original, extra.out || file);
+    return result;
+  }
+
+  /**
+   * 패키지 편집과 GenOffice 편집을 요청 순서대로 같은 사본에 적용한다. 마지막 작업까지 성공한 사본만 넘긴다.
+   */
+  async _applyPackageOps(meta, file, ops, custom, sheet, extra) {
+    const { dry_run: dry = false, out = null, force: _f, ...rest } = extra;
+    const segs = [];
+    for (const o of ops) {
+      if (custom(o)) segs.push({ local: o });
+      else if (segs.at(-1)?.ops) segs.at(-1).ops.push(o);
+      else segs.push({ ops: [o] });
+    }
+    const tmpDir = path.join(this._docDir(meta.id), 'tmp');
+    const target = path.join(tmpDir, crypto.randomUUID() + OFFICE_KINDS[meta.kind].ext);
+    await fs.mkdir(tmpDir, { recursive: true });
+    await fs.copyFile(file, target);
+    const plan = []; const records = [];
+    try {
+      for (const s of segs) {
+        if (isTemplateOp(s.local)) {
+          const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
+          if (!/\.pptx$/i.test(src)) throw new OfficeError('NOT_PPTX', `applyTemplate 의 첨부 ${entry.aid}(${entry.name}) 는 PPTX 가 아닙니다`);
+          const slides = await this._templateSlides(target, s.local.slides);
+          let done;
+          try { done = await applyTemplate(target, readFileSync(src), { layout: s.local.layout, slides }); }
+          catch (e) { if (e instanceof TemplateError) throw new OfficeError(e.code, `applyTemplate: ${e.message}`); throw e; }
+          plan.push(`applyTemplate ${entry.aid}(${entry.name}): masters ${done.masters}, layouts [${done.layouts.join(', ')}]${done.scale ? `, scaled ×${done.scale.x}` : ''}; slides → ${summarizeLinks(done.slides)}`);
+          records.push({ op: 'applyTemplate', attachment: entry.aid, layouts: done.layouts, slides: done.slides });
+        } else if (s.local) {
+          const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
+          let picture;
+          try { picture = await replaceOfficePicture(target, meta.kind, s.local.picture, await fs.readFile(src)); }
+          catch (e) { if (['BAD_IMAGE', 'NO_PICTURE'].includes(e.code)) throw new OfficeError(e.code, e.message); throw e; }
+          plan.push(`그림 교체 · ${picture.name || picture.id} → ${entry.name}`);
+          records.push({ op: 'replace_image', picture: picture.id, attachment: entry.aid });
+        } else {
+          const env = await this._apply(meta, target, sheet ? { ops: s.ops, sheet } : s.ops, rest);
+          plan.push(...(env.detail?.plan || [env.summary]).filter(Boolean));
+          records.push(...(env.detail?.records || []));
+        }
+      }
+      if (!dry) await fs.rename(target, out || file);
+    } finally { await fs.rm(target, { force: true }); }
+    const n = ops.length;
+    return { status: 'ok', command: OFFICE_KINDS[meta.kind].apply, summary: dry ? `dry run: ${n} of ${n} ops validated` : `applied ${n} op(s)`, detail: { plan, records } };
+  }
+
+  /** applyTemplate 의 slides[].slide — 0부터 차례 또는 GenOffice 슬라이드 id(s_n) → 차례 */
+  async _templateSlides(file, slides) {
+    if (!Array.isArray(slides) || !slides.length) return [];
+    let ids = null;
+    const out = [];
+    for (const s of slides) {
+      let i = s?.slide;
+      if (typeof i === 'string' && !/^\d+$/.test(i)) {
+        if (!ids) { const env = await this._mcp('pptx').call('slides_read', { file }); ids = new Map((env.detail?.pages || []).map((p) => [p.id, p.index])); }
+        if (!ids.has(i)) throw new OfficeError('BAD_SLIDE', `applyTemplate: 슬라이드 ${i} 가 없습니다`);
+        i = ids.get(i);
+      }
+      out.push({ slide: Number(i), layout: s?.layout });
+    }
+    const count = await pptxSlideCount(file);
+    const bad = out.find((s) => !Number.isInteger(s.slide) || s.slide < 0 || s.slide >= count);
+    if (bad) throw new OfficeError('BAD_SLIDE', `applyTemplate: 슬라이드 ${bad.slide} 가 없습니다(0부터 차례 또는 s_n — 이 덱은 ${count}장)`);
+    return out;
   }
 
   async _revisions(meta, file = this._work(meta)) {
@@ -221,11 +409,19 @@ export class OfficeStore {
 
   // ---------------------------------------------------------------- 문서
 
-  async create({ name, bytes, title, by = '사용자' }) {
+  /**
+   * id·extra(2026-12-02 — PC 폴더 문서): id 를 주면 그 id 로(PC 파일 자리에서 정한 id — 이미 있으면 ID_TAKEN), extra 는 meta 에 그대로 더할 칸
+   * (문서함 자리·local 등 — 만든 뒤 따로 고쳐 저장하면 그 사이 저장 뒤 알림이 반쯤 된 meta 를 본다)
+   */
+  async create({ name, bytes, title, by = '사용자', id = null, extra = null }) {
     const kind = officeKindOf(name);
     if (!kind) throw new OfficeError('KIND', `지원하지 않는 파일입니다(${Object.values(OFFICE_KINDS).map((k) => k.ext).join('·')}): ${name}`);
-    const id = `o${crypto.randomBytes(6).toString('hex')}`;
+    if (id != null) {
+      this._docDir(id);   // 꼴 검사(BAD_ID)
+      if (this.has(id)) throw new OfficeError('ID_TAKEN', `이미 있는 문서 ID 입니다: ${id}`, 409);
+    } else id = `o${crypto.randomBytes(6).toString('hex')}`;
     const meta = {
+      ...(extra && typeof extra === 'object' ? clone(extra) : {}),
       id, kind, name: path.basename(name), title: title || path.basename(name, path.extname(name)),
       version: 1, createdAt: nowIso(), by, nextPid: 1, proposals: [], memos: [], steps: [{ v: 1, at: nowIso(), kind: 'create', by }],
     };
@@ -315,6 +511,21 @@ export class OfficeStore {
     });
   }
 
+  /**
+   * 문서 차례 안에서 meta 와 작업 파일을 다룬다(2026-12-02 — PC 폴더 맞춤: server/local-folders.js). fn(meta, io) 의 반환값을 돌려준다.
+   * io = { work(작업 파일 경로), save({quiet}?), replace(bytes, by, {check}?) — 파일 통째 바꿈(편집기 저장과 같은 단계, check 면 GenOffice 로 열어 본다) }
+   */
+  withDoc(id, fn) {
+    return this._tx(id, async () => {
+      const meta = await this._load(id);
+      return fn(meta, {
+        work: this._work(meta),
+        save: (o) => this._save(meta, o),
+        replace: (bytes, by, o) => this._replaceIn(meta, bytes, by, o),
+      });
+    });
+  }
+
   /** 문서 지우기(폴더째) */
   remove(id) {
     return this._tx(id, async () => { await this._load(id); await fs.rm(this._docDir(id), { recursive: true, force: true }); });
@@ -347,7 +558,7 @@ export class OfficeStore {
       const kind = OFFICE_KINDS[meta.kind];
       if (!kind.apply) throw new OfficeError('READ_ONLY', `${meta.kind} 문서는 읽기만 됩니다(GenOffice 헤드리스에 PDF 편집 도구가 없음)`);
       if (tool !== kind.apply) throw new OfficeError('TOOL', `${meta.kind} 문서의 편집 도구는 ${kind.apply} 입니다(받음: ${tool})`);
-      const sheetPack = !Array.isArray(ops) && ops && typeof ops === 'object' && ((Array.isArray(ops.cells) && ops.cells.length) || (Array.isArray(ops.ops) && ops.ops.length));
+      const sheetPack = meta.kind === 'xlsx' && !Array.isArray(ops) && hasOps(ops);
       if (!sheetPack && (!Array.isArray(ops) || !ops.length)) throw new OfficeError('EMPTY', 'ops 가 비었습니다');
       const work = this._work(meta);
       // GenOffice 그대로 먼저 검사(원자적 — 하나라도 틀리면 아무것도 바뀌지 않음)
@@ -357,33 +568,38 @@ export class OfficeStore {
         pid, rid, by, at: nowIso(), tool, ops: clone(ops), reason: String(reason || ''), status: 'pending',
         baseVersion: meta.version, plan: dry.detail?.plan || null, log: [{ at: nowIso(), by, action: 'propose' }],
       };
-      let held = kind.mode === 'held';
-      if (kind.mode === 'tracked') {
+      const preview = this._preview(meta, pid);
+      await fs.mkdir(path.dirname(preview), { recursive: true });
+      let held = kind.mode === 'held' || ops.some((o) => FILE_OBJECT_OPS.has(o?.op))
+        || (ops.length > 1 && !ops.every((o) => TRACKED_BODY_OPS.has(o?.op)));
+      if (!held) {
         p.mode = 'tracked'; p.author = this.authorLabel(by, pid);
-        await this._mutate(meta, { kind: 'propose', pid, tool, ops: clone(ops), track: true, author: p.author, by }, async () => {
-          await this._apply(meta, work, ops, { track: true, author: p.author });
-        });
-        p.changes = (await this._revisions(meta)).filter((r) => r.author === p.author).map(({ type, text, blockIndex, kind: k }) => ({ type, kind: k, text, blockIndex }));
-        if (!p.changes.length) {
-          // 변경 추적으로 남지 않은 op(머리말·속성 등) — 문서를 되돌리고 붙잡은 제안으로
-          await fs.copyFile(this._snap(meta, meta.version - 1), work);
-          meta.steps.pop(); meta.version -= 1;
+        await this._apply(meta, work, ops, { out: preview, force: true, track: true, author: p.author });
+        p.changes = (await this._revisions(meta, preview)).filter((r) => r.author === p.author).map(({ type, text, blockIndex, kind: k }) => ({ type, kind: k, text, blockIndex }));
+        if (p.changes.length) {
+          await this._mutate(meta, { kind: 'propose', pid, tool, ops: clone(ops), track: true, author: p.author, by }, () => fs.rename(preview, work));
+        } else {
           held = true; delete p.author; delete p.changes;
         }
       }
       if (held) {
         p.mode = 'held';
-        const preview = this._preview(meta, pid);
-        await fs.mkdir(path.dirname(preview), { recursive: true });
         const out = await this._apply(meta, work, ops, { out: preview, force: true });
         p.preview = path.basename(preview);
         if (meta.kind === 'pptx') {
           const targets = pptxTargets(ops);
-          const before = await this._elementTexts(work); const after = await this._elementTexts(preview);
-          p.targets = targets.map((t) => ({ ...t, before: before.get(`${t.slide}/${t.el}`) ?? null }));
+          const before = await this._elementTexts(work, targets); const after = await this._elementTexts(preview);
+          p.targets = targets.map((t) => {
+            const key = `${t.slide}/${t.el}`;
+            return { ...t, before: before.texts.get(key) ?? null, ...(before.visuals.has(key) ? { visual: before.visuals.get(key) } : {}) };
+          });
           p.changes = [
-            ...targets.map((t) => ({ type: 'element', slide: t.slide, el: t.el, before: before.get(`${t.slide}/${t.el}`) ?? null, after: after.get(`${t.slide}/${t.el}`) ?? null })),
-            ...(out.detail?.records || []).filter((r) => r.created?.length || /^add|duplicate|delete/i.test(r.op)).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
+            ...targets.map((t) => ({ type: 'element', slide: t.slide, el: t.el, before: before.texts.get(`${t.slide}/${t.el}`) ?? null, after: after.texts.get(`${t.slide}/${t.el}`) ?? null })),
+            ...ops.filter((o) => o.op === 'replacePicture' || o.op === 'setChart').map((o) => ({
+              type: o.op, text: `${o.op === 'replacePicture' ? '그림 교체' : '차트 변경'} · ${o.target.slide}/${o.target.el}`,
+            })),
+            ...(out.detail?.records || []).filter((r) => r.op === TEMPLATE_OP).map((r) => ({ type: TEMPLATE_OP, attachment: r.attachment, text: `템플릿 적용 — 레이아웃 ${r.layouts.length}개(${r.layouts.join(', ')}), 슬라이드 ${r.slides.length}장 다시 이음` })),
+            ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
           ];
         } else if (meta.kind === 'xlsx') {
           // 칸마다 '시트!칸 = 값/식', 통합 문서 op 는 이름(카드에 보일 글)
@@ -401,7 +617,7 @@ export class OfficeStore {
           if (!p.changes.length) p.changes.push({ type: 'summary', text: (dry.detail?.plan || []).join(', ') || 'workbook change' });
         } else {
           // DOCX 인데 변경 추적으로 남지 않는 op — 사본만(빨간 줄 비교 `docs compare` 는 CLI 에만 있고 MCP 도구에는 없다)
-          p.changes = [{ type: 'summary', text: this._scrub(meta, out.summary) }];
+          p.changes = ops.map((o) => ({ type: o.op, text: o.op === 'replace_image' ? `그림 교체 · ${o.picture}` : o.op === 'edit_chart' ? `차트 변경 · 문단 ${o.blockIndex}` : o.op }));
         }
       }
       meta.proposals.push(p);
@@ -435,7 +651,7 @@ export class OfficeStore {
   }
 
   /** PPTX 요소 글 지도 'slide/el' → text (s_n 과 차례 둘 다 열쇠로) */
-  async _elementTexts(file) {
+  async _elementTexts(file, targets = []) {
     const env = await this._mcp('pptx').call('slides_read', { file, full: true });
     const map = new Map();
     for (const page of env.detail?.pages || []) {
@@ -444,7 +660,7 @@ export class OfficeStore {
         map.set(`${page.id}/${el.id}`, text); map.set(`${page.index}/${el.id}`, text);
       }
     }
-    return map;
+    return { texts: map, visuals: targets.length ? await pptxVisualFingerprints(file, env.detail?.pages || [], targets) : new Map() };
   }
 
   _prop(meta, pid) {
@@ -453,12 +669,29 @@ export class OfficeStore {
     return p;
   }
 
-  apply(id, pid, by = '사용자') {
+  async _reapply(meta, p, by) {
+    const undo = meta.steps.findLast((s) => s.kind === 'undo' && s.pid === p.pid);
+    const work = this._work(meta);
+    const beforeUndo = undo && this._snap(meta, undo.v - 1);
+    if (!beforeUndo || !existsSync(beforeUndo)) throw new OfficeError('STALE', '다시 반영할 문서 사본이 없습니다. 현재 문서에서 새 제안을 요청해 주세요.', 409);
+    if (meta.version !== undo.v) {
+      const afterUndo = this._snap(meta, undo.v);
+      if (!existsSync(afterUndo) || await fileDigest(afterUndo) !== await fileDigest(work)) {
+        throw new OfficeError('STALE', '되돌린 뒤 문서 내용이 바뀌었습니다. 현재 문서에서 새 제안을 요청해 주세요.', 409);
+      }
+    }
+    // 그림·차트·슬라이드 ID와 되돌리기 전에 있던 다른 사람의 편집을 그대로 복원한다.
+    await this._mutate(meta, { kind: 'apply', pid: p.pid, tool: p.tool, restoresUndo: undo.v, by }, () => fs.copyFile(beforeUndo, work));
+  }
+
+  apply(id, pid, by = '사용자', expected) {
     return this._tx(id, async () => {
       const meta = await this._load(id); const p = this._prop(meta, pid);
-      if (p.status !== 'pending') throw new OfficeError('STATE', `대기 중인 제안만 반영합니다(지금: ${p.status})`, 409);
+      checkDecision(p, 'apply', expected);
       const work = this._work(meta);
-      if (p.mode === 'tracked') {
+      if (p.status === 'undone') {
+        await this._reapply(meta, p, by);
+      } else if (p.mode === 'tracked') {
         const mine = (await this._revisions(meta)).filter((r) => r.author === p.author);
         if (!mine.length) throw new OfficeError('GONE', `제안 #${p.pid} 의 변경 추적이 문서에 없습니다(편집기에서 이미 처리됨)`, 409);
         const ops = [{ op: 'accept_changes', author: p.author }];
@@ -466,8 +699,15 @@ export class OfficeStore {
       } else {
         if (meta.version !== p.baseVersion && meta.kind === 'pptx') {
           // 같은 요소가 그새 바뀌었으면 STALE — 고정 ID 라 대상이 밀리지는 않는다
-          const now = await this._elementTexts(work);
-          const moved = (p.targets || []).filter((t) => (now.get(`${t.slide}/${t.el}`) ?? null) !== t.before);
+          const targets = p.targets || [];
+          const now = await this._elementTexts(work, targets);
+          // 이전 버전의 대기 제안은 반영 전 스냅샷에서 같은 개체의 지문을 읽는다.
+          const legacy = targets.filter((t) => t.visual == null && (now.visuals.has(`${t.slide}/${t.el}`) || t.before == null));
+          const prior = legacy.length ? await this._elementTexts(this._snap(meta, p.baseVersion), legacy) : null;
+          const moved = targets.filter((t) => {
+            const key = `${t.slide}/${t.el}`;
+            return (now.texts.get(key) ?? null) !== t.before || now.visuals.get(key) !== (t.visual ?? prior?.visuals.get(key));
+          });
           if (moved.length) throw new OfficeError('STALE', `제안 #${p.pid} 을 만든 뒤 같은 요소가 바뀌었습니다: ${moved.map((t) => `${t.slide}/${t.el}`).join(', ')}`, 409, { moved });
         }
         if (meta.version !== p.baseVersion && meta.kind === 'xlsx') {
@@ -479,29 +719,32 @@ export class OfficeStore {
         if (meta.version !== p.baseVersion && meta.kind === 'docx') {
           throw new OfficeError('STALE', `제안 #${p.pid} 을 만든 뒤 문서가 바뀌었습니다(위치 기준 op) — AI 에게 다시 맡기세요`, 409);
         }
-        await this._apply(meta, work, p.ops, { dry_run: true });
-        await this._mutate(meta, { kind: 'apply', pid: p.pid, tool: p.tool, ops: clone(p.ops), by }, () => this._apply(meta, work, p.ops));
+        const preview = this._preview(meta, p.pid);
+        const ready = meta.version === p.baseVersion && p.preview && existsSync(preview);
+        if (!ready) await this._apply(meta, work, p.ops, { dry_run: true });
+        await this._mutate(meta, { kind: 'apply', pid: p.pid, tool: p.tool, ops: clone(p.ops), by },
+          () => ready ? fs.copyFile(preview, work) : this._apply(meta, work, p.ops));
       }
       p.status = 'applied'; p.appliedVersion = meta.version; p.appliedAt = nowIso();
-      p.log.push({ at: nowIso(), by, action: 'apply' });
+      (p.log ||= []).push({ at: nowIso(), by, action: 'apply' });
       await this._dropPreview(meta, p);
       await this._save(meta);
       return clone(p);
     });
   }
 
-  reject(id, pid, by = '사용자') {
+  reject(id, pid, by = '사용자', expected) {
     return this._tx(id, async () => {
       const meta = await this._load(id); const p = this._prop(meta, pid);
-      if (p.status !== 'pending') throw new OfficeError('STATE', `대기 중인 제안만 거절합니다(지금: ${p.status})`, 409);
-      if (p.mode === 'tracked') {
+      checkDecision(p, 'reject', expected);
+      if (p.status === 'pending' && p.mode === 'tracked') {
         const mine = (await this._revisions(meta)).filter((r) => r.author === p.author);
         if (mine.length) {
           const ops = [{ op: 'reject_changes', author: p.author }];
           await this._mutate(meta, { kind: 'reject', pid: p.pid, tool: p.tool, ops, by }, () => this._apply(meta, this._work(meta), ops));
         }
       }
-      p.status = 'rejected'; p.log.push({ at: nowIso(), by, action: 'reject' });
+      p.status = 'rejected'; (p.log ||= []).push({ at: nowIso(), by, action: 'reject' });
       await this._dropPreview(meta, p);
       await this._save(meta);
       return clone(p);
@@ -513,18 +756,14 @@ export class OfficeStore {
     delete p.preview;
   }
 
-  undo(id, pid, by = '사용자') {
+  undo(id, pid, by = '사용자', expected) {
     return this._tx(id, async () => {
       const meta = await this._load(id); const p = this._prop(meta, pid);
-      if (p.status !== 'applied') throw new OfficeError('STATE', `반영된 제안만 되돌립니다(지금: ${p.status})`, 409);
-      const at = meta.steps.findIndex((s) => s.kind === 'apply' && s.pid === p.pid);
+      checkDecision(p, 'undo', expected);
+      const at = meta.steps.findLastIndex((s) => s.kind === 'apply' && s.pid === p.pid);
       if (at < 0) throw new OfficeError('STATE', `제안 #${p.pid} 의 반영 기록이 없습니다`, 409);
-      // 반영 뒤에 들어왔다가 거절된 변경 추적 제안(propose + reject 가 둘 다 뒤에 있음)은 문서에 남긴 것이 없다 — 다시 적용하지 않는다
-      const after = meta.steps.slice(at + 1);
-      const proposedAfter = new Set(after.filter((s) => s.kind === 'propose').map((s) => s.pid));
-      const cancelled = new Set(meta.proposals.filter((x) => x.status === 'rejected' && x.mode === 'tracked' && proposedAfter.has(x.pid)).map((x) => x.pid));
-      const later = after.filter((s) => !(cancelled.has(s.pid) && (s.kind === 'propose' || s.kind === 'reject')));
-      const barrier = later.find((s) => s.kind === 'save' || s.kind === 'undo' || s.kind === 'create');
+      const later = stepsAfterApply(meta, at);
+      const barrier = later.find((s) => s.kind === 'save' || s.kind === 'undo' || s.kind === 'create' || s.restoresUndo);
       if (barrier) throw new OfficeError('STALE', `반영 뒤 ${barrier.kind === 'save' ? '편집기에서 파일을 저장해' : '다른 되돌리기가 있어'} 되돌릴 수 없습니다`, 409);
       if (meta.kind === 'docx') {
         const pos = later.find(docxPositional);
@@ -549,7 +788,7 @@ export class OfficeStore {
       await fs.mkdir(path.dirname(tmp), { recursive: true });
       await fs.copyFile(path.join(this._docDir(meta.id), 'snap', meta.steps[at].snap), tmp);
       try {
-        if (p.mode === 'tracked') await this._apply(meta, tmp, [{ op: 'reject_changes', author: p.author }]);
+        if (p.mode === 'tracked' && !meta.steps[at].restoresUndo) await this._apply(meta, tmp, [{ op: 'reject_changes', author: p.author }]);
         for (const s of later) {
           if (!hasOps(s.ops)) continue;
           await this._apply(meta, tmp, s.ops, s.track ? { track: true, author: s.author } : {});
@@ -560,7 +799,7 @@ export class OfficeStore {
       }
       await this._mutate(meta, { kind: 'undo', pid: p.pid, by }, () => fs.copyFile(tmp, work));
       await fs.rm(tmp, { force: true });
-      p.status = 'undone'; p.log.push({ at: nowIso(), by, action: 'undo' });
+      p.status = 'undone'; (p.log ||= []).push({ at: nowIso(), by, action: 'undo' });
       await this._save(meta);
       return clone(p);
     });
@@ -570,13 +809,18 @@ export class OfficeStore {
    * 메모 op 만 든 묶음을 바로 적용(제안이 아님 — HWPX 의 AI 메모처럼). DOCX add_comment·reply_comment·resolve_comment, PPTX addComment.
    * 그 밖의 op 가 섞여 있으면 거절(호출하는 쪽이 commentOnly 로 먼저 가린다)
    */
-  applyComments(id, { tool, ops, by = 'AI' }) {
+  applyComments(id, { tool, ops, by = 'AI', rid = null }) {
     return this._tx(id, async () => {
       const meta = await this._load(id);
       if (tool !== OFFICE_KINDS[meta.kind].apply || !commentOnly(meta.kind, ops)) throw new OfficeError('NOT_COMMENTS', '메모 op 만 바로 적용합니다');
       await this._apply(meta, this._work(meta), ops, { dry_run: true });
       await this._mutate(meta, { kind: 'memo', tool, ops: clone(ops), by }, () => this._apply(meta, this._work(meta), ops));
-      for (const o of ops) meta.memos.push({ mid: meta.memos.length + 1, at: nowIso(), by, where: o.blockIndex != null ? { blockIndex: o.blockIndex } : o.target || {}, comment: String(o.comment || o.text || '') });
+      const request = (meta.requests || []).find((r) => r.rid === rid);
+      for (const o of ops) {
+        const memo = { mid: meta.memos.length + 1, at: nowIso(), by, where: o.blockIndex != null ? { blockIndex: o.blockIndex } : o.target || {}, comment: String(o.comment || o.text || '') };
+        meta.memos.push(memo);
+        if (request) (request.comments ||= []).push({ mid: memo.mid, at: memo.at, by });
+      }
       await this._save(meta);
       return { version: meta.version, memos: ops.length };
     });
@@ -614,20 +858,34 @@ export class OfficeStore {
   replaceFile(id, bytes, by = '사용자', { baseVersion } = {}) {
     return this._tx(id, async () => {
       const meta = await this._load(id);
-      if (baseVersion != null && Number(baseVersion) !== meta.version) {
-        throw new OfficeError('CONFLICT', `다른 곳에서 문서가 바뀌어(판 ${baseVersion} → ${meta.version}) 저장하지 않았습니다 — 편집기의 고침은 그대로 있습니다`, 409, { version: meta.version, baseVersion: Number(baseVersion) });
-      }
-      await this._mutate(meta, { kind: 'save', by }, () => fs.writeFile(this._work(meta), bytes));
-      if (meta.kind === 'docx') {
-        const authors = new Set((await this._revisions(meta)).map((r) => r.author));
-        for (const p of meta.proposals) {
-          if (p.status === 'pending' && p.mode === 'tracked' && !authors.has(p.author)) {
-            p.status = 'settled'; p.log.push({ at: nowIso(), by, action: 'settled', detail: '편집기에서 변경 추적을 처리함' });
-          }
-        }
-      }
+      await this._replaceIn(meta, bytes, by, { baseVersion });
       await this._save(meta);
       return this._public(meta);
     });
+  }
+
+  /**
+   * (차례 안) 파일 통째 바꿈 — 저장은 부르는 쪽이. check(2026-12-02 — PC 파일을 밖에서 고친 것을 들일 때): GenOffice 로 열어 보고 못 열면
+   * 던진다(작업 파일은 그 전으로 — _mutate). 쓰다 만 파일(Word 가 저장하는 중)을 문서로 들이지 않게
+   */
+  async _replaceIn(meta, bytes, by, { baseVersion, check = false } = {}) {
+    if (baseVersion != null && Number(baseVersion) !== meta.version) {
+      throw new OfficeError('CONFLICT', `다른 곳에서 문서가 바뀌어(판 ${baseVersion} → ${meta.version}) 저장하지 않았습니다 — 편집기의 고침은 그대로 있습니다`, 409, { version: meta.version, baseVersion: Number(baseVersion) });
+    }
+    await this._mutate(meta, { kind: 'save', by }, async () => {
+      await fs.writeFile(this._work(meta), bytes);
+      if (check) {
+        const info = await this._mcp(meta.kind).call('info', { file: this._work(meta) });
+        meta.summary = info.summary;
+      }
+    });
+    if (meta.kind === 'docx') {
+      const authors = new Set((await this._revisions(meta)).map((r) => r.author));
+      for (const p of meta.proposals) {
+        if (p.status === 'pending' && p.mode === 'tracked' && !authors.has(p.author)) {
+          p.status = 'settled'; p.log.push({ at: nowIso(), by, action: 'settled', detail: '편집기에서 변경 추적을 처리함' });
+        }
+      }
+    }
   }
 }

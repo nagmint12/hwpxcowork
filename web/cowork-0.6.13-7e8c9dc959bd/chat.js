@@ -79,6 +79,9 @@ const ChatTurn = {
         <span class="spacer"></span><span class="muted ct-at">{{ fmtShort(u.at) }}</span></div>
       <div v-if="u.hidden" class="ct-text muted" title="다른 사람이 맡긴 AI 작업의 지시는 그 사람만 봅니다(AI 작업 탭과 같음)">(지시 비공개)</div>
       <div v-else class="ct-text pre">{{ u.text || (u.kindLabel ? '[' + u.kindLabel + ']' : '') }}</div>
+      <div v-if="officeResults && !u.hidden && r?.attachments?.length" class="cmp-chips">
+        <span v-for="aid in r.attachments" :key="aid" class="chip att">{{ d.attachment(aid)?.name || '지워진 첨부' }}</span>
+      </div>
       <div class="ct-acts"><button v-if="!u.hidden" class="mini" title="복사" @click="copy(u.text || '')">복사</button>
         <button v-if="canAct && u.mine !== false && !u.superseded && !u.hidden" class="mini ct-edit" :title="thread?.main ? '이 글을 고쳐 다시 보냅니다(이 차례만 거둡니다)' : '이 글을 고쳐 다시 보냅니다(이 차례부터 뒤는 거둡니다)'" @click="$emit('edit', u)">고치기</button></div>
     </div>
@@ -96,10 +99,11 @@ const ChatTurn = {
         <div v-if="r.status === 'failed'" class="ct-fail">실패: {{ r.error || '알 수 없음' }}</div>
         <div v-if="r.status === 'cancelled'" class="ct-fail muted">멈춤</div>
         <RequestActivity :rid="r.rid" place="talk"/>
-        <RequestActions v-if="hasResults" :rid="r.rid" place="chat"/>
+        <RequestActions v-if="hasResults && !officeResults" :rid="r.rid" place="chat"/>
         <details v-if="hasResults" class="ct-results" :open="openResults" @toggle="openResults = $event.target.open">
           <summary>결과 {{ resultText }}</summary>
-          <ResultView v-if="openResults" :rid="r.rid" compact bare/>
+          <component v-if="openResults && officeResults" :is="officeResults" :rid="r.rid"/>
+          <ResultView v-else-if="openResults" :rid="r.rid" compact bare/>
         </details>
       </template>
       <div class="ct-acts" v-if="r">
@@ -112,6 +116,7 @@ const ChatTurn = {
   </div>`,
   setup(props) {
     const d = inject('doc');
+    const officeResults = inject('officeResults', null);
     const r = computed(() => {
       const u = props.u;
       if (u.rid != null) return d.request(u.rid) || u.request || null;
@@ -119,15 +124,17 @@ const ChatTurn = {
     });
     const reply = computed(() => replyOf(r.value) || props.u.request?.reply || '');
     const badge = computed(() => requestBadge(d, r.value));
-    const badgeShow = computed(() => r.value && r.value.status !== 'done');
+    const badgeShow = computed(() => r.value && (r.value.status !== 'done' || (officeResults && badge.value.phase === 'act')));
     const phaseCls = computed(() => (r.value ? `st-${r.value.status}` : 'st-sending'));
     const waitText = computed(() => (r.value?.delivery ? `${r.value.delivery.agent || '연결된 AI'}에 전달됨` : '대기열에 있습니다'));
     const counts = computed(() => {
-      const x = r.value; if (!x) return { p: 0, m: 0 };
-      return { p: (d.proposalsOf ? d.proposalsOf(x.rid) : []).filter((p) => !['superseded', 'undone'].includes(p.status)).length, m: (x.comments || []).length };
+      const x = r.value; if (!x) return { p: 0, m: 0, f: 0 };
+      const ps = d.proposalsOf ? d.proposalsOf(x.rid) : [];
+      return { p: officeResults ? ps.length : ps.filter((p) => !['superseded', 'undone'].includes(p.status)).length,
+        m: (x.comments || []).length, f: officeResults ? (x.resultAttachments || []).length : 0 };
     });
-    const hasResults = computed(() => counts.value.p + counts.value.m > 0);
-    const resultText = computed(() => [counts.value.p ? `제안 ${counts.value.p}건` : '', counts.value.m ? `메모 ${counts.value.m}건` : ''].filter(Boolean).join(' · '));
+    const hasResults = computed(() => counts.value.p + counts.value.m + counts.value.f > 0);
+    const resultText = computed(() => [counts.value.p ? `제안 ${counts.value.p}건` : '', counts.value.m ? `메모 ${counts.value.m}건` : '', counts.value.f ? `파일 ${counts.value.f}개` : ''].filter(Boolean).join(' · '));
     const openResults = ref(false);
     const modeLabel = computed(() => MODE_LABEL[props.u.mode] || '편집');
     // 이 차례를 고치고·다시·멈출 수 있는가: 읽기만 하는 대화가 아니고 내가 보낸 차례(관리자는 멈추기·다시도)
@@ -140,7 +147,7 @@ const ChatTurn = {
       const t = r.value?.target;
       if (t && t.scope !== 'document' && t.ref) focusIn(d, { ref: t.ref, start: t.start, end: t.end });
     }
-    return { d, r, reply, badge, badgeShow, phaseCls, waitText, hasResults, resultText, openResults, modeLabel, modeTip, scopeLabel, copy, goTarget, fmtShort, canAct, originTip };
+    return { d, r, reply, badge, badgeShow, phaseCls, waitText, hasResults, resultText, openResults, officeResults, modeLabel, modeTip, scopeLabel, copy, goTarget, fmtShort, canAct, originTip };
   },
 };
 
@@ -444,7 +451,7 @@ export const ChatTab = {
       <div class="chat-bar">
         <div class="seg chat-modes" role="radiogroup" aria-label="모드"><button v-for="x in MODES" :key="x.id" role="radio" :aria-checked="draft.mode === x.id" :class="{ on: draft.mode === x.id }" :title="x.tip" :data-mode="x.id" @click="draft.mode = x.id">{{ x.label }}</button></div>
         <button class="small chat-skill-btn" title="skill 고르기 (/)" @click="openSlash">skill</button>
-        <label class="small chat-attach" title="파일 첨부(엑셀·PDF·그림·.skill …)">첨부<input type="file" multiple hidden @change="attachFiles"/></label>
+        <label v-if="!d.s.info?.office || d.s.attachOn" class="small chat-attach" title="파일 첨부(엑셀·PDF·그림·.skill …)">{{ uploading ? '첨부 올리는 중…' : '첨부' }}<input type="file" multiple hidden @change="attachFiles"/></label>
         <select v-if="(d.s.attachments || []).length" class="chat-att-pick" aria-label="첨부함에서" @change="addAtt($event)"><option value="">첨부함…</option><option v-for="a in d.s.attachments" :key="a.aid" :value="a.aid">{{ clip(a.name, 24) }}</option></select>
         <span class="spacer"></span>
         <span class="muted chat-route" :title="'보낼 곳 — 대화 설정에서 바꿉니다'">{{ routeLabel }}</span>
@@ -466,7 +473,7 @@ export const ChatTab = {
     const thread = ref(null);
     const histOpen = ref(false); const menuOpen = ref(false); const skillsOpen = ref(false); const settingsOpen = ref(false); const settingsTab = ref('');
     const q = ref(''); const showArchived = ref(false); const showOld = ref(false);
-    const sending = ref(false); const composing = ref(false);
+    const sending = ref(false); const composing = ref(false); const uploading = ref(0);
     const renaming = ref(false); const renameText = ref(''); const renameEl = ref(null);
     const bodyEl = ref(null); const inputEl = ref(null);
     // 쓰던 글은 탭을 옮겨도 남는다(문서마다 — 새로 고치면 사라짐)
@@ -559,8 +566,12 @@ export const ChatTab = {
     async function attachFiles(ev) {
       const files = [...(ev.target.files || [])]; ev.target.value = '';
       if (!files.length) return;
-      const out = await d.uploadFiles(files);
-      for (const a of out || []) if (a?.aid && !draft.attachments.includes(a.aid)) draft.attachments.push(a.aid);
+      uploading.value++;
+      try {
+        const out = await d.uploadFiles(files);
+        for (const a of out || []) if (a?.aid && !draft.attachments.includes(a.aid)) draft.attachments.push(a.aid);
+      } catch (e) { toastError(e, '파일을 올리지 못했습니다. '); }
+      finally { uploading.value--; }
     }
     function pickMenu(it) {
       if (it.skill) return useSkill(it.skill);
@@ -588,7 +599,7 @@ export const ChatTab = {
 
     // ── 보내기 ──
     // '/명령'만 친 상태(메뉴 고르는 중)는 보내지 않는다. '/명령 글' 은 보낼 때 skill 로 풀린다(slashSplit)
-    const canSend = computed(() => !sending.value && !!draft.text.trim() && !problem.value && !/^\/\S*$/.test(draft.text.trim()) && (!thread.value || thread.value.mine));
+    const canSend = computed(() => !sending.value && !uploading.value && !!draft.text.trim() && !problem.value && !/^\/\S*$/.test(draft.text.trim()) && (!thread.value || thread.value.mine));
     // 앞 대화를 이 글과 함께 보내는가: 이번에 고른 것 → 대화 설정 → 내 기본(기본 = 보내지 않음, AI 가 필요하면 읽음 — 2026-11-30)
     const historyDefault = computed(() => (thread.value?.settings?.historyMode ?? cfg.value?.me?.historyMode ?? 'read') === 'send');
     const sendHistory = computed(() => (draft.history == null ? historyDefault.value : draft.history));
@@ -605,6 +616,7 @@ export const ChatTab = {
       Object.assign(draft, { text: '', skills: [], attachments: [], replace: null, history: null });
       sending.value = true;
       try {
+        await d.beforeRequest?.();
         const out = await api(`${chatBase}/send`, { method: 'POST', body });
         thread.value = out.thread; lsSet(lsKey(d.id), out.thread.id);
         if (out.queued && out.hint && out.route === 'queue') toast(out.hint, { ms: 6000 });
@@ -662,7 +674,7 @@ export const ChatTab = {
 
     return {
       d, chatBase, cfg, skills, threads, archivedCount, docPrompt, thread, histOpen, menuOpen, skillsOpen, settingsOpen, settingsTab, q, showArchived, showOld,
-      sending, composing, renaming, renameText, renameEl, bodyEl, inputEl, draft, menu, menuItems,
+      sending, composing, uploading, renaming, renameText, renameEl, bodyEl, inputEl, draft, menu, menuItems,
       liveTurns, hiddenOld, shownTurns, selTarget, target, targetLabel, targetTip, problem, draftSkills, pinnedSkills, draftAttachments, starters,
       canSend, routeLabel, sendTip, placeholder, layerNote, sendHistory,
       loadSkills, loadList, open, newThread, useSkill, dropSkill, dropAtt, addAtt, attachFiles, pickMenu, onInput, openSlash, onKey, send, startEdit, cancelEdit,

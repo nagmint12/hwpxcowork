@@ -36,14 +36,14 @@ export function parseSetupArgs(argv) {
     else throw new Error(`지원하지 않는 옵션: ${key}`);
   }
   if (!['personal', 'shared'].includes(options.mode)) throw new Error('--mode personal|shared 를 선택하세요.');
-  if (options.ai !== null && !['codex', 'claude-code', 'none'].includes(options.ai)) throw new Error('--ai codex|claude-code|none 을 선택하세요.');
+  if (options.ai !== null && !['codex', 'claude-code', 'gemini-cli', 'antigravity', 'none'].includes(options.ai)) throw new Error('--ai codex|claude-code|gemini-cli|antigravity|none 을 선택하세요.');
   if (options.port !== null && (!Number.isInteger(options.port) || options.port < 1024 || options.port > 65435 || options.port === 8787)) throw new Error('--port 는 1024~65435 중 8787 외의 번호를 쓰세요.');
   return options;
 }
 export function isolatedEnvironment(env, directory) {
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !/^HWPX_COWORK_/i.test(key)));
   // 실행 파일 선택만 보존한다. 기존 서버의 주소·설정·토큰·AI API 옵션은 물려주지 않는다.
-  for (const key of ['HWPX_COWORK_CODEX_COMMAND', 'HWPX_COWORK_CLAUDE_COMMAND']) if (env[key]) clean[key] = env[key];
+  for (const key of ['HWPX_COWORK_CODEX_COMMAND', 'HWPX_COWORK_CLAUDE_COMMAND', 'HWPX_COWORK_GEMINI_COMMAND', 'HWPX_COWORK_ANTIGRAVITY_COMMAND']) if (env[key]) clean[key] = env[key];
   return { ...clean, HWPX_COWORK_USERDATA: directory, HWPX_COWORK_CONFIG: path.join(directory, 'config.json'), HWPX_COWORK_AI: 'off' };
 }
 const alive = pid => { try { if (!Number.isInteger(pid) || pid < 1) return false; process.kill(pid, 0); return true; } catch { return false; } };
@@ -109,32 +109,64 @@ function portablePath() {
 }
 async function authCheck(ai, env, signal) {
   if (ai === 'none') return { ready: false, code: 'AI_NONE', reason: 'AI 없이 문서 편집을 사용합니다.' };
+  const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000);
   if (ai === 'codex') {
     const { checkCodex } = await import('../server/codex-ai.js');
-    return checkCodex({ env, command: env.HWPX_COWORK_CODEX_COMMAND || 'codex', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000) });
+    return checkCodex({ env, command: env.HWPX_COWORK_CODEX_COMMAND || 'codex', signal: combined });
+  }
+  if (ai === 'gemini-cli' || ai === 'antigravity') {
+    const { GoogleCliProposer } = await import('../server/google-cli-ai.js');
+    const command = ai === 'gemini-cli' ? (env.HWPX_COWORK_GEMINI_COMMAND || 'gemini') : (env.HWPX_COWORK_ANTIGRAVITY_COMMAND || 'agy');
+    return new GoogleCliProposer({ provider: ai, command }, { env }).check({ signal: combined });
   }
   const { checkClaudeCode } = await import('../server/claude-cli-ai.js');
-  return checkClaudeCode({ env, command: env.HWPX_COWORK_CLAUDE_COMMAND || 'claude', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000) });
+  return checkClaudeCode({ env, command: env.HWPX_COWORK_CLAUDE_COMMAND || 'claude', signal: combined });
 }
 async function installCli(ai, env) {
+  if (ai === 'antigravity') {
+    console.log('Antigravity CLI(agy) 공식 설치기를 실행합니다.');
+    await new Promise((resolve, reject) => {
+      const isWin = process.platform === 'win32';
+      const file = isWin ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
+      const args = isWin ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://antigravity.google/cli/install.ps1 | iex'] : ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'];
+      const child = spawn(file, args, { cwd: ROOT, env, stdio: 'inherit', windowsHide: true });
+      child.once('error', reject); child.once('exit', code => code === 0 ? resolve() : reject(new Error('Antigravity CLI 설치에 실패했습니다.')));
+    });
+    return;
+  }
   const prefix = path.join(ROOT, '.hwpx-tools');
-  const packageName = ai === 'codex' ? '@openai/codex' : '@anthropic-ai/claude-code';
+  const packageName = ai === 'codex' ? '@openai/codex' : ai === 'gemini-cli' ? '@google/gemini-cli' : '@anthropic-ai/claude-code';
   console.log(`공식 CLI를 이 설치 폴더에만 설치합니다: ${packageName}`);
   await npmRun(['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', packageName], env);
 }
 function localCliEnvironment(env) {
   const clean = { ...env }; const prefix = path.join(ROOT, '.hwpx-tools');
   const pathKey = Object.keys(clean).find(key => key.toLowerCase() === 'path') || 'PATH';
-  clean[pathKey] = [process.platform === 'win32' ? prefix : path.join(prefix, 'bin'), path.dirname(process.execPath), clean[pathKey] || ''].join(path.delimiter);
+  const home = clean.USERPROFILE || clean.HOME || '';
+  const extra = [
+    ...(home ? [path.join(home, '.gemini', 'bin'), path.join(home, '.local', 'bin')] : []),
+    ...(clean.LOCALAPPDATA ? [path.join(clean.LOCALAPPDATA, 'agy', 'bin')] : []),
+  ];
+  clean[pathKey] = [process.platform === 'win32' ? prefix : path.join(prefix, 'bin'), path.dirname(process.execPath), ...extra, clean[pathKey] || ''].join(path.delimiter);
   return clean;
 }
 function loginHint(ai, auth) {
   if (ai === 'none' || auth.ready) return;
   console.log(`AI 준비 필요: ${auth.reason}`);
-  if (!auth.installed) console.log(ai === 'codex' ? 'Codex CLI 설치: https://developers.openai.com/codex/cli/' : 'Claude Code 설치: https://code.claude.com/docs/en/setup');
-  const local = path.join(ROOT, '.hwpx-tools', ...(process.platform === 'win32' ? [] : ['bin']), ai === 'codex' ? (process.platform === 'win32' ? 'codex.cmd' : 'codex') : (process.platform === 'win32' ? 'claude.cmd' : 'claude'));
-  const command = fs.existsSync(local) ? `"${local}"` : ai === 'codex' ? 'codex' : 'claude';
-  console.log(`본인 구독 계정으로 직접 로그인한 뒤 같은 설치 명령을 다시 실행하세요: ${process.platform === 'win32' && fs.existsSync(local) ? '& ' : ''}${command} ${ai === 'codex' ? 'login' : 'auth login'}`);
+  if (!auth.installed) {
+    const urls = {
+      codex: 'Codex CLI 설치: https://developers.openai.com/codex/cli/',
+      'claude-code': 'Claude Code 설치: https://code.claude.com/docs/en/setup',
+      'gemini-cli': 'Gemini CLI 설치: https://github.com/google-gemini/gemini-cli',
+      antigravity: 'Antigravity CLI 설치: https://antigravity.google/docs/cli',
+    };
+    console.log(urls[ai] || '');
+  }
+  const binName = { codex: 'codex', 'claude-code': 'claude', 'gemini-cli': 'gemini', antigravity: 'agy' }[ai] || ai;
+  const loginArgs = { codex: ' login', 'claude-code': ' auth login', 'gemini-cli': '', antigravity: '' }[ai] ?? '';
+  const local = path.join(ROOT, '.hwpx-tools', ...(process.platform === 'win32' ? [] : ['bin']), process.platform === 'win32' && ai !== 'antigravity' ? `${binName}.cmd` : binName);
+  const command = fs.existsSync(local) ? `"${local}"` : binName;
+  console.log(`본인 구독 계정으로 직접 로그인한 뒤 같은 설치 명령을 다시 실행하세요: ${process.platform === 'win32' && fs.existsSync(local) ? '& ' : ''}${command}${loginArgs}`);
   console.log('VS Code 확장 로그인과 별도로 CLI 로그인이 필요할 수 있습니다. 사용자 로그인·동의와 계정 사용 한도는 자동으로 대신할 수 없습니다. API 키로 전환하지 않습니다.');
 }
 async function prepare(options) {
@@ -163,7 +195,7 @@ async function prepare(options) {
   if (config.host !== '127.0.0.1' || Number(config.port) === 8787) throw new Error('이 설치 도우미는 127.0.0.1 및 8787 외의 포트만 사용합니다.');
   const user = config.users?.find(item => item.role === 'admin');
   if (!user?.token) throw new Error('설치 설정의 관리자 계정이 없습니다.');
-  const savedAi = /--provider (codex|claude-code)\b/.exec(config.personal?.ai || '')?.[1] || 'none';
+  const savedAi = /--provider (codex|claude-code|gemini-cli|antigravity)\b/.exec(config.personal?.ai || '')?.[1] || 'none';
   return { directory, file, config, user, ai: options.ai ?? savedAi, env: localCliEnvironment(isolatedEnvironment(process.env, directory)), stateFile: path.join(directory, 'setup-runtime.json') };
 }
 // --log <파일>: 실행 도우미가 자기 출력(서버·실행기 출력 포함)을 그 파일에 덧붙인다 — Windows 에서 상속 없이 띄워 표준 출력이 없을 때(startServe)
@@ -275,7 +307,7 @@ async function runtime(options, state) {
       const control = path.join(state.directory, 'setup-connect.json');
       if (connecting || worker || !fs.existsSync(control)) return;
       const desired = read(control); fs.unlinkSync(control);
-      if (!['codex', 'claude-code', 'none'].includes(desired.ai)) return;
+      if (!['codex', 'claude-code', 'gemini-cli', 'antigravity', 'none'].includes(desired.ai)) return;
       state.ai = desired.ai;
       state.config.personal.ai = state.ai === 'none' ? '' : `--provider ${state.ai}`;
       write(state.file, state.config);
@@ -286,7 +318,7 @@ async function runtime(options, state) {
 }
 export async function main(argv = process.argv.slice(2)) {
   const options = parseSetupArgs(argv);
-  if (options.help) { console.log('node scripts/setup-personal.mjs --mode personal|shared --ai codex|claude-code|none [--install-cli] [--start|--stop|--status] [--no-window] [--user-dir <별도폴더>] [--port <번호>]'); return; }
+  if (options.help) { console.log('node scripts/setup-personal.mjs --mode personal|shared --ai codex|claude-code|gemini-cli|antigravity|none [--install-cli] [--start|--stop|--status] [--no-window] [--user-dir <별도폴더>] [--port <번호>]'); return; }
   await dependencies();
   if (!fs.existsSync(path.join(ROOT, 'vendor', 'rhwp', 'pkg', 'rhwp_bg.wasm')) || !fs.existsSync(path.join(ROOT, 'studio', 'dist', 'index.html'))) throw new Error('미리 빌드한 엔진·편집기가 없습니다. 배포 사본 전체를 받으세요(일반 설치에는 Rust 빌드가 필요하지 않습니다).');
   const state = await prepare(options);

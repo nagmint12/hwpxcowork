@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { GoogleCliProposer, parseGoogleCliResult, resolveGoogleCli } from '../server/google-cli-ai.js';
+import { GoogleCliProposer, GOOGLE_CLI_EFFORTS, listAntigravityModels, parseGoogleCliResult, parseGoogleCliStream, resolveGoogleCli } from '../server/google-cli-ai.js';
+import { createApiWorker } from '../server/worker.js';
 import { parseWorkerArgs, createWorkerAi, workerAgentName } from '../scripts/ai-worker.mjs';
+import { main as setupAgent } from '../scripts/setup-agent.mjs';
 
 const reply = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '검토 완료', instructionSummary: '검토' };
 const input = { kind: 'review', instruction: '표현 확인', target: { ref: 's0/p1' }, context: [{ ref: 's0/p1', text: '검토할 문장입니다.' }], attachments: [] };
@@ -110,4 +112,123 @@ test('CLI 실패·취소·시간 초과는 결과를 저장하지 않고 자식 
     } finally { await f.cleanup(); }
   }
   await assert.rejects(resolveGoogleCli('antigravity', path.join(os.tmpdir(), 'missing-agy-never.exe')), { code: 'GOOGLE_CLI_NOT_FOUND' });
+});
+
+test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록 · runMcp 격리 실행 + 개인 지침 · setup-agent 다중 클라이언트', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-google-mcp-'));
+  try {
+    // 1) --effort 및 --mcp 파싱 + officeCapable 동등성 (Codex·Claude Code·Gemini CLI·Antigravity·OpenAI/Claude/Gemini API v3)
+    const env = { HWPX_COWORK_TOKEN: 't', OPENAI_API_KEY: 'k', ANTHROPIC_API_KEY: 'k', GEMINI_API_KEY: 'k' };
+    for (const provider of ['gemini-cli', 'antigravity']) {
+      const opts = parseWorkerArgs(['--provider', provider, '--effort', 'xhigh', '--mcp', '3'], env);
+      assert.equal(opts.effort, 'xhigh'); assert.equal(opts.mcp, '3');
+      const ai = createWorkerAi(opts, env);
+      assert.equal(ai.mcpSurface, 'v3');
+      assert.equal(createApiWorker({ url: 'http://127.0.0.1:8787/mcp', token: 't', ai }).officeCapable, true, `${provider}: v3 officeCapable`);
+      assert.deepEqual(ai.runSettings, { model: null, effort: 'xhigh' });
+      ai.setRunSettings({ model: 'gemini-4-neon-xhigh', effort: 'high' });
+      assert.deepEqual(ai.runSettings, { model: 'gemini-4-neon-xhigh', effort: 'high' });
+      assert.throws(() => parseWorkerArgs(['--provider', provider, '--effort', 'bogus'], env), /--effort/);
+    }
+    for (const provider of ['openai', 'anthropic', 'gemini']) {
+      const opts = parseWorkerArgs(['--provider', provider, '--model', 'm', '--effort', 'high', '--max-tokens', '64000', '--mcp', '3'], env);
+      assert.equal(opts.effort, 'high'); assert.equal(opts.maxTokens, 64000);
+      const ai = createWorkerAi(opts, env);
+      assert.equal(ai.mcpSurface, 'v3');
+      assert.equal(createApiWorker({ url: 'http://127.0.0.1:8787/mcp', token: 't', ai }).officeCapable, true, `${provider} API: v3 officeCapable`);
+    }
+    assert.deepEqual(GOOGLE_CLI_EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
+
+    // 2) agy models 목록 조회 (과금 없음) + parseGoogleCliStream
+    const modelsScript = path.join(base, 'fake-agy-models.mjs');
+    await fs.writeFile(modelsScript, `console.log('gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n');`);
+    const models = await listAntigravityModels({ resolveCommand: async () => ({ file: process.execPath, args: [modelsScript] }) });
+    assert.deepEqual(models, [
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    ]);
+    const agyStream = parseGoogleCliStream(
+      JSON.stringify({ event: 'init', model: 'gemini-4-neon-xhigh' }) + '\n'
+      + JSON.stringify({ event: 'step_update', step: { type: 'tool_call', tool_name: 'edit' } }) + '\n'
+      + JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '완료', usage: { input_tokens: 120, output_tokens: 40, thinking_tokens: 30, cache_read_tokens: 50 } } }),
+      'antigravity',
+    );
+    assert.equal(agyStream.model, 'gemini-4-neon-xhigh');
+    assert.deepEqual(agyStream.usage, { input: 120, output: 70, cacheRead: 50, modelCallsUnknown: true, toolCalls: 1 });
+    const gemStream = parseGoogleCliStream(
+      JSON.stringify({ type: 'init', model: 'gemini-3.5-pro' }) + '\n'
+      + JSON.stringify({ type: 'tool_use', name: 'edit' }) + '\n'
+      + JSON.stringify({ type: 'message', role: 'assistant', content: '완료' }) + '\n'
+      + JSON.stringify({ type: 'result', stats: { input_tokens: 90, output_tokens: 25, cached: 15, tool_calls: 1 } }),
+      'gemini-cli',
+    );
+    assert.equal(gemStream.model, 'gemini-3.5-pro');
+    assert.deepEqual(gemStream.usage, { input: 90, output: 25, cacheRead: 15, modelCalls: 1, toolCalls: 1 });
+
+    // 3) runMcp 격리 검증: Antigravity(.agents/mcp_config.json + AGENTS.md + -p + --effort + strict settings) 및 Gemini CLI(GEMINI.md + GEMINI_CLI_SYSTEM_SETTINGS_PATH)
+    const home = path.join(base, 'home');
+    await fs.mkdir(path.join(home, '.gemini'), { recursive: true });
+    await fs.writeFile(path.join(home, '.gemini', 'GEMINI.md'), '개인 지침: 간결하게 쓰세요.');
+    for (const provider of ['antigravity', 'gemini-cli']) {
+      const receipt = path.join(base, `mcp-${provider}.json`);
+      const script = path.join(base, `fake-mcp-${provider}.mjs`);
+      await fs.writeFile(script, `
+        import fs from 'node:fs'; import path from 'node:path';
+        const args = process.argv.slice(2);
+        if (args.includes('--help')) { console.log('-p --print --prompt --input-format --output-format --disable-slash-commands --mode --settings --effort --extensions --allowed-mcp-server-names --approval-mode'); process.exit(0); }
+        let input = ''; for await (const c of process.stdin) input += c;
+        const cwd = process.cwd();
+        const agyMcp = fs.existsSync(path.join(cwd, '.agents', 'mcp_config.json')) ? JSON.parse(fs.readFileSync(path.join(cwd, '.agents', 'mcp_config.json'), 'utf8')) : null;
+        const agentsMd = fs.existsSync(path.join(cwd, 'AGENTS.md')) ? fs.readFileSync(path.join(cwd, 'AGENTS.md'), 'utf8') : null;
+        const geminiMd = fs.existsSync(path.join(cwd, 'GEMINI.md')) ? fs.readFileSync(path.join(cwd, 'GEMINI.md'), 'utf8') : null;
+        const settingsPath = args.includes('--settings') ? args[args.indexOf('--settings') + 1] : process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+        const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ args, input, agyMcp, agentsMd, geminiMd, settings, hasTokenEnv: Boolean(process.env.HWPX_COWORK_TOKEN), job: JSON.parse(process.env.HWPX_CODEX_JOB || '{}') }));
+        if (${JSON.stringify(provider)} === 'antigravity') console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', model: 'gemini-4-neon-xhigh', response: 'done', usage: { input_tokens: 10, output_tokens: 5 } } }));
+        else console.log(JSON.stringify({ type: 'result', stats: { input_tokens: 10, output_tokens: 5 } }));
+      `);
+      const ai = new GoogleCliProposer(
+        { provider, model: 'gemini-4-neon-xhigh', effort: 'high', mcp: 'v3' },
+        { tempRoot: base, env: { ...process.env, HOME: home, USERPROFILE: home }, resolveCommand: async () => ({ file: process.execPath, args: [script] }) },
+      );
+      const brief = { surface: 'v3', doc_id: 'doc1', request_id: 7, attempt: 1, instruction: '요약해 줘', map: '지도', context: '<document_context>\n본문\n</document_context>', todo: 'edit' };
+      const res = await ai.runMcp({ type: 'request', docId: 'doc1', requestId: 7, attempt: 1, surface: 'v3' },
+        { url: 'http://127.0.0.1:8787/mcp', token: 'secret-tok', session: 'sess1', brief, personal: true });
+      assert.equal(res.directMcp, true);
+      const saved = JSON.parse(await fs.readFile(receipt, 'utf8'));
+      assert.equal(saved.hasTokenEnv, true, '토큰은 브리지용 환경 변수로만 전달');
+      assert.ok(!saved.args.join(' ').includes('secret-tok'), '명령줄에 토큰 없음');
+      assert.ok(!JSON.stringify(saved.settings).includes('secret-tok'), '설정 파일에 토큰 없음');
+      assert.equal(saved.job.job.surface, 'v3');
+      if (provider === 'antigravity') {
+        assert.ok(saved.args.includes('-p') && saved.args.includes('--effort') && saved.args.includes('high'));
+        assert.ok(saved.agyMcp?.mcpServers?.hwpx?.args?.[0]?.endsWith('codex-mcp.js'));
+        assert.ok(saved.settings.permissions.allow.includes('mcp(hwpx/*)'));
+        assert.ok(saved.settings.permissions.deny.includes('command(*)'));
+        assert.match(saved.agentsMd, /개인 지침: 간결하게 쓰세요/);
+      } else {
+        assert.ok(saved.args.includes('--approval-mode') && saved.args.includes('yolo'));
+        assert.ok(saved.settings.mcpServers?.hwpx?.args?.[0]?.endsWith('codex-mcp.js'));
+        assert.deepEqual(saved.settings.mcp.allowed, ['hwpx']);
+        assert.match(saved.geminiMd, /개인 지침: 간결하게 쓰세요/);
+      }
+    }
+
+    // 4) setup-agent --client all: Claude·Codex·Gemini·Antigravity 작업 공간 설정 동시 생성
+    const ws = path.join(base, 'ws');
+    const origLog = console.log; console.log = () => {};
+    try {
+      const code = await setupAgent(['--dir', ws, '--url', 'http://127.0.0.1:9/mcp', '--client', 'all', '--no-claude', '--no-server', '--no-registry'], { ...process.env, HWPX_COWORK_TOKEN: '' });
+      assert.equal(code, 0);
+    } finally { console.log = origLog; }
+    assert.ok(JSON.parse(await fs.readFile(path.join(ws, '.mcp.json'), 'utf8')).mcpServers.hwpx);
+    assert.ok(JSON.parse(await fs.readFile(path.join(ws, '.agents', 'mcp_config.json'), 'utf8')).mcpServers.hwpx);
+    assert.ok(JSON.parse(await fs.readFile(path.join(ws, '.gemini', 'settings.json'), 'utf8')).mcpServers.hwpx);
+    assert.match(await fs.readFile(path.join(ws, '.codex', 'config.toml'), 'utf8'), /\[mcp_servers\.hwpx\]/);
+    assert.ok((await fs.readFile(path.join(ws, 'AGENTS.md'), 'utf8')).length > 100);
+    assert.ok((await fs.readFile(path.join(ws, 'GEMINI.md'), 'utf8')).length > 100);
+  } finally {
+    assert.equal(path.dirname(base), path.resolve(os.tmpdir()));
+    await fs.rm(base, { recursive: true, force: true });
+  }
 });

@@ -35,3 +35,18 @@ test('탐색기와 문서함 Vue 템플릿 컴파일',()=>{
     compile(source.slice(open+1,end));
   }
 });
+// 2026-12-02: 서버가 office 문서를 받으면(/api/office/config 의 exts) 그 파일도 문서함으로 가져온다 — 운영 화면은 판 폴더의 탐색기
+test('드라이브 가져오기: office 확장자를 넘기면 DOCX·PDF·MD 도 가져올 수 있다(넘기지 않으면 HWPX 만)',async()=>{
+  const exts=['.docx','.pptx','.xlsx','.pdf','.md','.markdown','.html','.htm'];
+  for(const name of ['가.docx','나.PDF','다.md','라.htm'])assert.equal(canImportDriveFile({name,type:'file'},false,exts),true,name);
+  for(const name of ['가.docx','나.pdf'])assert.equal(canImportDriveFile({name,type:'file'}),false,name);
+  assert.equal(canImportDriveFile({name:'가.txt',type:'file'},false,exts),false);
+  assert.equal(canImportDriveFile({name:'가.docx',type:'folder'},false,exts),false);
+  assert.equal(canImportDriveFile({name:'가.hwp',type:'file'},false,exts),false);
+  assert.equal(canImportDriveFile({name:'가.hwpx',type:'file'},false,exts),true);
+  const ver=await import('../web/cowork-0.6.13-7e8c9dc959bd/drive-explorer-model.js');
+  assert.equal(ver.canImportDriveFile({name:'가.xlsx',type:'file'},false,exts),true);
+  const source=fs.readFileSync('web/cowork-0.6.13-7e8c9dc959bd/drive-explorer.js','utf8'),start=source.indexOf('template:`');assert.ok(start>=0);
+  const open=source.indexOf('`',start),end=source.indexOf('`,',open+1);
+  compile(source.slice(open+1,end));
+});

@@ -139,8 +139,8 @@ def test_app(pw, url, profile, channel):
     assert page.locator('.office-product-icon').evaluate('img => img.decode().then(() => img.naturalWidth > 0)')
     page.get_by_test_id('office-app-menu').click()
     product_menu = page.get_by_test_id('office-product-menu')
-    items = product_menu.locator(':scope > *')
-    assert items.all_inner_texts() == ['문서함', '다운로드', '튜토리얼', '소개 영상 보기', 'HWPX Cowork 정보']
+    items = product_menu.locator(':scope > :is(a, button)')   # 2026-12-02 앱 아이콘 메뉴 하나로 모음(묶음 사이 hr) — 브라우저 개인판은 관리자·나가기·실행기 없음
+    assert items.all_inner_texts() == ['반영 효과', '튜토리얼', '사용 설명서', '시작 안내', '소개 영상', '앱 다운로드', 'HWPX Cowork 정보'], items.all_inner_texts()
     assert items.evaluate_all("""items => {
         const rows = items.map(e => {
             const text = document.createRange();
@@ -151,7 +151,7 @@ def test_app(pw, url, profile, channel):
         return rows.every(row => row.left === rows[0].left && row.box.height === rows[0].box.height)
             && rows[0].box.top - menu.top === menu.bottom - rows.at(-1).box.bottom;
     }""")
-    assert product_menu.get_by_role('link', name='다운로드').get_attribute('href') == 'https://github.com/nagmint12/hwpxcowork/releases/latest'
+    assert product_menu.get_by_role('link', name='앱 다운로드').get_attribute('href') == 'https://github.com/nagmint12/hwpxcowork/releases/latest'
     assert product_menu.get_by_role('link', name='HWPX Cowork 정보').is_visible()
     page.keyboard.press('Escape')
     assert toolbar.get_attribute('aria-expanded') == 'false'

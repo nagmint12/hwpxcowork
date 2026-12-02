@@ -11,8 +11,15 @@ test('the document tab can load installed fonts on its own port and in stdio mod
     const allowed = path => desktopPermission(host, host, 'local-fonts', base,
       { isMainFrame: false, requestingUrl: new URL(path, base).href }, 54321, portless);
     assert.equal(allowed('/studio/cowork-embed.html?renderer=canvas2d'), true);
+    for (const app of ['docs', 'slides', 'pdf', 'sheets', 'markdown', 'html']) {
+      assert.equal(allowed(`/genoffice/${app}/?doc=o123`), true, `genoffice ${app} /`);
+      assert.equal(allowed(`/genoffice/${app}/index.html?doc=o123`), true, `genoffice ${app} index.html`);
+    }
+    assert.equal(allowed('/genoffice/unknown/'), false);
+    assert.equal(allowed('/genoffice/slides/sub/page.html'), false);
     assert.equal(allowed('/uploads/cowork-embed.html'), false);
     assert.equal(allowed('https://example.org/studio/cowork-embed.html'), false);
+    assert.equal(allowed('https://example.org/genoffice/docs/'), false);
   }
 });
 

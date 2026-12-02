@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, safeStorage, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +10,9 @@ import { createServerTray } from './server-tray.mjs';
 import { findCloudflared, installCloudflared } from './share.mjs';
 import { savedMode, saveMode, modeFromArgs, relaunchArgs, personalTransport, savePersonalTransport, MODE_CHOICE, MODES, MODE_LABELS } from './mode.mjs';
 import { RUNNER_AIS } from './runners.mjs';
-import { officeFileArguments, openOfficeFile } from './office-files.mjs';
+import { officeFileArguments, openOfficeFile, OPENABLE_EXTENSIONS, isOpenable } from './office-files.mjs';
+import { runPendingReset, requestReset } from './reset-profile.mjs';
+import { applyPendingPatch, downloadPatch, effectiveVersion } from './patch-update.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const product = 'HWPX Cowork';
 const installedProduct = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).distribution !== 'portable';
@@ -57,6 +59,13 @@ const sessionData = installedProduct ? profile : path.join(profile, 'browser');
 fs.mkdirSync(sessionData, { recursive: true, mode: 0o700 });
 app.setPath('userData', profile);
 app.setPath('sessionData', sessionData);
+// [hwpx-cowork] 2026-12-02 (0.7.1) 모든 사용 내역 초기화 — 옮겨 보관만 하고 지우지 않는다(reset-profile.mjs)
+let resetReport = null;
+// [hwpx-cowork] 2026-12-02 GitHub 패치 업데이트(patch-update.mjs) — 설치한 앱에서만. 시험은 HWPX_COWORK_PATCH_REPO 로 다른 주소(서명은 그대로 검사)
+const patchRepo = process.env.HWPX_COWORK_PATCH_REPO || githubRepository;
+const patchesOn = app.isPackaged && installedProduct && (verificationAt < 0 || Boolean(process.env.HWPX_COWORK_PATCH_REPO));
+const payloadDir = path.join(process.resourcesPath, 'payload', 'app');
+let patchReport = null; let patchBusy = false; let patchNote = null;
 let editor; let runnerWin; let host; let quitting = false; let quittingNow = false; let mode = 'personal'; let shareBusy = false;
 let serverTray;
 let switchOnQuit = null;
@@ -68,6 +77,10 @@ function showEditor() {
 }
 const mac = process.platform === 'darwin';
 const TITLES = { personal: `${product} · 내 문서`, shared: `${product} · 공동 작업`, runner: `${product} · AI 실행기` };
+// [사용 방식] 메뉴(2026-12-02 (3)): 메뉴 이름에 지금 방식, 맨 위 설명 한 줄, 고르는 항목
+const MODE_SHORT = { personal: '혼자 쓰기', shared: '함께 쓰기', runner: 'AI 실행기만' };
+const MODE_NOW = { personal: '지금: 혼자 쓰기 — 이 PC에서 나만 씁니다', shared: '지금: 함께 쓰기 — 이 PC가 서버이고 참여자가 접속합니다', runner: '지금: AI 실행기만 — 다른 서버의 AI 작업을 처리합니다' };
+const MODE_PICK = { personal: '혼자 쓰기 — 이 PC에서 나만 사용', shared: '함께 쓰기 — 이 PC를 서버로 열어 여러 사람과 사용', runner: 'AI 실행기만 — 다른 서버에 내 AI만 연결' };
 const SWITCH_QUESTION = { personal: '혼자 쓰기(개인용)로 바꿀까요?', shared: '여러 사람과 함께 쓰기(공동 작업용)로 바꿀까요?', runner: 'AI 실행기만 쓰는 방식으로 바꿀까요?' };
 const ownFile = file => pathToFileURL(path.join(here, file)).href;
 // 창 바탕(2026-11-18): 흰색, 어두운 테마면 검은색 — '여는 중' 화면(loading.html)·실행기 창과 같은 색
@@ -129,6 +142,26 @@ ipcMain.on('office-tabs:application-menu', (event, position) => {
     if (x >= 0 && x < width && y >= 0 && y < height) Object.assign(options, { x, y });
   }
   Menu.getApplicationMenu()?.popup(options);
+});
+// 2026-12-02 웹 앱 아이콘 메뉴의 [실행기 관리] = Alt 메뉴 [AI → 실행기 관리…] 와 같은 창
+ipcMain.on('office-tabs:runners', event => {
+  if (isOfficeSender(event) && host?.state.aiSupported === true) showRunners();
+});
+// 2026-12-02 (0.7.1) 관리자 화면 [모든 사용 내역 초기화] — 앱이 직접 확인 창을 띄우고, 확인하면 표지를 남겨 다시 시작한다(옮기기는 다음 실행 맨 앞 runPendingReset)
+ipcMain.handle('office-tabs:reset-all', async event => {
+  if (!isOfficeSender(event) || quitting) return { cancelled: true };
+  const { response } = await dialog.showMessageBox(editor, { type: 'warning', title: product, noLink: true, defaultId: 0, cancelId: 0,
+    message: '모든 사용 내역을 초기화할까요?',
+    detail: '이 PC 앱의 사용자·로그인·접속 토큰, 서버 설정, 연결한 PC 폴더 목록, 문서함 기록, AI 실행기 설정을 처음 상태로 되돌립니다.\n\n'
+      + '이 앱 서버에 저장된 문서와 기록도 목록에서 사라집니다. 지우지는 않고 앱 설정 폴더 안 reset-backup-<시각> 폴더로 옮겨 보관합니다.\n'
+      + 'PC 폴더의 파일은 지우지 않습니다(연결만 끊습니다). Codex·Claude 같은 AI 구독 로그인은 그대로입니다.\n\n'
+      + '앱이 다시 시작되고 사용 방식 고르기부터 시작합니다.',
+    buttons: ['취소', '초기화하고 다시 시작'] });
+  if (response !== 1) return { cancelled: true };
+  requestReset(profile);
+  switchOnQuit = () => {};   // before-quit 이 서버·실행기를 정상 종료한 뒤 다시 시작한다
+  setImmediate(() => app.quit());
+  return { started: true };
 });
 
 async function saveBeforeLeaving(action) {
@@ -233,7 +266,7 @@ async function chooseOfficeFiles() {
   if (!officeReady || officeLeaving || officePickerOpen || !officeFrame()) return;
   officePickerOpen = true;
   try {
-    const result = await dialog.showOpenDialog(editor, { title: 'HWPX 파일 열기', properties: ['openFile', 'multiSelections'], filters: [{ name: '한글 문서', extensions: ['hwpx'] }] });
+    const result = await dialog.showOpenDialog(editor, { title: '파일 열기', properties: ['openFile', 'multiSelections'], filters: [{ name: '문서', extensions: OPENABLE_EXTENSIONS }, { name: '한글 문서', extensions: ['hwpx', 'hwp'] }, { name: 'Word·PowerPoint·Excel·PDF', extensions: ['docx', 'pptx', 'xlsx', 'pdf'] }, { name: 'Markdown·HTML', extensions: ['md', 'markdown', 'html', 'htm'] }] });
     if (!result.canceled) enqueueOfficeFiles(result.filePaths);
   } finally { officePickerOpen = false; }
 }
@@ -322,10 +355,15 @@ async function connectFolder() {
   finally { sendOfficeCommand('refresh-library'); }
 }
 let menuKey = '';
+function aboutVersion() {
+  const installed = app.getVersion();
+  const now = patchesOn ? effectiveVersion(installed, payloadDir) : installed;
+  return now === installed ? installed : `${now} (설치 파일 ${installed} + 패치)`;
+}
 async function showAbout(window) {
   const options = {
     type: 'info', title: app.getName(), message: app.getName(),
-    detail: `${app.getVersion()}\n\n${githubRepository}`,
+    detail: `${aboutVersion()}\n\n${githubRepository}`,
     buttons: ['GitHub 바로가기', '확인'], defaultId: 1, cancelId: 1, noLink: true,
   };
   const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
@@ -342,58 +380,78 @@ function menus() {
   const tabs = officeReady && !officeLeaving;
   const editorCommand = command => (_item, window) => { if (window === editor) sendOfficeCommand(command); };
   const running = host?.runners.running() || 0;
+  // 메뉴(2026-12-02 사용자 지시 '필요한 것만 깔끔하게'): 파일·보기·AI·사용 방식(지금 방식)·도움말.
+  // 예전 '개인 연결'(포트 없이 편집(stdio)·브라우저 연결(127.0.0.1) 고르기)은 사용자가 뜻을 알 수 없어 뺐다 — 저장된 연결 방식은
+  // 그대로 쓰고(personal-connection.json), '기본 브라우저에서 열기'는 보기에, MCP 설정 복사는 그 방식에서만 AI 메뉴에 둔다.
+  // 제품 이름 메뉴(맥 꼴)의 튜토리얼·정보·운영 방식은 도움말로 옮겼다. 맥은 앱 메뉴(가리기·종료)를 따로 둔다.
+  // 2026-12-02 (2) 사용자 지시 '편집 메뉴 전체 삭제': Windows·Linux 는 Chromium 이 입력칸·편집기의 Ctrl+Z·Y·X·C·V·A 를 메뉴 없이 처리한다
+  // (편집 메뉴 항목은 그 단축키를 다시 적어 둔 것뿐이었다). 맥은 Cmd 단축키가 메뉴를 거쳐야 동작하므로 편집 메뉴를 남긴다.
+  // 차례는 자주 쓰는 순서(파일 → 보기 → AI → 사용 방식 → 도움말), MCP 설정 복사는 AI 연결이라 도움말에서 AI 로, 사용 설명서는 도움말 맨 위에 더했다.
+  const quit = { role: 'quit', label: mac ? `${product} 종료` : '끝내기' };
+  const runnerItems = state.aiSupported === true || mode === 'runner';
+  const mcpCopy = personal && !!host?.portless;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: product, submenu: [
-      { label: '튜토리얼', enabled: tabs, click: editorCommand('tutorial') },
-      { label: '소개 영상 보기', enabled: tabs, click: editorCommand('intro') },
-      { type: 'separator' },
-      { label: `${product} 정보`, click: (_item, window) => void showAbout(window).catch(showError) }, { label: '다운로드', click: () => void shell.openExternal(`${githubRepository}/releases/latest`).catch(showError) }, { type: 'separator' },
-      { label: '운영 방식 바꾸기', enabled: !officeLeaving, submenu: MODES.filter(m => m !== mode).map(m => ({ label: `${MODE_LABELS[m]}…`, click: () => void switchMode(m) })) }, { type: 'separator' },
-      { role: 'hide', label: '가리기', visible: mac }, { role: 'quit', label: '종료' }] },
+    ...(mac ? [{ label: product, submenu: [
+      { label: `${product} 정보`, click: (_item, window) => void showAbout(window).catch(showError) }, { type: 'separator' },
+      { role: 'hide', label: '가리기' }, quit] }] : []),
     { label: '파일', submenu: [
-      { label: '새 문서', accelerator: 'CmdOrCtrl+N', enabled: tabs, click: editorCommand('new-document') },
-      { label: '파일 열기…', accelerator: 'CmdOrCtrl+O', enabled: tabs, click: (_item, window) => {
+      { label: '새 문서…', accelerator: 'CmdOrCtrl+N', visible: mode !== 'runner', enabled: tabs, click: editorCommand('new-document') },
+      { label: '파일 열기…', accelerator: 'CmdOrCtrl+O', visible: mode !== 'runner', enabled: tabs, click: (_item, window) => {
         if (window === editor) void chooseOfficeFiles().catch(showError);
       } },
       { label: '문서 폴더 연결…', accelerator: 'CmdOrCtrl+Shift+O', visible: personal, enabled: tabs, click: (_item, window) => {
         if (window === editor) void connectFolder();
       } },
-      { type: 'separator' },
+      { type: 'separator', visible: mode !== 'runner' },
       { label: '탭 닫기', accelerator: 'CmdOrCtrl+W', enabled: !officeLeaving, click: (_item, window) => {
         if (window === editor && mode !== 'runner') sendOfficeCommand('close-tab');
         else window?.close();
       } },
-      { label: '창 닫기', accelerator: 'CmdOrCtrl+Shift+W', click: (_item, window) => window?.close() },
+      ...(mac ? [] : [{ type: 'separator' }, quit]),
     ] },
-    { label: '개인 연결', visible: personal, submenu: [
-      { label: '포트 없이 편집 (stdio)', type: 'radio', enabled: !officeLeaving, checked: !!host?.portless, click: () => void changeTransport('stdio') },
-      { label: '브라우저 연결 (127.0.0.1)', type: 'radio', enabled: !officeLeaving, checked: !host?.portless, click: () => void changeTransport('loopback') },
-      { label: '기본 브라우저에서 열기', enabled: state.phase === 'ready' && !!host?.port && !host?.portless, click: () => void openPersonalBrowser().catch(showError) },
-      { type: 'separator' }, { label: 'AI 앱의 MCP 설정 복사…', enabled: !!host?.portless && state.phase === 'ready', click: () => void copyMcpConfig() },
-    ] },
-    { label: '편집', submenu: [{ role: 'undo', label: '실행 취소' }, { role: 'redo', label: '다시 실행' }, { type: 'separator' }, { role: 'cut', label: '잘라내기' }, { role: 'copy', label: '복사' }, { role: 'paste', label: '붙여넣기' }, { role: 'selectAll', label: '모두 선택' }] },
+    ...(mac ? [{ label: '편집', submenu: [{ role: 'undo', label: '실행 취소' }, { role: 'redo', label: '다시 실행' }, { type: 'separator' }, { role: 'cut', label: '잘라내기' }, { role: 'copy', label: '복사' }, { role: 'paste', label: '붙여넣기' }, { role: 'selectAll', label: '모두 선택' }] }] : []),
     { label: '보기', submenu: [
-      { label: '문서함', accelerator: 'CmdOrCtrl+Shift+L', enabled: tabs, click: editorCommand('library') },
-      { label: '다음 탭', accelerator: 'Ctrl+Tab', enabled: tabs, click: editorCommand('next-tab') },
-      { label: '이전 탭', accelerator: 'Ctrl+Shift+Tab', enabled: tabs, click: editorCommand('previous-tab') },
+      { label: '문서함', accelerator: 'CmdOrCtrl+Shift+L', visible: mode !== 'runner', enabled: tabs, click: editorCommand('library') },
+      { label: '다음 탭', accelerator: 'Ctrl+Tab', visible: mode !== 'runner', enabled: tabs, click: editorCommand('next-tab') },
+      { label: '이전 탭', accelerator: 'Ctrl+Shift+Tab', visible: mode !== 'runner', enabled: tabs, click: editorCommand('previous-tab') },
+      { type: 'separator', visible: mode !== 'runner' },
+      { role: 'zoomIn', label: '확대' }, { role: 'zoomOut', label: '축소' }, { role: 'resetzoom', label: '원래 크기' },
+      { role: 'togglefullscreen', label: '전체 화면' },
       { type: 'separator' },
       { label: '새로고침', accelerator: 'CmdOrCtrl+R', click: (_item, window) => {
         if (window === editor) void saveBeforeLeaving(() => window.webContents.reload());
         else window?.webContents.reload();
       } },
-      { role: 'togglefullscreen', label: '전체 화면' }, { role: 'resetzoom', label: '원래 크기' }, { role: 'zoomIn', label: '확대' }, { role: 'zoomOut', label: '축소' },
+      { label: '기본 브라우저에서 열기', visible: personal && !host?.portless, enabled: state.phase === 'ready' && !!host?.port, click: () => void openPersonalBrowser().catch(showError) },
     ] },
-    { label: 'AI', visible: state.aiSupported === true || mode === 'runner', submenu: [
-      { label: '실행기 관리…', click: showRunners },
-      { label: '실행기 모두 끄기', enabled: running > 0, click: () => void host?.runners.stopAll().catch(showError) },
+    { label: 'AI', visible: runnerItems || mcpCopy, submenu: [
+      { label: '실행기 관리…', visible: runnerItems, click: showRunners },
+      { label: '실행기 모두 끄기', visible: runnerItems, enabled: running > 0, click: () => void host?.runners.stopAll().catch(showError) },
+      { type: 'separator', visible: runnerItems && mcpCopy },
+      { label: 'AI 앱의 MCP 설정 복사…', visible: mcpCopy, enabled: state.phase === 'ready', click: () => void copyMcpConfig() },
     ] },
-    { label: '함께 쓰기', visible: shared, submenu: [
-      { label: '서버 관리', enabled: !officeLeaving, click: () => void saveBeforeLeaving(() => void editor?.loadFile(path.join(here, 'server-console.html')).catch(showError)) },
-      { label: '참여자 관리…', enabled: !officeLeaving && state.phase === 'ready', click: openAdmin },
+    // 2026-12-02 (3) 사용자 지시: '함께 쓰기' 메뉴와 도움말의 '사용 방식 바꾸기'를 하나로 — 메뉴 이름에 지금 방식을 보여 혼자 쓰는 중인지 바로 알게 한다.
+    // 방식 고르기(라디오) + 함께 쓰기일 때만 참여자·서버·외부 접속 항목.
+    { label: `사용 방식(${MODE_SHORT[mode] || MODE_SHORT.personal})`, submenu: [
+      { label: MODE_NOW[mode] || MODE_NOW.personal, enabled: false },
       { type: 'separator' },
-      { label: '외부 접속 열기…', visible: state.shareSupported === true, enabled: state.phase === 'ready' && !['opening', 'on'].includes(state.share) && !shareBusy, click: () => void openShare() },
-      { label: '외부 접속 주소 복사', visible: state.share === 'on', click: copyShare },
-      { label: '외부 접속 닫기', visible: ['opening', 'on'].includes(state.share), click: () => void host?.closeShare().catch(showError) },
+      ...MODES.map(m => ({ label: MODE_PICK[m], type: 'radio', checked: m === mode, enabled: !officeLeaving,
+        click: () => { if (m !== mode) void switchMode(m).finally(() => { menuKey = ''; refreshMenus(); }); } })),
+      { type: 'separator', visible: shared },
+      { label: '참여자 관리…', visible: shared, enabled: !officeLeaving && state.phase === 'ready', click: openAdmin },
+      { label: '서버 관리', visible: shared, enabled: !officeLeaving, click: () => void saveBeforeLeaving(() => void editor?.loadFile(path.join(here, 'server-console.html')).catch(showError)) },
+      { type: 'separator', visible: shared && state.shareSupported === true },
+      { label: '외부 접속 열기…', visible: shared && state.shareSupported === true, enabled: state.phase === 'ready' && !['opening', 'on'].includes(state.share) && !shareBusy, click: () => void openShare() },
+      { label: '외부 접속 주소 복사', visible: shared && state.share === 'on', click: copyShare },
+      { label: '외부 접속 닫기', visible: shared && ['opening', 'on'].includes(state.share), click: () => void host?.closeShare().catch(showError) },
+    ] },
+    { label: '도움말', submenu: [
+      { label: '사용 설명서', accelerator: 'F1', visible: mode !== 'runner', enabled: tabs, click: editorCommand('help') },
+      { label: '튜토리얼', visible: mode !== 'runner', enabled: tabs, click: editorCommand('tutorial') },
+      { label: '소개 영상', visible: mode !== 'runner', enabled: tabs, click: editorCommand('intro') },
+      { type: 'separator', visible: mode !== 'runner' },
+      { label: '업데이트 확인…', click: () => patchesOn ? void checkForPatch({ quiet: false }) : void shell.openExternal(`${githubRepository}/releases/latest`).catch(showError) },
+      ...(mac ? [] : [{ type: 'separator' }, { label: `${product} 정보`, click: (_item, window) => void showAbout(window).catch(showError) }]),
     ] },
   ]));
 }
@@ -467,12 +525,12 @@ async function openShare() {
       exe = await installCloudflared(host.userdata);
     }
     const { response } = await dialog.showMessageBox(editor, { type: 'warning', message: '이 PC의 서버를 인터넷 주소로 엽니다',
-      detail: '주소를 아는 사람은 접속 화면을 볼 수 있고, 문서는 관리자가 추가한 참여자만 각자의 토큰으로 엽니다.\n\n앱을 끄거나 [함께 쓰기 → 외부 접속 닫기]를 누르면 닫힙니다. 열 때마다 주소가 바뀝니다.',
+      detail: '주소를 아는 사람은 접속 화면을 볼 수 있고, 문서는 관리자가 추가한 참여자만 각자의 토큰으로 엽니다.\n\n앱을 끄거나 [사용 방식 → 외부 접속 닫기]를 누르면 닫힙니다. 열 때마다 주소가 바뀝니다.',
       buttons: ['취소', '열기'], defaultId: 1, cancelId: 0, noLink: true });
     if (response !== 1) return;
     const url = await host.openShare(exe);
     const done = await dialog.showMessageBox(editor, { type: 'info', message: '외부 접속 주소가 열렸습니다',
-      detail: `${url}/\n\n참여자에게 이 주소와 각자의 토큰을 알려 주세요. 참여자는 [함께 쓰기 → 참여자 관리]에서 추가합니다.`,
+      detail: `${url}/\n\n참여자에게 이 주소와 각자의 토큰을 알려 주세요. 참여자는 [사용 방식 → 참여자 관리…]에서 추가합니다.`,
       buttons: ['주소 복사', '닫기'], defaultId: 0, cancelId: 1, noLink: true });
     if (done.response === 0) clipboard.writeText(url + '/');
   } catch (error) { showError(error); }
@@ -506,10 +564,13 @@ async function bootstrap() {
   if (process.platform === 'win32' && !runnerOnly) {
     serverTray = createServerTray({ Tray, Menu, icon: appIcon().resize({ width: 24, height: 24 }), mode, portless: host.portless, showWindow: showEditor, quit: () => app.quit() });
   }
+  // 편집기 화면 다리(editor-preload.cjs)에 줄 표지: 포트 없는 개인 연결 · AI 실행기 지원(2026-12-02 — 앱 아이콘 메뉴의 [실행기 관리])
+  const editorArgs = [...(host.portless ? ['--hwpx-personal-stdio'] : []), ...(host.state.aiSupported === true ? ['--hwpx-runner-manager'] : [])];
   editor = new BrowserWindow({ title: TITLES[mode], width: runnerOnly ? 880 : 1440, height: runnerOnly ? 780 : 940, minWidth: runnerOnly ? 560 : 900, minHeight: runnerOnly ? 520 : 650, backgroundColor: windowBackground(),
     autoHideMenuBar: process.platform === 'win32' && mode === 'personal',
     webPreferences: { preload: path.join(here, runnerOnly ? 'preload.cjs' : 'editor-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
-      ...(host.portless ? { partition: installedProduct ? 'persist:hwpx-personal-stdio' : 'persist:hwpx-office-tabs-stdio', additionalArguments: ['--hwpx-personal-stdio'] } : {}) } });
+      ...(host.portless ? { partition: installedProduct ? 'persist:hwpx-personal-stdio' : 'persist:hwpx-office-tabs-stdio' } : {}),
+      ...(editorArgs.length ? { additionalArguments: editorArgs } : {}) } });
   if (host.portless) routePersonalEditor(editor.webContents.session);
   guardWindow(editor); refreshMenus();
   if (process.platform === 'win32' && !runnerOnly) {
@@ -580,11 +641,87 @@ async function bootstrap() {
 if (!app.requestSingleInstanceLock({ officeFiles: pendingFiles })) app.quit();
 else if (verificationJoin) app.exit(2);
 else {
+  // 초기화 옮기기는 단일 실행 잠금을 얻은 실행에서만, Chromium 이 저장소를 열기 전에(app ready 전)
+  try { resetReport = runPendingReset({ profile, sessionData }); } catch (error) { resetReport = { backup: null, moved: [], failed: [error.message] }; }
+  // 받아 둔 패치는 서버·실행기를 띄우기 전에 적용한다(바뀌는 파일은 옮겨 보관, 실패하면 되돌림)
+  if (patchesOn) { try { patchReport = applyPendingPatch({ profile, payload: payloadDir, appVersion: app.getVersion() }); } catch (error) { patchReport = { ok: false, error: error.message }; } }
   app.on('second-instance', (_event, _argv, _directory, data) => {
     showEditor();
     if (Array.isArray(data?.officeFiles)) enqueueOfficeFiles(data.officeFiles.filter(file => typeof file === 'string' && path.isAbsolute(file)));
   });
-  app.whenReady().then(bootstrap).catch(showError);
+  app.whenReady().then(bootstrap).then(showResetReport).then(showPatchReport).then(schedulePatchCheck).catch(showError);
+}
+async function showPatchReport() {
+  if (!patchReport || patchReport.skipped || quitting) { patchReport = null; return; }
+  const r = patchReport; patchReport = null;
+  const options = r.ok
+    ? { type: 'info', message: `${r.version} 업데이트를 적용했습니다.`, detail: '바뀐 파일만 받아 적용했습니다. 바뀌기 전 파일은 지우지 않고 앱 설정 폴더의 updates 폴더에 보관했습니다.' }
+    : { type: 'warning', message: `${r.version || ''} 업데이트를 적용하지 못해 이전 상태로 되돌렸습니다.`.trim(),
+        detail: [r.error, r.notRestored?.length ? `되돌리지 못한 항목: ${r.notRestored.join(', ')}` : '', '[도움말 → 업데이트 확인]에서 다시 받거나 설치 파일로 업데이트할 수 있습니다.'].filter(Boolean).join('\n\n') };
+  const box = { ...options, title: product, noLink: true, buttons: ['확인'] };
+  if (editor && !editor.isDestroyed()) await dialog.showMessageBox(editor, box); else await dialog.showMessageBox(box);
+}
+// 켤 때 조용히 확인(20시간에 한 번, 30초 뒤) — 패치면 받아 두고 다시 시작을 묻는다
+function schedulePatchCheck() {
+  if (!patchesOn) return;
+  let last = 0;
+  try { last = JSON.parse(fs.readFileSync(path.join(profile, 'updates', 'last-check.json'), 'utf8')).at || 0; } catch { /* 처음 */ }
+  if (Date.now() - last < 20 * 3600e3) return;
+  setTimeout(() => void checkForPatch({ quiet: true }), 30000).unref?.();
+}
+async function checkForPatch({ quiet }) {
+  if (patchBusy || quitting) return;
+  patchBusy = true;
+  const ask = async box => {
+    const options = { title: product, noLink: true, ...box };
+    return (await (editor && !editor.isDestroyed() ? dialog.showMessageBox(editor, options) : dialog.showMessageBox(options))).response;
+  };
+  const releases = `${githubRepository}/releases/latest`;
+  // 조용한 확인(켠 뒤 30초)은 메시지 창을 띄우지 않고 Windows 알림만 — 창이 키보드를 가져가 편집하던 사람의 Tab·화살표·Enter 가
+  // 단추로 들어가 앱이 저절로 다시 시작한 일이 있었다(2026-12-02 실제 앱 시험). 창은 알림을 누르거나 [업데이트 확인…]으로 직접 연다
+  const offer = async (box, then, body) => {
+    if (!quiet) return then(await ask(box));
+    if (!Notification.isSupported()) return;
+    patchNote = new Notification({ title: product, body });
+    patchNote.on('click', () => { patchNote = null; if (quitting) return; showEditor(); void ask(box).then(then).catch(() => {}); });
+    patchNote.show();
+  };
+  try {
+    const r = await downloadPatch({ repo: patchRepo, appVersion: app.getVersion(), payload: payloadDir, profile, fetchImpl: (url, init) => net.fetch(url, init) });
+    try { fs.mkdirSync(path.join(profile, 'updates'), { recursive: true }); fs.writeFileSync(path.join(profile, 'updates', 'last-check.json'), JSON.stringify({ at: Date.now(), action: r.action, version: r.version || null })); } catch { /* 기록만 못 함 */ }
+    if (quitting) return;
+    if (r.action === 'patch') {
+      const size = !r.bytes ? '' : r.bytes < 1048576 ? ` (${Math.max(1, Math.round(r.bytes / 1024))}KB)` : ` (${(r.bytes / 1048576).toFixed(1)}MB)`;
+      // 기본 단추는 [나중에] — 다른 창에 치던 Enter 가 이 창에 들어가도 앱이 저절로 다시 시작하지 않게
+      await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `${r.version} 업데이트를 받았습니다${size}.`,
+        detail: `${r.notes ? r.notes + '\n\n' : ''}바뀐 파일만 받았습니다. 앱을 다시 시작하면 적용됩니다(지금 하지 않으면 다음에 켤 때 적용합니다).`, buttons: ['나중에', '지금 다시 시작'] },
+        restart => { if (restart === 1 && !quitting) { switchOnQuit = () => {}; setImmediate(() => app.quit()); } },
+        `${r.version} 업데이트를 받았습니다. 다음에 켤 때 적용됩니다 — 눌러서 지금 다시 시작할 수 있습니다.`);
+    } else if (r.action === 'full') {
+      await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `새 버전 ${r.version}은 설치 파일로 업데이트해야 합니다.`,
+        detail: `${r.notes ? r.notes + '\n\n' : ''}앱 본체가 바뀐 버전이라 바뀐 파일만으로는 업데이트할 수 없습니다. 내려받기 페이지에서 설치 파일을 받아 실행하세요. 문서와 설정은 그대로 남습니다.`, buttons: ['닫기', '내려받기 페이지 열기'] },
+        open => { if (open === 1) void shell.openExternal(releases); },
+        `새 버전 ${r.version}은 설치 파일로 업데이트해야 합니다. 눌러서 자세히 보기.`);
+    } else if (!quiet && r.action === 'none') {
+      await ask({ type: 'info', message: '최신 버전입니다.', detail: `지금 버전: ${r.current}`, buttons: ['확인'] });
+    } else if (!quiet) {
+      const open = await ask({ type: 'info', defaultId: 0, cancelId: 0, message: '받을 수 있는 패치가 없습니다.', detail: '새 설치 파일이 있는지 GitHub 릴리스 페이지에서 확인할 수 있습니다.', buttons: ['닫기', '릴리스 페이지 열기'] });
+      if (open === 1) await shell.openExternal(releases);
+    }
+  } catch (error) {
+    if (!quiet && !quitting) await ask({ type: 'warning', message: '업데이트를 확인하지 못했습니다.', detail: error.message, buttons: ['닫기'] });
+  } finally { patchBusy = false; }
+}
+async function showResetReport() {
+  if (!resetReport || quitting) return;
+  const { backup, moved, failed } = resetReport; resetReport = null;
+  const where = backup ? `이전 기록은 지우지 않고 다음 폴더로 옮겨 두었습니다.\n${backup}` : '';
+  const left = failed.length ? `옮기지 못한 항목: ${failed.join(', ')}\n앱을 모두 닫은 뒤 다시 초기화하면 남은 항목도 옮깁니다.` : '';
+  const options = { type: failed.length ? 'warning' : 'info', title: product, noLink: true,
+    message: failed.length ? '초기화를 마쳤지만 일부 항목을 옮기지 못했습니다.' : '모든 사용 내역을 초기화했습니다.',
+    detail: [where, left, moved.length ? '' : '옮길 기록이 없었습니다.'].filter(Boolean).join('\n\n'), buttons: ['확인'] };
+  if (editor && !editor.isDestroyed()) await dialog.showMessageBox(editor, options);
+  else await dialog.showMessageBox(options);
 }
 // 실행기 창이 부르는 일 — 보낸 곳이 우리 runners.html 일 때만. 토큰은 'add-server' 로 한 번 들어와 암호화해 저장하고, 화면에는 다시 보내지 않는다
 async function runnerAction(action, value) {
@@ -628,7 +765,7 @@ app.on('before-quit', event => {
       await host?.stop();
       if (switchOnQuit || (reopenForFiles && pendingFiles.length)) {
         switchOnQuit?.();
-        const next = relaunchArgs(args).filter(argument => !/\.hwpx$/i.test(argument));
+        const next = relaunchArgs(args).filter(argument => !isOpenable(argument));   // 2026-12-02: 연 문서 인자(받는 모든 종류)는 다시 넘기지 않는다
         if (verificationAt >= 0) {
           const token = randomUUID();
           fs.writeFileSync(path.join(profile, '.office-tabs-relaunch'), token, { mode: 0o600 });

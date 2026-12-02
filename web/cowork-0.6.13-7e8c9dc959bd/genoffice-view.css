@@ -3,8 +3,12 @@
 /* 2026-11-30 HWPX 탭과 같게: 문서 위 따로 한 줄(.gof-bar)은 없앴다 — 받기 단추는 위쪽 막대(#office-document-controls, genoffice-view.js Teleport) */
 .gof .row .spacer { flex: 1; }
 .gof-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }
-.gof-editor { min-width: 0; min-height: 0; display: flex; }
-.gof-frame { flex: 1; width: 100%; height: 100%; border: 0; background: var(--canvas); }
+.gof-editor { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.gof-review-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
+.gof-review-bar > select, .gof-review-label { flex: 1 1 9em; width: 0; min-width: 0; }
+.gof-review-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gof-review-buttons { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+.gof-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--canvas); }
 .gof-noeditor { margin: 48px auto; max-width: 480px; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
 .gof-panel { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 /* 탭 머리줄 = HWPX AI 작업 창의 .tabs(style.css) 그대로 + 문서 탭 안의 회색 띠(office-tabs.css .office-document .panel > .tabs 와 같은 바탕) */
@@ -12,8 +16,6 @@
 .gof-pane { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .gof-chat-pane { padding: 0; overflow: hidden; }
 .gof-chat-pane > .chat { flex: 1; min-height: 0; }
-/* office 문서에는 첨부함이 없다(genoffice-store.js uploadFiles) — 대화 입력의 [첨부] 단추를 숨긴다 */
-.gof-chat-pane .chat-attach { display: none; }
 /* AI 작업 칸 = HWPX 탭 몸통(.tabbody — 블록, 안쪽 12px)과 같게: '새 요청' 카드는 style.css .composer.docked·.cmp-*, 제목은 .sec-h */
 .gof-work-pane { display: block; }
 .gof-work-pane > .sec-h:first-child { margin-top: 0; }

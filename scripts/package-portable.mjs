@@ -47,7 +47,7 @@ const MACOS_COMPAT_NODE_VERSION = '22.23.5';
 
 // ── 허용 목록 ──────────────────────────────────────────────────────────────
 // 서버가 실제로 import 하는 외부 패키지(server/launcher.js·index.js 부터 따라간 결과). vue 는 브라우저용 파일 하나만 내보낸다.
-const SERVER_DEPENDENCIES = ['@modelcontextprotocol/sdk', '@resvg/resvg-wasm', 'diff', 'exceljs', 'express', 'ipaddr.js', 'jszip', 'standardwebhooks', 'unpdf', 'ws', 'zod'];
+const SERVER_DEPENDENCIES = ['@modelcontextprotocol/sdk', '@resvg/resvg-wasm', '@xmldom/xmldom', 'diff', 'exceljs', 'express', 'ipaddr.js', 'jszip', 'standardwebhooks', 'unpdf', 'ws', 'zod'];
 const WORKER_DEPENDENCIES = ['@modelcontextprotocol/sdk', 'zod'];   // Claude API 는 SDK 없이 fetch(api-messages-agent)
 // 배포물에 기관 자료·개인정보를 넣지 않는다. Windows 앱의 바탕인 personal-lite에 공개용 소개 영상과 실습 자료를 추가한다.
 // 설명서는 문서함에 미리 복사하지 않고, 묶은 뒤 auditPrivate가 글·압축 문서 안·로고 해시를 검사한다.
@@ -72,7 +72,7 @@ const SERVER_FILES = [
   'experiments/mcp-lab/figures.mjs', 'experiments/mcp-lab/formatting.mjs',
   // DOCX·PPTX·PDF(GenOffice) 연결 모듈 — server/office.js 가 불러온다(2026-11-30, 없으면 서버가 시작하지 못한다).
   // GenOffice CLI 번들(vendor/genoffice)은 묶지 않으므로 묶음판에서는 office 기능이 꺼진 채다(config.office.enabled 여도 genofficeAvailable false)
-  'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
+  'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/office-objects.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
 ];
@@ -81,7 +81,9 @@ const SERVER_FILES = [
 const OFFICE_TREES = ['integrations/genoffice/electron-host/dist', 'integrations/genoffice/web-docs/dist',
   ...['html', 'markdown', 'pdf', 'sheets', 'slides'].map((app) => `integrations/genoffice/web-apps/${app}/dist`)];
 const OFFICE_FILES = ['vendor/genoffice/apps/sheets/native/xlsx-engine/target/release/xlsx-sidecar.exe',
-  'integrations/genoffice/electron-host/host-process.cjs', 'integrations/genoffice/electron-host/electron.cjs'];
+  'integrations/genoffice/electron-host/host-process.cjs', 'integrations/genoffice/electron-host/electron.cjs',
+  // 2026-12-02 PDF 시스템 OCR 도우미(GenOffice 원본 그대로 — Windows.Media.Ocr 다리). host-process.cjs 가 resources/ocr 에서 찾는다
+  'integrations/genoffice/electron-host/resources/ocr/win-ocr.exe'];
 // GenOffice CLI 는 GenOffice 앱의 'packaged' 꼴(<묶음>/cli/genoffice.cjs·cli/node_modules·wasm/pdfium.wasm)이라야 jsdom·pdfium 을 찾는다
 // → vendor/genoffice-cli/ 에 그 꼴로 옮겨 싣는다(integrations/genoffice/runtime.mjs genofficeCli). [원본, 묶음 안 자리] — 끝이 / 면 폴더
 const OFFICE_CLI_LAYOUT = [
@@ -320,7 +322,7 @@ function nodeModuleNotices(stage) {
 function checkImports(stage, names) {
   const specifiers = new Set();
   const re = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"./][^'"]*)['"]|import\(\s*['"]([^'"./][^'"]*)['"]\s*\)/g;
-  for (const dir of ['server', 'engine', 'scripts', 'portable', 'cli']) {
+  for (const dir of ['server', 'engine', 'scripts', 'portable', 'cli', 'integrations']) {   // integrations: 2026-12-02 office-objects.mjs 가 @xmldom/xmldom 을 쓴다
     if (!fs.existsSync(path.join(stage, dir))) continue;
     for (const rel of walk(path.join(stage, dir))) {
       if (!/\.m?js$/.test(rel)) continue;
@@ -361,6 +363,22 @@ function checkRelativeImports(stage, entries) {
   for (const entry of entries) visit(entry, '시작 파일');
   if (missing.length) throw new Error(`묶은 코드가 묶음에 없는 파일을 불러옵니다(허용 목록에 더하세요):\n  ${missing.join('\n  ')}`);
   return seen.size;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-02 예시 문서 묶음(server/examples/<id>/ — 개인용 앱이 처음 켜질 때 문서함에 넣는다, server/example-docs.js):
+ * server 나무째 들어가지만, 예시 하나라도 빠지거나 첨부가 모자라면 앱이 예시 없이 시작하므로 묶을 때 확인한다
+ */
+function checkExampleBundles(stage) {
+  const need = ['server/example-docs.js', 'server/templates/blank.hwpx', 'server/examples/paper-5p/example.json'];
+  for (const rel of need) if (!fs.existsSync(path.join(stage, rel))) throw new Error(`예시 문서 묶음이 빠졌습니다: ${rel}`);
+  const base = path.join(stage, 'server', 'examples');
+  for (const id of fs.readdirSync(base)) {
+    const file = path.join(base, id, 'example.json');
+    if (!fs.existsSync(file)) continue;
+    const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const a of bundle.attachments || []) if (!fs.existsSync(path.join(base, id, 'attachments', String(a.file)))) throw new Error(`예시 문서 ${id} 의 첨부가 빠졌습니다: ${a.file}`);
+  }
 }
 
 // ── 비밀 검사 ──────────────────────────────────────────────────────────────
@@ -430,7 +448,9 @@ async function auditPrivateBytes(where, bytes, depth = 0) {
   if (!(TEXT_FILE.test(where) || /\.(xml|hpf|vbs|ps1|svg|csv)$/i.test(where)) || (depth === 0 && PRIVATE_TEXT_SKIP.test(where))) return;
   // 공개 저장소·공개 페이지 주소(2026-11-18 저장소 공개 — 도움말이 설치 안내로 가리킨다)는 계정 흔적으로 보지 않는다
   // (scripts/export-public-repo.mjs 의 PUBLIC_REPO 허용과 같은 뜻). 그 밖의 계정 이름은 그대로 막는다
-  const text = bytes.toString('utf8').replace(PUBLIC_PROJECT_URL, '');
+  // 우리 LICENSE·NOTICE 의 저작권자 줄(공개 계정 이름)도 같은 뜻으로 그 두 파일에서만 뺀다
+  let text = bytes.toString('utf8').replace(PUBLIC_PROJECT_URL, '');
+  if (depth === 0 && /^NOTICES\/hwpx-cowork-(LICENSE|NOTICE)\.txt$/.test(where)) text = text.replace(/(?<![A-Za-z0-9])nagmint12(?![A-Za-z0-9])/g, '');
   for (const [label, re] of PRIVATE_TERMS) if (re.test(text)) throw new Error(`배포물에 ${label} 흔적이 있습니다: ${where} (${re.exec(text)[0]})`);
 }
 async function auditPrivate(entries) {
@@ -657,6 +677,7 @@ function stageServerApp(stage, install = false) {
   // + 개인용 앱(personal.mjs — 이 PC 만, PC 폴더 연결)
   for (const name of ['portable-lib.mjs', 'portable.mjs', 'manager.mjs', 'manager.html', 'personal.mjs']) fs.copyFileSync(path.join(templates, name), path.join(stage, 'portable', name));
   checkRelativeImports(stage, SERVER_ENTRIES);
+  checkExampleBundles(stage);
   if (install) stageInstallDependencies(stage); else checkImports(stage, SERVER_DEPENDENCIES);
   return deps;
 }

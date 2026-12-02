@@ -16,17 +16,20 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startServer, root } from './helpers/server.mjs';
-import { mcpSurface, requestedSurface, isV2Request, isLegacyClientName, v2Instructions } from '../server/mcp2.js';
+import { mcpSurface, requestedSurface, isV2Request, isLegacyClientName, v2Instructions, v2Keeps, HUMAN_DECISION_TOOLS } from '../server/mcp2.js';
 import { createBridge, bridgeSurface, parseBridgeArgs, CHANNEL_INSTRUCTIONS_V2, CHANNEL_INSTRUCTIONS } from '../server/bridge.js';
 import { createCodexMcpBridge } from '../server/codex-mcp.js';
 import { parseWorkerArgs, createWorkerAi } from '../scripts/ai-worker.mjs';
 import { main as setupAgent, mcpEntry, entrySurface, guideSurface } from '../scripts/setup-agent.mjs';
 
 const req = (url = '/mcp', headers = {}) => ({ url, headers });
-// 새 연결 'all'(task·read·edit·finish + 사람이 정할 일·변경 요청·새 문서)과 예전 연결의 대표 도구
+// 새 연결 'all'(task·read·edit·finish + 변경 요청·새 문서)과 예전 연결의 대표 도구.
+// 2026-12-02: v3 직접 /mcp(all)에서는 사람 결정 도구(apply_proposal·reject_proposal·undo_proposal·accept_change·reject_change)를 숨긴다.
 const V2_MARK = ['task', 'read', 'edit', 'finish', 'list_documents', 'create_document', 'apply_proposal', 'review_change_request'];
+const V3_MARK = ['task', 'read', 'edit', 'finish', 'list_documents', 'create_document', 'review_change_request'];
 const V1_MARK = ['read_document', 'propose_changes', 'claim_next_request', 'start_request', 'complete_request'];
 const isV2 = (names) => V2_MARK.every((n) => names.includes(n)) && !names.some((n) => /orchestration/.test(n)) && !V1_MARK.some((n) => names.includes(n));
+const isV3 = (names) => V3_MARK.every((n) => names.includes(n)) && !HUMAN_DECISION_TOOLS.some((n) => names.includes(n)) && !names.some((n) => /orchestration/.test(n)) && !V1_MARK.some((n) => names.includes(n));
 const isV1 = (names) => V1_MARK.every((n) => names.includes(n)) && !['task', 'edit', 'finish'].some((n) => names.includes(n));
 
 test('순수 함수: 연결 종류 고르기 — 기본 새 연결, 예전 연결은 밝힐 때·옛 클라이언트·세션 없는 호출·설정 v1', () => {
@@ -38,7 +41,7 @@ test('순수 함수: 연결 종류 고르기 — 기본 새 연결, 예전 연�
   assert.equal(requestedSurface(req('/mcp?v=1', { 'x-hwpx-mcp': '2' })), 'v2');
   assert.equal(requestedSurface(req('/mcp?v=1')), 'v1');
   assert.equal(requestedSurface(req('/mcp?v=5', { 'x-hwpx-mcp': 'x' })), null, '모르는 값은 밝히지 않은 것');
-  assert.equal(requestedSurface(req('/mcp?v=4')), null, '없는 판 4 는 밝히지 않은 것');
+  assert.equal(requestedSurface(req('/mcp?v=4')), null, 'v4(2026-12-01 실험)는 2026-12-02 보류로 지웠다 — 모르는 값');
   assert.equal(isV2Request(req('/mcp?v=2')), true); assert.equal(isV2Request(req()), false, 'isV2Request 는 밝혔는지만 본다(기본은 mcpSurface)');
   // 2) 표: [요청, 설정, clientName, legacyCall] → 연결
   const rows = [
@@ -84,6 +87,7 @@ test('순수 함수: 브리지 기본 새 연결(bridgeSurface·명령줄)과 �
     assert.equal(parseWorkerArgs([...argv, '--mcp', '1'], env).mcp, '1', `${provider}: --mcp 1`);
     assert.equal(parseWorkerArgs(argv, { ...env, HWPX_COWORK_MCP: '1' }).mcp, '1', `${provider}: HWPX_COWORK_MCP=1`);
     assert.throws(() => parseWorkerArgs([...argv, '--mcp', '5'], env), /--mcp.*1.*2.*3/, `${provider}: 잘못된 값`);
+    assert.throws(() => parseWorkerArgs([...argv, '--mcp', '4'], env), /--mcp.*1.*2.*3/, `${provider}: 4(v4)는 2026-12-02 보류로 지웠다`);
   }
   // 모델에게 넘기는 값: 구독 CLI 는 mcpSurface, API 는 ai.mcp('v2'|'v1' — server/ai.js normalizeMcp), Google CLI 는 MCP 를 쓰지 않아 받기만 한다
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'codex'], env), env).mcpSurface, 'v3');
@@ -93,8 +97,11 @@ test('순수 함수: 브리지 기본 새 연결(bridgeSurface·명령줄)과 �
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'anthropic', '--model', 'm', '--mcp', '1'], env), env).cfg.mcp, 'v1');
   assert.equal(createWorkerAi(parseWorkerArgs(['--provider', 'gemini', '--model', 'm'], env), env).cfg.mcp, 'v3');
   for (const provider of ['gemini-cli', 'antigravity']) {
-    const ai = createWorkerAi(parseWorkerArgs(['--provider', provider, '--mcp', '1'], env), env);
-    assert.equal(typeof ai.runMcp, 'undefined', `${provider}: 모델 MCP 연결이 없다(--mcp 는 영향 없음)`);
+    const ai3 = createWorkerAi(parseWorkerArgs(['--provider', provider], env), env);
+    assert.equal(typeof ai3.runMcp, 'function', `${provider}: Codex·Claude Code 와 동일하게 MCP 직접 실행 지원`);
+    assert.equal(ai3.mcpSurface, 'v3', `${provider}: 기본 MCP v3`);
+    const ai1 = createWorkerAi(parseWorkerArgs(['--provider', provider, '--mcp', '1'], env), env);
+    assert.equal(ai1.mcpSurface, null, `${provider}: --mcp 1 은 예전 연결`);
   }
 });
 
@@ -129,11 +136,16 @@ test('임시 서버(설정 없음 = 운영 기본): 밝히지 않은 연결은 �
   const conn = async (o) => { const c = await connect(srv, o); open.push(c); return c; };
   assert.equal(srv.config.features.mcpDefault, 'v3', '/api/config features.mcpDefault');
 
-  // 밝히지 않은 표준 연결(ChatGPT·Claude.ai·Claude Code 의 사용자 HTTP 연결) = 새 연결 'all', 서버 안내도 새 연결용
+  // 밝히지 않은 표준 연결(ChatGPT·Claude.ai·Claude Code 의 사용자 HTTP 연결) = v3 'all'(사람 결정 도구 숨김), 서버 안내도 새 연결용
   for (const name of ['chatgpt', 'claude-ai', 'claude-code']) {
     const c = await conn({ name });
-    assert.ok(isV2(c.names), `${name}: ${c.names.join(',')}`);
+    assert.ok(isV3(c.names), `${name}: ${c.names.join(',')}`);
+    for (const hidden of HUMAN_DECISION_TOOLS) assert.ok(!c.names.includes(hidden), `${name} v3 에서 ${hidden} 숨김`);
     assert.match(c.instructions, /task\(맡기/); assert.match(c.instructions, /list_documents 로 문서를 찾아/); assert.ok(!/start_request|propose_changes/.test(c.instructions));
+  }
+  for (const hidden of HUMAN_DECISION_TOOLS) {
+    assert.equal(v2Keeps(hidden, 'all', 'v3'), false, `v3 에서 ${hidden} 숨김`);
+    assert.equal(v2Keeps(hidden, 'all', 'v2'), true, `명시적 v2 호환: ${hidden}`);
   }
   // 도구 범위 core 는 밝히지 않아도 새 연결의 범위로 본다
   const core = await conn({ headers: { 'X-Hwpx-Tools': 'core' } });
@@ -167,7 +179,7 @@ test('임시 서버(설정 없음 = 운영 기본): 밝히지 않은 연결은 �
   // 2026-07-28(무상태 — ChatGPT 이벤트): 같은 규칙. 발견(server/discover)·도구 목록·이벤트 설명이 연결에 맞게 나간다
   const discover = await modern(srv, 'server/discover');
   assert.match(discover.result.instructions, /task\(맡기/);
-  assert.ok(isV2((await modern(srv, 'tools/list')).result.tools.map((x) => x.name)), 'ChatGPT(2026-07-28) 기본 = 새 연결');
+  assert.ok(isV3((await modern(srv, 'tools/list')).result.tools.map((x) => x.name)), 'ChatGPT(2026-07-28) 기본 = v3(사람 결정 도구 숨김)');
   assert.ok(isV1((await modern(srv, 'tools/list', {}, { headers: { 'X-Hwpx-Mcp': '1' } })).result.tools.map((x) => x.name)), '2026-07-28 도 X-Hwpx-Mcp: 1 이면 예전 연결');
   assert.ok(isV1((await modern(srv, 'tools/list', {}, { clientName: 'hwpx-codex-worker' })).result.tools.map((x) => x.name)), '2026-07-28 도 hwpx- 는 예전 연결');
   assert.match((await modern(srv, 'server/discover', {}, { headers: { 'X-Hwpx-Mcp': '1' } })).result.instructions, /claim_next_request/);
@@ -182,7 +194,7 @@ test('임시 서버(설정 없음 = 운영 기본): 밝히지 않은 연결은 �
   // 브리지 기본(인자 없음) = 새 연결(X-Hwpx-Mcp: 3 — 이 브리지의 client 이름 hwpx-cowork-bridge 라도 밝혀서 새 연결), surface v1 = 예전 연결
   const seen = [];
   const fetchImpl = async (url, init) => { const h = new Headers(init?.headers); if (String(url).includes('/mcp')) seen.push(h.get('x-hwpx-mcp')); return fetch(url, init); };
-  for (const [opts, check] of [[{}, isV2], [{ surface: 'v1' }, isV1], [{ lean: true }, isV1]]) {
+  for (const [opts, check] of [[{}, isV3], [{ surface: 'v2' }, isV2], [{ surface: 'v1' }, isV1], [{ lean: true }, isV1]]) {
     seen.length = 0;
     const bridge = await createBridge({ url: `${srv.base}/mcp`, token: srv.tokens.a, channel: false, fetchImpl, log() {}, ...opts });
     const client = new Client({ name: 'claude-code', version: 'default-v2-test' });
@@ -230,7 +242,7 @@ test('임시 서버(설정 mcp.defaultSurface v1 — 시험 받침 기본): 밝�
   const client = new Client({ name: 'claude-code', version: 'default-v2-test' });
   try {
     const [a, b] = InMemoryTransport.createLinkedPair(); await bridge.server.connect(b); await client.connect(a);
-    assert.ok(isV2((await client.listTools()).tools.map((x) => x.name)), '브리지는 밝히므로 서버 설정과 상관없이 새 연결');
+    assert.ok(isV3((await client.listTools()).tools.map((x) => x.name)), '브리지는 밝히므로 서버 설정과 상관없이 v3(사람 결정 도구 숨김)');
   } finally { await client.close().catch(() => {}); await bridge.stop(); }
 });
 

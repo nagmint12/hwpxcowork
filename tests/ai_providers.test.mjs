@@ -37,7 +37,7 @@ test('Gemini REST: 키는 헤더에만 보내고 JSON schema·이미지·표 결
     return json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: '내부 추론' }, { text: JSON.stringify(result()) }] } }], modelVersion: 'test-gemini', usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 7 } });
   });
   const out = await ai.run({ ...input, attachments: [{ name: '그림.png', kind: 'image', mime: 'image/png', base64: 'TEST' }] });
-  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent');
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models/test-model:streamGenerateContent?alt=sse');
   assert.ok(!request.url.includes('unit-test-key'));
   assert.equal(request.headers['x-goog-api-key'], 'unit-test-key');
   assert.equal(request.body.generationConfig.responseMimeType, 'application/json');
@@ -83,7 +83,7 @@ test('BAZE 게이트웨이: 제공자별 BAZE 주소·Bearer 인증·추론 강�
   const handler = async (url, init) => {
     seen.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
     if (String(url).includes('/responses')) return json({ status: 'completed', model: 'gpt-6.1-sol', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result()) }] }], usage: { input_tokens: 1, output_tokens: 1 } });
-    if (String(url).includes(':generateContent')) return json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(result()) }] } }] });
+    if (String(url).includes(':generateContent') || String(url).includes(':streamGenerateContent')) return json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(result()) }] } }] });
     return json({ id: 'msg', type: 'message', role: 'assistant', model: 'claude-test', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(result()) }], usage: { input_tokens: 1, output_tokens: 1 } });
   };
   const openai = make('openai', handler, { gateway: 'baze', model: 'gpt-6.1-sol', effort: 'medium' });
@@ -92,10 +92,11 @@ test('BAZE 게이트웨이: 제공자별 BAZE 주소·Bearer 인증·추론 강�
   assert.equal(seen[0].url, 'https://api.baze.co/v1/gateway/responses');
   assert.equal(seen[0].headers.get('authorization'), 'Bearer unit-test-key');
   assert.deepEqual(seen[0].body.reasoning, { effort: 'medium' });
-  await make('gemini', handler, { gateway: 'baze' }).run(input);
-  assert.equal(seen[1].url, 'https://api.baze.co/v1/gateway/gemini/v1beta/models/test-model:generateContent');
+  await make('gemini', handler, { gateway: 'baze', effort: 'high' }).run(input);
+  assert.equal(seen[1].url, 'https://api.baze.co/v1/gateway/gemini/v1beta/models/test-model:streamGenerateContent?alt=sse');
   assert.equal(seen[1].headers.get('authorization'), 'Bearer unit-test-key');
   assert.equal(seen[1].headers.get('x-goog-api-key'), null);
+  assert.deepEqual(seen[1].body.generationConfig.thinkingConfig, { thinkingLevel: 'high' });
   await make('anthropic', handler, { gateway: 'baze', effort: 'low' }).run(input);
   assert.match(seen[2].url, /^https:\/\/api\.baze\.co\/v1\/gateway\/claude\/v1\/messages/);
   assert.equal(seen[2].headers.get('x-api-key'), 'unit-test-key');

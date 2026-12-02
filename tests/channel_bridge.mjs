@@ -408,10 +408,12 @@ try {
     'bridgeSurface: 기본 새 연결 · v1 은 밝힐 때(surface·v2:false·--lean·?v=1·?lean=1) · 인자가 주소보다 먼저');
     let bad = null; try { B.bridgeSurface({ surface: 'v5' }); } catch (e) { bad = e; }
     ok(/v1.*v2.*v3/.test(bad?.message || ''), '모르는 연결 종류는 거절');
+    let bad4 = null; try { B.bridgeSurface({ surface: 'v4' }); } catch (e) { bad4 = e; }
+    ok(!!bad4, 'v4(2026-12-01 실험)는 2026-12-02 보류로 지웠다 — 모르는 연결 종류');
     const P = (argv) => B.parseBridgeArgs(argv, {});
     ok(P([]).surface === null && P(['--v1']).surface === 'v1' && P(['--v2']).surface === 'v2' && P(['--v3']).surface === 'v3'
       && P(['--mcp', '1']).surface === 'v1' && P(['--mcp=2']).surface === 'v2' && P(['--mcp', '3']).surface === 'v3'
-      && P(['--v2', '--v1']).surface === 'v1' && P(['--lean']).lean === true && P(['--lean']).surface === null && P(['--mcp', '5']).bad.length === 1 && P(['--mcp', '4']).bad.length === 1 && P(['--channel', '--x']).unknown[0] === '--x',
+      && P(['--v2', '--v1']).surface === 'v1' && P(['--lean']).lean === true && P(['--lean']).surface === null && P(['--mcp', '5']).bad.length === 1 && P(['--mcp', '4']).bad.length === 1 && P(['--v4']).unknown[0] === '--v4' && P(['--channel', '--x']).unknown[0] === '--x',
     '브리지 명령줄: --v1·--v2·--v3·--mcp 1|2|3(마지막 것), --lean 은 따로, 잘못된 --mcp 는 bad');
   }
 

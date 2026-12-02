@@ -85,6 +85,13 @@ test('데스크톱 환경: 공동 작업용·실행기만은 PC 폴더 연결 �
   assert.equal(desktopEnvironment({ HWPX_COWORK_LOCAL: '1' }, '/u', '/n/node.exe', 'shared').HWPX_COWORK_LOCAL, undefined);
   assert.equal(desktopEnvironment({}, '/u', '/n/node.exe', 'runner').HWPX_COWORK_LOCAL, undefined);
   assert.equal(placeName('win32'), '이 PC'); assert.equal(placeName('darwin'), '내 Mac');
+  // AI 진단 기록은 설치 폴더(작업 폴더)가 아니라 그 운영 방식의 설정 폴더 아래 — 실행기 환경도 같은 곳(2026-12-02)
+  for (const mode of ['personal', 'shared', 'runner']) {
+    const userdata = path.join(os.tmpdir(), '한글 경로 ' + mode);
+    const env = desktopEnvironment({ HWPX_COWORK_DEBUG_DIR: 'C:\\Program Files\\x\\logs\\ai-debug' }, userdata, '/n/node.exe', mode);
+    assert.equal(env.HWPX_COWORK_DEBUG_DIR, path.join(userdata, 'logs', 'ai-debug'));
+    assert.equal(runnerEnvironment(env).HWPX_COWORK_DEBUG_DIR, path.join(userdata, 'logs', 'ai-debug'));
+  }
   const dir = temporary();
   try {
     const host = new DesktopHost({ payload: root, node: process.execPath, userdata: dir, mode: 'shared', platform: 'win32' });
@@ -341,7 +348,7 @@ test('서버 관리 화면은 이 앱의 서버에 연결한 실행기만 함께
   } finally { await m.shutdown(); cleanup(dir); }
 });
 
-test('연결 방식: 새 연결을 모르는 서버에는 v2 를 막고 v1 은 허용, Google CLI 는 --mcp 없이, 같은 AI·서버는 하나만', async () => {
+test('연결 방식: 새 연결을 모르는 서버에는 v2·v3 를 막고 v1 은 허용, 4개 실행기 모두 MCP 연결을 지원, 같은 AI·서버는 하나만', async () => {
   const dir = temporary();
   try {
     const { m, runners } = manager(dir, { fetch: { config: { features: {} } } });
@@ -352,10 +359,11 @@ test('연결 방식: 새 연결을 모르는 서버에는 v2 를 막고 v1 은 �
     assert.deepEqual([v1.mcp, v1.autoStart], [1, false]);
     assert.throws(() => m.updateRunner(v1.id, { mcp: 2 }), /지원하지 않습니다/);
     assert.throws(() => m.addRunner({ ai: 'claude-code', server: old.id, mcp: 1 }), /이미 있습니다/);
-    const gemini = m.addRunner({ ai: 'gemini-cli', server: old.id });
-    assert.equal(gemini.mcp, null, 'Google CLI 는 MCP 로 일하지 않는다');
+    assert.throws(() => m.addRunner({ ai: 'gemini-cli', server: old.id }), /MCP v3\(TSV\) 지원을 확인할 수 없습니다/);
+    const gemini = m.addRunner({ ai: 'gemini-cli', server: old.id, mcp: 1 });
+    assert.equal(gemini.mcp, 1, 'Gemini CLI·Antigravity 도 Codex·Claude Code 와 동일하게 MCP 버전을 선택한다');
     await m.start(gemini.id);
-    assert.deepEqual(runners.children[0].args, ['--provider', 'gemini-cli', '--url', 'https://old.example/mcp']);
+    assert.deepEqual(runners.children[0].args, ['--provider', 'gemini-cli', '--url', 'https://old.example/mcp', '--mcp', '1']);
     await m.start(v1.id);
     assert.deepEqual(runners.children[1].args.slice(-2), ['--mcp', '1']);
     assert.throws(() => m.addRunner({ ai: 'openai', server: old.id }), /AI를 골라/, 'API 키 실행기는 이 창에서 다루지 않는다');
@@ -626,11 +634,13 @@ test('DesktopHost CLI 준비: 자동 시작은 설치·로그인 없이 오류, 
     assert.deepEqual(ran, ['auth:codex', 'install', 'auth:codex', 'login', 'auth:codex']);
     assert.equal(notes.length, 2); assert.match(notes[1], /브라우저/);
     ran.length = 0;
-    answers = [{ installed: false, ready: false, reason: 'Gemini CLI를 찾지 못했습니다. 설치 후 gemini로 먼저 로그인하세요.' }];
-    await assert.rejects(host.prepareCli('gemini-cli', { interactive: true }), /Gemini CLI를 찾지 못했습니다/);
-    assert.deepEqual(ran, ['auth:gemini-cli'], 'Google CLI 는 설치·로그인을 앱이 하지 않는다');
-    answers = [{ installed: true, ready: true, note: '로그인 유효성은 실제 요청에서 확인됩니다' }];
-    assert.equal((await host.prepareCli('antigravity')).installed, true);
+    answers = [{ installed: false, ready: false }, { installed: true, ready: false }, { installed: true, ready: true }];
+    assert.equal((await host.prepareCli('gemini-cli', { interactive: true })).ready, true);
+    assert.deepEqual(ran, ['auth:gemini-cli', 'install', 'auth:gemini-cli', 'login', 'auth:gemini-cli'], 'Gemini CLI 도 앱이 설치·로그인을 돕는다');
+    ran.length = 0;
+    answers = [{ installed: false, ready: false }, { installed: true, ready: true }];
+    assert.equal((await host.prepareCli('antigravity', { interactive: true })).installed, true);
+    assert.deepEqual(ran, ['auth:antigravity', 'install', 'auth:antigravity'], 'Antigravity(agy) 도 앱이 설치·로그인을 돕는다');
     // 같은 AI 의 준비는 겹치지 않는다
     ran.length = 0; let release;
     host.auth = async (provider) => { ran.push(`start:${provider}`); if (!release) await new Promise((r) => { release = r; }); ran.push(`end:${provider}`); return { installed: true, ready: true }; };
@@ -732,12 +742,12 @@ test('공개 배포는 폐기된 루트 bat 대신 앱 실행기와 지원되는
     const { m, runners } = manager(dir);
     for (const [name, want] of Object.entries(REMOVED_BATS)) {
       if (!want || name === 'start-google-agent.bat') continue;
-      const runner = m.snapshot().runners.find((r) => r.ai === want.ai) || m.addRunner({ ai: want.ai, server: LOCAL_SERVER, mcp: want.mcp ?? 2 });
+      const runner = m.snapshot().runners.find((r) => r.ai === want.ai) || m.addRunner({ ai: want.ai, server: LOCAL_SERVER, mcp: want.mcp ?? 3 });
       if (want.mcp) m.updateRunner(runner.id, { mcp: want.mcp });
       await m.start(runner.id);
       const child = runners.children.at(-1);
-      // 예전 bat: node scripts\ai-worker.mjs(codex 는 codex-agent.mjs — 같은 ai-worker 실행기, AI 협업 큐는 기본 꺼짐) --provider <ai> [--mcp 2]
-      assert.deepEqual(child.args, ['--provider', want.ai, '--url', 'http://127.0.0.1:47123/mcp', ...(want.mcp ? ['--mcp', String(want.mcp)] : [])], name);
+      // 4개 실행기(codex·claude-code·gemini-cli·antigravity) 모두 동일한 --mcp 옵션을 넘긴다
+      assert.deepEqual(child.args, ['--provider', want.ai, '--url', 'http://127.0.0.1:47123/mcp', '--mcp', String(want.mcp ?? 3)], name);
       assert.equal(child.env.HWPX_COWORK_TOKEN, LOCAL_TOKEN, `${name}: setx 로 둔 토큰 대신 앱이 환경 변수로`);
       await m.stop(runner.id);
     }
@@ -767,4 +777,22 @@ test('앱 묶음에 실행기가 쓰는 파일이 다 들어간다: setup-worker
   const html = fs.readFileSync(path.join(root, 'deploy/desktop/runners.html'), 'utf8');
   assert.match(html, /Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'"/);
   assert.match(html, /<script src="runners\.js"><\/script>/);
+});
+
+// 2026-12-02: 앱의 [파일 열기]·연결 프로그램·두 번째 실행이 HWPX 만 받아 office 문서를 열 길이 없었다
+test('데스크톱 파일 열기: HWPX·HWP·Word·PowerPoint·Excel·PDF·Markdown·HTML 을 받고 그 밖은 거절', async () => {
+  const { officeFileArguments, openOfficeFile, OPENABLE_EXTENSIONS } = await import('../deploy/desktop/office-files.mjs');
+  for (const ext of ['hwpx', 'docx', 'pptx', 'xlsx', 'pdf', 'md', 'html']) assert.ok(OPENABLE_EXTENSIONS.includes(ext), ext);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-open-test-'));
+  try {
+    const got = officeFileArguments(['--mode', 'personal', 'a.DOCX', 'b.pptx', 'c.txt', '-x', 'd.hwpx', 'e.md'], dir);
+    assert.deepEqual(got.map((p) => path.basename(p)), ['a.DOCX', 'b.pptx', 'd.hwpx', 'e.md']);
+    const docx = path.join(dir, 'report.docx'); fs.writeFileSync(docx, 'PK');
+    const file = await openOfficeFile(docx);
+    assert.equal(file.name, 'report.docx'); assert.equal(file.size, 2); await file.close();
+    const txt = path.join(dir, 'memo.txt'); fs.writeFileSync(txt, 'x');
+    await assert.rejects(openOfficeFile(txt), /HWPX·Word/);
+    const empty = path.join(dir, 'empty.pptx'); fs.writeFileSync(empty, '');
+    await assert.rejects(openOfficeFile(empty), /내용이 있는/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

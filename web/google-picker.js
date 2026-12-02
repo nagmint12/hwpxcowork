@@ -7,7 +7,7 @@ export function pickDriveFile(token, { projectNumber, pickerKey }) {
   return new Promise(resolve => {
     const dialog = new picker.PickerBuilder().addView(view).setAppId(projectNumber)
       .setDeveloperKey(pickerKey).setOAuthToken(token).setOrigin(location.origin).setLocale('ko')
-      .setTitle('Google Drive에서 HWPX 파일 선택').setCallback(data => {
+      .setTitle('Google Drive에서 문서 선택 (HWPX·Word·PowerPoint·Excel·PDF·Markdown·HTML)').setCallback(data => {
         if (data.action === picker.Action.CANCEL) { dialog.dispose(); resolve(null); }
         if (data.action === picker.Action.PICKED) {
           dialog.dispose();

@@ -104,6 +104,12 @@ test('DOCX: 제안 = 제안마다 작성자가 다른 Word 변경 추적 → 거
   meta = await store.get(doc.id);
   assert.deepEqual(meta.proposals.map((p) => p.status), ['rejected', 'undone']);
   await assert.rejects(store.apply(doc.id, p1.pid), (e) => e.code === 'STATE');
+  await store.apply(doc.id, p2.pid, '관리자', { expectedStatus: 'undone' });
+  assert.equal((await texts(store, doc.id))[2], '둘째 문단。');
+  await store.undo(doc.id, p2.pid);
+  await store.reject(doc.id, p2.pid, '관리자', { expectedStatus: 'undone' });
+  assert.equal((await texts(store, doc.id))[2], '第二段。');
+  assert.equal(((await store.read(doc.id, 'docs_read', { revisions: true })).detail.revisions || []).length, 0);
 
   // 반영 뒤에 문단 위치를 기준으로 한 제안이 들어왔으면 그 앞 반영은 되돌리지 않는다(STALE) — 그 제안을 거절하면 다시 된다
   const p3 = (await store.propose(doc.id, { tool: 'docs_apply', ops: [{ op: 'findReplace', find: '标题', replace: '제목' }] }));
@@ -116,6 +122,16 @@ test('DOCX: 제안 = 제안마다 작성자가 다른 Word 변경 추적 → 거
   const after = await texts(store, doc.id);
   assert.equal(after[0], '标题');
   assert.ok(!after.includes('끝 문단'));
+
+  // 반영할 때 다른 작성자의 변경 추적이 이미 있었던 경우, 두 반영을 역순으로 되돌려도 그 추적이 다시 나타나지 않는다.
+  const a = await store.propose(doc.id, { tool: 'docs_apply', ops: [{ op: 'findReplace', find: '第一段', replace: '본문 하나' }], by: 'Claude' });
+  const b = await store.propose(doc.id, { tool: 'docs_apply', ops: [{ op: 'findReplace', find: '第二段', replace: '본문 둘' }], by: 'Codex' });
+  await store.apply(doc.id, a.pid);
+  await store.apply(doc.id, b.pid);
+  await store.undo(doc.id, b.pid);
+  await store.undo(doc.id, a.pid);
+  assert.deepEqual(await texts(store, doc.id), after);
+  assert.equal(((await store.read(doc.id, 'docs_read', { revisions: true })).detail.revisions || []).length, 0);
 });
 
 test('DOCX: 잘못된 op 는 GenOffice 안내 오류 그대로, 문서·제안 그대로', { skip }, async (t) => {
@@ -186,11 +202,28 @@ test('PPTX: 붙잡은 제안 — 반영 전 파일 그대로, 고정 ID 로 차�
   assert.deepEqual(await now(), ['3분기 보고', '매출이 12% 늘었습니다.']);
   await assert.rejects(store.apply(deck.id, pc.pid), (e) => e.code === 'STALE', '같은 요소를 그새 바꿨으면 STALE');
 
+  const file = await store.filePath(deck.id);
+  const beforeUndo = await fs.readFile(file);
   await store.undo(deck.id, pb.pid);    // 뒤에 반영된 #a 는 다른 요소 — 다시 적용해 살린다
   assert.deepEqual(await now(), ['3분기 보고', '매출이 늘었습니다.']);
   await store.reject(deck.id, pc.pid);
   const meta = await store.get(deck.id);
   assert.deepEqual(meta.proposals.map((p) => p.status), ['applied', 'undone', 'rejected']);
+  const afterUndo = await fs.readFile(file);
+  const decision = { expectedStatus: 'undone', expectedDecision: meta.proposals[1].log.length };
+  await assert.rejects(store.apply(deck.id, pb.pid), (e) => e.code === 'STATE', '종전 화면의 뒤늦은 반영은 거절한다');
+  const decisions = await Promise.allSettled([store.apply(deck.id, pb.pid, '검토자', decision), store.reject(deck.id, pb.pid, '검토자', decision)]);
+  assert.deepEqual(decisions.map((r) => r.status), ['fulfilled', 'rejected']);
+  assert.equal(decisions[1].reason.code, 'STATE');
+  assert.deepEqual(await fs.readFile(file), beforeUndo, '다른 슬라이드에 있던 후속 편집도 포함해 복원');
+  await store.undo(deck.id, pb.pid);
+  assert.deepEqual(await fs.readFile(file), afterUndo);
+  await assert.rejects(store.apply(deck.id, pb.pid, '검토자', decision), (e) => e.code === 'STATE', '같은 상태로 돌아와도 이전 클릭은 다시 실행하지 않는다');
+  const changed = await fs.readFile(src);
+  await store.replaceFile(deck.id, changed, '다른 편집자');
+  await assert.rejects(store.apply(deck.id, pb.pid, '검토자', { expectedStatus: 'undone' }), (e) => e.code === 'STALE');
+  await store.reject(deck.id, pb.pid, '검토자', { expectedStatus: 'undone' });
+  assert.deepEqual(await fs.readFile(file), changed, '재반영 충돌과 거절은 다른 편집자가 저장한 내용을 보존한다');
 });
 
 test('PDF: 읽기만(pdf_read), 편집·메모는 거절', { skip }, async (t) => {

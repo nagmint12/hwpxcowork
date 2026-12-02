@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ServiceError } from './service.js';
 import { readConfigFile, checkConfigRevision, writeConfigFile } from './admin-settings.js';
-import { LIMIT_DEFAULTS, LIMIT_RANGE, SELF_ISSUE_ROLES, SELF_ISSUE_MAX_RANGE, normalizeSelfIssue } from './config.js';
+import { LIMIT_DEFAULTS, LIMIT_RANGE, SELF_ISSUE_ROLES, SELF_ISSUE_MAX_RANGE, normalizeSelfIssue, isPersonalMode } from './config.js';
 
 export const ROLES = ['admin', 'editor', 'viewer'];
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -155,11 +155,14 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
   // ── 기능 설정(2026-11-18): 개인 토큰 스스로 발급 ──
   const themes = discoverThemes();
   const selfIssueOf = (raw) => normalizeSelfIssue(object(raw.accounts) ? raw.accounts.selfIssue : null);
+  // personal: 혼자 쓰기(개인용 설치 — config.js isPersonalMode, 2026-12-02 0.7.1). 그때는 개인 토큰 스스로 발급을 켜지 못하고(saveFeatures)
+  // 켜져 있던 설정도 쓰지 않는다(issueSelf·/api/config selfIssue) — 이 PC 에서 나만 쓰는 서버라 남에게 토큰을 줄 일이 없다
   function features(current = read()) {
     return {
       motionThemes: { ...motionPolicy(current.raw.motionThemes, themes), installed: themes.map(({id,name}) => ({id,name})) },
       selfIssue: { ...selfIssueOf(current.raw), issued: usersOf(current.raw).filter((u) => u.selfIssued).length },
       roles: [...SELF_ISSUE_ROLES], range: { max: [...SELF_ISSUE_MAX_RANGE] }, revision: current.revision,
+      personal: isPersonalMode(config),
     };
   }
 
@@ -174,6 +177,8 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
     if (s?.role !== undefined && !SELF_ISSUE_ROLES.includes(s.role)) throw fail('INVALID_FEATURES', '발급 계정의 역할은 편집자(editor) 또는 보기만(viewer)입니다');
     const [min, max] = SELF_ISSUE_MAX_RANGE;
     if (s?.max !== undefined && !(Number.isInteger(s.max) && s.max >= min && s.max <= max)) throw fail('INVALID_FEATURES', `발급 한도는 ${min}~${max} 사이의 정수입니다`);
+    // 혼자 쓰기에서는 켜지 못한다(끄기·역할·한도는 받는다 — 예전에 켜 둔 설정을 끌 수 있게)
+    if (s?.enabled === true && isPersonalMode(config)) throw fail('SELF_ISSUE_PERSONAL', '혼자 쓰기(이 PC에서 나만 쓰는 방식)에서는 개인 토큰 발급을 켤 수 없습니다. 함께 쓰기로 바꾸면 켤 수 있습니다.', 409);
     const current = read();
     checkConfigRevision(revision, current);
     const merged = { ...selfIssueOf(current.raw), ...s };
@@ -193,7 +198,8 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
    */
   function issueSelf({ name } = {}) {
     const s = normalizeSelfIssue(config.accounts?.selfIssue);
-    if (!s.enabled) throw fail('SELF_ISSUE_OFF', '이 서버는 개인 토큰 발급을 받지 않습니다. 관리자에게 접속 토큰을 받으세요.', 403);
+    // 혼자 쓰기(개인용 설치)에서는 예전에 켜 둔 설정이 남아 있어도 받지 않는다(2026-12-02 0.7.1)
+    if (!s.enabled || isPersonalMode(config)) throw fail('SELF_ISSUE_OFF', '이 서버는 개인 토큰 발급을 받지 않습니다. 관리자에게 접속 토큰을 받으세요.', 403);
     const clean = cleanUserName(name);
     if (!clean || [...clean].length > 40 || !nameHasLetter(clean)) throw fail('BAD_NAME', '이름은 글자나 숫자가 들어간 1~40자로 입력해 주세요');
     const t = now();

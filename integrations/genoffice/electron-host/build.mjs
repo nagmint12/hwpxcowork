@@ -2,7 +2,7 @@
 //   runtime\node.exe integrations/genoffice/electron-host/build.mjs [slides] [pdf]
 // 'electron' 은 electron.cjs(대역)로, electron-vite 의 '?asset' 은 실제 파일 경로 글로 바꾼다. 결과 dist/<앱>-main.cjs(생성물 — 손으로 고치지 않음)
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -82,6 +82,16 @@ for (const name of want) {
   if (r.errors.length) process.exit(1);
   writeFileSync(path.join(HERE, 'dist', `${name}-main.json`), JSON.stringify({ entry: APPS[name].entry, builtAt: new Date().toISOString(), ms: Date.now() - t0 }, null, 1));
   console.log(`[electron-host] ${name} → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
+}
+// PDF 시스템 OCR 도우미(Windows.Media.Ocr win-ocr.exe / macOS Vision vision-ocr)를 resources/ocr 로 복사(저작권 없는 OS OCR 브리지)
+for (const helper of ['win-ocr.exe', 'vision-ocr']) {
+  const src = path.join(GO, 'packages', 'pdf2docx', 'ocr-helper', helper);
+  if (existsSync(src)) {
+    const dstDir = path.join(HERE, 'resources', 'ocr');
+    mkdirSync(dstDir, { recursive: true });
+    copyFileSync(src, path.join(dstDir, helper));
+    console.log(`[electron-host] ocr → ${path.relative(ROOT, path.join(dstDir, helper))}`);
+  }
 }
 
 // 빈 문서 생성기: Docs 앱의 새 문서(buildBlankDocx — apps/docs/src/renderer/file-actions.ts blankDocxBytes 와 같은 선택지는 서버가 넘긴다),

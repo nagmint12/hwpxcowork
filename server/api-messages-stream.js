@@ -82,3 +82,123 @@ export function messageFromSse(text) {
   Object.defineProperty(message, 'cutInputs', { value: cut.filter((id) => kept.has(id)), enumerable: false });
   return message;
 }
+
+/**
+ * [hwpx-cowork 2026-12-02] OpenAI Responses API 스트리밍(SSE) 본문 → 비스트리밍 응답과 같은 response 객체.
+ * Claude 와 마찬가지로 64,000 토큰 긴 생성에서 5분 머리글 대기 한도에 걸리지 않게 스트리밍으로 받고 한 번에 조립한다.
+ * response.completed / response.incomplete 가 오면 그 response 객체를 쓰고(출력 항목이 비었으면 누적 항목으로 보충),
+ * error / response.failed 는 API_STREAM_ERROR, 완료 이벤트 없이 끊기면 API_STREAM_INCOMPLETE 를 던진다.
+ */
+export function responseFromSse(text) {
+  let finalResponse = null; let baseResponse = null;
+  const items = new Map();
+  const ensureItem = (idx) => items.get(idx);
+  for (const { event, data } of sseEvents(text)) {
+    if (!data || data === '[DONE]') continue;
+    let ev;
+    try { ev = JSON.parse(data); } catch { continue; }
+    const type = ev?.type || event;
+    if (type === 'error' || type === 'response.failed') {
+      const err = ev?.error || ev?.response?.error || ev;
+      const kind = String(err?.code || err?.type || 'error').replace(/[^a-z0-9_]/gi, '').slice(0, 40) || 'error';
+      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind });
+    }
+    if (type === 'response.created' || type === 'response.in_progress') {
+      if (ev.response && typeof ev.response === 'object') baseResponse = structuredClone(ev.response);
+    } else if (type === 'response.output_item.added' && Number.isInteger(ev.output_index) && ev.item) {
+      items.set(ev.output_index, structuredClone(ev.item));
+    } else if (type === 'response.content_part.added' && Number.isInteger(ev.output_index) && Number.isInteger(ev.content_index) && ev.part) {
+      const item = ensureItem(ev.output_index);
+      if (item) { if (!Array.isArray(item.content)) item.content = []; item.content[ev.content_index] = structuredClone(ev.part); }
+    } else if (type === 'response.output_text.delta' && Number.isInteger(ev.output_index)) {
+      const item = ensureItem(ev.output_index);
+      if (item) {
+        if (!Array.isArray(item.content)) item.content = [];
+        const ci = Number.isInteger(ev.content_index) ? ev.content_index : 0;
+        if (!item.content[ci]) item.content[ci] = { type: 'output_text', text: '' };
+        item.content[ci].text = (item.content[ci].text || '') + (ev.delta || '');
+      }
+    } else if (type === 'response.output_text.done' && Number.isInteger(ev.output_index) && typeof ev.text === 'string') {
+      const item = ensureItem(ev.output_index);
+      if (item) {
+        if (!Array.isArray(item.content)) item.content = [];
+        const ci = Number.isInteger(ev.content_index) ? ev.content_index : 0;
+        if (!item.content[ci]) item.content[ci] = { type: 'output_text', text: '' };
+        item.content[ci].text = ev.text;
+      }
+    } else if (type === 'response.refusal.delta' && Number.isInteger(ev.output_index)) {
+      const item = ensureItem(ev.output_index);
+      if (item) {
+        if (!Array.isArray(item.content)) item.content = [];
+        const ci = Number.isInteger(ev.content_index) ? ev.content_index : 0;
+        if (!item.content[ci]) item.content[ci] = { type: 'refusal', refusal: '' };
+        item.content[ci].refusal = (item.content[ci].refusal || '') + (ev.delta || '');
+      }
+    } else if (type === 'response.function_call_arguments.delta' && Number.isInteger(ev.output_index)) {
+      const item = ensureItem(ev.output_index);
+      if (item) item.arguments = (item.arguments || '') + (ev.delta || '');
+    } else if (type === 'response.function_call_arguments.done' && Number.isInteger(ev.output_index) && typeof ev.arguments === 'string') {
+      const item = ensureItem(ev.output_index);
+      if (item) item.arguments = ev.arguments;
+    } else if (type === 'response.output_item.done' && Number.isInteger(ev.output_index) && ev.item) {
+      items.set(ev.output_index, structuredClone(ev.item));
+    } else if (type === 'response.completed' || type === 'response.incomplete') {
+      finalResponse = ev.response && typeof ev.response === 'object' ? structuredClone(ev.response) : { ...(baseResponse || {}), status: type === 'response.completed' ? 'completed' : 'incomplete' };
+    }
+  }
+  if (!finalResponse) throw streamFault('API_STREAM_INCOMPLETE', '스트리밍 응답이 끝나기 전에 끊겼습니다');
+  if ((!Array.isArray(finalResponse.output) || !finalResponse.output.length) && items.size) {
+    finalResponse.output = [...items.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  }
+  return finalResponse;
+}
+
+/**
+ * [hwpx-cowork 2026-12-02] Gemini streamGenerateContent(?alt=sse) 본문 → 비스트리밍 generateContent 와 같은 응답 객체.
+ * thought · thoughtSignature · functionCall · inlineData 블록을 손실 없이 보존하고, 순수 인접 텍스트 조각만 합친다.
+ */
+export function geminiResponseFromSse(text) {
+  let sawChunk = false;
+  let modelVersion = null;
+  let usageMetadata = null;
+  let promptFeedback = null;
+  let finishReason = null;
+  let role = 'model';
+  const parts = [];
+  const plainText = (p) => p && typeof p === 'object' && typeof p.text === 'string' && !p.thoughtSignature && !p.functionCall && !p.inlineData && !p.executableCode && !p.codeExecutionResult;
+  for (const { data } of sseEvents(text)) {
+    if (!data || data === '[DONE]') continue;
+    let ev;
+    try { ev = JSON.parse(data); } catch { continue; }
+    if (ev?.error) {
+      const kind = String(ev.error?.status || ev.error?.code || 'error').replace(/[^a-z0-9_]/gi, '').slice(0, 40) || 'error';
+      throw Object.assign(streamFault('API_STREAM_ERROR', `스트리밍 응답이 오류로 끝났습니다(${kind})`), { type: kind });
+    }
+    sawChunk = true;
+    if (typeof ev.modelVersion === 'string' && ev.modelVersion) modelVersion = ev.modelVersion;
+    if (ev.usageMetadata && typeof ev.usageMetadata === 'object') usageMetadata = { ...(usageMetadata || {}), ...ev.usageMetadata };
+    if (ev.promptFeedback && typeof ev.promptFeedback === 'object') promptFeedback = ev.promptFeedback;
+    const cand = ev.candidates?.[0];
+    if (!cand) continue;
+    if (cand.content?.role) role = cand.content.role;
+    if (cand.finishReason) finishReason = cand.finishReason;
+    for (const part of cand.content?.parts || []) {
+      if (!part || typeof part !== 'object') continue;
+      const prev = parts[parts.length - 1];
+      if (plainText(prev) && plainText(part) && Boolean(prev.thought) === Boolean(part.thought)) {
+        prev.text += part.text;
+      } else {
+        parts.push(structuredClone(part));
+      }
+    }
+  }
+  if (!sawChunk || (!finishReason && !promptFeedback?.blockReason)) {
+    throw streamFault('API_STREAM_INCOMPLETE', '스트리밍 응답이 끝나기 전에 끊겼습니다');
+  }
+  const out = {};
+  if (modelVersion) out.modelVersion = modelVersion;
+  if (usageMetadata) out.usageMetadata = usageMetadata;
+  if (promptFeedback) out.promptFeedback = promptFeedback;
+  if (parts.length || finishReason) out.candidates = [{ ...(finishReason ? { finishReason } : {}), content: { role, parts } }];
+  return out;
+}

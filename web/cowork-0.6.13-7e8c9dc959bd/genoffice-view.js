@@ -1,5 +1,5 @@
 // [hwpx-cowork] DOCX·PPTX·PDF 문서 탭(GenOffice 엔진, 2026-11-30 — docs/GENOFFICE_INTEGRATION_2026-11-30.md §8).
-// 왼쪽 = GenOffice Docs 편집기(iframe /genoffice/docs/ — DOCX 만; PPTX·PDF 는 아직 화면 없이 파일 받기), 오른쪽 = AI 작업(지시·요청·제안).
+// 왼쪽은 서버의 GenOffice 편집기와 제안 검토 단추, 오른쪽은 AI 작업·대화 탭이다.
 // 우리 AI 방식 그대로: AI 가 GenOffice 도구로 낸 편집 = 제안 하나 → 사람이 [반영]·[거절]·[되돌리기]. DOCX 제안은 편집기 안에
 // Word 변경 추적(작성자 '<AI> · 제안 #n')으로 보이고, 카드를 누르면 그 자리로 간다. 반영·거절 전에 편집기의 저장 안 한 고침을 먼저 저장한다.
 // 실시간 알림(WebSocket)은 HWPX 문서만 받으므로 이 화면은 2초마다 서버 판을 본다.
@@ -21,7 +21,7 @@ const KIND_LABEL = { docx: 'Word', pptx: 'PowerPoint', xlsx: 'Excel', pdf: 'PDF'
 // [파일] 메뉴(2026-11-30 오후 — 사용자 지시 '파일 열기 등이 적절히 연결되게'): 데스크톱 GenOffice 의 셸 메뉴와 같은 명령.
 // 명령은 편집기 화면 다리(integrations/genoffice/web-apps/electron-renderer.js __hwpxBridge.menu)가 받는다 — 다리가 아는 명령만 보인다
 const FILE_ITEMS = [
-  { cmd: 'open', label: '열기…', key: 'Ctrl+O' },
+  { cmd: 'open', label: '열기', key: 'Ctrl+O' },   // 2026-12-02 위쪽 막대 메뉴 글 끝 '…' 없앰(앱 아이콘 메뉴와 같은 규칙)
   { cmd: 'save', label: '저장', key: 'Ctrl+S', edit: true },
   { cmd: 'save-as', label: '저장하고 파일로 받기', key: 'Ctrl+Shift+S' },
   { cmd: 'export-docx', label: 'Word 문서로 내보내기(.docx)' },
@@ -32,6 +32,8 @@ const FILE_ITEMS = [
   { cmd: 'print', label: '인쇄', key: 'Ctrl+P' },
 ];
 const PROPOSAL_LABEL = { pending: '대기', applied: '반영됨', rejected: '거절됨', undone: '되돌림', settled: '편집기에서 처리됨' };
+const canDecide = (p) => p?.actions ? p.actions.includes('apply') : p?.status === 'pending';
+const proposalLabel = (p) => `제안 #${p.pid} · ${PROPOSAL_LABEL[p.status] || p.status}${p.reason ? ' · ' + clip(p.reason, 60) : ''}`;
 
 function ensureCss() {
   if (document.querySelector('link[data-genoffice-css]')) return;
@@ -53,8 +55,33 @@ function changeLines(p) {
   return out.slice(0, 12);
 }
 
+const OfficeResults = {
+  props: { rid: { type: Number, default: null } },
+  template: `<div>
+    <div class="gof-prop" v-for="p in proposals" :key="p.pid" :data-pid="p.pid" :data-status="p.status" data-testid="gof-proposal" @click="reveal(p)">
+      <div class="gof-prop-head"><b>제안 #{{ p.pid }}</b><span class="muted">{{ p.mode === 'tracked' ? '변경 추적' : '반영 때 적용' }}</span><span class="chip" :data-status="p.status">{{ proposalLabel(p.status) }}</span></div>
+      <p class="muted" v-if="p.reason">{{ p.reason }}</p>
+      <ul class="gof-changes"><li v-for="(c, i) in changeLines(p)" :key="i" :class="c.kind">{{ clip(c.text, 80) }}</li></ul>
+      <div class="row gof-acts" @click.stop>
+        <template v-if="canDecide(p) && canEdit"><button class="small primary" :disabled="busy" @click="act(p, 'apply')" data-testid="gof-apply">반영</button><button class="small" :disabled="busy" @click="act(p, 'reject')" data-testid="gof-reject">거절</button></template>
+        <button class="small" v-else-if="p.status === 'applied' && canEdit" :disabled="busy" @click="act(p, 'undo')" data-testid="gof-undo">되돌리기</button>
+      </div>
+    </div>
+    <p v-for="(m, i) in memos" :key="'m'+i" class="gof-answer">{{ m.comment || '문서에 메모를 남겼습니다.' }}</p>
+    <button v-for="a in files" :key="a.aid" type="button" class="small" @click="downloadAttachment(a)" :title="a.name + ' 내려받기'">↓ {{ a.name }}</button>
+  </div>`,
+  setup(props) {
+    const d = inject('doc');
+    const request = computed(() => d.request(props.rid));
+    const proposals = computed(() => d.proposalsOf(props.rid));
+    const memos = computed(() => (request.value?.comments || []).map((c) => d.s.memos.find((m) => m.mid === c.mid) || c));
+    const files = computed(() => (request.value?.resultAttachments || []).map((aid) => d.attachment(aid)).filter(Boolean));
+    return { ...inject('officeReview'), proposals, memos, files, changeLines, clip, proposalLabel: (s) => PROPOSAL_LABEL[s] || s };
+  },
+};
+
 export const GenofficeView = {
-  components: { ChatTab, AttachChips, DropZone },
+  components: { ChatTab, AttachChips, DropZone, OfficeResults },
   props: { id: { type: String, required: true }, active: Boolean },
   emits: ['state', 'unavailable'],
   template: `<div class="gof" :data-kind="doc && doc.kind" data-testid="genoffice-view">
@@ -77,10 +104,23 @@ export const GenofficeView = {
     </Teleport>
     <div class="gof-main">
       <div class="gof-editor">
+        <div v-if="doc && doc.editable" role="group" aria-label="AI 제안 검토" class="gof-review-bar" :data-status="reviewTarget?.status || 'empty'" :data-pid="reviewTarget?.pid">
+          <strong>AI 제안</strong>
+          <select v-if="reviewChoices.length > 1" aria-label="검토할 제안" :value="reviewTarget.pid" :disabled="busy" @change="selectedPid = Number($event.target.value)">
+            <option v-for="p in reviewChoices" :key="p.pid" :value="p.pid">{{ proposalLabel(p) }}</option>
+          </select>
+          <span v-else class="gof-review-label" role="status">{{ reviewTarget ? proposalLabel(reviewTarget) : '검토할 제안 없음' }}</span>
+          <span v-if="!canEdit" class="muted">읽기 전용</span>
+          <div class="gof-review-buttons">
+            <button type="button" class="small primary" :disabled="busy || !canEdit || !canDecide(reviewTarget)" @click="act(reviewTarget, 'apply')">반영</button>
+            <button type="button" class="small" :disabled="busy || !canEdit || !canDecide(reviewTarget)" @click="act(reviewTarget, 'reject')">거절</button>
+            <button v-if="reviewTarget?.status === 'applied' && canEdit" type="button" class="small" :disabled="busy" @click="act(reviewTarget, 'undo')">되돌리기</button>
+          </div>
+        </div>
         <iframe v-if="editorUrl" :key="frameKey" ref="frame" class="gof-frame" :src="editorUrl" title="GenOffice 문서 편집기" data-testid="gof-frame" :data-app="editorApp" @load="onFrameLoad"></iframe>
         <div v-else-if="doc && cfg" class="gof-noeditor">
           <p><b>{{ kindLabel }}</b> 편집기 화면을 이 서버에서 아직 쓸 수 없습니다.</p>
-          <p class="muted" v-if="doc.editable">AI 에게 맡기면 GenOffice 방식 그대로 제안이 만들어지고, 오른쪽에서 반영·거절합니다. 결과는 [파일 받기]로 확인하세요.</p>
+          <p class="muted" v-if="doc.editable">AI가 보낸 제안은 위의 반영·거절 단추로 검토할 수 있습니다.</p>
           <p class="muted" v-else>지금은 읽기·질문만 됩니다.</p>
         </div>
       </div>
@@ -112,7 +152,7 @@ export const GenofficeView = {
               <DropZone ref="dz" compact label="첨부" title="자료 첨부 — 파일을 끌어다 놓거나, 눌러서 고르거나, 붙여 넣으세요" @files="addFiles"/>
               <select v-if="pickable.length" class="cmp-pick" @change="pickExisting" aria-label="문서 첨부함에서 고르기" title="이 문서에 올려 둔 첨부에서 고르기"><option value="">첨부함에서…</option><option v-for="a in pickable" :key="a.aid" :value="a.aid">{{ a.name }}</option></select>
             </div>
-            <div class="cmp-chips" v-if="atts.length || uploading.length"><AttachChips :aids="atts" removable @remove="removeAtt"/><span class="chip uploading" v-for="u in uploading" :key="u"><span class="spin dark"></span>{{ u }} 올리는 중…</span></div>
+            <div class="cmp-chips" v-if="atts.length || uploading.length"><AttachChips :aids="atts" removable @remove="removeAtt"/><span class="chip uploading" v-for="u in uploading" :key="u.id"><span class="spin dark"></span>{{ u.name }} 올리는 중…</span></div>
             <div v-show="canChooseRun && runOpen" :id="runId" class="cmp-run" role="group" aria-label="이 요청의 모델 설정" data-testid="gof-run">
               <div class="muted" v-if="runLoading" role="status">모델 목록 불러오는 중…</div>
               <div class="muted" v-else-if="runLoadError" role="alert">{{ runLoadError }} <button class="small" type="button" @click="loadRuns">다시 불러오기</button></div>
@@ -160,24 +200,10 @@ export const GenofficeView = {
             <span v-if="r.options?.runSettings" class="gof-req-run" :title="'이 요청의 모델 설정'">{{ runLine(r.options.runSettings) }}</span>
           </div>
           <p class="gof-answer" v-if="r.aiSummary" data-testid="gof-answer"><span class="ai">✦</span> {{ r.aiSummary }}</p>
-          <div class="gof-prop" v-for="p in proposalsOf(r)" :key="p.pid" :data-pid="p.pid" :data-status="p.status" data-testid="gof-proposal" @click="reveal(p)">
-            <div class="gof-prop-head"><b>제안 #{{ p.pid }}</b><span class="muted">{{ p.mode === 'tracked' ? '변경 추적' : '반영 때 적용' }}</span><span class="chip" :data-status="p.status">{{ proposalLabel(p.status) }}</span></div>
-            <p class="muted" v-if="p.reason">{{ p.reason }}</p>
-            <ul class="gof-changes"><li v-for="(c, i) in changeLines(p)" :key="i" :class="c.kind">{{ clip(c.text, 80) }}</li></ul>
-            <div class="row gof-acts" @click.stop>
-              <template v-if="p.status === 'pending' && canEdit"><button class="small primary" :disabled="busy" @click="act(p, 'apply')" data-testid="gof-apply">반영</button><button class="small" :disabled="busy" @click="act(p, 'reject')" data-testid="gof-reject">거절</button></template>
-              <button class="small" v-else-if="p.status === 'applied' && canEdit" :disabled="busy" @click="act(p, 'undo')" data-testid="gof-undo">되돌리기</button>
-            </div>
-          </div>
+          <p class="warn" v-if="r.status === 'failed' && r.error && r.error !== r.aiSummary">{{ r.error }}</p>
+          <OfficeResults :rid="r.rid"/>
         </article>
-        <div class="gof-prop" v-for="p in looseProposals" :key="'p' + p.pid" :data-pid="p.pid" :data-status="p.status" data-testid="gof-proposal" @click="reveal(p)">
-          <div class="gof-prop-head"><b>제안 #{{ p.pid }}</b><span class="muted">{{ p.by }}</span><span class="chip" :data-status="p.status">{{ proposalLabel(p.status) }}</span></div>
-          <ul class="gof-changes"><li v-for="(c, i) in changeLines(p)" :key="i" :class="c.kind">{{ clip(c.text, 80) }}</li></ul>
-          <div class="row gof-acts" @click.stop>
-            <template v-if="p.status === 'pending' && canEdit"><button class="small primary" :disabled="busy" @click="act(p, 'apply')">반영</button><button class="small" :disabled="busy" @click="act(p, 'reject')">거절</button></template>
-            <button class="small" v-else-if="p.status === 'applied' && canEdit" :disabled="busy" @click="act(p, 'undo')">되돌리기</button>
-          </div>
-        </div>
+        <OfficeResults v-if="looseProposals.length"/>
         </div>
       </aside>
     </div>
@@ -191,6 +217,8 @@ export const GenofficeView = {
     // 대화 탭이 쓰는 문서 store(chat.js 의 inject('doc'))
     const store = officeDocStore(props.id);
     provide('doc', store);
+    provide('officeResults', OfficeResults);
+    store.beforeRequest = saveEditor;
     // 서버가 office 대화 경로를 아는가(/api/office/config 의 chat — 대화 연결 전 서버면 없다)도 함께 본다
     // AI 요청을 받는 종류인가(서버가 ai:false 를 줄 때만 끈다 — Markdown·HTML. 옛 서버는 값이 없어 그대로)
     const aiOn = computed(() => doc.value?.ai !== false);
@@ -215,11 +243,14 @@ export const GenofficeView = {
     // ── 첨부·모델 설정(2026-12-01 — HWPX 요청 창 ui.js Composer 와 같은 부품: DropZone·AttachChips·useRequestModel). 서버가 첨부를 알 때만 ──
     const attachOn = computed(() => !!store.s.attachOn);
     const atts = ref([]); const uploading = ref([]); const dz = ref(null);
+    let uploadId = 0;
     const pickable = computed(() => (store.s.attachments || []).filter((a) => !atts.value.includes(a.aid)));
     async function addFiles(files) {
-      uploading.value = files.map((f) => f.name);
+      const batch = files.map((f) => ({ id: ++uploadId, name: f.name }));
+      const ids = new Set(batch.map((u) => u.id));
+      uploading.value.push(...batch);
       try { const items = await store.uploadFiles(files); for (const a of items) if (a?.aid && !atts.value.includes(a.aid)) atts.value.push(a.aid); }
-      finally { uploading.value = []; }
+      finally { uploading.value = uploading.value.filter((u) => !ids.has(u.id)); }
     }
     function pickExisting(e) { const v = e.target.value; if (v && !atts.value.includes(v)) atts.value.push(v); e.target.value = ''; }
     const removeAtt = (aid) => { atts.value = atts.value.filter((x) => x !== aid); };
@@ -245,9 +276,20 @@ export const GenofficeView = {
     const exportLabel = computed(() => `${kindLabel.value}${doc.value?.kind === 'md' ? '으로' : '로'} 저장`);
     const exportTip = computed(() => (doc.value ? `${doc.value.title}.${doc.value.kind} 파일을 이 PC에 받습니다 · 판 ${doc.value.version}` : ''));
     const canEdit = computed(() => (doc.value?.perms || []).includes('edit'));
+    provide('officeReview', { canEdit, canDecide, busy, act, reveal, downloadAttachment });
+    const selectedPid = ref(null);
+    const reviewChoices = computed(() => [...(doc.value?.proposals || [])].reverse());
+    const reviewTarget = computed(() => {
+      const choices = reviewChoices.value;
+      return choices.find((p) => p.pid === selectedPid.value) || choices.find((p) => p.status === 'pending') ||
+        choices.filter((p) => p.status === 'undone').sort((a, b) => (b.log.at(-1)?.at || '').localeCompare(a.log.at(-1)?.at || ''))[0] ||
+        choices[0] || null;
+    });
+    watch(() => reviewChoices.value.find((p) => p.status === 'pending')?.pid, (pid, prior) => {
+      if (pid && (prior == null || pid > prior) && reviewTarget.value?.status !== 'pending') selectedPid.value = null;
+    });
     const requests = computed(() => [...(doc.value?.requests || [])].reverse());
     const looseProposals = computed(() => (doc.value?.proposals || []).filter((p) => p.rid == null).reverse());
-    const proposalsOf = (r) => (doc.value?.proposals || []).filter((p) => p.rid === r.rid);
     // 편집기 화면: DOCX = GenOffice Docs(화면 안 문서 모델 — 다리가 열기·저장), PPTX·PDF(·XLSX) = GenOffice 앱 화면 + 서버의 메인 코드(HTTP IPC).
     // 서버가 /api/office/config 의 docsEditor·editors 로 알려 준 것만(옛 서버면 안내만)
     const frameKey = ref(0);
@@ -272,14 +314,15 @@ export const GenofficeView = {
       frameKey.value++;
     }
     const statusLabel = (s) => STATUS_LABEL[s] || s;
-    const proposalLabel = (s) => PROPOSAL_LABEL[s] || s;
-
+    let refreshId = 0;
     async function refresh() {
+      const id = ++refreshId;
       try {
         const d = await api(base);
+        if (id !== refreshId || stopped) return;
         doc.value = d;
         store.sync(d);
-        if (!d.editable && mode.value === 'edit') mode.value = 'ask';
+        if ((!d.editable || !canEdit.value) && mode.value === 'edit') mode.value = 'ask';
         emit('state', props.id, { title: d.title, dirty: false, saving: false, failed: false, canRename: false });
         await followVersion(d);
       } catch (e) {
@@ -342,6 +385,7 @@ export const GenofficeView = {
       try {
         // 첨부·모델 설정은 서버가 첨부를 알 때만 싣는다(옛 서버로 가는 몸은 예전 그대로)
         const body = { text: t, mode: mode.value, ...(attachOn.value && atts.value.length ? { attachments: [...atts.value] } : {}), ...(attachOn.value && run ? { options: { runSettings: run } } : {}) };
+        await saveEditor();
         await api(`${base}/requests`, { method: 'POST', body });
         text.value = ''; atts.value = []; requestModel.resetRun();
         toast(run ? `${runName} 실행기에 맡겼습니다` : 'AI 에게 맡겼습니다'); await refresh();
@@ -352,16 +396,28 @@ export const GenofficeView = {
     async function cancel(r) {
       try { await api(`${base}/requests/${r.rid}/cancel`, { method: 'POST' }); await refresh(); } catch (e) { toastError(e); }
     }
-    /** [반영]·[거절]·[되돌리기] — 편집기에 저장 안 한 고침이 있으면 먼저 저장(그 고침을 서버 판에 넣은 뒤 처리), 끝나면 편집기를 새 판으로 */
+    async function saveEditor() {
+      const b = bridge();
+      if (b && await b.isDirty()) {
+        const saved = await b.save();
+        if (!saved?.ok) throw new Error(`편집기 저장 실패: ${saved?.error || ''}`);
+      }
+    }
+    /** 두 탭의 결정은 편집기의 저장과 새 판 열기를 같은 경로로 처리한다. */
     async function act(p, action) {
-      if (busy.value) return;
+      if (!p || busy.value || !canEdit.value) return;
       busy.value = true;
+      selectedPid.value = p.pid;
       try {
         const b = bridge();
-        if (b && await b.isDirty()) { const s = await b.save(); if (!s?.ok) throw new Error(`편집기 저장 실패: ${s?.error || ''}`); }
-        await api(`${base}/proposals/${p.pid}/${action}`, { method: 'POST' });
-        if (b && typeof b.reopen === 'function') { await refresh(); await b.reopen(); }   // DOCX: 같은 탭에 새 판
-        else { frameKey.value++; await refresh(); }                                      // 앱 화면: 새 세션으로 다시 연다
+        await saveEditor();
+        const priorVersion = doc.value.version;
+        const updated = await api(`${base}/proposals/${p.pid}/${action}`, { method: 'POST', body: { expectedStatus: p.status, expectedDecision: p.log.length } });
+        await refresh();
+        if (updated.version !== priorVersion) {
+          if (b && typeof b.reopen === 'function') await b.reopen();
+          else frameKey.value++;
+        }
         toast(action === 'apply' ? '반영했습니다' : action === 'reject' ? '거절했습니다' : '되돌렸습니다');
       } catch (e) { toastError(e); await refresh(); }
       finally { busy.value = false; }
@@ -377,16 +433,22 @@ export const GenofficeView = {
         el.classList.add('hwpx-flash'); setTimeout(() => el.classList.remove('hwpx-flash'), 1600);
       } catch { /* 편집기가 아직 안 뜸 */ }
     }
-    async function download() {
+    async function downloadFile(url, name) {
       try {
-        const r = await fetch(`${base}/file`, { headers: { Authorization: `Bearer ${state.token}` } });
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${state.token}` } });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const blob = await r.blob(); const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = `${doc.value.title}.${doc.value.kind}`; a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        const objectUrl = URL.createObjectURL(await r.blob());
+        const a = document.createElement('a'); a.href = objectUrl; a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
       } catch (e) { toastError(e, '파일을 받지 못했습니다: '); }
     }
-    return { aiOn, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, proposalsOf, editorUrl, statusLabel, proposalLabel, changeLines, fmt, clip, send, cancel, act, reveal, download,
+    function downloadAttachment(a) { return downloadFile(`${base}/attachments/${encodeURIComponent(a.aid)}`, a.name); }
+    async function download() {
+      try { await saveEditor(); await downloadFile(`${base}/file`, `${doc.value.title}.${doc.value.kind}`); }
+      catch (e) { toastError(e); }
+    }
+    return { aiOn, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
+      selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act,
       // 첨부·모델 설정(2026-12-01)
       ...requestModel, toggleRun, officeRunKinds, runLine, canSend, attachOn, atts, uploading, dz, pickable, addFiles, pickExisting, removeAtt, pasteFiles, canChooseRun };
   },

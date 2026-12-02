@@ -3,7 +3,7 @@
 //   id · base(/api/office/<id> — 대화 경로 base + '/chat') · s.requests·attachments·sel·info·memos·settings·activity · on('ws') · request(rid) · proposalsOf
 // 실시간 알림(WebSocket)은 HWPX 문서만 받으므로, office 탭이 2초마다 읽은 문서로 sync() 를 부르면 바뀐 요청을 'ws' 알림 꼴로 흘려 준다
 // (ChatTab 은 request add·update 를 받으면 문서 대화를 다시 읽는다).
-// 대화 차례 안의 '결과(제안 펼침)'는 HWPX 제안 꼴에 묶인 부품(ResultView)이라 office 에서는 비운다(proposalsOf → []) — 제안은 옆 'AI 작업' 칸의 카드로 다룬다.
+// 대화와 AI 작업은 같은 Office 제안·메모·결과 첨부를 조회한다.
 // 2026-12-01: 첨부(HWPX 첨부함과 같은 뜻 — /api/office/<id>/attachments)와 실행기 연결 상태(agentMe — 요청 창의 '모델' 설정이 읽는다)를 더했다.
 //   서버가 첨부를 모르면(옛 서버 — 문서에 attachments 칸 없음) 예전처럼 첨부를 받지 않는다
 import { reactive } from '/vendor/vue.esm-browser.prod.js';
@@ -15,13 +15,14 @@ function asRequest(r) {
     rid: r.rid, status: r.status, by: r.by, at: r.at, doneAt: r.doneAt || null, handledBy: r.handledBy || null,
     aiSummary: r.aiSummary || '', error: r.error || null, chat: r.chat || null, kind: 'instruct',
     instruction: r.textHidden ? null : r.text, instructionHidden: !!r.textHidden, target: { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid),
-    comments: [], proposals: [], office: { mode: r.mode, proposals: r.proposals || [], open: r.open || 0, memos: (r.comments || []).length },
+    comments: r.comments || [], proposals: r.proposals || [], resultAttachments: r.resultAttachments || [],
+    model: r.model, office: { mode: r.mode, open: r.open || 0 },
   };
 }
 
 export function officeDocStore(id) {
   const listeners = new Map();
-  const s = reactive({ requests: [], attachments: [], sel: null, info: { title: '', office: true }, memos: [], settings: {}, activity: {}, attachOn: false, agentMe: { online: false, sessions: [] } });
+  const s = reactive({ requests: [], proposals: [], attachments: [], sel: null, info: { title: '', office: true }, memos: [], settings: {}, activity: {}, attachOn: false, agentMe: { online: false, sessions: [] } });
   const emit = (evt, msg) => { for (const fn of listeners.get(evt) || []) { try { fn(msg); } catch (e) { console.error(e); } } };
   let known = null;   // rid → status (처음 sync 는 알림 없이)
   const base = `/api/office/${encodeURIComponent(id)}`;
@@ -38,7 +39,8 @@ export function officeDocStore(id) {
       return () => listeners.get(evt)?.delete(fn);
     },
     request(rid) { return s.requests.find((r) => r.rid === Number(rid)) || null; },
-    proposalsOf() { return []; },
+    proposalsOf(rid) { return s.proposals.filter((p) => p.rid === rid); },
+    progress(r) { const open = s.proposals.filter((p) => p.rid === r.rid && p.status === 'pending').length; return { open, resolved: open === 0 }; },
     // 대화 입력의 선택 자리는 HWPX 편집기 기능이라 office 에는 없다 — 대상은 늘 문서 전체
     targetFromCw() { return null; },
     targetProblem() { return ''; },
@@ -61,6 +63,8 @@ export function officeDocStore(id) {
       s.info = { title: doc.title, office: true, kind: doc.kind };
       s.attachOn = Array.isArray(doc.attachments);
       s.attachments = doc.attachments || [];
+      s.proposals = doc.proposals || [];
+      s.memos = doc.memos || [];
       s.requests = (doc.requests || []).map(asRequest);
       const now = new Map(s.requests.map((r) => [r.rid, r.status]));
       if (known) {

@@ -19,7 +19,7 @@ const host = (globalThis.__hwpxElectronHost ||= (() => {
   h.protocols = new Map();     // scheme → fn(Request) → Response
   h.base = process.env.HWPX_GENOFFICE_HOST_DIR || path.join(os.tmpdir(), 'hwpx-genoffice-host');
   h.nextId = 1000;
-  h.clipboard = { text: '', buffers: new Map() };
+  h.clipboard = { text: '', html: '', rtf: '', image: null, buffers: new Map() };
   // 처리기 하나를 부르는 동안의 '세션 문맥'(host-process.cjs 가 채운다) — 대화상자 대역이 어느 세션(브라우저)에 물을지 안다
   h.als = new (require('node:async_hooks').AsyncLocalStorage)();
   return h;
@@ -119,7 +119,13 @@ const dirFor = (name) => { const d = path.join(host.base, name); try { fs.mkdirS
 const appEvents = new EventEmitter(); appEvents.setMaxListeners(0);
 const paths = {};
 const app = withFallback({
-  getPath(name) { return paths[name] || (name === 'temp' ? os.tmpdir() : name === 'home' ? os.homedir() : dirFor(name)); },
+  getPath(name) {
+    if (name === 'documents' || name === 'downloads' || name === 'desktop') {
+      const ctx = host.als?.getStore?.();
+      if (ctx?.outDir) return ctx.outDir;
+    }
+    return paths[name] || (name === 'temp' ? os.tmpdir() : name === 'home' ? os.homedir() : dirFor(name));
+  },
   setPath(name, p) { paths[name] = p; },
   getAppPath() { return path.resolve(__dirname, '..', '..', '..', 'vendor', 'genoffice', 'apps', 'shell'); },
   getLocale() { return 'ko'; },
@@ -180,11 +186,25 @@ const nativeImage = withFallback({
 
 const clipboard = withFallback({
   readText: () => host.clipboard.text, writeText: (t) => { host.clipboard.text = String(t ?? ''); },
-  readHTML: () => '', writeHTML: () => {}, readRTF: () => '', writeRTF: () => {},
+  readHTML: () => host.clipboard.html || '', writeHTML: (h) => { host.clipboard.html = String(h ?? ''); },
+  readRTF: () => host.clipboard.rtf || '', writeRTF: (r) => { host.clipboard.rtf = String(r ?? ''); },
   readBuffer: (f) => host.clipboard.buffers.get(f) || Buffer.alloc(0), writeBuffer: (f, b) => { host.clipboard.buffers.set(f, Buffer.from(b)); },
-  availableFormats: () => [...host.clipboard.buffers.keys(), ...(host.clipboard.text ? ['text/plain'] : [])],
-  clear: () => { host.clipboard.text = ''; host.clipboard.buffers.clear(); },
-  readImage: () => image(null), writeImage: () => {}, write: (d) => { if (d?.text != null) host.clipboard.text = String(d.text); }, has: () => false, read: () => '',
+  availableFormats: () => [
+    ...host.clipboard.buffers.keys(),
+    ...(host.clipboard.image && !host.clipboard.image.isEmpty() ? ['image/png'] : []),
+    ...(host.clipboard.html ? ['text/html'] : []),
+    ...(host.clipboard.text ? ['text/plain'] : []),
+  ],
+  clear: () => { host.clipboard.text = ''; host.clipboard.html = ''; host.clipboard.rtf = ''; host.clipboard.image = null; host.clipboard.buffers.clear(); },
+  readImage: () => host.clipboard.image || image(null), writeImage: (img) => { host.clipboard.image = img || image(null); },
+  write: (d) => {
+    if (d?.text != null) host.clipboard.text = String(d.text);
+    if (d?.html != null) host.clipboard.html = String(d.html);
+    if (d?.rtf != null) host.clipboard.rtf = String(d.rtf);
+    if (d?.image != null) host.clipboard.image = d.image;
+  },
+  has: (f) => host.clipboard.buffers.has(f) || (f === 'text/plain' && !!host.clipboard.text) || (f === 'image/png' && !!(host.clipboard.image && !host.clipboard.image.isEmpty())),
+  read: (f) => (host.clipboard.buffers.has(f) ? host.clipboard.buffers.get(f).toString('utf8') : ''),
 });
 
 const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',

@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { runProcess, codexMcpPrompt } from './codex-ai.js';
 import { validateCodexJob } from './codex-mcp.js';
+import { readPersonalInstructions, claudePersonalInstructionsPath, claudePersonalAppend } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
 import { isTaskSurface } from './tool-profiles.js';
 import { EDITOR_INSTRUCTIONS, taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
@@ -69,12 +70,14 @@ export function claudeEnvironment(env = process.env) {
 
 /** claude -p 인자. 프롬프트는 stdin 으로 준다(명령줄에 문서·지시·토큰을 싣지 않는다). 여러 값을 받는 옵션 뒤에는 늘 다른 옵션이 온다 */
 // mcpName: MCP 설정의 서버 이름(도구 이름 mcp__<이름>__*) — HWPX 는 'hwpx', office 작업은 그 종류(docx·pptx·xlsx — 2026-12-01)
-export function claudeArgs({ model, effort, mcpConfigFile, systemPrompt = EDITOR_INSTRUCTIONS, mcpName = 'hwpx' } = {}) {
+// appendFile: 개인 지침 파일(본인 요청만 — server/personal-instructions.js). 명령줄에 싣지 않고 파일로(Windows 명령줄 32,767자 한도)
+export function claudeArgs({ model, effort, mcpConfigFile, systemPrompt = EDITOR_INSTRUCTIONS, mcpName = 'hwpx', appendFile = null } = {}) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose',
     '--restricted', '--tools', FILE_TOOLS,
     '--strict-mcp-config', '--mcp-config', mcpConfigFile,
     '--permission-mode', 'dontAsk', '--allowedTools', `mcp__${mcpName},${FILE_TOOLS}`,
     '--disable-slash-commands', '--no-session-persistence', '--system-prompt', systemPrompt];
+  if (appendFile) args.push('--append-system-prompt-file', appendFile);
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
   return args;
@@ -143,6 +146,8 @@ export async function checkClaudeCode({ command = 'claude', spawn = nodeSpawn, e
     const text = help.stdout + help.stderr;
     if (help.code !== 0 || REQUIRED_FLAGS.some(flag => !text.includes(flag))) throw fault(STOP.unsupported, 'Claude Code를 업데이트해 주세요(claude update). 지금 판은 실행기에 필요한 격리 옵션(--restricted 등)을 지원하지 않습니다.');
     state.effortOption = text.includes('--effort');
+    // 개인 지침 파일로 붙이기(--append-system-prompt-file — 2.1.x 도움말은 '--append-system-prompt[-file]' 꼴로 적는다). 없는 판이면 개인 지침만 건너뛴다
+    state.appendFileOption = /--append-system-prompt(?:-file|\[-file\])/.test(text);
     const auth = await runProcess(launch, ['auth', 'status', '--json'], options);
     let status = null; try { status = JSON.parse(auth.stdout); } catch { status = null; }
     const login = claudeAuthState(status);
@@ -207,12 +212,13 @@ export class ClaudeCodeProposer {
     this.model = model?.trim() || undefined; this.effort = effort || undefined;
   }
 
-  async runMcp(job, { url, token, session, signal, requestContext, brief } = {}) {
+  // personal: 이 요청이 실행기 주인 본인의 것인가(server/worker.js 가 정한다) — 그때만 개인 CLAUDE.md 를 붙인다
+  async runMcp(job, { url, token, session, signal, requestContext, brief, personal = false } = {}) {
     return withAiDebug({ context: { route: 'claude-cli', docId: job?.docId, requestId: job?.requestId, attempt: job?.attempt } },
-      () => this._runMcpRecorded(job, { url, token, session, signal, requestContext, brief }));
+      () => this._runMcpRecorded(job, { url, token, session, signal, requestContext, brief, personal }));
   }
 
-  async _runMcpRecorded(job, { url, token, session, signal, requestContext, brief } = {}) {
+  async _runMcpRecorded(job, { url, token, session, signal, requestContext, brief, personal = false } = {}) {
     validateCodexJob(job);
     // office 작업(2026-12-01 — server/worker.js 의 office 갈래): 첫 입력·지침은 server/office-agent-prompt.js, 도구는 GenOffice 도구만(server/codex-mcp.js)
     const office = job.type === 'office';
@@ -243,7 +249,13 @@ export class ClaudeCodeProposer {
       await fs.writeFile(mcpConfigFile, JSON.stringify({ mcpServers: { [mcpName]: { type: 'stdio', command: process.execPath, args: [bridge] } } }), { encoding: 'utf8', mode: 0o600 });
       const launch = await this.resolveCommand(this.command, this.env);
       // 새 연결이면 지침도 새 연결용(작업 도구 넷 — 예전 도구 이름 없음). 브리지(server/codex-mcp.js)는 HWPX_CODEX_JOB 의 job.surface 'v2' 로 작업 도구 넷만 중계한다
-      const args = claudeArgs({ model: this.model, effort: this.effort, mcpConfigFile, mcpName, systemPrompt: office ? officeSystemInstructions(brief) : v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS });
+      // 개인 지침(2026-12-02): --restricted 가 사용자 CLAUDE.md 를 읽지 않으므로 본인 요청이면 그 글만 읽어 붙인다(설정·훅·MCP 는 그대로 막음)
+      let appendFile = null;
+      if (personal === true && checked.appendFileOption) {
+        const append = claudePersonalAppend(await readPersonalInstructions(claudePersonalInstructionsPath(this.env)).catch(() => null));
+        if (append) { appendFile = path.join(directory, 'personal-instructions.md'); await fs.writeFile(appendFile, append, { encoding: 'utf8', mode: 0o600 }); }
+      }
+      const args = claudeArgs({ model: this.model, effort: this.effort, mcpConfigFile, mcpName, appendFile, systemPrompt: office ? officeSystemInstructions(brief) : v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS });
       const env = { ...claudeEnvironment(this.env), TEMP: temp, TMP: temp, TMPDIR: temp, HWPX_COWORK_DEBUG_DIR: currentAiDebug()?.directory, HWPX_COWORK_TOKEN: token,
         HWPX_CODEX_JOB: JSON.stringify({ job: { ...job, agentId: this.agentName }, url, session, filesDir: work,
           ...(this.env.HWPX_COWORK_DESKTOP_PIPE ? { pipe: JSON.parse(this.env.HWPX_COWORK_DESKTOP_PIPE) } : {}) }) };

@@ -8,6 +8,9 @@
 // 실행: runtime\node.exe --test integrations/genoffice/tests/office-attach-run.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startServer } from '../../../tests/helpers/server.mjs';
@@ -220,6 +223,39 @@ test('실제 브리지(server/codex-mcp.js)의 office 작업: 주소 /mcp/<종�
   assert.equal((await get()).requests.find((q) => q.rid === r.body.rid).status, 'done');
 });
 
+test('실제 브리지 office 작업 + 작업 폴더(2026-12-02): 파일 도구 둘이 보이고 office 첨부 REST 로 받기·올리기 → DOCX insert_image url:\'attachment:<aid>\' 제안', { skip: officeBlankAvailable('docx') ? false : '빈 문서 생성기 묶음 없음 — 미검증' }, async (t) => {
+  const { srv, doc, h, attach, request, get } = await setup(t);
+  const a1 = await attach('원본.png', PNG);
+  const r = await request({ text: '그림을 넣어', attachments: [a1.body.aid] });
+  const session = 'bridgeOfficeFiles';
+  const task = await (await fetch(`${srv.base}/api/office-agent/claim`, { method: 'POST', body: JSON.stringify({ format: 2, agent: '개인 ChatGPT (Codex)' }), headers: { ...h('a'), 'Content-Type': 'application/json', 'X-Hwpx-Agent-Session': session } })).json();
+  assert.equal(task.rid, r.body.rid);
+  const filesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'office-bridge-files-'));
+  t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
+  const job = { type: 'office', kind: 'docx', docId: doc.id, requestId: r.body.rid, attempt: 1, surface: 'v3' };
+  const bridge = await createCodexMcpBridge({ job, url: `${srv.base}/mcp`, token: srv.tokens.a, session, filesDir, log() {} });
+  const client = new Client({ name: 'codex', version: 'office-bridge-files' });
+  const parse = (x) => { assert.ok(!x.isError, x.content?.[0]?.text); return JSON.parse(x.content[0].text); };
+  try {
+    const [x, y] = InMemoryTransport.createLinkedPair(); await bridge.server.connect(y); await client.connect(x);
+    const names = (await client.listTools()).tools.map((z) => z.name);
+    assert.deepEqual(names, ['task', 'read', 'edit', 'finish', 'download_attachment_file', 'upload_result_file']);
+    const got = parse(await client.callTool({ name: 'download_attachment_file', arguments: { attachment_id: a1.body.aid } }));
+    assert.deepEqual(fs.readFileSync(got.path), PNG);
+    assert.equal(got.name, '원본.png');
+    fs.writeFileSync(path.join(got.out_dir, '결과.png'), PNG);
+    const up = parse(await client.callTool({ name: 'upload_result_file', arguments: { path: 'out/결과.png' } }));
+    assert.equal(up.result, true); assert.equal(up.rid, r.body.rid);
+    assert.ok((await get()).attachments.some((z) => z.aid === up.aid && z.result));
+    const bad = await client.callTool({ name: 'edit', arguments: { dry_run: true, ops: [{ op: 'insert_image', url: 'attachment:a99' }] } });
+    assert.match(bad.content[0].text, /NO_ATTACHMENT/);
+    const made = parse(await client.callTool({ name: 'edit', arguments: { ops: [{ op: 'insert_image', url: `attachment:${up.aid}`, afterBlockIndex: 0, maxWidthPx: 100 }], done: '그림을 넣었습니다' } }));
+    assert.equal(made.request, 'done');
+  } finally { await client.close().catch(() => {}); await bridge.stop(); }
+  const d = await get();
+  assert.ok(!JSON.stringify(d.proposals).includes(srv.dataDir.replace(/\\/g, '\\\\')), '제안 기록에 서버 경로를 남기지 않는다');
+});
+
 test('브리지 office 작업 정책·첫 입력·CLI 설정: 네 도구만, doc_id·request_id·expected_attempt 고정, MCP 서버 이름 = 종류 / HWPX 작업 검사는 그대로', async () => {
   const job = { type: 'office', kind: 'pptx', docId: 'o0123456789ab', requestId: 3, attempt: 2, surface: 'v3' };
   assert.equal(validateCodexJob(job), job);
@@ -230,8 +266,12 @@ test('브리지 office 작업 정책·첫 입력·CLI 설정: 네 도구만, doc
   assert.equal(officeMcpUrl('https://h.example/hwpx/mcp/', 'xlsx'), 'https://h.example/hwpx/mcp/xlsx');
   assert.throws(() => officeMcpUrl('http://h/mcp', 'pdf'), { code: 'MCP_SCOPE' });
   const p = codexToolPolicy(job, async () => { throw new Error('office 정책은 가드 호출을 쓰지 않는다'); });
-  for (const name of ['task', 'read', 'edit', 'finish']) assert.equal(p.allows(name), true, name);
-  for (const name of ['office_task', 'office_finish', 'slides_apply', 'slides_read', 'guide', 'info', 'download_attachment_file', 'upload_result_file', 'get_request']) assert.equal(p.allows(name), false, name);
+  // 2026-12-02: 로컬 파일 도구 둘(작업 폴더가 있을 때 브리지가 보이는 것 — HWPX 와 같은 뜻)도 office 작업에 허용
+  for (const name of ['task', 'read', 'edit', 'finish', 'download_attachment_file', 'upload_result_file']) assert.equal(p.allows(name), true, name);
+  for (const name of ['office_task', 'office_finish', 'slides_apply', 'slides_read', 'guide', 'info', 'get_request', 'save_result_file', 'get_attachment_file']) assert.equal(p.allows(name), false, name);
+  assert.deepEqual(await p.bind('download_attachment_file', { attachment_id: 'a1' }), { attachment_id: 'a1', doc_id: job.docId });
+  assert.deepEqual(await p.bind('upload_result_file', { path: 'out/x.png' }), { path: 'out/x.png', doc_id: job.docId, request_id: 3, expected_attempt: 2 });
+  await assert.rejects(p.bind('upload_result_file', { path: 'out/x.png', request_id: 9 }), { code: 'MCP_SCOPE' });
   assert.deepEqual(await p.bind('edit', { ops: [] }), { ops: [], doc_id: job.docId, request_id: 3, expected_attempt: 2 });
   assert.deepEqual(await p.bind('read', { view: 'guide', id: 'setText' }), { view: 'guide', id: 'setText', doc_id: job.docId });
   assert.deepEqual(await p.bind('task', {}), { doc_id: job.docId, request_id: 3, expected_attempt: 2 });

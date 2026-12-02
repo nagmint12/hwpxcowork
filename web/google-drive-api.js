@@ -1,5 +1,19 @@
-// Google Drive의 바이너리 HWPX만 다룬다. 네트워크 요청은 사용자가 시작한 열기/저장에 한한다.
+// Google Drive의 바이너리 HWPX와 office 문서를 다룬다. 네트워크 요청은 사용자가 시작한 열기/저장에 한한다.
+// 2026-12-02: HWPX 만 받던 것을 DOCX·PPTX·XLSX·PDF·MD·HTML 까지 — office 문서는 편집기 창이 cowork 문서함(office)으로 가져오고,
+// 저장은 그 문서의 지금 파일을 같은 Drive 파일에 올린다(google-drive-editor.js). 권한은 그대로 drive.file(고른 파일만).
 export const driveScope = 'https://www.googleapis.com/auth/drive.file';
+// 종류별 확장자·저장할 때의 Content-Type·내려받은 바이트 검사(zip = PK 묶음, magic = 머리 글자)
+export const DRIVE_KINDS = {
+  hwpx: { ext: /\.hwpx$/i, type: 'application/hwp+zip', zip: true },
+  docx: { ext: /\.docx$/i, type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', zip: true },
+  pptx: { ext: /\.pptx$/i, type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', zip: true },
+  xlsx: { ext: /\.xlsx$/i, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', zip: true },
+  pdf: { ext: /\.pdf$/i, type: 'application/pdf', magic: '%PDF-' },
+  md: { ext: /\.(md|markdown)$/i, type: 'text/markdown' },
+  html: { ext: /\.html?$/i, type: 'text/html' },
+};
+export const driveKindOf = name => Object.keys(DRIVE_KINDS).find(k => DRIVE_KINDS[k].ext.test(String(name || ''))) || null;
+const KINDS_TEXT = 'HWPX·DOCX·PPTX·XLSX·PDF·MD·HTML';
 const files = 'https://www.googleapis.com/drive/v3/files/';
 const upload = 'https://www.googleapis.com/upload/drive/v3/files/';
 const fields = 'id,name,mimeType,size,version,trashed,capabilities(canDownload,canEdit,canModifyContent)';
@@ -39,12 +53,14 @@ async function metadata(token, selected) {
   const url = files + selected.id + '?' + new URLSearchParams({ fields, supportsAllDrives: 'true' });
   const res = await request(url, { headers: h });
   const f = await res.json();
-  if (f.id !== selected.id || f.trashed || !/\.hwpx$/i.test(f.name) || /^application\/vnd\.google-apps\./.test(f.mimeType)) {
-    throw Error('휴지통에 없는 .hwpx 파일을 선택해 주세요.');
+  // Google 문서·스프레드시트·프레젠테이션(google-apps)은 파일 바이트가 없어 열지 않는다
+  const kind = driveKindOf(f.name);
+  if (f.id !== selected.id || f.trashed || !kind || /^application\/vnd\.google-apps\./.test(f.mimeType)) {
+    throw Error(`휴지통에 없는 ${KINDS_TEXT} 파일을 선택해 주세요.`);
   }
   const size = Number(f.size);
-  if (!f.version || !Number.isSafeInteger(size) || size > limit || size <= 0) throw Error('버전과 크기를 확인할 수 있는 300MB 이하 HWPX만 열 수 있습니다.');
-  return { id: f.id, name: f.name, version: String(f.version), size,
+  if (!f.version || !Number.isSafeInteger(size) || size > limit || size <= 0) throw Error('버전과 크기를 확인할 수 있는 300MB 이하 파일만 열 수 있습니다.');
+  return { id: f.id, name: f.name, kind, version: String(f.version), size,
     canWrite: f.capabilities?.canEdit === true && f.capabilities?.canModifyContent !== false,
     canRead: f.capabilities?.canDownload !== false, etag: res.headers.get('ETag'), resourceKey: selected.resourceKey || '' };
 }
@@ -58,17 +74,19 @@ export async function openDriveFile(token, selected) {
   if (!file.canRead) throw Error('파일 소유자가 다운로드를 허용하지 않았습니다.');
   const res = await request(files + file.id + '?alt=media&supportsAllDrives=true', { headers: headers(token, file) });
   const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length !== file.size || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw Error('내려받은 파일이 온전한 HWPX 묶음인지 확인해 주세요.');
+  const k = DRIVE_KINDS[file.kind];
+  const badHead = (k.zip && (bytes[0] !== 0x50 || bytes[1] !== 0x4b)) || (k.magic && [...k.magic].some((c, i) => bytes[i] !== c.charCodeAt(0)));
+  if (bytes.length !== file.size || badHead) throw Error(`내려받은 파일이 온전한 ${file.kind.toUpperCase()} 파일인지 확인해 주세요.`);
   sameVersion(file, await metadata(token, file));
   return { file, bytes };
 }
 
 export async function overwriteDriveFile(token, original, bytes) {
-  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > limit) throw Error('저장할 HWPX의 크기를 확인해 주세요.');
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > limit) throw Error('저장할 파일의 크기를 확인해 주세요.');
   const latest = await metadata(token, original);
   sameVersion(original, latest);
   if (!latest.canWrite) throw Error('이 Drive 파일에 대한 수정 권한이 없습니다.');
-  const h = { ...headers(token, original), 'Content-Type': 'application/hwp+zip' };
+  const h = { ...headers(token, original), 'Content-Type': DRIVE_KINDS[latest.kind]?.type || 'application/octet-stream' };
   if (latest.etag) h['If-Match'] = latest.etag;
   const res = await request(upload + original.id + '?' + new URLSearchParams({ uploadType: 'media', supportsAllDrives: 'true', fields: 'id,name,version' }),
     { method: 'PATCH', headers: h, body: bytes });

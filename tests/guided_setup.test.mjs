@@ -36,9 +36,12 @@ test('설치 옵션·환경 격리 및 위험 포트 제한', () => {
   assert.equal(entry.searchParams.get('teaser'), '0'); assert.equal(entry.hash, '#/t/fake!token');
   assert.ok(!entry.search.includes('fake!token'), '로그인 토큰은 서버에 전송하는 query가 아니라 fragment에 둔다');
   assert.equal(parseSetupArgs(['--mode', 'shared', '--ai', 'claude-code', '--start']).mode, 'shared');
+  assert.equal(parseSetupArgs(['--mode', 'personal', '--ai', 'gemini-cli']).ai, 'gemini-cli');
+  assert.equal(parseSetupArgs(['--mode', 'personal', '--ai', 'antigravity']).ai, 'antigravity');
   for (const args of [['--port', '8787'], ['--ai', 'anthropic'], ['--mode', 'x']]) assert.throws(() => parseSetupArgs(args));
-  const env = isolatedEnvironment({ HOME: 'unchanged', HWPX_COWORK_TOKEN: 'operating-token', HWPX_COWORK_CONFIG: 'operating.json', HWPX_COWORK_PORT: '8787', HWPX_COWORK_CODEX_COMMAND: 'fake' }, 'isolated');
-  assert.equal(env.HOME, 'unchanged'); assert.equal(env.HWPX_COWORK_TOKEN, undefined); assert.equal(env.HWPX_COWORK_PORT, undefined); assert.equal(env.HWPX_COWORK_CODEX_COMMAND, 'fake');
+  const env = isolatedEnvironment({ HOME: 'unchanged', HWPX_COWORK_TOKEN: 'operating-token', HWPX_COWORK_CONFIG: 'operating.json', HWPX_COWORK_PORT: '8787', HWPX_COWORK_CODEX_COMMAND: 'fake', HWPX_COWORK_GEMINI_COMMAND: 'fake-gem', HWPX_COWORK_ANTIGRAVITY_COMMAND: 'fake-agy' }, 'isolated');
+  assert.equal(env.HOME, 'unchanged'); assert.equal(env.HWPX_COWORK_TOKEN, undefined); assert.equal(env.HWPX_COWORK_PORT, undefined);
+  assert.equal(env.HWPX_COWORK_CODEX_COMMAND, 'fake'); assert.equal(env.HWPX_COWORK_GEMINI_COMMAND, 'fake-gem'); assert.equal(env.HWPX_COWORK_ANTIGRAVITY_COMMAND, 'fake-agy');
 });
 test('Windows bootstrap: Node 없음은 격리된 가짜 설치기, 재실행은 같은 Node 재사용', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-guided-bootstrap-'));

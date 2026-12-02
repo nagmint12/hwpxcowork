@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { messageFromSse, sseEvents } from '../server/api-messages-stream.js';
+import { messageFromSse, responseFromSse, geminiResponseFromSse, sseEvents } from '../server/api-messages-stream.js';
 import { runMessagesAgent, withTailCache } from '../server/api-messages-agent.js';
-import { claudeMaxTokens, LEGACY_MAX_TOKENS } from '../server/ai.js';
+import { runResponsesAgent } from '../server/api-responses-agent.js';
+import { runGeminiAgent } from '../server/api-gemini-agent.js';
+import { apiMaxTokens, claudeMaxTokens, geminiThinkingConfig, LEGACY_MAX_TOKENS } from '../server/ai.js';
 import { outputLimitNote } from '../server/editor-instructions.js';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
@@ -283,4 +285,121 @@ test('SSE 조립: 응답 도중 대체 모델로 넘어간 차례 — 경계(fal
   assert.deepEqual(pre.content.map((b) => b.type), ['fallback', 'thinking', 'tool_use']);
   const plain = messageFromSse(head + block(0, { type: 'thinking', thinking: '', signature: '' }, [{ type: 'signature_delta', signature: 'S' }]) + block(1, { type: 'tool_use', id: 't', name: 'read', input: {} }) + end);
   assert.deepEqual(plain.content.map((b) => b.type), ['thinking', 'tool_use']);
+});
+
+test('OpenAI·Gemini SSE 조립 · apiMaxTokens(64K) · geminiThinkingConfig(순수)', () => {
+  // 1) apiMaxTokens — 세 제공자 모두 v3 기본 64,000 + config.ai.maxTokens 반영 + 옛 모델 상한
+  assert.equal(apiMaxTokens('openai', 'gpt-6.2-sol'), 64000);
+  assert.equal(apiMaxTokens('openai', 'gpt-5.4'), 64000);
+  assert.equal(apiMaxTokens('openai', 'gpt-4.1'), 32768);
+  assert.equal(apiMaxTokens('openai', 'gpt-4o'), LEGACY_MAX_TOKENS);
+  assert.equal(apiMaxTokens('openai', 'gpt-6.2-sol', 48000), 48000);
+  assert.equal(apiMaxTokens('gemini', 'gemini-3.5-pro'), 64000);
+  assert.equal(apiMaxTokens('gemini', 'gemini-2.5-pro'), 64000);
+  assert.equal(apiMaxTokens('gemini', 'gemini-2.0-flash'), 8192);
+  assert.equal(apiMaxTokens('gemini', 'gemini-3.5-pro', 32000), 32000);
+  // 2) geminiThinkingConfig — 2.5 계열은 thinkingBudget, 3/4+ 계열은 thinkingLevel
+  assert.deepEqual(geminiThinkingConfig('gemini-2.5-pro', 'medium'), { thinkingBudget: 4096 });
+  assert.deepEqual(geminiThinkingConfig('gemini-2.5-pro', 'high'), { thinkingBudget: 16384 });
+  assert.deepEqual(geminiThinkingConfig('gemini-3.5-pro', 'medium'), { thinkingLevel: 'medium' });
+  assert.deepEqual(geminiThinkingConfig('gemini-4-neon', 'xhigh'), { thinkingLevel: 'high' });
+  assert.equal(geminiThinkingConfig('gemini-3.5-pro', ''), null);
+  // 3) OpenAI Responses SSE 조립(completed · incomplete · 오류 · 끊김)
+  const oaiSse = [
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1","model":"gpt-6.2","status":"in_progress","output":[]}}',
+    'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"edit","arguments":""}}',
+    'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\\"ops\\":["}',
+    'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"]}"}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_1","model":"gpt-6.2","status":"completed","output":[],"usage":{"input_tokens":50,"output_tokens":12}}}',
+  ].join('\n\n') + '\n\n';
+  const oai = responseFromSse(oaiSse);
+  assert.equal(oai.status, 'completed'); assert.equal(oai.model, 'gpt-6.2');
+  assert.deepEqual(oai.output, [{ type: 'function_call', call_id: 'call_1', name: 'edit', arguments: '{"ops":[]}' }]);
+  assert.throws(() => responseFromSse('event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"rate_limit","message":"SECRET"}}}\n\n'),
+    (e) => e.code === 'API_STREAM_ERROR' && e.type === 'rate_limit' && !/SECRET/.test(e.message));
+  assert.throws(() => responseFromSse('event: response.created\ndata: {"type":"response.created","response":{"id":"r"}}\n\n'), { code: 'API_STREAM_INCOMPLETE' });
+  // 4) Gemini streamGenerateContent(?alt=sse) 조립(thoughtSignature 보존 + functionCall + usage 누적)
+  const gemSse = [
+    'data: ' + JSON.stringify({ modelVersion: 'gemini-3.5-pro', candidates: [{ content: { role: 'model', parts: [{ thought: true, text: '생각 ' }] } }], usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 3 } }),
+    'data: ' + JSON.stringify({ modelVersion: 'gemini-3.5-pro', candidates: [{ content: { role: 'model', parts: [{ thought: true, text: '계속' }, { thought: true, text: '', thoughtSignature: 'GSIG' }] } }] }),
+    'data: ' + JSON.stringify({ modelVersion: 'gemini-3.5-pro', candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ functionCall: { id: 'fc_1', name: 'edit', args: { ops: [] } } }] } }], usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 15, cachedContentTokenCount: 8 } }),
+  ].join('\n\n') + '\n\n';
+  const gem = geminiResponseFromSse(gemSse);
+  assert.equal(gem.modelVersion, 'gemini-3.5-pro');
+  assert.equal(gem.candidates[0].finishReason, 'STOP');
+  assert.deepEqual(gem.candidates[0].content.parts, [
+    { thought: true, text: '생각 계속' },
+    { thought: true, text: '', thoughtSignature: 'GSIG' },
+    { functionCall: { id: 'fc_1', name: 'edit', args: { ops: [] } } },
+  ]);
+  assert.deepEqual(gem.usageMetadata, { promptTokenCount: 20, candidatesTokenCount: 15, cachedContentTokenCount: 8 });
+  assert.throws(() => geminiResponseFromSse('data: {"error":{"status":"RESOURCE_EXHAUSTED","message":"SECRET"}}\n\n'),
+    (e) => e.code === 'API_STREAM_ERROR' && e.type === 'RESOURCE_EXHAUSTED' && !/SECRET/.test(e.message));
+  assert.throws(() => geminiResponseFromSse('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n'), { code: 'API_STREAM_INCOMPLETE' });
+});
+
+test('OpenAI·Gemini 어댑터: 64K 스트리밍 + 400 폴백 + thinkingConfig 제거 + 긴 생성 중 touch() 취소', { timeout: 30000 }, async (t) => {
+  // 1) 서버 AI v3: OpenAI·Gemini 모두 64,000 + 스트리밍 + 64,000 한도 지침 + Gemini thinkingConfig
+  for (const [provider, model] of [['openai', 'gpt-6.2-sol'], ['gemini', 'gemini-3.5-pro']]) {
+    const env = tempService(t);
+    const seen = [];
+    env.service.personalAi = createPersonalAi({ config: env.config, fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body); seen.push({ url: String(url), body });
+      if (provider === 'openai') {
+        const payload = 'event: response.completed\ndata: ' + JSON.stringify({
+          type: 'response.completed',
+          response: { id: 'r1', status: 'completed', model, usage: { input_tokens: 10, output_tokens: 20 },
+            output: [{ type: 'function_call', call_id: 'c1', name: 'finish', arguments: JSON.stringify({ summary: '완료', no_changes_reason: '확인 완료, 변경 없음' }) }] },
+        }) + '\n\n';
+        return new Response(payload, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      const payload = 'data: ' + JSON.stringify({
+        modelVersion: model, usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20 },
+        candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ functionCall: { id: 'fc1', name: 'finish', args: { summary: '완료', no_changes_reason: '확인 완료, 변경 없음' } } }] } }],
+      }) + '\n\n';
+      return new Response(payload, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    } });
+    env.service.personalAi.save(env.user, { provider, model, effort: 'high', key: 'fake-api-key-64k' });
+    const out = await env.service.createRequest(env.docId, { kind: 'review', route: 'server', target: { ref: 's0/p1' }, instruction: '검토' }, env.user);
+    assert.equal(out.request.status, 'done', `${provider}: ${out.request.error || ''}`);
+    if (provider === 'openai') {
+      assert.equal(seen[0].body.stream, true); assert.equal(seen[0].body.max_output_tokens, 64000);
+      assert.match(seen[0].body.instructions, /약 64,000토큰에서 끊기고/);
+      assert.deepEqual(seen[0].body.reasoning, { effort: 'high' });
+    } else {
+      assert.match(seen[0].url, /:streamGenerateContent\?alt=sse$/);
+      assert.equal(seen[0].body.generationConfig.maxOutputTokens, 64000);
+      assert.deepEqual(seen[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'high' });
+      assert.match(seen[0].body.systemInstruction.parts[0].text, /약 64,000토큰에서 끊기고/);
+    }
+  }
+  // 2) OpenAI 어댑터: 400 시 비스트리밍·16,000 폴백 + touch() 취소
+  const oaiSent = [];
+  const oaiAi = { cfg: { model: 'old', workspace: 'mcp' }, baseUrl: 'https://api.example/v1', key: 'k',
+    _responsesRequest: async (_u, b) => { oaiSent.push(['stream', b.max_output_tokens]); throw new Error('OpenAI 오류 HTTP 400'); },
+    _jsonRequest: async (_u, b) => { oaiSent.push(['json', b.max_output_tokens]); return { status: 'completed', model: 'old', usage: { input_tokens: 1, output_tokens: 1 }, output: [{ type: 'function_call', call_id: 'c1', name: 'finish', arguments: '{"summary":"끝"}' }] }; } };
+  const oaiDone = await runResponsesAgent(oaiAi, {}, { model: 'old', instructions: '지시', input: [{ role: 'user', content: [{ type: 'input_text', text: '시작' }] }], max_output_tokens: 64000 }, { toolContext: fakeContext().toolContext });
+  assert.deepEqual(oaiSent, [['stream', 64000], ['json', 16000]]); assert.equal(oaiDone.finished.tool, 'finish');
+
+  let oaiAborted = false; let oaiTouches = 0;
+  const oaiHang = { cfg: { model: 'x', workspace: 'mcp' }, baseUrl: 'https://api.example/v1', key: 'k',
+    _responsesRequest: (_u, _b, _h, sig) => new Promise((_, rej) => { sig.addEventListener('abort', () => { oaiAborted = true; rej(new Error('취소')); }); }) };
+  await assert.rejects(runResponsesAgent(oaiHang, {}, { model: 'x', instructions: '지시', input: [{ role: 'user', content: [{ type: 'input_text', text: '시작' }] }], max_output_tokens: 64000 },
+    { toolContext: fakeContext({ touchMs: 15, touch: async () => { if (++oaiTouches >= 2) throw Object.assign(new Error('취소'), { code: 'REQUEST_CLOSED' }); } }).toolContext }), { code: 'REQUEST_CLOSED' });
+  assert.equal(oaiAborted, true);
+
+  // 3) Gemini 어댑터: 400 시 thinkingConfig 제거 → 스트리밍 404/400 시 비스트리밍·16,000 폴백 + touch() 취소
+  const gemSent = [];
+  const gemAi = { cfg: { model: 'g' }, baseUrl: 'https://api.example/v1beta', key: 'k', _authHeaders: (h) => h,
+    _geminiStreamRequest: async (_u, b) => { gemSent.push(['stream', !!b.generationConfig.thinkingConfig, b.generationConfig.maxOutputTokens]); throw new Error('Gemini 오류 HTTP 400'); },
+    _jsonRequest: async (_u, b) => { gemSent.push(['json', !!b.generationConfig.thinkingConfig, b.generationConfig.maxOutputTokens]); return { modelVersion: 'g', usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 }, candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ functionCall: { id: 'f1', name: 'finish', args: { summary: '끝' } } }] } }] }; } };
+  const gemDone = await runGeminiAgent(gemAi, {}, { model: 'g', system: '지시', contents: [{ role: 'user', parts: [{ text: '시작' }] }], generationConfig: { maxOutputTokens: 64000, thinkingConfig: { thinkingLevel: 'high' } } }, { toolContext: fakeContext().toolContext });
+  assert.deepEqual(gemSent, [['stream', true, 64000], ['stream', false, 64000], ['json', false, 16000]]); assert.equal(gemDone.finished.tool, 'finish');
+
+  let gemAborted = false; let gemTouches = 0;
+  const gemHang = { cfg: { model: 'g' }, baseUrl: 'https://api.example/v1beta', key: 'k', _authHeaders: (h) => h,
+    _geminiStreamRequest: (_u, _b, _h, sig) => new Promise((_, rej) => { sig.addEventListener('abort', () => { gemAborted = true; rej(new Error('취소')); }); }) };
+  await assert.rejects(runGeminiAgent(gemHang, {}, { model: 'g', system: '지시', contents: [{ role: 'user', parts: [{ text: '시작' }] }], generationConfig: { maxOutputTokens: 64000 } },
+    { toolContext: fakeContext({ touchMs: 15, touch: async () => { if (++gemTouches >= 2) throw Object.assign(new Error('취소'), { code: 'REQUEST_CLOSED' }); } }).toolContext }), { code: 'REQUEST_CLOSED' });
+  assert.equal(gemAborted, true);
 });

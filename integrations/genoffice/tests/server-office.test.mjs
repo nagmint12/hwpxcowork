@@ -119,13 +119,17 @@ test('office 켬: HWPX /mcp(v3)에는 office 도구가 없고, /mcp/docx 는 네
   assert.equal(view.requests[0].status, 'done');
   assert.equal(view.requests[0].aiSummary, '첫 문단을 한국어로 바꿨습니다.');
   assert.equal(view.proposals[0].status, 'pending');
+  assert.deepEqual(view.proposals[0].actions, ['apply', 'reject']);
   assert.equal(view.proposals[0].author, `${a}(Claude) · 제안 #1`);
   assert.equal(view.proposals[0].reason, '한국어로');
   assert.equal((await B.res(`/api/office/${doc.id}/proposals/1/apply`, { method: 'POST' })).status, 404);
   view = await A(`/api/office/${doc.id}/proposals/1/apply`, { method: 'POST' });
   assert.equal(view.proposals[0].status, 'applied');
+  assert.deepEqual(view.proposals[0].actions, ['undo']);
   view = await A(`/api/office/${doc.id}/proposals/1/undo`, { method: 'POST' });
   assert.equal(view.proposals[0].status, 'undone');
+  assert.deepEqual(view.proposals[0].actions, ['apply', 'reject']);
+  assert.equal((await A.res(`/api/office/${doc.id}/proposals/1/reject`, { method: 'POST', body: { expectedStatus: 'pending' } })).status, 409);
 
   // 볼 수 없는 사람의 연결은 맡을 것이 없다
   await A(`/api/office/${doc.id}/requests`, { method: 'POST', body: { text: '둘째 요청' } });

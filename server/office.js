@@ -8,16 +8,19 @@
 //    op 는 GenOffice 그대로). HWPX 의 /mcp 에는 싣지 않는다(2026-12-01 사용자 결정 — 섞지 않는다). PDF·MD·HTML 은 AI 요청 없음
 //  - 켜기 = config.office.enabled(기본 끔) + GenOffice CLI 번들이 있을 때. 꺼져 있으면 라우트·MCP 가 없는 것처럼 군다
 import path from 'node:path';
-import { existsSync } from 'node:fs';
+import crypto from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn } from '../integrations/genoffice/office-store.mjs';
+import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn, officeReviewActions } from '../integrations/genoffice/office-store.mjs';
+import { readOfficeObjects } from '../integrations/genoffice/office-objects.mjs';
 import { createChat } from './chat.js';
 import { GenofficeMcp, genofficeAvailable } from '../integrations/genoffice/runtime.mjs';
 import { callOfficeTool } from '../integrations/genoffice/ai-tools.mjs';
 import { ServiceError } from './service.js';
 import { normAcl } from './library.js';
 import { Attachments } from './attachments.js';
+import { imageForModel } from './image-convert.js';
 
 export const OFFICE_EXTS = Object.values(OFFICE_KINDS).flatMap((k) => [k.ext, ...(k.alt || [])]);
 /** AI MCP 가 있는 종류(종류마다 따로인 MCP 서버·GenOffice 프로세스 — server/office-mcp.js) */
@@ -35,6 +38,7 @@ export function officeEnabled(cfg) {
 }
 
 const nowIso = () => new Date().toISOString();
+const resultIds = (meta, rid) => (meta.attachments || []).filter((a) => a.result && a.rid === rid).map((a) => a.aid);
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 /** 문서 제목(이름 바꾸기·새 문서): 제어 문자·파일 이름에 못 쓰는 글자를 고르고, 끝의 확장자는 떼고, 100자까지 */
 const officeTitle = (title, ext = '') => String(title ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim()
@@ -90,9 +94,16 @@ export class OfficeService {
       // 처음 쓸 때 뜬다(GenofficeMcp.start). 공용 mcp 는 도구 목록·guide·PDF·MD·HTML 의 info
       const runtimes = Object.fromEntries(OFFICE_AI_KINDS.map((k) => [k, new GenofficeMcp({ cwd: dir, roots: [dir], home: path.join(dir, `.genoffice-${k}`), compactSchemas })]));
       this._store = new OfficeStore({ dir, mcp, runtimes });
+      // PC 폴더 문서(2026-12-02 — server/local-folders.js): 저장할 때마다 판이 PC 파일에 쓴 판과 다르면 그 파일에 다시 쓴다(반영·되돌리기·편집기 저장 모두)
+      this._store.afterSave = (meta) => this.service.local?.officeSaved?.(meta);
     }
     return this._store;
   }
+
+  /** PC 폴더 연결(개인용 앱 — config.local.enabled 일 때만 service.local 이 있다) */
+  get local() { return this.service.local || null; }
+  /** 목록에 싣는 문서인가: PC 폴더 문서는 연결이 살아 있고 파일이 제자리에 있을 때만(HWPX service._listed 와 같은 뜻) */
+  _listed(meta) { return !meta?.local || !this.local || this.local.visible(meta); }
 
   async close() { if (this.mcpEndpoints) await this.mcpEndpoints.close(); if (this.apps) await this.apps.close(); if (this._store) await this._store.close(); }
 
@@ -117,7 +128,7 @@ export class OfficeService {
     if (!m) return null;
     return {
       ...m, attachments: (m.attachments || []).map((a) => ({ ...a })),
-      requests: (m.requests || []).map((r) => ({ ...r, instruction: r.text || '', target: { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid), comments: r.comments || [], resultAttachments: [], label: null })),
+      requests: (m.requests || []).map((r) => ({ ...r, instruction: r.text || '', target: { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid), comments: r.comments || [], resultAttachments: resultIds(m, r.rid), label: null })),
     };
   }
 
@@ -176,6 +187,8 @@ export class OfficeService {
   perms(user, meta) { return this.service.library.docPerms(user, meta); }
 
   async _meta(user, id, perm = 'read') {
+    // PC 폴더의 아직 열지 않은 office 파일은 그 id 로 처음 부를 때 등록하고, 등록된 PC 폴더 문서는 PC 파일이 밖에서 바뀌었는지 먼저 본다(2026-12-02 — HWPX local.ensure 와 같은 뜻)
+    if (this.local?.ensureOffice) await this.local.ensureOffice(id, user);
     let meta;
     try { meta = await this.store.get(id); } catch (e) { if (e instanceof OfficeError && e.status === 404) throw new ServiceError('NO_DOC', `문서가 없습니다: ${clip(id, 64)}`, 404); throw e; }
     const perms = this.perms(user, meta);
@@ -187,23 +200,28 @@ export class OfficeService {
 
   /** 화면·API 에 내보내는 꼴 — 제안의 ops 는 싣지 않는다(크다), 서버 경로 없음 */
   view(meta, user) {
+    const perms = this.perms(user, meta);
     return {
       id: meta.id, kind: meta.kind, title: meta.title, name: meta.name, version: meta.version, summary: meta.summary || '',
       createdAt: meta.createdAt, updatedAt: meta.updatedAt || meta.createdAt, createdBy: meta.createdBy || meta.by || null,
       space: meta.space || 'public', spaceOwner: meta.spaceOwner || null, folderId: meta.folderId || null,
-      perms: this.perms(user, meta),
+      perms,
       // 이 문서만 따로 정한 접근 목록(HWPX 요약과 같은 꼴 — 목록은 '관리' 권한이 있을 때만)
-      access: meta.access?.acl ? (this.perms(user, meta).includes('manage') ? { custom: true, acl: meta.access.acl.map((e) => ({ name: e.name, perms: [...e.perms] })) } : { custom: true }) : { custom: false },
+      access: meta.access?.acl ? (perms.includes('manage') ? { custom: true, acl: meta.access.acl.map((e) => ({ name: e.name, perms: [...e.perms] })) } : { custom: true }) : { custom: false },
       editable: !!OFFICE_KINDS[meta.kind]?.apply,
       // AI 요청을 받는 종류인가(Markdown·HTML 은 GenOffice AI 도구가 없어 받지 않는다 — office-store OFFICE_KINDS)
       ai: officeAiOn(meta.kind),
+      // PC 폴더 문서(2026-12-02 — HWPX 요약의 local 과 같은 꼴: { state, path?(주인·관리자만), syncedAt })
+      ...(meta.local && this.local ? { local: this.local.docView(meta, user) } : {}),
       proposals: (meta.proposals || []).map((p) => ({
         pid: p.pid, rid: p.rid ?? null, by: p.by, at: p.at, tool: p.tool, mode: p.mode, reason: p.reason || '', status: p.status,
+        actions: perms.includes('edit') ? officeReviewActions(p.status) : [],
         author: p.author || null, changes: p.changes || [], appliedAt: p.appliedAt || null, log: p.log || [],
       })),
       // 남의 요청 지시는 관리자·요청한 사람만 본다(HWPX _reqView 의 instructionHidden 과 같은 규칙) — AI 답(aiSummary)은 공유
       requests: (meta.requests || []).map((r) => {
         const { claim, ...rest } = r;   // 실행기 세션은 내보내지 않는다
+        rest.resultAttachments = resultIds(meta, r.rid);
         return this._canSeeInstruction(user, r) ? { ...rest, textHidden: false } : { ...rest, text: null, textHidden: true, attachments: [], options: undefined };
       }),
       memos: meta.memos || [],
@@ -216,7 +234,8 @@ export class OfficeService {
 
   _attView(a) {
     return { aid: a.aid, name: a.name, size: a.size, kind: a.kind, mime: a.mime, by: a.by || null, at: a.at || null,
-      text: a.text ? { chars: a.text.chars, truncated: !!a.text.truncated } : null, ...(a.error ? { error: a.error } : {}) };
+      text: a.text ? { chars: a.text.chars, truncated: !!a.text.truncated } : null, ...(a.error ? { error: a.error } : {}),
+      ...(a.result ? { result: true, rid: a.rid ?? null } : {}) };
   }
 
   _attOf(meta, aid) {
@@ -244,6 +263,49 @@ export class OfficeService {
       this._broadcast(id, { action: 'attachment', aid, by: user.name });
       return this._attView(entry);
     });
+  }
+
+  /**
+   * 실행기 결과 파일 올리기(2026-12-02 — HWPX 의 upload_result_file 과 같은 뜻: POST /api/office/:id/requests/:rid/files).
+   * 맡은 요청·시도·실행기 세션이 맞을 때만(_working). 이 문서 첨부로 저장하고(by = AI 이름, rid, result) — 그 aid 를 op 의 'attachment:<aid>' 로 쓴다.
+   * 같은 시도에 같은 내용·이름이면 있던 첨부를 돌려준다(되풀이 호출로 첨부가 쌓이지 않게)
+   */
+  agentUpload(user, agent, { doc, rid, name, bytes }, { session = null, attempt = null } = {}) {
+    return this._run(async () => {
+      const { by, r } = await this._working(user, agent, doc, rid, { session, attempt });
+      if (!bytes?.length) throw new ServiceError('EMPTY', '빈 파일입니다');
+      const max = this.cfg.attachments?.maxBytes || 52428800;
+      if (bytes.length > max) throw new ServiceError('TOO_LARGE', `파일이 너무 큽니다(최대 ${Math.round(max / 1048576)}MB)`, 413);
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+      const attemptNo = Number(r.attempt) || 1;
+      // 같은 내용이 동시에 두 번 오면 하나만 저장한다(검사와 저장 사이가 갈라져 있어 — 같은 열쇠는 처리 중인 것을 기다려 그 결과를 쓴다)
+      const key = `${doc}|${rid}|${attemptNo}|${sha}|${String(name || 'file')}`;
+      this._uploadsInFlight ||= new Map();
+      const pending = this._uploadsInFlight.get(key);
+      if (pending) return { ...(await pending), reused: true };
+      const job = this._agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha });
+      this._uploadsInFlight.set(key, job);
+      try { return await job; } finally { this._uploadsInFlight.delete(key); }
+    });
+  }
+
+  async _agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha }) {
+    {
+      const meta0 = await this.store.get(doc);
+      const same = (meta0.attachments || []).find((a) => a.result && a.rid === Number(rid) && a.attempt === attemptNo && a.sha === sha && a.name === String(name || 'file'));
+      if (same) return { ...this._attView(same), reused: true, use: `op 의 파일 칸에 'attachment:${same.aid}'` };
+      const aid = await this.store.update(doc, (m) => {
+        m.attachments = m.attachments || [];
+        if (m.attachments.length >= (this.cfg.attachments?.maxPerDoc || 100)) throw new ServiceError('TOO_MANY', '첨부는 문서당 100개까지입니다', 409);
+        m.nextAid = (m.nextAid || 0) + 1;
+        return `a${m.nextAid}`;
+      });
+      const entry = await this.attach.save(doc, aid, String(name || 'file'), bytes);
+      Object.assign(entry, { by, at: nowIso(), result: true, rid: Number(rid), attempt: attemptNo, sha });
+      await this.store.update(doc, (m) => { m.attachments = [...(m.attachments || []), entry]; return null; });
+      this._broadcast(doc, { action: 'attachment', aid, by, rid: Number(rid) });
+      return { ...this._attView(entry), use: `op 의 파일 칸에 'attachment:${aid}'` };
+    }
   }
 
   /** 첨부 원본(받기) — 문서를 볼 수 있으면 */
@@ -283,7 +345,9 @@ export class OfficeService {
       const entry = this._attOf(meta, aid);
       if (entry.kind === 'image') {
         let bytes; try { bytes = this.attach.bytes(doc, entry); } catch { throw new ServiceError('NO_FILE', '첨부 파일이 없습니다', 404); }
-        return { image: { data: bytes.toString('base64'), mimeType: entry.mime || 'image/png' }, aid: entry.aid, name: entry.name };
+        const image = imageForModel(bytes, entry.mime);
+        if (!image) throw new ServiceError('BAD_IMAGE', '이 그림 형식은 미리 볼 수 없습니다.', 400);
+        return { image: { data: image.bytes.toString('base64'), mimeType: image.mime }, aid: entry.aid, name: entry.name };
       }
       const full = await this.attach.fullText(doc, entry);
       if (full.text == null) return { aid: entry.aid, name: entry.name, kind: entry.kind, text: null, error: full.error || entry.error || '이 첨부에서 글을 뽑지 못했습니다' };
@@ -294,12 +358,58 @@ export class OfficeService {
     });
   }
 
+  /**
+   * 첨부를 문서로 읽는다(2026-12-02 — read(view=…, attachment=aid)): 첨부가 DOCX·PPTX·XLSX·PDF 면 그 종류의 GenOffice 읽기 도구를 그 파일에 그대로 부른다.
+   * 뽑은 글(readAttachment)로는 PPTX 의 테마·마스터·레이아웃·자리·서식을 볼 수 없어 '원본처럼 고쳐 줘'를 못 했다. 결과의 서버 경로는 첨부 이름으로 바꾼다
+   * @param {{doc:string, aid:string, tool:string, args?:object}} o tool = slides_read·slides_audit·docs_read·docs_check·sheet_read·sheet_check·pdf_read·info
+   */
+  readAttachmentDoc(user, { doc, aid, tool, args = {} }) {
+    return this._run(async () => {
+      const meta = await this._meta(user, doc);
+      const entry = this._attOf(meta, aid);
+      const kind = officeKindOf(entry.name);
+      const allowed = kind ? [...(OFFICE_KINDS[kind].read || [])] : [];
+      if (!allowed.length) throw new ServiceError('NOT_OFFICE', `첨부 ${entry.aid}(${clip(entry.name, 60)}) 는 DOCX·PPTX·XLSX·PDF 가 아닙니다 — read(view='attachment', id='${entry.aid}') 로 글을 읽는다`, 400);
+      if (!allowed.includes(tool)) throw new ServiceError('BAD_VIEW', `첨부 ${entry.aid} 는 ${kind.toUpperCase()} 라 이 보기를 쓸 수 없습니다(쓸 수 있는 도구: ${allowed.join(', ')})`, 400);
+      let file; try { file = this.attach.filePath(doc, entry); } catch { file = null; }
+      if (!file || !existsSync(file)) throw new ServiceError('NO_FILE', '첨부 파일이 없습니다', 404);
+      const env = await this.store._mcp(kind).call(tool, { ...args, file });
+      // GenOffice 결과의 서버 경로 → 첨부 이름(서버 폴더를 AI 에 보이지 않는다 — office-store _scrub 과 같은 셈)
+      const pat = (p) => new RegExp(p.split(/[\\/]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+'), 'gi');
+      const fileRe = pat(file); const rootRe = pat(this.store.dir);
+      const walk = (v) => (typeof v === 'string' ? v.replace(fileRe, entry.name).replace(rootRe, '')
+        : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v);
+      return { attachment: { id: entry.aid, name: entry.name, kind }, ...walk(env) };
+    });
+  }
+
+  readObjects(user, { doc, aid, view, id, from, maxRows }) {
+    // DOCX의 패키지와 편집기 블록 번호를 읽는 동안 같은 문서의 저장이 끼어들지 않게 한다.
+    return this._run(() => this.store._tx(doc, async () => {
+      const meta = await this._meta(user, doc);
+      const entry = aid == null ? null : this._attOf(meta, String(aid).replace(/^attachment:/, ''));
+      const kind = entry ? officeKindOf(entry.name) : meta.kind;
+      if (!OFFICE_AI_KINDS.includes(kind)) throw new ServiceError('INVALID_VIEW', 'DOCX·PPTX·XLSX 문서에서 그림과 차트를 조회할 수 있습니다.');
+      const file = entry ? this.attach.filePath(doc, entry) : await this.store.filePath(doc);
+      return readOfficeObjects(file, kind, view, id, { from, maxRows, readBlocks: async () => {
+        const env = await this.store._mcp(kind).call('docs_read', { file, max_chars: 1 });
+        return env.detail?.items || [];
+      } });
+    }));
+  }
+
   _broadcast(id, msg) { try { this.hub?.broadcast?.(id, { type: 'office', ...msg }); } catch { /* 알림 실패는 무시 */ } }
 
   // ---------------------------------------------------------------- 문서
 
   list(user) {
-    return this._run(async () => (await this.store.list()).filter((m) => this.perms(user, m).includes('read')).map((m) => this.view(m, user)));
+    return this._run(async () => {
+      // PC 폴더(2026-12-02): 훑은 결과로 — 파일이 사라진 문서는 숨기고, 아직 열지 않은 office 파일도 문서로 싣는다(그 id 로 부르면 그때 등록 — _meta)
+      if (this.local) await this.local.scan();
+      const metas = (await this.store.list()).filter((m) => this._listed(m));
+      for (const m of this.local?.officePseudoMetas?.() || []) metas.push(m);
+      return metas.filter((m) => this.perms(user, m).includes('read')).map((m) => this.view(m, user));
+    });
   }
 
   /** 올리기 — 자리(target {space, folderId?})에 'write' 권한이 있어야 한다(HWPX 올리기와 같음) */
@@ -309,9 +419,32 @@ export class OfficeService {
       const lib = this.service.library;
       const loc = lib.resolveTarget(user, target || { space: 'private' });
       lib.assertAt(user, loc, 'write', '이 폴더에 문서를 올릴 권한이 없습니다');
+      // PC 폴더 안이면 그 폴더에 실제 파일을 만들고 그 파일과 이어진 문서로(2026-12-02 — HWPX createDocument 와 같은 뜻. 그 전에는 LOCAL_ONLY 로 거절)
+      const folder = loc.folderId ? lib.folder(loc.folderId) : null;
+      if (folder?.local) return this._createLocal(user, folder, loc, { name, bytes });
       const made = await this.store.create({ name, bytes, by: user.name });
       return this._placed(user, made.id, loc);
     });
+  }
+
+  /**
+   * PC 폴더 안에 office 문서 만들기(올리기·새 문서 — 2026-12-02): 그 폴더에 파일을 쓰고(같은 이름이 있으면 '이름 (2)') 그 파일과 이어진 문서로 등록한다.
+   * 제목 = 실제 파일 이름. GenOffice 가 못 여는 파일이면 쓴 파일을 지우고 거절한다(OPEN 422)
+   */
+  async _createLocal(user, folder, loc, { name, bytes }) {
+    const local = this.local;
+    if (!local?.createFile) throw new ServiceError('LOCAL_OFF', 'PC 폴더 연결이 꺼져 있습니다', 409);
+    const made = local.createFile(folder, name, bytes, 1);
+    let meta;
+    try {
+      meta = await this.store.create({
+        id: made.id, name: made.fileName, title: made.title, bytes, by: user.name,
+        extra: { space: loc.space, spaceOwner: loc.owner, folderId: loc.folderId, createdBy: user.name, requests: [], nextRid: 1, local: made.local },
+      });
+    } catch (e) { local.dropFile(made); throw e; }
+    local.adopted(meta);
+    this._broadcast(meta.id, { action: 'created', id: meta.id, by: user.name });
+    return this.view(meta, user);
   }
 
   /** 막 만든 문서를 문서함 자리에 둔다(올리기·새 문서) */
@@ -326,7 +459,8 @@ export class OfficeService {
 
   /**
    * 새 문서 POST /api/office/new { kind, title, space?, owner?, folderId? } — 자리에 '작성' 권한(HWPX createBlankDocument 와 같은 뜻).
-   * 같은 자리에 같은 제목(한글·office 문서 모두)이 있으면 '제목 (2)'·'(3)'…(HWPX 새 문서와 같은 규칙). PC 폴더에는 만들지 않는다(옮기기와 같음)
+   * 같은 자리에 같은 제목(한글·office 문서 모두)이 있으면 '제목 (2)'·'(3)'…(HWPX 새 문서와 같은 규칙).
+   * PC 폴더 안이면 그 폴더에 파일로 만든다(2026-12-02 — 그 전에는 LOCAL_ONLY 로 거절)
    */
   createBlank(user, { kind, title, target = null }) {
     return this._run(async () => {
@@ -335,14 +469,18 @@ export class OfficeService {
       const lib = this.service.library;
       const loc = lib.resolveTarget(user, target || { space: 'private' });
       lib.assertAt(user, loc, 'write', '이 자리에 문서를 만들 권한이 없습니다');
-      if (loc.folderId && lib.folder(loc.folderId)?.local) throw new ServiceError('LOCAL_ONLY', 'PC 폴더에는 한글 문서만 만듭니다', 409);
       const ext = OFFICE_KINDS[k].ext;
       const base = officeTitle(title, ext) || '새 문서';
       const here = (m) => { const l = lib.locOf(m); return l.space === loc.space && (l.owner || null) === (loc.owner || null) && (l.folderId || null) === (loc.folderId || null); };
-      const taken = new Set([...this.service.store.list(), ...this.store.peekAll()].filter(here).map((m) => String(m.title || '').trim()));
+      // PC 폴더의 아직 열지 않은 파일(HWPX·office)도 같은 자리의 제목으로 센다
+      const pc = this.local ? [...(this.local.pseudoMetas?.() || []), ...(this.local.officePseudoMetas?.() || [])] : [];
+      const taken = new Set([...this.service.store.list(), ...this.store.peekAll(), ...pc].filter(here).map((m) => String(m.title || '').trim()));
       let name = base;
       for (let i = 2; taken.has(name); i++) name = `${[...base].slice(0, 100 - String(i).length - 3).join('').trim()} (${i})`;
-      const made = await this.store.create({ name: `${name}${ext}`, bytes: await OFFICE_BLANK[k](name), title: name, by: user.name });
+      const bytes = await OFFICE_BLANK[k](name);
+      const folder = loc.folderId ? lib.folder(loc.folderId) : null;
+      if (folder?.local) return this._createLocal(user, folder, loc, { name: `${name}${ext}`, bytes });
+      const made = await this.store.create({ name: `${name}${ext}`, bytes, title: name, by: user.name });
       return this._placed(user, made.id, loc);
     });
   }
@@ -369,7 +507,16 @@ export class OfficeService {
 
   remove(user, id) {
     return this._run(async () => {
-      await this._meta(user, id, 'delete');
+      const local = this.local;
+      // PC 폴더의 아직 열지 않은 office 파일(등록 전): 등록하지 않고 파일만 지운다(휴지통으로 — HWPX deleteDocument 와 같음, 2026-12-02)
+      if (local?.isOfficePseudo?.(id) && !this.store.has(id)) {
+        local.removePseudo(id, user);
+        this._broadcast(id, { action: 'deleted', id, by: user.name });
+        return { ok: true };
+      }
+      const meta = await this._meta(user, id, 'delete');
+      // PC 폴더 문서는 PC 파일도 지운다(Windows 휴지통 — 다른 프로그램이 잡고 있으면 409 로 멈추고 문서도 지우지 않는다)
+      if (meta.local && local?.linked(meta)) local.trashDocFile(meta);
       await this.store.remove(id);
       this._broadcast(id, { action: 'deleted', id, by: user.name });
       return { ok: true };
@@ -387,12 +534,15 @@ export class OfficeService {
       if (!perms.includes('edit') && !perms.includes('manage')) throw new ServiceError('FORBIDDEN', '이 문서의 이름을 바꿀 권한이 없습니다', 403);
       const name = officeTitle(title, OFFICE_KINDS[m0.kind]?.ext || '');
       if (!name) throw new ServiceError('BAD_TITLE', '문서 이름을 적어 주세요');
-      await this.store.update(id, (m) => {
+      const local = this.local;
+      const after = await this.store.update(id, (m) => {
         if (m.title === name) return;
-        (m.log ||= []).push({ at: nowIso(), by: user.name, action: 'rename', detail: `${m.title} → ${name}` });
-        m.title = name;
+        // PC 폴더 문서는 PC 파일 이름도 함께 바꾼다(제목 = 파일 이름 — 파일 이름에 못 쓰는 글자는 _ 로, 2026-12-02 — HWPX renameDocument 와 같음)
+        const next = m.local && local?.linked(m) ? local.renameFile(m, name) : name;
+        (m.log ||= []).push({ at: nowIso(), by: user.name, action: 'rename', detail: `${m.title} → ${next}` });
+        m.title = next;
       });
-      this._broadcast(id, { action: 'renamed', title: name, by: user.name });
+      this._broadcast(id, { action: 'renamed', title: after.title, by: user.name });
       return this.view(await this.store.get(id), user);
     });
   }
@@ -406,15 +556,24 @@ export class OfficeService {
       const loc = lib.resolveTarget(user, target || {});
       lib.assertAt(user, loc, 'write', '옮길 폴더에 문서를 둘 권한이 없습니다');
       const dest = loc.folderId ? lib.folder(loc.folderId) : null;
-      if (dest?.local) throw new ServiceError('LOCAL_ONLY', 'PC 폴더에는 DOCX·PPTX·PDF 같은 문서를 아직 옮기지 않습니다', 409);
-      await this.store.update(id, (m) => {
+      // PC 폴더(2026-12-02 — HWPX moveDocument 와 같은 규칙): PC 폴더끼리는 파일을 옮기고, 문서함 문서를 PC 폴더로 옮기면 그 폴더에 파일로 쓰고 잇는다.
+      // PC 폴더 문서를 서버 문서함으로는 옮기지 않는다(파일이 기준이라 — 서버에 두려면 사본을 올린다)
+      const local = this.local;
+      if (m0.local && local?.linked(m0) && !dest?.local) throw new ServiceError('LOCAL_ONLY', 'PC 폴더의 문서는 PC 폴더 안에서만 옮깁니다(서버 문서함에 두려면 사본을 올리세요)', 409);
+      if (dest?.local && !local) throw new ServiceError('LOCAL_OFF', 'PC 폴더 연결이 꺼져 있습니다', 409);
+      await this.store.withDoc(id, async (m, io) => {
         const prev = lib.locOf(m);
         if (prev.space === loc.space && prev.owner === loc.owner && prev.folderId === loc.folderId) return;
+        if (dest?.local) {
+          if (m.local && local.linked(m)) local.moveDocFile(m, dest);
+          else local.attach(m, dest, readFileSync(io.work), OFFICE_KINDS[m.kind].ext);
+        }
         m.space = loc.space;
         if (loc.space === 'private') m.spaceOwner = loc.owner; else delete m.spaceOwner;
         if (loc.folderId) m.folderId = loc.folderId; else delete m.folderId;
         if (m.access?.acl && loc.space === 'private') m.access = { acl: normAcl(m.access.acl, { everyone: false, skip: loc.owner }) };
         (m.log ||= []).push({ at: nowIso(), by: user.name, action: 'move', detail: `${prev.space}/${prev.folderId || '-'} → ${loc.space}/${loc.folderId || '-'}` });
+        await io.save();
       });
       this._broadcast(id, { action: 'access', by: user.name });
       return this.view(await this.store.get(id), user);
@@ -444,16 +603,17 @@ export class OfficeService {
   /** 폴더 안 office 문서 수(볼 수 없는 문서도 — 폴더 지우기 검사, 동기) */
   folderDocCount(fid) {
     if (!this.enabled) return 0;
-    return this.store.peekAll().filter((m) => this.service.library.locOf(m).folderId === fid).length;
+    // PC 폴더의 아직 열지 않은 office 파일도 세고, 파일이 사라진 PC 폴더 문서(목록에서 숨은 것)는 세지 않는다(2026-12-02 — HWPX folderDocCount 와 같음)
+    const pc = (this.local?.officePseudoMetas?.() || []).filter((m) => m.folderId === fid).length;
+    return pc + this.store.peekAll().filter((m) => this._listed(m) && this.service.library.locOf(m).folderId === fid).length;
   }
 
   /** 제안 [반영]·[거절]·[되돌리기] — 사람(수정 권한) */
-  proposalAction(user, id, pid, action) {
+  proposalAction(user, id, pid, action, expected) {
     return this._run(async () => {
       await this._meta(user, id, 'edit');
-      const fn = { apply: 'apply', reject: 'reject', undo: 'undo' }[action];
-      if (!fn) throw new ServiceError('BAD_ACTION', `모르는 동작: ${clip(action, 20)}`);
-      const p = await this.store[fn](id, Number(pid), user.name);
+      if (!['apply', 'reject', 'undo'].includes(action)) throw new ServiceError('BAD_ACTION', `모르는 동작: ${clip(action, 20)}`);
+      const p = await this.store[action](id, Number(pid), user.name, expected);
       await this._settleRequest(id, p.rid);
       const meta = await this.store.get(id);
       this._broadcast(id, { action: 'proposal', pid: p.pid, status: p.status, version: meta.version, by: user.name });
@@ -614,7 +774,7 @@ export class OfficeService {
           continue;
         }
         if (!got.renew) this._broadcast(m.id, { action: 'request', rid: got.rid, status: got.status, by });
-        return { doc: m.id, kind: m.kind, rid: got.rid, attempt: got.attempt, expires: got.claim?.expires || null, runSettings: got.options?.runSettings || null };
+        return { doc: m.id, kind: m.kind, rid: got.rid, by: got.by ?? null, attempt: got.attempt, expires: got.claim?.expires || null, runSettings: got.options?.runSettings || null };   // by: 실행기가 본인 요청일 때만 개인 지침을 쓴다(2026-12-02)
       }
       return null;
     });
@@ -678,8 +838,7 @@ export class OfficeService {
         const memoOnly = commentOnly(meta0.kind, args.ops);
         if (mode === 'review' && !memoOnly) return err('REVIEW_MODE', '검토 요청에서는 메모 op(add_comment·reply_comment·resolve_comment, PPTX addComment)만 씁니다 — 본문은 고치지 않습니다');
         if (memoOnly) {
-          const done = await this.store.applyComments(doc, { tool: name, ops: args.ops, by });
-          if (rid != null) await this.store.update(doc, (m) => { const r = (m.requests || []).find((q) => q.rid === Number(rid)); if (r) r.comments = [...(r.comments || []), ...args.ops.map(() => ({ at: nowIso(), by }))]; return null; });
+          const done = await this.store.applyComments(doc, { tool: name, ops: args.ops, by, rid: rid == null ? null : Number(rid) });
           this._broadcast(doc, { action: 'memo', version: done.version, rid, by });
           return { content: [{ type: 'text', text: JSON.stringify({ status: 'ok', command: name, summary: `${done.memos} comment(s) added to the document (no proposal — comments are left directly)`, detail: done }) }] };
         }
@@ -736,7 +895,13 @@ export class OfficeService {
       const e = (meta.attachments || []).find((x) => x.aid === a.aid);
       return dropEmpty({ id: a.aid, name: a.name, kind: a.kind, size: e?.size, chars: e?.text?.chars ?? null, deleted: e ? null : true });
     });
+    // 이 요청에 붙지 않은 문서 첨부(앞 요청에 올린 자료 — 2026-12-02: 운영 o61374b670cbf #3 '첨부의 원본 테마…'는 앞 요청 #2 의 PPTX 를 가리켰는데
+    // 요청 내용에 그 첨부가 없어 AI 가 '첨부를 찾을 수 없다'로 실패했다). 이름·종류·어느 요청에 붙었는지만 — 읽기는 read
+    const mine = new Set((r.attachments || []).map((a) => a.aid));
+    const firstReq = (aid) => (meta.requests || []).find((q) => (q.attachments || []).some((a) => a.aid === aid))?.rid ?? null;
+    const others = (meta.attachments || []).filter((a) => !mine.has(a.aid)).map((a) => dropEmpty({ id: a.aid, name: a.name, kind: a.kind, size: a.size, chars: a.text?.chars ?? null, request: firstReq(a.aid) }));
     const props = (meta.proposals || []).filter((p) => p.rid === r.rid && !['rejected', 'undone'].includes(p.status));
+    const files = resultIds(meta, r.rid);
     return dropEmpty({
       surface: 'office', kind: meta.kind, doc_id: doc, request_id: r.rid, attempt: Number(r.attempt) || 1, title: meta.title, status: r.status, mode: r.mode,
       ...(hidden ? { instruction_hidden: true } : { instruction: r.text || '' }),
@@ -744,7 +909,8 @@ export class OfficeService {
       chat: chat ? dropEmpty({ thread: chat.thread, mode: chat.mode, instructions: chat.instructions || null, history: chat.history?.length ? chat.history : null,
         earlier: !chat.history?.length && chat.earlier ? chat.earlier : null }) : null,
       attachments: atts,
-      existing: props.length || (r.comments || []).length ? { proposals: props.length, memos: (r.comments || []).length, note: "이어받은 요청 — read(view='proposals') 로 이미 낸 결과를 보고 남은 일만 한다" } : null,
+      doc_attachments: others.length ? others : null,
+      existing: props.length || (r.comments || []).length || files.length ? { proposals: props.length, memos: (r.comments || []).length, files, note: "이어받은 요청은 proposals와 attachments 보기에서 이미 낸 결과를 확인한다" } : null,
       summary: meta.summary || null, map, more, todo,
     });
   }

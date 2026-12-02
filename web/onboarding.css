@@ -8,7 +8,7 @@
   --accent: #6429c8;
   --accent-hover: #5021a1;
   --tint: #f6f0fe;
-  font: 11.25pt/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
+  font: 11.25pt/1.6 "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Noto Sans KR", sans-serif;
   color: var(--ink);
   background: var(--canvas);
 }

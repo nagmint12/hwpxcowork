@@ -47,10 +47,19 @@ test('Slides 앱 세션: 열기·막은 채널은 빈 값·저장하면 판이 �
   const runs = [];
   JSON.stringify(opened.slides[0], (k, v) => { if (k === 'text' && typeof v === 'string') runs.push(v); return v; });
   assert.ok(runs.join('').includes('분기 보고'), runs.join('').slice(0, 80));
-  // 막은 채널: 처리기를 돌리지 않고 빈 값(서버 경로 열기·공용 클립보드)
+  // 막은 채널: 처리기를 돌리지 않고 빈 값(서버 임의 경로 열기·최근 파일)
   assert.deepEqual((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'slides:recent' })).json()).result, []);
   assert.equal((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'slides:open-path', args: [path.join(os.homedir(), 'x.pptx')] })).json()).result, null);
-  assert.equal((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'slides:paste-elements', args: [{ slideIndex: 0, fitWidthPx: 1280 }] })).json()).result, null);
+  // 허용된 편집 기능: 슬라이드 복사·붙여넣기(사용자별 프로세스 메모리 클립보드 — 서버 OS 클립보드 미접근, 다른 사용자와 격리)
+  assert.equal((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'slides:copy-slides', args: [{ slideIndexes: [0] }] })).json()).result, true);
+  const pasted = (await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'slides:paste-slide', args: [{ afterIndex: 0, fitWidthPx: 1280 }] })).json()).result;
+  assert.ok(pasted && Array.isArray(pasted.order) && pasted.order.length === 3 && Array.isArray(pasted.slides) && pasted.slides.length === 1, `슬라이드 붙여넣기 성공: ${JSON.stringify(pasted).slice(0, 200)}`);
+  // 다른 사용자(b)는 자기 전용 하위 프로세스를 쓰므로 a 가 복사한 슬라이드가 섞이지 않는다
+  const docB = await upload(srv, 'b', path.join(dir, 'sample.pptx'), '다른발표.pptx');
+  const sB = await B(`/api/office/${docB.id}/app/session`, { method: 'POST' });
+  await ipc(srv, 'b', docB.id, { sid: sB.sid, ch: 'slides:consume-pending-open', args: [1280] });
+  assert.equal((await (await ipc(srv, 'b', docB.id, { sid: sB.sid, ch: 'slides:paste-slide', args: [{ afterIndex: 0, fitWidthPx: 1280 }] })).json()).result, null);
+  await fetch(`${srv.base}/api/office-app/close?sid=${sB.sid}`, { method: 'POST' });
   // 셸 채널: 한국어, GenOffice 안 AI 꺼짐
   assert.equal((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'app:get-language' })).json()).result, 'ko');
   assert.deepEqual((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'ai:gsk-status' })).json()).result, { loggedIn: false });
@@ -90,6 +99,13 @@ test('PDF 앱 세션: 허락한 사본만 읽고(바이트 그대로), 다른 �
   assert.match((await other.json()).message, /not granted/);
   assert.deepEqual((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'pdf:list-system-certificates' })).json()).result, []);
   assert.equal((await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'pdf:get-username' })).json()).result, srv.users.a.name, '서버 OS 사용자 이름이 아니라 hwpx-cowork 사용자');
+  // 허용된 PDF 기능: OCR(Windows 기본 OCR 도우미)·쪽 추출(브라우저 내려받기 이벤트로 전달)
+  const ocr = (await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'pdf:ocr-page', args: [''] })).json()).result;
+  assert.ok(Array.isArray(ocr), `pdf:ocr-page 가 막히지 않고 배열을 반환해야 한다: ${JSON.stringify(ocr)}`);
+  const extracted = (await (await ipc(srv, 'a', doc.id, { sid: s.sid, ch: 'pdf:extract-pages', args: [{ path: p, pages: [0], suggestedName: '추출.pdf' }] })).json()).result;
+  assert.equal(extracted?.ok, true, JSON.stringify(extracted));
+  const pdfEv = await A(`/api/office/${doc.id}/app/events?sid=${s.sid}&since=0`);
+  assert.ok(pdfEv.events.some((e) => e.ch === 'hwpx:download'), `추출한 PDF 가 내려받기 이벤트로 와야 한다: ${JSON.stringify(pdfEv.events.map((e) => e.ch))}`);
 });
 
 test('Sheets 앱 세션: 넣어 둔 통합 문서를 열고, 서버의 다른 파일 열기는 막는다', { skip: apps.sheets ? false : 'Sheets 메인 묶음·xlsx-sidecar 없음 — 미검증' }, async (t) => {

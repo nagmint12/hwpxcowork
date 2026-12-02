@@ -18,7 +18,8 @@ assert(option('--app') && option('--out'), 'Use --app <native executable> --out 
 assert(!fs.existsSync(out), 'Evidence output must be a NEW directory');
 assert(fs.statSync(app).isFile(), 'Native executable missing');
 const appDir = option('--app-dir'); // Development Electron only; never counts as a packaged Mac run.
-const payload = path.resolve(option('--payload', path.resolve(path.dirname(app), '../Resources/payload/app')));
+// Windows: <app>/resources/payload/app, Mac: <app>/../Resources/payload/app (2026-12-02: the Mac default failed on Windows)
+const payload = path.resolve(option('--payload', process.platform === 'win32' ? path.join(path.dirname(app), 'resources/payload/app') : path.resolve(path.dirname(app), '../Resources/payload/app')));
 const fixture = path.resolve(option('--fixture', path.join(root, 'tests/fixtures/hangul_trk_brk_base.hwpx')));
 const archive = option('--archive');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -117,11 +118,11 @@ try {
   await poll(() => js("document.title.includes('Hwpx') || document.title.includes('HWPX')"), 'cowork branding');
   // Wait for the real #/t/<token> bootstrap before changing the route.
   // Seeing the HTML title alone does not mean its module scripts have run.
-  await poll(() => js("import('/util.js').then(m=>m.state.me?.role==='admin'&&!location.hash.startsWith('#/t/'))"), 'automatic personal sign-in');
+  await poll(() => js("import(performance.getEntriesByType('resource').map(e=>e.name).find(n=>/[/]cowork-[^/]+[/]util[.]js/.test(n)) || '/util.js').then(m=>m.state.me?.role==='admin'&&!location.hash.startsWith('#/t/'))"), 'automatic personal sign-in');
   pass('native-launch-and-private-library', { title: await js('document.title') });
   if (process.argv.includes('--onboarding')) {
     const click = selector => js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`);
-    await poll(() => click('[data-testid="tutorial-nav"]'), 'tutorial menu entry');
+    await poll(() => click('[data-testid="cowork-tutorial"]'), 'tutorial menu entry (app icon menu)');
     const catalog = await api('/api/tutorial');
     assert.equal(catalog.introRequired, false);
     assert.equal(catalog.teaser, true);

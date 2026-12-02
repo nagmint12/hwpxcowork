@@ -1,7 +1,8 @@
-// [hwpx-cowork] 웹 탭에서 부를 수 있는 GenOffice IPC 채널(2026-11-30).
-// GenOffice 메인 처리기는 '데스크톱에서 그 사람 혼자 쓰는 앱'을 믿고 짜여 있다 — 서버 경로를 받아 열기·쓰기, 서버 운영체제 클립보드,
-// 모든 세션이 함께 쓰는 요소·슬라이드 클립보드(사람끼리 섞임), 서버 인증서·서명 저장소, 인쇄·발표 창, GenOffice 자체 AI(유료 호출).
-// 여럿이 쓰는 서버에서는 그런 채널을 막는다. 검토한 목록(channels.json) 밖의 채널(GenOffice 새 판에서 생긴 것)도 막는다(기본 거절).
+// [hwpx-cowork] 웹 탭에서 부를 수 있는 GenOffice IPC 채널(2026-11-30, 2026-12-02 사용자 지시로 저작권·보안·유료 AI 문제 없는 편집기 기능 전체 허용).
+//  - 사용자별 하위 프로세스 격리(server/office-host.js)로 슬라이드·요소 클립보드(메모리 전용, 서버 OS 클립보드 미접근), PDF 서명, Sheets 범위 고르기가 사람끼리 섞이지 않는다.
+//  - PDF OCR(OS 기본 OCR 도우미)·병합·분할·추출·삽입·교체·압축·비교·첨부·복원, Slides 그림/녹음 내보내기, Sheets 암호화 열기·병합을 모두 허용하고
+//    대화상자·생성 파일은 브라우저 파일 고르기·내려받기로 잇는다(DIALOG_CHANNELS).
+//  - 막는 것은 GenOffice 자체 유료 AI, 서버 임의 경로 열기, 서버 OS 인증서 저장소, 서버 OS 클립보드/화면 캡처, 서버 글꼴 설치/내려받기(저작권)뿐이다.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,27 +12,23 @@ const REVIEWED = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(im
 const DENY = {
   slides: [
     /^ai:/, /^slides:ai-/, /^slides:(local-page-generate|land-generated-pages)$/,                       // GenOffice 자체 AI
-    /^slides:(open|open-path|recent|new-blank)$/,                                                        // 서버 경로·다른 문서 열기
-    // 그림·동영상 넣기(insert-image·insert-media·pick-picture-file)는 연다 — 열기 대화상자가 브라우저 파일 고르기가 된다(DIALOG_CHANNELS.open)
-    /^slides:(save-as|save-picture|save-recording|export-images|export-pdf|pick-export-.*|pick-model3d)$/, // 대화상자·서버 경로에 쓰기(화면 다리가 내려받기·브라우저 인쇄로 먼저 받는다)
-    /^slides:(print|printers|printer-options)$/, /^slides:video-file-/, /^slides:files-/,                // 인쇄·서버 파일
-    /^slides:(font-install-local|font-download)$/,                                                       // 서버에 글꼴 설치·내려받기
-    /^slides:(native-clipboard|clipboard-external|clipboard-probe|copy-elements|copy-elements-image|copy-slides|paste-elements|paste-slide|repaste-slide|has-slide-clipboard)$/, // 공용 클립보드
-    /^slides:(presenter-|show-fullscreen|audience-|microphone-access|consume-headless-export|headless-export-done)/, // 발표 창·장치
+    /^slides:(open|open-path|recent|new-blank)$/,                                                        // 서버 임의 경로 열기(화면 다리가 앱 [파일 열기]로 받는다)
+    /^slides:(save-as|export-pdf|pick-export-pdf-path|pick-export-video-path)$/,                         // 화면 다리가 내려받기·브라우저 인쇄로 먼저 받는다
+    /^slides:(print|printers|printer-options)$/, /^slides:video-file-/, /^slides:files-/,                // OS 인쇄·서버 임의 파일
+    /^slides:(font-install-local|font-download)$/,                                                       // 서버 OS 글꼴 설치·외부 글꼴 내려받기(저작권 주의)
+    /^slides:(consume-headless-export|headless-export-done)$/,
   ],
   pdf: [
-    /^ai:/, /^pdf:generate-image$/,
-    /^pdf:(add-signature|remove-signature|list-signatures|sign-with-certificate|list-system-certificates|inspect-certificate|pick-certificate|release-certificate)$/,
-    /^pdf:(compare-read-open|compare-read-pdf|insert-pdf|merge-pdf|merge-pages|split-pdf|split-pages|extract-pages|replace-pages)$/,
-    /^pdf:(export-attachment|export-images|pick-attachment-file|print|print-file|printers|printer-options|ocr-page|create-document|auto-rename|restore-file|request-redaction-copy|reduce-file-size)$/,
+    /^ai:/, /^pdf:generate-image$/,                                                                      // GenOffice 자체 AI
+    /^pdf:(sign-with-certificate|list-system-certificates|inspect-certificate|pick-certificate|release-certificate)$/, // 서버 OS 개인 인증서 저장소
+    /^pdf:(print|print-file|printers|printer-options|create-document)$/,                                 // OS 인쇄(화면 다리가 브라우저 인쇄로)·서버 문서 폴더 생성
   ],
   sheets: [
     /^ai:/, /^sheets:ai-/,
-    /^sheets:(append-copy-emf|copy-emf-available|capture-screen-source|capture-screen-sources|consume-headless-export|headless-export-done)$/, /^sheets:files-/,   // OS 클립보드·화면 캡처·서버 파일
+    /^sheets:(append-copy-emf|copy-emf-available|capture-screen-source|capture-screen-sources|consume-headless-export|headless-export-done)$/, /^sheets:files-/,   // 서버 OS 클립보드·화면 캡처·서버 파일
     /^shell:/,                                                                                                       // 서버에서 바깥 주소·로컬 그림 열기
-    /^workbook:(auto-rename|create-document|export-csv|export-pdf|list-printers|print)$/,                            // 파일 이름 바꾸기·대화상자·인쇄
-    /^workbook:(open-encrypted|open-for-merge|select-for-merge|reopen|select-external-link-source|update-external-links|refresh-connection)$/, // 서버의 다른 파일·바깥 연결
-    /^workbook:pick-/,                                                                                               // 탭 사이 범위 고르기(모든 세션이 함께 쓰는 변수)
+    /^workbook:(auto-rename|create-document|export-csv|export-pdf|list-printers|print)$/,                            // 대화상자·인쇄(화면 다리가 브라우저 길로 받는다)
+    /^workbook:(select-external-link-source|update-external-links|refresh-connection)$/,                             // 서버의 외부 파일·바깥 연결
   ],
   // Markdown·HTML(11-30 오후). 내보내기·인쇄·그림 고르기·그림 다른 이름으로 저장은 화면 쪽 다리(electron-renderer.js INTERCEPT)가
   // 브라우저 길(내려받기·브라우저 인쇄·파일 고르기)로 먼저 받는다 — 서버 경로 대화상자·Chromium PDF 인쇄를 부르는 처리기는 막는다
@@ -65,11 +62,11 @@ export const SHELL_CHANNELS = new Set([
 ]);
 
 /**
- * 막은 채널을 화면이 불렀을 때의 답 — 오류를 던지면 화면이 시작하다 처리 안 된 거절로 멈출 수 있어(실측: 최근 파일·클립보드 확인·헤드리스 내보내기),
+ * 막은 채널을 화면이 불렀을 때의 답 — 오류를 던지면 화면이 시작하다 처리 안 된 거절로 멈출 수 있어(실측: 최근 파일·프린터 목록·인증서 목록),
  * 처리기를 돌리지 않고 '없음' 값을 돌려준다. 여기 없는 채널은 null
  */
 export const DENIED_DEFAULTS = {
-  'slides:recent': [], 'slides:has-slide-clipboard': false, 'slides:printers': [], 'pdf:printers': [], 'pdf:list-signatures': [],
+  'slides:recent': [], 'slides:printers': [], 'pdf:printers': [],
   'pdf:list-system-certificates': [], 'workbook:list-printers': [], 'sheets:copy-emf-available': false, 'slides:font-download': { ok: false, error: '웹 탭에서는 글꼴을 내려받지 않습니다' },
   'slides:save-as': { ok: false, error: '웹 탭에서는 다른 이름으로 저장하지 않습니다 — [파일 받기]를 쓰세요' },
   'markdown:list-wiki-notes': [], 'markdown:resolve-wiki-links': {}, 'markdown:wiki-heads': [], 'markdown:wiki-backlinks': [], 'markdown:wiki-tags': [],
@@ -79,17 +76,27 @@ export const DENIED_DEFAULTS = {
 };
 
 /**
- * 대화상자를 브라우저 길로 바꿔 주는 채널(host-process.cjs dialogContext — 그 밖의 채널에서는 대화상자가 늘 '취소').
- *  save: GenOffice 처리기가 저장 대화상자로 고른 자리 = 세션 폴더 out/ 의 새 파일 → 처리기가 쓰면 브라우저가 내려받는다
- *  open: 열기 대화상자 = 브라우저 파일 고르기 → 고른 파일을 세션 폴더 in/ 에 받아 그 경로를 처리기에 준다(서버의 다른 파일은 고를 수 없다)
+ * 대화상자·생성 파일을 브라우저 길로 바꿔 주는 채널(host-process.cjs dialogContext — 그 밖의 채널에서는 대화상자가 늘 '취소').
+ *  save     : 저장 대화상자 → 세션 폴더 out/ 의 새 파일 → 처리기가 쓰면 브라우저가 내려받는다
+ *  open     : 열기 대화상자 → 브라우저 파일 고르기 → 고른 파일을 세션 폴더 in/ 에 받아 그 경로를 처리기에 준다(서버의 다른 파일은 고를 수 없다)
+ *  saveDir  : 폴더 고르기 대화상자(여러 파일 내보내기·분할) → 세션 폴더 out/<rand>/ → 끝난 뒤 한 파일이면 그대로, 여러 파일이면 ZIP 으로 내려받는다
+ *  generated: 처리기가 기본 저장 폴더에 새 PDF 를 써서 openGeneratedPath 로 여는 채널 → 세션 폴더 out/<rand>/ 로 돌리고 브라우저가 내려받는다
  */
 export const DIALOG_CHANNELS = {
-  save: new Set(['html:export-html']),
-  open: new Set(['slides:insert-image', 'slides:insert-media', 'slides:pick-picture-file', 'markdown:pick-image', 'html:pick-image']),
+  save: new Set(['html:export-html', 'pdf:reduce-file-size', 'pdf:export-attachment', 'pdf:request-redaction-copy', 'slides:save-picture', 'slides:save-recording']),
+  open: new Set(['slides:insert-image', 'slides:insert-media', 'slides:pick-picture-file', 'slides:pick-model3d', 'markdown:pick-image', 'html:pick-image', 'pdf:insert-pdf', 'pdf:replace-pages', 'pdf:merge-pdf', 'pdf:compare-read-pdf', 'pdf:pick-attachment-file', 'workbook:select-for-merge']),
+  saveDir: new Set(['pdf:split-pdf', 'pdf:export-images', 'slides:pick-export-dir', 'slides:export-images']),
+  generated: new Set(['pdf:extract-pages', 'pdf:merge-pdf', 'pdf:merge-pages', 'pdf:split-pages']),
 };
 
 /** 저장 채널(성공하면 세션 파일을 문서 저장소로 올린다) */
-export const SAVE_CHANNELS = { slides: new Set(['slides:save']), pdf: new Set(['pdf:save']), sheets: new Set(['workbook:save']), markdown: new Set(['markdown:save']), html: new Set(['html:save']) };
+export const SAVE_CHANNELS = {
+  slides: new Set(['slides:save']),
+  pdf: new Set(['pdf:save', 'pdf:insert-pdf', 'pdf:replace-pages', 'pdf:restore-file', 'pdf:crop-pages', 'pdf:set-page-size', 'pdf:insert-blank-page']),
+  sheets: new Set(['workbook:save']),
+  markdown: new Set(['markdown:save']),
+  html: new Set(['html:save']),
+};
 
 /** kind: 'invoke' | 'send' */
 export function channelAllowed(app, ch, kind = 'invoke') {

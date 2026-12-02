@@ -117,7 +117,7 @@ tailscale funnel --bg 8787
 
 도메인과 서버를 운영한다면 Caddy 같은 HTTPS 역방향 프록시도 사용할 수 있다. [deploy/Caddyfile.example](../deploy/Caddyfile.example)은 고정 도메인용 예제다. DNS와 인증서·라우팅 조건을 준비해야 하며, 예제 도메인은 실제 접속 주소가 아니다. WebSocket과 실시간 알림 스트리밍을 전달해야 공동 편집·자동 AI 알림이 작동한다. [Caddy 프록시 공식 문서](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
 
-**임시 주소: Cloudflare Quick Tunnel (`npm run tunnel`)** — 계정·도메인 없이 `https://…trycloudflare.com` 주소를 연다. 처음 한 번 `winget install --id Cloudflare.cloudflared -e`로 설치하고 프로그램 폴더에서 `npm run tunnel`(= `scripts/quick-tunnel.mjs`)을 실행한다(예전 `start-tunnel.bat`은 2026-11-17에 지웠다. Windows 앱은 [함께 쓰기 → 외부 접속 열기]). 서버가 꺼져 있으면 먼저 켜고, 발급 주소를 공유 주소(`publicUrl`)로 저장한 뒤 서버를 다시 시작한다. 창을 닫거나 Ctrl+C를 누르거나 터널이 끊기면 공유 주소를 비워 로컬로 되돌린다.
+**임시 주소: Cloudflare Quick Tunnel (`npm run tunnel`)** — 계정·도메인 없이 `https://…trycloudflare.com` 주소를 연다. 처음 한 번 `winget install --id Cloudflare.cloudflared -e`로 설치하고 프로그램 폴더에서 `npm run tunnel`(= `scripts/quick-tunnel.mjs`)을 실행한다(예전 `start-tunnel.bat`은 2026-11-17에 지웠다. Windows 앱은 메뉴 [사용 방식(함께 쓰기) → 외부 접속 열기]). 서버가 꺼져 있으면 먼저 켜고, 발급 주소를 공유 주소(`publicUrl`)로 저장한 뒤 서버를 다시 시작한다. 창을 닫거나 Ctrl+C를 누르거나 터널이 끊기면 공유 주소를 비워 로컬로 되돌린다.
 
 **Quick Tunnel 제한(Cloudflare 공식):** 켤 때마다 주소가 바뀌고(ChatGPT 연결은 새 주소로 다시 만든다), 동시 요청 200개, 오래 열어 두는 스트리밍 미지원, 가동 보장 없음. 그래서 원격 참여자의 Claude 채널 알림·실행기 알림 스트림은 쓰지 못한다(서버 PC의 실행기·채널은 `localhost`로 붙으므로 영향 없음). 고정 주소와 스트리밍이 필요하면 도메인을 연결한 정식 Tunnel로 옮긴다. [공식 제한](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/).
 

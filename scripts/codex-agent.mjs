@@ -48,7 +48,7 @@ export async function runCodexAgent({ options, env = process.env, dependencies =
     if (options.check) { await stop(); return { summary, stop, workers }; }
     normal.start();
     log('일반 요청 자동 처리를 시작했습니다.');
-    log(mcp === 3 ? '일반 요청은 MCP v3(TSV 표 읽기)로 처리합니다.' : mcp === 2 ? '일반 요청은 새 MCP 연결(작업 도구 넷 task·read·edit·finish)로 처리합니다(예전 연결은 --mcp 1).' : '일반 요청은 예전 MCP 연결로 처리합니다(--mcp 1 — TSV 기본 연결은 --mcp 3).');
+    log(mcp === 3 ? '일반 요청은 MCP v3(TSV 표 읽기)로 처리합니다.' : mcp === 2 ? '일반 요청은 새 MCP 연결(작업 도구 넷 task·read·edit·finish)로 처리합니다(예전 연결은 --mcp 1).' : '일반 요청은 예전 MCP 연결로 처리합니다(--mcp 1 — 기본 연결은 --mcp 3).');
     log('작업이 없으면 대기합니다. 종료하려면 Ctrl+C를 누르세요.');
     return { summary, stop, workers };
   } catch (error) { await stop(); throw error; }

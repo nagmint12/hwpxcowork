@@ -19,7 +19,7 @@ const say = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
 if (args.includes('--version')) { console.log('2.1.999 (Claude Code)'); process.exit(0); }
 if (args[0] === '--help') {
   console.log(mode === 'old' ? '-p, --print --output-format --mcp-config --model'
-    : '-p, --print --output-format --mcp-config --strict-mcp-config --restricted --tools --allowedTools, --allowed-tools --permission-mode --no-session-persistence --system-prompt --disable-slash-commands --effort --model');
+    : '-p, --print --output-format --mcp-config --strict-mcp-config --restricted --tools --allowedTools, --allowed-tools --permission-mode --no-session-persistence --system-prompt --append-system-prompt[-file] --disable-slash-commands --effort --model');
   process.exit(0);
 }
 if (args[0] === 'auth' && args[1] === 'status') {
@@ -34,11 +34,12 @@ const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
 const prompt = Buffer.concat(chunks).toString('utf8');
 const value = (flag) => args[args.indexOf(flag) + 1];
 const mcp = JSON.parse(fs.readFileSync(value('--mcp-config'), 'utf8'));
-const state = { pid: process.pid, args, prompt, cwd: process.cwd(), env: process.env, mcp, systemPrompt: value('--system-prompt') };
+const state = { pid: process.pid, args, prompt, cwd: process.cwd(), env: process.env, mcp, systemPrompt: value('--system-prompt'),
+  appendPrompt: args.includes('--append-system-prompt-file') ? fs.readFileSync(value('--append-system-prompt-file'), 'utf8') : null };
 if (mode === 'v3') {
   state.requestContext = JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]);
   state.documentContext = prompt.split('<document_context>')[1].split('</document_context>')[0];
-} else if (prompt.includes('<request_brief>')) { // v3·v4 두 부분(요청 내용 JSON + 본문 글) — 본문 글은 JSON 이 아니다
+} else if (prompt.includes('<request_brief>')) { // v3 두 부분(요청 내용 JSON + 본문 글) — 본문 글은 JSON 이 아니다
   state.requestContext = JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]);
   state.documentContext = prompt.split('<document_context>')[1]?.split('</document_context>')[0];
 } else if (prompt.includes('<document_context>')) state.requestContext = JSON.parse(prompt.split('<document_context>')[1].split('</document_context>')[0]);

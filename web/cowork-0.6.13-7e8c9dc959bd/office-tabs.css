@@ -96,6 +96,12 @@
   text-decoration: none;
 }
 .office-product-menu > :is(a, button):is(:hover, :focus-visible) { background: var(--hover, #64748b20); }
+/* 2026-12-02 앱 아이콘 메뉴 하나로 모음: 묶음 사이 가는 줄, AI 일(실행기 관리)은 AI 색(✦ = AI), 전체 메뉴의 단축키 표시는 오른쪽 끝 */
+.office-product-menu { max-height: calc(100dvh - 56px); overflow-y: auto; }
+.office-product-menu > hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--line, #d9dde5); }
+.office-product-menu > .office-menu-ai { gap: 6px; color: var(--ai); font-weight: 600; }
+.office-product-menu > .office-menu-ai:is(:hover, :focus-visible) { background: var(--ai-soft); }
+.office-product-menu kbd { margin-inline-start: auto; padding-inline-start: 16px; font: inherit; font-size: 9pt; color: var(--muted); }
 .office-intro-overlay { position: fixed; inset: 0; z-index: 12500; display: grid; place-items: center; padding: 10px; background: #101729aa; }
 .office-intro-dialog { width: min(900px, 100%); max-height: calc(100vh - 20px); overflow: auto; background: #121925; color: #fff; border-radius: 9px; }
 .office-intro-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; }

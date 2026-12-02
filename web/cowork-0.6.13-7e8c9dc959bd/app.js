@@ -165,7 +165,8 @@ const Login = {
     const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
     // 개인 토큰 스스로 발급(관리자가 [기능 설정]에서 켰을 때만 — /api/config selfIssue, 2026-11-18). 이름만 보내고 토큰은 서버가 만든다.
     // 토큰은 이 응답에 한 번만 오므로 복사하거나 바로 들어가게 한다
-    const selfIssue = computed(() => state.config?.selfIssue === true);
+    // 혼자 쓰기(개인용 설치 — /api/config personal)에서는 보이지 않는다(2026-12-02 0.7.1 — 서버도 받지 않는다)
+    const selfIssue = computed(() => state.config?.selfIssue === true && state.config?.personal !== true);
     const issuing = ref(false); const issueName = ref(''); const issueErr = ref(''); const issueBusy = ref(false); const issued = ref(null); const copied = ref(false);
     async function issue() {
       if (issueBusy.value || !issueName.value.trim()) return;
@@ -191,14 +192,10 @@ const DocList = {
   template: `<div class="listpage">
     <header class="topbar listbar"><div class="listbar-inner">
       <div class="listbar-identity"><a class="entry-brand" href="#/" @click="showDocuments"><img src="/icons/icon-128.png?v=20261118" width="32" height="32" alt=""><span>hwpx<span class="brand-dot">.</span>cowork</span></a>
-        <span class="muted me-role" :data-role="me.role">{{ me.name }} · {{ roleLabel(me.role) }}</span></div>
-      <nav class="listbar-nav" aria-label="문서함 메뉴">
-        <a v-if="me.role==='admin' && !me.browserPersonal" class="btnlike small admin-nav" href="#/admin" data-testid="admin-list">관리자</a>
-        <a v-if="me.tutorial" class="btnlike small tutorial-nav" href="#/tutorial" data-testid="tutorial-nav">튜토리얼</a>
-        <a class="btnlike small" href="/onboarding.html?next=%2F%3Fteaser%3D0" data-testid="onboarding-list">시작 안내</a>
-        <a class="btnlike help-link" href="/help.html#start" target="_blank" rel="noopener" data-testid="help-list">사용 설명서</a>
-        <button v-if="!me.browserPersonal" class="small" @click="logout">나가기</button>
-      </nav></div></header>
+        <span v-if="soloTip" class="muted me-role me-solo" data-role="solo" :title="soloTip" data-testid="me-solo">혼자 쓰기</span>
+        <span v-else class="muted me-role" :data-role="me.role">{{ me.name }} · {{ roleLabel(me.role) }}</span></div>
+      <!-- 2026-12-02 관리자·튜토리얼·시작 안내·사용 설명서·나가기는 왼쪽 위 앱 아이콘 메뉴(App 의 office-product-menu)로 옮겼다 -->
+      </div></header>
     <div class="libpage" :class="{'drive-mode':section === 'drive'}" :style="sideW != null ? { '--lib-side-w': sideW + 'px' } : null">
       <aside class="libside"><LibraryTree :lib="lib" :cur="cur" :me="me" :section="section" @go="goLibrary" @drive="section = 'drive'" @ai="section = 'ai'"/></aside>
       <SideSplitter class="lib-splitter" v-model="sideW" :min="SIDE_W.min" :max="SIDE_W.max" :main-min="420" label="문서함 나무 폭 조절" data-testid="lib-splitter" @commit="saveSideW"/>
@@ -255,7 +252,7 @@ const DocList = {
             <p v-if="personalLine">{{ personalLine }}</p>
             <ol class="ai-ways" data-testid="ai-ways">
               <li data-way="subscription" :title="WAY_TIPS.subscription"><b>내 PC의 구독 AI</b> — Codex·Claude Code 실행기 <a href="/help.html#agents" target="_blank" rel="noopener">설정 방법</a></li>
-              <li v-if="portless"><b>로컬 AI 클라이언트</b> · 앱의 [개인 연결 → AI 앱의 MCP 설정 복사]에서 연결합니다.</li>
+              <li v-if="portless"><b>로컬 AI 클라이언트</b> · 앱의 [AI → AI 앱의 MCP 설정 복사]에서 연결합니다.</li>
               <li v-else data-way="chatgpt-app" :title="WAY_TIPS.app"><b>ChatGPT 앱</b> — MCP 주소 <code>{{ urls.mcpUrl }}</code> <a href="/help.html#chatgpt-oauth" target="_blank" rel="noopener">설정 방법</a></li>
               <li data-way="api-key" :title="WAY_TIPS.key"><b>내 AI 키</b> <span class="muted">· 사용료 별도</span><span v-if="keyLine"> — {{ keyLine }}</span></li>
             </ol>
@@ -310,6 +307,11 @@ const DocList = {
         if (my !== seq) return;
         lib.value = v; loaded.value = true;
         if (firstVisit && v.local?.links?.length) go(linkLoc(v.local.links[0]));
+        // 처음 연 화면(2026-12-02): 공용 문서함이 비었고 내 문서함에 문서(앱이 처음 넣은 예시 문서 등)가 있으면 내 문서함을 연다 — 예시 문서를 바로 보고 [반영]을 눌러 보게
+        else if (firstVisit && me?.name) {
+          const mine = { space: 'private', owner: me.name, folderId: null };
+          if (!docsAt(v, PUBLIC_ROOT).length && !foldersAt(v, PUBLIC_ROOT).length && docsAt(v, mine).length) go(mine);
+        }
         firstVisit = false;
         if (!locExists(v, cur.value, me)) go({ ...PUBLIC_ROOT });   // 지운 폴더·끝난 공유를 기억하고 있었으면 공용 맨 위로
       } catch (e) { if (!quiet && my === seq) toastError(e, '문서 목록을 읽지 못했습니다: '); }
@@ -381,7 +383,8 @@ const DocList = {
       try {
         for (const [i, f] of files.entries()) {
           uploading.value = { n: i + 1, total: files.length, name: f.name };
-          if (isOfficeFile(f.name)) { try { await uploadOffice(f, c); done++; } catch (err) { toastError(err, `${f.name}: `); } continue; }   // [genoffice]
+          // [genoffice] office 파일도 지금 자리에 — PC 폴더 안이면 서버가 그 폴더에 파일로 만든다(2026-12-02, server/office.js _createLocal)
+          if (isOfficeFile(f.name)) { try { await uploadOffice(f, c); done++; } catch (err) { toastError(err, `${f.name}: `); } continue; }
           try { await api('/api/docs', { method: 'POST', body: await f.arrayBuffer(), raw: true, headers: { 'x-file-name': encodeURIComponent(f.name), ...where } }); done++; } catch (err) { toastError(err, `${f.name}: `); }
         }
       } finally { uploading.value = null; }
@@ -415,13 +418,9 @@ const DocList = {
         await load({ quiet: true });
       } catch (e) { done.reject(e); }
     }
-    // 새 문서 종류(2026-12-01): 한글은 늘, 나머지는 서버가 만들 수 있다고 알린 것(officeNow.create)만. PC 폴더 안에는 한글만(서버도 거절)
-    const newKinds = computed(() => {
-      const c = cur.value;
-      const f = c.folderId ? (lib.value?.folders || []).find((x) => x.id === c.folderId) : null;
-      if (f?.local) return NEW_DOC_KINDS.filter((k) => k.kind === 'hwpx');
-      return NEW_DOC_KINDS.filter((k) => k.kind === 'hwpx' || officeNow.create.includes(k.kind));
-    });
+    // 새 문서 종류(2026-12-01): 한글은 늘, 나머지는 서버가 만들 수 있다고 알린 것(officeNow.create)만.
+    // PC 폴더 안에서도 지금 자리에 만든다 — 서버가 그 폴더에 파일로 만든다(2026-12-02, 그 전에는 내 문서함 맨 위로 돌렸다)
+    const newKinds = computed(() => NEW_DOC_KINDS.filter((k) => k.kind === 'hwpx' || officeNow.create.includes(k.kind)));
     const newDocDlg = () => ({ type: 'newdoc', kinds: newKinds.value });
     async function createDoc(name, kind, done) {
       try {
@@ -516,8 +515,15 @@ const DocList = {
     });
     const connTip = computed(() => { const st = conn.value; const a = st?.automatic; if (!a) return ''; return a.method == null && !st.apiOnly ? NO_AI_TIP : a.message || ''; });
     const folderLoc = (f) => ({ space: f.space, owner: f.space === 'private' ? f.owner : null, folderId: f.id });
+    // 문서함 위 표시(2026-12-02 0.7.1 사용자 지시): 혼자 쓰기(개인용 설치 — /api/config personal, 브라우저 개인판 browserPersonal)면
+    // '이름 · 역할'(owner · 관리자) 대신 '혼자 쓰기'와 설명 글. 메뉴 [사용 방식]은 Windows 앱에만 있어 앱일 때만 그 안내를 붙인다.
+    // personal 칸을 모르는 옛 서버·여럿이 쓰는 서버는 예전 표시 그대로
+    const soloTip = computed(() => {
+      if (state.config?.personal !== true && !state.config?.browserPersonal && !me.browserPersonal) return '';
+      return window.hwpxDesktopEnvironment ? '혼자 쓰기 — 이 PC에서 나만 쓰는 중입니다 (메뉴 [사용 방식]에서 바꿀 수 있습니다)' : '혼자 쓰기 — 이 기기에서 나만 쓰는 중입니다';
+    });
     return {
-      lib, loaded, cur, query, dlg, section, showDocuments, sideW, saveSideW, SIDE_W: LIB_SIDE_W, selectedDoc, me, config: state.config, urls, portless: !!window.hwpxDesktopEnvironment?.portless, personalLine, keyLine, WAY_TIPS, connSummary, connTip, onConnToggle, crumbList, subfolders, shownDocs, curAccess, placeNote,
+      lib, loaded, cur, query, dlg, section, showDocuments, sideW, saveSideW, SIDE_W: LIB_SIDE_W, selectedDoc, me, soloTip, config: state.config, urls, portless: !!window.hwpxDesktopEnvironment?.portless, personalLine, keyLine, WAY_TIPS, connSummary, connTip, onConnToggle, crumbList, subfolders, shownDocs, curAccess, placeNote,
       sort, sortField, sortArrow, sortBy, ariaSort, SORTS,
       go, goLibrary, can, has, badge, placeOf, locOfDoc, parentOf, folderLoc, folderTarget, docTarget, upload, uploading, hwpOpen: computed(() => hwpAllowed(state)), saveName, nameDlg, canRename, removeFolder, remove, open, openLink, logout, load, driveImported,
       localChanged, linkTip, reviewTip, unlinkFolder, localTip, localLabel,
@@ -1751,12 +1757,21 @@ const App = {
         <button ref="productMenuButton" type="button" class="office-action office-app-menu" data-testid="office-app-menu"
           :disabled="windowClosing" :aria-expanded="productMenuOpen" aria-controls="office-product-menu" aria-label="HWPX Cowork 메뉴" title="HWPX Cowork 메뉴" @click="productMenuOpen = !productMenuOpen"><img class="office-product-icon" src="/icons/icon-128.png" width="24" height="24" alt=""></button>
         <div v-show="productMenuOpen" id="office-product-menu" class="office-product-menu" data-testid="office-product-menu">
-          <button type="button" @click="closeProductMenu(true); goLibrary()">문서함</button>
-          <button type="button" data-testid="cowork-motion-studio" @click="openMotionSettings">반영 효과 설정…</button>
-          <a href="https://github.com/nagmint12/hwpxcowork/releases/latest" target="_blank" rel="noopener" @click="closeProductMenu(true)">다운로드</a>
-          <button type="button" data-testid="cowork-tutorial" @click="openTutorial">튜토리얼</button>
-          <button type="button" data-testid="cowork-intro" @click="openIntro">소개 영상 보기</button>
+          <!-- 2026-12-02 사용자 지시: 문서함 머리줄 오른쪽(관리자·튜토리얼·시작 안내·사용 설명서·나가기)·막대의 ✦ 반영 효과·'…'(앱 메뉴)를
+               이 메뉴 하나로 모았다. 겹치던 '문서함'(바로 옆 탭)은 뺐고, 글 끝 '…'은 붙이지 않는다. 실행기 관리는 Windows 앱(AI 지원)에서만. -->
+          <button v-if="hasRunnerManager" type="button" class="office-menu-ai" data-testid="cowork-runners" @click="openRunnerManager"><span aria-hidden="true">✦</span>실행기 관리</button>
+          <button v-if="state.me.role==='admin' && !state.me.browserPersonal" type="button" data-testid="admin-list" @click="openAdminPage">관리자</button>
+          <button type="button" data-testid="cowork-motion-studio" @click="openMotionSettings">반영 효과</button>
+          <hr>
+          <button v-if="state.me.tutorial" type="button" data-testid="cowork-tutorial" @click="openTutorial">튜토리얼</button>
+          <button type="button" data-testid="help-list" @click="openManual">사용 설명서</button>
+          <a href="/onboarding.html?next=%2F%3Fteaser%3D0" data-testid="onboarding-list" @click="closeProductMenu()">시작 안내</a>
+          <button type="button" data-testid="cowork-intro" @click="openIntro">소개 영상</button>
+          <hr>
+          <a href="https://github.com/nagmint12/hwpxcowork/releases/latest" target="_blank" rel="noopener" data-testid="cowork-download" @click="closeProductMenu(true)">{{ desktop ? '최신 버전 받기' : '앱 다운로드' }}</a>
           <a href="https://github.com/nagmint12/hwpxcowork#readme" target="_blank" rel="noopener" @click="closeProductMenu(true)">HWPX Cowork 정보</a>
+          <button v-if="hasApplicationMenu" type="button" data-testid="office-native-menu" @click="openApplicationMenu">전체 메뉴<kbd>Alt</kbd></button>
+          <template v-if="!state.me.browserPersonal"><hr><button type="button" data-testid="cowork-logout" @click="closeProductMenu(); logout()">나가기</button></template>
         </div>
       </div>
       <button ref="homeButton" type="button" class="office-action office-library-home" data-testid="office-library" :aria-current="isLibrary ? 'page' : null"
@@ -1785,12 +1800,9 @@ const App = {
       <button type="button" class="office-action" data-testid="office-new-document" :disabled="windowClosing" title="새 문서" aria-label="새 문서" @click="newDocument"><span class="ic" aria-hidden="true" v-html="ICON.plus"></span></button>
       <button type="button" class="office-action" data-testid="office-open-files" :disabled="opening || windowClosing" :aria-busy="opening" :title="openFilesTip" @click="pickFiles">
         <span v-if="opening" class="spin dark" aria-hidden="true"></span><span v-else class="ic" aria-hidden="true" v-html="ICON.file"></span><span class="office-action-text toolbar-label">파일 열기</span></button>
-      <button v-if="hasApplicationMenu" type="button" class="office-action" data-testid="office-native-menu" :disabled="windowClosing"
-        aria-label="데스크톱 앱 메뉴" title="데스크톱 앱 메뉴" @click="openApplicationMenu"><span class="ic" aria-hidden="true" v-html="ICON.more"></span></button>
       <input ref="fileInput" type="file" :accept="(hwpAllowed(state) ? '.hwpx,.hwp' : '.hwpx') + officeOpenAccept()" multiple hidden data-testid="office-file-input" @change="filesPicked"/>
       <small v-if="opening" class="office-visually-hidden" role="status">파일 여는 중…</small>
       <div id="office-document-controls" :inert="windowClosing || !!tabs.find(docId)?.closing"></div>
-      <button type="button" class="office-action office-motion-btn" data-testid="office-motion-studio" :disabled="windowClosing" title="반영·거절 애니메이션 테마 및 상세 설정" aria-label="반영 효과 설정" @click="openMotionSettings"><span aria-hidden="true" style="color:var(--office-brand);font-size:13px">✦</span><span class="office-action-text toolbar-label">반영 효과</span></button>
       <office-theme-picker></office-theme-picker>
     </header>
     <aside v-if="closeIssue" class="office-close-problem" data-testid="office-close-problem" :data-doc-id="closeIssue.id" aria-label="탭 닫기 확인" @keydown.esc.stop.prevent="cancelCloseIssue">
@@ -1849,6 +1861,8 @@ const App = {
     const cancelDiscard = ref(null); const retryButton = ref(null);
     const desktop = window.hwpxDesktopEnvironment;
     const hasApplicationMenu = typeof desktop?.openApplicationMenu === 'function';
+    // 2026-12-02 Windows 앱이 AI 실행기를 지원할 때만 다리(editor-preload.cjs)가 이 함수를 준다 — Alt 메뉴 [AI → 실행기 관리…]와 같은 창
+    const hasRunnerManager = typeof desktop?.openRunnerManager === 'function';
     const productMenuOpen = ref(false); const productMenuWrap = ref(null); const productMenuButton = ref(null);
     const introOpen = ref(false); const introClose = ref(null);
     function closeProductMenu(restoreFocus = false) {
@@ -1856,7 +1870,23 @@ const App = {
       productMenuOpen.value = false;
       if (restoreFocus) productMenuButton.value?.focus({ preventScroll: true });
     }
-    const openApplicationMenu = () => desktop.openApplicationMenu();
+    function openApplicationMenu() {
+      closeProductMenu();
+      desktop.openApplicationMenu();
+    }
+    function openRunnerManager() {
+      closeProductMenu();
+      desktop.openRunnerManager();
+    }
+    function openAdminPage() {
+      closeProductMenu();
+      if (state.me?.role === 'admin' && !state.me.browserPersonal) void navigate('#/admin');
+    }
+    // 사용 설명서는 지금 화면을 둔 채 프로그램 안 창으로(help-dialog.js — 문서 작업의 설명서와 같은 창), 닫으면 메뉴 단추로 초점
+    function openManual() {
+      closeProductMenu();
+      openHelp('#start', productMenuButton.value);
+    }
     function productOutside(event) {
       if (!productMenuWrap.value?.contains(event.target)) closeProductMenu();
     }
@@ -2236,6 +2266,7 @@ const App = {
       if (event.detail === 'open-files') pickFiles();
       else if (event.detail === 'tutorial') openTutorial();
       else if (event.detail === 'intro') void openIntro();
+      else if (event.detail === 'help') openManual();
       else if (event.detail === 'new-document') void newDocument();
       else if (event.detail === 'close-tab' && docId.value) void closeTab(docId.value, true);
       else if (event.detail === 'next-tab') cycleTab(1);
@@ -2291,6 +2322,7 @@ const App = {
     });
     return {
       state, hwpAllowed, officeOpenAccept, docId, tabs, officeNames, tabId, panelId, overlayId, tabList, tabStopId, reviewedSavings, tabLabel, ICON, isLibrary, opening, windowClosing, fileInput, homeButton, library, openFilesTip, hasApplicationMenu, openApplicationMenu,
+      desktop: !!desktop, hasRunnerManager, openRunnerManager, openAdminPage, openManual,
       productMenuOpen, productMenuWrap, productMenuButton, closeProductMenu, openTutorial, openMotionSettings, openIntro, introOpen, introClose, closeIntro, bindIntroEscape,
       activateTab, clickTab, renameActiveTab, closeTab, scrollTabs, onTabKey, goLibrary, newDocument, pickFiles, filesPicked, openDocument, updateTab, documentUnavailable, restoreTab, logout, saveAllTabs,
       closeIssue, discardConfirm, cancelDiscard, retryButton, cancelCloseIssue, askDiscard, retryCloseIssue, discardFailedTab,

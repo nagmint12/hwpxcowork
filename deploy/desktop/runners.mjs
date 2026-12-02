@@ -14,12 +14,12 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
 export const LOCAL_SERVER = 'local';
-/** managed = 앱이 공식 CLI 를 설치·로그인까지 돕는다(desktop-ai.mjs). mcp = 연결 방식(v1/v2/v3)을 고른다(Google CLI 는 MCP 로 일하지 않는다) */
+/** [hwpx-cowork 2026-12-02] managed = 앱이 공식 CLI 를 설치·로그인까지 돕는다(desktop-ai.mjs). mcp = 연결 방식(v1/v2/v3)을 고른다 — 4개 실행기 모두 동일 지원 */
 export const RUNNER_AIS = Object.freeze({
   codex: Object.freeze({ label: 'Codex', account: 'ChatGPT 구독', command: 'codex', managed: true, mcp: true }),
   'claude-code': Object.freeze({ label: 'Claude Code', account: 'Claude 구독', command: 'claude', managed: true, mcp: true }),
-  'gemini-cli': Object.freeze({ label: 'Gemini CLI', account: 'Google 계정', command: 'gemini', managed: false, mcp: false }),
-  antigravity: Object.freeze({ label: 'Antigravity', account: 'Google 계정', command: 'agy', managed: false, mcp: false }),
+  'gemini-cli': Object.freeze({ label: 'Gemini CLI', account: 'Google 계정', command: 'gemini', managed: true, mcp: true }),
+  antigravity: Object.freeze({ label: 'Antigravity', account: 'Google 계정', command: 'agy', managed: true, mcp: true }),
 });
 /** 상태 칩 글(docs/UI_TERMS.md §1 — 상태는 하나) */
 export const RUNNER_STATES = Object.freeze({ off: '꺼짐', preparing: '준비', connected: '연결됨', working: '처리 중', waiting: '대기', error: '오류' });
@@ -28,7 +28,7 @@ export const RUNNER_STATES = Object.freeze({ off: '꺼짐', preparing: '준비',
 export const DEFAULT_TIMING = Object.freeze({ restartDelays: Object.freeze([5000, 15000, 45000, 120000, 300000]), stableMs: 10 * 60000, quietMs: 45000, stopMs: 45000, killWaitMs: 5000 });
 /** 앱 묶음(payload/app)에 있어야 실행기가 도는 파일 — scripts/package-windows-desktop.mjs·package-macos-personal.mjs 가 묶은 뒤 확인한다 */
 export const RUNNER_PAYLOAD_FILES = Object.freeze(['scripts/setup-worker.mjs', 'scripts/ai-worker.mjs', 'scripts/desktop-ai.mjs', 'scripts/cli-versions.mjs',
-  'server/worker.js', 'server/bridge.js', 'server/codex-ai.js', 'server/claude-cli-ai.js', 'server/google-cli-ai.js']);
+  'server/worker.js', 'server/bridge.js', 'server/codex-ai.js', 'server/claude-cli-ai.js', 'server/google-cli-ai.js', 'server/personal-instructions.js']);
 
 const LOG_KEEP = 200;               // 화면에 줄 수 있는 최근 줄(메모리)
 const LOG_FILE_MAX = 1024 * 1024;   // 실행기마다 기록 파일 1MB 를 넘으면 .1 로 돌린다
@@ -165,7 +165,7 @@ export class RunnerManager extends EventEmitter {
     // 예전 '내 AI 연결'(desktop.json { ai: codex|claude-code }) → 이 앱 서버의 실행기 하나(자동 시작, 새 연결). desktop.json 은 그대로 둔다
     if (missing && migrate && this.#localSupported) {
       let old = null; try { old = JSON.parse(fs.readFileSync(path.join(this.#dir, 'desktop.json'), 'utf8')); } catch { /* 없음 */ }
-      if (['codex', 'claude-code'].includes(old?.ai)) {
+      if (['codex', 'claude-code', 'gemini-cli', 'antigravity'].includes(old?.ai)) {
         list.runners.push({ id: this.#newId('r', list), ai: old.ai, server: LOCAL_SERVER, autoStart: true, mcp: 3 });
         this.#list = list; this.#save();
       }

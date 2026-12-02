@@ -29,15 +29,39 @@ export function normalizeSelfIssue(v) {
   };
 }
 
+/** 설치한 앱(Windows 앱이 띄운 서버 또는 설치 도우미로 만든 설정)인가 — 중앙 서버(운영)는 아니다 */
+export const isInstalledApp = (config) => config?.installation?.guided === true || process.env.HWPX_COWORK_DESKTOP_MANAGED === '1';
+
+/**
+ * 혼자 쓰기(개인용 — 이 PC 에서 나만 쓰는 설치)인가(2026-12-02 0.7.1). 개인용 첫 설정(deploy/portable/personal.mjs personalConfig —
+ * Windows 앱의 '혼자 쓰기'·설치 도우미 --mode personal·npm run personal)만 personal.app = true 이고, 함께 쓰기(sharedConfig)는 false,
+ * 중앙 서버(운영)에는 그 칸이 없다. 로그인 화면·관리자 [기능 설정]이 개인 토큰 스스로 발급을 받지 않고, 문서함 위 표시가 '혼자 쓰기'가 된다(/api/config personal)
+ */
+export const isPersonalMode = (config) => config?.personal?.app === true;
+
 export function installedTutorialConfig(config, root) {
   const tutorial = config.tutorial;
-  const installedApp = config.installation?.guided === true || process.env.HWPX_COWORK_DESKTOP_MANAGED === '1';
+  const installedApp = isInstalledApp(config);
   // 예전 설치 도우미가 남긴 기본 설정을 실행 시 갱신한다. 별도 옵션을 둔 관리자의 설정은 그대로 읽는다.
   if (installedApp && tutorial?.enabled === false && Object.keys(tutorial).length === 1 &&
       fs.existsSync(path.join(root, 'tutorial', '결과보고서.hwpx'))) {
-    return { enabled: true, autoStart: false, introOnLogin: false, examples: true };
+    // preset 'app'(2026-12-02 — 사용자 지시 '윈도우앱의 시작 튜토리얼은 지금 관리자의 설정과 같게 1·2·3·4 만'): 저장한 튜토리얼 구성이 없을 때의
+    // 기본 구성을 결과보고서·AI로 보고서 만들기·AI 연결·관리자 참고 넷으로 줄인다(server/tutorial.js appTutorialDefinition)
+    return { enabled: true, autoStart: false, introOnLogin: false, examples: true, preset: 'app' };
   }
+  // 예전 판 앱이 튜토리얼 설정을 이미 고쳐 저장한 프로필(예: 튜토리얼 AI 고르기 — preset 칸이 없다)도 같은 간소 구성. preset 을 적어 두면(다른 값 포함) 그대로
+  if (installedApp && tutorial && typeof tutorial === 'object' && !Array.isArray(tutorial) && !Object.hasOwn(tutorial, 'preset')) return { ...tutorial, preset: 'app' };
   return tutorial;
+}
+
+/**
+ * 예시 문서 넣기 설정(server/example-docs.js — 2026-12-02 사용자 지시 '예전 Windows 앱에서 업데이트한 사람도 앱이 켜지면 예시 문서가 있게'):
+ * 설치한 앱의 설정에 examples 칸이 없으면(예전 판이 만든 프로필) { seed: true } 로 읽는다. 넣기는 데이터 폴더의 표지로 한 번만 —
+ * 같은 예시가 이미 있으면 넣지 않고, 사용자가 지운 뒤에는 다시 넣지 않는다. examples: { seed: false } 를 적으면 끈다. 중앙 서버(운영)는 그대로(칸이 없으면 없음)
+ */
+export function installedExamplesConfig(config) {
+  if (isInstalledApp(config) && !Object.hasOwn(config, 'examples')) return { seed: true };
+  return config.examples;
 }
 
 /**
@@ -72,6 +96,8 @@ export function loadConfig(root) {
   cfg.root = root;
   cfg.configFile = file;
   cfg.tutorial = installedTutorialConfig(cfg, root);
+  const examples = installedExamplesConfig(cfg);
+  if (examples !== cfg.examples) cfg.examples = examples;   // 설치한 앱에서 칸이 없을 때만 — 중앙 서버 설정은 손대지 않는다
   cfg.dataDir = process.env.HWPX_COWORK_DATA_DIR ? path.resolve(root, process.env.HWPX_COWORK_DATA_DIR) : path.resolve(path.dirname(file), cfg.dataDir || 'data');
   cfg.host = process.env.HWPX_COWORK_HOST || cfg.host || '127.0.0.1';
   cfg.port = Number(process.env.HWPX_COWORK_PORT || (cfg.port ?? 8787));
@@ -98,6 +124,10 @@ export function loadConfig(root) {
   if (process.env.HWPX_COWORK_AI_GATEWAY) cfg.ai.gateway = process.env.HWPX_COWORK_AI_GATEWAY;
   if (process.env.HWPX_COWORK_AI_BASE_URL) cfg.ai.baseUrl = process.env.HWPX_COWORK_AI_BASE_URL;
   if (process.env.HWPX_COWORK_AI_EFFORT) cfg.ai.effort = process.env.HWPX_COWORK_AI_EFFORT;
+  if (process.env.HWPX_COWORK_AI_MAX_TOKENS) {
+    const n = Number(process.env.HWPX_COWORK_AI_MAX_TOKENS);
+    if (Number.isInteger(n) && n >= 1024 && n <= 128000) cfg.ai.maxTokens = n;
+  }
   // 서버 AI 우선순위(앞이 이긴다): HWPX_COWORK_AI=off(강제 끔: enabled·mock 모두 false) > HWPX_COWORK_AI_MOCK=1(모의)
   //   > config.ai.mock > config.ai.enabled(+키 파일). 시험 받침은 AI 를 끌 때 off 를 써서, 밖에서 받은 MOCK=1 이 있어도 꺼지게 한다.
   if (process.env.HWPX_COWORK_AI_MOCK === '1') cfg.ai.mock = true;

@@ -56,15 +56,18 @@ export function v2Toolset(req) {
 }
 
 export const V2_TOOLS = Object.freeze(['task', 'read', 'edit', 'finish']);
+// [hwpx-cowork 2026-12-02] 사람만 결정하는 반영·거절·되돌리기 도구 — v3 직접 /mcp (all)에서도 숨긴다(2026-12-01 사용자 결정·Office DECISION_OP 와 동일).
+export const HUMAN_DECISION_TOOLS = Object.freeze(['apply_proposal', 'reject_proposal', 'undo_proposal', 'accept_change', 'reject_change']);
 const CORE_KEEP = ['preview_figure', 'export_figure', 'read_skill_resource', 'export_skill_resource'];
 const ALL_KEEP = [...CORE_KEEP, 'list_documents', 'create_document', 'get_attachment_file', 'save_result_file',
-  'apply_proposal', 'reject_proposal', 'undo_proposal', 'accept_change', 'reject_change', 'update_memo', 'delete_memo',
+  ...HUMAN_DECISION_TOOLS, 'update_memo', 'delete_memo',
   'list_change_requests', 'get_change_request', 'comment_change_request', 'review_change_request',
   'get_drive_context', 'propose_drive_upload', 'prepare_drive_file'];
-/** 새 연결에 남기는 예전 도구인가(멀티에이전트 협업 도구는 2026-12-01 사용자 지시로 기능째 지웠다) */
-export function v2Keeps(name, toolset = 'all') {
+/** 새 연결에 남기는 예전 도구인가(멀티에이전트 협업 도구는 2026-12-01 기능째 지웠고, v3 에서는 사람 결정 도구도 숨긴다) */
+export function v2Keeps(name, toolset = 'all', surface = null) {
   if (V2_TOOLS.includes(name)) return true;
   if (toolset === 'core') return CORE_KEEP.includes(name);
+  if (surface === 'v3' && HUMAN_DECISION_TOOLS.includes(name)) return false;
   return ALL_KEEP.includes(name);
 }
 

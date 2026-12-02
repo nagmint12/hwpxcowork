@@ -3,7 +3,7 @@
 import { isTaskSurface } from '../server/tool-profiles.js';
 import { AiProposer, AI_GATEWAYS, AI_EFFORTS, apiBaseUrl } from '../server/ai.js';
 import { CodexProposer, CODEX_EFFORTS } from '../server/codex-ai.js';
-import { GoogleCliProposer } from '../server/google-cli-ai.js';
+import { GoogleCliProposer, GOOGLE_CLI_EFFORTS } from '../server/google-cli-ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { pipeFetch } from '../server/desktop-pipe.js';
 import { apiBaseFrom } from '../server/bridge.js';
@@ -25,16 +25,17 @@ const HELP = `개인 AI 자동 처리 실행기
     실행 파일: --cli-command <경로> 또는 HWPX_COWORK_CLAUDE_COMMAND. 이 실행에는 명령·코드 실행 도구가 없습니다(그림은 SVG·차트 도구).
     모델·추론 강도는 웹 문서함의 'AI 모델·추론 강도'에서 정하면 요청마다 그 값이 우선합니다(실행할 때 준 값은 기본값)
   [선택 — 구독 로그인]
-  개인 Google CLI: node scripts/ai-worker.mjs --provider gemini-cli|antigravity [--model <모델 ID>]
+  개인 Google CLI: node scripts/ai-worker.mjs --provider gemini-cli|antigravity [--model <모델 ID>] [--effort ${GOOGLE_CLI_EFFORTS.join('|')}]
     gemini 또는 agy로 먼저 로그인. --cli-command <실행 파일> 또는 HWPX_COWORK_GEMINI_COMMAND / HWPX_COWORK_ANTIGRAVITY_COMMAND
+    Codex·Claude Code와 동일하게 MCP v3/v2/v1(--mcp 3|2|1) 및 Office(DOCX·PPTX·XLSX) 요청을 직접 처리합니다.
     Google CLI --check는 설치·연결 점검이며 로그인·모델 권한의 실제 유효성은 요청 시 확인합니다.
   [선택 — 사용료 별도]
-  개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini --model <모델 ID>
+  개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini --model <모델 ID> [--effort ${AI_EFFORTS.join('|')}] [--max-tokens 64000]
   선택: --url <중앙 MCP 주소> (기본 HWPX_COWORK_URL 또는 http://localhost:8787/mcp)
   필수 환경 변수: HWPX_COWORK_TOKEN
   --check: 로그인·서버 연결·필수 도구만 확인하고 종료(요청 선점·모델 호출 없음)
   MCP 연결(모든 제공자): --mcp 2 = 새 MCP 연결 — 작업 도구 넷(task·read·edit·finish, 짧은 요청 내용·한 번에 쓰기),
-    --mcp 3(기본) = 문서 본문과 TSV 표, --mcp 1 = 예전 연결(start_request·propose_* 등). 환경 변수 HWPX_COWORK_MCP 로도 정합니다(명령줄이 먼저). Google CLI 는 MCP 를 쓰지 않아 영향이 없습니다
+    --mcp 3(기본) = 문서 본문과 TSV 표, --mcp 1 = 예전 연결(start_request·propose_* 등). 환경 변수 HWPX_COWORK_MCP 로도 정합니다(명령줄이 먼저).
   codex: Codex CLI 설치 후 codex login으로 본인 ChatGPT 계정 로그인. API 키는 사용하지 않음.
     선택: --codex-command <codex 실행 파일 경로> 또는 HWPX_COWORK_CODEX_COMMAND
   API 제공자는 해당 키 환경 변수도 필요:
@@ -43,7 +44,8 @@ const HELP = `개인 AI 자동 처리 실행기
     baze: API 경유 — 키는 API에서 만든 키 하나(BAZE_API_KEY, 제공자 키는 쓰지 않음). 모델 ID는 API 목록의 ID
     --base-url <주소> --key-env <키 환경 변수 이름>: OpenAI·Claude·Gemini 호환 게이트웨이 주소를 직접 지정
       (HWPX_COWORK_AI_BASE_URL). 그 주소로 보낼 키는 --key-env 로 밝힌 변수에서만 읽음
-  추론 강도(선택): --effort ${AI_EFFORTS.join('|')} (HWPX_COWORK_AI_EFFORT, OpenAI·Claude 추론 모델만)
+  추론 강도(선택): --effort ${AI_EFFORTS.join('|')} (HWPX_COWORK_AI_EFFORT — OpenAI·Claude·Gemini API 모두 지원)
+  최대 출력 토큰(선택): --max-tokens <1024~128000> (HWPX_COWORK_AI_MAX_TOKENS, v3 기본 64,000)
   API 작업 도구: --workspace mcp|hosted (기본 mcp — 세 API 모두 MCP 도구, hosted 는 OpenAI 호환 API 작업공간)
     mcp: 기존 MCP 그림 도구 사용. hosted: API Code Interpreter도 사용(게이트웨이 지원·사용료 확인).
     예: npm run worker -- --provider openai --gateway baze --model gpt-6.1-sol --effort medium
@@ -58,7 +60,7 @@ export function parseWorkerArgs(argv, env = process.env) {
     const key = argv[i];
     if (key === '--help' || key === '-h') return { help: true };
     if (key === '--check') { options.check = true; continue; }
-    if (!['--provider', '--model', '--url', '--codex-command', '--cli-command', '--gateway', '--base-url', '--key-env', '--effort', '--workspace', '--mcp'].includes(key)) throw new Error('지원 옵션은 --provider, --model, --url, --gateway, --base-url, --key-env, --effort, --workspace, --mcp, --codex-command, --cli-command, --check, --help 입니다');
+    if (!['--provider', '--model', '--url', '--codex-command', '--cli-command', '--gateway', '--base-url', '--key-env', '--effort', '--max-tokens', '--workspace', '--mcp'].includes(key)) throw new Error('지원 옵션은 --provider, --model, --url, --gateway, --base-url, --key-env, --effort, --max-tokens, --workspace, --mcp, --codex-command, --cli-command, --check, --help 입니다');
     if (!argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('옵션 뒤에 값이 필요합니다');
     options[key.slice(2)] = argv[++i];
   }
@@ -90,9 +92,11 @@ export function parseWorkerArgs(argv, env = process.env) {
     return options;
   }
   if (googleCli) {
-    if (options.gateway || options['base-url'] || options['key-env'] || options.effort || options.workspace || options['codex-command']) throw new Error('Google CLI에는 --cli-command를 사용하세요. API·추론 강도·작업공간 옵션은 지원하지 않습니다.');
+    if (options.gateway || options['base-url'] || options['key-env'] || options.workspace || options['codex-command']) throw new Error('Google CLI에는 --cli-command를 사용하세요. API·작업공간 옵션은 지원하지 않습니다.');
     options.command = options['cli-command'] || env[options.provider === 'gemini-cli' ? 'HWPX_COWORK_GEMINI_COMMAND' : 'HWPX_COWORK_ANTIGRAVITY_COMMAND'];
     delete options['cli-command'];
+    options.effort = String(options.effort || env.HWPX_COWORK_AI_EFFORT || '').trim().toLowerCase() || null;
+    if (options.effort && !GOOGLE_CLI_EFFORTS.includes(options.effort)) throw new Error(`--effort 는 ${GOOGLE_CLI_EFFORTS.join('|')} 중 하나입니다`);
     return options;
   }
   if (options['cli-command']) throw new Error('--cli-command는 claude-code·gemini-cli·antigravity에서만 사용합니다.');
@@ -118,6 +122,13 @@ export function parseWorkerArgs(argv, env = process.env) {
   if (options.baseUrl && !keyEnv) throw new Error('--base-url 을 쓰면 그 주소로 보낼 키의 환경 변수 이름을 --key-env 로 지정해 주세요');
   options.effort = String(options.effort || env.HWPX_COWORK_AI_EFFORT || '').trim().toLowerCase() || null;
   if (options.effort && !AI_EFFORTS.includes(options.effort)) throw new Error(`--effort 는 ${AI_EFFORTS.join('|')} 중 하나입니다`);
+  const rawMaxTokens = options['max-tokens'] ?? env.HWPX_COWORK_AI_MAX_TOKENS;
+  delete options['max-tokens'];
+  if (rawMaxTokens != null && String(rawMaxTokens).trim() !== '') {
+    const n = Number(rawMaxTokens);
+    if (!Number.isInteger(n) || n < 1024 || n > 128000) throw new Error('--max-tokens 는 1024~128000 사이의 정수입니다');
+    options.maxTokens = n;
+  }
   // 게이트웨이(API 등)에는 그 게이트웨이 키만 보낸다 — 제공자 키를 다른 곳으로 보내지 않게
   const keyName = keyEnv || AI_GATEWAYS[options.gateway].keyEnv || { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY' }[options.provider];
   options.key = env[keyName] || (options.provider === 'gemini' && options.gateway === 'direct' && !options.baseUrl ? env.GOOGLE_API_KEY : null);
@@ -130,12 +141,13 @@ export function createWorkerAi(options, env = process.env) {
     if (!claudeCli) throw new Error(CLAUDE_MISSING);
     return new claudeCli.ClaudeCodeProposer({ model: options.model, effort: options.effort || undefined, command: options.command || undefined, mcp: options.mcp }, { env });
   }
-  if (['gemini-cli', 'antigravity'].includes(options.provider)) return new GoogleCliProposer({ provider: options.provider, model: options.model, command: options.command }, { env });
+  if (['gemini-cli', 'antigravity'].includes(options.provider)) {
+    return new GoogleCliProposer({ provider: options.provider, model: options.model, effort: options.effort || undefined, command: options.command, mcp: options.mcp }, { env });
+  }
   return options.provider === 'codex'
     ? new CodexProposer({ model: options.model, effort: options.effort || undefined, command: options.command, mcp: options.mcp }, { env })
-    // API 제공자도 같은 --mcp 를 받는다(2026-11-17): ai.mcp 'v2' = 모델에게 새 연결 도구를, 'v1' = 예전 도구를 준다(그 쓰임은 server/ai.js normalizeMcp —
-    // null 은 '정하지 않음'이라 --mcp 1 은 'v1' 로 밝혀 넘긴다. 이 값을 모르는 판은 보지 않고 예전 도구로 처리한다)
-    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, workspace: options.workspace, enabled: true, maxProposals: 10, mcp: options.mcp ? `v${options.mcp}` : null } }, { key: options.key });
+    // API 제공자도 같은 --mcp 를 받는다(2026-11-17): ai.mcp 'v3'|'v2' = 모델에게 새 연결 도구를, 'v1' = 예전 도구를 준다
+    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}), workspace: options.workspace, enabled: true, maxProposals: 10, mcp: options.mcp ? `v${options.mcp}` : null } }, { key: options.key });
 }
 
 /** 요청·메모에 남는 처리자 이름: 'OpenAI API', 'OpenAI API (게이트웨이)' */

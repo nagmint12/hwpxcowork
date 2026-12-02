@@ -26,3 +26,9 @@ __pycache__/
 # 직접 빌드할 때 생기는 것(배포본에는 빌드 결과 studio/dist·vendor/rhwp/pkg 가 이미 들어 있다)
 /vendor/rhwp/target/
 /artifacts/
+# office 문서 기능 생성물(scripts/prepare-genoffice.mjs — GenOffice 원본 받기·연결부 빌드)
+vendor/genoffice/
+integrations/genoffice/electron-host/dist/
+integrations/genoffice/electron-host/resources/
+integrations/genoffice/web-docs/dist/
+integrations/genoffice/web-apps/*/dist/

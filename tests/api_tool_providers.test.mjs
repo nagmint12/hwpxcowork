@@ -109,7 +109,7 @@ test('서버 개인 Gemini 키: functionCall 로 의견 도구, 생각 서명 �
   service.personalAi.save(user, { provider: 'gemini', gateway: 'baze', model: 'fake-gemini', key: 'fake-api-key' });
   const done = await service.createRequest(docId, { kind: 'instruct', route: 'server', target: { ref: 's0/p0' }, instruction: '근거가 필요한 곳을 알려 줘' }, user);
   assert.equal(done.request.status, 'done', done.request.error); assert.equal(seen.length, 2);
-  assert.equal(seen[0].url, 'https://api.baze.co/v1/gateway/gemini/v1beta/models/fake-gemini:generateContent');
+  assert.equal(seen[0].url, 'https://api.baze.co/v1/gateway/gemini/v1beta/models/fake-gemini:streamGenerateContent?alt=sse');
   const declarations = seen[0].body.tools[0].functionDeclarations;
   assert.deepEqual(declarations.map(d => d.name).sort(), [...TOOL_PROFILES.api].sort());
   const schemas = JSON.stringify(declarations.map(d => d.parametersJsonSchema));

@@ -1,0 +1,33 @@
+/* 관리자 서버 설정의 [기능 설정] 탭(web/admin-features.js — 2026-12-02 0.7.1). 그 탭(.admin-features) 안에서만 쓴다.
+   체크 상자는 이름 바로 왼쪽 한 줄, 도움말은 그 아래(이름 첫 글자에 맞춰), 테마 목록은 두 칸(좁으면 한 칸).
+   style.css 의 .admin-form fieldset(두 칸 grid)·input { width: 100% } 를 이 탭 안에서만 되돌린다 — 다른 관리자 탭은 그대로 */
+.admin-features .af-form { margin-top: 4px; }
+.admin-features .af-form fieldset { display: block; border: 0; padding: 0; margin: 0; min-width: 0; }
+.admin-features .af-section { margin: 20px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); }
+.admin-features .af-form > .af-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.admin-features .af-title { font-size: 10.5pt; font-weight: 700; margin: 0 0 10px; }
+.admin-features .af-note, .admin-features .af-lead { margin: 0; font-size: 9.75pt; line-height: 1.6; }
+.admin-features .af-lead { margin-bottom: 10px; }
+.admin-features .af-check { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin: 0; font-size: 9.75pt; line-height: 1.5; cursor: pointer; }
+.admin-features .af-check input[type="checkbox"] { flex: none; width: 16px; height: 16px; min-width: 0; margin: 0; padding: 0; box-shadow: none; accent-color: var(--accent); cursor: pointer; }
+.admin-features .af-check span { min-width: 0; overflow-wrap: anywhere; }
+.admin-features fieldset:disabled .af-check { cursor: default; opacity: .65; }
+.admin-features .af-help { margin: 4px 0 0 24px; font-size: 9pt; line-height: 1.6; }
+.admin-features .af-row { display: grid; grid-template-columns: repeat(2, minmax(0, 220px)); gap: 16px; margin: 16px 0 0 24px; }
+.admin-features .af-row .admin-field, .admin-features .af-default { max-width: none; grid-column: auto; }
+.admin-features .af-row .admin-field > label, .admin-features .af-default > label { font-size: 9.75pt; margin-bottom: 6px; }
+.admin-features .af-themes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; max-width: 460px; }
+.admin-features .af-themes .af-check { width: auto; }
+.admin-features .af-default { width: min(260px, 100%); margin: 16px 0 0; }
+.admin-features .admin-message { margin-top: 16px; }
+/* 모든 사용 내역 초기화(Windows 앱만) — 위험 동작이라 빨간 테두리 상자, 저장 단추 아래에 따로 */
+.admin-features .af-danger { margin: 28px 0 0; padding: 16px 18px; border: 1px solid var(--danger); border-radius: 8px; background: var(--danger-soft); }
+.admin-features .af-danger .af-title { color: var(--danger); margin-bottom: 8px; }
+.admin-features .af-danger p { margin: 0 0 12px; font-size: 9.75pt; line-height: 1.65; overflow-wrap: anywhere; }
+.admin-features .af-danger-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.admin-features .af-danger-status { font-size: 9.75pt; color: var(--danger); font-weight: 600; }
+@media (max-width: 600px) {
+  .admin-features .af-row { grid-template-columns: minmax(0, 1fr); margin-left: 0; }
+  .admin-features .af-themes { grid-template-columns: minmax(0, 1fr); }
+  .admin-features .af-danger { padding: 14px; }
+}

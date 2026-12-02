@@ -79,6 +79,8 @@ export function personalConfig(example, { name, port, token }) {
     changeRequests: { requireApprovals: 0, allowDirectApply: true },
     documents: { ...(example.documents || {}), defaultEditMode: 'realtime' },
     manuals: { seed: false },
+    // 처음 켤 때 예시 문서(제안이 대기 중인 논문 예시)를 개인 문서함에 한 번 넣는다 — 처음 설치한 사람이 [반영]을 눌러 볼 수 있게(server/example-docs.js, 2026-12-02)
+    examples: { seed: true },
     // 첫 화면은 내 PC 폴더다 — 체험(튜토리얼) 문서로 보내지 않는다(관리자 공유 AI 가 없는 1인용. 쓰려면 enabled 를 true 로)
     tutorial: { enabled: false },
     personal: { app: true },

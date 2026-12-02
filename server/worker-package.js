@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 
 export const WORKER_PACKAGE_PREFIX = 'hwpx-ai-worker/';
 export const WORKER_PACKAGE_FILES = Object.freeze([
-  'server/worker.js', 'server/ai.js', 'server/codex-ai.js', 'server/codex-mcp.js', 'server/claude-cli-ai.js', 'server/google-cli-ai.js', 'server/aimock.js', 'server/bridge.js', 'server/format-schema.js', 'server/table-schema.js', 'scripts/ai-worker.mjs',
+  'server/worker.js', 'server/ai.js', 'server/codex-ai.js', 'server/codex-mcp.js', 'server/claude-cli-ai.js', 'server/personal-instructions.js', 'server/google-cli-ai.js', 'server/aimock.js', 'server/bridge.js', 'server/format-schema.js', 'server/table-schema.js', 'scripts/ai-worker.mjs',
   'server/api-mcp-tools.js', 'server/api-responses-agent.js', 'server/api-messages-agent.js', 'server/api-gemini-agent.js', 'server/api-tool-loop.js', 'server/tool-profiles.js', 'server/image-integrity.js', 'engine/picture.js', 'engine/xmlscan.js', 'engine/table-edit.js', 'engine/errors.js',
   'engine/caption-place.js',   // engine/table-edit.js 가 불러온다(2026-11-27 캡션 자리) — 빠져 있어 풀어 놓은 실행기가 시작하지 못했다(2026-12-01 넣음)
   'server/editor-instructions.js', 'server/lean.js', 'server/edit-usage.js', 'server/codex-model-selection.js', 'server/ai-debug.js', 'server/desktop-pipe.js',
@@ -31,7 +31,7 @@ const README = [
   'Claude 구독을 쓰려면 Claude Code 를 설치하고 `claude auth login` 으로 로그인한 뒤 `npm.cmd run worker -- --provider claude-code` 로 실행합니다(구독 사용 한도에서 차감, API 키 불필요). `--provider claude` 는 유료 Claude API 입니다.', '',
   '`--check`는 로그인과 서버 도구만 확인하며, 문서를 읽거나 요청을 선점하거나 모델을 호출하지 않습니다. codex 방식은 API 키 없이 로컬 ChatGPT 로그인을 사용하며 ChatGPT/Codex의 사용 한도와 조직 권한을 따릅니다. 모델은 선택 사항이며 계정에서 지원하는 ID를 `--model`로 지정할 수 있습니다. 실행 파일을 찾지 못하면 `--codex-command "C:/경로/codex.exe"`를 지정합니다.', '',
   '개인 API 키를 사용하려면 다음처럼 제공자와 모델을 지정합니다.', '',
-  'Gemini CLI 또는 Antigravity CLI도 지원합니다. 먼저 `gemini` 또는 `agy`를 실행해 본인 Google 계정에 로그인한 뒤 `npm.cmd run worker -- --provider gemini-cli` 또는 `npm.cmd run worker -- --provider antigravity`로 실행합니다. `--check`는 CLI 설치·서버 연결을 확인하며 로그인 유효성은 실제 요청에서 확인합니다. CLI 경로는 `--cli-command`, 모델은 `--model`로 지정합니다. 현재 텍스트로 추출된 첨부만 지원하며 이미지·스캔 PDF는 실패로 알립니다. 기존 `--provider gemini`는 API 방식입니다.', '',
+  'Gemini CLI 또는 Antigravity CLI(`agy -p`)도 Codex·Claude Code와 동일하게 MCP v3/v2/v1·Office·`--effort`를 모두 지원합니다. 먼저 `gemini` 또는 `agy`를 실행해 본인 Google 계정에 로그인한 뒤 `npm.cmd run worker -- --provider gemini-cli` 또는 `npm.cmd run worker -- --provider antigravity`로 실행합니다. `--check`는 CLI 설치·서버 연결을 확인하며 로그인 유효성은 실제 요청에서 확인합니다. CLI 경로는 `--cli-command`, 모델은 `--model`, 추론 강도는 `--effort`로 지정합니다. 기존 `--provider gemini`는 API 방식입니다.', '',
   '```powershell',
   '$env:OPENAI_API_KEY = "본인-OpenAI-API-키"',
   'npm.cmd run worker -- --provider openai --model "계정에서-사용할-모델-ID"',
@@ -39,7 +39,7 @@ const README = [
   'API 제공자는 다음 환경 변수와 provider를 사용합니다. API 방식의 `--model`은 필수입니다. 기존 별칭 `chatgpt`는 호환성을 위해 OpenAI API를 가리키므로, ChatGPT 로그인에는 반드시 `--provider codex`를 사용합니다.', '',
   '| provider | 본인 API 키 환경 변수 |', '|---|---|',
   '| openai | OPENAI_API_KEY |', '| anthropic | ANTHROPIC_API_KEY |', '| gemini | GEMINI_API_KEY 또는 GOOGLE_API_KEY |', '',
-  '**API 키**를 쓰면 `--gateway baze`를 붙입니다. 키는 API에서 만든 키 하나를 `BAZE_API_KEY`에 넣고(제공자 키는 API로 보내지 않음), 모델 ID는 API 모델 목록의 이름입니다. 추론 모델은 `--effort low|medium|high`로 추론 강도를 정할 수 있습니다(OpenAI·Claude).', '',
+  '**API 키**를 쓰면 `--gateway baze`를 붙입니다. 키는 API에서 만든 키 하나를 `BAZE_API_KEY`에 넣고(제공자 키는 API로 보내지 않음), 모델 ID는 API 모델 목록의 이름입니다. OpenAI·Claude·Gemini API 모두 v3 스트리밍(기본 64,000토큰, `--max-tokens` 조정 가능)과 `--effort low|medium|high|xhigh|max`를 지원합니다.', '',
   '```powershell',
   '$env:BAZE_API_KEY = "게이트웨이에서-발급한-API-키"',
   'npm.cmd run worker -- --provider openai --gateway baze --model gpt-6.1-sol --effort medium',

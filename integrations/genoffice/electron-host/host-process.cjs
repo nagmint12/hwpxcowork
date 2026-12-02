@@ -11,13 +11,30 @@ const fs = require('node:fs');
 const host = require('./electron.cjs').__host;
 const mods = {};
 const SIDECAR = process.env.HWPX_XLSX_SIDECAR || path.resolve(__dirname, '..', '..', '..', 'vendor', 'genoffice', 'apps', 'sheets', 'native', 'xlsx-engine', 'target', 'release', process.platform === 'win32' ? 'xlsx-sidecar.exe' : 'xlsx-sidecar');
+const OCR_HELPER = process.platform === 'darwin' ? 'vision-ocr' : 'win-ocr.exe';
+const OCR_RES = path.join(__dirname, 'resources');
+const OCR_SRC = path.resolve(__dirname, '..', '..', '..', 'vendor', 'genoffice', 'packages', 'pdf2docx', 'ocr-helper', OCR_HELPER);
+if (!process.resourcesPath) {
+  if (!fs.existsSync(path.join(OCR_RES, 'ocr', OCR_HELPER)) && fs.existsSync(OCR_SRC)) {
+    try { fs.mkdirSync(path.join(OCR_RES, 'ocr'), { recursive: true }); fs.copyFileSync(OCR_SRC, path.join(OCR_RES, 'ocr', OCR_HELPER)); } catch { /* 읽기 전용 환경 무시 */ }
+  }
+  if (fs.existsSync(path.join(OCR_RES, 'ocr', OCR_HELPER))) process.resourcesPath = OCR_RES;
+}
 const sessions = new Map();   // sid → { app, wc, path, user }
 
 function load(app) {
   if (mods[app]) return mods[app];
   const m = require(path.join(__dirname, 'dist', `${app}-main.cjs`));
   if (app === 'slides') m.registerSlidesIpc();
-  else if (app === 'pdf') m.configurePdfRuntime({ preloadPath: '', rendererUrl: undefined, rendererFile: '', createDocument: async () => null });
+  else if (app === 'pdf') m.configurePdfRuntime({
+    preloadPath: '', rendererUrl: undefined, rendererFile: '',
+    createDocument: async () => null,
+    openGeneratedPath: (filePath) => {
+      const ctx = host.als.getStore();
+      if (ctx && filePath) { ctx.outputs.push(filePath); return true; }
+      return false;
+    },
+  });
   // Excel: GenOffice 가 Rust 로 만든 xlsx 엔진(xlsx-sidecar)을 하위 프로세스로 띄운다 — apps/sheets/native/xlsx-engine 을 cargo 로 빌드한 것
   else if (app === 'sheets') m.configureSheetsRuntime({ preloadPath: '', rendererUrl: undefined, rendererFile: '', sidecarPath: SIDECAR, createDocument: async () => ({ ok: false, error: '웹 탭에서는 새 문서를 만들지 않습니다' }) });
   // Markdown·HTML(11-30 오후): 내보낸 파일을 '새 탭으로 열기'(shell 의 openGeneratedPath)는 웹에 없다 — 화면 다리가 내려받기로 처리한다
@@ -80,7 +97,12 @@ const safeName = (n, fallback) => {
   return /^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(\.|$)/i.test(s) ? `_${s}` : s;   // Windows 장치 이름(파일 대신 장치로 간다)
 };
 function dialogContext(s, sid, dialogs) {
-  const ctx = { outputs: [] };
+  const ctx = { outputs: [], outputDirs: [], outDir: null };
+  if (dialogs?.generated) {
+    const dir = path.join(path.dirname(s.path), 'out', crypto.randomBytes(6).toString('hex'));
+    fs.mkdirSync(dir, { recursive: true });
+    ctx.outDir = dir;
+  }
   if (dialogs?.save) {
     ctx.saveDialog = async (o) => {
       const ext = o.filters?.[0]?.extensions?.[0];
@@ -93,11 +115,18 @@ function dialogContext(s, sid, dialogs) {
       return { canceled: false, filePath };
     };
   }
-  if (dialogs?.open) {
-    // 브라우저에 파일 고르기를 맡긴다 — 사람이 고르면 서버가 세션 폴더 in/ 에 받아 두고 'picked' 로 경로를 알린다(5분 넘으면 취소)
+  if (dialogs?.open || dialogs?.saveDir) {
+    // 열기 대화상자: openDirectory(여러 파일 내보내기·분할)는 세션 out/ 폴더로, 파일 고르기는 브라우저 파일 고르기(hwpx:pick)로
     ctx.openDialog = (o) => new Promise((resolve) => {
       const props = o.properties || [];
-      if (props.includes('openDirectory')) return resolve({ canceled: true, filePaths: [] });
+      if (props.includes('openDirectory')) {
+        if (!dialogs?.saveDir) return resolve({ canceled: true, filePaths: [] });
+        const dir = path.join(path.dirname(s.path), 'out', crypto.randomBytes(6).toString('hex'));
+        fs.mkdirSync(dir, { recursive: true });
+        ctx.outputDirs.push(dir);
+        return resolve({ canceled: false, filePaths: [dir] });
+      }
+      if (!dialogs?.open) return resolve({ canceled: true, filePaths: [] });
       const token = crypto.randomBytes(12).toString('hex');
       const timer = setTimeout(() => { picks.delete(token); resolve({ canceled: true, filePaths: [] }); }, 5 * 60 * 1000);
       picks.set(token, { resolve, timer, sid });
@@ -107,6 +136,20 @@ function dialogContext(s, sid, dialogs) {
     });
   }
   return ctx;
+}
+
+async function packOutputDir(dir, baseName) {
+  const names = fs.readdirSync(dir).filter((n) => fs.statSync(path.join(dir, n)).isFile());
+  if (!names.length) return null;
+  if (names.length === 1) return { file: path.join(dir, names[0]), name: names[0] };
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  for (const name of names) zip.file(name, fs.readFileSync(path.join(dir, name)));
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const zipName = `${safeName(baseName, 'export').replace(/\.[^.]+$/, '')}.zip`;
+  const zipFile = path.join(path.dirname(dir), `${crypto.randomBytes(4).toString('hex')}-${zipName}`);
+  fs.writeFileSync(zipFile, buf);
+  return { file: zipFile, name: zipName };
 }
 
 const need = (sid) => { const s = sessions.get(sid); if (!s) throw Object.assign(new Error('세션이 없습니다(닫혔거나 서버가 다시 시작됨)'), { code: 'NO_SESSION' }); return s; };
@@ -130,9 +173,27 @@ const OPS = {
     if (!fn) return null;
     const ctx = dialogContext(s, sid, dialogs);
     const result = await host.als.run(ctx, () => fn(eventFor(s), ...args));
-    // 처리기가 저장 대화상자로 고른 자리에 쓴 파일 → 브라우저가 내려받는다
+    // slides:export-images 처럼 앞서 pick-export-dir 로 만든 세션 out/ 폴더에 여러 파일을 쓴 경우에도 내려받기로 보낸다
+    if (ch === 'slides:export-images' && result?.ok && typeof args[0]?.dir === 'string') {
+      const outRoot = path.resolve(path.dirname(s.path), 'out') + path.sep;
+      if (path.resolve(args[0].dir).startsWith(outRoot)) ctx.outputDirs.push(args[0].dir);
+    }
+    // 처리기가 저장 대화상자·생성 경로로 고른 자리에 쓴 파일 → 브라우저가 내려받는다
+    const sent = new Set();
     for (const file of ctx.outputs) {
-      if (fs.existsSync(file)) { try { process.send({ event: 'download', sid, file, name: path.basename(file) }); } catch { /* 부모가 끊김 */ } }
+      if (file && !sent.has(file) && fs.existsSync(file)) {
+        sent.add(file);
+        try { process.send({ event: 'download', sid, file, name: path.basename(file) }); } catch { /* 부모가 끊김 */ }
+      }
+    }
+    // 여러 파일 폴더 내보내기(PDF 분할·이미지 내보내기·슬라이드 그림 내보내기) → 한 파일이면 그대로, 여럿이면 ZIP 으로 내려받기
+    for (const dir of ctx.outputDirs) {
+      if (!dir || !fs.existsSync(dir)) continue;
+      const packed = await packOutputDir(dir, path.basename(s.path));
+      if (packed && !sent.has(packed.file)) {
+        sent.add(packed.file);
+        try { process.send({ event: 'download', sid, file: packed.file, name: packed.name }); } catch { /* 부모가 끊김 */ }
+      }
     }
     return result;
   },

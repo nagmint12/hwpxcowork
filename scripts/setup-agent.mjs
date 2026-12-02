@@ -58,9 +58,10 @@ export function claudeAdvice(versionText, platform = process.platform) {
  * v3(기본) = TSV 연결(--v3), v2 = 새 연결(--v2). 예전 연결은 --v1 --lean — --v1 은 사람이 고른 예전 연결이라는 표시(다시 준비할 때 그대로 둔다),
  * --lean = 얇은 흐름(요청 내용·도구 응답을 모델용으로 짧게 — docs/MCP_LEAN_FLOW_2026-11-10.md, agent/v1/CLAUDE.md 가 이 흐름을 쓴다)
  */
-export function mcpEntry(bridgePath, url, filesDir = null, { v2, surface = v2 === undefined ? 'v3' : v2 ? 'v2' : 'v1' } = {}) {
-  return { command: 'node', args: [bridgePath, '--channel', ...(surface === 'v1' ? ['--v1', '--lean'] : [`--${surface}`]), '--url', url, ...(filesDir ? ['--files-dir', filesDir] : [])], env: { HWPX_COWORK_TOKEN: TOKEN_REF } };
+export function mcpEntry(bridgePath, url, filesDir = null, { v2, surface = v2 === undefined ? 'v3' : v2 ? 'v2' : 'v1', channel = true } = {}) {
+  return { command: 'node', args: [bridgePath, ...(channel ? ['--channel'] : []), ...(surface === 'v1' ? ['--v1', '--lean'] : [`--${surface}`]), '--url', url, ...(filesDir ? ['--files-dir', filesDir] : [])], env: { HWPX_COWORK_TOKEN: TOKEN_REF } };
 }
+export const SETUP_CLIENTS = Object.freeze(['claude', 'codex', 'gemini', 'antigravity', 'all']);
 /**
  * .mcp.json 항목이 고른 연결: 'v2'(--v2·--mcp 2) | 'v1'(--v1·--mcp 1 — 사람이 고른 예전 연결) | null(고르지 않음 — 처음, 또는 예전 기본 --lean·인자 없는 옛 항목).
  * null 이면 다시 준비할 때 새 기본(새 연결)으로 바꾼다
@@ -164,7 +165,7 @@ export function ancestorMemoryFiles(dir) {
 }
 
 function parseArgs(argv) {
-  const o = { dir: null, url: null, user: null, claude: true, server: true, registry: true, surface: null, help: false, unknown: [] };
+  const o = { dir: null, url: null, user: null, client: 'claude', claude: true, server: true, registry: true, surface: null, help: false, unknown: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = String(argv[i]);
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
@@ -174,6 +175,7 @@ function parseArgs(argv) {
       case '--dir': o.dir = val(); break;
       case '--url': o.url = val(); break;
       case '--user': o.user = val(); break;
+      case '--client': o.client = String(val() || '').trim().toLowerCase(); break;
       case '--no-claude': o.claude = false; break;
       case '--no-server': o.server = false; break;
       case '--no-registry': o.registry = false; break;
@@ -216,12 +218,21 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const o = parseArgs(argv);
   const out = (s = '') => console.log(s);
   if (o.help) {
-    out('node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--v3|--v2|--v1] [--no-claude] [--no-server] [--no-registry]');
+    out('node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--client claude|codex|gemini|antigravity|all] [--v3|--v2|--v1] [--no-claude] [--no-server] [--no-registry]');
+    out('  클라이언트: 기본 claude(Claude Code 채널 .mcp.json). codex(.codex/config.toml), gemini(.gemini/settings.json), antigravity(.agents/mcp_config.json), all 모두 지원합니다.');
     out('  연결 종류: 기본은 본문 표를 TSV로 읽는 --v3입니다. --v2는 문단 보기, --v1은 예전 연결(start_request·propose_* 등)입니다.');
     out('  생략하면 작업 공간에 저장한 버전을 유지합니다. 새 작업 공간의 기본은 v3입니다');
-    out('  개인 에이전트(Claude Code 채널) 작업 공간을 준비합니다. 자세한 안내: docs/AGENT_SETUP.md');
+    out('  개인 에이전트(Claude Code 채널 · Codex · Gemini CLI · Antigravity) 작업 공간을 준비합니다. 자세한 안내: docs/AGENT_SETUP.md');
     return 0;
   }
+  if (!SETUP_CLIENTS.includes(o.client)) {
+    out(`✗ --client 는 ${SETUP_CLIENTS.join('|')} 중 하나여야 합니다(입력: ${o.client})`);
+    return 2;
+  }
+  const wantClaude = o.client === 'claude' || o.client === 'all';
+  const wantCodex = o.client === 'codex' || o.client === 'all';
+  const wantGemini = o.client === 'gemini' || o.client === 'all';
+  const wantAgy = o.client === 'antigravity' || o.client === 'all';
   if (o.unknown.length) out(`! 모르는 인자는 무시합니다: ${o.unknown.join(' ')}`);
   const given = o.url || env.HWPX_COWORK_URL || DEFAULT_URL;
   try { const u = new URL(given); if (!/^https?:$/.test(u.protocol)) throw new Error('http(s) 아님'); } catch {
@@ -360,6 +371,43 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     } else out('  ! .claude/settings.local.json 을 읽지 못해 claudeMdExcludes 를 건너뜁니다');
   }
 
+  // 3-1) [hwpx-cowork 2026-12-02] Codex·Gemini CLI·Antigravity 작업 공간 MCP 설정 + 지침 파일(토큰은 환경 변수 참조만)
+  const guideText = (v2 ? v2Want : v1Want) || have || '';
+  const stdioEntry = mcpEntry(bridgePath, url, filesDir, { surface, channel: false });
+  if (wantAgy) {
+    const agyMcpFile = path.join(dir, '.agents', 'mcp_config.json');
+    const agyCfg = (fs.existsSync(agyMcpFile) ? readJson(agyMcpFile) : {}) || {};
+    if (!agyCfg.mcpServers || typeof agyCfg.mcpServers !== 'object' || Array.isArray(agyCfg.mcpServers)) agyCfg.mcpServers = {};
+    agyCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: stdioEntry.env, timeoutSeconds: 600 };
+    writeJson(agyMcpFile, agyCfg);
+    if (guideText && !fs.existsSync(path.join(dir, 'AGENTS.md'))) fs.writeFileSync(path.join(dir, 'AGENTS.md'), guideText);
+    out('  ✓ .agents/mcp_config.json 저장 — Antigravity(agy) MCP v3 작업 공간 준비 완료');
+  }
+  if (wantCodex) {
+    const codexDir = path.join(dir, '.codex');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const toml = [
+      `[mcp_servers.${SERVER_NAME}]`,
+      `command = ${JSON.stringify(stdioEntry.command)}`,
+      `args = [${stdioEntry.args.map((a) => JSON.stringify(a)).join(', ')}]`,
+      'env_vars = ["HWPX_COWORK_TOKEN"]',
+      'tool_timeout_sec = 600',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(codexDir, 'config.toml'), toml, 'utf8');
+    if (guideText && !fs.existsSync(path.join(dir, 'AGENTS.md'))) fs.writeFileSync(path.join(dir, 'AGENTS.md'), guideText);
+    out('  ✓ .codex/config.toml 저장 — Codex CLI MCP 작업 공간 준비 완료');
+  }
+  if (wantGemini) {
+    const gemFile = path.join(dir, '.gemini', 'settings.json');
+    const gemCfg = (fs.existsSync(gemFile) ? readJson(gemFile) : {}) || {};
+    if (!gemCfg.mcpServers || typeof gemCfg.mcpServers !== 'object' || Array.isArray(gemCfg.mcpServers)) gemCfg.mcpServers = {};
+    gemCfg.mcpServers[SERVER_NAME] = { command: stdioEntry.command, args: stdioEntry.args, env: { HWPX_COWORK_TOKEN: '$HWPX_COWORK_TOKEN' }, timeout: 600000 };
+    writeJson(gemFile, gemCfg);
+    if (guideText && !fs.existsSync(path.join(dir, 'GEMINI.md'))) fs.writeFileSync(path.join(dir, 'GEMINI.md'), guideText);
+    out('  ✓ .gemini/settings.json 저장 — Gemini CLI MCP 작업 공간 준비 완료');
+  }
+
   // 4) 토큰 — 파일에 쓰지 않는다
   const token = env.HWPX_COWORK_TOKEN || '';
   if (token) out('  ✓ 토큰: 환경 변수 HWPX_COWORK_TOKEN 이 있습니다(값은 보여 주지 않습니다)');
@@ -376,7 +424,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
   // 5) Claude Code 판
   let claudeLevel = 'skip';
-  if (o.claude) {
+  if (o.claude && wantClaude) {
     const advice = claudeAdvice(claudeVersionText());
     claudeLevel = advice.level;
     out(`  ${advice.level === 'ok' ? '✓' : advice.level === 'warn' ? '!' : '✗'} ${advice.message}`);
@@ -429,12 +477,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
   out('');
   out('다음 단계');
-  out('  1. (Team·Enterprise 조직) Owner 가 claude.ai 조직 설정 > Claude Code > Channels 를 켜야 알림이 옵니다(Pro·Max 개인은 필요 없음).');
-  out('  2. 터미널에서(VS Code 패널 말고):');
-  out(`        cd "${dir}"`);
-  out(`        ${LAUNCH}`);
-  out('     처음 한 번: 경고 화면에서 "I am using this for local development", 새 MCP 서버 확인에서 "Use this MCP server" 를 고릅니다.');
-  out('  3. 웹 편집기 상단의 내 에이전트가 ● 로 바뀌면 연결된 것입니다. Claude Code 에서 /mcp 로도 확인할 수 있습니다.');
+  if (wantClaude) {
+    out('  1. (Team·Enterprise 조직) Owner 가 claude.ai 조직 설정 > Claude Code > Channels 를 켜야 알림이 옵니다(Pro·Max 개인은 필요 없음).');
+    out('  2. 터미널에서(VS Code 패널 말고):');
+    out(`        cd "${dir}"`);
+    out(`        ${LAUNCH}`);
+    out('     처음 한 번: 경고 화면에서 "I am using this for local development", 새 MCP 서버 확인에서 "Use this MCP server" 를 고릅니다.');
+    out('  3. 웹 편집기 상단의 내 에이전트가 ● 로 바뀌면 연결된 것입니다. Claude Code 에서 /mcp 로도 확인할 수 있습니다.');
+  }
+  if (wantCodex) out(`  · Codex: cd "${dir}" 후 codex 실행(.codex/config.toml · AGENTS.md 적용), 실시간 자동 대기열은 npm run worker -- --provider codex`);
+  if (wantGemini) out(`  · Gemini CLI: cd "${dir}" 후 gemini 실행(.gemini/settings.json · GEMINI.md 적용), 실시간 자동 대기열은 npm run worker -- --provider gemini-cli`);
+  if (wantAgy) out(`  · Antigravity(agy): cd "${dir}" 후 agy 실행(.agents/mcp_config.json · AGENTS.md 적용), 실시간 자동 대기열은 npm run worker -- --provider antigravity`);
   out('  자세한 안내: docs/AGENT_SETUP.md');
   return claudeLevel === 'error' || mcpBad ? 1 : 0;
 }

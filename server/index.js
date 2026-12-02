@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { loadConfig, userByToken, tokenFromRequest } from './config.js';
+import { loadConfig, userByToken, tokenFromRequest, isPersonalMode } from './config.js';
 import { TutorialStore as Store } from './tutorial-store.js';
 import { Hub } from './hub.js';
 import { Service, ServiceError } from './service.js';
@@ -41,6 +41,7 @@ import { installChatRoutes } from './routes/chat.js';
 import { installOfficeRoutes } from './routes/office.js';   // DOCX·PPTX·PDF(GenOffice) — config.office.enabled 일 때만 동작(2026-11-30)
 import { createAiRun } from './ai-run.js';
 import { seedManualsOnce } from './manual-seed.js';
+import { seedExampleDocs } from './example-docs.js';
 import { installReleaseDownloads } from './release-downloads.js';
 import { compressedStatic } from './static-compress.js';
 import { jsonCompression } from './json-compress.js';
@@ -216,8 +217,12 @@ app.get('/api/config', (req, res) => {
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
     features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, mcp2: true, mcp3: true, mcpDefault: cfg.mcp.defaultSurface, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' },
-    // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용)
-    selfIssue: cfg.accounts?.selfIssue?.enabled === true,
+    // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
+    // 혼자 쓰기(개인용 설치)에서는 켜 있어도 받지 않는다(2026-12-02 0.7.1 — admin-accounts.js issueSelf)
+    selfIssue: cfg.accounts?.selfIssue?.enabled === true && !isPersonalMode(cfg),
+    // personal: 혼자 쓰기(개인용 설치 — config.personal.app, server/config.js isPersonalMode). 문서함 위 표시가 '이름 · 역할' 대신 '혼자 쓰기'가 된다.
+    // 이 칸을 모르는 옛 서버면 화면은 예전 표시 그대로
+    personal: isPersonalMode(cfg),
     local: !!service.local,   // PC 폴더 연결(개인용 앱)이 켜져 있는가
     tutorialLogin: tutorialLoginHint(),   // 로그인 화면 체험 토큰 안내 글(없으면 null)
     oauth: oauth.status(),
@@ -494,6 +499,11 @@ server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `[hwpx-cowork] 포트 ${cfg.port} 를 이미 쓰고 있습니다(${cfg.host}). 다른 서버를 끄거나 HWPX_COWORK_PORT 를 바꾸세요.` : `[hwpx-cowork] 서버 오류: ${e.message}`);
   process.exit(1);
 });
+// 예시 문서(2026-12-02 — server/example-docs.js, config.examples.seed: 개인용 앱의 첫 설정): 문서함이 처음 열리기 전에 한 번만 넣는다.
+// 알림 글은 listen 뒤에 찍는다 — 빈 포트로 띄운 서버의 stdout 첫 줄은 'LISTENING <port>' 여야 한다(시험 받침·실행기)
+let exampleSeed = null;
+try { exampleSeed = await seedExampleDocs({ service, config: cfg }); }
+catch (e) { exampleSeed = { seeded: [], errors: [e.message] }; }
 server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port, host: cfg.host }, () => {
   if (!pipeSession && cfg.port === 0) {
     // 시험 받침(§6.0): 빈 포트로 띄우면 실제 포트를 stdout 첫 줄에, 이 프로세스 표식(nonce)을 둘째 줄에 알린다
@@ -522,6 +532,8 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
     service.local.scan().catch(() => {});   // 지난 실행에서 못 쓴 기록·그사이 밖에서 바뀐 파일을 맞춘다
   }
   if (cfg.configFile !== path.join(root, 'config.json')) console.log(`  설정 파일: ${cfg.configFile}`);
+  if (exampleSeed?.seeded?.length) console.log(`  예시 문서: ${exampleSeed.seeded.map((x) => x.exampleId).join(', ')} 을(를) 개인 문서함에 넣었습니다`);
+  for (const message of exampleSeed?.errors || []) console.error(`  예시 문서를 넣지 못했습니다: ${message}`);
   // 이전 manuals.seed 설정과의 호환. 설명서는 이제 튜토리얼 메뉴에서 시작하므로 미리 배포하지 않는다.
   seedManualsOnce({ cfg, root, port: cfg.port, log: (m) => console.log(`  사용 설명서: ${m}`) })
     .catch((e) => console.error(`  사용 설명서를 넣지 못했습니다: ${e.message}`));

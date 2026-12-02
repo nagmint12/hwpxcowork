@@ -23,7 +23,8 @@ test('서버: 꺼져 있으면 발급 안 함 → 관리자가 켜면 바로 발
     // 기본 끔 — 로그인 화면은 단추를 숨기고, 서버는 거절한다
     assert.equal((await anon('/api/config')).selfIssue, false);
     assert.equal((await anon('/api/config')).features.adminFeatures, true);
-    const off = await anon.res('/api/self-token', { method: 'POST', body: { name: '새사람' } });
+    assert.equal((await anon('/api/config')).personal, false, '여럿이 쓰는 서버(personal.app 없음)는 혼자 쓰기가 아니다');
+    const off =await anon.res('/api/self-token', { method: 'POST', body: { name: '새사람' } });
     assert.equal(off.status, 403); assert.equal(off.data.error, 'SELF_ISSUE_OFF');
     // 기능 설정은 관리자만
     assert.equal((await srv.api('a').res('/api/admin/features')).status, 403);
@@ -92,6 +93,56 @@ test('서버: 지운 사용자의 문서 기록에 남은 이름은 발급하지
     assert.equal(r.status, 409); assert.equal(r.data.error, 'NAME_TAKEN');
     assert.equal((await anon('/api/self-token', { method: 'POST', body: { name: '홍길순' } })).issued.role, 'editor');
   } finally { await srv.stop(); }
+});
+
+// 2026-12-02 0.7.1: 혼자 쓰기(개인용 설치 — config.personal.app = true)에서는 개인 토큰 발급이 뜻이 없다 — 켜지 못하고, 예전에 켜 둔 설정도 쓰지 않는다
+test('혼자 쓰기: /api/config personal = true, 개인 토큰 발급을 켜지 못하고 켜 둔 설정도 받지 않는다', async () => {
+  // 예전에 켜 둔 설정이 남은 개인용 설치(설정 파일에 enabled: true)
+  const srv = await startServer({ users: [{ name: 'owner', role: 'admin' }], config: { personal: { app: true }, accounts: { selfIssue: { enabled: true, role: 'editor', max: 5 } } } });
+  try {
+    const admin = srv.api('admin'); const anon = srv.api(null);
+    const conf = await anon('/api/config');
+    assert.equal(conf.personal, true);
+    assert.equal(conf.selfIssue, false, '켜 둔 설정이 있어도 로그인 화면에 발급 단추를 보이지 않는다');
+    const r = await anon.res('/api/self-token', { method: 'POST', body: { name: '손님' } });
+    assert.equal(r.status, 403); assert.equal(r.data.error, 'SELF_ISSUE_OFF');
+    const f0 = await admin('/api/admin/features');
+    assert.equal(f0.personal, true);
+    assert.equal(f0.selfIssue.enabled, true, '저장된 값은 그대로 읽힌다(끌 수 있게)');
+    // 켜기는 거절(설정 파일 그대로), 끄기·한도는 받는다
+    const on = await admin.res('/api/admin/features', { method: 'PATCH', body: { features: { selfIssue: { enabled: true } }, revision: f0.revision } });
+    assert.equal(on.status, 409); assert.equal(on.data.error, 'SELF_ISSUE_PERSONAL');
+    const f1 = await admin('/api/admin/features', { method: 'PATCH', body: { features: { selfIssue: { enabled: false, max: 3 } }, revision: f0.revision } });
+    assert.deepEqual(f1.selfIssue, { enabled: false, role: 'editor', max: 3, issued: 0 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(srv.configPath, 'utf8')).accounts.selfIssue, { enabled: false, role: 'editor', max: 3 });
+    // 반영 효과 같은 다른 기능 설정은 그대로 저장된다
+    const themes = f1.motionThemes;
+    const f2 = await admin('/api/admin/features', { method: 'PATCH', body: { features: { motionThemes: { allowed: themes.allowed, defaultTheme: themes.defaultTheme } }, revision: f1.revision } });
+    assert.equal(f2.motionThemes.defaultTheme, themes.defaultTheme);
+  } finally { await srv.stop(); }
+  // 함께 쓰기(personal.app = false — sharedConfig)는 여럿이 쓰는 서버와 같다
+  const shared = await startServer({ config: { personal: { app: false } } });
+  try {
+    assert.equal((await shared.api(null)('/api/config')).personal, false);
+    const f = await shared.api('admin')('/api/admin/features');
+    assert.equal(f.personal, false);
+    assert.equal((await shared.api('admin')('/api/admin/features', { method: 'PATCH', body: { features: { selfIssue: { enabled: true } }, revision: f.revision } })).selfIssue.enabled, true);
+    assert.equal((await shared.api(null)('/api/config')).selfIssue, true);
+  } finally { await shared.stop(); }
+});
+
+test('혼자 쓰기: issueSelf 는 켜진 설정이어도 거절한다(서버 함수)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-selfissue-'));
+  try {
+    const configFile = path.join(dir, 'config.json');
+    const raw = { users: [{ name: 'owner', role: 'admin', token: 'owner-token-1' }], personal: { app: true }, accounts: { selfIssue: { enabled: true, max: 100 } } };
+    fs.writeFileSync(configFile, JSON.stringify(raw));
+    const config = { configFile, users: [...raw.users], personal: raw.personal, accounts: { selfIssue: normalizeSelfIssue(raw.accounts.selfIssue) } };
+    const acc = createAdminAccounts({ config });
+    assert.throws(() => acc.issueSelf({ name: '손님' }), (e) => e.code === 'SELF_ISSUE_OFF' && e.status === 403);
+    assert.equal(config.users.length, 1);
+    assert.throws(() => acc.saveFeatures({ selfIssue: { enabled: true } }, acc.features().revision), (e) => e.code === 'SELF_ISSUE_PERSONAL' && e.status === 409);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('속도 한도: 서버 전체 10분에 10개(공개 주소는 IP 로 셀 수 없다)', () => {

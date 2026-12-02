@@ -9,6 +9,7 @@ import { isTaskSurface } from './tool-profiles.js';
 import { EDITOR_INSTRUCTIONS, taskEditorInstructions, modelRequestContext, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
 import { editStageInstructions } from './edit-workflow-runner.js';
+import { codexPersonalNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, debugStream, currentAiDebug } from './ai-debug.js';
 import { MODEL_SELECTION_MODES, MODEL_SELECTION_INSTRUCTIONS, selectableCodexModels,
   modelSelectionSchema, modelSelectionPrompt, parseModelSelection, combineCodexUsage } from './codex-model-selection.js';
@@ -290,12 +291,13 @@ export class CodexProposer {
     }
   }
 
-  async runMcp(job, { url, token, session, signal, requestContext, brief } = {}) {
+  // personal: 이 요청이 실행기 주인 본인의 것인가(server/worker.js 가 /api/me 와 요청자를 견줘 정한다 — server/personal-instructions.js)
+  async runMcp(job, { url, token, session, signal, requestContext, brief, personal = false } = {}) {
     return withAiDebug({ context: { route: 'codex-cli', docId: job?.docId, requestId: job?.requestId, attempt: job?.attempt, runId: job?.runId, taskId: job?.taskId } },
-      () => this._runMcpRecorded(job, { url, token, session, signal, requestContext, brief }));
+      () => this._runMcpRecorded(job, { url, token, session, signal, requestContext, brief, personal }));
   }
 
-  async _runMcpRecorded(job, { url, token, session, signal, requestContext, brief } = {}) {
+  async _runMcpRecorded(job, { url, token, session, signal, requestContext, brief, personal = false } = {}) {
     validateCodexJob(job);
     // office 작업(2026-12-01 — server/worker.js 의 office 갈래): 첫 입력·지침은 server/office-agent-prompt.js, 도구는 GenOffice 도구만(server/codex-mcp.js)
     const office = job.type === 'office';
@@ -321,7 +323,8 @@ export class CodexProposer {
       const toolOutputTokens = v2 || office ? codexToolOutputTokens(job.surface, this.env) : null;
       const prompt = office ? officeMcpPrompt(job, brief, { codexHint: true }) : v2 ? codexMcpPromptV2(job, brief, { toolOutputTokens }) : codexMcpPrompt(job, requestContext);
       const instructionsFile = path.join(directory, 'editor-instructions.txt');
-      await fs.writeFile(instructionsFile, office ? officeSystemInstructions(brief) : v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS, 'utf8');
+      // 개인 지침(2026-12-02): Codex 가 스스로 싣는 $CODEX_HOME/AGENTS.md 를 본인 요청이면 따르게, 남의 요청이면 따르지 않게 알린다
+      await fs.writeFile(instructionsFile, (office ? officeSystemInstructions(brief) : v2 ? taskEditorInstructions(job.surface) : EDITOR_INSTRUCTIONS) + codexPersonalNote(personal === true), 'utf8');
       const launch = await this.resolveCommand(this.command, this.env);
       const selected = this.modelSelection === 'auto' && job.type === 'request' && requestContext
         ? await this.selectModel(requestContext, { directory, temp, launch, signal }) : { model: this.model, effort: this.effort };

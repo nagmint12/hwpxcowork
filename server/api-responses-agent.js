@@ -3,9 +3,10 @@ import { validateImage } from './image-integrity.js';
 import { imageInfo } from '../engine/picture.js';
 import { mcpOutput } from './api-mcp-tools.js';
 import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL } from './api-tool-loop.js';
+import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
 
 const MAX_BYTES = 10 * 1048576;
+const TOUCH_MS = 20000;
 const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 const replayItem = o => (o.type === 'image_generation_call' && o.id ? { type: o.type, id: o.id } : o);
 
@@ -22,6 +23,26 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
   const messages = structuredClone(body.input), saved = new Set(), uploaded = new Set(), inputFiles = new Map();
   const fetchImpl = ai._fetch || fetch;
   let fresh = [], partialText = '', repairing = false, last = [];
+  // [hwpx-cowork 2026-12-02] Claude 어댑터와 동일하게 스트리밍(_responsesRequest) + 64K + 400 폴백 + toolContext.touch() 선점 감시.
+  let legacy = typeof ai._responsesRequest !== 'function';
+  let maxTokens = body.max_output_tokens; let answered = false;
+  const once = (sig) => (legacy ? ai._jsonRequest : ai._responsesRequest).call(ai, `${ai.baseUrl}/responses`, {
+    ...body, max_output_tokens: maxTokens,
+    instructions: body.instructions + (tools.length && !fileOnly && !v2 ? toolRules(tools.map(t => t.name)) : ''), input: messages,
+    // 한 응답에 도구 여럿(문단·표·그림을 한 번에) — 반복문이 받은 차례대로 하나씩 실행하고 결과를 모두 돌려준다(api-tool-loop).
+    ...(tools.length && !repairing ? { tools, parallel_tool_calls: true, include: ['reasoning.encrypted_content'] } : {}),
+  }, { Authorization: `Bearer ${ai.key}` }, sig);
+  const guarded = async (outer) => {
+    if (typeof toolContext?.touch !== 'function') return once(outer);
+    const stop = new AbortController(); let stopped = null;
+    const timer = setInterval(() => {
+      Promise.resolve().then(() => toolContext.touch()).catch((e) => { if (!stopped && STOP_CODES.includes(e?.code)) { stopped = e; stop.abort(); } });
+    }, Number(toolContext.touchMs) > 0 ? Number(toolContext.touchMs) : TOUCH_MS);
+    timer.unref?.();
+    try { return await once(AbortSignal.any([outer, stop.signal])); }
+    catch (e) { if (stopped) throw stopped; throw e; }
+    finally { clearInterval(timer); }
+  };
   // 원본 이미지/PDF를 API 작업공간에 파일로 올린다. 모델은 인코딩 문자열을 다시 작성하지 않는다.
   const upload = async (bytes, name, signal) => {
     const digest = crypto.createHash('sha256').update(bytes).digest('hex');
@@ -50,13 +71,20 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
     async send(signal) {
       fresh = [];
       let res;
-      try { res = await ai._jsonRequest(`${ai.baseUrl}/responses`, {
-        ...body, instructions: body.instructions + (tools.length && !fileOnly && !v2 ? toolRules(tools.map(t => t.name)) : ''), input: messages,
-        // 한 응답에 도구 여럿(문단·표·그림을 한 번에) — 반복문이 받은 차례대로 하나씩 실행하고 결과를 모두 돌려준다(api-tool-loop).
-        // 예전에는 false(응답마다 도구 하나)라 3쪽 절 쓰기가 24번 오갔다(2026-11-04 C2) — Claude·Gemini 연결은 처음부터 여럿
-        ...(tools.length && !repairing ? { tools, parallel_tool_calls: true, include: ['reasoning.encrypted_content'] } : {}),
-      }, { Authorization: `Bearer ${ai.key}` }, signal); }
-      catch (e) { if (tools.length && !repairing && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격과 작업공간 지원을 확인하세요.'); throw e; }
+      for (;;) {
+        try { res = await guarded(signal); break; } catch (e) {
+          if (signal?.aborted) throw new Error(signal.reason?.name === 'TimeoutError' ? 'AI 응답 시간이 초과되었습니다' : 'AI 요청이 취소되었습니다');
+          if (STOP_CODES.includes(e?.code)) throw e;
+          const rejected = /HTTP 400/.test(e.message);
+          if (rejected && !answered && typeof ai._jsonRequest === 'function' && (!legacy || Number(maxTokens) > LEGACY_MAX_TOKENS)) {
+            legacy = true; maxTokens = Math.min(Number(maxTokens) || LEGACY_MAX_TOKENS, LEGACY_MAX_TOKENS);
+            continue;
+          }
+          if (tools.length && !repairing && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격과 작업공간 지원을 확인하세요.');
+          throw e;
+        }
+      }
+      answered = true;
       try {
       const output = res.output || [];
       const continuation = res.status === 'incomplete' && res.incomplete_details?.reason === 'max_output_tokens';

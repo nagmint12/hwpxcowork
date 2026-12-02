@@ -114,7 +114,7 @@ def main():
                 auth.add_init_script('localStorage.setItem("hwpx.token", ' + json.dumps(token) + ')')
                 pg = auth.new_page(); pg.on('pageerror', lambda e: errors.append(str(e)))
                 pg.goto(remote)
-                pg.wait_for_selector('[data-testid="help-list"]')
+                pg.wait_for_selector('.listpage')   # 2026-12-02 사용 설명서 단추는 앱 아이콘 메뉴 안(숨김)이라 문서함 화면으로 기다린다
                 pg.get_by_test_id('lib-ai-settings').click()
                 pg.click('.list-connections > summary')
                 ok(remote + '/mcp' in pg.locator('.list-connections').inner_text(), '원격 목록에서 중앙 localhost 대신 실제 접속 주소 사용')

@@ -87,7 +87,14 @@ def main():
                 ok(page.get_by_label('접속 토큰').input_value() == '아직 입력 중인 값', '설명서를 닫아도 로그인 입력 보존')
                 page.get_by_label('접속 토큰').fill(token)
                 page.get_by_role('button', name='들어가기', exact=True).click()
-                page.locator('[data-testid="help-list"]').wait_for()
+                page.locator('.listpage').wait_for()
+                # 2026-12-02 사용 설명서는 왼쪽 위 앱 아이콘 메뉴로 옮겼다 — 같은 앱 안 창으로 열고, 닫으면 메뉴 단추로 초점이 돌아온다
+                page.get_by_test_id('office-app-menu').click()
+                page.get_by_test_id('help-list').click()
+                modal.wait_for(state='visible'); inner.locator('#start').wait_for()
+                ok(len(ctx.pages) == 1 and page.get_by_test_id('office-product-menu').is_hidden(), '앱 아이콘 메뉴의 사용 설명서는 새 탭 없이 앱 안 창으로 열고 메뉴는 닫힘')
+                inner.locator('body').press('Escape'); modal.wait_for(state='hidden')
+                ok(page.get_by_test_id('office-app-menu').evaluate('(e)=>e===document.activeElement'), '설명서를 닫으면 앱 아이콘 메뉴 단추로 초점 복귀')
                 page.goto(base+'/#/doc/'+doc['id'])
                 page.wait_for_function('window.__doc?.editor?.ready', timeout=120000)
                 page.evaluate('''() => {

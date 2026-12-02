@@ -77,8 +77,31 @@ export function tutorialConfig(cfg) {
     // 튜토리얼 연습 문서의 AI 요청은 미리 준비한 예시 답변으로만 처리한다(2026-11-12 사용자 지시 — 모든 튜토리얼, AI 호출 없음).
     // false 면 예전처럼 결과보고서 등 연습 문서도 관리자 AI(provider·shareAgent·공유 키)로 보낸다. 튜토리얼 6·AI로 보고서 만들기(tutorialOwnAi)는 늘 예시 답변
     examples: t.examples !== false,
+    // 기본 구성 고르기(2026-12-02): 'app' = 개인용 앱(Windows 앱·설치 도우미 — server/config.js installedTutorialConfig)의 간소 구성, 그 밖에는 전체 기본 구성
+    preset: t.preset === 'app' ? 'app' : null,
     shareChatGPT: pick ? new Set(pick.kind === 'chatgpt' ? shareFrom : []) : new Set(list(t.shareChatGPT)),
   };
+}
+
+/**
+ * [hwpx-cowork] 개인용 앱의 기본 튜토리얼 구성(2026-12-02 — 사용자 지시 '윈도우앱의 시작 튜토리얼 설정은 지금 관리자의 설정과 동일하게 간소화하여 1,2,3,4만'):
+ * 운영 관리자가 저장한 구성과 같은 차례·사용 여부 — 1 결과보고서 · 2 AI로 보고서 만들기 · 3 AI 연결 · 4 관리자 참고만 켜고,
+ * AI 작업 맡기기·한글과 복사·붙여넣기·AI 활용 심화는 꺼 둔다(관리자가 [튜토리얼 구성]에서 다시 켤 수 있다). 운영 구성처럼
+ * 'AI로 보고서 만들기'의 문서 교정 모듈은 가상 커서·타이핑 연출을 끈다(motion:false). 모듈·원본은 기본 구성(web/tutorial-definition.js)의 것을 그대로 쓴다.
+ * 저장한 구성(데이터 폴더의 tutorial-definition.json)이 있으면 그것이 이긴다.
+ */
+export const APP_TUTORIAL_COURSES = Object.freeze([['report', true], ['ai-work', true], ['ai-connect', true], ['ai-requests', false], ['clipboard', false], ['ai-advanced', false], ['admin', true]]);
+export function appTutorialDefinition() {
+  const base = defaultTutorialDefinition();
+  const courses = [];
+  for (const [id, enabled] of APP_TUTORIAL_COURSES) {
+    const course = base.courses.find((c) => c.id === id);
+    if (!course) continue;
+    course.enabled = enabled;
+    if (id === 'ai-work') course.modules = course.modules.map((m) => (m.moduleId === 'document-proofread' ? { ...m, motion: false } : m));
+    courses.push(course);
+  }
+  return { ...base, entryCourseId: 'report', courses };
 }
 
 export function createTutorial({ service, config }) {
@@ -93,7 +116,7 @@ export function createTutorial({ service, config }) {
     dataDir: config.dataDir || path.join(root, 'data'),
     error: (code, message, status) => new ServiceError(code, message, status),
     defaults: () => {
-      const definition = defaultTutorialDefinition();
+      const definition = conf().preset === 'app' ? appTutorialDefinition() : defaultTutorialDefinition();
       definition.courses.find(course => course.id === 'report').title = conf().title;
       return definition;
     },

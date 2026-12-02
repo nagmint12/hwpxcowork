@@ -9,5 +9,11 @@ export function desktopCliPackages() {
   return {
     codex: '@openai/codex@0.169.0',
     'claude-code': '@anthropic-ai/claude-code@2.1.323',
+    'gemini-cli': '@google/gemini-cli@0.66.0',
   };
 }
+/** [hwpx-cowork 2026-12-02] Antigravity CLI(`agy`) 공식 설치 스크립트 주소(npm 패키지 대신 공식 바이너리 설치기 사용) */
+export const ANTIGRAVITY_INSTALLERS = Object.freeze({
+  win32: 'https://antigravity.google/cli/install.ps1',
+  posix: 'https://antigravity.google/cli/install.sh',
+});

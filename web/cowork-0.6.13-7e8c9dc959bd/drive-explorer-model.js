@@ -1,5 +1,7 @@
 // allowHwp: 서버가 .hwp 를 올릴 때 HWPX 로 바꾸는 판(features.hwpImport, 2026-11-26)
-export const canImportDriveFile=(f,allowHwp=false)=>f?.type==='file'&&(allowHwp?/\.hwpx?$/i:/\.hwpx$/i).test(f.name||'');
+// officeExts: 서버가 office 문서로 받는 확장자(['.docx', …] — /api/office/config, 꺼졌으면 빈 목록). 그 파일도 문서함으로 가져온다(2026-12-02)
+export const officeExtOf=name=>(/\.[^.]+$/.exec(String(name||'').toLowerCase())||[''])[0];
+export const canImportDriveFile=(f,allowHwp=false,officeExts=[])=>f?.type==='file'&&((allowHwp?/\.hwpx?$/i:/\.hwpx$/i).test(f.name||'')||officeExts.includes(officeExtOf(f.name)));
 export function driveRows(items,query='',descending=false){
   const q=String(query).trim().toLocaleLowerCase('ko-KR');
   return (items||[]).filter(f=>!q||f.name.toLocaleLowerCase('ko-KR').includes(q)).slice().sort((a,b)=>a.type===b.type?(descending?-1:1)*a.name.localeCompare(b.name,'ko-KR'):a.type==='folder'?-1:1);

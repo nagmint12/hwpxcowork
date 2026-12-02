@@ -1,4 +1,6 @@
 const allowed = new Set(['local-fonts', 'clipboard-read', 'clipboard-sanitized-write']);
+const STUDIO_IFRAME_PATHS = new Set(['/studio/', '/studio/index.html', '/studio/cowork-embed.html']);
+const GENOFFICE_IFRAME_RE = /^\/genoffice\/(?:docs|slides|pdf|sheets|markdown|html)\/(?:index\.html)?$/;
 export function desktopPermission(owned, contents, permission, origin, details = {}, port, portless = false) {
   if (!owned || contents !== owned || !allowed.has(permission) || (!portless && (!Number.isInteger(port) || port <= 0))) return false;
   const local = value => {
@@ -11,6 +13,6 @@ export function desktopPermission(owned, contents, permission, origin, details =
   const requesting = details.requestingUrl ? local(details.requestingUrl) : details.isMainFrame === false ? null : top;
   if (!requesting || requesting.origin !== top.origin) return false;
   return details.isMainFrame === false
-    ? ['/studio/', '/studio/index.html', '/studio/cowork-embed.html'].includes(requesting.pathname)
+    ? (STUDIO_IFRAME_PATHS.has(requesting.pathname) || GENOFFICE_IFRAME_RE.test(requesting.pathname))
     : ['/', '/index.html'].includes(requesting.pathname);
 }

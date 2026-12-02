@@ -4,7 +4,9 @@ import {ICON} from './icons.js';
 import {driveImportTargets,defaultDriveImportTarget,driveDocumentChoices} from './drive-library.js';
 import {canImportDriveFile as canImportFile,driveRows,driveTree,folderKey,importSpaceTargets} from './drive-explorer-model.js';
 import {SideSplitter,useSideWidth} from './side-splitter.js';
-const canImportDriveFile=f=>canImportFile(f,!!state.config?.features?.hwpImport);
+import {officeNow,uploadKindsText} from './genoffice-lib.js';
+// office 문서(DOCX·PPTX·XLSX·PDF·MD·HTML)도 서버가 받으면 문서함으로 가져온다(2026-12-02 — 그 전에는 HWPX 만)
+const canImportDriveFile=f=>canImportFile(f,!!state.config?.features?.hwpImport,officeNow.enabled?officeNow.exts:[]);
 import {PAGES_HOST,PAGES_NO_SECRET} from './pages-host.js';
 
 // 2026-11-17 두레이 서비스 API 방식: 사용자가 두레이에서 직접 만든 개인 API 인증 토큰을 한 번 등록하면 서버가 내 개인 드라이브를 다룬다(확장프로그램 없음).
@@ -48,7 +50,7 @@ export const DriveTab={
           <div class="dx-toolbar">
             <button class="primary" @click="pickUpload" :disabled="busy||!ready||!writable"><span class="dx-ic" v-html="icons.upload"></span>업로드</button>
             <button @click="downloadSelected" :disabled="busy||!ready||!selectedFiles.length"><span class="dx-ic" v-html="icons.download"></span>다운로드</button>
-            <button @click="openImport()" :disabled="busy||!ready||!importable" :title="selectedFiles.length&&!importable?'HWPX 문서만 문서함으로 가져올 수 있습니다':'선택한 HWPX를 개인·공용 문서함으로 가져오기'"><span class="dx-ic" v-html="icons.import"></span>문서함으로 가져오기</button>
+            <button @click="openImport()" :disabled="busy||!ready||!importable" :title="selectedFiles.length&&!importable?importKinds+' 문서만 문서함으로 가져올 수 있습니다':'선택한 문서를 개인·공용 문서함으로 가져오기'"><span class="dx-ic" v-html="icons.import"></span>문서함으로 가져오기</button>
             <details class="dx-more" ref="more"><summary aria-label="추가 작업" :aria-disabled="busy">···</summary><div class="dx-menu"><button @click="openModal('library')" :disabled="busy||!ready||!writable">문서함 문서 올리기</button><button @click="pickReplacement" :disabled="busy||!ready||!personalWritable||selectedFiles.length!==1" :title="personalWritable?'':'내 드라이브에서만 됩니다'">선택 파일 교체…</button><button data-testid="drive-rename" @click="renameSelected" :disabled="busy||!ready||!personalWritable||selectedFiles.length!==1" :title="personalWritable?'':'내 드라이브에서만 됩니다'">이름 바꾸기…</button><button data-testid="drive-delete" class="dx-danger" @click="deleteSelected" :disabled="busy||!ready||!personalWritable||!selectedFiles.length" :title="personalWritable?'':'내 드라이브에서만 됩니다'">삭제(휴지통으로)</button><button @click="openDooray(status.account?.site,'/drive/')" :disabled="!status.account">두레이에서 열기</button></div></details>
             <span class="spacer"></span><button class="dx-icon" @click="loadFolder" :disabled="busy||!status.connected" aria-label="폴더 새로고침" title="새로고침"><span v-html="icons.refresh"></span></button>
             <input ref="uploadInput" class="dx-hidden" type="file" multiple aria-label="업로드할 파일" @change="uploadInputChanged"><input ref="replaceInput" class="dx-hidden" type="file" aria-label="교체할 파일" @change="replacementChanged">
@@ -76,7 +78,7 @@ export const DriveTab={
       <div class="dx-dialog-body">
         <div class="dx-message dx-error" v-if="error" role="alert">{{error}}</div>
         <template v-if="modal==='import'">
-          <p class="dx-dialog-lead">{{openAfterImport?'문서를 문서함으로 가져온 뒤 편집기로 엽니다. 저장할 위치를 선택하세요.':'선택한 HWPX '+selectedFiles.length+'개를 편집할 수 있는 문서로 가져옵니다.'}}</p>
+          <p class="dx-dialog-lead">{{openAfterImport?'문서를 문서함으로 가져온 뒤 편집기로 엽니다. 저장할 위치를 선택하세요.':'선택한 문서 '+selectedFiles.length+'개를 편집할 수 있는 문서로 가져옵니다.'}}</p>
           <div class="dx-space-choice"><label v-for="space in ['private','public']"><input type="radio" v-model="importSpace" :value="space" :disabled="busy||!targetsFor(space).length">{{space==='private'?'내 개인 문서함':'공용 문서함'}}</label></div>
           <label class="dx-field">저장할 폴더<select v-model="importKey" :disabled="busy||!spaceTargets.length" aria-label="가져올 문서함 폴더"><option v-for="t in spaceTargets" :key="t.key" :value="t.key">{{t.label}}</option></select></label>
           <p class="dx-hint">{{importSpace==='public'?'공용 문서함의 폴더 권한에 따라 공유됩니다.':'선택한 개인 문서함 폴더의 공유 권한을 따릅니다.'}} 원본 파일은 드라이브에 유지됩니다.</p><p v-if="!spaceTargets.length" class="dx-hint">이 문서함에 작성할 수 있는 폴더가 없습니다.</p>
@@ -139,6 +141,8 @@ export const DriveTab={
     const ready=computed(()=>status.value.connected&&listed.value),rows=computed(()=>driveRows(items.value,query.value,descending.value));
     const visibleFiles=computed(()=>rows.value.filter(f=>f.type==='file')),selectedFiles=computed(()=>items.value.filter(f=>f.type==='file'&&selected.value.includes(f.id)));
     const importable=computed(()=>selectedFiles.value.length>0&&selectedFiles.value.every(canImportDriveFile));
+    // 가져올 수 있는 종류 글(HWPX·DOCX·… — office 가 꺼진 서버면 HWPX(·HWP)만, 2026-12-02)
+    const importKinds=computed(()=>uploadKindsText(!!state.config?.features?.hwpImport));
     const allSelected=computed(()=>visibleFiles.value.length>0&&visibleFiles.value.every(f=>selected.value.includes(f.id))),someSelected=computed(()=>!allSelected.value&&visibleFiles.value.some(f=>selected.value.includes(f.id)));
     const tree=computed(()=>driveTree(cache.value,PROVIDER,driveKey.value,currentDrive.value.name));
     const importTargets=computed(()=>driveImportTargets(props.library||libraryState.value,state.me)),libraryDocs=computed(()=>driveDocumentChoices(props.library||libraryState.value,state.me));
@@ -174,11 +178,11 @@ export const DriveTab={
     function openFile(f){
       if(busy.value||!ready.value||modal.value)return;
       if(f.type==='folder')return goPath([...crumbs.value,{id:f.id,name:f.name}]);
-      if(!canImportDriveFile(f)){toast('편집기로 열 수 있는 형식은 HWPX입니다. 이 파일은 다운로드해서 열어 주세요.');return;}
+      if(!canImportDriveFile(f)){toast('편집기로 열 수 있는 형식은 '+importKinds.value+'입니다. 이 파일은 다운로드해서 열어 주세요.');return;}
       selected.value=[f.id];openImport(true);
     }
     const importSelected=()=>action(async()=>{
-      if(!importable.value||!importTarget.value)throw Error('HWPX 문서와 저장할 폴더를 선택하세요.');
+      if(!importable.value||!importTarget.value)throw Error(importKinds.value+' 문서와 저장할 폴더를 선택하세요.');
       const where=importTarget.value,files=[...selectedFiles.value],shouldOpen=openAfterImport.value;
       imported.value=[];importedWhere.value=where.label;
       for(let i=0;i<files.length;i++){
@@ -221,6 +225,6 @@ export const DriveTab={
     watch(expanded,async v=>{if(v){expandFocus=document.activeElement;bodyOverflow=document.body.style.overflow;document.body.style.overflow='hidden';await nextTick();root.value?.querySelector('[aria-label="크게 보기 닫기"]')?.focus();}else{document.body.style.overflow=bodyOverflow;await nextTick();if(expandFocus?.isConnected)expandFocus.focus();}});
     onMounted(async()=>{await action(async()=>{await Promise.all([refresh(),refreshLibrary()]);if(status.value.connected)await readFolder();});});
     onBeforeUnmount(()=>{disposed=true;if(expanded.value)document.body.style.overflow=bodyOverflow;});
-    return {sideW,saveSideW,SIDE_W,DRIVE_POLICY,writable,personalWritable,drives,driveKey,currentDrive,projectsSupported,projectChoices,projectPicked,switchDrive,saveProjects,deleteSelected,renameSelected,d,icons,root,dialog,more,uploadInput,replaceInput,status,crumbs,folderId,ready,rows,selected,selectedFiles,visibleFiles,allSelected,someSelected,importable,query,descending,busy,error,progress,expanded,modal,modalTitle,dragging,page,nextPage,tree,imported,importedWhere,importSpace,importKey,spaceTargets,importTarget,targetsFor,libraryDocs,libraryDocId,openAfterImport,siteInput,tokenInput,replacing,fmt,fmtSize,canImportDriveFile,fileType,doorayHome,loadFolder,goPath,next,previousPage,rowClick,toggleFile,selectAll,downloadSelected,openModal,closeModal,openImport,openFile,importSelected,pickUpload,pickReplacement,uploadInputChanged,replacementChanged,dragEnter,dragOver,dragLeave,dropFiles,uploadLibrary,uploadStored,removeStored,openDooray,pasteToken,connectDooray,checkConnection,startReplace,disconnect,panelKey};
+    return {sideW,saveSideW,SIDE_W,DRIVE_POLICY,writable,personalWritable,drives,driveKey,currentDrive,projectsSupported,projectChoices,projectPicked,switchDrive,saveProjects,deleteSelected,renameSelected,d,icons,root,dialog,more,uploadInput,replaceInput,status,crumbs,folderId,ready,rows,selected,selectedFiles,visibleFiles,allSelected,someSelected,importable,importKinds,query,descending,busy,error,progress,expanded,modal,modalTitle,dragging,page,nextPage,tree,imported,importedWhere,importSpace,importKey,spaceTargets,importTarget,targetsFor,libraryDocs,libraryDocId,openAfterImport,siteInput,tokenInput,replacing,fmt,fmtSize,canImportDriveFile,fileType,doorayHome,loadFolder,goPath,next,previousPage,rowClick,toggleFile,selectAll,downloadSelected,openModal,closeModal,openImport,openFile,importSelected,pickUpload,pickReplacement,uploadInputChanged,replacementChanged,dragEnter,dragOver,dragLeave,dropFiles,uploadLibrary,uploadStored,removeStored,openDooray,pasteToken,connectDooray,checkConnection,startReplace,disconnect,panelKey};
   },
 };

@@ -377,7 +377,7 @@ const INTERCEPT = {
     'slides:export-pdf': async (op) => { await printViaBrowser(slidesPrintHtml(op?.pages, op?.widthPx, op?.heightPx, op?.fontCss)); return printOk(); },
     'slides:print': async (op) => { await printViaBrowser(slidesPrintHtml(op?.pngsBase64, op?.widthPx, op?.heightPx)); return { ok: true }; },
     'slides:save-picture': (op) => ({ ok: true, path: saveBlob(b64Blob(op?.pngBase64, 'image/png'), `${cleanName(op?.defaultName, 'picture')}.png`) }),
-    'slides:pick-export-dir': () => { notYet('그림으로 내보내기')(); return null; },
+    'slides:native-clipboard': (op) => { try { document.execCommand(op); } catch { /* 브라우저 클립보드 폴백 */ } return null; },
     'slides:pick-export-video-path': () => { notYet('동영상으로 내보내기')(); return null; },
   },
   sheets: {

@@ -23,6 +23,7 @@ if(args[0]==='login') { const ready=mode!=='logout' && (auth==='-' || fs.readFil
 const promptChunks=[];for await(const chunk of process.stdin) promptChunks.push(chunk);const prompt=Buffer.concat(promptChunks).toString('utf8');
 const config=Object.fromEntries(args.filter((s,i)=>args[i-1]==='-c').map(s=>[s.slice(0,s.indexOf('=')),s.slice(s.indexOf('=')+1)]));
 const state={pid:process.pid,args,prompt,cwd:process.cwd(),env:process.env,config};
+if(config.model_instructions_file) { try { state.instructions=fs.readFileSync(JSON.parse(config.model_instructions_file),'utf8'); } catch {} }
 if(args.includes('--output-schema')) {
  state.schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
  state.instructions=fs.readFileSync(JSON.parse(config.model_instructions_file),'utf8');
@@ -35,7 +36,7 @@ if(args.includes('--output-schema')) {
 if(mode==='v3') {
  state.requestContext=JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]);
  state.documentContext=prompt.split('<document_context>')[1].split('</document_context>')[0];
-} else if(prompt.includes('<request_brief>')) { state.requestContext=JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]); state.documentContext=prompt.split('<document_context>')[1]?.split('</document_context>')[0]; // v3·v4 두 부분(요청 내용 JSON + 본문 글) — 본문 글은 JSON 이 아니다
+} else if(prompt.includes('<request_brief>')) { state.requestContext=JSON.parse(prompt.split('<request_brief>')[1].split('</request_brief>')[0]); state.documentContext=prompt.split('<document_context>')[1]?.split('</document_context>')[0]; // v3 두 부분(요청 내용 JSON + 본문 글) — 본문 글은 JSON 이 아니다
 } else if(prompt.includes('<document_context>')) state.requestContext=JSON.parse(prompt.split('<document_context>')[1].split('</document_context>')[0]);
 const failure=e=>{state.error=e?.stack || String(e);fs.writeFileSync(receipt,JSON.stringify(state));process.exit(2);};
 process.on('uncaughtException',failure);process.on('unhandledRejection',failure);

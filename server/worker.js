@@ -1,11 +1,14 @@
 // 개인 PC의 ChatGPT 로그인 또는 API 키로 내 검토 요청을 처리한다. 결과는 제안·의견으로 저장한다.
 import crypto from 'node:crypto';
+import { isOwnRequest } from './personal-instructions.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { apiBaseFrom, createSseParser, eventsUrlFrom } from './bridge.js';
 import { isTaskSurface } from './tool-profiles.js';
 import { requestedFormat, requestedRuns } from './format-schema.js';
 import { createApiToolContext } from './api-mcp-tools.js';
+import { officeMcpUrl } from './codex-mcp.js';
+import { officeSystemInstructions } from './office-agent-prompt.js';
 import { validateImage } from './image-integrity.js';
 import { withAiDebug, debugRecord, debugError } from './ai-debug.js';
 import { runEditWorkflow } from './edit-workflow-runner.js';
@@ -91,7 +94,7 @@ class ApiWorker {
   /** 요청 설정이 우선한다. 통신 오류가 나도 직전 요청의 임시 설정을 다음 요청에 재사용하지 않는다. */
   async applyRunSettings(signal, requested = null) {
     const invalid = () => Object.assign(new Error('지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다'), { code: 'BAD_REQUEST_RUN' });
-    if (requested && (requested.kind !== this.requestRunKind || (this.runKind === 'api' && this.ai.provider === 'gemini' && requested.effort))) throw invalid();
+    if (requested && requested.kind !== this.requestRunKind) throw invalid();
     if (!this.requestRunKind) return;
     try {
       const res = await this.fetch(`${apiBaseFrom(this.url)}/api/me/ai-run`, { headers: { Authorization: `Bearer ${this.token}` }, signal, redirect: 'error' });
@@ -120,6 +123,7 @@ class ApiWorker {
     this.modelsBusy = true;
     try {
       const models = await this.ai.listModels({ signal: this.shutdown.signal });
+      if (!Array.isArray(models) || !models.length) return null;
       const res = await this.fetch(`${apiBaseFrom(this.url)}/api/me/ai-run/catalog`, { method: 'PUT', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: this.runKind, models }), redirect: 'error', signal: this.shutdown.signal });
       if (res.ok) {
         const ids = models.map((m) => m.id);
@@ -138,10 +142,29 @@ class ApiWorker {
   }
 
   say(line) { try { this.log(line); } catch { /* 로그 실패는 작업과 무관 */ } }
-  /** 로그·실패 문구에 쓸 처리자 이름(Codex·Claude Code 실행기가 같은 MCP 경로를 쓴다 — 2026-11-13) */
-  who() { const a = String(this.agent || ''); return /claude/i.test(a) ? 'Claude Code' : /codex/i.test(a) ? 'Codex' : (a || 'AI'); }
+  /** 로그·실패 문구에 쓸 처리자 이름(Codex·Claude Code·Gemini CLI·Antigravity·API 실행기가 같은 MCP 경로를 쓴다) */
+  who() {
+    const a = String(this.agent || '');
+    return /claude/i.test(a) ? 'Claude Code' : /codex/i.test(a) ? 'Codex' : /antigravity|\bagy\b/i.test(a) ? 'Antigravity' : /gemini/i.test(a) ? 'Gemini CLI' : (a || 'AI');
+  }
   // 실행기 자신의 MCP 연결(대기열 맡기·선점 갱신·완료 — claim_next_request·get_request·start_request·complete_request)은 예전 연결 도구를 쓴다.
   // 서버 기본 연결이 새 연결(v2)로 바뀐 뒤에도(2026-11-17) 그 도구가 있게 X-Hwpx-Mcp: 1 로 예전 연결을 밝힌다(모델이 쓰는 연결은 따로 — 브리지·API 도구).
+  /**
+   * 이 실행기 토큰의 사용자 이름(GET /api/me — 한 번 읽고 기억). 개인 지침은 이 사람이 맡긴 요청에만 쓴다(server/personal-instructions.js, 2026-12-02).
+   * 읽지 못하면 null — 그러면 어느 요청도 본인 요청으로 보지 않는다
+   */
+  async ownerName(signal) {
+    if (this._ownerName !== undefined) return this._ownerName;
+    try {
+      const res = await this.fetch(`${apiBaseFrom(this.url)}/api/me`, { headers: { Authorization: `Bearer ${this.token}` }, signal, redirect: 'error' });
+      const name = res.ok ? (await res.json())?.name : null;
+      this._ownerName = typeof name === 'string' && name ? name : null;
+    } catch { if (signal?.aborted) return null; this._ownerName = null; }
+    if (this._ownerName === null) setTimeout(() => { if (this._ownerName === null) this._ownerName = undefined; }, 60000).unref?.();   // 잠깐의 실패는 1분 뒤 다시 묻는다
+    return this._ownerName;
+  }
+  async isPersonal(requester, signal) { return isOwnRequest(requester, await this.ownerName(signal)); }
+
   headers() { return { Authorization: `Bearer ${this.token}`, 'X-Hwpx-Agent-Session': this.session, 'X-Hwpx-Mcp': '1' }; }
   stats() { return { ...this.statsValue, active: this.active ? { docId: this.active.request.docId, rid: this.active.request.rid } : null }; }
 
@@ -244,8 +267,12 @@ class ApiWorker {
   //    맡기·상태·맡은 시간 늘리기·사용량·실패는 REST(/api/office-agent/…, 이 실행기 세션 머리글), 모델은 office 작업 꼴(job.type 'office', job.kind)로 띄워
   //    그 종류의 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js, HWPX v3 와 같은 네 도구)에 같은 세션으로 붙인다(server/codex-mcp.js)
 
-  /** office 요청도 맡는가 — v3 MCP 로 모델을 띄우는 CLI 실행기(Codex·Claude Code)만. 튜토리얼 전용 실행기는 맡지 않는다 */
-  get officeCapable() { return typeof this.ai.runMcp === 'function' && this.ai.mcpSurface === 'v3' && ['codex', 'claude-code'].includes(this.runKind) && !this.tutorialOnly; }
+  /** [hwpx-cowork 2026-12-02] office 요청도 맡는가 — v3 MCP 로 모델을 띄우는 모든 CLI 실행기(Codex·Claude Code·Gemini CLI·Antigravity)와 v3 API 실행기(OpenAI·Claude·Gemini). 튜토리얼 전용 실행기는 맡지 않는다 */
+  get officeCapable() {
+    if (this.tutorialOnly) return false;
+    if (typeof this.ai.runMcp === 'function' && this.ai.mcpSurface === 'v3' && ['codex', 'claude-code', 'gemini-cli', 'antigravity'].includes(this.runKind)) return true;
+    return this.apiV2 && this.ai.mcpSurface === 'v3';
+  }
 
   /** office 요청 하나를 맡아 처리했으면 true. 서버가 office 를 모르거나 꺼져 있으면(404) 10분 동안 묻지 않는다. 오류는 HWPX 처리를 막지 않는다 */
   async drainOffice() {
@@ -309,8 +336,15 @@ class ApiWorker {
     try {
       await this.applyRunSettings(signal, task.run_settings);
       this.say(`${this.who()}가 ${label} 문서 요청 #${task.rid}을 작업 도구(task·read·edit·finish — GenOffice op)로 처리합니다.`);
-      completed = await this.ai.runMcp({ type: 'office', kind: task.kind, docId: task.doc, requestId: task.rid, attempt, surface: 'v3' },
-        { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief });
+      if (typeof this.ai.runMcp === 'function') {
+        completed = await this.ai.runMcp({ type: 'office', kind: task.kind, docId: task.doc, requestId: task.rid, attempt, surface: 'v3' },
+          { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief, personal: await this.isPersonal(task.by, signal) });
+      } else {
+        const tools = await this.officeApiTools(task, attempt, state, signal);
+        try {
+          completed = await abortable(this.ai.runV2({ brief: task.brief, office: true, system: officeSystemInstructions(task.brief) }, { signal, toolContext: tools.context }), signal);
+        } finally { await tools.close(); }
+      }
       this.reportModelSelection(completed);
       this.reportUsage(completed?.usage, completed?.execution);
       const s = await state();
@@ -335,11 +369,11 @@ class ApiWorker {
       this.statsValue.failed++;
       if (e?.usage) this.reportUsage(e.usage, e.execution);
       const message = e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
-        : '개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code)·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.';
+        : '개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code·Gemini CLI·Antigravity)·API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.';
       await fail(message);
       await this.persistOfficeUsage(post, e);
       this.say(message);
-      if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED'].includes(e?.code)) {
+      if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED'].includes(e?.code)) {
         this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
         void this.stop();
       }
@@ -347,6 +381,30 @@ class ApiWorker {
       clearTimeout(timer);
       if (this.active === active) this.active = null;
     }
+  }
+
+  /** [hwpx-cowork 2026-12-02] API v3 실행기가 office(DOCX·PPTX·XLSX) 요청을 처리할 때 여는 MCP 도구 연결(/mcp/<kind>) */
+  async officeApiTools(task, attempt, state, signal) {
+    const live = (s) => AbortSignal.any([s || signal, this.shutdown.signal]);
+    const url = new URL(officeMcpUrl(this.url.href, task.kind)); url.searchParams.set('agent', this.agent);
+    const client = new Client({ name: this.clientName, version: '0.4.1' }, { capabilities: {} });
+    const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3', 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
+    await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: live(signal) });
+    try {
+      const context = await createApiToolContext({
+        surface: 'v3', docId: task.doc, requestId: task.rid, attempt,
+        listTools: async () => { const tools = []; let cursor; do { const page = await client.listTools(cursor ? { cursor } : undefined, { signal: live(signal) }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
+        callTool: (name, args, toolSignal) => client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal: live(toolSignal) }),
+        assertCurrent: async () => {
+          const s = await state();
+          if (Number(s.attempt) !== attempt) throw Object.assign(stopError(), { code: 'ATTEMPT_CHANGED' });
+          if (s.status !== 'working') throw Object.assign(stopError(), { code: 'REQUEST_CLOSED' });
+          if (!s.mine) throw Object.assign(stopError(), { code: 'CLAIMED' });
+        },
+        requestStatus: () => state(),
+      });
+      return { context, close: () => client.close().catch(() => {}) };
+    } catch (e) { await client.close().catch(() => {}); throw e; }
   }
 
   /** office 요청의 사용량·모델(HWPX 실행기의 persistNativeUsage 와 같은 뜻 — 모델이 끝낸 뒤 실행기가 덧붙인다). 실패해도 요청 처리에는 영향 없음 */
@@ -570,7 +628,7 @@ class ApiWorker {
           : `${this.who()}가 MCP로 요청 전문·전체 문서와 서식을 읽고 결과를 직접 등록합니다.`);
         const brief = v2 ? await this.brief(request, signal) : null;
         const completed = nativeResult = await this.ai.runMcp({ type: 'request', docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1, ...(v2 ? { surface: this.ai.mcpSurface } : {}) },
-          { url: this.url.href, token: this.token, session: this.session, signal, requestContext: current, ...(v2 ? { brief } : {}) });
+          { url: this.url.href, token: this.token, session: this.session, signal, requestContext: current, ...(v2 ? { brief } : {}), personal: await this.isPersonal(current.by, signal) });
         this.reportModelSelection(completed);
         this.reportUsage(completed?.usage, completed?.execution);
         const finished = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid }, signal);
@@ -658,7 +716,7 @@ class ApiWorker {
           ...(e.usage ? { usage: e.usage, execution: e.execution || 'tool-agent' } : {}), ...(e.model ? { model: e.model } : {}) }, signal); }
         catch { this.say('실패 상태를 전송하지 못했습니다. 저장된 결과는 유지되며 선점 만료 뒤 다시 확인합니다.'); }
         this.say(message);
-        if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'].includes(e?.code)) {
+        if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'].includes(e?.code)) {
           this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델·API 도구 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
           // process() 안에서 drainTask를 기다리면 자기 자신을 기다리므로 종료를 시작만 한다.
           void this.stop();

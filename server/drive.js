@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { ServiceError } from './service.js';
 import { createSecretBox } from './secret-box.js';
 import { DOORAY_CLOUDS, createDoorayClient, doorayEndpoint, normalizeDoorayToken } from './dooray-api.js';
+import { OFFICE_KINDS, officeKindOf } from '../integrations/genoffice/office-store.mjs';
 
 export const DRIVE_MAX_BYTES = 50 * 1024 * 1024;
 /** AI 드라이브 기능은 없다(예전 확장 방식의 AI 문맥·업로드 제안은 확장과 함께 걷어 냈다) */
@@ -27,6 +28,14 @@ const actions = new Set(['list', 'download', 'upload', 'delete', 'rename']);
 const PERSONAL = 'personal';
 const PROJECT_ACTIONS = new Set(['list', 'download', 'upload']);   // 프로젝트 드라이브: 목록·내려받기·새 파일 올리기만(교체·이름 바꾸기·삭제 없음)
 const MAX_PROJECTS = 30;
+// office 문서 id(integrations/genoffice/office-store.mjs — 'o' + 12 hex)와 드라이브에 올릴 때의 파일 종류(2026-12-02)
+const OFFICE_ID = /^o[0-9a-f]{12}$/;
+const OFFICE_MIME = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pdf: 'application/pdf', md: 'text/markdown', html: 'text/html',
+};
 
 export function fileName(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 240 || /[\\/\x00-\x1f]/.test(value) || ['.', '..'].includes(value.trim())) fail('DRIVE_NAME', '올바른 파일 이름을 지정하세요.');
@@ -289,14 +298,26 @@ export class DriveService {
     state.files.push(entry); this.save(user, state); return entry;
   }
   bytes(user, key) { const f = this.read(user).files.find((f) => f.id === key); if (!f) fail('DRIVE_LOCAL_FILE', '서버 파일이 없습니다.', 404); return { entry: f, bytes: fs.readFileSync(path.join(this.dir, this.owner(user), f.id)) }; }
+  /** office 연결(server/office.js)이 켜졌으면 그 서비스 — index.js 가 드라이브 뒤에 붙이므로 부를 때 읽는다 */
+  get office() { const o = this.service.office; return o?.enabled ? o : null; }
   async importDocument(user, key, location = null) {
     const file = this.bytes(user, key);
     // 외부 드라이브의 개인 전송 파일은 목적지를 생략해도 공용 문서함으로 노출하지 않는다.
     const target = location ?? { space: 'private', owner: user.name, folderId: null };
     if (!target || typeof target !== 'object' || Array.isArray(target) || (!target.space && !target.folderId)) fail('DRIVE_LIBRARY_TARGET', '저장할 문서함과 폴더를 선택하세요.');
+    // DOCX·PPTX·XLSX·PDF·MD·HTML 은 office 문서로(2026-12-02 — 그 전에는 HWPX 만 받아 '지원하지 않는 파일'로 끝났다).
+    // 문서함 [파일 올리기]와 같은 길(office.upload — 권한·PC 폴더 갈래 포함)
+    if (this.office && officeKindOf(file.entry.name)) return this.office.upload(user, { name: file.entry.name, bytes: file.bytes, target });
     return this.service.createDocument({ fileName: file.entry.name, bytes: file.bytes, user, location: target });
   }
   async prepareDocument(user, docId, attachmentId = null) {
+    // office 문서(o…)를 드라이브에 올리기 — 지금 작업 파일을 그 종류 확장자로(2026-12-02, 첨부는 HWPX 문서만)
+    if (!attachmentId && OFFICE_ID.test(String(docId)) && this.office) {
+      const doc = await this.office.get(user, docId);
+      const bytes = fs.readFileSync(await this.office.filePath(user, docId));
+      const ext = OFFICE_KINDS[doc.kind]?.ext || '';
+      return this.stage(user, bytes, `${doc.title || '공동 문서'}${ext}`, OFFICE_MIME[doc.kind] || 'application/octet-stream', { kind: 'library', docId, version: doc.version, location: { space: doc.space, owner: doc.spaceOwner || null, folderId: doc.folderId || null } });
+    }
     this.service.assertDocRead(docId, user);
     const meta = this.service._meta(docId); const location = this.service.library.locOf(meta);
     if (attachmentId) { const f = await this.service.getAttachment(docId, attachmentId); return this.stage(user, f.bytes, f.entry.name, f.entry.mime, { kind: 'library-attachment', docId, attachmentId, location }); }

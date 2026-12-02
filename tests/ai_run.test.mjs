@@ -28,7 +28,13 @@ test('저장·검사: 종류별 추론 강도, 모델 ID 글자, 비우면 기�
     assert.equal(v0.kinds.find((k) => k.id === 'claude-code').modelsFrom, 'builtin');
     const v1 = run.save(me, { kind: 'codex', model: 'gpt-6.1-sol', effort: 'ultra' });
     assert.deepEqual(v1.settings.codex, { model: 'gpt-6.1-sol', effort: 'ultra' });
-    assert.throws(() => run.save(me, { kind: 'gemini-cli', effort: 'high' }), /추론 강도를 정할 수 없습니다/);
+    // 2026-12-02: Gemini CLI·Antigravity 도 Claude Code 와 동일한 추론 강도(low·medium·high·xhigh·max)를 지원하고, 목록 밖 값은 거절한다
+    assert.deepEqual(run.save(me, { kind: 'gemini-cli', model: 'gemini-3.5-pro', effort: 'high' }).settings['gemini-cli'], { model: 'gemini-3.5-pro', effort: 'high' });
+    assert.deepEqual(run.save(me, { kind: 'antigravity', model: 'gemini-4-neon-xhigh', effort: 'xhigh' }).settings.antigravity, { model: 'gemini-4-neon-xhigh', effort: 'xhigh' });
+    assert.throws(() => run.save(me, { kind: 'gemini-cli', effort: 'ultra' }), /low·medium·high·xhigh·max/);
+    assert.throws(() => run.save(me, { kind: 'antigravity', effort: 'ultra' }), /low·medium·high·xhigh·max/);
+    run.save(me, { kind: 'gemini-cli', model: '', effort: '' });
+    run.save(me, { kind: 'antigravity', model: '', effort: '' });
     assert.throws(() => run.save(me, { kind: 'claude-code', effort: 'ultra' }), /low·medium·high·xhigh·max/);
     assert.throws(() => run.save(me, { kind: 'codex', model: 'a b&c' }), /영문·숫자/);
     assert.throws(() => run.save(me, { kind: 'nope' }), /연결 종류/);
@@ -177,7 +183,9 @@ test('서버: GET·PUT /api/me/ai-run, 실행기 목록 알림(catalog) — 사�
     assert.deepEqual((await A('/api/me/ai-run')).settings, {});
     const v = await A('/api/me/ai-run', { method: 'PUT', body: { kind: 'codex', model: 'gpt-6.1-sol', effort: 'xhigh' } });
     assert.deepEqual(v.settings.codex, { model: 'gpt-6.1-sol', effort: 'xhigh' });
-    assert.equal((await A.res('/api/me/ai-run', { method: 'PUT', body: { kind: 'gemini-cli', effort: 'high' } })).status, 400);
+    assert.equal((await A.res('/api/me/ai-run', { method: 'PUT', body: { kind: 'gemini-cli', effort: 'high' } })).status, 200);
+    assert.equal((await A.res('/api/me/ai-run', { method: 'PUT', body: { kind: 'gemini-cli', effort: 'ultra' } })).status, 400);
+    assert.equal((await A.res('/api/me/ai-run', { method: 'PUT', body: { kind: 'antigravity', effort: 'xhigh' } })).status, 200);
     assert.deepEqual(await A('/api/me/ai-run/catalog', { method: 'PUT', body: { kind: 'codex', models: [{ id: 'gpt-6.1-sol', efforts: ['low', 'high'] }] } }), { kind: 'codex', count: 1 });
     assert.equal((await A('/api/me/ai-run')).kinds.find((k) => k.id === 'codex').modelsFrom, 'reported');
     assert.deepEqual((await B('/api/me/ai-run')).settings, {}, '다른 사람 설정은 안 보임');

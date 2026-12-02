@@ -57,6 +57,8 @@ export function officeSummary(d) {
     id: d.id, title: d.title, fileName: `${d.title}.${d.kind}`, office: d.kind,
     createdBy: d.createdBy, createdAt: d.createdAt, updatedAt: d.updatedAt,
     space: d.space, spaceOwner: d.spaceOwner, folderId: d.folderId,
+    // PC 폴더 파일이면 local(상태·경로)도 — 문서함의 PC 표지·옮기기 제한·지우기 확인이 HWPX 처럼(2026-12-02)
+    ...(d.local ? { local: d.local } : {}),
     perms, ...(manage ? { access: d.access || { custom: false } } : {}),
     // 이름 바꾸기 단추(canRename = canEdit || canConfigure) — HWPX 처럼 수정 또는 관리 권한
     proposals: { pending, applied }, requests: open, version: d.version, canEdit: manage && perms.includes('edit'), canConfigure: manage && perms.includes('manage'),

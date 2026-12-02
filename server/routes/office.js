@@ -116,7 +116,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     service.folderDocCount = (fid) => { let n = 0; try { n = office.folderDocCount(fid); } catch { /* office 저장소 없음 */ } return hwpxCount(fid) + n; };
     service.__officeFolderCount = true;
   }
-  app.post('/api/office/:id/proposals/:pid/:action', auth, on, wrap(async (req, res) => nostore(res).json(await office.proposalAction(req.user, req.params.id, req.params.pid, req.params.action))));
+  app.post('/api/office/:id/proposals/:pid/:action', auth, on, wrap(async (req, res) => nostore(res).json(await office.proposalAction(req.user, req.params.id, req.params.pid, req.params.action, req.body))));
   // 대화 차례 표시(chat)는 대화 경로(send)만 붙인다 — 여기서 받은 chat 은 버린다.
   // attachments(첨부 aid)·options.runSettings(실행기·모델·추론 강도) — HWPX 요청 몸과 같은 이름(2026-12-01)
   app.post('/api/office/:id/requests', auth, on, wrap(async (req, res) => nostore(res).status(201).json(await office.createRequest(req.user, req.params.id, {
@@ -154,12 +154,18 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     const t = await office.claimNext(req.user, agent, { runKind: kind, session });
     if (!t) return nostore(res).json({ none: true });
     const brief = await officeBrief(office, { user: req.user, agent, kind: t.kind, doc: t.doc, rid: t.rid });
-    nostore(res).json({ doc: t.doc, kind: t.kind, rid: t.rid, attempt: t.attempt, expires: t.expires || null, run_settings: t.runSettings || null, brief });
+    nostore(res).json({ doc: t.doc, kind: t.kind, rid: t.rid, by: t.by ?? null, attempt: t.attempt, expires: t.expires || null, run_settings: t.runSettings || null, brief });
   }));
   app.get('/api/office-agent/:id/requests/:rid', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentState(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req) }))));
   app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), error: req.body?.error }))));
   // 맡은 시간 늘리기(실행기가 맡은 시간의 1/3 마다 — HWPX 실행기의 start_request 갱신과 같은 뜻) · 사용량·모델(HWPX complete_request 의 usage·model 과 같은 뜻)
   app.post('/api/office-agent/:id/requests/:rid/renew', auth, on, wrap(async (req, res) => nostore(res).json(await office.renew(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt ?? null }))));
+  // 실행기 결과 파일(브리지 upload_result_file — 2026-12-02, HWPX POST /api/docs/:id/requests/:rid/files 와 같은 뜻): 맡은 요청·시도·실행기 세션일 때만 이 문서 첨부로
+  app.post('/api/office/:id/requests/:rid/files', auth, on, rawAttach, wrap(async (req, res) => {
+    const name = safeDecode(req.headers['x-file-name'] || 'file', 'file');
+    const attempt = req.query.attempt != null && /^\d+$/.test(String(req.query.attempt)) ? Number(req.query.attempt) : null;
+    nostore(res).status(201).json(await office.agentUpload(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, name, bytes: bodyBytes(req) }, { session: runnerSession(req), attempt }));
+  }));
   app.post('/api/office-agent/:id/requests/:rid/usage', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentUsage(req.user, { doc: req.params.id, rid: req.params.rid, usage: req.body?.usage || null, model: req.body?.model || null, execution: req.body?.execution || null }))));
 
   // ── 종류마다 따로인 MCP 서버(2026-12-01 사용자 결정 — HWPX /mcp 와 섞지 않음, HWPX v3 와 같은 네 도구 task·read·edit·finish, op 는 GenOffice 그대로).

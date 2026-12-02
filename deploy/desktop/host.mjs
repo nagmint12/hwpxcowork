@@ -20,9 +20,13 @@ export function desktopEnvironment(env, userdata, node, mode = 'personal', other
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(HWPX_|ANTHROPIC_|OPENAI_|GEMINI_API_KEY|GOOGLE_API_KEY|BAZE_API_KEY|ELECTRON_|NODE_OPTIONS|NODE_PATH|NPM_CONFIG_)/i.test(key)));
   const oldPath = Object.entries(clean).find(([key]) => key.toLowerCase() === 'path')?.[1] || '';
   for (const key of Object.keys(clean)) if (key.toLowerCase() === 'path') delete clean[key];
-  clean.PATH = [path.dirname(node), toolsDir(userdata), ...otherUserdata.map(toolsDir), path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', oldPath].join(path.delimiter);
+  const agyDirs = [path.join(os.homedir(), '.gemini', 'bin'), ...(clean.LOCALAPPDATA ? [path.join(clean.LOCALAPPDATA, 'agy', 'bin')] : [])];
+  clean.PATH = [path.dirname(node), toolsDir(userdata), ...otherUserdata.map(toolsDir), ...agyDirs, path.join(os.homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', oldPath].join(path.delimiter);
   // 공동 작업용(shared)·AI 실행기만(runner)은 PC 폴더 연결을 켜지 않는다
-  return { ...clean, HWPX_COWORK_USERDATA: userdata, HWPX_COWORK_CONFIG: path.join(userdata, 'config.json'), HWPX_COWORK_AI: 'off', ...(mode === 'personal' ? { HWPX_COWORK_LOCAL: '1' } : {}), HWPX_COWORK_DESKTOP_MANAGED: '1' };
+  // AI 진단 기록(server/ai-debug.js)은 설정 폴더 아래에 둔다(2026-12-02). 이 값이 없으면 작업 폴더(= 설치 폴더 안
+  // resources\payload\app)의 logs/ai-debug 에 쌓여, 브리지의 실행별 폴더가 겹치며 260자를 넘는 경로가 생기고
+  // 이전 판 제거 프로그램(긴 경로를 못 다룸)이 업데이트를 'cannot be closed' 로 멈췄다. 실행기 환경(runnerEnvironment)도 이 값을 물려받는다.
+  return { ...clean, HWPX_COWORK_USERDATA: userdata, HWPX_COWORK_CONFIG: path.join(userdata, 'config.json'), HWPX_COWORK_DEBUG_DIR: path.join(userdata, 'logs', 'ai-debug'), HWPX_COWORK_AI: 'off', ...(mode === 'personal' ? { HWPX_COWORK_LOCAL: '1' } : {}), HWPX_COWORK_DESKTOP_MANAGED: '1' };
 }
 
 /** 실행기 환경: 앱 서버 전용 값은 빼고, 토큰은 RunnerManager 가 HWPX_COWORK_TOKEN 으로만 더한다 */

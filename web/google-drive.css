@@ -12,3 +12,6 @@
 .google-editor #editor{position:relative}.drive-studio{position:absolute;inset:0}
 .drive-provider-nav{margin:0 0 .6rem}.google-drive-card{padding:1.2rem;border:1px solid var(--line,#dce2ea);border-radius:12px;background:var(--panel,#fff)}
 .google-drive-card h2{margin:0;font-size:1.1rem}.google-drive-card p{margin:.6rem 0 1.2rem}.google-drive-link{display:inline-block;text-decoration:none}
+/* office 문서를 문서함으로 가져왔을 때의 안내(2026-12-02 — google-drive-editor.js importOffice) */
+.google-editor .office-note{max-width:44rem;margin:1.5rem auto;padding:1rem 1.2rem;border:1px solid var(--line,#dce2ea);border-radius:12px;background:var(--panel,#fff)}
+.google-editor .office-note p{margin:0}
