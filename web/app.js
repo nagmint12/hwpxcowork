@@ -302,12 +302,15 @@ const DocList = {
     const urls = computed(() => connectionUrls({ browserOrigin: location.origin, publicUrl: state.config?.publicUrl }));
     // 여러 번 겹쳐 읽어도 마지막에 부른 것만 쓴다(창으로 돌아옴·30초마다·올리기 뒤가 겹칠 수 있다). quiet: 실패를 알리지 않음(저절로 다시 읽기)
     let seq = 0;
-    async function load({ quiet = false } = {}) {
+    let relistTimer = null;   // PC 폴더를 뒤에서 다시 훑는 중일 때 한 번 더 읽기(2026-12-03)
+    async function load({ quiet = false, relist = false } = {}) {
       const my = ++seq;
       try {
         const v = await api('/api/library');
         if (my !== seq) return;
         lib.value = v; loaded.value = true;
+        // PC 폴더: 서버가 지난 훑기 결과로 바로 답하고 뒤에서 다시 훑는 중이면 잠시 뒤 한 번만 더 읽는다(앱 시작을 큰 폴더 훑기가 붙잡지 않게 — 2026-12-03)
+        if (v.local?.refreshing && !relist && !relistTimer) relistTimer = setTimeout(() => { relistTimer = null; void load({ quiet: true, relist: true }); }, 1500);
         if (firstVisit && v.local?.links?.length) go(linkLoc(v.local.links[0]));
         firstVisit = false;
         if (!locExists(v, cur.value, me)) go({ ...PUBLIC_ROOT });   // 지운 폴더·끝난 공유를 기억하고 있었으면 공용 맨 위로

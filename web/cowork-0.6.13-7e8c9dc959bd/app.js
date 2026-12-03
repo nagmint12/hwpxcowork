@@ -30,7 +30,7 @@ import { TutorialMenu } from './tutorial-menu.js';
 import { prepareTutorialEntry } from './tutorial-entry.js';
 import { consumeWelcomeIntent } from './onboarding-model.js';
 import { nextTutorialId } from './tutorial-navigation.js';
-import { PANEL_TABS, panelTabs } from './panels.js';
+import { PANEL_TABS, panelTabs, chatTabOn } from './panels.js';
 import { ReviewRail } from './rail.js';
 import { addHunkThread, addThreadByHid, hunkKeys, crCounts, crChipText } from './crs.js';
 import { paragraphGeo, memoRange, covers } from './annotations.js';
@@ -301,12 +301,15 @@ const DocList = {
     const urls = computed(() => connectionUrls({ browserOrigin: location.origin, publicUrl: state.config?.publicUrl }));
     // 여러 번 겹쳐 읽어도 마지막에 부른 것만 쓴다(창으로 돌아옴·30초마다·올리기 뒤가 겹칠 수 있다). quiet: 실패를 알리지 않음(저절로 다시 읽기)
     let seq = 0;
-    async function load({ quiet = false } = {}) {
+    let relistTimer = null;   // PC 폴더를 뒤에서 다시 훑는 중일 때 한 번 더 읽기(2026-12-03)
+    async function load({ quiet = false, relist = false } = {}) {
       const my = ++seq;
       try {
         const v = await mergeOfficeDocs(await api('/api/library'));   // [genoffice] office 문서를 같은 문서함 자리에 섞는다(꺼져 있으면 그대로)
         if (my !== seq) return;
         lib.value = v; loaded.value = true;
+        // PC 폴더: 서버가 지난 훑기 결과로 바로 답하고 뒤에서 다시 훑는 중이면 잠시 뒤 한 번만 더 읽는다(앱 시작을 큰 폴더 훑기가 붙잡지 않게 — 2026-12-03)
+        if (v.local?.refreshing && !relist && !relistTimer) relistTimer = setTimeout(() => { relistTimer = null; void load({ quiet: true, relist: true }); }, 1500);
         if (firstVisit && v.local?.links?.length) go(linkLoc(v.local.links[0]));
         // 처음 연 화면(2026-12-02): 공용 문서함이 비었고 내 문서함에 문서(앱이 처음 넣은 예시 문서 등)가 있으면 내 문서함을 연다 — 예시 문서를 바로 보고 [반영]을 눌러 보게
         else if (firstVisit && me?.name) {
@@ -1233,6 +1236,13 @@ const DocView = {
           return null;
         }
         case 'panel': s.tab = 'review'; return null;
+        // 리본 [AI] → [기관별 서식 학습](2026-12-03 — studio/plugin ext:cowork.agency-learn): 대화 탭에 /서식학습 을 꺼내 둔다(chat.js takeIntent)
+        case 'agency-learn': {
+          if (!chatTabOn(d) || state.config?.features?.agencySkill !== true) { toast('기관 서식 학습은 이 서버에서 꺼져 있습니다', { kind: 'error' }); return null; }
+          s.chatIntent = { skill: 'b:agency-learn', n: Date.now() };
+          s.tab = 'chat'; s.panelPing++;
+          return null;
+        }
         default: return null;
       }
     }

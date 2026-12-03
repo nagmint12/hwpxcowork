@@ -91,6 +91,45 @@ export function walkFolder(root, { skip = () => false, accept = acceptHwpx } = {
   return { dirs, files, truncated };
 }
 
+/**
+ * walkFolder 와 결과가 같은 비동기 훑기(2026-12-03 — 앱 시작이 오래 걸린 원인): 큰 PC 폴더(바탕화면 8만여 파일)를 동기로 훑는 동안
+ * 서버가 다른 요청(앱의 /api/me·문서함 목록)에 답하지 못해 앱 창이 '여는 중'에 몇 초~십여 초 머물렀다. 폴더마다 기다리며 훑어 그사이에도 답한다.
+ */
+export async function walkFolderAsync(root, { skip = () => false, accept = acceptHwpx } = {}) {
+  const dirs = []; const files = [];
+  let count = 0; let truncated = false;
+  const visit = async (abs, rel, depth) => {
+    let entries;
+    try { entries = await fs.promises.readdir(abs, { withFileTypes: true }); } catch { return false; }
+    let show = entries.length === 0;
+    const sub = []; const want = [];
+    for (const e of entries) {
+      if (++count > MAX_ENTRIES) { truncated = true; break; }
+      if (skipName(e.name) || e.isSymbolicLink()) continue;
+      if (e.isDirectory()) { if (depth < MAX_DEPTH && !skip(path.join(abs, e.name))) sub.push(e.name); continue; }
+      if (!e.isFile() || !accept(e.name)) continue;
+      want.push(e.name);
+    }
+    const stats = await Promise.all(want.map((name) => fs.promises.stat(path.join(abs, name)).catch(() => null)));
+    want.forEach((name, i) => {
+      const st = stats[i];
+      if (!st) return;
+      files.push({ rel: rel ? `${rel}/${name}` : name, size: st.size, mtimeMs: st.mtimeMs, birthMs: st.birthtimeMs || st.mtimeMs });
+      show = true;
+    });
+    for (const name of sub) {
+      const r = rel ? `${rel}/${name}` : name;
+      const at = dirs.length;
+      dirs.push(r);
+      if (await visit(path.join(abs, name), r, depth + 1)) show = true;
+      else dirs.splice(at);
+    }
+    return show;
+  };
+  await visit(root, '', 0);
+  return { dirs, files, truncated };
+}
+
 /** instanceId: 이 서버 프로세스의 표식(/api/config 의 nonce) — 검토 서버로 자기 자신을 등록하지 못하게 */
 export function createLocalFolders({ config, service, instanceId = '', log = (m) => console.error(m), fetchImpl = null, platform = process.platform }) {
   const store = service.store;
@@ -199,22 +238,58 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   // ───────── 훑기 ─────────
   // pseudo = 아직 등록하지 않은 HWPX 파일, officePseudo = 아직 등록하지 않은 office 파일(2026-12-02) — 둘 다 id → { link, rel, f(, kind) }
   let index = { at: 0, files: new Map(), pseudo: new Map(), officePseudo: new Map(), present: new Set(), linkOk: new Map(), truncated: new Set() };
-  let stale = true;
+  let stale = false;   // 앱에서 문서·폴더를 바꿈 → 다음 목록은 실제 훑기를 기다린다(첫 훑기는 index.at 0 으로 안다 — 2026-12-03 전에는 true 로 시작)
   let chain = Promise.resolve();
   const hints = [];                 // 앱에서 폴더를 옮김: { link, from, to } — 그 아래 문서를 내용 비교 없이 잇는다
   const watch = new Map();          // 문서 id → { abs, size, mtimeMs }(열린 문서의 PC 파일이 밖에서 바뀌는지 본다)
   const timers = new Map();         // 문서 id → 파일 맞춤 예약
 
-  /** 문서 목록을 내기 전에 부른다. 방금 훑었으면(1.5초 안) 다시 훑지 않는다. 훑기는 차례로(겹치지 않게) */
+  /**
+   * 문서 목록을 내기 전에 부른다. 훑기는 차례로(겹치지 않게).
+   * 2026-12-03(앱 시작이 오래 걸린 원인): 지난 훑기 결과가 있고 그 뒤 앱에서 바꾼 것이 없으면(stale 아님) 그 결과로 바로 답하고,
+   * 1.5초가 지났으면 뒤에서 다시 훑는다(목록 화면이 큰 PC 폴더 훑기를 기다리지 않게 — 화면은 30초마다·창으로 돌아올 때 다시 읽는다).
+   * 앱에서 문서·폴더를 바꾼 뒤(stale)·force·첫 훑기는 지금처럼 훑기를 기다린다. 첫 훑기는 지난 실행의 훑기 기록(local-scan-cache.json)이 있으면
+   * 그것으로 바로 목록을 만들고(디스크를 훑지 않음) 곧이어 뒤에서 실제로 훑는다.
+   */
   function scan({ force = false } = {}) {
-    // 훑기가 실패해도 문서 목록은 지난 결과로 낸다(던지지 않는다)
-    const run = chain.then(() => (!force && !stale && Date.now() - index.at < SCAN_MIN_MS ? index : doScan()))
-      .catch((e) => { log(`[PC 폴더] 훑기 실패: ${e.message}`); return index; });
+    const quick = () => !force && !stale && index.at > 0;
+    const later = () => { if (index.fromCache || Date.now() - index.at >= SCAN_MIN_MS) void refresh(); };   // 차례 끝에 붙는다(지금 답을 기다리게 하지 않음) — view().refreshing 이 곧바로 참
+    if (quick()) { later(); return Promise.resolve(index); }
+    // 차례를 기다린 사이 앞 훑기(앱을 켤 때의 기록 목록 포함)가 끝났으면 그 결과로 답한다
+    return queue(() => (quick() ? (later(), index) : doScan({ cache: !force && !stale && index.at === 0 ? readCache() : null })));
+  }
+  // 훑기가 실패해도 문서 목록은 지난 결과로 낸다(던지지 않는다)
+  function queue(fn) {
+    const run = chain.then(fn).catch((e) => { log(`[PC 폴더] 훑기 실패: ${e.message}`); return index; });
     chain = run;
     return run;
   }
+  let refreshing = null;
+  function refresh() {
+    if (refreshing) return refreshing;
+    refreshing = queue(() => (!stale && !index.fromCache && Date.now() - index.at < SCAN_MIN_MS ? index : doScan())).finally(() => { refreshing = null; });
+    return refreshing;
+  }
 
-  async function doScan() {
+  // 지난 훑기 기록(2026-12-03): 연결마다 { path, truncated, dirs, files } — 앱을 켤 때 이것으로 목록을 바로 만든다(실제 훑기는 곧이어 뒤에서)
+  const cacheFile = path.join(config.dataDir, 'local-scan-cache.json');
+  let cacheText = null;
+  function readCache() {
+    try {
+      const j = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      return j && j.version === 1 && j.links && typeof j.links === 'object' ? j : null;
+    } catch { return null; }
+  }
+  async function writeCache(walks) {
+    const text = JSON.stringify({ version: 1, at: nowIso(), links: Object.fromEntries([...walks].map(([id, w]) => [id, w])) });
+    if (text === cacheText) return;
+    cacheText = text;
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    try { await fs.promises.writeFile(tmp, text); await fs.promises.rename(tmp, cacheFile); } catch (e) { log(`[PC 폴더] 훑기 기록을 쓰지 못했습니다: ${e.message}`); try { fs.rmSync(tmp, { force: true }); } catch { /* 없음 */ } }
+  }
+
+  /** cache = 지난 실행의 훑기 기록(첫 훑기만) — 있으면 그 연결은 디스크를 훑지 않고, 파일이 제자리에 없는 문서 잇기·PC 파일 맞춤 예약은 실제 훑기에 맡긴다 */
+  async function doScan({ cache = null } = {}) {
     stale = false;
     const st = data();
     // 주인 이름이 바뀌었으면(관리자 화면에서 사용자 이름을 바꿈) 연결을 지금 관리자에게 잇는다 — 문서의 자리는 파일 맞춤이 따라 고친다
@@ -223,16 +298,22 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     let renamed = false;
     for (const link of st.links) if (!names.has(link.owner) && admin) { link.owner = admin.name; renamed = true; }
     if (renamed) save();
-    const next = { at: Date.now(), files: new Map(), pseudo: new Map(), officePseudo: new Map(), present: new Set(), linkOk: new Map(), truncated: new Set() };
+    const next = { at: Date.now(), files: new Map(), pseudo: new Map(), officePseudo: new Map(), present: new Set(), linkOk: new Map(), truncated: new Set(), fromCache: false };
     const ostore = officeStore();
+    const accept = ostore ? acceptDocs : acceptHwpx;
     const desired = [];
+    const walks = new Map();   // 연결 id → 훑기 결과(기록 파일로)
     for (const link of st.links) {
-      const ok = isDir(link.path);
+      const cached = cache?.links?.[link.id];
+      const fromCache = !!cached && cached.path === link.path && !!cached.office === !!ostore && Array.isArray(cached.dirs) && Array.isArray(cached.files);
+      const ok = fromCache || isDir(link.path);
       next.linkOk.set(link.id, ok);
       desired.push({ id: link.folderId, name: folderLabel(link.name), parentId: null, owner: link.owner, local: { link: link.id, rel: '' } });
       const map = new Map();
       if (ok) {
-        const w = walkFolder(link.path, { skip: ownFolder, accept: ostore ? acceptDocs : acceptHwpx });
+        const w = fromCache ? cached : await walkFolderAsync(link.path, { skip: ownFolder, accept });
+        if (fromCache) next.fromCache = true;
+        walks.set(link.id, { path: link.path, office: !!ostore, truncated: !!w.truncated, dirs: w.dirs, files: w.files.map((f) => ({ rel: f.rel, size: f.size, mtimeMs: f.mtimeMs, birthMs: f.birthMs })) });
         if (w.truncated) next.truncated.add(link.id);
         for (const rel of w.dirs) desired.push({ id: folderIdOf(link.id, rel), name: folderLabel(baseOf(rel)), parentId: relDir(rel) ? folderIdOf(link.id, relDir(rel)) : link.folderId, owner: link.owner, local: { link: link.id, rel } });
         for (const f of w.files) map.set(keyOf(f.rel), f);
@@ -253,7 +334,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       if (!l || !next.files.has(l.link)) continue;
       const f = next.files.get(l.link).get(keyOf(l.rel));
       const key = pathKey(l.link, l.rel);
-      if (f && !claimed.has(key)) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f); } else if (next.linkOk.get(l.link)) orphans.push(m);
+      if (f && !claimed.has(key)) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
     }
     // office 문서(2026-12-02): 등록된 office 문서도 같은 규칙(제자리 → 옮긴 폴더 → 내용이 같은 새 파일)으로 PC 파일에 잇는다
     const officeTaken = new Set();
@@ -266,7 +347,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
         if (!l || !next.files.has(l.link)) continue;
         const f = next.files.get(l.link).get(keyOf(l.rel));
         const key = pathKey(l.link, l.rel);
-        if (f && !claimed.has(key) && officeKindOf(f.rel) === m.kind) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f); } else if (next.linkOk.get(l.link)) orphans.push(m);
+        if (f && !claimed.has(key) && officeKindOf(f.rel) === m.kind) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
       }
     }
     // 같은 종류의 파일에만 잇는다(HWPX 문서는 HWPX 파일, office 문서는 같은 office 종류의 파일)
@@ -281,7 +362,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       }
       return f.hash;
     };
-    for (const m of orphans) {
+    // 기록으로 만든 목록(앱을 켤 때)에서는 옮긴 파일 잇기를 하지 않는다 — 곧이어 도는 실제 훑기가 한다
+    for (const m of (next.fromCache ? [] : orphans)) {
       const l = m.local;
       let hit = null;
       for (const h of hints) {
@@ -301,7 +383,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       }
       if (hit && await (isOffice(m.id) ? relinkOffice : relink)(m.id, hit.link, hit.f)) { claimed.set(pathKey(hit.link, hit.f.rel), m.id); next.present.add(m.id); }
     }
-    hints.length = 0;
+    if (!next.fromCache) hints.length = 0;
     // 아직 문서로 등록하지 않은 파일(열 때 등록한다) — HWPX 는 L…, office 는 o…(office 저장소에 이미 있는 id 는 피한다)
     for (const link of st.links) {
       for (const f of next.files.get(link.id).values()) {
@@ -320,17 +402,19 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     }
     for (const id of [...watch.keys()]) if (!next.present.has(id)) watch.delete(id);
     index = next;
+    if (!next.fromCache) void writeCache(walks);
+    else setImmediate(() => { void refresh(); });   // 기록으로 만든 목록 → 곧바로 뒤에서 실제로 훑는다
     return index;
   }
 
   /** 등록된 문서의 PC 파일이 기록과 다르거나(밖에서 바뀜) 아직 쓰지 않은 기록이 있으면 맞춤을 예약한다 */
-  function noteFile(m, f) {
+  function noteFile(m, f, sync = true) {
     const l = m.local; const link = linkOf(l.link);
     const touched = f.size !== l.size || Math.abs(f.mtimeMs - l.mtimeMs) > 2;
     const dir = relDir(l.rel);
     const misplaced = m.folderId !== (dir ? folderIdOf(l.link, dir) : link.folderId) || m.space !== 'private' || m.spaceOwner !== link.owner;
     if (!watch.has(m.id)) watch.set(m.id, { abs: absOf(link, l.rel), size: l.size, mtimeMs: l.mtimeMs });
-    if (touched || misplaced || m.version !== l.version) queueSync(m.id, 0);
+    if (sync && (touched || misplaced || m.version !== l.version)) queueSync(m.id, 0);
   }
 
   function placeMeta(meta, link, rel) {
@@ -934,6 +1018,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       enabled: true, canLink: admin && sameMachine,
       links: data().links.filter((l) => admin || l.owner === user?.name).map((l) => ({ id: l.id, folderId: l.folderId, name: l.name, path: l.path, owner: l.owner, ok: index.linkOk.get(l.id) !== false, truncated: index.truncated.has(l.id) })),
       remotes: admin ? remotesView() : [],
+      // 지난 결과로 답하고 뒤에서 다시 훑는 중(2026-12-03) — 화면이 잠시 뒤 한 번 더 읽어 새 결과를 받는다(web app.js load)
+      refreshing: !!refreshing || !!index.fromCache,
     };
   }
 

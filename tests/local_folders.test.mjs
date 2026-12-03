@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { HwpxDoc } from '../engine/doc.js';
 import { startServer, fixture } from './helpers/server.mjs';
-import { walkFolder, safeName } from '../server/local-folders.js';
+import { walkFolder, walkFolderAsync, acceptDocs, safeName } from '../server/local-folders.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -370,4 +370,59 @@ test('PC 폴더 연결이 꺼진 서버(기본)에는 경로가 없다', async (
   assert.equal((await A.res('/api/local')).status, 404);
   assert.equal((await A.res('/api/local/links', { method: 'POST', body: { path: os.tmpdir() } })).status, 404);
   assert.equal((await A('/api/library')).local, undefined);
+});
+
+// ── 2026-12-03 앱 시작이 오래 걸리던 것: 큰 PC 폴더(바탕화면 8만여 파일)를 동기로 훑는 동안 서버가 앱의 첫 요청에 답하지 못했다 ──
+test('walkFolderAsync = walkFolder(같은 결과), 훑는 동안 서버를 붙잡지 않는다', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-walk-'));
+  try {
+    for (let i = 0; i < 30; i++) {
+      const d = path.join(tmp, `폴더${i % 6}`, `안${i % 4}`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, `문서${i}.hwpx`), BASE);
+      fs.writeFileSync(path.join(d, `표${i}.xlsx`), 'x');
+      fs.writeFileSync(path.join(d, `메모${i}.txt`), 'x');
+    }
+    fs.mkdirSync(path.join(tmp, '빈'));
+    fs.writeFileSync(path.join(tmp, '~$잠김.hwpx'), 'lock');
+    for (const accept of [undefined, acceptDocs]) {
+      const opts = accept ? { accept } : {};
+      assert.deepEqual(await walkFolderAsync(tmp, opts), walkFolder(tmp, opts));
+    }
+    const skip = (abs) => abs === path.join(tmp, '폴더1');
+    assert.deepEqual(await walkFolderAsync(tmp, { skip }), walkFolder(tmp, { skip }));
+    // 훑는 동안 다른 일(타이머)이 돈다
+    let ticks = 0; const iv = setInterval(() => { ticks++; }, 0);
+    await walkFolderAsync(tmp, { accept: acceptDocs });
+    clearInterval(iv);
+    assert.ok(ticks > 0, '훑는 동안 이벤트 루프가 돈다');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('문서함 목록: 지난 훑기 결과로 바로 답하고 뒤에서 다시 훑는다 · 다시 켜면 훑기 기록(local-scan-cache.json)으로 바로 목록', async (t) => {
+  const { srv, A, pc, lib } = await setup(t);
+  const names = async () => (await lib()).docs.map((d) => d.fileName).sort();
+  assert.deepEqual(await names(), ['둘째.hwpx', '보고서.hwpx']);
+  const cacheFile = path.join(srv.dataDir, 'local-scan-cache.json');
+  await until(() => fs.existsSync(cacheFile), '훑기 기록 파일');
+  // 탐색기에서 새 파일을 넣고 1.5초 뒤: 첫 목록은 지난 결과 + refreshing, 잠시 뒤 목록에 새 파일
+  fs.writeFileSync(path.join(pc, '새것.hwpx'), THIRD);
+  await sleep(1700);
+  const first = await lib();
+  assert.equal(first.local.refreshing, true, '뒤에서 다시 훑는 중');
+  await until(async () => (await names()).includes('새것.hwpx'), '뒤에서 다시 훑은 결과');
+  // 다시 켜기: 그사이 밖에서 넣은 파일은 기록에 없지만 첫 목록은 기록으로 바로, 곧이어 실제 훑기가 더한다
+  await until(async () => JSON.parse(fs.readFileSync(cacheFile, 'utf8')).links && fs.readFileSync(cacheFile, 'utf8').includes('새것.hwpx'), '기록에 새 파일');
+  fs.writeFileSync(path.join(pc, '하위', '셋째.hwpx'), OTHER);   // 서버가 목록을 다시 읽기 전에 다시 켠다(그사이 밖에서 넣은 파일)
+  await srv.restart();
+  const afterRestart = await A('/api/library');
+  assert.ok(afterRestart.docs.some((d) => d.fileName === '새것.hwpx'), '기록으로 만든 첫 목록');
+  await until(async () => (await names()).includes('셋째.hwpx'), '다시 켠 뒤 실제 훑기');
+  // 앱에서 바꾼 것(새 문서)은 기다렸다가 바로 보인다(stale) — 지난 결과로 답하지 않는다
+  const folders = (await lib()).folders;
+  const root = folders.find((f) => f.local?.rel === '' || f.name === '내 문서');
+  if (root) {
+    const made = await A('/api/docs', { method: 'POST', body: { title: '앱에서 만듦', space: 'private', folderId: root.id } }).catch(() => null);
+    if (made) assert.ok((await lib()).docs.some((d) => d.title === '앱에서 만듦'), '앱에서 만든 문서는 바로');
+  }
 });
