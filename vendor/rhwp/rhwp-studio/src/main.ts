@@ -271,6 +271,7 @@ function getContext(): EditorContext {
   const hasDoc = wasm.pageCount > 0;
   const canEditFormField = inputHandler?.canEditCurrentFormField() ?? false;
   const isFormMode = editMode === 'form';
+  let cellBlockMenu: EditorContext['cellBlockMenu'] | undefined;
   return {
     hasDocument: hasDoc,
     hasSelection: inputHandler?.hasSelection() ?? false,
@@ -278,6 +279,11 @@ function getContext(): EditorContext {
     inTable: inputHandler?.isInTable() ?? false,
     inCellSelectionMode: inputHandler?.isInCellSelectionMode() ?? false,
     hasMultiCellSelection: inputHandler?.hasMultiCellSelection() ?? false,
+    // [hwpx-cowork] F-02: 표 블록 명령이 이 상태를 조회할 때만 셀 범위를 계산한다.
+    get cellBlockMenu() {
+      if (cellBlockMenu === undefined) cellBlockMenu = inputHandler?.getCellBlockMenuGeometry() ?? null;
+      return cellBlockMenu;
+    },
     hasTableTransposeClipboard: wasm.hasTableTransposeClipboard(),
     inTableObjectSelection: inputHandler?.isInTableObjectSelection() ?? false,
     inPictureObjectSelection: inputHandler?.isInPictureObjectSelection() ?? false,

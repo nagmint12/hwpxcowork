@@ -4,6 +4,7 @@ import type { EquationProperties, NoteControlRef } from '@/core/types';
 import type { CommandServices } from '@/command/types';
 import { appendSvgMarkup } from './dom-utils';
 import { enableDialogDrag } from './dialog-drag';
+import { showToast } from './toast';
 
 import { t as i18nText } from '../i18n/index.ts';
 /**
@@ -208,6 +209,8 @@ function buildCommandList(): CommandEntry[] {
 
 const ALL_COMMANDS = buildCommandList();
 
+type EquationInput = Pick<EquationProperties, 'script' | 'fontSize' | 'color'>;
+
 export class EquationEditorDialog {
   private wasm: WasmBridge;
   private eventBus: EventBus;
@@ -251,7 +254,8 @@ export class EquationEditorDialog {
   private noteRef?: NoteControlRef;
 
   // 원본 속성 (비교용)
-  private origProps: EquationProperties | null = null;
+  private origProps: EquationInput | null = null;
+  private newEquation: { insert: (props: EquationInput) => void; isCurrent: () => boolean; dispose: () => void } | null = null;
 
   // debounce 타이머
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -267,7 +271,7 @@ export class EquationEditorDialog {
 
   /** 대화상자 열기 */
   open(sec: number, para: number, ci: number, cellIdx?: number, cellParaIdx?: number, noteRef?: NoteControlRef): void {
-    this.build();
+    this.clearNewEquation();
     this.sec = sec;
     this.para = para;
     this.ci = ci;
@@ -276,18 +280,38 @@ export class EquationEditorDialog {
     this.noteRef = noteRef;
 
     try {
-      this.origProps = noteRef
+      const props = noteRef
         ? this.wasm.getNoteEquationProperties(noteRef)
         : this.wasm.getEquationProperties(sec, para, ci, cellIdx, cellParaIdx);
+      this.show(props);
     } catch (err) {
       console.warn('[EquationEditor] 수식 속성 가져오기 실패:', err);
-      return;
     }
+  }
 
-    this.scriptArea.value = this.origProps.script || '';
+  /** [hwpx-cowork] F-04: 미리보기는 문서에 넣지 않는다. 확인할 때만 새 수식을 한 번에 삽입한다. */
+  openNew(insert: (props: EquationInput) => void): void {
+    this.clearNewEquation();
+    const generation = this.wasm.documentGeneration;
+    let changed = false;
+    const invalidate = () => { changed = true; };
+    const stopMutation = this.eventBus.on('document-mutated', invalidate);
+    const stopChange = this.eventBus.on('document-changed', invalidate);
+    this.newEquation = {
+      insert,
+      isCurrent: () => !changed && this.wasm.documentGeneration === generation,
+      dispose: () => { stopMutation(); stopChange(); },
+    };
+    this.show({ script: '', fontSize: 1000, color: 0 }); // 10pt(한/글 단위), 검정
+  }
+
+  private show(props: EquationInput): void {
+    this.build();
+    this.origProps = props;
+    this.scriptArea.value = props.script || '';
     this.scriptErrorLabel.style.display = 'none';
-    this.fontSizeInput.value = String(Math.round(this.origProps.fontSize / 100));
-    this.colorInput.value = colorRefToHex(this.origProps.color);
+    this.fontSizeInput.value = String(Math.round(props.fontSize / 100));
+    this.colorInput.value = colorRefToHex(props.color);
 
     // 싱글턴으로 재사용 + build() 는 1회만 실행되므로 이전 세션의 기호 검색어와
     // 펼쳐진 결과 드롭다운이 남지 않도록 초기화한다. (#3145)
@@ -295,7 +319,7 @@ export class EquationEditorDialog {
     this.searchResults.style.display = 'none';
 
     // 기존 스크립트에 \ 가 있으면 LaTeX 모드로 시작
-    if (this.origProps.script && /\\[a-zA-Z]/.test(this.origProps.script)) {
+    if (props.script && /\\[a-zA-Z]/.test(props.script)) {
       this.setMode('latex');
     } else {
       this.setMode('hwp');
@@ -303,19 +327,27 @@ export class EquationEditorDialog {
 
     document.body.appendChild(this.overlay);
     setTimeout(() => {
+      if (!this.overlay.isConnected) return;
       this.scriptArea.focus();
       this.updatePreview();
     }, 50);
   }
 
+  private clearNewEquation(): void {
+    this.newEquation?.dispose();
+    this.newEquation = null;
+  }
+
   /** 대화상자 닫기 */
   hide(): void {
+    this.clearNewEquation();
     if (this.previewTimer) {
       clearTimeout(this.previewTimer);
       this.previewTimer = null;
     }
     this.hideAutocomplete();
     this.overlay?.remove();
+    this.services?.getInputHandler()?.focus();
   }
 
   /** 한 번만 DOM 구성 */
@@ -730,6 +762,18 @@ export class EquationEditorDialog {
     const fontSizeHwpunit = fontSizePt * 100;
     const color = hexToColorRef(this.colorInput.value);
 
+    const pending = this.newEquation;
+    if (pending) {
+      const current = pending.isCurrent();
+      this.hide();
+      if (!script.trim()) return; // 빈 글로 확인도 취소와 같이 되돌리기 기록을 만들지 않는다.
+      if (!current) {
+        showToast({ message: '수식 창이 열린 동안 문서가 바뀌었습니다. 넣을 위치에서 다시 열어 주세요.' });
+        return;
+      }
+      pending.insert({ script, fontSize: fontSizeHwpunit, color });
+      return;
+    }
     const updated: Record<string, unknown> = {};
     if (script !== this.origProps.script) updated.script = script;
     if (fontSizeHwpunit !== this.origProps.fontSize) updated.fontSize = fontSizeHwpunit;

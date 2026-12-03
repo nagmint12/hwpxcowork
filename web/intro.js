@@ -1,6 +1,8 @@
 // 첫 브라우저 방문의 티저만 여기서 결정한다. 튜토리얼 완료·진행은 서버의 토큰별 기록을 사용한다.
 (() => {
   const here = new URL(window.location.href);
+  // 초대 링크는 앱이 브라우저 안에서 바로 처리한다. 자격 증명을 안내 요청의 next로 옮기지 않는다.
+  if (here.hash.startsWith('#/t/')) return;
   if (here.searchParams.get('teaser') === '0') return;
   try {
     if (localStorage.getItem('hwpx-cowork.teaserSeen') || localStorage.getItem('hwpx-cowork.teaser3Seen') || localStorage.getItem('hwpx.token')) return;

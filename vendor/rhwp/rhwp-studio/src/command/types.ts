@@ -2,6 +2,7 @@ import type { EventBus } from '@/core/event-bus';
 import type { WasmBridge } from '@/core/wasm-bridge';
 import type { DocumentDirtyState } from '@/core/document-dirty-state';
 import type { InputHandler } from '@/engine/input-handler';
+import type { CellBlockMenuGeometry } from '@/engine/cell-block-format';
 import type { ViewportManager } from '@/view/viewport-manager';
 
 export type EditorEditMode = 'normal' | 'form';
@@ -20,6 +21,8 @@ export interface EditorContext {
   inCellSelectionMode: boolean;
   /** 여러 셀이 선택된 상태인가? */
   hasMultiCellSelection: boolean;
+  /** 물리 셀 전체를 포함하는 직사각형. 선택 안 함/제외 칸/중첩 표에는 null. */
+  cellBlockMenu: CellBlockMenuGeometry | null;
   /** 행/열 바꿈 복사 버퍼가 있는가? */
   hasTableTransposeClipboard: boolean;
   /** 표 객체 선택 모드인가? */

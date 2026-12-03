@@ -113,10 +113,6 @@ function selectedBlockCalculationCells(
   return cells;
 }
 
-function hasNonRectangularCellSelection(ih: ReturnType<CommandServices['getInputHandler']>): boolean {
-  return Boolean(ih?.isInCellSelectionMode?.() && ih.hasExcludedCellSelection?.());
-}
-
 function isTransposeTargetOverflowError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return message.includes('표 크기') && message.includes('초과');
@@ -495,11 +491,12 @@ function cellAnchors(wasm: CommandServices['wasm'], table: TableAt): Map<string,
   return map;
 }
 
-/** 셀 높이/너비를 같게 — 셀 블록 범위 그대로 엔진에 넘긴다. 격자를 다시 나눌 수 있어 블록은 푼다. */
+/** [hwpx-cowork] F-02: 선택한 물리 셀 전체 범위로 크기를 맞춘다. 격자를 다시 나누면 블록은 푼다. */
 function equalizeCellBlock(services: CommandServices, axis: 'width' | 'height'): void {
-  const block = topLevelCellBlock(services);
-  if (!block) return;
-  const { ih, range } = block;
+  const ih = services.getInputHandler();
+  const block = ih?.getCellBlockMenuGeometry();
+  if (!ih || !block) return;
+  const { range } = block;
   const pos = ih.getCursorPosition();
   const before = services.wasm.getTableDimensions(block.sec, block.ppi, block.ci);
   safeTableOp(() => ih.executeOperation({
@@ -1333,21 +1330,18 @@ export const tableCommands: CommandDef[] = [
   {
     id: 'table:transpose-copy',
     label: t('command.table.transposeCopy.label'),
-    canExecute: (ctx) => ctx.inCellSelectionMode,
+    canExecute: (ctx) => ctx.cellBlockMenu?.canTranspose === true,
     execute(services) {
       const ih = services.getInputHandler();
-      if (!ih) return;
-      const range = ih.getSelectedCellRange?.();
-      const tableCtx = ih.getCellTableContext?.();
-      if (!range || !tableCtx) return;
-      if (hasNonRectangularCellSelection(ih)) return;
-      if (tableCtx.cellPath && tableCtx.cellPath.length > 1) return;
+      const block = ih?.getCellBlockMenuGeometry();
+      if (!ih || !block?.canTranspose) return;
+      const { range } = block;
 
       safeTableOp(() => {
         services.wasm.copyTableCellsTransposed(
-          tableCtx.sec,
-          tableCtx.ppi,
-          tableCtx.ci,
+          block.sec,
+          block.ppi,
+          block.ci,
           range.startRow,
           range.startCol,
           range.endRow,
@@ -1637,14 +1631,14 @@ export const tableCommands: CommandDef[] = [
     id: 'table:cell-height-equal',
     label: t('command.table.cellHeightEqual.label'),
     shortcutLabel: 'H',
-    canExecute: (ctx) => ctx.inCellSelectionMode,
+    canExecute: (ctx) => ctx.cellBlockMenu != null,
     execute(services) { equalizeCellBlock(services, 'height'); },
   },
   {
     id: 'table:cell-width-equal',
     label: t('command.table.cellWidthEqual.label'),
     shortcutLabel: 'W',
-    canExecute: (ctx) => ctx.inCellSelectionMode,
+    canExecute: (ctx) => ctx.cellBlockMenu != null,
     execute(services) { equalizeCellBlock(services, 'width'); },
   },
   ...h2022TableCommands(),

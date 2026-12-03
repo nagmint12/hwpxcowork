@@ -48,12 +48,6 @@ function settingsPanel(r) {
     el('input', { type: 'checkbox', checked: r.autoStart, onchange: (e) => void act('update-runner', { id: r.id, autoStart: e.target.checked }) }),
     el('span', { text: '자동 시작', title: '앱을 켜면 이 실행기도 켭니다' }),
   ])];
-  if (r.mcp) {
-    const select = el('select', { title: '다음에 켤 때부터 적용됩니다', onchange: (e) => void act('update-runner', { id: r.id, mcp: Number(e.target.value) }) },
-      [el('option', { value: '3', text: '표를 TSV로 읽기(v3, 기본)' }), el('option', { value: '2', text: '새 연결(v2)' }), el('option', { value: '1', text: '예전 연결(v1)' })]);
-    select.value = String(r.mcp);
-    parts.push(el('label', { class: 'field inline' }, [el('span', { text: '연결' }), select]));
-  }
   parts.push(el('button', { class: 'ghost danger', text: '삭제', disabled: busy.has(r.id), onclick: () => void removeRunner(r) }));
   return el('div', { class: 'settings' }, parts);
 }
@@ -96,7 +90,6 @@ function buildAiChoice() {
 }
 function syncAdvanced() {
   const ai = state?.ais?.find((a) => a.id === chosenAi());
-  $('#advanced').hidden = !ai?.mcp;
 }
 function renderServerChoice() {
   const select = $('#server');
@@ -135,7 +128,7 @@ $('#addRunner').addEventListener('click', async () => {
   if (server === NEW_SERVER) { formError('서버 주소와 내 토큰을 적고 [확인]을 눌러 주세요.'); return; }
   const button = $('#addRunner'); button.disabled = true;
   let result;
-  try { result = await api.action('add-runner', { ai: chosenAi(), server, autoStart: $('#auto').checked, mcp: Number($('#mcp').value), start: true }); } catch (error) { result = { ok: false, message: error?.message }; }
+  try { result = await api.action('add-runner', { ai: chosenAi(), server, autoStart: $('#auto').checked, start: true }); } catch (error) { result = { ok: false, message: error?.message }; }
   button.disabled = false;
   if (!result?.ok) { formError(result?.message || '실행기를 추가하지 못했습니다.'); return; }
   $('#add').open = false;
@@ -148,7 +141,7 @@ async function removeServer(s) {
 }
 function serverRow(s) {
   return el('li', { class: 'server' }, [
-    el('div', { class: 'who' }, [el('b', { text: s.host, title: s.url }), el('small', { text: [s.user, s.roleLabel, s.mcp2 ? null : '새 연결 미지원'].filter(Boolean).join(' · ') })]),
+    el('div', { class: 'who' }, [el('b', { text: s.host, title: s.url }), el('small', { text: [s.user, s.roleLabel, s.mcp3 ? null : 'MCP v3 미지원'].filter(Boolean).join(' · ') })]),
     el('div', { class: 'actions' }, [
       el('button', { class: 'ghost', text: '웹 열기', title: '이 서버의 웹 화면을 기본 브라우저에서 엽니다', onclick: () => void act('open-server', s.id) }),
       el('button', { class: 'ghost danger', text: '삭제', disabled: s.inUse, title: s.inUse ? '이 서버를 쓰는 실행기를 먼저 삭제해 주세요' : '저장한 주소와 토큰을 지웁니다', onclick: () => void removeServer(s) }),

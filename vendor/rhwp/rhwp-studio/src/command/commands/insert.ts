@@ -194,25 +194,20 @@ export const insertCommands: CommandDef[] = [
       const pos = ih.getPosition();
       // 본문 전용 — 표 셀 내부에서는 실행하지 않음
       if ((pos as any).cellIndex !== undefined && (pos as any).cellIndex >= 0) return;
-      const defaultFontSize = 1000; // 10pt → HWPUNIT
-      const defaultColor = 0x00000000; // 검정
-      // [Task #3207] 수식 삽입도 본문 문자 수를 바꾸므로 snapshot 으로 기록한다(각주/미주와 동형).
-      let result: { ok: boolean; paraIdx: number; controlIdx: number } | undefined;
-      ih.executeOperation({
-        kind: 'snapshot',
-        operationType: 'insertEquation',
-        operation: (wasm) => {
-          result = wasm.insertEquation(
-            pos.sectionIndex, pos.paragraphIndex, pos.charOffset,
-            '', defaultFontSize, defaultColor,
-          );
-          if (!result.ok) throw new Error('[insert:equation] 삽입 실패');
-          return pos;
-        },
-      });
-      if (!result) return;
       equationEditorDialog ??= new EquationEditorDialog(services.wasm, services.eventBus, services);
-      equationEditorDialog.open(pos.sectionIndex, result.paraIdx, result.controlIdx);
+      // [hwpx-cowork] F-04: 확정된 내용과 객체를 같은 snapshot으로 기록한다. 취소에 되돌리기를 쓰지 않는다.
+      equationEditorDialog.openNew(({ script, fontSize, color }) => {
+        if (services.getInputHandler() !== ih) return;
+        ih.executeOperation({
+          kind: 'snapshot',
+          operationType: 'insertEquation',
+          operation: (wasm) => {
+            const result = wasm.insertEquation(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, script, fontSize, color);
+            if (!result.ok) throw new Error('[insert:equation] 삽입 실패');
+            return pos;
+          },
+        });
+      });
     },
   },
   // [hwpx-cowork] 차트 넣기 — 한/글처럼 기본 차트(묶은 세로 막대)를 글자처럼 넣고 차트 데이터 창을 연다.

@@ -257,8 +257,9 @@ test('실행기 줄 읽기: server/worker.js·ai-worker.mjs 가 남기는 줄 �
   assert.deepEqual(k('홍길동의 요청을 처리합니다.'), { kind: 'user', user: '홍길동', text: '홍길동의 요청을 처리합니다.' });
   assert.equal(k('김의진의 요청을 처리합니다.').user, '김의진');
   assert.equal(k('자동 처리를 시작했습니다. 종료하려면 Ctrl+C를 누르세요.').kind, 'ready');
-  assert.equal(k('Codex가 작업 도구(task·read·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.').kind, 'working');
-  assert.equal(k('Claude Code가 MCP로 요청 전문·전체 문서와 서식을 읽고 결과를 직접 등록합니다.').kind, 'working');
+  // 2026-12-03: MCP 는 v3 하나 — server/worker.js 가 실제로 남기는 줄(ask 포함). 예전 연결(v1) Claude 줄 'MCP로 요청 전문…' 은 실행기에서 지웠다
+  assert.equal(k('Codex가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.').kind, 'working');
+  assert.equal(k('API 모델이 작업 도구(read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.').kind, 'working');
   assert.equal(k('모델 gpt-5.5 · 추론 강도 high(웹 설정)').kind, 'working');
   assert.equal(k('Codex 판단 실패로 기본 설정 사용: gpt-5 · 추론 강도 기본').kind, 'working', '"실패"가 들어 있어도 처리 중 줄');
   assert.equal(k('Codex MCP 작업을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.').kind, 'done');
@@ -268,15 +269,16 @@ test('실행기 줄 읽기: server/worker.js·ai-worker.mjs 가 남기는 줄 �
   assert.equal(k('중앙 서버 연결을 확인한 뒤 다시 시도합니다.').kind, 'retry');
   assert.equal(k('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델·API 도구 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.').kind, 'stopping');
   assert.deepEqual([k('codex login으로 본인 ChatGPT 계정에 로그인해 주세요.').kind, k('codex login으로 본인 ChatGPT 계정에 로그인해 주세요.').config], ['failed', true]);
-  assert.equal(k('중앙 서버를 최신 버전으로 업데이트하세요. --mcp 2(새 MCP 연결)를 지원하지 않는 서버입니다.').config, true);
+  assert.equal(k('중앙 서버를 최신 버전으로 업데이트하세요. 이 실행기는 MCP v3 와 실행기 제어 REST(2026-12-03 이후 서버)가 필요합니다.').config, true);
+  assert.equal(k('MCP 는 v3 만 지원합니다 — v3 로 연결합니다').kind, 'info', '예전 값 --mcp 1·2 안내는 오류가 아니다');
   assert.equal(k('중앙 서버 주소와 본인 HWPX 토큰을 확인하세요.').config, false, '주소·토큰(일시적인 502 등)은 다시 띄워 본다');
   assert.equal(k('실행하지 못했습니다. 중앙 주소·본인 토큰·로그인·모델 설정을 확인해 주세요.').config, false, '네트워크 오류일 수 있다');
   assert.equal(k('AI 사용량: 입력 10, 캐시 0, 출력 5').kind, 'info');
   assert.equal(runnerLine('Error: something').kind, null);
   // 줄 글의 출처와 맞춘다 — 실행기 쪽 문구가 바뀌면 이 시험이 runnerLine 을 고치라고 알린다
   const worker = fs.readFileSync(path.join(root, 'server/worker.js'), 'utf8'); const aiWorker = fs.readFileSync(path.join(root, 'scripts/ai-worker.mjs'), 'utf8');
-  for (const phrase of ['작업 도구(task·read·edit·finish)로', 'MCP로 요청 전문', 'MCP 작업을 완료했습니다', '작업 한 건을 완료했습니다', '사유를 MCP에 등록했습니다', '다시 시도합니다', '실행기를 중지합니다', '[hwpx 개인 AI]', '모델 ${run.model']) assert.ok(worker.includes(phrase), `server/worker.js: ${phrase}`);
-  for (const phrase of ['의 요청을 처리합니다.', '자동 처리를 시작했습니다', '[hwpx 개인 AI]']) assert.ok(aiWorker.includes(phrase), `scripts/ai-worker.mjs: ${phrase}`);
+  for (const phrase of ['작업 도구(task·read·ask·edit·finish)로', '작업 도구(read·ask·edit·finish)로', 'MCP 작업을 완료했습니다', '작업 한 건을 완료했습니다', '사유를 MCP에 등록했습니다', '다시 시도합니다', '실행기를 중지합니다', '[hwpx 개인 AI]', '모델 ${run.model']) assert.ok(worker.includes(phrase), `server/worker.js: ${phrase}`);
+  for (const phrase of ['의 요청을 처리합니다.', '자동 처리를 시작했습니다', '[hwpx 개인 AI]', '이 실행기는 MCP v3 와 실행기 제어 REST(2026-12-03 이후 서버)가 필요합니다.', 'MCP 는 v3 만 지원합니다 — v3 로 연결합니다']) assert.ok(aiWorker.includes(phrase), `scripts/ai-worker.mjs: ${phrase}`);
   assert.equal(redact(`token ${TOKEN} again ${TOKEN}`, [TOKEN]), 'token *** again ***');
 });
 
@@ -348,74 +350,92 @@ test('서버 관리 화면은 이 앱의 서버에 연결한 실행기만 함께
   } finally { await m.shutdown(); cleanup(dir); }
 });
 
-test('연결 방식: 새 연결을 모르는 서버에는 v2·v3 를 막고 v1 은 허용, 4개 실행기 모두 MCP 연결을 지원, 같은 AI·서버는 하나만', async () => {
+// 2026-12-03: MCP 는 v3 하나 — 실행기 관리 창의 '연결' 고르기(v1·v2·v3)는 없앴다(deploy/desktop/runners.{mjs,js,html}). 실행기는 늘 --mcp 3 으로 띄우고,
+// MCP v3 를 밝히지 않는 서버(features.mcp3 없음)에는 4개 실행기 모두 붙이지 않는다(예전 연결로 비켜 가는 길도 없다)
+test('연결: MCP v3 를 모르는 서버에는 실행기를 막고(예전 값 mcp 1·2 로도), 4개 실행기 모두 --mcp 3, 같은 AI·서버는 하나만', async () => {
   const dir = temporary();
   try {
-    const { m, runners } = manager(dir, { fetch: { config: { features: {} } } });
-    const old = await m.addServer({ url: 'https://old.example', token: TOKEN });
-    assert.equal(old.mcp2, false);
-    assert.throws(() => m.addRunner({ ai: 'claude-code', server: old.id }), /MCP v3\(TSV\) 지원을 확인할 수 없습니다/);
-    const v1 = m.addRunner({ ai: 'claude-code', server: old.id, mcp: 1, autoStart: false });
-    assert.deepEqual([v1.mcp, v1.autoStart], [1, false]);
-    assert.throws(() => m.updateRunner(v1.id, { mcp: 2 }), /지원하지 않습니다/);
-    assert.throws(() => m.addRunner({ ai: 'claude-code', server: old.id, mcp: 1 }), /이미 있습니다/);
-    assert.throws(() => m.addRunner({ ai: 'gemini-cli', server: old.id }), /MCP v3\(TSV\) 지원을 확인할 수 없습니다/);
-    const gemini = m.addRunner({ ai: 'gemini-cli', server: old.id, mcp: 1 });
-    assert.equal(gemini.mcp, 1, 'Gemini CLI·Antigravity 도 Codex·Claude Code 와 동일하게 MCP 버전을 선택한다');
-    await m.start(gemini.id);
-    assert.deepEqual(runners.children[0].args, ['--provider', 'gemini-cli', '--url', 'https://old.example/mcp', '--mcp', '1']);
-    await m.start(v1.id);
-    assert.deepEqual(runners.children[1].args.slice(-2), ['--mcp', '1']);
-    assert.throws(() => m.addRunner({ ai: 'openai', server: old.id }), /AI를 골라/, 'API 키 실행기는 이 창에서 다루지 않는다');
+    const old = manager(dir, { fetch: { config: { features: { mcp2: true } } } });
+    const server = await old.m.addServer({ url: 'https://old.example', token: TOKEN });
+    assert.deepEqual([server.mcp2, server.mcp3], [true, false]);
+    for (const ai of Object.keys(RUNNER_AIS)) {
+      for (const mcp of [undefined, 1, 2, 3]) assert.throws(() => old.m.addRunner({ ai, server: server.id, ...(mcp === undefined ? {} : { mcp }) }), /MCP v3 지원을 확인할 수 없습니다/, `${ai} mcp=${mcp}`);
+    }
+    assert.deepEqual(old.m.snapshot().runners, [], '거절한 실행기는 저장하지 않는다');
+    assert.equal(old.runners.children.length, 0);
+    const none = manager(dir, { fetch: { config: { features: {} } } });
+    const bare = await none.m.addServer({ url: 'https://bare.example', token: TOKEN });
+    assert.deepEqual([bare.mcp2, bare.mcp3], [false, false]);
+    assert.throws(() => none.m.addRunner({ ai: 'codex', server: bare.id }), /MCP v3 지원을 확인할 수 없습니다/);
+
+    const { m, runners } = manager(dir);
+    const fresh = await m.addServer({ url: 'https://new.example', token: TOKEN });
+    assert.equal(fresh.mcp3, true);
+    for (const ai of Object.keys(RUNNER_AIS)) {
+      const runner = m.addRunner({ ai, server: fresh.id, autoStart: false, mcp: ai === 'codex' ? 1 : ai === 'claude-code' ? 2 : undefined });
+      assert.deepEqual([runner.mcp, runner.autoStart], [3, false], `${ai}: 예전 값 mcp 1·2 를 줘도 v3`);
+      await m.start(runner.id);
+      // 4개 실행기(codex·claude-code·gemini-cli·antigravity) 모두 같은 --mcp 3 을 넘긴다
+      assert.deepEqual(runners.children.at(-1).args, ['--provider', ai, '--url', 'https://new.example/mcp', '--mcp', '3'], ai);
+    }
+    assert.throws(() => m.addRunner({ ai: 'claude-code', server: fresh.id }), /이미 있습니다/);
+    assert.throws(() => m.addRunner({ ai: 'openai', server: fresh.id }), /AI를 골라/, 'API 키 실행기는 이 창에서 다루지 않는다');
     assert.throws(() => m.addRunner({ ai: 'codex', server: 's-00000000' }), /없는 서버/);
     await m.stopAll();
   } finally { cleanup(dir); }
 });
 
-test('실행기 MCP v3 선택을 저장·다시 불러와 시작하고 v2 전용 서버의 v3 선택을 막는다', async () => {
+test('저장된 실행기의 예전 연결 값(mcp 1·2·빠짐)은 다시 불러오면 v3 로 시작하고, 설정의 mcp 1·2 는 받기만 한다', async () => {
   const dir = temporary();
   let loaded;
   try {
-    const initial = manager(dir, { fetch: { config: { features: { mcp2: true, mcp3: true } } } }).m;
+    const initial = manager(dir).m;
     const server = await initial.addServer({ url: 'https://tsv.example', token: TOKEN });
-    assert.equal(server.mcp3, true);
     const remote = initial.addRunner({ ai: 'codex', server: server.id, autoStart: false });
-    assert.equal(remote.mcp, 3, '연결 방식의 기본은 v3');
-    assert.equal(initial.updateRunner(remote.id, { mcp: 3 }).mcp, 3);
-    const local = initial.addRunner({ ai: 'claude-code', server: LOCAL_SERVER, autoStart: false, mcp: 3 });
+    const local = initial.addRunner({ ai: 'claude-code', server: LOCAL_SERVER, autoStart: false });
+    const google = initial.addRunner({ ai: 'gemini-cli', server: server.id, autoStart: false });
+    assert.equal(initial.updateRunner(remote.id, { mcp: 2 }).mcp, 3, '예전 값 2 는 받기만 한다');
+    assert.equal(initial.updateRunner(local.id, { mcp: 1, autoStart: true }).mcp, 3, '예전 값 1 도');
+    assert.equal(view(initial, local.id).autoStart, true, '자동 시작은 바뀐다');
+    // 예전 판 앱이 저장한 목록 꼴: mcp 1·2·빠짐
+    const list = JSON.parse(fs.readFileSync(initial.listFile, 'utf8'));
+    for (const r of list.runners) { if (r.id === remote.id) r.mcp = 2; else if (r.id === local.id) r.mcp = 1; else delete r.mcp; }
+    fs.writeFileSync(initial.listFile, JSON.stringify(list));
 
-    loaded = manager(dir, { fetch: { config: { features: { mcp2: true } } } });
-    assert.equal(loaded.m.snapshot().servers[0].mcp3, true);
-    for (const r of [remote, local]) {
-      assert.equal(view(loaded.m, r.id).mcp, 3);
+    loaded = manager(dir);
+    assert.equal(loaded.m.snapshot().servers[0].mcp3, true, '서버 확인 결과(MCP v3 지원)는 목록에 남는다');
+    for (const r of [remote, local, google]) {
+      assert.equal(view(loaded.m, r.id).mcp, 3, r.ai);
       await loaded.m.start(r.id);
       const child = loaded.runners.children.at(-1);
       assert.deepEqual(child.args.slice(-2), ['--mcp', '3']);
       assert.equal(parseWorkerArgs(child.args, child.env).mcp, '3');
     }
-
-    const older = await loaded.m.addServer({ url: 'https://old.example', token: TOKEN });
-    assert.deepEqual([older.mcp2, older.mcp3], [true, false]);
-    assert.throws(() => loaded.m.addRunner({ ai: 'codex', server: older.id, mcp: 3 }), /MCP v3\(TSV\) 지원을 확인할 수 없습니다/);
-    const v2 = loaded.m.addRunner({ ai: 'codex', server: older.id, mcp: 2 });
-    assert.throws(() => loaded.m.updateRunner(v2.id, { mcp: 3 }), /MCP v3\(TSV\) 지원을 확인할 수 없습니다/);
-    assert.equal(view(loaded.m, v2.id).mcp, 2);
-    assert.equal(loaded.runners.children.length, 2, '거절한 선택으로 실행기를 시작하지 않는다');
+    // 그 뒤 서버가 MCP v3 를 밝히지 않게 되면(다시 확인) 연결 값을 바꾸는 설정은 거절하고 실행기를 시작하지 않는다
+    await loaded.m.stopAll();
+    const older = manager(dir, { fetch: { config: { features: { mcp2: true } } } });
+    await older.m.addServer({ url: 'https://tsv.example', token: TOKEN });
+    assert.equal(older.m.snapshot().servers[0].mcp3, false);
+    assert.throws(() => older.m.updateRunner(remote.id, { mcp: 3 }), /MCP v3 지원을 확인할 수 없습니다/);
+    assert.throws(() => older.m.addRunner({ ai: 'antigravity', server: server.id }), /MCP v3 지원을 확인할 수 없습니다/);
+    assert.equal(older.runners.children.length, 0, '거절한 설정으로 실행기를 시작하지 않는다');
   } finally {
     await loaded?.m.stopAll();
     cleanup(dir);
   }
 });
 
-test('실행기 추가와 설정 화면의 연결 선택에 v3 TSV가 있으며 추가의 기본 선택은 v3다', () => {
+test('실행기 추가·설정 화면에는 연결 고르기가 없고, 추가 요청에 mcp 를 싣지 않는다', () => {
   const html = fs.readFileSync(path.join(root, 'deploy', 'desktop', 'runners.html'), 'utf8');
-  const panel = /<select\b[^>]*\bid="mcp"[^>]*>([\s\S]*?)<\/select>/.exec(html);
-  assert.ok(panel, '추가 화면의 연결 선택');
-  assert.deepEqual([...panel[1].matchAll(/<option\b[^>]*\bvalue="([123])"/g)].map((match) => match[1]), ['3', '2', '1']);
-  assert.match(panel[1], /<option\b[^>]*\bvalue="3"[^>]*>[^<]*TSV/);
+  assert.doesNotMatch(html, /<select\b[^>]*\bid="mcp"/, '추가 화면의 연결 선택 없음');
+  assert.doesNotMatch(html, /예전 연결\(v1\)|새 연결\(v2\)/);
+  assert.match(html, /MCP v3 지원을 확인/, '서버 확인 안내');
   const js = fs.readFileSync(path.join(root, 'deploy', 'desktop', 'runners.js'), 'utf8');
   const edit = js.slice(js.indexOf('function settingsPanel('), js.indexOf('function runnerRow('));
-  assert.match(edit, /el\('option',\s*\{\s*value:\s*'3',\s*text:\s*'[^']*TSV/);
+  assert.ok(edit.length > 0, 'settingsPanel');
+  assert.doesNotMatch(edit, /el\('option',\s*\{\s*value:\s*'[123]'/, '설정 화면의 연결 선택 없음');
+  assert.doesNotMatch(js, /mcp:\s*Number\(/, '추가·설정 요청에 연결 값을 싣지 않는다');
+  assert.match(js, /MCP v3 미지원/, '서버 목록은 MCP v3 지원 여부를 보인다');
 });
 
 test('앱 인자는 실제 ai-worker 가 받는 꼴이다(토큰은 환경 변수): codex·claude-code 의 --mcp 2/1 은 v3(3)로 받는다(2026-12-03), Google CLI 는 MCP 없이', () => {
@@ -441,7 +461,7 @@ test('상태: 준비 → 연결됨(사용자) → 처리 중 → 연결됨, 연�
     assert.equal(view(m, runner.id).state, 'preparing'); assert.equal(view(m, runner.id).active, true);
     child.say('관리자의 요청을 처리합니다.'); child.say('자동 처리를 시작했습니다. 종료하려면 Ctrl+C를 누르세요.'); await settle();
     assert.deepEqual([view(m, runner.id).state, view(m, runner.id).user, view(m, runner.id).serverLabel], ['connected', '관리자', '이 앱의 서버']);
-    child.say('Claude Code가 작업 도구(task·read·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
+    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
     assert.equal(view(m, runner.id).stateLabel, '처리 중');
     child.say('요청 알림 연결을 다시 시도합니다.'); await settle();
     assert.equal(view(m, runner.id).state, 'working', '처리 중에는 알림 재연결로 바꾸지 않는다');
@@ -450,7 +470,7 @@ test('상태: 준비 → 연결됨(사용자) → 처리 중 → 연결됨, 연�
     child.say('중앙 서버 연결을 확인한 뒤 다시 시도합니다.'); await settle();
     assert.equal(view(m, runner.id).state, 'waiting');
     assert.equal(timers.run(45000), 1); assert.equal(view(m, runner.id).state, 'connected', '조용해지면 다시 연결됨');
-    child.say('Claude Code가 작업 도구(task·read·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
+    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
     child.say('개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code) 또는 API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.'); await settle();
     assert.equal(view(m, runner.id).state, 'connected', '요청 실패 뒤에도 실행기는 계속 연결됨');
     const lines = m.lines(runner.id).map((l) => l.text);
@@ -747,7 +767,7 @@ test('공개 배포는 폐기된 루트 bat 대신 앱 실행기와 지원되는
       await m.start(runner.id);
       const child = runners.children.at(-1);
       // 4개 실행기(codex·claude-code·gemini-cli·antigravity) 모두 동일한 --mcp 옵션을 넘긴다
-      assert.deepEqual(child.args, ['--provider', want.ai, '--url', 'http://127.0.0.1:47123/mcp', '--mcp', String(want.mcp ?? 3)], name);
+      assert.deepEqual(child.args, ['--provider', want.ai, '--url', 'http://127.0.0.1:47123/mcp', '--mcp', '3'], name);
       assert.equal(child.env.HWPX_COWORK_TOKEN, LOCAL_TOKEN, `${name}: setx 로 둔 토큰 대신 앱이 환경 변수로`);
       await m.stop(runner.id);
     }

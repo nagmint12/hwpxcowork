@@ -22,8 +22,8 @@ import { DeleteSelectionCommand, ApplyCharFormatCommand, ApplyParaFormatCommand,
 import { readFormatBrush, storeFormatBrush, formatBrushBytes } from './format-brush'; // [hwpx-cowork]
 import { showFormatCopyDialog } from '@/ui/format-copy-dialog';
 import type { OperationDescriptor, ParaFormatTarget, RefreshPolicy, TextMutationEffects, EditCommand, EditContext, HeaderFooterSelectionSnapshot, FormValueTarget } from './command';
-import { selectCellIndicesInRange, paraFormatTargetsForCellBlock, withCellPathTarget, excludedCellKey } from './cell-block-format';
-import type { SelectedCellBlock } from './cell-block-format';
+import { selectCellIndicesInRange, paraFormatTargetsForCellBlock, withCellPathTarget, excludedCellKey, cellBlockMenuGeometry } from './cell-block-format';
+import type { SelectedCellBlock, CellBlockMenuGeometry } from './cell-block-format';
 import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-target';
 import type { SelectedOleRefLike } from '@/core/chart-data-target';
 import { VirtualScroll } from '@/view/virtual-scroll';
@@ -6642,6 +6642,23 @@ export class InputHandler {
     const block = this.getSelectedCellBlock();
     if (!block || block.cellPath) return null;
     return { sec: block.sec, ppi: block.ppi, ci: block.ci, cellIndices: [...block.cellIndices] };
+  }
+
+  /** [hwpx-cowork] F-02: 메뉴 활성화와 실행에 같은 물리 셀 범위를 쓴다. 엔진은 평면 표만 받는다. */
+  getCellBlockMenuGeometry(): ({ sec: number; ppi: number; ci: number } & CellBlockMenuGeometry) | null {
+    if (!this.cursor.isInCellSelectionMode() || this.hasExcludedCellSelection()) return null;
+    const ctx = this.cursor.getCellTableContext();
+    const range = this.cursor.getSelectedCellRange();
+    if (!ctx || !range || (ctx.cellPath?.length ?? 0) > 1) return null;
+    const { sec, ppi, ci } = ctx;
+    try {
+      const flat = this.wasm.getCellBlockCells(sec, ppi, ci, range.startRow, range.startCol, range.endRow, range.endCol);
+      const geometry = cellBlockMenuGeometry(range, flat, flat ? [] : (this.getSelectedCellBlock()?.cellIndices ?? []),
+        (cellIdx) => this.wasm.getCellInfo(sec, ppi, ci, cellIdx));
+      return geometry ? { sec, ppi, ci, ...geometry } : null;
+    } catch {
+      return null; // 문서 교체/되돌리기로 사라진 표 등 옛 선택을 실행하지 않는다.
+    }
   }
 
   /**

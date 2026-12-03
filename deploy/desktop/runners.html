@@ -13,12 +13,9 @@
       <div id="newServer" class="newserver" hidden>
         <label class="field"><span>주소</span><input id="url" type="text" inputmode="url" placeholder="https://서버 주소/" autocomplete="off" spellcheck="false" title="웹 화면 주소 또는 …/mcp 주소"></label>
         <label class="field"><span>내 토큰</span><input id="token" type="password" autocomplete="off" spellcheck="false" title="그 서버에서 받은 내 접속 토큰 — 이 PC에 암호화해 보관합니다"></label>
-        <button id="checkServer" class="secondary" title="서버에서 내 이름·권한과 새 연결 지원을 확인한 뒤 저장합니다">확인</button>
+        <button id="checkServer" class="secondary" title="서버에서 내 이름·권한과 MCP v3 지원을 확인한 뒤 저장합니다">확인</button>
       </div>
       <label class="check"><input id="auto" type="checkbox" checked><span title="앱을 켜면 이 실행기도 켭니다">자동 시작</span></label>
-      <details id="advanced" class="advanced"><summary>고급</summary>
-        <label class="field"><span>연결</span><select id="mcp" title="기본 연결 v3는 본문의 표를 TSV로 읽습니다."><option value="3">표를 TSV로 읽기(v3, 기본)</option><option value="2">새 연결(v2)</option><option value="1">예전 연결(v1)</option></select></label>
-      </details>
       <p id="formError" class="msg error" role="alert" hidden></p>
       <button id="addRunner" class="primary">추가하고 켜기</button>
     </div>

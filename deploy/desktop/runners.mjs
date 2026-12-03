@@ -1,6 +1,6 @@
 // AI 실행기 관리(2026-11-17 사용자 결정 — 저장소의 실행기 bat(start-codex-agent·start-claude-worker·start-gemini-agent …)을 앱이 대신한다).
 //   실행기 하나 = { AI(codex·claude-code·gemini-cli·antigravity) · 서버(이 앱의 서버 'local' 또는 '다른 서버') · 자동 시작 · 연결 방식(v3 TSV 기본, v2, v1) }.
-//   띄우는 것은 scripts/setup-worker.mjs → scripts/ai-worker.mjs(--provider · --url <서버>/mcp · --mcp 1|2|3) — 예전 bat 이 띄우던 실행기와 같은 코드다.
+//   띄우는 것은 scripts/setup-worker.mjs → scripts/ai-worker.mjs(--provider · --url <서버>/mcp · --mcp 3) — 예전 bat 이 띄우던 실행기와 같은 코드다. MCP 는 v3 하나(2026-12-03)
 //   '다른 서버' 토큰은 Electron safeStorage(vault)로 암호화해 설정 폴더(runner-secrets.json)에 두고, 실행기에는 환경 변수 HWPX_COWORK_TOKEN 으로만
 //   넘긴다 — 명령줄 인자·기록·화면·runners.json 에는 쓰지 않는다(기록 줄은 토큰 글자를 *** 로 가린다).
 //   상태는 실행기의 '[hwpx 개인 AI] …' 줄(server/worker.js DEFAULT_LOG, scripts/ai-worker.mjs)에서 읽는다.
@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
 export const LOCAL_SERVER = 'local';
-/** [hwpx-cowork 2026-12-02] managed = 앱이 공식 CLI 를 설치·로그인까지 돕는다(desktop-ai.mjs). mcp = 연결 방식(v1/v2/v3)을 고른다 — 4개 실행기 모두 동일 지원 */
+/** [hwpx-cowork 2026-12-02] managed = 앱이 공식 CLI 를 설치·로그인까지 돕는다(desktop-ai.mjs). mcp = MCP 연결을 쓰는 실행기(2026-12-03 부터 v3 하나 — 고르기 없음) */
 export const RUNNER_AIS = Object.freeze({
   codex: Object.freeze({ label: 'Codex', account: 'ChatGPT 구독', command: 'codex', managed: true, mcp: true }),
   'claude-code': Object.freeze({ label: 'Claude Code', account: 'Claude 구독', command: 'claude', managed: true, mcp: true }),
@@ -88,7 +88,7 @@ export function runnerLine(line) {
   if (user) return { kind: 'user', user: user[1], text };
   if (/^자동 처리를 시작했습니다/.test(text)) return { kind: 'ready', text };
   if (/실행기를 중지합니다/.test(text)) return { kind: 'stopping', text };
-  if (/작업 도구\(task·read·edit·finish\)로|MCP로 요청 전문|^모델 \S.* · 추론 강도 |^Codex (?:자동 선택|판단 실패로 기본 설정 사용):/.test(text)) return { kind: 'working', text };
+  if (/작업 도구\((?:task·)?read·ask·edit·finish(?: — GenOffice op)?\)로|^모델 \S.* · 추론 강도 |^Codex (?:자동 선택|판단 실패로 기본 설정 사용):/.test(text)) return { kind: 'working', text };
   if (/다시 시도합니다\.?$/.test(text)) return { kind: 'retry', text };
   if (/완료했습니다|사유를 MCP에 등록했습니다|묶음 제안으로 저장했습니다/.test(text)) return { kind: 'done', text };
   if (/^실행하지 못했습니다/.test(text)) return { kind: 'failed', config: false, text };   // 주소·네트워크 등 — 다시 띄우면 나을 수 있다
@@ -107,10 +107,9 @@ export function killTree(child, { platform = process.platform, run = spawnSync }
   } catch { /* 이미 끝남 */ }
 }
 
-// 저장된 목록에서 버전이 빠진 옛 실행기는 저장 당시의 v2로 다시 연다.
-function runnerMcp(value) {
-  const version = Number(value);
-  return [1, 3].includes(version) ? version : 2;
+// MCP 연결은 v3 하나다(2026-12-03 — 예전 연결 v1·v2 는 서버에서 지웠다). 저장된 목록의 옛 값(1·2·빠짐)도 v3 로 연다
+function runnerMcp() {
+  return 3;
 }
 
 function writeAtomic(file, text) {
@@ -281,7 +280,7 @@ export class RunnerManager extends EventEmitter {
   }
 
   // ── 다른 서버 ──
-  /** /api/me(이름·권한)와 /api/config(features.mcp2)를 확인한다. 토큰은 머리글로만 보낸다 */
+  /** /api/me(이름·권한)와 /api/config(features.mcp3·runnerRest)를 확인한다. 토큰은 머리글로만 보낸다 */
   async verify({ url, token } = {}) {
     const { base, mcpUrl } = serverAddress(url);
     const secret = String(token ?? '').trim();
@@ -338,13 +337,12 @@ export class RunnerManager extends EventEmitter {
     this.#list.runners.push(runner); this.#save(); this.#changed();
     return this.#view(runner);
   }
-  #checkMcp(ai, server, version) {
-    if (!RUNNER_AIS[ai].mcp || version === 1 || server === LOCAL_SERVER) return;
+  #checkMcp(ai, server) {
+    if (!RUNNER_AIS[ai].mcp || server === LOCAL_SERVER) return;
     const remote = this.#server(server);
-    if (version === 3 && !remote.mcp3) throw new Error('이 서버에서 MCP v3(TSV) 지원을 확인할 수 없습니다. 서버 연결을 다시 확인하거나 고급에서 서버가 지원하는 v2 또는 v1을 선택하세요.');
-    if (version === 2 && !remote.mcp2) throw new Error('이 서버는 새 연결(v2)을 지원하지 않습니다. 고급에서 예전 연결(v1)을 고르거나 서버를 업데이트해 주세요.');
+    if (!remote.mcp3) throw new Error('이 서버에서 MCP v3 지원을 확인할 수 없습니다. 서버 연결을 다시 확인하거나 서버를 업데이트해 주세요.');
   }
-  /** 자동 시작·연결 방식만 바꾼다(연결 방식은 다음에 켤 때부터) */
+  /** 자동 시작만 바꾼다(예전 인자 mcp 는 받기만 한다 — 연결은 v3 하나) */
   updateRunner(id, { autoStart, mcp } = {}) {
     const runner = this.#runner(id);
     if (mcp !== undefined && mcp !== null) { const version = runnerMcp(mcp); this.#checkMcp(runner.ai, runner.server, version); runner.mcp = version; }

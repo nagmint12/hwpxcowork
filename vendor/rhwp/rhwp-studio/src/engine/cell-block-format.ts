@@ -27,6 +27,55 @@ export type CellBlockRange = {
   endCol: number;
 };
 
+export type CellBlockMenuGeometry = {
+  range: CellBlockRange;
+  canTranspose: boolean;
+};
+
+/** [hwpx-cowork] F-02: 메뉴에 넘길 범위는 선택한 물리 셀의 전체 격자 범위다.
+ * 한/글의 Shift+화살표는 F5 선택 개수는 유지한 채 경계를 옮긴다(2022 메뉴 실측).
+ * 새 격자선을 품은 셀은 span이 늘 수 있다. 일부만 자르거나 선택하지 않은 칸까지 넣지 않는다.
+ */
+export function cellBlockMenuGeometry(
+  raw: CellBlockRange,
+  flat: Uint32Array | null,
+  fallbackIndices: readonly number[],
+  cellInfoAt: (cellIdx: number) => CellRowCol & { rowSpan: number; colSpan: number },
+): CellBlockMenuGeometry | null {
+  const count = flat ? flat.length / 3 : fallbackIndices.length;
+  if (count === 0) return null;
+  const size = (raw.endRow - raw.startRow + 1) * (raw.endCol - raw.startCol + 1);
+  // 모든 격자에 셀이 시작하면 유효한 표에서 병합은 바깥쪽 경계에만 걸칠 수 있다.
+  // 평범한 큰 블록을 그릴 때 칸별 WASM JSON 조회를 반복하지 않는다.
+  if (flat && count === size) {
+    let unit = true;
+    for (let i = 0; i < flat.length; i += 3) {
+      if (flat[i + 1] !== raw.endRow && flat[i + 2] !== raw.endCol) continue;
+      const cell = cellInfoAt(flat[i]);
+      if (cell.rowSpan !== 1 || cell.colSpan !== 1) { unit = false; break; }
+    }
+    if (unit) return { range: raw, canTranspose: true };
+  }
+  let startRow = Infinity;
+  let startCol = Infinity;
+  let endRow = -1;
+  let endCol = -1;
+  let area = 0;
+  let canTranspose = true;
+  for (let i = 0; i < count; i++) {
+    const { row, col, rowSpan, colSpan } = cellInfoAt(flat ? flat[i * 3] : fallbackIndices[i]);
+    if (!(rowSpan > 0 && colSpan > 0)) return null;
+    startRow = Math.min(startRow, row);
+    startCol = Math.min(startCol, col);
+    endRow = Math.max(endRow, row + rowSpan - 1);
+    endCol = Math.max(endCol, col + colSpan - 1);
+    area += rowSpan * colSpan;
+    if (rowSpan !== 1 || colSpan !== 1) canTranspose = false;
+  }
+  if (area !== (endRow - startRow + 1) * (endCol - startCol + 1)) return null;
+  return { range: { startRow, startCol, endRow, endCol }, canTranspose };
+}
+
 /** 중첩 표 경로의 마지막 엔트리 cellIndex(및 필요 시 cellParaIndex)를 지정 값으로 대체한다. */
 export function withCellPathTarget(
   path: readonly CellPathEntry[],
