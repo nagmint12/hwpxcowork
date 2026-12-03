@@ -1,18 +1,21 @@
 // 누름틀(CLICK_HERE) 채우기 — 편집기 엔진과 AI 도구의 결과 맞추기(2026-11-12, research/edit-preservation-20261112/range).
 //  · 엔진(engine/fields.js): 목록·안내문 자리 글·고르기 실패(없음·여럿)
 //  · 동등성: 같은 seed 에 같은 값을 (a) 편집기 엔진 WASM(rhwp setFieldValue) (b) 서버 엔진 변경 추적 채우기 → 모두 수락 으로 넣고 견준다
-//  · 임시 서버 MCP: list_fields → propose_fill_fields(실패 항목 포함) → 사람이 반영 → 파일 → 견줌, 되돌리기, lean 영수증
+//  · 임시 서버 MCP v3(2026-12-03 — MCP 는 v3 하나): read(view='fields') → edit {op:'fill'}(실패 항목이 있으면 한 호출 전체를 저장하지 않음) → 사람이 반영 → 파일 → 견줌, 되돌리기
 // seed tests/fixtures/field_fill_seed.hwpx = 편집기 엔진으로 누름틀 4칸(안내문만·값 있음·같은 이름 둘)을 넣고 한/글 2022(12.0.0.3146)가 다시 저장한 문서.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { listFields, pickField, fillFieldTracked, expandFieldFill } from '../engine/fields.js';
 import { startServer, uploadDoc, fixture, root } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved, proposalsOf } from './helpers/feat3-tbl-util.mjs';
+
+/** 누름틀 채우기 op 들(항목마다 op 하나 — 실패가 op 번호로 온다) → 영수증 */
+const fillOps = (fields) => fields.map((f) => ({ op: 'fill', fields: [f] }));
 
 const SEED = fixture('field_fill_seed.hwpx');
 const VALUES = [['신청인', 0, '홍길동'], ['소속', 0, '기획처'], ['날짜', 0, '2026-11-12'], ['날짜', 1, '11월']];
@@ -96,34 +99,36 @@ test('엔진: 빈 누름틀은 칸 안에 넣는다(최종본 자리로 넣으�
   assert.throws(() => fillFieldTracked(doc, f.ref, f.id, '한 줄\n두 줄', { author: '시험' }), (e) => e.code === 'BAD_VALUE');
 });
 
-for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 MCP(${mode}): list_fields → propose_fill_fields → 사람이 반영 → 편집기 엔진과 같은 문서, 되돌리기, lean 영수증`, { timeout: 120000 }, async () => {
+for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 MCP v3(${mode}): read fields → edit fill → 사람이 반영 → 편집기 엔진과 같은 문서, 되돌리기`, { timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'off' });
-  const clients = [];
+  let m = null;
   try {
     const api = srv.api('a');
     const doc = await uploadDoc(srv.base, srv.tokens.a, SEED);
     const route = `/api/docs/${doc.id}`;
     // realtime-tracked = 실시간 '변경 추적으로'(반영하면 변경 추적), realtime-final = 새 문서 기본(실시간 '고친 글만' — 반영하면 바로 최종 글, 되돌리기는 글로)
     if (mode === 'realtime-tracked') await api(`${route}/settings`, { method: 'PATCH', body: { track: 'tracked' } });
-    const connect = async (lean = false) => {
-      const client = new Client({ name: 'field-fill-test', version: 'test' }); clients.push(client);
-      await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp${lean ? '?lean=1' : ''}`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } }));
-      return (tool, args) => client.callTool({ name: tool, arguments: args });
-    };
-    const call = await connect();
-    const read = (r) => { assert.ok(!r.isError, r.content?.[0]?.text); return JSON.parse(r.content[0].text); };
-    const fields = read(await call('list_fields', { doc_id: doc.id }));
+    m = await connectV3(srv, 'a', { agent: 'FieldFillTest' });
+    const fields = await m.read(doc.id, { view: 'fields' });
     assert.equal(fields.length, 4);
     assert.ok(!('id' in fields[0]), '내부 필드 id 는 싣지 않는다');
-    const res = read(await call('propose_fill_fields', { doc_id: doc.id, fields: [
+    // 실패 항목이 든 호출: 그 항목들이 op 번호로 실패를 알리고, 한 호출은 다 저장되거나 하나도 저장되지 않는다(v3 edit)
+    const mixed = await m.edit(doc.id, fillOps([
       { name: '신청인', value: '홍길동' }, { name: '소속', value: '기획처' },
       { name: '날짜{{2}}', value: '모름' }, { name: '없는칸', value: 'x' }, { name: '소속', value: '대학혁신센터' },
-      { name: '날짜', occurrence: 0, value: '2026-11-12' }, { name: '날짜', occurrence: 1, value: '11월' }] }));
-    assert.deepEqual(res.map((x) => x.ok), [true, true, false, false, false, true, true]);
-    assert.match(res[2].error, /2번째.*없습니다/, '차례 넘침 = 그 항목만 실패(한/글 PutFieldText 는 아무것도 바꾸지 않는다)');
-    assert.match(res[3].error, /없습니다/);
-    assert.match(res[4].error, /이미 그 값/);
-    const made = res.filter((x) => x.ok).map((x) => x.proposal);
+      { name: '날짜', occurrence: 0, value: '2026-11-12' }, { name: '날짜', occurrence: 1, value: '11월' }]));
+    assert.deepEqual(mixed.saved, [], JSON.stringify(mixed));
+    const err = (i) => (mixed.failed || []).filter((f) => f.op === i).map((f) => f.error).join(' | ');
+    assert.deepEqual([...new Set((mixed.failed || []).map((f) => f.op))].sort(), [2, 3, 4], JSON.stringify(mixed.failed));
+    assert.match(err(2), /2번째.*없습니다/, '차례 넘침 = 그 항목 실패(한/글 PutFieldText 는 아무것도 바꾸지 않는다)');
+    assert.match(err(3), /없습니다/);
+    assert.match(err(4), /이미 그 값/);
+    assert.equal((await api(`${route}/proposals`)).length, 0, '실패가 든 호출은 아무것도 저장하지 않는다');
+    // 맞는 항목만 다시
+    const rc = assertSaved(await m.edit(doc.id, fillOps([{ name: '신청인', value: '홍길동' }, { name: '소속', value: '기획처' },
+      { name: '날짜', occurrence: 0, value: '2026-11-12' }, { name: '날짜', occurrence: 1, value: '11월' }])));
+    const made = await proposalsOf(api, doc.id, receiptPids(rc));
+    assert.equal(made.length, 4);
     assert.ok(made.every((p) => p.type === 'replace' && p.field?.name), '바꿈 제안(field 표시) — 카드는 예전 바꿈 제안 꼴');
     assert.deepEqual(made.map((p) => [p.ref, p.find, p.replace]), [['s0/p0', '이름을 쓰세요', '홍길동'], ['s0/p1', '대학혁신센터', '기획처'], ['s0/p2', '', '2026-11-12'], ['s0/p2', '날짜', '11월']]);
     for (const p of made) { const r = await api.res(`${route}/proposals/${p.pid}/apply`, { method: 'POST' }); assert.ok(r.ok, JSON.stringify(r.data)); }
@@ -137,15 +142,10 @@ for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 M
 
     // 되돌리기: 안내문 자리 칸(신청인)은 안내문이 돌아오고 dirty 도 0 — 다시 빈 칸으로 읽힌다. 빈 칸(날짜[0])은 다시 빈 칸
     for (const p of [made[0], made[2]]) { const u = await api.res(`${route}/proposals/${p.pid}/undo`, { method: 'POST' }); assert.ok(u.ok, JSON.stringify(u.data)); }
-    const after = read(await call('list_fields', { doc_id: doc.id }));
+    const after = await m.read(doc.id, { view: 'fields' });
     assert.deepEqual(after.map((f) => [f.name, f.value, f.isGuide]), [['신청인', '', true], ['소속', '기획처', false], ['날짜', '', false], ['날짜', '11월', false]]);
-
-    // lean 연결: 같은 도구, 영수증 꼴
-    const lean = await connect(true);
-    const rr = read(await lean('propose_fill_fields', { doc_id: doc.id, fields: [{ name: '신청인', value: '김철수' }, { name: '없는칸', value: 'x' }] }));
-    assert.ok(Array.isArray(rr.results) && rr.results.length === 2 && rr.results[0].ok === true && rr.results[1].ok === false, JSON.stringify(rr));
   } finally {
-    for (const c of clients) await c.close().catch(() => {});
+    await m?.close();
     await srv.stop();
   }
 });
@@ -153,33 +153,33 @@ for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 M
 // GPT 검토 지적(2026-11-12) 회귀: P1 오래된 채우기 제안이 사람이 그새 넣은 값을 덮어씀 · P2 '고친 글만'에서 비운 칸을 되돌리면 원래 값이 칸 밖에 돌아옴
 for (const track of ['final', 'tracked']) test(`검토 회귀(${track}): 그새 바뀐 칸에 오래된 채우기 제안은 STALE, 비운 칸 되돌리기는 칸 안으로`, { timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'off' });
-  const client = new Client({ name: 'field-fill-review', version: 'test' });
+  let m = null;
   try {
     const api = srv.api('a');
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } }));
-    const call = async (tool, args) => { const r = await client.callTool({ name: tool, arguments: args }); assert.ok(!r.isError, r.content?.[0]?.text); return JSON.parse(r.content[0].text); };
+    m = await connectV3(srv, 'a', { agent: 'FieldFillReview' });
+    const fill = async (id, fields) => (await proposalsOf(api, id, receiptPids(assertSaved(await m.edit(id, fillOps(fields))))))[0];
     const open = async () => { const doc = await uploadDoc(srv.base, srv.tokens.a, SEED); await api(`/api/docs/${doc.id}/settings`, { method: 'PATCH', body: { track } }); return doc; };
-    const field = async (id, name) => (await call('list_fields', { doc_id: id })).find((x) => x.name === name);
-    // P1
+    const field = async (id, name) => (await m.read(id, { view: 'fields' })).find((x) => x.name === name);
+    // P1 — 사람의 바꿈은 웹 REST 제안으로(예전 시험의 propose_changes 자리)
     const d1 = await open(); const r1 = `/api/docs/${d1.id}`;
-    const [fill] = await call('propose_fill_fields', { doc_id: d1.id, fields: [{ name: '소속', value: 'proposal' }] });
-    const [human] = await call('propose_changes', { doc_id: d1.id, proposals: [{ ref: 's0/p1', find: '대학혁신센터', replace: 'person' }] });
-    assert.ok((await api.res(`${r1}/proposals/${human.proposal.pid}/apply`, { method: 'POST' })).ok);
-    const stale = await api.res(`${r1}/proposals/${fill.proposal.pid}/apply`, { method: 'POST' });
+    const fillP = await fill(d1.id, [{ name: '소속', value: 'proposal' }]);
+    const human = await api(`${r1}/proposals`, { method: 'POST', body: { ref: 's0/p1', find: '대학혁신센터', replace: 'person' } });
+    assert.ok((await api.res(`${r1}/proposals/${human.pid}/apply`, { method: 'POST' })).ok);
+    const stale = await api.res(`${r1}/proposals/${fillP.pid}/apply`, { method: 'POST' });
     assert.equal(stale.status, 409, JSON.stringify(stale.data));
     assert.equal(stale.data.error, 'STALE');
     assert.equal((await field(d1.id, '소속')).value, 'person', '사람이 넣은 값이 남는다');
     // P2
     const d2 = await open(); const r2 = `/api/docs/${d2.id}`;
-    const [clear] = await call('propose_fill_fields', { doc_id: d2.id, fields: [{ name: '소속', value: '' }] });
-    assert.ok((await api.res(`${r2}/proposals/${clear.proposal.pid}/apply`, { method: 'POST' })).ok);
+    const clear = await fill(d2.id, [{ name: '소속', value: '' }]);
+    assert.ok((await api.res(`${r2}/proposals/${clear.pid}/apply`, { method: 'POST' })).ok);
     assert.equal((await field(d2.id, '소속')).value, '');
-    const u = await api.res(`${r2}/proposals/${clear.proposal.pid}/undo`, { method: 'POST' });
+    const u = await api.res(`${r2}/proposals/${clear.pid}/undo`, { method: 'POST' });
     assert.ok(u.ok, JSON.stringify(u.data));
     assert.equal((await field(d2.id, '소속')).value, '대학혁신센터', '원래 값이 칸 안으로 돌아온다');
     assert.equal((await api(`${r2}/paragraphs`)).find((p) => p.ref === 's0/p1').text, '가나다라마바사1 소속:대학혁신센터');
   } finally {
-    await client.close().catch(() => {});
+    await m?.close();
     await srv.stop();
   }
 });
@@ -191,42 +191,45 @@ test('한/글 실측: 같은 이름 누름틀 — 이름만 주면 모든 칸, �
   assert.deepEqual(expandFieldFill(doc, { fieldFill: { name: '날짜', occurrence: null }, replace: 'D' }).map((x) => x.fieldFill.occurrence), [0, 1]);
   assert.deepEqual(expandFieldFill(doc, { fieldFill: { name: '날짜{{1}}', occurrence: null }, replace: 'E' }).map((x) => [x.fieldFill.name, x.fieldFill.occurrence]), [['날짜', 1]]);
   const srv = await startServer({ ai: 'off' });
-  const client = new Client({ name: 'field-fill-same-name', version: 'test' });
+  let m = null;
   try {
     const api = srv.api('a');
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } }));
-    const call = async (tool, args) => { const r = await client.callTool({ name: tool, arguments: args }); assert.ok(!r.isError, r.content?.[0]?.text); return JSON.parse(r.content[0].text); };
+    m = await connectV3(srv, 'a', { agent: 'FieldFillSameName' });
     const d = await uploadDoc(srv.base, srv.tokens.a, SEED); const route = `/api/docs/${d.id}`;
+    // 한 op 의 fields 그대로(이름만 준 칸은 그 이름의 칸 모두로 나뉜다) → 저장된 제안을 모두 반영
     const fill = async (fields) => {
-      const res = await call('propose_fill_fields', { doc_id: d.id, fields });
-      for (const x of res.filter((y) => y.ok)) assert.ok((await api.res(`${route}/proposals/${x.proposal.pid}/apply`, { method: 'POST' })).ok);
-      return res;
+      const rc = await m.edit(d.id, [{ op: 'fill', fields }]);
+      if (rc.failed?.length) return { failed: rc.failed, made: [] };
+      const made = await proposalsOf(api, d.id, receiptPids(rc));
+      for (const x of made) assert.ok((await api.res(`${route}/proposals/${x.pid}/apply`, { method: 'POST' })).ok);
+      return { made };
     };
-    const values = async () => (await call('list_fields', { doc_id: d.id })).filter((f) => f.name === '날짜').map((f) => f.value);
+    const values = async () => (await m.read(d.id, { view: 'fields' })).filter((f) => f.name === '날짜').map((f) => f.value);
     const para = async () => (await api(`${route}/paragraphs`)).find((p) => p.ref === 's0/p2').text;
     // 한/글 B: PutFieldText('날짜','D') → 'D가나다라마바사2 날짜:D'
     const r1 = await fill([{ name: '날짜', value: 'D' }]);
-    assert.deepEqual(r1.map((x) => [x.ok, x.proposal?.field?.occurrence]), [[true, 0], [true, 1]], '칸마다 제안 하나');
+    assert.deepEqual(r1.made.map((x) => x.field?.occurrence), [0, 1], '칸마다 제안 하나');
     assert.deepEqual(await values(), ['D', 'D']);
     assert.equal(await para(), 'D가나다라마바사2 날짜:D');
     // 한/글 B: PutFieldText('날짜{{1}}','E') → 'D가나다라마바사2 날짜:E'
     const r2 = await fill([{ name: '날짜{{1}}', value: 'E' }]);
-    assert.equal(r2.length, 1);
+    assert.equal(r2.made.length, 1);
     assert.equal(await para(), 'D가나다라마바사2 날짜:E');
     // occurrence 인자도 같은 뜻(0부터)
     await fill([{ name: '날짜', occurrence: 0, value: 'F' }]);
     assert.deepEqual(await values(), ['F', 'E']);
-    // 한/글 A: '이름{{9}}'·'없는칸' 은 아무것도 바꾸지 않는다(우리는 그 항목을 실패로 알린다)
+    // 한/글 A: '이름{{9}}'·'없는칸' 은 아무것도 바꾸지 않는다(우리는 실패로 알리고, v3 edit 는 그 호출 전체를 저장하지 않는다)
     const r3 = await fill([{ name: '날짜{{9}}', value: 'x' }, { name: '없는칸', value: 'x' }]);
-    assert.deepEqual(r3.map((x) => x.ok), [false, false]);
+    assert.ok(r3.failed?.length >= 1 && r3.made.length === 0, JSON.stringify(r3));
+    assert.match(r3.failed.map((f) => f.error).join(' | '), /없습니다/);
     assert.deepEqual(await values(), ['F', 'E']);
     // 한/글 C: PutFieldText('날짜','') → 모두 비움
     const r4 = await fill([{ name: '날짜', value: '' }]);
-    assert.equal(r4.filter((x) => x.ok).length, 2);
+    assert.equal(r4.made.length, 2);
     assert.deepEqual(await values(), ['', '']);
     assert.equal(await para(), '가나다라마바사2 날짜:');
   } finally {
-    await client.close().catch(() => {});
+    await m?.close();
     await srv.stop();
   }
 });

@@ -13,7 +13,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createAiDebug, withAiDebug, debugRecord, createDebugStdioTransport, debugStream } from '../server/ai-debug.js';
-import { AiProposer, parseResult } from '../server/ai.js';
+import { AiProposer } from '../server/ai.js';
+import { V2_NUDGES } from '../server/api-tool-loop.js';
+import { fakeBrief, fakeToolContext } from './helpers/apiv3-fake.mjs';
 import { runProcess, CodexProposer } from '../server/codex-ai.js';
 import { ClaudeCodeProposer } from '../server/claude-cli-ai.js';
 import { createMcpServer } from '../server/mcp.js';
@@ -41,13 +43,15 @@ function events(dir) {
 }
 const raw = event => fs.readFileSync(path.join(event.folder, event.file));
 const payload = event => JSON.parse(raw(event));
-const empty = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '검토했습니다.', instructionSummary: '검토', noChangesReason: '대상 문장의 문맥과 표현이 적절하여 변경이 필요하지 않습니다.' };
-const input = { kind: 'instruct', target: { ref: 's0/p1' }, context: [{ ref: 's0/p1', text: '둘째 문단입니다.', isTarget: true }], attachments: [], instruction: '표현 확인' };
+// 2026-12-03: MCP 는 v3 하나 — API 실행은 runV2(요청 내용 + 작업 도구). 예전 최종 JSON 의 파서 입력·스키마 판정 기록(result.parse.input·result.validation.error)은 지웠다
+const input = { brief: fakeBrief({ instruction: '표현 확인', target: { ref: 's0/p1' } }) };
+const run = (ai) => ai.runV2(input, { toolContext: fakeToolContext() });
 const response = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
-function envelope(provider, text) {
-  return provider === 'anthropic' ? { model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: {} }
-    : provider === 'gemini' ? { candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }], usageMetadata: {} }
-    : { status: 'completed', model: 'test', output: [{ type: 'message', content: [{ type: 'output_text', text }] }], usage: {} };
+/** 끝내는 도구 호출(finish) 한 차례 — 제공자 꼴 */
+function finishEnvelope(provider, args) {
+  return provider === 'anthropic' ? { model: 'test', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_fin', name: 'finish', input: args }], usage: {} }
+    : provider === 'gemini' ? { candidates: [{ finishReason: 'STOP', content: { parts: [{ functionCall: { id: 'fc_fin', name: 'finish', args } }] } }], usageMetadata: {} }
+    : { status: 'completed', model: 'test', output: [{ type: 'function_call', call_id: 'fin', name: 'finish', arguments: JSON.stringify(args) }], usage: {} };
 }
 
 test('큰 한글·바이너리 원문을 자르지 않고 SHA256으로 확인하며 시도별 증거를 보존한다', t => {
@@ -74,37 +78,26 @@ test('동시 요청의 비동기 문맥과 원문이 섞이지 않는다', async
   for (const event of events(dir).filter(event => event.kind === 'original')) assert.equal(raw(event).toString(), `request-${event.context.requestId}`);
 });
 
-for (const provider of ['anthropic', 'openai', 'gemini']) for (const valid of [false, true]) test(`${provider}: ${valid ? '성공' : '스키마 실패'} 응답 원문과 실제 파서 입력·판정 보존`, async t => {
-  const dir = workspace(t), text = JSON.stringify(valid ? empty : { ...empty, proposals: [{ ref: 19, find: '원문', replace: '새 글', reason: '서식 오류 재현' }] });
-  const body = JSON.stringify(envelope(provider, text));
+for (const provider of ['anthropic', 'openai', 'gemini']) test(`${provider}: 응답 원문·모델 차례·도구 결과를 기록하고 인증 키는 남기지 않는다`, async t => {
+  const dir = workspace(t), args = { no_changes_reason: '대상 문장의 문맥과 표현이 적절하여 변경이 필요하지 않습니다.' };
+  const body = JSON.stringify(finishEnvelope(provider, args));
   const ai = new AiProposer({ ai: { provider, enabled: true, model: 'test', effort: 'medium' } }, { key: 'test-private-key', fetch: async () => new Response(body) });
-  const execute = () => withAiDebug({ directory: dir, context: { docId: 'doc', requestId: 4, attempt: 2 } }, () => ai.run(input));
-  if (valid) await execute(); else await assert.rejects(execute(), { code: 'API_RESULT_FORMAT' });
+  const done = await withAiDebug({ directory: dir, context: { docId: 'doc', requestId: 4, attempt: 2 } }, () => run(ai));
+  assert.deepEqual(done.finished, { status: 'done', tool: 'finish' });
   const all = events(dir), http = all.filter(event => event.kind === 'http.response');
   assert.ok(http.length >= 1); for (const event of http) assert.equal(raw(event).toString(), body);
-  assert.equal(raw(all.find(event => event.kind === 'result.parse.input')).toString(), text);
-  if (!valid) {
-    const failure = all.find(event => event.kind === 'result.validation.error');
-    assert.equal(failure.validator, 'RunSchema');
-    assert.ok(failure.error.issues.some(issue => issue.path[0] === 'proposals'));
-  }
+  assert.ok(all.some(event => event.kind === 'model.turn' && event.context.requestId === 4), '모델 차례');
+  const tool = all.find(event => event.kind === 'tool.result');
+  assert.equal(tool.tool, 'finish');
   assert.ok(!all.some(event => raw(event).toString().includes('test-private-key')), '인증 헤더는 기록하지 않는다');
 });
 
 for (const status of [200, 429]) test(`HTTP ${status}: JSON 해석 불가/오류 본문도 수신 바이트 그대로 저장`, async t => {
   const dir = workspace(t), text = 'not JSON\r\n원격 오류 원문';
   const ai = new AiProposer({ ai: { provider: 'anthropic', enabled: true, model: 'test' } }, { key: 'fake', fetch: async () => new Response(text, { status }) });
-  await assert.rejects(withAiDebug({ directory: dir }, () => ai.run(input)));
+  await assert.rejects(withAiDebug({ directory: dir }, () => run(ai)));
   const e = events(dir).find(e => e.kind === 'http.response');
   assert.equal(e.status, status); assert.equal(raw(e).toString(), text);
-});
-
-test('JSON 문법·Claude 중첩 JSON·필수 항목 오류를 서로 구별하고 원래 예외를 유지한다', async t => {
-  const dir = workspace(t);
-  for (const [text, options, validator] of [['{broken', {}, 'JSON.parse'], [JSON.stringify({ ...empty, proposals: '[broken' }), { jsonText: true }, 'inflateJsonText'], ['{}', {}, 'RunSchema']]) {
-    await withAiDebug({ directory: dir }, () => assert.throws(() => parseResult(text, options), error => error.code === 'API_RESULT_FORMAT' && error.cause != null));
-    assert.equal(events(dir).filter(e => e.kind === 'result.validation.error').at(-1).validator, validator);
-  }
 });
 
 test('기록 폴더를 쓸 수 없으면 원문 기록 없이 모델을 실행하지 않는다', async t => {
@@ -163,7 +156,8 @@ for (const name of ['codex', 'claude']) test(`${name}: 실제 Proposer의 가짜
   const launch = await (name === 'codex' ? fakeCodex : fakeClaude)(dir, { mode: 'fail' });
   const ai = new (name === 'codex' ? CodexProposer : ClaudeCodeProposer)({ model: 'test' }, { tempRoot: work, resolveCommand: async () => launch });
   await assert.rejects(withAiDebug({ directory: path.join(dir, 'debug'), context: { docId: 'test-document', requestId: 7, attempt: 2 } }, () => ai.runMcp(
-    { type: 'request', docId: 'test-document', requestId: 7, attempt: 2 }, { url: 'http://localhost:8787/mcp', token: 'fake-token', session: 'test-session' })), { code: 'CODEX_FAILED' });
+    { type: 'request', docId: 'test-document', requestId: 7, attempt: 2, surface: 'v3' }, { url: 'http://localhost:8787/mcp', token: 'fake-token', session: 'test-session',
+      brief: { surface: 'v3', doc_id: 'test-document', request_id: 7, attempt: 2, status: 'working', instruction: '실패 재현' } })), { code: 'CODEX_FAILED' });   // CLI 실행기는 v3 요청 내용(brief)이 꼭 있다(2026-12-03)
   assert.deepEqual(fs.readdirSync(work), []);
   const streams = events(path.join(dir, 'debug')).filter(e => e.kind === 'stream.end').map(e => fs.readFileSync(path.join(e.folder, payload(e).file), 'utf8'));
   assert.ok(streams.some(text => text.includes('private provider secret-token')));
@@ -174,7 +168,7 @@ test('HTTP 응답 수신 도중 끊기면 받은 부분과 incomplete 상태를 
   const ai = new AiProposer({ ai: { provider: 'anthropic', enabled: true, model: 'test' } }, { key: 'fake', fetch: async () => new Response(new ReadableStream({
     start(controller) { controller.enqueue(prefix); setTimeout(() => controller.error(new Error('connection reset')), 30); },
   })) });
-  await assert.rejects(withAiDebug({ directory: dir }, () => ai.run(input)));
+  await assert.rejects(withAiDebug({ directory: dir }, () => run(ai)));
   const e = events(dir).find(e => e.kind === 'http.response');
   assert.equal(e.complete, false); assert.deepEqual(raw(e), prefix);
 });
@@ -187,36 +181,37 @@ test('채널/MCP의 SDK 인자 검사 이전 원문과 거절 응답을 한 실�
   const server = createMcpServer({ service, user: { name: 'tester', role: 'admin' }, agentName: 'Claude Code', session: 'channel-test' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
-  const args = { doc_id: doc.id, request_id: 'not-a-number', proposals: [{ ref: 's0/p1', find: '문단', replace: '변경' }] };
-  try { const result = await client.callTool({ name: 'propose_changes', arguments: args }); assert.equal(result.isError, true); }
+  const args = { doc_id: doc.id, request_id: 'not-a-number', ops: [{ op: 'replace', at: 's0/p1', find: '문단', with: '변경' }] };
+  try { const result = await client.callTool({ name: 'edit', arguments: args }); assert.equal(result.isError, true); }
   finally { await client.close(); await server.close(); }
-  const received = events(path.join(dir, 'runtime/ai-debug')).find(e => e.kind === 'mcp.in' && e.context.tool === 'propose_changes');
+  const received = events(path.join(dir, 'runtime/ai-debug')).find(e => e.kind === 'mcp.in' && e.context.tool === 'edit');
   assert.deepEqual(payload(received).params.arguments, args);
   const rejected = events(path.join(dir, 'runtime/ai-debug')).find(e => e.kind === 'mcp.out' && e.runId === received.runId);
   assert.equal(rejected.outcome, 'rejected');
   assert.equal(rejected.state.version, doc.version);
 });
 
-test('사용자 실패와 같은 서버 개인 Claude 키 경로: 도구 저장 후 최종 실패 원문·부분 결과·엔진 상태 보존', async t => {
-  // 예전 연결(v1) 시험 — 서버 AI 기본이 새 연결(v2)이 된 뒤(2026-11-17) config.ai.mcp 로 예전 연결을 고른다
-  const dir = workspace(t), user = { name: 'tester', role: 'admin' }, config = { dataDir: dir, configFile: path.join(dir, 'config.json'), ai: { mcp: 'v1' }, agents: { leaseMinutes: 10 } };
+test('사용자 실패와 같은 서버 개인 Claude 키 경로: 도구 저장 후 끝내지 않은 답 원문·부분 결과·엔진 상태 보존', async t => {
+  const dir = workspace(t), user = { name: 'tester', role: 'admin' }, config = { dataDir: dir, configFile: path.join(dir, 'config.json'), ai: {}, agents: { leaseMinutes: 10 } };
   const store = new Store(path.join(dir, 'docs')), service = new Service({ store, config, hub: { broadcast() {}, broadcastAll() {} }, ai: { enabled: false } });
   const doc = store.create({ fileName: 'fixture.hwpx', bytes: fs.readFileSync(fixture('tool_memo_tracked.hwpx')), by: user.name });
   let round = 0;
-  const invalid = JSON.stringify({ summary: '저장 완료', proposals: [] });
-  service.personalAi = createPersonalAi({ config, fetchImpl: async () => ++round === 1 ? response({ model: 'test', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'propose_changes', input: { proposals: [{ ref: 's0/p1', find: '둘째 문단입니다.', replace: '두 번째 문단입니다.', reason: '표현' }] } }], usage: {} }) : response(envelope('anthropic', invalid)) });
+  const unfinished = '저장 완료';   // 끝내는 도구(edit 의 done·finish) 없이 글로만 '완료'라고 답한다
+  service.personalAi = createPersonalAi({ config, fetchImpl: async () => ++round === 1
+    ? response({ model: 'test', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'edit', input: { ops: [{ op: 'replace', at: 's0/p1', find: '둘째 문단입니다.', with: '두 번째 문단입니다.', reason: '표현' }] } }], usage: {} })
+    : response({ model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: unfinished }], usage: {} }) });
   service.personalAi.save(user, { provider: 'anthropic', model: 'test', key: 'fake-key' });
   let request;
   await assert.rejects(service.createRequest(doc.id, { kind: 'instruct', route: 'server', target: { ref: 's0/p1' }, instruction: '표현 수정' }, user), error => {
     request = error.extra?.request; return error.code === 'AI_FAILED' && request.status === 'failed';
   });
-  assert.equal(round, 2);
-  assert.equal((await service.listProposals(doc.id)).length, 1);
-  const all = events(path.join(dir, 'runtime/ai-debug')), failure = all.find(e => e.kind === 'result.validation.error');
-  assert.equal(raw(failure).toString(), invalid);
+  assert.equal(round, 2 + V2_NUDGES, '도구 한 번 + 글 답(재촉 포함)');
+  assert.equal((await service.listProposals(doc.id)).length, 1, '저장된 부분 결과는 남는다');
+  const all = events(path.join(dir, 'runtime/ai-debug')), failure = all.find(e => e.kind === 'v3.unfinished');
+  assert.equal(raw(failure).toString(), unfinished);
   assert.equal(failure.context.requestId, request.rid);
   assert.equal(failure.state.request.status, 'working');
-  assert.ok(failure.error.issues.some(issue => issue.path[0] === 'alternatives'));
+  assert.ok(all.some(e => e.kind === 'loop.error' && raw(e).toString().includes('API_MCP_INCOMPLETE')));
   assert.ok(all.some(e => e.kind === 'service.request.failed' && e.state.request.status === 'failed'));
 });
 
@@ -279,20 +274,6 @@ test('기존 외부 채널 작업공간에 사용자 설정을 보존해 hook을
   const bytes = Buffer.from(JSON.stringify({ session_id: 'outside', hook_event_name: 'Stop', last_assistant_message: '끝' }));
   execFileSync(process.execPath, [hook], { cwd: dir, input: bytes, env: { ...process.env, HWPX_COWORK_DEBUG_DIR: path.join(dir, 'debug') } });
   assert.deepEqual(raw(events(path.join(dir, 'debug')).find(e => e.kind === 'claude.hook.input')), bytes);
-});
-
-test('관리자 MCP 실험 경로도 원시 HTTP·SDK 입력·Ajv 거절 근거를 기록한다', async () => {
-  const srv = await startServer(), client = new Client({ name: 'codex', version: 'debug-test' });
-  const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp/admin-test`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.admin}` } } });
-  try {
-    await client.connect(transport, { timeout: 3000 });
-    const result = await client.callTool({ name: 'enable_tools', arguments: { groups: ['invalid-group'] } }, undefined, { timeout: 3000 });
-    assert.equal(result.isError, true);
-    const all = events(path.join(srv.dataDir, 'runtime/ai-debug'));
-    assert.ok(all.some(e => e.kind === 'http.mcp.body' && e.context.route === 'admin-mcp-http' && e.context.tool === 'enable_tools'));
-    assert.ok(all.some(e => e.kind === 'mcp.in' && e.context.route === 'admin-mcp' && e.context.tool === 'enable_tools'));
-    assert.ok(all.some(e => e.kind === 'lab.tool.schema.error' && e.validator === 'AjvJsonSchemaValidator'));
-  } finally { await transport.terminateSession().catch(() => {}); await client.close(); await srv.stop(); }
 });
 
 test('stdio wire: 잘못된 JSON도 SDK 해석 전 수신 바이트로 보존한다', async t => {

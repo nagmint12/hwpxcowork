@@ -1,6 +1,7 @@
 // node --test tests/edit_verify.test.mjs — 편집 뒤 검증(server/edit-verify.js, 2026-11-12).
 //   · V1 구조: 저장 직전 바이트의 ID 참조·변경 추적 짝·필드(메모) 짝·XML 짝이 이번 편집으로 새로 깨졌으면 저장하지 않고 VERIFY_ 오류
-//   · V2 의도: 이번 커밋에 적용된 제안의 글이 결과에 있고 대상 밖 문단이 그대로인가 — 제안 객체의 기호 키(JSON 에 안 나옴)·lean 영수증 warning
+//   · V2 의도: 이번 커밋에 적용된 제안의 글이 결과에 있고 대상 밖 문단이 그대로인가 — 제안 객체의 기호 키(JSON 에 안 나옴)·MCP v3 edit 영수증 saved[].warning
+//     (2026-12-03 MCP 는 v3 하나 — 예전 lean 영수증(leanReceipt) 확인을 v3 edit 영수증으로 옮김, 원본 backups/mcp-v3-only_2026-12-03/tests/edit_verify.test.mjs)
 // 고장은 시험에서만 넣는다: 저장 직전 한 번만 HwpxDoc.prototype.save 를 감싸 문서 XML 을 망가뜨린다(실제 서비스 경로 — 운영 코드에 시험 분기 없음).
 // 정상 대조군은 실제 propose_* 흐름(바꿈·나눔·넣기·서식·표·메모·대기 제안·되돌리기·변경 수락·완료 자동 반영)으로 오탐을 센다.
 import test from 'node:test';
@@ -13,7 +14,6 @@ import { Store } from '../server/store.js';
 import { HwpxDoc, diffDocs } from '../engine/doc.js';
 import { fixture } from './helpers/server.mjs';
 import { xmlProblem, structureIssues, intentWarnings, narrowDiff, VERIFY_NOTE } from '../server/edit-verify.js';
-import { leanReceipt } from '../server/lean.js';
 import { createMcpServer } from '../server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -31,6 +31,17 @@ async function setup(t, settings = TRACKED) {
   const texts = async () => (await store.doc(id)).paragraphs({ view: 'final', nested: false }).map((p) => p.text);
   return { store, service, id, texts, meta: () => store.readMeta(id) };
 }
+// MCP v3 연결(메모리 — server/mcp.js createMcpServer): edit 영수증을 그대로 받는다
+async function v3(t, service) {
+  const server = createMcpServer({ service, user, agentName: 'Claude' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  const client = new Client({ name: 'verify-v3', version: '1' }); await client.connect(left);
+  t.after(() => client.close());
+  return async (name, args) => { const r = await client.callTool({ name, arguments: args }); assert.ok(!r.isError, r.content?.[0]?.text); return JSON.parse(r.content[0].text); };
+}
+// V2 결함 주입의 제안(서비스 꼴) → 같은 뜻의 v3 edit op
+const v3op = (body) => (body.type === 'insert' ? { op: 'insert', after: body.afterRef, text: body.text } : { op: 'replace', at: body.ref, find: body.find, with: body.replace });
 
 // 다음 저장 한 번만 문서 XML 을 망가뜨린다(구역 0 글 → 글)
 // mutate 가 글을 돌려주면 구역 0 을 그 글로, null 이면 문서를 직접 고친 것(서식 바꾸기 등). skip = 앞서 그대로 둘 저장 수
@@ -75,7 +86,7 @@ for (const [name, mutate, expect] of V1_FAULTS) {
     assert.ok(err, '오류가 나야 한다(검사 전 코드는 망가진 문서를 그대로 저장한다)');
     assert.equal(err.code, 'VERIFY_STRUCTURE', err.message);
     assert.match(err.message, expect);
-    assert.match(err.message, /저장하지 않았습니다/); assert.match(err.message, /read_document|fail_request/);
+    assert.match(err.message, /저장하지 않았습니다/); assert.match(err.message, /read_document|fail_request|read\(|finish\(/, '다음 할 일(다시 읽기·실패로 알리기)');
     assert.equal(meta().version, v0, '기록이 오르지 않는다');
     assert.ok(store.currentBytes(id).equals(bytes0), '파일이 그대로다');
     assert.equal(meta().proposals.length, 0, '제안도 남지 않는다(한 거래)');
@@ -90,19 +101,29 @@ const V2_FAULTS = [
   ['엉뚱한 문단이 바뀜', { ref: 's0/p2', find: '셋째', replace: '세 번째' }, (xml) => xml.replace('첫째 문단입니다', '첫째 문단이었습니다'), /대상 밖 문단도 바뀜\(s0\/p0/],
   // 2026-11-12 검토 지적: 글이 같은 문단의 서식 변화(XML 만 다름)를 모두 대상 밖 검사에서 뺐다
   ['대상 밖 문단의 서식이 바뀜', { ref: 's0/p2', find: '셋째', replace: '세 번째' }, (xml, doc) => { doc.formatRange('s0/p0', { start: 0, end: 2, char: { bold: true } }); return null; }, /대상 밖 문단도 바뀜\(s0\/p0/],
-  ['요청한 글이 결과에 없음', { ref: 's0/p2', find: '셋째', replace: '세 번째' }, (xml) => xml.replace('세 번째', '세번'), /바꾼 글 「세 번째」 이 결과 문단에 없음/],
-  ['넣은 글이 결과에 없음', { type: 'insert', afterRef: 's0/p2', text: '새로 넣는 문단입니다.' }, (xml) => xml.replace('새로 넣는 문단입니다.', '다른 글'), /넣은 글 「새로 넣는 문단입니다\.」 이 결과에 없음/],
+  // 본문의 그 글(마지막 등장)을 망가뜨린다 — 자동 반영 문서(v3 길)는 앞쪽 작업 기록 메모에도 같은 글이 있다(「셋째」 → 「세 번째」)
+  ['요청한 글이 결과에 없음', { ref: 's0/p2', find: '셋째', replace: '세 번째' }, (xml) => replaceLast(xml, /세 번째/g, () => '세번'), /바꾼 글 「세 번째」 이 결과 문단에 없음/],
+  ['넣은 글이 결과에 없음', { type: 'insert', afterRef: 's0/p2', text: '새로 넣는 문단입니다.' }, (xml) => replaceLast(xml, /새로 넣는 문단입니다\./g, () => '다른 글'), /넣은 글 「새로 넣는 문단입니다\.」 이 결과에 없음/],
 ];
 for (const [name, body, mutate, expect] of V2_FAULTS) {
-  test(`V2 결함 주입 — ${name}: 저장은 되고 제안에 경고(JSON·기본 응답에는 없음, lean 영수증 warning)`, async (t) => {
+  test(`V2 결함 주입 — ${name}: 저장은 되고 제안에 경고(JSON 에는 없음, v3 edit 영수증 warning)`, async (t) => {
     const { service, id, meta } = await setup(t);
     const v0 = meta().version;
     const restore = breakNextSave(mutate);
     let p; try { p = await service.propose(id, { ...body, applyNow: true }, user, 'Claude'); } finally { assert.ok(restore()); }
     assert.equal(meta().version, v0 + 1, 'V2 는 막지 않는다');
     assert.match(String(p[VERIFY_NOTE] || ''), expect);
-    assert.ok(!JSON.stringify(p).includes('검증 경고'), '기본 연결(JSON)에는 나오지 않는다');
-    assert.match(leanReceipt('propose_change', p).warning || '', expect, 'lean 영수증의 경고 한 줄');
+    assert.ok(!JSON.stringify(p).includes('검증 경고'), 'JSON(REST·meta)에는 나오지 않는다');
+    // 같은 결함을 MCP v3 edit 로: 자동 반영 문서에서 요청 없이 낸 권장안은 바로 반영되고, 영수증 그 줄에 경고 한 줄
+    const s2 = await setup(t, { ...TRACKED, aiApply: 'auto' });
+    const call = await v3(t, s2.service);
+    const v2 = s2.meta().version;
+    const restore2 = breakNextSave(mutate);
+    let receipt; try { receipt = await call('edit', { doc_id: s2.id, ops: [v3op(body)] }); } finally { assert.ok(restore2()); }
+    assert.equal(s2.meta().version, v2 + 1, 'V2 는 막지 않는다(v3)');
+    assert.equal(receipt.saved.length, 1, JSON.stringify(receipt)); assert.equal(receipt.saved[0].status, 'applied');
+    assert.match(receipt.saved[0].warning || '', expect, 'v3 영수증의 경고 한 줄');
+    assert.ok(!JSON.stringify(s2.meta().proposals).includes('검증 경고'), 'meta 에는 남지 않는다');
   });
 }
 
@@ -208,28 +229,23 @@ test('structureIssues: 같은 Id 의 변경 추적 표시는 차례로 짝 — �
   assert.deepEqual([...structureIssues(parts(`${B}${B}가${E}${E}`)).keys()], ['track:insert:1:nested'], '겹친 시작');
 });
 
-test('lean complete 길: 완료 때 자동 반영된 제안의 V2 경고가 영수증에 실린다(경고가 없으면 영수증 그대로)', async (t) => {
+// 2026-12-03: 예전 'lean complete 길'(완료 때 자동 반영된 제안의 V2 경고를 완료 영수증에) 시험은 지웠다 — v3 edit 의 done 영수증에는 이 경고가 실리지 않는다
+// (사라지는 능력 — server/mcp2/service.js agentEdit 의 done 갈래가 intentNotesSince 를 읽지 않는다. 사본 backups/mcp-v3-only_2026-12-03/tests/edit_verify.test.mjs).
+// 대신 v3 edit 영수증: 바로 반영된 권장안의 경고는 그 줄에만, 경고가 없으면 영수증 그대로
+test('v3 edit 영수증: 바로 반영된 권장안의 V2 경고가 saved 줄에 실린다(경고가 없으면 영수증 그대로)', async (t) => {
   const run = async (fault) => {
     const { service, id } = await setup(t, { ...TRACKED, aiApply: 'auto' });
-    const request = (await service.createRequest(id, { kind: 'instruct', target: { scope: 'document' }, instruction: '다듬기', route: 'queue' }, user)).request;
-    const server = createMcpServer({ service, user, lean: true, agentName: 'Claude' });
-    const [left, right] = InMemoryTransport.createLinkedPair();
-    await server.connect(right);
-    const client = new Client({ name: 'lean-verify', version: '1' }); await client.connect(left);
-    t.after(() => client.close());
-    // 제안 저장(대기 — 작업 기록 메모) 다음 저장 = 완료 때 자동 반영 커밋에 고장을 넣는다
-    const restore = fault ? breakNextSave((xml) => xml.replace('첫째 문단입니다', '첫째 문단이었습니다'), { skip: 1 }) : () => true;
-    let r; try {
-      r = await client.callTool({ name: 'propose_changes', arguments: { doc_id: id, request_id: request.rid, proposals: [{ ref: 's0/p2', find: '셋째', replace: '세 번째' }], complete: '고쳤습니다' } });
-    } finally { assert.ok(restore()); }
-    assert.ok(!r.isError, r.content?.[0]?.text);
-    return JSON.parse(r.content[0].text);
+    const call = await v3(t, service);
+    const restore = fault ? breakNextSave((xml) => xml.replace('첫째 문단입니다', '첫째 문단이었습니다')) : () => true;
+    let r; try { r = await call('edit', { doc_id: id, ops: [{ op: 'replace', at: 's0/p2', find: '셋째', with: '세 번째' }] }); } finally { assert.ok(restore()); }
+    return r;
   };
   const ok = await run(false);
-  assert.equal(ok.completed, true); assert.equal(ok.results[0].status, 'applied');
+  assert.equal(ok.saved[0].status, 'applied');
   assert.ok(!JSON.stringify(ok).includes('warning'), '경고가 없으면 싣지 않는다');
   const bad = await run(true);
-  assert.equal(bad.completed, true); assert.equal(bad.results[0].status, 'applied');
-  assert.match(bad.results[0].warning || '', /대상 밖 문단도 바뀜\(s0\/p0/);
-  assert.equal(JSON.stringify(bad).length - JSON.stringify(ok).length, JSON.stringify({ warning: bad.results[0].warning }).length - 1, '늘어난 글자는 경고 한 줄뿐');
+  assert.equal(bad.saved[0].status, 'applied');
+  assert.match(bad.saved[0].warning || '', /대상 밖 문단도 바뀜\(s0\/p0/);
+  const { warning, ...rest } = bad.saved[0];
+  assert.deepEqual(rest, ok.saved[0], '늘어난 것은 경고 한 줄뿐');
 });

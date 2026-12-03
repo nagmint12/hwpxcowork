@@ -29,7 +29,8 @@ const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return nu
 const lsSet = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* 저장소 막힘 */ } };
 const today = () => new Date().toLocaleDateString('sv-SE');
 const replyOf = (r) => (r ? (r.aiSummary || (r.summaryBy === 'ai' ? r.summary : '') || '') : '');
-const pick = (t) => (t ? { ref: t.ref, start: t.start, end: t.end, text: t.text, refs: t.refs, ...(t.tableKey ? { tableKey: t.tableKey } : {}) } : null);
+// office 문서(DOCX·PPTX·XLSX)의 대상은 편집기에서 고른 곳 — 그 자리 꼴(office)도 함께 보낸다(2026-12-03, server/office.js normalizeTarget)
+const pick = (t) => (t ? { ref: t.ref, start: t.start, end: t.end, text: t.text, refs: t.refs, ...(t.tableKey ? { tableKey: t.tableKey } : {}), ...(t.office ? { office: t.office } : {}) } : null);
 
 const JOSA = { 을: ['을', '를'], 를: ['을', '를'], 이: ['이', '가'], 가: ['이', '가'], 은: ['은', '는'], 는: ['은', '는'], 과: ['과', '와'], 와: ['과', '와'] };
 /** 낱말 + 조사(받침에 맞춰 을/를·이/가·은/는·과/와) */
@@ -64,8 +65,10 @@ export function slashSplit(text, skills) {
 }
 
 // ───────── 한 차례(사람 + AI) ─────────
+import { RequestQuestion } from './request-question.js';
+
 const ChatTurn = {
-  components: { ResultView, RequestActions, RequestActivity },
+  components: { RequestQuestion, ResultView, RequestActions, RequestActivity },
   props: { u: Object, thread: Object, readOnly: Boolean },
   emits: ['edit', 'retry', 'stop', 'branch'],
   template: `<div class="ct" :data-turn="u.id" :class="{ 'ct-old': u.superseded }">
@@ -94,10 +97,12 @@ const ChatTurn = {
       <template v-else>
         <div v-if="r.status === 'pending' || r.status === 'working'" class="ct-wait"><span class="ph-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <span>{{ r.status === 'working' ? '답을 쓰는 중' : waitText }}</span></div>
-        <div v-if="reply" class="ct-reply pre">{{ reply }}</div>
+        <component v-if="reply && officeCite" :is="officeCite" tag="div" class="ct-reply pre" :text="reply"/>
+        <div v-else-if="reply" class="ct-reply pre">{{ reply }}</div>
         <div v-else-if="r.status === 'done'" class="ct-reply muted">(답 글 없이 끝났습니다)</div>
         <div v-if="r.status === 'failed'" class="ct-fail">실패: {{ r.error || '알 수 없음' }}</div>
         <div v-if="r.status === 'cancelled'" class="ct-fail muted">멈춤</div>
+        <RequestQuestion :request="r"/>
         <RequestActivity :rid="r.rid" place="talk"/>
         <RequestActions v-if="hasResults && !officeResults" :rid="r.rid" place="chat"/>
         <details v-if="hasResults" class="ct-results" :open="openResults" @toggle="openResults = $event.target.open">
@@ -108,7 +113,7 @@ const ChatTurn = {
       </template>
       <div class="ct-acts" v-if="r">
         <button class="mini" v-if="reply" title="답 복사" @click="copy(reply)">복사</button>
-        <button v-if="canAct && (r.status === 'pending' || r.status === 'working')" class="mini ct-stop" title="이 차례의 AI 작업을 멈춥니다" @click="$emit('stop', u)">멈추기</button>
+        <button v-if="canAct && ['pending', 'working', 'awaiting_answer'].includes(r.status)" class="mini ct-stop" title="이 차례의 AI 작업을 멈춥니다" @click="$emit('stop', u)">멈추기</button>
         <button v-if="canAct && ['done','failed','cancelled'].includes(r.status) && !u.superseded" class="mini ai-send ct-retry" title="같은 글로 다시 처리합니다" @click="$emit('retry', u)">다시</button>
         <button v-if="!u.superseded" class="mini ct-branch" title="이 차례까지를 새 대화로 이어 갑니다(여기서 이어서)" @click="$emit('branch', u)">이어서</button>
       </div>
@@ -117,6 +122,8 @@ const ChatTurn = {
   setup(props) {
     const d = inject('doc');
     const officeResults = inject('officeResults', null);
+    // office 문서의 답: [블록 12]·[s_3/e_5]·[Sheet1!B12] 를 누르면 편집기가 그 자리로(genoffice-view.js OfficeCite — 2026-12-03)
+    const officeCite = inject('officeCite', null);
     const r = computed(() => {
       const u = props.u;
       if (u.rid != null) return d.request(u.rid) || u.request || null;
@@ -145,9 +152,10 @@ const ChatTurn = {
     async function copy(text) { toast((await copyText(text)) ? '복사했습니다' : '복사하지 못했습니다'); }
     function goTarget() {
       const t = r.value?.target;
+      if (t?.office && d.gotoStored) { d.gotoStored(t.office); return; }
       if (t && t.scope !== 'document' && t.ref) focusIn(d, { ref: t.ref, start: t.start, end: t.end });
     }
-    return { d, r, reply, badge, badgeShow, phaseCls, waitText, hasResults, resultText, openResults, officeResults, modeLabel, modeTip, scopeLabel, copy, goTarget, fmtShort, canAct, originTip };
+    return { d, r, reply, badge, badgeShow, phaseCls, waitText, hasResults, resultText, openResults, officeResults, officeCite, modeLabel, modeTip, scopeLabel, copy, goTarget, fmtShort, canAct, originTip };
   },
 };
 
@@ -540,7 +548,7 @@ export const ChatTab = {
     const selTarget = computed(() => { const sel = d.s.sel; return sel && !sel.collapsed ? d.targetFromCw(sel) : null; });
     const target = computed(() => (draft.scope === 'document' ? null : selTarget.value));
     watch(() => d.s.sel, () => { if (draft.scope === 'document' && selTarget.value) draft.scope = 'auto'; });
-    const targetLabel = computed(() => (target.value ? `고른 글 「${clip(target.value.display || target.value.text || '', 24)}」` : '문서 전체'));
+    const targetLabel = computed(() => (target.value ? `${target.value.office ? '고른 곳' : '고른 글'} 「${clip(target.value.display || target.value.text || '', 24)}」` : '문서 전체'));
     const targetTip = computed(() => (target.value ? `${target.value.ref}${target.value.refs?.length > 1 ? ` 외 ${target.value.refs.length - 1}문단` : ''}${target.value.note ? ` — ${target.value.note}` : ''}` : '본문에서 글을 고르면 그 글에 대해 묻습니다'));
     const problem = computed(() => (target.value ? d.targetProblem(target.value, 'instruct') : ''));
 
@@ -665,7 +673,7 @@ export const ChatTab = {
       if (tab === 'doc') await loadOverview();
     }
     const layerNote = computed(() => [cfg.value?.org?.prompt ? '조직' : '', cfg.value?.me?.prompt ? '내 기본' : '', docPrompt.value?.prompt ? '이 문서' : '', thread.value?.settings?.prompt ? '이 대화' : ''].filter(Boolean).join(' · '));
-    const statusText = (st) => ({ pending: '대기', working: '처리 중', done: '완료', failed: '실패', cancelled: '멈춤' })[st] || '';
+    const statusText = (st) => ({ pending: '대기', working: '처리 중', awaiting_answer: '사용자 답변 대기', done: '완료', failed: '실패', cancelled: '멈춤' })[st] || '';
 
     // 한 번 누르면 닫히는 메뉴(바깥 누름)
     const closeMenu = (e) => { if (menuOpen.value && !e.target.closest?.('.chat-more-wrap')) menuOpen.value = false; };

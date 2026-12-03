@@ -1,4 +1,4 @@
-// server/office.js(OfficeService) + server/office-mcp.js(종류별 MCP 서버 — 네 도구 task·read·edit·finish) 시험 —
+// server/office.js(OfficeService) + server/office-mcp.js(종류별 MCP 서버 — 네 도구 task·read·ask·edit·finish) 시험 —
 // 실제 GenOffice MCP + 실제 문서함 권한(server/library.js)을 임시 폴더에서, MCP 는 메모리 연결. 모델·네트워크 호출 없음.
 // 실행: runtime\node.exe --test integrations/genoffice/tests/office-service.test.mjs
 import test from 'node:test';
@@ -65,7 +65,7 @@ test('문서함 권한: 개인 문서함에 올린 문서는 주인·관리자�
   await assert.rejects(office.upload(kim, { name: 'a.hwpx', bytes: Buffer.from('x') }), (e) => e.code === 'KIND');
 });
 
-test('DOCX MCP: 네 도구만(힌트 포함) → task(요청 내용·얼개) → read(GenOffice 읽기 그대로) → edit = 제안 → finish → 사람 [반영]', { skip }, async (t) => {
+test('DOCX MCP: 다섯 도구만(힌트 포함) → task(요청 내용·얼개) → read(GenOffice 읽기 그대로) → edit = 제안 → finish → 사람 [반영]', { skip }, async (t) => {
   const { office, events } = await setup(t);
   const doc = await office.upload(kim, { name: '보고서.docx', bytes: await fs.readFile(SIMPLE_DOCX) });
   const r = await office.createRequest(kim, doc.id, { text: '첫 문단을 한국어로' });
@@ -73,7 +73,7 @@ test('DOCX MCP: 네 도구만(힌트 포함) → task(요청 내용·얼개) →
 
   const m = await connect(t, office, kim, 'docx');
   const listed = (await m.client.listTools()).tools;
-  assert.deepEqual(listed.map((x) => x.name), ['task', 'read', 'edit', 'finish'], 'HWPX v3 와 같은 네 도구');
+  assert.deepEqual(listed.map((x) => x.name), ['task', 'read', 'ask', 'edit', 'create_file', 'finish'], 'HWPX v3 와 같은 다섯 도구 + 새 파일 만들기 create_file(2026-12-03)');
   const hint = (n) => listed.find((x) => x.name === n).annotations;
   for (const n of ['task', 'edit', 'finish']) { assert.equal(hint(n).destructiveHint, false, n); assert.equal(hint(n).openWorldHint, false, n); }
   assert.equal(hint('read').readOnlyHint, true);

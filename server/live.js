@@ -478,6 +478,51 @@ function placeMemos(svc, ctx, src, memoSync, memoEvents) {
   ctx.dirty = true; ctx.formatting = true;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-03 메모 자리 맞추기(실시간 '고친 글만' 문서). 글 적용(applyLiveText → 엔진 mergeParagraphText)은 메모 부호와 맞닿은 자리에
+ * 넣는 글을 늘 한쪽(시작 부호 앞·끝 부호 안)에 둔다. 편집기는 캐럿 자리대로 넣으므로 같은 글이 되어도 메모 자리가 갈렸다 — 메모만 든 빈 첫 줄에
+ * 다음 줄을 합치면 편집기는 메모가 문단 머리, 서버는 그 줄 끝(운영 문서 mx6vo412bcbc0c 판 2 → 3), 메모 시작 자리·빈 메모 틈·메모만 든 빈 줄에
+ * 친 글, 붙은 글 끝 자리 뒤에 이어 붙인 문단 글도 같다(시험 tests/memo_live_merge.test.mjs).
+ * 이 밀어 넣기가 글을 바꾼(touched — 이 밀어 넣기의 changed·inserted·글만 지운 문단, 지금 주소) 본문 문단의 메모 중 보낸 문서에도 같은 id 로 있고,
+ * 같은 문단에서 닫히며, 그 문단(보낸 문단의 짝 — headToCurrent)의 지금 최종본 글이 보낸 문단 글과 같은데 자리([start,end])만 다른 것을 보낸 자리로
+ * 옮긴다 — memoParts(서버 부호 XML 그대로: 메모 글·fieldId·답글 열쇠 그대로) → deleteMemo → putMemo. 다른 문단으로는 옮기지 않는다(그 일은
+ * parkMemos·placeMemos). 그새 남이 그 문단 글을 고쳤으면(글이 다름) 자리를 견줄 수 없어 그대로 둔다. → 옮긴 메모 수
+ */
+function alignMemos(svc, ctx, src, memoSync, touched) {
+  const { doc } = ctx;
+  if (!touched.size || !memoSync.head.size) return 0;
+  const bodyOf = (r) => (/^(s\d+\/p\d+)/.exec(String(r || '')) || [])[1] || null;
+  const C = svc._engine(() => memoMap(doc));
+  const cand = [];
+  for (const [mid, cm] of C) {
+    const hm = memoSync.head.get(mid);
+    if (!hm || cm.hidden || hm.hidden || cm.endRef !== cm.ref || hm.endRef !== hm.ref || cm.end == null || hm.end == null) continue;
+    if (!touched.has(bodyOf(cm.ref))) continue;
+    if (cm.start === hm.start && cm.end === hm.end) continue;
+    cand.push({ cm, hm });
+  }
+  if (!cand.length) return 0;
+  const { toCur } = headToCurrent(svc, doc, src);
+  let moved = 0;
+  for (const { cm, hm } of cand) {
+    if (toCur(hm.ref) !== cm.ref) continue;
+    let same = false;
+    try { same = svc._engine(() => doc.text(cm.ref, 'final')) === svc._engine(() => src.text(hm.ref, 'final')); } catch { same = false; }
+    if (!same) continue;
+    const parts = svc._engine(() => doc.memoParts(cm.id));
+    if (!parts) continue;
+    let ok = true;
+    svc._memoEdit(ctx, cm.ref, () => svc._engine(() => {
+      doc.deleteMemo(cm.id);
+      // 못 옮기면 제자리로 다시 넣는다(잃지 않게 — 그것도 못 하면 던져 이 밀어 넣기를 버린다: _tx 가 문서를 버린다)
+      try { doc.putMemo(cm.ref, hm.start, hm.end, parts); } catch { ok = false; doc.putMemo(cm.ref, cm.start, cm.end, parts); }
+    }));
+    if (ok) moved++;
+  }
+  if (moved) ctx.dirty = true;
+  return moved;
+}
+
 export class LiveEditor {
   /** @param {{ service, crs }} o  crs = server/crs.js ChangeRequests(기록 문서·정렬 지도·덩어리 자리 — 변경 요청 반영과 같은 것을 쓴다) */
   constructor({ service, crs }) {
@@ -1078,6 +1123,13 @@ export class LiveEditor {
       // [hwpx-cowork] 빼 둔 메모·되돌리기로 돌아온 메모를 보낸 문서의 자리로(구역을 이었으면 이은 번호 그대로 — 다시 나누기 전에)
       if (memoSync.parked.length || memoSync.back.length) placeMemos(svc, ctx, src, memoSync, memoEvents);
       if (memoSync.headerFooters.length) placeHeaderFooters(svc, ctx, src, memoSync);
+      // [hwpx-cowork] 2026-12-03 글을 바꾼 문단의 메모를 편집기 자리로(alignMemos — 메모 부호와 맞닿은 자리에 넣은 글). 변경 추적 문서는 옮기지 않는다:
+      // 거기서는 메모가 지운 글(변경 추적) 쪽에 남는 꼴이 있고, 넣은 글 표식 안으로 옮긴 뒤의 수락·거절 동작을 확인하지 않았다(종전 그대로)
+      if (mode === 'final') {
+        const bodyOf = (r) => (/^(s\d+\/p\d+)/.exec(String(r || '')) || [])[1] || null;
+        const touched = new Set(recs.filter((r) => !r.removed && (r.kind === 'changed' || r.kind === 'inserted' || r.kind === 'deleted')).map((r) => bodyOf(r.ref)).filter(Boolean));
+        alignMemos(svc, ctx, src, memoSync, touched);
+      }
       // [hwpx-cowork] 이었던 구역을 다시 구역 파일로 — 고쳤으면 보낸 문서의 구역 경계(보낸 문서 구역 첫 문단과 짝인 지금 문단 중 구역 나누기
       // 문단)에서, 아무것도 안 바꿨으면 원래 경계에서. meta·recs 주소도 구역별로 돌아간다
       if (flat) {

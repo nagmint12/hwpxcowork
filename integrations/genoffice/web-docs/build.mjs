@@ -9,7 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertApplied, vitePatchPlugin } from '../patches.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..', '..');
@@ -28,10 +29,19 @@ if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있
 const bridgeOnly = args.includes('--bridge-only');
 
 if (!bridgeOnly) {
-  const vite = path.join(GO, 'node_modules', 'vite', 'bin', 'vite.js');
+  const vite = path.join(GO, 'node_modules', 'vite', 'dist', 'node', 'index.js');
   if (!existsSync(vite)) { console.error('vendor/genoffice 에 vite 가 없습니다 — vendor/genoffice 에서 npm ci --ignore-scripts'); process.exit(1); }
-  const r = spawnSync(process.execPath, [vite, 'build', '-c', 'vite.renderer.config.ts', '--base', './', '--outDir', DIST, '--emptyOutDir', '--logLevel', 'warn'], { cwd: DOCS, stdio: 'inherit' });
-  if (r.status !== 0) { console.error(`vite build 실패(${r.status})`); process.exit(1); }
+  // vite.renderer.config.ts 그대로(`vite build -c vite.renderer.config.ts --base ./` 와 같음) + 빌드할 때만 덧대는 고침(../patches.mjs — 2026-12-02 PC 글꼴)
+  const { build } = await import(pathToFileURL(vite).href);
+  const applied = new Set();
+  const cwd = process.cwd();
+  process.chdir(DOCS);   // 설정의 root:'src/renderer' 는 작업 폴더 기준(예전 CLI 를 cwd: DOCS 로 돌린 것과 같게)
+  try {
+    await build({ configFile: path.join(DOCS, 'vite.renderer.config.ts'), base: './', logLevel: 'warn', build: { outDir: DIST, emptyOutDir: true }, plugins: [vitePatchPlugin(GO, applied)] });
+  } catch (e) {
+    console.error(`vite build 실패: ${e?.message || e}`); process.exit(1);
+  } finally { process.chdir(cwd); }
+  assertApplied(applied, ['docs-installed-localized-face']);
 }
 if (!existsSync(path.join(DIST, 'index.html'))) { console.error('dist/index.html 이 없습니다 — --bridge-only 없이 먼저 빌드'); process.exit(1); }
 

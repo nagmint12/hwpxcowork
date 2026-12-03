@@ -1,6 +1,5 @@
 // 내 PC 의 구독 AI(ChatGPT 로그인 Codex·Claude 로그인 Claude Code) 또는 API 키로 자동 처리한다. 중앙 config·토큰 파일은 읽거나 쓰지 않는다.
 // 권하는 차례(2026-11-13): 구독 AI(codex·claude-code — 추가 비용 없음) → Google CLI → API 키(사용료 별도)
-import { isTaskSurface } from '../server/tool-profiles.js';
 import { AiProposer, AI_GATEWAYS, AI_EFFORTS, apiBaseUrl } from '../server/ai.js';
 import { CodexProposer, CODEX_EFFORTS } from '../server/codex-ai.js';
 import { GoogleCliProposer, GOOGLE_CLI_EFFORTS } from '../server/google-cli-ai.js';
@@ -27,15 +26,15 @@ const HELP = `개인 AI 자동 처리 실행기
   [선택 — 구독 로그인]
   개인 Google CLI: node scripts/ai-worker.mjs --provider gemini-cli|antigravity [--model <모델 ID>] [--effort ${GOOGLE_CLI_EFFORTS.join('|')}]
     gemini 또는 agy로 먼저 로그인. --cli-command <실행 파일> 또는 HWPX_COWORK_GEMINI_COMMAND / HWPX_COWORK_ANTIGRAVITY_COMMAND
-    Codex·Claude Code와 동일하게 MCP v3/v2/v1(--mcp 3|2|1) 및 Office(DOCX·PPTX·XLSX) 요청을 직접 처리합니다.
+    Codex·Claude Code와 동일하게 MCP v3 및 Office(DOCX·PPTX·XLSX) 요청을 직접 처리합니다.
     Google CLI --check는 설치·연결 점검이며 로그인·모델 권한의 실제 유효성은 요청 시 확인합니다.
   [선택 — 사용료 별도]
   개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini --model <모델 ID> [--effort ${AI_EFFORTS.join('|')}] [--max-tokens 64000]
   선택: --url <중앙 MCP 주소> (기본 HWPX_COWORK_URL 또는 http://localhost:8787/mcp)
   필수 환경 변수: HWPX_COWORK_TOKEN
   --check: 로그인·서버 연결·필수 도구만 확인하고 종료(요청 선점·모델 호출 없음)
-  MCP 연결(모든 제공자): --mcp 2 = 새 MCP 연결 — 작업 도구 넷(task·read·edit·finish, 짧은 요청 내용·한 번에 쓰기),
-    --mcp 3(기본) = 문서 본문과 TSV 표, --mcp 1 = 예전 연결(start_request·propose_* 등). 환경 변수 HWPX_COWORK_MCP 로도 정합니다(명령줄이 먼저).
+  MCP 연결(모든 제공자): MCP v3 하나 — 작업 도구 다섯(task·read·ask·edit·finish, 짧은 요청 내용·한 번에 쓰기·표는 TSV).
+    예전 값 --mcp 1|2(또는 HWPX_COWORK_MCP)는 받기만 하고 v3 로 연결합니다(2026-12-03 서버에서 v1·v2 를 지웠습니다).
   codex: Codex CLI 설치 후 codex login으로 본인 ChatGPT 계정 로그인. API 키는 사용하지 않음.
     선택: --codex-command <codex 실행 파일 경로> 또는 HWPX_COWORK_CODEX_COMMAND
   API 제공자는 해당 키 환경 변수도 필요:
@@ -76,11 +75,12 @@ export function parseWorkerArgs(argv, env = process.env) {
   options.url ||= env.HWPX_COWORK_URL || 'http://localhost:8787/mcp';
   options.token = env.HWPX_COWORK_TOKEN;
   if (!options.token?.trim()) throw new Error('HWPX_COWORK_TOKEN 이 필요합니다');
-  // 모델이 쓰는 MCP 연결(모든 제공자 — 기본 3 = 본문·표 TSV): 2 = 새 연결(작업 도구 넷 task·read·edit·finish — server/mcp2.js,
-  // docs/MCP_REDESIGN_2026-11-16.md), 1 = 예전 연결. 명령줄 --mcp 가 환경 변수 HWPX_COWORK_MCP 보다 먼저다.
-  // 실행기 자신의 대기열 연결(server/worker.js)은 이 값과 상관없이 예전 연결(X-Hwpx-Mcp: 1)이다. Google CLI(gemini-cli·antigravity)는 MCP 를 쓰지 않아 받기만 한다
-  options.mcp = String(options.mcp || env.HWPX_COWORK_MCP || '3').trim();
-  if (!['1', '2', '3'].includes(options.mcp)) throw new Error('--mcp 는 1(예전 연결), 2, 3(TSV, 기본) 중 하나입니다');
+  // 모델이 쓰는 MCP 연결: v3 하나(2026-12-03 사용자 지시 — 작업 도구 다섯 task·read·ask·edit·finish, server/mcp2.js). 예전 값 1·2(명령줄 --mcp 또는
+  // 환경 변수 HWPX_COWORK_MCP — 이미 만든 실행 명령·Windows 앱 설정)는 받되 v3 로 연결하고 한 줄 알린다(mcpNote). 그 밖의 값은 거절
+  const asked = String(options.mcp || env.HWPX_COWORK_MCP || '3').trim();
+  if (!['1', '2', '3'].includes(asked)) throw new Error('--mcp 는 3(MCP v3) 만 지원합니다');
+  options.mcpNote = asked === '3' ? null : 'MCP 는 v3 만 지원합니다 — v3 로 연결합니다';
+  options.mcp = '3';
   if (claudeCode) {
     // claude-code 는 본인 Claude 구독 로그인으로 공식 Claude Code(claude -p)를 부른다 — API 연결 방식은 없다(환경 변수의 API 설정도 넘기지 않음)
     if (!claudeCli) throw new Error(CLAUDE_MISSING);
@@ -146,8 +146,8 @@ export function createWorkerAi(options, env = process.env) {
   }
   return options.provider === 'codex'
     ? new CodexProposer({ model: options.model, effort: options.effort || undefined, command: options.command, mcp: options.mcp }, { env })
-    // API 제공자도 같은 --mcp 를 받는다(2026-11-17): ai.mcp 'v3'|'v2' = 모델에게 새 연결 도구를, 'v1' = 예전 도구를 준다
-    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}), workspace: options.workspace, enabled: true, maxProposals: 10, mcp: options.mcp ? `v${options.mcp}` : null } }, { key: options.key });
+    // API 제공자도 MCP v3 작업 도구로 처리한다(runV2 — read·ask·edit·finish)
+    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}), workspace: options.workspace, enabled: true, maxProposals: 10, mcp: 'v3' } }, { key: options.key });
 }
 
 /** 요청·메모에 남는 처리자 이름: 'OpenAI API', 'OpenAI API (게이트웨이)' */
@@ -161,34 +161,22 @@ export function workerAgentName(options) {
   return via ? `${name} (${via})` : name;
 }
 
-/** 읽기 전용 사전 점검. 기존 작업을 선점하거나 AI를 호출하지 않는다. */
+/**
+ * 읽기 전용 사전 점검. 기존 작업을 선점하거나 AI를 호출하지 않는다.
+ * 서버가 MCP v3(features.mcp3)와 실행기 제어 REST(features.runnerRest — 2026-12-03)를 알고, v3 작업 도구가 취소·다시 요청을 구분하는지(expected_attempt) 본다
+ */
 export async function checkWorkerConnection(worker, { fetchImpl = globalThis.fetch } = {}) {
-  const required = ['claim_next_request', 'get_request', 'start_request', 'complete_request', 'fail_request', 'read_attachment', 'list_proposals', 'list_memos', 'propose_changes', 'propose_format', 'propose_alternatives', 'propose_insert', 'propose_table', 'add_memo'];
-  if (worker.ai?.supportsTools) required.push('get_formatting', 'list_figures', 'export_figure', 'propose_figure');
-  if (typeof worker.ai?.runMcp === 'function') required.push('read_document', 'get_formatting', 'get_writing_guide', 'read_skill_resource', 'export_skill_resource', 'get_page_layout', 'propose_page_layout', 'propose_table_edit', 'propose_toc_update', 'list_figures', 'export_figure', 'propose_figure');
+  const required = ['task', 'read', 'ask', 'edit', 'finish', 'preview_figure', 'export_figure', 'read_skill_resource', 'export_skill_resource'];
   const response = await fetchImpl(`${apiBaseFrom(worker.url)}/api/me`, { headers: worker.headers(), redirect: 'error', signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw Object.assign(new Error('중앙 서버 주소와 본인 HWPX 토큰을 확인하세요.'), { code: 'PREFLIGHT_FAILED' });
   const user = await response.json();
-  // 새 MCP 연결(--mcp 2)은 서버가 그 연결을 알아야 한다(/api/config features.mcp2)
-  if (isTaskSurface(worker.ai?.mcpSurface)) {
-    const config = await fetchImpl(`${apiBaseFrom(worker.url)}/api/config`, { redirect: 'error', signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (worker.ai.mcpSurface === 'v3' && !config?.features?.mcp3) throw Object.assign(new Error('이 서버는 --mcp 3(TSV 표 읽기)를 지원하지 않습니다. 서버를 업데이트하거나 지원되는 연결을 --mcp 2 또는 --mcp 1로 지정하세요.'), { code: 'PREFLIGHT_FAILED' });
-    if (worker.ai.mcpSurface === 'v2' && !config?.features?.mcp2) throw Object.assign(new Error('중앙 서버를 최신 버전으로 업데이트하세요. --mcp 2(새 MCP 연결)를 지원하지 않는 서버입니다. 업데이트 전까지는 --mcp 1(예전 연결)로 실행하세요.'), { code: 'PREFLIGHT_FAILED' });
-  }
-  const client = await worker.connected();
-  const tools = []; let cursor; const seen = new Set();
-  do {
-    const page = await client.listTools(cursor ? { cursor } : undefined);
-    tools.push(...page.tools); cursor = page.nextCursor;
-    if (cursor && seen.has(cursor)) throw Object.assign(new Error('중앙 서버 도구 목록을 확인하지 못했습니다.'), { code: 'PREFLIGHT_FAILED' });
-    if (cursor) seen.add(cursor);
-  } while (cursor);
+  const config = await fetchImpl(`${apiBaseFrom(worker.url)}/api/config`, { redirect: 'error', signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!config?.features?.mcp3 || !config?.features?.runnerRest) throw Object.assign(new Error('중앙 서버를 최신 버전으로 업데이트하세요. 이 실행기는 MCP v3 와 실행기 제어 REST(2026-12-03 이후 서버)가 필요합니다.'), { code: 'PREFLIGHT_FAILED' });
+  const tools = await worker.probeTools();
   const names = new Set(tools.map(tool => tool.name));
   if (required.some(name => !names.has(name))) throw Object.assign(new Error('중앙 서버를 최신 버전으로 업데이트하세요. 자동 처리에 필요한 도구가 없습니다.'), { code: 'PREFLIGHT_FAILED' });
-  const guarded = ['start_request', 'complete_request', 'fail_request', 'propose_changes', 'propose_format', 'propose_alternatives', 'propose_insert', 'propose_table', 'add_memo'];
+  const guarded = ['task', 'edit', 'finish', 'ask'];
   if (guarded.some(name => !tools.find(tool => tool.name === name)?.inputSchema?.properties?.expected_attempt)) throw Object.assign(new Error('중앙 서버를 업데이트하세요. 취소·다시 요청을 구분하는 안전한 자동 처리 기능이 필요합니다.'), { code: 'PREFLIGHT_FAILED' });
-  const rich = tools.find(tool => tool.name === 'propose_changes')?.inputSchema?.properties?.proposals?.items?.properties;
-  if (!rich?.format || !rich?.runs || !rich?.type) throw Object.assign(new Error('중앙 서버를 업데이트하세요. 글자·문단 서식 제안을 보존하는 기능이 필요합니다.'), { code: 'PREFLIGHT_FAILED' });
   return { connected: true, user: user.name, toolsReady: true };
 }
 
@@ -197,6 +185,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   try { options = parseWorkerArgs(argv, env); }
   catch (e) { process.stderr.write(`${e.message}\n${HELP}\n`); process.exitCode = 1; return; }
   if (options.help) { process.stdout.write(`${HELP}\n`); return; }
+  if (options.mcpNote) process.stderr.write(`[hwpx 개인 AI] ${options.mcpNote}\n`);
   let worker;
   try {
     const ai = createWorkerAi(options, env);

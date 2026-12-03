@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved, proposalsOf } from './helpers/feat3-tbl-util.mjs';
 import { HwpxDoc } from '../engine/doc.js';
 import { Section } from '../engine/section.js';
 import { getPageLayout, editPageLayout, elements } from '../engine/page-layout.js';
@@ -107,6 +107,10 @@ test('기존 text=null .skill 첨부도 설치·셸 없이 MCP용 본문 추출,
   const bad = new JSZip(); bad.file('../SKILL.md','escape'); await assert.rejects(openSkillArchive(await bad.generateAsync({type:'nodebuffer'})),{code:'SKILL_RESOURCE'});
 });
 
+// 2026-12-03 MCP 는 v3 하나 — 예전 start_request·propose_change·propose_page_layout·get_page_layout·complete_request 는 task·edit(쪽 구성 op = 묶음 제안 하나)·read(view='page')·finish 로 옮겼다
+/** read(view='page') 의 쪽 구성(쪽 수 어림 pages 는 빼고 — 예전 get_page_layout 과 같은 몫) */
+const pageLayoutOf = async (m, docId) => { const v = await m.read(docId, { view: 'page' }); assert.ok(v && typeof v === 'object', String(v)); const { pages, ...rest } = v; return rest; };
+
 test('머리말·꼬리말 삽입과 구역 나누기로 표 칸 제안·요청의 중첩 주소가 바뀌어도 원래 칸 유지', {timeout:30000}, async () => {
   const d=await HwpxDoc.load(await buildBlankTemplate());
   d.insertTableAfter(0,0,{rows:[['A','B'],['C','D']],headerRows:1},{});
@@ -115,16 +119,17 @@ test('머리말·꼬리말 삽입과 구역 나누기로 표 칸 제안·요청�
   xml=xml.replace('<hp:t/>',table+'<hp:t/>'); sec.load(xml);
   d.insertParagraphAfter(0,0,'second',{}); d.insertParagraphAfter(0,1,'third',{});
   const cell=d.paragraphs().find(p=>p.text==='C'); assert.ok(cell);
-  const srv=await startServer({ai:'off'}), client=new Client({name:'codex',version:'test'});
+  const srv=await startServer({ai:'off'}); let m=null;
   try {
     const api=srv.api('a'), doc=await uploadDoc(srv.base,srv.tokens.a,await d.save()), route=`/api/docs/${doc.id}`;
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`),{requestInit:{headers:{Authorization:`Bearer ${srv.tokens.a}`}}}));
-    const call=(name,args={})=>client.callTool({name,arguments:{doc_id:doc.id,...args}});
+    m=await connectV3(srv,'a',{agent:'codex',session:'sessPageLayout1'});
     const req=(await api(`${route}/requests`,{method:'POST',body:{kind:'review',route:'queue',target:{ref:cell.ref}}})).request;
-    json(await call('start_request',{request_id:req.rid}));
-    const cellProposal=json(await call('propose_change',{ref:cell.ref,find:'C',replace:'changed C',request_id:req.rid,expected_attempt:1}));
-    const layout=json(await call('propose_page_layout',{ops:[{op:'header',section:0,text:'머리말'},{op:'footer',section:0,text:'꼬리말'},{op:'split_section',before_ref:'s0/p1'}],request_id:req.rid,expected_attempt:1}));
-    json(await call('complete_request',{request_id:req.rid,summary:'표와 쪽 구성 제안'}));
+    await m.task(doc.id,req.rid);
+    const cellRc=assertSaved(await m.edit(doc.id,[{op:'replace',at:cell.ref,find:'C',with:'changed C'}],{rid:req.rid,attempt:1}));
+    const cellProposal={pid:receiptPids(cellRc)[0]};
+    const layoutRc=assertSaved(await m.edit(doc.id,[{op:'header',section:0,text:'머리말'},{op:'footer',section:0,text:'꼬리말'},{op:'split_section',before_ref:'s0/p1'}],{rid:req.rid,attempt:1}));
+    const layout={pid:layoutRc.structure?.pid}; assert.ok(layout.pid,JSON.stringify(layoutRc));
+    await m.finish(doc.id,req.rid,{summary:'표와 쪽 구성 제안'});
     await api(`${route}/proposals/${layout.pid}/apply`,{method:'POST',body:{}});
     const after=await HwpxDoc.load(await api(`${route}/file`)), proposals=await api(`${route}/proposals`), changed=proposals.find(p=>p.pid===cellProposal.pid);
     assert.equal(after.text(changed.ref,'final'),'C'); assert.notEqual(changed.ref,cell.ref);
@@ -134,45 +139,49 @@ test('머리말·꼬리말 삽입과 구역 나누기로 표 칸 제안·요청�
     const undone=await HwpxDoc.load(await api(`${route}/file`)), again=(await api(`${route}/proposals`)).find(p=>p.pid===cellProposal.pid);
     assert.equal(undone.text(again.ref,'final'),'C'); assert.equal(undone.sections.length,1);
     // A later proposal/edit must prevent snapshot undo from overwriting that work.
-    const p=json(await call('propose_page_layout',{ops:[{op:'paper',section:0,margins:{left:22}}]}));
+    const pRc=assertSaved(await m.edit(doc.id,[{op:'paper',section:0,margins:{left:22}}]));
+    const p={pid:pRc.structure?.pid}; assert.ok(p.pid,JSON.stringify(pRc));
     await api(`${route}/proposals/${p.pid}/apply`,{method:'POST',body:{}});
     const edit=await api(`${route}/proposals`,{method:'POST',body:{ref:'s0/p2',find:'third',replace:'new third',memo:false}});
     await api(`${route}/proposals/${edit.pid}/apply`,{method:'POST',body:{}});
     const denied=await api.res(`${route}/proposals/${p.pid}/undo`,{method:'POST',body:{}}); assert.equal(denied.status,409); assert.equal(denied.data.error,'STALE');
     assert.equal((await HwpxDoc.load(await api(`${route}/file`))).text('s0/p2','final'),'new third');
-  } finally {await client.close().catch(()=>{}); await srv.stop();}
+  } finally {await m?.close(); await srv.stop();}
 });
 
 test('HTTP MCP 전체 경로: 스킬 첨부→내부 자료→쪽 구성 제안→사람 적용/복구→재시작 뒤 새 문서', {timeout:30000}, async () => {
-  const srv = await startServer({ai:'off'}), client = new Client({name:'codex',version:'test'});
+  const srv = await startServer({ai:'off'}); let m=null;
   try {
     const api = srv.api('a'), doc = await api('/api/library/docs',{method:'POST',body:{}}), route=`/api/docs/${doc.id}`;
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`),{requestInit:{headers:{Authorization:`Bearer ${srv.tokens.a}`}}}));
-    const call = (name,args={}) => client.callTool({name,arguments:{doc_id:doc.id,...args}});
-    const tools=(await client.listTools()).tools.map(t=>t.name);
-    for (const name of ['read_skill_resource','export_skill_resource','get_page_layout','propose_page_layout']) assert.ok(tools.includes(name));
+    m = await connectV3(srv,'a',{agent:'codex',session:'sessPageSkill1'});
+    const tools=(await m.tools()).map(t=>t.name);
+    for (const name of ['read_skill_resource','export_skill_resource','read','edit']) assert.ok(tools.includes(name),name);
     const z = new JSZip(); z.file('standard/SKILL.md','# 표준서식 지침\n'.repeat(120)); z.file('standard/reference/spec.md','서식 기준'); z.file('standard/assets/template.hwpx',await buildBlankTemplate());
     const attachment=await api(`${route}/attachments`,{method:'POST',headers:{'x-file-name':'standard.skill'},body:await z.generateAsync({type:'nodebuffer'})});
     const req=(await api(`${route}/requests`,{method:'POST',body:{kind:'instruct',instruction:'첨부 스킬의 서식을 적용해줘',target:{ref:'s0/p0'},attachments:[attachment.aid],route:'queue'}})).request;
-    json(await call('start_request',{request_id:req.rid}));
-    assert.match(json(await call('get_request',{request_id:req.rid})).skillGuide,/read_skill_resource/);
-    const skill=json(await call('read_skill_resource',{attachment_id:attachment.aid,max_chars:100}));
+    const brief=await m.task(doc.id,req.rid);
+    // 요청 내용에 스킬 첨부(kind 'skill')가 실리고, 그 본문·참조 자료 목록은 read(view='attachment') 로 읽힌다
+    assert.ok(brief.attachments?.some(a=>a.id===attachment.aid&&a.kind==='skill'),JSON.stringify(brief.attachments));
+    const skillText=await m.read(doc.id,{view:'attachment',id:attachment.aid});
+    assert.match(String(skillText),/표준서식 지침/); assert.match(String(skillText),/reference\/spec.md/);
+    const skill=await m.call('read_skill_resource',{doc_id:doc.id,attachment_id:attachment.aid,max_chars:100});
     assert.equal(skill.next_from,100); assert.ok(skill.resources.some(f=>f.path==='assets/template.hwpx'));
-    assert.match(json(await call('read_skill_resource',{attachment_id:attachment.aid,from:100})).text,/표준서식 지침/);
-    const exported=json(await call('export_skill_resource',{attachment_id:attachment.aid,resource:'assets/template.hwpx',request_id:req.rid,expected_attempt:1})); assert.ok(exported.aid);
-    const before=json(await call('get_page_layout'));
-    const p=json(await call('propose_page_layout',{ops:[{op:'paper',section:0,margins:{left:25}},{op:'footer',section:0,text:'대학혁신센터'},{op:'page_number',section:0,position:'BOTTOM_CENTER',start:1}],request_id:req.rid,expected_attempt:1}));
-    assert.equal(p.type,'page_layout'); assert.equal(p.status,'pending'); assert.deepEqual(json(await call('get_page_layout')),before);
-    json(await call('complete_request',{request_id:req.rid,summary:'서식 및 쪽 구성 제안을 남겼습니다.'}));
+    assert.match((await m.call('read_skill_resource',{doc_id:doc.id,attachment_id:attachment.aid,from:100})).text,/표준서식 지침/);
+    const exported=await m.call('export_skill_resource',{doc_id:doc.id,attachment_id:attachment.aid,resource:'assets/template.hwpx',request_id:req.rid,expected_attempt:1}); assert.ok(exported.aid);
+    const before=await pageLayoutOf(m,doc.id);
+    const rc=assertSaved(await m.edit(doc.id,[{op:'paper',section:0,margins:{left:25}},{op:'footer',section:0,text:'대학혁신센터'},{op:'page_number',section:0,position:'BOTTOM_CENTER',start:1}],{rid:req.rid,attempt:1}));
+    const [p]=await proposalsOf(api,doc.id,receiptPids(rc));
+    assert.equal(p.type,'page_layout'); assert.equal(p.status,'pending'); assert.deepEqual(await pageLayoutOf(m,doc.id),before);
+    await m.finish(doc.id,req.rid,{summary:'서식 및 쪽 구성 제안을 남겼습니다.'});
     await api(`${route}/proposals/${p.pid}/apply`,{method:'POST',body:{}});
-    const applied=json(await call('get_page_layout')); assert.equal(applied.sections[0].footers[0].text,'대학혁신센터'); assert.equal(applied.sections[0].page_numbers[0].pos,'BOTTOM_CENTER');
+    const applied=await pageLayoutOf(m,doc.id); assert.equal(applied.sections[0].footers[0].text,'대학혁신센터'); assert.equal(applied.sections[0].page_numbers[0].pos,'BOTTOM_CENTER');
     await api(`${route}/proposals/${p.pid}/undo`,{method:'POST',body:{}});
-    assert.deepEqual(json(await call('get_page_layout')),before);
+    assert.deepEqual(await pageLayoutOf(m,doc.id),before);
     const file=await api(`${route}/file`); assert.deepEqual(body(await HwpxDoc.load(file)),['']);
-    const policy=codexToolPolicy({type:'request',docId:doc.id,requestId:req.rid,attempt:1},async()=>({attempt:1,status:'working',claim:{mine:true}}));
-    for (const name of ['read_skill_resource','export_skill_resource','get_page_layout','propose_page_layout']) assert.ok(policy.allows(name));
-    await assert.rejects(policy.bind('propose_page_layout',{doc_id:'other'}),{code:'MCP_SCOPE'});
-    await client.close(); await srv.restart({ai:'off'});
+    const policy=codexToolPolicy({type:'request',docId:doc.id,requestId:req.rid,attempt:1},{claimState:async()=>({attempt:1,status:'working',mine:true,expired:false})});
+    for (const name of ['read_skill_resource','export_skill_resource','read','edit']) assert.ok(policy.allows(name),name);
+    await assert.rejects(policy.bind('edit',{doc_id:'other'}),{code:'MCP_SCOPE'});
+    await m.close(); m=null; await srv.restart({ai:'off'});
     const next=await api('/api/library/docs',{method:'POST',body:{}}); const nextDoc=await HwpxDoc.load(await api(`/api/docs/${next.id}/file`)); assert.ok(nextDoc.formattingCatalog().styles.some(s=>s.name==='&본문 1.'));
-  } finally { await client.close().catch(()=>{}); await srv.stop(); }
+  } finally { await m?.close(); await srv.stop(); }
 });

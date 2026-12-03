@@ -24,7 +24,7 @@ const usage = `HWPX MCP CLI
 연결: --url <MCP 주소> (또는 HWPX_COWORK_URL), --profile <개인 앱의 절대 설정 경로>,
       --stdio-command <실행 파일> [--stdio-arg=<인자>] [--env <환경 변수 이름>]. 셋 중 하나.
 HTTP 토큰: HWPX_COWORK_TOKEN. 원격은 HTTPS 기본, 명시적으로 택한 사내 HTTP는 --allow-http.
-HWPX 옵션: --mcp 1|2|3, --tools core|all, --agent <이름>, --session <작업 선점 ID>, --lean.
+HWPX 옵션: --tools core|all, --agent <이름>, --session <작업 선점 ID>. MCP 는 v3 하나(예전 --mcp 1|2·--lean 은 받기만 한다).
 파일: --args-file, --ops-file, 입력·출력은 --work-dir 안에 지정합니다.
       file edit는 원본을 보존하고 작업 사본에서 변경을 검증한 뒤 새 파일을 만듭니다.
       서버 승인 대기 상태에서는 문서와 제안 ID를 반환합니다.
@@ -94,6 +94,7 @@ export async function main(argv, { env = process.env, input = process.stdin, out
     }
     if (command !== 'file') checkOptions(values, fileKeys);
     if (command !== 'call') checkOptions(values, callKeys);
+    if (['1', '2'].includes(values.mcp) || values.lean) process.stderr.write('MCP 는 v3 만 지원합니다 — v3 로 연결합니다\n');
     connection = await openConnection(values, { env, fetchImpl });
     if (command === 'file') {
       const data = await fileCommand(connection, await openWorkspace(values['work-dir']), name, parameters, values, openTools);

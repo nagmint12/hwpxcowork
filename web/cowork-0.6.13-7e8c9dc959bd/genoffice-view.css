@@ -48,3 +48,9 @@
 /* [파일] 메뉴 · AI 없는 종류 안내(2026-11-30 오후) */
 .gof-noai { margin: 8px 0; line-height: 1.5; }
 .gof-file-pop { width: min(300px, calc(100vw - 14px)); }
+
+/* 고른 곳(요청 대상)·답의 인용 링크(2026-12-03) — 인용은 글 줄 안에서 글자 크기를 그대로 잇는다 */
+.gof-req-target { margin: 2px 0 6px; font-size: 9pt; }
+.gof-cite.linkish, .gof-req-target .linkish { font-size: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
+.gof-cite.linkish:hover { text-decoration: underline; }
+.gof-compose .cmp-target .mini { margin-left: auto; }

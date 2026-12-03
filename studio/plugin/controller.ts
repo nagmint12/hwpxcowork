@@ -198,12 +198,18 @@ export class CoworkController {
 
     // 메뉴바 항목(공식 addMenuItem): 입력 → 메모 달기, 도구 → AI에게 맡기기…·검토 패널 열기
     // (도구 항목은 우클릭 'AI에게 맡기기…'와 같은 요청 창을 연다 — 이름도 같게, 2026-11-17 docs/UI_TERMS.md §3. 명령 id·동작 'review' 는 그대로)
-    const cmd = (id: `ext:${string}`, label: string, action: string) => h.automation.registerCommand({
+    const cmd = (id: `ext:${string}`, label: string, action: Action) => h.automation.registerCommand({
       id, label, canExecute: (ctx) => ctx.hasDocument, execute: () => { safe('메뉴바', () => this.menubarAction(action)); },
     });
-    cmd('ext:cowork.memo', '메모 달기', 'memo');
-    cmd('ext:cowork.ai-review', 'AI에게 맡기기…', 'review');
-    cmd('ext:cowork.panel', '검토 패널 열기', 'panel');
+    cmd('ext:cowork.memo', '메모 달기', { type: 'memo' });
+    cmd('ext:cowork.ai-review', 'AI에게 맡기기…', { type: 'review' });
+    cmd('ext:cowork.panel', '검토 패널 열기', { type: 'panel' });
+    // AI 리본도 미니 도구 막대와 같은 빠른 요청과 문서별 보내기 설정을 쓴다.
+    for (const task of quickTasks(this.presets())) {
+      if ('id' in task && (task.id === 'review' || task.id === 'suggest')) {
+        cmd(`ext:cowork.quick-${task.id}`, task.label, { type: 'quick', id: task.id });
+      }
+    }
     safe('메뉴바 항목', () => {
       h.automation.addMenuItem({ menuId: 'insert', commandId: 'ext:cowork.memo' });
       h.automation.addMenuItem({ menuId: 'tool', commandId: 'ext:cowork.ai-review' });
@@ -977,7 +983,7 @@ export class CoworkController {
   }
 
   /** 메뉴바 항목: 선택이 있으면 선택, 없으면 캐럿 문단 전체 */
-  private menubarAction(type: string): void {
+  private menubarAction(action: Action): void {
     const sel = this.computeSelection();
     let target = sel && !sel.collapsed ? sel : null;
     if (!target) {
@@ -985,7 +991,7 @@ export class CoworkController {
       const p = ih ? this.geo.fromPosition(ih.getCursorPosition()) : null;
       target = p ? this.paragraphTarget(p) : sel;
     }
-    this.emitMenuAction({ type }, target, target?.rect ?? { x: 0, y: 0, w: 0, h: 0 }, 'menubar');
+    this.emitMenuAction(action, target, target?.rect ?? { x: 0, y: 0, w: 0, h: 0 }, 'menubar');
   }
 
   // ───────── 내 수정 표시 ─────────
@@ -1065,6 +1071,7 @@ export class CoworkController {
     const x = jsonCopy(o ?? {}) as Partial<CoworkOptions>;
     const before = this.options.showResolved;
     const wasReadOnly = this.options.readOnly;
+    const previousDestination = this.options.quickSend;
     this.options = {
       ...this.options,
       ...(typeof x.overlays === 'boolean' ? { overlays: x.overlays } : {}),
@@ -1074,6 +1081,9 @@ export class CoworkController {
       ...(Array.isArray(x.presets) ? { presets: x.presets.filter((q) => q && q.id && q.label).map((q) => ({ id: String(q.id), label: String(q.label) })) } : {}),
       ...(typeof x.quickSend === 'string' ? { quickSend: x.quickSend } : {}),
     };
+    if (previousDestination !== this.options.quickSend) {
+      this.services?.eventBus.emit('cowork-quick-send-changed', this.options.quickSend ?? '');
+    }
     if (!this.options.miniToolbar) this.toolbar.hide();
     if (before !== this.options.showResolved) this.invalidateItems();
     if (wasReadOnly !== this.options.readOnly) this.applyEditMode();
@@ -1595,6 +1605,14 @@ export class CoworkController {
     };
   }
 
+  /** [hwpx-cowork] 2026-12-02 편집기 엔진 문서의 메모 id(문자열, 문서 차례) — studio WasmBridge.getMemoAnchors(= 엔진 getMemoList)의 id. 못 읽으면 null */
+  memoIds(): string[] | null {
+    const w = this.services?.wasm as unknown as { getMemoAnchors?: () => Array<{ id?: number | string | null }> } | undefined;
+    if (!w || typeof w.getMemoAnchors !== 'function') return null;
+    const list = safe('memoIds', () => w.getMemoAnchors!(), null);
+    return Array.isArray(list) ? list.filter((m) => m && m.id != null).map((m) => String(m.id)) : null;
+  }
+
   // ───────── window.rhwpCowork ─────────
 
   private buildApi(): Record<string, unknown> {
@@ -1624,6 +1642,9 @@ export class CoworkController {
       flash: (ranges: unknown, opts?: FlashOptions) => run('flash', () => self.remoteFlash(jsonCopy(ranges ?? null), jsonCopy(opts ?? null))),
       draftState: () => run('draftState', () => self.draftState()),
       anchors: () => run('anchors', () => self.computeAnchors()),
+      // [hwpx-cowork] 2026-12-02 편집기 엔진 문서의 메모 id(hp:fieldBegin id — 서버 메모 목록의 fieldId 와 같은 값, 문서 차례·겹친 id 는 겹친 대로).
+      // 호스트(web/…/editor.js 메모 맞추기)가 서버 메모와 견줘 문서를 연 뒤 서버에서 생기거나 지워진 메모를 알아본다. 문서가 없으면 null
+      memoIds: () => run('memoIds', () => self.memoIds()),
       setOptions: (o: Partial<CoworkOptions>) => run('setOptions', () => { self.setOptions(o); }),
       debug: {
         /** 맞추기 계획(고치지 않음): 편집 요약·문제 목록 — 시험·문제 찾기 */

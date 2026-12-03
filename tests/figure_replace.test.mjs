@@ -1,5 +1,5 @@
-// node --test tests/figure_replace.test.mjs — 문서 그림 교체: 엔진(replacePicture·restorePicture·binaryItem), 서버(list_figures·export_figure·
-// 결과 파일 REST·propose_figure replace_ref → 적용·되돌리기), 브리지 로컬 파일 도구(download_attachment_file·upload_result_file — 작업 폴더 밖 거절).
+// node --test tests/figure_replace.test.mjs — 문서 그림 교체: 엔진(replacePicture·restorePicture·binaryItem), 서버(MCP v3 read figures·export_figure·
+// 결과 파일 REST·edit figure replace → 적용·되돌리기), 브리지 로컬 파일 도구(download_attachment_file·upload_result_file — 작업 폴더 밖 거절).
 // 한글 2022 확인은 tests/hangul_roundtrip.py 로 따로 한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -78,7 +78,7 @@ test('replacePicture: 가운데 정렬 문단의 본문 폭 그림을 좁히면 
   assert.match(after, /<hp:sz width="34016"/);
 });
 
-/** MCP 도구 한 번(브리지 세션 머리글 흉내) → 결과 JSON | { error } */
+/** MCP v3 도구 한 번(세션 머리글 = 브리지 흉내) → 결과(첫 텍스트 JSON) | { error } */
 async function mcp(srv, name, args, session = 'sessA') {
   const r = await fetch(`${srv.base}/mcp?agent=ReplaceTest`, {
     method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': session, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -88,8 +88,11 @@ async function mcp(srv, name, args, session = 'sessA') {
   const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
   const res = JSON.parse(line ? line.slice(5) : raw).result;
   const text = res.content[0].text;
-  return res.isError ? { error: text } : JSON.parse(text);
+  if (res.isError) return { error: text };
+  try { return JSON.parse(text); } catch { return text; }
 }
+/** edit 영수증이 아무것도 저장하지 않았으면 실패 글들 */
+const failedOf = (receipt) => { assert.deepEqual(receipt.saved, [], JSON.stringify(receipt)); return receipt.failed.map((f) => f.error).join(' | '); };
 
 /** 서버에 그림 하나 든 문서를 만들고(그림 제안 적용) 내 요청 하나 → { doc, D, req } */
 async function setup(srv) {
@@ -101,13 +104,14 @@ async function setup(srv) {
   return { doc, D, req, A };
 }
 
-test('그림 교체(서버): list_figures·export_figure·결과 파일 REST(선점 세션·중복)·propose_figure replace_ref → 적용·되돌리기', { timeout: 60000 }, async () => {
+test('그림 교체(서버, MCP v3): read figures·export_figure·결과 파일 REST(선점 세션·중복)·edit figure replace → 적용·되돌리기', { timeout: 60000 }, async () => {
   const srv = await startServer({ ai: 'off' });
   try {
     const { doc, D, req, A } = await setup(srv);
-    const figs = await mcp(srv, 'list_figures', { doc_id: doc.id });
+    const figs = await mcp(srv, 'read', { doc_id: doc.id, view: 'figures' });
     assert.deepEqual(figs.map((f) => [f.figure, f.caption, f.px, f.type]), [['s0/p2', '[그림 ] 응답률', [400, 200], 'png']]);
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid });
+    const took = await mcp(srv, 'task', { doc_id: doc.id, request_id: req.rid });
+    assert.equal(took.request_id, req.rid, JSON.stringify(took));
     // 문서 그림 → 요청 입력 첨부(같은 그림은 한 번만)
     const ex = await mcp(srv, 'export_figure', { doc_id: doc.id, request_id: req.rid, figure: 's0/p2', expected_attempt: 1 });
     assert.deepEqual([ex.name, ex.kind, ex.figure, ex.usedBy], ['응답률.png', 'image', 's0/p2', [req.rid]]);
@@ -127,9 +131,12 @@ test('그림 교체(서버): list_figures·export_figure·결과 파일 REST(선
     const stale = await up('sessA', makePng(10, 10), 2);
     assert.deepEqual([stale.status, (await stale.json()).error], [409, 'ATTEMPT_CHANGED']);
     // 교체 제안: 캡션은 문서 것 그대로(caption 무시), 대상 그림 기억
-    assert.match((await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p1', replace_ref: 's0/p2', attachment_id: u1.aid })).error, /BAD_FIGURE/);
-    assert.match((await mcp(srv, 'propose_figure', { doc_id: doc.id, replace_ref: 's0/p1', attachment_id: u1.aid, request_id: req.rid })).error, /NO_FIGURE/);
-    const p = await mcp(srv, 'propose_figure', { doc_id: doc.id, replace_ref: 's0/p2', attachment_id: u1.aid, caption: '무시됨', request_id: req.rid, expected_attempt: 1 });
+    const edit = (ops, extra = {}) => mcp(srv, 'edit', { doc_id: doc.id, ops, request_id: req.rid, expected_attempt: 1, ...extra });
+    assert.match(failedOf(await edit([{ op: 'figure', after: 's0/p1', replace: 's0/p2', attachment_id: u1.aid }])), /BAD_FIGURE/);
+    assert.match(failedOf(await edit([{ op: 'figure', replace: 's0/p1', attachment_id: u1.aid }])), /NO_FIGURE/);
+    const rc = await edit([{ op: 'figure', replace: 's0/p2', attachment_id: u1.aid, caption: '무시됨' }]);
+    assert.equal(rc.saved.length, 1, JSON.stringify(rc));
+    const p = (await A(`${D}/proposals`)).find((x) => x.pid === rc.saved[0].pid);
     assert.deepEqual([p.type, p.ref, p.afterRef, p.memo, p.figure.caption, p.figure.replace], ['figure', 's0/p2', 's0/p2', false, '', { binId: 'image1', n: 1, caption: '[그림 ] 응답률' }]);
     // 앞에 문단이 들어가도 교체 대상 주소를 따라간다
     const ins = await A(`${D}/proposals`, { method: 'POST', body: { type: 'insert', afterRef: 's0/p0', text: '앞에 넣은 문단' } });
@@ -156,8 +163,7 @@ test('브리지 로컬 파일 도구: 작업 폴더로 내려받기·작업 폴�
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-files-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-outside-'));
   const open = async (opts) => {
-    // 예전 연결 도구(propose_figure·get_attachment_file 등)를 재는 시험 — 브리지 기본이 새 연결로 바뀐 뒤(2026-11-17)에는 예전 연결을 밝힌다
-    const bridge = await createBridge({ url: `${srv.base}/mcp`, token: srv.tokens.a, log: () => {}, surface: 'v1', ...opts });
+    const bridge = await createBridge({ url: `${srv.base}/mcp`, token: srv.tokens.a, log: () => {}, ...opts });
     const [clientT, serverT] = InMemoryTransport.createLinkedPair();
     await bridge.start(serverT);
     const client = new Client({ name: 'claude-code', version: '2.1.999-test' });
@@ -166,7 +172,8 @@ test('브리지 로컬 파일 도구: 작업 폴더로 내려받기·작업 폴�
   };
   const call = async (client, name, args) => {
     const r = await client.callTool({ name, arguments: args });
-    return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text);
+    if (r.isError) return { error: r.content[0].text };
+    try { return JSON.parse(r.content[0].text); } catch { return r.content[0].text; }
   };
   try {
     const { doc, D, req, A } = await setup(srv);
@@ -177,9 +184,10 @@ test('브리지 로컬 파일 도구: 작업 폴더로 내려받기·작업 폴�
     await plain.bridge.stop();
     const { bridge, client } = await open({ filesDir: work });
     const names = (await client.listTools()).tools.map((t) => t.name);
-    assert.ok(['download_attachment_file', 'upload_result_file', 'list_figures', 'export_figure', 'propose_figure'].every((n) => names.includes(n)), names.join(','));
+    assert.ok(['download_attachment_file', 'upload_result_file', 'read', 'export_figure', 'edit', 'task', 'finish'].every((n) => names.includes(n)), names.join(','));
     assert.ok(!names.includes('get_attachment_file') && !names.includes('save_result_file'), 'ChatGPT 전용 파일 도구는 숨긴다');
-    await call(client, 'start_request', { doc_id: doc.id, request_id: req.rid });
+    const took = await call(client, 'task', { doc_id: doc.id, request_id: req.rid });
+    assert.equal(took.request_id, req.rid, JSON.stringify(took));
     const ex = await call(client, 'export_figure', { doc_id: doc.id, request_id: req.rid, figure: 's0/p2', expected_attempt: 1 });
     const got = await call(client, 'download_attachment_file', { doc_id: doc.id, attachment_id: ex.aid });
     assert.equal(path.dirname(got.path), path.join(fs.realpathSync(work), 'in', doc.id));
@@ -195,10 +203,13 @@ test('브리지 로컬 파일 도구: 작업 폴더로 내려받기·작업 폴�
     assert.match((await call(client, 'upload_result_file', { doc_id: doc.id, request_id: req.rid, path: `../${path.basename(outside)}/x.png` })).error, /OUTSIDE/);
     assert.match((await call(client, 'upload_result_file', { doc_id: doc.id, request_id: req.rid, path: 'out/없음.png' })).error, /NOT_FOUND/);
     assert.match((await call(client, 'upload_result_file', { doc_id: doc.id, request_id: req.rid, path: 'out' })).error, /NOT_FILE/);
-    const p = await call(client, 'propose_figure', { doc_id: doc.id, replace_ref: 's0/p2', attachment_id: up.aid, request_id: req.rid, expected_attempt: 1 });
+    // 교체 제안 + 완료(done)를 한 호출로
+    const rc = await call(client, 'edit', { doc_id: doc.id, ops: [{ op: 'figure', replace: 's0/p2', attachment_id: up.aid }], request_id: req.rid, expected_attempt: 1, done: '그림 글꼴을 바꿔 교체 제안을 남겼습니다.' });
+    assert.ok(!rc.error, rc.error);
+    assert.equal(rc.completed, true, JSON.stringify(rc));
+    const p = (await A(`${D}/proposals`)).find((x) => x.pid === rc.saved[0].pid);
     assert.equal(p.figure.replace.binId, 'image1');
-    const done = await call(client, 'complete_request', { doc_id: doc.id, request_id: req.rid, summary: '그림 글꼴을 바꿔 교체 제안을 남겼습니다.', expected_attempt: 1 });
-    assert.ok(!done.error, done.error);
+    assert.equal((await A(`${D}/requests/${req.rid}`)).status, 'done');
     await A(`${D}/proposals/${p.pid}/apply`, { method: 'POST' });
     const saved = await HwpxDoc.load(await A(`${D}/file?kind=working`));
     assert.deepEqual(saved.figures().map((f) => [f.binId, f.height]), [['image2', 22500]]);

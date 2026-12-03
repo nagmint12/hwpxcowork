@@ -6,7 +6,7 @@
 //     '이번 편집이 새로 만든 문제'만 막는다(편집 전 문서에 이미 있던 문제는 세지 않는다 — 한/글이 만든 옛 문서의 짝 없는 표시 등). 실패면 저장하지 않는다.
 //   · V2 의도(경고): 이번 커밋에서 적용된 제안이 실제로 문서에 들어갔고(바꿀 글·넣을 글·서식) 대상 밖 문단이 바뀌지 않았는가(편집 전후 —
 //     바뀐 구역만 본문 문단 단위로 견주는 narrowDiff, 구역 수가 바뀌면 diffDocs 전체). 대기 제안만 만든 커밋(lean 의 보통 쓰기)에는 돌지 않는다.
-//     결과는 제안 객체의 기호 키(VERIFY_NOTE)에만 싣는다 — JSON(기본 MCP 연결·REST·meta)에는 나오지 않고 lean 영수증만 읽는다(server/lean.js).
+//     결과는 제안 객체의 기호 키(VERIFY_NOTE)에만 싣는다 — JSON(REST·meta)에는 나오지 않고 MCP v3 edit 영수증만 읽는다(server/mcp2/service.js — 2026-12-03 예전 lean 영수증은 지웠다).
 // 큰 문서: 전체 HwpxDoc.load(3.2MB 문서 ~130ms) 대신 부분(구역·header) 내용 지문(컨테이너가 저장하며 센 sha256)으로 앞서 본 부분의 요약을
 // 다시 쓰고 바뀐 부분만 훑는다. 편집 전 문제 열쇠는 앞 커밋의 것을 기억해 쓴다(처음 한 번만 지금 기록 파일을 읽음).
 import crypto from 'node:crypto';
@@ -15,7 +15,7 @@ import { diffArrays } from 'diff';
 import { HwpxDoc, diffDocs } from '../engine/doc.js';
 import { Section } from '../engine/section.js';
 
-/** 제안 객체에 V2 경고 글을 다는 기호 키(JSON 에 나오지 않는다). lean.js 는 엔진을 불러오지 않으려고 같은 Symbol.for 이름을 쓴다 */
+/** 제안 객체에 V2 경고 글을 다는 기호 키(JSON 에 나오지 않는다). 읽는 쪽은 같은 Symbol.for 이름을 쓴다 */
 export const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 
 const HEADER = 'Contents/header.xml';
@@ -241,8 +241,8 @@ export function structureFailMessage(fresh, { max = 5 } = {}) {
   const list = fresh.slice(0, max).map((x) => x.text).join(' / ');
   const more = fresh.length > max ? ` 외 ${fresh.length - max}건` : '';
   return `저장하지 않았습니다 — 이번 편집 결과가 문서 구조 검사(V1)를 통과하지 못했습니다(새 문제 ${fresh.length}건: ${list}${more}). `
-    + '문서는 이 호출 전 그대로입니다. read_document 로 대상 문단을 다시 읽고 같은 편집을 다시 내거나(서식·runs 를 빼고 글만 내 보기), '
-    + '되풀이되면 그 요청은 fail_request(error 에 이 글)로 알리세요.';
+    + "문서는 이 호출 전 그대로입니다. read(view='text', at=대상 문단)로 다시 읽고 같은 편집을 다시 내거나(서식·runs 를 빼고 글만 내 보기), "
+    + '되풀이되면 그 요청은 finish(error 에 이 글)로 알리세요.';
 }
 
 // ───────── V2 의도 ─────────
@@ -403,7 +403,7 @@ export function attachIntentNotes(applied, warnings, { store = null, id = null }
   for (const p of applied) {
     const w = warnings.get(p.pid);
     if (!w?.length) continue;
-    p[VERIFY_NOTE] = `검증 경고: ${w.join(' / ')} — read_document 로 그 문단을 확인하세요`;
+    p[VERIFY_NOTE] = `검증 경고: ${w.join(' / ')} — read(view='text', at=그 문단)로 확인하세요`;
     if (store && id != null) noteRecent(store, id, p.pid, p[VERIFY_NOTE]);
   }
 }

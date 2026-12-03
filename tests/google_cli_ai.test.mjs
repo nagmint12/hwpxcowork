@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { GoogleCliProposer, GOOGLE_CLI_EFFORTS, listAntigravityModels, parseGoogleCliResult, parseGoogleCliStream, resolveGoogleCli } from '../server/google-cli-ai.js';
+import { GoogleCliProposer, GOOGLE_CLI_EFFORTS, antigravityEffortArg, listAntigravityModels, parseGoogleCliStream, resolveGoogleCli } from '../server/google-cli-ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { parseWorkerArgs, createWorkerAi, workerAgentName } from '../scripts/ai-worker.mjs';
 import { main as setupAgent } from '../scripts/setup-agent.mjs';
 
-const reply = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '검토 완료', instructionSummary: '검토' };
-const input = { kind: 'review', instruction: '표현 확인', target: { ref: 's0/p1' }, context: [{ ref: 's0/p1', text: '검토할 문장입니다.' }], attachments: [] };
 
 test('Windows npm Gemini는 package.json의 bin 경로를 읽어 최신 bundle과 이전 dist 설치를 모두 찾는다', { skip: process.platform !== 'win32' }, async () => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-google-test-'));
@@ -45,16 +43,12 @@ test('Google CLI는 API 키·API 모델 환경과 구분하고 기존 gemini API
   assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--cli-command', 'custom.exe'], env), /cli-command/);
 });
 
-test('Google CLI 결과는 오류·불완전 응답·거절된 작업을 완료로 처리하지 않는다', () => {
-  assert.equal(parseGoogleCliResult(JSON.stringify({ response: JSON.stringify(reply), stats: { models: { test: { tokens: { input: 10, candidates: 2 } } } } }), 'gemini-cli').usage.input, 10);
-  const event = { event: 'result', result: { status: 'SUCCESS', response: JSON.stringify(reply), usage: { input_tokens: 4, output_tokens: 1 } } };
-  assert.equal(parseGoogleCliResult(JSON.stringify(event), 'antigravity').usage.output, 1);
-  for (const text of ['no JSON', '{}', JSON.stringify({ error: 'private detail', response: JSON.stringify(reply) }), JSON.stringify({ response: '{}' })]) {
-    assert.throws(() => parseGoogleCliResult(text, 'gemini-cli'), e => e.code === 'GOOGLE_CLI_OUTPUT_INVALID' && !e.message.includes('private detail'));
-  }
-  event.result.denied_actions = ['command'];
-  assert.throws(() => parseGoogleCliResult(JSON.stringify(event), 'antigravity'), { code: 'GOOGLE_CLI_OUTPUT_INVALID' });
-});
+// 2026-12-03: MCP 는 v3 하나 — Google CLI 의 MCP 없는 JSON 결과 길(run·parseGoogleCliResult — 실행기가 결과 JSON 을 propose_* 로 저장)은 지웠다.
+// 그 길의 '결과 JSON 검사' 시험은 함께 지우고, 프로세스 경계(stdin·환경 정리·임시 폴더·실패·취소·시간 초과) 시험은 MCP v3 직접 실행(runMcp)으로 옮겼다.
+const job = { type: 'request', docId: 'doc1', requestId: 7, attempt: 1, surface: 'v3' };
+const brief = { surface: 'v3', doc_id: job.docId, request_id: job.requestId, attempt: job.attempt, status: 'working', kind: 'review', instruction: '표현 확인',
+  target: { ref: 's0/p1', whole: true }, context: '<document_context>\n[s0/p1] 검토할 문장입니다.\n</document_context>' };
+const connection = { url: 'http://127.0.0.1:8787/mcp', token: 'bridge-token', session: 'sess1', brief };
 
 async function fixture(provider, mode = 'ok') {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-google-test-'));
@@ -62,34 +56,42 @@ async function fixture(provider, mode = 'ok') {
   await fs.writeFile(script, `
     import fs from 'node:fs';
     const args = process.argv.slice(2);
-    if (args.includes('--help')) { console.log('--prompt --output-format --input-format --extensions --allowed-mcp-server-names --json-schema --disable-slash-commands --mode --settings'); process.exit(0); }
+    if (args.includes('--help')) { console.log('--prompt --output-format --input-format --extensions --allowed-mcp-server-names --disable-slash-commands --mode --settings --approval-mode'); process.exit(0); }
     let input=''; for await(const chunk of process.stdin) input += chunk;
     const settings = args.includes('--settings') ? args[args.indexOf('--settings')+1] : process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
     fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({args,input,env:process.env,cwd:process.cwd(),pid:process.pid,settings:JSON.parse(fs.readFileSync(settings,'utf8'))}));
     if (${JSON.stringify(mode)} === 'slow') await new Promise(r=>setTimeout(r,20000));
     if (${JSON.stringify(mode)} === 'fail') {console.error('private-secret');process.exit(1);}
-    const response = JSON.stringify(${JSON.stringify(reply)});
-    console.log(JSON.stringify(${JSON.stringify(provider)} === 'antigravity' ? {event:'result',result:{status:'SUCCESS',response,usage:{input_tokens:3,output_tokens:1}}} : {response}));
+    console.log(JSON.stringify(${JSON.stringify(provider)} === 'antigravity' ? {event:'result',result:{status:'SUCCESS',response:'done',usage:{input_tokens:3,output_tokens:1}}} : {type:'result',stats:{input_tokens:3,output_tokens:1}}));
   `);
   return { base, receipt, dependencies: { tempRoot: base, env: { ...process.env, HWPX_COWORK_TOKEN: 'private-secret', GEMINI_API_KEY: 'api-secret', NODE_OPTIONS: '--trace-warnings' }, resolveCommand: async () => ({ file: process.execPath, args: [script] }) },
     async cleanup() { assert.equal(path.dirname(base), path.resolve(os.tmpdir())); assert.match(path.basename(base), /^hwpx-google-test-/); await fs.rm(base, { recursive: true, force: true }); } };
 }
 
-test('두 CLI는 문서를 stdin으로 전송하고 토큰을 차단하며 임시 작업공간을 정리한다', async () => {
+test('두 CLI는 요청 내용을 stdin으로 전송하고 API 키·바깥 토큰을 차단하며(브리지 토큰만 환경 변수로) 임시 작업공간을 정리한다', async () => {
   for (const provider of ['gemini-cli', 'antigravity']) {
     const f = await fixture(provider);
     try {
       const ai = new GoogleCliProposer({ provider }, f.dependencies);
       const check = await ai.check(); assert.equal(check.ready, true); assert.equal(check.loginVerified, false);
-      await assert.rejects(fs.stat(f.receipt), { code: 'ENOENT' });
-      const result = await ai.run(input); assert.equal(result.summary, reply.summary);
+      await assert.rejects(fs.stat(f.receipt), { code: 'ENOENT' }, '준비 점검은 작업 CLI 를 띄우지 않는다');
+      assert.equal(typeof ai.run, 'undefined', 'MCP 없는 JSON 결과 길은 없다 — MCP v3 직접 처리만');
+      const result = await ai.runMcp(job, connection); assert.equal(result.directMcp, true); assert.equal(result.execution, 'tool-agent');
       const saved = JSON.parse(await fs.readFile(f.receipt, 'utf8'));
-      assert.ok(saved.input.includes(input.instruction)); assert.ok(!saved.args.join(' ').includes(input.instruction));
-      for (const key of ['HWPX_COWORK_TOKEN', 'GEMINI_API_KEY', 'NODE_OPTIONS']) assert.equal(saved.env[key], undefined);
+      assert.ok(saved.input.includes(brief.instruction) && saved.input.includes('검토할 문장입니다.'), '지시·본문 문맥은 stdin 으로');
+      assert.ok(!saved.args.join(' ').includes(brief.instruction), '명령줄에 지시 없음');
+      for (const key of ['GEMINI_API_KEY', 'NODE_OPTIONS']) assert.equal(saved.env[key], undefined, key);
+      assert.equal(saved.env.HWPX_COWORK_TOKEN, connection.token, '바깥 환경의 토큰이 아니라 이 요청의 브리지 토큰만');
       if (provider === 'antigravity') { assert.ok(saved.settings.permissions.deny.includes('command(*)')); assert.equal(JSON.parse(saved.input).event, 'user'); }
-      else assert.deepEqual(saved.settings.tools.core, ['hwpx_no_tools']);
+      else {
+        assert.deepEqual(saved.settings.mcp.allowed, ['hwpx']); assert.match(saved.settings.mcpServers.hwpx.args[0], /codex-mcp\.js$/);
+        assert.ok(!saved.settings.tools.core.some((t) => /shell|web|fetch/i.test(t)), '셸·웹 도구 없음');
+      }
       await assert.rejects(fs.stat(saved.cwd), { code: 'ENOENT' });
-      await assert.rejects(ai.run({ ...input, attachments: [{ kind: 'image', base64: 'abc' }] }), { code: 'UNSUPPORTED_ATTACHMENT' });
+      // 배정과 다른 요청 내용·v3 가 아닌 작업은 띄우기 전에 거절
+      for (const bad of [null, { ...brief, attempt: 2 }, { ...brief, surface: 'v2' }, { ...brief, instruction_hidden: true }])
+        await assert.rejects(ai.runMcp(job, { ...connection, brief: bad }), { code: 'GOOGLE_CLI_INPUT_INVALID' }, JSON.stringify(bad));
+      await assert.rejects(ai.runMcp({ ...job, surface: 'v2' }, connection), { code: 'MCP_SCOPE' });
     } finally { await f.cleanup(); }
   }
 });
@@ -100,8 +102,8 @@ test('CLI 실패·취소·시간 초과는 결과를 저장하지 않고 자식 
     try {
       const controller = new AbortController();
       const ai = new GoogleCliProposer({ timeoutMs: mode === 'timeout' ? 1000 : 10000 }, f.dependencies);
-      const running = ai.run(input, { signal: controller.signal });
-      const rejected = assert.rejects(running, { code: mode === 'fail' ? 'GOOGLE_CLI_FAILED' : mode === 'abort' ? 'ABORTED' : 'GOOGLE_CLI_TIMEOUT' });
+      const running = ai.runMcp(job, { ...connection, signal: controller.signal });
+      const rejected = assert.rejects(running, (e) => e.code === (mode === 'fail' ? 'GOOGLE_CLI_FAILED' : mode === 'abort' ? 'ABORTED' : 'GOOGLE_CLI_TIMEOUT') && !e.message.includes('private-secret'));
       let saved;
       for (let i = 0; i < 200; i++) { try { saved = JSON.parse(await fs.readFile(f.receipt, 'utf8')); break; } catch { await new Promise(r => setTimeout(r, 10)); } }
       assert.ok(saved);
@@ -139,22 +141,29 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
     }
     assert.deepEqual(GOOGLE_CLI_EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
 
-    // 2) agy models 목록 조회 (과금 없음) + parseGoogleCliStream
+    // 2) agy models 목록 조회 (과금 없음) + parseGoogleCliStream + antigravityEffortArg
     const modelsScript = path.join(base, 'fake-agy-models.mjs');
-    await fs.writeFile(modelsScript, `console.log('gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n');`);
+    await fs.writeFile(modelsScript, `console.log('gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\ngemini-pro-orchestrator\\tOrchestrator (Carbon)\\n');`);
     const models = await listAntigravityModels({ resolveCommand: async () => ({ file: process.execPath, args: [modelsScript] }) });
     assert.deepEqual(models, [
-      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)', efforts: ['xhigh'], defaultEffort: 'xhigh' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', efforts: ['high'], defaultEffort: 'high' },
+      { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
     ]);
+    assert.equal(antigravityEffortArg('gemini-4-neon-xhigh', 'xhigh'), 'xhigh');
+    assert.equal(antigravityEffortArg('gemini-4-neon-xhigh', 'high'), null);
+    assert.equal(antigravityEffortArg('gemini-pro-orchestrator', 'high'), null);
+    assert.equal(antigravityEffortArg('', 'high'), 'high');
     const agyStream = parseGoogleCliStream(
-      JSON.stringify({ event: 'init', model: 'gemini-4-neon-xhigh' }) + '\n'
-      + JSON.stringify({ event: 'step_update', step: { type: 'tool_call', tool_name: 'edit' } }) + '\n'
+      JSON.stringify({ event: 'init', init: { model: 'gemini-4-neon-xhigh', permission_mode: 'request-review' } }) + '\n'
+      + JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'edit' } }) + '\n'
+      + JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'edit' } }) + '\n'
+      + JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: '완료' } }) + '\n'
       + JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '완료', usage: { input_tokens: 120, output_tokens: 40, thinking_tokens: 30, cache_read_tokens: 50 } } }),
       'antigravity',
     );
     assert.equal(agyStream.model, 'gemini-4-neon-xhigh');
-    assert.deepEqual(agyStream.usage, { input: 120, output: 70, cacheRead: 50, modelCallsUnknown: true, toolCalls: 1 });
+    assert.deepEqual(agyStream.usage, { input: 120, output: 70, cacheRead: 50, modelCalls: 1, toolCalls: 1 });
     const gemStream = parseGoogleCliStream(
       JSON.stringify({ type: 'init', model: 'gemini-3.5-pro' }) + '\n'
       + JSON.stringify({ type: 'tool_use', name: 'edit' }) + '\n'
@@ -188,7 +197,7 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
         else console.log(JSON.stringify({ type: 'result', stats: { input_tokens: 10, output_tokens: 5 } }));
       `);
       const ai = new GoogleCliProposer(
-        { provider, model: 'gemini-4-neon-xhigh', effort: 'high', mcp: 'v3' },
+        { provider, model: 'gemini-4-neon-high', effort: 'high', mcp: 'v3' },
         { tempRoot: base, env: { ...process.env, HOME: home, USERPROFILE: home }, resolveCommand: async () => ({ file: process.execPath, args: [script] }) },
       );
       const brief = { surface: 'v3', doc_id: 'doc1', request_id: 7, attempt: 1, instruction: '요약해 줘', map: '지도', context: '<document_context>\n본문\n</document_context>', todo: 'edit' };
@@ -201,7 +210,9 @@ test('Antigravity(agy -p)·Gemini CLI: --effort · --mcp v3 · agy models 목록
       assert.ok(!JSON.stringify(saved.settings).includes('secret-tok'), '설정 파일에 토큰 없음');
       assert.equal(saved.job.job.surface, 'v3');
       if (provider === 'antigravity') {
-        assert.ok(saved.args.includes('-p') && saved.args.includes('--effort') && saved.args.includes('high'));
+        assert.ok(!saved.args.includes('-p'), '--input-format stream-json 에는 -p 를 함께 넘기지 않는다');
+        assert.ok(saved.args.includes('--input-format') && saved.args.includes('--effort') && saved.args.includes('high'));
+        assert.equal(saved.settings.toolPermission, 'request-review');
         assert.ok(saved.agyMcp?.mcpServers?.hwpx?.args?.[0]?.endsWith('codex-mcp.js'));
         assert.ok(saved.settings.permissions.allow.includes('mcp(hwpx/*)'));
         assert.ok(saved.settings.permissions.deny.includes('command(*)'));

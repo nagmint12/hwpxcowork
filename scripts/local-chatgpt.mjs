@@ -82,10 +82,8 @@ export function localStatus(settings, { alive = pidAlive } = {}) {
   return { user: settings.user, phase: state.phase, running: running(state, alive), processAlive: alive(state.pid), pid: state.pid, ready: state.phase === 'running' && alive(state.pid), startedAt: state.startedAt, heartbeatAt: state.heartbeatAt, stoppedAt: state.stoppedAt, stats: state.stats, error: state.error };
 }
 
-function localMcp(env) {
-  const version = String(env.HWPX_COWORK_MCP ?? '').trim();
-  return ['1', '2'].includes(version) ? version : '3';
-}
+/** 실행기의 MCP 연결 — v3 하나(2026-12-03 — 예전 값 HWPX_COWORK_MCP=1|2 는 보지 않는다) */
+function localMcp() { return '3'; }
 
 async function makeReady(settings, dependencies = {}) {
   const env = dependencies.env || process.env;

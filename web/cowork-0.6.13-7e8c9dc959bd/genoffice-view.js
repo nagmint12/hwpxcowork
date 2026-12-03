@@ -8,10 +8,11 @@ import { state, api, toast, toastError, fmt, clip, STATUS_LABEL } from './util.j
 import { officeConfig, uploadOfficeBytes } from './genoffice-lib.js';
 import { officeDocStore } from './genoffice-store.js';
 import { AttachChips, DropZone } from './ui.js';
+import { RequestQuestion } from './request-question.js';
 import { useRequestModel } from './request-model.js';
 
-// office 요청을 맡는 실행기 종류(server/office.js OFFICE_RUN_KINDS — server/worker.js 의 office 갈래는 Codex·Claude Code 만)
-const OFFICE_RUN_KINDS = ['codex', 'claude-code'];
+// office 요청을 맡는 실행기 종류(server/office.js OFFICE_RUN_KINDS · server/worker.js officeCapable 과 일치)
+const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigravity', 'api'];
 
 // 대화 탭 = HWPX 문서의 대화 탭과 같은 부품(chat.js ChatTab — 처음 열 때 읽는다). 서버는 /api/office/<id>/chat(server/chat.js 그대로 + office 어댑터)
 const ChatTab = defineAsyncComponent(() => import('./chat.js').then((m) => m.ChatTab));
@@ -31,6 +32,8 @@ const FILE_ITEMS = [
   { cmd: 'export-pdf', label: 'PDF 로 내보내기(인쇄 창)' },
   { cmd: 'print', label: '인쇄', key: 'Ctrl+P' },
 ];
+// AI 가 만든 결과 파일(create_file 등) 가운데 문서함에 새 문서로 열 수 있는 것(2026-12-03)
+const OPENABLE = /.(docx|xlsx|pptx)$/i;
 const PROPOSAL_LABEL = { pending: '대기', applied: '반영됨', rejected: '거절됨', undone: '되돌림', settled: '편집기에서 처리됨' };
 const canDecide = (p) => p?.actions ? p.actions.includes('apply') : p?.status === 'pending';
 const proposalLabel = (p) => `제안 #${p.pid} · ${PROPOSAL_LABEL[p.status] || p.status}${p.reason ? ' · ' + clip(p.reason, 60) : ''}`;
@@ -68,7 +71,7 @@ const OfficeResults = {
       </div>
     </div>
     <p v-for="(m, i) in memos" :key="'m'+i" class="gof-answer">{{ m.comment || '문서에 메모를 남겼습니다.' }}</p>
-    <button v-for="a in files" :key="a.aid" type="button" class="small" @click="downloadAttachment(a)" :title="a.name + ' 내려받기'">↓ {{ a.name }}</button>
+    <span v-for="a in files" :key="a.aid" class="gof-result-file"><button type="button" class="small" @click="downloadAttachment(a)" :title="a.name + ' 내려받기'">↓ {{ a.name }}</button><button v-if="canOpenResult && OPENABLE.test(a.name)" type="button" class="small" data-testid="gof-open-result" :title="a.name + ' 을(를) 이 문서와 같은 자리에 새 문서로 올리고 엽니다'" @click="openAttachment(a)">열기</button></span>
   </div>`,
   setup(props) {
     const d = inject('doc');
@@ -76,12 +79,40 @@ const OfficeResults = {
     const proposals = computed(() => d.proposalsOf(props.rid));
     const memos = computed(() => (request.value?.comments || []).map((c) => d.s.memos.find((m) => m.mid === c.mid) || c));
     const files = computed(() => (request.value?.resultAttachments || []).map((aid) => d.attachment(aid)).filter(Boolean));
-    return { ...inject('officeReview'), proposals, memos, files, changeLines, clip, proposalLabel: (s) => PROPOSAL_LABEL[s] || s };
+    return { ...inject('officeReview'), proposals, memos, files, changeLines, clip, OPENABLE, proposalLabel: (s) => PROPOSAL_LABEL[s] || s };
+  },
+};
+
+// ── 답의 인용 링크(2026-12-03 — 사용자 지시 '클릭되는 인용'): AI 가 답에 [블록 12]·[s_3/e_5]·[Sheet1!B12] 꼴로 적은 자리를 누르면
+// 편집기가 그 자리로 간다(server/office-mcp.js 의 todo 가 이 꼴을 알려 준다). 대괄호로 묶은 주소만 링크로 — 글 속 'A4' 같은 것은 건드리지 않는다
+const CITE_RE = /\[(?:블록|block)\s*(\d{1,6})(?:\s*[–~-]\s*(\d{1,6}))?\]|\[(s_\d{1,6})(?:\s*\/\s*(e_[A-Za-z0-9_-]{1,40}))?\]|\[((?:'(?:[^']|'')+'|[^\s[\]!'"]+)!\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?)\]/g;
+/** 글 → [{text} | {text, go}] 조각 */
+export function citeParts(text) {
+  const s = String(text || ''); const out = []; let last = 0;
+  for (const m of s.matchAll(CITE_RE)) {
+    if (m.index > last) out.push({ text: s.slice(last, m.index) });
+    const go = m[1] != null ? { kind: 'block', block: Number(m[1]), end: m[2] != null ? Number(m[2]) : null }
+      : m[3] != null ? { kind: 'slide', slideId: m[3], el: m[4] || null }
+        : { kind: 'range', range: m[5] };
+    out.push({ text: m[0].slice(1, -1), go });
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) out.push({ text: s.slice(last) });
+  return out;
+}
+const OfficeCite = {
+  props: { text: { type: String, default: '' }, tag: { type: String, default: 'span' } },
+  template: `<component :is="tag"><template v-for="(p, i) in parts" :key="i"><button v-if="p.go" type="button" class="linkish gof-cite" :title="'편집기에서 ' + p.text + ' 로 갑니다'" @click.stop="go(p.go)">{{ p.text }}</button><template v-else>{{ p.text }}</template></template></component>`,
+  setup(props) {
+    const d = inject('doc', null);
+    const parts = computed(() => citeParts(props.text));
+    const go = (g) => { if (d?.goto) d.goto(g); };
+    return { parts, go };
   },
 };
 
 export const GenofficeView = {
-  components: { ChatTab, AttachChips, DropZone, OfficeResults },
+  components: { RequestQuestion, ChatTab, AttachChips, DropZone, OfficeResults, OfficeCite },
   props: { id: { type: String, required: true }, active: Boolean },
   emits: ['state', 'unavailable'],
   template: `<div class="gof" :data-kind="doc && doc.kind" data-testid="genoffice-view">
@@ -138,7 +169,9 @@ export const GenofficeView = {
         <template v-if="doc && aiOn">
         <div class="sec-h">새 요청</div>
         <section class="composer docked gof-compose">
-          <div class="cmp-target" title="이 문서 전체가 대상입니다"><span class="pill k">문서 전체</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 대상 = 편집기에서 고른 곳(글·요소·칸). 고른 곳이 없거나 [문서 전체로]를 누르면 문서 전체 -->
+          <div v-if="target" class="cmp-target" title="편집기에서 고른 곳이 대상입니다 — 다른 곳을 고르면 바뀝니다" data-testid="gof-target"><span class="ref" title="편집기에서 이 자리로 갑니다" @click="gotoTarget">{{ target.ref }}</span><span v-if="target.text" class="quote">「{{ clip(target.text, 70) }}」</span><button type="button" class="mini" title="고른 곳을 빼고 문서 전체를 대상으로 보냅니다" data-testid="gof-target-clear" @click="clearTarget">문서 전체로</button></div>
+          <div v-else class="cmp-target" title="이 문서 전체가 대상입니다 — 편집기에서 글·요소·칸을 고르면 그곳이 대상이 됩니다" data-testid="gof-target"><span class="pill k">문서 전체</span></div>
           <div class="chips kinds" role="radiogroup" aria-label="요청 종류">
             <button type="button" class="chip k" :class="{ on: mode === 'edit' }" role="radio" :aria-checked="mode === 'edit'" :disabled="!doc.editable || !canEdit"
               data-kind="edit" title="AI 가 고칠 곳을 제안으로 남깁니다 — 반영·거절은 사람이 정합니다" @click="mode = 'edit'">고치기(제안)</button>
@@ -175,7 +208,7 @@ export const GenofficeView = {
                 <div v-if="runError" class="warn" role="alert">{{ runError }}</div>
                 <div v-else class="muted">{{ runSettings && !runOnline ? '지정한 실행기가 연결되면 처리합니다.' : '이 요청에만 적용합니다.' }}</div>
               </template>
-              <div class="muted" v-else-if="runView">DOCX·PPTX·XLSX 요청을 맡는 실행기(Codex·Claude Code)가 없습니다.</div>
+              <div class="muted" v-else-if="runView">DOCX·PPTX·XLSX 요청을 맡는 실행기(Codex·Claude Code·Gemini CLI·Antigravity·API 실행기)가 없습니다.</div>
             </div>
           </template>
           <div class="muted warn" v-if="runError && !runOpen">{{ runError }}</div>
@@ -193,13 +226,15 @@ export const GenofficeView = {
         <p class="muted gof-empty" v-if="doc && aiOn && !requests.length && !looseProposals.length">AI 작업이 없습니다</p>
         <article class="gof-req" v-for="r in requests" :key="r.rid" :data-rid="r.rid" data-testid="gof-request">
           <div class="gof-req-head"><span class="chip" :data-status="r.status">{{ statusLabel(r.status) }}</span><span class="muted">#{{ r.rid }} · {{ r.by }} · {{ fmt(r.at) }}</span><span class="spacer"></span>
-            <button class="icon small" v-if="r.status === 'pending' || r.status === 'working'" title="요청 취소" @click="cancel(r)">취소</button></div>
+            <button class="icon small" v-if="['pending', 'working', 'awaiting_answer'].includes(r.status)" title="요청 취소" @click="cancel(r)">취소</button></div>
           <p class="gof-req-text">{{ r.mode === 'ask' ? '질문: ' : '' }}{{ r.text }}</p>
+          <p v-if="r.target" class="gof-req-target muted" data-testid="gof-req-target">대상 <button type="button" class="linkish" title="편집기에서 이 자리로 갑니다" @click="gotoStored(r.target)">{{ r.target.label }}</button></p>
           <div class="gof-req-meta muted" v-if="(r.attachments || []).length || r.options?.runSettings" data-testid="gof-req-meta">
             <span v-for="a in r.attachments || []" :key="a.aid" class="chip att" :class="{ gone: a.deleted }" :title="a.deleted ? a.name + ' — 지워진 첨부' : a.name">{{ a.name }}</span>
             <span v-if="r.options?.runSettings" class="gof-req-run" :title="'이 요청의 모델 설정'">{{ runLine(r.options.runSettings) }}</span>
           </div>
-          <p class="gof-answer" v-if="r.aiSummary" data-testid="gof-answer"><span class="ai">✦</span> {{ r.aiSummary }}</p>
+          <RequestQuestion :request="r" @answered="refresh"/>
+          <p class="gof-answer" v-if="r.aiSummary" data-testid="gof-answer"><span class="ai">✦</span> <OfficeCite :text="r.aiSummary"/></p>
           <p class="warn" v-if="r.status === 'failed' && r.error && r.error !== r.aiSummary">{{ r.error }}</p>
           <OfficeResults :rid="r.rid"/>
         </article>
@@ -234,7 +269,9 @@ export const GenofficeView = {
       const run = reqs.filter((r) => r.status === 'working').length;
       const wait = reqs.filter((r) => r.status === 'pending').length;
       const out = [];
-      if (pendingCount.value) out.push({ ph: 'act', n: pendingCount.value, tip: `확인 필요 ${pendingCount.value}건 — 도착한 제안을 반영하거나 거절하세요` });
+      const needsAnswer = reqs.filter(r => r.status === 'awaiting_answer' && r.by === state.me?.name).length;
+      const attention = pendingCount.value + needsAnswer;
+      if (attention) out.push({ ph: 'act', n: attention, tip: `확인 필요 ${attention}건 · 질문 ${needsAnswer}건, 제안 ${pendingCount.value}건` });
       if (run) out.push({ ph: 'run', n: run, tip: `AI 처리 중 ${run}건` });
       if (wait) out.push({ ph: 'wait', n: wait, tip: `응답 대기 ${wait}건 — 보냈고 AI가 아직 맡지 않음` });
       return out;
@@ -255,7 +292,7 @@ export const GenofficeView = {
     function pickExisting(e) { const v = e.target.value; if (v && !atts.value.includes(v)) atts.value.push(v); e.target.value = ''; }
     const removeAtt = (aid) => { atts.value = atts.value.filter((x) => x !== aid); };
     function pasteFiles(e) { if (!attachOn.value) return; const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } }
-    // 모델: 요청마다 실행기·모델·추론 강도(서버 features.requestRunSettings — HWPX 와 같은 스위치). office 요청은 Codex·Claude Code 실행기만 맡는다(server/office.js OFFICE_RUN_KINDS)
+    // 모델: 요청마다 실행기·모델·추론 강도(서버 features.requestRunSettings — HWPX 와 같은 스위치). server/office.js OFFICE_RUN_KINDS 기준
     const canChooseRun = computed(() => attachOn.value && !!state.config?.features?.requestRunSettings);
     const requestModel = useRequestModel(canChooseRun, () => store.s.agentMe?.sessions || []);
     const officeRunKinds = computed(() => requestModel.runKinds.value.filter((k) => OFFICE_RUN_KINDS.includes(k.id)));
@@ -276,7 +313,7 @@ export const GenofficeView = {
     const exportLabel = computed(() => `${kindLabel.value}${doc.value?.kind === 'md' ? '으로' : '로'} 저장`);
     const exportTip = computed(() => (doc.value ? `${doc.value.title}.${doc.value.kind} 파일을 이 PC에 받습니다 · 판 ${doc.value.version}` : ''));
     const canEdit = computed(() => (doc.value?.perms || []).includes('edit'));
-    provide('officeReview', { canEdit, canDecide, busy, act, reveal, downloadAttachment });
+    provide('officeReview', { canEdit, canDecide, busy, act, reveal, downloadAttachment, openAttachment: (a) => openAttachment(a), canOpenResult: computed(() => !!cfg.value?.files) });
     const selectedPid = ref(null);
     const reviewChoices = computed(() => [...(doc.value?.proposals || [])].reverse());
     const reviewTarget = computed(() => {
@@ -336,6 +373,90 @@ export const GenofficeView = {
 
     const bridge = () => { try { return frame.value?.contentWindow?.__hwpxBridge || null; } catch { return null; } };
 
+    // ── 고른 곳(요청 대상)·자리 옮기기(2026-12-03) ──
+    // GenOffice 앱 화면마다 있는 제어 손잡이(window.__genofficeControl — 데스크톱 GenOffice 의 'selection'·'open --block/--slide/--range' 가 쓰는 것)를
+    // 같은 출처 iframe 이라 바로 부른다. 문서가 아직 안 떴으면 { status:'not_ready' } — 잠시 기다려 다시 묻는다
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    async function control(req, wait = 3000) {
+      const t0 = Date.now();
+      for (;;) {
+        let fn = null;
+        try { fn = frame.value?.contentWindow?.__genofficeControl; } catch { fn = null; }
+        let r = null;
+        if (typeof fn === 'function') { try { r = await fn(req); } catch { return null; } }
+        if (r && r.status !== 'not_ready') return r;
+        if (Date.now() - t0 >= wait) return null;
+        await sleep(250);
+      }
+    }
+    /** 편집기 선택 → 요청 대상 꼴(server/office.js normalizeTarget 이 받는 꼴). 고른 것이 없으면 null */
+    function selectionTarget(kind, res) {
+      const x = res?.status === 'ok' ? res.result : null;
+      if (!x) return null;
+      if (kind === 'docx') {
+        if (x.collapsed || !Array.isArray(x.blocks) || x.blocks.length !== 2) return null;
+        const [a, b] = x.blocks; const t = String(x.text || '').slice(0, 2000);
+        return { scope: 'selection', ref: a === b ? `블록 ${a}` : `블록 ${a}–${b}`, text: t, display: t, office: { blocks: [a, b], text: t } };
+      }
+      if (kind === 'pptx') {
+        const els = (Array.isArray(x.elements) ? x.elements : []).map(String).filter((e) => /^e_[A-Za-z0-9_-]{1,40}$/.test(e)).slice(0, 50);
+        if (!Number.isInteger(x.slide) || !els.length) return null;
+        const ref = `슬라이드 ${x.slide + 1} · ${els.length === 1 ? els[0] : `요소 ${els.length}개`}`;
+        return { scope: 'selection', ref, display: ref, office: { slide: x.slide, elements: els } };
+      }
+      if (kind === 'xlsx') {
+        if (x.none || !x.sheet || !x.range) return null;
+        const ref = `${x.sheet}!${x.range}`;
+        return { scope: 'selection', ref, display: ref, office: { sheet: x.sheet, range: x.range } };
+      }
+      return null;
+    }
+    // 편집기에서 사용자가 실제로 고른 뒤에만 대상으로 삼는다(XLSX 는 늘 칸 하나가 골라져 있어, 문서를 열자마자 A1 이 대상이 되면 안 된다).
+    // [문서 전체로]를 누르면 다음에 다시 고를 때까지 문서 전체
+    const target = ref(null);
+    let touched = false; let cleared = false; let selTimer = null;
+    async function readSelection(wait = 0) {
+      if (!touched || cleared || !doc.value) { target.value = null; store.s.sel = null; return null; }
+      const t = selectionTarget(doc.value.kind, await control({ cmd: 'selection' }, wait));
+      target.value = t;
+      // 대화 탭(chat.js)도 같은 대상을 쓴다 — d.s.sel 이 있으면 d.targetFromCw(sel) 로 대상을 만든다
+      store.s.sel = t ? { collapsed: false, office: t } : null;
+      return t;
+    }
+    const rereadSoon = () => { clearTimeout(selTimer); selTimer = setTimeout(() => { void readSelection(); }, 180); };
+    function onFramePointer() { touched = true; cleared = false; rereadSoon(); }
+    // 편집기는 키를 뗀 뒤에야 선택을 고치기도 한다(Shift+방향키 — 실측 수백 ms) → 화면 선택이 바뀔 때도 다시 읽는다. 이미 사용자가 고르기 시작한 뒤에만
+    // (인용 링크로 자리를 옮긴 것만으로는 대상을 만들지 않는다)
+    function onFrameSelection() { if (touched && !cleared) rereadSoon(); }
+    function clearTarget() { cleared = true; target.value = null; store.s.sel = null; }
+    let outline = null;   // PPTX 슬라이드 id(s_n) → 차례 (인용 링크용, 판마다 다시 읽는다)
+    async function slideIndexOf(id) {
+      if (!outline || outline.version !== doc.value?.version) outline = await api(`${base}/outline`).catch(() => null);
+      return outline?.slides?.find((s) => s.id === id)?.index ?? null;
+    }
+    /** 편집기를 그 자리로: {kind:'block', block} · {kind:'slide', slide|slideId, el?} · {kind:'range', range, sheet?} */
+    async function goto(g) {
+      if (!g) return;
+      let t = null;
+      if (g.kind === 'block') t = { kind: 'block', block: g.block };
+      else if (g.kind === 'slide') {
+        const slide = Number.isInteger(g.slide) ? g.slide : await slideIndexOf(g.slideId);
+        if (slide == null) { toast(`${g.slideId} 슬라이드를 찾지 못했습니다`, { kind: 'warn' }); return; }
+        t = { kind: 'slide', slide, ...(g.el ? { el: g.el } : {}) };
+      } else if (g.kind === 'range') t = { kind: 'range', range: g.range, ...(g.sheet ? { sheet: g.sheet } : {}) };
+      if (!t) return;
+      const r = await control({ cmd: 'goto', target: t });
+      if (!r) toast('편집기가 아직 열리지 않았습니다', { kind: 'warn' });
+      else if (r.status === 'error') toast(r.error?.message || '그 자리로 가지 못했습니다', { kind: 'warn' });
+    }
+    store.goto = goto;
+    store.targetFromCw = (sel) => sel?.office || null;
+    const gotoTarget = () => { const o = target.value?.office; if (!o) return; void goto(o.blocks ? { kind: 'block', block: o.blocks[0] } : o.range ? { kind: 'range', range: o.range, sheet: o.sheet } : { kind: 'slide', slide: o.slide, el: o.elements[0] }); };
+    /** 저장된 요청 대상(server/office.js normalizeTarget 꼴) → 그 자리 */
+    const gotoStored = (t) => { if (!t) return; void goto(t.blocks ? { kind: 'block', block: t.blocks[0] } : t.range ? { kind: 'range', range: t.range, sheet: t.sheet } : { kind: 'slide', slide: t.slide, el: t.elements?.[0] || null }); };
+    store.gotoStored = gotoStored;
+    provide('officeCite', OfficeCite);
+
     // ── [파일] 메뉴 · 편집기 안 '열기' (서버가 files 를 알려 줄 때만 — 옛 서버·옛 편집기 다리에서는 메뉴가 없다) ──
     const officeFiles = inject('officeFiles', null);
     const fileOpen = ref(false); const fileBtn = ref(null);
@@ -345,8 +466,13 @@ export const GenofficeView = {
       // 다리는 편집기 모듈보다 먼저 돈다 — 로드 직후 한 번 읽고, 늦게 붙는 경우를 위해 잠시 뒤 한 번 더
       const read = () => { const m = bridge()?.menuItems; frameMenu.value = Array.isArray(m) ? [...m] : []; };
       read(); setTimeout(read, 1500);
+      // 고른 곳이 바뀌는 때(누르기·끌기·방향키·Shift 고르기) — 그 뒤에 선택을 다시 읽는다. 잡기 단계(capture)로 받아 편집기가 막아도 듣는다
+      try {
+        const fd = frame.value?.contentDocument;
+        if (fd && !fd.__hwpxSelWatch) { fd.__hwpxSelWatch = true; fd.addEventListener('mouseup', onFramePointer, true); fd.addEventListener('keyup', onFramePointer, true); fd.addEventListener('selectionchange', onFrameSelection); }
+      } catch { /* 다른 출처면 대상 없이(문서 전체) */ }
     }
-    watch(frameKey, () => { frameMenu.value = []; fileOpen.value = false; });
+    watch(frameKey, () => { frameMenu.value = []; fileOpen.value = false; touched = false; cleared = false; target.value = null; store.s.sel = null; outline = null; });
     function onFileFocusOut(e) { if (fileOpen.value && !e.currentTarget.contains(e.relatedTarget)) fileOpen.value = false; }
     async function runFile(cmd) {
       fileOpen.value = false;
@@ -384,7 +510,10 @@ export const GenofficeView = {
       sending.value = true;
       try {
         // 첨부·모델 설정은 서버가 첨부를 알 때만 싣는다(옛 서버로 가는 몸은 예전 그대로)
-        const body = { text: t, mode: mode.value, ...(attachOn.value && atts.value.length ? { attachments: [...atts.value] } : {}), ...(attachOn.value && run ? { options: { runSettings: run } } : {}) };
+        // 대상: 보내는 때의 선택을 다시 읽는다(제안 반영으로 번호가 바뀌었을 수 있다). 서버가 대상을 모르면(옛 서버 — 첨부도 모름) 싣지 않는다
+        const tgt = attachOn.value ? await readSelection(1000) : null;
+        const body = { text: t, mode: mode.value, ...(attachOn.value && atts.value.length ? { attachments: [...atts.value] } : {}), ...(attachOn.value && run ? { options: { runSettings: run } } : {}),
+          ...(tgt ? { target: { scope: 'selection', ref: tgt.ref, ...(tgt.text ? { text: tgt.text } : {}), office: tgt.office } } : {}) };
         await saveEditor();
         await api(`${base}/requests`, { method: 'POST', body });
         text.value = ''; atts.value = []; requestModel.resetRun();
@@ -443,12 +572,24 @@ export const GenofficeView = {
       } catch (e) { toastError(e, '파일을 받지 못했습니다: '); }
     }
     function downloadAttachment(a) { return downloadFile(`${base}/attachments/${encodeURIComponent(a.aid)}`, a.name); }
+    /** 결과 파일 → 이 문서와 같은 자리(문서함·폴더)에 새 문서로 올리고 연다(2026-12-03 — AI 가 만든 새 파일). 서버가 files 를 알 때만 단추가 보인다 */
+    async function openAttachment(a) {
+      try {
+        const r = await fetch(`${base}/attachments/${encodeURIComponent(a.aid)}`, { headers: { Authorization: `Bearer ${state.token}` } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const made = await uploadOfficeBytes(a.name, new Uint8Array(await r.arrayBuffer()), { space: doc.value?.space, folderId: doc.value?.folderId });
+        toast(`‘${made.title}’ 문서를 만들었습니다`);
+        if (officeFiles?.open) await officeFiles.open(made);
+      } catch (e) { toastError(e, '새 문서로 열지 못했습니다: '); }
+    }
     async function download() {
       try { await saveEditor(); await downloadFile(`${base}/file`, `${doc.value.title}.${doc.value.kind}`); }
       catch (e) { toastError(e); }
     }
-    return { aiOn, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
+    return { aiOn, refresh, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
       selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act,
+      // 고른 곳·자리 옮기기(2026-12-03)
+      target, clearTarget, gotoTarget, gotoStored,
       // 첨부·모델 설정(2026-12-01)
       ...requestModel, toggleRun, officeRunKinds, runLine, canSend, attachOn, atts, uploading, dz, pickable, addFiles, pickExisting, removeAtt, pasteFiles, canChooseRun };
   },

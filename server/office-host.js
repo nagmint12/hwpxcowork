@@ -14,15 +14,17 @@ import { channelAllowed, SAVE_CHANNELS, DENIED_DEFAULTS, DIALOG_CHANNELS } from 
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST_DIR = path.join(ROOT, 'integrations', 'genoffice', 'electron-host');
+// 메인 코드 묶음 자리(시험 서버만 HWPX_GENOFFICE_HOST_DIST 로 따로 빌드한 폴더 — electron-host/build.mjs --out. 하위 프로세스도 같은 변수를 읽는다)
+const HOST_DIST = process.env.HWPX_GENOFFICE_HOST_DIST ? path.resolve(process.env.HWPX_GENOFFICE_HOST_DIST) : path.join(HOST_DIR, 'dist');
 const APP_OF = { pptx: 'slides', pdf: 'pdf', xlsx: 'sheets', md: 'markdown', html: 'html' };
 const IDLE_MS = 20 * 60 * 1000;
 const EVENT_KEEP = 500;
 
 export function officeAppsAvailable() {
   const sidecar = path.join(ROOT, 'vendor', 'genoffice', 'apps', 'sheets', 'native', 'xlsx-engine', 'target', 'release', process.platform === 'win32' ? 'xlsx-sidecar.exe' : 'xlsx-sidecar');
-  return { slides: existsSync(path.join(HOST_DIR, 'dist', 'slides-main.cjs')), pdf: existsSync(path.join(HOST_DIR, 'dist', 'pdf-main.cjs')),
-    sheets: existsSync(path.join(HOST_DIR, 'dist', 'sheets-main.cjs')) && existsSync(process.env.HWPX_XLSX_SIDECAR || sidecar),
-    markdown: existsSync(path.join(HOST_DIR, 'dist', 'markdown-main.cjs')), html: existsSync(path.join(HOST_DIR, 'dist', 'html-main.cjs')) };
+  return { slides: existsSync(path.join(HOST_DIST, 'slides-main.cjs')), pdf: existsSync(path.join(HOST_DIST, 'pdf-main.cjs')),
+    sheets: existsSync(path.join(HOST_DIST, 'sheets-main.cjs')) && existsSync(process.env.HWPX_XLSX_SIDECAR || sidecar),
+    markdown: existsSync(path.join(HOST_DIST, 'markdown-main.cjs')), html: existsSync(path.join(HOST_DIST, 'html-main.cjs')) };
 }
 
 export class OfficeAppHost {
@@ -88,6 +90,16 @@ export class OfficeAppHost {
       slot.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
       slot.child.send({ id, op, ...msg });
     });
+  }
+
+  /**
+   * Docs 화면(web-docs)의 설치 글꼴 판단 — GenOffice Docs 메인의 docs:font-metrics·docs:font-aliases 를 서버 PC 글꼴로(2026-12-02 'office 에서 내 PC 글꼴').
+   * 그 사람의 하위 프로세스가 답한다(첫 색인이 서버를 멈추지 않게). 답은 글꼴 이름·세로 크기뿐(경로 없음). 브라우저가 실제로 그 글꼴을 그리는지는 화면 다리가 다시 본다
+   */
+  async fonts(user, kind, arg) {
+    if (kind === 'metrics') return this._req(user.name, 'fonts', { kind, family: String(arg || '').slice(0, 256) }, 30000);
+    if (kind === 'aliases') return this._req(user.name, 'fonts', { kind, names: (Array.isArray(arg) ? arg : []).filter((n) => typeof n === 'string').slice(0, 512) }, 30000);
+    throw new ServiceError('BAD_REQUEST', '모르는 글꼴 요청입니다', 400);
   }
 
   async close() {

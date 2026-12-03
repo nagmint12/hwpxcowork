@@ -1,6 +1,8 @@
 // 실제 모델·로그인 없이 Claude Code(claude -p)의 프로세스 경계를 흉내 내는 시험용 CLI(server/claude-cli-ai.js 시험).
 // 진짜 claude 처럼 --mcp-config 의 stdio 서버를 자기 환경 변수를 물려 띄우고(2026-11-13 실제 claude 2.1.322 로 확인한 동작),
 // stream-json 으로 init·assistant(tool_use)·result 줄을 낸다. 로그인 상태는 auth 파일 글('ready'·'logout')로 바꾼다.
+// mode: inspect(기본) · slow · fail · limit · session-lost · mcp-down · old·api·logout(준비 검사) · v3(읽고 edit(done)) · v2(옛 이름 — v3 서버에 read(view='map') 로)
+//   · mcp(MCP v3 작업 도구로 task → read → edit → finish — 2026-12-03 예전 연결 도구에서 바꿈). 'workspace'(내용·서식 나눠 처리 실험)는 그 실험과 함께 지웠다.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -53,17 +55,6 @@ if (mode === 'fail') { init('connected'); console.error('private provider secret
 if (mode === 'limit') { init('connected'); say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1794600000' }); process.exit(1); }
 if (mode === 'session-lost') { init('connected'); say({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' }); process.exit(1); }
 if (mode === 'mcp-down') { init('failed'); say({ type: 'result', subtype: 'success', is_error: false, result: '도구가 없어 처리하지 못했습니다', usage: { input_tokens: 5, output_tokens: 5 } }); process.exit(0); }
-if (mode === 'workspace') {
- const c=new Client({name:'claude-workspace-test',version:'1'});const transport=new StdioClientTransport({command:server.command,args:server.args,env:process.env,stderr:'pipe'});transport.stderr?.on('data',()=>{});
- try {
-  await c.connect(transport);const names=(await c.listTools()).tools.map(t=>t.name);assert.ok(names.includes('edit_workspace'));assert.ok(!names.includes('propose_changes'));init('connected',names);
-  const w=state.requestContext.editWorkflow,stage=w.stage;
-  const operations=stage==='content'?[{op:'replace',args:{ref:'s0/p1',find:'둘째',replace:'두 번째'}}]:[{op:'format',args:{refs:['s0/p1'],format:{char:{bold:true}}}}];
-  const r=await c.callTool({name:'edit_workspace',arguments:{stage,revision:w.revision,operations,complete_stage:true,summary:stage+' completed'}});assert.ok(!r.isError,JSON.stringify(r));
-  fs.appendFileSync(receipt+'.workspace.jsonl',JSON.stringify({pid:process.pid,cwd:process.cwd(),stage,prompt})+'\\n');
- } finally {await c.close();await transport.close()}
- say({type:'result',subtype:'success',is_error:false,result:'stage completed',usage:{input_tokens:200,output_tokens:20,cache_read_input_tokens:40}});process.exit(0);
-}
 if (mode === 'v2' || mode === 'v3') {
   // 새 MCP 연결은 brief를 받은 뒤 필요한 문서를 읽고 edit(done)으로 끝낸다.
   // 진짜 claude 의 stream-json 처럼 응답마다 assistant(tool_use·usage)와 user(tool_result) 줄을 낸다(scripts/agent-run-once.mjs 집계 예행연습용)
@@ -105,6 +96,8 @@ if (mode === 'v2' || mode === 'v3') {
   process.exit(0);
 }
 if (mode === 'mcp') {
+  // MCP v3 작업 도구로 배정된 요청 하나를 끝까지(2026-12-03 — 예전 연결의 get_request·propose_changes·add_memo·complete_request 흐름을 v3 로):
+  // task(요청 내용 다시 받기) → read(대상 문단) → edit(수정 제안·메모) → finish(요약)
   const c = new Client({ name: 'claude-code-test', version: 'test' });
   // 진짜 claude 처럼 설정의 env 없이 자기 환경 변수를 그대로 물려준다(토큰·작업은 환경 변수로만 전달된다)
   const transport = new StdioClientTransport({ command: server.command, args: server.args, env: process.env, stderr: 'pipe' });
@@ -114,21 +107,32 @@ if (mode === 'mcp') {
     state.tools = (await c.listTools()).tools.map((t) => t.name);
     init('connected', state.tools);
     let n = 0;
+    const texts = (r) => (r.content || []).filter((x) => x.type === 'text').map((x) => x.text);
     const call = async (name, a = {}) => {
       const id = 'toolu_' + (++n);
       say({ type: 'assistant', message: { id: 'msg_' + n, content: [{ type: 'tool_use', id, name: 'mcp__hwpx__' + name, input: a }], usage: { input_tokens: 100, output_tokens: 10 } } });
       const r = await c.callTool({ name, arguments: a });
-      assert.ok(!r.isError, r.content?.[0]?.text);
-      return JSON.parse(r.content.filter((x) => x.type === 'text').map((x) => x.text).join('\\n'));
+      assert.ok(!r.isError, name + ': ' + texts(r)[0]);
+      const [first = '', ...rest] = texts(r);
+      let v; try { v = JSON.parse(first); } catch { v = first; }
+      if (rest.length && v && typeof v === 'object') v.$context = rest.join('\\n');
+      return v;
     };
-    assert.ok(state.tools.includes('propose_changes')); assert.ok(state.tools.includes('upload_result_file'));
-    assert.ok(!state.tools.includes('apply_proposal'), '본문 반영 도구는 없다');
-    const r = await call('get_request'); state.request = r;
-    assert.ok((await c.callTool({ name: 'get_request', arguments: { doc_id: 'another-document' } })).isError, '다른 문서는 거절');
-    const find = r.targetText || r.target.text || '';
-    await call('propose_changes', { proposals: [{ ref: r.target.ref, find, replace: find + ' 자동 검토', reason: '표현 보완' }] });
-    await call('add_memo', { ref: r.target.ref, text: 'Claude 검토 의견입니다.' });
-    await call('complete_request', { summary: '표현 보완안과 확인 의견을 남겼습니다.' });
+    for (const name of ['task', 'read', 'edit', 'finish', 'upload_result_file']) assert.ok(state.tools.includes(name), name);
+    for (const name of ['apply_proposal', 'get_request', 'propose_changes', 'complete_request']) assert.ok(!state.tools.includes(name), '없어야 할 도구 ' + name);
+    const r = await call('task'); state.request = r;
+    assert.ok((await c.callTool({ name: 'task', arguments: { doc_id: 'another-document' } })).isError, '다른 문서는 거절');
+    // 대상 글: 선택 글이면 target.text, 문단 전체면 본문 읽기의 '[주소] 〔스타일〕 글' 줄
+    const at = r.target.ref;
+    state.document = await call('read', { view: 'text', at });
+    const head = '[' + at + '] ';
+    const line = String(state.document).split('\\n').find((l) => l.startsWith(head));
+    const text = r.target.text || (line ? line.slice(head.length).replace(/^〔[^〕]*〕 /, '') : '');
+    assert.ok(text, '대상 글');
+    const replace = r.target.text ? { op: 'replace', at, find: text, with: text + ' 자동 검토', reason: '표현 보완' } : { op: 'replace', at, whole: true, with: text + ' 자동 검토', reason: '표현 보완' };
+    state.receipt = await call('edit', { ops: [replace, { op: 'memo', at, text: 'Claude 검토 의견입니다.' }] });
+    assert.ok(!state.receipt.failed?.length && !state.receipt.stopped, JSON.stringify(state.receipt));
+    await call('finish', { summary: '표현 보완안과 확인 의견을 남겼습니다.' });
     say({ type: 'assistant', message: { id: 'msg_end', content: [{ type: 'text', text: '완료했습니다.' }], usage: { input_tokens: 100, output_tokens: 10 } } });
     state.toolCount = n; fs.writeFileSync(receipt, JSON.stringify(state));
   } finally { await c.close(); }
@@ -137,7 +141,7 @@ if (mode === 'mcp') {
 }
 // inspect: 연결만 확인하고 끝
 init('connected');
-say({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__hwpx__get_request', input: {} }], usage: { input_tokens: 120, output_tokens: 12 } } });
+say({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__hwpx__task', input: {} }], usage: { input_tokens: 120, output_tokens: 12 } } });
 say({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: '…' }], usage: { input_tokens: 120, output_tokens: 12 } } });
 say({ type: 'result', subtype: 'success', is_error: false, result: '확인했습니다.', usage: { input_tokens: 200, output_tokens: 20, cache_read_input_tokens: 40 } });
 `, 'utf8');

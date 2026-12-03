@@ -1,17 +1,18 @@
-// 개인 PC의 ChatGPT 로그인 또는 API 키로 내 검토 요청을 처리한다. 결과는 제안·의견으로 저장한다.
+// 개인 PC의 구독 AI(Codex·Claude Code·Gemini CLI·Antigravity) 또는 API 키로 내 AI 작업 요청을 처리한다. 결과는 모델이 MCP v3 작업 도구(edit·finish)로 직접 저장한다.
+// 2026-12-03: MCP 는 v3 하나다. 실행기 자신의 대기열 맡기·맡은 시간 늘리기·실패 기록·사용량은 예전 연결(v1)의 도구(claim_next_request·start_request·
+// get_request·complete_request·fail_request) 대신 실행기 제어 REST(POST /api/agent/requests/claim · /api/docs/:id/requests/:rid/start·finish,
+// GET …/claim — server/routes/documents.js)로 한다. 예전 연결의 API 길(최종 JSON + propose_* 저장)·내용·형식 실험 길은 지웠다(사본 backups/mcp-v3-only_2026-12-03/)
 import crypto from 'node:crypto';
 import { isOwnRequest } from './personal-instructions.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { apiBaseFrom, createSseParser, eventsUrlFrom } from './bridge.js';
-import { isTaskSurface } from './tool-profiles.js';
-import { requestedFormat, requestedRuns } from './format-schema.js';
+import { MCP_SURFACE } from './tool-profiles.js';
 import { createApiToolContext } from './api-mcp-tools.js';
 import { officeMcpUrl } from './codex-mcp.js';
 import { officeSystemInstructions } from './office-agent-prompt.js';
 import { validateImage } from './image-integrity.js';
 import { withAiDebug, debugRecord, debugError } from './ai-debug.js';
-import { runEditWorkflow } from './edit-workflow-runner.js';
 
 // modelsMs: 쓸 수 있는 모델 목록을 다시 읽어 웹에 알리는 간격(2026-11-18 — 켤 때만 알리면 새 모델(예: gpt-6.2)이 실행기를 다시 켤 때까지 웹에 안 보였다)
 const DEFAULT_TIMING = { pollMs: 30000, backoffMs: 1000, maxBackoffMs: 30000, connectTimeoutMs: 15000, callTimeoutMs: 120000, deadMs: 50000, modelsMs: 30 * 60 * 1000 };
@@ -19,28 +20,6 @@ const DEFAULT_LOG = (line) => process.stderr.write(`[hwpx 개인 AI] ${line}\n`)
 const stopError = () => Object.assign(new Error('작업 중단'), { code: 'ABORTED' });
 const checkSignal = (signal) => { if (signal?.aborted) throw stopError(); };
 const identity = (r) => `${r.docId}:${r.rid}`;
-const textContent = (r) => (r?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-const jsonContent = (r) => { try { return JSON.parse(textContent(r)); } catch { throw Object.assign(new Error('MCP 응답 형식 오류'), { code: 'BAD_RESPONSE' }); } };
-const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().filter(key => value[key] !== undefined).map(key => [key, canonical(value[key])])) : value;
-const richSignature = p => canonical([p.format || null, p.runs || null]);
-const signature = (p) => p.type === 'insert' ? JSON.stringify(['insert', p.afterRef || p.ref, p.text, richSignature(p)])
-  // 표 캡션은 빼고 비교한다: 서버가 '표 3.' 같은 번호를 떼고 저장해 AI 가 준 글과 다를 수 있다
-  : p.type === 'table' ? JSON.stringify(['table', p.afterRef || p.ref, p.table?.rows, p.table?.headerRows ?? 1])
-  : p.type === 'table_edit' ? JSON.stringify(['table_edit', p.tableKey, canonical(p.tableEdit?.ops || null)])
-    : p.type === 'format' ? JSON.stringify(['format', p.ref, p.find, p.occurrence || 1, p.find ? null : [p.start ?? 0, p.end ?? 0], richSignature(p)])
-      : JSON.stringify(['replace', p.ref, p.find, p.replace, p.occurrence || 1, richSignature(p)]);
-const commentSignature = (p) => JSON.stringify([p.ref, String(p.text ?? p.body ?? '').trim()]);
-
-function occurrence(request, ref, find) {
-  if (!find || ref !== request.target.ref) return 1;
-  const text = request.contextItems.find((p) => p.ref === ref)?.text || '';
-  const from = [...text].slice(0, request.target.start || 0).join('').length;
-  const at = text.indexOf(find, from);
-  if (at < 0) return 1;
-  let count = 1; let offset = 0;
-  while (offset < at) { const i = text.indexOf(find, offset); if (i < 0 || i >= at) break; count++; offset = i + 1; }
-  return count;
-}
 
 function abortable(promise, signal) {
   if (signal.aborted) return Promise.reject(stopError());
@@ -51,20 +30,13 @@ function abortable(promise, signal) {
   });
 }
 
-/** 구조화된 get_request 응답을 AiProposer.run 입력으로 바꾼다(지시와 문서 자료를 분리). */
-export function workerInput(request, attachments = [], previousResults = { proposals: [], comments: [] }) {
-  if (!Array.isArray(request.contextItems)) throw Object.assign(new Error('개인 AI 자동 처리에는 최신 서버가 필요합니다'), { code: 'SERVER_UPDATE_REQUIRED' });
-  const target = { ...request.target, text: request.targetText ?? request.target?.text ?? '' };
-  return { kind: request.kind, preset: request.preset, label: request.label, instruction: request.instruction || '', target,
-    context: request.contextItems, tables: request.tables || [], attachments, options: request.options || {},
-    formattingHeader: request.formattingHeader, formattingCatalog: request.formattingCatalog,
-    docTitle: request.title || '', previousResults, followUp: request.followUp, existingResults: request.existingResults, editWorkflow: request.editWorkflow };
-}
+/** 실행기 제어 REST 의 선점 상태(server/mcp2/service.js agentClaimState) → 실행기 안의 요청 표 */
+const requestOf = (state) => ({ docId: state.doc_id, rid: state.request_id, attempt: Number(state.attempt) || 1, claim: { expires: state.expires ?? null } });
 
 /**
  * createApiWorker({ url, token, ai, agent, fetchImpl, timing, log })
- * ai.run(input,{signal}) 은 구조화된 제안 결과를 돌려준다. 테스트에서는 가짜 AI 를 넣는다.
- * SSE 는 알림 힌트이며 실제 권한·대상·순서는 claim_next_request(내 요청만)로 매번 확인한다.
+ * ai.runMcp(job, ctx)(CLI 실행기 — 모델이 브리지로 MCP v3 에 붙는다) 또는 ai.runV2({ brief }, { toolContext })(API 실행기)가 요청 하나를 처리한다. 테스트에서는 가짜 AI 를 넣는다.
+ * SSE 는 알림 힌트이며 실제 권한·대상·순서는 맡기 REST(POST /api/agent/requests/claim — 내 요청만)로 매번 확인한다.
  */
 export function createApiWorker(options) { return new ApiWorker(options); }
 
@@ -76,12 +48,13 @@ class ApiWorker {
       throw new Error('중앙 MCP 주소는 인증정보가 없는 http(s)://서버/mcp 형식으로 적어 주세요');
     }
     if (!String(token || '').trim()) throw new Error('HWPX_COWORK_TOKEN 이 필요합니다');
-    if (typeof ai?.run !== 'function' && typeof ai?.runMcp !== 'function') throw new Error('AI 실행기가 필요합니다');
+    // MCP v3 로 처리하는 실행기만 받는다 — 예전 연결의 API 길(ai.run: 최종 JSON 을 실행기가 propose_* 로 저장)은 2026-12-03 지웠다
+    if (typeof ai?.runMcp !== 'function' && typeof ai?.runV2 !== 'function') throw new Error('AI 실행기(runMcp 또는 runV2 — MCP v3)가 필요합니다');
     this.url = parsed; this.token = token; this.ai = ai; this.agent = agent; this.clientName = clientName; this.fetch = fetchImpl; this.log = log;
     this.tutorialOnly = tutorialOnly === true;
     this.timing = { ...DEFAULT_TIMING, ...timing };
     this.session = crypto.randomBytes(18).toString('base64url');
-    this.active = null; this.client = null; this.connecting = null; this.running = false; this.stopped = false;
+    this.active = null; this.running = false; this.stopped = false;
     this.wakeRequested = false; this.drainTask = null; this.sseTask = null; this.waiters = new Set();
     this.shutdown = new AbortController();
     this.statsValue = { completed: 0, failed: 0, cancelled: 0, reconnects: 0, duplicated: 0 };
@@ -147,8 +120,7 @@ class ApiWorker {
     const a = String(this.agent || '');
     return /claude/i.test(a) ? 'Claude Code' : /codex/i.test(a) ? 'Codex' : /antigravity|\bagy\b/i.test(a) ? 'Antigravity' : /gemini/i.test(a) ? 'Gemini CLI' : (a || 'AI');
   }
-  // 실행기 자신의 MCP 연결(대기열 맡기·선점 갱신·완료 — claim_next_request·get_request·start_request·complete_request)은 예전 연결 도구를 쓴다.
-  // 서버 기본 연결이 새 연결(v2)로 바뀐 뒤에도(2026-11-17) 그 도구가 있게 X-Hwpx-Mcp: 1 로 예전 연결을 밝힌다(모델이 쓰는 연결은 따로 — 브리지·API 도구).
+  // 실행기 자신의 대기열 맡기·선점 갱신·실패·사용량은 실행기 제어 REST 로 한다(this.rest — 2026-12-03, 예전 연결의 도구 대신). 모델이 쓰는 연결은 따로 — 브리지·API 도구(MCP v3).
   /**
    * 이 실행기 토큰의 사용자 이름(GET /api/me — 한 번 읽고 기억). 개인 지침은 이 사람이 맡긴 요청에만 쓴다(server/personal-instructions.js, 2026-12-02).
    * 읽지 못하면 null — 그러면 어느 요청도 본인 요청으로 보지 않는다
@@ -165,7 +137,7 @@ class ApiWorker {
   }
   async isPersonal(requester, signal) { return isOwnRequest(requester, await this.ownerName(signal)); }
 
-  headers() { return { Authorization: `Bearer ${this.token}`, 'X-Hwpx-Agent-Session': this.session, 'X-Hwpx-Mcp': '1' }; }
+  headers() { return { Authorization: `Bearer ${this.token}`, 'X-Hwpx-Agent-Session': this.session }; }
   stats() { return { ...this.statsValue, active: this.active ? { docId: this.active.request.docId, rid: this.active.request.rid } : null }; }
 
   start() {
@@ -190,7 +162,6 @@ class ApiWorker {
     this.sseController?.abort(); this.active?.controller.abort();
     this.sseReader?.cancel().catch(() => {});
     for (const wake of [...this.waiters]) wake();
-    await this.client?.close().catch(() => {});
     await Promise.allSettled([this.drainTask, this.sseTask]);
   }
 
@@ -202,43 +173,28 @@ class ApiWorker {
     });
   }
 
-  async connected() {
-    if (this.client) return this.client;
-    if (this.connecting) return this.connecting;
-    this.connecting = (async () => {
-      const url = new URL(this.url); url.searchParams.set('agent', this.agent);
-      const client = new Client({ name: this.clientName, version: '0.4.1' }, { capabilities: {} });
-      const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: this.headers(), redirect: 'error' } });
-      try {
-        await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: this.shutdown.signal });
-        if (this.stopped) { await client.close(); throw stopError(); }
-        this.client = client; return client;
-      } catch (e) { await client.close().catch(() => {}); throw e; }
-    })();
-    try { return await this.connecting; } finally { this.connecting = null; }
-  }
-
-  /** keepErrors: 도구 오류 결과(isError)를 던지지 않고 그대로 돌려준다 — API 모델이 오류 글을 보고 고치게(멈출 오류는 api-mcp-tools 가 가린다) */
-  async call(name, args, signal, { keepErrors = false } = {}) {
-    debugRecord('worker.mcp.call', { name, arguments: args });
+  /**
+   * 실행기 제어 REST 하나(server/routes/documents.js — 실행기 세션 머리글로 선점을 잡는다). 2xx 가 아니면 서버의 오류 이름(code)으로 던진다.
+   * 404 인 맡기는 이 판 실행기를 모르는 옛 서버 — SERVER_UPDATE_REQUIRED
+   */
+  async rest(method, path, body = null, signal = null) {
     signal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
     checkSignal(signal);
-    const client = await this.connected(); checkSignal(signal);
-    let result;
-    try { result = await client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal }); }
-    catch (e) {
-      debugRecord('worker.mcp.error', debugError(e), { tool: name });
-      if (this.client === client) { this.client = null; await client.close().catch(() => {}); }
-      throw e;
-    }
-    debugRecord('worker.mcp.result', result, { tool: name });
-    if (result.isError && !keepErrors) {
-      const code = /오류\(([A-Z_]+)\)/.exec(textContent(result))?.[1] || 'TOOL_FAILED';
+    debugRecord('worker.rest.call', { method, path, body });
+    const res = await this.fetch(`${apiBaseFrom(this.url)}${path}`, { method, headers: { ...this.headers(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify({ ...body, agent: this.agent }) } : {}), redirect: 'error', signal });
+    let value = null; try { value = await res.json(); } catch { value = null; }
+    debugRecord('worker.rest.result', value, { status: res.status, path });
+    if (!res.ok) {
+      const code = typeof value?.error === 'string' && /^[A-Z_]+$/.test(value.error) ? value.error : res.status === 404 && path === '/api/agent/requests/claim' ? 'SERVER_UPDATE_REQUIRED' : 'TOOL_FAILED';
       throw Object.assign(new Error('중앙 서버가 작업을 받지 못했습니다'), { code });
     }
-    return result;
+    return value;
   }
-  async callJson(name, args, signal) { return jsonContent(await this.call(name, args, signal)); }
+  /** 요청 하나의 선점 상태(GET …/claim — 문서를 읽지 않는다) */
+  async state(request, signal) {
+    return this.rest('GET', `/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/claim`, null, signal);
+  }
 
   wake() {
     if (this.stopped || !this.running) return;
@@ -254,9 +210,9 @@ class ApiWorker {
     do {
       this.wakeRequested = false;
       while (!this.stopped) {
-        const req = await this.callJson('claim_next_request', { ...(this.tutorialOnly ? { tutorial_only: true } : {}), workflows: ['content_format'], ...(this.requestRunKind ? { run_kind: this.requestRunKind } : {}) });
-        if (req.none) break;
-        await this.process(req);
+        const got = await this.rest('POST', '/api/agent/requests/claim', { ...(this.tutorialOnly ? { tutorial_only: true } : {}), ...(this.requestRunKind ? { run_kind: this.requestRunKind } : {}) });
+        if (!got || got.none) break;
+        await this.process(requestOf(got));
       }
       // [office] HWPX 대기열이 빈 뒤에만 office(DOCX·PPTX·XLSX) 요청 하나 — 처리한 뒤에는 HWPX 대기열부터 다시 본다(HWPX 처리 순서·도구는 그대로, 2026-12-01)
       if (!this.stopped && await this.drainOffice()) this.wakeRequested = true;
@@ -265,13 +221,13 @@ class ApiWorker {
 
   // ── office(GenOffice 문서) 요청 — 2026-12-01 사용자 결정 '실행기가 office 도 맡기'. HWPX 의 MCP 도구·대기열·프롬프트는 쓰지 않는다:
   //    맡기·상태·맡은 시간 늘리기·사용량·실패는 REST(/api/office-agent/…, 이 실행기 세션 머리글), 모델은 office 작업 꼴(job.type 'office', job.kind)로 띄워
-  //    그 종류의 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js, HWPX v3 와 같은 네 도구)에 같은 세션으로 붙인다(server/codex-mcp.js)
+  //    그 종류의 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js, HWPX v3 와 같은 다섯 도구)에 같은 세션으로 붙인다(server/codex-mcp.js)
 
-  /** [hwpx-cowork 2026-12-02] office 요청도 맡는가 — v3 MCP 로 모델을 띄우는 모든 CLI 실행기(Codex·Claude Code·Gemini CLI·Antigravity)와 v3 API 실행기(OpenAI·Claude·Gemini). 튜토리얼 전용 실행기는 맡지 않는다 */
+  /** [hwpx-cowork 2026-12-02] office 요청도 맡는가 — MCP v3 로 모델을 띄우는 모든 CLI 실행기(Codex·Claude Code·Gemini CLI·Antigravity)와 API 실행기(OpenAI·Claude·Gemini). 튜토리얼 전용 실행기는 맡지 않는다 */
   get officeCapable() {
     if (this.tutorialOnly) return false;
-    if (typeof this.ai.runMcp === 'function' && this.ai.mcpSurface === 'v3' && ['codex', 'claude-code', 'gemini-cli', 'antigravity'].includes(this.runKind)) return true;
-    return this.apiV2 && this.ai.mcpSurface === 'v3';
+    if (typeof this.ai.runMcp === 'function' && ['codex', 'claude-code', 'gemini-cli', 'antigravity'].includes(this.runKind)) return true;
+    return this.apiV2;
   }
 
   /** office 요청 하나를 맡아 처리했으면 true. 서버가 office 를 모르거나 꺼져 있으면(404) 10분 동안 묻지 않는다. 오류는 HWPX 처리를 막지 않는다 */
@@ -304,7 +260,7 @@ class ApiWorker {
     const controller = new AbortController(); const signal = AbortSignal.any([controller.signal, this.shutdown.signal]);
     const active = { request, controller }; this.active = active;
     const base = `${apiBaseFrom(this.url)}/api/office-agent/${encodeURIComponent(task.doc)}/requests/${task.rid}`;
-    const post = (sub, body) => this.fetch(`${base}/${sub}`, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), redirect: 'error', signal: this.shutdown.signal });
+    const post = (sub, body) => this.fetch(`${base}/${sub}`, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, attempt }), redirect: 'error', signal: this.shutdown.signal });
     const state = async () => {
       const res = await this.fetch(base, { headers: this.headers(), redirect: 'error', signal: this.shutdown.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -321,7 +277,7 @@ class ApiWorker {
       timer = setTimeout(async () => {
         try {
           const s = await state();
-          if (['done', 'failed'].includes(s.status)) return;
+          if (['done', 'failed', 'awaiting_answer'].includes(s.status)) return;
           if (s.status !== 'working' || !s.mine || Number(s.attempt) !== attempt) { controller.abort(); return; }
           const res = await post('renew', { attempt });
           if (res.ok) { schedule((await res.json()).expires); return; }
@@ -335,7 +291,7 @@ class ApiWorker {
     let completed;
     try {
       await this.applyRunSettings(signal, task.run_settings);
-      this.say(`${this.who()}가 ${label} 문서 요청 #${task.rid}을 작업 도구(task·read·edit·finish — GenOffice op)로 처리합니다.`);
+      this.say(`${this.who()}가 ${label} 문서 요청 #${task.rid}을 작업 도구(task·read·ask·edit·finish — GenOffice op)로 처리합니다.`);
       if (typeof this.ai.runMcp === 'function') {
         completed = await this.ai.runMcp({ type: 'office', kind: task.kind, docId: task.doc, requestId: task.rid, attempt, surface: 'v3' },
           { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief, personal: await this.isPersonal(task.by, signal) });
@@ -348,7 +304,10 @@ class ApiWorker {
       this.reportModelSelection(completed);
       this.reportUsage(completed?.usage, completed?.execution);
       const s = await state();
-      if (s.status === 'working') {
+      if (s.askedAttempt === attempt) {
+        this.say('질문을 보냈습니다. 답변이 도착하면 같은 요청을 이어서 처리합니다.');
+      } else if (s.attempt !== attempt) { return; }
+      else if (s.status === 'working') {
         await fail(`${this.who()}가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 남은 제안을 확인한 뒤 다시 요청해 주세요.`);
         this.statsValue.failed++; this.say(`${this.who()}가 ${label} 요청의 완료를 등록하지 않아 실패로 표시했습니다.`);
       } else {
@@ -360,6 +319,8 @@ class ApiWorker {
       debugRecord('worker.office.error', debugError(e));
       this.reportModelSelection(e);
       let final = null; try { final = await state(); } catch { /* 아래 공통 처리 */ }
+      if (final?.askedAttempt === attempt) { await this.persistOfficeUsage(post, completed || e); return; }
+      if (final && final.attempt !== attempt) return;
       if (final && ['done', 'failed', 'cancelled'].includes(final.status)) {
         this.statsValue[final.status === 'done' ? 'completed' : final.status === 'failed' ? 'failed' : 'cancelled']++;
         if (final.status !== 'cancelled') await this.persistOfficeUsage(post, completed || e);
@@ -392,7 +353,7 @@ class ApiWorker {
     await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: live(signal) });
     try {
       const context = await createApiToolContext({
-        surface: 'v3', docId: task.doc, requestId: task.rid, attempt,
+        docId: task.doc, requestId: task.rid, attempt, extraTools: ['create_file'],   // office MCP 의 새 파일 만들기(2026-12-03)
         listTools: async () => { const tools = []; let cursor; do { const page = await client.listTools(cursor ? { cursor } : undefined, { signal: live(signal) }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
         callTool: (name, args, toolSignal) => client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal: live(toolSignal) }),
         assertCurrent: async () => {
@@ -453,87 +414,42 @@ class ApiWorker {
     }
   }
 
-  async attachments(request, signal) {
-    const out = [];
-    for (const a of request.attachments || []) {
-      checkSignal(signal);
-      if (a.deleted) throw Object.assign(new Error('첨부 파일이 삭제되었습니다'), { code: 'ATTACHMENT_DELETED' });
-      const response = await this.call('read_attachment', { doc_id: request.docId, attachment_id: a.aid, max_chars: 200000 }, signal);
-      const img = response.content?.find((c) => c.type === 'image');
-      const item = { aid: a.aid, name: a.name, kind: a.kind, text: null };
-      if (img) { item.base64 = img.data; item.mime = img.mimeType; }
-      else {
-        const text = textContent(response);
-        const match = /^<attachment\b[^>]*>\n([\s\S]*)\n<\/attachment>$/.exec(text);
-        if (match) {
-          if (/\btruncated="true"/.test(text)) throw Object.assign(new Error('첨부 전문을 읽으려면 MCP 도구를 지원하는 AI가 필요합니다'), { code: 'ATTACHMENT_UNREADABLE' });
-          item.text = match[1];
-        }
-        else if (a.kind === 'pdf') {
-          const res = await this.fetch(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/attachments/${encodeURIComponent(a.aid)}`, {
-            headers: { Authorization: `Bearer ${this.token}` }, signal, redirect: 'error',
-          });
-          if (!res.ok || Number(res.headers.get('content-length')) > 32 * 1048576) throw Object.assign(new Error('PDF 첨부를 읽지 못했습니다'), { code: 'ATTACHMENT_UNREADABLE' });
-          const bytes = Buffer.from(await res.arrayBuffer());
-          if (bytes.length > 32 * 1048576) throw Object.assign(new Error('PDF 첨부 크기 초과'), { code: 'ATTACHMENT_UNREADABLE' });
-          item.base64 = bytes.toString('base64'); item.mime = 'application/pdf';
-        } else throw Object.assign(new Error('첨부 내용을 읽지 못했습니다'), { code: 'ATTACHMENT_UNREADABLE' });
-      }
-      out.push(item);
-    }
-    return out;
-  }
-
-  async previous(request, signal) {
-    if (!request.proposals && !request.comments) return { proposals: [], comments: [] };
-    const [proposals, memos] = await Promise.all([
-      this.callJson('list_proposals', { doc_id: request.docId }, signal), this.callJson('list_memos', { doc_id: request.docId }, signal),
-    ]);
-    return { proposals: proposals.filter((p) => p.rid === request.rid),
-      comments: memos.filter((m) => m.link?.type === 'comment' && m.link.rid === request.rid).map((m) => ({ ref: m.ref, text: m.body })) };
-  }
-
-  /** 새 MCP 연결의 요청 내용(GET /api/docs/:id/requests/:rid/brief — server/mcp2/service.js agentBrief). 옛 서버면 SERVER_UPDATE_REQUIRED */
+  /** MCP v3 의 요청 내용(GET /api/docs/:id/requests/:rid/brief — server/mcp2/service.js agentBrief). 옛 서버면 SERVER_UPDATE_REQUIRED */
   async brief(request, signal) {
-    const res = await this.fetch(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/brief`, { headers: { ...this.headers(), 'X-Hwpx-Mcp': this.ai.mcpSurface?.slice(1) || '2' }, signal, redirect: 'error' });
-    if (res.status === 404) throw Object.assign(new Error('중앙 서버가 새 MCP 연결을 지원하지 않습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
+    const res = await this.fetch(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/brief`, { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3' }, signal, redirect: 'error' });
+    if (res.status === 404) throw Object.assign(new Error('중앙 서버가 MCP v3 요청 내용을 지원하지 않습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
     if (!res.ok) throw Object.assign(new Error('요청 내용을 읽지 못했습니다'), { code: 'TOOL_FAILED' });
     const brief = await res.json();
-    if (this.ai.mcpSurface === 'v3' && brief.surface !== 'v3') throw Object.assign(new Error('서버가 v3 TSV 요청 내용을 반환하지 않았습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
+    if (brief.surface !== MCP_SURFACE) throw Object.assign(new Error('서버가 v3 TSV 요청 내용을 반환하지 않았습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
     if (brief.doc_id !== request.docId || brief.request_id !== request.rid || Number(brief.attempt ?? 1) !== Number(request.attempt ?? 1)) throw Object.assign(stopError(), { code: 'ATTEMPT_CHANGED' });
     return brief;
   }
 
-  /**
-   * API 모델(server/ai.js AiProposer)을 새 MCP 연결(v2)로 돌리는가 — 생성 인자 ai.mcp 'v2'(scripts/ai-worker.mjs --mcp 2, 기본)일 때 AiProposer.mcpSurface 가 'v2'.
-   * CLI 실행기(runMcp)는 따로 고른다(job.surface)
-   */
-  get apiV2() { return typeof this.ai.runMcp !== 'function' && isTaskSurface(this.ai.mcpSurface) && typeof this.ai.runV2 === 'function'; }
+  /** API 모델(server/ai.js AiProposer)을 MCP v3 작업 도구로 돌리는가 — runV2 가 있고 도구를 쓰는 처리자. CLI 실행기(runMcp)는 따로 */
+  get apiV2() { return typeof this.ai.runMcp !== 'function' && typeof this.ai.runV2 === 'function' && this.ai.supportsTools !== false; }
 
-  /** 요청의 선점 상태만(REST …/claim — server/mcp2/service.js agentClaimState, 문서를 읽지 않는다) → { attempt, status, mine, expired }. 시도가 바뀌었으면 ATTEMPT_CHANGED */
+  /** 요청의 선점 상태만(REST …/claim — server/mcp2/service.js agentClaimState, 문서를 읽지 않는다) → { attempt, status, mine, expired, … }. 시도가 바뀌었으면 ATTEMPT_CHANGED */
   async claimState(request, signal) {
-    const res = await this.fetch(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/claim`, { headers: this.headers(), signal, redirect: 'error' });
-    if (res.status === 404) throw Object.assign(new Error('요청을 찾지 못했습니다'), { code: 'REQUEST_CLOSED' });
-    if (!res.ok) throw Object.assign(new Error('요청 상태를 확인하지 못했습니다'), { code: 'TOOL_FAILED' });
-    const state = await res.json();
+    let state;
+    try { state = await this.state(request, signal); }
+    catch (e) { if (e?.code === 'NO_DOC' || e?.code === 'NOT_FOUND') throw Object.assign(new Error('요청을 찾지 못했습니다'), { code: 'REQUEST_CLOSED' }); throw e; }
     this.assertAttempt(request, state);
     return state;
   }
 
   /**
-   * 새 MCP 연결(v2)의 API 모델 도구(server/api-mcp-tools.js surface 'v2'): 이 요청 동안만 여는 두 번째 MCP 연결 — 머리글 X-Hwpx-Mcp: 2·X-Hwpx-Tools: core,
-   * 같은 실행기 세션(X-Hwpx-Agent-Session)이라 선점이 같다. 실행기 자신의 연결(claim_next_request·get_request·start_request·complete_request)은 예전 연결 그대로.
-   * 도구를 부르기 직전 확인과 끝내는 호출 뒤 요청 상태는 선점 상태 REST(claimState — Codex 실행기의 새 연결과 같다. get_request 는 큰 문서에서 쓰기마다 2초쯤 걸린다)
+   * API 모델 도구(server/api-mcp-tools.js): 이 요청 동안만 여는 MCP v3 연결 — 머리글 X-Hwpx-Tools: core, 같은 실행기 세션(X-Hwpx-Agent-Session)이라 선점이 같다.
+   * 도구를 부르기 직전 확인과 끝내는 호출 뒤 요청 상태는 선점 상태 REST(claimState — Codex 실행기의 연결과 같다)
    */
   async apiToolsV2(request, signal) {
     const live = (s) => AbortSignal.any([s || signal, this.shutdown.signal]);
     const url = new URL(this.url); url.searchParams.set('agent', this.agent);
     const client = new Client({ name: this.clientName, version: '0.4.1' }, { capabilities: {} });
-    const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': this.ai.mcpSurface.slice(1), 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
+    const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3', 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
     await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: live(signal) });
     try {
       const context = await createApiToolContext({
-        surface: this.ai.mcpSurface, docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
+        docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
         listTools: async () => { const tools = []; let cursor; do { const page = await client.listTools(cursor ? { cursor } : undefined, { signal: live(signal) }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
         callTool: (name, args, toolSignal) => client.callTool({ name, arguments: args }, undefined, { timeout: this.timing.callTimeoutMs, signal: live(toolSignal) }),
         assertCurrent: async (toolSignal) => {
@@ -542,7 +458,7 @@ class ApiWorker {
           if (state.mine !== true || state.expired !== false) throw Object.assign(stopError(), { code: 'CLAIMED' });
         },
         requestStatus: (toolSignal) => this.claimState(request, live(toolSignal)),
-        // OpenAI hosted 작업공간이 만든 파일을 요청 결과 첨부로(예전 연결과 같은 REST — 선점 세션·시도 검사)
+        // OpenAI hosted 작업공간이 만든 파일을 요청 결과 첨부로(REST — 선점 세션·시도 검사)
         uploadFile: async ({ bytes, name }, toolSignal) => {
           if (/\.(png|jpe?g|gif|bmp)$/i.test(name)) validateImage(bytes);
           const files = new URL(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/files`);
@@ -556,26 +472,44 @@ class ApiWorker {
     } catch (e) { await client.close().catch(() => {}); throw e; }
   }
 
+  /**
+   * 맡을 수 있는 MCP v3 도구가 있는지 본다(scripts/ai-worker.mjs --check — 요청을 맡거나 모델을 부르지 않는다): 같은 실행기 세션으로 /mcp 에 도구 범위 core 로 붙어 목록만 읽는다
+   */
+  async probeTools() {
+    const url = new URL(this.url); url.searchParams.set('agent', this.agent);
+    const client = new Client({ name: this.clientName, version: '0.4.1' }, { capabilities: {} });
+    const transport = new StreamableHTTPClientTransport(url, { fetch: this.fetch, requestInit: { headers: { ...this.headers(), 'X-Hwpx-Mcp': '3', 'X-Hwpx-Tools': 'core' }, redirect: 'error' } });
+    await client.connect(transport, { timeout: this.timing.connectTimeoutMs, signal: this.shutdown.signal });
+    try {
+      const tools = []; let cursor; const seen = new Set();
+      do {
+        const page = await client.listTools(cursor ? { cursor } : undefined);
+        tools.push(...page.tools); cursor = page.nextCursor;
+        if (cursor && seen.has(cursor)) throw Object.assign(new Error('중앙 서버 도구 목록을 확인하지 못했습니다.'), { code: 'PREFLIGHT_FAILED' });
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      return tools;
+    } finally { await client.close().catch(() => {}); }
+  }
+
   assertAttempt(request, current) {
     if (Number(current.attempt ?? 1) !== Number(request.attempt ?? 1)) throw Object.assign(stopError(), { code: 'ATTEMPT_CHANGED' });
   }
 
+  /** 이 실행기가 맡아 처리 중인 요청인가(아니면 멈춘다) → 선점 상태 */
   async current(request, signal) {
-    const current = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid }, signal);
-    this.assertAttempt(request, current);
-    if (current.status !== 'working' || !current.claim?.mine || current.claim.expired || current.instructionHidden) throw stopError();
+    const current = await this.claimState(request, signal);
+    if (current.status !== 'working' || current.mine !== true || current.expired !== false || current.instruction_hidden) throw stopError();
     return current;
   }
 
+  /** 맡은 시간 늘리기(REST …/start). 모델이 끝낸(done·failed)·질문한 요청은 늘리지 않고 그 상태를 돌려준다 */
   async renew(request, signal) {
-    if (typeof this.ai.runMcp === 'function' || this.apiV2) {
-      const state = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid }, signal);
-      this.assertAttempt(request, state);
-      // Codex가 MCP로 완료한 직후 CLI가 종료되기까지의 짧은 구간에는 lease를 갱신하지 않는다.
-      if (['done', 'failed'].includes(state.status)) return state;
-    }
-    await this.current(request, signal);
-    const renewed = await this.callJson('start_request', { doc_id: request.docId, request_id: request.rid, expected_attempt: request.attempt ?? 1 }, signal);
+    const state = await this.claimState(request, signal);
+    // 모델이 MCP 로 완료한 직후 CLI 가 종료되기까지의 짧은 구간에는 lease 를 갱신하지 않는다.
+    if (['done', 'failed', 'awaiting_answer'].includes(state.status)) return state;
+    if (state.status !== 'working' || state.mine !== true || state.expired !== false || state.instruction_hidden) throw stopError();
+    const renewed = await this.rest('POST', `/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/start`, { attempt: request.attempt ?? 1, ...(this.requestRunKind ? { run_kind: this.requestRunKind } : {}) }, signal);
     this.assertAttempt(request, renewed);
     return renewed;
   }
@@ -588,112 +522,57 @@ class ApiWorker {
     debugRecord('worker.request', request);
     const controller = new AbortController(); const signal = controller.signal;
     const active = { request, controller }; this.active = active;
-    const args = { doc_id: request.docId, request_id: request.rid, expected_attempt: request.attempt ?? 1 };
     let timer; let renewal; let nativeResult;
     const schedule = (claim) => {
       const remaining = Date.parse(claim?.expires || '') - Date.now();
       const delay = Number.isFinite(remaining) ? Math.max(10, Math.min(30000, remaining / 3)) : 30000;
       timer = setTimeout(() => {
-        renewal = this.renew(request, signal).then((r) => { checkSignal(signal); if (!['done', 'failed'].includes(r.status)) schedule(r.claim); })
+        renewal = this.renew(request, signal).then((r) => { checkSignal(signal); if (!['done', 'failed', 'awaiting_answer'].includes(r.status)) schedule({ expires: r.expires }); })
           .catch(() => controller.abort());
       }, delay);
     };
     schedule(request.claim);
     try {
       const current = await this.current(request, signal);
-      await this.applyRunSettings(signal, current.options?.runSettings);
-      if (current.options?.workflow === 'content_format') {
-        nativeResult = await runEditWorkflow({ ai: this.ai, docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
-          url: this.url.href, token: this.token, session: this.session, signal,
-          getRequest: () => this.current(request, signal), call: (name, extra) => this.callJson(name, { ...args, ...extra }, signal),
-          openTools: () => createApiToolContext({ profile: 'workspace', docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
-            listTools: () => this.connected().then(client => client.listTools()), assertCurrent: () => this.current(request, signal),
-            callTool: (name, bound, toolSignal) => this.call(name, bound, toolSignal, { keepErrors: true }),
-            uploadFile: async ({ bytes, name }, toolSignal) => {
-              if (/\.(png|jpe?g|gif|bmp)$/i.test(name)) validateImage(bytes);
-              const url = new URL(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/files`);
-              url.searchParams.set('attempt', String(request.attempt ?? 1)); url.searchParams.set('agent', this.agent);
-              const response = await this.fetch(url, { method: 'POST', body: bytes, headers: { ...this.headers(), 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) }, redirect: 'error', signal: toolSignal });
-              if (!response.ok) throw Object.assign(new Error('실험 결과 파일 저장 실패'), { code: 'API_FILE_SAVE' });
-              return response.json();
-            } }) });
-        this.reportUsage(nativeResult.usage); this.statsValue.completed++;
-        this.say('내용·형식 두 단계를 각각 새 대화에서 처리하고 묶음 제안으로 저장했습니다.');
-        return;
-      }
+      await this.applyRunSettings(signal, current.run_settings);
       if (typeof this.ai.runMcp === 'function') {
-        // 새 MCP 연결(--mcp 2 — server/mcp2.js): 짧은 요청 내용(brief)을 받아 모델의 첫 입력에 싣고, 모델은 작업 도구 넷(task·read·edit·finish)으로 처리한다
-        const v2 = isTaskSurface(this.ai.mcpSurface);
-        this.say(v2 ? `${this.who()}가 작업 도구(task·read·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.`
-          : `${this.who()}가 MCP로 요청 전문·전체 문서와 서식을 읽고 결과를 직접 등록합니다.`);
-        const brief = v2 ? await this.brief(request, signal) : null;
-        const completed = nativeResult = await this.ai.runMcp({ type: 'request', docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1, ...(v2 ? { surface: this.ai.mcpSurface } : {}) },
-          { url: this.url.href, token: this.token, session: this.session, signal, requestContext: current, ...(v2 ? { brief } : {}), personal: await this.isPersonal(current.by, signal) });
+        // CLI 실행기: 짧은 요청 내용(brief)을 받아 모델의 첫 입력에 싣고, 모델은 브리지로 MCP v3 작업 도구 다섯(task·read·ask·edit·finish)을 쓴다
+        this.say(`${this.who()}가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.`);
+        const brief = await this.brief(request, signal);
+        const completed = nativeResult = await this.ai.runMcp({ type: 'request', docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1, surface: MCP_SURFACE },
+          { url: this.url.href, token: this.token, session: this.session, signal, brief, personal: await this.isPersonal(current.by, signal) });
         this.reportModelSelection(completed);
         this.reportUsage(completed?.usage, completed?.execution);
-        const finished = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid }, signal);
-        this.assertAttempt(request, finished);
+        const finished = await this.claimState(request, signal);
+        if (await this.questionPaused(request, finished, nativeResult)) return;
         if (!['done', 'failed'].includes(finished.status)) throw Object.assign(new Error('MCP 완료 등록이 없습니다.'), { code: 'CODEX_MCP_INCOMPLETE' });
         await this.persistNativeUsage(request, finished, completed, signal);
         this.statsValue[finished.status === 'done' ? 'completed' : 'failed']++;
         this.say(finished.status === 'done' ? `${this.who()} MCP 작업을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.` : `${this.who()}가 수행하지 못한 사유를 MCP에 등록했습니다.`);
         return;
       }
-      if (this.apiV2) {
-        // 새 MCP 연결(v2 — 2026-11-17): API 모델(OpenAI·Claude·Gemini)도 Codex·Claude Code 실행기처럼 요청 내용(brief)을 첫 입력에 받고 작업 도구(read·edit·finish)로 처리한다.
-        // 결과 저장과 완료·실패는 모델의 edit(done)·finish 가 서버에서 한다 — 실행기는 완료를 다시 등록하지 않고 사용량·모델만 덧붙인다(persistNativeUsage)
-        this.say('API 모델이 작업 도구(read·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.');
-        const brief = await this.brief(request, signal);
-        const tools = await this.apiToolsV2(request, signal);
-        try { nativeResult = await abortable(this.ai.runV2({ brief }, { signal, toolContext: tools.context }), signal); }
-        finally { await tools.close(); }
-        this.reportUsage(nativeResult?.usage, nativeResult?.execution);
-        const finished = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid }, signal);
-        this.assertAttempt(request, finished);
-        if (!['done', 'failed'].includes(finished.status)) throw Object.assign(new Error('MCP 완료 등록이 없습니다.'), { code: 'API_MCP_INCOMPLETE' });
-        await this.persistNativeUsage(request, finished, nativeResult, signal);
-        this.statsValue[finished.status === 'done' ? 'completed' : 'failed']++;
-        this.say(finished.status === 'done' ? '내 AI 작업 한 건을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.' : 'AI가 수행하지 못한 사유를 등록했습니다.');
-        return;
-      }
-      const previous = await this.previous(current, signal);
-      const attachments = this.ai.supportsTools ? current.attachments || [] : await this.attachments(current, signal);
-      const toolContext = this.ai.supportsTools ? await createApiToolContext({
-        docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1,
-        // 차트와 함께 제출한 별도 도식 그림을 최종 JSON 중복으로 버리지 않는다.
-        existingFigures: previous.proposals.filter(p => p.type === 'figure' && !p.figure?.nativeChart && !['rejected', 'undone', 'superseded'].includes(p.status)).length,
-        listTools: async () => { const tools = []; let cursor; do { const page = await (await this.connected()).listTools(cursor ? { cursor } : undefined); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor); return tools; },
-        callTool: (name, args, toolSignal) => this.call(name, args, toolSignal, { keepErrors: true }),
-        assertCurrent: toolSignal => this.current(request, toolSignal),
-        uploadFile: async ({ bytes, name, sourceFileId }, toolSignal) => {
-          if (/\.(png|jpe?g|gif|bmp)$/i.test(name)) validateImage(bytes);
-          const url = new URL(`${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/files`);
-          url.searchParams.set('attempt', String(request.attempt ?? 1)); url.searchParams.set('agent', this.agent);
-          const response = await this.fetch(url, { method: 'POST', body: bytes, headers: { ...this.headers(), 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) }, redirect: 'error', signal: toolSignal });
-          if (!response.ok) throw Object.assign(new Error('API 결과 파일 저장 실패'), { code: 'API_FILE_SAVE' });
-          return response.json();
-        },
-      }) : undefined;
-      const result = await abortable(this.ai.run(workerInput(current, attachments, previous), { signal, toolContext }), signal);
-      checkSignal(signal);
-      await this.renew(request, signal); // 결과 저장 직전에도 선점·취소·재시도 번호를 다시 확인한다.
-      await this.save(current, result, previous, signal);
-      await this.current(request, signal);
-      await this.callJson('complete_request', { ...args, summary: result.summary || '요청한 범위를 검토했습니다.', instruction_summary: result.instructionSummary || undefined,
-        no_changes_reason: result.noChangesReason || undefined,
-        ...(result.usage ? { usage: result.usage } : {}), ...(result.model ? { model: result.model } : {}), ...(result.execution ? { execution: result.execution } : {}) }, signal);
-      this.reportUsage(result.usage, result.execution);
-      this.statsValue.completed++; this.say('내 AI 작업 한 건을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.');
-      // 시각화 요청인데 그림 제안이 없었음 — 이유는 의견 메모(add_memo)로 문서에 남았다
-      if (result.figureMissing) this.say(`그림 제안 없이 완료했습니다. 이유: ${String(result.figureMissing).slice(0, 200)}`);
+      // API 실행기(OpenAI·Claude·Gemini): 요청 내용(brief)을 첫 입력에 받고 작업 도구(read·ask·edit·finish)로 처리한다.
+      // 결과 저장과 완료·실패는 모델의 edit(done)·finish 가 서버에서 한다 — 실행기는 완료를 다시 등록하지 않고 사용량·모델만 덧붙인다(persistNativeUsage)
+      this.say('API 모델이 작업 도구(read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.');
+      const brief = await this.brief(request, signal);
+      const tools = await this.apiToolsV2(request, signal);
+      try { nativeResult = await abortable(this.ai.runV2({ brief }, { signal, toolContext: tools.context }), signal); }
+      finally { await tools.close(); }
+      this.reportUsage(nativeResult?.usage, nativeResult?.execution);
+      const finished = await this.claimState(request, signal);
+      if (await this.questionPaused(request, finished, nativeResult)) return;
+      if (!['done', 'failed'].includes(finished.status)) throw Object.assign(new Error('MCP 완료 등록이 없습니다.'), { code: 'API_MCP_INCOMPLETE' });
+      await this.persistNativeUsage(request, finished, nativeResult, signal);
+      this.statsValue[finished.status === 'done' ? 'completed' : 'failed']++;
+      this.say(finished.status === 'done' ? '내 AI 작업 한 건을 완료했습니다. 결과는 편집기에서 확인할 수 있습니다.' : 'AI가 수행하지 못한 사유를 등록했습니다.');
     } catch (e) {
       debugRecord('worker.error', debugError(e), { stage: 'execute-save-complete' });
       this.reportModelSelection(e);
-      // 완료 응답 직후 프로세스가 끊겼더라도 서버에 등록된 성공을 실패로 바꾸지 않는다(모델이 완료를 직접 등록하는 실행기 — CLI 실행기·API 새 연결).
-      if ((typeof this.ai.runMcp === 'function' || this.apiV2) && !this.stopped) {
+      // 완료 응답 직후 프로세스가 끊겼더라도 서버에 등록된 성공을 실패로 바꾸지 않는다(모델이 완료를 직접 등록한다)
+      if (!this.stopped) {
         try {
-          const final = await this.callJson('get_request', { doc_id: request.docId, request_id: request.rid });
-          this.assertAttempt(request, final);
+          const final = await this.claimState(request);
+          if (await this.questionPaused(request, final, nativeResult || e)) return;
           if (['done', 'failed'].includes(final.status)) { await this.persistNativeUsage(request, final, nativeResult || e); this.statsValue[final.status === 'done' ? 'completed' : 'failed']++; return; }
         } catch { /* 취소·재시도·연결 오류는 아래 공통 처리에서 확인한다. */ }
       }
@@ -702,17 +581,13 @@ class ApiWorker {
         this.statsValue.failed++;
         // provider 오류 본문에는 키·지시·첨부가 포함될 수 있으므로 서버나 로그에 그대로 보내지 않는다.
         if (e?.usage) this.reportUsage(e.usage, e.execution);
-        const message = ['NO_RESULTS', 'API_RESULT_INCOMPLETE'].includes(e?.code) ? '실제로 저장한 결과가 없어 작업을 완료하지 않았습니다. 변경이 불필요한 검토라면 확인한 범위와 사유를 명시해야 합니다.'
-          : e?.code === 'API_RESULT_FORMAT' ? 'AI의 최종 응답이 정해진 JSON 형식과 맞지 않습니다. 형식 재요청 후에도 확인하지 못했습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.'
-          : e?.code === 'CODEX_MCP_INCOMPLETE' ? `${this.who()}가 서버에 작업 결과의 완료·실패를 등록하지 않았습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
+        const message = e?.code === 'CODEX_MCP_INCOMPLETE' ? `${this.who()}가 서버에 작업 결과의 완료·실패를 등록하지 않았습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
           : e?.code === 'API_MCP_INCOMPLETE' ? 'AI가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.'
-          : e?.code?.startsWith('EDIT_') ? String(e.message).slice(0, 450)
-          : e?.code?.startsWith('API_FILE_') ?'API에서 생성한 파일을 회수·저장하지 못했습니다. 게이트웨이의 파일 다운로드 지원을 확인해 주세요.'
+          : e?.code?.startsWith('API_FILE_') ? 'API에서 생성한 파일을 회수·저장하지 못했습니다. 게이트웨이의 파일 다운로드 지원을 확인해 주세요.'
           : e?.code === 'SERVER_UPDATE_REQUIRED' ? '개인 AI 자동 처리에는 최신 중앙 서버가 필요합니다.'
           : e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
-          : ['ATTACHMENT_UNREADABLE', 'ATTACHMENT_DELETED', 'UNSUPPORTED_ATTACHMENT'].includes(e?.code) ? '첨부 자료를 읽지 못했습니다. 텍스트를 추출할 수 있는 자료로 바꾼 뒤 다시 요청해 주세요.'
             : '개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code) 또는 API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.';
-        try { await this.current(request, signal); await this.callJson('fail_request', { ...args, error: message,
+        try { await this.current(request, signal); await this.finishRest(request, { status: 'failed', error: message,
           ...(e.usage ? { usage: e.usage, execution: e.execution || 'tool-agent' } : {}), ...(e.model ? { model: e.model } : {}) }, signal); }
         catch { this.say('실패 상태를 전송하지 못했습니다. 저장된 결과는 유지되며 선점 만료 뒤 다시 확인합니다.'); }
         this.say(message);
@@ -728,13 +603,28 @@ class ApiWorker {
     }
   }
 
+  /** 실행기가 요청을 닫는다(REST …/finish) — status 'failed'(error) 또는 'done'(모델이 이미 닫은 요청에 사용량·모델만 덧붙일 때도) */
+  async finishRest(request, body, signal) {
+    return this.rest('POST', `/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/finish`, { attempt: request.attempt ?? 1, ...body }, signal);
+  }
+
+  async questionPaused(request, state, result) {
+    const attempt = request.attempt || 1;
+    if (state.asked_attempt !== attempt && result?.finished?.status !== 'awaiting_answer') return false;
+    if (result?.usage) {
+      const url = `${apiBaseFrom(this.url)}/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}/question-usage`;
+      try { await this.fetch(url, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attempt, usage: result.usage, model: result.model }), redirect: 'error', signal: this.shutdown.signal }); }
+      catch { /* 사용량 전송 실패로 대기 요청을 닫지 않는다 */ }
+    }
+    this.say('질문을 보냈습니다. 답변이 도착하면 같은 요청을 이어서 처리합니다.');
+    return true;
+  }
+
   async persistNativeUsage(request, finished, result, signal) {
     if (!result?.usage && !result?.model && !result?.execution) return;
-    const args = { doc_id: request.docId, request_id: request.rid, expected_attempt: request.attempt ?? 1,
-      ...(result.usage ? { usage: result.usage } : {}), ...(result.model ? { model: result.model } : {}), execution: result.execution || 'tool-agent' };
-    await this.callJson(finished.status === 'done' ? 'complete_request' : 'fail_request', {
-      ...args, ...(finished.status === 'done' ? {} : { error: finished.error }),
-    }, signal);
+    await this.finishRest(request, { status: finished.status === 'done' ? 'done' : 'failed', ...(finished.status === 'done' ? {} : { error: finished.error }),
+      ...(result.usage ? { usage: result.usage } : {}), ...(result.model ? { model: result.model } : {}), execution: result.execution || 'tool-agent' }, signal);
   }
 
   reportUsage(usage) {
@@ -744,91 +634,5 @@ class ApiWorker {
 
   reportModelSelection(result) {
     if (result?.selection) this.say(`Codex ${result.selection.fallback ? '판단 실패로 기본 설정 사용' : '자동 선택'}: ${result.model} · 추론 강도 ${result.effort || '기본'}`);
-  }
-
-  async save(request, result, previous, signal) {
-    const args = { doc_id: request.docId, request_id: request.rid, expected_attempt: request.attempt ?? 1 };
-    await this.current(request, signal);
-    const signatures = new Set(previous.proposals.map(signature));
-    const comments = new Set(previous.comments.map(commentSignature));
-    const proposals = [];
-    const rich = (p, ref) => {
-      const target = request.target;
-      const selected = target.scope === 'document' || (target.refs?.length ? target.refs : [target.ref]).includes(ref);
-      const format = requestedFormat(p.format, selected ? request.options?.format : null);
-      const runs = requestedRuns(p.runs, selected ? request.options?.format : null);
-      return { ...(format ? { format } : {}), ...(runs ? { runs } : {}) };
-    };
-    const add = (p) => { const sig = signature(p); if (signatures.has(sig)) this.statsValue.duplicated++; else { signatures.add(sig); proposals.push(p); } };
-    for (const p of result.proposals || []) add({ type: 'replace', ref: p.ref, find: p.find, replace: p.replace, reason: p.reason, occurrence: occurrence(request, p.ref, p.find), ...rich(p, p.ref) });
-    for (const p of result.formats || []) add({ type: 'format', ref: p.ref, find: p.find, format: p.format, reason: p.reason, occurrence: p.occurrence ?? occurrence(request, p.ref, p.find), ...rich(p, p.ref) });
-    // 사용자가 개수를 고른 문장 제안만 그 수를 따른다. 다른 지시의 결과를 임의 개수로 자르지 않는다.
-    const alternatives = request.kind === 'suggest' ? (result.alternatives || []).slice(0, Math.max(1, request.options?.count || 1)) : result.alternatives || [];
-    if (alternatives.length) {
-      const existingGroup = previous.proposals.some((p) => p.gid != null && p.ref === request.target.ref && p.find === request.targetText);
-      if (existingGroup) this.statsValue.duplicated += alternatives.length;
-      else if (alternatives.length === 1) add({ type: 'replace', ref: request.target.ref, find: request.targetText, replace: alternatives[0].text, reason: alternatives[0].reason, occurrence: occurrence(request, request.target.ref, request.targetText), ...rich(alternatives[0], request.target.ref) });
-      else {
-        const out = await this.callJson('propose_alternatives', { ...args, ref: request.target.ref, find: request.targetText, options: alternatives.map(p => ({ ...p, ...rich(p, request.target.ref) })), occurrence: occurrence(request, request.target.ref, request.targetText) }, signal);
-        if (out.results?.some((p) => p.ok === false || p.error)) throw Object.assign(new Error('일부 비교안을 저장하지 못했습니다'), { code: 'RESULT_REJECTED' });
-      }
-    }
-    if (request.options?.format) {
-      for (const item of request.contextItems.filter(item => item.isTarget)) {
-        const covered = proposals.some(p => p.ref === item.ref && (p.format || p.runs))
-          || previous.proposals.some(p => p.ref === item.ref && (p.format || p.runs))
-          || (alternatives.length && item.ref === request.target.ref)
-          || (result.inserts || []).some(p => p.afterRef === item.ref);
-        if (covered) continue;
-        const refs = request.target.refs?.length ? request.target.refs : [request.target.ref];
-        const start = request.target.scope !== 'document' && item.ref === refs[0] ? request.target.start ?? 0 : 0;
-        const end = request.target.scope !== 'document' && item.ref === refs.at(-1) ? request.target.end ?? [...item.text].length : [...item.text].length;
-        const find = [...item.text].slice(start, end).join('');
-        add({ type: 'format', ref: item.ref, find, start, end, occurrence: occurrence(request, item.ref, find), format: request.options.format, reason: '요청에서 선택한 서식을 적용합니다.' });
-      }
-    }
-    for (let i = 0; i < proposals.length; i += 50) {
-      checkSignal(signal);
-      const out = await this.callJson('propose_changes', { ...args, proposals: proposals.slice(i, i + 50) }, signal);
-      if (out.some((p) => p.ok === false || p.error)) throw Object.assign(new Error('일부 제안을 저장하지 못했습니다'), { code: 'RESULT_REJECTED' });
-    }
-    for (const p of result.inserts || []) {
-      const value = { type: 'insert', afterRef: p.afterRef, text: p.text, ...rich(p, p.afterRef) }; const sig = signature(value);
-      if (signatures.has(sig)) { this.statsValue.duplicated++; continue; } signatures.add(sig);
-      await this.callJson('propose_insert', { ...args, after_ref: p.afterRef, text: p.text, reason: p.reason, ...rich(p, p.afterRef) }, signal);
-    }
-    for (const p of result.tables || []) {
-      const value = { type: 'table', afterRef: p.afterRef, table: { rows: p.rows, caption: p.caption, headerRows: p.headerRows } }; const sig = signature(value);
-      if (signatures.has(sig)) { this.statsValue.duplicated++; continue; } signatures.add(sig);
-      await this.callJson('propose_table', { ...args, after_ref: p.afterRef, rows: p.rows, caption: p.caption, header_rows: p.headerRows, reason: p.reason }, signal);
-    }
-    // 그림(SVG): 서버가 PNG 로 그려 그림 제안을 만든다. 이어받은 시도에 같은 자리·제목의 그림이 있으면 다시 만들지 않는다
-    const figureKey = (where, caption) => JSON.stringify(['figure', where || '', String(caption || '').trim()]);
-    const figures = new Set(previous.proposals.filter((p) => p.type === 'figure').map((p) => figureKey(p.figure?.replace ? p.ref : p.afterRef ?? p.ref, p.figure?.caption)));
-    for (const p of result.figures || []) {
-      const key = figureKey(p.replaceRef || p.afterRef, p.replaceRef ? '' : p.caption);
-      if (figures.has(key)) { this.statsValue.duplicated++; continue; } figures.add(key);
-      try {
-        await this.callJson('propose_figure', { ...args, ...(p.replaceRef ? { replace_ref: p.replaceRef } : { after_ref: p.afterRef }), ...(p.caption ? { caption: p.caption } : {}),
-          svg: p.svg, ...(Number(p.widthMm) > 0 ? { width_mm: Math.max(10, Math.min(300, Number(p.widthMm))) } : {}), reason: p.reason }, signal);
-      } catch (e) {
-        // SVG 를 못 그렸으면(BAD_SVG·SVG_TIMEOUT 등) 나머지 결과는 살리고 이유를 의견으로 남긴다. 선점·취소·연결 오류는 그대로 멈춘다
-        if (signal.aborted || !/^(BAD_SVG|SVG_TIMEOUT|SVG_UNAVAILABLE|BAD_FIGURE|BAD_IMAGE|NO_AFTER|NOT_FOUND|NO_FIGURE)$/.test(e?.code || '')) throw e;
-        const ref = request.target.ref;
-        await this.callJson('add_memo', { ...args, ref, text: `그림 제안 없음: ${p.caption ? `「${p.caption}」 ` : ''}그림을 서버에서 그리지 못했습니다(${e.code}). 다시 요청해 주세요.` }, signal);
-      }
-    }
-    for (const p of result.tocUpdates || []) {
-      await this.callJson('propose_toc_update', { ...args, ...(p.tocRef ? { toc_ref: p.tocRef } : {}), apply_styles: !!p.applyStyles, one_line: !!p.oneLine, apply_now: !!p.applyNow, reason: p.reason }, signal);
-    }
-    for (const p of result.tableEdits || []) {
-      const value = { type: 'table_edit', tableKey: p.table, tableEdit: { ops: p.ops } }; const sig = signature(value);
-      if (signatures.has(sig)) { this.statsValue.duplicated++; continue; } signatures.add(sig);
-      await this.callJson('propose_table_edit', { ...args, table: p.table, ops: p.ops, reason: p.reason }, signal);
-    }
-    for (const p of result.comments || []) {
-      const sig = commentSignature(p); if (comments.has(sig)) { this.statsValue.duplicated++; continue; } comments.add(sig);
-      await this.callJson('add_memo', { ...args, ref: p.ref, find: p.find || undefined, occurrence: occurrence(request, p.ref, p.find), text: p.text }, signal);
-    }
   }
 }

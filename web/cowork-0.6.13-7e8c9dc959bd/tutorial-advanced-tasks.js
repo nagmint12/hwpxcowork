@@ -6,7 +6,7 @@
 // AI 작업 카드(2026-11-12, 'AI로 보고서 만들기' 코스 — docs/TUTORIAL_AI_WORK_2026-11-12.md): 작업 하나 = 강조할 화면 + 할 행동 + 확인할 결과.
 //   why      손으로 하면 무엇을 해야 하는지 한 줄(요청 단계 안내 첫 줄 — 효능감)
 //   attach   요청 창에 미리 붙일 첨부(이름에 이 글이 든 첨부). 입력하는 동안 첨부 칸을 금빛으로 강조한다
-//   preCalls 예시 답변 앞에 붙이는 읽기 호출(첨부 읽기·스킬 읽기 — 작업 기록에 실제 AI 처럼 남는다). '@attach:글' = 그 이름의 첨부
+//   preCalls 예시 답변 앞에 붙이는 읽기 호출(MCP v3 read(view='attachment'·'guide')·read_skill_resource — 작업 기록에 실제 AI 처럼 남는다). '@attach:글' = 그 이름의 첨부
 // 화면은 작업마다 두 단계: [보내기](초록) → 결과가 오면 [모두 반영](초록) → 바뀐 본문으로 저절로 이동.
 export const AI_WORK_TASKS = [
   { id: 'R1', title: '주제 조사해 문단 쓰기', target: { para: '(필요성) 재수강 신청 건수는' },
@@ -14,7 +14,7 @@ export const AI_WORK_TASKS = [
     prompt: '재수강 전후 성적을 비교할 때 주의할 점을 조사해서, 이 문단 뒤에 출처와 함께 한 문단으로 보태줘',
     look: '배경 뒤에 「(해석 시 유의점)」 문단이 들어오고, 제안 이유에 출처(Barnett 외, 2005)가 붙습니다.' },
   { id: 'X1', title: '엑셀로 절 쓰기', target: { table: '재수강 학년도·학기 유형별 재수강 건수' }, attach: ['.xlsx'], presets: [{ step: 'C2' }],
-    preCalls: [{ name: 'read_attachment', args: { attachment_id: '@attach:.xlsx' } }, { name: 'get_writing_guide', args: {} }],
+    preCalls: [{ name: 'read', args: { view: 'attachment', id: '@attach:.xlsx' } }, { name: 'read', args: { view: 'guide' } }],
     why: '엑셀을 열어 수치를 옮기고, 표·그래프를 만들고, 문체를 맞추는 일을 요청 한 줄로 맡깁니다.',
     prompt: '첨부한 설문 엑셀로 이 표 뒤에 ‘재수강 경험자 설문 결과’ 절을 써줘. 표 2개와 그래프 1개를 넣고, 기존 보고서 톤으로',
     look: '새 절의 본문·표 2개·그래프가 한꺼번에 들어옵니다. 수치는 엑셀 요약 시트의 값입니다.' },

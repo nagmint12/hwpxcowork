@@ -1,7 +1,8 @@
 // 튜토리얼 6(AI 활용 심화 — docs/TUTORIAL_AI_ADVANCED_PLAN_2026-11-04.md §8): 2026-11-04 부터 개인 AI 연결 없이 늘 미리 준비한
-// 예시 답변(tutorial/ai-advanced-answers.json)으로 진행한다. 예시 답변은 단계(A1~C5)마다 MCP 도구 호출 목록이며, 화면의 작업(S1~S5,
-// web/tutorial-advanced-tasks.js)은 그 단계 몇 개를 이어 붙인 것이다(presets).
-// '예시 답변' 실행기(가짜 서버 AI)가 그 호출을 API 실행기와 같은 MCP 도구(openServiceApiTools)로 다시 낸다 — 유료 호출 없음.
+// 예시 답변(tutorial/ai-advanced-answers.json)으로 진행한다. 예시 답변은 단계(A1~C5)마다 MCP v3 도구 호출 목록(read·edit·read_skill_resource —
+// 2026-12-03 MCP 를 v3 하나로 하며 예전 연결의 propose_*·add_memo·read_attachment 호출을 옮겼다)이며, 화면의 작업(S1~S5,
+// web/tutorial-advanced-tasks.js)은 그 단계 몇 개를 이어 붙인 것이다(presets — calls 번호는 호출 차례 그대로).
+// '예시 답변' 실행기(가짜 서버 AI)가 그 호출을 API 실행기와 같은 MCP v3 도구(openServiceApiTools — 도구 범위 core)로 다시 낸다 — 유료 호출 없음.
 // 학습자가 앞 단계 제안을 반영해 문단 주소가 밀려도 맞도록, 호출 인자의 '@…' 자리는 지금 문서에서 글·캡션으로 다시 찾는다
 // (빈 문단은 '@after:k>>…' — 글이 있는 앞 문단에서 k 번째 뒤).
 // 2026-11-12(사용자 지시): 모든 튜토리얼의 AI 요청을 예시 답변으로 처리한다. 단계 번호를 보내지 않는 연습(결과보고서 — 학습자가 도구 막대·메모
@@ -33,7 +34,7 @@ function loadFile(root, rel, label) {
   caches.set(file, { mtime: st.mtimeMs, value });
   return value;
 }
-/** 예시 답변 { steps: { A1: { summary, instructionSummary, calls: [{ name, args }] } } } — 파일이 바뀌면 다시 읽는다 */
+/** 예시 답변 { steps: { A1: { summary, instructionSummary, calls: [{ name:'read'|'edit'|'read_skill_resource', args }] } } } — 파일이 바뀌면 다시 읽는다 */
 export function loadAnswers(root) { return loadFile(root, ANSWERS_FILE, '튜토리얼 6'); }
 /** 연습 문서별 예시 답변(SOURCE_ANSWERS) — 없으면 { steps: {} } */
 export function loadSourceAnswers(root, sourceId) {
@@ -110,24 +111,24 @@ export function resolveAnchors(doc, figures, value, attachments = []) {
   return missing ? null : out;
 }
 
-/** 여러 건 제안(propose_changes)은 항목마다 자리를 찾는다 — 못 찾은 항목만 뺀다 */
+/** edit 호출은 op 마다 자리를 찾는다 — 못 찾은 op 만 뺀다(예전 propose_changes 의 항목별 찾기와 같다) */
 function resolveCall(doc, figures, call, attachments = []) {
-  if (call.name === 'propose_changes' && Array.isArray(call.args?.proposals)) {
-    const resolved = call.args.proposals.map((p) => resolveAnchors(doc, figures, p, attachments)).filter(Boolean);
+  if (call.name === 'edit' && Array.isArray(call.args?.ops)) {
+    const resolved = call.args.ops.map((op) => resolveAnchors(doc, figures, op, attachments)).filter(Boolean);
     // 숫자 표기 예시는 B1·B4가 겹친다. 해당 칸 전체가 이미 원하는 값이면 다시 제안하지 않는다.
     // 다른 값으로 고친 칸은 건너뛰지 않아 기존 충돌 안내를 유지한다.
     const text = new Map(doc.paragraphs({ view: 'final', nested: true }).map(p => [p.ref, doc.text(p.ref, 'final')]));
-    let dropped = call.args.proposals.length - resolved.length;
+    let dropped = call.args.ops.length - resolved.length;
     let alreadyApplied = 0;
-    const proposals = call.skipIfApplied ? resolved.filter(p => {
-      if (typeof p.replace !== 'string') return true;
-      const current = text.get(p.ref)?.trim();
-      if (current === p.replace.trim()) { alreadyApplied++; return false; }
-      if (current !== p.find.trim()) { dropped++; return false; }
+    const ops = call.skipIfApplied ? resolved.filter(op => {
+      if (op.op !== 'replace' || typeof op.with !== 'string') return true;
+      const current = text.get(op.at)?.trim();
+      if (current === op.with.trim()) { alreadyApplied++; return false; }
+      if (current !== String(op.find ?? '').trim()) { dropped++; return false; }
       return true;
     }) : resolved;
-    const rest = resolveAnchors(doc, figures, { ...call.args, proposals: [] }, attachments);
-    return (proposals.length || alreadyApplied) && rest ? { name: call.name, args: { ...rest, proposals }, dropped, alreadyApplied } : null;
+    const rest = resolveAnchors(doc, figures, { ...call.args, ops: [] }, attachments);
+    return (ops.length || alreadyApplied) && rest ? { name: call.name, args: { ...rest, ops }, dropped, alreadyApplied } : null;
   }
   const args = resolveAnchors(doc, figures, call.args || {}, attachments);
   return args ? { name: call.name, args, dropped: 0 } : null;
@@ -144,9 +145,11 @@ export function answerFor(root, step) {
     const answer = structuredClone(pack.steps.motion);
     const anchor = pack.insertAfter[step];
     for (const call of answer.calls) {
-      if (call.name === 'propose_insert') call.args.after_ref = anchor;
-      if (call.name === 'propose_format') call.args.ref = anchor;
-      if (call.name === 'propose_changes') for (const p of call.args.proposals) p.ref = anchor;
+      if (call.name !== 'edit') continue;
+      for (const op of call.args.ops || []) {
+        if (op.op === 'insert') op.after = anchor;
+        if (op.op === 'format' || op.op === 'replace') op.at = anchor;
+      }
     }
     return answer;
   }
@@ -176,7 +179,8 @@ export function exampleAnswer(service, docId, r) {
 }
 
 /**
- * '예시 답변' 실행기 — 서비스의 서버 AI 자리에 넣는다(_runAi 가 MCP 도구를 열어 run 에 준다). r = 요청(단계 글이면 그 단계의 답만 — 없으면 null)
+ * '예시 답변' 실행기 — 서비스의 서버 AI 자리에 넣는다(_runAiRecorded 가 MCP v3 도구(openServiceApiTools)를 열어 run 에 준다 — runKind 'example').
+ * 도구로 낸 제안·메모는 그때 저장되고, run 은 요약만 돌려준다(요청 완료는 서비스가 한다). r = 요청(단계 글이면 그 단계의 답만 — 없으면 null)
  */
 export function exampleAi(service, docId, r) {
   const answer = exampleAnswer(service, docId, r);
@@ -197,9 +201,11 @@ export function exampleAi(service, docId, r) {
         const ready = resolveCall(doc, figures, call, attachments);
         if (!ready) { skipped++; continue; }
         skipped += ready.dropped;
-        if (ready.alreadyApplied && !ready.args.proposals.length) continue;
+        if (ready.alreadyApplied && !ready.args.ops?.length) continue;
         const res = await toolContext.call(ready.name, ready.args);
+        // edit 영수증의 failed(꼴·자리·겹침)는 그 호출을 넣지 못한 것 — 한 호출은 다 저장되거나 하나도 저장되지 않는다(server/mcp2/service.js agentEdit)
         if (res?.isError) skipped++;
+        else if (ready.name === 'edit') { try { const r = JSON.parse(res.content?.[0]?.text || '{}'); if (r.failed?.length) skipped += r.failed.length; } catch { /* 영수증 꼴이 아니면 넘어간다 */ } }
       }
       const note = skipped ? ' 문서가 바뀌어 예시의 일부를 넣지 못했습니다.' : '';
       return { proposals: [], alternatives: [], comments: [], inserts: [], formats: [], tables: [],

@@ -23,7 +23,8 @@ import { isMobileDevice } from './mobile-settings.js';
 import { mountEditor } from './editor.js';
 import '/office-appearance.js';
 import { startClientLog } from './client-log.js';
-import { FloatWin, Composer, EditPopover, MemoEditor, InlineConfirm, openCr as openCrIn, requestGlance, requestPhase, PHASE_TEXT, askAiLabel, ASK_AI_TIP } from './ui.js';
+import { FloatWin, Composer, EditPopover, MemoEditor, InlineConfirm, openCr as openCrIn, requestGlance, requestPhase, PHASE_TEXT, askAiLabel, ASK_AI_TIP, focusIn, setActiveAnn } from './ui.js';
+import { createCoworkReview } from './review-menu.js';   // [hwpx-cowork] 2026-12-03 편집기 상단 '검토' 메뉴 다리
 import { loadTour, saveTour, clearTour, flushTour } from './tutorial.js';
 import { TutorialMenu } from './tutorial-menu.js';
 import { prepareTutorialEntry } from './tutorial-entry.js';
@@ -1084,6 +1085,18 @@ const DocView = {
           } else officeFiles.run(cmd, id);
         },
       };
+      // [hwpx-cowork] 2026-12-03 편집기 상단 '검토' 메뉴(한/글 2022 — 새 메모·메모 이동·모든 메모 표시·변경 내용 추적·적용/취소·모두 취소·변경 이동)의 다리.
+      // 편집기(같은 출처 iframe)가 메뉴를 열 때 enabled·checked 를, 누를 때 run 을 부른다(review-menu.js). 체험 문서에서도 이 탭의 store 그대로
+      editorEl.value.coworkReview = createCoworkReview({
+        d,
+        ready: () => props.active && !!s.info && !!handle?.ready,
+        memosOn: () => memosOn.value,
+        toggleMemos: () => toggleMemos(),
+        newMemo: () => memoOnSelection(),
+        focus: (r) => focusIn(d, r, { select: true }),
+        activate: (a) => { if (a.kind === 'memo') s.activeMemo = a.id; setActiveAnn(d, a); },
+        api, toast, toastError, confirm: (msg) => confirm(msg),
+      });
       handle = mountEditor(editorEl.value, d, { foreground: props.active });
     }
     function remount() { try { handle?.destroy(); } catch { /* 이미 없음 */ } if (editorEl.value) editorEl.value.innerHTML = ''; mount(); }
@@ -1203,6 +1216,14 @@ const DocView = {
           return null;
         }
         case 'memo-resolve': d.resolveMemo(p.id, p.resolved !== false).catch(toastError); return null;
+        case 'memo-delete': {
+          // [hwpx-cowork] 2026-12-03 편집기 우클릭 메모 ▸ 메모 지우기(한/글 DeleteMemo) — 검토 메뉴의 '메모 지우기'(review-menu.js deleteMemoHere)와 같은 규칙
+          const m = d.memo(p.id);
+          if (!m) { toast('메모를 찾지 못했습니다', { kind: 'error' }); return null; }
+          if (!m.editable) { toast('내가 단 메모만 지울 수 있습니다', { kind: 'error' }); return null; }
+          d.deleteMemo(m).catch(toastError);
+          return null;
+        }
         case 'request-adopt-all': {
           // AI 작업 메모 ▸ 남은 제안 모두 반영(n) — 그 요청의 [모두 반영]과 같다(§9.7)
           const rid = p.rid != null ? Number(p.rid) : requestAt(p.target);

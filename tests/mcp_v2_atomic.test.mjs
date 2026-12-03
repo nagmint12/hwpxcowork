@@ -1,4 +1,4 @@
-// 새 연결 edit 의 원자적 저장·자기 제안 거두기·일괄 바꾸기·영수증 줄이기(2026-11-17 — docs/MCP_REDESIGN_2026-11-16.md §10.4 나-4·나-6·나-10·나-13). 모델을 부르지 않는다.
+// MCP v3 edit 의 원자적 저장·자기 제안 거두기·일괄 바꾸기·영수증 줄이기(2026-11-17 — docs/MCP_REDESIGN_2026-11-16.md §10.4 나-4·나-6·나-10·나-13). 모델을 부르지 않는다.
 //  · 저장 전 검사(사본에서 만들어 보기)가 잡는 실패 → 그 호출의 제안·메모 0, 앞선 호출의 것은 그대로
 //  · 저장 단계에서만 드러나는 실패(검사를 건너뛰고 서비스가 실패하게 만든다) → 이 호출의 제안·메모·답글을 거두고 거둔 제안은 되살린다
 //  · withdraw: 내 대기 제안 → 숨김·셈에서 빠짐·같은 것을 다시 낼 수 있음 / 남의 것·반영된 것·다른 요청 것·요청 없이 → 오류, 다시 열기·반영 안 됨
@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Service, ServiceError } from '../server/service.js';
 import { Store } from '../server/store.js';
-import { parseOps, prepareOps, OPS_BRIEF } from '../server/mcp2/ops.js';
+import { parseOps, prepareOps, opsBrief } from '../server/mcp2/ops.js';
 import { pidRanges } from '../server/proposal-withdraw.js';
 import { activityItem } from '../server/activity.js';
 
@@ -47,7 +47,7 @@ const memoCount = async (service, docId) => (await service.memos(docId, user)).l
 test('op 꼴: replace_all·withdraw 와 도구 설명 줄', () => {
   assert.equal(parseOps([{ op: 'replace_all', find: '가', with: '나' }, { op: 'withdraw', pids: [3] }, { op: 'withdraw', all: true }]).errors.length, 0);
   assert.equal(parseOps([{ op: 'replace_all', find: '', with: '나' }]).errors.length, 1);
-  assert.match(OPS_BRIEF, /op:'replace_all'/); assert.match(OPS_BRIEF, /op:'withdraw'/);
+  assert.match(opsBrief(), /op:'replace_all'/); assert.match(opsBrief(), /op:'withdraw'/);   // edit 도구 설명의 op 꼴(MCP v3)
   assert.equal(pidRanges([5, 3, 4, 9, 11, 10]), '3-5,9-11');
   assert.equal(activityItem('edit', { ops: [{ op: 'replace_all' }, { op: 'withdraw' }] }, { value: { saved: [] } }).label, '일괄 바꾸기 · 제안 거두기');
   assert.match(activityItem('edit', { ops: [{ op: 'replace' }] }, { value: { saved: [], failed: [{}] } }).label, /저장 안 됨/);

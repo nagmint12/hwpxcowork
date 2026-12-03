@@ -16,7 +16,7 @@ import { Store } from '../server/store.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { parseOps, prepareOps } from '../server/mcp2/ops.js';
 import { laterFails, rangeConflicts, foldReplaceAll, replaceRange } from '../server/mcp2/apply-check.js';
-import { codexExecArgs, codexMcpPromptV2, codexToolOutputTokens, CODEX_V3_TOOL_OUTPUT_TOKENS } from '../server/codex-ai.js';
+import { codexExecArgs, codexMcpPrompt, codexToolOutputTokens, CODEX_V3_TOOL_OUTPUT_TOKENS } from '../server/codex-ai.js';
 import { taskEditorInstructions, V3_EDIT_NOTE } from '../server/editor-instructions.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,7 +25,7 @@ const user = { name: '시험 사용자', role: 'admin', agentSession: 'sess-1' }
 const AGENT = 'claude-code';
 // 연습 보고서 s1/p5: '재수강' 3번
 const P = 's1/p5';
-// 새 검사는 v3(실험 연결)에서만 — v2 기본 연결의 계약은 그대로(아래 'v2 는 그대로' 시험)
+// 2026-12-03 MCP 는 v3 하나 — edit 는 늘 이 검사를 한다(service.agentEdit → prepareOps textRanges). 예전 v2 의 '검사 없음' 계약은 지웠다
 const V3 = { textRanges: true };
 
 function setup(t, verify = { pages: false }) {
@@ -69,7 +69,7 @@ test('사슬 겹침: 글 범위 검사가 실패로 센 것 = 실제 [모두 반
   const piece = (a, b) => { const s = tx.slice(a, b); assert.equal(tx.indexOf(s), a, `조각 「${s}」 가 앞에도 있다`); return s; };
   const [a, b, c] = [piece(10, 20), piece(15, 25), piece(22, 30)];   // a[10,20] · b[15,25] · c[22,30]
   for (const [find, replace] of [[a, 'A'], [b, 'B'], [c, 'C']]) await service.propose(docId, { type: 'replace', ref: P, find, replace, rid }, user, AGENT);
-  const peek = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [] }, user, AGENT);
+  const peek = await service.agentEdit(docId, { rid, dryRun: true, ops: [] }, user, AGENT);
   assert.match(peek.apply_check, /^실패 — \[모두 반영\]에서 실패할 제안 1건/, peek.apply_check);
   const pend = await mine(service, docId, rid);
   assert.equal(peek.apply_failed.length, 1); assert.equal(peek.apply_failed[0].pid, pend[1].pid, 'b 만 실패');
@@ -122,7 +122,7 @@ test('합친 저장은 [모두 반영]에서 모두 반영되고, 앞선 대기 
   const doc = await HwpxDoc.load(fs.readFileSync(REPORT));
   const tx = doc.text(P, 'final'); const i = tx.indexOf('재수강'); const span = tx.slice(i - 3, i + 10);
   // 합치는 저장 — 영수증: apply_check 통과, notes, merged
-  const first = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'replace', at: P, find: span, with: `${span}!` }, { op: 'replace_all', find: '재수강', with: '재이수', at: P }] }, user, AGENT);
+  const first = await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: P, find: span, with: `${span}!` }, { op: 'replace_all', find: '재수강', with: '재이수', at: P }] }, user, AGENT);
   assert.ok(!first.failed, JSON.stringify(first.failed));
   assert.match(first.apply_check, /^통과 — 이 요청의 바꿈 제안 3건을 글 범위로/);
   assert.ok(first.notes?.some((n) => /replace_all: 일치 1곳/.test(n.note)));
@@ -130,15 +130,15 @@ test('합친 저장은 [모두 반영]에서 모두 반영되고, 앞선 대기 
   assert.equal(pend.length, 3);
   // 앞선 대기 제안(#첫 제안)과 겹치는 바꿈 → 저장 안 함, withdraw 를 알려 준다
   const hostPid = first.saved[0].pid;
-  const clash = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'replace', at: P, find: tx.slice(i, i + 12), with: '바뀜' }] }, user, AGENT);
+  const clash = await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: P, find: tx.slice(i, i + 12), with: '바뀜' }] }, user, AGENT);
   assert.equal(clash.saved.length, 0);
   assert.match(clash.failed[0].error, new RegExp(`대기 제안 #${hostPid} 와 같은 글을 고칩니다.*withdraw\\(pids:\\[${hostPid}\\]\\)`));
   assert.equal((await mine(service, docId, rid)).filter((p) => p.status === 'pending').length, 3);
   // dry_run 도 같은 것을 failed 로 알린다
-  const dry = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'replace', at: P, find: tx.slice(i, i + 12), with: '바뀜' }] }, user, AGENT);
+  const dry = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'replace', at: P, find: tx.slice(i, i + 12), with: '바뀜' }] }, user, AGENT);
   assert.match(dry.failed?.[0]?.error || '', /같은 글을 고칩니다/);
   // withdraw 와 함께 내면 저장된다
-  const fixed = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'withdraw', pids: [hostPid] }, { op: 'replace', at: P, find: span, with: `${span}?` }] }, user, AGENT);
+  const fixed = await service.agentEdit(docId, { rid, ops: [{ op: 'withdraw', pids: [hostPid] }, { op: 'replace', at: P, find: span, with: `${span}?` }] }, user, AGENT);
   assert.ok(!fixed.failed, JSON.stringify(fixed.failed));
   // [모두 반영] — 글 범위 검사가 겹치지 않는다고 본 것은 실제로 모두 반영된다
   const res = await service.resolveRequest(docId, rid, { apply: 'rest' }, user);
@@ -157,19 +157,19 @@ test('앞선 대기 제안끼리 겹침 → apply_failed·완료 막기, 다른 
   // 예전 서버가 저장했을 꼴 — 겹치는 바꿈 둘(서비스로 직접)
   const a = await service.propose(docId, { type: 'replace', ref: P, find: tx.slice(i - 3, i + 10), replace: 'A', rid }, user, AGENT);
   const b = await service.propose(docId, { type: 'replace', ref: P, find: tx.slice(i, i + 3), replace: 'B', rid }, user, AGENT);
-  const peek = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [] }, user, AGENT);
+  const peek = await service.agentEdit(docId, { rid, dryRun: true, ops: [] }, user, AGENT);
   assert.match(peek.apply_check, /^실패 — \[모두 반영\]에서 실패할 제안 1건/);
   assert.equal(peek.apply_failed[0].pid, b.pid);
   assert.match(peek.apply_failed[0].error, new RegExp(`#${a.pid}`));
   // done 은 완료하지 않는다(메모는 저장된다)
-  const done = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'memo', at: 's1/p6', text: '확인 필요' }], done: '끝' }, user, AGENT);
+  const done = await service.agentEdit(docId, { rid, ops: [{ op: 'memo', at: 's1/p6', text: '확인 필요' }], done: '끝' }, user, AGENT);
   assert.equal(done.completed, false); assert.match(done.complete_note, /완료하지 않았습니다/);
   // 거두면 통과
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'withdraw', pids: [b.pid] }] }, user, AGENT);
-  const ok = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [] }, user, AGENT);
+  await service.agentEdit(docId, { rid, ops: [{ op: 'withdraw', pids: [b.pid] }] }, user, AGENT);
+  const ok = await service.agentEdit(docId, { rid, dryRun: true, ops: [] }, user, AGENT);
   assert.match(ok.apply_check, /^통과/);
   // 넣기(바꿈 아님)가 섞이고 쪽 수 어림이 꺼져 있으면 — 끝까지 검사했다고 하지 않는다
-  const mixed = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'insert', after: 's1/p6', text: '새 문단' }] }, user, AGENT);
+  const mixed = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'insert', after: 's1/p6', text: '새 문단' }] }, user, AGENT);
   assert.match(mixed.apply_check, /^하지 않음/);
 });
 
@@ -177,37 +177,35 @@ test('사본 반영 흉내가 시간 한도로 멈추면: dry_run 은 반영해 
   // 한도 1ms — 흉내는 바로 멈춘다(쪽 수 어림은 켜 둠: 지금 쪽 수는 조판 작업자가 잰다)
   const { service, docId } = setup(t, { pages: { budgetMs: 1, checkBudgetMs: 1 } });
   const rid = await request(service, docId);
-  const mixed = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'insert', after: 's1/p6', text: '새 문단' }, { op: 'replace', at: 's1/p6', find: '꾸준이', with: '꾸준히' }] }, user, AGENT);
+  const mixed = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'insert', after: 's1/p6', text: '새 문단' }, { op: 'replace', at: 's1/p6', find: '꾸준이', with: '꾸준히' }] }, user, AGENT);
   assert.match(mixed.pages?.stopped || '', /시간 한도/);
   assert.match(mixed.note, /멈췄습니다/);
   assert.doesNotMatch(mixed.note, /반영해 보았습니다/);
   assert.match(mixed.apply_check, /^끝까지 못 함/);
   // 바꿈만이면 흉내가 멈춰도 반영 충돌은 글 범위로 끝까지 — 통과
-  const text = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'replace', at: 's1/p6', find: '꾸준이', with: '꾸준히' }] }, user, AGENT);
+  const text = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'replace', at: 's1/p6', find: '꾸준이', with: '꾸준히' }] }, user, AGENT);
   assert.match(text.apply_check, /^통과 — 이 요청의 바꿈 제안 1건을 글 범위로/);
 });
 
-test('v2(기본 연결)는 그대로 — 합치기·저장 거절·apply_check 없음, 안내 글도 v3 에만', { timeout: 120000 }, async (t) => {
+// 2026-12-03 MCP 는 v3 하나: 예전 v2(기본 연결)의 '합치지 않음·겹쳐도 저장·apply_check 없음' 반쪽은 지웠다 — 연결을 밝히지 않은 edit 도 검사한다
+test('edit 는 늘 글 범위 검사 — 연결 인자 없이도 겹치는 바꿈은 저장하지 않는다, 안내 글에 V3_EDIT_NOTE', { timeout: 120000 }, async (t) => {
   const { service, docId } = setup(t);
   const rid = await request(service, docId);
   const doc = await HwpxDoc.load(fs.readFileSync(REPORT));
   const tx = doc.text(P, 'final'); const i = tx.indexOf('재수강'); const span = tx.slice(i - 3, i + 10);
-  // prepareOps 기본(textRanges 없음): 합치지 않는다
-  const prep = prepareOps(doc, parseOps([{ op: 'replace', at: P, find: span, with: 'x' }, { op: 'replace_all', find: '재수강', with: '재이수', at: P }]).ok);
-  assert.equal(prep.steps.flatMap((s) => s.items || []).length, 4); assert.equal(prep.notes.length, 0);
-  // v2 저장: 겹치는 둘도 저장된다(예전 계약 — 완료 막기가 잡는다), apply_check 칸 없음
   const out = await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: P, find: span, with: 'x' }, { op: 'replace', at: P, find: tx.slice(i, i + 12), with: 'y' }] }, user, AGENT);
-  assert.ok(!out.failed, JSON.stringify(out)); assert.equal(out.apply_check, undefined);
-  // 모델 안내: v3 지침에만 V3_EDIT_NOTE
-  assert.ok(taskEditorInstructions('v3').includes(V3_EDIT_NOTE));
-  assert.ok(!taskEditorInstructions('v2').includes(V3_EDIT_NOTE));
-  assert.ok(!taskEditorInstructions('v2').includes('apply_check'));
+  assert.deepEqual(out.saved, [], JSON.stringify(out));
+  assert.match(JSON.stringify(out.failed), /ops\[0\]·ops\[1\] replace 가 .* 함께 고칩니다/);
+  assert.equal((await mine(service, docId, rid)).length, 0, '아무것도 저장하지 않았다');
+  // 모델 안내
+  assert.ok(taskEditorInstructions().includes(V3_EDIT_NOTE));
+  assert.ok(taskEditorInstructions().includes('apply_check'));
 });
 
 test('하나씩 [반영]: replace_all 이 한 문단에 낸 occurrence 1·2·3 을 카드 차례로(또는 뒤부터) 반영해도 모두 반영된다', { timeout: 120000 }, async (t) => {
   const { store, service, docId } = setup(t);
   const rid = await request(service, docId);
-  // 연습 보고서 s1/p5 의 '재수강' 3곳 — 연결과 상관없이(반영은 사람이 편집기에서) v2 로 낸다
+  // 연습 보고서 s1/p5 의 '재수강' 3곳 — 반영은 사람이 편집기에서 하나씩
   const saved = await service.agentEdit(docId, { rid, ops: [{ op: 'replace_all', find: '재수강', with: '재이수', at: P }] }, user, AGENT);
   assert.ok(!saved.failed, JSON.stringify(saved));
   const pend = (await mine(service, docId, rid)).filter((p) => p.ref === P);
@@ -229,22 +227,21 @@ test('하나씩 [반영]: replace_all 이 한 문단에 낸 occurrence 1·2·3 �
   // 문단을 실제로 나누는 바꿈 뒤의 하나씩 반영은 tests/split_chain.test.mjs 가 본다(꼬리 문단으로 옮김)
 });
 
-test('Codex v3 큰 읽기: tool_output_token_limit 와 첫 입력 안내는 v3 에만, 같은 값', () => {
+// 2026-12-03 MCP 는 v3 하나 — v2 실행기(한도 없음·안내 없음)와 견주던 반쪽은 지웠다(한도를 끈 경우로 같은 갈래를 본다)
+test('Codex 큰 읽기: tool_output_token_limit 와 첫 입력 안내는 같은 값, 한도를 끄면 둘 다 없다', () => {
   const base = { model: 'gpt-6.2-sol', effort: 'high', platform: 'win32', instructionsFile: 'x.txt' };
-  const v3 = codexToolOutputTokens('v3', {}); const v2 = codexToolOutputTokens('v2', {});
-  assert.equal(v3, CODEX_V3_TOOL_OUTPUT_TOKENS); assert.equal(v2, null);
+  const v3 = codexToolOutputTokens(undefined, {});
+  assert.equal(v3, CODEX_V3_TOOL_OUTPUT_TOKENS); assert.equal(codexToolOutputTokens('v3', {}), v3);
   assert.ok(codexExecArgs({ ...base, toolOutputTokens: v3 }).includes(`tool_output_token_limit=${CODEX_V3_TOOL_OUTPUT_TOKENS}`));
-  assert.ok(!codexExecArgs({ ...base, toolOutputTokens: v2 }).some((a) => /tool_output_token_limit/.test(a)));
+  assert.ok(!codexExecArgs({ ...base, toolOutputTokens: null }).some((a) => /tool_output_token_limit/.test(a)), '한도를 끄면 넣지 않는다');
   assert.ok(!codexExecArgs({ ...base, toolOutputTokens: v3, connectMcp: false }).some((a) => /tool_output_token_limit/.test(a)), '판단용 실행에는 넣지 않는다');
   assert.equal(codexToolOutputTokens('v3', { HWPX_COWORK_CODEX_TOOL_OUTPUT_TOKENS: '0' }), null, '0 = 끔');
   assert.equal(codexToolOutputTokens('v3', { HWPX_COWORK_CODEX_TOOL_OUTPUT_TOKENS: '60000' }), 60000);
   const job = { docId: 'd1', requestId: 1, attempt: 1 };
   const brief3 = { surface: 'v3', doc_id: 'd1', request_id: 1, attempt: 1, instruction: '고쳐', context: '<document_context>\n</document_context>' };
-  const p3 = codexMcpPromptV2({ ...job, surface: 'v3' }, brief3, { toolOutputTokens: v3 });
+  const p3 = codexMcpPrompt(job, brief3, { toolOutputTokens: v3 });
   assert.match(p3, /max_chars:120000/); assert.match(p3, new RegExp(`"max_output_tokens": ${v3}`));
-  const p2 = codexMcpPromptV2({ ...job, surface: 'v2' }, { doc_id: 'd1', request_id: 1, attempt: 1, instruction: '고쳐' }, { toolOutputTokens: v2 });
-  assert.doesNotMatch(p2, /max_output_tokens|max_chars|yield_time_ms/);
   assert.match(p3, /yield_time_ms 를 짧게 주지 않습니다/);
-  // 한도를 끈 v3 실행기는 큰 읽기를 안내하지 않는다(잘릴 테니)
-  assert.doesNotMatch(codexMcpPromptV2({ ...job, surface: 'v3' }, brief3, { toolOutputTokens: null }), /max_output_tokens/);
+  // 한도를 끈 실행기는 큰 읽기를 안내하지 않는다(잘릴 테니)
+  assert.doesNotMatch(codexMcpPrompt(job, brief3, { toolOutputTokens: null }), /max_output_tokens|max_chars:120000/);
 });

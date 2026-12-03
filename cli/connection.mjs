@@ -56,10 +56,10 @@ export async function openConnection(options, { env, fetchImpl = globalThis.fetc
   if ([address, options.profile, options['stdio-command']].filter(Boolean).length !== 1) {
     throw problem('NO_TARGET', '--url, --profile 또는 --stdio-command 중 하나를 지정하세요.');
   }
-  if (options.mcp && !['1', '2', '3'].includes(options.mcp)) throw problem('BAD_OPTION', '--mcp는 1, 2, 3 중 하나입니다.');
+  // MCP 는 v3 하나다(2026-12-03). 예전 값 --mcp 1|2·--lean 은 받기만 하고 v3 로 연결한다(main 이 한 줄 알린다)
+  if (options.mcp && !['1', '2', '3'].includes(options.mcp)) throw problem('BAD_OPTION', '--mcp는 3(MCP v3)만 지원합니다.');
   if (options.tools && !['all', 'core'].includes(options.tools)) throw problem('BAD_OPTION', '--tools는 all 또는 core입니다.');
   if (options.session && !ID.test(options.session)) throw problem('BAD_OPTION', '--session은 영문·숫자·밑줄·하이픈 64자 이하입니다.');
-  if (options.lean && options.mcp && options.mcp !== '1') throw problem('BAD_OPTION', '--lean은 MCP v1에서 사용할 수 있습니다.');
   const timeout = options['timeout-ms'] == null ? 60_000 : Number(options['timeout-ms']);
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) throw problem('BAD_OPTION', '--timeout-ms에는 유효한 양의 밀리초를 지정하세요.');
 
@@ -82,10 +82,9 @@ export async function openConnection(options, { env, fetchImpl = globalThis.fetc
   if (options.agent) target.url.searchParams.set('agent', options.agent);
   const headers = {
     ...(target.token ? { Authorization: 'Bearer ' + target.token } : {}),
-    ...(options.mcp ? { 'X-Hwpx-Mcp': options.mcp } : {}),
+    'X-Hwpx-Mcp': '3',
     ...(options.tools ? { 'X-Hwpx-Tools': options.tools } : {}),
     ...(options.session ? { 'X-Hwpx-Agent-Session': options.session } : {}),
-    ...(options.lean ? { 'X-Hwpx-Lean': '1' } : {}),
   };
   const guardedFetch = (input, init = {}) => target.fetchImpl(input, {
     ...init, redirect: 'error',

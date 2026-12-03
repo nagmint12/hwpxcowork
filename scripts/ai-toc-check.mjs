@@ -40,7 +40,7 @@ function args(argv) {
 function runClaude({ base, token, model, timeoutMin, work }) {
   const cfg = path.join(work, 'mcp.json');
   fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { hwpx: { type: 'http', url: `${base}/mcp?agent=${encodeURIComponent('Claude Code')}`, headers: { Authorization: `Bearer ${token}` } } } }));
-  const prompt = 'hwpx 문서 서버의 AI 작업 대기열을 처리해 줘. claim_next_request 로 none 이 나올 때까지 하나씩 맡아, 각 요청의 지시대로 처리하고 complete_request 로 끝내.';
+  const prompt = 'hwpx 문서 서버의 AI 작업 대기열을 처리해 줘. 인자 없는 task 로 none 이 나올 때까지 하나씩 맡아, 각 요청의 지시대로 edit 로 처리하고 done 으로 끝내.';
   const argv = ['-p', prompt, '--mcp-config', cfg, '--strict-mcp-config', '--allowedTools', 'mcp__hwpx', '--permission-mode', 'dontAsk', '--output-format', 'text', ...(model ? ['--model', model] : [])];
   const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
   return new Promise((resolve) => {
@@ -53,15 +53,14 @@ function runClaude({ base, token, model, timeoutMin, work }) {
   });
 }
 
-/** 사람이 짠 에이전트 — 지시 글을 보고 같은 MCP 도구로(서버·엔진 경로 점검용) */
+/** 사람이 짠 에이전트 — 지시 글을 보고 같은 MCP v3 도구(task·edit 의 toc op)로(서버·엔진 경로 점검용) */
 async function scriptedAgent(call) {
   for (;;) {
-    const r = JSON.parse((await call('claim_next_request', {})).content[0].text);
+    const r = JSON.parse((await call('task', {})).content[0].text);
     if (r.none) break;
     const ins = r.instruction || '';
-    const res = await call('propose_toc_update', { request_id: r.rid, expected_attempt: r.attempt ?? 1, apply_now: true, apply_styles: /스타일/.test(ins), one_line: /한\s*줄/.test(ins) });
+    const res = await call('edit', { request_id: r.request_id, expected_attempt: r.attempt ?? 1, ops: [{ op: 'toc', apply_now: true, apply_styles: /스타일/.test(ins), one_line: /한\s*줄/.test(ins) }], done: '차례를 새로 고쳤습니다.' });
     if (res.isError) throw new Error(res.content?.[0]?.text);
-    await call('complete_request', { request_id: r.rid, expected_attempt: r.attempt ?? 1, summary: '차례를 새로 고쳤습니다.' });
   }
 }
 

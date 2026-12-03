@@ -21,10 +21,12 @@ if (!process.resourcesPath) {
   if (fs.existsSync(path.join(OCR_RES, 'ocr', OCR_HELPER))) process.resourcesPath = OCR_RES;
 }
 const sessions = new Map();   // sid → { app, wc, path, user }
+// 묶음 자리(시험 서버만 HWPX_GENOFFICE_HOST_DIST 로 따로 빌드한 폴더 — build.mjs --out, 2026-12-02)
+const DIST = process.env.HWPX_GENOFFICE_HOST_DIST ? path.resolve(process.env.HWPX_GENOFFICE_HOST_DIST) : path.join(__dirname, 'dist');
 
 function load(app) {
   if (mods[app]) return mods[app];
-  const m = require(path.join(__dirname, 'dist', `${app}-main.cjs`));
+  const m = require(path.join(DIST, `${app}-main.cjs`));
   if (app === 'slides') m.registerSlidesIpc();
   else if (app === 'pdf') m.configurePdfRuntime({
     preloadPath: '', rendererUrl: undefined, rendererFile: '',
@@ -46,7 +48,18 @@ function load(app) {
 }
 
 let aiDefaults = {};
-try { aiDefaults = JSON.parse(fs.readFileSync(path.join(__dirname, 'dist', 'ai-defaults.json'), 'utf8')); } catch { aiDefaults = {}; }
+try { aiDefaults = JSON.parse(fs.readFileSync(path.join(DIST, 'ai-defaults.json'), 'utf8')); } catch { aiDefaults = {}; }
+// 서버 PC 글꼴의 세로 크기·다른 이름(Docs 화면의 설치 글꼴 판단 — GenOffice Docs 메인의 docs:font-metrics·docs:font-aliases 와 같은 모듈·같은 한도, 2026-12-02).
+// 첫 물음 때 읽는다(글꼴 파일마다 이름표만 읽는 색인 — 서버 본체가 아니라 이 하위 프로세스에서). 묶음이 없으면 '설치 안 됨'(예전 화면 다리와 같은 답)
+let fontMod = null;
+function fonts() {
+  if (fontMod) return fontMod;
+  const file = path.join(DIST, 'font-metrics.cjs');
+  if (!fs.existsSync(file)) return null;
+  fontMod = require(file);
+  if (process.env.HWPX_GENOFFICE_HOST_DIR) fontMod.configureMetricsCache(path.join(process.env.HWPX_GENOFFICE_HOST_DIR, 'font-metrics'));
+  return fontMod;
+}
 const OFF = 'hwpx-cowork 웹에서는 쓰지 않는 기능입니다';
 const PANEL = { side: 'left', fontSize: 'default', customFontSize: 14, spellcheck: true, openInNewDocs: false, showAiSidebar: false, showAiAskTrigger: false };
 /** 셸 채널의 '꺼진' 값(channels.mjs SHELL_CHANNELS) */
@@ -242,6 +255,22 @@ const OPS = {
     return null;
   },
   async ping() { return { sessions: sessions.size, apps: Object.keys(mods) }; },
+  // { kind: 'metrics', family } → FaceVerticalMetrics | null · { kind: 'aliases', names } → { 이름: [다른 이름…] } (글꼴 이름만 — 경로는 싣지 않는다)
+  async fonts({ kind, family, names }) {
+    const m = fonts();
+    if (kind === 'metrics') return m && typeof family === 'string' && family && family.length <= 256 ? m.familyVerticalMetrics(family) : null;
+    if (kind === 'aliases') {
+      const out = {};
+      if (!m || !Array.isArray(names)) return out;
+      for (const raw of names.slice(0, 512)) {
+        if (typeof raw !== 'string' || !raw || raw.length > 256) continue;
+        const aliases = m.familyAliases(raw);
+        if (aliases.length) out[raw] = aliases;
+      }
+      return out;
+    }
+    throw new Error(`모르는 글꼴 요청: ${kind}`);
+  },
 };
 
 process.on('message', async (msg) => {

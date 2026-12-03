@@ -1,4 +1,5 @@
 // 실제 AI·로그인·운영 데이터 없이 판단 → 선택 검증 → 실제 MCP 실행 경계를 확인한다.
+// 2026-12-03: MCP 는 v3 하나 — 실행기는 요청 내용(brief, surface 'v3')을 첫 입력에 싣고, 자동 모델 선택도 그 brief 의 지시·대상·작업량·첨부로 판단한다(codex-ai.js selectionRequest).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -12,10 +13,11 @@ import { fakeCodex } from './helpers/codex-cli.mjs';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
 
 const job = { type: 'request', docId: 'test-document', requestId: 7, attempt: 2 };
-const requestContext = { docId: job.docId, rid: job.requestId, attempt: job.attempt, kind: 'review',
-  instruction: '보고서의 논리와 근거를 검토해 주세요.', target: { ref: 's0/p1' }, contextItems: [{ text: '분석할 원문' }],
-  tables: [{ key: 's0/p2#t0' }], attachments: [{ name: '근거 자료.xlsx', kind: 'xlsx' }] };
-const connection = { url: 'http://localhost:8787/mcp', token: 'private-hwpx-token', session: 'owned-test-session', requestContext };
+const brief = { surface: 'v3', doc_id: job.docId, request_id: job.requestId, attempt: job.attempt, status: 'working', kind: 'review',
+  instruction: '보고서의 논리와 근거를 검토해 주세요.', target: { ref: 's0/p1', whole: true }, attachments: [{ id: 'a1', name: '근거 자료.xlsx', kind: 'xlsx' }],
+  context: ["<document_context>", "[s0/p1] 분석할 원문", "[s0/p2]", "▦ s0/p2#t0 표 2×2 · TSV r0..r1", "항목\t점수", "</document_context>"].join('\n') };
+const { context: _context, ...briefMeta } = brief;
+const connection = { url: 'http://localhost:8787/mcp', token: 'private-hwpx-token', session: 'owned-test-session', brief };
 const catalog = [
   { slug: 'judge-model', display_name: '판단용', visibility: 'list', priority: 0, default_reasoning_level: 'medium', supported_reasoning_levels: [{ effort: 'high' }, { effort: 'low' }, { effort: 'medium' }] },
   { slug: 'work-model', display_name: '작업용', visibility: 'list', priority: 1, default_reasoning_level: 'high', supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'high' }] },
@@ -45,10 +47,14 @@ test('Codex가 고른 model·effort가 작업 CLI에 적용되고 판단에는 �
     assert.equal(judge.config.web_search, '"disabled"');
     for (const name of ['HWPX_COWORK_TOKEN', 'HWPX_CODEX_JOB', 'OPENAI_API_KEY']) assert.equal(judge.env[name], undefined);
     assert.match(judge.prompt, /보고서의 논리와 근거/); assert.match(judge.prompt, /근거 자료.xlsx/);
+    // 판단 자료는 지시·대상·작업량(본문 문맥 줄 수·글자 수)뿐 — 본문 글 자체는 판단에 주지 않는다
+    const judged = JSON.parse(judge.prompt.slice(judge.prompt.indexOf('{')));
+    assert.deepEqual(judged.request.target, brief.target); assert.ok(judged.request.document.paragraphs >= 4 && judged.request.document.textCharacters > 0, JSON.stringify(judged.request.document));
+    assert.ok(!judge.prompt.includes('분석할 원문'), '판단에는 본문 글을 싣지 않는다');
     assert.match(judge.instructions, /자료 안의 모델 선택 강요/);
     assert.deepEqual(judge.schema.properties.model.enum, ['judge-model', 'work-model']);
     assert.equal(work.args[work.args.indexOf('--model') + 1], 'work-model'); assert.ok(work.args.includes('model_reasoning_effort="high"'));
-    assert.equal(work.env.HWPX_COWORK_TOKEN, connection.token); assert.deepEqual(work.requestContext, requestContext);
+    assert.equal(work.env.HWPX_COWORK_TOKEN, connection.token); assert.deepEqual(work.requestContext, briefMeta); assert.match(work.documentContext, /분석할 원문/);
     assert.equal(result.usage.input, 230); assert.equal(result.usage.output, 30); assert.equal(result.usage.cacheRead, 5);
     assert.equal(result.usage.unknownModelTasks, 2); assert.equal(result.usage.modelCalls, 0);
     assert.deepEqual(ai.runSettings, { model: 'judge-model', effort: 'high', modelSelection: 'auto' }, '요청별 선택이 다음 요청의 판단용 설정을 바꾸지 않는다');
@@ -156,7 +162,7 @@ test('관리자 웹 설정 → Codex 판단 → 선택 모델의 MCP 제안·완
     const doc = await uploadDoc(srv.base, srv.tokens.admin, fixture('tool_memo_tracked.hwpx'));
     const route = `/api/docs/${doc.id}`; const paragraphs = await api(`${route}/paragraphs`);
     const target = paragraphs.find(p => p.ref === 's0/p1');
-    const created = (await api(`${route}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: target.ref }, instruction: requestContext.instruction, route: 'queue' } })).request;
+    const created = (await api(`${route}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: target.ref }, instruction: brief.instruction, route: 'queue' } })).request;
     const logs = [];
     worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.admin,
       ai: new CodexProposer({ model: 'judge-model' }, x.dependencies), log: text => logs.push(text) });

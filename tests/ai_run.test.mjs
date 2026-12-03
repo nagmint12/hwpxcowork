@@ -100,7 +100,7 @@ test('실행기: 요청마다 웹 값 적용(비우면 실행할 때 준 값), �
     if (String(url).endsWith('/api/me/ai-run/catalog')) { puts.push(JSON.parse(opts.body)); return json({ ok: true }); }
     return json({}, 404);
   };
-  const ai = { runKind: 'codex', model: 'gpt-cli', effort: 'low', run: async () => ({}),
+  const ai = { runKind: 'codex', model: 'gpt-cli', effort: 'low', runMcp: async () => ({}),   // 2026-12-03: 실행기는 runMcp(CLI)·runV2(API) 가 있어야 만든다
     get runSettings() { return { model: this.model, effort: this.effort }; }, setRunSettings({ model, effort }) { this.model = model; this.effort = effort; },
     listModels: async () => [{ id: 'gpt-web' }, { id: 'gpt-cli' }] };
   const logs = [];
@@ -126,7 +126,7 @@ test('실행기: 요청마다 웹 값 적용(비우면 실행할 때 준 값), �
   assert.ok(logs.some((l) => l.includes('gpt-web') && l.includes('웹 설정')));
   await w.stop();
   // runKind 가 없는 AI(시험용 가짜)는 아무것도 하지 않는다
-  const plain = createApiWorker({ url: 'http://127.0.0.1:1/mcp', token: 't', ai: { run: async () => ({}) }, fetchImpl: async () => { throw new Error('부르면 안 됨'); } });
+  const plain = createApiWorker({ url: 'http://127.0.0.1:1/mcp', token: 't', ai: { runMcp: async () => ({}) }, fetchImpl: async () => { throw new Error('부르면 안 됨'); } });
   await plain.applyRunSettings(); assert.equal(await plain.reportModels(), null); await plain.stop();
 });
 
@@ -136,7 +136,7 @@ test('실행기: 모델 목록을 켤 때와 일정 간격마다 다시 알림, 
     if (String(url).endsWith('/api/me/ai-run/catalog')) { puts.push(JSON.parse(opts.body).models.map((m) => m.id)); return json({ ok: true }); }
     return json({}, 404);
   };
-  const ai = { runKind: 'codex', run: async () => ({}), setRunSettings() {}, listModels: async () => list };
+  const ai = { runKind: 'codex', runMcp: async () => ({}), setRunSettings() {}, listModels: async () => list };
   const logs = [];
   const w = createApiWorker({ url: 'http://127.0.0.1:1/mcp', token: 't', ai, fetchImpl, timing: { modelsMs: 40, pollMs: 60000 }, log: (l) => logs.push(l) });
   w.start();

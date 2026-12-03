@@ -1,5 +1,5 @@
 // node --test tests/figure.test.mjs — 그림 넣기: 엔진(insertPictureAfter·figures·removeUnusedBinary·imageInfo), 차트 그리기(server/chart.js),
-// 그림 제안(MCP propose_figure: 그림 파일·차트·첨부 → 적용 → 되돌리기). 한글 2022 확인은 tests/hangul_roundtrip.py 로 따로 한다.
+// 그림 제안(MCP v3 edit 의 figure op: 첨부 그림 파일·svg → 적용 → 되돌리기). 한글 2022 확인은 tests/hangul_roundtrip.py 로 따로 한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +11,7 @@ import { sectionTextWidth } from '../engine/table.js';
 import { normChart, renderChart } from '../server/chart.js';
 import { makePng, jpegHead, gifHead, bmpHead } from './helpers/image.mjs';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const SAMPLE = path.join(here, 'samples', '2025년_전체종합보고서.hwpx'); // 자동 번호 그림 캡션 45개
@@ -122,66 +123,73 @@ test('renderChart: 네 종류 모두 폭 2000px PNG', { skip: !hasMatplotlib && 
   }
 });
 
-async function mcp(srv, name, args) {
-  const r = await fetch(`${srv.base}/mcp?agent=FigureTest`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text();
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  const text = res.content[0].text;
-  return res.isError ? { error: text } : JSON.parse(text);
-}
+// MCP v3(2026-12-03 — MCP 는 v3 하나): 예전 propose_figure 의 image_base64·chart(서버 matplotlib)는 없다 — 그림 파일은 첨부로 올려 attachment_id, 시각화는 svg
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><rect width="800" height="400" fill="#fff"/><rect x="100" y="100" width="200" height="250" fill="#36c"/><text x="400" y="80" font-size="36">만족도</text></svg>';
+const putAttachment = async (srv, docId, name, bytes) => {
+  const r = await fetch(`${srv.base}/api/docs/${docId}/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) }, body: bytes });
+  assert.equal(r.status, 200, await r.clone().text());
+  return r.json();
+};
+const failedOf = (receipt) => { assert.deepEqual(receipt.saved, [], JSON.stringify(receipt)); return receipt.failed.map((f) => f.error).join(' | '); };
 
-test('그림 제안(MCP propose_figure): 그림 파일·차트·첨부 → 요청 묶음·적용·되돌리기(그림 파일까지 거둠)·잘못된 출처', { timeout: 60000 }, async () => {
+test('그림 제안(MCP v3 edit figure): 첨부 그림 파일·svg → 요청 묶음·적용·되돌리기(그림 파일까지 거둠)·잘못된 출처', { timeout: 60000 }, async () => {
   const srv = await startServer({ ai: 'off' });
+  const m = await connectV3(srv, 'a', { agent: 'FigureTest', session: 'figSession1' });
   try {
     const doc = await uploadDoc(srv.base, srv.tokens.a, fixture('tool_memo_tracked.hwpx'));
     const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
     const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '이 내용을 그림으로', route: 'queue', target: { ref: 's0/p1' } } })).request;
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid });
-    // 1) 그림 파일(base64) → 첨부로 올라가고 요청에 묶인 제안(제안 메모 없음)
-    const p1 = await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p1', caption: '그림 1. 응답률 추이', image_base64: makePng(1600, 800).toString('base64'), file_name: 'chart.jpg', request_id: req.rid });
+    await m.task(doc.id, req.rid);
+    const proposal = async (pid) => (await A(`${D}/proposals`)).find((p) => p.pid === pid);
+    // 1) 그림 파일 → 첨부 → 요청에 묶인 제안(제안 메모 없음)
+    const att = await putAttachment(srv, doc.id, 'chart.png', makePng(1600, 800));
+    const r1 = await m.edit(doc.id, [{ op: 'figure', after: 's0/p1', caption: '그림 1. 응답률 추이', attachment_id: att.aid }], { rid: req.rid, attempt: 1 });
+    assert.equal(r1.saved.length, 1, JSON.stringify(r1));
+    const p1 = await proposal(r1.saved[0].pid);
     assert.equal(p1.type, 'figure'); assert.equal(p1.rid, req.rid); assert.equal(p1.memo, false);
-    assert.deepEqual([p1.figure.caption, p1.figure.name, p1.figure.px], ['응답률 추이', 'chart.png', [1600, 800]]);
+    assert.deepEqual([p1.figure.caption, p1.figure.aid], ['응답률 추이', att.aid]);
     const atts = await A(`${D}/attachments`);
-    assert.deepEqual(atts.map((a) => [a.aid, a.name, a.kind]), [[p1.figure.aid, 'chart.png', 'image']]);
-    // 2) 잘못된 출처 — 첨부를 남기지 않는다
-    assert.match((await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p1', image_base64: Buffer.from('nope').toString('base64') })).error, /BAD_IMAGE/);
-    assert.match((await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p1', attachment_id: p1.figure.aid, image_base64: makePng(10, 10).toString('base64') })).error, /BAD_FIGURE/);
-    assert.match((await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p9', image_base64: makePng(10, 10).toString('base64') })).error, /오류/);
-    assert.equal((await A(`${D}/attachments`)).length, 1, '실패한 제안의 첨부는 거둔다');
-    // 3) 이미 있는 첨부로(폭 지정)
-    const p2 = await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p2', caption: '같은 그림 작게', attachment_id: p1.figure.aid, width_mm: 80 });
+    assert.deepEqual(atts.map((a) => [a.aid, a.name, a.kind]), [[att.aid, 'chart.png', 'image']]);
+    // 2) 잘못된 출처 — 아무것도 저장하지 않고 첨부를 남기지 않는다
+    const nope = await putAttachment(srv, doc.id, 'nope.png', Buffer.from('nope'));
+    assert.match(failedOf(await m.edit(doc.id, [{ op: 'figure', after: 's0/p1', attachment_id: nope.aid }], { rid: req.rid, attempt: 1 })), /BAD_IMAGE/);
+    await A(`${D}/attachments/${nope.aid}`, { method: 'DELETE' });
+    assert.match(failedOf(await m.edit(doc.id, [{ op: 'figure', after: 's0/p1', attachment_id: att.aid, svg: SVG }], { rid: req.rid, attempt: 1 })), /BAD_FIGURE/);
+    assert.match(failedOf(await m.edit(doc.id, [{ op: 'figure', after: 's0/p9', svg: SVG }], { rid: req.rid, attempt: 1 })), /s0\/p9/);
+    assert.equal((await A(`${D}/attachments`)).length, 1, '실패한 제안의 첨부는 거둔다(svg 를 그린 PNG·SVG 첨부도 남지 않는다)');
+    // 3) 이미 있는 첨부로(폭 지정) — 요청 없이
+    const r2 = await m.edit(doc.id, [{ op: 'figure', after: 's0/p2', caption: '같은 그림 작게', attachment_id: att.aid, width_mm: 80 }]);
+    const p2 = await proposal(r2.saved[0].pid);
     assert.equal(p2.figure.widthMm, 80);
-    // 4) 차트 명세 → 서버가 그린 PNG(첨부)
-    if (hasMatplotlib) {
-      const p3 = await mcp(srv, 'propose_figure', { doc_id: doc.id, after_ref: 's0/p0', caption: '만족도 추이', chart: { type: 'line', categories: ['2023년', '2024년', '2025년'], series: [{ name: '전체', values: [3.95, 3.93, 3.91] }], y_min: 3, y_max: 4.5 }, request_id: req.rid });
-      assert.equal(p3.figure.chart.type, 'line'); assert.equal(p3.figure.px[0], 2000); assert.equal(p3.figure.name, '만족도 추이.png');
-      await A(`${D}/proposals/${p3.pid}/reject`, { method: 'POST' });
-    }
+    // 4) svg → 서버가 그린 PNG(첨부) + SVG 원문 첨부
+    const r3 = await m.edit(doc.id, [{ op: 'figure', after: 's0/p0', caption: '만족도 추이', svg: SVG }], { rid: req.rid, attempt: 1 });
+    const p3 = await proposal(r3.saved[0].pid);
+    const atts3 = await A(`${D}/attachments`);
+    assert.ok(p3.figure.svgAid && atts3.some((a) => a.aid === p3.figure.svgAid && /\.svg$/.test(a.name)), JSON.stringify(atts3));
+    const png3 = atts3.find((a) => a.aid === p3.figure.aid);
+    assert.equal(png3.name, '만족도 추이.png');
+    await A(`${D}/proposals/${p3.pid}/reject`, { method: 'POST' });
     // 고치기: 캡션·폭
     const ed = await A(`${D}/proposals/${p1.pid}`, { method: 'PATCH', body: { figure: { caption: '[그림 2] 응답률 연도별 추이' } } });
-    assert.deepEqual([ed.figure.caption, ed.figure.aid], ['응답률 연도별 추이', p1.figure.aid]);
+    assert.deepEqual([ed.figure.caption, ed.figure.aid], ['응답률 연도별 추이', att.aid]);
     // 적용 → 문서에 그림·캡션(변경 추적), 뒤 문단의 대기 제안 자리 재매김
     const ap = await A(`${D}/proposals/${p1.pid}/apply`, { method: 'POST' });
     assert.deepEqual([ap.insertedRef, ap.captionRef, ap.binId], ['s0/p2', 's0/p2/n0', 'image1']);
-    assert.equal((await A(`${D}/proposals`)).find((p) => p.pid === p2.pid).afterRef, 's0/p3');
+    assert.equal((await proposal(p2.pid)).afterRef, 's0/p3');
     const saved = await HwpxDoc.load(await A(`${D}/file?kind=working`));
     assert.deepEqual(saved.figures().map((f) => [f.ref, f.binId, f.width, f.caption?.text]), [['s0/p2', 'image1', sectionTextWidth(saved.sections[0]), '[그림 ] 응답률 연도별 추이']]);
     assert.ok(saved.container.has('BinData/image1.png'));
-    // 작업 기록 메모·제안 목록에 그림 줄
-    const memo = (await A(`${D}/memos`)).find((m) => m.link?.type === 'request' && m.link.rid === req.rid);
+    // 작업 기록 메모
+    const memo = (await A(`${D}/memos`)).find((x) => x.link?.type === 'request' && x.link.rid === req.rid);
     assert.ok(memo, '작업 기록 메모');
     // 되돌리기 → 그림 문단·그림 파일·매니페스트 항목까지 거둔다
     const un = await A(`${D}/proposals/${p1.pid}/undo`, { method: 'POST' });
     assert.equal(un.status, 'undone');
     const back = await HwpxDoc.load(await A(`${D}/file?kind=working`));
     assert.deepEqual([back.figures().length, back.container.has('BinData/image1.png'), back.container.getText('Contents/content.hpf').includes('id="image1"')], [0, false, false]);
-    assert.equal((await A(`${D}/proposals`)).find((p) => p.pid === p2.pid).afterRef, 's0/p2');
+    assert.equal((await proposal(p2.pid)).afterRef, 's0/p2');
     // 수정본에 반영은 안 된다(기준에 바로 적용만)
     const adopt = await A.res(`${D}/proposals/${p2.pid}/adopt`, { method: 'POST', body: {} });
     assert.deepEqual([adopt.status, adopt.data.error], [400, 'BAD_TYPE']);
-  } finally { await srv.stop(); }
+  } finally { await m.close(); await srv.stop(); }
 });

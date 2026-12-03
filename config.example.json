@@ -16,8 +16,14 @@
     "allowLoopbackClients": false
   },
   "mcp": {
-    "defaultSurface": "v3",
-    "_comment": "defaultSurface: 주소·머리글로 밝히지 않은 /mcp 연결(ChatGPT 같은 웹 AI 커넥터 포함)을 여는 방식. v3(기본) = 표를 TSV로 읽는 연결, v2 = 문단 보기(task·read·edit·finish), v1 = 예전 연결로 되돌림. ?v=1·?v=2·?v=3 로 밝힌 연결은 그대로. 서버 AI 는 ai.mcp(v3 기본, v1 = 예전 연결)"
+    "_comment": "MCP 는 v3 하나다(2026-12-03 — 작업 도구 task·read·ask·edit·finish, 표는 TSV). 예전 설정 defaultSurface·ai.mcp 의 v1·v2 값과 주소 ?v=1·?v=2·?lean=1 은 받기만 하고 v3 로 연다"
+  },
+  "telemetry": {
+    "enabled": false,
+    "endpoint": "",
+    "headers": {},
+    "content": false,
+    "_comment": "AI 작업 텔레메트리(기본 끔): 켜면 HWPX·DOCX·PPTX·XLSX AI 요청 시도(ai.request)·MCP 도구 호출(tool <이름>)·토큰 사용량(ai.usage)을 OpenTelemetry OTLP/HTTP(JSON)로 <endpoint>/v1/traces 에 보낸다. 예: \"enabled\": true, \"endpoint\": \"http://127.0.0.1:4318\", \"headers\": { \"Authorization\": \"Bearer <수집기 토큰>\" }. serviceName(기본 hwpx-cowork)·maxAttrChars(기본 4000)·flushMs(기본 5000). content: true 일 때만 지시·도구 인자·결과·요약 글을 싣는다. 환경 변수 HWPX_COWORK_OTEL_ENDPOINT(주소 + 켬)·OTEL_EXPORTER_OTLP_ENDPOINT·OTEL_EXPORTER_OTLP_HEADERS·OTEL_SERVICE_NAME 가 이 설정을 이기고, OTEL_SDK_DISABLED=true 면 끈다"
   },
   "users": [
     {
@@ -43,7 +49,6 @@
     "keyFile": "~/.needs/anthropic_api_key.txt",
     "model": "claude-opus-5-5",
     "effort": "medium",
-    "mcp": "v3",
     "maxProposals": 10
   },
   "attachments": {

@@ -162,9 +162,6 @@ https://github.com/nagmint12/hwpxcowork
         <div id="mcp" class="mcp-box">
           <p><strong>MCP 서버</strong>는 AI가 이 문서 서버에 들어와 문서를 읽고 제안·메모를 남기는 연결 창구입니다. 따로 설치하지 않습니다. AI는 내 토큰의 권한으로만 들어와 내 요청만 맡습니다.</p>
           <div class="address-card"><div><span>AI에 등록할 MCP 주소</span><code id="shared-mcp">확인 중…</code><button class="button" type="button" data-copy="shared-mcp">MCP 주소 복사</button></div><div><span>지금 브라우저로 접속한 주소</span><code id="current-web">확인 중…</code></div><p id="address-note" class="muted"></p></div>
-          <details class="more" id="mcp-other"><summary id="mcp-other-title">예전 연결 주소 · 고급</summary>
-            <p class="muted" id="mcp-other-note">위 주소는 작업 도구 넷(task·read·edit·finish)으로 연결됩니다. 예전 도구 이름(claim_next_request·propose_changes·complete_request 등)을 쓰는 스크립트·프롬프트만 이 주소를 씁니다.</p>
-            <div class="address-card"><div><span>예전 연결 MCP 주소</span><code id="other-mcp">확인 중…</code><button class="button" type="button" data-copy="other-mcp">주소 복사</button></div></div></details>
         </div>
       </section>
 
@@ -234,7 +231,7 @@ codex login</code></pre>
             <div class="paste-item"><div class="paste-head"><i>✦</i><b>대기열 처리 프롬프트</b><span class="where">HWPX를 연결한 채팅</span><button class="button" type="button" data-copy="queue-prompt">프롬프트 복사</button></div>
               <pre><code id="queue-prompt">HWPX 공동 검토에서 내 대기 요청을 처리해 줘. task를 인자 없이 불러 가장 오래된 요청부터 하나씩 맡고, 함께 온 지시·대상·주변 글을 보고 필요한 범위만 read로 읽어 줘. 수정 제안과 의견은 edit 한 번에 모아 남기고 done에 짧은 공유 요약을 적어 완료해 줘. 고칠 것이 없으면 finish에 확인한 범위와 사유를 적어 끝내 줘. 수정안은 기본 1개, 비교를 요청한 경우에만 여러 안을 만들어 줘. 본문에 직접 반영하지 마. CLAIMED·NOT_OWNER·REQUEST_CLOSED·ATTEMPT_CHANGED 오류가 나면 그 요청은 건너뛰어 줘. task가 none을 돌려주면 몇 건을 처리했는지 알려 주고 끝내 줘.</code></pre></div></div>
           <p class="muted">claude.ai 같은 다른 웹 AI도 사용자 지정 커넥터에 같은 주소를 넣고 내 토큰으로 허용하면 같습니다.</p>
-          <p class="muted" id="queue-prompt-note">이 주소는 작업 도구 넷(task·read·edit·finish)으로 연결됩니다. 예전 도구(claim_next_request·complete_request)를 쓰던 프롬프트는 위 MCP 서버의 예전 연결 주소로 연결합니다.</p>
+          <p class="muted" id="queue-prompt-note">이 주소는 MCP v3(작업 도구 task·read·edit·finish)로 연결됩니다. 예전 도구 이름(claim_next_request·complete_request 등)을 쓰는 프롬프트·스크립트는 더 동작하지 않습니다(2026-12-03).</p>
           <details class="more"><summary>내 ChatGPT 연결 보기·끊기</summary><p>같은 서버에 내 토큰으로 로그인한 뒤 연결 목록을 보거나 끊습니다. 끊으면 그 연결은 바로 쓸 수 없습니다.</p><button class="button" type="button" id="oauth-list">내 연결 보기</button><div id="oauth-connections" role="status"></div></details>
         </details>
       </section>

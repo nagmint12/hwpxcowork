@@ -1,14 +1,16 @@
-// node --test tests/table_edit.test.mjs — 표 고치기(engine/table-edit.js · propose_table_edit · 서버 AI tableEdits)와
+// node --test tests/table_edit.test.mjs — 표 고치기(engine/table-edit.js · MCP v3 edit 의 table_edit op · 서버 AI tableEdits)와
 // 메모 답장 'AI에게 요청하기'(POST /memos/:id/ask-ai), 글자 모양 더(취소선·첨자·장평·자간·음영). 한/글 2022 확인은 tests/hangul_roundtrip.py 로 따로 한다.
+// 2026-12-03: MCP 는 v3 하나 — 예전 propose_table_edit·get_request·start_request·add_memo·complete_request 는 task·edit·finish 로 옮겼다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { HwpxDoc } from '../engine/doc.js';
 import { parseTable, editTableXml } from '../engine/table-edit.js';
 import { normalizeTableOps } from '../server/table-schema.js';
-import { parseResult } from '../server/ai.js';
 import * as MT from '../server/memotext.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved, proposalsOf, briefRest } from './helpers/feat3-tbl-util.mjs';
 
 const author = '홍길동(Claude)';
 const reload = async (d) => HwpxDoc.load(await d.save());
@@ -119,48 +121,35 @@ test('editTable: 테두리(위·아래 바깥선만 굵게)·배경·세로 정�
   assert.throws(() => editTableXml(x2, [{ op: 'merge', range: { row_from: 0, row_to: 0, col_from: 0, col_to: 0 } }], { header: d.header }), (e) => e.code === 'TABLE_RANGE');
 });
 
-test('표 고치기 입력: null 은 빼고, Claude·OpenAI JSON 결과의 ops 문자열을 펼치며 틀린 항목만 뺀다', () => {
+test('표 고치기 입력: null 은 빼고 틀린 항목은 거절한다', () => {
   assert.deepEqual(normalizeTableOps([{ op: 'border', sides: ['top'], line: { width_mm: 0.4, type: null }, range: null }]), [{ op: 'border', sides: ['top'], line: { width_mm: 0.4 } }]);
   assert.throws(() => normalizeTableOps([{ op: 'paint' }]));
-  const empty = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: 's', instructionSummary: 'i' };
-  const r = parseResult(JSON.stringify({ ...empty, tableEdits: [
-    { table: 's0/p1#t0', ops: '[{"op":"delete_cols","cols":[1]}]', reason: '열 삭제' },
-    { table: 's0/p1#t0', ops: '[{"op":"nope"}]', reason: '틀림' },
-  ] }));
-  assert.deepEqual(r.tableEdits.map((x) => x.ops), [[{ op: 'delete_cols', cols: [1] }]]);
-  assert.equal(r.badTableEdits, 1);
 });
 
-/** MCP 도구 한 번 → 결과 JSON | { error } */
-async function mcp(srv, name, args, session = 'sessT') {
-  const r = await fetch(`${srv.base}/mcp?agent=TableTest`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': session, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text();
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  return res.isError ? { error: res.content[0].text } : JSON.parse(res.content[0].text);
-}
-
-test('서버: propose_table_edit → 적용(변경 추적 없이 바로)·되돌리기, 작업 기록 메모, 메모 답장 AI에게 요청하기 → 서버 AI 표 고치기', { timeout: 90000 }, async () => {
+test('서버: MCP v3 edit table_edit → 적용(변경 추적 없이 바로)·되돌리기, 작업 기록 메모, 메모 답장 AI에게 요청하기 → 서버 AI 표 고치기', { timeout: 90000 }, async () => {
   const srv = await startServer({ ai: 'mock' });
+  let m = null;
   try {
     const d0 = await docWithTable();
     const doc = await uploadDoc(srv.base, srv.tokens.a, Buffer.from(await d0.save()), 'table.hwpx');
     const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
+    m = await connectV3(srv, 'a', { agent: 'TableTest', session: 'sessT' });
     const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '첫 열을 지워 줘', route: 'queue', target: { ref: 's0/p1/n2' } } })).request;
-    const got = await mcp(srv, 'get_request', { doc_id: doc.id, request_id: req.rid });
-    assert.equal(got.tables[0].key, 's0/p1#t0');
-    assert.match(got.howTo, /propose_table_edit/);
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid });
-    const bad = await mcp(srv, 'propose_table_edit', { doc_id: doc.id, table: 's0/p1#t0', ops: [{ op: 'delete_cols', cols: [7] }], request_id: req.rid });
-    assert.match(bad.error, /TABLE_RANGE|표 밖|칸이 3개/);
-    const p = await mcp(srv, 'propose_table_edit', { doc_id: doc.id, table: 's0/p1#t0', ops: [{ op: 'delete_cols', cols: [0] }, { op: 'border', sides: ['top', 'bottom'], line: { width_mm: 0.4 } }], reason: '구분 열 삭제', request_id: req.rid, expected_attempt: 1 });
+    const got = await m.task(doc.id, req.rid);
+    assert.equal(got.attempt, 1);
+    assert.equal(got.target?.cell?.table, 's0/p1#t0', JSON.stringify(got.target));
+    assert.match(got.$context, /s0\/p1#t0/, '요청 내용의 문맥에 그 표(TSV)가 열쇠와 함께 온다');
+    const bad = await m.edit(doc.id, [{ op: 'table_edit', table: 's0/p1#t0', ops: [{ op: 'delete_cols', cols: [7] }] }], { rid: req.rid, attempt: 1 });
+    assert.deepEqual(bad.saved, []);
+    assert.match(JSON.stringify(bad.failed), /TABLE_RANGE|표 밖|칸이 3개/);
+    const rc = assertSaved(await m.edit(doc.id, [{ op: 'table_edit', table: 's0/p1#t0', ops: [{ op: 'delete_cols', cols: [0] }, { op: 'border', sides: ['top', 'bottom'], line: { width_mm: 0.4 } }], reason: '구분 열 삭제' }], { rid: req.rid, attempt: 1 }));
+    assert.equal(rc.saved[0].table, 's0/p1#t0');
+    const [p] = await proposalsOf(A, doc.id, receiptPids(rc));
     assert.deepEqual([p.type, p.ref, p.tableKey, p.tableEdit.labels, p.tableEdit.caption, p.tableEdit.result], ['table_edit', 's0/p1', 's0/p1#t0', ['칸 1개 지우기', '테두리(top·bottom 0.4mm)'], '시험 표', [5, 2]]);
     let file = await HwpxDoc.load(await A(`${D}/file?kind=working`));
     assert.equal(file.tables()[0].cols, 3, '적용 전에는 그대로');
-    await mcp(srv, 'complete_request', { doc_id: doc.id, request_id: req.rid, summary: '표 첫 열 삭제를 제안함.', expected_attempt: 1 });
+    const fin = await m.finish(doc.id, req.rid, { summary: '표 첫 열 삭제를 제안함.', expected_attempt: 1 });
+    assert.equal((await A(`${D}/requests/${req.rid}`)).status, 'done', JSON.stringify(fin));
     const ap = await A(`${D}/proposals/${p.pid}/apply`, { method: 'POST' });
     assert.equal(ap.status, 'applied');
     file = await HwpxDoc.load(await A(`${D}/file?kind=working`));
@@ -179,23 +168,25 @@ test('서버: propose_table_edit → 적용(변경 추적 없이 바로)·되돌
 
     // AI 의견 메모(앞 작업이 '못 한다'고 남긴 것)에 답장 → AI에게 요청하기(서버 모의 AI) → 표 고치기 제안
     const req2 = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '표 테두리를 굵게', route: 'queue', target: { ref: 's0/p1/n0' } } })).request;
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req2.rid });
-    const c = await mcp(srv, 'add_memo', { doc_id: doc.id, ref: 's0/p1/n0', text: '표 테두리는 편집기에서 직접 바꾸어야 함.', request_id: req2.rid });
-    await mcp(srv, 'complete_request', { doc_id: doc.id, request_id: req2.rid, summary: '테두리 안내 메모를 남김.' });
-    const memoId = c.id || c.memoId || (await A(`${D}/memos`)).find((m) => m.link?.type === 'comment' && m.link.rid === req2.rid).id;
+    await m.task(doc.id, req2.rid);
+    const c = assertSaved(await m.edit(doc.id, [{ op: 'memo', at: 's0/p1/n0', text: '표 테두리는 편집기에서 직접 바꾸어야 함.' }], { rid: req2.rid }));
+    await m.finish(doc.id, req2.rid, { summary: '테두리 안내 메모를 남김.' });
+    const memoId = c.saved[0].memo || (await A(`${D}/memos`)).find((x) => x.link?.type === 'comment' && x.link.rid === req2.rid).id;
+    assert.ok(memoId, JSON.stringify(c));
     const empty = await A.res(`${D}/memos/${memoId}/ask-ai`, { method: 'POST', body: { text: '  ' } });
     assert.equal(empty.status, 400);
     const ask = await A(`${D}/memos/${memoId}/ask-ai`, { method: 'POST', body: { text: '위아래 바깥쪽만 굵게해줘', route: 'server' } });
     const r3 = (await A(`${D}/requests`)).find((x) => x.rid === ask.request.rid) || ask.request;
     assert.equal(r3.instruction, '위아래 바깥쪽만 굵게해줘');
-    const view = await mcp(srv, 'get_request', { doc_id: doc.id, request_id: r3.rid });
-    assert.deepEqual([view.followUp.memoId, view.followUp.rid, view.followUp.memoText], [memoId, req2.rid, '표 테두리는 편집기에서 직접 바꾸어야 함.']);
-    assert.equal(view.target.tableKey, 's0/p1#t0');
+    // 요청 내용(task 와 같은 JSON — 맡지 않는 REST)의 follow_up·target
+    const view = await briefRest(srv, 'a', doc.id, r3.rid);
+    assert.deepEqual([view.follow_up?.memo_id, view.follow_up?.request, view.follow_up?.memo_text], [memoId, req2.rid, '표 테두리는 편집기에서 직접 바꾸어야 함.'], JSON.stringify(view.follow_up));
+    assert.equal(view.target?.cell?.table ?? view.target?.table, 's0/p1#t0', JSON.stringify(view.target));
     const props = (await A(`${D}/proposals`)).filter((x) => x.rid === r3.rid);
     assert.deepEqual(props.map((x) => [x.type, x.tableEdit?.ops?.[0]?.op]), [['table_edit', 'border']]);
-    const th = (await A(`${D}/memos`)).find((m) => m.id === memoId).thread;
+    const th = (await A(`${D}/memos`)).find((x) => x.id === memoId).thread;
     assert.equal(th.replies.at(-1).text, `AI 작업 #${r3.rid} 요청: 위아래 바깥쪽만 굵게해줘`);
-  } finally { await srv.stop(); }
+  } finally { await m?.close(); await srv.stop(); }
 });
 
 test('글자 모양 더: 취소선·위/아래첨자(하나만)·장평·자간·음영 — 서식 제안 입력·엔진·카탈로그', async () => {

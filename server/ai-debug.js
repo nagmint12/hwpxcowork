@@ -8,7 +8,7 @@ import { Transform } from 'node:stream';
 const scope = new AsyncLocalStorage();
 const part = value => { const v = String(value ?? 'unassigned').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 100); return !v || /^\.+$/.test(v) ? 'unassigned' : v; };
 const implementation = Object.fromEntries(['ai.js', 'format-schema.js', 'api-tool-loop.js', 'mcp.js', 'service.js', 'crs.js',
-  'document-edit.js', 'edit-workspace-service.js', 'edit-workflow-runner.js', 'tool-profiles.js', '../engine/doc.js'].map(file => {
+  'document-edit.js', 'edit-workspace-service.js', 'tool-profiles.js', '../engine/doc.js'].map(file => {
   try { return [file, crypto.createHash('sha256').update(fs.readFileSync(new URL(file, import.meta.url))).digest('hex')]; } catch { return [file, 'unavailable']; }
 }));
 export const aiDebugDirectory = () => path.resolve(process.env.HWPX_COWORK_DEBUG_DIR || 'logs/ai-debug');

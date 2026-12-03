@@ -82,7 +82,7 @@ async function setup() {
   };
 }
 
-test('MCP 원본 CSV → Work 파일 참조 결과 저장 → 중복 방지 → 그림 제안 → 완료·결과 복구', async () => {
+test('MCP v3: 원본 CSV → Work 파일 참조 결과 저장 → 중복 방지 → 그림 제안(edit figure) → 완료·결과 복구', async () => {
   const s = await setup(); const client = new Client({ name: 'chatgpt', version: 'test' });
   const server = createMcpServer({ service: s.service, user: s.users[0], agentName: 'ChatGPT', agentSession: 'work-session' });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -96,7 +96,8 @@ test('MCP 원본 CSV → Work 파일 참조 결과 저장 → 중복 방지 → 
     assert.deepEqual(Object.keys(schema.properties).sort(), ['download_url', 'file_id', 'file_name', 'mime_type']);
     assert.equal(save.annotations.openWorldHint, true);
     const call = (name, args) => client.callTool({ name, arguments: args });
-    resultJson(await call('start_request', s.args));
+    const { expected_attempt, ...taskArgs } = s.args;
+    assert.equal(resultJson(await call('task', { ...taskArgs, expected_attempt })).request_id, s.rid);
     const source = await call('get_attachment_file', { ...s.args, attachment_id: s.attachment.aid });
     assert.equal(source.content.find(c => c.type === 'resource_link').mimeType, 'text/csv');
     const url = source.structuredContent.file.download_url;
@@ -108,12 +109,17 @@ test('MCP 원본 CSV → Work 파일 참조 결과 저장 → 중복 방지 → 
     assert.deepEqual((await s.service.getAttachment(s.doc.id, saved.aid)).bytes, png);
     const repeated = resultJson(await call('save_result_file', { ...s.args, file }));
     assert.equal(repeated.aid, saved.aid); assert.equal(repeated.duplicate, true); assert.equal(s.downloads(), 1);
-    const resumed = resultJson(await call('get_request', s.args));
-    assert.equal(resumed.existingResults.files[0].aid, saved.aid);
-    assert.match(resumed.howTo, /get_attachment_file/);
-    const proposal = resultJson(await call('propose_figure', { ...s.args, after_ref: 's0/p1', caption: '분석 결과', attachment_id: saved.aid }));
+    // 이어받기: 요청 내용(task)에 이미 낸 결과 파일 수, 첨부 목록에 그 파일(이 요청이 씀)
+    const resumed = resultJson(await call('task', { ...taskArgs, expected_attempt }));
+    assert.equal(resumed.existing.files, 1);
+    const listed = resultJson(await call('read', { doc_id: s.doc.id, view: 'attachments' })).find(x => x.aid === saved.aid);
+    assert.deepEqual(listed.usedBy, [s.rid]);
+    const receipt = resultJson(await call('edit', { ...s.args, ops: [{ op: 'figure', after: 's0/p1', caption: '분석 결과', attachment_id: saved.aid }], done: '분석 그림과 결과 파일을 만들었습니다.' }));
+    assert.equal(receipt.completed, true, JSON.stringify(receipt));
+    const proposal = (await s.service.listProposals(s.doc.id)).find(p => p.pid === receipt.saved[0].pid);
     assert.equal(proposal.figure.aid, saved.aid);
-    const done = resultJson(await call('complete_request', { ...s.args, summary: '분석 그림과 결과 파일을 만들었습니다.' }));
+    const done = await s.service.getRequestView(s.doc.id, s.rid, s.user);
+    assert.equal(done.status, 'done');
     assert.deepEqual(done.resultAttachments, [saved.aid]);
     await assert.rejects(s.work.resolve(new URL(url).pathname.split('/').pop()), e => e.code === 'REQUEST_CLOSED');
     const metaText = fs.readFileSync(path.join(s.store.dir, s.doc.id, 'meta.json'), 'utf8');

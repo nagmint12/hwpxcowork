@@ -102,6 +102,8 @@ const outputs = [
   sidecar,
   ...['slides', 'pdf', 'sheets', 'markdown', 'html'].map((app) => path.join(ROOT, 'integrations/genoffice/electron-host/dist', `${app}-main.cjs`)),
   path.join(ROOT, 'integrations/genoffice/electron-host/dist/blank.cjs'),
+  path.join(ROOT, 'integrations/genoffice/electron-host/dist/font-metrics.cjs'),   // 2026-12-02 Docs 화면의 PC 글꼴 판단(서버 PC 글꼴 이름표)
+  path.join(ROOT, 'integrations/genoffice/electron-host/dist/pivot-tools.cjs'),   // 2026-12-03 XLSX 피벗 정의 읽기(xlsx-pivot.mjs — build.mjs pivot)
   ...['slides', 'pdf', 'sheets', 'markdown', 'html'].map((app) => path.join(ROOT, 'integrations/genoffice/web-apps', app, 'dist/index.html')),
   path.join(ROOT, 'integrations/genoffice/web-docs/dist/index.html'),
 ]);

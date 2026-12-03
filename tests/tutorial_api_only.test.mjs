@@ -20,14 +20,14 @@ const payload = { kind: 'instruct', instruction: '검토해 주세요', target: 
 function setup(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-tutorial-api-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  // 예전 연결(v1) 시험 — 서버 AI 기본이 새 연결(v2)이 된 뒤(2026-11-17) config.ai.mcp 로 예전 연결을 고른다(가짜 모델이 최종 JSON 으로 답한다)
-  const config = { root: tmp, configFile: path.join(tmp, 'config.json'), dataDir: path.join(tmp, 'data'), ai: { maxProposals: 10, mcp: 'v1' }, agents: { othersCanTake: true }, tutorial: { users: demoNames, shareFrom: [admin.name], restrictUsers: false, examples: false } };
+  // 2026-12-03: MCP 는 v3 하나 — 가짜 모델은 finish(변경 불필요 사유)·edit(done) 로 끝낸다(예전 최종 JSON 답·config.ai.mcp v1 은 지웠다)
+  const config = { root: tmp, configFile: path.join(tmp, 'config.json'), dataDir: path.join(tmp, 'data'), ai: { maxProposals: 10 }, agents: { othersCanTake: true }, tutorial: { users: demoNames, shareFrom: [admin.name], restrictUsers: false, examples: false } };
   const seen = []; const deliveries = []; const events = []; let rejectApi = false;
   const personal = createPersonalAi({ config, fetchImpl: async (url, init) => {
     seen.push({ url: String(url), auth: new Headers(init.headers).get('authorization') });
     if (rejectApi) return new Response('{}', { status: 401, headers: { 'Content-Type': 'application/json' } });
-    const output = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: 'API로 검토했습니다.', instructionSummary: '검토', noChangesReason: '시험 — 고칠 곳 없음' };
-    return new Response(JSON.stringify({ status: 'completed', model: 'test-api', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(output) }] }] }), { headers: { 'Content-Type': 'application/json' } });
+    const output = [{ type: 'function_call', call_id: 'fin', name: 'finish', arguments: JSON.stringify({ summary: 'API로 검토했습니다.', no_changes_reason: '시험 — 고칠 곳 없음' }) }];
+    return new Response(JSON.stringify({ status: 'completed', model: 'test-api', output }), { headers: { 'Content-Type': 'application/json' } });
   } });
   const store = new Store(path.join(tmp, 'store'));
   const service = new Service({ store, config, hub: { broadcast(id, event) { events.push(event); }, broadcastAll(event) { events.push(event); } }, ai: { enabled: false } });

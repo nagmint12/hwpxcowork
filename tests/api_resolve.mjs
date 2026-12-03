@@ -3,8 +3,12 @@
 // 서버는 시험 받침(tests/helpers/server.mjs)으로 빈 포트·임시 data·임시 config·모의 AI 로 띄운다(실제 API 를 부르지 않는다 —
 // 요청은 route 'queue' 로 만들고 에이전트 몫은 MCP 도구로 한다). 임시 config 는 changeRequests.allowDirectApply 를 두지 않는다(= false):
 // 편집자는 '기준에 바로 적용'을 못 하고 관리자는 한다.
+// 2026-12-03: MCP 는 v3 하나 — 에이전트 몫(예전 start_request·propose_change(s)·propose_insert·propose_table·propose_alternatives·
+//   complete_request·get_request·list_requests·get_history)을 v3 task·edit(replace·insert·table·alternatives op)·finish·read(view='requests'|'history')로
+//   옮겼다(원본 backups/mcp-v3-only_2026-12-03/tests/api_resolve.mjs). 제안 번호는 edit 영수증, 제안 내용은 웹 REST 보기로 본다.
+//   v3 MCP 의 요청 보기에는 outcome 칸이 없다 — outcome 은 웹 REST(하나·목록)로만 본다.
 //  1) 요청 제안에 메모 없음(대상 문단·다른 문단·문단 추가·표·여러 안·REST memo: true) · 요청 없는 제안은 제안 메모 · 작업 기록 메모 하나
-//  2) 요청 보기 outcome(REST 하나·목록·MCP get_request·list_requests)
+//  2) 요청 보기 outcome(REST 하나·목록) · MCP read(view='requests') 에 그 요청
 //  3) resolve 검사: NOTHING·BAD_ARGS·DIRECT_APPLY_FORBIDDEN(편집자 — 먼저 보고 아무것도 안 바꿈)·없는 요청 404
 //  4) 섞음(거절 + 반영 기록) → 메모에는 반영만(꼬리 — 수정본), 거절 안 씀 · WS proposal adopted(pids)·batch·request update
 //  5) 기준에 바로 적용: STALE 항목만 실패(그 항목의 문서 변경 없음)·NOT_IN_REQUEST
@@ -26,6 +30,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { startServer, uploadDoc, watchWs, fixture, root } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved, proposalsOf } from './helpers/feat3-tbl-util.mjs';
 import { HwpxDoc } from '../engine/doc.js';
 import { fmtTime } from '../server/memotext.js';
 
@@ -70,31 +76,24 @@ async function buildTextTableDoc(rows = [['구분', '값'], ['가', '1'], ['나'
   return Buffer.from(await d.save());
 }
 
-/** MCP JSON-RPC 한 번(무상태) → { status, msg, raw }. agent = ?agent= 이름, session = X-Hwpx-Agent-Session */
-async function rpc(base, token, body, { agent = 'Claude', session } = {}) {
-  const h = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` };
-  if (session) h['X-Hwpx-Agent-Session'] = session;
-  const r = await fetch(`${base}/mcp?agent=${encodeURIComponent(agent)}`, { method: 'POST', headers: h, body: JSON.stringify(body) });
-  const raw = await r.text();
-  let msg = null;
-  try { const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:')); msg = JSON.parse(line ? line.slice(5) : raw); } catch { /* JSON 아님 */ }
-  return { status: r.status, msg, raw };
+/**
+ * 에이전트(MCP v3 — 홍길동의 Claude Code 세션 하나) 몫: 맡기·제안 내기·끝내기 → 제안은 저장된 제안(웹 REST 보기 — rid·memo·memoId·ref·insertedRef 등, 영수증 차례).
+ * propose: op 마다 edit 한 번. 예전 propose_change(s) 는 제안마다 항목 하나였는데 v3 edit 한 호출의 같은 종류 바꿈은 묶음(p.bundle — 셈에서 항목 하나,
+ *   server/mcp2/ops.js markBundles)이 된다 — 이 시험의 항목 셈·작업 기록 메모 목록(예전 기대값 그대로)을 지키려고 따로 낸다.
+ *   op 자리에 함수(async () => op)를 주면 그 차례에 만든다 — 앞 호출로 작업 기록 메모가 늘어 칸 문단 번호가 밀렸을 때 지금 칸 주소로(에이전트가 다시 읽은 주소)
+ * proposeTogether: ops 를 edit 한 번에(같은 호출 안의 op 차례 = 제안 번호 차례)
+ */
+function agentOf(M, api) {
+  const once = async (docId, rid, ops) => proposalsOf(api, docId, receiptPids(assertSaved(await M.edit(docId, ops, { rid }), `edit(#${rid})`)));
+  return {
+    take: (docId, rid) => M.task(docId, rid),
+    propose: async (docId, rid, ops) => { const out = []; for (const op of ops) out.push(...await once(docId, rid, [typeof op === 'function' ? await op() : op])); return out; },
+    proposeTogether: once,
+    finish: (docId, rid, summary) => M.finish(docId, rid, { summary }),
+  };
 }
-/** MCP 도구 호출 → { isError, text, json }(오류도 던지지 않는다) */
-async function mcp(base, token, name, args = {}, opts = {}) {
-  const r = await rpc(base, token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, opts);
-  if (r.status !== 200 || !r.msg) return { status: r.status, isError: true, text: r.raw, json: null };
-  if (r.msg.error) return { status: r.status, isError: true, text: r.msg.error.message, json: null };
-  const text = r.msg.result?.content?.[0]?.text ?? '';
-  let json = null; try { json = JSON.parse(text); } catch { /* 글 */ }
-  return { status: r.status, isError: !!r.msg.result?.isError, text, json };
-}
-/** 도구가 성공해야 하는 호출 */
-async function mcpOk(base, token, name, args, opts) {
-  const r = await mcp(base, token, name, args, opts);
-  if (r.isError) throw new Error(`MCP ${name}: ${r.text}`);
-  return r.json;
-}
+/** v3 replace op(예전 propose_change(s) 의 한 항목 { ref, find, replace, … }) */
+const rep = (at, find, w, extra = {}) => ({ op: 'replace', at, find, with: w, ...extra });
 
 async function working(C, id) {
   const r = await C.res(`/api/docs/${id}/file?kind=working`);
@@ -128,12 +127,13 @@ function ageLastMilestone(dataDir, id, min = 31) {
 const V3_DOCS = { documents: { defaultEditMode: 'review', defaultAiMemo: 'detail' } };
 const servers = [];
 const sockets = [];
+const mcps = [];
 try {
   const srv = await startServer({ ai: 'mock', config: V3_DOCS }); servers.push(srv);
   const A = srv.api('a'); const B = srv.api('b'); const ADM = srv.api('admin');
   const nameA = srv.users.a.name; const nameB = srv.users.b.name; const nameAdm = srv.users.admin.name;
-  const TA = srv.tokens.a;
-  const AG = { agent: 'Claude Code', session: 'resolveA' };
+  const M = await connectV3(srv, 'a', { agent: 'Claude Code', session: 'resolveA' }); mcps.push(M);
+  const AG = agentOf(M, A);
 
   // ───────── 1. 요청 제안에 메모 없음 ─────────
   section('요청에 딸린 제안은 제안 메모를 만들지 않는다(대상 문단·다른 문단·문단 추가·표·여러 안·REST memo: true) · 요청 없는 제안은 제안 메모');
@@ -145,18 +145,18 @@ try {
   const rid = q.request.rid;
   ok(q.route === 'queue' && q.request.status === 'pending' && q.request.memoId && eq(q.request.outcome, { items: 0, accepted: 0, applied: 0, adopted: 0, declined: 0, open: 0, comments: 0, resolved: false, openPids: [] })
     && q.request.resolvedAt === null && q.request.resolvedBy === null, `요청 #${rid}(대기열) — 응답 보기에 outcome·resolvedAt·resolvedBy`);
-  ok(!(await mcp(srv.base, TA, 'start_request', { doc_id: dA.id, request_id: rid }, AG)).isError, '에이전트 start_request');
-  const pc = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dA.id, request_id: rid, proposals: [
-    { ref: 's0/p3', find: '사업 개요를', replace: '사업 개요와 배경을', reason: '대상 문단' },
-    { ref: 's0/p4', find: '3월부터', replace: '4월부터', reason: '다른 문단' },
-    { ref: 's0/p5', find: '1억 원', replace: '1억 2천만 원' },
-    { ref: 's0/p6', find: '기대 효과를', replace: '기대 효과를 구체적으로' },
-  ] }, AG);
-  const [pP3, pP4, pP5, pP6] = pc.map((x) => x.proposal);
-  const ins = await mcpOk(srv.base, TA, 'propose_insert', { doc_id: dA.id, request_id: rid, after_ref: 's0/p7', text: '덧붙인 문단입니다.' }, AG);
-  const tbl = await mcpOk(srv.base, TA, 'propose_table', { doc_id: dA.id, request_id: rid, after_ref: 's0/p2', rows: [['구분', '값'], ['가', '1']], caption: '표. 시험' }, AG);
-  const alt = await mcpOk(srv.base, TA, 'propose_alternatives', { doc_id: dA.id, request_id: rid, ref: 's0/p1', find: '있던 낱말을', options: [{ text: '기존 낱말을' }, { text: '예전 낱말을' }] }, AG);
-  const [o1, o2] = alt.results.map((x) => x.proposal);
+  ok(!(await M.raw('task', { doc_id: dA.id, request_id: rid })).isError, '에이전트 task(맡기 — 예전 start_request)');
+  const [pP3, pP4, pP5, pP6] = await AG.propose(dA.id, rid, [
+    rep('s0/p3', '사업 개요를', '사업 개요와 배경을', { reason: '대상 문단' }),
+    rep('s0/p4', '3월부터', '4월부터', { reason: '다른 문단' }),
+    rep('s0/p5', '1억 원', '1억 2천만 원'),
+    rep('s0/p6', '기대 효과를', '기대 효과를 구체적으로'),
+  ]);
+  const [ins] = await AG.propose(dA.id, rid, [{ op: 'insert', after: 's0/p7', text: '덧붙인 문단입니다.' }]);
+  const [tbl] = await AG.propose(dA.id, rid, [{ op: 'table', after: 's0/p2', rows: [['구분', '값'], ['가', '1']], caption: '표. 시험' }]);
+  const [o1, o2] = await AG.propose(dA.id, rid, [{ op: 'alternatives', at: 's0/p1', find: '있던 낱말을', options: [{ text: '기존 낱말을' }, { text: '예전 낱말을' }] }]);
+  ok([pP3, pP4, pP5, pP6, ins, tbl, o1, o2].every(Boolean) && ins.type === 'insert' && tbl.type === 'table' && o1.gid != null && o1.gid === o2.gid && o2.option === 2,
+    'v3 edit 로 낸 제안 8건(바꿈 4·문단 추가·표·여러 안 2 — 같은 묶음)');
   const pP0 = await A(`${DA}/proposals`, { method: 'POST', body: { ref: 's0/p0', find: '여기 있습니다', replace: '이곳에 있습니다', rid, memo: true } });
   const all = [pP3, pP4, pP5, pP6, ins, tbl, o1, o2, pP0];
   ok(all.every((p) => p && p.rid === rid && p.memo === false && !p.memoId), `요청 제안 ${all.length}건(대상 문단·다른 문단·문단 추가·표·여러 안·REST memo: true) — 모두 제안 메모 없음`);
@@ -166,19 +166,19 @@ try {
   const pB = await B(`${DA}/proposals`, { method: 'POST', body: { ref: 's0/p7', find: '맺음말', replace: '맺는말' } });
   const pBm = (await A(`${DA}/memos`)).find((m) => m.id === pB.memoId);
   ok(pB.memo === true && pB.memoId && pBm?.text.startsWith(`[제안 ${pB.pid}] ${nameB}\n`) && pBm.link?.type === 'proposal', `요청 없는 제안(사람이 직접 낸 것)은 예전처럼 제안 메모(${pB.memoId})`);
-  ok((await mcpOk(srv.base, TA, 'complete_request', { doc_id: dA.id, request_id: rid, summary: '표현 여러 곳을 다듬도록 제안함' }, AG)).status === 'done', '에이전트 complete_request');
+  ok((await AG.finish(dA.id, rid, '표현 여러 곳을 다듬도록 제안함')).status === 'done', '에이전트 finish(summary — 예전 complete_request)');
 
   // ───────── 2. 요청 보기 outcome ─────────
-  section('요청 보기의 해결 상태 outcome(REST 하나·목록·MCP get_request·list_requests) · 작업 기록 메모 결과 줄');
+  section('요청 보기의 해결 상태 outcome(REST 하나·목록) · MCP read(view=requests) · 작업 기록 메모 결과 줄');
   const rq0 = await A(`${DA}/requests/${rid}`);
   const pendAll = all.map((p) => p.pid).sort((x, y) => x - y);
   ok(rq0.status === 'done' && eq(rq0.outcome, { items: 8, accepted: 0, applied: 0, adopted: 0, declined: 0, open: 8, comments: 0, resolved: false, openPids: pendAll }) && rq0.resolvedAt === null,
     `GET /requests/${rid} outcome ${JSON.stringify(rq0.outcome)}(여러 안 묶음 = 항목 하나, openPids 는 묶음의 안까지)`);
   const listV = (await B(`${DA}/requests`)).find((r) => r.rid === rid);
   ok(eq(listV.outcome, rq0.outcome) && listV.resolvedAt === null && listV.resolvedBy === null, 'GET /requests 목록(남이 봐도) 같은 outcome·resolvedAt·resolvedBy');
-  const gr = await mcpOk(srv.base, TA, 'get_request', { doc_id: dA.id, request_id: rid }, AG);
-  const lr = await mcpOk(srv.base, TA, 'list_requests', { doc_id: dA.id, status: 'all' }, AG);
-  ok(eq(gr.outcome, rq0.outcome) && gr.resolvedAt === null && eq(lr.find((x) => x.rid === rid)?.outcome, rq0.outcome), 'MCP get_request·list_requests 에도 outcome');
+  // 예전 MCP get_request·list_requests 의 outcome 은 v3 MCP 에 없다(요청 보기 = { doc_id, request_id, attempt, status, kind, instruction, mine }) — outcome 은 위 웹 REST 두 길로 본다
+  const lr = await M.read(dA.id, { view: 'requests', status: 'all' });
+  ok(Array.isArray(lr) && lr.find((x) => x.request_id === rid)?.status === 'done' && lr.every((x) => x.doc_id === dA.id), 'MCP read(view=requests, status=all) 에 그 요청(완료)');
   const memoOf = async (D, mid) => (await A(`${D}/memos`)).find((m) => m.id === mid)?.text ?? '';
   let mt = await memoOf(DA, q.request.memoId);
   ok(mt.split('\n').includes('결과: 안 2개 — 고르는 중 · 남은 제안 7건') && !mt.includes(' · 「') && !mt.includes('✓ 해결'), `작업 기록 메모(남은 것은 목록에 없음):\n      ${indent(mt)}`);
@@ -277,8 +277,8 @@ try {
   const s7 = await A(DA);
   ok(s7.milestone?.v === 2 && s7.milestone.kind === 'request' && s7.milestone.n === r4.version && s7.sinceMilestone === 0 && s7.version === r4.version, 'GET /api/docs/:id → milestone(v2)·sinceMilestone 0·version 은 기록 n 그대로');
   ok((await A('/api/docs')).find((d) => d.id === dA.id)?.milestone?.v === 2, '문서 목록에도 milestone');
-  const hm = await mcpOk(srv.base, TA, 'get_history', { doc_id: dA.id }, AG);
-  ok(Array.isArray(hm.milestones) && hm.milestones.length === 2, 'MCP get_history 에도 milestones');
+  const hm = await M.read(dA.id, { view: 'history' });
+  ok(Array.isArray(hm.milestones) && hm.milestones.length === 2, 'MCP read(view=history) 에도 milestones');
 
   // ───────── 8. 다시 열기 → 풀림 → 다시 해결 ─────────
   section('해결된 요청의 제안 다시 열기 → 해결 풀림(reopen 기록 — 제안의 다시 열기는 proposal-reopen) → 다시 거절 → 다시 해결');
@@ -302,9 +302,9 @@ try {
   // 30분이 지난 뒤 다른 AI 작업이 해결되면 버전 하나 — note 는 마지막 버전 뒤로 쌓인 적용 모두(앞서 해결된 요청 #rid 의 1건 + 이번 1건)
   const qZ = await A(`${DA}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '둘째 문단 다듬기', target: { ref: 's0/p1' }, route: 'queue' } });
   const ridZ = qZ.request.rid;
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dA.id, request_id: ridZ }, AG);
-  const pZ = (await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dA.id, request_id: ridZ, proposals: [{ ref: 's0/p1', find: '있던 낱말을', replace: '있던 말을' }] }, AG))[0].proposal;
-  await mcpOk(srv.base, TA, 'complete_request', { doc_id: dA.id, request_id: ridZ, summary: '둘째 문단 다듬기' }, AG);
+  await AG.take(dA.id, ridZ);
+  const [pZ] = await AG.propose(dA.id, ridZ, [rep('s0/p1', '있던 낱말을', '있던 말을')]);
+  await AG.finish(dA.id, ridZ, '둘째 문단 다듬기');
   ageLastMilestone(srv.dataDir, dA.id);
   const r8d = await ADM(`${DA}/requests/${ridZ}/resolve`, { method: 'POST', body: { apply: [pZ.pid] } });
   ok(r8d.counts.applied === 1 && r8d.request.outcome.resolved && r8d.milestone?.kind === 'request' && r8d.milestone.v === msN + 1 && r8d.milestone.note === `AI 작업 #${rid}·#${ridZ} 해결 — 적용 2건`,
@@ -317,10 +317,9 @@ try {
   const wsB = watchWs(srv.base, srv.tokens.b, dB.id); sockets.push(wsB); await wsB.ready;
   const qB = await A(`${DB}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '개요와 일정을 다듬어 주세요', target: { ref: 's0/p3' }, route: 'queue' } });
   const ridB = qB.request.rid;
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dB.id, request_id: ridB }, AG);
-  const pcB = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dB.id, request_id: ridB, proposals: [{ ref: 's0/p3', find: '사업 개요를', replace: '사업 개요와 목표를' }, { ref: 's0/p4', find: '3월부터', replace: '5월부터' }] }, AG);
-  const [b1, b2] = pcB.map((x) => x.proposal);
-  await mcpOk(srv.base, TA, 'complete_request', { doc_id: dB.id, request_id: ridB, summary: '개요·일정 다듬기' }, AG);
+  await AG.take(dB.id, ridB);
+  const [b1, b2] = await AG.propose(dB.id, ridB, [rep('s0/p3', '사업 개요를', '사업 개요와 목표를'), rep('s0/p4', '3월부터', '5월부터')]);
+  await AG.finish(dB.id, ridB, '개요·일정 다듬기');
   const ad1 = await A(`${DB}/proposals/${b1.pid}/adopt`, { method: 'POST', body: {} });
   let rB = await A(`${DB}/requests/${ridB}`);
   ok(ad1.proposal.adopted?.by === nameA && ad1.cr === null && rB.outcome.accepted === 1 && rB.outcome.open === 1 && !rB.outcome.resolved && rB.log.some((l) => l.action === 'adopt' && l.detail === `#${b1.pid} 수정본에 반영`),
@@ -385,7 +384,8 @@ try {
   await B(`${DB}/drafts/mine`, { method: 'DELETE' });
   // 취소된 요청도 받는다: 남은 제안을 거절하면 해결(적용 없음 → 버전 없음)
   const qC = await A(`${DB}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '맺음말 다듬기', target: { ref: 's0/p7' }, route: 'queue' } });
-  await mcpOk(srv.base, TA, 'propose_change', { doc_id: dB.id, request_id: qC.request.rid, ref: 's0/p7', find: '맺음말', replace: '맺는말' }, AG);
+  await AG.take(dB.id, qC.request.rid);   // v3 는 맡은 뒤에 낸다(예전 propose_change 는 맡지 않은 요청에도 묶었다)
+  await AG.propose(dB.id, qC.request.rid, [rep('s0/p7', '맺음말', '맺는말')]);
   const cq = await A(`${DB}/requests/${qC.request.rid}/cancel`, { method: 'POST' });
   const msB = (await A(`${DB}/history`)).milestones.length;
   const rC = await A(`${DB}/requests/${qC.request.rid}/resolve`, { method: 'POST', body: { reject: 'rest' } });
@@ -506,9 +506,9 @@ try {
   // resolvedAt 없는 옛 요청: 이미 해결된 것이면 그 끝난 때 해결된 것으로 본다 — 처음 건드려도 해결 기록·버전을 새로 만들지 않는다
   const qM = await A(`${DD}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '옛 해결', target: { ref: 's0/p1' }, route: 'queue' } });
   const ridM = qM.request.rid;
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dD.id, request_id: ridM }, AG);
-  const pM = await mcpOk(srv.base, TA, 'propose_change', { doc_id: dD.id, ref: 's0/p1', find: '있던 낱말을', replace: '기존 낱말을', request_id: ridM }, AG);
-  await mcpOk(srv.base, TA, 'complete_request', { doc_id: dD.id, request_id: ridM, summary: '옛 해결' }, AG);
+  await AG.take(dD.id, ridM);
+  const [pM] = await AG.propose(dD.id, ridM, [rep('s0/p1', '있던 낱말을', '기존 낱말을')]);
+  await AG.finish(dD.id, ridM, '옛 해결');
   await ADM(`${DD}/requests/${ridM}/resolve`, { method: 'POST', body: { apply: [pM.pid] } });
   const mlM = readMeta();
   const rM0 = mlM.requests.find((r) => r.rid === ridM);
@@ -539,13 +539,14 @@ try {
   const memoE = (await A(`${DE}/memos`)).find((m) => m.id === qE.request.memoId);
   const c11a = await cellRef(1, 1); const c21a = await cellRef(2, 1);
   ok(memoE?.ref === 's0/p2' && c11a !== 's0/p2/n3', `(전제) 작업 기록 메모가 표 앞 글(s0/p2)에 달려 칸 번호가 밀림: 값 칸(1,1) = ${c11a}`);
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dE.id, request_id: ridE }, AG);
-  const pcE = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dE.id, request_id: ridE, proposals: [
-    { ref: c11a, find: '1', replace: '10' }, { ref: c21a, find: '2', replace: '20' },
-    { ref: 's0/p0', find: '여기 있습니다', replace: '이곳에 있습니다' }, { ref: 's0/p1', find: '있던 낱말을', replace: '기존 낱말을' }, { ref: 's0/p3', find: '둡니다', replace: '그대로 둡니다' },
-  ] }, AG);
-  ok(pcE.every((x) => x.ok), '표 칸 제안 2 + 다른 문단 제안 3(request_id)');
-  const [e11, e21, ...eOthers] = pcE.map((x) => x.proposal);
+  await AG.take(dE.id, ridE);
+  // 첫 칸 제안은 위에서 잰 c11a 로, 둘째는 그 사이 작업 기록 메모가 늘어 밀린 지금 칸 주소로(op 마다 edit 한 번 — agentOf)
+  const pcE = await AG.propose(dE.id, ridE, [
+    rep(c11a, '1', '10'), async () => rep(await cellRef(2, 1), '2', '20'),
+    rep('s0/p0', '여기 있습니다', '이곳에 있습니다'), rep('s0/p1', '있던 낱말을', '기존 낱말을'), rep('s0/p3', '둡니다', '그대로 둡니다'),
+  ]);
+  ok(pcE.length === 5 && pcE.every((p) => p && p.rid === ridE) && pcE[0].find === '1' && pcE[1].find === '2', '표 칸 제안 2 + 다른 문단 제안 3(request_id)');
+  const [e11, e21, ...eOthers] = pcE;
   const refNow = async (pid0) => (await A(`${DE}/proposals`)).find((p) => p.pid === pid0).ref;
   const c11m = await cellRef(1, 1);
   ok(await refNow(e11.pid) === c11m && await refNow(e21.pid) === await cellRef(2, 1), `제안과 함께 작업 기록 메모 줄이 늘어도(결과 줄) 칸 제안 ref = 지금 그 칸(${c11a} → ${c11m})`);
@@ -570,10 +571,10 @@ try {
   const qF = await A(`${DF}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '표 값 고치기', target: { ref: 's0/p0' }, route: 'queue' } });
   const ridF = qF.request.rid;
   const cellF = async (row, col) => (await A(`${DF}/tables`)).find((t) => t.key === 's0/p2#t0').cells.find((c) => c.row === row && c.col === col).refs[0];
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dF.id, request_id: ridF }, AG);
-  const pcF = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dF.id, request_id: ridF, proposals: [{ ref: await cellF(1, 1), find: '1', replace: '10' }, { ref: await cellF(2, 1), find: '2', replace: '20' }] }, AG);
-  const [f11, f21] = pcF.map((x) => x.proposal);
-  ok(pcF.every((x) => x.ok) && !f11.memoId && !f21.memoId, `(전제) 요청 칸 제안 #${f11.pid}@${f11.ref}·#${f21.pid}@${f21.ref} — 제안 메모 없음(메모 자리로 스스로 고쳐지지 않는다)`);
+  await AG.take(dF.id, ridF);
+  const pcF = await AG.propose(dF.id, ridF, [async () => rep(await cellF(1, 1), '1', '10'), async () => rep(await cellF(2, 1), '2', '20')]);
+  const [f11, f21] = pcF;
+  ok(pcF.length === 2 && pcF.every(Boolean) && !f11.memoId && !f21.memoId, `(전제) 요청 칸 제안 #${f11.pid}@${f11.ref}·#${f21.pid}@${f21.ref} — 제안 메모 없음(메모 자리로 스스로 고쳐지지 않는다)`);
   const refF = async (pid0) => (await A(`${DF}/proposals`)).find((p) => p.pid === pid0).ref;
   const followF = async () => (await refF(f11.pid)) === (await cellF(1, 1)) && (await refF(f21.pid)) === (await cellF(2, 1));
   const stepsF = [];
@@ -611,9 +612,9 @@ try {
   const DG = `/api/docs/${dG.id}`;
   const qG = await A(`${DG}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '두 곳 다듬기', target: { ref: 's0/p3' }, route: 'queue' } });
   const ridG = qG.request.rid;
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dG.id, request_id: ridG }, AG);
-  const [g1, g2] = (await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dG.id, request_id: ridG, proposals: [{ ref: 's0/p3', find: '사업 개요를', replace: '사업 개요와 범위를' }, { ref: 's0/p4', find: '3월부터', replace: '6월부터' }] }, AG)).map((x) => x.proposal);
-  await mcpOk(srv.base, TA, 'complete_request', { doc_id: dG.id, request_id: ridG, summary: '두 곳 다듬기' }, AG);
+  await AG.take(dG.id, ridG);
+  const [g1, g2] = await AG.propose(dG.id, ridG, [rep('s0/p3', '사업 개요를', '사업 개요와 범위를'), rep('s0/p4', '3월부터', '6월부터')]);
+  await AG.finish(dG.id, ridG, '두 곳 다듬기');
   await A(`${DG}/proposals/${g1.pid}/adopt`, { method: 'POST', body: {} });   // 내 수정본에 반영해 둠
   await A(`${DG}/proposals/${g1.pid}/reject`, { method: 'POST' });            // 그 뒤 거절(편집기 글은 웹이 먼저 되돌림, §9.7)
   await ADM(`${DG}/requests/${ridG}/resolve`, { method: 'POST', body: { apply: [g2.pid] } });
@@ -660,9 +661,10 @@ try {
   const dI = await uploadDoc(srv.base, srv.tokens.admin, await buildMainDoc(), '같은 문단.hwpx');
   const DI = `/api/docs/${dI.id}`;
   const qI = await A(`${DI}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '일정 고치기', target: { ref: 's0/p4' }, route: 'queue' } });
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dI.id, request_id: qI.request.rid }, AG);
+  await AG.take(dI.id, qI.request.rid);
   // 뒤쪽 제안(12월의 '월' = 둘째 등장)을 먼저 만들어 pid 가 작고, 앞쪽 제안('3월부터' → '봄부터' — 앞의 '월' 하나를 없앰)이 pid 가 크다
-  const [iA, iB] = (await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dI.id, request_id: qI.request.rid, proposals: [{ ref: 's0/p4', find: '월', occurrence: 2, replace: '월 말' }, { ref: 's0/p4', find: '3월부터', replace: '봄부터' }] }, AG)).map((x) => x.proposal);
+  const [iA, iB] = await AG.proposeTogether(dI.id, qI.request.rid, [rep('s0/p4', '월', '월 말', { occurrence: 2 }), rep('s0/p4', '3월부터', '봄부터')]);
+  ok(iA.pid < iB.pid && iA.find === '월' && iB.find === '3월부터', `(전제) 뒤쪽 제안 #${iA.pid} 이 앞쪽 제안 #${iB.pid} 보다 먼저(같은 edit 의 op 차례)`);
   const rI = await ADM(`${DI}/requests/${qI.request.rid}/resolve`, { method: 'POST', body: { apply: [iB.pid, iA.pid] } });
   const tI = (await working(A, dI.id)).doc.text('s0/p4');
   ok(rI.counts.applied === 2 && rI.counts.failed === 0 && tI === '다섯째 문단: 추진 일정은 봄부터 12월 말까지입니다.', `두 제안 모두 제자리에: 「${tI}」 (${rI.results.map((x) => `#${x.pid} ${x.ok ? 'ok' : x.code}`).join(' · ')})`);
@@ -704,5 +706,6 @@ try {
   process.exitCode = 1;
 } finally {
   for (const w of sockets) { try { w.close(); } catch { /* ignore */ } }
+  for (const m of mcps) await m.close();
   for (const s of servers) await s.stop().catch(() => {});
 }

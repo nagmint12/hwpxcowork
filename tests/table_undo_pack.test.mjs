@@ -9,20 +9,11 @@ import path from 'node:path';
 import { HwpxDoc } from '../engine/doc.js';
 import { packTableUndo, tableUndoBefore, packProposalUndo } from '../server/service.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved } from './helpers/feat3-tbl-util.mjs';
 
 const author = '홍길동(Claude)';
 const ROWS = [['구분', '항목', '내용', '비고'], ...Array.from({ length: 80 }, (_, i) => [`구분 ${i % 7}`, `항목 ${i}`, `내용 ${i} — 되돌리기 자료 시험`, i % 3 ? '' : '확인'])];
-
-async function mcp(srv, name, args, session = 'sessUndoPack') {
-  const r = await fetch(`${srv.base}/mcp?agent=UndoPackTest`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': session, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text();
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  return res.isError ? { error: res.content[0].text } : JSON.parse(res.content[0].text);
-}
 
 test('되돌리기 표 XML: 큰 것만 누르고(무손실) 작은 것·없는 것은 그대로, 예전 기록 묶음도 저장 직전에 누른다', () => {
   const xml = `<hp:tbl>${'<hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>가나다 &amp; 라</hp:t></hp:run></hp:p></hp:subList></hp:tc></hp:tr>'.repeat(400)}</hp:tbl>`;
@@ -51,6 +42,7 @@ test('되돌리기 표 XML: 큰 것만 누르고(무손실) 작은 것·없는 �
 
 test('서버: 큰 표 고치기 — meta.json 에는 눌러서, 제안 목록에는 없이, 되돌리기는 그대로(예전 기록 포함)', { timeout: 90000 }, async () => {
   const srv = await startServer();
+  let m = null;
   try {
     const d0 = await HwpxDoc.load(fs.readFileSync(fixture('tool_memo_tracked.hwpx')));
     d0.insertTableAfter(0, 0, { rows: ROWS, headerRows: 1, caption: '큰 표' }, { author });
@@ -61,9 +53,12 @@ test('서버: 큰 표 고치기 — meta.json 에는 눌러서, 제안 목록에
     const readMeta = () => JSON.parse(fs.readFileSync(metaFile, 'utf8'));
     const cols = async () => (await HwpxDoc.load(await A(`${D}/file?kind=working`))).tables()[0].cols;
     const key = (await HwpxDoc.load(await A(`${D}/file?kind=working`))).tables()[0].key;
+    // MCP v3 edit 의 table_edit op(요청 없이) → 저장된 제안 { pid }
+    m = await connectV3(srv, 'a', { agent: 'UndoPackTest', session: 'sessUndoPack' });
+    const tableEdit = async (ops, reason) => ({ pid: receiptPids(assertSaved(await m.edit(doc.id, [{ op: 'table_edit', table: key, ops, reason }])))[0] });
 
     // ① 고치기 → 반영: 저장된 되돌리기 자료는 눌린 것(beforeZ)뿐
-    const p1 = await mcp(srv, 'propose_table_edit', { doc_id: doc.id, table: key, ops: [{ op: 'delete_cols', cols: [3] }], reason: '비고 열 삭제' });
+    const p1 = await tableEdit([{ op: 'delete_cols', cols: [3] }], '비고 열 삭제');
     assert.ok(p1.pid, JSON.stringify(p1).slice(0, 200));
     assert.equal((await A(`${D}/proposals/${p1.pid}/apply`, { method: 'POST' })).status, 'applied');
     assert.equal(await cols(), 3);
@@ -84,9 +79,9 @@ test('서버: 큰 표 고치기 — meta.json 에는 눌러서, 제안 목록에
     assert.equal(await cols(), 4);
 
     // ④ 예전 기록(before 그대로 — 2026-11-18 전 서버가 쓴 꼴)도 되돌리고, 그 문서를 다음에 저장할 때 눌러 둔다
-    const p2 = await mcp(srv, 'propose_table_edit', { doc_id: doc.id, table: key, ops: [{ op: 'delete_cols', cols: [0] }], reason: '구분 열 삭제' });
+    const p2 = await tableEdit([{ op: 'delete_cols', cols: [0] }], '구분 열 삭제');
     assert.equal((await A(`${D}/proposals/${p2.pid}/apply`, { method: 'POST' })).status, 'applied');
-    const p3 = await mcp(srv, 'propose_table_edit', { doc_id: doc.id, table: key, ops: [{ op: 'delete_cols', cols: [0] }], reason: '항목 열 삭제' });
+    const p3 = await tableEdit([{ op: 'delete_cols', cols: [0] }], '항목 열 삭제');
     assert.equal((await A(`${D}/proposals/${p3.pid}/apply`, { method: 'POST' })).status, 'applied');
     assert.equal(await cols(), 2);
     const old = readMeta();
@@ -103,5 +98,5 @@ test('서버: 큰 표 고치기 — meta.json 에는 눌러서, 제안 목록에
     assert.equal(await cols(), 4);
     const end = await HwpxDoc.load(await A(`${D}/file?kind=working`));
     assert.deepEqual(end.tables()[0].cells.slice(0, 4).map((c) => c.text), ROWS[0], '표가 처음 그대로');
-  } finally { await srv.stop(); }
+  } finally { await m?.close(); await srv.stop(); }
 });

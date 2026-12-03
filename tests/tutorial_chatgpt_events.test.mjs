@@ -91,9 +91,11 @@ test('HTTP MCP administrator can discover tutorial event and process another use
   assert.match(out.hint,/ChatGPT/);
   const target={doc_id:docId,request_id:out.request.rid};
   const tool=async(name,args)=>{const result=(await rpc('tools/call',{name,arguments:args})).result;assert.ok(!result.isError,JSON.stringify(result));return result;};
-  await tool('get_request',target);await tool('start_request',target);
-  await tool('propose_changes',{...target,expected_attempt:1,proposals:[{ref:'s0/p0',find:'',replace:'연결 점검 제안'}]});
-  await tool('complete_request',{...target,summary:'튜토리얼 연결 점검 완료'});
+  // 2026-12-03: MCP 는 v3 하나 — 맡기·내용은 task, 제안·완료는 edit(done)(예전 get_request·start_request·propose_changes·complete_request 대신)
+  const brief=JSON.parse((await tool('task',target)).content[0].text);
+  assert.equal(brief.surface,'v3');assert.equal(brief.request_id,out.request.rid);assert.equal(brief.status,'working');
+  const receipt=JSON.parse((await tool('edit',{...target,expected_attempt:brief.attempt??1,ops:[{op:'insert',after:'s0/p0',text:'연결 점검 제안'}],done:'튜토리얼 연결 점검 완료'})).content[0].text);
+  assert.equal(receipt.saved?.length,1,JSON.stringify(receipt));
   const requests=await api(`/api/docs/${docId}/requests`);assert.equal(requests[0].status,'done');
   assert.equal((await api(`/api/docs/${docId}/proposals`)).length,1);
 });

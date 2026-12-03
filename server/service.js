@@ -22,12 +22,14 @@ import * as MT from './memotext.js';
 import { josa } from './josa.js';
 import { validateFormatSpec, forcedPageBreak } from '../engine/formatting.js';
 import { normalizeFormat, normalizeRuns, requestedFormat, requestedRuns, formatHinted } from './format-schema.js';
-import { needsFormatting, LEAN_FORMATTING_NOTE, normalizeMcp } from './ai.js';
+import { needsFormatting, LEAN_FORMATTING_NOTE } from './ai.js';
 import { validEditUsage } from './edit-usage.js';
 import { normalizeTableOps } from './table-schema.js';
 import { normalizePageLayoutOps } from './page-layout-schema.js';
 import { getPageLayout, editPageLayout, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, remapLayoutOps } from '../engine/page-layout.js';
 import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES } from '../engine/toc.js';
+import { readZipSync } from '../engine/zip-sync.js';
+import { agencySkillOn, agencySkillFromConfig, setAgencySkill } from './agency-flag.js';
 import { refreshTocInEngine, createTocInEngine, lineCountsInEngine, hwpToHwpxInEngine } from './toc-engine.js';
 import { tutorialConfig, shareAgentMatches } from './tutorial.js';
 import { legacyTutorialFolder, legacyTutorialTemplate } from './tutorial-catalog.js';
@@ -43,15 +45,17 @@ import { listFields, fieldFillInput, fillFieldTracked, setFieldDirty, fieldAt, e
 import { shouldVerify, verifyBeforeCommit, rememberVerified } from './edit-verify.js';
 import { enqueueLayoutCheck } from './layout-check.js';
 import { editWorkspaceMethods, EDIT_BATCH_SOURCE } from './edit-workspace-service.js';
-import { isTaskSurface } from './tool-profiles.js';
+import { MCP_SURFACE } from './tool-profiles.js';
 import { agentServiceMethods } from './mcp2/service.js';
 import { paragraphOpMethods, PARA_TYPES, PARA_TRACK } from './paragraph-ops.js';
 import { contentMarkdown as contentMarkdownForWorkspace, documentEditHash } from './document-edit.js';
-import { runEditWorkflow } from './edit-workflow-runner.js';
 import { withAiDebug, debugRecord, debugError, debugServiceState } from './ai-debug.js';
 import { VersionedPayloads, PAYLOAD_CACHE_ON, contentTag } from './json-compress.js';
 
 // 외부 JSON/HTTP에서 만들 수 없는 서버 API 실행 표식. 서버 AI 선점의 run과 함께 검사한다.
+import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQuestionUsage } from './request-question.js';
+import { hwpxRequestEnd } from './telemetry.js';
+
 const API_SERVER_RUN = Symbol('api-server-run');
 
 // 기록마다 한 번만 만드는 문단 목록 본문(paragraphsPayload)을 기억하는 보기
@@ -73,6 +77,24 @@ function deepFreeze(root) {
     for (const v of Object.values(o)) if (v && typeof v === 'object') stack.push(v);
   }
   return root;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 기관 서식 skill: .skill(zip) 바이트에서 SKILL.md 옆의 자료 하나를 동기로(제안 반영은 문서 큐 안 동기 길이다).
+ * 경로 규칙·한도는 server/skill-archive.js openSkillArchive 와 같다(절대·상위 경로 거절, SKILL.md 하나, 자료 하나 8MB)
+ */
+function skillResourceSync(bytes, resource, name = '') {
+  const fail = (m) => new ServiceError('SKILL_RESOURCE', m);
+  if (/(^\/|\\|(^|\/)\.\.?($|\/)|:)/.test(String(resource))) throw fail('스킬 안에 안전하지 않은 경로입니다');
+  let zip; try { zip = readZipSync(bytes); } catch { throw fail(`첨부 ${name} 는 .skill(zip) 묶음이 아닙니다`); }
+  const names = [...zip.files.keys()];
+  const mains = names.filter((n) => /(^|\/)SKILL\.md$/i.test(n));
+  if (mains.length !== 1) throw fail('SKILL.md 가 하나 있는 스킬 묶음이 필요합니다');
+  const root = mains[0].slice(0, mains[0].lastIndexOf('/') + 1);
+  const data = zip.files.get(root + resource);
+  if (data == null) throw fail(`스킬 안에 ${resource} 가 없습니다(있는 자료: ${names.filter((n) => n.startsWith(root)).map((n) => n.slice(root.length)).slice(0, 20).join(', ')})`);
+  if (data.length > 8 * 1048576) throw fail('스킬 자료 하나는 8MB까지 읽을 수 있습니다');
+  return Buffer.from(data);
 }
 
 export class ServiceError extends Error {
@@ -287,6 +309,7 @@ function normNoteLines(v, code) {
 export class Service {
   constructor({ store, hub, config, ai }) {
     this.store = store; this.hub = hub; this.cfg = config; this.ai = ai;
+    setAgencySkill(agencySkillFromConfig(config));   // 기관 서식 skill(v3 실험 — server/agency-flag.js): 서버 시작 때 한 번
     // meta.json 을 쓰기 직전: 예전 기록의 큰 표 되돌리기 XML 을 눌러 둔다(packProposalUndo — 그 문서를 다음에 저장할 때 한 번)
     if (store && typeof store.saveMeta === 'function') store.beforeSaveMeta = packProposalUndo;
     this.attach = new Attachments({ docsDir: store.dir, cfg: config, docDir: id => store._docDir(id) });
@@ -298,6 +321,8 @@ export class Service {
     this.personalAi = null;
     // PC 폴더 연결(server/local-folders.js) — config.local.enabled 일 때 index.js 가 넣는다(개인용 앱). 없으면 문서는 모두 서버 문서함에만 있다
     this.local = null;
+    // AI 작업 텔레메트리(server/telemetry.js — 기본 끔) — index.js 가 넣는다. 없으면 아무것도 내지 않는다(_otelEnd·_otelUsage)
+    this.telemetry = null;
     // 요청 경로 결정(docs/V3_SPEC.md §2.2): (meta, 요청, 요청자, 원하는 경로 auto|agent|server|queue) → 'agent'|'server'|'queue'.
     //   auto   → 요청자(r.by)의 채널 에이전트가 붙어 있으면 agent, 아니면 서버 AI(요청자의 개인 키 또는 켜진 공용 서버 AI — aiFor)가 있으면 server, 아니면 queue
     //   agent  → 붙어 있으면 agent, 아니면 queue(응답 route:'queue')
@@ -2760,7 +2785,7 @@ export class Service {
     } else if (type === 'page_layout') {
       const ops = normalizePageLayoutOps(inp.pageLayout?.ops);
       const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
-      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: aid => this._layoutDocument(ctx, aid), author }));
+      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author }));
       // fingerprint = 예전 지문(문단 수 포함 — 같으면 제안 때와 같은 상태라 바로 반영), state = 기대는 상태만(v2 — 같은 요청의 다른 제안이 먼저 반영돼
       // 문단 수만 바뀌어도 반영한다, engine/page-layout.js pageLayoutState·2026-11-17)
       p.pageLayout = { ops, labels: dry.labels, fingerprint: pageLayoutStateFingerprint(doc), state: pageLayoutState(doc, ops) };
@@ -2769,11 +2794,11 @@ export class Service {
       // [hwpx-cowork] 스타일 들여오기·여러 문단 서식(styles·restyle — 2026-11-18)만 든 제안은 '쪽 구성'이 아니라 '서식'으로 보인다(카드·메모 글의 머리말 — web 은 title 이 없으면 '쪽 구성')
       const restyleOnly = ops.every((op) => op.op === 'styles' || op.op === 'restyle');
       if (restyleOnly) p.pageLayout.title = '서식';
-      else if (ops.every((op) => op.op === 'insert_document')) p.pageLayout.title = '본문 추가';   // 문서 끼워 넣기(v3 실험 §21) — 카드 머리말
+      else if (ops.every((op) => op.op === 'insert_document' || op.op === 'table_like' || (op.op === 'styles' && op.import && typeof op.import === 'object'))) p.pageLayout.title = '본문 추가';   // 문서 끼워 넣기(v3 실험 §21) — 카드 머리말
       else if (ops.every((op) => op.op === 'figure_edit')) p.pageLayout.title = '그림 캡션';   // 그림 고치기(v3 §25) — 카드 머리말
       // 카드가 놓일 자리: 구역 op 는 그 구역 첫 문단, 서식 op 는 첫 대상의 본문 문단, 그림 고치기는 그 그림의 본문 문단
       const firstAt = ops.find((op) => op.op === 'restyle')?.at?.[0]; const firstRef = typeof firstAt === 'string' ? firstAt : firstAt?.table;
-      const insertAt = ops.find((op) => op.op === 'insert_document')?.after ?? /^s\d+\/p\d+/.exec(String(ops.find((op) => op.op === 'figure_edit')?.figure ?? ''))?.[0];   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
+      const insertAt = ops.find((op) => op.op === 'insert_document' || op.op === 'table_like')?.after ?? /^s\d+\/p\d+/.exec(String(ops.find((op) => op.op === 'figure_edit')?.figure ?? ''))?.[0];   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
       const anchor = restyleOnly ? /^s\d+\/p\d+/.exec(String(firstRef ?? ''))?.[0] || (/^s(\d+)$/.test(String(firstRef ?? '')) ? `${firstRef}/p0` : null) : (insertAt || null);
       const section = ops[0].section ?? Number(/^s(\d+)/.exec(ops[0].before_ref)?.[1] || 0);
       p.ref = anchor && (() => { try { doc.resolve(anchor); return true; } catch { return false; } })() ? anchor : `s${section}/p0`; p.afterRef = p.ref;
@@ -2800,7 +2825,9 @@ export class Service {
       try { ops = normalizeTableOps(te.ops); } catch (e) { throw new ServiceError('TABLE_SPEC', `표 고치기(ops)가 올바르지 않습니다: ${e.issues?.map((x) => `${x.path.join('.')} ${x.message}`).join('; ') || e.message}`); }
       const target = String(te.table ?? inp.ref ?? '');
       if (!target) throw new ServiceError('NO_TABLE', '고칠 표(table — 표 열쇠 s1/p7#t0, 표 문단 ref 또는 표 칸 ref)가 필요합니다');
-      const dry = this._engine(() => doc.editTable(target, ops, { dryRun: true }));
+      // [hwpx-cowork] 2026-12-02 칸 안 새 차트: 명세를 지금 정리해 적어 둔다(표에서 읽은 값이면 그 값 지문 — 반영할 때 원본 표가 바뀌었는지 본다)
+      ops = ops.map((o) => (o.op === 'cell_paragraphs' && o.paragraphs.some((e) => e.chart) ? { ...o, paragraphs: o.paragraphs.map((e) => (e.chart ? { ...e, chart: this._normCellChart(ctx, e.chart) } : e)) } : o));
+      const dry = this._engine(() => doc.editTable(target, ops, { dryRun: true, ...this._cellMakers(ctx) }));
       // [hwpx-cowork] 칸 문단 다시 짜기(cell_paragraphs — 2026-11-19): 사라질 문단의 글 지문을 op 에 적어 둔다 — 반영할 때 그새 그 칸이 바뀌었는지 엔진이 견준다(STALE)
       if (dry.stamps) ops = ops.map((o, i) => (dry.stamps[i] ? { ...o, expect: dry.stamps[i] } : o));
       const t = doc.tables().find((x) => x.key === dry.key);
@@ -2811,14 +2838,16 @@ export class Service {
       // 개체 지우기(2026-11-10): 본문 문단이 직접 가진 표·그림·도형(글상자·선·사각형·묶음)·차트를 지운다 — 글은 그대로(글은 바꿈 제안 replace "").
       // 글상자 안 글을 하나씩 비우는 제안 206건이 나온 일이 있다(도형째 지우는 도구가 없었다). kinds 를 주면 그 종류만
       const ref = String(inp.ref || '');
-      if (!/^s\d+\/p\d+$/.test(ref)) throw new ServiceError('BAD_REF', `개체를 지울 본문 문단 주소(ref — 예: s0/p12)가 필요합니다${ref ? `: ${ref}(표 칸·글상자 안 문단의 개체는 그것을 품은 본문 문단에서 지웁니다)` : ''}`);
+      // [hwpx-cowork] 2026-12-02 표 칸 안 문단의 개체(nested — 새 연결 v3 의 delete_objects 만 준다): 칸 문단 주소 s0/p3/n2 도 받는다(예전 연결은 본문 문단만 — 계약 그대로)
+      const okRef = inp.nested === true ? /^s\d+\/p\d+(?:\/n\d+)*$/ : /^s\d+\/p\d+$/;
+      if (!okRef.test(ref)) throw new ServiceError('BAD_REF', `개체를 지울 본문 문단 주소(ref — 예: s0/p12)가 필요합니다${ref ? `: ${ref}(표 칸·글상자 안 문단의 개체는 그것을 품은 본문 문단에서 지웁니다)` : ''}`);
       const text = this._text(doc, ref);
       const kinds = this._deleteKinds(inp.delete?.kinds ?? inp.kinds);
       const own = this._engine(() => doc.ownObjects(ref)).filter((o) => !kinds || kinds.includes(o.kind));
       if (!own.length) throw new ServiceError('NO_OBJECT', `문단 ${ref} 에 지울 개체(표·그림·도형${kinds ? ` — ${kinds.join('·')}` : ''})가 없습니다`);
       if (meta.proposals.some((q) => q.type === 'delete' && q.status === 'pending' && q.ref === ref && (q.delete?.kinds || []).join() === (kinds || []).join())) throw new ServiceError('SAME', `문단 ${ref} 의 개체를 지우는 제안이 이미 있습니다`);
       const names = new Map(); for (const o of own) names.set(o.name, (names.get(o.name) || 0) + 1);
-      p.ref = ref; p.afterRef = ref;
+      p.ref = ref; p.afterRef = bodyRefOf(ref);
       p.delete = { what: 'objects', ...(kinds ? { kinds } : {}), count: own.length, names: [...names].map(([name, n]) => ({ name, n })) };
       memoLoc = { ref, start: 0, end: cpLen(text) };
     } else if (PARA_TYPES.includes(type)) {
@@ -2891,15 +2920,19 @@ export class Service {
     const pr = parseRef(ref);
     if (nested.every((v, i) => v === i) && !tablesGone) return null;
     const lostBefore = new Set(meta.proposals.filter((q) => q.lost || q.refGone).map((q) => q.pid));
-    this._remapSectionsDeep(meta, (s, i, tail) => {
-      if (s !== pr.sec || i !== pr.body || !tail) return [s, i, tail];
+    // [hwpx-cowork] 2026-12-02 칸 문단(s0/p3/n2)의 개체도: 그 문단 주소 뒤 꼬리('/n…'·'#t…')만 옮긴다(본문 문단이면 예전과 같다)
+    const own = String(ref).slice(`s${pr.sec}/p${pr.body}`.length);
+    this._remapSectionsDeep(meta, (s, i, tail0) => {
+      if (s !== pr.sec || i !== pr.body || !tail0 || !tail0.startsWith(own)) return [s, i, tail0];
+      const tail = tail0.slice(own.length);
+      if (!tail || (own && !/^[/#]/.test(tail))) return [s, i, tail0];
       const m = /^\/n(\d+)(.*)$/.exec(tail);
       if (m) {
         const k = Number(m[1]);
-        if (k >= nested.length) return [s, i, tail];
-        return nested[k] == null ? null : [s, i, `/n${nested[k]}${m[2]}`];
+        if (k >= nested.length) return [s, i, tail0];
+        return nested[k] == null ? null : [s, i, `${own}/n${nested[k]}${m[2]}`];
       }
-      return tablesGone && /^#t\d/.test(tail) ? null : [s, i, tail];
+      return tablesGone && /^#t\d/.test(tail) ? null : [s, i, tail0];
     });
     const gone = nested.flatMap((v, k) => (v == null ? [k] : []));
     const lost = meta.proposals.filter((q) => (q.lost || q.refGone) && !lostBefore.has(q.pid)).map((q) => q.pid);
@@ -2912,9 +2945,12 @@ export class Service {
    */
   _restoreObjectChildren(meta, ref, snap, { exact = true } = {}) {
     const pr = parseRef(ref); const gone = new Set(snap.gone || []); const lost = new Set(snap.lost || []);
+    // [hwpx-cowork] 2026-12-02 칸 문단의 개체(_remapObjectChildren 과 같은 꼬리 셈)
+    const own = String(ref).slice(`s${pr.sec}/p${pr.body}`.length);
+    const under = (s, i, tail) => (s === pr.sec && i === pr.body && (tail || '').startsWith(`${own}/n`) ? (tail || '').slice(own.length) : null);
     if (!exact) {
       // 차례를 믿을 수 없다 — 그 문단 안 중첩 주소를 가진 것은 모두 잃은 것으로(엉뚱한 문단을 고치지 않게). 그때 잃은 제안은 그대로 잃은 채
-      this._remapSectionsDeep(meta, (s, i, tail) => (s === pr.sec && i === pr.body && /^\/n\d/.test(tail || '') ? null : [s, i, tail]));
+      this._remapSectionsDeep(meta, (s, i, tail) => (/^\/n\d/.test(under(s, i, tail) ?? '') ? null : [s, i, tail]));
       return;
     }
     const back = []; for (let k = 0; k < (Number(snap.n) || 0); k++) if (!gone.has(k)) back.push(k);   // 지운 뒤 번호 j → 지우기 전 back[j]
@@ -2922,8 +2958,8 @@ export class Service {
     meta.proposals = all.filter((q) => !lost.has(q.pid));
     try {
       this._remapSectionsDeep(meta, (s, i, tail) => {
-        const m = s === pr.sec && i === pr.body ? /^\/n(\d+)(.*)$/.exec(tail || '') : null;
-        return m && Number(m[1]) < back.length ? [s, i, `/n${back[Number(m[1])]}${m[2]}`] : [s, i, tail];
+        const m = /^\/n(\d+)(.*)$/.exec(under(s, i, tail) ?? '');
+        return m && Number(m[1]) < back.length ? [s, i, `${own}/n${back[Number(m[1])]}${m[2]}`] : [s, i, tail];
       });
     } finally { meta.proposals = all; }
     for (const q of all) if (lost.has(q.pid)) { delete q.lost; delete q.refGone; }
@@ -2989,12 +3025,52 @@ export class Service {
     validateImage(bytes); return bytes;
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-02 칸 안 새 그림·차트(표 고치기 cell_paragraphs 의 figure·chart — engine/doc.js _cellObjectMakers)를 만들 때 엔진이 부르는 것:
+   * images(aid) → 그 문서 첨부 그림 바이트(그림 파일인지 검사), charts(명세, {width, height}) → 차트 하나만 든 문서(native-chart — 원본 문서는 건드리지 않음)
+   */
+  _cellMakers(ctx) {
+    return {
+      images: (aid) => {
+        if (!aid) throw new ServiceError('BAD_FIGURE', '칸 안 그림의 첨부(aid)가 없습니다');
+        const a = this._att(ctx.meta, String(aid));
+        let bytes; try { bytes = this.attach.bytes(ctx.id, a); } catch { throw new ServiceError('NO_FILE', `그림 첨부 ${a.aid} 의 파일이 없습니다`, 409); }
+        if (!validateImage(bytes)) throw new ServiceError('BAD_IMAGE', `${josa(`첨부 「${a.name}」`, '은/는')} 넣을 수 있는 그림(PNG·JPEG·GIF·BMP)이 아닙니다`);
+        return bytes;
+      },
+      charts: (spec, size) => nativeChartDocument(spec, size),
+    };
+  }
+
+  /** [hwpx-cowork] 2026-12-02 칸 안 새 차트 항목 정리(_normFigure 의 차트 갈래와 같은 규칙) — { spec(정리한 명세), sourceTable?, sourceHash?, caption?, widthMm?, heightMm? } */
+  _normCellChart(ctx, c) {
+    if (c.sourceHash) return c;   // 이미 정리한 것(제안 고치기 등)
+    const src = c.spec || {};
+    if (c.sourceTable && (src.categories !== undefined || src.series !== undefined)) throw new ServiceError('BAD_CHART', 'source_table과 직접 자료(categories/series)는 함께 지정할 수 없습니다');
+    const sourceData = c.sourceTable ? this._engine(() => chartDataFromTable(ctx.doc, c.sourceTable)) : null;
+    const spec = this._engine(() => normalizeNativeChart({ ...src, ...sourceData }));
+    const caption = c.caption != null ? stripCaptionNumber(MT.xmlSafe(c.caption).replace(/\s*\n\s*/g, ' '), '그림').slice(0, 300) : '';
+    return { spec, ...(c.sourceTable ? { sourceTable: structuredClone(c.sourceTable), sourceHash: crypto.createHash('sha256').update(JSON.stringify(sourceData)).digest('hex') } : {}),
+      ...(caption ? { caption } : {}), ...(c.widthMm != null ? { widthMm: c.widthMm } : {}), ...(c.heightMm != null ? { heightMm: c.heightMm } : {}) };
+  }
+
+  /** [hwpx-cowork] 2026-12-02 반영할 때 칸 안 새 차트의 원본 표가 제안 뒤 바뀌었는지(본문 차트 반영과 같은 STALE) */
+  _checkCellCharts(doc, ops) {
+    for (const o of ops || []) for (const e of (o.op === 'cell_paragraphs' ? o.paragraphs : [])) {
+      if (!e.chart?.sourceTable || !e.chart.sourceHash) continue;
+      const data = this._engine(() => chartDataFromTable(doc, e.chart.sourceTable));
+      if (crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex') !== e.chart.sourceHash) throw new ServiceError('STALE', '차트 제안 뒤 원본 표 값이 바뀌었습니다. 표를 다시 읽고 제안하세요', 409);
+    }
+  }
+
   /** 문서 끼워 넣기(insert_document — MCP v3 실험, 2026-11-20 §21)의 첨부 HWPX → HwpxDoc(새로 읽은 사본 — 넣기가 바꾸지 않게) */
-  _layoutDocument(ctx, aid) {
+  _layoutDocument(ctx, aid, op = null) {
     const a = this._att(ctx.meta, aid);
-    const bytes = this.attach.bytes(ctx.id, a);
+    let bytes = this.attach.bytes(ctx.id, a);
+    // [hwpx-cowork] 2026-12-03 기관 서식 skill: .skill 첨부 안의 HWPX(resource — 예: agency/example.hwpx). 묶음 한도는 server/skill-archive.js 와 같게
+    if (op?.resource) bytes = skillResourceSync(bytes, op.resource, a.name);
     try { return new HwpxDoc(containerFromBytesSync(bytes)); }
-    catch (e) { throw new ServiceError('BAD_DOCUMENT', `첨부 ${aid}(${a.name || ''})는 HWPX 문서가 아닙니다 — 빈 서식(download_attachment_file 'template')에 써서 올리세요: ${String(e?.message || e).slice(0, 120)}`); }
+    catch (e) { throw new ServiceError('BAD_DOCUMENT', `첨부 ${aid}(${a.name || ''})${op?.resource ? ` 의 ${op.resource}` : ''}는 HWPX 문서가 아닙니다 — 빈 서식(download_attachment_file 'template')에 써서 올리세요: ${String(e?.message || e).slice(0, 120)}`); }
   }
 
   _layoutRemap(ctx, mapping, memoKeys, refMapping = []) {
@@ -3953,7 +4029,7 @@ export class Service {
       }
       const before = docBytesSync(doc), keys = new Map(doc.memos().map(m => [m.id,m.key]));
       let result;
-      try { result = this._engine(() => editPageLayout(doc, p.pageLayout.ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: aid => this._layoutDocument(ctx, aid), author })); }
+      try { result = this._engine(() => editPageLayout(doc, p.pageLayout.ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author })); }
       catch (e) {
         // [hwpx-cowork] ops 를 차례로 문서에 하다 가운데서 실패하면(앞 op 는 이미 바뀜) 반영 전 사본으로 되돌린다 — [모두 반영](resolveRequest)이 문서가 그대로인
         // 실패만 그 항목의 실패로 적고 반쯤 바뀌었으면 앞서 반영한 제안까지 통째로 버린다. 엔진 오류(PAGE_LAYOUT 등 — 코드 있는 보통 Error)는 사유가 남게 ServiceError 로
@@ -4138,7 +4214,8 @@ export class Service {
     } else if (p.type === 'table_edit') {
       // 표 고치기는 변경 추적 없이 바로(한/글도 줄·칸·합치기·테두리를 추적하지 않는다) — 되돌리기는 고치기 전 표 XML(tableUndo)로
       if (!p.tableKey) throw new ServiceError('GONE', `제안 ${p.pid} 의 표가 지워졌습니다`, 409);
-      const res = this._engine(() => doc.editTable(p.tableKey, p.tableEdit.ops));
+      this._checkCellCharts(doc, p.tableEdit.ops);
+      const res = this._engine(() => doc.editTable(p.tableKey, p.tableEdit.ops, this._cellMakers(ctx)));
       p.tableUndo = { before: res.before, ...res.undo };
       // [hwpx-cowork] 칸 문단 수가 바뀌면(cell_paragraphs — 2026-11-19) 그 칸 뒤 중첩 문단 주소('/n')가 밀린다: meta 의 주소를 옮겨 다른 대기 제안이 제 문단을 따라가게 하고,
       // 되돌릴 때 쓸 옮김표와 그때 대상 문단을 잃은 제안을 남긴다(_remapCellMoves·_unmapCellMoves)
@@ -4847,6 +4924,38 @@ export class Service {
     return out.n;
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-03 변경 내용 모두 거절(한/글 2022 검토 > 변경 내용 취소 > 문서에서 변경 내용 모두 취소 — RejectAllChangesInDoc,
+   * 편집기 상단 '검토' 메뉴). acceptAll 의 짝: 엔진 resolveChanges 가 큰 번호부터 풀며 다시 매김을 따라간다(개체째 지운 안쪽 변경 포함),
+   * 규칙은 resolveChangeList(mode 'reject')와 같다 — 수정 권한, 개체 변경이면 서식 커밋, 모두 거절된 적용 제안은 '복구'. _tx 하나 = 기록 하나.
+   * /changes/resolve 는 100개 한도·번호가 묶음마다 밀려 '모두'를 한 번에 정할 수 없다(감사 format-page-review.md §3).
+   */
+  async rejectAll(id, user, agent) {
+    const by = this.authorName(user, agent);
+    const out = await this._tx(id, async () => {
+      const { doc, meta } = await this._load(id);
+      this._assertCanEdit(user, meta);
+      const ctx = this._ctx(id, doc, meta, by);
+      const all = doc.changes();
+      const ids = [...new Set(all.map((c) => Number(c.id)))];
+      const set = new Set(ids);
+      const owners = meta.proposals.filter((p) => p.status === 'applied' && (p.changeIds || []).some((c) => set.has(Number(c))));
+      if (all.some((c) => c.kind)) ctx.formatting = true;
+      const n = all.length;
+      if (ids.length) {
+        if (typeof doc.resolveChanges === 'function') this._engine(() => doc.resolveChanges(ids, 'reject'));
+        else for (const cid of [...ids].sort((a, b) => b - a)) this._engine(() => doc.rejectChange(cid));
+      }
+      ctx.dirty = n > 0;
+      this._syncChangeIds(meta, doc);
+      for (const p of owners) if (!p.changeIds.length) this._markUndone(ctx, p, by, '변경 거절로 복구');
+      this.store.log(meta, by, 'change.rejectAll', String(n));
+      return { n, version: await this._finish(ctx, `변경 ${n}건 모두 거절`) };
+    });
+    this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, by });
+    return out.n;
+  }
+
   // ───────── 파일·버전 ─────────
 
   /**
@@ -5261,7 +5370,7 @@ export class Service {
       outcome: this._outcome(meta, r), resolvedAt: r.resolvedAt ?? null, resolvedBy: r.resolvedBy ?? null,
     };
     if (r.route === 'queue' && this._tutorialChatGPTConfigured(r)) v.automation = this.tutorialChatGPTDelivery?.(meta.id, r.rid, this._attempt(r)) || { method: 'mcp-events', state: this.tutorialChatGPTReady?.() ? 'sending' : 'needs_subscription' };
-    if (!can) { v.instruction = null; v.instructionHidden = true; if (r.instructionSummaryBy !== 'ai') v.instructionSummary = ''; }
+    if (!can) { delete v.clarifications; v.instruction = null; v.instructionHidden = true; if (r.instructionSummaryBy !== 'ai') v.instructionSummary = ''; }
     else v.instructionHidden = false;
     return v;
   }
@@ -5494,8 +5603,8 @@ export class Service {
       attachments.push(item);
     }
     return {
-      kind: r.kind, preset: r.preset, label: r.label, instruction: r.instruction, target, ...(r.followUp ? { followUp: r.followUp } : {}),
-      ...(r.chat ? { chat: this._chatContext(meta, r) } : {}),
+      kind: r.kind, preset: r.preset, label: r.label, instruction: r.instruction, ...(r.clarifications?.length ? { clarifications: answeredQuestions(r) } : {}), target, ...(r.followUp ? { followUp: r.followUp } : {}),
+      ...((c) => (c ? { chat: c } : {}))(this._chatContext(meta, r)),
       ...(this._isStandardFormat(doc) ? { writingGuide: (() => { try { return this.writingGuideText('guide'); } catch { return null; } })() } : {}),
       context, tables: this._tablesFor(doc, r),
       tableInventory: { total: typeof doc.tables === 'function' ? doc.tables().length : 0, howTo: 'tables는 대상 근처 상세 일부입니다. 전체 표는 list_tables의 모든 페이지로 확인하세요.' },
@@ -5635,7 +5744,7 @@ export class Service {
   }
 
   /** 몇 번째 전달인지(다시 요청할 때마다 +1) — 브리지가 같은 알림을 한 번만 보이는 데 쓴다(event_id) */
-  _attempt(r) { return 1 + (r.log || []).filter((l) => l.action === 'retry').length; }
+  _attempt(r) { return 1 + (r.log || []).filter((l) => l.action === 'retry' || l.action === 'answer').length; }
 
   /** 요청 알림(SSE ai_request·snapshot): 지시 원문·대상 글은 싣지 않는다(에이전트가 get_request 로 읽는다) */
   _agentEvent(meta, r) {
@@ -5692,6 +5801,10 @@ export class Service {
 
   /** 요청 결과는 현재 맡은 에이전트 세션만 쓴다. 사람의 REST 의견·관리자의 완료 처리는 별도 권한을 따른다. */
   _assertResultClaim(r, user, session) {
+    if (r.status === 'awaiting_answer') throw new ServiceError('REQUEST_CLOSED', '사용자 답변을 기다리는 요청입니다', 409);
+    if (session && r.clarifications?.some(q => q.answer) && !user?.[API_SERVER_RUN] && r.status === 'pending') {
+      throw new ServiceError('CLAIM_REQUIRED', '답변을 받은 요청을 다시 맡아 주세요', 409);
+    }
     if (user?.[API_SERVER_RUN]) {
       if (r.status !== 'working' || !r.claim?.server || r.claim.run !== user[API_SERVER_RUN]) throw new ServiceError('REQUEST_CLOSED', '이 API 실행은 취소되거나 다른 실행으로 바뀌었습니다', 409);
       r.claim.expires = new Date(Date.now() + this._leaseMs()).toISOString();
@@ -5741,7 +5854,20 @@ export class Service {
    * POST /requests (§3.4·V3 §2.2). 경로(this.routeRequest): server 면 서버 AI 가 바로 처리, agent 면 대기 + 요청자의 에이전트에
    * ai_request 알림(WS 'delivered'), queue 면 대기열. 응답에 route, 요청에 route·routeWanted·delivery·claim.
    */
-  async createRequest(id, body, user, { followUp = null, recoveryOf = null, chat = null } = {}) {
+  async createRequest(id, body, user, opts = {}) {
+    // [hwpx-cowork] 2026-12-03(결정 A2): 대화 차례가 아닌 요청에도 문서 대화의 늘 쓰는 skill 묶음(.skill)을 첨부로(이미 붙은 같은 묶음은 다시 붙이지 않는다).
+    // 경로가 틀린 요청에는 붙이지 않고, 요청을 만들지 못하면 이번에 새로 붙인 묶음은 거둔다
+    const { chat = null, recoveryOf = null } = opts;
+    const route = body?.route == null || body.route === '' ? 'auto' : String(body.route);
+    if (!agencySkillOn() || chat || recoveryOf || !this.chat?.docSkillAttachments || !ROUTES.has(route)) return this._createRequestCore(id, body, user, opts);
+    let had; try { had = new Set((this._metaView(id).attachments || []).map((a) => String(a.aid))); } catch { return this._createRequestCore(id, body, user, opts); }
+    let extra = []; try { extra = (await this.chat.docSkillAttachments(id, user)).map(String); } catch { extra = []; }
+    const b2 = extra.length ? { ...(body || {}), attachments: [...new Set([...(body?.attachments || []).map(String), ...extra])] } : body;
+    try { return await this._createRequestCore(id, b2, user, opts); }
+    catch (e) { for (const aid of extra.filter((x) => !had.has(x))) { try { await this.deleteAttachment(id, aid, user); } catch { /* 지우지 못하면 남긴다 */ } } throw e; }
+  }
+
+  async _createRequestCore(id, body, user, { followUp = null, recoveryOf = null, chat = null } = {}) {
     body = this._legacyBody(body || {});
     const wanted = body.route == null || body.route === '' ? 'auto' : String(body.route);
     if (!ROUTES.has(wanted)) throw new ServiceError('BAD_ROUTE', `요청 경로가 올바르지 않습니다: ${wanted} (auto·agent·server·queue)`);
@@ -5861,7 +5987,7 @@ export class Service {
         : !this.aiFor(user.name) && wanted !== 'queue'
           ? (this.aiOn && !this.serverAiAllowed(user.name) ? '이 계정은 서버 AI 사용이 허용되지 않아 대기열에 넣었습니다' : '서버 AI 가 꺼져 있어 대기열에 넣었습니다')
           : '대기열에 넣었습니다';
-      return { queued: true, route: prep.route, request: prep.view, hint: `${why}. 각자의 AI 에이전트(MCP)에서 list_requests → get_request 로 가져가 처리합니다.` };
+      return { queued: true, route: prep.route, request: prep.view, hint: `${why}. 각자의 AI 실행기·에이전트(MCP)가 task 로 맡아 처리합니다.` };
     }
     this.hub.broadcast(id, { type: 'request', action: 'working', rid: prep.rid, by: prep.ai.agentName, owner: user.name });
     return { ...(await this._runAi(id, prep.rid, prep.input, user, prep.run, prep.ai)), route: 'server' };
@@ -5899,37 +6025,24 @@ export class Service {
   }
 
   async _runAiRecorded(id, rid, input, user, run, ai) {
-    if (input.options?.workflow === 'content_format') {
-      const r = this._req(this._meta(id), rid), attempt = this._attempt(r);
-      const actor = { ...user, agentAttempt: attempt, [API_SERVER_RUN]: run };
-      try {
-        const result = await runEditWorkflow({ ai, docId: id, requestId: rid, attempt,
-          getRequest: () => this.mcpGetRequest(id, rid, actor, { session: `api-${rid}` }),
-          openTools: () => openServiceApiTools({ service: this, user: actor, agent: ai.agentName, docId: id, requestId: rid, attempt, profile: 'workspace',
-            assertCurrent: async () => { const current = this._req(this._meta(id), rid); this._assertRequestAttempt(current, actor); this._assertResultClaim(current, actor, 'api'); } }),
-          call: (name, args) => name === 'publish_edit_workspace' ? this.publishEditWorkspace(id, rid, actor, ai.agentName, args)
-            : name === 'record_edit_stage' ? this.recordEditStage(id, rid, args, actor) : this.completeRequest(id, rid, args, actor, ai.agentName) });
-        return { ...result, version: this._meta(id).version };
-      } catch (e) {
-        debugRecord('edit.workflow.error', debugError(e));
-        const request = await this.failRequest(id, rid, { error: e.message, usage: e.usage, model: e.model, execution: 'tool-agent' }, actor, ai.agentName);
-        return { failed: true, request, usage: e.usage, version: this._meta(id).version };
-      }
-    }
-    // 새 MCP 연결(v2 — 2026-11-17): API 키(OpenAI·Claude·Gemini)도 Codex·Claude Code 실행기와 같은 작업 도구(read·edit·finish)로 처리한다.
-    // 예전 연결(아래 — 도구 + 최종 JSON)은 config.ai.mcp = 'v1'(또는 그 키의 ai.mcp 'v1'), 모의 AI·튜토리얼 예시 답변은 늘 예전 길
+    // 내용·형식 나눠 처리(실험 — options.workflow 'content_format')는 그 도구가 예전 MCP 연결(v1)에만 있어 2026-12-03 함께 지웠다(server/config.js 가 늘 끈다).
+    // 남아 있던 그 방식의 요청은 보통 요청처럼 아래 길로 간다
+    // API 키(OpenAI·Claude·Gemini)는 Codex·Claude Code 실행기와 같은 MCP v3 작업 도구(read·edit·finish)로 처리한다(_runAiV2).
+    // 아래 길은 도구를 쓰지 않는 처리자만 — 모의 AI·튜토리얼 예시 답변(정해 둔 결과를 그대로 저장). 예전 연결(v1 — 도구 + 최종 JSON)은 2026-12-03 지웠다
     const taskSurface = this._serverAiTaskSurface(ai);
     if (taskSurface) return this._runAiV2(id, rid, input, user, run, ai, taskSurface);
-    let result = null; let err = null;
-    let apiTools;
+    if (ai.supportsTools && !ai.mock) throw new ServiceError('AI_UNSUPPORTED', 'AI 처리자에 MCP v3 작업 도구 실행(runV2)이 없습니다', 500);
+    const runAttempt = this._attempt(this._req(this._meta(id), rid));
+    let result = null; let err = null; let apiTools = null;
     try {
-      // API 키(OpenAI·Claude·Gemini)는 MCP 도구를 함수 호출로 쓴다 — 같은 MCP 서버를 인메모리로 열어 문서·요청·시도를 고정(server/api-service-tools.js)
+      // 튜토리얼 예시 답변(server/tutorial-advanced.js exampleAi — runKind 'example', supportsTools·mock)은 준비된 MCP v3 호출(read·edit·read_skill_resource)을
+      // 서버 AI(_runAiV2)와 같은 v3 도구 연결로 다시 낸다 — 제안·메모는 그때 저장되고 진행 기록(작업 기록)에도 남는다(2026-12-03, 예전 연결 v1 도구를 지우며 옮김).
+      // 요청 완료는 아래(결과의 summary)에서 한다 — 예시 호출은 edit 의 done·finish 를 부르지 않는다
       if (ai.supportsTools) {
-        const r = this._req(this._meta(id), rid);
-        const actor = { ...user, agentAttempt: this._attempt(r), [API_SERVER_RUN]: run };
-        apiTools = await openServiceApiTools({ service: this, user: actor, agent: ai.agentName, docId: id, requestId: rid, attempt: actor.agentAttempt,
+        const actor = { ...user, agentAttempt: runAttempt, [API_SERVER_RUN]: run };
+        apiTools = await openServiceApiTools({ service: this, user: actor, agent: ai.agentName, docId: id, requestId: rid, attempt: runAttempt,
           assertCurrent: async () => { const latest = this._req(this._meta(id), rid); this._assertRequestAttempt(latest, actor); this._assertResultClaim(latest, actor, 'api'); },
-        });
+          requestStatus: async () => { const latest = this._req(this._meta(id), rid); this._assertRequestAttempt(latest, actor); return { status: latest.status, attempt: this._attempt(latest) }; } });
       }
       result = await ai.run(input, { toolContext: apiTools?.context });
     } catch (e) { err = e; debugRecord('service.ai.error', debugError(e)); }
@@ -5956,6 +6069,10 @@ export class Service {
       const r = this._req(meta, rid);
       const handler = ai.agentName;   // 서버 AI 결과의 작성자는 언제나 그 실행의 서버 AI(요청의 handledBy 가 그새 에이전트로 바뀌었어도)
       const ctx = this._ctx(id, doc, meta, handler);
+      if (r.clarifications?.some(q => q.attempt === runAttempt && q.askedBy === user.name)) {
+        if (validEditUsage((result || err)?.usage)) { saveQuestionUsage(r, runAttempt, user.name, result || err); this.store.saveMeta(meta); this._otelUsage(id, r, (result || err).usage, (result || err).model, runAttempt); }
+        return { paused: true, request: this._reqView(meta, r, user) };
+      }
       if (r.status !== 'working' || !run || r.claim?.server !== true || r.claim.run !== run) return { cancelled: true, request: this._reqView(meta, r, user), version: meta.version };
       r.handledBy = handler;
       const at = nowIso();
@@ -5968,6 +6085,7 @@ export class Service {
         ctx.reqs.add(rid);
         this.store.log(meta, handler, 'ai.failed', `#${rid} ${r.error}`);
         const version = await this._finish(ctx, `AI 작업 #${rid} 실패`);
+        this._otelEnd(id, r); this._otelUsage(id, r, r.usage, r.model, runAttempt);
         debugRecord('service.request.failed', { error: debugError(err), request: { status: r.status, error: r.error, usage: r.usage }, version });
         return { failed: true, request: this._reqView(meta, r, user), version };
       }
@@ -5993,6 +6111,7 @@ export class Service {
         r.skipped = res.skipped;
         r.log.push({ at, by: handler, action: 'failed', detail: r.error }); ctx.reqs.add(rid);
         const version = await this._finish(ctx, `AI 작업 #${rid} 결과 저장 실패`);
+        this._otelEnd(id, r); this._otelUsage(id, r, r.usage, r.model, runAttempt);
         return { failed: true, request: this._reqView(meta, r, user), version };
       }
       if (!this._hasRequestResults(meta, r)) {
@@ -6020,10 +6139,12 @@ export class Service {
       this._autoApplyProposals(ctx, this._reqProposals(meta, r), user, handler);
       this._applyWanted(ctx, res.created, user, handler);
       const version = await this._finish(ctx, `AI 작업 #${rid} 결과`);
+      this._otelEnd(id, r); this._otelUsage(id, r, r.usage, r.model, runAttempt);
       const memoList = this._memoItems(doc, meta, user);
       return { request: this._reqView(meta, r, user), proposals: res.created, comments: res.comments.map((mid) => memoList.find((m) => m.id === mid)).filter(Boolean), skipped: res.skipped, usage: r.usage, model: r.model, version };
     });
     const by = ai.agentName;
+    if (out.paused) return { awaitingAnswer: true, request: out.request, proposals: [], comments: [] };
     if (out.cancelled) return { queued: false, cancelled: true, request: out.request, proposals: [], comments: [] };
     this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, by });
     if (out.failed) {
@@ -6037,15 +6158,12 @@ export class Service {
   }
 
   /**
-   * 서버 AI·서버에 등록한 개인 키가 새 MCP 연결(v2)로 도는가: 그 AI 에 밝힌 ai.mcp > config.ai.mcp > 기본 'v3'(TSV).
-   * 도구를 쓰지 않는 모의 AI·runV2 가 없는 실행기(튜토리얼 예시 답변 등)는 예전 길
+   * 서버 AI·서버에 등록한 개인 키가 MCP v3 작업 도구로 도는가: 도구를 쓰는 처리자(runV2)면 언제나 'v3'(2026-12-03 — config.ai.mcp 의 'v1'·'v2' 는 보지 않는다).
+   * 도구를 쓰지 않는 모의 AI·튜토리얼 예시 답변은 null(정해 둔 결과를 저장하는 길)
    */
   _serverAiTaskSurface(ai) {
     if (!ai?.supportsTools || ai.mock || typeof ai.runV2 !== 'function') return null;
-    let fallback = 'v3';
-    try { fallback = normalizeMcp(this.cfg?.ai?.mcp) || 'v3'; } catch { /* 틀린 값이면 AiProposer 가 이미 AI 를 꺼 두었다 */ }
-    const surface = ai.mcp || fallback;
-    return isTaskSurface(surface) ? surface : null;
+    return MCP_SURFACE;
   }
 
   /**
@@ -6075,9 +6193,13 @@ export class Service {
       const { doc, meta } = await this._load(id);
       const r = this._req(meta, rid);
       const handler = ai.agentName;
+      if (r.clarifications?.some(q => q.attempt === actor.agentAttempt && q.askedBy === actor.name)) {
+        if (validEditUsage(used?.usage)) { saveQuestionUsage(r, actor.agentAttempt, actor.name, used); this.store.saveMeta(meta); this._otelUsage(id, r, used.usage, used.model, actor.agentAttempt); }
+        return { paused: true, request: this._reqView(meta, r, user) };
+      }
       if (!run || r.claim?.server !== true || r.claim.run !== run || !['working', 'done', 'failed'].includes(r.status)) return { cancelled: true, request: this._reqView(meta, r, user), version: meta.version };
       // 모델을 부른 실행만 사용량·실행 경로를 적는다(요청 내용을 만들다 실패했으면 비워 둔다)
-      if (validEditUsage(used?.usage)) { r.usage = { ...used.usage }; r.execution = 'tool-agent'; }
+      if (validEditUsage(used?.usage)) { r.usage = { ...used.usage }; r.execution = 'tool-agent'; this._otelUsage(id, r, used.usage, used.model, actor.agentAttempt); }
       if (typeof used?.model === 'string' && used.model.trim()) r.model = used.model.slice(0, 200);
       if (r.status === 'working') {
         const at = nowIso(); const ctx = this._ctx(id, doc, meta, handler);
@@ -6087,6 +6209,7 @@ export class Service {
         ctx.reqs.add(rid);
         this.store.log(meta, handler, 'ai.failed', `#${rid} ${r.error}`);
         const version = await this._finish(ctx, `AI 작업 #${rid} 실패`);
+        this._otelEnd(id, r);
         debugRecord('service.request.failed', { error: err ? debugError(err) : null, request: { status: r.status, error: r.error, usage: r.usage }, version });
         return { failed: true, closedHere: true, request: this._reqView(meta, r, user), version };
       }
@@ -6099,6 +6222,7 @@ export class Service {
         skipped: [], usage: r.usage, model: r.model, version: meta.version };
     });
     const by = ai.agentName;
+    if (out.paused) return { awaitingAnswer: true, request: out.request, proposals: [], comments: [] };
     if (out.cancelled) return { queued: false, cancelled: true, request: out.request, proposals: [], comments: [] };
     if (out.failed) {
       // 여기서 실패로 닫았을 때만 알린다(모델이 finish(error)로 닫았으면 그때 알렸다)
@@ -6187,6 +6311,20 @@ export class Service {
     const item = activityItem(tool, args, { value, text, isError });
     if (!item || !docId) return null;
     let meta; try { meta = this._metaView(docId); } catch { return null; }   // 요청을 찾기만 — 읽기 전용 meta(AI 도구 호출마다 지난다)
+    const r = this._activityRequest(meta, rid, session, user);
+    if (!r) return null;
+    // 맡은 시간 늘리기는 줄을 만들지 않는다 — 다만 다시 요청·답변(경계 줄 retry·answer) 뒤에 다시 맡으면 새 줄(2026-12-03: 예전에는 claim_next_request 가 이 검사 밖이라 남았다)
+    if (['start_request', 'claim_next_request', 'task'].includes(tool)) {
+      const list = this.activity.list(docId, r.rid); const from = list.findLastIndex((x) => x.tool === 'retry' || x.tool === 'answer');
+      if (list.slice(from + 1).some((x) => ['start_request', 'claim_next_request', 'task'].includes(x.tool))) return null;
+    }
+    const row = this.activity.add(docId, r.rid, { ...item, ...(Number.isFinite(ms) ? { ms: Math.round(ms) } : {}) });
+    this.hub.broadcast(docId, { type: 'activity', rid: r.rid, item: row });
+    return row;
+  }
+
+  /** 도구 호출이 속한 요청: 인자의 요청 번호, 없으면(읽기 도구) 이 세션이 그 문서에서 맡아 처리 중인 요청(진행 기록·텔레메트리가 같은 규칙) */
+  _activityRequest(meta, rid, session, user) {
     let r = rid != null ? meta.requests.find((x) => x.rid === Number(rid)) : null;
     if (!r && rid == null) {
       // 서버 AI(메모리 연결)의 세션은 'api-<요청 번호>'(server/api-service-tools.js)
@@ -6194,11 +6332,33 @@ export class Service {
       r = own != null ? meta.requests.find((x) => x.rid === Number(own))
         : meta.requests.filter((x) => x.status === 'working' && this._holdsClaim(x, user, session)).pop();
     }
+    return r || null;
+  }
+
+  /**
+   * 텔레메트리(server/telemetry.js): MCP 도구 호출을 묶을 요청·시도 — 진행 기록과 같은 찾기(_activityRequest). attempt 를 주면(expected_attempt) 그 시도
+   * (다시 요청한 뒤 옛 실행이 부른 호출은 옛 시도의 추적으로). 못 찾으면 null
+   */
+  telemetryTarget(docId, { rid = null, attempt = null, session = null, user = null } = {}) {
+    if (!docId) return null;
+    let meta; try { meta = this._metaView(docId); } catch { return null; }
+    const r = this._activityRequest(meta, rid, session, user);
     if (!r) return null;
-    if ((tool === 'start_request' || tool === 'task') && this.activity.list(docId, r.rid).some((x) => x.tool === 'start_request' || x.tool === 'claim_next_request' || x.tool === 'task')) return null;   // 맡은 시간 늘리기는 줄을 만들지 않는다
-    const row = this.activity.add(docId, r.rid, { ...item, ...(Number.isFinite(ms) ? { ms: Math.round(ms) } : {}) });
-    this.hub.broadcast(docId, { type: 'activity', rid: r.rid, item: row });
-    return row;
+    return { rid: r.rid, attempt: Number(attempt) > 0 ? Number(attempt) : this._attempt(r) };
+  }
+
+  /** 텔레메트리: 요청 시도 하나가 끝났다(완료·실패·취소·질문) → 그 시도의 뿌리 구간. 부가 기능이라 던지지 않는다. extra: { status?, endReason? } */
+  _otelEnd(id, r, extra) {
+    const tel = this.telemetry;
+    if (!tel?.enabled || !r) return;
+    try { tel.requestEnd(hwpxRequestEnd(id, r, this._attempt(r), extra)); } catch { /* 부가 기능 */ }
+  }
+
+  /** 텔레메트리: 그 시도의 토큰 사용량(실행기는 완료 뒤 따로 보낸다 — 같은 시도 번호면 같은 추적으로 묶인다) */
+  _otelUsage(id, r, usage, model = null, attempt = null) {
+    const tel = this.telemetry;
+    if (!tel?.enabled || !r || usage == null) return;
+    try { tel.usage({ docId: id, kind: 'hwpx', rid: r.rid, attempt: Number(attempt) > 0 ? Number(attempt) : this._attempt(r), usage, model: model || r.model || null }); } catch { /* 부가 기능 */ }
   }
 
   /** 요청 하나의 진행 기록(문서를 볼 수 있는 사람 — 줄 글에 문서 글·지시가 없다) */
@@ -6233,18 +6393,53 @@ export class Service {
     return out.view;
   }
 
+  async questionUsage(id, rid, body, user) {
+    this.assertDocRead(id, user);
+    return this._tx(id, async () => {
+      const meta = this._meta(id); const r = this._req(meta, rid);
+      saveQuestionUsage(r, body.attempt, user.name, body);
+      this.store.saveMeta(meta);
+      this._otelUsage(id, r, body.usage, body.model, body.attempt);
+      return { ok: true };
+    });
+  }
+
+  async askRequest(id, rid, body, user, agent) {
+    this.assertDocRead(id, user);
+    const out = await this._tx(id, async () => {
+      const meta = this._meta(id);
+      const r = this._req(meta, rid);
+      this._assertRequestAttempt(r, user);
+      const owns = user[API_SERVER_RUN] ? r.claim?.server && r.claim.run === user[API_SERVER_RUN]
+        : this._holdsClaim(r, user, this._sessionOf(user, agent));
+      if (r.example || !owns) throw new ServiceError('NOT_OWNER', '현재 요청을 맡은 실행기만 질문할 수 있습니다', 403);
+      if (r.status === 'working' && this._claimExpired(r.claim)) throw new ServiceError('CLAIMED', '요청을 다시 맡은 뒤 질문해 주세요', 409);
+      const changed = r.status !== 'awaiting_answer';
+      const item = askQuestion(r, body, this._attempt(r), user.name);
+      if (changed) {
+        r.log.push({ at: item.askedAt, by: this.authorName(user, agent), action: 'ask', detail: '사용자 답변 대기' });
+        this.store.saveMeta(meta);
+        this._otelEnd(id, r);   // 텔레메트리: 이 시도는 질문으로 끝(답을 받으면 다음 시도)
+      }
+      return { receipt: questionReceipt(item), owner: r.by, version: meta.version, changed };
+    });
+    if (out.changed) this.hub.broadcast(id, { type: 'request', action: 'asked', rid: Number(rid), owner: out.owner, version: out.version });
+    return out.receipt;
+  }
+
   async cancelRequest(id, rid, user) {
     const out = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
       const ctx = this._ctx(id, doc, meta, user.name);
       const r = this._req(meta, rid);
       if (!this._canEditRequest(user, r)) throw new ServiceError('FORBIDDEN', '요청자·관리자만 취소할 수 있습니다', 403);
-      if (r.status !== 'pending' && r.status !== 'working') throw new ServiceError('STATE', `대기·처리 중인 요청만 취소할 수 있습니다(지금: ${r.status})`, 409);
+      if (!['pending', 'working', 'awaiting_answer'].includes(r.status)) throw new ServiceError('STATE', `진행 중인 요청만 취소할 수 있습니다(지금: ${r.status})`, 409);
       const at = nowIso();
       r.status = 'cancelled'; r.doneAt = at; r.log.push({ at, by: user.name, action: 'cancel', detail: '취소' });
       ctx.reqs.add(r.rid);
       this.store.log(meta, user.name, 'request.cancel', `#${r.rid}`);
       const version = await this._finish(ctx, `AI 작업 #${r.rid} 취소`);
+      this._otelEnd(id, r);
       const agentClaim = r.claim && !r.claim.server ? r.claim : null;   // 서버 AI 선점(server: true)은 알릴 에이전트가 없다
       return { view: this._reqView(meta, r, user), version, prefer: agentClaim?.session || r.delivery?.session || null, claimBy: agentClaim?.by ?? null };
     });
@@ -6262,13 +6457,15 @@ export class Service {
    * 다시 요청: 처음 고른 경로(routeWanted, 없으면 auto)로 다시 정한다. server 면 서버 AI 가 바로 처리(WS 'working'),
    * 아니면 대기열로 돌린다(WS 'requeued') — agent 면 요청자의 에이전트에 다시 알린다(attempt+1, WS 'delivered').
    */
-  async retryRequest(id, rid, user) {
+  async retryRequest(id, rid, user, answer = null) {
     const prep = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
       const ctx = this._ctx(id, doc, meta, user.name);
       const r = this._req(meta, rid);
       if (!this._canEditRequest(user, r)) throw new ServiceError('FORBIDDEN', '요청자·관리자만 다시 요청할 수 있습니다', 403);
-      if (!['failed', 'cancelled', 'done'].includes(r.status)) throw new ServiceError('STATE', `실패·취소·완료된 요청만 다시 할 수 있습니다(지금: ${r.status})`, 409);
+      if (answer !== null) {
+        if (!recordAnswer(r, answer, user)) return { alreadyAnswered: true, view: this._reqView(meta, r, user) };
+      } else if (!['failed', 'cancelled', 'done'].includes(r.status)) throw new ServiceError('STATE', `실패·취소·완료된 요청만 다시 할 수 있습니다(지금: ${r.status})`, 409);
       if (meta.tutorial === true) r.tutorial = true;
       if (this._exampleDoc(meta)) r.ownAi = true;
       if (this._tutorialApiOnly(r.by, r) && !this.aiFor(r.by, r) && !this._tutorialAgent(r.by, r) && !this._tutorialQueueFallback(r)) throw this._tutorialApiUnavailable();
@@ -6280,13 +6477,13 @@ export class Service {
         r.usagePast = [...past, { attempt: this._attempt(r), status: r.status, model: r.model || null, agent: r.handledBy || null, doneAt: r.doneAt || null, usage: { ...r.usage } }].slice(-200);
         delete r.usage;
       }
-      r.error = null; r.doneAt = null; r.takeovers = 0; r.log.push({ at, by: user.name, action: 'retry', detail: '다시 요청' });
+      r.error = null; r.doneAt = null; r.takeovers = 0; r.log.push({ at, by: user.name, action: answer ? 'answer' : 'retry', detail: answer ? '답변을 받아 이어서 처리' : '다시 요청' });
       // 쓰지 않는 실험 방식으로 만들었던 요청은 보통 방식으로 다시 돌린다(_contentFormatOn — 앞 시도의 작업 사본 기록은 그대로 둔다)
       if (r.options?.workflow === 'content_format' && !this._contentFormatOn()) delete r.options.workflow;
       // 진행 기록에 경계 줄(앞 시도의 줄은 남긴다)
-      this.hub.broadcast(id, { type: 'activity', rid: r.rid, item: this.activity.add(id, r.rid, { tool: 'retry', label: '다시 요청', ok: true }, at) });
-      this.store.log(meta, user.name, 'request.retry', `#${r.rid}`);
-      const wanted = ROUTES.has(r.routeWanted) ? r.routeWanted : 'auto';
+      this.hub.broadcast(id, { type: 'activity', rid: r.rid, item: this.activity.add(id, r.rid, { tool: answer ? 'answer' : 'retry', label: answer ? '답변을 받아 이어서 처리' : '다시 요청', ok: true }, at) });
+      this.store.log(meta, user.name, answer ? 'request.answer' : 'request.retry', `#${r.rid}`);
+      const wanted = answer && ROUTES.has(r.route) ? r.route : ROUTES.has(r.routeWanted) ? r.routeWanted : 'auto';
       let route = this._usableRoute(this.routeRequest(meta, r, user, wanted), r.by, r);
       if (r.options?.workflow === 'content_format' && route === 'agent') route = 'queue';
       r.route = route; r.delivery = null; r.claim = null;
@@ -6306,6 +6503,7 @@ export class Service {
       if (route === 'agent') { to = this._deliverRequest(meta, r); this.store.saveMeta(meta); }
       return { input: null, route: r.route, wanted, to, view: this._reqView(meta, r, user), version };
     });
+    if (prep.alreadyAnswered) return { request: prep.view };
     const owner = prep.view.by;
     if (prep.route === 'server' || prep.route === 'example') {
       this.hub.broadcast(id, { type: 'request', action: 'working', rid: Number(rid), by: user.name, owner, version: prep.version });
@@ -6482,6 +6680,7 @@ export class Service {
     return {
       docId: m.id, title: m.title, rid: r.rid, attempt: this._attempt(r), kind: r.kind, label: r.label, preset: r.preset, status: r.status, by: r.by, at: r.at, handledBy: r.handledBy,
       target: { ref: r.target.ref, start: r.target.start, end: r.target.end, text: r.target.text || '', refs: r.target.refs, tableKey: r.target.tableKey || null, scope: r.target.scope || null },
+      ...(!v.instructionHidden && r.clarifications?.length ? { clarifications: answeredQuestions(r), askedAttempt: r.clarifications.at(-1).attempt } : {}),
       instruction: v.instruction, instructionHidden: v.instructionHidden, options: r.options, summary: r.summary, summaryBy: r.summaryBy, error: r.error || null,
       attachments: r.attachments.map((aid) => { const a = m.attachments.find((x) => x.aid === aid); const i = r.attachmentInfo.find((x) => x.aid === aid); return { aid, name: a?.name || i?.name || aid, kind: a?.kind || i?.kind || 'other', chars: a?.text?.chars ?? null, deleted: !a }; }),
       resultAttachments: r.resultAttachments.map(aid => { const a = m.attachments.find(x => x.aid === aid); return { aid, name: a?.name || aid, kind: a?.kind || 'other', deleted: !a }; }),
@@ -6499,7 +6698,8 @@ export class Service {
 
   /** 문서 대화 맥락(server/chat.js contextFor) — 대화 파일이 없거나 읽지 못하면 모드만 */
   _chatContext(meta, r) {
-    if (!r?.chat) return null;
+    // [hwpx-cowork] 2026-12-03(결정 A2): 대화 차례가 아닌 요청 — 문서 대화에 걸어 둔 늘 쓰는 skill·문서 지침만(없으면 null)
+    if (!r?.chat) { if (!agencySkillOn()) return null; try { return this.chat?.docContextFor?.(meta, r) || null; } catch (e) { console.error('[문서 지침 맥락]', e); return null; } }
     let c = null;
     try { c = this.chat?.contextFor(meta, r) || null; } catch (e) { console.error('[문서 대화 맥락]', e); c = null; }
     return c || { mode: r.chat.mode || 'edit', history: [], instructions: '' };
@@ -6681,6 +6881,7 @@ export class Service {
         r.log.push({ at, by: '서버', action: 'failed', detail: '실험 방식 끝냄' });
         ctx.reqs.add(r.rid); this.store.log(meta, by, 'ai.failed', `#${r.rid} ${r.error}`);
         const version = await this._finish(ctx, `AI 작업 #${r.rid} 실험 방식 끝냄`);
+        this._otelEnd(id, r, { endReason: 'workflow_off' });
         return { view: this._reqView(meta, r, user), version, closed: '내용·형식 나눠 처리(실험)는 더 쓰지 않아 실패로 닫았습니다' };
       }
       // 보통 요청을 실험 방식으로 맡으려는 호출(start_request 의 workflow)은 거절한다 — 요청은 그대로 두므로 workflow 없이 다시 맡으면 된다
@@ -6695,11 +6896,13 @@ export class Service {
         r.log.push({ at, by: '서버', action: 'failed', detail: '되풀이 멈춤' });
         ctx.reqs.add(r.rid); this.store.log(meta, by, 'ai.failed', `#${r.rid} ${r.error}`);
         const version = await this._finish(ctx, `AI 작업 #${r.rid} 자동 재처리 멈춤`);
+        this._otelEnd(id, r, { endReason: 'lease_expired' });   // 텔레메트리: 맡은 시간이 끝나 이어받기 한도를 넘음
         return { view: this._reqView(meta, r, user), version, closed: '처리 도중 여러 번 멈춰 자동으로 다시 맡지 않습니다(실패로 표시했습니다)' };
       }
       if (takeover) r.takeovers = (r.takeovers || 0) + 1;
       r.status = 'working'; r.handledBy = agent || user.name;
       r.claim = renew ? { ...r.claim, expires: new Date(now + this._leaseMs()).toISOString() } : this._newClaim(user, agent, sess, now);
+      if (!renew && runKind) r.claim.runKind = String(runKind).slice(0, 40);   // 맡은 실행기 종류(텔레메트리 hwpx.runner.kind — 밝힌 실행기만)
       if (!renew) r.log.push({ at: nowIso(), by, action: 'working', detail: takeover ? '처리 이어받음' : '처리 시작' });
       ctx.reqs.add(r.rid);
       const version = await this._finish(ctx, `AI 작업 #${r.rid} 처리 시작`);
@@ -6761,7 +6964,7 @@ export class Service {
       }
       this._assertTutorialApiActor(r, user, sess);
       if (r.status === 'cancelled') throw new ServiceError('REQUEST_CLOSED', '취소된 요청입니다', 409);
-      if (user.role !== 'admin') this._assertResultClaim(r, user, sess);
+      if (r.status === 'awaiting_answer' || user.role !== 'admin') this._assertResultClaim(r, user, sess);
       const sameSummary = !summary || !String(summary).trim() || r.aiSummary === String(summary).trim()
         || (!!noChangesReason && r.noChangesReason === String(noChangesReason).trim());
       const sameInstruction = !instructionSummary || !String(instructionSummary).trim() || r.instructionSummary === String(instructionSummary).trim();
@@ -6771,6 +6974,7 @@ export class Service {
         if (model) r.model = model;
         if (execution) r.execution = execution;
         if (usage != null || model || execution) this.store.saveMeta(meta);
+        this._otelUsage(id, r, usage, model);   // 실행기는 완료 뒤 사용량을 이 길로 한 번 더 보낸다
         return { view: this._reqView(meta, r, user), version: meta.version, unchanged: true }; }
       if (!this._hasRequestResults(meta, r)) {
         const reason = String(noChangesReason || '').trim();
@@ -6795,6 +6999,7 @@ export class Service {
       this._autoApplyProposals(ctx, this._reqProposals(meta, r), user, agent || 'AI');
       this._applyWanted(ctx, this._reqProposals(meta, r), user, agent || 'AI');
       const version = await this._finish(ctx, `AI 작업 #${r.rid} 완료`);
+      this._otelEnd(id, r); this._otelUsage(id, r, usage, model);
       return { view: this._reqView(meta, r, user), version };
     });
     if (!out.unchanged) this.hub.broadcast(id, { type: 'request', action: 'done', rid: Number(rid), by, owner: out.view.by, version: out.version });
@@ -6821,6 +7026,7 @@ export class Service {
         if (model) r.model = model;
         if (execution) r.execution = execution;
         if (usage != null || model || execution) this.store.saveMeta(meta);
+        this._otelUsage(id, r, usage, model);
         return { view: this._reqView(meta, r, user), version: meta.version, unchanged: true }; }
       if (r.status !== 'working') throw new ServiceError('STATE', '맡아 처리 중인 요청만 실패를 기록할 수 있습니다', 409);
       const ctx = this._ctx(id, doc, meta, by);
@@ -6831,6 +7037,7 @@ export class Service {
       r.log.push({ at: r.doneAt, by, action: 'failed', detail: '실패' });
       ctx.reqs.add(r.rid); this.store.log(meta, by, 'ai.failed', `#${r.rid} ${message}`);
       const version = await this._finish(ctx, `AI 작업 #${r.rid} 실패`);
+      this._otelEnd(id, r); this._otelUsage(id, r, usage, model);
       return { view: this._reqView(meta, r, user), version };
     });
     if (!out.unchanged) this.hub.broadcast(id, { type: 'request', action: 'failed', rid: Number(rid), by, owner: out.view.by, version: out.version });

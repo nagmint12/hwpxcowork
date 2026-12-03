@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeFileAtomic } from './store.js';
 import { ServiceError } from './service.js';
-import { BUILTIN_SKILLS, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand } from './chat-skills.js';
+import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand } from './chat-skills.js';
 
 export const CHAT_MODES = Object.freeze(['ask', 'edit', 'review']);
 export const MODE_LABEL = Object.freeze({ ask: '질문', edit: '편집', review: '검토' });
@@ -124,6 +124,7 @@ const countsText = (c) => {
 /** 앞 대화 한 차례의 AI 쪽 글(브리프·내보내기) */
 function aiTurnText(r, meta) {
   if (!r) return '(보내지 못함)';
+  if (r.status === 'awaiting_answer') return '(요청자의 답변 대기)';
   if (r.status === 'pending' || r.status === 'working') return '(아직 답하지 않음)';
   if (r.status === 'cancelled') return '(멈춤)';
   if (r.status === 'failed') return `(실패: ${clip(r.error || '', 200)})`;
@@ -241,14 +242,14 @@ export function createChat({ config, service }) {
     return v;
   }
   function getSkill(sid, user) {
-    const k = String(sid).startsWith('b:') ? BUILTIN_SKILLS.find((b) => b.id === sid) : readSkill(String(sid));
+    const k = String(sid).startsWith('b:') ? builtinSkills().find((b) => b.id === sid) : readSkill(String(sid));
     if (!k || !visible(k, user)) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
     return k;
   }
   function listSkills(user) {
     const fav = new Set(me(user.name).favorites);
     const order = { personal: 0, shared: 1, builtin: 2 };
-    return [...BUILTIN_SKILLS, ...storedSkills().filter((k) => visible(k, user))]
+    return [...builtinSkills(), ...storedSkills().filter((k) => visible(k, user))]
       .map((k) => ({ ...skillView(k, user), favorite: fav.has(k.id) }))
       .sort((a, b) => (b.favorite - a.favorite) || (order[a.scope] - order[b.scope]) || a.name.localeCompare(b.name, 'ko'));
   }
@@ -302,6 +303,40 @@ export function createChat({ config, service }) {
     if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
     const name = clip(k.scope === 'builtin' || k.owner !== user.name ? k.name : `${k.name} 사본`, 40);
     return createSkill(user, { name, command: k.command, description: k.description, instructions: k.instructions, starter: k.starter, mode: k.mode, tags: k.tags, scope: 'personal' }, { archive });
+  }
+  /**
+   * [hwpx-cowork] 2026-12-03 기관 서식 skill(server/agency-skill.js): 묶음째 내 skill 로 저장 — sid 가 있거나 같은 이름의 내 skill 이 있으면 새 판.
+   * 앞 판은 skills/history/<id>.v<판>.{json,skill} 로 남긴다(지우지 않음 — 되돌릴 수 있게). → skillView + previous(앞 판 번호)
+   */
+  function putSkillVersion(user, body, { archive = null, sid = null } = {}) {
+    const fields = wrapSkill(() => cleanSkill(body, { partial: false }));
+    const prev = sid ? readSkill(String(sid)) : storedSkills().find((k) => k.scope === 'personal' && k.owner === user.name && k.name === fields.name) || null;
+    if (sid && !prev) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
+    if (prev && !(prev.scope === 'personal' && prev.owner === user.name)) throw fail('FORBIDDEN', '내 skill 만 새 판으로 저장할 수 있습니다(공용·기본 제공은 복사해서)', 403);
+    if (!prev) { const v = createSkill(user, { ...fields, scope: 'personal' }, { archive }); return { ...v, previous: null }; }
+    const hist = path.join(files.skills, 'history');
+    fs.mkdirSync(hist, { recursive: true });
+    const ver = prev.version || 1;
+    writeJson(path.join(hist, `${prev.id}.v${ver}.json`), prev);
+    try { fs.copyFileSync(files.archive(prev.id), path.join(hist, `${prev.id}.v${ver}.skill`)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    const at = nowIso();
+    const next = { ...prev, ...fields, version: ver + 1, updatedAt: at };
+    if (archive) {
+      fs.writeFileSync(files.archive(prev.id), archive);
+      next.archive = { name: `${(next.command || next.name).replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40)}.skill`, size: archive.length, sha: crypto.createHash('sha256').update(archive).digest('hex') };
+    }
+    writeJson(files.skill(prev.id), next);
+    return { ...skillView(next, user), previous: ver };
+  }
+  /** 내 skill 하나(id·이름·/명령으로) + 묶음 바이트 — 공용·기본 제공·남의 것은 거절 */
+  function findOwnSkill(user, key) {
+    const want = String(key || '').trim(); const cmd = normCommand(want);
+    const k = (SID.test(want) && readSkill(want)) || storedSkills().find((x) => x.owner === user.name && x.scope === 'personal' && (x.name === want || (cmd && x.command === cmd)))
+      || storedSkills().find((x) => x.name === want || (cmd && x.command === cmd)) || builtinSkills().find((b) => b.name === want || b.command === cmd);
+    if (!k) throw fail('NO_SKILL', `skill 「${want}」 이 없습니다`, 404);
+    if (!(k.scope === 'personal' && k.owner === user.name)) throw fail('FORBIDDEN', k.scope === 'builtin' ? '기본 제공 skill 은 고칠 수 없습니다 — 복사해서 고치세요' : '요청한 사람의 내 skill 만 고칠 수 있습니다(공용은 복사해서)', 403);
+    let archive = null; if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
+    return { skill: k, archive };
   }
   async function importSkill(user, { name, bytes, scope }) {
     let parsed;
@@ -413,11 +448,11 @@ export function createChat({ config, service }) {
     if (u.rid != null) return meta.requests.find((r) => r.rid === u.rid) || null;
     return meta.requests.find((r) => r.chat?.thread === t.id && r.chat?.turn === u.id) || null;
   };
-  function reqBrief(r, meta) {
+  function reqBrief(r, meta, user) {
     if (!r) return null;
     return {
-      rid: r.rid, status: r.status, route: r.route ?? null, handledBy: r.handledBy || null, at: r.at, doneAt: r.doneAt || null,
-      reply: replyOf(r), error: r.error || null, results: resultCounts(r, meta), attempt: 1 + (r.log || []).filter((l) => l.action === 'retry').length,
+      rid: r.rid, by: r.by, status: r.status, ...(r.clarifications?.length && !instructionHidden(meta, r, user) ? { clarifications: r.clarifications } : {}), route: r.route ?? null, handledBy: r.handledBy || null, at: r.at, doneAt: r.doneAt || null,
+      reply: replyOf(r), error: r.error || null, results: resultCounts(r, meta), attempt: 1 + (r.log || []).filter((l) => l.action === 'retry' || l.action === 'answer').length,
       model: r.model || null,
     };
   }
@@ -431,7 +466,7 @@ export function createChat({ config, service }) {
     const hidden = !!t.main && (r ? instructionHidden(meta, r, user) : (!!by && by !== user.name));
     return { id: u.id, at: u.at, by, mine: by === user.name, text: hidden ? null : u.text, hidden, mode: u.mode || null, origin: u.origin || 'chat', kindLabel: u.kindLabel || null, history: !!u.history,
       target: u.target, attachments: u.attachments || [], skills: u.skills || [], superseded: !!u.superseded, rid: r?.rid ?? u.rid ?? null,
-      request: reqBrief(r, meta), error: u.error || null, editOf: u.editOf || null };
+      request: reqBrief(r, meta, user), error: u.error || null, editOf: u.editOf || null };
   }
   function threadView(t, user, meta = metaOf(t.docId)) {
     const turns = effectiveTurns(t, meta);
@@ -593,7 +628,7 @@ export function createChat({ config, service }) {
         if (stored) { stored.superseded = true; marked.push(u.id); }
         else if (u.rid != null && !t.hidden.includes(u.rid)) { t.hidden.push(u.rid); marked.push(`r:${u.rid}`); }
         const r = requestOf(meta, t, u);
-        if (r && ['pending', 'working'].includes(r.status)) cancel.push(r.rid);
+        if (r && ['pending', 'working', 'awaiting_answer'].includes(r.status)) cancel.push(r.rid);
       } else if (body.replace) {
         const i = t.turns.findIndex((u) => u.id === body.replace && !u.superseded);
         if (i < 0) throw fail('NO_TURN', '고칠 차례가 없습니다', 404);
@@ -603,7 +638,7 @@ export function createChat({ config, service }) {
           if (u.superseded) continue;
           u.superseded = true; marked.push(u.id);
           const r = requestOf(meta, t, u);
-          if (r && ['pending', 'working'].includes(r.status)) cancel.push(r.rid);
+          if (r && ['pending', 'working', 'awaiting_answer'].includes(r.status)) cancel.push(r.rid);
         }
       }
       const mine = me(user.name);
@@ -674,7 +709,7 @@ export function createChat({ config, service }) {
   }
   async function stopTurn(docId, tid, uid, user) {
     const { t, r } = turnRequest(docId, tid, uid, user);
-    if (['pending', 'working'].includes(r.status)) await service.cancelRequest(docId, r.rid, user);
+    if (['pending', 'working', 'awaiting_answer'].includes(r.status)) await service.cancelRequest(docId, r.rid, user);
     broadcast(docId, t, 'turn');
     return threadView(readThread(docId, tid) || t, user);
   }
@@ -741,6 +776,24 @@ export function createChat({ config, service }) {
    * 켜지 않았으면 earlier(앞 차례 수)만 — v3 AI 는 필요할 때 read(view='chat', id=요청 번호)로 읽는다.
    * 실을 때 한도: 요청한 사람의 앞 대화 차례 수(없으면 조직 기본)·조직 글자 수, 겹치는 차례는 뺀다
    */
+  /**
+   * [hwpx-cowork] 2026-12-03(결정 A2 — 사용자 승인): 대화 차례가 아닌 요청(AI 작업 탭·우클릭·메모 답장)의 지침 = 문서 대화(main)에 걸어 둔
+   * 늘 쓰는 skill + 대화 지침 + 이 문서 지침. 없으면 null(요청 내용이 예전과 같다). 모드 강제는 하지 않는다(대화 차례가 아니므로)
+   */
+  function docContextFor(meta, r) {
+    const docId = meta?.id; if (!docId) return null;
+    const t = mainThread(docId);
+    const skills = resolveSkills(t.settings.skills || [], userNamed(r.by));
+    const instructions = composeInstructions({ doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills });
+    return instructions ? { source: 'document', mode: 'edit', instructions, history: [], earlier: 0, omitted: 0 } : null;
+  }
+  /** 문서 대화의 늘 쓰는 skill 가운데 묶음(.skill)이 있는 것을 그 문서 첨부로 → aid 목록 */
+  async function docSkillAttachments(docId, user) {
+    const t = mainThread(docId);
+    const out = [];
+    for (const k of resolveSkills(t.settings.skills || [], user)) { try { const aid = await skillAttachment(docId, k, user); if (aid) out.push(aid); } catch { /* 첨부 한도 등 — 지침 글만 간다 */ } }
+    return out;
+  }
   function contextFor(meta, r) {
     const p = priorTurns(meta, r);
     if (!p) return null;
@@ -798,8 +851,8 @@ export function createChat({ config, service }) {
 
   return {
     config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
-    listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill,
+    listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill, putSkillVersion, findOwnSkill,
     overview, listThreads, getThread, createThread, patchThread, deleteThread, duplicateThread, exportThread,
-    send, stopTurn, retryTurn, contextFor, readHistory, normCommand,
+    send, stopTurn, retryTurn, contextFor, docContextFor, docSkillAttachments, readHistory, normCommand,
   };
 }

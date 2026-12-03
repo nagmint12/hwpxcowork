@@ -1,4 +1,5 @@
 // 실제 모델 품질 시험이 아니다. 네이티브 API 대역 + 실제 임시 서버/MCP/문서 저장의 계약 시험.
+// 2026-12-03: MCP 는 v3 하나 — 가짜 모델은 read·edit(insert·table·figure·toc)·preview_figure 를 부르고 마지막 edit 의 done 으로 끝낸다(예전 propose_*·최종 JSON 대신)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,9 +11,10 @@ import { tocRegions } from '../engine/toc.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
 
 const ORIGINAL = '분석 결과를 근거로 시사점과 정책제언을 3개씩 작성해줘. 근거가 된 표·그림 번호를 함께 적고, 마지막에 차례도 새로 고쳐줘';
-const empty = () => ({ proposals: [], alternatives: [], comments: [], inserts: [], formats: [], tables: [], summary: '보고서 문단·표·그림과 차례를 제안했습니다.', instructionSummary: '보고서 작성' });
 const message = (content, stop_reason = 'tool_use') => new Response(JSON.stringify({ id: 'fake_report', type: 'message', role: 'assistant', model: 'fake-native', stop_reason, content, usage: { input_tokens: 90000, output_tokens: 1000 } }), { headers: { 'content-type': 'application/json' } });
 const textOf = body => body.messages.filter(m => m.role === 'user').flatMap(m => typeof m.content === 'string' ? [m.content] : m.content.filter(c => c.type === 'text').map(c => c.text)).join('\n');
+const systemOf = body => (Array.isArray(body.system) ? body.system.map(b => b.text).join('\n') : String(body.system || ''));
+const FORMAT_HINT = "read(view='format'";
 const tail = doc => doc.paragraphs({ nested: false }).at(-1).ref;
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 200"><rect x="10" y="10" width="580" height="180" fill="#eef3ff"/><text x="40" y="110" font-size="30">Analysis → Policy → Evaluation</text></svg>';
 
@@ -59,37 +61,38 @@ for (const scenario of ['blank', 'blank-manual', 'tutorial', 'original']) test(`
     assert.ok(heading);
     const paragraphs = [1, 2, 3].map(n => `시사점 ${n}: 참여율 75%의 분석 결과는 지원체계의 개선 필요성을 보여준다([표 1], [그림 1]).`).concat([1, 2, 3].map(n => `정책제언 ${n}: 지원체계 개선과 성과 점검을 추진한다([표 1], [그림 1]).`));
     const script = [
-      ['get_formatting', {}],
-      ...paragraphs.map(text => ['propose_insert', { after_ref: anchor, text, format: { char: { bold: true }, styleId: heading.id } }]),
+      ['read', { view: 'format', at: anchor }],
+      ...paragraphs.map(text => ['edit', { ops: [{ op: 'insert', after: anchor, paragraphs: [{ text, style: heading.name, format: { char: { bold: true } } }] }] }]),
       ...(source === 'original' ? [] : [
-      ['propose_table', { after_ref: anchor, rows: [['지표', '결과'], ['참여율', '75%']], header_rows: 1, caption: '분석 결과 요약' }],
+      ['edit', { ops: [{ op: 'table', after: anchor, rows: [['지표', '결과'], ['참여율', '75%']], header_rows: 1, caption: '분석 결과 요약' }] }],
       ['preview_figure', { after_ref: anchor, svg, width_mm: 120 }],
-      ['propose_figure', { after_ref: anchor, svg, width_mm: 120, caption: '분석과 정책의 연결' }],
+      ['edit', { ops: [{ op: 'figure', after: anchor, svg, width_mm: 120, caption: '분석과 정책의 연결' }] }],
       ]),
-      ['read_document', {}],
-      ['propose_toc_update', { apply_now: true, create_if_missing: true, after_ref: 's0/p0', collect_styles: [heading.name], apply_styles: true, one_line: true }],
+      ['read', { view: 'text' }],
+      // 마지막 호출이 요청을 끝낸다(done) — 그 뒤 모델을 다시 부르지 않는다
+      ['edit', { ops: [{ op: 'toc', apply_now: true, create_if_missing: true, after: 's0/p0', collect_styles: [heading.name], apply_styles: true, one_line: true }], done: '보고서 문단·표·그림과 차례를 제안했습니다.' }],
     ];
     let round = 0; const seen = [];
     const ai = new AiProposer({ ai: { enabled: true, provider: 'anthropic', model: 'fake-native' } }, { key: 'fake-test-key', fetch: async (_url, init) => {
       const body = JSON.parse(init.body); seen.push(body);
       if (round === 0) {
         const prompt = textOf(body);
-        // 서식 낱말(굵게)이 있는 지시는 서식 정의를 싣고, 없는 지시(original)는 스타일 이름만 — 필요하면 get_formatting
-        assert.match(prompt, source === 'original' ? /get_formatting\(refs=/ : /문서 서식 정의/);
-        assert.ok(body.tools.some(t => t.name === 'propose_insert') && body.tools.some(t => t.name === 'propose_figure') && body.tools.some(t => t.name === 'propose_toc_update'));
+        // 요청 내용에 서식 정의는 싣지 않는다 — 서식 낱말(굵게)이 있는 지시에만 서식 읽기(read view='format') 안내가 붙는다
+        assert.equal(prompt.includes(FORMAT_HINT), source !== 'original', '서식 읽기 안내');
+        assert.ok(!/문서 서식 정의|charPrId/.test(prompt), '서식 번호·정의 없음');
+        assert.ok(['read', 'edit', 'finish', 'preview_figure'].every(n => body.tools.some(t => t.name === n)));
         assert.ok(!JSON.stringify(body).includes(srv.tokens.a));
       } else {
         const receipt = body.messages.at(-1).content.find(c => c.type === 'tool_result');
         assert.ok(receipt && !receipt.is_error, JSON.stringify(receipt));
         if (script[round - 1][0] === 'preview_figure') assert.ok(receipt.content.some(c => c.type === 'image'), '실제 미리보기 이미지를 모델에 전달');
-        if (script[round - 1][0] === 'get_formatting') assert.match(JSON.stringify(receipt), /charPr|charProperties/);
-        if (script[round - 1][0] === 'read_document') assert.match(JSON.stringify(receipt), /\[s\d+\/p\d+\]/, '차례 직전에 현재 ref 재조회');
+        if (script[round - 1][1]?.view === 'format') assert.ok(JSON.stringify(receipt).includes(anchor), `그 문단의 서식: ${JSON.stringify(receipt).slice(0, 300)}`);
+        if (script[round - 1][1]?.view === 'text') assert.match(JSON.stringify(receipt), /\[s\d+\/p\d+\]/, '차례 직전에 현재 ref 재조회');
+        if (script[round - 1][0] === 'edit') assert.match(JSON.stringify(receipt), /saved/, '실제 저장 영수증');
       }
-      if (round < script.length) {
-        const [name, input] = script[round++];
-        return message([{ type: 'tool_use', id: `r${round}`, name, input }]);
-      }
-      return message([{ type: 'text', text: JSON.stringify(empty()) }], 'end_turn');
+      assert.ok(round < script.length, 'done 뒤에는 모델을 다시 부르지 않는다');
+      const [name, input] = script[round++];
+      return message([{ type: 'tool_use', id: `r${round}`, name, input }]);
     } });
     const log = [];
     worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai, log(line) { log.push(line); }, timing: { pollMs: 50 } });
@@ -142,6 +145,7 @@ for (const scenario of ['blank', 'blank-manual', 'tutorial', 'original']) test(`
       for (const paragraph of paragraphs) assert.ok(tocText.includes(paragraph), '완료 후 차례에 새 본문 제목이 포함됨');
     }
     assert.equal(round, script.length);
+    assert.equal(seen.length, script.length);
     assert.ok(seen.length > 8, '중간 쓰기 완료를 전체 작업 완료로 오인하지 않음');
   } finally { await worker?.stop(); await srv.stop(); }
 });
@@ -179,7 +183,7 @@ test('새 차례는 영역만 가져와 기존 문단·메모·변경 추적·�
   } finally { await srv.stop(); }
 });
 
-test('대용량 문서: 요청에는 필요한 만큼만(쓰지 않는 서식 정의 없이, 문맥은 한도 안) 싣고 끝 문단은 read_document 로 읽어 실제 제안 저장', { timeout: 60000 }, async () => {
+test('대용량 문서: 요청에는 필요한 만큼만(쓰지 않는 서식 정의 없이, 문맥은 한도 안) 싣고 끝 문단은 read 로 읽어 실제 제안 저장', { timeout: 60000 }, async () => {
   const srv = await startServer(); let worker;
   try {
     const api = srv.api('a'), uploaded = await uploadDoc(srv.base, srv.tokens.a, await richFixture(), '대용량_서식.hwpx');
@@ -195,16 +199,16 @@ test('대용량 문서: 요청에는 필요한 만큼만(쓰지 않는 서식 �
         const prompt = textOf(body);
         assert.ok(prompt.length < 80000, `요청 글은 필요한 만큼만: ${prompt.length}자`);
         assert.ok(!prompt.includes('1139'), '쓰지 않는 서식 정의는 싣지 않는다(서식 낱말 없는 지시)');
-        assert.match(prompt, /get_formatting\(refs=/);
-        return message([{ type: 'tool_use', id: 'read', name: 'read_document', input: { from: lastBody, to: lastBody + 1 } }]);
+        assert.ok(!prompt.includes(FORMAT_HINT), '서식 낱말 없는 지시에는 서식 읽기 안내도 없다');
+        assert.match(systemOf(body), /read\(view='format'\)/, '서식은 필요할 때 읽는다(지침)');
+        return message([{ type: 'tool_use', id: 'read', name: 'read', input: { at: lastRef } }]);
       }
       if (round === 2) {
         const receipt = body.messages.at(-1).content.find(c => c.type === 'tool_result');
         assert.ok(receipt && !receipt.is_error && JSON.stringify(receipt).includes(lastText.slice(0, 20)), '필요한 범위를 읽어 끝 문단을 받는다');
-        return message([{ type: 'tool_use', id: 'last', name: 'propose_changes', input: { proposals: [{ ref: lastRef, find: lastText, replace: lastText + ' 검토 완료.' }] } }]);
+        return message([{ type: 'tool_use', id: 'last', name: 'edit', input: { ops: [{ op: 'replace', at: lastRef, find: lastText, with: lastText + ' 검토 완료.' }], done: '마지막 문단을 고쳤습니다.' } }]);
       }
-      assert.ok(!body.messages.at(-1).content[0].is_error);
-      return message([{ type: 'text', text: JSON.stringify(empty()) }], 'end_turn');
+      assert.fail('edit(done) 뒤에는 모델을 다시 부르지 않는다');
     } });
     worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai, log() {}, timing: { pollMs: 50 } });
     const request = (await api(`${route}/requests`, { method: 'POST', body: { kind: 'instruct', route: 'queue', instruction: '문서 전체를 읽고 마지막 문단의 오탈자를 고쳐줘.', target: { scope: 'document', ref: 's0/p0' } } })).request;
@@ -212,6 +216,6 @@ test('대용량 문서: 요청에는 필요한 만큼만(쓰지 않는 서식 �
     assert.equal((await api(`${route}/requests/${request.rid}`)).status, 'done');
     const proposal = (await api(`${route}/proposals`)).find(p => p.rid === request.rid && p.ref === lastRef);
     assert.ok(proposal && proposal.replace === lastText + ' 검토 완료.', '실제 마지막 문단 제안 저장');
-    assert.equal(round, 3);
+    assert.equal(round, 2);
   } finally { await worker?.stop(); await srv.stop(); }
 });

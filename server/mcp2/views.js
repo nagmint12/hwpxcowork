@@ -133,29 +133,29 @@ export function docMap(doc, { title = '' } = {}) {
 
 /**
  * 본문 보기의 줄 목록. 줄마다 { text, body(문서 전체 본문 차례) }.
- * opts: pick(구역, 구역 안 문단 번호, 문서 전체 본문 차례 → 포함?), styles(스타일 이름을 바뀔 때마다 〔 〕 로 — 기본 true), boxLimit(글상자 안 문단을 줄마다 보일 한도 — 넘으면 한 줄 요약, 기본 12)
+ * opts: pick(구역, 구역 안 문단 번호, 문서 전체 본문 차례 → 포함?), styles(스타일 이름을 바뀔 때마다 〔 〕 로 — 기본 true).
+ * MCP v3 꼴(표는 TSV, 개체 글은 편집 주소 줄 — 2026-12-03 v2 꼴(문단 보기)은 지웠다. surface·boxLimit 는 예전 인자)
  */
-export function textLines(doc, { pick = null, styles = true, boxLimit = 12, surface = 'v2' } = {}) {
-  const v3 = surface === 'v3';
-  const paras = doc.paragraphs({ view: 'final', nested: true, editTargets: v3 });
-  const tables = doc.tables({ captionParagraphs: v3, captionPlace: v3 }); const tablesAt = new Map();
-  const figures = typeof doc.figures === 'function' ? doc.figures({ captionParagraphs: v3, captionPlace: v3 }) : [];
-  const targets = v3 ? editTargetIndex(doc, paras, tables, figures) : null;
+export function textLines(doc, { pick = null, styles = true } = {}) {
+  const paras = doc.paragraphs({ view: 'final', nested: true, editTargets: true });
+  const tables = doc.tables({ captionParagraphs: true, captionPlace: true }); const tablesAt = new Map();
+  const figures = typeof doc.figures === 'function' ? doc.figures({ captionParagraphs: true, captionPlace: true }) : [];
+  const targets = editTargetIndex(doc, paras, tables, figures);
   for (const t of tables) {
-    if (v3 && !targets.visible.has(t.ref)) continue;
-    // v3에서는 같은 본문 안의 표를 XML 순서로 둔다(바깥 표 A → A 속 표 → 형제 표 B).
-    const host = surface === 'v3' ? t.ref.split('/', 2).join('/') : t.ref;
+    if (!targets.visible.has(t.ref)) continue;
+    // 같은 본문 안의 표를 XML 순서로 둔다(바깥 표 A → A 속 표 → 형제 표 B).
+    const host = t.ref.split('/', 2).join('/');
     if (!tablesAt.has(host)) tablesAt.set(host, []);
     tablesAt.get(host).push(t);
   }
   const figuresAt = new Map();
   for (const f of figures) {
-    if (v3 && !targets.visible.has(f.ref)) continue;
+    if (!targets.visible.has(f.ref)) continue;
     if (!figuresAt.has(f.ref)) figuresAt.set(f.ref, []);
     figuresAt.get(f.ref).push(f);
   }
   const multiCellRefs = new Set();
-  if (v3) for (const t of tables) for (const c of t.cells) {
+  for (const t of tables) for (const c of t.cells) {
     if (c.refs.length > 1) for (const ref of c.refs) multiCellRefs.add(ref);
   }
   const names = styles ? styleNames(doc) : null;
@@ -165,18 +165,9 @@ export function textLines(doc, { pick = null, styles = true, boxLimit = 12, surf
     out.push({ text: empties.count === 1 ? `[${empties.first}]` : `[${empties.first}..p${empties.lastBody}] (빈 문단 ${empties.count}개)`, body: empties.body });
     empties = null;
   };
-  // 칸 안 문단 글(주소 → 글): 칸 문단 나눔 ¶ 와 문단 많은 칸의 문단별 주소 줄에 쓴다(tableLines)
   const byRef = new Map(paras.map((p) => [p.ref, p]));
-  const textOf = (ref) => byRef.get(ref)?.text ?? '';
-  // 표 줄의 kind: 'table'(표 머리 줄) · 'row'(줄) · 'cell'(문단을 펼친 칸의 머리) · 'para'(칸 문단 — ref 를 가진다). 찾기(read 의 find)가 표 머리 줄을 함께 싣는 데 쓴다
-  const pushTable = (t, indent, b) => {
-    if (surface === 'v3') {
-      for (const line of tsvTableLines(t, byRef.get(t.ref)?.cell)) out.push({ ...line, body: b });
-      return;
-    }
-    out.push({ text: `${indent}▦ ${t.key} 표 ${t.rows}×${t.cols}${t.caption?.text ? ` 「${clip(oneLine(t.caption.text), 80)}」` : ''}`, body: b, table: t.key, kind: 'table' });
-    for (const line of tableLines(t, { textOf, rich: true })) out.push({ text: `${indent}${line.text}`, body: b, table: t.key, kind: line.kind, ...(line.ref ? { ref: line.ref } : {}) });
-  };
+  // 표는 TSV 블록(server/mcp2/tsv-view.js)
+  const pushTable = (t, b) => { for (const line of tsvTableLines(t, byRef.get(t.ref)?.cell)) out.push({ ...line, body: b }); };
   for (let i = 0; i < paras.length; i++) {
     const p = paras[i];
     if (p.parent) continue;
@@ -187,9 +178,7 @@ export function textLines(doc, { pick = null, styles = true, boxLimit = 12, surf
     if (pick && !pick(p.section, p.body, body)) continue;
     const ownTables = tablesAt.get(p.ref) || []; const ownFigures = figuresAt.get(p.ref) || [];
     const boxes = nested.filter((q) => !q.cell && (q.where === '글상자' || q.where === '개체'));
-    const others = v3 ? [] : nested.filter((q) => !q.cell && q.where !== '글상자' && q.where !== '개체' && q.where !== '표' && q.text.trim());
-    const nestedTables = surface === 'v3' ? [] : nested.flatMap((q) => tablesAt.get(q.ref) || []);
-    const hasObjects = ownTables.length || ownFigures.length || boxes.length || others.length || nestedTables.length || (v3 && (nested.length || targets.fields.has(p.ref)));
+    const hasObjects = ownTables.length || ownFigures.length || boxes.length || nested.length || targets.fields.has(p.ref);
     if (!p.text.trim() && !hasObjects) {
       // 빈 문단은 이어서 한 줄로(주소 범위만)
       if (empties && empties.section === p.section && empties.lastBody === p.body - 1) { empties.count++; empties.lastBody = p.body; }
@@ -200,33 +189,26 @@ export function textLines(doc, { pick = null, styles = true, boxLimit = 12, surf
     let mark = '';
     if (names) { const sid = styleIdOf(doc, p.ref); const name = sid != null ? names.get(sid) || sid : null; if (name && name !== lastStyle) { mark = ` 〔${name}〕`; lastStyle = name; } }
     out.push({ text: `[${p.ref}]${mark} ${oneLine(p.text)}`.trimEnd(), body, ref: p.ref });
-    for (const t of ownTables) pushTable(t, ' ', body);
+    for (const t of ownTables) pushTable(t, body);
     // 글 앞·글 뒤 그림은 표지를 단다(같은 그림 파일이 여럿이면 차례로 짝짓는다)
-    for (const owner of (v3 ? [p, ...nested] : [p])) {
+    for (const owner of [p, ...nested]) {
       const pictures = figuresAt.get(owner.ref);
       if (!pictures) continue;
       const marks = pictureMarks(doc, owner.ref);
       for (const f of pictures) {
         const k = marks.findIndex((m) => m.bin === f.binId); const mark = k >= 0 ? marks.splice(k, 1)[0].mark : null;
-        const id = pictures.length > 1 || v3 ? `${f.ref}#${f.n}` : f.ref;
-        // [hwpx-cowork] 2026-11-27 v3: 그림 주소(figure_edit 의 figure)와 캡션 자리 — v2 는 예전 꼴 그대로(captionPlace 를 묻지 않아 side 가 없다)
-        const place = v3 && f.caption?.side ? ` 캡션(위치: ${captionPlaceText(f.caption)})` : '';
+        const id = `${f.ref}#${f.n}`;
+        // [hwpx-cowork] 2026-11-27 v3: 그림 주소(figure_edit 의 figure)와 캡션 자리
+        const place = f.caption?.side ? ` 캡션(위치: ${captionPlaceText(f.caption)})` : '';
         out.push({ text: ` ▣ 그림${f.n > 1 ? `#${f.n}` : ''}${f.caption?.text ? ` 「${clip(oneLine(f.caption.text), 80)}」` : ''}${place} ${Math.round(f.width / 283.46)}×${Math.round(f.height / 283.46)}mm${mark ? `(${mark})` : ''} · 원본 read(view='figure', id='${id}')`, body });
       }
     }
-    if (v3) {
-      for (const q of [p, ...nested]) {
-        const target = targets.target(q);
-        // TSV already carries every cell and table caption. Keep field selectors and real nested text outside the grid.
-        if (target && target.kind !== 'table_caption' && (target.kind !== 'cell' || !target.cell || multiCellRefs.has(target.at))) out.push({ ...targetLine(target), body });
-        for (const field of targets.fields.get(q.ref) || []) out.push({ ...targetLine(field), body });
-      }
-    } else if (boxes.length > boxLimit) {
-      const chars = boxes.reduce((s, q) => s + [...q.text].length, 0);
-      out.push({ text: ` ◰ 떠 있는 개체: ${objectTally(doc, p.ref)} — 글 조각 ${n(boxes.length)}개(${n(chars)}자)는 read view='layout' at='${p.ref}' 로 줄·표로 묶어 본다`, body });
-    } else for (const q of boxes) if (q.text.trim()) out.push({ text: ` [${q.ref}] (${q.where}) ${oneLine(q.text)}`, body, ref: q.ref });
-    for (const q of others) out.push({ text: ` [${q.ref}] (${q.where}) ${oneLine(q.text)}`, body, ref: q.ref });
-    for (const t of nestedTables) pushTable(t, '  ', body);
+    for (const q of [p, ...nested]) {
+      const target = targets.target(q);
+      // TSV already carries every cell and table caption. Keep field selectors and real nested text outside the grid.
+      if (target && target.kind !== 'table_caption' && (target.kind !== 'cell' || !target.cell || multiCellRefs.has(target.at))) out.push({ ...targetLine(target), body });
+      for (const field of targets.fields.get(q.ref) || []) out.push({ ...targetLine(field), body });
+    }
   }
   flushEmpties();
   return { lines: out, bodyTotal: body + 1 };

@@ -3,21 +3,19 @@
 //    메모가 끊은 뒤의 넣기는 따로, 여러 안(gid)과 섞이지 않음
 //  · 묶음 pid 로 resolve apply → 낸 차례로 놓인다(pid 차례 — server/service.js _insertAfterRef)
 //  · 일부 반영 뒤 상태(남음) → 나머지 거절 뒤 반영 — 서버 requestOutcome 과 웹 requestProgress 가 같은 셈
-//  · 예전 연결 propose_insert(paragraphs): 둘 이상이면 한 묶음, 하나면 묶음 없음(응답 꼴 그대로)
+//  (예전 연결 propose_insert(paragraphs) 시험은 2026-12-03 MCP v3 하나로 지웠다 — 사본 backups/mcp-v3-only_2026-12-03/tests/proposal_bundle.test.mjs)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
 import { HwpxDoc } from '../engine/doc.js';
 import * as mod from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { requestOutcome, requestSummaryResultLine, renderRequestMemo } from '../server/memotext.js';
-import { fixture, startServer, uploadDoc } from './helpers/server.mjs';
+import { fixture } from './helpers/server.mjs';
 
 // 웹 모듈(web/util.js)은 '/vendor/vue.esm-browser.prod.js' 를 부른다 — tests/util.test.mjs 처럼 node_modules 의 vue 로 잇는다
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -161,28 +159,6 @@ test('거둔 제안은 셈에서 빠지고, 구성원 하나만 남은 묶음은
   assert.deepEqual([o2.declined, o2.accepted, o2.open], [1, 1, 0]);
   assert.deepEqual([g2.declined, g2.accepted, g2.open], [1, 1, 0]);
   assert.equal(g2.entries[1].via, 'adopted');
-});
-
-test('예전 연결 propose_insert(paragraphs): 둘 이상이면 한 묶음, 하나면 묶음 없음 — 응답 꼴 그대로', { timeout: 120000 }, async (t) => {
-  const srv = await startServer({ ai: 'off' });
-  t.after(() => srv.stop());
-  const doc = await uploadDoc(srv.base, srv.tokens.admin, fixture('tool_memo_tracked.hwpx'));
-  const client = new Client({ name: 'bundle-test', version: '1' });
-  const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.admin}` } } });
-  await client.connect(transport);
-  t.after(async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); });
-  const call = async (args) => { const r = await client.callTool({ name: 'propose_insert', arguments: { doc_id: doc.id, after_ref: 's0/p0', ...args } }); assert.ok(!r.isError, JSON.stringify(r.content)); return JSON.parse(r.content[0].text); };
-  const many = await call({ paragraphs: [{ text: '옛 첫째' }, { text: '옛 둘째' }, { text: '옛 셋째' }] });
-  assert.ok(Array.isArray(many) && many.length === 3 && many.every((x) => x.ok), '응답은 예전처럼 결과 배열');
-  const one = await call({ paragraphs: [{ text: '옛 하나' }] });
-  const single = await call({ text: '옛 text' });
-  const props = await srv.api('admin')(`/api/docs/${doc.id}/proposals`);
-  const list = Array.isArray(props) ? props : props.proposals;
-  const of = (w) => list.find((p) => p.text === w);
-  const b = of('옛 첫째').bundle;
-  assert.ok(b && of('옛 둘째').bundle === b && of('옛 셋째').bundle === b, '여러 문단 = 한 묶음');
-  assert.equal(of('옛 하나').bundle, undefined); assert.equal(of('옛 text').bundle, undefined);
-  assert.ok(one && single);
 });
 
 // 2026-11-17(REPORT.md 문제 5 — artifacts/mcp-round3-20261117/codex/REPORT.md X06 '줄이기' 제안 24 = 카드 24): 한 호출 안의 같은 종류 제안은 op 가 달라도 한 묶음

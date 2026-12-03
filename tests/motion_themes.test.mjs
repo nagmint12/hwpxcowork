@@ -324,14 +324,12 @@ test('생성·교체·편집 분류와 동일한 M1·M2 예시 답', () => {
     [{ type: 'edit_batch', batch: { features: ['replace', 'fill_field'] } }, 'replace'],
     [{ type: 'edit_batch', batch: { features: ['format', 'insert'] } }, 'edit'],
   ]) assert.equal(classify(p), expected);
+  // 2026-12-03: 예시 답은 MCP v3 호출(edit 의 op) — 회차마다 넣을 자리(insert.after·replace/format.at)만 다르다
   const rounds = ['M1', 'M2'].map(id => answerFor(root, id));
-  assert.notEqual(rounds[0].calls[0].args.after_ref, rounds[1].calls[0].args.after_ref);
-  for (const answer of rounds) for (const call of answer.calls) {
-    delete call.args.after_ref; delete call.args.ref;
-    for (const p of call.args.proposals || []) delete p.ref;
-  }
+  assert.notEqual(rounds[0].calls[0].args.ops[0].after, rounds[1].calls[0].args.ops[0].after);
+  for (const answer of rounds) for (const call of answer.calls) for (const op of call.args.ops || []) { delete op.after; delete op.at; }
   assert.deepEqual(...rounds);
-  assert.deepEqual(answerFor(root, 'M1').calls.map(c => c.name), ['propose_insert', 'propose_changes', 'propose_format', 'propose_insert']);
+  assert.deepEqual(answerFor(root, 'M1').calls.map(c => [c.name, ...c.args.ops.map(o => o.op)]), [['edit', 'insert'], ['edit', 'replace'], ['edit', 'format'], ['edit', 'insert']]);
 });
 test('사용자별 저장·세부 옵션·동시 사용자·재시작·관리자 허용 목록과 판 충돌', async t => {
   const srv = await startServer({ ai: 'mock' }); t.after(() => srv.stop());

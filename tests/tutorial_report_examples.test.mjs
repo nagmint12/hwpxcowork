@@ -35,8 +35,9 @@ function setup(t, tutorial = {}) {
   const seen = []; const deliveries = []; const sent = [];
   const personal = createPersonalAi({ config, fetchImpl: async (url, init) => {
     seen.push(new Headers(init.headers).get('authorization'));
-    const output = { proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '관리자 API 로 처리함', instructionSummary: '처리', noChangesReason: '시험' };
-    return json({ status: 'completed', model: 'test-api', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(output) }] }] });
+    // 2026-12-03: MCP 는 v3 하나 — 가짜 모델은 finish(변경 불필요 사유)로 끝낸다(예전 최종 JSON 답 대신)
+    const output = [{ type: 'function_call', call_id: 'fin', name: 'finish', arguments: JSON.stringify({ summary: '관리자 API 로 처리함', no_changes_reason: '시험' }) }];
+    return json({ status: 'completed', model: 'test-api', output });
   } });
   personal.save(admin, { provider: 'openai', model: 'test-api', key: 'sk-admin-shared-000000' });
   personal.save(learner, { provider: 'openai', model: 'test-api', key: 'sk-learner-own-000000' });
@@ -70,7 +71,7 @@ test('결과보고서 예시 답변 파일: 세 요청(T1·T2·T3)의 조건과 
   assert.deepEqual(Object.keys(answers.steps).sort(), ['T1', 'T2', 'T3']);
   const d = await HwpxDoc.load(fs.readFileSync(REPORT));
   for (const [step, a] of Object.entries(answers.steps)) for (const c of a.calls) {
-    for (const item of c.name === 'propose_changes' ? c.args.proposals : [c.args]) assert.ok(resolveAnchors(d, [], item), `${step} ${JSON.stringify(item).slice(0, 100)}`);
+    for (const item of c.name === 'edit' ? c.args.ops : [c.args]) assert.ok(resolveAnchors(d, [], item), `${step} ${JSON.stringify(item).slice(0, 100)}`);   // 2026-12-03: 예시 답변은 MCP v3 edit(op 마다 자리)
   }
   // 조건: 메모 답글은 T2, 차례는 T3, ‘보인다’ 글 고치기는 T1 — 메모 답글은 고른 글이 같아도 T1 이 아니다
   assert.equal(whenMatches(answers.steps.T2.when, { followUp: { memoId: 'm1' }, instruction: REPLY, target: { text: P2 } }), true);

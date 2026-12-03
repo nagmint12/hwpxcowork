@@ -50,7 +50,7 @@ test('office 꺼짐(기본): /api/office/config 만 꺼짐, 나머지 404, /mcp/
   assert.ok(names.includes('task') && !names.some((n) => /^office_|_apply$|_read$/.test(n)), names.join(','));
 });
 
-test('office 켬: HWPX /mcp(v3)에는 office 도구가 없고, /mcp/docx 는 네 도구 — 맡기→읽기→제안(done 으로 끝)→반영·되돌리기 · 인증·세션 규칙', { skip }, async (t) => {
+test('office 켬: HWPX /mcp(v3)에는 office 도구가 없고, /mcp/docx 는 다섯 도구 — 맡기→읽기→제안(done 으로 끝)→반영·되돌리기 · 인증·세션 규칙', { skip }, async (t) => {
   const srv = await startServer({ config: { mcp: {}, office: { enabled: true } } });
   t.after(() => srv.stop());
   const A = srv.api('a'); const B = srv.api('b'); const ADM = srv.api('admin');
@@ -92,7 +92,7 @@ test('office 켬: HWPX /mcp(v3)에는 office 도구가 없고, /mcp/docx 는 네
   const m = await connect(srv, 'a', 'Claude', { path: '/mcp/docx', session: 'claudeSessionA' });
   t.after(() => m.close());
   const tools = (await m.client.listTools()).tools;
-  assert.deepEqual(tools.map((x) => x.name), ['task', 'read', 'edit', 'finish']);
+  assert.deepEqual(tools.map((x) => x.name), ['task', 'read', 'ask', 'edit', 'create_file', 'finish']);   // create_file — 2026-12-03
   assert.match(m.client.getInstructions(), /DOCX\(Word\)/);
   // 남의 세션 id 로는 그 연결을 쓰지 못한다
   const sid = m.client.transport?.sessionId;
@@ -141,7 +141,7 @@ test('office 켬: HWPX /mcp(v3)에는 office 도구가 없고, /mcp/docx 는 네
   assert.equal(one.status, 200);
 });
 
-test('PPTX·XLSX 서버도 같은 네 도구 · 문서 종류가 다르면 WRONG_KIND · PDF·MD·HTML 은 AI 요청을 받지 않는다', { skip: skip || (['pptx', 'xlsx', 'docx'].every((k) => officeBlankAvailable(k)) ? false : '빈 문서 생성기 묶음 없음 — 미검증') }, async (t) => {
+test('PPTX·XLSX 서버도 같은 다섯 도구 · 문서 종류가 다르면 WRONG_KIND · PDF·MD·HTML 은 AI 요청을 받지 않는다', { skip: skip || (['pptx', 'xlsx', 'docx'].every((k) => officeBlankAvailable(k)) ? false : '빈 문서 생성기 묶음 없음 — 미검증') }, async (t) => {
   const srv = await startServer({ config: { mcp: {}, office: { enabled: true } } });
   t.after(() => srv.stop());
   const A = srv.api('a');
@@ -153,7 +153,7 @@ test('PPTX·XLSX 서버도 같은 네 도구 · 문서 종류가 다르면 WRONG
   const p = await connect(srv, 'a', 'Claude', { path: '/mcp/pptx', session: 'pptxSession' });
   const x = await connect(srv, 'a', 'Claude', { path: '/mcp/xlsx', session: 'xlsxSession' });
   t.after(() => p.close()); t.after(() => x.close());
-  for (const c of [p, x]) assert.deepEqual((await c.client.listTools()).tools.map((z) => z.name), ['task', 'read', 'edit', 'finish']);
+  for (const c of [p, x]) assert.deepEqual((await c.client.listTools()).tools.map((z) => z.name), ['task', 'read', 'ask', 'edit', 'create_file', 'finish']);   // create_file — 2026-12-03
   assert.match((await p.client.listTools()).tools.find((z) => z.name === 'edit').description, /setText/);
   assert.match((await x.client.listTools()).tools.find((z) => z.name === 'edit').description, /set_cell/);
   assert.equal(json(await p.call('task')).none, true, 'pptx 서버는 xlsx 요청을 맡지 않는다');

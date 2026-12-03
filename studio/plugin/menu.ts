@@ -66,6 +66,7 @@ export function readOnlyEntries(entries: MenuEntry[]): MenuEntry[] {
 const ICONS: Record<string, string> = {
   review: '◎', suggest: '☰', polish: '✧', instruct: '➤', attach: '⎘', fill: '▦', para: '¶', table: '▤', memo: '✎',
   proposal: '◆', draft: '✎', ai: '✦', check: '✓', x: '✕', rail: '↗', diff: '⇄', comment: '❝', show: '◉', reply: '↩', reopen: '↺',
+  trash: '⌫', // [hwpx-cowork] 2026-12-03 우클릭 메모 ▸ 메모 지우기(web/menumodel.js reviewMenuModel)
 };
 
 interface SubState { row: HTMLElement; panel: HTMLElement; items: HTMLElement[]; index: number }

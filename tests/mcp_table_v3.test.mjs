@@ -1,7 +1,7 @@
 // 새 표 만들기 개선(2026-11-20 — docs/MCP_REDESIGN_2026-11-16.md §20). 실제 Codex 실행(엑셀 첨부로 빠진 표 35개 넣기)에서:
 // 칸 수치는 35/35 맞았는데 병합 칸 335개가 모두 빠지고(table op 에 병합이 없었다), 머리 칸 「t/F⏎(사후검정)」의 줄바꿈을 보냈는데 서버(normTable)가
 // 공백으로 바꿨고, 단위 문구 '(base: …, 단위: …)' 를 안내('(단위: …)'로 감싼다)에 맞추느라 바꿔 냈다. 사용자 결정으로: 칸 안 줄바꿈 지키기·merges·like(본보기 표)·
-// 단위 문구 그대로, 단위·주석의 자리는 정하지 않는다(v3 안내에서 절대 문구 뺌 — v2 는 그대로)
+// 단위 문구 그대로, 단위·주석의 자리는 정하지 않는다(v3 안내에서 절대 문구 뺌). 2026-12-03 MCP 는 v3 하나 — 예전 연결(v2) 안내와 견주던 반쪽은 지웠다
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
 import { normUnit } from '../engine/captions-notes.js';
-import { parseOps, prepareOps, opsBrief, OPS_BRIEF, opsGuide } from '../server/mcp2/ops.js';
+import { parseOps, prepareOps, opsBrief, opsGuide } from '../server/mcp2/ops.js';
 import { taskEditorInstructions } from '../server/editor-instructions.js';
 import { HwpxDoc } from '../engine/doc.js';
 
@@ -153,13 +153,12 @@ test('prepareOps: like 가 없으면 오류, 크기 같음/다름을 notes 로 �
   assert.match(bad.errors[0].error, /like 의 표를 찾지 못했습니다/);
 });
 
-test('안내: v3 는 merges·like·단위 자리 판단을 싣고 절대 문구가 없다, v2 는 그대로', () => {
+test('안내: merges·like·단위 자리 판단을 싣고 절대 문구가 없다', () => {
   const line = (s) => s.split('\n').find((l) => l.includes("op:'table'"));
-  assert.match(line(opsBrief('v3')), /merges\?:\['r0c0:r0c5'/); assert.match(line(opsBrief('v3')), /like\?/);
-  assert.match(line(opsBrief('v3')), /문서의 기존 표를 보고 정한다/);
-  assert.doesNotMatch(line(opsBrief('v3')), /insert 로 따로 넣지 않는다/);
-  assert.equal(opsBrief('v2'), OPS_BRIEF); assert.doesNotMatch(line(OPS_BRIEF), /merges|like/);
-  assert.match(opsGuide('ops', 'v3'), /like:'s0\/p3#t0'/); assert.doesNotMatch(line(opsGuide('ops', 'v2')), /like/);
-  assert.match(taskEditorInstructions('v3'), /새 표의 단위·주석·병합은 문서의 기존 표를 따르고/);
-  assert.ok(taskEditorInstructions('v2').includes('표의 단위·주석은 table의 unit·notes,'));
+  assert.match(line(opsBrief()), /merges\?:\['r0c0:r0c5'/); assert.match(line(opsBrief()), /like\?/);
+  assert.match(line(opsBrief()), /문서의 기존 표를 보고 정한다/);
+  assert.doesNotMatch(line(opsBrief()), /insert 로 따로 넣지 않는다/);
+  assert.match(opsGuide('ops'), /like:'s0\/p3#t0'/);
+  assert.match(taskEditorInstructions(), /새 표의 단위·주석·병합은 문서의 기존 표를 따르고/);
+  assert.ok(!taskEditorInstructions().includes('표의 단위·주석은 table의 unit·notes,'), '예전 절대 문구가 없다');
 });

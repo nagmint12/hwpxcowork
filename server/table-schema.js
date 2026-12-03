@@ -57,13 +57,24 @@ export const TableOpSchemaV3 = TableOpSchema.extend({
  * count = 제안할 때 그 칸의 문단 수, paragraphs = 새 문단 차례({keep:k} 지금 k 번째 문단 그대로 · {text, like?, near?} 새 문단 — like = 모양을 따를 문단,
  * near = 같은 글머리의 문단을 고를 때 가까움을 재는 자리), expect = 사라질 문단의 글 지문(제안할 때 서버가 적는다)
  */
+// [hwpx-cowork] 2026-12-02 칸 문단도 본문 문단과 같은 일(사용자 지시): 서식 글(format·runs — 본문 넣기와 같은 꼴)·단위 줄·주석 문단(attach), 칸 안 새 그림
+// (figure — 문서 첨부 그림, svg 는 MCP 가 PNG 첨부로 바꿔 둔다)·차트(chart — 서버가 정리한 차트 명세)와 표·그림·차트 주석(notes). objects = 개체가 든 문단도 지운다(v3)
+const anyObject = z.record(z.string(), z.unknown());
+const noteText = opt(z.string().max(20000));
 export const CellParagraphsOpSchema = z.object({
   op: z.literal('cell_paragraphs'), row: n0, col: n0, count: z.number().int().min(1).max(5000),
-  paragraphs: z.array(z.union([z.object({ keep: n0 }).strict(), z.object({ text: z.string().max(20000), like: opt(n0), near: opt(n0) }).strict(),
+  paragraphs: z.array(z.union([z.object({ keep: n0 }).strict(),
+    z.object({ text: z.string().max(20000), like: opt(n0), near: opt(n0), format: opt(anyObject), runs: opt(z.array(anyObject).max(1000)), attach: opt(z.enum(['unit', 'notes'])) }).strict(),
     // 칸 안 새 표(2026-11-20 §22 — engine/doc.js _cellTableFactory): 표만 든 문단. near = 문단·글자 모양을 따를 칸 문단(넣을 자리)
     z.object({ table: z.object({ rows: z.array(z.array(z.string().max(2000)).min(1).max(30)).min(1).max(200), headerRows: opt(z.number().int().min(0).max(200)),
       merges: opt(z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(500)), like: opt(z.string().min(1).max(200)),
-      caption: opt(z.string().max(500)) }).strict(), near: opt(n0) }).strict()])).min(1).max(500),   // caption: 2026-11-27 칸 안 새 표의 캡션(v3 — 꼴은 like 표 그대로)
+      caption: opt(z.string().max(500)) }).strict(), near: opt(n0), notes: noteText }).strict(),   // caption: 2026-11-27 칸 안 새 표의 캡션(v3 — 꼴은 like 표 그대로)
+    // 칸 안 새 그림·차트(2026-12-02 — engine/doc.js _cellObjectMakers)
+    z.object({ figure: z.object({ aid: z.string().min(1).max(200), caption: opt(z.string().max(500)), widthMm: opt(z.number().min(5).max(300)), fit: opt(z.boolean()), svgAid: opt(z.string().max(200)) }).strict(),
+      near: opt(n0), notes: noteText }).strict(),
+    z.object({ chart: z.object({ spec: anyObject, sourceTable: opt(anyObject), sourceHash: opt(z.string().max(128)), caption: opt(z.string().max(500)),
+      widthMm: opt(z.number().min(5).max(300)), heightMm: opt(z.number().min(5).max(300)) }).strict(), near: opt(n0), notes: noteText }).strict()])).min(1).max(500),
+  objects: opt(z.boolean()),
   expect: opt(z.array(z.string().max(64)).max(5000)),
 }).strict();
 

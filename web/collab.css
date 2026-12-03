@@ -62,6 +62,10 @@ html.memo-dragging iframe { pointer-events: none; }
 .railover .review-rail { position: absolute; inset: 0; height: auto; overflow: visible; }
 .railover .rail-slot { pointer-events: auto; }
 .railover .rail-empty { display: none; }
+/* [hwpx-cowork] 2026-12-03 편집기에 메뉴·창이 열린 동안(editor.js watchEditorPopups) 메모 카드가 그 위를 덮어 클릭을 가로채지 않게 숨김 */
+:root[data-editor-popup] .railover,
+:root[data-editor-popup] .railover .rail-slot,
+:root[data-editor-popup] .railover .rail-slot.placed { visibility: hidden; pointer-events: none; }  /* 카드 칸은 .rail-slot.placed 가 visible 을 직접 준다 — 칸에도 건다 */
 .railover .rcard { box-shadow: 0 1px 4px rgba(16, 24, 40, .16); }
 
 /* ── 카드(레일·검토 탭 공용) ── */

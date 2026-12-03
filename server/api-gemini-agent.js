@@ -1,9 +1,8 @@
-// Gemini generateContent 어댑터: functionCall → MCP → functionResponse. 최종 결과는 responseJsonSchema.
+// Gemini generateContent 어댑터: functionCall → MCP v3 → functionResponse. 최종 JSON 은 없다 — 모델이 edit(done)·finish 로 요청을 끝낸다.
 // Gemini 함수 선언은 JSON Schema 의 일부만 받으므로 투영 때 다듬는다(값 범위·패턴 빼기, oneOf → anyOf, const → enum).
-// 도구와 구조화 출력을 함께 거절하는 모델·게이트웨이(HTTP 400)는 구조화 출력 없이 한 번 더 보내고(스키마는 지시 글로) 답에서 JSON 을 꺼낸다.
-// 새 MCP 연결(toolContext.surface 'v2'): 구조화 출력이 없으므로(server/ai.js runV2) 400 은 곧 도구 거절이다. 도구 규칙은 시스템 지시에 이미 있다.
-import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+// 구조화 출력이 없으므로(server/ai.js runV2) 400 은 곧 도구 거절이다. 도구 규칙은 시스템 지시에 이미 있다.
+// 2026-12-03: MCP 는 v3 하나 — 예전 연결의 구조화 출력(responseJsonSchema)·도구 규칙(toolRules)·JSON 이어쓰기 길은 지웠다
+import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
 import { withoutBounds } from './format-schema.js';
 
 const TOUCH_MS = 20000;
@@ -21,30 +20,27 @@ function geminiSchema(node) {
   }
   return out;
 }
-const jsonText = text => { const s = text.indexOf('{'), e = text.lastIndexOf('}'); return s >= 0 && e > s ? text.slice(s, e + 1) : text; };
 
-export async function runGeminiAgent(ai, input, request, { signal, toolContext, parse, singleTurn = false }) {
-  const v2 = isTaskSurface(toolContext?.surface);
+export async function runGeminiAgent(ai, input, request, { signal, toolContext }) {
   const declarations = (toolContext?.tools || []).map(t => ({ name: t.name, description: t.description || '', parametersJsonSchema: withoutBounds(geminiSchema(t.parameters)) }));
   const contents = structuredClone(request.contents);
   const url = `${ai.baseUrl}/models/${encodeURIComponent(request.model)}:generateContent`;
   const headers = ai._authHeaders({ 'x-goog-api-key': ai.key });
-  const { responseMimeType, responseJsonSchema, ...generation } = request.generationConfig;
+  const generation = { ...request.generationConfig };
   // [hwpx-cowork 2026-12-02] Claude 어댑터와 동일하게 스트리밍(_geminiStreamRequest) + 64K + thinkingConfig + 400/404 폴백 + toolContext.touch() 선점 감시.
-  let plain = false, partialText = '', last = [];
+  let partialText = '', last = [];
   let legacy = typeof ai._geminiStreamRequest !== 'function';
   let maxTokens = generation.maxOutputTokens;
   let useThinking = !!generation.thinkingConfig;
   let answered = false;
   const generationConfig = () => {
-    const cfg = plain ? { ...generation } : { ...request.generationConfig };
+    const cfg = { ...generation };
     if (maxTokens != null) cfg.maxOutputTokens = maxTokens;
     if (!useThinking) delete cfg.thinkingConfig;
     return cfg;
   };
   const body = () => ({
-    systemInstruction: { parts: [{ text: request.system + (declarations.length && !v2 ? toolRules(declarations.map(d => d.name)) : '')
-      + (plain ? `\n최종 답은 설명 없이 아래 JSON Schema 를 따르는 JSON 객체 하나로만 낸다(모든 키를 넣는다):\n${JSON.stringify(responseJsonSchema)}` : '') }] },
+    systemInstruction: { parts: [{ text: request.system }] },
     contents,
     ...(declarations.length ? { tools: [{ functionDeclarations: declarations }], toolConfig: { functionCallingConfig: { mode: 'AUTO' } } } : {}),
     generationConfig: generationConfig(),
@@ -72,9 +68,7 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext, 
           const streamMissing = !legacy && /HTTP 404/.test(e.message);
           // ① thinkingConfig 미지원 모델·게이트웨이 → thinkingConfig 제거 후 재시도
           if (rejected && !answered && useThinking) { useThinking = false; continue; }
-          // ② 도구 + 구조화 출력 동시 거절(v1) → 구조화 출력 없이 재시도
-          if (rejected && declarations.length && !plain && responseJsonSchema) { plain = true; continue; }
-          // ③ 스트리밍(:streamGenerateContent) 또는 64K 거절 → 비스트리밍(:generateContent)·16,000으로 폴백
+          // ② 스트리밍(:streamGenerateContent) 또는 64K 거절 → 비스트리밍(:generateContent)·16,000으로 폴백
           if ((rejected || streamMissing) && !answered && typeof ai._jsonRequest === 'function' && (!legacy || Number(maxTokens) > LEGACY_MAX_TOKENS)) {
             legacy = true; maxTokens = Math.min(Number(maxTokens) || LEGACY_MAX_TOKENS, LEGACY_MAX_TOKENS);
             continue;
@@ -99,7 +93,7 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext, 
           contents.push({ role: 'user', parts: cut.map(p => ({ functionResponse: { name: p.functionCall.name, ...(p.functionCall.id ? { id: p.functionCall.id } : {}), response: { error: TRUNCATED_CALL } } })) });
         } else {
           contents.push({ role: 'model', parts });
-          contents.push({ role: 'user', parts: [{ text: v2 ? V2_CONTINUE : text ? '길이 한도로 끊긴 JSON의 정확한 다음 문자부터 이어 쓰세요. 반복·코드펜스 없이 기존 도구 결과와 전체 목표를 보존하세요.' : '보존된 대화와 실제 도구 결과에서 이어서 전체 작업을 완료하세요.' }] });
+          contents.push({ role: 'user', parts: [{ text: V2_CONTINUE }] });
         }
         return { calls: [], more: true, text: '', usage: { input: res.usageMetadata?.promptTokenCount, output: res.usageMetadata?.candidatesTokenCount, cacheRead: res.usageMetadata?.cachedContentTokenCount }, model: res.modelVersion || request.model };
       }
@@ -111,14 +105,14 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext, 
       const usage = res.usageMetadata || {};
       return {
         calls: calls.map(p => ({ id: p.functionCall.id ?? null, name: p.functionCall.name, args: p.functionCall.args ?? {} })),
-        text: plain ? jsonText(partialText + text) : partialText + text,
+        text: partialText + text,
         usage: { input: usage.promptTokenCount || 0, output: usage.candidatesTokenCount || 0, cacheRead: usage.cachedContentTokenCount }, model: res.modelVersion || request.model,
       };
       } catch (e) { throw responseFailure(e, { input: res.usageMetadata?.promptTokenCount, output: res.usageMetadata?.candidatesTokenCount, cacheRead: res.usageMetadata?.cachedContentTokenCount }, res.modelVersion || request.model); }
     },
     output: async executed => executed,
     failure: text => ({ isError: true, content: [{ type: 'text', text }] }),
-    // 새 연결: 도구 없이 끝난 차례(생각 서명 포함 그대로)를 남기고 사용자 글 하나를 잇는다
+    // 도구 없이 끝난 차례(생각 서명 포함 그대로)를 남기고 사용자 글 하나를 잇는다
     async nudge(text) {
       contents.push({ role: 'model', parts: last.length ? last : [{ text: '(응답 없음)' }] });
       contents.push({ role: 'user', parts: [{ text }] });
@@ -137,5 +131,5 @@ export async function runGeminiAgent(ai, input, request, { signal, toolContext, 
     },
     size: () => Buffer.byteLength(JSON.stringify(contents)),
   };
-  return runToolLoop(ai, input, adapter, { signal, toolContext, parse, singleTurn });
+  return runToolLoop(ai, input, adapter, { signal, toolContext });
 }

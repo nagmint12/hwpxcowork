@@ -1,7 +1,7 @@
 // 표·그림·차트에 딸린 글(2026-11-17, docs/MCP_REDESIGN_2026-11-16.md §10.4 나-8 — engine/captions-notes.js): 표의 단위 줄·주석, 그림·차트의 주석, 차트 캡션.
 //  · 엔진: 표준서식 문서(tutorial 'AI 활용 심화 — 연습 보고서' 사본 — 읽기만)에서는 그 문서의 표·그림 + 주석 문단 모양 그대로
 //    (단위 줄 '&표단위' 문단, [개체][줄 바꿈][주석] 한 문단 '&표주석', 표 앵커 1pt), 보통 문서에서는 단위 줄 오른쪽 문단·주석 따로 문단
-//  · 임시 서버: 새 연결 edit 의 table(unit·notes)·chart(caption·notes)·figure(notes) → 제안 → 같은 자리 문단 넣기와 섞어 [모두 반영] →
+//  · 임시 서버: MCP v3 edit 의 table(unit·notes)·chart(caption·notes)·figure(notes) → 제안 → 같은 자리 문단 넣기와 섞어 [모두 반영] →
 //    문단 차례·스타일·글·extraRefs → 되돌리기 → 원래대로(고친 글만·변경 추적 두 방식)
 //   node --test tests/captions_notes.test.mjs
 import test from 'node:test';
@@ -108,7 +108,7 @@ test('엔진 — 보통 문서: 단위 줄은 표 앞 오른쪽 문단, 주석�
   assert.equal(d.text(t.ref, 'final'), '', '표 문단에는 글을 넣지 않는다');
 });
 
-// ───────── 임시 서버: 새 연결 op → 제안 → [모두 반영] → 되돌리기 ─────────
+// ───────── 임시 서버: MCP v3 op → 제안 → [모두 반영] → 되돌리기 ─────────
 
 async function connect(srv, who, query) {
   const client = new Client({ name: 'captions-test', version: '1' });
@@ -116,7 +116,7 @@ async function connect(srv, who, query) {
   await client.connect(transport);
   const text = (r) => (r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
   return {
-    call: async (name, args) => { const r = await client.callTool({ name, arguments: args }); assert.ok(!r.isError, text(r)); return JSON.parse(text(r)); },
+    call: async (name, args) => { const r = await client.callTool({ name, arguments: args }); assert.ok(!r.isError, text(r)); return JSON.parse((r.content || []).find((c) => c.type === 'text')?.text ?? ''); },
     close: async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); },
   };
 }
@@ -132,7 +132,7 @@ for (const track of ['final', 'tracked']) {
     const open = [];
     t.after(async () => { for (const c of open) await c.close(); await srv.stop(); });
     const api = srv.api('a');
-    const v2 = await connect(srv, 'a', '?v=2'); open.push(v2);
+    const v3 = await connect(srv, 'a', ''); open.push(v3);
     for (const c of CASES) {
       const doc = await uploadDoc(srv.base, srv.tokens.a, fs.readFileSync(c.file), `${c.name}.hwpx`);
       const D = `/api/docs/${doc.id}`;
@@ -140,8 +140,8 @@ for (const track of ['final', 'tracked']) {
       const orig = await HwpxDoc.load(await api(`${D}/file`));
       const before = bodyTexts(orig);
       const r = (await api(`${D}/requests`, { method: 'POST', body: { route: 'queue', kind: 'instruct', instruction: '표와 차트를 넣어 주세요', target: { ref: c.anchor } } })).request;
-      await v2.call('task', { doc_id: doc.id, request_id: r.rid });
-      const out = await v2.call('edit', { doc_id: doc.id, request_id: r.rid, done: '표·차트·그림을 제안했습니다.', ops: [
+      await v3.call('task', { doc_id: doc.id, request_id: r.rid });
+      const out = await v3.call('edit', { doc_id: doc.id, request_id: r.rid, done: '표·차트·그림을 제안했습니다.', ops: [
         { op: 'insert', after: c.anchor, text: '앞 문단' },
         { op: 'table', after: c.anchor, rows: [['구분', '값'], ['가', '1']], caption: '시험 표', unit: '명, %', notes: ['주: 가상 자료.', '자료: 시험 자료'] },
         { op: 'chart', after: c.anchor, chart: chartSpec, caption: '시험 차트', notes: '주: 차트 주석' },

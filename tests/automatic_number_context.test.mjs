@@ -4,12 +4,10 @@ import fs from 'node:fs/promises';
 import { Section } from '../engine/section.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { automaticNumberFields } from '../server/automatic-number-context.js';
-import { modelRequestContext } from '../server/editor-instructions.js';
-import { taskText } from '../server/ai.js';
 import { Service } from '../server/service.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startServer, uploadDoc } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { assertSaved } from './helpers/feat3-tbl-util.mjs';
 
 const sourcePath = new URL('../tutorial/결과보고서.hwpx', import.meta.url);
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
@@ -49,46 +47,35 @@ test('검색 발췌의 자동번호 위치는 전체 원문 기준임을 명시�
   assert.equal(found.text, [...text].slice(found.textStart, found.textStart + [...found.text].length).join(''));
 });
 
-test('실제 MCP·API 최초 입력·표/그림 조회에 번호 전파, 정확한 원문 제안과 저장된 자동번호 유지', { timeout: 30000 }, async () => {
+// 2026-12-03 MCP 는 v3 하나 — 예전 get_request(contextItems)·read_document·get_formatting·search_document·list_figures·propose_changes 와
+// API 실행기 첫 입력(taskText)·modelRequestContext 는 지웠다. v3 의 같은 길: read(view='format'|'figures'), 웹 REST 검색·표 목록, edit replace.
+test('실제 MCP v3·REST 표/그림·서식 조회에 번호 전파, 정확한 원문 제안과 저장된 자동번호 유지', { timeout: 30000 }, async () => {
   const source = await HwpxDoc.load(await fs.readFile(sourcePath));
   source.insertPictureAfter(1, 16, { data: png, caption: '만족도 변화', widthMm: 80 }, { author: '시험' });
-  const bytes = await source.save(), srv = await startServer({ ai: 'off' }); let client, transport;
+  const bytes = await source.save(), srv = await startServer({ ai: 'off' }); let m;
   try {
     const api = srv.api('a'), made = await uploadDoc(srv.base, srv.tokens.a, bytes), D = `/api/docs/${made.id}`;
-    client = new Client({ name: 'auto-number-contract-test', version: '1' });
-    transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': 'auto-number-test' } } });
-    await client.connect(transport);
-    const call = async (name, args = {}) => {
-      const result = await client.callTool({ name, arguments: { doc_id: made.id, ...args } }); assert.ok(!result.isError, result.content[0]?.text);
-      const text = result.content[0].text; try { return JSON.parse(text); } catch { return text; }
-    };
+    m = await connectV3(srv, 'a', { agent: 'auto-number-contract-test', session: 'auto-number-test' });
     const request = (await api(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', route: 'queue', instruction: '근거 표 번호와 시사점을 작성해줘', target: { scope: 'document' } } })).request;
-    const raw = await call('get_request', { request_id: request.rid });
-    const caption = raw.contextItems.find(p => p.text === '[표 ] 영역별 만족도'); assert.ok(caption);
+    const table = (await api(`${D}/tables`)).find(t => t.caption?.text === '[표 ] 영역별 만족도'); assert.ok(table);
+    const caption = table.caption;
     assert.equal(caption.automaticNumbers[0].storedNumber, '1');
-    assert.deepEqual(modelRequestContext(raw).contextItems, raw.contextItems);
-    assert.equal(raw.tables.length, 0, '문서 전체 대상에서도 contextItems로 번호를 전달');
-    const read = await call('read_document'); assert.match(read, /\[표 \] 영역별 만족도/); assert.match(read, /storedNumber.*1/);
-    const formatting = await call('get_formatting', { refs: [caption.ref] });
+    // 맡기 — 요청 내용의 문맥(본문·TSV)에 캡션 원문이 그대로(번호는 글자로 바꾸지 않는다)
+    const brief = await m.task(made.id, request.rid);
+    assert.match(brief.$context, /\[표 \] 영역별 만족도/, '저장된 번호를 원문 글자로 바꾸지 않는다');
+    assert.match(await m.read(made.id, { view: 'text', find: '영역별 만족도' }), /\[표 \] 영역별 만족도/);
+    const formatting = await m.read(made.id, { view: 'format', at: caption.ref });
     assert.deepEqual(formatting.paragraphs[0].automaticNumbers, caption.automaticNumbers);
-    assert.deepEqual((await call('search_document', { query: '영역별 만족도' }))[0].automaticNumbers, caption.automaticNumbers);
-    const table = (await api(`${D}/tables`)).find(t => t.caption?.ref === caption.ref);
-    assert.deepEqual(table.caption.automaticNumbers, caption.automaticNumbers);
-    const figures = await call('list_figures'), added = figures.find(f => f.caption.includes('만족도 변화'));
+    assert.deepEqual((await api(`${D}/search?q=${encodeURIComponent('영역별 만족도')}`))[0].automaticNumbers, caption.automaticNumbers);
+    const figures = await m.read(made.id, { view: 'figures' }), added = figures.find(f => f.caption.includes('만족도 변화'));
     assert.equal(added.automaticNumbers[0].type, 'PICTURE');
-    assert.equal(raw.document.figures.find(f => f.caption.includes('만족도 변화')).automaticNumbers[0].storedNumber, '1');
-    for (const formattingLean of [true, false]) {
-      const text = taskText({ kind: 'instruct', label: '지시', instruction: '번호 인용', target: { scope: 'document' }, context: raw.contextItems, tables: [table], formattingLean });
-      assert.match(text, /자동 번호 정보/); assert.match(text, /storedNumber.*1/);
-    }
-    await call('start_request', { request_id: request.rid });
-    const proposal = await call('propose_changes', { request_id: request.rid, expected_attempt: 1, proposals: [{ ref: caption.ref, find: '영역별 만족도', replace: '영역별 만족도 검증' }] });
-    assert.ok(proposal);
+    assert.equal(added.automaticNumbers[0].storedNumber, '1');
+    assertSaved(await m.edit(made.id, [{ op: 'replace', at: caption.ref, find: '영역별 만족도', with: '영역별 만족도 검증' }], { rid: request.rid, attempt: 1 }));
     const pending = (await api(`${D}/proposals`)).map(p => p.pid);
     const applied = await api(`${D}/requests/${request.rid}/resolve`, { method: 'POST', body: { apply: pending } }); assert.equal(applied.counts.failed, 0);
     const saved = await HwpxDoc.load(await api(`${D}/file?kind=working`));
     const savedCaption = saved.tables().find(t => t.caption?.text.includes('영역별 만족도 검증')).caption;
     assert.equal(savedCaption.text, '[표 ] 영역별 만족도 검증');
     assert.equal(automaticNumberFields(saved, savedCaption.ref).automaticNumbers[0].storedNumber, '1');
-  } finally { await transport?.terminateSession().catch(() => {}); await client?.close(); await srv.stop(); }
+  } finally { await m?.close(); await srv.stop(); }
 });

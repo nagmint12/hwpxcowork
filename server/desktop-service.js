@@ -2,9 +2,8 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { isLeanRequest } from './lean.js';
 import { createMcpServer, agentFromRequest } from './mcp.js';
-import { mcpSurface, v2Toolset } from './mcp2.js';
+import { mcpToolset } from './mcp2.js';
 import { userByToken, tokenFromRequest } from './config.js';
 import { localPeer, pipeHeader } from './desktop-pipe.js';
 
@@ -23,14 +22,13 @@ export function desktopService({ session, cfg, service, version, trackOperation,
     if (!user || req.headers.upgrade !== 'hwpx-stdio') { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
     const { name, role } = user;
     const wire = new StdioServerTransport(socket, socket);
-    // HTTP chooses the default tool surface from initialize.clientInfo. Wait for
-    // the same first frame before attaching this already-started stdio stream.
+    // Wait for the initialize frame before attaching this already-started stdio stream (MCP is v3 only — 2026-12-03).
     let server;
     wire.onmessage = first => {
       if (!isInitializeRequest(first)) { socket.destroy(); return; }
       socket.setTimeout(0);
       server = createMcpServer({ service, user, version, agentSession: randomUUID(), agentName: agentFromRequest(req),
-        surface: mcpSurface(req, { config: cfg, clientName: first.params?.clientInfo?.name }), toolset: v2Toolset(req), lean: isLeanRequest(req),
+        toolset: mcpToolset(req),
         trackOperation: fn => {
           const current = userByToken(cfg, token);
           if (!current || current.name !== name || current.role !== role) throw Error('개인 연결을 다시 인증해 주세요.');

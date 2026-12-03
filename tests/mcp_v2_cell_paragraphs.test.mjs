@@ -14,11 +14,18 @@ import { startServer, uploadDoc } from './helpers/server.mjs';
 import { formCellDoc, FORM_SHAPES, FORM_LINES, FORM_SIGN } from './helpers/form-cell-doc.mjs';
 import { TABLE_OPS, CELL_OPS, paraMarker } from '../engine/table-edit.js';
 import { TableOpSchema, normalizeTableOps } from '../server/table-schema.js';
-import { parseOps, prepareOps, opGuide, OPS_BRIEF } from '../server/mcp2/ops.js';
+import { parseOps, prepareOps, opGuide, opsBrief } from '../server/mcp2/ops.js';
 import { tableLines, CELL_LIST_MIN } from '../server/mcp2/views.js';
 
 const textOf = (result) => (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-const json = (result) => { assert.ok(!result.isError, textOf(result)); return JSON.parse(textOf(result)); };
+// MCP v3: task 결과는 텍스트 둘(요청 내용 JSON + 본문·표 문맥 <document_context>) — 첫 텍스트를 풀고 둘째는 context 로 붙인다(예전 v2 꼴의 brief.context 자리)
+const json = (result) => {
+  assert.ok(!result.isError, textOf(result));
+  const [first = '', ...rest] = (result.content || []).filter((c) => c.type === 'text').map((c) => c.text);
+  const value = JSON.parse(first);
+  if (rest.length && value && typeof value === 'object' && value.context == null) value.context = rest.join('\n');
+  return value;
+};
 const errorOf = (result) => { assert.equal(result.isError, true, textOf(result).slice(0, 200)); return textOf(result); };
 const TEXTS = FORM_LINES.map(([, text]) => text);
 
@@ -145,8 +152,10 @@ test('엔진: 칸 문단 남기기·넣기·지우기와 거절하는 것(문단
   const c = await formCellDoc({ bookmarkAt: 4 });
   assert.throws(() => c.doc.editTable(c.key, [cellOp([{ text: '새 글' }])], { dryRun: true }), (e) => e.code === 'TABLE_CELL_OBJECT' && /5번째 문단/.test(e.message));
   assert.equal(c.doc.editTable(c.key, [cellOp([{ text: '□ 새 제목' }, keep(4), { text: 'ㅇ 새 항목' }])], { dryRun: true }).cellMoves[0].count, 3);
-  // 꼴: keep 은 차례대로 한 번씩, 같은 칸은 한 번만, 칸은 표 안
-  assert.throws(() => c.doc.editTable(c.key, [cellOp([keep(3), keep(1)])], { dryRun: true }), (e) => e.code === 'TABLE_SPEC');
+  // 꼴: keep 은 한 번씩, 같은 칸은 한 번만, 칸은 표 안.
+  // 2026-12-02(사용자 지시 '표 안 편집 = 본문 편집' — v3 칸 안 move_paragraphs): keep 의 차례는 바꿀 수 있다(그 전에는 차례가 바뀌면 TABLE_SPEC 이 기대값이었다)
+  assert.throws(() => c.doc.editTable(c.key, [cellOp([keep(1), keep(1)])], { dryRun: true }), (e) => e.code === 'TABLE_SPEC' && /한 번씩만/.test(e.message));
+  assert.deepEqual(b.doc.editTable(b.key, [cellOp([keep(1), keep(0), ...[2, 3, 4, 5, 6, 7, 8].map(keep)])], { dryRun: true }).cellMoves[0].map, [1, 0, 2, 3, 4, 5, 6, 7, 8]);
   assert.throws(() => c.doc.editTable(c.key, [cellOp([keep(9)])], { dryRun: true }), (e) => e.code === 'TABLE_RANGE');
   assert.throws(() => b.doc.editTable(b.key, [cellOp([keep(0)]), cellOp([keep(1)])], { dryRun: true }), (e) => e.code === 'TABLE_SPEC' && /두 번 다시 짤 수 없습니다/.test(e.message));
   assert.throws(() => c.doc.editTable(c.key, [{ ...cellOp([keep(0)]), row: 9 }], { dryRun: true }), (e) => e.code === 'TABLE_RANGE');
@@ -226,8 +235,9 @@ test('op 풀기: 칸 주소 = 칸의 문단 전체, whole 의 줄바꿈 = 문단
   assert.deepEqual(inputs(prep([{ op: 'replace', at: refs[8], whole: true, with: 'ㅇ 고친 줄' }])).map((x) => [x.type, x.ref, x.find, x.replace]), [['replace', refs[8], TEXTS[8], 'ㅇ 고친 줄']]);
 
   // 한 호출의 같은 칸 op 는 모두 읽은 주소 그대로 받아 제안 하나로: 넣기(같은 자리는 낸 차례대로) + 지우기 + 문단 바꿈
+  // [2026-12-03 MCP v3 하나] 칸 안 넣기의 style 은 본문 넣기처럼 입힌다(예전 v2 는 '글만 받습니다' 알림과 함께 버렸다 — 그 반쪽은 지웠다)
   const many = prep([
-    { op: 'insert', after: refs[4], paragraphs: [{ text: 'ㅇ 넣음 1' }, { text: 'ㅇ 넣음 2', style: '없는 스타일이어도 쓰지 않는다' }] },
+    { op: 'insert', after: refs[4], paragraphs: [{ text: 'ㅇ 넣음 1' }, { text: 'ㅇ 넣음 2', style: '바탕글' }] },
     { op: 'delete_paragraphs', at: [refs[6], refs[2]] },
     { op: 'replace', at: refs[8], whole: true, with: 'ㅇ 고친 줄' },
     { op: 'insert', after: refs[4], text: 'ㅇ 넣음 3' },
@@ -235,12 +245,15 @@ test('op 풀기: 칸 주소 = 칸의 문단 전체, whole 의 줄바꿈 = 문단
   ]);
   assert.deepEqual(many.errors, []);
   assert.deepEqual(inputs(many).map((x) => [x.op, x.type]), [[2, 'replace'], [0, 'table_edit']], '글 제안이 먼저, 칸의 문단 구조 바꾸기는 맨 뒤');
-  assert.deepEqual(paras(many), [[cellOp([keep(0), keep(1), keep(3), keep(4), { text: 'ㅇ 넣음 1', near: 4 }, { text: 'ㅇ 넣음 2', near: 4 }, { text: 'ㅇ 넣음 3', near: 4 }, keep(5), keep(8)])]]);
+  const baseStyle = doc.formattingCatalog().styles.find((s) => s.name === '바탕글' && s.type !== 'CHAR').id;
+  assert.deepEqual(paras(many), [[cellOp([keep(0), keep(1), keep(3), keep(4), { text: 'ㅇ 넣음 1', near: 4 }, { text: 'ㅇ 넣음 2', format: { styleId: baseStyle }, near: 4 }, { text: 'ㅇ 넣음 3', near: 4 }, keep(5), keep(8)], { objects: true })]]);
   assert.ok(many.notes.some((n) => /ops\[0, 1, 3, 4\]: 표 s0\/p2#t0 의 칸 문단 수를 바꾸는 것\(칸\(2, 1\) 문단 9 → 9개\)/.test(n.note)), JSON.stringify(many.notes));
-  assert.ok(many.notes.some((n) => n.op === 0 && /글만 받습니다/.test(n.note)));
-  // 범위 꼴
-  assert.deepEqual(paras(prep([{ op: 'delete_paragraphs', at: `${refs[4]}..n${Number(/n(\d+)$/.exec(refs[6])[1])}` }])), [[cellOp([0, 1, 2, 3, 7, 8].map(keep))]]);
-  assert.deepEqual(paras(prep([{ op: 'delete_paragraphs', at: `${refs[0]}..${refs[8]}` }])), [[cellOp([{ text: '', near: 0 }])]], '칸의 문단을 모두 지우면 빈 문단 하나가 남는다');
+  assert.ok(!many.notes.some((n) => /글만 받습니다/.test(n.note)), '칸 안 넣기의 style 을 버리지 않는다');
+  // 문서에 없는 스타일은 본문 넣기처럼 오류(조용히 버리지 않는다)
+  assert.match(prep([{ op: 'insert', after: refs[4], paragraphs: [{ text: 'ㅇ 넣음', style: '없는 스타일' }] }]).errors[0].error, /스타일 「없는 스타일」 이 문서에 없습니다/);
+  // 범위 꼴(MCP v3: 칸 문단 지우기는 표·그림이 든 문단도 지운다 — 칸 고치기에 objects:true)
+  assert.deepEqual(paras(prep([{ op: 'delete_paragraphs', at: `${refs[4]}..n${Number(/n(\d+)$/.exec(refs[6])[1])}` }])), [[cellOp([0, 1, 2, 3, 7, 8].map(keep), { objects: true })]]);
+  assert.deepEqual(paras(prep([{ op: 'delete_paragraphs', at: `${refs[0]}..${refs[8]}` }])), [[cellOp([{ text: '', near: 0 }], { objects: true })]], '칸의 문단을 모두 지우면 빈 문단 하나가 남는다');
 
   // 섞어 쓸 수 없는 것
   assert.match(prep([{ op: 'replace', at: cell, whole: true, with: '가\n나' }, { op: 'insert', after: refs[0], text: '다' }]).errors[0].error, /통째로 다시 쓰는 op 와 그 칸의 문단을 넣거나 지우는 op 를 한 호출에 함께 낼 수 없습니다/);
@@ -265,10 +278,11 @@ test('op 풀기: 칸 주소 = 칸의 문단 전체, whole 의 줄바꿈 = 문단
 
   // op 이름으로 묻는 안내, 도구 설명
   assert.match(opGuide('replace'), /^· \{op:'replace'.*at 이 표 칸 \{table,row,col\} 이면 그 칸의 문단 전체가 대상이다/s);
-  assert.match(opGuide('delete_paragraphs'), /표 칸 안 문단도 통째로 지운다/); assert.match(opGuide('paper'), /op:'paper'/);
+  assert.match(opGuide('delete_paragraphs'), /표 칸 안 문단도 통째로\(안의 표·그림까지\) 지운다/); assert.match(opGuide('paper'), /op:'paper'/);
   assert.equal(opGuide('chart'), null); assert.equal(opGuide('restyle'), null); assert.equal(opGuide('paragraphs'), null);
-  assert.match(OPS_BRIEF, /whole:true 의 with 줄바꿈은 문단 나눔\. at 이 칸\(\{table,row,col\}\)이면 find 는 칸 전체에서 찾고 whole:true 는 칸의 문단 전체를 with 의 줄들로 다시 쓴다/);
-  assert.match(OPS_BRIEF, /after 가 표 칸 문단이면 그 칸 안에 — 글만/); assert.match(OPS_BRIEF, /표 칸 안 문단 's0\/p3\/n9'·'s0\/p3\/n9\.\.n12'·목록\(한 칸\)/);
+  // 도구 설명의 op 꼴 = opsBrief()(MCP v3 — 칸 안 넣기는 서식도 본문처럼, 칸 문단 지우기는 표·그림이 든 문단도)
+  assert.match(opsBrief(), /whole:true 의 with 줄바꿈은 문단 나눔\. at 이 칸\(\{table,row,col\}\)이면 find 는 칸 전체에서 찾고 whole:true 는 칸의 문단 전체를 with 의 줄들로 다시 쓴다/);
+  assert.match(opsBrief(), /after 가 표 칸 문단이면 그 칸 안에 — 서식도 본문처럼/); assert.match(opsBrief(), /표 칸 안 문단 's0\/p3\/n9'·'s0\/p3\/n9\.\.n12'·목록\(한 칸 — 표·그림이 든 문단도\)/);
 });
 
 test('읽기 보기: 칸 안 문단 나눔은 ¶, 문단이 많은 칸은 줄 아래에 문단마다 주소', async () => {
@@ -355,17 +369,17 @@ test('임시 서버: 서식 문서의 내용 칸 — 요청 내용·읽기에 �
   const signRefs = (await cellParas(3, 0)).map((p) => p.ref);
   assert.equal(refs.length, 9); assert.equal(signRefs.length, 2);
   const cell = { table: key, row: 2, col: 1 };
-  const v2 = await connect(srv, 'a', { query: '?v=2&tools=core' }); open.push(v2);
+  const v2 = await connect(srv, 'a', { query: '?tools=core' }); open.push(v2);   // 이름은 예전 그대로 — MCP v3(2026-12-03 v3 하나)
 
   // ── 요청 내용(문서 전체 대상 — 실제 Codex 실행의 첫 요청 꼴): 내용 칸의 문단이 주소와 함께 온다 ──
+  // MCP v3: 표는 TSV 블록(칸 안 문단 나눔 = 인용한 칸 안 줄바꿈), 문단이 여럿인 칸은 표 뒤에 문단마다 '(표 셀)' 주소 줄(예전 v2 의 '(문단 9개 ↓)'·'↳'·'¶' 꼴은 지웠다)
   const r1 = await make({ kind: 'instruct', instruction: '회의록을 새 안건으로 다시 써 줘', target: { scope: 'document', ref: 's0/p0' } });
   const brief = json(await v2.call('task'));
-  assert.equal(brief.request_id, r1.rid);
+  assert.equal(brief.request_id, r1.rid); assert.equal(brief.surface, 'v3');
   assert.ok(brief.context.includes(`▦ ${key} 표 4×4`), brief.context);
-  assert.ok(brief.context.includes('| 안건 및 ⏎ 회의내용 | (문단 9개 ↓) | ← | ← |'), brief.context);
-  assert.ok(brief.context.includes('↳ r2·c1 칸의 문단 9개'));
-  for (let i = 0; i < 9; i++) assert.ok(brief.context.includes(`[${refs[i]}] ${TEXTS[i]}`.trimEnd()), `칸 문단 ${i} 의 주소 줄`);
-  assert.ok(brief.context.includes(`| ${FORM_SIGN.join(' ¶ ')} |`), '문단 둘인 칸은 ¶');
+  assert.ok(brief.context.includes(`"안건 및\n회의내용"\t"${TEXTS.join('\n')}"\t\t\n`), brief.context);
+  for (let i = 0; i < 9; i++) assert.ok(brief.context.includes(`[${refs[i]}] (표 셀) ${TEXTS[i]}`), `칸 문단 ${i} 의 주소 줄`);
+  assert.ok(brief.context.includes(`"${FORM_SIGN.join('\n')}"\t\t\t\n`), '문단 둘인 칸은 칸 안 줄바꿈(인용)');
 
   // ── 읽기: 칸 주소·칸 문단 주소로 그 칸의 문단, 서식 보기의 칸 주소·칸 문단 범위, op 이름으로 묻는 안내, 찾기 ──
   const byCell = textOf(await v2.call('read', { doc_id: doc.id, at: cell }));
@@ -378,7 +392,7 @@ test('임시 서버: 서식 문서의 내용 칸 — 요청 내용·읽기에 �
   assert.equal(byJson, byCell, '칸 주소를 JSON 글로 줘도 같다');
   assert.match(errorOf(await v2.call('read', { doc_id: doc.id, at: { table: key, row: 9, col: 0 } })), /오류\(NO_CELL\).*칸이 없습니다/);
   const whole = textOf(await v2.call('read', { doc_id: doc.id }));
-  assert.ok(whole.includes('(문단 9개 ↓)') && whole.includes(`[${refs[8]}] ${TEXTS[8]}`));
+  assert.ok(whole.includes(`"${TEXTS.join('\n')}"`) && whole.includes(`[${refs[8]}] (표 셀) ${TEXTS[8]}`), whole);
   const found = textOf(await v2.call('read', { doc_id: doc.id, find: '96명' }));
   assert.ok(found.includes(`▦ ${key}`) && found.includes(`[${refs[5]}]`) && !found.includes(`[${refs[4]}]`), found);
   const fmtCell = json(await v2.call('read', { doc_id: doc.id, view: 'format', at: cell }));
@@ -435,13 +449,14 @@ test('임시 서버: 서식 문서의 내용 칸 — 요청 내용·읽기에 �
   assert.deepEqual((await cellParas(3, 0)).map((p) => p.text), [FORM_SIGN[0], FORM_SIGN[1].replace('임꺽정', '성춘향')]);
   assert.equal((await api(`${D}/proposals`)).find((p) => p.pid === pSign.pid).ref, signRefs[1]);
 
-  // ── 둘째 요청(칸 문단 대상 — 실제 Opus 실행의 요청 꼴): 대상 칸 문단에 * 표시, 문단별 바꿈 + 칸 안 넣기·지우기를 한 호출에 → [모두 반영] ──
+  // ── 둘째 요청(칸 문단 대상 — 실제 Opus 실행의 요청 꼴): 대상은 target.ref·target.cell, 문단별 바꿈 + 칸 안 넣기·지우기를 한 호출에 → [모두 반영] ──
+  // MCP v3: 요청 내용의 문맥(TSV)에는 * 표시가 없다 — 대상 문단은 target.ref 로 오고, * 표시는 read(at=그 문단)에서 본다(위 byPara)
   const r2 = await make({ kind: 'instruct', instruction: '안건 1 에 항목을 하나 더 넣고 빈 줄은 지워 줘', target: { ref: refs[4], text: TEXTS[4], start: 0, end: [...TEXTS[4]].length } });
   const b2 = json(await v2.call('task'));
   assert.equal(b2.request_id, r2.rid);
   assert.deepEqual(b2.target.cell, cell);
-  assert.ok(b2.context.split('\n').some((l) => l.startsWith('*') && l.includes(`[${refs[4]}]`)), b2.context);
-  assert.ok(!b2.context.split('\n').some((l) => l.startsWith('*') && l.includes(`[${refs[5]}]`)), '대상 문단만 * 표시');
+  assert.equal(b2.target.ref, refs[4], '대상 칸 문단의 주소');
+  assert.ok(b2.context.includes(`[${refs[4]}] (표 셀) ${TEXTS[4]}`) && b2.context.includes(`[${refs[5]}] (표 셀) ${TEXTS[5]}`), b2.context);
   const out2 = json(await v2.call('edit', { doc_id: doc.id, request_id: r2.rid, expected_attempt: 1, ops: [
     { op: 'insert', after: refs[5], paragraphs: [{ text: 'ㅇ (비고) 미응답 24명' }] },
     { op: 'delete_paragraphs', at: [refs[2], refs[6]] },

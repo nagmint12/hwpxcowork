@@ -418,11 +418,11 @@ test('실행기 추가와 설정 화면의 연결 선택에 v3 TSV가 있으며 
   assert.match(edit, /el\('option',\s*\{\s*value:\s*'3',\s*text:\s*'[^']*TSV/);
 });
 
-test('앱 인자는 실제 ai-worker 가 받는 꼴이다(토큰은 환경 변수): codex·claude-code 는 --mcp 2/1, Google CLI 는 MCP 없이', () => {
+test('앱 인자는 실제 ai-worker 가 받는 꼴이다(토큰은 환경 변수): codex·claude-code 의 --mcp 2/1 은 v3(3)로 받는다(2026-12-03), Google CLI 는 MCP 없이', () => {
   const env = { HWPX_COWORK_TOKEN: TOKEN };
   const codex = parseWorkerArgs(['--provider', 'codex', '--url', 'https://cowork.example.com/mcp', '--mcp', '2'], env);
-  assert.deepEqual([codex.provider, codex.url, codex.mcp, codex.token], ['codex', 'https://cowork.example.com/mcp', '2', TOKEN]);
-  assert.equal(parseWorkerArgs(['--provider', 'claude-code', '--url', 'http://127.0.0.1:47123/mcp', '--mcp', '1'], env).mcp, '1');
+  assert.deepEqual([codex.provider, codex.url, codex.mcp, codex.token], ['codex', 'https://cowork.example.com/mcp', '3', TOKEN]);
+  assert.equal(parseWorkerArgs(['--provider', 'claude-code', '--url', 'http://127.0.0.1:47123/mcp', '--mcp', '1'], env).mcp, '3');
   for (const ai of ['gemini-cli', 'antigravity']) assert.equal(parseWorkerArgs(['--provider', ai, '--url', 'https://cowork.example.com/mcp'], env).provider, ai);
   assert.deepEqual(Object.keys(RUNNER_AIS), ['codex', 'claude-code', 'gemini-cli', 'antigravity']);
   assert.deepEqual(Object.values(RUNNER_STATES), ['꺼짐', '준비', '연결됨', '처리 중', '대기', '오류']);

@@ -76,8 +76,9 @@ try {
   ok((await A.res(`/api/docs/${dHR.id}/paragraphs`)).status === 404, '홍길동 문단 읽기도 404(모든 /api/docs/:id 아래)');
   ok((await A.res(`/api/docs/${dHR.id}/memos`, { method: 'POST', body: { ref: 's0/p0', text: 'x' } })).status === 404, '홍길동 메모 남기기도 404');
   ok(!(await wsOpens(srv.base, tok('홍길동'), dHR.id)) && await wsOpens(srv.base, tok('김검토'), dHR.id), 'WebSocket: 홍길동 끊김 · 김검토 열림');
-  const m1 = await mcp(srv.base, tok('홍길동'), 'read_document', { doc_id: dHR.id });
-  ok(m1.isError && /NO_DOC/.test(m1.text), `MCP read_document → ${m1.text.slice(0, 40)}`);
+  // [2026-12-03 MCP v3 하나] 예전 read_document → v3 read(view='text')
+  const m1 = await mcp(srv.base, tok('홍길동'), 'read', { doc_id: dHR.id, view: 'text' });
+  ok(m1.isError && /NO_DOC/.test(m1.text), `MCP read → ${m1.text.slice(0, 40)}`);
   const m2 = await mcp(srv.base, tok('홍길동'), 'list_documents', {});
   ok(!m2.isError && Array.isArray(m2.json) && !m2.json.some((d) => d.id === dHR.id), 'MCP list_documents 에도 없음');
   const bHR = (await B('/api/docs')).find((d) => d.id === dHR.id);

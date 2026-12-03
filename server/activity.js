@@ -61,8 +61,9 @@ const LABELS = {
   add_memo: (a) => (a?.reply_to ? '답글' : '의견 남김'),
   complete_request: () => '완료',
   fail_request: () => '실패로 기록',
-  // 새 MCP 연결(server/mcp2.js — 도구 넷): 맡기·읽기·고치기·끝내기. 줄 글에는 보기 이름·범위 주소·op 종류와 수만 싣는다
+  // 새 MCP 연결(server/mcp2.js): 맡기·읽기·질문·고치기·끝내기. 줄 글에는 보기 이름·범위 주소·op 종류와 수만 싣는다
   task: () => '요청을 맡음',
+  ask: () => '요청자에게 질문',
   read: (a) => {
     const view = READ_VIEWS[a?.view || 'text'] || '문서 읽기';
     const at = typeof a?.at === 'string' && /^[s\d/p.*]+$/.test(a.at) ? ` · ${a.at}` : '';
@@ -91,7 +92,8 @@ const READ_VIEWS = { text: '문서 읽기', layout: '개체 배치 읽기', outl
   proposals: '제안 목록 확인', changes: '변경 추적 확인', fields: '누름틀 확인', figures: '그림 목록 확인', attachments: '첨부 목록 확인', attachment: '첨부 읽기', page: '쪽 구성 확인', styles: '스타일 확인', guide: '작성 지침 확인', history: '문서 이력 확인', requests: '요청 목록 확인', chat: '앞 대화 읽기' };
 const EDIT_OPS = { replace: '수정 제안', insert: '문단 추가', table: '표 제안', table_edit: '표 고치기', format: '서식 제안', delete_objects: '개체 지우기', delete_paragraphs: '문단 지우기', move_paragraphs: '문단 옮기기', alternatives: '여러 안', memo: '의견', fill: '누름틀 채우기', toc: '차례 새로 고침',
   chart: '차트 제안', figure: '그림 제안', objects_to_body: '개체 → 본문', paper: '쪽 구성', section: '쪽 구성', split_section: '쪽 구성', merge_section: '쪽 구성', header: '쪽 구성', footer: '쪽 구성', page_number: '쪽 구성', master_page: '쪽 구성',
-  replace_all: '일괄 바꾸기', withdraw: '제안 거두기', styles: '스타일 들여오기', restyle: '서식 제안', figure_edit: '그림 고치기' };   // figure_edit: 2026-11-27 v3 그림 캡션 자리   // 2026-11-17 MCP_REDESIGN §10.4 나-6·나-4
+  replace_all: '일괄 바꾸기', withdraw: '제안 거두기', styles: '스타일 들여오기', restyle: '서식 제안', figure_edit: '그림 고치기',
+  insert_document: '문서 끼워 넣기', skill_save: 'skill 저장', skill_update: 'skill 고침' };   // 2026-12-03 기관 서식 skill(v3 실험)   // figure_edit: 2026-11-27 v3 그림 캡션 자리   // 2026-11-17 MCP_REDESIGN §10.4 나-6·나-4
 
 /** 기록할 도구인가 */
 export const isActivityTool = (tool) => Object.hasOwn(LABELS, tool);

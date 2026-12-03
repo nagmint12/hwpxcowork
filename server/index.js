@@ -14,8 +14,7 @@ import { Hub } from './hub.js';
 import { Service, ServiceError } from './service.js';
 import { AiProposer } from './ai.js';
 import { createMcpServer, agentFromRequest } from './mcp.js';
-import { isLeanRequest } from './lean.js';
-import { mcpSurface, v2Toolset } from './mcp2.js';
+import { mcpToolset } from './mcp2.js';
 import { KINDS, PRESETS } from './memotext.js';
 import { installAgentRoutes } from './routes/agents.js';
 import { installCollabRoutes } from './routes/collab.js';
@@ -30,7 +29,7 @@ import { createRuntimeControl } from './runtime-control.js';
 import { createOAuthService } from './oauth.js';
 import { openAiClaimSession } from './mcp-session.js';
 import { createMcpEvents } from './mcp-events.js';
-import { handleModernMcp, isModernRequest, modernClientName } from './mcp-modern.js';
+import { handleModernMcp, isModernRequest } from './mcp-modern.js';
 import { automationStatus } from './automation-status.js';
 import { createWorkFiles } from './work-files.js';
 import { createPersonalAi } from './personal-ai.js';
@@ -47,10 +46,10 @@ import { compressedStatic } from './static-compress.js';
 import { jsonCompression } from './json-compress.js';
 import { installClientLog } from './client-log.js';
 import { createJournal, installProcessDiagnostics } from './recovery-state.js';
-import { createAdminMcp, ADMIN_MCP_PATH } from './admin-mcp.js';
 import { createLocalFolders } from './local-folders.js';
 import { installLocalRoutes } from './routes/local.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug, createAiDebug, debugServiceState } from './ai-debug.js';
+import { createTelemetry } from './telemetry.js';
 
 // URL.pathname 은 공백·한글을 %xx 로 남긴다 — 포터블을 '새 폴더'·한글 경로에 풀어도 되게 fileURLToPath 로 푼다
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -64,6 +63,8 @@ const hub = new Hub({ onConnectionError: error => runtimeJournal.write('websocke
 const ai = new AiProposer(cfg);
 if (cfg.ai.forcedOff) ai.reason = 'HWPX_COWORK_AI=off(환경 변수로 끔)';
 const service = new Service({ store, hub, config: cfg, ai });
+// AI 작업 텔레메트리(server/telemetry.js — 기본 끔, config.telemetry·HWPX_COWORK_OTEL_ENDPOINT): HWPX·office 요청 시도·MCP 도구 호출·사용량을 OTLP/HTTP 로
+service.telemetry = createTelemetry(cfg.telemetry, { serviceVersion: pkg.version });
 // 개인 AI 키: 각자 웹에서 등록한 키로 그 사람의 요청을 서버가 처리(server/personal-ai.js)
 const personalAi = createPersonalAi({ config: cfg });
 service.personalAi = personalAi;
@@ -211,12 +212,12 @@ app.get('/api/config', (req, res) => {
     allowDirectApply: cfg.changeRequests?.allowDirectApply === true,
     attachments: { maxBytes: cfg.attachments.maxBytes, maxPerDoc: cfg.attachments.maxPerDoc }, presets: PRESETS, kinds: KINDS,
     nonce: NONCE, studio,
-    // mcp2: 새 MCP 연결(작업 도구 넷 — server/mcp2.js)과 요청 내용 REST(GET …/requests/:rid/brief)를 이 서버가 안다(실행기가 --mcp 2 로 붙기 전에 확인한다)
+    // mcp3: MCP v3(작업 도구 — server/mcp2.js)와 요청 내용 REST(GET …/requests/:rid/brief)를 이 서버가 안다. MCP 는 v3 하나다(2026-12-03) — mcp2 는 false(v2 를 따로 주지 않는다),
+    // mcpDefault 는 늘 'v3'. runnerRest: 실행기 제어 REST(POST /api/agent/requests/claim · …/requests/:rid/start·finish·usage — server/routes/documents.js)를 안다 — 이 판 실행기가 붙기 전에 확인한다
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
-    // mcpDefault: 머리글·주소로 밝히지 않은 MCP 연결을 무엇으로 여는가('v3' 기본 | 'v2' | 'v1' — config.mcp.defaultSurface). 연결 안내 화면이 기본·예전 연결 주소를 고를 때 본다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
-    features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, mcp2: true, mcp3: true, mcpDefault: cfg.mcp.defaultSurface, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' },
+    features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
     // 혼자 쓰기(개인용 설치)에서는 켜 있어도 받지 않는다(2026-12-02 0.7.1 — admin-accounts.js issueSelf)
     selfIssue: cfg.accounts?.selfIssue?.enabled === true && !isPersonalMode(cfg),
@@ -303,8 +304,8 @@ installDocumentRoutes({ ...routeCtx, rawAttachment });
 // 주소: /mcp (Authorization: Bearer 토큰) · /mcp/t/<토큰> · /mcp/t/<토큰>/<에이전트이름> · ?agent=Claude
 // HTTP 전송 세션과 작업 선점을 구분한다. OpenAI 호스트 작업 ID는 재연결에도 유지한다.
 // 표준 세션은 요청 응답이 끝나도 유지하고 DELETE/30분 유휴/256개 상한에서 정리한다.
-// 연결 종류(2026-11-17 사용자 결정 — server/mcp2.js mcpSurface): 밝히지 않으면 새 연결(작업 도구 넷, 'all'). 예전 연결은 X-Hwpx-Mcp: 1·?v=1·lean·
-// config.mcp.defaultSurface 'v1' 일 때와, 밝히지 않는 옛 실행기·브리지(clientInfo 'hwpx-…')·세션 없는 한 번짜리 호출일 때. 세션은 initialize 때 정해 끝까지 쓴다.
+// 연결 종류: MCP 는 v3 하나다(2026-12-03 사용자 지시 — 예전 연결 v1·v2·lean 은 지웠다). 머리글 X-Hwpx-Mcp·주소 ?v=·?lean=·config.mcp.defaultSurface·
+// 옛 실행기·브리지 이름(clientInfo 'hwpx-…')·세션 없는 한 번짜리 호출 모두 v3 로 연다. 도구 범위(tools=core|all)만 고른다.
 const mcpSessions = new Map();
 const MCP_SESSION_IDLE_MS = 30 * 60 * 1000;
 const MCP_SESSION_MAX = 256;
@@ -339,9 +340,8 @@ async function handleMcp(req, res, pathToken, pathAgent) {
   const claimOwner = agentSession || openAiClaimSession(req.headers, user);
   if (isModernRequest(req)) {
     const principal = await oauth.eventPrincipal(oauthToken) || { user };
-    // 2026-07-28 은 무상태 — 연결 종류를 요청마다 정한다(clientInfo 는 요청의 _meta 에 실린다)
-    const surface = mcpSurface(req, { config: cfg, clientName: modernClientName(req.body) });
-    return handleModernMcp({ req, res, user, principal, events: mcpEvents, service, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimOwner, trackOperation, lean: isLeanRequest(req), surface, toolset: v2Toolset(req) });
+    // 2026-07-28 은 무상태 — 도구 범위를 요청마다 정한다
+    return handleModernMcp({ req, res, user, principal, events: mcpEvents, service, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimOwner, trackOperation, toolset: mcpToolset(req) });
   }
   if (!sessionId && req.method !== 'POST') return mcpHttpError(res, 405, -32000, 'Method not allowed (without MCP session: POST only)');
   sweepMcpSessions();
@@ -360,10 +360,8 @@ async function handleMcp(req, res, pathToken, pathAgent) {
     }
     const id = crypto.randomUUID();
     const claimSession = claimOwner || crypto.randomUUID();
-    // 연결 종류(새 연결 v2 | 예전 연결 — lean 이면 얇은 흐름, server/lean.js)는 initialize 때 정해 그 세션 내내 쓴다(server/mcp2.js mcpSurface).
-    // clientInfo 이름이 'hwpx-' 인 옛 실행기·브리지는 밝히지 않으면 예전 연결이다(업데이트하지 않은 참여자 PC 가 대기열 도구를 잃지 않게)
-    const surface = mcpSurface(req, { config: cfg, clientName: req.body?.params?.clientInfo?.name });
-    const server = createMcpServer({ service, user, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimSession, trackOperation, lean: isLeanRequest(req), surface, toolset: v2Toolset(req) });
+    // 도구 범위(tools=core|all)는 initialize 때 정해 그 세션 내내 쓴다. 연결은 언제나 v3
+    const server = createMcpServer({ service, user, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimSession, trackOperation, toolset: mcpToolset(req) });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => id,
       onsessionclosed: () => { mcpSessions.delete(id); },
@@ -378,10 +376,8 @@ async function handleMcp(req, res, pathToken, pathAgent) {
     } catch (e) { closeMcpSession(id); throw e; }
     return;
   }
-  // initialize 없는 기존 단발 tools/call은 응답이 닫히면 정리한다.
-  // 이 길은 예전 도구를 이름으로 부르는 스크립트용 옛 길이라(표준 MCP 클라이언트는 initialize 한다) 밝히지 않으면 예전 연결이다 — 새 연결은 X-Hwpx-Mcp: 2·?v=2
-  const surface = mcpSurface(req, { config: cfg, legacyCall: true });
-  const server = createMcpServer({ service, user, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimOwner, trackOperation, lean: isLeanRequest(req), surface, toolset: v2Toolset(req) });
+  // initialize 없는 단발 tools/call(스크립트용 — 표준 MCP 클라이언트는 initialize 한다)은 응답이 닫히면 정리한다. 이 길도 v3 도구만 준다(2026-12-03 — 예전 도구 이름은 없는 도구)
+  const server = createMcpServer({ service, user, version: pkg.version, agentName: agentFromRequest(req, pathAgent), agentSession: claimOwner, trackOperation, toolset: mcpToolset(req) });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
   await server.connect(transport);
@@ -392,7 +388,7 @@ const mcpErr = (res) => (e) => { console.error(e); if (!res.headersSent) res.sta
 // 수신 스트림 자체는 마지막 전송 정리 단계에서 닫아 순환 대기를 피한다.
 const recordedMcpHttp = (req, res, handle) => req.method !== 'POST' ? handle() : withAiDebug({
     directory: path.join(cfg.dataDir, 'runtime', 'ai-debug'),
-    context: { route: req.path.startsWith(ADMIN_MCP_PATH) ? 'admin-mcp-http' : 'mcp-http', rpcId: req.body?.id, tool: req.body?.params?.name,
+    context: { route: 'mcp-http', rpcId: req.body?.id, tool: req.body?.params?.name,
       docId: req.body?.params?.arguments?.doc_id, requestId: req.body?.params?.arguments?.request_id, attempt: req.body?.params?.arguments?.expected_attempt },
     state: () => debugServiceState(service, req.body?.params?.arguments),
   }, async () => {
@@ -406,17 +402,8 @@ const mcpRoute = (req, res) => {
   const run = () => recordedMcpHttp(req, res, () => handleMcp(req, res, req.params.token, req.params.agent));
   return (req.method === 'GET' ? run() : trackOperation(run)).catch(mcpErr(res));
 };
-const adminMcp = createAdminMcp({ service, config: cfg, oauth, events: mcpEvents, version: pkg.version, trackOperation });
-const adminMcpRoute = (req, res) => {
-  const run = () => recordedMcpHttp(req, res, () => adminMcp.handle(req, res));
-  return (req.method === 'GET' ? run() : trackOperation(run)).catch(mcpErr(res));
-};
-app.all(ADMIN_MCP_PATH, adminMcpRoute);
-app.all(`${ADMIN_MCP_PATH}/full`, adminMcpRoute);
-app.get('/api/admin/mcp-test', auth, wrap(async (req, res) => {
-  if (req.user.role !== 'admin') return res.status(403).json({ error: 'ADMIN_REQUIRED' });
-  res.set('Cache-Control', 'no-store').json(adminMcp.status(req.user));
-}));
+// 관리자 실험 MCP 경로(/mcp/admin-test — server/admin-mcp.js·experiments/mcp-lab)는 예전 연결(v1) 도구 위에 지은 것이라 2026-12-03 MCP 를 v3 하나로 하며 지웠다
+// (사본 backups/mcp-v3-only_2026-12-03/server/admin-mcp.js·admin-mcp-stdio.js — 그 주소는 이제 /mcp 처럼 v3 로 답하지 않고 없는 경로다)
 app.all('/mcp', mcpRoute);
 app.all('/mcp/t/:token', mcpRoute);
 app.all('/mcp/t/:token/:agent', mcpRoute);
@@ -518,6 +505,7 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
     console.log(`[hwpx-cowork ${pkg.version}] http://${cfg.host}:${cfg.port}  (publicUrl ${cfg.publicUrl})`);
     console.log(`  MCP endpoint: ${cfg.publicUrl}/mcp  (Authorization: Bearer <token>)  또는 ${cfg.publicUrl}/mcp/t/<token>`);
   }
+  if (service.telemetry?.enabled) { let h = ''; try { h = new URL(cfg.telemetry.endpoint).host; } catch { /* 주소 */ } console.log(`  텔레메트리: OTLP/HTTP → ${h}${cfg.telemetry.content ? ' (글 포함)' : ''}`); }
   console.log(`  서버 AI: ${ai.enabled ? (ai.mock ? '모의 AI' : '켜짐 (' + ai.agentName + ' · ' + cfg.ai.model + ')') : '꺼짐 — ' + ai.reason}`);
   console.log(`  사용자 ${cfg.users.length}명, 문서 ${store.list().length}건, 데이터 ${cfg.dataDir}`);
   const st = studioInfo();
@@ -555,8 +543,8 @@ async function prepareShutdown({ reason = 'restart' } = {}) {
     if (!activeRequests.size && !activeOperations.size && !store.queues.size) break;
   }
   runtimeJournal.write('drain-work-complete', { reason });
+  await service.telemetry?.close?.();   // (던지지 않는다) 남은 텔레메트리 구간을 보낸다(오래 걸리면 5초에서 그만)
   clearInterval(mcpSessionTimer);
-  await adminMcp.close();
   routeCtx.agents?.closeAll();
   desktop?.close();
   // 긴 SSE·MCP·WS 연결은 저장이 끝난 다음 정리한다.

@@ -706,6 +706,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     try {
       if (mode === 'adopt') {
         const ed = s.editor;
+        await editorSettled(ed);
         if (!ed?.ready) { toast('편집기가 아직 준비되지 않았습니다 — 잠시 뒤 다시 누르세요'); return null; }
         if (ed.locked) { toast(`편집기가 잠시 잠겨 있습니다(${ed.locked}) — 끝난 뒤 다시 하세요`); return null; }
         const NO_BATCH = '이 편집기 빌드는 제안을 한 번에 반영할 수 없습니다 — npm run build:studio 로 다시 빌드하세요(하나씩 보기에서 하나씩은 반영할 수 있습니다)';
@@ -728,6 +729,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
         // 저장 중이거나 저장할 편집이 있으면 먼저 끝낸다 — 반영 기록에 실을 내 변경 요청(cid)이 서버와 맞게
         // (예: Ctrl+Z 로 되돌려 기준과 같아진 수정본은 저장되며 지워진다 — 지워질 변경 요청에 반영을 기록하면 그 기록도 같이 풀린다)
         try { await ed.saveNow?.(); } catch { /* 저장을 멈춘 상태 등 — 칩이 알린다. 반영은 그대로 한다 */ }
+        await editorSettled(ed);
         if (!ed.ready || ed.locked) { toast('편집기가 다시 열리는 중입니다 — 잠시 뒤 다시 누르세요'); return null; }
         const take = list.slice(0, 200);   // 플러그인 한도(§9.6 — 넘으면 TOO_MANY)
         const items = take.map(batchItemOf);
@@ -980,6 +982,15 @@ export function createDocStore(id, { onUnavailable } = {}) {
    * 같은 find 를 또 찾으면 문단의 다른 자리가 바뀐다. 되돌린 뒤라 그 문단이 기준과 같으면 그대로 반영한다.
    * 문단이 다른 편집으로도 바뀌어 있어 가릴 수 없으면 확인(confirm)을 받고, opts.force 면 묻지 않는다.
    */
+  /**
+   * [hwpx-cowork] 2026-12-02 편집기가 저절로 다시 여는 중(메모 맞추기·새 기준·맞추기 — web/…/editor.js reopening)이면 끝날 때까지 기다린다(10초까지).
+   * AI 작업이 끝나면 작업 기록 메모가 생겨 승인 방식 편집기가 한 번 다시 열린다 — 그 사이 누른 [반영]이 '잠겨 있습니다'로 실패하지 않게
+   */
+  async function editorSettled(ed) {
+    // (받는 중이라 아직 잠그지 않은 다시 열기도 기다린다 — 그 사이 넣은 글은 다시 연 문서에 없다)
+    if (!ed || typeof ed.whenIdle !== 'function' || typeof ed.reopening !== 'function') return;
+    try { if (ed.reopening()) await ed.whenIdle(10000); } catch { /* 아래 검사가 알린다 */ }
+  }
   async function adoptProposal(p, opts = {}) {
     // v0.4 실시간 문서(§4.2): 반영 = 공유 문서에 바로(POST /proposals/:pid/apply — 수정 권한) — 편집기에는 WS doc changed 의 맞추기로 들어온다
     if (realtime()) {
@@ -991,6 +1002,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     const prop = p && typeof p === 'object' ? { ...(fresh || {}), ...p, status: fresh?.status ?? p.status, adopted: fresh ? fresh.adopted : p.adopted } : fresh;
     const ed = s.editor;
     if (!prop) { toast('제안을 찾지 못했습니다'); return { ok: false, reason: 'NO_PROPOSAL' }; }
+    await editorSettled(ed);
     if (!ed?.ready) { toast('편집기가 아직 준비되지 않았습니다'); return { ok: false, reason: 'NOT_READY' }; }
     if (ed.locked) { toast(`편집기가 잠시 잠겨 있습니다(${ed.locked}) — 끝난 뒤 다시 하세요`); return { ok: false, reason: 'BUSY' }; }
     const type = prop.type || 'replace';

@@ -197,15 +197,17 @@ async function longDocument(value = LONG) {
   return { bytes, tableKey };
 }
 
-test('MCP v3 본문·구역·범위·표 단독의 TSV 보존과 v2 표시 유지', async (t) => {
+// 2026-12-03 MCP 는 v3 하나 — 예전 선택자(?v=2·머리글 2)도 같은 v3 TSV 를 준다(예전 문단 보기 'r1 |' 는 지웠다)
+test('MCP v3 본문·구역·범위·표 단독의 TSV 보존 — 예전 선택자(?v=2)도 같은 v3', async (t) => {
   const { srv, open } = await testServer(t);
   const { bytes, outerKey, innerKey, secondKey } = await smallDocument();
   const { id } = await uploadDoc(srv.base, srv.tokens.a, bytes, '합성 TSV.hwpx');
   const v3 = await open('?v=3&tools=core');
   const headerV3 = await open('?v=2&tools=core', { 'X-Hwpx-Mcp': '3' });
   const v2 = await open('?v=2&tools=core');
-  assert.match((await v3.listTools()).tools.find((entry) => entry.name === 'read').description, /TSV/);
-  assert.doesNotMatch((await v2.listTools()).tools.find((entry) => entry.name === 'read').description, /TSV/);
+  const readDescription = async (client) => (await client.listTools()).tools.find((entry) => entry.name === 'read').description;
+  assert.match(await readDescription(v3), /TSV/);
+  assert.equal(await readDescription(v2), await readDescription(v3), '?v=2 도 v3 도구');
   const whole = await read(v3, id);
   const blocks = tableBlocks(whole);
   assert.deepEqual(grids(blocks), [
@@ -219,8 +221,8 @@ test('MCP v3 본문·구역·범위·표 단독의 TSV 보존과 v2 표시 유�
   assert.ok(whole.indexOf(BEFORE) < whole.indexOf(outerKey) && whole.indexOf(AFTER) > whole.indexOf(innerKey));
   assert.deepEqual(grids(tableBlocks(await read(headerV3, id))), grids(blocks));
   const old = await read(v2, id);
-  assert.deepEqual(tableBlocks(old), []);
-  assert.match(old, /(?:^|\n)\s*r1 \|/);
+  assert.deepEqual(grids(tableBlocks(old)), grids(blocks), '?v=2 도 TSV(예전 문단 보기는 없다)');
+  assert.doesNotMatch(old, /(?:^|\n)\s*r1 \|/);
 
   const range = await read(v3, id, { at: 's0/p2..s1/p1' });
   assert.deepEqual(grids(tableBlocks(range)), grids(blocks).slice(0, 2));
@@ -241,7 +243,6 @@ test('MCP v3 검색은 원래 칸 글과 기준 행을 사용하고 칸 및 서�
   const { bytes, outerKey, innerKey, refs } = await smallDocument();
   const { id } = await uploadDoc(srv.base, srv.tokens.a, bytes, '합성 TSV 검색.hwpx');
   const v3 = await open('?v=3&tools=core');
-  const v2 = await open('?v=2&tools=core');
   const repeated = await read(v3, id, { find: '글이 없는 고유어' });
   assert.deepEqual(tableBlocks(repeated), []);
   const byOriginal = await read(v3, id, { find: MATCH });
@@ -253,13 +254,13 @@ test('MCP v3 검색은 원래 칸 글과 기준 행을 사용하고 칸 및 서�
   ]);
 
   const cell = { table: outerKey, row: 1, col: 2 };
-  for (const at of [cell, refs[1], { table: outerKey, row: 2, col: 1 }]) {
-    assert.equal(await read(v3, id, { at }), await read(v2, id, { at }));
-  }
+  // 칸·칸 문단 정밀 읽기는 TSV 블록이 아니라 문단 주소 줄이다(2026-12-03: 예전 연결(v2)과 같은지 견주던 것은 v2 가 없어져 이 꼴로 본다)
+  for (const at of [cell, refs[1], { table: outerKey, row: 2, col: 1 }]) assert.deepEqual(tableBlocks(await read(v3, id, { at })), [], JSON.stringify(at));
+  const cellText = await read(v3, id, { at: cell });
+  for (const ref of refs) assert.ok(cellText.includes(`[${ref}]`), `칸 읽기에 칸 문단 주소 ${ref}`);
   assert.ok((await read(v3, id, { at: refs[1] })).includes(`*[${refs[1]}] 이어지는 새 문단`));
   assert.ok((await read(v3, id, { at: { table: outerKey, row: 2, col: 1 } })).includes('유일한 병합값'));
   const formats = JSON.parse(await read(v3, id, { view: 'format', at: cell }));
-  assert.deepEqual(formats, JSON.parse(await read(v2, id, { view: 'format', at: cell })));
   assert.deepEqual(formats.paragraphs.map((p) => [p.ref, p.text]), [[refs[0], PARAS[0]], [refs[1], PARAS[1]]]);
 });
 
@@ -383,9 +384,14 @@ test('MCP v3 문서 전체 brief는 혼합 문서에서 실제 본문과 표를 
   assert.deepEqual(summary.target, { scope: '문서 전체' });
   assert.match(reply.content[1].text, /혼합 문서의 본문/);
   assert.deepEqual(grids(tableBlocks(reply.content[1].text)), [[tableKey, 0, 0, SECOND_GRID]]);
+  // 떠 있는 글상자의 줄 배치는 따로 읽는 길을 알린다(objects_to_body 안내는 서버 안내 — taskInstructions 의 ⚠ 줄)
+  assert.match(summary.todo, /read\(view='layout'\)/);
+  assert.match(v3.getInstructions(), /objects_to_body/);
+  // 2026-12-03 MCP 는 v3 하나: 예전 연결을 밝힌 REST brief(머리글 2)도 같은 v3 brief(예전 배치 요약 문맥은 지웠다)
   const legacy = await api(`${D}/requests/${request.rid}/brief`, { headers: { 'X-Hwpx-Mcp': '2' } });
-  assert.match(legacy.context, /objects_to_body/);
-  assert.deepEqual(tableBlocks(legacy.context), []);
+  assert.equal(legacy.surface, 'v3');
+  assert.match(legacy.context, /혼합 문서의 본문/);
+  assert.deepEqual(grids(tableBlocks(legacy.context)), [[tableKey, 0, 0, SECOND_GRID]]);
 });
 
 test('MCP v3 범위 brief의 안내 그대로 이어 읽으면 표 범위와 원문을 보존한다', async (t) => {

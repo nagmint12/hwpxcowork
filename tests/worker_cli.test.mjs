@@ -57,7 +57,7 @@ test('BAZE 게이트웨이 실행기는 BAZE_API_KEY 만 쓰고 연결 방식·�
 test('실제 격리 서버 사전 점검은 API 계정·도구만 읽고 대기열을 선점하지 않는다', { timeout: 15000 }, async () => {
   const srv = await startServer({ ai: 'off' });
   let aiCalls = 0;
-  const worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai: { run() { aiCalls++; } }, log() {} });
+  const worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai: { runV2() { aiCalls++; } }, log() {} });   // 2026-12-03: 실행기는 runV2(API)·runMcp(CLI) 가 있어야 만든다
   try {
     const doc = await uploadDoc(srv.base, srv.tokens.a, fs.readFileSync(fixture('tool_memo_tracked.hwpx')));
     const api = srv.api('a');
@@ -73,11 +73,40 @@ test('실제 격리 서버 사전 점검은 API 계정·도구만 읽고 대기�
   } finally { await worker.stop(); await srv.stop(); }
 });
 
-test('이전 서버의 누락 도구와 재시도 보호 없는 변경 도구를 사전 거절한다', async () => {
+// 2026-12-03: MCP 는 v3 하나 — 사전 점검은 /api/config 의 features.mcp3·runnerRest 와 v3 도구(task·read·ask·edit·finish + 그림·스킬, expected_attempt)를 본다.
+// 도구 목록은 실행기의 probeTools(같은 세션으로 /mcp 에 도구 범위 core 로 붙어 목록만 읽음)가 읽는다
+const V3_TOOL = (name, guarded = true) => ({ name, inputSchema: { type: 'object', properties: guarded ? { expected_attempt: {} } : {} } });
+const V3_TOOLS = ['task', 'read', 'ask', 'edit', 'finish', 'preview_figure', 'export_figure', 'read_skill_resource', 'export_skill_resource'].map((n) => V3_TOOL(n));
+
+test('이전 서버(MCP v3·실행기 REST 없음)·누락 도구·재시도 보호 없는 변경 도구를 사전 거절한다', async () => {
   const base = { url: new URL('https://example.test/mcp'), headers: () => ({ Authorization: 'Bearer hidden' }) };
-  const fetchImpl = async () => ({ ok: true, json: async () => ({ name: 'tester' }) });
-  await assert.rejects(checkWorkerConnection({ ...base, connected: async () => ({ listTools: async () => ({ tools: [] }) }) }, { fetchImpl }), { code: 'PREFLIGHT_FAILED' });
-  let attempts = 0;
-  await assert.rejects(checkWorkerConnection({ ...base, connected: async () => ({ listTools: async () => { attempts++; return { tools: [], nextCursor: 'same' }; } }) }, { fetchImpl }), { code: 'PREFLIGHT_FAILED' });
-  assert.equal(attempts, 2);
+  const fetchWith = (features) => async (url) => ({ ok: true, json: async () => (String(url).endsWith('/api/config') ? { features } : { name: 'tester' }) });
+  const v3 = fetchWith({ mcp3: true, mcp2: false, mcpDefault: 'v3', runnerRest: 1 });
+  let probed = 0;
+  const worker = (tools) => ({ ...base, probeTools: async () => { probed++; return tools; } });
+  // 예전 서버: v3·실행기 REST 표시가 없으면 도구를 읽기 전에 거절
+  await assert.rejects(checkWorkerConnection(worker(V3_TOOLS), { fetchImpl: fetchWith({ mcp2: true }) }), { code: 'PREFLIGHT_FAILED' });
+  await assert.rejects(checkWorkerConnection(worker(V3_TOOLS), { fetchImpl: fetchWith({ mcp3: true }) }), { code: 'PREFLIGHT_FAILED' });
+  assert.equal(probed, 0);
+  await assert.rejects(checkWorkerConnection(worker([]), { fetchImpl: v3 }), { code: 'PREFLIGHT_FAILED' });
+  await assert.rejects(checkWorkerConnection(worker(V3_TOOLS.filter((t) => t.name !== 'ask')), { fetchImpl: v3 }), { code: 'PREFLIGHT_FAILED' });
+  await assert.rejects(checkWorkerConnection(worker(V3_TOOLS.map((t) => (t.name === 'edit' ? V3_TOOL('edit', false) : t))), { fetchImpl: v3 }), { code: 'PREFLIGHT_FAILED' });
+  assert.deepEqual(await checkWorkerConnection(worker(V3_TOOLS), { fetchImpl: v3 }), { connected: true, user: 'tester', toolsReady: true });
+});
+
+test('도구 목록 읽기(probeTools)는 같은 다음 쪽 표지를 되풀이하는 서버를 거절한다', async () => {
+  // 가짜 MCP 서버(JSON 응답): initialize → 도구 목록이 늘 같은 nextCursor 를 준다
+  let lists = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    if ((init.method || 'GET') !== 'POST') return new Response(null, { status: 405 });
+    if (!body?.id && body?.id !== 0) return new Response(null, { status: 202 });
+    const reply = (result) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'Content-Type': 'application/json', 'mcp-session-id': 'fake-session' } });
+    if (body.method === 'initialize') return reply({ protocolVersion: body.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } });
+    if (body.method === 'tools/list') { lists++; return reply({ tools: [], nextCursor: 'same' }); }
+    return reply({});
+  };
+  const worker = createApiWorker({ url: 'https://example.test/mcp', token: 't', ai: { runV2() {} }, fetchImpl, log() {} });
+  try { await assert.rejects(worker.probeTools(), { code: 'PREFLIGHT_FAILED' }); assert.equal(lists, 2); }
+  finally { await worker.stop(); }
 });

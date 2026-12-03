@@ -1,58 +1,47 @@
 // MCP 도구 노출 범위(프로필) — 실행기 허용 목록의 단일 출처(docs/MCP_TOOLSET_PLAN_2026-11-03.md §4.7·§10.3).
-// API 실행기(OpenAI·Claude·Gemini API — 개인 실행기·서버 개인 키·서버 공용 AI)와 Codex CLI 실행기가 같은 목록을 읽는다.
+// 2026-12-03 사용자 지시: MCP 는 v3 하나다(예전 연결 v1·새 연결 v2·얇은 흐름 lean 은 지웠다 — 사본 backups/mcp-v3-only_2026-12-03/).
+// API 실행기(OpenAI·Claude·Gemini API — 개인 실행기·서버 개인 키·서버 공용 AI)와 CLI 실행기(Codex·Claude Code·Gemini CLI·Antigravity)가 같은 목록을 읽는다.
 // 실행기는 문서·요청·시도를 고정(bind)하고, 사람이 정할 일(반영·수락·거절·되돌리기)은 맡지 않는다.
 
-/** task/read/edit/finish를 공유하는 연결. 읽기 표현은 연결별로 정한다. */
-export const isTaskSurface = surface => surface === 'v2' || surface === 'v3';
+/** MCP 연결은 하나 — v3(작업 도구 task·read·ask·edit·finish, 표는 TSV). 예전 이름(v1·v2·lean)을 밝혀도 이것으로 연다 */
+export const MCP_SURFACE = 'v3';
+/** 작업 도구 연결인가 — 이제 'v3' 하나(그 밖의 값은 연결이 아니다) */
+export const isTaskSurface = surface => surface === MCP_SURFACE;
 
-/** 배정된 문서 안 읽기(doc_id 고정) */
-export const DOC_READ = Object.freeze(['read_document', 'search_document', 'get_formatting', 'get_writing_guide', 'get_page_layout', 'read_skill_resource',
-  'list_memos', 'list_proposals', 'list_changes', 'list_attachments', 'read_attachment', 'list_figures', 'list_tables', 'preview_figure', 'get_history', 'list_fields', 'get_edit_capabilities']);
-/** 배정된 요청 읽기(request_id 고정) */
-export const REQUEST_READ = Object.freeze(['get_request', 'get_edit_workspace']);
-/** 요청에 묶이는 결과 쓰기(request_id·expected_attempt 고정 — 쓰기 직전에 취소·재시도를 확인) */
-export const REQUEST_WRITE = Object.freeze(['propose_change', 'propose_changes', 'propose_format', 'propose_alternatives', 'propose_insert', 'propose_table',
-  'propose_table_edit', 'propose_delete', 'propose_toc_update', 'propose_page_layout', 'propose_chart', 'propose_figure', 'propose_fill_fields', 'add_memo', 'export_figure', 'export_skill_resource', 'edit_workspace', 'publish_edit_workspace']);
-/** 요청 맡기·완료·실패 — API 실행기는 실행기가 직접 부른다(모델에는 주지 않음) */
-export const REQUEST_FLOW = Object.freeze(['start_request', 'complete_request', 'fail_request', 'record_edit_stage']);
 /** 개인 브리지(--files-dir)의 내 PC 작업 폴더 파일 도구 */
 export const LOCAL_FILES = Object.freeze(['download_attachment_file', 'upload_result_file']);
 
 /**
- * 실행기에 주지 않는 도구와 그 까닭. 새 MCP 도구는 프로필 또는 여기 중 한 곳에 넣는다(tests/api_tool_providers.test.mjs 가 빠진 도구를 잡는다)
+ * API 실행기의 도구(server/mcp2.js 의 tools=core 에서 task 를 뺀 것): 작업 도구(read·ask·edit·finish)와 그림·스킬 파일 도구.
+ * task(맡기 + 요청 내용)는 주지 않는다 — 실행기가 맡고 요청 내용(brief)을 첫 입력에 싣는다. 서버 AI 의 선점(서버 실행 표)은 task 로 맡을 수 없다(CLAIMED).
+ * download_attachment_file·upload_result_file 은 내 PC 브리지 도구라 API 에는 없다(만든 파일은 실행기가 결과 첨부로 저장 — api-responses-agent).
+ * 이름은 server/mcp2.js(TASK_TOOLS·CORE_KEEP)와 같아야 한다 — 개인 실행기 ZIP 에 mcp2.js 가 없어 여기 적는다(tests/api_mcp_v2.test.mjs 가 대조)
  */
-export const RUNNER_EXCLUDED = Object.freeze({
-  create_document: '배정 문서 외 새 문서 생성 — Work 전역 사용자 명시 요청용',
-  list_documents: '다른 문서', list_requests: '다른 요청', claim_next_request: '다른 요청 — 맡기는 실행기가 한다',
-  update_memo: '남의 메모 고치기', delete_memo: '메모 지우기',
-  apply_proposal: '사람이 반영', reject_proposal: '사람이 거절', undo_proposal: '사람이 되돌림', accept_change: '사람이 수락', reject_change: '사람이 거절',
-  list_change_requests: '요청 밖 작업(변경 요청 검토)', get_change_request: '요청 밖 작업(변경 요청 검토)', comment_change_request: '요청 밖 작업(변경 요청 검토)', review_change_request: '요청 밖 작업(변경 요청 검토)',
-  get_attachment_file: 'ChatGPT Work 전용 파일 참조', save_result_file: 'ChatGPT Work 전용 파일 참조',
-  get_drive_context: '드라이브(AI 꺼짐)', propose_drive_upload: '드라이브(AI 꺼짐)', prepare_drive_file: '드라이브(AI 꺼짐)',
+export const API_TOOLS = Object.freeze(['read', 'ask', 'edit', 'finish', 'preview_figure', 'export_figure', 'read_skill_resource', 'export_skill_resource']);
+/** CLI 실행기(브리지 — server/codex-mcp.js): 요청을 고정하지 않는 읽기 도구와 요청·시도를 고정하는 도구 */
+export const CLI_READ = Object.freeze(['read', 'preview_figure', 'read_skill_resource', 'download_attachment_file']);
+export const CLI_REQUEST = Object.freeze(['task', 'ask', 'edit', 'finish', 'export_figure', 'export_skill_resource', 'upload_result_file']);
+
+export const TOOL_PROFILES = Object.freeze({
+  // API 실행기: 요청 내용은 실행기가 첫 입력에 싣고, 쓰기·완료는 edit(done)·finish 가 한다
+  api: API_TOOLS,
+  // CLI 실행기: 같은 작업 도구 + task(맡은 시간 늘리기·요청 내용 다시 받기) + 내 PC 작업 폴더 파일
+  cli: Object.freeze([...CLI_READ, ...CLI_REQUEST]),
 });
 
 /**
- * API 실행기의 새 MCP 연결(v2 — server/mcp2.js 의 tools=core, 2026-11-17): 작업 도구(read·edit·finish)와 그림·스킬 파일 도구.
- * task(맡기 + 요청 내용)는 주지 않는다 — 실행기가 맡고 요청 내용(brief)을 첫 입력에 싣는다. 서버 AI 의 선점(서버 실행 표)은 task 로 맡을 수 없다(CLAIMED).
- * download_attachment_file·upload_result_file 은 내 PC 브리지 도구라 API 에는 없다(만든 파일은 실행기가 결과 첨부로 저장 — api-responses-agent).
- * 이름은 server/mcp2.js(V2_TOOLS·CORE_KEEP)와 같아야 한다 — 개인 실행기 ZIP 에 mcp2.js 가 없어 여기 적는다(tests/api_mcp_v2.test.mjs 가 대조)
+ * 실행기에 주지 않는 v3 도구와 그 까닭. 새 MCP 도구는 프로필 또는 여기 중 한 곳에 넣는다(tests/api_tool_providers.test.mjs 가 빠진 도구를 잡는다)
  */
-export const API_V2 = Object.freeze(['read', 'edit', 'finish', 'preview_figure', 'export_figure', 'read_skill_resource', 'export_skill_resource']);
-
-export const TOOL_PROFILES = Object.freeze({
-  // 사용자가 선택한 별도 실험 경로. 원문에 직접 제안하는 도구와 사본 편집을 섞지 않는다.
-  workspace: Object.freeze(['get_edit_workspace', 'get_edit_capabilities', 'edit_workspace', 'read_attachment', 'get_writing_guide', 'read_skill_resource', 'list_attachments', 'preview_figure', ...LOCAL_FILES]),
-  // API 실행기: 읽기·결과 쓰기. 요청 흐름은 실행기, 파일은 실행기가 원본 바이트로 저장(api-responses-agent).
-  // propose_change 는 propose_changes(항목 하나)와 같은 일이라 뺀다 — API 는 라운드마다 도구 정의를 다시 보낸다(약 4천 자)
-  api: Object.freeze([...DOC_READ, ...REQUEST_READ, ...REQUEST_WRITE.filter(name => name !== 'propose_change')]),
-  // API 실행기의 새 연결(v2): 위 API_V2 — 쓰기·완료는 edit(done)·finish 가 한다
-  apiV2: API_V2,
-  // Codex CLI: 같은 도구 + 스스로 시작·완료·실패 + 내 PC 작업 폴더 파일
-  codex: Object.freeze([...DOC_READ, ...REQUEST_READ, ...REQUEST_FLOW, ...REQUEST_WRITE, ...LOCAL_FILES]),
+export const RUNNER_EXCLUDED = Object.freeze({
+  create_document: '배정 문서 외 새 문서 생성 — 사용자 명시 요청용',
+  list_documents: '다른 문서',
+  update_memo: '남의 메모 고치기', delete_memo: '메모 지우기',
+  list_change_requests: '요청 밖 작업(변경 요청 검토)', get_change_request: '요청 밖 작업(변경 요청 검토)', comment_change_request: '요청 밖 작업(변경 요청 검토)', review_change_request: '요청 밖 작업(변경 요청 검토)',
+  get_attachment_file: 'ChatGPT Work 전용 파일 참조', save_result_file: 'ChatGPT Work 전용 파일 참조',
 });
 
 /** 시각화·그림을 맡긴 지시인지(그림 없이 끝나면 이유를 남긴다 — api-tool-loop) */
 export const visualRequest = instruction => /시각화|그래프|차트|도식|다이어그램|흐름도|순서도|개념도|구조도|모식도|인포그래픽|그림.*(?:그려|생성|만들|작성|수정|바꿔|바꾸|변환|교체|옮겨)|(?:그려|생성|만들|작성|수정|교체).*그림|그림으로|visuali[sz]|plot|chart|diagram/i.test(instruction || '');
 
-/** 쓰기(제안·메모·첨부 만들기)인지 — 같은 실행 안의 같은 호출은 한 번만 저장한다 */
-export const isWriteTool = name => REQUEST_WRITE.includes(name) || name === 'upload_result_file';
+/** 같은 실행 안의 같은 호출은 한 번만 저장하는 쓰기(첨부 꺼내기·결과 파일) — edit 는 서버가 한 호출을 다 저장하거나 하나도 저장하지 않는다 */
+export const isWriteTool = name => ['export_figure', 'export_skill_resource', 'upload_result_file', 'create_file'].includes(name);

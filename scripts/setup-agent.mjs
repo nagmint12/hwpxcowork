@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // 개인 에이전트 작업 공간 준비(docs/V3_SPEC.md §2.4, 사용자 안내: docs/AGENT_SETUP.md)
-//   node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--v3|--v2|--v1] [--no-claude] [--no-server] [--no-registry]
-//   · 연결 종류(2026-11-17 사용자 결정 — 기본 새 연결): 새 MCP 연결(작업 도구 넷 task·read·edit·finish — docs/MCP_REDESIGN_2026-11-16.md)로 준비한다 —
+//   node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--no-claude] [--no-server] [--no-registry]
+//   · 연결: MCP v3 하나(2026-12-03 사용자 지시 — 작업 도구 다섯 task·read·ask·edit·finish, 표는 TSV — docs/MCP_REDESIGN_2026-11-16.md).
 //     브리지 인자 --v3, CLAUDE.md 는 agent/CLAUDE.md(예전 연결 지침이면 CLAUDE.v1.md 로 남기고 바꾼다 — 어느 연결 것인지 모르는 지침은 그대로).
-//     --v1 은 예전 연결(브리지 --v1 --lean, CLAUDE.md 는 남겨 둔 CLAUDE.v1.md 또는 agent/v1/CLAUDE.md)로 준비한다.
-//     --v3은 TSV 연결이다. 인자를 생략하면 저장된 연결을 유지하고 새 작업 공간은 v3을 쓴다
+//     예전 인자 --v1·--v2(와 그렇게 준비해 둔 작업 공간)는 받되 v3 로 다시 준비하고 'MCP 는 v3 만 지원' 한 줄을 알린다
 //   · <dir>/.mcp.json 에 hwpx 항목을 쓴다(이 PC 의 절대 경로로 브리지 실행, --channel, 토큰은 ${HWPX_COWORK_TOKEN} 참조) — 다른 항목은 그대로 둔다
 //   · <dir> 가 이 프로젝트의 agent/ 가 아니면 CLAUDE.md·.claude/settings.json 본보기를 복사한다(이미 있으면 그대로)
 //   · 위 폴더들의 CLAUDE.md(개발 메모)를 에이전트 세션이 읽지 않게 <dir>/.claude/settings.local.json 의 claudeMdExcludes 에 넣는다
@@ -55,16 +54,14 @@ export function claudeAdvice(versionText, platform = process.platform) {
 }
 /**
  * .mcp.json 의 hwpx 항목(토큰은 환경 변수 참조). filesDir 를 주면 로컬 파일 도구(--files-dir — 첨부 원본 내려받기·결과 파일 올리기)를 켠다.
- * v3(기본) = TSV 연결(--v3), v2 = 새 연결(--v2). 예전 연결은 --v1 --lean — --v1 은 사람이 고른 예전 연결이라는 표시(다시 준비할 때 그대로 둔다),
- * --lean = 얇은 흐름(요청 내용·도구 응답을 모델용으로 짧게 — docs/MCP_LEAN_FLOW_2026-11-10.md, agent/v1/CLAUDE.md 가 이 흐름을 쓴다)
+ * 연결은 MCP v3 하나(브리지 인자 --v3 — 2026-12-03). 예전 옵션(v2·surface)은 받기만 한다
  */
-export function mcpEntry(bridgePath, url, filesDir = null, { v2, surface = v2 === undefined ? 'v3' : v2 ? 'v2' : 'v1', channel = true } = {}) {
-  return { command: 'node', args: [bridgePath, ...(channel ? ['--channel'] : []), ...(surface === 'v1' ? ['--v1', '--lean'] : [`--${surface}`]), '--url', url, ...(filesDir ? ['--files-dir', filesDir] : [])], env: { HWPX_COWORK_TOKEN: TOKEN_REF } };
+export function mcpEntry(bridgePath, url, filesDir = null, { channel = true } = {}) {
+  return { command: 'node', args: [bridgePath, ...(channel ? ['--channel'] : []), '--v3', '--url', url, ...(filesDir ? ['--files-dir', filesDir] : [])], env: { HWPX_COWORK_TOKEN: TOKEN_REF } };
 }
 export const SETUP_CLIENTS = Object.freeze(['claude', 'codex', 'gemini', 'antigravity', 'all']);
 /**
- * .mcp.json 항목이 고른 연결: 'v2'(--v2·--mcp 2) | 'v1'(--v1·--mcp 1 — 사람이 고른 예전 연결) | null(고르지 않음 — 처음, 또는 예전 기본 --lean·인자 없는 옛 항목).
- * null 이면 다시 준비할 때 새 기본(새 연결)으로 바꾼다
+ * .mcp.json 항목이 밝힌 연결: 'v3' | 'v2'·'v1'(2026-12-03 지운 연결 — 다시 준비하면 v3 로 바꾸고 알린다) | null(밝히지 않음 — 처음, 또는 예전 기본 --lean·인자 없는 옛 항목)
  */
 export function entrySurface(entry) {
   const args = Array.isArray(entry?.args) ? entry.args.map(String) : [];
@@ -75,15 +72,15 @@ export function entrySurface(entry) {
   }
   return picked;
 }
-/** CLAUDE.md 글이 어느 연결의 지침인가(본보기를 고쳐 쓴 것도) — 'v2' | 'v1' | null(모름) */
+/** CLAUDE.md 글이 어느 연결의 지침인가(본보기를 고쳐 쓴 것도) — 'v3'(작업 도구 task·edit) | 'v1'(예전 연결 — 지운 연결) | null(모름) */
 export function guideSurface(text) {
   const s = String(text ?? '');
-  if (/task\(doc_id, request_id\)/.test(s)) return 'v2';
+  if (/task\(doc_id, request_id\)/.test(s)) return 'v3';
   if (/start_request|propose_changes/.test(s)) return 'v1';
   return null;
 }
-/** 새 MCP 연결(--v2)의 작업 도구 — 에이전트 설정(.claude/settings.json)의 허용 목록에 넣는다 */
-export const V2_PERMISSIONS = Object.freeze(['task', 'read', 'edit', 'finish'].map((name) => `mcp__${SERVER_NAME}__${name}`));
+/** MCP v3 의 작업 도구 — 에이전트 설정(.claude/settings.json)의 허용 목록에 넣는다 */
+export const TASK_PERMISSIONS = Object.freeze(['task', 'read', 'ask', 'edit', 'finish'].map((name) => `mcp__${SERVER_NAME}__${name}`));
 /** 항목에 토큰이 글자 그대로 적혀 있는가(예전에 손으로 쓴 .mcp.json) */
 export function entryHasLiteralToken(entry) {
   if (!entry || typeof entry !== 'object') return false;
@@ -126,12 +123,12 @@ export function normalizeMcpUrl(url) {
  *   ok(200 + JSON-RPC 결과: 주소·토큰 모두 맞음) · reachable(토큰 없이 401 + JSON-RPC 오류: 주소는 맞음) ·
  *   token(토큰을 줬는데 401: 주소는 맞고 토큰이 틀림) · bad(404·HTML 등: MCP 주소가 아님)
  */
-export async function checkMcp(url, token, { timeoutMs = 5000, surface = null } = {}) {
+export async function checkMcp(url, token, { timeoutMs = 5000 } = {}) {
   const body = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hwpx-setup-agent', version: '0.3' } } };
   const res = await fetch(url, {
     method: 'POST',
-    // surface: 준비하는 연결 종류를 브리지처럼 밝혀 그 연결의 initialize 를 본다(옛 서버는 모르는 머리글이라 그대로 답한다)
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(['v1', 'v2', 'v3'].includes(surface) ? { 'X-Hwpx-Mcp': surface.slice(1) } : {}) },
+    // 브리지처럼 MCP v3 를 밝혀 그 연결의 initialize 를 본다(옛 서버도 v3 를 안다)
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Hwpx-Mcp': '3' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -218,10 +215,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const o = parseArgs(argv);
   const out = (s = '') => console.log(s);
   if (o.help) {
-    out('node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--client claude|codex|gemini|antigravity|all] [--v3|--v2|--v1] [--no-claude] [--no-server] [--no-registry]');
+    out('node scripts/setup-agent.mjs [--dir agent] [--url http://localhost:8787/mcp] [--user 이름] [--client claude|codex|gemini|antigravity|all] [--no-claude] [--no-server] [--no-registry]');
     out('  클라이언트: 기본 claude(Claude Code 채널 .mcp.json). codex(.codex/config.toml), gemini(.gemini/settings.json), antigravity(.agents/mcp_config.json), all 모두 지원합니다.');
-    out('  연결 종류: 기본은 본문 표를 TSV로 읽는 --v3입니다. --v2는 문단 보기, --v1은 예전 연결(start_request·propose_* 등)입니다.');
-    out('  생략하면 작업 공간에 저장한 버전을 유지합니다. 새 작업 공간의 기본은 v3입니다');
+    out('  연결: MCP v3 하나(작업 도구 task·read·ask·edit·finish, 표는 TSV). 예전 인자 --v1·--v2 는 받기만 하고 v3 로 준비합니다(2026-12-03 서버에서 지웠습니다)');
     out('  개인 에이전트(Claude Code 채널 · Codex · Gemini CLI · Antigravity) 작업 공간을 준비합니다. 자세한 안내: docs/AGENT_SETUP.md');
     return 0;
   }
@@ -252,27 +248,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const dir = path.resolve(o.dir || templateDir);
   const bridgePath = path.join(root, 'server', 'mcp-stdio.js').split(path.sep).join('/');
   const mcpFile = path.join(dir, '.mcp.json');
-  // 명시적 버전 인자, 새 주소의 ?v=, 작업 공간에 저장된 선택, 기본 v3 순이다.
-  // 예전 기본(--lean)·인자 없는 옛 항목은 사람이 고른 것이 아니라 새 기본으로 바꾼다(예전 연결은 밝힐 때만 쓴다 — 사용자 결정)
+  // 연결은 MCP v3 하나다(2026-12-03). 예전 인자(--v1·--v2)·주소의 ?v=1|2·예전 연결로 준비해 둔 작업 공간은 v3 로 다시 준비하고 알린다
   const before = fs.existsSync(mcpFile) ? readJson(mcpFile) : undefined;
   const oldEntry = before && typeof before === 'object' && !Array.isArray(before) ? before.mcpServers?.[SERVER_NAME] : undefined;
   const kept = entrySurface(oldEntry);
   const urlVersion = new URL(url).searchParams.get('v');
-  const urlSurface = ['1', '2', '3'].includes(urlVersion) ? `v${urlVersion}` : null;
-  const surface = o.surface || (o.url && urlSurface) || kept || urlSurface || 'v3';
-  const v2 = surface !== 'v1';
-  // 소스 폴더(시험과 묶음 스크립트가 함께 있는 곳)의 agent/ 는 배포 묶음·공개 저장소·시험이 읽는 본보기(새 연결)다. 그 자리에서 예전 연결로 바꾸면
-  // 본보기 CLAUDE.md 가 예전 연결용 글로 바뀌어 묶음과 시험이 어긋난다 — 예전 연결 작업 공간은 다른 폴더에 만든다(설치본의 agent/ 는 그 자리에서 바꿔도 된다)
-  const sourceTree = fs.existsSync(path.join(root, 'tests', 'channel_bridge.mjs')) && fs.existsSync(path.join(root, 'scripts', 'package-portable.mjs'));
-  if (!v2 && sourceTree && dir === path.resolve(templateDir)) {
-    out('✗ 이 폴더(소스)의 agent/ 는 배포 묶음과 시험이 읽는 새 연결 본보기라 그 자리에서 예전 연결(--v1)로 바꾸지 않습니다');
-    out('  예전 연결 작업 공간은 다른 폴더에 만드세요:  node scripts/setup-agent.mjs --dir agent-v1 --v1');
-    return 2;
-  }
+  const retired = ['v1', 'v2'].includes(o.surface) || ['1', '2'].includes(urlVersion) || ['v1', 'v2'].includes(kept);
   out('hwpx-cowork 개인 에이전트(Claude Code 채널) 준비');
   out(`  작업 공간: ${dir}`);
   if (fixed.note) out(`  ! ${fixed.note}: ${redactUrl(url)}`);
-  if (o.surface == null && v2 && oldEntry && !kept) out('  ! 예전 기본(예전 연결)으로 준비된 작업 공간을 새 기본(새 연결 — 작업 도구 넷)으로 바꿉니다. 예전 연결을 계속 쓰려면 --v1 로 다시 실행하세요');
+  if (retired || (oldEntry && !kept)) out('  ! MCP 는 v3 만 지원합니다 — v3 로 연결합니다(예전 연결 v1·v2·lean 은 2026-12-03 서버에서 지웠습니다)');
 
   // 1) .mcp.json — hwpx 항목만 바꾸고 나머지는 그대로
   let cfg = fs.existsSync(mcpFile) ? readJson(mcpFile) : {};
@@ -286,37 +271,27 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const old = cfg.mcpServers[SERVER_NAME];
   if (entryHasLiteralToken(old)) out('! 예전 hwpx 항목에 토큰이 글자 그대로 적혀 있어 지웠습니다(환경 변수 참조로 바꿈). 그 파일이 다른 곳에 퍼졌다면 관리자에게 새 토큰을 받으세요');
   const filesDir = path.join(dir, 'work').split(path.sep).join('/');   // 에이전트의 로컬 파일 작업 폴더(.claude/settings.json 이 이 폴더만 쓰기·실행을 허용)
-  const entry = mcpEntry(bridgePath, url, filesDir, { surface });
+  const entry = mcpEntry(bridgePath, url, filesDir);
   const same = JSON.stringify(old ?? null) === JSON.stringify(entry);
   cfg.mcpServers[SERVER_NAME] = entry;
   fs.mkdirSync(dir, { recursive: true });
   writeJson(mcpFile, cfg);
-  out(`  ✓ .mcp.json ${same ? '그대로(이미 같음)' : '저장'} — 브리지 ${bridgePath} · 서버 ${redactUrl(url)} · ${surface === 'v3' ? 'TSV 연결(--v3)' : v2 ? '새 연결(--v2, 작업 도구 넷)' : '예전 연결(--v1 --lean)'} · 토큰은 환경 변수 참조만`);
+  out(`  ✓ .mcp.json ${same ? '그대로(이미 같음)' : '저장'} — 브리지 ${bridgePath} · 서버 ${redactUrl(url)} · MCP v3(--v3) · 토큰은 환경 변수 참조만`);
 
-  // 1-1) 지침(CLAUDE.md)을 연결에 맞춘다. 본보기: 새 연결 = agent/CLAUDE.md, 예전 연결 = agent/v1/CLAUDE.md(2026-11-17 — 그 전에는 agent/CLAUDE.md 가 예전 연결,
-  //      agent/v2/CLAUDE.md 가 새 연결이었다). 없으면 본보기를 쓴다. 새 연결로 바꿀 때 예전 지침(본보기를 고쳐 쓴 것 포함)은 CLAUDE.v1.md 로 남기고 바꾸고,
-  //      예전 연결로 되돌릴 때는 손대지 않은 새 연결 본보기만 CLAUDE.v1.md(없으면 예전 본보기)로 바꾼다. 어느 연결 것인지 모르는 지침은 건드리지 않는다
+  // 1-1) 지침(CLAUDE.md)을 MCP v3 본보기(agent/CLAUDE.md)에 맞춘다. 없으면 본보기를 쓴다. 예전 연결 지침(본보기를 고쳐 쓴 것 포함 — start_request·propose_* 를 쓰는 글)은
+  //      CLAUDE.v1.md 로 남기고 바꾼다(2026-12-03 — 예전 연결 본보기 agent/v1/ 은 지웠다). 어느 연결 것인지 모르는 지침은 건드리지 않는다
   const claudeMd = path.join(dir, 'CLAUDE.md'); const v1Backup = path.join(dir, 'CLAUDE.v1.md');
-  const v2Template = path.join(templateDir, 'CLAUDE.md'); const v1Template = path.join(templateDir, 'v1', 'CLAUDE.md');
+  const v3Template = path.join(templateDir, 'CLAUDE.md');
   const readText = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
-  const v2Want = readText(v2Template); const v1Want = readText(v1Template); const have = readText(claudeMd);
+  const v3Want = readText(v3Template); const have = readText(claudeMd);
   const relRoot = (f) => path.relative(root, f).split(path.sep).join('/');
-  if (v2) {
-    if (v2Want == null) out(`  ! 새 연결 지침 본보기(${relRoot(v2Template)})가 없습니다 — CLAUDE.md 는 그대로 둡니다`);
-    else if (have == null) { fs.writeFileSync(claudeMd, v2Want); out('  ✓ CLAUDE.md — 새 연결용 지침을 썼습니다'); }
-    else if (have === v2Want) out('  ✓ CLAUDE.md 있음(새 연결 지침)');
-    else if (guideSurface(have) === 'v1') {
-      if (!fs.existsSync(v1Backup)) fs.writeFileSync(v1Backup, have);
-      fs.writeFileSync(claudeMd, v2Want); out('  ✓ CLAUDE.md — 새 연결용 지침으로 바꿨습니다(예전 지침은 CLAUDE.v1.md)');
-    } else out(`  ! CLAUDE.md 가 본보기와 달라 그대로 둡니다 — 새 연결 도구(task·read·edit·finish) 안내는 ${relRoot(v2Template)} 를 참고하세요`);
-  } else {
-    const back = readText(v1Backup);
-    if (v1Want == null && back == null) out(`  ! 예전 연결 지침 본보기(${relRoot(v1Template)})가 없습니다 — CLAUDE.md 는 그대로 둡니다`);
-    else if (have == null) { fs.writeFileSync(claudeMd, back ?? v1Want); out(`  ✓ CLAUDE.md — 예전 연결용 지침을 썼습니다${back != null ? '(CLAUDE.v1.md)' : ''}`); }
-    else if (have === v2Want) { fs.writeFileSync(claudeMd, back ?? v1Want); out(`  ✓ CLAUDE.md — 예전 연결용 지침(${back != null ? 'CLAUDE.v1.md' : '본보기'})으로 되돌렸습니다`); }
-    else if (guideSurface(have) === 'v2') out(`  ! CLAUDE.md 가 새 연결 지침(고쳐 쓴 것)이라 그대로 둡니다 — 예전 연결 도구 안내는 ${relRoot(v1Template)} 를 참고하세요`);
-    else out('  ✓ CLAUDE.md 있음');
-  }
+  if (v3Want == null) out(`  ! 지침 본보기(${relRoot(v3Template)})가 없습니다 — CLAUDE.md 는 그대로 둡니다`);
+  else if (have == null) { fs.writeFileSync(claudeMd, v3Want); out('  ✓ CLAUDE.md — MCP v3 지침을 썼습니다'); }
+  else if (have === v3Want) out('  ✓ CLAUDE.md 있음(MCP v3 지침)');
+  else if (guideSurface(have) === 'v1') {
+    if (!fs.existsSync(v1Backup)) fs.writeFileSync(v1Backup, have);
+    fs.writeFileSync(claudeMd, v3Want); out('  ✓ CLAUDE.md — MCP v3 지침으로 바꿨습니다(예전 연결 지침은 CLAUDE.v1.md)');
+  } else out(`  ! CLAUDE.md 가 본보기와 달라 그대로 둡니다 — 작업 도구(task·read·ask·edit·finish) 안내는 ${relRoot(v3Template)} 를 참고하세요`);
 
   // 2) 본보기(.claude/settings.json·guides/ — 그림 파일·변경 요청 절차) — agent/ 가 아닌 곳이면 없는 것만 복사(CLAUDE.md 는 위 1-1)
   for (const rel of [path.join('.claude', 'settings.json'), path.join('.claude', 'ai-debug-hook.mjs'), ...AGENT_GUIDES.map((name) => path.join('guides', name))]) {
@@ -340,13 +315,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (settings && typeof settings === 'object' && !Array.isArray(settings) && (settings.hooks == null || (typeof settings.hooks === 'object' && !Array.isArray(settings.hooks)))) {
       settings.hooks ||= {}; let changed = false;
       const allowed = settings.permissions?.allow;
+      // 예전 연결(v1)의 hwpx 도구를 허용해 둔 작업 공간에는 MCP v3 작업 도구 다섯을 더한다(예전 도구 이름은 서버에 없어 남아도 쓰이지 않는다)
       if (Array.isArray(allowed) && allowed.some(name => /^mcp__hwpx__(?:read_document|get_request|propose_changes)$/.test(name))) {
-        for (const name of ['get_edit_capabilities', 'get_edit_workspace', 'edit_workspace', 'publish_edit_workspace', 'record_edit_stage']) {
-          const permission = `mcp__hwpx__${name}`;
-          if (!allowed.includes(permission)) { allowed.push(permission); changed = true; }
-        }
-        // 새 MCP 연결의 작업 도구 넷(예전 연결에는 없는 이름이라 미리 허용해도 달라지는 것이 없다)
-        for (const permission of V2_PERMISSIONS) if (!allowed.includes(permission)) { allowed.push(permission); changed = true; }
+        for (const permission of TASK_PERMISSIONS) if (!allowed.includes(permission)) { allowed.push(permission); changed = true; }
       }
       for (const [event, groups] of Object.entries(template.hooks || {})) {
         const current = settings.hooks[event];
@@ -354,7 +325,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         const installed = (current || []).some(group => group.hooks?.some(hook => /ai-debug-hook\.mjs/.test([hook.command, ...(hook.args || [])].join(' '))));
         if (!installed) { settings.hooks[event] = [...(current || []), ...groups]; changed = true; }
       }
-      if (changed) { writeJson(agentSettings, settings); out('  ✓ 진단 hook·기존 hwpx 연결의 사본 편집 도구를 병합했습니다(기존 설정·deny·다른 hook 보존)'); }
+      if (changed) { writeJson(agentSettings, settings); out('  ✓ 진단 hook·MCP v3 작업 도구 허용을 병합했습니다(기존 설정·deny·다른 hook 보존)'); }
     }
   }
 
@@ -372,8 +343,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   // 3-1) [hwpx-cowork 2026-12-02] Codex·Gemini CLI·Antigravity 작업 공간 MCP 설정 + 지침 파일(토큰은 환경 변수 참조만)
-  const guideText = (v2 ? v2Want : v1Want) || have || '';
-  const stdioEntry = mcpEntry(bridgePath, url, filesDir, { surface, channel: false });
+  const guideText = v3Want || have || '';
+  const stdioEntry = mcpEntry(bridgePath, url, filesDir, { channel: false });
   if (wantAgy) {
     const agyMcpFile = path.join(dir, '.agents', 'mcp_config.json');
     const agyCfg = (fs.existsSync(agyMcpFile) ? readJson(agyMcpFile) : {}) || {};
@@ -450,9 +421,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           parts.push(st.status === 200 ? '채널 연결 지원' : st.status === 404 ? '이 서버는 채널 연결을 모릅니다(v0.3 이상 필요)' : `채널 상태 ${st.status}`);
         }
         out(`  ✓ ${parts.join(' · ')}`);
-        // 새 연결(기본)은 서버가 그 연결을 알아야 한다(/api/config features.mcp2). 옛 서버는 예전 도구로 답해 새 연결용 지침(CLAUDE.md)과 맞지 않는다
-        if (surface === 'v3' && !c.body.features?.mcp3) { mcpBad = true; out('  ✗ 이 서버는 MCP v3(TSV)를 지원하지 않습니다. 이 서버가 지원하는 --v2 또는 --v1을 선택하세요.'); }
-        if (surface === 'v2' && !c.body.features?.mcp2) out('  ✗ 이 서버는 새 연결(--v2)을 모릅니다 — 서버를 최신 버전으로 올린 뒤 쓰세요. 지금 띄우면 예전 도구로 답해 지침과 맞지 않습니다(예전 연결로 준비: node scripts/setup-agent.mjs --v1)');
+        // MCP v3 는 서버가 그 연결을 알아야 한다(/api/config features.mcp3 — 2026-11-21 이후 서버)
+        if (!c.body.features?.mcp3) { mcpBad = true; out('  ✗ 이 서버는 MCP v3(TSV)를 지원하지 않습니다 — 서버를 최신 버전으로 올린 뒤 쓰세요.'); }
       }
     } catch (e) {
       reachable = false;
@@ -461,7 +431,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // 브리지가 도구를 부를 주소 그 자체를 본다(/api/config 만 보면 /mcp 가 빠진 주소도 ✓ 가 된다)
     if (reachable) {
       try {
-        const m = await checkMcp(url, token, { surface });
+        const m = await checkMcp(url, token);
         if (m.level === 'ok') out(`  ✓ MCP 주소 ${redactUrl(url)} — ${[m.server?.name, m.server?.version].filter(Boolean).join(' ') || '응답 확인'}`);
         else if (m.level === 'reachable') out(`  ✓ MCP 주소 ${redactUrl(url)} 가 답합니다(토큰이 있어야 도구를 씁니다)`);
         else if (m.level === 'token') out(`  ! MCP 주소 ${redactUrl(url)} 는 맞지만 토큰을 받지 않습니다(401) — 그 서버의 내 토큰인지 확인하세요`);

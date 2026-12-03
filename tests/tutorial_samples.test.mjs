@@ -30,13 +30,13 @@ test('실제 요청 경로도 4장의 본문을 AI에 전달하고 정상 제안
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'hwpx-live-tutorial-'));
   t.after(()=>{assert.ok(temporary.startsWith(path.resolve(os.tmpdir())+path.sep));fs.rmSync(temporary,{recursive:true,force:true,maxRetries:5,retryDelay:50});});
   const admin={name:'검증 관리자',role:'admin',token:'fake-admin'}; const user={name:'검증 사용자',role:'editor',token:'fake-user'};
-  // 예전 연결(v1) 시험 — 서버 AI 기본이 새 연결(v2)이 된 뒤(2026-11-17) config.ai.mcp 로 예전 연결을 고른다(가짜 모델이 최종 JSON 으로 답한다)
-  const config={root,dataDir:path.join(temporary,'data'),configFile:path.join(temporary,'config.json'),users:[admin,user],ai:{maxProposals:10,mcp:'v1'},agents:{othersCanTake:false},tutorial:{users:[user.name],shareFrom:[admin.name],restrictUsers:false,examples:false}};
+  // 2026-12-03: MCP 는 v3 하나 — 가짜 모델은 finish(변경 불필요 사유)·edit(done) 로 끝낸다(예전 최종 JSON 답·config.ai.mcp v1 은 지웠다)
+  const config={root,dataDir:path.join(temporary,'data'),configFile:path.join(temporary,'config.json'),users:[admin,user],ai:{maxProposals:10},agents:{othersCanTake:false},tutorial:{users:[user.name],shareFrom:[admin.name],restrictUsers:false,examples:false}};
   const store=new TutorialStore(config.dataDir); let received=''; let targetRef;
   const personal=createPersonalAi({config,fetchImpl:async (url,init)=>{
     received=String(init.body);
-    const output={proposals:[{ref:targetRef,find:'실시하였으며',replace:'실시했으며',reason:'간결한 문체'}],alternatives:[],comments:[],inserts:[],tables:[],summary:'문체를 다듬었습니다.',instructionSummary:'문체 정리'};
-    return new Response(JSON.stringify({status:'completed',model:'test-api',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(output)}]}]}),{headers:{'Content-Type':'application/json'}});
+    const output=[{type:'function_call',call_id:'w1',name:'edit',arguments:JSON.stringify({ops:[{op:'replace',at:targetRef,find:'실시하였으며',with:'실시했으며',reason:'간결한 문체'}],done:'문체를 다듬었습니다.'})}];
+    return new Response(JSON.stringify({status:'completed',model:'test-api',output}),{headers:{'Content-Type':'application/json'}});
   }});
   const service=new Service({store,config,hub:{broadcast(){},broadcastAll(){}},ai:{enabled:false}}); service.personalAi=personal;
   personal.save(admin,{provider:'openai',model:'test-api',key:'fake-local-test-key-only'});

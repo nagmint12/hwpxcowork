@@ -120,7 +120,11 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   // 대화 차례 표시(chat)는 대화 경로(send)만 붙인다 — 여기서 받은 chat 은 버린다.
   // attachments(첨부 aid)·options.runSettings(실행기·모델·추론 강도) — HWPX 요청 몸과 같은 이름(2026-12-01)
   app.post('/api/office/:id/requests', auth, on, wrap(async (req, res) => nostore(res).status(201).json(await office.createRequest(req.user, req.params.id, {
-    text: req.body?.text, mode: req.body?.mode, attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [], runSettings: req.body?.options?.runSettings || null }))));
+    text: req.body?.text, mode: req.body?.mode, attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [], runSettings: req.body?.options?.runSettings || null,
+    // target = 요청할 때 편집기에서 고른 곳(2026-12-03 — server/office.js normalizeTarget 이 종류별로 검사)
+    target: req.body?.target && typeof req.body.target === 'object' ? req.body.target : null }))));
+  // 답의 인용 링크로 편집기를 옮길 때 쓰는 얼개(PPTX 슬라이드 id ↔ 차례 — 2026-12-03)
+  app.get('/api/office/:id/outline', auth, on, wrap(async (req, res) => nostore(res).json(await office.outline(req.user, req.params.id))));
   // ── 첨부(HWPX /api/docs/:id/attachments 와 같은 꼴 — 2026-12-01) ──
   const MAX_ATTACH = config.attachments?.maxBytes || 52428800;
   const rawAttach = express.raw({ type: () => true, limit: MAX_ATTACH + 1024 });
@@ -157,7 +161,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     nostore(res).json({ doc: t.doc, kind: t.kind, rid: t.rid, by: t.by ?? null, attempt: t.attempt, expires: t.expires || null, run_settings: t.runSettings || null, brief });
   }));
   app.get('/api/office-agent/:id/requests/:rid', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentState(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req) }))));
-  app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), error: req.body?.error }))));
+  app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt, error: req.body?.error }))));
   // 맡은 시간 늘리기(실행기가 맡은 시간의 1/3 마다 — HWPX 실행기의 start_request 갱신과 같은 뜻) · 사용량·모델(HWPX complete_request 의 usage·model 과 같은 뜻)
   app.post('/api/office-agent/:id/requests/:rid/renew', auth, on, wrap(async (req, res) => nostore(res).json(await office.renew(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt ?? null }))));
   // 실행기 결과 파일(브리지 upload_result_file — 2026-12-02, HWPX POST /api/docs/:id/requests/:rid/files 와 같은 뜻): 맡은 요청·시도·실행기 세션일 때만 이 문서 첨부로
@@ -166,7 +170,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     const attempt = req.query.attempt != null && /^\d+$/.test(String(req.query.attempt)) ? Number(req.query.attempt) : null;
     nostore(res).status(201).json(await office.agentUpload(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, name, bytes: bodyBytes(req) }, { session: runnerSession(req), attempt }));
   }));
-  app.post('/api/office-agent/:id/requests/:rid/usage', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentUsage(req.user, { doc: req.params.id, rid: req.params.rid, usage: req.body?.usage || null, model: req.body?.model || null, execution: req.body?.execution || null }))));
+  app.post('/api/office-agent/:id/requests/:rid/usage', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentUsage(req.user, { doc: req.params.id, rid: req.params.rid, attempt: req.body?.attempt, usage: req.body?.usage || null, model: req.body?.model || null, execution: req.body?.execution || null }))));
 
   // ── 종류마다 따로인 MCP 서버(2026-12-01 사용자 결정 — HWPX /mcp 와 섞지 않음, HWPX v3 와 같은 네 도구 task·read·edit·finish, op 는 GenOffice 그대로).
   // 인증은 HWPX /mcp 와 같다(토큰 머리글·?token·경로 /t/<토큰>·OAuth). 꺼진 서버면 404
@@ -193,6 +197,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     app.all(`/mcp/${kind}/t/:token`, route);
   }
   office.mcpEndpoints = officeMcp;
+  app.post('/api/office/:id/requests/:rid/answer', auth, on, wrap(async (req, res) => nostore(res).json(await office.retryRequest(req.user, req.params.id, req.params.rid, req.body || {}))));
   app.post('/api/office/:id/requests/:rid/retry', auth, on, wrap(async (req, res) => nostore(res).json(await office.retryRequest(req.user, req.params.id, req.params.rid))));
   app.post('/api/office/:id/requests/:rid/cancel', auth, on, wrap(async (req, res) => nostore(res).json(await office.cancelRequest(req.user, req.params.id, req.params.rid))));
 
@@ -222,6 +227,9 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   const apps = new OfficeAppHost(office, config);
   office.apps = apps;
   const A = '/api/office/:id/app';
+  // Docs 화면(web-docs 다리)의 설치 글꼴 물음 — 문서 읽기 권한이 있는 사람만, 답은 글꼴 이름·세로 크기뿐(2026-12-02)
+  app.get('/api/office/:id/fonts/metrics', auth, on, gate((req) => apps.fonts(req.user, 'metrics', String(req.query.family || '')).then((metrics) => ({ metrics: metrics || null }))));
+  app.post('/api/office/:id/fonts/aliases', auth, on, gate((req) => apps.fonts(req.user, 'aliases', req.body?.names).then((aliases) => ({ aliases: aliases || {} }))));
   app.post(`${A}/session`, auth, on, wrap(async (req, res) => nostore(res).json(await apps.open(req.user, req.params.id))));
   app.post(`${A}/ipc`, auth, on, wrap(async (req, res) => {
     const { sid, ch, args = [], send = false } = req.body || {};

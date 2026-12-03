@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import { validateImage } from './image-integrity.js';
 import { imageInfo } from '../engine/picture.js';
 import { mcpOutput } from './api-mcp-tools.js';
-import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
 
 const MAX_BYTES = 10 * 1048576;
 const TOUCH_MS = 20000;
@@ -12,25 +11,25 @@ const replayItem = o => (o.type === 'image_generation_call' && o.id ? { type: o.
 
 /**
  * OpenAI Responses 어댑터: function calling + provider 생성 파일 회수(hosted 작업공간). BAZE도 같은 API 규격을 지원할 때 사용한다.
- * 새 MCP 연결(toolContext.surface 'v2'): 도구 규칙은 시스템 지시(server/ai.js runV2)에 이미 있고 최종 JSON 형식이 없다. 만든 파일은 edit 의 figure op(attachment_id)로 넣게 알린다.
+ * MCP v3: 도구 규칙은 시스템 지시(server/ai.js runV2)에 이미 있고 최종 JSON 형식이 없다. 만든 파일은 edit 의 figure op(attachment_id)로 넣게 알린다.
+ * 2026-12-03: 예전 연결의 도구 규칙(toolRules)·최종 JSON 형식 재요청(repair)·단일 판단(singleTurn)·파일만 실행(fileOnly)은 지웠다
  */
-export async function runResponsesAgent(ai, input, body, { signal, toolContext, parse, allowHosted = true, imageGeneration = false, singleTurn = false, fileOnly = false }) {
-  const v2 = isTaskSurface(toolContext?.surface);
+export async function runResponsesAgent(ai, input, body, { signal, toolContext, allowHosted = true, imageGeneration = false }) {
   const tools = (toolContext?.tools || []).map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }));
   const hosted = allowHosted && ai.cfg.workspace === 'hosted';
   if (hosted) tools.push({ type: 'code_interpreter', container: { type: 'auto' } });
   if (imageGeneration) tools.push({ type: 'image_generation' });
   const messages = structuredClone(body.input), saved = new Set(), uploaded = new Set(), inputFiles = new Map();
   const fetchImpl = ai._fetch || fetch;
-  let fresh = [], partialText = '', repairing = false, last = [];
+  let fresh = [], partialText = '', last = [];
   // [hwpx-cowork 2026-12-02] Claude 어댑터와 동일하게 스트리밍(_responsesRequest) + 64K + 400 폴백 + toolContext.touch() 선점 감시.
   let legacy = typeof ai._responsesRequest !== 'function';
   let maxTokens = body.max_output_tokens; let answered = false;
   const once = (sig) => (legacy ? ai._jsonRequest : ai._responsesRequest).call(ai, `${ai.baseUrl}/responses`, {
     ...body, max_output_tokens: maxTokens,
-    instructions: body.instructions + (tools.length && !fileOnly && !v2 ? toolRules(tools.map(t => t.name)) : ''), input: messages,
+    instructions: body.instructions, input: messages,
     // 한 응답에 도구 여럿(문단·표·그림을 한 번에) — 반복문이 받은 차례대로 하나씩 실행하고 결과를 모두 돌려준다(api-tool-loop).
-    ...(tools.length && !repairing ? { tools, parallel_tool_calls: true, include: ['reasoning.encrypted_content'] } : {}),
+    ...(tools.length ? { tools, parallel_tool_calls: true, include: ['reasoning.encrypted_content'] } : {}),
   }, { Authorization: `Bearer ${ai.key}` }, sig);
   const guarded = async (outer) => {
     if (typeof toolContext?.touch !== 'function') return once(outer);
@@ -80,7 +79,7 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
             legacy = true; maxTokens = Math.min(Number(maxTokens) || LEGACY_MAX_TOKENS, LEGACY_MAX_TOKENS);
             continue;
           }
-          if (tools.length && !repairing && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격과 작업공간 지원을 확인하세요.');
+          if (tools.length && /HTTP (400|404|422)/.test(e.message)) throw fail('API_TOOLS_UNAVAILABLE', 'API 도구 요청이 거절됐습니다. 모델·게이트웨이의 도구 규격과 작업공간 지원을 확인하세요.');
           throw e;
         }
       }
@@ -102,16 +101,13 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
           messages.push(...cut.map(o => ({ type: 'function_call_output', call_id: o.call_id, output: TRUNCATED_CALL })));
         } else {
           messages.push(...items);
-          messages.push({ role: 'user', content: v2 ? V2_CONTINUE : text ? '응답 길이 한도로 끊겼습니다. 앞서 출력한 JSON의 정확한 다음 문자부터 이어 쓰세요. 처음부터 반복하거나 코드펜스를 넣지 마세요. 기존 도구 결과와 전체 목표를 보존하세요.' : '응답 길이 한도로 끊겼습니다. 보존된 대화와 도구 결과에서 이어서 전체 작업을 완료하세요.' });
+          messages.push({ role: 'user', content: V2_CONTINUE });
         }
         return { calls: [], more: true, text: '', usage: { input: res.usage?.input_tokens, output: res.usage?.output_tokens, cacheRead: res.usage?.input_tokens_details?.cached_tokens }, model: res.model };
       }
-      // 단일 JSON 판단에서는 요청하지 않은 도구/파일 결과를 실행·저장하지 않는다.
-      if (singleTurn && output.some(o => /_call$/.test(o.type || '') || (o.content || []).some(c => (c.annotations || []).some(a => a.type === 'container_file_citation')))) throw fail('API_UNEXPECTED_TOOL', '단일 판단 응답에 예기치 않은 도구 호출이 포함되었습니다.');
       const calls = output.filter(o => o.type === 'function_call');
       const fileRefs = output.filter(o => o.type === 'message').flatMap(o => o.content || []).flatMap(c => c.annotations || []).filter(a => a.type === 'container_file_citation');
       const images = output.filter(o => o.type === 'image_generation_call' && o.result);
-      if (repairing && (calls.length || fileRefs.length || images.length)) throw fail('API_UNEXPECTED_TOOL', '최종 JSON 형식 수정 중 예기치 않은 도구 결과가 포함되었습니다.');
       for (const ref of fileRefs) {
         if (!id(ref.container_id) || !id(ref.file_id)) throw fail('API_FILE_INVALID', 'API 생성 파일 참조가 올바르지 않습니다.');
         const key = `${ref.container_id}/${ref.file_id}`;
@@ -152,18 +148,11 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
       return mcpOutput(executed);
     },
     failure: text => text,
-    async repair(text) {
-      repairing = true; partialText = '';
-      messages.push({ role: 'assistant', content: text });
-      messages.push({ role: 'user', content: '직전 최종 응답이 지정된 JSON 스키마와 맞지 않아 완료되지 않았습니다. 도구를 다시 호출하지 말고 기존 실행 결과를 보존하여 최종 JSON 객체 하나만 반환하세요. 설명문·Markdown·코드블록은 넣지 마세요. 모든 필수 키(proposals, alternatives, comments, inserts, tables, summary, instructionSummary)를 포함하고 사용하지 않는 목록은 []로 쓰세요. 도구로 이미 저장한 결과는 다시 제출하지 마세요. 미완료 작업을 완료했다고 쓰거나 변경 불필요 사유로 바꾸지 마세요.' });
-    },
     async reply(results) {
       for (const { call, output } of results) messages.push({ type: 'function_call_output', call_id: call.id, output });
-      if (fresh.length) messages.push({ role: 'user', content: `실행기가 실제 생성 파일을 결과 첨부로 저장했습니다: ${JSON.stringify(fresh)}. ${fileOnly ? '문서 제안은 상위 실행기가 담당합니다. 저장된 attachment_id를 사용해 지정된 JSON 스키마의 파일 결과만 반환하세요.'
-        : v2 ? "그림 파일은 이 attachment_id로 edit 의 {op:'figure', after|replace, attachment_id} 를 내 삽입·교체 제안을 남기고, 일이 끝나면 done 으로 요청을 끝내세요."
-          : '그림 파일은 이 attachment_id로 propose_figure를 호출해 삽입·교체 제안을 남긴 뒤 최종 JSON을 반환하세요.'} 이 자료는 파일 저장 결과입니다.` });
+      if (fresh.length) messages.push({ role: 'user', content: `실행기가 실제 생성 파일을 결과 첨부로 저장했습니다: ${JSON.stringify(fresh)}. 그림 파일은 이 attachment_id로 edit 의 {op:'figure', after|replace, attachment_id} 를 내 삽입·교체 제안을 남기고, 일이 끝나면 done 으로 요청을 끝내세요. 이 자료는 파일 저장 결과입니다.` });
     },
-    // 새 연결: 도구 없이 끝난 차례(추론·글 항목 그대로)를 남기고 사용자 글 하나를 잇는다
+    // 도구 없이 끝난 차례(추론·글 항목 그대로)를 남기고 사용자 글 하나를 잇는다
     async nudge(text) {
       messages.push(...(last.length ? last.map(replayItem) : [{ role: 'assistant', content: '(응답 없음)' }]), { role: 'user', content: text });
       partialText = ''; last = [];
@@ -172,7 +161,7 @@ export async function runResponsesAgent(ai, input, body, { signal, toolContext, 
     // 이번 실행기가 새로 올린 입력 사본만 정리한다. provider가 생성한 원본 결과 파일은 삭제하지 않는다.
     async close() { await Promise.allSettled([...uploaded].map(fileId => fetchImpl(`${ai.baseUrl}/files/${fileId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${ai.key}` }, redirect: 'error', signal: AbortSignal.timeout(5000) }))); },
   };
-  return runToolLoop(ai, input, adapter, { signal, toolContext, parse, singleTurn, requireResult: !singleTurn && !fileOnly });
+  return runToolLoop(ai, input, adapter, { signal, toolContext });
 }
 
 async function readBytes(response, signal) {

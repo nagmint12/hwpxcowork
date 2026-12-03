@@ -16,6 +16,7 @@ DOCX·PPTX·PDF 문서를 hwpx-cowork 의 AI 제안 흐름([반영]·[거절]·[
 | `ai-tools.mjs` | GenOffice `tools/list` → 우리 도구(`file` → `doc`, `docs_apply`·`slides_apply` → 제안 하나) |
 | `tests/bridge.test.mjs` | 실제 GenOffice 로 도는 시험 6개(모델·네트워크 호출 없음). 루트 `npm test` 에는 들지 않는다 |
 | `web-docs/build.mjs` | GenOffice Docs 화면을 웹용으로 빌드(vite 그대로 + 다리). 결과 `web-docs/dist/`(생성물, 27MB) |
+| `patches.mjs` | 빌드할 때만 덧대는 GenOffice 고침 표(원본 파일은 그대로) — 2026-12-02 PC 글꼴: Docs 는 설치된 한글 이름 글꼴을 그 글꼴로, Slides 메인은 시스템 글꼴도 이름표로 찾기. `electron-host/build.mjs`·`web-docs/build.mjs` 가 쓰고, 찾을 글이 원본에 정확히 한 번 없으면 빌드를 멈춘다. 시험 `tests/office-fonts.test.mjs`, 앱 묶음의 `NOTICES/genoffice.md` 에 자동으로 적힌다 |
 | `web-docs/bridge-template.js` | Electron preload(`window.desktop`, 155개)를 웹에서 대신하는 다리 — 열기·저장은 서버로, 나머지는 꼴에 맞는 빈 답, GenOffice 안 AI·클라우드는 끔. 호스트 손잡이 `window.__hwpxBridge`(저장 안 한 고침 확인·저장·다시 열기·판 확인) |
 | `web-docs/bridge.css` | GenOffice 자체 AI 단추 숨김 |
 | `web-docs/server.mjs` | 시험 서버(127.0.0.1·빈 포트·임시 폴더 — 운영 서버와 따로). `/docs/?doc=<id>` 편집기, `/api/office/…` |

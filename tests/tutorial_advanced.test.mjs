@@ -20,15 +20,15 @@ const PRACTICE = path.join(ROOT, 'tutorial', 'AI 활용 심화 — 연습 보고
 const admin = { name: '관리자', role: 'admin' };
 const learner = { name: 'test1', role: 'editor' };
 const json = (o) => new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
-const finalJson = (v) => json({ status: 'completed', model: 'test-api', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(v) }] }], usage: { input_tokens: 5, output_tokens: 5 } });
-const empty = { proposals: [], alternatives: [], comments: [], inserts: [], formats: [], tables: [], summary: '내 키로 처리함', instructionSummary: '처리' };
+// 2026-12-03: MCP 는 v3 하나 — 가짜 개인 키 모델은 finish 로 끝낸다(이 파일의 시험은 개인 키를 부르지 않는 것을 본다)
+const finishTurn = () => json({ status: 'completed', model: 'test-api', output: [{ type: 'function_call', call_id: 'fin', name: 'finish', arguments: JSON.stringify({ summary: '내 키로 처리함', no_changes_reason: '시험' }) }], usage: { input_tokens: 5, output_tokens: 5 } });
 
 function setup(t, { root = ROOT } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-tutorial-adv-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const config = { tutorialExampleDelayMs: 0, root, configFile: path.join(tmp, 'config.json'), dataDir: path.join(tmp, 'data'), ai: {}, agents: { othersCanTake: true }, tutorial: { users: [learner.name], shareFrom: [admin.name] } };
   const seen = []; let online = false; const deliveries = [];
-  const personal = createPersonalAi({ config, fetchImpl: async (url, init) => { seen.push(new Headers(init.headers).get('authorization')); return finalJson(empty); } });
+  const personal = createPersonalAi({ config, fetchImpl: async (url, init) => { seen.push(new Headers(init.headers).get('authorization')); return finishTurn(); } });
   const store = new Store(path.join(tmp, 'store'));
   const service = new Service({ store, config, hub: { broadcast() {}, broadcastAll() {} }, ai: { enabled: false } });
   service.personalAi = personal;
@@ -57,7 +57,9 @@ test('연습 보고서·엑셀·정답·예시 답변이 있고, 5작업 모두 
     for (const p of task.presets) assert.ok(answers.steps[p.step], `${task.id}: ${p.step} 예시 답변 없음`);
     const a = answerFor(ROOT, task.id); assert.ok(a?.calls.length, `${task.id} 호출 없음`);
   }
-  assert.equal(answerFor(ROOT, 'S4').calls.filter((c) => c.name === 'add_memo').length, 4, 'S4 = C3 메모 1 + 심어 둔 과도한 해석 메모 3');
+  // 2026-12-03: 예시 답변은 MCP v3 호출(read·edit) — 메모는 edit 의 memo op
+  assert.equal(answerFor(ROOT, 'S4').calls.flatMap((c) => (c.name === 'edit' ? c.args.ops : [])).filter((o) => o.op === 'memo').length, 4, 'S4 = C3 메모 1 + 심어 둔 과도한 해석 메모 3');
+  for (const [step, a] of Object.entries(answers.steps)) assert.ok(a.calls.every((c) => ['read', 'edit', 'read_skill_resource'].includes(c.name)), `${step}: 예시 답변은 MCP v3 호출만`);
   for (const [step, a] of Object.entries(answers.steps)) {
     assert.ok(a.calls.length, `${step} 호출 없음`);
     assert.ok(a.calls.every((c) => !c.name.startsWith('#')), `${step} 에 넣을 수 없는 호출`);
@@ -70,7 +72,7 @@ test('예시 답변의 자리표시는 연습 보고서에서 모두 찾아진�
   const check = async (label) => {
     const d = await s.store.doc(id); const figures = await s.service.listFigures(id);
     for (const [step, a] of Object.entries(answers.steps)) for (const c of a.calls) {
-      const items = c.name === 'propose_changes' ? c.args.proposals : [c.args];
+      const items = c.name === 'edit' ? c.args.ops : [c.args];   // edit 은 op 마다 자리를 찾는다(server/tutorial-advanced.js resolveCall)
       for (const item of items) assert.ok(resolveAnchors(d, figures, item), `${label}: ${step} ${c.name} ${JSON.stringify(item).slice(0, 120)}`);
     }
   };
@@ -133,7 +135,8 @@ test('튜토리얼 메뉴: AI 활용 심화(AI 연결 뒤, 관리자 참고 문�
   assert.ok(d.paragraphs({ view: 'final' }).some((p) => p.text.includes('연습용 가상 자료')));
 });
 
-test('propose_insert paragraphs — 절 하나(제목·본문·단위 줄·빈 줄)를 한 번의 도구 호출로, 문단마다 스타일, 같은 자리 뒤에 pid 차례로', async (t) => {
+test("edit insert paragraphs — 절 하나(제목·본문·단위 줄·빈 줄)를 한 번의 도구 호출로, 문단마다 스타일, 같은 자리 뒤에 pid 차례로", async (t) => {
+  // 2026-12-03: MCP 는 v3 하나 — 예전 propose_insert(paragraphs, format.styleId, blank:true) 대신 edit 의 insert op(paragraphs[{text, style}], 빈 줄 text:'')
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
   const { createMcpServer } = await import('../server/mcp.js');
@@ -142,12 +145,15 @@ test('propose_insert paragraphs — 절 하나(제목·본문·단위 줄·빈 �
   const client = new Client({ name: 'test', version: '1' }); const [x, y] = InMemoryTransport.createLinkedPair();
   await server.connect(y); await client.connect(x);
   t.after(async () => { await client.close(); await server.close(); });
-  const after = s.service._meta(id) && (await s.store.doc(id)).paragraphs({ view: 'final' }).find((p) => p.text.startsWith('4) 학기 유형별')).ref;
-  const r = await client.callTool({ name: 'propose_insert', arguments: { doc_id: id, after_ref: after, paragraphs: [
-    { text: '5) 새 절', format: { styleId: '7' } }, { text: '(개요) 첫 문단임.', format: { styleId: '1' } }, { blank: true }, { text: '(단위: 명)', format: { styleId: '11' } }] } });
+  const doc = await s.store.doc(id);
+  const after = doc.paragraphs({ view: 'final' }).find((p) => p.text.startsWith('4) 학기 유형별')).ref;
+  const styleName = (sid) => doc.formattingCatalog().styles.find((st) => st.id === sid).name;
+  const r = await client.callTool({ name: 'edit', arguments: { doc_id: id, ops: [{ op: 'insert', after, paragraphs: [
+    { text: '5) 새 절', style: styleName('7') }, { text: '(개요) 첫 문단임.', style: styleName('1') }, { text: '' }, { text: '(단위: 명)', style: styleName('11') }] }] } });
   assert.ok(!r.isError, r.content[0].text.slice(0, 200));
   const made = s.service._meta(id).proposals;
   assert.deepEqual(made.map((p) => [p.type, p.afterRef, p.text, !!p.blank]), [['insert', after, '5) 새 절', false], ['insert', after, '(개요) 첫 문단임.', false], ['insert', after, '', true], ['insert', after, '(단위: 명)', false]]);
+  assert.deepEqual(made.map((p) => p.pid), [...made.map((p) => p.pid)].sort((m, n) => m - n), 'pid 차례');
 });
 
 test('예시 답변 5작업을 그대로 다시 내면 모든 도구 호출이 들어간다 — 새 문서, 그리고 앞 단계(그림·오탈자·절 쓰기)를 모두 반영한 문서', { timeout: 120000 }, async (t) => {

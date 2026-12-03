@@ -9,46 +9,68 @@
       "instructionSummary": "문단·제목·서식 비교",
       "calls": [
         {
-          "name": "propose_insert",
+          "name": "edit",
           "args": {
-            "after_ref": "@para:1) 분석 결과의 종합",
-            "text": "결과 검토\n분석 범위와 조사 단위를 확인합니다.",
-            "reason": "검토 기준 두 문단 넣기"
+            "ops": [
+              {
+                "op": "insert",
+                "after": "@para:1) 분석 결과의 종합",
+                "paragraphs": [
+                  {
+                    "text": "결과 검토\n분석 범위와 조사 단위를 확인합니다."
+                  }
+                ],
+                "reason": "검토 기준 두 문단 넣기"
+              }
+            ]
           }
         },
         {
-          "name": "propose_changes",
+          "name": "edit",
           "args": {
-            "proposals": [
+            "ops": [
               {
-                "ref": "@para:1) 분석 결과의 종합",
+                "op": "replace",
+                "at": "@para:1) 분석 결과의 종합",
                 "find": "종합",
-                "replace": "요약",
+                "with": "요약",
                 "reason": "짧은 제목으로 바꾸기"
               }
             ]
           }
         },
         {
-          "name": "propose_format",
+          "name": "edit",
           "args": {
-            "ref": "@para:1) 분석 결과의 종합",
-            "find": "종합",
-            "format": {
-              "char": {
-                "bold": true,
-                "color": "#245C66"
+            "ops": [
+              {
+                "op": "format",
+                "at": "@para:1) 분석 결과의 종합",
+                "find": "종합",
+                "char": {
+                  "bold": true,
+                  "color": "#245C66"
+                },
+                "reason": "절 제목 강조"
               }
-            },
-            "reason": "절 제목 강조"
+            ]
           }
         },
         {
-          "name": "propose_insert",
+          "name": "edit",
           "args": {
-            "after_ref": "@para:1) 분석 결과의 종합",
-            "text": "결과를 읽을 때에는 표의 근거와 단위를 함께 확인합니다.",
-            "reason": "표를 읽는 방법 넣기"
+            "ops": [
+              {
+                "op": "insert",
+                "after": "@para:1) 분석 결과의 종합",
+                "paragraphs": [
+                  {
+                    "text": "결과를 읽을 때에는 표의 근거와 단위를 함께 확인합니다."
+                  }
+                ],
+                "reason": "표를 읽는 방법 넣기"
+              }
+            ]
           }
         }
       ]

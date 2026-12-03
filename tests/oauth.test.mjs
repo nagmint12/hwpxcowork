@@ -133,7 +133,9 @@ test('PKCE·redirect·resource·클라이언트 바인딩·코드 일회성 및 
   try {
     await client.connect(transport);
     assert.ok(client.getInstructions().includes(s.users.a.name));
-    assert.ok((await client.listTools()).tools.some(t => t.name === 'claim_next_request'));
+    const names = (await client.listTools()).tools.map(t => t.name);   // 2026-12-03 MCP 는 v3 하나 — 작업 도구 task·read·edit·finish
+    for (const n of ['task', 'read', 'edit', 'finish']) assert.ok(names.includes(n), n);
+    assert.ok(!names.includes('claim_next_request'));
     assert.equal((await client.callTool({ name: 'list_documents', arguments: {} })).isError, undefined);
   } finally { await transport.terminateSession(); await client.close(); }
   assert.equal((await fetch(`${s.base}/api/me`, { headers: { Authorization: `Bearer ${tokens.access_token}` } })).status, 401, 'OAuth 토큰으로 관리자/REST API에 접근하지 못함');

@@ -1,4 +1,7 @@
 // 실제 모델 없이 Codex 프로세스와 설정된 stdio MCP를 실행하는 시험용 CLI.
+// mode: inspect(기본 — 입력만 기록) · slow · fail · overflow · old·api·logout(준비 검사) · v3(읽고 edit(done)) · v2(옛 이름 — v3 서버에 read(view='map') 로)
+//   · mcp·features·mcp-fail-after(MCP v3 작업 도구로 task → read → edit → finish, features 는 표 칸 합치기·서식·그림 교체까지 — 2026-12-03 예전 연결 도구에서 바꿈).
+//   'workspace'(내용·서식 나눠 처리 실험의 edit_workspace)는 그 실험 실행기와 함께 지웠다(2026-12-03).
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -44,18 +47,6 @@ fs.writeFileSync(receipt,JSON.stringify(state));
 if(mode==='slow') await new Promise(r=>setTimeout(r,20000));
 if(mode==='fail') {console.error('private provider secret-token');process.exit(2);}
 if(mode==='overflow') { process.stdout.write('X'.repeat(17*1024*1024));await new Promise(r=>setTimeout(r,1000)); }
-if(mode==='workspace') {
- const c=new Client({name:'codex-workspace-test',version:'1'});
- const transport=new StdioClientTransport({command:JSON.parse(config['mcp_servers.hwpx.command']),args:JSON.parse(config['mcp_servers.hwpx.args']),env:process.env,stderr:'pipe'});transport.stderr?.on('data',()=>{});
- try {
-  await c.connect(transport);const names=(await c.listTools()).tools.map(t=>t.name);assert.ok(names.includes('edit_workspace'));assert.ok(!names.includes('propose_changes'));
-  const w=state.requestContext.editWorkflow,stage=w.stage;
-  const operations=stage==='content'?[{op:'replace',args:{ref:'s0/p1',find:'둘째',replace:'두 번째'}}]:[{op:'format',args:{refs:['s0/p1'],format:{char:{bold:true}}}}];
-  const r=await c.callTool({name:'edit_workspace',arguments:{stage,revision:w.revision,operations,complete_stage:true,summary:stage+' completed'}});assert.ok(!r.isError,JSON.stringify(r));
-  fs.appendFileSync(receipt+'.workspace.jsonl',JSON.stringify({pid:process.pid,cwd:process.cwd(),stage,prompt})+'\\n');
- } finally {await c.close();await transport.close()}
- console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:200,output_tokens:20,cached_input_tokens:40}}));process.exit(0);
-}
 if(mode==='v2' || mode==='v3') {
  // 새 MCP 연결은 brief를 받은 뒤 필요한 문서를 읽고 edit(done)으로 끝낸다.
  const c=new Client({name:'codex-cli-test',version:'test'});
@@ -80,43 +71,59 @@ if(mode==='v2' || mode==='v3') {
  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:300,output_tokens:30,cached_input_tokens:100}}));process.exit(0);
 }
 if(mode==='mcp' || mode==='features' || mode==='mcp-fail-after') {
+ // MCP v3 작업 도구로 배정된 요청 하나를 끝까지(2026-12-03 — 예전 연결의 get_request·propose_*·add_memo·complete_request 흐름을 v3 로):
+ // task(요청 내용 다시 받기) → read(본문·작성 지침) → edit(제안·메모 — features 는 표 칸 합치기·서식·그림 교체까지) → finish(요약)
  const c=new Client({name:'codex-cli-test',version:'test'});
  const transport=new StdioClientTransport({command:JSON.parse(config['mcp_servers.hwpx.command']),args:JSON.parse(config['mcp_servers.hwpx.args']),env:process.env,stderr:'pipe'});
  transport.stderr?.on('data',()=>{});
  try {
   await c.connect(transport);
   let toolCount=0;const nativeCall=c.callTool.bind(c);c.callTool=async(...args)=>{try{return await nativeCall(...args);}finally{console.log(JSON.stringify({type:'item.completed',item:{id:'tool-'+(++toolCount),type:'mcp_tool_call'}}));}};
-  const call=async(name,args={})=>{const r=await c.callTool({name,arguments:args});assert.ok(!r.isError,r.content?.[0]?.text);return JSON.parse(r.content.filter(x=>x.type==='text').map(x=>x.text).join('\\n'));};
-  state.tools=(await c.listTools()).tools.map(t=>t.name);
-  assert.ok(state.tools.includes('propose_table_edit'));assert.ok(state.tools.includes('propose_figure'));assert.ok(state.tools.includes('download_attachment_file'));
-  assert.ok(!state.tools.includes('apply_proposal'));
-  const r=await call('get_request');state.request=r;
+  const texts=r=>(r.content||[]).filter(x=>x.type==='text').map(x=>x.text);
+  const parse=t=>{try{return JSON.parse(t);}catch{return t;}};
+  const call=async(name,args={})=>{const r=await c.callTool({name,arguments:args});assert.ok(!r.isError,name+': '+texts(r)[0]);const [first='',...rest]=texts(r);const v=parse(first);if(rest.length&&v&&typeof v==='object')v.$context=rest.join('\\n');return v;};
+  const rejected=async(name,args={})=>(await c.callTool({name,arguments:args})).isError;
+  const listed=(await c.listTools()).tools;
+  state.tools=listed.map(t=>t.name);state.toolDescriptions=Object.fromEntries(listed.map(t=>[t.name,t.description||'']));
+  for(const n of ['task','read','ask','edit','finish','export_figure','download_attachment_file','upload_result_file']) assert.ok(state.tools.includes(n),'v3 도구 '+n);
+  for(const n of ['apply_proposal','get_request','propose_changes','complete_request']) assert.ok(!state.tools.includes(n),'없어야 할 도구 '+n);
+  // 맡기(인자 없이 — 브리지가 배정된 문서·요청·시도를 묶는다): 첫 입력의 요청 내용과 같은 요청
+  const r=await call('task');state.request=r;state.requestText=r.$context;
   assert.ok(state.requestContext,'worker must supply full initial request context');
-  assert.deepEqual(state.requestContext.contextItems,r.contextItems);
-  assert.equal(state.requestContext.formattingHeader.rawHeaderXml,r.formattingHeader.rawHeaderXml);
+  assert.equal(state.requestContext.surface,'v3');assert.equal(state.requestContext.request_id,r.request_id);assert.equal(state.requestContext.attempt,r.attempt);
   state.instructions=fs.readFileSync(JSON.parse(config.model_instructions_file),'utf8');
-  const reading=await c.callTool({name:'read_document',arguments:{max_chars:200000}});assert.ok(!reading.isError);state.document=reading.content;
-  const guide=await c.callTool({name:'get_writing_guide',arguments:{}});assert.ok(!guide.isError);state.guide=guide.content;
-  assert.ok((await c.callTool({name:'get_request',arguments:{doc_id:'another-document'}})).isError);
-  assert.ok((await c.callTool({name:'complete_request',arguments:{expected_attempt:999,summary:'wrong attempt'}})).isError);
-  assert.ok((await c.callTool({name:'apply_proposal',arguments:{pid:1}})).isError);
-  const find=r.targetText || r.target.text || '';
-  await call('propose_changes',{proposals:[{ref:r.target.ref,find,replace:find+' 자동 검토',reason:'표현 보완'}]});
-  await call('add_memo',{ref:r.target.ref,text:'자동 검토 의견입니다.'});
+  const reading=await c.callTool({name:'read',arguments:{view:'text',max_chars:200000}});assert.ok(!reading.isError);state.document=reading.content;
+  const guide=await c.callTool({name:'read',arguments:{view:'guide'}});assert.ok(!guide.isError);state.guide=guide.content;
+  assert.ok(await rejected('task',{doc_id:'another-document'}),'다른 문서는 거절');
+  assert.ok(await rejected('finish',{expected_attempt:999,summary:'wrong attempt'}),'다른 시도는 거절');
+  assert.ok(await rejected('apply_proposal',{pid:1}),'반영 도구는 없다');
+  assert.ok(await rejected('get_request',{}),'예전 도구는 없다');
+  // 대상 글: 선택 글이면 target.text, 문단·칸 전체면 targets 보기의 text(칸·캡션 등) 또는 본문 읽기의 '[주소] 〔스타일〕 글' 줄
+  const at=r.target.ref;
+  const between=out=>String(out).split('<document_context>')[1]?.split('</document_context>')[0]||'';
+  const textAt=async ref=>{
+   for(const line of between(await call('read',{view:'targets',at:ref})).split('\\n')){const t=parse(line);if(t&&t.at===ref)return t.text;}
+   const head='['+ref+'] ';const line=between(await call('read',{view:'text',at:ref})).split('\\n').find(l=>l.startsWith(head));
+   return line?line.slice(head.length).replace(/^〔[^〕]*〕 /,''):'';
+  };
+  const find=r.target.text||await textAt(at);state.targetText=find;assert.ok(find,'대상 글');
+  const ops=[r.target.whole?{op:'replace',at,whole:true,with:find+' 자동 검토',reason:'표현 보완'}:{op:'replace',at,find,with:find+' 자동 검토',reason:'표현 보완'},{op:'memo',at,text:'자동 검토 의견입니다.'}];
   if(mode==='features') {
-   assert.match(r.followUp.memoText,/표 1/);
-   assert.ok((await call('list_memos')).length);
-   const t=r.tables[0];assert.ok(t,'target table missing');
-   await call('propose_table_edit',{table:t.key,ops:[{op:'merge',range:{row_from:0,row_to:0,col_from:0,col_to:1}}],reason:'셀 합치기'});
-   await call('propose_format',{ref:r.target.ref,find,format:{char:{bold:true}},reason:'강조'});
-   const figs=await call('list_figures');assert.ok(figs.length);
+   assert.match(r.follow_up.memo_text,/표 1/);
+   assert.ok((await call('read',{view:'memos'})).length);
+   const table=r.target.cell?.table||r.target.table;assert.ok(table,'target table missing');
+   ops.push({op:'table_edit',table,ops:[{op:'merge',range:{row_from:0,row_to:0,col_from:0,col_to:1}}],reason:'셀 합치기'});
+   ops.push({op:'format',at,char:{bold:true},reason:'강조'});
+   const figs=await call('read',{view:'figures'});assert.ok(figs.length);
    const source=await call('export_figure',{figure:figs[0].figure});
    const downloaded=await call('download_attachment_file',{attachment_id:source.aid});assert.ok(fs.statSync(downloaded.path).isFile());
    const out=path.join(process.cwd(),'work','out','replacement.png');fs.writeFileSync(out,makePng(320,200));
    const uploaded=await call('upload_result_file',{path:out});
-   await call('propose_figure',{replace_ref:figs[0].figure,attachment_id:uploaded.aid});
+   ops.push({op:'figure',replace:figs[0].figure,attachment_id:uploaded.aid});
   }
-  await call('complete_request',{summary:'표현 보완안과 확인 의견을 남겼습니다.'});
+  state.receipt=await call('edit',{ops});
+  assert.ok(!state.receipt.failed?.length&&!state.receipt.stopped,JSON.stringify(state.receipt));
+  await call('finish',{summary:'표현 보완안과 확인 의견을 남겼습니다.'});
   state.toolCount=toolCount;fs.writeFileSync(receipt,JSON.stringify(state));
  }finally{await c.close();}
 }

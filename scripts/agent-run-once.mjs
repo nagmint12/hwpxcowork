@@ -1,11 +1,11 @@
 // 실제 에이전트(내 PC 의 Codex·Claude Code 구독 로그인)로 요청 한 건을 격리된 임시 서버에서 처리해 보고 호출·토큰·결과를 모은다.
-//   node scripts/agent-run-once.mjs --doc <hwpx> --instruction "<지시>" --mcp 2 --yes-real-ai [--provider codex|claude-code] [--model <ID>] [--effort <강도>]
+//   node scripts/agent-run-once.mjs --doc <hwpx> --instruction "<지시>" --yes-real-ai [--provider codex|claude-code] [--model <ID>] [--effort <강도>]
 //        [--target document|<문단 주소>] [--out <결과 폴더>] [--apply] [--timeout-min 15] [--mcp-chars N] [--codex-command <codex 실행 파일>] [--cli-command <claude 실행 파일>]
 // · 운영 서버(:8787)·data/·config.json 은 쓰지 않는다 — 임시 data·임시 토큰·빈 포트(tests/helpers/server.mjs)에 문서 사본을 올린다.
-// · 실제 AI 를 부른다(구독 사용량이 든다) — 사용자가 실측을 요청했을 때만, --yes-real-ai 를 줘야 돈다. 모델 없는 비교는 scripts/measure-mcp2.mjs.
+// · 실제 AI 를 부른다(구독 사용량이 든다) — 사용자가 실측을 요청했을 때만, --yes-real-ai 를 줘야 돈다.
 //   모델 없는 예행연습: --codex-command <가짜 codex> · --cli-command <가짜 claude>(tests/helpers/claude-cli.mjs fakeClaudeInstall 의 claude.cmd)
 // · --provider codex(기본) = Codex 실행기, claude-code = Claude Code 실행기(server/claude-cli-ai.js — 요청마다 claude -p 한 번).
-// · --mcp 1 = 예전 연결, 2 = 새 연결(작업 도구 넷 — docs/MCP_REDESIGN_2026-11-16.md). 같은 문서·지시로 둘을 견줄 수 있다.
+// · MCP 는 v3 하나다(2026-12-03 — 예전 값 --mcp 1|2 는 받기만 하고 v3 로 돈다).
 // · --apply: 끝난 뒤 그 요청의 대기 제안을 차례로 반영하고 저장된 문서를 <out>/result.hwpx 로 받는다(임시 서버 안에서만).
 // · 실행기는 이 실행만의 임시 폴더(TEMP)에서 Codex 를 띄운다 — 같은 날 돈 다른 Codex 대화 기록과 섞이지 않게 그 폴더 이름으로 이 실행의 기록만 고른다.
 //   Claude Code 는 대화 기록을 남기지 않으므로(--no-session-persistence) 실행기 원본 기록(ai-debug 의 cli.stdout — claude stream-json)을 읽는다.
@@ -24,14 +24,15 @@ const argv = process.argv.slice(2);
 const opt = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback; };
 const flag = (name) => argv.includes(`--${name}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const USAGE = '사용: node scripts/agent-run-once.mjs --doc <hwpx> --instruction "<지시>" --mcp 1|2|3 --yes-real-ai [--provider codex|claude-code] [--model ID] [--effort 강도] [--target document|<주소>] [--out <폴더>] [--apply] [--timeout-min 15] [--mcp-chars N] [--attach <파일>] [--codex-command <codex 실행 파일>] [--cli-command <claude 실행 파일>]\n실제 AI(구독 사용량)를 부르므로 --yes-real-ai 가 필요합니다.\n';
+const USAGE = '사용: node scripts/agent-run-once.mjs --doc <hwpx> --instruction "<지시>" --yes-real-ai [--provider codex|claude-code] [--model ID] [--effort 강도] [--target document|<주소>] [--out <폴더>] [--apply] [--timeout-min 15] [--mcp-chars N] [--attach <파일>] [--codex-command <codex 실행 파일>] [--cli-command <claude 실행 파일>]\n실제 AI(구독 사용량)를 부르므로 --yes-real-ai 가 필요합니다.\n';
 
 const docPath = opt('doc'); const instruction = opt('instruction');
 if (!docPath || !instruction || !flag('yes-real-ai')) { process.stderr.write(USAGE); process.exit(2); }
 const provider = opt('provider', 'codex'); const mcp = opt('mcp', '3'); const model = opt('model'); const effort = opt('effort');
-// 새 연결(--mcp 2)은 Codex·Claude Code 실행기에만 있다 — 다른 제공자를 주면 조용히 예전 흐름으로 돌아 결과가 헷갈린다
+// 실행기는 Codex·Claude Code 만 견준다
 if (!['codex', 'claude-code'].includes(provider)) { process.stderr.write(`--provider 는 codex 또는 claude-code 입니다(받은 값: ${provider}).\n`); process.exit(2); }
-if (!['1', '2', '3'].includes(mcp)) { process.stderr.write('--mcp 는 1(예전 연결), 2, 3(TSV, 기본) 중 하나입니다.\n'); process.exit(2); }
+if (!['1', '2', '3'].includes(mcp)) { process.stderr.write('--mcp 는 3(MCP v3)만 지원합니다.\n'); process.exit(2); }
+if (mcp !== '3') process.stderr.write('MCP 는 v3 만 지원합니다 — v3 로 연결합니다\n');
 // 실행 파일 옵션이 제공자와 어긋나면 멈춘다 — 가짜 CLI 로 예행연습하려다 진짜 CLI(구독 사용량)를 부르지 않게
 if (provider === 'codex' && flag('cli-command')) { process.stderr.write('--cli-command 는 --provider claude-code 용입니다(Codex 는 --codex-command).\n'); process.exit(2); }
 if (provider === 'claude-code' && flag('codex-command')) { process.stderr.write('--codex-command 는 --provider codex 용입니다(Claude Code 는 --cli-command).\n'); process.exit(2); }
@@ -187,7 +188,7 @@ const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-agent-run-'));
 // --mcp-chars N: 임시 서버의 MCP 응답 한도(관리자 설정 limits.mcpResponseChars — 운영 80,000·기본 100,000)를 바꿔 '한 번에 크게 읽기'를 잰다(2026-11-20)
 const mcpChars = opt('mcp-chars') ? Number(opt('mcp-chars')) : null;
 if (mcpChars != null && !(Number.isInteger(mcpChars) && mcpChars >= 5000 && mcpChars <= 1000000)) { process.stderr.write('--mcp-chars 는 5000~1000000 사이 정수입니다.\n'); process.exit(2); }
-const srv = await startServer({ ai: 'off', log: path.join(out, 'server.log'), ...(mcpChars ? { config: { mcp: { defaultSurface: 'v1' }, limits: { mcpResponseChars: mcpChars } } } : {}) });
+const srv = await startServer({ ai: 'off', log: path.join(out, 'server.log'), ...(mcpChars ? { config: { limits: { mcpResponseChars: mcpChars } } } : {}) });
 let worker = null;
 const startedAt = Date.now();
 try {
@@ -210,7 +211,7 @@ try {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!/^HWPX_COWORK_/i.test(k) && !/^(TEMP|TMP|TMPDIR)$/i.test(k)) env[k] = v;
   Object.assign(env, { HWPX_COWORK_TOKEN: srv.tokens.a, HWPX_COWORK_DEBUG_DIR: path.join(out, 'ai-debug'), TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot });
-  const args = [path.join(root, 'scripts', 'ai-worker.mjs'), '--provider', provider, '--mcp', mcp, '--url', `${srv.base}/mcp`,
+  const args = [path.join(root, 'scripts', 'ai-worker.mjs'), '--provider', provider, '--mcp', '3', '--url', `${srv.base}/mcp`,
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), ...(codexCommand ? ['--codex-command', codexCommand] : []), ...(claudeCommand ? ['--cli-command', claudeCommand] : [])];
   const workerLog = fs.createWriteStream(path.join(out, 'worker.log'));
   worker = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });

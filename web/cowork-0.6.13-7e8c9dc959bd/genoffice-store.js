@@ -14,8 +14,10 @@ function asRequest(r) {
   return {
     rid: r.rid, status: r.status, by: r.by, at: r.at, doneAt: r.doneAt || null, handledBy: r.handledBy || null,
     aiSummary: r.aiSummary || '', error: r.error || null, chat: r.chat || null, kind: 'instruct',
-    instruction: r.textHidden ? null : r.text, instructionHidden: !!r.textHidden, target: { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid),
-    comments: r.comments || [], proposals: r.proposals || [], resultAttachments: r.resultAttachments || [],
+    instruction: r.textHidden ? null : r.text, instructionHidden: !!r.textHidden,
+    // 요청 대상(2026-12-03 — 편집기에서 고른 곳, server/office.js normalizeTarget 꼴을 office 에 그대로)
+    target: r.target ? { scope: 'selection', ref: r.target.label, text: r.target.text || '', office: r.target } : { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid),
+    clarifications: r.clarifications, comments: r.comments || [], proposals: r.proposals || [], resultAttachments: r.resultAttachments || [],
     model: r.model, office: { mode: r.mode, open: r.open || 0 },
   };
 }
@@ -41,8 +43,11 @@ export function officeDocStore(id) {
     request(rid) { return s.requests.find((r) => r.rid === Number(rid)) || null; },
     proposalsOf(rid) { return s.proposals.filter((p) => p.rid === rid); },
     progress(r) { const open = s.proposals.filter((p) => p.rid === r.rid && p.status === 'pending').length; return { open, resolved: open === 0 }; },
-    // 대화 입력의 선택 자리는 HWPX 편집기 기능이라 office 에는 없다 — 대상은 늘 문서 전체
+    // 대화 입력의 대상: office 탭(genoffice-view.js)이 편집기에서 고른 곳을 s.sel 에 두고 이 함수를 바꿔 끼운다(2026-12-03). 그 전·옛 화면은 문서 전체
     targetFromCw() { return null; },
+    // 편집기 자리 옮기기 — office 탭이 바꿔 끼운다(goto: 답의 인용 링크, gotoStored: 요청 대상)
+    goto() {},
+    gotoStored() {},
     targetProblem() { return ''; },
     /** 첨부 올리기(HWPX store uploadFiles 와 같은 꼴 — 올린 첨부 목록을 돌려준다) */
     async uploadFiles(files) {

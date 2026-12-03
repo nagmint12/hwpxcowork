@@ -231,17 +231,20 @@ test('완료 막기: 반영하면 실패할 제안 + done → completed:false·�
   await service.agentEdit(docId, { ops: [{ op: 'insert', after: 's0/p0', text: '바꿀 낱말이 있는 문단입니다.' }], rid }, user, AGENT);
   assert.equal((await service.resolveRequest(docId, rid, { apply: 'rest' }, user)).counts.failed, 0);
   assert.equal((await store.doc(docId)).text('s0/p1', 'final'), '바꿀 낱말이 있는 문단입니다.');
-  const out = await service.agentEdit(docId, { rid, done: '낱말을 바꿨습니다', ops: [
-    { op: 'replace', at: 's0/p1', find: '낱말', with: '단어' },
-    { op: 'replace', at: 's0/p1', find: '낱말', with: '어휘' },
-  ] }, user, AGENT);
+  // MCP v3(2026-12-03 — v3 하나): 같은 글을 겹쳐 고치는 바꿈 둘은 이제 저장 전에 거절된다(apply_check — tests/mcp_apply_check.test.mjs. 예전 v2 꼴은 한 호출에
+  // 같은 낱말 replace 둘을 저장하고 완료에서 막았다). 그래서 '반영하면 실패할 제안'은 저장한 뒤 사람이 그 글을 먼저 고친 꼴로 만든다 — 완료 막기 규칙은 같다
+  const first = await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: 's0/p1', find: '낱말', with: '단어' }] }, user, AGENT);
+  assert.ok(!first.failed, JSON.stringify(first));
+  assert.equal(pidsOf(first.saved).length, 1, '저장은 된다');
+  await service.propose(docId, { type: 'replace', ref: 's0/p1', find: '낱말이', replace: '어휘가', applyNow: true }, user);   // 사람이 먼저 고침
+  assert.equal((await store.doc(docId)).text('s0/p1', 'final'), '바꿀 어휘가 있는 문단입니다.');
+  const out = await service.agentEdit(docId, { rid, done: '낱말을 바꿨습니다', ops: [{ op: 'memo', at: 's0/p1', find: '어휘', text: '이미 고친 낱말' }] }, user, AGENT);
   assert.ok(!out.failed, JSON.stringify(out));
-  assert.equal(pidsOf(out.saved).length, 2, '저장은 된다');
   assert.equal(out.completed, false, JSON.stringify(out));
   assert.equal(Object.keys(out)[0], 'apply_failed', `맨 위 칸: ${Object.keys(out)}`);
   assert.equal(out.apply_failed.length, 1); assert.match(out.apply_failed[0].error, /STALE/);
   const bad = out.apply_failed[0].pid;
-  assert.ok(pidsOf(out.saved).includes(bad), JSON.stringify(out.apply_failed));
+  assert.ok(pidsOf(first.saved).includes(bad), JSON.stringify(out.apply_failed));
   assert.match(out.complete_note, /완료하지 않았습니다/); assert.match(out.complete_note, /withdraw/);
   assert.equal(reqStatus(store, docId, rid), 'working', '요청은 처리 중 그대로');
   // 모델이 고친다: 실패할 제안을 거두고 다시 done → 완료

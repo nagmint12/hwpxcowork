@@ -127,6 +127,17 @@ def click_at(pg, ref, off):
     settle(pg)
 
 
+def tool_click(frame, cmd, tab):
+    """도구 단추 누르기. 2026-12-03 리본 편집기는 예전 기본 도구 막대(.tb-btn)를 숨기고 탭별 리본(#command-ribbon)을 쓴다 —
+    리본이 있으면 그 탭을 골라 같은 명령 단추를, 없으면(옛 편집기) 도구 막대 단추를 누른다. 켜짐 상태는 두 판 모두
+    숨은 도구 막대 단추의 aria-checked 로 읽는다(view.ts syncTextMarkMenu 가 같은 명령의 모든 요소를 맞춘다)."""
+    if frame.locator('#command-ribbon').count():
+        frame.locator(f'#ribbon-tab-{tab}').click()
+        frame.locator(f'#command-ribbon [data-cmd="{cmd}"]').click()
+    else:
+        frame.locator(f'button.tb-btn[data-cmd="{cmd}"]').click()
+
+
 def solid_png(w, h, rgb):
     """단색 PNG 바이트(시험용 새 그림)"""
     import struct, zlib
@@ -232,7 +243,7 @@ def main():
             pg.keyboard.press('Control+z'); settle(pg)
             ok(cw(pg, 'cw.debug.text(arg)', body).startswith('또한'), '되돌리기로 글자가 돌아옴')
             # 보기 켬: ← 로 부호 앞에 서서 Delete → 묻는다, [취소] 뒤에도 같은 부호를 다시 묻는다
-            codes_btn.click(); settle(pg)
+            tool_click(frame, 'view:ctrl-mark', 'view'); settle(pg)
             ok(codes_btn.get_attribute('aria-checked') == 'true', '조판 부호 보기 켬')
             click_at(pg, body, 0)
             pg.keyboard.press('ArrowLeft'); settle(pg)
@@ -254,7 +265,7 @@ def main():
             wait_until(lambda: not re.search(r'<hp:newNum\b', export_caption_numbers(did)[1]), timeout=20, msg='지운 새 번호가 공유 문서에서 빠짐')
             ok(cw(pg, 'cw.debug.text(arg)', body).startswith('또한'), '[지움] → 부호만 지움(글은 그대로)')
             ok(True, '지운 새 번호가 한글로 저장에서도 빠짐')
-            codes_btn.click(); settle(pg)
+            tool_click(frame, 'view:ctrl-mark', 'view'); settle(pg)
             print('\n── [4] 그림 크기 줄이기(그림 고르기 → Shift+←) → 한글로 저장에 새 크기')
             def first_pic_width():
                 xml = export_caption_numbers(did)[1]
@@ -301,7 +312,7 @@ def main():
             n2 = pic_count()
             click_at(pg, 's0/p3', 0)
             with pg.expect_file_chooser() as fc:
-                studio.locator('button.tb-btn[data-cmd="insert:image"]').click()   # 도구 막대 [그림]
+                tool_click(studio, 'insert:image', 'insert')   # 도구 막대 [그림]
             fc.value.set_files(png)
             settle(pg)
             p3 = cw(pg, 'cw.debug.pointFor(arg[0], arg[1])', ['s0/p3', 0])
@@ -405,7 +416,7 @@ def main():
 
             print('\n── [10] 조판 부호 보기를 켜도 부호 하나를 지울 때는 묻는다 · 끌어 고른 범위 지우기는 묻지 않는다')
             codes_btn = studio.locator('button.tb-btn[data-cmd="view:ctrl-mark"]')   # 도구 막대 [조판 부호]
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             ok(codes_btn.get_attribute('aria-checked') == 'true', '조판 부호 보기 켬')
             cap4 = 's0/p24/n0'
             t4 = cw(pg, 'cw.debug.text(arg)', cap4)
@@ -433,7 +444,7 @@ def main():
             ok(t5 == ' 표', f"범위의 글자·번호가 한꺼번에 지워짐: {t5!r}")
             pg.keyboard.press('Control+z'); settle(pg)
             ok(cw(pg, 'cw.debug.text(arg)', cap4) == t4, '되돌리기 한 번에 원상')
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             print('\n── [10b] 글머리표 문단 머리 Backspace — 한/글처럼 먼저 글머리표를 뗀다(묻지 않음), 다음 Backspace 가 합친다')
             ask_b = studio.locator('[role="alertdialog"]').filter(has_text='지울까요')
             def export_heading(idx):
@@ -511,7 +522,7 @@ def main():
             ok(para_text() == '가나다라' and marks(2) == ['[감추기]', '[선]'], f'처음: {para_text()!r} {marks(2)}')
             # 보기 켬 — Backspace: [선](취소 뒤 다시 [선]) → [감추기] → 나 → 가
             if codes_btn.get_attribute('aria-checked') != 'true':
-                codes_btn.click(); settle(pg)
+                tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             click_at(pg, ref, 2)
             pg.screenshot(path=f'{OUT}/codes_ui_11_codes_on.png')
             press_ask('Backspace', '[선] 을 지울까요?', 'n')
@@ -540,7 +551,7 @@ def main():
                 pg.keyboard.press('Control+z'); settle(pg)
             ok(para_text() == '가나다라' and marks(2) == ['[감추기]', '[선]'], '되돌리기 세 번에 원상')
             # 보기 끔 — Backspace: 나 → 가 → 앞 문단과 합침(부호는 따라감, 묻지 않음)
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             ok(codes_btn.get_attribute('aria-checked') != 'true', '조판 부호 보기 끔')
             n0 = len(cw(pg, 'cw.debug.paragraphs(0)'))
             prev = para_text(P - 1)
@@ -558,7 +569,7 @@ def main():
             ok(para_text() == '가나다라' and marks(2) == ['[감추기]', '[선]'], f'되돌리기로 원상: {para_text()!r} {marks(2)}')
 
             print('\n── [12] 틈 가운데 글 넣기 — 한/글처럼 캐럿 자리 그대로([감추기]와 [선] 사이) · IME 조합 · 되돌리기')
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             ok(codes_btn.get_attribute('aria-checked') == 'true', '조판 부호 보기 켬')
             click_at(pg, ref, 2)
             pg.keyboard.press('ArrowLeft'); settle(pg)
@@ -587,7 +598,7 @@ def main():
             ok(para_text() == '가다라' and marks(1) == ['[감추기]', '[선]'], f'나 지움: {para_text()!r} {marks(1)}')
             pg.keyboard.press('Control+z'); settle(pg)
             ok(para_text() == '가나다라' and marks(2) == ['[감추기]', '[선]'], f'되돌리기 — 나는 부호 앞 제자리: {para_text()!r} {marks(2)}')
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
 
             print('\n── [13] 표 칸·캡션 안 부호 — 본문과 같은 캐럿·지우기')
             with open(FIX_CELLS, 'rb') as f:
@@ -603,7 +614,7 @@ def main():
             def cell_text():
                 return cw(pg, 'cw.debug.text(arg)', cell_ref)
             if codes_btn.get_attribute('aria-checked') != 'true':
-                codes_btn.click(); settle(pg)
+                tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             click_at(pg, cell_ref, 2)
             c0 = raw_caret(pg)
             ok(c0.get('parentParaIndex') is not None and c0.get('charOffset') == 2, f'캐럿 = 칸 안 자리 2: {c0}')
@@ -628,7 +639,7 @@ def main():
             ok(cell_text() == '가나X다라', f'칸 안 글 넣기: {cell_text()!r}')
             pg.keyboard.press('Control+z'); settle(pg)
             # 보기 끔: 숨은 부호 뒤에만 서고 Backspace 는 나(묻지 않음)
-            codes_btn.click(); settle(pg)
+            tool_click(studio, 'view:ctrl-mark', 'view'); settle(pg)
             click_at(pg, cell_ref, 2)
             pg.keyboard.press('Backspace'); settle(pg)
             ok((not ask.count() or not ask.first.is_visible()) and cell_text() == '가다라', f'보기 끔: 칸 안 Backspace 는 나 — {cell_text()!r}')

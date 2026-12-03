@@ -1,13 +1,14 @@
 // 채널 끝에서 끝까지 시험(docs/V3_SPEC.md §2.2·§2.3·§6.1) — 가짜 서버가 아니라 진짜 서버 + 진짜 브리지 프로세스.
 //   서버: 시험 받침(tests/helpers/server.mjs) — 빈 포트, 서버 AI 끔, 임시 data·config(토큰도 새로).
-//   브리지: node server/mcp-stdio.js --channel --v1 --url <base>/mcp --token <a 토큰> 을 SDK StdioClientTransport 로 띄운다(예전 연결 — 2026-11-17 부터 브리지 기본은 새 연결)
+//   브리지: node server/mcp-stdio.js --channel --url <base>/mcp --token <a 토큰> 을 SDK StdioClientTransport 로 띄운다(MCP v3 — 2026-12-03 부터 v3 하나)
 //          (Claude Code 가 하는 것처럼 — 클라이언트 이름 claude-code, 알림은 notifications/claude/channel).
 //   1) 브리지가 붙으면 /api/agent/status 에 a 는 online(채널 세션 1개), b 는 offline
 //   2) b 의 요청(route auto → 대기열)은 a 의 브리지에 오지 않음. a 가 REST 로 요청(route auto) → route 'agent'·delivery.session = 브리지 세션·
 //      WS delivered(owner a) → 브리지가 notifications/claude/channel 을 꼭 한 번(meta·고정 문구, 지시 원문 없음, 시작 모음 5초 뒤)
-//   3) 브리지 도구: get_request(<document_context>) → start_request → 선점(claim.session = SSE 세션 = MCP 머리글 세션)
-//      → 다른 세션(MCP 머리글)의 start_request 는 CLAIMED → propose_change(request_id) → complete_request(summary)
+//   3) 브리지 도구(v3): task(맡기 + 요청 내용·<document_context>) → 선점(claim.session = SSE 세션 = MCP 머리글 세션)
+//      → 다른 세션(MCP 머리글)의 task 는 CLAIMED → edit(replace, request_id) → finish(summary)
 //      → REST 로 done·handledBy·요약·제안 묶임 확인, WS working·done(owner a)
+//   (2026-12-03: 예전 연결 도구 get_request·start_request·propose_change·complete_request 를 v3 task·edit·finish 로 옮겼다 — 원본 backups/mcp-v3-only_2026-12-03/tests/channel_e2e.mjs)
 //   4) 끝까지 알림은 한 번(다시 알림 없음), stdin 을 닫으면 브리지가 스스로(코드 0) 끝나고 a 는 offline
 // 진짜 서버(:8787)·config.json·data/ 는 건드리지 않는다(끝에 그대로인지 확인). 다시 돌리려면: node tests/channel_e2e.mjs
 import fs from 'node:fs';
@@ -44,12 +45,16 @@ function dataListing() {
 }
 const before = { cfg: stamp(realCfg), data: dataListing() };
 
-/** 도구 결과 → { error: 'CODE'|null, text, json } (서버 도구는 오류를 '오류(CODE): …' + isError 로 돌려준다) */
+/**
+ * 도구 결과 → { error: 'CODE'|null, text, json, texts } (서버 도구는 오류를 '오류(CODE): …' + isError 로 돌려준다).
+ * json = 첫 텍스트(task 는 텍스트 둘 — 요청 내용 JSON + 본문 문맥 texts[1]). edit 영수증의 선점·닫힘 멈춤(stopped)도 error 로 본다
+ */
 function toolOut(res) {
-  const text = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-  const error = res?.isError ? (/^오류\(([A-Z_]+)\)/.exec(text)?.[1] || 'ERR') : null;
-  let json = null; try { json = JSON.parse(text); } catch { /* 글 */ }
-  return { error, text, json };
+  const texts = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text);
+  const text = texts.join('\n');
+  let json = null; try { json = JSON.parse(texts[0] ?? ''); } catch { /* 글 */ }
+  const error = res?.isError ? (/^오류\(([A-Z_]+)\)/.exec(text)?.[1] || 'ERR') : (json?.stopped || null);
+  return { error, text, json, texts };
 }
 
 /** 서버 MCP 를 브리지 없이 직접(무상태 HTTP, JSON-RPC 한 번) — 다른 세션의 선점 시도용 */
@@ -89,11 +94,10 @@ try {
   ws = watchWs(srv.base, srv.tokens.a, docId); await ws.ready;
 
   // ───────── 1. 브리지 띄우기 ─────────
-  section('브리지 프로세스(--channel --v1 --url <base>/mcp --token <a>) → SSE 연결');
+  section('브리지 프로세스(--channel --url <base>/mcp --token <a>) → SSE 연결');
   // env 를 주지 않으면 SDK 는 허용 목록 환경 변수만 물려준다(밖의 HWPX_COWORK_TOKEN 등은 안 넘어감) — 토큰은 인자로만.
-  // 이 시험은 예전 연결 도구(get_request → start_request → … → complete_request)로 끝에서 끝까지 잰다 — 브리지 기본이 새 연결(2026-11-17)이라 --v1 로 밝힌다
-  // (새 연결의 브리지 흐름은 tests/mcp_v2_flow.test.mjs·tests/mcp_default_v2.test.mjs)
-  const transport = new StdioClientTransport({ command: process.execPath, args: [BRIDGE_CLI, '--channel', '--v1', '--url', `${srv.base}/mcp`, '--token', srv.tokens.a], stderr: 'pipe', cwd: root });
+  // MCP 는 v3 하나(2026-12-03) — 작업 도구 task → edit → finish 로 끝에서 끝까지 잰다
+  const transport = new StdioClientTransport({ command: process.execPath, args: [BRIDGE_CLI, '--channel', '--url', `${srv.base}/mcp`, '--token', srv.tokens.a], stderr: 'pipe', cwd: root });
   transport.stderr?.on('data', (s) => { out.stderr += s; });
   const origStart = transport.start.bind(transport);
   transport.start = async () => {
@@ -118,7 +122,8 @@ try {
   ok(st.me.sessions.length === 1 && sess.channel === true && sess.agent === 'Claude Code' && /^[A-Za-z0-9_-]{8,64}$/.test(sess.session), `a online: 채널 세션 1개(${sess.agent}, 세션 ${sess.session})`);
   ok((await B('/api/agent/status')).me.online === false, 'b 는 offline(브리지는 a 의 토큰으로만 붙음)');
   const tools = (await client.listTools()).tools.map((t) => t.name);
-  ok(['get_request', 'start_request', 'complete_request', 'claim_next_request', 'propose_change'].every((n) => tools.includes(n)), `브리지 tools/list = 진짜 서버 도구 ${tools.length}개`);
+  ok(['task', 'read', 'ask', 'edit', 'finish'].every((n) => tools.includes(n)) && !['get_request', 'start_request', 'complete_request', 'claim_next_request', 'propose_change'].some((n) => tools.includes(n)),
+    `브리지 tools/list = 진짜 서버 v3 도구 ${tools.length}개(작업 도구 다섯, 예전 도구 없음)`);
 
   // ───────── 2. 요청 → 초인종 한 번 ─────────
   section('REST 요청(route auto) → route agent → notifications/claude/channel 꼭 한 번');
@@ -139,38 +144,42 @@ try {
   ok(note.meta.event === 'ai_request' && note.meta.doc_id === docId && note.meta.request_id === String(rid) && note.meta.kind === 'instruct' && note.meta.attempt === '1' && note.meta.event_id === `${docId}_${rid}_1`,
     `meta: event ai_request · doc_id · request_id ${note.meta.request_id} · kind · event_id ${note.meta.event_id}`);
   ok(Object.entries(note.meta).every(([k, v]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof v === 'string') && note.meta.doc_title === '채널 시험', 'meta 키는 [A-Za-z_][A-Za-z0-9_]*, 값은 모두 문자열, doc_title 정리됨');
-  ok(note.content.includes(`#${rid}`) && note.content.includes('get_request') && !JSON.stringify(note).includes(SECRET), '알림 글: 고정 문구 + 번호, 지시 원문 없음');
+  ok(note.content.includes(`#${rid}`) && note.content.includes('task(') && !JSON.stringify(note).includes(SECRET), '알림 글: 고정 문구(task 로 맡기) + 번호, 지시 원문 없음');
   ok(!ch.some((x) => x.n.params.meta.request_id === String(rb.request.rid)), `b 의 요청 #${rb.request.rid} 은 a 의 브리지에 알림 없음`);
   ok(ch[0].at - tInit >= 4800, `시작 직후 알림은 브리지 시작 모음(5초) 뒤에 옴(${ch[0].at - tInit}ms)`);
 
   // ───────── 3. 브리지 도구로 처리 ─────────
-  section('브리지 도구: get_request → start_request(선점) → 다른 세션 CLAIMED → propose_change → complete_request');
-  const g = toolOut(await client.callTool({ name: 'get_request', arguments: { doc_id: docId, request_id: rid } }));
-  ok(!g.error && g.json?.context?.startsWith('<document_context>') && g.json.context.trimEnd().endsWith('</document_context>') && g.text.includes(SECRET) && g.json.claim === null,
-    'get_request: 문맥은 <document_context> 로 감쌈, 요청자 본인의 에이전트라 지시 원문 받음, 아직 선점 없음');
-  const s1 = toolOut(await client.callTool({ name: 'start_request', arguments: { doc_id: docId, request_id: rid } }));
-  ok(!s1.error && s1.json?.status === 'working' && s1.json.claim?.session === sess.session && s1.json.claim.agent === 'Claude Code' && s1.json.claim.by === nameA && !s1.json.claim.server,
-    `start_request → working, claim.session = SSE 세션(MCP 머리글 X-Hwpx-Agent-Session 과 같은 값), agent Claude Code, by ${nameA}`);
+  section('브리지 도구(v3): task(맡기 + 요청 내용) → 다른 세션 CLAIMED → edit(replace) → finish');
+  const s1 = toolOut(await client.callTool({ name: 'task', arguments: { doc_id: docId, request_id: rid } }));
+  const ctx = s1.texts[1] || '';
+  ok(!s1.error && s1.json?.surface === 'v3' && s1.json.status === 'working' && s1.json.instruction === SECRET && ctx.startsWith('<document_context>') && ctx.trimEnd().endsWith('</document_context>') && ctx.includes('[s0/p1]'),
+    'task: 요청 내용 JSON + 문맥은 <document_context> 로 감쌈, 요청자 본인의 에이전트라 지시 원문 받음');
+  const claimView = await A(`/api/docs/${docId}/requests/${rid}`);
+  ok(!('claim' in s1.json) && claimView.claim?.session === sess.session && claimView.claim.agent === 'Claude Code' && claimView.claim.by === nameA && !claimView.claim.server,
+    `task → working, claim.session = SSE 세션(MCP 머리글 X-Hwpx-Agent-Session 과 같은 값), agent Claude Code, by ${nameA}(요청 내용에는 claim 이 없음 = 내 선점)`);
   const wk = await ws.waitFor((m) => m.type === 'request' && m.action === 'working' && m.rid === rid, 5000);
   ok(wk.owner === nameA, 'WS request working(owner a)');
-  const other = await mcpDirect(srv.base, srv.tokens.a, 'otherSession_e2e', 'start_request', { doc_id: docId, request_id: rid });
-  ok(other.error === 'CLAIMED', `같은 사용자의 다른 세션이 start_request → ${other.error}`);
-  const g2 = toolOut(await client.callTool({ name: 'get_request', arguments: { doc_id: docId, request_id: rid } }));
-  ok(g2.json?.claim?.mine === true && g2.json.claim.expired === false && !('session' in g2.json.claim), 'get_request: claim.mine = true(이 세션), 세션 id 는 MCP 보기에 싣지 않음');
-  const pc = toolOut(await client.callTool({ name: 'propose_change', arguments: { doc_id: docId, ref: 's0/p1', find: '있던 낱말', replace: '기존 낱말', reason: '시험 제안', request_id: rid } }));
-  ok(!pc.error && Number.isInteger(pc.json?.pid) && pc.json.rid === rid && pc.json.by === `${nameA}(Claude Code)`, `propose_change(request_id) → 제안 #${pc.json?.pid}(${pc.json?.by})`);
-  const done = toolOut(await client.callTool({ name: 'complete_request', arguments: { doc_id: docId, request_id: rid, summary: SUMMARY } }));
-  ok(!done.error && done.json?.status === 'done', 'complete_request → done');
+  const other = await mcpDirect(srv.base, srv.tokens.a, 'otherSession_e2e', 'task', { doc_id: docId, request_id: rid });
+  ok(other.error === 'CLAIMED', `같은 사용자의 다른 세션이 task → ${other.error}`);
+  // 선점 상태(실행기 REST …/claim — 브리지 세션 머리글로): mine·만료 안 됨, MCP 요청 내용에는 세션 id 를 싣지 않음
+  const cs = await (await fetch(`${srv.base}/api/docs/${docId}/requests/${rid}/claim`, { headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': sess.session } })).json();
+  ok(cs.mine === true && cs.expired === false && cs.status === 'working' && !s1.text.includes(sess.session), '선점 상태: mine = true(이 세션), 세션 id 는 MCP 요청 내용에 싣지 않음');
+  const pc = toolOut(await client.callTool({ name: 'edit', arguments: { doc_id: docId, request_id: rid, ops: [{ op: 'replace', at: 's0/p1', find: '있던 낱말', with: '기존 낱말', reason: '시험 제안' }] } }));
+  const pid = pc.json?.saved?.[0]?.pid;
+  const saved = Number.isInteger(pid) ? (await A(`/api/docs/${docId}/proposals`)).find((p) => p.pid === pid) : null;
+  ok(!pc.error && Number.isInteger(pid) && saved?.rid === rid && saved.by === `${nameA}(Claude Code)`, `edit(replace, request_id) → 제안 #${pid}(${saved?.by})`);
+  const done = toolOut(await client.callTool({ name: 'finish', arguments: { doc_id: docId, request_id: rid, summary: SUMMARY } }));
+  ok(!done.error && done.json?.status === 'done' && done.json.completed === true, 'finish → done');
   const dn = await ws.waitFor((m) => m.type === 'request' && m.action === 'done' && m.rid === rid, 5000);
   ok(dn.owner === nameA, 'WS request done(owner a)');
 
   const view = await A(`/api/docs/${docId}/requests/${rid}`);
   ok(view.status === 'done' && view.handledBy === 'Claude Code' && view.doneBy === `${nameA}(Claude Code)` && view.summary === SUMMARY && view.summaryBy === 'ai',
     `REST: #${rid} done · handledBy ${view.handledBy} · doneBy ${view.doneBy} · 공유 요약 = 에이전트 요약`);
-  ok(view.proposals.includes(pc.json.pid) && view.claim?.session === sess.session && view.route === 'agent', `REST: 제안 #${pc.json.pid} 이 요청에 묶임, claim 은 브리지 세션, route agent`);
+  ok(view.proposals.includes(pid) && view.claim?.session === sess.session && view.route === 'agent', `REST: 제안 #${pid} 이 요청에 묶임, claim 은 브리지 세션, route agent`);
   ok((await A(`/api/docs/${docId}/requests/${rb.request.rid}`)).status === 'pending', `b 의 요청 #${rb.request.rid} 은 손대지 않음(pending)`);
-  const after = toolOut(await client.callTool({ name: 'propose_change', arguments: { doc_id: docId, ref: 's0/p1', find: '새 낱말', replace: '새로운 낱말', request_id: rid } }));
-  ok(after.error === 'REQUEST_CLOSED', `완료한 요청에 request_id 를 단 제안 → ${after.error}`);
+  const after = toolOut(await client.callTool({ name: 'edit', arguments: { doc_id: docId, request_id: rid, ops: [{ op: 'replace', at: 's0/p1', find: '새 낱말', with: '새로운 낱말' }] } }));
+  ok(after.error === 'REQUEST_CLOSED' && !after.json?.saved?.length, `완료한 요청에 request_id 를 단 edit → ${after.error}(저장 없음)`);
 
   // ───────── 4. 끝 ─────────
   section('끝: 알림은 처음 한 번뿐 · stdin 을 닫으면 브리지가 끝나고 a 는 offline');

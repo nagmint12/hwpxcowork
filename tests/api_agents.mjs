@@ -2,12 +2,14 @@
 //   0) 등록부(server/agents.js) 단독: 가장 최근 채널 세션에만 푸시, prefer, 끊긴 연결 건너뛰기, 같은 세션 다시 붙음, online/offline 알림
 //   1) 서버(모의 AI): SSE 머리글 인증(?token= → 400)·hello·snapshot·머리글, 접속 알림(WS agent·presence.agents), /api/agent/status,
 //      route auto + 채널 세션 → 'agent' + ai_request 정확히 1번(지시 원문 없음), 남의 요청은 안 옴, 가장 최근 세션에만,
-//      MCP start_request(세션 A 됨 / 세션 B 409 CLAIMED / 남 403 NOT_OWNER / 관리자도 CLAIMED), lease 연장, complete 권한,
-//      REQUEST_CLOSED(MCP·REST, 아무것도 안 생김), get_request <document_context>, 취소 → ai_request_cancelled,
-//      다시 요청 → requeued + delivered + attempt 2, claim_next_request, 끊김 → offline, 에이전트 없음 + 모의 AI → server,
+//      MCP v3 task 맡기(세션 A 됨 / 세션 B CLAIMED / 남 NOT_OWNER / 관리자도 CLAIMED), lease 연장(task·edit), finish 권한,
+//      REQUEST_CLOSED(MCP edit·task·REST, 아무것도 안 생김), 요청 내용(REST …/brief) <document_context>, 취소 → ai_request_cancelled,
+//      다시 요청 → requeued + delivered + attempt 2, 인자 없는 task(다음 요청), 끊김 → offline, 에이전트 없음 + 모의 AI → server,
 //      채널 아닌 세션, 같은 세션 다시 붙음, X-Hwpx-Agent-Session 검사, instructions·도구 목록
 //   2) 서버(AI 끔, lease 1.5초, othersCanTake): lease 끝난 working 이 snapshot 에 옴, 이어받기, AI 꺼짐 + 에이전트 → agent,
-//      남이 맡아 완료(맡은 세션만), 취소 알림, 대기열 다시 요청 → requeued, 동시 start_request 는 하나만
+//      남이 맡아 완료(맡은 세션만), 취소 알림, 대기열 다시 요청 → requeued, 동시 task 는 하나만
+//   2026-12-03: MCP 는 v3 하나 — 예전 start_request·get_request·propose_*·add_memo·complete_request·list_requests·claim_next_request 를
+//      task·edit·finish·read(view='requests')·실행기 REST(…/brief·…/claim)로 옮겼다(원본 backups/mcp-v3-only_2026-12-03/tests/api_agents.mjs)
 //   0b) 서비스 단독(임시 저장소·가짜 AI — 모의 AI 는 실행을 붙잡아 둘 수 없어서): 늦게 끝난 서버 AI 실행은 선점이 바뀐 요청
 //      (취소 → 다시 요청 → 에이전트가 맡음 / 새 서버 실행 / lease 끝난 뒤 이어받음)을 건드리지 않음, 세션 id 'server' 는 특별하지 않음,
 //      옛 요청의 REST 보기는 route·delivery·claim = null
@@ -98,15 +100,31 @@ async function rpc(base, token, body, { session, agent = 'Claude Code' } = {}) {
   return { status: r.status, msg, raw };
 }
 
-/** MCP 도구 호출 → { status, isError, text, json } (오류는 던지지 않는다 — 오류 코드 확인용) */
+/** MCP 도구 호출 → { status, isError, text, json, texts } (오류는 던지지 않는다 — 오류 코드 확인용). task 는 텍스트 둘(요청 내용 JSON + 본문 문맥 = texts[1]) */
 async function mcp(base, token, name, args = {}, opts = {}) {
   const r = await rpc(base, token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, opts);
-  if (r.status !== 200 || !r.msg) return { status: r.status, isError: true, text: r.raw, json: r.msg };
-  if (r.msg.error) return { status: r.status, isError: true, text: r.msg.error.message, json: null };
-  const text = r.msg.result?.content?.[0]?.text ?? '';
+  if (r.status !== 200 || !r.msg) return { status: r.status, isError: true, text: r.raw, json: r.msg, texts: [] };
+  if (r.msg.error) return { status: r.status, isError: true, text: r.msg.error.message, json: null, texts: [] };
+  const texts = (r.msg.result?.content || []).filter((c) => c.type === 'text').map((c) => c.text);
+  const text = texts[0] ?? '';
   let json = null; try { json = JSON.parse(text); } catch { /* 글 */ }
-  return { status: r.status, isError: !!r.msg.result?.isError, text, json };
+  return { status: r.status, isError: !!r.msg.result?.isError, text, json, texts };
 }
+
+/** 멈춘 까닭(오류 코드): task·finish 는 isError '오류(CODE)', edit 은 영수증의 stopped(선점 바뀜·닫힌 요청 — 아무것도 저장하지 않음) */
+const stopped = (r) => (r.isError ? /오류\(([A-Z_]+)\)/.exec(r.text)?.[1] || 'ERR' : r.json?.stopped || null);
+
+/** 실행기 REST GET(요청 내용 …/brief · 선점 상태 …/claim — session = X-Hwpx-Agent-Session) → JSON(2xx 가 아니면 던진다) */
+async function runnerGet(base, token, path, session = null) {
+  const res = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}`, ...(session ? { 'X-Hwpx-Agent-Session': session } : {}) } });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`${path} → HTTP ${res.status} ${JSON.stringify(data)}`);
+  return data;
+}
+
+/** MCP v3 도구 범위 'all'(서버 기본) — 작업 도구 다섯 + 보조 도구(BRIEF-tests.md) */
+const V3_ALL_TOOLS = ['task', 'read', 'ask', 'edit', 'finish', 'list_documents', 'create_document', 'update_memo', 'delete_memo', 'preview_figure', 'export_figure',
+  'get_attachment_file', 'save_result_file', 'read_skill_resource', 'export_skill_resource', 'list_change_requests', 'get_change_request', 'comment_change_request', 'review_change_request'].sort();
 
 /** 조건이 참이 될 때까지(ms 안) 다시 본다 */
 async function until(fn, ms = 5000, what = '조건') {
@@ -351,78 +369,94 @@ try {
   await sleep(200);
   ok(wB.msgs.filter((m) => m.type === 'agent' && m.action === 'offline' && m.user === A).length === offBefore && (await apiA('/api/agent/status')).me.online, 'sessA2 끊김 → sessA1 이 남아 offline 알림 없음');
 
-  section('MCP start_request 선점: 세션 A 됨 / 세션 B 409 CLAIMED / 남 403 NOT_OWNER');
-  const st1 = await mcp(base, T.a, 'start_request', { doc_id: d.id, request_id: R1 }, { session: 'sessA1' });
-  ok(!st1.isError && st1.json.status === 'working' && st1.json.claim?.session === 'sessA1' && st1.json.claim.by === A && st1.json.claim.agent === 'Claude Code' && st1.json.handledBy === 'Claude Code',
-    `start_request(sessA1) → working, claim ${JSON.stringify(st1.json?.claim)}`);
+  // 2026-12-03: MCP 는 v3 하나다 — 예전 start_request·propose_*·add_memo·complete_request·get_request·list_requests·claim_next_request 대신
+  //   task(맡기·이어 맡기) · edit(제안·메모 — 선점·닫힘 오류는 영수증의 stopped·failed) · finish(끝내기) · 실행기 REST(요청 내용 …/brief, 선점 상태 …/claim) · read(view='requests')
+  const reqOf = async (rid, who = apiA, id = d.id) => (await who(`/api/docs/${id}/requests/${rid}`));
+  const brief = (who, rid, session) => runnerGet(base, who, `/api/docs/${d.id}/requests/${rid}/brief`, session);
+  const claimState = (who, rid, session) => runnerGet(base, who, `/api/docs/${d.id}/requests/${rid}/claim`, session);
+
+  section('MCP task 맡기(예전 start_request): 세션 A 됨 / 세션 B CLAIMED / 남 NOT_OWNER');
+  const st1 = await mcp(base, T.a, 'task', { doc_id: d.id, request_id: R1 }, { session: 'sessA1' });
+  const v1 = await reqOf(R1); const c1 = v1.claim;
+  ok(!st1.isError && st1.json.surface === 'v3' && st1.json.request_id === R1 && st1.json.status === 'working' && !('claim' in st1.json)
+    && c1?.session === 'sessA1' && c1.by === A && c1.agent === 'Claude Code' && v1.handledBy === 'Claude Code',
+    `task(sessA1) → working(요청 내용에 claim 없음 = 내 선점), REST claim ${JSON.stringify(c1)}`);
   const wk = await wB.waitFor((m) => m.type === 'request' && m.action === 'working' && m.rid === R1);
   ok(wk.owner === A, 'WS working(owner)');
-  const st2 = await mcp(base, T.a, 'start_request', { doc_id: d.id, request_id: R1 }, { session: 'sessA2' });
+  const st2 = await mcp(base, T.a, 'task', { doc_id: d.id, request_id: R1 }, { session: 'sessA2' });
   ok(st2.isError && /CLAIMED/.test(st2.text), `같은 사람 다른 세션(sessA2) → ${st2.text.slice(0, 60)}`);
-  const st3 = await mcp(base, T.b, 'start_request', { doc_id: d.id, request_id: R1 }, { session: 'sessB1' });
+  const st3 = await mcp(base, T.b, 'task', { doc_id: d.id, request_id: R1 }, { session: 'sessB1' });
   ok(st3.isError && /NOT_OWNER/.test(st3.text), `남(B) → ${st3.text.slice(0, 50)}`);
-  const st4 = await mcp(base, T.admin, 'start_request', { doc_id: d.id, request_id: R1 }, { session: 'sessAdm' });
+  const st4 = await mcp(base, T.admin, 'task', { doc_id: d.id, request_id: R1 }, { session: 'sessAdm' });
   ok(st4.isError && /CLAIMED/.test(st4.text), '관리자도 다른 세션이 맡은 동안은 CLAIMED');
-  const st5 = await mcp(base, T.a, 'start_request', { doc_id: d.id, request_id: R1 }, { session: 'sessA1' });
-  ok(!st5.isError && st5.json.claim.session === 'sessA1' && st5.json.claim.at === st1.json.claim.at && Date.parse(st5.json.claim.expires) >= Date.parse(st1.json.claim.expires), '같은 세션이 다시 start → lease 연장(시작 시각 그대로)');
+  const st5 = await mcp(base, T.a, 'task', { doc_id: d.id, request_id: R1 }, { session: 'sessA1' });
+  const c5 = (await reqOf(R1)).claim;
+  ok(!st5.isError && c5.session === 'sessA1' && c5.at === c1.at && Date.parse(c5.expires) >= Date.parse(c1.expires), '같은 세션이 다시 task → lease 연장(시작 시각 그대로)');
   const workingMsgs = wB.msgs.filter((m) => m.type === 'request' && m.action === 'working' && m.rid === R1).length;
   ok(workingMsgs === 1, `연장은 working 을 다시 알리지 않음(${workingMsgs}번)`);
 
-  const reqOf = async (rid, who = apiA, id = d.id) => (await who(`/api/docs/${id}/requests/${rid}`));
   const e1 = Date.parse((await reqOf(R1)).claim.expires);
   await sleep(40);
-  const pc1 = await mcp(base, T.a, 'propose_change', { doc_id: d.id, ref: 's0/p0', find: '메모 대상', replace: '메모 대상(고침)', request_id: R1 }, { session: 'sessA1' });
+  const pc1 = await mcp(base, T.a, 'edit', { doc_id: d.id, request_id: R1, ops: [{ op: 'replace', at: 's0/p0', find: '메모 대상', with: '메모 대상(고침)' }] }, { session: 'sessA1' });
   const e2 = Date.parse((await reqOf(R1)).claim.expires);
-  ok(!pc1.isError && pc1.json.rid === R1 && e2 > e1, `맡은 세션의 request_id 도구 호출 → lease 연장(+${e2 - e1}ms)`);
-  const pc2 = await mcp(base, T.a, 'propose_change', { doc_id: d.id, ref: 's0/p0', find: '메모 대상', replace: '메모 대상(다른 세션)', request_id: R1 }, { session: 'sessA2' });
+  const pid1 = pc1.json?.saved?.[0]?.pid;
+  const prop1 = (await apiA(`/api/docs/${d.id}/proposals`)).find((p) => p.pid === pid1);
+  ok(!pc1.isError && pid1 != null && prop1?.rid === R1 && e2 > e1, `맡은 세션의 request_id 편집(edit) → 제안 #${pid1}(요청 #${prop1?.rid}) + lease 연장(+${e2 - e1}ms)`);
+  // 같은 글을 고치는 바꿈은 겹침 검사(apply_check)가 먼저 거절하므로, 선점 검사는 다른 글로 본다
+  const pc2 = await mcp(base, T.a, 'edit', { doc_id: d.id, request_id: R1, ops: [{ op: 'replace', at: 's0/p0', find: '첫째', with: '첫 번째(다른 세션)' }] }, { session: 'sessA2' });
   const afterPc2 = await reqOf(R1);
-  ok(pc2.isError && /CLAIMED/.test(pc2.text) && afterPc2.claim.session === 'sessA1' && Date.parse(afterPc2.claim.expires) === e2, '다른 세션의 request_id 제안은 CLAIMED — 중복 결과를 남기지 않음');
-  const memoOther = await mcp(base, T.a, 'add_memo', { doc_id: d.id, ref: 's0/p0', text: '다른 세션의 중복 의견', request_id: R1 }, { session: 'sessA2' });
-  ok(memoOther.isError && /CLAIMED/.test(memoOther.text), '다른 세션의 request_id 의견도 CLAIMED');
+  ok(stopped(pc2) === 'CLAIMED' && !pc2.json?.saved?.length && afterPc2.claim.session === 'sessA1' && Date.parse(afterPc2.claim.expires) === e2, '다른 세션의 request_id 제안은 CLAIMED — 중복 결과를 남기지 않음');
+  const memoOther = await mcp(base, T.a, 'edit', { doc_id: d.id, request_id: R1, ops: [{ op: 'memo', at: 's0/p0', text: '다른 세션의 중복 의견' }] }, { session: 'sessA2' });
+  ok(stopped(memoOther) === 'CLAIMED', '다른 세션의 request_id 의견(memo)도 CLAIMED');
 
-  section('complete_request 권한 · REQUEST_CLOSED');
-  const cB = await mcp(base, T.b, 'complete_request', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '남이 완료' }, { session: 'sessB1' });
-  ok(cB.isError && /NOT_OWNER/.test(cB.text), `맡지 않은 남(B) complete → ${cB.text.slice(0, 50)}`);
-  const cOther = await mcp(base, T.a, 'complete_request', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '다른 세션의 완료' }, { session: 'sessA2' });
-  ok(cOther.isError && /CLAIMED/.test(cOther.text) && (await reqOf(R1)).status === 'working', '요청자라도 다른 세션이 맡고 있으면 complete → CLAIMED');
-  const cA = await mcp(base, T.a, 'complete_request', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '표현을 다듬는 제안 2건을 남김' }, { session: 'sessA1' });
-  ok(!cA.isError && cA.json.status === 'done' && cA.json.summary === '표현을 다듬는 제안 2건을 남김', `요청자(맡은 세션) complete → done`);
+  section('finish 권한(예전 complete_request) · REQUEST_CLOSED');
+  const cB = await mcp(base, T.b, 'finish', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '남이 완료' }, { session: 'sessB1' });
+  ok(cB.isError && /NOT_OWNER/.test(cB.text), `맡지 않은 남(B) finish → ${cB.text.slice(0, 50)}`);
+  const cOther = await mcp(base, T.a, 'finish', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '다른 세션의 완료' }, { session: 'sessA2' });
+  ok(cOther.isError && /CLAIMED/.test(cOther.text) && (await reqOf(R1)).status === 'working', '요청자라도 다른 세션이 맡고 있으면 finish → CLAIMED');
+  const cA = await mcp(base, T.a, 'finish', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '표현을 다듬는 제안 2건을 남김' }, { session: 'sessA1' });
+  ok(!cA.isError && cA.json.status === 'done' && cA.json.completed === true && cA.json.summary === '표현을 다듬는 제안 2건을 남김', `요청자(맡은 세션) finish → done`);
   const completedVersion = (await apiA(`/api/docs/${d.id}`)).version;
   const completedLog = (await reqOf(R1)).log.length;
-  const cAgain = await mcp(base, T.a, 'complete_request', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '표현을 다듬는 제안 2건을 남김' }, { session: 'sessA1' });
-  ok(!cAgain.isError && cAgain.json.status === 'done' && (await reqOf(R1)).log.length === completedLog && (await apiA(`/api/docs/${d.id}`)).version === completedVersion, '같은 complete 재시도는 완료 이력·메모·버전을 중복 저장하지 않음');
+  const cAgain = await mcp(base, T.a, 'finish', { doc_id: d.id, request_id: R1, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '표현을 다듬는 제안 2건을 남김' }, { session: 'sessA1' });
+  ok(!cAgain.isError && cAgain.json.status === 'done' && (await reqOf(R1)).log.length === completedLog && (await apiA(`/api/docs/${d.id}`)).version === completedVersion, '같은 finish 재시도는 완료 이력·메모·버전을 중복 저장하지 않음');
   const propsBefore = (await apiA(`/api/docs/${d.id}/proposals`)).length;
   const memosBefore = (await apiA(`/api/docs/${d.id}/memos`)).length;
   const verBefore = (await apiA(`/api/docs/${d.id}`)).version;
+  const closedEdit = (label, ops) => [label, 'edit', { doc_id: d.id, request_id: R1, ops }];
   const closedCalls = [
-    ['propose_change', { doc_id: d.id, ref: 's0/p0', find: '메모 대상', replace: 'x', request_id: R1 }],
-    ['propose_changes', { doc_id: d.id, proposals: [{ ref: 's0/p0', find: '메모 대상', replace: 'y' }], request_id: R1 }],
-    ['propose_alternatives', { doc_id: d.id, ref: 's0/p0', find: '메모 대상', options: [{ text: '메모 자리' }], request_id: R1 }],
-    ['propose_insert', { doc_id: d.id, after_ref: 's0/p0', text: '새 문단', request_id: R1 }],
-    ['add_memo', { doc_id: d.id, ref: 's0/p0', text: '닫힌 요청에 의견', request_id: R1 }],
-    ['start_request', { doc_id: d.id, request_id: R1 }],
+    closedEdit('replace', [{ op: 'replace', at: 's0/p0', find: '첫째', with: 'x' }]),
+    closedEdit('replace 둘', [{ op: 'replace', at: 's0/p1', find: '둘째', with: 'y' }, { op: 'replace', at: 's0/p2', find: '셋째', with: 'y' }]),
+    closedEdit('alternatives', [{ op: 'alternatives', at: 's0/p0', find: '첫째', options: [{ text: '메모 자리' }] }]),
+    closedEdit('insert', [{ op: 'insert', after: 's0/p0', text: '새 문단' }]),
+    closedEdit('memo', [{ op: 'memo', at: 's0/p0', text: '닫힌 요청에 의견' }]),
+    ['task', 'task', { doc_id: d.id, request_id: R1 }],
   ];
   const closedRes = [];
-  for (const [name, args] of closedCalls) closedRes.push([name, await mcp(base, T.a, name, args, { session: 'sessA1' })]);
-  ok(closedRes.every(([, r]) => r.isError && /REQUEST_CLOSED/.test(r.text)), `완료된 요청에 request_id: ${closedRes.map(([n]) => n).join('·')} → 모두 REQUEST_CLOSED`);
+  for (const [label, name, args] of closedCalls) closedRes.push([label, await mcp(base, T.a, name, args, { session: 'sessA1' })]);
+  ok(closedRes.every(([, r]) => stopped(r) === 'REQUEST_CLOSED' && !r.json?.saved?.length), `완료된 요청에 request_id: ${closedRes.map(([n, r]) => `${n}=${stopped(r)}`).join('·')} → 모두 REQUEST_CLOSED`);
   const rm = await apiA.res(`/api/docs/${d.id}/memos`, { method: 'POST', body: { ref: 's0/p0', text: 'REST 의견', rid: R1 } });
   const rp = await apiA.res(`/api/docs/${d.id}/proposals`, { method: 'POST', body: { ref: 's0/p0', find: '메모 대상', replace: 'z', rid: R1 } });
   ok(rm.status === 409 && rm.data.error === 'REQUEST_CLOSED' && rp.status === 409 && rp.data.error === 'REQUEST_CLOSED', 'REST 메모·제안(rid) → 409 REQUEST_CLOSED');
   ok((await apiA(`/api/docs/${d.id}/proposals`)).length === propsBefore && (await apiA(`/api/docs/${d.id}/memos`)).length === memosBefore && (await apiA(`/api/docs/${d.id}`)).version === verBefore,
     `거절된 호출은 아무것도 남기지 않음(제안 ${propsBefore}·메모 ${memosBefore}·v${verBefore} 그대로)`);
 
-  section('get_request: <document_context> · 경로·전달 정보');
-  const g2 = await mcp(base, T.a, 'get_request', { doc_id: d.id, request_id: R2 }, { session: 'sessA1' });
-  const ctxText = g2.json?.context || '';
-  ok(!g2.isError && ctxText.startsWith('<document_context>\n') && ctxText.endsWith('\n</document_context>') && ctxText.includes('*[s0/p1]'), `context 를 <document_context> 로 감쌈(${ctxText.split('\n').length}줄, * 대상 포함)`);
-  ok(g2.json.route === 'agent' && g2.json.delivery?.agent === 'Claude Code' && !('session' in (g2.json.delivery || {})) && g2.json.claim === null && g2.json.attempt === 1 && /start_request/.test(g2.json.howTo), `get_request: route ${g2.json.route}, delivery.agent, claim null, howTo 에 start_request`);
-  const g1 = await mcp(base, T.a, 'get_request', { doc_id: d.id, request_id: R1 }, { session: 'sessA1' });
-  ok(/완료/.test(g1.json.howTo) && g1.json.claim?.mine === true && g1.json.instruction === SECRET, '완료된 요청 howTo = 손대지 않음, claim.mine, 요청자는 지시 원문을 봄');
-  const gB = await mcp(base, T.b, 'get_request', { doc_id: d.id, request_id: R1 }, { session: 'sessB1' });
-  ok(gB.json.instruction === null && gB.json.claim?.mine === false, '남(B)의 get_request: 지시 숨김, claim.mine false');
-  const lr = await mcp(base, T.a, 'list_requests', { doc_id: d.id, status: 'all' }, { session: 'sessA1' });
-  const lr1 = lr.json.find((x) => x.rid === R1);
-  ok(lr1.route === 'agent' && lr1.claim.mine === true && !JSON.stringify(lr.json).includes('sessA1'), 'list_requests: route·claim(mine) — 세션 id 는 싣지 않음');
+  section('요청 내용(REST …/brief — task 와 같은 꼴, 맡지 않음) · 선점 상태(…/claim) · read(view=requests)');
+  const g2 = await brief(T.a, R2, 'sessA1');
+  const ctxText = g2.context || '';
+  ok(g2.surface === 'v3' && g2.request_id === R2 && g2.target?.ref === 's0/p1' && ctxText.startsWith('<document_context>\n') && ctxText.endsWith('\n</document_context>') && ctxText.includes('[s0/p1]'),
+    `context 를 <document_context> 로 감쌈(${ctxText.split('\n').length}줄, 대상 s0/p1 포함)`);
+  const g2v = await reqOf(R2);
+  ok(g2v.route === 'agent' && g2v.delivery?.agent === 'Claude Code' && g2v.claim === null && g2.status === 'pending' && g2.attempt === 1 && !('claim' in g2) && !('delivery' in g2) && !JSON.stringify(g2).includes('sessA')
+    && g2.todo.includes(`request_id=${R2}`), `요청 내용: pending·attempt 1·선점 없음·세션 id 없음, todo 에 request_id(경로 ${g2v.route}·전달 ${g2v.delivery?.agent} 는 REST 보기)`);
+  ok((await reqOf(R2)).status === 'pending', '요청 내용 읽기(…/brief)는 맡지 않는다');
+  const g1 = await brief(T.a, R1, 'sessA1'); const g1c = await claimState(T.a, R1, 'sessA1');
+  ok(/완료/.test(g1.todo) && g1c.mine === true && g1c.status === 'done' && g1.instruction === SECRET, '완료된 요청: todo = 손대지 않음, 선점 상태 mine, 요청자는 지시 원문을 봄');
+  const gB = await brief(T.b, R1, 'sessB1'); const gBc = await claimState(T.b, R1, 'sessB1');
+  ok(!('instruction' in gB) && gB.instruction_hidden === true && gB.claim?.mine === false && gBc.mine === false && gBc.instruction_hidden === true, '남(B)의 요청 내용: 지시 숨김, claim.mine false');
+  const lr = await mcp(base, T.a, 'read', { doc_id: d.id, view: 'requests', status: 'all' }, { session: 'sessA1' });
+  const lr1 = lr.json?.find((x) => x.request_id === R1);
+  ok(lr1?.status === 'done' && lr1.instruction === SECRET && !lr.text.includes('sessA1'), "read(view='requests'): 내 요청·상태 — 세션 id 는 싣지 않음");
 
   section('취소 → ai_request_cancelled, 다시 요청 → requeued + 다시 알림(attempt 2)');
   await apiA(`/api/docs/${d.id}/requests/${R2}/cancel`, { method: 'POST' });
@@ -439,32 +473,34 @@ try {
   const ev2 = await sA1.waitFor((e) => e.event === 'ai_request' && e.data.rid === R2 && e.data.attempt === 2, 3000, 'attempt 2');
   ok(ev2.data.at === r2.request.at, `다시 알림 attempt ${ev2.data.attempt}(at 은 처음 요청 시각)`);
 
-  section('claim_next_request');
+  section('인자 없는 task(예전 claim_next_request)');
   const r3 = await apiA(`/api/docs/${d.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p2' }, route: 'queue' } });
   const R3 = r3.request.rid;
   await sleep(300);
   ok(r3.route === 'queue' && r3.request.delivery === null && sA1.of('ai_request', R3).length === 0, `route 'queue' 는 에이전트가 붙어 있어도 대기열(#${R3}, 알림 없음)`);
-  const cn1 = await mcp(base, T.a, 'claim_next_request', {}, { session: 'sessA1' });
-  ok(!cn1.isError && cn1.json.claimed === true && cn1.json.rid === R2 && cn1.json.status === 'working' && cn1.json.claim?.mine === true && cn1.json.context.startsWith('<document_context>'),
-    `claim_next → 가장 오래된 내 pending #${cn1.json?.rid}(working, claim.mine, 문맥 포함)`);
-  ok(!/start_request/.test(cn1.json.howTo), 'claim_next 결과 howTo 는 start_request 를 다시 시키지 않음');
-  const cn2 = await mcp(base, T.a, 'claim_next_request', { doc_id: d.id }, { session: 'sessA1' });
-  ok(cn2.json?.rid === R3 && cn2.json.claimed, `다음 claim_next(doc_id) → #${cn2.json?.rid}`);
-  const cn3 = await mcp(base, T.a, 'claim_next_request', {}, { session: 'sessA1' });
+  const cn1 = await mcp(base, T.a, 'task', {}, { session: 'sessA1' });
+  ok(!cn1.isError && cn1.json.request_id === R2 && cn1.json.status === 'working' && cn1.json.attempt === 2 && !('claim' in cn1.json) && (cn1.texts[1] || '').startsWith('<document_context>')
+    && (await claimState(T.a, R2, 'sessA1')).mine === true,
+    `인자 없는 task → 가장 오래된 내 pending #${cn1.json?.request_id}(working, 내 선점, 문맥 포함)`);
+  const cn2 = await mcp(base, T.a, 'task', { doc_id: d.id }, { session: 'sessA1' });
+  ok(cn2.json?.request_id === R3 && cn2.json.status === 'working', `다음 task(doc_id) → #${cn2.json?.request_id}`);
+  const cn3 = await mcp(base, T.a, 'task', {}, { session: 'sessA1' });
   ok(cn3.json?.none === true, 'pending 없음 → { none: true }');
-  const stx = await mcp(base, T.a, 'start_request', { doc_id: d.id, request_id: R3 }, { session: 'sessA2' });
-  ok(stx.isError && /CLAIMED/.test(stx.text), 'claim_next 로 맡은 요청을 다른 세션이 start → CLAIMED');
-  const cnB = await mcp(base, T.b, 'claim_next_request', {}, { session: 'sessB1' });
-  ok(cnB.json?.rid === rb2.request.rid && cnB.json.by === B, `B 의 claim_next 는 B 의 요청(#${cnB.json?.rid})만`);
+  const stx = await mcp(base, T.a, 'task', { doc_id: d.id, request_id: R3 }, { session: 'sessA2' });
+  ok(stx.isError && /CLAIMED/.test(stx.text), '인자 없는 task 로 맡은 요청을 다른 세션이 task → CLAIMED');
+  const cnB = await mcp(base, T.b, 'task', {}, { session: 'sessB1' });
+  const cnBc = cnB.json?.request_id ? await claimState(T.b, cnB.json.request_id, 'sessB1') : null;
+  ok(cnB.json?.request_id === rb2.request.rid && cnBc?.by === B && cnBc.mine === true, `B 의 task 는 B 의 요청(#${cnB.json?.request_id})만`);
 
   section("세션 id 'server' 는 서버 AI 표식이 아님(서버 AI 선점은 claim.server)");
   const sAdm = await openSse(base, T.admin, { session: 'server', agent: 'Claude Code', channel: 1 });
   await sAdm.waitFor((e) => e.event === 'snapshot');
   const r7 = await apiA(`/api/docs/${d.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p1' }, route: 'queue' } });
   const R7 = r7.request.rid;
-  const sv1 = await mcp(base, T.admin, 'start_request', { doc_id: d.id, request_id: R7 }, { session: 'server' });
-  ok(!sv1.isError && sv1.json.claim.session === 'server' && sv1.json.claim.by === ADM && !sv1.json.claim.server, `관리자가 머리글 세션 'server' 로 맡음 → 보통 에이전트 선점`);
-  const sv2 = await mcp(base, T.a, 'start_request', { doc_id: d.id, request_id: R7 }, { session: 'sessA1' });
+  const sv1 = await mcp(base, T.admin, 'task', { doc_id: d.id, request_id: R7 }, { session: 'server' });
+  const sv1c = (await reqOf(R7, srv.api('admin'))).claim;   // 세션 id 는 맡은 사람의 REST 보기에만 보인다
+  ok(!sv1.isError && sv1c?.session === 'server' && sv1c.by === ADM && !sv1c.server, `관리자가 머리글 세션 'server' 로 맡음 → 보통 에이전트 선점(${sv1.isError ? sv1.text.slice(0, 80) : JSON.stringify(sv1c)})`);
+  const sv2 = await mcp(base, T.a, 'task', { doc_id: d.id, request_id: R7 }, { session: 'sessA1' });
   ok(sv2.isError && /CLAIMED/.test(sv2.text) && !sv2.text.includes('서버 AI') && sv2.text.includes(ADM), `요청자의 세션 → CLAIMED(서버 AI 라고 하지 않음: ${sv2.text.slice(0, 70)})`);
   await apiA(`/api/docs/${d.id}/requests/${R7}/cancel`, { method: 'POST' });
   const cvAdm = await sAdm.waitFor((e) => e.event === 'ai_request_cancelled' && e.data.rid === R7, 3000, "관리자 세션('server') 취소 알림");
@@ -478,9 +514,10 @@ try {
   ok((await apiA('/api/agent/status')).me.online === false, 'status: online false');
   const r4 = await apiA(`/api/docs/${d.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p0' } } });
   ok(r4.route === 'server' && r4.queued === false && r4.request.status === 'done' && r4.request.route === 'server', `에이전트 없음 + 모의 AI: auto → server(#${r4.request.rid} done, 옛 동작)`);
-  const lr4 = (await mcp(base, T.a, 'list_requests', { doc_id: d.id, status: 'all' }, { session: 'sessA1' })).json.find((x) => x.rid === r4.request.rid);
-  ok(r4.request.claim?.server === true && r4.request.claim.session === null && !('run' in r4.request.claim) && lr4?.claim?.server === true && lr4.claim.mine === false,
-    `서버 AI 선점은 claim.server(세션 id 아님, 실행 표 run 은 안 보임) — REST·MCP 모두`);
+  const lr4 = (await mcp(base, T.a, 'read', { doc_id: d.id, view: 'requests', status: 'all' }, { session: 'sessA1' })).json?.find((x) => x.request_id === r4.request.rid);
+  const r4c = await claimState(T.a, r4.request.rid, 'sessA1');
+  ok(r4.request.claim?.server === true && r4.request.claim.session === null && !('run' in r4.request.claim) && lr4?.status === 'done' && !lr4.mine && r4c.mine === false,
+    `서버 AI 선점은 claim.server(세션 id 아님, 실행 표 run 은 안 보임) — REST 보기·선점 상태(mine false)`);
   const r5 = await apiA(`/api/docs/${d.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p0' }, route: 'agent' } });
   ok(r5.route === 'queue' && r5.request.status === 'pending', "에이전트 없음 + route 'agent' → queue");
 
@@ -509,16 +546,17 @@ try {
   const offDup = await until(() => (offOf().length > offNow ? offOf().at(-1) : null), 5000, '다시 붙은 세션의 offline');
   ok(offDup.agent === 'Claude Code' && !(await apiA('/api/agent/status')).me.online, '다시 붙은 세션이 끊기면 offline');
 
-  const bad1 = await mcp(base, T.a, 'list_requests', {}, { session: 'bad session!' });
-  const bad2 = await mcp(base, T.a, 'list_requests', {}, { session: 'x'.repeat(65) });
-  const good = await mcp(base, T.a, 'list_requests', {}, { session: `${'a'.repeat(30)}_-${'Z9'.repeat(16)}` });
+  const readReqs = { doc_id: d.id, view: 'requests' };
+  const bad1 = await mcp(base, T.a, 'read', readReqs, { session: 'bad session!' });
+  const bad2 = await mcp(base, T.a, 'read', readReqs, { session: 'x'.repeat(65) });
+  const good = await mcp(base, T.a, 'read', readReqs, { session: `${'a'.repeat(30)}_-${'Z9'.repeat(16)}` });
   ok(bad1.status === 400 && bad2.status === 400 && good.status === 200 && !good.isError, 'X-Hwpx-Agent-Session: 형식 틀림·65자 → 400, 영문·숫자·_- 64자 → 됨');
   const init = await rpc(base, T.a, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'api-agents-test', version: '1' } } });
   const ins = init.msg?.result?.instructions || '';
-  ok(ins.length > 0 && ins.length <= 1500 && ins.includes('claim_next_request') && ins.includes('CLAIMED') && ins.includes('REQUEST_CLOSED') && ins.includes('<document_context>'), `instructions ${ins.length}자(claim_next_request·CLAIMED·REQUEST_CLOSED·<document_context>)`);
+  ok(ins.length > 0 && ins.length <= 1456 && ins.includes('인자 없는 task') && ins.includes('CLAIMED') && ins.includes('REQUEST_CLOSED') && ins.includes('<document_context>'), `instructions ${ins.length}자(인자 없는 task·CLAIMED·REQUEST_CLOSED·<document_context>)`);
   const tl = await rpc(base, T.a, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-  const names = (tl.msg?.result?.tools || []).map((t) => t.name);
-  ok(names.includes('claim_next_request') && names.includes('start_request') && names.length >= 27, `도구 ${names.length}개(claim_next_request 포함)`);
+  const names = (tl.msg?.result?.tools || []).map((t) => t.name).sort();
+  ok(names.join() === V3_ALL_TOOLS.join() && !names.includes('claim_next_request') && !names.includes('start_request'), `도구 ${names.length}개 = v3 작업 도구 다섯 + 보조(예전 claim_next_request·start_request 없음)`);
   wA.close(); wB.close();
   await srv.stop();
 
@@ -528,47 +566,51 @@ try {
   const b2 = srv2.base; const T2 = srv2.tokens; const A2 = srv2.users.a.name; const B2 = srv2.users.b.name;
   const a2 = srv2.api('a'); const bb2 = srv2.api('b');
   const d2 = await uploadDoc(b2, T2.a, fixture('tool_memo_tracked.hwpx'), '리스 시험.hwpx');
+  const req2 = async (rid) => a2(`/api/docs/${d2.id}/requests/${rid}`);
   const w2 = watchWs(b2, T2.b, d2.id); await w2.ready;
   const Q1 = (await a2(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p0' } } }));
   const Q2 = (await a2(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p1' } } }));
   ok(Q1.route === 'queue' && Q2.route === 'queue' && Q1.request.status === 'pending', 'AI 끔 + 에이전트 없음 → queue');
-  const s1 = await mcp(b2, T2.a, 'start_request', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L1' });
-  const leaseMs = Date.parse(s1.json.claim.expires) - Date.parse(s1.json.claim.at);
-  ok(!s1.isError && s1.json.claim.session === 'L1' && leaseMs === 1500, `start(L1) → lease ${leaseMs}ms(config.agents.leaseMinutes 0.025)`);
+  const s1 = await mcp(b2, T2.a, 'task', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L1' });
+  const s1c = (await req2(Q1.request.rid)).claim;
+  const leaseMs = Date.parse(s1c.expires) - Date.parse(s1c.at);
+  ok(!s1.isError && s1c.session === 'L1' && leaseMs === 1500, `task(L1) → lease ${leaseMs}ms(config.agents.leaseMinutes 0.025)`);
   const sl1 = await openSse(b2, T2.a, { session: 'L1', agent: 'Claude Code', channel: 1 });
   const sn1 = await sl1.waitFor((e) => e.event === 'snapshot');
   ok(sn1.data.requests.some((x) => x.rid === Q2.request.rid && x.status === 'pending') && !sn1.data.requests.some((x) => x.rid === Q1.request.rid), 'lease 안: snapshot 에 pending 만(맡은 working 은 없음)');
   sl1.close();
   await until(async () => !(await a2('/api/agent/status')).me.online, 5000, 'L1 끊김');
-  await sleep(Math.max(0, Date.parse(s1.json.claim.expires) - Date.now() + 200));
+  await sleep(Math.max(0, Date.parse(s1c.expires) - Date.now() + 200));
   const sl2 = await openSse(b2, T2.a, { session: 'L2', agent: 'Claude Code', channel: 1 });
   const sn2 = await sl2.waitFor((e) => e.event === 'snapshot');
   const staleQ1 = sn2.data.requests.find((x) => x.rid === Q1.request.rid);
   ok(staleQ1 && staleQ1.status === 'working' && staleQ1.stale === true && sn2.data.requests.some((x) => x.rid === Q2.request.rid), `lease 끝난 뒤 snapshot: working #${Q1.request.rid}(stale) + pending #${Q2.request.rid}`);
   ok(sn2.data.requests.map((x) => x.rid).join() === [Q1.request.rid, Q2.request.rid].join(), 'snapshot 은 오래된 것부터');
-  const s2 = await mcp(b2, T2.a, 'start_request', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L2' });
-  ok(!s2.isError && s2.json.claim.session === 'L2' && s2.json.log.at(-1).detail === '처리 이어받음', `lease 끝난 요청을 다른 세션(L2)이 이어받음(${s2.json.log.at(-1).detail})`);
-  const s3 = await mcp(b2, T2.a, 'start_request', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L1' });
-  ok(s3.isError && /CLAIMED/.test(s3.text), '옛 세션(L1)이 다시 start → CLAIMED');
+  const s2 = await mcp(b2, T2.a, 'task', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L2' });
+  const s2v = await req2(Q1.request.rid);
+  ok(!s2.isError && s2v.claim.session === 'L2' && s2v.log.at(-1).detail === '처리 이어받음', `lease 끝난 요청을 다른 세션(L2)이 이어받음(${s2v.log.at(-1).detail})`);
+  const s3 = await mcp(b2, T2.a, 'task', { doc_id: d2.id, request_id: Q1.request.rid }, { session: 'L1' });
+  ok(s3.isError && /CLAIMED/.test(s3.text), '옛 세션(L1)이 다시 task → CLAIMED');
 
   section('AI 끔 + 에이전트 연결 → agent, othersCanTake: 남이 맡아 완료(맡은 세션만)');
   const Q3 = await a2(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p2' } } });
   ok(Q3.route === 'agent' && Q3.request.delivery.session === 'L2', `AI 꺼져도 에이전트가 붙어 있으면 auto → agent(#${Q3.request.rid})`);
   await sl2.waitFor((e) => e.event === 'ai_request' && e.data.rid === Q3.request.rid, 2000, 'Q3 ai_request');
-  const ob = await mcp(b2, T2.b, 'start_request', { doc_id: d2.id, request_id: Q3.request.rid }, { session: 'B1' });
-  ok(!ob.isError && ob.json.claim.by === B2 && ob.json.claim.session === 'B1', 'othersCanTake: 남(B)도 맡을 수 있음');
-  const obc1 = await mcp(b2, T2.b, 'complete_request', { doc_id: d2.id, request_id: Q3.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: 'x' }, { session: 'B2' });
-  ok(obc1.isError && /NOT_OWNER/.test(obc1.text), '같은 B 라도 맡지 않은 세션(B2) complete → NOT_OWNER');
-  const obc2 = await mcp(b2, T2.b, 'complete_request', { doc_id: d2.id, request_id: Q3.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '남이 맡아 처리함' }, { session: 'B1' });
-  ok(!obc2.isError && obc2.json.status === 'done', '맡은 세션(B1) complete → done');
-  const admDone = await mcp(b2, T2.admin, 'complete_request', { doc_id: d2.id, request_id: Q1.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '관리자 완료' }, { session: 'ADM1' });
-  ok(!admDone.isError && admDone.json.status === 'done', '관리자는 (맡지 않았어도) complete 할 수 있음');
+  const ob = await mcp(b2, T2.b, 'task', { doc_id: d2.id, request_id: Q3.request.rid }, { session: 'B1' });
+  const obc = (await bb2(`/api/docs/${d2.id}/requests/${Q3.request.rid}`)).claim;   // 세션 id 는 맡은 사람의 REST 보기에만
+  ok(!ob.isError && obc.by === B2 && obc.session === 'B1', 'othersCanTake: 남(B)도 맡을 수 있음');
+  const obc1 = await mcp(b2, T2.b, 'finish', { doc_id: d2.id, request_id: Q3.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: 'x' }, { session: 'B2' });
+  ok(obc1.isError && /NOT_OWNER/.test(obc1.text), '같은 B 라도 맡지 않은 세션(B2) finish → NOT_OWNER');
+  const obc2 = await mcp(b2, T2.b, 'finish', { doc_id: d2.id, request_id: Q3.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '남이 맡아 처리함' }, { session: 'B1' });
+  ok(!obc2.isError && obc2.json.status === 'done', '맡은 세션(B1) finish → done');
+  const admDone = await mcp(b2, T2.admin, 'finish', { doc_id: d2.id, request_id: Q1.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '관리자 완료' }, { session: 'ADM1' });
+  ok(!admDone.isError && admDone.json.status === 'done', '관리자는 (맡지 않았어도) finish 할 수 있음');
   const Q5 = await a2(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p0' }, route: 'queue' } });
-  await mcp(b2, T2.a, 'start_request', { doc_id: d2.id, request_id: Q5.request.rid }, { session: 'L2' });
-  const spoof = await mcp(b2, T2.b, 'complete_request', { doc_id: d2.id, request_id: Q5.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '흉내' }, { session: 'L2' });
-  ok(spoof.isError && /NOT_OWNER/.test(spoof.text), '남의 세션 id 를 흉내 내도(B 가 L2) complete 안 됨 — 사용자까지 맞아야');
+  await mcp(b2, T2.a, 'task', { doc_id: d2.id, request_id: Q5.request.rid }, { session: 'L2' });
+  const spoof = await mcp(b2, T2.b, 'finish', { doc_id: d2.id, request_id: Q5.request.rid, no_changes_reason: '흐름 시험 — 문서 결과 없이 완료', summary: '흉내' }, { session: 'L2' });
+  ok(spoof.isError && /NOT_OWNER/.test(spoof.text), '남의 세션 id 를 흉내 내도(B 가 L2) finish 안 됨 — 사용자까지 맞아야');
 
-  section('취소 알림 · 대기열 다시 요청 → requeued · 동시 start 는 하나만');
+  section('취소 알림 · 대기열 다시 요청 → requeued · 동시 task 는 하나만');
   await a2(`/api/docs/${d2.id}/requests/${Q2.request.rid}/cancel`, { method: 'POST' });
   const cev2 = await sl2.waitFor((e) => e.event === 'ai_request_cancelled' && e.data.rid === Q2.request.rid, 3000, 'Q2 취소 알림');
   ok(cev2.data.docId === d2.id && sl2.of('ai_request_cancelled').length === 1, `취소 → 에이전트(L2)에 ai_request_cancelled #${Q2.request.rid}(1번)`);
@@ -584,16 +626,16 @@ try {
   ok(qs.route === 'queue' && qs.queued === true && qs.request.status === 'pending' && qs.request.routeWanted === 'server' && qs.hint.startsWith('서버 AI 가 꺼져 있어'),
     "AI 끔 + route 'server' → queue(422 아님) + 안내 '서버 AI 가 꺼져 있어…'");
   const Q4 = await a2(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p1' } } });
-  const race = await Promise.all(['R1', 'R2', 'R3'].map((s) => mcp(b2, T2.a, 'start_request', { doc_id: d2.id, request_id: Q4.request.rid }, { session: s })));
+  const race = await Promise.all(['R1', 'R2', 'R3'].map((s) => mcp(b2, T2.a, 'task', { doc_id: d2.id, request_id: Q4.request.rid }, { session: s })));
   const won = race.filter((r) => !r.isError); const lost = race.filter((r) => r.isError && /CLAIMED/.test(r.text));
-  ok(won.length === 1 && lost.length === 2, `동시 start_request 3개 → 1개만 맡음(${won[0]?.json?.claim?.session}), 2개 CLAIMED`);
+  ok(won.length === 1 && lost.length === 2, `동시 task 3개 → 1개만 맡음(${(await req2(Q4.request.rid)).claim?.session}), 2개 CLAIMED`);
   const wkN = w2.msgs.filter((m) => m.type === 'request' && m.action === 'working' && m.rid === Q4.request.rid).length;
   ok(wkN === 1, `working 방송도 1번(${wkN})`);
   w2.close();
   await srv2.stop();
 
   console.log(`\nAPI AGENTS OK — ${passed}개 확인`);
-  void ADM; void bb2;
+  void ADM;
 } catch (e) {
   console.error('\nAPI AGENTS FAILED:', e.stack || e.message);
   for (const s of servers) if (s.output) console.error(`--- 서버 ${s.base} 출력(끝) ---\n${s.output().slice(-2500)}`);

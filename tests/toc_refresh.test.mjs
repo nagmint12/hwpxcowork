@@ -2,7 +2,7 @@
 //  1) 서버 엔진: 동기 ZIP(engine/zip-sync.js)·차례 자리(engine/toc.js tocRegions)·차례 문단 역할(tocRole — 표준서식 마무리 규칙)
 //  2) 문단 모양 '한 줄로 입력'(paragraph.oneLine → lineWrap SQUEEZE) — 편집기 엔진(rhwp)이 그 문단을 한 줄로 그린다
 //  3) 서버: 지시 '차례 새로고침해줘'(모의 서버 AI → tocUpdates applyNow) → 바로 새로 고침(새 제목 항목·링크 대상 id 맞춤·요청 메모)
-//  4) MCP propose_toc_update(apply_styles·one_line) → 사람이 적용 → 차례 스타일·되돌리기, 차례 없는 문서는 NO_TOC
+//  4) MCP v3 edit 의 toc op(apply_styles·one_line) → 사람이 적용 → 차례 스타일·되돌리기, 차례 없는 문서는 NO_TOC(2026-12-03 — 예전 propose_toc_update 를 v3 로)
 // 서버는 시험 받침(빈 포트·임시 data·모의 AI)으로 띄운다. 한/글 2022 확인은 scratchpad 의 한글 COM 으로 따로 했다(CHANGELOG).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startServer, uploadDoc, root, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
+import { receiptPids, assertSaved, proposalsOf } from './helpers/feat3-tbl-util.mjs';
 import { HwpxDoc } from '../engine/doc.js';
 import { tocRegions, physicalParas, tocRole, docBytesSync, containerFromBytesSync } from '../engine/toc.js';
 
@@ -68,20 +70,9 @@ test('한 줄로 입력(paragraph.oneLine): lineWrap SQUEEZE — 편집기 엔�
   assert.ok(await lines() > 1);
 });
 
-/** MCP 도구 한 번 → 결과 JSON | { error } */
-async function mcp(srv, name, args) {
-  const r = await fetch(`${srv.base}/mcp?agent=TocTest`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': 'sessT', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text();
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  return res.isError ? { error: res.content[0].text } : JSON.parse(res.content[0].text);
-}
-
-test('서버: 「차례 새로고침해줘」 → 모의 서버 AI 가 바로 새로 고침, MCP propose_toc_update(스타일·한 줄) → 적용·되돌리기', { skip: SKIP, timeout: 120000 }, async () => {
+test('서버: 「차례 새로고침해줘」 → 모의 서버 AI 가 바로 새로 고침, MCP v3 edit toc(스타일·한 줄) → 적용·되돌리기', { skip: SKIP, timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'mock' });
+  let m = null;
   try {
     const doc = await uploadDoc(srv.base, srv.tokens.a, staleTocDoc(), 'toc.hwpx');
     const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
@@ -105,10 +96,13 @@ test('서버: 「차례 새로고침해줘」 → 모의 서버 AI 가 바로 �
     assert.match(memo.text, /반영 1건/);
     // 2) MCP: 스타일 다시 주기 + 한 줄로(대기 제안) → 사람이 적용 → 되돌리기
     const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '차례 스타일 다시', route: 'queue', target: { ref: startRef } } })).request;
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid });
-    const bad = await mcp(srv, 'propose_toc_update', { doc_id: doc.id, apply_styles: true, styles: { level1: '없는 스타일' }, request_id: req.rid });
-    assert.match(bad.error, /STYLE_MISSING|없는 스타일/);
-    const p2 = await mcp(srv, 'propose_toc_update', { doc_id: doc.id, toc_ref: startRef, apply_styles: true, one_line: true, request_id: req.rid, expected_attempt: 1 });
+    m = await connectV3(srv, 'a', { agent: 'TocTest', session: 'sessT' });
+    await m.task(doc.id, req.rid);
+    const bad = await m.edit(doc.id, [{ op: 'toc', apply_styles: true, styles: { level1: '없는 스타일' } }], { rid: req.rid });
+    assert.deepEqual(bad.saved, [], JSON.stringify(bad));
+    assert.match(JSON.stringify(bad.failed), /STYLE_MISSING|없는 스타일/);
+    const rc = assertSaved(await m.edit(doc.id, [{ op: 'toc', at: startRef, apply_styles: true, one_line: true }], { rid: req.rid, attempt: 1 }));
+    const [p2] = await proposalsOf(A, doc.id, receiptPids(rc));
     assert.deepEqual([p2.type, p2.status, p2.toc.styles.title, p2.toc.styles.level1, p2.toc.oneLine], ['toc', 'pending', '차례 제목', '차례 1', true]);
     const ap = await A(`${D}/proposals/${p2.pid}/apply`, { method: 'POST' });
     assert.equal(ap.status, 'applied');
@@ -129,7 +123,8 @@ test('서버: 「차례 새로고침해줘」 → 모의 서버 AI 가 바로 �
     assert.equal((await A.res(`${D}/proposals/${p2.pid}/adopt`, { method: 'POST' })).status, 400);
     // 3) 차례 없는 문서
     const plain = await uploadDoc(srv.base, srv.tokens.a, fs.readFileSync(fixture('tool_memo_tracked.hwpx')), 'plain.hwpx');
-    const none = await mcp(srv, 'propose_toc_update', { doc_id: plain.id, apply_now: true });
-    assert.match(none.error, /NO_TOC/);
-  } finally { await srv.stop(); }
+    const none = await m.edit(plain.id, [{ op: 'toc', apply_now: true }]);
+    assert.deepEqual(none.saved, [], JSON.stringify(none));
+    assert.match(JSON.stringify(none.failed), /NO_TOC/);
+  } finally { await m?.close(); await srv.stop(); }
 });

@@ -1,7 +1,7 @@
 // AI 요청 창 정리(2026-10-28) 시험(브라우저 없이):
 //  - web/util.js 연결된 작업 환경 이름(agentEnvName·personalEnvName·serverEnvName·workEnv·routeOptions) — 보낼 곳·보내기 단추·경로 칩·연결 알약
 //  - web/ui.js handlerName·routeChip·reqState — 참여자 화면에 '서버 AI'·공용 서버 AI 이름이 드러나지 않는다
-//  - 서식 칸 없이 지시만으로 서식 제안: server/format-schema.js formatHinted, server/aimock.js formatFromInstruction·mockRun, server/ai.js 프롬프트
+//  - 서식 칸 없이 지시만으로 서식 제안: server/format-schema.js formatHinted, server/aimock.js formatFromInstruction·mockRun, MCP v3 지침·op
 // 웹 모듈은 브라우저용이라 '/vendor/vue.esm-browser.prod.js' 를 node_modules 의 vue 로 잇고 location·localStorage 만 흉내 낸다(tests/util.test.mjs 와 같은 방식).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,7 +22,9 @@ const web = (name) => import(pathToFileURL(`${root}/web/${name}`).href);
 const { agentEnvName, personalEnvName, serverEnvName, workEnv, routeOptions, NO_AI_TIP, SUB_AI_TIP, CONNECT_HELP } = await web('util.js');
 const { formatHinted } = await import('../server/format-schema.js');
 const { formatFromInstruction, mockRun } = await import('../server/aimock.js');
-const { SYSTEM, KIND_GUIDE_TEXT } = await import('../server/ai.js').then((m) => ({ SYSTEM: m.SYSTEM, KIND_GUIDE_TEXT: m.taskText({ kind: 'instruct', label: '지시', target: { ref: 's0/p0' }, context: [] }) }));
+const { needsFormatting } = await import('../server/ai.js');
+const { taskEditorInstructions } = await import('../server/editor-instructions.js');
+const { opsBrief } = await import('../server/mcp2/ops.js');
 
 test('agentEnvName: 채널 세션 agent·client → 작업 환경 이름(Codex·API·Claude Code·ChatGPT), 모르는 이름은 그대로', () => {
   assert.equal(agentEnvName('Claude Code', 'claude-code/2.1.0'), 'Claude Code');
@@ -188,9 +190,11 @@ test('서식 칸 없이 지시만으로 서식 제안: formatHinted·모의 AI f
   // 서식 요청이 없으면 예전 그대로(수정 제안·의견)
   r = mockRun({ kind: 'instruct', label: '지시', instruction: '다듬어 줘', target: { ref: 's0/p1', text: '조사 결과를 요약함.' }, context: ctx });
   assert.equal(r.formats, undefined); assert.equal(r.comments.length, 1);
-  // 서버 AI 프롬프트: request.format 없이도 지시의 서식 요청을 서식 변경 지시로 다룬다
-  assert.match(SYSTEM, /서식 칸이 따로 없어도 지시 글에 굵게/);
-  assert.match(KIND_GUIDE_TEXT, /formats\(글은 그대로 두는 서식 변경\)/);
+  // 서버 AI·실행기(MCP v3): request.format 없이도 지시의 서식 낱말이면 서식 요청(요청 내용에 서식 읽기 안내 — server/mcp2/service.js), 서식 변경은 edit 의 format op
+  // (2026-12-03 — 예전 최종 JSON 프롬프트 SYSTEM·taskText 는 지웠다)
+  assert.equal(needsFormatting({ instruction: '이 문장을 굵게 해 줘' }), true); assert.equal(needsFormatting({ instruction: '간결하게' }), false);
+  assert.match(taskEditorInstructions('v3', { api: true }), /read\(view='format'\)/);
+  assert.match(opsBrief(), /\{op:'format', at, find\?, style\?, char\?/);
 });
 
 test('AI 연결 안내 차례(2026-11-13): 내 PC 의 구독 AI(Codex·Claude Code) 먼저, ChatGPT 앱·내 AI 키(사용료 별도)는 뒤', () => {

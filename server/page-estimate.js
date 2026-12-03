@@ -193,6 +193,19 @@ export const pageEstimateMethods = {
         figures.set(step, { aid, widthMm });
       } catch (e) { if (!isolated(e)) throw e; figures.set(step, { error: e }); }
     }
+    // [hwpx-cowork] 2026-12-02 칸 안 그림(표 고치기 제안의 figure — svg 글·svg 첨부): 위 그림과 같이 임시 첨부로 그린다(server/mcp2/service.js _cellFigureInput). 원래 단계는 고치지 않는다
+    const cellInputs = new Map();
+    for (const step of steps || []) {
+      if (step.kind !== 'proposals') continue;
+      for (const x of step.items) {
+        if (x.input?.type !== 'table_edit') continue;
+        try {
+          const put = (r) => { const aid = `estimate-${++n}`; extra.set(aid, r.png); meta.attachments.push({ aid, name: `${aid}.png`, file: `${aid}.png`, mime: 'image/png', size: r.png.length, kind: 'image' }); return { aid }; };
+          const input = await this._cellFigureInput(id, x.input, meta.attachments, { dpi: 72, put });
+          if (input !== x.input) cellInputs.set(x, { input });
+        } catch (e) { if (!isolated(e)) throw e; cellInputs.set(x, { error: e }); }
+      }
+    }
     const sim = sandbox(this, extra);
     await new Promise((r) => setImmediate(r));   // 직렬화(대기열 안)와 사본 읽기를 한 덩어리로 잡지 않게
     const doc = new HwpxDoc(containerFromBytesSync(bytes));
@@ -212,7 +225,12 @@ export const pageEstimateMethods = {
       await tick();
       if (late()) return ABORT('시간 한도를 넘어 반영 흉내를 멈췄다');
       if (step.kind === 'proposals') {
-        for (const x of step.items) for (const input of (x.input?.fieldFill ? expandFieldFill(doc, x.input) : [x.input])) { const { applyNow, ...rest } = input; create(x.index, rest); await tick(); }
+        for (const x of step.items) {
+          const cell = cellInputs.get(x);
+          if (cell?.error) { out.failed.push({ op: x.index, error: errText(cell.error) }); continue; }
+          const given = cell?.input || x.input;
+          for (const input of (given?.fieldFill ? expandFieldFill(doc, given) : [given])) { const { applyNow, ...rest } = input; create(x.index, rest); await tick(); }
+        }
       } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops } });
       else if (step.kind === 'alternatives') {
         // 비교안(둘 이상)은 [모두 반영]에 들지 않는다 — 만들어 보기만(gid). 하나면 보통 바꿈처럼

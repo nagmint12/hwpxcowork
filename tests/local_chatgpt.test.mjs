@@ -69,9 +69,10 @@ test('로컬 ChatGPT: 읽기 전용 check→백그라운드 시작→중복 차�
   } finally { if (localStatus(s.settings, s.dependencies).running) await stopLocal(s.settings, s.dependencies); await s.close(); }
 });
 
-test('로컬 ChatGPT: 백그라운드 --run은 기본 MCP v3와 명시한 버전를 받고 환경의 토큰은 받지 않는다', async (t) => {
+// 2026-12-03: MCP 는 v3 하나 — 예전 값 HWPX_COWORK_MCP=1|2 는 보지 않고 늘 v3 로 띄운다(scripts/local-chatgpt.mjs localMcp)
+test('로컬 ChatGPT: 백그라운드 --run은 MCP v3 로 띄우고(예전 값 1·2 도 v3) 환경의 토큰은 받지 않는다', async (t) => {
   t.mock.method(CodexProposer.prototype, 'check', async () => ({ ready: true, authMode: 'chatgpt', version: 'test' }));
-  for (const [requested, expected] of [[undefined, '3'], ['2', '2'], ['3', '3']]) {
+  for (const [requested, expected] of [[undefined, '3'], ['1', '3'], ['2', '3'], ['3', '3']]) {
     const s = await setup();
     try {
       s.dependencies.env = { HWPX_COWORK_TOKEN: 'other-private-token', OPENAI_API_KEY: 'other-key' };

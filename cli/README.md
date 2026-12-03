@@ -36,7 +36,7 @@ node $cli --mcp 3 --tools all describe read
 2. `call`은 목록에 있는 도구를 입력 스키마에 맞춰 호출합니다. 도구가 `doc_id`를 받으면 `--doc` 또는 JSON 인자로 ID를 전달할 수 있습니다.
 3. `--args`, `--stdin`, `--args-file` 중 하나로 JSON 객체를 전달합니다. 파일을 쓰면 `--work-dir`에 지정한 작업 폴더 안에 두세요.
 
-`--mcp 1|2|3`, `--tools all|core`, `--lean`은 이 제품의 연결 선택입니다. 오래된 서버나 별도 MCP 서버의 도구 목록은 달라질 수 있습니다. AI 작업을 여러 CLI 호출로 이어갈 때는 `task`, `edit`, `finish`에 같은 `--session`을 사용하고 반환된 `request_id`와 `expected_attempt`를 전달합니다. HTTP MCP 전송 세션은 각 명령의 실행 동안 유지됩니다.
+`--tools all|core`는 이 제품의 도구 범위 선택입니다. MCP 는 v3 하나입니다(2026-12-03 — 예전 `--mcp 1|2`·`--lean`은 받기만 하고 v3로 연결합니다). 오래된 서버나 별도 MCP 서버의 도구 목록은 달라질 수 있습니다. AI 작업을 여러 CLI 호출로 이어갈 때는 `task`, `edit`, `finish`에 같은 `--session`을 사용하고 반환된 `request_id`와 `expected_attempt`를 전달합니다. HTTP MCP 전송 세션은 각 명령의 실행 동안 유지됩니다.
 
 표준 MCP 클라이언트는 연결된 서버가 제공하는 도구를 호출합니다. 다른 MCP 서버에서도 `list`, `describe`, `call`을 쓸 수 있습니다. 해당 서버가 HWPX 편집 도구를 제공할 때 그 도구를 호출할 수 있습니다. HWPX Cowork에서는 일반 문서 외에도 서버가 등록한 표, 서식, 그림, 메모, 검토, 작업 관리 도구를 쓰며 서버의 ACL과 문서 설정이 적용됩니다.
 

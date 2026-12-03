@@ -9,10 +9,11 @@ import { createPersonalAi } from '../server/personal-ai.js';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
 import { startServer, fixture } from './helpers/server.mjs';
+import { openaiTurn, fakeBrief, fakeToolContext } from './helpers/apiv3-fake.mjs';
 
 const KEY = 'baze_TEST_KEY_abcdefWXYZ';
-// 빈 결과는 변경 불필요 사유가 있어야 완료(api-tool-loop requireResult) — 검토만 하는 가짜 답은 사유를 단다
-const result = (over = {}) => ({ proposals: [], alternatives: [], comments: [], inserts: [], tables: [], summary: '개인 키로 검토했습니다.', instructionSummary: '검토', noChangesReason: '시험 — 고칠 곳 없음', ...over });
+// 2026-12-03: MCP 는 v3 하나 — 가짜 모델은 finish(변경 불필요 사유)·edit(done) 로 끝낸다(예전 최종 JSON 답은 지웠다)
+const finishTurn = (extra = {}) => openaiTurn([['finish', { summary: '개인 키로 검토했습니다.', no_changes_reason: '시험 — 고칠 곳 없음' }]], extra);
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
 
 function setup(t, { ai = {}, fetchImpl } = {}) {
@@ -30,7 +31,7 @@ test('로컬 API: 키 없이 저장·재시작 복원·모델 목록/연결 확�
     assert.equal(init.redirect, 'error', '로컬 주소에서 다른 서버로 리다이렉트하지 않는다');
     seen.push({ url, method: init.method, auth: new Headers(init.headers).get('authorization') });
     if (url.endsWith('/models')) return json({ data: [{ id: 'qwen/qwen3.8-27b' }] });
-    return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result()) }] }] });
+    return json(finishTurn());
   };
   const s = setup(t, { fetchImpl }); const user = { name: '로컬 사용자', role: 'admin' };   // 로컬 AI 는 관리자만(2026-11-12)
   const saved = s.personal.save(user, { gateway: 'local', provider: 'openai', model: 'qwen/qwen3.8-27b' });
@@ -42,7 +43,7 @@ test('로컬 API: 키 없이 저장·재시작 복원·모델 목록/연결 확�
   const restored = createPersonalAi({ config: s.config, fetchImpl });
   const ai = restored.forUser(user.name);
   assert.equal(ai.agentName, '로컬 AI qwen/qwen3.8-27b');
-  await ai.run({ kind: 'review', target: { ref: 's0/p0' }, contextItems: [{ ref: 's0/p0', text: '글', isTarget: true }] });
+  await ai.runV2({ brief: fakeBrief({ kind: 'review' }) }, { toolContext: fakeToolContext() });
   assert.equal(seen.at(-1).url, 'http://localhost:1234/v1/responses');
   assert.ok(seen.every(c => c.auth === null), '무인증 로컬 연결에는 인증 헤더를 보내지 않는다');
   assert.equal(seen.length, 3);
@@ -147,13 +148,13 @@ test('저장한 키로 만든 AI 는 BAZE 주소로 그 사람 키를 보내고,
   const seen = [];
   const s = setup(t, { fetchImpl: async (url, init) => {
     seen.push({ url: String(url), auth: new Headers(init.headers).get('authorization'), body: init.body ? JSON.parse(init.body) : null });
-    return json({ status: 'completed', model: 'gpt-6.1-sol', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result()) }] }], usage: { input_tokens: 3, output_tokens: 2 } });
+    return json(finishTurn({ model: 'gpt-6.1-sol', usage: { input_tokens: 3, output_tokens: 2 } }));
   } });
   s.personal.save({ name: '홍길동' }, { gateway: 'baze', provider: 'openai', model: 'gpt-6.1-sol', effort: 'medium', key: KEY });
   const ai = s.personal.forUser('홍길동');
   assert.equal(ai.agentName, 'API gpt-6.1-sol · 개인 키');
   assert.equal(s.personal.forUser('홍길동'), ai, '바뀌지 않았으면 같은 AI 를 다시 쓴다');
-  await ai.run({ kind: 'review', target: { ref: 's0/p0', text: '글' }, context: [{ ref: 's0/p0', text: '글', isTarget: true }], options: { count: 1 } });
+  await ai.runV2({ brief: fakeBrief({ kind: 'review' }) }, { toolContext: fakeToolContext() });
   assert.equal(seen[0].url, 'https://api.baze.co/v1/gateway/responses');
   assert.equal(seen[0].auth, `Bearer ${KEY}`);
   assert.deepEqual(seen[0].body.reasoning, { effort: 'medium' });
@@ -200,10 +201,9 @@ test('연결 확인은 모델 정보만 조회하고(생성 호출 없음) 결�
 
 test('서비스: 키를 등록한 사람의 요청은 서버가 그 사람 키로 처리하고, 등록하지 않은 사람은 대기열로 간다', async (t) => {
   const seen = [];
-  // 예전 연결(v1) 시험 — 서버 AI 기본이 새 연결(v2)이 된 뒤(2026-11-17) config.ai.mcp 로 예전 연결을 고른다
-  const s = setup(t, { ai: { mcp: 'v1' }, fetchImpl: async (url, init) => {
+  const s = setup(t, { fetchImpl: async (url, init) => {
     seen.push({ url: String(url), auth: new Headers(init.headers).get('authorization') });
-    return json({ status: 'completed', model: 'gpt-6.1-sol', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result({ comments: [{ ref: 's0/p0', find: '', text: '개인 키 의견' }] })) }] }], usage: { input_tokens: 5, output_tokens: 4 } });
+    return json(openaiTurn([['edit', { ops: [{ op: 'memo', at: 's0/p0', text: '개인 키 의견' }], done: '개인 키로 검토했습니다.' }]], { model: 'gpt-6.1-sol', usage: { input_tokens: 5, output_tokens: 4 } }));
   } });
   const store = new Store(path.join(s.tmp, 'store'));
   const hub = { msgs: [], broadcast(id, m) { this.msgs.push(m); }, broadcastAll(m) { this.msgs.push(m); } };

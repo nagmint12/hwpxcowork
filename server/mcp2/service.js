@@ -21,6 +21,8 @@ import { withdrawMethods, pidRanges } from '../proposal-withdraw.js';
 import * as MT from '../memotext.js';
 import { replaceRange, rangeConflicts, shortText } from './apply-check.js';
 import { captionPlaceText } from '../../engine/caption-place.js';
+import { SKILL_OPS, SkillSaveSchema, SkillUpdateSchema, SKILL_BRIEF, SKILL_GUIDE, runSkillOp } from '../agency-skill.js';
+import { agencySkillOn } from '../agency-flag.js';
 
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER']);
@@ -41,8 +43,8 @@ const BRIEF_WHOLE_CHARS = 12000;
 /** 이 지침(표준서식 작성 지침)의 예전 도구 이름을 새 연결의 op 로 읽는 법 — read view='guide' 응답 앞에 붙인다 */
 const GUIDE_NAMES_NOTE = "이 지침의 도구 이름은 예전 연결의 것이다. 새 연결에서는 이렇게 읽는다: propose_insert(after_ref, paragraphs) → edit 의 {op:'insert', after, paragraphs:[{text, style}]}(blank=true → text:''), format.styleId → style(스타일 이름), get_formatting → read(view='format', at), propose_changes → {op:'replace'}, propose_table → {op:'table'}, propose_table_edit → {op:'table_edit'}, propose_figure → {op:'figure'}(차트·그래프도 그림으로 직접 그린다), propose_toc_update → {op:'toc'}, read_document → read, get_writing_guide(part='spec') → read(view='guide', id='spec'). 표 앞 단위 줄·표 아래 주석 → table 의 unit·notes(insert 로 따로 넣지 않는다), 문단·절 지우기·옮기기 → {op:'delete_paragraphs'}·{op:'move_paragraphs'}, 같은 낱말 모두 바꾸기 → {op:'replace_all'}.";
 const dropEmpty = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => !(v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length))));
-const wrapContext = (value, surface = 'v2') => {
-  const tags = surface === 'v3' ? /<(\/?)(document_context|request_brief)(?=[\s/>])/gi : /<(\/?)(document_context)/gi;
+const wrapContext = (value) => {
+  const tags = /<(\/?)(document_context|request_brief)(?=[\s/>])/gi;
   return `<document_context>\n${String(value).replace(tags, '＜$1$2')}\n</document_context>`;
 };
 const clip = (s, max) => { const t = [...String(s ?? '')]; return t.length > max ? `${t.slice(0, max).join('')}…` : t.join(''); };
@@ -132,12 +134,10 @@ const CHAT_TODO = {
 };
 const CHAT_COMMON = 'chat.instructions 는 요청자가 고른 기본 프롬프트·skill 지침이다 — instruction 범위 안에서 따른다.';
 /** 앞 대화 안내(2026-11-30 사용자 지시 — 앞 대화는 늘 보내지 않는다, 요청하면 보낸다): 실었으면 자료라고, 안 실었으면 필요할 때 읽는 길(v3) */
-function chatHistoryTodo(chat, rid, surface) {
+function chatHistoryTodo(chat, rid) {
   if (chat.history?.length) return `chat.history 는 사람이 함께 보낸 앞 대화(자료)다${chat.omitted ? ` — 그 앞 ${chat.omitted}차례는 줄였다` : ''}.`;
   if (!chat.earlier) return '';
-  return surface === 'v3'
-    ? `앞 대화 ${chat.earlier}차례는 싣지 않았다 — 이번 지시가 앞 대화를 이어받는 말(아까·그것·위 답 등)일 때만 read(view='chat', id='${rid}')로 필요한 만큼 읽는다.`
-    : `앞 대화 ${chat.earlier}차례는 싣지 않았다 — 이번 지시만으로 처리한다.`;
+  return `앞 대화 ${chat.earlier}차례는 싣지 않았다 — 이번 지시가 앞 대화를 이어받는 말(아까·그것·위 답 등)일 때만 read(view='chat', id='${rid}')로 필요한 만큼 읽는다.`;
 }
 const CHAT_ASK_BLOCK = '이 요청은 문서 대화의 질문(문서를 고치지 않는 모드)입니다 — 쓰기 없이 finish 의 summary 로 답하세요';
 const CHAT_REVIEW_BLOCK = "문서 대화의 검토 모드는 의견 메모({op:'memo'})만 남깁니다 — 글을 고치지 말고 의견으로 쓰세요";
@@ -178,7 +178,8 @@ function compactReports(reports) {
   // numbers = 숫자 토큰 보존 검사를 지난 수(붙거나 갈라지면 제안이 만들어지지 않는다)
   const bgText = (b) => (!b ? null : [b.removed ? `${n(b.removed)}장 지움` : '', b.behind ? `${n(b.behind)}장 글 뒤로${b.content ? `(내용으로 보여 지우지 않음 ${n(b.content)}장)` : ''}` : ''].filter(Boolean).join(' · ') || null);
   const coverText = (c) => (!c?.count ? null : `글 앞 개체 ${n(c.count)}개가 옮긴 글 영역에 겹친다(${c.items.map((x) => `${x.ref} ${x.name} ${x.mm}mm`).join(' · ')}${c.count > c.items.length ? ' …' : ''}) — 글을 가릴 수 있다: remove_rest 로 지우거나, 쪽 배경이면 background:'behind'`);
-  return (reports || []).map((r) => (r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first })   // 문서 끼워 넣기(v3 실험 — §21)
+  return (reports || []).map((r) => (r.like ? dropEmpty({ table: r.table, like: r.like, rows: r.rows, cols: r.cols, after: r.after })   // 2026-12-03 예시 표 모양 새 표(table_like)
+    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first })   // 문서 끼워 넣기(v3 실험 — §21)
     : dropEmpty({ tables: r.tables, paragraphs: r.paragraphs, removed: r.removed, removed_rest: r.removedRest || null, kept: r.kept || null,
     backgrounds: bgText(r.backgrounds), warning: coverText(r.covering),
     dropped: r.dropped.length ? { count: r.dropped.length, why: [...new Set(r.dropped.map((d) => d.why))].join('·'), sample: r.dropped.slice(0, 5).map((d) => clip(d.text, 20)) } : null,
@@ -201,7 +202,7 @@ export const agentServiceMethods = {
    * 요청 내용(모델용 — 글과 주소만): 지시·대상·문서 얼개·대상 주변 글(문서 전체 대상이면 앞부분, 글이 글상자에 든 문서면 배치 요약)·할 일 한 줄.
    * 서식 번호·이력·해결 통계는 싣지 않는다(서식은 read view='format').
    */
-  async agentBrief(id, rid, user, { session = null, budget = BRIEF_CONTEXT_CHARS, surface = 'v2' } = {}) {
+  async agentBrief(id, rid, user, { session = null, budget = BRIEF_CONTEXT_CHARS } = {}) {
     return this._read(id, async () => {
       const { doc, meta } = await this._load(id);
       const r = this._req(meta, rid);
@@ -211,34 +212,7 @@ export const agentServiceMethods = {
       const refs = Array.isArray(t.refs) && t.refs.length ? t.refs : (t.ref ? [t.ref] : []);
       const map = docMap(doc, { title: meta.title });
       let context = ''; let more = null;
-      if (surface === 'v3') {
-        ({ context, more } = tsvBriefContext(doc, id, meta.version, t, refs, budget));
-      } else if (map.stats.floating) {
-        const page = pageLines(layoutLines(doc, { detail: false }).lines, { maxChars: budget });
-        context = page.text;
-        if (!page.done) more = `배치 요약이 길어 줄였다(${page.to}/${page.total}줄) — read(view='layout', cursor='layout:${meta.version}:${page.to}')`;
-      } else if (scope || !refs.length) {
-        // 문서 전체 대상의 from/to 는 문서 전체 본문 차례(0부터, to 제외)
-        const from = Number(t.from) || 0; const to = t.to == null ? Infinity : Number(t.to);
-        const pick = scope && (t.from != null || t.to != null) ? (s, b, g) => g >= from && g < to : null;
-        const { lines } = textLines(doc, { pick });
-        const whole = lines.reduce((n, l) => n + l.text.length + 1, 0);
-        const page = pageLines(lines, { maxChars: budget === BRIEF_CONTEXT_CHARS && whole <= BRIEF_WHOLE_CHARS ? whole + 100 : budget });
-        context = page.text;
-        if (!page.done) more = `문서가 길어 앞부분만 실었다(${page.to}/${page.total}줄) — 이어 읽기 read(view='text', cursor='text:${meta.version}:${page.to}'), 제목만 보려면 view='outline'`;
-      } else {
-        // 대상 문단과 앞뒤 2문단(구역마다)
-        const ranges = new Map();
-        for (const x of refs) { const m = /^s(\d+)\/p(\d+)/.exec(x); if (!m) continue; const cur = ranges.get(Number(m[1])) || [Infinity, -Infinity]; ranges.set(Number(m[1]), [Math.min(cur[0], Number(m[2]) - 2), Math.max(cur[1], Number(m[2]) + 2)]); }
-        const { lines } = textLines(doc, { pick: (s, b) => { const g = ranges.get(s); return !!g && b >= g[0] && b <= g[1]; } });
-        const targets = new Set(refs);
-        // 대상 표시: 그 문단(문단을 펼친 칸의 문단 줄 포함)과 그 문단 안의 것. 2026-11-19: 표 줄에 문단 주소가 생겨 '대상 표의 모든 줄' 조건은 뺐다(대상 칸 문단만 * 로)
-        const isTarget = (l) => !!l.ref && (targets.has(l.ref) || [...targets].some((x) => l.ref.startsWith(`${x}/`)));
-        const marked = lines.map((l) => ({ text: `${isTarget(l) ? '*' : ' '}${l.text}` }));
-        const page = pageLines(marked, { maxChars: budget });
-        context = page.text;
-        if (!page.done) more = `대상 주변이 길어 줄였다 — read(view='text', at='${refs[0]}')`;
-      }
+      ({ context, more } = tsvBriefContext(doc, id, meta.version, t, refs, budget));
       // 표 칸 대상이면 표 열쇠·줄·칸을 알려 준다(edit 의 at:{table,row,col})
       let cell = null;
       if (!scope && refs.length === 1 && /\/n\d+/.test(refs[0])) {
@@ -246,16 +220,18 @@ export const agentServiceMethods = {
       }
       const whole = !scope && refs.length === 1 && t.text && (() => { try { return doc.text(refs[0], 'final') === t.text; } catch { return false; } })();
       const target = scope ? dropEmpty({ scope: '문서 전체', from: t.from, to: t.to })
-        : dropEmpty({ ref: t.ref || (surface === 'v3' && refs.length === 1 ? refs[0] : null), refs: refs.length > 1 ? refs : null, text: whole ? null : (t.text || null), whole: whole || null, start: whole ? null : t.start, end: whole ? null : t.end, table: t.tableKey || null, cell });
+        : dropEmpty({ ref: t.ref || (refs.length === 1 ? refs[0] : null), refs: refs.length > 1 ? refs : null, text: whole ? null : (t.text || null), whole: whole || null, start: whole ? null : t.start, end: whole ? null : t.end, table: t.tableKey || null, cell });
       const closed = r.status === 'done' || r.status === 'cancelled';
       const count = Number(r.options?.count) || 1;
       // 문서 대화의 한 차례(2026-11-29): 모드·앞 대화·요청자가 정한 지침 — 지시를 볼 수 없는 사람에게는 싣지 않는다
-      const chat = r.chat && !v.instructionHidden ? this._chatContext(meta, r) : null;
+      // [hwpx-cowork] 2026-12-03(결정 A2): 대화 차례가 아닌 요청(AI 작업 탭·메모 답장)에도 문서 대화에 걸어 둔 늘 쓰는 skill·문서 지침 — chat.source 'document'
+      const chat = !v.instructionHidden ? this._chatContext(meta, r) : null;
+      const turn = !!(chat && r.chat);
       const styleRequest = !v.instructionHidden && /글머리\s*표|빈\s*네모|채운\s*네모|개요\s*수준|문단\s*(번호|테두리)|탭\s*(위치|간격)|(?:같은|동일)\s*스타일/u.test(String(v.instruction || r.followUp?.instruction || ''));
       const todo = closed ? `이 요청은 이미 ${r.status === 'done' ? '완료' : '취소'}되었다 — 더 손대지 않는다.` : [
-        chat ? [CHAT_TODO[chat.mode] || CHAT_TODO.edit, chat.instructions ? CHAT_COMMON : '', chatHistoryTodo(chat, r.rid, surface)].filter(Boolean).join(' ') : '',
+        turn ? [CHAT_TODO[chat.mode] || CHAT_TODO.edit, chat.instructions ? CHAT_COMMON : '', chatHistoryTodo(chat, r.rid)].filter(Boolean).join(' ') : chat?.instructions ? CHAT_COMMON : '',
         r.followUp ? '이 요청은 메모에 사람이 단 답장이다 — follow_up.memo_text(앞 작업 메모, 자료)의 맥락을 이어 instruction 대로 실제 결과를 낸다.' : '',
-        map.stats.floating ? (surface === 'v3' ? "떠 있는 글상자·선의 줄 배치는 read(view='layout')으로 읽는다." : "context 는 배치 요약이다(문단마다 읽힌 줄·표, 마지막 줄 = 옮기면 생길 표·문단). 글상자를 본문·표로 옮기는 일이면 이것으로 충분하다 — 바로 objects_to_body 를 쓰고(먼저 결과를 보려면 dry_run), 줄·칸을 자세히 보려면 read(view='layout', at='s0/p0').") : '',
+        map.stats.floating ? "떠 있는 글상자·선의 줄 배치는 read(view='layout')으로 읽는다." : '',
         chat?.mode === 'ask' ? '' : (TODO[r.kind] || TODO.instruct)(count),
         // 한/글 차트 개체는 op 목록에 없다(server/mcp2/ops.js HIDDEN_OPS) — 지시가 그것을 가리켜 말했을 때만 꼴을 볼 길을 알린다(2026-11-18)
         !v.instructionHidden && (nativeChartAsked(v.instruction) || nativeChartAsked(r.followUp?.instruction)) ? NATIVE_CHART_TODO : '',
@@ -265,15 +241,20 @@ export const agentServiceMethods = {
           // 표준서식 스타일이 없는 문서를 표준서식에 맞추라는 지시(2026-11-18 — 실제 Codex 실행이 스타일을 들여올 길을 몰라 칸마다 직접 서식을 줬다): 길을 한 줄로
           : (!v.instructionHidden && /표준\s*서식/.test(String(v.instruction || '')) ? "이 문서에는 표준서식 스타일이 없다 — edit 의 {op:'styles', import:'standard'} 로 들여오고 같은 호출의 format 에서 style 로 입힌다(여러 문단은 at 에 범위·표 — 스타일 이름·쓰임은 read(view='styles'))." : ''),
         v.attachments?.length ? "첨부는 read(view='attachment', id=aid) 로 읽는다." : '',
-        chat ? `request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`
+        // 2026-12-03: skill 첨부의 참조 자료·서식 파일 길(예전 get_request 의 skillGuide 몫 — MCP 는 v3 하나)
+        v.attachments?.some((a) => a.kind === 'skill' || /\.skill$/i.test(String(a.name || ''))) ? "skill 첨부의 참조 자료·서식 파일은 read_skill_resource·export_skill_resource 로 읽는다." : '',
+        turn ? `request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`
           : `끝나면 edit 의 done 에 공유 요약 1~2문장을 준다(쓰기 없이 끝낼 때는 finish). request_id=${r.rid}·expected_attempt=${v.attempt ?? 1}.`,
       ].filter(Boolean).join(' ');
       const existing = r.proposals.length || r.comments.length || r.resultAttachments.length
         ? { proposals: this._reqProposals(meta, r).filter((p) => !['rejected', 'undone', 'superseded'].includes(p.status)).length, memos: r.comments.length, files: r.resultAttachments.length, note: "이어받은 요청 — read(view='proposals') 로 이미 낸 결과를 보고 남은 일만 한다" } : null;
       return dropEmpty({
-        ...(surface === 'v3' ? { surface } : {}),
+        surface: 'v3',
+        // 기관 서식 skill(v3 실험)이 켜진 서버 — 실행기가 Codex 첫 입력의 op 꼴을 고른다(server/codex-ai.js). 꺼지면 싣지 않는다(기능 전 꼴)
+        ...(agencySkillOn() ? { agency_skill: true } : {}),
         doc_id: id, request_id: r.rid, attempt: v.attempt ?? 1, title: meta.title, status: r.status, kind: r.kind, label: v.label,
         ...(v.instructionHidden ? { instruction_hidden: true } : { instruction: v.instruction || '' }),
+        clarifications: v.clarifications,
         options: dropEmpty({ count: count > 1 ? count : null, format: r.options?.format || null }),
         target,
         follow_up: r.followUp ? dropEmpty({ memo_id: r.followUp.memoId, request: r.followUp.rid, memo_text: r.followUp.memoText, instruction: r.followUp.instruction }) : null,
@@ -283,7 +264,7 @@ export const agentServiceMethods = {
           earlier: !chat.history?.length && chat.earlier ? chat.earlier : null }) : null,
         attachments: (v.attachments || []).map((a) => dropEmpty({ id: a.aid, name: a.name, kind: a.kind, chars: a.chars, deleted: a.deleted || null })),
         existing,
-        map: map.text, context: wrapContext(context, surface), more, todo,
+        map: map.text, context: wrapContext(context), more, todo,
         claim: claim && (!claim.mine || claim.expired) ? dropEmpty({ mine: !!claim.mine, agent: claim.agent, by: claim.by, expires: claim.expires, expired: claim.expired || null }) : null,
       });
     });
@@ -293,7 +274,7 @@ export const agentServiceMethods = {
    * 읽기 보기 → { text } | { content }(그림 첨부).
    * view: text(기본) · layout · outline · map · tables · objects · format · memos · proposals · changes · fields · figures · attachments · attachment · page · guide · history · requests
    */
-  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, surface = 'v2' } = {}, user) {
+  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, session = null } = {}, user) {
     const limit = Math.max(1000, Math.min(Number(maxChars) || 20000, this.mcpLimit() - 600));
     // [hwpx-cowork 2026-12-01] 꼬리 넘김: 한도 바로 뒤에 남는 글이 한도의 1/4 이하면 이번 응답에 함께 준다(글자 수를 따로 주지 않은 읽기만, 응답 한도 안에서).
     // 운영 실행 4건 모두 21,618자 첨부를 20,000자에서 끊어 남은 1,473자를 받으려고 읽기를 한 번 더 불렀고(한 건은 그 때문에 모델 호출이 한 번 늘었다 — 입력 3.2만 토큰),
@@ -301,11 +282,10 @@ export const agentServiceMethods = {
     const softLimit = maxChars == null ? Math.min(limit + Math.floor(limit / 4), Math.max(limit, this.mcpLimit() - 600)) : limit;
     const compact = (v) => ({ text: JSON.stringify(v) });
     const paged = ['text', 'layout', 'outline', 'tables', 'objects'];
-    const targets = surface === 'v3' && view === 'targets';
+    const targets = view === 'targets';
     if (kinds && !targets) throw new ServiceError('BAD_ARGS', "kinds는 read(view='targets')에서 사용합니다");
     // 앞 대화(v3 — 2026-11-30): 대화 차례 요청의 앞 차례를 필요할 때 읽는다. id = 그 요청 번호
     if (view === 'chat') {
-      if (surface !== 'v3') throw new ServiceError('BAD_ARGS', "view='chat' 은 v3 연결에서 씁니다");
       const rid = Number(item);
       if (!Number.isInteger(rid) || rid <= 0) throw new ServiceError('BAD_ARGS', "read(view='chat') 에는 id 에 대화 요청 번호(request_id)를 줍니다");
       const meta = this._metaView(id);
@@ -319,7 +299,7 @@ export const agentServiceMethods = {
     if (paged.includes(view) || view === 'map' || targets) {
       return this._read(id, async () => {
         const { doc, meta } = await this._load(id);
-        const tsv = surface === 'v3' && (view === 'text' || view === 'tables' || targets);
+        const tsv = view === 'text' || view === 'tables' || targets;
         const key = tsv ? tsvCursorKey(id, view, at, item, find, kinds) : null;
         let from = 0, offset = 0;
         if (cursor && tsv) {
@@ -345,7 +325,7 @@ export const agentServiceMethods = {
         } else if (view === 'text') {
           if (cell) { const one = cellLines(doc, cell.t, cell.c, { mark: cell.mark }); lines = one.lines; head = one.head; }
           else {
-            const out = textLines(doc, { pick, surface });
+            const out = textLines(doc, { pick, surface: 'v3' });
             const exact = tsv && typeof at === 'string' && /^s\d+\/p\d+(?:\/n\d+)+$/.test(at);
             lines = exact ? out.lines.filter(l => l.ref === at) : out.lines;
             head = exact ? `문단 ${at} · ${lines.length}건` : `본문 문단 ${out.bodyTotal.toLocaleString('ko-KR')}개`;
@@ -404,7 +384,7 @@ export const agentServiceMethods = {
         const atText = at == null || at === '' ? '' : `, at=${typeof at === 'string' ? `'${at}'` : JSON.stringify(at)}`;
         const next = tsv ? tsvCursor(view, meta.version, page, key) : `${view}:${meta.version}:${page.to}`;
         const tail = page.done ? '' : `\n…이어 읽기(${page.to}/${page.total}줄): read(view='${view}'${atText}${find ? (tsv ? `, find=${JSON.stringify(find)}` : ', find=…') : ''}${kinds ? `, kinds=${JSON.stringify(kinds)}` : ''}${item ? `, id='${item}'` : ''}, cursor='${next}')`;
-        return { text: `${head ? `${head}${from ? `(줄 ${from}부터)` : ''}\n` : ''}${wrapContext(page.text, surface)}${tail}` };
+        return { text: `${head ? `${head}${from ? `(줄 ${from}부터)` : ''}\n` : ''}${wrapContext(page.text)}${tail}` };
       });
     }
     // 문서의 스타일 목록(2026-11-18 — docs/MCP_REDESIGN_2026-11-16.md §15): 이름과 쓰인 문단 수, 표준서식 스타일 가운데 없는 것과 들여오는 길.
@@ -510,27 +490,29 @@ export const agentServiceMethods = {
     // 쪽 구성 + 쪽 수 어림(2026-11-17, §10.4 나-7 — server/page-estimate.js). id=요청 번호면 그 요청의 대기 제안을 모두 반영한 쪽 수도
     if (view === 'page') return compact({ ...(await this.pageLayout(id)), pages: await this.agentEstimate(id, { rid: item != null && /^\d+$/.test(String(item)) ? Number(item) : null }) });
     if (view === 'guide') {
-      if (item && ['ops', 'table_edit', 'chart', 'page', 'styles', 'document'].includes(item)) return { text: opsGuide(item, surface) };
+      if (item && ['ops', 'table_edit', 'chart', 'page', 'styles', 'document'].includes(item)) return { text: opsGuide(item) };
+      // [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험)
+      if (item === 'skill' && agencySkillOn()) return { text: SKILL_GUIDE };
       // op 이름으로 물으면 그 op 의 자세한 꼴(2026-11-19 — 실제 Codex 실행이 id='replace' 로 물었다가 표준서식 작성 지침 4천 자를 받았다)
-      const one = item ? opGuide(item, surface) : null;
+      const one = item ? opGuide(item) : null;
       if (one) return { text: one };
       return compact({ names: GUIDE_NAMES_NOTE, ...(await this.writingGuide(id, { part: item === 'spec' ? 'spec' : 'guide' })) });
     }
     if (view === 'history') return compact(await this.history(id));
-    if (view === 'requests') return compact((await this.mcpListRequests(id, { mine: true, status: status || undefined }, user)).map((r) => dropEmpty({ doc_id: r.docId, request_id: r.rid, attempt: r.attempt, status: r.status, kind: r.kind, instruction: r.instructionHidden ? null : clip(r.instruction, 120), mine: r.claim?.mine || null })));
+    if (view === 'requests') return compact((await this.mcpListRequests(id, { mine: true, status: status || undefined, session }, user)).map((r) => dropEmpty({ doc_id: r.docId, request_id: r.rid, attempt: r.attempt, status: r.status, kind: r.kind, instruction: r.instructionHidden ? null : clip(r.instruction, 120), mine: r.claim?.mine || null })));
     throw new ServiceError('BAD_ARGS', `모르는 view: ${view}`);
   },
 
   /** 쪽 구성·개체 → 본문 ops 를 사본에서 미리 해 본다(문서는 그대로) → { labels, result, after(결과 문서 앞부분) } */
-  async agentPreviewStructure(id, ops, author, surface = 'v2') {
+  async agentPreviewStructure(id, ops, author) {
     return this._read(id, async () => {
       const { doc, meta } = await this._load(id);
       const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
-      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: (aid) => this._layoutAttachment({ id, meta }, aid), documentOf: (aid) => this._layoutDocument({ id, meta }, aid), author }));
+      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: (aid) => this._layoutAttachment({ id, meta }, aid), documentOf: (aid, op) => this._layoutDocument({ id, meta }, aid, op), author }));
       // 스타일 들여오기·여러 문단 서식만이면(2026-11-18) 글·주소가 그대로라 뒤 글을 싣지 않는다 — 무엇이 몇 곳인지는 labels 에 있다
       if (ops.every((op) => op.op === 'styles' || op.op === 'restyle')) return { labels: dry.labels };
-      const lines = textLines(clone, { surface }).lines;
-      const page = (surface === 'v3' ? pageTsvLines : pageLines)(lines, { maxChars: 3000 });
+      const lines = textLines(clone, { surface: 'v3' }).lines;
+      const page = pageTsvLines(lines, { maxChars: 3000 });
       return { labels: dry.labels, result: compactReports(dry.reports), after: `${page.text}${page.done ? '' : `\n… (${page.total}줄 가운데 ${page.to}줄)`}` };
     });
   },
@@ -545,20 +527,74 @@ export const agentServiceMethods = {
    * → { saved: [{ op, pid, ref, status? } | { op, pids:'12-15', count }], withdrawn?, structure?, failed?: [{ op, error }], completed?, pages, … }
    *   같은 op 에서 잇달아 저장된 제안은 한 줄(pids 범위 — 그 번호로 다시 거둘 수 있다, §10.4 나-10), replace_all 은 replaced·paragraphs·where
    */
-  async agentEdit(id, { ops, rid = null, dryRun = false, done = null, session = null, surface = 'v2' } = {}, user, agent) {
+  /**
+   * [hwpx-cowork] 2026-12-03 기관 서식 skill: ops 안의 skill_save·skill_update 를 처리하고 나머지 op 는 agentEdit 으로.
+   * 차례: skill op 꼴·대화 모드 검사 → skill op 미리 해 보기(예시 문단 읽기·묶음 크기 — 실패면 아무것도 저장 안 함) → 나머지 op 저장 → skill 저장 → done 이면 완료
+   */
+  async _agentSkillEdit(id, { ops, rid = null, dryRun = false, done = null, session = null } = {}, user, agent) {
+    this.assertDocRead(id, user);
+    const nothing = (errors) => ({ saved: [], failed: errors, note: NOT_SAVED });
+    const skillOps = []; const rest = []; const restIdx = []; const errors = [];
+    ops.forEach((o, i) => {
+      if (!SKILL_OPS.includes(o?.op)) { rest.push(o); restIdx.push(i); return; }
+      const r = (o.op === 'skill_save' ? SkillSaveSchema : SkillUpdateSchema).safeParse(o);
+      if (r.success) skillOps.push({ index: i, op: r.data });
+      else errors.push({ op: i, error: `ops[${i}] ${o.op}: ${r.error.issues.map((x) => `${x.path.join('.') || '(op)'} ${x.message}`).join(' · ')} — 꼴: ${SKILL_BRIEF[o.op === 'skill_save' ? 0 : 1]}` });
+    });
+    if (errors.length) return nothing(errors);
+    // 2026-12-03(검증): skill 은 요청자의 내 skill 로 저장된다 — 그 요청을 지금 맡은 세션(시도 번호까지 맞는 호출)이나 요청자 본인만.
+    // 남의 요청 번호로 부르면 NOT_OWNER(남의 skill 을 만들거나 새 판으로 덮지 못하게)
+    if (rid != null) {
+      const r = this._req(this._metaView(id), rid);
+      this._assertRequestAttempt(r, user);
+      if (!(r.by === user.name || this._holdsClaim(r, user, this._sessionOf(user, agent, session)))) {
+        throw new ServiceError('NOT_OWNER', `AI 작업 #${r.rid} 을 맡은 세션이나 요청자만 skill 을 저장·고칠 수 있습니다 — 이 요청은 그만두세요`, 403);
+      }
+    }
+    if (rid != null) {
+      let mode = null;
+      try { mode = this._req(this._metaView(id), rid)?.chat?.mode || null; } catch { mode = null; }
+      if (mode === 'ask') return nothing([{ op: skillOps[0].index, error: CHAT_ASK_BLOCK }]);
+      if (mode === 'review') return nothing([{ op: skillOps[0].index, error: `ops[${skillOps[0].index}] ${skillOps[0].op.op}: ${CHAT_REVIEW_BLOCK}` }]);
+    }
+    for (const s of skillOps) {
+      try { await runSkillOp(this, id, { op: s.op, rid, dryRun: true }, user, agent); }
+      catch (e) { return nothing([{ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${e.message}` }]); }
+    }
+    let out = { saved: [] };
+    if (rest.length) {
+      out = await this.agentEdit(id, { ops: rest, rid, dryRun, done: null, session }, user, agent);
+      if (out.failed?.length) return { ...out, failed: out.failed.map((f) => ({ ...f, op: restIdx[f.op] ?? f.op })) };
+    }
+    const skills = [];
+    for (const s of skillOps) {
+      try { skills.push({ index: s.index, ...(await runSkillOp(this, id, { op: s.op, rid, dryRun }, user, agent)) }); }
+      catch (e) { (out.failed ||= []).push({ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${e.message}` }); }
+    }
+    out = { ...out, skills, ...(dryRun ? { dry_run: true } : {}) };
+    if (done && !dryRun && !out.failed?.length) {
+      if (rid == null) return { ...out, completed: false, complete_note: 'done 은 request_id 와 함께 씁니다' };
+      try { const view = await this.completeRequest(id, rid, { summary: String(done), session }, user, agent); out.completed = view.status === 'done'; }
+      catch (e) { out.completed = false; out.complete_error = `오류(${e.code}): ${e.message}`; }
+    }
+    return out;
+  },
+
+  async agentEdit(id, { ops, rid = null, dryRun = false, done = null, session = null } = {}, user, agent) {
     const nothing = (errors) => ({ saved: [], failed: errors.map((e) => ({ op: e.index, error: e.error })), note: NOT_SAVED });
     // 빈 ops(2026-11-17 작업 Q — REPORT-G3.md: Z01 의 첫 edit 가 쪽 수만 보려는 ops:[] dry_run 이라 꼴 오류로 응답 한 번을 버렸다):
     // dry_run 이면 쪽 수 어림만(지금 문서·이 요청의 대기 제안을 모두 반영하면), 아니면 오류
     if (Array.isArray(ops) && !ops.length) {
       if (!dryRun) return nothing([{ index: 0, error: 'ops 가 비었습니다 — 쪽 수만 보려면 dry_run:true' }]);
       this.assertDocRead(id, user);
-      if (surface !== 'v3') return { dry_run: true, checked: 0, pages: await this.agentEstimate(id, { rid, author: this.authorName(user, agent) }) };
-      // v3(2026-11-20 §19): 글 범위 반영 검사·긴 한도·apply_check
+      // 2026-11-20 §19: 글 범위 반영 검사·긴 한도·apply_check
       const check = await this._read(id, async () => { const { doc, meta } = await this._load(id); return this._textApplyCheck(doc, meta, rid, []); });
       const pages = await this.agentEstimate(id, { rid, author: this.authorName(user, agent), check: true });
       return this._withApplyCheck({ dry_run: true, checked: 0, pages }, check, pages, (list) => this._gridOrderHints(id, rid, list));
     }
-    const parsed = parseOps(ops, { surface });
+    // [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험 — server/agency-skill.js): skill_save·skill_update 는 문서를 고치지 않고 skill 을 저장한다
+    if (agencySkillOn() && Array.isArray(ops) && ops.some((o) => SKILL_OPS.includes(o?.op))) return this._agentSkillEdit(id, { ops, rid, dryRun, done, session }, user, agent);
+    const parsed = parseOps(ops);
     if (parsed.errors.length) return nothing(parsed.errors);
     // 문서 대화의 모드(2026-11-29 — server/chat.js): 질문 = 문서를 고치지 않는다, 검토 = 의견 메모만
     if (rid != null) {
@@ -576,8 +612,7 @@ export const agentServiceMethods = {
       // 이 요청이 앞선 호출에서 낸, 아직 대기 중인 objects_to_body 제안 — 같은 문단의 개체 지우기를 뒤에 따로 제안하지 않게 prepareOps 에 알린다
       const earlier = rid == null ? [] : meta.proposals.filter((p) => p.rid === Number(rid) && p.type === 'page_layout' && p.status === 'pending')
         .flatMap((p) => (p.pageLayout?.ops || []).filter((op) => op.op === 'objects_to_body').map((op) => ({ pid: p.pid, at: op.at })));
-      const v3 = surface === 'v3';
-      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: v3, surface }));
+      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true }));
       // 거두기 대상(같은 요청·같은 작성자·대기 — server/proposal-withdraw.js)과 메모·답글을 붙일 자리는 저장 전에 본다(만들기 흉내는 메모를 만들지 않는다)
       for (const s of out.steps) {
         if (s.kind === 'withdraw') {
@@ -590,9 +625,8 @@ export const agentServiceMethods = {
         } else if (s.kind === 'reply' && !doc.memos().some((m) => m.id === s.input.memoId)) out.errors.push({ index: s.index, error: `ops[${s.index}] memo: 답글을 달 메모가 없습니다: ${s.input.memoId}(read view='memos' 의 id)` });
       }
       // 글 범위 반영 검사(2026-11-20 §19): 이 요청의 앞선 대기 제안과 이번 바꿈이 [모두 반영]에서 겹치는가 — 겹치면 이번 호출을 저장하지 않는다(뒤 것이 STALE)
-      // v3(실험 연결)에서만 — v2 기본 연결의 계약은 그대로(check = null)
       const wd = out.steps.find((s) => s.kind === 'withdraw');
-      out.check = v3 ? this._textApplyCheck(doc, meta, rid, out.steps, new Set(wd?.targets || [])) : null;
+      out.check = this._textApplyCheck(doc, meta, rid, out.steps, new Set(wd?.targets || []));
       for (const c of out.check?.newConflicts || []) out.errors.push({ index: c.op, error: `ops[${c.op}] replace: ${c.ref} 의 「${shortText(c.find)}」 는 이 요청이 앞서 낸 대기 제안 #${c.pid} 와 같은 글을 고칩니다 — [모두 반영]에서 뒤 것이 실패합니다. 같은 호출에 withdraw(pids:[${c.pid}])를 넣고 한 op 로 합쳐 내세요` });
       out.errors.sort((a, b) => a.index - b.index);
       return out;
@@ -605,7 +639,7 @@ export const agentServiceMethods = {
       if (sums.length) out.replace_all = sums;
       if (wstep) out.withdraw = { pids: pidRanges(wstep.targets) || null, count: wstep.targets.length };
       const st = prep.steps.find((s) => s.kind === 'structure');
-      if (st) out.structure = { ops: opList(st.indexes), ...(await this.agentPreviewStructure(id, st.ops, author, surface)) };
+      if (st) out.structure = { ops: opList(st.indexes), ...(await this.agentPreviewStructure(id, st.ops, author)) };
       // 2026-11-17(§10.4 나-7·나-9): 사본에서 제안을 만들고 이 요청의 앞선 대기 제안과 함께 반영해 본다 — 저장해도 실패할 op(failed)·반영에서 실패할 제안·쪽 수.
       // 한도를 넘으면 made 가 없고 예전 안내 글 그대로(server/page-estimate.js)
       // check: 모델이 일부러 묻는 검사라 긴 한도(server/page-estimate.js checkBudgetMs). 바꿈만이면 반영 충돌은 글 범위 검사가 끝까지 봤다 — 흉내는 쪽 수 몫
@@ -634,7 +668,17 @@ export const agentServiceMethods = {
     const saved = []; const failed = []; let structure = null; let stopped = null; let withdrawn = null;
     // 되돌릴 때 쓸 것: 이 호출이 만든 제안·메모·답글, 거둔 제안, 호출 전 첨부(그림 op 가 올린 첨부를 가린다)
     const made = []; const memos = []; const replies = []; let pulled = [];
-    const attachmentsBefore = prep.steps.some((s) => s.kind === 'figure') ? this._meta(id).attachments.map((a) => String(a.aid)) : null;
+    // 칸 안 그림(2026-12-02 — 표 고치기 제안 안 figure)도 저장할 때 첨부를 올린다(svg → PNG) — 되돌릴 때 거둘 수 있게 호출 전 첨부를 적어 둔다
+    const cellFigure = (x) => x.input?.type === 'table_edit' && (x.input.tableEdit?.ops || []).some((o) => o?.op === 'cell_paragraphs' && (o.paragraphs || []).some((e) => e?.figure));
+    const attachmentsBefore = prep.steps.some((s) => s.kind === 'figure' || (s.kind === 'proposals' && s.items.some(cellFigure))) ? this._meta(id).attachments.map((a) => String(a.aid)) : null;
+    const putCellFigure = async (r, f, src) => {
+      const stem = String(f.caption || '그림').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').trim().slice(0, 60) || '그림';
+      const png = await this.addAttachment(id, { name: `${stem}.png`, bytes: r.png }, user);
+      let svgAid = src.svgAid;
+      // SVG 원문도 글 첨부로(본문 그림 proposeFigure 와 같다 — 다시 고칠 때 읽는다). 첨부 한도 등으로 못 올려도 그림은 넣는다
+      if (!svgAid && r.svg != null) { try { svgAid = (await this.addAttachment(id, { name: `${stem}.svg`, bytes: Buffer.from(r.svg, 'utf8') }, user)).aid; } catch (e) { if (!(e instanceof ServiceError)) throw e; svgAid = null; } }
+      return { aid: png.aid, svgAid };
+    };
     const nowItems = [];
     const late = prep.steps.filter((s) => s.kind === 'memo' || s.kind === 'reply');
     const order = [...prep.steps.filter((s) => !late.includes(s)), ...late];
@@ -648,12 +692,32 @@ export const agentServiceMethods = {
         } else if (step.kind === 'proposals') {
           // 차례 '지금 적용'은 맨 뒤에 따로(권한이 없으면 제안으로 남긴다 — 옛 propose_toc_update 와 같다). 바로 반영되므로 다른 것이 모두 저장된 뒤에
           const plain = step.items.filter((x) => !x.input.applyNow); nowItems.push(...step.items.filter((x) => x.input.applyNow));
+          // 칸 안 그림의 svg 를 PNG 첨부로(_cellFigureInput — 실패하면 그 op 의 실패로)
+          const inputs = [];
+          for (const x of plain) {
+            if (!cellFigure(x)) { inputs.push(x.input); continue; }
+            try { inputs.push(await this._cellFigureInput(id, x.input, this._metaView(id).attachments, { dpi: 300, put: putCellFigure })); }
+            catch (e) { if (!e?.code) throw e; fail(e, x.index); break; }
+          }
+          if (failed.length) break;
           if (plain.length) {
-            const res = await this.proposeMany(id, plain.map((x) => x.input), user, agent, { rid });
+            const res = await this.proposeMany(id, inputs, user, agent, { rid });
             // 결과가 입력보다 많아도(서비스가 한 항목을 여럿으로 나눈 경우) 영수증을 만들다 죽지 않게 — 넘치는 것은 마지막 op 의 것으로 적는다
             res.forEach((r, i) => { const index = (plain[i] ?? plain[plain.length - 1]).index; if (r.ok) { made.push(r.proposal.pid); saved.push(receipt(index, r.proposal)); } else failed.push({ op: index, error: r.error }); });
           }
         } else if (step.kind === 'structure') {
+          // [hwpx-cowork] 2026-12-03 기관 서식 skill(v3): styles 의 apply_now(스타일 정의만 — 본문은 그대로)는 그것만 먼저 바로 반영한다 — 다음 호출의 insert {style} 이 그 이름을 쓰게.
+          // 바로 적용할 권한이 없으면 제안으로 남긴다(차례 apply_now 와 같은 문)
+          const nowOps = step.ops.filter((o) => o.op === 'styles' && o.apply_now);
+          if (nowOps.length) {
+            let q;
+            try { q = await this.propose(id, { type: 'page_layout', pageLayout: { ops: nowOps }, rid, applyNow: true }, user, agent); }
+            catch (e) { if (!['FORBIDDEN', 'DIRECT_APPLY_FORBIDDEN'].includes(e.code)) throw e; q = { ...(await this.propose(id, { type: 'page_layout', pageLayout: { ops: nowOps }, rid }, user, agent)), note: '바로 적용할 권한이 없어 제안으로 남겼습니다 — 반영된 뒤에 그 스타일을 insert 의 style 로 씁니다' }; }
+            made.push(q.pid);
+            saved.push(dropEmpty({ op: step.indexes[step.ops.indexOf(nowOps[0])] ?? step.indexes[0], pid: q.pid, status: q.status, labels: q.pageLayout?.labels, note: q.note }));
+            step.ops = step.ops.filter((o) => !nowOps.includes(o));
+            if (!step.ops.length) continue;
+          }
           const p = await this.propose(id, { type: 'page_layout', pageLayout: { ops: step.ops }, rid }, user, agent);
           made.push(p.pid);
           structure = dropEmpty({ ops: opList(step.indexes), pid: p.pid, status: p.status === 'pending' ? null : p.status, labels: p.pageLayout?.labels, result: compactReports(p.pageLayout?.result) });
@@ -884,6 +948,42 @@ export const agentServiceMethods = {
   },
 
   /**
+   * [hwpx-cowork] 2026-12-02 칸 안 그림(표 고치기 제안 cell_paragraphs 의 figure — server/mcp2/ops.js, 사용자 지시 '표 안 편집 = 본문 편집'): svg 글·svg 첨부는
+   * 본문 그림(proposeFigure)과 같은 셈으로 PNG 를 그려 그림 첨부로 바꾼다. 보일 폭: 모델이 width_mm 을 주었으면 그 폭(칸보다 넓으면 엔진이 거절), 아니면 svg 고유 폭을
+   * 칸 안쪽 폭 안으로(fit — engine/doc.js _cellObjectMakers). put(그린 것, figure, { svgAid }) → { aid, svgAid? } (저장 = 실제 첨부, 흉내 = 임시 첨부).
+   * 입력은 고치지 않고 바꾼 사본을 돌려준다(바꿀 것이 없으면 같은 것)
+   */
+  async _cellFigureInput(id, input, attachments, { dpi = 300, put }) {
+    if (input?.type !== 'table_edit' || !Array.isArray(input.tableEdit?.ops)) return input;
+    const svgOf = (f) => {
+      if (f.svg != null) return { svg: String(f.svg), svgAid: null };
+      if (f.aid == null) return null;
+      const a = (attachments || []).find((x) => String(x.aid) === String(f.aid));
+      if (a && (/\.svg$/i.test(a.name || '') || /\.svg$/i.test(a.file || ''))) return { svg: this.attach.bytes(id, a).toString('utf8'), svgAid: String(a.aid) };
+      return null;
+    };
+    const place = String(input.tableEdit.table || '').split('#')[0];
+    let changed = false;
+    const ops = [];
+    for (const o of input.tableEdit.ops) {
+      if (o?.op !== 'cell_paragraphs' || !Array.isArray(o.paragraphs) || !o.paragraphs.some((e) => e?.figure)) { ops.push(o); continue; }
+      const paragraphs = [];
+      for (const e of o.paragraphs) {
+        const f = e?.figure; const src = f ? svgOf(f) : null;
+        if (!src) { paragraphs.push(e); continue; }
+        const r = await this._renderFigure(id, { svg: src.svg, widthMm: f.widthMm, afterRef: place }, { dpi });
+        const made = await put(r, f, src);
+        const { svg, ...rest } = f;
+        const w = Number(r.widthMm);
+        paragraphs.push({ ...e, figure: { ...rest, aid: made.aid, ...(made.svgAid ? { svgAid: made.svgAid } : {}), ...(Number.isFinite(w) ? { widthMm: Math.max(5, Math.min(300, w)) } : {}), ...(f.widthMm == null ? { fit: true } : {}) } });
+        changed = true;
+      }
+      ops.push({ ...o, paragraphs });
+    }
+    return changed ? { ...input, tableEdit: { ...input.tableEdit, ops } } : input;
+  },
+
+  /**
    * 요청의 선점 상태만 → { doc_id, request_id, attempt, status, mine(이 세션이 맡고 있는가), expired(맡은 시간이 끝났는가) }. 문서를 읽지 않는다.
    * 실행기의 도구 연결(server/codex-mcp.js)이 쓰기 직전에 취소·다시 요청·선점 상실을 볼 때 쓴다 — 예전 연결의 그 확인은 get_request(요청 내용 전체를 만든다)라
    * 조각이 많은 문서에서는 쓰기마다 2초 가까이 걸렸다(2026-11-16 실제 실행: 서버 처리 2.5초인 edit 의 왕복이 4.35초)
@@ -892,7 +992,12 @@ export const agentServiceMethods = {
     this.assertDocRead(id, user);
     const meta = this._metaView(id); const r = this._req(meta, rid);   // 선점 상태만 본다 — 읽기 전용 meta
     const claim = this._agentFields(r, user, session).claim;
-    return { doc_id: id, request_id: r.rid, attempt: this._attempt(r), status: r.status, mine: !!claim?.mine, expired: claim ? !!claim.expired : true };
+    // [2026-12-03] 실행기 제어 REST(예전 연결의 get_request 대신 — server/worker.js): 맡은 시간 끝(expires)·질문한 시도(asked_attempt)·요청자(by — 개인 지침)·
+    // 요청의 실행 설정(run_settings)·지시를 볼 수 없는 요청(instruction_hidden)·실패 사유(error). 앞 여섯 칸(문서·요청·시도·상태·mine·expired)은 그대로
+    const hidden = !(this._canEditRequest(user, r) || this._sharesWith(user.name, r.by, r));
+    return { doc_id: id, request_id: r.rid, attempt: this._attempt(r), status: r.status, mine: !!claim?.mine, expired: claim ? !!claim.expired : true,
+      expires: claim?.expires ?? null, asked_attempt: !hidden && r.clarifications?.length ? r.clarifications.at(-1).attempt : null, by: r.by ?? null,
+      run_settings: r.options?.runSettings ?? null, instruction_hidden: hidden, error: r.error || null };
   },
 
   /**

@@ -1,7 +1,7 @@
-// node --test tests/propose_delete.test.mjs — 개체 지우기 제안(propose_delete — 2026-11-10).
+// node --test tests/propose_delete.test.mjs — 개체 지우기 제안(예전 propose_delete — 2026-11-10, 2026-12-03 부터 MCP v3 edit 의 delete_objects op).
 // 글상자 206개를 없애라는 지시에 AI 가 '도형째 지우는 도구가 없어' 글상자 안 글을 비우는 제안 206건을 낸 일이 있어 만든 도구다.
 // 엔진(ownObjects · nestedAfterRemoval · removeOwnObjects/removeOwnObjectsTracked 의 kinds)과 서버 제안 → 적용(고친 글만: 바로 지움 /
-// 변경 추적으로: 개체 지움 변경) → 되돌리기, 같은 문단 안 다른 제안의 중첩 주소 옮기기·되돌리기, MCP·lean·작업 기록 글을 본다.
+// 변경 추적으로: 개체 지움 변경) → 되돌리기, 같은 문단 안 다른 제안의 중첩 주소 옮기기·되돌리기, MCP v3·작업 기록 글을 본다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,8 +9,9 @@ import { HwpxDoc } from '../engine/doc.js';
 import * as MT from '../server/memotext.js';
 import { activityItem } from '../server/activity.js';
 import { TOOL_PROFILES } from '../server/tool-profiles.js';
-import { COMPLETABLE_TOOLS } from '../server/lean.js';
+import { opsBrief } from '../server/mcp2/ops.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
 
 const author = '홍길동(Claude)';
 const reload = async (d) => HwpxDoc.load(await d.save());
@@ -71,11 +72,12 @@ test('엔진: ownObjects·nestedAfterRemoval·removeOwnObjects(kinds) — 고른
   assert.deepEqual(nestedOf(r, 's0/p8'), nestedOf(source, 's0/p8'));
 });
 
-test('도구 목록·진행 기록·메모 글: propose_delete 가 API·Codex 실행기와 lean 완료 도구에 들고, 작업 기록 글은 지울 개체를 센다', () => {
-  assert.ok(TOOL_PROFILES.api.includes('propose_delete') && TOOL_PROFILES.codex.includes('propose_delete'));
-  assert.ok(COMPLETABLE_TOOLS.includes('propose_delete'));
-  assert.equal(activityItem('propose_delete', { ref: 's0/p0' }).label, '개체 지우기 제안');
-  assert.equal(activityItem('propose_delete', { refs: ['s0/p0', 's0/p3'] }).label, '개체 지우기 제안 2곳');
+test('도구 목록·진행 기록·메모 글: delete_objects op 가 API·CLI 실행기의 edit 에 들고(완료 done 도), 작업 기록 글은 지울 개체를 센다', () => {
+  assert.ok(TOOL_PROFILES.api.includes('edit') && TOOL_PROFILES.cli.includes('edit'));
+  assert.match(opsBrief(), /\{op:'delete_objects', at, kinds\?/);
+  assert.equal(activityItem('edit', { ops: [{ op: 'delete_objects', at: 's0/p0' }] }).label, '개체 지우기');
+  assert.equal(activityItem('edit', { ops: [{ op: 'delete_objects', at: 's0/p0' }, { op: 'delete_objects', at: 's0/p3' }] }).label, '개체 지우기 2');
+  assert.equal(activityItem('edit', { ops: [{ op: 'delete_objects', at: 's0/p0' }], done: '지움' }, { value: { completed: true } }).label, '개체 지우기 · 완료');
   const p = { pid: 3, type: 'delete', by: author, status: 'pending', ref: 's0/p0', delete: { what: 'objects', count: 257, names: [{ name: '글상자', n: 206 }, { name: '사각형', n: 51 }] }, log: [] };
   assert.equal(MT.deleteSummary(p), '글상자 206개 · 사각형 51개');
   const memo = MT.renderProposalMemo(p);
@@ -85,43 +87,48 @@ test('도구 목록·진행 기록·메모 글: propose_delete 가 API·Codex �
   assert.ok(log.includes(' · 개체 지우기: 글상자 206개 · 사각형 51개'), log);
 });
 
-/** MCP 도구 한 번 → 결과 JSON | { error } */
-async function mcp(srv, name, args, { lean = false, session = 'sessD' } = {}) {
-  const r = await fetch(`${srv.base}/mcp?agent=DeleteTest${lean ? '&lean=1' : ''}`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'X-Hwpx-Agent-Session': session, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text();
-  const line = raw.split(/\r?\n/).find((l) => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  return res.isError ? { error: res.content[0].text } : JSON.parse(res.content[0].text);
+/** MCP v3 edit 한 번 → 영수증 | { error }(오류 결과 또는 아무것도 저장하지 않은 영수증의 failed 글) */
+async function edit(m, docId, ops, extra = {}) {
+  const r = await m.raw('edit', { doc_id: docId, ops, ...extra });
+  const text = r.content[0].text;
+  if (r.isError) return { error: text };
+  const receipt = JSON.parse(text);
+  return receipt.saved?.length ? receipt : { error: JSON.stringify(receipt.failed || receipt), receipt };
 }
 
-test('서버: propose_delete → 적용(고친 글만 — 바로 지움)·다른 제안의 중첩 주소 옮김·되돌리기, 변경 추적으로는 개체 지움 변경·거절', { timeout: 120000 }, async () => {
+test('서버(MCP v3 delete_objects): 제안 → 적용(고친 글만 — 바로 지움)·다른 제안의 중첩 주소 옮김·되돌리기, 변경 추적으로는 개체 지움 변경·거절', { timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'off' });
+  const m = await connectV3(srv, 'a', { agent: 'DeleteTest', session: 'sessD' });
   try {
     const d0 = await mixedDoc();
     const doc = await uploadDoc(srv.base, srv.tokens.a, Buffer.from(await d0.save()), 'mixed.hwpx');
     const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
     const working = async () => HwpxDoc.load(await A(`${D}/file?kind=working`));
     const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '글상자를 지워 줘', route: 'queue', target: { ref: 's0/p8' } } })).request;
-    const got = await mcp(srv, 'get_request', { doc_id: doc.id, request_id: req.rid });
-    assert.match(got.howTo, /propose_delete/);
-    await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid });
+    // 도구 안내: edit 의 op 목록에 delete_objects
+    assert.match((await m.tools()).find((t) => t.name === 'edit').description, /\{op:'delete_objects', at, kinds\?/);
+    assert.equal((await m.task(doc.id, req.rid)).request_id, req.rid);
+    const rq = { request_id: req.rid, expected_attempt: 1 };
 
     // 같은 문단 안 다른 제안: 표 칸 '다'(n3)와 글상자 안 글(n0)
-    const pc = await mcp(srv, 'propose_changes', { doc_id: doc.id, request_id: req.rid, proposals: [{ ref: 's0/p8/n3', find: '다', replace: '다다' }, { ref: 's0/p8/n0', find: '글상자 안 글', replace: '바꾼 글' }] });
-    const [cellPid, boxPid] = (Array.isArray(pc) ? pc : pc.results).map((x) => x.proposal?.pid ?? x.pid);
+    const pc = await edit(m, doc.id, [{ op: 'replace', at: 's0/p8/n3', find: '다', with: '다다' }, { op: 'replace', at: 's0/p8/n0', find: '글상자 안 글', with: '바꾼 글' }], rq);
+    assert.ok(!pc.error, pc.error);
+    const pidOf = (receipt, op) => receipt.saved.find((x) => x.op === op).pid;
+    const [cellPid, boxPid] = [pidOf(pc, 0), pidOf(pc, 1)];
     assert.ok(cellPid && boxPid);
 
     // 틀린 주소(글상자 안 문단)·개체 없는 문단·모르는 종류
-    assert.match((await mcp(srv, 'propose_delete', { doc_id: doc.id, ref: 's0/p8/n0', request_id: req.rid })).error, /BAD_REF/);
-    assert.match((await mcp(srv, 'propose_delete', { doc_id: doc.id, ref: 's0/p0', request_id: req.rid })).error, /NO_OBJECT/);
-    assert.match((await mcp(srv, 'propose_delete', { doc_id: doc.id, ref: 's0/p8', kinds: ['memo'], request_id: req.rid })).error, /kinds|invalid|enum/i);
-    // lean 연결: 영수증에 지울 개체가 실리고 complete 로 완료까지
-    const del = await mcp(srv, 'propose_delete', { doc_id: doc.id, ref: 's0/p8', kinds: ['shape'], reason: '글상자 삭제', request_id: req.rid, expected_attempt: 1, complete: '글상자 지우기를 제안함.' }, { lean: true });
-    assert.deepEqual([del.type, del.ref, del.status, del.completed, del.delete], ['delete', 's0/p8', 'pending', true, { what: 'objects', kinds: ['shape'], count: 1, names: [{ name: '글상자', n: 1 }] }]);
-    assert.match((await mcp(srv, 'propose_delete', { doc_id: doc.id, ref: 's0/p8', kinds: ['shape'] })).error, /SAME/);
+    assert.match((await edit(m, doc.id, [{ op: 'delete_objects', at: 's0/p8/n0' }], rq)).error, /그 범위\(s0\/p8\/n0\)에 지울 개체가 없습니다/);   // 글상자 안 문단은 개체를 갖지 않는다(예전 BAD_REF)
+    assert.match((await edit(m, doc.id, [{ op: 'delete_objects', at: 's0/p0' }], rq)).error, /그 범위\(s0\/p0\)에 지울 개체가 없습니다/);   // 예전 NO_OBJECT
+    assert.match((await edit(m, doc.id, [{ op: 'delete_objects', at: 's0/p8', kinds: ['memo'] }], rq)).error, /delete_objects: kinds\.0 Invalid option/);
+    // 지울 개체를 저장하고 done 으로 완료까지(영수증은 제안 번호, 지울 개체는 제안에)
+    const delReceipt = await edit(m, doc.id, [{ op: 'delete_objects', at: 's0/p8', kinds: ['shape'], reason: '글상자 삭제' }], { ...rq, done: '글상자 지우기를 제안함.' });
+    assert.ok(!delReceipt.error, delReceipt.error);
+    assert.equal(delReceipt.completed, true, JSON.stringify(delReceipt));
+    const del = (await A(`${D}/proposals`)).find((x) => x.pid === delReceipt.saved[0].pid);
+    assert.deepEqual([del.type, del.ref, del.status, del.delete], ['delete', 's0/p8', 'pending', { what: 'objects', kinds: ['shape'], count: 1, names: [{ name: '글상자', n: 1 }] }]);
+    assert.equal((await A(`${D}/requests/${req.rid}`)).status, 'done');
+    assert.match((await edit(m, doc.id, [{ op: 'delete_objects', at: 's0/p8', kinds: ['shape'] }])).error, /SAME/);
     assert.equal((await working()).ownObjects('s0/p8').length, 2, '적용 전에는 그대로');
 
     // 수정본 반영은 안 된다(문서에 바로 적용만)
@@ -186,5 +193,5 @@ test('서버: propose_delete → 적용(고친 글만 — 바로 지움)·다른
     assert.equal(file.changes().length, 0);
     // 거절은 XML 그대로 — 차례까지(위 되돌리기로 바뀐 표 → 글상자 차례)
     assert.deepEqual(file.ownObjects('s0/p8'), [{ kind: 'table', name: '표' }, { kind: 'shape', name: '글상자' }]);
-  } finally { await srv.stop(); }
+  } finally { await m.close(); await srv.stop(); }
 });

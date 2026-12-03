@@ -10,14 +10,15 @@ import { readPipeSession, pipeHeader } from './desktop-pipe.js';
 async function connect() {
   const { values } = parseArgs({ options: { profile: { type: 'string' }, mcp: { type: 'string' }, tools: { type: 'string' }, agent: { type: 'string' }, lean: { type: 'boolean' } } });
   if (!values.profile || !path.isAbsolute(values.profile)) throw Error('--profile 뒤에 앱의 개인 문서함 설정 경로를 지정하세요.');
-  if ((values.mcp && !['1', '2', '3'].includes(values.mcp)) || (values.tools && !['core', 'all'].includes(values.tools))) throw Error('--mcp 1|2|3 및 --tools core|all 중에서 선택하세요.');
+  if ((values.mcp && !['1', '2', '3'].includes(values.mcp)) || (values.tools && !['core', 'all'].includes(values.tools))) throw Error('--mcp 3 및 --tools core|all 중에서 선택하세요.');
+  // MCP 는 v3 하나다(2026-12-03) — 예전 값 --mcp 1|2·--lean 은 받기만 하고 v3 로 연결한다(알림은 stderr — stdout 은 MCP 통로)
+  if (['1', '2'].includes(values.mcp) || values.lean) process.stderr.write('MCP 는 v3 만 지원합니다 — v3 로 연결합니다\n');
   const session = readPipeSession(values.profile);
   const cfg = JSON.parse(fs.readFileSync(path.join(values.profile, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
   const user = cfg.users?.find(u => u.role === 'admin');
   if (!user?.token || cfg.personal?.app !== true) throw Error('개인용 앱의 문서함을 선택하세요.');
   const query = new URLSearchParams();
-  if (values.lean) query.set('lean', '1');
-  for (const [key, value] of [['v', values.mcp], ['tools', values.tools], ['agent', values.agent]]) if (value) query.set(key, value);
+  for (const [key, value] of [['tools', values.tools], ['agent', values.agent]]) if (value) query.set(key, value);
   const stream = await new Promise((resolve, reject) => {
     const req = http.request({ socketPath: session.socketPath, path: '/local/stdio?' + query, headers: {
       Host: 'localhost', Authorization: 'Bearer ' + user.token, [pipeHeader]: session.key, Connection: 'Upgrade', Upgrade: 'hwpx-stdio',

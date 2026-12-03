@@ -12,7 +12,10 @@ import { fakeClaude } from './helpers/claude-cli.mjs';
 import { fakeCodex } from './helpers/codex-cli.mjs';
 
 const job = { type: 'request', docId: 'test-document', requestId: 7, attempt: 2 };
-const connection = { url: 'http://localhost:8787/mcp', token: 'private-hwpx-token', session: 'owned-test-session' };
+// 2026-12-03(MCP 는 v3 하나): CLI 실행기는 늘 요청 내용(brief, surface 'v3' — REST …/brief 와 같다)을 받는다
+const brief = { surface: 'v3', doc_id: job.docId, request_id: job.requestId, attempt: job.attempt, status: 'working', kind: 'review', instruction: '검토해 주세요',
+  target: { ref: 's0/p0', whole: true }, context: '<document_context>\n[s0/p0] 첫 문단\n</document_context>' };
+const connection = { url: 'http://localhost:8787/mcp', token: 'private-hwpx-token', session: 'owned-test-session', brief };
 const MARK = 'PERSONAL-MARKER-말투는-존댓말';
 
 async function temp(prefix) {

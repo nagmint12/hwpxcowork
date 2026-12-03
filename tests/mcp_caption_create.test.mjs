@@ -65,7 +65,7 @@ function requestOps(keys) {
 test('읽기·엔진: 캡션 없는 4단 중첩 표 — 캡션 줄이 없고, 캡션 넣기는 그 표 자신에만(번호 자동·번호 종류 표·옆 캡션은 표 폭을 줄여 맞춤)', async () => {
   const doc = await bareNestedDoc();
   assert.equal(doc.tables().filter((t) => t.caption).length, 0);
-  assert.doesNotMatch(pageTsvLines(textLines(doc, { surface: 'v3' }).lines).text, /캡션\(위치/);
+  assert.doesNotMatch(pageTsvLines(textLines(doc).lines).text, /캡션\(위치/);
   // 바깥 표부터 하나씩(반영할 때처럼 — 앞 표의 캡션 문단이 뒤 표 열쇠를 민다)
   for (let i = 0; i < 4; i++) {
     const key = keysOf(doc)[i];
@@ -94,11 +94,11 @@ test('이번 요청 꼴: 캡션 넣기 4개 + 빈칸 채우기 7개를 한 호�
   const { store, service, docId, rid } = await setup(t, await bareNestedDoc(), {});
   const keys = keysOf(await store.doc(docId));
   const ops = requestOps(keys);
-  const dry = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops }, user, 'codex');
+  const dry = await service.agentEdit(docId, { rid, dryRun: true, ops }, user, 'codex');
   assert.ok(!dry.failed?.length, JSON.stringify(dry.failed));
   assert.ok(!dry.apply_failed?.length, JSON.stringify(dry.apply_failed));
   assert.match(String(dry.apply_check), /^통과/, String(dry.apply_check));
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops }, user, 'codex');
+  const saved = await service.agentEdit(docId, { rid, ops }, user, 'codex');
   assert.ok(!saved.failed?.length, JSON.stringify(saved.failed));
   const props = await pending(service, docId);
   assert.equal(props.filter((p) => p.type === 'table_edit').length, 4, '표마다 캡션 넣기 제안 하나');
@@ -113,7 +113,7 @@ test('이번 요청 꼴: 캡션 넣기 4개 + 빈칸 채우기 7개를 한 호�
   assert.deepEqual(tables.map((x) => x.caption.text), TITLES.map((x) => `[표 ] ${x}`));
   for (const [ti, row, col, w] of FILLS) assert.equal(cellText(doc, now[ti], row, col), w, `표 ${'ABCD'[ti]} (${row}, ${col})`);
   // 읽기(v3 TSV)에 캡션 자리가 보인다
-  const text = pageTsvLines(textLines(doc, { surface: 'v3' }).lines).text;
+  const text = pageTsvLines(textLines(doc).lines).text;
   for (const [i, ko] of ['위', '오른쪽 위', '아래', '왼쪽 위'].entries()) assert.ok(text.includes(`▦ ${now[i]} 표 ${i === 3 ? '2×2' : '2×1'} · 캡션(위치: ${ko}) [`), `${now[i]} ${ko}\n${text}`);
   // 원래 표를 지우고 다시 만들지 않았다 — 표 id 그대로
   const ids = (d) => [...d.sections[0].xml.matchAll(/<hp:tbl\b[^>]*?\sid="(\d+)"/g)].map((m) => m[1]);
@@ -123,7 +123,7 @@ test('이번 요청 꼴: 캡션 넣기 4개 + 빈칸 채우기 7개를 한 호�
 test('반영 차례를 거꾸로(칸 채우기 → 안쪽 표 → 바깥 표)해도 제 자리에 · 되돌리기는 캡션째 없애고 주소를 당긴다', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t, await bareNestedDoc());
   const keys = keysOf(await store.doc(docId));
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: requestOps(keys) }, user, 'codex');
+  await service.agentEdit(docId, { rid, ops: requestOps(keys) }, user, 'codex');
   const props = await pending(service, docId);
   for (const p of [...props].reverse()) await service.applyProposal(docId, p.pid, user);
   let doc = await store.doc(docId);
@@ -146,27 +146,27 @@ test('반영 차례를 거꾸로(칸 채우기 → 안쪽 표 → 바깥 표)해
   assert.equal(cellText(doc, keysOf(doc)[3], 1, 0), 'あ');
 });
 
-test('오류와 꼴: 캡션 있는 표에 caption · 캡션 없는 표에 자리만 · 번호만 든 글 · v2 는 caption 을 모르는 키로', { timeout: 60000 }, async (t) => {
+test('오류와 꼴: 캡션 있는 표에 caption · 캡션 없는 표에 자리만 · 번호만 든 글 · 꼴 검사는 caption 을 받는다', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t, await bareNestedDoc());
   const [A, B] = keysOf(await store.doc(docId));
-  const only = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'RIGHT' }] }] }, user, 'codex');
+  const only = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'RIGHT' }] }] }, user, 'codex');
   assert.match(JSON.stringify(only.failed), /이 표에는 캡션이 없습니다 — 캡션을 새로 넣으려면 같은 \{op:'table'\} 에 caption:'제목'\(번호는 자동\)을 함께 줍니다/);
-  const num = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption: '표 3.' }] }] }, user, 'codex');
+  const num = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption: '표 3.' }] }] }, user, 'codex');
   assert.match(JSON.stringify(num.failed), /캡션 글\(caption\)이 비었습니다/);
   // 사람이 적은 번호는 떼고 제목만(새 표 캡션과 같다)
-  const strip = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption: '표 7. 일정표' }] }] }, user, 'codex');
+  const strip = await service.agentEdit(docId, { rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption: '표 7. 일정표' }] }] }, user, 'codex');
   assert.ok(!strip.failed?.length, JSON.stringify(strip.failed));
   for (const p of await pending(service, docId)) await service.applyProposal(docId, p.pid, user);
   const doc = await store.doc(docId);
   const b = doc.tables({ captionPlace: true })[1];
   assert.equal(b.caption.text, '[표 ] 일정표');
   assert.equal(b.caption.side, 'TOP', '자리를 주지 않으면 표준서식 위');
-  const again = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'table_edit', table: b.key, ops: [{ op: 'table', caption: '또 넣기' }] }] }, user, 'codex');
+  const again = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'table_edit', table: b.key, ops: [{ op: 'table', caption: '또 넣기' }] }] }, user, 'codex');
   assert.match(JSON.stringify(again.failed), /이미 캡션이 있습니다 — 캡션 글은 그 캡션 문단 주소/);
   // 있는 캡션 꼴을 따른다: 문서에 캡션 표가 생긴 뒤 넣은 캡션도 같은 꼴(앞 글·뒤 글·문단 모양)
   const op = { op: 'table_edit', table: A, ops: [{ op: 'table', caption: '제목' }] };
-  assert.match(parseOps([op], { surface: 'v2' }).errors[0].error, /Unrecognized key: "caption"/);
-  assert.equal(parseOps([op], { surface: 'v3' }).errors.length, 0);
+  // 2026-12-03 MCP 는 v3 하나 — 예전 연결(v2)의 '모르는 키' 거절은 없어졌다
+  assert.equal(parseOps([op]).errors.length, 0);
 });
 
 test('figure_edit 캡션 넣기: 본문 그림(자리 생략 = 아래)·칸 안 그림(오른쪽 가운데 — 그림을 줄여 맞춤) — 제안 하나·번호 자동·되돌리기 · 오류', { timeout: 60000 }, async (t) => {
@@ -179,9 +179,9 @@ test('figure_edit 캡션 넣기: 본문 그림(자리 생략 = 아래)·칸 안 
   assert.deepEqual(built.doc.figures().map((f) => f.caption), [null, null]);
   const widths = built.doc.figures().map((f) => f.width);
   const { store, service, docId, rid } = await setup(t, built.doc);
-  const only = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p1#1', caption_position: 'TOP' }] }, user, 'codex');
+  const only = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p1#1', caption_position: 'TOP' }] }, user, 'codex');
   assert.match(JSON.stringify(only.failed), /이 그림에는 캡션이 없습니다\(s0\/p1#1\) — 캡션을 새로 넣으려면 caption:'제목'\(번호는 자동\)을 함께 줍니다/);
-  const out = await service.agentEdit(docId, { surface: 'v3', rid, ops: [
+  const out = await service.agentEdit(docId, { rid, ops: [
     { op: 'figure_edit', figure: 's0/p1#1', caption: '본문 그림 제목' },
     { op: 'figure_edit', figure: 's0/p2/n2#1', caption: '그림 3. 칸 안 그림 제목', caption_position: 'RIGHT', caption_align: 'CENTER' },
   ] }, user, 'codex');
@@ -201,12 +201,12 @@ test('figure_edit 캡션 넣기: 본문 그림(자리 생략 = 아래)·칸 안 
   assert.equal(figs[0].width, widths[0], '아래 캡션은 그림 크기 그대로');
   const inner = doc._tableTarget(doc.tables()[0].key).t.cells.find((c) => c.row === 1).width - 1020;
   assert.ok(figs[1].width < widths[1] && figs[1].width + 850 + 8503 <= inner, `칸 안 그림 ${widths[1]} → ${figs[1].width} (칸 안쪽 ${inner})`);
-  const again = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p1#1', caption: '또 넣기' }] }, user, 'codex');
+  const again = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p1#1', caption: '또 넣기' }] }, user, 'codex');
   assert.match(JSON.stringify(again.failed), /이 그림에는 이미 캡션이 있습니다\(s0\/p1#1\)/);
   // 되돌리기 — 캡션째 없어지고 그림 폭·번호 종류도 예전대로
   await service.undoProposal(docId, props[0].pid, user);
   doc = await store.doc(docId);
   assert.deepEqual(doc.figures().map((f) => [f.caption, f.width]), [[null, widths[0]], [null, widths[1]]]);
   assert.deepEqual([...doc.sections[0].xml.matchAll(/<hp:pic\b[^>]*\snumberingType="(\w+)"/g)].map((m) => m[1]), ['NONE', 'NONE']);
-  assert.equal(parseOps([{ op: 'figure_edit', figure: 's0/p1#1', caption: '제목' }], { surface: 'v3' }).errors.length, 0);
+  assert.equal(parseOps([{ op: 'figure_edit', figure: 's0/p1#1', caption: '제목' }]).errors.length, 0);
 });

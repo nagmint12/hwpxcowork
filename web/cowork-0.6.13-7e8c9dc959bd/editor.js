@@ -21,6 +21,12 @@
 //     (칩 '다른 곳에서 바뀜' [다시 열기] [이 글로 저장 = rev 없이 덮어쓰기]). 서버가 판을 주지 않으면(옛 서버) rev 없이 보낸다.
 //  4) 기준 버전이 바뀌면(store 가 문단·정보를 다시 읽음): 글이 같으면(메모·요청 메모만 늘어남) 조용히 새 기준으로 setBase,
 //     글이 다르면 내 수정이 없을 때 스크롤을 기억하고 작업본으로 다시 열고, 있으면 s.draft.behind(칩 '최신 반영 필요') — 정렬은 옛 기준 그대로.
+//     [hwpx-cowork] 2026-12-02 메모 맞추기: 글이 같아도 편집기 엔진 문서의 메모(플러그인 memoIds = hp:fieldBegin id)가 서버 메모(fieldId)와
+//     달라졌으면(연 뒤 서버에서 생기거나 지워진 메모 — 셸의 메모 달기·AI 작업 기록·AI 의견·남이 단 메모) 조용히 넘기지 않고 다시 연다
+//     (실시간·읽기 전용 = 맞춤 대기 → 다시 열기, 승인 방식에서 내 수정본이 없으면 저절로 다시 열기). 그래야 [메모 시작]·[메모 끝] 부호·부호 앞뒤 캐럿·
+//     지우기 묻기가 완료 여부와 관계없이 한/글처럼 있다(artifacts/codes-audit-20261202/1-memo-codes.md). 판정은 memo-sync.js, 본문·답글·완료만 바뀐 메모는
+//     다시 열지 않는다. 승인 방식에서 내 수정본이 있으면 종전처럼 조용히 기준만 옮긴다(수정본 파일에는 그 뒤 생긴 메모가 없고 다시 맞추기도 글이 같으면 할 일이
+//     없다 — '최신 반영 필요'를 띄우면 AI 작업마다 칩이 뜬다. MEMO_DRAFT 를 'behind' 로 두면 칩). 옛 편집기 번들(memoIds 없음)이면 종전 그대로.
 //  5) store 의 메모·제안·변경·요청·변경 요청·타이핑 중이 바뀌면 setAnnotations(100ms 묶음), s.active → setActive, s.focus → focusRange.
 //     내가 내 수정본에 반영해 두었고 지금도 편집기 글에 들어간 제안은 status 'adopted' 로 보낸다(강조·'내 수정본에 반영' 항목을 빼게).
 //     AI 작업 메모는 내 눈의 진행(§9.7)이 해결이면 resolved(해결된 메모처럼 숨김), 남은 반영 수 open·요청 번호 rid 를 싣는다(우클릭 '남은 제안 모두 반영(n)').
@@ -57,6 +63,7 @@ import { alignOffsets, lcsPairs } from './refmap.js';
 import { emptyDraft, adoptionInEffect } from './store.js';
 import { editorMode as modeOfInfo, quickAutoSend } from './view.js';
 import { requestPhase } from './ui.js';
+import { countIds, serverMemoIds, memoDiff, memoBaseline, addOk } from './memo-sync.js';
 
 const IDLE_MS = 2500;        // 자동 저장: 마지막 입력 뒤 쉼
 const MAX_MS = 15000;        // 쉬지 않고 쳐도 이 안에 한 번
@@ -73,6 +80,17 @@ const SYNC_LATE_IDLE_MS = 400;   // 그때는 이만큼만 쉬어도
 const SYNC_RETRY_MS = 150;   // 밀어 넣기·열기 중이면 이만큼 뒤 다시 본다
 const SYNC_BUSY_MS = 300;    // 플러그인이 BUSY(한글 조합·머리말 편집 중)면 이만큼 뒤 다시
 const SYNC_BUSY_MAX = 10;    // BUSY 가 이만큼 되풀이되면 다시 열기로
+// [hwpx-cowork] 2026-12-02 메모 맞추기(머리 주석 4)
+const MEMO_CHECK_MS = 250;   // 메모 목록·기준이 바뀐 뒤 이만큼 모아 한 번 견준다
+const MEMO_BUSY_MS = 400;    // 밀어 넣기·맞추기·잠금 중이면 이만큼 뒤 다시
+// [hwpx-cowork] 2026-12-02 메모 때문에 다시 열기와 입력의 경합: 다시 여는 동안(파일을 싣는 동안)은 편집기를 잠가 입력을 받지 않는다(머리 주석 7) —
+// 그래서 메모만 바뀐 판으로 다시 여는 것(승인 방식 저절로 열기·실시간 맞춤 대기)은 사용자가 편집기에서 마지막으로 치거나·키를 누르거나·누른 뒤
+// 이만큼 쉬었고 한글 조합 중이 아닐 때만 한다. 받는 사이 그런 일이 있으면 싣지 않고 쉰 뒤 다시 견준다(memoIdleLeft·openBody).
+// (그 전: 수정본이 끝난 뒤 다음 판 변화에 저절로 다시 열려, 받는 사이 편집기를 누르고 잠긴 동안 친 글이 사라졌다 — tests/ui_studio.py [7b] 간헐 실패)
+const MEMO_IDLE_MS = 3000;
+// 승인 방식 + 내 수정본에서 메모가 다를 때: 'quiet' = 종전처럼 기준만 옮김(수정본이 끝나 다시 열 때 들어옴), 'behind' = '최신 반영 필요' 칩(다시 맞추기 — 글이 같으면 서버가 할 일 없음)
+// 2026-12-02 사용자 결정: '최신 반영 필요' 칩을 띄운다.
+const MEMO_DRAFT = 'behind';
 // (2026-11-27) 실시간 저장 켬/끔 기억: 이 사람·이 문서마다 이 브라우저에(기본 켜짐 = 값 없음). 저장소를 못 쓰면 켜짐으로
 const LIVE_PAUSE_KEY = (me, id) => `hwpx.livePause:${encodeURIComponent(me || '')}:${encodeURIComponent(id || '')}`;
 export function readLivePause(me, id) { try { return localStorage.getItem(LIVE_PAUSE_KEY(me, id)) === '1'; } catch { return false; } }
@@ -382,6 +400,15 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   // 편집기 문서를 연 작업본의 판(2026-11-04): 메모만 바뀐 판은 다시 열지 않고 기준만 옮기므로(quietAdvance·맞추기) 편집기 문서의 메모는 이 판의 것
   // (+ 이 창이 밀어 넣어 바꾼 것)이다 — 밀어 넣기에 ?loaded= 로 실어 서버가 남이 단 메모를 지우거나 남이 지운 메모를 되살리지 않게 한다(server/live.js _memoKnown)
   let loadedVersion = 0;
+  // [hwpx-cowork] 2026-12-02 메모 맞추기(머리 주석 4, memo-sync.js): 이 열기(gen)의 실은 판·실은 순간의 엔진 메모(e0)·실은 판에서도 이미 달랐던 것(ok —
+  // 모르면 null), 메모 때문에 다시 열기로 한 id → 그때의 열기(gen) — 다시 연 뒤에도 그대로면 ok 로 넘긴다(다시 열기 되풀이 막기).
+  // memoAdvance = 메모를 견준 뒤 조용히 옮길 기준 판(글이 같은 새 판 — onBaseMaybeChanged)
+  let memoOpen = null;
+  const memoTried = new Map();
+  let memoTimer = null; let memoRun = null; let memoAgain = false; let memoAdvance = 0;
+  // (2026-12-02 경합) 편집기 안에서 마지막으로 키를 누르거나·누른(포인터) 시각, 한글 조합 중인가(hookFrame) — 편집(lastInputAt)이 아닌 것도 '치는 중'으로 본다.
+  // memoHolding = 메모 때문에 다시 열기가 편집기를 잠근 동안, memoLockKeys = 그동안 눌린(받지 못한) 글쇠 수 — 끝나면 알린다
+  let lastActAt = 0; let composing = false; let memoHolding = false; let memoLockKeys = 0;
   let mapMemo = { e: null, c: null, m: null };
   // 자동 저장
   let saveTimer = null; let firstEditAt = 0; let lastSeq = 0; let savedSeq = 0; let saving = null; let again = false; let failCount = 0;
@@ -419,6 +446,11 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     mode: 'review',  // v0.4: 'review' | 'live' | 'follow'(머리 주석 v0.4)
     syncing: false,  // v0.4: 남의 고침을 맞추는 중
     opens: 0,        // 편집기에 파일을 실은 횟수(시험 — 맞추기는 다시 열지 않는다)
+    // [hwpx-cowork] 2026-12-02 메모 맞추기(시험·문제 찾기): 견준 수·메모 때문에 다시 열기로 한 수·마지막 차이({ add, drop, at })·넘긴 차이 수·
+    // 승인 방식 내 수정본이라 미룬 차이 수(MEMO_DRAFT 'quiet')
+    memoChecks: 0, memoReopens: 0, memoLast: null, memoOk: 0, memoDeferred: 0,
+    // (2026-12-02 경합) 치는 중이라 메모 때문에 다시 열기를 미룬 수 · 그 다시 열기가 잠근 동안 받지 못한 글쇠 수(누적)
+    memoWaits: 0, memoLostKeys: 0,
     locked: '',      // 잠금 글(잠근 동안 셸이 편집기를 덮는다) — lock()
     focusRange: (p) => { const q = rangeToEd(p); return q ? call('focusRange', q, false) : Promise.resolve(false); },
     /** [motion] 범위의 화면 사각형(iframe client 좌표 — web/motion-fx.js). 지금 기준 범위를 편집기 기준으로 옮겨 묻는다. 짝이 없으면 [] */
@@ -427,6 +459,12 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     applyText: (p) => { const q = applyToEd(p); return q ? call('applyText', q, { ok: false, reason: 'READONLY' }) : Promise.resolve({ ok: false, reason: 'NO_PARAGRAPH' }); },
     insertParagraphAfter: (p) => { const q = afterToEd(p); return q ? call('insertParagraphAfter', q, { ok: false, reason: 'READONLY' }) : Promise.resolve({ ok: false, reason: 'NO_PARAGRAPH' }); },
     applyBatch: (items) => applyBatch(items),
+    /**
+     * [hwpx-cowork] 2026-12-02 편집기가 저절로 다시 여는 중인가(메모 맞추기·새 기준·맞추기 — 사람 동작의 잠금 말고) · 그것이 끝날 때까지 기다리기(ms 안에 끝나면 true).
+     * store 의 [반영]이 그 사이 눌려도 '잠겨 있습니다'로 실패하지 않고 기다렸다 이어서 한다(store.js editorSettled)
+     */
+    reopening: () => !!autoOpening || !!syncRun || !!memoRun || (h.loading && h.opens > 0),
+    whenIdle: (ms) => whenIdle(ms),
     /** 넣기 인자 skip(같은 기준 문단 뒤 내 초안 건너뛰기)을 쓸 수 있는가 — 옛 편집기 빌드면 false(store 가 예전 길로) */
     canInsertSkip: () => insertSkipOk(),
     applyFormatProposal,
@@ -565,8 +603,47 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     });
   }
 
+  // [hwpx-cowork] 2026-12-03 문서 옆 메모 칸(app.js .railover)은 편집기 iframe 위에 겹친 층이라, 편집기의 메뉴 펼침·창이
+  // 메모 카드와 겹치면 카드가 위에서 클릭을 가로챘다(운영 점검 livecheck/RESULT.md 결함 4 — 1280×800 에서 검토 하위 메뉴).
+  // 편집기에 메뉴·창·고르기 판이 열려 있는 동안 :root[data-editor-popup] 을 두고 collab.css 가 메모 칸을 숨긴다.
+  // 메뉴 줄의 class(열림)와 body 의 직속 자식(창·판은 body 에 붙는다)만 지켜본다 — 문서 그리기·캐럿에는 반응하지 않는다.
+  const POPUP_SEL = '.modal-overlay, .find-dialog, .compare-dialog, .context-menu, .shape-picker, .bullet-popup, .md-popup, #highlight-palette';
+  let popupOpen = false;
+  function setPopupFlag() {
+    const on = popupOpen && foreground && !destroyed;
+    if (on) document.documentElement.setAttribute('data-editor-popup', '');
+    else document.documentElement.removeAttribute('data-editor-popup');
+  }
+  function watchEditorPopups() {
+    const doc = iframe?.contentDocument;
+    if (!doc?.body) return;
+    const shown = (e) => e.getClientRects().length > 0 && doc.defaultView.getComputedStyle(e).visibility !== 'hidden';
+    const check = () => {
+      let open = !!doc.querySelector('#menu-bar .menu-item.open');
+      if (!open) for (const e of doc.querySelectorAll(POPUP_SEL)) if (shown(e)) { open = true; break; }
+      if (open !== popupOpen) { popupOpen = open; setPopupFlag(); }
+    };
+    let frame = 0;
+    const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; check(); }); };
+    const observer = new MutationObserver(later);
+    observer.observe(doc.body, { childList: true });
+    const menu = doc.getElementById('menu-bar');
+    if (menu) observer.observe(menu, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    for (const e of doc.querySelectorAll(POPUP_SEL)) observer.observe(e, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    doc.addEventListener('click', later, true);
+    doc.addEventListener('keyup', later, true);
+    stops.push(() => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      doc.removeEventListener('click', later, true);
+      doc.removeEventListener('keyup', later, true);
+      popupOpen = false; setPopupFlag();
+    });
+  }
+
   function setForeground(value) {
     foreground = value;
+    setPopupFlag();
     applyInert();
     if (foreground) syncOfficeTheme();
     else { editPending = null; flushEditing(); }
@@ -822,6 +899,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
   // 플러그인 'annotation-click' 은 표식을 누를 때도, 강조된 글을 그냥 눌러 캐럿을 놓을 때도 온다 — 패널 탭은 표식일 때만 옮긴다.
   // (표식은 mousedown 을 막아 편집기로 보내지 않지만, 편집기 창(iframe window)의 capture 단계는 그보다 먼저 지난다)
   function onFrameDown(e) {
+    lastActAt = Date.now();   // (2026-12-02 경합) 누르는 것도 '치는 중'(캐럿을 놓고 곧 친다)
     if (e?.type === 'pointerdown' && e.pointerType && e.pointerType !== 'mouse') touchDown(e);
     let mark = false;
     try { mark = !!e?.target?.closest?.('.cowork-marks'); } catch { mark = false; }
@@ -874,12 +952,52 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     try { w = iframe?.contentWindow || null; } catch { w = null; }
     if (!w || w === hookedWin) return;
     unhookFrame();
-    try { w.addEventListener('pointerdown', onFrameDown, true); w.addEventListener('mousedown', onFrameDown, true); w.addEventListener('paste', onFramePaste, true); w.addEventListener('focusin', onFrameFocus, true); hookedWin = w; } catch { hookedWin = null; }
+    try {
+      w.addEventListener('pointerdown', onFrameDown, true); w.addEventListener('mousedown', onFrameDown, true); w.addEventListener('paste', onFramePaste, true); w.addEventListener('focusin', onFrameFocus, true);
+      for (const t of FRAME_ACT_EVENTS) w.addEventListener(t, onFrameAct, true);
+      hookedWin = w;
+    } catch { hookedWin = null; }
   }
   function unhookFrame() {
     const w = hookedWin; hookedWin = null;
     if (!w) return;
-    try { w.removeEventListener('pointerdown', onFrameDown, true); w.removeEventListener('mousedown', onFrameDown, true); w.removeEventListener('paste', onFramePaste, true); w.removeEventListener('focusin', onFrameFocus, true); } catch { /* 편집기 창이 이미 없음 */ }
+    try {
+      w.removeEventListener('pointerdown', onFrameDown, true); w.removeEventListener('mousedown', onFrameDown, true); w.removeEventListener('paste', onFramePaste, true); w.removeEventListener('focusin', onFrameFocus, true);
+      for (const t of FRAME_ACT_EVENTS) w.removeEventListener(t, onFrameAct, true);
+    } catch { /* 편집기 창이 이미 없음 */ }
+  }
+  // (2026-12-02 경합) 편집기 안 키·한글 조합·입력 — 편집(플러그인 'edited')이 되기 전의 '치는 중'(메모 때문에 다시 열기를 미룬다 — MEMO_IDLE_MS)
+  const FRAME_ACT_EVENTS = ['keydown', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput'];
+  function onFrameAct(e) {
+    lastActAt = Date.now();
+    if (e?.type === 'compositionstart' || e?.type === 'compositionupdate') composing = true;
+    else if (e?.type === 'compositionend') composing = false;
+  }
+  /** 마지막으로 편집기에서 무엇을 한(편집·키·누름) 시각 */
+  const lastActivity = () => Math.max(lastInputAt, lastActAt);
+  /** 한글 조합 중인가 — compositionend 를 놓쳐도(조합 중 포커스가 빠지는 등) 10초 넘게 아무 키도 없으면 조합이 끝난 것으로 본다(영영 미루지 않게) */
+  const composingNow = () => composing && Date.now() - lastActAt < 10000;
+  /** 메모 때문에 다시 열려면 더 쉬어야 하는 ms(0 = 지금 열어도 됨). 한글 조합 중이면 한 번 더 기다린다 */
+  function memoIdleLeft() { return composingNow() ? MEMO_IDLE_MS : Math.max(0, MEMO_IDLE_MS - (Date.now() - lastActivity())); }
+  // 메모 때문에 다시 열기가 편집기를 잠근 동안 위쪽 문서(포커스를 둔 편집기 칸)에 눌린 글쇠를 센다 — 받지 못한 입력을 조용히 버리지 않고 끝나면 알린다
+  const onHostKey = (e) => {
+    if (!memoHolding || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = String(e.key || '');
+    if (!(k.length === 1 || k === 'Process' || k === 'Enter' || k === 'Backspace' || k === 'Delete')) return;
+    const t = e.target; const host = focusHost();
+    if (t === host || t === document.body || (el && el.contains(t))) memoLockKeys++;
+  };
+  document.addEventListener('keydown', onHostKey, true);
+  offs.push(() => document.removeEventListener('keydown', onHostKey, true));
+  /** 메모 때문에 다시 열기의 잠금이 끝났다 — 그동안 눌린 글쇠가 있으면 알린다 */
+  function memoHoldEnd() {
+    if (!memoHolding) return;
+    memoHolding = false;
+    const n = memoLockKeys; memoLockKeys = 0;
+    if (n > 0 && !destroyed) {
+      h.memoLostKeys += n;
+      toast('새 메모를 들이느라 편집기를 잠깐 잠갔습니다 — 그동안 누른 글자는 들어가지 않았습니다. 다시 입력해 주세요', { kind: 'error', ms: 6000 });
+    }
   }
   /** (2026-11-03) 앞 편집을 아직 공유 문서에 넣는 중(큰 잘라내기 등 — 서버 진행이 온 밀어 넣기)에 붙여넣으면: 붙인 글은 그 뒤 이어서 저장된다고 알린다 */
   function onFramePaste() {
@@ -909,6 +1027,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       iframe = studio.element || el.querySelector('iframe');
       iframe?.setAttribute('title', '문서 편집기');
       linkTabSurface();
+      watchEditorPopups();
       syncOfficeTheme();
       applyInert();
       cw = await waitCowork();
@@ -968,12 +1087,14 @@ export function mountEditor(el, d, { foreground = true } = {}) {
    * 끝날 때까지 편집기를 잠근다(덮개 '새 기준으로 여는 중…') — 싣는 동안 친 글은 옛 문서·엉뚱한 캐럿 자리로 가거나 사라지므로 아예 받지 않는다.
    * 처음·다시 열기(저절로가 아님)는 여는 내내 입력만 막는다(셸이 '편집기를 불러오는 중'을 보인다).
    */
-  async function open({ keepScroll = false, auto = false, sync = false, live = false } = {}) {
+  async function open({ keepScroll = false, auto = false, sync = false, live = false, memo = false } = {}) {
     if (!studio || !cw || destroyed) return;
     hookFrame();
     const gen = ++loadGen;
     const quiet = auto || sync;
     const seq0 = lastSeq;
+    // (2026-12-02 경합) 메모 때문에 저절로 다시 열기(memo): 시작한 시각 — 받는 사이 편집기에서 무엇을 했으면 싣지 않는다(openBody)
+    const t0 = Date.now();
     if (auto) autoOpening = gen;
     let release = quiet ? null : lock('', { silent: true });
     try {
@@ -981,9 +1102,10 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       if (saving) { try { await saving; } catch { /* 저장 실패는 칩이 보여 준다 */ } }
       if (pushing) { try { await pushing; } catch { /* 칩이 보여 준다 */ } }
       if (gen !== loadGen || destroyed) return;
-      await openBody({ gen, quiet, auto, sync, live, seq0, keepScroll, hold: (label) => { release?.(); release = lock(label); } });
+      await openBody({ gen, quiet, auto, sync, live, seq0, keepScroll, memo, t0, hold: (label) => { release?.(); release = lock(label); if (memo) { memoHolding = true; memoLockKeys = 0; } } });
     } finally {
       release?.();
+      if (memo) memoHoldEnd();
       if (autoOpening === gen) autoOpening = 0;
     }
   }
@@ -1061,7 +1183,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     return readOnce();
   }
 
-  async function openBody({ gen, quiet, auto, sync, live, seq0, keepScroll, hold }) {
+  async function openBody({ gen, quiet, auto, sync, live, seq0, keepScroll, hold, memo = false, t0 = 0 }) {
     const scroll = keepScroll ? readScroll() : null;
     const zoom = keepScroll && h.opens > 0 ? manualZoom(iframe) : null;
     let fxOpen = false;   // [motion] 이 열기가 모션에 다시 열기를 알렸는가(끝도 꼭 알린다)
@@ -1100,6 +1222,15 @@ export function mountEditor(el, d, { foreground = true } = {}) {
         if (ver > base.version) s.draft.behind = ver - base.version;
         return;
       }
+      // [hwpx-cowork] 2026-12-02 메모 때문에 저절로 다시 열기: 받는 사이 편집기를 누르거나 키를 눌렀거나(아직 편집은 아님) 한글을 조합 중이면 싣지 않는다 —
+      // 싣는 동안은 아래 hold 로 잠가 입력을 받지 않아, 캐럿을 놓고 이어 친 글이 사라졌다(tests/ui_studio.py [7b] 간헐). 쉰 뒤 다시 견준다(memoCheck —
+      // 그새 친 글이 생겼으면 내 수정본처럼 '최신 반영 필요'). 글이 바뀐 판의 저절로 열기는 종전 그대로(위 검사)
+      if (memo && !live && (composingNow() || lastActivity() >= t0)) {
+        memoAdvance = Math.max(memoAdvance, Number(s.paraVersion) || 0);
+        h.memoWaits++;
+        memoCheckSoon(memoIdleLeft() + 50);
+        return;
+      }
       // 다른 곳에서 바뀐 수정본을 받는 사이 이 창에서 치기 시작했다 — 덮어쓰지도 버리지도 않고 저장을 멈춰 묻는다
       if (sync && (lastSeq !== seq0 || saving || h.dirty)) { stopForElsewhere(!!mine?.cr, newerBase(mine)); return; }
       // 여기부터 파일을 싣는다 — 저절로 다시 여는 것도 끝날 때까지 잠근다(머리 주석 7: 싣는 동안 친 글이 엉뚱한 자리로 가지 않게)
@@ -1130,12 +1261,15 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       // 그사이 반영해 둔 제안이 대기로 다시 그려지고 결과 창·레일이 '내 수정본에 반영' 단추를 다시 보인다(adoptedNow·ui.js adoptedByMe 가 s.draft 를 본다)
       h.openPhase = 'draftState';
       const st = await call('draftState', undefined, null);
+      // [hwpx-cowork] 2026-12-02 메모 맞추기: 실은 순간의 엔진 메모(이 뒤 내 편집으로 빠지거나 생긴 메모를 서버에서 바뀐 메모와 가른다 — memo-sync.js E0)
+      const memo0 = memoSyncOn() ? await engineMemoIds() : null;
       h.openPhase = 'done';
       if (gen !== loadGen || destroyed) return;
       savedShape = shapeOf(st);
       base = { version, sig: sigOk ? textSig(paragraphs) : null, pars: paragraphs };
       loadedFormatVersion = Math.min(formatVersion, version);
       loadedVersion = source === 'working' ? version : 0;
+      memoOpen = memo0 ? { gen, version, e0: memo0, okMissing: null, okExtra: null } : null;
       savedSeq = lastSeq; h.dirty = false;
       h.baseVersion = version; h.source = source;
       known = draftSig(mine?.cr); rev = fileRev ?? revOf(mine);
@@ -1157,6 +1291,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       // 연 사이 기준이 또 바뀌었으면 맞춘다 · 연 사이 문서 설정이 또 바뀌었으면(WS doc settings) 새 방식으로(잠금이 풀린 뒤)
       if (autoOpening && autoOpening <= gen) autoOpening = 0;   // 이 열기와 그보다 앞선(이미 그만둔) 저절로 열기
       onBaseMaybeChanged();
+      // [hwpx-cowork] 2026-12-02 연 사이 서버에서 바뀐 메모가 있는지(실은 판에서부터 다른 것은 ok 로 — memoCheck)
+      memoCheckSoon(0);
       setTimeout(() => maybeSwitchMode(), 0);
     } catch (e) {
       if (gen !== loadGen || destroyed) return;
@@ -1456,7 +1592,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
         // 잠깐 끊긴 것일 수 있다 — 저장 안 된 것이 있으면 5초·10초·15초 뒤 다시 해 본다(그 뒤로는 칩의 [다시]·다음 입력이)
         else if (dirty && s.draft.error && !s.draft.stale && failCount <= RETRY_MS.length) scheduleSave(RETRY_MS[failCount - 1]);
         // 수정이 기준과 같아졌는데(변경 요청 없음) 그새 기준 글이 바뀌어 있었다 → 최신 기준으로 다시 연다
-        else if (!dirty && !s.myCr && s.draft.behind > 0) open({ keepScroll: true, auto: true });
+        // ((2026-12-02 경합) 'behind' 면 메모만 늘어난 판도 behind 라 내 수정본이 끝나자마자 여기서 열린다 — 받는 사이 누르거나 키를 누르면 싣지 않고
+        // 쉰 뒤 다시 본다(memo: openBody → memoCheck → 글이 바뀐 판이면 onBaseMaybeChanged 가 종전처럼 연다))
+        else if (!dirty && !s.myCr && s.draft.behind > 0) open({ keepScroll: true, auto: true, memo: true });
       }
     }
   }
@@ -1618,13 +1756,17 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (version >= (Number(s.paraVersion) || 0)) { s.paragraphs = paragraphs; s.paraVersion = version; }
   }
   const reopenRequired = () => s.draft.tutorialRestored || s.draft.fileReplaced;
-  /** 맞춤 대기에 더한다(남의 고침·섞인 밀어 넣기). by·refs = 고친 사람·그 자리(지금 기준 ref — 밑줄 색), force = 판을 몰라도 확인 */
-  function wantSync({ version = 0, by = null, refs = [], force = false, formatting = false } = {}) {
+  /**
+   * 맞춤 대기에 더한다(남의 고침·섞인 밀어 넣기). by·refs = 고친 사람·그 자리(지금 기준 ref — 밑줄 색), force = 판을 몰라도 확인,
+   * memos = 연 뒤 서버에서 생기거나 지워진 메모가 있음(2026-12-02 메모 맞추기 — 맞추기는 글만 옮기므로 다시 연다, runSync)
+   */
+  function wantSync({ version = 0, by = null, refs = [], force = false, formatting = false, memos = false } = {}) {
     if (mode === 'review' || destroyed || reopenRequired()) return;
     if (!syncWant) syncWant = { version: 0, since: Date.now(), by: new Map(), last: null, force: false };
     syncWant.version = Math.max(syncWant.version, Number(version) || 0);
     if (force) syncWant.force = true;
     if (formatting) { syncWant.formatting = true; syncWant.force = true; }
+    if (memos) { syncWant.memos = true; syncWant.force = true; } else syncWant.text = true;   // text = 글 맞추기 몫이 있다(2026-12-02 경합 — trySync)
     if (by) { syncWant.last = by; for (const r of Array.isArray(refs) ? refs : []) if (typeof r === 'string') syncWant.by.set(r, by); }
     scheduleSync();
   }
@@ -1651,6 +1793,9 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     const now = Date.now();
     const need = now - w.since > SYNC_LATE_MS ? SYNC_LATE_IDLE_MS : SYNC_IDLE_MS;
     if (now - lastInputAt < need) { scheduleSync(); return; }
+    // [hwpx-cowork] 2026-12-02 경합: 메모 때문에 다시 열기(runSync → reopenKeep)는 잠가 입력을 받지 않는다 — 맞출 글 없이 메모만 남았는데 치거나·키를 누르거나·
+    // 누르는 중이면(MEMO_IDLE_MS 안·한글 조합) 더 쉰 뒤에. 맞출 글이 있으면 글은 지금 맞추고 다시 열기만 미룬다(runSync)
+    if (w.memos && !w.text && !w.formatting && memoIdleLeft() > 0) { h.memoWaits++; scheduleSync(memoIdleLeft() + 50); return; }
     syncWant = null;
     const run = runSync(w).catch((e) => { console.warn('[editor] 맞추기:', e); requeue(w, 1000); });
     syncRun = run;
@@ -1667,6 +1812,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     else {
       syncWant.version = Math.max(syncWant.version, w.version); syncWant.since = Math.min(syncWant.since, w.since); syncWant.force ||= w.force;
       syncWant.formatting ||= w.formatting;
+      syncWant.memos ||= w.memos;
+      syncWant.text ||= w.text;
       for (const [k, v] of w.by) if (!syncWant.by.has(k)) syncWant.by.set(k, v);
       syncWant.last ||= w.last;
     }
@@ -1687,6 +1834,19 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       // 단 그 서식 판을 이미 보고 있으면(내 밀어 넣기가 만든 서식·그림·부호 커밋 — afterPush) 다시 열지 않고 글만 맞춘다
       const seenFormat = (Number(s.info?.formatVersion) || 0) <= loadedFormatVersion && (Number(w.version) || 0) <= base.version;
       if (w.formatting && !seenFormat) { await reopenKeep({ push: true }); return; }
+      // [hwpx-cowork] 2026-12-02 메모 맞추기: 연 뒤 서버에서 생기거나 지워진 메모 — 맞추기(syncToBase)는 글만 옮기므로 다시 연다(내 글을 먼저 밀어 넣고).
+      // 다시 연 문서는 서버의 지금 메모를 같은 id 로 품는다(memoCheck 가 견준 결과 — 머리 주석 4)
+      if (w.memos) {
+        // (2026-12-02 경합) 치는 중이면 다시 열지 않는다 — 글(맞출 새 판)은 아래에서 맞추고 메모 때문에 다시 열기만 맞춤 대기에 남겨 쉰 뒤에(trySync)
+        const left = memoIdleLeft();
+        if (left <= 0) {
+          memoHolding = true; memoLockKeys = 0;
+          try { await reopenKeep({ push: true }); } finally { memoHoldEnd(); }
+          return;
+        }
+        h.memoWaits++;
+        requeue({ version: 0, since: Date.now(), by: new Map(), last: null, force: true, memos: true }, left + 50);
+      }
       // ② 지금 기준 문단(같은 판 읽기)
       const rb = await readBase();
       if (gen !== loadGen || destroyed) return;
@@ -1719,6 +1879,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
         // ⑤ 남이 바꾼 자리를 그 사람 색으로 잠깐 밑줄(스크롤하지 않음)
         flashChanged(r, w);
         try { d.motion?.synced(); } catch { /* [motion] */ }
+        // [hwpx-cowork] 2026-12-02 글과 함께 메모도 바뀌었을 수 있다(제안 반영·되돌리기의 작업 기록 메모 등) — 견준다
+        memoCheckSoon();
         return;
       }
       // 맞추지 못했다 — 기준을 되돌린다(편집기 글은 그대로 옛 기준 — 그 기준으로 밀어 넣어야 남의 글을 되돌리지 않는다)
@@ -2080,12 +2242,157 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     }
     if (!ver || ver <= base.version || !s.paragraphs?.length) return;
     const sig = textSig(s.paragraphs);
-    if (base.sig !== null && sig === base.sig) { quietAdvance(ver); return; }
+    if (base.sig !== null && sig === base.sig) {
+      // [hwpx-cowork] 2026-12-02 글이 같은 새 기준 — 메모가 편집기 엔진 문서와 같은지 먼저 견주고(memoCheck), 같으면 조용히 기준만 옮긴다.
+      // 다르면 다시 연다(머리 주석 4). 옛 편집기 번들이면 종전 그대로 바로 옮긴다
+      if (memoSyncOn()) { memoAdvance = Math.max(memoAdvance, ver); memoCheckSoon(); return; }
+      quietAdvance(ver); return;
+    }
     // 실시간·읽기 전용: 글이 바뀐 새 기준(알림이 없던 것 — 제안 적용·반영·복구, 놓친 알림) → 맞추기
     if (mode !== 'review') { wantSync({ version: ver }); return; }
     if (!s.myCr && !h.dirty && !saving) { open({ keepScroll: true, auto: true }); return; }
     s.draft.behind = ver - base.version;
   }
+  // ───────── [hwpx-cowork] 2026-12-02 메모 맞추기(머리 주석 4, 판정 memo-sync.js) ─────────
+
+  /** 저절로 다시 열기·맞추기·메모 견주기가 끝나 편집기가 쓸 수 있게 될 때까지(ms 까지) 기다린다 → 쓸 수 있으면 true */
+  async function whenIdle(ms = 10000) {
+    const t0 = Date.now();
+    for (;;) {
+      if (destroyed) return false;
+      const busy = !!autoOpening || !!syncRun || !!memoRun || h.loading || !h.ready || !!h.locked;
+      if (!busy) return true;
+      if (Date.now() - t0 >= ms) return !!(h.ready && !h.locked && !h.loading);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  /** 플러그인이 편집기 엔진 메모 id 를 알려 주는가(플러그인 기능 memoIds) — 옛 번들이면 메모 맞추기를 하지 않는다(종전 그대로) */
+  function memoSyncOn() {
+    return !!cw && !destroyed && typeof cw.memoIds === 'function' && !reopenRequired();
+  }
+  /** 편집기 엔진 문서의 메모 id 다중 집합(못 읽으면 null) */
+  async function engineMemoIds() {
+    const ids = await call('memoIds', undefined, null);
+    return Array.isArray(ids) ? countIds(ids) : null;
+  }
+  /** 서버 메모를 한 판에서 읽는다(앞뒤 문서 정보의 판이 같을 때) → { version, ids } | null */
+  async function readServerMemos() {
+    for (let k = 0; k < 3; k++) {
+      const a = await api(d.base);
+      const list = await api(`${d.base}/memos`);
+      const b = await api(d.base);
+      const v1 = Number(a?.version) || 0; const v2 = Number(b?.version) || 0;
+      if (v1 === v2) return { version: v2, ids: serverMemoIds(list) };
+      if (destroyed) return null;
+    }
+    return null;
+  }
+  /** 메모를 견주기를 예약한다(모아서 한 번 — 도는 중이면 끝난 뒤 한 번 더) */
+  function memoCheckSoon(delay = MEMO_CHECK_MS) {
+    if (destroyed) return;
+    if (memoRun) { memoAgain = true; return; }
+    clearTimeout(memoTimer);
+    memoTimer = setTimeout(() => {
+      memoTimer = null;
+      const run = memoCheck().catch((e) => console.warn('[editor] 메모 맞추기:', e));
+      memoRun = run;
+      run.finally(() => {
+        if (memoRun === run) memoRun = null;
+        if (memoAgain) { memoAgain = false; memoCheckSoon(); }
+      });
+    }, delay);
+  }
+  /** 메모를 견준 뒤 글이 같은 새 기준(adv)으로 조용히 옮긴다 — 그새 기준·글이 바뀌었으면 onBaseMaybeChanged 가 다시 정한다 */
+  function advanceAfterMemo(adv) {
+    if (!adv || destroyed || !h.ready || adv <= base.version) return;
+    const ver = Number(s.paraVersion) || 0;
+    if (ver !== adv || base.sig === null || !s.paragraphs?.length || textSig(s.paragraphs) !== base.sig) { onBaseMaybeChanged(); return; }
+    quietAdvance(adv);
+  }
+  /**
+   * 편집기 엔진 메모 ↔ 서버 메모를 견준다(머리 주석 4). 같으면 기다리던 새 기준으로 옮기고, 다르면 다시 연다:
+   * 실시간·읽기 전용 = 맞춤 대기(memos — 손을 멈춘 뒤 내 글을 먼저 밀어 넣고 다시 열기), 승인 = 내 수정 없으면 저절로 열기, 있으면 '최신 반영 필요'.
+   * 서버 목록은 store 의 것(s.memos — 판을 모른다)으로 먼저 보고, 다를 때와 내 수정본의 기준을 옮기기 전에는 한 판에서 다시 읽는다.
+   * 실은 판 그대로인데 다른 것(엔진이 못 읽는 자리의 메모)은 ok 로 두고, 같은 id 로 한 번 다시 연 뒤에도 다르면 그것도 ok 로 넘긴다(되풀이 막기)
+   */
+  async function memoCheck() {
+    if (destroyed) return;
+    const adv = memoAdvance;
+    // 여는 중이면 그 열기가 끝에서 다시 본다(onBaseMaybeChanged·memoCheckSoon — memoAdvance 는 남긴다. 연 판이 더 새것이면 advanceAfterMemo 가 버린다)
+    if (h.loading || !h.ready || autoOpening) return;
+    if (!memoSyncOn() || !memoOpen) {
+      // 메모를 견줄 수 없다(옛 번들·연 순간 엔진 메모를 못 읽음) — 종전처럼 옮긴다
+      memoAdvance = 0;
+      if (adv) advanceAfterMemo(adv);
+      return;
+    }
+    // 밀어 넣기·맞추기·잠금·방식 바꾸기·옮겨 넣기 중이면 조금 뒤에
+    if (h.locked || locks > 0 || holds > 0 || switching || carrying || (mode !== 'review' && (syncRun || pushing))) { memoCheckSoon(MEMO_BUSY_MS); return; }
+    memoAdvance = 0;
+    // op = 지금 편집기 문서를 실은 열기(그 뒤에 그만둔 열기는 문서를 바꾸지 않았다 — memoOpen 은 실은 열기만 적는다)
+    const gen = loadGen; const op = memoOpen;
+    const stale = () => gen !== loadGen || op !== memoOpen || destroyed;
+    try {
+      await memoCompare(op, adv, stale);
+    } catch (e) {
+      // 견주지 못했다(서버 읽기 실패 등) — 글이 같은 새 기준은 종전처럼 옮긴다(멈춰 두지 않게)
+      console.warn('[editor] 메모 맞추기:', e);
+      if (adv && !stale()) advanceAfterMemo(adv);
+    }
+  }
+  /** memoCheck 의 몸통: 견주고 → 같으면 옮김 / 다르면 다시 열기(op = 지금 편집기 문서를 실은 열기, adv = 견준 뒤 옮길 기준) */
+  async function memoCompare(op, adv, stale) {
+    const E = await engineMemoIds();
+    if (stale()) { memoAdvance = Math.max(memoAdvance, adv); return; }
+    if (!E) { if (adv) advanceAfterMemo(adv); return; }
+    const cmp = (S) => memoDiff({ server: S, engine: E, opened: op.e0, okMissing: op.okMissing, okExtra: op.okExtra });
+    // ('behind' 일 때) 내 수정본(승인 방식)은 새 기준으로 저장하면(quietAdvance) 다시 맞추기가 할 일이 없어져 그 메모가 수정본에 들어오지 못한다 — 판을 확인한 목록으로 정한다
+    const mustRead = MEMO_DRAFT === 'behind' && adv > 0 && mode === 'review' && (!!s.myCr || h.dirty || !!saving);
+    let diff = mustRead ? null : cmp(serverMemoIds(s.memos));
+    if (!diff || diff.add.length || diff.drop.length) {
+      const fresh = await readServerMemos();
+      if (stale()) { memoAdvance = Math.max(memoAdvance, adv); return; }
+      if (!fresh) { memoAdvance = Math.max(memoAdvance, adv); memoCheckSoon(MEMO_BUSY_MS); return; }
+      // 문서가 실은 판 그대로면 남은 차이는 다시 열어도 같다(엔진이 못 읽는 자리의 메모 등) — 이 열기의 ok 로
+      if (!op.okMissing && fresh.version === op.version) Object.assign(op, memoBaseline(fresh.ids, op.e0));
+      diff = cmp(fresh.ids);
+    }
+    h.memoChecks++;
+    const flagged = [...diff.add, ...diff.drop];
+    for (const id of [...memoTried.keys()]) if (!flagged.includes(id)) memoTried.delete(id);
+    if (!flagged.length) { if (adv) advanceAfterMemo(adv); return; }
+    // 승인 방식 + 내 수정본(저장 안 된 편집 포함 — 플러그인에 바로 물어 [반영]이 막 넣은 글도 본다): 다시 열면 수정본 파일이라 그 메모가 없다 → 종전처럼(MEMO_DRAFT)
+    if (mode === 'review') {
+      let draft = !!s.myCr || h.dirty || !!saving || lastSeq > savedSeq;
+      if (!draft) { const st = await call('draftState', undefined, null); if (stale()) { memoAdvance = Math.max(memoAdvance, adv); return; } draft = !!st?.dirty; }
+      if (draft && MEMO_DRAFT !== 'behind') { h.memoDeferred = flagged.length; if (adv) advanceAfterMemo(adv); return; }
+    }
+    // 이 id 들 때문에 이미 다시 열었는데(그 뒤 새로 실음) 또 다르면 다시 열어도 맞지 않는 것 — ok 로 넘긴다(되풀이 막기)
+    const vain = (id) => memoTried.has(id) && memoTried.get(id) < op.gen;
+    if (flagged.every(vain)) {
+      op.okMissing = addOk(op.okMissing || new Map(), diff.add);
+      op.okExtra = addOk(op.okExtra || new Map(), diff.drop);
+      h.memoOk += flagged.length;
+      console.info(`[editor] 메모 맞추기: 다시 열어도 같은 차이는 넘김(${flagged.join(', ')})`);
+      if (adv) advanceAfterMemo(adv);
+      return;
+    }
+    // (2026-12-02 경합) 승인 방식에서 저절로 다시 열 차례인데 사용자가 편집기에서 치거나 누르는 중이면(MEMO_IDLE_MS 안·한글 조합) 열지 않고 쉰 뒤 다시 견준다 —
+    // 다시 여는 동안은 입력을 받지 않는다. 그새 친 글이 생기면 그때는 내 수정본 갈래('최신 반영 필요')로 간다. 실시간은 맞춤 대기(trySync)가 같은 쉼을 기다린다
+    const reopenNow = mode === 'review' && !s.myCr && !h.dirty && !saving && lastSeq <= savedSeq;
+    if (reopenNow && memoIdleLeft() > 0) { memoAdvance = Math.max(memoAdvance, adv); h.memoWaits++; memoCheckSoon(memoIdleLeft() + 50); return; }
+    for (const id of flagged) if (!memoTried.has(id)) memoTried.set(id, op.gen);
+    h.memoLast = { add: diff.add, drop: diff.drop, at: new Date().toISOString() };
+    h.memoReopens++;
+    const ver = Math.max(adv, Number(s.paraVersion) || 0, Number(s.info?.version) || 0);
+    if (mode !== 'review') { wantSync({ version: ver, memos: true }); return; }
+    // 승인 방식: 내 수정이 없으면 저절로 열기(글이 바뀐 새 기준과 같은 갈래 — 그새 치기 시작하면 openBody 가 그만두고 '최신 반영 필요',
+    // 누르거나 키만 눌렀어도 싣지 않고 쉰 뒤 다시 — memo), 있으면(MEMO_DRAFT 'behind') '최신 반영 필요'
+    if (reopenNow) { h.memoDeferred = 0; open({ keepScroll: true, auto: true, memo: true }); return; }
+    s.draft.behind = Math.max(1, s.draft.behind || 0, ver - base.version);
+  }
+
   /** 본문 글이 같은 새 기준(메모·요청 메모만 늘어남) — 다시 열지 않고 기준만 바꾼다. 내 변경 요청도 새 기준으로 저장해 둔다 */
   function quietAdvance(ver) {
     base = { version: ver, sig: base.sig, pars: toRaw(s.paragraphs) };
@@ -2111,6 +2418,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     }));
     stops.push(watch(() => [s.showResolved, !!s.readOnly, quickSendLabel()], () => setOptions()));
     stops.push(watch(() => [s.paragraphs, s.paraVersion, s.info?.formatVersion], () => onBaseMaybeChanged()));
+    // [hwpx-cowork] 2026-12-02 메모 목록이 바뀌면(메모 달기·지우기·남의 메모·AI 작업 기록 — 본문·완료만 바뀐 것도 오지만 견주면 같다) 편집기 엔진 문서와 견준다
+    stops.push(watch(() => s.memos, () => { if (h.ready && memoSyncOn()) memoCheckSoon(); }));
     // 반영해 둔 제안이 편집기 글에 들어갔다·빠졌다(되돌리기) → 강조·우클릭 항목을 다시
     stops.push(watch(() => [...adoptedNow()].join(','), () => pushAnnotations()));
     // 서버 내 수정본(작성자 = 나)을 바꾸는 알림 → 이 창이 아는 것과 같은지 확인(이 창이 한 일이면 같다 — 저장·동작이 끝난 뒤 견준다).
@@ -2144,6 +2453,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     if (destroyed) return;
     destroyed = true;
     clearTimeout(saveTimer); clearTimeout(annTimer); clearTimeout(editTimer); clearTimeout(checkTimer); clearTimeout(pushTimer); clearTimeout(syncTimer);
+    clearTimeout(memoTimer); memoTimer = null; memoAdvance = 0;
     syncWant = null;
     for (const off of offs.splice(0)) { try { off(); } catch { /* 이미 없음 */ } }
     for (const stop of stops.splice(0)) { try { stop(); } catch { /* 이미 없음 */ } }

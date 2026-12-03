@@ -64,6 +64,57 @@ export function installedExamplesConfig(config) {
   return config.examples;
 }
 
+/** OTLP 머리글 글(OTEL_EXPORTER_OTLP_HEADERS 꼴 'k=v,k2=v2' — 값은 URL 인코딩일 수 있다) → { k: v } */
+export function parseOtlpHeaders(text) {
+  const out = {};
+  for (const part of String(text || '').split(',')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim(); let v = part.slice(i + 1).trim();
+    try { v = decodeURIComponent(v); } catch { /* 그대로 */ }
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/;
+const TELEMETRY_SERVICE_NAME = 'hwpx-cowork';
+
+/**
+ * 텔레메트리 설정(server/telemetry.js — 2026-12-03, 기본 끔): AI 요청 시도·MCP 도구 호출·토큰 사용량을 OTLP/HTTP(JSON)로 보낸다.
+ *   enabled(기본 false) · endpoint(수집기 바탕 주소 — `${endpoint}/v1/traces` 로 보냄, 이미 /v1/traces 로 끝나면 그대로) · headers({ 이름: 값 } — 인증 머리글 등)
+ *   serviceName(기본 'hwpx-cowork') · content(기본 false — true 일 때만 지시·도구 인자·결과·요약 글을 싣는다) · maxAttrChars(속성 한 칸 글자 수 한도, 기본 4000)
+ *   flushMs(모아 보내는 간격, 기본 5000)
+ * 환경 변수가 설정을 이긴다: HWPX_COWORK_OTEL_ENDPOINT(주소 + 켬) > OTEL_EXPORTER_OTLP_ENDPOINT(주소만 — 켜지는 않는다) > endpoint,
+ * OTEL_EXPORTER_OTLP_HEADERS 는 headers 위에 덮고, OTEL_SERVICE_NAME 은 serviceName, OTEL_SDK_DISABLED=true 면 끈다. 켰는데 주소가 없으면 끈다.
+ */
+export function normalizeTelemetry(v, env = process.env) {
+  const o = obj(v);
+  const int = (x, min, maxV, dflt) => { const n = Math.trunc(Number(x)); return Number.isFinite(n) && x !== null && x !== '' ? Math.min(maxV, Math.max(min, n)) : dflt; };
+  const headers = {};
+  const addHeaders = (h) => {
+    for (const [k, val] of Object.entries(obj(h))) {
+      if (!HEADER_NAME.test(k) || val == null || typeof val === 'object') continue;
+      const s = String(val); if (/[\r\n]/.test(s)) continue;
+      headers[k] = s;
+    }
+  };
+  addHeaders(o.headers);
+  if (env.OTEL_EXPORTER_OTLP_HEADERS) addHeaders(parseOtlpHeaders(env.OTEL_EXPORTER_OTLP_HEADERS));
+  const own = String(env.HWPX_COWORK_OTEL_ENDPOINT || '').trim();
+  const endpoint = (own || String(env.OTEL_EXPORTER_OTLP_ENDPOINT || '').trim() || (typeof o.endpoint === 'string' ? o.endpoint.trim() : '')).replace(/\/+$/, '');
+  const off = /^(true|1)$/i.test(String(env.OTEL_SDK_DISABLED || '').trim());
+  const serviceName = String(env.OTEL_SERVICE_NAME || '').trim() || (typeof o.serviceName === 'string' && o.serviceName.trim() ? o.serviceName.trim().slice(0, 200) : TELEMETRY_SERVICE_NAME);
+  return {
+    ...o,
+    enabled: !off && (o.enabled === true || !!own) && /^https?:\/\//i.test(endpoint),
+    endpoint, headers, serviceName,
+    content: o.content === true,
+    maxAttrChars: int(o.maxAttrChars, 64, 1000000, 4000),
+    flushMs: int(o.flushMs, 100, 600000, 5000),
+  };
+}
+
 /**
  * 설정 읽기. 환경 변수(모두 선택):
  *   HWPX_COWORK_CONFIG       다른 config 파일 경로(시험·체험용 임시 config). 주면 그 파일이 꼭 있어야 한다 —
@@ -77,6 +128,10 @@ export function installedExamplesConfig(config) {
  *   HWPX_COWORK_AI_PROVIDER·_MODEL·_GATEWAY·_BASE_URL·_EFFORT  서버 AI 제공자·모델·연결 방식(direct|baze)·API 주소·추론 강도
  *   HWPX_COWORK_ATTACH_MAX_BYTES  첨부 한도(시험용)
  *   HWPX_COWORK_LOCAL=1      PC 폴더 연결 켜기(config.local.enabled 대신 — 개인용 앱), HWPX_COWORK_LOCAL_TRASH 지운 PC 파일을 옮길 폴더(시험용)
+ *   HWPX_COWORK_OTEL_ENDPOINT     AI 작업 텔레메트리(OTLP/HTTP JSON) 수집기 주소 — 주면 config.telemetry 를 켠다(normalizeTelemetry)
+ *   OTEL_EXPORTER_OTLP_ENDPOINT   표준 OTLP 바탕 주소(config.telemetry.endpoint 대신 — 이것만으로는 켜지 않는다)
+ *   OTEL_EXPORTER_OTLP_HEADERS    표준 OTLP 머리글 'k=v,k2=v2'(config.telemetry.headers 위에 덮음)
+ *   OTEL_SERVICE_NAME             표준 서비스 이름(config.telemetry.serviceName 대신) · OTEL_SDK_DISABLED=true 면 텔레메트리 끔
  */
 export function loadConfig(root) {
   const alt = process.env.HWPX_COWORK_CONFIG;
@@ -150,15 +205,18 @@ export function loadConfig(root) {
   // 실험 기능(기본 끔). contentFormat = 내용·형식 나눠 처리(요청 options.workflow='content_format' — 사본에서 내용 단계·형식 단계를 따로 돌린다).
   // 2026-11-16 사용자 결정으로 쓰지 않는다: 형식 단계가 큰 문서에서 서버를 멈추게 했고 그 요청이 밤새 되풀이됐다(docs/MCP_REDESIGN_2026-11-16.md §2).
   // 끄면 편집기의 선택 칸이 사라지고, 그 방식의 새 요청·맡기는 받지 않으며, 남아 있던 그 방식의 요청은 실패로 닫는다(다시 요청하면 보통 방식).
-  // 다시 켜려면 config.experiments.contentFormat = true(시험은 HWPX_COWORK_CONTENT_FORMAT=1 로도)
-  cfg.experiments = { contentFormat: false, ...obj(cfg.experiments) };
-  cfg.experiments.contentFormat = cfg.experiments.contentFormat === true || process.env.HWPX_COWORK_CONTENT_FORMAT === '1';
-  // MCP 기본 연결(2026-11-17 사용자 결정 — server/mcp2.js mcpSurface): 머리글 X-Hwpx-Mcp·주소 ?v= 로 밝히지 않은 HTTP MCP 연결(웹 AI 커넥터 포함)을
-  // 무엇으로 여는가. v1·v2를 명시하면 그 버전, 기본은 v3(TSV).
-  // 밝힌 연결(X-Hwpx-Mcp: 1|2|3·?v=1|2|3)은 이 값과 상관없이 밝힌 대로다
+  // 2026-12-03: 이 실험의 도구(get_edit_workspace·edit_workspace·publish_edit_workspace)는 예전 MCP 연결(v1)에만 있었다 — MCP 를 v3 하나로 하며 함께 지워
+  // 다시 켤 수 없다(config.experiments.contentFormat·HWPX_COWORK_CONTENT_FORMAT 을 줘도 끔. 사본 backups/mcp-v3-only_2026-12-03/)
+  cfg.experiments = { ...obj(cfg.experiments), contentFormat: false };
+  // 기관 서식 skill(v3 실험 — server/agency-flag.js, 2026-12-03): 기본 끔. 서버 시작 때 읽는다(바꾸면 재시작)
+  cfg.experiments.agencySkill = cfg.experiments.agencySkill === true;
+  // MCP 연결은 v3 하나다(2026-12-03 사용자 지시 — 예전 연결 v1·v2·lean 은 지웠다). 옛 설정 config.mcp.defaultSurface 가 'v1'·'v2' 여도 v3 로 연다
+  // (값은 읽고 버린다 — 알리기만). server/index.js·server/mcp2.js 는 이 값을 보지 않는다
   cfg.mcp = { ...obj(cfg.mcp) };
-  const version = String(cfg.mcp.defaultSurface ?? '').trim().toLowerCase().replace(/^v/, '');
-  cfg.mcp.defaultSurface = ['1', '2', '3'].includes(version) ? `v${version}` : 'v3';
+  if (cfg.mcp.defaultSurface != null && !/^v?3$/i.test(String(cfg.mcp.defaultSurface).trim())) console.error(`[hwpx-cowork] config.mcp.defaultSurface "${String(cfg.mcp.defaultSurface).slice(0, 10)}" 는 더 쓰지 않습니다 — MCP 는 v3 만 지원합니다(v3 로 엽니다)`);
+  cfg.mcp.defaultSurface = 'v3';
+  // AI 작업 텔레메트리(server/telemetry.js — 2026-12-03, 기본 끔): OTLP/HTTP 수집기로 요청 시도·도구 호출·사용량. 환경 변수가 이긴다(normalizeTelemetry)
+  cfg.telemetry = normalizeTelemetry(cfg.telemetry);
   // PC 폴더 연결(server/local-folders.js — 개인용 앱): 서버 PC 의 폴더를 관리자의 개인 문서함에 비춘다. 기본 끔(중앙 서버에서는 켜지 않는다).
   // HWPX_COWORK_LOCAL=1 로도 켠다. writeDelayMs = 고친 뒤 PC 파일에 쓰기까지 모으는 시간, trash = 'recycle'(Windows 휴지통, 기본)|'folder'(<dataDir>/local-trash)
   cfg.local = { enabled: false, ...obj(cfg.local) };

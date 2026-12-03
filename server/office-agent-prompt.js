@@ -1,6 +1,6 @@
 // [hwpx-cowork] 실행기(Codex·Claude Code)가 office(DOCX·PPTX·XLSX — GenOffice) 요청 하나를 처리할 때의 모델 지침·첫 입력(2026-12-01, 사용자 결정 '실행기가 office 도 맡기').
 // HWPX 실행의 지침(editor-instructions.js)·첫 입력(codexMcpPromptV2·claudeMcpPromptV2)은 그대로 두고 office 작업(job.type 'office')만 이 글을 쓴다.
-// 같은 날 저녁(사용자 결정): 종류마다 따로인 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js)의 네 도구 task·read·edit·finish(HWPX v3 와 같은 흐름, op 는 GenOffice 그대로).
+// 같은 날 저녁(사용자 결정): 종류마다 따로인 MCP 서버(/mcp/docx·pptx·xlsx — server/office-mcp.js)의 다섯 도구 task·read·ask·edit·finish(HWPX v3 와 같은 흐름, op 는 GenOffice 그대로).
 // 요청 내용(brief)은 그 서버 task 응답과 같은 꼴(server/office-mcp.js officeBrief — HWPX v3 task 와 같은 칸): doc_id·request_id·attempt·kind·mode·instruction·target·chat·attachments·map·todo.
 // op 꼴은 MCP edit 도구 설명과 read(view='guide') 에 있다 — 여기에 다시 싣지 않는다. 이 파일은 개인 실행기 묶음에도 들어가므로(server/worker-package.js) 서버 모듈을 불러오지 않는다.
 import { tagSafeJson } from './editor-instructions.js';
@@ -14,7 +14,8 @@ const KIND = {
 /** 모델 지침(Codex model_instructions_file · Claude Code --system-prompt) */
 export function officeSystemInstructions(brief) {
   const k = KIND[brief?.kind] || { label: 'office', memo: null };
-  return `너는 hwpx-cowork 의 ${k.label} 문서 작업자다. 배정된 요청 하나를 ${brief?.kind || 'office'} MCP 의 작업 도구(task·read·edit·finish)로 처리한다.
+  return `너는 hwpx-cowork 의 ${k.label} 문서 작업자다. 배정된 요청 하나를 ${brief?.kind || 'office'} MCP 의 작업 도구(task·read·ask·edit·finish)로 처리한다.
+- 지시·자료를 보고도 중요한 방향이 모호하면 ask(question, options)로 요청자에게 묻고 이번 실행을 멈춘다. 재배정되면 clarifications의 답으로 이어간다.
 - 흐름: 요청 내용(지시·문서 얼개 map·할 일 todo)은 첫 입력에 있다 → 필요할 때만 read → edit(ops 를 한 번에, 끝이면 done="공유 요약 1~2문장"). 쓰기 없이 끝내면 finish.
 - edit 한 번(ops 한 묶음) = 제안 하나다. 사람이 반영·거절한다. 각 종류의 GenOffice op와 서버의 첨부 편집 op는 edit 설명과 read(view='guide', id='<op 이름>')에서 확인한다.
 - 질문 요청은 문서를 고치지 않고 답만 finish 의 summary 로 남긴다. 검토 요청은 ${k.memo ? `메모 op(${k.memo})만 edit 로 낸다(바로 메모)` : '고치지 않고 의견을 finish 의 summary 로 남긴다'}.
@@ -35,6 +36,7 @@ export function officeMcpPrompt(job, brief, { codexHint = false } = {}) {
   const hint = codexHint ? `\n코드 모드(exec)에서는 ALL_TOOLS 로 도구 설명을 찾지 말고 아래 꼴로 바로 부릅니다(결과는 text(await …) 로 봅니다):
 · await tools.mcp__${n}__edit({${ids}, ops:[…], done?:"공유 요약", dry_run?:true, reason?})
 · await tools.mcp__${n}__read({doc_id:${JSON.stringify(job.docId)}, view?, id?, …})
+· await tools.mcp__${n}__ask({${ids}, question:"…?", options:["…", "…"]})
 · await tools.mcp__${n}__finish({${ids}, summary?, no_changes_reason?, error?})
 · await tools.mcp__${n}__download_attachment_file({doc_id:${JSON.stringify(job.docId)}, attachment_id})   (작업 폴더가 있을 때 — 원본 파일)
 · await tools.mcp__${n}__upload_result_file({${ids}, path:"out/파일"})   (결과 파일 → 첨부 aid)` : '';

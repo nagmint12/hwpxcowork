@@ -55,6 +55,35 @@
     if (t) h.Authorization = 'Bearer ' + t;
     return h;
   }
+  // ── 설치 글꼴(2026-12-02 사용자 보고 'office 에서 내 PC 글꼴이 렌더링되지 않는다') — GenOffice Docs 메인의 docs:font-metrics·docs:font-aliases 대신.
+  //   서버(그 사람의 GenOffice 하위 프로세스)가 서버 PC 글꼴 이름표로 답하고(GenOffice @genoffice/font-metrics 그대로), 이 브라우저가 실제로 그 이름을
+  //   그릴 때만 받는다 — 다른 PC 에서 연 사람에게 서버에만 있는 글꼴을 '설치됨'으로 알리지 않게(그때는 예전처럼 대체 글꼴).
+  //   예전 다리는 늘 '설치 안 됨'·'다른 이름 없음'으로 답해 PC 에 있는 한글 이름 글꼴(함초롬바탕·HY견고딕 등)이 바탕으로 바뀌었다.
+  var fontSeen = Object.create(null);
+  var metricsAsked = Object.create(null);
+  // GenOffice Docs 의 isFontAvailable 과 같은 셈(섞인 글자 폭을 두 기본 글꼴과 견줌 — 폭이 그대로면 없는 글꼴)
+  function browserHasFont(name) {
+    var key = String(name || '');
+    if (key in fontSeen) return fontSeen[key];
+    var ok = false;
+    try {
+      var c = document.createElement('canvas').getContext('2d');
+      if (c) {
+        var sample = '한글あア中文abcWXYmm123', quoted = '"' + key.replace(/"/g, '') + '"';
+        var width = function (f) { c.font = '32px ' + f; return c.measureText(sample).width; };
+        ok = width(quoted + ', monospace') !== width('monospace') || width(quoted + ', serif') !== width('serif');
+      }
+    } catch (e) { ok = false; }
+    fontSeen[key] = ok;
+    return ok;
+  }
+  function fontFetch(url, init) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, 15000) : null;
+    return fetch(url, Object.assign({ cache: 'no-store', signal: ctl ? ctl.signal : undefined }, init))
+      .then(function (r) { return r.ok ? r.json() : null; }, function () { return null; })
+      .then(function (j) { if (timer) clearTimeout(timer); return j; }, function () { if (timer) clearTimeout(timer); return null; });
+  }
   function metaVersion() {
     return fetch(base + '/' + docId, { cache: 'no-store', headers: authHeaders() }).then(function (r) { return r.ok ? r.json() : null; }).then(function (m) { return m ? m.version : null; }, function () { return null; });
   }
@@ -174,7 +203,30 @@
     },
     writeRecoveryCopy: function () { return Promise.resolve({ ok: true }); },
     confirmDocumentReplace: function () { return Promise.resolve(true); },
-    fontAliases: function () { return Promise.resolve({}); },
+    // 설치 글꼴의 세로 크기 — 이 브라우저가 그 이름을 그리지 못하면 묻지 않고 '설치 안 됨'(null)
+    fontMetrics: function (family) {
+      var key = String(family || '');
+      if (!key || key.length > 256 || !docId || !browserHasFont(key)) return Promise.resolve(null);
+      if (!metricsAsked[key]) {
+        metricsAsked[key] = fontFetch(base + '/' + docId + '/fonts/metrics?family=' + encodeURIComponent(key), { headers: authHeaders() })
+          .then(function (j) { return (j && j.metrics) || null; });
+      }
+      return metricsAsked[key];
+    },
+    // 지역 이름 → 같은 글꼴의 다른 이름(영문 이름 먼저) — 이 브라우저가 그리는 이름만 남긴다
+    fontAliases: function (names) {
+      var list = (Array.isArray(names) ? names : []).filter(function (n) { return typeof n === 'string' && n && n.length <= 256; }).slice(0, 512);
+      if (!list.length || !docId) return Promise.resolve({});
+      return fontFetch(base + '/' + docId + '/fonts/aliases', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ names: list }) })
+        .then(function (j) {
+          var got = (j && j.aliases) || {}, out = {};
+          Object.keys(got).forEach(function (n) {
+            var a = (Array.isArray(got[n]) ? got[n] : []).filter(function (x) { return typeof x === 'string' && browserHasFont(x); });
+            if (a.length) out[n] = a;
+          });
+          return out;
+        });
+    },
     getKeyOverrides: resolved({}),
     getMeasurementUnit: resolved(null),
     setMeasurementUnit: resolved(null),

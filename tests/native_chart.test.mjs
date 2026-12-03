@@ -7,8 +7,8 @@ import { chartDataFromTable, normalizeNativeChart, nativeChartDocument } from '.
 import { editorEngine } from '../server/toc-engine.js';
 import { createApiToolContext } from '../server/api-mcp-tools.js';
 import { TOOL_PROFILES } from '../server/tool-profiles.js';
-import { leanReceipt } from '../server/lean.js';
 import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
 
 const author = '차트 시험';
 const data = { categories: ['2024', '2025', '2026'], series: [{ name: '인원', values: [3200, 3500, 3700] }, { name: '비율', values: [25.5, 30, 0] }] };
@@ -19,16 +19,19 @@ async function tableDoc(blank = false) {
   return d;
 }
 function open(bytes) { return new (editorEngine().HwpDocument)(new Uint8Array(bytes)); }
-async function mcp(srv, name, args, lean = false) {
-  const r = await fetch(`${srv.base}/mcp?agent=NativeChartTest${lean ? '&lean=1' : ''}`, {
-    method: 'POST', headers: { Authorization: `Bearer ${srv.tokens.a}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const raw = await r.text(), line = raw.split(/\r?\n/).find(l => l.startsWith('data:'));
-  const res = JSON.parse(line ? line.slice(5) : raw).result;
-  assert.ok(res, raw);
-  return res.isError ? { error: res.content[0].text } : JSON.parse(res.content[0].text);
+/**
+ * MCP v3 edit 의 (숨긴) chart op 하나(2026-12-03 — 예전 propose_chart 대신) → { pid, receipt } | { error }(오류 결과 또는 저장 안 된 영수증의 failed).
+ * extra = request_id·expected_attempt·done. 저장된 제안은 웹 REST 로 읽는다(proposal())
+ */
+async function chartOp(m, docId, op, extra = {}) {
+  const r = await m.raw('edit', { doc_id: docId, ops: [{ op: 'chart', ...op }], ...extra });
+  const text = r.content[0].text;
+  if (r.isError) return { error: text };
+  const receipt = JSON.parse(text);
+  if (!receipt.saved?.length) return { error: JSON.stringify(receipt.failed || receipt), receipt };
+  return { pid: receipt.saved[0].pid, receipt };
 }
+const proposal = async (A, D, pid) => (await A(`${D}/proposals`)).find(x => x.pid === pid);
 
 test('표의 실제 자료: 쉼표·%·빈칸·0, 잘못된 범위·합친 칸·단위·중복 선택 거절', async () => {
   const d = await tableDoc(), source = sourceFor(d.tables()[0].key);
@@ -88,17 +91,20 @@ test('10종 엔진 차트: 실제 OOXML 종류·크기·데이터 편집·SVG �
   }
 });
 
-test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리기, 추적/최종 모드', { timeout: 60000 }, async t => {
+test('MCP v3 edit chart op → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리기, 추적/최종 모드', { timeout: 60000 }, async t => {
   const srv = await startServer({ ai: 'off', env: { HWPX_COWORK_PYTHON: 'no-python-for-native-chart' } });
+  const m = await connectV3(srv, 'a', { agent: 'NativeChartTest', session: 'nativeChart1' });
   try {
     const A = srv.api('a');
     for (const track of ['final', 'tracked']) await t.test(track, async () => {
       const source = await tableDoc(), src = sourceFor(source.tables()[0].key);
       const doc = await uploadDoc(srv.base, srv.tokens.a, await source.save()), D = `/api/docs/${doc.id}`;
       await A(`${D}/settings`, { method: 'PATCH', body: { track } });
-      const p = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: 's0/p1', source_table: src,
+      const made = await chartOp(m, doc.id, { after: 's0/p1', source_table: src,
         chart: { type: 'line', title: '연도별 비교', legend: 'bottom', data_labels: true, x_title: '연도', y_title: '표에 기재된 값' }, width_mm: 100, height_mm: 60 });
-      assert.ok(!p.error, p.error); assert.deepEqual(p.figure.nativeChart.series, data.series);
+      assert.ok(!made.error, made.error);
+      const p = await proposal(A, D, made.pid);
+      assert.deepEqual(p.figure.nativeChart.series, data.series);
       assert.equal(p.figure.aid, undefined); assert.equal((await A(`${D}/attachments`)).length, 0);
       const before = await HwpxDoc.load(await A(`${D}/file?kind=tracked`));
       const applied = await A(`${D}/proposals/${p.pid}/apply`, { method: 'POST' });
@@ -119,7 +125,7 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
     await t.test('제안 뒤 표 수치 변경은 STALE, 실패가 문서를 바꾸지 않는다', async () => {
       const source = await tableDoc(), table = source.tables()[0];
       const doc = await uploadDoc(srv.base, srv.tokens.a, await source.save()), D = `/api/docs/${doc.id}`;
-      const p = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: table.ref, source_table: sourceFor(table.key), chart: { type: 'bar' } });
+      const p = await chartOp(m, doc.id, { after: table.ref, source_table: sourceFor(table.key), chart: { type: 'bar' } });
       assert.ok(!p.error, p.error);
       const q = await A(`${D}/proposals`, { method: 'POST', body: { ref: table.cells.find(c => c.row === 1 && c.col === 1).refs[0], find: '3,200', replace: '3,300' } });
       await A(`${D}/proposals/${q.pid}/apply`, { method: 'POST' });
@@ -132,7 +138,8 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
     await t.test('원본 표 주소가 이동해도 같은 표에서 만들고, 추가 메모는 되돌리기로 지우지 않는다', async () => {
       const source = await tableDoc(), table = source.tables()[0];
       const doc = await uploadDoc(srv.base, srv.tokens.a, await source.save()), D = `/api/docs/${doc.id}`;
-      const p = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: table.ref, source_table: sourceFor(table.key), chart: { type: 'bar' } });
+      const p = await chartOp(m, doc.id, { after: table.ref, source_table: sourceFor(table.key), chart: { type: 'bar' } });
+      assert.ok(!p.error, p.error);
       const ins = await A(`${D}/proposals`, { method: 'POST', body: { type: 'insert', afterRef: 's0/p0', text: '추가 글' } });
       await A(`${D}/proposals/${ins.pid}/apply`, { method: 'POST' });
       const moved = (await A(`${D}/proposals`)).find(x => x.pid === p.pid);
@@ -144,17 +151,20 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
       assert.ok((await A(`${D}/memos`)).some(m => JSON.stringify(m).includes('사용자가 추가한 검토 의견')));
     });
 
-    await t.test('직접 자료·여러 차트·주소 이동·lean 완료·잘못된 자료 거절', async () => {
+    await t.test('직접 자료·여러 차트·주소 이동·완료(done)·잘못된 자료 거절', async () => {
       const doc = await uploadDoc(srv.base, srv.tokens.a, fixture('tool_memo_tracked.hwpx')), D = `/api/docs/${doc.id}`;
       const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '연도별 인원을 편집 가능한 막대 차트로 작성해 주세요', route: 'queue', target: { ref: 's0/p1' } } })).request;
-      const start = await mcp(srv, 'start_request', { doc_id: doc.id, request_id: req.rid }, true);
-      assert.ok(!start.error, start.error);
-      const wrongAttempt = await mcp(srv, 'propose_chart', { doc_id: doc.id, request_id: req.rid, expected_attempt: 999, after_ref: 's0/p1', chart: { type: 'bar', ...data } });
+      const start = await m.task(doc.id, req.rid);
+      assert.equal(start.request_id, req.rid);
+      const wrongAttempt = await chartOp(m, doc.id, { after: 's0/p1', chart: { type: 'bar', ...data } }, { request_id: req.rid, expected_attempt: 999 });
       assert.match(wrongAttempt.error, /ATTEMPT_CHANGED/);
-      const p = await mcp(srv, 'propose_chart', { doc_id: doc.id, request_id: req.rid, after_ref: 's0/p1', chart: { type: 'bar', ...data }, complete: '한/글에서 편집 가능한 차트를 제안했습니다.' }, true);
-      assert.ok(!p.error, p.error); assert.equal(p.figure.editableChart, true); assert.equal(p.figure.nativeChart, undefined);
+      const p = await chartOp(m, doc.id, { after: 's0/p1', chart: { type: 'bar', ...data } }, { request_id: req.rid, expected_attempt: 1, done: '한/글에서 편집 가능한 차트를 제안했습니다.' });
+      assert.ok(!p.error, p.error); assert.equal(p.receipt.completed, true, JSON.stringify(p.receipt));
+      assert.doesNotMatch(JSON.stringify(p.receipt), /categories|series|sourceHash/, '영수증은 차트 자료를 되풀이하지 않는다');
+      assert.equal((await proposal(A, D, p.pid)).figure.nativeChart.type, 'bar');
       assert.equal((await A(`${D}/requests/${req.rid}`)).status, 'done');
-      const q = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: 's0/p2', chart: { type: 'bar', ...data } });
+      const q = await chartOp(m, doc.id, { after: 's0/p2', chart: { type: 'bar', ...data } });
+      assert.ok(!q.error, q.error);
       await A(`${D}/proposals/${p.pid}/apply`, { method: 'POST' });
       const q2 = (await A(`${D}/proposals`)).find(x => x.pid === q.pid); assert.equal(q2.afterRef, 's0/p3');
       await A(`${D}/proposals/${q.pid}/apply`, { method: 'POST' });
@@ -162,12 +172,12 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
       const charts = d.sections[0].xml.match(/<hp:chart\b[^>]*>/g); assert.equal(charts.length, 2);
       assert.notEqual(/\bid="([^"]+)"/.exec(charts[0])[1], /\bid="([^"]+)"/.exec(charts[1])[1]);
       assert.ok(d.container.has('Chart/chart2.xml'));
-      const bad = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: 's0/p1', chart: { type: 'bar', ...data }, source_table: sourceFor('s0/p0#t0') });
+      const bad = await chartOp(m, doc.id, { after: 's0/p1', chart: { type: 'bar', ...data }, source_table: sourceFor('s0/p0#t0') });
       assert.match(bad.error, /BAD_CHART/);
-      const tooWide = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: 's0/p1', chart: { type: 'bar', ...data }, width_mm: 300 });
+      const tooWide = await chartOp(m, doc.id, { after: 's0/p1', chart: { type: 'bar', ...data }, width_mm: 300 });
       assert.match(tooWide.error, /BAD_CHART/);
       const blank = await tableDoc(true), blankDoc = await uploadDoc(srv.base, srv.tokens.a, await blank.save());
-      const missing = await mcp(srv, 'propose_chart', { doc_id: blankDoc.id, after_ref: 's0/p1', chart: { type: 'bar' }, source_table: sourceFor('s0/p1#t0') });
+      const missing = await chartOp(m, blankDoc.id, { after: 's0/p1', chart: { type: 'bar' }, source_table: sourceFor('s0/p1#t0') });
       assert.match(missing.error, /빈칸·결측값/);
     });
 
@@ -176,7 +186,7 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
       const doc = await uploadDoc(srv.base, srv.tokens.a, original), D = `/api/docs/${doc.id}`;
       const engine = open(original); let expected;
       try { expected = JSON.parse(engine.getChartDataByIndex(0)); } finally { engine.free(); }
-      const p = await mcp(srv, 'propose_chart', { doc_id: doc.id, after_ref: 's0/p0', chart: { type: 'line', ...data } });
+      const p = await chartOp(m, doc.id, { after: 's0/p0', chart: { type: 'line', ...data } });
       assert.ok(!p.error, p.error);
       const ap = await A(`${D}/proposals/${p.pid}/apply`, { method: 'POST' });
       const bytes = await A(`${D}/file?kind=tracked`), merged = open(bytes);
@@ -193,19 +203,19 @@ test('MCP → 표 기반 제안 → 적용 → 저장·재열기 → 되돌리�
       try { assert.deepEqual(JSON.parse(back.getChartDataByIndex(0)), expected); } finally { back.free(); }
       assert.equal(ap.status, 'applied');
     });
-  } finally { await srv.stop(); }
+  } finally { await m.close(); await srv.stop(); }
 });
 
-test('API·Codex 도구 노출·고정·중복 억제, lean에서 자료를 되풀이하지 않는다', async () => {
-  assert.ok(TOOL_PROFILES.api.includes('propose_chart')); assert.ok(TOOL_PROFILES.codex.includes('propose_chart'));
+test('API·CLI 실행기 도구 노출: chart op 는 edit 로 내고 실행기가 문서·요청·시도를 고정한다', async () => {
+  assert.ok(TOOL_PROFILES.api.includes('edit')); assert.ok(TOOL_PROFILES.cli.includes('edit'));
   const calls = [];
-  const ctx = await createApiToolContext({ docId: 'd', requestId: 2, attempt: 3, assertCurrent: async () => {}, listTools: async () => ({ tools: [
-    { name: 'propose_chart', inputSchema: { properties: { doc_id: {}, request_id: {}, expected_attempt: {}, chart: {} } } },
-  ] }), callTool: async (name, args) => { calls.push(args); return { content: [{ type: 'text', text: JSON.stringify({ pid: 7, type: 'figure', figure: { nativeChart: { type: 'bar', ...data }, sourceHash: 'secret', sourceTable: sourceFor('s0/p1#t0') } }) }] }; } });
-  const args = { after_ref: 's0/p1', chart: { type: 'bar', ...data } };
-  const first = await ctx.call('propose_chart', args); await ctx.call('propose_chart', args);
-  assert.equal(calls.length, 1); assert.equal(ctx.nativeCharts, 1); assert.equal(ctx.figures, 0, '차트와 함께 최종 JSON으로 제출한 별도 도식 그림을 지우지 않는다');
-  assert.deepEqual([calls[0].doc_id, calls[0].request_id, calls[0].expected_attempt], ['d', 2, 3]);
-  assert.doesNotMatch(first.content[0].text, /categories|series|sourceHash/);
-  assert.equal(leanReceipt('propose_chart', { pid: 1, figure: { nativeChart: { type: 'bar', ...data } } }).figure.editableChart, true);
+  const ctx = await createApiToolContext({ docId: 'd', requestId: 2, attempt: 3, assertCurrent: async () => {}, requestStatus: async () => ({ status: 'working' }), listTools: async () => ({ tools: [
+    { name: 'edit', inputSchema: { properties: { doc_id: {}, request_id: {}, expected_attempt: {}, ops: {}, done: {} } } },
+  ] }), callTool: async (name, args) => { calls.push([name, args]); return { content: [{ type: 'text', text: JSON.stringify({ saved: [{ op: 0, pid: 7, ref: 's0/p2' }] }) }] }; } });
+  assert.deepEqual(ctx.tools.map(t => t.name), ['edit']);
+  assert.deepEqual(Object.keys(ctx.tools[0].parameters.properties).sort(), ['done', 'ops'], '문서·요청·시도는 모델에 보이지 않는다');
+  await ctx.call('edit', { ops: [{ op: 'chart', after: 's0/p1', chart: { type: 'bar', ...data } }] });
+  assert.equal(calls.length, 1);
+  assert.deepEqual([calls[0][0], calls[0][1].doc_id, calls[0][1].request_id, calls[0][1].expected_attempt], ['edit', 'd', 2, 3]);
+  await assert.rejects(ctx.call('edit', { doc_id: 'other', ops: [] }), e => e.code === 'API_TOOL_SCOPE');
 });

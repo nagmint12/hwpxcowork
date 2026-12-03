@@ -67,7 +67,7 @@ const fail = (v) => ({ isError: true, content: [{ type: 'text', text: JSON.strin
  * AI 의 도구 호출 하나. 결과 꼴은 GenOffice 와 같다({status, command, summary, detail} 봉투, 오류는 isError + 안내 오류 그대로)
  * @param {import('./office-store.mjs').OfficeStore} store
  */
-export async function callOfficeTool(store, name, args = {}, { by = 'AI', rid = null } = {}) {
+export async function callOfficeTool(store, name, args = {}, { by = 'AI', rid = null, guard = null } = {}) {
   try {
     if (name === 'guide') return await store.mcp.callRaw('guide', args);
     const { doc, reason, ...rest } = args || {};
@@ -76,7 +76,7 @@ export async function callOfficeTool(store, name, args = {}, { by = 'AI', rid = 
     // sheet_apply 는 칸 목록(cells)·통합 문서 op(ops)·시트 이름(sheet)을 함께 받는다 — 묶어 넘긴다
     const payload = name === 'sheet_apply' ? Object.fromEntries(['sheet', 'cells', 'ops'].filter((k) => rest[k] !== undefined).map((k) => [k, rest[k]])) : rest.ops;
     if (rest.dry_run) return text(await store.dryRun(doc, name, payload));
-    const p = await store.propose(doc, { tool: name, ops: payload, reason, by, rid });
+    const p = await store.propose(doc, { tool: name, ops: payload, reason, by, rid, guard });
     return text({
       status: 'ok', command: name,
       summary: `proposal #${p.pid} (${p.mode}) waits for a person to apply or reject it`,

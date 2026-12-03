@@ -44,7 +44,7 @@ export function connectGuide(mcpUrl = EXAMPLE_MCP_URL) {
         { label: 'VS Code에 붙여넣을 내용 — Claude Code 작업 폴더의 .mcp.json', value: claudeJson },
       ] },
     // 2026-11-17: 실행기 bat(start-codex-agent·start-claude-worker)을 지웠다(사용자 결정) — Windows 앱 [AI → 실행기 관리…] 또는 명령줄 npm run worker
-    //   (scripts/ai-worker.mjs — 기본 새 MCP 연결 --mcp 2). 개인 실행기 ZIP 도 같은 npm run worker 로 켠다
+    //   (scripts/ai-worker.mjs — MCP v3). 개인 실행기 ZIP 도 같은 npm run worker 로 켠다
     { id: 'codex', tier: 'agent', title: 'Codex — 요청 바로 처리',
       text: 'ChatGPT 요금제 계정으로 Codex에 한 번 로그인합니다(VS Code 확장 또는 터미널).\nWindows 앱은 [AI → 실행기 관리…]에서 Codex 실행기를 켭니다. 앱 없이 켤 때는 프로그램 폴더에서 아래 명령을 실행해 창을 켜 두면, 웹에서 보낸 요청을 바로 가져가 처리합니다. 끝에 --check를 붙이면 연결만 점검합니다. 창을 닫으면 멈춥니다.',
       blocks: [

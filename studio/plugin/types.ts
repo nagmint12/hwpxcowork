@@ -6,8 +6,10 @@ export const PLUGIN_VERSION = '0.4.1';
 /**
  * 판과 함께 알리는 기능 이름(window.rhwpCowork.features) — 호스트(web/editor.js)가 새 인자를 써도 되는지 이것으로 정한다.
  * 'insertSkip'(0.4.1, 2026-11-17 docs/MCP_REDESIGN_2026-11-16.md §10.4 나-3): insertParagraphAfter·applyBatch insert 의 skip 인자
+ * 'memoIds'(2026-12-02 메모 맞추기 — artifacts/memo-sync-20261202): memoIds() = 편집기 엔진 문서의 메모 id(hp:fieldBegin id) 목록.
+ *   호스트는 기능 이름 대신 함수가 있는지(typeof rhwpCowork.memoIds)로도 가린다 — 판(PLUGIN_VERSION)은 그대로 둔다
  */
-export const PLUGIN_FEATURES = ['insertSkip'] as const;
+export const PLUGIN_FEATURES = ['insertSkip', 'memoIds'] as const;
 
 /** 기준 문서 문단(GET /api/docs/:id/paragraphs?view=final 그대로) */
 export interface EngineParagraph {

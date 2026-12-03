@@ -509,7 +509,12 @@ def review_fixes(context, pa, tmp, errors):
     print('[11d] 내 수정본이 옛 기준(다른 사람 반영 뒤) — 메모 강조·제안 반영·고른 자리·AI 요청·타이핑 중 알림이 지금 기준 자리로', flush=True)
     mres = rest(f'/api/docs/{d3}/memos', 'POST', {'ref': P5, 'find': '3월부터', 'text': '관리자: 일정 확인'}, token=admin)
     memo_id = mres['id']
-    wait_until(lambda: store(pa, 's.editor.baseVersion') == rest(f'/api/docs/{d3}')['version'] and not store(pa, 's.draft.behind'), timeout=20, msg='A 조용히 새 기준(메모만 늘어남)')
+    if cw(pa, "typeof cw.memoIds === 'function'"):
+        # (2026-12-02 메모 맞추기, editor.js MEMO_DRAFT 'behind' — 사용자 결정) 편집기 번들이 메모 id 를 알려 주면 내 수정본에는 그 메모가 없으므로
+        # 메모만 늘어난 새 버전도 '새 버전 있음'(s.draft.behind) — 편집기 기준은 옛 판 그대로(다시 열지 않음). 옛 번들이면 아래 종전 기대
+        wait_until(lambda: (store(pa, 's.draft.behind') or 0) > 0 and store(pa, 's.editor.baseVersion') < rest(f'/api/docs/{d3}')['version'], timeout=20, msg='A 메모만 늘어남 → 새 버전 있음(behind)')
+    else:
+        wait_until(lambda: store(pa, 's.editor.baseVersion') == rest(f'/api/docs/{d3}')['version'] and not store(pa, 's.draft.behind'), timeout=20, msg='A 조용히 새 기준(메모만 늘어남)')
     bres = node_helper(['draft', '--base', REST, '--doc', d3, '--edits', json.dumps([{'after': 's0/p1', 'text': 'B 가 끼운 새 문단입니다.'}], ensure_ascii=False)], token=B['token'])
     rest(f"/api/docs/{d3}/change-requests/{bres['cr']['cid']}/submit", 'POST', {'title': 'B 문단 추가'}, token=B['token'])
     rest(f"/api/docs/{d3}/change-requests/{bres['cr']['cid']}/merge", 'POST', {}, token=admin)
@@ -1580,12 +1585,21 @@ def main():
             ok(mm['ref'] == 's0/p2', f"메모 {mm['id']} @ {mm['ref']}")
             wait_until(lambda: any(x['kind'] == 'memo' and x['id'] == mm['id'] for x in overlays(pa)), timeout=5, msg='메모 강조')
             ok(True, '편집기에 메모 강조')
-            # 메모로 기준 버전이 올라도 본문 글은 같다 → 칩은 '최신 반영 필요'가 아니다(조용히 새 기준)
-            time.sleep(1.5)
-            ok(in_more(pa, 'status', 'behind-chip').count() == 0 and store(pa, 's.draft.behind') == 0, '메모만 늘어난 새 버전 → 최신 반영 필요 아님([저장 상태] 창에 새 버전 있음 없음)')
-            more_close(pa)
-            wait_until(lambda: rest(f'/api/docs/{d1}/drafts/mine')['cr']['baseVersion'] == rest(f'/api/docs/{d1}')['version'], timeout=10, msg='변경 요청 기준 버전 따라감')
-            ok(True, '내 변경 요청의 기준 버전도 새 버전으로(다시 저장)')
+            # 메모로 기준 버전이 올라도 본문 글은 같다. (2026-12-02 메모 맞추기, editor.js MEMO_DRAFT 'behind' — 사용자 결정) 편집기 번들이 메모 id 를
+            # 알려 주면(memoIds) 내 수정본에는 그 메모가 없으므로 '새 버전 있음 [최신으로 맞추기]'(누르면 수정본을 새 판 위로 다시 만들어 메모가 들어온다 —
+            # 다시 열어 되돌리기 기록이 비므로 여기서는 누르지 않는다: [7] 이 Ctrl+Z 를 쓴다. 누르는 길은 artifacts/memo-sync-20261202/work/ui_memo_sync_behind.py [3]).
+            # 옛 번들(memoIds 없음)이면 종전처럼 '최신 반영 필요' 아님 · 조용히 새 기준
+            if cw(pa, "typeof cw.memoIds === 'function'"):
+                wait_until(lambda: (store(pa, 's.draft.behind') or 0) > 0, timeout=10, msg='메모만 늘어난 새 버전 → 새 버전 있음')
+                ok(in_more(pa, 'status', 'behind-chip').count() == 1, "메모만 늘어난 새 버전 → [저장 상태] 창에 '새 버전 있음 [최신으로 맞추기]'(메모 맞추기 — 수정본에 그 메모가 없음)")
+                more_close(pa)
+                ok(rest(f'/api/docs/{d1}/drafts/mine')['cr']['baseVersion'] < rest(f'/api/docs/{d1}')['version'], '내 변경 요청의 기준 버전은 누르기 전 옛 판 그대로')
+            else:
+                time.sleep(1.5)
+                ok(in_more(pa, 'status', 'behind-chip').count() == 0 and store(pa, 's.draft.behind') == 0, '메모만 늘어난 새 버전 → 최신 반영 필요 아님([저장 상태] 창에 새 버전 있음 없음)')
+                more_close(pa)
+                wait_until(lambda: rest(f'/api/docs/{d1}/drafts/mine')['cr']['baseVersion'] == rest(f'/api/docs/{d1}')['version'], timeout=10, msg='변경 요청 기준 버전 따라감')
+                ok(True, '내 변경 요청의 기준 버전도 새 버전으로(다시 저장)')
             shot(pa, '07_memo_rail')
 
             print('[6] [한글로 저장](단추 하나 — 승인 방식 문서는 진행 중 변경 요청의 검토 메모까지) → 파일에 [변경 요청 # 메모(A 수정본이 있는 동안)', flush=True)

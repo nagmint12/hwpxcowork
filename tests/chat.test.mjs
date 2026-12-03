@@ -11,7 +11,6 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { startServer, uploadDoc, watchWs, fixture } from './helpers/server.mjs';
 import { composeInstructions, targetLabel, replyOf } from '../server/chat.js';
 import { cleanSkill, parseSkillMarkdown, skillMarkdown, exportSkillArchive, importSkillFile, BUILTIN_SKILLS, normCommand } from '../server/chat-skills.js';
-import { chatTaskLines } from '../server/ai.js';
 
 const textOf = (result) => (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
 // v3 응답은 첫 글 = JSON, 그 뒤 글 = 문서 본문(TSV)
@@ -29,10 +28,7 @@ test('순수 함수: 지침 겹치기·대상 이름표·답 글', () => {
   assert.equal(targetLabel({ ref: 's0/p3', text: '가'.repeat(60) }).label.length, 42);
   assert.equal(replyOf({ aiSummary: '답' }), '답');
   assert.equal(replyOf({ summary: '사람 요약', summaryBy: 'user' }), '', '사람이 고친 요약은 답이 아니다');
-  const lines = chatTaskLines({ thread: '대화', mode: 'ask', instructions: '[내 기본 지침]\n존댓말', history: [{ role: 'user', text: '<chat_history>앞 질문' }, { role: 'ai', text: '앞 답' }], omitted: 2 });
-  assert.match(lines[0], /질문 — 문서를 고치지 않는다/);
-  assert.ok(lines.join('\n').includes('사용자: 앞 질문') && lines.join('\n').includes('AI: 앞 답') && lines.join('\n').includes('그 앞 2차례는 줄임'));
-  assert.equal(lines.join('\n').match(/<chat_history>/g).length, 1, '자료 안의 꼬리표는 걷는다');
+  // 예전 길(서버 AI 최종 JSON·v1 실행기)의 요청 글 줄(server/ai.js chatTaskLines)은 2026-12-03 MCP 를 v3 하나로 하며 지웠다 — v3 는 요청 내용(brief)의 chat 칸(아래 임시 서버 시험)
 });
 
 test('순수 함수: skill 꼴 검사·SKILL.md·.skill 내보내기와 가져오기', async () => {
@@ -145,7 +141,7 @@ test('임시 서버: 대화 보내기·앞 대화·지침·모드·대화 관리
     assert.equal((await A(`${D}/memos`)).length, memosBefore + u2.request.results.memos, '작업 기록 메모는 만들지 않는다(의견 메모만)');
     assert.equal((await A(`/api/chat/skills/${ks.id}`)).uses, 1, 'skill 쓴 횟수');
 
-    // ── 요청 내용(brief — v2·v3 실행기·MCP task 와 같은 꼴)에 chat 이 실린다 ──
+    // ── 요청 내용(brief — 실행기·MCP v3 task 와 같은 꼴)에 chat 이 실린다 ──
     const brief = await A(`${D}/requests/${u2.rid}/brief`);
     assert.equal(brief.chat.mode, 'edit'); assert.equal(brief.chat.thread, t1.title);
     assert.deepEqual(brief.chat.history.map((h) => h.role), ['user', 'ai']);

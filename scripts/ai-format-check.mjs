@@ -121,29 +121,27 @@ async function rhwpView(bytes, cases, formats) {
   } finally { doc.free(); }
 }
 
-/** 사람이 짠 에이전트 — AI 대신 같은 MCP 도구로 지시대로 서식 제안(서버·엔진 경로 점검용) */
+/** 사람이 짠 에이전트 — AI 대신 같은 MCP v3 도구(task·edit)로 지시대로 서식 제안(서버·엔진 경로 점검용) */
 async function scriptedAgent(call, cases) {
   for (;;) {
-    const r = JSON.parse((await call('claim_next_request', {})).content[0].text);
+    const r = JSON.parse((await call('task', {})).content[0].text);
     if (r.none) break;
-    const c = cases.find((x) => x.rid === r.rid);
-    const base = { request_id: r.rid, expected_attempt: r.attempt ?? 1, ref: c.ref };
-    const len = [...r.contextItems.find((x) => x.ref === c.ref).text].length;
-    const e = c.expect;
-    const send = async (o) => { const res = await call('propose_format', { ...base, ...o }); if (res.isError) throw new Error(res.content?.[0]?.text); };
-    if (e.anyFormat) await send({ start: 0, end: len, format: { paragraph: { spaceAfterPt: 9 } }, reason: '문단 사이 간격 정돈' });
-    if (e.prefix) await send({ start: 0, end: [...e.prefix].length, format: { char: e.prefixChar } });
-    if (e.align || e.sizePt) await send({ start: 0, end: len, format: { ...(e.align ? { paragraph: { align: e.align } } : {}), ...(e.sizePt ? { char: { sizePt: e.sizePt } } : {}) } });
-    if (e.lineSpacing) await send({ start: 0, end: len, format: { paragraph: { lineSpacing: e.lineSpacing, spaceAfterPt: e.spaceAfterPt } } });
-    if (e.styleId != null) await send({ start: 0, end: len, format: { styleId: String(e.styleId) } });
-    await call('complete_request', { request_id: r.rid, expected_attempt: base.expected_attempt, summary: '지시대로 서식 제안을 남겼습니다.' });
+    const c = cases.find((x) => x.rid === r.request_id);
+    const e = c.expect; const ops = [];
+    if (e.anyFormat) ops.push({ op: 'format', at: c.ref, paragraph: { spaceAfterPt: 9 }, reason: '문단 사이 간격 정돈' });
+    if (e.prefix) ops.push({ op: 'format', at: c.ref, find: e.prefix, char: e.prefixChar });
+    if (e.align || e.sizePt) ops.push({ op: 'format', at: c.ref, ...(e.align ? { paragraph: { align: e.align } } : {}), ...(e.sizePt ? { char: { sizePt: e.sizePt } } : {}) });
+    if (e.lineSpacing) ops.push({ op: 'format', at: c.ref, paragraph: { lineSpacing: e.lineSpacing, spaceAfterPt: e.spaceAfterPt } });
+    if (e.styleId != null) ops.push({ op: 'format', at: c.ref, style: e.styleName });
+    const res = await call('edit', { request_id: r.request_id, expected_attempt: r.attempt ?? 1, ops, done: '지시대로 서식 제안을 남겼습니다.' });
+    if (res.isError) throw new Error(res.content?.[0]?.text);
   }
 }
 
 function runClaude({ base, token, model, timeoutMin, work }) {
   const cfg = path.join(work, 'mcp.json');
   fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { hwpx: { type: 'http', url: `${base}/mcp?agent=${encodeURIComponent('Claude Code')}`, headers: { Authorization: `Bearer ${token}` } } } }));
-  const prompt = 'hwpx 문서 서버의 AI 작업 대기열을 처리해 줘. claim_next_request 로 none 이 나올 때까지 하나씩 맡아, 각 요청의 지시대로 제안·메모를 남기고 complete_request 로 끝내.';
+  const prompt = 'hwpx 문서 서버의 AI 작업 대기열을 처리해 줘. 인자 없는 task 로 none 이 나올 때까지 하나씩 맡아, 각 요청의 지시대로 edit 로 제안·메모를 남기고 done 으로 끝내.';
   // 격리 서버만(--strict-mcp-config), hwpx 도구만 허용하고 나머지는 묻지 않고 막는다(dontAsk)
   const argv = ['-p', prompt, '--mcp-config', cfg, '--strict-mcp-config', '--allowedTools', 'mcp__hwpx', '--permission-mode', 'dontAsk', '--output-format', 'text', ...(model ? ['--model', model] : [])];
   const quote = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);

@@ -180,13 +180,13 @@ test('이미 만든 스타일 적용은 실행 시점의 사용 문단을 고른
 test('MCP에서 요청·조회·미리보기·한 카드 저장·반영·HWPX 내려받기·되돌리기가 이어진다', async t => {
   const srv = await startServer({ ai: 'off' });
   const auth = { Authorization: 'Bearer ' + srv.tokens.a };
-  const transport = new StreamableHTTPClientTransport(new URL(srv.base + '/mcp?v=2&tools=core'), { requestInit: { headers: auth } });
+  const transport = new StreamableHTTPClientTransport(new URL(srv.base + '/mcp?tools=core'), { requestInit: { headers: auth } });
   const client = new Client({ name: 'v2-style-test', version: '1' });
   t.after(async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); await srv.stop(); });
   await client.connect(transport);
   const { id } = await uploadDoc(srv.base, srv.tokens.a, report); const api = srv.api('a'); const url = '/api/docs/' + id;
   const call = async (name, args) => {
-    const r = await client.callTool({ name, arguments: { doc_id: id, ...args } });
+    const r = await client.callTool({ name, arguments: { doc_id: id, ...args } });   // MCP v3: 첫 텍스트 = JSON(task 의 둘째 텍스트는 본문·표 문맥)
     assert.ok(!r.isError, r.content[0].text); return r.content[0].text;
   };
   const { request } = await api(url + '/requests', { method: 'POST', body: { instruction: '표준서식의 빈 네모를 채운 네모 스타일로 만들어 같은 스타일 전체에 적용해 주세요.', kind: 'instruct', target: { scope: 'document', ref: 's0/p0' }, route: 'queue' } });

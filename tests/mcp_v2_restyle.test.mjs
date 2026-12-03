@@ -14,8 +14,8 @@ import { startServer, uploadDoc, root, fixture } from './helpers/server.mjs';
 import { HwpxDoc } from '../engine/doc.js';
 import { containerFromBytesSync, docBytesSync } from '../engine/toc.js';
 import { editPageLayout, restyleRefs, remapLayoutOps, layoutOpsRefs, standardStyleNames } from '../engine/page-layout.js';
-import { parseOps, prepareOps, OPS_BRIEF, opsGuide, VISIBLE_OP_NAMES } from '../server/mcp2/ops.js';
-import { EDITOR_INSTRUCTIONS_V2 } from '../server/editor-instructions.js';
+import { parseOps, prepareOps, opsBrief, opsGuide, VISIBLE_OP_NAMES } from '../server/mcp2/ops.js';
+import { taskEditorInstructions } from '../server/editor-instructions.js';
 import { activityItem } from '../server/activity.js';
 
 const REPORT = path.join(root, 'tutorial', 'AI 활용 심화 — 연습 보고서.hwpx');   // 표준서식 스타일이 있는 문서(표 5개)
@@ -24,9 +24,10 @@ const open = (file) => new HwpxDoc(containerFromBytesSync(fs.readFileSync(file))
 const textOf = (doc) => doc.paragraphs({ view: 'final', nested: true }).map((p) => p.text).join('\n');
 const styleOf = (doc, ref) => { const f = doc.inspectFormatting(ref); return doc.formattingCatalog().styles.find((s) => s.id === f.styleId)?.name; };
 const textOfResult = (result) => (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-const json = (result) => { assert.ok(!result.isError, textOfResult(result)); return JSON.parse(textOfResult(result)); };
+// MCP v3: task 결과는 텍스트 둘(요청 내용 JSON + 본문·표 문맥) — 첫 텍스트만 JSON 으로 푼다
+const json = (result) => { assert.ok(!result.isError, textOfResult(result)); return JSON.parse((result.content || []).find((c) => c.type === 'text')?.text ?? ''); };
 
-async function connect(srv, who, { query = '?v=2&tools=core' } = {}) {
+async function connect(srv, who, { query = '?tools=core' } = {}) {
   const client = new Client({ name: 'v2-test', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp${query}`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens[who]}` } } });
   await client.connect(transport);
@@ -144,14 +145,14 @@ test('구조 op: 대상 풀기(범위·구역·표·칸 범위), 스타일 들�
 test('op 풀기: 여러 문단 format 과 styles 는 구조 묶음 하나로(styles → 서식 → 나머지), 문단 몇 개는 문단마다 제안', () => {
   const doc = open(REPORT);
   const prep = (ops) => { const parsed = parseOps(ops); assert.deepEqual(parsed.errors, []); return prepareOps(doc, parsed.ok); };
-  // 도구 설명: format 의 범위·표 대상과 styles 가 있고, 안쪽 이름 restyle 은 없다
-  const formatLine = OPS_BRIEF.split('\n').find((l) => l.includes("op:'format'"));
+  // 도구 설명(MCP v3 — edit 도구 설명 opsBrief·실행기 지침 taskEditorInstructions): format 의 범위·표 대상과 styles 가 있고, 안쪽 이름 restyle 은 없다
+  const formatLine = opsBrief().split('\n').find((l) => l.includes("op:'format'"));
   assert.match(formatLine, /범위 's0\/p3\.\.p9'·구역 's1'·'\*'\(본문 문단\) \| 표 's0\/p3#t0'\(모든 칸\) \| \{table, row_from\?, row_to\?, col_from\?, col_to\?\}/); assert.match(formatLine, /칸·문단마다 op 를 내지 않는다/);
-  assert.match(OPS_BRIEF, /\{op:'styles', import\?:'standard', define\?:/); assert.doesNotMatch(OPS_BRIEF, /restyle/);
+  assert.match(opsBrief(), /\{op:'styles', import\?:'standard', define\?:/); assert.doesNotMatch(opsBrief(), /restyle/);
   assert.ok(VISIBLE_OP_NAMES.includes('styles') && !VISIBLE_OP_NAMES.includes('restyle'));
   assert.match(opsGuide(), /\{op:'styles', import\?:'standard'/); assert.doesNotMatch(opsGuide(), /op:'restyle'/);
   assert.doesNotMatch(opsGuide('page'), /restyle/); assert.match(opsGuide('page'), /"const":"styles"/); assert.match(opsGuide('page'), /objects_to_body/);
-  assert.match(EDITOR_INSTRUCTIONS_V2, /format의 at에 범위·표를 줍니다\(칸·문단마다 op를 내지 않습니다\)/); assert.match(EDITOR_INSTRUCTIONS_V2, /styles\(import:'standard'\)로 스타일을 들여와 format의 style로 입힙니다/);
+  assert.match(taskEditorInstructions(), /format의 at에 범위·표를 줍니다\(칸·문단마다 op를 내지 않습니다\)/); assert.match(taskEditorInstructions(), /styles\(import:'standard'\)로 스타일을 들여와 format의 style로 입힙니다/);
   assert.equal(activityItem('edit', { ops: [{ op: 'styles' }, { op: 'format' }] }).label, '스타일 들여오기 · 서식 제안');
   assert.equal(activityItem('read', { view: 'styles' }).label, '스타일 확인');
 

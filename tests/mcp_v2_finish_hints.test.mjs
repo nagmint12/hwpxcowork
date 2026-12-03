@@ -1,9 +1,10 @@
-// 새 연결의 작은 고침(2026-11-17 작업 Q — artifacts/mcp-round3-20261117/codex/REPORT-G3.md 문제 1·3·4, Z01 의 빈 dry_run, 문제 2). 모델을 부르지 않는다.
+// MCP v3 작업 도구의 작은 고침(2026-11-17 작업 Q — artifacts/mcp-round3-20261117/codex/REPORT-G3.md 문제 1·3·4, Z01 의 빈 dry_run, 문제 2). 모델을 부르지 않는다.
 //  · finish: 결과 있음 + summary + error → 완료(요약 끝 '못 한 것: …') / 결과 없음 + summary + error → 실패 / error 만 → 실패
 //  · delete_paragraphs·move_paragraphs: 범위 앞뒤가 모두 빈 줄이면 dry_run·저장 영수증 notes 에 한 줄(정상 대조군: 한쪽만 빈 줄이면 없음)
 //  · edit 빈 ops: dry_run 이면 pages 만, 아니면 오류 · 도구 입력 스키마가 빈 배열을 받는다
 //  · paper op 의 orientation 꼴(받는 값이 짧은 꼴에 있다)
 //  · pages.sparse: 쪽 나눔으로 생긴 거의 빈 쪽(마지막 쪽 아님)을 쪽 번호·찬 비율로
+//  (2026-12-03 MCP 는 v3 하나 — 도구 입력 스키마는 registerTaskTools, op 꼴은 edit 도구 설명의 opsBrief())
 //   node --test tests/mcp_v2_finish_hints.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,8 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
-import { parseOps, OPS_BRIEF } from '../server/mcp2/ops.js';
-import { registerV2Tools } from '../server/mcp2.js';
+import { parseOps, opsBrief } from '../server/mcp2/ops.js';
+import { registerTaskTools } from '../server/mcp2.js';
 import { layoutChecker } from '../server/layout-check.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -94,7 +95,7 @@ test('delete_paragraphs·move_paragraphs: 범위 앞뒤가 모두 빈 줄이면 
 });
 
 test('paper op 의 orientation: 받는 값이 짧은 꼴에 있다', () => {
-  assert.match(OPS_BRIEF, /orientation\?:'portrait'\|'landscape'/);
+  assert.match(opsBrief(), /orientation\?:'portrait'\|'landscape'/);
   assert.equal(parseOps([{ op: 'paper', section: 0, orientation: 'landscape' }]).errors.length, 0);
   const bad = parseOps([{ op: 'paper', section: 0, orientation: 'PORTRAIT' }]).errors;
   assert.equal(bad.length, 1); assert.match(bad[0].error, /orientation\?:'portrait'\|'landscape'/);
@@ -103,7 +104,7 @@ test('paper op 의 orientation: 받는 값이 짧은 꼴에 있다', () => {
 test('edit 빈 ops: 도구 스키마는 빈 배열을 받고, dry_run 이면 쪽 수만 · 아니면 오류', { timeout: 120000 }, async (t) => {
   // 도구 입력 스키마(server/mcp2.js) — 빈 배열을 막지 않는다
   const reg = {};
-  registerV2Tools({ register: (name, def, fn) => { reg[name] = def; }, service: {}, user, wrap: (f) => f, text: (v) => v, actor: () => user, agent: () => AGENT, sessionId: () => 'sess-1' });
+  registerTaskTools({ register: (name, def, fn) => { reg[name] = def; }, service: {}, user, wrap: (f) => f, text: (v) => v, actor: () => user, agent: () => AGENT, sessionId: () => 'sess-1' });
   assert.ok(z.object(reg.edit.inputSchema).safeParse({ doc_id: 'd', ops: [], dry_run: true }).success);
   const { service, docId } = setup(t, { file: BLANK, pages: true });
   const rid = await request(service, docId);

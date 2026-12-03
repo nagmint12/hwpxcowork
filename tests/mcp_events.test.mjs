@@ -216,15 +216,16 @@ test('실제 HTTP MCP 2.0 발견·이벤트 스키마·헤더 검증 및 기존 
     const unknown = await (await modern(srv, 'events/list', {}, { version: '1900-01-01' })).json(); assert.equal(unknown.error.code, -32022);
     assert.equal((await modern(srv, 'events/list', {}, { token: 'bad-token' })).status, 401);
     assert.equal((await modern(srv, 'events/list', {}, { headers: { Origin: 'https://evil.example' } })).status, 403);
-    const listing = await (await modern(srv, 'tools/list')).json(); assert.ok(listing.result.tools.some(t => t.name === 'start_request'));
+    const listing = await (await modern(srv, 'tools/list')).json(); assert.ok(listing.result.tools.some(t => t.name === 'task')); assert.ok(!listing.result.tools.some(t => t.name === 'start_request'));
     const doc = await uploadDoc(srv.base, srv.tokens.a, hwpxFixture('tool_memo_tracked.hwpx'));
     const request = (await srv.api('a')(`/api/docs/${doc.id}/requests`, { method: 'POST', body: { kind: 'review', route: 'queue', target: { ref: 's0/p0' } } })).request;
     const invoke = async (name, args) => (await (await modern(srv, 'tools/call', { name, arguments: args })).json()).result;
     const target = { doc_id: doc.id, request_id: request.rid };
-    assert.ok(!((await invoke('start_request', target)).isError));
+    const taken = await invoke('task', target); assert.ok(!taken.isError); assert.equal(JSON.parse(taken.content[0].text).request_id, request.rid);   // 2026-12-03 v3: 맡기 = task
     const paragraphs = await srv.api('a')(`/api/docs/${doc.id}/paragraphs`); const original = paragraphs.find(p => p.ref === 's0/p0').text;
-    assert.ok(!(await invoke('propose_changes', { ...target, proposals: [{ ref: 's0/p0', find: original, replace: `${original} events` }] })).isError);
-    assert.ok(!(await invoke('complete_request', { ...target, summary: 'MCP 2.0 처리 확인' })).isError);
+    const saved = await invoke('edit', { ...target, expected_attempt: 1, ops: [{ op: 'replace', at: 's0/p0', find: original, with: `${original} events` }] }); assert.ok(!saved.isError); assert.equal(JSON.parse(saved.content[0].text).saved.length, 1);
+    const finished = await invoke('finish', { ...target, summary: 'MCP 2.0 처리 확인' }); assert.ok(!finished.isError); assert.equal(JSON.parse(finished.content[0].text).status, 'done');
+    assert.equal((await srv.api('a')(`/api/docs/${doc.id}/requests/${request.rid}`)).status, 'done');
     const invalid = await (await modern(srv, 'events/subscribe', params(secret(), { delivery: { mode: 'webhook', url: 'https://127.0.0.1/cb', secret: secret() } }))).json(); assert.equal(invalid.error.code, -32602);
     assert.equal((await srv.api('a')('/api/events/status')).activeSubscriptions, 0);
   } finally { await srv.stop(); }

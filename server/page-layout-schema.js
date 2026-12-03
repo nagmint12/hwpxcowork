@@ -55,6 +55,13 @@ export const StylesOpSchema = z.object({
     ...styleFormat, applyToBase: z.boolean().optional() }).strict()).min(1).max(50).optional().describe('새 스타일. applyToBase:true면 base를 쓰는 문단 전체에 함께 적용'),
   update: z.array(z.object({ name: styleName, ...styleFormat }).strict()).min(1).max(50).optional().describe('기존 문단 스타일과 사용 문단 전체에서 지정한 속성만 수정'),
 }).strict();
+// [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험): 들여오기 원본을 첨부 HWPX·skill 묶음 안 HWPX(resource)로도(copyStyleDefinitionsFromSync 그대로),
+// apply_now = 스타일 정의만 바로 반영(다음 호출의 insert {style} 이 쓰게). v1·v2 의 꼴·안내 글(read view='guide' id='page')은 위 StylesOpSchema 그대로 —
+// 꼴 검사(StructureOpSchema)는 이 v3 꼴로 하고 v1·v2 에서는 server/mcp2/ops.js parseOps 가 import 객체·apply_now 를 거절한다
+export const StylesOpSchemaV3 = StylesOpSchema.extend({
+  import: z.union([z.literal('standard'), z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional() }).strict()]).optional().describe("표준서식 스타일 세트(또는 {attachment_id, resource?} 의 HWPX)를 문서에 들여온다(문서에 없는 이름만 — 있는 스타일은 그대로)"),
+  apply_now: z.boolean().optional().describe('이 스타일 op 만 바로 반영한다(권한이 없으면 제안). 다음 호출의 insert 의 style 이 그 이름을 쓴다'),
+}).strict();
 export const RestyleOpSchema = z.object({
   op: z.literal('restyle'),
   at: z.array(z.union([z.string().min(1).max(200), tableTarget, styleTarget])).min(1).max(5000),
@@ -65,7 +72,23 @@ export const RestyleOpSchema = z.object({
 export const InsertDocumentOpSchema = z.object({
   op: z.literal('insert_document'),
   after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
-  attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과)'),
+  attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과) 또는 .skill 첨부 aid(resource 와 함께)'),
+  // [hwpx-cowork] 2026-12-03 기관 서식 skill: skill 묶음 안 HWPX(resource)와 그 원본의 본문 문단 범위(from·to — 그 범위만, 그림·표 그대로)
+  resource: z.string().min(1).max(300).optional().describe(".skill 첨부 안 HWPX 경로(예: 'agency/example.hwpx')"),
+  from: z.string().regex(/^s\d+\/p\d+$/).optional().describe('원본에서 넣을 첫 본문 문단 주소(없으면 본문 전체)'),
+  to: z.string().regex(/^s\d+\/p\d+$/).optional().describe('원본에서 넣을 끝 본문 문단 주소(포함, 없으면 from 하나)'),
+  // [hwpx-cowork] 2026-12-03 넣기 전에 사본 안 글 바꾸기(제목 상자 칸 글 등 — 글자 모양 그대로)
+  fill: z.array(z.object({ find: z.string().min(1).max(500), with: z.string().max(2000), occurrence: z.number().int().min(0).optional() }).strict()).min(1).max(50).optional()
+    .describe("넣기 전에 바꿀 글 [{find:'예시 글', with:'새 글', occurrence?}] — 넣을 범위 사본 안(표 칸·글상자 포함), 글자 모양 그대로"),
+}).strict();
+// [hwpx-cowork] 2026-12-03 새 표의 외부 본보기(v3 — table 의 like 가 {attachment_id, resource?, table} 일 때 server/mcp2/ops.js 가 이 안쪽 op 로 푼다, 모델에게는 table 로 보인다)
+export const TableLikeOpSchema = z.object({
+  op: z.literal('table_like'),
+  after: z.string().regex(/^s\d+\/p\d+$/),
+  like: z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional(), table: z.string().regex(/^s\d+\/p\d+(?:#t\d+)?$/) }).strict(),
+  rows: z.array(z.array(z.string().max(20000)).min(1).max(60)).min(1).max(1000),
+  header_rows: z.number().int().min(0).max(20).optional(),
+  caption: z.string().max(500).optional(),
 }).strict();
 // 그림 캡션 자리(MCP v3 — 2026-11-27, docs/MCP_REDESIGN_2026-11-16.md §25): 있는 그림의 캡션 자리만(engine/doc.js setFigureCaption). 그림 주소는 read 의 그림 주소 그대로.
 // 쪽 구성 제안과 같은 길(제안 하나·고치기 전 사본으로 되돌림·주소 옮기기 — engine/page-layout.js)
@@ -78,5 +101,13 @@ export const FigureEditOpSchema = z.object({
   caption_align: z.enum(['TOP', 'CENTER', 'BOTTOM']).optional().describe('왼쪽·오른쪽 캡션의 세로 맞춤(생략하면 지금 맞춤, 위·아래에서 옆으로 옮기면 TOP)'),
   caption_width_mm: z.number().min(5).max(200).optional().describe('왼쪽·오른쪽 캡션 폭 mm(생략하면 지금 폭). 옆 캡션이 자리를 넘으면 서버가 그림을 줄여 맞춘다'),
 }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema]);
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema]);
+// [hwpx-cowork] 2026-12-03 기관 서식 skill 이 꺼졌을 때(기본 — server/agency-flag.js) 모델 입력의 꼴 검사(server/mcp2/ops.js parseOps) = 기능 전 꼴 그대로:
+// styles 의 import 는 'standard' 만·apply_now 없음, insert_document 는 after·attachment_id 만, table_like 없음
+const InsertDocumentOpSchemaBase = z.object({
+  op: z.literal('insert_document'),
+  after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
+  attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과)'),
+}).strict();
+export const StructureOpSchemaBase = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchemaBase, FigureEditOpSchema]);
 export const normalizePageLayoutOps = ops => z.array(StructureOpSchema).min(1).max(200).parse(ops);

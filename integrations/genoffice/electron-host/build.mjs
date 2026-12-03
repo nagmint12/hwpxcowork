@@ -1,10 +1,13 @@
 // [hwpx-cowork] GenOffice 앱(Slides·PDF·Sheets·Markdown·HTML)의 메인 프로세스 코드를 Node 서버용으로 묶는다(GenOffice 코드는 고치지 않음, 2026-11-30).
-//   runtime\node.exe integrations/genoffice/electron-host/build.mjs [slides] [pdf]
+//   runtime\node.exe integrations/genoffice/electron-host/build.mjs [slides] [pdf] [sheets] [markdown] [html] [blank] [fonts] [pivot] [--out <폴더>]
+// --out <폴더>: 결과를 그 폴더에(시험용 — 운영 하위 프로세스가 읽는 dist/ 를 건드리지 않는다. 시험 서버는 HWPX_GENOFFICE_HOST_DIST=<폴더>)
+// GenOffice 원본은 고치지 않는다 — 빌드할 때만 덧대는 고침은 ../patches.mjs 한 곳(2026-12-02 PC 글꼴 찾기)
 // 'electron' 은 electron.cjs(대역)로, electron-vite 의 '?asset' 은 실제 파일 경로 글로 바꾼다. 결과 dist/<앱>-main.cjs(생성물 — 손으로 고치지 않음)
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertApplied, esbuildPatchPlugin } from '../patches.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..', '..');
@@ -22,9 +25,18 @@ const APPS = {
 };
 // 'blank' = 빈 DOCX·PPTX·XLSX 만들기(서버 [새 문서] — GenOffice 앱이 '새 문서'에 쓰는 생성기 그대로, 2026-12-01). 결과 dist/blank.cjs
 const BLANK = 'blank';
-const args = process.argv.slice(2);
-const bad = args.filter((a) => !APPS[a] && a !== BLANK);
-if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), BLANK].join(' ')})`); process.exit(1); }
+// 'fonts' = 서버 PC 글꼴의 세로 크기·다른 이름(GenOffice @genoffice/font-metrics 그대로 — Docs 화면의 설치 글꼴 판단, 2026-12-02). 결과 dist/font-metrics.cjs
+const FONTS = 'fonts';
+// 'pivot' = 피벗 정의 읽기(GenOffice xlsx-gateway 의 parsePivotDefinition 그대로 — CLI 묶음에서는 쓰이지 않아 빠져 있다,
+// 피벗 고치기·새로 고침 ../xlsx-pivot.mjs 가 읽는다, 2026-12-03). 결과 dist/pivot-tools.cjs
+const PIVOT = 'pivot';
+const argv = process.argv.slice(2);
+const outAt = argv.indexOf('--out');
+if (outAt >= 0 && !argv[outAt + 1]) { console.error('--out 뒤에 폴더를 주세요'); process.exit(1); }
+const DIST = outAt >= 0 ? path.resolve(argv[outAt + 1]) : path.join(HERE, 'dist');
+const args = outAt >= 0 ? argv.filter((_, i) => i !== outAt && i !== outAt + 1) : argv;
+const bad = args.filter((a) => !APPS[a] && a !== BLANK && a !== FONTS && a !== PIVOT);
+if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), BLANK, FONTS, PIVOT].join(' ')} --out <폴더>)`); process.exit(1); }
 const all = !args.length;
 const want = all ? Object.keys(APPS) : args.filter((a) => APPS[a]);
 
@@ -47,7 +59,7 @@ const assetPlugin = {
   },
 };
 
-mkdirSync(path.join(HERE, 'dist'), { recursive: true });
+mkdirSync(DIST, { recursive: true });
 // 셸 채널 'ai:get-settings' 의 기본값 = GenOffice 자체 defaultAiSettings()(host-process.cjs 가 클라우드 도구를 끄고 돌려준다)
 if (want.length) {
   const probe = await esbuild.build({
@@ -57,12 +69,13 @@ if (want.length) {
   const { spawnSync } = await import('node:child_process');
   const run = spawnSync(process.execPath, ['--input-type=module', '-'], { input: probe.outputFiles[0].text, encoding: 'utf8' });
   if (run.status !== 0) { console.error('defaultAiSettings 를 읽지 못했습니다', run.stderr); process.exit(1); }
-  writeFileSync(path.join(HERE, 'dist', 'ai-defaults.json'), run.stdout);
+  writeFileSync(path.join(DIST, 'ai-defaults.json'), run.stdout);
 }
 for (const name of want) {
   const entry = path.join(GO, APPS[name].entry);
   if (!existsSync(entry)) { console.error(`없음: ${entry}`); process.exit(1); }
-  const out = path.join(HERE, 'dist', `${name}-main.cjs`);
+  const out = path.join(DIST, `${name}-main.cjs`);
+  const applied = new Set();
   const t0 = Date.now();
   // 시작점: GenOffice 메인 모듈을 그대로 내보내고, 그 묶음 안의 GenOffice i18n 을 한국어로(기본 중국어 — 파일 창 제목·기본 파일 이름 등 메인이 만드는 글).
   // 같은 묶음 안 같은 모듈이라 앱 코드가 쓰는 getUiLang() 이 'ko' 가 된다(GenOffice 코드는 고치지 않음, 2026-11-30 오후)
@@ -73,14 +86,15 @@ for (const name of want) {
   const r = await esbuild.build({
     stdin, bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: out,
     alias: { electron: path.join(HERE, 'electron.cjs') },
-    plugins: [assetPlugin],
+    plugins: [assetPlugin, esbuildPatchPlugin(GO, applied)],
     define: { 'import.meta.url': '__hwpxImportMetaUrl', 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'import.meta.env.MODE': '"production"' },
     banner: { js: "const __hwpxImportMetaUrl = require('node:url').pathToFileURL(__filename).href;" },
     logLevel: 'warning', sourcemap: false, legalComments: 'none',
     loader: { '.node': 'file', '.wasm': 'file', '.ttf': 'file', '.woff2': 'file', '.png': 'file' },
   });
   if (r.errors.length) process.exit(1);
-  writeFileSync(path.join(HERE, 'dist', `${name}-main.json`), JSON.stringify({ entry: APPS[name].entry, builtAt: new Date().toISOString(), ms: Date.now() - t0 }, null, 1));
+  if (name === 'slides') assertApplied(applied, ['slides-system-family-index']);
+  writeFileSync(path.join(DIST, `${name}-main.json`), JSON.stringify({ entry: APPS[name].entry, builtAt: new Date().toISOString(), ms: Date.now() - t0, patches: [...applied] }, null, 1));
   console.log(`[electron-host] ${name} → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
 }
 // PDF 시스템 OCR 도우미(Windows.Media.Ocr win-ocr.exe / macOS Vision vision-ocr)를 resources/ocr 로 복사(저작권 없는 OS OCR 브리지)
@@ -97,7 +111,7 @@ for (const helper of ['win-ocr.exe', 'vision-ocr']) {
 // 빈 문서 생성기: Docs 앱의 새 문서(buildBlankDocx — apps/docs/src/renderer/file-actions.ts blankDocxBytes 와 같은 선택지는 서버가 넘긴다),
 // Slides 의 'slides:new-blank'(createBlankPptx), Sheets 의 새 통합 문서(blankXlsxBuffer). 모델 호출·네트워크 없음
 if (all || args.includes(BLANK)) {
-  const out = path.join(HERE, 'dist', 'blank.cjs');
+  const out = path.join(DIST, 'blank.cjs');
   const t0 = Date.now();
   const r = await esbuild.build({
     stdin: {
@@ -113,4 +127,42 @@ if (all || args.includes(BLANK)) {
   });
   if (r.errors.length) process.exit(1);
   console.log(`[electron-host] blank → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
+}
+
+// 서버 PC 글꼴의 세로 크기(hhea·OS/2)와 다른 이름(이름표 nameID 1/16 모든 언어): GenOffice Docs 메인의 'docs:font-metrics'·'docs:font-aliases' 가 쓰는 것과 같은 모듈.
+// 서버 본체가 아니라 GenOffice 하위 프로세스(host-process.cjs 의 'fonts')가 읽는다 — 첫 색인(글꼴 파일마다 이름표 읽기)이 HWPX 서버를 멈추지 않게
+if (all || args.includes(FONTS)) {
+  const out = path.join(DIST, 'font-metrics.cjs');
+  const t0 = Date.now();
+  const r = await esbuild.build({
+    stdin: {
+      contents: "export { configureMetricsCache, familyAliases, familyVerticalMetrics } from './packages/font-metrics/src/index.ts';",
+      resolveDir: GO, sourcefile: 'hwpx-font-metrics-entry.ts', loader: 'ts',
+    },
+    bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: out,
+    logLevel: 'warning', sourcemap: false, legalComments: 'none',
+  });
+  if (r.errors.length) process.exit(1);
+  console.log(`[electron-host] fonts → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
+}
+
+// 피벗 정의 읽기: GenOffice 가 피벗 새로 고침에 쓰는 해석기(xlsx-pivot.ts parsePivotDefinition — 필드·축·값 집계·보기 방식·필터·그룹,
+// 다시 계산할 수 없는 설정은 unsupported 이유로)와 값 머리글 기본 이름. 피벗 고치기(../xlsx-pivot.mjs)가 읽는다 — GenOffice CLI 의
+// 피벗 편집(refresh_pivot·delete_visual)은 편집기 안에서만 되므로 지우고 add_pivot 으로 다시 만든다. 모델 호출·네트워크 없음
+if (all || args.includes(PIVOT)) {
+  const out = path.join(DIST, 'pivot-tools.cjs');
+  const t0 = Date.now();
+  const r = await esbuild.build({
+    stdin: {
+      contents: [
+        "export { parsePivotDefinition } from './packages/xlsx-gateway/src/gateway/xlsx-pivot.ts';",
+        "export { defaultDataFieldCaption, showDataAsIsPercent, PIVOT_AGGREGATIONS, PIVOT_SHOW_DATA_AS } from './packages/xlsx-gateway/src/domain/pivot-value-modes.ts';",
+      ].join('\n'),
+      resolveDir: GO, sourcefile: 'hwpx-pivot-entry.ts', loader: 'ts',
+    },
+    bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: out,
+    logLevel: 'warning', sourcemap: false, legalComments: 'none',
+  });
+  if (r.errors.length) process.exit(1);
+  console.log(`[electron-host] pivot → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
 }

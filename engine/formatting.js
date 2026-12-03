@@ -981,6 +981,10 @@ function canonicalXml(xml, resolve, font, binary = value => value) {
     // 손대지 않고 저장해도 그 글자모양을 쓰는 모든 문단(691개)이 서식 변경으로 잡히고, 같은 정의를 새 번호로 또 들였다.
     if (token.name === 'hh:strikeout' && values.has('shape') && !STRIKE_SHAPES.includes(values.get('shape'))) values.set('shape', 'NONE');
     for (const [key, value] of values) {
+      // [hwpx-cowork 2026-12-03] 한/글 2018 문단 번호의 글자 모양 UINT32_MAX 는 '따로 모양 없음' 표지다(들여오기도 그대로 둔다 — formatImporter).
+      // 없는 참조(missing)로 셈하면 그 번호를 쓰는 문단 모양·스타일 정의가 늘 '불안정'이라, 정의 하나를 들일 때마다 머리 전체를 다시 셈했다
+      // (스타일 63개 예시를 빈 문서에 들이는 데 7초 — 그동안 서버 이벤트 루프가 멈춰 MCP 응답·다른 요청이 끊겼다).
+      if (token.name === 'hh:paraHead' && key === 'charPrIDRef' && value === INHERIT_CHAR) continue;
       if (key === 'binaryItemIDRef') values.set(key, binary(value));
       else if (REFERENCES[key]) values.set(key, resolve(REFERENCES[key][1], value));
       else if (token.name === 'hh:fontRef' && LANGS.includes(key)) values.set(key, font(key, value));
@@ -1274,7 +1278,11 @@ function formatImporter(doc, source) {
   const candidates = new Map();
   // 이 importer는 기존 정의를 수정하지 않고 새 정의만 붙인다. 모든 참조가 해결된 정의는
   // 뒤에 항목이 늘어도 의미가 같다. 누락/순환/예약 스타일은 헤더가 바뀌면 다시 검사한다.
-  const appendStable = value => !/"missing(?::|-font:)|"cycle"|__format_import_/.test(JSON.stringify(value));
+  // [hwpx-cowork 2026-12-03] 순환 표지("cycle" — 다음 스타일이 자기 자신인 보통 스타일도 여기에 든다)는 안정으로 본다.
+  // 덧붙이기만 하므로 이미 있는 정의의 글은 그대로이고, 순환 표지는 계산 차례에 따라 펼친 깊이만 달라질 수 있어
+  // 최악이 '같은 정의를 못 알아보고 하나 더 붙임'이지 다른 정의로 잇는 일은 없다(표지에 이름이 들고, 같은 값 = 같은 펼침).
+  // 종전에는 스타일 하나를 들일 때마다 머리 전체의 의미 꼴을 다시 셈했다(위 paraHead 표지와 함께 — 7초).
+  const appendStable = value => !/"missing(?::|-font:)|__format_import_/.test(JSON.stringify(value));
   const definitions = tag => {
     let index = candidates.get(tag);
     if (index && (index.xml === header.xml || index.stable)) return index.ids;

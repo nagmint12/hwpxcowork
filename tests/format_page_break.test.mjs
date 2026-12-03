@@ -4,7 +4,7 @@
 //  연습 보고서의 '장은 새 쪽에서' = 문단 태그 pageBreak="1"(2·3·4장·참고문헌 제목 4개), 원본 10쪽 · 그 넷을 끄면 8쪽,
 //  문단 모양 breakSetting pageBreakBefore 도 따로 저장되고 그 문단 앞에서 쪽을 나눈다.
 //  · 엔진: 끄기·켜기·되돌리기·문단 모양 쪽 나눔 끄기·표 칸 거절, 예전 꼴(FormatSchema)은 그대로
-//  · 새 연결: read view='format' 표시 → edit(format 끄기 + insert 의 format 켜기) → [모두 반영] → XML·엔진 쪽 수 → 되돌리기
+//  · MCP v3: read view='format' 표시 → edit(format 끄기 + insert 의 format 켜기) → [모두 반영] → XML·엔진 쪽 수 → 되돌리기
 //   node --test tests/format_page_break.test.mjs   (엔진은 RHWP_PKG, 기본 vendor/rhwp/pkg. 결과 문서를 남기려면 PAGE_BREAK_OUT=<폴더>)
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -107,7 +107,7 @@ test('엔진·꼴: 표 칸 문단은 거절, true/false 만, 예전 연결 꼴�
   assert.deepEqual(webFormatSummary({ paragraph: { oneLine: true } }), ['한 줄로 입력 켬'], '그 키가 없는 응답은 예전과 같다');
 });
 
-test('새 연결: format 보기 → 쪽 나눔 끄기·새 장 제목 켜기 제안 → [모두 반영] → XML·쪽 수 → 되돌리기', { timeout: 240000 }, async () => {
+test('MCP v3: format 보기 → 쪽 나눔 끄기·새 장 제목 켜기 제안 → [모두 반영] → XML·쪽 수 → 되돌리기', { timeout: 240000 }, async () => {
   const srv = await startServer({ ai: 'off' });
   const open = [];
   try {
@@ -116,9 +116,9 @@ test('새 연결: format 보기 → 쪽 나눔 끄기·새 장 제목 켜기 제
       const A = srv.api('a'); const M = srv.api('admin'); const D = `/api/docs/${doc.id}`;
       await A(`${D}/settings`, { method: 'PATCH', body: mode === 'final' ? { track: 'final' } : { editMode: 'review' } });
       const client = new Client({ name: 'page-break-test', version: '1' });
-      const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?v=2&tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
+      const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
       await client.connect(transport); open.push(async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); });
-      const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(t); };
+      const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(r.content[0].text); };   // task 는 텍스트 둘(요청 내용 JSON + 본문·표 문맥) — 첫 텍스트만 푼다
       const req = (await A(`${D}/requests`, { method: 'POST', body: { route: 'queue', kind: 'instruct', instruction: '장 제목의 쪽 나눔을 없애고 끝에 부록 장을 새 쪽에서', target: { scope: 'document', ref: 's1/p0' } } })).request;
       const brief = await call('task', { doc_id: doc.id, request_id: req.rid });
       // 읽기: 쪽 나눔이 걸린 문단만 pageBreakBefore:true

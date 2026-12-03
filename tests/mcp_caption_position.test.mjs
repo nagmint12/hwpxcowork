@@ -41,17 +41,15 @@ function head(doc, key) {
 
 test('읽기: 4단 중첩 표마다 캡션 자리 — 본문 TSV 의 캡션 줄·표 목록·편집 대상(targets) 모두', async (t) => {
   const doc = await captionNestedDoc();
-  const text = pageTsvLines(textLines(doc, { surface: 'v3' }).lines).text;
+  const text = pageTsvLines(textLines(doc).lines).text;
   for (const [key, ko] of [[A, '아래'], [B, '위'], [C, '위'], [D, '위']]) assert.ok(text.includes(`▦ ${key} 표 ${key === D ? '2×2' : '2×1'} · 캡션(위치: ${ko}) [`), `${key} ${ko}\n${text}`);
-  // v2 본문 보기는 그대로(캡션 자리 문구를 싣지 않는다)
-  assert.doesNotMatch(textLines(doc, { surface: 'v2' }).lines.map((l) => l.text).join('\n'), /위치:/);
   const { service, docId } = await setup(t);
-  const targets = await service.agentRead(docId, { view: 'targets', kinds: ['table_caption', 'table'], surface: 'v3' }, user);
+  const targets = await service.agentRead(docId, { view: 'targets', kinds: ['table_caption', 'table'] }, user);
   for (const [key, side] of [[A, 'BOTTOM'], [B, 'TOP'], [C, 'TOP'], [D, 'TOP']]) {
     assert.ok(targets.text.includes(`"object":"${key}","caption_position":"${side}"`) || targets.text.includes(`"object":"${key}","text":`), targets.text);
     assert.match(targets.text, new RegExp(`"kind":"table_caption","object":"${key.replace(/[/#]/g, (m) => `\\${m}`)}","caption_position":"${side}"`));
   }
-  const list = await service.agentRead(docId, { view: 'tables', surface: 'v3' }, user);
+  const list = await service.agentRead(docId, { view: 'tables' }, user);
   assert.match(list.text, /s0\/p1\/n2\/n2#t0 2×1 「\[표 \] 표 C 장소」 캡션\(위치: 위\)/);
 });
 
@@ -59,9 +57,9 @@ test('table_edit 캡션 자리: A 위 · B 오른쪽 아래 · C 왼쪽 · D 아
   const { store, service, docId, rid } = await setup(t);
   const ops = [[A, { caption_position: 'TOP' }], [B, { caption_position: 'RIGHT', caption_align: 'BOTTOM' }], [C, { caption_position: 'LEFT' }], [D, { caption_position: 'BOTTOM' }]]
     .map(([table, o]) => ({ op: 'table_edit', table, ops: [{ op: 'table', ...o }] }));
-  const dry = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops }, user, 'codex');
+  const dry = await service.agentEdit(docId, { rid, dryRun: true, ops }, user, 'codex');
   assert.ok(!dry.failed, JSON.stringify(dry.failed));
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops }, user, 'codex');
+  const saved = await service.agentEdit(docId, { rid, ops }, user, 'codex');
   assert.ok(!saved.failed, JSON.stringify(saved.failed));
   const labels = (await service.listProposals(docId)).filter((p) => p.status === 'pending').flatMap((p) => p.tableEdit.labels);
   assert.ok(labels.includes('캡션 오른쪽 아래') && labels.includes('캡션 왼쪽 위') && labels.includes('캡션 위') && labels.includes('캡션 아래'), labels.join(' · '));
@@ -84,7 +82,7 @@ test('table_edit 캡션 자리: A 위 · B 오른쪽 아래 · C 왼쪽 · D 아
 test('되돌리기: 캡션 자리·표 폭이 고치기 전으로', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t);
   const before = head(await store.doc(docId), B);
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption_position: 'RIGHT', caption_align: 'CENTER' }] }] }, user, 'codex');
+  await service.agentEdit(docId, { rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption_position: 'RIGHT', caption_align: 'CENTER' }] }] }, user, 'codex');
   await applyAll(service, docId);
   assert.equal(place(await store.doc(docId), B), 'RIGHT/CENTER');
   const p = (await service.listProposals(docId)).find((x) => x.type === 'table_edit');
@@ -95,23 +93,23 @@ test('되돌리기: 캡션 자리·표 폭이 고치기 전으로', { timeout: 6
   assert.equal(after.cap.tag, before.cap.tag);
 });
 
-test('꼴: v2 는 caption_position 을 모르는 키로 거절, v3 는 받는다 · 캡션 없는 표·위아래에 caption_align 은 오류', async (t) => {
+// 2026-12-03 MCP 는 v3 하나 — 예전 연결(v2)의 caption_position '모르는 키' 거절은 없어졌다
+test('꼴: caption_position 을 받는다 · 캡션 없는 표·위아래에 caption_align 은 오류', async (t) => {
   const op = { op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'RIGHT' }] };
-  assert.match(parseOps([op], { surface: 'v2' }).errors[0].error, /Unrecognized key: "caption_position"/);
-  assert.equal(parseOps([op], { surface: 'v3' }).errors.length, 0);
+  assert.equal(parseOps([op]).errors.length, 0);
   const { service, docId, rid } = await setup(t);
-  const bad = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'TOP', caption_align: 'BOTTOM' }] }] }, user, 'codex');
+  const bad = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'TOP', caption_align: 'BOTTOM' }] }] }, user, 'codex');
   assert.match(JSON.stringify(bad.failed), /caption_align\(세로 맞춤\)은 왼쪽·오른쪽 캡션에만/);
 });
 
 test('like 복사: 오른쪽 캡션 표를 본뜨면 오른쪽 캡션·같은 폭(본문 표), 칸 안 표도 본보기 자리 그대로 · 본보기 없는 새 표는 옆 캡션을 빌리지 않는다', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t);
   // B 를 오른쪽 아래 캡션으로 만든 문서에서
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption_position: 'RIGHT', caption_align: 'BOTTOM' }] }, { op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'RIGHT' }] }] }, user, 'codex');
+  await service.agentEdit(docId, { rid, ops: [{ op: 'table_edit', table: B, ops: [{ op: 'table', caption_position: 'RIGHT', caption_align: 'BOTTOM' }] }, { op: 'table_edit', table: A, ops: [{ op: 'table', caption_position: 'RIGHT' }] }] }, user, 'codex');
   await applyAll(service, docId);
   const rows = [['일정'], ['']];
   const cRef = (await store.doc(docId)).tables().find((x) => x.key === C).cells.find((c) => c.row === 0 && c.col === 0).refs[0];
-  const out = await service.agentEdit(docId, { surface: 'v3', rid, ops: [
+  const out = await service.agentEdit(docId, { rid, ops: [
     { op: 'table', after: 's0/p1', rows, caption: '복사 본문', like: A },                      // 본문 표 ← A(오른쪽 위)
     { op: 'table', after: cRef, rows, caption: '복사 칸 안', like: B },                         // C 칸 안 ← B(오른쪽 아래)
     { op: 'table', after: 's0/p0', rows, caption: '본보기 없음' },                               // 본보기 없이(문서 첫 표 A 가 오른쪽 캡션)
@@ -157,19 +155,19 @@ test('표 고치기 되돌리기: 캡션 모양만 고치기 전으로·캡션 �
   assert.match(restoreTableXml(now2, res2.before, { ...res2.undo, skeleton: tableSkeletonHashLegacy(now2) }), /<hp:caption side="TOP"/);
 });
 
-test('figure_edit: 본문 그림·칸 안 그림의 캡션 자리 — 읽기에 보이고, 옆 캡션은 그림을 줄여 맞추며, 제안 하나·되돌리기 · v2 는 모르는 op', { timeout: 60000 }, async (t) => {
+test('figure_edit: 본문 그림·칸 안 그림의 캡션 자리 — 읽기에 보이고, 옆 캡션은 그림을 줄여 맞추며, 제안 하나·되돌리기', { timeout: 60000 }, async (t) => {
   const { makePng } = await import('./helpers/image.mjs');
   const { captionFigureDoc } = await import('./helpers/caption-nested-doc.mjs');
   const built = await captionFigureDoc(makePng(400, 200));
-  const text = pageTsvLines(textLines(built.doc, { surface: 'v3' }).lines).text;
+  const text = pageTsvLines(textLines(built.doc).lines).text;
   assert.match(text, /▣ 그림 「\[그림 \] 그림 갑 본문」 캡션\(위치: 아래\) .*id='s0\/p1#1'/);
   assert.match(text, /▣ 그림 「\[그림 \] 그림 을 칸 안」 캡션\(위치: 아래\) .*id='s0\/p2\/n2#1'/);
-  assert.doesNotMatch(textLines(built.doc, { surface: 'v2' }).lines.map((l) => l.text).join('\n'), /위치:/);
-  assert.match(parseOps([{ op: 'figure_edit', figure: 's0/p1#1', caption_position: 'TOP' }], { surface: 'v2' }).errors[0].error, /모르는 op "figure_edit".*v3 연결의 실험 기능/);
+  // figure_edit 는 늘 열려 있다(2026-12-03 — 예전 연결(v2)의 '모르는 op' 거절은 없어졌다)
+  assert.equal(parseOps([{ op: 'figure_edit', figure: 's0/p1#1', caption_position: 'TOP' }]).errors.length, 0);
   const { store, service, docId, rid } = await setup(t, Promise.resolve(built.doc));
-  const bad = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p9#1', caption_position: 'TOP' }] }, user, 'codex');
+  const bad = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'figure_edit', figure: 's0/p9#1', caption_position: 'TOP' }] }, user, 'codex');
   assert.match(JSON.stringify(bad.failed), /그림을 찾지 못했습니다: s0\/p9#1/);
-  const out = await service.agentEdit(docId, { surface: 'v3', rid, ops: [
+  const out = await service.agentEdit(docId, { rid, ops: [
     { op: 'figure_edit', figure: 's0/p1#1', caption_position: 'RIGHT', caption_align: 'CENTER' },
     { op: 'figure_edit', figure: 's0/p2/n2#1', caption_position: 'LEFT' },
   ] }, user, 'codex');

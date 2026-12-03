@@ -16,7 +16,7 @@ import { installedExamplesConfig, installedTutorialConfig } from '../server/conf
 const TITLE = '[예시] 5페이지 논문작성';
 const OWNER = '홍길동';
 // 배포 묶음의 개인 정보 검사(scripts/package-portable.mjs PRIVATE_TERMS)와 같은 낱말 + 원본에 있던 이름·연결 이름
-const PRIVATE = [/대학혁신센터/, /ChatGPT\s*\(?Edu\)?/, /공유자/,
+const PRIVATE = [/대학혁신센터/, /ChatGPT\s*\(?Edu\)?/, /공유자|nagmint/i,
   /[A-Za-z]:[\\/]+Users[\\/]+Nag(?![A-Za-z])|[Dd]:[\\/]+claude[\\/]/, /개인 키/];
 
 test('예시 묶음: 개인 정보 없음 · 첨부 모두 있음 · 대기 제안 69건(거둔 27건) · 사람 이름 자리는 {{OWNER}}', () => {

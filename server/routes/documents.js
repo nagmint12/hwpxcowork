@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { ServiceError } from '../service.js';
 import { cleanName } from '../mcp.js';
 import { fmtTime } from '../memotext.js';
-import { requestedSurface } from '../mcp2.js';
 import { acceptedEncoding, etagMatches } from '../json-compress.js';
 
 export function installDocumentRoutes(routeCtx) {
@@ -182,6 +181,8 @@ export function installDocumentRoutes(routeCtx) {
   // ── 변경 추적 ──
   app.get('/api/docs/:id/changes', auth, wrap(async (req, res) => res.json(await service.changes(req.params.id))));
   app.post('/api/docs/:id/changes/accept-all', auth, wrap(async (req, res) => res.json({ accepted: await service.acceptAll(req.params.id, req.user) })));
+  // [hwpx-cowork] 2026-12-03 변경 내용 모두 거절(한/글 2022 검토 > 문서에서 변경 내용 모두 취소 — 편집기 상단 '검토' 메뉴)
+  app.post('/api/docs/:id/changes/reject-all', auth, wrap(async (req, res) => res.json({ rejected: await service.rejectAll(req.params.id, req.user) })));
   // 묶음(교체·개체 짝)을 한 번에: { ids: number[], mode: 'accept'|'reject' } → { ok, done, gone } — 번호 다시 매김을 서버가 따라간다
   app.post('/api/docs/:id/changes/resolve', auth, wrap(async (req, res) => res.json(await service.resolveChangeList(req.params.id, req.body?.ids, req.body?.mode, req.user))));
   app.post('/api/docs/:id/changes/:cid/accept', auth, wrap(async (req, res) => res.json({ ok: await service.resolveChange(req.params.id, Number(req.params.cid), 'accept', req.user) })));
@@ -199,19 +200,68 @@ export function installDocumentRoutes(routeCtx) {
   }));
   // AI 작업 진행 기록(server/activity.js — AI 가 부른 도구를 한 줄씩. 새 줄은 WebSocket { type:'activity' } 로 온다)
   app.get('/api/docs/:id/requests/:rid/activity', auth, wrap(async (req, res) => res.json(service.requestActivity(req.params.id, req.params.rid, req.user))));
-  // 새 MCP 연결의 요청 내용(task 응답과 같다 — server/mcp2/service.js agentBrief): 실행기가 모델의 첫 입력에 실어 task 호출 한 번을 아낀다
+  // MCP v3 의 요청 내용(task 응답과 같다 — server/mcp2/service.js agentBrief): 실행기가 모델의 첫 입력에 실어 task 호출 한 번을 아낀다.
+  // MCP 는 v3 하나다(2026-12-03) — 머리글 X-Hwpx-Mcp 는 보지 않는다(옛 실행기가 2 를 보내도 v3 꼴)
+  const runnerSession = (req) => (/^[A-Za-z0-9_-]{1,64}$/.test(String(req.headers['x-hwpx-agent-session'] || '')) ? String(req.headers['x-hwpx-agent-session']) : null);
   app.get('/api/docs/:id/requests/:rid/brief', auth, wrap(async (req, res) => {
     service.assertDocRead(req.params.id, req.user);
-    const session = /^[A-Za-z0-9_-]{1,64}$/.test(String(req.headers['x-hwpx-agent-session'] || '')) ? String(req.headers['x-hwpx-agent-session']) : null;
-    res.set('Cache-Control', 'no-store').json(await service.agentBrief(req.params.id, Number(req.params.rid), req.user, { session, surface: requestedSurface(req) === 'v3' ? 'v3' : 'v2' }));
+    res.set('Cache-Control', 'no-store').json(await service.agentBrief(req.params.id, Number(req.params.rid), req.user, { session: runnerSession(req), surface: 'v3' }));
   }));
-  // 요청의 선점 상태만(문서를 읽지 않는다 — server/mcp2/service.js agentClaimState): 새 연결의 실행기 도구 연결(server/codex-mcp.js)이 쓰기 직전에 본다
+  // 요청의 선점 상태만(문서를 읽지 않는다 — server/mcp2/service.js agentClaimState): 실행기(server/worker.js)와 실행기 도구 연결(server/codex-mcp.js)이 본다
   app.get('/api/docs/:id/requests/:rid/claim', auth, wrap(async (req, res) => {
-    const session = /^[A-Za-z0-9_-]{1,64}$/.test(String(req.headers['x-hwpx-agent-session'] || '')) ? String(req.headers['x-hwpx-agent-session']) : null;
+    res.set('Cache-Control', 'no-store').json(service.agentClaimState(req.params.id, Number(req.params.rid), req.user, runnerSession(req)));
+  }));
+  // ── 실행기 제어 REST(2026-12-03 — MCP 를 v3 하나로 하며 예전 연결의 claim_next_request·start_request·complete_request·fail_request 를 대신한다).
+  //    실행기(server/worker.js)만 쓴다 — 모델에게 주는 도구가 아니다. 선점은 실행기 세션(X-Hwpx-Agent-Session, 꼭 있어야 한다)으로 잡고,
+  //    모델이 같은 세션으로 붙은 MCP v3 연결(task·read·edit·finish)이 그 선점을 쓴다. 응답은 모두 선점 상태(agentClaimState 꼴)
+  //    작업 기록(server/activity.js)에는 예전 도구 이름의 줄(요청을 맡음·완료·실패로 기록)을 남긴다 — 예전 MCP 맡기·끝내기가 남기던 것과 같다(늘리기는 noteActivity 가 거른다)
+  const runnerNote = (docId, rid, session, user, tool) => { try { service.noteActivity(docId, { rid, session, user, tool, args: { request_id: rid } }); } catch { /* 기록 실패는 맡기·끝내기에 영향 없음 */ } };
+  const runnerArgs = (req) => {
+    const session = runnerSession(req);
+    if (!session) throw new ServiceError('SESSION_REQUIRED', '실행기 세션 머리글(X-Hwpx-Agent-Session)이 필요합니다', 400);
+    const b = req.body || {};
+    const agent = cleanName(b.agent ?? req.query?.agent) || 'AI';
+    const attempt = b.attempt == null ? null : Number(b.attempt);
+    if (attempt != null && !(Number.isSafeInteger(attempt) && attempt >= 1)) throw new ServiceError('INVALID', 'attempt 는 1 이상의 정수입니다', 400);
+    const runKind = typeof b.run_kind === 'string' && b.run_kind.trim() ? b.run_kind.trim().slice(0, 30) : undefined;
+    return { session, agent, attempt, runKind, actor: { ...req.user, agentSession: session, ...(attempt != null ? { agentAttempt: attempt } : {}) } };
+  };
+  // 가장 오래된 내 대기 요청(또는 선점이 끝난 처리 중 요청) 하나를 맡는다 → { none: true } | 선점 상태. run_kind = 실행 설정이 있는 요청을 맡을 실행기 종류,
+  // tutorial_only = 튜토리얼 요청만(관리자 공유 실행기), doc_id = 그 문서에서만
+  app.post('/api/agent/requests/claim', auth, wrap(async (req, res) => {
+    const { session, agent, runKind } = runnerArgs(req);
+    const b = req.body || {};
+    const out = await service.claimNextRequest(req.user, agent, session, typeof b.doc_id === 'string' && b.doc_id ? b.doc_id : undefined, { light: true, runKind, tutorialOnly: b.tutorial_only === true });
+    if (!out.none) runnerNote(out.docId, out.rid, session, req.user, 'claim_next_request');
+    res.set('Cache-Control', 'no-store').json(out.none ? { none: true } : service.agentClaimState(out.docId, out.rid, req.user, session));
+  }));
+  // 맡기·맡은 시간 늘리기(같은 세션이 다시 부르면 lease 가 늘어난다). attempt 를 주면 그 시도인지 본다(ATTEMPT_CHANGED)
+  app.post('/api/docs/:id/requests/:rid/start', auth, wrap(async (req, res) => {
+    const { session, agent, runKind, actor } = runnerArgs(req);
+    await service.startRequest(req.params.id, Number(req.params.rid), actor, agent, { session, runKind });
+    runnerNote(req.params.id, Number(req.params.rid), session, req.user, 'start_request');
     res.set('Cache-Control', 'no-store').json(service.agentClaimState(req.params.id, Number(req.params.rid), req.user, session));
+  }));
+  // 실행기가 닫기: status 'failed'(+ error) = 실패 기록, 'done' = 완료(모델이 이미 edit(done)·finish 로 닫은 요청에 사용량·모델만 덧붙일 때도 — 같은 완료는 다시 만들지 않는다).
+  // usage·model·execution 은 사용량 기록(server/usage-report.js)
+  app.post('/api/docs/:id/requests/:rid/finish', auth, wrap(async (req, res) => {
+    const { session, agent, actor } = runnerArgs(req);
+    const b = req.body || {}; const id = req.params.id; const rid = Number(req.params.rid);
+    // 예전 complete_request·fail_request 의 꼴 검사와 같다(사용량 자체는 service 의 validEditUsage 가 본다)
+    if (b.model != null && !(typeof b.model === 'string' && b.model.length >= 1 && b.model.length <= 200)) throw new ServiceError('INVALID', 'model 은 1~200자 글입니다', 400);
+    if (b.execution != null && !['text-edit', 'tool-agent', 'progressive-edit', 'deterministic'].includes(b.execution)) throw new ServiceError('INVALID', 'execution 값이 올바르지 않습니다', 400);
+    if (b.error != null && !(typeof b.error === 'string' && b.error.length <= 4000)) throw new ServiceError('INVALID', 'error 는 4000자 이하 글입니다', 400);
+    const extra = { session, ...(b.usage != null ? { usage: b.usage } : {}), ...(b.model != null ? { model: b.model } : {}), ...(b.execution != null ? { execution: b.execution } : {}) };
+    if (b.status === 'failed') await service.failRequest(id, rid, { ...extra, error: typeof b.error === 'string' ? b.error : undefined }, actor, agent);
+    else if (b.status === 'done') await service.completeRequest(id, rid, { ...extra, summary: typeof b.summary === 'string' ? b.summary : undefined, noChangesReason: typeof b.no_changes_reason === 'string' ? b.no_changes_reason : undefined }, actor, agent);
+    else throw new ServiceError('INVALID', "status 는 'done' 또는 'failed' 입니다", 400);
+    runnerNote(id, rid, session, req.user, b.status === 'failed' ? 'fail_request' : 'complete_request');
+    res.set('Cache-Control', 'no-store').json(service.agentClaimState(id, rid, req.user, session));
   }));
   app.patch('/api/docs/:id/requests/:rid', auth, wrap(async (req, res) => res.json(await service.patchRequest(req.params.id, req.params.rid, req.body || {}, req.user))));
   app.post('/api/docs/:id/requests/:rid/cancel', auth, wrap(async (req, res) => res.json(await service.cancelRequest(req.params.id, req.params.rid, req.user))));
+  app.post('/api/docs/:id/requests/:rid/question-usage', auth, wrap(async (req, res) => res.json(await service.questionUsage(req.params.id, req.params.rid, req.body || {}, req.user))));
+  app.post('/api/docs/:id/requests/:rid/answer', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user, req.body || {}))));
   app.post('/api/docs/:id/requests/:rid/retry', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user))));
   app.post('/api/docs/:id/requests/:rid/recover', auth, wrap(async (req, res) => res.json(await service.recoverRequest(req.params.id, req.params.rid, req.user))));
   // AI 작업 하나를 한 번에 정하기(V3 §9.5): { adopt?, apply?: pid[]|'rest', reject?: pid[]|'rest', cid? } → { request, results, counts, version, milestone }

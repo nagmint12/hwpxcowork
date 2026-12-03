@@ -1,4 +1,4 @@
-// 어떤 그림이든: AI 가 SVG 로 그린 그림을 서버가 PNG 로 그려 그림 제안으로 넣는다(API 도구·최종 JSON·개인 실행기),
+// 어떤 그림이든: AI 가 SVG 로 그린 그림을 서버가 PNG 로 그려 그림 제안으로 넣는다(MCP v3 edit 의 figure op — 서버 AI·개인 API 실행기),
 // BMP 는 모델에 보기용 PNG 로 보낸다. API 는 가짜 fetch, 문서·서버는 임시 복사본.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { AiProposer, parseResult, outputJsonSchema, claudeOutputJsonSchema } from '../server/ai.js';
+import { AiProposer } from '../server/ai.js';
 import { createApiWorker } from '../server/worker.js';
 import { createMcpServer } from '../server/mcp.js';
 import { normSvg, renderSvg, figureFonts } from '../server/figure-svg.js';
@@ -45,16 +45,12 @@ function makeBmp(w, h, bpp, pixel) {
 }
 const at = (d, x, y) => [...d.rgba.subarray((y * d.width + x) * 4, (y * d.width + x) * 4 + 4)];
 const json = obj => new Response(JSON.stringify(obj), { headers: { 'Content-Type': 'application/json' } });
-const emptyResult = (extra = {}) => ({ proposals: [], alternatives: [], comments: [], inserts: [], formats: [], tables: [], summary: '표를 상자형 도식으로 그렸습니다.', instructionSummary: '표를 그림으로', ...extra });
-const finalJson = (value) => json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(value) }] }], usage: { input_tokens: 10, output_tokens: 5 } });
-const call = (name, args, n = 1) => json({ status: 'completed', output: [{ type: 'function_call', call_id: `call_${n}`, name, arguments: JSON.stringify(args) }] });
 
 function tempService(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-figure-svg-'));
   t.after(() => { assert.equal(path.dirname(tmp), os.tmpdir()); fs.rmSync(tmp, { recursive: true, force: true }); });
   const user = { name: '시험 사용자', role: 'admin' };
-  // 예전 연결(v1) 시험 — 서버 AI 기본이 새 연결(v2)이 된 뒤(2026-11-17) config.ai.mcp 로 예전 연결을 고른다
-  const config = { dataDir: path.join(tmp, 'data'), configFile: path.join(tmp, 'config.json'), allowAgentApply: true, ai: { mcp: 'v1' }, agents: { leaseMinutes: 10 } };
+  const config = { dataDir: path.join(tmp, 'data'), configFile: path.join(tmp, 'config.json'), allowAgentApply: true, ai: {}, agents: { leaseMinutes: 10 } };
   const store = new Store(path.join(tmp, 'store'));
   const service = new Service({ store, hub: { broadcast() {}, broadcastAll() {} }, config, ai: { enabled: false } });
   const docId = store.create({ fileName: 'sample.hwpx', bytes: fs.readFileSync(fixture('tool_memo_tracked.hwpx')), by: user.name }).id;
@@ -114,7 +110,7 @@ test('그림 제안(svg): PNG·SVG 원문 첨부, 보일 폭, 반영하면 HWPX 
   await assert.rejects(service.proposeFigure(docId, { afterRef: 's0/p0', svg: DIAGRAM, chart: { type: 'bar' } }, user, 'AI'), { code: 'BAD_FIGURE' });
 });
 
-test('MCP: read_attachment 의 BMP 는 보기용 PNG, propose_figure 에 svg 입력', async (t) => {
+test('MCP v3: read(view=attachment) 의 BMP 는 보기용 PNG, edit 의 figure op 에 svg 입력', async (t) => {
   const { service, user, docId } = tempService(t);
   const bmp = makeBmp(40, 30, 24, (x, y) => [x * 6, y * 8, 100]);
   const a = await service.addAttachment(docId, { name: '원본.bmp', bytes: bmp }, user);
@@ -123,69 +119,58 @@ test('MCP: read_attachment 의 BMP 는 보기용 PNG, propose_figure 에 svg 입
   const [x, y] = InMemoryTransport.createLinkedPair();
   await server.connect(y); await client.connect(x);
   t.after(async () => { await client.close(); await server.close(); });
-  const r = await client.callTool({ name: 'read_attachment', arguments: { doc_id: docId, attachment_id: a.aid } });
+  const r = await client.callTool({ name: 'read', arguments: { doc_id: docId, view: 'attachment', id: a.aid } });
+  assert.ok(!r.isError, JSON.stringify(r).slice(0, 300));
   const img = r.content.find((c) => c.type === 'image');
   assert.equal(img.mimeType, 'image/png'); assert.equal(validateImage(Buffer.from(img.data, 'base64')).width, 40);
-  assert.match(r.content[0].text, /BMP.*PNG/);
+  assert.match(r.content[0].text, /원본\.bmp.*image\/png/);
   assert.deepEqual((await service.getAttachment(docId, a.aid)).bytes, bmp);   // 원본은 그대로
-  const tool = (await client.listTools()).tools.find((tl) => tl.name === 'propose_figure');
-  assert.ok(tool.inputSchema.properties.svg); assert.match(tool.description, /svg/);
+  const tool = (await client.listTools()).tools.find((tl) => tl.name === 'edit');
+  assert.match(tool.description, /\{op:'figure', after\|replace, svg\|attachment_id/);
 });
 
-test('서버 개인 키: API 도구로 propose_figure(svg) — 표를 도식 그림으로, 위치·크기는 AI 가 정한다', { timeout: 60000 }, async (t) => {
+// API 응답 꼴(OpenAI Responses — 가짜): 도구 호출 하나
+const call = (name, args, n = 1) => json({ status: 'completed', output: [{ type: 'function_call', call_id: `call_${n}`, name, arguments: JSON.stringify(args) }], usage: { input_tokens: 10, output_tokens: 5 } });
+
+test('서버 개인 키: API 도구 edit 의 figure(svg) — 표를 도식 그림으로, 위치·크기는 AI 가 정한다', { timeout: 60000 }, async (t) => {
   const { service, user, config, docId } = tempService(t);
   let round = 0;
   service.personalAi = createPersonalAi({ config, fetchImpl: async (url, init) => {
     const body = JSON.parse(init.body);
     if (++round === 1) {
-      const tool = body.tools.find((tl) => tl.name === 'propose_figure');
-      assert.ok(tool.parameters.properties.svg); assert.ok(!tool.parameters.properties.image_base64);
-      assert.match(body.instructions, /svg=SVG/);
-      return call('propose_figure', { after_ref: 's0/p1', svg: DIAGRAM, caption: '분석 틀', width_mm: 120 });
+      const tool = body.tools.find((tl) => tl.name === 'edit');
+      assert.match(tool.description, /svg/); assert.ok(!tool.parameters.properties.image_base64);
+      return call('edit', { ops: [{ op: 'figure', after: 's0/p1', svg: DIAGRAM, caption: '분석 틀', width_mm: 120 }], done: '표를 상자형 도식으로 그렸습니다.' });
     }
-    assert.ok(body.input.some((i) => i.type === 'function_call_output' && i.output.includes('"figure"')));
-    return finalJson(emptyResult());
+    assert.fail('edit(done) 뒤 모델을 다시 부르지 않는다');
   } });
   service.personalAi.save(user, { provider: 'openai', gateway: 'baze', model: 'fake-approved-model', key: 'fake-api-key' });
   const done = await service.createRequest(docId, { kind: 'instruct', target: { ref: 's0/p1' }, instruction: '표3을 그림으로 작성해줘', route: 'server' }, user);
-  assert.equal(done.request.status, 'done'); assert.equal(round, 2);
-  assert.equal(done.proposals.length, 1); assert.equal(done.proposals[0].figure.widthMm, 120);
+  assert.equal(done.request.status, 'done', done.request.error); assert.equal(round, 1);
+  const figs = (await service.listProposals(docId)).filter((p) => p.type === 'figure');
+  assert.equal(figs.length, 1); assert.equal(figs[0].figure.widthMm, 120); assert.ok(figs[0].figure.svgAid);
   const meta = service._meta(docId);
   assert.ok(!meta.requests[0].log.some((l) => /그림 제안 없음/.test(l.detail)));
 });
 
-test('서버 개인 키: 최종 JSON 의 figures(SVG) → 그림 제안, 못 그린 그림은 건너뛰고 나머지는 받는다', { timeout: 60000 }, async (t) => {
-  const { service, user, config, docId } = tempService(t);
-  const value = emptyResult({ figures: [
-    { afterRef: 's0/p1', replaceRef: '', caption: '분석 틀', widthMm: 0, svg: DIAGRAM, reason: '표 내용을 네 영역 도식으로' },
-    { afterRef: 's0/p1', replaceRef: '', caption: '깨진 그림', widthMm: 100, svg: '<svg viewBox="0 0 10 10"><g></svg>', reason: '시험' },
-  ] });
-  assert.equal(parseResult(JSON.stringify(value)).figures.length, 2);
-  assert.ok(outputJsonSchema().required.includes('figures'));
-  assert.ok((JSON.stringify(claudeOutputJsonSchema()).match(/anyOf/g) || []).length <= 16);
-  service.personalAi = createPersonalAi({ config, fetchImpl: async () => finalJson(value) });
-  service.personalAi.save(user, { provider: 'openai', gateway: 'baze', model: 'fake-approved-model', key: 'fake-api-key' });
-  const done = await service.createRequest(docId, { kind: 'instruct', target: { ref: 's0/p1' }, instruction: '이 표를 도식으로 그려줘', route: 'server' }, user);
-  assert.equal(done.request.status, 'done');
-  const figs = done.proposals.filter((p) => p.type === 'figure');
-  assert.equal(figs.length, 1); assert.equal(figs[0].figure.caption, '분석 틀');
-  assert.ok(figs[0].figure.widthMm > 100 && figs[0].figure.widthMm < 200, `0 = SVG 고유 폭을 본문 폭으로 줄임: ${figs[0].figure.widthMm}`);
-  assert.ok(service._meta(docId).requests[0].skipped.some((s) => /SVG/.test(s.error)));
-});
-
-test('개인 API 실행기: 최종 JSON 의 figures 를 MCP propose_figure(svg)로 저장', { timeout: 60000 }, async () => {
+test('개인 API 실행기(MCP v3): edit 의 figure(svg) 로 그림 제안 저장', { timeout: 60000 }, async () => {
   const srv = await startServer(); let worker;
   try {
     const api = srv.api('a'), doc = await uploadDoc(srv.base, srv.tokens.a, fixture('tool_memo_tracked.hwpx'));
     const route = `/api/docs/${doc.id}`;
-    const value = emptyResult({ figures: [{ afterRef: 's0/p1', replaceRef: '', caption: '실행기 도식', widthMm: 130, svg: DIAGRAM, reason: '도식' }] });
-    const model = new AiProposer({ ai: { provider: 'gemini', model: 'fake-model', enabled: true } }, { key: 'fake-api-key', fetch: async () => json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(value) }] } }], usageMetadata: {} }) });
+    let turns = 0;
+    const model = new AiProposer({ ai: { provider: 'gemini', model: 'fake-model', enabled: true } }, { key: 'fake-api-key', fetch: async (url, init) => {
+      if (init.method === 'GET') return json({ models: [] });   // 실행기가 켤 때 읽는 모델 목록(과금 없음)
+      turns++;
+      return json({ modelVersion: 'fake-model', usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+        candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ functionCall: { id: 'fc_0', name: 'edit', args: { ops: [{ op: 'figure', after: 's0/p1', svg: DIAGRAM, caption: '실행기 도식', width_mm: 130 }], done: '도식을 그렸습니다.' } } }] } }] });
+    } });
     worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, ai: model, log() {}, timing: { pollMs: 100 } });
     const request = (await api(`${route}/requests`, { method: 'POST', body: { kind: 'instruct', target: { ref: 's0/p1' }, instruction: '도식으로 그려줘', route: 'queue' } })).request;
     worker.start();
     const end = Date.now() + 40000;
     while (Date.now() < end && worker.stats().completed + worker.stats().failed === 0) await new Promise((r) => setTimeout(r, 50));
-    assert.equal(worker.stats().failed, 0); assert.equal(worker.stats().completed, 1);
+    assert.equal(worker.stats().failed, 0); assert.equal(worker.stats().completed, 1); assert.equal(turns, 1);
     assert.equal((await api(`${route}/requests/${request.rid}`)).status, 'done');
     const figs = (await api(`${route}/proposals`)).filter((p) => p.type === 'figure');
     assert.equal(figs.length, 1); assert.equal(figs[0].figure.widthMm, 130); assert.ok(figs[0].figure.svgAid);

@@ -6,17 +6,16 @@ import { parseWorkerArgs, createWorkerAi, checkWorkerConnection } from './ai-wor
 import { createApiWorker } from '../server/worker.js';
 
 const HELP = `Codex MCP 직접 자동 처리 실행기
-  node scripts/codex-agent.mjs [--check] [--model <모델 ID>] [--effort low|medium|high|xhigh|max|ultra] [--url <중앙 MCP 주소>] [--mcp 1|2|3]
-  일반 요청은 새 MCP 연결(작업 도구 넷 task·read·edit·finish — docs/MCP_REDESIGN_2026-11-16.md)로 처리합니다(기본 --mcp 3, 표는 TSV).
-  --mcp 3은 본문 표를 TSV로 전달합니다.
-  --mcp 1(또는 HWPX_COWORK_MCP=1)은 예전 연결로 처리합니다.
+  node scripts/codex-agent.mjs [--check] [--model <모델 ID>] [--effort low|medium|high|xhigh|max|ultra] [--url <중앙 MCP 주소>]
+  일반 요청은 MCP v3(작업 도구 다섯 task·read·ask·edit·finish, 표는 TSV — docs/MCP_REDESIGN_2026-11-16.md)로 처리합니다.
+  예전 값 --mcp 1|2(또는 HWPX_COWORK_MCP)는 받기만 하고 v3 로 연결합니다(2026-12-03 서버에서 v1·v2 를 지웠습니다).
   모델·추론 강도는 웹 문서함의 'AI 모델·추론 강도'에서 정하면 요청마다 그 값이 우선합니다
   Windows 앱(Hwpx Cowork)에서는 [AI → 실행기 관리]에서 켜고 끕니다(2026-11-17 start-codex-agent.bat 을 대신함).
   이 실행기는 일반 AI 요청을 처리합니다.
-  Codex가 MCP로 원문·메모·첨부를 조회하고 표·서식·그림 제안과 완료를 직접 등록합니다.
+  Codex가 MCP(read)로 원문·메모·첨부를 조회하고 edit 로 표·서식·그림 제안과 완료(done)를 직접 등록합니다.
   필수: HWPX_COWORK_TOKEN, 최초 로그인: codex login
   선택: --codex-command <실행 파일>, HWPX_COWORK_URL
-  --check는 로그인과 큐 도구만 확인하며 모델을 호출하거나 작업을 선점하지 않습니다.
+  --check는 로그인과 서버 도구만 확인하며 모델을 호출하거나 작업을 선점하지 않습니다.
   종료: Ctrl+C`;
 
 export function parseCodexAgentArgs(argv, env = process.env) {
@@ -41,14 +40,15 @@ export async function runCodexAgent({ options, env = process.env, dependencies =
     workers.push(normal);
     log('중앙 서버의 일반 요청 도구를 확인합니다.');
     const connection = await (dependencies.checkWorkerConnection || checkWorkerConnection)(normal);
-    // 일반 요청을 처리할 MCP 연결: 2 = 새 연결(작업 도구 넷, --mcp 2), 1 = 예전 연결(--mcp 1)
-    const mcp = Number(normalAi.mcpSurface?.slice(1) || 1);
+    // 일반 요청을 처리할 MCP 연결: v3 하나(2026-12-03)
+    const mcp = 3;
     const summary = { provider: 'codex', connected: !!connection.connected, ordinaryReady: true, mcp,
       modelCalled: false, queueClaimed: false };
     if (options.check) { await stop(); return { summary, stop, workers }; }
     normal.start();
     log('일반 요청 자동 처리를 시작했습니다.');
-    log(mcp === 3 ? '일반 요청은 MCP v3(TSV 표 읽기)로 처리합니다.' : mcp === 2 ? '일반 요청은 새 MCP 연결(작업 도구 넷 task·read·edit·finish)로 처리합니다(예전 연결은 --mcp 1).' : '일반 요청은 예전 MCP 연결로 처리합니다(--mcp 1 — 기본 연결은 --mcp 3).');
+    if (options.mcpNote) log(options.mcpNote);
+    log('일반 요청은 MCP v3(작업 도구 다섯 task·read·ask·edit·finish, TSV 표 읽기)로 처리합니다.');
     log('작업이 없으면 대기합니다. 종료하려면 Ctrl+C를 누르세요.');
     return { summary, stop, workers };
   } catch (error) { await stop(); throw error; }

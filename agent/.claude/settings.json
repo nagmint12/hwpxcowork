@@ -1,68 +1,93 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "enabledMcpjsonServers": ["hwpx"],
+  "enabledMcpjsonServers": [
+    "hwpx"
+  ],
   "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"] }] }],
-    "StopFailure": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"] }] }],
-    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"] }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"] }] }],
-    "PostToolUseFailure": [{ "matcher": "mcp__hwpx__.*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"] }] }]
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"
+            ]
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__hwpx__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/ai-debug-hook.mjs"
+            ]
+          }
+        ]
+      }
+    ]
   },
   "permissions": {
     "defaultMode": "dontAsk",
     "allow": [
       "mcp__hwpx__list_documents",
       "mcp__hwpx__create_document",
-      "mcp__hwpx__read_document",
-      "mcp__hwpx__search_document",
-      "mcp__hwpx__list_memos",
-      "mcp__hwpx__list_proposals",
-      "mcp__hwpx__list_changes",
-      "mcp__hwpx__get_history",
-      "mcp__hwpx__list_attachments",
-      "mcp__hwpx__read_attachment",
-      "mcp__hwpx__get_formatting",
-      "mcp__hwpx__get_writing_guide",
-      "mcp__hwpx__get_page_layout",
       "mcp__hwpx__read_skill_resource",
       "mcp__hwpx__export_skill_resource",
-      "mcp__hwpx__list_figures",
-      "mcp__hwpx__list_tables",
-      "mcp__hwpx__get_edit_capabilities",
-      "mcp__hwpx__get_edit_workspace",
-      "mcp__hwpx__edit_workspace",
-      "mcp__hwpx__publish_edit_workspace",
-      "mcp__hwpx__record_edit_stage",
       "mcp__hwpx__preview_figure",
       "mcp__hwpx__export_figure",
-      "mcp__hwpx__list_fields",
       "mcp__hwpx__download_attachment_file",
       "mcp__hwpx__upload_result_file",
-      "mcp__hwpx__list_requests",
-      "mcp__hwpx__get_request",
-      "mcp__hwpx__start_request",
-      "mcp__hwpx__claim_next_request",
-      "mcp__hwpx__complete_request",
-      "mcp__hwpx__fail_request",
-      "mcp__hwpx__add_memo",
-      "mcp__hwpx__propose_change",
-      "mcp__hwpx__propose_changes",
-      "mcp__hwpx__propose_alternatives",
-      "mcp__hwpx__propose_insert",
-      "mcp__hwpx__propose_table",
-      "mcp__hwpx__propose_figure",
-      "mcp__hwpx__propose_chart",
-      "mcp__hwpx__propose_format",
-      "mcp__hwpx__propose_table_edit",
-      "mcp__hwpx__propose_delete",
-      "mcp__hwpx__propose_toc_update",
-      "mcp__hwpx__propose_page_layout",
-      "mcp__hwpx__propose_fill_fields",
       "mcp__hwpx__list_change_requests",
       "mcp__hwpx__get_change_request",
       "mcp__hwpx__comment_change_request",
       "mcp__hwpx__review_change_request",
       "mcp__hwpx__task",
+      "mcp__hwpx__ask",
       "mcp__hwpx__read",
       "mcp__hwpx__edit",
       "mcp__hwpx__finish",

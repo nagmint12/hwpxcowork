@@ -99,7 +99,9 @@ async function queue(api, route, instruction = INSTRUCTION) {
   return (await api(`${route}/requests`, { method: 'POST', body: { kind: 'instruct', target: TARGET, instruction, route: 'queue' } })).request;
 }
 
-test('HTTP ?v=3 및 stdio --mcp 3의 실제 TSV 읽기, v3 기본·v2/v1 호환', { timeout: 30000 }, async (t) => {
+// 2026-12-03: MCP 는 v3 하나 — 예전 선택(?v=1·?v=2)이 v1·v2 를 열던 호환 단언은 지웠다(원본 backups/mcp-v3-only_2026-12-03/tests/mcp_v3_clients.test.mjs).
+//   예전 선택도 같은 v3(같은 TSV 글·작업 도구)로 열리는지만 본다
+test('HTTP ?v=3 및 stdio --mcp 3의 실제 TSV 읽기, v3 기본 — 예전 선택(?v=1·?v=2)도 v3', { timeout: 30000 }, async (t) => {
   const { srv, docId, api, route } = await sample(t);
   const read = async (client) => {
     const result = await client.callTool({ name: 'read', arguments: { doc_id: docId, view: 'text' } });
@@ -108,19 +110,13 @@ test('HTTP ?v=3 및 stdio --mcp 3의 실제 TSV 읽기, v3 기본·v2/v1 호환'
   };
   assert.equal(srv.config.features.mcp3, true);
   assert.equal(srv.config.features.mcpDefault, 'v3');
-  const v2Text = await withHttp(srv, { query: '?v=2' }, async (client) => {
-    const text = await read(client);
-    assert.match(text, /회의일시/);
-    assert.doesNotMatch(text, /TSV r0/);
-    return text;
-  });
   const defaultText = await withHttp(srv, {}, read);
   assertDocumentContext(defaultText);
-  assert.notEqual(defaultText, v2Text);
   assert.equal(await withHttp(srv, { query: '?v=3' }, read), defaultText);
+  assert.equal(await withHttp(srv, { query: '?v=2' }, read), defaultText, '?v=2 도 v3 TSV');
   await withHttp(srv, { query: '?v=1' }, async (client) => {
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.ok(names.includes('read_document') && !names.includes('read'));
+    assert.ok(names.includes('read') && !names.includes('read_document'), '?v=1 도 v3 작업 도구');
   });
   const session = 'v3-client-transport-test';
   const sessionHeader = { 'X-Hwpx-Agent-Session': session };
@@ -170,22 +166,30 @@ test('HTTP ?v=3 및 stdio --mcp 3의 실제 TSV 읽기, v3 기본·v2/v1 호환'
   finally { await client.close(); }
 });
 
-test('setup-agent: 임시 작업 공간에서 v3 명시·주소 선택·재실행 보존과 v2 전환', { timeout: 15000 }, async (t) => {
+// 2026-12-03: setup-agent 는 늘 v3 — 예전 '--v2 전환'(v2 로 준비)은 없어졌다. 예전 인자 --v2·주소 ?v=2 는 받되 v3 로 준비하고 한 줄 알린다
+test('setup-agent: 임시 작업 공간에서 v3 명시·주소 선택·재실행 보존, 예전 --v2·?v=2 도 v3', { timeout: 15000 }, async (t) => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'hwpx-v3-setup-'));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const run = promisify(execFile);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^HWPX_COWORK_/i.test(key)));
+  let stdout = '';
   const setup = async (...args) => {
-    await run(process.execPath, [path.join(root, 'scripts', 'setup-agent.mjs'), '--dir', temp, '--no-claude', '--no-server', '--no-registry', ...args], { env, cwd: root });
+    ({ stdout } = await run(process.execPath, [path.join(root, 'scripts', 'setup-agent.mjs'), '--dir', temp, '--no-claude', '--no-server', '--no-registry', ...args], { env, cwd: root }));
     const config = JSON.parse(await fs.readFile(path.join(temp, '.mcp.json'), 'utf8'));
     const entry = config.mcpServers.hwpx;
     assert.equal(entry.env.HWPX_COWORK_TOKEN, '${HWPX_COWORK_TOKEN}');
     return entrySurface(entry);
   };
+  const retiredNote = /MCP 는 v3 만 지원합니다/;
   const url = 'http://127.0.0.1:9/mcp';
   assert.equal(await setup('--v3', '--url', url), 'v3');
+  assert.doesNotMatch(stdout, retiredNote);
   assert.equal(await setup('--url', url), 'v3');
-  assert.equal(await setup('--v2', '--url', url), 'v2');
+  assert.doesNotMatch(stdout, retiredNote, '저장된 v3 를 그대로 다시 준비');
+  assert.equal(await setup('--v2', '--url', url), 'v3', '예전 --v2 는 v3 로');
+  assert.match(stdout, retiredNote);
+  assert.equal(await setup('--url', `${url}?v=2`), 'v3', '주소의 ?v=2 도 v3 로');
+  assert.match(stdout, retiredNote);
   assert.equal(await setup('--url', `${url}?v=3`), 'v3');
 });
 
@@ -366,7 +370,9 @@ test('OpenAI·Anthropic·Gemini 개인 API 실행기 v3: 첫 입력과 read 도�
       const brief = tracked.events.findIndex((event) => event.path.endsWith(`/requests/${request.rid}/brief`) && event.serverMcp === '3');
       const read = tracked.events.findIndex((event) => event.tool === 'read' && event.serverMcp === '3');
       assert.ok(brief >= 0 && read > brief, `${provider}: brief를 읽고 모델 read를 v3로 호출한다`);
-      assert.ok(tracked.events.some((event) => event.tool === 'claim_next_request' && event.serverMcp === '1'), '대기열은 기존 연결을 사용한다');
+      // 2026-12-03: 대기열 맡기는 예전 연결(v1 claim_next_request)이 아니라 실행기 REST(POST /api/agent/requests/claim)
+      assert.ok(tracked.events.some((event) => event.path === '/api/agent/requests/claim'), '대기열은 실행기 REST 로 맡는다');
+      assert.ok(!tracked.events.some((event) => ['claim_next_request', 'start_request', 'get_request', 'complete_request', 'fail_request'].includes(event.tool)), '예전 요청 도구를 부르지 않는다');
     } finally { await worker.stop(); }
   }
 });

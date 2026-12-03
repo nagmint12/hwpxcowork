@@ -3,6 +3,7 @@
 // 가져온 .skill 이면 원본 묶음(참조 자료 — 대화에 쓰면 그 문서의 첨부로 붙여 read_skill_resource 로 읽힌다).
 import JSZip from 'jszip';
 import { openSkillArchive } from './skill-archive.js';
+import { agencySkillOn } from './agency-flag.js';
 
 export const SKILL_MODES = Object.freeze(['ask', 'edit', 'review']);
 export const SKILL_LIMITS = Object.freeze({ name: 40, command: 20, description: 300, instructions: 20000, starter: 2000, tags: 8, tag: 20 });
@@ -63,6 +64,26 @@ export const BUILTIN_SKILLS = Object.freeze([
     starter: '{{대상}}을 영어로 번역해 줘',
   },
 ].map((k) => Object.freeze({ ...k, scope: 'builtin', owner: null, archive: null, version: 1, uses: 0, createdAt: null, updatedAt: null })));
+// [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험 — server/agency-flag.js 가 켰을 때만 목록에 보인다). 꺼지면 기본 제공 목록은 기능 전 그대로
+export const AGENCY_BUILTIN_SKILLS = Object.freeze([
+  // [hwpx-cowork] 2026-12-03 기관 서식 skill 핵심판(server/agency-skill.js): 예시 문서를 배워 skill 로 저장하는 절차. 수치는 내지 않고 예시 문단 주소만 고른다
+  {
+    id: 'b:agency-learn', command: '서식학습', name: '기관 서식 skill 만들기', mode: 'edit', tags: ['기관 서식'],
+    description: '지금 문서를 예시로 이 기관의 서식(역할 스타일·제목 상자·표·확정 문구)을 배워 내 skill 로 저장합니다. 문서는 고치지 않습니다.',
+    instructions: [
+      '- 이 문서는 예시다. 문서를 고치지 않고 edit 의 skill_save 하나로 끝낸다(꼴: read(view=\'guide\', id=\'skill\')). 수치(크기·여백·선 굵기·색)는 쓰지 않는다 — 서버가 예시에서 복사한다.',
+      '- 볼 것(읽기 보기): ① 용지·여백·머리말/꼬리말/바탕쪽 — read(view=\'page\') ② 역할 문단의 글꼴·크기·장평·자간·줄 간격·들여쓰기·글머리 — read(view=\'format\', at=문단) 와 view=\'styles\' ③ 표의 선·배경·머리행·칸 여백·칸 글 모양 — view=\'tables\'·\'format\' ④ 제목 상자·로고 머리 = 대개 문서 맨 앞 표 + 칸 안 그림 — view=\'objects\'·\'figures\' ⑤ 반드시 쓰는 문구·끝 표시·붙임 꼴·날짜 꼴 — 본문 글.',
+      '- 역할(있는 것만): 제목·소제목·1수준(□ 등)·2수준(○)·3수준(-)·4수준·주석(*)·참고(※)·본문·요약·표 머리·표 본문·붙임. 역할마다 그 역할의 대표 예시 문단 하나(글이 있는 문단)를 골라 styles:[{name:\'<기관 이름> 1수준\', from:\'s0/p5\'}]. 표 머리·표 본문은 칸 문단 주소(s0/p13/n0 꼴)도 된다.',
+      '- 구성 요소(제목 상자·로고 머리·요약 상자·결재란·기관 표)는 예시의 본문 문단 범위로 instructions 에 적는다: 「제목 상자 = s0/p1..s0/p1」. 쓸 때 insert_document {resource:\'agency/example.hwpx\', from, to} 로 그대로 넣는다 — 다시 그리라고 적지 않는다.',
+      '- instructions(SKILL.md 본문) 절: ## 역할과 스타일(역할 ↔ 스타일 이름 ↔ 글머리 기호) · ## 구성 요소(이름 = 문단 범위, 넣을 자리) · ## 표 규칙(예시 표 범위, 머리행·단위 줄·열 구성) · ## 반드시 쓰는 문구(예시에 늘 나오는 고정 문구·끝 표시) · ## 문서 뼈대(차례) · ## 쓰는 절차.',
+      '- ## 쓰는 절차 에 넣을 틀: 1) {op:\'styles\', import:{attachment_id:<이 skill 첨부>, resource:\'agency/example.hwpx\'}, apply_now:true} 2) 제목 상자 등은 insert_document {resource, from, to}(1 과 한 호출에) 3) 다음 호출에서 글은 insert {style:\'역할 스타일\'} 4) 표는 예시 표 범위를 넣고 replace·table_edit 로 칸을 채운다 5) 반드시 쓰는 문구 확인.',
+      '- 예시 글(이름·숫자·내용)은 지침에 옮겨 적지 않는다. 이름은 사용자가 준 것, 없으면 \'<기관> 서식\'.',
+    ].join('\n'),
+    starter: '이 문서를 예시로 기관 서식 skill 을 만들어 줘. 이름: ',
+  },
+].map((k) => Object.freeze({ ...k, scope: 'builtin', owner: null, archive: null, version: 1, uses: 0, createdAt: null, updatedAt: null })));
+/** 지금 보이는 기본 제공 skill — 기관 서식 skill 이 켜졌으면 /서식학습 까지 */
+export const builtinSkills = () => (agencySkillOn() ? [...BUILTIN_SKILLS, ...AGENCY_BUILTIN_SKILLS] : BUILTIN_SKILLS);
 
 const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const clipTo = (s, n) => [...s].slice(0, n).join('');

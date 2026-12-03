@@ -1,5 +1,6 @@
 // UTF-8 파일에 있는 한글·원문 수치가 요청→MCP 제안→HWPX 저장에서 보존되는지 검사한다.
 // 실행 서버·계정·문서는 tests/helpers/server.mjs의 임시 환경만 사용한다.
+// 2026-12-03: MCP 는 v3 하나 — 가짜 모델(runV2)이 요청 내용(brief)을 받아 edit 의 table op 로 저장하고 done 으로 끝낸다
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,9 +36,11 @@ test('임의 문단 표 만들기: 한글·수치·완료 상태 및 적용 후 
     const request = (await api(`${D}/requests`, { method: 'POST', body: { kind: 'make_table', target: { ref }, route: 'queue', instruction: '선택 문단의 응답수와 비율을 그대로 표로 정리' } })).request;
     worker = createApiWorker({ url: `${srv.base}/mcp`, token: srv.tokens.a, agent: '표 시험 AI',
       timing: { pollMs: 100, connectTimeoutMs: 3000, callTimeoutMs: 5000 }, log() {},
-      ai: { async run(input) {
-        assert.equal(input.kind, 'make_table'); assert.equal(input.target.ref, ref); assert.equal(input.target.text, text);
-        return { proposals: [], alternatives: [], comments: [], inserts: [], formats: [], tables: [{ afterRef: ref, caption, headerRows: 1, rows, reason: '원문 수치로 정리' }], summary: '원문의 응답수와 비율을 표로 정리했습니다.', instructionSummary: '활용 시간 표 작성' };
+      ai: { async runV2({ brief }, { signal, toolContext }) {
+        assert.equal(brief.surface, 'v3'); assert.equal(brief.kind, 'make_table'); assert.equal(brief.target.ref, ref);
+        assert.ok(String(brief.context).includes(text), '요청 내용의 문맥에 대상 문단 글이 그대로 있다');
+        await toolContext.call('edit', { ops: [{ op: 'table', after: ref, caption, header_rows: 1, rows, reason: '원문 수치로 정리' }], done: '원문의 응답수와 비율을 표로 정리했습니다.' }, signal);
+        return { finished: toolContext.finished, usage: { input: 1, output: 1, modelCalls: 1, toolCalls: 1 }, model: 'fake-table-model', execution: 'tool-agent' };
       } },
     });
     worker.start(); await complete(worker);

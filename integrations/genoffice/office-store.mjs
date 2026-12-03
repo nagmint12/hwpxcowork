@@ -173,7 +173,21 @@ async function fileDigest(file) {
 // 그림·차트의 파일 관계와 차트 데이터는 Word의 텍스트 변경 추적에 기록되지 않는다.
 // 여러 op를 한꺼번에 거절해도 전체가 복원되는 본문 작업만 변경 추적으로 묶는다.
 const TRACKED_BODY_OPS = new Set(['findReplace', 'insert_content', 'replace_blocks', 'deleteBlocks', 'setFont', 'setMatchedFont', 'setParagraphFormat', 'setHeadingLevel']);
-const FILE_OBJECT_OPS = new Set(['insert_image', 'insert_picture', 'replace_image', 'setImageProperties', 'insert_chart', 'edit_chart', 'set_watermark']);
+const FILE_OBJECT_OPS = new Set(['insert_image', 'insert_picture', 'replace_image', 'setImageProperties', 'insert_chart', 'edit_chart', 'set_watermark', 'merge', 'edit_pivot']);
+/**
+ * 우리 서버가 GenOffice 묶음 사이에 끼워 처리하는 op(2026-12-03 — 사용자 지시 'merge·피벗 고치기를 AI 에'):
+ *  - merge {data, strict?} — 모든 종류: 문서 안 {{칸}} 채우기 = GenOffice merge 도구 그대로(헤드리스 MCP 의 apply 묶음에는 없는 도구라 여기서 부른다)
+ *  - edit_pivot {pivot, sheet?, …add_pivot 칸} — XLSX: 있는 피벗 고치기·새로 고침(./xlsx-pivot.mjs — GenOffice 헤드리스에 없는 일)
+ * 변경 추적으로 남지 않으므로 DOCX 에서도 붙잡아 두었다가 반영 때 적용한다(FILE_OBJECT_OPS)
+ */
+export const SERVER_OPS = { merge: ['docx', 'pptx', 'xlsx'], edit_pivot: ['xlsx'] };
+const isServerOp = (kind, o) => !!o && Object.hasOwn(SERVER_OPS, o.op) && SERVER_OPS[o.op].includes(kind);
+/** 제안 카드 한 줄: merge 결과(채운 칸·남은 칸) */
+function mergeLine(out) {
+  const r = (out?.detail?.records || []).find((x) => x.op === 'merge');
+  if (!r) return '템플릿 칸 채우기';
+  return `템플릿 칸 채우기 — ${r.filled ?? r.used.length}칸 채움${r.unresolved.length ? ` · 못 채운 칸 ${r.unresolved.map((u) => u.placeholder).slice(0, 5).join(', ')}` : ''}`;
+}
 
 export class OfficeStore {
   /**
@@ -282,7 +296,10 @@ export class OfficeStore {
       const m = /^attachment:([A-Za-z0-9_-]{1,64})$/.exec(value);
       if (!m) {
         // 서버 파일 경로는 받지 않는다(GenOffice 는 저장 폴더 전체를 읽을 수 있어 다른 문서 첨부까지 닿는다) — 첨부는 'attachment:<aid>' 로
-        if (/^(?:[A-Za-z]:|[\\/]|file:)/i.test(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) throw new OfficeError('BAD_PATH', `파일 칸(${key})에 서버 경로를 줄 수 없습니다 — 첨부는 'attachment:<첨부 id>' 로 쓴다`, 400);
+        // 2026-12-03: 상대 경로도 막는다 — GenOffice 는 office 저장 폴더(<data>/office, 모든 office 문서)에서 돌아 'o…/attachments/a1.png' 같은
+        // 상대 경로로 다른 문서의 파일까지 닿았다. 파일처럼 보이는 값(/·\ 가 있거나 확장자로 끝남)만 본다 — XLSX source 칸의 'A1:B5' 같은 범위는 그대로
+        const fileLike = /[\\/]/.test(value) || /\.[A-Za-z][A-Za-z0-9]{1,4}$/.test(value);
+        if (/^(?:[A-Za-z]:|[\\/]|file:)/i.test(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value) || (fileLike && !/^(?:https?:|data:)/i.test(value))) throw new OfficeError('BAD_PATH', `파일 칸(${key})에 서버 경로를 줄 수 없습니다 — 첨부는 'attachment:<첨부 id>' 로 쓴다`, 400);
         return value;
       }
       const { entry, file } = this._attachmentFile(meta, m[1]);
@@ -301,7 +318,7 @@ export class OfficeStore {
   async _apply(meta, file, ops, extra = {}) {
     const list = Array.isArray(ops) ? ops : ops?.ops;
     if (meta.kind === 'xlsx' && ops?.cells?.length && list?.length) throw new OfficeError('BAD_OPS', 'cells와 ops는 한 번에 하나만 보냅니다. 칸 값과 개체를 함께 제안할 때는 ops에 set_cell을 넣으세요.');
-    const custom = (op) => meta.kind === 'pptx' ? isTemplateOp(op) : op?.op === 'replace_image';
+    const custom = (op) => isServerOp(meta.kind, op) || (meta.kind === 'pptx' ? isTemplateOp(op) : op?.op === 'replace_image');
     if (Array.isArray(list) && list.some(custom)) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
     // 묶음 꼴(sheet_apply)의 파일 칸은 서버가 정한다 — AI 가 준 file·out·force 는 버린다
     const { file: _f, out: _o, force: _fo, ...given } = Array.isArray(ops) ? {} : (ops || {});
@@ -352,6 +369,29 @@ export class OfficeStore {
           catch (e) { if (e instanceof TemplateError) throw new OfficeError(e.code, `applyTemplate: ${e.message}`); throw e; }
           plan.push(`applyTemplate ${entry.aid}(${entry.name}): masters ${done.masters}, layouts [${done.layouts.join(', ')}]${done.scale ? `, scaled ×${done.scale.x}` : ''}; slides → ${summarizeLinks(done.slides)}`);
           records.push({ op: 'applyTemplate', attachment: entry.aid, layouts: done.layouts, slides: done.slides });
+        } else if (s.local?.op === 'merge') {
+          // GenOffice merge 그대로 — 사본(target)을 새 사본으로 채운 뒤 바꿔 끼운다. 결과 경로·서버 경로는 싣지 않는다
+          const data = s.local.data;
+          if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OfficeError('BAD_OPS', 'merge 의 data 는 {"칸 이름": 값} 꼴 객체여야 합니다');
+          const next = path.join(tmpDir, crypto.randomUUID() + OFFICE_KINDS[meta.kind].ext);
+          try {
+            const env = await this._mcp(meta.kind).call('merge', { file: target, data, out: next, force: true, ...(s.local.strict ? { strict: true } : {}) });
+            await fs.rename(next, target);
+            const d = env?.detail || {};
+            const unresolved = (d.unresolved_placeholders || []).map((u) => ({ placeholder: u.placeholder, reason: u.reason, location: u.location }));
+            plan.push(`merge: ${d.filled ?? (d.used_keys || []).length} placeholder(s) filled${unresolved.length ? `, ${unresolved.length} left` : ''}${(d.unused_keys || []).length ? `, unused keys: ${d.unused_keys.join(', ')}` : ''}`);
+            records.push({ op: 'merge', filled: d.filled ?? null, used: d.used_keys || [], unused: d.unused_keys || [], unresolved });
+          } finally { await fs.rm(next, { force: true }); }
+        } else if (s.local?.op === 'edit_pivot') {
+          const { editPivot, PivotError } = await import('./xlsx-pivot.mjs');
+          const before = await fs.readFile(target);
+          let done;
+          try { done = await editPivot(target, s.local, { callTool: (name, args) => this._mcp('xlsx').call(name, args) }); }
+          catch (e) { if (e instanceof PivotError) throw new OfficeError(e.code, `edit_pivot: ${e.message}`); throw e; }
+          // 피벗 출력 칸을 그리는 보통 차트의 저장 값도 새로(GenOffice 편집 뒤 _apply 가 하는 것과 같게 — 피벗 차트는 xlsx-pivot 이 'linked' 로 거절)
+          if (before.includes('xl/charts/')) await refreshWorkbookCharts(before, target);
+          plan.push(...(done.plan || []));
+          if (done.record) records.push(done.record);
         } else if (s.local) {
           const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
           let picture;
@@ -552,9 +592,10 @@ export class OfficeStore {
    * AI 의 GenOffice ops 를 제안으로. 잘못된 op 는 GenOffice 의 안내 오류(GenofficeError — index·이유·suggestion)를 그대로 던진다
    * @param {{tool:string, ops:any[], reason?:string, by?:string, rid?:number|null}} o
    */
-  propose(id, { tool, ops, reason = '', by = 'AI', rid = null }) {
+  propose(id, { tool, ops, reason = '', by = 'AI', rid = null, guard = null }) {
     return this._tx(id, async () => {
       const meta = await this._load(id);
+      guard?.(meta);
       const kind = OFFICE_KINDS[meta.kind];
       if (!kind.apply) throw new OfficeError('READ_ONLY', `${meta.kind} 문서는 읽기만 됩니다(GenOffice 헤드리스에 PDF 편집 도구가 없음)`);
       if (tool !== kind.apply) throw new OfficeError('TOOL', `${meta.kind} 문서의 편집 도구는 ${kind.apply} 입니다(받음: ${tool})`);
@@ -599,7 +640,8 @@ export class OfficeStore {
               type: o.op, text: `${o.op === 'replacePicture' ? '그림 교체' : '차트 변경'} · ${o.target.slide}/${o.target.el}`,
             })),
             ...(out.detail?.records || []).filter((r) => r.op === TEMPLATE_OP).map((r) => ({ type: TEMPLATE_OP, attachment: r.attachment, text: `템플릿 적용 — 레이아웃 ${r.layouts.length}개(${r.layouts.join(', ')}), 슬라이드 ${r.slides.length}장 다시 이음` })),
-            ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
+            ...(out.detail?.records || []).filter((r) => r.op === 'merge').map(() => ({ type: 'merge', text: mergeLine(out) })),
+            ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && r.op !== 'merge' && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
           ];
         } else if (meta.kind === 'xlsx') {
           // 칸마다 '시트!칸 = 값/식', 통합 문서 op 는 이름(카드에 보일 글)
@@ -612,12 +654,12 @@ export class OfficeStore {
           // GenOffice 요약('wrote n cells to <사본>')은 사본 파일 이름이라 싣지 않는다 — 칸·op 줄이 없을 때만 dry-run 계획
           p.changes = [
             ...(pack.cells || []).slice(0, 50).map((c) => ({ type: 'cell', text: `${at(c)} = ${c.formula != null ? c.formula : c.value ?? ''}${c.style ? ' (서식)' : ''}` })),
-            ...(pack.ops || []).slice(0, 30).map((o) => ({ type: 'op', text: [o?.op, o?.sheet && `${o.sheet}!`, o?.address || o?.range || o?.start || o?.target || ''].filter(Boolean).join(' ').replace('! ', '!') })),
+            ...(pack.ops || []).slice(0, 30).map((o) => ({ type: 'op', text: o?.op === 'merge' ? mergeLine(out) : o?.op === 'edit_pivot' ? `피벗 고치기 · ${o.sheet ? `${o.sheet}!` : ''}${o.pivot}` : [o?.op, o?.sheet && `${o.sheet}!`, o?.address || o?.range || o?.start || o?.target || ''].filter(Boolean).join(' ').replace('! ', '!') })),
           ];
           if (!p.changes.length) p.changes.push({ type: 'summary', text: (dry.detail?.plan || []).join(', ') || 'workbook change' });
         } else {
           // DOCX 인데 변경 추적으로 남지 않는 op — 사본만(빨간 줄 비교 `docs compare` 는 CLI 에만 있고 MCP 도구에는 없다)
-          p.changes = ops.map((o) => ({ type: o.op, text: o.op === 'replace_image' ? `그림 교체 · ${o.picture}` : o.op === 'edit_chart' ? `차트 변경 · 문단 ${o.blockIndex}` : o.op }));
+          p.changes = ops.map((o) => ({ type: o.op, text: o.op === 'replace_image' ? `그림 교체 · ${o.picture}` : o.op === 'edit_chart' ? `차트 변경 · 문단 ${o.blockIndex}` : o.op === 'merge' ? mergeLine(out) : o.op }));
         }
       }
       meta.proposals.push(p);
@@ -809,9 +851,10 @@ export class OfficeStore {
    * 메모 op 만 든 묶음을 바로 적용(제안이 아님 — HWPX 의 AI 메모처럼). DOCX add_comment·reply_comment·resolve_comment, PPTX addComment.
    * 그 밖의 op 가 섞여 있으면 거절(호출하는 쪽이 commentOnly 로 먼저 가린다)
    */
-  applyComments(id, { tool, ops, by = 'AI', rid = null }) {
+  applyComments(id, { tool, ops, by = 'AI', rid = null, guard = null }) {
     return this._tx(id, async () => {
       const meta = await this._load(id);
+      guard?.(meta);
       if (tool !== OFFICE_KINDS[meta.kind].apply || !commentOnly(meta.kind, ops)) throw new OfficeError('NOT_COMMENTS', '메모 op 만 바로 적용합니다');
       await this._apply(meta, this._work(meta), ops, { dry_run: true });
       await this._mutate(meta, { kind: 'memo', tool, ops: clone(ops), by }, () => this._apply(meta, this._work(meta), ops));

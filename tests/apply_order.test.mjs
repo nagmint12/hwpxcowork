@@ -219,14 +219,15 @@ test('넣을 자리 셈(_insertAfterRef): 꼬리 = 넣은 문단·캡션·split.
   assert.equal(service._insertAfterRef(ctx([at(2, { insertedRef: 's0/p4' })]), { ...me, type: 'figure', figure: { replace: { n: 1 } } }), 's0/p3');
 });
 
-// ───────── 새 연결(edit) 길 ─────────
+// ───────── MCP v3(edit) 길 ─────────
 
 const textOf = (result) => (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-const json = (result) => { assert.ok(!result.isError, textOf(result)); return JSON.parse(textOf(result)); };
+// MCP v3(2026-12-03 — MCP 는 v3 하나): task 결과는 텍스트 둘(요청 내용 JSON + 본문·표 문맥)이라 첫 텍스트만 JSON 으로 푼다(edit·read 는 텍스트 하나)
+const json = (result) => { assert.ok(!result.isError, textOf(result)); return JSON.parse((result.content || []).find((c) => c.type === 'text')?.text ?? ''); };
 
-test('새 연결: 글과 스타일을 따로 낸 edit 두 호출, 넣기 셋을 카드에서 하나씩 — 반영 실패 없이 낸 차례', async () => {
+test('MCP v3: 글과 스타일을 따로 낸 edit 두 호출, 넣기 셋을 카드에서 하나씩 — 반영 실패 없이 낸 차례', async () => {
   const srv = await startServer({ ai: 'off' });
-  const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?v=2&tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
+  const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
   const client = new Client({ name: 'apply-order', version: '1' });
   try {
     await client.connect(transport);

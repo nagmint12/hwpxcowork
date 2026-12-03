@@ -1,7 +1,7 @@
 // node --test tests/paragraph_delete_move.test.mjs — 본문 문단 통째로 지우기·옮기기(para_delete·para_move — 2026-11-17, docs/MCP_REDESIGN_2026-11-16.md §10.4 나-1).
 // 2026-11-16 밤 실험 T10(절 지우기 — 글만 지워 빈 문단 6개)·T09(절 옮기기 — 다시 만들고 원래 자리 빈 문단 5개)의 꼴을 연습 보고서 사본으로 다시 한다:
 //   실시간 '고친 글만'(문단째 지움·XML 그대로 옮김)과 변경 추적 문서(글·개체 지움 표식 + 앞 문단 끝 나눔 지움, 옮김 = 지움 + 넣음),
-//   되돌리기·다른 대기 제안 lost/되살림·주소 다시 매기기·막는 경우·새 연결 op(꼴·미리 해 보기·영수증).
+//   되돌리기·다른 대기 제안 lost/되살림·주소 다시 매기기·막는 경우·MCP v3 op(꼴·미리 해 보기·영수증).
 // 한/글 2022 로 연 결과(쪽 수·변경 추적 모두 적용 뒤 문단)는 HANGUL=1 일 때만(tests/helpers 밖 — 아래 끝 시험, 한/글 COM 이 있는 PC).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HwpxDoc } from '../engine/doc.js';
 import { paragraphRange, moveParagraphsRaw, moveIndexMap, planParagraphs, paragraphsPreview, removeParagraphsRaw } from '../engine/para-move.js';
-import { parseOps, prepareOps, OPS_BRIEF } from '../server/mcp2/ops.js';
+import { parseOps, prepareOps, opsBrief } from '../server/mcp2/ops.js';
 import { activityItem } from '../server/activity.js';
 import * as MT from '../server/memotext.js';
 import { proposalPlace } from '../web/proposal-place.js';
@@ -244,10 +244,10 @@ test('서버(변경 추적 문서): 지우기 = 글·개체 지움 + 앞 문단 
   } finally { await srv.stop(); }
 });
 
-test('새 연결 op: 꼴·작은 안내(OPS_BRIEF·replace 글)·막는 경우의 오류 글·작업 기록 줄·메모 글', async () => {
+test('MCP v3 op: 꼴·작은 안내(edit 도구 설명 opsBrief·replace 글)·막는 경우의 오류 글·작업 기록 줄·메모 글', async () => {
   const d = await HwpxDoc.load(fs.readFileSync(PRACTICE));
-  assert.match(OPS_BRIEF, /delete_paragraphs/); assert.match(OPS_BRIEF, /move_paragraphs/);
-  assert.ok(!/문단을 지우는 op 는 없다/.test(OPS_BRIEF), 'replace 꼴의 옛 글을 고쳤다');
+  assert.match(opsBrief(), /delete_paragraphs/); assert.match(opsBrief(), /move_paragraphs/);
+  assert.ok(!/문단을 지우는 op 는 없다/.test(opsBrief()), 'replace 꼴의 옛 글을 고쳤다');
   const parsed = parseOps([
     { op: 'delete_paragraphs', at: 's1/p8..p13', reason: '절 삭제' },
     { op: 'move_paragraphs', at: 's1/p55..s1/p60', before: 's1/p47' },
@@ -265,9 +265,10 @@ test('새 연결 op: 꼴·작은 안내(OPS_BRIEF·replace 글)·막는 경우�
   assert.match(errs([{ op: 'delete_paragraphs', at: 's1' }]), /구역 전체/);
   // 2026-11-19(표 칸 안 문단 — tests/mcp_v2_cell_paragraphs.test.mjs, docs/MCP_REDESIGN_2026-11-16.md §17): 표 칸 안 문단은 이제 통째로 지울 수 있다(실제 Codex 실행이
   // 칸 문단 20개를 지우지 못해 글만 비운 빈 문단을 남겼다). 캡션·글상자 안 문단(s1/p17/n0 = 표 캡션)은 예전처럼 거절하되 오류 글이 바뀌었다
-  // (예전 기대: /본문 문단만/ — '본문 문단만 고를 수 있습니다(표 칸·글상자 안 문단은 replace 로)'). 옮기기는 예전 그대로 본문 문단만
+  // (예전 기대: /본문 문단만/ — '본문 문단만 고를 수 있습니다(표 칸·글상자 안 문단은 replace 로)').
+  // 옮기기: MCP v3(2026-12-02 — 칸 안 옮기기)부터 표 칸 문단도 같은 칸 안에서 옮긴다. 캡션·글상자 안 문단은 여전히 거절(예전 v2 오류 글 /본문 문단만/ 은 v3 오류 글로)
   assert.match(errs([{ op: 'delete_paragraphs', at: 's1/p17/n0' }]), /s1\/p17\/n0 은\(는\) 표 칸 문단이 아닙니다.*글상자·캡션 안 문단은 replace/);
-  assert.match(errs([{ op: 'move_paragraphs', at: 's1/p17/n0', after: 's1/p20' }]), /본문 문단만/);
+  assert.match(errs([{ op: 'move_paragraphs', at: 's1/p17/n0', after: 's1/p20' }]), /s1\/p17\/n0 은\(는\) 표 칸 문단이 아닙니다 — 표 칸 안 문단만 이렇게 옮길 수 있습니다\(글상자·캡션 안 문단은 replace/);
   assert.match(errs([{ op: 'delete_paragraphs', at: ['s1/p8', 's1/p10'] }]), /떨어진 문단/);
   assert.match(errs([{ op: 'delete_paragraphs', at: 's0/p5..s1/p2' }]), /구역을 넘/);
   assert.match(errs([{ op: 'move_paragraphs', at: 's1/p55..p60' }]), /after\(그 문단 뒤\) 또는 before/);
@@ -287,7 +288,7 @@ test('새 연결 op: 꼴·작은 안내(OPS_BRIEF·replace 글)·막는 경우�
   assert.equal(proposalPlace({ type: 'para_move', status: 'pending', ref: 's1/p55', lost: true, paras: { count: 6 } }).gone, true);
 });
 
-test('새 연결 edit: 미리 해 보기(preview)·저장 영수증·완료 → 반영하면 빈 문단 0', { timeout: 120000 }, async () => {
+test('MCP v3 edit: 미리 해 보기(preview)·저장 영수증·완료 → 반영하면 빈 문단 0', { timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'off' });
   const open = [];
   try {
@@ -295,9 +296,9 @@ test('새 연결 edit: 미리 해 보기(preview)·저장 영수증·완료 → 
     const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
     await A(`${D}/settings`, { method: 'PATCH', body: { aiMemo: 'detail' } });   // 작업 기록 메모에 반영 목록까지
     const client = new Client({ name: 'para-test', version: '1' });
-    const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?v=2&tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
+    const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
     await client.connect(transport); open.push(async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); });
-    const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(t); };
+    const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(r.content[0].text); };   // MCP v3: task 는 텍스트 둘 — 첫 텍스트(JSON)만 푼다
     const req = (await A(`${D}/requests`, { method: 'POST', body: { route: 'queue', kind: 'instruct', instruction: "'2) 분석 질문' 절을 통째로 지우고 '4)' 절을 '3)' 절 앞으로", target: { ref: 's1/p8' } } })).request;
     const brief = await call('task', { doc_id: doc.id, request_id: req.rid });
     const ids = { doc_id: doc.id, request_id: req.rid, expected_attempt: brief.attempt };
@@ -613,9 +614,9 @@ test('edit 에 move_paragraphs 를 먼저, 그 범위 안 절 제목 replace 를
       const A = srv.api('a'); const D = `/api/docs/${doc.id}`;
       await A(`${D}/settings`, { method: 'PATCH', body: MODES[mode] });
       const client = new Client({ name: 'para-test', version: '1' });
-      const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?v=2&tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
+      const transport = new StreamableHTTPClientTransport(new URL(`${srv.base}/mcp?tools=core`), { requestInit: { headers: { Authorization: `Bearer ${srv.tokens.a}` } } });
       await client.connect(transport); open.push(async () => { await transport.terminateSession().catch(() => {}); await client.close().catch(() => {}); });
-      const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(t); };
+      const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); const t = r.content.map((c) => c.text).join('\n'); assert.ok(!r.isError, t); return JSON.parse(r.content[0].text); };   // MCP v3: task 는 텍스트 둘 — 첫 텍스트(JSON)만 푼다
       const req = (await A(`${D}/requests`, { method: 'POST', body: { route: 'queue', kind: 'instruct', instruction: '1) 절을 2) 절 뒤로 옮기고 번호를 고쳐 주세요', target: { ref: 's1/p31' } } })).request;
       const brief = await call('task', { doc_id: doc.id, request_id: req.rid });
       const ops = [{ op: 'move_paragraphs', at: 's1/p31..p38', after: 's1/p46' },

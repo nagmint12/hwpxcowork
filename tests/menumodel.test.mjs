@@ -527,18 +527,15 @@ test('agentPrompt: 문서·작업 식별, 선점 충돌 중단, 권장안 1개 �
     const text = agentPrompt(d, r, UTIL_KINDS);
     assert.equal(text, agentPrompt(d, r), `#${r.rid} 종류 기본`);
     assert.equal(text, agentPrompt({ id: d.id, title: '시험 문서' }, r), `#${r.rid} { id, title }`);
-    // 2026-11-17: MCP 기본 연결이 새 연결(작업 도구 넷 — server/mcp2.js mcpSurface)이라 기본 글은 task → read → edit(done)/finish 순서.
-    // 예전 연결(옛 브리지·실행기, 또는 config.mcp.defaultSurface 'v1' 서버)의 도구 순서는 한 줄로 남긴다
+    // 2026-12-03 MCP 는 v3 하나: 글은 task → read → edit(done)/finish 순서뿐(예전 연결의 도구 줄·surface 'v1' 갈래는 지웠다)
     assert.match(text, new RegExp(`task\\(doc_id="${d.id}", request_id=${r.rid}\\)로 맡기\\(CLAIMED·NOT_OWNER·REQUEST_CLOSED면 중단`));
+    assert.match(text, /read\(doc_id=.*view="attachments"\)/);
     assert.match(text, /edit\(doc_id=.*done=공유용 1~2문장 요약/); assert.match(text, /finish\(doc_id=.*no_changes_reason/);
-    assert.match(text, /예전 연결이면: get_request → start_request → .* → complete_request/);
+    assert.doesNotMatch(text, /get_request|start_request|complete_request|claim_next_request|propose_|예전 연결/);
     assert.match(text, /기본은 권장 수정안 1개/);
     assert.match(text, /여러 안을 요청한 경우에만 options.count/);
     assert.ok(text.includes(`request_id=${r.rid}`));
-    const old = agentPrompt(d, r, UTIL_KINDS, { surface: 'v1' });
-    assert.match(old, /start_request\(CLAIMED·NOT_OWNER면 중단\)/, '예전 연결 서버(features.mcpDefault v1)');
-    assert.doesNotMatch(old, /\btask\(|\bedit\(/);
-    assert.ok(old.startsWith(text.split('\n')[0] + '\n'), '첫 줄(문서·작업 식별)은 같다');
+    assert.equal(agentPrompt(d, r, UTIL_KINDS, { surface: 'v1' }), text, '예전 surface 인자는 받기만 한다(언제나 v3)');
   }
   const custom = [{ id: 'review', label: '검토해 줘' }];
   assert.match(agentPrompt(d, reqs[4], custom), /AI 작업 #7\(검토해 줘\)/);
@@ -626,11 +623,12 @@ test('검토 구역: 덮는 제안·남의 수정 중·메모마다 하위 메�
   ]);
   assert.deepEqual(sub('rv-draft:4').map((s) => s.action), [{ type: 'draft-show', cid: 4 }, { type: 'draft-comment', cid: 4 }]);
   assert.equal(m.find((e) => e.id === 'rv-draft:3:h1a2').icon, 'draft');
-  // 메모: 보기 / 답글 / 완료(완료된 메모는 다시 열기)
+  // 메모: 보기 / 답글 / 완료(완료된 메모는 다시 열기) / 메모 지우기([hwpx-cowork] 2026-12-03 한/글 빠른 메뉴 IDC_Memo DeleteMemo)
   assert.deepEqual(sub('rv-memo:memo1').map((s) => [s.label, s.action]), [
     ['보기', { type: 'memo-show', id: 'memo1' }], ['답글', { type: 'memo-reply', id: 'memo1' }], ['완료', { type: 'memo-resolve', id: 'memo1', resolved: true }],
+    ['메모 지우기', { type: 'memo-delete', id: 'memo1' }],
   ]);
-  assert.deepEqual(sub('rv-memo:memo3').map((s) => s.label), ['보기', '답글', '다시 열기']);
+  assert.deepEqual(sub('rv-memo:memo3').map((s) => s.label), ['보기', '답글', '다시 열기', '메모 지우기']);
   assert.deepEqual(sub('rv-memo:memo3')[2].action, { type: 'memo-resolve', id: 'memo3', resolved: false });
   assert.equal(m.find((e) => e.id === 'rv-memo:memo2').icon, 'ai', 'AI 작업 메모는 AI 아이콘');
   // AI 작업 메모(v0.3.1 §9.7): 보기 / 답글 / 모두 반영 (n) — [완료]는 없다(완료는 제안을 정하면 저절로)
@@ -686,7 +684,8 @@ test('검토 구역: JSON 그대로, id 유일(하위 메뉴 안도), 동작은 
   assert.deepEqual([...seen].sort(), [...REVIEW_MENU_ACTIONS].sort());
   // V3_SPEC §1.3 의 menu-action 동작 목록 + v0.3.1 §9.7 request-adopt-all
   assert.deepEqual([...REVIEW_MENU_ACTIONS].sort(), ['instruct', 'quick', 'memo',
-    'proposal-adopt', 'proposal-reject', 'proposal-show', 'draft-show', 'draft-comment', 'memo-show', 'memo-reply', 'memo-resolve', 'request-adopt-all'].sort());
+    'proposal-adopt', 'proposal-reject', 'proposal-show', 'draft-show', 'draft-comment', 'memo-show', 'memo-reply', 'memo-resolve', 'request-adopt-all',
+    'memo-delete'].sort()); // [hwpx-cowork] 2026-12-03 우클릭 메모 ▸ 메모 지우기(한/글 DeleteMemo)
 });
 
 test('검토 구역: buildAnnotations(Annotations) 모양을 그대로 받는다 — 플러그인이 덮는 것을 고른 그대로 넣으면 같은 머리글', () => {
@@ -743,4 +742,16 @@ test('검토 구역(v0.4 실시간 문서): 제안의 adoptLabel 이 있으면 �
   const a = buildAnnotations({ paragraphs: [{ ref: 's0/p0', text: '가나다 라마바' }], proposals: [{ pid: 5, ref: 's0/p0', find: '라마바', status: 'pending', by: 'AI' }] }, { adoptLabel: '문서에 반영' });
   const m2 = reviewMenuModel({ target: null, proposals: a.proposals });
   assert.equal(m2.find((e) => e.id === 'rv-proposal:5').sub[0].label, '문서에 반영');
+});
+
+// [hwpx-cowork] 2026-12-03 우클릭 메모 ▸ 메모 지우기(한/글 빠른 메뉴 IDC_Memo DeleteMemo)
+test('검토 구역: 사람 메모 하위 메뉴 끝에 메모 지우기(위험 표시) — 호스트가 고칠 수 없다고 한 메모(editable false)와 AI 작업 메모에는 없다', () => {
+  const m = reviewMenuModel({ memos: [{ id: 'm1', kind: 'memo', label: '메모', author: '관리자' }, { id: 'm2', kind: 'memo', author: '김검토', editable: false },
+    { id: 'm3', kind: 'request', label: 'AI 작업 #3', author: '홍길동', rid: 3 }] });
+  const sub = (id) => m.find((e) => e.id === `rv-memo:${id}`).sub;
+  assert.deepEqual(sub('m1').map((s) => s.label), ['보기', '답글', '완료', '메모 지우기']);
+  assert.deepEqual(sub('m1')[3].action, { type: 'memo-delete', id: 'm1' });
+  assert.equal(sub('m1')[3].danger, true);
+  assert.deepEqual(sub('m2').map((s) => s.label), ['보기', '답글', '완료']);
+  assert.deepEqual(sub('m3').map((s) => s.label), ['보기', '답글']);
 });

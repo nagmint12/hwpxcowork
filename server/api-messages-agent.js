@@ -1,10 +1,9 @@
-// Claude Messages API 어댑터: tool_use → MCP → tool_result. 최종 결과는 구조화 출력(output_config.format — 도구와 함께 쓴다).
+// Claude Messages API 어댑터: tool_use → MCP v3 → tool_result. 최종 JSON 은 없다 — 모델이 edit(done)·finish 로 요청을 끝낸다.
 // 캐시(cache_control): 도구 정의·시스템 지시·첫 사용자 글(문맥·첨부)은 라운드마다 같으므로 고정 표지를 두고, 대화가 늘어나는 끝(가장 최근 사용자 차례의
 // 마지막 블록)에는 요청마다 표지를 옮겨 붙인다 — 다음 요청이 앞 요청까지의 대화를 캐시에서 읽는다(아래 withTailCache).
-// 새 MCP 연결(toolContext.surface 'v2'): 도구 규칙은 시스템 지시(server/ai.js runV2 — EDITOR_INSTRUCTIONS_API_V2)에 이미 있고, 구조화 출력이 없으며,
-// 끝내는 도구 없이 끝난 차례는 nudge 로 다시 부른다(server/api-tool-loop.js).
-import { isTaskSurface } from './tool-profiles.js';
-import { runToolLoop, toolRules, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
+// 도구 규칙은 시스템 지시(server/ai.js runV2 — taskEditorInstructions)에 이미 있고, 끝내는 도구 없이 끝난 차례는 nudge 로 다시 부른다(server/api-tool-loop.js).
+// 2026-12-03: MCP 는 v3 하나 — 예전 연결의 도구 규칙(toolRules)·최종 JSON 이어쓰기 길은 지웠다
+import { runToolLoop, fail, responseFailure, V2_CONTINUE, TRUNCATED_CALL, LEGACY_MAX_TOKENS, STOP_CODES } from './api-tool-loop.js';
 import { mcpClaudeContent } from './api-mcp-tools.js';
 
 const cached = { type: 'ephemeral' };
@@ -32,13 +31,12 @@ export function withTailCache(messages) {
   return [...messages.slice(0, -1), { ...last, content: [...last.content.slice(0, -1), { ...block, cache_control: cached }] }];
 }
 
-export async function runMessagesAgent(ai, input, request, { signal, toolContext, parse, singleTurn = false }) {
-  const v2 = isTaskSurface(toolContext?.surface);
+export async function runMessagesAgent(ai, input, request, { signal, toolContext }) {
   const tools = (toolContext?.tools || []).map(t => ({ name: t.name, description: t.description || '', input_schema: t.parameters }));
   const messages = structuredClone(request.messages);
   let partialText = '', last = [];
   if (tools.length) { const first = messages[0].content; first[first.length - 1] = { ...first.at(-1), cache_control: cached }; }
-  const body = { ...request, ...(tools.length ? { tools, system: [{ type: 'text', text: request.system + (v2 ? '' : toolRules(tools.map(t => t.name))), cache_control: cached }] } : {}) };
+  const body = { ...request, ...(tools.length ? { tools, system: [{ type: 'text', text: request.system, cache_control: cached }] } : {}) };
   const { betas = [], ...nativeBody } = body;
   // SDK의 암묵적 10분 deadline도 두지 않는다. native Messages 형식과 beta 헤더는 그대로 유지한다.
   const headers = { ...(ai.anthropicHeaders?.() ?? { 'x-api-key': ai.key, 'anthropic-version': '2023-06-01' }), ...(betas.length ? { 'anthropic-beta': betas.join(',') } : {}) };
@@ -107,7 +105,7 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
           messages.push({ role: 'user', content: cut.map(b => ({ type: 'tool_result', tool_use_id: b.id, content: [{ type: 'text', text: TRUNCATED_CALL }], is_error: true })) });
         } else {
           messages.push({ role: 'assistant', content });
-          messages.push({ role: 'user', content: [{ type: 'text', text: v2 ? V2_CONTINUE : text && res.stop_reason === 'max_tokens' ? '길이 한도로 끊긴 JSON의 정확한 다음 문자부터 이어 쓰세요. 반복·코드펜스 없이 기존 도구 결과와 전체 목표를 보존하세요.' : '보존된 대화와 실제 도구 결과에서 이어서 전체 작업을 완료하세요.' }] });
+          messages.push({ role: 'user', content: [{ type: 'text', text: V2_CONTINUE }] });
         }
         return { calls: [], more: true, text: '', usage: { input: res.usage?.input_tokens, output: res.usage?.output_tokens, cacheRead: res.usage?.cache_read_input_tokens, cacheWrite: res.usage?.cache_creation_input_tokens }, model: res.model };
       }
@@ -130,7 +128,7 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
       if (!results.length) return;
       messages.push({ role: 'user', content: results.map(({ call, output, isError }) => ({ type: 'tool_result', tool_use_id: call.id, content: output, ...(isError ? { is_error: true } : {}) })) });
     },
-    // 새 연결: 도구 없이 끝난 차례(생각·글 블록 그대로)를 남기고 사용자 글 하나를 잇는다
+    // 도구 없이 끝난 차례(생각·글 블록 그대로)를 남기고 사용자 글 하나를 잇는다
     async nudge(text) {
       messages.push({ role: 'assistant', content: last.length ? last : [{ type: 'text', text: '(응답 없음)' }] });
       messages.push({ role: 'user', content: [{ type: 'text', text }] });
@@ -138,5 +136,5 @@ export async function runMessagesAgent(ai, input, request, { signal, toolContext
     },
     size: () => Buffer.byteLength(JSON.stringify(messages)),
   };
-  return runToolLoop(ai, input, adapter, { signal, toolContext, parse, singleTurn });
+  return runToolLoop(ai, input, adapter, { signal, toolContext });
 }

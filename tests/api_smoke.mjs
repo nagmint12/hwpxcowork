@@ -27,8 +27,7 @@ fs.writeFileSync(configPath, JSON.stringify({
   // v0.4: 기본 편집 방식은 실시간(V4 §1) — 이 시험은 v0.2 계약(변경 추적으로 적용·되돌리기·편집본 병합 마크업·자세한 작업 기록 메모)을 보므로
   // 문서 기본값을 승인 방식·자세한 메모로 둔다(실시간 문서는 tests/api_live.mjs)
   documents: { defaultEditMode: 'review', defaultAiMemo: 'detail' },
-  // MCP 기본 연결: 운영 기본은 새 연결(v2 — 2026-11-17)이지만 이 시험은 예전 연결 도구(read_document·propose_changes 등)의 계약을 잰다 — tests/helpers/server.mjs 와 같다
-  mcp: { defaultSurface: 'v1' },
+  // MCP: 2026-12-03 부터 v3 하나(task·read·ask·edit·finish + 보조 도구) — 예전 연결을 고르는 설정(mcp.defaultSurface)은 두지 않는다
 }, null, 1));
 const admin = users[0]; const editor = users[1];
 
@@ -89,18 +88,27 @@ try {
   const rq = await api(`/api/docs/${id}/requests`, { method: 'POST', body: { instruction: '문체를 공문서체로 다듬어 줘' } });
   ok(rq.queued === true || rq.queued === false, `검토 요청 queued=${rq.queued}`);
 
-  // MCP
+  // MCP(2026-12-03 — v3 하나: 예전 read_document·propose_changes·list_proposals·list_requests → read·edit·read(view=proposals|requests))
   const client = new Client({ name: 'claude-ai', version: '1.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp?agent=Claude`), { requestInit: { headers: { Authorization: `Bearer ${editor.token}` } } }));
-  const tools = await client.listTools(); ok(tools.tools.length >= 17, `MCP 도구 ${tools.tools.length}개`);
-  const rd = await client.callTool({ name: 'read_document', arguments: { doc_id: id, view: 'markup' } });
-  ok(rd.content[0].text.includes('[s0/p1]'), 'MCP read_document');
-  const pm = await client.callTool({ name: 'propose_changes', arguments: { doc_id: id, proposals: [{ ref: 's0/p2', find: '둡니다', replace: '유지합니다', reason: '표현' }, { ref: 's0/p2', find: '없는글', replace: 'x' }] } });
-  const pmj = JSON.parse(pm.content[0].text); ok(pmj[0].ok && !pmj[1].ok, `MCP 제안 2건(1 성공, 1 실패): ${pmj[1].error}`);
-  ok(String(pmj[1].error).includes('「없는글」을 찾지 못했습니다'), '실패 안내의 조사는 끝소리로 고름(「없는글」을 — 「…」를 로 박지 않음)');
-  ok(pmj[0].proposal.by === `${editor.name}(Claude)`, `제안자 표기 ${pmj[0].proposal.by}`);
-  const lp = await client.callTool({ name: 'list_proposals', arguments: { doc_id: id, status: 'pending' } }); ok(JSON.parse(lp.content[0].text).length === 1, 'MCP list_proposals');
-  const lr = await client.callTool({ name: 'list_requests', arguments: {} }); ok(JSON.parse(lr.content[0].text).length >= (rq.queued ? 1 : 0), 'MCP list_requests');
+  const tools = await client.listTools(); const toolNames = tools.tools.map((t) => t.name);
+  ok(tools.tools.length >= 17 && ['task', 'read', 'ask', 'edit', 'finish'].every((n) => toolNames.includes(n)), `MCP 도구 ${tools.tools.length}개(v3 작업 도구 task·read·ask·edit·finish)`);
+  const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); if (r.isError) throw new Error(`MCP ${name}: ${r.content?.[0]?.text}`); return r.content[0].text; };
+  const rd = await call('read', { doc_id: id, view: 'text' });
+  ok(rd.includes('[s0/p1]'), 'MCP read(본문 — 문단 주소)');
+  // v3 edit 은 일괄 저장: op 하나라도 실패하면 아무것도 저장하지 않는다(예전 propose_changes 는 되는 것만 저장했다) → 실패한 op 를 빼고 다시 보낸다
+  const pm = JSON.parse(await call('edit', { doc_id: id, ops: [{ op: 'replace', at: 's0/p2', find: '둡니다', with: '유지합니다', reason: '표현' }, { op: 'replace', at: 's0/p2', find: '없는글', with: 'x' }] }));
+  const pmErr = (pm.failed || []).map((f) => f.error).join(' | ');
+  ok(!pm.saved?.length && pm.failed?.length === 1 && pm.failed[0].op === 1 && (await api(`/api/docs/${id}/proposals`)).filter((p) => p.status === 'pending').length === 0, `MCP edit 2건 중 1건 실패 → 아무것도 저장 안 함: ${pmErr}`);
+  ok(pmErr.includes('「없는글」을 찾지 못했습니다'), '실패 안내의 조사는 끝소리로 고름(「없는글」을 — 「…」를 로 박지 않음)');
+  const pm2 = JSON.parse(await call('edit', { doc_id: id, ops: [{ op: 'replace', at: 's0/p2', find: '둡니다', with: '유지합니다', reason: '표현' }] }));
+  ok(pm2.saved?.length === 1 && !pm2.failed?.length && Number.isInteger(pm2.saved[0].pid), `MCP edit 다시(성공한 op 만) → 제안 #${pm2.saved?.[0]?.pid}`);
+  const pmProp = (await api(`/api/docs/${id}/proposals`)).find((p) => p.pid === pm2.saved[0].pid);
+  ok(pmProp?.by === `${editor.name}(Claude)`, `제안자 표기 ${pmProp?.by}`);
+  const lp = JSON.parse(await call('read', { doc_id: id, view: 'proposals', status: 'pending' }));
+  ok(lp.length === 1 && lp[0].pid === pm2.saved[0].pid, 'MCP read(view=proposals, status=pending)');
+  const lr = JSON.parse(await call('read', { doc_id: id, view: 'requests' }));
+  ok(lr.length >= (rq.queued ? 1 : 0), `MCP read(view=requests) ${lr.length}건`);
   const tokenUrl = new Client({ name: 'chatgpt', version: '1' }); await tokenUrl.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp/t/${editor.token}`)));
   ok((await tokenUrl.listTools()).tools.length >= 17, 'MCP 토큰 경로(/mcp/t/<token>) 연결');
   await client.close(); await tokenUrl.close();

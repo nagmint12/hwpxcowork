@@ -127,10 +127,13 @@ function blankCell(model, src, row, col, rowSpan = 1, colSpan = 1, text = '') {
 // ───────── 칸 문단 다시 짜기(cell_paragraphs — 2026-11-19, docs/MCP_REDESIGN_2026-11-16.md §17) ─────────
 // 회의록 서식처럼 내용이 표 칸 하나에 문단 여럿으로 든 문서에서 칸 안 문단을 넣고 지울 길이 없었다(2026-11-19 실제 Codex 실행 3건이 그 칸을 다시 쓰지 못했다 —
 // 새 글을 줄바꿈으로 한 문단에 몰아 넣거나 빈 문단을 남겼다). 다른 표 고치기처럼 변경 추적 없이 바로 고치고, 되돌리기는 고치기 전 표 XML 로 한다.
-//   op: { op:'cell_paragraphs', row, col, count(제안할 때 그 칸의 문단 수), paragraphs:[{keep:k} | {text, like?:k, near?:k}], expect?(사라질 문단의 글 지문 — 제안할 때 엔진이 적는다) }
-//   · {keep:k} = 지금 k 번째(0부터) 문단을 원문 그대로 둔다(차례대로 한 번씩). {text} = 새 문단 — 문단·글자 모양은 like 번째 문단을 따른다
+//   op: { op:'cell_paragraphs', row, col, count(제안할 때 그 칸의 문단 수), paragraphs:[항목…], objects?, expect?(사라질 문단의 지문 — 제안할 때 엔진이 적는다) }
+//   · {keep:k} = 지금 k 번째(0부터) 문단을 원문 그대로 둔다(한 번씩 — 2026-12-02 부터 차례는 자유: 칸 안 옮기기). {text} = 새 문단 — 문단·글자 모양은 like 번째 문단을 따른다
 //     (없으면 같은 글머리(□·ㅇ·- …)로 시작하는 문단 가운데 near 에 가장 가까운 것 — near 가 없으면 바로 앞에 남긴 문단·그 자리 — 그런 문단이 없으면 near 자리 문단)
-//   · 남기지 않는 문단은 사라진다 — 글만 든 문단만(표·그림·메모·각주 같은 개체·조판 부호나 처리 안 된 변경 추적이 있으면 거절: 그 문단은 keep 으로 남긴다)
+//   · 2026-12-02(§29 — 표 칸 안 편집 = 본문 편집): {text, format?, runs?}(서식 글 — 문서 쪽이 넣은 뒤 입힌다), {text, attach:'unit'|'notes'}(단위 줄·주석 꼴),
+//     {table, notes?}·{figure, notes?}·{chart, notes?}(개체 XML 은 문서 쪽 make 가 만든다 — 아래 rebuildCell 머리)
+//   · 남기지 않는 문단은 사라진다 — 글만 든 문단만(표·그림·메모·각주 같은 개체·조판 부호나 처리 안 된 변경 추적이 있으면 거절: 그 문단은 keep 으로 남긴다).
+//     objects:true 면 개체가 든 문단도 지운다(메모·처리 안 된 변경 추적·구역 정의·문단 밖으로 이어지는 필드가 든 문단은 그래도 거절 — removableObjectParagraph)
 const LINESEG = /<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>|<hp:linesegarray\/>/g;
 // 칸 문단에 든 단 정의(hp:colPr — 본문 첫 문단에서 옮겨 붙인 글에 딸려 온다)는 글만 든 문단으로 본다(첫 문단의 것은 새 첫 문단으로 옮긴다)
 const COLPR = /<hp:ctrl\b[^>]*>\s*<hp:colPr\b[^>]*\/>\s*<\/hp:ctrl>/g;
@@ -211,6 +214,29 @@ function tableParagraph(like, tblXml) {
   return `${open}<hp:run charPrIDRef="${escapeAttr(String(main?.charPr ?? '0'))}">${tblXml}<hp:t/></hp:run></hp:p>`;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-02 개체 하나가 든 칸 문단(그림·차트 — 본문 그림 문단과 같은 꼴: 개체 런 끝 빈 hp:t). notes 를 주면 본문 주석과 같은 꼴
+ * (engine/captions-notes.js attachNotes): 표준서식(inline)은 같은 문단 [개체][줄 바꿈][주석] — 문단은 주석 문단 모양, 개체 런은 앵커 글자 모양,
+ * 그 밖은 개체 문단 뒤 주석 문단 하나. → 문단 XML 목록
+ */
+function objectParagraphs({ paraPr, styleId, charPr }, objXml, notes) {
+  const open = (pp, st) => `<hp:p id="0" paraPrIDRef="${escapeAttr(String(pp))}" styleIDRef="${escapeAttr(String(st))}" pageBreak="0" columnBreak="0" merged="0">`;
+  if (notes?.inline) {
+    return [`${open(notes.paraPr, notes.styleId)}<hp:run charPrIDRef="${escapeAttr(String(notes.anchorCharPr))}">${objXml}<hp:t><hp:lineBreak/></hp:t></hp:run>`
+      + `<hp:run charPrIDRef="${escapeAttr(String(notes.noteCharPr))}"><hp:t>${inlineXml(notes.text)}</hp:t></hp:run></hp:p>`];
+  }
+  const out = [`${open(paraPr, styleId)}<hp:run charPrIDRef="${escapeAttr(String(charPr))}">${objXml}<hp:t/></hp:run></hp:p>`];
+  if (notes) out.push(`${open(notes.paraPr, notes.styleId)}<hp:run charPrIDRef="${escapeAttr(String(notes.charPr))}"><hp:t>${inlineXml(notes.text)}</hp:t></hp:run></hp:p>`);
+  return out;
+}
+
+/** 지울 수 있는 개체 문단인가(칸 문단 지우기의 objects — v3): 구역 정의·처리 안 된 변경 추적·메모가 없고, 누름틀 같은 필드의 시작·끝이 그 문단 안에서 짝을 이룬다 */
+function removableObjectParagraph(xml) {
+  if (/<hp:(?:secPr|insertBegin|insertEnd|deleteBegin|deleteEnd)\b/.test(xml)) return false;
+  if (/<hp:fieldBegin\b[^>]*\btype="MEMO"/.test(xml)) return false;
+  return (xml.match(/<hp:fieldBegin\b/g) || []).length === (xml.match(/<hp:fieldEnd\b/g) || []).length;
+}
+
 /** 칸 안쪽 폭(HWPUNIT) = 칸 폭 − 왼·오른 안 여백(칸 여백 hasMargin=1 이면 그 칸의 hp:cellMargin, 아니면 표의 hp:inMargin) */
 function cellInnerWidth(c, inMargin) {
   const own = getAttr(c.open, 'hasMargin') === '1' ? kid(c, 'hp:cellMargin')?.xml : null;
@@ -233,7 +259,13 @@ function cellSignature(c) {
  * 칸 c 의 문단을 o.paragraphs 대로 다시 짠다(c 의 subList 를 고친다) → { map(옛 문단 k → 새 차례 | null = 사라짐), count(새 문단 수), expect(사라진 문단의 글 지문), label }.
  * 던짐: TABLE_SPEC·TABLE_RANGE(꼴·범위), TABLE_CELL_SHAPE(문단 수가 읽은 주소와 다름), TABLE_CELL_OBJECT(글만 든 문단이 아닌 것을 지우려 함), STALE(제안 뒤 그 칸이 바뀜)
  */
-function rebuildCell(c, o, nm, { cellTable = null, inMargin = null } = {}) {
+// [hwpx-cowork] 2026-12-02 칸 문단도 본문 문단과 같은 일을 하게(사용자 지시 — 표 안 본문 편집): 새 문단 항목에 그림·차트·서식 글·단위 줄·주석을 더하고,
+// 남길 문단(keep)은 차례를 바꿀 수 있고(칸 안 옮기기), op.objects 면 개체가 든 문단도 지운다(지울 수 없는 것: removableObjectParagraph).
+// 개체 XML 은 문서 쪽(engine/doc.js editTable 의 make — 머리·그림 파일·차트 부분·번호가 필요하다)이 만든다:
+//   make.table({spec,width,paraPr,styleId,charPr}) → { xml, rows, cols } · make.figure / make.chart({spec,width,paraPr,styleId,charPr}) → { xml(개체 XML), label }
+//   make.attach(role 'unit'|'notes', kind) → 단위 줄 { paraPr, styleId, charPr } | 주석 꼴(captions-notes attachmentLayout 의 notes)
+const ENTRY_HELP = "{keep:k} · {text:'글', like?, near?, format?, runs?} · {table:{rows…}, near?, notes?} · {figure:{aid…}, near?, notes?} · {chart:{spec…}, near?, notes?}";
+function rebuildCell(c, o, nm, { make = {}, inMargin = null } = {}) {
   const olds = kid(c, 'hp:subList') ? cellParagraphs(subListInner(c)) : null;
   if (!olds?.length) fail('TABLE_XML', `${nm}: 칸의 문단을 읽지 못했습니다`);
   const M = olds.length; const list = o.paragraphs;
@@ -243,25 +275,44 @@ function rebuildCell(c, o, nm, { cellTable = null, inMargin = null } = {}) {
   }
   if (!Array.isArray(list) || !list.length || list.length > CELL_PARAGRAPHS_MAX) fail('TABLE_SPEC', `${nm}: 새 문단 목록(paragraphs — {keep:k} 또는 {text})이 필요합니다(1~${CELL_PARAGRAPHS_MAX}개)`);
   const info = olds.map(paraInfo);
-  const map = new Array(M).fill(null); let last = -1;
-  list.forEach((e, j) => {
-    if (e && typeof e === 'object' && e.keep != null) {
+  const used = new Set(); let ordered = true; let lastKeep = -1;
+  const nearOk = (e, what) => { if (e.near != null && (!isInt(e.near) || e.near >= M)) fail('TABLE_RANGE', `${nm}: ${what}을 넣을 자리 문단 ${e.near} — 칸에 문단이 ${M}개뿐입니다(0부터)`); };
+  list.forEach((e) => {
+    if (!e || typeof e !== 'object') fail('TABLE_SPEC', `${nm}: paragraphs 항목은 ${ENTRY_HELP} 입니다`);
+    const objects = ['table', 'figure', 'chart'].filter((k) => e[k] != null);
+    if (e.keep != null) {
       if (!isInt(e.keep) || e.keep >= M) fail('TABLE_RANGE', `${nm}: 남길 문단 ${e.keep} — 칸에 문단이 ${M}개뿐입니다(0부터)`);
-      if (e.keep <= last) fail('TABLE_SPEC', `${nm}: 남길 문단(keep)은 차례대로 한 번씩만 씁니다`);
-      last = e.keep; map[e.keep] = j;
-    } else if (e && typeof e === 'object' && e.table && typeof e.table === 'object') {
-      // 칸 안 새 표(2026-11-20 §22): 표 XML 은 문서 쪽(engine/doc.js _cellTableFactory — 머리·id·본보기 표)이 만든다
-      if (!cellTable) fail('TABLE_SPEC', `${nm}: 칸 안 새 표는 문서 편집(HwpxDoc.editTable)에서만 만들 수 있습니다`);
-      if (e.near != null && (!isInt(e.near) || e.near >= M)) fail('TABLE_RANGE', `${nm}: 표를 넣을 자리 문단 ${e.near} — 칸에 문단이 ${M}개뿐입니다(0부터)`);
-    } else if (!e || typeof e !== 'object' || typeof e.text !== 'string') fail('TABLE_SPEC', `${nm}: paragraphs 항목은 {keep:k} 또는 {text:'글', like?:k} 또는 {table:{rows…}, near?:k} 입니다`);
-    else if (e.like != null && (!isInt(e.like) || e.like >= M)) fail('TABLE_RANGE', `${nm}: 모양을 따를 문단 ${e.like} — 칸에 문단이 ${M}개뿐입니다(0부터)`);
+      if (used.has(e.keep)) fail('TABLE_SPEC', `${nm}: 남길 문단(keep ${e.keep})은 한 번씩만 씁니다`);
+      used.add(e.keep); if (e.keep < lastKeep) ordered = false; lastKeep = e.keep;
+    } else if (objects.length > 1) fail('TABLE_SPEC', `${nm}: 항목 하나에는 표·그림·차트 가운데 하나만 둡니다`);
+    else if (objects.length) {
+      const k = objects[0]; const what = { table: '표', figure: '그림', chart: '차트' }[k];
+      if (typeof e[k] !== 'object') fail('TABLE_SPEC', `${nm}: ${k} 항목이 올바르지 않습니다`);
+      // 칸 안 새 표(2026-11-20 §22)·그림·차트(2026-12-02): 개체 XML 은 문서 쪽이 만든다
+      if (!make[k]) fail('TABLE_SPEC', `${nm}: 칸 안 새 ${what}은 문서 편집(HwpxDoc.editTable)에서만 만들 수 있습니다`);
+      nearOk(e, what);
+      if (e.notes != null && (typeof e.notes !== 'string' || !make.attach)) fail('TABLE_SPEC', `${nm}: ${what} 주석(notes)은 글이고 문서 편집에서만 답니다`);
+    } else if (typeof e.text !== 'string') fail('TABLE_SPEC', `${nm}: paragraphs 항목은 ${ENTRY_HELP} 입니다`);
+    else {
+      if (e.like != null && (!isInt(e.like) || e.like >= M)) fail('TABLE_RANGE', `${nm}: 모양을 따를 문단 ${e.like} — 칸에 문단이 ${M}개뿐입니다(0부터)`);
+      nearOk(e, '글');
+      if (e.attach != null && (!['unit', 'notes'].includes(e.attach) || !make.attach)) fail('TABLE_SPEC', `${nm}: attach 는 'unit'(단위 줄)·'notes'(주석)이고 문서 편집에서만 씁니다`);
+      if (e.attach != null && (e.format != null || e.runs != null)) fail('TABLE_SPEC', `${nm}: 단위 줄·주석 문단에는 format·runs 를 함께 줄 수 없습니다`);
+    }
   });
-  const gone = []; for (let k = 0; k < M; k++) if (map[k] == null) gone.push(k);
-  const bad = gone.filter((k) => !info[k].plain);
-  if (bad.length) fail('TABLE_CELL_OBJECT', `${nm}: ${bad.map((k) => k + 1).join('·')}번째 문단에 표·그림·메모·각주 같은 개체나 조판 부호(또는 처리하지 않은 변경 추적)가 있어 지우거나 통째로 바꿀 수 없습니다 — 그 문단은 남기고 글만 고치세요`);
-  const expect = gone.map((k) => shortHash(info[k].text));
+  const gone = []; for (let k = 0; k < M; k++) if (!used.has(k)) gone.push(k);
+  const removable = (k) => info[k].plain || (o.objects === true && removableObjectParagraph(olds[k]));
+  const bad = gone.filter((k) => !removable(k));
+  if (bad.length) {
+    fail('TABLE_CELL_OBJECT', o.objects === true
+      ? `${nm}: ${bad.map((k) => k + 1).join('·')}번째 문단에 메모·구역 정의·처리하지 않은 변경 추적(또는 문단 밖으로 이어지는 누름틀)이 있어 지울 수 없습니다 — 메모·변경 추적을 먼저 처리하세요`
+      : `${nm}: ${bad.map((k) => k + 1).join('·')}번째 문단에 표·그림·메모·각주 같은 개체나 조판 부호(또는 처리하지 않은 변경 추적)가 있어 지우거나 통째로 바꿀 수 없습니다 — 그 문단은 남기고 글만 고치세요`);
+  }
+  // 사라질 문단의 지문: 글만 든 문단은 글, 개체가 든 문단(objects)은 문단 XML(줄 정보 뺌) — 개체가 바뀌었어도 지우지 않는다
+  const stampOf = (k) => (info[k].plain ? shortHash(info[k].text) : shortHash(`obj:${olds[k].replace(LINESEG, '')}`));
+  const expect = gone.map(stampOf);
   // 반영(제안 때 적어 둔 지문이 있다): 사라질 문단의 글이 제안 때 그대로이거나 그새 비워졌을 때만 — 사람이 그 뒤 고친 글을 지우지 않는다
-  if (o.expect && (o.expect.length !== gone.length || gone.some((k, i) => info[k].text !== '' && o.expect[i] !== expect[i]))) fail('STALE', `${nm}: 제안한 뒤 지울 문단의 글이 바뀌었습니다 — 다시 읽고 제안하세요`);
+  if (o.expect && (o.expect.length !== gone.length || gone.some((k, i) => (!info[k].plain || info[k].text !== '') && o.expect[i] !== expect[i]))) fail('STALE', `${nm}: 제안한 뒤 지울 문단의 글이 바뀌었습니다 — 다시 읽고 제안하세요`);
   // 새 문단이 따를 모양: 같은 글머리 갈래의 가장 가까운 옛 문단(hint = 바로 앞에 남긴 문단, 없으면 그 자리)
   const marks = info.map((x) => paraMarker(x.text));
   const likeOf = (text, hint) => {
@@ -269,43 +320,74 @@ function rebuildCell(c, o, nm, { cellTable = null, inMargin = null } = {}) {
     for (let k = 0; k < M; k++) if (marks[k] === mk && (best < 0 || Math.abs(k - hint) < Math.abs(best - hint))) best = k;
     return best >= 0 ? best : Math.max(0, Math.min(M - 1, hint));
   };
-  let anchor = -1; const fresh = [];
-  const parts = list.map((e, j) => {
-    if (e.keep != null) { anchor = e.keep; return olds[e.keep].replace(LINESEG, ''); }
+  const shapeOf = (like) => ({ paraPr: getAttr(like.open, 'paraPrIDRef') ?? '0', styleId: getAttr(like.open, 'styleIDRef') ?? '0', charPr: (like.runs.find((r) => r.text) || like.runs[0])?.charPr ?? '0' });
+  const notesOf = (e, kind) => {
+    const t = typeof e.notes === 'string' ? e.notes.split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join('\n') : '';
+    return t ? { ...make.attach('notes', kind), text: t } : null;
+  };
+  let anchor = -1; const fresh = []; const parts = []; const map = new Array(M).fill(null); const formats = [];
+  const counts = { table: 0, figure: 0, chart: 0 };
+  list.forEach((e, j) => {
+    if (e.keep != null) { anchor = e.keep; map[e.keep] = parts.length; parts.push(olds[e.keep].replace(LINESEG, '')); return; }
+    const like = info[Math.max(0, Math.min(M - 1, isInt(e.near) ? e.near : anchor >= 0 ? anchor : 0))];
     if (e.table) {
       // 칸 안 새 표: 표만 든 문단(한/글·편집기 엔진이 칸 안에 만든 표와 같은 꼴 — vendor/rhwp create_table_in_cell_by_path_native).
       // 문단 모양·스타일·글자 모양은 넣을 자리 문단(near — 없으면 바로 앞에 남긴 문단)의 것, 표 폭은 칸 안쪽 폭(칸 폭 − 칸 안 여백)에서 문서 쪽이 정한다
-      const like = info[Math.max(0, Math.min(M - 1, isInt(e.near) ? e.near : anchor >= 0 ? anchor : 0))];
-      const tbl = cellTable({ spec: e.table, width: cellInnerWidth(c, inMargin), paraPr: getAttr(like.open, 'paraPrIDRef') ?? '0', styleId: getAttr(like.open, 'styleIDRef') ?? '0',
-        charPr: (like.runs.find((r) => r.text) || like.runs[0])?.charPr ?? '0' });
-      fresh.push(`[표 ${tbl.rows}×${tbl.cols}]`);
-      return tableParagraph(like, tbl.xml);
+      const tbl = make.table({ spec: e.table, width: cellInnerWidth(c, inMargin), ...shapeOf(like) });
+      fresh.push(`[표 ${tbl.rows}×${tbl.cols}]`); counts.table++;
+      const notes = notesOf(e, 'table');
+      if (notes) parts.push(...objectParagraphs(shapeOf(like), tbl.xml, notes)); else parts.push(tableParagraph(like, tbl.xml));
+      return;
+    }
+    if (e.figure || e.chart) {
+      // 칸 안 새 그림·차트(2026-12-02): 개체 하나가 든 문단 — 폭은 칸 안쪽 폭 안(문서 쪽이 정한다), 문단 모양은 문서 쪽이 준 것(가운데) 또는 near 문단
+      const kind = e.figure ? 'figure' : 'chart';
+      const obj = make[kind]({ spec: e[kind], width: cellInnerWidth(c, inMargin), ...shapeOf(like) });
+      fresh.push(obj.label || (kind === 'figure' ? '[그림]' : '[차트]')); counts[kind]++;
+      parts.push(...objectParagraphs({ ...shapeOf(like), ...(obj.para || {}) }, obj.xml, notesOf(e, kind)));
+      return;
     }
     fresh.push(e.text);
+    if (e.attach) {
+      // 단위 줄·주석 문단(본문 표의 unit·notes 와 같은 모양 — captions-notes attachmentLayout)
+      const a = make.attach(e.attach, 'table');
+      const s = e.attach === 'unit' ? a : a.inline ? { paraPr: a.paraPr, styleId: a.styleId, charPr: a.noteCharPr } : a;
+      const t = String(e.text);
+      parts.push(`<hp:p id="0" paraPrIDRef="${escapeAttr(String(s.paraPr))}" styleIDRef="${escapeAttr(String(s.styleId))}" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="${escapeAttr(String(s.charPr))}"${t ? `><hp:t>${inlineXml(t)}</hp:t></hp:run>` : '/>'}</hp:p>`);
+      return;
+    }
     const hint = isInt(e.near) ? e.near : anchor >= 0 ? anchor : j;
-    return freshParagraph(info[e.like ?? likeOf(e.text, hint)], e.text);
+    // 서식 글(format·runs — 본문 넣기와 같은 뜻): 문단을 만든 뒤 문서 쪽이 그 글에 서식을 입힌다(formats — 새 차례 at)
+    if (e.format != null || e.runs != null) formats.push({ at: parts.length, text: e.text, ...(e.format != null ? { format: e.format } : {}), ...(e.runs != null ? { runs: e.runs } : {}) });
+    parts.push(freshParagraph(info[e.like ?? likeOf(e.text, hint)], e.text));
   });
   // 첫 문단이 없어져도 칸의 단 정의는 새 첫 문단에 둔다. 기존 문단이 그 자리에 오면 그 문단의 자체 단 정의가 우선한다.
-  if (map[0] == null && info[0].colPr && info[list[0].keep]?.columnCharPr == null) {
+  const firstKeep = list[0].keep;
+  if (map[0] !== 0 && info[0].colPr && !(firstKeep != null && info[firstKeep]?.columnCharPr != null)) {
     const xml = parts[0]; const tag = scan(xml)[0];
     const open = xml.slice(0, tag.end).replace(/\s*\/>$/, '>');
     const rest = tag.type === 'selfclose' ? '</hp:p>' : xml.slice(tag.end);
     const cp = escapeAttr(info[0].columnCharPr ?? '0');
     parts[0] = `${open}<hp:run charPrIDRef="${cp}">${info[0].colPr}</hp:run>${rest}`;
+    // 옛 첫 문단이 남아 뒤로 갔으면(칸 안 옮기기) 그 문단의 단 정의는 지운다(한 칸에 단 정의 둘이 되지 않게)
+    if (map[0] != null) parts[map[0]] = parts[map[0]].replace(COLPR, '').replace(/<hp:run\b[^>]*>\s*<\/hp:run>/, '');
   }
   setSubListInner(c, parts.join(''));
   // 카드에 보일 글(표 고치기 제안의 labels): 무엇을 몇 문단, 그리고 새 글
   const where = `${c.row + 1}번째 줄 ${c.col + 1}번째 칸`;
   const show = (texts, max) => { const s = clipText(texts.map((x) => String(x).replace(/\s*\n\s*/g, ' ')).join(' ⏎ '), max); return s.trim() ? `: ${s}` : ''; };
   let label;
-  const tables = list.filter((e) => e && e.table).length;
-  // 칸 안 새 표(빈 문단 자리에 든 경우 포함 — 사라진 문단이 모두 빈 문단이면 '표 넣기')
-  if (tables && gone.every((k) => !info[k].text.trim())) label = `셀(${where})에 표 ${tables}개 넣기${show(fresh, 1500)}`;
-  else if (gone.length === M) label = `셀(${where}) 글 다시 쓰기 — 문단 ${M} → ${list.length}개${show(fresh, 1500)}`;
+  const objs = [['표', counts.table], ['그림', counts.figure], ['차트', counts.chart]].filter(([, n]) => n).map(([w, n]) => `${w} ${n}개`).join('·');
+  const goneText = () => show(gone.map((k) => clipText(info[k].plain ? info[k].text.trim() : `[개체] ${info[k].text.trim()}`.trim(), 40)).filter(Boolean), 400);
+  // 칸 안 새 개체(빈 문단 자리에 든 경우 포함 — 사라진 문단이 모두 빈 글 문단이면 '넣기')
+  if (objs && gone.every((k) => info[k].plain && !info[k].text.trim())) label = `셀(${where})에 ${objs} 넣기${show(fresh, 1500)}`;
+  else if (!gone.length && !fresh.length) label = `셀(${where})의 문단 차례 바꾸기${show(list.map((e) => clipText(info[e.keep].text.trim() || '(빈 줄)', 30)), 400)}`;
+  else if (gone.length === M) label = `셀(${where}) 글 다시 쓰기 — 문단 ${M} → ${parts.length}개${show(fresh, 1500)}`;
   else if (!gone.length) label = `셀(${where})에 문단 ${fresh.length}개 넣기${show(fresh, 1500)}`;
-  else if (!fresh.length) label = `셀(${where})의 문단 ${gone.length}개 지우기${show(gone.map((k) => clipText(info[k].text.trim(), 40)).filter(Boolean), 400)}`;
+  else if (!fresh.length) label = `셀(${where})의 문단 ${gone.length}개 지우기${goneText()}`;
   else label = `셀(${where})의 문단 ${gone.length}개를 ${fresh.length}개로 바꾸기${show(fresh, 1500)}`;
-  return { map, count: list.length, expect, label };
+  if (!ordered && (gone.length || fresh.length)) label += ' (문단 차례도 바꿈)';
+  return { map, count: parts.length, expect, label, ...(formats.length ? { formats } : {}) };
 }
 
 /** 칸 범위 { row_from, row_to, col_from, col_to }(포함, 생략하면 표 끝까지) → { r0, r1, c0, c1 } */
@@ -412,7 +494,9 @@ export function validateTableOps(ops) {
  * [hwpx-cowork] 칸 문단 다시 짜기(cell_paragraphs)가 들면 relayout(표를 품은 문단의 줄 정보를 지워 다시 재게 한다), stamps(op 차례 — 그 op 의 사라질 문단 글 지문:
  * 제안할 때 op.expect 로 적어 둔다), cellMoves(모든 op 가 칸 문단 다시 짜기일 때만 — [{ row, col, map, count }], 중첩 주소 옮기기용)를 더 준다
  */
-export function editTableXml(xml, ops, { header, cellTable = null, room = null, captionXml = null }) {
+export function editTableXml(xml, ops, { header, cellTable = null, cellMake = null, room = null, captionXml = null }) {
+  // [hwpx-cowork] 2026-12-02 cellMake = 칸 안 새 개체를 만드는 함수들(rebuildCell 의 make — table·figure·chart·attach). cellTable 은 예전 꼴(표만)
+  const make = cellMake || (cellTable ? { table: cellTable } : {});
   validateTableOps(ops);
   const m = parseTable(xml);
   m.cells.forEach((c, i) => { c.orig = i; });   // 되돌릴 때 글을 옮겨 올 원래 칸(새 칸·합친 칸은 없앤다)
@@ -421,7 +505,7 @@ export function editTableXml(xml, ops, { header, cellTable = null, room = null, 
   const total0 = colW.reduce((s, v) => s + v, 0);
   let geometry = false; let tblOpen = m.open; let head = m.head;
   const done = []; const extraLabels = []; let captionTouched = false; let captionAdded = false; let narrowed = false;
-  const retexted = new Map(); const stamps = []; const cellMoves = [];   // 칸 문단 다시 짜기를 한 칸 → 결과
+  const retexted = new Map(); const stamps = []; const cellMoves = []; const cellFormats = [];   // 칸 문단 다시 짜기를 한 칸 → 결과
   ops.forEach((o, i) => {
     const name = `${i + 1}번째(${o.op})`;
     if (o.op === 'cell_paragraphs') {
@@ -430,8 +514,9 @@ export function editTableXml(xml, ops, { header, cellTable = null, room = null, 
       const c = gridOf(m)[o.row][o.col];
       if (!c) fail('TABLE_RANGE', `${nm}: 그 자리에 칸이 없습니다`);
       if (retexted.has(c)) fail('TABLE_SPEC', `${nm}: 같은 칸의 문단을 한 번에 두 번 다시 짤 수 없습니다`);
-      const res = rebuildCell(c, o, nm, { cellTable, inMargin: (/<hp:inMargin\b[^>]*\/>/.exec(m.head) || [null])[0] });
+      const res = rebuildCell(c, o, nm, { make, inMargin: (/<hp:inMargin\b[^>]*\/>/.exec(m.head) || [null])[0] });
       retexted.set(c, res); stamps[i] = res.expect; cellMoves.push({ row: o.row, col: o.col, map: res.map, count: res.count });
+      for (const f of res.formats || []) cellFormats.push({ row: o.row, col: o.col, ...f });
       done.push(res.label);
       return;
     }
@@ -687,7 +772,14 @@ export function editTableXml(xml, ops, { header, cellTable = null, room = null, 
   const origins = m.cells.filter((c) => c.orig != null && !retexted.has(c)).map((c) => [c.row, c.col, c.orig]);
   const cells = [...retexted.keys()].filter((c) => m.cells.includes(c)).map((c) => [c.row, c.col, cellSignature(c)]);
   return { xml: out, rows: m.rows, cols: m.cols, labels: done, geometry, ...(captionAdded ? { captionAdded: true } : {}), undo: { skeleton: tableSkeletonHash(out), origins, ...(cells.length ? { cells } : {}) },
-    ...(retexted.size ? { relayout: true, stamps, ...(ops.every((o) => CELL_OPS.includes(o.op)) ? { cellMoves } : {}) } : {}) };
+    ...(retexted.size ? { relayout: true, stamps, ...(ops.every((o) => CELL_OPS.includes(o.op)) ? { cellMoves } : {}) } : {}),
+    ...(cellFormats.length ? { cellFormats } : {}) };
+}
+
+/** [hwpx-cowork] 2026-12-02 표 XML 의 칸 글 지문들(되돌리기 기록 undo.cells 를 칸 서식을 입힌 뒤 다시 잴 때) — cells = [[row, col], …] → [[row, col, 지문], …] */
+export function tableCellSignatures(xml, cells) {
+  const m = parseTable(xml);
+  return cells.map(([r, c]) => { const cell = m.cells.find((x) => x.row === r && x.col === c); return [r, c, cell ? cellSignature(cell) : '']; });
 }
 
 /**

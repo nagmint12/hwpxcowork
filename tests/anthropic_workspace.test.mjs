@@ -7,20 +7,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { AiProposer } from '../server/ai.js';
 import { createPersonalAi } from '../server/personal-ai.js';
+import { anthropicTurn, fakeBrief, fakeToolContext } from './helpers/apiv3-fake.mjs';
 
 const ok = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'Content-Type': 'application/json' } });
-const input = { kind: 'instruct', preset: null, label: '지시', instruction: '다듬어 줘', target: { ref: 's0/p0', start: 0, end: 1, text: '가' }, context: [], tables: [], attachments: [], options: { count: 1 } };
-const final = { proposals: [], alternatives: [], comments: [{ ref: 's0/p0', text: '의견' }], inserts: [], formats: [], tables: [], summary: '완료', instructionSummary: '' };
+// 2026-12-03: MCP 는 v3 하나 — 생성은 runV2(요청 내용 + 작업 도구), 가짜 모델은 edit(done) 로 끝낸다(예전 최종 JSON 길은 지웠다)
+const input = { brief: fakeBrief({ instruction: '다듬어 줘' }) };
 
 test('워크스페이스 ID 가 있으면 생성·모델 조회에 머리글을 붙인다', async () => {
   const seen = [];
   const ai = new AiProposer({ ai: { provider: 'anthropic', model: 'claude-opus-5-5', enabled: true, anthropicWorkspaceId: 'wrkspc_01TestWorkspace' } }, { key: 'sk-ant-svc01-fake-key', fetch: async (url, init) => {
     seen.push(init.headers);
     if (String(url).includes('/v1/models/')) return ok({ id: 'claude-opus-5-5' });
-    return ok({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(final) }], usage: { input_tokens: 1, output_tokens: 1 } });
+    return ok(anthropicTurn([['edit', { ops: [{ op: 'memo', at: 's0/p0', text: '의견' }], done: '완료' }]], { model: 'claude-opus-5-5' }));
   } });
   await ai.checkModel();
-  await ai.run(input).catch(() => {});   // 결과 모양은 이 시험의 관심이 아니다 — 보낸 머리글만 본다
+  await ai.runV2(input, { toolContext: fakeToolContext() });   // 보낸 머리글을 본다
   assert.ok(seen.length >= 2);
   for (const h of seen) { assert.equal(h['anthropic-workspace-id'], 'wrkspc_01TestWorkspace'); assert.equal(h['anthropic-version'], '2023-06-01'); }
 });
@@ -29,7 +30,7 @@ test('계정·서비스 계정 연결형 키에 워크스페이스 ID 가 없으
   const ai = new AiProposer({ ai: { provider: 'anthropic', model: 'claude-opus-5-5', enabled: true } }, { key: 'sk-ant-usr01-fake-key', fetch: async () => new Response('{"type":"error"}', { status: 400 }) });
   assert.equal(ai.needsAnthropicWorkspace, true);
   await assert.rejects(ai.checkModel(), /워크스페이스 ID/);
-  await assert.rejects(ai.run(input), (e) => e.code === 'API_WORKSPACE_REQUIRED');
+  await assert.rejects(ai.runV2(input, { toolContext: fakeToolContext() }), (e) => e.code === 'API_WORKSPACE_REQUIRED');
   // 일반 키(sk-ant-api…)는 해당 없음
   assert.equal(new AiProposer({ ai: { provider: 'anthropic', enabled: true } }, { key: 'sk-ant-api03-fake' }).needsAnthropicWorkspace, false);
 });

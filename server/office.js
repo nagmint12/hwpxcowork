@@ -9,9 +9,10 @@
 //  - 켜기 = config.office.enabled(기본 끔) + GenOffice CLI 번들이 있을 때. 꺼져 있으면 라우트·MCP 가 없는 것처럼 군다
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQuestionUsage } from './request-question.js';
 import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn, officeReviewActions } from '../integrations/genoffice/office-store.mjs';
 import { readOfficeObjects } from '../integrations/genoffice/office-objects.mjs';
 import { createChat } from './chat.js';
@@ -21,16 +22,67 @@ import { ServiceError } from './service.js';
 import { normAcl } from './library.js';
 import { Attachments } from './attachments.js';
 import { imageForModel } from './image-convert.js';
+import { traceOfficeRequestEnd } from './telemetry.js';
 
 export const OFFICE_EXTS = Object.values(OFFICE_KINDS).flatMap((k) => [k.ext, ...(k.alt || [])]);
 /** AI MCP 가 있는 종류(종류마다 따로인 MCP 서버·GenOffice 프로세스 — server/office-mcp.js) */
 export const OFFICE_AI_KINDS = ['docx', 'pptx', 'xlsx'];
-/** office 요청을 맡는 실행기 종류(server/worker.js 의 office 갈래 — CLI 실행기만. API·Gemini CLI·Antigravity 는 아직 맡지 않는다) */
-export const OFFICE_RUN_KINDS = ['codex', 'claude-code'];
+/** office 요청을 맡는 실행기 종류(server/worker.js 의 officeCapable 과 일치 — v3 MCP CLI 실행기 및 v3 API 실행기) */
+export const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigravity', 'api'];
 /** 첨부 한 번 읽기 기본 글자 수(read(view='attachment') — HWPX 처럼 길면 next_from 으로 이어 읽는다) */
 const ATTACH_READ_CHARS = 40000;
 /** 요청 모드 — 대화 모드와 같다(server/chat.js CHAT_MODES): 질문 = 쓰기 없음, 편집 = 제안, 검토 = 메모만 */
 const MODES = ['ask', 'edit', 'review'];
+
+/**
+ * 요청 대상 = 요청할 때 편집기에서 고른 곳(2026-12-03 — 사용자 지시 '선택 범위를 요청 대상으로'). 웹이 GenOffice 화면의
+ * 제어 손잡이(__genofficeControl {cmd:'selection'})로 읽어 보낸다. 대화 탭은 { scope, ref, text, office:{…} } 꼴로, AI 작업 창은 같은 꼴로 보낸다.
+ * 종류별로 받는 칸만 남기고 검사한다(그 밖 칸·이상한 값은 BAD_TARGET). 없거나 scope 'document' 면 null(문서 전체)
+ *  - docx: blocks [첫, 끝] = docs_read 의 0부터 블록 번호, text = 고른 글(2000자까지)
+ *  - pptx: slide = 0부터 슬라이드 차례(편집기 기준), elements = 고른 요소 id(e_*)
+ *  - xlsx: sheet = 시트 이름, range = A1 범위(B2 · B2:D5)
+ */
+export function normalizeTarget(kind, t) {
+  if (t == null || typeof t !== 'object' || t.scope === 'document') return null;
+  const o = t.office && typeof t.office === 'object' ? t.office : t;
+  const bad = (why) => { throw new ServiceError('BAD_TARGET', `요청 대상이 올바르지 않습니다: ${why}`, 400); };
+  const int = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+  if (kind === 'docx') {
+    const b = Array.isArray(o.blocks) ? o.blocks.map(int) : null;
+    if (!b || b.length !== 2 || b.includes(null) || b[0] > b[1]) bad('blocks 는 [첫 블록, 끝 블록] 번호여야 합니다');
+    const text = clip(String(o.text ?? t.text ?? '').replace(/\r\n?/g, '\n'), 2000);
+    return { scope: 'selection', blocks: b, ...(text.trim() ? { text } : {}), label: b[0] === b[1] ? `블록 ${b[0]}` : `블록 ${b[0]}–${b[1]}` };
+  }
+  if (kind === 'pptx') {
+    const slide = int(o.slide);
+    if (slide == null) bad('slide 는 0부터 슬라이드 차례여야 합니다');
+    const els = Array.isArray(o.elements) ? o.elements.map(String) : [];
+    if (els.length > 50 || els.some((e) => !/^e_[A-Za-z0-9_-]{1,40}$/.test(e))) bad('elements 는 e_ 로 시작하는 요소 id(50개까지)여야 합니다');
+    return { scope: 'selection', slide, elements: [...new Set(els)], label: `슬라이드 ${slide + 1}${els.length ? ` · 요소 ${els.length === 1 ? els[0] : `${els.length}개`}` : ''}` };
+  }
+  if (kind === 'xlsx') {
+    const sheet = String(o.sheet ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    const range = String(o.range ?? '').replace(/\$/g, '').trim().toUpperCase();
+    if (!sheet || sheet.length > 120) bad('sheet 는 시트 이름이어야 합니다');
+    if (!/^[A-Z]{1,3}[1-9]\d{0,6}(?::[A-Z]{1,3}[1-9]\d{0,6})?$/.test(range)) bad('range 는 B2 나 B2:D5 꼴이어야 합니다');
+    return { scope: 'selection', sheet, range, label: `${/^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`}!${range}` };
+  }
+  return null;
+}
+
+/** 모델에게 보일 대상(task 응답의 target) — 고른 곳이면 그 자리와 뜻을 함께 */
+function targetBrief(t) {
+  if (!t) return { scope: '문서 전체' };
+  const note = '요청할 때 사용자가 편집기에서 고른 곳이다 — 지시가 가리키는 곳(이것·여기·고른 글)이 이곳이고, 지시가 따로 말하지 않으면 이곳만 고친다';
+  if (t.blocks) return dropEmpty({ scope: '고른 곳', blocks: t.blocks, text: t.text || null, note });
+  if (t.slide != null) return dropEmpty({ scope: '고른 곳', slide_index: t.slide, elements: t.elements?.length ? t.elements : null, note });
+  if (t.range) return { scope: '고른 곳', sheet: t.sheet, range: t.range, note };
+  return { scope: '문서 전체' };
+}
+
+/** AI 새 파일 만들기(agentCreateFile)가 받는 칸 — GenOffice create_* 의 내용 칸만(경로 칸 from·spec_dir·outline·out·render 는 받지 않는다) */
+const CREATE_ARGS = { docx: ['markdown', 'html'], xlsx: ['data', 'header', 'decimal'], pptx: ['ops', 'spec', 'audit'] };
+const CREATE_SOURCE = { docx: ['markdown', 'html'], xlsx: ['data'], pptx: ['ops', 'spec'] };
 
 /** 켜졌는가: 설정 + GenOffice CLI 번들 */
 export function officeEnabled(cfg) {
@@ -128,7 +180,7 @@ export class OfficeService {
     if (!m) return null;
     return {
       ...m, attachments: (m.attachments || []).map((a) => ({ ...a })),
-      requests: (m.requests || []).map((r) => ({ ...r, instruction: r.text || '', target: { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid), comments: r.comments || [], resultAttachments: resultIds(m, r.rid), label: null })),
+      requests: (m.requests || []).map((r) => ({ ...r, instruction: r.text || '', target: r.target ? { scope: 'selection', ref: r.target.label, text: r.target.text || '' } : { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid), comments: r.comments || [], resultAttachments: resultIds(m, r.rid), label: null })),
     };
   }
 
@@ -142,7 +194,7 @@ export class OfficeService {
       // 대화의 skill 묶음(.skill)·첨부도 office 문서 첨부로(2026-12-01 — 그 전 NO_ATTACH)
       addAttachment(docId, { name, bytes }, user) { return self.addAttachment(user, docId, { name, bytes }); },
       async createRequest(docId, body, user, { chat = null } = {}) {
-        const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null });
+        const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null, target: body?.target || null });
         return { request: r, route: 'queue', queued: true };
       },
       cancelRequest(docId, rid, user) { return self.cancelRequest(user, docId, rid); },
@@ -222,7 +274,7 @@ export class OfficeService {
       requests: (meta.requests || []).map((r) => {
         const { claim, ...rest } = r;   // 실행기 세션은 내보내지 않는다
         rest.resultAttachments = resultIds(meta, r.rid);
-        return this._canSeeInstruction(user, r) ? { ...rest, textHidden: false } : { ...rest, text: null, textHidden: true, attachments: [], options: undefined };
+        return this._canSeeInstruction(user, r) ? { ...rest, textHidden: false } : { ...rest, text: null, textHidden: true, clarifications: undefined, attachments: [], options: undefined, target: rest.target ? { ...rest.target, text: undefined } : undefined };
       }),
       memos: meta.memos || [],
       // 첨부(요청에 붙이는 자료 — 문서를 볼 수 있는 사람이 본다, HWPX 첨부함과 같음)
@@ -283,18 +335,70 @@ export class OfficeService {
       this._uploadsInFlight ||= new Map();
       const pending = this._uploadsInFlight.get(key);
       if (pending) return { ...(await pending), reused: true };
-      const job = this._agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha });
+      const guard = meta => this._workingRequest(meta, rid, user, session, attemptNo);
+      const job = this._agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha, guard });
       this._uploadsInFlight.set(key, job);
       try { return await job; } finally { this._uploadsInFlight.delete(key); }
     });
   }
 
-  async _agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha }) {
+  /**
+   * AI 가 새 파일을 만든다(2026-12-03 — 사용자 지시 'create_* 를 AI 에'): GenOffice create_docx·create_xlsx·create_pptx 그대로 → 이 요청의 결과 파일(첨부).
+   * 이 문서는 바꾸지 않고, 문서함에는 사람이 결과 파일의 [열기]로 올린다(AI 가 문서함에 문서를 만들지 않는다). 편집 요청에서만.
+   * 받는 칸은 종류별 내용 칸만(서버 경로를 주는 from·spec_dir·outline·out 은 받지 않는다), 그림 등 파일 칸은 'attachment:<첨부 id>'
+   */
+  async agentCreateFile(user, agent, { doc, rid, format, name, args = {} }, { session = null, attempt = null } = {}) {
+    const fmt = String(format || '').toLowerCase();
+    const allow = CREATE_ARGS[fmt];
+    if (!allow) throw new ServiceError('BAD_FORMAT', 'format 은 docx·xlsx·pptx 가운데 하나입니다', 400);
+    const w = await this._run(() => this._working(user, agent, doc, rid, { session, attempt }));
+    if (w.r.mode === 'ask') throw new ServiceError('ASK_MODE', '질문 요청에서는 파일을 만들지 않습니다 — 답만 finish 의 summary 로 남기세요', 409);
+    if (w.r.mode === 'review') throw new ServiceError('REVIEW_MODE', '검토 요청에서는 메모만 남깁니다 — 파일을 만들지 않습니다', 409);
+    const given = Object.fromEntries(Object.entries(args && typeof args === 'object' ? args : {}).filter(([k, v]) => allow.includes(k) && v != null));
+    const need = CREATE_SOURCE[fmt];
+    if (need.filter((k) => given[k] != null).length !== 1) throw new ServiceError('BAD_ARGS', `${fmt} 파일은 ${need.join('·')} 가운데 하나로 내용을 준다`, 400);
+    const title = officeTitle(name, `.${fmt}`) || '새 문서';
+    const meta = await this.store._load(doc);
+    // markdown·html 안의 그림: GenOffice 는 office 저장 폴더에서 돌아 상대 경로로 다른 문서 파일까지 읽는다 → 그림 자리는 data:·http(s)·'attachment:<첨부 id>'(그림 첨부 → data:)만
+    for (const k of ['markdown', 'html']) if (typeof given[k] === 'string') given[k] = this._createInlineImages(meta, given[k], k);
+    const payload = this.store._resolveAttachments(meta, given);
+    const tmp = path.join(this.store._docDir(doc), 'tmp', `create-${crypto.randomBytes(6).toString('hex')}.${fmt}`);
+    let env; let bytes;
+    try {
+      await fsp.mkdir(path.dirname(tmp), { recursive: true });
+      try { env = await this.store._mcp(fmt).call(`create_${fmt}`, { ...payload, out: tmp, force: true }); }
+      catch (e) { throw new ServiceError(e.code && /^[A-Z_]+$/.test(e.code) ? e.code : 'CREATE_FAILED', clip(String(e.message || e).replace(/[A-Za-z]:[\\/][^\s"']+/g, '<경로>'), 600), 400); }
+      bytes = await fsp.readFile(tmp);
+    } finally { await fsp.rm(tmp, { force: true }); }
+    const saved = await this.agentUpload(user, agent, { doc, rid, name: `${title}.${fmt}`, bytes }, { session, attempt });
+    const audit = fmt === 'pptx' && env?.detail?.audit ? env.detail.audit : null;
+    return { ...saved, created: `${title}.${fmt}`, ...(audit ? { audit } : {}), note: '결과 파일로 남겼다 — 사람이 내려받거나 [열기]로 문서함에 올린다' };
+  }
+
+  /** create_file 의 markdown·html 그림 자리 — 'attachment:<id>' 는 그 그림 첨부의 data: 로 바꾸고, 그 밖의 파일 경로는 거절한다 */
+  _createInlineImages(meta, src, kind) {
+    const swapped = src.replace(/attachment:([A-Za-z0-9_-]{1,64})/g, (_, aid) => {
+      const { entry, file } = this.store._attachmentFile(meta, aid);
+      const mime = /^image\//.test(entry.mime || '') ? entry.mime : ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif' })[path.extname(file).toLowerCase()];
+      if (entry.kind !== 'image' || !mime) throw new ServiceError('BAD_ATTACHMENT', `첨부 ${aid}(${clip(entry.name, 60)}) 는 그림이 아닙니다`, 400);
+      return `data:${mime};base64,${readFileSync(file).toString('base64')}`;
+    });
+    const refs = kind === 'markdown'
+      ? [...swapped.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)/g), ...swapped.matchAll(/^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/gm), ...swapped.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)/gi)]
+      : [...swapped.matchAll(/\b(?:src|xlink:href|poster|data)\s*=\s*["']?([^"'\s>]+)/gi), ...swapped.matchAll(/url\(\s*["']?([^"')\s]+)/gi)];
+    const bad = refs.map((m) => m[1]).find((u) => !/^(?:https?:|data:|#|mailto:)/i.test(u));
+    if (bad) throw new ServiceError('BAD_PATH', `${kind} 의 그림·파일 자리(${clip(bad, 80)})에 서버 경로를 쓸 수 없습니다 — 그림은 'attachment:<첨부 id>'·data:·http(s) 주소로`, 400);
+    return swapped;
+  }
+
+  async _agentUploadSave({ doc, rid, name, bytes, by, attemptNo, sha, guard }) {
     {
       const meta0 = await this.store.get(doc);
+      guard(meta0);
       const same = (meta0.attachments || []).find((a) => a.result && a.rid === Number(rid) && a.attempt === attemptNo && a.sha === sha && a.name === String(name || 'file'));
       if (same) return { ...this._attView(same), reused: true, use: `op 의 파일 칸에 'attachment:${same.aid}'` };
       const aid = await this.store.update(doc, (m) => {
+        guard(m);
         m.attachments = m.attachments || [];
         if (m.attachments.length >= (this.cfg.attachments?.maxPerDoc || 100)) throw new ServiceError('TOO_MANY', '첨부는 문서당 100개까지입니다', 409);
         m.nextAid = (m.nextAid || 0) + 1;
@@ -302,7 +406,15 @@ export class OfficeService {
       });
       const entry = await this.attach.save(doc, aid, String(name || 'file'), bytes);
       Object.assign(entry, { by, at: nowIso(), result: true, rid: Number(rid), attempt: attemptNo, sha });
-      await this.store.update(doc, (m) => { m.attachments = [...(m.attachments || []), entry]; return null; });
+      try {
+        await this.store.update(doc, m => {
+          guard(m);
+          m.attachments = [...(m.attachments || []), entry];
+        });
+      } catch (e) {
+        this.attach.remove(doc, entry);
+        throw e;
+      }
       this._broadcast(doc, { action: 'attachment', aid, by, rid: Number(rid) });
       return { ...this._attView(entry), use: `op 의 파일 칸에 'attachment:${aid}'` };
     }
@@ -629,10 +741,12 @@ export class OfficeService {
   /** chat = { thread, turn, mode, memo } — 대화 한 차례에서 온 요청(server/chat.js send → 이 서비스의 chatFacade.createRequest) */
   // attachments = 이 문서 첨부 aid 목록(HWPX 요청의 attachments 와 같은 뜻 — 2026-12-01), runSettings = 이 요청의 실행기·모델·추론 강도
   // (HWPX 요청의 options.runSettings 와 같은 검사 server/ai-run.js requestSettings — 그 실행기만 맡는다)
-  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null } = {}) {
+  // target = 요청할 때 편집기에서 고른 곳(normalizeTarget — 없으면 문서 전체, 2026-12-03)
+  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null, target = null } = {}) {
     return this._run(async () => {
       if (!MODES.includes(mode)) mode = 'edit';
       const meta0 = await this._meta(user, id, mode === 'ask' ? 'read' : 'edit');
+      const tgt = normalizeTarget(meta0.kind, target);
       const t = String(text || '').trim();
       const aids = [...new Set((Array.isArray(attachments) ? attachments : []).map(String))];
       if (aids.length > 20) throw new ServiceError('TOO_MANY', '첨부는 한 요청에 20개까지입니다');
@@ -643,11 +757,11 @@ export class OfficeService {
       const info = aids.map((aid) => { const a = this._attOf(meta0, aid); return { aid: a.aid, name: a.name, kind: a.kind }; });
       const run = runSettings ? this.service.aiRun?.requestSettings(user, runSettings) : null;
       if (runSettings && !run) throw new ServiceError('BAD_AI_RUN', '이 서버에서는 실행기 모델·추론 강도를 지정할 수 없습니다', 400);
-      if (run && !OFFICE_RUN_KINDS.includes(run.kind)) throw new ServiceError('BAD_AI_RUN', 'DOCX·PPTX·XLSX 요청은 Codex·Claude Code 실행기만 맡습니다', 400);
+      if (run && !OFFICE_RUN_KINDS.includes(run.kind)) throw new ServiceError('BAD_AI_RUN', 'DOCX·PPTX·XLSX 요청은 Codex·Claude Code·Gemini CLI·Antigravity·API 실행기만 맡습니다', 400);
       const r = await this.store.update(id, (m) => {
         m.requests = m.requests || []; m.nextRid = m.nextRid || m.requests.length + 1;
         const req = { rid: m.nextRid++, by: user.name, text: clip(t, 8000), mode, status: 'pending', at: nowIso(), attempt: 1, proposals: [],
-          ...(info.length ? { attachments: info } : {}), ...(run ? { options: { runSettings: run } } : {}),
+          ...(info.length ? { attachments: info } : {}), ...(run ? { options: { runSettings: run } } : {}), ...(tgt ? { target: tgt } : {}),
           ...(chat && typeof chat === 'object' ? { chat: { thread: String(chat.thread || ''), turn: String(chat.turn || ''), mode, memo: !!chat.memo } } : {}) };
         m.requests.push(req);
         return { ...req };
@@ -655,47 +769,83 @@ export class OfficeService {
       this._broadcast(id, { action: 'request', rid: r.rid, status: r.status, by: user.name });
       // 실행기 깨우기: 그 종류(지정 없으면 office 를 맡는 종류마다)의 실행기 연결 하나씩에 'office_request'(HWPX 의 ai_request 와 다른 이름 —
       // 채널 에이전트·HWPX 처리는 이 이름을 모른다). 실행기는 30초마다도 본다
-      for (const kind of run ? [run.kind] : OFFICE_RUN_KINDS) {
-        try { this.service.agents?.deliver?.(user.name, 'office_request', { docId: id, rid: r.rid }, { runKind: kind }); } catch { /* 알림 실패는 무시 */ }
-      }
+      this._notifyRequest(id, r);
       return r;
     });
   }
 
   /** 다시 요청(같은 지시로) — 끝난(done·failed·cancelled) 요청을 대기로. 요청한 사람·관리자만(HWPX retryRequest 와 같은 뜻) */
-  retryRequest(user, id, rid) {
+  retryRequest(user, id, rid, answer = null) {
     return this._run(async () => {
       await this._meta(user, id, 'read');
       const r = await this.store.update(id, (m) => {
         const x = (m.requests || []).find((q) => q.rid === Number(rid));
         if (!x) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
         if (!this._canSeeInstruction(user, x)) throw new ServiceError('FORBIDDEN', '요청한 사람·관리자만 다시 요청할 수 있습니다', 403);
-        if (!['done', 'failed', 'cancelled'].includes(x.status)) throw new ServiceError('STATE', `끝난 요청만 다시 요청합니다(지금: ${x.status})`, 409);
-        x.log = [...(x.log || []), { at: nowIso(), by: user.name, action: 'retry', from: x.status }];
+        if (answer !== null) {
+          if (!recordAnswer(x, answer, user)) return { request: { ...x }, alreadyAnswered: true };
+        } else if (!['done', 'failed', 'cancelled'].includes(x.status)) throw new ServiceError('STATE', `끝난 요청만 다시 요청합니다(지금: ${x.status})`, 409);
+        x.log = [...(x.log || []), { at: nowIso(), by: user.name, action: answer ? 'answer' : 'retry', from: x.status }];
         // 시도 번호를 올린다 — 앞 시도의 연결(expected_attempt)은 ATTEMPT_CHANGED 로 멈춘다(HWPX retryRequest 와 같은 뜻)
         x.attempt = (Number(x.attempt) || 1) + 1; delete x.takeovers;
         x.status = 'pending'; delete x.handledBy; delete x.claimedAt; delete x.doneAt; delete x.aiSummary; delete x.error; delete x.claim;
-        return { ...x };
+        return { request: { ...x } };
       });
-      this._broadcast(id, { action: 'request', rid: r.rid, status: r.status, by: user.name });
-      return { request: r };
+      if (!r.alreadyAnswered) {
+        this._broadcast(id, { action: 'request', rid: r.request.rid, status: r.request.status, by: user.name });
+        this._notifyRequest(id, r.request);
+      }
+      const { claim, ...view } = r.request;
+      return { request: view };
+    });
+  }
+
+  _notifyRequest(id, r) {
+    const run = r.options?.runSettings;
+    for (const kind of run ? [run.kind] : OFFICE_RUN_KINDS) {
+      try { this.service.agents?.deliver?.(r.by, 'office_request', { docId: id, rid: r.rid }, { runKind: kind }); } catch { /* 실행기는 대기열도 확인한다 */ }
+    }
+  }
+
+  askRequest(user, agent, { doc, rid, question, options }, { session, attempt }) {
+    return this._run(async () => {
+      const meta0 = await this._meta(user, doc);
+      let asked = null;
+      const item = await this.store.update(doc, (m) => {
+        const r = m.requests?.find(q => q.rid === rid);
+        if (!r || !this._holds(r, user, session)) throw new ServiceError('NOT_OWNER', '현재 요청을 맡은 실행기만 질문할 수 있습니다', 403);
+        if (Number(attempt) !== (r.attempt || 1)) throw new ServiceError('ATTEMPT_CHANGED', '요청의 시도 번호가 바뀌었습니다', 409);
+        if (r.status === 'working' && this._claimExpired(r.claim)) throw new ServiceError('CLAIMED', '요청을 다시 맡은 뒤 질문해 주세요', 409);
+        const it = askQuestion(r, { question, options }, attempt, user.name);
+        asked = { ...r };
+        return it;
+      });
+      this._broadcast(doc, { action: 'request', rid, status: 'awaiting_answer', by: this.service.authorName(user, agent) });
+      this._otelEnd(doc, meta0.kind, asked);   // 이 시도는 질문으로 끝
+      return questionReceipt(item);
     });
   }
 
   cancelRequest(user, id, rid) {
     return this._run(async () => {
-      await this._meta(user, id, 'edit');
+      const meta0 = await this._meta(user, id, 'read');
       const r = await this.store.update(id, (m) => {
         const x = (m.requests || []).find((q) => q.rid === Number(rid));
         if (!x) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
-        if (!['pending', 'working'].includes(x.status)) throw new ServiceError('REQUEST_CLOSED', '끝난 요청입니다', 409);
+        if (!this.perms(user, m).includes('edit') && !(x.mode === 'ask' && x.by === user.name)) throw new ServiceError('FORBIDDEN', '이 요청을 취소할 수 없습니다', 403);
+        if (x.clarifications?.length && !this._canSeeInstruction(user, x)) throw new ServiceError('FORBIDDEN', '요청자·관리자만 취소할 수 있습니다', 403);
+        if (!['pending', 'working', 'awaiting_answer'].includes(x.status)) throw new ServiceError('REQUEST_CLOSED', '끝난 요청입니다', 409);
         x.status = 'cancelled'; x.doneAt = nowIso(); delete x.claim;
         return { ...x };
       });
       this._broadcast(id, { action: 'request', rid: r.rid, status: r.status, by: user.name });
+      this._otelEnd(id, meta0.kind, r);
       return r;
     });
   }
+
+  /** 텔레메트리(server/telemetry.js — 기본 끔, 2026-12-03): 요청 시도 하나의 끝(완료·실패·취소·질문·이어받기 한도). 꺼져 있으면 아무것도 안 함 */
+  _otelEnd(doc, kind, r, extra) { if (r) traceOfficeRequestEnd(this.service?.telemetry, doc, kind, r, extra); }
 
   /** 요청의 제안이 모두 처리됐으면 끝난 요청의 '남은 제안' 표시만 맞춘다(상태는 AI 가 finish 로 정함) */
   async _settleRequest(id, rid) {
@@ -727,7 +877,7 @@ export class OfficeService {
    * session = 맡은 연결의 세션(X-Hwpx-Agent-Session — 실행기가 띄운 모델의 연결도 같은 값이라 이어 처리한다)
    * 돌려주는 것: { doc, kind, rid } — 요청 내용은 brief() 가 만든다
    */
-  claimNext(user, agent = null, { runKind = null, session = null, kind = null, doc = null, rid = null } = {}) {
+  claimNext(user, agent = null, { runKind = null, session = null, kind = null, doc = null, rid = null, expectedAttempt = null } = {}) {
     return this._run(async () => {
       const by = this.service.authorName(user, agent);
       const now = Date.now();
@@ -738,7 +888,7 @@ export class OfficeService {
         if (rid != null && r.rid !== Number(rid)) continue;
         // 이 연결이 이미 맡은 처리 중 요청은 그 요청을 짚어 부를 때만(맡은 시간 늘리기) — 인자 없는 맡기는 대기·맡은 시간이 끝난 요청만(HWPX claimNextRequest 와 같음)
         if (r.status === 'pending' || (r.status === 'working' && (this._claimExpired(r.claim, now) || (rid != null && this._holds(r, user, session))))) cands.push({ m, r });
-        else if (rid != null) throw new ServiceError(r.status === 'working' ? 'CLAIMED' : 'REQUEST_CLOSED', r.status === 'working' ? `요청 #${r.rid} 은 다른 연결이 맡아 처리 중입니다 — 이 요청은 그만두세요` : `요청 #${r.rid} 은 이미 ${r.status === 'done' ? '완료' : r.status === 'cancelled' ? '취소' : '실패'}된 요청입니다`, 409);
+        else if (rid != null) throw new ServiceError(r.status === 'working' ? 'CLAIMED' : 'REQUEST_CLOSED', r.status === 'working' ? `요청 #${r.rid} 은 다른 연결이 맡아 처리 중입니다 — 이 요청은 그만두세요` : `요청 #${r.rid} 상태는 ${r.status}입니다`, 409);
       }
       if (rid != null && !cands.length) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
       cands.sort((a, b) => String(a.r.at).localeCompare(String(b.r.at)));
@@ -750,6 +900,10 @@ export class OfficeService {
         const got = await this.store.update(m.id, (meta) => {
           const x = (meta.requests || []).find((q) => q.rid === r.rid);
           if (!x) return null;
+          if (expectedAttempt != null && expectedAttempt !== (Number(x.attempt) || 1)) {
+            if (rid == null) return null;
+            throw new ServiceError('ATTEMPT_CHANGED', `요청 #${rid}의 시도가 바뀌었습니다(지금 ${x.attempt || 1})`, 409);
+          }
           const t = Date.now();
           if (x.status === 'working' && this._holds(x, user, session)) {   // 같은 연결이 다시 부름 = 맡은 시간 늘리기
             x.claim = { ...x.claim, expires: new Date(t + this._leaseMs()).toISOString() };
@@ -765,11 +919,13 @@ export class OfficeService {
           if (takeover) x.takeovers = (x.takeovers || 0) + 1;
           x.status = 'working'; x.handledBy = by; x.claimedAt = nowIso(); x.attempt = Number(x.attempt) || 1;
           x.claim = this._newClaim(user, agent, session, t);
+          if (runKind) x.runKind = String(runKind).slice(0, 40); else delete x.runKind;   // 텔레메트리의 실행기 종류(server/telemetry.js)
           return { ...x };
         });
         if (!got) { if (rid != null) throw new ServiceError('CLAIMED', '그 사이 다른 연결이 이 요청을 맡았습니다 — 이 요청은 그만두세요', 409); continue; }
         if (got.closed) {
           this._broadcast(m.id, { action: 'request', rid: got.rid, status: got.status, by: '서버' });
+          this._otelEnd(m.id, m.kind, got, { endReason: 'lease_expired' });
           if (rid != null) throw new ServiceError('REQUEST_CLOSED', got.error, 409);
           continue;
         }
@@ -800,15 +956,23 @@ export class OfficeService {
   /** 맡은 요청 확인(NOT_OWNER·REQUEST_CLOSED·ATTEMPT_CHANGED — HWPX MCP 와 같은 오류 이름). renew = 맡은 시간 늘리기(쓰기 때) */
   async _working(user, agent, id, rid, { session = null, attempt = null, renew = false } = {}) {
     const meta = await this._meta(user, id);
-    const r = (meta.requests || []).find((q) => q.rid === Number(rid));
+    const r = this._workingRequest(meta, rid, user, session, attempt);
+    if (renew) await this.store.update(id, m => {
+      const x = this._workingRequest(m, rid, user, session, attempt);
+      x.claim.expires = new Date(Date.now() + this._leaseMs()).toISOString();
+      return null;
+    });
+    return { meta, r, by: this.service.authorName(user, agent) };
+  }
+
+  _workingRequest(meta, rid, user, session, attempt) {
+    const r = meta.requests?.find(q => q.rid === Number(rid));
     if (!r) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
     if (r.status !== 'working') throw new ServiceError('REQUEST_CLOSED', `요청 #${rid} 은 처리 중이 아닙니다(${r.status}) — 이 요청은 그만두세요`, 409);
     if (attempt != null && Number(attempt) !== (Number(r.attempt) || 1)) throw new ServiceError('ATTEMPT_CHANGED', `요청 #${rid} 이 다시 요청되어 시도 번호가 바뀌었습니다(지금 ${r.attempt || 1}) — 이 요청은 그만두세요`, 409);
-    const by = this.service.authorName(user, agent);
     // 같은 사용자·같은 연결 세션이 맡은 요청만(실행기가 띄운 모델의 연결은 실행기와 같은 세션). 맡은 시간이 끝나 다른 연결이 이어받았으면 NOT_OWNER
     if (!this._holds(r, user, session)) throw new ServiceError('NOT_OWNER', `요청 #${rid} 은 ${r.handledBy || r.by} 이(가) 맡았습니다 — 이 요청은 그만두세요`, 409);
-    if (renew) await this.store.update(id, (m) => { const x = (m.requests || []).find((q) => q.rid === Number(rid)); if (x?.claim) x.claim = { ...x.claim, expires: new Date(Date.now() + this._leaseMs()).toISOString() }; return null; });
-    return { meta, r, by };
+    return r;
   }
 
   /**
@@ -819,6 +983,7 @@ export class OfficeService {
     return this._run(async () => {
       let by = this.service.authorName(user, agent);
       let mode = 'edit';
+      const guard = rid == null ? null : m => this._workingRequest(m, rid, user, session, attempt);
       if (rid != null) { const w = await this._working(user, agent, doc, rid, { session, attempt, renew: name.endsWith('_apply') }); by = w.by; mode = w.r.mode; }
       else await this._meta(user, doc, name.endsWith('_apply') ? 'edit' : 'read');
       const err = (code, message) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 'error', error: code, message }) }] });
@@ -838,12 +1003,12 @@ export class OfficeService {
         const memoOnly = commentOnly(meta0.kind, args.ops);
         if (mode === 'review' && !memoOnly) return err('REVIEW_MODE', '검토 요청에서는 메모 op(add_comment·reply_comment·resolve_comment, PPTX addComment)만 씁니다 — 본문은 고치지 않습니다');
         if (memoOnly) {
-          const done = await this.store.applyComments(doc, { tool: name, ops: args.ops, by, rid: rid == null ? null : Number(rid) });
+          const done = await this.store.applyComments(doc, { tool: name, ops: args.ops, by, rid: rid == null ? null : Number(rid), guard });
           this._broadcast(doc, { action: 'memo', version: done.version, rid, by });
           return { content: [{ type: 'text', text: JSON.stringify({ status: 'ok', command: name, summary: `${done.memos} comment(s) added to the document (no proposal — comments are left directly)`, detail: done }) }] };
         }
       }
-      const out = await callOfficeTool(this.store, name, { ...args, doc }, { by, rid: rid == null ? null : Number(rid) });
+      const out = await callOfficeTool(this.store, name, { ...args, doc }, { by, rid: rid == null ? null : Number(rid), guard });
       if (name.endsWith('_apply') && !out.isError && !args.dry_run) {
         const pid = JSON.parse(out.content[0].text)?.detail?.proposal?.pid;
         if (pid != null) {
@@ -865,9 +1030,9 @@ export class OfficeService {
   /** 요청 끝(AI) — summary = 공유 요약(답). 제안이 없어도 끝낼 수 있다(질문·검토). failed = 실패로 닫기 */
   finish(user, agent, { doc, rid, summary = '', failed = false }, { session = null, attempt = null } = {}) {
     return this._run(async () => {
-      const { by } = await this._working(user, agent, doc, rid, { session, attempt });
+      const { by, meta } = await this._working(user, agent, doc, rid, { session, attempt });
       const r = await this.store.update(doc, (m) => {
-        const x = (m.requests || []).find((q) => q.rid === Number(rid));
+        const x = this._workingRequest(m, rid, user, session, attempt);
         x.status = failed ? 'failed' : 'done'; x.doneAt = nowIso(); x.aiSummary = clip(summary, 4000); x.handledBy = by;
         if (failed && !x.error) x.error = clip(summary, 400);
         delete x.claim;
@@ -875,6 +1040,7 @@ export class OfficeService {
         return { ...x };
       });
       this._broadcast(doc, { action: 'request', rid: r.rid, status: r.status, by });
+      this._otelEnd(doc, meta?.kind, r);
       const { claim: _c, ...out } = r;
       return out;
     });
@@ -904,8 +1070,9 @@ export class OfficeService {
     const files = resultIds(meta, r.rid);
     return dropEmpty({
       surface: 'office', kind: meta.kind, doc_id: doc, request_id: r.rid, attempt: Number(r.attempt) || 1, title: meta.title, status: r.status, mode: r.mode,
-      ...(hidden ? { instruction_hidden: true } : { instruction: r.text || '' }),
-      target: { scope: '문서 전체' },
+      ...(hidden ? { instruction_hidden: true } : { instruction: r.text || '', clarifications: answeredQuestions(r) }),
+      // 숨긴 요청(남의 지시)이면 고른 글도 지시처럼 숨긴다
+      target: hidden && r.target?.text ? { ...targetBrief(r.target), text: undefined } : targetBrief(r.target),
       chat: chat ? dropEmpty({ thread: chat.thread, mode: chat.mode, instructions: chat.instructions || null, history: chat.history?.length ? chat.history : null,
         earlier: !chat.history?.length && chat.earlier ? chat.earlier : null }) : null,
       attachments: atts,
@@ -913,6 +1080,18 @@ export class OfficeService {
       existing: props.length || (r.comments || []).length || files.length ? { proposals: props.length, memos: (r.comments || []).length, files, note: "이어받은 요청은 proposals와 attachments 보기에서 이미 낸 결과를 확인한다" } : null,
       summary: meta.summary || null, map, more, todo,
     });
+  }
+
+  /**
+   * 편집기 이동용 얼개(답의 인용 링크 — 2026-12-03): PPTX 는 GenOffice 슬라이드 id(s_n — 파일 이름에서 나와 차례와 다를 수 있다) ↔ 편집기 차례.
+   * 다른 종류는 이동에 얼개가 필요 없다(DOCX 블록 번호·XLSX 칸 주소를 편집기가 바로 안다)
+   */
+  async outline(user, id) {
+    const meta = await this._meta(user, id, 'read');
+    if (meta.kind !== 'pptx') return { kind: meta.kind, version: meta.version };
+    const env = await this.store.read(id, 'slides_read', {});
+    const pages = Array.isArray(env?.detail?.pages) ? env.detail.pages : [];
+    return { kind: 'pptx', version: meta.version, slides: pages.filter((p) => Number.isInteger(p?.index) && typeof p?.id === 'string').map((p) => ({ index: p.index, id: p.id })) };
   }
 
   /** 이 문서의 제안 목록(read view='proposals') — 요청 번호를 주면 그 요청의 것만 */
@@ -931,12 +1110,12 @@ export class OfficeService {
       const meta = await this._meta(user, doc);
       const r = (meta.requests || []).find((q) => q.rid === Number(rid));
       if (!r) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
-      return { status: r.status, mine: this._holds(r, user, session), attempt: Number(r.attempt) || 1 };
+      return { status: r.status, ...(r.clarifications?.length ? { askedAttempt: r.clarifications.at(-1).attempt } : {}), mine: this._holds(r, user, session), attempt: Number(r.attempt) || 1 };
     });
   }
 
   /** 실행기가 처리하지 못했을 때(모델이 끝내기 없이 끝남·실행 실패) — 그 실행기 세션이 맡은 처리 중 요청만 실패로 */
-  agentFail(user, agent, { doc, rid, session = null, error = '' }) {
+  agentFail(user, agent, { doc, rid, session = null, attempt = null, error = '' }) {
     return this._run(async () => {
       const meta = await this._meta(user, doc);
       const x0 = (meta.requests || []).find((q) => q.rid === Number(rid));
@@ -945,30 +1124,38 @@ export class OfficeService {
       if (!this._holds(x0, user, session)) throw new ServiceError('NOT_OWNER', `요청 #${rid} 은 이 실행기가 맡은 요청이 아닙니다`, 409);
       const r = await this.store.update(doc, (m) => {
         const x = (m.requests || []).find((q) => q.rid === Number(rid));
-        if (!x || x.status !== 'working') return null;
+        if (!x || x.status !== 'working' || !this._holds(x, user, session) || (attempt != null && Number(attempt) !== (x.attempt || 1))) return null;
         x.status = 'failed'; x.doneAt = nowIso(); x.error = clip(String(error || '실행기가 요청을 처리하지 못했습니다'), 400); delete x.claim;
         x.open = (m.proposals || []).filter((p) => p.rid === x.rid && p.status === 'pending').length;
         return { ...x };
       });
-      if (r) this._broadcast(doc, { action: 'request', rid: r.rid, status: r.status, by: this.service.authorName(user, agent) });
+      if (r) { this._broadcast(doc, { action: 'request', rid: r.rid, status: r.status, by: this.service.authorName(user, agent) }); this._otelEnd(doc, meta.kind, r); }
       return { status: r ? r.status : 'unknown', changed: !!r };
     });
   }
 
   /** 실행기가 잰 사용량·모델(HWPX 실행기의 complete_request usage 와 같은 뜻) — 요청한 사람의 실행기만, 그 시도의 값으로 덮는다 */
-  agentUsage(user, { doc, rid, usage = null, model = null, execution = null }) {
+  agentUsage(user, { doc, rid, attempt = null, usage = null, model = null, execution = null }) {
     return this._run(async () => {
-      await this._meta(user, doc);
+      const meta0 = await this._meta(user, doc);
+      let att = null;
       const out = await this.store.update(doc, (m) => {
         const x = (m.requests || []).find((q) => q.rid === Number(rid));
         if (!x) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
+        att = Number(attempt) || Number(x.attempt) || 1;
         if (x.by !== user.name) throw new ServiceError('NOT_OWNER', `요청 #${rid} 은 ${x.by} 님의 요청입니다`, 403);
+        if (attempt && x.clarifications?.some(q => q.attempt === attempt)) {
+          if (usage) saveQuestionUsage(x, attempt, user.name, { usage, model });
+          return { ok: true };
+        }
+        if (attempt != null && Number(attempt) !== (Number(x.attempt) || 1)) throw new ServiceError('ATTEMPT_CHANGED', '요청의 시도 번호가 바뀌었습니다', 409);
         const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
         if (usage && typeof usage === 'object') x.usage = { input: num(usage.input), output: num(usage.output), ...(usage.cacheRead != null ? { cacheRead: num(usage.cacheRead) } : {}), ...(usage.cacheWrite != null ? { cacheWrite: num(usage.cacheWrite) } : {}), attempt: Number(x.attempt) || 1 };
         if (model) x.model = clip(String(model), 200);
         if (execution) x.execution = clip(String(execution), 40);
         return { ok: true };
       });
+      if (usage && typeof usage === 'object') this.service?.telemetry?.usage?.({ docId: doc, kind: meta0.kind, rid: Number(rid), attempt: att, usage, model });
       return out;
     });
   }

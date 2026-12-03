@@ -1,4 +1,5 @@
 // 실제 모델·로그인 파일 없이 웹 요청 → 개인 CLI → HWPX 결과 저장을 통합 검증한다.
+// 2026-12-03: MCP 는 v3 하나 — 가짜 Codex 는 v3 작업 도구(task·read·edit·finish)로 처리하고, 실행기의 맡기는 실행기 제어 REST(POST /api/agent/requests/claim)다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -11,8 +12,17 @@ import { startServer, uploadDoc, fixture } from './helpers/server.mjs';
 import { fakeCodex } from './helpers/codex-cli.mjs';
 import { HwpxDoc } from '../engine/doc.js';
 import { makePng } from './helpers/image.mjs';
+import { connectV3 } from './helpers/mcp3.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// 실행기 제어 REST 로 이 문서의 대기 요청 하나를 맡는다(예전 claim_next_request 대신) → worker.process 가 받는 꼴
+async function claimNext(worker, docId) {
+  const got = await worker.rest('POST', '/api/agent/requests/claim', { doc_id: docId });
+  assert.ok(got && !got.none, '맡을 요청이 없음');
+  return { docId: got.doc_id, rid: got.request_id, attempt: Number(got.attempt) || 1, claim: { expires: got.expires ?? null } };
+}
+// 모델이 브리지로 하는 일처럼 실행기와 같은 세션으로 MCP v3 에 붙는다(runMcp 의 ctx — url·token·session)
+async function modelMcp(srv, ctx) { return connectV3(srv, 'a', { agent: 'ChatGPT (Codex)', session: ctx.session, token: ctx.token }); }
 async function until(check, message, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) { const value = await check(); if (value) return value; await sleep(20); }
@@ -66,7 +76,7 @@ test('개인 ChatGPT: 요청 클릭으로 CLI 응답을 저장하고 로그인 �
     assert.equal(subprocess.requestContext.instruction, subprocess.request.instruction);
     assert.equal(subprocess.request.instruction, '문장 표현을 검토해 주세요.', 'Codex가 MCP에서 원문을 읽었다');
     assert.ok(subprocess.document.length); assert.ok(subprocess.guide.length);
-    assert.match(subprocess.instructions, /복합 요청/);
+    assert.match(subprocess.instructions, /지시 전체를 하나의 목표로 끝까지 수행합니다/, '모델 지침(v3)은 복합 요청을 끝까지');
     assert.equal(completed.usage.toolCalls, subprocess.toolCount);
     await assert.rejects(fs.stat(subprocess.cwd), { code: 'ENOENT' });
     await fs.writeFile(auth, 'logout');
@@ -117,15 +127,18 @@ test('Codex 직접 MCP: 메모 답장 원문·셀 합치기·서식·그림 원�
     assert.equal(props.find(p => p.type === 'table_edit').tableEdit.ops[0].op, 'merge');
     const figure = props.find(p => p.type === 'figure'); assert.ok(figure.figure.replace.binId);
     const state = JSON.parse(await fs.readFile(receipt, 'utf8'));
-    assert.equal(state.request.followUp.memoText, '근거로 [표 1]을 함께 제시해 주세요.');
-    // 필요한 만큼만(2026-11-05): 대상과 앞뒤 문단만 — 먼 문단은 read_document(from/to)로. 서식 낱말 없는 지시는 스타일 이름만(get_formatting(refs))
-    const ctxChars = state.request.contextItems.reduce((sum, p) => sum + p.text.length, 0);
-    assert.ok(ctxChars < 10000, `대상 주변 문단만: ${ctxChars}자`);
-    assert.ok(!(state.request.contextItems.some(p => p.text.includes('전체 문서 근거 0:')) && state.request.contextItems.some(p => p.text.includes('전체 문서 근거 39:'))), '문서 전체를 싣지 않는다');
-    assert.deepEqual(state.requestContext.contextItems, state.request.contextItems, 'stdin 자료 = get_request 결과');
-    assert.ok(state.request.formattingHeader?.lean && !('rawHeaderXml' in state.request.formattingHeader), '서식은 필요할 때 get_formatting(refs)');
-    assert.ok(state.tools.includes('propose_table_edit') && state.tools.includes('upload_result_file'));
-    assert.ok(state.tools.includes('propose_page_layout') && state.tools.includes('get_formatting'));
+    assert.equal(state.request.follow_up.memo_text, '근거로 [표 1]을 함께 제시해 주세요.');
+    // 필요한 만큼만(2026-11-05): 대상과 앞뒤 문단만 — 먼 문단은 read(at)로. 서식은 필요할 때 read(view='format', at)
+    const ctx = state.requestText; assert.ok(ctx.startsWith('<document_context>'), ctx.slice(0, 80));
+    assert.ok(ctx.length < 10000, `대상 주변 문단만: ${ctx.length}자`);
+    assert.ok(!(ctx.includes('전체 문서 근거 0:') && ctx.includes('전체 문서 근거 39:')), '문서 전체를 싣지 않는다');
+    assert.equal(`<document_context>${state.documentContext}</document_context>`, ctx, 'stdin 자료 = task 결과(본문 문맥)');
+    assert.deepEqual(state.requestContext.target, state.request.target, 'stdin 요청 내용 = task 결과(대상)');
+    assert.ok(!('formattingHeader' in state.requestContext) && !('formattingHeader' in state.request), '요청 내용에 서식 정의를 싣지 않는다');
+    assert.match(state.toolDescriptions.read, /format\(at=/, '서식은 필요할 때 read(view=format)');
+    assert.ok(state.tools.includes('edit') && state.tools.includes('upload_result_file'));
+    // 표 고치기·쪽 구성은 edit 의 op(예전 propose_table_edit·propose_page_layout 도구 대신)
+    assert.ok(state.toolDescriptions.edit.includes("{op:'table_edit'") && state.toolDescriptions.edit.includes("{op:'paper'"));
     assert.equal(r.usage.input, 200); assert.equal(r.usage.toolCalls, state.toolCount);
     assert.equal(r.usage.modelCallsUnknown, true); assert.equal(r.execution, 'tool-agent');
     await assert.rejects(fs.stat(state.cwd), { code: 'ENOENT' });
@@ -141,19 +154,21 @@ test('직접 MCP 실행은 최종 답변만으로 완료하지 않고 서버 완
   try {
     const api = srv.api('a'); const doc = await uploadDoc(srv.base, srv.tokens.a, fixture('tool_memo_tracked.hwpx'));
     const D = `/api/docs/${doc.id}`; let registered = false;
-    const ai = { async runMcp(job) {
+    const ai = { async runMcp(job, ctx) {
       if (registered) {
-        await worker.callJson('complete_request', { doc_id: doc.id, request_id: job.requestId, expected_attempt: job.attempt, summary: '문서 변경 없음', no_changes_reason: '이 회귀에서는 검토 결과 변경할 필요가 없음을 확인했다.' });
+        const model = await modelMcp(srv, ctx);
+        try { await model.finish(doc.id, job.requestId, { expected_attempt: job.attempt, summary: '문서 변경 없음', no_changes_reason: '이 회귀에서는 검토 결과 변경할 필요가 없음을 확인했다.' }); }
+        finally { await model.close(); }
         throw Object.assign(new Error('CLI closed after successful MCP completion'), { code: 'CODEX_FAILED' });
       }
       return { summary: '답변에만 완료라고 써도 완료되지 않음' };
     } };
     worker = createApiWorker({ url: srv.base + '/mcp', token: srv.tokens.a, ai, log() {} });
     const create = async () => (await api(`${D}/requests`, { method: 'POST', body: { kind: 'review', route: 'queue', target: { ref: 's0/p1' } } })).request;
-    const first = await create(); await worker.process(await worker.callJson('claim_next_request', { doc_id: doc.id }));
+    const first = await create(); await worker.process(await claimNext(worker, doc.id));
     assert.equal((await api(`${D}/requests/${first.rid}`)).status, 'failed'); assert.equal(worker.stats().failed, 1);
     registered = true;
-    const second = await create(); await worker.process(await worker.callJson('claim_next_request', { doc_id: doc.id }));
+    const second = await create(); await worker.process(await claimNext(worker, doc.id));
     assert.equal((await api(`${D}/requests/${second.rid}`)).status, 'done'); assert.equal(worker.stats().completed, 1);
     assert.equal(worker.stats().failed, 1);
   } finally { await worker?.stop(); await srv.stop(); }
@@ -170,7 +185,7 @@ test('native CLI가 완료 등록 뒤 실패해도 공개 이벤트 usage/model�
     const ai = new CodexProposer({ model: 'verified-native-model' }, { tempRoot: temp, resolveCommand: async () => launch });
     worker = createApiWorker({ url: srv.base + '/mcp', token: srv.tokens.a, ai, log() {} });
     const req = (await api(`${D}/requests`, { method: 'POST', body: { kind: 'review', route: 'queue', target: { ref: 's0/p1' } } })).request;
-    await worker.process(await worker.callJson('claim_next_request', { doc_id: doc.id }));
+    await worker.process(await claimNext(worker, doc.id));
     const done = await api(`${D}/requests/${req.rid}`);
     assert.equal(done.status, 'done'); assert.equal(worker.stats().completed, 1); assert.equal(worker.stats().failed, 0);
     assert.equal(done.model, 'verified-native-model'); assert.equal(done.execution, 'tool-agent');
@@ -193,22 +208,24 @@ test('native 완료·실패 후 사용량 보충은 문서 bytes·버전·메모
       const response = await fetch(`${srv.base}${D}/file`, { headers: { Authorization: `Bearer ${srv.tokens.a}` } });
       assert.ok(response.ok); return Buffer.from(await response.arrayBuffer());
     };
-    let snapshot; let finishTool; let taskError;
+    let snapshot; let finishAs; let taskError;
     const usage = { input: 321, output: 45, toolCalls: 4, modelCalls: 0, modelCallsUnknown: true, unknownModelTasks: 1 };
-    const ai = { async runMcp(job) { try {
-      await worker.callJson(finishTool, { doc_id: doc.id, request_id: job.requestId, expected_attempt: job.attempt,
-        ...(finishTool === 'complete_request' ? { summary: '문서 변경 없음', no_changes_reason: '메타데이터 보충 회귀의 변경 불필요 검토' } : { error: '실행 중 제공자 오류' }) });
+    const ai = { async runMcp(job, ctx) { try {
+      const model = await modelMcp(srv, ctx);
+      try { await model.finish(doc.id, job.requestId, { expected_attempt: job.attempt,
+        ...(finishAs === 'done' ? { summary: '문서 변경 없음', no_changes_reason: '메타데이터 보충 회귀의 변경 불필요 검토' } : { error: '실행 중 제공자 오류' }) }); }
+      finally { await model.close(); }
       snapshot = { bytes: await fileBytes(), history: await api(`${D}/history`), memos: await api(`${D}/memos`), request: await api(`${D}/requests/${job.requestId}`) };
       return { directMcp: true, usage, model: 'native-measured-model', execution: 'tool-agent' };
     } catch(e) { taskError = e; throw e; } } };
     worker = createApiWorker({ url: srv.base + '/mcp', token: srv.tokens.a, ai, log() {} });
-    for (finishTool of ['complete_request', 'fail_request']) {
+    for (finishAs of ['done', 'failed']) {
       const req = (await api(`${D}/requests`, { method: 'POST', body: { kind: 'review', route: 'queue', target: { ref: 's0/p1' } } })).request;
-      await worker.process(await worker.callJson('claim_next_request', { doc_id: doc.id }));
+      await worker.process(await claimNext(worker, doc.id));
       const after = await api(`${D}/requests/${req.rid}`);
       assert.equal(taskError, undefined, taskError?.stack);
-      assert.deepEqual(after.usage, usage, JSON.stringify({finishTool, status: after.status, stats: worker.stats()})); assert.equal(after.model, 'native-measured-model'); assert.equal(after.execution, 'tool-agent');
-      assert.equal(after.status, finishTool === 'complete_request' ? 'done' : 'failed');
+      assert.deepEqual(after.usage, usage, JSON.stringify({finishAs, status: after.status, stats: worker.stats()})); assert.equal(after.model, 'native-measured-model'); assert.equal(after.execution, 'tool-agent');
+      assert.equal(after.status, finishAs);
       assert.equal(after.doneAt, snapshot.request.doneAt); assert.deepEqual(after.log, snapshot.request.log);
       assert.deepEqual(await fileBytes(), snapshot.bytes); assert.deepEqual(await api(`${D}/history`), snapshot.history);
       assert.deepEqual(await api(`${D}/memos`), snapshot.memos);

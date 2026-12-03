@@ -28,8 +28,12 @@ import { charOps, merge3, planBody } from '../engine/diff.js';
 import { escapeText } from '../engine/xmlscan.js';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
-import { serverInstructions, MAX_SERVER_INSTRUCTIONS } from '../server/mcp.js';
+// [2026-12-03 MCP 는 v3 하나] 예전 serverInstructions(v1 안내) → mcpInstructions(v3 안내 — server/mcp2.js taskInstructions).
+// 예전 도구로 몰던 자리는 v3 로: add_memo(reply_to) → edit {op:'memo', reply_to}, start_request → task, propose_change·propose_alternatives → edit replace·alternatives.
+// MCP 반영 도구(apply_proposal)는 없다(반영은 사람 — 웹 REST) — 그 자리는 '에이전트는 반영하지 못함(도구 없음)'과 웹 REST 반영으로
+import { mcpInstructions, MAX_SERVER_INSTRUCTIONS } from '../server/mcp.js';
 import { instructionsBudget } from '../server/bridge.js';
+import { receiptPids, proposalsOf } from './helpers/feat3-tbl-util.mjs';
 
 // 엄격한 XML 해석기(saxes — exceljs 가 쓰는 것, node_modules 에 있음). 없으면 금지 글자 검사만 한다(알림 한 줄)
 let SaxesParser = null;
@@ -1031,7 +1035,7 @@ try {
   }
 
   // ───────── 11g. 제안 '기준에 바로 적용' 권한 ─────────
-  section("'기준에 바로 적용' 권한(allowDirectApply 기본 false): 편집자 REST apply·applyNow·편집본 올리기(PUT /upload, live 포함) 403 · 관리자 됨 · 편집자의 에이전트(MCP apply_proposal)도 403");
+  section("'기준에 바로 적용' 권한(allowDirectApply 기본 false): 편집자 REST apply·applyNow·편집본 올리기(PUT /upload, live 포함) 403 · 관리자 됨 · 에이전트는 MCP 로 반영하지 못함(반영 도구 없음 — v3)");
   {
     ok((await (await fetch(`${srv.base}/api/config`)).json()).allowDirectApply === false, '/api/config allowDirectApply false(시험 config 에 changeRequests 구역 있음 → 기본 false)');
     const dA = await uploadDoc(srv.base, srv.tokens.admin, await buildMainDoc(), '바로 적용.hwpx');
@@ -1047,14 +1051,19 @@ try {
     const apAdm = await ADM(`${P}/${pA.pid}/apply`, { method: 'POST' });
     const anAdm = await ADM(P, { method: 'POST', body: { ref: 's0/p4', find: '3월부터', replace: '4월부터', applyNow: true } });
     ok(apAdm.status === 'applied' && anAdm.status === 'applied', '관리자 apply·applyNow → 적용');
-    // 에이전트는 사용자 권한을 넘지 못한다: 편집자의 에이전트 MCP apply_proposal 도 같은 문(관리자의 에이전트는 allowAgentApply 규칙대로 됨)
+    // 에이전트는 사용자 권한을 넘지 못한다. [2026-12-03 MCP v3 하나] MCP 에는 반영 도구가 없다(반영·거절은 사람 — 웹 REST) —
+    // 편집자·관리자 어느 쪽의 에이전트도 MCP 로 반영하지 못한다(예전: 편집자 에이전트 403 · 관리자 에이전트는 allowAgentApply 로 적용)
     const pB = await A(P, { method: 'POST', body: { ref: 's0/p5', find: '1억 원', replace: '1억 5천만 원' } });
     const vB = await versionOf(A, dA.id);
     const mcpAp = await mcp(srv.base, srv.tokens.a, 'apply_proposal', { doc_id: dA.id, proposal_id: pB.pid });
-    ok(pB.status === 'pending' && mcpAp.isError && /DIRECT_APPLY_FORBIDDEN/.test(mcpAp.text) && (await A(P)).find((p) => p.pid === pB.pid).status === 'pending' && await versionOf(A, dA.id) === vB,
-      `편집자 제안 만들기(applyNow 없이)는 됨 · 그 에이전트의 MCP apply_proposal → ${mcpAp.text.slice(0, 40)}…(제안 대기·버전 그대로)`);
+    ok(pB.status === 'pending' && mcpAp.isError && /apply_proposal/.test(mcpAp.text) && /not found/i.test(mcpAp.text) && (await A(P)).find((p) => p.pid === pB.pid).status === 'pending' && await versionOf(A, dA.id) === vB,
+      `편집자 제안 만들기(applyNow 없이)는 됨 · 그 에이전트의 MCP apply_proposal → 도구 없음(${mcpAp.text.slice(0, 40)}…, 제안 대기·버전 그대로)`);
     const mcpAdm = await mcp(srv.base, srv.tokens.admin, 'apply_proposal', { doc_id: dA.id, proposal_id: pB.pid });
-    ok(!mcpAdm.isError && mcpAdm.json.status === 'applied', '관리자의 에이전트 MCP apply_proposal → 적용(allowAgentApply)');
+    const tlAdm = await rpc(srv.base, srv.tokens.admin, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+    const admTools = (tlAdm.msg?.result?.tools || []).map((t) => t.name);
+    ok(mcpAdm.isError && /not found/i.test(mcpAdm.text) && (await A(P)).find((p) => p.pid === pB.pid).status === 'pending' && admTools.length > 0
+      && !admTools.some((n) => ['apply_proposal', 'reject_proposal', 'undo_proposal', 'accept_change', 'reject_change'].includes(n)),
+    `관리자의 에이전트도 MCP 반영 못 함(도구 목록 ${admTools.length}개에 반영·거절·되돌리기 도구 없음, 제안 대기 그대로)`);
     // 편집본 올리기(v0.2 PUT /upload — 기준 문서를 바로 고쳐 새 버전): 편집자 403(live=1 도), 관리자 됨
     const up = async (C, live) => {
       const { doc, version } = await working(C, dA.id);
@@ -1429,22 +1438,33 @@ try {
   }
 
   // ───────── 14. add_memo reply_to · 에이전트 이름 정리 ─────────
-  section('MCP add_memo(reply_to) → 그 메모 스레드에 답글 · 에이전트 이름의 제어 문자·괄호 정리');
+  // [2026-12-03 MCP v3 하나] 예전 add_memo(reply_to) → edit {op:'memo', reply_to, text}. 영수증은 { saved:[{op, reply_to}] } 뿐이라 답글·글·body 는 웹 REST 메모 보기로 본다
+  section('MCP edit memo(reply_to) → 그 메모 스레드에 답글 · 에이전트 이름의 제어 문자·괄호 정리');
   const memosM = await A(`/api/docs/${mid}/memos`);
   const memo1M = memosM.find((m) => m.id === 'memo1');
-  const ar = await mcp(srv.base, TB, 'add_memo', { doc_id: mid, reply_to: 'memo1', text: '에이전트가 확인했습니다' });
-  ok(!ar.isError && ar.json.id === 'memo1' && ar.json.thread.replies.length === 1 && ar.json.thread.replies[0].by === `${nameB}(Claude)` && ar.json.text.startsWith(`${memo1M.text}\n── 답글\n↳ ${nameB}(Claude) `) && ar.json.body === memo1M.body,
-    'add_memo(reply_to) → 새 메모 대신 그 메모의 답글(작성자 사용자(에이전트)), body 그대로');
-  ok((await A(`/api/docs/${mid}/memos`)).length === memosM.length && (await docOf(A, mid)).memos().find((m) => m.id === 'memo1')?.text === ar.json.text, '새 메모는 생기지 않고 문서의 그 메모 글에 블록');
+  const ar = await mcp(srv.base, TB, 'edit', { doc_id: mid, ops: [{ op: 'memo', reply_to: 'memo1', text: '에이전트가 확인했습니다' }] });
+  const memosAr = await A(`/api/docs/${mid}/memos`);
+  const memo1Ar = memosAr.find((m) => m.id === 'memo1');
+  ok(!ar.isError && !ar.json?.failed?.length && ar.json?.saved?.[0]?.reply_to === 'memo1' && memo1Ar?.thread?.replies?.length === 1 && memo1Ar.thread.replies[0].by === `${nameB}(Claude)`
+    && memo1Ar.text.startsWith(`${memo1M.text}\n── 답글\n↳ ${nameB}(Claude) `) && memo1Ar.body === memo1M.body,
+  `edit memo(reply_to) → 새 메모 대신 그 메모의 답글(작성자 사용자(에이전트)), body 그대로 — 영수증 ${JSON.stringify(ar.json?.saved)}`);
+  ok(memosAr.length === memosM.length && (await docOf(A, mid)).memos().find((m) => m.id === 'memo1')?.text === memo1Ar.text, '새 메모는 생기지 않고 문서의 그 메모 글에 블록');
+  // 잘못된 답글: v3 edit 는 꼴·자리 오류를 isError 가 아니라 아무것도 저장하지 않은 영수증 { saved:[], failed:[…] } 로 돌려줄 수 있다 — 어느 쪽이든 '저장 안 됨 + 그 오류'
+  const notSaved = (r) => r.isError || (Array.isArray(r.json?.saved) && r.json.saved.length === 0 && r.json.failed?.length > 0);
+  const whyNot = (r) => (r.isError ? r.text : JSON.stringify(r.json?.failed || []));
   const arBad = [
-    await mcp(srv.base, TB, 'add_memo', { doc_id: mid, reply_to: 'memo1', text: 'x', request_id: 999999 }),
-    await mcp(srv.base, TB, 'add_memo', { doc_id: mid, text: 'x' }),
-    await mcp(srv.base, TB, 'add_memo', { doc_id: mid, reply_to: 'nomemo', text: 'x' }),
-    await mcp(srv.base, TB, 'add_memo', { doc_id: mid, reply_to: 'memo1', text: '  ' }),
+    await mcp(srv.base, TB, 'edit', { doc_id: mid, request_id: 999999, ops: [{ op: 'memo', reply_to: 'memo1', text: 'x' }] }),
+    await mcp(srv.base, TB, 'edit', { doc_id: mid, ops: [{ op: 'memo', text: 'x' }] }),
+    await mcp(srv.base, TB, 'edit', { doc_id: mid, ops: [{ op: 'memo', reply_to: 'nomemo', text: 'x' }] }),
+    await mcp(srv.base, TB, 'edit', { doc_id: mid, ops: [{ op: 'memo', reply_to: 'memo1', text: '  ' }] }),
   ];
-  ok(arBad.every((r) => r.isError) && /NO_REQUEST/.test(arBad[0].text) && /NO_REF/.test(arBad[1].text) && /NO_MEMO/.test(arBad[2].text) && /EMPTY/.test(arBad[3].text), 'reply_to + 없는 request_id → NO_REQUEST · ref 도 reply_to 도 없음 → NO_REF · 없는 메모 → NO_MEMO · 빈 글 → EMPTY');
-  const am = await mcp(srv.base, TA, 'add_memo', { doc_id: mid, ref: 's0/p1', text: '이름 시험' }, { agent: 'Bad\u0001Agent\u0007(x)' });
-  ok(!am.isError && am.json.author === `${nameA}(BadAgent x)`, `에이전트 이름 정리: 제어 문자·괄호 뺌 → 작성자 「${am.json?.author}」`);
+  const memosBad = await A(`/api/docs/${mid}/memos`);
+  ok(arBad.every(notSaved) && /NO_REQUEST/.test(whyNot(arBad[0])) && /reply_to/.test(whyNot(arBad[1])) && /at\(문단 주소\)/.test(whyNot(arBad[1])) && /메모가 없습니다: nomemo/.test(whyNot(arBad[2])) && /EMPTY/.test(whyNot(arBad[3]))
+    && memosBad.length === memosM.length && memosBad.find((m) => m.id === 'memo1')?.thread?.replies?.length === 1,
+  `reply_to + 없는 request_id → NO_REQUEST · at 도 reply_to 도 없음 → 자리 필요 · 없는 메모 → 메모 없음 · 빈 글 → EMPTY(아무것도 안 남음) — ${arBad.map((r) => whyNot(r).slice(0, 50)).join(' | ')}`);
+  const am = await mcp(srv.base, TA, 'edit', { doc_id: mid, ops: [{ op: 'memo', at: 's0/p1', text: '이름 시험' }] }, { agent: 'Bad\u0001Agent\u0007(x)' });
+  const amMemo = (await A(`/api/docs/${mid}/memos`)).find((m) => m.id === am.json?.saved?.[0]?.memo);
+  ok(!am.isError && !!amMemo && amMemo.author === `${nameA}(BadAgent x)`, `에이전트 이름 정리: 제어 문자·괄호 뺌 → 작성자 「${amMemo?.author}」`);
 
   // ───────── 15. REST 요청 보기: 에이전트 세션 id 는 남에게 안 보임 ─────────
   section('REST 요청 보기: claim.session 은 맡은 사람에게만, delivery.session 은 요청자에게만(MCP 보기처럼)');
@@ -1452,8 +1472,12 @@ try {
   if (agentA.status === 200) await agentA.waitFor((e) => e.event === 'hello');
   const rqS = await A(`/api/docs/${mid}/requests`, { method: 'POST', body: { kind: 'review', target: { ref: 's0/p0' } } });
   const ridS = rqS.request.rid;
-  const stS = await mcp(srv.base, TA, 'start_request', { doc_id: mid, request_id: ridS }, { agent: 'Claude Code', session: 'crSessA' });
-  ok(!stS.isError && stS.json.claim?.session === 'crSessA' && stS.json.claim.by === nameA, 'start_request 응답(맡은 사람 본인 보기) → claim.session 보임');
+  // [2026-12-03 MCP v3 하나] 예전 start_request → task(doc_id, request_id) — 맡기 + 요청 내용. v3 요청 내용의 claim 은 '내가 맡고 있지 않을 때'만 실리므로
+  // 맡은 사람 본인 보기의 세션은 실행기 제어 REST(GET …/claim, 같은 세션 머리글)의 mine 과 아래 REST 요청 보기(vA.claim.session)로 본다
+  const stS = await mcp(srv.base, TA, 'task', { doc_id: mid, request_id: ridS }, { agent: 'Claude Code', session: 'crSessA' });
+  const csS = await (await fetch(`${srv.base}/api/docs/${mid}/requests/${ridS}/claim`, { headers: { Authorization: `Bearer ${TA}`, 'X-Hwpx-Agent-Session': 'crSessA' } })).json();
+  ok(!stS.isError && stS.json?.surface === 'v3' && stS.json.request_id === ridS && stS.json.status === 'working' && !stS.json.claim && csS.mine === true && csS.by === nameA,
+    `task(맡기) → 요청 #${ridS} working, 이 세션(crSessA)이 맡음(REST claim mine ${csS.mine})`);
   const vA = await A(`/api/docs/${mid}/requests/${ridS}`); const vB = await B(`/api/docs/${mid}/requests/${ridS}`); const vAdm = await ADM(`/api/docs/${mid}/requests/${ridS}`);
   const lB = (await B(`/api/docs/${mid}/requests`)).find((r) => r.rid === ridS);
   ok(vA.claim?.session === 'crSessA' && [vB, vAdm, lB].every((v) => v.claim && !('session' in v.claim) && v.claim.by === nameA && v.claim.agent === 'Claude Code' && !Number.isNaN(Date.parse(v.claim.expires))),
@@ -1465,16 +1489,25 @@ try {
   agentA.close();
 
   // ───────── 16. 서버 안내(instructions) 길이 ─────────
-  section('서버 instructions ≤ 1456자(브리지가 채널 안내 590자를 앞에 붙여 2048자 안) — 변경 요청 검토·reply_to 안내 포함');
+  // [2026-12-03 MCP v3 하나] 서버 안내는 v3 작업 도구 흐름(task → read → edit/finish, 직접 시킬 때 list_documents)과 <document_context> 주의만 싣는다.
+  // 예전 안내의 변경 요청 검토 흐름·reply_to·claim_next_request 줄은 없다 — 변경 요청 도구(목록·자세히·의견·검토)는 도구 목록과 그 설명에,
+  // 답글 꼴(reply_to)은 edit 설명의 op 꼴에 있다(아래 도구 목록으로 확인)
+  section('서버 instructions ≤ 1456자(브리지가 채널 안내 590자를 앞에 붙여 2048자 안) — v3 작업 흐름·<document_context> 안내, 변경 요청 도구·reply_to 는 도구 목록·설명에');
   const insts = [];
   for (const who of ['admin', 'a', 'b']) {
     const init = await rpc(srv.base, srv.tokens[who], { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'api-cr-test', version: '1' } } });
     insts.push(init.msg?.result?.instructions || '');
   }
-  ok(insts.every((s) => s.length > 0 && s.length <= 1456 && ['list_change_requests', 'get_change_request', 'comment_change_request', 'review_change_request', 'reply_to', '<document_context>', 'claim_next_request'].every((k) => s.includes(k))),
-    `MCP initialize instructions ${insts.map((s) => s.length).join('·')}자 ≤ 1456(변경 요청 도구·reply_to·<document_context> 포함)`);
-  ok(MAX_SERVER_INSTRUCTIONS === 1456 && instructionsBudget(true) === MAX_SERVER_INSTRUCTIONS && serverInstructions('가'.repeat(60)).length <= instructionsBudget(true),
-    `한도 = 브리지 예산(${instructionsBudget(true)}) — 긴 사용자 이름(60자 → 20자로 줄임)도 ${serverInstructions('가'.repeat(60)).length}자`);
+  ok(insts.every((s) => s.length > 0 && s.length <= 1456 && ['task', 'read', 'edit', 'finish', 'list_documents', '<document_context>'].every((k) => s.includes(k))),
+    `MCP initialize instructions ${insts.map((s) => s.length).join('·')}자 ≤ 1456(v3 작업 흐름·list_documents·<document_context> 포함)`);
+  const tl16 = await rpc(srv.base, srv.tokens.b, { jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} });
+  const desc16 = new Map((tl16.msg?.result?.tools || []).map((t) => [t.name, t.description || '']));
+  ok(['list_change_requests', 'get_change_request', 'comment_change_request', 'review_change_request'].every((n) => desc16.get(n)?.length > 0) && desc16.get('get_change_request').includes('<document_context>')
+    && /reply_to/.test(desc16.get('edit') || '') && /reply_to_thread/.test(desc16.get('comment_change_request')) && /사람/.test(desc16.get('review_change_request')),
+  '도구 목록: 변경 요청 도구 4개(get 설명에 <document_context>, 검토 설명에 승인·반영은 사람), edit 설명에 답글 꼴 reply_to');
+  const longName = mcpInstructions('가'.repeat(60));
+  ok(MAX_SERVER_INSTRUCTIONS === 1456 && instructionsBudget(true) === MAX_SERVER_INSTRUCTIONS && longName.length <= instructionsBudget(true) && longName.includes('가'.repeat(20)) && !longName.includes('가'.repeat(21)),
+    `한도 = 브리지 예산(${instructionsBudget(true)}) — 긴 사용자 이름(60자 → 20자로 줄임)도 ${longName.length}자`);
 
   // ───────── 17. XML 금지 제어 문자 — 엔진 바탕(escapeText·escapeAttr)과 v0.2 쓰기 경로 ─────────
   section('XML 금지 제어 문자: 엔진 바탕(escapeText·escapeAttr) · 사람 메모·제안(적용)·옛 제안·에이전트 이름 → 작업본·기준 문서 XML 이 엄격한 해석기로 읽힘');
@@ -1501,11 +1534,16 @@ try {
     const P = `/api/docs/${cid0}/proposals`;
     const nProps = (await A(P)).length; const text2 = (await working(A, cid0)).doc.text('s0/p2');
     const ctl1 = await A.res(P, { method: 'POST', body: { ref: 's0/p2', find: 'AI 제안대로', replace: '\u0001\u0007' } });
-    const ctl2 = await mcp(srv.base, TA, 'propose_change', { doc_id: cid0, ref: 's0/p2', find: 'AI 제안대로', replace: '\u0002' });
-    ok(ctl1.status === 400 && ctl1.data.error === 'EMPTY' && ctl2.isError && /EMPTY/.test(ctl2.text) && (await A(P)).length === nProps, '제어 문자뿐인 바꿀 글(POST /proposals·MCP propose_change) → EMPTY, 제안 안 생김');
-    const alt = await mcp(srv.base, TA, 'propose_alternatives', { doc_id: cid0, ref: 's0/p2', find: 'AI 제안대로', options: [{ text: '\u0003\u0004' }, { text: '처음 뜻대로' }] });
-    ok(!alt.isError && alt.json.results[0].ok === false && /제어 문자뿐/.test(alt.json.results[0].error) && alt.json.results[1].ok === true && alt.json.results[1].proposal.replace === '처음 뜻대로',
-      '여러 안: 제어 문자뿐인 안만 실패(EMPTY 글), 나머지 안은 만들어짐');
+    // [2026-12-03 MCP v3 하나] 예전 propose_change → edit replace(with)
+    const ctl2 = await mcp(srv.base, TA, 'edit', { doc_id: cid0, ops: [{ op: 'replace', at: 's0/p2', find: 'AI 제안대로', with: '\u0002' }] });
+    ok(ctl1.status === 400 && ctl1.data.error === 'EMPTY' && notSaved(ctl2) && /EMPTY/.test(whyNot(ctl2)) && (await A(P)).length === nProps, `제어 문자뿐인 바꿀 글(POST /proposals·MCP edit replace) → EMPTY, 제안 안 생김 — ${whyNot(ctl2).slice(0, 60)}`);
+    // 예전 propose_alternatives → edit alternatives. v3 edit 는 한 호출을 통째로 저장하거나 하나도 저장하지 않는다(예전 도구는 안마다 따로 — 제어 문자뿐인 안만 실패하고 나머지는 만들어짐):
+    // 제어 문자뿐인 안이 섞이면 그 op 가 EMPTY 로 실패하고 아무 안도 남지 않음 → 그 안을 빼고 다시 내면 나머지 안이 만들어짐
+    const alt = await mcp(srv.base, TA, 'edit', { doc_id: cid0, ops: [{ op: 'alternatives', at: 's0/p2', find: 'AI 제안대로', options: [{ text: '\u0003\u0004' }, { text: '처음 뜻대로' }] }] });
+    ok(notSaved(alt) && /제어 문자뿐|EMPTY/.test(whyNot(alt)) && (await A(P)).length === nProps, `여러 안: 제어 문자뿐인 안이 있으면 EMPTY 로 실패(아무 안도 안 남음) — ${whyNot(alt).slice(0, 80)}`);
+    const alt2 = await mcp(srv.base, TA, 'edit', { doc_id: cid0, ops: [{ op: 'alternatives', at: 's0/p2', find: 'AI 제안대로', options: [{ text: '처음 뜻대로' }] }] });
+    const [altP] = await proposalsOf(A, cid0, receiptPids(alt2.json));
+    ok(!alt2.isError && !alt2.json?.failed?.length && altP?.replace === '처음 뜻대로' && altP.status === 'pending', '그 안을 빼고 다시 내면 나머지 안(처음 뜻대로)이 만들어짐');
     const del = await A(P, { method: 'POST', body: { ref: 's0/p2', find: 'AI ', replace: '' } });
     const pat = await A.res(`${P}/${del.pid}`, { method: 'PATCH', body: { replace: '\u0005' } });
     const patOk = await A(`${P}/${del.pid}`, { method: 'PATCH', body: { replace: '사람 ' } });
@@ -1523,12 +1561,14 @@ try {
     const stL = (await A(P)).filter((p) => p.pid === legR.pid || p.pid === legI.pid).map((p) => p.status);
     ok(apR.status === 409 && apR.data.error === 'EMPTY' && apI.status === 409 && apI.data.error === 'EMPTY' && eq(stL, ['pending', 'pending']) && (await working(A, cid0)).doc.text('s0/p2') === text2,
       '예전 제안(제어 문자뿐인 바꿀 글·넣을 글) 적용 → 409 EMPTY, 대기 그대로, 문단 글 그대로');
-    for (const p of [del, legR, legI, alt.json.results[1].proposal]) await A(`${P}/${p.pid}/reject`, { method: 'POST' });
+    for (const p of [del, legR, legI, altP]) await A(`${P}/${p.pid}/reject`, { method: 'POST' });
   }
-  // 적용은 관리자의 에이전트(편집자의 에이전트는 allowDirectApply 가 꺼져 있어 403 — 11g). 변경 추적 작성자는 제안한 사람(홍길동(BadAgent))
-  const agProp = await mcp(srv.base, TA, 'propose_change', { doc_id: cid0, ref: 's0/p5', find: '1억 원', replace: '1억\u0006 원 이상' }, { agent: 'Bad\u0001Agent\u0007' });
-  const agApply = await mcp(srv.base, srv.tokens.admin, 'apply_proposal', { doc_id: cid0, proposal_id: agProp.json?.pid }, { agent: 'Bad\u0001Agent\u0007' });
-  ok(!agProp.isError && agProp.json.by === `${nameA}(BadAgent)` && agProp.json.replace === '1억 원 이상' && !agApply.isError && agApply.json.status === 'applied', `에이전트 제안·적용(이름 「Bad·Agent·」 → ${agProp.json?.by})`);
+  // 변경 추적 작성자는 제안한 사람(홍길동(BadAgent)). [2026-12-03 MCP v3 하나] 제안은 에이전트의 edit replace, 적용은 관리자가 웹 REST 로
+  // (예전: 관리자의 에이전트가 MCP apply_proposal — MCP 에는 반영 도구가 없다)
+  const agProp = await mcp(srv.base, TA, 'edit', { doc_id: cid0, ops: [{ op: 'replace', at: 's0/p5', find: '1억 원', with: '1억\u0006 원 이상' }] }, { agent: 'Bad\u0001Agent\u0007' });
+  const [agP] = agProp.json?.saved ? await proposalsOf(A, cid0, receiptPids(agProp.json)) : [];
+  const agApply = agP ? await ADM(`/api/docs/${cid0}/proposals/${agP.pid}/apply`, { method: 'POST' }) : null;
+  ok(!agProp.isError && !agProp.json?.failed?.length && agP?.by === `${nameA}(BadAgent)` && agP.replace === '1억 원 이상' && agApply?.status === 'applied', `에이전트 제안(MCP edit)·관리자 적용(REST)(이름 「Bad·Agent·」 → ${agP?.by})`);
   const propC = await A(`/api/docs/${cid0}/proposals`, { method: 'POST', body: { ref: 's0/p3', find: '사업 개요를', replace: '사업\u0001 개요와\u0007 배경을', reason: '이유\u0002입니다', note: '메모\u0008입니다' } });
   ok(propC.replace === '사업 개요와 배경을' && propC.reason === '이유입니다' && propC.note === '메모입니다', '제안(POST /proposals): 바꿀 글·이유·메모에서 뺌');
   await ADM(`/api/docs/${cid0}/proposals/${propC.pid}/apply`, { method: 'POST' });
@@ -1655,11 +1695,14 @@ try {
     const n0 = await A0(`/api/docs/${d0.id}/proposals`, { method: 'POST', body: { ref: 's0/p4', find: '3월부터', replace: '4월부터', applyNow: true } });
     ok(c0.allowDirectApply === true && a0.status === 'applied' && n0.status === 'applied', '/api/config allowDirectApply true → 편집자 REST apply·applyNow 됨');
     const pm0 = await A0(`/api/docs/${d0.id}/proposals`, { method: 'POST', body: { ref: 's0/p5', find: '1억 원', replace: '1억 5천만 원' } });
+    // [2026-12-03 MCP v3 하나] 예전: 편집자의 에이전트 MCP apply_proposal 도 됨. 지금 MCP 에는 반영 도구가 없다(allowDirectApply 와 상관없이 반영은 사람 — 웹 REST)
     const am0 = await mcp(srv0.base, srv0.tokens.a, 'apply_proposal', { doc_id: d0.id, proposal_id: pm0.pid });
+    const ra0 = await A0(`/api/docs/${d0.id}/proposals/${pm0.pid}/apply`, { method: 'POST' });
     const { doc: w0, version: v0w } = await working(A0, d0.id);
     const w0e = await w0.clone(); replaceIn(w0e, 's0/p7', '맺음말', '맺음말(올림)');
     const up0 = await A0.res(`/api/docs/${d0.id}/upload?base=${v0w}`, { method: 'PUT', body: Buffer.from(await w0e.save()) });
-    ok(!am0.isError && am0.json.status === 'applied' && up0.status === 200 && up0.data.version === v0w + 1, '편집자의 에이전트 MCP apply_proposal·편집자 PUT /upload 도 됨');
+    ok(am0.isError && /not found/i.test(am0.text) && ra0.status === 'applied' && up0.status === 200 && up0.data.version === v0w + 1,
+      '편집자의 에이전트는 MCP 반영 도구 없음 · 편집자 REST apply·PUT /upload 는 됨');
   }
   const z = await uploadDoc(srv0.base, srv0.tokens.a, await buildMainDoc(), '승인 0.hwpx');
   // 이 수정본은 mergeBodyTexts(본문 글 목록 통째로 맞추기)로 만든다: p5 바꿈 + p5 뒤 새 문단

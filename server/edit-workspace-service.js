@@ -57,11 +57,14 @@ export const editWorkspaceMethods = {
   _editWorkspaceEnsure(id, doc, meta, r) {
     const attempt = this._attempt(r);
     if (r.editWorkspace?.attempt === attempt) return r.editWorkspace;
-    let revision = 0;
+    const previous = r.editWorkspace;
+    const resume = previous?.attempt === attempt - 1 && r.clarifications?.some(q => q.attempt === previous.attempt && q.answer != null);
+    let revision = resume ? previous.revision : 0;
     while (fs.existsSync(this._editWorkspaceFile(id, r, revision))) revision++;
     const file = this._editWorkspaceFile(id, r, revision); fs.mkdirSync(path.dirname(file), { recursive: true });
-    writeFileAtomic(file, docBytesSync(doc));
-    r.editWorkspace = { attempt, revision, stage: 'content', baseHash: documentEditHash(doc), operations: [], stages: [] };
+    const bytes = resume ? fs.readFileSync(this._editWorkspaceFile(id, r, previous.revision, previous.attempt)) : docBytesSync(doc);
+    writeFileAtomic(file, bytes);
+    r.editWorkspace = resume ? { ...previous, attempt, revision } : { attempt, revision, stage: 'content', baseHash: documentEditHash(doc), operations: [], stages: [] };
     this.store.saveMeta(meta);
     return r.editWorkspace;
   },
@@ -220,7 +223,7 @@ export const editWorkspaceMethods = {
       const meta = this._meta(id), r = this._req(meta, rid); this._editWorkspaceActor(meta, r, user);
       const record = r.editWorkspace?.stages.find(s => s.stage === stage);
       if (!record) throw error('EDIT_STAGE', '완료되어 저장된 단계만 사용량을 기록할 수 있습니다');
-      record.usage = usage || null; record.model = model || null; record.freshConversation = fresh_conversation === true;
+      record.attempt = this._attempt(r); record.usage = usage || null; record.model = model || null; record.freshConversation = fresh_conversation === true;
       this.store.saveMeta(meta); debugRecord('edit.stage.usage', { docId: id, requestId: rid, ...record });
       return { stage, recorded: true };
     });

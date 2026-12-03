@@ -12,7 +12,7 @@ import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { docBytesSync, containerFromBytesSync } from '../engine/toc.js';
-import { opsBrief, OPS_BRIEF, opsGuide, opGuide, parseOps } from '../server/mcp2/ops.js';
+import { opsBrief, opsGuide, opGuide, parseOps } from '../server/mcp2/ops.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPORT = path.join(root, 'tutorial', 'AI 활용 심화 — 연습 보고서.hwpx');
@@ -74,11 +74,11 @@ test('빈 서식에 쓴 문서를 insert_document 로 넣으면 제안 하나 �
   const aid = await upload(service, docId, rid, '끼워 넣을 장.hwpx', filled);
   assert.match(aid, /^a\d+$/);
   // dry_run: 구조 미리 보기에 넣을 문단·표 수
-  const dry = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: aid }] }, user, AGENT);
+  const dry = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: aid }] }, user, AGENT);
   assert.ok(!dry.failed, JSON.stringify(dry.failed));
   assert.match(JSON.stringify(dry.structure), /문서 끼워 넣기\(s1\/p6 뒤\): 문단 2개 · 표 1개 — 「끼워 넣은 장의 첫 문단」/);
   // 저장 → 반영
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: aid }] }, user, AGENT);
+  const saved = await service.agentEdit(docId, { rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: aid }] }, user, AGENT);
   assert.ok(!saved.failed, JSON.stringify(saved.failed)); assert.ok(saved.structure?.pid, JSON.stringify(saved).slice(0, 300));
   assert.equal(saved.pages.all_applied, saved.pages.now + 1, `쪽 수 어림이 넣은 문서를 반영해 본다: ${JSON.stringify(saved.pages)}`);
   assert.deepEqual(saved.structure.result, [{ document: aid, after: 's1/p6', paragraphs: 2, tables: 1, chars: saved.structure.result[0].chars, first: '끼워 넣은 장의 첫 문단' }]);
@@ -107,30 +107,28 @@ test('HWPX 가 아닌 첨부·빈 문서는 거절', { timeout: 60000 }, async (
   const rid = await request(service, docId);
   const png = fs.readFileSync(path.join(root, 'web', 'icons', 'icon-128.png'));
   const badAid = await upload(service, docId, rid, 'x.png', png);
-  const r1 = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: badAid }] }, user, AGENT);
+  const r1 = await service.agentEdit(docId, { rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: badAid }] }, user, AGENT);
   assert.match(JSON.stringify(r1.failed), /HWPX 문서가 아닙니다/);
   const emptyAid = await upload(service, docId, rid, '빈.hwpx', Buffer.from((await service.documentFile(docId, 'template')).bytes));
-  const r2 = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: emptyAid }] }, user, AGENT);
+  const r2 = await service.agentEdit(docId, { rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: emptyAid }] }, user, AGENT);
   assert.match(JSON.stringify(r2.failed), /끼워 넣을 본문 문단이 없습니다/);
 });
 
-test('안내: insert_document 는 v3 에만(꼴·guide), v2 는 그대로 · 꼴 검사', () => {
-  assert.match(opsBrief('v3'), /op:'insert_document'/); assert.doesNotMatch(OPS_BRIEF, /insert_document/);
-  assert.match(opsGuide('document', 'v3'), /download_attachment_file\(\{doc_id, attachment_id:'template'\}\)/);
+// 2026-12-03 MCP 는 v3 하나 — insert_document 는 늘 열려 있다(예전 연결(v2)에서 모르는 op 로 거절하던 반쪽은 지웠다)
+test('안내: insert_document 의 꼴·guide · 꼴 검사', () => {
+  assert.match(opsBrief(), /op:'insert_document'/);
+  assert.match(opsGuide('document'), /download_attachment_file\(\{doc_id, attachment_id:'template'\}\)/);
   // 사용자 결정(11-20 밤): 도구 설명에는 '이런 op 가 있다'만 — 이 길로 문서를 만들라는 권유·효율 비교·작성 절차를 싣지 않는다
-  const line = opsBrief('v3').split('\n').find((l) => l.includes("op:'insert_document'"));
+  const line = opsBrief().split('\n').find((l) => l.includes("op:'insert_document'"));
   assert.ok(line.length < 160, line);
   for (const w of ['template', 'download_attachment_file', 'upload_result_file', '긴 장', '효율', '번거로', '표준서식', '권장']) assert.ok(!line.includes(w), `도구 설명에 '${w}'`);
-  assert.match(opsGuide('ops', 'v3'), /insert_document/); assert.doesNotMatch(opsGuide('ops', 'v2'), /insert_document/);
-  assert.match(opGuide('insert_document', 'v3'), /read\(view='guide', id='document'\)/); assert.equal(opGuide('insert_document', 'v2'), null);
-  assert.equal(parseOps([{ op: 'insert_document', after: 's1/p3', attachment_id: 'a1' }], { surface: 'v3' }).errors.length, 0);
-  assert.equal(parseOps([{ op: 'insert_document', after: 's1/p3' }], { surface: 'v3' }).errors.length, 1);
-  // v2(기본 연결)에서는 모르는 op — 이름 목록·쪽 구성 꼴에도 없다
-  const v2 = parseOps([{ op: 'insert_document', after: 's1/p3', attachment_id: 'a1' }]);
-  assert.equal(v2.errors.length, 1); assert.match(v2.errors[0].error, /v3 연결의 실험 기능/);
-  assert.doesNotMatch(parseOps([{ op: 'nope' }]).errors[0].error, /insert_document/);
-  assert.match(parseOps([{ op: 'nope' }], { surface: 'v3' }).errors[0].error, /insert_document/);
-  assert.doesNotMatch(opsGuide('page', 'v2'), /insert_document/);
+  assert.match(opsGuide('ops'), /insert_document/);
+  assert.match(opGuide('insert_document'), /read\(view='guide', id='document'\)/);
+  assert.equal(parseOps([{ op: 'insert_document', after: 's1/p3', attachment_id: 'a1' }]).errors.length, 0);
+  assert.equal(parseOps([{ op: 'insert_document', after: 's1/p3' }]).errors.length, 1);
+  // 모르는 op 의 오류 글은 insert_document 를 이름 목록에 싣는다, 쪽 구성 꼴(guide id='page')에는 없다(구조 op 가 아니다)
+  assert.match(parseOps([{ op: 'nope' }]).errors[0].error, /insert_document/);
+  assert.doesNotMatch(opsGuide('page'), /insert_document/);
 });
 
 test('그림이 든 문서 — 다른 문서면 그림 파일을 옮기고, 같은 그림은 다시 넣지 않는다 · 개체 id 는 문서 안에서 겹치지 않는다', { timeout: 180000 }, async (t) => {
@@ -146,7 +144,7 @@ test('그림이 든 문서 — 다른 문서면 그림 파일을 옮기고, 같�
   const guide = load(guideBytes);
   const guidePics = (allXml(guide).match(/<hp:pic\b/g) || []).length;
   const a1 = await upload(service, docId, rid, '다른 문서.hwpx', guideBytes);
-  const s1 = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: a1 }] }, user, AGENT);
+  const s1 = await service.agentEdit(docId, { rid, ops: [{ op: 'insert_document', after: 's1/p6', attachment_id: a1 }] }, user, AGENT);
   assert.ok(!s1.failed, JSON.stringify(s1.failed));
   assert.equal(s1.structure.result[0].figures, guidePics, JSON.stringify(s1.structure));
   await service.applyProposal(docId, s1.structure.pid, user);
@@ -160,7 +158,7 @@ test('그림이 든 문서 — 다른 문서면 그림 파일을 옮기고, 같�
   // ② 이 문서 사본 통째 — 같은 그림 파일은 다시 넣지 않는다(내용이 같으면 그 번호)
   const copyBytes = Buffer.from((await service.documentFile(docId, 'document')).bytes);
   const a2 = await upload(service, docId, rid, '사본.hwpx', copyBytes);
-  const s2 = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'insert_document', after: 's0/p0', attachment_id: a2 }] }, user, AGENT);
+  const s2 = await service.agentEdit(docId, { rid, ops: [{ op: 'insert_document', after: 's0/p0', attachment_id: a2 }] }, user, AGENT);
   assert.ok(!s2.failed, JSON.stringify(s2.failed));
   await service.applyProposal(docId, s2.structure.pid, user);
   const doc2 = await store.doc(docId);

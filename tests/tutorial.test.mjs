@@ -1,5 +1,5 @@
 // node --test tests/tutorial.test.mjs — 체험 계정(config.tutorial — server/tutorial.js)·관리자 AI 연결 공유와
-// 표준서식 작성 지침(get_writing_guide)·빈 줄 넣기(propose_insert blank). 화면 따라 하기(web/tutorial.js)는 Playwright 로 따로 본다.
+// 표준서식 작성 지침(read view=guide)·빈 줄 넣기(edit insert text:''). 화면 따라 하기(web/tutorial.js)는 Playwright 로 따로 본다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -58,7 +58,7 @@ test('튜토리얼: 시작마다 새 임시 문서·목록 제외·계정 격리
     assert.deepEqual([denied.status, denied.data.error], [503, 'TUTORIAL_API_UNAVAILABLE']);
     assert.equal((await A('/api/me')).tutorialApiOnly, true);
     assert.equal((await A('/api/me')).personalAi.active, false);
-    const none = await mcp(srv, srv.tokens.admin, 'claim_next_request', {});
+    const none = await mcp(srv, srv.tokens.admin, 'task', {});   // 2026-12-03: 맡기는 v3 task(인자 없음 = 다음 요청)
     assert.equal(none.none, true, '김검토 요청은 공유 대상이 아니다');
   } finally { await srv.stop(); }
 });
@@ -91,35 +91,37 @@ test('체험 누구나: 처음 접속 때 한 번 자동 시작·체험 문서�
     assert.deepEqual([example.route, example.request.status], ['example', 'done']);
     assert.deepEqual([(await B2(`/api/docs/${a1.docId}`)).tutorialOwnAi, (await B2(`/api/docs/${a1.docId}`)).tutorialApiOnly], [true, undefined]);
     assert.equal((await B2(`/api/docs/${other.id}`)).tutorialApiOnly, undefined);
-    assert.equal((await mcp(srv, srv.tokens.admin, 'claim_next_request', {})).none, true, '체험 문서가 아닌 요청은 공유 안 함');
+    assert.equal((await mcp(srv, srv.tokens.admin, 'task', {})).none, true, '체험 문서가 아닌 요청은 공유 안 함');
   } finally { await srv.stop(); }
 });
 
-test('표준서식: get_writing_guide(standard·지침·서식명세), get_request 에 작성 지침 안내, propose_insert blank=true 로 빈 줄 넣기', { timeout: 90000 }, async () => {
+// 2026-12-03: MCP 는 v3 하나 — 작성 지침은 read(view='guide')(서식 명세 id='spec'), 요청 내용(task)의 todo 에 표준서식 안내, 빈 줄은 edit 의 insert(text:'')
+// (예전 get_writing_guide·get_request 의 writingGuide·howTo·propose_insert blank=true 대신)
+test("표준서식: read(view='guide')(standard·지침·서식명세), task 의 todo 에 작성 지침 안내, edit insert(text:'') 로 빈 줄 넣기", { timeout: 90000 }, async () => {
   const srv = await startServer({ ai: 'off' });
   try {
     const A = srv.api('a'); const tk = srv.tokens.a;
     const doc = await uploadDoc(srv.base, tk, TUT, '결과보고서.hwpx');
     const plain = await uploadDoc(srv.base, tk, fixture('tool_memo_tracked.hwpx'), 'plain.hwpx');
-    const g = await mcp(srv, tk, 'get_writing_guide', { doc_id: doc.id });
+    const g = await mcp(srv, tk, 'read', { doc_id: doc.id, view: 'guide' });
     assert.equal(g.standard, true);
     assert.match(g.guide, /빈 줄/);
     assert.match(g.guide, /&본문 1\./);
-    assert.equal((await mcp(srv, tk, 'get_writing_guide', { doc_id: plain.id })).standard, false);
-    const spec = await mcp(srv, tk, 'get_writing_guide', { part: 'spec' });
+    assert.equal((await mcp(srv, tk, 'read', { doc_id: plain.id, view: 'guide' })).standard, false);
+    const spec = await mcp(srv, tk, 'read', { doc_id: doc.id, view: 'guide', id: 'spec' });
     assert.equal(spec.part, 'spec');
     assert.ok(spec.guide.length > 200 && spec.guide !== g.guide);
 
     const paras = await A(`/api/docs/${doc.id}/paragraphs`);
     const intro = paras.find((p) => /^이 보고서는/.test(p.text || ''));
     const req = (await A(`/api/docs/${doc.id}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '도입 문단 뒤에 빈 줄', route: 'queue', target: { ref: intro.ref } } })).request;
-    const view = await mcp(srv, tk, 'get_request', { doc_id: doc.id, request_id: req.rid });
-    assert.match(view.writingGuide || '', /get_writing_guide/);
-    assert.match(view.howTo, /^새 문단·표·서식을 만들면 get_writing_guide\(doc_id\)/, '작성 지침은 새 글·표·서식을 만들 때 읽는다');
-    await mcp(srv, tk, 'start_request', { doc_id: doc.id, request_id: req.rid });
-    const empty = await mcp(srv, tk, 'propose_insert', { doc_id: doc.id, after_ref: intro.ref, request_id: req.rid });
-    assert.match(empty.error, /blank/);
-    const p = await mcp(srv, tk, 'propose_insert', { doc_id: doc.id, after_ref: intro.ref, blank: true, request_id: req.rid, expected_attempt: 1 });
+    const view = await mcp(srv, tk, 'task', { doc_id: doc.id, request_id: req.rid });
+    assert.equal(view.surface, 'v3');
+    assert.match(view.todo, /표준서식 문서 — 새 문단·표·서식을 만들 때만 read\(view='guide'\) 를 먼저 읽는다/, '작성 지침은 새 글·표·서식을 만들 때 읽는다');
+    // 빈 줄은 text:'' — 예전 propose_insert 의 'blank:true 없이 글 없는 넣기 거절'은 v3 insert 에 없다(보고 — 서버 제안)
+    const receipt = await mcp(srv, tk, 'edit', { doc_id: doc.id, request_id: req.rid, expected_attempt: 1, ops: [{ op: 'insert', after: intro.ref, text: '' }] });
+    assert.equal(receipt.saved?.length, 1, JSON.stringify(receipt));
+    const p = (await A(`/api/docs/${doc.id}/proposals`)).find((x) => x.rid === req.rid);
     assert.deepEqual([p.type, p.blank, p.text], ['insert', true, '']);
     assert.ok(MT.renderProposalMemo(p).includes('빈 줄'));
     const ap = await A(`/api/docs/${doc.id}/proposals/${p.pid}/apply`, { method: 'POST' });

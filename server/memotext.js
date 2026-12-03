@@ -29,7 +29,7 @@ export function kindLabel(kind, preset) {
 export function presetLabel(preset) { return PRESET_LABEL[preset] || null; }
 
 /** 사람·AI 가 요약을 쓰기 전 기본 요약(지시 원문은 넣지 않는다). 처리 전 = 'AI 처리 대기' */
-const AUTO_STATE = { pending: 'AI 처리 대기', working: 'AI 처리 중', cancelled: '취소됨', failed: 'AI 처리 실패', done: '처리 완료' };
+const AUTO_STATE = { pending: 'AI 처리 대기', working: 'AI 처리 중', awaiting_answer: '사용자 답변 대기', cancelled: '취소됨', failed: 'AI 처리 실패', done: '처리 완료' };
 export function autoSummary(label, status = 'pending') { return `${label} 요청 — ${AUTO_STATE[status] || AUTO_STATE.pending}`; }
 
 // XML 1.0 에 쓸 수 없는 글자: C0 제어 문자(탭·줄바꿈·CR 은 됨)·U+FFFE·U+FFFF·짝 없는 대리 문자(u 플래그 — 짝이 맞는 것은 한 글자라 안 걸린다)
@@ -362,7 +362,7 @@ function acceptedLine(it, crOf) {
 
 // 메모 이력 줄에 싣는 요청 생애 기록(§9.3-3) — 제안 하나하나의 기록(proposals·apply·reject·undo·proposal-reopen·adopt·edit·comments·summary)은 빼고
 // 요청 log 에만 남긴다(웹 AI 작업 탭 '기록'). 옛 자료의 제안 다시 열기(action reopen, detail '#n 다시 열기')도 뺀다
-const LIFECYCLE = new Set(['request', 'working', 'done', 'failed', 'cancel', 'retry', 'resolve', 'reopen']);
+const LIFECYCLE = new Set(['request', 'working', 'done', 'failed', 'cancel', 'retry', 'ask', 'answer', 'resolve', 'reopen']);
 function lifecycleLog(log) {
   return (log || []).filter((e) => e && LIFECYCLE.has(e.action) && !(e.action === 'reopen' && /^(#\d+|안 \d+) 다시 열기/.test(String(e.detail ?? ''))))
     // 해결·다시 열림은 짧게(해결 기록의 '거절 n' 은 메모에 쓰지 않는다)

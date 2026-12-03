@@ -8,6 +8,7 @@
 //     (값은 메모리에서만 견주고 출력하지 않는다).
 //   · Node 런타임은 nodejs.org 공식 압축본을 받아 SHASUMS256.txt 로 확인한다(기본 판 = 이 스크립트를 돌린 Node 판 — 개발 PC 에서 시험한 판).
 //   · 시작 도우미·안내는 deploy/portable/ 에 있다. 결과: <out>/*.zip|*.tar.gz, SHA256SUMS.txt, release.json
+import { PATCHES as GENOFFICE_PATCHES } from '../integrations/genoffice/patches.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,18 +62,18 @@ const SERVER_FILES = [
   'scripts/ai-debug.mjs',
   // 웹에서 내려 주는 개인 실행기 ZIP·연결 점검·임시 터널·Claude Code 채널 준비
   'scripts/ai-worker.mjs', 'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/setup-user.bat', 'scripts/setup-user.ps1', 'scripts/run-settings.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs',
-  // agent/CLAUDE.md = 새 MCP 연결(기본 — 2026-11-17)의 채널 에이전트 지침, agent/v1/CLAUDE.md = 예전 연결(setup-agent.mjs --v1)의 지침 — 없으면 --v1 로 준비할 때 지침을 쓰지 못한다
-  'agent/CLAUDE.md', 'agent/v1/CLAUDE.md', 'agent/.claude/settings.json', 'agent/.claude/ai-debug-hook.mjs', 'agent/guides/figure-files.md', 'agent/guides/change-requests.md',
+  // agent/CLAUDE.md = MCP v3 채널 에이전트 지침(2026-12-03 — 예전 연결 지침 agent/v1/ 은 지웠다)
+  'agent/CLAUDE.md', 'agent/.claude/settings.json', 'agent/.claude/ai-debug-hook.mjs', 'agent/guides/figure-files.md', 'agent/guides/change-requests.md',
   // 편집기 엔진(서버 차례 새로 고침 + /vendor/rhwp-core)과 편집기 연결 모듈(/vendor/rhwp-editor)
   'vendor/rhwp/pkg/rhwp.js', 'vendor/rhwp/pkg/rhwp_bg.wasm', 'vendor/rhwp/pkg/cowork-engine.json',
   'vendor/rhwp/npm/editor/index.js', 'vendor/rhwp/npm/editor/transport.js', 'vendor/rhwp/npm/editor/document-agent-contract.js', 'vendor/rhwp/npm/editor/package.json',
   'node_modules/vue/dist/vue.esm-browser.prod.js', 'node_modules/vue/LICENSE', 'node_modules/vue/package.json',
-  // 관리자 MCP(server/admin-mcp.js)가 불러오는 실험 게이트웨이 — 없으면 서버가 시작하지 못한다(2026-11-10 개인용 앱 묶음을 풀어 켜 보다 발견: 11-05 에 생긴 import 가 목록에 없었다)
-  'experiments/mcp-lab/gateway.mjs', 'experiments/mcp-lab/instructions.mjs', 'experiments/mcp-lab/metrics.mjs', 'experiments/mcp-lab/local-files.mjs',
-  'experiments/mcp-lab/figures.mjs', 'experiments/mcp-lab/formatting.mjs',
+  // (관리자 실험 MCP 의 experiments/mcp-lab 은 2026-12-03 그 경로와 함께 묶음에서 뺐다 — MCP 는 v3 하나)
   // DOCX·PPTX·PDF(GenOffice) 연결 모듈 — server/office.js 가 불러온다(2026-11-30, 없으면 서버가 시작하지 못한다).
   // GenOffice CLI 번들(vendor/genoffice)은 묶지 않으므로 묶음판에서는 office 기능이 꺼진 채다(config.office.enabled 여도 genofficeAvailable false)
   'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/office-objects.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
+  // 2026-12-03 XLSX 피벗 고치기·칸 참조 따라가기(office-store·office-mcp 가 필요할 때 불러온다)
+  'integrations/genoffice/xlsx-pivot.mjs', 'integrations/genoffice/xlsx-refs.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
 ];
@@ -125,9 +126,11 @@ function genofficeNotices() {
     '실린 것: app/vendor/genoffice-cli/(GenOffice CLI 번들·jsdom 등 런타임 모듈·PDFium WASM), app/vendor/genoffice/apps/sheets/native/xlsx-engine/(Excel 계산 엔진 xlsx-sidecar),',
     'app/integrations/genoffice/electron-host/dist·web-apps/*/dist·web-docs/dist(GenOffice 앱 메인 코드와 편집기 화면의 빌드).',
     '',
-    'hwpx-cowork 가 바꾼 점(GenOffice 원본 소스 파일은 고치지 않았습니다):',
+    'hwpx-cowork 가 바꾼 점(GenOffice 원본 소스 파일은 고치지 않았습니다 — 아래 고침은 빌드할 때만 넣습니다):',
     '- 편집기 화면·앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 hwpx-cowork 의 연결 코드(integrations/genoffice 의 electron.cjs·electron-renderer.js·bridge-template.js)를 끼웠고, 편집기 안 GenOffice 자체 AI 단추를 숨겼습니다.',
     '- 빌드 결과에 남은 빌드 PC 의 경로 글자를 지웠습니다.',
+    // 2026-12-02 빌드 때 덧대는 GenOffice 고침(Apache-2.0 4조 — 바꾼 파일과 내용을 밝힌다). 표는 integrations/genoffice/patches.mjs 한 곳
+    ...GENOFFICE_PATCHES.map((p) => `- 빌드할 때 GenOffice 의 ${p.file} 를 고쳐 넣었습니다: ${p.summary}.`),
     '- 글꼴 파일은 GenOffice 원본(GenOffice 소스와 그 npm 패키지 KaTeX·pdf.js)에 든 것을 고치지 않은 그대로 실었습니다.',
     '',
   ].join('\n');
@@ -142,7 +145,7 @@ function genofficeNotices() {
 // 서버 app 의 시작 파일 — 여기서부터 상대 import 를 따라가 빠진 파일이 없는지 묶기 전에 확인한다(checkRelativeImports)
 const SERVER_ENTRIES = ['server/motion-themes.js', 'server/launcher.js', 'server/index.js', 'server/control-cli.js', 'server/mcp-stdio.js', 'scripts/ai-worker.mjs',
   'scripts/codex-agent.mjs', 'scripts/setup-agent.mjs', 'scripts/setup-personal.mjs', 'scripts/setup-worker.mjs', 'scripts/connection-info.mjs', 'scripts/quick-tunnel.mjs', 'portable/portable.mjs', 'portable/manager.mjs', 'portable/personal.mjs', 'cli/hwpx-mcp.mjs'];
-const WORKER_FILES = [...WORKER_PACKAGE_FILES, 'server/mcp-stdio.js', 'scripts/setup-agent.mjs', 'scripts/run-settings.mjs', 'docs/AGENT_SETUP.md', 'agent/CLAUDE.md', 'agent/v1/CLAUDE.md', 'agent/.claude/settings.json',
+const WORKER_FILES = [...WORKER_PACKAGE_FILES, 'server/mcp-stdio.js', 'scripts/setup-agent.mjs', 'scripts/run-settings.mjs', 'docs/AGENT_SETUP.md', 'agent/CLAUDE.md', 'agent/.claude/settings.json',
   'agent/guides/figure-files.md', 'agent/guides/change-requests.md'];
 // 트리 안에서 빼는 것: 편집기 빌드의 rhwp 예제 문서·쓰지 않는 옛 사본, 파이썬 캐시
 // web/quick/ = 운영 주소에 올리는 조사 보고 페이지(2026-11-12 한/글 2022 기능 대조 등) — 제품 묶음에는 넣지 않는다.

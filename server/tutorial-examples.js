@@ -13,11 +13,12 @@ export async function seedTutorialExamples(service, user, docId) {
     throw new Error(`지원하지 않는 예시 경로: ${url}`);
   };
   const tool = (name, a) => {
-    if (name === 'start_request') return offline.startRequest(docId, a.request_id, user, SEED_AGENT);
-    if (name === 'propose_changes') return offline.proposeMany(docId, a.proposals, user, SEED_AGENT, { rid: a.request_id });
-    if (name === 'complete_request') return offline.completeRequest(docId, a.request_id, { summary: a.summary }, user, SEED_AGENT);
-    if (name === 'fail_request') return offline.failRequest(docId, a.request_id, { error: a.error }, user, SEED_AGENT);
-    if (name === 'add_memo') return offline.replyMemo(docId, a.reply_to, '가상 자료의 조사 시기는 2025년 10월이며 348명 ÷ 400명 × 100 = 87%입니다. 실제 문서에서는 원자료를 첨부해 확인하세요.', user, SEED_AGENT);
+    // 시나리오 단계(server/manual-seed.js aiScenario — take·propose·complete·fail·reply)를 서비스로 바로 처리한다(MCP 를 부르지 않는다)
+    if (name === 'take') return offline.startRequest(docId, a.request_id, user, SEED_AGENT);
+    if (name === 'propose') return offline.proposeMany(docId, a.proposals, user, SEED_AGENT, { rid: a.request_id });
+    if (name === 'complete') return offline.completeRequest(docId, a.request_id, { summary: a.summary }, user, SEED_AGENT);
+    if (name === 'fail') return offline.failRequest(docId, a.request_id, { error: a.error }, user, SEED_AGENT);
+    if (name === 'reply') return offline.replyMemo(docId, a.reply_to, '가상 자료의 조사 시기는 2025년 10월이며 348명 ÷ 400명 × 100 = 87%입니다. 실제 문서에서는 원자료를 첨부해 확인하세요.', user, SEED_AGENT);
     throw new Error(`지원하지 않는 예시 도구: ${name}`);
   };
   await aiScenario({ api, tool, docId });

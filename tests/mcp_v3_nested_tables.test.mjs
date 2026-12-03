@@ -30,7 +30,7 @@ const cellText = (doc, key, row, col) => doc.tables().find((t) => t.key === key)
 
 test('v3 TSV: 안쪽 표마다 따로 블록 — 머리에 상위 표 열쇠와 칸(r·c), 병합 범위', async () => {
   const doc = await nestedTableDoc();
-  const text = pageTsvLines(textLines(doc, { surface: 'v3' }).lines).text;
+  const text = pageTsvLines(textLines(doc).lines).text;
   for (const [key, parent] of [[T1, `${T0} r1c1`], [T2, `${T1} r1c2`], [T3, `${T2} r0c1`], [T1b, `${T0} r3c2`]]) assert.match(text, new RegExp(`▦ ${key.replace(/[/#]/g, (m) => `\\${m}`)} 표 \\d×\\d · 상위 ${parent.replace(/[/#]/g, (m) => `\\${m}`)} · TSV`), key);
   assert.match(text, /▦ s0\/p2#t0 표 5×3 · 병합 r0c0:r0c2, r1c0:r2c0/);
   assert.match(text, /▦ s0\/p2\/n2\/n4\/n1#t0 표 2×3 · 상위 .* · 병합 r0c1:r1c1/);
@@ -39,7 +39,7 @@ test('v3 TSV: 안쪽 표마다 따로 블록 — 머리에 상위 표 열쇠와 
 test('v3: 4단 중첩·병합 칸에 칸 주소로 넣으면 그 칸에 들어간다(바깥·안쪽 다른 칸은 그대로)', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t);
   const want = [[T0, 0, 0, '사업 점검표'], [T0, 1, 0, '추진 내용'], [T1, 0, 0, '세부 항목'], [T1, 2, 0, 'B2'], [T2, 1, 0, 'C3'], [T3, 0, 1, 'D-가운데'], [T3, 1, 2, 'D4'], [T1b, 1, 1, 'E2'], [T0, 4, 1, 'A5']];
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops: want.map(([table, row, col, w]) => ({ op: 'replace', at: { table, row, col }, find: '', with: w })) }, user, 'codex');
+  const saved = await service.agentEdit(docId, { rid, ops: want.map(([table, row, col, w]) => ({ op: 'replace', at: { table, row, col }, find: '', with: w })) }, user, 'codex');
   assert.ok(!saved.failed, JSON.stringify(saved.failed));
   for (const p of (await service.listProposals(docId)).filter((x) => x.status === 'pending')) await service.applyProposal(docId, p.pid, user);
   const doc = await store.doc(docId);
@@ -50,40 +50,38 @@ test('v3: 4단 중첩·병합 칸에 칸 주소로 넣으면 그 칸에 들어�
 
 test('덮인 칸 주소: 그 병합 칸으로 받고 영수증 notes 에 알린다', { timeout: 60000 }, async (t) => {
   const { service, docId, rid } = await setup(t);
-  const out = await service.agentEdit(docId, { surface: 'v3', rid, dryRun: true, ops: [{ op: 'replace', at: { table: T3, row: 1, col: 1 }, find: '', with: 'X' }, { op: 'replace', at: { table: T3, row: 0, col: 1 }, find: '', with: 'Y' }] }, user, 'codex');
+  const out = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'replace', at: { table: T3, row: 1, col: 1 }, find: '', with: 'X' }, { op: 'replace', at: { table: T3, row: 0, col: 1 }, find: '', with: 'Y' }] }, user, 'codex');
   assert.ok(!out.failed, JSON.stringify(out.failed));
   assert.equal(out.notes.length, 1, JSON.stringify(out.notes));
   assert.match(out.notes[0].note, /칸 \(1, 1\)은 병합 칸 r0c1:r1c1 에 덮인 자리라 그 병합 칸\(row 0, col 1\)에 반영한다/);
 });
 
-test('칸 안 문단을 after 로 준 표·그림: v2 는 거절(조용히 표 밖에 두지 않는다), v3 는 표를 그 칸 안에(표 고치기 제안) · 그림은 둘 다 거절', async () => {
+// 2026-12-02 사용자 지시('표 안의 편집 = 본문 편집 — 근본적으로'): v3 는 칸 안 그림·칸 안 표의 단위 줄·주석도 받는다(그 전에는 거절이 기대값이었다 —
+// 바뀐 계약의 자세한 시험은 tests/mcp_v3_cell_objects.test.mjs). 2026-12-03 MCP 는 v3 하나 — 예전 연결(v2)의 거절을 보던 반쪽은 지웠다
+test('칸 안 문단을 after 로 준 표·그림: 조용히 표 밖에 두지 않고 그 칸 안에(표 고치기 제안)', async () => {
   const doc = await nestedTableDoc();
   const cellRef = doc.tables().find((x) => x.key === T0).cells.find((c) => c.row === 4 && c.col === 2).refs[0];
   const ops = [{ op: 'table', after: cellRef, rows: [['가', '나']] }, { op: 'figure', after: cellRef, svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>' }];
-  const v2 = prepareOps(doc, parseOps(ops).ok, { surface: 'v2' });
-  assert.equal(v2.errors.length, 2, JSON.stringify(v2.errors));
-  assert.match(v2.errors[0].error, /표 s0\/p2#t0 의 칸\(4, 2\) 안 문단입니다 — 표는 본문 문단 뒤에만/);
-  assert.match(v2.errors[0].error, /after:'s0\/p2'/);
-  assert.match(v2.errors[0].error, /insert 로 따로 넣지 않는다/);   // v2 오류의 꼴은 v2 꼴
-  assert.match(v2.errors[1].error, /그림은 본문 문단 뒤에만/);
-  const v3 = prepareOps(doc, parseOps(ops, { surface: 'v3' }).ok, { surface: 'v3', textRanges: true });
-  assert.equal(v3.errors.length, 1, JSON.stringify(v3.errors));
-  assert.match(v3.errors[0].error, /그림은 본문 문단 뒤에만/);
-  const v3t = prepareOps(doc, parseOps([ops[0]], { surface: 'v3' }).ok, { surface: 'v3', textRanges: true });
+  const v3 = prepareOps(doc, parseOps(ops).ok, { textRanges: true });
+  assert.deepEqual(v3.errors, []);
+  const both = v3.steps.flatMap((x) => x.items || []).filter((x) => x.input.type === 'table_edit');
+  assert.equal(both.length, 1, '같은 칸의 표·그림은 표 고치기 제안 하나');
+  assert.deepEqual(both[0].input.tableEdit.ops[0].paragraphs.map((e) => Object.keys(e).filter((k) => k !== 'near')[0]), ['table', 'text', 'figure']);
+  const v3t = prepareOps(doc, parseOps([ops[0]]).ok, { textRanges: true });
   assert.deepEqual(v3t.errors, []);
   const item = v3t.steps.flatMap((x) => x.items || []).find((x) => x.input.type === 'table_edit');
   assert.ok(item, JSON.stringify(v3t.steps));
   assert.deepEqual(item.input.tableEdit.ops, [{ op: 'cell_paragraphs', row: 4, col: 2, count: 1, paragraphs: [{ table: { rows: [['가', '나']], headerRows: 1 }, near: 0 }, { text: '', near: 0 }] }]);
-  // 단위·주석은 칸 안 표에 받지 않는다(v3 오류의 꼴은 v3 표 꼴 — 단위·주석 자리를 정하지 않는다).
+  // 단위·주석도 칸 안 표에 받는다(2026-12-02 — 단위 줄은 표 앞 칸 문단, 주석은 본문 표 주석 꼴).
   // 캡션은 2026-11-27 부터 받는다(사용자 결정 — 칸 안 표도 캡션 자리까지 본뜬다, tests/mcp_caption_position.test.mjs)
-  const cap = prepareOps(doc, parseOps([{ ...ops[0], unit: '명' }], { surface: 'v3' }).ok, { surface: 'v3' });
-  assert.match(cap.errors[0]?.error || '', /칸 안 표에는 unit·notes 를 줄 수 없습니다/);
-  assert.doesNotMatch(cap.errors[0].error, /insert 로 따로 넣지 않는다/);
-  const titled = prepareOps(doc, parseOps([{ ...ops[0], caption: '제목' }], { surface: 'v3' }).ok, { surface: 'v3' });
+  const cap = prepareOps(doc, parseOps([{ ...ops[0], unit: '명' }]).ok);
+  assert.deepEqual(cap.errors, []);
+  assert.deepEqual(cap.steps.flatMap((x) => x.items || []).find((x) => x.input.type === 'table_edit').input.tableEdit.ops[0].paragraphs[0], { text: '(단위: 명)', attach: 'unit', near: 0 });
+  const titled = prepareOps(doc, parseOps([{ ...ops[0], caption: '제목' }]).ok);
   assert.deepEqual(titled.errors, []);
   assert.equal(titled.steps.flatMap((x) => x.items || []).find((x) => x.input.type === 'table_edit').input.tableEdit.ops[0].paragraphs[0].table.caption, '제목');
-  // 본문 문단 뒤는 예전 그대로(두 연결)
-  for (const surface of ['v2', 'v3']) assert.deepEqual(prepareOps(doc, parseOps([{ op: 'table', after: 's0/p2', rows: [['가', '나']] }], { surface }).ok, { surface }).errors, []);
+  // 본문 문단 뒤는 예전 그대로
+  assert.deepEqual(prepareOps(doc, parseOps([{ op: 'table', after: 's0/p2', rows: [['가', '나']] }]).ok, { textRanges: true }).errors, []);
 });
 
 const tableXmlAt = (doc, key) => { const t = doc.tables().find((x) => x.key === key); const r = doc.resolve(t.ref); const x = r.sec.xml.slice(r.p.start, r.p.end); return x.slice(x.indexOf('<hp:tbl'), x.lastIndexOf('</hp:tbl>') + 9); };
@@ -96,9 +94,9 @@ test('v3 칸 안 새 표: 빈 칸 → 표만 든 문단 + 빈 문단(한/글·�
   const anchor = cellAt(doc, T0, 3, 1).refs[0];   // 바깥 표 넷째 줄 가운데(빈칸) — 뒤에 r3c2(안쪽 표)·r4 칸들이 있다
   const before = { tables: doc.tables().length, r4c1: cellAt(doc, T0, 4, 1).refs[0] };
   // 같은 요청에서 먼저 뒤 칸(r4c1) 바꿈 제안을 하나 둔다 — 칸 문단이 늘면 그 주소가 밀린다
-  const first = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'replace', at: { table: T0, row: 4, col: 1 }, find: '', with: 'A5' }] }, user, 'codex');
+  const first = await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: { table: T0, row: 4, col: 1 }, find: '', with: 'A5' }] }, user, 'codex');
   assert.ok(!first.failed, JSON.stringify(first.failed));
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table', after: anchor, rows: [['가', '나', '다'], ['1', '2', '3']], header_rows: 0 }] }, user, 'codex');
+  const saved = await service.agentEdit(docId, { rid, ops: [{ op: 'table', after: anchor, rows: [['가', '나', '다'], ['1', '2', '3']], header_rows: 0 }] }, user, 'codex');
   assert.ok(!saved.failed, JSON.stringify(saved.failed));
   const te = (await service.listProposals(docId)).find((p) => p.type === 'table_edit');
   assert.match(te.tableEdit.labels.join(' '), /셀\(4번째 줄 2번째 칸\)에 표 1개 넣기: \[표 2×3\]/);
@@ -134,13 +132,13 @@ test('v3 칸 안 새 표: 빈 칸 → 표만 든 문단 + 빈 문단(한/글·�
 
 test('v3 칸 안 새 표: 글이 있는 칸 문단 뒤(문단은 그대로) · 가장 안쪽 표의 칸에도 · like 는 그 표의 칸 테두리 · 병합', { timeout: 60000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t);
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'replace', at: { table: T3, row: 1, col: 2 }, find: '', with: '안쪽 칸 글' }] }, user, 'codex');
+  await service.agentEdit(docId, { rid, ops: [{ op: 'replace', at: { table: T3, row: 1, col: 2 }, find: '', with: '안쪽 칸 글' }] }, user, 'codex');
   for (const p of (await service.listProposals(docId)).filter((x) => x.status === 'pending')) await service.applyProposal(docId, p.pid, user);
   let doc = await store.doc(docId);
   const deep = cellAt(doc, T3, 1, 2).refs[0];
   const likeXml = tableXmlAt(doc, T1b);
   const likeBf = /borderFillIDRef="(\d+)"/.exec(likeXml.slice(likeXml.indexOf('<hp:tc')))[1];
-  const saved = await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table', after: deep, rows: [['a', 'b'], ['c', '']], header_rows: 0, merges: ['r1c0:r1c1'], like: T1b }] }, user, 'codex');
+  const saved = await service.agentEdit(docId, { rid, ops: [{ op: 'table', after: deep, rows: [['a', 'b'], ['c', '']], header_rows: 0, merges: ['r1c0:r1c1'], like: T1b }] }, user, 'codex');
   assert.ok(!saved.failed, JSON.stringify(saved.failed));
   for (const p of (await service.listProposals(docId)).filter((x) => x.status === 'pending')) await service.applyProposal(docId, p.pid, user);
   doc = await store.doc(docId);
@@ -168,7 +166,7 @@ test('칸 안 새 표의 꼴이 편집기 엔진(rhwp createTableInCellByPath �
   const { store, service, docId, rid } = await setup(t);
   let doc = await store.doc(docId);
   const anchor = cellAt(doc, T0, 4, 2).refs[0];
-  await service.agentEdit(docId, { surface: 'v3', rid, ops: [{ op: 'table', after: anchor, rows: [['', ''], ['', '']], header_rows: 0 }] }, user, 'codex');
+  await service.agentEdit(docId, { rid, ops: [{ op: 'table', after: anchor, rows: [['', ''], ['', '']], header_rows: 0 }] }, user, 'codex');
   for (const p of (await service.listProposals(docId)).filter((x) => x.status === 'pending')) await service.applyProposal(docId, p.pid, user);
   doc = await store.doc(docId);
   const shape = (d) => {
@@ -185,7 +183,7 @@ test('칸 안 새 표의 꼴이 편집기 엔진(rhwp createTableInCellByPath �
 test('v3 TSV: 칸 안 줄바꿈·큰따옴표는 큰따옴표로 감싼 한 칸(문단 나눔과 줄 나눔 모두 줄바꿈)', async () => {
   const doc = await nestedTableDoc();
   const { tableKey } = doc.insertTableAfter(0, 1, { headerRows: 0, rows: [['일정', '1단계\n2단계', '"가나" 팀']] }, { author: '시험' });
-  const lines = textLines(doc, { surface: 'v3' }).lines.filter((l) => l.table === tableKey && l.kind === 'tsv');
+  const lines = textLines(doc).lines.filter((l) => l.table === tableKey && l.kind === 'tsv');
   assert.equal(lines.length, 1);
   assert.equal(lines[0].text, '일정\t"1단계\n2단계"\t"""가나"" 팀"');
 });

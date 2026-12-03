@@ -2,11 +2,13 @@
 // §3(한글로 저장 kind=export)·§4.2~§4.4(실시간 문서의 AI 반영·글 되돌리기·작업 기록 메모 두 꼴)·§5(실시간 문서의 변경 요청 반영)·§6(시험 목록).
 // 서버는 시험 받침(tests/helpers/server.mjs)으로 빈 포트·임시 data·임시 config·모의 AI 로 띄운다(실제 API 를 부르지 않는다 — 요청은 route 'queue'
 // 로 만들고 에이전트 몫은 MCP 도구로 한다). 임시 config 에는 documents 구역이 없다(= 사용자 config 와 같다 → 새 문서·옛 문서 모두 실시간).
+// 2026-12-03(MCP 는 v3 하나): 에이전트 몫은 v3 작업 도구 — 맡기 task · 읽기 read · 제안·끝내기 edit(done) · 목록 list_documents. MCP 에는 반영 도구가 없다
+// (반영·거절은 사람 — 웹 REST). 예전 read_document 의 '문서 정보' 줄·apply_proposal(에이전트가 반영)은 없어졌다.
 // 편집기가 보내는 문서(밀어 넣기 본문)는 시험 안에서 엔진으로 만든다: /file?kind=working(+ X-Doc-Version) → 복제본에 글 고치기 → flattened → save
 // → PUT /live?base=<X-Doc-Version>. 동시 편집은 같은 기준 기록에서 두 개를 만든다.
-//  1) 설정 기본값·GET /api/docs·/:id 의 settings·canEdit·canConfigure · GET /api/users(토큰 없음) · MCP list_documents·read_document
+//  1) 설정 기본값·GET /api/docs·/:id 의 settings·canEdit·canConfigure · GET /api/users(토큰 없음) · MCP list_documents·read
 //  2) PATCH /settings: 권한(올린 사람·관리자만)·검사(BAD_SETTING)·editors 정리·WS doc settings·기록 없음(활동만)
-//  3) canEdit: 편집자 모두·지정한 사람·viewer·관리자·에이전트 — 밀어 넣기·수정본·반영·거절·resolve·MCP apply 403, 메모·AI 요청은 됨
+//  3) canEdit: 편집자 모두·지정한 사람·viewer·관리자·에이전트 — 밀어 넣기·수정본·반영·거절·resolve 403(MCP 에는 반영 도구 없음), 메모·AI 요청은 됨
 //  4) 밀어 넣기(고친 글만): 같은 기준 → clean·변경 추적 없음·WS doc changed live·기록 '실시간 편집'(버전 없음) · 바꿀 것 없음 → 커밋 없음
 //  5) 옛 기준 3-way(다른 문단·같은 문단 안 겹치지 않음) → clean false · 겹침은 나중 것(겹치지 않은 남의 고침은 남김) + conflicts·WS live-overwrite
 //  6) 문단 넣기·지우기(고친 글만 = 문단을 지움, 메모가 달린 문단은 글만) · 표 칸 · GONE · 오류(BAD_BASE·EMPTY·BAD_FILE·STALE_BASE·NOT_REALTIME·403)
@@ -116,7 +118,7 @@ async function buildSpanDoc() {
   return Buffer.from(await d.save());
 }
 
-/** MCP JSON-RPC 한 번(무상태) → 도구 결과 { isError, text, json } */
+/** MCP JSON-RPC 한 번(무상태 — v3 작업 도구) → 도구 결과 { isError, text(첫 텍스트), json } */
 async function mcp(base, token, name, args = {}, { agent = 'Claude Code', session } = {}) {
   const h = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` };
   if (session) h['X-Hwpx-Agent-Session'] = session;
@@ -135,6 +137,27 @@ async function mcpOk(base, token, name, args, opts) {
   if (r.isError) throw new Error(`MCP ${name}: ${r.text}`);
   return r.json;
 }
+/** v3 edit 을 저장한다(failed 없어야) → { rc(영수증), pids(ops 차례마다 제안 번호 — 영수증 saved 의 op·pid) } */
+async function mcpEdit(base, token, args, opts) {
+  const rc = await mcpOk(base, token, 'edit', args, opts);
+  if (!rc || rc.failed?.length || !rc.saved?.length) throw new Error(`MCP edit 저장 실패: ${JSON.stringify(rc).slice(0, 1500)}`);
+  return { rc, pids: args.ops.map((_, i) => rc.saved.find((s) => s.op === i)?.pid ?? null) };
+}
+/**
+ * op 마다 edit 한 번(done 은 마지막 호출에) → { rc(마지막 영수증), pids }. v3 edit 은 한 호출 안의 같은 종류 바꿈·같은 자리 넣기를 묶음(bundle — 화면·작업 기록
+ * 메모의 셈에서 항목 하나)으로 단다(server/mcp2/ops.js markBundles). 이 시험은 제안 하나하나의 반영·되돌리기와 '반영 n건 · 남은 제안 n건' 셈을 보므로
+ * 예전 도구처럼 묶음 없는 낱 제안으로 낸다
+ */
+async function mcpEditEach(base, token, { ops, done, ...args }, opts) {
+  const pids = []; let rc = null;
+  for (let i = 0; i < ops.length; i++) {
+    const one = await mcpEdit(base, token, { ...args, ops: [ops[i]], ...(done && i === ops.length - 1 ? { done } : {}) }, opts);
+    pids.push(one.pids[0]); rc = one.rc;
+  }
+  return { rc, pids };
+}
+/** 웹 REST 의 제안 목록에서 그 번호들(차례대로) */
+const proposalsOf = async (X, docId, pids) => { const all = await X(`/api/docs/${docId}/proposals`); return pids.map((pid) => all.find((p) => p.pid === pid)); };
 
 async function working(C, id) {
   const r = await C.res(`/api/docs/${id}/file?kind=working`);
@@ -250,10 +273,11 @@ try {
   const ld = await mcpOk(srv.base, srv.tokens.b, 'list_documents', {});
   const ldL = ld.find((x) => x.id === dL.id);
   ok(eq(ldL.settings, DEF) && ldL.canEdit === true, 'MCP list_documents 에 settings·canEdit(부른 사람 기준)');
-  const rd = await mcp(srv.base, tok('박보기'), 'read_document', { doc_id: dL.id });
-  const rdLine = rd.text.split('\n')[1] || '';
-  ok(!rd.isError && rdLine.startsWith('문서 정보: ') && eq(JSON.parse(rdLine.slice('문서 정보: '.length)), { settings: DEF, canEdit: false }) && rd.text.includes('[s0/p3] 넷째 문단'),
-    `MCP read_document 둘째 줄: ${rdLine}`);
+  // v3: 문서 설정·수정 권한은 list_documents 로(예전 read_document 둘째 줄 '문서 정보: {settings, canEdit}' 는 없다), 본문은 read
+  const ldV = (await mcpOk(srv.base, tok('박보기'), 'list_documents', {})).find((x) => x.id === dL.id);
+  const rd = await mcp(srv.base, tok('박보기'), 'read', { doc_id: dL.id });
+  ok(eq(ldV?.settings, DEF) && ldV.canEdit === false && !rd.isError && rd.text.includes('[s0/p3] 넷째 문단'),
+    `viewer 의 MCP: list_documents settings·canEdit false · read 본문 [s0/p3] — ${JSON.stringify({ settings: ldV?.settings, canEdit: ldV?.canEdit })}`);
 
   // ───────── 2. PATCH /settings ─────────
   section('PATCH /settings: 올린 사람·관리자만 · 값 검사 400 BAD_SETTING · editors 정리 · WS doc settings · 기록·버전 없음(활동만)');
@@ -305,8 +329,10 @@ try {
   };
   ok(Object.values(cDenied).every((r) => r.status === 403 && r.data.error === 'FORBIDDEN' && r.data.message === NO_EDIT),
     `지정한 사람에 없는 편집자 → 밀어 넣기·수정본·적용·거절·applyNow·편집본 올리기 모두 403 FORBIDDEN 「${NO_EDIT}」`);
+  // v3: MCP 에는 반영 도구가 없다(반영·거절은 사람 — 웹 REST). 예전 apply_proposal 은 '도구 없음'
   const mcpC = await mcp(srv.base, TC, 'apply_proposal', { doc_id: dL.id, proposal_id: pC.pid });
-  ok(mcpC.isError && mcpC.text.startsWith('오류(FORBIDDEN)'), `그 사람의 에이전트 MCP apply_proposal 도 막힘: ${mcpC.text.slice(0, 40)}`);
+  ok(mcpC.isError && /Tool apply_proposal not found/.test(mcpC.text) && (await C(`${DL}/proposals`)).find((p) => p.pid === pC.pid)?.status === 'pending',
+    `그 사람의 에이전트도 MCP 로 반영 못 함(도구 없음): ${mcpC.text.slice(0, 60)}`);
   const memoC = await C(`${DL}/memos`, { method: 'POST', body: { ref: 's0/p6', text: '최편집 의견' } });
   const reqC = await C(`${DL}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '다듬어 주세요', target: { ref: 's0/p6' }, route: 'queue' } });
   ok(memoC.id && reqC.queued === true, '수정 권한이 없어도 메모·AI 요청은 됨');
@@ -794,7 +820,9 @@ try {
   ok(unT.status === 'undone' && (await A(`${DQ}/changes`)).length === 0 && (await fileOf(A, dQ.id, 'working')).tables().length === 0 && !/<hp:tbl\b/.test(xmlOf(await fileOf(A, dQ.id, 'tracked')))
     && eq(await bodyTexts(A, dQ.id), qTexts0),
   '표 제안 되돌리기 → 표 문단째 지움(변경·표 XML 없음, 본문 그대로)');
-  const pF = await mcpOk(srv.base, TA, 'propose_figure', { doc_id: dQ.id, after_ref: 's0/p2', caption: '시험 그림', image_base64: makePng(90, 45).toString('base64'), file_name: 'q.png' }, AG);
+  // v3: 그림 파일은 첨부로 올려 edit 의 figure op(attachment_id)로 — 예전 propose_figure 의 image_base64 는 없다
+  const attQ = await A(`${DQ}/attachments`, { method: 'POST', body: makePng(90, 45), headers: { 'x-file-name': encodeURIComponent('q.png') } });
+  const [pF] = await proposalsOf(A, dQ.id, (await mcpEdit(srv.base, TA, { doc_id: dQ.id, ops: [{ op: 'figure', after: 's0/p2', caption: '시험 그림', attachment_id: attQ.aid }] }, AG)).pids);
   const apF = await A(`${DQ}/proposals/${pF.pid}/apply`, { method: 'POST' });
   const picQ = (await A(`${DQ}/changes`)).filter((c) => c.kind === 'object');
   ok(apF.status === 'applied' && picQ.length === 1 && picQ[0].label === '그림 넣음' && picQ[0].author === pF.by && picQ[0].ref === apF.insertedRef
@@ -1162,15 +1190,17 @@ try {
   const DR = `/api/docs/${dR.id}`;
   const q = await A(`${DR}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '회의록을 다듬어 주세요', target: { ref: 's0/p3' }, route: 'queue' } });
   const rid = q.request.rid;
-  await mcpOk(srv.base, TA, 'start_request', { doc_id: dR.id, request_id: rid }, AG);
-  const pc = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: dR.id, request_id: rid, proposals: [
-    { ref: 's0/p3', find: '사업 개요를', replace: '사업 개요와 목적을' },
-    { ref: 's0/p5', find: '총 ', replace: '' },
-    { ref: 's0/p6', find: '기대 효과를', replace: '기대 효과를 구체적으로' },
-  ] }, AG);
-  const [pr3, pr5, pr6] = pc.map((x) => x.proposal);
-  const pIns = await mcpOk(srv.base, TA, 'propose_insert', { doc_id: dR.id, request_id: rid, after_ref: 's0/p7', text: '덧붙인 문단입니다.' }, AG);
-  await mcpOk(srv.base, TA, 'complete_request', { doc_id: dR.id, request_id: rid, summary: '회의록 표현 네 곳을 다듬고 맺음말 뒤에 문단을 덧붙이도록 제안함.' }, AG);
+  // v3: 맡기 = task, 바꿈 셋·문단 추가·완료 = op 마다 edit(마지막에 done — 예전 start_request·propose_changes·propose_insert·complete_request; 묶음 없는 낱 제안 넷)
+  const bR = await mcpOk(srv.base, TA, 'task', { doc_id: dR.id, request_id: rid }, AG);
+  ok(bR?.request_id === rid && bR.surface === 'v3', `MCP task 로 요청 #${rid} 맡음(시도 ${bR?.attempt})`);
+  const eR = await mcpEditEach(srv.base, TA, { doc_id: dR.id, request_id: rid, expected_attempt: bR.attempt, ops: [
+    { op: 'replace', at: 's0/p3', find: '사업 개요를', with: '사업 개요와 목적을' },
+    { op: 'replace', at: 's0/p5', find: '총 ', with: '' },
+    { op: 'replace', at: 's0/p6', find: '기대 효과를', with: '기대 효과를 구체적으로' },
+    { op: 'insert', after: 's0/p7', text: '덧붙인 문단입니다.' },
+  ], done: '회의록 표현 네 곳을 다듬고 맺음말 뒤에 문단을 덧붙이도록 제안함.' }, AG);
+  ok(eR.rc.completed === true && eR.pids.every((p) => Number.isInteger(p)), `MCP edit: 제안 ${eR.pids.join('·')} 저장 + done 으로 완료`);
+  const [pr3, pr5, pr6, pIns] = await proposalsOf(A, dR.id, eR.pids);
   // 요약 메모는 대기 때 만들지 않고 첫 결과부터 만든다. 최신 요청의 메모 id 를 읽는다.
   const requestMemoId = (await A(`${DR}/requests/${rid}`)).memoId;
   let memoR = await memoText(A, dR.id, requestMemoId);
@@ -1188,8 +1218,11 @@ try {
   `편집자(요청자·관리자 아님)도 실시간 문서에서는 '기준에 바로 적용'(수정 권한) · 고친 글만 = 변경 추적 없이 수락 · appliedRange ${JSON.stringify({ start: a3.appliedRange?.start, end: a3.appliedRange?.end })}`);
   memoR = await memoText(A, dR.id, requestMemoId);
   ok(memoR.endsWith('\n결과: 반영 1건 · 남은 제안 3건') && !memoR.includes(' · 「') && !memoR.includes('이력:'), '요약 꼴 결과 줄: 반영 1건 · 남은 제안 3건(반영 목록·이력 줄 없음)');
+  // v3: 에이전트는 MCP 로 반영하지 못한다(반영 도구 없음 — 예전 apply_proposal 은 수정 권한 + allowAgentApply 면 됐다) → 사람이 웹 REST 로 반영
   const m6 = await mcp(srv.base, TA, 'apply_proposal', { doc_id: dR.id, proposal_id: pr6.pid }, AG);
-  ok(!m6.isError && m6.json.status === 'applied' && (await A(`${DR}/changes`)).length === 0, '편집자의 에이전트 MCP apply_proposal 도 실시간 문서에서는 됨(수정 권한 + allowAgentApply)');
+  ok(m6.isError && /Tool apply_proposal not found/.test(m6.text) && (await A(`${DR}/proposals`)).find((p) => p.pid === pr6.pid)?.status === 'pending', 'MCP 에는 반영 도구가 없음(에이전트는 반영 못 함)');
+  const a6 = await A(`${DR}/proposals/${pr6.pid}/apply`, { method: 'POST' });
+  ok(a6.status === 'applied' && (await A(`${DR}/changes`)).length === 0, '사람(웹 REST)의 반영 — 실시간 문서에서는 변경 추적 없이');
   // AI 작업 해결 버전은 마지막 버전에서 30분(config.documents.aiMilestoneMinutes 기본)이 지나야 생긴다(V4 §2.6) — 올림(v1) 시각을 31분 전으로
   { const mp = path.join(srv.dataDir, 'docs', dR.id, 'meta.json'); const mm = JSON.parse(fs.readFileSync(mp, 'utf-8')); mm.milestones.at(-1).at = new Date(Date.now() - 31 * 60000).toISOString(); fs.writeFileSync(mp, JSON.stringify(mm, null, 1)); }
   const res1 = await A(`${DR}/requests/${rid}/resolve`, { method: 'POST', body: { apply: 'rest' } });
@@ -1385,9 +1418,9 @@ try {
     `표 제안(표 안 캡션) — 실시간으로 표 문단을 지운 뒤 되돌리기 → 409, 다른 문단은 그대로(캡션 ${zpTa.captionRef} 은 표와 함께 지워짐) ${zT4.length} → ${zT5.length} · 되돌리기 ${zuT.status}`);
   const zq = await A(`${ZD}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '다듬어 주세요', target: { ref: 's0/p0' }, route: 'queue' } });
   // (표 문단을 지워 문단 번호는 처음과 같다: s0/p4 다섯째 · s0/p5 여섯째 · s0/p6 일곱째 · s0/p7 여덟째)
-  const zpc = await mcpOk(srv.base, TA, 'propose_changes', { doc_id: zD.id, request_id: zq.request.rid, proposals: [{ ref: 's0/p5', find: '입니다', replace: '합니다' }, { ref: 's0/p7', find: '맺음말', replace: '맺는말' }] }, AG);
-  const zpI = await mcpOk(srv.base, TA, 'propose_insert', { doc_id: zD.id, request_id: zq.request.rid, after_ref: 's0/p4', text: '넣은 문단' }, AG);
-  const [zp6, zp8] = zpc.map((x) => x.proposal);
+  // v3: 바꿈 둘·문단 추가 = op 마다 edit(예전 propose_changes·propose_insert — 묶음 없는 낱 제안 셋)
+  const zE = await mcpEditEach(srv.base, TA, { doc_id: zD.id, request_id: zq.request.rid, ops: [{ op: 'replace', at: 's0/p5', find: '입니다', with: '합니다' }, { op: 'replace', at: 's0/p7', find: '맺음말', with: '맺는말' }, { op: 'insert', after: 's0/p4', text: '넣은 문단' }] }, AG);
+  const [zp6, zp8, zpI] = await proposalsOf(A, zD.id, zE.pids);
   await A(`${ZD}/proposals/${zp6.pid}/apply`, { method: 'POST' }); await A(`${ZD}/proposals/${zpI.pid}/apply`, { method: 'POST' });
   await A(`${ZD}/proposals/${zp8.pid}/reject`, { method: 'POST' });
   const zT6 = await bodyTexts(A, zD.id);

@@ -1,9 +1,9 @@
 // office(DOCX·PPTX·XLSX) 요청의 첨부·모델 설정·실행기 처리(2026-12-01 — 사용자 지시 'HWPX 처럼 첨부·모델 설정, 기계적으로, HWPX MCP 에는 영향 없이').
 //  - 첨부: 올리기·문서 보기의 attachments·요청에 붙이기(목록만)·MCP read(view='attachment')(글은 나눠 읽기, 그림은 그대로)·지우면 '지워짐'
-//  - 모델 설정: options.runSettings(server/ai-run.js requestSettings 그대로) — Codex·Claude Code 만, 그 종류의 실행기만 맡는다
+//  - 모델 설정: options.runSettings(server/ai-run.js requestSettings 그대로) — Codex·Claude Code·Gemini CLI·Antigravity·API 실행기, 그 종류의 실행기만 맡는다
 //  - 실행기(server/worker.js office 갈래): HWPX 대기열이 빈 뒤 REST 로 맡고(요청 내용 brief = 종류별 MCP task 응답과 같은 꼴), 요청 설정을 적용해 모델(가짜)을
 //    job.type 'office'·job.kind 로 띄움 → 같은 세션으로 그 종류의 MCP 서버(/mcp/<종류>)에 붙어 첨부를 읽고 finish. 맡은 시간 늘리기·사용량은 REST
-//  - 브리지(server/codex-mcp.js) office 정책: 네 도구(task·read·edit·finish)만, doc_id·request_id·expected_attempt 고정, 주소는 /mcp/<종류> / HWPX 작업 검사는 그대로
+//  - 브리지(server/codex-mcp.js) office 정책: 다섯 도구(task·read·ask·edit·finish)만, doc_id·request_id·expected_attempt 고정, 주소는 /mcp/<종류> / HWPX 작업 검사는 그대로
 // 실제 server/index.js 를 임시 config(office 켬)·임시 data·빈 포트로. 모델·네트워크 호출 없음.
 // 실행: runtime\node.exe --test integrations/genoffice/tests/office-attach-run.test.mjs
 import test from 'node:test';
@@ -76,13 +76,16 @@ test('office 첨부·모델 설정: 올리기·요청에 붙이기·실행기 �
   assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
   assert.equal((await attach('x.txt', Buffer.from('x'), 'b')).status, 404);
 
-  // 요청: 첨부 + 모델 설정(Codex·모델·추론 강도). API 실행기는 office 를 맡지 않아 거절, 없는 첨부도 거절
+  // 요청: 첨부 + 모델 설정(Codex·Claude Code·Gemini CLI·Antigravity·API 실행기). 없는 첨부는 거절
   const run = { kind: 'codex', model: 'gpt-office-test', effort: 'high' };
   const r1 = await request({ text: '자료를 보고 첫 문단을 정리해 주세요', mode: 'edit', attachments: [a1.body.aid, a2.body.aid], options: { runSettings: run } });
   assert.equal(r1.status, 201, JSON.stringify(r1.body));
   assert.deepEqual(r1.body.options, { runSettings: run });
   assert.deepEqual(r1.body.attachments.map((a) => a.name), ['자료.txt', '그림.png']);
-  assert.equal((await request({ text: 'x', options: { runSettings: { kind: 'api', model: 'm' } } })).status, 400);
+  assert.equal((await request({ text: 'x', options: { runSettings: { kind: 'antigravity', model: 'gemini-4-neon-high', effort: 'high' } } })).status, 201);
+  assert.equal((await request({ text: 'x', options: { runSettings: { kind: 'gemini-cli', model: 'auto' } } })).status, 201);
+  assert.equal((await request({ text: 'x', options: { runSettings: { kind: 'api', model: 'm' } } })).status, 201);
+  assert.equal((await request({ text: 'x', options: { runSettings: { kind: 'unknown', model: 'm' } } })).status, 400);
   assert.equal((await request({ text: 'x', attachments: ['a99'] })).status, 404);
   const r2 = await request({ text: '', mode: 'ask', attachments: [a1.body.aid] });
   assert.equal(r2.status, 201, JSON.stringify(r2.body));
@@ -116,7 +119,8 @@ test('office 첨부·모델 설정: 올리기·요청에 붙이기·실행기 �
   assert.equal((await other.call('finish', { doc_id: doc.id, request_id: t1.rid, expected_attempt: 1, summary: 'x' })).code, 'NOT_OWNER');
   const model = await mcp(srv, 'a', { session: S1, agent: 'Claude Code' });
   t.after(() => model.client.close());
-  assert.deepEqual((await model.client.listTools()).tools.map((x) => x.name), ['task', 'read', 'edit', 'finish']);
+  // 2026-12-03 새 파일 만들기 create_file 이 더해졌다(server/office-mcp.js)
+  assert.deepEqual((await model.client.listTools()).tools.map((x) => x.name), ['task', 'read', 'ask', 'edit', 'create_file', 'finish']);
   assert.deepEqual((await model.call('read', { doc_id: doc.id, view: 'attachments' })).json.map((a) => a.aid), [a1.body.aid, a2.body.aid]);
   const part = await model.call('read', { doc_id: doc.id, view: 'attachment', id: a1.body.aid, max_chars: 20 });
   assert.equal(part.json.text, 'A'.repeat(20)); assert.equal(part.json.next_from, 20);
@@ -198,7 +202,7 @@ test('실행기 office 갈래: HWPX 대기열이 빈 뒤 맡고, 요청 모델 �
   assert.equal(worker.stats().completed, 1);
 });
 
-test('실제 브리지(server/codex-mcp.js)의 office 작업: 주소 /mcp/<종류>, 목록은 네 도구만, 문서·요청·시도는 연결이 채움, 다른 문서는 막힘', { skip: officeBlankAvailable('docx') ? false : '빈 문서 생성기 묶음 없음 — 미검증' }, async (t) => {
+test('실제 브리지(server/codex-mcp.js)의 office 작업: 주소 /mcp/<종류>, 목록은 다섯 도구만, 문서·요청·시도는 연결이 채움, 다른 문서는 막힘', { skip: officeBlankAvailable('docx') ? false : '빈 문서 생성기 묶음 없음 — 미검증' }, async (t) => {
   const { srv, doc, h, attach, request, get } = await setup(t);
   const a1 = await attach('자료.csv', Buffer.from('항목,값\n가,1\n', 'utf8'));
   const r = await request({ text: '표를 보고 정리', attachments: [a1.body.aid] });
@@ -211,7 +215,7 @@ test('실제 브리지(server/codex-mcp.js)의 office 작업: 주소 /mcp/<종�
   try {
     const [x, y] = InMemoryTransport.createLinkedPair(); await bridge.server.connect(y); await client.connect(x);
     const names = (await client.listTools()).tools.map((z) => z.name);
-    assert.deepEqual(names, ['task', 'read', 'edit', 'finish']);
+    assert.deepEqual(names, ['task', 'read', 'ask', 'edit', 'create_file', 'finish']);   // create_file — 2026-12-03
     // doc_id 를 주지 않아도 연결이 채운다
     const read = await client.callTool({ name: 'read', arguments: { view: 'attachment', id: a1.body.aid } });
     assert.match(JSON.parse(read.content[0].text).text, /항목/);
@@ -239,7 +243,7 @@ test('실제 브리지 office 작업 + 작업 폴더(2026-12-02): 파일 도구 
   try {
     const [x, y] = InMemoryTransport.createLinkedPair(); await bridge.server.connect(y); await client.connect(x);
     const names = (await client.listTools()).tools.map((z) => z.name);
-    assert.deepEqual(names, ['task', 'read', 'edit', 'finish', 'download_attachment_file', 'upload_result_file']);
+    assert.deepEqual(names, ['task', 'read', 'ask', 'edit', 'create_file', 'finish', 'download_attachment_file', 'upload_result_file']);   // create_file — 2026-12-03
     const got = parse(await client.callTool({ name: 'download_attachment_file', arguments: { attachment_id: a1.body.aid } }));
     assert.deepEqual(fs.readFileSync(got.path), PNG);
     assert.equal(got.name, '원본.png');
@@ -256,7 +260,7 @@ test('실제 브리지 office 작업 + 작업 폴더(2026-12-02): 파일 도구 
   assert.ok(!JSON.stringify(d.proposals).includes(srv.dataDir.replace(/\\/g, '\\\\')), '제안 기록에 서버 경로를 남기지 않는다');
 });
 
-test('브리지 office 작업 정책·첫 입력·CLI 설정: 네 도구만, doc_id·request_id·expected_attempt 고정, MCP 서버 이름 = 종류 / HWPX 작업 검사는 그대로', async () => {
+test('브리지 office 작업 정책·첫 입력·CLI 설정: 다섯 도구만, doc_id·request_id·expected_attempt 고정, MCP 서버 이름 = 종류 / HWPX 작업 검사는 그대로', async () => {
   const job = { type: 'office', kind: 'pptx', docId: 'o0123456789ab', requestId: 3, attempt: 2, surface: 'v3' };
   assert.equal(validateCodexJob(job), job);
   for (const bad of [{ ...job, surface: 'v2' }, { ...job, surface: undefined }, { ...job, docId: 'mx41b933709b08' }, { ...job, requestId: 0 }, { ...job, workflow: 'content_format' }, { ...job, kind: 'pdf' }, { ...job, kind: undefined }]) assert.throws(() => validateCodexJob(bad), { code: 'MCP_SCOPE' }, JSON.stringify(bad));
@@ -267,7 +271,7 @@ test('브리지 office 작업 정책·첫 입력·CLI 설정: 네 도구만, doc
   assert.throws(() => officeMcpUrl('http://h/mcp', 'pdf'), { code: 'MCP_SCOPE' });
   const p = codexToolPolicy(job, async () => { throw new Error('office 정책은 가드 호출을 쓰지 않는다'); });
   // 2026-12-02: 로컬 파일 도구 둘(작업 폴더가 있을 때 브리지가 보이는 것 — HWPX 와 같은 뜻)도 office 작업에 허용
-  for (const name of ['task', 'read', 'edit', 'finish', 'download_attachment_file', 'upload_result_file']) assert.equal(p.allows(name), true, name);
+  for (const name of ['task', 'read', 'ask', 'edit', 'finish', 'download_attachment_file', 'upload_result_file']) assert.equal(p.allows(name), true, name);
   for (const name of ['office_task', 'office_finish', 'slides_apply', 'slides_read', 'guide', 'info', 'get_request', 'save_result_file', 'get_attachment_file']) assert.equal(p.allows(name), false, name);
   assert.deepEqual(await p.bind('download_attachment_file', { attachment_id: 'a1' }), { attachment_id: 'a1', doc_id: job.docId });
   assert.deepEqual(await p.bind('upload_result_file', { path: 'out/x.png' }), { path: 'out/x.png', doc_id: job.docId, request_id: 3, expected_attempt: 2 });
@@ -297,6 +301,6 @@ test('브리지 office 작업 정책·첫 입력·CLI 설정: 네 도구만, doc
   assert.ok(!/mcp__hwpx|office_/.test(prompt), 'HWPX 도구·옛 office 도구 이름이 없다');
   assert.ok(!prompt.includes('<b>'), '자료 안의 태그 문자는 escape');
   const sys = officeSystemInstructions(brief);
-  assert.match(sys, /PPTX\(PowerPoint\)/); assert.match(sys, /task·read·edit·finish/); assert.match(sys, /addComment/);
+  assert.match(sys, /PPTX\(PowerPoint\)/); assert.match(sys, /task·read·ask·edit·finish/); assert.match(sys, /addComment/);
   assert.ok(!/office_/.test(sys));
 });

@@ -18,25 +18,16 @@ const timingSafe = (a, b) => crypto.timingSafeEqual(Buffer.from(hash(a)), Buffer
 const RETRIES_MS = [1000, 5000, 30000, 120000, 600000];
 const DAY = 86400000;
 const jobTime = job => Math.max(job.lastAttemptAt || 0, job.finishedAt || 0, Date.parse(job.event.timestamp) || 0);
+// 알림의 처리 순서는 v3 작업 도구 이름으로 적는다(2026-12-03 — MCP 는 v3 하나, 예전 이름 get_request·start_request·complete_request 의 설명은 지웠다). 구독·전달은 그대로
 export const EVENT_DEFINITION = {
   name: EVENT_NAME,
-  description: '내가 HWPX 웹에서 대기열로 보낸 새 AI 요청 또는 다시 요청한 작업. 자동 처리는 이 이벤트를 구독한다. 도착하면 get_request → start_request → 첨부는 get_attachment_file → Work 자체 도구로 처리 → 결과 파일은 save_result_file 또는 제안/의견 → complete_request. 본문 반영은 사람이 결정한다. 본인 요청만 전달된다.',
+  description: '내가 HWPX 웹에서 대기열로 보낸 새 AI 요청 또는 다시 요청한 작업. 자동 처리는 이 이벤트를 구독한다. 도착하면 task(doc_id=document_id, request_id)로 맡는다(요청 내용이 함께 온다) → 필요할 때만 read → 첨부 원본은 get_attachment_file → Work 자체 도구로 처리 → 결과 파일은 save_result_file → edit(ops, done=공유 요약)(쓰기 없이 끝내면 finish). 본문 반영은 사람이 결정한다. 본인 요청만 전달된다.',
   delivery: ['webhook'],
   inputSchema: { type: 'object', properties: { document_id: { type: 'string', description: '이 문서의 내 요청만 감시. 생략하면 모든 문서의 내 요청.' } }, additionalProperties: false },
   payloadSchema: { type: 'object', properties: { document_id: { type: 'string' }, request_id: { type: 'integer' }, attempt: { type: 'integer' }, kind: { type: 'string' }, url: { type: 'string' } }, required: ['document_id', 'request_id', 'attempt', 'kind', 'url'], additionalProperties: false },
 };
 export const TUTORIAL_EVENT_DEFINITION = {
   ...EVENT_DEFINITION, name: TUTORIAL_EVENT_NAME,
-  description: '관리자 공유 ChatGPT가 처리할 사용자들의 튜토리얼 AI 요청. 일반 문서·준비된 예시·튜토리얼 6은 제외한다. get_request → start_request → 제안/의견 → complete_request 순서로 처리하고 본문 반영은 사람이 결정한다.',
-};
-// 새 MCP 연결(작업 도구 넷 — server/mcp2.js, 2026-11-17 부터 서버 기본)에서 보이는 설명: 같은 이벤트·같은 알림 내용이고 처리 순서만 그 연결의 도구 이름으로 적는다
-// (예전 이름 get_request·start_request·complete_request 는 새 연결에 없다). 구독·전달은 연결 종류와 상관없다
-export const EVENT_DEFINITION_V2 = {
-  ...EVENT_DEFINITION,
-  description: '내가 HWPX 웹에서 대기열로 보낸 새 AI 요청 또는 다시 요청한 작업. 자동 처리는 이 이벤트를 구독한다. 도착하면 task(doc_id=document_id, request_id)로 맡는다(요청 내용이 함께 온다) → 필요할 때만 read → 첨부 원본은 get_attachment_file → Work 자체 도구로 처리 → 결과 파일은 save_result_file → edit(ops, done=공유 요약)(쓰기 없이 끝내면 finish). 본문 반영은 사람이 결정한다. 본인 요청만 전달된다.',
-};
-export const TUTORIAL_EVENT_DEFINITION_V2 = {
-  ...TUTORIAL_EVENT_DEFINITION,
   description: '관리자 공유 ChatGPT가 처리할 사용자들의 튜토리얼 AI 요청. 일반 문서·준비된 예시·튜토리얼 6은 제외한다. task(doc_id=document_id, request_id) → 필요할 때만 read → edit(ops, done=요약) 순서로 처리하고 본문 반영은 사람이 결정한다.',
 };
 
@@ -181,7 +172,7 @@ export function createMcpEvents({ config, service, hub, oauth, now = () => Date.
     for (const meta of metas.values()) for (const request of meta.requests || []) {
       if (request.status !== 'pending' || request.route !== 'queue' || request.example) continue;
       const attempt = service._attempt(request);
-      const retried = [...(request.log || [])].reverse().find(item => item.action === 'retry');
+      const retried = [...(request.log || [])].reverse().find(item => item.action === 'retry' || item.action === 'answer');
       const at = Date.parse(retried?.at || request.at);
       if (!Number.isFinite(at)) continue;
       const eventId = `evt_${hash(JSON.stringify([meta.id, request.rid, attempt])).slice(0, 40)}`;
@@ -256,11 +247,9 @@ export function createMcpEvents({ config, service, hub, oauth, now = () => Date.
   if (autoStart) { timer = setInterval(kick, 1000); timer.unref?.(); kick(); }
   return {
     enabled,
-    // surface 'v2' = 새 MCP 연결로 물었다(설명의 처리 순서만 그 연결의 도구 이름으로) — server/mcp-modern.js 가 요청마다 넘긴다
-    list(user, { surface = null } = {}) {
+    list(user) {
       if (!enabled()) throw err(-32026, 'MCP Events is disabled', { feature: 'events' });
-      const v2 = surface === 'v2' || surface === 'v3';
-      return { events: [v2 ? EVENT_DEFINITION_V2 : EVENT_DEFINITION, ...(service.tutorialChatGPTUser?.(user) ? [v2 ? TUTORIAL_EVENT_DEFINITION_V2 : TUTORIAL_EVENT_DEFINITION] : [])] };
+      return { events: [EVENT_DEFINITION, ...(service.tutorialChatGPTUser?.(user) ? [TUTORIAL_EVENT_DEFINITION] : [])] };
     },
     hasTutorialSubscriber() { return Object.values(data().subscriptions).some(sub => sub.name === TUTORIAL_EVENT_NAME && !sub.filters.document_id && validSubscription(sub)); },
     tutorialRequestStatus(docId, rid, attempt) {

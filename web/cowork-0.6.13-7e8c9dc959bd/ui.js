@@ -193,11 +193,9 @@ const KIND_HELP = {
 /** [프롬프트 복사] 설명(요청 창·결과 창·AI 작업 탭 카드) */
 export const COPY_TIP = 'ChatGPT Work 등 MCP로 연결한 AI 대화창에 붙여 넣을 문장을 복사합니다';
 
-/** 연결한 AI 대화창(MCP)에 붙여 넣을 문장(글은 menumodel.js) — 도구 이름은 이 서버의 MCP 기본 연결(features.mcpDefault, 기본 'v3')을 따른다.
- *  features 에 mcpDefault 가 없으면 기본이 예전 연결이던 판의 서버다(web/ 은 서버 재시작 없이 바로 보인다) */
+/** 연결한 AI 대화창(MCP)에 붙여 넣을 문장(글은 menumodel.js) — MCP v3 작업 도구(task·read·edit·finish) 꼴(2026-12-03 — 연결은 v3 하나) */
 export function agentPrompt(d, r) {
-  const f = state.config?.features;
-  return agentPromptText(d, r, kinds(), { surface: f ? (f.mcpDefault || 'v1') : 'v3' });
+  return agentPromptText(d, r, kinds());
 }
 
 export const FormatPreview = {
@@ -861,6 +859,7 @@ function lateMinutes(r) {
 export function requestPhase(d, r) {
   if (!r) return '';
   switch (r.status) {
+    case 'awaiting_answer': return isMeName(d, r.by) ? 'act' : 'hold';
     case 'pending': return lateMinutes(r) ? 'late' : 'wait';
     case 'working': { const x = Date.parse(r.claim?.expires || ''); return r.claim?.expired || (Number.isFinite(x) && x < nowMs()) ? 'late' : 'run'; }
     case 'done': {
@@ -886,7 +885,7 @@ export function requestGlance(d, list) {
     else if (ph === 'wait' || ph === 'late') { wait++; if (ph === 'late') late++; }
   }
   const out = [];
-  if (act) out.push({ ph: 'act', n: act, tip: `확인 필요 ${act}건 — 도착한 제안을 반영하거나 거절하세요` });
+  if (act) out.push({ ph: 'act', n: act, tip: `확인 필요 ${act}건 — 질문이나 제안을 확인하세요` });
   if (run) out.push({ ph: 'run', n: run, tip: `AI 처리 중 ${run}건` });
   if (wait) out.push({ ph: late ? 'late' : 'wait', n: wait, tip: late ? `응답 대기 ${wait}건 — ${late}건은 오래 응답이 없습니다` : `응답 대기 ${wait}건 — 보냈고 AI가 아직 맡지 않음` });
   return out;
@@ -907,6 +906,7 @@ export function requestBadge(d, r) {
   const cls = phase ? `ph-${phase}` : '';
   const out = (label, title) => ({ label, cls, who, title, phase });
   switch (r.status) {
+    case 'awaiting_answer': return out('사용자 답변 대기', t('요청자의 답을 받으면 AI가 이어서 처리합니다'));
     case 'pending': {
       const late = phase === 'late' ? ` · ${lateMinutes(r)}분째 응답 없음` : '';
       const wait = requestWait(r);
@@ -1016,6 +1016,10 @@ const ADOPT_FAIL = {
 };
 // store 의 adoptProposal 이 결과(성공·실패 이유)를 알림으로 띄운다 — 여기서는 던진 오류만 알린다
 export async function adoptWith(d, p) {
+  // [hwpx-cowork] 2026-12-02 편집기가 저절로 다시 여는 중이면(메모 맞추기 — AI 작업이 끝나 작업 기록 메모가 생긴 직후 등) 끝날 때까지 기다린다
+  // (store.js editorSettled 와 같은 뜻 — 그 사이 누른 [반영]이 '편집기를 여는 중'으로 실패하지 않게)
+  const e0 = d?.editor;
+  if (e0 && typeof e0.reopening === 'function' && typeof e0.whenIdle === 'function' && e0.reopening()) { try { await e0.whenIdle(10000); } catch { /* 아래 검사가 알린다 */ } }
   if (!editorOf(d)) { toast(ADOPT_FAIL.NO_EDITOR); return { ok: false, reason: 'NO_EDITOR' }; }
   try { return (await d.adoptProposal(p)) || { ok: true }; } catch (e) { toastError(e, `제안 #${p.pid}: `); return { ok: false, reason: 'ERROR', message: e.message }; }
 }
