@@ -9,7 +9,7 @@ const labels = {
   page_setup: '용지·여백', page_number: '쪽 번호',
 };
 export const PAGE_KINDS = ['page_setup', 'page_number'];
-export const usable = (k) => !!(k.agency || k.macrosOnly);
+export const usable = (k) => k.agency?.format !== 'pptx' && !!(k.agency || k.macrosOnly);
 
 // [hwpx-cowork] 2026-12-04 이 문서의 기관 서식이 바뀌었음을 패널·문서 옵션·리본(app.js)이 서로 알린다 — detail { doc, skill|null }
 export const AGENCY_ASSIGNED_EVENT = 'hwpx-agency-assigned';
@@ -29,10 +29,19 @@ export async function runSkillMacro(k, m, index, { getAutomation, stillWritable,
   const automation = getAutomation();
   if (!automation) throw new Error('편집기가 아직 준비되지 않았습니다.');
   const url = '/api/chat/skills/' + encodeURIComponent(k.id) + '/macros/' + index + '?version=' + k.version;
-  let changed;
-  if (m.kind === 'table_look') {
+  let changed; let created = false;
+  // [hwpx-cowork] 2026-12-04 표 단추(kind 'table' + source — 사용자 지시): 커서가 본문 표에 있으면 꼴 입히기, 표 밖이면 그 표를 만든다(적용할 대상이 없으면 생성)
+  const tableButton = m.kind === 'table' && !!m.source;
+  const spot = tableButton ? selectedBodyTable(automation, { optional: true }) : null;
+  if (tableButton && !spot.target && !spot.inTable) {
+    const data = await api(url + '&create=1', { signal });
+    if (!(data instanceof ArrayBuffer)) throw new Error('표 조각을 받지 못했습니다.');
+    if (signal?.aborted || !stillWritable() || getAutomation() !== automation) return false;
+    changed = runAgencyMacro(automation, m.insert === 'skeleton' ? 'skeleton' : 'table', new Uint8Array(data), m.page, { lead: m.lead });
+    created = true;
+  } else if (m.kind === 'table_look' || tableButton) {
     // 표를 먼저 확인한다(서버에 문서를 보내기 전에) — 없으면 바로 안내
-    const target = selectedBodyTable(automation);
+    const target = spot?.target || selectedBodyTable(automation);
     const data = await api(url.replace('?', '/apply?') + '&table=' + encodeURIComponent(target.key), { method: 'POST', raw: true, body: target.bytes, signal });
     if (!(data instanceof ArrayBuffer)) throw new Error('표 꼴 조각을 받지 못했습니다.');
     const bytes = new Uint8Array(data);
@@ -44,7 +53,7 @@ export async function runSkillMacro(k, m, index, { getAutomation, stillWritable,
     const payload = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
     changed = runAgencyMacro(automation, m.kind, payload, m.page, { lead: m.lead });
   }
-  toast(changed ? m.name + (m.kind === 'table_look' ? ' — 표 꼴을 입혔습니다.' : PAGE_KINDS.includes(m.kind) ? ' — 맞췄습니다.' : ' — 넣었습니다.') : (PAGE_KINDS.includes(m.kind) ? '이미 같은 값입니다.' : '이미 요청한 서식입니다.'));
+  toast(changed ? m.name + (created ? ' — 표를 만들었습니다.' : m.kind === 'table_look' || tableButton ? ' — 표 꼴을 입혔습니다.' : PAGE_KINDS.includes(m.kind) ? ' — 맞췄습니다.' : ' — 넣었습니다.') : (PAGE_KINDS.includes(m.kind) ? '이미 같은 값입니다.' : '이미 요청한 서식입니다.'));
   return true;
 }
 
@@ -120,6 +129,9 @@ export const AgencyMacroMenu = {
     '<template v-if="part(k,\'skeleton\').length"><h3>뼈대 넣기</h3>' +
     '<button v-for="m in part(k,\'skeleton\')" :key="\'s\'+m.i" type="button" data-kind="skeleton" :disabled="busy || !writable" @click="run(k,m)">' +
     '<span>{{ m.name }}</span><small v-if="m.use">{{ m.use }}</small><small v-if="m.lead" class="agency-lead">문서 맨 앞에 넣는 뼈대입니다</small></button></template>' +
+    '<template v-if="part(k,\'table\').length"><h3>표</h3>' +
+    '<button v-for="m in part(k,\'table\')" :key="\'b\'+m.i" type="button" data-kind="table" :disabled="busy || !writable" @click="run(k,m)">' +
+    '<span>{{ m.name }}</span><small>표 안에서 누르면 꼴 입히기 · 표 밖에서 누르면 새 표</small><small v-if="m.lead" class="agency-lead">문서 맨 앞에 넣는 뼈대입니다</small></button></template>' +
     '<template v-if="part(k,\'table_look\').length"><h3>표 꼴 입히기</h3>' +
     '<button v-for="m in part(k,\'table_look\')" :key="\'t\'+m.i" type="button" data-kind="table_look" :disabled="busy || !writable" @click="run(k,m)">' +
     '<span>{{ m.name }}</span><small>본문 표를 선택한 뒤 누르세요</small></button></template>' +
@@ -137,13 +149,13 @@ export const AgencyMacroMenu = {
     const skills = ref([]), error = ref(''), busy = macroBusy, loading = ref(true), assignedId = ref(null);
     const requests = new AbortController();
     const ordered = computed(() => {
-      const list = skills.value.filter(k => k.macros?.length);
+      const list = skills.value.filter(k => k.agency?.format !== 'pptx' && k.macros?.length);
       const i = list.findIndex(k => k.id === assignedId.value);
       if (i > 0) list.unshift(...list.splice(i, 1));
       return list;
     });
     const part = (k, kind) => k.macros.map((m, i) => ({ ...m, i }))
-      .filter(m => kind === 'legacy' ? !['skeleton', 'table_look', ...PAGE_KINDS].includes(m.kind) : kind === 'page' ? PAGE_KINDS.includes(m.kind) : m.kind === kind);
+      .filter(m => kind === 'legacy' ? !['skeleton', 'table_look', ...PAGE_KINDS].includes(m.kind) && !(m.kind === 'table' && m.source) : kind === 'page' ? PAGE_KINDS.includes(m.kind) : kind === 'table' ? m.kind === 'table' && !!m.source : m.kind === kind);
     onMounted(async () => {
       try {
         const { skills: list } = await api('/api/chat/skills', { signal: requests.signal });

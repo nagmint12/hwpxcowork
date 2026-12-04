@@ -491,7 +491,7 @@ function maskParagraphs(sec, names) {
 
 // [hwpx-cowork] 2026-12-04 책갈피 이름·링크의 Path/Command·도형 설명은 hp:t 밖에 있다.
 // 필드 Command의 wstring 길이(UTF-16)를 보존하고, 같은 이름을 참조하는 다른 필드에도 같은 가리기를 적용한다.
-function maskFixedLength(value, names) {
+export function maskFixedLength(value, names) {
   return applyEdits(value, personalMatches(value, names).map(h => ({
     ...h, insert: h.insert.slice(0, h.end - h.start).padEnd(h.end - h.start, '○'),
   })));

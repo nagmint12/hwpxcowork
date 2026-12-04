@@ -16,6 +16,7 @@ const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigravity', '
 
 // 대화 탭 = HWPX 문서의 대화 탭과 같은 부품(chat.js ChatTab — 처음 열 때 읽는다). 서버는 /api/office/<id>/chat(server/chat.js 그대로 + office 어댑터)
 const ChatTab = defineAsyncComponent(() => import('./chat.js').then((m) => m.ChatTab));
+const PptxAgency = defineAsyncComponent(() => import('./pptx-agency.js').then(m => m.PptxAgency));
 
 const POLL_MS = 2000;
 const KIND_LABEL = { docx: 'Word', pptx: 'PowerPoint', xlsx: 'Excel', pdf: 'PDF', md: 'Markdown', html: 'HTML' };
@@ -112,7 +113,7 @@ const OfficeCite = {
 };
 
 export const GenofficeView = {
-  components: { RequestQuestion, ChatTab, AttachChips, DropZone, OfficeResults, OfficeCite },
+  components: { RequestQuestion, ChatTab, PptxAgency, AttachChips, DropZone, OfficeResults, OfficeCite },
   props: { id: { type: String, required: true }, active: Boolean },
   emits: ['state', 'unavailable'],
   template: `<div class="gof" :data-kind="doc && doc.kind" data-testid="genoffice-view">
@@ -133,7 +134,7 @@ export const GenofficeView = {
         </button>
       </div>
     </Teleport>
-    <div class="gof-main">
+    <div class="gof-main" :class="{ 'gof-agency-open': tab === 'agency' }">
       <div class="gof-editor">
         <div v-if="doc && doc.editable" role="group" aria-label="AI 제안 검토" class="gof-review-bar" :data-status="reviewTarget?.status || 'empty'" :data-pid="reviewTarget?.pid">
           <strong>AI 제안</strong>
@@ -161,7 +162,9 @@ export const GenofficeView = {
         <div class="tabs" role="tablist" aria-label="AI 작업 창 탭">
           <button type="button" role="tab" :aria-selected="tab === 'work'" :class="{ active: tab === 'work' }" data-tab="ai" data-testid="gof-tab-work" @click="pickTab('work')">AI 작업<span v-for="g in glance" :key="g.ph" class="cnt" :class="'ph-' + g.ph" :title="g.tip" :data-testid="g.ph === 'act' ? 'gof-pending' : null">{{ g.n }}</span></button>
           <button v-if="chatOn" type="button" role="tab" :aria-selected="tab === 'chat'" :class="{ active: tab === 'chat' }" data-tab="chat" data-testid="gof-tab-chat" @click="pickTab('chat')">대화</button>
+          <button v-if="cfg?.pptxAgency && doc?.kind === 'pptx'" type="button" role="tab" :aria-selected="tab === 'agency'" :class="{active: tab === 'agency'}" @click="pickTab('agency')">기관 서식</button>
         </div>
+        <div v-if="tab === 'agency' && cfg?.pptxAgency && doc?.kind === 'pptx'" class="gof-pane"><PptxAgency :can-edit="canEdit" :chat-on="chatOn" :selection="pptxSelection" :prepare="prepareAgency" @chat="agencyChat" @applied="agencyApplied" @saved="agencySaved"/></div>
         <div v-if="chatOn" v-show="tab === 'chat'" class="gof-pane gof-chat-pane" data-testid="gof-chat-pane"><ChatTab/></div>
         <div v-show="tab === 'work'" class="gof-pane gof-work-pane tab-ai" data-testid="gof-work-pane">
         <!-- [hwpx-cowork] 2026-11-30 HWPX AI 작업 탭과 같은 꼴(panels.js AiTab · ui.js Composer 의 클래스): '새 요청' 카드 = 대상 칩 · 종류 칩 · 지시 · ✦ 보내기, 그 아래 'AI 작업' 목록 -->
@@ -261,6 +264,22 @@ export const GenofficeView = {
     // [hwpx-cowork] 2026-11-30 사용자 지시: AI 작업이 먼저(맨 앞·처음 열면 이 탭), 대화는 그 뒤
     const tab = ref('work');
     const pickTab = (t) => { tab.value = t; };
+    function agencyChat(skill) { store.s.chatIntent = { skill }; tab.value = 'chat'; }
+    function agencySaved() { store.s.skillRevision = (store.s.skillRevision || 0) + 1; }
+    async function pptxSelection() {
+      const sel = await control({ cmd: 'selection' });
+      if (sel?.status !== 'ok' || !Number.isInteger(sel.result?.slide)) throw new Error('편집기에서 사용할 슬라이드를 선택해 주세요.');
+      return sel.result;
+    }
+    async function prepareAgency() {
+      await saveEditor();
+      const opened = bridge()?.state?.version;
+      return opened ?? doc.value.version;
+    }
+    async function agencyApplied(updated) {
+      doc.value = updated; store.sync(updated);
+      await followVersion(updated);
+    }
     watch(chatOn, (on) => { if (!on) tab.value = 'work'; });
     const pendingCount = computed(() => (doc.value?.proposals || []).filter((p) => p.status === 'pending').length);
     // AI 작업 탭의 진행 단계별 수 — HWPX 탭(ui.js requestGlance)과 같은 말·색: 확인 필요(반영·거절을 기다리는 제안) · AI 처리 중 · 응답 대기
@@ -367,7 +386,7 @@ export const GenofficeView = {
       }
     }
     function schedule() { clearTimeout(timer); if (!stopped) timer = setTimeout(async () => { if (props.active) await refresh(); schedule(); }, POLL_MS); }
-    onMounted(async () => { cfg.value = await officeConfig(); await refresh(); schedule(); });
+    onMounted(async () => { cfg.value = await officeConfig(); store.s.pptxAgency = !!cfg.value.pptxAgency; await refresh(); schedule(); });
     onBeforeUnmount(() => { stopped = true; clearTimeout(timer); });
     watch(() => props.active, (v) => { if (v) refresh(); });
 
@@ -587,7 +606,7 @@ export const GenofficeView = {
       catch (e) { toastError(e); }
     }
     return { aiOn, refresh, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
-      selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act,
+      selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act, pptxSelection, prepareAgency, agencyApplied, agencyChat, agencySaved,
       // 고른 곳·자리 옮기기(2026-12-03)
       target, clearTarget, gotoTarget, gotoStored,
       // 첨부·모델 설정(2026-12-01)

@@ -20,6 +20,9 @@ import { OfficeAppHost, officeAppsAvailable, encodeWire, decodeWire } from '../o
 import { OFFICE_KINDS } from '../../integrations/genoffice/office-store.mjs';
 import { createOfficeMcpEndpoints, officeBrief, OFFICE_MCP_KINDS } from '../office-mcp.js';
 import { withAiDebug, debugRecord, currentAiDebug } from '../ai-debug.js';
+import { agencySkillOn } from '../agency-flag.js';
+import { learnPptxSkill, pptxDoc } from '../pptx-agency.js';
+import { ServiceError } from '../service.js';
 
 const MAX_UPLOAD = 100 * 1024 * 1024;
 const MIME = {
@@ -72,6 +75,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     editors: office.enabled && config.office?.apps !== false ? Object.fromEntries(Object.entries(editorKinds()).filter(([k]) => k !== 'docx')) : {},
     // 문서함 [새 문서로 시작]에서 한글 말고도 고를 수 있는 종류(POST /api/office/new, 2026-12-01). 웹은 이것이 있을 때만 고르기를 보인다
     create: office.enabled ? creatable() : [],
+    ...(office.enabled && agencySkillOn() ? { pptxAgency: true } : {}),
   }));
 
   app.get('/api/office', auth, on, wrap(async (req, res) => nostore(res).json({ docs: await office.list(req.user) })));
@@ -205,6 +209,41 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   // 문서 읽기 권한은 여기서 먼저 본다(HWPX 는 index.js 의 /api/docs/:id 문이 본다). 설정·skill(/api/chat/…)은 HWPX 경로를 함께 쓴다
   const D = '/api/office/:id/chat';
   const gate = (fn) => wrap(async (req, res) => { await office.get(req.user, req.params.id); nostore(res).json(await fn(req)); });
+  if (agencySkillOn()) {
+    const P = '/api/office/:id';
+    app.get(P + '/agency-skill', auth, on, wrap(async (req, res) => {
+      await pptxDoc(office, req.user, req.params.id);
+      nostore(res).json({ ...office.chat.docAgencySkill(req.params.id, req.user),
+        skills: office.chat.listSkills(req.user).filter(k => k.agency?.format === 'pptx') });
+    }));
+    app.put(P + '/agency-skill', auth, on, wrap(async (req, res) => {
+      await pptxDoc(office, req.user, req.params.id, 'edit');
+      nostore(res).json(await office.chat.setDocAgencySkill(req.params.id, req.user, req.body?.sid ?? null));
+    }));
+    app.post(P + '/agency-learn', auth, on, wrap(async (req, res) => {
+      nostore(res).json(await learnPptxSkill(office, req.user, req.params.id, req.body?.definition, { baseVersion: req.body?.baseVersion }));
+    }));
+    app.post(P + '/agency-macro', auth, on, wrap(async (req, res) => {
+      const { id } = req.params, { skill, name, version, baseVersion, target } = req.body || {};
+      await pptxDoc(office, req.user, id, 'edit');
+      const k = office.chat.getSkill(skill, req.user);
+      if (k.agency?.format !== 'pptx' || k.version !== version) throw new ServiceError('STALE_SKILL', 'PPT 서식 목록을 다시 열어 주세요.', 409);
+      if (name == null && k.macrosOnly) throw new ServiceError('INVALID_MACRO', '실행할 매크로를 선택하세요.');
+      const attachment = await office.chat.attachAgencySkill(id, req.user, skill);
+      const op = name == null ? { op: 'applyTemplate', attachment } : { op: 'agency_macro', attachment, name, target };
+      const p = await office._run(() => office.store.propose(id, { tool: 'slides_apply', ops: [op], by: req.user.name, reason: name || k.name,
+        guard: m => { if (baseVersion !== m.version) throw new ServiceError('STALE', 'PPT가 바뀌었습니다. 다시 선택해 주세요.', 409); } }));
+      nostore(res).json(await office.proposalAction(req.user, id, p.pid, 'apply'));
+    }));
+    app.post(P + '/attachments/from-doc', auth, on, wrap(async (req, res) => {
+      const { id } = req.params, src = String(req.body?.doc || '');
+      await pptxDoc(office, req.user, id);
+      if (src === id) throw new ServiceError('SAME_DOC', '추가할 다른 예시 PPT를 선택하세요.');
+      const other = await pptxDoc(office, req.user, src);
+      const bytes = await office.store.withDoc(src, (_m, io) => fs.promises.readFile(io.work));
+      nostore(res).json(await office.addAttachment(req.user, id, { name: other.title + '.pptx', bytes }));
+    }));
+  }
   const attachmentName = (name) => `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
   app.get(D, auth, on, gate((req) => office.chat.overview(req.params.id, req.user)));
   app.get(`${D}/threads`, auth, on, gate((req) => ({ threads: office.chat.listThreads(req.params.id, req.user, { q: req.query.q || '', archived: req.query.archived === '1' }) })));

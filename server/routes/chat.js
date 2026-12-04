@@ -36,7 +36,7 @@ export function installChatRoutes({ app, auth, wrap, chat, raw, bodyBytes, safeD
   app.get('/api/chat/skills/:sid', auth, wrap(async (req, res) => nostore(res).json(chat.getSkill(req.params.sid, req.user))));
   app.get('/api/chat/skills/:sid/macros/:index', auth, wrap(async (req, res) => {
     if (!agencySkillOn()) return res.sendStatus(404);
-    const macro = await chat.readMacro(req.user, req.params.sid, Number(req.params.index), Number(req.query.version));
+    const macro = await chat.readMacro(req.user, req.params.sid, Number(req.params.index), Number(req.query.version), { create: req.query.create === '1' });
     return macro.bytes ? nostore(res).type('application/octet-stream').send(macro.bytes) : nostore(res).json(macro);
   }));
   // [hwpx-cowork] 2026-12-04 꼴 단추: 몸통 = 지금 문서 HWPX 바이트(32MB 까지), ?table=s0/p5#t0 → 그 표에 꼴을 입힌 붙여넣기 조각(표 하나)

@@ -35,8 +35,9 @@ const outAt = argv.indexOf('--out');
 if (outAt >= 0 && !argv[outAt + 1]) { console.error('--out 뒤에 폴더를 주세요'); process.exit(1); }
 const DIST = outAt >= 0 ? path.resolve(argv[outAt + 1]) : path.join(HERE, 'dist');
 const args = outAt >= 0 ? argv.filter((_, i) => i !== outAt && i !== outAt + 1) : argv;
-const bad = args.filter((a) => !APPS[a] && a !== BLANK && a !== FONTS && a !== PIVOT);
-if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), BLANK, FONTS, PIVOT].join(' ')} --out <폴더>)`); process.exit(1); }
+const TRANSFER = 'pptx-transfer';
+const bad = args.filter((a) => !APPS[a] && ![BLANK, FONTS, PIVOT, TRANSFER].includes(a));
+if (bad.length) { console.error(`모르는 인자: ${bad.join(' ')} (쓸 수 있는 것: ${[...Object.keys(APPS), BLANK, FONTS, PIVOT, TRANSFER].join(' ')} --out <폴더>)`); process.exit(1); }
 const all = !args.length;
 const want = all ? Object.keys(APPS) : args.filter((a) => APPS[a]);
 
@@ -165,4 +166,21 @@ if (all || args.includes(PIVOT)) {
   });
   if (r.errors.length) process.exit(1);
   console.log(`[electron-host] pivot → ${path.relative(ROOT, out)} (${Date.now() - t0}ms)`);
+}
+
+// 기관 서식 매크로는 편집기의 슬라이드·요소 복제와 동일한 OPC 관계 및 개체 ID 처리를 쓴다.
+if (all || args.includes(TRANSFER)) {
+  const out = path.join(DIST, 'pptx-transfer.cjs');
+  await esbuild.build({
+    stdin: {
+      contents: [
+        "export { openPptx, savePptx, copySlide, pasteSlide, copyElementData, pasteElements, ensureTableStylePart } from './packages/pptx-engine/src/index.ts';",
+        "export { slideDurableId, elementDurableId, matchesElementRef } from './packages/pptx-engine/src/identity.ts';",
+      ].join('\n'),
+      resolveDir: GO, sourcefile: 'pptx-transfer.ts', loader: 'ts',
+    },
+    bundle: true, platform: 'node', format: 'cjs', target: 'node22', outfile: out,
+    logLevel: 'warning', sourcemap: false, legalComments: 'none',
+  });
+  console.log(`[electron-host] pptx-transfer → ${path.relative(ROOT, out)}`);
 }

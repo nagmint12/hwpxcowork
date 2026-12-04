@@ -12,6 +12,7 @@ import { HwpxDoc } from '../../engine/doc.js';
 import { containerFromBytesSync } from '../../engine/toc.js';
 import { pageNumberLabel, pageNumberValue, pageSetupLabel, pageSetupValue } from '../agency-macros.js';
 import { ServiceError } from '../service.js';
+import { readPptxSkill, pptxResource } from '../pptx-skill-format.js';
 
 const EX_RE = /^agency\/example(?:-(\d+))?\.hwpx$/;
 const clip = (s, n) => { const a = [...String(s ?? '')]; return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join(''); };
@@ -93,12 +94,26 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
   async function bundleOf(user, sid) {
     const got = chat.skillWithArchive(user, sid);
     if (!got.view.agency || !got.archive) throw fail('NOT_AGENCY', '기관 서식 skill(예시 묶음이 있는 것)이 아닙니다');
+    if (got.view.agency.format === 'pptx') {
+      if (!service.office?.enabled) throw fail('OFFICE_OFF', 'PPT 편집기를 사용할 수 없습니다.', 404);
+      const pptx = await readPptxSkill(got.archive);
+      return { ...got, pptx };
+    }
     return { ...got, ...(await openBundle(got.archive)) };
   }
   const placeMine = (user) => ({ space: 'private', owner: user.name });
 
   app.get('/api/chat/skills/:sid/agency', auth, wrap(async (req, res) => {
     const b = await bundleOf(req.user, req.params.sid);
+    if (b.pptx) {
+      const { manifest } = b.pptx;
+      const samples = [];
+      for (const s of (b.skill.agency.samples || []).filter(s => s.by === req.user.name).slice(0, 10)) {
+        try { const doc = await service.office.get(req.user, s.doc); samples.push({ doc: doc.id, title: doc.title, at: s.at, prompt: s.prompt }); } catch { /* 지웠거나 접근권이 바뀐 예시 */ }
+      }
+      return nostore(res).json({ ...b.view, format: 'pptx', examples: manifest.examples.map((e, i) => ({ ...e, n: i + 1, resource: pptxResource(i + 1) })),
+        macros: manifest.macros, styles: [], parts: [], samples, prompts: b.view.agency.prompts, masked: { total: manifest.examples.reduce((n, e) => n + e.masked, 0) } });
+    }
     const k = b.skill; const m = b.manifest;
     const labels = Array.isArray(m.examples) ? m.examples : [];
     const examples = [];
@@ -137,6 +152,10 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
   app.post('/api/chat/skills/:sid/template', auth, wrap(async (req, res) => {
     const b = await bundleOf(req.user, req.params.sid);
     const want = Number(req.body?.example || 1);
+    if (b.pptx) {
+      const doc = await service.office.upload(req.user, { name: safeBase('[템플릿] ' + b.skill.name) + '.pptx', bytes: await b.pptx.example(want), target: placeMine(req.user) });
+      return nostore(res).json({ doc: { id: doc.id, title: doc.title } });
+    }
     const x = b.examples.find((e) => e.n === want) || b.examples[0];
     if (!x) throw fail('NO_EXAMPLE', '이 skill 묶음에 예시 문서가 없습니다', 404);
     const title = clip(`[템플릿] ${b.skill.name}${x.n > 1 ? ` 예시 ${x.n}` : ''}`, 80);
@@ -149,6 +168,14 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     if (!prompt) throw fail('NO_TEXT', '예시 요청 글이 필요합니다');
     const b = await bundleOf(req.user, req.params.sid);
     const label = clip(String(req.body?.label || '').trim() || prompt.replace(/\s+/g, ' '), 30);
+    if (b.pptx) {
+      const office = service.office;
+      const doc = await office.createBlank(req.user, { kind: 'pptx', title: clip(`[예시] ${b.skill.name} — ${label}`, 80), target: placeMine(req.user) });
+      await office.chat.setDocAgencySkill(doc.id, req.user, b.skill.id);
+      const sent = await office.chat.send(doc.id, req.user, { text: prompt, mode: 'edit', skills: [b.skill.id], thread: 'main' });
+      chat.noteAgencySample(b.skill.id, req.user, { doc: doc.id, title: doc.title, prompt });
+      return nostore(res).json({ doc: { id: doc.id, title: doc.title }, request: { rid: sent.request?.rid }, route: sent.route, queued: sent.queued, hint: sent.hint });
+    }
     const doc = await service.createBlankDocument({ title: clip(`[예시] ${b.skill.name} — ${label}`, 80), user: req.user, location: placeMine(req.user) });
     let sent;
     try { sent = await chat.send(doc.id, req.user, { text: prompt, mode: 'edit', skills: [b.skill.id], thread: 'main' }); }

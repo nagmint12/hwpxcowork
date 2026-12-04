@@ -47,6 +47,25 @@
 
 /* [파일] 메뉴 · AI 없는 종류 안내(2026-11-30 오후) */
 .gof-noai { margin: 8px 0; line-height: 1.5; }
+.pptx-agency { display: grid; gap: 12px; min-width: 0; padding: 12px; overflow-wrap: anywhere; }
+.pptx-agency p { margin: 0; font-size: 12px; line-height: 1.5; }
+.pptx-agency label, .pptx-agency form { display: grid; gap: 6px; min-width: 0; }
+.pptx-agency input, .pptx-agency select, .pptx-agency textarea { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
+.pptx-agency textarea { resize: vertical; }
+.pptx-agency summary { padding: 7px 0; font-weight: 600; cursor: pointer; }
+.pptx-agency details { border-top: 1px solid var(--line); }
+.pptx-agency details[open] { display: grid; gap: 6px; }
+.pptx-agency button { white-space: normal; overflow-wrap: anywhere; }
+.pptx-macro { display: grid; text-align: start; width: 100%; }
+.pptx-macro small { font-weight: normal; color: var(--muted); }
+.pptx-agency-ai { display: flex; flex-wrap: wrap; gap: 6px; }
+.gof-panel .chat-starters { max-width: 100%; min-width: 0; }
+.gof-panel .chat-starter { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .gof-agency-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+  .gof-agency-open .gof-panel { min-width: 0; }
+  .gof-agency-open .pptx-agency { padding: 0; grid-template-columns: minmax(0, 1fr); }
+}
 .gof-file-pop { width: min(300px, calc(100vw - 14px)); }
 
 /* 고른 곳(요청 대상)·답의 인용 링크(2026-12-03) — 인용은 글 줄 안에서 글자 크기를 그대로 잇는다 */

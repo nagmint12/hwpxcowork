@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { startServer, uploadDoc } from './helpers/server.mjs';
 import { makeAgency, loadDoc, saveDoc } from './helpers/agency-fixtures.mjs';
 import { applyTableLook, extractTableLook } from '../engine/agency/table-look.js';
-import { readBorderFill } from '../engine/table-edit.js';
+import { readBorderFill, tableGeometry } from '../engine/table-edit.js';
 import { setAgencySkill } from '../server/agency-flag.js';
 
 const textOf = (r) => (r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
@@ -44,6 +44,34 @@ test('엔진: 있는 표에 꼴 입히기(keepGrid) — 줄·칸·글 그대로,
   assert.deepEqual(back.header[0].cells[0].padding_mm, { left: 2.999, right: 2.999, top: 0.998, bottom: 0.998 }, '뽑은 꼴의 칸 안 여백(mm)');
 });
 
+// [hwpx-cowork] 2026-12-04 실제 Chromium 확인에서: 3열 일정표 꼴을 6열 담당 부서 표에 입히면 칸 넷이 7.1mm·줄이 32.6mm 가 됐다.
+// 열 수가 같은 꼴만 너비·줄 높이까지, 다른 꼴은 선·배경·여백·칸 글 모양만
+test('엔진: 있는 표에 꼴 입히기 — 열 수가 같으면 너비·줄 높이까지, 다르면 그 표의 너비·줄 높이 그대로', () => {
+  const mm = (hu) => Math.round(hu / 283.465 * 10) / 10;
+  const geo = (doc) => { const { sec, t } = doc._tableTarget('s0/p13#t0'); const g = tableGeometry(sec.xml.slice(t.start, t.end)); return { colW: g.colW.map(mm), rowH: g.rowH.map(mm) }; };
+  const cell = (fill) => ({ lines: { left: LINE, right: LINE, top: LINE, bottom: LINE }, fill });
+  const look = (cols, widths) => ({ kind: 'grid', cols, header_rows: 1, col_widths_mm: widths,
+    header: [{ height_mm: 8, cells: Array.from({ length: cols }, () => cell('#00FF00')) }], body: { height_mm: 30, cells: Array.from({ length: cols }, () => cell('#0000FF')) } });
+  const base = loadDoc(makeAgency('A').bytes);
+  const before = geo(base);
+  assert.equal(before.colW.length, 3, '시험 표 = 3열');
+  // 같은 3열 꼴 → 너비·높이까지
+  const same = loadDoc(makeAgency('A').bytes);
+  applyTableLook(same, 's0/p13#t0', look(3, [20, 30, 100]), { keepGrid: true });
+  const g1 = geo(loadDoc(saveDoc(same)));
+  assert.deepEqual(g1.colW, [20, 30, 100], '같은 열 수 → 꼴 너비');
+  assert.deepEqual(g1.rowH, [8, ...Array(before.rowH.length - 1).fill(30)], '같은 열 수 → 꼴 줄 높이');
+  // 2열·6열 꼴 → 너비·높이 그대로, 배경은 입힘
+  for (const n of [2, 6]) {
+    const other = loadDoc(makeAgency('A').bytes);
+    applyTableLook(other, 's0/p13#t0', look(n, Array(n).fill(150 / n)), { keepGrid: true });
+    const back = loadDoc(saveDoc(other));
+    assert.deepEqual(geo(back), before, `${n}열 꼴 → 그 표의 너비·줄 높이 그대로`);
+    const fills = fillsOf(back, 's0/p13#t0');
+    assert.deepEqual([...new Set(fills.slice(3).map((f) => f.fill))], ['#0000FF'], `${n}열 꼴 → 본문 배경은 입힘`);
+  }
+});
+
 test('임시 서버: 뼈대 = 매크로 단추 · 뼈대 조각 · 꼴 입히기 · 문서 지정 · 매크로만 묶음 · table_edit look', { timeout: 240000 }, async () => {
   setAgencySkill(true);
   const srv = await startServer({ ai: 'mock', config: { experiments: { agencySkill: true } } });
@@ -70,29 +98,49 @@ test('임시 서버: 뼈대 = 매크로 단추 · 뼈대 조각 · 꼴 입히기
       tables: [{ name: '자료 표', from: 's0/p13' }] });
     const list = (await A('/api/chat/skills')).skills;
     const k = list.find((x) => x.name === '가상A 매크로');
-    assert.deepEqual(k.macros.map((m) => [m.name, m.kind, m.source || null]), [
-      ['제목 상자', 'skeleton', null], ['자료 표', 'skeleton', null],
-      ['제목 상자 (꼴)', 'table_look', 'skeleton'], ['자료 표 (꼴)', 'table_look', 'skeleton'], ['자료 표 (꼴 2)', 'table_look', 'look'],
+    // [hwpx-cowork] 2026-12-04 표 단추 하나(사용자 지시 — 표 밖이면 만들기, 표 안이면 꼴 입히기): 표만 든 뼈대(제목 상자·자료 표)는 표 단추(source skeleton,
+    // 만들기 = 뼈대 그대로), 배운 꼴은 표 단추(source look, 만들기 = 예시 사본의 그 표 — 자료 표는 머리행 + 빈 2줄)
+    assert.deepEqual(k.macros.map((m) => [m.name, m.kind, m.source || null, m.insert || null]), [
+      ['제목 상자', 'table', 'skeleton', 'skeleton'], ['자료 표', 'table', 'skeleton', 'skeleton'], ['자료 표 (표)', 'table', 'look', 'table'],
       // [hwpx-cowork] 2026-12-04 예시의 용지·여백(구역마다) 단추 — 가상기관 A 는 쪽 번호가 없어 용지만
-      ['구역 1 용지·여백', 'page_setup', null]], '단추 차례: 뼈대 → 뼈대 표 꼴 → 배운 꼴 → 용지·쪽 번호');
-    assert.ok(JSON.stringify(saved).includes('제목 상자 (꼴)'), '저장 응답에도 단추');
-    assert.equal(k.macros[0].use, '문서 맨 앞 — 로고와 보고서 제목');
-    // 뼈대 조각(붙여넣기용 HWPX)
-    const r0 = await A.res(`/api/chat/skills/${k.id}/macros/0?version=${k.version}`);
+      ['구역 1 용지·여백', 'page_setup', null, null]], '단추 차례: 표만 든 뼈대 → 배운 꼴 → 용지·쪽 번호');
+    assert.ok(JSON.stringify(saved).includes('자료 표 (표)'), '저장 응답에도 단추');
+    assert.equal(k.macros[0].use, '문서 맨 앞 — 로고와 보고서 제목 — 표 안에서 누르면 이 꼴을 입히고, 표 밖에서 누르면 이 표를 새로 만듭니다');
+    // 표 밖 = 만들기(?create=1): 뼈대 조각(붙여넣기용 HWPX)
+    assert.deepEqual(await A(`/api/chat/skills/${k.id}/macros/0?version=${k.version}`), { kind: 'table', source: 'skeleton', insert: 'skeleton' }, 'create 없이는 단추 정보만');
+    const r0 = await A.res(`/api/chat/skills/${k.id}/macros/0?version=${k.version}&create=1`);
     assert.equal(r0.status, 200);
     const frag = loadDoc(Buffer.from(r0.data));
     assert.deepEqual(frag.tables().map((t) => t.key), ['s0/p0#t0'], '조각의 첫 문단(구역 정의와 합친 문단)에 제목 상자 표');
     assert.equal(frag.figures().length, 1, '로고 그림도 함께');
-    assert.deepEqual(await A(`/api/chat/skills/${k.id}/macros/2?version=${k.version}`), { kind: 'table_look', source: 'skeleton' });
+    assert.deepEqual(await A(`/api/chat/skills/${k.id}/macros/2?version=${k.version}`), { kind: 'table', source: 'look', insert: 'table' });
+    // 배운 자료 표(grid) 만들기 = 예시 사본의 그 표에서 머리행 + 빈 본문 2줄(예시의 지난 수치는 옮기지 않는다)
+    const rc = await A.res(`/api/chat/skills/${k.id}/macros/2?version=${k.version}&create=1`);
+    assert.equal(rc.status, 200, String(rc.data));
+    const made = loadDoc(Buffer.from(rc.data)).tables();
+    assert.equal(made.length, 1, '표 하나');
+    const exT = loadDoc(exBytes).tables()[1];
+    assert.equal(made[0].rows, 3, '머리행 1 + 빈 본문 2줄');
+    assert.deepEqual(made[0].cells.filter((c) => c.row === 0).map((c) => c.text), exT.cells.filter((c) => c.row === 0).map((c) => c.text), '머리행 글은 예시 그대로');
+    assert.ok(made[0].cells.filter((c) => c.row > 0).every((c) => !String(c.text || '').trim()), '본문 칸은 비움');
+    assert.equal(made[0].cols, exT.cols);
+    // 비운 본문 줄 = 예시 본문 줄 가운데 가장 낮은 높이(예시 줄 높이는 글 양으로 늘어난 값이라 그대로 옮기지 않는다)
+    const hOf = (d, key) => { const { sec, t } = d._tableTarget(key); return tableGeometry(sec.xml.slice(t.start, t.end)).rowH; };
+    const exH = hOf(loadDoc(exBytes), exT.key); const mdH = hOf(loadDoc(Buffer.from(rc.data)), made[0].key);
+    const minBody = Math.min(...exH.slice(1));
+    assert.ok(mdH.slice(1).every((h) => Math.abs(h - minBody) <= 3), `본문 줄 높이 ${mdH} ≈ 예시 본문 최소 ${minBody}`);
+    assert.equal(mdH[0], exH[0], '머리행 높이는 예시 그대로');
     assert.equal((await A.res(`/api/chat/skills/${k.id}/macros/0?version=${k.version - 1}`)).status, 409, '판이 바뀌면 다시 열게');
     // 꼴 입히기: 지금 문서 바이트 + 표 열쇠 → 꼴을 입힌 표 하나짜리 조각, 칸 글·격자 그대로
-    const ap = await A.res(`/api/chat/skills/${k.id}/macros/4/apply?version=${k.version}&table=${encodeURIComponent('s0/p13#t0')}`, { method: 'POST', body: exBytes });
+    const ap = await A.res(`/api/chat/skills/${k.id}/macros/2/apply?version=${k.version}&table=${encodeURIComponent('s0/p13#t0')}`, { method: 'POST', body: exBytes });
     assert.equal(ap.status, 200, String(ap.data));
     const restyled = loadDoc(Buffer.from(ap.data));
     assert.equal(restyled.tables().length, 1);
     assert.deepEqual(grid(restyled.tables()[0]).cells.map((c) => c[4]), grid(loadDoc(exBytes).tables()[1]).cells.map((c) => c[4]), '칸 글 그대로');
-    const bad = await A.res(`/api/chat/skills/${k.id}/macros/0/apply?version=${k.version}&table=s0/p13%23t0`, { method: 'POST', body: exBytes });
-    assert.equal(bad.status, 400, '뼈대 단추는 표에 입히지 않는다');
+    // 표 단추(뼈대 표)도 표 안이면 꼴 입히기
+    assert.equal((await A.res(`/api/chat/skills/${k.id}/macros/1/apply?version=${k.version}&table=${encodeURIComponent('s0/p13#t0')}`, { method: 'POST', body: exBytes })).status, 200, '뼈대 표 단추도 표에 입힌다');
+    const bad = await A.res(`/api/chat/skills/${k.id}/macros/3/apply?version=${k.version}&table=s0/p13%23t0`, { method: 'POST', body: exBytes });
+    assert.equal(bad.status, 400, '용지 단추는 표에 입히지 않는다');
     // 문서 지정 → 그 문서의 AI 작업 탭 요청에 skill 묶음·지침이 실린다
     const d2 = await uploadDoc(srv.base, srv.tokens.a, exFile, '새 보고서.hwpx');
     assert.deepEqual(await A(`/api/docs/${d2.id}/agency-skill`), { skill: null });
@@ -121,7 +169,7 @@ test('임시 서버: 뼈대 = 매크로 단추 · 뼈대 조각 · 꼴 입히기
     assert.match(JSON.stringify(mo), /macros_only/);
     const m2 = (await A('/api/chat/skills')).skills.find((x) => x.name === '가상A 단추');
     assert.equal(m2.macrosOnly, true);
-    assert.deepEqual(m2.macros.map((m) => m.kind), ['skeleton', 'table_look', 'page_setup'], '매크로만 묶음도 예시의 용지 단추(12-04)');
+    assert.deepEqual(m2.macros.map((m) => m.kind), ['table', 'page_setup'], '매크로만 묶음도 예시의 용지 단추(12-04) · 표만 든 뼈대 = 표 단추 하나');
     assert.equal((await A(`/api/docs/${d2.id}/agency-skill`, { method: 'PUT', body: { sid: m2.id } })).skill.macrosOnly, true);
   } finally {
     for (const c of clients) { try { await c.close(); } catch { /* 닫힘 */ } }

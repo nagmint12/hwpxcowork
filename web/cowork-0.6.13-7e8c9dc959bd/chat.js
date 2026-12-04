@@ -199,13 +199,18 @@ const AgencyDetail = {
         <div class="agd-h">배운 예시 문서 <span class="muted">{{ info.examples.length }}개 · 판 {{ info.version }}</span></div>
         <div v-for="x in info.examples" :key="x.n" class="agd-ex">
           <span class="agd-exn">예시 {{ x.n }}</span><span class="agd-exl" :title="x.label">{{ x.label || x.resource }}</span>
-          <span class="muted">{{ x.paragraphs }}문단<template v-if="x.tables"> · 표 {{ x.tables }}</template><template v-if="x.pictures"> · 그림 {{ x.pictures }}</template><template v-if="x.sections > 1"> · 구역 {{ x.sections }}</template></span>
+          <span v-if="info.format === 'pptx'" class="muted">슬라이드 {{ x.slides }}장 · 레이아웃 {{ x.layouts.length }}개</span>
+          <span v-else class="muted">{{ x.paragraphs }}문단<template v-if="x.tables"> · 표 {{ x.tables }}</template><template v-if="x.pictures"> · 그림 {{ x.pictures }}</template><template v-if="x.sections > 1"> · 구역 {{ x.sections }}</template></span>
           <span class="spacer"></span>
           <button class="mini" :disabled="busy" title="이 skill 에 저장된 예시(개인정보를 가린 사본)를 내 문서함에 문서로 엽니다" @click="openTemplate(x.n)">템플릿 열기</button>
         </div>
         <div class="muted agd-note" v-if="info.masked?.total">개인정보 {{ info.masked.total }}곳을 가렸습니다<template v-if="info.masked.kinds?.length"> ({{ info.masked.kinds.join(' · ') }})</template> — 템플릿을 열어 남은 것이 없는지 확인하세요.</div>
         <div class="muted agd-note" v-else>가린 개인정보 없음 — 템플릿을 열어 이름·연락처가 남지 않았는지 확인하세요.</div>
         <div class="muted agd-note" v-if="info.paper">용지 {{ info.paper }}</div>
+      </section>
+      <section class="agd-sec" v-if="info.format === 'pptx' && info.macros?.length">
+        <div class="agd-h">PPT 매크로</div>
+        <div v-for="m in info.macros" :key="m.name" class="agd-part"><b>{{ m.name }}</b> · 예시 {{ m.example }} · {{ m.elements ? '요소 ' + m.elements.length + '개' : '슬라이드 전체' }}</div>
       </section>
       <section class="agd-sec" v-if="info.styles.length">
         <div class="agd-h">역할 스타일 <span class="muted">{{ info.styles.length }}</span></div>
@@ -229,7 +234,7 @@ const AgencyDetail = {
       <section class="agd-sec">
         <div class="agd-h">예시 만들기 <span class="muted">이 skill 로 실제 문서를 써 봅니다(내 문서함에 새 문서)</span></div>
         <div class="agd-prompts"><button v-for="(p, i) in info.prompts" :key="i" class="chip agd-prompt" :title="p.text" :disabled="busy" @click="sample(p)">{{ p.label }}</button></div>
-        <div class="agd-custom"><textarea v-model="custom" rows="2" maxlength="4000" placeholder="직접 요청 — 예: 3쪽 분량, ○○ 사업 추진 계획 보고서"></textarea>
+        <div class="agd-custom"><textarea v-model="custom" rows="2" maxlength="4000" :placeholder="info.format === 'pptx' ? '예: 5장 분량의 사업 추진 계획 발표자료' : '직접 요청 — 예: 3쪽 분량, ○○ 사업 추진 계획 보고서'"></textarea>
           <button class="small ai-send" :disabled="busy || !custom.trim()" @click="sample({ label: '직접 요청', text: custom })"><span v-if="busy" class="spin"></span>만들기</button></div>
         <div v-if="info.samples?.length" class="agd-samples"><div class="muted">만든 예시</div>
           <a v-for="x in info.samples" :key="x.doc" class="agd-sample" :href="'#/doc/' + x.doc" :title="x.prompt">{{ x.title }} <span class="muted">{{ fmtShort(x.at) }}</span></a></div>
@@ -268,7 +273,7 @@ const AgencyDetail = {
 // ───────── 학습할 예시 문서 고르기(문서함 — 2026-12-03, 서버 POST /api/docs/:id/attachments/from-doc) ─────────
 const DocPicker = {
   components: { FloatWin },
-  props: { exclude: String },
+  props: { exclude: String, pptx: Boolean },
   emits: ['close', 'pick'],
   template: `<FloatWin title="학습할 예시 문서 더하기" cls="chat-win agd-picker" :width="520" @close="$emit('close')">
     <div class="muted agd-note">고른 문서를 이 문서의 첨부로 더해 함께 배웁니다(원본은 그대로). 같은 서식의 문서를 여러 개 고르면 공통 서식을 더 잘 찾습니다.</div>
@@ -286,8 +291,8 @@ const DocPicker = {
     const docs = ref([]); const loading = ref(true); const q = ref(''); const picked = ref([]); const adding = ref(false);
     onMounted(async () => {
       try {
-        const v = await api('/api/library');
-        docs.value = (v.docs || []).filter((x) => x.id !== props.exclude && !String(x.id).startsWith('o') && !x.tutorial && !x.tutorialId && x.local?.state !== 'file')
+        const v = await api(props.pptx ? '/api/office' : '/api/library');
+        docs.value = (v.docs || []).filter((x) => x.id !== props.exclude && (props.pptx ? x.kind === 'pptx' : !String(x.id).startsWith('o')) && !x.tutorial && !x.tutorialId && x.local?.state !== 'file')
           .map((x) => ({ id: x.id, title: x.title || x.fileName || x.id, place: x.space === 'private' ? '개인' : '공용', at: x.updatedAt || x.createdAt || '' }))
           .sort((a, b) => String(b.at).localeCompare(String(a.at)));
       } catch (e) { toastError(e); } finally { loading.value = false; }
@@ -559,7 +564,7 @@ export const ChatTab = {
           <hr v-if="thread"/>
           <button @click="openSettings('')">대화 설정</button>
           <button @click="skillsOpen = true">skill 관리</button>
-          <button v-if="agencyOn()" class="chat-agency-learn" title="예시 문서(여러 개도)에서 기관 서식을 배워 skill 로 저장합니다" @click="startLearn">기관별 서식 학습</button>
+          <button v-if="canLearn" class="chat-agency-learn" title="예시 문서에서 기관 서식을 배워 스킬로 저장합니다" @click="startLearn">기관별 서식 학습</button>
           <template v-if="thread && thread.mine && !thread.main"><hr/><button class="danger" @click="removeThread">대화 삭제</button></template>
         </div>
       </div>
@@ -583,7 +588,7 @@ export const ChatTab = {
       <div v-if="!liveTurns.length" class="chat-empty">
         <div class="chat-empty-h">✦ 문서와 대화</div>
         <div class="muted">고른 글이나 문서 전체에 대해 묻고 시킵니다. <kbd>/</kbd> 로 skill.</div>
-        <div class="chat-starters"><button v-for="k in starters" :key="k.id" class="chip chat-starter" :title="k.description" @click="useSkill(k)">/{{ k.command || k.name }} <span class="muted">{{ k.name }}</span></button></div>
+        <div class="chat-starters"><button v-for="k in starters" :key="k.id" class="chip chat-starter" :title="k.description" @click="useSkill(k)">/{{ k.command || k.name }} <span v-if="k.command && k.command !== k.name" class="muted">{{ k.name }}</span></button></div>
         <div class="muted chat-layers" v-if="layerNote" :title="layerNote">지침: {{ layerNote }}</div>
       </div>
       <ChatTurn v-for="u in shownTurns" :key="u.id" :u="u" :thread="thread" :read-only="!thread?.mine" @edit="startEdit" @retry="retry" @stop="stop" @branch="branch" @skill="openSkill"/>
@@ -608,7 +613,7 @@ export const ChatTab = {
         <span class="muted" :title="'배울 예시 = 이 문서' + (learnAtts.length ? ' + 첨부 ' + learnAtts.map((a) => a.name).join(', ') : '')">배울 예시: 이 문서{{ learnAtts.length ? ' + 첨부 ' + learnAtts.length + '개' : '' }}</span>
         <span class="spacer"></span>
         <button type="button" class="mini" title="문서함에서 같은 서식의 문서를 골라 함께 배웁니다" @click="pickerOpen = true">문서함에서 더하기</button>
-        <label class="mini btnlike" title="같은 서식의 HWPX·HWP 파일을 첨부로 더합니다">파일 더하기<input type="file" accept=".hwpx,.hwp" multiple hidden @change="attachFiles"/></label></div>
+        <label class="mini btnlike" title="같은 기관 서식의 예시 파일을 첨부합니다">파일 더하기<input type="file" :accept="pptx ? '.pptx' : '.hwpx,.hwp'" multiple hidden @change="attachFiles"/></label></div>
       <div class="chat-input-wrap">
         <textarea ref="inputEl" v-model="draft.text" class="chat-input" rows="3" :placeholder="placeholder" aria-label="AI에게 보낼 글"
           @keydown="onKey" @input="onInput" @compositionstart="composing = true" @compositionend="composing = false"></textarea>
@@ -626,8 +631,8 @@ export const ChatTab = {
       <div class="error chat-err" v-if="problem">{{ problem }}</div>
     </div>
 
-    <SkillManager v-if="skillsOpen" :skills="skills" :cfg="cfg" :focus="skillFocus" :removed="removedBuiltins" :builtin-del="builtinDel" @close="skillsOpen = false; skillFocus = null" @changed="loadSkills" @use="(k) => { skillsOpen = false; skillFocus = null; useSkill(k); }" @relearn="relearn"/>
-    <DocPicker v-if="pickerOpen" :exclude="d.id" @close="pickerOpen = false" @pick="addDocs"/>
+    <SkillManager v-if="skillsOpen" :skills="compatibleSkills" :cfg="cfg" :focus="skillFocus" :removed="removedBuiltins" :builtin-del="builtinDel" @close="skillsOpen = false; skillFocus = null" @changed="loadSkills" @use="(k) => { skillsOpen = false; skillFocus = null; useSkill(k); }" @relearn="relearn"/>
+    <DocPicker v-if="pickerOpen" :exclude="d.id" :pptx="pptx" @close="pickerOpen = false" @pick="addDocs"/>
     <ChatSettings v-if="settingsOpen" :thread="thread ? { ...thread, base: chatBase } : null" :cfg="cfg" :doc-prompt="{ ...docPrompt, base: chatBase }" :skills="pickable" :start="settingsTab" @close="settingsOpen = false" @saved="onSaved"/>
     </template>
   </div>`,
@@ -724,7 +729,12 @@ export const ChatTab = {
     const pinnedSkills = computed(() => (thread.value?.settings?.skills || []).map((id) => byId.value.get(id)).filter(Boolean));
     const draftAttachments = computed(() => draft.attachments.map((aid) => (d.s.attachments || []).find((a) => a.aid === aid)).filter(Boolean));
     // [hwpx-cowork] 2026-12-04 매크로 묶음(skill 없이 매크로만 — macrosOnly)은 기관 서식 패널에서만 쓴다: 입력 칸의 skill 고르기·/ 목록·대화 설정에서 뺀다(skill 관리에는 남김)
-    const pickable = computed(() => skills.value.filter((k) => !k.macrosOnly));
+    const pptx = computed(() => d.s.info?.kind === 'pptx' && d.s.pptxAgency);
+    const canLearn = computed(() => agencyOn() && (!d.s.info?.office || pptx.value));
+    const fitsDoc = k => (!k.agency || (k.agency.format || 'hwpx') === (d.s.info?.office ? d.s.info.kind : 'hwpx'))
+      && (!k.id.startsWith('b:agency-') || canLearn.value);
+    const compatibleSkills = computed(() => skills.value.filter(fitsDoc));
+    const pickable = computed(() => compatibleSkills.value.filter(k => !k.macrosOnly));
     const starters = computed(() => { const fav = pickable.value.filter((k) => k.favorite); return (fav.length ? fav : pickable.value.filter((k) => k.scope !== 'builtin').concat(pickable.value.filter((k) => k.scope === 'builtin'))).slice(0, 8); });
     const menuItems = computed(() => slashItems(menu.q, pickable.value));
     function useSkill(k) {
@@ -737,14 +747,15 @@ export const ChatTab = {
       nextTick(() => { const el = inputEl.value; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
     }
     const dropSkill = (id) => { draft.skills = draft.skills.filter((x) => x !== id); };
+    watch(() => d.s.skillRevision, loadSkills);
 
     // ── 기관 서식 skill(2026-12-03 — 서버 features.agencySkill) ──
     // 예시 요청 칩: 입력 칸에 든 기관 서식 skill 의 '예시 요청'(배울 때 AI 가 적거나 서버 기본 — 1쪽·3쪽·5쪽 …)
     const agencyPrompts = computed(() => draftSkills.value.filter((k) => k.agency?.prompts?.length).flatMap((k) => k.agency.prompts).slice(0, 8));
     function usePrompt(p) { draft.text = p.text; nextTick(() => { const el = inputEl.value; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }); }
     // 배우기·고쳐 배우기 중: 배울 예시 = 이 문서 + 첨부한 HWPX(여러 개) — 문서함에서 고르거나 파일로 더한다
-    const learning = computed(() => agencyOn() && !d.s.info?.office && draft.skills.some((id) => id === AGENCY_LEARN || id === AGENCY_RELEARN));   // office 문서(DOCX·PPTX)에는 문서함에서 더하기 길이 없다
-    const learnAtts = computed(() => draftAttachments.value.filter((a) => /\.hwpx?$/i.test(a.name || '')));
+    const learning = computed(() => canLearn.value && draft.skills.some((id) => id === AGENCY_LEARN || id === AGENCY_RELEARN));
+    const learnAtts = computed(() => draftAttachments.value.filter((a) => (pptx.value ? /\.pptx$/i : /\.hwpx?$/i).test(a.name || '')));
     const pickerOpen = ref(false);
     async function addDocs(ids) {
       pickerOpen.value = false;
@@ -776,8 +787,9 @@ export const ChatTab = {
       const it = d.s.chatIntent; if (!it || !skills.value.length) return;
       d.s.chatIntent = null;
       if (it.skill === AGENCY_LEARN) startLearn();
+      if (it.skill === 'b:agency-macro') { const k = byId.value.get(it.skill); if (k) useSkill(k); else toast('매크로 학습 스킬을 사용할 수 없습니다.'); }
     }
-    watch(() => d.s.chatIntent, takeIntent);
+    watch([() => d.s.chatIntent, () => skills.value.length], takeIntent, { immediate: true });
     const dropAtt = (aid) => { draft.attachments = draft.attachments.filter((x) => x !== aid); };
     function addAtt(ev) { const aid = ev.target.value; ev.target.value = ''; if (aid && !draft.attachments.includes(aid)) draft.attachments.push(aid); }
     async function attachFiles(ev) {
@@ -894,7 +906,7 @@ export const ChatTab = {
       sending, composing, uploading, renaming, renameText, renameEl, bodyEl, inputEl, draft, menu, menuItems,
       liveTurns, hiddenOld, shownTurns, selTarget, target, targetLabel, targetTip, problem, draftSkills, pinnedSkills, draftAttachments, starters,
       canSend, routeLabel, sendTip, placeholder, layerNote, sendHistory,
-      agencyPrompts, usePrompt, learning, learnAtts, pickerOpen, addDocs, skillFocus, openSkill, startLearn, relearn, agencyOn,
+      agencyPrompts, usePrompt, learning, learnAtts, pickerOpen, addDocs, skillFocus, openSkill, startLearn, relearn, agencyOn, canLearn, pptx, compatibleSkills,
       loadSkills, loadList, open, removedBuiltins, builtinDel, newThread, useSkill, dropSkill, dropAtt, addAtt, attachFiles, pickMenu, onInput, openSlash, onKey, send, startEdit, cancelEdit,
       retry, stop, branch, patch, startRename, saveRename, removeThread, exportThread, openSettings, onSaved, statusText,
       MODES, fmtShort, clip,

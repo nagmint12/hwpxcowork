@@ -18,6 +18,9 @@
 import { createReadStream, promises as fs, existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { readPptxSkill } from '../../server/pptx-skill-format.js';
+import { insertPptxMacroMapped } from './pptx-agency.mjs';
+import { agencySkillOn } from '../../server/agency-flag.js';
 import { GenofficeMcp, GenofficeError } from './runtime.mjs';
 import { applyTemplate, TemplateError, pptxSlideCount } from './pptx-template.mjs';
 import { pptxVisualFingerprints, replaceOfficePicture, refreshWorkbookCharts } from './office-objects.mjs';
@@ -181,6 +184,53 @@ const FILE_OBJECT_OPS = new Set(['insert_image', 'insert_picture', 'replace_imag
  * 변경 추적으로 남지 않으므로 DOCX 에서도 붙잡아 두었다가 반영 때 적용한다(FILE_OBJECT_OPS)
  */
 export const SERVER_OPS = { merge: ['docx', 'pptx', 'xlsx'], edit_pivot: ['xlsx'] };
+
+// [hwpx-cowork 2026-12-04] GenOffice addElement 는 bodyPr.insetsEmu 의 열쇠를 검사하지 않고 Math.round(undefined) = NaN 을
+// lIns="NaN" 으로 써서 PowerPoint 가 파일을 열지 못했다(실측 — AI 가 {left,top,right,bottom} 으로 줌). GenOffice op 꼴은 그대로 두고 틀린 꼴만 거절한다.
+const INSET_KEYS = ['l', 't', 'r', 'b'];
+export function checkPptxOps(ops) {
+  for (const [i, o] of (Array.isArray(ops) ? ops : []).entries()) {
+    const ins = o && typeof o === 'object' ? o.bodyPr?.insetsEmu : undefined;
+    if (ins === undefined) continue;
+    const keys = ins && typeof ins === 'object' && !Array.isArray(ins) ? Object.keys(ins) : [];
+    if (keys.length !== 4 || !INSET_KEYS.every((k) => Number.isFinite(ins[k]) && ins[k] >= 0))
+      throw new OfficeError('BAD_OPS', `ops[${i}] ${o.op}: bodyPr.insetsEmu 는 {l, t, r, b} 네 칸(EMU, 0 이상 숫자)이다 — 받은 열쇠: ${keys.join(',') || String(ins)}`);
+  }
+}
+/**
+ * agency_macro 의 fill — [{el, text|paragraphs} | {el, cells:[{row, col, text|paragraphs}]}], el = read(view='agency') macro_contents 의 예시 요소 ID.
+ * 넣은 뒤 ID(placed.ids)로 바꿔 GenOffice setText·setTableCell 로 만든다(op 꼴은 GenOffice 그대로).
+ */
+export function macroFillOps(fill, placed, name) {
+  if (fill == null) return [];
+  if (!Array.isArray(fill)) throw new OfficeError('BAD_OPS', `agency_macro 「${name}」의 fill 은 배열이다`);
+  const paras = (x) => Array.isArray(x.paragraphs) ? x.paragraphs : String(x.text ?? '').split('\n').map((line) => ({ runs: [{ text: line }] }));
+  const ops = [];
+  for (const [i, f] of fill.entries()) {
+    const m = f && placed.ids.get(String(f.el || ''));
+    if (!m) throw new OfficeError('BAD_OPS', `agency_macro 「${name}」 fill[${i}]: 매크로에 요소 ${String(f?.el || '(없음)').slice(0, 40)} 이 없다 — read(view='agency') 의 macro_contents 에 있는 el 을 준다(있는 el: ${[...placed.ids.keys()].slice(0, 20).join(', ')})`);
+    const target = { slide: placed.slide, el: m.el };
+    if (f.delete === true) {
+      // 쓰지 않을 예시 요소(가린 연락처 ○○○ 등) — 묶음 안 요소는 GenOffice 가 바로 지우지 못하므로 글만 비운다
+      ops.push(m.group ? { op: 'setText', target, group: m.group, paragraphs: [] } : { op: 'deleteElement', target });
+    } else if (Array.isArray(f.cells)) {
+      for (const c of f.cells) ops.push({ op: 'setTableCell', target, row: c.row, col: c.col, paragraphs: paras(c) });
+    } else {
+      ops.push({ op: 'setText', target, ...(m.group ? { group: m.group } : {}), paragraphs: paras(f) });
+    }
+  }
+  return ops;
+}
+/** 만든 PPTX 의 슬라이드·레이아웃·마스터 XML 에 숫자 자리의 NaN·Infinity·undefined 가 있으면 그 꼴 하나를 돌려준다 */
+export async function pptxBadNumbers(file) {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(await fs.readFile(file));
+  for (const name of Object.keys(zip.files).filter((n) => /^ppt\/(slides|slideLayouts|slideMasters)\/[^/]+\.xml$/.test(n))) {
+    const m = (await zip.file(name).async('string')).match(/\s[\w:]+="(?:NaN|-?Infinity|undefined)"/);
+    if (m) return `${name.split('/').pop()} ${m[0].trim()}`;
+  }
+  return null;
+}
 const isServerOp = (kind, o) => !!o && Object.hasOwn(SERVER_OPS, o.op) && SERVER_OPS[o.op].includes(kind);
 /** 제안 카드 한 줄: merge 결과(채운 칸·남은 칸) */
 function mergeLine(out) {
@@ -318,7 +368,7 @@ export class OfficeStore {
   async _apply(meta, file, ops, extra = {}) {
     const list = Array.isArray(ops) ? ops : ops?.ops;
     if (meta.kind === 'xlsx' && ops?.cells?.length && list?.length) throw new OfficeError('BAD_OPS', 'cells와 ops는 한 번에 하나만 보냅니다. 칸 값과 개체를 함께 제안할 때는 ops에 set_cell을 넣으세요.');
-    const custom = (op) => isServerOp(meta.kind, op) || (meta.kind === 'pptx' ? isTemplateOp(op) : op?.op === 'replace_image');
+    const custom = (op) => isServerOp(meta.kind, op) || (meta.kind === 'pptx' ? isTemplateOp(op) || (agencySkillOn() && op?.op === 'agency_macro') : op?.op === 'replace_image');
     if (Array.isArray(list) && list.some(custom)) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
     // 묶음 꼴(sheet_apply)의 파일 칸은 서버가 정한다 — AI 가 준 file·out·force 는 버린다
     const { file: _f, out: _o, force: _fo, ...given } = Array.isArray(ops) ? {} : (ops || {});
@@ -360,12 +410,32 @@ export class OfficeStore {
     const plan = []; const records = [];
     try {
       for (const s of segs) {
-        if (isTemplateOp(s.local)) {
+        if (isTemplateOp(s.local) || s.local?.op === 'agency_macro') {
           const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
-          if (!/\.pptx$/i.test(src)) throw new OfficeError('NOT_PPTX', `applyTemplate 의 첨부 ${entry.aid}(${entry.name}) 는 PPTX 가 아닙니다`);
+          const isSkill = agencySkillOn() && /\.skill$/i.test(entry.name);
+          if (!isSkill && !/\.pptx$/i.test(src)) throw new OfficeError('NOT_PPTX', `applyTemplate 의 첨부 ${entry.aid}(${entry.name}) 는 PPTX 가 아닙니다`);
+          let bytes = await fs.readFile(src);
+          try {
+            const bundle = isSkill && await readPptxSkill(bytes);
+            if (s.local.op === 'agency_macro') {
+              const macro = bundle && bundle.manifest.macros.find(m => m.name === s.local.name);
+              if (!macro) throw new Error('스킬에서 해당 PPT 매크로를 찾을 수 없습니다.');
+              const sample = await bundle.example(macro.example);
+              const placed = await insertPptxMacroMapped(await fs.readFile(target), sample, macro, s.local.target);
+              await fs.writeFile(target, placed.bytes);
+              const fillOps = macroFillOps(s.local.fill, placed, macro.name);
+              if (fillOps.length) {
+                try { await this._apply(meta, target, fillOps, rest); }
+                catch (e) { throw new OfficeError('PPTX_SKILL', `agency_macro 「${macro.name}」의 fill: ${e.message}`); }
+              }
+              const line = `${macro.name} · ${s.local.target?.el ? '선택 표에 서식 적용' : macro.elements ? '요소 ' + macro.elements.length + '개 넣기' : '슬라이드 1장 넣기'}${fillOps.length ? ` · 글 ${fillOps.length}곳 채움` : ''}${placed.shift?.dx || placed.shift?.dy ? ` · 같은 자리에 같은 요소가 있어 ${placed.shift.dx && placed.shift.dy ? '대각선 ' : ''}${placed.shift.dx + placed.shift.dy > 0 ? '아래' : '위'}로 조금 옮김` : ''}`;
+              plan.push(line); records.push({ op: 'agency_macro', text: line }); continue;
+            }
+            if (bundle) bytes = await bundle.example(s.local.example ?? 1);
+          } catch (e) { throw new OfficeError('PPTX_SKILL', e.message); }
           const slides = await this._templateSlides(target, s.local.slides);
           let done;
-          try { done = await applyTemplate(target, readFileSync(src), { layout: s.local.layout, slides }); }
+          try { done = await applyTemplate(target, bytes, { layout: s.local.layout, slides }); }
           catch (e) { if (e instanceof TemplateError) throw new OfficeError(e.code, `applyTemplate: ${e.message}`); throw e; }
           plan.push(`applyTemplate ${entry.aid}(${entry.name}): masters ${done.masters}, layouts [${done.layouts.join(', ')}]${done.scale ? `, scaled ×${done.scale.x}` : ''}; slides → ${summarizeLinks(done.slides)}`);
           records.push({ op: 'applyTemplate', attachment: entry.aid, layouts: done.layouts, slides: done.slides });
@@ -602,6 +672,7 @@ export class OfficeStore {
       const sheetPack = meta.kind === 'xlsx' && !Array.isArray(ops) && hasOps(ops);
       if (!sheetPack && (!Array.isArray(ops) || !ops.length)) throw new OfficeError('EMPTY', 'ops 가 비었습니다');
       const work = this._work(meta);
+      if (meta.kind === 'pptx') checkPptxOps(sheetPack ? [] : ops);
       // GenOffice 그대로 먼저 검사(원자적 — 하나라도 틀리면 아무것도 바뀌지 않음)
       const dry = await this._apply(meta, work, ops, { dry_run: true });
       const pid = meta.nextPid++;
@@ -626,6 +697,10 @@ export class OfficeStore {
       if (held) {
         p.mode = 'held';
         const out = await this._apply(meta, work, ops, { out: preview, force: true });
+        if (meta.kind === 'pptx') {
+          const bad = await pptxBadNumbers(preview);
+          if (bad) { await fs.rm(preview, { force: true }); throw new OfficeError('BAD_OUTPUT', `이 ops 로 만든 PPTX 에 잘못된 값(${bad})이 생겨 PowerPoint 가 열 수 없습니다 — op 의 숫자 칸(위치·크기·여백)을 확인해 다시 보낸다`); }
+        }
         p.preview = path.basename(preview);
         if (meta.kind === 'pptx') {
           const targets = pptxTargets(ops);
@@ -641,6 +716,7 @@ export class OfficeStore {
             })),
             ...(out.detail?.records || []).filter((r) => r.op === TEMPLATE_OP).map((r) => ({ type: TEMPLATE_OP, attachment: r.attachment, text: `템플릿 적용 — 레이아웃 ${r.layouts.length}개(${r.layouts.join(', ')}), 슬라이드 ${r.slides.length}장 다시 이음` })),
             ...(out.detail?.records || []).filter((r) => r.op === 'merge').map(() => ({ type: 'merge', text: mergeLine(out) })),
+            ...(out.detail?.records || []).filter(r => r.op === 'agency_macro').map(r => ({ type: r.op, text: r.text })),
             ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && r.op !== 'merge' && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
           ];
         } else if (meta.kind === 'xlsx') {
@@ -740,6 +816,8 @@ export class OfficeStore {
         await this._mutate(meta, { kind: 'apply', pid: p.pid, tool: p.tool, ops, by }, () => this._apply(meta, work, ops));
       } else {
         if (meta.version !== p.baseVersion && meta.kind === 'pptx') {
+          if (p.ops.some(o => o.op === 'agency_macro' && Number.isInteger(o.target?.slide)))
+            throw new OfficeError('STALE', '매크로를 선택한 뒤 PPT가 바뀌었습니다. 슬라이드를 다시 선택하세요.', 409);
           // 같은 요소가 그새 바뀌었으면 STALE — 고정 ID 라 대상이 밀리지는 않는다
           const targets = p.targets || [];
           const now = await this._elementTexts(work, targets);

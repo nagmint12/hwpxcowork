@@ -73,7 +73,7 @@ const SERVER_FILES = [
   // GenOffice CLI 번들(vendor/genoffice)은 묶지 않으므로 묶음판에서는 office 기능이 꺼진 채다(config.office.enabled 여도 genofficeAvailable false)
   'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/office-objects.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
   // 2026-12-03 XLSX 피벗 고치기·칸 참조 따라가기(office-store·office-mcp 가 필요할 때 불러온다)
-  'integrations/genoffice/xlsx-pivot.mjs', 'integrations/genoffice/xlsx-refs.mjs',
+  'integrations/genoffice/xlsx-pivot.mjs', 'integrations/genoffice/xlsx-refs.mjs', 'integrations/genoffice/pptx-agency.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
 ];

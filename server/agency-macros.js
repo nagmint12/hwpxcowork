@@ -6,6 +6,7 @@ import { applyFill, extractSnippet } from '../engine/agency/snippet.js';
 import { attr, escapeText, scan } from '../engine/xmlscan.js';
 import { editorEngine } from './toc-engine.js';
 import { applyTableLook, extractTableLook } from '../engine/agency/table-look.js';
+import { tableGeometry } from '../engine/table-edit.js';
 import { openSkillArchive } from './skill-archive.js';
 
 // AI가 고르는 것은 예시 주소와 고정할 칸이다. 실행 시에는 저장한 HWPX 조각이나 측정값만 사용한다.
@@ -185,9 +186,11 @@ export async function macroPayload(bytes, index) {
 // 매크로 단추 = skill 의 XML 뼈대마다 하나(kind 'skeleton') + 표 하나만 든 뼈대·배운 표 꼴마다 하나(kind 'table_look' — 있는 표에 꼴 입히기)
 // + 예전 매크로(table·toc·fit_table·picture_width) 그대로. 단추의 차례(index)가 실행 경로의 :index 다.
 const TOP_TABLE = /^s\d+\/p\d+#t\d+$/;
-const KIND_TAG = { skeleton: '뼈대', table_look: '꼴', page_setup: '용지', page_number: '쪽 번호' };
+const KIND_TAG = { skeleton: '뼈대', table_look: '꼴', table: '표', page_setup: '용지', page_number: '쪽 번호' };
+const TABLE_USE = '표 안에서 누르면 이 꼴을 입히고, 표 밖에서 누르면 이 표를 새로 만듭니다';
 /** 저장한 단추 목록의 판. 단추 구성을 바꾸면 올린다(그보다 낮은 판의 skill 은 목록을 열 때 다시 만든다 — server/chat.js refreshMacroButtons) */
-export const MACRO_SET = 3;
+// 4(2026-12-04): 표 단추 하나로 — 표 밖이면 그 표를 만들고 표 안이면 꼴을 입힌다(kind 'table' + source). 표만 든 뼈대는 따로 [넣기] 단추를 두지 않는다
+export const MACRO_SET = 4;
 
 // ───────── [hwpx-cowork] 2026-12-04 용지·여백·쪽 번호 매크로(사용자 지시 — '구역 1 용지·여백'·'구역 1 쪽 번호'가 매크로에 있어야 한다, 정확하게) ─────────
 // HWPX 는 용지·여백을 HWPUNIT(1/7200 인치)로 적는다. 한/글이 '20mm'로 보여 주는 여백은 5669HU(= 19.9989mm), '15mm' = 4251HU(14.997), '10mm' = 2834HU(9.998).
@@ -255,20 +258,32 @@ export async function deriveMacros(bytes) {
     names.add(n); return n;
   };
   const skeletons = (Array.isArray(manifest.skeletons) ? manifest.skeletons : []).filter((k) => k && typeof k.name === 'string' && /^skeleton-\d+\.hwpx$/.test(String(k.file)) && has('agency/skeletons/' + k.file));
-  const looksFrom = [];
+  // [hwpx-cowork] 2026-12-04 표 단추(사용자 지시 '표가 아닌 곳에서 누르면 그 표를 만들고(적용할 대상이 없으면 생성), 표라면 그 서식을 적용'):
+  // kind 'table' + source — 표 밖이면 만들기(GET ?create=1 → 붙여넣기 조각, insert = 'skeleton'|'table'), 표 안이면 꼴 입히기(POST …/apply).
+  // 표만 든 뼈대는 표 단추 하나(만들기 = 그 뼈대 그대로), 글·그림이 함께 든 뼈대는 [넣기] 단추 + 그 표의 표 단추(만들기 = 그 표만).
+  const tableButtons = [];
   for (const k of skeletons) {
-    entries.push({ name: unique(k.name, 'skeleton'), kind: 'skeleton', use: String(k.use || ''), ...(typeof k.lead === 'string' ? { lead: k.lead } : {}), file: k.file });
-    // 표 하나만 든 뼈대는 그 표의 꼴도 단추로(본문 바로 아래 표만 센다)
+    let top = []; let pure = false;
     try {
       const d = load((await archive.read('agency/skeletons/' + k.file)).bytes);
-      const top = d.tables().filter((t) => TOP_TABLE.test(t.key));
-      if (top.length === 1) looksFrom.push({ name: k.name, kind: 'table_look', source: 'skeleton', file: k.file, table: top[0].key });
-    } catch { /* 읽지 못한 뼈대는 꼴 단추 없이 */ }
+      top = d.tables().filter((t) => TOP_TABLE.test(t.key));
+      if (top.length === 1) {
+        const host = /^s\d+\/p\d+/.exec(top[0].key)[0];
+        pure = d.paragraphs({ nested: false }).every((p) => p.ref === host || !String(p.text || '').trim());
+      }
+    } catch { top = []; }
+    const use = String(k.use || '');
+    if (top.length === 1 && pure) {
+      tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'skeleton', file: k.file, table: top[0].key, use: [use, TABLE_USE].filter(Boolean).join(' — '), ...(typeof k.lead === 'string' ? { lead: k.lead } : {}) });
+      continue;
+    }
+    entries.push({ name: unique(k.name, 'skeleton'), kind: 'skeleton', use, ...(typeof k.lead === 'string' ? { lead: k.lead } : {}), file: k.file });
+    if (top.length === 1) tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'table', file: k.file, table: top[0].key, use: TABLE_USE });
   }
   for (const t of Array.isArray(manifest.tables) ? manifest.tables : []) {
-    if (t && typeof t.name === 'string') looksFrom.push({ name: t.name, kind: 'table_look', source: 'look', look: t.name });
+    if (t && typeof t.name === 'string') tableButtons.push({ name: t.name, kind: 'table', source: 'look', insert: 'table', look: t.name, from: typeof t.from === 'string' ? t.from : null, example: Number(t.example) || 1, lookKind: t.kind, header_rows: Number(t.header_rows) || null, use: TABLE_USE });
   }
-  for (const x of looksFrom) entries.push({ ...x, name: unique(x.name, 'table_look') });
+  for (const x of tableButtons) entries.push({ ...x, name: unique(x.name, 'table') });
   // 용지·여백·쪽 번호(구역마다 — 예시에서 읽은 값이 있을 때만)
   for (const p of Array.isArray(manifest.paper) ? manifest.paper : []) {
     const value = pageSetupValue(p);
@@ -281,7 +296,7 @@ export async function deriveMacros(bytes) {
   let legacy = [];
   try { legacy = await readMacroEntries(archive); } catch { legacy = []; }
   legacy.forEach((m, i) => entries.push({ name: unique(m.spec.name, m.spec.kind), kind: m.spec.kind, legacy: i, ...(m.page ? { page: m.page } : {}) }));
-  const buttons = entries.map(({ name, kind, use, lead, source, page, section, label }) => ({ name, kind, ...(use != null ? { use } : {}), ...(lead ? { lead } : {}), ...(source ? { source } : {}), ...(page ? { page } : {}), ...(section != null ? { section } : {}), ...(label ? { label } : {}) }));
+  const buttons = entries.map(({ name, kind, use, lead, source, insert, page, section, label }) => ({ name, kind, ...(use != null ? { use } : {}), ...(lead ? { lead } : {}), ...(source ? { source } : {}), ...(insert ? { insert } : {}), ...(page ? { page } : {}), ...(section != null ? { section } : {}), ...(label ? { label } : {}) }));
   return { buttons, entries, archive };
 }
 
@@ -309,6 +324,60 @@ export async function lookOfEntry(archive, entry, { parse } = {}) {
   return look;
 }
 
+/** 문서의 표(key) 하나만 든 붙여넣기 조각 → bytes(표 문단의 다른 글은 빼고 표만) */
+function tableOnlyFragment(doc, key) {
+  const { sec, t } = doc._tableTarget(key);
+  const p = t.owner;
+  const paragraphXml = sec.xml.slice(p.start, sec.tokens[p.openTok].end) + '<hp:run charPrIDRef="0">' + sec.xml.slice(t.start, t.end) + '</hp:run></hp:p>';
+  const snippet = load(extractSnippet(doc, { from: /^s\d+\/p\d+/.exec(t.ref)[0], paragraphXml }).bytes);
+  return cleanFragment(snippet).bytes;
+}
+/**
+ * [hwpx-cowork] 2026-12-04 표 단추의 '만들기'(커서가 표 밖일 때) → { bytes, insert }.
+ * 뼈대 표 = 그 뼈대(표만 든 뼈대) 또는 그 표만. 배운 꼴 = 묶음의 예시 사본(가린 사본 — 회차별 글은 자리 이름) 의 그 표: 고정 꼴은 그대로(고정 글·칸 그림째),
+ * 자료 표(grid)는 머리행 + 빈 본문 2줄(예시의 지난 수치를 새 문서에 옮기지 않는다 — 줄 넣기·채우기는 사람·AI 가)
+ */
+export async function tableCreateFragment(archive, entry) {
+  if (entry.source === 'skeleton') {
+    const bytes = (await archive.read('agency/skeletons/' + entry.file)).bytes;
+    if (entry.insert === 'skeleton') return { bytes: skeletonFragment(bytes), insert: 'skeleton' };
+    return { bytes: tableOnlyFragment(load(bytes), entry.table), insert: 'table' };
+  }
+  const has = (p) => archive.resources.some((r) => r.path === p);
+  const file = entry.example === 2 && has('agency/example-2.hwpx') ? 'agency/example-2.hwpx' : 'agency/example.hwpx';
+  if (!entry.from || !has(file)) throw invalid('묶음에 그 표의 예시가 없습니다. ' + entry.look);
+  const doc = load((await archive.read(file)).bytes);
+  const key = /#t\d+$/.test(entry.from) ? entry.from : entry.from + '#t0';
+  let tbl = null; try { tbl = doc.tables().find((x) => x.key === key) || null; } catch { tbl = null; }
+  if (!tbl) throw invalid('예시에서 그 표를 찾을 수 없습니다. ' + entry.from);
+  if (entry.lookKind === 'grid') {
+    const hr = Math.min(Math.max(1, entry.header_rows || 1), tbl.rows - 1);
+    // [hwpx-cowork] 2026-12-04 예시 본문 줄 높이는 그 글 양으로 늘어난 값(7~96mm)이다 — 비운 새 줄은 예시 본문 줄 가운데 가장 낮은 높이(한 줄)로.
+    // 한/글 칸 높이는 '적어도'라 글을 치면 다시 늘어난다
+    let bodyMm = null;
+    try {
+      const { sec, t } = doc._tableTarget(key);
+      const hs = tableGeometry(sec.xml.slice(t.start, t.end)).rowH.slice(hr).filter((h) => h > 0);
+      if (hs.length) bodyMm = Math.round(Math.min(...hs) / 283.465 * 100) / 100;
+    } catch { bodyMm = null; }
+    try {
+      const del = []; for (let r = hr + 2; r < tbl.rows; r++) del.push(r);
+      if (del.length) doc.editTable(key, [{ op: 'delete_rows', rows: del }]);
+    } catch { /* 합친 칸 때문에 줄을 못 지우면 줄 수 그대로 — 글만 비운다 */ }
+    try {
+      const now = doc.tables().find((x) => x.key === key);
+      const ops = now.cells.filter((c) => c.row >= hr).map((c) => ({ op: 'cell_paragraphs', row: c.row, col: c.col, count: Math.max(1, (c.refs || []).length), paragraphs: [{ text: '', like: 0 }] }));
+      for (let i = 0; i < ops.length; i += 40) doc.editTable(key, ops.slice(i, i + 40));
+    } catch { /* 비우지 못하면 예시 글 그대로(가린 사본) */ }
+    try {
+      const now = doc.tables().find((x) => x.key === key);
+      const rows = []; for (let r = hr; r < now.rows; r++) rows.push(r);
+      if (bodyMm >= 1 && rows.length) doc.editTable(key, [{ op: 'row_height', rows, height_mm: Math.min(300, bodyMm) }]);
+    } catch { /* 높이를 못 바꾸면 예시 높이 그대로 */ }
+  }
+  return { bytes: tableOnlyFragment(doc, key), insert: 'table' };
+}
+
 /** 문서(바이트)의 표(key)에 꼴을 입혀(줄·칸·병합·글 그대로) 그 표만 든 붙여넣기 조각 하나로 → bytes */
 export function restyledTableFragment(docBytes, key, look) {
   if (!/^s\d+\/p\d+(?:\/n\d+)*#t\d+$/.test(String(key || ''))) throw invalid('표 열쇠(s0/p5#t0 꼴)가 필요합니다.');
@@ -317,9 +386,5 @@ export function restyledTableFragment(docBytes, key, look) {
   try { target = doc._tableTarget(key); } catch (e) { throw invalid('문서에서 그 표를 찾을 수 없습니다. ' + key); }
   if (/\/n\d/.test(target.t.ref)) throw invalid('본문 표만 꼴을 입힐 수 있습니다(칸 안 표는 아직).');
   applyTableLook(doc, key, look, { keepGrid: true });
-  const { sec, t } = doc._tableTarget(key);
-  const p = t.owner;
-  const paragraphXml = sec.xml.slice(p.start, sec.tokens[p.openTok].end) + '<hp:run charPrIDRef="0">' + sec.xml.slice(t.start, t.end) + '</hp:run></hp:p>';
-  const snippet = load(extractSnippet(doc, { from: /^s\d+\/p\d+/.exec(t.ref)[0], paragraphXml }).bytes);
-  return cleanFragment(snippet).bytes;
+  return tableOnlyFragment(doc, key);
 }

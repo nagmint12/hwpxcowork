@@ -302,7 +302,11 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
     grid = (r, c) => regionOf(r).cells?.[map(c)] || null;
     grid.region = (r) => regionOf(r).name;
     grid.right = r => regionOf(r).cells.at(-1)?.lines?.right;
-    for (let r = 0; r < nRows; r++) { const h = regionOf(r).height; if (h) heights.push({ rows: [r], height_mm: h }); }
+    // [hwpx-cowork] 2026-12-04 있는 표에 입힐 때(keepGrid) 꼴과 열 수가 다르면 너비·줄 높이는 그 표 것을 둔다 — 꼴의 너비·높이는 예시 표의
+    // 열 구성·글 양에서 나온 값이라 다른 모양의 표에 옮기면 칸이 몇 mm 로 줄고 줄이 수십 mm 로 늘었다(3열 일정표 꼴 → 6열 담당 부서 표: 7.1mm 칸 넷·32.6mm 줄).
+    // 선·배경·여백·칸 글 모양은 열 대응(colMap)으로 그대로 입힌다
+    const sameShape = !keepGrid || L === nCols;
+    if (sameShape) for (let r = 0; r < nRows; r++) { const h = regionOf(r).height; if (h) heights.push({ rows: [r], height_mm: h }); }
     const project = (r0, a, r1, b) => {
       if (a > b || b >= L || r0 > r1) fail('TABLE_LOOK', '예시 표 꼴의 병합 범위가 잘못되었습니다');
       const cols = Array.from({ length: nCols }, (_, c) => c).filter((c) => map(c) >= a && map(c) <= b);
@@ -313,7 +317,7 @@ export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel
       if (r1 < hr) project(r0, a, r1, b);
     }
     for (const [a, b] of total?.merges || []) project(nRows - 1, a, nRows - 1, b);
-    const w = look.col_widths_mm || [];
+    const w = sameShape ? look.col_widths_mm || [] : [];
     if (w.length === nCols) widthsMm = w;
     else if (w.length) {
       const width = look.width_mm || w.reduce((s, v) => s + v, 0);

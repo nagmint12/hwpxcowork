@@ -13,7 +13,7 @@ import { state, api, toast, toastError } from './util.js';
 function asRequest(r) {
   return {
     rid: r.rid, status: r.status, by: r.by, at: r.at, doneAt: r.doneAt || null, handledBy: r.handledBy || null,
-    aiSummary: r.aiSummary || '', error: r.error || null, chat: r.chat || null, kind: 'instruct',
+    aiSummary: r.aiSummary || '', error: r.error || null, chat: r.chat || null, agencySkill: r.agencySkill, kind: 'instruct',
     instruction: r.textHidden ? null : r.text, instructionHidden: !!r.textHidden,
     // 요청 대상(2026-12-03 — 편집기에서 고른 곳, server/office.js normalizeTarget 꼴을 office 에 그대로)
     target: r.target ? { scope: 'selection', ref: r.target.label, text: r.target.text || '', office: r.target } : { scope: 'document' }, attachments: (r.attachments || []).map((a) => a.aid),

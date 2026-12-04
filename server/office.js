@@ -16,6 +16,7 @@ import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQues
 import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn, officeReviewActions } from '../integrations/genoffice/office-store.mjs';
 import { readOfficeObjects } from '../integrations/genoffice/office-objects.mjs';
 import { createChat } from './chat.js';
+import { agencySkillOn } from './agency-flag.js';
 import { GenofficeMcp, genofficeAvailable } from '../integrations/genoffice/runtime.mjs';
 import { callOfficeTool } from '../integrations/genoffice/ai-tools.mjs';
 import { ServiceError } from './service.js';
@@ -192,7 +193,7 @@ export class OfficeService {
       canEdit(user, meta) { return !!meta && self.perms(user, meta).includes('edit'); },
       _reqView(meta, r, user) { return { instructionHidden: !self._canSeeInstruction(user, r) }; },
       // 대화의 skill 묶음(.skill)·첨부도 office 문서 첨부로(2026-12-01 — 그 전 NO_ATTACH)
-      addAttachment(docId, { name, bytes }, user) { return self.addAttachment(user, docId, { name, bytes }); },
+      addAttachment(docId, attachment, user) { return self.addAttachment(user, docId, attachment); },
       async createRequest(docId, body, user, { chat = null } = {}) {
         const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null, target: body?.target || null });
         return { request: r, route: 'queue', queued: true };
@@ -225,6 +226,13 @@ export class OfficeService {
       const meta = await this._meta(user, id);
       return { id: meta.id, kind: meta.kind, title: meta.title, attachments: (meta.attachments || []).map((a) => this._attView(a)) };
     });
+  }
+
+  async pptxSkillAid(user, id, rid) {
+    const meta = await this._meta(user, id);
+    const r = (meta.requests || []).find(row => row.rid === Number(rid));
+    if (r && Object.hasOwn(r, 'pptxContext')) return this._canSeeInstruction(user, r) ? r.pptxContext.aid : null;
+    return this.chat.assignedSkillAid(id, user);
   }
 
   _assertOn() {
@@ -272,7 +280,7 @@ export class OfficeService {
       })),
       // 남의 요청 지시는 관리자·요청한 사람만 본다(HWPX _reqView 의 instructionHidden 과 같은 규칙) — AI 답(aiSummary)은 공유
       requests: (meta.requests || []).map((r) => {
-        const { claim, ...rest } = r;   // 실행기 세션은 내보내지 않는다
+        const { claim, pptxContext, agencySaveHash, ...rest } = r;
         rest.resultAttachments = resultIds(meta, r.rid);
         return this._canSeeInstruction(user, r) ? { ...rest, textHidden: false } : { ...rest, text: null, textHidden: true, clarifications: undefined, attachments: [], options: undefined, target: rest.target ? { ...rest.target, text: undefined } : undefined };
       }),
@@ -297,7 +305,7 @@ export class OfficeService {
   }
 
   /** 첨부 올리기 — 문서를 볼 수 있으면(HWPX 첨부와 같음 — 질문 요청에도 붙인다). 크기·개수 한도도 HWPX 설정(config.attachments) 그대로 */
-  addAttachment(user, id, { name, bytes }) {
+  addAttachment(user, id, { name, bytes, skillArchiveSha }) {
     return this._run(async () => {
       if (!bytes?.length) throw new ServiceError('EMPTY', '빈 파일입니다');
       const max = this.cfg.attachments?.maxBytes || 52428800;
@@ -311,6 +319,7 @@ export class OfficeService {
       });
       const entry = await this.attach.save(id, aid, String(name || 'file'), bytes);   // 글 뽑기는 차례 밖에서
       entry.by = user.name; entry.at = nowIso();
+      if (skillArchiveSha) entry.skillArchiveSha = skillArchiveSha;
       await this.store.update(id, (m) => { m.attachments = [...(m.attachments || []), entry]; return null; });
       this._broadcast(id, { action: 'attachment', aid, by: user.name });
       return this._attView(entry);
@@ -748,13 +757,19 @@ export class OfficeService {
       const meta0 = await this._meta(user, id, mode === 'ask' ? 'read' : 'edit');
       const tgt = normalizeTarget(meta0.kind, target);
       const t = String(text || '').trim();
-      const aids = [...new Set((Array.isArray(attachments) ? attachments : []).map(String))];
+      const pptx = agencySkillOn() && meta0.kind === 'pptx';
+      const docInstructions = pptx && !chat ? this.chat.docContextFor(meta0, { by: user.name })?.instructions : null;
+      const assigned = pptx && !chat ? await this.chat.docSkillAttachments(id, user) : [];
+      const aids = [...new Set([...(Array.isArray(attachments) ? attachments : []).map(String), ...assigned])];
       if (aids.length > 20) throw new ServiceError('TOO_MANY', '첨부는 한 요청에 20개까지입니다');
       // 지시가 비어도 첨부가 있으면 받는다(HWPX '요청'처럼 — 첨부를 보고 처리)
       if (!t && !aids.length) throw new ServiceError('EMPTY', '지시를 적어 주세요');
       if (!officeAiOn(meta0.kind)) throw new ServiceError('NO_AI', `${meta0.kind === 'md' ? 'Markdown' : meta0.kind.toUpperCase()} 문서는 아직 AI 요청을 받지 않습니다 — 편집기에서 고치세요`);
       if (mode !== 'ask' && !OFFICE_KINDS[meta0.kind]?.apply) throw new ServiceError('READ_ONLY', `${meta0.kind.toUpperCase()} 문서는 지금 읽기·질문만 됩니다`);
-      const info = aids.map((aid) => { const a = this._attOf(meta0, aid); return { aid: a.aid, name: a.name, kind: a.kind }; });
+      const attMeta = assigned.length ? await this._meta(user, id) : meta0;
+      const info = aids.map((aid) => { const a = this._attOf(attMeta, aid); return { aid: a.aid, name: a.name, kind: a.kind }; });
+      const assignedAid = pptx && this.chat.assignedSkillAid(id, user);
+      const pptxContext = pptx ? { aid: aids.includes(assignedAid) ? assignedAid : null, instructions: docInstructions || null } : null;
       const run = runSettings ? this.service.aiRun?.requestSettings(user, runSettings) : null;
       if (runSettings && !run) throw new ServiceError('BAD_AI_RUN', '이 서버에서는 실행기 모델·추론 강도를 지정할 수 없습니다', 400);
       if (run && !OFFICE_RUN_KINDS.includes(run.kind)) throw new ServiceError('BAD_AI_RUN', 'DOCX·PPTX·XLSX 요청은 Codex·Claude Code·Gemini CLI·Antigravity·API 실행기만 맡습니다', 400);
@@ -763,7 +778,7 @@ export class OfficeService {
         const req = { rid: m.nextRid++, by: user.name, text: clip(t, 8000), mode, status: 'pending', at: nowIso(), attempt: 1, proposals: [],
           ...(info.length ? { attachments: info } : {}), ...(run ? { options: { runSettings: run } } : {}), ...(tgt ? { target: tgt } : {}),
           ...(chat && typeof chat === 'object' ? { chat: { thread: String(chat.thread || ''), turn: String(chat.turn || ''), mode, memo: !!chat.memo } } : {}) };
-        m.requests.push(req);
+        m.requests.push(pptxContext ? { ...req, pptxContext } : req);
         return { ...req };
       });
       this._broadcast(id, { action: 'request', rid: r.rid, status: r.status, by: user.name });
@@ -1057,6 +1072,9 @@ export class OfficeService {
     const hidden = !this._canSeeInstruction(user, r);
     let chat = null;
     if (r.chat && !hidden) { try { chat = this.chat.contextFor(this.adaptMeta(this.store.peekMeta(doc)), r); } catch { chat = null; } }
+    if (!r.chat && !hidden && meta.kind === 'pptx' && agencySkillOn()) {
+      chat = r.pptxContext ? (r.pptxContext.instructions ? { instructions: r.pptxContext.instructions, mode: r.mode } : null) : this.chat.docContextFor(meta, r);
+    }
     const atts = (r.attachments || []).map((a) => {
       const e = (meta.attachments || []).find((x) => x.aid === a.aid);
       return dropEmpty({ id: a.aid, name: a.name, kind: a.kind, size: e?.size, chars: e?.text?.chars ?? null, deleted: e ? null : true });

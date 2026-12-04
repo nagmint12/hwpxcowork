@@ -16,6 +16,10 @@ import { ListToolsRequestSchema, CallToolRequestSchema, isInitializeRequest } fr
 import { tokenFromRequest, userByToken } from './config.js';
 import { agentFromRequest, cleanName, AGENT_NAMES } from './mcp.js';
 import { ASK_DESCRIPTION } from './request-question.js';
+import { agencySkillOn } from './agency-flag.js';
+import { learnPptxSchema, pptxSkillGuide, readPptxSkill, PPTX_FILL_RULE } from './pptx-skill-format.js';
+import { learnPptxSkill } from './pptx-agency.js';
+import { describePptxMacros } from '../integrations/genoffice/pptx-agency.mjs';
 import { officeToolset } from '../integrations/genoffice/ai-tools.mjs';
 import { officeKindOf } from '../integrations/genoffice/office-store.mjs';
 import { traceOfficeToolCall } from './telemetry.js';
@@ -125,8 +129,9 @@ function editFields(kind, nativeFields) {
     supported = [
       op('addPicture', { target, bytes: str, ext: str, offset: { type: 'object' } }, ['target', 'bytes', 'offset']),
       op('replacePicture', { target: { ...target, required: ['slide', 'el'] }, bytes: str, ext: str, keepSrcRect: { type: 'boolean' } }, ['target', 'bytes']),
-      op('applyTemplate', { attachment: str, layout: indexOrId, slides: { type: 'array', items: { type: 'object', properties: { slide: indexOrId, layout: indexOrId }, required: ['slide'] } } }, ['attachment']),
+      op('applyTemplate', { attachment: str, layout: indexOrId, ...(agencySkillOn() ? { example: { type: 'integer' } } : {}), slides: { type: 'array', items: { type: 'object', properties: { slide: indexOrId, layout: indexOrId }, required: ['slide'] } } }, agencySkillOn() ? [] : ['attachment']),
     ];
+    if (agencySkillOn()) supported.push(learnPptxSchema.toJSONSchema(), op('agency_macro', { attachment: str, name: str, target }, ['name', 'target']));
   } else {
     supported = [op('replace_image', { picture: str, attachment: str }, ['picture', 'attachment'])];
   }
@@ -195,7 +200,9 @@ const TRACE_PROPS = {
 /** 종류별 다섯 도구 정의(GenOffice 읽기·고치기 도구의 인자 꼴은 그대로 가져온다 — file 대신 doc_id) */
 const defsCache = new Map();
 export async function officeMcpTools(office, kind) {
-  if (defsCache.has(kind)) return defsCache.get(kind);
+  const agency = kind === 'pptx' && agencySkillOn();
+  const cacheKey = agency ? 'pptx-agency' : kind;
+  if (defsCache.has(cacheKey)) return defsCache.get(cacheKey);
   const spec = OFFICE_MCP_SPEC[kind];
   const gen = await officeToolset(office.store, { kind });
   const readDef = gen.find((t) => t.name === spec.read); const applyDef = gen.find((t) => t.name === spec.apply);
@@ -206,6 +213,7 @@ export async function officeMcpTools(office, kind) {
     expected_attempt: { type: 'integer', description: '시도 번호(task 가 준 attempt) — 다시 요청되어 바뀌었으면 ATTEMPT_CHANGED' },
   };
   const views = [...Object.keys(spec.views), ...Object.keys(COMMON_VIEWS)];
+  if (agency) views.push('agency');
   const defs = [
     { name: 'task', annotations: FLOW_HINT,
       description: `맡은 AI 작업을 받는다(${spec.label} 문서만). 인자 없이 부르면 가장 오래된 내 대기 요청, doc_id·request_id 를 주면 그 요청을 맡는다(이미 맡은 요청이면 맡은 시간을 늘리고 같은 내용을 다시 준다). 지시·대상·문서 얼개(map — GenOffice ${spec.read} 결과)·할 일(todo)·첨부 목록·대화 맥락 JSON. 없으면 {none:true}.`,
@@ -229,7 +237,11 @@ export async function officeMcpTools(office, kind) {
       description: '쓰기 없이 요청을 끝낸다(쓰기와 함께면 edit 의 done). summary = 공유 요약(질문이면 답) — 결과를 저장했으면 목표를 다 못 이뤄도 summary 로 끝내고 못 한 점을 적는다. 고칠 것이 정말 없으면 no_changes_reason 에 확인한 범위와 사유. error = 쓸 만한 결과를 하나도 못 냈을 때만 짧은 사유(실패로 기록).',
       inputSchema: { type: 'object', properties: { ...ids, summary: { type: 'string' }, no_changes_reason: { type: 'string' }, error: { type: 'string' } }, required: ['doc_id', 'request_id'] } },
   ];
-  defsCache.set(kind, defs);
+  if (agency) {
+    defs.find(t => t.name === 'read').description += ' agency는 지정하거나 첨부한 PPT 기관 서식의 예시와 매크로를 보여 준다.';
+    defs.find(t => t.name === 'edit').description += '\nPPT 기관 서식: skill_save · skill_update · agency_macro · applyTemplate. 사용법은 read(view="guide", id="skill").';
+  }
+  defsCache.set(cacheKey, defs);
   return defs;
 }
 
@@ -277,6 +289,7 @@ export async function officeBrief(office, { user, agent = null, kind, doc, rid }
         : `편집은 edit 의 ops 한 묶음(= 제안 하나). op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='<op 이름>').`,
     b0.chat ? (b0.chat.earlier ? `앞 대화가 필요하면 read(view='chat', id='${rid}').` : '') : '',
     b0.attachments?.length || b0.doc_attachments?.length ? "첨부 글은 read(view='attachment', id=첨부 id), DOCX·PPTX·XLSX·PDF 첨부의 꼴(레이아웃·자리·글꼴·색)은 read(view=…, attachment=첨부 id). op 의 파일 칸에는 'attachment:<첨부 id>'." : '',
+    kind === 'pptx' && agencySkillOn() && b0.attachments?.some(x => /\.skill$/i.test(x.name || '')) ? `PPT 기관 서식은 read(view='agency', attachment=스킬 첨부 id)에서 예시·매크로와 매크로가 넣을 요소(macro_contents)를 확인하고 applyTemplate·agency_macro로 적용한다. ${PPTX_FILL_RULE}` : '',
     !b0.attachments?.length && b0.doc_attachments?.length ? '이 요청에 붙은 첨부는 없다 — 지시가 말하는 첨부는 doc_attachments(이 문서에 앞서 올린 자료)에서 고른다.' : '',
     kind === 'pptx' && mode !== 'ask' && [...(b0.attachments || []), ...(b0.doc_attachments || [])].some((x) => /\.pptx$/i.test(x.name || ''))
       ? "PPTX 첨부의 테마·슬라이드 마스터·레이아웃을 이 덱에 들이려면 op applyTemplate(read(view='guide', id='applyTemplate'))." : '',
@@ -345,6 +358,7 @@ async function callTool(ctx, name, args = {}) {
     const d = await sameKind();
     const view = String(a.view || (a.attachment != null ? '' : spec.defaultView));
     if (view === 'guide') {
+      if (kind === 'pptx' && agencySkillOn() && ['skill', 'skill_save', 'skill_update', 'agency_macro'].includes(a.id)) return text(pptxSkillGuide);
       if (kind === 'pptx' && String(a.id || '') === 'applyTemplate') return text(TEMPLATE_GUIDE);
       if (Object.hasOwn(OBJECT_GUIDES[kind], a.id)) return text(OBJECT_GUIDES[kind][a.id]);
       // create_file 의 PPTX spec 꼴은 종류와 상관없이 slides 안내(id='spec'·'design')
@@ -355,6 +369,16 @@ async function callTool(ctx, name, args = {}) {
       return g;
     }
     if (view === 'attachments') return text(d.attachments || []);
+    if (kind === 'pptx' && agencySkillOn() && view === 'agency') {
+      const aid = a.attachment || await office.pptxSkillAid(user, doc, rid);
+      if (!aid) return fault('NO_ATTACHMENT', 'PPT 스킬 첨부를 지정하세요.');
+      const f = await office.attachmentFile(user, doc, String(aid).replace(/^attachment:/, ''));
+      // [hwpx-cowork 2026-12-04] 매크로마다 넣을 요소 ID·글(macro_contents) — 같은 edit 에서 agency_macro 뒤에 그 ID 로 새 내용을 채운다
+      const bundle = await readPptxSkill(f.bytes);
+      let contents = null;
+      try { contents = await describePptxMacros(bundle); } catch { /* 목록을 못 만들어도 매크로 이름은 보인다 */ }
+      return text({ ...bundle.manifest, ...(contents ? { macro_contents: contents, fill_rule: PPTX_FILL_RULE } : {}) });
+    }
     if (view === 'pictures' || view === 'charts') {
       const result = await office.readObjects(user, { doc, aid: a.attachment, id: a.id, view, from: a.from, maxRows: a.max_rows });
       return result.image ? { content: [result.image, ...text(result.picture).content] } : text(result);
@@ -397,8 +421,20 @@ async function callTool(ctx, name, args = {}) {
   if (name === 'edit') {
     await sameKind();
     const { done, ...rest } = omit(a, ['doc_id', 'request_id', 'expected_attempt']);
-    const out = await office.tool(user, agent, { doc, rid, name: spec.apply, args: rest }, { session, attempt });
-    const r = editReceipt(out);
+    let r;
+    const pptxOps = kind === 'pptx' && agencySkillOn() && Array.isArray(rest.ops);
+    if (pptxOps && rest.ops.some(o => ['skill_save', 'skill_update'].includes(o?.op))) {
+      if (rid == null || attempt == null || rest.ops.length !== 1) return fault('BAD_OPS', '서식 학습은 맡은 요청·시도 번호와 학습 op 하나가 필요합니다.');
+      r = await learnPptxSkill(office, user, doc, rest.ops[0], { dryRun: !!rest.dry_run, claim: { rid, attempt, session } });
+    } else {
+      const needsSkill = o => o && ['applyTemplate', 'agency_macro'].includes(o.op) && !o.attachment;
+      if (pptxOps && rest.ops.some(needsSkill)) {
+        const attachment = await office.pptxSkillAid(user, doc, rid);
+        rest.ops = rest.ops.map(o => needsSkill(o) ? { ...o, attachment } : o);
+      }
+      const out = await office.tool(user, agent, { doc, rid, name: spec.apply, args: rest }, { session, attempt });
+      r = editReceipt(out);
+    }
     if (r.isError) return r;
     if (done && rid != null && !rest.dry_run) {
       const f = await office.finish(user, agent, { doc, rid, summary: String(done) }, { session, attempt });

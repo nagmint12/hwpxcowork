@@ -27,7 +27,7 @@ export async function openSkillArchive(bytes, { bounded = false } = {}) {
     return { path: resource, bytes: data, text: /\.(md|txt|json|py|mjs|js|toml|yaml|yml|csv|xml|html|css)$/i.test(resource) ? new TextDecoder('utf-8', { fatal: true }).decode(data) : null };
   } };
 }
-function readBounded(file) {
+export function readBounded(file) {
   const size = file._data.uncompressedSize;
   return new Promise((resolve, reject) => {
     const stream = file.nodeStream('nodebuffer');

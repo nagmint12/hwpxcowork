@@ -272,7 +272,8 @@ function tableOrdinal(raw, ref) {
 }
 
 // 표 꼴 입히기 전: 선택한 본문 표(표 선택 또는 본문 표 칸 안 커서, 중첩 표 아님)와 지금 문서 바이트
-export function selectedBodyTable(automation) {
+// [hwpx-cowork] 2026-12-04 optional: 표가 없으면 던지지 않고 { target:null, inTable } — 표 단추가 표 밖이면 표를 만든다(표 안의 표·캡션 등 표 안이면 종전 안내)
+export function selectedBodyTable(automation, { optional = false } = {}) {
   need(automation, '편집기를 연 뒤 실행해 주세요.');
   const id = 'ext:cowork.agency-table-look-source';
   if (!lookSources.has(automation)) {
@@ -283,6 +284,7 @@ export function selectedBodyTable(automation) {
         const ctx = automation.getContext();
         const pos = ih?.getCursorPosition();
         const table = ih?.getSelectedTableRef();
+        out.inTable = !!(ctx.inTable || ctx.inTableObjectSelection);
         let ref = null;
         if (ctx.inTableObjectSelection && table && !table.cellPath?.length && !table.noteRef && !table.headerFooter) ref = { sec: table.sec, ppi: table.ppi, ci: table.ci };
         else if (!ctx.inTableObjectSelection && ctx.inTable && pos && pos.parentParaIndex !== undefined && pos.controlIndex !== undefined && (pos.cellPath?.length ?? 0) <= 1 && !ih.isInSeparateCaretSpace?.())
@@ -297,6 +299,7 @@ export function selectedBodyTable(automation) {
   }
   const out = {};
   automation.execute(id, out);
+  if (optional) return { target: out.target || null, inTable: !!out.inTable };
   need(out.target, '표 꼴을 입힐 본문 표를 먼저 선택해 주세요. 표 칸을 클릭하거나 표를 선택한 뒤 다시 누르세요(표 안의 표는 안 됩니다).');
   return out.target;
 }
