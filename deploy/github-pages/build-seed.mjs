@@ -16,6 +16,13 @@ export async function buildSeed(root, target) {
     add('docs/manuals/' + file);
   }
   add('server/templates/blank.hwpx');
+  // 2026-12-04 예시 문서 묶음(server/example-docs.js — 설치 앱과 같은 '[예시]' 문서를 브라우저 문서함에도 한 번 넣는다)
+  const examples = path.join(root, 'server/examples');
+  for (const id of fs.readdirSync(examples)) {
+    add(`server/examples/${id}/example.json`);
+    const dir = path.join(examples, id, 'attachments');
+    if (fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) add(`server/examples/${id}/attachments/${name}`);
+  }
   for (const name of ['AI_작성지침.md', '서식명세.md']) add('skill/hwpx-standard-report/reference/' + name);
   const answers = JSON.parse(fs.readFileSync(path.join(root, 'tutorial/ai-advanced-answers.json'), 'utf8'));
   for (const step of Object.values(answers.steps)) for (const call of step.calls || []) {

@@ -11,6 +11,7 @@ import { installLibraryRoutes } from '../../../server/routes/library.js';
 import { installCollabRoutes } from '../../../server/routes/collab.js';
 import { installDocumentRoutes } from '../../../server/routes/documents.js';
 import { KINDS, PRESETS } from '../../../server/memotext.js';
+import { seedExampleDocs, SEED_MARK } from '../../../server/example-docs.js';
 
 const scope = new URL(self.registration.scope);
 const user = { name: '내 문서', role: 'admin' };
@@ -43,12 +44,21 @@ async function create() {
   resources ||= seeds().catch(error => { resources = null; throw error; });
   await resources;
   await restore(storageName);
-  const settings = { dataDir: '/personal', users: [user], ai: { enabled: false }, tutorial: { enabled: true, everyone: true, examples: true, introOnLogin: false }, changeRequests: { allowDirectApply: true } };
+  const settings = { dataDir: '/personal', users: [user], ai: { enabled: false }, tutorial: { enabled: true, everyone: true, examples: true, introOnLogin: false }, changeRequests: { allowDirectApply: true },
+    examples: { seed: true } };
   putFile(seedRoot + '/config.json', JSON.stringify(settings));
   const config = loadConfig(seedRoot);
   const store = new Store(config.dataDir);
   const hub = { broadcast(doc, event) { messages.push({ doc, event }); } };
   const service = new Service({ store, hub, config, ai: { enabled: false } });
+  // 2026-12-04 예시 문서('[예시] …' — 설치 앱과 같은 묶음, server/example-docs.js): 이 브라우저 문서함에 처음 한 번만 넣는다(표지 파일 — 지워도 다시 넣지 않음)
+  if (!files.existsSync(config.dataDir + '/' + SEED_MARK)) {
+    try {
+      await prepareEngine();
+      const seeded = await seedExampleDocs({ service, config });
+      if (seeded?.errors?.length) console.warn('[pages] 예시 문서', seeded.errors);
+    } catch (error) { console.warn('[pages] 예시 문서를 넣지 못했습니다', error); }
+  }
   const tutorial = createTutorial({ service, config });
   const { app, dispatch } = createRouter(user);
   const ctx = { app, service, config, store, hub, tutorial, root: seedRoot, auth: null, raw: null, rawAttachment: null,

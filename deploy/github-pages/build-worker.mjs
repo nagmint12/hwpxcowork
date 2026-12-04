@@ -12,7 +12,9 @@ const os = "export const homedir=()=>'/personal'; export const tmpdir=()=>'/tmp'
 const publicModules = {
   'node:os': os, os,
   'node:url': "export const fileURLToPath=url=>decodeURIComponent(new URL(url).pathname); export const pathToFileURL=path=>new URL('file://'+path);",
-  'node:worker_threads': "export class Worker {constructor(){throw new Error('Native worker unavailable')}}",
+  'node:worker_threads': "export class Worker {constructor(){throw new Error('Native worker unavailable')}} export const isMainThread=true, parentPort=null, workerData=null;",
+  // 2026-12-04 쪽 그림·그림 목록(server/mcp2/preview.js·pictures.js — 설치판 전용, resvg 를 Node 에서 읽음): 브라우저에서는 부를 때 오류
+  'node:module': "export const createRequire=()=>{const r=id=>{throw new Error('설치판에서 제공합니다: '+id)}; r.resolve=r; return r;};",
   'node:child_process': "export function spawn(){throw new Error('Native process unavailable')} export const execFile=spawn;",
   'node:http': 'export default {};',
   'node:stream/promises': "export function pipeline(){throw new Error('Native stream unavailable')}",
@@ -56,6 +58,12 @@ export async function buildWorker(output) {
           const cut = contents.indexOf('export function render' + kind + '(');
           if (cut < 0) throw Error('튜토리얼 그림 생성기를 확인하세요.');
           contents = contents.slice(0,cut) + "export { render" + kind + " } from '../deploy/github-pages/browser/figures.js';";
+        }
+        if (relative === 'server/mcp2/preview.js' || relative === 'server/mcp2/pictures.js') {
+          // 따로 스레드 시작 줄(최상위 await)은 브라우저 묶음(iife)에 넣을 수 없고 브라우저에는 그 스레드도 없다
+          const entry = 'if (!isMainThread && workerData?.kind === WORKER_KIND) await runWorker();';
+          if (contents.split(entry).length !== 2) throw Error('쪽 그림·그림 목록의 스레드 시작 줄을 확인하세요: ' + relative);
+          contents = contents.replace(entry, '');
         }
         return { contents: contents.replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)), resolveDir: path.dirname(args.path), loader: 'js' };
       });
