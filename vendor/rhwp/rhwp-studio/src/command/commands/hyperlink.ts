@@ -34,7 +34,8 @@ export const hyperlinkCommand: CommandDef = {
         if (JSON.stringify(services.wasm.getHyperlinkContext(target)) !== JSON.stringify(context)) {
           throw new Error('문서 내용이 바뀌었습니다. 대화상자를 닫고 다시 열어 주세요.');
         }
-        if (edit.kind === 'save' && existing?.uri === edit.uri && existing.text === edit.text) return;
+        if (edit.kind === 'save' && !edit.bookmark && !existing?.bookmark && existing?.uri === edit.uri && existing.text === edit.text) return;
+        if (edit.kind === 'save' && edit.bookmark && existing?.bookmark === edit.bookmark && existing.text === edit.text) return;
         if (edit.kind === 'save' && (canInsertText || edit.text !== text) && (!edit.text.trim() || /[\r\n\t\x00-\x1f\x7f]/.test(edit.text))) {
           throw new Error('표시할 글자를 한 줄로 입력해 주세요.');
         }
@@ -47,8 +48,17 @@ export const hyperlinkCommand: CommandDef = {
             if (edit.kind === 'remove') {
               if (!existing) return null;
               wasm.removeHyperlink(target, existing.fieldId, true);
+            } else if (existing && !!edit.bookmark !== !!existing.bookmark) {
+              // [hwpx-cowork] 2026-12-03 웹 주소 ↔ 책갈피로 종류를 바꾸면 엔진이 같은 필드를 고치지 않는다(종류 보존 계약) —
+              // 링크를 떼고 같은 글자 범위에 새 종류로 다시 단다(한 snapshot 이라 Ctrl+Z 한 번에 되돌린다).
+              wasm.removeHyperlink(target, existing.fieldId, false);
+              const fieldId = edit.bookmark
+                ? wasm.insertBookmarkHyperlink(target, existing.start, existing.end, edit.bookmark)
+                : wasm.insertHyperlink(target, existing.start, existing.end, edit.uri);
+              if (edit.text !== text) wasm.replaceHyperlinkText(target, fieldId, edit.text);
             } else if (existing) {
-              wasm.updateHyperlink(target, existing.fieldId, edit.uri);
+              if (edit.bookmark) wasm.updateBookmarkHyperlink(target, existing.fieldId, edit.bookmark);
+              else wasm.updateHyperlink(target, existing.fieldId, edit.uri);
               if (edit.text !== text) wasm.replaceHyperlinkText(target, existing.fieldId, edit.text);
             } else {
               let linkEnd = end;
@@ -62,7 +72,10 @@ export const hyperlinkCommand: CommandDef = {
                 linkEnd = start + Array.from(edit.text).length;
               }
               // 문자열 삽입 뒤 필드 검증이 실패해도 snapshot이 전체 작업을 복원한다.
-              const fieldId = wasm.insertHyperlink(target, start, linkEnd, edit.uri);
+              // [hwpx-cowork] 2026-12-03 책갈피를 골랐으면 문서 안 책갈피 링크로(감사 D4 — 종전 `#이름` 은 웹 주소 꼴로 저장됐다).
+              const fieldId = edit.bookmark
+                ? wasm.insertBookmarkHyperlink(target, start, linkEnd, edit.bookmark)
+                : wasm.insertHyperlink(target, start, linkEnd, edit.uri);
               if (!canInsertText && edit.text !== text) {
                 wasm.replaceHyperlinkText(target, fieldId, edit.text);
                 linkEnd = start + Array.from(edit.text).length;
@@ -84,7 +97,11 @@ export const hyperlinkCommand: CommandDef = {
       }
       const open = () => {
         if (services.wasm.documentGeneration !== generation || services.getInputHandler() !== ih) return;
-        const dialog = new HyperlinkDialog({ text, uri: existing?.uri ?? '', existing: !!existing, canInsertText }, applyEdit);
+        const bookmarks = services.wasm.getBookmarks().map((b) => b.name).filter(Boolean);
+        const dialog = new HyperlinkDialog({
+          text, uri: existing?.bookmark ? '' : existing?.uri ?? '', existing: !!existing, canInsertText,
+          bookmark: existing?.bookmark, bookmarks,
+        }, applyEdit);
         dialog.afterClose = () => ih.focus();
         dialog.show();
       };

@@ -622,6 +622,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     for (const k of Object.keys(t)) if (t[k] === undefined) delete t[k];
     const body = { kind: c.kind, preset: c.kind === 'polish' ? c.preset || 'concise' : null, instruction: c.instruction || '', target: t, attachments: [...c.attachments], options: { count: c.kind === 'suggest' ? Number(c.count) || 1 : undefined, includeInstruction: !!c.includeInstruction }, summary: null };
     if (c.route) body.route = c.route;
+    if (c.macroSource) body.instruction += '\n\n[기관서식 매크로] ' + c.macroSource + '. read(view="guide", id="skill")에 따라 예시를 확인하고 skill_save.macros 또는 skill_update.macros로 저장한다.';
     if (c.runSettings) body.options.runSettings = c.runSettings;
     if (c.kind === 'instruct' && c.workflow === 'content_format' && state.config?.features?.contentFormatWorkflow) body.options.workflow = 'content_format';
     if (c.tutorialStep) body.tutorialStep = c.tutorialStep;   // 튜토리얼 6 의 단계(연결이 없으면 그 단계의 예시 답변)
@@ -657,6 +658,17 @@ export function createDocStore(id, { onUnavailable } = {}) {
   }
   const cancelRequest = (r) => call(() => api(`${base}/requests/${r.rid}/cancel`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 취소`));
   const retryRequest = (r) => call(() => api(`${base}/requests/${r.rid}/retry`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 다시 요청`));
+  async function finalReview(r) {
+    await saveDraftNow();
+    if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '편집을 저장한 뒤 최종 검토를 요청하세요.');
+    const out = await call(() => api(`${base}/requests/${r.rid}/final-review`, {
+      method: 'POST', body: { after: r.lastFinalReview ?? null },
+    }), ['requests', 'proposals', 'memos', 'info']);
+    if (out.request) {
+      s.activeRid = out.request.rid; s.tab = 'ai'; s.panelPing++;
+      toast(out.reused ? '이미 요청한 최종 검토를 엽니다.' : '최종 검토를 요청했습니다.');
+    }
+  }
   async function recoverRequest(r) {
     await saveDraftNow();
     if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '편집을 저장한 뒤 다시 요청하세요.');
@@ -1132,7 +1144,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     const saved = autoSend || opts.instruction ? null : takeUnsent('composer', { target });
     s.composer = { key: Date.now(), target, kind, preset: opts.preset || (kind === 'polish' ? 'concise' : null), instruction: opts.instruction || saved?.text || '', attachments: [...(opts.attachments || saved?.attachments || [])],
       count: 1, includeInstruction: false, anchor: opts.anchor || null, phase: 'edit', rid: null, error: '', hint: '', pickFile: !!opts.pickFile, pending: [...(opts.pending || [])], autoSend,
-      ...(opts.tutorialStep ? { tutorialStep: opts.tutorialStep } : {}), ...(opts.route ? { route: opts.route } : {}) };
+      ...(opts.tutorialStep ? { tutorialStep: opts.tutorialStep } : {}), ...(opts.route ? { route: opts.route } : {}), ...(opts.macroSource ? { macroSource: opts.macroSource } : {}) };
   }
   /** 메모 달기 창. 내 수정본에서 고친 글(기준 문서에 없음)을 골랐으면 그 문단 전체에 단다(창에 알린다) */
   function openPopover(kind, target, anchor) {
@@ -1339,7 +1351,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     targetForParagraph, targetFromCw, targetProblem: (t, kind) => targetProblem(t, kind, { realtime: realtime(), paused: !!s.live.paused }),
     addMemo, editMemo, deleteMemo, replyMemo, askAiFromMemo, resolveMemo, applyProposal, rejectProposal, undoProposal, reopenProposal, patchProposal, resolveChange,
     createRequest, patchRequest, cancelRequest, retryRequest, uploadFiles, deleteAttachment, attachmentText, download, replaceVersion,
-    progress, canResolve, resolveRequest, undoRequest, recoverRequest, proposalDone, saveMilestone, versionLabel,
+    progress, canResolve, resolveRequest, undoRequest, recoverRequest, finalReview, proposalDone, saveMilestone, versionLabel,
     openComposer, openPopover, openReply, closeWindow, windowHasText, hasUnsentWindowDrafts, connect, close,
     isMe, colorOf, setMyCr, adoptedByMe,
     refreshCrs, crDetail, submitCr, patchCr, reviewCr, addThread, replyThread, resolveThread, mergeCr, closeCr, reopenCr,

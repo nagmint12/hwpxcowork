@@ -281,6 +281,7 @@ export class CellBorderBgDialog extends ModalDialog {
           el.classList.remove('active'));
         item.classList.add('active');
         this.borderSelectedLineType = def.type;
+        this.applyLineToActiveSides();
       });
       this.borderLineTypeGrid.appendChild(item);
     });
@@ -293,6 +294,7 @@ export class CellBorderBgDialog extends ModalDialog {
     widthRow.appendChild(this.label(i18nText('dialog.cellBorderBg.label.label')));
     this.borderWidthSelect = document.createElement('select');
     this.borderWidthSelect.className = 'dialog-select';
+    this.borderWidthSelect.addEventListener('change', () => this.applyLineToActiveSides());
     ['0.1mm', '0.12mm', '0.15mm', '0.2mm', '0.25mm', '0.3mm', '0.4mm'].forEach((text, i) => {
       const opt = document.createElement('option');
       opt.value = String(i); opt.textContent = text;
@@ -308,6 +310,7 @@ export class CellBorderBgDialog extends ModalDialog {
     this.borderColorInput.value = '#000000';
     this.borderColorInput.style.width = '40px';
     this.borderColorInput.style.height = '22px';
+    this.borderColorInput.addEventListener('input', () => this.applyLineToActiveSides());
     colorRow.appendChild(this.borderColorInput);
     attrSection.appendChild(colorRow);
     frag.appendChild(attrSection);
@@ -319,15 +322,21 @@ export class CellBorderBgDialog extends ModalDialog {
     const presetRow = this.row();
     const presetGroup = document.createElement('div');
     presetGroup.className = 'dialog-btn-group';
+    // [hwpx-cowork] 2026-12-02 바깥쪽 = 블록(또는 표 전체·한 칸)의 바깥 네 변, 안쪽 = 블록 안 가로·세로 선(메뉴 감사 —
+    // 종전에는 '안쪽'이 빈 동작, '바깥쪽'이 '모두'와 같이 블록 칸마다 네 변이었다). 방향 5 = 안쪽 가로, 6 = 안쪽 세로.
+    // '하나의 셀처럼'(asOne)은 영역 하나로 적용해 안쪽 선을 따로 칠할 수 없으므로 안쪽 단추를 끈다.
     const presets = [
-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.xf7473b'), dirs: [0, 1, 2, 3] },
-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x634f07'), dirs: [0, 1, 2, 3] },
-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x8eb06a'), dirs: [] as number[] },
+      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.xf7473b'), dirs: [0, 1, 2, 3, 5, 6], inner: false },
+      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x634f07'), dirs: [0, 1, 2, 3], inner: false },
+      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x8eb06a'), dirs: [5, 6], inner: true },
+      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.innerHorz'), dirs: [5], inner: true },
+      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.innerVert'), dirs: [6], inner: true },
     ];
     presets.forEach(p => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = p.label;
+      if (p.inner && this.applyMode === 'asOne') btn.disabled = true;
       btn.addEventListener('click', () => {
         for (const d of p.dirs) this.applyBorderDir(d);
         this.updateBorderPreview();
@@ -377,15 +386,42 @@ export class CellBorderBgDialog extends ModalDialog {
   }
 
   private borderPaintSides = [false, false, false, false];
+  /** [hwpx-cowork] 2026-12-02 블록 안쪽 선 [가로, 세로] — 칠할지와 그 선 모양. */
+  private innerPaint = [false, false];
+  private innerEdits: { type: number; width: number; color: string }[] = [
+    { type: 1, width: 0, color: '#000000' },
+    { type: 1, width: 0, color: '#000000' },
+  ];
+
+  /** [hwpx-cowork] 한/글처럼 미리 보기의 활성 방향에만 새 선 모양을 바로 칠한다. */
+  private applyLineToActiveSides(): void {
+    if (!this.borderApplyImmediateCheck.checked) return;
+    for (let side = 0; side < this.borderEdits.length; side++) {
+      if (this.borderPaintSides[side] || this.borderEdits[side].type !== 0) this.applyBorderDir(side);
+    }
+    for (let inner = 0; inner < this.innerPaint.length; inner++) {
+      if (this.innerPaint[inner]) this.applyBorderDir(inner + 5);
+    }
+    this.updateBorderPreview();
+  }
   private applyBorderDir(dirIdx: number): void {
     const val = {
       type: this.borderSelectedLineType,
       width: parseInt(this.borderWidthSelect.value, 10),
       color: this.borderColorInput.value,
     };
-    if (dirIdx === 4) {
+    if (dirIdx === 5 || dirIdx === 6) {
+      if (this.applyMode === 'asOne') return;
+      this.innerPaint[dirIdx - 5] = true;
+      this.innerEdits[dirIdx - 5] = val;
+    } else if (dirIdx === 4) {
       this.borderPaintSides.fill(true);
       this.borderEdits = [val, val, val, val];
+      // [hwpx-cowork] 2026-12-02 'O'(모두)는 안쪽 선까지 — 종전처럼 블록 칸마다 네 변
+      if (this.applyMode !== 'asOne') {
+        this.innerPaint.fill(true);
+        this.innerEdits = [val, val];
+      }
     } else {
       this.borderPaintSides[dirIdx] = true;
       this.borderEdits[dirIdx] = val;
@@ -446,6 +482,9 @@ export class CellBorderBgDialog extends ModalDialog {
     drawLine(118, 2, 118, 98, this.borderEdits[1]);
     drawLine(2, 2, 118, 2, this.borderEdits[2]);
     drawLine(2, 98, 118, 98, this.borderEdits[3]);
+    // [hwpx-cowork] 2026-12-02 칠할 안쪽 가로·세로 선
+    if (this.innerPaint[0]) drawLine(2, 50, 118, 50, this.innerEdits[0]);
+    if (this.innerPaint[1]) drawLine(60, 2, 60, 98, this.innerEdits[1]);
   }
 
   // ─── 배경 탭 ────────────────────────────────
@@ -957,6 +996,7 @@ export class CellBorderBgDialog extends ModalDialog {
 
   private populateFields(): void {
     this.borderPaintSides.fill(false);
+    this.innerPaint = [false, false];
     const cp = this.cellProps;
 
     // 테두리
@@ -1008,6 +1048,36 @@ export class CellBorderBgDialog extends ModalDialog {
       if (overlaps(bbox)) indices.add(bbox.cellIdx);
     }
     return [...indices];
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-02 '각 셀마다' 적용에서 칸마다 칠할 변(메뉴 감사). 대상 칸들을 덮는 직사각형의 가장자리에 놓인
+   * 변은 바깥쪽 단추(◀▶▲▼·borderPaintSides)를, 그 안의 변은 안쪽 가로·세로 단추(innerPaint)를 따른다 — 한 칸이면
+   * 네 변 모두 바깥쪽이라 종전과 같다. 병합 칸은 그 칸이 덮는 줄·칸 끝으로 잰다. 한/글 기대값은 미실측.
+   */
+  private withBlockSides(cellIdxes: number[]): CellBorderFillTarget {
+    const { sec, ppi, ci } = this.tableCtx;
+    const infos = cellIdxes.map((cellIdx) => ({ cellIdx, ...this.wasm.getCellInfo(sec, ppi, ci, cellIdx) }));
+    if (infos.length === 0) return { kind: 'cells', cellIdxes };
+    const lastRow = (c: { row: number; rowSpan: number }) => c.row + Math.max(1, c.rowSpan) - 1;
+    const lastCol = (c: { col: number; colSpan: number }) => c.col + Math.max(1, c.colSpan) - 1;
+    const top = Math.min(...infos.map((c) => c.row));
+    const left = Math.min(...infos.map((c) => c.col));
+    const bottom = Math.max(...infos.map(lastRow));
+    const right = Math.max(...infos.map(lastCol));
+    const keys = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'] as const;
+    const perCell: Record<number, Record<string, unknown>> = {};
+    for (const c of infos) {
+      // [왼, 오른, 위, 아래] — 가장자리면 바깥쪽 단추, 아니면 안쪽 세로(왼·오른)·가로(위·아래) 단추
+      const edge = [c.col === left, lastCol(c) === right, c.row === top, lastRow(c) === bottom];
+      const innerIdx = [1, 1, 0, 0];
+      const props: Record<string, unknown> = {
+        borderPaintSides: edge.map((isEdge, i) => (isEdge ? this.borderPaintSides[i] : this.innerPaint[innerIdx[i]])),
+      };
+      keys.forEach((key, i) => { props[key] = edge[i] ? this.borderEdits[i] : this.innerEdits[innerIdx[i]]; });
+      perCell[c.cellIdx] = props;
+    }
+    return { kind: 'cells', cellIdxes, perCell };
   }
 
   protected onConfirm(): void {
@@ -1070,11 +1140,11 @@ export class CellBorderBgDialog extends ModalDialog {
       if (scope === 'all') {
         const dims = this.wasm.getTableDimensions(sec, ppi, ci);
         const all = Array.from({ length: dims.cellCount }, (_, i) => i);
-        return { kind: 'cells', cellIdxes: all };
+        return this.withBlockSides(all);
       }
       if (this.selectionRange) {
         const cellIndices = this.selectedCellIndicesForRange(this.selectionRange);
-        return { kind: 'cells', cellIdxes: cellIndices.length > 0 ? cellIndices : [this.cellIdx] };
+        return this.withBlockSides(cellIndices.length > 0 ? cellIndices : [this.cellIdx]);
       }
       return { kind: 'cells', cellIdxes: [this.cellIdx] };
     };
@@ -1091,7 +1161,9 @@ export class CellBorderBgDialog extends ModalDialog {
       // 셀 수만큼 setCellProperties 를 호출하므로 재페이지네이션을 묶는다(#4118).
       this.wasm.runInBatch(() => {
         for (const cellIdx of t.cellIdxes) {
-          this.wasm.setCellProperties(sec, ppi, ci, cellIdx, newProps as Partial<CellProperties>);
+          // [hwpx-cowork] 2026-12-02 칸마다 바깥쪽/안쪽 변(perCell,)
+          const cellProps = { ...newProps, ...(t.perCell?.[cellIdx] ?? {}) };
+          this.wasm.setCellProperties(sec, ppi, ci, cellIdx, cellProps as Partial<CellProperties>);
         }
       });
     };

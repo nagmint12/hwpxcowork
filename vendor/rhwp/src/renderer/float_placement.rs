@@ -5359,6 +5359,20 @@ pub(crate) fn stored_picture_before_host_placement(
     })
 }
 
+/// [hwpx-cowork] 2026-12-03 글 없는 문단 하나가 문단 기준 자리차지(위아래) 그림 하나만 든 저장 줄 한 개 문단인가 —
+/// [`stored_picture_empty_host_placement`] 가 잇달은 빈 앵커 그림의 앞 문단을 알아볼 때 쓴다.
+fn is_empty_topbottom_picture_host(para: &Paragraph) -> bool {
+    let [Control::Picture(picture)] = para.controls.as_slice() else {
+        return false;
+    };
+    let common = &picture.common;
+    para.line_segs.len() == 1
+        && !para.text.chars().any(|c| c > '\u{001f}' && c != '\u{fffc}')
+        && !common.treat_as_char
+        && common.text_wrap == TextWrap::TopAndBottom
+        && common.vert_rel_to == VertRelTo::Para
+}
+
 /// 빈 개체 호스트 줄이 그림 프레임을 소유하고 후속 줄이 그 하단에서 시작하는
 /// 완전한 저장 흐름. 앞 줄 끝과 현재 커서까지 일치해야 글줄 점유를 중복하지 않는다.
 #[allow(clippy::too_many_arguments)]
@@ -5390,7 +5404,6 @@ pub(crate) fn stored_picture_empty_host_placement(
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
         || common.layout_vert_align() != VertAlign::Top
-        || picture.caption.is_some()
         || !dpi.is_finite()
         || dpi <= 0.0
         || !actual_host_flow_y.is_finite()
@@ -5402,18 +5415,22 @@ pub(crate) fn stored_picture_empty_host_placement(
         .vertical_pos
         .checked_add(prev.line_height)?
         .checked_add(prev.line_spacing)?;
-    if prev_end != host.vertical_pos {
+    // [hwpx-cowork] 2026-12-03 앞 문단도 빈 앵커 자리차지 그림이면 그 흐름 끝은 앞 줄 끝이 아니라 앞 그림의 차지 상자
+    // 아래끝(= 이 앵커 줄 저장 vpos)이다 — 앞 줄 끝 대조 대신 아래의 실제 커서 대조(같은 저장 줄)만으로 받는다.
+    // 한/글 2022 재저장(시험지 `scripts/layout-probe-sets/layoutrest.mjs` e-pic-bottom-2): 첫 앵커 줄 1980, 둘째 앵커 줄 10396
+    // (= 1980 + 차지 8416), 뒤 글 18812 — 종전엔 둘째 그림이 첫째 자리에 겹쳐 그려지고 뒤 글 14070.
+    if prev_end != host.vertical_pos && !is_empty_topbottom_picture_host(previous) {
         return None;
     }
     let host_y = hwpunit_to_px(host.vertical_pos.checked_sub(frame_vpos)?, dpi);
     let top = host_y + hwpunit_to_px(signed_hwpunit(common.vertical_offset), dpi);
     let (_, height) = picture_flow_frame_size_hu(picture);
-    let bottom = top
-        + hwpunit_to_px(height, dpi)
-        + hwpunit_to_px(
-            i32::from(common.margin.top) + i32::from(common.margin.bottom),
-            dpi,
-        );
+    // [hwpx-cowork] 2026-12-03 M9: 저장 흐름의 아래끝 = 앵커 + 세로 오프셋 + 차지 상자(occupied_box — 바깥 위·아래 여백 + 위/아래 캡션
+    // 간격·줄, 옆 캡션은 폭에만; `picture_occupied_box` 가 측정·그리기와 같은 기록). 종전엔 캡션 있는 그림을 이 증언에서 빼
+    // 옛 길(앵커 줄 뒤에 그림 높이를 더 쌓음)로 갔다. 한/글 2022 재저장(layoutrest e-pic-*, 그림 20000×6000·여백 283):
+    // 아래·위 캡션 뒤 글 10396 = 1980 + 283 + 6000 + 850 + 1000 + 283, 왼 캡션 8546, 오프셋 1500 + 아래 캡션 11896
+    // (엔진 종전 12090·12090·10237·12090), 캡션 없음 8546 = 종전 셈과 같은 값.
+    let bottom = top + picture_occupied_box(picture, dpi)?.outer_height();
     let next_y = hwpunit_to_px(next.vertical_pos.checked_sub(frame_vpos)?, dpi);
     let unit = dpi / 7200.0;
     if host_y < 0.0
@@ -7374,7 +7391,9 @@ impl ObjectPlacementFrame<'_> {
         control_index: usize,
         styles: &super::style_resolver::ResolvedStyleSet,
     ) -> Option<FrameExclusion> {
-        if picture.common.text_wrap != TextWrap::Square {
+        // [hwpx-cowork] 2026-12-02 개체 속성 감사: 빈틈·통과도 어울림 배제다 — 한/글 가져오기가 TIGHT·THROUGH 를 어울림(0)으로 둔다
+        // (`PlacedWrap::from_text_wrap`, 한/글 2022 objprops wrap-kinds WR2 빈틈 그림 옆 글 x 286.7px = 어울림 WR1).
+        if !wraps_as_square(picture.common.text_wrap) {
             return None;
         }
         self.picture_occupied(picture, paragraph, control_index, styles)
@@ -7464,7 +7483,8 @@ impl ObjectPlacementFrame<'_> {
         &self,
         shape: &crate::model::shape::ShapeObject,
     ) -> Option<FrameExclusion> {
-        if shape.common().text_wrap != TextWrap::Square {
+        // [hwpx-cowork] 2026-12-02 개체 속성 감사: 빈틈·통과 = 어울림(`picture_exclusion` 과 같은 판정).
+        if !wraps_as_square(shape.common().text_wrap) {
             return None;
         }
         self.shape_occupied(shape)
@@ -7538,6 +7558,12 @@ impl ObjectPlacementFrame<'_> {
             policy: frame_exclusion_policy(common.text_flow),
         })
     }
+}
+
+/// [hwpx-cowork] 2026-12-02 개체 속성 감사: 줄 조각이 옆으로 피하는 배치 방식 — 어울림·빈틈·통과(한/글 가져오기가 TIGHT·THROUGH 를
+/// 어울림 0 으로 둔다 — `page_placement_list::PlacedWrap::from_text_wrap` 과 같은 판정 하나).
+pub(crate) fn wraps_as_square(wrap: TextWrap) -> bool {
+    super::page_placement_list::PlacedWrap::from_text_wrap(wrap) == super::page_placement_list::PlacedWrap::Square
 }
 
 fn frame_exclusion_policy(flow: TextFlow) -> FrameExclusionPolicy {

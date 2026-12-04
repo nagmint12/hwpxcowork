@@ -85,6 +85,10 @@ export interface PicturePropsApplyForm {
     restrictInPage: boolean;
     allowOverlap: boolean;
     description: string;
+    /** [hwpx-cowork] 2026-12-03 본문 위치(textFlow) — 칸이 꺼져 있으면 없음 */
+    textFlow?: string;
+    /** [hwpx-cowork] 2026-12-03 개체와 조판 부호를 항상 같은 쪽에(keepWithAnchor) — 칸이 꺼져 있으면 없음 */
+    keepWithAnchor?: boolean;
   };
   transform: {
     rotation?: RawRotationControl;
@@ -127,6 +131,8 @@ export interface PicturePropsApplyForm {
     activeIndex: number;
   };
   shapeFill: {
+    imageChecked?: boolean;
+    noneChecked?: boolean;
     solidChecked?: boolean;
     gradientChecked?: boolean;
     solidColors?: { face: string; pattern: string };
@@ -146,7 +152,7 @@ export interface PicturePropsApplyForm {
     offsetY: string;
   };
   image: {
-    scale?: { x: string; y: string };
+    scale?: { x: string; y: string; explicitX?: boolean; explicitY?: boolean };
     crop?: RawBoxValues;
     padding?: RawBoxValues;
     effectControlsPresent: boolean;
@@ -181,6 +187,10 @@ function mmToHwp(raw: string | undefined): number {
  */
 export function displayedMm(hwp: number): string {
   return (hwp / HWP_PER_MM).toFixed(2);
+}
+
+export function displayedImageScale(current: number, original: number): string {
+  return ((current / original) * 100).toFixed(2);
 }
 
 /**
@@ -297,6 +307,11 @@ function appendCommonPosition(
   addChangedOffset(patch, 'vertOffset', form.vertOffset, props.vertOffset);
   addChanged(patch, 'restrictInPage', form.restrictInPage, props.restrictInPage ?? true);
   addChanged(patch, 'allowOverlap', form.allowOverlap, props.allowOverlap ?? false);
+  // [hwpx-cowork] 2026-12-03 본문 위치·같은 쪽(감사 picture.md '없음') — 엔진이 값을 준 경우만, 바뀐 때만.
+  if (form.textFlow !== undefined && props.textFlow !== undefined) addChanged(patch, 'textFlow', form.textFlow, props.textFlow);
+  if (form.keepWithAnchor !== undefined && props.keepWithAnchor !== undefined) {
+    addChanged(patch, 'keepWithAnchor', form.keepWithAnchor, props.keepWithAnchor);
+  }
 }
 
 function appendTransform(
@@ -317,30 +332,63 @@ function appendTransform(
 
 function appendOuterMargin(
   patch: PicturePropsPatch,
-  props: PictureProperties,
+  props: Partial<Pick<PictureProperties, 'outerMarginLeft' | 'outerMarginRight' | 'outerMarginTop' | 'outerMarginBottom'>>,
   form: PicturePropsApplyForm['outerMargin'],
 ): void {
-  if (form.left !== undefined) addChanged(patch, 'outerMarginLeft', mmToHwp(form.left), props.outerMarginLeft ?? 0);
-  if (form.right !== undefined) addChanged(patch, 'outerMarginRight', mmToHwp(form.right), props.outerMarginRight ?? 0);
-  if (form.top !== undefined) addChanged(patch, 'outerMarginTop', mmToHwp(form.top), props.outerMarginTop ?? 0);
-  if (form.bottom !== undefined) addChanged(patch, 'outerMarginBottom', mmToHwp(form.bottom), props.outerMarginBottom ?? 0);
+  // [hwpx-cowork] 2026-12-02 mm 2자리 표시를 되돌린 값과 견주면 손대지 않은 칸도 1HU씩 바뀌어
+  // 저장되고 서버에 가짜 편집으로 잡혔다(감사 그림 D5) — 크기·오프셋(#6758·#6769)과 같은 판정을 쓴다.
+  if (form.left !== undefined) addChangedMm(patch, 'outerMarginLeft', form.left, props.outerMarginLeft ?? 0);
+  if (form.right !== undefined) addChangedMm(patch, 'outerMarginRight', form.right, props.outerMarginRight ?? 0);
+  if (form.top !== undefined) addChangedMm(patch, 'outerMarginTop', form.top, props.outerMarginTop ?? 0);
+  if (form.bottom !== undefined) addChangedMm(patch, 'outerMarginBottom', form.bottom, props.outerMarginBottom ?? 0);
+}
+
+/** [hwpx-cowork] 2026-12-02 mm 2자리 표시 칸 공용 — 표시값 그대로면 싣지 않고, 고쳤으면 HWPUNIT(0 이상 선택). */
+function addChangedMm(
+  patch: PicturePropsPatch,
+  key: string,
+  raw: string | undefined,
+  current: number,
+  nonNegative = false,
+): void {
+  if (untouchedMm(raw, current)) return;
+  const v = mmToHwp(raw);
+  addChanged(patch, key, nonNegative ? Math.max(0, v) : v, current);
 }
 
 function appendCaption(
   patch: PicturePropsPatch,
+  props: Partial<Pick<PictureProperties, 'hasCaption' | 'captionDirection' | 'captionVertAlign'
+    | 'captionWidth' | 'captionSpacing' | 'captionIncludeMargin'>>,
   form: PicturePropsApplyForm['caption'],
 ): void {
   if (!form.present) return;
   const hasCaption = form.activeIndex >= 0 && form.activeIndex !== 4;
-  addAlways(patch, 'hasCaption', hasCaption);
-  if (!hasCaption) return;
-
-  const caption = captionFromGrid(form.activeIndex);
-  addAlways(patch, 'captionDirection', caption.direction);
-  addAlways(patch, 'captionVertAlign', caption.vertAlign);
-  addAlways(patch, 'captionWidth', mmToHwp(form.size));
-  addAlways(patch, 'captionSpacing', mmToHwp(form.gap));
-  addAlways(patch, 'captionIncludeMargin', form.includeMargin);
+  const caption = hasCaption ? captionFromGrid(form.activeIndex) : null;
+  // [hwpx-cowork] 2026-12-02 캡션이 이미 있으면 바뀐 칸만 싣는다(종전에는 늘 모든 칸 — 캡션 폭·간격이
+  // mm 2자리 표시를 되돌리며 1HU씩 바뀌어 손대지 않은 [설정]이 가짜 편집이 됐다, 감사 그림 D5).
+  // 엔진(picture.rs)은 hasCaption:true 일 때만 캡션 칸을 읽으므로 바뀐 칸이 있으면 hasCaption 도 함께 싣는다.
+  if (!hasCaption || !props.hasCaption || !caption) {
+    // 캡션 없음(가운데)은 종전 계약대로 늘 hasCaption:false 를 보낸다 — 캡션이 없는 개체에는 엔진이
+    // 아무것도 바꾸지 않으므로 가짜 편집이 아니다(tests/picture-props-apply-model.test.ts).
+    addAlways(patch, 'hasCaption', hasCaption);
+    if (!hasCaption || !caption) return;
+    addAlways(patch, 'captionDirection', caption.direction);
+    addAlways(patch, 'captionVertAlign', caption.vertAlign);
+    addAlways(patch, 'captionWidth', mmToHwp(form.size));
+    addAlways(patch, 'captionSpacing', mmToHwp(form.gap));
+    addAlways(patch, 'captionIncludeMargin', form.includeMargin);
+    return;
+  }
+  const changed: PicturePropsPatch = {};
+  addChanged(changed, 'captionDirection', caption.direction, props.captionDirection);
+  addChanged(changed, 'captionVertAlign', caption.vertAlign, props.captionVertAlign);
+  addChangedMm(changed, 'captionWidth', form.size, props.captionWidth ?? 0, true);
+  addChangedMm(changed, 'captionSpacing', form.gap, props.captionSpacing ?? 0);
+  addChanged(changed, 'captionIncludeMargin', form.includeMargin, Boolean(props.captionIncludeMargin));
+  if (Object.keys(changed).length === 0) return;
+  addAlways(patch, 'hasCaption', true);
+  Object.assign(patch, changed);
 }
 
 function appendBorder(
@@ -349,7 +397,21 @@ function appendBorder(
   form: PicturePropsApplyForm['line'],
 ): void {
   if (form.color !== undefined) addChanged(patch, 'borderColor', hexToColorRef(form.color), props.borderColor ?? 0);
-  if (form.width !== undefined) addChanged(patch, 'borderWidth', mmToHwp(form.width), props.borderWidth ?? 0);
+  // [hwpx-cowork] 2026-12-02 굵기도 mm 2자리 표시 칸 — 손대지 않으면 싣지 않는다(감사 그림 D5 와 같은 원인).
+  if (form.width !== undefined) addChangedMm(patch, 'borderWidth', form.width, props.borderWidth ?? 0, true);
+}
+
+/** [hwpx-cowork] 2026-12-02 그림 테두리 — 색·굵기에 선 종류·끝 모양을 더한다(종전에는 선 종류를 버려 선 없는 그림에
+ *  테두리를 켤 수 없었다 — 감사 그림 D4). 엔진 picture.rs 가 lineType·lineEndShape 를 border_attr 비트로 받는다. */
+function appendImageLine(
+  patch: PicturePropsPatch,
+  props: PictureProperties,
+  form: PicturePropsApplyForm['line'],
+): void {
+  appendBorder(patch, props, form);
+  if (props.lineType === undefined) return; // 옛 엔진(값을 안 돌려줌)에는 보내지 않는다
+  if (form.type !== undefined) addChanged(patch, 'lineType', integerOr(form.type, 0), props.lineType);
+  if (form.end !== undefined) addChanged(patch, 'lineEndShape', integerOr(form.end, 0), props.lineEndShape ?? 0);
 }
 
 function appendShapeLine(
@@ -430,7 +492,10 @@ function appendShapeFill(
   props: ShapeProperties,
   form: PicturePropsApplyForm['shapeFill'],
 ): void {
+  if (form.imageChecked) return; // 그림 파일은 BinData와 채우기를 함께 적용한다.
   const fillType = shapeFillType(form);
+  // [hwpx-cowork] 다른 속성을 고칠 때 불러온 그림 채우기를 비우지 않는다.
+  if (props.fillType === 'image' && fillType === 'none' && !form.noneChecked) return;
   addChanged(patch, 'fillType', fillType, props.fillType ?? 'none');
   if (fillType === 'solid') appendSolidFill(patch, form);
   if (fillType === 'gradient') appendGradientFill(patch, form);
@@ -463,7 +528,7 @@ function appendOlePatch(
   form: PicturePropsApplyForm,
 ): void {
   appendOuterMargin(patch, props, form.outerMargin);
-  appendCaption(patch, form.caption);
+  appendCaption(patch, props, form.caption);
   appendShapeLine(patch, shapeProps, form.line, false);
 }
 
@@ -478,6 +543,26 @@ function appendNonOleShapePatch(
   appendShapeCorner(patch, shapeProps, form.shapeCorner);
   appendShapeFill(patch, shapeProps, form.shapeFill);
   appendShapeShadow(patch, form.shapeShadow);
+  // [hwpx-cowork] 2026-12-02 도형·글상자의 여백/캡션 탭 — 종전에는 칸을 채우지도 보내지도 않았다(감사 그림 D6).
+  // 엔진 setShapeProperties 는 같은 열쇠를 받는다(shape.rs apply_shape_caption_props). 엔진이 값을 돌려준 도형만.
+  if (shapeProps.outerMarginLeft !== undefined) appendOuterMargin(patch, shapeProps, form.outerMargin);
+  if (shapeProps.hasCaption !== undefined) appendCaption(patch, shapeProps, form.caption);
+}
+
+function addChangedImageScale(
+  patch: PicturePropsPatch,
+  key: 'width' | 'height',
+  raw: string,
+  current: number,
+  original: number,
+  explicit?: boolean,
+): void {
+  const percent = numberOr(raw, 100);
+  // [hwpx-cowork] 표시용으로 반올림한 배율을 재적용하면 정확한 치수가 바뀐다.
+  // 배율을 직접 고친 축만 계산해 기본 탭의 mm 입력을 보존한다.
+  if (!explicit && percent === Number(displayedImageScale(current, original))) return;
+  const scale = Math.max(1, Math.min(1000, percent));
+  addChanged(patch, key, Math.round(original * scale / 100), current);
 }
 
 function appendImageScale(
@@ -486,12 +571,9 @@ function appendImageScale(
   form: PicturePropsApplyForm,
 ): void {
   if (form.common.sizeProtect || !form.image.scale || !(props.originalWidth > 0)) return;
-  const scaleX = Math.max(1, Math.min(1000, numberOr(form.image.scale.x, 100)));
-  const scaleY = Math.max(1, Math.min(1000, numberOr(form.image.scale.y, 100)));
-  const width = Math.round(props.originalWidth * scaleX / 100);
-  const height = Math.round(props.originalHeight * scaleY / 100);
-  addChanged(patch, 'width', width, props.width);
-  addChanged(patch, 'height', height, props.height);
+  const { x, y, explicitX, explicitY } = form.image.scale;
+  addChangedImageScale(patch, 'width', x, props.width, props.originalWidth, explicitX);
+  addChangedImageScale(patch, 'height', y, props.height, props.originalHeight, explicitY);
 }
 
 function appendImageBox(
@@ -501,10 +583,11 @@ function appendImageBox(
   current: readonly [number, number, number, number],
 ): void {
   if (!values) return;
-  addChanged(patch, keys[0], Math.max(0, mmToHwp(values.left)), current[0]);
-  addChanged(patch, keys[1], Math.max(0, mmToHwp(values.top)), current[1]);
-  addChanged(patch, keys[2], Math.max(0, mmToHwp(values.right)), current[2]);
-  addChanged(patch, keys[3], Math.max(0, mmToHwp(values.bottom)), current[3]);
+  // [hwpx-cowork] 2026-12-02 자르기·그림 여백도 표시값 그대로면 싣지 않는다(감사 그림 D5).
+  addChangedMm(patch, keys[0], values.left, current[0], true);
+  addChangedMm(patch, keys[1], values.top, current[1], true);
+  addChangedMm(patch, keys[2], values.right, current[2], true);
+  addChangedMm(patch, keys[3], values.bottom, current[3], true);
 }
 
 function appendImageEffects(
@@ -537,8 +620,8 @@ function appendImagePatch(
 ): void {
   appendTransform(patch, props, form.transform);
   appendOuterMargin(patch, props, form.outerMargin);
-  appendCaption(patch, form.caption);
-  appendBorder(patch, props, form.line);
+  appendCaption(patch, props, form.caption);
+  appendImageLine(patch, props, form.line);
   appendImageScale(patch, props, form);
   appendImageBox(
     patch,

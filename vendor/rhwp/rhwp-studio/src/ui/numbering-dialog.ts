@@ -33,6 +33,8 @@ import { BULLET_PRESETS } from '@/core/numbering-defaults';
 // [hwpx-cowork] 문단 번호 사용자 정의(h2022-format 2026-11-12)
 import { NumberingCustomDialog } from './h2022-format-numbering-custom-dialog';
 import { numberingRowsFromEngine, numberingRowsFromPreset, type NumberingLevelRow } from './h2022-format-model';
+// [hwpx-cowork] 2026-12-03 시작 번호 방식·같은 모양 재사용(감사 D2) — 프리셋 맞추기
+import { matchPresetIndex, type NumberingShape } from './numbering-plan';
 
 import { t as i18nText } from '../i18n/index.ts';
 /** 번호 형식 코드 (HWP 표 43) */
@@ -160,6 +162,12 @@ export class NumberingDialog extends ModalDialog {
   private radioButtons: HTMLInputElement[] = [];
 
   onApply?: (numberingId: number, restartMode: number, startNumber: number) => void;
+  /**
+   * [hwpx-cowork] 2026-12-03 고른 모양·시작 번호 방식을 그대로 넘긴다 — 부르는 쪽이 같은 모양 정의를 찾아 쓰거나
+   * 되돌리기 기록 안에서 새로 만든다(감사 D2: 종전에는 [확인]마다 이 창이 createNumbering 으로 새 정의를 쌓았다).
+   * 있으면 onApply 의 번호 갈래 대신 이것을 부른다('(없음)'은 그대로 onApply(0)).
+   */
+  onApplyShape?: (shape: NumberingShape, restartMode: number, startNumber: number) => void;
   /** 글머리표 적용 콜백 */
   onApplyBullet?: (bulletChar: string) => void;
   onClose?: () => void;
@@ -170,6 +178,9 @@ export class NumberingDialog extends ModalDialog {
   currentHeadType: string = 'None';
   currentNumberingId: number = 0;
   currentRestartMode: number = 0;
+  /** [hwpx-cowork] 2026-12-03 지금 번호 문단의 모양(프리셋 고르기·'지금 모양' 칸)과 1수준 시작 번호 */
+  currentShape: NumberingShape | null = null;
+  currentStartNumber = 1;
   /** 현재 글머리표 문자 (Bullet 모드일 때) */
   currentBulletChar: string = '';
 
@@ -292,9 +303,14 @@ export class NumberingDialog extends ModalDialog {
     const radioGroup = document.createElement('div');
     radioGroup.className = 'nd-radio-group';
     // 현재 문단 상태에 따라 초기 선택 결정
-    const initialPreset = (this.currentHeadType === 'None' || this.currentNumberingId === 0) ? 0 : 1;
+    // [hwpx-cowork] 2026-12-03 번호 문단이면 지금 모양과 같은 프리셋을 고른다(종전 늘 둘째 프리셋).
+    // 프리셋에 없는 모양(사용자 정의)이면 끝에 '지금 모양' 칸을 두고 그것을 고른다(-1).
+    const numbered = this.currentHeadType === 'Number' && this.currentNumberingId > 0;
+    const matched = numbered ? matchPresetIndex(PRESETS, this.currentShape) : -1;
+    const initialPreset = !numbered ? 0 : matched >= 0 ? matched : (this.currentShape ? -1 : 1);
     this.selectedPreset = initialPreset;
     this.restartMode = this.currentRestartMode;
+    if (this.restartMode === 2) this.startNumber = Math.min(999, Math.max(1, this.currentStartNumber || 1));
 
     for (let i = 0; i < PRESETS.length; i++) {
       const preset = PRESETS[i];
@@ -312,6 +328,22 @@ export class NumberingDialog extends ModalDialog {
       this.radioButtons.push(radio);
       lbl.appendChild(radio);
       lbl.appendChild(document.createTextNode(` ${preset.label}`));
+      radioGroup.appendChild(lbl);
+    }
+    if (initialPreset === -1 && this.currentShape) {
+      const shape = this.currentShape;
+      const lbl = document.createElement('label');
+      lbl.className = 'nd-radio-label';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'nd-preset';
+      radio.value = '-1';
+      radio.checked = true;
+      radio.addEventListener('change', () => { this.selectedPreset = -1; this.updatePreview(); });
+      this.radioButtons.push(radio);
+      lbl.appendChild(radio);
+      const sample = shape.levelFormats.slice(0, 3).map((f, i) => f.replace(`^${i + 1}`, formatNumber(1, shape.numberFormats[i] ?? 0))).join(' ');
+      lbl.appendChild(document.createTextNode(` 지금 모양 (${sample})`));
       radioGroup.appendChild(lbl);
     }
     fmtSection.appendChild(radioGroup);
@@ -376,7 +408,7 @@ export class NumberingDialog extends ModalDialog {
     const startInput = document.createElement('input');
     startInput.type = 'number';
     startInput.className = 'dialog-input';
-    startInput.value = '1';
+    startInput.value = String(this.startNumber);
     startInput.min = '1';
     startInput.max = '999';
     startInput.style.width = '60px';
@@ -408,9 +440,17 @@ export class NumberingDialog extends ModalDialog {
     this.updatePreview();
   }
 
+  /** [hwpx-cowork] 2026-12-03 고른 칸의 모양(-1 = 지금 모양) */
+  private selectedShape(): NumberingPreset {
+    if (this.selectedPreset === -1 && this.currentShape) {
+      return { label: '', levelFormats: this.currentShape.levelFormats, numberFormats: this.currentShape.numberFormats };
+    }
+    return PRESETS[Math.max(0, this.selectedPreset)];
+  }
+
   private updatePreview(): void {
     if (!this.previewEl) return;
-    const preset = PRESETS[this.selectedPreset];
+    const preset = this.selectedShape();
     this.previewEl.textContent = generatePreview(preset, this.startNumber);
   }
 
@@ -433,7 +473,11 @@ export class NumberingDialog extends ModalDialog {
       this.onApply?.(0, 0, 1);
       return;
     }
-    const preset = PRESETS[this.selectedPreset];
+    const preset = this.selectedShape();
+    if (this.onApplyShape) {
+      this.onApplyShape({ levelFormats: [...preset.levelFormats], numberFormats: [...preset.numberFormats] }, this.restartMode, this.startNumber);
+      return;
+    }
     const json = JSON.stringify({
       levelFormats: preset.levelFormats,
       numberFormats: preset.numberFormats,

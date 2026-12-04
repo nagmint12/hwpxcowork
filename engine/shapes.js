@@ -366,7 +366,15 @@ function patchNode(tx, sx, T, S, depth, ed, mapFragment) {
     if (ts.length !== ss.length) return false;
     for (let i = 0; i < ts.length; i++) {
       const t = ts[i]; const s = ss[i];
-      if (flat(t, (v) => v) === flat(s, (v) => v)) continue;
+      if (flat(t, (v) => v) === flat(s, (v) => v)) {
+        // 같은 문서 번호가 서로 다른 파일을 가리킬 수 있다. 서버 쪽 원래 XML에서 참조만 바꾼다.
+        if (tag === 'hc:fillBrush') {
+          const original = tx.slice(t.start, t.end);
+          const mapped = mapFragment(original);
+          if (mapped !== original) ed.replace(t, mapped);
+        }
+        continue;
+      }
       if (!t.children.length && !s.children.length) { attrEdit(t, s, 0, false, ed); continue; }
       if (t.children.some((c) => c.tag === 'hp:subList') || tag === 'hp:caption' || tag === 'hp:drawText') {
         if (!patchAttrTree(t, s, ed)) return false;

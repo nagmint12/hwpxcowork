@@ -6,6 +6,7 @@
 import type { CommandServices } from '@/command/types';
 import type { BookmarkInfo } from '@/core/types';
 import { enableDialogDrag } from './dialog-drag';
+import { insertPlaceOf, placeName } from '@/engine/insert-target';
 
 import { t } from '../i18n/index.ts';
 type SortMode = 'name' | 'position';
@@ -295,7 +296,16 @@ export class BookmarkDialog {
 
     const ih = this.services.getInputHandler();
     if (!ih) return;
-    const pos = ih.getCursorPosition();
+    // [hwpx-cowork] 2026-12-03 캐럿이 선 자리에 넣는다(engine/insert-target.ts). 종전에는 본문 번호만 넘겨
+    // 표 칸·글상자 캐럿이면 같은 번호의 본문 문단에, 머리말·각주 편집 중이면 본문 옛 자리에 들어갔다(감사 D2①).
+    const place = insertPlaceOf(ih);
+    if (!place) return;
+    if (place.kind === 'headerFooter' || place.kind === 'note' || (place.kind === 'cell' && place.tableCaption)) {
+      this.statusLabel.style.color = '#c00';
+      this.statusLabel.textContent = `${placeName(place)} 안에는 책갈피를 넣을 수 없습니다. 본문이나 표 칸에서 넣으세요.`;
+      return;
+    }
+    const pos = place.pos;
 
     // [책갈피 이관] 추가를 snapshot 으로 라우팅해 undo 가능(기존 emit-only → 되돌릴 수 없었음).
     let ok = false;
@@ -304,7 +314,9 @@ export class BookmarkDialog {
       kind: 'snapshot',
       operationType: 'addBookmark',
       operation: (wasm) => {
-        const r = wasm.addBookmark(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, name);
+        const r = place.kind === 'cell'
+          ? wasm.addBookmarkByPath(pos.sectionIndex, place.parentPara, place.pathJson, pos.charOffset, name)
+          : wasm.addBookmark(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, name);
         ok = r.ok;
         errMsg = r.error;
         return pos;
@@ -328,6 +340,9 @@ export class BookmarkDialog {
     const tryMove = (s: number, p: number, o: number) =>
       ih.moveCursorTo({ sectionIndex: s, paragraphIndex: p, charOffset: o });
 
+    // [hwpx-cowork] 2026-12-03 표 칸·글상자 안 책갈피는 그 칸 자리로 옮긴다(경로가 있을 때).
+    const inner = bm.path?.length ? bookmarkCellPosition(bm) : null;
+    if (inner && ih.moveCursorTo(inner)) { this.hide(); return; }
     if (!tryMove(bm.sec, bm.para, bm.charPos)) {
       // 표 문단 등 커서 이동 불가 → 인접 문단 탐색
       let moved = false;
@@ -343,6 +358,9 @@ export class BookmarkDialog {
     if (this.selectedIdx < 0 || this.selectedIdx >= this.bookmarks.length) return;
     const bm = this.bookmarks[this.selectedIdx];
 
+    // [hwpx-cowork] 2026-12-03 경로 없는 안쪽 책갈피(머리말·각주·숨은 설명 안)는 본문 번호로 지우면 엉뚱한 컨트롤을
+    // 건드린다 — 막고 알린다. 표 칸·글상자 안은 경로판으로 지운다.
+    if (bm.nested && !bm.path?.length) { this.nestedRefused('지울'); return; }
     if (!confirm(t('dialog.bookmark.doDelete.message', { p1: bm.name }))) return;
 
     const ih = this.services.getInputHandler();
@@ -353,7 +371,9 @@ export class BookmarkDialog {
       kind: 'snapshot',
       operationType: 'deleteBookmark',
       operation: (wasm) => {
-        ok = wasm.deleteBookmark(bm.sec, bm.para, bm.ctrlIdx).ok;
+        ok = (bm.path?.length
+          ? wasm.deleteBookmarkByPath(bm.sec, bm.para, bookmarkPathJson(bm), bm.ctrlIdx)
+          : wasm.deleteBookmark(bm.sec, bm.para, bm.ctrlIdx)).ok;
         return ih.getCursorPosition();
       },
     });
@@ -366,6 +386,7 @@ export class BookmarkDialog {
   private doRename(): void {
     if (this.selectedIdx < 0 || this.selectedIdx >= this.bookmarks.length) return;
     const bm = this.bookmarks[this.selectedIdx];
+    if (bm.nested && !bm.path?.length) { this.nestedRefused('이름을 바꿀'); return; }
     const newName = prompt('새 책갈피 이름:', bm.name);
     if (!newName || newName.trim() === '' || newName === bm.name) return;
     if (newName.trim().length > MAX_BOOKMARK_NAME_LEN) {
@@ -382,7 +403,9 @@ export class BookmarkDialog {
       kind: 'snapshot',
       operationType: 'renameBookmark',
       operation: (wasm) => {
-        const r = wasm.renameBookmark(bm.sec, bm.para, bm.ctrlIdx, newName.trim());
+        const r = bm.path?.length
+          ? wasm.renameBookmarkByPath(bm.sec, bm.para, bookmarkPathJson(bm), bm.ctrlIdx, newName.trim())
+          : wasm.renameBookmark(bm.sec, bm.para, bm.ctrlIdx, newName.trim());
         ok = r.ok;
         errMsg = r.error;
         return ih.getCursorPosition();
@@ -395,4 +418,33 @@ export class BookmarkDialog {
       this.statusLabel.textContent = errMsg ?? t('dialog.bookmark.statusLabel.text.x3ec6b4');
     }
   }
+
+  private nestedRefused(verb: string): void {
+    this.statusLabel.style.color = '#c00';
+    this.statusLabel.textContent = `머리말·꼬리말·각주 안 책갈피는 여기서 ${verb} 수 없습니다. 그 안에서 조판 부호를 지우세요.`;
+  }
+}
+
+/** [hwpx-cowork] 2026-12-03 엔진 목록의 경로([컨트롤, 칸, 문단]…)를 …ByPath 꼴 JSON 으로 */
+export function bookmarkPathJson(bm: BookmarkInfo): string {
+  return JSON.stringify((bm.path ?? []).map(([controlIndex, cellIndex, cellParaIndex]) => ({ controlIndex, cellIndex, cellParaIndex })));
+}
+
+/** [hwpx-cowork] 2026-12-03 표 칸·글상자 안 책갈피 자리의 캐럿 위치 */
+export function bookmarkCellPosition(bm: BookmarkInfo): import('@/core/types').DocumentPosition | null {
+  const path = bm.path;
+  if (!path?.length) return null;
+  const cellPath = path.map(([controlIndex, cellIndex, cellParaIndex]) => ({ controlIndex, cellIndex, cellParaIndex }));
+  const outer = cellPath[0];
+  const last = cellPath[cellPath.length - 1];
+  return {
+    sectionIndex: bm.sec,
+    paragraphIndex: last.cellParaIndex,
+    charOffset: bm.innerCharPos ?? 0,
+    parentParaIndex: bm.para,
+    controlIndex: outer.controlIndex,
+    cellIndex: outer.cellIndex,
+    cellParaIndex: outer.cellParaIndex,
+    ...(cellPath.length > 1 ? { cellPath } : {}),
+  };
 }

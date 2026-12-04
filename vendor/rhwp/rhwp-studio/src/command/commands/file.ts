@@ -882,7 +882,8 @@ export const fileCommands: CommandDef[] = [
     shortcutLabel: 'F7',
     canExecute: (ctx) => ctx.hasDocument,
     execute(services) {
-      const dialog = new PageSetupDialog(services.wasm, services.eventBus, 0, services);
+      const section = services.getInputHandler()?.getCursorPosition().sectionIndex ?? 0;
+      const dialog = new PageSetupDialog(services.wasm, services.eventBus, section, services);
       dialog.show();
     },
   },

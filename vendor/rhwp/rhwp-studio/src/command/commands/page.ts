@@ -1,6 +1,7 @@
 import type { CommandDef } from '../types';
 import type { CodeControlInfo, DocumentPosition } from '@/core/types';
-import { PageSetupDialog } from '@/ui/page-setup-dialog';
+import { applyPageSetup, PageSetupDialog } from '@/ui/page-setup-dialog';
+import { pageBodyViolation } from '@/core/page-body-limits';
 import { PageBorderDialog } from '@/ui/page-border-dialog';
 import { SectionSettingsDialog } from '@/ui/section-settings-dialog';
 import { ColumnSettingsDialog } from '@/ui/column-settings-dialog';
@@ -11,6 +12,8 @@ import { MasterTextDialog } from '@/ui/master-text-dialog';
 import { PageHideDialog } from '@/ui/h2022-format-hide-dialog';
 import { EndnoteShapeDialog } from '@/ui/endnote-shape-dialog';
 import { hasH2022Format } from '@/ui/h2022-format-api';
+import { noteSpotsFromControls, pickAdjacentNote } from '@/ui/note-nav-plan';
+import { showToast } from '@/ui/toast';
 import { columnDialogToEngine, columnPreset } from '@/ui/h2022-format-model';
 import { InsertFieldInHeaderFooterCommand } from '@/engine/command';
 import { emitHeaderFooterModeChanged } from '@/engine/header-footer-mode';
@@ -224,6 +227,37 @@ function applyHfTemplate(
   setTimeout(() => textarea?.focus(), 50);
 }
 
+/**
+ * [hwpx-cowork] 2026-12-03 쪽 > 머리말/꼬리말 창(한/글 HeaderFooterDlg — ui/header-footer-dialog.ts)의 '마당 없음':
+ * 캐럿 구역의 고른 종류·위치(applyTo 0 양쪽·1 짝수·2 홀수) 머리말/꼬리말을 (없으면 빈 것을 만들어) 지금 내용 그대로 편집한다.
+ * 위 enterHeaderFooterEditing 은 이 쪽에 그려지는 것을 고르고, 이것은 사용자가 고른 위치를 쓴다 — 만들기·진입은 같은 함수(ensureHeaderFooter)·
+ * 같은 모드 진입(마당 적용 applyHfTemplate 의 진입과 같은 꼴)이다.
+ */
+export function openHeaderFooterAt(
+  services: Parameters<CommandDef['execute']>[0],
+  isHeader: boolean,
+  applyTo: number,
+): void {
+  const ih = services.getInputHandler();
+  if (!ih) return;
+  const cursor = (ih as any).cursor;
+  if (!cursor) return;
+  let sectionIndex: number;
+  if (cursor.isInHeaderFooter()) {
+    sectionIndex = cursor.hfSectionIdx;
+    cursor.exitHeaderFooterMode();
+  } else {
+    sectionIndex = cursor.getPosition()?.sectionIndex ?? 0;
+  }
+  const currentPage = cursor.rect?.pageIndex ?? 0;
+  const bodyPos = cursor.getPosition();
+  ensureHeaderFooter(services, ih, bodyPos, { sectionIndex, applyTo }, isHeader);
+  cursor.enterHeaderFooterMode(isHeader, sectionIndex, applyTo, currentPage);
+  emitHeaderFooterModeChanged(services.eventBus, cursor);
+  (ih as any).updateCaret?.();
+  (ih as any).textarea?.focus();
+}
+
 /** [hwpx-cowork] 본문 캐럿 자리(표 칸 안이면 표를 둔 본문 문단) */
 function bodyCaret(services: Parameters<CommandDef['execute']>[0]): { sec: number; para: number; offset: number; inCell: boolean } | null {
   const ih = services.getInputHandler();
@@ -273,6 +307,89 @@ function applyColumnPreset(
   });
 }
 
+/**
+ * [hwpx-cowork] 2026-12-03 주석 이전/다음(한/글 NoteToPrev·NoteToNext)·각주를 미주로/미주를 각주로(도구 상자 > 주석, 감사 format-page-review '없음').
+ * 기준 자리 = 편집 중인 주석의 본문 자리, 아니면 본문 캐럿(칸 안이면 그 표를 품은 문단 처음). 옮긴 뒤 그 주석의 편집으로 들어간다
+ * (insert.ts enterNoteEditing 과 같은 진입 — 주석을 넣은 뒤와 같은 자리). 본문 주석만 센다.
+ */
+function noteRefPoint(services: Parameters<CommandDef['execute']>[0]): { sec: number; para: number; pos: number } | null {
+  const ih = services.getInputHandler();
+  if (!ih) return null;
+  const cursor = (ih as any).cursor;
+  if (cursor?.isInFootnote?.()) {
+    const sec = cursor.fnSectionIdx, para = cursor.fnParaIdx;
+    const pos = services.wasm.getControlTextPositions(sec, para)[cursor.fnControlIdx] ?? 0;
+    return { sec, para, pos };
+  }
+  if (cursor?.isInHeaderFooter?.()) return null;
+  const cur = ih.getCursorPosition();
+  if (cur.parentParaIndex !== undefined) return { sec: cur.sectionIndex, para: cur.parentParaIndex, pos: 0 };
+  return { sec: cur.sectionIndex, para: cur.paragraphIndex, pos: cur.charOffset };
+}
+
+function enterNote(services: Parameters<CommandDef['execute']>[0], sec: number, para: number, controlIdx: number): void {
+  const ih = services.getInputHandler();
+  const cursor = (ih as any)?.cursor;
+  if (!ih || !cursor?.enterFootnoteMode) return;
+  const info = services.wasm.getNoteEditInfo(sec, para, controlIdx);
+  if (!info?.ok) return;
+  if (cursor.isInFootnote?.()) cursor.exitFootnoteMode();
+  cursor.enterFootnoteMode(sec, para, controlIdx, info.footnoteIndex ?? 0, info.pageNum ?? 0);
+  cursor.setFnCursorPosition(info.fnParaIndex ?? 0, info.charOffset ?? 2);
+  services.eventBus.emit('footnoteModeChanged', true);
+  (ih as any).active = true;
+  (ih as any).updateCaret?.();
+  (ih as any).textarea?.focus();
+}
+
+function moveToNote(services: Parameters<CommandDef['execute']>[0], dir: 1 | -1): void {
+  const at = noteRefPoint(services);
+  if (!at) return;
+  const wasm = services.wasm;
+  const counts = Array.from({ length: wasm.getSectionCount() }, (_, s) => wasm.getParagraphCount(s));
+  const spots = noteSpotsFromControls(wasm.getControls(), counts, (s, p, ci) => wasm.getControlTextPositions(s, p)[ci] ?? 0);
+  const next = pickAdjacentNote(spots, at, dir);
+  if (!next) { showToast({ message: dir > 0 ? '다음 주석이 없습니다.' : '앞 주석이 없습니다.' }); return; }
+  enterNote(services, next.sec, next.para, next.controlIndex);
+}
+
+/** 바꿀 주석: 편집 중인 주석, 아니면 본문 캐럿 바로 앞(없으면 바로 뒤) 주석 표지 */
+function convertTargetNote(services: Parameters<CommandDef['execute']>[0]): { sec: number; para: number; ci: number } | null {
+  const ih = services.getInputHandler();
+  if (!ih) return null;
+  const cursor = (ih as any).cursor;
+  if (cursor?.isInFootnote?.()) return { sec: cursor.fnSectionIdx, para: cursor.fnParaIdx, ci: cursor.fnControlIdx };
+  if (cursor?.isInHeaderFooter?.()) return null;
+  const cur = ih.getCursorPosition();
+  if (cur.parentParaIndex !== undefined) return null;
+  for (const dir of ['backward', 'forward'] as const) {
+    const r = services.wasm.getFootnoteAtCursor(cur.sectionIndex, cur.paragraphIndex, cur.charOffset, dir);
+    if (r.hit && r.controlIndex !== undefined) return { sec: r.sectionIndex ?? cur.sectionIndex, para: r.paragraphIndex ?? cur.paragraphIndex, ci: r.controlIndex };
+  }
+  return null;
+}
+
+function convertNote(services: Parameters<CommandDef['execute']>[0], toEndnote: boolean): void {
+  const ih = services.getInputHandler();
+  if (!ih) return;
+  if (!services.wasm.hasConvertNote()) { showToast({ message: '이 엔진은 주석 바꾸기를 지원하지 않습니다.' }); return; }
+  const t0 = convertTargetNote(services);
+  if (!t0) { showToast({ message: '바꿀 주석이 없습니다. 주석 안이나 주석 표지 옆에서 하세요.' }); return; }
+  const cursor = (ih as any).cursor;
+  if (cursor?.isInFootnote?.()) { cursor.exitFootnoteMode(); services.eventBus.emit('footnoteModeChanged', false); }
+  let changed = false;
+  ih.executeOperation({
+    kind: 'snapshot',
+    operationType: toEndnote ? 'footnoteToEndnote' : 'endnoteToFootnote',
+    operation: (wasm) => {
+      changed = wasm.changeNoteKind(t0.sec, t0.para, t0.ci, toEndnote).changed;
+      return changed ? ih.getCursorPosition() : null;
+    },
+    meta: { actionId: toEndnote ? 'page:footnote-to-endnote' : 'page:endnote-to-footnote', domain: 'page', refresh: 'full', dirtyScope: 'document' },
+  });
+  if (!changed) showToast({ message: toEndnote ? '이미 미주입니다.' : '이미 각주입니다.' });
+}
+
 export const pageCommands: CommandDef[] = [
   {
     id: 'page:setup',
@@ -281,14 +398,30 @@ export const pageCommands: CommandDef[] = [
     icon: 'icon-page-setup',
     shortcutLabel: 'F7',
     canExecute: (ctx) => ctx.hasDocument,
-    execute(services) {
-      const ih = services.getInputHandler();
-      const cursor = ih ? (ih as any).cursor : null;
-      const sectionIdx = cursor?.getPosition()?.sectionIndex ?? 0;
-      const dialog = new PageSetupDialog(services.wasm, services.eventBus, sectionIdx, services);
-      dialog.show();
+    execute(services, params) {
+      const section = services.getInputHandler()?.getCursorPosition().sectionIndex ?? 0;
+      const dialog = new PageSetupDialog(services.wasm, services.eventBus, section, services);
+      dialog.show(params?.focus === 'margins' ? 'margins' : undefined);
     },
   },
+  // [hwpx-cowork] 방향만 바꿔도 같은 구역의 용지·여백 원본 값과 되돌리기 기록을 보존한다.
+  ...(['portrait', 'landscape'] as const).map((orientation): CommandDef => ({
+    id: `page:${orientation}`,
+    label: t(`ribbon.tool.${orientation}`),
+    canExecute: ctx => ctx.hasDocument,
+    execute(services) {
+      const ih = services.getInputHandler();
+      if (!ih) return;
+      const pos = ih.getCursorPosition();
+      const def = services.wasm.getPageDef(pos.sectionIndex);
+      const landscape = orientation === 'landscape';
+      if (def.landscape === landscape) return;
+      const next = { ...def, landscape };
+      const violation = pageBodyViolation(next);
+      if (violation) { showToast({ message: violation }); return; }
+      applyPageSetup(services.wasm, services.eventBus, pos.sectionIndex, next, services);
+    },
+  })),
   {
     id: 'page:page-border',
     opensDialog: true,
@@ -824,11 +957,37 @@ export const pageCommands: CommandDef[] = [
       new EndnoteShapeDialog(services.wasm, services.eventBus, at.sec, services, 'footnote').show();
     },
   },
+  // ─── [hwpx-cowork] 2026-12-03 주석 이동·바꾸기(한/글 도구 상자 > 주석) ───
+  {
+    id: 'page:note-prev',
+    label: '이전 주석',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { moveToNote(services, -1); },
+  },
+  {
+    id: 'page:note-next',
+    label: '다음 주석',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { moveToNote(services, 1); },
+  },
+  {
+    id: 'page:footnote-to-endnote',
+    label: '각주를 미주로',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { convertNote(services, true); },
+  },
+  {
+    id: 'page:endnote-to-footnote',
+    label: '미주를 각주로',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { convertNote(services, false); },
+  },
   // ─── 구역 설정 ──────────────────────────────────
   {
     id: 'page:section-settings',
     opensDialog: true,
     label: t('command.page.sectionSettings.label'),
+    shortcutLabel: 'Ctrl+M,G', // [hwpx-cowork] 2026-12-03 한/글 Ctrl+N,G(SectionDlg) — Ctrl+N 은 Chrome 예약이라 Ctrl+M 묶음
     canExecute: (ctx) => ctx.hasDocument,
     execute(services) {
       const ih = services.getInputHandler();

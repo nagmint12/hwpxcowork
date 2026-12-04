@@ -6,6 +6,18 @@
  */
 
 export const HWPUNIT_PER_MM = 7200 / 25.4;
+
+/** 용지 설정 칸에 보이는 길이(mm, 소수 한 자리). */
+export function pageLengthMm(hwpunit: number): number {
+  return Math.round(hwpunit * 25.4 / 7200 * 10) / 10;
+}
+
+/** 같은 표시값을 다시 확정해도 문서에 저장된 원래 정밀도를 보존한다. */
+export function pageFieldHwpunit(text: string, original: number): number {
+  const mm = parseFloat(text) || 0;
+  return mm === pageLengthMm(original) ? original : Math.round(mm * HWPUNIT_PER_MM);
+}
+
 /** 한/글 ColDef WidthGap 의 비율 기준(영역 전체 폭 = 32768) */
 export const COLUMN_RATIO_BASE = 32768;
 

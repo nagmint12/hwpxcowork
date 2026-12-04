@@ -94,52 +94,83 @@ export function formToEffects(f: PictureEffectsForm, before: PictureEffectsValue
   };
 }
 
-/** 그림 효과 대화상자 — 한/글 2022 그림 효과(그림자, 반사, 네온, 옅은 테두리) 칸. 그리기는 그림자와 네온만(원장) */
-export class PictureEffectsDialog extends ModalDialog {
-  private inputs: Record<string, HTMLInputElement> = {};
-  constructor(private value: PictureEffectsValue | null, private onOk: (v: PictureEffectsValue) => boolean) { super('그림 효과', 360); }
-  private field(box: HTMLElement, key: keyof PictureEffectsForm, label: string, type: string, val: unknown, unit = ''): void {
-    const row = document.createElement('label');
-    row.style.cssText = 'display:flex;gap:6px;align-items:center;margin:2px 0;';
-    const i = document.createElement('input');
-    i.type = type;
-    if (type === 'checkbox') i.checked = Boolean(val); else { i.value = String(val); i.style.width = type === 'color' ? '40px' : '64px'; }
-    this.inputs[key] = i;
-    row.append(document.createTextNode(label), i, document.createTextNode(unit));
-    box.appendChild(row);
+/** [hwpx-cowork] 2026-12-02 그림 효과 칸 묶음 — 그림 효과 창과 개체 속성 창(그림의 그림자·반사·네온·옅은 테두리 탭)이 같은 칸을
+ *  쓴다(감사 artifacts/menu-parity-20261202/audit/picture.md — 개체 속성 창의 그 탭들은 종전에 도형 칸만 있거나 꺼져 있었다). */
+export type PictureEffectSection = 'shadow' | 'glow' | 'softEdge' | 'reflection';
+export type PictureEffectInputs = Partial<Record<keyof PictureEffectsForm, HTMLInputElement>>;
+
+function effectField(box: HTMLElement, inputs: PictureEffectInputs, key: keyof PictureEffectsForm, label: string, type: string, val: unknown, unit = ''): void {
+  const row = document.createElement('label');
+  row.style.cssText = 'display:flex;gap:6px;align-items:center;margin:2px 0;';
+  const i = document.createElement('input');
+  i.type = type;
+  i.dataset.effect = key;
+  if (type === 'checkbox') i.checked = Boolean(val); else { i.value = String(val); i.style.width = type === 'color' ? '40px' : '64px'; }
+  inputs[key] = i;
+  row.append(document.createTextNode(label), i, document.createTextNode(unit));
+  box.appendChild(row);
+}
+
+/** 한 효과의 칸(켜기·속성)을 box 에 짓는다. */
+export function buildPictureEffectFields(box: HTMLElement, inputs: PictureEffectInputs, f: PictureEffectsForm, section: PictureEffectSection): void {
+  if (section === 'shadow') {
+    effectField(box, inputs, 'shadowOn', '그림자', 'checkbox', f.shadowOn);
+    effectField(box, inputs, 'shadowColor', '색', 'color', f.shadowColor);
+    effectField(box, inputs, 'shadowTransparency', '투명도', 'number', f.shadowTransparency, '%');
+    effectField(box, inputs, 'shadowBlurPt', '흐리게', 'number', f.shadowBlurPt, 'pt');
+    effectField(box, inputs, 'shadowAngle', '각도', 'number', f.shadowAngle, '도');
+    effectField(box, inputs, 'shadowDistancePt', '거리', 'number', f.shadowDistancePt, 'pt');
+  } else if (section === 'glow') {
+    effectField(box, inputs, 'glowOn', '네온', 'checkbox', f.glowOn);
+    effectField(box, inputs, 'glowColor', '색', 'color', f.glowColor);
+    effectField(box, inputs, 'glowTransparency', '투명도', 'number', f.glowTransparency, '%');
+    effectField(box, inputs, 'glowSizePt', '크기', 'number', f.glowSizePt, 'pt');
+  } else if (section === 'softEdge') {
+    effectField(box, inputs, 'softOn', '옅은 테두리', 'checkbox', f.softOn);
+    effectField(box, inputs, 'softSizePt', '크기', 'number', f.softSizePt, 'pt');
+  } else {
+    effectField(box, inputs, 'reflOn', '반사', 'checkbox', f.reflOn);
+    effectField(box, inputs, 'reflTransparency', '투명도', 'number', f.reflTransparency, '%');
+    effectField(box, inputs, 'reflSizePercent', '크기', 'number', f.reflSizePercent, '%');
+    effectField(box, inputs, 'reflDistancePt', '거리', 'number', f.reflDistancePt, 'pt');
   }
+}
+
+/** 칸에 원래 값(엔진 값)을 다시 채운다. */
+export function fillPictureEffectInputs(inputs: PictureEffectInputs, f: PictureEffectsForm): void {
+  for (const [k, i] of Object.entries(inputs)) {
+    if (!i) continue;
+    const v = (f as unknown as Record<string, unknown>)[k];
+    if (i.type === 'checkbox') i.checked = Boolean(v); else i.value = String(v);
+  }
+}
+
+/** 칸 값 → 칸 꼴(칸이 없는 효과는 base 값 그대로). */
+export function readPictureEffectInputs(inputs: PictureEffectInputs, base: PictureEffectsForm): PictureEffectsForm {
+  const f = { ...base } as PictureEffectsForm;
+  for (const [k, i] of Object.entries(inputs)) {
+    if (!i) continue;
+    (f as unknown as Record<string, unknown>)[k] = i.type === 'checkbox' ? i.checked : i.type === 'color' ? i.value.toUpperCase() : Number(i.value);
+  }
+  return f;
+}
+
+/** 그림 효과 대화상자 — 한/글 2022 그림 효과(그림자, 반사, 네온, 옅은 테두리) 칸 */
+export class PictureEffectsDialog extends ModalDialog {
+  private inputs: PictureEffectInputs = {};
+  constructor(private value: PictureEffectsValue | null, private onOk: (v: PictureEffectsValue) => boolean) { super('그림 효과', 360); }
   protected createBody(): HTMLElement {
     const f = effectsToForm(this.value);
     const b = document.createElement('div');
     b.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:6px 2px;';
     const group = (title: string) => { const fs = document.createElement('fieldset'); const lg = document.createElement('legend'); lg.textContent = title; fs.appendChild(lg); b.appendChild(fs); return fs; };
-    let g = group('그림자');
-    this.field(g, 'shadowOn', '그림자', 'checkbox', f.shadowOn);
-    this.field(g, 'shadowColor', '색', 'color', f.shadowColor);
-    this.field(g, 'shadowTransparency', '투명도', 'number', f.shadowTransparency, '%');
-    this.field(g, 'shadowBlurPt', '흐리게', 'number', f.shadowBlurPt, 'pt');
-    this.field(g, 'shadowAngle', '각도', 'number', f.shadowAngle, '도');
-    this.field(g, 'shadowDistancePt', '거리', 'number', f.shadowDistancePt, 'pt');
-    g = group('네온');
-    this.field(g, 'glowOn', '네온', 'checkbox', f.glowOn);
-    this.field(g, 'glowColor', '색', 'color', f.glowColor);
-    this.field(g, 'glowTransparency', '투명도', 'number', f.glowTransparency, '%');
-    this.field(g, 'glowSizePt', '크기', 'number', f.glowSizePt, 'pt');
-    g = group('옅은 테두리(저장만, 화면에는 아직 그리지 않음)');
-    this.field(g, 'softOn', '옅은 테두리', 'checkbox', f.softOn);
-    this.field(g, 'softSizePt', '크기', 'number', f.softSizePt, 'pt');
-    g = group('반사(저장만, 화면에는 아직 그리지 않음)');
-    this.field(g, 'reflOn', '반사', 'checkbox', f.reflOn);
-    this.field(g, 'reflTransparency', '투명도', 'number', f.reflTransparency, '%');
-    this.field(g, 'reflSizePercent', '크기', 'number', f.reflSizePercent, '%');
-    this.field(g, 'reflDistancePt', '거리', 'number', f.reflDistancePt, 'pt');
+    buildPictureEffectFields(group('그림자'), this.inputs, f, 'shadow');
+    buildPictureEffectFields(group('네온'), this.inputs, f, 'glow');
+    buildPictureEffectFields(group('옅은 테두리'), this.inputs, f, 'softEdge');
+    buildPictureEffectFields(group('반사'), this.inputs, f, 'reflection');
     return b;
   }
   protected onConfirm(): boolean {
-    const f = { ...PICTURE_EFFECT_DEFAULTS } as PictureEffectsForm;
-    for (const [k, i] of Object.entries(this.inputs)) {
-      (f as unknown as Record<string, unknown>)[k] = i.type === 'checkbox' ? i.checked : i.type === 'color' ? i.value.toUpperCase() : Number(i.value);
-    }
-    return this.onOk(formToEffects(f, this.value));
+    return this.onOk(formToEffects(readPictureEffectInputs(this.inputs, PICTURE_EFFECT_DEFAULTS), this.value));
   }
 }

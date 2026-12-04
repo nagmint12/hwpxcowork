@@ -1176,6 +1176,11 @@ fn parse_paragraph_body(
             // 텍스트에는 들어가지 않는다. fieldRange는 visual_text 좌표를 쓰므로 여기서
             // 센티널 길이를 더하면 그 뒤 fieldBegin/fieldEnd가 두 글자 밀린다.
             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => {}
+            // [hwpx-cowork] 2026-12-01 upstream #9685: 형광펜 표지(`\u{0007}B<색>`·`\u{0007}E`)도 visual_text 에
+            // 실리지 않는다(아래 조립 루프·`visible_text_part_len`·`calc_utf16_len_from_parts` 모두 0). 여기서만
+            // 문자열 길이(`#FFFF00` 이면 9, 끝 표지 2)를 더해 그 뒤 필드(하이퍼링크·누름틀 등) 범위가 밀렸고,
+            // HWPX 저장이 밀린 끝 자리에 fieldEnd 를 써 다시 열 때마다 끝이 늘어났다.
+            p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => {}
             _ => {
                 visible_char_idx += part.chars().count();
             }
@@ -9430,6 +9435,51 @@ mod tests {
         assert_eq!(para.field_ranges.len(), 1);
         assert_eq!(para.field_ranges[0].start_char_idx, 1);
         assert_eq!(para.field_ranges[0].end_char_idx, 2);
+    }
+
+    /// [hwpx-cowork] 2026-12-01 upstream #9685: 형광펜 표지는 필드 범위 글자 축을 차지하지 않는다.
+    /// 기대값은 원본 XML 의 fieldBegin·fieldEnd 사이 글자(사양상 필드 범위) 그대로다.
+    #[test]
+    fn markpen_marks_do_not_shift_field_ranges() {
+        let sec = |body: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"
+        xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section">
+  <hp:p paraPrIDRef="0" styleIDRef="0">{body}</hp:p>
+</hs:sec>"#
+            )
+        };
+        let range = |xml: &str| {
+            let para = parse_hwpx_section(xml).unwrap().paragraphs.remove(0);
+            let r: Vec<(usize, usize)> = para
+                .field_ranges
+                .iter()
+                .map(|f| (f.start_char_idx, f.end_char_idx))
+                .collect();
+            (para.text, r)
+        };
+
+        // 이슈 꼴: run 직속 markpenBegin(색 있음) 바로 뒤 링크 시작, markpenEnd 는 링크 뒤 글 끝.
+        let (text, r) = range(&sec(
+            r##"<hp:run charPrIDRef="0"><hp:markpenBegin color="#FFFF00"/><hp:ctrl><hp:fieldBegin id="1" type="HYPERLINK" name="" fieldid="1"/></hp:ctrl></hp:run><hp:run charPrIDRef="0"><hp:t>LINK</hp:t></hp:run><hp:run charPrIDRef="0"><hp:ctrl><hp:fieldEnd beginIDRef="1" fieldid="1"/></hp:ctrl><hp:t> 뒤<hp:markpenEnd/></hp:t></hp:run>"##,
+        ));
+        assert_eq!(text, "LINK 뒤");
+        assert_eq!(r, vec![(0, 4)]);
+
+        // 필드 앞에서 열리고 닫힌 형광펜(시작+끝 표지 모두 앞) + 누름틀.
+        let (text, r) = range(&sec(
+            r##"<hp:run charPrIDRef="0"><hp:t>앞<hp:markpenBegin color="#FFFF00"/>형광<hp:markpenEnd/></hp:t><hp:ctrl><hp:fieldBegin id="7" type="CLICK_HERE" name="칸" fieldid="7"/></hp:ctrl><hp:t>값</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl></hp:run>"##,
+        ));
+        assert_eq!(text, "앞형광값");
+        assert_eq!(r, vec![(3, 4)]);
+
+        // markpenEnd 가 필드 글 안에 있으면 끝도 늘어나지 않는다.
+        let (text, r) = range(&sec(
+            r##"<hp:run charPrIDRef="0"><hp:t><hp:markpenBegin color="#00FF00"/>앞</hp:t><hp:ctrl><hp:fieldBegin id="2" type="HYPERLINK" name="" fieldid="2"/></hp:ctrl><hp:t>AB<hp:markpenEnd/>CD</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="2" fieldid="2"/></hp:ctrl></hp:run>"##,
+        ));
+        assert_eq!(text, "앞ABCD");
+        assert_eq!(r, vec![(1, 5)]);
     }
 
     #[test]

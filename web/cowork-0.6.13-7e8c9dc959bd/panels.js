@@ -60,7 +60,7 @@ export const AiTab = {
         <button class="icon" v-if="mine(r) && r.status==='done' && !realSummary(r) && editing!==r.rid" title="메모 요약 쓰기" aria-label="메모 요약 쓰기" @click="editing=r.rid" v-html="ICON.edit"></button>
         <span class="spacer"></span>
         <button class="small" @click="d.s.activeRid = d.s.activeRid===r.rid ? null : r.rid">{{ d.s.activeRid===r.rid ? '접기' : '결과' }}</button>
-        <button class="small ai-send req-retry" v-if="['failed','cancelled','done'].includes(r.status) && mine(r) && !d.s?.info?.tutorialOwnAi" :title="retryTip(d, r)" @click="d.retryRequest(r).catch(err)">다시</button>
+        <button class="small ai-send req-retry" v-if="['failed','cancelled','done'].includes(r.status) && !(r.finalReviewOf && r.status === 'done') && mine(r) && !d.s?.info?.tutorialOwnAi" :title="retryTip(d, r)" @click="d.retryRequest(r).catch(err)">다시</button>
         <button class="small" v-if="['pending','working','awaiting_answer'].includes(r.status) && mine(r)" @click="d.cancelRequest(r).catch(err)">취소</button>
         <button class="small" v-if="r.status==='pending' && (!requestWait(r) || requestWait(r).manualCopy)" :title="COPY_TIP" @click="copyAgent(r)">프롬프트 복사</button></div>
     </div>

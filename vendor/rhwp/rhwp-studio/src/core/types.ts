@@ -389,6 +389,8 @@ export interface CharProperties {
   underlineShape?: number; // 0=실선, 1=긴점선, 2=점선, ...(표 27 선 종류)
   strikeShape?: number;    // 0=실선, 1=긴점선, 2=점선, ...(표 27 선 종류)
   kerning?: boolean;
+  /** [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(HWPX charPr useFontSpace) — 감사 서식 D5 */
+  useFontSpace?: boolean;
   // 테두리/배경
   borderFillId?: number;
   borderLeft?: { type: number; width: number; color: string };
@@ -502,6 +504,8 @@ export interface CellProperties {
   diagonalColor?: string;
   /** 중심선 방향: NONE / VERTICAL / HORIZONTAL / CROSS */
   centerLine?: string;
+  /** [hwpx-cowork] 2026-12-03 셀 줄바꿈 방식 0 BREAK·1 SQUEEZE(한 줄로 입력)·2 KEEP — 옛 엔진은 없음 */
+  lineWrap?: number;
 }
 
 /** WASM getTableProperties() 반환 타입 — HWPUNIT 원본값 */
@@ -533,6 +537,8 @@ export interface TableProperties {
   captionVertAlign?: number;  // 0=위, 1=가운데, 2=아래 (Left/Right 캡션)
   captionWidth?: number;      // HWPUNIT
   captionSpacing?: number;    // HWP16
+  /** [hwpx-cowork] 2026-12-02 캡션 '여백 부분까지 너비 확대'(table_ops.rs get/set) */
+  captionIncludeMargin?: boolean;
   /** 글자처럼 취급 (본문배치) */
   treatAsChar?: boolean;
   /** 본문과의 배치 */
@@ -565,6 +571,8 @@ export interface TableProperties {
   fillColor?: string;
   patternColor?: string;
   patternType?: number;
+  /** [hwpx-cowork] 2026-12-03 크기 고정(HWPX hp:sz protect) — 옛 엔진은 없음 */
+  sizeProtect?: boolean;
 }
 
 /** WASM getPageControlLayout() 반환 요소 */
@@ -671,6 +679,12 @@ export interface ShapeProperties {
   horzFlip?: boolean;
   vertFlip?: boolean;
   fillType?: string;
+  fillImageMode?: string;
+  canSetPictureFill?: boolean;
+  fillImageId?: number;
+  fillImageBrightness?: number;
+  fillImageContrast?: number;
+  fillImageEffect?: number;
   fillBgColor?: number;
   fillPatColor?: number;
   fillPatType?: number;
@@ -682,6 +696,17 @@ export interface ShapeProperties {
   gradientBlur?: number;
   roundRate?: number;
   description: string;
+  // [hwpx-cowork] 2026-12-02 엔진이 이미 돌려주는 바깥 여백(common.rs)·캡션(shape.rs format_shape_caption_props_json).
+  outerMarginLeft?: number;
+  outerMarginTop?: number;
+  outerMarginRight?: number;
+  outerMarginBottom?: number;
+  hasCaption?: boolean;
+  captionDirection?: string;
+  captionVertAlign?: string;
+  captionWidth?: number;
+  captionSpacing?: number;
+  captionIncludeMargin?: boolean;
 }
 
 /** WASM getEquationProperties() 반환 타입 */
@@ -763,6 +788,9 @@ export interface PictureProperties {
   outerMarginBottom: number;
   borderColor: number;
   borderWidth: number;
+  /** [hwpx-cowork] 2026-12-02 테두리 선 종류(border_attr bit 0-5, 0 = 없음)·끝 모양(bit 6-9) — picture.rs */
+  lineType?: number;
+  lineEndShape?: number;
   hasCaption: boolean;
   captionDirection: string;
   captionVertAlign: string;
@@ -772,6 +800,12 @@ export interface PictureProperties {
   captionIncludeMargin: boolean;
   /** [Task #741 후속] 외부 file path (HWP3 외부 그림). 부재 시 문서 포함 그림. */
   externalPath?: string;
+  /** [hwpx-cowork] 2026-12-03 본문 위치(HWPX textFlow) — 옛 엔진은 없음 */
+  textFlow?: string;
+  /** [hwpx-cowork] 2026-12-03 개체와 조판 부호를 항상 같은 쪽에(HWPX holdAnchorAndSO) — 옛 엔진은 없음 */
+  keepWithAnchor?: boolean;
+  /** [hwpx-cowork] 2026-12-03 그림 하이퍼링크 주소(HWPX hp:pic@href 주소 부분) — 옛 엔진은 없음 */
+  hyperlink?: string;
 }
 
 /** 양식 개체 히트 결과 */
@@ -1037,6 +1071,12 @@ export interface BookmarkInfo {
   para: number;
   ctrlIdx: number;
   charPos: number;
+  /** [hwpx-cowork] 2026-12-03 본문이 아닌 곳(표 칸·글상자·머리말·각주…)의 책갈피 — 이때 ctrlIdx 는 그 안쪽 문단의 번호 */
+  nested?: boolean;
+  /** [hwpx-cowork] 2026-12-03 표 칸·글상자 안이면 (컨트롤, 칸/글상자, 문단) 경로(para = 본문 부모 문단) */
+  path?: [number, number, number][];
+  /** [hwpx-cowork] 2026-12-03 안쪽 문단에서의 글자 위치 */
+  innerCharPos?: number;
 }
 
 export type LayerRenderProfile = 'fastPreview' | 'screen' | 'print' | 'highQuality';

@@ -16,6 +16,10 @@ pub struct TableCreationOptions {
     pub column_alignments: Option<Vec<Alignment>>,
     /// None이면 기존 코어 생성 기본값을 보존한다.
     pub repeat_header: Option<bool>,
+    /// [hwpx-cowork] 2026-12-02 줄마다 높이(HWPUNIT, 줄 수와 같은 길이일 때만). 표 만들기 대화상자 '높이 임의 값' —
+    /// 글자처럼 취급 표(`create_table_ex_native` TAC 길)와 같은 뜻(칸 높이 = 그 값, 글줄 최소 높이 아래로는 안 내림).
+    /// None 이면 종전 기본(칸 높이 = 칸 위아래 여백, 표 높이 = 그린 줄 높이 × 줄 수).
+    pub row_heights: Option<Vec<u32>>,
 }
 
 impl TableCreationOptions {

@@ -148,12 +148,23 @@ export interface TableColumnBoundaryDrag {
 
 export type TableColumnChange = [row: number, rowSpan: number,
   previousCol: number, previousSpan: number, col: number, span: number];
+export interface TableRowBoundaryDrag {
+  boundary: number; startCol: number; endCol: number; heightDelta: number;
+}
+export interface TableHeightDrag {
+  tableHeightDelta: number;
+  measuredRows?: number[];
+}
+export type TableTrackResize = TableCellResizeUpdate[] | TableRowBoundaryDrag;
+export type TableResizeRequest = TableTrackResize | TableColumnBoundaryDrag | TableHeightDrag |
+  { measuredRows: number[]; resize: TableTrackResize };
 
 export interface TableCellResizeResult {
   ok: boolean;
   moved?: boolean;
   movedTable?: boolean;
   columnChanges?: TableColumnChange[];
+  rowChanges?: TableColumnChange[];
 }
 
 export interface TableTransposeResult {
@@ -1896,6 +1907,14 @@ export class WasmBridge {
     return typeof fn === 'function' ? JSON.parse(fn.call(this.doc, JSON.stringify(target))) : [];
   }
 
+  /** [hwpx-cowork] 찾아가기는 삭제 가능 목록에 없는 메모와 개체의 자리도 읽는다. */
+  getCodeNavigationOffset(target: CodeControlTarget, kind: string): number | null {
+    if (!this.doc) return null;
+    const locate = (this.doc as unknown as { getCodeNavigationOffset?: (json: string) => number | undefined }).getCodeNavigationOffset;
+    if (typeof locate !== 'function') return this.getCodeControls(target).find(code => code.kind === kind)?.charPos ?? null;
+    return locate.call(this.doc, JSON.stringify({ ...target, kind })) ?? null;
+  }
+
   /** 조판 부호 하나 지우기 → 캐럿을 둘 글자 자리 */
   deleteCodeControl(target: CodeControlTarget, codeIndex: number): { ok: boolean; charOffset: number } {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
@@ -2384,6 +2403,14 @@ export class WasmBridge {
     return JSON.parse(this.doc.getLineInfoInCell(sec, parentPara, controlIdx, cellIdx, cellParaIdx, charOffset));
   }
 
+  getLineInfoByPath(sec: number, parentPara: number, path: CellPathEntry[], charOffset: number): LineInfo {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    const pathJson = JSON.stringify(path);
+    const query = (this.doc as any).getLineInfoByPath;
+    if (typeof query === 'function') return JSON.parse(query.call(this.doc, sec, parentPara, pathJson, charOffset));
+    return { lineIndex: 0, lineCount: 1, charStart: 0, charEnd: this.getCellParagraphLengthByPath(sec, parentPara, pathJson) };
+  }
+
   /**
    * 문서에 **저장된** 캐럿 스탬프({@link setCaretPosition} 가 남긴 값,
    * `doc_properties.caret_list_id/caret_para_id/caret_char_pos`)를 읽는다.
@@ -2620,7 +2647,7 @@ export class WasmBridge {
 
   resizeTableCells(
     sec: number, parentPara: number, controlIdx: number,
-    updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag,
+    updates: TableResizeRequest,
   ): TableCellResizeResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(this.doc.resizeTableCells(sec, parentPara, controlIdx, JSON.stringify(updates)));
@@ -2635,7 +2662,7 @@ export class WasmBridge {
    */
   resizeTableCellsByPath(
     sec: number, parentPara: number, pathJson: string,
-    updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag,
+    updates: TableResizeRequest,
   ): TableCellResizeResult {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(
@@ -2677,7 +2704,7 @@ export class WasmBridge {
     return d.getTableSignature(sec, parentPara, controlIdx);
   }
 
-  setTableProperties(sec: number, parentPara: number, controlIdx: number, props: Partial<TableProperties>): { ok: boolean } {
+  setTableProperties(sec: number, parentPara: number, controlIdx: number, props: Partial<TableProperties>): { ok: boolean; captionCharOffset?: number } {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return JSON.parse(this.doc.setTableProperties(sec, parentPara, controlIdx, JSON.stringify(props)));
   }
@@ -2955,6 +2982,35 @@ export class WasmBridge {
       width, height, naturalWidthPx, naturalHeightPx, extension, description,
       offsetXHu, offsetYHu,
     ));
+  }
+
+  /** [hwpx-cowork] 한/글 2022 캐럿에 넣은 그림은 본문·셀·글상자의 문단 안에 글자처럼 남는다. */
+  insertPictureAtCaret(
+    pos: DocumentPosition, data: Uint8Array, width: number, height: number,
+    naturalWidth: number, naturalHeight: number, extension: string, description = '',
+  ): DocumentPosition {
+    const sec = pos.sectionIndex;
+    const para = pos.parentParaIndex ?? pos.paragraphIndex;
+    const path = pos.cellPath?.length ? pos.cellPath : pos.parentParaIndex === undefined ? [] : [{
+      controlIndex: pos.controlIndex!, cellIndex: pos.cellIndex!, cellParaIndex: pos.cellParaIndex!,
+    }];
+    const pathJson = JSON.stringify(path);
+    return this.runInBatch(() => {
+      const result = path.length
+        ? this.insertPictureInCell(sec, para, pos.charOffset, pathJson, data, width, height, naturalWidth, naturalHeight, extension, description)
+        : this.insertPicture(sec, para, pos.charOffset, pathJson, data, width, height, naturalWidth, naturalHeight, extension, description);
+      if (!result.ok) throw new Error('캐럿 위치에 그림을 넣지 못했습니다.');
+      const props = { treatAsChar: true, restrictInPage: true, horzRelTo: 'Column', vertRelTo: 'Para' };
+      const changed = path.length
+        ? this.setCellPicturePropertiesByPath(sec, para, path, result.controlIdx, props)
+        : this.setPictureProperties(sec, para, result.controlIdx, props);
+      if (!changed.ok) throw new Error('그림에 글자처럼 취급을 적용하지 못했습니다.');
+      // [hwpx-cowork] 본문의 글자처럼 취급 전환이 가로 기준을 문단으로 옮긴다. 캐럿 삽입은 한/글처럼 단 기준을 쓴다.
+      if (!path.length && !this.setPictureProperties(sec, para, result.controlIdx, { horzRelTo: 'Column' }).ok) {
+        throw new Error('그림에 캐럿 기준 배치를 적용하지 못했습니다.');
+      }
+      return { ...pos, charOffset: result.logicalOffset ?? pos.charOffset + 1, codeGap: undefined };
+    });
   }
 
   /**
@@ -3400,6 +3456,14 @@ export class WasmBridge {
     return JSON.parse((this.doc as any).createNumberingEx(JSON.stringify(def)));
   }
 
+  /** [hwpx-cowork] 2026-12-03 번호 정의(1부터)를 수준별 값으로 그 자리에서 고친다(서식 > 개요 번호 모양). 옛 엔진이면 null */
+  replaceNumberingEx(numberingId: number, def: Record<string, unknown>): { ok: boolean; id: number } | null {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    const fn = (this.doc as any).replaceNumberingEx;
+    if (typeof fn !== 'function') return null;
+    return JSON.parse(fn.call(this.doc, numberingId, JSON.stringify(def)));
+  }
+
   /** 구역의 각주 모양 */
   getFootnoteShape(sec: number): Record<string, any> {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
@@ -3432,6 +3496,17 @@ export class WasmBridge {
     const getter = (this.doc as any).getFootnoteAtCursor;
     if (typeof getter !== 'function') return { hit: false };
     return JSON.parse(getter.call(this.doc, sec, para, charOffset, direction));
+  }
+
+  /** [hwpx-cowork] 2026-12-03 엔진에 각주↔미주 바꾸기(convertNote)가 있는가 */
+  hasConvertNote(): boolean {
+    return typeof (this.doc as any)?.convertNote === 'function';
+  }
+
+  /** [hwpx-cowork] 2026-12-03 본문 각주를 미주로(toEndnote) 또는 미주를 각주로 바꾼다(도구 상자 > 주석) */
+  changeNoteKind(sec: number, para: number, controlIdx: number, toEndnote: boolean): { ok: boolean; changed: boolean } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse((this.doc as any).convertNote(sec, para, controlIdx, toEndnote));
   }
 
   deleteFootnote(sec: number, para: number, controlIdx: number): DeleteFootnoteResult {
@@ -3685,9 +3760,15 @@ export class WasmBridge {
 
   // ─── 클립보드 API ──────────────────────────────────────
 
-  copySelection(sec: number, startPara: number, startOffset: number, endPara: number, endOffset: number): string {
+  copySelection(sec: number, startPara: number, startOffset: number, endPara: number, endOffset: number, startAfterCodes?: boolean): string {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
-    return this.doc.copySelection(sec, startPara, startOffset, endPara, endOffset);
+    return (this.doc as any).copySelection(sec, startPara, startOffset, endPara, endOffset, startAfterCodes);
+  }
+
+  /** [hwpx-cowork] 글자 사이에서 선택한 조판 부호만 내부 클립보드에 복사한다. */
+  copyCodeGap(target: CodeControlTarget, charOffset: number, first: number, last: number): string {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return (this.doc as any).copyCodeGap(target.sec, target.para, JSON.stringify(target.cellPath ?? []), charOffset, first, last);
   }
 
   /** [hwpx-cowork] 구역을 넘는 본문 범위 복사 — 넘는 구역 나누기를 실제 구역 정의째 싣는다(붙이면 구역이 나뉜다) */
@@ -4697,6 +4778,18 @@ export class WasmBridge {
     return this.doc.updateHyperlinkEx(JSON.stringify({ target, fieldId, uri }));
   }
 
+  /** [hwpx-cowork] 2026-12-03 문서 안 책갈피 링크 달기(엔진 insertHyperlinkEx{bookmark} — 한컴 Command `?이름;0;0;0;`) */
+  insertBookmarkHyperlink(target: HyperlinkTarget, start: number, end: number, bookmark: string): number {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return this.doc.insertHyperlinkEx(JSON.stringify({ target, start, end, bookmark }));
+  }
+
+  /** [hwpx-cowork] 2026-12-03 책갈피 링크의 대상 책갈피만 바꾸기(엔진 updateHyperlinkEx{bookmark}) */
+  updateBookmarkHyperlink(target: HyperlinkTarget, fieldId: number, bookmark: string): boolean {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return this.doc.updateHyperlinkEx(JSON.stringify({ target, fieldId, bookmark }));
+  }
+
   replaceHyperlinkText(target: HyperlinkTarget, fieldId: number, text: string): boolean {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     return this.doc.replaceHyperlinkTextEx(JSON.stringify({ target, fieldId, text }));
@@ -4948,6 +5041,59 @@ export class WasmBridge {
       const json = (this.doc as any).renameBookmark(sec, para, ctrlIdx, newName);
       return typeof json === 'string' ? JSON.parse(json) : json;
     } catch (e) { return { ok: false, error: String(e) }; }
+  }
+
+  // ── [hwpx-cowork] 2026-12-03 표 칸·글상자 경로 자리의 책갈피·수식(입력 메뉴 '넣을 자리', engine/insert-target.ts) ──
+  // pathJson = cellPathForEdit 꼴 `[{controlIndex, cellIndex, cellParaIndex}, …]`. 엔진에 API 가 없으면(옛 빌드) 오류.
+
+  private menuInsertApi(name: string): (...args: unknown[]) => string {
+    const fn = (this.doc as any)?.[name];
+    if (typeof fn !== 'function') throw new Error('이 편집기 엔진에는 표 칸·글상자 자리 넣기가 없습니다.');
+    return fn.bind(this.doc);
+  }
+
+  hasMenuInsertByPath(): boolean {
+    return typeof (this.doc as any)?.addBookmarkByPath === 'function'
+      && typeof (this.doc as any)?.insertEquationByPath === 'function';
+  }
+
+  addBookmarkByPath(sec: number, parentPara: number, pathJson: string, charOffset: number, name: string): { ok: boolean; error?: string } {
+    if (!this.doc) return { ok: false, error: '문서가 로드되지 않았습니다' };
+    try {
+      return JSON.parse(this.menuInsertApi('addBookmarkByPath')(sec, parentPara, pathJson, charOffset, name));
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+
+  deleteBookmarkByPath(sec: number, parentPara: number, pathJson: string, ctrlIdx: number): { ok: boolean; error?: string } {
+    if (!this.doc) return { ok: false, error: '문서가 로드되지 않았습니다' };
+    try {
+      return JSON.parse(this.menuInsertApi('deleteBookmarkByPath')(sec, parentPara, pathJson, ctrlIdx));
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+
+  renameBookmarkByPath(sec: number, parentPara: number, pathJson: string, ctrlIdx: number, newName: string): { ok: boolean; error?: string } {
+    if (!this.doc) return { ok: false, error: '문서가 로드되지 않았습니다' };
+    try {
+      return JSON.parse(this.menuInsertApi('renameBookmarkByPath')(sec, parentPara, pathJson, ctrlIdx, newName));
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+
+  insertEquationByPath(
+    sec: number, parentPara: number, pathJson: string, charOffset: number,
+    script: string, fontSizeHwpunit: number, color: number,
+  ): { ok: boolean; paraIdx: number; controlIdx: number } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.menuInsertApi('insertEquationByPath')(sec, parentPara, pathJson, charOffset, script, fontSizeHwpunit, color));
+  }
+
+  getEquationPropertiesByPath(sec: number, parentPara: number, pathJson: string, controlIdx: number): import('./types').EquationProperties {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.menuInsertApi('getEquationPropertiesByPath')(sec, parentPara, pathJson, controlIdx));
+  }
+
+  setEquationPropertiesByPath(sec: number, parentPara: number, pathJson: string, controlIdx: number, props: Record<string, unknown>): { ok: boolean } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.menuInsertApi('setEquationPropertiesByPath')(sec, parentPara, pathJson, controlIdx, JSON.stringify(props)));
   }
 
 }

@@ -25,7 +25,7 @@ import type { EventBus } from '@/core/event-bus';
 import type { CharProperties, ParaProperties } from '@/core/types';
 import type { CommandServices } from '@/command/types';
 import { ModalDialog } from './dialog';
-import { CharShapeDialog } from './char-shape-dialog';
+import { CharShapeDialog, resolveCharDialogFonts } from './char-shape-dialog';
 import { ParaShapeDialog } from './para-shape-dialog';
 
 import { t } from '../i18n/index.ts';
@@ -254,11 +254,7 @@ export class StyleEditDialog extends ModalDialog {
     if (this.addMode && this.styleInfo.id < 0) {
       const dialog = new CharShapeDialog(this.wasm, this.eventBus);
       dialog.onApply = (mods) => {
-        if (mods.fontName) {
-          const fontId = this.wasm.findOrCreateFontId(mods.fontName);
-          if (fontId >= 0) mods.fontId = fontId;
-          delete mods.fontName;
-        }
+        resolveCharDialogFonts(this.wasm, mods); // [hwpx-cowork] 2026-12-02 언어별 글꼴(감사 D4)
         this.charModsJson = JSON.stringify(mods);
       };
       dialog.show(this.baseInfo.charProps ?? {});
@@ -268,11 +264,7 @@ export class StyleEditDialog extends ModalDialog {
       const detail = this.wasm.getStyleDetail(this.styleInfo.id);
       const dialog = new CharShapeDialog(this.wasm, this.eventBus);
       dialog.onApply = (mods) => {
-        if (mods.fontName) {
-          const fontId = this.wasm.findOrCreateFontId(mods.fontName);
-          if (fontId >= 0) mods.fontId = fontId;
-          delete mods.fontName;
-        }
+        resolveCharDialogFonts(this.wasm, mods); // [hwpx-cowork] 2026-12-02 언어별 글꼴(감사 D4)
         this.charModsJson = JSON.stringify(mods);
       };
       dialog.show(detail.charProps);

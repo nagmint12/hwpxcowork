@@ -24,4 +24,18 @@ impl HwpDocument {
             .apply_footnote_shape_native(section_idx as usize, props_json)
             .map_err(|e| e.into())
     }
+
+    /// [hwpx-cowork] 2026-12-03 본문 문단의 각주를 미주로(`toEndnote` true) 또는 미주를 각주로 바꾼다. 결과 `{ok, changed}`.
+    #[wasm_bindgen(js_name = convertNote)]
+    pub fn convert_note(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+        control_idx: u32,
+        to_endnote: bool,
+    ) -> Result<String, JsValue> {
+        self.core
+            .convert_note_native(section_idx as usize, para_idx as usize, control_idx as usize, to_endnote)
+            .map_err(|e| e.into())
+    }
 }

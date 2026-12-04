@@ -3,7 +3,9 @@
 // 문서를 바꾸는 일은 모두 지금 있는 서비스 길(proposeMany·propose·addMemo·completeRequest …)로 한다 — 여기서는 읽고, 풀고, 영수증을 줄일 뿐이다.
 // 주의: _read·_tx 는 문서별 대기열이라 겹쳐 부르면 멈춘다(server/store.js withDoc) — _read 안에서는 대기열을 타는 서비스 메서드를 부르지 않는다.
 import { createHash } from 'node:crypto';
+import { agencyBundle, TableLookSchema, tablePictureInput } from '../agency-look.js';
 import { HwpxDoc } from '../../engine/doc.js';
+import { extractTableLook } from '../../engine/agency/table-look.js';
 import { docBytesSync, containerFromBytesSync } from '../../engine/toc.js';
 import { editPageLayout, elements } from '../../engine/page-layout.js';
 import { HwpxContainer } from '../../engine/container.js';
@@ -13,7 +15,7 @@ import { imageForModel } from '../image-convert.js';
 import { docMap, textLines, pageLines, layoutLines, outlineLines, tableLines, cellLines, rangePicker } from './views.js';
 import { tsvTableLines, pageTsvLines, findTsvLines } from './tsv-view.js';
 import { editTargetLines } from './edit-targets.js';
-import { parseOps, prepareOps, opsGuide, opGuide, nativeChartAsked, NATIVE_CHART_TODO, GRID_OPS } from './ops.js';
+import { parseOps, prepareOps, opsGuide, opGuide, lookGuide, nativeChartAsked, NATIVE_CHART_TODO, GRID_OPS, borrowStyles } from './ops.js';
 import { standardStyleNames } from '../../engine/page-layout.js';
 import { namedStyle, styleDefinitions, styleUsage, styleHeading, styleDetail } from '../../engine/formatting.js';
 import { pageEstimateMethods } from '../page-estimate.js';
@@ -21,8 +23,12 @@ import { withdrawMethods, pidRanges } from '../proposal-withdraw.js';
 import * as MT from '../memotext.js';
 import { replaceRange, rangeConflicts, shortText } from './apply-check.js';
 import { captionPlaceText } from '../../engine/caption-place.js';
-import { SKILL_OPS, SkillSaveSchema, SkillUpdateSchema, SKILL_BRIEF, SKILL_GUIDE, runSkillOp } from '../agency-skill.js';
+import { codeLines } from '../../engine/codes.js';   // [hwpx-cowork] 2026-12-04 read(view='codes')
+import { readPreview, PREVIEW_GUIDE } from './preview.js';   // [hwpx-cowork] 2026-12-04 read(view='preview')
+import { readImages } from './pictures.js';   // [hwpx-cowork] 2026-12-04 read(view='images')
+import { SKILL_OPS, SkillSaveSchema, SkillUpdateSchema, SKILL_BRIEF, SKILL_GUIDE, runSkillOp, maskText } from '../agency-skill.js';
 import { agencySkillOn } from '../agency-flag.js';
+import { openSkillArchive } from '../skill-archive.js';
 
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER']);
@@ -178,8 +184,11 @@ function compactReports(reports) {
   // numbers = 숫자 토큰 보존 검사를 지난 수(붙거나 갈라지면 제안이 만들어지지 않는다)
   const bgText = (b) => (!b ? null : [b.removed ? `${n(b.removed)}장 지움` : '', b.behind ? `${n(b.behind)}장 글 뒤로${b.content ? `(내용으로 보여 지우지 않음 ${n(b.content)}장)` : ''}` : ''].filter(Boolean).join(' · ') || null);
   const coverText = (c) => (!c?.count ? null : `글 앞 개체 ${n(c.count)}개가 옮긴 글 영역에 겹친다(${c.items.map((x) => `${x.ref} ${x.name} ${x.mm}mm`).join(' · ')}${c.count > c.items.length ? ' …' : ''}) — 글을 가릴 수 있다: remove_rest 로 지우거나, 쪽 배경이면 background:'behind'`);
-  return (reports || []).map((r) => (r.like ? dropEmpty({ table: r.table, like: r.like, rows: r.rows, cols: r.cols, after: r.after })   // 2026-12-03 예시 표 모양 새 표(table_like)
-    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first })   // 문서 끼워 넣기(v3 실험 — §21)
+  return (reports || []).map((r) => (r.skeleton ? dropEmpty({ skeleton: r.skeleton, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, into_empty: r.into_empty || null,
+      edited: r.edited?.length ? r.edited.map((e) => e.table) : null })   // [hwpx-cowork] 2026-12-04 XML 뼈대 넣기
+    : r.like ? dropEmpty({ table: r.table, like: r.like, rows: r.rows, cols: r.cols, after: r.after })   // 2026-12-03 예시 표 모양 새 표(table_like)
+    // [hwpx-cowork] 2026-12-03 작성자가 최종 호출에서 빠진 자리를 확인할 수 있게 엔진이 찾은 이름도 넘긴다.
+    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first, unfilled_slots: r.unfilled_slots })
     : dropEmpty({ tables: r.tables, paragraphs: r.paragraphs, removed: r.removed, removed_rest: r.removedRest || null, kept: r.kept || null,
     backgrounds: bgText(r.backgrounds), warning: coverText(r.covering),
     dropped: r.dropped.length ? { count: r.dropped.length, why: [...new Set(r.dropped.map((d) => d.why))].join('·'), sample: r.dropped.slice(0, 5).map((d) => clip(d.text, 20)) } : null,
@@ -232,7 +241,8 @@ export const agentServiceMethods = {
         turn ? [CHAT_TODO[chat.mode] || CHAT_TODO.edit, chat.instructions ? CHAT_COMMON : '', chatHistoryTodo(chat, r.rid)].filter(Boolean).join(' ') : chat?.instructions ? CHAT_COMMON : '',
         r.followUp ? '이 요청은 메모에 사람이 단 답장이다 — follow_up.memo_text(앞 작업 메모, 자료)의 맥락을 이어 instruction 대로 실제 결과를 낸다.' : '',
         map.stats.floating ? "떠 있는 글상자·선의 줄 배치는 read(view='layout')으로 읽는다." : '',
-        chat?.mode === 'ask' ? '' : (TODO[r.kind] || TODO.instruct)(count),
+        r.finalReviewOf ? '공유 문서의 현재 본문과 표를 순서대로 대조한다. more가 있으면 끝까지 이어 읽고, 수정안은 제안으로 남긴다. 이상이 없으면 finish(no_changes_reason)에 확인 근거를 쓴다.'
+          : chat?.mode === 'ask' ? '' : (TODO[r.kind] || TODO.instruct)(count),
         // 한/글 차트 개체는 op 목록에 없다(server/mcp2/ops.js HIDDEN_OPS) — 지시가 그것을 가리켜 말했을 때만 꼴을 볼 길을 알린다(2026-11-18)
         !v.instructionHidden && (nativeChartAsked(v.instruction) || nativeChartAsked(r.followUp?.instruction)) ? NATIVE_CHART_TODO : '',
         styleRequest ? "read(view='styles')로 실제 글머리표·사용 수를 확인한다. 같은 스타일 전체를 바꾸라는 요청이면 styles.define(applyToBase:true) 또는 styles.update 한 번, 일부 문단이면 define 후 format으로 그 범위만 지정한다. 속성 예는 read(view='guide',id='styles')." :
@@ -257,6 +267,7 @@ export const agentServiceMethods = {
         clarifications: v.clarifications,
         options: dropEmpty({ count: count > 1 ? count : null, format: r.options?.format || null }),
         target,
+        ...(r.finalReviewOf ? { final_review_of: r.finalReviewOf, document_version: meta.version } : {}),
         follow_up: r.followUp ? dropEmpty({ memo_id: r.followUp.memoId, request: r.followUp.rid, memo_text: r.followUp.memoText, instruction: r.followUp.instruction }) : null,
         // skill 이름은 instructions 의 머리([skill: 이름])에 이미 있어 따로 싣지 않는다. 앞 대화는 사람이 함께 보내기를 켠 차례만(아니면 earlier = 앞 차례 수)
         chat: chat ? dropEmpty({ thread: chat.thread, mode: chat.mode, instructions: chat.instructions || null,
@@ -272,7 +283,7 @@ export const agentServiceMethods = {
 
   /**
    * 읽기 보기 → { text } | { content }(그림 첨부).
-   * view: text(기본) · layout · outline · map · tables · objects · format · memos · proposals · changes · fields · figures · attachments · attachment · page · guide · history · requests
+   * view: text(기본) · layout · outline · map · tables · objects · format · memos · proposals · changes · fields · figures · attachments · attachment · page · guide · history · requests · preview(쪽 그림 — server/mcp2/preview.js)
    */
   async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, session = null } = {}, user) {
     const limit = Math.max(1000, Math.min(Number(maxChars) || 20000, this.mcpLimit() - 600));
@@ -471,6 +482,10 @@ export const agentServiceMethods = {
     if (view === 'fields') return compact((await this.fields(id)).map(({ id: fid, ...f }) => f));
     if (view === 'figures') return compact(await this.listFigures(id));
     if (view === 'figure') return this.readFigureImage(id, item);
+    // [hwpx-cowork] 2026-12-04 쪽 그림(server/mcp2/preview.js) — 반영된(또는 status='pending' 이면 대기 제안을 반영해 본) 쪽을 편집기 엔진으로 그린 PNG
+    if (view === 'preview') return readPreview(this, id, { at, item, status, detail });
+    // [hwpx-cowork] 2026-12-04 그림 목록(server/mcp2/pictures.js) — 자리·크기·모양 대조(다른 HWPX 첨부와)·그림 모음 PNG. id = 첨부 aid(없으면 이 문서)
+    if (view === 'images') return readImages(this, id, { item });
     if (view === 'attachments') return compact(await this.listAttachments(id));
     if (view === 'attachment') {
       if (!item) throw new ServiceError('BAD_ARGS', "view='attachment' 는 id 에 첨부 aid 를 줍니다(read view='attachments')");
@@ -490,13 +505,34 @@ export const agentServiceMethods = {
     // 쪽 구성 + 쪽 수 어림(2026-11-17, §10.4 나-7 — server/page-estimate.js). id=요청 번호면 그 요청의 대기 제안을 모두 반영한 쪽 수도
     if (view === 'page') return compact({ ...(await this.pageLayout(id)), pages: await this.agentEstimate(id, { rid: item != null && /^\d+$/.test(String(item)) ? Number(item) : null }) });
     if (view === 'guide') {
-      if (item && ['ops', 'table_edit', 'chart', 'page', 'styles', 'document'].includes(item)) return { text: opsGuide(item) };
+      if (item && ['ops', 'table_edit', 'chart', 'page', 'styles', 'document', 'code'].includes(item)) return { text: opsGuide(item) };
       // [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험)
       if (item === 'skill' && agencySkillOn()) return { text: SKILL_GUIDE };
+      if (item === 'look' && agencySkillOn()) return { text: lookGuide() };
+      if (item === 'preview') return { text: PREVIEW_GUIDE };   // [hwpx-cowork] 2026-12-04 쪽 그림 보기
       // op 이름으로 물으면 그 op 의 자세한 꼴(2026-11-19 — 실제 Codex 실행이 id='replace' 로 물었다가 표준서식 작성 지침 4천 자를 받았다)
       const one = item ? opGuide(item) : null;
       if (one) return { text: one };
       return compact({ names: GUIDE_NAMES_NOTE, ...(await this.writingGuide(id, { part: item === 'spec' ? 'spec' : 'guide' })) });
+    }
+    // [hwpx-cowork] 2026-12-04 조판 부호(§31 — engine/codes.js): '[부호 주소] 이름(값) @글자 자리' 줄들. code op 의 update·delete 가 이 주소를 쓴다
+    if (view === 'codes') {
+      return this._read(id, async () => {
+        // [hwpx-cowork] 2026-12-04 칸 좌표도 공개 read 꼴 그대로 해석한다. 범위가 잘못돼도 문서 전체로 넓히지 않는다.
+        const { doc } = await this._loadView(id);
+        const addresses = at == null ? [] : Array.isArray(at) ? at : [at];
+        const refs = addresses.flatMap(a => cellAddress(a) ? cellOfAt(doc, a).c.refs : [a]);
+        let lines;
+        try { lines = codeLines(doc, at == null ? null : refs.length === 1 ? refs[0] : refs); }
+        catch (e) { throw new ServiceError(e.code === 'NO_PARAGRAPH' ? 'NO_PARAGRAPH' : 'BAD_ARGS', e.message); }
+        if (find) lines = lines.filter((l) => l.includes(find));
+        const from = cursor && /^codes:(\d+)$/.exec(String(cursor)) ? Number(/^codes:(\d+)$/.exec(String(cursor))[1]) : 0;
+        const out = []; let size = 0; let k = from;
+        for (; k < lines.length; k++) { if (out.length && size + lines[k].length + 1 > limit) break; out.push(lines[k]); size += lines[k].length + 1; }
+        const head = `조판 부호 ${lines.length}개${from ? `(${from}번째부터)` : ''} — [부호 주소] 이름(값) @글자 자리. 넣기·고치기·지우기: edit 의 {op:'code'}(꼴 read(view='guide', id='code'))`;
+        const tail = k < lines.length ? `\n…이어 읽기: read(view='codes'${at == null ? '' : ', at=' + JSON.stringify(at)}${find ? ', find=' + JSON.stringify(find) : ''}, cursor='codes:${k}')` : '';
+        return { text: `${head}\n${out.join('\n') || '(없음)'}${tail}` };
+      });
     }
     if (view === 'history') return compact(await this.history(id));
     if (view === 'requests') return compact((await this.mcpListRequests(id, { mine: true, status: status || undefined, session }, user)).map((r) => dropEmpty({ doc_id: r.docId, request_id: r.rid, attempt: r.attempt, status: r.status, kind: r.kind, instruction: r.instructionHidden ? null : clip(r.instruction, 120), mine: r.claim?.mine || null })));
@@ -508,7 +544,7 @@ export const agentServiceMethods = {
     return this._read(id, async () => {
       const { doc, meta } = await this._load(id);
       const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
-      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: (aid) => this._layoutAttachment({ id, meta }, aid), documentOf: (aid, op) => this._layoutDocument({ id, meta }, aid, op), author }));
+      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: (aid) => this._layoutAttachment({ id, meta }, aid), documentOf: (aid, op) => this._layoutDocument({ id, meta }, aid, op), author, agencySkill: agencySkillOn() }));
       // 스타일 들여오기·여러 문단 서식만이면(2026-11-18) 글·주소가 그대로라 뒤 글을 싣지 않는다 — 무엇이 몇 곳인지는 labels 에 있다
       if (ops.every((op) => op.op === 'styles' || op.op === 'restyle')) return { labels: dry.labels };
       const lines = textLines(clone, { surface: 'v3' }).lines;
@@ -557,9 +593,10 @@ export const agentServiceMethods = {
       if (mode === 'ask') return nothing([{ op: skillOps[0].index, error: CHAT_ASK_BLOCK }]);
       if (mode === 'review') return nothing([{ op: skillOps[0].index, error: `ops[${skillOps[0].index}] ${skillOps[0].op.op}: ${CHAT_REVIEW_BLOCK}` }]);
     }
-    for (const s of skillOps) {
+    // [hwpx-cowork] 2026-12-03 단독 학습은 저장 직전까지 이미 검증한다. 여러 쓰기가 얽힌 호출만 먼저 모두 검사한다.
+    for (const s of !dryRun && (rest.length || skillOps.length > 1) ? skillOps : []) {
       try { await runSkillOp(this, id, { op: s.op, rid, dryRun: true }, user, agent); }
-      catch (e) { return nothing([{ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${e.message}` }]); }
+      catch (e) { return nothing([{ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${maskText(e.message, s.op.mask)}` }]); }
     }
     let out = { saved: [] };
     if (rest.length) {
@@ -569,7 +606,7 @@ export const agentServiceMethods = {
     const skills = [];
     for (const s of skillOps) {
       try { skills.push({ index: s.index, ...(await runSkillOp(this, id, { op: s.op, rid, dryRun }, user, agent)) }); }
-      catch (e) { (out.failed ||= []).push({ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${e.message}` }); }
+      catch (e) { (out.failed ||= []).push({ op: s.index, error: `ops[${s.index}] ${s.op.op}: ${maskText(e.message, s.op.mask)}` }); }
     }
     out = { ...out, skills, ...(dryRun ? { dry_run: true } : {}) };
     if (done && !dryRun && !out.failed?.length) {
@@ -607,12 +644,20 @@ export const agentServiceMethods = {
       }
     }
     const author = this.authorName(user, agent);
+    // [hwpx-cowork] 2026-12-04 스타일 빌려쓰기(사용자 원칙 — 기관 서식 skill 이 이 요청·문서에 쓰일 때만): style 위에 따로 적은 서식은 그대로 반영하고 영수증에 참고로만 알린다(server/mcp2/ops.js borrowStyles — 서버가 빼지 않는다, 사용자 지시)
+    const borrow = agencySkillOn() && await this._borrowActive(id, rid, parsed.ok);
     const prep = await this._read(id, async () => {
       const { doc, meta } = await this._load(id);
+      let borrowNotes = [];
+      if (borrow) {
+        const styleNames = new Set(doc.formattingCatalog().styles.map((s) => s.name));
+        borrowNotes = borrowStyles(parsed.ok, { hasStyle: (n) => styleNames.has(n) }).notes;
+      }
       // 이 요청이 앞선 호출에서 낸, 아직 대기 중인 objects_to_body 제안 — 같은 문단의 개체 지우기를 뒤에 따로 제안하지 않게 prepareOps 에 알린다
       const earlier = rid == null ? [] : meta.proposals.filter((p) => p.rid === Number(rid) && p.type === 'page_layout' && p.status === 'pending')
         .flatMap((p) => (p.pageLayout?.ops || []).filter((op) => op.op === 'objects_to_body').map((op) => ({ pid: p.pid, at: op.at })));
       const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true }));
+      if (borrowNotes.length) out.notes.push(...borrowNotes);
       // 거두기 대상(같은 요청·같은 작성자·대기 — server/proposal-withdraw.js)과 메모·답글을 붙일 자리는 저장 전에 본다(만들기 흉내는 메모를 만들지 않는다)
       for (const s of out.steps) {
         if (s.kind === 'withdraw') {
@@ -632,6 +677,8 @@ export const agentServiceMethods = {
       return out;
     });
     if (prep.errors.length) return nothing(prep.errors);
+    // [hwpx-cowork] 2026-12-03 기관 서식 skill: 표 꼴 이름(look:{attachment_id, name})·skill 그림(image)을 묶음에서 푼다(저장·미리 해 보기 전에)
+    if (agencySkillOn()) { const unresolved = await this._resolveSkillRefs(id, prep.steps); if (unresolved.length) return nothing(unresolved); }
     const sums = prep.summaries || [];
     const wstep = prep.steps.find((s) => s.kind === 'withdraw');
     if (dryRun) {
@@ -670,7 +717,9 @@ export const agentServiceMethods = {
     const made = []; const memos = []; const replies = []; let pulled = [];
     // 칸 안 그림(2026-12-02 — 표 고치기 제안 안 figure)도 저장할 때 첨부를 올린다(svg → PNG) — 되돌릴 때 거둘 수 있게 호출 전 첨부를 적어 둔다
     const cellFigure = (x) => x.input?.type === 'table_edit' && (x.input.tableEdit?.ops || []).some((o) => o?.op === 'cell_paragraphs' && (o.paragraphs || []).some((e) => e?.figure));
-    const attachmentsBefore = prep.steps.some((s) => s.kind === 'figure' || (s.kind === 'proposals' && s.items.some(cellFigure))) ? this._meta(id).attachments.map((a) => String(a.aid)) : null;
+    // [hwpx-cowork] 2026-12-04 같은 묶음 그림은 호출당 한 첨부로 두고 실패하면 이 호출이 만든 것만 정리한다.
+    const lookAids = new Map();
+    const attachmentsBefore = prep.steps.some((s) => s.kind === 'figure' || (s.kind === 'proposals' && s.items.some((x) => cellFigure(x) || x.lookPictures))) ? this._meta(id).attachments.map((a) => String(a.aid)) : null;
     const putCellFigure = async (r, f, src) => {
       const stem = String(f.caption || '그림').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').trim().slice(0, 60) || '그림';
       const png = await this.addAttachment(id, { name: `${stem}.png`, bytes: r.png }, user);
@@ -680,6 +729,9 @@ export const agentServiceMethods = {
       return { aid: png.aid, svgAid };
     };
     const nowItems = [];
+    // [hwpx-cowork] 2026-12-04 뼈대·부호 문단·그림이 별도 저장 단계면 새 차례를 마지막에 제안해 모든 형제의 번호와 원래 op 자리를 함께 기록한다.
+    const separateInserts = prep.steps.some(s => ['solo_layout', 'figure', 'chart'].includes(s.kind) || (s.kind === 'structure' && s.ops.some(o => ['insert_document','table_like','insert_coded'].includes(o.op))));
+    const laterToc = x => x.input.applyNow || (separateInserts && x.input.type === 'toc' && x.input.toc?.createIfMissing);
     const late = prep.steps.filter((s) => s.kind === 'memo' || s.kind === 'reply');
     const order = [...prep.steps.filter((s) => !late.includes(s)), ...late];
     const fail = (e, index) => { failed.push({ op: index, error: `오류(${e.code}): ${e.message}` }); if (STOP.has(e.code)) stopped = e.code; };
@@ -691,10 +743,14 @@ export const agentServiceMethods = {
           withdrawn = { ops: step.indexes.length > 1 ? step.indexes : step.indexes[0], pids: pidRanges(pulled) || null, count: pulled.length };
         } else if (step.kind === 'proposals') {
           // 차례 '지금 적용'은 맨 뒤에 따로(권한이 없으면 제안으로 남긴다 — 옛 propose_toc_update 와 같다). 바로 반영되므로 다른 것이 모두 저장된 뒤에
-          const plain = step.items.filter((x) => !x.input.applyNow); nowItems.push(...step.items.filter((x) => x.input.applyNow));
+          const plain = step.items.filter(x => !laterToc(x)); nowItems.push(...step.items.filter(laterToc));
           // 칸 안 그림의 svg 를 PNG 첨부로(_cellFigureInput — 실패하면 그 op 의 실패로)
           const inputs = [];
           for (const x of plain) {
+            if (x.lookPictures) {
+              inputs.push(await tablePictureInput(x, lookAids, (asset) => this.addAttachment(id, { name: asset.file, bytes: asset.bytes }, user)));
+              continue;
+            }
             if (!cellFigure(x)) { inputs.push(x.input); continue; }
             try { inputs.push(await this._cellFigureInput(id, x.input, this._metaView(id).attachments, { dpi: 300, put: putCellFigure })); }
             catch (e) { if (!e?.code) throw e; fail(e, x.index); break; }
@@ -721,6 +777,11 @@ export const agentServiceMethods = {
           const p = await this.propose(id, { type: 'page_layout', pageLayout: { ops: step.ops }, rid }, user, agent);
           made.push(p.pid);
           structure = dropEmpty({ ops: opList(step.indexes), pid: p.pid, status: p.status === 'pending' ? null : p.status, labels: p.pageLayout?.labels, result: compactReports(p.pageLayout?.result) });
+        } else if (step.kind === 'solo_layout') {
+          // [hwpx-cowork] 2026-12-04 op 하나 = 쪽 구성 제안 하나(XML 뼈대 넣기 — 같은 after 의 넣기 제안과 낸 차례대로)
+          const p = await this.propose(id, { type: 'page_layout', pageLayout: { ops: step.ops }, rid }, user, agent);
+          made.push(p.pid);
+          saved.push(dropEmpty({ op: step.index, pid: p.pid, status: p.status === 'pending' ? null : p.status, labels: p.pageLayout?.labels, result: compactReports(p.pageLayout?.result) }));
         } else if (step.kind === 'alternatives') {
           const out = await this.proposeAlternatives(id, { ...step.input, rid }, user, agent);
           for (const r of out.results) { if (r.ok) { made.push(r.proposal.pid); saved.push({ ...receipt(step.index, r.proposal), option: r.proposal.option }); } else failed.push({ op: step.index, error: r.error }); }
@@ -738,6 +799,14 @@ export const agentServiceMethods = {
       for (const x of nowItems) {
         try {
           let p;
+          // [hwpx-cowork] 2026-12-04 바로 반영 새 차례도 이 호출의 넣기와 op 차례대로 놓이게: 같이 저장한 제안 번호(peers)와, 뒤 op 가 있으면
+          // 그 첫 번호 바로 앞 자리(order — 이 차례는 맨 뒤에 저장돼 번호가 크다)를 넘긴다(server/service.js _insertAfterRef)
+          if (x.input.type === 'toc' && x.input.toc?.createIfMissing) {
+            const structuralPeer = structure && prep.steps.find(s => s.kind === 'structure');
+            const peers = [...saved, ...(structuralPeer ? [{ pid: structure.pid, op: structuralPeer.indexes[0] }] : [])].filter(s => s.pid != null && s.op !== x.index);
+            const later = peers.filter((s) => s.op > x.index).map((s) => s.pid);
+            if (peers.length) x.input = { ...x.input, toc: { ...x.input.toc, peers: peers.map((s) => s.pid), ...(later.length ? { order: Math.min(...later) - 0.5 } : {}) } };
+          }
           try { p = await this.propose(id, { ...x.input, rid }, user, agent); }
           catch (e) { if (!['FORBIDDEN', 'DIRECT_APPLY_FORBIDDEN'].includes(e.code)) throw e; const { applyNow, ...rest } = x.input; p = await this.propose(id, { ...rest, rid }, user, agent); p = { ...p, note: '바로 적용할 권한이 없어 제안으로 남겼습니다' }; }
           made.push(p.pid);
@@ -747,11 +816,15 @@ export const agentServiceMethods = {
     }
     // notes: 서버가 op 를 다르게 푼 자리(같은 호출의 objects_to_body 에 합친 delete_objects — server/mcp2/ops.js)
     const sortOps = (rows) => rows.map((x, i) => [x, i]).sort((a, b) => (a[0].op - b[0].op) || (a[1] - b[1])).map(([x]) => x);
-    if (stopped) return { ...dropEmpty({ saved: compactSaved(sortOps(saved), sums), withdrawn, structure, failed, notes: prep.notes }), stopped, note: '이 요청은 더 처리할 수 없습니다(취소·재시도·선점 바뀜) — 그만두세요' };
+    if (stopped) {
+      // [hwpx-cowork] 2026-12-04 중간에 요청이 멈추면 이 호출이 올렸지만 제안에 연결되지 않은 그림만 거둔다.
+      for (const aid of lookAids.values()) await this.deleteAttachment(id, aid, user, { ifUnused: true }).catch(() => {});
+      return { ...dropEmpty({ saved: compactSaved(sortOps(saved), sums), withdrawn, structure, failed, notes: prep.notes }), stopped, note: '이 요청은 더 처리할 수 없습니다(취소·재시도·선점 바뀜) — 그만두세요' };
+    }
     // ③ 저장 단계 실패 → 이 호출을 없던 것으로
     if (failed.length) {
       try {
-        const rb = await this._agentRollback(id, { rid, made, memos, replies, withdrawn: pulled, attachmentsBefore }, user, agent);
+        const rb = await this._agentRollback(id, { rid, made, memos, replies, withdrawn: pulled, attachmentsBefore, lookAids: [...lookAids.values()] }, user, agent);
         return { saved: [], failed, note: NOT_SAVED, ...(rb.kept.length ? { kept: `사람이 그 사이 정해 거두지 못한 제안: ${rb.kept.join(', ')}` } : {}) };
       } catch (e) {
         if (!e?.code) throw e;
@@ -920,6 +993,152 @@ export const agentServiceMethods = {
       const both = f.pid != null ? `pids:[${g.pid}, ${f.pid}]` : `pids:[${g.pid}]`;
       return { ...f, error: `${f.error} — 같은 표의 줄·칸을 바꾸는 대기 제안 #${g.pid} 이 먼저 반영돼 이 칸의 주소가 달라집니다. withdraw(${both})로 거두고 그 표의 글 고치기와 줄·칸 바꾸기를 한 호출에 함께 다시 내세요(서버가 칸 글을 먼저, 줄·칸 바꾸기를 뒤에 저장한다)` };
     });
+  },
+
+  /**
+   * [hwpx-cowork] 2026-12-04 스타일 빌려쓰기를 이 호출에 입힐까 — 기관 서식 skill 이 쓰일 때만(일반 문서의 style + format 은 지금 그대로):
+   * ① 문서에 기관 서식 skill 이 지정됨 ② 이 호출이 skill 묶음을 가리킴(skeleton·표 꼴 이름·예시 표 like·skill 그림·묶음 예시 끼워 넣기·묶음 스타일 들여오기)
+   * ③ 요청 첨부에 기관 서식 .skill 묶음(agency/manifest.json 이 든 것)이 있음
+   */
+  async _borrowActive(id, rid, ok) {
+    try { if (this.chat?.assignedSkillAid?.(id) != null) return true; } catch { /* 지정 없음 */ }
+    const bundleRef = (o) => o && typeof o === 'object' && !o.kind && (o.name != null || o.skeleton != null || o.attachment_id != null);
+    for (const { name, op } of ok || []) {
+      if (name === 'skeleton') return true;
+      if (name === 'table' && (bundleRef(op.look) || (op.like && typeof op.like === 'object'))) return true;
+      if (name === 'table_edit' && (op.ops || []).some((o) => o?.op === 'look' && bundleRef(o.look))) return true;
+      if (name === 'figure' && op.image != null) return true;
+      if (name === 'insert_document' && /^agency\//.test(String(op.resource || ''))) return true;
+      if (name === 'styles' && /^agency\//.test(String(op.import?.resource || ''))) return true;
+    }
+    if (rid == null) return false;
+    let aids = [];
+    try {
+      const meta = this._metaView(id); const r = this._req(meta, rid);
+      aids = (r?.attachments || []).filter((aid) => /\.skill$/i.test(String(meta.attachments.find((a) => a.aid === aid)?.name || '')));
+    } catch { return false; }
+    for (const aid of aids) {
+      try {
+        const { bytes } = await this.getAttachment(id, aid);
+        const z = await openSkillArchive(bytes, { bounded: true });
+        if (z.resources.some((x) => x.path === 'agency/manifest.json')) return true;
+      } catch { /* 읽지 못한 묶음은 기관 서식이 아닌 것으로 */ }
+    }
+    return false;
+  },
+
+  /**
+   * [hwpx-cowork] 2026-12-03(사용자 지시 — skill 재설계: 끼워 넣기 없이 꼴·그림으로 그린다) 표 꼴 이름과 skill 그림을 .skill 묶음에서 푼다.
+   * 꼴 = agency/looks.json 의 이름 → JSON(engine/agency/table-look.js), 그림 = manifest.images 의 이름 → agency/images/<file> 바이트(+ 폭·정렬). → 오류 [{index, error}]
+   */
+  async _resolveSkillRefs(id, steps) {
+    const errors = []; const cache = new Map();
+    const bundle = (aid) => {
+      if (!cache.has(aid)) cache.set(aid, (async () => {
+        const { entry, bytes } = await this.getAttachment(id, aid);
+        return agencyBundle(entry, bytes);
+      })());
+      return cache.get(aid);
+    };
+    // [hwpx-cowork] 2026-12-04 문서에 지정한 기관 서식 skill 이면 skeleton·look 의 attachment_id 를 생략해도 된다(그 묶음 첨부로 채운다)
+    let assigned;
+    const aidOf = (v) => {
+      if (v != null) return String(v);
+      if (assigned === undefined) { try { assigned = this.chat?.assignedSkillAid?.(id) ?? null; } catch { assigned = null; } }
+      if (assigned == null) throw new Error('attachment_id(.skill 첨부)가 필요합니다 — 이 문서에는 지정한 기관 서식 skill 이 없습니다');
+      return String(assigned);
+    };
+    // 있는 표에 꼴 입히기(table_edit {op:'look'}): 이름·뼈대 → 꼴 JSON(제안에 그대로 저장)
+    const lookOf = async (lk) => {
+      if (lk.kind) return TableLookSchema.parse(lk);
+      const b = await bundle(aidOf(lk.attachment_id));
+      let look;
+      if (lk.skeleton != null) {
+        const { resource } = b.skeleton(String(lk.skeleton));
+        const d = new HwpxDoc(containerFromBytesSync(await b.bytes(resource)));
+        const top = d.tables().filter((t) => /^s\d+\/p\d+#t\d+$/.test(t.key));
+        if (top.length !== 1) throw new Error(`뼈대 「${lk.skeleton}」 에 표가 하나가 아닙니다(${top.length}개)`);
+        look = this._engine(() => extractTableLook(d, top[0].key, {}));
+      } else {
+        if (!Object.hasOwn(b.looks, lk.name)) throw new Error(`선택한 skill에 요청한 표 꼴이 없습니다 — 있는 꼴: ${Object.keys(b.looks).slice(0, 30).join(' · ') || '(없음)'}`);
+        look = TableLookSchema.parse(b.looks[lk.name]);
+      }
+      delete look.columns;
+      for (const row of look.cells || []) for (const c of row) if (c) delete c.pictures;
+      return look;
+    };
+    for (const s of steps) {
+      for (const x of s.kind === 'proposals' ? s.items : []) {
+        if (x.input?.type === 'table_edit' && (x.input.tableEdit?.ops || []).some((o) => o?.op === 'look')) {
+          try {
+            const ops = [];
+            for (const o of x.input.tableEdit.ops) ops.push(o?.op === 'look' ? { op: 'look', look: o.look?.kind ? o.look : await lookOf(o.look || {}) } : o);
+            x.input = { ...x.input, tableEdit: { ...x.input.tableEdit, ops } };
+          } catch (e) { errors.push({ index: x.index, error: `ops[${x.index}] table_edit: 표 꼴을 읽지 못했습니다 — ${e?.message || e}` }); }
+          continue;
+        }
+      }
+      for (const x of s.kind === 'proposals' ? s.items : []) {
+        // [hwpx-cowork] 2026-12-04 새 표의 edits 안 {op:'look', look:{name}|{skeleton}} 도 꼴 JSON 으로 푼다(영등포 실측: 'TABLE_LOOK 표 꼴이 풀리지 않았습니다' 2회)
+        if (x.input?.type === 'table' && Array.isArray(x.input.table?.edits) && x.input.table.edits.some((o) => o?.op === 'look' && o.look && !o.look.kind)) {
+          try {
+            const edits = [];
+            for (const o of x.input.table.edits) edits.push(o?.op === 'look' && o.look && !o.look.kind ? { op: 'look', look: await lookOf({ attachment_id: x.input.table.look?.attachment_id, ...o.look }) } : o);
+            x.input = { ...x.input, table: { ...x.input.table, edits } };
+          } catch (e) { errors.push({ index: x.index, error: `ops[${x.index}] table: edits 의 표 꼴을 읽지 못했습니다 — ${e?.message || e}` }); continue; }
+        }
+        const lk = x.input?.type === 'table' ? x.input.table?.look : null;
+        if (!lk || typeof lk !== 'object' || lk.kind) continue;
+        try {
+          const b = await bundle(aidOf(lk.attachment_id));
+          if (!Object.hasOwn(b.looks, lk.name)) throw new Error(`선택한 skill에 요청한 표 꼴이 없습니다 — 있는 꼴: ${Object.keys(b.looks).slice(0, 30).join(' · ') || '(없음 — /서식고치기로 tables를 주어 다시 배운다)'}`);
+          // [hwpx-cowork] 2026-12-04 가져온 묶음도 직접 입력과 같은 꼴로 검사한다. 예전 꼴의 열 제목은 제안에 복사하지 않는다.
+          const parsed = TableLookSchema.safeParse(b.looks[lk.name]);
+          if (!parsed.success) throw new Error('저장된 표 꼴의 형식이 맞지 않습니다');
+          const look = parsed.data;
+          delete look.columns;
+          const pictures = new Map();
+          let imageBytes = 0;
+          for (const row of look.cells || []) for (const cell of row) for (const pic of cell?.pictures || []) {
+            const { asset } = await b.image(pic.image);
+            imageBytes += asset.bytes.length;
+            if (imageBytes > 32 * 1048576) throw new Error('표에 넣을 그림의 전체 크기가 32MB를 넘습니다');
+            pictures.set(pic.image, asset);
+          }
+          if (pictures.size) x.lookPictures = pictures;
+          x.input = { ...x.input, table: { ...x.input.table, look } };
+        } catch (e) { errors.push({ index: x.index, error: `ops[${x.index}] table: 표 꼴을 읽지 못했습니다 — ${e?.message || e}` }); }
+      }
+      // [hwpx-cowork] 2026-12-04 XML 뼈대: 이름 → 묶음 안 뼈대 HWPX 경로(resource). 모델이 낸 resource 는 믿지 않고 이름으로 다시 정한다
+      if (s.kind === 'solo_layout') for (const op of s.ops) {
+        if (op.op !== 'skeleton') continue;
+        try { op.attachment_id = aidOf(op.attachment_id); op.resource = (await bundle(op.attachment_id)).skeleton(op.name).resource; }
+        catch (e) { errors.push({ index: s.index, error: `ops[${s.index}] skeleton: 뼈대를 읽지 못했습니다 — ${e?.message || e}` }); continue; }
+        // [hwpx-cowork] 2026-12-04 뼈대 edits 안 {op:'look', look:{name}|{skeleton}} = 꼴 이름 → 꼴 JSON(attachment_id 를 생략하면 그 뼈대의 묶음 — 영등포 실측 TABLE_LOOK 2회)
+        if (Array.isArray(op.edits) && op.edits.some((e) => (e?.ops || []).some((o) => o?.op === 'look' && o.look && !o.look.kind))) {
+          try {
+            const edits = [];
+            for (const e of op.edits) {
+              const ops = [];
+              for (const o of e?.ops || []) ops.push(o?.op === 'look' && o.look && !o.look.kind ? { op: 'look', look: await lookOf({ attachment_id: op.attachment_id, ...o.look }) } : o);
+              edits.push({ ...e, ops });
+            }
+            op.edits = edits;
+          } catch (e) { errors.push({ index: s.index, error: `ops[${s.index}] skeleton: edits 의 표 꼴을 읽지 못했습니다 — ${e?.message || e}` }); }
+        }
+      }
+      if (s.kind === 'figure' && s.input?.skillImage) {
+        const { aid, name } = s.input.skillImage;
+        try {
+          const b = await bundle(aid);
+          const { meta, asset } = await b.image(name);
+          const { skillImage, ...rest } = s.input;
+          s.input = { ...rest, imageBase64: asset.bytes.toString('base64'), fileName: asset.file, widthMm: rest.widthMm ?? meta.width_mm, align: rest.align ?? meta.align };
+        } catch (e) { errors.push({ index: s.index, error: `ops[${s.index}] figure: skill 그림을 읽지 못했습니다 — ${e?.message || e}` }); }
+      }
+    }
+    // [hwpx-cowork] 2026-12-04 옛 첨부의 뼈대·표·그림 역할 이름에 연락처가 있어도 이름 조회 오류에 그대로 싣지 않는다.
+    return errors.map(e => ({ ...e, error: maskText(e.error) }));
   },
 
   /**

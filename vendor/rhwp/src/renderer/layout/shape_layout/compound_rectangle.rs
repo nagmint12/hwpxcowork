@@ -89,7 +89,8 @@ pub(super) fn append_border(
 }
 
 /// 외곽과 반대 winding인 구멍을 같은 Path에 넣는다. 내부가 사라지면 구멍을 만들지 않는다.
-fn append_contour(
+/// [hwpx-cowork] 그림 채우기도 같은 사각형 모서리를 잘림 경계로 사용한다.
+pub(super) fn append_contour(
     commands: &mut Vec<PathCommand>,
     bounds: BoundingBox,
     radius: f64,

@@ -7,6 +7,9 @@ import { applyThroughRouter } from './dialog-apply';
 import type { CommandServices } from '@/command/types';
 import { HANJA_FORMAT_LABELS, formatHanja, hanjaCandidates, hanjaToHangul, isHangulSyllable, type HanjaEntry, type HanjaFormat, type HanjaTable } from './h2022-hanja';
 import { hostOf, readText, replaceRange, type TextHost } from './h2022-edit-text';
+// [hwpx-cowork] 2026-12-03 음이 여럿인 한자는 묻기(감사 D6)
+import { hanjaAmbiguities, hanjaToHangulWith, type HanjaAsk } from './h2022-hanja';
+import { selectionPieces } from './h2022-edit-text';
 import { convertSelection } from './h2022-edit-dialogs';
 
 interface Spot { offset: number; syllable: string }
@@ -145,13 +148,87 @@ export class ConvertKoreanDialog extends ModalDialog {
     }
     const note = document.createElement('div');
     note.style.cssText = 'font-size:12px;color:#777;';
-    note.textContent = '블록의 한자를 두음 법칙을 고려하여 글자 단위로 바꿉니다(낱말 사전 없음 — 음이 여럿인 한자는 본음).';
+    note.textContent = '블록의 한자를 두음 법칙을 고려하여 글자 단위로 바꿉니다. 음이 여럿인 한자는 다음 창에서 음을 고릅니다.';
     b.appendChild(note);
     return b;
   }
   protected onConfirm(): boolean {
     const v = (this.radios.find((r) => r.checked)?.value ?? 'hangul') as 'hangul' | 'hanjaHangul';
     ConvertKoreanDialog.last = v;
+    // [hwpx-cowork] 2026-12-03 음이 여럿인 한자가 있으면 '한글 선택하여 바꾸기' 창에서 고르게 한다(한/글처럼 — 감사 D6).
+    const texts = selectionTexts(this.services);
+    const asks = texts ? texts.map((s) => hanjaAmbiguities(this.table, s)) : [];
+    if (asks.some((a) => a.length > 0)) {
+      queueMicrotask(() => new HanjaReadingDialog(this.services, this.table, v, asks).show());
+      return true;
+    }
     return convertSelection(this.services, 'ConvertKoreanDialog', (s) => hanjaToHangul(this.table, s, v)) >= 0;
+  }
+}
+
+/** 선택 영역의 문단 조각 글(convertSelection 이 fn 을 부르는 차례와 같다). 받지 않는 범위면 null */
+function selectionTexts(services: CommandServices): string[] | null {
+  const ih = services.getInputHandler() as any;
+  const cursor = ih?.cursor;
+  const sel = cursor?.getSelectionOrdered?.();
+  if (!ih || !sel || cursor.isInHeaderFooter?.() || cursor.isInFootnote?.()) return null;
+  const wasm = services.wasm as any;
+  const pieces = selectionPieces(sel.start, sel.end, wasm);
+  if (!pieces) return null;
+  return pieces.map((p) => readText(wasm, p.host, p.start, p.end - p.start));
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 한글 선택하여 바꾸기 — 음이 여럿인 한자마다 음을 고른다(기본값 = 본음·두음 법칙 규칙의 음).
+ * 한/글은 낱말 사전에 있는 낱말은 묻지 않고 바꾸지만, 여기에는 낱말 사전이 없어 여러 음 글자는 모두 묻는다.
+ */
+export class HanjaReadingDialog extends ModalDialog {
+  private selects: HTMLSelectElement[][] = [];
+  constructor(private services: CommandServices, private table: HanjaTable, private format: 'hangul' | 'hanjaHangul', private asks: HanjaAsk[][]) {
+    super('한글 선택하여 바꾸기', 380);
+  }
+  protected createBody(): HTMLElement {
+    const b = document.createElement('div');
+    b.style.cssText = 'padding:12px 16px;display:flex;flex-direction:column;gap:6px;';
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:12px;color:#555;';
+    note.textContent = '음이 여럿인 한자입니다. 바꿀 음을 고르세요.';
+    b.appendChild(note);
+    const list = document.createElement('div');
+    list.style.cssText = 'max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:4px;';
+    for (const pieceAsks of this.asks) {
+      const row: HTMLSelectElement[] = [];
+      for (const a of pieceAsks) {
+        const line = document.createElement('label');
+        line.style.cssText = 'display:flex;align-items:center;gap:8px;';
+        const ctx = document.createElement('span');
+        ctx.style.cssText = 'min-width:120px;';
+        const runChars = [...a.run];
+        ctx.append(document.createTextNode(runChars.slice(0, a.runIndex).join('')));
+        const mark = document.createElement('b');
+        mark.style.color = '#c00';
+        mark.textContent = a.hanja;
+        ctx.append(mark, document.createTextNode(runChars.slice(a.runIndex + 1).join('')));
+        const sel = document.createElement('select');
+        for (const o of a.options) {
+          const opt = document.createElement('option');
+          opt.value = o;
+          opt.textContent = o;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener('keydown', (e) => e.stopPropagation());
+        row.push(sel);
+        line.append(ctx, sel);
+        list.appendChild(line);
+      }
+      this.selects.push(row);
+    }
+    b.appendChild(list);
+    return b;
+  }
+  protected onConfirm(): boolean {
+    const choices = this.asks.map((pieceAsks, i) => new Map(pieceAsks.map((a, k) => [a.index, this.selects[i][k].value] as [number, string])));
+    let n = 0;
+    return convertSelection(this.services, 'ConvertKoreanDialog', (s) => hanjaToHangulWith(this.table, s, this.format, choices[n++] ?? new Map())) >= 0;
   }
 }

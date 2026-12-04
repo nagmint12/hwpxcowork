@@ -1141,15 +1141,83 @@ export async function copyStyleDefinitionsFrom(doc, source) {
 }
 
 /** 실험 편집의 동기 트랜잭션용. 번호·글머리표·글꼴 참조도 기존 importer로 함께 옮긴다. */
-export function copyStyleDefinitionsFromSync(doc, source) {
+// [hwpx-cowork] 2026-12-04 only = 들여올 스타일 이름(Set·배열 — 기관 서식 묶음의 역할 스타일). 주면 그 이름만(그 스타일이 가리키는 다음 스타일은 함께 — 서식 옮기기가 따라간다).
+// 운영 실측: 예시 스타일 전부(교육부 71·아산 30)를 들여와 표 주석·단위가 예시 템플릿의 '&표주석'(KoPub 9pt)로 들어갔다. 주지 않으면 종전처럼 전부(표준서식 들여오기 등)
+// [hwpx-cowork] 2026-12-04 replace = 같은 이름 스타일을 원본 값으로 바꾼다(그 스타일을 쓰는 문단 가운데 스타일 모양 그대로인 문단·글자도 — 따로 준 모양은 그대로).
+// 주지 않으면 종전처럼 문서에 있는 이름은 그대로 두고, 값이 원본과 다른 것을 kept[].diff 로 알린다 — 고를 몫은 호출한 쪽(AI)에.
+// 실측(artifacts/agency-skill-macro-20261203/private/round5/run-mcst): 들여오기 꼴을 두 번 틀린 AI 가 역할 스타일 9개를 스스로 정의한 뒤 올바르게 들여왔지만
+// '0개(이미 모두 있음)'만 받아 추측한 값(줄 간격 180%·돋움)이 그대로 남았다.
+export function copyStyleDefinitionsFromSync(doc, source, { only = null, replace = false } = {}) {
   const before = doc.header.xml;
   const { header, imported, remember } = formatImporter(doc, source);
-  const names = new Set(elements(doc.header.xml, 'hh:style').map(t => attrXml(t.xml, 'name')).filter(Boolean));
+  const targetStyles = new Map(elements(doc.header.xml, 'hh:style').map(t => [attrXml(t.xml, 'name'), attrXml(t.xml, 'id')]).filter(([n]) => n));
+  const want = only ? new Set([...only].map(String)) : null;
+  const added = []; const kept = []; const swaps = [];
   for (const item of elements(source.header.xml, 'hh:style')) {
-    if (!names.has(attrXml(item.xml, 'name'))) imported('style', attrXml(item.xml, 'id'));
+    const name = attrXml(item.xml, 'name');
+    if (want && !want.has(name)) continue;
+    if (!targetStyles.has(name)) { imported('style', attrXml(item.xml, 'id')); added.push(name); continue; }
+    const targetId = targetStyles.get(name);
+    const diff = styleValueDiff(doc, targetId, source, attrXml(item.xml, 'id'));
+    if (!diff.length) continue;
+    if (!replace) { kept.push({ name, diff }); continue; }
+    const now = shape(header, 'style', targetId);
+    const oldPara = attrXml(now, 'paraPrIDRef', '0'); const oldChar = attrXml(now, 'charPrIDRef', '0');
+    const newPara = imported('paraPr', attrXml(item.xml, 'paraPrIDRef', '0')); const newChar = imported('charPr', attrXml(item.xml, 'charPrIDRef', '0'));
+    header.xml = header.xml.replace(now, () => rootAttrs(now, { paraPrIDRef: newPara, charPrIDRef: newChar }));
+    swaps.push({ name, id: targetId, oldPara, oldChar, newPara, newChar, diff });
   }
   doc.header.xml = header.xml; remember();
-  return { changed: before !== header.xml };
+  const replaced = swaps.length ? restyleUsers(doc, swaps) : [];
+  return { changed: before !== doc.header.xml || replaced.some(r => r.paragraphs), added, kept, replaced };
+}
+
+const STYLE_DIFF_LABEL = { 'paragraph.lineSpacing.value': '줄 간격', 'char.font': '글꼴', 'char.sizePt': '크기', 'char.spacingPct': '자간', 'char.ratioPct': '장평',
+  'char.bold': '굵게', 'char.italic': '기울임', 'char.color': '글자 색', 'paragraph.align': '정렬', 'paragraph.indentPt': '들여쓰기', 'paragraph.leftMarginPt': '왼쪽 여백',
+  'paragraph.rightMarginPt': '오른쪽 여백', 'paragraph.spaceBeforePt': '문단 위', 'paragraph.spaceAfterPt': '문단 아래' };
+/** 두 문서의 스타일 값(글자·문단 모양 — 번호·탭·테두리 정의 번호는 빼고) 차이 → ['줄 간격 180→150', '글꼴 돋움→돋움체', …](이 문서 값 → 원본 값) */
+function styleValueDiff(doc, id, source, sourceId) {
+  const pick = (d, sid) => { const s = styleDefinitions(d).find(x => x.id === String(sid)); if (!s) return null; const x = styleDetail(d, s); return { char: x.char, paragraph: { ...x.paragraph, heading: undefined, tabs: undefined, border: undefined } }; };
+  const flat = (o, p = '', out = {}) => { if (o && typeof o === 'object' && !Array.isArray(o)) { for (const [k, v] of Object.entries(o)) if (!/^(id|.*Id|.*IDRef)$/.test(k)) flat(v, p ? `${p}.${k}` : k, out); } else if (o !== undefined) out[p] = JSON.stringify(o); return out; };
+  const a = pick(doc, id); const b = pick(source, sourceId);
+  if (!a || !b) return [];
+  const fa = flat(a); const fb = flat(b);
+  const keys = [...new Set([...Object.keys(fa), ...Object.keys(fb)])].filter(k => fa[k] !== fb[k]);
+  // 언어별 글꼴(char.fonts.*)도 차이로 센다(바꿀지 정하는 데 — 영문 글꼴만 다른 스타일도 있다). 대표 글꼴이 이미 다르면 글에는 한 번만
+  const fontShown = keys.includes('char.font');
+  const show = v => (v === undefined ? '없음' : String(JSON.parse(v)));
+  return keys.filter(k => !(fontShown && /^char\.fonts\./.test(k)))
+    .map(k => `${STYLE_DIFF_LABEL[k] || (/^char\.fonts\./.test(k) ? `글꼴(${k.slice('char.fonts.'.length)})` : k)} ${show(fa[k])}→${show(fb[k])}`);
+}
+
+/** 스타일 정의를 바꾼 뒤 그 스타일을 쓰는 문단을 따라 바꾼다 — 문단 모양이 옛 스타일 모양 그대로인 문단만, 글자는 옛 스타일 글자 모양 그대로인 글자만(따로 준 굵게 등은 그대로) */
+function restyleUsers(doc, swaps) {
+  const usage = styleUsage(doc); const out = [];
+  const bySec = new Map();
+  for (const sw of swaps) {
+    let n = 0;
+    for (const ref of usage.get(sw.id) || []) {
+      const { sec, p } = doc.resolve(ref);
+      const mine = [];
+      const para = attr(sec.xml, sec.tokens[p.openTok], 'paraPrIDRef') ?? '0';
+      if (para === sw.oldPara && sw.newPara !== sw.oldPara) mine.push(...paragraphEdits(sec, p, { paraPrIDRef: sw.newPara }));
+      if (sw.newChar !== sw.oldChar) {
+        const fc = Section.visibleChars(p, 'final');
+        const map = (id) => (String(id ?? '0') === sw.oldChar ? sw.newChar : String(id ?? '0'));
+        let emptyId = null;
+        if (!fc.length) { const fr = Section.finalRuns(p); emptyId = map(fr.find(r => !p.anchors.some(a => a.run === r && a.kind === 'ctrl'))?.charPr ?? fr.at(-1)?.charPr ?? '0'); }
+        if (fc.some(c => String(c.run?.charPr ?? '0') === sw.oldChar) || emptyId === sw.newChar) mine.push(...characterShapeEdits(sec, p, fc.map(c => map(c.run?.charPr)), emptyId));
+      }
+      if (!mine.length) continue;
+      n++;
+      for (const ls of Section.linesegs(p)) mine.push({ start: ls.start, end: ls.end, text: '' });   // 서식이 바뀌면 저장된 줄 정보는 맞지 않는다(formatParagraphs 와 같다)
+      if (!bySec.has(sec)) bySec.set(sec, []);
+      bySec.get(sec).push(...mine);
+    }
+    out.push({ name: sw.name, diff: sw.diff, paragraphs: n });
+  }
+  for (const [sec, edits] of bySec) { const xml = applyDisjoint(sec.xml, edits); if (xml !== sec.xml) sec.load(xml); }
+  return out;
 }
 
 /** 임의 XML 없이 기존 스타일을 바탕으로 이름 있는 문단/글자 스타일을 정의한다. */
@@ -1241,18 +1309,24 @@ export async function copyFormattingBatch(doc, source, pairs) {
  * source 문서의 XML 조각(다른 문서에서 옮겨 오는 그림 — 캡션 문단 등)이 참조하는 글자·문단 모양·스타일·테두리·탭 번호를 이 문서에서
  * 같은 정의의 번호로 바꾼 조각(없는 정의는 이 문서 머리에 더한다 — copyFormattingFrom 과 같은 규칙). 머리를 고쳤으면 doc.header 에 반영한다.
  */
-export function importFormattingRefs(doc, source, xml) {
-  const { header, imported, remember } = formatImporter(doc, source);
-  const edits = [];
-  for (const t of scan(xml)) if (t.type === 'open' || t.type === 'selfclose') {
-    const patch = {};
-    for (const [key, value] of attrs(xml, t)) if (REFERENCES[key]) patch[key] = imported(REFERENCES[key][1], value);
-    if (Object.keys(patch).length) edits.push({ start: t.start, end: t.end, text: setAttrs(xml.slice(t.start, t.end), patch) });
-  }
-  const out = apply(xml, edits);
-  doc.header.xml = header.xml;
-  remember();
-  return out;
+export function importFormattingRefs(doc, source, xml, opts = {}) {
+  const plan = formatImporter(doc, source);
+  const { header, imported, remember } = plan;
+  // [hwpx-cowork] 2026-12-03 opts.binary(source 그림 id → 이 문서 그림 id): 그림 채우기 테두리·배경(hc:imgBrush)을 든 서식도 그 그림을 이 문서로 옮겨 복사한다.
+  // 문서 끼워 넣기(insert_document — 강원도 보도자료의 참고자료 제목 띠)만 넘긴다 — 다른 복사 길은 종전대로 거절(같은 자원이 있어야)
+  plan.binary = typeof opts.binary === 'function' ? opts.binary : null;
+  try {
+    const edits = [];
+    for (const t of scan(xml)) if (t.type === 'open' || t.type === 'selfclose') {
+      const patch = {};
+      for (const [key, value] of attrs(xml, t)) if (REFERENCES[key]) patch[key] = imported(REFERENCES[key][1], value);
+      if (Object.keys(patch).length) edits.push({ start: t.start, end: t.end, text: setAttrs(xml.slice(t.start, t.end), patch) });
+    }
+    const out = apply(xml, edits);
+    doc.header.xml = header.xml;
+    remember();
+    return out;
+  } finally { plan.binary = null; }
 }
 
 /** 서식 정의 옮기기 도구: source 의 (종류, 번호) → 이 문서의 같은 정의 번호(없으면 머리 사본 header 에 더함). 다 쓰면 doc.header.xml = header.xml */
@@ -1307,7 +1381,7 @@ function formatImporter(doc, source) {
     const original = shape(from.header, tag, sourceId); const semantic = semanticShape(from, tag, sourceId); const wanted = hash(semantic);
     const candidate = definitions(tag).get(wanted);
     if (candidate !== undefined) { mapping.set(key, candidate); return candidate; }
-    if (/\bbinaryItemIDRef\s*=/.test(original)) fail('FORMAT_UNSUPPORTED', '그림 자원을 참조하는 서식은 대상 문서에 같은 자원이 있어야 복사할 수 있습니다');
+    if (/\bbinaryItemIDRef\s*=/.test(original) && !plan.binary) fail('FORMAT_UNSUPPORTED', '그림 자원을 참조하는 서식은 대상 문서에 같은 자원이 있어야 복사할 수 있습니다');
     if (active.has(key)) fail('FORMAT_UNSUPPORTED', '순환 서식 참조를 안전하게 복사할 수 없습니다');
     active.add(key);
     let reserved = null;
@@ -1324,6 +1398,7 @@ function formatImporter(doc, source) {
         // 실제 charPr 번호로 가져오지 않고 번호 정의 안의 원래 표식을 보존한다.
         if (t.name === 'hh:paraHead' && key === 'charPrIDRef' && value === '4294967295') continue;
         if (REFERENCES[key]) patch[key] = imported(REFERENCES[key][1], value);
+        else if (key === 'binaryItemIDRef' && plan.binary && value) patch[key] = plan.binary(value);
         else if (t.name === 'hh:fontRef' && LANGS.includes(key)) patch[key] = importFont(source, temp, key, value, fontCandidates);
         else if (t.name === 'hh:heading' && key === 'idRef' && headingRef(as)) {
           const kind = headingRef(as);

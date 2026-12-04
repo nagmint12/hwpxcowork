@@ -594,6 +594,11 @@ pub enum ShapeObject {
 }
 
 impl ShapeObject {
+    /// [hwpx-cowork] 그림 파일을 지정할 수 있는 도형은 조판기의 그림 채우기 경로와 일치한다.
+    pub(crate) fn supports_picture_fill(&self) -> bool {
+        matches!(self, Self::Rectangle(_) | Self::Ellipse(_) | Self::Polygon(_) | Self::Curve(_))
+    }
+
     /// 공통 속성 참조 반환
     pub fn common(&self) -> &CommonObjAttr {
         match self {
@@ -1103,6 +1108,53 @@ pub struct Caption {
     pub include_margin: bool,
     /// 문단 리스트
     pub paragraphs: Vec<Paragraph>,
+}
+
+impl Caption {
+    /// [hwpx-cowork] 한/글 2022에서 개체 속성을 고친 뒤 저장한 lastWidth.
+    /// 좌우 캡션은 입력 폭, 위아래 캡션은 개체 폭에 선택한 바깥 여백을 더한 값이다.
+    pub(crate) fn frame_width_hu(&self, object_width: HwpUnit, margins: &Padding) -> HwpUnit {
+        match self.direction {
+            CaptionDirection::Left | CaptionDirection::Right => self.width,
+            CaptionDirection::Top | CaptionDirection::Bottom if self.include_margin => object_width
+                .saturating_add(margins.left.max(0) as u32)
+                .saturating_add(margins.right.max(0) as u32),
+            CaptionDirection::Top | CaptionDirection::Bottom => object_width,
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-04 캡션 글줄 폭 = 캡션 틀 폭(`frame_width_hu`)을 4 HWPUNIT 배수로 내린 값.
+    /// 한/글 2022(12.0.0.3146)가 저장한 캡션 줄 `horzsize` 전수(tests/fixtures/layout — 한/글 저장본): 옆 캡션 width 8503 → 8500(57곳),
+    /// 8504 → 8504, 3000 → 3000, 위 캡션 lastWidth 42239 → 42236(macro_resized.hwpx). 틀 폭(lastWidth·차지 폭·캡션 자리)은 내리지 않는다
+    /// (한/글도 lastWidth 8503·42239 를 그대로 적는다). 본문 줄은 이렇게 내리지 않는다(단 폭 42518 그대로 — 캡션만).
+    /// 한/글: occupied_box 이 캡션 폭 그대로 글상자 조판 문맥 로 캡션 문단 목록을 조판한다 — 4 배수로 내리는 자리는 미확인(저장 결과로 확인).
+    pub(crate) fn line_width_hu(&self, object_width: HwpUnit, margins: &Padding) -> HwpUnit {
+        Self::snap_line_width(self.frame_width_hu(object_width, margins) as i32) as HwpUnit
+    }
+
+    /// [hwpx-cowork] 2026-12-04 캡션 틀 폭(HWPUNIT) → 캡션 글줄 폭(4 배수로 내림, [`Self::line_width_hu`]). 0 이하는 그대로.
+    pub(crate) fn snap_line_width(width_hu: i32) -> i32 {
+        if width_hu > 0 { width_hu & !3 } else { width_hu }
+    }
+}
+
+#[cfg(test)]
+mod caption_line_width_tests {
+    use super::*;
+
+    /// 한/글 2022 저장본의 (틀 폭 → 저장 줄 horzsize) 쌍 — tests/fixtures/layout 의 probe_objects_anchorcap_saved·layoutrest_saved·
+    /// capside_saved·cellspan_saved·macro_resized(모두 Hancom Office Hangul 12.0.0.3146 저장).
+    #[test]
+    fn caption_line_width_floors_frame_to_four_hwpunit() {
+        for (frame, line) in [(8503, 8500), (8504, 8504), (3000, 3000), (42239, 42236), (12756, 12756), (0, 0)] {
+            assert_eq!(Caption::snap_line_width(frame), line, "틀 {frame}");
+        }
+        let side = Caption { direction: CaptionDirection::Left, width: 8503, ..Default::default() };
+        assert_eq!(side.frame_width_hu(30000, &Padding::default()), 8503, "lastWidth(틀 폭)는 그대로");
+        assert_eq!(side.line_width_hu(30000, &Padding::default()), 8500);
+        let top = Caption { direction: CaptionDirection::Top, ..Default::default() };
+        assert_eq!(top.line_width_hu(42239, &Padding::default()), 42236);
+    }
 }
 
 /// 캡션 방향

@@ -74,9 +74,13 @@ test('전각/반각 바꾸기: 한/글 실측(모두 켬·숫자만, 반각으�
     const flags = { number: !!c.flags.Number, alpha: !!c.flags.Alpha, symbol: !!c.flags.Symbol, gata: !!c.flags.Gata, jamo: !!c.flags.HGJamo };
     assert.equal(conv.convertFullHalf(base, c.type === 1, flags), decodeRefs(c.after), JSON.stringify(c.flags) + c.type);
   }
-  // 탁음 가타카나는 반각에서 두 글자로, 되돌리면 한 글자로
-  assert.equal(conv.convertFullHalf('ガパ', false), 'ｶﾞﾊﾟ');
-  assert.equal(conv.convertFullHalf('ｶﾞﾊﾟ', true), 'ガパ');
+  // 한/글 12.0.0.3146 실제 ConvertFullHalfWidth all-0/all-1 저장본.
+  assert.equal(conv.convertFullHalf('ガパ', false), 'ガパ');
+  assert.equal(conv.convertFullHalf('ｶﾞﾊﾟ', true), 'カ\u3099ハ\u309a');
+  const only = (key) => ({ number: false, alpha: false, symbol: false, gata: false, jamo: false, [key]: true });
+  assert.equal(conv.convertFullHalf('A ! ｡｢｣､･', true, only('alpha')), 'Ａ　！　｡｢｣､･');
+  assert.equal(conv.convertFullHalf('A ! ｡｢｣､･', true, only('symbol')), 'A ! 。「」、･');
+  assert.equal(conv.convertFullHalf('。 「」、・', false, only('symbol')), '｡ ｢｣､・');
 });
 
 test('바뀐 구간만 고른다(changedSegments) · 날짜 형식 기본은 한/글 실측 꼴', () => {
@@ -218,6 +222,39 @@ test('날짜/시간 코드: 한/글 2022 InsertFieldDateTime 저장 꼴(DATE 필
 test('일어 바꾸기 순수 규칙: 히라가나 ↔ 가타카나(유니코드 차례, 반각은 그대로)', () => {
   assert.equal(conv.convertKana('ひらがな ゝ ｶ 가', true), 'ヒラガナ ヽ ｶ 가');
   assert.equal(conv.convertKana('カタカナ ヾ', false), 'かたかな ゞ');
+});
+
+test('한/글 2022 날짜 코드가 선택한 날짜·요일·시각 형식을 유지하고 갱신한다', async () => {
+  // 한/글 12.0.0.3146 InputDateStyle: date-iso, date-weekday, date-iso-time의 HWPX 저장값.
+  const options = [
+    ['YYYY-MM-DD', ':1-02-03', 'YYYY-MM-DD', '2026-12-04'],
+    ['YYYY년 M월 D일 dddd', ':1년 2월 3일 6요일', 'YYYY년 M월 D일 E요일', '2026년 12월 4일 금요일'],
+    ['YYYY-MM-DD HH:mm', ':1-02-03 0$:05', 'YYYY-MM-DD hh:mm', '2026-12-04 01:37'],
+  ];
+  for (const [format, command, stored, current] of options) {
+    const doc = open(fs.readFileSync(FX));
+    assert.equal(doc.supportsDateCodeFormat(format), true);
+    assert.ok(JSON.parse(doc.insertDateCode(0, 0, 0, '이전 날짜', format)).ok);
+    const exported = doc.exportHwpx();
+    const xml = await sectionXml(exported);
+    assert.ok(xml.includes(`<hp:stringParam name="Command">${command}</hp:stringParam>`));
+    assert.ok(xml.includes(`<hp:stringParam name="DateFormat">${stored}</hp:stringParam>`));
+    const reopened = open(exported);
+    assert.equal(JSON.parse(reopened.refreshFields('{"year":2026,"month":12,"day":4,"hour":1,"minute":37}', false)).date, 1);
+    assert.equal(reopened.getTextRange(0, 0, 0, [...current].length), current);
+    assert.equal(reopened.supportsDateCodeFormat('HH:mm:ss'), false);
+  }
+});
+
+test('조판 부호 찾아가기가 한/글 저장본의 표·그림·메모 시작을 찾는다', () => {
+  const doc = open(fs.readFileSync(path.join(root, 'tests/fixtures/codes_hangul_codeonly.hwpx')));
+  const hit = (para, kind) => doc.getCodeNavigationOffset(JSON.stringify({ sec: 0, para, kind }));
+  // 한/글 저장본의 `가나` 뒤에 표(3, 4), 그림(5, 6), 메모 시작(7)이 있다.
+  for (const para of [3, 4, 5, 6]) assert.equal(hit(para, 'object'), 2);
+  assert.equal(hit(7, 'memo'), 2);
+  assert.equal(hit(33, 'memo'), 0);
+  assert.equal(hit(3, 'memo'), undefined);
+  assert.ok(!JSON.parse(doc.getCodeControls('{"sec":0,"para":7}')).some(code => code.kind === 'memo'));
 });
 
 // ── 6) 한자로 바꾸기·한글로 바꾸기(글자 단위, Unihan 표) ──

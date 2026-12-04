@@ -3160,6 +3160,10 @@ impl DocumentCore {
             occlusion: &mut FlowStaticOcclusion,
             page_background: &mut Option<(Option<String>, bool)>,
             inherited_layer: Option<RenderLayerInfo>,
+            // [hwpx-cowork] 2026-12-04 조상에 ClipPath(곡선 잘림 — 도형 그림 채우기의 윤곽 등)가 있는 flow 그림 수.
+            // DOM flow 그림 갈래(page-renderer.ts)는 사각 clip 만 실을 수 있어 그런 쪽은 flow-static canvas 로 폴백한다.
+            under_clip_path: bool,
+            flow_image_clipped: &mut usize,
         ) {
             let active_layer = node.layer.or(inherited_layer);
             match &node.kind {
@@ -3178,6 +3182,8 @@ impl DocumentCore {
                             occlusion,
                             page_background,
                             active_layer,
+                            under_clip_path,
+                            flow_image_clipped,
                         );
                     }
                 }
@@ -3195,6 +3201,8 @@ impl DocumentCore {
                         occlusion,
                         page_background,
                         active_layer,
+                        under_clip_path || matches!(node.kind, LayerNodeKind::ClipPath { .. }),
+                        flow_image_clipped,
                     )
                 }
                 LayerNodeKind::Leaf { ops } => {
@@ -3249,6 +3257,9 @@ impl DocumentCore {
                                     }
                                     PaintReplayPlane::Flow | PaintReplayPlane::Background => {
                                         *flow_image_count += 1;
+                                        if under_clip_path {
+                                            *flow_image_clipped += 1;
+                                        }
                                     }
                                 }
                             }
@@ -3279,6 +3290,7 @@ impl DocumentCore {
         let mut has_front = false;
         let mut occlusion = FlowStaticOcclusion::default();
         let mut page_background: Option<(Option<String>, bool)> = None;
+        let mut flow_image_clipped = 0usize;
         collect(
             &tree.root,
             &mut behind,
@@ -3292,6 +3304,8 @@ impl DocumentCore {
             &mut occlusion,
             &mut page_background,
             None,
+            false,
+            &mut flow_image_clipped,
         );
 
         // [#5780] 쪽 배경 요약: 단색이면 css 문자열, 그라데이션/이미지 배경이면
@@ -3306,7 +3320,7 @@ impl DocumentCore {
         };
 
         Ok(format!(
-            "{{\"behind\":[{}],\"front\":[{}],\"imageCount\":{},\"rawSvgCount\":{},\"flowImageCount\":{},\"flowRawSvgCount\":{},\"flowStaticOccluded\":{},\"hasBehind\":{},\"hasFront\":{},\"pageBackgroundCss\":{},\"pageBackgroundComplex\":{}}}",
+            "{{\"behind\":[{}],\"front\":[{}],\"imageCount\":{},\"rawSvgCount\":{},\"flowImageCount\":{},\"flowRawSvgCount\":{},\"flowStaticOccluded\":{},\"hasBehind\":{},\"hasFront\":{},\"pageBackgroundCss\":{},\"pageBackgroundComplex\":{},\"flowImageClipped\":{}}}",
             behind,
             front,
             image_count,
@@ -3317,7 +3331,8 @@ impl DocumentCore {
             has_behind,
             has_front,
             page_background_css_json,
-            page_background_complex
+            page_background_complex,
+            flow_image_clipped
         ))
     }
 

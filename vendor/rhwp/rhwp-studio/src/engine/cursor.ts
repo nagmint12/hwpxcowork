@@ -243,6 +243,21 @@ export class CursorState {
     }
   }
 
+  /** [hwpx-cowork] 글자 자리 하나 안에서 실제로 선택한 조판 부호의 범위. */
+  getCodeGapSelection() {
+    const anchor = this.anchor;
+    if (!anchor) return null;
+    const focus = this.getPosition();
+    if (anchor.codeGap === focus.codeGap || CursorState.comparePositions(anchor, focus) !== 0) return null;
+    const target = codeControlTarget(focus);
+    if (!target) return null;
+    const n = this.wasm.getCodeGap(target, focus.charOffset)?.codes.length ?? 0;
+    const from = anchor.codeGap ?? n;
+    const to = focus.codeGap ?? n;
+    if (from === to) return null;
+    return { target, charOffset: focus.charOffset, first: Math.min(from, to), last: Math.max(from, to) };
+  }
+
   /** 각주/미주 내부 선택 영역을 반환한다. */
   getFootnoteSelection(): {
     anchor: { fnParaIdx: number; charOffset: number };
@@ -303,7 +318,7 @@ export class CursorState {
   /** 현재 위치를 anchor로 설정 (선택 시작) */
   setAnchor(): void {
     if (!this.anchor) {
-      this.anchor = { ...this.position };
+      this.anchor = this.getPosition();
     }
   }
 
@@ -1042,17 +1057,23 @@ export class CursorState {
       // End 키 후 Home 키 시 getLineInfo 가 다음 줄로 판정하여 charStart = 현재 위치 → 미이동.
       // atLineEnd 플래그가 설정된 상태에서 현재 위치가 줄 시작과 동일하면 이전 줄로 판정.
       if (this.atLineEnd && pos.charOffset === lineInfo.charStart && pos.charOffset > 0) {
-        const prevLineInfo = this.isInCell()
-          ? this.wasm.getLineInfoInCell(
-              pos.sectionIndex, pos.parentParaIndex!, pos.controlIndex!,
-              pos.cellIndex!, pos.cellParaIndex!, pos.charOffset - 1)
-          : this.wasm.getLineInfo(pos.sectionIndex, pos.paragraphIndex, pos.charOffset - 1);
+        const prevLineInfo = this.getLineInfoForOffset(pos, pos.charOffset - 1);
         if (prevLineInfo.charEnd === pos.charOffset) {
           lineInfo = prevLineInfo;
         }
       }
       this.atLineEnd = false;
       this.position = { ...this.position, charOffset: lineInfo.charStart };
+      // [hwpx-cowork] 한/글 2022는 조판 부호만 있는 줄에서 보기를 켜면 Home이 부호 앞, 끄면 부호 뒤다.
+      if (lineInfo.charStart === lineInfo.charEnd) {
+        const target = codeControlTarget(this.position);
+        const gap = target && this.wasm.getCodeGap?.(target, lineInfo.charStart);
+        this.setCodeGap(gap && gap.codesView && gap.codes.length ? 0 : null);
+        if (this.currentCodeGap() !== null) {
+          this.updateRect();
+          return;
+        }
+      }
       const visualRect = this.getCursorRectOnVisualLine(lineInfo.lineIndex, false);
       if (visualRect) this.rect = visualRect;
       else this.updateRect();
@@ -1077,6 +1098,7 @@ export class CursorState {
       }
       this.position = { ...this.position, charOffset: lineInfo.charEnd };
       this.atLineEnd = true;
+      if (lineInfo.charStart === lineInfo.charEnd) this.setCodeGap(null);
       const visualRect = this.getCursorRectOnVisualLine(lineInfo.lineIndex, true);
       if (visualRect) this.rect = visualRect;
       else this.updateRect();
@@ -1091,6 +1113,9 @@ export class CursorState {
   }
 
   private getLineInfoForOffset(pos: DocumentPosition, charOffset: number): LineInfo {
+    if (pos.cellPath && pos.cellPath.length > 1 && pos.parentParaIndex !== undefined) {
+      return this.wasm.getLineInfoByPath(pos.sectionIndex, pos.parentParaIndex, pos.cellPath, charOffset);
+    }
     const inCell = (pos.cellPath?.length ?? 0) > 0 || pos.parentParaIndex !== undefined;
     if (inCell) {
       return this.wasm.getLineInfoInCell(
@@ -1104,6 +1129,7 @@ export class CursorState {
 
   private getCursorRectOnVisualLine(lineIndex: number, atEnd: boolean): CursorRect | null {
     const pos = this.position;
+    if (pos.cellPath && pos.cellPath.length > 1) return null;
     try {
       return this.wasm.getCursorRectOnLine(
         pos.sectionIndex,
@@ -1685,7 +1711,7 @@ export class CursorState {
 
   /** 셀 선택 모드에 진입한다. 현재 셀의 row/col이 anchor/focus가 된다. */
   enterCellSelectionMode(reason: CellSelectionReason = 'manual'): boolean {
-    if (!this.isInCell() || this.isInTextBox()) return false;
+    if (!this.isInCell() || (this.isInTextBox() && this.nestingDepth() < 2)) return false;
     const { sectionIndex: sec, parentParaIndex: ppi, controlIndex: ci, cellIndex: cei, cellPath } = this.position;
     if (ppi === undefined || ci === undefined || cei === undefined) return false;
 
@@ -1791,22 +1817,24 @@ export class CursorState {
   }
 
   /** 열 경계 재유도 뒤에도 같은 모델 셀이 선택되도록 셀 블록 좌표를 옮긴다. */
-  remapCellSelectionColumns(changes: TableColumnChange[]): void {
+  remapCellSelectionColumns(changes: TableColumnChange[], vertical = false): void {
     const state = this.captureCellSelection();
     if (!state || changes.length === 0) return;
     const remap = (point: CellSelectionPoint, endOfRange = false): CellSelectionPoint => {
+      const lane = vertical ? point.col : point.row;
+      const axis = vertical ? point.row : point.col;
       const change = changes.find(([row, rowSpan, col, span]) =>
-        point.row >= row && point.row < row + rowSpan && point.col >= col && point.col < col + span);
+        lane >= row && lane < row + rowSpan && axis >= col && axis < col + span);
       if (!change) return point;
       const [, , previousCol, previousSpan, col, span] = change;
-      const offset = point.col - previousCol;
-      return { row: point.row, col: col + (endOfRange && offset + 1 === previousSpan
-        ? span - 1 : Math.min(offset, span - 1)) };
+      const offset = axis - previousCol;
+      const next = col + (endOfRange && offset + 1 === previousSpan ? span - 1 : Math.min(offset, span - 1));
+      return vertical ? {row:next, col:lane} : {row:lane, col:next};
     };
     this.restoreCellSelection({
       ...state,
-      anchor: remap(state.anchor, state.anchor.col > state.focus.col),
-      focus: remap(state.focus, state.focus.col > state.anchor.col),
+      anchor: remap(state.anchor, vertical ? state.anchor.row > state.focus.row : state.anchor.col > state.focus.col),
+      focus: remap(state.focus, vertical ? state.focus.row > state.anchor.row : state.focus.col > state.anchor.col),
       excluded: state.excluded.map(key => {
         const [row, col] = key.split(',').map(Number);
         const next = remap({ row, col });
@@ -1828,7 +1856,18 @@ export class CursorState {
     }
   }
 
-  /** 전체 셀 선택 (phase 3) */
+  /** [hwpx-cowork] 한/글 셀 블록에서 F7은 현재 열, F8은 현재 행 전체를 선택한다. */
+  selectCellLine(column: boolean): void {
+    if (!this.cellTableCtx || !this.cellFocus) return;
+    const { row, col } = this.cellFocus;
+    this.cellAnchor = column ? { row: 0, col } : { row, col: 0 };
+    this.cellFocus = column
+      ? { row: this.cellTableCtx.rowCount - 1, col }
+      : { row, col: this.cellTableCtx.colCount - 1 };
+    this.excludedCells.clear();
+    this._cellSelectionPhase = 2;
+  }
+
   private selectAllCells(): void {
     if (!this.cellTableCtx) return;
     this.cellAnchor = { row: 0, col: 0 };
@@ -2022,10 +2061,26 @@ export class CursorState {
     };
   }
 
-  /** Ctrl+클릭: 해당 셀을 선택에서 제외/복원 토글. */
+  /** [hwpx-cowork] Ctrl+클릭은 떨어진 셀도 더한다. 새 사각형에 들어오는 중간 셀은 제외한다. */
   ctrlToggleCell(row: number, col: number): void {
-    if (!this._cellSelectionMode) return;
+    const range = this.getSelectedCellRange();
+    if (!range) return;
     const key = excludedCellKey(row, col);
+    if (row < range.startRow || row > range.endRow || col < range.startCol || col > range.endCol) {
+      const top = Math.min(row, range.startRow), bottom = Math.max(row, range.endRow);
+      const left = Math.min(col, range.startCol), right = Math.max(col, range.endCol);
+      for (let r = top; r <= bottom; r++) {
+        for (let c = left; c <= right; c++) {
+          if (r < range.startRow || r > range.endRow || c < range.startCol || c > range.endCol) {
+            this.excludedCells.add(excludedCellKey(r, c));
+          }
+        }
+      }
+      this.cellFocus = { row: row < range.startRow ? top : bottom, col: col < range.startCol ? left : right };
+      this.cellAnchor = { row: this.cellFocus.row === top ? bottom : top, col: this.cellFocus.col === left ? right : left };
+      this.excludedCells.delete(key);
+      return;
+    }
     if (this.excludedCells.has(key)) {
       this.excludedCells.delete(key);
     } else {

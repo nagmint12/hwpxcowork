@@ -51,6 +51,10 @@ interface LayerPlaneSummary {
   // 포기하고 flow-static canvas(Background 포함 필터)로 폴백한다.
   pageBackgroundCss: string | null;
   pageBackgroundComplex: boolean;
+  // [hwpx-cowork] 2026-12-04 조상에 clipPath(곡선 잘림 — 도형 그림 채우기의 윤곽 등)가 있는 flow 그림 수.
+  // DOM flow 그림(DIV)은 사각 clip 만 실을 수 있어, 있으면 flow-static canvas 로 폴백한다(canvas 는 clipPath 를 지킨다).
+  // 구형 WASM 은 필드가 없다(0).
+  flowImageClipped?: number;
   signature: string;
 }
 
@@ -261,7 +265,9 @@ export class PageRenderer {
       flowImages.length > 0 &&
       // [#5780] 그라데이션/이미지 쪽 배경은 DIV 로 못 싣는다 — Background plane 을
       // 포함하는 flow-static canvas 갈래로 폴백한다.
-      !layers.pageBackgroundComplex;
+      !layers.pageBackgroundComplex &&
+      // [hwpx-cowork] 2026-12-04 곡선 clip 아래 그림(타원·다각형 그림 채우기)도 DIV 로는 못 자른다 — 같은 폴백.
+      !((layers.flowImageClipped ?? 0) > 0);
 
     // 다층 layer 모드.
     // 1) 본문 Canvas 는 'flow' 필터로 BehindText/InFrontOfText plane 제외
@@ -1108,6 +1114,7 @@ export class PageRenderer {
       const pageBackgroundCss =
         typeof wrapper.pageBackgroundCss === 'string' ? wrapper.pageBackgroundCss : null;
       const pageBackgroundComplex = wrapper.pageBackgroundComplex === true;
+      const flowImageClipped = finiteCount(wrapper.flowImageClipped);
       return {
         hasBehind: wrapper.hasBehind,
         hasFront: wrapper.hasFront,
@@ -1119,7 +1126,8 @@ export class PageRenderer {
         flowStaticOccluded,
         pageBackgroundCss,
         pageBackgroundComplex,
-        signature: `overlay:${wrapper.hasBehind ? 1 : 0}:${wrapper.hasFront ? 1 : 0}:${imageCount}:${rawSvgCount}:${flowImageCount}:${flowRawSvgCount}:${flowStaticOccluded ? 1 : 0}:${pageBackgroundCss ?? ''}:${pageBackgroundComplex ? 1 : 0}:${json.length}`,
+        flowImageClipped,
+        signature: `overlay:${wrapper.hasBehind ? 1 : 0}:${wrapper.hasFront ? 1 : 0}:${imageCount}:${rawSvgCount}:${flowImageCount}:${flowRawSvgCount}:${flowStaticOccluded ? 1 : 0}:${pageBackgroundCss ?? ''}:${pageBackgroundComplex ? 1 : 0}:${flowImageClipped}:${json.length}`,
       };
     } catch (e) {
       console.warn('[PageRenderer] OverlayImageSummary JSON parse 실패:', e);
@@ -1142,7 +1150,7 @@ export class PageRenderer {
       if (root) {
         collectLayerPlaneSummary(root, summary, null, { opaqueFlowFills: [] });
         summary.flowStaticCount = summary.flowImageCount + summary.flowRawSvgCount;
-        summary.signature = `tree:${summary.hasBehind ? 1 : 0}:${summary.hasFront ? 1 : 0}:${summary.imageCount}:${summary.rawSvgCount}:${summary.flowImageCount}:${summary.flowRawSvgCount}:${summary.flowStaticOccluded ? 1 : 0}:${summary.pageBackgroundCss ?? ''}:${summary.pageBackgroundComplex ? 1 : 0}`;
+        summary.signature = `tree:${summary.hasBehind ? 1 : 0}:${summary.hasFront ? 1 : 0}:${summary.imageCount}:${summary.rawSvgCount}:${summary.flowImageCount}:${summary.flowRawSvgCount}:${summary.flowStaticOccluded ? 1 : 0}:${summary.pageBackgroundCss ?? ''}:${summary.pageBackgroundComplex ? 1 : 0}:${summary.flowImageClipped ?? 0}`;
       }
     } catch (e) {
       console.warn('[PageRenderer] PageLayerTree JSON parse 실패:', e);
@@ -1535,6 +1543,7 @@ function emptyLayerPlaneSummary(): LayerPlaneSummary {
     flowStaticOccluded: false,
     pageBackgroundCss: null,
     pageBackgroundComplex: false,
+    flowImageClipped: 0,
     signature: 'empty',
   };
 }
@@ -1576,6 +1585,7 @@ function collectLayerPlaneSummary(
   summary: LayerPlaneSummary,
   inheritedLayer: any,
   scan: FlowOcclusionScan,
+  underClipPath = false,
 ): void {
   if (!node || typeof node !== 'object') return;
   const activeLayer = node.layer ?? inheritedLayer;
@@ -1595,6 +1605,8 @@ function collectLayerPlaneSummary(
         summary.imageCount += 1;
         if (plane === 'flow') {
           summary.flowImageCount += 1;
+          // [hwpx-cowork] Rust overlay 요약의 flowImageClipped 와 같은 규칙(rendering.rs collect)
+          if (underClipPath) summary.flowImageClipped = (summary.flowImageClipped ?? 0) + 1;
         }
       } else if (op.type === 'rawSvg') {
         // 차트/OLE 미리보기. web_canvas draw_image 비동기 디코드 경로를 타므로
@@ -1621,13 +1633,14 @@ function collectLayerPlaneSummary(
       }
     }
   }
+  const clipped = underClipPath || node.kind === 'clipPath';
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      collectLayerPlaneSummary(child, summary, activeLayer, scan);
+      collectLayerPlaneSummary(child, summary, activeLayer, scan, clipped);
     }
   }
   if (node.child) {
-    collectLayerPlaneSummary(node.child, summary, activeLayer, scan);
+    collectLayerPlaneSummary(node.child, summary, activeLayer, scan, clipped);
   }
 }
 

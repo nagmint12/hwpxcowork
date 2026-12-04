@@ -493,6 +493,39 @@ export function buildBorderTab(
   previewBox.appendChild(bdPreviewInner);
   borderRight.appendChild(previewBox);
 
+  // [hwpx-cowork] 한/글 문단 테두리/배경의 사용자 정의는 각 방향을 선택해 다른 선을 넣을 수 있다.
+  const sideButtons = new Map<keyof typeof bdSideToggles, HTMLButtonElement>();
+  const sides = document.createElement('div');
+  sides.className = 'ps-border-presets';
+  const labels = [
+    ['left', '◀', i18nText('dialog.paraShapeTabBuilders.makeCell.label')],
+    ['right', '▶', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x34c256')],
+    ['top', '▲', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x93c89b')],
+    ['bottom', '▼', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x79dae2')],
+  ] as const;
+  for (const [side, icon, title] of labels) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ps-preset-btn';
+    button.textContent = icon;
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    button.addEventListener('click', () => {
+      const type = Number(bdTypeSelect.value);
+      const width = Number(bdWidthSelect.value);
+      const color = bdColorInput.value;
+      const previous = borderStates[side];
+      const unchanged = previous.type === type && previous.width === width && previous.color === color;
+      const visible = type !== 0 && (!bdSideToggles[side] || !unchanged);
+      bdSideToggles[side] = visible;
+      borderStates[side] = visible ? { type, width, color } : { type: 0, width: 0, color: '#000000' };
+      updateBdPreview();
+    });
+    sideButtons.set(side, button);
+    sides.appendChild(button);
+  }
+  borderRight.appendChild(sides);
+
   // 프리셋 버튼 행
   const presetRow = document.createElement('div');
   presetRow.className = 'ps-border-presets';
@@ -500,7 +533,7 @@ export function buildBorderTab(
     ['┄', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.xaf5c2a'), () => applyBorderPreset('none')],
     ['□', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.xd654a1'), () => applyBorderPreset('box')],
     ['╬', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.xb1c517'), () => applyBorderPreset('box')],
-    ['▣', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.x0b64ca'), () => {}],
+    ['▣', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.x0b64ca'), () => sideButtons.get('left')?.focus()],
     ['全', i18nText('dialog.paraShapeTabBuilders.updateBdPreview.label.x44ed75'), () => applyBorderPreset('toggleAll')],
   ];
   for (const [icon, title, handler] of presets) {
@@ -677,6 +710,7 @@ export function buildBorderTab(
     bdPreviewInner.style.borderRight = cssBorder(borderStates.right);
     bdPreviewInner.style.borderTop = cssBorder(borderStates.top);
     bdPreviewInner.style.borderBottom = cssBorder(borderStates.bottom);
+    for (const [side, button] of sideButtons) button.setAttribute('aria-pressed', String(bdSideToggles[side]));
   }
 
   return {

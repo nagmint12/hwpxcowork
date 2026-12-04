@@ -80,10 +80,10 @@ export class CommandDispatcher {
    * 커맨드가 현재 활성(실행 가능)인지 확인.
    * 메뉴/툴바의 enabled/disabled 상태 갱신에 사용.
    */
-  isEnabled(commandId: string): boolean {
+  isEnabled(commandId: string, context?: EditorContext): boolean {
     const def = this.registry.get(commandId);
     if (!def) return false;
-    const ctx = this.services.getContext();
+    const ctx = context ?? this.services.getContext();
     if (isBlockedInFormMode(commandId, ctx)) return false;
     if (!def.canExecute) return true;
     return def.canExecute(ctx);

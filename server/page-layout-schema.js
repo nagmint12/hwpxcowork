@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { CharFormatSchema, ParagraphFormatSchema } from './format-schema.js';
+import { CharFormatSchema, ParagraphFormatSchema, RunsSchema, FormatSchemaV2 } from './format-schema.js';
+import { CODE_KINDS, READ_ONLY_KINDS, NUM_TYPES, NUMBER_FORMATS, PAGE_NUMBER_POSITIONS, HIDE_ITEMS } from '../engine/codes.js';
 import { styleParagraphFields } from '../engine/style-properties.js';
+import { normalizeTableOps } from './table-schema.js';
 const section = z.number().int().min(0);
 const apply = z.enum(['BOTH', 'EVEN', 'ODD']);
 const text = z.string().max(10000);
@@ -59,7 +61,7 @@ export const StylesOpSchema = z.object({
 // apply_now = 스타일 정의만 바로 반영(다음 호출의 insert {style} 이 쓰게). v1·v2 의 꼴·안내 글(read view='guide' id='page')은 위 StylesOpSchema 그대로 —
 // 꼴 검사(StructureOpSchema)는 이 v3 꼴로 하고 v1·v2 에서는 server/mcp2/ops.js parseOps 가 import 객체·apply_now 를 거절한다
 export const StylesOpSchemaV3 = StylesOpSchema.extend({
-  import: z.union([z.literal('standard'), z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional() }).strict()]).optional().describe("표준서식 스타일 세트(또는 {attachment_id, resource?} 의 HWPX)를 문서에 들여온다(문서에 없는 이름만 — 있는 스타일은 그대로)"),
+  import: z.union([z.literal('standard'), z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional(), replace: z.boolean().optional() }).strict()]).optional().describe("표준서식 스타일 세트(또는 {attachment_id, resource?} 의 HWPX)를 문서에 들여온다(문서에 없는 이름만 — 있는 같은 이름은 그대로 두고 값이 다르면 영수증에 알린다. replace:true 면 같은 이름도 원본 값으로 바꾼다 — 그 스타일을 쓰는 문단도)"),
   apply_now: z.boolean().optional().describe('이 스타일 op 만 바로 반영한다(권한이 없으면 제안). 다음 호출의 insert 의 style 이 그 이름을 쓴다'),
 }).strict();
 export const RestyleOpSchema = z.object({
@@ -79,13 +81,15 @@ export const InsertDocumentOpSchema = z.object({
   to: z.string().regex(/^s\d+\/p\d+$/).optional().describe('원본에서 넣을 끝 본문 문단 주소(포함, 없으면 from 하나)'),
   // [hwpx-cowork] 2026-12-03 넣기 전에 사본 안 글 바꾸기(제목 상자 칸 글 등 — 글자 모양 그대로)
   fill: z.array(z.object({ find: z.string().min(1).max(500), with: z.string().max(2000), occurrence: z.number().int().min(0).optional() }).strict()).min(1).max(50).optional()
-    .describe("넣기 전에 바꿀 글 [{find:'예시 글', with:'새 글', occurrence?}] — 넣을 범위 사본 안(표 칸·글상자 포함), 글자 모양 그대로"),
+    .describe("넣기 전에 바꿀 글 [{find:'예시 글', with:'새 글', occurrence?(예시 안 차례 1부터)}] — 넣을 범위 사본 안(표 칸·글상자 포함), 글자 모양 그대로"),
 }).strict();
 // [hwpx-cowork] 2026-12-03 새 표의 외부 본보기(v3 — table 의 like 가 {attachment_id, resource?, table} 일 때 server/mcp2/ops.js 가 이 안쪽 op 로 푼다, 모델에게는 table 로 보인다)
 export const TableLikeOpSchema = z.object({
   op: z.literal('table_like'),
   after: z.string().regex(/^s\d+\/p\d+$/),
   like: z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional(), table: z.string().regex(/^s\d+\/p\d+(?:#t\d+)?$/) }).strict(),
+  // [hwpx-cowork] 2026-12-04 외부 본보기 표에도 일반 표와 같은 후속 편집을 전달한다.
+  edits: z.array(z.record(z.string(), z.unknown())).min(1).max(40).optional(),
   rows: z.array(z.array(z.string().max(20000)).min(1).max(60)).min(1).max(1000),
   header_rows: z.number().int().min(0).max(20).optional(),
   caption: z.string().max(500).optional(),
@@ -101,7 +105,49 @@ export const FigureEditOpSchema = z.object({
   caption_align: z.enum(['TOP', 'CENTER', 'BOTTOM']).optional().describe('왼쪽·오른쪽 캡션의 세로 맞춤(생략하면 지금 맞춤, 위·아래에서 옆으로 옮기면 TOP)'),
   caption_width_mm: z.number().min(5).max(200).optional().describe('왼쪽·오른쪽 캡션 폭 mm(생략하면 지금 폭). 옆 캡션이 자리를 넘으면 서버가 그림을 줄여 맞춘다'),
 }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema]);
+// [hwpx-cowork] 2026-12-04 조판 부호 op(MCP v3 — engine/codes.js, docs/MCP_REDESIGN_2026-11-16.md §31): 문단 자리의 조판 부호 넣기·고치기·지우기.
+// 쪽 구성 묶음 제안과 같은 길(제안 하나·고치기 전 사본으로 되돌림). 종류마다 받는 값·자리 규칙은 엔진 검사(validateCodeSpec·checkCodeOp)가 고쳐 쓰는 법과 함께 알린다
+const codeParagraph = z.object({ text: z.string().max(5000).optional(), runs: RunsSchema.optional(), style: z.string().max(160).optional() }).strict();
+const codeValues = {
+  num_type: z.enum(NUM_TYPES).optional(), num: z.number().int().min(0).max(65535).optional(),
+  position: z.enum(PAGE_NUMBER_POSITIONS).optional(), format: z.enum(NUMBER_FORMATS).optional(), side_char: z.string().max(1).optional(),
+  hide: z.array(z.enum(HIDE_ITEMS)).max(HIDE_ITEMS.length).optional(), apply_to: apply.optional(),
+  paragraphs: z.array(codeParagraph).min(1).max(50).optional(), text: z.string().max(5000).optional(),
+  count: z.number().int().min(1).max(255).optional(), type: z.enum(['NEWSPAPER', 'BALANCED', 'PARALLEL']).optional(), gap_mm: z.number().min(0).max(200).optional(),
+  line: z.boolean().optional(), layout: z.enum(['LEFT', 'RIGHT', 'MIRROR']).optional(),
+  name: z.string().trim().min(1).max(100).optional(), url: z.string().trim().min(1).max(2000).optional(), exclude: z.boolean().optional(), on: apply.optional(),
+};
+const codePlace = { find: z.string().max(1000).optional(), occurrence: z.number().int().min(1).optional(), side: z.enum(['before', 'after']).optional() };
+export const CodeSpecSchema = z.object({ kind: z.enum(CODE_KINDS), ...codePlace, ...codeValues }).strict();
+export const CodeOpSchema = z.object({
+  op: z.literal('code'), action: z.enum(['insert', 'update', 'delete']), kind: z.enum([...CODE_KINDS, ...READ_ONLY_KINDS]).optional(),
+  at: z.string().regex(/^s\d+\/p\d+(?:\/[nd]\d+)*$/).optional(), code: z.string().regex(/^s\d+\/p\d+(?:\/[nd]\d+)*#c\d+$/).optional(),
+  ...codePlace, ...codeValues,
+}).strict();
+// insert 의 paragraphs[].codes(새 문단에 부호까지) — server/mcp2/ops.js 가 그 insert 를 이 숨긴 구조 op 로 푼다(넣기와 부호가 한 제안: 거절·되돌리기하면 함께 사라진다)
+export const InsertCodedOpSchema = z.object({
+  op: z.literal('insert_coded'), after: z.string().regex(/^s\d+\/p\d+$/),
+  paragraphs: z.array(z.object({ text: z.string().max(200000).optional(), style: z.string().max(160).optional(), format: FormatSchemaV2.optional(), runs: RunsSchema.optional(),
+    codes: z.array(CodeSpecSchema).max(20).optional() }).strict()).min(1).max(500),
+}).strict();
+// [hwpx-cowork] 2026-12-04 XML 뼈대 넣기(기관 서식 skill — engine/agency/skeleton.js·engine/page-layout.js skeleton). 모델에게는 {op:'skeleton', after, attachment_id, name, fill?, edits?}
+// 로 보이고 resource(묶음 안 뼈대 HWPX 경로)는 서버가 이름으로 채운다(server/mcp2/service.js _resolveSkillRefs). 한 호출의 다른 구조 op 와 묶지 않고 op 하나가 제안 하나(같은 after 의 넣기와 낸 차례대로)
+export const SkeletonOpSchema = z.object({
+  op: z.literal('skeleton'),
+  after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
+  attachment_id: z.string().min(1).max(64).optional().describe('.skill 첨부 aid(문서에 지정한 기관 서식 skill 이면 생략)'),
+  name: z.string().trim().min(1).max(40).describe("SKILL.md '뼈대' 절의 이름"),
+  resource: z.string().regex(/^agency\/skeletons\/skeleton-\d+\.hwpx$/).optional(),
+  fill: InsertDocumentOpSchema.shape.fill.describe("넣기 전에 뼈대 안 글을 바꾼다 [{find:'뼈대의 글', with:'새 글', occurrence?(뼈대 안 차례 1부터)}] — 글자 모양 그대로(표 칸·글상자 포함)"),
+  edits: z.array(z.object({
+    table: z.union([z.number().int().min(0).max(200), z.string().regex(/^s0\/p[1-9]\d*(?:\/[nd]\d+)*#t\d+$/)]).describe("뼈대 안 표: 차례(0부터) 또는 뼈대 HWPX 의 표 열쇠('s0/p2#t0')"),
+    ops: z.array(z.record(z.string(), z.unknown())).min(1).max(40).describe('table_edit 의 ops 항목들'),
+  }).strict()).min(1).max(20).optional().describe('넣은 뼈대 안 표를 같은 제안 안에서 고친다(줄·칸 넣기·지우기·합치기·배경·선 등)'),
+  // [hwpx-cowork] 2026-12-04 넣은 뼈대 안에 조판 부호(engine/codes.js — 뼈대에서 뺀 새 번호로 시작 등을 이 자리에만 다시): at = 뼈대 HWPX 의 문단 주소
+  codes: z.array(CodeSpecSchema.extend({ at: z.string().regex(/^s0\/p[1-9]\d*(?:\/[nd]\d+)*$/).describe("뼈대 HWPX 의 문단 주소('s0/p1/n1')") })).min(1).max(20).optional()
+    .describe("넣은 뼈대 안 문단에 조판 부호 [{at:'s0/p1', kind:'new_number', num_type:'PAGE', num:1}] — 꼴은 code op 의 insert 와 같다"),
+}).strict();
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema]);
 // [hwpx-cowork] 2026-12-03 기관 서식 skill 이 꺼졌을 때(기본 — server/agency-flag.js) 모델 입력의 꼴 검사(server/mcp2/ops.js parseOps) = 기능 전 꼴 그대로:
 // styles 의 import 는 'standard' 만·apply_now 없음, insert_document 는 after·attachment_id 만, table_like 없음
 const InsertDocumentOpSchemaBase = z.object({
@@ -109,5 +155,10 @@ const InsertDocumentOpSchemaBase = z.object({
   after: z.string().regex(/^s\d+\/p\d+$/).describe('넣을 자리 앞 본문 문단 주소'),
   attachment_id: z.string().min(1).max(64).describe('끼워 넣을 HWPX 첨부 aid(upload_result_file 의 결과)'),
 }).strict();
-export const StructureOpSchemaBase = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchemaBase, FigureEditOpSchema]);
-export const normalizePageLayoutOps = ops => z.array(StructureOpSchema).min(1).max(200).parse(ops);
+export const StructureOpSchemaBase = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchema, RestyleOpSchema, InsertDocumentOpSchemaBase, FigureEditOpSchema, CodeOpSchema, InsertCodedOpSchema]);
+// [hwpx-cowork] 2026-12-04 직접 제안에서도 뼈대·외부 본보기 표의 후속 편집을 v3 표 편집과 같은 명세로 검사한다.
+export const normalizePageLayoutOps = ops => z.array(StructureOpSchema).min(1).max(200).parse(ops).map(op => {
+  if (op.op === 'skeleton' && op.edits) return { ...op, edits: op.edits.map(e => ({ ...e, ops: normalizeTableOps(e.ops) })) };
+  if (op.op === 'table_like' && op.edits) return { ...op, edits: normalizeTableOps(op.edits) };
+  return op;
+});

@@ -376,20 +376,34 @@ impl LayerBuilder {
             return Some(group);
         }
 
-        // A rectangle transform owns its text/clip descendants too. Primitive
-        // paint transforms affect only the outline, so move it to one common
-        // subtree group and clear the primitive transform to avoid double use.
-        if let RenderNodeType::Rectangle(rect) = &node.node_type {
-            if rect.transform.has_transform() && !node.children.is_empty() {
-                let matrix = rect.transform.matrix_about(node.bbox);
+        // [hwpx-cowork] 원본 도형과 그 안의 글·그림·윤곽을 같은 중심에서 한 번만 변환한다.
+        if !node.children.is_empty() {
+            let has_fill = || node.children.iter().any(|child| {
+                matches!(&child.node_type, RenderNodeType::Image(image) if image.fill_mode.is_some())
+            });
+            let source = match &node.node_type {
+                RenderNodeType::Rectangle(r) if r.transform.has_transform() =>
+                    Some((r.transform, r.section_index, r.para_index, r.control_index)),
+                RenderNodeType::Ellipse(e) if e.transform.has_transform() && has_fill() =>
+                    Some((e.transform, e.section_index, e.para_index, e.control_index)),
+                RenderNodeType::Path(p) if p.transform.has_transform() && has_fill() =>
+                    Some((p.transform, p.section_index, p.para_index, p.control_index)),
+                _ => None,
+            };
+            if let Some((transform, section_index, para_index, control_index)) = source {
+                let matrix = transform.matrix_about(node.bbox);
                 let mut local = node.clone();
-                if let RenderNodeType::Rectangle(rect) = &mut local.node_type {
-                    rect.transform = Default::default();
-                }
                 let previous_context = self.page_context;
-                self.page_context = self
-                    .page_context
-                    .map(PagePaintContext::without_rectangle_mapping);
+                match &mut local.node_type {
+                    RenderNodeType::Rectangle(r) => {
+                        r.transform = Default::default();
+                        self.page_context = self.page_context
+                            .map(PagePaintContext::without_rectangle_mapping);
+                    }
+                    RenderNodeType::Ellipse(e) => e.transform = Default::default(),
+                    RenderNodeType::Path(p) => p.transform = Default::default(),
+                    _ => unreachable!(),
+                }
                 let child = self.build_node(&local);
                 self.page_context = previous_context;
                 let child = child?;
@@ -400,9 +414,9 @@ impl LayerBuilder {
                     CacheHint::None,
                     GroupKind::Group(crate::renderer::render_tree::GroupNode {
                         paint_transform: Some(matrix),
-                        section_index: rect.section_index,
-                        para_index: rect.para_index,
-                        control_index: rect.control_index,
+                        section_index,
+                        para_index,
+                        control_index,
                     }),
                 )
                 .with_layer(node.layer);

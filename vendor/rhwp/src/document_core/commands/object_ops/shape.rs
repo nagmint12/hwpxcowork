@@ -11,6 +11,18 @@ use crate::model::event::DocumentEvent;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{Caption, CaptionDirection, CaptionVertAlign, ShapeObject};
 
+// [hwpx-cowork] 본문·칸 도형의 속성 창에서 현재 그림 채우기의 방식과 리소스 번호를 다시 읽는다.
+fn append_image_fill_json(extra: &mut String, shape: &ShapeObject, fill: &crate::model::style::Fill) {
+    extra.push_str(&format!(r#","canSetPictureFill":{}"#, shape.supports_picture_fill()));
+    if let Some(image) = &fill.image {
+        let (brightness, contrast) = image.display_brightness_contrast();
+        extra.push_str(&format!(
+            r#","fillImageMode":"{:?}","fillImageId":{},"fillImageBrightness":{},"fillImageContrast":{},"fillImageEffect":{}"#,
+            image.fill_mode, image.bin_data_id, brightness, contrast, image.effect
+        ));
+    }
+}
+
 impl DocumentCore {
     fn shape_caption_ref(shape: &ShapeObject) -> Option<&Caption> {
         match shape {
@@ -105,6 +117,7 @@ impl DocumentCore {
         }
 
         let default_max_width = shape.common().width;
+        let outer_margin = shape.common().margin;
         let numbering = shape.common().numbering_type;
         let mut created = false;
         {
@@ -148,6 +161,8 @@ impl DocumentCore {
                 if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
                     caption.include_margin = v;
                 }
+                // [hwpx-cowork] 한/글 재저장처럼 캡션 속성 변경 뒤 실제 상자 폭을 기록한다.
+                caption.max_width = caption.frame_width_hu(default_max_width, &outer_margin);
             }
         }
 
@@ -319,6 +334,7 @@ impl DocumentCore {
                 ));
             }
             extra.push_str(&format!(",\"fillAlpha\":{}", fill.alpha));
+            append_image_fill_json(&mut extra, shape, fill);
             // 그림자
             extra.push_str(&format!(",\"shadowType\":{},\"shadowColor\":{},\"shadowOffsetX\":{},\"shadowOffsetY\":{},\"shadowAlpha\":{}",
                 d.shadow_type, d.shadow_color, d.shadow_offset_x, d.shadow_offset_y, d.shadow_alpha));
@@ -722,6 +738,7 @@ impl DocumentCore {
                 ));
             }
             extra.push_str(&format!(",\"fillAlpha\":{}", fill.alpha));
+            append_image_fill_json(&mut extra, shape, fill);
             extra.push_str(&format!(",\"shadowType\":{},\"shadowColor\":{},\"shadowOffsetX\":{},\"shadowOffsetY\":{},\"shadowAlpha\":{}",
                 d.shadow_type, d.shadow_color, d.shadow_offset_x, d.shadow_offset_y, d.shadow_alpha));
             extra.push_str(&format!(",\"scInstId\":{}", d.inst_id));

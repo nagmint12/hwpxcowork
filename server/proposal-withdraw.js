@@ -118,12 +118,12 @@ export const withdrawMethods = {
    * withdrawn = 이 호출이 거둔 pid(다시 대기로), attachmentsBefore = 호출 전 첨부 aid 들(그 뒤 올라온 그림 첨부 가운데 거둔 제안이 쓰던 것을 지운다).
    * 사람이 그 사이 반영·거절한 제안은 건드리지 않고 남은 것으로 알린다. → { withdrawn, undone, memos, replies, restored, kept: [글] }
    */
-  async _agentRollback(id, { rid = null, made = [], memos = [], replies = [], withdrawn = [], attachmentsBefore = null } = {}, user, agent) {
+  async _agentRollback(id, { rid = null, made = [], memos = [], replies = [], withdrawn = [], attachmentsBefore = null, lookAids = [] } = {}, user, agent) {
     const by = this.authorName(user, agent);
     const out = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
       const ctx = this._ctx(id, doc, meta, by);
-      const res = { withdrawn: [], undone: [], memos: 0, replies: 0, restored: [], kept: [], figureAids: [] };
+      const res = { withdrawn: [], undone: [], memos: 0, replies: 0, restored: [], kept: [], figureAids: [...lookAids] };
       const why = '같은 edit 호출의 다른 op 가 저장되지 않아 거둠';
       // 나중에 만든 것부터(자동 반영·바로 적용이 겹쳐 있으면 뒤의 것부터 되돌린다)
       for (const pid of [...made].sort((a, b) => b - a)) {
@@ -168,11 +168,12 @@ export const withdrawMethods = {
       res.version = await this._finish(ctx, 'edit 호출 되돌림');
       // 이 호출에서 새로 올라왔고 지금 아무 제안도 쓰지 않는 그림 첨부만
       const before = new Set(attachmentsBefore || []);
-      const used = new Set(meta.proposals.filter((p) => p.status !== 'withdrawn').flatMap((p) => [p.figure?.aid, p.figure?.svgAid]).filter((x) => x != null).map(String));
+      // [hwpx-cowork] 2026-12-04 남겨 둔 제안이 참조하는 고정 꼴 그림도 보존한다.
+      const used = new Set(meta.proposals.filter((p) => p.status !== 'withdrawn').flatMap((p) => [p.figure?.aid, p.figure?.svgAid, ...Object.values(p.table?.pictureAids || {})]).filter((x) => x != null).map(String));
       res.figureAids = attachmentsBefore ? [...new Set(res.figureAids)].filter((aid) => !before.has(aid) && !used.has(aid) && meta.attachments.some((a) => a.aid === aid)) : [];
       return res;
     });
-    for (const aid of out.figureAids) { try { await this.deleteAttachment(id, aid, user); } catch { /* 그대로 둔다(첨부 한 개 — 제안은 이미 거뒀다) */ } }
+    for (const aid of out.figureAids) { try { await this.deleteAttachment(id, aid, user, { ifUnused: lookAids.includes(aid) }); } catch { /* 그대로 둔다(첨부 한 개 — 제안은 이미 거뒀다) */ } }
     this.hub.broadcast(id, { type: 'proposal', action: 'withdrawn', pids: out.withdrawn, by, version: out.version });
     if (out.memos || out.replies) this.hub.broadcast(id, { type: 'memo', action: 'delete', by, version: out.version });
     if (out.undone.length) this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, by });

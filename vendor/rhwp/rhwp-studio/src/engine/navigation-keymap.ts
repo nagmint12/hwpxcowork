@@ -26,14 +26,12 @@ export interface NavigationKeyInput {
   altKey: boolean;
 }
 
-export type CellSelectionArrowAction = 'resize' | 'navigate';
+export type CellSelectionArrowAction = 'resize' | 'line' | 'cell' | 'navigate';
 
 /**
  * Resolve arrow ownership while F5 cell selection is active.
  *
- * Only Ctrl/Command resize maps to persisted table geometry. Alt/Shift arrows
- * remain ordinary cell navigation so unsupported local geometry never swallows
- * the user's input before the navigation owner can handle it.
+ * Ctrl changes the table extent, Alt moves the shared line and Shift moves the selected cell boundary.
  */
 export function getCellSelectionArrowAction(
   input: NavigationKeyInput,
@@ -43,7 +41,9 @@ export function getCellSelectionArrowAction(
     || input.key === 'ArrowLeft'
     || input.key === 'ArrowRight';
   if (!isArrow) return null;
-  return input.ctrlKey || input.metaKey ? 'resize' : 'navigate';
+  if (input.ctrlKey || input.metaKey) return 'resize';
+  if (input.altKey) return 'line';
+  return input.shiftKey ? 'cell' : 'navigate';
 }
 
 interface PlatformInfo {

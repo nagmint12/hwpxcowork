@@ -37,6 +37,30 @@ import { populateFillSelection, updateFillControls } from './fill-selection';
 import { t as i18nText } from '../i18n/index.ts';
 const LANG_NAMES = [i18nText('dialog.charShape.label'), i18nText('dialog.charShape.label.x885288'), i18nText('dialog.charShape.label.x8a6f8c'), i18nText('dialog.charShape.label.xd19d19'), i18nText('dialog.charShape.label.xfeeb82'), i18nText('dialog.charShape.label.x6a36a4'), i18nText('dialog.charShape.label.x35b98e'), i18nText('dialog.charShape.label.x2f0255')];
 
+/**
+ * [hwpx-cowork] 2026-12-02 글자 모양 창의 글꼴 이름을 엔진이 받는 글꼴 ID 로 바꾼다(창 결과를 쓰는 곳 공용 — 글자 모양·스타일 편집).
+ * fontName(7개 언어 같은 글꼴) → fontId, fontNames(언어마다 다른 글꼴, 7칸) → 언어별 fontIds(도구 막대와 같은 길).
+ * 종전에는 언어를 골라 바꿔도 fontName 하나로 7개 언어가 모두 바뀌었다(감사 format-page-review.md D4).
+ */
+export function resolveCharDialogFonts(
+  wasm: { findOrCreateFontId(name: string): number; findOrCreateFontIdForLang(lang: number, name: string): number },
+  mods: Partial<CharProperties>,
+): void {
+  if (mods.fontName) {
+    const fontId = wasm.findOrCreateFontId(mods.fontName);
+    if (fontId >= 0) mods.fontId = fontId;
+    delete mods.fontName;
+  }
+  const bag = mods as { fontNames?: string[] };
+  if (Array.isArray(bag.fontNames)) {
+    if (bag.fontNames.length === 7) {
+      const ids = bag.fontNames.map((name, lang) => wasm.findOrCreateFontIdForLang(lang, name));
+      if (ids.every((id) => id >= 0)) mods.fontIds = ids;
+    }
+    delete bag.fontNames;
+  }
+}
+
 /** 웹폰트 + 로컬 글꼴을 합친 목록 (정렬됨) */
 function buildFontList(): string[] {
   const fonts = Array.from(REGISTERED_FONTS).sort(compareFontNames);
@@ -51,6 +75,9 @@ const ATTR_ICONS: { id: string; title: string }[] = [
   { id: 'strikethrough', title: i18nText('dialog.charShape.buildFontList.tooltip.x7a227b') },
   { id: 'outline',       title: i18nText('dialog.charShape.buildFontList.tooltip.x5d725b') },
   { id: 'shadow',        title: i18nText('dialog.charShape.buildFontList.tooltip.x020ab1') },
+  // [hwpx-cowork] 2026-12-03 양각·음각 단추(한/글 글자 모양 기본 탭 속성 줄 — 감사 D9, 둘은 서로 배타)
+  { id: 'emboss',        title: '양각' },
+  { id: 'engrave',       title: '음각' },
   { id: 'superscript',   title: i18nText('dialog.charShape.buildFontList.tooltip.x29b381') },
   { id: 'subscript',     title: i18nText('dialog.charShape.buildFontList.tooltip.x6f4624') },
 ];
@@ -77,6 +104,14 @@ function createAttrIconContent(id: string): HTMLSpanElement {
       break;
     case 'shadow':
       span.style.textShadow = '2px 2px 0 #999';
+      break;
+    case 'emboss':
+      span.style.color = '#c0c0c0';
+      span.style.textShadow = '-1px -1px 0 #fff, 1px 1px 0 #555';
+      break;
+    case 'engrave':
+      span.style.color = '#c0c0c0';
+      span.style.textShadow = '1px 1px 0 #fff, -1px -1px 0 #555';
       break;
     case 'superscript': {
       span.textContent = '';
@@ -134,6 +169,7 @@ export class CharShapeDialog {
   private outlineTypeSelect!: HTMLSelectElement;
   private emphasisSelect!: HTMLSelectElement;       // 강조점
   private kerningCheckbox!: HTMLInputElement;       // 커닝
+  private fontSpaceCheckbox!: HTMLInputElement;     // [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(감사 D5)
   private extPreviewEl!: HTMLDivElement;            // 확장 탭 미리보기
 
   // 테두리/배경 탭 컨트롤
@@ -141,6 +177,13 @@ export class CharShapeDialog {
   private borderWidthSelect!: HTMLSelectElement;
   private borderColorInput!: HTMLInputElement;
   private borderPreviewInner!: HTMLDivElement;
+  private borderSides = {
+    borderLeft: { type: 0, width: 0, color: '#000000' },
+    borderRight: { type: 0, width: 0, color: '#000000' },
+    borderTop: { type: 0, width: 0, color: '#000000' },
+    borderBottom: { type: 0, width: 0, color: '#000000' },
+  };
+  private borderSideButtons = new Map<keyof typeof this.borderSides, HTMLButtonElement>();
   private faceColorSelect!: HTMLSelectElement;
   private faceColorPicker!: HTMLInputElement;
   private patColorInput!: HTMLInputElement;
@@ -399,6 +442,10 @@ export class CharShapeDialog {
           this.attrBtns['subscript']?.classList.remove('active');
         } else if (a.id === 'subscript' && !btn.classList.contains('active')) {
           this.attrBtns['superscript']?.classList.remove('active');
+        } else if (a.id === 'emboss' && !btn.classList.contains('active')) {
+          this.attrBtns['engrave']?.classList.remove('active');
+        } else if (a.id === 'engrave' && !btn.classList.contains('active')) {
+          this.attrBtns['emboss']?.classList.remove('active');
         }
         btn.classList.toggle('active');
         this.updatePreview();
@@ -599,6 +646,7 @@ export class CharShapeDialog {
     // 체크박스 행
     const etcRow2 = this.row();
     const fitCb = this.checkbox(i18nText('dialog.charShape.checkbox.label'));
+    this.fontSpaceCheckbox = fitCb.querySelector('input')!;
     const kerningCb = this.checkbox(i18nText('dialog.charShape.checkbox.label.x167887'));
     this.kerningCheckbox = kerningCb.querySelector('input')!;
     etcRow2.appendChild(fitCb);
@@ -646,7 +694,6 @@ export class CharShapeDialog {
       o.value = val; o.textContent = lbl;
       this.borderTypeSelect.appendChild(o);
     }
-    this.borderTypeSelect.addEventListener('change', () => this.updateBorderPreview());
     typeRow.appendChild(this.borderTypeSelect);
     borderLeft.appendChild(typeRow);
 
@@ -678,7 +725,6 @@ export class CharShapeDialog {
     this.borderColorInput.value = '#000000';
     this.borderColorInput.className = 'cs-color-btn';
     this.borderColorInput.style.width = '100px';
-    this.borderColorInput.addEventListener('input', () => this.updateBorderPreview());
     colorRow.appendChild(this.borderColorInput);
     borderLeft.appendChild(colorRow);
 
@@ -695,27 +741,56 @@ export class CharShapeDialog {
     previewBox.appendChild(this.borderPreviewInner);
     borderRight.appendChild(previewBox);
 
+    // [hwpx-cowork] 한/글 2022 글자 모양의 미리 보기는 선택한 방향마다 선을 저장한다.
+    const sides = document.createElement('div');
+    sides.className = 'cs-border-presets';
+    const labels = [
+      ['borderLeft', '◀', i18nText('dialog.paraShapeTabBuilders.makeCell.label')],
+      ['borderRight', '▶', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x34c256')],
+      ['borderTop', '▲', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x93c89b')],
+      ['borderBottom', '▼', i18nText('dialog.paraShapeTabBuilders.makeCell.label.x79dae2')],
+    ] as const;
+    for (const [side, icon, title] of labels) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cs-preset-btn';
+      button.textContent = icon;
+      button.title = title;
+      button.setAttribute('aria-label', title);
+      button.addEventListener('click', () => {
+        const line = this.selectedBorderLine();
+        const previous = this.borderSides[side];
+        this.borderSides[side] = previous.type === line.type && previous.width === line.width && previous.color === line.color
+          ? { type: 0, width: 0, color: '#000000' } : line;
+        this.updateBorderPreview();
+      });
+      this.borderSideButtons.set(side, button);
+      sides.appendChild(button);
+    }
+    borderRight.appendChild(sides);
+
     // 프리셋 버튼 행
     const presetRow = document.createElement('div');
     presetRow.className = 'cs-border-presets';
     // 테두리 없음
     const btnNone = document.createElement('button');
     btnNone.className = 'cs-preset-btn'; btnNone.textContent = '┄'; btnNone.title = i18nText('dialog.charShape.btnNone.tooltip');
-    btnNone.addEventListener('click', () => { this.borderTypeSelect.value = '0'; this.updateBorderPreview(); });
+    btnNone.addEventListener('click', () => this.setAllBorderSides(0));
     presetRow.appendChild(btnNone);
     // 상자형
     const btnBox = document.createElement('button');
     btnBox.className = 'cs-preset-btn'; btnBox.textContent = '□'; btnBox.title = i18nText('dialog.charShape.btnBox.tooltip');
-    btnBox.addEventListener('click', () => { this.borderTypeSelect.value = '1'; this.updateBorderPreview(); });
+    btnBox.addEventListener('click', () => this.setAllBorderSides(Number(this.borderTypeSelect.value) || 1));
     presetRow.appendChild(btnBox);
     // 격자형 (글자 테두리에는 같은 효과)
     const btnGrid = document.createElement('button');
     btnGrid.className = 'cs-preset-btn'; btnGrid.textContent = '╬'; btnGrid.title = i18nText('dialog.charShape.btnGrid.tooltip');
-    btnGrid.addEventListener('click', () => { this.borderTypeSelect.value = '1'; this.updateBorderPreview(); });
+    btnGrid.addEventListener('click', () => this.setAllBorderSides(Number(this.borderTypeSelect.value) || 1));
     presetRow.appendChild(btnGrid);
     // 사용자 정의
     const btnCustom = document.createElement('button');
     btnCustom.className = 'cs-preset-btn'; btnCustom.textContent = '▣'; btnCustom.title = i18nText('dialog.charShape.btnCustom.tooltip');
+    btnCustom.addEventListener('click', () => this.borderSideButtons.get('borderLeft')?.focus());
     presetRow.appendChild(btnCustom);
     borderRight.appendChild(presetRow);
 
@@ -780,16 +855,25 @@ export class CharShapeDialog {
     return panel;
   }
 
+  private selectedBorderLine() {
+    return { type: Number(this.borderTypeSelect.value), width: Number(this.borderWidthSelect.value), color: this.borderColorInput.value };
+  }
+
+  private setAllBorderSides(type: number): void {
+    this.borderTypeSelect.value = String(type);
+    const line = type ? this.selectedBorderLine() : { type: 0, width: 0, color: '#000000' };
+    for (const side of this.borderSideButtons.keys()) this.borderSides[side] = { ...line };
+    this.updateBorderPreview();
+  }
+
   /** 테두리 미리보기 업데이트 */
   private updateBorderPreview(): void {
     if (!this.borderPreviewInner) return;
-    const typeVal = parseInt(this.borderTypeSelect?.value || '0');
-    const color = this.borderColorInput?.value || '#000000';
-    if (typeVal === 0) {
-      this.borderPreviewInner.style.border = '1px dashed #ccc';
-    } else {
-      const style = typeVal === 8 ? 'double' : typeVal === 3 ? 'dotted' : typeVal === 2 ? 'dashed' : 'solid';
-      this.borderPreviewInner.style.border = `2px ${style} ${color}`;
+    for (const [side, button] of this.borderSideButtons) {
+      const { type, width, color } = this.borderSides[side];
+      const style = type === 8 ? 'double' : type === 3 ? 'dotted' : type === 2 ? 'dashed' : 'solid';
+      this.borderPreviewInner.style[side] = type ? `${Math.max(1, (width + 1) * 0.7)}px ${style} ${color}` : '1px dashed #ccc';
+      button.setAttribute('aria-pressed', String(type !== 0));
     }
   }
 
@@ -834,11 +918,25 @@ export class CharShapeDialog {
     const relSize = parseInt(this.langInputs['cs-relative-size'].value) || 100;
     const charOff = parseInt(this.langInputs['cs-char-offset'].value) || 0;
 
+    // [hwpx-cowork] 2026-12-02 언어별 글꼴도 언어마다 기억한다(감사 format-page-review.md D4 — 종전에는 마지막에 고른 언어의
+    // 글꼴 하나를 7개 언어 모두에 넣었다). '대표'는 보이는 값(첫 언어 값)을 바꿨을 때만 7개 언어 모두에 넣는다 — 보기만 하고
+    // [설정]하면 언어마다 다른 장평·자간·글꼴이 첫 언어 값 하나로 덮였다.
+    const font = this.fontSelect.value;
+    const families = [...(this.props.fontFamilies || [])];
+    while (families.length < 7) families.push(families[0] || '');
     if (arrIdx === -1) {
-      this.props.ratios = Array(7).fill(ratio) as number[];
-      this.props.spacings = Array(7).fill(spacing) as number[];
-      this.props.relativeSizes = Array(7).fill(relSize) as number[];
-      this.props.charOffsets = Array(7).fill(charOff) as number[];
+      if (font && font !== families[0]) this.props.fontFamilies = Array(7).fill(font) as string[];
+    } else if (font) {
+      families[arrIdx] = font;
+      this.props.fontFamilies = families;
+    }
+
+    if (arrIdx === -1) {
+      const first = (arr: number[] | undefined, dflt: number) => (arr && arr.length > 0 ? arr[0] : dflt);
+      if (ratio !== first(this.props.ratios, 100)) this.props.ratios = Array(7).fill(ratio) as number[];
+      if (spacing !== first(this.props.spacings, 0)) this.props.spacings = Array(7).fill(spacing) as number[];
+      if (relSize !== first(this.props.relativeSizes, 100)) this.props.relativeSizes = Array(7).fill(relSize) as number[];
+      if (charOff !== first(this.props.charOffsets, 0)) this.props.charOffsets = Array(7).fill(charOff) as number[];
     } else {
       if (!this.props.ratios) this.props.ratios = [100, 100, 100, 100, 100, 100, 100];
       if (!this.props.spacings) this.props.spacings = [0, 0, 0, 0, 0, 0, 0];
@@ -873,6 +971,8 @@ export class CharShapeDialog {
     this.setAttrBtn('shadow', (p.shadowType || 0) > 0);
     this.setAttrBtn('superscript', p.superscript);
     this.setAttrBtn('subscript', p.subscript);
+    this.setAttrBtn('emboss', p.emboss);
+    this.setAttrBtn('engrave', p.engrave);
 
     this.textColorInput.value = p.textColor || '#000000';
     this.shadeColorInput.value = p.shadeColor || '#ffffff';
@@ -891,9 +991,13 @@ export class CharShapeDialog {
     this.outlineTypeSelect.value = String(p.outlineType || 0);
     this.emphasisSelect.value = String(p.emphasisDot ?? 0);
     this.kerningCheckbox.checked = p.kerning ?? false;
+    this.fontSpaceCheckbox.checked = p.useFontSpace ?? false;
 
     // 테두리/배경 탭
-    const bl = p.borderLeft;
+    for (const side of this.borderSideButtons.keys()) {
+      this.borderSides[side] = p[side] ? { ...p[side] } : { type: 0, width: 0, color: '#000000' };
+    }
+    const bl = Object.values(this.borderSides).find(border => border.type !== 0);
     if (bl) {
       this.borderTypeSelect.value = String(bl.type);
       // borderTypeSelect에 해당 값이 없으면 기본값(0) 사용
@@ -955,7 +1059,7 @@ export class CharShapeDialog {
     }
 
     // 속성 토글
-    for (const f of ['bold', 'italic', 'superscript', 'subscript'] as const) {
+    for (const f of ['bold', 'italic', 'superscript', 'subscript', 'emboss', 'engrave'] as const) {
       const active = this.attrBtns[f]?.classList.contains('active') || false;
       if (active !== (p[f] || false)) (mods as Record<string, unknown>)[f] = active;
     }
@@ -1020,6 +1124,9 @@ export class CharShapeDialog {
     // 확장 탭 — 커닝
     const kerning = this.kerningCheckbox.checked;
     if (kerning !== (p.kerning ?? false)) mods.kerning = kerning;
+    // [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸 — 종전 체크박스만 있고 읽지 않았다(감사 D5)
+    const fontSpace = this.fontSpaceCheckbox.checked;
+    if (fontSpace !== (p.useFontSpace ?? false)) mods.useFontSpace = fontSpace;
 
     // 언어별 배열
     this.saveLangFields();
@@ -1031,24 +1138,22 @@ export class CharShapeDialog {
       }
     }
 
-    // 글꼴 변경
-    const arrIdx = this.currentLang === 0 ? 0 : this.currentLang - 1;
-    const origFont = (p.fontFamilies || [])[arrIdx] || '';
-    if (this.fontSelect.value && this.fontSelect.value !== origFont) {
-      mods.fontName = this.fontSelect.value;
+    // 글꼴 변경 — [hwpx-cowork] 2026-12-02 언어별(saveLangFields 가 this.props.fontFamilies 에 모은다).
+    // 7개 언어가 모두 같은 글꼴이 되면 종전처럼 fontName(→ fontId), 언어마다 다르면 fontNames(→ 명령이 언어별 fontIds 로).
+    const origFamilies = p.fontFamilies || [];
+    const currFamilies = this.props?.fontFamilies || [];
+    if (currFamilies.length > 0 && JSON.stringify(origFamilies) !== JSON.stringify(currFamilies)) {
+      if (currFamilies.every((f) => f === currFamilies[0])) mods.fontName = currFamilies[0];
+      else (mods as Record<string, unknown>).fontNames = [...currFamilies];
     }
 
     // 테두리/배경 탭
-    const bType = parseInt(this.borderTypeSelect.value);
-    const bWidth = parseInt(this.borderWidthSelect.value);
-    const bColor = this.borderColorInput.value;
-    const origBl = p.borderLeft || { type: 0, width: 0, color: '#000000' };
-    if (bType !== origBl.type || bWidth !== origBl.width || bColor !== origBl.color) {
-      const border = { type: bType, width: bWidth, color: bColor };
-      mods.borderLeft = border;
-      mods.borderRight = border;
-      mods.borderTop = border;
-      mods.borderBottom = border;
+    for (const side of this.borderSideButtons.keys()) {
+      const border = this.borderSides[side];
+      const original = p[side] ?? { type: 0, width: 0, color: '#000000' };
+      if (border.type !== original.type || border.width !== original.width || border.color !== original.color) {
+        mods[side] = { ...border };
+      }
     }
 
     // 배경

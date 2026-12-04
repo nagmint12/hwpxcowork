@@ -978,3 +978,5 @@ impl DocumentCore {
 // [hwpx-cowork] 나뉜 칸 미룬 개체 띠 표의 문서별 분리.
 #[cfg(test)]
 mod split_cell_doc_scope_tests;
+#[cfg(test)]
+mod menu_insert_tests; // [hwpx-cowork] 2026-12-03 입력 메뉴 대조 — 칸 자리 책갈피·수식, 개체 든 문단 링크

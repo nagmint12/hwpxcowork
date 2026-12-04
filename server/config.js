@@ -209,7 +209,9 @@ export function loadConfig(root) {
   // 다시 켤 수 없다(config.experiments.contentFormat·HWPX_COWORK_CONTENT_FORMAT 을 줘도 끔. 사본 backups/mcp-v3-only_2026-12-03/)
   cfg.experiments = { ...obj(cfg.experiments), contentFormat: false };
   // 기관 서식 skill(v3 실험 — server/agency-flag.js, 2026-12-03): 기본 끔. 서버 시작 때 읽는다(바꾸면 재시작)
-  cfg.experiments.agencySkill = cfg.experiments.agencySkill === true;
+  // 설치한 앱(Windows 앱·설치 도우미 — isInstalledApp)은 칸이 없으면 켬(2026-12-04 0.7.7 — 사용자 결정 '켜는 걸 기본으로'). false 를 적으면 끈다. 중앙 서버(운영)는 그대로
+  cfg.experiments.agencySkill = cfg.experiments.agencySkill === true ||
+    (cfg.experiments.agencySkill === undefined && isInstalledApp(cfg));
   // MCP 연결은 v3 하나다(2026-12-03 사용자 지시 — 예전 연결 v1·v2·lean 은 지웠다). 옛 설정 config.mcp.defaultSurface 가 'v1'·'v2' 여도 v3 로 연다
   // (값은 읽고 버린다 — 알리기만). server/index.js·server/mcp2.js 는 이 값을 보지 않는다
   cfg.mcp = { ...obj(cfg.mcp) };

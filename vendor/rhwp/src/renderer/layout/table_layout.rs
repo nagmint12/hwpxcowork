@@ -3310,6 +3310,26 @@ impl LayoutEngine {
     /// 남기도록 흐름 높이에 반영된다. 반대로 제한이 꺼진 문단 기준 floating
     /// 개체는 표 행 높이를 밀지 않는다.
     pub(crate) fn non_inline_control_flow_height(&self, common: &CommonObjAttr) -> f64 {
+        let object_height = hwpunit_to_px(common.height as i32, self.dpi)
+            + hwpunit_to_px(common.margin.top as i32, self.dpi)
+            + hwpunit_to_px(common.margin.bottom as i32, self.dpi);
+        self.non_inline_flow_height_with(common, object_height)
+    }
+
+    /// [hwpx-cowork] 2026-12-02 개체를 아는 판 — 개체 높이 = 차지 상자 기록(위/아래 캡션 포함, `object_flow_box_height_px`).
+    /// 측정 `HeightMeasurer::non_inline_control_flow_height` 와 같은 값이다(K11b 가 측정만 바꿔 그리기 띠가 캡션을 빼던 것).
+    /// 개체를 모르는 옛 판(`non_inline_control_flow_height`)은 표 조각 자르기(`typeset/table/piece/cut.rs`) 같은 곳에 남아 있다.
+    pub(crate) fn non_inline_control_flow_height_of(
+        &self,
+        control: &Control,
+        common: &CommonObjAttr,
+    ) -> f64 {
+        let object_height =
+            crate::renderer::object_alignment::object_flow_box_height_px(control, common, self.dpi);
+        self.non_inline_flow_height_with(common, object_height)
+    }
+
+    fn non_inline_flow_height_with(&self, common: &CommonObjAttr, object_height: f64) -> f64 {
         if common.treat_as_char || !matches!(common.text_wrap, TextWrap::TopAndBottom) {
             return 0.0;
         }
@@ -3319,9 +3339,6 @@ impl LayoutEngine {
         if crate::renderer::float_placement::nested_float_escapes_to_page(common) {
             return 0.0;
         }
-        let object_height = hwpunit_to_px(common.height as i32, self.dpi)
-            + hwpunit_to_px(common.margin.top as i32, self.dpi)
-            + hwpunit_to_px(common.margin.bottom as i32, self.dpi);
         if matches!(common.vert_rel_to, VertRelTo::Para) {
             if common.flow_with_text {
                 hwpunit_to_px(topbottom_flow_vertical_offset_hu(common), self.dpi) + object_height
@@ -3373,7 +3390,8 @@ impl LayoutEngine {
                     ctrl,
                     cell_width_hu,
                 )
-                .map_or(0.0, |common| self.non_inline_control_flow_height(common))
+                // [hwpx-cowork] 2026-12-02 차지 상자(위/아래 캡션 포함) — 측정과 같은 값.
+                .map_or(0.0, |common| self.non_inline_control_flow_height_of(ctrl, common))
             })
             .fold(0.0, f64::max)
     }
@@ -3447,8 +3465,9 @@ impl LayoutEngine {
                 continue;
             }
             if matches!(common.text_wrap, TextWrap::TopAndBottom) {
+                // [hwpx-cowork] 2026-12-02 차지 상자(위/아래 캡션 포함) — 측정과 같은 값.
                 top_and_bottom_h =
-                    top_and_bottom_h.max(self.non_inline_control_flow_height(common));
+                    top_and_bottom_h.max(self.non_inline_control_flow_height_of(ctrl, common));
             } else {
                 other_h += self.cell_non_inline_control_flow_height(common);
             }
@@ -5187,25 +5206,31 @@ impl LayoutEngine {
                         (cx, cw, cy)
                     }
                 };
-                let cap_cell_ctx = table_meta
-                    .map(|(pi, ci)| CellContext {
-                        in_textbox: false,
-                        parent_para_index: pi,
-                        path: vec![CellPathEntry {
-                            control_index: ci,
-                            cell_index: 65534, // 캡션 식별 센티널
-                            cell_para_index: 0,
-                            text_direction: 0,
-                        }],
+                // [hwpx-cowork] 2026-12-02 중첩 표 캡션의 편집 경로 — 칸 안 표는 바깥 칸 경로(끝 = 이 표)의 끝을 캡션(65534)으로,
+                // 본문 표만 table_meta 평면 경로. 종전 차례는 upstream #4334 가 중첩 표에도 table_meta(칸 문단·컨트롤 번호)를 넘긴 뒤
+                // 중첩 표 캡션이 [{ci,65534,0}] 평면 경로가 되어, 편집기가 '본문 문단의 그 컨트롤 캡션'으로 읽고 글 넣기·지우기·Enter 가
+                // 모두 실패했다(운영 문서 사본 mx5pxlyqffa22b '[표 2] Sample' — '지정된 컨트롤이 표, 글상자 또는 그림이 아닙니다',
+                // `artifacts/caption-overlap-20261202/cmd-error-20261202/`). 나뉜 표 길(`table_partial.rs`)은 이미 이 차례다.
+                let cap_cell_ctx = enclosing_cell_ctx
+                    .as_ref()
+                    .map(|ctx| {
+                        let mut cc = ctx.clone();
+                        if let Some(last) = cc.path.last_mut() {
+                            last.cell_index = 65534;
+                            last.cell_para_index = 0;
+                        }
+                        cc
                     })
                     .or_else(|| {
-                        enclosing_cell_ctx.as_ref().map(|ctx| {
-                            let mut cc = ctx.clone();
-                            if let Some(last) = cc.path.last_mut() {
-                                last.cell_index = 65534;
-                                last.cell_para_index = 0;
-                            }
-                            cc
+                        table_meta.map(|(pi, ci)| CellContext {
+                            in_textbox: false,
+                            parent_para_index: pi,
+                            path: vec![CellPathEntry {
+                                control_index: ci,
+                                cell_index: 65534, // 캡션 식별 센티널
+                                cell_para_index: 0,
+                                text_direction: 0,
+                            }],
                         })
                     });
                 // [hwpx-cowork] 2026-11-04 캡션 영역을 넘는 캡션 내용은 그 영역으로 잘라 그린다(한/글 실측).

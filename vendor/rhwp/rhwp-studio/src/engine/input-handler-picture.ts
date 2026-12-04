@@ -18,6 +18,8 @@ import { clearObjectEditingPage, summarizeObjectSelection } from './object-selec
 import type { CellPathLike } from '@/core/types';
 import { showToast } from '@/ui/toast';
 import { isLockedLayoutControl } from './object-h2022';
+import { isSameNestedTablePath } from './table-bbox-cache';
+import { tablePageFrame } from './table-object-resize';
 
 type PictureObjectRef = {
   sec: number;
@@ -152,6 +154,79 @@ function controlToRef(ctrl: any, pageIndex?: number): PictureObjectRef {
     cellPath: ctrl.cellPath, noteRef: ctrl.noteRef, headerFooter: ctrl.headerFooter, missing: ctrl.missing, pageIndex };
 }
 
+/** [hwpx-cowork] 한/글의 Tab/Shift+Tab은 현재 쪽 개체를 순환하고 Alt+클릭은 겹친 개체만 순환한다. */
+export function cyclePageObjects(self: any, step: number, page: number, point?: { x: number; y: number }): boolean {
+  if (self.isFormMode?.()) return false;
+  const cursor = self.cursor;
+  const currentTable = cursor.getSelectedTableRef();
+  const currentPicture = cursor.getSelectedPictureRef();
+  let items = self.wasm.getPageControlLayout(page).controls.filter((c: any) => {
+    if (c.secIdx == null || c.paraIdx == null || c.controlIdx == null || c.headerFooter || c.noteRef ||
+        isMasterPageDecoration(c) || isLockedLayoutControl(self.wasm, c)) return false;
+    if (!point) return true;
+    if (c.type === 'line') return isLineControlHit(c, point.x, point.y);
+    return point.x >= c.x && point.x <= c.x + c.w && point.y >= c.y && point.y <= c.y + c.h;
+  });
+  if (!items.length || (point && items.length < 2)) return false;
+  // Alt 횟수마다 위에서 아래로, 키보드는 쪽의 개체 차례로 돈다.
+  if (point) items = items.sort((a: any, b: any) => isAboveControl(a, b) ? -1 : isAboveControl(b, a) ? 1 : 0);
+  const tablePath = (c: any) => {
+    const hit = self.wasm.hitTest(page, c.x + Math.min(2, c.w / 2), c.y + Math.min(2, c.h / 2));
+    const path = hit.cellPath;
+    if (path?.length > 1 && hit.parentParaIndex === c.paraIdx && hit.sectionIndex === c.secIdx &&
+        path.at(-1).controlIndex === c.controlIdx) {
+      const boxes = self.wasm.getTableCellBboxesByPath(c.secIdx, c.paraIdx, JSON.stringify(path));
+      const frame = tablePageFrame(boxes, page);
+      if (frame && Math.abs(frame.x - c.x) < 1 && Math.abs(frame.y - c.y) < 1 &&
+          Math.abs(frame.width - c.w) < 1 && Math.abs(frame.height - c.h) < 1) return path;
+    }
+    // 중첩 표의 내부 조회가 빗나가면 같은 번호의 바깥 표가 선택되지 않게 실제 쪽 상자도 대조한다.
+    try {
+      const f = self.wasm.getTableBBoxAtPage(c.secIdx, c.paraIdx, c.controlIdx, page);
+      if (Math.abs(f.x - c.x) < 1 && Math.abs(f.y - c.y) < 1 &&
+          Math.abs(f.width - c.w) < 1 && Math.abs(f.height - c.h) < 1) return undefined;
+    } catch { /* 바깥 표 주소로 조회할 수 없는 칸 안 표 */ }
+    return null;
+  };
+  const current = items.findIndex((c: any) => {
+    if (currentPicture) return matchesControlRef(c, currentPicture, currentPicture.type);
+    if (c.type !== 'table' || !currentTable || currentTable.sec !== c.secIdx || currentTable.ppi !== c.paraIdx) return false;
+    const path = tablePath(c);
+    return path ? isSameNestedTablePath(currentTable.cellPath, path)
+      : path === undefined && !currentTable.cellPath && currentTable.ci === c.controlIdx;
+  });
+  const index = current < 0 ? (step > 0 ? 0 : items.length - 1) : (current + items.length + step) % items.length;
+  const next = items[index];
+  const path = next.type === 'table' ? tablePath(next) : undefined;
+  if (path === null) return false;
+  cursor.clearSelection();
+  cursor.exitCellSelectionMode();
+  self.cellSelectionRenderer?.clear();
+  self.selectionRenderer.clear();
+  self.exitPictureObjectSelectionIfNeeded();
+  if (cursor.isInTableObjectSelection()) {
+    cursor.exitTableObjectSelection();
+    self.tableObjectRenderer?.clear();
+    self.eventBus.emit('table-object-selection-changed', false);
+  }
+  if (next.type === 'table') {
+    cursor.enterTableObjectSelectionDirect(next.secIdx, next.paraIdx, path?.[0].controlIndex ?? next.controlIdx, path);
+    self.renderTableObjectSelection();
+    self.eventBus.emit('table-object-selection-changed', true);
+  } else {
+    const r = controlToRef(next, page);
+    cursor.enterPictureObjectSelectionDirect(r.sec, r.ppi, r.ci, r.type, r.cellIdx, r.cellParaIdx,
+      r.headerFooter, r.outerTableControlIdx, r.cellPath, r.noteRef, r.missing, page);
+    self.renderPictureObjectSelection();
+    self.eventBus.emit('picture-object-selection-changed', true);
+  }
+  self.active = true;
+  self.caret.hide();
+  self.fieldMarker.hide();
+  self.eventBus.emit('command-state-changed');
+  self.textarea.focus();
+  return true;
+}
 /**
  * [Task #2230] 그림 미지정 placeholder 에 그림 지정 — 파일 선택 후
  * assignPictureImage 커맨드를 스냅샷(Undo 지원)으로 실행한다.

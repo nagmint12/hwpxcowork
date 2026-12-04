@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { hyperlinkAtPointer, hoverHyperlink, rememberHyperlinkClick, followHyperlinkClick } from './input-handler-hyperlink';
+import { cyclePageObjects } from './input-handler-picture';
 import { t } from '../i18n/index.ts';
 import type { ContextMenuItem } from '@/ui/context-menu';
 import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-target';
@@ -9,12 +10,14 @@ import * as _connector from './input-handler-connector';
 import { MoveLineEndpointCommand, SetZOrderCommand } from './command';
 import { computeLineEndpointRecord } from './object-drag-record';
 import { emitHeaderFooterModeChanged } from './header-footer-mode';
-import { cacheTableCellBboxes, ensureTableCellBboxCache } from './table-bbox-cache';
+import { cacheTableCellBboxes, ensureTableCellBboxCache, isSameNestedTablePath } from './table-bbox-cache';
 import type { CellBbox } from '@/core/types';
+import type { TableRef } from './table-bbox-cache';
+import { atTableCorner, pageCells, resizeWholeTable, startTableHandle, tableHandleFrame, tablePageFrame } from './table-object-resize';
 import { shouldStartPersistentTableResize } from './table-resize-updates';
 // [hwpx-cowork] E1 e: 한/글 2022 경계 잡힘 띠(화면 px ±1)·오른쪽 바깥선 바깥의 표 옮기기 띠·위 바깥선 옮기기.
 import { borderGrabTolerance, isTableMoveBand } from './table-resize-renderer';
-import { isTableMoveBorderAt, startTableMoveFromBorder, topLevelTableRowCount } from './input-handler-table';
+import { isTableMoveBorderAt, selectTableObjectFromResize, startTableMoveFromBorder, topLevelTableRowCount } from './input-handler-table';
 
 function protectedCellKey(hit: any): string | null {
   if (!hit || hit.isTextBox) return null;
@@ -197,22 +200,33 @@ function startCellSelectionDragCandidate(this: any, e: MouseEvent, cellRC: { row
   };
 }
 
-function resolveTableResizeHit(
+export function resolveTableResizeHit(
   self: any,
   pageIdx: number,
-  _pageX: number,
-  _pageY: number,
-): { tableRef: { sec: number; ppi: number; ci: number; pageHint?: number }; bboxes: any[]; pageBboxes: any[] } | null {
-  // 일반 클릭에서 새 bbox를 만들면 대형/중첩 표 문서가 수 초 동안 멈춘다.
-  // 리사이즈 시작은 이미 확보된 bbox 캐시가 있을 때만 판정하고, 없으면 텍스트 클릭으로 처리한다.
-  // 캐시는 hover 경로(ensureTableCellBboxCache)가 표 진입 시 채워 둔다 (#4117).
-  if (self.cachedTableRef && self.cachedCellBboxes?.length) {
-    const pageBboxes = self.cachedCellBboxes.filter((b: any) => b.pageIndex === pageIdx);
-    if (pageBboxes.length > 0) {
-      return { tableRef: self.cachedTableRef, bboxes: self.cachedCellBboxes, pageBboxes };
+  pageX: number,
+  pageY: number,
+  hit: ReturnType<import('@/core/wasm-bridge').WasmBridge['hitTest']>,
+): { tableRef: TableRef; bboxes: CellBbox[]; pageBboxes: CellBbox[] } | null {
+  // [hwpx-cowork] 이동 이벤트와 mousedown 사이에 한 프레임도 없을 수 있다. 누른 쪽의
+  // hitTest에서 표 신원을 얻어 캐시를 채운다. 본문 클릭으로 문서 전체 표를 조회하지 않는다.
+  const zoom = self.viewportManager.getZoom();
+  let inner = hit;
+  if (hit.parentParaIndex === undefined) {
+    const cached: CellBbox[] = self.cachedCellBboxes ?? [];
+    const pageBboxes = cached.filter(b => b.pageIndex === pageIdx);
+    if (self.cachedTableRef && (atTableCorner(tablePageFrame(pageBboxes, pageIdx), pageX, pageY, zoom) ||
+        self.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom)) ||
+        isTableMoveBand(pageX, pageY, pageBboxes, zoom, () => topLevelTableRowCount(self, self.cachedTableRef)))) {
+      return { tableRef: self.cachedTableRef, bboxes: cached, pageBboxes };
     }
+    const inset = 4 / zoom;
+    inner = self.wasm.hitTest(pageIdx, pageX - inset, pageY - inset);
   }
-  return null;
+  if (inner.parentParaIndex === undefined || inner.controlIndex === undefined ||
+      (inner.isTextBox && (inner.cellPath?.length ?? 0) < 2)) return null;
+  const ref = { sec: inner.sectionIndex, ppi: inner.parentParaIndex, ci: inner.controlIndex, path: inner.cellPath };
+  const bboxes = ensureTableCellBboxCache<CellBbox>(self, ref, pageIdx);
+  return bboxes ? { tableRef: ref, bboxes, pageBboxes: bboxes.filter(b => b.pageIndex === pageIdx) } : null;
 }
 
 function updateCellSelectionDrag(this: any, e: MouseEvent): void {
@@ -411,6 +425,18 @@ export function onClick(this: any, e: MouseEvent): void {
     return;
   }
 
+  if (e.button === 0 && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const sc = this.container.querySelector('#scroll-content')!;
+    const rect = sc.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const page = this.virtualScroll.getPageAtPoint(x, y);
+    const zoom = this.viewportManager.getZoom();
+    if (cyclePageObjects(this, 1, page, {
+      x: (x - this.virtualScroll.getPageLeftResolved(page, sc.clientWidth)) / zoom,
+      y: (y - this.virtualScroll.getPageOffset(page)) / zoom,
+    })) { e.preventDefault(); return; }
+  }
+
   // 표 객체 선택 중 클릭 처리
   if (this.cursor.isInTableObjectSelection()) {
     // 우클릭 → 표 객체 선택 유지 (컨텍스트 메뉴에서 처리)
@@ -429,31 +455,37 @@ export function onClick(this: any, e: MouseEvent): void {
         const cy = e.clientY - cr.top;
         const pi = this.virtualScroll.getPageAtPoint(cx, cy);
         const po = this.virtualScroll.getPageOffset(pi);
-        const pw = this.virtualScroll.getPageWidth(pi);
         const pl = this.virtualScroll.getPageLeftResolved(pi, sc.clientWidth);
         const px = (cx - pl) / zoom;
         const py = (cy - po) / zoom;
         try {
           const handleDir = this.tableObjectRenderer?.getHandleAtPoint(cx, cy);
+          const tableRef = {sec:ref.sec, ppi:ref.ppi, ci:ref.ci, path:ref.cellPath};
+          const bbox = tablePageFrame(pageCells(this.wasm, tableRef, pi), pi);
+          if (bbox && handleDir && handleDir !== 'rotate') {
+            startTableHandle(this, tableRef, handleDir, bbox, e);
+            return;
+          }
           let enterCellHit: any = null;
           if (!handleDir) {
             const hit = this.wasm.hitTest(pi, px, py);
-            if (!hit.isTextBox &&
+            if ((!hit.isTextBox || (hit.cellPath?.length ?? 0) > 1) &&
                 hit.sectionIndex === ref.sec &&
                 hit.parentParaIndex === ref.ppi &&
                 hit.controlIndex === ref.ci &&
+                (!ref.cellPath || ref.cellPath.length < 2 || isSameNestedTablePath(ref.cellPath, hit.cellPath)) &&
                 !this.isTableBorderClick(pi, px, py, hit.sectionIndex, hit.parentParaIndex, hit.controlIndex)) {
               enterCellHit = hit;
             }
           }
-          const bbox = this.wasm.getTableBBoxAtPage(ref.sec, ref.ppi, ref.ci, pi);
-          if (px >= bbox.x && px <= bbox.x + bbox.width &&
+          if (bbox && px >= bbox.x && px <= bbox.x + bbox.width &&
               py >= bbox.y && py <= bbox.y + bbox.height) {
+            if (ref.cellPath?.length > 1 && !enterCellHit) return;
             clickedInsideSelectedTable = true;
             e.preventDefault();
             this.isMoveDragging = true;
             this.moveDragState = {
-              tableRef: { sec: ref.sec, ppi: ref.ppi, ci: ref.ci },
+              tableRef,
               pageIndex: pi,
               startPageX: px, startPageY: py,
               totalDeltaH: 0, totalDeltaV: 0,
@@ -735,7 +767,7 @@ export function onClick(this: any, e: MouseEvent): void {
     if (e.button === 2) return;
     // Shift+경계 클릭은 아래 셀 범위 선택이 소유한다. 지속 가능한 일반
     // geometry만 drag listener와 marker lifecycle을 시작한다.
-    if (shouldStartPersistentTableResize(e.button, e.shiftKey) && this.tableResizeRenderer) {
+    if (shouldStartPersistentTableResize(e.button) && this.tableResizeRenderer) {
       const ctx = this.cursor.getCellTableContext();
       if (ctx) {
         try {
@@ -764,6 +796,11 @@ export function onClick(this: any, e: MouseEvent): void {
             const pageX = (contentX - pageLeft) / zoom;
             const pageY = (contentY - pageOffset) / zoom;
             const pageBboxes = bboxes.filter((b: any) => b.pageIndex === pageIdx);
+            const frame = tablePageFrame(pageBboxes, pageIdx);
+            if (frame && atTableCorner(frame, pageX, pageY, zoom) && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+              startTableHandle(this, ref, 'se', frame, e);
+              return;
+            }
             if (isTableMoveBand(pageX, pageY, pageBboxes, zoom, () => topLevelTableRowCount(this, ref))
               && startTableMoveFromBorder.call(this, ref, pageIdx, pageX, pageY)) {
               e.preventDefault();
@@ -773,7 +810,7 @@ export function onClick(this: any, e: MouseEvent): void {
             const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom));
             if (edge) {
               e.preventDefault();
-              this.startResizeDrag(edge, pageX, pageY, pageBboxes);
+              this.startResizeDrag(edge, pageX, pageY, pageBboxes, e);
               this.textarea.focus();
               return;
             }
@@ -838,10 +875,17 @@ export function onClick(this: any, e: MouseEvent): void {
   // 페이지 내 좌표 (줌 역산)
   const pageX = (contentX - pageLeft) / zoom;
   const pageY = (contentY - pageOffset) / zoom;
+  let pageHit: ReturnType<import('@/core/wasm-bridge').WasmBridge['hitTest']> | undefined;
+  const hitAtClick = () => pageHit ??= this.wasm.hitTest(pageIdx, pageX, pageY);
 
   // 표 경계선 클릭 → 리사이즈 드래그 시작
-  if (shouldStartPersistentTableResize(e.button, e.shiftKey) && this.tableResizeRenderer) {
-    const resizeHit = resolveTableResizeHit(this, pageIdx, pageX, pageY);
+  if (shouldStartPersistentTableResize(e.button) && this.tableResizeRenderer) {
+    const resizeHit = resolveTableResizeHit(this, pageIdx, pageX, pageY, hitAtClick());
+    const frame = resizeHit && tablePageFrame(resizeHit.pageBboxes, pageIdx);
+    if (resizeHit && frame && atTableCorner(frame, pageX, pageY, zoom) && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      startTableHandle(this, resizeHit.tableRef, 'se', frame, e);
+      return;
+    }
     if (resizeHit && isTableMoveBand(pageX, pageY, resizeHit.pageBboxes, zoom,
       () => topLevelTableRowCount(this, resizeHit.tableRef))
       && startTableMoveFromBorder.call(this, resizeHit.tableRef, pageIdx, pageX, pageY)) {
@@ -854,7 +898,7 @@ export function onClick(this: any, e: MouseEvent): void {
       : null;
     if (edge) {
       e.preventDefault();
-      this.startResizeDrag(edge, pageX, pageY, resizeHit!.pageBboxes);
+      this.startResizeDrag(edge, pageX, pageY, resizeHit!.pageBboxes, e);
       this.textarea.focus();
       return;
     }
@@ -1056,7 +1100,7 @@ export function onClick(this: any, e: MouseEvent): void {
   }
 
   try {
-    const hit = this.wasm.hitTest(pageIdx, pageX, pageY);
+    const hit = hitAtClick();
 
     // 머리말/꼬리말 마커 para_index(usize::MAX - hf_idx) 감지 → 무시
     if (hit.paragraphIndex >= 0xFFFFFF00) {
@@ -1613,6 +1657,10 @@ export function onContextMenu(this: any, e: MouseEvent): void {
 }
 
 export function onMouseMove(this: any, e: MouseEvent): void {
+  if (this.tableHandleDrag) {
+    this.tableObjectRenderer?.renderDragPreview(tableHandleFrame(this, this.tableHandleDrag, e), this.viewportManager.getZoom());
+    return;
+  }
   // 창 밖에서 놓아 mouseup을 받지 못했다면 다음 이동을 새 편집으로 확정하지 않는다.
   if (e.buttons === 0 && this.cancelObjectDragPreview()) return;
   // 연결선 드로잉 모드: 연결점 오버레이 + 프리뷰
@@ -1861,7 +1909,7 @@ export function onMouseMove(this: any, e: MouseEvent): void {
         n: 'ns-resize', s: 'ns-resize',
         e: 'ew-resize', w: 'ew-resize',
       };
-      this.container.style.cursor = cursorMap[dir] ?? '';
+      this.container.style.cursor = this.tableHandlesLocked ? 'not-allowed' : cursorMap[dir] ?? '';
     } else {
       // 핸들 밖이면 표 내부인지 확인 → move 커서
       const ref = this.cursor.getSelectedTableRef();
@@ -1947,6 +1995,10 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
     // 직전 표 bbox 캐시로 한 번 더 경계선을 확인해 세로 경계 hover가 끊기지 않게 한다.
     if (this.cachedCellBboxes && this.cachedCellBboxes.length > 0) {
       const pageBboxes = this.cachedCellBboxes.filter((b: any) => b.pageIndex === pageIdx);
+      if (atTableCorner(tablePageFrame(pageBboxes, pageIdx), pageX, pageY, zoom)) {
+        this.container.style.cursor = 'nwse-resize';
+        return;
+      }
       const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes, borderGrabTolerance(zoom));
       if (edge && isTableMoveBorderAt(this, edge, pageBboxes, this.cachedTableRef)) {
         this.tableResizeRenderer.clear();
@@ -2000,6 +2052,10 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
   // 경계선 감지
   // ensureTableCellBboxCache 는 쪽 상자 일반형으로 돌려주지만 이 표 길에서는 칸 상자(getTableCellBboxes)다.
   const cellBoxes = pageBboxes as CellBbox[];
+  if (atTableCorner(tablePageFrame(cellBoxes, pageIdx), pageX, pageY, zoom)) {
+    this.container.style.cursor = 'nwse-resize';
+    return;
+  }
   if (isTableMoveBand(pageX, pageY, cellBoxes, zoom, () => topLevelTableRowCount(this, tableRef))) {
     hideProtectedCellHover(this);
     this.tableResizeRenderer.clear();
@@ -2039,6 +2095,16 @@ export function onMouseUp(this: any, e: MouseEvent): void {
 }
 
 function finishMouseUp(this: any, _e: MouseEvent): void {
+  const handle = this.tableHandleDrag;
+  if (handle) {
+    this.tableHandleDrag = null;
+    this.tableObjectRenderer?.clearDragPreview();
+    try {
+      resizeWholeTable(this, handle.ref, handle.frame, tableHandleFrame(this, handle, _e));
+      selectTableObjectFromResize.call(this, handle.ref);
+    } finally { this.container.style.cursor = ''; }
+    return;
+  }
   // 그림 배치 모드 마우스업 → 삽입 실행
   if (this.imagePlacementMode && this.imagePlacementDrag && this.imagePlacementData) {
     this.finishImagePlacement(_e);

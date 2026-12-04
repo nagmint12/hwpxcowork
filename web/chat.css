@@ -177,4 +177,54 @@
   .ct-me { max-width: 100%; }
   .csm-row { flex-wrap: wrap; }
   .csm-acts { max-width: 100%; justify-content: flex-start; }
+  .csm-row > .csm-main { flex-basis: calc(100% - 30px); }   /* 2026-12-03 좁은 창: 단추 줄은 이름 아래로(이름 칸이 몇 글자로 눌리지 않게) */
 }
+.csm-badge { white-space: nowrap; }
+
+/* 기관 서식 skill(2026-12-03 — chat.js AgencyDetail·DocPicker, 서버 features.agencySkill 일 때만 보인다) */
+.csm-badge.s-agency { color: var(--ai); border-color: var(--ai); background: var(--ai-soft); }
+.csm-acts .csm-agency.on { background: var(--ai-soft); border-color: var(--ai); color: var(--ai); }
+.csm-row:has(> .agd) { flex-wrap: wrap; }
+.agd { flex: 1 0 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--bg); font-size: 9pt; display: flex; flex-direction: column; gap: 8px; }
+.agd-wait { display: flex; gap: 6px; align-items: center; }
+.agd-sec { display: flex; flex-direction: column; gap: 3px; }
+.agd-h { font-weight: 600; font-size: 9pt; }
+.agd-h .muted { font-weight: 400; font-size: 8.25pt; margin-left: 4px; }
+.agd-ex { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.agd-exn { flex: 0 0 auto; color: var(--ai); }
+.agd-exl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agd-ex .muted { flex: 0 0 auto; font-size: 8.25pt; }
+.agd-ex .spacer, .agd-foot .spacer, .chat-learn .spacer { flex: 1; }
+.agd-note { font-size: 8.25pt; }
+.agd-chips, .agd-prompts { display: flex; flex-wrap: wrap; gap: 4px; }
+.agd .chip, .chat-agency-prompts .chip { font: inherit; font-size: 8.25pt; padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
+.agd-prompt, .chat-agency-prompts .chip { cursor: pointer; border-color: var(--ai) !important; color: var(--ai) !important; }
+.agd-prompt:hover, .chat-agency-prompts .chip:hover { background: var(--ai-soft) !important; }
+.agd-prompt:disabled { opacity: .5; cursor: default; }
+.agd-part { font-size: 8.25pt; display: flex; flex-wrap: wrap; gap: 3px 6px; align-items: baseline; }
+.agd-part b { font-weight: 600; }
+.agd .agd-slot { border-style: dashed; color: var(--muted); }
+.agd-custom { display: flex; gap: 6px; align-items: flex-end; }
+.agd-custom textarea { flex: 1; min-width: 0; font: inherit; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); resize: vertical; }
+.agd-samples { display: flex; flex-direction: column; gap: 2px; font-size: 8.25pt; }
+.agd-sample { color: var(--accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agd-sample:hover { text-decoration: underline; }
+.agd-foot { display: flex; gap: 6px; align-items: center; font-size: 8.25pt; }
+.ct-skillsaved { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 4px 8px; border-radius: 7px; background: var(--ai-soft); color: var(--ai); font-size: 8.25pt; }
+.ct-skillsaved .spacer { flex: 1; }
+.chat-agency-prompts, .chat-learn { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 8.25pt; }
+.chat-learn { padding: 3px 7px; border-radius: 7px; border: 1px dashed var(--ai); background: var(--ai-soft); }
+.chat-learn .btnlike { display: inline-flex; align-items: center; cursor: pointer; }
+.agd-picker .agd-pq { width: 100%; box-sizing: border-box; margin: 6px 0; }
+.agd-plist { max-height: 46vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 6px; padding: 3px; margin-bottom: 8px; }
+.chat-win label.agd-pdoc { flex-direction: row; align-items: center; gap: 8px; margin: 0; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
+.chat-win label.agd-pdoc:hover, .chat-win label.agd-pdoc.on { background: var(--ai-soft); }
+.agd-pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-win label.agd-pdoc input[type=checkbox] { width: auto; flex: 0 0 auto; margin: 0; display: inline-block; }
+.agd-pdoc .muted { flex: 0 0 auto; font-size: 8.25pt; }
+
+/* 삭제한 기본 skill(2026-12-04 — chat.js SkillManager, 서버 /api/chat/builtins/removed 가 있을 때만) */
+.csm-removed { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+.csm-removed > summary { cursor: pointer; color: var(--muted); font-size: 9pt; padding: 2px 4px; }
+.csm-removed[open] > summary { margin-bottom: 4px; }
+.csm-removed-row .csm-main b { color: var(--muted); }

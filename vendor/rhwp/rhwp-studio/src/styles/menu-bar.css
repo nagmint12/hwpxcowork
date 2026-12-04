@@ -99,6 +99,11 @@
 
 .menu-item.open > .menu-dropdown {
   display: block;
+  /* [hwpx-cowork] 2026-12-03 입력(948px)·서식(851px) 메뉴가 창보다 길면 아래 항목을 누를 수 없었다(운영 점검
+     livecheck/RESULT.md 결함 1). 창 안으로 높이를 묶고 세로 스크롤 — --menu-top 은 MenuBar.show() 가 둔다. */
+  max-height: calc(100vh - var(--menu-top, 34px) - 4px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* 메뉴 항목 */
@@ -242,4 +247,15 @@
 
 .md-sub:not(.disabled):hover > .md-sub-panel {
   display: block;
+}
+
+/* [hwpx-cowork] 2026-12-03 메뉴 펼침이 스크롤 상자가 되면 그 안의 absolute 하위 메뉴가 잘린다 → 화면 기준(fixed)으로 띄우고
+   자리는 MenuBar.placeSubPanel() 이 하위 메뉴 줄 오른쪽(모자라면 왼쪽)·창 안으로 둔다. 좁은 화면(600px 이하)의
+   '펼침 안에 넣기'(command-ribbon.css position: static)가 더 구체적이라 그대로 이긴다. */
+.menu-dropdown .md-sub-panel {
+  position: fixed;
+  left: var(--sub-left, 0);
+  top: var(--sub-top, 0);
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
 }

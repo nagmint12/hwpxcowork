@@ -10,7 +10,11 @@
  * 레이아웃: 좌측(탭+컨텐츠) + 우측(버튼) 패턴
  * CSS 접두어: pp-
  */
-import { objectInfo, setObjectLock, type ObjectAddrLike } from '@/engine/object-h2022'; // [hwpx-cowork] 개체 보호하기
+import { objectInfo, setObjectLock, getPictureEffects, setPictureEffects, setShapePictureFill, type ObjectAddrLike, type PictureEffectsValue } from '@/engine/object-h2022';
+import {
+  PICTURE_EFFECT_DEFAULTS, buildPictureEffectFields, effectsToForm, fillPictureEffectInputs, formToEffects, readPictureEffectInputs,
+  type PictureEffectInputs, type PictureEffectSection,
+} from './h2022-object-dialogs'; // [hwpx-cowork] 2026-12-02 그림의 그림자·반사·네온·옅은 테두리 탭
 import type { PictureProperties, ShapeProperties, CellPathLike } from '@/core/types';
 import type { WasmBridge } from '@/core/wasm-bridge';
 import type { EventBus } from '@/core/event-bus';
@@ -19,6 +23,7 @@ import { userSettings } from '@/core/user-settings';
 import { enableDialogDrag } from './dialog-drag';
 import {
   buildPicturePropsPatch,
+  displayedImageScale,
   displayedMm,
   resolvePicturePropsApplyTarget,
   type PicturePropsApplyForm,
@@ -186,6 +191,12 @@ export class PicturePropsDialog {
   private fillSolidRadio!: HTMLInputElement;
   private fillGradientRadio!: HTMLInputElement;
   private fillImageCheck!: HTMLInputElement;
+  private pendingFillImage?: Uint8Array;
+  private fillFilePicker?: HTMLInputElement;
+  private fillFileStatus!: HTMLElement;
+  private fillFileReady = true;
+  private updateFillControls?: () => void;
+  private okButton!: HTMLButtonElement;
   private solidFaceColor!: HTMLInputElement;
   private solidPatColor!: HTMLInputElement;
   private solidPatternSelect!: HTMLSelectElement;
@@ -230,6 +241,7 @@ export class PicturePropsDialog {
   private picEmbedCheck!: HTMLInputElement;
   private picScaleXInput!: HTMLInputElement;
   private picScaleYInput!: HTMLInputElement;
+  private picScaleEdited = { x: false, y: false };
   private picKeepRatioCheck!: HTMLInputElement;
   private picCropLeftInput!: HTMLInputElement;
   private picCropTopInput!: HTMLInputElement;
@@ -312,13 +324,17 @@ export class PicturePropsDialog {
     this.originalHeight = this.props.height;
     this.rebuildTabs();
     this.populateFromProps();
+    this.updateFillControls?.();
     this.h2022PopulateLock();
+    this.populateImageEffects(); // [hwpx-cowork] 2026-12-02 그림 효과 탭
     this.switchTab(0);
     document.body.appendChild(this.overlay);
     setTimeout(() => this.widthInput?.select(), 50);
   }
 
   hide(): void {
+    this.fillFilePicker = undefined;
+    this.pendingFillImage = undefined;
     this.overlay?.remove();
   }
 
@@ -371,6 +387,7 @@ export class PicturePropsDialog {
     const rightCol = document.createElement('div');
     rightCol.className = 'cs-right-col';
     const okBtn = document.createElement('button');
+    this.okButton = okBtn;
     okBtn.className = 'dialog-btn dialog-btn-primary';
     okBtn.textContent = i18nText('dialog.pictureProps.okBtn.text');
     okBtn.addEventListener('click', () => this.handleOk());
@@ -394,6 +411,12 @@ export class PicturePropsDialog {
     enableDialogDrag(this.dialog, titleBar);
   }
 
+  /** [hwpx-cowork] 2026-12-03 열린 창에서 탭 하나를 바로 보인다(상단 '그림' 메뉴의 '그림 자르기' → 그림 탭). 없는 탭이면 그대로. */
+  showTab(id: string): void {
+    const idx = this.tabs.findIndex((t) => t.dataset.tab === id);
+    if (idx >= 0) this.switchTab(idx);
+  }
+
   private switchTab(idx: number): void {
     this.tabs.forEach((t, i) => t.classList.toggle('active', i === idx));
     this.panels.forEach((p, i) => p.classList.toggle('active', i === idx));
@@ -401,11 +424,17 @@ export class PicturePropsDialog {
 
   /** 개체 타입에 따라 탭을 재구성한다 */
   private rebuildTabs(): void {
+    this.fillFilePicker = undefined;
+    this.pendingFillImage = undefined;
+    this.updateFillControls = undefined;
+    this.fillFileReady = true;
+    this.okButton.disabled = false;
     this.tabGroup.replaceChildren();
     this.body.replaceChildren();
     this.tabs = [];
     this.panels = [];
     this.sizeLockControls = [];
+    this.imageEffectInputs = {}; // [hwpx-cowork] 2026-12-02 탭을 다시 지으면 그림 효과 칸도 새로
 
     const tabIds = this.objectType === 'ole' ? OLE_TAB_IDS
       : this.objectType === 'line' ? LINE_TAB_IDS
@@ -429,10 +458,12 @@ export class PicturePropsDialog {
       fill: () => this.buildFillPanel(),
       textbox: () => this.buildTextboxPanel(),
       picture: () => this.buildPicturePanel(),
-      shadow: () => this.buildShadowPanel(),
-      reflection: () => this.buildReflectionPanel(),
-      glow: () => this.buildGlowPanel(),
-      softEdge: () => this.buildSoftEdgePanel(),
+      // [hwpx-cowork] 2026-12-02 그림은 이 네 탭이 그림 효과(hp:effects)를 고친다 — 종전에는 그림자 탭이 도형 칸(그림 패치에 안 실림)이고
+      // 반사·네온·옅은 테두리 탭은 모든 칸이 꺼진 채 늘 '없음'이었다(감사 artifacts/menu-parity-20261202/audit/picture.md).
+      shadow: () => this.objectType === 'image' ? this.buildImageEffectPanel('shadow') : this.buildShadowPanel(),
+      reflection: () => this.objectType === 'image' ? this.buildImageEffectPanel('reflection') : this.buildReflectionPanel(),
+      glow: () => this.objectType === 'image' ? this.buildImageEffectPanel('glow') : this.buildGlowPanel(),
+      softEdge: () => this.objectType === 'image' ? this.buildImageEffectPanel('softEdge') : this.buildSoftEdgePanel(),
     };
     tabIds.forEach((id) => {
       const builder = builders[id];
@@ -549,9 +580,11 @@ export class PicturePropsDialog {
     });
     // 본문 위치(P)
     wrapRow.appendChild(this.label(i18nText('dialog.pictureProps.label.label.xdcba02')));
+    // [hwpx-cowork] 2026-12-03 본문 위치를 읽고 쓴다(감사 picture.md '없음' — 종전 늘 꺼짐). 값은 HWPX textFlow 네 가지
+    // (BOTH_SIDES·LEFT_ONLY·RIGHT_ONLY·LARGEST_ONLY)라 저장할 수 없는 '작은 쪽'은 뺐다. 어울림 배치일 때만 켠다.
     this.bodyPosSelect = this.selectEl([
-      ['Both', i18nText('dialog.pictureProps.selectEl.label')], ['Left', i18nText('dialog.pictureProps.selectEl.label.x8d60c4')], ['Right', i18nText('dialog.pictureProps.selectEl.label.x19b0fb')],
-      ['Larger', i18nText('dialog.pictureProps.selectEl.label.x59769c')], ['Smaller', i18nText('dialog.pictureProps.buildBasicPanel.label.x24be6e')],
+      ['BothSides', i18nText('dialog.pictureProps.selectEl.label')], ['LeftOnly', i18nText('dialog.pictureProps.selectEl.label.x8d60c4')], ['RightOnly', i18nText('dialog.pictureProps.selectEl.label.x19b0fb')],
+      ['LargestOnly', i18nText('dialog.pictureProps.selectEl.label.x59769c')],
     ]);
     this.bodyPosSelect.disabled = true;
     wrapRow.appendChild(this.bodyPosSelect);
@@ -572,7 +605,8 @@ export class PicturePropsDialog {
     hPosRow.appendChild(this.horzRelSelect);
     hPosRow.appendChild(this.unit(i18nText('dialog.pictureProps.unit.label')));
     this.horzAlignSelect = this.selectEl([
-      ['Left', i18nText('dialog.pictureProps.selectEl.label.x8d60c4')], ['Center', i18nText('dialog.pictureProps.selectEl.label.x55b22e')], ['Right', i18nText('dialog.pictureProps.selectEl.label.x19b0fb')], ['Outside', i18nText('dialog.pictureProps.selectEl.label.x634f07')],
+      ['Left', i18nText('dialog.pictureProps.selectEl.label.x8d60c4')], ['Center', i18nText('dialog.pictureProps.selectEl.label.x55b22e')], ['Right', i18nText('dialog.pictureProps.selectEl.label.x19b0fb')],
+      ['Inside', i18nText('dialog.pictureProps.selectEl.label.inside')], ['Outside', i18nText('dialog.pictureProps.selectEl.label.x634f07')],
     ]);
     hPosRow.appendChild(this.horzAlignSelect);
     hPosRow.appendChild(this.unit(i18nText('dialog.pictureProps.unit.label.x63402b')));
@@ -620,6 +654,8 @@ export class PicturePropsDialog {
     spRow.classList.add('pp-pos-detail');
     const spLabel = this.checkboxLabel(i18nText('dialog.pictureProps.checkboxLabel.label.xa04bbc'));
     this.samePageCheck = spLabel.querySelector('input') as HTMLInputElement;
+    // [hwpx-cowork] 2026-12-03 개체와 조판 부호를 항상 같은 쪽에 놓기 = HWPX hp:pos holdAnchorAndSO(엔진 keepWithAnchor) —
+    // 엔진이 값을 줄 때 켠다(populateFromProps).
     this.samePageCheck.disabled = true;
     spRow.appendChild(spLabel);
     posFs.appendChild(spRow);
@@ -801,6 +837,7 @@ export class PicturePropsDialog {
       btn.disabled = true;
       btn.addEventListener('click', () => {
         this.captionBtns.forEach((b, j) => b.classList.toggle('active', j === i));
+        this.updateCaptionOptions();
       });
       grid.appendChild(btn);
       this.captionBtns.push(btn);
@@ -824,7 +861,8 @@ export class PicturePropsDialog {
     // 개체와의 간격
     const capRow2 = this.row();
     capRow2.appendChild(this.label(i18nText('dialog.pictureProps.label.label.x2fb242')));
-    this.captionGapInput = this.numberInput(0);
+    // [hwpx-cowork] 한/글 2022에서 간격 -2 mm는 -567 HWPUNIT로 그대로 저장된다.
+    this.captionGapInput = this.numberInput(undefined, undefined, 0.01);
     this.captionGapInput.value = '3.00';
     this.captionGapInput.disabled = true;
     capRow2.appendChild(this.captionGapInput);
@@ -887,7 +925,8 @@ export class PicturePropsDialog {
     row2.appendChild(this.unit('mm'));
     lineFs.appendChild(row2);
 
-    if (this.objectType === 'ole') return panel;
+    // [hwpx-cowork] 한/글 화살표에는 양 끝점이 필요하고 사각형 모서리 곡률은 도형의 속성이다.
+    if (this.objectType === 'ole' || this.objectType === 'image') return panel;
 
     // ── 화살표 ──
     const arrowFs = this.fieldset(i18nText('dialog.pictureProps.fieldset.label.xef18fc'));
@@ -1057,9 +1096,11 @@ export class PicturePropsDialog {
     this.solidPatColor = this.colorInput('#000000');
     sRow.appendChild(this.solidPatColor);
     sRow.appendChild(this.label(i18nText('dialog.pictureProps.label.label.xb8c7cc')));
+    // [hwpx-cowork] 도형 무늬의 HWPX 번호로 설정하고 다시 읽는다. 이름을 보내면 편집 모델에서 무늬 없음으로 변환된다.
     this.solidPatternSelect = this.selectEl([
-      ['none', i18nText('dialog.pictureProps.selectEl.label.x696251')], ['hline', i18nText('dialog.pictureProps.selectEl.label.x0079b9')], ['vline', i18nText('dialog.pictureProps.selectEl.label.x83e6e5')],
-      ['dline1', i18nText('dialog.pictureProps.selectEl.label.x6b9a12')], ['dline2', i18nText('dialog.pictureProps.buildFillPanel.label')], ['cross', i18nText('dialog.pictureProps.buildFillPanel.label.x2dbb01')],
+      ['-1', i18nText('dialog.pictureProps.selectEl.label.x696251')], ['1', i18nText('dialog.pictureProps.selectEl.label.x0079b9')], ['2', i18nText('dialog.pictureProps.selectEl.label.x83e6e5')],
+      ['3', i18nText('dialog.pictureProps.selectEl.label.x6b9a12')], ['4', i18nText('dialog.pictureProps.buildFillPanel.label')], ['5', i18nText('dialog.pictureProps.buildFillPanel.label.x2dbb01')],
+      ['6', i18nText('dialog.pictureProps.selectEl.label.diagonalCross')],
     ]);
     sRow.appendChild(this.solidPatternSelect);
     this.solidArea.appendChild(sRow);
@@ -1148,6 +1189,9 @@ export class PicturePropsDialog {
     const imgHdr = this.row();
     const imgLabel = this.checkboxLabel(i18nText('dialog.pictureProps.checkboxLabel.label.x1fc0dd'));
     this.fillImageCheck = imgLabel.querySelector('input') as HTMLInputElement;
+    this.fillImageCheck.type = 'radio';
+    this.fillImageCheck.name = radioName;
+    this.fillImageCheck.disabled = !this.shapeProps?.canSetPictureFill || !this.h2022LockAddr();
     imgHdr.appendChild(imgLabel);
     fillFs.appendChild(imgHdr);
 
@@ -1155,28 +1199,42 @@ export class PicturePropsDialog {
     this.imageArea.className = 'pp-fill-sub';
 
     const iRow1 = this.row();
+    iRow1.classList.add('pp-fill-file-row');
     iRow1.appendChild(this.label(i18nText('dialog.pictureProps.label.label.x897435')));
     this.imageFileInput = document.createElement('input');
     this.imageFileInput.type = 'text';
     this.imageFileInput.className = 'dialog-input';
-    this.imageFileInput.style.flex = '1';
-    this.imageFileInput.disabled = true;
+    this.imageFileInput.readOnly = true;
+    this.imageFileInput.setAttribute('aria-label', i18nText('dialog.pictureProps.label.label.x897435'));
     iRow1.appendChild(this.imageFileInput);
     const browseBtn = document.createElement('button');
     browseBtn.className = 'dialog-btn';
-    browseBtn.textContent = '...';
-    browseBtn.disabled = true;
+    browseBtn.type = 'button';
+    browseBtn.textContent = '…';
+    browseBtn.title = i18nText('dialog.pictureProps.fillBrowse');
+    browseBtn.setAttribute('aria-label', browseBtn.title);
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.png,.jpg,.jpeg,image/png,image/jpeg';
+    picker.hidden = true;
+    this.fillFilePicker = picker;
+    browseBtn.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => { void this.readFillFile(picker); });
+    iRow1.appendChild(picker);
     iRow1.appendChild(browseBtn);
     const embedLabel = this.checkboxLabel(i18nText('dialog.pictureProps.checkboxLabel.label.x6921ac'));
     this.imageEmbedCheck = embedLabel.querySelector('input') as HTMLInputElement;
     this.imageEmbedCheck.disabled = true;
     iRow1.appendChild(embedLabel);
     this.imageArea.appendChild(iRow1);
+    this.fillFileStatus = document.createElement('div');
+    this.fillFileStatus.setAttribute('role', 'status');
+    this.imageArea.appendChild(this.fillFileStatus);
 
     const iRow2 = this.row();
     iRow2.appendChild(this.label(i18nText('dialog.pictureProps.label.label.x686996')));
     this.imageFillTypeSelect = this.selectEl([
-      ['tile', i18nText('dialog.pictureProps.selectEl.label.xbee543')], ['stretch', i18nText('dialog.pictureProps.selectEl.label.x63b824')], ['center', i18nText('dialog.pictureProps.selectEl.label.x19a537')],
+      ['TileAll', i18nText('dialog.pictureProps.selectEl.label.xbee543')], ['Total', i18nText('dialog.pictureProps.selectEl.label.x63b824')], ['Center', i18nText('dialog.pictureProps.selectEl.label.x19a537')],
     ]);
     this.imageFillTypeSelect.disabled = true;
     iRow2.appendChild(this.imageFillTypeSelect);
@@ -1228,6 +1286,12 @@ export class PicturePropsDialog {
     const updateFillVisibility = () => {
       const isSolid = this.fillSolidRadio.checked;
       const isGrad = this.fillGradientRadio.checked;
+      const isImage = this.fillImageCheck.checked;
+      browseBtn.disabled = !isImage || this.fillImageCheck.disabled;
+      this.imageEmbedCheck.checked = isImage;
+      this.imageArea.style.opacity = isImage ? '1' : '0.4';
+      this.okButton.disabled = !this.fillImageCheck.disabled && isImage && (!this.fillFileReady ||
+        (!this.pendingFillImage && this.shapeProps?.fillType !== 'image'));
       this.solidArea.style.opacity = isSolid ? '1' : '0.4';
       this.gradientArea.style.opacity = isGrad ? '1' : '0.4';
       this.setAreaDisabled(this.solidArea, !isSolid);
@@ -1238,8 +1302,8 @@ export class PicturePropsDialog {
     this.fillNoneRadio.addEventListener('change', updateFillVisibility);
     this.fillSolidRadio.addEventListener('change', updateFillVisibility);
     this.fillGradientRadio.addEventListener('change', updateFillVisibility);
-    // 초기 상태
-    setTimeout(updateFillVisibility, 0);
+    this.fillImageCheck.addEventListener('change', updateFillVisibility);
+    this.updateFillControls = updateFillVisibility;
 
     return panel;
   }
@@ -1373,6 +1437,48 @@ export class PicturePropsDialog {
   // ════════════════════════════════════════════════════════
   //  그림자 탭
   // ════════════════════════════════════════════════════════
+
+  // [hwpx-cowork] 2026-12-02 그림 효과 탭 — 칸은 '그림 효과' 창과 같은 꼴(h2022-object-dialogs buildPictureEffectFields).
+  private imageEffectInputs: PictureEffectInputs = {};
+  private imageEffectsBefore: PictureEffectsValue | null = null;
+  private imageEffectsReady = false;
+  private imageEffectsPending: PictureEffectsValue | null = null;
+
+  private buildImageEffectPanel(section: PictureEffectSection): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'dialog-tab-panel';
+    const title = section === 'shadow' ? '그림자' : section === 'glow' ? '네온' : section === 'softEdge' ? '옅은 테두리' : '반사';
+    const fs = this.fieldset(title);
+    panel.appendChild(fs);
+    buildPictureEffectFields(fs, this.imageEffectInputs, PICTURE_EFFECT_DEFAULTS, section);
+    return panel;
+  }
+
+  /** 그림 효과 칸을 엔진 값으로 채운다. 값을 못 읽는 자리(머리말·꼬리말 등)면 칸을 끈다. */
+  private populateImageEffects(): void {
+    this.imageEffectsReady = false;
+    this.imageEffectsBefore = null;
+    const inputs = Object.values(this.imageEffectInputs).filter((i): i is HTMLInputElement => !!i);
+    if (this.objectType !== 'image' || inputs.length === 0) return;
+    const addr = this.h2022LockAddr();
+    const before = addr ? getPictureEffects(this.wasm, addr) : null;
+    // getPictureEffects 는 효과가 없으면 네 칸이 null 인 값, 읽을 수 없으면(API 없음·머리말 등) null 을 돌려준다.
+    this.imageEffectsBefore = before;
+    this.imageEffectsReady = before !== null;
+    fillPictureEffectInputs(this.imageEffectInputs, effectsToForm(before));
+    for (const i of inputs) i.disabled = !this.imageEffectsReady;
+  }
+
+  /** [설정] 때 바뀐 그림 효과(없으면 null). */
+  private imageEffectsWanted(): PictureEffectsValue | null {
+    if (!this.imageEffectsReady) return null;
+    const before = this.imageEffectsBefore;
+    const after = formToEffects(readPictureEffectInputs(this.imageEffectInputs, effectsToForm(before)), before);
+    const norm = (v: PictureEffectsValue | null) => JSON.stringify({
+      shadow: v?.shadow ?? null, glow: v?.glow ?? null, softEdge: v?.softEdge ?? null, reflection: v?.reflection ?? null,
+    });
+    return norm(after) === norm(before) ? null : after;
+  }
 
   private buildShadowPanel(): HTMLDivElement {
     const panel = document.createElement('div');
@@ -1561,8 +1667,10 @@ export class PicturePropsDialog {
       btn.title = p.title;
       btn.addEventListener('click', () => {
         this.picScaleXInput.value = String(p.pct);
+        this.picScaleEdited.x = true;
         if (this.picKeepRatioCheck.checked) {
           this.picScaleYInput.value = String(p.pct);
+          this.picScaleEdited.y = true;
         }
       });
       this.sizeLockControls.push(btn);
@@ -1591,6 +1699,7 @@ export class PicturePropsDialog {
     resetBtn.addEventListener('click', () => {
       this.picScaleXInput.value = '100';
       this.picScaleYInput.value = '100';
+      this.picScaleEdited = { x: true, y: true };
       this.picCropLeftInput.value = '0.00';
       this.picCropTopInput.value = '0.00';
       this.picCropRightInput.value = '0.00';
@@ -1607,13 +1716,17 @@ export class PicturePropsDialog {
 
     // 비율 유지 이벤트
     this.picScaleXInput.addEventListener('input', () => {
+      this.picScaleEdited.x = true;
       if (this.picKeepRatioCheck.checked) {
         this.picScaleYInput.value = this.picScaleXInput.value;
+        this.picScaleEdited.y = true;
       }
     });
     this.picScaleYInput.addEventListener('input', () => {
+      this.picScaleEdited.y = true;
       if (this.picKeepRatioCheck.checked) {
         this.picScaleXInput.value = this.picScaleYInput.value;
+        this.picScaleEdited.x = true;
       }
     });
 
@@ -1760,6 +1873,9 @@ export class PicturePropsDialog {
     const invertLabel = this.checkboxLabel(i18nText('dialog.pictureProps.checkboxLabel.label.xc28daf'));
     const invertCheck = invertLabel.querySelector('input') as HTMLInputElement;
     invertCheck.disabled = true;
+    // [hwpx-cowork] 2026-12-03 '그림 반전'은 숨긴다 — 한/글 ParameterSet ShapeObject.Reverse('반전 유무', 그림 효과·밝기·대비와
+    // 같은 묶음)는 저장·왕복만 하고(IR Picture.reverse), 한/글이 어떻게 그리는지(색 반전인지) 실측 근거가 없다(미확인).
+    invertLabel.style.display = 'none';
     attrCol.appendChild(invertLabel);
     effectMain.appendChild(attrCol);
     effectFs.appendChild(effectMain);
@@ -1978,6 +2094,9 @@ export class PicturePropsDialog {
         restrictInPage: this.pageAreaLimitCheck.checked,
         allowOverlap: this.overlapAllowCheck.checked,
         description: this.descInput.value,
+        // [hwpx-cowork] 2026-12-03 엔진이 값을 줄 때(칸이 켜졌을 때)만 보낸다.
+        textFlow: this.bodyPosSelect.disabled ? undefined : this.bodyPosSelect.value,
+        keepWithAnchor: this.samePageCheck.disabled ? undefined : this.samePageCheck.checked,
       },
       transform: {
         rotation: this.rotationInput
@@ -2026,6 +2145,8 @@ export class PicturePropsDialog {
         activeIndex: this.cornerBtns.findIndex(b => b.classList.contains('active')),
       },
       shapeFill: {
+        imageChecked: this.fillImageCheck?.checked,
+        noneChecked: this.fillNoneRadio?.checked,
         solidChecked: this.fillSolidRadio?.checked,
         gradientChecked: this.fillGradientRadio?.checked,
         solidColors: this.solidFaceColor
@@ -2048,7 +2169,12 @@ export class PicturePropsDialog {
       },
       image: {
         scale: this.picScaleXInput
-          ? { x: this.picScaleXInput.value, y: this.picScaleYInput?.value ?? '' }
+          ? {
+              x: this.picScaleXInput.value,
+              y: this.picScaleYInput?.value ?? '',
+              explicitX: this.picScaleEdited.x,
+              explicitY: this.picScaleEdited.y,
+            }
           : undefined,
         crop: this.picCropLeftInput
           ? {
@@ -2105,6 +2231,16 @@ export class PicturePropsDialog {
     }
   }
 
+  /** [hwpx-cowork] 한/글은 폭을 좌우 캡션에, 바깥 여백 포함을 위아래 캡션에 사용한다. */
+  private updateCaptionOptions(): void {
+    const index = this.captionBtns.findIndex(button => button.classList.contains('active'));
+    const active = index >= 0 && index !== 4;
+    const side = active && index % 3 !== 1;
+    this.captionSizeInput.disabled = !side;
+    this.captionGapInput.disabled = !active;
+    this.captionExpandCheck.disabled = !active || side;
+  }
+
   // [hwpx-cowork] 한/글 2022 개체 속성 '기본 > 개체 보호하기' — lock 읽기·쓰기(engine/object-h2022.ts).
   // 머리말·꼬리말 안 개체는 본문 주소로 찾지 못하므로 칸을 그대로 끈다.
   private h2022LockAddr(): ObjectAddrLike | null {
@@ -2138,9 +2274,15 @@ export class PicturePropsDialog {
       innerControlIdx: this.innerControlIdx,
     });
     const lockAddr = this.h2022LockAddr();
+    const effectsWant = this.imageEffectsPending;
+    this.imageEffectsPending = null;
+    const image = this.objectType === 'shape' && this.fillImageCheck?.checked ? this.pendingFillImage : undefined;
     const applyProps = () => {
+      if (image && lockAddr) setShapePictureFill(this.wasm, lockAddr, image);
       if (Object.keys(patch).length > 0) this.applyPropertyPatchToWasm(target, patch);
       if (lockWant !== null && lockAddr) setObjectLock(this.wasm, lockAddr, lockWant);
+      // [hwpx-cowork] 2026-12-02 그림 효과 탭 — 다른 속성과 같은 snapshot 한 번
+      if (effectsWant !== null && lockAddr) setPictureEffects(this.wasm, lockAddr, effectsWant);
     };
 
     // 개체 속성 변경도 undo 대상이다. services 미주입 환경에서만 직접 적용한다.
@@ -2161,6 +2303,7 @@ export class PicturePropsDialog {
   }
 
   private handleOk(): void {
+    if (this.okButton.disabled) return;
     if (!this.props) { this.hide(); return; }
     if (this.descInput.value.length > MAX_OBJECT_DESCRIPTION_LEN) {
       this.showDescriptionPrompt();
@@ -2177,9 +2320,54 @@ export class PicturePropsDialog {
     if (numbering) patch.numberingType = numbering;
     // [hwpx-cowork] 개체 보호하기 칸 — 다른 속성과 같은 snapshot 한 번(applyPropertyPatch 가 읽는다)
     this.h2022PendingLock = this.h2022LockWanted();
-    if (Object.keys(patch).length > 0) this.applyPropertyPatch(patch);
-    else if (this.h2022PendingLock !== null) this.applyPropertyPatch(patch);
+    this.imageEffectsPending = this.imageEffectsWanted();
+    const newImage = this.pendingFillImage && this.fillImageCheck?.checked;
+    try {
+      if (Object.keys(patch).length > 0) this.applyPropertyPatch(patch);
+      else if (this.h2022PendingLock !== null || this.imageEffectsPending !== null || newImage) this.applyPropertyPatch(patch);
+    } catch (error) {
+      if (!newImage) throw error;
+      this.fillFileStatus.textContent = String(error);
+      this.showTab('fill');
+      return;
+    }
     this.hide();
+  }
+
+  private async readFillFile(picker: HTMLInputElement): Promise<void> {
+    const file = picker.files?.[0];
+    if (!file) return;
+    const stillSelected = () => this.fillFilePicker === picker && picker.files?.[0] === file;
+    this.fillFileReady = false;
+    this.pendingFillImage = undefined;
+    this.imageFileInput.value = this.imageFileInput.title = file.name;
+    this.fillFileStatus.textContent = '';
+    this.updateFillControls?.();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+      if (!png && !jpeg) throw new Error();
+      if (!stillSelected()) return;
+      this.pendingFillImage = bytes;
+      this.fillFileReady = true;
+      this.showFillImageSettings('Total', 0, 0, 0);
+    } catch {
+      if (!stillSelected()) return;
+      this.fillFileStatus.textContent = i18nText('dialog.pictureProps.fillReadError');
+      picker.value = '';
+    }
+    this.updateFillControls?.();
+  }
+
+  private showFillImageSettings(mode: string, brightness: number, contrast: number, effect: number): void {
+    if (!Array.from(this.imageFillTypeSelect.options).some(o => o.value === mode)) {
+      this.imageFillTypeSelect.add(new Option(mode, mode));
+    }
+    this.imageFillTypeSelect.value = mode;
+    this.imageBrightnessInput.value = String(brightness);
+    this.imageContrastInput.value = String(contrast);
+    this.imageEffectSelect.value = ['none', 'gray', 'bw'][effect] ?? '';
   }
 
   // ════════════════════════════════════════════════════════
@@ -2188,6 +2376,7 @@ export class PicturePropsDialog {
 
   private populateFromProps(): void {
     if (!this.props) return;
+    this.picScaleEdited = { x: false, y: false };
     // [Task #741 후속 — 한컴 viewer 정합] 외부 file path 그림 영역 dialog 표시 영역.
     // props.externalPath 영역 영역 그대로 표시 (resolved path 영역, 한컴 viewer 영역 영역
     // 원본 절대 경로 영역 영역 access 부재 시 HWP file 영역 영역 같은 dir 영역 image 영역
@@ -2207,6 +2396,10 @@ export class PicturePropsDialog {
     this.heightInput.value = displayedMm(this.props.height);
     this.sizeFixedCheck.checked = this.props.sizeProtect ?? false;
     this.treatAsCharCheck.checked = this.props.treatAsChar;
+    // [hwpx-cowork] 2026-12-03 본문 위치·같은 쪽(selectWrap 이 본문 위치 칸을 켜고 끈다 — 값을 먼저 채운다)
+    this.bodyPosSelect.value = this.props.textFlow ?? 'BothSides';
+    this.samePageCheck.checked = this.props.keepWithAnchor ?? false;
+    this.samePageCheck.disabled = this.props.keepWithAnchor === undefined;
     this.selectWrap(this.wrapValues.indexOf(this.props.textWrap));
     this.horzRelSelect.value = this.props.textWrap === 'TopAndBottom'
       ? 'TakePlace'
@@ -2252,9 +2445,6 @@ export class PicturePropsDialog {
         if (this.outerMarginBottomInput) this.outerMarginBottomInput.value = hwpToMm(this.props.outerMarginBottom ?? 0).toFixed(2);
         if (this.captionBtns.length > 0) {
           this.captionBtns.forEach(b => b.disabled = false);
-          this.captionSizeInput.disabled = false;
-          this.captionGapInput.disabled = false;
-          this.captionExpandCheck.disabled = false;
 
           if (this.props.hasCaption) {
             const gridIdx = this.captionGridIndex(this.props.captionDirection, this.props.captionVertAlign);
@@ -2268,8 +2458,33 @@ export class PicturePropsDialog {
             this.captionGapInput.value = '3.00';
             this.captionExpandCheck.checked = false;
           }
+          this.updateCaptionOptions();
         }
       } else {
+        // [hwpx-cowork] 2026-12-02 도형의 바깥 여백·캡션 칸도 엔진 값으로 채운다(종전에는 빈 칸·꺼진 캡션 단추라
+        // 값을 볼 수도 바꿀 수도 없었다 — 감사 그림 D6). 보내기는 apply-model appendNonOleShapePatch.
+        if (sp.outerMarginLeft !== undefined) {
+          if (this.outerMarginLeftInput) this.outerMarginLeftInput.value = hwpToMm(sp.outerMarginLeft ?? 0).toFixed(2);
+          if (this.outerMarginRightInput) this.outerMarginRightInput.value = hwpToMm(sp.outerMarginRight ?? 0).toFixed(2);
+          if (this.outerMarginTopInput) this.outerMarginTopInput.value = hwpToMm(sp.outerMarginTop ?? 0).toFixed(2);
+          if (this.outerMarginBottomInput) this.outerMarginBottomInput.value = hwpToMm(sp.outerMarginBottom ?? 0).toFixed(2);
+        }
+        if (sp.hasCaption !== undefined && this.captionBtns.length > 0) {
+          this.captionBtns.forEach(b => b.disabled = false);
+          if (sp.hasCaption) {
+            const gridIdx = this.captionGridIndex(sp.captionDirection ?? 'Bottom', sp.captionVertAlign ?? 'Top');
+            this.captionBtns.forEach((b, j) => b.classList.toggle('active', j === gridIdx));
+            this.captionSizeInput.value = hwpToMm(sp.captionWidth ?? 0).toFixed(2);
+            this.captionGapInput.value = hwpToMm(sp.captionSpacing ?? 0).toFixed(2);
+            this.captionExpandCheck.checked = !!sp.captionIncludeMargin;
+          } else {
+            this.captionBtns.forEach(b => b.classList.remove('active'));
+            this.captionSizeInput.value = '30.00';
+            this.captionGapInput.value = '3.00';
+            this.captionExpandCheck.checked = false;
+          }
+          this.updateCaptionOptions();
+        }
         // 글상자 탭 — 여백
         if (this.tbMarginLeftInput) this.tbMarginLeftInput.value = hwpToMm(sp.tbMarginLeft ?? 510).toFixed(2);
         if (this.tbMarginRightInput) this.tbMarginRightInput.value = hwpToMm(sp.tbMarginRight ?? 510).toFixed(2);
@@ -2321,6 +2536,13 @@ export class PicturePropsDialog {
         if (this.fillNoneRadio) this.fillNoneRadio.checked = (ft === 'none');
         if (this.fillSolidRadio) this.fillSolidRadio.checked = (ft === 'solid');
         if (this.fillGradientRadio) this.fillGradientRadio.checked = (ft === 'gradient');
+        if (this.fillFilePicker) {
+          this.fillImageCheck.checked = ft === 'image';
+          this.imageFileInput.value = this.imageFileInput.title =
+            ft === 'image' && sp.fillImageId ? i18nText('dialog.pictureProps.picFileNameInput.value') : '';
+          this.showFillImageSettings(sp.fillImageMode ?? 'Total', sp.fillImageBrightness ?? 0,
+            sp.fillImageContrast ?? 0, sp.fillImageEffect ?? 0);
+        }
 
         // 채우기 — 단색
         if (this.solidFaceColor && sp.fillBgColor !== undefined) {
@@ -2330,7 +2552,7 @@ export class PicturePropsDialog {
           this.solidPatColor.value = colorRefToHex(sp.fillPatColor);
         }
         if (this.solidPatternSelect && sp.fillPatType !== undefined) {
-          // fillPatType은 정수 — select 값으로 매핑은 추후 세분화
+          this.solidPatternSelect.value = sp.fillPatType >= 1 && sp.fillPatType <= 6 ? String(sp.fillPatType) : '-1';
         }
 
         // 채우기 — 그러데이션
@@ -2407,9 +2629,6 @@ export class PicturePropsDialog {
       if (this.captionBtns.length > 0) {
         // 캡션 버튼 활성화
         this.captionBtns.forEach(b => b.disabled = false);
-        this.captionSizeInput.disabled = false;
-        this.captionGapInput.disabled = false;
-        this.captionExpandCheck.disabled = false;
 
         if (pp.hasCaption) {
           // 방향 + 세로 정렬 → 3×3 그리드 인덱스 매핑
@@ -2424,6 +2643,7 @@ export class PicturePropsDialog {
           this.captionGapInput.value = '3.00';
           this.captionExpandCheck.checked = false;
         }
+        this.updateCaptionOptions();
       }
 
       // 선 탭 — 테두리 바인딩
@@ -2433,11 +2653,14 @@ export class PicturePropsDialog {
       if (this.lineWidthInput && pp.borderWidth !== undefined) {
         this.lineWidthInput.value = hwpToMm(pp.borderWidth).toFixed(2);
       }
+      // [hwpx-cowork] 2026-12-02 그림 테두리 선 종류·끝 모양도 그림 값으로(종전에는 채우지 않아 엉뚱한 값이 보였다 — 감사 그림 D4)
+      if (this.lineTypeSelect && pp.lineType !== undefined) this.lineTypeSelect.value = String(pp.lineType);
+      if (this.lineEndSelect && pp.lineEndShape !== undefined) this.lineEndSelect.value = String(pp.lineEndShape);
 
       // 그림 탭 — 확대/축소 비율
       if (this.picScaleXInput && pp.originalWidth > 0) {
-        this.picScaleXInput.value = ((pp.width / pp.originalWidth) * 100).toFixed(2);
-        this.picScaleYInput.value = ((pp.height / pp.originalHeight) * 100).toFixed(2);
+        this.picScaleXInput.value = displayedImageScale(pp.width, pp.originalWidth);
+        this.picScaleYInput.value = displayedImageScale(pp.height, pp.originalHeight);
       }
       // 그림 탭 — 자르기
       if (this.picCropLeftInput) {
@@ -2510,6 +2733,8 @@ export class PicturePropsDialog {
 
   private selectWrap(idx: number): void {
     this.wrapBtns.forEach((b, i) => b.classList.toggle('active', i === idx));
+    // [hwpx-cowork] 2026-12-03 본문 위치는 어울림(Square)에서만 뜻이 있다(한/글 개체 속성과 같은 모양).
+    if (this.bodyPosSelect) this.bodyPosSelect.disabled = this.props?.textFlow === undefined || this.wrapValues[idx] !== 'Square';
     if (!this.horzRelSelect) return;
     if (this.wrapValues[idx] === 'TopAndBottom') {
       this.horzRelSelect.value = 'TakePlace';

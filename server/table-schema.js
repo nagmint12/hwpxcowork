@@ -2,6 +2,7 @@
 // 한 객체에 op 와 그 op 가 쓰는 칸만 준다(엄격 구조화 출력이 쓰기 쉽게 평평한 객체 하나). 칸 번호(row·col)는 0부터 — get_request 의 tables[].cells 와 같다.
 import { z } from 'zod';
 import { TABLE_OPS, LINE_TYPES, BORDER_SIDES } from '../engine/table-edit.js';
+import { agencySkillOn } from './agency-flag.js';
 
 const n0 = z.number().int().min(0);
 const opt = (s) => s.nullish();
@@ -51,6 +52,24 @@ export const TableOpSchemaV3 = TableOpSchema.extend({
 }).strict();
 
 /**
+ * [hwpx-cowork] 2026-12-03 기관 서식 skill(켬일 때만 — 꺼지면 도구 꼴·검사 글이 기능 전과 같다): fill 의 그러데이션(engine/table-edit.js gradientSpec).
+ * 제목 상자·장 머리 띠처럼 색이 이어지는 칸(한/글 hc:gradation)
+ */
+// [hwpx-cowork] 2026-12-04 배경을 읽고 쓰는 두 v3 경로에서 단계·중심·투명도까지 같은 꼴로 보존한다.
+export const GradientSchema = z.object({
+  type: opt(z.enum(['LINEAR', 'RADIAL', 'CONICAL', 'SQUARE'])), angle: opt(z.number().min(0).max(359)),
+  colors: z.array(z.string().regex(/^#[0-9a-fA-F]{6}$/)).min(2).max(8),
+  center_x: opt(z.number().min(0).max(100)), center_y: opt(z.number().min(0).max(100)),
+  step: opt(z.number().int().min(1).max(255)), step_center: opt(z.number().int().min(0).max(100)), alpha: opt(z.number().int().min(0).max(255)),
+}).strict();
+export const TableOpSchemaAgency = TableOpSchemaV3.extend({
+  gradient: opt(GradientSchema).describe("fill: 그러데이션 {colors:['#3057B9','#A0B4E6'], type?, angle?}"),
+  // [hwpx-cowork] 2026-12-04 있는 표에 꼴 입히기(줄·칸·글 그대로) — {name}·{skeleton}(skill 첨부 — 문서에 지정한 skill 이면 attachment_id 생략) 또는 꼴 JSON. 서버가 꼴 JSON 으로 풀어 둔다
+  op: z.enum([...TABLE_OPS, 'look']).describe('… · look 있는 표에 꼴 입히기'),
+  look: opt(z.record(z.string(), z.unknown())).describe("look: {attachment_id?, name:'표 꼴 이름'} | {attachment_id?, skeleton:'뼈대 이름'} | 꼴 JSON(read view='guide' id='look')"),
+}).strict();
+
+/**
  * [hwpx-cowork] 칸 문단 다시 짜기(2026-11-19 — engine/table-edit.js CELL_OPS·rebuildCell, docs/MCP_REDESIGN_2026-11-16.md §17).
  * 새 MCP 연결(server/mcp2/ops.js)이 칸 통째로 다시 쓰기·칸 안 문단 넣기·지우기를 이 op 로 풀어 표 고치기 제안으로 낸다. 도구 입력 꼴(TableOpSchema)에는 싣지 않는다 —
  * 예전 연결의 propose_table_edit·새 연결의 table_edit 도구 꼴은 그대로다(모델은 replace·insert·delete_paragraphs 를 쓴다).
@@ -90,8 +109,9 @@ export function normalizeTableOps(ops) {
     return v;
   };
   // 칸 문단 다시 짜기가 든 목록만 그 꼴을 함께 받는다(그 밖의 입력은 예전 그대로 — 오류 글도 같다)
+  const one = agencySkillOn() ? TableOpSchemaAgency : TableOpSchemaV3;   // [hwpx-cowork] 2026-12-03 그러데이션은 기관 서식 skill 이 켜졌을 때만
   if (Array.isArray(ops) && ops.some((o) => o && typeof o === 'object' && o.op === 'cell_paragraphs')) {
-    return z.array(z.union([CellParagraphsOpSchema, TableOpSchemaV3])).min(1).max(40).parse(ops).map(clean);
+    return z.array(z.union([CellParagraphsOpSchema, one])).min(1).max(40).parse(ops).map(clean);
   }
-  return z.array(TableOpSchemaV3).min(1).max(40).parse(ops).map(clean);
+  return z.array(one).min(1).max(40).parse(ops).map(clean);
 }

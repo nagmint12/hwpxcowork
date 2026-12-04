@@ -165,6 +165,16 @@ impl DocumentCore {
         Self::format_picture_properties_json(pic)
     }
     fn picture_crop_extent_hu(pic: &crate::model::image::Picture) -> (i32, i32) {
+        // [hwpx-cowork] 2026-12-02 자르기 좌표(imgClip)의 기준 범위는 HWPX `imgDim` 이다(그리기가 쓰는 `crop_reference_size`
+        // 와 같은 기준). 종전에는 원본 크기(orgSz)를 써서 둘이 다른 그림(한/글 저장본 1,694개 중 25개)에서 1mm 만 잘라도 그림의
+        // 5%만 남고, 안 자른 그림에 '오른쪽 31.75mm 자름'이 보이며, [원래 그림으로]가 imgClip 을 그림 밖으로 보냈다
+        // (감사 `artifacts/menu-parity-20261202/audit/picture.md` D1, `picture-scripts/crop.mjs`). imgDim 이 없을 때만 종전대로.
+        if pic.img_dim.0 > 0 && pic.img_dim.1 > 0 {
+            return (
+                i32::try_from(pic.img_dim.0).unwrap_or(i32::MAX),
+                i32::try_from(pic.img_dim.1).unwrap_or(i32::MAX),
+            );
+        }
         let width = if pic.shape_attr.original_width > 0 {
             pic.shape_attr.original_width
         } else {
@@ -439,6 +449,15 @@ impl DocumentCore {
             super::numbering_type_json(c.numbering_type),
             external_path_field
         );
+        // [hwpx-cowork] 2026-12-03 본문 위치·같은 쪽(textFlow·keepWithAnchor)과 그림 하이퍼링크(hyperlink — HWPX hp:pic@href 의
+        // 주소 부분) — 감사 picture.md '없음'. 한/글 저장본(samples/hwpx 정부 문서 그림·묶음 href)은 `http://www.korea.kr;1;0;0;`
+        // 꼴(주소;1;0;0; — 글 하이퍼링크 Command 와 같은 끝, 콜론은 이스케이프하지 않음)이다.
+        let external_path_field = format!(
+            "{}{},\"hyperlink\":\"{}\"",
+            external_path_field,
+            Self::text_flow_anchor_json(c),
+            crate::document_core::helpers::json_escape(&picture_href_uri(pic.href.as_deref().unwrap_or(""))),
+        );
 
         let sa = &pic.shape_attr;
         let (crop_left, crop_top, crop_right, crop_bottom) = Self::picture_crop_ui_amounts(pic);
@@ -464,6 +483,10 @@ impl DocumentCore {
                 "\"outerMarginLeft\":{},\"outerMarginTop\":{},\"outerMarginRight\":{},\"outerMarginBottom\":{},",
                 // 테두리
                 "\"borderColor\":{},\"borderWidth\":{},",
+                // [hwpx-cowork] 2026-12-02 테두리 선 종류·끝 모양(border_attr bit 0-5·6-9 — 도형 `lineType`·`lineEndShape` 와 같은 꼴).
+                // 그리기(picture_border.rs)·저장(serializer/hwpx/picture.rs)은 이미 이 비트를 쓰는데 속성 창이 읽고 쓸 길이 없어
+                // 선 없는 그림에 테두리를 켤 수 없었다(감사 그림 D4).
+                "\"lineType\":{},\"lineEndShape\":{},",
                 // 캡션
                 "\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",",
                 "\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{}{}}}"
@@ -490,6 +513,7 @@ impl DocumentCore {
             c.margin.left, c.margin.top, c.margin.right, c.margin.bottom,
             // 테두리
             pic.border_color, pic.border_width,
+            pic.border_attr.attr & 0x3F, (pic.border_attr.attr >> 6) & 0x0F,
             // 캡션
             pic.caption.is_some(),
             pic.caption.as_ref().map_or("Bottom", |cap| match cap.direction {
@@ -1023,6 +1047,8 @@ impl DocumentCore {
                 "Top" => crate::model::shape::VertAlign::Top,
                 "Center" => crate::model::shape::VertAlign::Center,
                 "Bottom" => crate::model::shape::VertAlign::Bottom,
+                "Inside" => crate::model::shape::VertAlign::Inside,
+                "Outside" => crate::model::shape::VertAlign::Outside,
                 _ => pic.common.vert_align,
             };
         }
@@ -1031,6 +1057,9 @@ impl DocumentCore {
                 "Left" => crate::model::shape::HorzAlign::Left,
                 "Center" => crate::model::shape::HorzAlign::Center,
                 "Right" => crate::model::shape::HorzAlign::Right,
+                // [hwpx-cowork] 한/글 2022 그림 속성도 도형처럼 안쪽·바깥쪽 값을 기록한다.
+                "Inside" => crate::model::shape::HorzAlign::Inside,
+                "Outside" => crate::model::shape::HorzAlign::Outside,
                 _ => pic.common.horz_align,
             };
         }
@@ -1070,6 +1099,17 @@ impl DocumentCore {
             } else {
                 pic.common.attr &= !(1 << 20);
             }
+        }
+        Self::apply_text_flow_anchor_from_json(&mut pic.common, props_json); // [hwpx-cowork] 2026-12-03 본문 위치·같은 쪽
+        // [hwpx-cowork] 2026-12-03 그림 하이퍼링크 — 웹 주소(http·https)만 받는다(한/글 저장본에서 본 꼴이 그것뿐; 책갈피·파일
+        // 링크의 href 꼴은 미확인). 빈 글이면 지운다.
+        if let Some(v) = crate::document_core::helpers::json_str(props_json, "hyperlink") {
+            let v = v.trim();
+            if v.is_empty() {
+                pic.href = None;
+            } else if crate::model::hyperlink::web_command(v).is_ok() {
+                pic.href = Some(format!("{v};1;0;0;"));
+            } // 웹 주소가 아니면 그대로 둔다(편집기 창이 먼저 거른다).
         }
         // [#6806] 「쪽 영역 안으로 제한」이 켜졌다는 이유로 「서로 겹침 허용」을 끄지
         // 않는다 — 한컴은 두 플래그를 **동시에 켜서 저장**한다(코퍼스: 그림 518 중 70,
@@ -1214,6 +1254,13 @@ impl DocumentCore {
         if let Some(v) = json_i32(props_json, "borderWidth") {
             pic.border_width = v;
         }
+        // [hwpx-cowork] 2026-12-02 테두리 선 종류·끝 모양(감사 그림 D4) — 도형(shape.rs)과 같은 비트.
+        if let Some(v) = json_i32(props_json, "lineType") {
+            pic.border_attr.attr = (pic.border_attr.attr & !0x3F) | ((v as u32) & 0x3F);
+        }
+        if let Some(v) = json_i32(props_json, "lineEndShape") {
+            pic.border_attr.attr = (pic.border_attr.attr & !(0x0F << 6)) | (((v as u32) & 0x0F) << 6);
+        }
 
         // description
         if let Some(v) = json_str(props_json, "description") {
@@ -1267,6 +1314,8 @@ impl DocumentCore {
                 if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
                     cap.include_margin = v;
                 }
+                // [hwpx-cowork] 방향·폭·여백을 바꾸면 한/글의 캡션 상자 폭도 함께 저장한다.
+                cap.max_width = cap.frame_width_hu(pic.common.width, &pic.common.margin);
             } else {
                 pic.caption = None;
                 pic.common.attr &= !(1 << 29);
@@ -4556,4 +4605,9 @@ mod issue_4347_insert_leaves_coordinate_trace {
         );
         assert_eq!(positions[2], 4, "그림은 넣은 글자 자리에 있어야 한다");
     }
+}
+
+/// [hwpx-cowork] 2026-12-03 그림 href(`주소;1;0;0;`)의 주소 부분. 이스케이프(`\:` 등)가 있으면 푼다.
+fn picture_href_uri(href: &str) -> String {
+    crate::model::hyperlink::command_uri(href)
 }

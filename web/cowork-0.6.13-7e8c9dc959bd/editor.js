@@ -386,6 +386,7 @@ async function fetchBytes(path, { revalidate = false } = {}) {
 export function mountEditor(el, d, { foreground = true } = {}) {
   const s = d.s;
   let studio = null; let cw = null; let iframe = null; let destroyed = false;
+  let agencyRibbon = null; // [hwpx-cowork] 2026-12-04 리본 기관 서식 칸 마지막 상태(h.setAgencyRibbon)
   const offs = []; const stops = [];
   let loadGen = 0;
   let prefetched = null;   // 편집기가 뜨는 동안 미리 받아 둔 읽기(start → 첫 openBody 가 한 번 쓴다)
@@ -482,6 +483,8 @@ export function mountEditor(el, d, { foreground = true } = {}) {
     frame: () => iframe,
     /** 편집기 메뉴·도구 막대·상태 줄 보이기({ menu, toolbar, statusbar } 중 넘긴 것만 — 좁은 화면에서 문서 칸을 넓히려고) → 적용 뒤 상태(못 하면 null) */
     setChrome: (v) => (studio?.chrome ? Promise.resolve(studio.chrome.set(v)).catch(() => null) : Promise.resolve(null)),
+    /** [hwpx-cowork] 2026-12-04 AI 리본 [기관 서식] 옆 고르기·매크로 단추 상태(app.js) — 플러그인이 아직 없으면 두었다가 뜰 때 보낸다 */
+    setAgencyRibbon: (p) => { agencyRibbon = p ?? null; return call('setAgencyRibbon', agencyRibbon, undefined); },
   });
   d.editor = h;
   s.live.paused = readLivePause(d.me, s.id);
@@ -1035,6 +1038,7 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       hookFrame();
       for (const ev of EVENTS) offs.push(cw.on(ev, (p) => { if (!destroyed) { try { HANDLERS[ev]?.(p); } catch (e) { console.warn(`[editor] ${ev}:`, e); } } }));
       setOptions();
+      if (agencyRibbon) call('setAgencyRibbon', agencyRibbon, undefined);
       installWatches();
       await open();
     } catch (e) {

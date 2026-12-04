@@ -100,16 +100,36 @@ pub fn object_code_name(ctrl: &Control) -> Option<&'static str> {
     })
 }
 
-/// 필드 표지 — (시작 표지 이름, 끝 표지 이름, 지우기 창 이름, 갈래). 표지를 그리지 않는 필드(하이퍼링크)는 None
+/// 필드 표지 — (시작 표지 이름, 끝 표지 이름, 지우기 창 이름, 갈래). 표지를 그리지 않는 필드는 None
+///
+/// [hwpx-cowork] 2026-12-03 필드 종류마다 한/글 2022 이름으로(숨은 전용 한/글 실측 — 보기 켬 칸 = 표지 글자 칸, 한글 2칸·`[ ]`·공백 1칸;
+/// 부호 이름은 KeyIndicator, 시작 표지 자리에서 그 종류 이름·끝 표지 자리에서 '필드'):
+///  - 2026-12-02 `artifacts/codes-audit-20261202/3-hangul-reference.md` §2(원자료 `hangul/run2/positions.txt`): 메모 11/9 · 누름틀 13/11 ·
+///    하이퍼링크 17/15 · 문서 정보(SUMMERY) 16/14.
+///  - 2026-12-03 `artifacts/followup-20261203/labels/hangul/run1/positions.txt`(시험지 `tools/build_fields.py` — 종류마다 '가나[시작]마바[끝]다라',
+///    한/글이 다시 저장해도 종류 그대로): 상호 참조 16/14 · 계산식 13/11 · 책갈피 영역(BOOKMARK 필드) 18/16 · 날짜 코드(DATE·DOC_DATE) 16/14 ·
+///    파일 경로 16/14 · 사용자 정보 18/16 · 문서 정보 16/14 · 메일 머지 16/14 · 개인 정보 16/14 · 하이퍼링크 17/15(다시 잼).
+///  보기 끔에서도 모든 종류의 시작·끝 앞에 캐럿 자리가 있고 칸은 0 — 숨은 부호가 아니다(종전과 같음).
+///  종전에는 하이퍼링크를 None(표지·캐럿 자리 없음)으로, 날짜·문서 날짜·파일 경로·사용자 정보를 '문서 정보'로, 상호 참조·계산식·책갈피 영역·
+///  메일 머지·개인 정보를 '필드'로 그렸다. 차례(TABLE_OF_CONTENTS)·교정 부호와 모르는 종류는 한/글이 시험지 필드를 받지 않아 재지 못했다 —
+///  종전 '필드' 그대로(미검증).
+/// 갈래(kind)는 종전 그대로 `field`(메모 `memo`·누름틀 `clickHere`) — 편집기 지우기가 종전 길(글자 지우기)로 가고, 보기 끔·틈 자리를 모르는
+/// 캐럿의 '글 붙은 필드' 규칙도 같다. 표지는 화면에만 있다(줄 나눔·줄 자리는 보기 켬/끔이 같다 — code_labels.rs).
 fn field_code_names(t: FieldType) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
     Some(match t {
         FieldType::Memo => ("메모 시작", "메모 끝", "메모", "memo"),
         FieldType::ClickHere => ("누름틀 시작", "누름틀 끝", "누름틀", "clickHere"),
-        FieldType::Date | FieldType::DocDate | FieldType::Summary | FieldType::UserInfo | FieldType::Path => {
-            ("문서 정보 시작", "문서 정보 끝", "문서 정보", "field")
-        }
-        FieldType::Hyperlink => return None,
-        _ => ("필드 시작", "필드 끝", "필드", "field"),
+        FieldType::Hyperlink => ("하이퍼링크 시작", "하이퍼링크 끝", "하이퍼링크", "field"),
+        FieldType::Summary => ("문서 정보 시작", "문서 정보 끝", "문서 정보", "field"),
+        FieldType::Date | FieldType::DocDate => ("날짜 코드 시작", "날짜 코드 끝", "날짜 코드", "field"),
+        FieldType::Path => ("파일 경로 시작", "파일 경로 끝", "파일 경로", "field"),
+        FieldType::UserInfo => ("사용자 정보 시작", "사용자 정보 끝", "사용자 정보", "field"),
+        FieldType::CrossRef => ("상호 참조 시작", "상호 참조 끝", "상호 참조", "field"),
+        FieldType::Formula => ("계산식 시작", "계산식 끝", "계산식", "field"),
+        FieldType::Bookmark => ("책갈피 영역 시작", "책갈피 영역 끝", "책갈피 영역", "field"),
+        FieldType::MailMerge => ("메일 머지 시작", "메일 머지 끝", "메일 머지", "field"),
+        FieldType::PrivateInfoSecurity => ("개인 정보 시작", "개인 정보 끝", "개인 정보", "field"),
+        FieldType::TableOfContents | FieldType::Unknown => ("필드 시작", "필드 끝", "필드", "field"),
     })
 }
 
@@ -373,6 +393,16 @@ impl Paragraph {
         let j = match j {
             Some(j) => j.min(n),
             None if gap.iter().any(|g| matches!(g.item, GapCodeItem::FieldEnd(_))) => return None,
+            // [hwpx-cowork] 2026-12-03 하이퍼링크 시작 표지가 생긴 뒤에도 틈 자리를 모르는 캐럿(누른 자리 등)의 넣기는 종전대로 링크 밖 —
+            // 보통 넣기(`insert_text_at_caret` 의 링크 경계 규칙: 시작 경계에 친 글은 링크 앞, FIELD_BEGIN 슬롯도 새 글 뒤).
+            // 틈 끝(n)으로 넣으면 새 글이 링크 안(시작 슬롯 뒤)에 들어간다. 화살표로 선 캐럿(틈 자리를 아는 캐럿)은 아래 차례 그대로.
+            None if gap.iter().any(|g| {
+                matches!(g.item, GapCodeItem::Control(ci) if matches!(self.controls.get(ci),
+                    Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink))
+            }) =>
+            {
+                return None
+            }
             None => n,
         };
         // 틈 끝 = 다음 칸(글자처럼 취급한 개체 또는 글자)의 스트림 자리, 문단 끝이면 문단 끝 표시 앞

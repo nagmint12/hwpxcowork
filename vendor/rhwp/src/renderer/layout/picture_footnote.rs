@@ -707,17 +707,8 @@ impl LayoutEngine {
                     (cx, cw, cy)
                 }
             };
-            let caption_cell_ctx = cell_ctx.cloned().or_else(|| {
-                para_index.map(|pi| super::CellContext {
-                    in_textbox: false,
-                    parent_para_index: pi,
-                    path: vec![super::CellPathEntry {
-                        control_index: control_index.unwrap_or(0),
-                        cell_index: 0,
-                        cell_para_index: 0,
-                        text_direction: 0,
-                    }],
-                })
+            let caption_cell_ctx = control_index.and_then(|ci| {
+                super::CellContext::picture_caption(cell_ctx, para_index, ci)
             });
             self.layout_caption(
                 tree,
@@ -1116,6 +1107,50 @@ impl LayoutEngine {
     }
 
     /// 캡션을 레이아웃한다.
+    /// [hwpx-cowork] 2026-12-02 개체 속성 감사: 글자처럼 수식의 위/아래 캡션을 그린다(종전에는 어느 그리기 경로도
+    /// `equation.caption` 을 읽지 않았다). 자리는 글자처럼 그림 캡션과 같은 꼴 — 아래 캡션 = 수식 아래 + 간격, 위 캡션 = 차지 상자
+    /// 위끝(수식 위 − 위 캡션 몫), 접는 폭 = 수식 폭(한/글 2022 objprops num-textbox-shape-eq: 수식 2080 폭에 '[EQ 1] 캡션' 세 줄,
+    /// 캡션 x = 수식 x, 첫 캡션 기준선 = 수식 위 + 975 + 850 + 850). 캡션 몫은 줄 짓기와 같은 값(`equation::caption_extra_hwp`).
+    /// 두 글자처럼 수식 그리기 자리(글 줄 `emit_line_runs`·글 없는 줄 `place_empty_line_inline_equations`)가 이 함수 하나를 부른다.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layout_equation_caption(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent_node: &mut RenderNode,
+        equation: &crate::model::control::Equation,
+        styles: &ResolvedStyleSet,
+        content_x: f64,
+        content_width: f64,
+        eq_y: f64,
+        eq_h: f64,
+        bin_data_content: &[BinDataContent],
+        cell_ctx: Option<super::CellContext>,
+    ) {
+        let (top, bottom) = crate::renderer::equation::caption_extra_hwp(equation);
+        let Some(caption) = equation.caption.as_ref().filter(|_| top > 0 || bottom > 0) else {
+            return;
+        };
+        let caption_y = if top > 0 {
+            eq_y - hwpunit_to_px(top, self.dpi)
+        } else {
+            eq_y + eq_h + hwpunit_to_px(i32::from(caption.spacing), self.dpi)
+        };
+        self.layout_caption(
+            tree,
+            parent_node,
+            caption,
+            styles,
+            &LayoutRect::default(),
+            content_x,
+            content_width,
+            caption_y,
+            &mut AutoNumberCounter::new(),
+            bin_data_content,
+            cell_ctx,
+            None,
+        );
+    }
+
     pub(crate) fn layout_caption(
         &self,
         tree: &mut PageLayoutContext,
@@ -1135,15 +1170,24 @@ impl LayoutEngine {
             return;
         }
 
+        // [hwpx-cowork] 2026-12-04 캡션 글줄 폭 = 틀 폭(content_width)을 4 HU 배수로 내린 값(Caption::line_width_hu — 한/글 2022 저장 줄:
+        // 옆 캡션 8503 → 8500, 위 캡션 42239 → 42236). 캡션 자리·잘림(호출자의 content_x·content_width)은 틀 폭 그대로.
+        let text_width = {
+            // 틀 폭은 정수 HU 에서 온 px — 가장 가까운 HU 로 되돌린다(잘라 내리면 8504 가 8503.99… → 8500 이 될 수 있다)
+            let hu = (content_width * super::super::HWPUNIT_PER_INCH / self.dpi).round() as i32;
+            hwpunit_to_px(Caption::snap_line_width(hu), self.dpi).min(content_width)
+        };
         let caption_area = LayoutRect {
             x: content_x,
             y: y_start,
-            width: content_width,
+            width: text_width,
             height: 0.0, // 높이는 동적
         };
 
         // [hwpx-cowork] 떠 있는 개체가 든 캡션: 줄 위치·개체 위치를 흐름 계획으로 정한다.
         let float_plan = super::super::composer::caption_float_plan_in_context(caption, Some(styles), self.dpi);
+        // [hwpx-cowork] 캡션 캐럿의 구역은 실제 부모 개체를 따라간다.
+        let section_index = caption_owner.map_or(0, |owner| owner.sec_idx);
         let mut para_y = y_start;
         for (pi, para) in caption.paragraphs.iter().enumerate() {
             let first_caption_node = parent_node.children.len();
@@ -1176,7 +1220,7 @@ impl LayoutEngine {
                 para_y,
                 0,
                 composed.lines.len(),
-                0,
+                section_index,
                 0,
                 ctx.clone(),
                 false,
@@ -1208,7 +1252,7 @@ impl LayoutEngine {
                 if !shape.common().treat_as_char {
                     continue;
                 }
-                if let Some((sx, sy)) = tree.get_inline_shape_position(0, 0, ci, ctx.as_ref()) {
+                if let Some((sx, sy)) = tree.get_inline_shape_position(section_index, 0, ci, ctx.as_ref()) {
                     let sw = hwpunit_to_px(shape.common().width as i32, self.dpi);
                     let sh = hwpunit_to_px(shape.common().height as i32, self.dpi);
                     self.layout_shape_object(
@@ -1219,7 +1263,7 @@ impl LayoutEngine {
                         sy,
                         sw,
                         sh,
-                        0,
+                        section_index,
                         pi,
                         ci,
                         styles,

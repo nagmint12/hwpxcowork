@@ -213,8 +213,8 @@
   <link rel="icon" href="/studio/favicon.ico" />
   <link rel="apple-touch-icon" href="/studio/icons/icon-256.png" />
   <title>rhwp-studio</title>
-  <script type="module" crossorigin src="/studio/assets/index-BdfkASeQ.js"></script>
-  <link rel="stylesheet" crossorigin href="/studio/assets/index-DCwQqeib.css">
+  <script type="module" crossorigin src="/studio/assets/index-kmUB6XQ5.js"></script>
+  <link rel="stylesheet" crossorigin href="/studio/assets/index-DjFrqVu5.css">
 </head>
 <body>
   <div id="studio-root">
@@ -258,12 +258,16 @@
           <div class="md-item" data-cmd="edit:cut"><span class="md-icon icon-cut"></span><span class="md-label" data-i18n="command.edit.cut.label">오려 두기</span><span class="md-shortcut">Ctrl+X</span></div>
           <div class="md-item" data-cmd="edit:copy"><span class="md-icon icon-copy"></span><span class="md-label" data-i18n="command.edit.copy.label">복사하기</span><span class="md-shortcut">Ctrl+C</span></div>
           <div class="md-item" data-cmd="edit:paste"><span class="md-icon icon-paste"></span><span class="md-label" data-i18n="command.edit.paste.label">붙이기</span><span class="md-shortcut">Ctrl+V</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 편집 > 골라 붙이기 -->
+          <div class="md-item" data-cmd="edit:paste-special"><span class="md-icon icon-paste"></span><span class="md-label">골라 붙이기</span><span class="md-shortcut">Ctrl+Alt+V</span></div>
           <!-- [hwpx-cowork] Remote browsers can transfer native structures as a file. -->
           <div class="md-item" data-cmd="edit:save-copied-hwpx"><span class="md-icon icon-copy"></span><span class="md-label">복사한 내용 HWPX로 저장</span></div>
           <div class="md-item disabled" data-cmd="edit:format-copy"><span class="md-icon icon-format-copy"></span><span class="md-label" data-i18n="command.edit.formatCopy.label">모양 복사</span><span class="md-shortcut">Alt+C</span></div>
           <div class="md-item disabled" data-cmd="edit:format-paste"><span class="md-icon icon-format-copy"></span><span class="md-label" data-i18n="command.edit.formatPaste.label">모양 붙여넣기</span></div>
           <div class="md-sep"></div>
           <div class="md-item disabled" data-cmd="edit:delete"><span class="md-icon icon-delete"></span><span class="md-label" data-i18n="command.edit.delete.label">지우기</span><span class="md-shortcut">Ctrl+E</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 편집 > 조판 부호 지우기 -->
+          <div class="md-item" data-cmd="edit:delete-codes"><span class="md-icon"></span><span class="md-label">조판 부호 지우기</span></div>
           <div class="md-item disabled" data-cmd="edit:select-all"><span class="md-icon icon-select-all"></span><span class="md-label" data-i18n="command.edit.selectAll.label">모두 선택</span><span class="md-shortcut">Ctrl+A</span></div>
           <div class="md-sep"></div>
           <div class="md-item" data-cmd="edit:find"><span class="md-icon icon-find"></span><span class="md-label" data-i18n="command.edit.find.label">찾기(F)</span><span class="md-shortcut">Ctrl+F</span></div>
@@ -284,6 +288,9 @@
               <div class="md-item" data-cmd="edit:convert-japanese"><span class="md-icon"></span><span class="md-label">일어 바꾸기</span></div>
             </div>
           </div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 편집 > 고치기(ModifyDlg Ctrl+N,K → Ctrl+M,K): 캐럿 자리 개체·조판 부호를 고치는 창(command/commands/menu-gaps.ts) -->
+          <div class="md-sep"></div>
+          <div class="md-item" data-cmd="edit:modify"><span class="md-icon"></span><span class="md-label">고치기</span><span class="md-shortcut">Ctrl+M,K</span></div>
         </div>
       </div>
       <!-- ── 보기 ── -->
@@ -324,18 +331,53 @@
             </div>
           </div>
           <div class="md-sep"></div>
-          <div class="md-item" data-cmd="view:ctrl-mark"><span class="md-icon icon-ctrl-mark"></span><span class="md-label" data-i18n="command.view.ctrlMark.label">조판 부호</span><span class="md-shortcut">Ctrl+G,C</span></div>
-          <div class="md-item" data-cmd="view:para-mark"><span class="md-icon icon-para-mark"></span><span class="md-label" data-i18n="command.view.paraMark.label">문단 부호</span><span class="md-shortcut">Ctrl+G,T</span></div>
-          <div class="md-item" data-cmd="view:border-transparent"><span class="md-icon"></span><span class="md-label" data-i18n="command.view.borderTransparent.label">투명 선</span><span class="md-shortcut">Alt+V,T</span></div>
-          <div class="md-item" data-cmd="view:toggle-clip"><span class="md-icon"></span><span class="md-label" data-i18n="command.view.toggleClip.label">잘림 보기</span></div>
-          <div class="md-item" data-cmd="view:toggle-grid"><span class="md-icon icon-grid"></span><span class="md-label" data-i18n="command.view.toggleGrid.label">격자 보기</span></div>
-          <div class="md-item" data-cmd="view:grid-settings"><span class="md-icon icon-grid"></span><span class="md-label" data-i18n="command.view.gridSettings.label">격자 설정</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 2022 보기 메뉴 차례(표시/숨기기 ▸ · 메모 ▸ · 격자 ▸ · 컬러/회색조 ▸ · 도구 상자 ▸ · 문서 창 ▸ — hangul2022_menu.json IDC_View). 항목은 그대로 옮겼다 -->
+          <div class="md-sub">
+            <span class="md-label">표시/숨기기</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+              <div class="md-item" data-cmd="view:ctrl-mark"><span class="md-icon icon-ctrl-mark"></span><span class="md-label" data-i18n="command.view.ctrlMark.label">조판 부호</span><span class="md-shortcut">Ctrl+G,C</span></div>
+              <div class="md-item" data-cmd="view:para-mark"><span class="md-icon icon-para-mark"></span><span class="md-label" data-i18n="command.view.paraMark.label">문단 부호</span><span class="md-shortcut">Ctrl+G,T</span></div>
+              <div class="md-item" data-cmd="view:border-transparent"><span class="md-icon"></span><span class="md-label" data-i18n="command.view.borderTransparent.label">투명 선</span><span class="md-shortcut">Alt+V,T</span></div>
+              <div class="md-item" data-cmd="view:toggle-clip"><span class="md-icon"></span><span class="md-label" data-i18n="command.view.toggleClip.label">잘림 보기</span></div>
+            </div>
+          </div>
+          <!-- [hwpx-cowork] 2026-12-03 보기 > 메모 > 모든 메모 표시 = 검토 메뉴와 같은 명령(웹 앱 다리 — 다리가 없으면 메뉴를 열 때 숨김) -->
+          <div class="md-sub">
+            <span class="md-label">메모</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+              <div class="md-item" role="menuitemcheckbox" aria-checked="false" data-cmd="review:memo-show-all"><span class="md-icon"></span><span class="md-label">모든 메모 표시</span></div>
+            </div>
+          </div>
+          <div class="md-sub">
+            <span class="md-label">격자</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+              <div class="md-item" data-cmd="view:toggle-grid"><span class="md-icon icon-grid"></span><span class="md-label" data-i18n="command.view.toggleGrid.label">격자 보기</span></div>
+              <div class="md-item" data-cmd="view:grid-settings"><span class="md-icon icon-grid"></span><span class="md-label" data-i18n="command.view.gridSettings.label">격자 설정</span></div>
+            </div>
+          </div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 보기 > 컬러/회색조(화면 표시만 — menu-gaps.ts). 사용자 색은 계획(REPORT.md) -->
+          <div class="md-sub">
+            <span class="md-label">컬러/회색조</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+              <div class="md-item" role="menuitemradio" aria-checked="false" data-cmd="view:color-color"><span class="md-icon"></span><span class="md-label">컬러</span></div>
+              <div class="md-item" role="menuitemradio" aria-checked="false" data-cmd="view:color-gray"><span class="md-icon"></span><span class="md-label">회색조</span></div>
+            </div>
+          </div>
           <div class="md-sep"></div>
           <div class="md-sub">
             <span class="md-label" data-i18n="menu.view.label.xec36d5">도구 상자</span><span class="md-arrow">▶</span>
             <div class="md-sub-panel">
               <div class="md-item" role="menuitemcheckbox" aria-checked="true" data-cmd="view:toolbox-basic"><span class="md-label" data-i18n="command.view.toolboxBasic.label">기본</span></div>
               <div class="md-item" role="menuitemcheckbox" aria-checked="true" data-cmd="view:toolbox-format"><span class="md-label" data-i18n="command.view.toolboxFormat.label">서식</span></div>
+            </div>
+          </div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 보기 > 문서 창(상황 선·가로/세로 눈금자 — 화면 표시만). 문서 탭·이동 막대는 해당 없음(웹 앱 탭·브라우저) -->
+          <div class="md-sub">
+            <span class="md-label">문서 창</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+              <div class="md-item" role="menuitemcheckbox" aria-checked="true" data-cmd="view:status-bar"><span class="md-icon"></span><span class="md-label">상황 선</span></div>
+              <div class="md-item" role="menuitemcheckbox" aria-checked="true" data-cmd="view:ruler-h"><span class="md-icon"></span><span class="md-label">가로 눈금자</span></div>
+              <div class="md-item" role="menuitemcheckbox" aria-checked="true" data-cmd="view:ruler-v"><span class="md-icon"></span><span class="md-label">세로 눈금자</span></div>
             </div>
           </div>
         </div>
@@ -356,6 +398,9 @@
           <div class="md-sub disabled">
             <span class="md-label" data-i18n="menu.insert.label.xe8cab5">캡션 넣기</span><span class="md-arrow">▶</span>
             <div class="md-sub-panel">
+              <!-- [hwpx-cowork] 2026-12-03 한/글 캡션 넣기(InsertCaption Ctrl+N,C → Ctrl+M,C): 그림·표에 캡션을 넣거나 캡션 글 끝으로(menu-gaps.ts) -->
+              <div class="md-item disabled" data-cmd="insert:caption"><span class="md-icon"></span><span class="md-label">캡션 넣기</span><span class="md-shortcut">Ctrl+M,C</span></div>
+              <div class="md-sep"></div>
               <div class="md-item disabled" data-cmd="insert:caption-top"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.captionTop.label">위</span></div>
               <div class="md-item disabled" data-cmd="insert:caption-lt"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.captionLt.label">왼쪽 위</span></div>
               <div class="md-item disabled" data-cmd="insert:caption-lm"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.captionLm.label">왼쪽 가운데</span></div>
@@ -367,14 +412,18 @@
               <div class="md-item disabled" data-cmd="insert:caption-none"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.captionNone.label">캡션 없음</span></div>
             </div>
           </div>
-          <div class="md-item disabled" data-cmd="insert:para-band"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.paraBand.label">문단 띠</span></div>
           <div class="md-sep"></div>
-          <div class="md-item disabled" data-cmd="insert:comment"><span class="md-icon icon-comment"></span><span class="md-label" data-i18n="command.insert.comment.label">주석</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 늘 회색이던 '문단 띠'·'주석' 껍데기 항목을 뺐다(감사 edit-view-insert — insert.ts 주석) -->
           <div class="md-item" data-cmd="insert:footnote"><span class="md-icon icon-footnote"></span><span class="md-label" data-i18n="command.insert.footnote.label">각주</span></div>
           <div class="md-item" data-cmd="insert:endnote"><span class="md-icon icon-endnote"></span><span class="md-label" data-i18n="command.insert.endnote.label">미주</span></div>
           <div class="md-item" data-cmd="insert:endnote-shape"><span class="md-icon icon-endnote"></span><span class="md-label" data-i18n="command.insert.endnoteShape.label">미주 모양</span></div>
           <!-- [hwpx-cowork] 각주 모양(한/글 주석 모양 창의 각주 탭, h2022-format) -->
           <div class="md-item" data-cmd="page:footnote-shape"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.footnoteShape.label">각주 모양</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 메뉴 대조: 주석 이동·바꾸기(한/글 도구 상자 > 주석) -->
+          <div class="md-item" data-cmd="page:note-prev"><span class="md-icon"></span><span class="md-label">이전 주석</span></div>
+          <div class="md-item" data-cmd="page:note-next"><span class="md-icon"></span><span class="md-label">다음 주석</span></div>
+          <div class="md-item" data-cmd="page:footnote-to-endnote"><span class="md-icon"></span><span class="md-label">각주를 미주로</span></div>
+          <div class="md-item" data-cmd="page:endnote-to-footnote"><span class="md-icon"></span><span class="md-label">미주를 각주로</span></div>
           <div class="md-sep"></div>
           <div class="md-item" data-cmd="insert:symbols"><span class="md-icon icon-symbols"></span><span class="md-label" data-i18n="command.insert.symbols.label">문자표</span><span class="md-shortcut">Alt+F10</span></div>
           <!-- [hwpx-cowork] 한/글 2022 입력 > 날짜/시간, 덧말 넣기, 입력 도우미 > 글자 겹치기 -->
@@ -384,6 +433,8 @@
               <div class="md-item" data-cmd="insert:date-string"><span class="md-icon"></span><span class="md-label">날짜/시간 문자열</span><span class="md-shortcut">Ctrl+K,D</span></div>
               <div class="md-item" data-cmd="insert:date-code"><span class="md-icon"></span><span class="md-label">날짜/시간 코드</span><span class="md-shortcut">Ctrl+K,C</span></div>
               <div class="md-item" data-cmd="insert:date-format"><span class="md-icon"></span><span class="md-label">날짜/시간 형식</span><span class="md-shortcut">Ctrl+K,F</span></div>
+              <!-- [hwpx-cowork] 2026-12-03 감사: 날짜 코드·상호 참조 새로 고침(한/글은 열 때 다시 셈) -->
+              <div class="md-item" data-cmd="insert:refresh-fields"><span class="md-icon"></span><span class="md-label">날짜 코드·상호 참조 새로 고침</span></div>
             </div>
           </div>
           <div class="md-item" data-cmd="insert:dutmal"><span class="md-icon"></span><span class="md-label">덧말 넣기</span></div>
@@ -392,6 +443,15 @@
           <div class="md-item" data-cmd="insert:hyperlink"><span class="md-icon icon-hyperlink"></span><span class="md-label" data-i18n="command.insert.hyperlink.label">하이퍼링크</span><span class="md-shortcut">Ctrl+K+H</span></div>
           <div class="md-item" data-cmd="insert:cross-reference"><span class="md-icon"></span><span class="md-label">상호 참조</span><span class="md-shortcut">Ctrl+K,R</span></div>
           <div class="md-item" data-cmd="insert:bookmark"><span class="md-icon"></span><span class="md-label" data-i18n="command.insert.bookmark.label">책갈피</span><span class="md-shortcut">Ctrl+K,B</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 2022 입력 > 문서 끼워 넣기 · 입력 도우미 > 상용구 -->
+          <div class="md-item" data-cmd="insert:document"><span class="md-icon"></span><span class="md-label">문서 끼워 넣기</span></div>
+          <div class="md-sub">
+            <span class="md-label">상용구</span><span class="md-arrow">&#x25B6;</span>
+            <div class="md-sub-panel">
+              <div class="md-item" data-cmd="insert:autotext"><span class="md-icon"></span><span class="md-label">상용구 내용</span><span class="md-shortcut">Ctrl+F3</span></div>
+              <div class="md-item" data-cmd="insert:autotext-register"><span class="md-icon"></span><span class="md-label">상용구 등록</span><span class="md-shortcut">Alt+I</span></div>
+            </div>
+          </div>
           <div class="md-sep"></div>
           <div class="md-sub">
             <span class="md-label" data-i18n="menu.insert.label.x4096eb">회전/대칭</span><span class="md-arrow">&#x25B6;</span>
@@ -454,6 +514,13 @@
           <div class="md-item" data-cmd="format:outline-toggle"><span class="md-icon"></span><span class="md-label" data-i18n="command.format.outlineToggle.label">개요 적용/해제</span><span class="md-shortcut">Ctrl+Insert</span></div>
           <div class="md-item" data-cmd="format:level-increase"><span class="md-icon"></span><span class="md-label" data-i18n="command.format.levelIncrease.label">한 수준 증가</span><span class="md-shortcut">Ctrl+Num -</span></div>
           <div class="md-item" data-cmd="format:level-decrease"><span class="md-icon"></span><span class="md-label" data-i18n="command.format.levelDecrease.label">한 수준 감소</span><span class="md-shortcut">Ctrl+Num +</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 메뉴 대조 서식: 문단 번호 새 번호로 시작·여백/첫 줄 단추(한/글 도구 상자 > 서식) -->
+          <div class="md-item" data-cmd="format:outline-num-shape"><span class="md-icon"></span><span class="md-label">개요 번호 모양...</span></div>
+          <div class="md-item" data-cmd="format:new-para-number"><span class="md-icon"></span><span class="md-label">문단 번호 새 번호로 시작</span></div>
+          <div class="md-item" data-cmd="format:left-margin-decrease"><span class="md-icon"></span><span class="md-label">왼쪽 여백 줄이기</span></div>
+          <div class="md-item" data-cmd="format:left-margin-increase"><span class="md-icon"></span><span class="md-label">왼쪽 여백 늘리기</span></div>
+          <div class="md-item" data-cmd="format:first-line-indent"><span class="md-icon"></span><span class="md-label">첫 줄 들여쓰기</span></div>
+          <div class="md-item" data-cmd="format:first-line-outdent"><span class="md-icon"></span><span class="md-label">첫 줄 내어쓰기</span></div>
           <div class="md-sep"></div>
           <div class="md-item" data-cmd="format:font-size-increase"><span class="md-icon"></span><span class="md-label" data-i18n="command.format.fontSizeIncrease.label">글자 크기 크게</span><span class="md-shortcut">Alt+Shift+E</span></div>
           <div class="md-item" data-cmd="format:font-size-decrease"><span class="md-icon"></span><span class="md-label" data-i18n="command.format.fontSizeDecrease.label">글자 크기 작게</span><span class="md-shortcut">Alt+Shift+R</span></div>
@@ -478,7 +545,11 @@
         <div class="menu-dropdown">
           <div class="md-item disabled" data-cmd="page:setup"><span class="md-icon icon-page-setup"></span><span class="md-label" data-i18n="command.page.setup.label">편집 용지</span><span class="md-shortcut">F7</span></div>
           <div class="md-item disabled" data-cmd="page:page-border"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.pageBorder.label">쪽 테두리/배경</span></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 쪽 메뉴 차례: 쪽 테두리/배경 다음 바탕쪽 -->
+          <div class="md-item" data-cmd="page:edit-master-text"><span class="md-icon"></span><span class="md-label">바탕쪽 글 편집</span></div>
           <div class="md-sep"></div>
+          <!-- [hwpx-cowork] 2026-12-03 한/글 쪽 > 머리말/꼬리말(HeaderFooterDlg Ctrl+N,H → Ctrl+M,H) 창 — 종류·위치·마당(menu-gaps.ts) -->
+          <div class="md-item" data-cmd="page:header-footer"><span class="md-icon"></span><span class="md-label">머리말/꼬리말...</span><span class="md-shortcut">Ctrl+M,H</span></div>
           <!-- ── 머리말 (부모 서브메뉴) ── -->
           <div class="md-sub disabled">
             <span class="md-icon icon-header"></span><span class="md-label" data-i18n="menu.page.label.xa76ec3">머리말</span><span class="md-arrow">▶</span>
@@ -612,7 +683,6 @@
           <!-- [hwpx-cowork] 한/글 2022 쪽 메뉴 차례: 쪽 번호 매기기(Ctrl+N,P → Ctrl+M,P) -->
           <div class="md-item" data-cmd="page:pagenum-pos"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.pagenumPos.label">쪽 번호 매기기</span><span class="md-shortcut">Ctrl+M,P</span></div>
           <div class="md-item disabled" data-cmd="page:new-page-num"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.newPageNum.label">새 번호로 시작</span></div>
-          <div class="md-item" data-cmd="page:edit-master-text"><span class="md-icon"></span><span class="md-label">바탕쪽 글 편집</span></div>
           <div class="md-item disabled" data-cmd="page:hide-current"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.hide.menuLabel">감추기</span><span class="md-shortcut">Ctrl+M,S</span></div>
           <div class="md-sep"></div>
           <div class="md-item" data-cmd="page:break"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.break.label">쪽 나누기</span><span class="md-shortcut">Ctrl+Enter</span></div>
@@ -633,7 +703,7 @@
           <div class="md-sep"></div>
           <div class="md-item" data-cmd="page:coldef-break"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.coldefBreak.label">다단 설정 나누기</span><span class="md-shortcut">Ctrl+Alt+Enter</span></div>
           <div class="md-sep"></div>
-          <div class="md-item disabled" data-cmd="page:section-settings"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.sectionSettings.label">구역 설정</span></div>
+          <div class="md-item disabled" data-cmd="page:section-settings"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.sectionSettings.label">구역 설정</span><span class="md-shortcut">Ctrl+M,G</span></div>
           <div class="md-item" data-cmd="page:section-break"><span class="md-icon"></span><span class="md-label" data-i18n="command.page.sectionBreak.label">구역 나누기</span><span class="md-shortcut">Alt+Shift+Enter</span></div>
         </div>
       </div>
@@ -708,6 +778,95 @@
           </div>
         </div>
       </div>
+      <!-- ── 그림 ── [hwpx-cowork] 2026-12-03 한/글 2022 그림 도구 상자의 주요 항목을 모은 메뉴(메뉴 대조). 그림·도형을 골랐을 때만 항목이 켜진다(이미 있는 명령). -->
+      <div class="menu-item" data-menu="picture">
+        <span class="menu-title" data-i18n="menu.picture">그림</span>
+        <div class="menu-dropdown">
+          <div class="md-item disabled" data-cmd="insert:picture-props"><span class="md-icon"></span><span class="md-label">개체 속성...</span></div>
+          <div class="md-item disabled" data-cmd="object:picture-effects"><span class="md-icon"></span><span class="md-label">그림 효과...</span></div>
+          <div class="md-item disabled" data-cmd="object:picture-crop"><span class="md-icon"></span><span class="md-label">그림 자르기(원래 그림으로)...</span></div>
+          <div class="md-item disabled" data-cmd="object:picture-change"><span class="md-icon"></span><span class="md-label">그림 바꾸기...</span></div>
+          <div class="md-item disabled" data-cmd="object:picture-save"><span class="md-icon"></span><span class="md-label">삽입 그림 저장하기</span></div>
+          <div class="md-item disabled" data-cmd="object:picture-hyperlink"><span class="md-icon"></span><span class="md-label">하이퍼링크...</span></div>
+          <div class="md-item disabled" data-cmd="insert:caption-toggle"><span class="md-icon"></span><span class="md-label">캡션 넣기</span></div>
+          <div class="md-sep"></div>
+          <div class="md-sub disabled">
+            <span class="md-label">회전/대칭</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+            <div class="md-item disabled" data-cmd="insert:rotate-cw"><span class="md-icon"></span><span class="md-label">오른쪽으로 90도 회전</span></div>
+            <div class="md-item disabled" data-cmd="insert:rotate-ccw"><span class="md-icon"></span><span class="md-label">왼쪽으로 90도 회전</span></div>
+            <div class="md-item disabled" data-cmd="insert:flip-horz"><span class="md-icon"></span><span class="md-label">좌우 대칭</span></div>
+            <div class="md-item disabled" data-cmd="insert:flip-vert"><span class="md-icon"></span><span class="md-label">상하 대칭</span></div>
+            </div>
+          </div>
+          <div class="md-sub disabled">
+            <span class="md-label">순서</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+            <div class="md-item disabled" data-cmd="object:order-first"><span class="md-icon"></span><span class="md-label">맨 앞으로</span><span class="md-shortcut">Shift+PgUp</span></div>
+            <div class="md-item disabled" data-cmd="object:order-front"><span class="md-icon"></span><span class="md-label">앞으로</span></div>
+            <div class="md-item disabled" data-cmd="object:order-back"><span class="md-icon"></span><span class="md-label">뒤로</span></div>
+            <div class="md-item disabled" data-cmd="object:order-last"><span class="md-icon"></span><span class="md-label">맨 뒤로</span><span class="md-shortcut">Shift+PgDn</span></div>
+            </div>
+          </div>
+          <div class="md-sub disabled">
+            <span class="md-label">맞춤</span><span class="md-arrow">▶</span>
+            <div class="md-sub-panel">
+            <div class="md-item disabled" data-cmd="object:align-left"><span class="md-icon"></span><span class="md-label">왼쪽 맞춤</span></div>
+            <div class="md-item disabled" data-cmd="object:align-center"><span class="md-icon"></span><span class="md-label">가운데 맞춤</span></div>
+            <div class="md-item disabled" data-cmd="object:align-right"><span class="md-icon"></span><span class="md-label">오른쪽 맞춤</span></div>
+            <div class="md-item disabled" data-cmd="object:align-top"><span class="md-icon"></span><span class="md-label">위쪽 맞춤</span></div>
+            <div class="md-item disabled" data-cmd="object:align-middle"><span class="md-icon"></span><span class="md-label">중간 맞춤</span></div>
+            <div class="md-item disabled" data-cmd="object:align-bottom"><span class="md-icon"></span><span class="md-label">아래쪽 맞춤</span></div>
+            </div>
+          </div>
+          <div class="md-item disabled" data-cmd="object:in-front-of-text"><span class="md-icon"></span><span class="md-label">글 앞으로</span><span class="md-shortcut">Shift+Home</span></div>
+          <div class="md-item disabled" data-cmd="object:behind-text"><span class="md-icon"></span><span class="md-label">글 뒤로</span><span class="md-shortcut">Shift+End</span></div>
+          <div class="md-sep"></div>
+          <div class="md-item disabled" data-cmd="insert:group-shapes"><span class="md-icon"></span><span class="md-label">개체 묶기</span></div>
+          <div class="md-item disabled" data-cmd="insert:ungroup-shapes"><span class="md-icon"></span><span class="md-label">개체 풀기</span></div>
+          <div class="md-item disabled" data-cmd="object:lock"><span class="md-icon"></span><span class="md-label">개체 보호하기</span></div>
+          <div class="md-item disabled" data-cmd="object:copy-format"><span class="md-icon"></span><span class="md-label">개체 모양 복사</span></div>
+          <div class="md-item disabled" data-cmd="object:paste-format"><span class="md-icon"></span><span class="md-label">개체 모양 붙이기</span></div>
+          <div class="md-sep"></div>
+          <div class="md-item disabled" data-cmd="insert:picture-delete"><span class="md-icon"></span><span class="md-label">지우기</span></div>
+        </div>
+      </div>
+      <!-- ── 검토 ── [hwpx-cowork] 2026-12-03 한/글 2022 검토 메뉴(감사 format-page-review.md §4). review:* 는 공동 검토 웹 앱 다리(ui/cowork-review-menu.ts)로만 되고, 다리가 없으면 메뉴를 열 때 숨긴다 -->
+      <div class="menu-item" data-menu="review">
+        <span class="menu-title" data-i18n="menu.review">검토</span>
+        <div class="menu-dropdown">
+          <div class="md-item" data-cmd="review:memo-new"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.memoNew.label">새 메모</span><span class="md-shortcut">Ctrl+Alt+M</span></div>
+          <div class="md-item" data-cmd="review:memo-delete"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.memoDelete.label">메모 지우기</span></div>
+          <div class="md-item" data-cmd="review:memo-prev"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.memoPrev.label">이전 메모</span></div>
+          <div class="md-item" data-cmd="review:memo-next"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.memoNext.label">다음 메모</span></div>
+          <div class="md-item" role="menuitemcheckbox" aria-checked="false" data-cmd="review:memo-show-all"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.memoShowAll.label">모든 메모 표시</span></div>
+          <div class="md-sep"></div>
+          <div class="md-item" role="menuitemcheckbox" aria-checked="false" data-cmd="review:track-changes"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.trackChanges.label">변경 내용 추적</span></div>
+          <div class="md-sub">
+            <span class="md-label" data-i18n="menu.review.changeAccept">변경 내용 적용</span><span class="md-arrow">&#x25B6;</span>
+            <div class="md-sub-panel">
+              <div class="md-item" data-cmd="review:change-accept"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeAccept.label">변경 내용 적용</span></div>
+              <div class="md-item" data-cmd="review:change-accept-next"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeAcceptNext.label">적용 후 다음으로 이동</span></div>
+              <div class="md-sep"></div>
+              <div class="md-item" data-cmd="review:change-accept-all"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeAcceptAll.label">문서에서 변경 내용 모두 적용</span></div>
+            </div>
+          </div>
+          <div class="md-sub">
+            <span class="md-label" data-i18n="menu.review.changeReject">변경 내용 취소</span><span class="md-arrow">&#x25B6;</span>
+            <div class="md-sub-panel">
+              <div class="md-item" data-cmd="review:change-reject"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeReject.label">변경 내용 취소</span></div>
+              <div class="md-item" data-cmd="review:change-reject-next"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeRejectNext.label">취소 후 다음으로 이동</span></div>
+              <div class="md-sep"></div>
+              <div class="md-item" data-cmd="review:change-reject-all"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeRejectAll.label">문서에서 변경 내용 모두 취소</span></div>
+            </div>
+          </div>
+          <div class="md-item" data-cmd="review:change-prev"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changePrev.label">이전 변경 내용</span></div>
+          <div class="md-item" data-cmd="review:change-next"><span class="md-icon"></span><span class="md-label" data-i18n="command.review.changeNext.label">다음 변경 내용</span></div>
+          <div class="md-sep"></div>
+          <div class="md-item" data-cmd="edit:document-history"><span class="md-icon"></span><span class="md-label" data-i18n="command.edit.documentHistory.label">문서 이력 관리</span><span class="md-shortcut">Ctrl+Shift+H</span></div>
+          <div class="md-item" data-cmd="edit:compare-documents"><span class="md-icon"></span><span class="md-label" data-i18n="command.edit.compareDocuments.label">문서 비교</span><span class="md-shortcut">Alt+Shift+V</span></div>
+        </div>
+      </div>
       <!-- ── 도구 ── -->
       <div class="menu-item" data-menu="tool">
         <span class="menu-title" data-i18n="menu.tool">도구</span>
@@ -740,7 +899,7 @@
       <div class="tb-group">
         <button class="tb-btn" data-cmd="edit:cut" title="오려두기 (Ctrl+X)" data-i18n-title="ui.iconToolbarViewport.tooltip.x408313"><span class="tb-sprite icon-cut"></span><span class="tb-label" data-i18n-lines="ui.iconToolbarViewport.toolbarLabel.x05c63e">오려<br/>두기</span></button>
         <button class="tb-btn" data-cmd="edit:copy" title="복사하기 (Ctrl+C)" data-i18n-title="ui.iconToolbarViewport.tooltip.xfbf194"><span class="tb-sprite icon-copy"></span><span class="tb-label" data-i18n-lines="ui.iconToolbarViewport.toolbarLabel.x06e1ec">복사<br/>하기</span></button>
-        <button class="tb-btn tb-paste" title="붙이기 (Ctrl+V)" data-i18n-title="ui.iconToolbarViewport.tooltip.x0821b2">
+        <button class="tb-btn tb-paste" data-cmd="edit:paste" title="붙이기 (Ctrl+V)" data-i18n-title="ui.iconToolbarViewport.tooltip.x0821b2">
           <span class="tb-sprite icon-paste"></span><span class="tb-label" data-i18n="ui.iconToolbarViewport.toolbarLabel.x5d1ad0">붙이기</span>
         </button>
         <button class="tb-btn" data-cmd="edit:format-copy" title="모양 복사 (Alt+C)" data-i18n-title="command.edit.formatCopy.tooltip"><span class="tb-sprite icon-format-copy"></span><span class="tb-label" data-i18n-lines="command.edit.formatCopy.toolbarLabel">모양<br/>복사</span></button>

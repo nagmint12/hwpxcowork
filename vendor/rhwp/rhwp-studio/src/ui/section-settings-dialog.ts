@@ -3,7 +3,7 @@ import type { WasmBridge } from '@/core/wasm-bridge';
 import type { SectionDef } from '@/core/types';
 import type { EventBus } from '@/core/event-bus';
 import type { CommandServices } from '@/command/types';
-import { applyCommandThroughRouter } from './dialog-apply';
+import { applyCommandThroughRouter, applyThroughRouter } from './dialog-apply';
 import { SetSectionPropsAllCommand, SetSectionPropsCommand } from '@/engine/command';
 import { ptToTabUnits, tabUnitsToPt } from '@/core/tab-units';
 
@@ -39,6 +39,10 @@ export class SectionSettingsDialog extends ModalDialog {
   private tableNumCombo!: NumCombo;
   private equationNumCombo!: NumCombo;
   private hideHeaderCheck!: HTMLInputElement;
+  // [hwpx-cowork] 2026-12-03 첫 쪽에만 감추기 다섯 칸을 따로(감사 D8 ② — 한/글 SecDef HideHeader·HideFooter·HideMasterPage·HideBorder·HideFill 이 따로다.
+  // 종전 '머리말/꼬리말'·'테두리/배경' 두 칸이 두 값을 함께 써서 하나만 감춘 문서를 열고 [확인]하면 나머지도 감춰졌다)
+  private hideFooterCheck!: HTMLInputElement;
+  private hideFillCheck!: HTMLInputElement;
   private hideMasterPageCheck!: HTMLInputElement;
   private hideBorderCheck!: HTMLInputElement;
   private hideEmptyLineCheck!: HTMLInputElement;
@@ -83,7 +87,11 @@ export class SectionSettingsDialog extends ModalDialog {
 
     this.hideHeaderCheck = document.createElement('input');
     this.hideHeaderCheck.type = 'checkbox';
-    etcSection.appendChild(this.checkRow(this.hideHeaderCheck, i18nText('dialog.sectionSettings.checkRow.label')));
+    etcSection.appendChild(this.checkRow(this.hideHeaderCheck, '첫 쪽에만 머리말 감추기(H)'));
+
+    this.hideFooterCheck = document.createElement('input');
+    this.hideFooterCheck.type = 'checkbox';
+    etcSection.appendChild(this.checkRow(this.hideFooterCheck, '첫 쪽에만 꼬리말 감추기(F)'));
 
     this.hideMasterPageCheck = document.createElement('input');
     this.hideMasterPageCheck.type = 'checkbox';
@@ -91,7 +99,11 @@ export class SectionSettingsDialog extends ModalDialog {
 
     this.hideBorderCheck = document.createElement('input');
     this.hideBorderCheck.type = 'checkbox';
-    etcSection.appendChild(this.checkRow(this.hideBorderCheck, i18nText('dialog.sectionSettings.checkRow.label.x8d1e33')));
+    etcSection.appendChild(this.checkRow(this.hideBorderCheck, '첫 쪽에만 테두리 감추기(E)'));
+
+    this.hideFillCheck = document.createElement('input');
+    this.hideFillCheck.type = 'checkbox';
+    etcSection.appendChild(this.checkRow(this.hideFillCheck, '첫 쪽에만 배경 감추기(B)'));
 
     this.hideEmptyLineCheck = document.createElement('input');
     this.hideEmptyLineCheck.type = 'checkbox';
@@ -152,15 +164,30 @@ export class SectionSettingsDialog extends ModalDialog {
       columnSpacing: Math.max(0, ptToHwpunit(parseFloat(this.columnSpacingInput.value) || 0)),
       defaultTabSpacing: Math.max(0, ptToTabUnits(parseFloat(this.defaultTabSpacingInput.value) || 0)),
       hideHeader: this.hideHeaderCheck.checked,
-      hideFooter: this.hideHeaderCheck.checked,
+      hideFooter: this.hideFooterCheck.checked,
       hideMasterPage: this.hideMasterPageCheck.checked,
       hideBorder: this.hideBorderCheck.checked,
-      hideFill: this.hideBorderCheck.checked,
+      hideFill: this.hideFillCheck.checked,
       hideEmptyLine: this.hideEmptyLineCheck.checked,
     };
 
     const scope = this.applyScopeSelect.value;
-    // 'current'/'selection' 은 현재 구역과 동일 처리. all=전 구역(전문서 효과).
+    // [hwpx-cowork] 2026-12-03 '선택된 문자열'(한/글 SecDef ApplyTo 1 — 감사 D8 ①): 종전에는 현재 구역과 같게 처리했다.
+    // 고른 범위를 구역 나누기(엔진 splitSection — 한/글 BreakSection 실측 규칙)로 떼어 그 구역(들)에만 적용한다. 끝부터 나눠
+    // 앞 자리 번호가 밀리지 않게 하고, 구역 처음·끝에 닿은 쪽은 나누지 않는다. 되돌리기는 한 번(snapshot).
+    if (scope === 'selection') {
+      const sel = this.bodySelection();
+      if (sel) {
+        return applyThroughRouter({
+          services: this.services,
+          label: 'SectionSettingsDialog',
+          operationType: 'sectionSettingsSelection',
+          operation: () => this.applyToSelection(sel, newDef),
+          fallback: () => { this.applyToSelection(sel, newDef); this.eventBus.emit('document-changed'); },
+        });
+      }
+    }
+    // 'current' 는 현재 구역. all=전 구역(전문서 효과).
     const apply = () => scope === 'all'
       ? this.wasm.setSectionDefAll(newDef)
       : this.wasm.setSectionDef(this.sectionIdx, newDef);
@@ -196,6 +223,43 @@ export class SectionSettingsDialog extends ModalDialog {
     });
   }
 
+  /** [hwpx-cowork] 2026-12-03 본문의 블록(칸·머리말·각주 밖, 비어 있지 않음)이면 그 범위 */
+  private bodySelection(): { start: { sectionIndex: number; paragraphIndex: number; charOffset: number }; end: { sectionIndex: number; paragraphIndex: number; charOffset: number } } | null {
+    try {
+      const ih = this.services?.getInputHandler();
+      const cursor = (ih as any)?.cursor;
+      if (!ih || cursor?.isInHeaderFooter?.() || cursor?.isInFootnote?.()) return null;
+      const sel = ih.getSelection();
+      if (!sel || sel.start.parentParaIndex !== undefined || sel.end.parentParaIndex !== undefined) return null;
+      const a = sel.start, b = sel.end;
+      if (a.sectionIndex === b.sectionIndex && a.paragraphIndex === b.paragraphIndex && a.charOffset === b.charOffset) return null;
+      return {
+        start: { sectionIndex: a.sectionIndex, paragraphIndex: a.paragraphIndex, charOffset: a.charOffset },
+        end: { sectionIndex: b.sectionIndex, paragraphIndex: b.paragraphIndex, charOffset: b.charOffset },
+      };
+    } catch { return null; }
+  }
+
+  /** [hwpx-cowork] 2026-12-03 고른 범위를 새 구역으로 떼어 그 구역들에 newDef 를 쓴다 — 돌려주는 자리는 그 범위의 처음 */
+  private applyToSelection(
+    sel: NonNullable<ReturnType<SectionSettingsDialog['bodySelection']>>,
+    newDef: SectionDef,
+  ): { sectionIndex: number; paragraphIndex: number; charOffset: number } {
+    const { start, end } = sel;
+    const lastPara = this.wasm.getParagraphCount(end.sectionIndex) - 1;
+    const atSectionEnd = end.paragraphIndex >= lastPara && end.charOffset >= this.wasm.getParagraphLength(end.sectionIndex, lastPara);
+    if (!atSectionEnd) this.wasm.splitSection(end.sectionIndex, end.paragraphIndex, end.charOffset);
+    const atSectionStart = start.paragraphIndex === 0 && start.charOffset === 0;
+    let first = start.sectionIndex;
+    if (!atSectionStart) {
+      const r = this.wasm.splitSection(start.sectionIndex, start.paragraphIndex, start.charOffset);
+      first = r.section;
+    }
+    const last = first + (end.sectionIndex - start.sectionIndex);
+    for (let s = first; s <= last; s++) this.wasm.setSectionDef(s, newDef);
+    return { sectionIndex: first, paragraphIndex: 0, charOffset: 0 };
+  }
+
   private populateFields(): void {
     const sd = this.sectionDef;
     // 시작 쪽 번호: pageNum > 0 → 사용자, pageNumType 1=홀수, 2=짝수, 0=이어서
@@ -216,9 +280,14 @@ export class SectionSettingsDialog extends ModalDialog {
     this.setNumComboValue(this.pictureNumCombo, sd.pictureNum);
     this.setNumComboValue(this.tableNumCombo, sd.tableNum);
     this.setNumComboValue(this.equationNumCombo, sd.equationNum);
-    this.hideHeaderCheck.checked = sd.hideHeader || sd.hideFooter;
+    this.hideHeaderCheck.checked = sd.hideHeader;
+    this.hideFooterCheck.checked = sd.hideFooter;
     this.hideMasterPageCheck.checked = sd.hideMasterPage;
-    this.hideBorderCheck.checked = sd.hideBorder || sd.hideFill;
+    this.hideBorderCheck.checked = sd.hideBorder;
+    this.hideFillCheck.checked = sd.hideFill;
+    // [hwpx-cowork] 2026-12-03 '선택된 문자열'은 본문 블록이 있을 때만(감사 D8 ①)
+    const selOpt = this.applyScopeSelect.querySelector('option[value="selection"]') as HTMLOptionElement | null;
+    if (selOpt) selOpt.disabled = !this.bodySelection();
     this.hideEmptyLineCheck.checked = sd.hideEmptyLine;
     this.columnSpacingInput.value = hwpunitToPt(sd.columnSpacing).toFixed(1);
     this.defaultTabSpacingInput.value = tabUnitsToPt(sd.defaultTabSpacing).toFixed(1);

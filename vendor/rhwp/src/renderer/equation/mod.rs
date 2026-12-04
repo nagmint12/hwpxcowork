@@ -254,10 +254,18 @@ pub(crate) fn flow_occupied_metrics_hwp(
 ) -> (i32, i32, i32) {
     let (w, h, measured_bl) = flow_metrics_hwp(equation);
     let (l, r, t, b) = outer_margins_hwp(equation);
-    let occupied_h = (h as i32).saturating_add(t).saturating_add(b);
+    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 위/아래 캡션도 글자처럼 수식의 차지 상자다(그림·도형과 같은 occupied_box 몫 —
+    // `tac_caption_extra_height_hu` = 간격 + 캡션 줄). 기준점 = 캡션까지 든 차지 높이 × baseLine%. 한/글 2022 재저장 줄(objprops
+    // num-textbox-shape-eq: 수식 2080×975·baseLine 86 + 아래 캡션 간격 850·세 줄 4000 → 줄 5825·기준선 5010 = 5825 × 86%).
+    let (cap_top, cap_bottom) = caption_extra_hwp(equation);
+    let occupied_h = (h as i32)
+        .saturating_add(t)
+        .saturating_add(b)
+        .saturating_add(cap_top)
+        .saturating_add(cap_bottom);
     let baseline = if equation_remeasured_on_open(equation) {
-        // 다시 잰 기준선(상자 안) + 위 여백
-        measured_bl.saturating_add(t)
+        // 다시 잰 기준선(상자 안) + 위 여백 (+ 위 캡션 몫 — 다시 재는 수식의 캡션 기준점은 미실측)
+        measured_bl.saturating_add(t).saturating_add(cap_top)
     } else {
         occupied_h
             .saturating_mul(i32::from(effective_baseline_percent(equation)))
@@ -268,6 +276,36 @@ pub(crate) fn flow_occupied_metrics_hwp(
         occupied_h,
         baseline,
     )
+}
+
+/// [hwpx-cowork] 2026-12-02 개체 속성 감사: 글자처럼 수식의 위/아래 캡션 몫(위, 아래) HU — 간격 + 캡션 줄 높이 합(마지막 줄 간격 뺌,
+/// `tac_caption_extra_height_hu` — 그림·도형과 같은 셈). 옆 캡션·줄 없는 캡션은 (0, 0). 줄 짓기(`flow_occupied_metrics_hwp`)와
+/// 그리기(`paragraph_layout` 의 글자처럼 수식 — 수식 원점·캡션 자리)가 이 값 하나를 쓴다.
+pub(crate) fn caption_extra_hwp(equation: &crate::model::control::Equation) -> (i32, i32) {
+    use crate::model::shape::CaptionDirection;
+    let Some(caption) = equation.caption.as_ref() else {
+        return (0, 0);
+    };
+    let extra = crate::renderer::composer::tac_caption_extra_height_hu(Some(caption));
+    match caption.direction {
+        CaptionDirection::Top => (extra, 0),
+        CaptionDirection::Bottom => (0, extra),
+        _ => (0, 0),
+    }
+}
+
+/// [hwpx-cowork] 2026-11-25 · 2026-12-02 캡션: 줄 기준선에서 수식 잉크 위끝까지(px) — 위·아래 바깥 여백이나 위/아래 캡션이
+/// 있으면 줄 기준선에 맞추는 것은 차지 상자의 기준점(`flow_occupied_metrics_hwp` 의 셋째 값)이고 수식은 그 상자에서 위 여백 + 위 캡션
+/// 몫만큼 들어가 그린다(줄 구성 `equation_line_metrics` 와 같은 값). 둘 다 없으면 `None`(수식 자기 기준선 그대로). 한/글 2022 objprops:
+/// 아래 캡션 수식 줄 5825·기준선 5010(= 5825 × 86%) → 수식 위 = 줄 위. 두 글자처럼 수식 그리기 자리가 이 값 하나를 쓴다.
+pub(crate) fn occupied_ink_baseline_px(equation: &crate::model::control::Equation, dpi: f64) -> Option<f64> {
+    let (_, _, top, bottom) = outer_margins_hwp(equation);
+    let (cap_top, cap_bottom) = caption_extra_hwp(equation);
+    if top <= 0 && bottom <= 0 && cap_top <= 0 && cap_bottom <= 0 {
+        return None;
+    }
+    let (_, _, occupied_baseline) = flow_occupied_metrics_hwp(equation);
+    Some(super::hwpunit_to_px(occupied_baseline - top - cap_top, dpi))
 }
 
 pub(crate) fn flow_occupied_width_hwp(equation: &crate::model::control::Equation) -> u32 {

@@ -1,8 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import { DEPLOYMENTS, SUBSCRIPTIONS, CLI_AI, setupPlan, safeNext, appDestination, consumeWelcomeIntent } from '../web/onboarding-model.js';
 import { parseSetupArgs } from '../scripts/setup-personal.mjs';
+
+function runFirstVisit(fragment, storageAvailable = true) {
+  const source = fs.readFileSync(new URL('../web/intro.js', import.meta.url), 'utf8');
+  const href = 'https://example.test/?mode=review' + fragment;
+  const redirects = [];
+  const dataset = {};
+  const writes = [];
+  vm.runInNewContext(source, {
+    URL, document: { documentElement: { dataset } },
+    window: { location: { href, replace: uri => redirects.push(uri) } },
+    localStorage: {
+      getItem() { if (!storageAvailable) throw Error('storage blocked'); return null; },
+      setItem(key) { writes.push(key); },
+    },
+  });
+  return { redirects, dataset, writes };
+}
+
+test('F-01: 저장소가 비거나 차단되어도 초대 링크는 HTTP 안내로 옮기지 않는다', () => {
+  for (const fragment of ['#/t/fake-invitation', '#/t/fake-invitation/doc/demo']) {
+    for (const storageAvailable of [true, false]) {
+      assert.deepEqual(runFirstVisit(fragment, storageAvailable), { redirects: [], dataset: {}, writes: [] });
+    }
+  }
+});
+
+test('첫 일반 방문에서 자격 증명이 없는 문서 경로는 안내를 계속 거친다', () => {
+  const { redirects, dataset, writes } = runFirstVisit('#/doc/demo');
+  assert.equal(redirects.length, 1);
+  const intro = new URL(redirects[0], 'https://example.test');
+  assert.equal(intro.pathname, '/teaser/');
+  assert.equal(intro.searchParams.get('next'), '/?mode=review#/doc/demo');
+  assert.equal(dataset.introRedirect, '1');
+  assert.deepEqual(writes, ['hwpx-cowork.teaserSeen']);
+});
 
 test('두 운영 방식과 세 구독의 여섯 조합은 실제 설치 CLI 계약과 일치한다', () => {
   assert.equal(DEPLOYMENTS.length * SUBSCRIPTIONS.length, 6);

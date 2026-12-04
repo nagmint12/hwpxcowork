@@ -252,6 +252,8 @@ export class EquationEditorDialog {
   private cellIdx?: number;
   private cellParaIdx?: number;
   private noteRef?: NoteControlRef;
+  /** [hwpx-cowork] 2026-12-03 표 칸·글상자 경로(…ByPath JSON) — 있으면 para = 본문 부모 문단, ci = 그 칸 문단 안 수식 번호 */
+  private pathJson?: string;
 
   // 원본 속성 (비교용)
   private origProps: EquationInput | null = null;
@@ -270,7 +272,7 @@ export class EquationEditorDialog {
   }
 
   /** 대화상자 열기 */
-  open(sec: number, para: number, ci: number, cellIdx?: number, cellParaIdx?: number, noteRef?: NoteControlRef): void {
+  open(sec: number, para: number, ci: number, cellIdx?: number, cellParaIdx?: number, noteRef?: NoteControlRef, pathJson?: string): void {
     this.clearNewEquation();
     this.sec = sec;
     this.para = para;
@@ -278,18 +280,21 @@ export class EquationEditorDialog {
     this.cellIdx = cellIdx;
     this.cellParaIdx = cellParaIdx;
     this.noteRef = noteRef;
+    this.pathJson = pathJson;
 
     try {
       const props = noteRef
         ? this.wasm.getNoteEquationProperties(noteRef)
-        : this.wasm.getEquationProperties(sec, para, ci, cellIdx, cellParaIdx);
+        : pathJson
+          ? this.wasm.getEquationPropertiesByPath(sec, para, pathJson, ci)
+          : this.wasm.getEquationProperties(sec, para, ci, cellIdx, cellParaIdx);
       this.show(props);
     } catch (err) {
       console.warn('[EquationEditor] 수식 속성 가져오기 실패:', err);
     }
   }
 
-  /** [hwpx-cowork] F-04: 미리보기는 문서에 넣지 않는다. 확인할 때만 새 수식을 한 번에 삽입한다. */
+  /** [hwpx-cowork]: 미리보기는 문서에 넣지 않는다. 확인할 때만 새 수식을 한 번에 삽입한다. */
   openNew(insert: (props: EquationInput) => void): void {
     this.clearNewEquation();
     const generation = this.wasm.documentGeneration;
@@ -783,6 +788,8 @@ export class EquationEditorDialog {
       const applyProps = () => {
         if (this.noteRef) {
           this.wasm.setNoteEquationProperties(this.noteRef, updated);
+        } else if (this.pathJson) {
+          this.wasm.setEquationPropertiesByPath(this.sec, this.para, this.pathJson, this.ci, updated);
         } else {
           this.wasm.setEquationProperties(
             this.sec,

@@ -13,8 +13,10 @@ import { setAgencySkill, agencySkillOn } from '../server/agency-flag.js';
 
 // 기준 043dbbf(기능 전) 나무에서 잰 지문 — 2026-12-03. MCP 를 v3 하나로 하며(같은 날) 예전 연결 v2 의 지문은 뺐다 — v3 지문은 그대로(예전 연결을 지운 뒤에도 같다)
 const BASE = {
-  "opsBrief.v3": "cc775dbc3aefc4b3",
-  "opsGuide.ops.v3": "4f616bf6068a1845",
+  // 2026-12-04 일반 기능(기관 서식 스위치와 무관 — 켬·끔 공통)으로 다시 잼: 조판 부호 op code(§31 — op 목록 끝 CODE_BRIEF 한 줄·파서의 code 꼴),
+  // 차례 수준(§32 — toc 줄의 collect_styles). 다시 잰 꺼짐 글에 기관 서식 낱말(skeleton·look:·skill_save·기관 서식·gradient·뼈대·agency/)이 하나도 없음을 확인했다
+  "opsBrief.v3": "f32fc61e23cae559",
+  "opsGuide.ops.v3": "1ffadadc5b9a888d",
   "opsGuide.table_edit.v3": "4d2669b8f10c5302",
   "opsGuide.chart.v3": "fc4fae0d757e3177",
   "opsGuide.page.v3": "d85b93d72ce1bfba",
@@ -25,8 +27,10 @@ const BASE = {
   "opGuide.styles.v3": "93e5f4229fbdcfe4",
   "opGuide.skill_save.v3": "74234e98afe7498f",
   "opGuide.table_like.v3": "74234e98afe7498f",
-  "parseOps.v3": "55bcc4fdbb4e4dec",
-  "tools.v3": "51a4a2741e458516",
+  "parseOps.v3": "a99e866305f3b2cc",
+  // 2026-12-04 일반 기능(스위치와 무관) 쪽 그림 보기: read 의 view 목록에 'preview'·설명 한 마디(server/mcp2.js) — 그 글에 기관 서식 낱말 없음(앞 값 38b85cb4586d29dc)
+  // 2026-12-04 일반 기능 그림 목록 보기: view 목록에 'images'·설명 한 마디('images(그림 목록·모음 — id=HWPX 첨부, 다른 첨부와 같은 그림 대조)') — 기관 서식 낱말 없음(앞 값 857b043d2e2b737c)
+  "tools.v3": "05bfed7ba3a7b939",
   // 2026-12-03 MCP v3 하나: 서버 안내는 v3 글만(예전 꼴은 v2·v3 두 글을 함께 잼) — 기능 전·예전 연결을 지우기 전 나무(14:55 운영 사본)에서 잰 값
   "instructions": "018e7ea820fbf763",
   "builtins": "b0b8bcb0accd7ce5",
@@ -63,6 +67,25 @@ test('꺼짐(기본) 임시 서버: features 없음 · guide skill 없음 · /�
     assert.doesNotMatch(task, /\[skill:|agency_skill/, 'A2 꺼짐 · brief 에 agency_skill 없음');
     const g1 = textOf(await call('read', { doc_id: d.id, view: 'guide', id: 'skill' }));
     const g0 = textOf(await call('read', { doc_id: d.id, view: 'guide', id: 'zz-none' }));
+    // [hwpx-cowork] 2026-12-04 꼴·그림·그러데이션은 꺼진 서버의 안내·v3 입력·일반 표 저장에 나타나지 않는다.
+    assert.equal(textOf(await call('read',{doc_id:d.id,view:'guide',id:'look'})),g0);
+    const refused = JSON.parse(textOf(await call('edit',{doc_id:d.id,request_id:r.rid,expected_attempt:1,ops:[
+      {op:'table',after:'s0/p0',rows:[['칸']],look:{kind:'grid',body:{cells:[{}]}},total_row:false},
+      {op:'figure',after:'s0/p0',attachment_id:'a1',image:'로고'},
+      {op:'table_edit',table:'s0/p1#t0',ops:[{op:'fill',gradient:{colors:['#000000','#FFFFFF']}}]}
+    ]})));
+    assert.equal(refused.failed.length,3);
+    const simple = await A(`${D}/proposals`,{method:'POST',body:{type:'table',afterRef:'s0/p0',table:{rows:[['보통 표']],look:{kind:'fixed',header_rows:0},pageBreakBefore:true}}});
+    assert.equal(simple.table.headerRows,1);
+    assert.equal(simple.table.look,undefined);
+    assert.equal(simple.table.pageBreakBefore,undefined);
+    // [hwpx-cowork] 2026-12-04 직접 제안에서도 스위치를 확인하고 사용할 수 없는 후속 편집을 성공으로 내놓지 않는다.
+    for (const body of [{ type:'table', afterRef:'s0/p0',table:{rows:[['칸']],edits:[{op:'fill',color:'#FF0000'}]} },
+      { type:'page_layout',pageLayout:{ops:[{op:'skeleton',after:'s0/p0',name:'상자',attachment_id:'a1',resource:'agency/skeletons/skeleton-1.hwpx'}]} }]) {
+      const denied = await A.res(`${D}/proposals`, { method:'POST', body });
+      assert.ok(denied.status >= 400 && denied.status < 500);
+      assert.match(JSON.stringify(denied.data), /기관 서식 기능이 꺼져/);
+    }
     assert.equal(g1, g0, "guide id='skill' 은 모르는 id 와 같다(기능 전)");
     const e = JSON.parse(textOf(await call('edit', { doc_id: d.id, request_id: r.rid, expected_attempt: 1, ops: [{ op: 'skill_save', name: 'x', instructions: 'y' }] })));
     assert.match(e.failed.map((f) => f.error).join(), /모르는 op "skill_save"/);

@@ -1,0 +1,168 @@
+// [hwpx-cowork] 2026-12-04 기관 서식 패널(위쪽 막대 [기관 서식]·리본 [AI] → [기관 서식 학습]) — 서버 features.agencySkill 일 때만 보인다.
+// 위: 이 문서의 기관 서식(GET/PUT /api/docs/:id/agency-skill) · 가운데: skill 마다 뼈대 넣기·표 꼴 입히기·예전 매크로 · 아래: 학습·매크로 만들기.
+import { computed, inject, onBeforeUnmount, onMounted, ref } from '/vendor/vue.esm-browser.prod.js';
+import { api, toast } from './util.js';
+import { runAgencyMacro, selectedBodyTable, applyTableLook } from '../agency-macro-editor.js';
+
+const labels = {
+  table: '빈 표 삽입', toc: '예시 차례 삽입', fit_table: '표 열 너비 조정', picture_width: '그림 너비 조정',
+  page_setup: '용지·여백', page_number: '쪽 번호',
+};
+export const PAGE_KINDS = ['page_setup', 'page_number'];
+export const usable = (k) => !!(k.agency || k.macrosOnly);
+
+// [hwpx-cowork] 2026-12-04 이 문서의 기관 서식이 바뀌었음을 패널·문서 옵션·리본(app.js)이 서로 알린다 — detail { doc, skill|null }
+export const AGENCY_ASSIGNED_EVENT = 'hwpx-agency-assigned';
+export function announceAgencyAssigned(doc, skill) {
+  try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc, skill: skill || null } })); } catch { /* 무시 */ }
+}
+
+// 패널과 리본 매크로 단추가 함께 쓰는 실행 중 표시(한 번에 하나)
+export const macroBusy = ref(false);
+
+/**
+ * [hwpx-cowork] 2026-12-04 기관 서식 매크로 하나 실행 — 패널 단추와 리본 단추가 같은 길(같은 오류·알림·되돌리기 한 번).
+ * k = { id, version }, m = 매크로({ name, kind, page?, lead? }), index = skill 안 차례.
+ * getAutomation() = 편집기 automation, stillWritable() = 지금도 고칠 수 있나. 끝내 넣었으면 true, 취소됐으면 false, 실패는 throw.
+ */
+export async function runSkillMacro(k, m, index, { getAutomation, stillWritable, signal }) {
+  const automation = getAutomation();
+  if (!automation) throw new Error('편집기가 아직 준비되지 않았습니다.');
+  const url = '/api/chat/skills/' + encodeURIComponent(k.id) + '/macros/' + index + '?version=' + k.version;
+  let changed;
+  if (m.kind === 'table_look') {
+    // 표를 먼저 확인한다(서버에 문서를 보내기 전에) — 없으면 바로 안내
+    const target = selectedBodyTable(automation);
+    const data = await api(url.replace('?', '/apply?') + '&table=' + encodeURIComponent(target.key), { method: 'POST', raw: true, body: target.bytes, signal });
+    if (!(data instanceof ArrayBuffer)) throw new Error('표 꼴 조각을 받지 못했습니다.');
+    const bytes = new Uint8Array(data);
+    if (signal?.aborted || !stillWritable() || getAutomation() !== automation) return false;
+    changed = applyTableLook(automation, target, bytes);
+  } else {
+    const data = await api(url, { signal });
+    if (signal?.aborted || !stillWritable() || getAutomation() !== automation) return false;
+    const payload = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    changed = runAgencyMacro(automation, m.kind, payload, m.page, { lead: m.lead });
+  }
+  toast(changed ? m.name + (m.kind === 'table_look' ? ' — 표 꼴을 입혔습니다.' : PAGE_KINDS.includes(m.kind) ? ' — 맞췄습니다.' : ' — 넣었습니다.') : (PAGE_KINDS.includes(m.kind) ? '이미 같은 값입니다.' : '이미 요청한 서식입니다.'));
+  return true;
+}
+
+// 이 문서의 기관 서식 고르기(패널·문서 옵션이 함께 쓴다). 고르는 즉시 저장한다.
+export const AgencySkillSelect = {
+  props: { compact: Boolean },
+  emits: ['changed'],
+  template: `<div class="agency-assign" data-testid="agency-assign" v-if="available">
+    <label :for="selId" class="agency-assign-label">이 문서의 기관 서식</label>
+    <select :id="selId" data-testid="agency-assign-select" :disabled="!canAssign || saving || loading" :value="current" @change="assign($event.target.value)">
+      <option value="">없음</option>
+      <option v-for="k in choices" :key="k.id" :value="k.id">{{ k.name }}{{ k.macrosOnly ? ' (매크로 묶음)' : '' }}</option>
+    </select>
+    <p class="agency-assign-help">지정한 기관 서식은 이 문서의 AI 요청이 따릅니다.{{ canAssign ? (compact ? ' 고르는 즉시 저장합니다.' : '') : ' 문서를 고칠 수 있는 사람만 바꿀 수 있습니다.' }}</p>
+    <p v-if="error" class="agency-macro-message" role="alert">{{ error }}</p>
+  </div>`,
+  setup(props, { emit }) {
+    const d = inject('doc');
+    const skills = ref([]), assigned = ref(null), loading = ref(true), saving = ref(false), error = ref(''), available = ref(true);
+    const selId = 'agency-assign-' + d.s.id + (props.compact ? '-opt' : '');
+    const canAssign = computed(() => !!d.s.canEdit && !d.s.readOnly);
+    const current = computed(() => assigned.value?.id || '');
+    const choices = computed(() => {
+      const list = skills.value.filter(usable);
+      if (assigned.value && !list.some(k => k.id === assigned.value.id)) list.unshift(assigned.value);
+      return list;
+    });
+    const requests = new AbortController();
+    // 다른 곳(리본·패널·문서 옵션)에서 바꾸면 따라간다
+    const onAssigned = (e) => {
+      if (e.detail?.doc !== d.s.id) return;
+      assigned.value = e.detail.skill || null;
+      emit('changed', assigned.value);
+    };
+    onMounted(async () => {
+      window.addEventListener(AGENCY_ASSIGNED_EVENT, onAssigned);
+      try {
+        const [a, b] = await Promise.all([api(d.base + '/agency-skill', { signal: requests.signal }), api('/api/chat/skills', { signal: requests.signal })]);
+        assigned.value = a?.skill || null; skills.value = b?.skills || [];
+        emit('changed', assigned.value);
+      } catch (e) { if (!requests.signal.aborted) available.value = false; }
+      finally { loading.value = false; }
+    });
+    onBeforeUnmount(() => { requests.abort(); window.removeEventListener(AGENCY_ASSIGNED_EVENT, onAssigned); });
+    async function assign(sid) {
+      if (!canAssign.value || saving.value) return;
+      saving.value = true; error.value = '';
+      const before = assigned.value;
+      try {
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sid: sid || null }, signal: requests.signal });
+        assigned.value = r?.skill || (sid ? skills.value.find(k => k.id === sid) || null : null);
+        toast(assigned.value ? '이 문서의 기관 서식: ' + assigned.value.name : '이 문서의 기관 서식 지정을 풀었습니다');
+        emit('changed', assigned.value);
+        announceAgencyAssigned(d.s.id, assigned.value);
+      } catch (e) { if (!requests.signal.aborted) { assigned.value = before; error.value = e.message; } }
+      finally { saving.value = false; }
+    }
+    return { selId, skills, assigned, current, choices, loading, saving, error, available, canAssign, assign };
+  },
+};
+
+export const AgencyMacroMenu = {
+  components: { AgencySkillSelect },
+  props: { automation: Function, writable: Boolean },
+  emits: ['learn', 'learn-skill', 'applied'],
+  template: '<h2 id="agency-macro-title">기관 서식</h2>' +
+    '<AgencySkillSelect @changed="k => assignedId = k?.id || null"/>' +
+    '<p v-if="error" class="agency-macro-message" role="alert" data-testid="agency-macro-error">{{ error }}</p>' +
+    '<p v-if="loading" class="agency-macro-message" role="status">기관 서식을 불러오는 중…</p>' +
+    '<p v-else-if="!ordered.length && !error" class="agency-macro-message">넣을 서식이 없습니다. 예시 문서로 기관 서식을 학습하거나 AI에 매크로를 요청하세요.</p>' +
+    '<details v-for="k in ordered" :key="k.id" class="office-popover-group agency-macro-group" :data-skill="k.id" :open="k.id === assignedId || ordered.length === 1">' +
+    '<summary><span class="agency-skill-name">{{ k.name }}</span><small v-if="k.id === assignedId" class="agency-assigned-mark">이 문서</small></summary>' +
+    '<template v-if="part(k,\'skeleton\').length"><h3>뼈대 넣기</h3>' +
+    '<button v-for="m in part(k,\'skeleton\')" :key="\'s\'+m.i" type="button" data-kind="skeleton" :disabled="busy || !writable" @click="run(k,m)">' +
+    '<span>{{ m.name }}</span><small v-if="m.use">{{ m.use }}</small><small v-if="m.lead" class="agency-lead">문서 맨 앞에 넣는 뼈대입니다</small></button></template>' +
+    '<template v-if="part(k,\'table_look\').length"><h3>표 꼴 입히기</h3>' +
+    '<button v-for="m in part(k,\'table_look\')" :key="\'t\'+m.i" type="button" data-kind="table_look" :disabled="busy || !writable" @click="run(k,m)">' +
+    '<span>{{ m.name }}</span><small>본문 표를 선택한 뒤 누르세요</small></button></template>' +
+    '<template v-if="part(k,\'page\').length"><h3>용지·쪽 번호</h3>' +
+    '<button v-for="m in part(k,\'page\')" :key="\'p\'+m.i" type="button" :data-kind="m.kind" :disabled="busy || !writable" @click="run(k,m)">' +
+    '<span>{{ m.name }}</span><small>{{ m.label || labels[m.kind] }}</small><small>커서가 있는 구역에 넣습니다</small></button></template>' +
+    '<template v-if="part(k,\'legacy\').length"><h3>매크로</h3>' +
+    '<button v-for="m in part(k,\'legacy\')" :key="\'m\'+m.i" type="button" :data-kind="m.kind" :disabled="busy || !writable" @click="run(k,m)">' +
+    '<span>{{ m.name }}</span><small>{{ labels[m.kind] }}</small></button></template>' +
+    '</details>' +
+    '<div class="office-popover-group agency-macro-foot">' +
+    '<button type="button" data-testid="agency-learn-open" :disabled="busy" @click="$emit(\'learn-skill\')">예시로 기관 서식 학습…</button>' +
+    '<button type="button" data-testid="agency-macro-learn" :disabled="busy" @click="$emit(\'learn\')">AI로 매크로 만들기…</button></div>',
+  setup(props, { emit }) {
+    const skills = ref([]), error = ref(''), busy = macroBusy, loading = ref(true), assignedId = ref(null);
+    const requests = new AbortController();
+    const ordered = computed(() => {
+      const list = skills.value.filter(k => k.macros?.length);
+      const i = list.findIndex(k => k.id === assignedId.value);
+      if (i > 0) list.unshift(...list.splice(i, 1));
+      return list;
+    });
+    const part = (k, kind) => k.macros.map((m, i) => ({ ...m, i }))
+      .filter(m => kind === 'legacy' ? !['skeleton', 'table_look', ...PAGE_KINDS].includes(m.kind) : kind === 'page' ? PAGE_KINDS.includes(m.kind) : m.kind === kind);
+    onMounted(async () => {
+      try {
+        const { skills: list } = await api('/api/chat/skills', { signal: requests.signal });
+        skills.value = list;
+      } catch (e) { if (!requests.signal.aborted) error.value = e.message; }
+      finally { loading.value = false; }
+    });
+    onBeforeUnmount(() => requests.abort());
+    async function run(k, m) {
+      if (busy.value || !props.writable) return;
+      busy.value = true; error.value = '';
+      try {
+        const done = await runSkillMacro(k, m, m.i, { getAutomation: props.automation, stillWritable: () => props.writable, signal: requests.signal });
+        if (done) emit('applied');
+      } catch (e) {
+        if (!requests.signal.aborted) { error.value = e.message; toast(e.message, { kind: 'error', ms: 6000 }); }
+      } finally { busy.value = false; }
+    }
+    return { ordered, assignedId, part, loading, error, busy, labels, run };
+  },
+};
+

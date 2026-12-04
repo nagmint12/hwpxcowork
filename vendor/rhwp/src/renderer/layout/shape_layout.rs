@@ -4,6 +4,7 @@ mod affine_line;
 mod compound_rectangle;
 mod connector_style;
 mod curve_geometry;
+mod image_fill;
 mod line_direction;
 mod overlay_textbox;
 mod path_stroke_arrows;
@@ -3790,7 +3791,8 @@ impl LayoutEngine {
                     }),
                     BoundingBox::new(base_x, base_y, w, h),
                 );
-                parent.children.push(img_node);
+                // [hwpx-cowork] 한/글 2022의 그림 채우기는 도형 윤곽 안에 그린다.
+                image_fill::append(tree, parent, img_node, drawing);
             }
         }
     }
@@ -4650,12 +4652,18 @@ impl LayoutEngine {
                         if !blocks_line {
                             return None;
                         }
-                        let top = crate::renderer::float_placement::nested_float_vertical_offset(
+                        let offset = crate::renderer::float_placement::nested_float_vertical_offset(
                             common, self.dpi,
-                        ) + hwpunit_to_px(i32::from(common.margin.top), self.dpi);
+                        );
+                        let top = offset + hwpunit_to_px(i32::from(common.margin.top), self.dpi);
+                        // [hwpx-cowork] 2026-12-02 띠 아래끝 = 오프셋 + 차지 상자(바깥 여백 + 위/아래 캡션 + 몸, occupied_box). 종전 몫은
+                        // 캡션을 빼, 저장 줄 있는 글상자 문단의 개체 원점(저장 첫 줄 − 띠)이 캡션 몫만큼 내려갔다(한/글 2022 재저장
+                        // 시험지 audit-anchor t-pic-text-bottom: 그림 +1857·캡션 +1850).
                         (top < line_h).then(|| {
-                            top + hwpunit_to_px(common.height as i32, self.dpi)
-                                + hwpunit_to_px(i32::from(common.margin.bottom), self.dpi)
+                            offset
+                                + crate::renderer::object_alignment::object_flow_box_height_px(
+                                    ctrl, common, self.dpi,
+                                )
                         })
                     })
                     .reduce(f64::max)
@@ -5719,9 +5727,27 @@ impl LayoutEngine {
                                 para_margin_left: ps.map(|s| s.margin_left).unwrap_or(0.0),
                                 para_margin_right: ps.map(|s| s.margin_right).unwrap_or(0.0),
                             };
+                            // [hwpx-cowork] 2026-12-03 가로 정렬은 차지 상자(occupied_box — 바깥 여백 + 옆 캡션 폭·간격 + 몸) 전체에 건다.
+                            // 종전엔 몸 폭만 정렬하고 왼 캡션 몫을 그 뒤에 더해, 가운데·오른 정렬 표가 캡션 폭만큼 오른쪽으로 밀리고
+                            // 오른 정렬이면 글상자 밖으로 나갔다. 한/글 2022 재저장(시험지 `scripts/layout-probe-sets/layoutrest.mjs`,
+                            // 글상자 42000 안 표 20000·여백 283·캡션 폭 8503·간격 850): 가운데 + 왼 캡션 캡션 x 6324·칸 글 x 16188,
+                            // 가운데 + 오른 캡션 칸 글 6828·캡션 27168, 오른 + 왼 캡션 12360·22224, 오른 + 오른 캡션 12876·33216
+                            // (상자 29919 를 가운데 6040 / 오른 12081 에 놓은 값). 본문 표(capalign)와 같은 규칙.
+                            let side_caption_w = table
+                                .caption
+                                .as_ref()
+                                .filter(|c| {
+                                    !c.paragraphs.is_empty()
+                                        && matches!(
+                                            c.direction,
+                                            crate::model::shape::CaptionDirection::Left
+                                                | crate::model::shape::CaptionDirection::Right
+                                        )
+                                })
+                                .map_or(0.0, |c| hwpunit_to_px(c.width as i32 + c.spacing as i32, self.dpi));
                             crate::renderer::float_placement::nested_float_origin_x(
                                 &table.common,
-                                hwpunit_to_px(table.common.width as i32, self.dpi),
+                                hwpunit_to_px(table.common.width as i32, self.dpi) + side_caption_w,
                                 hwpunit_to_px(table.outer_margin_left as i32, self.dpi),
                                 hwpunit_to_px(table.outer_margin_right as i32, self.dpi),
                                 &frame,
@@ -5737,6 +5763,30 @@ impl LayoutEngine {
                                 (x, top)
                             })
                         };
+                        // [hwpx-cowork] 2026-12-02 글상자 안 떠 있는 표의 캡션 — 종전에는 그리지 않았고(`layout_embedded_table` 에 캡션
+                        // 갈래 없음), 위 캡션·왼 캡션 몫도 표 몸 자리에 넣지 않았다. 차지 상자(occupied_box)는 위 캡션이면 몸 위에 캡션 + 간격,
+                        // 왼 캡션이면 몸 왼쪽에 캡션 폭 + 간격을 둔다. 한/글 2022 재저장(시험지 audit-anchor): t-tb-text-top 표 위 2126
+                        // (= 283 + 1000 + 850)·캡션 위 277, t-tb-text-bottom 캡션 위 4146, t-tb-text-left 칸 글 x +9353(왼 정렬 표).
+                        // 가운데·오른 정렬 표의 왼 캡션 몫, 글자처럼 표의 캡션은 이 갈래 밖이다(미측정).
+                        let tb_caption = table
+                            .caption
+                            .as_ref()
+                            .filter(|c| !c.paragraphs.is_empty() && !table.common.treat_as_char);
+                        let (tb_cap_h, tb_cap_gap) = tb_caption.map_or((0.0, 0.0), |c| {
+                            (
+                                self.calculate_caption_height(&table.caption, styles),
+                                hwpunit_to_px(c.spacing as i32, self.dpi),
+                            )
+                        });
+                        let hc_float = hc_float.map(|(x, y)| match tb_caption {
+                            Some(c) if c.direction == crate::model::shape::CaptionDirection::Top => {
+                                (x, y + tb_cap_h + tb_cap_gap)
+                            }
+                            Some(c) if c.direction == crate::model::shape::CaptionDirection::Left => {
+                                (x + hwpunit_to_px(c.width as i32, self.dpi) + tb_cap_gap, y)
+                            }
+                            _ => (x, y),
+                        });
                         // [hwpx-cowork] 쪽·종이 기준 표는 그릇을 벗어나 쪽 좌표에 놓고(글상자 글 영역
                         // 밖), 글상자 안 흐름을 밀지 않는다.
                         let hc_escaped_table = if table.common.treat_as_char {
@@ -5811,6 +5861,7 @@ impl LayoutEngine {
                             para_start_y + dy
                         };
                         let table_y = inline_origin.map_or(fallback_y, |(_, y)| y);
+                        let tb_first_child = textbox_node.children.len();
                         let table_bottom = self.layout_embedded_table(
                             tree,
                             &mut textbox_node,
@@ -5828,12 +5879,80 @@ impl LayoutEngine {
                             host_align,
                             table_inline_x,
                         );
+                        // [hwpx-cowork] 2026-12-02 글상자 안 떠 있는 표의 캡션을 본문·칸 표와 같은 셈(`layout_table` 7단계 — 위/아래 캡션
+                        // 띠 `top_bottom_caption_band`, 옆 캡션 세로 정렬)으로 그린다. 표 상자는 방금 그린 표 마디에서 읽는다.
+                        let mut tb_caption_below = 0.0;
+                        if let (Some(caption), Some(_)) = (tb_caption, hc_float) {
+                            let placed = textbox_node.children[tb_first_child..]
+                                .iter()
+                                .rev()
+                                .find(|node| matches!(node.node_type, RenderNodeType::Table(_)))
+                                .map(|node| (node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height));
+                            if let Some((tx, ty, tw, th)) = placed {
+                                use crate::model::shape::{CaptionDirection, CaptionVertAlign};
+                                let (band_x, band_w) = super::table_layout::top_bottom_caption_band(
+                                    table, caption, tx, tw, self.dpi,
+                                );
+                                let (cap_x, cap_w, cap_y) = match caption.direction {
+                                    CaptionDirection::Top => (band_x, band_w, ty - tb_cap_h - tb_cap_gap),
+                                    CaptionDirection::Bottom => {
+                                        tb_caption_below = tb_cap_gap + tb_cap_h;
+                                        (band_x, band_w, ty + th + tb_cap_gap)
+                                    }
+                                    CaptionDirection::Left | CaptionDirection::Right => {
+                                        let cw = hwpunit_to_px(caption.width as i32, self.dpi);
+                                        let cx = if caption.direction == CaptionDirection::Left {
+                                            tx - cw - tb_cap_gap
+                                        } else {
+                                            tx + tw + tb_cap_gap
+                                        };
+                                        let cy = match caption.vert_align {
+                                            CaptionVertAlign::Top => ty,
+                                            CaptionVertAlign::Center => ty + (th - tb_cap_h).max(0.0) / 2.0,
+                                            CaptionVertAlign::Bottom => ty + (th - tb_cap_h).max(0.0),
+                                        };
+                                        (cx, cw, cy)
+                                    }
+                                };
+                                // [hwpx-cowork] 한/글 2022에서는 글상자 안 표의 캡션을 그 표에서 편집한다.
+                                // 렌더 트리에도 글상자 문단과 그 안 표의 캡션 주소를 함께 남긴다.
+                                let mut caption_ctx = table_ctx.clone();
+                                caption_ctx.path.push(CellPathEntry {
+                                    control_index: ctrl_idx_in_para,
+                                    cell_index: crate::document_core::TABLE_CAPTION_CELL_SENTINEL,
+                                    cell_para_index: 0,
+                                    text_direction: 0,
+                                });
+                                self.layout_table_caption_clipped(
+                                    tree,
+                                    &mut textbox_node,
+                                    caption,
+                                    styles,
+                                    &inner_area,
+                                    cap_x,
+                                    cap_w,
+                                    cap_y,
+                                    &mut self.auto_counter.borrow_mut(),
+                                    bin_data_content,
+                                    Some(caption_ctx),
+                                    // 칸 안 표 캡션과 같은 꼴 — 주인 = 맨 위 앵커(이 글상자의 본문 문단·컨트롤).
+                                    CaptionOwner::new(
+                                        Some(section_index),
+                                        Some(para_index),
+                                        Some(control_index),
+                                        CaptionControlKind::Table,
+                                    ),
+                                    BoundingBox::new(tx, ty, tw, th),
+                                );
+                            }
+                        }
                         // 떠 있는 표는 자리차지일 때만 뒤 흐름을 띠 아래로 민다.
                         inline_y = match hc_float {
                             Some(_) if table.common.text_wrap == crate::model::shape::TextWrap::TopAndBottom => inline_y
                                 .max(
                                     table_bottom
-                                        + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi),
+                                        + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
+                                        + tb_caption_below,
                                 ),
                             Some(_) => inline_y,
                             None if floating_offset.is_some() => inline_y,

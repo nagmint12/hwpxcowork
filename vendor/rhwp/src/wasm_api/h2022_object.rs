@@ -64,6 +64,23 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// [hwpx-cowork] 선택한 도형에 문서 내장 그림을 채운다.
+    #[wasm_bindgen(js_name = setShapePictureFill)]
+    pub fn set_shape_picture_fill(
+        &mut self,
+        sec: u32,
+        ppi: u32,
+        cell_path_json: &str,
+        ci: u32,
+        data: &[u8],
+    ) -> Result<String, JsValue> {
+        let address =
+            DocumentCore::h2022_addr(sec as usize, ppi as usize, cell_path_json, ci as usize)?;
+        self.core
+            .set_shape_picture_fill_native(&address, data)
+            .map_err(JsValue::from)
+    }
+
     /// 모든 보호 개체 해제하기 — {count}.
     #[wasm_bindgen(js_name = unlockAllObjectsH2022)]
     pub fn unlock_all_objects_h2022(&mut self) -> Result<String, JsValue> {

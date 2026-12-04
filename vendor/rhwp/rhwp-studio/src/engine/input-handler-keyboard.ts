@@ -5,6 +5,12 @@ import { isBodyControl } from './picture-hit-policy';
 import { InsertTextCommand, InsertLineBreakCommand, InsertTabCommand, SplitParagraphCommand, SplitParagraphInCellCommand, InsertTextInHeaderFooterCommand, SplitParagraphInHeaderFooterCommand, SplitParagraphInFootnoteCommand, DeleteTextInFootnoteCommand, MergeParagraphInFootnoteCommand, cellParaIndexOf } from './command';
 import { objectShortcutCommand } from './object-h2022'; // [hwpx-cowork] 한/글 2022 개체 단축키
 import { pageMoveTarget } from './h2022-navigation'; // [hwpx-cowork] 한/글 2022 쪽·구역 이동
+import { resizeCellBoundaryByKey } from './input-handler-table';
+import { cyclePageObjects } from './input-handler-picture';
+import { pageCells, resizeWholeTable, tableBridge, tablePageFrame } from './table-object-resize';
+import { arrowResizeDelta } from './picture-resize';
+import { KEYBOARD_RESIZE_DELTA_HWP } from './table-resize-updates';
+import { huToPagePx } from './page-units';
 import { matchShortcut, defaultShortcuts, isStyleShortcutCommand } from '@/command/shortcut-map';
 import {
   resolveCellBlockCtrlShiftS,
@@ -24,6 +30,7 @@ import {
 } from './navigation-keymap';
 import type { DocumentPosition, CursorRect, CellBbox, CellPathLike } from '@/core/types';
 import type { WasmBridge } from '@/core/wasm-bridge';
+import { CursorState } from './cursor';
 import { tableObjectClipboardTarget } from './table-object-clipboard-target';
 import { inlineOfficeClipboardImages, liftImagesToBlockLevel, needsRtfImageInlining } from './office-clipboard-images';
 import { sanitizeOfficeHtmlForCore } from './office-html-sanitize';
@@ -365,6 +372,10 @@ function tableCellStartPosition(pos: DocumentPosition, cellIndex: number): Docum
     controlIndex: pos.controlIndex,
     cellIndex,
     cellParaIndex: 0,
+    ...(pos.cellPath?.length ? {
+      cellPath: [...pos.cellPath.slice(0, -1), { ...pos.cellPath[pos.cellPath.length - 1], cellIndex, cellParaIndex: 0 }],
+      isTextBox: pos.isTextBox,
+    } : {}),
   };
 }
 
@@ -373,24 +384,27 @@ function insertRowAfterLastTableCellByTab(this: any): boolean {
   const sec = pos.sectionIndex;
   const ppi = pos.parentParaIndex;
   const ci = pos.controlIndex;
-  const currentCellIdx = pos.cellIndex;
+  const currentCellIdx = pos.cellPath?.at(-1)?.cellIndex ?? pos.cellIndex;
   if (ppi === undefined || ci === undefined || currentCellIdx === undefined) return false;
-  if (isNestedCellPosition(pos)) return false;
+  // [hwpx-cowork] 마지막 셀 Tab은 현재 표에 줄을 보탠다. 경로의 마지막 셀이 안쪽 표의 주소다.
+  const ref = { sec, ppi, ci, path: pos.cellPath };
+  const model = tableBridge(this.wasm, ref);
 
   try {
-    const order = uniqueCellsInReadingOrder(this.wasm.getTableCellBboxes(sec, ppi, ci));
+    const order = uniqueCellsInReadingOrder(model.getTableCellBboxes(sec, ppi, ci));
     if (order.length === 0 || order[order.length - 1].cellIdx !== currentCellIdx) {
       return false;
     }
 
-    const info = this.wasm.getCellInfo(sec, ppi, ci, currentCellIdx);
+    const info = model.getCellInfo(sec, ppi, ci, currentCellIdx);
     const insertAfterRow = info.row + Math.max(1, info.rowSpan || 1) - 1;
     this.executeOperation({
       kind: 'snapshot',
       operationType: 'insertTableRow',
       operation: (wasm: WasmBridge) => {
-        wasm.insertTableRow(sec, ppi, ci, insertAfterRow, true);
-        const nextOrder = uniqueCellsInReadingOrder(wasm.getTableCellBboxes(sec, ppi, ci));
+        const edit = tableBridge(wasm, ref);
+        edit.insertTableRow(sec, ppi, ci, insertAfterRow, true);
+        const nextOrder = uniqueCellsInReadingOrder(edit.getTableCellBboxes(sec, ppi, ci));
         const insertedRow = insertAfterRow + 1;
         const nextCell = nextOrder.find(cell => cell.row === insertedRow)
           ?? nextOrder.find(cell => cell.row > insertAfterRow)
@@ -726,6 +740,12 @@ export async function writeImageToClipboard(
 
 /** 코드 단축키 → 커맨드 ID 매핑 (Ctrl+K,? 형태) */
 const chordMapK: Record<string, string> = {
+  // [hwpx-cowork] 한/글 개요 번호 모양과 제목 차례 편집. 조합 중인 두 번째 키도 이 표를 쓴다.
+  o: 'format:outline-num-shape', ㅐ: 'format:outline-num-shape',
+  t: 'tool:toc-mark-title', ㅅ: 'tool:toc-mark-title',
+  s: 'tool:toc-hide-title', ㄴ: 'tool:toc-hide-title',
+  u: 'tool:toc-update', ㅕ: 'tool:toc-update',
+  a: 'tool:toc-update-all', ㅁ: 'tool:toc-update-all',
   h: 'insert:hyperlink',
   ㅗ: 'insert:hyperlink', // 한글 IME 상태
   b: 'insert:bookmark',
@@ -741,6 +761,8 @@ const chordMapK: Record<string, string> = {
   ㅊ: 'insert:date-code', // 한글 IME 상태
   r: 'insert:cross-reference', // [hwpx-cowork] Ctrl+K,R 상호 참조
   ㄱ: 'insert:cross-reference', // 한글 IME 상태
+  e: 'insert:field', // [hwpx-cowork] 2026-12-03 Ctrl+K,E 필드 입력(한/글 InsertFieldTemplate — 메뉴에 표시만 되고 연결이 없었다, 감사)
+  ㄷ: 'insert:field', // 한글 IME 상태
 };
 
 /** 코드 단축키 → 커맨드 ID 매핑 (Ctrl+M,? 형태)
@@ -765,7 +787,34 @@ const chordMapM: Record<string, string> = {
   // [hwpx-cowork] 한컴 Ctrl+N,F 계산식 — 메뉴에는 'Ctrl+M,F' 로 표시돼 있었으나 연결이 없었다.
   f: 'table:formula',
   ㄹ: 'table:formula', // 한글 IME
+  // [hwpx-cowork] 2026-12-03 한/글 2022 Ctrl+N 묶음 중 비어 있던 것(한/글 2022 단축키 표 — research/hangul2022-features-20261111/data/hangul2022_menu.json
+  // shortcuts: InsertCaption·ModifyDlg·SectionDlg·HeaderFooterDlg·Endnotes·InsertTableDlg·InsertPictureDlg·InsertTextBox). 명령은 모두 이미 있다.
+  c: 'insert:caption',        // Ctrl+N,C 캡션 넣기
+  ㅊ: 'insert:caption',       // 한글 IME
+  k: 'edit:modify',           // Ctrl+N,K 고치기(캐럿 자리 개체·조판 부호)
+  ㅏ: 'edit:modify',          // 한글 IME
+  g: 'page:section-settings', // Ctrl+N,G 구역 설정
+  ㅎ: 'page:section-settings', // 한글 IME
+  h: 'page:header-footer',    // Ctrl+N,H 머리말/꼬리말
+  ㅗ: 'page:header-footer',   // 한글 IME
+  e: 'insert:endnote',        // Ctrl+N,E 미주
+  ㄷ: 'insert:endnote',       // 한글 IME
+  t: 'table:create',          // Ctrl+N,T 표 만들기
+  ㅅ: 'table:create',         // 한글 IME
+  i: 'insert:image',          // Ctrl+N,I 그림
+  ㅑ: 'insert:image',         // 한글 IME
+  b: 'insert:textbox',        // Ctrl+N,B 글상자
+  ㅠ: 'insert:textbox',       // 한글 IME
 };
+
+/**
+ * [hwpx-cowork] 2026-12-03 코드 단축키 둘째 키를 한글 IME 조합 중(key 'Process'·keyCode 229)에도 판별한다 — 물리 키(e.code 'KeyX')를
+ * 영문 소문자로. 종전에는 Ctrl+M 묶음만 따로 표가 있었고 Ctrl+K·Ctrl+G·Alt+V 묶음은 조합 중이면 둘째 키를 놓쳤다
+ * (감사 artifacts/codes-audit-20261202/4-editor-ux.md A 'Ctrl+G,C 한글 입력 상태').
+ */
+export function chordLetterFromCode(code: string | undefined): string | undefined {
+  return code && /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : undefined;
+}
 
 /** 코드 단축키 → 커맨드 ID 매핑 (Alt+V,? 형태 — 보기 메뉴) */
 const chordMapV: Record<string, string> = {
@@ -954,7 +1003,9 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
   this._cellBlockLetterImeGuard?.reset();
 
   // ─── 1. 코드 단축키 2번째 키 처리 (Ctrl+K → ? / Ctrl+M → ?) ───
-  if (this._pendingChordK) {
+  // [hwpx-cowork] 2026-12-03 K·V·G 묶음도 M 처럼 조합 중이면 flag 를 남겨 아래 IME 분기(e.code)로 넘긴다
+  const composingChordKey = e.isComposing || e.keyCode === 229;
+  if (this._pendingChordK && !composingChordKey) {
     this._pendingChordK = false;
     const key = e.key.toLowerCase();
     const cmdId = chordMapK[key];
@@ -978,7 +1029,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       return;
     }
   }
-  if (this._pendingChordV) {
+  if (this._pendingChordV && !composingChordKey) {
     this._pendingChordV = false;
     const key = e.key.toLowerCase();
     const cmdId = chordMapV[key];
@@ -988,7 +1039,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       return;
     }
   }
-  if (this._pendingChordG) {
+  if (this._pendingChordG && !composingChordKey) {
     this._pendingChordG = false;
     const key = e.key.toLowerCase();
     const cmdId = chordMapG[key];
@@ -1041,10 +1092,11 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     return;
   }
 
-  // 그림 배치 모드에서 Escape → 취소
-  if (this.imagePlacementMode && e.key === 'Escape') {
+  // 그림 배치 모드에서 Enter로 현재 캐럿에 넣거나 Escape로 취소한다.
+  if (this.imagePlacementMode && (e.key === 'Enter' || e.key === 'Escape')) {
     e.preventDefault();
-    this.cancelImagePlacement();
+    if (e.key === 'Enter') this.insertImageAtPlacementCaret();
+    else this.cancelImagePlacement();
     return;
   }
 
@@ -1058,6 +1110,16 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
   if (dispatchCellBlockCtrlShiftS.call(this, e)) return;
   if (dispatchCellBlockLetterShortcut.call(this, e)) return;
   if (dispatchTableKeyShortcut.call(this, e)) return; // [hwpx-cowork]
+  // [hwpx-cowork] 묶을 수 있는 개체/묶음을 골랐을 때만 G·U가 본문 서식과 보기 겹글쇠보다 앞선다.
+  if (!e.altKey && !e.shiftKey && this.cursor.isInPictureObjectSelection()) {
+    const letter = chordLetterFromCode(e.code) ?? e.key.toLowerCase();
+    const command = letter === 'g' ? 'insert:group-shapes' : letter === 'u' ? 'insert:ungroup-shapes' : null;
+    if (command && this.dispatcher?.isEnabled(command)) {
+      e.preventDefault();
+      this.dispatcher.dispatch(command);
+      return;
+    }
+  }
   if (dispatchStyleShortcut.call(this, e)) return; // [hwpx-cowork]
 
   // IME 조합 중 처리 (한국어 IME에서 e.key는 항상 'Process'이므로 e.code로 판별)
@@ -1069,17 +1131,28 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       this._pendingChordM = true;
       return;
     }
-    // chord 2번째 키 — _pendingChordM 활성화 시 e.code 영역 영역 chordMapM lookup
-    if (this._pendingChordM) {
+    // [hwpx-cowork] 2026-12-03 조합 중 Ctrl+K·Ctrl+G 첫째 키도 받는다(M 과 같은 길)
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.code === 'KeyK' || e.code === 'KeyG')) {
+      e.preventDefault();
+      if (e.code === 'KeyK') this._pendingChordK = true;
+      else this._pendingChordG = true;
+      return;
+    }
+    // chord 2번째 키 — 대기 중인 묶음(M·K·G·V)을 e.code 로 찾는다.
+    // [hwpx-cowork] 2026-12-03 종전 M 전용 codeToKey 표(M·N·S·F·K·A·Z·P)를 물리 키 → 소문자 규칙 하나로 바꿨다(새 M 묶음 C·K·G·H·E·T·I·B 포함).
+    const chordPending: Array<[boolean, Record<string, string>]> = [
+      [this._pendingChordM, chordMapM], [this._pendingChordK, chordMapK],
+      [this._pendingChordG, chordMapG], [this._pendingChordV, chordMapV],
+    ];
+    const pendingMap = chordPending.find(([on]) => on)?.[1];
+    if (pendingMap) {
       this._pendingChordM = false;
-      const codeToKey: Record<string, string> = {
-        KeyM: 'm', KeyN: 'n', KeyS: 's', KeyF: 'f', KeyK: 'k',
-        KeyA: 'a', KeyZ: 'z', // 표 나누기/붙이기 (Ctrl+M,A / Ctrl+M,Z)
-        KeyP: 'p', // [hwpx-cowork] 쪽 번호 매기기 (Ctrl+M,P)
-      };
-      const key = codeToKey[e.code];
+      this._pendingChordK = false;
+      this._pendingChordG = false;
+      this._pendingChordV = false;
+      const key = chordLetterFromCode(e.code);
       if (key && this.dispatcher) {
-        const cmdId = chordMapM[key];
+        const cmdId = pendingMap[key];
         if (cmdId) {
           e.preventDefault();
           this.dispatcher.dispatch(cmdId);
@@ -1089,7 +1162,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     }
     // 조합 중에도 e.code로 판별 가능한 기본 Ctrl/Meta 단축키는 일반 경로와 같은 dispatcher로 보낸다.
     // Ctrl+M chord는 위에서 먼저 소비하고, 매칭되지 않는 키는 기존 조합 처리로 계속 진행한다.
-    if ((e.ctrlKey || e.metaKey) && this.dispatcher) {
+    if ((e.ctrlKey || e.metaKey || e.altKey) && this.dispatcher) {
       const cmdId = matchShortcut(e, defaultShortcuts);
       if (cmdId) {
         e.preventDefault();
@@ -1167,7 +1240,8 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
   // ─── 4. PgUp/PgDn 화면 이동 ───────────────────────────────
   // 편집 위치가 아니라 화면을 옮기는 키다. 아래 모드별 분기(머리말/꼬리말·각주·개체
   // 선택·셀 선택 등)가 키를 삼켜 무동작이 되지 않도록 여기서 먼저 처리한다.
-  if ((e.key === 'PageUp' || e.key === 'PageDown') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  if ((e.key === 'PageUp' || e.key === 'PageDown') && !e.ctrlKey && !e.metaKey && !e.altKey &&
+      !(e.shiftKey && this.cursor.isInPictureObjectSelection())) {
     e.preventDefault();
     scrollByPageKey.call(this, e.key === 'PageUp' ? -1 : 1, e.shiftKey);
     return;
@@ -1373,15 +1447,35 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     return;
   }
 
-  // ─── F5 블록 선택 모드 진입/해제 ────────────────────────────────
-  if (e.key === 'F5') {
+  if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !this.isFormMode?.() &&
+      (this.cursor.isInTableObjectSelection() || this.cursor.isInPictureObjectSelection())) {
+    const page = this.cursor.getSelectedPictureRef()?.pageIndex ?? this.cursor.getRect()?.pageIndex ?? 0;
     e.preventDefault();
-    if (this.cursor.isInCell() && !this.cursor.isInTextBox()) {
+    cyclePageObjects(this, e.shiftKey ? -1 : 1, page);
+    return;
+  }
+  // ─── F5 블록 선택 모드 진입/해제 ────────────────────────────────
+  if (e.key === 'F5' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    // [hwpx-cowork] 개체 F5(ShapeObjectTableSelCell)는 고른 표의 첫 셀로 들어간다.
+    // 테두리를 바로 잡은 경우 기존 본문 캐럿은 다른 표에 있을 수 있다.
+    if (this.cursor.isInTableObjectSelection()) {
+      const ref = this.cursor.getSelectedTableRef();
+      this.cursor.exitTableObjectSelection();
+      this.tableObjectRenderer?.clear();
+      this.eventBus.emit('table-object-selection-changed', false);
+      this.cursor.moveTo(tableCellStartPosition({
+        sectionIndex: ref.sec, paragraphIndex: 0, charOffset: 0,
+        parentParaIndex: ref.ppi, controlIndex: ref.ci, cellPath: ref.cellPath,
+      }, 0));
+    }
+    if (this.cursor.isInCell() && (!this.cursor.isInTextBox() || this.cursor.nestingDepth() > 1)) {
       if (this.cursor.isInCellSelectionMode()) {
         this.cursor.advanceCellSelectionPhase();
         this.updateCellSelection();
       } else {
         if (this.cursor.enterCellSelectionMode()) {
+          if (e.shiftKey) this.cursor.advanceCellSelectionPhase();
           this.caret.hide();
           this.selectionRenderer.clear();
           this.updateCellSelection();
@@ -1402,7 +1496,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
   }
 
   // ─── F3 선택 영역 확장 (#220) ──────────────────────────
-  if (e.key === 'F3') {
+  if (e.key === 'F3' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !this.cursor.isInCellSelectionMode()) {
     e.preventDefault();
     if (!this.cursor.isInBlockSelectionMode()) {
       this.cursor.enterBlockSelectionMode();
@@ -1537,11 +1631,22 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       this.eventBus.emit('table-object-selection-changed', false);
       return;
     }
-    // 방향키 → 표 위치 이동
+    // [hwpx-cowork] 표 조절점을 쓰는 웹 편집기에서 Shift+방향키도 같은 크기 변경·저장 경로를 쓴다.
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
         e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
-      this.moveSelectedTable(e.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight');
+      if (e.shiftKey) {
+        const selected = this.cursor.getSelectedTableRef();
+        if (selected) {
+          const ref = {...selected, path:selected.cellPath};
+          const page = this.cursor.getRect()?.pageIndex ?? 0;
+          const frame = tablePageFrame(pageCells(this.wasm, ref, page), page);
+          if (frame) {
+            const {deltaW,deltaH} = arrowResizeDelta(e.key, KEYBOARD_RESIZE_DELTA_HWP);
+            resizeWholeTable(this, ref, frame, {...frame, width:frame.width+huToPagePx(deltaW), height:frame.height+huToPagePx(deltaH)});
+          }
+        }
+      } else this.moveSelectedTable(e.key);
       return;
     }
     // 수정자 키만 누른 경우 무시
@@ -1596,6 +1701,18 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
       return;
     }
     const cellArrowAction = getCellSelectionArrowAction(e);
+    if (cellArrowAction === 'line' || cellArrowAction === 'cell') {
+      e.preventDefault();
+      resizeCellBoundaryByKey(this, e.key as import('./table-resize-updates').ResizeArrowKey, cellArrowAction);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && ['F3','F7','F8'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === 'F3') this.cursor.advanceCellSelectionPhase();
+      else this.cursor.selectCellLine(e.key === 'F7');
+      this.updateCellSelection();
+      return;
+    }
     if (cellArrowAction === 'resize') {
       e.preventDefault();
       const phase = this.cursor.getCellSelectionPhase();
@@ -1679,6 +1796,12 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
     return;
   }
 
+  if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && this.cursor.isInCell() &&
+      (!this.cursor.isInTextBox() || this.cursor.nestingDepth() > 1) && getCellSelectionArrowAction(e)) {
+    e.preventDefault();
+    resizeCellBoundaryByKey(this, e.key as import('./table-resize-updates').ResizeArrowKey, 'grow');
+    return;
+  }
   if (handleNavigationShortcut.call(this, e)) return;
 
   // Ctrl/Meta 조합 처리 (Ctrl+Enter, Ctrl+C 등 모두 shortcut-map.ts에서 정의)
@@ -1888,7 +2011,7 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
         this.moveToAdjacentFormField?.(e.shiftKey ? -1 : 1);
         return;
       }
-      if (this.cursor.isInCell() && !this.cursor.isInTextBox()) {
+      if (this.cursor.isInCell() && (!this.cursor.isInTextBox() || this.cursor.nestingDepth() > 1)) {
         if (e.shiftKey) {
           this.cursor.moveToCellPrev();
         } else if (insertRowAfterLastTableCellByTab.call(this)) {
@@ -2227,6 +2350,23 @@ export function onCopy(this: any, e: ClipboardEvent, includeMultiple = true): bo
   const { start, end } = sel;
 
   try {
+    const codeSelection = this.cursor.getCodeGapSelection();
+    if (codeSelection) {
+      const { target, charOffset, first, last } = codeSelection;
+      if (!JSON.parse(this.wasm.copyCodeGap(target, charOffset, first, last)).ok) return false;
+      const text = this.wasm.getClipboardText();
+      e.clipboardData.setData('text/plain', text);
+      e.clipboardData.setData('text/html', prepareRhwpInternalClipboardHtml(this, this.wasm.exportClipboardFragmentHtml(), text));
+      return true;
+    }
+    if (CursorState.comparePositions(start, end) === 0) return false;
+
+    // [hwpx-cowork] 보기를 끈 부호 전용 문단의 캐럿은 부호 뒤다. 이 줄에서 다음 문단까지 복사하면
+    // 첫 줄의 숨은 부호를 빼야 한다. 문서 첫 자리에서 시작한 전체 복사에서는 원본 부호를 싣는다.
+    const initialGap = start.parentParaIndex === undefined && start.charOffset === 0 && start.paragraphIndex > 0
+      ? this.wasm.getCodeGap({ sec: start.sectionIndex, para: start.paragraphIndex }, 0) : null;
+    const startAfterCodes = Boolean(initialGap && !initialGap.codesView && initialGap.len === 0
+      && initialGap.codes.length && initialGap.codes.every((code: { hidden: boolean }) => code.hidden));
     // WASM 내부 클립보드에 복사 (서식 보존)
     let result: string;
     if (isNestedCellPosition(start)) {
@@ -2251,7 +2391,7 @@ export function onCopy(this: any, e: ClipboardEvent, includeMultiple = true): bo
       result = this.wasm.copySelection(
         start.sectionIndex,
         start.paragraphIndex, start.charOffset,
-        end.paragraphIndex, end.charOffset,
+        end.paragraphIndex, end.charOffset, startAfterCodes,
       );
     }
     if (JSON.parse(result).ok !== true) return false;
@@ -2275,6 +2415,8 @@ export function onCopy(this: any, e: ClipboardEvent, includeMultiple = true): bo
             start.cellParaIndex!, start.charOffset,
             end.cellParaIndex!, end.charOffset,
           );
+        } else if (startAfterCodes && start.sectionIndex === end.sectionIndex) {
+          html = this.wasm.exportClipboardFragmentHtml();
         } else {
           html = exportBodySelectionHtml(this.wasm, start, end);
         }
@@ -2800,6 +2942,10 @@ function pasteExternalHtml(this: any, html: string, text: string, hasSelection: 
 
 /** 클립보드의 이미지 파일을 커서 위치에 삽입한다. */
 async function pasteImageFile(this: any, file: File, hasSelection: boolean): Promise<void> {
+  if (this.isInSeparateCaretSpace()) {
+    showToast({ message: '클립보드 그림은 본문, 표 칸, 글상자에서 붙여넣을 수 있습니다.' });
+    return;
+  }
   const guard = guardPasteTarget.call(this);
   try {
     const data = new Uint8Array(await file.arrayBuffer());
@@ -2839,21 +2985,9 @@ async function pasteImageFile(this: any, file: File, hasSelection: boolean): Pro
     this.executeOperation({ kind: 'snapshot', operationType: 'pasteImage', operation: (wasm: WasmBridge) => {
       if (hasSelection) this.deleteSelection({ deferRecord: true });
       const p = this.cursor.getPosition();
-      // 표 셀 안 paste (#1151): floating picture 분기 — parentParaIndex + cellPath 전달.
-      const target = fragmentTarget(p);
-      const result = wasm.insertPicture(
-        p.sectionIndex, target.para, p.charOffset,
-        target.path, data, wHwp, hHwp, natW, natH, ext, '',
-      );
-      if (result.ok) {
-        releasePasteCellBlock.call(this);
-        return {
-          sectionIndex: p.sectionIndex,
-          paragraphIndex: result.paraIdx + 1,
-          charOffset: 0,
-        } as DocumentPosition;
-      }
-      throw new Error('클립보드 그림을 삽입하지 못했습니다.');
+      const after = wasm.insertPictureAtCaret(p, data, wHwp, hHwp, natW, natH, ext);
+      releasePasteCellBlock.call(this);
+      return after;
     }});
   } catch (err) {
     console.warn('[InputHandler] 클립보드 이미지 삽입 실패:', err);
@@ -3065,4 +3199,14 @@ export function handleShiftF11(this: any): void {
   } catch (err) {
     console.warn('[Shift+F11] error:', err);
   }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 한/글 2022 입력 > 문서 끼워 넣기 — 고른 HWPX·HWP 파일을 캐럿 자리에 넣는다.
+ * 붙여넣기의 문서 조각 길(`pasteDocumentFragment` — 엔진 pasteDocumentFragment·쪽 설정 고르기·칸 붙이기 고르기)을 그대로 쓴다.
+ * 한/글 창의 '글자·문단 모양·스타일·쪽 모양 유지' 칸은 따로 없고 붙여넣기와 같은 규칙을 따른다.
+ */
+export function insertDocumentBytes(this: any, bytes: Uint8Array): void {
+  this.cursor.clearSelection?.();
+  pasteDocumentFragment.call(this, bytes, false);
 }

@@ -82,7 +82,7 @@ test('v3 칸 안 그림(첨부): 빈 칸 문단 자리에 글자처럼 취급 �
   assert.equal(bins(doc).length, bins0, '되돌리면 그림 파일도 거둔다');
 });
 
-test('v3 칸 안 그림(svg): 저장할 때 PNG·svg 첨부를 올리고 칸 폭에 맞춘다 · dry_run 은 첨부를 만들지 않는다 · 넓은 width_mm 은 거절', { timeout: 120000 }, async (t) => {
+test('v3 칸 안 그림(svg): 저장할 때 PNG·svg 첨부를 올리고 칸 폭에 맞춘다 · dry_run 은 첨부를 만들지 않는다 · 칸보다 넓은 width_mm 도 막지 않는다(2026-12-04 사용자 지시)', { timeout: 120000 }, async (t) => {
   const { store, service, docId, rid } = await setup(t);
   let doc = await store.doc(docId);
   const anchor = cellAt(doc, T0, 3, 1).refs[0];
@@ -91,10 +91,9 @@ test('v3 칸 안 그림(svg): 저장할 때 PNG·svg 첨부를 올리고 칸 폭
   const dry = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'figure', after: anchor, svg, caption: '그래프' }] }, user, 'codex');
   assert.ok(!dry.failed, JSON.stringify(dry.failed));
   assert.equal(service._metaView(docId).attachments.length, before, 'dry_run 은 첨부를 만들지 않는다');
-  const wide = await service.agentEdit(docId, { rid, ops: [{ op: 'figure', after: anchor, svg, width_mm: 250 }] }, user, 'codex');
-  assert.ok(wide.failed?.length, JSON.stringify(wide));
-  assert.match(JSON.stringify(wide.failed), /칸 안쪽 폭/);
-  assert.equal(service._metaView(docId).attachments.length, before, '거절되면 올린 첨부를 거둔다');
+  const wide = await service.agentEdit(docId, { rid, dryRun: true, ops: [{ op: 'figure', after: anchor, svg, width_mm: 250 }] }, user, 'codex');
+  assert.ok(!wide.failed?.length, '칸보다 넓은 width_mm 도 받는다 ' + JSON.stringify(wide));
+  assert.equal(service._metaView(docId).attachments.length, before, 'dry_run 은 첨부를 만들지 않는다');
   const saved = await service.agentEdit(docId, { rid, ops: [{ op: 'figure', after: anchor, svg, caption: '그래프' }] }, user, 'codex');
   assert.ok(!saved.failed, JSON.stringify(saved.failed));
   const atts = service._metaView(docId).attachments;

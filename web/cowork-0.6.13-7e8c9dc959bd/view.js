@@ -145,10 +145,10 @@ export function writeTools(show, storage) {
 export const SETTING_VALUES = Object.freeze({
   editMode: ['realtime', 'review'], track: ['final', 'tracked'], exportKind: ['final', 'tracked'], aiMemo: ['summary', 'detail', 'none'],
   aiQuick: ['send', 'compose'],   // AI에게 빠르게 맡기기(예시 지시): 누르면 바로 보내기 | 요청 창에서 확인 후 보내기
-  aiApply: ['manual', 'auto'],
+  aiApply: ['manual', 'auto'], aiFinalReview: [false, true],
 });
-export const SETTING_KEYS = Object.freeze(['editMode', 'editors', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply']);
-export const DEFAULT_SETTINGS = Object.freeze({ editMode: 'realtime', editors: 'all', track: 'final', exportKind: 'final', aiMemo: 'summary', aiQuick: 'send', aiApply: 'manual' });
+export const SETTING_KEYS = Object.freeze(['editMode', 'editors', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply', 'aiFinalReview']);
+export const DEFAULT_SETTINGS = Object.freeze({ editMode: 'realtime', editors: 'all', track: 'final', exportKind: 'final', aiMemo: 'summary', aiQuick: 'send', aiApply: 'manual', aiFinalReview: false });
 /** 요청 창 없이 바로 보낼 수 있는 빠른 작업 종류 — 'AI에게 빠르게 맡기기'(예시 지시를 넣은 instruct, 2026-11-03)와 옛 종류 */
 export const QUICK_KINDS = Object.freeze(['instruct', 'review', 'suggest', 'polish']);
 /** 빠르게 맡기기(store openComposer quick)를 누르면 곧바로 보내는가 — 문서 설정 aiQuick 이 'compose' 가 아니고 종류가 QUICK_KINDS 일 때 */
@@ -383,6 +383,9 @@ export const SETTING_FIELDS = Object.freeze([
   { key: 'aiQuick', label: '빠른 AI 요청', options: [['send', '바로 보내기'], ['compose', '확인 후 보내기']],
     help: '우클릭 「AI에게 빠르게 맡기기」·선택 도구 막대의 검토하기·문장 고쳐 쓰기·다듬기(예시 지시를 넣은 요청). 「AI에게 맡기기…」는 언제나 요청 창에서 보냅니다',
     tips: { send: '누르면 예시 지시로 곧바로 AI에게 보냅니다', compose: '예시 지시를 넣은 요청 창을 열어 확인·수정한 뒤 보냅니다' } },
+  { key: 'aiFinalReview', label: '반영 후 최종 검토', checkbox: true, options: [[false, '끔'], [true, '켬']],
+    help: 'AI가 원래 지시와 완성된 문서의 내용·순서를 대조합니다. 승인 후 반영 문서는 공유 문서에 병합한 뒤 검토합니다. 검토에서 제안한 수정은 직접 반영합니다.',
+    tips: { false: '필요할 때 AI 작업에서 최종 검토를 한 번 요청할 수 있습니다.', true: '한 작업의 제안이 모두 반영되면 AI가 문서 전체를 한 번 더 읽습니다. 문서 길이와 답변에 따라 토큰이 추가됩니다.' } },
   { key: 'aiApply', label: 'AI 제안 반영', options: [['manual', '직접 반영'], ['auto', '자동 반영']],
     help: 'AI 작업이 끝나면 권장안을 문서에 자동으로 반영합니다. 직접 반영 권한이 있는 경우에만 동작하며, 여러 비교안은 직접 선택합니다. 반영한 결과는 되돌릴 수 있습니다',
     tips: { manual: '결과를 확인하고 반영을 누릅니다', auto: '작업 완료 시 글·서식·표·그림을 자동 반영합니다. 기존 대기 제안은 그대로 둡니다' } },
@@ -390,7 +393,7 @@ export const SETTING_FIELDS = Object.freeze([
 /** 설정 → 창의 값 { editMode, editorsMode: 'all'|'some', editors: [이름…], track, exportKind, aiMemo, aiQuick } */
 export function settingsForm(settings) {
   const s = normSettings(settings);
-  return { editMode: s.editMode, editorsMode: s.editors === 'all' ? 'all' : 'some', editors: s.editors === 'all' ? [] : [...s.editors], track: s.track, exportKind: s.exportKind, aiMemo: s.aiMemo, aiQuick: s.aiQuick, aiApply: s.aiApply };
+  return { editMode: s.editMode, editorsMode: s.editors === 'all' ? 'all' : 'some', editors: s.editors === 'all' ? [] : [...s.editors], track: s.track, exportKind: s.exportKind, aiMemo: s.aiMemo, aiQuick: s.aiQuick, aiApply: s.aiApply, aiFinalReview: s.aiFinalReview };
 }
 /**
  * 창의 값 → PATCH 본문(바뀐 키만 — 아무것도 바뀌지 않았으면 빈 객체). editors 는 'all' 또는 이름 배열(중복 뺌, 받은 차례).
@@ -398,7 +401,7 @@ export function settingsForm(settings) {
  */
 export function settingsPatch(form, settings) {
   const s = normSettings(settings); const out = {};
-  for (const k of ['editMode', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply']) if (form && SETTING_VALUES[k].includes(form[k]) && form[k] !== s[k]) out[k] = form[k];
+  for (const k of ['editMode', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply', 'aiFinalReview']) if (form && SETTING_VALUES[k].includes(form[k]) && form[k] !== s[k]) out[k] = form[k];
   const ed = form?.editorsMode === 'all' ? 'all' : normEditors(Array.isArray(form?.editors) ? form.editors : []);
   if (JSON.stringify(ed) !== JSON.stringify(s.editors)) out.editors = ed;
   return out;

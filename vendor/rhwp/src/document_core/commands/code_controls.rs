@@ -437,6 +437,38 @@ impl DocumentCore {
         Ok(format!("[{}]", items.join(",")))
     }
 
+    /// [hwpx-cowork] 한/글 찾아가기의 부호 위치. 지울 수 있는 번호 부호 목록만 검색하면
+    /// 메모와 표·그림·도형·수식이 빠진다. 화면과 같은 논리 위치를 틈과 인라인 칸에서 찾는다.
+    pub fn code_navigation_offset_native(&self, json: &str) -> Result<Option<usize>, HwpError> {
+        use crate::model::code_gaps::GapCodeItem;
+        let target = CodeTarget::from_json(json)?;
+        let kind = json_str(json, "kind")
+            .ok_or_else(|| HwpError::InvalidField("찾을 조판 부호 종류가 없습니다".into()))?;
+        let para = self.code_target_para(&target)?;
+        let gap_offset = para
+            .gap_codes()
+            .into_iter()
+            .find(|gap| gap.kind == kind.as_str() && matches!(gap.item, GapCodeItem::Control(_)))
+            .map(|gap| gap.logical);
+        let slot_offset = if matches!(kind.as_str(), "object" | "autoNum") {
+            para.slot_labels()
+                .into_iter()
+                .filter(|slot| {
+                    let control = &para.controls[slot.control_idx];
+                    if kind == "object" {
+                        object_type(control).is_some()
+                    } else {
+                        matches!(control, Control::AutoNumber(_))
+                    }
+                })
+                .map(|slot| slot.logical)
+                .min()
+        } else {
+            None
+        };
+        Ok(gap_offset.into_iter().chain(slot_offset).min())
+    }
+
     /// 조판 부호 `codeIndex`(컨트롤 번호 — cellPath 의 controlIndex 와 겹치지 않게 다른 이름) 를 뺀다 → `{"ok":true,"charOffset":뺀 자리}`(캐럿을 둘 글자 번호)
     pub fn delete_code_control_native(&mut self, json: &str) -> Result<String, HwpError> {
         let t = CodeTarget::from_json(json)?;
@@ -952,5 +984,62 @@ impl DocumentCore {
             Some(x) => format!("{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}", page, x, y, h),
             None => base,
         })
+    }
+}
+
+// ─── [hwpx-cowork] 2026-12-03 캡션 번호 넣기(한/글 빠른 메뉴 캡션 > 캡션 번호 넣기, 메뉴 대조 감사 picture.md '없음') ───
+//
+// 캡션 안 캐럿 자리에 그 개체의 번호 종류(그림·표·수식) 자동 번호(`atno`) 하나를 끼운다. 꼴은 새 캡션
+// (`object_ops::common::fill_new_caption_paragraph` — 한/글 캡션 넣기와 같은 꼴)·쪽 번호 넣기(`insert_auto_number_at_cursor`)와
+// 같다: 자리표 글자 한 칸 + 컨트롤 몫 일곱 = 8칸. 번호는 열 때와 같은 셈(`assign_caption_auto_numbers`)으로 다시 매긴다.
+// 대상 JSON 은 조판 부호와 같다(`{"sec","para","cellPath":[…],"charOffset"}` — 경로 끝 항목이 캡션을 가진 개체, 표 캡션은 cellIndex 65534).
+impl DocumentCore {
+    pub fn insert_caption_number_native(&mut self, json: &str) -> Result<String, HwpError> {
+        use crate::model::control::AutoNumber;
+        use crate::model::shape::ObjectNumberingType as N;
+        let t = CodeTarget::from_json(json)?;
+        let Some(&(owner_ci, owner_cell, _)) = t.path.last() else {
+            return Err(HwpError::InvalidField("캡션 안이 아닙니다".into()));
+        };
+        let numbering = {
+            let owner_para: &crate::model::paragraph::Paragraph = if t.path.len() == 1 {
+                self.document
+                    .sections
+                    .get(t.sec)
+                    .and_then(|s| s.paragraphs.get(t.para))
+                    .ok_or_else(|| HwpError::RenderError(format!("문단 {}/{} 없음", t.sec, t.para)))?
+            } else {
+                &*self.get_cell_paragraph_mut_by_path(t.sec, t.para, &t.path[..t.path.len() - 1])?
+            };
+            match owner_para.controls.get(owner_ci) {
+                Some(Control::Table(tb)) if owner_cell == 65534 && tb.caption.is_some() => tb.common.numbering_type,
+                Some(Control::Picture(p)) if p.caption.is_some() => p.common.numbering_type,
+                _ => return Err(HwpError::InvalidField("캡션 안이 아닙니다".into())),
+            }
+        };
+        let number_type = match numbering {
+            N::Picture => AutoNumberType::Picture,
+            N::Table => AutoNumberType::Table,
+            N::Equation => AutoNumberType::Equation,
+            N::None => return Err(HwpError::InvalidField("이 개체는 번호 종류가 없습니다(개체 속성 > 번호 종류)".into())),
+        };
+        let char_offset = json_usize(json, "charOffset")?;
+        let caret = {
+            let para = self.code_target_para_mut(&t)?;
+            let char_idx = char_offset.min(para.text.chars().count());
+            // 컨트롤은 글자 차례대로 — 앞선 컨트롤 수가 끼울 자리다(쪽 번호 넣기와 같다).
+            let control_index = para.control_text_positions().iter().filter(|p| **p < char_idx).count();
+            para.align_ctrl_data_records();
+            para.insert_text_at(char_idx, " ");
+            para.controls.insert(control_index, Control::AutoNumber(AutoNumber { number_type, ..Default::default() }));
+            para.ctrl_data_records.insert(control_index, None);
+            para.char_count += 7; // 글자 한 칸은 insert_text_at 이 셌다 — 컨트롤 몫 일곱(합 8칸)
+            para.control_mask |= 1u32 << 0x0012;
+            para.has_para_text = true;
+            char_idx + 1
+        };
+        self.after_code_edit(&t, true);
+        self.paginate_if_needed();
+        Ok(crate::document_core::helpers::json_ok_with(&format!("\"charOffset\":{}", caret)))
     }
 }

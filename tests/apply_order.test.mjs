@@ -247,7 +247,11 @@ test('MCP v3: 글과 스타일을 따로 낸 edit 두 호출, 넣기 셋을 카�
       } else {
         for (const x of [...r1.saved, ...r2.saved]) await api(`/api/docs/${blank.id}/proposals/${x.pid}/apply`, { method: 'POST', body: {} });
       }
-      const fmt = json(await call('read', { doc_id: blank.id, view: 'format', at: 's0/p0' }));
+      // [hwpx-cowork] 2026-12-04 사용자 지시: 빈 새 문서 맨 앞의 작업 기록 메모는 줄 간격 0% 의 제 문단(s0/p0)이고 AI 가 쓴 첫 문단은 그 뒤(s0/p1) —
+      // 종전 기대는 s0/p0 에 제목. 요청을 끝낼 때(done) 메모 문단을 맨 앞에 새로 넣고 대기 제안 주소를 하나씩 민다(server/service.js _emptyDocMemo)
+      const memoPara = json(await call('read', { doc_id: blank.id, view: 'format', at: 's0/p0' }));
+      assert.equal(memoPara.paragraphs[0].text, '', how);
+      const fmt = json(await call('read', { doc_id: blank.id, view: 'format', at: 's0/p1' }));
       assert.equal(fmt.paragraphs[0].text, '논문 제목');
       assert.equal(fmt.header.styles.find((x) => x.id === fmt.paragraphs[0].styleId)?.name, '&본문제목', how);
     }

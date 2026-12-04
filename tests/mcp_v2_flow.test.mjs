@@ -103,6 +103,10 @@ test('순수 함수: op 꼴 검사·범위 글·도구 범위·안내 길이', (
     { op: 'withdraw', pids: [12, 13] }, { op: 'withdraw', all: true },
     { op: 'paper', section: 1, margins: { left: 20, right: 20, top: 15, bottom: 15, header: 10, footer: 10 }, width_mm: 210, height_mm: 297, orientation: 'landscape' },
     { op: 'header', section: 0, text: '머리말' }, { op: 'footer', section: 0, clear: true }, { op: 'page_number', section: 0, position: 'BOTTOM_CENTER', start: 1 }, { op: 'page_number', section: 0, clear: true },
+    // 2026-12-04 조판 부호(§31): code 는 v3 끝 줄(CODE_BRIEF), insert 의 paragraphs[].codes 는 서버가 숨긴 insert_coded 로 푼다
+    { op: 'code', action: 'insert', kind: 'new_number', at: 's0/p1', num: 1 }, { op: 'code', action: 'update', code: 's0/p1#c0', num: 0 }, { op: 'code', action: 'delete', code: 's0/p1#c0' },
+    { op: 'insert', after: 's0/p1', paragraphs: [{ text: '제1장', codes: [{ kind: 'new_number', num: 1 }] }] },
+    { op: 'insert_coded', after: 's0/p1', paragraphs: [{ text: '제1장', codes: [{ kind: 'new_number', num: 1 }] }] },
   ];
   assert.deepEqual(parseOps(briefExamples).errors, []);
   // v3 에 더한 op(V3_ONLY_OPS — 문서 끼워 넣기 2026-11-20 §21·그림 캡션 자리)는 기본 목록에 없고 도구 설명의 목록(opsBrief())에 끝 줄로 있다(시험 tests/mcp_insert_document.test.mjs).
@@ -194,7 +198,11 @@ test('임시 서버: 작업 도구 다섯으로 맡기 → 읽기 → 고치기(
   // 입력 검사에서 거절됐다), 칸 안 문단 나눔 ¶ 와 칸 주소 뜻(task·edit 설명 +88). 어림 9,770자 — 한도 = 어림 + 여유 80(검증에서 잰 값으로 맞춘다)
   // 2026-12-03(MCP 는 v3 하나): 위 한도는 v2 도구 정의의 것이다. 지금 나가는 v3 도구 정의(edit 의 opsBrief()·read 의 TSV·targets 설명)는 잰 값 11,561자 —
   // v3 core 의 한도는 정해 둔 것이 없어 잰 값 + 여유 90 으로 둔다(늘어나면 위와 같은 근거를 댄다)
-  assert.ok(size < 11650, `v3(core) 도구 정의 ${size}자`);
+  // 2026-12-04(조판 부호 op — §31): edit 설명의 CODE_BRIEF 한 줄(+150)과 read 의 codes 보기(설명·이름 +37)로 잰 값 11,748자(+187). 근거: 사용자 지시 — 머리말·새 번호 등
+  // 조판 부호를 넣고 고칠 op 가 없었다. 종류별 값은 물을 때만(guide id='code') — tests/mcp_codes.test.mjs 가 바꾸기 전 대비 +400자 안인지 본다. 한도 = 잰 값 + 여유 92
+  // 2026-12-04(검토 보기 — §33): read 의 preview 보기(view 이름 + 설명 한 마디)로 잰 값 11,786 → 11,849자(+63). 근거: 운영 실측 — 자동 글머리와 글의 '- ' 가
+  // '- -' 로 찍힌 것을 글 읽기로는 못 봤다. 자세한 꼴은 물을 때만(guide id='preview'). 한도 = 잰 값 + 여유 91
+  assert.ok(size < 11940, `v3(core) 도구 정의 ${size}자`);
   assert.match(v3.client.getInstructions(), /task\(맡기/);
   const all = await connect(srv, 'a'); open.push(all);
   const allNames = (await all.client.listTools()).tools.map((x) => x.name);
@@ -500,7 +508,9 @@ test('Codex 실행기: 작업 도구의 허용·고정과 첫 입력', async () 
   // 2026-11-19(표 칸 안 문단 — §17): OPS_BRIEF 몫(+135)과 표 칸 주소 줄(+25 — read 도 칸 주소를 받는다·칸 주소 = 칸의 문단 전체). 어림 4,460자 — 한도 = 어림 + 여유 60
   // 2026-12-03(MCP 는 v3 하나): 위 한도는 v2 의 op 꼴(OPS_BRIEF)을 실은 안내의 것이다. 지금 안내는 v3 op 꼴(opsBrief() 4,713자)을 실어 잰 값 5,441자 —
   // v3 안내의 한도는 정해 둔 것이 없어 잰 값 + 여유 60 으로 둔다
-  assert.ok(hint.length < 5500, `코드 모드 안내 ${hint.length}자`);
+  // 2026-12-04(조판 부호 op — §31, tests/mcp_codes.test.mjs): opsBrief() 끝 CODE_BRIEF 한 줄(+150)로 잰 값 5,591자 — 사용자 지시(조판 부호를 넣고 고칠 op 가 없었다)로
+  // 늘 보이는 목록에는 한 줄만 싣고 종류별 값은 guide id='code' 에만 둔다. 한도 = 잰 값 + 여유 59
+  assert.ok(hint.length < 5650, `코드 모드 안내 ${hint.length}자`);
 });
 
 test('개인 실행기(Codex): 짧은 요청 내용을 첫 입력에 싣고 작업 도구 다섯으로 처리한다', { timeout: 60000 }, async (t) => {
@@ -697,7 +707,11 @@ test('실험에서 고친 것: 쪽 구성 op 의 reason · runs 만 준 문단 �
     assert.equal(titled.saved.length, 2, JSON.stringify(titled)); assert.match(titled.notes[0].note, /replace 에 합쳤습니다/); assert.equal(titled.completed, true);
     const resolved = await api(`/api/docs/${blank.id}/requests/${req2.rid}/resolve`, { method: 'POST', body: { apply: 'rest' } });
     assert.equal(resolved.counts.failed, 0, JSON.stringify(resolved.results)); assert.equal(resolved.counts.applied, 2);
-    const titleFmt = json(await v3.call('read', { doc_id: blank.id, view: 'format', at: 's0/p0' }));
+    // [hwpx-cowork] 2026-12-04 사용자 지시: 빈 문서 맨 앞의 작업 기록 메모는 줄 간격 0% 의 제 문단(s0/p0) — AI 가 빈 첫 문단에 쓴 제목은 그 다음 문단(s0/p1)
+    // (종전: 제목이 s0/p0 에, 메모가 그 제목을 감쌈). 서버 _emptyDocMemo ② — 대기 제안이 첫 문단 안에 쓰면 맨 앞에 메모 문단을 새로 넣고 주소를 민다.
+    const memoPara = json(await v3.call('read', { doc_id: blank.id, view: 'format', at: 's0/p0' }));
+    assert.equal(memoPara.paragraphs[0].text, '', '첫 문단 = 작업 기록 메모 문단(글 없음)');
+    const titleFmt = json(await v3.call('read', { doc_id: blank.id, view: 'format', at: 's0/p1' }));
     assert.equal(titleFmt.paragraphs[0].text, '논문 제목');
     assert.equal(titleFmt.header.styles.find((x) => x.id === titleFmt.paragraphs[0].styleId)?.name, '&본문제목');
     // 누름틀을 이름만으로 채우기: 이름이 같은 칸이 둘이면 제안도 둘 — 영수증이 op 번호와 맞고 done 까지 처리된다

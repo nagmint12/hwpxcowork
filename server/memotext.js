@@ -108,8 +108,10 @@ export function changeExcerpt(find, replace, n = 30, ctx = 8) {
 /** 차례 새로 고침 덧붙임: ' — 차례 스타일 · 한 줄로 입력' + 적용 뒤 결과(항목 수·스타일·한 줄로) */
 function tocExtras(p) {
   const t = p.toc || {}; const r = p.tocResult || null;
-  const opts = [t.styles ? `스타일 ${[t.styles.title, t.styles.level1, t.styles.level2].filter(Boolean).join('·')}` : '', t.oneLine ? '한 줄로 입력' : ''].filter(Boolean);
-  const done = r ? [r.entries != null ? `항목 ${r.entries}개` : '', r.styled ? `스타일 ${r.styled}문단` : '', r.squeezed ? `한 줄로 ${r.squeezed}문단` : ''].filter(Boolean) : [];
+  // [hwpx-cowork] 2026-12-04 차례 수준(스타일 → 수준을 적은 제안·반영 뒤 수준을 바꾼 항목 수) — 수준이 없으면 예전 글 그대로
+  const lv = t.levels ? Object.entries(t.levels).filter(([, n]) => n > 1).map(([name, n]) => `${name} ${n}`).join('·') : '';
+  const opts = [t.styles ? `스타일 ${[t.styles.title, t.styles.level1, t.styles.level2].filter(Boolean).join('·')}` : '', t.oneLine ? '한 줄로 입력' : '', lv ? `수준 ${lv}` : ''].filter(Boolean);
+  const done = r ? [r.entries != null ? `항목 ${r.entries}개` : '', r.styled ? `스타일 ${r.styled}문단` : '', r.squeezed ? `한 줄로 ${r.squeezed}문단` : '', r.levels?.changed ? `수준 ${r.levels.changed}문단` : ''].filter(Boolean) : [];
   return `${opts.length ? ` — ${opts.join(' · ')}` : ''}${done.length ? ` (${done.join(', ')})` : ''}`;
 }
 
@@ -334,7 +336,7 @@ function acceptedLine(it, crOf) {
     const rows = p.table?.rows || []; const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
     s = ` · 표 ${rows.length}×${cols}${p.table?.caption ? ` 「${clip(p.table.caption)}」` : ''}`;
   } else if (p.type === 'toc') {
-    s = ` · 차례 새로 고침${tocExtras(p)}`;
+    s = ` · ${p.toc?.create ? '차례 만들기' : '차례 새로 고침'}${tocExtras(p)}`;   // [hwpx-cowork] 2026-12-04 새로 만드는 차례는 '차례 만들기'
   } else if (p.type === 'delete') {
     s = ` · 개체 지우기: ${deleteSummary(p)}`;
   } else if (p.type === 'para_delete' || p.type === 'para_move') {
@@ -506,7 +508,7 @@ export function renderProposalMemo(p, request = null, { thread = null } = {}) {
   if (p.type === 'delete') tags.push('개체 지우기');
   if (p.type === 'para_delete') tags.push('문단 지우기');
   if (p.type === 'para_move') tags.push('문단 옮기기');
-  if (p.type === 'toc') tags.push('차례 새로 고침');
+  if (p.type === 'toc') tags.push(p.toc?.create ? '차례 만들기' : '차례 새로 고침');
   if (p.type === 'page_layout') tags.push(p.pageLayout?.title || '쪽 구성');
   if (p.type === 'figure') tags.push(p.figure?.replace ? '그림 교체' : '그림 삽입');
   if (p.rid != null) tags.push(`AI 작업 #${p.rid}`);

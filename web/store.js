@@ -624,6 +624,17 @@ export function createDocStore(id) {
   }
   const cancelRequest = (r) => call(() => api(`${base}/requests/${r.rid}/cancel`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 취소`));
   const retryRequest = (r) => call(() => api(`${base}/requests/${r.rid}/retry`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 다시 요청`));
+  async function finalReview(r) {
+    await saveDraftNow();
+    if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '편집을 저장한 뒤 최종 검토를 요청하세요.');
+    const out = await call(() => api(`${base}/requests/${r.rid}/final-review`, {
+      method: 'POST', body: { after: r.lastFinalReview ?? null },
+    }), ['requests', 'proposals', 'memos', 'info']);
+    if (out.request) {
+      s.activeRid = out.request.rid; s.tab = 'ai'; s.panelPing++;
+      toast(out.reused ? '이미 요청한 최종 검토를 엽니다.' : '최종 검토를 요청했습니다.');
+    }
+  }
   async function recoverRequest(r) {
     await saveDraftNow();
     if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '편집을 저장한 뒤 다시 요청하세요.');
@@ -1280,7 +1291,7 @@ export function createDocStore(id) {
     targetForParagraph, targetFromCw, targetProblem: (t, kind) => targetProblem(t, kind, { realtime: realtime(), paused: !!s.live.paused }),
     addMemo, editMemo, deleteMemo, replyMemo, askAiFromMemo, resolveMemo, applyProposal, rejectProposal, undoProposal, reopenProposal, patchProposal, resolveChange,
     createRequest, patchRequest, cancelRequest, retryRequest, uploadFiles, deleteAttachment, attachmentText, download, replaceVersion,
-    progress, canResolve, resolveRequest, recoverRequest, proposalDone, saveMilestone, versionLabel,
+    progress, canResolve, resolveRequest, recoverRequest, finalReview, proposalDone, saveMilestone, versionLabel,
     openComposer, openPopover, openReply, closeWindow, windowHasText, connect, close,
     isMe, colorOf, setMyCr, adoptedByMe,
     refreshCrs, crDetail, submitCr, patchCr, reviewCr, addThread, replyThread, resolveThread, mergeCr, closeCr, reopenCr,

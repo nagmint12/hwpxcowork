@@ -136,9 +136,16 @@ export function syncClipMenu(enabled: boolean): void {
  * 저장된 도구 상자(기본/서식) 보이기·숨기기 설정을 도구 모음과 메뉴 체크 표시에 반영한다.
  * 시작 시 설정 복원과 토글 직후 양쪽이 같은 경로를 쓴다.
  */
+let contextToolbox = false;
+
+export function revealContextToolbox(visible: boolean): void {
+  contextToolbox = visible;
+  syncToolboxMenu();
+}
+
 export function syncToolboxMenu(): void {
   const view = userSettings.getViewSettings();
-  applyToolboxVisibility(document, { basic: view.toolbarBasic, format: view.toolbarFormat });
+  applyToolboxVisibility(document, { basic: contextToolbox || view.toolbarBasic, format: view.toolbarFormat });
 }
 
 function refreshCaretAfterViewChange(services: Parameters<CommandDef['execute']>[0]): void {
@@ -438,7 +445,8 @@ export const viewCommands: CommandDef[] = [
     label: t('command.view.toolboxBasic.label'),
     shortcutLabel: 'Ctrl+F1',
     execute() {
-      userSettings.setToolbarBasic(!userSettings.getViewSettings().toolbarBasic);
+      userSettings.setToolbarBasic(!(contextToolbox || userSettings.getViewSettings().toolbarBasic));
+      contextToolbox = false;
       syncToolboxMenu();
     },
   } satisfies CommandDef,

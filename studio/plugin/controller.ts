@@ -204,6 +204,9 @@ export class CoworkController {
     cmd('ext:cowork.memo', '메모 달기', { type: 'memo' });
     cmd('ext:cowork.ai-review', 'AI에게 맡기기…', { type: 'review' });
     cmd('ext:cowork.panel', '검토 패널 열기', { type: 'panel' });
+    // [hwpx-cowork] 2026-12-03 기관 서식 학습: AI 리본에서 menu-action 'agency-learn' 을 웹 앱에 알린다
+    // 2026-12-04 사용자 지시 '매크로의 위치는 AI 탭': 웹 앱이 이 리본 단추 바로 아래에 기관 서식 패널(지정·뼈대·표 꼴·학습·매크로)을 연다 — 도구 메뉴 항목은 뺐다.
+    cmd('ext:cowork.agency-learn', '기관 서식', { type: 'agency-learn' });
     // AI 리본도 미니 도구 막대와 같은 빠른 요청과 문서별 보내기 설정을 쓴다.
     for (const task of quickTasks(this.presets())) {
       if ('id' in task && (task.id === 'review' || task.id === 'suggest')) {
@@ -256,6 +259,7 @@ export class CoworkController {
     if (this.rflashTimer) clearTimeout(this.rflashTimer);
     if (this.lazyTimer) clearTimeout(this.lazyTimer); // [hwpx-cowork] 2026-11-28
     for (const off of this.disposers.splice(0)) safe('정리', off);
+    safe('리본 기관 서식', () => this.services?.eventBus.emit('ribbon-dynamic-items', { group: 'aiSkill', items: [] }));
     const g = globalThis as unknown as { __rhwpCoworkMenuHook?: unknown };
     if (g.__rhwpCoworkMenuHook === this.menuHook) delete g.__rhwpCoworkMenuHook;
     const w = window as unknown as { rhwpCowork?: unknown };
@@ -1091,6 +1095,42 @@ export class CoworkController {
   }
 
   /**
+   * [hwpx-cowork] 2026-12-04 AI 리본 [기관 서식] 옆: 이 문서의 기관 서식 고르기 + 그 서식의 매크로 단추(그림 + 이름).
+   * 목록·실행은 웹 앱이 맡는다 — 웹이 상태를 넘기면 리본 칸(eventBus 'ribbon-dynamic-items', 묶음 aiSkill)을 채우고,
+   * 고르기·누르기는 menu-action 'agency-assign' { sid } · 'agency-run' { sid, version, index } · 'agency-learn'(패널 열기)로 알린다. null = 비움.
+   */
+  setAgencyRibbon(p: AgencyRibbonState | null): void {
+    const x = p ? jsonCopy(p) as AgencyRibbonState : null;
+    const emit = (action: string, extra: Record<string, unknown>) => this.emitter.emit('menu-action', { action, source: 'ribbon', target: null, anchor: { x: 0, y: 0, w: 0, h: 0 }, ...extra });
+    const items: unknown[] = [];
+    if (x && Array.isArray(x.skills)) {
+      const assigned = typeof x.assigned === 'string' ? x.assigned : '';
+      items.push({
+        kind: 'select', id: 'agency-skill', label: '이 문서의 기관 서식', value: assigned, disabled: !x.canAssign || !!x.busy,
+        title: x.canAssign ? '이 문서의 기관 서식 — 고르는 즉시 저장합니다' : '문서를 고칠 수 있는 사람만 바꿀 수 있습니다',
+        options: [{ value: '', label: '기관 서식 없음' }, ...x.skills.map((k) => ({ value: String(k.id), label: String(k.name) }))],
+        onChange: (v: string) => emit('agency-assign', { sid: v || null }),
+      });
+      const macros = assigned && Array.isArray(x.macros) ? x.macros : [];
+      const shown = macros.slice(0, AGENCY_RIBBON_MAX);
+      for (const m of shown) {
+        const hint = m.kind === 'table_look' ? '본문 표를 선택한 뒤 누르세요'
+          : m.kind === 'page_setup' || m.kind === 'page_number' ? [m.label, '커서가 있는 구역에 넣습니다'].filter(Boolean).join(' — ')
+          : (m.lead ? '문서 맨 앞에 넣습니다' : '');
+        items.push({
+          kind: 'button', id: `agency-macro-${m.index}`, label: String(m.name), icon: AGENCY_MACRO_ICONS[m.kind] ?? 'manageStyles',
+          title: [String(m.name), m.use ? String(m.use) : '', hint].filter(Boolean).join(' — '), disabled: !x.writable || !!x.busy,
+          onClick: () => emit('agency-run', { sid: assigned, version: x.version ?? 1, index: m.index }),
+        });
+      }
+      if (macros.length > shown.length) {
+        items.push({ kind: 'button', id: 'agency-more', label: `더 보기 ${macros.length - shown.length}`, icon: 'options', title: '기관 서식 패널에서 나머지 매크로 보기', onClick: () => emit('agency-learn', {}) });
+      }
+    }
+    this.services?.eventBus.emit('ribbon-dynamic-items', { group: 'aiSkill', items });
+  }
+
+  /**
    * 읽기 전용 ↔ 편집(V4 §2.5): studio 편집 모드를 'form'(양식 모드 — 글 입력·지우기·붙여넣기·서식·표·쪽 명령이 막힘) ↔ 'normal' 로.
    * main.ts 의 setEditMode(CommandServices — 상태 표시줄·명령 가능 여부까지)를 쓴다. 읽기 전용이 되면 되돌리기·다시하기 기록을 비운다
    * — 양식 모드에서도 되돌리기(edit:undo)는 막히지 않아, 남은 기록으로 문서를 되돌릴 수 있다. 문서가 아직 없으면 모드만(열 때 studio 가 그 모드로 연다).
@@ -1646,6 +1686,7 @@ export class CoworkController {
       // 호스트(web/…/editor.js 메모 맞추기)가 서버 메모와 견줘 문서를 연 뒤 서버에서 생기거나 지워진 메모를 알아본다. 문서가 없으면 null
       memoIds: () => run('memoIds', () => self.memoIds()),
       setOptions: (o: Partial<CoworkOptions>) => run('setOptions', () => { self.setOptions(o); }),
+      setAgencyRibbon: (p: AgencyRibbonState | null) => run('setAgencyRibbon', () => { self.setAgencyRibbon(p); }),
       debug: {
         /** 맞추기 계획(고치지 않음): 편집 요약·문제 목록 — 시험·문제 찾기 */
         syncPlan: () => toHost(self.syncPlanInfo()),
@@ -1672,6 +1713,24 @@ export class CoworkController {
 }
 
 // ───────── 도우미 ─────────
+
+/** [hwpx-cowork] 2026-12-04 AI 리본 기관 서식 칸 상태(웹 앱 → setAgencyRibbon) */
+export interface AgencyRibbonState {
+  skills: { id: string; name: string }[];
+  assigned: string | null;
+  version?: number;
+  macros?: { index: number; name: string; kind: string; use?: string; lead?: boolean; label?: string }[];
+  canAssign?: boolean;
+  writable?: boolean;
+  busy?: boolean;
+}
+/** 리본에 바로 보이는 매크로 단추 수(나머지는 [더 보기] → 기관 서식 패널) */
+const AGENCY_RIBBON_MAX = 6;
+/** 매크로 종류 → 리본 그림(rhwp-studio ribbon-icons 이름 — 모르는 종류는 'manageStyles') */
+const AGENCY_MACRO_ICONS: Record<string, string> = {
+  skeleton: 'insertFile', table_look: 'cellProps', table: 'table', toc: 'toc', fit_table: 'widthEqual',
+  picture_width: 'objProps', page_setup: 'paper', page_number: 'pageNum',
+};
 
 const round = (v: number): number => Math.round(v * 10) / 10;
 const roundRect = (r: Rect): Rect => ({ x: round(r.x), y: round(r.y), w: round(r.w), h: round(r.h) });

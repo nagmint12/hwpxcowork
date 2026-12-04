@@ -264,6 +264,7 @@ export function installDocumentRoutes(routeCtx) {
   app.post('/api/docs/:id/requests/:rid/answer', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user, req.body || {}))));
   app.post('/api/docs/:id/requests/:rid/retry', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user))));
   app.post('/api/docs/:id/requests/:rid/recover', auth, wrap(async (req, res) => res.json(await service.recoverRequest(req.params.id, req.params.rid, req.user))));
+  app.post('/api/docs/:id/requests/:rid/final-review', auth, wrap(async (req, res) => res.json(await service.requestFinalReview(req.params.id, req.params.rid, req.body?.after, req.user))));
   // AI 작업 하나를 한 번에 정하기(V3 §9.5): { adopt?, apply?: pid[]|'rest', reject?: pid[]|'rest', cid? } → { request, results, counts, version, milestone }
   app.post('/api/docs/:id/requests/:rid/resolve', auth, wrap(async (req, res) => res.json(await service.resolveRequest(req.params.id, req.params.rid, req.body || {}, req.user))));
   // 요청 하나의 반영 모두 되돌리기(2026-11-30 — [모두 반영]의 짝, server/service.js undoRequest)

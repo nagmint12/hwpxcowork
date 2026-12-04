@@ -188,14 +188,8 @@ impl LayoutEngine {
             || self.nested_table_body_height(child, styles),
             |flow| flow.effective_height,
         );
-        let caption = child.caption.as_ref().map_or(0.0, |caption| {
-            super::caption_flow_extra(
-                &child.caption,
-                self.calculate_caption_height(&child.caption, styles),
-                hwpunit_to_px(caption.spacing as i32, self.dpi),
-            )
-        });
-        body + caption
+        // [hwpx-cowork] 2026-12-02 캡션 몫은 그리기 띠(`cell_host_topbottom_band_bottom`)와 같은 값 하나(결과 그대로).
+        body + self.nested_table_caption_flow_px(child, styles)
     }
 
     /// 전체/부분 배치는 측정기가 실제 열·패딩으로 확정한 같은 본문 폭을 소비한다.

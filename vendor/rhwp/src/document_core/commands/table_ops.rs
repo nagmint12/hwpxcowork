@@ -44,6 +44,30 @@ const MIN_RESIZE_CELL_SIZE: i64 = 200;
 enum CellResizeRequest {
     Updates(Vec<CellResizeUpdate>),
     ColumnDrag(ColumnBoundaryDrag),
+    RowDrag(RowBoundaryDrag),
+    ObjectHeight(TableHeightDrag),
+    // [hwpx-cowork] 경계 편집에 참여할 셀이 실제 배치 크기에서 시작해야 하는 경우.
+    MeasuredRows(Vec<u32>, Box<CellResizeRequest>),
+}
+
+// [hwpx-cowork] 개체 조절점은 현재 보이는 표 높이에서 시작한다. 한/글 재저장 표에서도
+// tbl/sz 높이와 tc/cellSz 높이 합이 다를 수 있다(widths_3x3: 3846 대 846 HU).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TableHeightDrag {
+    table_height_delta: i32,
+    measured_rows: Option<Vec<u32>>,
+}
+
+// [hwpx-cowork] 한/글 TableResizeCellDown은 이웃 셀과 높이를 주고받고 rowAddr/rowSpan을 다시 쓴다.
+// 웹의 Shift+끌기/방향키도 저장 가능한 동일 격자를 사용한다. boundary는 두 행 사이의 모델 경계다.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RowBoundaryDrag {
+    boundary: u16,
+    start_col: u16,
+    end_col: u16,
+    height_delta: i32,
 }
 
 #[derive(serde::Deserialize)]
@@ -1434,13 +1458,15 @@ impl DocumentCore {
         let bf_json = self.build_border_fill_json_by_id(border_fill_id);
 
         Ok(format!(
-            "{{\"width\":{},\"height\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"applyInnerMargin\":{},\"verticalAlign\":{},\"textDirection\":{},\"isHeader\":{},\"cellProtect\":{},\"fieldName\":{},\"editableInForm\":{},{}}}",
+            "{{\"width\":{},\"height\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"applyInnerMargin\":{},\"verticalAlign\":{},\"textDirection\":{},\"isHeader\":{},\"cellProtect\":{},\"fieldName\":{},\"editableInForm\":{},\"lineWrap\":{},{}}}",
             cell.width, cell.height,
             cell.padding.left, cell.padding.right, cell.padding.top, cell.padding.bottom,
             cell.apply_inner_margin,
             va, cell.text_direction, cell.is_header, cell.cell_protect(),
             json_escape(cell.field_name.as_deref().unwrap_or("")),
             cell.editable_in_form(),
+            // [hwpx-cowork] 2026-12-03 셀 '한 줄로 입력'(OWPML subList lineWrap: 0 BREAK·1 SQUEEZE·2 KEEP) — 메뉴 대조 감사 table.md.
+            cell.line_wrap,
             bf_json,
         ))
     }
@@ -1704,6 +1730,13 @@ impl DocumentCore {
             }
             if let Some(v) = top_bool("editableInForm") {
                 cell.set_editable_in_form(v);
+            }
+            // [hwpx-cowork] 2026-12-03 셀 '한 줄로 입력'(lineWrap 0/1/2 — 감사 table.md). 줄 짓기는 조판의
+            // `apply_cell_line_wrap_squeeze`(측정·그리기 공통)가 이 값을 읽는다 — 칸 문단을 다시 잰다.
+            if let Some(v) = top_u8("lineWrap") {
+                let v = v.min(crate::model::table::CELL_LINE_WRAP_KEEP);
+                needs_reflow |= cell.line_wrap != v;
+                cell.line_wrap = v;
             }
             if let Some(v) = top_str("fieldName") {
                 cell.field_name = if v.is_empty() { None } else { Some(v) };
@@ -3286,6 +3319,20 @@ impl DocumentCore {
         left_offsets: Option<LeftEdgeOffsets>,
     ) -> Result<CellResizeResult, HwpError> {
         let drag = match request {
+            CellResizeRequest::MeasuredRows(rows, request) => {
+                let previous: Vec<_> = table.cells.iter().map(|cell| cell.height).collect();
+                let height = table.common.height;
+                Self::resize_object_height(table, TableHeightDrag {
+                    table_height_delta: 0,
+                    measured_rows: Some(rows),
+                })?;
+                let result = Self::apply_cell_resize_request(table, *request, left_offsets);
+                if !matches!(&result, Ok(edit) if edit.moved) {
+                    for (cell, old) in table.cells.iter_mut().zip(previous) { cell.height = old; }
+                    table.sync_ctrl_height(height);
+                }
+                return result;
+            }
             CellResizeRequest::Updates(updates) => {
                 if updates.is_empty() {
                     return Ok(CellResizeResult::no_change(false));
@@ -3296,6 +3343,8 @@ impl DocumentCore {
                     moved: true,
                 });
             }
+            CellResizeRequest::RowDrag(drag) => return Self::resize_row_boundary(table, drag),
+            CellResizeRequest::ObjectHeight(drag) => return Self::resize_object_height(table, drag),
             CellResizeRequest::ColumnDrag(drag) => drag,
         };
         let plan = Self::plan_column_boundary_drag(table, &drag, left_offsets)?;
@@ -3407,11 +3456,256 @@ impl DocumentCore {
         })
     }
 
+    /// [hwpx-cowork] 조절점이 옮긴 높이를 셀과 개체에 함께 저장한다. 내용 때문에 늘어난
+    /// 행은 실제 배치에서 시작하고, 쪽 조각만 보일 때는 저장된 표 전체의 행을 쓴다.
+    fn resize_object_height(
+        table: &mut Table,
+        drag: TableHeightDrag,
+    ) -> Result<CellResizeResult, HwpError> {
+        let mut heights = table
+            .stretched_row_heights()
+            .unwrap_or_else(|| table.get_row_heights());
+        if heights.is_empty() || (drag.table_height_delta == 0 && drag.measured_rows.is_none()) {
+            return Ok(CellResizeResult::no_change(true));
+        }
+        if let Some(measured) = drag.measured_rows {
+            if measured.len() != heights.len() || measured.contains(&0) {
+                return Err(HwpError::RenderError("표의 행 높이 수가 다릅니다".into()));
+            }
+            for (stored, visible) in heights.iter_mut().zip(measured) {
+                // 쪽 상자의 두 경계는 0.1px로 반올림된다. 그 정밀도(7.5HU) 안에서는 원본 HU를 보존한다.
+                if stored.abs_diff(visible) > 8 {
+                    *stored = visible;
+                }
+            }
+        }
+        let total: i64 = heights.iter().map(|&h| i64::from(h)).sum();
+        if total == 0 {
+            return Ok(CellResizeResult::no_change(true));
+        }
+        let spacing = i64::from(table.cell_spacing.max(0));
+        let gaps = spacing * (heights.len() - 1) as i64;
+        let target = (total + i64::from(drag.table_height_delta))
+            .clamp(1, i64::from(u32::MAX).saturating_sub(gaps).max(1));
+        let mut old_end = 0i64;
+        let mut scaled_end = 0i64;
+        let mut edges = vec![0i64];
+        for h in heights {
+            old_end += i64::from(h);
+            let scaled = ((i128::from(old_end) * i128::from(target) + i128::from(total / 2))
+                / i128::from(total)) as i64;
+            let min_height = i64::from(h).clamp(1, MIN_RESIZE_CELL_SIZE);
+            edges.push(edges.last().unwrap() + (scaled - scaled_end).max(min_height));
+            scaled_end = scaled;
+        }
+        let extent = u32::try_from(edges.last().unwrap() + gaps)
+            .map_err(|_| HwpError::RenderError("표의 전체 높이가 너무 큽니다".into()))?;
+        if table
+            .cells
+            .iter()
+            .any(|c| c.row_span == 0 || usize::from(c.row) + usize::from(c.row_span) >= edges.len())
+        {
+            return Err(HwpError::RenderError(
+                "셀 경계가 표 격자를 벗어납니다".into(),
+            ));
+        }
+        for c in &mut table.cells {
+            let start = usize::from(c.row);
+            let end = start + usize::from(c.row_span);
+            c.height = (edges[end] - edges[start] + spacing * (end - start - 1) as i64) as u32;
+        }
+        table.sync_ctrl_height(extent);
+        Ok(CellResizeResult {
+            json: r#"{"ok":true,"moved":true}"#.to_owned(),
+            reflow: Vec::new(),
+            moved: true,
+        })
+    }
+
+    /// [hwpx-cowork] 세로 Shift+끌기/Shift+화살표. 한/글 재저장처럼 두 셀의 공통 경계만
+    /// 옮기고 그 자리를 rowAddr/rowSpan에 반영한다(기존 resize_table_cell_native의 세로 규칙).
+    /// 이전 조작에서 생긴 병합 칸도 셀 번호와 내용을 그대로 두고 같은 경계를 다시 옮길 수 있다.
+    fn resize_row_boundary(
+        table: &mut Table,
+        drag: RowBoundaryDrag,
+    ) -> Result<CellResizeResult, HwpError> {
+        let rows = usize::from(table.row_count);
+        let boundary = usize::from(drag.boundary);
+        if boundary == 0
+            || boundary >= rows
+            || drag.height_delta == 0
+            || drag.start_col > drag.end_col
+            || drag.end_col >= table.col_count
+        {
+            return Ok(CellResizeResult::no_change(true));
+        }
+        let spacing = i64::from(table.cell_spacing.max(0));
+        let mut by_start = vec![Vec::new(); rows];
+        let mut crossing = vec![(drag.start_col, drag.end_col + 1)];
+        for c in &table.cells {
+            let r = usize::from(c.row);
+            let end = r + usize::from(c.row_span);
+            let right = u32::from(c.col) + u32::from(c.col_span);
+            if c.row_span == 0
+                || end > rows
+                || c.col_span == 0
+                || right > u32::from(table.col_count)
+            {
+                return Err(HwpError::RenderError(
+                    "셀 경계가 표 격자를 벗어납니다".into(),
+                ));
+            }
+            by_start[r].push((end, i64::from(c.height)));
+            if (r == boundary || end == boundary) && c.col_span > 1 {
+                crossing.push((c.col, right as u16));
+            }
+        }
+        // 경계에 맞닿은 가로 병합 칸의 반쪽만 옮길 수 없다. 이어지는 양쪽 이웃까지 포함한다.
+        crossing.sort_unstable();
+        let mut lanes: Vec<(u16, u16)> = Vec::new();
+        for (start, end) in crossing {
+            if let Some(last) = lanes.last_mut().filter(|last| start < last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                lanes.push((start, end));
+            }
+        }
+        let &(left, right) = lanes
+            .iter()
+            .find(|&&(l, r)| l <= drag.start_col && drag.start_col < r)
+            .unwrap();
+        let in_lane = |c: &crate::model::table::Cell| c.col >= left && c.col < right;
+        // 저장 셀 높이로 만든 경계. 병합 셀의 끝도 제약에 넣어 한 칸씩만 보는 높이 합산의 오차를 피한다.
+        let mut previous = vec![0i64; rows + 1];
+        for (row, edges) in by_start.iter().enumerate() {
+            for &(end, height) in edges {
+                previous[end] = previous[end].max(previous[row] + height + spacing);
+            }
+            if previous[row + 1] <= previous[row] {
+                previous[row + 1] = previous[row] + MIN_RESIZE_CELL_SIZE + spacing;
+            }
+        }
+        let mut delta = i64::from(drag.height_delta);
+        let mut has_above = false;
+        let mut has_below = false;
+        for c in table.cells.iter().filter(|c| in_lane(c)) {
+            let r = usize::from(c.row);
+            let end = r + usize::from(c.row_span);
+            let slack = (previous[end] - previous[r] - spacing - MIN_RESIZE_CELL_SIZE).max(0);
+            if end == boundary {
+                has_above = true;
+                delta = delta.max(-slack);
+            }
+            if r == boundary {
+                has_below = true;
+                delta = delta.min(slack);
+            }
+        }
+        if !has_above || !has_below || delta == 0 {
+            return Ok(CellResizeResult::no_change(true));
+        }
+        let edges: Vec<_> = table
+            .cells
+            .iter()
+            .map(|c| {
+                let at = |r: usize| {
+                    previous[r]
+                        + if r == boundary && in_lane(c) {
+                            delta
+                        } else {
+                            0
+                        }
+                };
+                (
+                    at(usize::from(c.row)),
+                    at(usize::from(c.row) + usize::from(c.row_span)),
+                )
+            })
+            .collect();
+        let mut grid: Vec<_> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+        grid.sort_unstable();
+        grid.dedup();
+        if grid.len() - 1 > usize::from(u16::MAX)
+            || (grid.len() - 1) * usize::from(table.col_count)
+                > crate::model::table::MAX_TABLE_GRID_CELLS
+        {
+            return Err(HwpError::RenderError("표의 행 격자가 너무 큽니다".into()));
+        }
+        let index = |y: i64| grid.partition_point(|&v| v < y).min(grid.len() - 1) as u16;
+        let mut changes = Vec::new();
+        for (c, (top, bottom)) in table.cells.iter_mut().zip(edges) {
+            let old = usize::from(c.row);
+            let end = old + usize::from(c.row_span);
+            let row = index(top);
+            let span = index(bottom) - row;
+            if top != previous[old] || bottom != previous[end] {
+                c.height = (bottom - top - spacing).clamp(1, i64::from(u32::MAX)) as u32;
+                c.set_list_header_flag_pub(0x0100, true);
+            }
+            if c.row != row || c.row_span != span {
+                changes.push([c.col, c.col_span, c.row, c.row_span, row, span]);
+                c.row = row;
+                c.row_span = span;
+            }
+        }
+        for z in &mut table.zones {
+            if usize::from(z.end_row) < rows && z.start_row <= z.end_row {
+                let at = |r: usize| {
+                    index(
+                        if r == boundary && z.start_col >= left && z.end_col < right {
+                            previous[r] + delta
+                        } else {
+                            previous[r]
+                        },
+                    )
+                };
+                let start = at(usize::from(z.start_row));
+                let end = at(usize::from(z.end_row) + 1);
+                z.start_row = start.min(index(*grid.last().unwrap()) - 1);
+                z.end_row = z.start_row.max(end.saturating_sub(1));
+            }
+        }
+        table.row_count = (grid.len() - 1) as u16;
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
+        Ok(CellResizeResult {
+            reflow: Vec::new(),
+            moved: true,
+            json: serde_json::json!({ "ok":true, "moved":true, "rowChanges":changes }).to_string(),
+        })
+    }
+
     fn parse_cell_resize_request(json: &str) -> Result<CellResizeRequest, HwpError> {
         if json.trim_start().starts_with('{') {
-            return serde_json::from_str(json)
-                .map(CellResizeRequest::ColumnDrag)
-                .map_err(|err| HwpError::RenderError(format!("잘못된 열 경계 끌기: {err}")));
+            // [hwpx-cowork] 기존 열 요청과 호환하면서 세로 셀 경계도 동일한 경로/되돌리기 계약을 쓴다.
+            #[derive(serde::Deserialize)]
+            #[serde(untagged)]
+            enum Boundary {
+                Column(ColumnBoundaryDrag),
+                Row(RowBoundaryDrag),
+                ObjectHeight(TableHeightDrag),
+                Measured { #[serde(rename = "measuredRows")] measured_rows: Vec<u32>, resize: serde_json::Value },
+            }
+            let boundary = serde_json::from_str(json)
+                .map_err(|err| HwpError::RenderError(format!("잘못된 셀 경계 끌기: {err}")))?;
+            return Ok(match boundary {
+                    Boundary::Column(c) => CellResizeRequest::ColumnDrag(c),
+                    Boundary::Row(r) => CellResizeRequest::RowDrag(r),
+                    Boundary::ObjectHeight(h) => CellResizeRequest::ObjectHeight(h),
+                    Boundary::Measured { measured_rows, resize } => {
+                        let request = if resize.is_array() {
+                            let (updates, local) = Self::parse_cell_resize_updates(&resize.to_string())?;
+                            if local || updates.iter().any(|u| u.width_delta != 0) {
+                                return Err(HwpError::RenderError("세로 셀 크기 변경만 지원합니다".into()));
+                            }
+                            CellResizeRequest::Updates(updates)
+                        } else {
+                            CellResizeRequest::RowDrag(serde_json::from_value(resize)
+                                .map_err(|err| HwpError::RenderError(format!("잘못된 행 경계: {err}")))?)
+                        };
+                        CellResizeRequest::MeasuredRows(measured_rows, Box::new(request))
+                    }
+                });
         }
         let (updates, force_local_resize) = Self::parse_cell_resize_updates(json)?;
         if force_local_resize {
@@ -3573,6 +3867,7 @@ impl DocumentCore {
         // 정확히 맞는 경우에만 쪽을 재사용한다. 행 분할·높이 변화는 정규 조판한다.
         let edits_width = match &request {
             CellResizeRequest::ColumnDrag(_) => true,
+            CellResizeRequest::RowDrag(_) | CellResizeRequest::ObjectHeight(_) | CellResizeRequest::MeasuredRows(..) => false,
             CellResizeRequest::Updates(items) => items.iter().any(|item| item.width_delta != 0),
         };
         let column_window = if edits_width && !self.batch_mode && !self.cell_range_pending() {
@@ -4346,8 +4641,9 @@ impl DocumentCore {
                 crate::model::shape::CaptionVertAlign::Center => 1,
                 crate::model::shape::CaptionVertAlign::Bottom => 2,
             };
-            format!(",\"captionDirection\":{},\"captionVertAlign\":{},\"captionWidth\":{},\"captionSpacing\":{},\"hasCaption\":true",
-                dir, va, cap.width, cap.spacing)
+            // [hwpx-cowork] 2026-12-02 captionIncludeMargin(여백 부분까지 너비 확대 — 그림 picture.rs 와 같은 열쇠, 렌더는 이미 읽음)
+            format!(",\"captionDirection\":{},\"captionVertAlign\":{},\"captionWidth\":{},\"captionSpacing\":{},\"captionIncludeMargin\":{},\"hasCaption\":true",
+                dir, va, cap.width, cap.spacing, cap.include_margin)
         } else {
             ",\"hasCaption\":false".to_string()
         };
@@ -4395,7 +4691,7 @@ impl DocumentCore {
         let keep_with_anchor = common.prevent_page_break != 0;
 
         Ok(format!(
-            "{{\"cellSpacing\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"pageBreak\":{},\"repeatHeader\":{},{},\"tableWidth\":{},\"tableHeight\":{},\"outerLeft\":{},\"outerRight\":{},\"outerTop\":{},\"outerBottom\":{}{},\"treatAsChar\":{},\"textWrap\":\"{}\",\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\"vertOffset\":{},\"horzOffset\":{},\"restrictInPage\":{},\"allowOverlap\":{},\"keepWithAnchor\":{},\"numberingType\":\"{}\"}}",
+            "{{\"cellSpacing\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"pageBreak\":{},\"repeatHeader\":{},{},\"tableWidth\":{},\"tableHeight\":{},\"outerLeft\":{},\"outerRight\":{},\"outerTop\":{},\"outerBottom\":{}{},\"treatAsChar\":{},\"textWrap\":\"{}\",\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\"vertOffset\":{},\"horzOffset\":{},\"restrictInPage\":{},\"allowOverlap\":{},\"keepWithAnchor\":{},\"numberingType\":\"{}\",\"sizeProtect\":{}}}",
             table.cell_spacing,
             table.padding.left, table.padding.right, table.padding.top, table.padding.bottom,
             pb, table.repeat_header,
@@ -4409,6 +4705,8 @@ impl DocumentCore {
             restrict_in_page, allow_overlap, keep_with_anchor,
             // [hwpx-cowork] 개체 속성 '번호 종류'
             super::object_ops::numbering_type_json(table.common.numbering_type),
+            // [hwpx-cowork] 2026-12-03 표/셀 속성 기본 탭 '크기 고정'(HWPX hp:sz protect, HWP 공통 속성 비트 20) — 감사 table.md D5.
+            common.size_protect,
         ))
     }
 
@@ -4681,6 +4979,17 @@ impl DocumentCore {
             table.common.attr = table.attr;
             touched_attr |= 1 << 14;
         }
+        // [hwpx-cowork] 2026-12-03 크기 고정(sizeProtect) → attr bit 20(serialize_common_obj_attr 와 같은 비트)·hp:sz protect.
+        if let Some(v) = json_bool(json, "sizeProtect") {
+            if v {
+                table.attr |= 1 << 20;
+            } else {
+                table.attr &= !(1 << 20);
+            }
+            table.common.size_protect = v;
+            table.common.attr = table.attr;
+            touched_attr |= 1 << 20;
+        }
         // attr 비트 변경을 raw_ctrl_data FLAGS(0..4)에도 반영. HWP5 직렬화기
         // (serialize_table)는 raw_ctrl_data 가 있으면 그대로 기록하므로, 여기
         // 반영하지 않으면 글자처럼 취급/배치/기준/정렬/쪽영역제한/겹침 변경이
@@ -4832,6 +5141,13 @@ impl DocumentCore {
                     _ => crate::model::shape::CaptionVertAlign::Top,
                 };
                 caption_changed = true;
+            }
+            // [hwpx-cowork] 2026-12-02 '여백 부분까지 너비 확대'(감사 table.md D6 — 종전 표 get/set 에 열쇠가 없어 죽은 칸)
+            if let Some(v) = json_bool(json, "captionIncludeMargin") {
+                if cap.include_margin != v {
+                    cap.include_margin = v;
+                    caption_changed = true;
+                }
             }
         }
         // BorderFill 변경 — 표 테두리/배경/대각선 변경 시 모든 셀에도 동일 적용
@@ -5708,6 +6024,41 @@ mod tests {
         // Hangul 2022 column boundaries: B = [0, 13991, 23241, 42001] -> 42001 (not 13991+1800+13660=29451)
         assert_eq!(tbl.common.width, 42001);
         assert_eq!(tbl.hancom_column_boundaries_hu(), Some(vec![0, 13991, 23241, 42001]));
+    }
+
+    #[test]
+    fn handle_height_starts_at_hancom_object_extent_and_row_drag_roundtrips() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::{Cell, Table};
+        // [hwpx-cowork] widths_3x3.hwpx(한/글 재저장)의 sz=3846, 각 cellSz=282.
+        let mut table = Table { row_count: 3, col_count: 3, ..Default::default() };
+        table.common.height = 3846;
+        for row in 0..3 {
+            for col in 0..3 {
+                table.cells.push(Cell { row, col, row_span: 1, col_span: 1, width: 6000, height: 282, ..Default::default() });
+            }
+        }
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
+        DocumentCore::resize_object_height(&mut table, super::TableHeightDrag {
+            table_height_delta: 750, measured_rows: Some(vec![1283, 1283, 1283]),
+        }).unwrap();
+        assert_eq!(table.common.height, 4596);
+        assert!(table.cells.iter().all(|c| c.height == 1532));
+        // 한/글 TableResizeCellDown/Raise의 283 HU를 한 열의 맞닿은 두 칸에서 주고받는다.
+        let slide = |table: &mut Table, boundary, height_delta| {
+            DocumentCore::resize_row_boundary(table, super::RowBoundaryDrag {
+                boundary, start_col: 0, end_col: 0, height_delta,
+            }).unwrap()
+        };
+        assert!(slide(&mut table, 1, 283).moved);
+        assert_eq!((table.row_count, table.cells[0].height, table.cells[3].height), (4, 1815, 1249));
+        assert_eq!(table.cells[1].height, 1532);
+        assert!(slide(&mut table, 2, -283).moved);
+        assert_eq!((table.row_count, table.common.height), (3, 4596));
+        for (i, c) in table.cells.iter().enumerate() {
+            assert_eq!((usize::from(c.row), c.row_span, c.height), (i / 3, 1, 1532));
+        }
     }
 
     #[test]

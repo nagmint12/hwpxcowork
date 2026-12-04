@@ -95,7 +95,66 @@ export function deleteCompose(wasm: unknown, t: ComposeTarget, ctrlIdx: number, 
     : call(wasm, 'deleteComposeControl', t.sec, t.para, ctrlIdx, keepMainText);
 }
 
-/** 날짜/시간 코드(한/글 DATE 필드, 기본 형식) 넣기 — 본문 문단만. 반환 `{ok, fieldId, charOffset, length}` */
-export function insertDateCode(wasm: unknown, sec: number, para: number, charOffset: number, text: string): { ok: boolean; charOffset: number; length: number } | null {
-  return call(wasm, 'insertDateCode', sec, para, charOffset, text);
+/** 날짜/시간 코드(한/글 DATE 필드) 넣기. 반환 `{ok, fieldId, charOffset, length}` */
+export function insertDateCode(wasm: unknown, sec: number, para: number, charOffset: number, text: string, format: string): { ok: boolean; charOffset: number; length: number } | null {
+  return call(wasm, 'insertDateCode', sec, para, charOffset, text, format);
+}
+
+// ─── [hwpx-cowork] 2026-12-03 편집기 찾기·바꾸기 범위(한/글 메뉴 대조 감사 D5) ─────────────────────────
+// 찾기·바꾸기·모두 바꾸기가 같은 범위(본문·모든 깊이의 표 칸·글상자, 수식 script 제외)를 본다. 캐럿이 칸·글상자 안이면
+// 그 경로에서 이어 찾는다. 엔진에 새 API 가 없으면 null — 부르는 쪽이 종전 searchTextEx·replaceAllEx 로 물러선다.
+
+/** 찾기 시작 자리·바꿀 매치 자리. cellPath 가 있으면 para 는 그 표·글상자를 품은 본문 문단. */
+export interface FindAt {
+  sec: number;
+  para: number;
+  cellPath?: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>;
+  charOffset: number;
+}
+
+/** 편집기 찾기 결과 — searchText 꼴 + 단마다 글상자인지 */
+export type EditorSearchHit = SearchResult & { cellPathBoxes?: boolean[] };
+
+export function hasEditorFind(wasm: unknown): boolean {
+  return hasApi(wasm, 'searchTextFromEx') && hasApi(wasm, 'replaceSearchHitEx') && hasApi(wasm, 'replaceAllTextEx');
+}
+
+export function searchTextFromEx(wasm: unknown, query: string, at: FindAt, forward: boolean, optionsJson: string): EditorSearchHit | null {
+  return call<EditorSearchHit>(wasm, 'searchTextFromEx', query, JSON.stringify(at), forward, optionsJson);
+}
+
+export function replaceSearchHitEx(wasm: unknown, query: string, newText: string, at: FindAt, optionsJson: string): { ok: boolean; count?: number } | null {
+  return call(wasm, 'replaceSearchHitEx', query, newText, JSON.stringify(at), optionsJson);
+}
+
+export function replaceAllTextEx(wasm: unknown, query: string, newText: string, optionsJson: string): { ok: boolean; count?: number } | null {
+  return call(wasm, 'replaceAllTextEx', query, newText, optionsJson);
+}
+
+/** 캐럿 자리(DocumentPosition 꼴) → 찾기 시작 자리. 칸·글상자면 경로로(깊이 1 은 평면 필드로 경로를 만든다). */
+export function findAtFromCaret(pos: {
+  sectionIndex: number; paragraphIndex: number; charOffset: number;
+  parentParaIndex?: number; controlIndex?: number; cellIndex?: number; cellParaIndex?: number;
+  cellPath?: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>; isTextBox?: boolean;
+}): FindAt {
+  if (pos.cellPath?.length && pos.parentParaIndex != null) {
+    return { sec: pos.sectionIndex, para: pos.parentParaIndex, cellPath: pos.cellPath.map((e) => ({ ...e })), charOffset: pos.charOffset };
+  }
+  if (pos.parentParaIndex != null && pos.controlIndex != null) {
+    return {
+      sec: pos.sectionIndex,
+      para: pos.parentParaIndex,
+      cellPath: [{ controlIndex: pos.controlIndex, cellIndex: pos.isTextBox ? 0 : (pos.cellIndex ?? 0), cellParaIndex: pos.cellParaIndex ?? 0 }],
+      charOffset: pos.charOffset,
+    };
+  }
+  return { sec: pos.sectionIndex, para: pos.paragraphIndex, charOffset: pos.charOffset };
+}
+
+/** 찾기 결과 → 그 매치 자리(바꾸기·뒤로 찾기의 시작 자리) */
+export function findAtOfHit(hit: SearchResult, charOffset = hit.charOffset ?? 0): FindAt {
+  const at: FindAt = { sec: hit.sec ?? 0, para: hit.para ?? 0, charOffset };
+  if (hit.cellPath?.length) at.cellPath = hit.cellPath.map((e) => ({ ...e }));
+  else if (hit.cellContext) at.cellPath = [{ controlIndex: hit.cellContext.ctrlIdx, cellIndex: hit.cellContext.cellIdx, cellParaIndex: hit.cellContext.cellPara }];
+  return at;
 }

@@ -526,10 +526,6 @@ impl DocumentCore {
         font_size: u32,
         color: u32,
     ) -> Result<String, HwpError> {
-        use crate::model::control::Equation;
-        use crate::model::shape::{CommonObjAttr, HorzRelTo, TextWrap, VertRelTo};
-        use crate::parser::tags::CTRL_EQUATION;
-
         if section_idx >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
                 "구역 인덱스 {} 범위 초과",
@@ -542,6 +538,68 @@ impl DocumentCore {
                 para_idx
             )));
         }
+
+        let equation = self.new_inline_equation(section_idx, script, font_size, color)?;
+
+        self.document.sections[section_idx].raw_stream = None;
+        let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
+
+        let insert_idx = {
+            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
+            let mut idx = paragraph.controls.len();
+            for (i, &pos) in positions.iter().enumerate() {
+                if pos > char_offset {
+                    idx = i;
+                    break;
+                }
+            }
+            idx
+        };
+
+        // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
+        paragraph.align_ctrl_data_records();
+        paragraph
+            .controls
+            .insert(insert_idx, Control::Equation(Box::new(equation)));
+        paragraph.ctrl_data_records.insert(insert_idx, None);
+
+        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
+        paragraph.char_count += 8;
+        paragraph.control_mask |= 1u32 << 11;
+        paragraph.has_para_text = true;
+        self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
+
+        // 본문 문단 리플로우
+        // 본문 문단의 상자는 쪽 폭이 아니라 **열** 폭에서 나온다. 직접 계산하면
+        // ColumnDef(다단)·margin_gutter·가로 용지·양면 짝수쪽 여백 교환·손상
+        // PageDef 의 A4 폴백을 모두 놓친다 — 그리고 그 결과가 디스크로 나간다.
+        // 대화형 편집의 관문과 같은 한 곳을 쓴다.
+        self.reflow_paragraph(section_idx, para_idx);
+
+        self.recompose_section(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+
+        self.event_log.push(DocumentEvent::PictureInserted {
+            section: section_idx,
+            para: para_idx,
+        });
+        Ok(format!(
+            "{{\"ok\":true,\"paraIdx\":{},\"controlIdx\":{}}}",
+            para_idx, insert_idx
+        ))
+    }
+    /// [hwpx-cowork] 2026-12-03 새 글자처럼 수식 하나(본문·칸 경로판 공용) — 종전 `insert_equation_native` 안의 셈을 그대로 옮겼다.
+    fn new_inline_equation(
+        &self,
+        section_idx: usize,
+        script: &str,
+        font_size: u32,
+        color: u32,
+    ) -> Result<crate::model::control::Equation, HwpError> {
+        use crate::model::control::Equation;
+        use crate::model::shape::{CommonObjAttr, HorzRelTo, TextWrap, VertRelTo};
+        use crate::parser::tags::CTRL_EQUATION;
 
         let (width, height) = crate::renderer::equation::intrinsic_size_hwp(script, font_size);
         let equation_order = self.document.sections[section_idx]
@@ -601,54 +659,204 @@ impl DocumentCore {
             font_name: "HYhwpEQ".to_string(),
             ..Default::default()
         };
+        Ok(equation)
+    }
 
-        self.document.sections[section_idx].raw_stream = None;
-        let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
-
+    /// [hwpx-cowork] 2026-12-03 표 칸·글상자(중첩 포함) 캐럿 자리에 글자처럼 수식을 넣는다.
+    /// 한/글 2022 는 표 칸·글상자 안에도 수식을 넣는다(시험지·표 문서). 종전 편집기는 칸 안에서
+    /// 수식 메뉴를 늘 끄고(본문 API 만 있음) 머리말·각주 편집 중엔 본문 옛 자리에 넣었다(감사 edit-view-insert D8).
+    /// 꼴은 본문 수식과 같다(`new_inline_equation`). 반환 `{"ok":true,"paraIdx":<본문 부모 문단>,"controlIdx":<그 칸 문단 안 번호>}`.
+    pub fn insert_equation_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        script: &str,
+        font_size: u32,
+        color: u32,
+    ) -> Result<String, HwpError> {
+        if path.is_empty() {
+            return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
+        }
+        if section_idx >= self.document.sections.len() {
+            return Err(HwpError::RenderError(format!(
+                "구역 인덱스 {} 범위 초과",
+                section_idx
+            )));
+        }
+        let mut equation = self.new_inline_equation(section_idx, script, font_size, color)?;
+        // 본문 셈은 본문 문단의 수식만 세므로 칸 안 수식끼리 같은 번호가 날 수 있다 — 칸·글상자 안 수식까지 본
+        // 가장 큰 순번 다음을 쓴다(0x44 접두·하위 26비트 순번 꼴은 그대로).
+        let mut max_seq = 0u32;
+        for section in &self.document.sections {
+            max_equation_sequence(&section.paragraphs, &mut max_seq);
+        }
+        let own_seq = equation.common.instance_id & 0x03ff_ffff;
+        if own_seq <= max_seq && max_seq < 0x03ff_ffff {
+            equation.common.instance_id = 0x4400_0000 | (max_seq + 1);
+        }
         let insert_idx = {
-            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-            let mut idx = paragraph.controls.len();
-            for (i, &pos) in positions.iter().enumerate() {
-                if pos > char_offset {
-                    idx = i;
-                    break;
+            let paragraph =
+                self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
+            let insert_idx = {
+                let positions =
+                    crate::document_core::helpers::find_control_text_positions(paragraph);
+                let mut idx = paragraph.controls.len();
+                for (i, &pos) in positions.iter().enumerate() {
+                    if pos > char_offset {
+                        idx = i;
+                        break;
+                    }
                 }
-            }
-            idx
+                idx
+            };
+            paragraph.align_ctrl_data_records();
+            paragraph
+                .controls
+                .insert(insert_idx, Control::Equation(Box::new(equation)));
+            paragraph.ctrl_data_records.insert(insert_idx, None);
+            paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
+            paragraph.char_count += 8;
+            paragraph.control_mask |= 1u32 << 11;
+            paragraph.has_para_text = true;
+            insert_idx
         };
-
-        // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-        paragraph.align_ctrl_data_records();
-        paragraph
-            .controls
-            .insert(insert_idx, Control::Equation(Box::new(equation)));
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 11;
-        paragraph.has_para_text = true;
-        self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
-
-        // 본문 문단 리플로우
-        // 본문 문단의 상자는 쪽 폭이 아니라 **열** 폭에서 나온다. 직접 계산하면
-        // ColumnDef(다단)·margin_gutter·가로 용지·양면 짝수쪽 여백 교환·손상
-        // PageDef 의 A4 폴백을 모두 놓친다 — 그리고 그 결과가 디스크로 나간다.
-        // 대화형 편집의 관문과 같은 한 곳을 쓴다.
-        self.reflow_paragraph(section_idx, para_idx);
-
-        self.recompose_section(section_idx);
+        if let Some(active) = self.active_field.as_mut() {
+            if active.section_idx == section_idx
+                && active.para_idx == parent_para_idx
+                && active.cell_path.as_deref() == Some(path)
+                && active.control_idx >= insert_idx
+            {
+                active.control_idx += 1;
+            }
+        }
+        let inner = path.last().map(|entry| entry.2).unwrap_or(0);
+        self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner);
+        self.recalculate_cell_paragraph_vpos_by_path(section_idx, parent_para_idx, path, inner, None);
+        self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
-
         self.event_log.push(DocumentEvent::PictureInserted {
             section: section_idx,
-            para: para_idx,
+            para: parent_para_idx,
         });
         Ok(format!(
             "{{\"ok\":true,\"paraIdx\":{},\"controlIdx\":{}}}",
-            para_idx, insert_idx
+            parent_para_idx, insert_idx
         ))
+    }
+
+    /// [hwpx-cowork] 2026-12-03 칸·글상자 경로의 수식 속성 — 종전 칸 API(`cell_idx`·`cell_para_idx`)는
+    /// 그 칸 문단의 **첫 수식**만 고르고 글상자·중첩 칸을 못 다뤄, 칸 안에 넣은 수식을 수식 편집기가 고칠 길이 없었다.
+    pub fn get_equation_properties_by_path_native(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control_idx: usize,
+    ) -> Result<String, HwpError> {
+        let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        match para.controls.get(control_idx) {
+            Some(Control::Equation(eq)) => Ok(Self::equation_properties_json(eq)),
+            Some(other) => Err(not_an_equation_error(other)),
+            None => Err(HwpError::RenderError(format!(
+                "컨트롤 인덱스 {} 범위 초과",
+                control_idx
+            ))),
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-03 칸·글상자 경로의 수식 속성 바꾸기(본문 `set_equation_properties_native` 와 같은 차례).
+    pub fn set_equation_properties_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control_idx: usize,
+        props_json: &str,
+    ) -> Result<String, HwpError> {
+        if path.is_empty() {
+            return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
+        }
+        let dpi = self.dpi;
+        let flow = |eq: &crate::model::control::Equation| {
+            (
+                eq.common.treat_as_char,
+                crate::renderer::equation::flow_metrics_hwp(eq),
+                (
+                    eq.common.margin.left,
+                    eq.common.margin.right,
+                    eq.common.margin.top,
+                    eq.common.margin.bottom,
+                ),
+                eq.common.affect_line_spacing,
+            )
+        };
+        let inline_flow_changed = {
+            let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
+            let eq = match para.controls.get_mut(control_idx) {
+                Some(Control::Equation(eq)) => eq,
+                Some(other) => return Err(not_an_equation_error(other)),
+                None => {
+                    return Err(HwpError::RenderError(format!(
+                        "컨트롤 인덱스 {} 범위 초과",
+                        control_idx
+                    )))
+                }
+            };
+            let previous = flow(eq);
+            Self::apply_equation_properties(eq, dpi, props_json);
+            let current = flow(eq);
+            (previous.0 || current.0) && previous != current
+        };
+        if inline_flow_changed {
+            let inner = path.last().map(|entry| entry.2).unwrap_or(0);
+            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner);
+            self.recalculate_cell_paragraph_vpos_by_path(
+                section_idx,
+                parent_para_idx,
+                path,
+                inner,
+                None,
+            );
+        }
+        if super::json_numbering_type(props_json).is_some() {
+            self.renumber_auto_numbers();
+        }
+        self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
+        self.document.sections[section_idx].raw_stream = None;
+        self.recompose_section(section_idx);
+        self.paginate_if_needed();
+        Ok(crate::document_core::helpers::json_ok())
+    }
+}
+
+/// [hwpx-cowork] 2026-12-03 문서의 한컴 꼴(0x44 접두) 수식 순번 가운데 가장 큰 것(표 칸·글상자 안까지).
+fn max_equation_sequence(paragraphs: &[crate::model::paragraph::Paragraph], max_seq: &mut u32) {
+    for para in paragraphs {
+        for ctrl in &para.controls {
+            match ctrl {
+                Control::Equation(eq) if eq.common.instance_id & 0xfc00_0000 == 0x4400_0000 => {
+                    *max_seq = (*max_seq).max(eq.common.instance_id & 0x03ff_ffff);
+                }
+                Control::Table(table) => {
+                    for cell in &table.cells {
+                        max_equation_sequence(&cell.paragraphs, max_seq);
+                    }
+                }
+                Control::Shape(shape) => {
+                    let mut tb = 0;
+                    while let Some(text_box) = crate::document_core::helpers::get_textbox_at(shape, tb) {
+                        max_equation_sequence(&text_box.paragraphs, max_seq);
+                        tb += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 

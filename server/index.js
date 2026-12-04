@@ -37,6 +37,8 @@ import { createTutorial } from './tutorial.js';
 import { installMotionRoutes } from './motion-themes.js';
 import { createChat } from './chat.js';
 import { installChatRoutes } from './routes/chat.js';
+import { installAgencyRoutes } from './routes/agency.js';   // 기관 서식 skill 확인·템플릿·예시 만들기(2026-12-03 — config.experiments.agencySkill 일 때만)
+import { agencySkillOn } from './agency-flag.js';
 import { installOfficeRoutes } from './routes/office.js';   // DOCX·PPTX·PDF(GenOffice) — config.office.enabled 일 때만 동작(2026-11-30)
 import { createAiRun } from './ai-run.js';
 import { seedManualsOnce } from './manual-seed.js';
@@ -95,6 +97,7 @@ function trackOperation(fn) {
   return pending;
 }
 const restartControl = createRuntimeControl({ onPrepareRestart: prepareShutdown });
+service.trackOperation = trackOperation;
 
 const app = express();
 const pipeSession = process.env.HWPX_COWORK_DESKTOP_PIPE ? JSON.parse(process.env.HWPX_COWORK_DESKTOP_PIPE) : null;
@@ -129,6 +132,7 @@ const jsonParser = express.json({ limit: '20mb', verify(req, res, bytes) {
 const RAW_ROUTES = [/^\/api\/docs\/?$/, /^\/api\/docs\/[^/]+\/attachments\/?$/, /^\/api\/docs\/[^/]+\/upload\/?$/, /^\/api\/docs\/[^/]+\/drafts\/mine\/?$/, /^\/api\/docs\/[^/]+\/live\/?$/, /^\/api\/docs\/[^/]+\/requests\/[^/]+\/files\/?$/];
 RAW_ROUTES.push(/^\/api\/drive\/files\/?$/);
 RAW_ROUTES.push(/^\/api\/chat\/skills\/import\/?$/);   // 문서 대화 skill 가져오기(.skill·SKILL.md 바이트)
+RAW_ROUTES.push(/^\/api\/chat\/skills\/[^/]+\/macros\/\d+\/apply\/?$/);   // [hwpx-cowork] 2026-12-04 표 꼴 단추 — 지금 문서 HWPX 바이트
 app.use((req, res, next) => (req.method === 'POST' || req.method === 'PUT') && RAW_ROUTES.some((re) => re.test(req.path))
   ? next() : jsonParser(req, res, next));
 app.use(oauth.middleware);
@@ -283,6 +287,7 @@ installConnectionRoutes(routeCtx);
 routeCtx.drive=installDriveRoutes({ ...routeCtx, rawAttachment });
 installAdminRoutes(routeCtx);
 installChatRoutes({ ...routeCtx, chat });
+if (agencySkillOn()) installAgencyRoutes({ ...routeCtx, chat });
 service.office = installOfficeRoutes({ ...routeCtx, oauth, version: pkg.version });   // /api/office·/genoffice/docs, 종류별 AI MCP /mcp/docx·pptx·xlsx(server/office-mcp.js — HWPX /mcp 와 따로)
 app.get('/api/worker-package', auth, wrap(async (req, res) => {
   const bytes = await createWorkerPackage(root);
@@ -507,7 +512,11 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
   }
   if (service.telemetry?.enabled) { let h = ''; try { h = new URL(cfg.telemetry.endpoint).host; } catch { /* 주소 */ } console.log(`  텔레메트리: OTLP/HTTP → ${h}${cfg.telemetry.content ? ' (글 포함)' : ''}`); }
   console.log(`  서버 AI: ${ai.enabled ? (ai.mock ? '모의 AI' : '켜짐 (' + ai.agentName + ' · ' + cfg.ai.model + ')') : '꺼짐 — ' + ai.reason}`);
-  console.log(`  사용자 ${cfg.users.length}명, 문서 ${store.list().length}건, 데이터 ${cfg.dataDir}`);
+  const documents = store.list();
+  console.log(`  사용자 ${cfg.users.length}명, 문서 ${documents.length}건, 데이터 ${cfg.dataDir}`);
+  for (const doc of documents) for (const request of doc.requests || []) {
+    if (request.finalReviewQueued) service.dispatchFinalReview(doc.id, request.rid);
+  }
   const st = studioInfo();
   if (st.mode === 'remote') console.log(`  편집기: ${cfg.studioUrl} (studio.mode=remote — cowork 플러그인 없음, 편집기 안 검토 기능은 꺼짐)`);
   else {

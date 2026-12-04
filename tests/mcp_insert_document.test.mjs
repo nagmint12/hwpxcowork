@@ -19,13 +19,13 @@ const REPORT = path.join(root, 'tutorial', 'AI 활용 심화 — 연습 보고�
 const user = { name: '시험 사용자', role: 'admin', agentSession: 'sess-1' };
 const AGENT = 'codex';
 
-function setup(t, { pages = false } = {}) {
+function setup(t, { pages = false, agency = false, bytes = fs.readFileSync(REPORT) } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-insert-doc-'));
   t.after(() => { assert.equal(path.dirname(tmp), os.tmpdir()); fs.rmSync(tmp, { recursive: true, force: true }); });
-  const config = { dataDir: path.join(tmp, 'data'), configFile: path.join(tmp, 'config.json'), ai: {}, agents: { leaseMinutes: 10 }, verify: { pages: pages ? undefined : false } };
+  const config = { dataDir: path.join(tmp, 'data'), configFile: path.join(tmp, 'config.json'), ai: {}, agents: { leaseMinutes: 10 }, verify: { pages: pages ? undefined : false }, experiments: { agencySkill: agency } };
   const store = new Store(path.join(tmp, 'store'));
   const service = new Service({ store, hub: { broadcast() {}, broadcastAll() {} }, config, ai: { enabled: false } });
-  const docId = store.create({ fileName: 'report.hwpx', bytes: fs.readFileSync(REPORT), by: user.name }).id;
+  const docId = store.create({ fileName: 'report.hwpx', bytes, by: user.name }).id;
   return { store, service, docId };
 }
 async function request(service, docId) {
@@ -39,6 +39,75 @@ const upload = async (service, docId, rid, name, bytes) => {
 };
 const load = (bytes) => new HwpxDoc(containerFromBytesSync(bytes));
 const bodyTexts = (doc) => doc.sections.flatMap((s, si) => s.bodyParas.map((_, i) => doc.text(`s${si}/p${i}`, 'final')));
+
+// [hwpx-cowork] 2026-12-03 주소와 순서 회귀는 v3 제안 생성·반영·복구에서 저장한 문단으로 판정한다.
+const withLines = texts => {
+  const doc = load(fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')));
+  doc.insertFinalParagraphsAfter(0, 0, texts);
+  return Buffer.from(docBytesSync(doc));
+};
+
+test('기관 서식 꺼짐에서 일반 첨부 둘의 원래 순서와 중괄호 글을 그대로 저장한다', async t => {
+  const { store, service, docId } = setup(t, { bytes: withLines(['기준']) });
+  const rid = await request(service, docId);
+  const first = await upload(service, docId, rid, '가.hwpx', withLines(['{{계약번호}}']));
+  const second = await upload(service, docId, rid, '나.hwpx', withLines(['둘째 첨부']));
+  const ops = [first, second].map(attachment_id => ({ op: 'insert_document', after: 's0/p1', attachment_id }));
+  const out = await service.agentEdit(docId, { rid, ops }, user, AGENT);
+  assert.ok(!out.failed, JSON.stringify(out.failed));
+  assert.ok(out.structure.result.every(r => !r.unfilled_slots));
+  await service.applyProposal(docId, out.structure.pid, user);
+  assert.deepEqual(bodyTexts(await store.doc(docId)).slice(1), ['기준', '둘째 첨부', '{{계약번호}}']);
+});
+
+// [hwpx-cowork] 2026-12-04 사용자 지시로 기대를 바꿨다(종전: 다음 예시가 빈 첫 문단을 채워 ['새 머리']). 빈 문서 맨 앞의 작업 기록 메모는 줄 간격 0% 의
+// 제 문단이고 AI 내용은 그 뒤 — 거둔 머리 자리도 메모 문단 뒤 첫 내용 문단이다(server/service.js _emptyDocMemo). 메모는 요청을 끝낼 때(done) 만든다.
+test('먼저 낸 머리를 거두면 다음 예시가 메모 문단 뒤 첫 내용 자리에 든다(빈 새 문서)', async t => {
+  const { store, service, docId } = setup(t, { agency: true, bytes: fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')) });
+  const rid = await request(service, docId);
+  const aid = await upload(service, docId, rid, '원본.hwpx', withLines(['첫 안', '새 머리']));
+  const edit = ops => service.agentEdit(docId, { rid, ops }, user, AGENT);
+  const copy = from => ({ op: 'insert_document', after: 's0/p0', from, attachment_id: aid });
+  const old = await edit([copy('s0/p1')]);
+  const next = await edit([copy('s0/p2')]);
+  const cancelled = await service.agentEdit(docId, { rid, ops: [{ op: 'withdraw', pids: [old.structure.pid] }], done: '머리를 바꿨습니다.' }, user, AGENT);
+  assert.ok(!cancelled.failed, JSON.stringify(cancelled));
+  await service.applyProposal(docId, next.structure.pid, user);
+  const doc = await store.doc(docId);
+  assert.deepEqual(bodyTexts(doc), ['', '새 머리'], '메모 문단 → 새 머리(빈 줄 없이)');
+  assert.ok(doc.memos().some((m) => m.ref === 's0/p0' && m.start === m.end), '작업 기록 메모는 첫 문단에 붙은 글 없이');
+});
+
+test('서로 다른 기준 문단의 복사·대기 넣기는 각 기준을 따르고 용지 변경의 되돌리기와 다른 요청의 충돌을 지킨다', async t => {
+  const lines = ['하나', '둘', '셋', '넷', '다섯', '여섯', '일곱'];
+  const { service, store, docId } = setup(t, { agency: true, bytes: withLines(lines) });
+  const rid = await request(service, docId);
+  const aid = await upload(service, docId, rid, '원본.hwpx', withLines(['복사 가', '복사 나']));
+  const copy = (after, from) => ({ op: 'insert_document', after, from, attachment_id: aid });
+  const propose = (r, ops) => service.propose(docId, { rid: r, type: 'page_layout', pageLayout: { ops } }, user);
+  const apply = pid => service.applyProposal(docId, pid, user);
+  const undo = pid => service.undoProposal(docId, pid, user);
+  const paper = await propose(rid, [{ op: 'paper', section: 0, margins: { left: 19, right: 17 } }]);
+  const copies = await propose(rid, [copy('s0/p2', 's0/p1'), copy('s0/p6', 's0/p2')]);
+  const other = await request(service, docId);
+  const foreign = await propose(other, [copy('s0/p2', 's0/p1')]);
+  const tail = await service.agentEdit(docId, { rid, ops: [
+    { op: 'insert', after: 's0/p2', text: '가 다음' }, { op: 'insert', after: 's0/p6', text: '나 다음' },
+  ] }, user, AGENT);
+  assert.ok(!tail.failed, JSON.stringify(tail.failed));
+  const pids = (await service.listProposals(docId)).filter(p => p.rid === rid && p.type === 'insert').map(p => p.pid);
+  assert.equal(pids.length, 2);
+  await apply(paper.pid);
+  await assert.rejects(() => apply(foreign.pid), { code: 'STALE' });
+  await undo(paper.pid);
+  await apply(copies.pid);
+  await undo(copies.pid);
+  assert.deepEqual(bodyTexts(await store.doc(docId)).slice(1), lines);
+  await service.reopenProposal(docId, copies.pid, user);
+  await apply(copies.pid);
+  for (const pid of pids.reverse()) await apply(pid);
+  assert.deepEqual(bodyTexts(await store.doc(docId)).slice(1), ['하나', '둘', '복사 가', '가 다음', '셋', '넷', '다섯', '여섯', '복사 나', '나 다음', '일곱']);
+});
 
 test('빈 서식(template)은 이 문서의 스타일·쪽 설정만, 사본(document)은 글 그대로', { timeout: 60000 }, async (t) => {
   const { store, service, docId } = setup(t);

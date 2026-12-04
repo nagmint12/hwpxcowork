@@ -16,6 +16,7 @@ import { expandFieldFill } from '../engine/fields.js';
 import * as MT from './memotext.js';
 import { ServiceError } from './service.js';
 import { layoutChecker, pageEstimateEnabled } from './layout-check.js';
+import { tablePictureInput } from './agency-look.js';
 
 export const PAGES_BASIS = '편집기 조판 어림 — 한/글과 다를 수 있다';
 // maxChars: 머리글·구역 XML 글자 합(사본 직렬화·읽기는 한 덩어리로 서버 스레드에서 돈다 — 2026-11-17 측정: 10쪽 연습 보고서 35만 자 9ms, 5쪽 논문 21만 자 5ms).
@@ -183,6 +184,13 @@ export const pageEstimateMethods = {
         let svg = b.svg ?? null; let aid = b.aid != null && b.aid !== '' ? String(b.aid) : null;
         if (aid) { const a = this._att(meta, aid); if (/\.svg$/i.test(a.name || '') || /\.svg$/i.test(a.file || '')) { svg = this.attach.bytes(id, a).toString('utf8'); aid = null; } }
         let widthMm = b.widthMm;
+        // [hwpx-cowork] 2026-12-03 그림 바이트(imageBase64 — skill 묶음 그림을 서버가 푼 것): 임시 첨부로
+        if (!aid && svg == null && b.imageBase64) {
+          const png = Buffer.from(String(b.imageBase64).replace(/^data:[^,]*,/, ''), 'base64');
+          aid = `estimate-${++n}`; extra.set(aid, png);
+          const ext = /\.(\w+)$/.exec(String(b.fileName || ''))?.[1] || 'png';
+          meta.attachments.push({ aid, name: `${aid}.${ext}`, file: `${aid}.${ext}`, mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`, size: png.length, kind: 'image' });
+        }
         if (!aid) {
           if (svg == null) throw new ServiceError('BAD_FIGURE', '그림은 첨부(attachment_id)·svg 중 하나로 주세요');
           const r = await this._renderFigure(id, { svg, widthMm: b.widthMm, afterRef: b.afterRef, replaceRef: b.replaceRef }, { dpi: 72 });
@@ -194,10 +202,21 @@ export const pageEstimateMethods = {
       } catch (e) { if (!isolated(e)) throw e; figures.set(step, { error: e }); }
     }
     // [hwpx-cowork] 2026-12-02 칸 안 그림(표 고치기 제안의 figure — svg 글·svg 첨부): 위 그림과 같이 임시 첨부로 그린다(server/mcp2/service.js _cellFigureInput). 원래 단계는 고치지 않는다
-    const cellInputs = new Map();
+    // [hwpx-cowork] 2026-12-04 꼴의 그림도 사본에만 올린다. 직접 반영과 같은 이미지 번호 조회를 거친다.
+    const cellInputs = new Map(), lookAids = new Map();
     for (const step of steps || []) {
       if (step.kind !== 'proposals') continue;
       for (const x of step.items) {
+        if (x.lookPictures) {
+          const input = await tablePictureInput(x, lookAids, (asset) => {
+            const aid = `estimate-${++n}`;
+            extra.set(aid, asset.bytes);
+            meta.attachments.push({ aid, name: asset.file, file: asset.file, kind: 'image', size: asset.bytes.length });
+            return { aid };
+          });
+          cellInputs.set(x, { input });
+          continue;
+        }
         if (x.input?.type !== 'table_edit') continue;
         try {
           const put = (r) => { const aid = `estimate-${++n}`; extra.set(aid, r.png); meta.attachments.push({ aid, name: `${aid}.png`, file: `${aid}.png`, mime: 'image/png', size: r.png.length, kind: 'image' }); return { aid }; };
@@ -232,6 +251,7 @@ export const pageEstimateMethods = {
           for (const input of (given?.fieldFill ? expandFieldFill(doc, given) : [given])) { const { applyNow, ...rest } = input; create(x.index, rest); await tick(); }
         }
       } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops } });
+      else if (step.kind === 'solo_layout') create(step.index, { type: 'page_layout', pageLayout: { ops: step.ops } });   // [hwpx-cowork] 2026-12-04 XML 뼈대(op 하나 = 제안 하나)
       else if (step.kind === 'alternatives') {
         // 비교안(둘 이상)은 [모두 반영]에 들지 않는다 — 만들어 보기만(gid). 하나면 보통 바꿈처럼
         const { ref, find, occurrence, options } = step.input;
@@ -247,7 +267,7 @@ export const pageEstimateMethods = {
       } else if (step.kind === 'figure') {
         const f = figures.get(step);
         if (f?.error) out.failed.push({ op: step.index, error: errText(f.error) });
-        else create(step.index, { type: 'figure', afterRef: step.input.afterRef, figure: { aid: f.aid, caption: step.input.caption ?? '', widthMm: f.widthMm, ...(step.input.replaceRef ? { replaceRef: String(step.input.replaceRef) } : {}), ...(step.input.notes != null ? { notes: step.input.notes } : {}) }, reason: step.input.reason });
+        else create(step.index, { type: 'figure', afterRef: step.input.afterRef, figure: { aid: f.aid, caption: step.input.caption ?? '', widthMm: f.widthMm, ...(step.input.replaceRef ? { replaceRef: String(step.input.replaceRef) } : {}), ...(step.input.notes != null ? { notes: step.input.notes } : {}), ...(step.input.align ? { align: step.input.align } : {}) }, reason: step.input.reason });
       }
       else if (step.kind === 'withdraw') {
         // 거두기(2026-11-17 §10.4 나-4 — server/proposal-withdraw.js): 사본 meta 에서 대기 제안을 거둔다(맨 앞 단계라 뒤의 만들기·반영 흉내에서 빠진다)
@@ -258,6 +278,9 @@ export const pageEstimateMethods = {
     }
     // createOnly: 만들기만 해 본다(저장 전 검사 — server/mcp2/service.js agentEdit 가 한 호출을 통째로 저장하기 전에 저장해도 실패할 op 를 찾는다, 2026-11-17 §10.4 나-4)
     if (createOnly) return out;
+    // [hwpx-cowork] 2026-12-04 사본에서도 같은 호출의 넣기와 새 차례를 연결한다. 만들어 본 번호는 이미 원래 op 차례다.
+    for (const p of meta.proposals) if (made.has(p.pid) && p.type === 'toc' && p.toc?.create)
+      p.toc.peers = [...made.keys()].filter(pid => pid !== p.pid);
     // 반영: [모두 반영](resolveRequest apply 'rest')과 같은 고르기 — 열린 항목의 비교안 아닌 대기 제안, 제안 번호 차례. 차례 새로 고침은 맨 뒤(다른 반영 뒤의 쪽 번호로)
     const r = rid != null ? meta.requests.find((x) => x.rid === rid) : null;
     let todo = r ? MT.requestItems(sim._reqProposals(meta, r)).filter((x) => x.state === 'open' && x.gid == null).flatMap((x) => x.list.filter((p) => p.status === 'pending'))

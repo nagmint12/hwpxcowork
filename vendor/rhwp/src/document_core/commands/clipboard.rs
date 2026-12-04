@@ -631,6 +631,23 @@ impl DocumentCore {
         end_para_idx: usize,
         end_char_offset: usize,
     ) -> Result<String, HwpError> {
+        self.copy_selection_from_view_native(
+            section_idx,
+            (start_para_idx, start_char_offset),
+            (end_para_idx, end_char_offset),
+            false,
+        )
+    }
+
+    /// [hwpx-cowork] 한/글 2022에서 부호를 숨기면 부호만 있는 줄의 시작이 부호 뒤에 놓인다.
+    /// 그 자리에서 다음 문단까지 선택할 때 자리 차지 표·도형·책갈피 등은 범위 밖이다.
+    pub fn copy_selection_from_view_native(
+        &mut self,
+        section_idx: usize,
+        (start_para_idx, start_char_offset): (usize, usize),
+        (end_para_idx, end_char_offset): (usize, usize),
+        start_after_codes: bool,
+    ) -> Result<String, HwpError> {
         // 글자 위치 경계는 끝이 문단 끝이면 뒤에 붙은 개체도 담는다.
         let end_after_control = self
             .document
@@ -641,10 +658,64 @@ impl DocumentCore {
         self.copy_selection_range(
             section_idx,
             start_para_idx,
-            (start_char_offset, false),
+            (start_char_offset, start_after_codes),
             end_para_idx,
             (end_char_offset, end_after_control),
         )
+    }
+
+    /// [hwpx-cowork] 같은 캐럿 자리에 놓인 조판 부호를 번호 범위로 복사한다.
+    /// 한/글 2022에서 부호 보기 켬 + Shift+→로 선택한 자리 차지 표·새 번호·책갈피를 블록 저장하면 해당 부호가 들어간다.
+    pub fn copy_code_gap_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        cell_path: &[(usize, usize, usize)],
+        logical_offset: usize,
+        gaps: std::ops::Range<usize>,
+    ) -> Result<String, HwpError> {
+        use crate::model::code_gaps::GapCodeItem;
+        let source = self.resolve_control_para(section_idx, para_idx, cell_path)?;
+        let codes: Vec<_> = source
+            .gap_codes()
+            .into_iter()
+            .filter(|code| code.logical == logical_offset)
+            .collect();
+        let selected = codes
+            .get(gaps)
+            .filter(|codes| !codes.is_empty())
+            .ok_or_else(|| HwpError::RenderError("복사할 조판 부호 범위가 올바르지 않습니다".into()))?;
+        let mut fragment = Paragraph {
+            para_shape_id: source.para_shape_id,
+            style_id: source.style_id,
+            ..Paragraph::default()
+        };
+        for code in selected {
+            let GapCodeItem::Control(index) = code.item else { continue };
+            let control = &source.controls[index];
+            if matches!(control, Control::Field(_)) {
+                // 짝이 없는 필드 표지는 그 자체로 완전한 필드가 아니다.
+                if !selected.iter().any(|end| end.item == GapCodeItem::FieldEnd(index)) {
+                    continue;
+                }
+                if let Some(range) = source.field_ranges.iter().find(|range| range.control_idx == index) {
+                    fragment.field_ranges.push(FieldRange {
+                        start_char_idx: 0,
+                        end_char_idx: 0,
+                        control_idx: fragment.controls.len(),
+                        ..range.clone()
+                    });
+                }
+            }
+            fragment.controls.push(control.clone());
+            fragment.ctrl_data_records.push(source.ctrl_data_records.get(index).cloned().flatten());
+        }
+        if fragment.controls.is_empty() {
+            return Err(HwpError::RenderError("복사할 조판 부호가 없습니다".into()));
+        }
+        fragment.rebuild_char_offsets(&vec![0; fragment.controls.len()]);
+        fragment.control_mask = recompute_clipboard_control_mask(&fragment);
+        Ok(self.store_clipboard(vec![fragment]))
     }
 
     /// [#7444] 선택 영역을 논리 오프셋(글자와 글자처럼 취급 개체·각주·미주를 한 칸씩

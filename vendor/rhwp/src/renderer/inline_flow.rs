@@ -1511,7 +1511,12 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
             .iter()
             .any(super::composer::control_is_square_float_object)
         && para.controls.iter().all(|control| match control {
-            Control::Picture(picture) => picture.caption.is_none(),
+            // [hwpx-cowork] 2026-12-02 개체 속성 감사: 캡션 있는 어울림 그림도 이 frame 이 받는다 — 줄 조각 배제는 차지 상자
+            // (`FrameExclusion` ← `picture_occupied` = occupied_box: 크기 + 바깥 여백 + 캡션 몫)라 캡션이 따로 길을 가질 까닭이 없다. 한/글 2022
+            // 실측(objprops wrap-kinds WR1: 어울림 그림 12000×6000 + 아래 캡션, 같은 문단 글 5줄 모두 x 286.7px = 단 왼쪽 + 여백 500 + 그림 +
+            // 여백 500, 다섯째 줄(위 105.6px)도 캡션 몫 때문에 그림 옆). 종전에는 캡션 그림을 빼 옛 길이 전폭 줄로 그림과 겹쳤다.
+            // 글자처럼 캡션 그림(줄 안 상자)은 이 frame 의 실측이 없어 종전대로 받지 않는다.
+            Control::Picture(picture) => picture.caption.is_none() || !picture.common.treat_as_char,
             Control::Shape(shape) => {
                 super::composer::control_is_square_float_object(control)
                     && super::composer::shape_caption_for_layout(shape).is_none()
@@ -1540,12 +1545,11 @@ fn own_float_kind(control: &Control) -> Option<OwnFloat> {
     // [hwpx-cowork] 2026-11-26 R6B: 캡션은 차지 상자(occupied_box — `OccupiedBox` 의 캡션 몫)에 들어가는 개체 몫이라 줄 고리 차례와 무관하다 —
     // 자리차지 그림·표의 캡션을 받는다(한/글 2022 값 r6b-cappic-table: 아래 캡션 그림 1980 → 표 9830 = 그림 6000 + 간격 850 +
     // 캡션 1000, r6b-captable-pic: 위 캡션 표 본체 3830 → 그림 11830). 어울림 그림의 캡션·도형 캡션은 재지 않아 종전 경로.
+    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 어울림 그림의 캡션도 차지 상자 몫이다(occupied_box — 자리차지와 같은 규칙). 한/글 2022 실측
+    // objprops wrap-kinds WR1·WR2(어울림·빈틈 그림 + 아래 캡션): 글 줄이 그림 옆 x 286.7px, 캡션 몫까지 옆으로. 도형 캡션은 차지 상자
+    // (`shape_occupied`)가 아직 받지 않아 종전 경로.
     let (common, captioned) = match control {
-        Control::Picture(picture) => (
-            &picture.common,
-            picture.caption.is_some()
-                && picture.common.text_wrap != crate::model::shape::TextWrap::TopAndBottom,
-        ),
+        Control::Picture(picture) => (&picture.common, false),
         Control::Shape(shape) => (
             shape.common(),
             super::composer::shape_caption_for_layout(shape).is_some(),
@@ -1573,7 +1577,11 @@ fn own_float_kind(control: &Control) -> Option<OwnFloat> {
     use crate::model::shape::{TextWrap, VertRelTo};
     match common.text_wrap {
         // 어울림 표는 자기 host 계획(`plan_square_table_host`)이 맡는다.
-        TextWrap::Square if !matches!(control, Control::Table(_)) => Some(OwnFloat::Square),
+        // [hwpx-cowork] 2026-12-02 개체 속성 감사: 빈틈·통과 그림·도형도 어울림(한/글 가져오기 — `PlacedWrap::from_text_wrap`, 한/글 2022
+        // objprops WR2 빈틈 그림 = 어울림 WR1 과 같은 줄).
+        TextWrap::Square | TextWrap::Tight | TextWrap::Through if !matches!(control, Control::Table(_)) => {
+            Some(OwnFloat::Square)
+        }
         // [hwpx-cowork] 2026-11-26 R6B: 세로 오프셋 > 0 자리차지도 같은 고리 — 자리는 문단 위 + 줄 오프셋 + 세로 오프셋,
         // 겹침 피하기는 목록, 줄은 걸치는 줄부터 개체 아래. 앵커 줄을 덮지 않으면 그 줄은 제자리(한/글 2022 값
         // r6b-voff-table-pic: 표 자연 자리 4980 → 그림 아래 7980·앵커 줄 15980, r6b-voff-side: 표 4980·앵커 줄 그림 → 표 아래 12980,

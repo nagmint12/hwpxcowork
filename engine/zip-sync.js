@@ -34,25 +34,34 @@ export function writeZipSync(container) {
 }
 
 /** ZIP 바이트 → HwpxContainer(파일 차례 = 중앙 목록 차례) */
-export function readZipSync(bytes) {
+export function readZipSync(bytes, limits = null) {
   const b = Buffer.from(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes);
   let eocd = -1;
   for (let i = b.length - 22; i >= Math.max(0, b.length - 65557); i--) if (u32(b, i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw new Error('ZIP 끝 목록을 찾지 못했습니다');
   const count = u16(b, eocd + 10); let p = u32(b, eocd + 16);
   const files = new Map(); const order = [];
+  let total = 0;
   for (let k = 0; k < count; k++) {
     if (u32(b, p) !== 0x02014b50) throw new Error('ZIP 중앙 목록이 깨졌습니다');
     const method = u16(b, p + 10); const csize = u32(b, p + 20); const nlen = u16(b, p + 28); const xlen = u16(b, p + 30); const clen = u16(b, p + 32);
     const at = u32(b, p + 42); const name = b.toString('utf8', p + 46, p + 46 + nlen);
+    const size = u32(b, p + 24);
     p += 46 + nlen + xlen + clen;
     if (name.endsWith('/')) continue;
+    // [hwpx-cowork] 2026-12-04 기관 서식은 동기 반영에서도 해제 전에 자료 수·경로·용량을 확인한다.
+    if (limits) {
+      if (files.size >= limits.files || size > limits.entry || size > limits.total - total) throw new Error('묶음의 자료 수 또는 해제 용량이 한도를 넘습니다');
+      if (files.has(name) || /(^\/|\\|(^|\/)\.\.?($|\/)|:)/.test(name)) throw new Error('묶음 안에 중복되거나 안전하지 않은 경로가 있습니다');
+    }
     const dataAt = at + 30 + u16(b, at + 26) + u16(b, at + 28);
     const raw = b.subarray(dataAt, dataAt + csize);
     let data;
     if (method === 0) data = raw;
-    else if (method === 8) data = zlib.inflateRawSync(raw);
+    else if (method === 8) data = zlib.inflateRawSync(raw, limits ? { maxOutputLength: Math.max(1, size) } : undefined);
     else throw new Error(`지원하지 않는 ZIP 압축 방식입니다: ${method}`);
+    if (limits && data.length !== size) throw new Error('묶음 자료의 실제 크기가 기록과 다릅니다');
+    total += data.length;
     files.set(name, new Uint8Array(data)); order.push(name);
   }
   return new HwpxContainer(files, order);

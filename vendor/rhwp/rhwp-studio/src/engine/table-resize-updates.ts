@@ -20,12 +20,13 @@ export type LocalResizeUpdate = {
 };
 
 /** Only pointer gestures that map to durable table geometry may own a drag. */
-export function shouldStartPersistentTableResize(button: number, shiftKey: boolean): boolean {
-  return button === 0 && !shiftKey;
+export function shouldStartPersistentTableResize(button: number): boolean {
+  return button === 0;
 }
 
 /** 키보드 셀 크기 조절: 1 키스트로크 당 이동량 (HWPUNIT, 약 1mm). */
-const KEYBOARD_RESIZE_DELTA_HWP = 300;
+// [hwpx-cowork] 한/글 2022 TableResizeRight/Down 한 걸음.
+export const KEYBOARD_RESIZE_DELTA_HWP = 283;
 
 function resizeAxis(key: ResizeArrowKey): { isHoriz: boolean; delta: number } {
   const isHoriz = key === 'ArrowLeft' || key === 'ArrowRight';

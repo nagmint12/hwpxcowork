@@ -886,6 +886,24 @@ fn inline_table_stored_line_top_offset_px(
     (delta > 0).then(|| hwpunit_to_px(delta, dpi))
 }
 
+/// [hwpx-cowork] 2026-12-02 문서 순서로 미리 정한 문단 번호·개요 번호 글자(`assign_numbering_markers`)를 계수기 없이 읽는다.
+/// 계획 길 그리기(`layout_inline_flow_plan`)가 쓴다 — 번호 셈은 호출자의 `apply_paragraph_numbering` 이 이미 했으므로
+/// 여기서 계수기를 다시 돌리면 번호가 두 번 센다. 표지를 아직 정하지 않은 문단(`Unresolved` — 엔진 단독 사용)과
+/// 글머리표는 종전대로 둔다(글머리표는 이 길에서 바뀐 것이 없다 — 감사 D1 은 번호·개요만).
+pub(crate) fn resolved_numbering_text(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+) -> Option<(String, MarkerHead)> {
+    let para_style = styles.para_styles.get(para.para_shape_id as usize)?;
+    match para_style.head_type {
+        HeadType::Outline | HeadType::Number => match &para.numbering_marker {
+            NumberingMarker::Text(text, head) => Some((text.clone(), *head)),
+            NumberingMarker::Absent | NumberingMarker::Unresolved => None,
+        },
+        _ => None,
+    }
+}
+
 /// 글머리표 문단의 마커 문자열. 없거나 그릴 수 없으면 `None`.
 pub(crate) fn bullet_marker_text(
     para_style: &crate::renderer::style_resolver::ResolvedParaStyle,
@@ -3558,6 +3576,16 @@ impl LayoutEngine {
             }
             let mut composed =
                 crate::renderer::composer::compose_paragraph_in_context(&projected, styles);
+            let children_before = col_node.children.len();
+            // [hwpx-cowork] 2026-12-02 계획 길로 그리는 문단의 문단 번호·개요 번호·글머리표. 옛 길은 호출자가
+            // `apply_paragraph_numbering` 의 결과(numbering_text 를 실은 조합)를 그리는데, 이 함수는 계획 줄로 문단을 다시
+            // 조합해 그 값을 버렸다 → K9d 갈래 1·2(n44, 운영 n46~n55)부터 개체 없는 번호 문단의 번호 글자와 번호 폭 들여쓰기가
+            // 화면·인쇄에서 사라졌다(감사 `artifacts/menu-parity-20261202/audit/format-page-review.md` D1, `tests/numbering_display.test.mjs`).
+            // 줄 나눔(`line_fill::fit` — `list_marker_geometry`)은 이미 번호 폭을 셌으므로 그리기만 같은 값을 받으면 된다.
+            // 번호 셈은 호출자가 이미 했으므로 계수기를 다시 돌리지 않는 길(`resolved_numbering_text`)로 읽는다.
+            if composed.numbering_text.is_none() {
+                composed.numbering_text = resolved_numbering_text(para, styles);
+            }
             // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 글 계획이 줄 격자로 지은 줄은 그 계획이 정한 줄 위 덧붙임 grid_top_pad을
             // 줄 안 글자·개체에 쓴다 — 글줄 조판(`grid::at_height`)이 그린 줄과 같은 길(`grid_spacing` 이 있으면 `line_top_extra` 를 읽음).
             // 위·아래 간격은 이 호출이 따로 넘기므로(`text_spacing_before`) 이 값은 덧붙임을 켜는 표지로만 쓰인다.
@@ -3597,6 +3625,21 @@ impl LayoutEngine {
                     }),
                 None,
             );
+            // [hwpx-cowork] 2026-12-02 조판 부호 보기: 빈 host 계획은 부호를 지운 사본(`projected`)으로 줄을 그리므로 그 줄에
+            // 원 문단의 부호 표지(`[그림]`·`[사각형]`·`[쪽 번호 위치]` …)를 끼운다 — 한/글 2022 실측: 부호만 든 문단은 빈 줄 맨 앞에
+            // 표지(codes-audit-20261202 3-hangul-reference.md §1-5). 글 없는 문단이라 모든 부호가 그 첫 줄 것이다.
+            if plan.stored_empty_host
+                && self.show_control_codes.get()
+                && super::code_labels::para_has_no_text_chars(para)
+            {
+                if let Some(li) = (children_before..col_node.children.len()).find(|&i| {
+                    matches!(&col_node.children[i].node_type, RenderNodeType::TextLine(tl) if tl.para_index == Some(para_index))
+                }) {
+                    let mut line = col_node.children.remove(li);
+                    self.insert_empty_line_code_labels(tree, col_node, &mut line, para, styles, section_index, para_index, &None);
+                    col_node.children.insert(li, line);
+                }
+            }
             // [hwpx-cowork] 2026-11-26 R5B: 자기 떠 있는 개체 host 계획(줄 고리)이 놓은 표는 그
             // 배치 기록(개체 크기·자리 x·y — 쪽 나눔이 정한 자리)을 그대로 그린다(다시 재지 않음 — 측정·배치 공통 결과).
             for item in &plan.boxes {
@@ -3648,6 +3691,46 @@ impl LayoutEngine {
         let logical_starts = crate::renderer::inline_flow::text_logical_starts(para);
         let logical_end = logical_starts[chars.len()];
         let mut paragraph_fill_bands = Vec::new();
+        // [hwpx-cowork] 2026-12-02 조판 부호 보기: 줄마다 원문 글자 범위(틈 부호·자리표의 줄 소속) — 줄의 글 상자 범위·그림 자리.
+        let show_codes = self.show_control_codes.get();
+        let mut label_lines: Vec<(usize, usize, f64)> = Vec::new();
+        // 줄마다 그 줄에 놓인 글자처럼 개체(그림·표)의 컨트롤 번호 — 칸 뒤 표지의 줄 소속
+        let row_objects: Vec<Vec<usize>> = plan
+            .rows
+            .iter()
+            .map(|row| {
+                plan.boxes[row.boxes.clone()]
+                    .iter()
+                    .filter_map(|item| match &item.content {
+                        InlineFlowContent::Picture { control, .. } | InlineFlowContent::Table { control, .. } => Some(*control),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        let row_source_starts: Vec<usize> = if show_codes {
+            let text_positions = para.control_text_positions();
+            let mut starts = Vec::with_capacity(plan.rows.len());
+            let mut prev = 0usize;
+            for (i, row) in plan.rows.iter().enumerate() {
+                let first = plan.boxes[row.boxes.clone()]
+                    .iter()
+                    .filter_map(|item| match &item.content {
+                        InlineFlowContent::Text { range, .. } => Some(range.start),
+                        InlineFlowContent::Picture { control, .. } | InlineFlowContent::Table { control, .. } => {
+                            Some(text_positions.get(*control).copied().unwrap_or(chars.len()).min(chars.len()))
+                        }
+                        _ => None,
+                    })
+                    .min();
+                let start = if i == 0 { 0 } else { first.unwrap_or(prev).max(prev) };
+                starts.push(start);
+                prev = start;
+            }
+            starts
+        } else {
+            Vec::new()
+        };
         // Physical rows and per-character positions are the measurement
         // result. Preserve them in the render tree and coalesce compatible
         // adjacent characters without measuring their advances again.
@@ -3828,7 +3911,15 @@ impl LayoutEngine {
                 top,
                 bottom,
             });
-            if !line.children.is_empty() {
+            // 글자처럼 표만 놓인 줄은 글 조각이 없어 줄 노드를 두지 않는다 — 보기 켬이면 그 줄에 표지를 둘 줄 노드를 둔다(보기 끔 나무 그대로).
+            let needs_label_line = show_codes
+                && line.children.is_empty()
+                && row_objects.get(line_index).is_some_and(|objs| !objs.is_empty());
+            if show_codes && (!line.children.is_empty() || needs_label_line) {
+                // 표지는 글자처럼 표를 그린 뒤(아래 개체 고리) 끼운다 — 표 칸 뒤 `[표]` 자리를 그 표 노드에서 읽는다.
+                label_lines.push((col_node.children.len(), line_index, row.baseline));
+            }
+            if !line.children.is_empty() || needs_label_line {
                 col_node.children.push(line);
             }
         }
@@ -3953,6 +4044,40 @@ impl LayoutEngine {
                     );
                 }
             }
+        }
+        // [hwpx-cowork] 2026-12-02 조판 부호 보기: 이 길(#6812 — 저장 줄 없는 글자처럼 그림·표 문단)은 줄을 바로 지어 표지가 빠졌다
+        // (0.8.7 은 줄 고리로 `[그림]`·`[표]` 를 그림 — codes-audit-20261202 2-engine-code-labels.md §3-b). 줄 고리와 같은
+        // `insert_code_labels` 를 줄마다(원문 글자 범위 = 그 줄 상자들의 범위) 부른다. 한/글 실측: 글자처럼 개체 칸 뒤에 표지(+6칸).
+        for (child_index, line_index, baseline) in label_lines {
+            if child_index >= col_node.children.len() {
+                continue;
+            }
+            let mut line = col_node.children.remove(child_index);
+            let line_start = row_source_starts.get(line_index).copied().unwrap_or(0);
+            let line_end = row_source_starts.get(line_index + 1).copied().unwrap_or(chars.len());
+            let (ly, lh) = (line.bbox.y, line.bbox.height);
+            self.insert_code_labels(
+                tree,
+                col_node,
+                &mut line,
+                super::code_labels::CodeLabelLine {
+                    para,
+                    styles,
+                    line_start,
+                    line_end,
+                    owns_end: line_index + 1 == plan.rows.len(),
+                    guides: &[],
+                    objects: row_objects.get(line_index).map(|objs| objs.as_slice()),
+                    gap_logical: None,
+                    section_index,
+                    para_index,
+                    cell_ctx: &None,
+                    y: ly,
+                    line_height: lh,
+                    baseline,
+                },
+            );
+            col_node.children.insert(child_index, line);
         }
         if let Some(style) = styles
             .para_styles
@@ -6437,8 +6562,11 @@ impl LayoutEngine {
                     } else {
                         layout_box.height
                     };
-                    let eq_baseline =
-                        crate::renderer::equation::inline_baseline_px(eq, &layout_box, self.dpi);
+                    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 글 없는 수식 줄도 글 줄(`emit_line_runs`)과 같은 차지 상자 기준점
+                    // (`occupied_ink_baseline_px` — 위·아래 여백·위/아래 캡션)으로 수식을 놓는다. 한/글 2022 objprops 수식 문단(수식 하나 +
+                    // 아래 캡션): 줄 5825·기준선 5010 → 수식 위 = 줄 위(종전 엔진은 수식 자기 기준선을 줄 기준선에 맞춰 4165HU 아래).
+                    let eq_baseline = crate::renderer::equation::occupied_ink_baseline_px(eq, self.dpi)
+                        .unwrap_or_else(|| crate::renderer::equation::inline_baseline_px(eq, &layout_box, self.dpi));
                     let tac_row = tac_row_for(tac_k).min(row_inline_x.len() - 1);
                     let row_y = (y + tac_row as f64 * (line_height + line_spacing_px)
                         - zero_endnote_boundary_result_shift)
@@ -6499,6 +6627,11 @@ impl LayoutEngine {
                         cell_ctx.as_ref(),
                         content_x,
                         eq_y,
+                    );
+                    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 수식 캡션(`layout_equation_caption` — 이 자리에는 그림 데이터가 없어
+                    // 캡션 안 그림은 그리지 않는다).
+                    self.layout_equation_caption(
+                        tree, line_node, eq, styles, content_x, content_width, eq_y, eq_h, &[], cell_ctx.clone(),
                     );
                     row_inline_x[tac_row] += tac_w;
                 }
@@ -9516,6 +9649,8 @@ impl LayoutEngine {
                             line_end: char_offset,
                             owns_end: is_last_line_of_para || comp_line.has_line_break,
                             guides: &guide_spans,
+                            objects: None,
+                            gap_logical: None,
                             section_index,
                             para_index,
                             cell_ctx: &cell_ctx,
@@ -11371,7 +11506,11 @@ impl LayoutEngine {
                                     self.layout_caption(
                                         tree, line_node, caption, styles, col_area, x + margin_left,
                                         pic_w, caption_y, &mut AutoNumberCounter::new(), bdc,
-                                        cell_ctx.clone(), None,
+                                        CellContext::picture_caption(cell_ctx.as_ref(), Some(para_index), tac_ci),
+                                        CaptionOwner::new(
+                                            Some(section_index), Some(para_index), Some(tac_ci),
+                                            CaptionControlKind::Image,
+                                        ),
                                     );
                                 }
                                 // [Task #864 Stage G] inline TAC picture 의 위치 등록.
@@ -11474,13 +11613,10 @@ impl LayoutEngine {
                             // [hwpx-cowork] 2026-11-25: 위·아래 바깥 여백이 있으면 줄 기준선에 맞추는 것은 차지 상자의
                             // 기준점(차지 높이 × baseLine%)이고 수식은 그 상자에서 위 여백만큼 들어가 그린다 — 줄 구성
                             // (`equation_line_metrics`)과 같은 값. 여백이 없으면 종전 값과 같다.
-                            {
-                                let (_, _, eq_mt, eq_mb) = crate::renderer::equation::outer_margins_hwp(eq);
-                                if eq_mt > 0 || eq_mb > 0 {
-                                    let (_, _, occupied_baseline) =
-                                        crate::renderer::equation::flow_occupied_metrics_hwp(eq);
-                                    eq_baseline = hwpunit_to_px(occupied_baseline - eq_mt, self.dpi);
-                                }
+                            // [hwpx-cowork] 2026-12-02 개체 속성 감사: 위/아래 캡션도 차지 상자 몫이라 같은 셈 — 수식은 차지 상자 위끝에서
+                            // 위 여백 + 위 캡션 몫만큼 들어가 그린다(한/글 2022 objprops: 아래 캡션 수식 줄 5825·기준선 5010 → 수식 위 = 줄 위).
+                            if let Some(occupied) = crate::renderer::equation::occupied_ink_baseline_px(eq, self.dpi) {
+                                eq_baseline = occupied;
                             }
                             // 측정한 기준선 거리로 원점을 정한다. 저장 상자 안의 빈 높이도
                             // 기준선의 일부이므로 줄 상단 clamp로 다시 덮어쓰지 않는다.
@@ -11552,6 +11688,11 @@ impl LayoutEngine {
                                 cell_ctx.as_ref(),
                                 content_x,
                                 eq_y,
+                            );
+                            // [hwpx-cowork] 2026-12-02 개체 속성 감사: 수식 캡션(`layout_equation_caption`).
+                            self.layout_equation_caption(
+                                tree, line_node, eq, styles, content_x, content_width, eq_y, eq_h,
+                                bin_data_content.unwrap_or(&[]), cell_ctx.clone(),
                             );
                         }
                     }

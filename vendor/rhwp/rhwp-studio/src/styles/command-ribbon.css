@@ -1,0 +1,252 @@
+/* HWPX Cowork 리본. 색과 대비는 현재 편집기 테마를 따른다. */
+#menu-bar.ribbon-menu-bar {
+  height: 34px;
+  gap: 0;
+  background: var(--ui-surface-raised);
+}
+.ribbon-tabs {
+  display: flex;
+  align-self: stretch;
+  flex: 0 0 auto;
+  align-items: stretch;
+}
+.ribbon-tabs > .menu-item { display: flex; align-items: stretch; }
+.ribbon-tabs > .ribbon-tab { padding-inline: 9px; }
+.ribbon-menu-bar > .menu-item { align-self: stretch; display: flex; }
+.ribbon-menu-bar > .menu-item > .menu-title { display: grid; align-items: center; padding-inline: 9px; }
+.ribbon-menu-bar > .menu-item > .menu-title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ribbon-tab {
+  position: relative;
+  align-self: stretch;
+  padding: 0 2px 0 9px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ribbon-tab[aria-selected="true"] { color: var(--accent-strong); font-weight: 700; }
+.ribbon-tabs > .menu-item:has(> .ribbon-tab[aria-selected="true"])::after,
+.ribbon-tabs > .ribbon-tab[aria-selected="true"]::after {
+  position: absolute;
+  content: '';
+  height: 3px;
+  inset: auto 0 0;
+  pointer-events: none;
+  z-index: 2;
+  background: var(--accent-primary);
+}
+.ribbon-menu-bar .menu-item > .ribbon-menu-trigger {
+  display: grid;
+  place-content: center;
+  align-self: stretch;
+  box-sizing: border-box;
+  width: 19px;
+  min-height: 0;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: 0;
+  font-size: 0;
+  line-height: 0;
+  color: var(--ui-text-muted);
+}
+.ribbon-menu-trigger::after {
+  width: 5px;
+  height: 5px;
+  content: '';
+  border: solid currentColor;
+  border-width: 0 1.4px 1.4px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.ribbon-menu-bar .menu-item.open > .ribbon-menu-trigger { color: var(--ui-text-on-accent); }
+.ribbon-tabs > .menu-item:has(> :is(.ribbon-tab, .ribbon-menu-trigger):hover) > :is(.ribbon-tab, .ribbon-menu-trigger),
+.ribbon-tabs > .ribbon-tab:hover { background: var(--ui-accent-bg); }
+.ribbon-tabs > .menu-item.open > :is(.ribbon-menu-trigger, .ribbon-tab) {
+  background: var(--ui-menu-open);
+  color: var(--ui-text-on-accent);
+}
+.ribbon-tab:focus-visible, .ribbon-menu-trigger:focus-visible,
+.ribbon-command:focus-visible, .ribbon-style-list:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ribbon-menu-bar .md-sub:focus-within > .md-sub-panel { display: block; }
+.ribbon-menu-bar .md-sub:focus-visible, .ribbon-menu-bar .md-item:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+  background: var(--ui-selected);
+}
+/* [hwpx-cowork] 2026-12-03 다른 탭의 리본도 편집 탭 기본 도구 상자(원래 rhwp, toolbar.css)와 같은 높이 56px·바탕(도구 상자 그라데이션)·
+   단추(.tb-btn)·그림(18px 한컴 아이콘)·이름표(.tb-label)·구분선(.tb-sep)을 쓴다 — 라이트·다크·스킨 모두 그 규칙을 그대로 따른다.
+   여기에는 리본에만 있는 것(눌림·쓸 수 없음 상태, 스타일 목록, AI 보낼 곳)만 둔다. */
+/* 머리말/각주 편집 도구는 같은 스크롤 영역의 맨 앞에 남긴다. */
+.ribbon-ready .tb-scroll-track > .tb-group,
+.ribbon-ready .tb-scroll-track > .tb-sep { display: none; }
+.ribbon-ready .tb-scroll-track > :is(.tb-headerfooter-group, .tb-note-group):not([hidden]) {
+  display: flex;
+  order: -1;
+  border-inline-end: 1px solid var(--ui-border-subtle);
+  margin-inline-end: 8px;
+}
+#command-ribbon { display: flex; align-items: stretch; flex: 0 0 auto; }
+#command-ribbon[hidden] { display: none; }
+.ribbon-group { display: flex; align-items: stretch; flex-shrink: 0; }
+.ribbon-command[aria-pressed="true"] {
+  background: var(--ui-selected);
+  border-color: var(--ui-border-light);
+}
+.ribbon-command:disabled { cursor: default; }
+.ribbon-command:disabled:hover { background: transparent; border-color: transparent; }
+.ribbon-command:disabled .tb-label { color: var(--ui-text-disabled); }
+.ribbon-command:disabled :is(.tb-sprite, .tb-icon-text) { opacity: .4; }
+.ribbon-quick-send .ribbon-command:enabled .tb-label,
+.ribbon-quick-dest { color: var(--cw-ai-text, var(--accent-strong)); }
+.ribbon-quick-dest { align-self: center; margin: 0 6px 0 2px; font-size: var(--font-size-xs); white-space: nowrap; }
+.ribbon-style-list {
+  align-self: center;
+  width: 132px;
+  height: 46px; /* 도구 상자 단추 높이(51px) 안 — 세 줄 */
+  margin: 0 4px;
+  padding: 1px;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-surface-raised);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  scrollbar-width: thin;
+}
+.ribbon-style-list option { padding: 0 6px; min-height: 14px; line-height: 14px; }
+/* [hwpx-cowork] 2026-12-04 플러그인이 채운 리본 항목(기관 서식 고르기·매크로 단추) — 단추 모양은 도구 상자 규칙 그대로 */
+.ribbon-dynamic { display: flex; align-items: stretch; flex-shrink: 0; }
+.ribbon-dynamic-select {
+  align-self: center;
+  width: 132px;
+  height: 26px;
+  margin: 0 4px;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-surface-raised);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.ribbon-dynamic-select:disabled { opacity: .55; cursor: default; }
+.ribbon-dynamic-select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ribbon-dynamic-command .tb-label { white-space: nowrap; }
+.ribbon-field-stack { flex-direction: column; justify-content: center; gap: 2px; }
+.ribbon-split-control { display: flex; height: 24px; }
+.ribbon-split-control .ribbon-inline-tool { flex: 1; flex-direction: row; justify-content: flex-start; gap: 5px; padding-block: 0; }
+.ribbon-color-mark { position: relative; }
+.ribbon-color-mark::after { content: ''; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--paint); }
+.ribbon-color-arrow, .ribbon-pen-color, .ribbon-border-fields select {
+  border: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface-raised);
+  color: var(--ui-text);
+  border-radius: 2px;
+  font: inherit;
+  font-size: var(--font-size-xs);
+}
+.ribbon-color-arrow { width: 20px; padding: 0; cursor: pointer; }
+.ribbon-color-arrow::after {
+  display: inline-block; content: ''; width: 5px; height: 5px;
+  border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg);
+}
+.ribbon-border-fields { display: grid; grid-template-rows: repeat(2, 23px); grid-auto-flow: column; gap: 2px 5px; align-content: center; }
+.ribbon-border-fields label, .ribbon-pen-color {
+  display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: var(--font-size-xs);
+}
+.ribbon-border-fields label { justify-content: space-between; color: var(--ui-text-secondary); }
+.ribbon-border-fields select { height: 23px; max-width: 100px; cursor: pointer; }
+.ribbon-pen-color { grid-row: span 2; align-self: center; flex-direction: column; padding: 3px 5px; cursor: pointer; }
+.ribbon-pen-color i { width: 18px; height: 6px; border: 1px solid var(--ui-border); }
+.ribbon-color-arrow:hover:enabled, .ribbon-pen-color:hover:enabled { background: var(--ui-accent-bg); }
+.ribbon-border-fields :disabled, .ribbon-color-arrow:disabled { opacity: .45; cursor: default; }
+.ribbon-command.ribbon-preset { min-width: 59px; padding-inline: 4px; }
+.ribbon-table-preview { width: 45px; height: 25px; border-collapse: collapse; table-layout: fixed; background: #fff; }
+.ribbon-table-preview td { padding: 0; }
+.ribbon-command:disabled .ribbon-table-preview { opacity: .45; }
+.ribbon-border-trigger .tb-label::after {
+  display: inline-block; content: ''; margin-inline-start: 4px; vertical-align: 2px;
+  border: 3px solid transparent; border-bottom: 0; border-top-color: currentColor;
+}
+.ribbon-border-menu {
+  position: fixed; z-index: 2000; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  box-sizing: border-box; width: min(248px, calc(100vw - 8px)); max-height: calc(100dvh - 8px); overflow: auto;
+  padding: 4px; background: var(--ui-surface-raised); color: var(--ui-text);
+  border: 1px solid var(--ui-border); border-radius: 3px; box-shadow: var(--shadow-dropdown);
+}
+.ribbon-border-menu button {
+  display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 7px;
+  background: transparent; border: 0; color: inherit; text-align: start; cursor: pointer; font: inherit; font-size: var(--font-size-base);
+}
+.ribbon-border-menu button:is(:hover, :focus-visible) { background: var(--ui-selected); color: var(--accent-strong); }
+.ribbon-border-menu button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ribbon-border-icon { position: relative; flex: 0 0 20px; height: 18px; }
+.ribbon-border-icon i { position: absolute; box-sizing: border-box; border-color: var(--ui-border); }
+.ribbon-border-icon :is(.edge-t, .edge-b, .edge-h) { left: 0; right: 0; border-top: 1px dotted var(--ui-border); }
+.ribbon-border-icon :is(.edge-l, .edge-r, .edge-v) { top: 0; bottom: 0; border-left: 1px dotted var(--ui-border); }
+.ribbon-border-icon .ink { z-index: 1; border-width: 2px; border-style: solid; border-color: currentColor; }
+.ribbon-border-icon :is(.edge-t, .edge-b, .edge-h).ink { border-width: 2px 0 0; }
+.ribbon-border-icon :is(.edge-l, .edge-r, .edge-v).ink { border-width: 0 0 0 2px; }
+.ribbon-border-icon .edge-t { top: 0; } .ribbon-border-icon .edge-b { bottom: 0; } .ribbon-border-icon .edge-h { top: calc(50% - 1px); }
+.ribbon-border-icon .edge-l { left: 0; } .ribbon-border-icon .edge-r { right: 0; } .ribbon-border-icon .edge-v { left: calc(50% - 1px); }
+.ribbon-border-hint { grid-column: span 2; border-top: 1px solid var(--ui-border-subtle); padding: 5px 6px 1px; color: var(--ui-text-secondary); font-size: var(--font-size-xs); }
+.ribbon-paint-palette {
+  position: fixed; z-index: 2000; box-sizing: border-box; display: grid; gap: 6px; width: 158px;
+  padding: 8px; border: 1px solid var(--ui-border); background: var(--ui-surface-raised); color: var(--ui-text);
+  box-shadow: var(--shadow-dropdown); font: inherit; font-size: var(--font-size-base);
+}
+.ribbon-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.ribbon-swatches button { height: 23px; border: 1px solid var(--ui-border); cursor: pointer; }
+.ribbon-swatches button[aria-pressed="true"] { outline: 2px solid var(--accent-strong); outline-offset: -3px; }
+.ribbon-paint-palette > button, .ribbon-paint-palette > label {
+  display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 5px;
+  background: var(--ui-surface); color: inherit; font: inherit; border: 1px solid var(--ui-border-subtle); cursor: pointer;
+}
+.ribbon-paint-palette input[type="color"] { width: 32px; height: 23px; cursor: pointer; }
+.ribbon-paint-palette :focus-visible, .ribbon-border-fields :focus-visible, .ribbon-color-arrow:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: -2px;
+}
+@media (max-width: 850px) {
+  #menu-bar.ribbon-menu-bar { overflow-x: auto; scrollbar-width: none; }
+  .ribbon-menu-bar .menu-item.open > .menu-dropdown {
+    position: fixed;
+    top: var(--menu-top);
+    left: clamp(2px, var(--menu-left), max(2px, calc(100vw - 252px)));
+    max-height: calc(100dvh - var(--menu-top) - 4px);
+  }
+  .ribbon-menu-bar .menu-toolbox-toggle { position: sticky; right: 0; background: var(--ui-surface-raised); }
+}
+@media (max-width: 600px) {
+  .ribbon-menu-bar .menu-dropdown {
+    width: min(252px, calc(100vw - 4px));
+    min-width: 0;
+    overflow: auto;
+  }
+  .ribbon-menu-bar .md-sub { flex-wrap: wrap; }
+  .ribbon-menu-bar .md-sub > .md-icon { top: 13px; }
+  .ribbon-menu-bar .md-sub > .md-sub-panel {
+    position: static;
+    flex: 0 0 100%;
+    min-width: 0;
+    margin-top: 4px;
+    box-shadow: none;
+  }
+  .ribbon-menu-bar .md-label { white-space: normal; overflow-wrap: anywhere; }
+  .ribbon-menu-bar .md-shortcut { padding-left: 6px; }
+}
+@media (pointer: coarse) {
+  #menu-bar.ribbon-menu-bar { height: 40px; }
+  .ribbon-menu-bar .menu-item > .ribbon-menu-trigger { width: 24px; }
+}
+@media (forced-colors: active) {
+  .ribbon-tab[aria-selected="true"], .ribbon-command[aria-pressed="true"] { outline: 2px solid Highlight; }
+}

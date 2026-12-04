@@ -422,6 +422,10 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
     if let Some(v) = json_bool(json, "kerning") {
         mods.kerning = Some(v);
     }
+    // [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(감사 D5 — 모델·파서·저장은 있었고 수정 키만 없었다)
+    if let Some(v) = json_bool(json, "useFontSpace") {
+        mods.use_font_space = Some(v);
+    }
     // 언어별 배열
     if let Some(arr) = json_u16_array(json, "fontIds") {
         mods.font_ids = Some(arr);

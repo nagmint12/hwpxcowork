@@ -3,7 +3,7 @@ import { closeToolbarSplitMenus } from './toolbar-split-menu.ts';
 const SCROLL_EPSILON = 1;
 const SCROLL_ANIMATION_DURATION_MS = 240;
 const SCROLL_EXIT_CLASS = 'tb-scroll-nav-transitioning-out';
-const DIVIDER_SELECTOR = ':scope > .tb-sep';
+const DIVIDER_SELECTOR = ':scope > .tb-sep, :scope > #command-ribbon > .ribbon-sep';
 
 type ScrollDirection = -1 | 1;
 
@@ -127,7 +127,7 @@ export class IconToolbarScroller {
     if (!this.overflowing) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const command = target.closest('.tb-btn') as HTMLElement | null;
+    const command = target.closest<HTMLElement>('.tb-btn, .ribbon-command, .ribbon-style-list');
     if (!command || !this.track.contains(command)) return;
 
     this.cancelScrollAnimation();

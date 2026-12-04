@@ -17,7 +17,7 @@ import { normUnit, normNotes, insertUnitParagraph, attachNotes, addChartCaption 
 import { normSvg, renderSvg, FigureError } from './figure-svg.js';
 import { imageForModel } from './image-convert.js';
 import { Attachments, displayName, safeExt } from './attachments.js';
-import { openSkillArchive, skillText } from './skill-archive.js';
+import { openSkillArchive, skillText, SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
 import * as MT from './memotext.js';
 import { josa } from './josa.js';
 import { validateFormatSpec, forcedPageBreak } from '../engine/formatting.js';
@@ -26,11 +26,14 @@ import { needsFormatting, LEAN_FORMATTING_NOTE } from './ai.js';
 import { validEditUsage } from './edit-usage.js';
 import { normalizeTableOps } from './table-schema.js';
 import { normalizePageLayoutOps } from './page-layout-schema.js';
-import { getPageLayout, editPageLayout, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, remapLayoutOps } from '../engine/page-layout.js';
-import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES } from '../engine/toc.js';
+import { getPageLayout, editPageLayout, pageLayoutFingerprint, pageLayoutStateFingerprint, structureObjectsFingerprint, pageLayoutState, remapLayoutOps, retargetCodeOps, isAgencyInsertion, isBlankNewDocument, firstParagraphHoldsNoContent } from '../engine/page-layout.js';
+import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, containerFromBytesSync, importRegionXml, preserveTocFormatting, validateTocQuality, tocRole, TOC_STYLE_NAMES, tocCommandStyles, applyTocLevels, inferTocLevels, tocRowSources, shiftTocPageNumbers } from '../engine/toc.js';
 import { readZipSync } from '../engine/zip-sync.js';
 import { agencySkillOn, agencySkillFromConfig, setAgencySkill } from './agency-flag.js';
-import { refreshTocInEngine, createTocInEngine, lineCountsInEngine, hwpToHwpxInEngine } from './toc-engine.js';
+import { planTableLook, applyTableLook } from '../engine/agency/table-look.js';
+import { TableLookSchema, namedSkeleton } from './agency-look.js';
+import { maskText } from './agency-skill.js';
+import { refreshTocInEngine, createTocInEngine, lineCountsInEngine, hwpToHwpxInEngine, visiblePagesInEngine } from './toc-engine.js';
 import { tutorialConfig, shareAgentMatches } from './tutorial.js';
 import { legacyTutorialFolder, legacyTutorialTemplate } from './tutorial-catalog.js';
 import { openServiceApiTools } from './api-service-tools.js';
@@ -55,6 +58,7 @@ import { VersionedPayloads, PAYLOAD_CACHE_ON, contentTag } from './json-compress
 // 외부 JSON/HTTP에서 만들 수 없는 서버 API 실행 표식. 서버 AI 선점의 run과 함께 검사한다.
 import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQuestionUsage } from './request-question.js';
 import { hwpxRequestEnd } from './telemetry.js';
+import { finalReviewBody, reviewCanRepeat, reviewReady, reviewTokens } from './final-review.js';
 
 const API_SERVER_RUN = Symbol('api-server-run');
 
@@ -83,18 +87,43 @@ function deepFreeze(root) {
  * [hwpx-cowork] 2026-12-03 기관 서식 skill: .skill(zip) 바이트에서 SKILL.md 옆의 자료 하나를 동기로(제안 반영은 문서 큐 안 동기 길이다).
  * 경로 규칙·한도는 server/skill-archive.js openSkillArchive 와 같다(절대·상위 경로 거절, SKILL.md 하나, 자료 하나 8MB)
  */
-function skillResourceSync(bytes, resource, name = '') {
-  const fail = (m) => new ServiceError('SKILL_RESOURCE', m);
+function skillResourceSync(bytes, resource, skeletonName) {
+  // [hwpx-cowork] 2026-12-04 직접 제안의 오류에도 외부 skill의 역할명·파일명에 남은 연락처를 그대로 싣지 않는다.
+  const fail = (m) => new ServiceError('SKILL_RESOURCE', maskText(m));
   if (/(^\/|\\|(^|\/)\.\.?($|\/)|:)/.test(String(resource))) throw fail('스킬 안에 안전하지 않은 경로입니다');
-  let zip; try { zip = readZipSync(bytes); } catch { throw fail(`첨부 ${name} 는 .skill(zip) 묶음이 아닙니다`); }
+  // [hwpx-cowork] 2026-12-04 스타일 들여오기도 자료를 메모리에 풀기 전에 묶음 한도를 적용한다.
+  if (bytes.length > 16 * 1048576) throw fail('skill 묶음이 16MB를 넘습니다');
+  let zip; try { zip = readZipSync(bytes, SKILL_ARCHIVE_LIMITS); } catch { throw fail('skill 묶음의 경로·크기 또는 ZIP 형식을 확인하세요'); }
   const names = [...zip.files.keys()];
   const mains = names.filter((n) => /(^|\/)SKILL\.md$/i.test(n));
   if (mains.length !== 1) throw fail('SKILL.md 가 하나 있는 스킬 묶음이 필요합니다');
   const root = mains[0].slice(0, mains[0].lastIndexOf('/') + 1);
+  // [hwpx-cowork] 2026-12-04 직접 제안·기존 대기 제안도 뼈대 이름과 실제 묶음 파일의 대응을 검사한다.
+  if (skeletonName != null) {
+    let manifest;
+    try { manifest = JSON.parse(Buffer.from(zip.files.get(root + 'agency/manifest.json')).toString('utf8')); }
+    catch { throw fail('뼈대가 등록된 기관 서식 묶음이 필요합니다'); }
+    let named;
+    try { named = namedSkeleton(Array.isArray(manifest?.skeletons) ? manifest.skeletons : [], skeletonName); }
+    catch (e) { throw fail(e.message); }
+    if (resource !== named.resource) throw fail('뼈대 이름과 요청한 파일이 다릅니다');
+  }
   const data = zip.files.get(root + resource);
   if (data == null) throw fail(`스킬 안에 ${resource} 가 없습니다(있는 자료: ${names.filter((n) => n.startsWith(root)).map((n) => n.slice(root.length)).slice(0, 20).join(', ')})`);
   if (data.length > 8 * 1048576) throw fail('스킬 자료 하나는 8MB까지 읽을 수 있습니다');
-  return Buffer.from(data);
+  // [hwpx-cowork] 2026-12-03 자동 자리 치환은 학습 때 등록한 이름에만 적용한다. 다른 skill 자료의 중괄호는 본문이다.
+  const slotNames = new Set();
+  // [hwpx-cowork] 2026-12-04 역할 스타일 이름(manifest.styles) — 묶음의 HWPX 에서 스타일을 들여올 때 그 이름만(engine/page-layout.js styles import)
+  const roleStyles = new Set();
+  const manifest = /^agency\/[^/]+\.hwpx$/.test(resource) && zip.files.get(root + 'agency/manifest.json');
+  if (manifest) {
+    let m;
+    try { m = JSON.parse(Buffer.from(manifest).toString('utf8')); }
+    catch { if (resource === 'agency/example.hwpx') throw fail('기관 서식 skill의 자리 목록을 읽지 못했습니다.'); m = null; }
+    if (resource === 'agency/example.hwpx') for (const s of m?.slots || []) slotNames.add(s.name);
+    for (const s of Array.isArray(m?.styles) ? m.styles : []) if (typeof s?.name === 'string' && s.name) roleStyles.add(s.name);
+  }
+  return { bytes: Buffer.from(data), slotNames, roleStyles };
 }
 
 export class ServiceError extends Error {
@@ -130,8 +159,9 @@ const SETTING_VALUES = {
   aiMemo: ['summary', 'detail', 'none'], // 결과 요약 | 요약 + 반영 목록 | 작업 목록에만
   aiQuick: ['send', 'compose'],       // AI 빠른 작업(검토·문장 고쳐 쓰기·다듬기): 누르면 바로 보내기 | 요청 창에서 확인 후 보내기(화면만 쓴다)
   aiApply: ['manual', 'auto'],        // AI 작업 완료 때 권장안을 자동 반영(비교안은 사람이 선택)
+  aiFinalReview: [false, true],
 };
-const SETTING_KEYS = ['editMode', 'editors', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply'];
+const SETTING_KEYS = ['editMode', 'editors', 'track', 'exportKind', 'aiMemo', 'aiQuick', 'aiApply', 'aiFinalReview'];
 const EDITORS_MAX = 200; const EDITOR_NAME_MAX = 100;
 const NO_EDIT_MESSAGE = '이 문서의 수정 권한이 없습니다(문서 설정)';
 // 설정 이름 → 기록(activity)에 쓰는 사람 말
@@ -142,11 +172,17 @@ const SETTING_LABELS = {
   aiMemo: ['AI 작업 메모', { summary: '결과 요약만', detail: '요약 + 반영 목록', none: '작업 목록에만' }],
   aiQuick: ['AI 빠른 작업', { send: '누르면 바로 보내기', compose: '요청 창에서 확인 후 보내기' }],
   aiApply: ['AI 자동 반영', { manual: '직접 반영', auto: '자동 반영' }],
+  aiFinalReview: ['반영 후 최종 검토', { false: '끔', true: '켬' }],
 };
 const nowIso = () => new Date().toISOString();
 const TITLE_MAX = 100;
 /** 새 문서 틀(한/글이 새 문서로 저장한 빈 HWPX — 기본 글꼴·스타일·A4 쪽) */
 const BLANK_HWPX = fileURLToPath(new URL('./templates/blank.hwpx', import.meta.url));
+// [hwpx-cowork] 2026-12-04 새 표 edits 를 미리 해 볼 빈 문서(한 번 읽어 둔다)
+let blankBytesCache = null;
+const blankTemplateBytes = () => (blankBytesCache ??= fs.readFileSync(BLANK_HWPX));
+/** [hwpx-cowork] 2026-12-04 수준을 정한 차례 항목의 스타일 역할(apply_styles 의 l1·l2·l3 — 4 이상은 l3) | null(수준을 정하지 않은 문단) */
+const tocLevelRole = (state, ref) => { const lv = state?.levelOf?.get(ref); return lv ? (lv === 1 ? 'l1' : lv === 2 ? 'l2' : 'l3') : null; };
 /** 문서 제목: 제어 문자를 빼고 공백을 하나로, 앞뒤 공백·끝의 .hwpx 를 떼고 TITLE_MAX 글자까지(비면 '') */
 const normTitle = (v) => cpSlice(String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.hwpx$/i, '').trim(), 0, TITLE_MAX).trim();
 /** 파일 이름에 못 쓰는 글자(\ / : * ? " < > |)는 _ 로 */
@@ -246,7 +282,7 @@ function nestedParas(p) {
   return out;
 }
 
-function normTable(t) {
+function normTable(t, storedLook = null, doc = null) {
   if (!t || !Array.isArray(t.rows) || !t.rows.length) throw new ServiceError('BAD_TABLE', '표 행(rows)이 필요합니다');
   // 칸 글의 줄바꿈은 칸 안 줄 나눔(hp:lineBreak — engine/doc.js inlineXml)으로 지킨다(2026-11-20: 예전에는 공백으로 바꿔 머리 칸 「t/F⏎(사후검정)」이 한 줄이 됐다 —
   // docs/MCP_REDESIGN_2026-11-16.md §20). 줄 끝 \r\n 은 \n 으로
@@ -254,14 +290,68 @@ function normTable(t) {
   const cols = Math.max(...rows.map((r) => r.length));
   if (!cols) throw new ServiceError('BAD_TABLE', '표 열이 없습니다');
   const norm = rows.map((r) => [...r, ...Array(cols - r.length).fill('')]);
-  const headerRows = Math.max(0, Math.min(norm.length, intOr(t.headerRows, 1)));
+  // [hwpx-cowork] 2026-12-04 머리행 생략을 묶음 조회 뒤에 해석한다. 예전 고정 꼴은 머리행 0으로 안내했다.
+  const agency = agencySkillOn();
+  // [hwpx-cowork] 2026-12-04 REST에서도 꺼진 표 후속 편집을 일반 표 성공으로 처리하지 않는다.
+  if (!agency && t.edits != null) throw new ServiceError('BAD_TABLE', '기관 서식 기능이 꺼져 표 edits를 사용할 수 없습니다');
+  const headerRows = Math.max(0, Math.min(norm.length, intOr(t.headerRows, agency && t.look ? t.look.header_rows ?? (t.look.kind === 'fixed' ? 0 : 1) : 1)));
   // 캡션은 제목 글만 — 번호('[표 3]'·'표 3.')는 문서에 넣을 때 한글 자동 번호가 단다
   // 단위 줄(unit)·주석(notes — 줄 배열)은 준 것만 싣는다(2026-11-17, §10.4 나-8 — 놓는 꼴은 engine/captions-notes.js). 없으면 예전 제안과 같은 꼴
   const unit = normUnit(t.unit); const notes = normNoteLines(t.notes, 'BAD_TABLE');
   const merges = normMerges(t.merges, norm.length, cols);
   const like = typeof t.like === 'string' && t.like.trim() ? t.like.trim() : null;
-  return { rows: norm, headerRows, caption: stripCaptionNumber(MT.xmlSafe(t.caption || '').replace(/\s*\n\s*/g, ' ')).slice(0, 300), ...(unit ? { unit } : {}), ...(notes ? { notes } : {}),
-    ...(merges ? { merges } : {}), ...(like ? { like } : {}) };
+  // [hwpx-cowork] 2026-12-03 표 꼴(engine/agency/table-look.js — 기관 서식 skill 이 켜졌을 때만): MCP 가 묶음의 꼴 이름을 JSON 으로 풀어 온다. 새 쪽에서 시작(pageBreakBefore)
+  let look = null;
+  let lookMerges = [];
+  let pictureAids;
+  if (agency && t.look != null) {
+    if (like) throw new ServiceError('BAD_TABLE', 'like와 look 가운데 하나를 선택하세요');
+    if (typeof t.look !== 'object' || !t.look.kind) throw new ServiceError('BAD_TABLE', '표 꼴(look)이 풀리지 않았습니다 — {attachment_id, name} 은 MCP edit 로 주세요');
+    // [hwpx-cowork] 2026-12-04 이미 대기 중인 앞 판 제안은 칸 글만 고쳐도 반영할 수 있다. 새 요청에서는 인라인 바이트를 받지 않는다.
+    let candidate = t.look;
+    const legacyImages = new Map();
+    if (candidate === storedLook && candidate.cells?.some(row => row.some(c => c?.pictures?.some(p => p.image_data)))) {
+      candidate = structuredClone(candidate);
+      for (const row of candidate.cells) for (const cell of row) for (const pic of cell?.pictures || []) {
+        if (pic.image_data) { legacyImages.set(pic.image, pic.image_data); delete pic.image_data; }
+      }
+    }
+    const parsed = TableLookSchema.safeParse(candidate);
+    if (!parsed.success) throw new ServiceError('BAD_TABLE', `표 꼴 항목을 확인하세요(${parsed.error.issues[0].path.join('.')})`);
+    look = parsed.data;
+    if (t.totalRow != null && look.kind !== 'grid') throw new ServiceError('BAD_TABLE', 'total_row는 자료 표 꼴(grid)에만 지정하세요');
+    delete look.columns;
+    const pics = new Map();
+    if (look.text_cells) look.text_cells = look.text_cells.map(({ chars, ...c }) => c);
+    for (const row of look.cells || []) for (const cell of row) for (const pic of cell?.pictures || []) {
+      const { image } = pic;
+      if (legacyImages.has(image)) { pic.image_data = legacyImages.get(image); continue; }
+      if (!t.pictureAids || !Object.hasOwn(t.pictureAids, image) || typeof t.pictureAids[image] !== 'string') throw new ServiceError('BAD_TABLE', '칸 그림이 있는 꼴은 skill 첨부와 꼴 이름으로 선택하세요');
+      pics.set(image, t.pictureAids[image]);
+    }
+    if (pics.size) pictureAids = Object.fromEntries(pics);
+    try {
+      const plan = planTableLook(look, norm.length, cols, { headerRows, merges, totalRow: t.totalRow, lastLabel: norm.at(-1)[0] });
+      lookMerges = plan.merges;
+      if (plan.merges.length) normMerges([...(merges || []), ...plan.merges], norm.length, cols);
+    } catch (e) { throw new ServiceError('BAD_TABLE', `표 꼴: ${e.message}`); }
+  }
+  // [hwpx-cowork] 2026-12-04 같은 호출에서 만든 표의 후속 고치기(edits — table_edit 의 ops): 꼴을 지금 검사하고 같은 크기의 빈 표에 미리 해 본다(범위 밖·합친 칸 자르기 등)
+  let edits = null;
+  if (agency && t.edits != null) {
+    try { edits = normalizeTableOps(t.edits); } catch (e) { throw new ServiceError('BAD_TABLE', `표 edits 가 올바르지 않습니다: ${e.issues?.map((x) => `${x.path.join('.')} ${x.message}`).join('; ') || e.message}`); }
+    try {
+      // [hwpx-cowork] 2026-12-04 실제 문서의 스타일·본보기와 요청한 병합·캡션을 갖춘 사본에서 검사한다.
+      const scratch = new HwpxDoc(containerFromBytesSync(doc ? docBytesSync(doc) : blankTemplateBytes()));
+      const mergedCells = merges || (like ? scratch.tableMergesLike(like, norm.length, cols) : []);
+      const made = scratch.insertTableAfter(0, scratch.sections[0].bodyParas.length - 1, { rows: norm, headerRows, caption: t.caption, like });
+      for (const m of [...(mergedCells || []), ...lookMerges]) { const [row_from, col_from, row_to, col_to] = m.match(/\d+/g).map(Number); scratch.editTable(made.tableKey, [{ op: 'merge', range: { row_from, row_to, col_from, col_to } }]); }
+      scratch.editTable(made.tableKey, edits, { dryRun: true });
+    } catch (e) { throw new ServiceError('BAD_TABLE', `표 edits 를 미리 해 보지 못했습니다: ${e.message}`); }
+  }
+  return { rows: norm, headerRows, caption: stripCaptionNumber(MT.xmlSafe(t.caption || '').replace(/\s*\n\s*/g, ' ')).slice(0, 300), ...(unit ? { unit } : {}), ...(notes ? { notes } : {}), ...(edits ? { edits } : {}),
+    ...(merges ? { merges } : {}), ...(like ? { like } : {}), ...(look ? { look } : {}), ...(pictureAids ? { pictureAids } : {}),
+    ...(look && typeof t.totalRow === 'boolean' ? { totalRow: t.totalRow } : {}), ...(agency && typeof t.pageBreakBefore === 'boolean' ? { pageBreakBefore: t.pageBreakBefore } : {}) };
 }
 
 /** 표 열쇠('s1/p7#t0' — 꼬리 포함)를 구역 sec 의 본문 body 뒤에 문단 by 개가 들어간 뒤의 주소로 */
@@ -584,7 +674,7 @@ export class Service {
   _settingDefaults() {
     const d = this.cfg?.documents && typeof this.cfg.documents === 'object' ? this.cfg.documents : {};
     const pick = (v, key) => (SETTING_VALUES[key].includes(v) ? v : SETTING_VALUES[key][0]);
-    return { editMode: pick(d.defaultEditMode, 'editMode'), editors: 'all', track: pick(d.defaultTrack, 'track'), exportKind: pick(d.defaultExportKind, 'exportKind'), aiMemo: pick(d.defaultAiMemo, 'aiMemo'), aiQuick: pick(d.defaultAiQuick, 'aiQuick'), aiApply: pick(d.defaultAiApply, 'aiApply') };
+    return { editMode: pick(d.defaultEditMode, 'editMode'), editors: 'all', track: pick(d.defaultTrack, 'track'), exportKind: pick(d.defaultExportKind, 'exportKind'), aiMemo: pick(d.defaultAiMemo, 'aiMemo'), aiQuick: pick(d.defaultAiQuick, 'aiQuick'), aiApply: pick(d.defaultAiApply, 'aiApply'), aiFinalReview: false };
   }
 
   /** 저장된 설정(옛 문서는 없음) → 다섯 값이 다 있는 설정. 모르는 값은 기본값으로 */
@@ -953,7 +1043,21 @@ export class Service {
     }
     if (ctx.dirty && ctx.formatting) meta.formatVersion = meta.version;
     this._sealEditBatch(ctx);
+    // 반영과 같은 저장에 검토 예약을 남긴다. 공유 문서 저장이 성공한 뒤에만 새 AI 작업을 보낸다.
+    const queuedReviews = [];
+    if (meta.settings?.aiFinalReview && !meta.tutorial && !meta.tutorialSession) {
+      for (const r of reqs) {
+        if (r.finalReviewOf || r.lastFinalReview || r.finalReviewQueued || r.status !== 'done') continue;
+        const proposals = this._reqProposals(meta, r);
+        const justApplied = ctx.dirty && proposals.some(p => p.status === 'applied' && p.appliedVersion === meta.version);
+        if ((justApplied || ctx.resolvedNow.some(x => x.rid === r.rid)) && reviewReady(r, proposals, true)) {
+          r.finalReviewQueued = true;
+          queuedReviews.push(r);
+        }
+      }
+    }
     this.store.saveMeta(meta);
+    for (const r of queuedReviews) this.dispatchFinalReview(ctx.id, r.rid);
     // 실시간 밀어 넣기(live.js — ctx.liveSeq)면 그 차례를 싣는다: 보낸 창은 제 커밋으로 알아보고 다시 열지 않는다
     if (ctx.dirty && (ctx.formatting || ctx.autoApplied?.length)) this.hub.broadcast(ctx.id, { type: 'doc', action: 'changed', version: meta.version, ...(ctx.formatting ? { formatVersion: meta.formatVersion, formatting: true } : {}), by: ctx.by, changed: [...ctx.changed], ...(ctx.liveSeq != null ? { live: true, seq: ctx.liveSeq } : {}) });
     const m = ctx.madeMilestone;
@@ -1208,6 +1312,36 @@ export class Service {
   }
 
   /**
+   * [hwpx-cowork] 2026-12-04 빈 문서 맨 앞의 작업 기록 메모 문단 — 메모 id 를 돌려준다.
+   *  ① 첫 문단(s0/p0)에 글·개체가 없고 이 요청의 대기 제안이 그 문단 안에 쓰지 않으면(넣기만 — 'after s0/p0') 그 문단을 메모 문단으로:
+   *     붙은 글 없는 메모 + 줄 간격 0%. 빈 첫 줄이 화면에서 사라지고 내용은 넣기 그대로 그 뒤.
+   *  ② 첫 문단에 이미 내용이 있거나(자동 반영 — 같은 반영에서 내용이 먼저) 대기 제안이 그 문단 안에 쓰면(빈 첫 문단에 제목 쓰기·서식 등 —
+   *     논문 실험의 꼴) 맨 앞에 새 문단을 넣어(구역·단 정의는 새 첫 문단으로 — engine insertParagraphAfter atStart) 메모 문단으로 쓰고,
+   *     본문 주소를 모두 한 칸 민다(_layoutRemap — 제안·요청·메모 주소). AI 가 s0/p0 이라 부른 문단은 그대로 내용 문단(s0/p1)이 된다.
+   *  메모 문단의 줄 간격을 바꾸지 못하면(옛 머리 등) 메모만 두고 넘어간다(요청·반영은 막지 않는다).
+   */
+  _emptyDocMemo(ctx, r, text) {
+    const { doc, meta } = ctx;
+    const FIRST = 's0/p0';
+    const hits = (v, k = null) => !['after', 'from', 'to', 'resource', 'attachment_id'].includes(k) && (
+      (typeof v === 'string' && (v === FIRST || v.startsWith(`${FIRST}/`) || v.startsWith(`${FIRST}#`)))
+      || (Array.isArray(v) && v.some((x) => hits(x)))
+      || (!!v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).some(([kk, x]) => hits(x, kk))));
+    const writesFirst = this._reqProposals(meta, r).some((p) => p.status === 'pending' && (p.type === 'page_layout'
+      ? (p.pageLayout?.ops || []).some((o) => hits(o))
+      : !p.afterRef && hits(p.ref)));
+    if (!firstParagraphHoldsNoContent(doc) || writesFirst) {
+      const before = doc.sections[0].bodyParas.length;
+      this._engine(() => doc.insertParagraphAfter(0, -1, '', { atStart: true }));
+      this._layoutRemap(ctx, Array.from({ length: before }, (_, i) => ({ old: [0, i], to: [0, i + 1] })), new Map(), []);
+    }
+    const id = this._engine(() => doc.addMemo(FIRST, { start: 0, end: 0, author: r.by, text }));
+    try { this._engine(() => doc.formatParagraphs([FIRST], { paragraph: { lineSpacing: { type: 'PERCENT', value: 0 } } })); }
+    catch (e) { console.warn('[hwpx] 작업 기록 메모 문단 줄 간격 0% 를 넣지 못했습니다:', e?.message || e); }
+    return id;
+  }
+
+  /**
    * 작업 기록 메모를 다시 쓴다(없으면 만든다 — 요청마다 메모 하나, V3 §9.3). 반영한 제안만 적고(거절은 쓰지 않음), 해결 줄·요청 생애 이력을 단다.
    * 글 끝에는 그 메모의 스레드 블록(답글·해결, V3 §3.6)을 렌더러가 붙인다 — 상태가 바뀌어 다시 쓸 때마다 meta.memoThreads 에서
    * 다시 만들므로 답글이 사라지지 않는다. 먼저 이 요청의 옛 제안 메모(v0.3.0 까지)를 거둔다(_absorbProposalMemos — 작업 기록 메모가 지워진 요청도)
@@ -1235,6 +1369,17 @@ export class Service {
     // 문서 대화의 차례는 대화에 기록이 남으므로 한/글 문서에 작업 기록 메모를 새로 만들지 않는다(대화 설정 '작업 기록 메모'를 켠 차례만 — r.chat.memo)
     if (!create || (r.chat && !r.chat.memo) || !MT.shouldCreateRequestMemo(r, proposals, this._settings(meta).aiMemo)) return;
     const loc = this._targetLoc(doc, r); if (!loc) return;
+    // [hwpx-cowork] 2026-12-04 사용자 지시('AI 반영이 빈 문서에 가장 먼저 놓이면 메모를 줄 간격 0% 에서 문단을 바꾸고 넣게 — 모든 AI 반영에'):
+    // 빈 문서 맨 앞에서 시작한 요청(target.emptyDoc)의 작업 기록 메모는 맨 앞의 제 문단(줄 간격 0%, 붙은 글 없음)에 두고 AI 내용은 그 다음 문단부터.
+    // 실행기·모델과 관계없이 서버가 한 길로 한다(_emptyDocMemo). 그 밖의 요청은 종전대로 대상 글을 감싼다.
+    if (r.target?.emptyDoc && loc.ref === 's0/p0') {
+      // 요청이 끝난 뒤(완료·실패·취소)에만 만든다 — 메모 문단을 맨 앞에 넣으면(②) 본문 주소가 한 칸씩 밀리는데, AI 가 일하는 동안 밀면
+      // 그 AI 가 다음 호출에 예전 주소(s0/p0)로 낸 제안이 메모 문단을 가리킨다. 끝난 뒤에는 남은 대기 제안의 주소를 서버가 함께 옮긴다.
+      if (['pending', 'working'].includes(r.status)) return;
+      r.memoId = this._emptyDocMemo(ctx, r, render(r, proposals, opts));
+      ctx.dirty = true;
+      return;
+    }
     r.memoId = this._engine(() => doc.addMemo(loc.ref, { start: loc.start, end: loc.end, author: r.by, text: render(r, proposals, opts) }));
     ctx.dirty = true;
   }
@@ -1380,6 +1525,11 @@ export class Service {
       if (Array.isArray(p.extraRefs)) {
         p.extraRefs = p.extraRefs.map((r) => { if (!r) return r; let gone = false; const v = map(r, () => { gone = true; }); if (gone) { p.insertedGone = true; return null; } return v; });
       }
+      // [hwpx-cowork] 2026-12-03 쪽 구성 제안이 여러 자리에 넣은 덩어리는 자기 기준과 함께 옮긴다.
+      if (p.layoutInsertions) {
+        const live = ref => { let lost = false; const to = map(ref, () => { lost = true; }); return lost ? null : to; };
+        p.layoutInsertions = p.layoutInsertions.map(b => ({ after: live(b.after), refs: b.refs.map(live).filter(Boolean) })).filter(b => b.after && b.refs.length);
+      }
       if (p.appliedRange?.ref) {
         let gone = false; const v = map(p.appliedRange.ref, () => { gone = true; });
         if (gone) { delete p.appliedRange; p.refGone = true; } else p.appliedRange.ref = v;
@@ -1387,7 +1537,7 @@ export class Service {
       // [hwpx-cowork] 대기 쪽 구성 제안 ops 안의 문단 주소(구역 나누기 before_ref·개체 → 본문 at·drop·remove_rest.at — 주소를 바꾸는 op 앞의 것만,
       // engine/page-layout.js remapLayoutOps). 기대는 상태 지문 v2(pageLayout.state)로 낸 제안만 — 예전 제안은 문단 수가 바뀌면 어차피 STALE 이다(2026-11-17)
       if (p.type === 'page_layout' && p.status === 'pending' && p.pageLayout?.state?.v === 2 && !p[LAYOUT_SELF]) {
-        const out = remapLayoutOps(p.pageLayout.ops, (r) => { let gone = false; const v = map(r, () => { gone = true; }); return gone ? null : v; });
+        const out = remapLayoutOps(p.pageLayout.ops, (r) => { let gone = false; const v = map(r, () => { gone = true; }); return gone ? null : v; }, agencySkillOn());
         if (out.changed || out.lost) p.pageLayout.ops = out.ops;
         if (out.lost) p.lost = true;
       }
@@ -1698,7 +1848,7 @@ export class Service {
     const before = new Set(doc.changes().map((c) => c.id));
     const refs = []; let at = pr.body;
     for (const line of lines) {
-      const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, at, line, { author, ...(brk ? { trackBreak: true } : {}) }));
+      const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, at, line, { author, skipSpacerModel: true, ...(brk ? { trackBreak: true } : {}) }));
       at = parseRef(newRef).body;
       this._remapRefs(meta, pr.sec, (i) => (i >= at ? i + 1 : i));
       refs.push(newRef); ctx.changed.add(newRef);
@@ -2784,21 +2934,31 @@ export class Service {
       }
     } else if (type === 'page_layout') {
       const ops = normalizePageLayoutOps(inp.pageLayout?.ops);
+      // [hwpx-cowork] 2026-12-04 MCP 밖에서 직접 내는 제안도 기관 서식 스위치를 확인한다.
+      if (!agencySkillOn() && ops.some(op => op.op === 'skeleton' || (op.op === 'table_like' && op.edits)))
+        throw new ServiceError('BAD_ARGS', '기관 서식 기능이 꺼져 이 제안을 만들 수 없습니다');
+      // [hwpx-cowork] 2026-12-04(사용자 결정): skill 묶음 예시 범위 끼워 넣기는 현행대로 받는다(잠시 넣었던 거절을 되돌림)
       const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
-      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author }));
+      const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author, agencySkill: agencySkillOn() }));
       // fingerprint = 예전 지문(문단 수 포함 — 같으면 제안 때와 같은 상태라 바로 반영), state = 기대는 상태만(v2 — 같은 요청의 다른 제안이 먼저 반영돼
       // 문단 수만 바뀌어도 반영한다, engine/page-layout.js pageLayoutState·2026-11-17)
-      p.pageLayout = { ops, labels: dry.labels, fingerprint: pageLayoutStateFingerprint(doc), state: pageLayoutState(doc, ops) };
+      p.pageLayout = { ops, labels: dry.labels, fingerprint: pageLayoutStateFingerprint(doc), state: pageLayoutState(doc, ops, agencySkillOn()) };
+      // [hwpx-cowork] 2026-12-03 제안할 때 정말 빈 새 문서였는지 저장한다. 다른 본문을 먼저 반영해도 머리의 예정 자리를 안다.
+      if (agencySkillOn() && ops.some(o => ((o.op === 'insert_document' && (o.from || o.to)) || o.op === 'skeleton') && o.after === 's0/p0'))   // [hwpx-cowork] 2026-12-04 뼈대도 빈 첫 문단 자리에
+        p.pageLayout.fillFirst = dry.reports?.some(r => r.into_empty) || false;
       // 개체 → 본문(objects_to_body — engine/flow.js): 미리 해 본 결과 요약과, 그 개체가 제안 뒤 바뀌었는지 볼 지문을 남긴다
       if (dry.reports?.length) { p.pageLayout.result = dry.reports; p.pageLayout.objects = structureObjectsFingerprint(doc, ops); }
       // [hwpx-cowork] 스타일 들여오기·여러 문단 서식(styles·restyle — 2026-11-18)만 든 제안은 '쪽 구성'이 아니라 '서식'으로 보인다(카드·메모 글의 머리말 — web 은 title 이 없으면 '쪽 구성')
       const restyleOnly = ops.every((op) => op.op === 'styles' || op.op === 'restyle');
       if (restyleOnly) p.pageLayout.title = '서식';
-      else if (ops.every((op) => op.op === 'insert_document' || op.op === 'table_like' || (op.op === 'styles' && op.import && typeof op.import === 'object'))) p.pageLayout.title = '본문 추가';   // 문서 끼워 넣기(v3 실험 §21) — 카드 머리말
+      else if (ops.every((op) => op.op === 'insert_document' || op.op === 'table_like' || op.op === 'skeleton' || (op.op === 'styles' && op.import && typeof op.import === 'object'))) p.pageLayout.title = '본문 추가';   // 문서 끼워 넣기(v3 실험 §21) — 카드 머리말
       else if (ops.every((op) => op.op === 'figure_edit')) p.pageLayout.title = '그림 캡션';   // 그림 고치기(v3 §25) — 카드 머리말
+      else if (ops.every((op) => op.op === 'code' || op.op === 'insert_coded')) p.pageLayout.title = '조판 부호';   // [hwpx-cowork] 2026-12-04 조판 부호 op(§31) — 카드 머리말
       // 카드가 놓일 자리: 구역 op 는 그 구역 첫 문단, 서식 op 는 첫 대상의 본문 문단, 그림 고치기는 그 그림의 본문 문단
       const firstAt = ops.find((op) => op.op === 'restyle')?.at?.[0]; const firstRef = typeof firstAt === 'string' ? firstAt : firstAt?.table;
-      const insertAt = ops.find((op) => op.op === 'insert_document' || op.op === 'table_like')?.after ?? /^s\d+\/p\d+/.exec(String(ops.find((op) => op.op === 'figure_edit')?.figure ?? ''))?.[0];   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
+      const insertAt = ops.find((op) => op.op === 'insert_document' || op.op === 'table_like' || op.op === 'skeleton')?.after ?? /^s\d+\/p\d+/.exec(String(ops.find((op) => op.op === 'figure_edit')?.figure ?? ''))?.[0]   // 문서 끼워 넣기: 넣을 자리 앞 문단에 카드
+        // [hwpx-cowork] 2026-12-04 조판 부호 op: 그 부호의 본문 문단(부호를 든 새 문단은 넣을 자리 앞 문단)에 카드
+        ?? (() => { const c = ops.find((op) => op.op === 'code' || op.op === 'insert_coded'); return c ? /^s\d+\/p\d+/.exec(String(c.at ?? c.code ?? c.after ?? ''))?.[0] : undefined; })();
       const anchor = restyleOnly ? /^s\d+\/p\d+/.exec(String(firstRef ?? ''))?.[0] || (/^s(\d+)$/.test(String(firstRef ?? '')) ? `${firstRef}/p0` : null) : (insertAt || null);
       const section = ops[0].section ?? Number(/^s(\d+)/.exec(ops[0].before_ref)?.[1] || 0);
       p.ref = anchor && (() => { try { doc.resolve(anchor); return true; } catch { return false; } })() ? anchor : `s${section}/p0`; p.afterRef = p.ref;
@@ -2813,9 +2973,31 @@ export class Service {
       const styles = t.styles ? this._tocStyles(doc, t.styles) : null;
       p.ref = reg?.startRef || bodyRefOf(String(t.afterRef || 's0/p0')); p.afterRef = bodyRefOf(p.ref);
       const text = this._text(doc, p.ref);
-      const collectStyles = Array.isArray(t.collectStyles) ? [...new Set(t.collectStyles.map(String))] : [];
-      if (collectStyles.some(name => !doc.formattingCatalog().styles.some(s => s.name === name && s.type === 'PARA'))) throw new ServiceError('NO_STYLE', '차례에 모을 문단 스타일이 문서에 없습니다');
-      p.toc = { ...(reg ? { fieldId: reg.fieldId } : { create: true, collectStyles }), ...(styles ? { styles: styles.names } : {}), ...(t.oneLine ? { oneLine: true } : {}) };
+      // [hwpx-cowork] 2026-12-04 차례 수준: 항목은 스타일 이름(수준 1) 또는 { style, level }(1~9 — 엔진의 '차례 N' 규칙이 9까지). 수준을 하나라도 적었으면
+      // levels(스타일 → 수준)를 제안에 두고 반영할 때 차례 항목 꼴을 바꾼다(_tocLevelsStart·_tocLevelsFinish). 문자열만이면 예전과 같다(levels 없음)
+      const collectItems = (Array.isArray(t.collectStyles) ? t.collectStyles : []).map((x) => (x && typeof x === 'object' ? { style: String(x.style ?? ''), level: x.level } : { style: String(x) }));
+      const collectStyles = [...new Set(collectItems.map((x) => x.style))];
+      let levels = null;
+      if (collectItems.some((x) => x.level != null)) {
+        // [hwpx-cowork] 2026-12-04 constructor 같은 문단 스타일 이름도 원문 그대로 저장한다.
+        levels = Object.create(null);
+        for (const x of collectItems) {
+          const level = x.level ?? 1;
+          if (!Number.isInteger(level) || level < 1 || level > 9) throw new ServiceError('BAD_TOC_LEVEL', `차례 수준은 1~9 정수입니다: ${x.style} → ${MT.clip(String(x.level), 20)}`);
+          if (levels[x.style] != null && levels[x.style] !== level) throw new ServiceError('BAD_TOC_LEVEL', `스타일 「${x.style}」의 차례 수준을 두 가지(${levels[x.style]}·${level})로 적었습니다`);
+          levels[x.style] = level;
+        }
+      }
+      if (collectStyles.length) {
+        const available = new Set(doc.formattingCatalog().styles.filter(s => s.type === 'PARA').map(s => s.name));
+        if (collectStyles.some(name => !available.has(name))) throw new ServiceError('NO_STYLE', '차례에 모을 문단 스타일이 문서에 없습니다');
+        if (reg && levels && collectStyles.some(name => !tocCommandStyles(reg.command).includes(name)))
+          throw new ServiceError('BAD_TOC_LEVEL', '이 차례에서 모으는 스타일에만 수준을 정할 수 있습니다');
+      }
+      // 같은 호출(같은 요청)의 넣기와 차례(peers — proposeMany 가 적거나, 바로 반영 차례는 MCP 가 넘긴다): 같은 after 면 낸 차례대로 놓는다(_insertAfterRef)
+      const peers = !reg && Array.isArray(t.peers) ? t.peers.map(Number).filter((pid) => ctx.meta.proposals.some((q) => q.pid === pid && (q.rid ?? null) === (p.rid ?? null))) : [];
+      const order = peers.length && Number.isFinite(t.order) ? Number(t.order) : null;   // 번호 대신 쓸 자리(바로 반영 차례 — 뒤 op 의 첫 번호 − 0.5)
+      p.toc = { ...(reg ? { fieldId: reg.fieldId } : { create: true, collectStyles }), ...(levels ? { levels } : {}), ...(peers.length ? { peers } : {}), ...(order != null ? { order } : {}), ...(styles ? { styles: styles.names } : {}), ...(t.oneLine ? { oneLine: true } : {}) };
       memoLoc = { ref: p.ref, start: 0, end: cpLen(text) };
     } else if (type === 'table_edit') {
       // 있는 표 고치기(한/글 표 명령 — engine/table-edit.js): 표 열쇠·표 문단·표 칸 ref 로 표를 찾고, 문서를 바꾸지 않고 미리 해 봐서
@@ -2879,7 +3061,7 @@ export class Service {
         if (p.figure.nativeChart) this._engine(() => chartDimensions(doc, afterRef, p.figure.widthMm, p.figure.heightMm));
         if (fr) { const f = this._figureAt(doc, fr); p.figure.caption = ''; p.figure.replace = { binId: f.binId, n: f.n, caption: f.caption?.text || '' }; }
       } else {
-        p.table = normTable(inp.table);
+        p.table = normTable(inp.table, null, doc);
         // like(본보기 표 — 2026-11-20 §20): 만들 때 있는 표인지 본다(반영할 때 없으면 기본 본보기로 — engine/doc.js _tableModel)
         // 반영 때와 같은 기준(engine/doc.js _tableModel — 문단 없는 칸이 있는 표는 본보기가 못 된다)으로 본다: 만들 때 통과하고 반영 때 조용히 기본 본보기로 바뀌지 않게
         if (p.table.like && !doc._tableModel(p.table.like)?.picked) throw new ServiceError('BAD_TABLE', doc.tables().some((t) => t.key === p.table.like)
@@ -3068,15 +3250,26 @@ export class Service {
     const a = this._att(ctx.meta, aid);
     let bytes = this.attach.bytes(ctx.id, a);
     // [hwpx-cowork] 2026-12-03 기관 서식 skill: .skill 첨부 안의 HWPX(resource — 예: agency/example.hwpx). 묶음 한도는 server/skill-archive.js 와 같게
-    if (op?.resource) bytes = skillResourceSync(bytes, op.resource, a.name);
-    try { return new HwpxDoc(containerFromBytesSync(bytes)); }
-    catch (e) { throw new ServiceError('BAD_DOCUMENT', `첨부 ${aid}(${a.name || ''})${op?.resource ? ` 의 ${op.resource}` : ''}는 HWPX 문서가 아닙니다 — 빈 서식(download_attachment_file 'template')에 써서 올리세요: ${String(e?.message || e).slice(0, 120)}`); }
+    const resource = op?.resource ? skillResourceSync(bytes, op.resource, op.op === 'skeleton' ? op.name : null) : null;
+    try {
+      const doc = new HwpxDoc(containerFromBytesSync(resource?.bytes || bytes));
+      if (resource) { doc.agencySlotNames = resource.slotNames; doc.agencyRoleStyles = resource.roleStyles; }
+      return doc;
+    }
+    catch (e) {
+      // [hwpx-cowork] 2026-12-04 뼈대 파일 내용 오류에도 원본 파일명이나 XML 오류 글이 노출될 수 있다.
+      const safe = value => resource ? maskText(value) : String(value);
+      const message = `첨부 ${aid}(${safe(a.name || '')})${op?.resource ? ` 의 ${safe(op.resource)}` : ''}는 HWPX 문서가 아닙니다 — 빈 서식(download_attachment_file 'template')에 써서 올리세요: ${safe(e?.message || e).slice(0, 120)}`;
+      throw new ServiceError('BAD_DOCUMENT', message);
+    }
   }
 
   _layoutRemap(ctx, mapping, memoKeys, refMapping = []) {
     const refs = new Map(mapping.map(m => [m.old.join('/'), m.to]));
+    // [hwpx-cowork] 2026-12-04 표가 많은 문서에서 제안 주소마다 모든 안 문단을 다시 훑지 않는다.
+    const nestedRefs = new Map(refMapping.map(m => [m.old, m]));
     this._remapSectionsDeep(ctx.meta, (s,i,tail) => {
-      const ref = `s${s}/p${i}${tail}`, nested = refMapping.find(m => ref === m.old || ref.startsWith(m.old+'#'));
+      const ref = `s${s}/p${i}${tail}`, nested = nestedRefs.get(ref.split('#', 1)[0]);
       if (nested) {
         if (!nested.to) return null;
         const m = /^s(\d+)\/p(\d+)(.*)$/.exec(nested.to);
@@ -3138,13 +3331,19 @@ export class Service {
     if (p.toc?.create) return this._applyNewToc(ctx, p);
     const { doc, meta } = ctx;
     const regions = tocRegions(doc);
-    const reg = regions.find((r) => r.fieldId === p.toc?.fieldId) || (regions.length === 1 ? regions[0] : null);
+    // [hwpx-cowork] 2026-12-04 필드 번호로 찾고, 못 찾으면 하나뿐인 차례(운영과 같은 규칙 — 편집기 저장이 필드 번호를 다시 매겨도 새로 고침이 끊기지 않게).
+    // 수준 기억(meta.tocLevels)은 아래 _tocLevelsFor 가 모으는 스타일이 그대로인지 따로 본다
+    const reg = regions.find(r => r.fieldId === p.toc?.fieldId) || (regions.length === 1 ? regions[0] : null);
     if (!reg) throw new ServiceError('GONE', `제안 ${p.pid} 의 차례를 찾지 못했습니다(차례가 지워졌을 수 있음)`, 409);
     const sec = doc.sections[reg.sec]; const phys = physicalParas(sec);
     if (phys[reg.start].k !== 0 || !phys[reg.end].last) throw new ServiceError('TOC_TRACKED', '차례 앞뒤에 처리하지 않은 문단 나눔 변경 추적이 있습니다 — 먼저 수락·거절하세요', 409);
     const before = regionXml(doc, reg);
     if (/<hp:(insert|delete)(Begin|End)\b/.test(before)) throw new ServiceError('TOC_TRACKED', '차례 안에 처리하지 않은 변경 추적이 있습니다 — 먼저 수락·거절하세요(새로 고치면 차례 안 글은 다시 만들어집니다)', 409);
     const rec0 = phys[reg.start].rec.body; const recN = phys[reg.end].rec.body;
+    // [hwpx-cowork] 2026-12-04 차례 수준(스타일로 모은 항목): 이 제안이 적은 수준 → 서버 기억(meta.tocLevels — 이 차례 필드 id, 모으는 스타일이 그대로일 때만)
+    // → 지금 차례 꼴에서 읽은 수준(문서 안 기억 — 수준 2 이상이 있을 때만). 새로 고치기 전에 정한다(읽기는 지금 차례에서)
+    const levelNames = tocCommandStyles(reg.command);
+    const lv = this._tocLevelsFor(ctx, p, reg, levelNames);
     // 차례 문단에 달린 메모(한 문단 안에서 시작·끝)는 빼 두었다가 같은 차례 자리(번째 문단)에 다시 단다
     const inRegion = (ref) => { const m = /^s(\d+)\/p(\d+)/.exec(String(ref || '')); return !!m && Number(m[1]) === reg.sec && Number(m[2]) >= rec0 && Number(m[2]) <= recN; };
     const kept = [];
@@ -3170,13 +3369,15 @@ export class Service {
       try { doc.putMemo(ref, k.parts.start, k.parts.end, k.parts); } catch (e) { if (!(e instanceof EngineError)) throw e; }
     }
     const refs = Array.from({ length: count }, (_, i) => `s${reg.sec}/p${rec0 + i}`);
-    // ③ 차례 스타일
+    // [hwpx-cowork] 2026-12-04 ③' 차례 수준(스타일로 모은 항목 → 그 수준의 '차례 N' 꼴)
+    const lvState = lv ? this._tocLevelsStart(ctx, tocRegions(doc).find((r) => r.fieldId === reg.fieldId), lv.levels, levelNames) : null;
+    // ③ 차례 스타일(수준을 정한 항목은 그 수준의 스타일 — 글 모양으로 고르는 역할 대신)
     let styled = 0;
     if (p.toc.styles) {
       const { ids } = this._tocStyles(doc, p.toc.styles);
       const pick = { head: ids.title, l1: ids.level1, l2: ids.level2 || ids.level1, l3: ids.level3 || ids.level2 || ids.level1, item: ids.captions || ids.level1 };
       for (const ref of refs) {
-        const text = this._text(doc, ref); const role = tocRole(text); if (!role) continue;
+        const text = this._text(doc, ref); const role = tocLevelRole(lvState, ref) || tocRole(text); if (!role) continue;
         const styleId = pick[role]; if (!styleId) continue;
         const r = this._engine(() => doc.formatRange(ref, { start: 0, end: cpLen(text), styleId: String(styleId) }));
         if (r.changed) styled++;
@@ -3195,13 +3396,72 @@ export class Service {
         if (r.changed) squeezed++;
       });
     }
+    const levelReceipt = lvState ? this._tocLevelsFinish(ctx, reg.fieldId, lvState, lv) : null;
     const currentRegion = tocRegions(doc).find(r => r.fieldId === reg.fieldId) || { sec: reg.sec, start: reg.start, end: reg.start + count - 1 };
     const quality = validateTocQuality(doc, currentRegion, { expectedEntries: out.entries, checkLinks: true });
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `차례 결과 검증에 실패했습니다: ${quality.issues.map(i => i.code).slice(0, 4).join(', ')}`, 409);
-    p.tocUndo = { before, fieldId: reg.fieldId, afterText: this._tocText(doc, refs), count };
-    p.tocResult = { entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, formatting: preserved.receipt, validation: quality, ...(kept.length ? { memos: kept.length } : {}) };
+    p.tocUndo = { before, fieldId: reg.fieldId, afterText: this._tocText(doc, refs), count, ...(levelReceipt ? { levelsBefore: levelReceipt.memoryBefore ?? null } : {}) };
+    p.tocResult = { entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, formatting: preserved.receipt, validation: quality, ...(kept.length ? { memos: kept.length } : {}), ...(levelReceipt ? { levels: levelReceipt.receipt } : {}) };
     p.changeIds = [];
     ctx.changed.add(p.afterRef || refs[0]);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-04 새로 고칠 차례의 수준 → { levels: { 스타일: 수준 }, from: 'op'|'memory'|'document' } | null.
+   * ① 이 제안이 적은 수준 ② 서버 기억(meta.tocLevels[필드 id] — 기억한 스타일이 모두 이 차례가 모으는 스타일일 때만: 차례를 지우고 같은 id 로 다시 만든 경우를 거른다)
+   * ③ 지금 차례 꼴에서 읽은 수준(문서 안 — 내려받아 한/글로 저장했다 다시 올린 문서도, 수준 2 이상이 있을 때만). 편집기·한/글에서 새로 고치면 엔진 규칙대로 모두 수준 1 이 되는데,
+   * ②가 있으면 다음 AI 새로 고침에서 되살린다
+   */
+  _tocLevelsFor(ctx, p, reg, names) {
+    // [hwpx-cowork] 2026-12-04 일부 스타일의 수준만 고친 새로 고침은 나머지 스타일의 기억을 보존한다.
+    const explicit = p.toc?.levels;
+    if (explicit && Object.keys(explicit).some(n => !names.includes(n))) throw new ServiceError('STALE', '제안 뒤 차례에서 모으는 스타일이 바뀌었습니다', 409);
+    const memo = ctx.meta.tocLevels?.[reg.fieldId];
+    const keys = Object.keys(memo?.styles || {});
+    const remembered = keys.length && keys.every(n => names.includes(n)) ? memo.styles : null;
+    if (explicit) {
+      const previous = remembered || (!names.every(n => Object.hasOwn(explicit, n)) && this._engine(() => inferTocLevels(ctx.doc, reg, names)));
+      return { levels: { ...previous, ...explicit }, from: 'op' };
+    }
+    if (remembered) return { levels: remembered, from: 'memory' };
+    if (!names.length) return null;
+    const inferred = this._engine(() => inferTocLevels(ctx.doc, reg, names));
+    return inferred ? { levels: inferred, from: 'document' } : null;
+  }
+
+  /** [hwpx-cowork] 2026-12-04 차례 항목에 수준 꼴을 입힌다(engine/toc.js applyTocLevels) — 입히기 전 문서 바이트·차례 글을 쪽 번호 맞추기(_tocLevelsFinish)용으로 둔다 */
+  _tocLevelsStart(ctx, reg, levels, names) {
+    if (!reg) return null;
+    const before = docBytesSync(ctx.doc); const beforeXml = regionXml(ctx.doc, reg);
+    const res = this._engine(() => applyTocLevels(ctx.doc, reg, levels, names));
+    return { before, beforeXml, rows: res.rows, changed: res.changed, levelOf: new Map(res.rows.map((r) => [r.ref, r.level])) };
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-04 차례 수준 마무리: ① 쪽 번호 — 수준 꼴·스타일·한 줄로 입력이 차례 높이를 바꿔 뒤 쪽이 밀렸으면, 항목마다 원문(스타일 항목은 원문 문단,
+   * 링크 항목은 링크 대상)의 보이는 쪽 번호를 바꾸기 전·뒤 편집기 엔진으로 재어 그 차이만큼 항목 쪽 번호를 옮긴다(엔진이 정한 번호 규칙 — 개체는 개체 쪽 — 은 그대로)
+   * ② 기억(meta.tocLevels[필드 id] = { styles, from, at }) — 수준 없이 만든 새 차례면 같은 id 로 남은 낡은 기억만 지운다.
+   * → { memoryBefore(되돌리기용 — 없던 것이면 null), receipt: { from, matched, changed, pages? } | null } | null(바뀐 것 없음)
+   */
+  _tocLevelsFinish(ctx, fieldId, st, lv) {
+    const meta = ctx.meta; const had = !!meta.tocLevels && Object.hasOwn(meta.tocLevels, fieldId);
+    const memoryBefore = had ? structuredClone(meta.tocLevels[fieldId]) : null;
+    const drop = () => { delete meta.tocLevels[fieldId]; if (!Object.keys(meta.tocLevels).length) delete meta.tocLevels; };
+    if (!st) { if (!had) return null; drop(); return { memoryBefore, receipt: null }; }
+    let pages = 0;
+    const reg = tocRegions(ctx.doc).find((r) => r.fieldId === fieldId);
+    if (reg && regionXml(ctx.doc, reg) !== st.beforeXml) {
+      const src = this._engine(() => tocRowSources(ctx.doc, reg, st.rows));
+      const keys = [...src.keys()]; const pos = keys.map((k) => src.get(k));
+      let p0; let p1;
+      try { p0 = visiblePagesInEngine(st.before, pos); p1 = visiblePagesInEngine(docBytesSync(ctx.doc), pos); }
+      catch (e) { throw new ServiceError(e.code || 'ENGINE', e.message, e.code === 'NOT_READY' ? 501 : 409); }
+      const deltas = new Map();
+      keys.forEach((k, i) => { if (p0[i] != null && p1[i] != null && p1[i] !== p0[i]) deltas.set(k, p1[i] - p0[i]); });
+      if (deltas.size) pages = this._engine(() => shiftTocPageNumbers(ctx.doc, reg, deltas));
+    }
+    if (lv.from !== 'memory') (meta.tocLevels ||= {})[fieldId] = { styles: { ...lv.levels }, from: lv.from, at: nowIso() };
+    return { memoryBefore, receipt: { from: lv.from, matched: st.rows.length, changed: st.changed, ...(pages ? { pages } : {}) } };
   }
 
   /** 차례 글(문단 글을 줄로 이음) — 되돌리기 전에 그새 고쳤는지 본다 */
@@ -3215,7 +3475,9 @@ export class Service {
       p.toc.create = false; p.toc.fieldId = existing[0].fieldId;
       return this._applyToc(ctx, p);
     }
-    const anchor = parseRef(p.afterRef || p.ref);
+    // [hwpx-cowork] 2026-12-04 같은 호출의 넣기(peers)와는 낸 차례대로 — 번호가 앞선(먼저 낸) 형제 넣기가 이미 반영됐으면 그 꼬리 뒤(_insertAfterRef).
+    // peers 가 없으면(따로 낸 차례·예전 제안) 예전처럼 after 바로 뒤
+    const anchor = parseRef(p.toc.peers?.length ? this._insertAfterRef(ctx, p) || p.afterRef || p.ref : p.afterRef || p.ref);
     const sec = doc.sections[anchor.sec];
     if (!sec?.bodyParas[anchor.body]) throw new ServiceError('GONE', '차례를 넣을 문단이 없습니다', 409);
     // 스냅샷의 빈 문단에서 차례를 만들고, 생성 성공을 확인한 뒤에만 원본에 삽입한다.
@@ -3242,12 +3504,15 @@ export class Service {
     const count = last - first + 1;
     this._remapRefs(meta, anchor.sec, i => i > anchor.body ? i + count : i);
     const refs = Array.from({ length: count }, (_, i) => `s${anchor.sec}/p${first + i}`);
+    // [hwpx-cowork] 2026-12-04 차례 수준: 이 제안이 적은 수준만(새 차례 — 앞 기억은 없다. 같은 필드 id 로 남은 낡은 기억은 _tocLevelsFinish 가 지운다)
+    const lv = { levels: p.toc.levels || null, from: 'op' };
+    const lvState = lv.levels ? this._tocLevelsStart(ctx, created, lv.levels, p.toc.collectStyles || []) : null;
     let styled = 0, squeezed = 0;
     if (p.toc.styles) {
       const { ids } = this._tocStyles(doc, p.toc.styles);
       const pick = { head: ids.title, l1: ids.level1, l2: ids.level2 || ids.level1, l3: ids.level3 || ids.level2 || ids.level1, item: ids.captions || ids.level1 };
       for (const ref of refs) {
-        const text = this._text(doc, ref), styleId = pick[tocRole(text)];
+        const text = this._text(doc, ref), styleId = pick[tocLevelRole(lvState, ref) || tocRole(text)];
         if (styleId && this._engine(() => doc.formatRange(ref, { start: 0, end: cpLen(text), styleId: String(styleId) })).changed) styled++;
       }
     }
@@ -3258,11 +3523,12 @@ export class Service {
         if (n > 1 && text.trim() && this._engine(() => doc.formatRange(ref, { start: 0, end: cpLen(text), paragraph: { oneLine: true } })).changed) squeezed++;
       });
     }
-    const quality = validateTocQuality(doc, created, { expectedEntries: out.entries, checkLinks: true });
+    const levelReceipt = this._tocLevelsFinish(ctx, created.fieldId, lvState, lv);
+    const quality = validateTocQuality(doc, tocRegions(doc).find(r => r.fieldId === created.fieldId) || created, { expectedEntries: out.entries, checkLinks: true });
     if (!quality.ok) throw new ServiceError('TOC_QUALITY', `새 차례 검증 실패: ${quality.issues.map(i => i.code).join(', ')}`, 409);
     p.toc.fieldId = created.fieldId;
-    p.tocUndo = { created: true, fieldId: created.fieldId, afterText: this._tocText(doc, refs), count };
-    p.tocResult = { created: true, entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, validation: quality };
+    p.tocUndo = { created: true, fieldId: created.fieldId, afterText: this._tocText(doc, refs), count, ...(levelReceipt?.memoryBefore !== undefined ? { levelsBefore: levelReceipt.memoryBefore } : {}) };
+    p.tocResult = { created: true, entries: out.entries, paragraphs: count, startRef: refs[0], endRef: refs.at(-1), styled, squeezed, validation: quality, ...(levelReceipt?.receipt ? { levels: levelReceipt.receipt } : {}) };
     p.changeIds = []; ctx.changed.add(refs[0]);
   }
 
@@ -3304,6 +3570,11 @@ export class Service {
     const refs = Array.from({ length: recN - rec0 + 1 }, (_, i) => `s${reg.sec}/p${rec0 + i}`);
     if (this._tocText(doc, refs) !== u.afterText) throw new ServiceError('STALE', '새로 고친 뒤 차례가 다시 바뀌어 되돌릴 수 없습니다 — 이력 탭에서 그 시점으로 복구하세요', 409);
     replaceRegion(doc, reg, u.created ? '' : u.before);
+    // [hwpx-cowork] 2026-12-04 차례 수준 기억도 새로 고치기 전으로(levelsBefore 가 없는 예전 기록은 그대로)
+    if (u.levelsBefore !== undefined) {
+      if (u.levelsBefore) (meta.tocLevels ||= {})[u.fieldId] = structuredClone(u.levelsBefore);
+      else if (meta.tocLevels) { delete meta.tocLevels[u.fieldId]; if (!Object.keys(meta.tocLevels).length) delete meta.tocLevels; }
+    }
     const back = tocRegions(doc).find((r) => r.fieldId === u.fieldId);
     const oldCount = u.created ? 0 : back ? physicalParas(doc.sections[back.sec])[back.end].rec.body - rec0 + 1 : refs.length;
     const delta = oldCount - refs.length;
@@ -3358,7 +3629,10 @@ export class Service {
     if (notes && (prev?.replace || (src.replaceRef != null && src.replaceRef !== ''))) throw new ServiceError('BAD_FIGURE', '그림 바꾸기(replace)에는 주석(notes)을 줄 수 없습니다 — 그림 문단의 글은 그대로 둡니다');
     // 그림 교체 제안은 고쳐도 교체 대상·캡션(문서 캡션 그대로)을 지킨다
     if (prev?.replace) return { aid: a.aid, name: a.name, caption: '', widthMm, px: [info.width, info.height], ...source, replace: prev.replace };
-    return { aid: a.aid, name: a.name, caption, widthMm, px: [info.width, info.height], ...source, ...(notes ? { notes } : {}) };
+    // [hwpx-cowork] 2026-12-03 그림 문단 정렬(skill 그림 — 예시의 로고 문단 정렬)
+    const align = agencySkillOn() ? src.align ?? prev?.align : undefined;
+    if (align != null && !['LEFT', 'CENTER', 'RIGHT'].includes(align)) throw new ServiceError('BAD_FIGURE', '그림 정렬(align)은 LEFT·CENTER·RIGHT 입니다');
+    return { aid: a.aid, name: a.name, caption, widthMm, px: [info.width, info.height], ...source, ...(notes ? { notes } : {}), ...(align ? { align } : {}) };
   }
 
   /**
@@ -3549,7 +3823,7 @@ export class Service {
       }
     }
     try {
-      return await this.propose(id, { type: 'figure', afterRef: b.afterRef ?? b.ref, figure: { aid, caption: b.caption ?? '', widthMm, ...(chart ? { chart } : {}), ...(svgAid ? { svgAid } : {}), ...(has(b.replaceRef) ? { replaceRef: String(b.replaceRef) } : {}), ...(b.notes != null ? { notes: b.notes } : {}) }, reason: b.reason, rid: b.rid, memo: b.memo, note: b.note, applyNow: b.applyNow, bundle: b.bundle }, user, agent);
+      return await this.propose(id, { type: 'figure', afterRef: b.afterRef ?? b.ref, figure: { aid, caption: b.caption ?? '', widthMm, ...(b.align ? { align: b.align } : {}), ...(chart ? { chart } : {}), ...(svgAid ? { svgAid } : {}), ...(has(b.replaceRef) ? { replaceRef: String(b.replaceRef) } : {}), ...(b.notes != null ? { notes: b.notes } : {}) }, reason: b.reason, rid: b.rid, memo: b.memo, note: b.note, applyNow: b.applyNow, bundle: b.bundle }, user, agent);
     } catch (e) {
       for (const made of [uploaded, svgUploaded]) if (made) { try { await this.deleteAttachment(id, made.aid, user); } catch { /* 그대로 둔다 */ } }
       throw e;
@@ -3624,6 +3898,7 @@ export class Service {
   async propose(id, body, user, agent) {
     const out = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
+      if (body?.applyNow && body.rid != null && this._req(meta, body.rid).finalReviewOf) body = { ...body, applyNow: false };
       if (body?.applyNow) this._assertDirectApply(user, meta, agent);   // 만들고 바로 적용 = '기준에 바로 적용' 문(§4.3)
       const author = this.authorName(user, agent); const ctx = this._ctx(id, doc, meta, author);
       const p = this._proposeCore(ctx, body || {}, author);
@@ -3654,6 +3929,12 @@ export class Service {
       for (const it of items.flatMap((x) => (x?.fieldFill ? expandFieldFill(doc, x) : [x]))) {
         try { const p = this._proposeCore(ctx, { ...it, rid: rid ?? it.rid }, author); created.push(p); res.push({ ok: true, proposal: p }); }
         catch (e) { if (!(e instanceof ServiceError || e instanceof EngineError)) throw e; res.push({ ok: false, error: e.message, item: it }); }
+      }
+      // [hwpx-cowork] 2026-12-04 한 번에 낸 새 차례는 같이 낸 넣기와 낸 차례대로 놓인다(_insertAfterRef — 차례 항목은 반영 때 모으므로 반영은 맨 뒤여도 자리는 op 차례).
+      // 따로 낸(다른 호출의) 넣기와는 예전처럼 after 바로 뒤 — 앞선 호출의 본문 뒤로 밀리지 않게
+      for (const p of created) if (p.type === 'toc' && p.toc?.create) {
+        const peers = created.filter((q) => q !== p && (q.rid ?? null) === (p.rid ?? null)).map((q) => q.pid);
+        if (peers.length) p.toc.peers = [...new Set([...(p.toc.peers || []), ...peers])];
       }
       const rids = [...new Set(created.map((p) => p.rid).filter((x) => x != null))];
       for (const r of rids) this._noteRequestProposals(ctx, r, created.filter((p) => p.rid === r), author, agent, user);
@@ -3711,7 +3992,7 @@ export class Service {
    * 닫혔으면 제안으로 남긴다. 문서를 건드리기 전 오류는 그 제안에 적고 건너뛴다(_autoApplyProposals 와 같은 규칙)
    */
   _applyWanted(ctx, proposals, user, agent) {
-    const list = (proposals || []).filter((p) => p.applyNowWanted && p.status === 'pending'
+    const list = (proposals || []).filter((p) => p.applyNowWanted && p.status === 'pending' && !ctx.meta.requests.find(r => r.rid === p.rid)?.finalReviewOf
       && !(p.type === 'toc' && p.rid != null && ctx.meta.proposals.some(other => other.rid === p.rid && other.type !== 'toc' && other.status === 'pending'))).sort((a, b) => a.pid - b.pid);
     for (const p of list) delete p.applyNowWanted;
     if (!list.length || !this._canDirectApply(user, ctx.meta, agent)) return;
@@ -3730,7 +4011,10 @@ export class Service {
   /** 완료된 AI 결과만 자동 반영한다. 제안 생성 중에는 원문을 보존하고, 비교안·권한 밖 결과는 대기로 남긴다. */
   _autoApplyProposals(ctx, proposals, user, agent) {
     if (this._settings(ctx.meta).aiApply !== 'auto' || !this._canDirectApply(user, ctx.meta, agent)) return;
-    const todo = proposals.filter((p) => p.status === 'pending' && p.gid == null && !ctx.meta.requests.find(r => r.rid === p.rid)?.recoveryOf)
+    const todo = proposals.filter((p) => {
+      const request = ctx.meta.requests.find(r => r.rid === p.rid);
+      return p.status === 'pending' && p.gid == null && !request?.recoveryOf && !request?.finalReviewOf;
+    })
       .sort((a, b) => Number(a.type === 'toc') - Number(b.type === 'toc') || a.pid - b.pid);
     const ordered = this._orderedApplier(ctx, todo, ctx.by);
     for (const p of todo) {
@@ -3963,13 +4247,22 @@ export class Service {
    */
   _insertAfterRef(ctx, p) {
     const base = this._locate(ctx.doc, p, 'afterRef');
-    const adds = (q) => ['insert', 'table', 'figure'].includes(q.type) && !q.figure?.replace;
+    // [hwpx-cowork] 2026-12-03 문서 끼워 넣기·예시 표 본보기(쪽 구성 제안의 insert_document·table_like)도 형제다 — 반영 때 넣은 문단을 extraRefs 로 적는다.
+    // 운영 실험: 머리 표 넣기(#2)와 본문 넣기(#3~8)가 모두 's0/p0 뒤'였는데 본문이 머리 표 앞에 들어갔다
+    // [hwpx-cowork] 2026-12-04 새 차례(같은 호출의 넣기 peers 가 있는 것)도 형제다 — 그 peers 끼리만(앞선 호출의 본문 뒤로 밀리지 않게). 꼬리 = 만든 차례의 끝 문단
+    const tocPeer = (a, b) => a.type === 'toc' && Array.isArray(a.toc?.peers) && a.toc.peers.includes(b.pid);
+    // [hwpx-cowork] 2026-12-04 일반 기능인 부호 문단도 기관 서식 스위치와 관계없이 넣기 꼬리를 갖는다.
+    const adds = (q) => (['insert', 'table', 'figure'].includes(q.type) && !q.figure?.replace) || (q.type === 'page_layout' && (q.layoutInsertions?.length || (agencySkillOn() && q.extraRefs?.length)))
+      || (q.type === 'toc' && q.toc?.create !== undefined && q.toc?.peers?.length);
     if (!adds(p) || !base) return base;
     const sec = parseRef(base)?.sec;
-    const tailOf = (q) => [q.insertedRef, q.captionRef, ...(q.split?.refs || []), ...(Array.isArray(q.extraRefs) ? q.extraRefs : [])]
+    const tailOf = (q) => (q.type === 'toc' ? [q.tocResult?.created ? q.tocResult.endRef : null] : [q.insertedRef, q.captionRef, ...(q.split?.refs || []), ...(Array.isArray(q.extraRefs) ? q.extraRefs : [])])
       .filter((r) => typeof r === 'string' && r).map(bodyRefOf).filter(Boolean).sort(MT.compareRefs).at(-1) || null;
     const siblings = ctx.meta.proposals.filter((q) => q !== p && q.status === 'applied' && adds(q) && !(p.gid != null && q.gid === p.gid)
-      && (p.rid != null ? q.rid === p.rid : q.rid == null && q.by === p.by));
+      && (p.type !== 'toc' && q.type !== 'toc' ? true : tocPeer(p, q) || tocPeer(q, p))
+      && (p.rid != null ? q.rid === p.rid : q.rid == null && q.by === p.by))
+      // [hwpx-cowork] 2026-12-03 구형 단일 기준 기록은 그대로 읽고 새 기록은 기준마다 자기 꼬리만 내놓는다.
+      .flatMap(q => q.layoutInsertions ? q.layoutInsertions.map(b => ({ pid: q.pid, afterRef: b.after, extraRefs: b.refs })) : [q]);
     const group = []; const anchors = new Set([base]);
     for (let grew = true; grew;) {
       grew = false;
@@ -3979,7 +4272,8 @@ export class Service {
         const tail = tailOf(q); if (tail) anchors.add(tail);
       }
     }
-    const tails = group.filter((q) => q.pid < p.pid).map(tailOf)
+    const ord = (q) => (q.type === 'toc' && Number.isFinite(q.toc?.order) ? q.toc.order : q.pid);   // [hwpx-cowork] 2026-12-04 차례의 op 자리
+    const tails = group.filter((q) => ord(q) < ord(p)).map(tailOf)
       .filter((r) => r && parseRef(r)?.sec === sec && MT.compareRefs(r, base) > 0).sort(MT.compareRefs);
     return tails.at(-1) || base;
   }
@@ -3989,6 +4283,9 @@ export class Service {
     const { doc, meta } = ctx;
     if (p.status !== 'pending') throw new ServiceError('STATE', `${josa(`제안 ${p.pid}`, '은/는')} 이미 ${p.status} 상태입니다`, 409);
     if (p.lost) throw new ServiceError('GONE', `제안 ${p.pid} 의 대상 문단이 지워졌습니다`, 409);
+    // [hwpx-cowork] 2026-12-04 켠 상태에서 저장한 대기 제안도 끈 뒤에는 문서를 건드리기 전에 멈춘다.
+    if (!agencySkillOn() && (p.table?.edits?.length || p.pageLayout?.ops.some(o => o.op === 'skeleton' || (o.op === 'table_like' && o.edits))))
+      throw new ServiceError('STATE', '기관 서식 기능이 꺼져 이 제안을 반영할 수 없습니다', 409);
     if (p.applyConflict) {
       const text = this._text(doc, this._locate(doc, p));
       if (p.applyConflict.structural || crypto.createHash('sha256').update(text).digest('hex') !== p.applyConflict.fingerprint)
@@ -4010,26 +4307,59 @@ export class Service {
     delete p.appliedRange; delete p.appliedFinal; delete p.autoAccepted; delete p.refGone; delete p.insertedGone; delete p.split;
     delete p.formatUndo; delete p.formatBefore; delete p.formatAfterFingerprint;
     // extraRefs = 반영 때 덧붙여 넣은 본문 문단(표·차트의 단위 줄·주석, 문단 옮기기 — 2026-11-17 작업 C·D 계약). 넣는 갈래가 이번 반영에서 다시 적는다
-    delete p.extraRefs;
+    delete p.extraRefs; delete p.layoutInsertions;
     if (p.type === 'edit_batch') {
       this._applyEditBatch(ctx, p); p.changeIds = []; p.appliedFinal = true;
     } else if (p.type === 'page_layout') {
       const state = p.pageLayout.state;
+      let ops = p.pageLayout.ops;
       if (state?.v === 2) {
         // [hwpx-cowork] 기대는 상태만 견준다(engine/page-layout.js pageLayoutState — 2026-11-17): 같은 요청의 문단 넣기·표 넣기·글 바꾸기를 먼저 반영해 문단 수만
         // 바뀐 것은 막지 않는다(예전 지문은 문단 수를 넣어 '마지막에 반영하라'고 낸 쪽 구성이 늘 STALE). 구역 구성·옮길 개체가 바뀌었으면 STALE 그대로
-        const now = pageLayoutState(doc, p.pageLayout.ops);
+        // [hwpx-cowork] 2026-12-04 문단 안 부호 순번이 밀려도 제안 당시의 부호를 찾아 반영한다.
+        if (state.codeTargets) {
+          try { ops = retargetCodeOps(doc, ops, state.codeTargets); }
+          catch (e) { throw new ServiceError('STALE', e.message, 409); }
+        }
+        const now = pageLayoutState(doc, ops, agencySkillOn());
         if (state.styles !== now.styles) throw new ServiceError('STALE', '제안 뒤 스타일 정의나 사용 문단이 바뀌었습니다. 스타일을 다시 읽고 제안하세요.', 409);
-        if (now.parts !== state.parts) throw new ServiceError('STALE', '제안한 뒤 구역 구성(구역 수·용지·여백·머리말·꼬리말·쪽 번호·바탕쪽)이 바뀌었습니다. get_page_layout으로 다시 읽고 제안하세요.', 409);
+        if (!state.localCodes && now.parts !== state.parts) throw new ServiceError('STALE', '제안한 뒤 구역 구성(구역 수·용지·여백·머리말·꼬리말·쪽 번호·바탕쪽)이 바뀌었습니다. get_page_layout으로 다시 읽고 제안하세요.', 409);
         if ((now.sizes ?? null) !== (state.sizes ?? null)) throw new ServiceError('STALE', '제안한 뒤 문단이 늘거나 줄었습니다 — 이 쪽 구성 제안은 구역 나누기·합치기 뒤의 문단 주소를 써서 따라 옮길 수 없습니다. 다시 요청하세요.', 409);
         if ((now.objects ?? null) !== (state.objects ?? null)) throw new ServiceError('STALE', '제안한 뒤 옮길 글상자·도형이 바뀌었습니다. 다시 요청하세요.', 409);
+        // [hwpx-cowork] 2026-12-04 조판 부호 고치기·지우기가 가리킨 부호가 그새 바뀌거나 사라짐(engine/page-layout.js pageLayoutState codes)
+        if ((now.codes ?? null) !== (state.codes ?? null)) throw new ServiceError('STALE', '제안한 뒤 고칠 조판 부호가 바뀌었거나 없어졌습니다. read(view=codes)로 다시 읽고 제안하세요.', 409);
       } else {
         if (p.pageLayout.fingerprint !== pageLayoutStateFingerprint(doc)) throw new ServiceError('STALE', '쪽 구성이 변경됐습니다. get_page_layout으로 다시 읽고 제안하세요.', 409);
         if (p.pageLayout.objects && p.pageLayout.objects !== structureObjectsFingerprint(doc, p.pageLayout.ops)) throw new ServiceError('STALE', '제안한 뒤 옮길 글상자·도형이 바뀌었습니다. 다시 요청하세요.', 409);
       }
       const before = docBytesSync(doc), keys = new Map(doc.memos().map(m => [m.id,m.key]));
+      // [hwpx-cowork] 2026-12-03 넣기 op(앞에 넣기 아닌 주소 바꾸는 op 가 없는 것)의 after 가 같은 요청의 먼저 반영된 번호 작은 형제의 기준과 같으면 그 꼬리 뒤로
+      // (넣기 제안과 같은 차례 규칙 — _insertAfterRef). 제안에 적힌 ops 는 그대로 두고 이번 반영에만
+      if (agencySkillOn() || ops.some(o => o.op === 'insert_coded')) {
+        const STRUCT = new Set(['split_section', 'merge_section', 'objects_to_body']);
+        const cut = ops.findIndex((op) => STRUCT.has(op?.op)); const lead = cut < 0 ? ops.length : cut;
+        const tails = new Map();
+        ops = ops.map((op, i) => {
+          if (i >= lead || !(op.op === 'insert_coded' || (agencySkillOn() && ['insert_document', 'table_like', 'skeleton'].includes(op.op))) || typeof op.after !== 'string') return op;
+          if (!tails.has(op.after)) tails.set(op.after, this._insertAfterRef(ctx, { pid: p.pid, rid: p.rid, by: p.by, gid: p.gid, type: 'insert', afterRef: op.after }));
+          const tail = tails.get(op.after);
+          return tail && tail !== op.after ? { ...op, after: tail } : op;
+        });
+      }
+      // [hwpx-cowork] 2026-12-03 역순 반영에서도 첫 자리의 주인은 가장 앞선 유효한 제안이다. 거둔 머리의 자리는 다음 안이 쓴다.
+      let fillFirst = p.pageLayout.fillFirst;
+      // [hwpx-cowork] 2026-12-04 빈 문서 맨 앞에서 시작한 요청은 첫 문단이 작업 기록 메모 문단(줄 간격 0%) 자리다 — 메모가 아직 없더라도(같은 반영에서
+      // 내용이 먼저 들어오는 차례) 채우지 않는다. 메모를 만들지 않는 요청(대화 차례의 메모 끔·문서 설정 aiMemo 'none'·지운 메모)은 종전대로 채운다.
+      if (fillFirst && p.rid != null) {
+        const owner = meta.requests.find((x) => x.rid === p.rid);
+        if (owner?.target?.emptyDoc && !owner.memoDeleted && !(owner.chat && !owner.chat.memo) && this._settings(meta).aiMemo !== 'none') fillFirst = false;
+      }
+      if (fillFirst) fillFirst = !meta.proposals.some(q => q.pid < p.pid && q.rid === p.rid && (p.rid != null || q.by === p.by)
+        && (p.gid == null || p.gid !== q.gid) && (q.status === 'pending' || q.status === 'applied') && !q.lost
+        && ((['insert', 'figure', 'table'].includes(q.type) && !q.figure?.replace && q.afterRef === 's0/p0')
+          || q.pageLayout?.ops.some(o => (isAgencyInsertion(o) || o.op === 'insert_coded') && o.after === 's0/p0')));
       let result;
-      try { result = this._engine(() => editPageLayout(doc, p.pageLayout.ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author })); }
+      try { result = this._engine(() => editPageLayout(doc, ops, { attachmentBytes: aid => this._layoutAttachment(ctx, aid), documentOf: (aid, op) => this._layoutDocument(ctx, aid, op), author, agencySkill: agencySkillOn(), fillFirst })); }
       catch (e) {
         // [hwpx-cowork] ops 를 차례로 문서에 하다 가운데서 실패하면(앞 op 는 이미 바뀜) 반영 전 사본으로 되돌린다 — [모두 반영](resolveRequest)이 문서가 그대로인
         // 실패만 그 항목의 실패로 적고 반쯤 바뀌었으면 앞서 반영한 제안까지 통째로 버린다. 엔진 오류(PAGE_LAYOUT 등 — 코드 있는 보통 Error)는 사유가 남게 ServiceError 로
@@ -4043,9 +4373,36 @@ export class Service {
       // 표 칸이 2,400개인 문서에서 제자리 옮김표(중첩 주소 2,400줄)가 제안마다 meta.json 에 100KB 씩 쌓였다
       const moved = result.mapping.some(m => !m.to || m.old[0] !== m.to[0] || m.old[1] !== m.to[1]) || result.refMapping.some(m => m.old !== m.to);
       p.layoutUndo = { before: deflateRawSync(before).toString('base64'), mapping: moved ? result.mapping : [], refs: moved ? result.refMapping.filter(m => m.to) : [], proposalSeq: meta.seq.proposal };
+      // [hwpx-cowork] 2026-12-04 머리말·각주가 없어져 새로 대상을 잃는 대기 부호는 이 반영을 되돌릴 때 원래 주소도 복구한다.
+      const waitingCodes = moved ? meta.proposals.filter(q => q !== p && q.status === 'pending' && !q.lost &&
+        q.pageLayout?.ops.every(o => o.op === 'code' || o.op === 'insert_coded')).map(q => ({
+        q, ref: q.ref, afterRef: q.afterRef, addresses: q.pageLayout.ops.map(o => Object.fromEntries(
+          ['at', 'code', 'after'].filter(k => o[k] != null).map(k => [k, o[k]]))),
+      })) : [];
       // 제 반영의 주소 옮김은 제 ops 를 옮기지 않는다(_remapSectionsDeep 의 대기 쪽 구성 ops 옮기기 — ops 는 반영 전 문서의 주소 그대로 남는다)
       p[LAYOUT_SELF] = true;
       try { if (moved) this._layoutRemap(ctx, result.mapping, keys, result.refMapping); } finally { delete p[LAYOUT_SELF]; }
+      const lostCodes = waitingCodes.filter(({ q }) => q.lost).map(({ q, ...saved }) => ({ pid: q.pid, ...saved }));
+      if (lostCodes.length) p.layoutUndo.lostCodes = lostCodes;
+      // [hwpx-cowork] 2026-12-03 넣은 본문 문단(반영 뒤 주소) — 같은 요청의 다음 넣기가 이 꼬리 뒤에 놓인다(_insertAfterRef), 주소 다시 매김은 _remapRefs 의 extraRefs
+      if (result.insertions?.length) {
+        const anchors = new Map(result.mapping.filter(m => m.to).map(m => [`s${m.old[0]}/p${m.old[1]}`, `s${m.to[0]}/p${m.to[1]}`]));
+        const cut = ops.findIndex(o => ['split_section', 'merge_section', 'objects_to_body'].includes(o.op));
+        p.layoutInsertions = result.insertions.filter(b => cut < 0 || b.index < cut).map(b => ({
+          after: anchors.get(p.pageLayout.ops[b.index].after), refs: b.refs,
+        })).filter(b => b.after);
+      }
+      // [hwpx-cowork] 2026-12-03 같은 요청의 앞쪽 용지·쪽 번호를 예상하고 낸 붙임 복사만 따라간다. 다른 요청·구역 나눔·이미 달라진 지문은 그대로 검증한다.
+      if (agencySkillOn() && p.rid != null && state?.v === 2 && ops.some(o => ['paper', 'page_number'].includes(o.op))
+          && ops.every(o => isAgencyInsertion(o) || ['paper', 'page_number'].includes(o.op))) {
+        const nextParts = pageLayoutState(doc, []).parts;
+        const followed = meta.proposals.filter(q => q !== p && q.rid === p.rid && q.status === 'pending' && q.pageLayout?.state?.parts === state.parts
+          && q.pageLayout.ops.every(isAgencyInsertion));
+        if (nextParts !== state.parts && followed.length) {
+          for (const q of followed) q.pageLayout.state.parts = nextParts;
+          p.layoutUndo.followed = followed.map(q => q.pid);
+        }
+      }
       (ctx.layoutSnapshots ||= []).push(p);
       ctx.formatting = true; ctx.changed.add(p.ref);
     } else if (p.type === 'format') {
@@ -4246,7 +4603,7 @@ export class Service {
         // 끝에 있을 수 있어 넣기 전후 변경 목록을 견줘 changeIds 에 넣는다: 되돌리기·거절이 빈 줄 없이 문단째 거둔다)
         const brk = this._breakTracking(meta, doc);
         const before = brk ? new Set(doc.changes().map((c) => c.id)) : null;
-        const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, insText, { author, format: p.format, runs: p.runs, ...(brk ? { trackBreak: true } : {}) }));
+        const newRef = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, insText, { author, format: p.format, runs: p.runs, skipSpacerModel: true, ...(brk ? { trackBreak: true } : {}) }));
         const nb = parseRef(newRef).body;
         this._remapRefs(meta, pr.sec, (i) => (i >= nb ? i + 1 : i));
         p.insertedRef = newRef;
@@ -4262,7 +4619,7 @@ export class Service {
         const size = this._engine(() => chartDimensions(doc, afterRef, f.widthMm, f.heightMm));
         const source = this._engine(() => nativeChartDocument(f.nativeChart, size));
         const brk = this._breakTracking(meta, doc), before = new Set(doc.changes().map(c => c.id));
-        const ref = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, '', { author, ...(brk ? { trackBreak: true } : {}) }));
+        const ref = this._engine(() => doc.insertParagraphAfter(pr.sec, pr.body, '', { author, skipSpacerModel: true, ...(brk ? { trackBreak: true } : {}) }));
         this._engine(() => doc.copyObjectsFrom(source, 's0/p1', ref));
         // 차트 캡션('[그림 N] 제목' — 차트 안 hp:caption)·주석(2026-11-17, §10.4 나-8 — engine/captions-notes.js). 개체 넣음 표식(_trackInsertedObjects)보다 먼저 —
         // 주석은 개체 바로 뒤에 붙으므로 표식이 개체를 감싼 뒤에 넣으면 표식 사이로 들어간다
@@ -4290,6 +4647,7 @@ export class Service {
           const brk = this._breakTracking(meta, doc);
           const before = new Set(doc.changes().map((c) => c.id));
           const res = this._engine(() => doc.insertPictureAfter(pr.sec, pr.body, { data, caption: p.figure.caption, widthMm: p.figure.widthMm }, { author, ...(brk ? { trackBreak: true } : {}) }));
+          if (p.figure.align) this._engine(() => { const f = doc.inspectFormatting(res.ref); if (f.paragraph.align !== p.figure.align) doc.formatRange(res.ref, { start: 0, end: f.length, paragraph: { align: p.figure.align } }); });
           // 그림 주석(2026-11-17, §10.4 나-8 — 표준서식: 그림 문단 안 [그림][줄 바꿈][주석], 그 밖: 그림 뒤 문단). 개체 넣음 표식보다 먼저(차트와 같은 까닭)
           const notes = p.figure.notes ? this._engine(() => attachNotes(doc, res.ref, p.figure.notes, { kind: 'figure', author, trackBreak: brk })) : null;
           this._remapRefs(meta, pr.sec, (i) => (i > pr.body ? i + res.bodyShift + (notes?.ref ? 1 : 0) : i));
@@ -4315,7 +4673,23 @@ export class Service {
         const res = this._engine(() => doc.insertTableAfter(pr.sec, pr.body + (unit ? 1 : 0), { rows: p.table.rows, headerRows: p.table.headerRows, caption: p.table.caption, like }, { author, ...(brk ? { trackBreak: true } : {}) }));
         // 병합(2026-11-20 §20): 준 merges, 없고 like 표와 크기가 같으면 그 표의 병합. 표 고치기의 merge(테두리·글 규칙 그대로)로 — 넣은 표라 변경 추적 없이
         const merges = p.table.merges || likeMerges;
-        if (merges?.length && res.tableKey) this._engine(() => doc.editTable(res.tableKey, merges.map((s) => { const [r0, c0, r1, c1] = /r(\d+)c(\d+):r(\d+)c(\d+)/.exec(s).slice(1).map(Number); return { op: 'merge', range: { row_from: r0, row_to: r1, col_from: c0, col_to: c1 } }; })));
+        if (merges?.length && res.tableKey) {
+          // [hwpx-cowork] 2026-12-04 긴 자료 표에 직접 준 병합도 꼴 병합과 같은 엔진 호출 상한을 지킨다.
+          const size = p.table.look ? 40 : merges.length;
+          for (let i = 0; i < merges.length; i += size) {
+            const ops = merges.slice(i, i + size).map(s => {
+              const [row_from, col_from, row_to, col_to] = s.match(/\d+/g).map(Number);
+              return { op: 'merge', range: { row_from, row_to, col_from, col_to } };
+            });
+            this._engine(() => doc.editTable(res.tableKey, ops));
+          }
+        }
+        // [hwpx-cowork] 2026-12-03 표 꼴(기관 서식 skill): 칸 너비·선·배경·높이·칸 글 모양을 서버가 입힌다(넣은 표라 변경 추적 없이 — 표 넣기 되돌리기가 표째 거둔다)
+        if (p.table.look && res.tableKey) this._engine(() => applyTableLook(doc, res.tableKey, p.table.look, { headerRows: p.table.headerRows, merges, skipPageBreak: p.table.pageBreakBefore === false,
+          totalRow: p.table.totalRow, lastLabel: p.table.rows.at(-1)[0], imageOf: (name) => this._cellMakers(ctx).images(p.table.pictureAids?.[name]) }));
+        if (p.table.pageBreakBefore && !p.table.look?.page_break_before && res.ref) this._engine(() => doc.formatRange(res.ref, { start: 0, end: doc.inspectFormatting(res.ref).length, paragraph: { pageBreakBefore: true } }));
+        // [hwpx-cowork] 2026-12-04 같은 호출에서 만든 표의 후속 고치기(edits) — 넣은 표라 변경 추적 없이(표 넣기 되돌리기가 표째 거둔다)
+        if (p.table.edits?.length && res.tableKey) this._engine(() => doc.editTable(res.tableKey, p.table.edits));
         const notes = p.table.notes ? this._engine(() => attachNotes(doc, res.ref, p.table.notes, { kind: 'table', author, trackBreak: brk })) : null;
         const shift = (res.bodyShift || (res.captionRef ? 2 : 1)) + (unit ? 1 : 0) + (notes?.ref ? 1 : 0);
         this._remapRefs(meta, pr.sec, (i) => (i > pr.body ? i + shift : i));
@@ -4398,7 +4772,20 @@ export class Service {
       const undo = p.layoutUndo, restored = new HwpxDoc(containerFromBytesSync(inflateRawSync(Buffer.from(undo.before, 'base64'))));
       Object.assign(doc, restored);
       this._layoutRemap(ctx, undo.mapping.filter(m => m.to).map(m => ({ old: m.to, to: m.old })), keys, (undo.refs || []).filter(m => m.to).map(m => ({old:m.to,to:m.old})));
-      delete p.layoutUndo;
+      // [hwpx-cowork] 2026-12-04 문서 지문과 제안 일련번호를 확인한 위의 복원과 같은 시점의 대기 주소다.
+      for (const saved of undo.lostCodes || []) {
+        const q = meta.proposals.find(other => other.pid === saved.pid);
+        if (q?.status !== 'pending' || !q.lost) continue;
+        q.ref = saved.ref; q.afterRef = saved.afterRef;
+        q.pageLayout.ops = q.pageLayout.ops.map((o, i) => ({ ...o, ...saved.addresses[i] }));
+        delete q.lost;
+      }
+      // [hwpx-cowork] 2026-12-03 용지 반영을 따라간 대기 붙임도 원래 지문에서 다시 반영할 수 있게 한다.
+      for (const pid of undo.followed || []) {
+        const q = meta.proposals.find(other => other.pid === pid);
+        if (q?.status === 'pending') q.pageLayout.state.parts = p.pageLayout.state.parts;
+      }
+      delete p.layoutUndo; delete p.extraRefs; delete p.layoutInsertions;
       ctx.formatting = true; ctx.changed.add(p.ref);
     } else if (p.type === 'format') {
       if (!p.formatUndo) throw new ServiceError('STATE', '되돌릴 서식 기록이 없습니다', 409);
@@ -4797,7 +5184,11 @@ export class Service {
         // 편집기에서 칸 글만 고쳐 보내도 병합·본보기(2026-11-20 §20)는 남긴다 — 행·열 수가 바뀌어 병합이 맞지 않으면 병합은 뺀다
         const prev = p.table || {};
         const next = { ...b.table, ...(b.table?.merges === undefined && prev.merges ? { merges: prev.merges } : {}), ...(b.table?.like === undefined && prev.like ? { like: prev.like } : {}) };
-        try { p.table = normTable(next); } catch (e) { if (b.table?.merges !== undefined || !next.merges) throw e; p.table = normTable({ ...next, merges: undefined }); }
+        // [hwpx-cowork] 2026-12-04 카드에서 칸 글만 고친 제안도 기존 꼴·그림·쪽 나눔을 유지한다.
+        if (agencySkillOn() && (prev.look || prev.edits) && b.table?.look === undefined) for (const k of ['look', 'pictureAids', 'headerRows', 'pageBreakBefore', 'totalRow', 'edits']) {
+          if (next[k] === undefined && prev[k] !== undefined) next[k] = prev[k];
+        }
+        try { p.table = normTable(next, prev.look, ctx.doc); } catch (e) { if (b.table?.merges !== undefined || !next.merges) throw e; p.table = normTable({ ...next, merges: undefined }, prev.look, ctx.doc); }
         changes.push('표');
       }
       if (b.figure !== undefined) {
@@ -5319,9 +5710,18 @@ export class Service {
   async readSkillResource(id, aid, resource = 'SKILL.md', { from = 0, max = Infinity } = {}) {
     const a = this._att(this._meta(id), aid);
     if (safeExt(a.name) !== '.skill') throw new ServiceError('SKILL_RESOURCE', '.skill 첨부를 선택하세요');
-    const archive = await openSkillArchive(this.attach.bytes(id, a));
+    // [hwpx-cowork] 2026-12-04 기관 서식 학습·쓰기에서 원자료를 읽을 때도 같은 해제 한도를 쓴다.
+    const archive = await openSkillArchive(this.attach.bytes(id, a), { bounded: agencySkillOn() });
     const r = await archive.read(resource);
     const limit = Math.max(1, Number(max) || Infinity);
+    // [hwpx-cowork] 2026-12-03 기관 서식 skill(켰을 때만): 묶음 안 예시 HWPX 는 MCP v3 본문 보기(문단 주소·TSV 표)로 읽힌다 — insert_document 의 from·to·fill 을
+    // 그 주소·글 그대로 쓰게. 서울시 보도자료 실행에서 모델이 칸 글을 보려고 예시를 결과 첨부로 꺼내 내려받았다
+    if (r.text == null && /\.hwpx$/i.test(resource) && agencySkillOn()) {
+      const [{ textLines }, { pageTsvLines }] = await Promise.all([import('./mcp2/views.js'), import('./mcp2/tsv-view.js')]);
+      const body = this._engine(() => pageTsvLines(textLines(new HwpxDoc(containerFromBytesSync(r.bytes)), { surface: 'v3' }).lines, { maxChars: Infinity }).text);
+      return { aid, resource, resources: archive.resources, binary: false, view: 'text', size: r.bytes.length,
+        from, next_from: from + limit < body.length ? from + limit : null, text: body.slice(from, from + limit) };
+    }
     return { aid, resource, resources: archive.resources, binary: r.text == null, size: r.bytes.length,
       from, next_from: r.text != null && from + limit < r.text.length ? from + limit : null,
       text: r.text == null ? null : r.text.slice(from, from + limit),
@@ -5331,19 +5731,25 @@ export class Service {
   async exportSkillResource(id, { aid, resource, rid }, user, agent) {
     const a = this._att(this._meta(id), aid);
     if (safeExt(a.name) !== '.skill') throw new ServiceError('SKILL_RESOURCE', '.skill 첨부를 선택하세요');
-    const archive = await openSkillArchive(this.attach.bytes(id, a)), r = await archive.read(resource);
+    const archive = await openSkillArchive(this.attach.bytes(id, a), { bounded: agencySkillOn() }), r = await archive.read(resource);
     return this.addRequestFile(id, { rid, name: path.posix.basename(resource), bytes: r.bytes,
       sourceFileId: `skill:${aid}:${crypto.createHash('sha256').update(resource).digest('hex')}` }, user, agent);
   }
 
-  async deleteAttachment(id, aid, user) {
-    await this._tx(id, async () => {
+  async deleteAttachment(id, aid, user, { ifUnused = false } = {}) {
+    const removed = await this._tx(id, async () => {
       const meta = this._meta(id); const a = this._att(meta, aid);
       if (user.role !== 'admin' && a.by !== user.name) throw new ServiceError('FORBIDDEN', '올린 사람·관리자만 지울 수 있습니다', 403);
+      // [hwpx-cowork] 2026-12-04 자동 정리는 삭제하는 순간에도 남은 제안·요청이 같은 첨부를 쓰는지 확인한다.
+      if (ifUnused) {
+        const references = value => value === a.aid || (value && typeof value === 'object' && Object.values(value).some(references));
+        if (meta.proposals.some(p => p.status !== 'withdrawn' && references(p)) || meta.requests.some(references)) return false;
+      }
       this.attach.remove(id, a);
       meta.attachments = meta.attachments.filter((x) => x.aid !== a.aid);
       this.store.log(meta, user.name, 'attachment.delete', `${a.aid} ${a.name}`); this.store.saveMeta(meta);
     });
+    if (removed === false) return false;
     this.hub.broadcast(id, { type: 'attachment', action: 'delete', aid: String(aid), by: user.name });
     return true;
   }
@@ -5365,10 +5771,19 @@ export class Service {
     }
     let delivery = r.delivery ?? null;
     if (delivery && !(user && r.by === user.name)) { delivery = { ...delivery }; delete delivery.session; }
+    const proposals = this._reqProposals(meta, r);
     const v = {
       ...r, attempt: this._attempt(r), route: r.route ?? null, routeWanted: r.routeWanted ?? null, delivery, claim,
-      outcome: this._outcome(meta, r), resolvedAt: r.resolvedAt ?? null, resolvedBy: r.resolvedBy ?? null,
+      outcome: MT.requestOutcome(r, proposals), resolvedAt: r.resolvedAt ?? null, resolvedBy: r.resolvedBy ?? null,
     };
+    if (!meta.tutorial && !meta.tutorialSession && !r.finalReviewOf && !r.finalReviewQueued && this._canEditRequest(user, r) && reviewReady(r, proposals)) {
+      const previous = r.lastFinalReview && meta.requests.find(x => x.rid === r.lastFinalReview);
+      if (!previous || reviewCanRepeat(previous, this._reqProposals(meta, previous))) v.canFinalReview = true;
+    }
+    if (r.finalReviewOf) {
+      const tokens = reviewTokens(r);
+      if (tokens) v.reviewTokens = tokens;
+    }
     if (r.route === 'queue' && this._tutorialChatGPTConfigured(r)) v.automation = this.tutorialChatGPTDelivery?.(meta.id, r.rid, this._attempt(r)) || { method: 'mcp-events', state: this.tutorialChatGPTReady?.() ? 'sending' : 'needs_subscription' };
     if (!can) { delete v.clarifications; v.instruction = null; v.instructionHidden = true; if (r.instructionSummaryBy !== 'ai') v.instructionSummary = ''; }
     else v.instructionHidden = false;
@@ -5867,12 +6282,37 @@ export class Service {
     catch (e) { for (const aid of extra.filter((x) => !had.has(x))) { try { await this.deleteAttachment(id, aid, user); } catch { /* 지우지 못하면 남긴다 */ } } throw e; }
   }
 
-  async _createRequestCore(id, body, user, { followUp = null, recoveryOf = null, chat = null } = {}) {
+  async _createRequestCore(id, body, user, { followUp = null, recoveryOf = null, chat = null, finalReview = null } = {}) {
     body = this._legacyBody(body || {});
-    const wanted = body.route == null || body.route === '' ? 'auto' : String(body.route);
+    let wanted = body.route == null || body.route === '' ? 'auto' : String(body.route);
     if (!ROUTES.has(wanted)) throw new ServiceError('BAD_ROUTE', `요청 경로가 올바르지 않습니다: ${wanted} (auto·agent·server·queue)`);
     const prep = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
+      let reviewSource = null;
+      if (finalReview) {
+        reviewSource = this._req(meta, finalReview.rid);
+        const { automatic, after } = finalReview;
+        if (!automatic && !this._canEditRequest(user, reviewSource)) {
+          throw new ServiceError('FORBIDDEN', '요청자나 관리자만 최종 검토를 요청할 수 있습니다', 403);
+        }
+        const owner = this.cfg.users?.find(u => u.name === reviewSource.by);
+        const available = owner && this.canRead(owner, meta) && !meta.tutorial && !meta.tutorialSession && !reviewSource.finalReviewOf;
+        const previous = reviewSource.lastFinalReview && this._req(meta, reviewSource.lastFinalReview);
+        const ready = available && reviewReady(reviewSource, this._reqProposals(meta, reviewSource), automatic);
+        if (automatic && (!ready || !reviewSource.finalReviewQueued || !meta.settings.aiFinalReview || previous)) {
+          if (reviewSource.finalReviewQueued) { delete reviewSource.finalReviewQueued; this.store.saveMeta(meta); }
+          return { skipped: true };
+        }
+        if (!ready) throw new ServiceError('REVIEW_NOT_READY', '원 작업이 끝나고 제안이 공유 문서에서 확정된 뒤 최종 검토할 수 있습니다', 409);
+        // 이전 검토 번호는 사용자가 본 회차다. 두 탭에서 누르거나 응답이 유실돼도 같은 회차를 돌려준다.
+        if (previous && (previous.rid !== after || !reviewCanRepeat(previous, this._reqProposals(meta, previous)))) {
+          return { reused: this._reqView(meta, previous, user) };
+        }
+        if ((previous?.rid ?? null) !== after) throw new ServiceError('REVIEW_CHANGED', '검토 이력이 바뀌었습니다. 새로 고친 뒤 확인하세요', 409);
+        user = owner;
+        body = finalReviewBody(meta, reviewSource, previous);
+        wanted = body.route;
+      }
       // 예시 답변(example)은 튜토리얼 연습 문서에만 — 다른 문서에서 고르면 예전처럼 잘못된 경로
       if (wanted === 'example' && !this._exampleDoc(meta)) throw new ServiceError('BAD_ROUTE', '예시 답변(example)은 튜토리얼 연습 문서에서만 고를 수 있습니다');
       const ctx = this._ctx(id, doc, meta, user.name);
@@ -5899,6 +6339,9 @@ export class Service {
         const ref = `s0/p${firstIdx}`;
         target = { ref, start: 0, end: cpLen(this._text(doc, ref)), text: '', refs: [ref], scope: 'document', from: body.target.from ?? null, to: body.target.to ?? null };
       } else target = this._validateTarget(doc, body.target);
+      // [hwpx-cowork] 2026-12-04 사용자 지시: 빈 문서 맨 앞에서 시작한 요청(구역 하나·문단 하나·글·개체 없음)은 작업 기록 메모를 줄 간격 0% 의 첫 문단에
+      // 따로 두고 AI 내용은 그 뒤 문단으로 넣는다(_writeRequestMemo·제안 반영의 fillFirst). 만들 때의 문서 상태로 가린다(나중 상태로는 빈 문서였는지 모른다).
+      if (target.ref === 's0/p0' && isBlankNewDocument(doc)) target.emptyDoc = true;
       if (kind === 'suggest' && target.refs.length > 1) throw new ServiceError('MULTI', '문장 제안은 한 문단 안에서 선택해 주세요');
       // 검토·문장 제안·다듬기는 고른 글을 다룬다 — 빈 문단·캐럿만·공백(제어 문자)만 고른 대상이면 AI 가 할 일이 없다(빈 요청·빈 제안을 만들지 않음)
       if (TEXT_KINDS.has(kind) && target.scope !== 'document' && !this._targetHasText(doc, target)) {
@@ -5931,7 +6374,7 @@ export class Service {
         }
       }
       meta.seq.request += 1; const rid = meta.seq.request; const at = nowIso();
-      const label = MT.kindLabel(kind, preset);
+      const label = reviewSource ? `최종 검토 · AI 작업 #${reviewSource.rid}` : MT.kindLabel(kind, preset);
       const userSummary = typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : null;
       const r = {
         rid, kind, preset, label, instruction, instructionSummary: instruction ? '' : label, instructionSummaryBy: 'auto',
@@ -5941,6 +6384,7 @@ export class Service {
         memoId: null, proposals: [], comments: [], log: [{ at, by: user.name, action: 'request', detail: '요청' }],
         route: null, routeWanted: wanted, delivery: null, claim: null,   // §2.2: 정한 경로·고른 경로(다시 요청할 때 씀)·에이전트 전달·선점
         resolvedAt: null, resolvedBy: null,   // §9.2 해결 상태(_finish 가 다시 세어 적는다)
+        ...(reviewSource ? { finalReviewOf: reviewSource.rid, reviewVersion: meta.version } : {}),
         ...(followUp ? { followUp } : {}),   // 메모 답장으로 이어 맡긴 요청(askAiFromMemo)
         // 문서 대화의 한 차례(server/chat.js send — 2026-11-29): 가리키는 값만. 앞 대화·지침은 대화 파일에서 읽어 요청 내용에 싣는다(_chatContext)
         ...(chat?.thread ? { chat: { thread: String(chat.thread), turn: String(chat.turn), mode: ['ask', 'edit', 'review'].includes(chat.mode) ? chat.mode : 'edit', memo: chat.memo === true } } : {}),
@@ -5958,6 +6402,11 @@ export class Service {
       const ai = route === 'server' ? this.aiFor(r.by, r) : route === 'example' ? exampleAi(this, id, r) : null;
       if (route === 'example') r.example = true;
       if (ai) { r.status = 'working'; r.handledBy = ai.agentName; r.claim = this._serverClaim(ai); }
+      if (reviewSource) {
+        reviewSource.lastFinalReview = rid;
+        delete reviewSource.finalReviewQueued;
+        delete reviewSource.finalReviewError;
+      }
       meta.requests.push(r);
       this.store.log(meta, user.name, 'request.add', `#${rid} ${kind} @${target.ref}`);
       let input = null; let to = null;
@@ -5969,6 +6418,8 @@ export class Service {
       }
       return { rid, input, ai, run: r.claim?.run ?? null, route: r.route, to, version: meta.version, view: this._reqView(meta, r, user) };
     });
+    if (prep.skipped) return;
+    if (prep.reused) return { request: prep.reused, reused: true };
     this.hub.broadcast(id, { type: 'request', action: 'add', rid: prep.rid, by: user.name, owner: user.name, version: prep.version });
     if (prep.route === 'agent') {
       this.hub.broadcast(id, { type: 'request', action: 'delivered', rid: prep.rid, owner: user.name, agent: prep.to.agent, version: prep.version });
@@ -5995,6 +6446,34 @@ export class Service {
 
   /** 예전 이름 */
   async requestReview(id, body, user) { return this.createRequest(id, body, user); }
+
+  requestFinalReview(id, rid, after, user) {
+    this.assertDocRead(id, user);
+    if (after != null && (!Number.isSafeInteger(after) || after < 1)) throw new ServiceError('INVALID', '이전 검토 번호가 올바르지 않습니다');
+    return this._createRequestCore(id, {}, user, { finalReview: { rid, after: after ?? null, automatic: false } });
+  }
+
+  dispatchFinalReview(id, rid) {
+    // _finish가 잡고 있는 문서 큐 다음 차례에 등록한다. 서버 AI가 오래 걸려도 원래 반영은 바로 응답한다.
+    const run = async () => {
+      try { await this._createRequestCore(id, {}, null, { finalReview: { rid, after: null, automatic: true } }); }
+      catch (err) {
+        // 실행이 시작된 뒤의 실패는 자식 요청에 이미 기록된다. 등록 자체가 실패한 경우만 원 작업에 남긴다.
+        await this._tx(id, () => {
+          const meta = this._meta(id);
+          const source = this._req(meta, rid);
+          if (!source.finalReviewQueued) return;
+          delete source.finalReviewQueued;
+          source.finalReviewError = '최종 검토를 시작하지 못했습니다. AI 연결을 확인한 뒤 다시 요청하세요.';
+          this.store.saveMeta(meta);
+          this.hub.broadcast(id, { type: 'request', action: 'update', rid, owner: source.by });
+        });
+        console.error(`[최종 검토] ${id} #${rid} · ${err.code || err.name}`);
+      }
+    };
+    const task = this.trackOperation ? this.trackOperation(run) : run();
+    task.catch(err => console.error(`[최종 검토 기록] ${id} #${rid} · ${err.code || err.name}`));
+  }
 
   /** 낡은 주소로 원요청 전체를 재실행하지 않고, 현재 문서에서 남은 의도만 다시 검토한다. */
   async recoverRequest(id, rid, user) {
@@ -6216,6 +6695,7 @@ export class Service {
       // 모델이 edit(done)·finish 로 이미 닫았다 — 사용량·모델만(완료 메모·이력·자동 반영은 그때 끝났다)
       this.store.log(meta, handler, 'ai.run', `#${rid} 새 연결 ${r.status === 'done' ? '완료' : '실패'}, 토큰 ${r.usage?.input ?? 0}/${r.usage?.output ?? 0}${r.usage?.cacheRead || r.usage?.cacheWrite ? `(캐시 읽음 ${r.usage.cacheRead || 0}·씀 ${r.usage.cacheWrite || 0})` : ''}`);
       this.store.saveMeta(meta);
+      if (r.finalReviewOf && used?.usage) this.hub.broadcast(id, { type: 'request', action: 'update', rid, by: handler, owner: r.by, version: meta.version });
       if (r.status === 'failed') return { failed: true, request: this._reqView(meta, r, user), version: meta.version };
       const memoList = this._memoItems(doc, meta, user);
       return { request: this._reqView(meta, r, user), proposals: this._reqProposals(meta, r), comments: r.comments.map((mid) => memoList.find((m) => m.id === mid)).filter(Boolean),
@@ -6612,6 +7092,9 @@ export class Service {
       // 2) 가장 먼저 등록한 제안부터 실제 적용한다. 위치는 각 성공 뒤 남은 대상에 보정한다.
       const todo = [];
       for (const pid of applyList) { const p = propOf(pid); if (p) todo.push(p); else done.apply.set(pid, notIn(pid)); }
+      // [hwpx-cowork] 2026-12-04 차례는 맨 뒤에(자동 반영 _autoApplyProposals 와 같은 규칙) — 같은 호출의 제목 넣기보다 번호가 앞서도 그 제목들이 차례에 들어가게.
+      // 자리는 번호(op) 차례로 정해진다(_insertAfterRef — 반영 차례와 무관)
+      todo.sort((a, b) => Number(a.type === 'toc') - Number(b.type === 'toc') || a.pid - b.pid);
       const ordered = this._orderedApplier(ctx, todo, by);
       for (const p of todo) done.apply.set(p.pid, attempt(p, () => ordered.apply(p)));
       // 3) 내 수정본에 반영 기록
@@ -7002,7 +7485,9 @@ export class Service {
       this._otelEnd(id, r); this._otelUsage(id, r, usage, model);
       return { view: this._reqView(meta, r, user), version };
     });
-    if (!out.unchanged) this.hub.broadcast(id, { type: 'request', action: 'done', rid: Number(rid), by, owner: out.view.by, version: out.version });
+    if (!out.unchanged || (out.view.finalReviewOf && usage != null)) {
+      this.hub.broadcast(id, { type: 'request', action: out.unchanged ? 'update' : 'done', rid: Number(rid), by, owner: out.view.by, version: out.version });
+    }
     return out.view;
   }
 

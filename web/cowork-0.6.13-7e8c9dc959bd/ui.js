@@ -1113,7 +1113,7 @@ export const InlineConfirm = {
 export const RequestActions = {
   components: { InlineConfirm },
   props: { rid: Number, place: { type: String, default: 'rail' } },
-  template: `<div class="req-actions" v-if="r && g && (g.items || (g.resolved && doneText) || retryable)" :class="['ra-' + place, { done: g.resolved }]" :data-rid="rid">
+  template: `<div class="req-actions" v-if="r && g && (g.items || (g.resolved && doneText) || retryable || r.finalReviewOf || r.lastFinalReview || r.canFinalReview)" :class="['ra-' + place, { done: g.resolved }]" :data-rid="rid">
     <div class="ra-done" v-if="g.resolved">{{ doneText }}</div>
     <template v-else>
       <div class="ra-line" v-if="g.items">{{ line }}</div>
@@ -1131,6 +1131,16 @@ export const RequestActions = {
     <InlineConfirm v-if="askingUndo" :message="reopenAll ? 'AI 작업 #' + rid + '의 ' + undoWhat + '을 처음으로 되돌릴까요? 다시 반영·거절할 수 있습니다' : 'AI 작업 #' + rid + '에서 반영한 ' + undoable + '건을 모두 되돌릴까요?'" ok-label="되돌리기" :busy="busy === 'undo'" @ok="undoAll" @cancel="askingUndo=false"/>
     <div class="ra-btns" v-else-if="undoable && canUndoAll"><button class="small ra-undo" :disabled="!!busy" :title="undoWhat + '을 처음(남은 제안)으로 되돌립니다 — 반영한 글은 문서에서 빠지고, [반영]·[거절]·[모두 반영]을 다시 누를 수 있습니다'" @click="askingUndo=true">모두 되돌리기 ({{ undoable }})</button></div>
     <div class="ra-btns" v-if="retryable"><button class="small ai-send ra-retry" :disabled="!!busy" :title="retryTip(d, r)" @click="retry"><span v-if="busy==='retry'" class="spin dark"></span>다시 요청</button></div>
+    <div v-if="r.finalReviewOf" class="ra-btns">
+      <button class="small" @click="openReview(r.finalReviewOf)">원 작업 #{{ r.finalReviewOf }} 보기</button>
+      <span class="muted">최종 검토<span v-if="r.reviewTokens"> · 입력 {{ r.reviewTokens.input.toLocaleString('ko-KR') }} · 출력 {{ r.reviewTokens.output.toLocaleString('ko-KR') }} 토큰</span></span>
+    </div>
+    <div v-if="r.lastFinalReview || canReview" class="ra-btns">
+      <button v-if="r.lastFinalReview" class="small" @click="openReview(r.lastFinalReview)">최종 검토 #{{ r.lastFinalReview }} 보기</button>
+      <button v-if="canReview" class="small ai-send ra-final-review" :disabled="!!busy" title="현재 공유 문서를 AI가 다시 읽습니다. 추가 토큰을 사용합니다." @click="review">{{ reviewSource.lastFinalReview ? '다시 검토' : '최종 검토 요청' }}</button>
+    </div>
+    <span v-if="r.finalReviewQueued" class="muted" role="status">최종 검토 준비 중…</span>
+    <span v-if="r.finalReviewError" class="err" role="status">{{ r.finalReviewError }}</span>
     <div class="ra-btns" v-if="recoverable"><button class="small ai-send ra-recover" :disabled="!!busy" title="현재 문서를 읽고 남은 의도만 새 AI 작업으로 다시 검토합니다. 새 제안이 나오면 이전 제안은 기록에 보관합니다." @click="recover"><span v-if="busy==='recover'" class="spin dark"></span>남은 제안 다시 요청</button></div>
   </div>`,
   setup(props) {
@@ -1186,12 +1196,21 @@ export const RequestActions = {
       busy.value = 'retry';
       try { await d.retryRequest(r.value); } catch (e) { toastError(e, '다시 요청 실패: '); } finally { busy.value = ''; }
     }
+    const reviewSource = computed(() => r.value?.finalReviewOf ? d.request(r.value.finalReviewOf) : r.value);
+    const canReview = computed(() => !practice.value && typeof d.finalReview === 'function'
+      && reviewSource.value?.canFinalReview && (!r.value.finalReviewOf || reviewSource.value.lastFinalReview === r.value.rid));
+    function openReview(rid) { d.s.activeRid = rid; d.s.tab = 'ai'; callPanel(d); }
+    async function review() {
+      if (busy.value || !canReview.value) return;
+      busy.value = 'final-review';
+      try { await d.finalReview(reviewSource.value); } catch (e) { toastError(e, '최종 검토 요청 실패 · '); } finally { busy.value = ''; }
+    }
     async function recover() {
       if (busy.value || !r.value) return;
       busy.value = 'recover';
       try { await d.recoverRequest(r.value); } catch (e) { toastError(e, '남은 제안 재검토 실패: '); } finally { busy.value = ''; }
     }
-    return { d, r, g, bulk, live, direct, adoptable, hasFormats, line, doneText, oneByOne, retryable, recoverable, busy, asking, run, reject, showOne, retry, recover, retryTip, askingUndo, undoable, undoWhat, reopenAll, canUndoAll, undoAll };
+    return { d, r, g, bulk, live, direct, adoptable, hasFormats, line, doneText, oneByOne, retryable, recoverable, reviewSource, canReview, review, openReview, busy, asking, run, reject, showOne, retry, recover, retryTip, askingUndo, undoable, undoWhat, reopenAll, canUndoAll, undoAll };
   },
 };
 ResultView.components.RequestActions = RequestActions;

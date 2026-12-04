@@ -68,7 +68,8 @@ export function scanPictures(sec) {
  * 새 그림 XML(hp:pic 하나).
  * @param {object} o { id, instid, zOrder, attrs(Map — 여는 태그 속성), binId, org {w,h}(원본 HWPUNIT), cur {w,h}(보이는 크기), pos, outMargin, captionXml, numbering('PICTURE'|'NONE') }
  */
-export function pictureXml({ id, instid, zOrder, attrs, binId, org, cur, pos, outMargin, captionXml = '', numbering = 'NONE' }) {
+// [hwpx-cowork] 2026-12-04 dim·clip(선택): 그림 파일의 일부만 보이는 그림(한/글 자르기 — imgClip 은 imgDim 단위, orgSz·imgRect 는 따로). 주지 않으면 종전 그대로(전체)
+export function pictureXml({ id, instid, zOrder, attrs, binId, org, cur, pos, outMargin, captionXml = '', numbering = 'NONE', dim = org, clip = null }) {
   const a = new Map(attrs);
   a.set('id', String(id)); a.set('zOrder', String(zOrder)); a.set('numberingType', numbering); a.set('instid', String(instid));
   const attrStr = [...a].map(([k, v]) => `${k}="${escapeAttr(String(v))}"`).join(' ');
@@ -80,7 +81,7 @@ export function pictureXml({ id, instid, zOrder, attrs, binId, org, cur, pos, ou
     + `<hc:scaMatrix e1="${s(cur.w / org.w)}" e2="0" e3="0" e4="0" e5="${s(cur.h / org.h)}" e6="0"/>`
     + '<hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>'
     + `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${org.w}" y="0"/><hc:pt2 x="${org.w}" y="${org.h}"/><hc:pt3 x="0" y="${org.h}"/></hp:imgRect>`
-    + `<hp:imgClip left="0" right="${org.w}" top="0" bottom="${org.h}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/>`
-    + `<hp:imgDim dimwidth="${org.w}" dimheight="${org.h}"/><hc:img binaryItemIDRef="${escapeAttr(binId)}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>`
+    + (clip ? `<hp:imgClip left="${clip.left}" right="${clip.right}" top="${clip.top}" bottom="${clip.bottom}"/>` : `<hp:imgClip left="0" right="${dim.w}" top="0" bottom="${dim.h}"/>`) + '<hp:inMargin left="0" right="0" top="0" bottom="0"/>'
+    + `<hp:imgDim dimwidth="${dim.w}" dimheight="${dim.h}"/><hc:img binaryItemIDRef="${escapeAttr(binId)}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>`
     + `<hp:sz width="${cur.w}" widthRelTo="ABSOLUTE" height="${cur.h}" heightRelTo="ABSOLUTE" protect="0"/>${pos}${outMargin}${captionXml}</hp:pic>`;
 }

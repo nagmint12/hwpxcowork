@@ -6,6 +6,7 @@ import type { CommandDispatcher } from '@/command/dispatcher';
 import { userSettings } from '@/core/user-settings';
 import type { FontSet } from '@/core/user-settings';
 import { getLocalFonts } from '@/core/local-fonts';
+import { commandPopupAnchor } from './dom-utils';
 
 import { t } from '../i18n/index.ts';
 type FontMenuCategory = 'all' | 'current' | 'document' | 'fontSets' | 'system';
@@ -507,13 +508,13 @@ export class Toolbar {
       '♥', '♦', '✓', '→', '-', '·',
     ];
 
-    let popup: HTMLDivElement | null = null;
-    const showPopup = () => {
-      if (popup) { popup.remove(); popup = null; return; }
-      popup = document.createElement('div');
+    let closePopup: (() => void) | null = null;
+    const showPopup = (anchor: HTMLElement) => {
+      if (closePopup) { closePopup(); return; }
+      const popup = document.createElement('div');
       popup.className = 'bullet-popup';
       popup.style.cssText = 'position:absolute;z-index:1000;background:var(--color-surface);border:1px solid var(--color-border);border-radius:3px;box-shadow:var(--shadow-dropdown);padding:4px;display:grid;grid-template-columns:repeat(6,1fr);gap:2px;color:var(--color-text);';
-      const rect = btn.getBoundingClientRect();
+      const rect = anchor.getBoundingClientRect();
       popup.style.left = `${rect.left}px`;
       popup.style.top = `${rect.bottom + 2}px`;
       for (const ch of BULLETS) {
@@ -522,11 +523,9 @@ export class Toolbar {
         cell.style.cssText = 'width:28px;height:28px;border:1px solid var(--color-border);border-radius:2px;background:var(--color-surface);color:var(--color-text);cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center;color-scheme:inherit;';
         cell.textContent = ch;
         cell.title = ch;
-        cell.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          popup?.remove();
-          popup = null;
+        cell.addEventListener('mousedown', e => e.preventDefault());
+        cell.addEventListener('click', () => {
+          closePopup?.();
           this.dispatcher.dispatch('format:apply-bullet', { bulletChar: ch });
         });
         cell.addEventListener('mouseenter', () => { cell.style.background = 'var(--color-accent-bg)'; });
@@ -534,18 +533,31 @@ export class Toolbar {
         popup.appendChild(cell);
       }
       document.body.appendChild(popup);
-      const close = (e: MouseEvent) => {
-        if (popup && !popup.contains(e.target as Node) && e.target !== btn) {
-          popup.remove(); popup = null;
-          document.removeEventListener('mousedown', close);
-        }
+      popup.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - popup.offsetWidth))}px`;
+      const outside = (e: MouseEvent) => {
+        if (!popup.contains(e.target as Node) && !anchor.contains(e.target as Node)) closePopup?.();
       };
-      setTimeout(() => document.addEventListener('mousedown', close), 0);
+      const escape = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        closePopup?.();
+        if (anchor.isConnected && anchor.offsetWidth) anchor.focus({ preventScroll: true });
+      };
+      closePopup = () => {
+        document.removeEventListener('mousedown', outside);
+        document.removeEventListener('keydown', escape, true);
+        popup.remove();
+        closePopup = null;
+      };
+      document.addEventListener('mousedown', outside);
+      document.addEventListener('keydown', escape, true);
+      if (document.activeElement === anchor) popup.querySelector('button')?.focus();
     };
 
+    this.eventBus.on('open-bullet-picker', source => showPopup(commandPopupAnchor('format:bullet-shape', source) ?? btn));
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      showPopup();
+      this.dispatcher.dispatch('format:bullet-shape', { anchorEl: btn });
     });
   }
 
@@ -598,6 +610,7 @@ export class Toolbar {
         this.styleName.appendChild(opt);
       }
       this.styleDropdownInitialized = true;
+      this.eventBus.emit('document-styles-loaded');
     } catch {
       // 문서 미로드 시 무시
     }

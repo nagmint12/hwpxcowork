@@ -308,7 +308,7 @@ function planBreaks(svc, crs, doc, ce, map, hunks) {
     const e = ce[c[0]]?.[c[1]]; if (!e || e.nested?.length) return null;
     try {
       const oi = doc._objectInfo(p.curRef);
-      if (oi.pics.length || oi.tables.length || oi.shapes.length) return null;
+      if (oi.pics.length || oi.tables.length || oi.shapes.length || oi.eqs.length || oi.notes.length) return null;
       if (tail && (svc._paraHasMemo(doc, p.curRef) || doc.hasSectionBreak(p.curRef))) return null;
     } catch { return null; }
     return c;
@@ -797,7 +797,7 @@ export class LiveEditor {
         if (curRef == null || cur == null) { if (h.type === 'replace') skipped.push({ hid: h.hid, reason: 'GONE' }); return; }   // 지울 문단이 이미 없으면 할 일 없음
         if (shAt && shAt.ref === curRef && shAt.h === textPrint(mineText)) return;
         const shadow = { ref: curRef, kind: 'shadow', baseRef: h.ref, shText: mineText };
-        let target; let clashed = false;
+        let target; let clashed = p.reason === 'OBJECT';
         if (h.type === 'delete') {
           if (cur === h.baseText) target = '';
           else { const m = merge3(h.baseText, '', cur); if (m.ok) target = m.text; else { target = mergePreferMine(h.baseText, '', cur); clashed = true; } }
@@ -863,8 +863,8 @@ export class LiveEditor {
       // 그림 속성·조판 부호(문단 수 그대로 — 넣기·지우기 전에). 서식처럼 formatting 커밋(다른 창은 파일을 다시 연다).
       // 개체를 추적하는 문서(trk)는 넣고 지운 개체를 변경 추적으로(옮김·크기·속성은 그대로 고침 — 엔진 OBJECT_TRACK.modify)
       const objectStep = (e) => {
-        if (trk) return e.remove ? doc.removeOwnObjectsTracked(e.ref, objOpt).count > 0 : doc.copyObjectsTracked(src, e.headRef, e.ref, objOpt).changed;
-        return e.remove ? doc.removeOwnObjects(e.ref) > 0 : doc.copyObjectsFrom(src, e.headRef, e.ref);
+        if (trk) return e.remove ? doc.removeOwnObjectsTracked(e.ref, { ...objOpt, wholeParagraph: true }).count > 0 : doc.copyObjectsTracked(src, e.headRef, e.ref, objOpt).changed;
+        return e.remove ? doc.removeOwnObjects(e.ref, { wholeParagraph: true }) > 0 : doc.copyObjectsFrom(src, e.headRef, e.ref);
       };
       for (const e of objects) {
         const changed = svc._engine(() => objectStep(e));
@@ -896,7 +896,7 @@ export class LiveEditor {
         const clearOne = async (s) => {
           const ref = `s${s.sec}/p${s.at}`;
           svc.applyLiveText(ctx, ref, '', by);
-          if (trk) { svc._engine(() => doc.removeOwnObjectsTracked(ref, objOpt)); svc._syncChangeIds(meta, doc); }
+          if (trk) { svc._engine(() => doc.removeOwnObjectsTracked(ref, { ...objOpt, wholeParagraph: true })); svc._syncChangeIds(meta, doc); }
           s.keep = svc._engine(() => doc.text(ref, 'markup') !== '' || doc.changes().some((c) => c.ref === ref));
           s.cleared = true;
           tick();
@@ -1084,12 +1084,12 @@ export class LiveEditor {
             svc.applyLiveText(ctx, ref, '', by);
             // 개체를 추적하는 문서: 그 문단의 보이는 개체도 지우는 변경으로 감싼다(제가 추적으로 넣은 개체는 그 넣음 거절 = 바로 지움).
             // 지운 개체가 남으면(keep — 개체 변경도 changes() 에 그 문단 ref 로 나온다) 문단을 앞 문단 끝에 붙인다(한/글에서 지운 표로 보임)
-            if (trk) { svc._engine(() => doc.removeOwnObjectsTracked(ref, objOpt)); svc._syncChangeIds(meta, doc); }
+            if (trk) { svc._engine(() => doc.removeOwnObjectsTracked(ref, { ...objOpt, wholeParagraph: true })); svc._syncChangeIds(meta, doc); }
             join = keep();
           } else if (mode === 'tracked' && svc._engine(() => doc.changes().some((c) => c.ref === ref))) {
             // (개체를 추적하지 않는 엔진) 그림·표 문단에 변경 추적이 있으면(같은 밀어 넣기에서 함께 지운 뒤 문단의 지운 글이 붙어 옴 등) 그 기록을
             // 잃지 않게 그림·표만 지우고 글은 지우는 변경으로 남겨 앞 문단에 붙인다
-            svc._engine(() => doc.removeOwnObjects(ref));
+            svc._engine(() => doc.removeOwnObjects(ref, { wholeParagraph: true }));
             svc.applyLiveText(ctx, ref, '', by); join = keep();
           }
           if (broke) { /* 나눔 지움 표식으로 묶음 — 문단은 따로 남음 */ }

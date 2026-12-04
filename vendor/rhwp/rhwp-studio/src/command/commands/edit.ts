@@ -8,6 +8,9 @@ import { CompareSessionStore } from '@/compare/session';
 import { canExecuteFormatPaste } from '../format-paste-availability';
 import { showToast } from '@/ui/toast'; // [hwpx-cowork]
 import { searchTextEx } from '@/ui/h2022-edit-engine'; // [hwpx-cowork] 한/글 2022 찾기 옵션
+import { findAtFromCaret, hasEditorFind, searchTextFromEx } from '@/ui/h2022-edit-engine'; // [hwpx-cowork] 2026-12-03 감사 D5
+import { openPasteSpecial } from '@/ui/paste-special-dialog'; // [hwpx-cowork] 2026-12-03 골라 붙이기
+import { openDeleteCodes } from '@/ui/delete-codes-dialog'; // [hwpx-cowork] 2026-12-03 조판 부호 지우기
 import { findOptionsJson } from '@/ui/h2022-edit-convert';
 
 import { t } from '../../i18n/index.ts';
@@ -56,7 +59,7 @@ export const editCommands: CommandDef[] = [
     label: t('command.edit.copy.label'),
     icon: 'icon-copy',
     shortcutLabel: 'Ctrl+C',
-    canExecute: (ctx) => ctx.hasDocument && (ctx.hasSelection || ctx.inCellSelectionMode || ctx.inPictureObjectSelection || ctx.inTableObjectSelection), // [hwpx-cowork]
+    canExecute: (ctx) => ctx.hasDocument && (ctx.hasSelection || ctx.hasCodeSelection || ctx.inCellSelectionMode || ctx.inPictureObjectSelection || ctx.inTableObjectSelection), // [hwpx-cowork]
     execute(services) {
       services.getInputHandler()?.performCopy();
     },
@@ -70,6 +73,24 @@ export const editCommands: CommandDef[] = [
     execute(services) {
       services.getInputHandler()?.performPaste();
     },
+  },
+  {
+    // [hwpx-cowork] 2026-12-03 한/글 편집 > 골라 붙이기(감사 '없음' 필요도 상) — 원본 형식·서식 없는 텍스트·HTML·RTF·그림 가운데 골라.
+    id: 'edit:paste-special',
+    label: '골라 붙이기',
+    icon: 'icon-paste',
+    shortcutLabel: 'Ctrl+Alt+V',
+    opensDialog: true,
+    canExecute: (ctx) => ctx.hasDocument && !ctx.isFormMode,
+    execute(services) { void openPasteSpecial(services); },
+  },
+  {
+    // [hwpx-cowork] 2026-12-03 한/글 편집 > 조판 부호 지우기(감사 '없음' 필요도 중)
+    id: 'edit:delete-codes',
+    label: '조판 부호 지우기',
+    opensDialog: true,
+    canExecute: (ctx) => ctx.hasDocument && !ctx.isFormMode,
+    execute(services) { openDeleteCodes(services); },
   },
   {
     // [hwpx-cowork] File handoff for browsers without a local Hwp Native bridge.
@@ -202,7 +223,12 @@ export const editCommands: CommandDef[] = [
         if (!ih) return;
         const pos = ih.getCursorPosition();
         // [hwpx-cowork] 다시 찾기도 마지막 찾기 옵션(온전한 낱말·아무개 문자 …)으로 — 한/글 RepeatFind
-        const result = searchTextEx(
+        // [hwpx-cowork] 2026-12-03 칸·글상자 캐럿이면 그 경로에서, 찾기 창과 같은 범위로(감사 D5)
+        const editorHit = hasEditorFind(services.wasm)
+          ? searchTextFromEx(services.wasm, FindDialog.lastQuery, findAtFromCaret(pos), true,
+            findOptionsJson({ ...FindDialog.lastOptions, matchCase: FindDialog.lastCaseSensitive }))
+          : null;
+        const result = editorHit ?? searchTextEx(
           services.wasm, FindDialog.lastQuery, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, true,
           findOptionsJson({ ...FindDialog.lastOptions, matchCase: FindDialog.lastCaseSensitive }), true,
         ) ?? services.wasm.searchText(

@@ -122,6 +122,24 @@ export function lineCountsInEngine(bytes, sec, from, to) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-04 (구역, 물리 문단) 자리마다 편집기 엔진이 그 문단을 처음 그린 쪽의 보이는 쪽 번호(새 번호로 시작 반영 — 차례 쪽 번호와 같은 값)
+ * → (number|null)[]. 차례 수준을 입힌 뒤 차례 높이가 바뀌어 뒤 쪽이 밀렸는지 보는 데 쓴다(server/service.js _tocLevelsStart·_tocLevelsFinish)
+ */
+export function visiblePagesInEngine(bytes, positions) {
+  const d = open(bytes);
+  try {
+    const memo = new Map();
+    return positions.map(({ sec, para }) => {
+      let at;
+      try { at = parse(d.getPageOfPosition(sec, para), 'getPageOfPosition'); } catch { return null; }
+      if (!at?.ok || !Number.isSafeInteger(at.page)) return null;
+      if (!memo.has(at.page)) { try { memo.set(at.page, parse(d.getPageInfo(at.page), 'getPageInfo').pageNumber ?? null); } catch { memo.set(at.page, null); } }
+      return memo.get(at.page);
+    });
+  } finally { d.free?.(); }
+}
+
+/**
  * [hwpx-cowork] HWP(한/글 5.x 바이너리) → HWPX(2026-11-26). 편집기와 같은 엔진(rhwp)이 HWP 를 읽어 HWPX 로 내보낸다 —
  * GitHub Pages 개인 편집기(deploy/github-pages/browser/service.js)가 쓰던 길과 같다. 서버 문서는 HWPX 로만 보관하므로 올릴 때 한 번 바꾼다.
  */

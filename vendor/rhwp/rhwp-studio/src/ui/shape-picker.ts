@@ -45,19 +45,30 @@ const GROUPS: ShapeGroup[] = [
 ];
 
 let currentPicker: HTMLDivElement | null = null;
+let currentAnchor: HTMLElement | null = null;
 
 function closePicker(): void {
   if (currentPicker) {
     currentPicker.remove();
     currentPicker = null;
   }
+  currentAnchor = null;
   document.removeEventListener('mousedown', onOutsideClick, true);
+  document.removeEventListener('keydown', onEscape, true);
 }
 
 function onOutsideClick(e: MouseEvent): void {
-  if (currentPicker && !currentPicker.contains(e.target as Node)) {
+  if (currentPicker && !currentPicker.contains(e.target as Node) && !currentAnchor?.contains(e.target as Node)) {
     closePicker();
   }
+}
+
+function onEscape(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  const anchor = currentAnchor;
+  closePicker();
+  if (anchor?.offsetWidth) anchor.focus({ preventScroll: true });
 }
 
 export function showShapePicker(anchorEl: HTMLElement, opts: ShapePickerOptions): void {
@@ -103,13 +114,14 @@ export function showShapePicker(anchorEl: HTMLElement, opts: ShapePickerOptions)
   // 위치 계산
   const rect = anchorEl.getBoundingClientRect();
   panel.style.position = 'fixed';
-  panel.style.left = `${rect.left}px`;
   panel.style.top = `${rect.bottom + 2}px`;
 
   document.body.appendChild(panel);
+  panel.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - panel.offsetWidth))}px`;
   currentPicker = panel;
+  currentAnchor = anchorEl;
 
-  setTimeout(() => {
-    document.addEventListener('mousedown', onOutsideClick, true);
-  }, 0);
+  document.addEventListener('mousedown', onOutsideClick, true);
+  document.addEventListener('keydown', onEscape, true);
+  if (document.activeElement === anchorEl) panel.querySelector('button')?.focus();
 }

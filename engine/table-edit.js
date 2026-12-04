@@ -23,6 +23,11 @@ export const TABLE_OPS = ['delete_rows', 'delete_cols', 'insert_rows', 'insert_c
 // 이 op 로 푼다. 도구가 받는 표 고치기 목록(TABLE_OPS — server/table-schema.js TableOpSchema 의 op 이름)에는 싣지 않는다(예전 연결의 도구 꼴은 그대로).
 export const CELL_OPS = ['cell_paragraphs'];
 export const CELL_PARAGRAPHS_MAX = 500;
+// [hwpx-cowork] 2026-12-03 표 꼴(look — engine/agency/table-look.js): 칸마다 네 변·배경(단색·그러데이션)·세로 정렬을 한 번에 입히는 안쪽 op.
+// 도구 꼴(TABLE_OPS)에는 싣지 않는다 — 새 표를 만들 때 서버가 꼴에서 푼다
+// [hwpx-cowork] 2026-12-04 table_box = 표 자체의 안 여백(hp:inMargin)·바깥 여백(hp:outMargin)·테두리(표 borderFillIDRef) — 표 꼴의 table_box(예시 표 그대로)
+export const LOOK_OPS = ['cell_looks', 'table_box'];
+export const GRADIENT_TYPES = ['LINEAR', 'RADIAL', 'CONICAL', 'SQUARE'];
 export const BORDER_SIDES = ['all', 'outer', 'inner', 'top', 'bottom', 'left', 'right', 'inner_h', 'inner_v'];
 const SIDES = ['left', 'right', 'top', 'bottom'];
 
@@ -92,6 +97,13 @@ function lengths(cells, n, pos, span, size) {
   const known = out.filter((v) => v != null);
   const avg = known.length ? Math.round(known.reduce((s, v) => s + v, 0) / known.length) : 1000;
   return out.map((v) => (v == null ? avg : v));
+}
+
+/** [hwpx-cowork] 2026-12-03 표 XML → { rows, cols, colW, rowH(HWPUNIT), cells(모형 칸 — open·kids·row·col·span) }(표 꼴 뽑기 — table-look.js) */
+export function tableGeometry(xml) {
+  const m = parseTable(xml);
+  return { rows: m.rows, cols: m.cols, colW: lengths(m.cells, m.cols, 'col', 'colSpan', 'width'), rowH: lengths(m.cells, m.rows, 'row', 'rowSpan', 'height'), cells: m.cells,
+    vertAlign: (c) => getAttr(subListOpen(c), 'vertAlign') || 'TOP', borderFillOf: (c) => borderFillOf(c), open: m.open, head: m.head };
 }
 
 /** 칸 → 덮는 자리 격자 grid[r][c] = 셀 */
@@ -287,7 +299,7 @@ function rebuildCell(c, o, nm, { make = {}, inMargin = null } = {}) {
     } else if (objects.length > 1) fail('TABLE_SPEC', `${nm}: 항목 하나에는 표·그림·차트 가운데 하나만 둡니다`);
     else if (objects.length) {
       const k = objects[0]; const what = { table: '표', figure: '그림', chart: '차트' }[k];
-      if (typeof e[k] !== 'object') fail('TABLE_SPEC', `${nm}: ${k} 항목이 올바르지 않습니다`);
+      if (typeof e[k] !== 'object' || (Array.isArray(e[k]) && (k !== 'figure' || !e[k].length || e[k].length > 8 || e[k].some((x) => !x || typeof x !== 'object' || Array.isArray(x))))) fail('TABLE_SPEC', `${nm}: ${k} 항목이 올바르지 않습니다`);
       // 칸 안 새 표(2026-11-20 §22)·그림·차트(2026-12-02): 개체 XML 은 문서 쪽이 만든다
       if (!make[k]) fail('TABLE_SPEC', `${nm}: 칸 안 새 ${what}은 문서 편집(HwpxDoc.editTable)에서만 만들 수 있습니다`);
       nearOk(e, what);
@@ -337,6 +349,13 @@ function rebuildCell(c, o, nm, { make = {}, inMargin = null } = {}) {
       fresh.push(`[표 ${tbl.rows}×${tbl.cols}]`); counts.table++;
       const notes = notesOf(e, 'table');
       if (notes) parts.push(...objectParagraphs(shapeOf(like), tbl.xml, notes)); else parts.push(tableParagraph(like, tbl.xml));
+      return;
+    }
+    if (Array.isArray(e.figure)) {
+      // [hwpx-cowork] 2026-12-04 그림 여럿이 든 문단 하나(표 꼴 — 예시에서 한 문단에 나란히 놓인 그림: 문체부 끝 로고 띠의 공공누리 표시 둘). 종전엔 그림마다 문단 하나라 위아래로 쌓였다
+      const objs = e.figure.map((spec) => make.figure({ spec, width: cellInnerWidth(c, inMargin), ...shapeOf(like) }));
+      for (const o of objs) { fresh.push(o.label || '[그림]'); counts.figure++; }
+      parts.push(...objectParagraphs({ ...shapeOf(like), ...(objs[0]?.para || {}) }, objs.map((o) => o.xml).join(''), notesOf(e, 'figure')));
       return;
     }
     if (e.figure || e.chart) {
@@ -405,7 +424,50 @@ function snapWidth(mm) {
   return `${best} mm`;
 }
 
-/** borderFill 항목을 고친 새 번호(같은 것이 있으면 그 번호): sides = { left|right|top|bottom: { type?, width?, color? } }, fill = '#RRGGBB' | 'none' | undefined */
+/**
+ * [hwpx-cowork] 2026-12-03 그러데이션 채우기 꼴 검사 → { type, angle, centerX, centerY, step, stepCenter, colors } — 한/글 2022 가 쓴 꼴 그대로
+ * (교육부 기본계획 표지 제목 상자: <hc:gradation type="LINEAR" angle="90" centerX="0" centerY="0" step="255" colorNum="2" stepCenter="50" alpha="0"><hc:color value="#3057B9"/>…)
+ */
+export function gradientSpec(g, name = '배경') {
+  if (!g || typeof g !== 'object') fail('TABLE_SPEC', `${name}: gradient 는 {colors:['#RRGGBB', …], type?, angle?} 입니다`);
+  const colors = g.colors;
+  if (!Array.isArray(colors) || colors.length < 2 || colors.length > 8 || !colors.every((c) => /^#[0-9a-fA-F]{6}$/.test(String(c)))) fail('TABLE_SPEC', `${name}: gradient.colors 는 #RRGGBB 2~8개입니다`);
+  const type = g.type == null ? 'LINEAR' : String(g.type).toUpperCase();
+  if (!GRADIENT_TYPES.includes(type)) fail('TABLE_SPEC', `${name}: gradient.type 은 ${GRADIENT_TYPES.join('·')} 입니다`);
+  const num = (v, d, lo, hi, k) => { if (v == null) return d; if (!(typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi)) fail('TABLE_SPEC', `${name}: gradient.${k} 는 ${lo}~${hi} 입니다`); return Math.round(v); };
+  return { type, angle: num(g.angle, 90, 0, 359, 'angle'), centerX: num(g.center_x, 0, 0, 100, 'center_x'), centerY: num(g.center_y, 0, 0, 100, 'center_y'),
+    step: num(g.step, 255, 1, 255, 'step'), stepCenter: num(g.step_center, 50, 0, 100, 'step_center'), alpha: num(g.alpha, 0, 0, 255, 'alpha'), colors: colors.map((c) => String(c).toUpperCase()) };
+}
+// [hwpx-cowork] 2026-12-04 입력의 단계·중심·투명도를 유지하며 예시 header.xml의 hc:color 자식 순서로 쓴다.
+const gradationXml = (g) => `<hc:fillBrush><hc:gradation type="${g.type}" angle="${g.angle}" centerX="${g.centerX}" centerY="${g.centerY}" step="${g.step}" colorNum="${g.colors.length}" stepCenter="${g.stepCenter}" alpha="${g.alpha}">${g.colors.map((c) => `<hc:color value="${c}"/>`).join('')}</hc:gradation></hc:fillBrush>`;
+
+/**
+ * [hwpx-cowork] 2026-12-03 borderFill 항목 → { sides: { left|right|top|bottom: { type, width(mm 수), color } }, fill: '#RRGGBB' | { gradient } | null }(표 꼴 뽑기 — table-look.js)
+ */
+export function readBorderFill(header, id) {
+  const xml = header.block('borderFill', id) || '';
+  const sides = {};
+  for (const s of SIDES) {
+    const tag = (new RegExp(`<hh:${s}Border\\b[^>]*/>`).exec(xml) || [])[0];
+    if (tag) sides[s] = { type: getAttr(tag, 'type') || 'NONE', width: parseFloat(getAttr(tag, 'width')) || 0.1, color: (getAttr(tag, 'color') || '#000000').toUpperCase() };
+  }
+  let fill = null;
+  const win = /<hc:winBrush\b[^>]*\/?>/.exec(xml)?.[0];
+  if (win) { const fc = getAttr(win, 'faceColor'); if (fc && fc !== 'none' && /^#[0-9a-fA-F]{6}$/.test(fc)) fill = fc.toUpperCase(); }
+  const gr = /<hc:gradation\b([^>]*)>([\s\S]*?)<\/hc:gradation>/.exec(xml);
+  if (gr) {
+    const open = `<x${gr[1]}>`;
+    const colors = [...gr[2].matchAll(/<hc:color\b[^>]*\bvalue="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toUpperCase());
+    if (colors.length >= 2) fill = { gradient: { type: getAttr(open, 'type') || 'LINEAR', angle: int(getAttr(open, 'angle'), 90), colors, ...(int(getAttr(open, 'centerX')) ? { center_x: int(getAttr(open, 'centerX')) } : {}), ...(int(getAttr(open, 'centerY')) ? { center_y: int(getAttr(open, 'centerY')) } : {}) } };
+    if (fill?.gradient) for (const [key, tag, base] of [['step','step',255], ['step_center','stepCenter',50], ['alpha','alpha',0]]) {
+      const v = int(getAttr(open, tag), base);
+      if (v !== base) fill.gradient[key] = v;
+    }
+  }
+  return { sides, fill };
+}
+
+/** borderFill 항목을 고친 새 번호(같은 것이 있으면 그 번호): sides = { left|right|top|bottom: { type?, width?, color? } }, fill = '#RRGGBB' | 'none' | { gradient } | undefined */
 export function patchBorderFill(header, id, { sides = {}, fill } = {}) {
   const src = header.block('borderFill', id);
   if (!src) fail('TABLE_STYLE', `테두리 모양 ${id} 을 찾지 못했습니다`);
@@ -423,8 +485,10 @@ export function patchBorderFill(header, id, { sides = {}, fill } = {}) {
     else xml = xml.replace(/<hh:diagonal\b|<hc:fillBrush\b|<\/hh:borderFill>/, (m) => tag + m);
   }
   if (fill !== undefined) {
+    if (fill && typeof fill === 'object') xml = xml.replace(/<(?:hc|hh):fillBrush\b[^>]*\/\s*>/g, '');
     xml = xml.replace(/<hc:fillBrush\b[\s\S]*?<\/hc:fillBrush>|<hh:fillBrush\b[\s\S]*?<\/hh:fillBrush>/, '');
-    if (fill !== 'none') xml = xml.replace('</hh:borderFill>', `<hc:fillBrush><hc:winBrush faceColor="${fill}" hatchColor="#000000" alpha="0"/></hc:fillBrush></hh:borderFill>`);
+    if (fill && typeof fill === 'object') xml = xml.replace('</hh:borderFill>', `${gradationXml(gradientSpec(fill.gradient))}</hh:borderFill>`);
+    else if (fill !== 'none') xml = xml.replace('</hh:borderFill>', `<hc:fillBrush><hc:winBrush faceColor="${fill}" hatchColor="#000000" alpha="0"/></hc:fillBrush></hh:borderFill>`);
   }
   return xml === src ? String(id) : header.addItem('borderFills', 'borderFill', xml);
 }
@@ -460,7 +524,9 @@ function opLabel(o) {
     case 'merge': return '셀 합치기';
     case 'unmerge': return '셀 나누기';
     case 'border': return `테두리(${(o.sides || []).join('·')}${o.line?.width_mm ? ` ${o.line.width_mm}mm` : ''}${o.line?.type ? ` ${o.line.type}` : ''})`;
-    case 'fill': return o.color && o.color !== 'none' ? `배경 ${o.color}` : '배경 없앰';
+    case 'fill': return o.gradient ? `배경 그러데이션 ${(o.gradient.colors || []).join('→')}` : o.color && o.color !== 'none' ? `배경 ${o.color}` : '배경 없앰';
+    case 'cell_looks': return `칸 모양 ${(o.cells || []).length}칸`;
+    case 'table_box': return '표 여백·테두리';
     case 'col_widths': return '칸 너비';
     case 'row_height': return '줄 높이';
     case 'cell_align': return `셀 세로 정렬 ${o.vert_align}`;
@@ -483,7 +549,7 @@ export function validateTableOps(ops) {
   if (!Array.isArray(ops) || !ops.length) fail('TABLE_SPEC', '표 고치기(ops)가 필요합니다');
   if (ops.length > 40) fail('TABLE_SPEC', '표 고치기는 한 번에 40개까지입니다');
   for (const o of ops) {
-    if (!o || typeof o !== 'object' || !(TABLE_OPS.includes(o.op) || CELL_OPS.includes(o.op))) fail('TABLE_SPEC', `표 고치기 종류(op)는 ${TABLE_OPS.join('·')} 가운데 하나입니다`);
+    if (!o || typeof o !== 'object' || !(TABLE_OPS.includes(o.op) || CELL_OPS.includes(o.op) || LOOK_OPS.includes(o.op))) fail('TABLE_SPEC', `표 고치기 종류(op)는 ${TABLE_OPS.join('·')} 가운데 하나입니다`);
   }
   return ops;
 }
@@ -631,9 +697,77 @@ export function editTableXml(xml, ops, { header, cellTable = null, cellMake = nu
       for (const [c, s] of plan) c.open = setAttr(c.open, 'borderFillIDRef', patchBorderFill(header, borderFillOf(c), { sides: s }));
     } else if (o.op === 'fill') {
       const { r0, r1, c0, c1 } = rangeOf(m, o.range, name);
-      const color = o.color == null || o.color === 'none' ? 'none' : String(o.color);
-      if (color !== 'none' && !/^#[0-9a-fA-F]{6}$/.test(color)) fail('TABLE_SPEC', `${name}: 배경색은 #RRGGBB 또는 none 입니다`);
-      for (const c of m.cells) if (c.row <= r1 && c.row + c.rowSpan - 1 >= r0 && c.col <= c1 && c.col + c.colSpan - 1 >= c0) c.open = setAttr(c.open, 'borderFillIDRef', patchBorderFill(header, borderFillOf(c), { fill: color === 'none' ? 'none' : color.toUpperCase() }));
+      // [hwpx-cowork] 2026-12-03 그러데이션(o.gradient — 기관 서식 skill 표 꼴의 제목 상자·장 머리 띠)
+      let fillValue;
+      if (o.gradient != null) { gradientSpec(o.gradient, name); fillValue = { gradient: o.gradient }; }
+      else {
+        const color = o.color == null || o.color === 'none' ? 'none' : String(o.color);
+        if (color !== 'none' && !/^#[0-9a-fA-F]{6}$/.test(color)) fail('TABLE_SPEC', `${name}: 배경색은 #RRGGBB 또는 none 입니다`);
+        fillValue = color === 'none' ? 'none' : color.toUpperCase();
+      }
+      for (const c of m.cells) if (c.row <= r1 && c.row + c.rowSpan - 1 >= r0 && c.col <= c1 && c.col + c.colSpan - 1 >= c0) c.open = setAttr(c.open, 'borderFillIDRef', patchBorderFill(header, borderFillOf(c), { fill: fillValue }));
+    } else if (o.op === 'cell_looks') {
+      // [hwpx-cowork] 2026-12-03 표 꼴: 칸마다 네 변·배경·세로 정렬(engine/agency/table-look.js 가 맞닿은 변을 미리 맞춰 준다)
+      if (!Array.isArray(o.cells) || !o.cells.length) fail('TABLE_SPEC', `${name}: cells 가 필요합니다`);
+      const g = gridOf(m);
+      for (const it of o.cells) {
+        if (!isInt(it.row) || !isInt(it.col) || it.row >= m.rows || it.col >= m.cols) fail('TABLE_RANGE', `${name}: 칸(${it.row}, ${it.col})이 표 밖입니다(표 ${m.rows}행×${m.cols}열)`);
+        const c = g[it.row][it.col]; if (!c || c.row !== it.row || c.col !== it.col) continue;   // 합친 칸은 왼쪽 위 자리만
+        const sides = {};
+        for (const s of SIDES) if (it.sides?.[s]) sides[s] = lineSpec(it.sides[s], name);
+        let fillValue;
+        if (it.fill !== undefined) {
+          if (it.fill && typeof it.fill === 'object') { gradientSpec(it.fill.gradient, name); fillValue = it.fill; }
+          else if (it.fill === null || it.fill === 'none') fillValue = 'none';
+          else if (/^#[0-9a-fA-F]{6}$/.test(String(it.fill))) fillValue = String(it.fill).toUpperCase();
+          else fail('TABLE_SPEC', `${name}: 배경은 #RRGGBB·none·{gradient} 입니다`);
+        }
+        if (Object.keys(sides).length || fillValue !== undefined) c.open = setAttr(c.open, 'borderFillIDRef', patchBorderFill(header, borderFillOf(c), { sides, ...(fillValue !== undefined ? { fill: fillValue } : {}) }));
+        if (it.valign != null) {
+          if (!['TOP', 'CENTER', 'BOTTOM'].includes(it.valign)) fail('TABLE_SPEC', `${name}: valign 은 TOP·CENTER·BOTTOM 입니다`);
+          const s = kid(c, 'hp:subList'); if (s) { const open = subListOpen(c); s.xml = setAttr(open, 'vertAlign', it.valign) + s.xml.slice(open.length); }
+        }
+        // [hwpx-cowork] 2026-12-04 칸 안 여백(표 꼴 padding_mm — mm): 칸 자기 여백(hasMargin="1" + hp:cellMargin)
+        if (it.padding_mm != null) {
+          const p = it.padding_mm;
+          if (!SIDES.every((k) => typeof p[k] === 'number' && p[k] >= 0 && p[k] <= 50)) fail('TABLE_SPEC', `${name}: padding_mm 는 {left,right,top,bottom}(0~50mm) 입니다`);
+          const xml = `<hp:cellMargin left="${Math.round(p.left * MM)}" right="${Math.round(p.right * MM)}" top="${Math.round(p.top * MM)}" bottom="${Math.round(p.bottom * MM)}"/>`;
+          c.open = setAttr(c.open, 'hasMargin', '1');
+          const k = kid(c, 'hp:cellMargin');
+          if (k) k.xml = xml; else c.kids.push({ name: 'hp:cellMargin', xml });
+        }
+      }
+    } else if (o.op === 'table_box') {
+      // [hwpx-cowork] 2026-12-04 표 자체 모양(표 꼴 table_box — 운영 실측: 교육부·문체부 예시 표 안 여백 0.5mm 를 새 표가 기본 1.8mm 로 받아 '보도시/점' 두 줄).
+      // 안 여백·바깥 여백은 표 머리의 hp:inMargin·hp:outMargin 을 그 값으로(없으면 넣는다), 테두리·배경은 표의 borderFillIDRef 를 고친 새 항목으로
+      const box = (v, what) => {
+        if (v == null) return null;
+        if (!v || typeof v !== 'object' || !SIDES.every((k) => typeof v[k] === 'number' && v[k] >= 0 && v[k] <= 50)) fail('TABLE_SPEC', `${name}: ${what} 는 {left,right,top,bottom}(0~50mm) 입니다`);
+        return Object.fromEntries(SIDES.map((k) => [k, Math.round(v[k] * MM)]));
+      };
+      const putMargin = (tag, v) => {
+        const want = `<${tag} left="${v.left}" right="${v.right}" top="${v.top}" bottom="${v.bottom}"/>`;
+        const re = (tag === 'hp:inMargin' ? /<hp:inMargin\b[^>]*\/>/ : /<hp:outMargin\b[^>]*\/>/);
+        if (re.test(head)) head = head.replace(re, () => want);
+        else if (tag === 'hp:outMargin') { const at = /<hp:pos\b[^>]*\/>/.exec(head); head = at ? head.slice(0, at.index + at[0].length) + want + head.slice(at.index + at[0].length) : head + want; }
+        else head += want;
+      };
+      const inM = box(o.in_margin_mm, 'in_margin_mm'); const outM = box(o.out_margin_mm, 'out_margin_mm');
+      if (inM) { putMargin('hp:inMargin', inM); geometry = true; }   // 칸 안쪽 폭이 바뀐다 — 줄 정보를 다시 재게
+      if (outM) putMargin('hp:outMargin', outM);
+      const sides = {};
+      for (const s of SIDES) if (o.sides?.[s]) sides[s] = lineSpec(o.sides[s], name);
+      let fillValue;
+      if (o.fill !== undefined) {
+        if (o.fill && typeof o.fill === 'object') { gradientSpec(o.fill.gradient, name); fillValue = o.fill; }
+        else if (o.fill === null || o.fill === 'none') fillValue = 'none';
+        else if (/^#[0-9a-fA-F]{6}$/.test(String(o.fill))) fillValue = String(o.fill).toUpperCase();
+        else fail('TABLE_SPEC', `${name}: 배경은 #RRGGBB·none·{gradient} 입니다`);
+      }
+      if (Object.keys(sides).length || fillValue !== undefined) {
+        const cur = getAttr(tblOpen, 'borderFillIDRef') || '1';
+        tblOpen = setAttr(tblOpen, 'borderFillIDRef', patchBorderFill(header, header.block('borderFill', cur) ? cur : '1', { sides, ...(fillValue !== undefined ? { fill: fillValue } : {}) }));
+      }
     } else if (o.op === 'col_widths') {
       const w = o.widths;
       if (!Array.isArray(w) || w.length !== m.cols || !w.every((x) => typeof x === 'number' && x > 0)) fail('TABLE_SPEC', `${name}: widths 는 칸 ${m.cols}개의 너비 비율(양수) 배열입니다`);

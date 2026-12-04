@@ -51,9 +51,11 @@ mod h2022_format; // [hwpx-cowork] 한/글 2022 서식·쪽(현재 다단·다�
 mod h2022_edit; // [hwpx-cowork] 한/글 2022 편집·입력(찾기 옵션·캐럿 자리 덧말/겹침)
 mod h2022_table; // [hwpx-cowork] 한/글 2022 표(자릿점 넣기/빼기·셀 계산식 조회)
 mod h2022_object; // [hwpx-cowork] 한/글 2022 개체(순서·보호·글 앞/뒤·개체 모양 복사)
+mod nested_table; // [hwpx-cowork] 2026-12-03 칸 안 표 경로판 표 명령(tableOpByPath)
 mod form_action;
 mod host_font_environment;
 mod hyperlink;
+mod menu_insert; // [hwpx-cowork] 2026-12-03 한/글 2022 입력 메뉴 — 칸·글상자 자리의 책갈피·수식
 mod layout_generation;
 #[cfg(all(feature = "pdf-import", target_arch = "wasm32"))]
 mod pdf_import;
@@ -3379,6 +3381,12 @@ impl HwpDocument {
         self.code_controls_native(json).map_err(|e| e.into())
     }
 
+    /// [hwpx-cowork] 찾아가기용 조판 부호의 첫 논리 위치 — 입력 `{"sec","para","kind"}`.
+    #[wasm_bindgen(js_name = getCodeNavigationOffset)]
+    pub fn get_code_navigation_offset(&self, json: &str) -> Result<Option<usize>, JsValue> {
+        self.code_navigation_offset_native(json).map_err(|e| e.into())
+    }
+
     /// [hwpx-cowork] 조판 부호 하나 지우기 — 입력 `{"sec","para","cellPath"?,"codeIndex"}` → `{"ok":true,"charOffset"}`
     #[wasm_bindgen(js_name = deleteCodeControl)]
     pub fn delete_code_control(&mut self, json: &str) -> Result<String, JsValue> {
@@ -4240,6 +4248,20 @@ impl HwpDocument {
             char_offset as usize,
         )
         .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] Home/End의 줄 경계를 칸·글상자·캡션의 전체 경로에서 찾는다.
+    #[wasm_bindgen(js_name = getLineInfoByPath)]
+    pub fn get_line_info_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        char_offset: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(cell_path_json)?;
+        let paragraph = self.core.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
+        DocumentCore::compute_line_info(paragraph, char_offset as usize).map_err(|e| e.into())
     }
 
     /// 문서에 저장된 캐럿 위치를 반환한다 (문서 로딩 시 캐럿 자동 배치용).
@@ -10423,7 +10445,16 @@ impl HwpDocument {
         start_char_offset: u32,
         end_para_idx: u32,
         end_char_offset: u32,
+        start_after_codes: Option<bool>,
     ) -> Result<String, JsValue> {
+        if start_after_codes.unwrap_or(false) {
+            return self.copy_selection_from_view_native(
+                section_idx as usize,
+                (start_para_idx as usize, start_char_offset as usize),
+                (end_para_idx as usize, end_char_offset as usize),
+                true,
+            ).map_err(|e| e.into());
+        }
         self.copy_selection_native(
             section_idx as usize,
             start_para_idx as usize,
@@ -10432,6 +10463,27 @@ impl HwpDocument {
             end_char_offset as usize,
         )
         .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 조판 부호 사이 캐럿 두 자리의 범위를 복사한다.
+    #[wasm_bindgen(js_name = copyCodeGap)]
+    pub fn copy_code_gap(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+        cell_path_json: &str,
+        logical_offset: u32,
+        first_gap: u32,
+        last_gap: u32,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.copy_code_gap_native(
+            section_idx as usize,
+            para_idx as usize,
+            &path,
+            logical_offset as usize,
+            first_gap as usize..last_gap as usize,
+        ).map_err(|e| e.into())
     }
 
     /// [hwpx-cowork] 구역을 넘는 본문 선택 영역을 내부 클립보드에 복사한다 — 넘는 구역 나누기를 실제 구역 정의째 싣는다

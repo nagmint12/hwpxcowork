@@ -13,6 +13,8 @@ export interface EditorContext {
   hasDocument: boolean;
   /** 선택 영역이 있는가? */
   hasSelection: boolean;
+  /** 같은 글자 자리의 조판 부호가 선택됐는가? */
+  hasCodeSelection?: boolean;
   /** 모양 복사 상태가 있는가? */
   hasCopiedFormat: boolean;
   /** 커서가 표 셀 내부인가? */

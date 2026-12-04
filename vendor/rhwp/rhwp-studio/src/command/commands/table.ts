@@ -4,6 +4,7 @@ import { TableCreateDialog } from '@/ui/table-create-dialog';
 import type { TableCreateOptions } from '@/ui/table-create-dialog';
 import { CellSplitDialog } from '@/ui/cell-split-dialog';
 import { CellBorderBgDialog } from '@/ui/cell-border-bg-dialog';
+import { tableRibbonCommands } from './table-ribbon';
 import { FormulaDialog } from '@/ui/formula-dialog';
 import {
   planBlockCalculation,
@@ -19,6 +20,7 @@ import {
   type TableInsertRowColumnMode,
 } from '@/ui/table-row-column-dialog';
 import { t } from '../../i18n/index.ts';
+import { showToast } from '@/ui/toast'; // [hwpx-cowork] 2026-12-02 칸 안 표 안내
 import {
   planHangulBlockCalculation,
   easyFormula,
@@ -32,6 +34,7 @@ import { planAutofill } from '@/command/h2022-autofill';
 import { TableTextDialog } from '@/ui/h2022-table-text-dialog';
 import { TableSwapDialog } from '@/ui/h2022-table-swap-dialog';
 import { clampedCellAfterDelete } from '@/engine/table-cell-clamp';
+import { engineSupportsNestedTableOps, nestedTablePathAtCaret, scopeBridgeToNestedTable, scopeServicesToNestedTable } from '@/engine/nested-table-scope'; // [hwpx-cowork] 2026-12-03
 import type { WasmBridge } from '@/core/wasm-bridge';
 import type { CellPathEntry, DocumentPosition } from '@/core/types';
 const inTable = (ctx: EditorContext) => ctx.inTable;
@@ -282,6 +285,13 @@ function applyTableDeleteRowColumn(
   services: CommandServices,
   mode: TableDeleteRowColumnMode,
 ): void {
+  // [hwpx-cowork] 2026-12-02 셀 블록이면 블록 범위의 줄(칸) 전체를 지운다 — 종전에는 캐럿 줄·칸 하나만
+  // 지웠다(메뉴 감사, table.ts:285-301). 한/글의 블록 적용 범위는 미실측이라 '블록의 줄·칸 전부'로 둔다.
+  const blockIh = services.getInputHandler();
+  if (blockIh?.isInCellSelectionMode()) {
+    applyTableDeleteRowColumnBlock(services, blockIh, mode);
+    return;
+  }
   const ctx = currentTableCellContext(services);
   if (!ctx) return;
   const { ih, pos, cellInfo } = ctx;
@@ -307,6 +317,69 @@ function applyTableDeleteRowColumn(
         return { sectionIndex: pos.sectionIndex, paragraphIndex: pos.parentParaIndex ?? 0, charOffset: 0 };
       }
       return { ...pos, charOffset: 0, ...corrected };
+    },
+  }), '줄/칸 지우기');
+  restoreEditorFocus(ih);
+}
+
+/**
+ * [hwpx-cowork] 2026-12-02 셀 블록의 줄/칸 지우기(메뉴 감사) — 블록 범위의 줄(칸)을 뒤에서부터 지우고
+ * 되돌리기 기록은 하나(snapshot 한 번)로 남긴다. 블록이 표의 모든 줄(칸)을 덮으면 엔진은 마지막 줄(칸)을
+ * 지우지 않으므로('최소 1행은 유지') 표 지우기 명령(table:delete)과 같은 길(deleteTableControl)로 표를 지운다
+ * — 한/글 기대값은 미실측. 칸 안 표(중첩)는 줄/칸 API 가 바깥 표만 찾아 바깥 표를 고치게 되므로 하지 않는다.
+ */
+function applyTableDeleteRowColumnBlock(
+  services: CommandServices,
+  ih: NonNullable<ReturnType<CommandServices['getInputHandler']>>,
+  mode: TableDeleteRowColumnMode,
+): void {
+  const tc = ih.getCellTableContext();
+  const range = ih.getSelectedCellRange();
+  if (!tc || !range || (tc.cellPath?.length ?? 0) > 1) return;
+  const table = { sec: tc.sec, ppi: tc.ppi, ci: tc.ci };
+  const isRow = mode === 'row';
+  const first = isRow ? Math.min(range.startRow, range.endRow) : Math.min(range.startCol, range.endCol);
+  const last = isRow ? Math.max(range.startRow, range.endRow) : Math.max(range.startCol, range.endCol);
+  const dims = services.wasm.getTableDimensions(table.sec, table.ppi, table.ci);
+  const total = isRow ? dims.rowCount : dims.colCount;
+  if (first < 0 || last >= total) return;
+  const wholeTable = first === 0 && last === total - 1;
+  const pos = ih.getCursorPosition();
+  const keepRow = isRow ? first : Math.min(range.startRow, range.endRow);
+  const keepCol = isRow ? Math.min(range.startCol, range.endCol) : first;
+  // 블록 좌표는 지운 뒤 옛 칸을 가리키므로 먼저 푼다(줄 지우기 Ctrl+Backspace 와 같다).
+  ih.exitCellSelectionMode();
+  safeTableOp(() => ih.executeOperation({
+    kind: 'snapshot',
+    operationType: wholeTable ? 'deleteTable' : (isRow ? 'deleteTableRow' : 'deleteTableColumn'),
+    // 한 줄(칸)이면 종전과 같은 좁은 되돌리기, 여러 줄(칸)·표 지우기는 전체 스냅샷.
+    captureBefore: !wholeTable && first === last
+      ? (isRow
+        ? (wasm) => wasm.saveTableRowUndo(table.sec, table.ppi, table.ci, first, 'delete')
+        : (wasm) => wasm.saveTableColumnUndo(table.sec, table.ppi, table.ci, first, 'delete'))
+      : undefined,
+    operation: (wasm) => {
+      if (wholeTable) {
+        wasm.deleteTableControl(table.sec, table.ppi, table.ci);
+        return { sectionIndex: table.sec, paragraphIndex: table.ppi, charOffset: 0 };
+      }
+      let res: { ok: boolean; rowCount: number; colCount: number } | null = null;
+      for (let i = last; i >= first; i -= 1) {
+        const r = isRow
+          ? wasm.deleteTableRow(table.sec, table.ppi, table.ci, i)
+          : wasm.deleteTableColumn(table.sec, table.ppi, table.ci, i);
+        if (!r.ok) break;
+        res = r;
+      }
+      if (!res) return null; // 아무것도 지우지 못함 — 기록하지 않는다
+      const corrected = clampedCellAfterDelete(
+        wasm, table.sec, table.ppi, table.ci, keepRow, keepCol, res.rowCount, res.colCount, pos.cellPath,
+      );
+      if (!corrected) return { sectionIndex: table.sec, paragraphIndex: table.ppi, charOffset: 0 };
+      return {
+        sectionIndex: table.sec, parentParaIndex: table.ppi, controlIndex: table.ci,
+        charOffset: 0, ...corrected,
+      };
     },
   }), '줄/칸 지우기');
   restoreEditorFocus(ih);
@@ -491,7 +564,7 @@ function cellAnchors(wasm: CommandServices['wasm'], table: TableAt): Map<string,
   return map;
 }
 
-/** [hwpx-cowork] F-02: 선택한 물리 셀 전체 범위로 크기를 맞춘다. 격자를 다시 나누면 블록은 푼다. */
+/** [hwpx-cowork]: 선택한 물리 셀 전체 범위로 크기를 맞춘다. 격자를 다시 나누면 블록은 푼다. */
 function equalizeCellBlock(services: CommandServices, axis: 'width' | 'height'): void {
   const ih = services.getInputHandler();
   const block = ih?.getCellBlockMenuGeometry();
@@ -932,8 +1005,8 @@ function stringToTable(services: CommandServices, options: TableTextOptions): vo
   }), '문자열을 표로');
 }
 
-export const tableCommands: CommandDef[] = [
-  { id: 'table:create', label: t('command.table.create.label'), icon: 'icon-table',
+const tableCommandList: CommandDef[] = [
+  { id: 'table:create', label: t('command.table.create.label'), icon: 'icon-table', shortcutLabel: 'Ctrl+M,T',
     opensDialog: true,
     // [#8262] 표 칸 안에서도 만든다(깊이 무관). 글상자 안은 아직 받지 않는다.
     canExecute: (ctx) => ctx.hasDocument,
@@ -998,6 +1071,13 @@ export const tableCommands: CommandDef[] = [
         if (!ref) return;
         const tableCtx = { sec: ref.sec, ppi: ref.ppi, ci: ref.ci };
         const dialog = new TableCellPropsDialog(services.wasm, services.eventBus, tableCtx, 0, 'table', services);
+        // [hwpx-cowork] 2026-12-02 표 개체를 골라 연 대화상자의 셀 탭 변경은 표의 모든 칸에 적용한다 — 종전에는
+        // 첫 칸(0)에만 들어갔다(메뉴 감사 D3). 한/글 적용 범위는 미실측. 칸 안 표(중첩)는 setCellProperties 가
+        // 바깥 표를 고치게 되므로 칸 목록을 넘기지 않는다.
+        if ((ref.cellPath?.length ?? 0) <= 1) {
+          const dims = services.wasm.getTableDimensions(ref.sec, ref.ppi, ref.ci);
+          dialog.setBlockCells(Array.from({ length: dims.cellCount }, (_, idx) => idx));
+        }
         dialog.show();
         return;
       }
@@ -1587,42 +1667,35 @@ export const tableCommands: CommandDef[] = [
     execute(services) {
       const ih = services.getInputHandler();
       if (!ih) return;
-      // 표 참조 획득 (표 객체 선택 또는 셀 내부)
-      let sec: number, ppi: number, ci: number;
-      const ref = ih.getSelectedTableRef();
-      if (ref) {
-        sec = ref.sec; ppi = ref.ppi; ci = ref.ci;
-      } else {
-        const pos = ih.getCursorPosition();
-        if (pos.parentParaIndex === undefined || pos.controlIndex === undefined) return;
-        sec = pos.sectionIndex; ppi = pos.parentParaIndex; ci = pos.controlIndex;
-      }
-      // 현재 캡션 상태 조회
-      let props: any;
-      try { props = services.wasm.getTableProperties(sec, ppi, ci); } catch { return; }
-      if (!props) return;
+      const ref = ih.getCaptionTableRef();
+      if (!ref) return;
+      const { sec, ppi, ci, cellPath } = ref;
+      const nested = cellPath && cellPath.length > 1;
+      if (nested && !engineSupportsNestedTableOps(services.wasm)) return;
+      const forTable = (wasm: typeof services.wasm) => nested ? scopeBridgeToNestedTable(wasm, cellPath) : wasm;
+      let props;
+      try { props = forTable(services.wasm).getTableProperties(sec, ppi, ci); } catch { return; }
       let charOffset = 0;
       if (!props.hasCaption) {
+        // [hwpx-cowork] 글상자·표 안의 표에서는 바깥 개체 대신 선택한 표에 캡션을 만든다.
+        const before = ih.getCursorPosition();
+        let applied = false;
         safeTableOp(() => ih.executeOperation({
           kind: 'snapshot',
           operationType: 'toggleTableCaption',
           operation: (wasm) => {
-            const result: any = wasm.setTableProperties(sec, ppi, ci, { hasCaption: true });
-            charOffset = result?.captionCharOffset ?? 3;
-            return { sectionIndex: sec, paragraphIndex: ppi, charOffset: 0 };
+            const result = forTable(wasm).setTableProperties(sec, ppi, ci, { hasCaption: true });
+            if (!result.ok) throw new Error('표 캡션 넣기 실패');
+            charOffset = result.captionCharOffset ?? 3;
+            applied = true;
+            return before;
           },
         }), '캡션 넣기');
-      } else {
-        try {
-          const len = services.wasm.getCellParagraphLength(sec, ppi, ci, 65534, 0);
-          charOffset = len;
-        } catch { charOffset = 0; }
+        if (!applied) return;
       }
-      // 표 내부 편집 모드 종료 후 캡션 편집 진입
-      if (ref) {
-        ih.exitTableObjectSelection();
-      }
-      ih.enterTableCaptionEditing(sec, ppi, ci, charOffset);
+      if (ih.isInTableObjectSelection()) ih.exitTableObjectSelection();
+      const owner = cellPath?.[cellPath.length - 1]?.controlIndex ?? ci;
+      ih.enterCaptionEditing(sec, ppi, owner, charOffset, cellPath?.slice(0, -1), true);
     },
   },
   // [hwpx-cowork] 셀 높이/너비를 같게(한/글 셀 블록 H/W) — 엔진 equalizeTableCellSizes(한/글 12.30 실측,
@@ -1799,3 +1872,39 @@ export const tableCommands: CommandDef[] = [
     },
   },
 ];
+
+/**
+ * [hwpx-cowork] 2026-12-02 칸 안 표(중첩 표)에 캐럿이 있을 때 바깥 표를 고치던 명령(감사
+ * artifacts/menu-parity-20261202/audit/table.md — 줄 추가가 바깥 표에 줄을 더하고 셀 속성이 바깥 칸을 바꿨다).
+ * 이 명령들은 캐럿 자리의 맨 바깥 표 주소(parentParaIndex·controlIndex·cellIndex)만 쓴다.
+ * [hwpx-cowork] 2026-12-03 엔진 경로판 `tableOpByPath` 로 그 칸 안 표를 고친다 — 명령 서비스를 칸 안 표만 보이는 꼴로
+ * 감싸 같은 명령·대화상자를 그대로 쓴다(`engine/nested-table-scope.ts`, 되돌리기는 문서 스냅샷). 경로판을 모르는
+ * 옛 엔진에서만 종전처럼 막고 알린다. 표 개체 고르기로 고른 칸 안 표도 같은 길이다.
+ */
+const NESTED_TABLE_UNSAFE = new Set([
+  'table:cell-props', 'table:border-each', 'table:border-one',
+  'table:insert-row-col', 'table:delete-row-col', 'table:append-row', 'table:subtract-row',
+  'table:insert-row-above', 'table:insert-row-below', 'table:insert-col-left', 'table:insert-col-right',
+  'table:delete-row', 'table:delete-col', 'table:cell-split', 'table:cell-merge',
+  'table:formula', 'table:block-formula', 'table:cell-height-equal', 'table:cell-width-equal',
+  'table:easy-sum-h', 'table:easy-sum-v', 'table:easy-avg-h', 'table:easy-avg-v', 'table:easy-product-h', 'table:easy-product-v',
+  'table:block-sum', 'table:block-avg', 'table:block-product', 'table:swap',
+  'table:col-begin', 'table:col-end', 'table:col-page-up', 'table:col-page-down',
+]);
+
+export const tableCommands: CommandDef[] = tableCommandList.map<CommandDef>((def) => {
+  if (!NESTED_TABLE_UNSAFE.has(def.id)) return def;
+  return {
+    ...def,
+    execute(services, params) {
+      const path = nestedTablePathAtCaret(services);
+      if (!path) return def.execute(services, params);
+      const scoped = scopeServicesToNestedTable(services, path);
+      if (!scoped) {
+        showToast({ message: '칸 안에 든 표에서는 이 엔진으로 표 명령을 쓸 수 없습니다(바깥 표가 바뀌는 문제를 막음).', durationMs: 4000 });
+        return;
+      }
+      return def.execute(scoped, params);
+    },
+  };
+}).concat(tableRibbonCommands);

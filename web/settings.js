@@ -25,7 +25,11 @@ export const SettingsDialog = {
             <div class="ds-label"><span class="ds-name">{{ f.label }}</span>
               <button type="button" class="ds-help" :aria-label="f.label + ' 도움말'" :aria-expanded="expanded === f.key" :aria-controls="helpId(f.key)"
                 :title="f.help" @click="expanded = expanded === f.key ? null : f.key">?</button></div>
-            <div class="ds-opts" role="radiogroup" :aria-label="f.label" :aria-describedby="helpId(f.key) + '-effect'">
+            <div class="ds-opts" v-if="f.checkbox">
+              <label class="ds-opt" :class="{ on: form[f.key], unavailable: !!serverOnlyReason(f.key) }">
+                <input type="checkbox" :checked="form[f.key]" :disabled="!!serverOnlyReason(f.key)" :aria-label="f.label" :aria-describedby="helpId(f.key) + '-effect'" @change="setValue(f.key, $event.target.checked)"/>모두 반영하면 검토</label>
+            </div>
+            <div v-else class="ds-opts" role="radiogroup" :aria-label="f.label" :aria-describedby="helpId(f.key) + '-effect'">
               <label v-for="[v, label] in f.options" :key="v" class="ds-opt" :class="{ on: valueOf(f.key) === v, unavailable: !!serverOnlyReason(f.key) }" :title="f.tips[v]">
                 <input type="radio" :name="'ds-' + d.s.id + '-' + f.key" :value="v" :disabled="!!serverOnlyReason(f.key)" :checked="valueOf(f.key) === v" :data-value="v" @change="setValue(f.key, v)"/>{{ label }}</label>
             </div>
@@ -66,12 +70,12 @@ export const SettingsDialog = {
     const groups = [
       { label: '편집과 기록', fields: fields(['editMode', 'editors', 'track']) },
       { label: 'HWPX 내보내기', fields: fields(['exportKind']) },
-      { label: 'AI 검토', fields: fields(['aiMemo', 'aiQuick', 'aiApply']) },
+      { label: 'AI 검토', fields: fields(['aiMemo', 'aiQuick', 'aiApply', 'aiFinalReview']) },
     ];
     function serverOnlyReason(key) {
       if (!props.browserPersonal) return '';
       if (key === 'editors') return '공동 서버에서 참여자별 편집 권한을 지정합니다.';
-      if (['aiMemo', 'aiQuick', 'aiApply'].includes(key)) return 'AI를 연결한 서버에서 사용하는 옵션입니다.';
+      if (['aiMemo', 'aiQuick', 'aiApply', 'aiFinalReview'].includes(key)) return 'AI를 연결한 서버에서 사용하는 옵션입니다.';
       return '';
     }
     const valueOf = (k) => (k === 'editors' ? form.editorsMode : form[k]);

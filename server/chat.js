@@ -10,6 +10,9 @@ import crypto from 'node:crypto';
 import { writeFileAtomic } from './store.js';
 import { ServiceError } from './service.js';
 import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand } from './chat-skills.js';
+import { agencySkillOn } from './agency-flag.js';
+import { loadMacros, macroButtons, macroPayload, deriveMacros, skeletonFragment, lookOfEntry, restyledTableFragment, MACRO_SET } from './agency-macros.js';
+import { TableLookSchema } from './agency-look.js';
 
 export const CHAT_MODES = Object.freeze(['ask', 'edit', 'review']);
 export const MODE_LABEL = Object.freeze({ ask: '질문', edit: '편집', review: '검토' });
@@ -32,6 +35,16 @@ const hash = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').
 const nowIso = () => new Date().toISOString();
 const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const chars = (s) => [...str(s)].length;
+/** [hwpx-cowork] 2026-12-03 기관 서식 skill 의 기본 예시 요청 — 한 쪽에 다 담지 못하는 서식(붙임·참고 표)도 쪽 수를 밝혀 시험해 보게 */
+export function defaultAgencyPrompts(name) {
+  const n = String(name || '이 서식');
+  const tail = '주제는 가상의 사업 하나로 정하고, 실제 기관·사람 이름이나 수치는 지어내지 말고 ○○ 로 비워 둬.';
+  return [
+    { label: '1쪽 짧게', text: `「${n}」 서식으로 1쪽 분량의 예시 문서를 써 줘. ${tail}` },
+    { label: '3쪽', text: `「${n}」 서식으로 3쪽 분량의 예시 문서를 써 줘. 본문 절 3개 이상과 표 1개를 넣어 줘. ${tail}` },
+    { label: '5쪽 · 붙임까지', text: `「${n}」 서식으로 5쪽 분량의 예시 문서를 써 줘. 본문 절, 표 2개, 붙임(참고 자료)까지 예시의 모든 구성 요소를 한 번씩 써 줘. ${tail}` },
+  ];
+}
 const clip = (s, n) => { const a = [...str(s)]; return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join(''); };
 const intIn = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
 const TID = /^t[0-9a-f]{12}$/;
@@ -143,6 +156,9 @@ export function createChat({ config, service }) {
     skills: path.join(root, 'skills'),
     skill: (sid) => path.join(root, 'skills', `${sid}.json`),
     archive: (sid) => path.join(root, 'skills', `${sid}.skill`),
+    // [hwpx-cowork] 2026-12-04 기본 제공 skill 삭제(사용자 지시): 관리자 = 서버 전체(builtins.json), 그 밖 = 나만 숨김(users/<해시>.builtins.json)
+    builtins: path.join(root, 'builtins.json'),
+    userBuiltins: (name) => path.join(root, 'users', `${hash(name)}.builtins.json`),
   };
   const withLock = lockSet();
   const broadcast = (docId, t, action) => { try { service.hub?.broadcast(docId, { type: 'chat', action, thread: t.id, owner: t.owner, shared: !!t.shared }); } catch { /* 알림 실패는 무시 */ } };
@@ -238,18 +254,87 @@ export function createChat({ config, service }) {
       archive: k.archive ? { name: k.archive.name, size: k.archive.size } : null, version: k.version || 1, uses: k.uses || 0,
       createdAt: k.createdAt || null, updatedAt: k.updatedAt || null,
     };
+    if (agencySkillOn() && k.macros?.length) v.macros = k.macros;
+    // [hwpx-cowork] 2026-12-04 매크로만 담은 묶음(skill 지침 없이 — 입력 칸 skill 고르기·/명령·AI skill 목록에는 보이지 않는다)
+    if (agencySkillOn() && k.macrosOnly) v.macrosOnly = true;
     if (full) { v.instructions = k.instructions || ''; v.starter = k.starter || ''; }
+    // [hwpx-cowork] 2026-12-03 기관 서식 skill(server/agency-skill.js 가 저장 때 적은 요약) — 기능이 꺼지면 싣지 않는다(목록이 기능 전과 같게)
+    // 요약 기록이 생기기 전(2026-12-03 15:50~)에 저장한 기관 서식 skill 은 태그·묶음으로 알아본다
+    const ag = k.agency || (k.scope !== 'builtin' && k.archive && (k.tags || []).includes('기관 서식') ? { examples: 1 } : null);
+    if (ag && agencySkillOn()) v.agency = agencySummary(ag, k);
     return v;
   }
+  /** 기관 서식 요약(화면용): 예시 수·예시 요청(AI 가 적은 것, 없으면 1·3·5쪽 기본)·칸 자리 */
+  function agencySummary(a, k) {
+    let prompts = (Array.isArray(a.prompts) ? a.prompts : []).filter((p) => p && p.text).slice(0, 8).map((p) => ({ label: clip(String(p.label || p.text), 24), text: String(p.text).slice(0, 2000) }));
+    if (!prompts.length) prompts = defaultAgencyPrompts(k.name);
+    return { examples: Math.max(1, Number(a.examples) || 1), prompts, slots: (Array.isArray(a.slots) ? a.slots : []).slice(0, 40).map(String) };
+  }
+  // ── 기본 제공 skill 삭제·되살리기(2026-12-04 사용자 지시 '서버엔진이 기본적으로 제공하는 기본 skill을 삭제 가능하도록') ──
+  // 삭제 = 목록·고르기·/명령·resolveSkills(늘 쓰는 skill·AI 요청 지침)에서 빠짐. 지난 차례는 저장된 이름 그대로 보인다(차례에 이름이 적혀 있다).
+  // 삭제한 것이 없으면 모든 응답이 기능 전과 같다(파일을 만들지 않는다)
+  const removedList = (raw) => (Array.isArray(raw?.removed) ? raw.removed.filter((x) => isObj(x) && typeof x.id === 'string' && x.id.startsWith('b:')) : []);
+  const serverRemoved = () => removedList(readJson(files.builtins));
+  const userRemoved = (name) => removedList(readJson(files.userBuiltins(name)));
+  /** 이 사용자에게 보이지 않는 기본 제공 skill id(서버 전체 + 나만) */
+  function removedIds(user) {
+    const out = new Set(serverRemoved().map((x) => x.id));
+    if (user?.name) for (const x of userRemoved(user.name)) out.add(x.id);
+    return out;
+  }
+  /** 이 사용자에게 보이는 기본 제공 skill(기능 스위치 + 삭제 반영) */
+  function shownBuiltins(user) {
+    const gone = removedIds(user);
+    const all = builtinSkills();
+    return gone.size ? all.filter((b) => !gone.has(b.id)) : all;
+  }
+  const builtinById = (sid) => builtinSkills().find((b) => b.id === sid) || null;
+  function removeBuiltin(user, b) {
+    const at = nowIso();
+    if (isAdmin(user)) {
+      const list = serverRemoved();
+      if (!list.some((x) => x.id === b.id)) { list.push({ id: b.id, by: user.name, at }); writeJson(files.builtins, { removed: list }); }
+      return { deleted: b.id, builtin: 'server' };
+    }
+    if (serverRemoved().some((x) => x.id === b.id)) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
+    const list = userRemoved(user.name);
+    if (!list.some((x) => x.id === b.id)) { list.push({ id: b.id, at }); writeJson(files.userBuiltins(user.name), { removed: list }); }
+    return { deleted: b.id, builtin: 'me' };
+  }
+  /** 삭제한 기본 제공 skill 되살리기 — 관리자는 서버 전체 삭제(와 자기 숨김)를, 그 밖은 자기 숨김만 */
+  function restoreBuiltin(user, sid) {
+    const b = builtinById(String(sid));
+    if (!b) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
+    const srv = serverRemoved(); const mine = userRemoved(user.name);
+    const inSrv = srv.some((x) => x.id === b.id); const inMine = mine.some((x) => x.id === b.id);
+    if (!inSrv && !inMine) throw fail('NOT_REMOVED', '삭제한 기본 skill 이 아닙니다', 404);
+    if (inSrv && !isAdmin(user)) throw fail('FORBIDDEN', '관리자가 삭제한 기본 skill 은 관리자만 되살릴 수 있습니다', 403);
+    if (inSrv) writeJson(files.builtins, { removed: srv.filter((x) => x.id !== b.id) });
+    if (inMine) writeJson(files.userBuiltins(user.name), { removed: mine.filter((x) => x.id !== b.id) });
+    return { restored: b.id, skill: { ...skillView(b, user), favorite: me(user.name).favorites.includes(b.id) } };
+  }
+  /** 이 사용자에게서 빠진 기본 제공 skill(지금 기능 스위치로 보일 것만) — removedBy: 'server'(관리자 삭제) | 'me'(나만 숨김) */
+  function removedBuiltins(user) {
+    const srv = new Map(serverRemoved().map((x) => [x.id, x]));
+    const mine = new Map(userRemoved(user.name).map((x) => [x.id, x]));
+    const out = [];
+    for (const b of builtinSkills()) {
+      const s = srv.get(b.id); const m = mine.get(b.id);
+      if (!s && !m) continue;
+      out.push({ id: b.id, name: b.name, command: b.command || null, description: b.description || '', mode: b.mode || null,
+        removedBy: s ? 'server' : 'me', by: s ? s.by || null : user.name, at: (s || m).at || null, canRestore: s ? isAdmin(user) : true });
+    }
+    return out;
+  }
   function getSkill(sid, user) {
-    const k = String(sid).startsWith('b:') ? builtinSkills().find((b) => b.id === sid) : readSkill(String(sid));
+    const k = String(sid).startsWith('b:') ? shownBuiltins(user).find((b) => b.id === sid) : readSkill(String(sid));
     if (!k || !visible(k, user)) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
     return k;
   }
   function listSkills(user) {
     const fav = new Set(me(user.name).favorites);
     const order = { personal: 0, shared: 1, builtin: 2 };
-    return [...builtinSkills(), ...storedSkills().filter((k) => visible(k, user))]
+    return [...shownBuiltins(user), ...storedSkills().filter((k) => visible(k, user))]
       .map((k) => ({ ...skillView(k, user), favorite: fav.has(k.id) }))
       .sort((a, b) => (b.favorite - a.favorite) || (order[a.scope] - order[b.scope]) || a.name.localeCompare(b.name, 'ko'));
   }
@@ -259,13 +344,15 @@ export function createChat({ config, service }) {
     if (scope === 'personal' && all.filter((k) => k.scope === 'personal' && k.owner === user.name).length >= CHAT_LIMITS.personalSkills) throw fail('TOO_MANY', `내 skill 은 ${CHAT_LIMITS.personalSkills}개까지입니다`, 409);
   }
   const wrapSkill = (fn) => { try { return fn(); } catch (e) { if (e instanceof SkillError) throw fail(e.code, e.message, e.status); throw e; } };
-  function createSkill(user, body, { archive = null } = {}) {
+  function createSkill(user, body, { archive = null, macros = [], extra = null } = {}) {
     const fields = wrapSkill(() => cleanSkill(body));
     const scope = body?.scope === 'shared' ? 'shared' : 'personal';
     if (scope === 'shared' && !canPublish(user)) throw fail('FORBIDDEN', '관리자만 공용 skill 을 올릴 수 있게 설정되어 있습니다', 403);
     countLimit(user, scope);
     const at = nowIso();
     const k = { id: newId('k'), scope, owner: user.name, ...fields, archive: null, version: 1, uses: 0, createdAt: at, updatedAt: at };
+    if (macros.length) k.macros = macros;
+    if (extra) for (const [key, val] of Object.entries(extra)) { if (val) k[key] = val; }
     if (archive) {
       fs.mkdirSync(files.skills, { recursive: true });
       fs.writeFileSync(files.archive(k.id), archive);
@@ -291,6 +378,12 @@ export function createChat({ config, service }) {
     return skillView(next, user);
   }
   function deleteSkill(user, sid) {
+    // 기본 제공 skill(b:…): 관리자 = 서버 전체에서, 그 밖 = 나에게서만 빠진다(되살리기 restoreBuiltin). 지금 기능 스위치로 없는 id 는 404
+    if (String(sid).startsWith('b:')) {
+      const b = builtinById(String(sid));
+      if (!b) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
+      return removeBuiltin(user, b);
+    }
     const k = getSkill(sid, user);
     if (!canManage(k, user)) throw fail('FORBIDDEN', '만든 사람(공용은 관리자도)만 삭제할 수 있습니다', 403);
     fs.rmSync(files.skill(k.id), { force: true });
@@ -302,25 +395,36 @@ export function createChat({ config, service }) {
     let archive = null;
     if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
     const name = clip(k.scope === 'builtin' || k.owner !== user.name ? k.name : `${k.name} 사본`, 40);
-    return createSkill(user, { name, command: k.command, description: k.description, instructions: k.instructions, starter: k.starter, mode: k.mode, tags: k.tags, scope: 'personal' }, { archive });
+    const v = createSkill(user, { name, command: k.command, description: k.description, instructions: k.instructions, starter: k.starter, mode: k.mode, tags: k.tags, scope: 'personal' }, { archive, macros: k.macros });
+    // [hwpx-cowork] 2026-12-03 기관 서식 요약도 함께(만든 예시 기록은 옮기지 않는다)
+    if (k.agency) { const cur = readSkill(v.id); if (cur) { cur.agency = { ...k.agency, samples: [] }; writeJson(files.skill(v.id), cur); return skillView(cur, user); } }
+    return v;
   }
   /**
    * [hwpx-cowork] 2026-12-03 기관 서식 skill(server/agency-skill.js): 묶음째 내 skill 로 저장 — sid 가 있거나 같은 이름의 내 skill 이 있으면 새 판.
    * 앞 판은 skills/history/<id>.v<판>.{json,skill} 로 남긴다(지우지 않음 — 되돌릴 수 있게). → skillView + previous(앞 판 번호)
    */
-  function putSkillVersion(user, body, { archive = null, sid = null } = {}) {
+  function putSkillVersion(user, body, { archive = null, sid = null, agency = null, macros = [], expectedVersion, extra = null } = {}) {
     const fields = wrapSkill(() => cleanSkill(body, { partial: false }));
     const prev = sid ? readSkill(String(sid)) : storedSkills().find((k) => k.scope === 'personal' && k.owner === user.name && k.name === fields.name) || null;
     if (sid && !prev) throw fail('NO_SKILL', 'skill 이 없습니다', 404);
     if (prev && !(prev.scope === 'personal' && prev.owner === user.name)) throw fail('FORBIDDEN', '내 skill 만 새 판으로 저장할 수 있습니다(공용·기본 제공은 복사해서)', 403);
-    if (!prev) { const v = createSkill(user, { ...fields, scope: 'personal' }, { archive }); return { ...v, previous: null }; }
+    if (expectedVersion != null && expectedVersion !== (prev?.version ?? 0)) throw fail('STALE_SKILL', 'skill이 바뀌었습니다. 최신 판을 읽고 다시 시도해 주세요.', 409);
+    if (!prev) {
+      const v = createSkill(user, { ...fields, scope: 'personal' }, { archive, macros, extra });
+      if (agency) { const cur = readSkill(v.id); if (cur) { cur.agency = agency; writeJson(files.skill(v.id), cur); return { ...skillView(cur, user), previous: null }; } }
+      return { ...v, previous: null };
+    }
     const hist = path.join(files.skills, 'history');
     fs.mkdirSync(hist, { recursive: true });
     const ver = prev.version || 1;
     writeJson(path.join(hist, `${prev.id}.v${ver}.json`), prev);
     try { fs.copyFileSync(files.archive(prev.id), path.join(hist, `${prev.id}.v${ver}.skill`)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const at = nowIso();
-    const next = { ...prev, ...fields, version: ver + 1, updatedAt: at };
+    // 만든 예시(samples)는 판을 넘어 이어 둔다 — 고쳐 배운 뒤에도 앞 판으로 만든 예시를 다시 열어 견줄 수 있게
+    const next = { ...prev, ...fields, version: ver + 1, updatedAt: at, ...(agency ? { agency: { ...agency, samples: prev.agency?.samples || [] } } : {}) };
+    if (macros.length) next.macros = macros; else delete next.macros;
+    if (extra) for (const [key, val] of Object.entries(extra)) { if (val) next[key] = val; else delete next[key]; }
     if (archive) {
       fs.writeFileSync(files.archive(prev.id), archive);
       next.archive = { name: `${(next.command || next.name).replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40)}.skill`, size: archive.length, sha: crypto.createHash('sha256').update(archive).digest('hex') };
@@ -328,11 +432,28 @@ export function createChat({ config, service }) {
     writeJson(files.skill(prev.id), next);
     return { ...skillView(next, user), previous: ver };
   }
+  /** [hwpx-cowork] 2026-12-03 볼 수 있는 skill 하나의 원래 기록 + 묶음 바이트(기관 서식 확인·템플릿·예시 — server/routes/agency.js) */
+  function skillWithArchive(user, sid) {
+    const k = getSkill(String(sid), user);
+    let archive = null; if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
+    return { skill: k, archive, canEdit: canManage(k, user), view: skillView(k, user) };
+  }
+  /** 이 skill 로 만든 예시 문서를 적어 둔다(사람마다 최근 10개 — 판은 올리지 않는다) */
+  function noteAgencySample(sid, user, sample) {
+    const cur = readSkill(String(sid)); if (!cur) return;
+    if (!cur.agency) { if (!(cur.archive && (cur.tags || []).includes('기관 서식'))) return; cur.agency = { examples: 1 }; }
+    const list = [{ ...sample, by: user.name, at: nowIso() }, ...(cur.agency.samples || []).filter((x) => x.doc !== sample.doc)];
+    const mine = list.filter((x) => x.by === user.name).slice(0, 10);
+    cur.agency.samples = [...mine, ...list.filter((x) => x.by !== user.name)].slice(0, 60);
+    writeJson(files.skill(cur.id), cur);
+  }
   /** 내 skill 하나(id·이름·/명령으로) + 묶음 바이트 — 공용·기본 제공·남의 것은 거절 */
-  function findOwnSkill(user, key) {
+  function findOwnSkill(user, key, { exactName = false } = {}) {
     const want = String(key || '').trim(); const cmd = normCommand(want);
-    const k = (SID.test(want) && readSkill(want)) || storedSkills().find((x) => x.owner === user.name && x.scope === 'personal' && (x.name === want || (cmd && x.command === cmd)))
-      || storedSkills().find((x) => x.name === want || (cmd && x.command === cmd)) || builtinSkills().find((b) => b.name === want || b.command === cmd);
+    const k = exactName ? storedSkills().find(x => x.owner === user.name && x.scope === 'personal' && x.name === want) :
+      (SID.test(want) && readSkill(want)) || storedSkills().find((x) => x.owner === user.name && x.scope === 'personal' && (x.name === want || (cmd && x.command === cmd)))
+      || storedSkills().find((x) => x.name === want || (cmd && x.command === cmd)) || shownBuiltins(user).find((b) => b.name === want || b.command === cmd);
+    if (!k && exactName) return null;
     if (!k) throw fail('NO_SKILL', `skill 「${want}」 이 없습니다`, 404);
     if (!(k.scope === 'personal' && k.owner === user.name)) throw fail('FORBIDDEN', k.scope === 'builtin' ? '기본 제공 skill 은 고칠 수 없습니다 — 복사해서 고치세요' : '요청한 사람의 내 skill 만 고칠 수 있습니다(공용은 복사해서)', 403);
     let archive = null; if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
@@ -341,8 +462,104 @@ export function createChat({ config, service }) {
   async function importSkill(user, { name, bytes, scope }) {
     let parsed;
     try { parsed = await importSkillFile(name, bytes); } catch (e) { if (e instanceof SkillError) throw fail(e.code, e.message, e.status); throw e; }
-    return createSkill(user, { ...parsed.fields, scope }, { archive: parsed.archive });
+    let macros = [];
+    if (parsed.archive) {
+      try { await loadMacros(parsed.archive); macros = (await deriveMacros(parsed.archive)).buttons; }
+      catch (e) { throw fail('INVALID_MACRO', '매크로 묶음을 읽을 수 없습니다. ' + e.message, 400); }
+    }
+    return createSkill(user, { ...parsed.fields, scope }, { archive: parsed.archive, macros, extra: parsed.archive ? { macroSet: MACRO_SET } : null });
   }
+  const isAgency = (k) => !!(k && k.scope !== 'builtin' && k.archive && (k.agency || (k.tags || []).includes('기관 서식')));
+  /**
+   * [hwpx-cowork] 2026-12-04 매크로 재설계: 단추 목록 = 뼈대마다 하나 + 꼴 단추 + 예전 매크로(server/agency-macros.js deriveMacros).
+   * 저장할 때 적어 두고(macroSet = MACRO_SET — 12-04 용지·여백·쪽 번호 단추를 더해 3), 그보다 낮은 판의 기관 서식 skill 은 목록을 열 때 한 번 다시 만든다
+   */
+  async function refreshMacroButtons(user) {
+    if (!agencySkillOn()) return;
+    for (const k of storedSkills()) {
+      if (!visible(k, user) || !isAgency(k) || k.macroSet >= MACRO_SET) continue;
+      try {
+        const { buttons } = await deriveMacros(fs.readFileSync(files.archive(k.id)));
+        const cur = readSkill(k.id); if (!cur || cur.version !== k.version) continue;
+        if (buttons.length) cur.macros = buttons; else delete cur.macros;
+        cur.macroSet = MACRO_SET;
+        writeJson(files.skill(cur.id), cur);
+      } catch { /* 묶음을 읽지 못하면 예전 단추 그대로 */ }
+    }
+  }
+  async function macroEntry(user, sid, index, version) {
+    const k = getSkill(sid, user);
+    if (k.version !== version) throw fail('STALE_SKILL', '매크로가 변경되었습니다. 목록을 다시 열어 주세요.', 409);
+    if (!Number.isInteger(index) || index < 0 || !k.macros?.[index]) throw fail('NO_MACRO', '매크로를 찾을 수 없습니다.', 404);
+    const bytes = fs.readFileSync(files.archive(k.id));
+    if (!(k.macroSet >= 2)) return { k, bytes, legacy: index };
+    const d = await deriveMacros(bytes);
+    const e = d.entries[index];
+    if (!e || e.name !== k.macros[index].name || e.kind !== k.macros[index].kind) throw fail('STALE_SKILL', '매크로가 변경되었습니다. 목록을 다시 열어 주세요.', 409);
+    return { k, bytes, entry: e, archive: d.archive };
+  }
+  const macroFail = (e) => { if (e?.code === 'INVALID_MACRO' || e?.code === 'SKILL_RESOURCE' || e?.code === 'TABLE_LOOK' || e?.name === 'EngineError') throw fail(e.code || 'INVALID_MACRO', e.message, 400); throw e; };
+  async function readMacro(user, sid, index, version) {
+    const m = await macroEntry(user, sid, index, version);
+    try {
+      if (m.legacy != null) return await macroPayload(m.bytes, m.legacy);
+      if (m.entry.kind === 'skeleton') return { bytes: skeletonFragment((await m.archive.read('agency/skeletons/' + m.entry.file)).bytes) };
+      if (m.entry.kind === 'table_look') return { kind: 'table_look', source: m.entry.source };
+      // [hwpx-cowork] 2026-12-04 용지·여백·쪽 번호: 예시의 HWPUNIT 그대로(편집기가 setPageDef·setPageNumbering 으로 넣고 다시 읽어 맞춘다)
+      if (m.entry.kind === 'page_setup' || m.entry.kind === 'page_number') return { ...m.entry.value, label: m.entry.label };
+      return await macroPayload(m.bytes, m.entry.legacy);
+    } catch (e) { return macroFail(e); }
+  }
+  /** 꼴 단추: 문서(바이트)의 표에 꼴을 입힌 붙여넣기 조각(표 하나) — 줄·칸·병합·칸 글 그대로 */
+  async function applyMacro(user, sid, index, version, docBytes, table) {
+    const m = await macroEntry(user, sid, index, version);
+    if (m.entry?.kind !== 'table_look') throw fail('NOT_LOOK', '표 꼴 매크로만 표에 입힐 수 있습니다.', 400);
+    try {
+      const look = await lookOfEntry(m.archive, m.entry, { parse: (x) => TableLookSchema.parse(x) });
+      return { bytes: restyledTableFragment(docBytes, String(table || ''), look) };
+    } catch (e) { return macroFail(e); }
+  }
+  /** 이 사람이 쓸 수 있는 기관 서식 skill(문서 지정·AI 첨부) */
+  function agencySkillFor(sid, user) {
+    let k; try { k = getSkill(String(sid), user); } catch { k = null; }
+    if (!isAgency(k)) throw fail('NO_SKILL', '쓸 수 있는 기관 서식 skill 이 아닙니다', 404);
+    return k;
+  }
+  /** [hwpx-cowork] 2026-12-04 문서에 지정한 기관 서식 skill(문서 대화 main 의 settings.agencySkill) */
+  function docAgencySkill(docId, user) {
+    const id = mainThread(docId).settings.agencySkill;
+    if (!id) return { skill: null };
+    let k; try { k = agencySkillFor(id, user); } catch { return { skill: null }; }
+    return { skill: { id: k.id, name: k.name, version: k.version || 1, ...(k.macrosOnly ? { macrosOnly: true } : {}) } };
+  }
+  async function setDocAgencySkill(docId, user, sid) {
+    const meta = metaOf(docId);
+    if (!meta) throw fail('NO_DOC', '문서가 없습니다', 404);
+    if (!service.canEdit(user, meta)) throw fail('FORBIDDEN', '이 문서를 고칠 수 있는 사람만 기관 서식을 지정할 수 있습니다', 403);
+    if (sid != null && typeof sid !== 'string') throw fail('INVALID_CHAT', 'sid 는 skill id 또는 null 입니다');
+    const k = sid ? agencySkillFor(sid, user) : null;
+    await withLock(`${docId}/${MAIN}`, () => {
+      const t = mainThread(docId);
+      if (k) t.settings.agencySkill = k.id; else delete t.settings.agencySkill;
+      saveThread(t);
+    });
+    try { service.hub?.broadcast(docId, { type: 'chat', action: 'agency-skill', by: user.name }); } catch { /* 무시 */ }
+    return docAgencySkill(docId, user);
+  }
+  /** 문서에 지정한 기관 서식 skill 의 묶음이 이미 그 문서 첨부로 있으면 그 aid(AI 가 attachment_id 를 생략했을 때) */
+  function assignedSkillAid(docId) {
+    const id = mainThread(docId).settings.agencySkill;
+    const k = id ? readSkill(String(id)) : null;
+    if (!k?.archive) return null;
+    const meta = metaOf(docId);
+    return [...(meta?.attachments || [])].reverse().find((a) => a.name === k.archive.name && a.size === k.archive.size)?.aid ?? null;
+  }
+  /** 지정한 기관 서식 skill 을 skill 목록 앞에 더한다(늘 쓰는 skill 과 겹치면 한 번) */
+  const withAssigned = (docId, ids) => {
+    if (!agencySkillOn()) return ids || [];
+    const a = docId ? mainThread(docId).settings.agencySkill : null;
+    return a ? [...new Set([...(ids || []), a])] : (ids || []);
+  };
   async function exportSkill(user, sid) {
     const k = getSkill(sid, user);
     let archive = null;
@@ -534,6 +751,7 @@ export function createChat({ config, service }) {
       else if (k === 'reply') { if (v !== null && !REPLY_STYLES.includes(v)) throw fail('INVALID_CHAT', '답변 방식이 올바르지 않습니다'); out.reply = v; }
       else if (k === 'memo') { if (v !== null && typeof v !== 'boolean') throw fail('INVALID_CHAT', 'memo 는 true·false·null 입니다'); out.memo = v; }
       else if (k === 'historyMode') { if (v !== null && !HISTORY_MODES.includes(v)) throw fail('INVALID_CHAT', '앞 대화 보내기는 read·send·null 입니다'); out.historyMode = v; }
+      else if (k === 'agencySkill') { /* 문서 지정 기관 서식 — PUT /api/docs/:id/agency-skill 로만 바꾼다 */ }
       else throw fail('INVALID_CHAT', `바꿀 수 없는 대화 설정입니다: ${k}`);
     }
     return out;
@@ -644,7 +862,7 @@ export function createChat({ config, service }) {
       const mine = me(user.name);
       const mode = body.mode || t.settings.mode || mine.mode;
       if (!t.main) t.settings.mode = mode;   // 문서 대화의 모드는 함께 쓰는 설정이라 보낸 모드로 바꾸지 않는다
-      const skills = resolveSkills([...(t.settings.skills || []), ...(Array.isArray(body.skills) ? body.skills : [])], user);
+      const skills = resolveSkills(withAssigned(docId, [...(t.settings.skills || []), ...(Array.isArray(body.skills) ? body.skills : [])]), user);
       const instructions = composeInstructions({ org: org().prompt, mine: mine.prompt, doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills, reply: t.settings.reply || mine.reply });
       const ph = instructions ? hash(instructions).slice(0, 16) : null;
       if (ph) t.prompts[ph] = instructions;
@@ -783,7 +1001,7 @@ export function createChat({ config, service }) {
   function docContextFor(meta, r) {
     const docId = meta?.id; if (!docId) return null;
     const t = mainThread(docId);
-    const skills = resolveSkills(t.settings.skills || [], userNamed(r.by));
+    const skills = resolveSkills(withAssigned(docId, t.settings.skills), userNamed(r.by));
     const instructions = composeInstructions({ doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills });
     return instructions ? { source: 'document', mode: 'edit', instructions, history: [], earlier: 0, omitted: 0 } : null;
   }
@@ -791,7 +1009,7 @@ export function createChat({ config, service }) {
   async function docSkillAttachments(docId, user) {
     const t = mainThread(docId);
     const out = [];
-    for (const k of resolveSkills(t.settings.skills || [], user)) { try { const aid = await skillAttachment(docId, k, user); if (aid) out.push(aid); } catch { /* 첨부 한도 등 — 지침 글만 간다 */ } }
+    for (const k of resolveSkills(withAssigned(docId, t.settings.skills), user)) { try { const aid = await skillAttachment(docId, k, user); if (aid) out.push(aid); } catch { /* 첨부 한도 등 — 지침 글만 간다 */ } }
     return out;
   }
   function contextFor(meta, r) {
@@ -852,6 +1070,8 @@ export function createChat({ config, service }) {
   return {
     config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
     listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill, putSkillVersion, findOwnSkill,
+    removedBuiltins, restoreBuiltin,
+    skillWithArchive, noteAgencySample, readMacro, applyMacro, refreshMacroButtons, docAgencySkill, setDocAgencySkill, assignedSkillAid,
     overview, listThreads, getThread, createThread, patchThread, deleteThread, duplicateThread, exportThread,
     send, stopTurn, retryTurn, contextFor, docContextFor, docSkillAttachments, readHistory, normCommand,
   };

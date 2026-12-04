@@ -107,6 +107,10 @@ export function unlockAllObjects(wasm: unknown): { ok: boolean; count: number } 
   return call(wasm, 'unlockAllObjectsH2022');
 }
 
+export function setShapePictureFill(wasm: unknown, ref: ObjectAddrLike, bytes: Uint8Array): { ok: boolean; binDataId: number } {
+  return call(wasm, 'setShapePictureFill', ref.sec, ref.ppi, cellPathJson(ref), ref.ci, bytes);
+}
+
 export function setObjectWrap(wasm: unknown, ref: ObjectAddrLike, wrap: 'InFrontOfText' | 'BehindText'): { ok: boolean; changed: boolean; before: string } {
   return call(wasm, 'setObjectWrapH2022', ref.sec, ref.ppi, cellPathJson(ref), ref.ci, wrap);
 }

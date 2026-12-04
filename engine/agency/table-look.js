@@ -1,0 +1,543 @@
+// [hwpx-cowork] 표 꼴(look) — 2026-12-03 사용자 지시(기관 서식 skill 재설계): "장 끼워 넣기를 쓰지 않는다 — 표·그림 서식을 정확히 묘사해 AI 가 그 표를 그리게".
+// 꼴 = 예시 표의 모양을 JSON 으로 적은 것(칸 너비·선·배경·높이·세로 정렬·칸 글 모양). 서버가 예시 표에서 뽑고(extractTableLook),
+// 새 표를 만들 때 서버가 그 꼴을 입힌다(applyTableLook — AI 는 꼴 이름과 칸 글만 낸다, 수치를 내지 않는다).
+// 두 갈래:
+//   grid  — 줄 수가 바뀌는 자료 표(예산·일정 표): 머리행·본문·합계 줄 × 열마다 한 모양. 본문 모양은 예시 본문 줄들의 최빈값(줄 맞춤용 손질은 버림)
+//   fixed — 모양이 정해진 장식 표(장 머리 띠·제목 상자·요약 상자·참고 상자): 칸마다 그대로, 병합 그대로, 크기가 같아야 한다
+// 열 수가 꼴과 다르면(grid): 첫 열 = 꼴 첫 열, 끝 열 = 꼴 끝 열, 가운데 열 = 꼴 가운데 열(가까운 것) — 너비는 첫·끝 열 그대로, 나머지를 가운데 열들이 나눈다.
+import { EngineError } from '../errors.js';
+import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalog, forcedPageBreak } from '../formatting.js';
+import { tableGeometry, readBorderFill, lineSpec } from '../table-edit.js';
+import { sectionTextHeight } from '../table.js';
+import { captionPlacement } from '../caption-place.js';
+
+const MM = 7200 / 25.4;
+const SIDES = ['left', 'right', 'top', 'bottom'];
+const fail = (code, message) => { throw new EngineError(code, message); };
+const r1 = (v) => Math.round(v * 10) / 10;
+const r3 = (v) => Math.round(v * 1000) / 1000;   // 칸 너비·표 폭은 mm 셋째 자리(용지 op 와 같이 — 되돌리면 같은 HWPUNIT)
+// [hwpx-cowork] 2026-12-04 합계 꼴은 새 표의 합계 행에만 쓴다. '계획'처럼 같은 음절로 시작하는 본문은 제외한다.
+const totalLabel = (text) => /^(합\s*계|소\s*계|총\s*계|계)(?![\p{L}\p{N}])/u.test(String(text ?? '').trim());
+const coord = (r, c) => `${r},${c}`;
+
+/** 선: 'SOLID 0.12 #000000' | 'NONE' | { type, width_mm?, color? } → { type, width_mm, color } */
+export function parseLine(v) {
+  if (v == null) return null;
+  if (typeof v === 'object') return { type: String(v.type || 'SOLID').toUpperCase(), ...(v.width_mm != null ? { width_mm: Number(v.width_mm) } : {}), ...(v.color ? { color: String(v.color).toUpperCase() } : {}) };
+  const [type, w, color] = String(v).trim().split(/\s+/);
+  return { type: (type || 'SOLID').toUpperCase(), ...(w ? { width_mm: Number(w) } : {}), ...(color ? { color: color.toUpperCase() } : {}) };
+}
+// 선 없음도 굵기·색까지(보이지 않지만 예시와 같은 테두리 항목을 쓰게 — 한/글이 다시 저장할 때 그 값을 지킨다)
+const lineText = (s) => (!s ? 'NONE' : `${s.type || 'NONE'} ${s.width} ${s.color}`);
+
+/** 문단 서식 조회 결과 → 글자 수가 가장 많은 글자 모양(꼴의 char) | null(글 없음) */
+function mainChar(f, emptyShapes) {
+  const groups = new Map();
+  for (const r of f.runs || []) {
+    const c = r.char; const key = JSON.stringify([c.font, c.sizePt, c.bold, c.italic, c.underline, c.color, c.ratioPct, c.spacingPct]);
+    const g = groups.get(key) || { c, n: 0 }; g.n += Math.max(1, r.end - r.start); groups.set(key, g);
+  }
+  const top = [...groups.values()].sort((a, b) => b.n - a.n)[0];
+  const c = top?.c || emptyShapes.get(f.emptyCharPrId);
+  if (!c) return null;
+  // [hwpx-cowork] 2026-12-04 대상 표가 굵거나 유색이어도 예시의 보통·검정·기본 자간을 복원한다.
+  return { ...(c.font ? { font: c.font } : {}), sizePt: c.sizePt, bold: c.bold, italic: c.italic, underline: c.underline,
+    color: c.color, ratioPct: c.ratioPct, spacingPct: c.spacingPct };
+}
+
+/** 예시 칸 하나 → 칸 꼴 { lines, fill?, valign, height_mm, style?, char?, paragraph? } */
+function cellLook(doc, geo, c, cellInfo, roleById, emptyShapes) {
+  const bf = readBorderFill(doc.header, geo.borderFillOf(c));
+  const lines = Object.fromEntries(SIDES.map((s) => [s, lineText(bf.sides[s])]));
+  const out = { lines, ...(bf.fill ? { fill: bf.fill } : {}), valign: geo.vertAlign(c) };
+  // [hwpx-cowork] 2026-12-04 칸 안 여백: 칸 자기 여백(hasMargin=1 의 hp:cellMargin), 아니면 표 안 여백(hp:inMargin)을 물려받은 값 — 운영 실측(교육부·문체부):
+  // 예시 칸이 모두 표 안 여백 0.5mm 를 물려받아 꼴에 여백이 0건이었고 새 표는 엔진 기본 1.8mm 라 '보도시점'이 '보도시/점' 두 줄이 됐다
+  const pad = cellPadding(c, /<hp:inMargin\b[^>]*\/>/.exec(geo.head || '')?.[0]);
+  if (pad) out.padding_mm = pad;
+  const refs = cellInfo?.refs || [];
+  const first = refs.find((ref) => doc.text(ref, 'final').trim()) || refs[0];
+  if (first) {
+    const f = inspectFormatting(doc, first);
+    // [hwpx-cowork] 2026-12-04 예시의 빈 입력 칸에도 새 글을 쓸 글자 모양이 있다.
+    const ch = mainChar(f, emptyShapes);
+    if (ch) out.char = ch;
+    // [hwpx-cowork] 2026-12-04 역할 스타일을 아직 들이지 않은 문서에서도 줄 간격·들여쓰기·문단 여백을 지킨다.
+    const { align, lineSpacing, indentPt, leftMarginPt, rightMarginPt, spaceBeforePt, spaceAfterPt } = f.paragraph;
+    out.paragraph = Object.fromEntries(Object.entries({ align, lineSpacing, indentPt, leftMarginPt, rightMarginPt, spaceBeforePt, spaceAfterPt }).filter(([, value]) => value != null));
+    if (roleById.has(f.styleId)) out.style = roleById.get(f.styleId);
+  }
+  return out;
+}
+
+/** 칸의 안 여백(hasMargin="1" 이면 그 칸의 hp:cellMargin, 아니면 표의 hp:inMargin — 한/글이 칸에 쓰는 값) → { left, right, top, bottom }(mm) | null */
+function cellPadding(c, inMargin = null) {
+  const own = /\shasMargin="1"/.test(c.open) ? (c.kids || []).find((k) => k.name === 'hp:cellMargin')?.xml : null;
+  return marginMm(own || inMargin || '');
+}
+/** hp:inMargin·hp:outMargin·hp:cellMargin 태그 → { left, right, top, bottom }(mm) | null(네 변이 다 없으면) */
+function marginMm(tag) {
+  const side = (k) => { const v = new RegExp(`\\b${k}="(\\d+)"`).exec(tag || ''); return v ? r3(Number(v[1]) / MM) : null; };
+  const out = Object.fromEntries(SIDES.map((s) => [s, side(s)]));
+  return SIDES.every((s) => out[s] != null) ? out : null;
+}
+
+/** [hwpx-cowork] 2026-12-04 표 자체 모양 → table_box { in_margin_mm?, out_margin_mm?, lines, fill? }(표 borderFill — 한/글 표/셀 속성의 '표' 테두리·배경) */
+function tableBox(doc, geo) {
+  const head = geo.head || '';
+  const inM = marginMm(/<hp:inMargin\b[^>]*\/>/.exec(head)?.[0]); const outM = marginMm(/<hp:outMargin\b[^>]*\/>/.exec(head)?.[0]);
+  const id = /\sborderFillIDRef="([^"]*)"/.exec(geo.open || '')?.[1];
+  const bf = id && doc.header.block('borderFill', id) ? readBorderFill(doc.header, id) : null;
+  return { ...(inM ? { in_margin_mm: inM } : {}), ...(outM ? { out_margin_mm: outM } : {}),
+    ...(bf ? { lines: Object.fromEntries(SIDES.map((s) => [s, lineText(bf.sides[s])])), ...(bf.fill ? { fill: bf.fill } : {}) } : {}) };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-04 칸 안 그림 하나 → { bin, width_mm, height_mm, place? } — 보이는 크기(curSz) 그대로(원본 파일 비율이 아니다: 문체부 로고는 원본 4.51:1 을
+ * 예시에서 38.99×9.70mm(4.02:1)로 줄여 썼는데 원본 비율로 다시 재 38.99×8.63 으로 찌그러졌다), 떠 있는 그림이면 배치(place — 글자처럼으로 바꾸지 않게)
+ */
+function pictureLook(doc, f) {
+  const out = { bin: f.binId, width_mm: r3(f.width / MM), height_mm: r3(f.height / MM) };
+  const hit = doc._findPicture(f.ref, f.binId, f.n);
+  const pos = hit && /<hp:pos\b[^>]*\/>/.exec(hit.pic.head)?.[0];
+  if (pos && !['1', 'true'].includes(attrOf(pos, 'treatAsChar'))) {
+    const mm = (k) => r3((parseInt(attrOf(pos, k) || '0', 10) || 0) / MM);
+    const flag = (k) => ['1', 'true'].includes(attrOf(pos, k));
+    out.place = { treat_as_char: false, text_wrap: attrOf(hit.pic.open, 'textWrap') || 'TOP_AND_BOTTOM', text_flow: attrOf(hit.pic.open, 'textFlow') || 'BOTH_SIDES',
+      vert_rel_to: attrOf(pos, 'vertRelTo') || 'PARA', horz_rel_to: attrOf(pos, 'horzRelTo') || 'PARA', vert_align: attrOf(pos, 'vertAlign') || 'TOP', horz_align: attrOf(pos, 'horzAlign') || 'LEFT',
+      vert_offset_mm: mm('vertOffset'), horz_offset_mm: mm('horzOffset'), flow_with_text: flag('flowWithText'), allow_overlap: flag('allowOverlap') };
+    const om = marginMm(/<hp:outMargin\b[^>]*\/>/.exec(hit.pic.head)?.[0]);
+    if (om) out.place.out_margin_mm = om;
+  }
+  // [hwpx-cowork] 2026-12-04 자르기(그림 파일의 일부만 보이는 그림 — imgClip 은 imgDim 단위, orgSz 는 따로): 비율로 적는다(그림 파일 크기와 무관하게)
+  const head = hit?.pic.head || '';
+  const tag = (t) => new RegExp(`<hp:${t}\\b[^>]*\\/?>`).exec(head)?.[0];
+  const num = (t, k) => Number(attrOf(tag(t), k));
+  const dw = num('imgDim', 'dimwidth'), dh = num('imgDim', 'dimheight');
+  const [l, r, t2, b] = ['left', 'right', 'top', 'bottom'].map((k) => num('imgClip', k));
+  if (dw > 0 && dh > 0 && [l, r, t2, b].every(Number.isFinite) && r > l && b > t2 && (l > 0 || t2 > 0 || r < dw || b < dh)) {
+    const f = (v) => Math.round(Math.max(0, Math.min(1, v)) * 1e5) / 1e5;
+    out.crop = { left: f(l / dw), right: f(r / dw), top: f(t2 / dh), bottom: f(b / dh), org_w: f(num('orgSz', 'width') / dw || 1), org_h: f(num('orgSz', 'height') / dh || 1) };
+  }
+  return out;
+}
+const attrOf = (tag, k) => new RegExp(`\\s${k}="([^"]*)"`).exec(tag || '')?.[1];
+
+const keyOf = (look) => JSON.stringify({ ...look, height_mm: undefined });
+
+/**
+ * 예시 표 → 꼴(JSON). opts = { kind?: 'grid'|'fixed', header_rows?, total_row?, roleNames?: Set|[] } — kind 를 주지 않으면 3줄 이하·합친 칸이 있는 장식 표는 fixed, 그 밖은 grid.
+ * header_rows 를 주지 않으면 표의 머리행 표시(hp:tc header="1")의 수(없으면 grid 는 1). total_row 를 주지 않으면 끝 줄 첫 칸이 합계·소계·계·총계로 시작할 때.
+ */
+export function extractTableLook(doc, key, opts = {}) {
+  const roleNames = new Set(opts.roleNames || []);
+  const catalog = formattingCatalog(doc);
+  const roleById = new Map(catalog.styles.filter((s) => roleNames.has(s.name)).map((s) => [s.id, s.name]));
+  const emptyShapes = new Map(catalog.charProperties.map(s => [s.id, s.props]));
+  const { sec, t } = doc._tableTarget(key);
+  const xml = sec.xml.slice(t.start, t.end);
+  const geo = tableGeometry(xml);
+  const pub = doc.tables().find((x) => x.key === t.key) || { cells: [] };
+  // [hwpx-cowork] 2026-12-04 큰 자료 표에서도 칸마다 표 전체를 다시 훑지 않는다.
+  const infoByPos = new Map(pub.cells.map((c) => [coord(c.row, c.col), c]));
+  const info = (c) => c && infoByPos.get(coord(c.row, c.col));
+  const merged = geo.cells.filter((c) => c.rowSpan > 1 || c.colSpan > 1);
+  // [hwpx-cowork] 2026-12-04 앞에서 이어진 머리행만 센다. 본문 중간의 머리 칸 하나가 앞 행 전체를 머리로 바꾸지 않는다.
+  const flagged = new Set(geo.cells.filter(c => /\sheader="(?:1|true)"/.test(c.open)).map(c => c.row));
+  let leading = 0;
+  while (flagged.has(leading)) leading++;
+  const dataRows = (opts.header_rows ?? leading) > 0 && (opts.header_rows ?? leading) < geo.rows;
+  const kind = opts.kind || (!dataRows && opts.total_row == null && geo.rows <= 3 && (merged.length || geo.rows * geo.cols <= 3) ? 'fixed' : 'grid');
+  const host = inspectFormatting(doc, t.ref);
+  const pageBreak = forcedPageBreak(doc, t.ref);
+  const base = { kind, width_mm: r3(geo.colW.reduce((s, v) => s + v, 0) / MM), col_widths_mm: geo.colW.map((w) => r3(w / MM)), align: host.paragraph.align, ...(pageBreak ? { page_break_before: true } : {}) };
+  // [hwpx-cowork] 2026-12-04 문단 정렬과 개체 배치는 별개다. 자기 표의 머리에서 반복·쪽 나눔·캡션 자리만 읽는다.
+  const attr = (xml, k) => new RegExp(`\\s${k}="([^"]*)"`).exec(xml)?.[1];
+  const posTag = t.parts['hp:pos'] || '';
+  const treat = attr(posTag, 'treatAsChar');
+  if (treat != null) base.treat_as_char = ['1', 'true'].includes(treat);
+  const pb = attr(geo.open, 'pageBreak');
+  if (['CELL', 'TABLE', 'NONE'].includes(pb)) base.page_break = pb;
+  base.repeat_header = ['1', 'true'].includes(attr(geo.open, 'repeatHeader'));
+  // [hwpx-cowork] 2026-12-04 표 자체의 안 여백·바깥 여백·테두리(새 표·있는 표 모두 그 값으로 — applyTableLook·lookEditOps 의 table_box)
+  const box = tableBox(doc, geo);
+  if (Object.keys(box).length) base.table_box = box;
+  if (t.captionTag) {
+    const place = captionPlacement(t.captionTag, t.captionSubList?.get('vertAlign'));
+    base.caption_position = place.side;
+    if (['LEFT', 'RIGHT'].includes(place.side)) {
+      base.caption_align = place.align;
+      const w = place.width / MM;
+      if (w >= 5 && w <= 200) base.caption_width_mm = r3(w);
+    }
+  }
+  const measured = new Map();
+  const lookOf = (c) => {
+    if (!measured.has(c)) measured.set(c, cellLook(doc, geo, c, info(c), roleById, emptyShapes));
+    return measured.get(c);
+  };
+  if (kind === 'fixed') {
+    const figs = doc.figures();
+    const cells = Array.from({ length: geo.rows }, () => new Array(geo.cols).fill(null));
+    const text = [];
+    for (const c of geo.cells) {
+      const lk = lookOf(c);
+      // [hwpx-cowork] 2026-12-03 칸 안 그림(머리 표·제목 상자의 로고): 그림 파일 번호(bin)와 크기 — 저장할 때 skill 그림 이름으로 바꾼다(server/agency-skill.js)
+      const refs = new Set(info(c)?.refs || []);
+      // para = 그 칸 안 몇째 문단에 든 그림인가 — 한 문단에 나란히 놓인 그림을 입힐 때도 한 문단에(applyTableLook)
+      const order = [...(info(c)?.refs || [])];
+      const pics = figs.filter((f) => refs.has(f.ref)).map((f) => ({ ...pictureLook(doc, f), para: Math.max(0, order.indexOf(f.ref)) }));
+      if (pics.length) lk.pictures = pics;
+      lk.height_mm = r3(geo.rowH.slice(c.row, c.row + c.rowSpan).reduce((s, v) => s + v, 0) / MM);
+      cells[c.row][c.col] = lk;
+      const tx = String(info(c)?.text || '').trim();
+      if (tx) text.push({ at: `r${c.row}c${c.col}`, ...(lk.style ? { style: lk.style } : {}) });
+    }
+    return { ...base, rows: geo.rows, cols: geo.cols, merges: merged.map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`), cells, text_cells: text,
+      header_rows: opts.header_rows ?? leading,
+      row_heights_mm: geo.rowH.map((h) => r3(h / MM)) };
+  }
+  // grid
+  const hr = opts.header_rows ?? (leading || Math.min(1, geo.rows - 1));
+  const lastText = String(info(geo.cells.find((c) => c.row === geo.rows - 1 && c.col === 0) || {})?.text || '').trim();
+  const total = opts.total_row ?? totalLabel(lastText);
+  const bodyRows = []; for (let r = hr; r < geo.rows - (total ? 1 : 0); r++) bodyRows.push(r);
+  if (!bodyRows.length) fail('TABLE_LOOK', `표 ${key}: 본문 줄이 없어 자료 표 꼴(grid)을 뽑을 수 없습니다 — kind:'fixed' 로 주세요`);
+  // [hwpx-cowork] 2026-12-04 합친 칸이 덮는 자리도 꼴을 가진다. 반복 본문에서는 같은 열의 독립 칸을 우선한다.
+  const cover = geo.cells.reduce((rows, c) => {
+    for (let r = c.row; r < c.row + c.rowSpan; r++) rows[r].fill(c, c.col, c.col + c.colSpan);
+    return rows;
+  }, Array.from({ length: geo.rows }, () => Array(geo.cols)));
+  const mode = (list) => { const n = new Map(); for (const x of list) { const k = keyOf(x); n.set(k, { x, c: (n.get(k)?.c || 0) + 1 }); } return [...n.values()].sort((a, b) => b.c - a.c)[0]?.x || null; };
+  const rowLooks = (rows) => Array.from({ length: geo.cols }, (_, col) => {
+    const all = [...new Set(rows.map((r) => cover[r][col]).filter(Boolean))];
+    const singles = all.filter((c) => c.colSpan === 1 && c.rowSpan === 1);
+    return mode((singles.length ? singles : all).map(lookOf));
+  });
+  const heightMode = (rows) => { const n = new Map(); for (const r of rows) { const h = r3(geo.rowH[r] / MM); n.set(h, (n.get(h) || 0) + 1); } return [...n].sort((a, b) => b[1] - a[1])[0]?.[0]; };
+  const header = []; for (let r = 0; r < hr; r++) header.push({ height_mm: r3(geo.rowH[r] / MM), cells: rowLooks([r]) });
+  const body = { height_mm: heightMode(bodyRows), cells: rowLooks(bodyRows) };
+  const out = { ...base, cols: geo.cols, header_rows: hr, header, body };
+  const headMerges = merged.filter((c) => c.row + c.rowSpan <= hr);
+  if (headMerges.length) out.header_merges = headMerges.map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`);
+  out.bottom_lines = cover.at(-1).map((c) => c ? lookOf(c).lines.bottom : null);
+  if (total) {
+    const last = geo.rows - 1;
+    out.total = { height_mm: r3(geo.rowH[last] / MM), cells: rowLooks([last]) };
+    const tm = merged.filter((c) => c.row === last && c.rowSpan === 1).map((c) => [c.col, c.col + c.colSpan - 1]);
+    if (tm.length) out.total.merges = tm;
+  }
+  // [hwpx-cowork] 2026-12-04 머리 칸에는 담당자·연락처도 온다. 새 표를 그리는 데 필요 없는 원문은 꼴·요약에 싣지 않는다.
+  return out;
+}
+
+/** grid 꼴의 열 차례 맞추기: 새 표 c → 꼴 열 번호 */
+function colMap(L, n) {
+  return (c) => (n === L ? c : c === 0 ? 0 : c === n - 1 ? L - 1 : L >= 3 ? Math.min(Math.max(1, c), L - 2) : 0);
+}
+
+/**
+ * 꼴 + 새 표 크기 → 입힐 것 { widthsMm, heights:[{rows,height_mm}], cells:[{row,col,sides,fill,valign}], formats:[{cells,style?,char?,paragraph?}], merges, pageBreakBefore, align }.
+ * 맞닿은 변은 한 값으로(가로선: 위 칸의 아래 변 — 본문 → 합계 경계만 합계 줄의 위 변, 세로선: 왼쪽 칸의 오른쪽 변). 잘못되면 EngineError TABLE_LOOK
+ */
+/**
+ * [hwpx-cowork] 2026-12-04 고정 꼴(장식 표 — 머리 띠·담당 부서 표)을 크기가 다른 '있는 표'에 입힐 때(매크로 [표 꼴 입히기]·table_edit look):
+ * 실제 학습(행안부·교육부)의 표 꼴은 대부분 고정이라 다른 크기 표에는 하나도 입혀지지 않았다 → 고정 꼴을 자료 표 꼴로 바꿔 입힌다 —
+ * 머리행 = 꼴의 첫 줄(꼴에 머리행이 없고 2줄 이상이면 첫 줄), 본문 = 머리행 다음 줄, 칸 너비 비율·선·배경·여백·글 모양은 그 줄의 칸 꼴(병합에 덮인 칸은 덮은 칸 꼴). 그림은 넣지 않는다.
+ */
+export function fixedAsGrid(look) {
+  const rows = look.cells || [];
+  const anchor = new Map();
+  for (const s of look.merges || []) {
+    const m = /^r(\d+)c(\d+):r(\d+)c(\d+)$/.exec(s); if (!m) continue;
+    const [r0, c0, r1, c1] = m.slice(1).map(Number);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) anchor.set(`${r},${c}`, [r0, c0]);
+  }
+  const cellAt = (r, c) => {
+    const a = anchor.get(`${r},${c}`);
+    const x = a ? rows[a[0]]?.[a[1]] : rows[r]?.[c];
+    if (!x) return null;
+    const { pictures, height_mm, ...rest } = x;
+    return rest;
+  };
+  const rowLook = (r) => Array.from({ length: look.cols }, (_, c) => cellAt(r, c) || cellAt(r, c - 1) || cellAt(r - 1, c) || { lines: { left: 'SOLID 0.12 #000000', right: 'SOLID 0.12 #000000', top: 'SOLID 0.12 #000000', bottom: 'SOLID 0.12 #000000' } });
+  const hr = rows.length > 1 ? Math.max(1, Math.min(rows.length - 1, look.header_rows || 1)) : 0;
+  return {
+    kind: 'grid', cols: look.cols, col_widths_mm: look.col_widths_mm, ...(look.width_mm ? { width_mm: look.width_mm } : {}), ...(look.table_box ? { table_box: look.table_box } : {}),
+    // 줄 높이는 넣지 않는다 — 장식 띠의 낮은 높이를 자료 표에 입히면 글이 칸 밖으로 나간다(실제 행안부 '담당 부서 표' 꼴을 4×3 표에 입혀 봄)
+    header_rows: hr, header: Array.from({ length: hr }, (_, r) => ({ cells: rowLook(r) })),
+    body: { cells: rowLook(Math.min(hr, rows.length - 1)) },
+  };
+}
+
+export function planTableLook(look, nRows, nCols, { headerRows = null, lastLabel, totalRow, merges: given = [], keepGrid = false } = {}) {
+  if (!look || typeof look !== 'object') fail('TABLE_LOOK', '표 꼴(look)이 없습니다');
+  if (keepGrid && look.kind === 'fixed' && (look.rows !== nRows || look.cols !== nCols) && look.cells?.length) look = fixedAsGrid(look);
+  if (!['fixed', 'grid'].includes(look.kind)) fail('TABLE_LOOK', '표 꼴의 kind는 fixed 또는 grid입니다');
+  // [hwpx-cowork] 2026-12-04 좌표 배열을 만들기 전에 v3 표의 지원 크기와 꼴의 행·열 수를 검사한다.
+  if (!Number.isInteger(nRows) || !Number.isInteger(nCols) || nRows < 1 || nCols < 1 || nRows > 1000 || nCols > 60) fail('TABLE_LOOK', '표 꼴은 1~1000행, 1~60열에서 쓸 수 있습니다');
+  // [hwpx-cowork] 2026-12-04 범위는 실제 표 좌표에서 검증한다. 열 수가 바뀌면 새 열에서 원본 열로 가는 대응을 역으로 찾는다.
+  const rangeOf = (s) => {
+    const m = /^r(\d+)c(\d+):r(\d+)c(\d+)$/.exec(s);
+    if (!m) fail('TABLE_LOOK', '표 꼴의 병합 범위를 읽을 수 없습니다');
+    return m.slice(1).map(Number);
+  };
+  let grid; let merges = []; let widthsMm; const heights = [];
+  if (look.kind === 'fixed') {
+    if (look.rows !== nRows || look.cols !== nCols) fail('TABLE_LOOK', `이 꼴은 ${look.rows}×${look.cols} 고정 모양입니다 — rows 를 ${look.rows}줄 × ${look.cols}칸으로 주세요(지금 ${nRows}×${nCols}). 덮이는 칸·빈 칸은 '' 로`);
+    if (look.cells?.length !== nRows || look.cells.some(row => row?.length !== nCols) || (look.row_heights_mm && look.row_heights_mm.length !== nRows)) fail('TABLE_LOOK', '고정 꼴의 칸 배열·행 높이 수를 확인하세요');
+    grid = (r, c) => look.cells[r][c];
+    merges = [...(look.merges || [])];
+    widthsMm = look.col_widths_mm;
+    (look.row_heights_mm || []).forEach((h, r) => heights.push({ rows: [r], height_mm: h }));
+  } else {
+    const L = look.cols || look.body?.cells?.length;
+    if (!L || !look.body?.cells?.length) fail('TABLE_LOOK', '자료 표 꼴(grid)에 본문 줄 모양이 없습니다');
+    const map = colMap(L, nCols);
+    const hr = Math.max(0, Math.min(nRows, headerRows ?? look.header_rows ?? 1));
+    const head = look.header || [];
+    if ([look.body, ...head, ...(look.total ? [look.total] : [])].some(row => row.cells?.length !== L) || (look.col_widths_mm && look.col_widths_mm.length !== L)) fail('TABLE_LOOK', '자료 표 꼴의 각 행과 너비 배열은 같은 열 수여야 합니다');
+    const total = nRows > hr && (totalRow ?? totalLabel(lastLabel)) ? look.total : null;
+    const regionOf = (r) => (r < hr ? { cells: (head[Math.min(r, head.length - 1)] || look.body).cells, height: (head[Math.min(r, head.length - 1)] || look.body).height_mm, name: 'header' }
+      : total && r === nRows - 1 ? { cells: total.cells, height: total.height_mm, name: 'total' } : { cells: look.body.cells, height: look.body.height_mm, name: 'body' });
+    grid = (r, c) => regionOf(r).cells?.[map(c)] || null;
+    grid.region = (r) => regionOf(r).name;
+    grid.right = r => regionOf(r).cells.at(-1)?.lines?.right;
+    for (let r = 0; r < nRows; r++) { const h = regionOf(r).height; if (h) heights.push({ rows: [r], height_mm: h }); }
+    const project = (r0, a, r1, b) => {
+      if (a > b || b >= L || r0 > r1) fail('TABLE_LOOK', '예시 표 꼴의 병합 범위가 잘못되었습니다');
+      const cols = Array.from({ length: nCols }, (_, c) => c).filter((c) => map(c) >= a && map(c) <= b);
+      if (cols.length && (r0 !== r1 || cols.length > 1)) merges.push(`r${r0}c${cols[0]}:r${r1}c${cols.at(-1)}`);
+    };
+    for (const s of look.header_merges || []) {
+      const [r0, a, r1, b] = rangeOf(s);
+      if (r1 < hr) project(r0, a, r1, b);
+    }
+    for (const [a, b] of total?.merges || []) project(nRows - 1, a, nRows - 1, b);
+    const w = look.col_widths_mm || [];
+    if (w.length === nCols) widthsMm = w;
+    else if (w.length) {
+      const width = look.width_mm || w.reduce((s, v) => s + v, 0);
+      if (nCols === 1 || w.length === 1) widthsMm = Array(nCols).fill(width / nCols);
+      else if (w.length > 2 && nCols > 2) widthsMm = [w[0], ...Array(nCols - 2).fill((width - w[0] - w.at(-1)) / (nCols - 2)), w.at(-1)];
+      else {
+        // 가운데 열이 사라지거나 새로 생기면 표 전체 폭을 지키면서 첫·끝 열의 비율로 나눈다.
+        const weights = [w[0], ...Array(nCols - 2).fill((w[0] + w.at(-1)) / 2), w.at(-1)];
+        const sum = weights.reduce((s, v) => s + v, 0);
+        widthsMm = weights.map((v) => width * v / sum);
+      }
+    }
+  }
+  if (widthsMm && (widthsMm.length !== nCols || widthsMm.some((w) => !Number.isFinite(w) || w <= 0))) fail('TABLE_LOOK', '새 표에 맞는 양수 열 너비가 필요합니다');
+  const requested = (given || []).map(rangeOf);
+  const overlap = ([r,c,y,x], [a,b,d,e]) => r <= d && y >= a && c <= e && x >= b;
+  merges = keepGrid ? [] : merges.filter((s) => !requested.some((m) => overlap(rangeOf(s), m)));
+  // [hwpx-cowork] 2026-12-04 덮인 격자 칸에는 별도 테두리가 없다. 실제 병합 칸의 바깥 변끼리만 맞춘다.
+  const owners = Array.from({ length: nRows }, (_, r) => Array.from({ length: nCols }, (_, c) => ({ r, c, y: r, x: c })));
+  for (const [r,c,y,x] of [...requested, ...merges.map(rangeOf)]) {
+    if (r > y || c > x || y >= nRows || x >= nCols || (r === y && c === x)) fail('TABLE_LOOK', '새 표에서 병합 범위가 잘못되었습니다');
+    const owner = owners[r][c];
+    for (let i = r; i <= y; i++) for (let j = c; j <= x; j++) {
+      if (owners[i][j].merged) fail('TABLE_LOOK', '표 꼴의 병합 범위가 겹칩니다');
+      owners[i][j] = owner;
+    }
+    Object.assign(owner, { y, x, merged: true });
+  }
+  const bottomMap = colMap(look.cols || look.body?.cells?.length, nCols);
+  for (const row of owners) for (const o of row) {
+    if (o.lines) continue;
+    const lk = grid(o.r, o.c);
+    o.lines = Object.fromEntries(SIDES.map((s) => [s, parseLine(lk?.lines?.[s])]));
+    o.lines.right = parseLine(grid(o.r, o.x)?.lines?.right) || o.lines.right;
+    if (nCols === 1 && grid.right) o.lines.right = parseLine(grid.right(o.r)) || o.lines.right;
+    o.lines.bottom = parseLine(grid(o.y, o.c)?.lines?.bottom) || o.lines.bottom;
+    if (o.y === nRows - 1 && look.bottom_lines) o.lines.bottom = parseLine(look.bottom_lines[bottomMap(o.c)]) || o.lines.bottom;
+  }
+  // 한 긴 변과 마주 보는 짧은 변 여럿도 같은 값이다. NONE은 명시적인 선으로 취급한다.
+  function joinEdges(horizontal, boundary, length) {
+    const preferNext = horizontal && grid.region?.(boundary) === 'total';
+    const end = horizontal ? 'x' : 'y';
+    const before = horizontal ? 'bottom' : 'right', after = horizontal ? 'top' : 'left';
+    let first = [], second = [];
+    for (let i = 0; i < length; i++) {
+      const a = horizontal ? owners[boundary - 1][i] : owners[i][boundary - 1];
+      const b = horizontal ? owners[boundary][i] : owners[i][boundary];
+      if (a === b) continue;
+      if (first.at(-1) !== a) first.push(a);
+      if (second.at(-1) !== b) second.push(b);
+      if (a[end] !== i || b[end] !== i) continue;
+      const v = first.find((o) => o.lines[before])?.lines[before];
+      const w = second.find((o) => o.lines[after])?.lines[after];
+      for (const o of first) o.lines[before] = preferNext ? w || v : v || w;
+      for (const o of second) o.lines[after] = preferNext ? w || v : v || w;
+      first = []; second = [];
+    }
+  }
+  // [hwpx-cowork] 2026-12-04 고정 꼴을 예시와 같은 격자(같은 병합)에 입히면 칸 네 변을 예시 그대로 둔다 — 맞닿은 칸끼리 맞추기는 서로 다른 예시 줄의
+  // 칸이 이웃하게 되는 자료 표(grid)·다른 병합에서만 쓴다. 운영 실측(실문서B 등록표): 예시 r13c1 윗선 0.4mm 와 위 칸들의 아랫선 0.12mm 가 달라
+  // '위 칸의 아래 변' 규칙이 0.12mm 로 맞춰 굵은 선이 사라졌다(예시 그대로면 한/글이 예시와 똑같이 그린다)
+  const asExample = look.kind === 'fixed' && (() => { const k = (l) => [...new Set(l)].sort().join('|'); return k([...requested.map(([r, c, y, x]) => `r${r}c${c}:r${y}c${x}`), ...merges]) === k(look.merges || []); })();
+  if (!asExample) {
+    for (let r = 1; r < nRows; r++) joinEdges(true, r, nCols);
+    for (let c = 1; c < nCols; c++) joinEdges(false, c, nRows);
+  }
+  const cells = []; const fmt = new Map();
+  for (let r = 0; r < nRows; r++) for (let c = 0; c < nCols; c++) {
+    const lk = grid(r, c);
+    const o = owners[r][c]; if (o.r !== r || o.c !== c) continue;
+    const sides = Object.fromEntries(SIDES.filter((s) => o.lines[s]).map((s) => [s, o.lines[s]]));
+    for (const line of Object.values(sides)) lineSpec(line, '표 꼴');
+    cells.push({ row: r, col: c, sides, ...(lk && 'fill' in lk ? { fill: lk.fill ?? 'none' } : lk ? { fill: 'none' } : {}), ...(lk?.valign ? { valign: lk.valign } : {}), ...(lk?.padding_mm ? { padding_mm: lk.padding_mm } : {}) });
+    if (lk && (lk.style || lk.char || lk.paragraph)) {
+      const k = JSON.stringify([lk.style || null, lk.char || null, lk.paragraph || null]);
+      if (!fmt.has(k)) fmt.set(k, { cells: [], ...(lk.style ? { style: lk.style } : {}), ...(lk.char ? { char: lk.char } : {}), ...(lk.paragraph ? { paragraph: lk.paragraph } : {}) });
+      fmt.get(k).cells.push([r, c]);
+    }
+  }
+  return { widthsMm: widthsMm?.length === nCols ? widthsMm : null, totalMm: widthsMm ? r3(widthsMm.reduce((s, v) => s + v, 0)) : null, heights, cells, formats: [...fmt.values()], merges, pageBreakBefore: !!look.page_break_before, align: look.align || null };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-04 있는 표(줄·칸·병합 그대로)에 꼴을 입히는 표 고치기 op 목록 — table_edit 의 {op:'look'}(engine/doc.js editTable 이 펼친다).
+ * table = { rows, cols, merges:['r0c0:r0c1'…], lastLabel } → [col_widths?, row_height…, cell_looks]. 칸 글 모양(char·paragraph·style)은 싣지 않는다(표 고치기 op 밖)
+ */
+export function lookEditOps(look, { rows, cols, merges = [], lastLabel = '' } = {}) {
+  const plan = planTableLook(look, rows, cols, { merges, keepGrid: true, lastLabel });
+  const ops = [];
+  if (plan.widthsMm) ops.push({ op: 'col_widths', widths: plan.widthsMm, total_mm: Math.max(10, Math.min(600, plan.totalMm)) });
+  const byH = new Map(); for (const h of plan.heights) { if (!(h.height_mm >= 1)) continue; const k = Math.min(300, h.height_mm); if (!byH.has(k)) byH.set(k, []); byH.get(k).push(...h.rows); }
+  for (const [h, rs] of byH) ops.push({ op: 'row_height', rows: rs, height_mm: h });
+  const box = tableBoxOp(look);
+  if (box) ops.push(box);
+  ops.push({ op: 'cell_looks', cells: plan.cells });
+  return ops;
+}
+
+/** [hwpx-cowork] 2026-12-04 꼴의 표 자체 모양(table_box) → 표 고치기 op {op:'table_box', …} | null */
+function tableBoxOp(look) {
+  const b = look?.table_box; if (!b || typeof b !== 'object') return null;
+  const sides = b.lines ? Object.fromEntries(SIDES.filter((s) => b.lines[s]).map((s) => [s, parseLine(b.lines[s])])) : {};
+  const op = { op: 'table_box', ...(b.in_margin_mm ? { in_margin_mm: b.in_margin_mm } : {}), ...(b.out_margin_mm ? { out_margin_mm: b.out_margin_mm } : {}),
+    ...(Object.keys(sides).length ? { sides } : {}), ...('fill' in b ? { fill: b.fill ?? 'none' } : b.lines ? { fill: 'none' } : {}) };
+  return Object.keys(op).length > 1 ? op : null;
+}
+
+/**
+ * 문서의 표(key)에 꼴을 입힌다 — 표를 만든 직후(서버 반영 — 변경 추적 없이, 넣은 표와 함께 되돌린다). 칸 글 모양은 스타일(문서에 있으면) + 글자·문단 모양 그대로.
+ * opts = { headerRows, merges(사람·AI 가 준 병합 — 주면 꼴 병합 대신), skipPageBreak } → { labels }
+ */
+export function applyTableLook(doc, key, look, { headerRows = null, merges = null, skipPageBreak = false, totalRow, lastLabel, imageOf, keepGrid = false } = {}) {
+  const { sec, t } = doc._tableTarget(key);
+  const last = t.cells.find((c) => c.row === t.rows - 1 && c.col === 0)?.paras[0];
+  // [hwpx-cowork] 2026-12-04 있는 표에 꼴 입히기(keepGrid — 매크로 [표 꼴 입히기]·table_edit look): 줄·칸·병합·글은 그대로, 선·배경·여백·너비·높이·칸 글 모양만.
+  // 표의 배치(글자처럼·쪽 나눔·캡션)·문단 정렬·쪽 나눔·칸 그림은 건드리지 않는다
+  if (keepGrid) merges = tableGeometry(sec.xml.slice(t.start, t.end)).cells.filter((c) => c.rowSpan > 1 || c.colSpan > 1).map((c) => `r${c.row}c${c.col}:r${c.row + c.rowSpan - 1}c${c.col + c.colSpan - 1}`);
+  const plan = planTableLook(look, t.rows, t.cols, { headerRows, merges, totalRow, keepGrid, lastLabel: lastLabel ?? (last && doc.text(last.ref, 'final')) });
+  const ops = [];
+  for (const s of plan.merges) {
+    const [row_from, col_from, row_to, col_to] = s.match(/\d+/g).map(Number);
+    ops.push({ op: 'merge', range: { row_from, col_from, row_to, col_to } });
+  }
+  if (plan.widthsMm) ops.push({ op: 'col_widths', widths: plan.widthsMm, total_mm: Math.max(10, Math.min(600, plan.totalMm)) });
+  const byH = new Map(); for (const h of plan.heights) { if (!(h.height_mm >= 1)) continue; const k = Math.min(300, h.height_mm); if (!byH.has(k)) byH.set(k, []); byH.get(k).push(...h.rows); }
+  for (const [h, rows] of byH) ops.push({ op: 'row_height', rows, height_mm: h });
+  // [hwpx-cowork] 2026-12-04 새 표의 실제 줄 높이로 기존 긴 표 나눔 규칙을 적용한다. 캡션 글과 자동번호는 이번 요청의 것이다.
+  const props = {};
+  // [hwpx-cowork] 2026-12-04 전체 폭만 묘사한 표도 그 폭을 적용한다.
+  if (!plan.widthsMm && look.width_mm != null) props.width_mm = look.width_mm;
+  for (const k of ['treat_as_char', 'repeat_header', 'page_break']) if (look[k] != null) props[k] = look[k];
+  if (t.captionTag) for (const k of ['caption_position', 'caption_align', 'caption_width_mm']) if (look[k] != null) props[k] = look[k];
+  const rowH = tableGeometry(sec.xml.slice(t.start, t.end)).rowH;
+  for (const [h, rows] of byH) for (const r of rows) rowH[r] = Math.round(h * MM);
+  if (!/\/n\d/.test(t.ref) && rowH.reduce((s, v) => s + v, 0) > sectionTextHeight(sec) * 0.85) Object.assign(props, { treat_as_char: false, page_break: 'CELL' });
+  if (Object.keys(props).length && !keepGrid) ops.push({ op: 'table', ...props });
+  const box = tableBoxOp(look);
+  if (box) ops.push(box);
+  ops.push({ op: 'cell_looks', cells: plan.cells });
+  // 표 고치기 한 번에 40개까지 — 넘으면 나눠 낸다(줄 높이 갈래가 많은 고정 꼴)
+  for (let i = 0; i < ops.length; i += 40) doc.editTable(key, ops.slice(i, i + 40));
+  const labels = [`꼴 ${look.kind === 'fixed' ? '(고정 모양)' : '(자료 표)'} — 칸 ${plan.cells.length}개`];
+  // [hwpx-cowork] 2026-12-03 고정 꼴의 칸 안 그림(로고): 서버가 묶음에서 푼 바이트(image_data)를 그 칸에 — 칸 안 그림 길(cell_paragraphs {figure}, §29)
+  if (look.kind === 'fixed' && !keepGrid) {
+    const bytes = new Map(); const cellOps = [];
+    const cur = doc.tables().find((x) => x.key === key) || { cells: [] };
+    const cellAt = new Map(cur.cells.map(cell => [coord(cell.row, cell.col), cell]));
+    for (let r = 0; r < (look.cells || []).length; r++) for (let c = 0; c < (look.cells[r] || []).length; c++) {
+      const pics = look.cells[r][c]?.pictures || [];
+      if (!pics.length) continue;
+      const cell = cellAt.get(coord(r, c)); if (!cell) continue;
+      const count = (cell.refs || []).length || 1;
+      const keep = String(cell.text || '').trim() ? Array.from({ length: count }, (_, k) => ({ keep: k })) : [];
+      const figures = pics.map((p, k) => {
+        // [hwpx-cowork] 2026-12-04 새 제안은 첨부를 참조한다. 이미 저장된 제안만 예전 인라인 그림으로도 반영할 수 있다.
+        const aid = p.image || `look-${r}-${c}-${k}`;
+        if (!bytes.has(aid)) {
+          const data = p.image_data ? Buffer.from(p.image_data, 'base64') : imageOf?.(aid);
+          if (!data?.length) fail('TABLE_LOOK', '고정 꼴의 칸 그림을 읽지 못했습니다');
+          bytes.set(aid, data);
+        }
+        // [hwpx-cowork] 2026-12-04 꼴 그림은 예시의 보이는 크기·배치 그대로(look — 칸보다 조금 넓어도 한/글처럼 둔다, engine/doc.js _cellObjectMakers)
+        return { para: p.para, figure: { aid, look: true, ...(p.width_mm ? { widthMm: p.width_mm } : {}), ...(p.height_mm ? { heightMm: p.height_mm } : {}), ...(p.place ? { place: p.place } : {}), ...(p.crop ? { crop: p.crop } : {}) } };
+      });
+      // [hwpx-cowork] 2026-12-04 예시에서 한 문단에 든 그림들(para 가 같다)은 한 문단에 나란히 — 앞 판 꼴(para 없음)은 종전대로 그림마다 문단
+      const grouped = [];
+      for (const f of figures) {
+        const last = grouped.at(-1);
+        if (f.para != null && last && last.para === f.para) last.list.push(f.figure); else grouped.push({ para: f.para, list: [f.figure] });
+      }
+      const entries = grouped.map((g) => ({ figure: g.list.length > 1 ? g.list : g.list[0] }));
+      cellOps.push({ op: 'cell_paragraphs', row: r, col: c, count, paragraphs: [...keep, ...entries] });
+    }
+    for (let i = 0; i < cellOps.length; i += 40) doc.editTable(key, cellOps.slice(i, i + 40), { images: (aid) => bytes.get(aid) });
+    if (cellOps.length) labels.push(`칸 안 그림 ${cellOps.length}`);
+  }
+  // 칸 글 모양: 스타일이 문서에 있으면 스타일, 그리고 글자·문단 모양(값 그대로)
+  const tt = doc.tables().find((x) => x.key === key) || { cells: [] };
+  const refsAt = new Map(tt.cells.map((c) => [coord(c.row, c.col), c.refs]));
+  // [hwpx-cowork] 2026-12-04 새 표의 칸 스타일: 새 표는 칸 모양을 문서의 다른 표(뼈대의 제목 띠 등)에서 빌려 만들어 그 칸의 역할 스타일 이름이 따라왔다
+  // (운영 실측: 문체부·교육부 연락처 표 칸이 '문체부 표제 요약'). 꼴이 칸 스타일을 주지 않으면 바탕 스타일(바탕글 — Normal, 없으면 0번)로 두고 그 위에 꼴의 글자·문단 값
+  const cat = formattingCatalog(doc);
+  const normal = keepGrid ? null : cat.styles.find((s) => s.engName === 'Normal' && s.type === 'PARA') || cat.styles.find((s) => s.id === '0' && s.type === 'PARA') || null;
+  const roleChars = plan.formats.some(f => f.style) || normal ? new Map(cat.charProperties.map(s => [s.id, s.props])) : new Map();
+  const styled = new Set();
+  for (const f of plan.formats) {
+    const refs = [];
+    for (const [r, c] of f.cells) { styled.add(coord(r, c)); refs.push(...(refsAt.get(coord(r, c)) || [])); }
+    if (!refs.length) continue;
+    let role;
+    if (f.style) { try { const st = namedStyle(doc, f.style); if (st?.type === 'PARA') role = st; } catch { /* 이름 겹침 — 값으로 적용 */ } }
+    if (!role && normal) role = normal;
+    const char = { ...f.char };
+    // [hwpx-cowork] 2026-12-04 같은 한글 글꼴·자간을 덧칠하면 역할 스타일의 언어별 슬롯이 모두 한 값이 된다.
+    const base = role && roleChars.get(role.charPrId);
+    if (base) for (const k of ['font', 'ratioPct', 'spacingPct']) if (char[k] === base[k]) delete char[k];
+    const input = { ...(role ? { styleId: role.id } : {}), ...(Object.keys(char).length ? { char } : {}), ...(f.paragraph ? { paragraph: f.paragraph } : {}) };
+    if (Object.keys(input).length) formatParagraphs(doc, refs, input);
+  }
+  if (normal) {
+    // 꼴에 글 모양이 없는 칸(빈 칸·덮인 자리의 꼴이 없는 칸)도 빌린 역할 스타일 대신 바탕 스타일로
+    const rest = tt.cells.filter((c) => !styled.has(coord(c.row, c.col))).flatMap((c) => c.refs || [])
+      .filter((ref) => { try { return inspectFormatting(doc, ref).styleId !== normal.id; } catch { return false; } });
+    if (rest.length) formatParagraphs(doc, rest, { styleId: normal.id });
+  }
+  if (plan.pageBreakBefore && !skipPageBreak && !keepGrid && !/\/n\d/.test(t.ref)) {
+    const len = inspectFormatting(doc, t.ref).length;
+    formatRange(doc, t.ref, { start: 0, end: len, paragraph: { pageBreakBefore: true } });
+    labels.push('새 쪽에서 시작');
+  }
+  if (plan.align && !keepGrid && !/\/n\d/.test(t.ref)) {
+    const f = inspectFormatting(doc, t.ref);
+    if (f.paragraph.align !== plan.align) formatRange(doc, t.ref, { start: 0, end: f.length, paragraph: { align: plan.align } });
+  }
+  return { labels };
+}
+
+/** 꼴 한 줄 설명(SKILL.md·확인 화면): '자료 표 4열(순번·과제 내용·…) · 머리행 1 · 합계 줄' | '고정 2×1 · 글 칸 r0c0(장 제목) · 새 쪽' */
+export function lookSummary(look) {
+  if (!look) return '';
+  const extra = [look.page_break_before ? '새 쪽에서 시작' : '', look.width_mm ? `폭 ${r1(look.width_mm)}mm` : ''].filter(Boolean);
+  if (look.kind === 'fixed') {
+    const tc = (look.text_cells || []).map((x) => `${x.at}${x.style ? `(${x.style.replace(/^.*?\s/, '')})` : ''}`).join(', ');
+    return [`고정 ${look.rows}×${look.cols}`, tc ? `글 칸 ${tc}` : '글 칸 없음', ...(look.merges?.length ? [`병합 ${look.merges.join(', ')}`] : []), ...extra].join(' · ');
+  }
+  return [`자료 표 ${look.cols}열`, `머리행 ${look.header_rows}`, ...(look.total ? [`합계 줄${look.total.merges?.length ? `(병합 ${look.total.merges.map(([a, b]) => `c${a}:c${b}`).join(', ')})` : ''}`] : []), ...extra].join(' · ');
+}

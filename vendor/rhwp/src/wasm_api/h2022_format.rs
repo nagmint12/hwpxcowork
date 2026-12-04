@@ -81,6 +81,14 @@ impl HwpDocument {
         self.core.create_numbering_ex_native(json).map_err(|e| e.into())
     }
 
+    /// [hwpx-cowork] 2026-12-03 번호 정의(1부터)를 수준별 값으로 그 자리에서 고친다(서식 > 개요 번호 모양). 결과 `{ok, id}`.
+    #[wasm_bindgen(js_name = replaceNumberingEx)]
+    pub fn replace_numbering_ex(&mut self, numbering_id: u32, json: &str) -> Result<String, JsValue> {
+        self.core
+            .replace_numbering_ex_native(numbering_id as usize, json)
+            .map_err(|e| e.into())
+    }
+
     /// 형광펜(한/글 MarkPenShape): 본문 범위(같은 구역, 논리 오프셋)를 `color`(#RRGGBB)로 칠한다. 빈 문자열이면 그 범위를 지운다.
     /// 결과 `{ok, changed}` — 바뀐 문단 수.
     #[wasm_bindgen(js_name = applyMarkpen)]

@@ -578,9 +578,13 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
     Ok(())
 }
 
-/// Delete text, but drop a memo whose whole non-empty anchor disappears in this
-/// edit. A memo whose anchor is only shortened stays. Memos that were already
-/// zero-length anchors are untouched.
+/// Delete text and keep every memo field. A memo whose anchor text is all
+/// deleted stays as a zero-length memo.
+///
+/// [hwpx-cowork] 2026-12-03 사용자 규칙 — 메모는 사용자가 메모 조판 부호를 지울 때만 지운다(조판 부호 지우기·부호가 든 선택 지우기 —
+/// `Paragraph::remove_code_control`·`memos_in_deleted_range`). 붙은 글을 모두 지워도, 빈칸만 감싼·글 없는 메모여도 남는다.
+/// 종전(upstream 메모 API)에는 붙은 글이 모두 사라지면 메모를 뺐다 — 빈 메모 안에서 한글을 조합하면 첫 자모를 지우는 조합 갱신이
+/// 그 규칙에 걸려 메모가 사라졌다(운영 문서 12-03, artifacts/memo-loss-20261203/README.md 사례·.
 pub(crate) fn delete_text_at_keeping_memos(
     para: &mut Paragraph,
     char_offset: usize,
@@ -589,52 +593,10 @@ pub(crate) fn delete_text_at_keeping_memos(
     if count == 0 {
         return 0;
     }
-    let mut anchored_memos: Vec<(usize, u32)> = Vec::new();
-    for range in &para.field_ranges {
-        if range.start_char_idx >= range.end_char_idx {
-            continue;
-        }
-        if let Some(Control::Field(field)) = para.controls.get(range.control_idx) {
-            if is_memo_field(field) {
-                anchored_memos.push((range.control_idx, field.field_id));
-            }
-        }
-    }
-    let deleted = para.delete_text_at(char_offset, count);
-    if deleted == 0 {
-        return 0;
-    }
-
-    // Later controls first: removing one shifts the indices after it.
-    anchored_memos.sort_by(|a, b| b.0.cmp(&a.0));
-    for (control_idx, field_id) in anchored_memos {
-        let Some(range_idx) = memo_field_range_index(para, control_idx) else {
-            continue;
-        };
-        let collapsed = {
-            let range = &para.field_ranges[range_idx];
-            range.start_char_idx == range.end_char_idx
-        };
-        if !collapsed {
-            continue;
-        }
-        let still_memo = matches!(
-            para.controls.get(control_idx),
-            Some(Control::Field(field))
-                if is_memo_field(field) && (field_id == 0 || field.field_id == field_id)
-        );
-        if !still_memo {
-            continue;
-        }
-        if remove_memo_field_in_para(para, control_idx, range_idx).is_err() {
-            // The raw slot layout was already unusual; rebuild the paragraph
-            // without the field rather than leave a zero-length memo behind.
-            drop_memo_control_fallback(para, control_idx);
-        }
-    }
-    deleted
+    para.delete_text_at(char_offset, count)
 }
 
+#[allow(dead_code)] // [hwpx-cowork] 2026-12-03 위 함수가 메모를 빼지 않게 된 뒤 쓰는 곳이 없다(upstream 과 맞춰 둠)
 fn drop_memo_control_fallback(para: &mut Paragraph, control_idx: usize) {
     para.field_ranges
         .retain(|range| range.control_idx != control_idx);

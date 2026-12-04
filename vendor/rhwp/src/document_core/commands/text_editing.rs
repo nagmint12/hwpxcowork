@@ -2035,8 +2035,8 @@ impl DocumentCore {
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
         self.validate_body_paragraph_index(section_idx, para_idx)?;
-        // An empty replacement is a deletion: a memo whose whole anchor text
-        // went away must go with it.
+        // An empty replacement is a deletion. [hwpx-cowork] 2026-12-03 메모는 붙은 글이 모두 사라져도 남는다
+        // (메모는 조판 부호를 지울 때만 — memo_query::delete_text_at_keeping_memos).
         if text.is_empty() {
             return self.delete_text_native_impl(section_idx, para_idx, char_offset, length, false);
         }
@@ -3819,7 +3819,8 @@ impl DocumentCore {
                         CaptionDirection::Left | CaptionDirection::Right => cap.width,
                         _ => cap.max_width,
                     };
-                    Some((w as i32, 0, 0))
+                    // [hwpx-cowork] 2026-12-04 캡션 글줄은 틀 폭을 4 HU 배수로 내린 폭(Caption::line_width_hu — 한/글 2022 저장 줄)
+                    Some((crate::model::shape::Caption::snap_line_width(w as i32), 0, 0))
                 } else {
                     let cell = table.cells.get(cell_idx)?;
                     let owner_widths = table.paragraph_frame_owner_widths();
@@ -3842,7 +3843,15 @@ impl DocumentCore {
                 };
                 Some((width, tb.margin_left, tb.margin_right))
             }
-            Control::Picture(pic) => Some((pic.common.width as i32, 0, 0)),
+            // [hwpx-cowork] 2026-12-04 그림의 '칸' = 캡션 — 불러올 때(document.rs reflow_unstored_caption_paragraphs)와 같은 캡션 글줄 폭:
+            // 옆 캡션은 캡션 폭, 위·아래는 개체 폭(fullSz 면 + 좌우 바깥 여백), 4 HU 배수로 내림(Caption::line_width_hu). 종전엔 늘 그림 폭.
+            Control::Picture(pic) => Some((
+                pic.caption.as_ref().map_or(pic.common.width as i32, |cap| {
+                    cap.line_width_hu(pic.common.width, &pic.common.margin) as i32
+                }),
+                0,
+                0,
+            )),
             _ => None,
         }
     }
@@ -4371,6 +4380,8 @@ impl DocumentCore {
                         boundaries.is_some(),
                         first_form_range,
                     )?;
+                    // [hwpx-cowork] 빈 줄에서 시작한 선택은 그 줄의 메모 부호를 지운다(한/글 실측 — Paragraph::remove_empty_line_memos 설명).
+                    // 문단 합치기(Backspace·Delete)는 mergeParagraph 길이라 메모가 남는다.
                     if para_len == 0 {
                         self.document.sections[section_idx].paragraphs[start_para].remove_empty_line_memos();
                     }

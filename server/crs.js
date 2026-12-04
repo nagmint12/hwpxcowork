@@ -450,11 +450,17 @@ export class ChangeRequests {
       if (h.baseObjectPrint != null && !same(h.baseObjectPrint)) return { ...at, kind: 'conflict', reason: 'OBJECT', message: '같은 문단의 그림·조판 부호를 다른 사람도 바꿨습니다' };
       return { ...at, kind: 'edit', target: currentText, object: true };
     }
-    if (h.type === 'delete' && h.objects && currentText === '') {
-      // 지운 그림·표 문단(글 없음): 그 문단에 그림·표가 아직 있으면 지울 것(반영 = 그림·표째 지움), 이미 없으면 할 일 없음
-      let pics = 0; try { const oi = cur._objectInfo(curRef); pics = oi.pics.length + oi.tables.length; } catch { pics = 0; }
-      if (!pics) return { curRef, state: 'ok', currentText, kind: 'skip', reason: 'SAME', message: '그림·표가 이미 없습니다' };
-      return { curRef, state: 'ok', currentText, kind: 'edit', target: '', removePictures: true };
+    if (h.type === 'delete' && h.objects) {
+      if (currentText === '') {
+        const oi = cur._objectInfo(curRef);
+        if (!oi.pics.length && !oi.tables.length && !oi.shapes.length && !oi.eqs.length && !oi.notes.length) {
+          return { curRef, state: 'ok', currentText, kind: 'skip', reason: 'SAME', message: '개체가 이미 없습니다' };
+        }
+      }
+      if (h.baseObjectPrint != null && !cur.matchesObjectPrint(curRef, h.baseObjectPrint, h.objectPrintVersion)) {
+        return { curRef, state: 'conflict', currentText, kind: 'conflict', reason: 'OBJECT', message: '지울 문단의 개체 또는 주석을 다른 사람이 바꿨습니다' };
+      }
+      if (currentText === '') return { curRef, state: 'ok', currentText, kind: 'edit', target: '', removePictures: true };
     }
     const state = currentText === h.baseText ? 'ok' : 'conflict';
     const base = { curRef, state, currentText };
@@ -1354,17 +1360,19 @@ export class ChangeRequests {
       const trk = svc._objectTracking(meta, doc); const objOpt = { author, date };
       for (const { h, p } of placed) {
         if (p.kind !== 'edit') continue;
-        if (p.removePictures) {
-          // 지운 그림·표 문단: 그림·표를 지운다(글 지우기처럼 빈 문단은 남는다)
+        if (p.removePictures || (h.type === 'delete' && h.baseObjectPrint && p.target === '')) {
+          // 부호와 본문 글을 함께 지운 문단은 위에서 지운 글과 같은 변경 기록에 연결한다.
           let ids = [];
           if (trk) {
-            const r = svc._engine(() => doc.removeOwnObjectsTracked(p.curRef, objOpt));
+            const r = svc._engine(() => doc.removeOwnObjectsTracked(p.curRef, { ...objOpt, wholeParagraph: true }));
             svc._syncChangeIds(meta, doc, recs);
             if (!r?.count) continue;
             ids = [...(r.ids || [])];
-          } else if (!svc._engine(() => doc.removeOwnObjects(p.curRef))) continue;
+          } else if (!svc._engine(() => doc.removeOwnObjects(p.curRef, { wholeParagraph: true }))) continue;
           ctx.formatting = true;
-          recs.push({ ref: p.curRef, hid: h.hid, kind: 'deleted', ids, before: p.currentText, after: '', formatUndo: null });
+          const textRecord = recs.find(r => r.hid === h.hid);
+          if (textRecord) textRecord.ids.push(...ids);
+          else recs.push({ ref: p.curRef, hid: h.hid, kind: 'deleted', ids, before: p.currentText, after: '', formatUndo: null });
           continue;
         }
         if (!p.object || !h.headRef) continue;

@@ -8,8 +8,10 @@ import { docBytesSync, containerFromBytesSync } from './toc.js';
 import { formatParagraphs, copyStyleDefinitionsFromSync, defineStyle, formattingCatalog, formattingTransaction, namedStyle, styleUsage, styleDefinitions, styleDependencies } from './formatting.js';
 import { objectsToBody } from './flow.js';
 import { layoutFingerprint } from './layout.js';
-import { extractSnippet, applyFill } from './agency/snippet.js';
+import { extractSnippet, applyFill, clearSlotMarks } from './agency/snippet.js';
 import { insertTableLikeExternal } from './agency/table-like.js';
+import { skeletonKeyIn, prepareSkeleton } from './agency/skeleton.js';
+import { applyCodeOp, codeIdentity, controlChildren, paragraphCodeList, insertCodedParagraphs, insertCode } from './codes.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -104,7 +106,7 @@ export const pageLayoutStateFingerprint = doc => crypto.createHash('sha256').upd
 //  - objects_to_body: 옮길 글상자·선(종류·자리·크기·글 — layoutFingerprint)과 그 개체 문단 자신의 글을 문단 번호 없이(구역 번호와 차례만) 본다.
 //    앞에 문단이 들어와 주소만 밀려도 개체가 그대로면 같은 지문, 개체가 바뀌거나 생기거나 없어지면(개체 문단에 글이 들어가도) 다른 지문이다.
 // → { v: 2, parts(구역 구성 — 구역 수 포함), sizes?(구역별 문단 수), objects?(옮길 개체) } — 반영 때 같은 ops 로 다시 재어 견준다(server/service.js _applyCore).
-const REF_OPS = new Set(['split_section', 'objects_to_body', 'insert_document', 'table_like']);
+const REF_OPS = new Set(['split_section', 'objects_to_body', 'insert_document', 'table_like', 'skeleton']);   // skeleton: 2026-12-04 after 만(fill·edits 는 뼈대 안 글·주소)
 // [hwpx-cowork] 여러 문단 서식(restyle — 2026-11-18)의 at 항목: 문단 주소(중첩 포함)·범위 's0/p3..p9'·표 열쇠 's0/p3#t0'·{ table }. 구역 's1'·'*' 는 주소가 아니다
 const RESTYLE_ONE = /^(s\d+\/p\d+)((?:\/[nd]\d+)*(?:#.*)?)$/;
 const RESTYLE_RANGE = /^s(\d+)\/p(\d+)\.\.(?:s(\d+)\/)?p(\d+)$/;
@@ -119,32 +121,42 @@ function restyleBodyRefs(op) {
   }
   return out;
 }
-const MOVES_REFS = new Set(['split_section', 'merge_section', 'objects_to_body', 'insert_document', 'table_like']);
+const MOVES_REFS = new Set(['split_section', 'merge_section', 'objects_to_body', 'insert_document', 'table_like', 'skeleton']);
 const PARA_REF = /^(s\d+\/p\d+)(:L\d+)?$/;
 const digest = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 /** op 안의 문단 주소 글('s1/p3', 'drop' 의 's1/p3:L2') — 주소를 쓰는 op(REF_OPS)만, 머리말 글 같은 사용자 글은 보지 않는다 */
 function opRefs(op) {
   const out = [];
   // [hwpx-cowork] 2026-12-03 insert_document 의 from·to 는 원본 문서의 주소라 이 문서 주소 쓰임에 넣지 않는다
-  const walk = (v) => { if (typeof v === 'string') { if (PARA_REF.test(v)) out.push(v); } else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => { if (k !== 'from' && k !== 'to' && k !== 'like' && k !== 'fill') walk(x); }); };
+  const walk = (v) => { if (typeof v === 'string') { if (PARA_REF.test(v)) out.push(v); } else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => { if (k !== 'from' && k !== 'to' && k !== 'like' && k !== 'fill' && k !== 'edits') walk(x); }); };
   if (REF_OPS.has(op?.op)) walk(op);
   if (op?.op === 'restyle') out.push(...restyleBodyRefs(op));
   // [hwpx-cowork] 그림 고치기(figure_edit — 2026-11-27)의 그림 주소 's0/p12#1'·'s0/p3/n2#1' → 본문 문단
   if (op?.op === 'figure_edit') { const m = RESTYLE_ONE.exec(String(op.figure || '')); if (m) out.push(m[1]); }
   return out;
 }
+// [hwpx-cowork] 2026-12-03 넣기 op(insert_document·table_like)의 after 는 '반영 전 문서 주소'(guide 'document' — 주소는 읽은 그대로)다. 앞 op 가
+// 넣기뿐이면 옮김표로 옮겨 쓰고, 같은 after 를 쓴 넣기끼리는 적은 차례대로 쌓는다(applyLayoutOps). 운영 실험에서 한 호출의 머리 표·빈 줄 넣기 둘이
+// 같은 after 라 거꾸로(빈 줄 → 표) 들어갔다
+// [hwpx-cowork] 2026-12-04 skeleton(skill 의 XML 뼈대 넣기)도 같은 넣기 op 다
+const INSERT_OPS = new Set(['insert_document', 'table_like', 'skeleton']);
+// [hwpx-cowork] 2026-12-03 일반 첨부를 통째로 넣는 기능은 기관 서식 스위치보다 먼저 있었다.
+export const isAgencyInsertion = op => op?.op === 'table_like' || op?.op === 'skeleton' || (op?.op === 'insert_document' && !!(op.resource || op.from || op.to || op.fill));
 /** ops 의 문단 주소 쓰임: lead = 지금 문서 주소를 쓰는 op 차례(주소를 바꾸는 op 앞 — 그 op 자신 포함), trailing = 그 뒤 op 가 주소를 쓰는가 */
-export function layoutOpsRefs(ops) {
-  const lead = []; let moved = false; let trailing = false;
+export function layoutOpsRefs(ops, agencySkill = (ops || []).some(isAgencyInsertion)) {
+  const lead = []; let moved = false; let trailing = false; let onlyInserts = true;
   (ops || []).forEach((op, i) => {
-    if (opRefs(op).length) { if (moved) trailing = true; else lead.push(i); }
-    if (MOVES_REFS.has(op?.op)) moved = true;
+    // [hwpx-cowork] 2026-12-04 조판 부호 op(code)·부호를 든 새 문단(insert_coded)의 주소는 늘 반영 전(제안한 때) 문서 주소다 — applyLayoutOps 가 옮김표로
+    // 옮겨 쓰므로 앞 op 가 문단을 옮겨도 대기 중 주소 옮기기(lead)에 든다. insert_coded 는 문단을 넣으므로 뒤 op 에는 insert_document 처럼 '주소를 바꾼 op'
+    if (op?.op === 'code' || op?.op === 'insert_coded') { lead.push(i); if (op.op === 'insert_coded') { moved = true; onlyInserts = false; } return; }
+    if (opRefs(op).length) { if (moved && !(agencySkill && INSERT_OPS.has(op?.op) && onlyInserts)) trailing = true; else lead.push(i); }
+    if (MOVES_REFS.has(op?.op)) { moved = true; if (!INSERT_OPS.has(op?.op)) onlyInserts = false; }
   });
   return { lead, trailing };
 }
 /** 쪽 구성 제안이 기대는 상태(위 머리 주석) */
-export function pageLayoutState(doc, ops) {
-  const { trailing } = layoutOpsRefs(ops);
+export function pageLayoutState(doc, ops, agencySkill) {
+  const { trailing } = layoutOpsRefs(ops, agencySkill);
   const out = { v: 2, parts: digest({
     sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => e.xml))),
     masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, doc.container.getText(n)]),
@@ -163,6 +175,15 @@ export function pageLayoutState(doc, ops) {
     }
   }
   if (watched.size) out.styles = digest(styleDependencies(doc, watched));
+  // [hwpx-cowork] 2026-12-04 조판 부호 고치기·지우기(code update·delete)가 기대는 부호(그 문단에서 같은 XML 의 몇째) — 그새 그 부호가 바뀌거나 사라지면 STALE
+  const codeOps = (ops || []).filter((op) => op?.op === 'code' && op.code);
+  const identities = codeOps.map(op => { try { return codeIdentity(doc, op.code); } catch { return null; } });
+  if (codeOps.length) out.codes = digest(identities.map((id, i) => id ? [id.kind, id.xml, id.occ] : ['?', codeOps[i].code]));
+  // [hwpx-cowork] 2026-12-04 부호 순번은 다른 제안으로 바뀐다. 메타에는 원문 대신 지문과 같은 부호의 위치만 저장한다.
+  if (identities.length && identities.every(Boolean)) out.codeTargets = identities.map(({ xml, occ, count, pos }) => {
+    return { hash: digest(xml), occ, count, pos };
+  });
+  if (ops?.length && ops.every(o => o.op === 'code' || o.op === 'insert_coded')) out.localCodes = true;
   const moves = (ops || []).filter((op) => op?.op === 'objects_to_body');
   if (moves.length) out.objects = digest(moves.map((op) => {
     // 앞 op 를 한 뒤에만 있는 구역('s3' — 구역 나누기 뒤) 등 지금 문서로 풀 수 없는 대상은 그 글 그대로(문단 수는 sizes 가 지킨다)
@@ -173,15 +194,29 @@ export function pageLayoutState(doc, ops) {
   }));
   return out;
 }
+// [hwpx-cowork] 2026-12-04 원래 부호가 하나로 결정될 때만 현재 순번을 쓴다.
+export function retargetCodeOps(doc, ops, targets) {
+  let index = 0;
+  return ops.map(op => {
+    if (op.op !== 'code' || !op.code) return op;
+    const target = targets[index++], ref = op.code.split('#')[0];
+    const { sec, p } = doc.resolve(ref);
+    const same = paragraphCodeList(doc, sec, p).filter(e => digest(e.xml) === target.hash);
+    const hit = same[target.occ];
+    if (same.length !== target.count || !hit || (same.length > 1 && hit.pos !== target.pos))
+      throw fail('STALE', '제안한 뒤 고칠 조판 부호가 바뀌었거나 같은 부호를 구별할 수 없습니다. read(view=codes)로 다시 읽고 제안하세요.');
+    return { ...op, code: ref + '#c' + hit.k };
+  });
+}
 /**
  * 대기 중인 쪽 구성 제안 ops 의 문단 주소를 옮긴다(service._remapSectionsDeep — 다른 제안 반영·사람 편집으로 문단이 들어가거나 빠질 때).
  * 주소를 바꾸는 op 앞의 op(layoutOpsRefs lead)만 옮긴다. mapRef(본문 ref) → 새 본문 ref | null(지워짐).
  * 목록(at·drop·remove_rest[].at) 안 주소가 지워지면 목록에서 빼고(지운 문단의 개체는 objects 지문이 잡는다), 목록이 비거나 하나뿐인 주소(at 문자열·before_ref)가
  * 지워지면 lost(그 제안을 반영하면 GONE). → { ops(바뀌었으면 새 배열, 아니면 그대로), changed, lost }
  */
-export function remapLayoutOps(ops, mapRef) {
+export function remapLayoutOps(ops, mapRef, agencySkill) {
   if (!Array.isArray(ops)) return { ops, changed: false, lost: false };
-  const { lead } = layoutOpsRefs(ops);
+  const { lead } = layoutOpsRefs(ops, agencySkill);
   if (!lead.length) return { ops, changed: false, lost: false };
   let changed = false; let lost = false;
   const one = (v) => {
@@ -200,7 +235,7 @@ export function remapLayoutOps(ops, mapRef) {
       return out;
     }
     // [hwpx-cowork] 2026-12-03 insert_document 의 from·to 는 원본(첨부·skill 예시)의 주소 — 이 문서 주소를 따라 옮기지 않는다
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'op' || k === 'from' || k === 'to' || k === 'like' || k === 'fill' ? x : fix(x)]));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'op' || k === 'from' || k === 'to' || k === 'like' || k === 'fill' || k === 'edits' ? x : fix(x)]));
     return v;
   };
   // 여러 문단 서식(restyle)의 at: 문단·표 주소는 본문 번호만 옮기고(꼬리 '/n2'·'#t0' 는 그대로), 지워진 것은 목록에서 뺀다. 범위는 두 끝을 옮기고 끝이 지워졌으면 lost
@@ -236,7 +271,20 @@ export function remapLayoutOps(ops, mapRef) {
     if (to === m[1]) return op;
     changed = true; return { ...op, figure: to + m[2] };
   };
-  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'restyle' ? restyle(op) : op?.op === 'figure_edit' ? figureEdit(op) : fix(op)));
+  // [hwpx-cowork] 2026-12-04 조판 부호 op: at(문단)·code(부호 주소)의 본문 번호만 옮기고 꼬리('/n2'·'#c0')는 그대로, 문단이 지워졌으면 lost.
+  // 부호를 든 새 문단(insert_coded)은 after 만(새 문단 글이 주소처럼 생겨도 사용자 글)
+  const codeOp = (op) => {
+    const out = { ...op }; let any = false;
+    for (const k of ['at', 'code']) {
+      // [hwpx-cowork] 2026-12-04 표 칸·머리말 안 문단도 제 주소로 옮김표에서 찾는다.
+      const m = /^(s\d+\/p\d+(?:\/[nd]\d+)*)(#c\d+)?$/.exec(String(op[k] ?? '')); if (!m) continue;
+      const to = mapRef(m[1]); if (to == null) { lost = true; continue; }
+      if (to !== m[1]) { out[k] = to + (m[2] || ''); any = true; changed = true; }
+    }
+    return any ? out : op;
+  };
+  // [hwpx-cowork] 2026-12-03 복사 대상 주소는 after 하나다. 새 표의 칸 글이 주소처럼 생겨도 사용자 글이다.
+  const next = ops.map((op, i) => (!lead.includes(i) ? op : op?.op === 'code' ? codeOp(op) : INSERT_OPS.has(op.op) || op?.op === 'insert_coded' ? { ...op, after: fix(op.after) } : op?.op === 'restyle' ? restyle(op) : op?.op === 'figure_edit' ? figureEdit(op) : fix(op)));
   return { ops: changed || lost ? next : ops, changed, lost };
 }
 
@@ -258,11 +306,8 @@ export function getPageLayout(doc) {
 }
 
 function rebuild(doc) {
-  doc.sections = doc.sections.map((s, i) => new Section(s.xml, i));
-  doc._rewriteSectionFiles();
-  // Keep RDF section references aligned with the package manifest.
-  const rdf = doc.container.getText('META-INF/container.rdf');
-  if (rdf) doc.container.setText('META-INF/container.rdf', rdf.replace(/<rdf:Description\b[^>]*rdf:about="Contents\/section\d+\.xml"[\s\S]*?<\/rdf:Description>/g, '').replace('</rdf:RDF>', doc.sectionNames.map(n => `<rdf:Description rdf:about="${n}"><rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2011/meta#Section"/></rdf:Description>`).join('') + '</rdf:RDF>'));
+  // [hwpx-cowork] 2026-12-04 뼈대 추출과 같은 구역 번호·패키지 갱신 경로를 쓴다.
+  doc.rebuildSections();
 }
 
 function nestedSnapshot(doc) {
@@ -271,12 +316,17 @@ function nestedSnapshot(doc) {
     if (p.body != null) continue;
     let parent = p, kind = 'body';
     while (parent.parent) {
-      if (['hp:header','hp:footer','hp:fieldBegin'].includes(parent.container)) kind = parent.container;
+      // [hwpx-cowork] 2026-12-04 각주·미주 안 문단도 따로 센다 — 조판 부호 op 가 문단에 각주를 넣거나 지우면 같은 문단의 표 칸 문단 차례(slot)가 밀리지 않게
+      // [hwpx-cowork] 2026-12-04 글이 같은 머리말·주석도 한/글의 부호 id별로 구분한다.
+      if (['hp:header','hp:footer','hp:fieldBegin','hp:footNote','hp:endNote'].includes(parent.container)) {
+        const owner = [...controlChildren(sec, parent.parent)].find(a => a.inner === parent.container && a.innerStart < parent.start && a.elementEnd >= parent.end);
+        kind = parent.container + '|' + (owner?.innerAttrs?.get('id') ?? owner?.innerAttrs?.get('instId') ?? '');
+      }
       parent = parent.parent;
     }
     const host = parent.ref;
     const key = host+'|'+kind, slot = counts.get(key) || 0; counts.set(key,slot+1);
-    out.push({ ref: p.ref, host, kind, slot, xml: sec.xml.slice(p.start,p.end) });
+    out.push({ ref: p.ref, host, kind, slot, xml: sec.xml.slice(p.start,p.end), text: kind === 'body' ? null : Section.text(p, 'final') });
   }
   return out;
 }
@@ -372,24 +422,104 @@ export function structureLabel(r) {
   return `개체 → 본문: ${parts.join(' · ')}`;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-03 구역 0 첫 문단이 비었는가(글·개체·필드 없음 — 구역 정의·단 정의·머리말 같은 조판 부호만) — 빈 새 문서의 맨 앞.
+ * insert_document 의 예시 범위를 그 자리에 채운다(engine/doc.js insertDocumentAfter intoEmpty)
+ */
+function blankFirstParagraph(doc, { memos: allowMemos = false } = {}) {
+  const sec = doc.sections[0]; const p = sec?.bodyParas[0]; if (!p) return false;
+  // [hwpx-cowork] 2026-12-03 본문이 직접 소유한 글자와 부호로 판단한다. 머리말·메모 안 글은 남기고 탭·수식·폼 같은 본문은 보존한다.
+  // [hwpx-cowork] 2026-12-04 사용자 지시: 빈 문서 맨 앞에 든 AI 작업 기록 메모는 줄 간격 0% 의 제 문단에 두고 AI 내용은 그 뒤 문단으로 넣는다 —
+  //  메모가 든 첫 문단은 채우지 않는다(종전 12-03 은 '메모만 있어도 채움' — 그 메모가 제목 상자·첫 글을 감싸 조판 부호가 섞였다, 운영 mx8dmptwfd9330).
+  //  allowMemos = 빈 새 문서인지만 볼 때(요청을 만들 때 — 앞 요청의 메모 문단이 남아 있어도 내용은 빈 문서)
+  const memos = new Set(p.anchors.filter(a => a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') === 'MEMO').map(a => a.innerAttrs.get('id')));
+  if (memos.size && !allowMemos) return false;
+  return !p.chars.length && p.anchors.every(a => a.name === 'hp:secPr' || (a.name === 'hp:ctrl' && (
+    ['hp:header', 'hp:footer', 'hp:colPr', 'hp:pageNum', 'hp:pageHiding', 'hp:newNum'].includes(a.inner)
+    || (a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') === 'MEMO')
+    || (a.inner === 'hp:fieldEnd' && memos.has(a.innerAttrs?.get('beginIDRef'))))));
+}
+
+/**
+ * [hwpx-cowork] 2026-12-04 빈 새 문서인가 — 구역 하나·본문 문단 하나이고 그 문단에 글·개체가 없다(구역·단 정의·머리말 같은 조판 부호와 메모만).
+ * 요청을 만들 때 '빈 문서 맨 앞에서 시작한 요청'(target.emptyDoc)을 가린다 — 그 요청의 작업 기록 메모는 줄 간격 0% 의 첫 문단에 둔다(server/service.js).
+ */
+export function isBlankNewDocument(doc) {
+  return doc.sections.length === 1 && doc.sections[0].bodyParas.length === 1 && blankFirstParagraph(doc, { memos: true });
+}
+
+/** [hwpx-cowork] 2026-12-04 첫 문단(s0/p0)에 글·개체가 없는가(조판 부호·메모만) — 작업 기록 메모 문단으로 쓸 수 있는가 */
+export function firstParagraphHoldsNoContent(doc) {
+  return blankFirstParagraph(doc, { memos: true });
+}
+
 /** Returns reversible address maps; callers remap proposals/requests/memo threads. */
 export function editPageLayout(doc, ops, options = {}) {
   const onlyStyles = ops.every(op => op.op === 'styles' || op.op === 'restyle');
   return onlyStyles ? formattingTransaction(doc, () => applyLayoutOps(doc, ops, options, true)) : applyLayoutOps(doc, ops, options, false);
 }
 
-function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IMAGE', '그림 첨부가 필요합니다.'); }, documentOf = () => { throw fail('BAD_DOCUMENT', '끼워 넣을 문서 첨부가 필요합니다.'); }, author = null }, onlyStyles) {
+function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IMAGE', '그림 첨부가 필요합니다.'); }, documentOf = () => { throw fail('BAD_DOCUMENT', '끼워 넣을 문서 첨부가 필요합니다.'); }, author = null,
+  agencySkill = ops.some(isAgencyInsertion), fillFirst = doc.sections.length === 1 && doc.sections[0].bodyParas.length === 1 }, onlyStyles) {
   const beforeNested = onlyStyles ? [] : nestedSnapshot(doc);
   const mapping = doc.sections.map((s, si) => s.bodyParas.map((_, i) => ({ old: [si, i], to: [si, i] }))).flat();
   // 지워진 문단(to = null — 개체 → 본문이 비게 된 문단을 지운다)은 그대로 둔다
-  const move = fn => { for (const m of mapping) if (m.to) m.to = fn(...m.to); };
+  // [hwpx-cowork] 2026-12-03 넣은 덩어리(blocks — 넣기 op 마다 첫·끝 본문 문단)도 같은 옮김으로 따라간다 → 반환 inserted(제안의 꼬리 — service._insertAfterRef)
+  const blocks = [];
+  const move = fn => {
+    for (const m of mapping) if (m.to) m.to = fn(...m.to);
+    for (const b of blocks) { if (b.gone) continue; const a = fn(b.si, b.first), z = fn(b.si, b.last); if (!a || !z || a[0] !== z[0]) b.gone = true; else { b.si = a[0]; b.first = a[1]; b.last = z[1]; } }
+  };
+  // 넣기 op 의 after 를 반영 전 주소로 읽을 수 있는가(앞에 넣기 아닌 '주소를 바꾸는 op' 가 없을 때) · 같은 after 의 앞 덩어리
+  let translate = agencySkill; const stacks = new Map();
+  /** 넣기 op 가 넣을 자리 [구역, 문단] — 같은 after 의 앞 넣기가 있으면 그 덩어리 끝 뒤, 아니면 옮김표로 옮긴 after */
+  const insertAt = (op, what) => {
+    const [, sn, pn] = /^s(\d+)\/p(\d+)$/.exec(op.after) || [];
+    let si = Number(sn), pi = Number(pn);
+    if ((translate || op.op === 'insert_coded') && sn != null) {
+      const prev = stacks.get(op.after);
+      if (prev && !prev.gone) { si = prev.si; pi = prev.last; }
+      else { const m = mapping.find((x) => x.old[0] === si && x.old[1] === pi); if (m) { if (!m.to) throw fail('PAGE_LAYOUT', `${what} 자리(after)가 앞 op 로 지워졌습니다: ${op.after}`); [si, pi] = m.to; } }
+    }
+    if (!doc.sections[si]?.bodyParas[pi]) throw fail('PAGE_LAYOUT', `${what} 자리(after)가 본문 문단 범위 밖입니다: ${op.after}`);
+    return [si, pi];
+  };
+  // [hwpx-cowork] 2026-12-04 부호를 든 문단도 일반 넣기와 꼬리·옮김표를 공유한다. 기관 서식이 꺼져도 쓰인다.
+  const placed = (op, si, first, last) => {
+    const b = { op, si, first, last };
+    if (agencySkill || op.op === 'insert_coded') blocks.push(b);
+    if (translate || op.op === 'insert_coded') stacks.set(op.after, b);
+  };
   // [hwpx-cowork] 2026-12-03 한 호출의 원본(첨부·skill 예시)은 한 번만 읽는다 — 읽기만 하는 쓰임(스타일 들여오기·범위 떼기·표 본보기)끼리 나눠 쓴다.
   // 2차 실제 실행에서 같은 예시 범위 넣기 다섯 + 스타일 들여오기가 원본을 여섯 번 풀어 서버 스레드를 11초 넘게 막았다(조회가 끊겨 실행이 멈춘 것으로 보였다)
   const sources = new Map();
   const sourceOf = (aid, ref) => { const k = `${aid}|${ref?.resource || ''}`; if (!sources.has(k)) sources.set(k, documentOf(aid, ref)); return sources.get(k); };
   const reports = new Map();
   const notes = new Map();   // styles·restyle 의 결과(라벨에 쓴다)
+  // [hwpx-cowork] 2026-12-04 조판 부호 op 의 주소는 반영 전 문서 주소 — 지금 문서 주소로(앞 op 가 문단을 넣거나 옮겼으면 옮김표로).
+  // 고치기·지우기할 부호는 묶음을 시작할 때 정체(그 문단에서 같은 XML 의 몇째)를 재 둔다 — 같은 문단에 앞 op 가 부호를 넣거나 지워도 같은 부호를 찾는다
+  const curRef = (ref) => {
+    const m = /^s(\d+)\/p(\d+)(.*)$/.exec(String(ref)); if (!m) return ref;
+    const hit = mapping.find((x) => x.old[0] === Number(m[1]) && x.old[1] === Number(m[2]));
+    if (!hit) return ref;
+    if (!hit.to) throw fail('PAGE_LAYOUT', `조판 부호 자리 문단이 앞 op 로 지워졌습니다: ${ref}`);
+    return `s${hit.to[0]}/p${hit.to[1]}${m[3]}`;
+  };
+  const codeIdents = new Map();
+  for (const op of ops) if (op.op === 'code' && op.code) codeIdents.set(op, codeIdentity(doc, op.code));
   for (const op of ops) {
+    if (op.op === 'code') {
+      const r = applyCodeOp(doc, op, { mapRef: curRef, ident: codeIdents.get(op) || null });
+      notes.set(op, r.label);
+      continue;
+    }
+    if (op.op === 'insert_coded') {
+      const [si, pi] = insertAt(op, '문단을 넣을');
+      const count = insertCodedParagraphs(doc, si, pi, op.paragraphs);
+      move((s, i) => (s === si && i > pi ? [s, i + count] : [s, i]));
+      placed(op, si, pi + 1, pi + count);
+      continue;
+    }
     // [hwpx-cowork] 스타일 들여오기·정의(2026-11-18): 머리(header.xml)에 정의만 더한다 — 본문·주소는 그대로
     if (op.op === 'styles') {
       if (!op.import && !op.define?.length && !op.update?.length) throw fail('PAGE_LAYOUT', "styles 는 import:'standard', define 또는 update가 필요합니다.");
@@ -403,9 +533,17 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
         } else if (op.import && typeof op.import === 'object') {
           // [hwpx-cowork] 2026-12-03 기관 서식 skill: 첨부 HWPX·skill 묶음 안 HWPX(예시 사본 — 역할 스타일을 정의해 둔 것)에서 문서에 없는 이름만
           const before = styleDefinitions(doc).length;
-          copyStyleDefinitionsFromSync(doc, sourceOf(op.import.attachment_id, op.import));
+          // [hwpx-cowork] 2026-12-04 기관 서식 묶음의 HWPX(서버가 manifest 의 역할 스타일 이름을 source.agencyRoleStyles 로 준다)면 역할 스타일만 — 예시 템플릿의 다른 스타일('&표주석' 등)은 들이지 않는다
+          const source = sourceOf(op.import.attachment_id, op.import);
+          const r = copyStyleDefinitionsFromSync(doc, source, { ...(source?.agencyRoleStyles?.size ? { only: source.agencyRoleStyles } : {}), replace: op.import.replace === true });
           const added = styleDefinitions(doc).length - before;
-          result.push(`스타일 들여오기 ${added}개${added ? '' : '(이미 모두 있음)'}`);
+          // [hwpx-cowork] 2026-12-04 같은 이름이 이미 있으면 무엇이 다른지·어떻게 바꾸는지까지 알린다(종전 '0개(이미 모두 있음)'만으로는 추측해 정의한 값이 그대로 남았다 — round5 문체부)
+          const list = (xs) => xs.slice(0, 6).map((x) => `「${x.name}」(${x.diff.slice(0, 3).join('·')})`).join(' ') + (xs.length > 6 ? ` 외 ${xs.length - 6}개` : '');
+          let line = `스타일 들여오기 ${added}개`;
+          if (r.replaced?.length) line += ` · 같은 이름 ${r.replaced.length}개를 원본 값으로 바꿈 ${list(r.replaced)} — 그 스타일 모양 그대로인 문단 ${r.replaced.reduce((n, x) => n + x.paragraphs, 0)}곳도`;
+          if (r.kept?.length) line += ` · 이미 있는 같은 이름 ${r.kept.length}개는 이 문서 값 그대로 두었습니다 — 원본과 다름(이 문서→원본): ${list(r.kept)}. 원본 값으로 바꾸려면 같은 import 에 replace:true`;
+          else if (!added && !r.replaced?.length) line += '(이미 모두 있음 — 값도 원본과 같음)';
+          result.push(line);
         }
         for (const [definitions, update] of [[op.define || [], false], [op.update || [], true]]) {
           const names = [];
@@ -452,40 +590,89 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       rebuild(doc);
       const moved = new Map(out.mapping.map(m => [m.old.join('/'), m.to]));
       for (const m of mapping) if (m.to) m.to = moved.get(m.to.join('/')) ?? null;
+      for (const b of blocks) { const a = moved.get(`${b.si}/${b.first}`), z = moved.get(`${b.si}/${b.last}`); if (!a || !z || a[0] !== z[0]) b.gone = true; else { b.si = a[0]; b.first = a[1]; b.last = z[1]; } }
+      translate = false;
       reports.set(op, out.report);
       continue;
     }
     if (op.op === 'insert_document') {
       // [hwpx-cowork] 문서 끼워 넣기(MCP v3 실험 — 2026-11-20 §21): 첨부 HWPX 의 본문 문단을 after 뒤에(engine/doc.js insertDocumentAfter) — 뒤 문단 주소는 넣은 수만큼 민다
-      const [, sn, pn] = /^s(\d+)\/p(\d+)$/.exec(op.after) || [], si = Number(sn), pi = Number(pn);
-      if (!doc.sections[si]?.bodyParas[pi]) throw fail('PAGE_LAYOUT', `끼워 넣을 자리(after)가 본문 문단 범위 밖입니다: ${op.after}`);
+      const [si, pi] = insertAt(op, '끼워 넣을');
       // [hwpx-cowork] 2026-12-03 기관 서식 skill: resource(.skill 묶음 안 HWPX)·from~to(그 원본의 본문 문단 범위만 — 그림·표 그대로, 안 쓰는 그림 파일은 거둠)
       // 범위(from~to)는 원본을 읽기만 하는 사본으로, 범위 없이 통째면 넣기가 원본을 고치므로(변경 수락·메모 지움) 따로 읽은 것으로
-      let source = op.from || op.to ? new doc.constructor(containerFromBytesSync(extractSnippet(sourceOf(op.attachment_id, op), { from: op.from || op.to, to: op.to || op.from }).bytes))
-        : documentOf(op.attachment_id, op);
+      const range = op.from || op.to;
+      const input = range ? sourceOf(op.attachment_id, op) : documentOf(op.attachment_id, op);
+      const source = range ? new doc.constructor(containerFromBytesSync(extractSnippet(input, { from: op.from || op.to, to: op.to || op.from }).bytes)) : input;
       // [hwpx-cowork] 2026-12-03 fill: 넣기 전에 사본 안 글을 바꾼다(제목 상자 칸 글 등 — 넣은 대기 제안 안 주소는 아직 문서에 없으므로 넣을 때 바꾼다)
-      if (op.fill?.length) applyFill(source, op.fill);
-      const out = doc.insertDocumentAfter(si, pi, source);
+      // [hwpx-cowork] 2026-12-03 묶음의 등록 자리와 원본 범위만 대상으로 삼고 일반 첨부의 중괄호 글은 그대로 둔다.
+      const unfilled = [];
+      if (agencySkill && (op.resource || range)) unfilled.push(...clearSlotMarks(source, op.fill, input.agencySlotNames));
+      else if (op.fill?.length) applyFill(source, op.fill);
+      // [hwpx-cowork] 2026-12-03 빈 새 문서의 맨 앞(구역 0 첫 문단 — 글·개체 없음) 뒤에 예시 범위를 넣으면 그 빈 문단 자리에 채운다(구역 정의는 그 자리에 남김).
+      // 운영 실험에서 경기도 보도자료 머리 표 위에 새 문서의 빈 첫 줄이 남아 원본(머리 표 = 첫 문단)과 달랐다. 범위 넣기(skill 예시 — from·to)만
+      const blank = fillFirst && (op.from || op.to) && si === 0 && pi === 0 && !stacks.has(op.after) && blankFirstParagraph(doc);
+      const out = doc.insertDocumentAfter(si, pi, source, { intoEmpty: !!blank, importBinaries: agencySkill });
       rebuild(doc);
       move((s, i) => (s === si && i > pi ? [s, i + out.count] : [s, i]));
-      reports.set(op, { ...out.report, inserted: op.attachment_id, after: op.after });
+      placed(op, si, out.merged ? pi : pi + 1, pi + out.count);
+      reports.set(op, { ...out.report, inserted: op.attachment_id, after: op.after, ...(out.merged ? { into_empty: true } : {}), ...(unfilled.length ? { unfilled_slots: unfilled } : {}) });
+      continue;
+    }
+    if (op.op === 'skeleton') {
+      // [hwpx-cowork] 2026-12-04 XML 뼈대(skill 묶음 agency/skeletons/*.hwpx — engine/agency/skeleton.js buildSkeleton): 사본에 fill(글 바꾸기 — 글자 모양 그대로)을
+      // 한 뒤 after 뒤에 끼운다. 반복해 넣으면 안 되는 조판 부호는 뼈대를 만들 때 이미 뺐다. 빈 새 문서의 맨 앞이면 빈 첫 문단 자리에 채운다(insert_document 와 같은 규칙).
+      // edits = 넣은 뼈대 안 표의 후속 고치기(table_edit 의 ops — 같은 호출에서 넣은 표는 아직 문서에 없어 따로 고칠 수 없다): table = 뼈대 안 표 열쇠('s0/p2#t0') 또는 표 차례(0부터)
+      const [si, pi] = insertAt(op, '뼈대를 넣을');
+      if (!/^agency\/skeletons\/skeleton-\d+\.hwpx$/.test(String(op.resource || ''))) throw fail('SKELETON', `뼈대 「${op.name}」 을 skill 묶음에서 찾지 못했습니다`);
+      const source = documentOf(op.attachment_id, op);
+      if (op.fill?.length) applyFill(source, op.fill);
+      // [hwpx-cowork] 2026-12-04 대상은 첨부 뼈대 안에서 먼저 찾는다. 범위 밖 번호로 원래 문서의 다음 문단을 고칠 수 없다.
+      const prepared = prepareSkeleton(source, op);
+      const blank = fillFirst && si === 0 && pi === 0 && !stacks.has(op.after) && blankFirstParagraph(doc);
+      const keptKids = blank ? doc.sections[si].bodyParas[pi].children.filter(p => !p.hidden).length : 0;
+      const out = doc.insertDocumentAfter(si, pi, source, { intoEmpty: !!blank, importBinaries: true });
+      rebuild(doc);
+      move((s, i) => (s === si && i > pi ? [s, i + out.count] : [s, i]));
+      const first = out.merged ? pi : pi + 1;
+      placed(op, si, first, pi + out.count);
+      const dest = key => skeletonKeyIn(key, si, first, out.merged ? keptKids : 0);
+      const edited = prepared.edited.map(e => ({ ...e, table: dest(e.table) }));
+      // 안쪽·뒤쪽 문단부터 처리하면 앞쪽에 머리말·각주가 생겨도 뒤 대상에 먼저 도달한다. 같은 문단 안의 op 차례는 유지한다.
+      const targets = prepared.codes.map(({ at, ...spec }, index) => ({ at: dest(at), spec, index, start: source.resolve(at).p.start }));
+      const coded = [];
+      for (const { at, spec, index } of targets.sort((a, b) => b.start - a.start)) {
+        // [hwpx-cowork] 2026-12-04 먼저 고친 표·부호의 결과 주소도 최종 문서에서 다시 가리킬 수 있어야 한다.
+        const moveReceipts = (first, count) => {
+          const prefix = at + '/n';
+          const move = key => key.startsWith(prefix) ? prefix + key.slice(prefix.length).replace(/^\d+/, n => Number(n) >= first ? Number(n) + count : n) : key;
+          for (const e of edited) e.table = move(e.table);
+          for (const c of coded) if (c) c.at = move(c.at);
+        };
+        try { insertCode(doc, at, spec, moveReceipts); } catch (e) { throw fail(e.code || 'SKELETON', `codes[${index}]: ${e.message}`); }
+        coded[index] = { at, kind: spec.kind };
+      }
+      reports.set(op, { ...out.report, skeleton: op.name, after: op.after, ...(out.merged ? { into_empty: true } : {}),
+        ...(prepared.stripped ? { stripped_codes: prepared.stripped } : {}), ...(edited.length ? { edited } : {}), ...(coded.length ? { coded } : {}) });
       continue;
     }
     if (op.op === 'table_like') {
       // [hwpx-cowork] 2026-12-03 새 표의 외부 본보기(table {like:{attachment_id, resource?, table}} — v3): 예시 표의 선·배경·칸 너비·머리행·칸 글 모양(역할 스타일 포함)으로
       // 새 rows 의 표(engine/agency/table-like.js — 원본 사본에서 insertTableAfter({like}) 뒤 그 표 문단을 insertDocumentAfter). 줄이 예시보다 많으면 행 종류별 모양을 이어 쓴다
-      const [, sn, pn] = /^s(\d+)\/p(\d+)$/.exec(op.after) || [], si = Number(sn), pi = Number(pn);
-      if (!doc.sections[si]?.bodyParas[pi]) throw fail('PAGE_LAYOUT', `표를 넣을 자리(after)가 본문 문단 범위 밖입니다: ${op.after}`);
+      const [si, pi] = insertAt(op, '표를 넣을');
       const src = sourceOf(op.like.attachment_id, op.like);
       const want = String(op.like.table);
       const t = want.includes('#') ? src.tables().find((x) => x.key === want) : src.tables().find((x) => x.ref === want);
       if (!t) throw fail('NO_TABLE', `본보기 표가 원본에 없습니다: ${want}(원본의 표 문단 주소 's0/p13' 또는 표 열쇠 's0/p13#t0')`);
       const before = doc.sections[si].bodyParas.length;
       const key = insertTableLikeExternal(doc, si, pi, src, t.key, op.rows, { headerRows: op.header_rows ?? 1, caption: op.caption || '' });
+      // [hwpx-cowork] 2026-12-04 실제로 만들어진 본보기 표에서 병합·후속 고치기의 범위를 검사한다.
+      if (op.edits) doc.editTable(key, op.edits);
       rebuild(doc);
       const count = doc.sections[si].bodyParas.length - before;
       move((s, i) => (s === si && i > pi ? [s, i + count] : [s, i]));
-      reports.set(op, { table: key, like: t.key, rows: op.rows.length, cols: Math.max(...op.rows.map((r) => r.length)), after: op.after });
+      placed(op, si, pi + 1, pi + count);
+      const final = op.edits && doc.tables().find(table => table.key === key);
+      reports.set(op, { table: key, like: t.key, rows: final?.rows ?? op.rows.length, cols: final?.cols ?? Math.max(...op.rows.map((r) => r.length)), after: op.after });
       continue;
     }
     if (op.op === 'split_section') {
@@ -499,6 +686,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       firstRunInsert(right, props[0].xml + '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>');
       doc.sections.splice(si, 1, left, right); rebuild(doc);
       move((s,i) => s > si ? [s+1,i] : s === si && i >= pi ? [s+1,i-pi] : [s,i]);
+      translate = false;   // [hwpx-cowork] 2026-12-03 뒤 넣기 op 의 after 는 이 op 뒤 문서 주소(trailing)
       continue;
     }
     const sec = doc.sections[op.section];
@@ -515,6 +703,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       sizes.forEach((n,s) => { if (s && s !== si+1) starts.push(at); at += n; });
       doc.flattenSections(); doc.splitSectionsAt(starts); rebuild(doc);
       move((s,i) => s === si+1 ? [si,offset+i] : s > si+1 ? [s-1,i] : [s,i]);
+      translate = false;
       continue;
     }
     if (op.op === 'paper') updateSecPr(sec, xml => {
@@ -592,15 +781,24 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
   const refMapping = beforeNested.map(old => {
     const candidates = byHost.get(`${hosts.get(old.host)}|${old.kind}`) || [];
     // [hwpx-cowork] 2026-11-18: 글이 같은 머리말·꼬리말 문단이 여럿이면 제자리 것을 먼저 고른다(예전에는 첫 번째 같은 글로 옮겨 가 — 아무것도 옮기지 않는 op 에서도 주소가 바뀌었다)
-    const next = old.kind === 'body' ? candidates[old.slot] : (candidates.find(q => q.ref === old.ref && q.xml === old.xml) || candidates.find(q => q.xml === old.xml));
+    // [hwpx-cowork] 2026-12-04 같은 머리말 id 안에서 부호만 추가된 문단도 텍스트와 자리로 따라간다.
+    const next = old.kind === 'body' ? candidates[old.slot] : (candidates.find(q => q.ref === old.ref && q.xml === old.xml)
+      || candidates.find(q => q.xml === old.xml) || (old.kind.split('|')[1] && candidates[old.slot]?.text === old.text ? candidates[old.slot] : null));
     return { old: old.ref, to: next?.ref || null };
   });
-  return { mapping, refMapping, reports: ops.filter(op => reports.has(op)).map(op => reports.get(op)), labels: ops.map(op => {
+  // [hwpx-cowork] 2026-12-03 넣기 op 가 넣은 본문 문단(반영 뒤 주소, 문서 차례) — 같은 요청의 다음 넣기가 이 꼬리 뒤에 놓인다(server/service.js _insertAfterRef)
+  // [hwpx-cowork] 2026-12-03 서로 다른 after를 한 제안에 담아도 꼬리를 처음 기준 문단으로 모으지 않는다.
+  const insertions = blocks.filter(b => !b.gone && b.last >= b.first).map(b => ({
+    index: ops.indexOf(b.op), refs: Array.from({ length: b.last - b.first + 1 }, (_, k) => `s${b.si}/p${b.first + k}`),
+  }));
+  return { mapping, refMapping, inserted: insertions.flatMap(b => b.refs), insertions, reports: ops.filter(op => reports.has(op)).map(op => reports.get(op)), labels: ops.map(op => {
     if (op.op === 'objects_to_body') return structureLabel(reports.get(op));
+    if (op.op === 'skeleton') { const r = reports.get(op) || {}; return `뼈대 넣기(${op.after} 뒤): 「${op.name}」 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.edited?.length ? ` · 표 고치기 ${r.edited.length}` : ''}${r.coded?.length ? ` · 조판 부호 ${r.coded.length}` : ''}`; }
     if (op.op === 'table_like') { const r = reports.get(op) || {}; return `표 넣기(${op.after} 뒤, 예시 표 ${r.like} 모양): ${r.rows}×${r.cols}`; }
     if (op.op === 'insert_document') { const r = reports.get(op) || {}; return `문서 끼워 넣기(${op.after} 뒤): 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.first ? ` — 「${r.first}」` : ''}`; }
     if (op.op === 'styles' || op.op === 'restyle') return formatLabel(op);
-    if (op.op === 'figure_edit') return notes.get(op);
+    if (op.op === 'figure_edit' || op.op === 'code') return notes.get(op);
+    if (op.op === 'insert_coded') { const n = op.paragraphs.reduce((k, x) => k + (x.codes?.length || 0), 0); return `문단 넣기(${op.after} 뒤): 문단 ${op.paragraphs.length}개 · 조판 부호 ${n}개 — 「${String(op.paragraphs[0]?.text ?? op.paragraphs[0]?.runs?.map((r) => r.text).join('') ?? '').slice(0, 30)}」`; }
     const name = ({ paper:'용지·여백', section:'구역 설정', split_section:'구역 나누기', merge_section:'구역 합치기', header:'머리말', footer:'꼬리말', page_number:'쪽 번호', master_page:'바탕쪽' })[op.op];
     if (op.op === 'split_section') return `${op.before_ref} 앞에서 구역 나누기`;
     const extra = op.clear ? '삭제' : [op.orientation === 'landscape' ? '가로' : op.orientation === 'portrait' ? '세로' : '', op.width_mm ? `${op.width_mm}×${op.height_mm || '기존'}mm` : '', op.margins ? Object.entries(op.margins).map(([k,v]) => `${({left:'왼쪽',right:'오른쪽',top:'위',bottom:'아래',header:'머리말',footer:'꼬리말',gutter:'제본'})[k]} ${v}mm`).join(' · ') : '', op.text?.slice(0,40), op.position, op.start != null ? `${op.start}부터` : '', op.attachment_id ? '배경 그림' : ''].filter(Boolean).join(' · ');

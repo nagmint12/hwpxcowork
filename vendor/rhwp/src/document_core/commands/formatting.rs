@@ -118,7 +118,7 @@ pub(super) fn rebase_para_shape(
 /// 저장된 기존 줄 캐시로 내보내면 한컴이 마커 없는 배치를 재사용하므로 무효화한다.
 ///
 /// 나머지 필드(alignment, spacing_before/after, widow_orphan,
-/// keep_with_next, keep_lines, page_break_before, font_line_height, single_line,
+/// keep_with_next, keep_lines, page_break_before, font_line_height,
 /// auto_space_kr_en/num, vertical_align, tab_def_id, border_fill_id,
 /// border_spacing, border_connect, border_ignore_margin)는 `reflow_line_segs`/
 /// `fill_lines`가 읽지 않는다 — 정렬은 이미 배치된 줄 안에서의 렌더링 배분일 뿐이고,
@@ -138,6 +138,11 @@ pub(crate) fn para_shape_mods_affect_text_flow(mods: &crate::model::style::ParaS
         || mods.head_type.is_some()
         || mods.para_level.is_some()
         || mods.numbering_id.is_some()
+        // [hwpx-cowork] 2026-12-03 '한 줄로 입력'(attr2 비트 0–1, HWPX lineWrap SQUEEZE — 감사 서식 D7): 다시 나눈 줄을
+        // 첫 줄 하나로 모으는 것이 줄 나눔 단계(composer/line_build/reflow.rs squeeze_to_single_line)라 여기서 빠지면 편집 중
+        // 문단 모양을 바꿔도 저장 줄(여러 줄)이 그대로 남았다(저장은 SQUEEZE·줄은 4줄 — 다시 열어도 4줄). 끌 때도 줄을 다시 나눈다.
+        // 이 판정은 본문·칸(apply_para_format_in_cell — 표 과 같은 길)·각주 문단 적용이 함께 쓴다.
+        || mods.single_line.is_some()
 }
 
 /// 문단 머리의 기하가 달라지면 외부 소비자의 이전 줄 배치를 재사용하지 않는다.
@@ -164,6 +169,8 @@ pub(super) fn cell_para_shape_affects_vpos(
         || (before.attr1 ^ after.attr1) & (0b111 << 5) != 0 // 영어·한글 줄나눔 단위
         // [hwpx-cowork]. 글꼴 줄 높이를 바꾸면 이전 수직 사다리를 다시 쓸 수 없다.
         || (before.attr1 ^ after.attr1) & (1 << 22) != 0
+        // [hwpx-cowork] 2026-12-03 '한 줄로 입력'(attr2 비트 0–1)도 줄 나눔을 바꾼다(감사 서식 D7)
+        || (before.attr2 ^ after.attr2) & 0x03 != 0
         || before.spacing_before != after.spacing_before
         || before.spacing_after != after.spacing_after
 }
@@ -628,7 +635,7 @@ impl DocumentCore {
                         "\"outlineType\":{},",
                         "\"subscript\":{},\"superscript\":{},",
                         "\"emboss\":{},\"engrave\":{},",
-                        "\"emphasisDot\":{},\"underlineShape\":{},\"strikeShape\":{},\"kerning\":{},",
+                        "\"emphasisDot\":{},\"underlineShape\":{},\"strikeShape\":{},\"kerning\":{},\"useFontSpace\":{},", // [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(감사 D5)
                         "\"charShapeId\":{},",
                         "\"fontFamilies\":{},",
                         "\"ratios\":{},\"spacings\":{},\"relativeSizes\":{},\"charOffsets\":{},",
@@ -644,6 +651,7 @@ impl DocumentCore {
                     subscript, superscript,
                     emboss, engrave,
                     emphasis_dot, underline_shape, strike_shape, kerning,
+                    raw_cs.map(|s| s.use_font_space).unwrap_or(false),
                     char_shape_id,
                     font_families_json,
                     ratios_json, spacings_json, relative_sizes_json, char_offsets_json,
@@ -661,7 +669,7 @@ impl DocumentCore {
                         "\"outlineType\":0,",
                         "\"subscript\":false,\"superscript\":false,",
                         "\"emboss\":false,\"engrave\":false,",
-                        "\"emphasisDot\":0,\"underlineShape\":0,\"strikeShape\":0,\"kerning\":false,",
+                        "\"emphasisDot\":0,\"underlineShape\":0,\"strikeShape\":0,\"kerning\":false,\"useFontSpace\":false,",
                         "\"charShapeId\":{},",
                         "\"fontFamilies\":[\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\"],",
                         "\"ratios\":[100,100,100,100,100,100,100],\"spacings\":[0,0,0,0,0,0,0],",
@@ -802,7 +810,7 @@ impl DocumentCore {
                         "\"outlineType\":{},",
                         "\"subscript\":{},\"superscript\":{},",
                         "\"emboss\":{},\"engrave\":{},",
-                        "\"emphasisDot\":{},\"underlineShape\":{},\"strikeShape\":{},\"kerning\":{},",
+                        "\"emphasisDot\":{},\"underlineShape\":{},\"strikeShape\":{},\"kerning\":{},\"useFontSpace\":{},", // [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(감사 D5)
                         "\"charShapeId\":{},",
                         "\"fontFamilies\":{},",
                         "\"ratios\":{},\"spacings\":{},\"relativeSizes\":{},\"charOffsets\":{},",
@@ -818,6 +826,7 @@ impl DocumentCore {
                     subscript, superscript,
                     emboss, engrave,
                     emphasis_dot, underline_shape, strike_shape, kerning,
+                    raw_cs.map(|s| s.use_font_space).unwrap_or(false),
                     char_shape_id,
                     font_families_json,
                     ratios_json, spacings_json, relative_sizes_json, char_offsets_json,
@@ -835,7 +844,7 @@ impl DocumentCore {
                         "\"outlineType\":0,",
                         "\"subscript\":false,\"superscript\":false,",
                         "\"emboss\":false,\"engrave\":false,",
-                        "\"emphasisDot\":0,\"underlineShape\":0,\"strikeShape\":0,\"kerning\":false,",
+                        "\"emphasisDot\":0,\"underlineShape\":0,\"strikeShape\":0,\"kerning\":false,\"useFontSpace\":false,",
                         "\"charShapeId\":{},",
                         "\"fontFamilies\":[\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\",\"sans-serif\"],",
                         "\"ratios\":[100,100,100,100,100,100,100],\"spacings\":[0,0,0,0,0,0,0],",
@@ -3293,13 +3302,20 @@ mod tests {
 
         let mods = ParaShapeMods {
             font_line_height: Some(true),
-            single_line: Some(true),
             auto_space_kr_en: Some(true),
             auto_space_kr_num: Some(true),
             vertical_align: Some(1),
             ..Default::default()
         };
         assert!(!para_shape_mods_affect_text_flow(&mods));
+
+        // [hwpx-cowork] 2026-12-03 '한 줄로 입력'은 줄 나눔 단계가 줄을 모으므로 다시 나눠야 한다(감사 서식 D7 —
+        // 종전 이 묶음에 있어 편집 중 줄이 모이지 않았다; docs/RHWP_TEST_CHANGES.md)
+        let mods = ParaShapeMods {
+            single_line: Some(true),
+            ..Default::default()
+        };
+        assert!(para_shape_mods_affect_text_flow(&mods));
     }
 
     #[test]

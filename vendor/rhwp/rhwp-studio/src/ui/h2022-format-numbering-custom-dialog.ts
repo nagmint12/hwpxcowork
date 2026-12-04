@@ -17,8 +17,9 @@ export class NumberingCustomDialog extends ModalDialog {
   /** 확인 — 창 줄(부르는 쪽이 createNumberingEx 로 만든다) */
   onDone?: (rows: NumberingLevelRow[]) => void;
 
-  constructor(initial: NumberingLevelRow[]) {
-    super('문단 번호 사용자 정의 모양', 760);
+  // [hwpx-cowork] 2026-12-03 제목을 받는다 — 같은 창을 서식 > 개요 번호 모양(MultiLevelDlg)도 쓴다(감사 '없음')
+  constructor(initial: NumberingLevelRow[], title = '문단 번호 사용자 정의 모양') {
+    super(title, 760);
     this.rows = initial.map((r) => ({ ...r }));
   }
 

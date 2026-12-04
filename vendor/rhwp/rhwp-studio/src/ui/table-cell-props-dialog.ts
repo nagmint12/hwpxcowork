@@ -1,7 +1,8 @@
 import { ModalDialog } from './dialog';
+import { buildTableSizeUpdates } from './table-size-updates'; // [hwpx-cowork] 2026-12-03
 import { appendSvgMarkup } from './dom-utils';
 import type { WasmBridge } from '@/core/wasm-bridge';
-import type { CellProperties, TableProperties } from '@/core/types';
+import type { CellInfo, CellProperties, TableDimensions, TableProperties } from '@/core/types';
 import type { EventBus } from '@/core/event-bus';
 import type { CommandServices } from '@/command/types';
 
@@ -59,6 +60,9 @@ export class TableCellPropsDialog extends ModalDialog {
   private cellPaddingCheck!: HTMLInputElement;
   private cellVAlignBtns!: HTMLButtonElement[];
   private cellTextDirBtns!: HTMLButtonElement[];
+  /** [hwpx-cowork] 2026-12-02 세로쓰기 하위 단추 [영문 눕힘, 영문 세움] 과 그 줄(D8) */
+  private cellVertSubBtns: HTMLButtonElement[] = [];
+  private cellVertSubRow: HTMLElement | null = null;
   private cellHeaderCheck!: HTMLInputElement;
   private cellSingleLineCheck!: HTMLInputElement;
   private cellProtectCheck!: HTMLInputElement;
@@ -102,6 +106,8 @@ export class TableCellPropsDialog extends ModalDialog {
   // ─── 기본 탭 필드 ───
   private basicWidthInput!: HTMLInputElement;
   private basicHeightInput!: HTMLInputElement;
+  /** [hwpx-cowork] 2026-12-03 기본 탭 '크기 고정'(엔진 표 sizeProtect, 감사 table.md D5). 옛 엔진이면 숨긴다. */
+  private basicSizeProtectCheck!: HTMLInputElement;
   private treatAsCharCheck!: HTMLInputElement;
   private wrapBtns: HTMLButtonElement[] = [];
   private wrapValues = ['Square', 'TopAndBottom', 'BehindText', 'InFrontOfText'];
@@ -339,18 +345,18 @@ export class TableCellPropsDialog extends ModalDialog {
     const vertSubGroup = document.createElement('div');
     vertSubGroup.className = 'dialog-btn-group';
     const vertSubLabels = [i18nText('dialog.tableCellProps.buildCellTab.label.x872cd2'), i18nText('dialog.tableCellProps.buildCellTab.label.xd9f9d6')];
-    vertSubLabels.forEach((text, i) => {
+    // [hwpx-cowork] 2026-12-02 단추를 필드로 남겨 값에 싣는다 — 종전에는 눌러도 보내는 값이 0/1 뿐이었다(메뉴 감사 D8).
+    this.cellVertSubBtns = vertSubLabels.map((text, i) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = text;
-      btn.addEventListener('click', () => {
-        vertSubGroup.querySelectorAll('button').forEach((b, j) =>
-          b.classList.toggle('active', j === i));
-      });
+      btn.addEventListener('click', () => this.setButtonGroupActive(this.cellVertSubBtns, i));
       vertSubGroup.appendChild(btn);
+      return btn;
     });
     // 기본: 문 눕힘 활성
-    (vertSubGroup.firstChild as HTMLButtonElement)?.classList.add('active');
+    this.setButtonGroupActive(this.cellVertSubBtns, 0);
+    this.cellVertSubRow = vertSubRow;
     vertSubRow.appendChild(vertSubGroup);
     attrSection.appendChild(vertSubRow);
 
@@ -449,6 +455,12 @@ export class TableCellPropsDialog extends ModalDialog {
     this.tableAutoBorderFields.appendChild(abColorRow);
     pageSection.appendChild(this.tableAutoBorderFields);
 
+    // [hwpx-cowork] 2026-12-03 '자동으로 나뉜 표의 경계선'은 숨긴다(감사 table.md D7) — 한/글은 테두리/배경의 켬 표시
+    // (HWPX borderFill@breakCellSeparateLine, ParameterSet CellBorderFill.BreakCellSeparateLine)만 저장하고, 이 창의
+    // 종류·굵기·색이 어디에 저장되는지와 나뉜 조각 경계에 어떻게 그려지는지는 한/글 실측 근거가 없다(미확인).
+    // 값을 읽지도 보내지도 않는 죽은 칸이었다. 켬 표시는 엔진이 HWPX·문서모델 사이에서 그대로 보존한다.
+    abRow.style.display = 'none';
+    this.tableAutoBorderFields.style.display = 'none';
     this.tableAutoBorderCheck.addEventListener('change', () => {
       const enabled = this.tableAutoBorderCheck.checked;
       this.tableAutoBorderFields.classList.toggle('tcp-disabled', !enabled);
@@ -498,6 +510,11 @@ export class TableCellPropsDialog extends ModalDialog {
     sizeRow.appendChild(this.basicHeightInput);
     sizeRow.appendChild(this.unit('mm'));
     sizeSection.appendChild(sizeRow);
+    const protectRow = this.row();
+    this.basicSizeProtectCheck = this.checkbox('크기 고정');
+    protectRow.appendChild(this.basicSizeProtectCheck.parentElement!);
+    sizeSection.appendChild(protectRow);
+    this.basicSizeProtectCheck.addEventListener('change', () => this.updateBasicSizeState());
     const sizeNote = document.createElement('div');
     sizeNote.className = 'tcp-note';
     sizeNote.textContent = i18nText('dialog.tableCellProps.sizeNote.text');
@@ -656,6 +673,13 @@ export class TableCellPropsDialog extends ModalDialog {
     for (const input of Object.values(this.cellPaddingInputs)) {
       input.disabled = !enabled;
     }
+  }
+
+  /** [hwpx-cowork] 2026-12-03 크기 고정이면 표 너비·높이 칸을 잠근다(한/글 개체 속성과 같은 모양). */
+  private updateBasicSizeState(): void {
+    const locked = this.basicSizeProtectCheck?.checked ?? false;
+    this.basicWidthInput.disabled = locked;
+    this.basicHeightInput.disabled = locked;
   }
 
   private updateCellSizeState(): void {
@@ -1004,6 +1028,7 @@ export class TableCellPropsDialog extends ModalDialog {
       this.borderAutoBorderFields.classList.toggle('tcp-disabled', !en);
       abLineType.disabled = !en; abWidth.disabled = !en; abColor.disabled = !en;
     });
+    abSection.style.display = 'none'; // [hwpx-cowork] 2026-12-03 표 탭과 같은 까닭으로 숨김(감사 table.md D7, 미확인)
     frag.appendChild(abSection);
 
     // 초기 편집 상태
@@ -1306,11 +1331,18 @@ export class TableCellPropsDialog extends ModalDialog {
     this.cellPaddingCheck.checked = cp.applyInnerMargin ?? false;
     this.updateCellPaddingState();
     this.setButtonGroupActive(this.cellVAlignBtns, cp.verticalAlign);
-    this.setButtonGroupActive(this.cellTextDirBtns, cp.textDirection);
+    // [hwpx-cowork] 2026-12-02 textDirection 0 = 가로, 1 = 세로(영문 눕힘), 2 = 세로(영문 세움 — HWPX VERTICALALL) (D8)
+    const vertical = cp.textDirection === 1 || cp.textDirection === 2;
+    this.setButtonGroupActive(this.cellTextDirBtns, vertical ? 1 : cp.textDirection);
+    this.setButtonGroupActive(this.cellVertSubBtns, cp.textDirection === 2 ? 1 : 0);
+    this.cellVertSubRow?.classList.toggle('tcp-disabled', !vertical);
     this.cellHeaderCheck.checked = cp.isHeader;
     this.cellProtectCheck.checked = cp.cellProtect ?? false;
     this.cellFieldNameInput.value = cp.fieldName ?? '';
     this.cellEditableCheck.checked = cp.editableInForm ?? false;
+    // [hwpx-cowork] 2026-12-03 '한 줄로 입력' = 칸 lineWrap SQUEEZE(1). KEEP(2)도 한 줄이라 켬으로 보인다(감사 table.md).
+    this.cellSingleLineCheck.checked = cp.lineWrap === 1 || cp.lineWrap === 2;
+    this.cellSingleLineCheck.disabled = cp.lineWrap === undefined;
 
     // 표 탭
     this.tablePageBreakSelect.value = String(tp.pageBreak ?? 0);
@@ -1321,16 +1353,16 @@ export class TableCellPropsDialog extends ModalDialog {
     this.tablePaddingInputs['bottom'].value = hwp16ToMm(tp.paddingBottom).toFixed(1);
 
     // 기본 탭
-    if (tp.tableWidth != null) {
-      this.basicWidthInput.value = hwpunitToMm(tp.tableWidth).toFixed(1);
-      this.basicWidthInput.readOnly = true;
-      this.basicWidthInput.style.removeProperty('background');
-    }
-    if (tp.tableHeight != null) {
-      this.basicHeightInput.value = hwpunitToMm(tp.tableHeight).toFixed(1);
-      this.basicHeightInput.readOnly = true;
-      this.basicHeightInput.style.removeProperty('background');
-    }
+    // [hwpx-cowork] 2026-12-03 표 너비·높이를 입력받는다(감사 table.md D5 — 종전 읽기 전용). [설정] 때 바뀐 만큼을
+    // 열·줄마다 똑같이 나눠 칸 크기 조절(resizeTableCells — Ctrl+방향키 표 비례 조절과 같은 셈)로 보낸다.
+    if (tp.tableWidth != null) this.basicWidthInput.value = hwpunitToMm(tp.tableWidth).toFixed(1);
+    if (tp.tableHeight != null) this.basicHeightInput.value = hwpunitToMm(tp.tableHeight).toFixed(1);
+    this.basicWidthInput.readOnly = tp.tableWidth == null;
+    this.basicHeightInput.readOnly = tp.tableHeight == null;
+    const protectRow = this.basicSizeProtectCheck.parentElement?.parentElement as HTMLElement | null;
+    if (protectRow) protectRow.style.display = tp.sizeProtect === undefined ? 'none' : '';
+    this.basicSizeProtectCheck.checked = tp.sizeProtect ?? false;
+    this.updateBasicSizeState();
     this.treatAsCharCheck.checked = tp.treatAsChar ?? true;
     this.selectWrap(this.wrapValues.indexOf(tp.textWrap ?? 'Square'));
     this.horzRelSelect.value = tp.horzRelTo ?? 'Paper';
@@ -1361,6 +1393,8 @@ export class TableCellPropsDialog extends ModalDialog {
       this.captionDirSelect.value = String(dir);
       this.captionSpacingInput.value = hwp16ToMm(tp.captionSpacing ?? 0).toFixed(1);
       this.captionWidthInput.value = hwpunitToMm(tp.captionWidth ?? 0).toFixed(1);
+      // [hwpx-cowork] 2026-12-02 '여백 부분까지 너비 확대' — 엔진 표 get/set 에 captionIncludeMargin 을 열었다(감사 table.md D6)
+      this.captionExpandCheck.checked = !!tp.captionIncludeMargin;
       // 캡션 위치 아이콘 활성화 (dir + sub 매칭)
       const activeBtn = this.captionPosBtns.find(b =>
         b.dataset.dir === String(dir) && b.dataset.sub === String(va));
@@ -1404,11 +1438,19 @@ export class TableCellPropsDialog extends ModalDialog {
     const activeVAlign = this.cellVAlignBtns.findIndex(b => b.classList.contains('active'));
     if (activeVAlign >= 0) newCellProps.verticalAlign = activeVAlign;
     const activeTextDir = this.cellTextDirBtns.findIndex(b => b.classList.contains('active'));
-    if (activeTextDir >= 0) newCellProps.textDirection = activeTextDir;
+    // [hwpx-cowork] 2026-12-02 세로쓰기면 영문 눕힘 = 1, 영문 세움 = 2 로 보낸다(엔진 textDirection 2 → HWPX VERTICALALL, D8)
+    if (activeTextDir === 1) {
+      newCellProps.textDirection = this.cellVertSubBtns[1]?.classList.contains('active') ? 2 : 1;
+    } else if (activeTextDir >= 0) {
+      newCellProps.textDirection = activeTextDir;
+    }
     newCellProps.isHeader = this.cellHeaderCheck.checked;
     newCellProps.cellProtect = this.cellProtectCheck.checked;
     newCellProps.fieldName = this.cellFieldNameInput.value;
     newCellProps.editableInForm = this.cellEditableCheck.checked;
+    if (this.cellProps.lineWrap !== undefined) {
+      newCellProps.lineWrap = this.cellSingleLineCheck.checked ? (this.cellProps.lineWrap === 2 ? 2 : 1) : 0;
+    }
 
     // 셀 테두리/배경 (cell 모드에서는 테두리/배경 탭이 없으므로 스킵)
     if (this.mode === 'table' && this.borderTarget === 'cell' && this.borderEdits) {
@@ -1455,6 +1497,10 @@ export class TableCellPropsDialog extends ModalDialog {
       outerTop: mmToHwp16(parseFloat(this.marginOuterInputs['top'].value) || 0),
       outerBottom: mmToHwp16(parseFloat(this.marginOuterInputs['bottom'].value) || 0),
     };
+    // [hwpx-cowork] 2026-12-03 기본 탭 크기·크기 고정(감사 table.md D5). tableWidth·tableHeight 는 onConfirm 이 칸 크기 조절로 바꾼다.
+    if (this.tableProps.tableWidth != null) newTableProps.tableWidth = mmToHwpunit(parseFloat(this.basicWidthInput.value) || 0);
+    if (this.tableProps.tableHeight != null) newTableProps.tableHeight = mmToHwpunit(parseFloat(this.basicHeightInput.value) || 0);
+    if (this.tableProps.sizeProtect !== undefined) newTableProps.sizeProtect = this.basicSizeProtectCheck.checked;
 
     // [hwpx-cowork] 번호 종류 — 바뀐 때만(엔진이 캡션 번호를 다시 매긴다). 캡션 넣기보다 먼저 적용되어 새 캡션 글이 이 종류를 따른다
     const numbering = changedNumbering(this.numberingSelect);
@@ -1470,6 +1516,10 @@ export class TableCellPropsDialog extends ModalDialog {
       newTableProps.captionVertAlign = activeCapBtn ? parseInt(activeCapBtn.dataset.sub!, 10) : 0;
       newTableProps.captionSpacing = mmToHwp16(parseFloat(this.captionSpacingInput.value) || 0);
       newTableProps.captionWidth = mmToHwpunit(parseFloat(this.captionWidthInput.value) || 0);
+      // [hwpx-cowork] 2026-12-02 감사 table.md D6 — 연 직후 값과 다를 때만 실린다(onConfirm delta)
+      if (this.tableProps.captionIncludeMargin !== undefined) {
+        newTableProps.captionIncludeMargin = this.captionExpandCheck.checked;
+      }
     }
 
     // 표 테두리/배경 (table 모드에서만 테두리/배경 탭 존재)
@@ -1493,6 +1543,49 @@ export class TableCellPropsDialog extends ModalDialog {
     return { cell: newCellProps, table: newTableProps };
   }
 
+  /**
+   * [hwpx-cowork] 2026-12-03 셀 탭 너비(감사 table.md D4)와 기본 탭 표 너비·높이(D5)를 칸 크기 조절 묶음으로 바꾼다.
+   * 종전 셀 너비는 그 칸의 저장 너비만 고쳐 화면 폭은 그대로이고 다시 열면 격자가 어긋났다(12000 → 12356).
+   * - 셀 너비: 바꿀 칸(앵커 + 셀 블록)이 걸친 열들을 고르고, 앵커 칸 너비가 새 값이 되도록 고른 열마다 같은 양을 더한다.
+   *   그 열을 지나는 모든 칸(다른 줄 포함)이 함께 넓어지므로 격자가 맞는다 — 키보드 칸 크기 조절(buildColumnResizeUpdates)과 같은 셈.
+   * - 표 너비·높이: 늘어난 양을 열(줄) 수로 똑같이 나눠 모든 칸에 더한다 — Ctrl+방향키 표 비례 조절(resizeTableProportional)과 같은 셈.
+   * 쓴 열쇠(width·tableWidth·tableHeight)는 지운다. 한/글의 블록 너비 적용 방식은 미실측.
+   */
+  private sizeResizeUpdates(
+    changedCellProps: Record<string, unknown>,
+    changedTableProps: Record<string, unknown>,
+  ): Array<{ cellIdx: number; widthDelta?: number; heightDelta?: number }> {
+    const { sec, ppi, ci } = this.tableCtx;
+    const wantCellWidth = typeof changedCellProps.width === 'number';
+    const wantTableW = typeof changedTableProps.tableWidth === 'number' && this.tableProps.tableWidth != null;
+    const wantTableH = typeof changedTableProps.tableHeight === 'number' && this.tableProps.tableHeight != null;
+    const newTableW = changedTableProps.tableWidth as number;
+    const newTableH = changedTableProps.tableHeight as number;
+    delete changedTableProps.tableWidth;
+    delete changedTableProps.tableHeight;
+    if (!wantCellWidth && !wantTableW && !wantTableH) return [];
+    let infos: CellInfo[];
+    let dims: TableDimensions;
+    try {
+      dims = this.wasm.getTableDimensions(sec, ppi, ci);
+      infos = Array.from({ length: dims.cellCount }, (_, idx) => this.wasm.getCellInfo(sec, ppi, ci, idx));
+    } catch (err) {
+      console.warn('[TableCellPropsDialog] 크기 조절 준비 실패:', err);
+      delete changedCellProps.width;
+      return [];
+    }
+    const anchorWidthTarget = wantCellWidth ? (changedCellProps.width as number) : undefined;
+    delete changedCellProps.width;
+    return buildTableSizeUpdates(infos, dims, {
+      anchorCell: this.cellIdx,
+      blockCells: this.blockCellIdxs,
+      anchorWidth: this.cellProps.width,
+      anchorWidthTarget,
+      tableWidth: wantTableW ? [this.tableProps.tableWidth as number, newTableW] : undefined,
+      tableHeight: wantTableH ? [this.tableProps.tableHeight as number, newTableH] : undefined,
+    });
+  }
+
   protected onConfirm(): void {
     const { sec, ppi, ci } = this.tableCtx;
     const { cell: newCellProps, table: newTableProps } = this.collectProps();
@@ -1509,6 +1602,40 @@ export class TableCellPropsDialog extends ModalDialog {
     };
     const changedCellProps = delta(newCellProps, base.cell);
     const changedTableProps = delta(newTableProps, base.table);
+    // [hwpx-cowork] 2026-12-03 셀 너비·표 너비·표 높이는 칸 하나의 저장값이 아니라 열·줄 크기 조절로 바꾼다(감사 table.md).
+    const resizeUpdates = this.sizeResizeUpdates(changedCellProps, changedTableProps);
+    // [hwpx-cowork] 2026-12-02 표를 골라 연 창의 테두리·배경 — 엔진 표 길(setTableProperties)은 받은 열쇠로 새 테두리/배경
+    // 하나를 만들어 **모든 칸**에 입힌다: 위 선 하나만 바꿔도 안쪽 선까지 그 값이 되고 칸마다 다른 배경이 지워졌다(감사
+    // artifacts/menu-parity-20261202/audit/table.md D2). 칸 길(setCellProperties)은 받은 열쇠만 그 칸의 테두리/배경에 합치므로,
+    // 바깥 네 변은 그 변이 표 가장자리인 칸에만, 배경은 모든 칸에 칸 길로 보낸다.
+    const tableBorderPerCell = new Map<number, Record<string, unknown>>();
+    if (this.mode === 'table') {
+      const sideByKey: Array<[string, (c: CellInfo, d: TableDimensions) => boolean]> = [
+        ['borderLeft', (c) => c.col === 0],
+        ['borderRight', (c, d) => c.col + Math.max(1, c.colSpan) >= d.colCount],
+        ['borderTop', (c) => c.row === 0],
+        ['borderBottom', (c, d) => c.row + Math.max(1, c.rowSpan) >= d.rowCount],
+      ];
+      const FILL_KEYS = ['fillType', 'fillColor', 'patternColor', 'patternType'];
+      const sides = sideByKey.filter(([key]) => key in changedTableProps);
+      const fillChanged = FILL_KEYS.some((key) => key in changedTableProps);
+      if (sides.length > 0 || fillChanged) {
+        try {
+          const dims = this.wasm.getTableDimensions(sec, ppi, ci);
+          for (let idx = 0; idx < dims.cellCount; idx++) {
+            const info = this.wasm.getCellInfo(sec, ppi, ci, idx);
+            const props: Record<string, unknown> = {};
+            for (const [key, onEdge] of sides) if (onEdge(info, dims)) props[key] = newTableProps[key];
+            if (fillChanged) for (const key of FILL_KEYS) if (key in newTableProps) props[key] = newTableProps[key];
+            if (Object.keys(props).length > 0) tableBorderPerCell.set(idx, props);
+          }
+          for (const key of [...sideByKey.map(([k]) => k), ...FILL_KEYS]) delete changedTableProps[key];
+        } catch (err) {
+          console.warn('[TableCellPropsDialog] 표 테두리 칸별 적용 준비 실패 — 종전 표 길로:', err);
+          tableBorderPerCell.clear();
+        }
+      }
+    }
     // 테두리·배경은 묶음으로 — 엔진은 받은 열쇠로 새 테두리/배경을 만들고 빠진 열쇠는 기본값(선 없음·채움 없음)이라
     // 한 변만 보내면 나머지가 지워진다. 하나라도 바뀌었을 때만 그 묶음 전체를 보낸다.
     const BORDER_FILL_KEYS = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom',
@@ -1525,9 +1652,16 @@ export class TableCellPropsDialog extends ModalDialog {
       // 블록의 다른 칸에도 바뀐 항목만 — 칸마다 다른 필드 이름·크기는 그대로 둔다.
       for (const idx of this.blockCellIdxs) cellTargets.push([idx, changedCellProps]);
     }
+    // [hwpx-cowork] 2026-12-02 표 테두리·배경의 칸별 몫(위)을 같은 칸의 셀 탭 변경과 합친다.
+    for (const [idx, props] of tableBorderPerCell) {
+      const at = cellTargets.find(([i]) => i === idx);
+      if (at) at[1] = { ...at[1], ...props };
+      else cellTargets.push([idx, props]);
+    }
     const applyTable = Object.keys(changedTableProps).length > 0;
-    if (cellTargets.length === 0 && !applyTable) return; // 바뀐 것 없음 — 문서·되돌리기 기록을 건드리지 않는다
+    if (cellTargets.length === 0 && !applyTable && resizeUpdates.length === 0) return; // 바뀐 것 없음 — 문서·되돌리기 기록을 건드리지 않는다
     const applyProps = () => {
+      if (resizeUpdates.length > 0) this.wasm.resizeTableCells(sec, ppi, ci, resizeUpdates);
       for (const [idx, props] of cellTargets) {
         this.wasm.setCellProperties(sec, ppi, ci, idx, props as Partial<CellProperties>);
       }
@@ -1547,7 +1681,7 @@ export class TableCellPropsDialog extends ModalDialog {
         },
         // [hwpx-cowork] 2026-11-29 표 속성만 바꾸면 그 표의 칸 밖 속성만 보존한다 — 엔진이 표 가로 자리만 바꾸는 꼴일 때 받고
         // (되돌리기·다시 하기가 앞으로 갈 때와 같은 행 창으로 쪽을 낸다), 아니면 종전 전체 스냅샷.
-        captureBefore: cellTargets.length === 0
+        captureBefore: cellTargets.length === 0 && resizeUpdates.length === 0
           ? (wasm) => wasm.saveTableAttrsUndo(sec, ppi, ci, changedTableProps)
           : undefined,
       });

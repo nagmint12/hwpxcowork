@@ -758,6 +758,52 @@ impl DocumentCore {
     /// json: `{startNumber?, levels:[{format, numFormat, start?, align?, useInstWidth?, autoIndent?, textOffsetType?, widthAdjust?, textOffset?, charShapeId?}, …]}`
     /// 빠진 수준은 '^n.' 숫자, 빠진 칸은 한/글 기본(왼쪽·번호 너비 따름·자동 내어 쓰기·본문과의 거리 50%).
     pub fn create_numbering_ex_native(&mut self, json: &str) -> Result<String, HwpError> {
+        let n = numbering_from_ex_json(json)?;
+        self.document.doc_info.numberings.push(n);
+        // 새 번호 정의는 DocInfo 원본 스트림에 없어 HWP 저장이 모델에서 다시 쓰게 한다(createNumbering 과 같은 이유).
+        self.document.doc_info.raw_stream_dirty = true;
+        let id = self.document.doc_info.numberings.len();
+        Ok(json_ok_with(&format!("\"id\":{}", id)))
+    }
+
+    /// [hwpx-cowork] 2026-12-03 번호 정의(1부터)를 수준별 값으로 **그 자리에서** 고친다 — 서식 > 개요 번호 모양(한/글 MultiLevelDlg,
+    /// SecDef OutlineShape) 창이 구역 개요 번호 정의를 고칠 때 쓴다(감사 format-page-review '없음' 필요도 상).
+    /// 개요 문단은 문단 모양 번호(heading idRef)가 있으면 그것을, 없으면 구역 개요 번호를 읽으므로(renderer/layout/utils.rs
+    /// resolve_numbering_id) 새 정의를 만들어 구역만 가리키게 해서는 한/글이 저장한 문서의 개요 번호가 바뀌지 않는다.
+    /// json 꼴은 createNumberingEx 와 같고, 수준별 글자 모양 참조(charShapeId)가 빠진 수준은 원래 값을 둔다.
+    /// HWPX 원문 수준 구간(raw_para_heads)·HWP 원본 바이트는 버리고 모델 값으로 다시 쓴다. 결과 `{ok, id}`.
+    pub fn replace_numbering_ex_native(&mut self, numbering_id: usize, json: &str) -> Result<String, HwpError> {
+        let index = numbering_id
+            .checked_sub(1)
+            .filter(|i| *i < self.document.doc_info.numberings.len())
+            .ok_or_else(|| invalid(format!("번호 정의 {numbering_id} 없음")))?;
+        let mut n = numbering_from_ex_json(json)?;
+        let v: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+        let old = &self.document.doc_info.numberings[index];
+        for level in 0..crate::model::style::NUMBERING_LEVELS {
+            let has_cs = v
+                .get("levels")
+                .and_then(|l| l.get(level))
+                .and_then(|lv| lv.get("charShapeId"))
+                .is_some();
+            if !has_cs {
+                n.heads[level].char_shape_id = old.heads[level].char_shape_id;
+            }
+        }
+        if v.get("startNumber").is_none() {
+            n.start_number = old.start_number;
+        }
+        self.document.doc_info.numberings[index] = n;
+        self.document.doc_info.raw_stream_dirty = true;
+        // 이 정의를 쓰는 문단은 문서 어디에나 있으므로 스타일부터 쪽 나눔까지 다시 만든다(setNumberingCharShape 와 같은 길)
+        self.rebuild_derived_state();
+        Ok(json_ok_with(&format!("\"id\":{}", numbering_id)))
+    }
+}
+
+/// createNumberingEx·replaceNumberingEx 의 수준별 JSON → 번호 정의
+fn numbering_from_ex_json(json: &str) -> Result<crate::model::style::Numbering, HwpError> {
+    {
         use crate::model::style::{Numbering, NumberingHead, NUMBERING_LEVELS};
         let v: serde_json::Value =
             serde_json::from_str(json).map_err(|e| invalid(format!("번호 정의 JSON 오류: {e}")))?;
@@ -803,17 +849,34 @@ impl DocumentCore {
             };
             n.level_start_numbers[level] = num("start").unwrap_or(1).clamp(0, u32::MAX as i64) as u32;
         }
-        self.document.doc_info.numberings.push(n);
-        // 새 번호 정의는 DocInfo 원본 스트림에 없어 HWP 저장이 모델에서 다시 쓰게 한다(createNumbering 과 같은 이유).
-        self.document.doc_info.raw_stream_dirty = true;
-        let id = self.document.doc_info.numberings.len();
-        Ok(json_ok_with(&format!("\"id\":{}", id)))
+        Ok(n)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [hwpx-cowork] 2026-12-03 개요 번호 모양(menu-parity format): 번호 정의 그 자리 고치기
+    #[test]
+    fn menu_parity_replace_numbering_ex_keeps_id_and_char_shape() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let before = core.document.doc_info.numberings.len();
+        core.create_numbering_ex_native(r#"{"levels":[{"format":"^1.","numFormat":0}]}"#).unwrap();
+        let id = before + 1;
+        core.document.doc_info.numberings[id - 1].heads[0].char_shape_id = 7;
+        core.document.doc_info.numberings[id - 1].raw_para_heads = Some("<x/>".to_string());
+        let r = core.replace_numbering_ex_native(id, r#"{"levels":[{"format":"제^1장","numFormat":0,"start":3}]}"#).unwrap();
+        assert!(r.contains(&format!("\"id\":{id}")));
+        let n = &core.document.doc_info.numberings[id - 1];
+        assert_eq!(core.document.doc_info.numberings.len(), id, "새 정의를 만들지 않는다");
+        assert_eq!(n.level_formats[0], "제^1장");
+        assert_eq!(n.level_start_numbers[0], 3);
+        assert_eq!(n.heads[0].char_shape_id, 7, "빠진 글자 모양 참조는 그대로");
+        assert!(n.raw_para_heads.is_none(), "원문 수준 구간은 버리고 모델로 다시 쓴다");
+        assert!(core.replace_numbering_ex_native(id + 5, "{}").is_err());
+    }
 
     #[test]
     fn markpen_paint_overrides_and_erases_like_hangul() {

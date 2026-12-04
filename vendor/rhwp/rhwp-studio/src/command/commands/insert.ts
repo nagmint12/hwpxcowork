@@ -17,6 +17,7 @@ import {
 } from '@/ui/field-edit-dialog';
 import { hasFieldInsertParams, parseFieldInsertParams } from '@/command/field-insert-params';
 import { showShapePicker } from '@/ui/shape-picker';
+import { commandPopupAnchor } from '@/ui/dom-utils';
 import { showToast } from '@/ui/toast';
 import type { ShapeType } from '@/ui/shape-picker';
 import type { CellPathLike } from '@/core/types';
@@ -25,20 +26,12 @@ import type { InputHandler } from '@/engine/input-handler';
 import { SetObjectPropsCommand, SetZOrderCommand, type RefreshPolicy } from '@/engine/command';
 import { changeObjectZOrder } from '@/engine/object-h2022'; // [hwpx-cowork] 한/글 2022 개체 순서
 import { getObjectProps, setObjectProps, type ObjectPropsRef } from '@/engine/object-props';
+import { engineSupportsNestedTableOps, scopeBridgeToNestedTable } from '@/engine/nested-table-scope';
+import { insertPlaceOf, notifyBlocked } from '@/engine/insert-target'; // [hwpx-cowork] 2026-12-03 넣을 자리
+import { insertDocumentBytes } from '@/engine/input-handler-keyboard';
+import { AutoTextDialog, AutoTextRegisterDialog, selectedPlainText } from '@/ui/autotext-dialog';
 
 import { t } from '../../i18n/index.ts';
-/** 스텁 커맨드 생성 헬퍼 */
-function stub(id: string, label: string, icon?: string, shortcut?: string): CommandDef {
-  return {
-    id,
-    label,
-    icon,
-    shortcutLabel: shortcut,
-    canExecute: () => false,
-    execute() { /* TODO */ },
-  };
-}
-
 let picturePropsDialog: PicturePropsDialog | null = null;
 let chartDataDialog: ChartDataDialog | null = null;
 let equationEditorDialog: EquationEditorDialog | null = null;
@@ -87,7 +80,18 @@ function insertNote(
 ): void {
   const ih = services.getInputHandler();
   if (!ih) return;
-  const pos = ih.getPosition();
+  // [hwpx-cowork] 2026-12-03 넣을 자리를 먼저 가린다(engine/insert-target.ts). 종전에는 본문 번호만 넘겨
+  // 표 칸·글상자 캐럿이면 같은 번호의 본문 문단에, 각주·머리말 편집 중이면 본문 옛 자리에 새 주석이 들어갔다(감사 D1).
+  // · 각주·미주 안: 한/글도 주석 안에 주석을 넣지 않는다 → 막음.
+  // · 머리말·꼬리말 안: 주석 번호가 쪽마다 되풀이될 자리라 막음(한/글 머리말 편집 상태의 입력 메뉴와 같음 — 실측은 미확인).
+  // · 표 칸·글상자: 한/글은 넣지만 이 편집기의 주석 편집 모드가 본문 문단의 주석만 다룬다(엔진 FootnoteSource::Body) —
+  //   넣고 글을 못 쓰는 주석을 만들지 않도록 막고 알린다.
+  const label = kind === 'footnote' ? '각주' : '미주';
+  const place = insertPlaceOf(ih);
+  if (!place) return;
+  if (place.kind === 'note' || place.kind === 'headerFooter') { notifyBlocked(label, place); return; }
+  if (place.kind === 'cell') { notifyBlocked(label, place, '본문 문단에 넣으세요(칸·글상자 안 주석 편집은 아직 지원하지 않습니다).'); return; }
+  const pos = place.pos;
   let result: { ok: boolean; paraIdx: number; controlIdx: number } | undefined;
   ih.executeOperation({
     kind: 'snapshot',
@@ -110,8 +114,8 @@ export const insertCommands: CommandDef[] = [
     label: t('command.insert.shape.label'),
     icon: 'icon-shape',
     canExecute: (ctx) => ctx.hasDocument,
-    execute(services) {
-      const anchor = document.getElementById('tb-shape');
+    execute(services, params) {
+      const anchor = commandPopupAnchor('insert:shape', params?.anchorEl) ?? document.getElementById('tb-shape');
       if (!anchor) return;
       showShapePicker(anchor, {
         onSelect(type: ShapeType) {
@@ -123,6 +127,7 @@ export const insertCommands: CommandDef[] = [
   },
   {
     id: 'insert:image',
+    shortcutLabel: 'Ctrl+M,I',
     label: t('command.insert.image.label'),
     icon: 'icon-image',
     canExecute: (ctx) => ctx.hasDocument,
@@ -155,7 +160,8 @@ export const insertCommands: CommandDef[] = [
           ih.enterImagePlacementMode(data, ext, img.naturalWidth, img.naturalHeight, file.name);
           showToast({
             message: t('command.insert.execute.message'),
-            durationMs: 3500,
+            action: { label: '캐럿에 넣기', onClick: () => ih.insertImageAtPlacementCaret() },
+            durationMs: 6500,
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -173,6 +179,7 @@ export const insertCommands: CommandDef[] = [
   },
   {
     id: 'insert:textbox',
+    shortcutLabel: 'Ctrl+M,B',
     label: t('command.insert.textbox.label'),
     icon: 'icon-textbox',
     canExecute: (ctx) => ctx.hasDocument,
@@ -187,22 +194,40 @@ export const insertCommands: CommandDef[] = [
     opensDialog: true,
     label: t('command.insert.equation.label'),
     shortcutLabel: 'Ctrl+M,M',
-    canExecute: (ctx) => ctx.hasDocument && !ctx.inTable,
+    // [hwpx-cowork] 2026-12-03 한/글 2022 는 표 칸·글상자 안에도 수식을 넣는다 — 종전 '표 칸이면 늘 회색'을 풀고
+    // 칸·글상자는 경로판 엔진 API(insertEquationByPath)로 넣는다(감사 D8). 머리말·각주 편집 중·표 캡션은 막고 알린다.
+    canExecute: (ctx) => ctx.hasDocument && !ctx.isFormMode,
     execute(services) {
       const ih = services.getInputHandler();
       if (!ih) return;
-      const pos = ih.getPosition();
-      // 본문 전용 — 표 셀 내부에서는 실행하지 않음
-      if ((pos as any).cellIndex !== undefined && (pos as any).cellIndex >= 0) return;
+      const place = insertPlaceOf(ih);
+      if (!place) return;
+      if (place.kind === 'headerFooter' || place.kind === 'note' || (place.kind === 'cell' && place.tableCaption)) {
+        notifyBlocked('수식', place);
+        return;
+      }
+      const pos = place.pos;
+      if (place.kind === 'cell' && !services.wasm.hasMenuInsertByPath()) {
+        notifyBlocked('수식', place, '이 편집기 엔진은 칸 안 수식을 넣지 못합니다.');
+        return;
+      }
       equationEditorDialog ??= new EquationEditorDialog(services.wasm, services.eventBus, services);
-      // [hwpx-cowork] F-04: 확정된 내용과 객체를 같은 snapshot으로 기록한다. 취소에 되돌리기를 쓰지 않는다.
+      // [hwpx-cowork]: 확정된 내용과 객체를 같은 snapshot으로 기록한다. 취소에 되돌리기를 쓰지 않는다.
       equationEditorDialog.openNew(({ script, fontSize, color }) => {
         if (services.getInputHandler() !== ih) return;
         ih.executeOperation({
           kind: 'snapshot',
           operationType: 'insertEquation',
           operation: (wasm) => {
-            const result = wasm.insertEquation(pos.sectionIndex, pos.paragraphIndex, pos.charOffset, script, fontSize, color);
+            const result = place.kind === 'cell'
+              ? wasm.insertEquationByPath(
+                  pos.sectionIndex, place.parentPara, place.pathJson, pos.charOffset,
+                  script, fontSize, color,
+                )
+              : wasm.insertEquation(
+                  pos.sectionIndex, pos.paragraphIndex, pos.charOffset,
+                  script, fontSize, color,
+                );
             if (!result.ok) throw new Error('[insert:equation] 삽입 실패');
             return pos;
           },
@@ -252,6 +277,15 @@ export const insertCommands: CommandDef[] = [
     execute(services, params) {
       const ih = services.getInputHandler();
       if (!ih) return;
+      // [hwpx-cowork] 2026-12-03 머리말·꼬리말·각주 편집 중에는 본문 옛 캐럿 자리에 누름틀이 들어갔다(감사 D9) —
+      // 그 자리의 누름틀 넣기 엔진 API 가 없어 막고 알린다. 표 칸·글상자는 insertClickHereField 가 경로를 따른다.
+      const place = insertPlaceOf(ih);
+      if (!place) return;
+      if (place.kind === 'headerFooter' || place.kind === 'note') {
+        notifyBlocked('누름틀', place);
+        if (hasFieldInsertParams(params)) throw new Error('머리말·꼬리말·각주 안에는 누름틀을 넣을 수 없습니다');
+        return;
+      }
       const pos = ih.getCursorPosition();
       const insertAtCaret = (props: ClickHereProps): void => {
         // [Task #2377] 누름틀 삽입은 안내문 텍스트를 문서에 넣는다(문자 수 변경) —
@@ -297,19 +331,24 @@ export const insertCommands: CommandDef[] = [
       fieldInsertDialog.show();
     },
   },
-  stub('insert:caption-top', t('command.insert.captionTop.registryLabel')),
-  stub('insert:caption-lt', t('command.insert.captionLt.registryLabel')),
-  stub('insert:caption-lm', t('command.insert.captionLm.registryLabel')),
-  stub('insert:caption-lb', t('command.insert.captionLb.registryLabel')),
-  stub('insert:caption-rt', t('command.insert.captionRt.registryLabel')),
-  stub('insert:caption-rm', t('command.insert.captionRm.registryLabel')),
-  stub('insert:caption-rb', t('command.insert.captionRb.registryLabel')),
-  stub('insert:caption-bottom', t('command.insert.captionBottom.registryLabel')),
-  stub('insert:caption-none', t('command.insert.captionNone.label')),
-  stub('insert:para-band', t('command.insert.paraBand.label')),
-  stub('insert:comment', t('command.insert.comment.label'), 'icon-comment'),
+  // [hwpx-cowork] 2026-12-02 한/글 2022 입력 > 캡션 넣기 > 위치 9개 — 종전 빈 stub(늘 회색).
+  // 표(개체 선택·칸 안 캐럿)와 그림·도형·OLE 에 대화상자 3×3 칸과 같은 값을 보낸다(엔진은 이미 받음 —
+  // 감사 2026-12-02 그림 D8·표 D9, Node 엔진 값으로 8 자리·캡션 없음 저장·다시 열기 확인).
+  captionPlaceCommand('insert:caption-top', t('command.insert.captionTop.registryLabel'), 'top'),
+  captionPlaceCommand('insert:caption-lt', t('command.insert.captionLt.registryLabel'), 'lt'),
+  captionPlaceCommand('insert:caption-lm', t('command.insert.captionLm.registryLabel'), 'lm'),
+  captionPlaceCommand('insert:caption-lb', t('command.insert.captionLb.registryLabel'), 'lb'),
+  captionPlaceCommand('insert:caption-rt', t('command.insert.captionRt.registryLabel'), 'rt'),
+  captionPlaceCommand('insert:caption-rm', t('command.insert.captionRm.registryLabel'), 'rm'),
+  captionPlaceCommand('insert:caption-rb', t('command.insert.captionRb.registryLabel'), 'rb'),
+  captionPlaceCommand('insert:caption-bottom', t('command.insert.captionBottom.registryLabel'), 'bottom'),
+  captionPlaceCommand('insert:caption-none', t('command.insert.captionNone.label'), 'none'),
+  // [hwpx-cowork] 2026-12-03 '문단 띠'(한/글 InsertLine, Ctrl+N,L)·'주석' 껍데기(늘 회색·빈 동작)를 뺐다(감사).
+  // '주석'은 한/글에서 각주·미주를 묶는 하위 메뉴 이름일 뿐 따로 하는 일이 없는 중복 항목이다. '문단 띠'는 한/글 메뉴에
+  // 있으나 저장 꼴(선 개체인지 문단 테두리인지·폭·선 모양)을 실측한 자료가 없어, 짐작으로 만들지 않고 메뉴에서 뺐다(미확인).
   {
     id: 'insert:footnote',
+    shortcutLabel: 'Ctrl+M,N',
     label: t('command.insert.footnote.label'),
     icon: 'icon-footnote',
     canExecute: (ctx) => ctx.hasDocument,
@@ -319,6 +358,7 @@ export const insertCommands: CommandDef[] = [
   },
   {
     id: 'insert:endnote',
+    shortcutLabel: 'Ctrl+M,E',
     label: t('command.insert.endnote.label'),
     icon: 'icon-endnote',
     canExecute: (ctx) => ctx.hasDocument,
@@ -392,7 +432,7 @@ export const insertCommands: CommandDef[] = [
     opensDialog: true,
     label: t('command.insert.pictureProps.label'),
     canExecute: (ctx) => ctx.inPictureObjectSelection,
-    execute(services) {
+    execute(services, params) {
       const ih = services.getInputHandler();
       if (!ih) return;
       const ref = ih.getSelectedPictureRef();
@@ -432,6 +472,8 @@ export const insertCommands: CommandDef[] = [
         ref.sec, ref.ppi, ref.ci, ref.type, ref.headerFooter,
         cellPath, cellPath ? ref.ci : undefined,
       );
+      // [hwpx-cowork] 2026-12-03 상단 '그림' 메뉴의 '그림 자르기'가 그림 탭으로 연다(params.tab).
+      if (typeof params?.tab === 'string') picturePropsDialog.showTab(params.tab);
     },
   },
   {
@@ -522,23 +564,18 @@ export const insertCommands: CommandDef[] = [
           captionIncludeMargin: false,
         };
         let result: any;
-        // [Task #3230] `setProps` 래퍼가 사라져 공유 라우팅을 직접 부른다. 이 경로는 종전부터
-        // 라우터를 거치지 않고 직접 적용하고 `document-changed` 를 스스로 emit 한다 —
-        // 회전/대칭과 달리 이번 변경 대상이 아니라 종전 동작 그대로 둔다.
-        result = setObjectProps(services.wasm, ref, captionProps);
+        // [hwpx-cowork] 2026-12-02 종전에는 라우터 밖에서 직접 적용해 되돌리기 기록이 없었다
+        // (Ctrl+Z 로 캡션이 안 지워지고 앞 편집을 되돌리면 캡션이 함께 사라짐 — 감사 그림 D7).
+        // 다른 개체 명령과 같은 snapshot 기록으로 적용한다.
+        recordObjectMutation(ih, 'insertCaption', (wasm) => {
+          result = setObjectProps(wasm, ref, captionProps);
+        }, DEFER_REFRESH_TO_EXIT);
         // "그림 N " 끝 위치를 Rust가 반환
         charOffset = result?.captionCharOffset ?? 4;
-        services.eventBus.emit('document-changed');
-      } else {
-        // 이미 캡션이 있으면 캡션 텍스트 끝에 캐럿
-        try {
-          const len = services.wasm.getCellParagraphLength(ref.sec, ref.ppi, ref.ci, 0, 0);
-          charOffset = len;
-        } catch { charOffset = 0; }
       }
       // 캡션 텍스트 편집 모드 진입
       ih.exitPictureObjectSelectionAndAfterEdit();
-      ih.enterInlineEditing(ref.sec, ref.ppi, ref.ci, charOffset);
+      ih.enterCaptionEditing(ref.sec, ref.ppi, ref.ci, charOffset, ref.cellPath, false);
     },
   },
   {
@@ -622,6 +659,7 @@ export const insertCommands: CommandDef[] = [
   // ─── 개체 묶기/풀기 ──────────────────────────────
   {
     id: 'insert:group-shapes',
+    shortcutLabel: 'G',
     label: t('command.insert.groupShapes.registryLabel'),
     canExecute: (ctx) => ctx.inPictureObjectSelection,
     execute(services) {
@@ -644,6 +682,7 @@ export const insertCommands: CommandDef[] = [
   },
   {
     id: 'insert:ungroup-shapes',
+    shortcutLabel: 'U',
     label: t('command.insert.ungroupShapes.registryLabel'),
     canExecute: (ctx) => ctx.inPictureObjectSelection,
     execute(services) {
@@ -690,6 +729,66 @@ export const insertCommands: CommandDef[] = [
     canExecute: (ctx) => ctx.inPictureObjectSelection,
     execute(services) {
       toggleFlip(services, 'vertFlip');
+    },
+  },
+  // ─── [hwpx-cowork] 2026-12-03 입력 > 문서 끼워 넣기 · 입력 도우미 > 상용구 ───────────
+  {
+    // 한/글 FileInsertionDlg — 다른 HWPX·HWP 파일을 캐럿 자리에(붙여넣기의 문서 조각 길). 머리말·각주 편집 중엔 막는다
+    // (그 자리의 조각 붙이기 엔진 길이 없다 — 붙이면 본문 옛 자리로 간다).
+    id: 'insert:document',
+    label: '문서 끼워 넣기',
+    opensDialog: true,
+    canExecute: (ctx) => ctx.hasDocument && !ctx.isFormMode,
+    execute(services) {
+      const ih = services.getInputHandler();
+      if (!ih) return;
+      const place = insertPlaceOf(ih);
+      if (!place) return;
+      if (place.kind === 'headerFooter' || place.kind === 'note') { notifyBlocked('다른 문서', place); return; }
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.hwpx,.hwp';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          insertDocumentBytes.call(ih, bytes);
+          ih.focus();
+        } catch (err) {
+          showToast({ message: `문서를 끼워 넣지 못했습니다: ${err instanceof Error ? err.message : String(err)}`, durationMs: 5000 });
+        }
+      };
+      input.click();
+    },
+  },
+  {
+    // 한/글 AutoTextDlg(Ctrl+F3) — 등록한 상용구를 골라 캐럿 자리에
+    id: 'insert:autotext',
+    label: '상용구 내용',
+    shortcutLabel: 'Ctrl+F3',
+    opensDialog: true,
+    canExecute: (ctx) => ctx.hasDocument && !ctx.isFormMode,
+    execute(services) { new AutoTextDialog(services).show(); },
+  },
+  {
+    // 한/글 RegisterAutoTextDlg(Alt+I) — 선택한 글(한 문단 안)을 준말로 등록. 선택이 없으면 상용구 창을 연다.
+    id: 'insert:autotext-register',
+    label: '상용구 등록',
+    shortcutLabel: 'Alt+I',
+    opensDialog: true,
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) {
+      const text = selectedPlainText(services);
+      if (text === null) {
+        if (services.getInputHandler()?.hasSelection()) {
+          showToast({ message: '상용구는 한 문단 안의 글을 골라 등록하세요.', durationMs: 4000 });
+          return;
+        }
+        new AutoTextDialog(services).show();
+        return;
+      }
+      new AutoTextRegisterDialog(text).show();
     },
   },
 ];
@@ -880,4 +979,118 @@ function toggleFlip(services: import('../types').CommandServices, key: 'horzFlip
   const cur = !!props[key];
   // 위 rotate 와 동일 — 토글이지만 setter 에 넘기는 값은 절대값(`!cur`)이라 역연산이 자명하다.
   applyAbsolutePropChange(services, ih, ref, 'flipObject', { [key]: cur }, { [key]: !cur });
+}
+
+// ─── [hwpx-cowork] 2026-12-02 입력 > 캡션 넣기 > 위치 ─────────────────────────
+// 한/글 2022 메뉴 '캡션 넣기'의 위치 9개(위·왼쪽 위/가운데/아래·오른쪽 위/가운데/아래·아래·캡션 없음).
+// 값은 각 개체 속성 대화상자의 3×3 칸이 보내는 것과 같다 —
+//  · 그림·도형·OLE: picture-props-dialog captionFromGrid (방향 문자열 Left/Right/Top/Bottom, 세로 맞춤 Top/Center/Bottom)
+//  · 표: table-cell-props-dialog capPositions (방향 0=왼쪽 1=오른쪽 2=위 3=아래, 세로 맞춤 0/1/2)
+// 캡션이 없던 개체에 넣으면 대화상자 기본값(폭 30mm·간격 3mm)으로 만들고, 그림은 [캡션 넣기(A)]처럼 캡션 글 끝에 캐럿을 둔다.
+// 이미 캡션이 있으면 자리만 바꾼다(글은 그대로). 모두 snapshot 으로 기록해 Ctrl+Z 로 되돌린다.
+type CaptionPlace = 'top' | 'lt' | 'lm' | 'lb' | 'rt' | 'rm' | 'rb' | 'bottom' | 'none';
+
+const CAPTION_DEFAULT_WIDTH = Math.round(30 * 283.46);
+const CAPTION_DEFAULT_SPACING = Math.round(3 * 283.46);
+
+function objectCaptionPlace(place: Exclude<CaptionPlace, 'none'>): { captionDirection: string; captionVertAlign: string } {
+  const va = (c: string) => (c === 't' ? 'Top' : c === 'm' ? 'Center' : 'Bottom');
+  if (place === 'top') return { captionDirection: 'Top', captionVertAlign: 'Top' };
+  if (place === 'bottom') return { captionDirection: 'Bottom', captionVertAlign: 'Top' };
+  return { captionDirection: place[0] === 'l' ? 'Left' : 'Right', captionVertAlign: va(place[1]) };
+}
+
+function tableCaptionPlace(place: Exclude<CaptionPlace, 'none'>): { captionDirection: number; captionVertAlign: number } {
+  if (place === 'top') return { captionDirection: 2, captionVertAlign: 0 };
+  if (place === 'bottom') return { captionDirection: 3, captionVertAlign: 0 };
+  const sub = place[1] === 't' ? 0 : place[1] === 'm' ? 1 : 2;
+  return { captionDirection: place[0] === 'l' ? 0 : 1, captionVertAlign: sub };
+}
+
+function captionPlaceCommand(id: string, label: string, place: CaptionPlace): CommandDef {
+  return {
+    id,
+    label,
+    canExecute: (ctx) => ctx.inPictureObjectSelection || ctx.inTableObjectSelection || ctx.inTable || ctx.inCellSelectionMode,
+    execute(services) {
+      const ih = services.getInputHandler();
+      if (!ih) return;
+      const picRef = ih.getSelectedPictureRef();
+      if (picRef) {
+        applyObjectCaptionPlace(services, ih, picRef, place);
+        return;
+      }
+      const table = ih.getCaptionTableRef();
+      if (!table) return;
+      const path = table.cellPath;
+      const nested = path && path.length > 1;
+      if (nested && !engineSupportsNestedTableOps(services.wasm)) return;
+      const forTable = (wasm: WasmBridge) => nested ? scopeBridgeToNestedTable(wasm, path) : wasm;
+      let cur: { hasCaption?: boolean } = {};
+      try { cur = forTable(services.wasm).getTableProperties(table.sec, table.ppi, table.ci); } catch { return; }
+      if (place === 'none' && !cur.hasCaption) return;
+      const props: Record<string, unknown> = place === 'none'
+        ? { hasCaption: false }
+        : {
+            hasCaption: true,
+            ...tableCaptionPlace(place),
+            ...(cur.hasCaption ? {} : { captionWidth: CAPTION_DEFAULT_WIDTH, captionSpacing: CAPTION_DEFAULT_SPACING }),
+          };
+      const pos = ih.getCursorPosition();
+      try {
+        ih.executeOperation({
+          kind: 'snapshot',
+          operationType: 'tableCaptionPlace',
+          operation: (wasm) => {
+            const r = forTable(wasm).setTableProperties(table.sec, table.ppi, table.ci, props);
+            if (!r?.ok) throw new Error('표 캡션 자리 바꾸기 실패');
+            return pos;
+          },
+        });
+      } catch (err) {
+        console.warn(`[${id}] 표 캡션 실패:`, err);
+      }
+    },
+  };
+}
+
+function applyObjectCaptionPlace(
+  services: import('../types').CommandServices,
+  ih: InputHandler,
+  ref: PictureRef,
+  place: CaptionPlace,
+): void {
+  // 수식·묶음은 [캡션 넣기(A)]와 같이 다루지 않는다.
+  if (ref.type === 'equation' || ref.type === 'group') return;
+  let props: Record<string, unknown>;
+  try { props = getProps(services, ref); } catch { return; }
+  const had = !!props.hasCaption;
+  if (place === 'none') {
+    if (!had) return;
+    recordObjectMutation(ih, 'removeCaption', (wasm) => { setObjectProps(wasm, ref, { hasCaption: false }); });
+    return;
+  }
+  const next: Record<string, unknown> = {
+    hasCaption: true,
+    ...objectCaptionPlace(place),
+    ...(had ? {} : {
+      captionWidth: CAPTION_DEFAULT_WIDTH,
+      captionSpacing: CAPTION_DEFAULT_SPACING,
+      captionIncludeMargin: false,
+    }),
+  };
+  if (had) {
+    recordObjectMutation(ih, 'moveCaption', (wasm) => {
+      if (props.captionDirection === next.captionDirection && props.captionVertAlign === next.captionVertAlign) return false;
+      setObjectProps(wasm, ref, next);
+    });
+    return;
+  }
+  let result: any;
+  recordObjectMutation(ih, 'insertCaption', (wasm) => {
+    result = setObjectProps(wasm, ref, next);
+  }, DEFER_REFRESH_TO_EXIT);
+  const charOffset = result?.captionCharOffset ?? 4;
+  ih.exitPictureObjectSelectionAndAfterEdit();
+  ih.enterCaptionEditing(ref.sec, ref.ppi, ref.ci, charOffset, ref.cellPath, false);
 }

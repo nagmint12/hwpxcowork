@@ -32,6 +32,7 @@ export interface AutomationHostOptions {
   getContext: () => EditorContext;
   /** 메뉴바 컨테이너. DOM 이 늦게 서므로 함수로 받는다. */
   getMenuContainer: () => HTMLElement | null;
+  onCommandChanged?: (id: string) => void;
 }
 
 /** `ext:` 접두사 위반은 등록 시점에 막는다. 네임스페이스가 섞이면 회수할 수 없다. */
@@ -107,6 +108,7 @@ export class AutomationHost implements StudioAutomation {
     assertExtId(def.id);
     this.options.registry.register(def);
     this.ownedCommands.add(def.id);
+    this.options.onCommandChanged?.(def.id);
   }
 
   unregisterCommand(id: string): void {
@@ -115,6 +117,7 @@ export class AutomationHost implements StudioAutomation {
     this.removeMenuItem(id);
     this.options.registry.unregister(id);
     this.ownedCommands.delete(id);
+    this.options.onCommandChanged?.(id);
   }
 
   addMenuItem(spec: MenuItemSpec): void {

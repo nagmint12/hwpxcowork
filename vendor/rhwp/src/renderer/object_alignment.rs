@@ -379,6 +379,26 @@ pub(crate) fn object_box_hu(
     object_box_any_hu(control, table_height_hu, None, extend_vert_limit)
 }
 
+/// [hwpx-cowork] 2026-12-02 개체의 차지 높이(px) — 차지 상자 기록(occupied_box: 바깥 여백 + 위/아래 캡션(간격 + 줄) + 몸 + 그림자)의
+/// 바깥 높이. 칸·글상자 흐름의 측정(`HeightMeasurer::non_inline_control_flow_height`)과 그리기 띠
+/// (`LayoutEngine::non_inline_control_flow_height_of` · 글상자 `hc_object_band` · 저장 앵커 `stored_head_float_pushdown_hu`)가 이 값
+/// 하나를 읽는다 — 종전에는 측정만 캡션을 세어(K11b) 행은 캡션만큼 컸는데 그리기는 글을 캡션 위에 놓았다(한/글 2022 재저장 실측
+/// `artifacts/codes-audit-20261202/5-anchor-caption.md` M2·M3·M6·M7). 기록 생산자가 받지 않는 개체(수식)는 sz + 바깥 여백.
+pub(crate) fn object_flow_box_height_px(
+    control: &crate::model::control::Control,
+    common: &CommonObjAttr,
+    dpi: f64,
+) -> f64 {
+    match object_box_any_hu(control, None, None, false) {
+        Some(record) => record.occupied_px(dpi).outer_height(),
+        None => {
+            hwpunit_to_px(common.height as i32, dpi)
+                + hwpunit_to_px(common.margin.top as i32, dpi)
+                + hwpunit_to_px(common.margin.bottom as i32, dpi)
+        }
+    }
+}
+
 /// [hwpx-cowork] 2026-11-30 K11b: [`object_box_hu`] 의 몸 — 글자처럼 개체도 받는다(그림 바깥 상자 `picture_outer_box` 가 여백을 빼고
 /// 쓴다). `caption_height_hu` 는 부른 쪽이 잰 캡션 높이(없으면 [`caption_box_height_hu`]).
 pub(crate) fn object_box_any_hu(

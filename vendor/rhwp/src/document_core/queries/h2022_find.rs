@@ -27,6 +27,83 @@ pub struct FindOptions {
     pub several_words: bool,
     pub ignore_space: bool,
     pub jaso: bool,
+    /// [hwpx-cowork] 2026-12-03 서식 찾기(한/글 찾기 창 [서식 찾기] → 찾을 글자 모양) — 고른 조건만 본다.
+    /// 찾을 말이 비면 그 모양인 글 덩어리를 찾는다. 찾기·모두 바꾸기가 같은 조건을 쓴다(`search_query.rs`).
+    pub format: Option<FormatCond>,
+}
+
+/// [hwpx-cowork] 2026-12-03 서식 찾기 조건(글자 모양). `None` 인 칸은 보지 않는다.
+/// 한/글 찾기 창의 '찾을 글자 모양'(진하게·기울임·밑줄·취소선·글꼴·크기·글자 색)에서 고른 것만 담는다.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FormatCond {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strike: Option<bool>,
+    /// 한글 글꼴 이름(대표 언어 칸)
+    pub font_name: Option<String>,
+    /// 기준 크기(pt, 0.1pt 까지)
+    pub size_pt: Option<f64>,
+    /// 글자 색 `#rrggbb`
+    pub color: Option<String>,
+}
+
+impl FormatCond {
+    pub(crate) fn is_empty(&self) -> bool {
+        self == &FormatCond::default()
+    }
+
+    /// 글자 모양 하나가 조건에 맞는가.
+    pub(crate) fn matches(
+        &self,
+        cs: &crate::model::style::CharShape,
+        font_faces: &[Vec<crate::model::style::Font>],
+    ) -> bool {
+        use crate::model::style::UnderlineType;
+        if self.bold.is_some_and(|b| b != cs.bold) {
+            return false;
+        }
+        if self.italic.is_some_and(|b| b != cs.italic) {
+            return false;
+        }
+        if self
+            .underline
+            .is_some_and(|b| b != !matches!(cs.underline_type, UnderlineType::None))
+        {
+            return false;
+        }
+        if self.strike.is_some_and(|b| b != cs.strikethrough) {
+            return false;
+        }
+        if let Some(size) = self.size_pt {
+            // 기준 크기는 HWPUNIT(1pt = 100) — 0.1pt 단위로 견준다.
+            if ((cs.base_size as f64) / 100.0 - size).abs() > 0.05 {
+                return false;
+            }
+        }
+        if let Some(name) = self.font_name.as_deref() {
+            let face = font_faces
+                .first()
+                .and_then(|faces| faces.get(cs.font_ids[0] as usize))
+                .map(|f| f.name.as_str());
+            if face != Some(name) {
+                return false;
+            }
+        }
+        if let Some(color) = self.color.as_deref() {
+            let hex = color.trim_start_matches('#');
+            let Ok(rgb) = u32::from_str_radix(hex, 16) else {
+                return false;
+            };
+            // ColorRef 는 0x00BBGGRR
+            let (r, g, b) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            if cs.text_color & 0x00FF_FFFF != (b << 16) | (g << 8) | r {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl FindOptions {
@@ -38,21 +115,31 @@ impl FindOptions {
 
 thread_local! {
     static ACTIVE: RefCell<Option<FindOptions>> = const { RefCell::new(None) };
+    /// [hwpx-cowork] 2026-12-03 서식 찾기 조건(켜진 동안만)
+    static FORMAT: RefCell<Option<FormatCond>> = const { RefCell::new(None) };
 }
 
 struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {
         ACTIVE.with(|a| *a.borrow_mut() = None);
+        FORMAT.with(|a| *a.borrow_mut() = None);
     }
 }
 
 /// `opts` 를 켠 채 `f` 를 부른다(돌아오면 — 패닉이어도 — 끈다).
 pub(crate) fn with_options<T>(opts: FindOptions, f: impl FnOnce() -> T) -> T {
     let custom = opts.needs_custom();
+    let format = opts.format.clone().filter(|c| !c.is_empty());
+    FORMAT.with(|a| *a.borrow_mut() = format);
     ACTIVE.with(|a| *a.borrow_mut() = custom.then_some(opts));
     let _reset = Reset;
     f()
+}
+
+/// [hwpx-cowork] 2026-12-03 켜진 서식 찾기 조건(없으면 `None`).
+pub(crate) fn active_format() -> Option<FormatCond> {
+    FORMAT.with(|a| a.borrow().clone())
 }
 
 /// 켜진 옵션이 있으면 그 규칙의 매치(겹치지 않음, 원문 글자 자리·길이). 없으면 `None`(종전 매처).

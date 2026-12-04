@@ -129,6 +129,10 @@ export class EndnoteShapeDialog extends ModalDialog {
   private placementRight!: HTMLInputElement;
   private beneathCheck!: HTMLInputElement;
   private numberFormatSelect!: HTMLSelectElement;
+  // [hwpx-cowork] 2026-12-03 사용자 기호·시작 번호 칸(감사 — 엔진 apply*Shape 는 userChar·startNumber 를 받아 저장하는데 창에 칸이 없었다)
+  private userCharInput!: HTMLInputElement;
+  private startNumberInput!: HTMLInputElement;
+  private populatedStart = '';
   private prefixInput!: HTMLInputElement;
   private suffixInput!: HTMLInputElement;
   private separatorCheck!: HTMLInputElement;
@@ -217,6 +221,13 @@ export class EndnoteShapeDialog extends ModalDialog {
     const next: NoteShapeSettings = {
       ...this.settings,
       numberFormat: this.numberFormatSelect.value,
+      // [hwpx-cowork] 2026-12-03 감사 — 사용자 기호는 번호 모양이 '사용자 기호'일 때만 바꾼다(아니면 원래 값 그대로)
+      userChar: this.numberFormatSelect.value === 'userChar'
+        ? (this.userCharInput.value.slice(0, 1) || this.settings.userChar || '*')
+        : this.settings.userChar,
+      // 칸을 건드리지 않았으면 원래 값(0·빠짐 포함) 그대로 — 손대지 않은 [확인]이 문서를 바꾸지 않게
+      startNumber: this.startNumberInput.value === this.populatedStart ? this.settings.startNumber
+        : Math.min(9999, Math.max(1, Math.round(parseFloat(this.startNumberInput.value)) || 1)),
       prefixChar: this.prefixInput.value.slice(0, 1),
       suffixChar: this.suffixInput.value.slice(0, 1),
       separatorEnabled: this.separatorCheck.checked,
@@ -293,6 +304,10 @@ export class EndnoteShapeDialog extends ModalDialog {
 
   private populate(): void {
     this.numberFormatSelect.value = this.settings.numberFormat || 'digit';
+    this.userCharInput.value = this.settings.userChar || '';
+    this.startNumberInput.value = String(this.settings.startNumber && this.settings.startNumber > 0 ? this.settings.startNumber : 1);
+    this.populatedStart = this.startNumberInput.value;
+    this.updateUserCharEnabled();
     this.prefixInput.value = this.settings.prefixChar || '';
     this.suffixInput.value = this.settings.suffixChar || ')';
     this.separatorCheck.checked = this.settings.separatorEnabled !== false;
@@ -341,6 +356,8 @@ export class EndnoteShapeDialog extends ModalDialog {
       ['hangulJamo', 'ㄱ,ㄴ,ㄷ'],
       ['hangulDigit', t('dialog.endnoteShape.numberGroup.label.x700d18')],
       ['hanjaDigit', '一,二,三'],
+      // [hwpx-cowork] 2026-12-03 한/글 번호 모양 '사용자 기호'(감사)
+      ['userChar', '사용자 기호'],
     ]) {
       const option = document.createElement('option');
       option.value = value;
@@ -350,6 +367,8 @@ export class EndnoteShapeDialog extends ModalDialog {
 
     this.prefixInput = this.charInput();
     this.suffixInput = this.charInput();
+    this.userCharInput = this.charInput();
+    this.numberFormatSelect.addEventListener('change', () => this.updateUserCharEnabled());
     this.separatorCheck = document.createElement('input');
     this.separatorCheck.type = 'checkbox';
     this.separatorCheck.addEventListener('change', () => this.updateSeparatorEnabled());
@@ -361,7 +380,7 @@ export class EndnoteShapeDialog extends ModalDialog {
     this.buildColorControl();
 
     group.append(
-      this.row(this.label(t('dialog.endnoteShape.label.label')), this.numberFormatSelect),
+      this.row(this.label(t('dialog.endnoteShape.label.label')), this.numberFormatSelect, this.label('사용자 기호'), this.userCharInput),
       this.row(this.label(t('dialog.endnoteShape.label.label.x0e3dab')), this.prefixInput, this.label(t('dialog.endnoteShape.label.label.x52b60a')), this.suffixInput),
       this.checkboxRow(this.separatorCheck, t('dialog.endnoteShape.checkboxRow.label')),
       this.pairRow(
@@ -404,6 +423,9 @@ export class EndnoteShapeDialog extends ModalDialog {
     );
     // [hwpx-cowork] 각주 전용 '쪽마다 새로 시작'(FootnoteShape Restart=2)
     if (this.kind === 'footnote') group.append(this.radioRow(this.numberingPage, '쪽마다 새로 시작'));
+    // [hwpx-cowork] 2026-12-03 시작 번호(FootnoteShape/EndnoteShape NewNumber 1..n — 감사). 엔진은 구역 주석 모양의 시작 번호로 저장한다.
+    this.startNumberInput = this.numberInput(1, 1, 9999, 1);
+    group.append(this.row(this.label('시작 번호'), this.startNumberInput));
     return group;
   }
 
@@ -449,6 +471,11 @@ export class EndnoteShapeDialog extends ModalDialog {
       this.radioRow(this.placementSection, t('dialog.endnoteShape.radioRow.label.xfe867d')),
     );
     return group;
+  }
+
+  /** [hwpx-cowork] 2026-12-03 사용자 기호 칸은 번호 모양이 '사용자 기호'일 때만 */
+  private updateUserCharEnabled(): void {
+    this.userCharInput.disabled = this.numberFormatSelect.value !== 'userChar';
   }
 
   private updateSeparatorEnabled(): void {

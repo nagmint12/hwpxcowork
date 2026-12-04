@@ -1,22 +1,42 @@
 import { ModalDialog } from './dialog';
 import { appendSvgMarkup } from './dom-utils';
 import type { WasmBridge } from '@/core/wasm-bridge';
-import type { PageDef } from '@/core/types';
+import type { DocumentPosition, PageDef } from '@/core/types';
 import type { EventBus } from '@/core/event-bus';
 import type { CommandServices } from '@/command/types';
 import { applyThroughRouter } from './dialog-apply';
 import { pageBodyViolation } from '@/core/page-body-limits';
+import { pageFieldHwpunit, pageLengthMm } from './h2022-format-model';
 
 import { t as i18nText } from '../i18n/index.ts';
-const HWPUNIT_PER_MM = 7200 / 25.4; // ≈283.46
 const PAPER_PRESET_TOLERANCE_HU = 3;
 
-function hwpunitToMm(hu: number): number {
-  return Math.round(hu * 25.4 / 7200 * 10) / 10; // 소수 1자리
-}
+type PageSetupTarget = number | 'all' | Pick<DocumentPosition, 'sectionIndex' | 'paragraphIndex' | 'charOffset'>;
 
-function mmToHwpunit(mm: number): number {
-  return Math.round(mm * HWPUNIT_PER_MM);
+/** 편집 용지 창과 리본의 방향 단추가 같은 적용 범위·되돌리기 경로를 사용한다. */
+export function applyPageSetup(
+  wasm: WasmBridge, eventBus: EventBus, target: PageSetupTarget, def: PageDef, services?: CommandServices,
+): boolean {
+  const apply = (): { ok: boolean } => {
+    if (target === 'all') {
+      let ok = true;
+      for (let s = 0; s < wasm.getSectionCount(); s++) ok = wasm.setPageDef(s, def).ok && ok;
+      return { ok };
+    }
+    const section = typeof target === 'number' ? target
+      : wasm.splitSection(target.sectionIndex, target.paragraphIndex, target.charOffset).section;
+    return wasm.setPageDef(section, def);
+  };
+  // [hwpx-cowork] 2026-12-03 set_page_def_native 는 {ok:false} 를 돌려주지 않고 거부는 throw 로 온다
+  // (tests/undo-noop-skip.test.ts). 그래서 ok 를 무변경 신호로 삼아 snapshot 기록을 버리지 않는다 —
+  // 무변경(방향이 이미 같음)은 부르는 쪽이 apply 전에 거른다.
+  return applyThroughRouter({
+    services,
+    label: 'PageSetupDialog',
+    operationType: 'pageSetup',
+    operation: (ih) => { apply(); return ih.getCursorPosition(); },
+    fallback: () => { if (apply().ok) eventBus.emit('document-changed'); },
+  });
 }
 
 function samePaperSize(a: number, b: number): boolean {
@@ -79,10 +99,14 @@ export class PageSetupDialog extends ModalDialog {
     this.sectionIdx = sectionIdx;
   }
 
-  show(): void {
+  show(focus?: 'margins'): void {
     super.show(); // build() → createBody() 호출
     this.pageDef = this.wasm.getPageDef(this.sectionIdx);
     this.populateFields();
+    if (focus === 'margins') {
+      this.marginInputs.marginTop.focus();
+      this.marginInputs.marginTop.select();
+    }
   }
 
   protected createBody(): HTMLElement {
@@ -186,6 +210,7 @@ export class PageSetupDialog extends ModalDialog {
       }
     }
     marginSection.appendChild(marginGrid);
+    for (const [key, name] of fields) this.marginInputs[key].setAttribute('aria-label', name);
     body.appendChild(marginSection);
 
     // ── 적용 범위 ──
@@ -194,12 +219,16 @@ export class PageSetupDialog extends ModalDialog {
     this.scopeSelect = document.createElement('select');
     this.scopeSelect.className = 'dialog-select';
     this.scopeSelect.style.width = '120px';
-    for (const [val, text] of [['all', i18nText('dialog.pageSetup.createBody.label')], ['new-section', i18nText('dialog.pageSetup.createBody.label.x3c151b')]] as const) {
+    // [hwpx-cowork] 2026-12-03 적용 범위(한/글 SecDef ApplyTo: 2 현재 구역 · 3 문서 전체 · 4 새 구역 = 현재 위치부터 새로 — 감사 '없음').
+    // 종전 칸은 있었으나 읽지 않아 늘 현재 구역에만 적용했다. '새 구역으로'는 본문 캐럿일 때만(구역 나누기와 같은 조건).
+    for (const [val, text] of [['current', '현재 구역'], ['all', i18nText('dialog.pageSetup.createBody.label')], ['new-section', i18nText('dialog.pageSetup.createBody.label.x3c151b')]] as const) {
       const opt = document.createElement('option');
       opt.value = val;
       opt.textContent = text;
+      if (val === 'new-section' && !this.bodyCaret()) opt.disabled = true;
       this.scopeSelect.appendChild(opt);
     }
+    this.scopeSelect.value = 'current';
     scopeRow.appendChild(this.scopeSelect);
     scopeRow.style.marginTop = '4px';
     body.appendChild(scopeRow);
@@ -208,24 +237,21 @@ export class PageSetupDialog extends ModalDialog {
   }
 
   protected onConfirm(): boolean {
-    // mm → HWPUNIT 변환
     const landscape = this.landscapeRadios[1].checked;
-    let w = mmToHwpunit(parseFloat(this.widthInput.value) || 0);
-    let h = mmToHwpunit(parseFloat(this.heightInput.value) || 0);
-
-    // landscape는 PageDef에서 원본(세로) 크기로 저장
-    if (landscape) { [w, h] = [h, w]; }
+    const original = this.pageDef;
+    const preset = PAPER_PRESETS.find(([name]) => name === this.paperSelect.value);
+    const changedPreset = preset && !matchesPaperPreset(original.width, original.height, preset[1], preset[2]);
 
     const newDef: PageDef = {
-      width: w,
-      height: h,
-      marginLeft: mmToHwpunit(parseFloat(this.marginInputs['marginLeft'].value) || 0),
-      marginRight: mmToHwpunit(parseFloat(this.marginInputs['marginRight'].value) || 0),
-      marginTop: mmToHwpunit(parseFloat(this.marginInputs['marginTop'].value) || 0),
-      marginBottom: mmToHwpunit(parseFloat(this.marginInputs['marginBottom'].value) || 0),
-      marginHeader: mmToHwpunit(parseFloat(this.marginInputs['marginHeader'].value) || 0),
-      marginFooter: mmToHwpunit(parseFloat(this.marginInputs['marginFooter'].value) || 0),
-      marginGutter: mmToHwpunit(parseFloat(this.marginInputs['marginGutter'].value) || 0),
+      width: changedPreset ? preset[1] : pageFieldHwpunit((landscape ? this.heightInput : this.widthInput).value, original.width),
+      height: changedPreset ? preset[2] : pageFieldHwpunit((landscape ? this.widthInput : this.heightInput).value, original.height),
+      marginLeft: pageFieldHwpunit(this.marginInputs.marginLeft.value, original.marginLeft),
+      marginRight: pageFieldHwpunit(this.marginInputs.marginRight.value, original.marginRight),
+      marginTop: pageFieldHwpunit(this.marginInputs.marginTop.value, original.marginTop),
+      marginBottom: pageFieldHwpunit(this.marginInputs.marginBottom.value, original.marginBottom),
+      marginHeader: pageFieldHwpunit(this.marginInputs.marginHeader.value, original.marginHeader),
+      marginFooter: pageFieldHwpunit(this.marginInputs.marginFooter.value, original.marginFooter),
+      marginGutter: pageFieldHwpunit(this.marginInputs.marginGutter.value, original.marginGutter),
       landscape,
       binding: parseInt(this.bindingRadios.find(r => r.checked)?.value ?? '0'),
     };
@@ -239,16 +265,22 @@ export class PageSetupDialog extends ModalDialog {
       return false;
     }
 
-    // [편집 용지 이관] 쪽 정의 변경을 snapshot 으로 라우팅해 undo 가능(#2077 수식 속성 동형).
-    // services 미주입 환경(구 호출부)에서만 직접 적용 fallback.
-    const apply = () => this.wasm.setPageDef(this.sectionIdx, newDef);
-    return applyThroughRouter({
-      services: this.services,
-      label: 'PageSetupDialog',
-      operationType: 'pageSetup',
-      operation: (ih) => { apply(); return ih.getCursorPosition(); },
-      fallback: () => { if (apply().ok) this.eventBus.emit('document-changed'); },
-    });
+    const scope = this.scopeSelect.value;
+    const target = scope === 'new-section' ? this.bodyCaret() ?? this.sectionIdx
+      : scope === 'all' ? 'all' : this.sectionIdx;
+    return applyPageSetup(this.wasm, this.eventBus, target, newDef, this.services);
+  }
+
+  /** [hwpx-cowork] 2026-12-03 본문 캐럿(칸·머리말·각주 밖)이면 그 자리 — '새 구역으로' 범위가 쓴다 */
+  private bodyCaret(): { sectionIndex: number; paragraphIndex: number; charOffset: number } | null {
+    try {
+      const ih = this.services?.getInputHandler();
+      const cursor = (ih as any)?.cursor;
+      if (!ih || cursor?.isInHeaderFooter?.() || cursor?.isInFootnote?.()) return null;
+      const pos = ih.getCursorPosition();
+      if (pos.parentParaIndex !== undefined) return null;
+      return { sectionIndex: pos.sectionIndex, paragraphIndex: pos.paragraphIndex, charOffset: pos.charOffset };
+    } catch { return null; }
   }
 
   private populateFields(): void {
@@ -263,8 +295,8 @@ export class PageSetupDialog extends ModalDialog {
       matchesPaperPreset(pd.width, pd.height, pw, ph)
     );
     this.paperSelect.value = matched ? matched[0] : 'custom';
-    this.widthInput.value = hwpunitToMm(w).toFixed(1);
-    this.heightInput.value = hwpunitToMm(h).toFixed(1);
+    this.widthInput.value = pageLengthMm(w).toFixed(1);
+    this.heightInput.value = pageLengthMm(h).toFixed(1);
     this.widthInput.disabled = !!matched;
     this.heightInput.disabled = !!matched;
 
@@ -278,13 +310,13 @@ export class PageSetupDialog extends ModalDialog {
     this.updateIconRadioState('binding');
 
     // 여백
-    this.marginInputs['marginTop'].value = hwpunitToMm(pd.marginTop).toFixed(1);
-    this.marginInputs['marginBottom'].value = hwpunitToMm(pd.marginBottom).toFixed(1);
-    this.marginInputs['marginLeft'].value = hwpunitToMm(pd.marginLeft).toFixed(1);
-    this.marginInputs['marginRight'].value = hwpunitToMm(pd.marginRight).toFixed(1);
-    this.marginInputs['marginHeader'].value = hwpunitToMm(pd.marginHeader).toFixed(1);
-    this.marginInputs['marginFooter'].value = hwpunitToMm(pd.marginFooter).toFixed(1);
-    this.marginInputs['marginGutter'].value = hwpunitToMm(pd.marginGutter).toFixed(1);
+    this.marginInputs['marginTop'].value = pageLengthMm(pd.marginTop).toFixed(1);
+    this.marginInputs['marginBottom'].value = pageLengthMm(pd.marginBottom).toFixed(1);
+    this.marginInputs['marginLeft'].value = pageLengthMm(pd.marginLeft).toFixed(1);
+    this.marginInputs['marginRight'].value = pageLengthMm(pd.marginRight).toFixed(1);
+    this.marginInputs['marginHeader'].value = pageLengthMm(pd.marginHeader).toFixed(1);
+    this.marginInputs['marginFooter'].value = pageLengthMm(pd.marginFooter).toFixed(1);
+    this.marginInputs['marginGutter'].value = pageLengthMm(pd.marginGutter).toFixed(1);
   }
 
   private onPaperChange(): void {
@@ -293,8 +325,8 @@ export class PageSetupDialog extends ModalDialog {
     if (preset) {
       const landscape = this.landscapeRadios[1].checked;
       const [w, h] = landscape ? [preset[2], preset[1]] : [preset[1], preset[2]];
-      this.widthInput.value = hwpunitToMm(w).toFixed(1);
-      this.heightInput.value = hwpunitToMm(h).toFixed(1);
+      this.widthInput.value = pageLengthMm(w).toFixed(1);
+      this.heightInput.value = pageLengthMm(h).toFixed(1);
       this.widthInput.disabled = true;
       this.heightInput.disabled = true;
     } else {

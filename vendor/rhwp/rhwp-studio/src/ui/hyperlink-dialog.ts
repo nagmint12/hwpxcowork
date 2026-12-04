@@ -3,16 +3,25 @@ import { ModalDialog } from './dialog';
 import './hyperlink-dialog.css';
 
 import { t } from '../i18n/index.ts';
-export type HyperlinkEdit = { kind: 'save'; uri: string; text: string } | { kind: 'remove' };
+/** [hwpx-cowork] 2026-12-03 `bookmark` 가 있으면 문서 안 책갈피 링크(한컴 Command `?이름;0;0;0;`, 엔진 insertHyperlinkEx{bookmark}) */
+export type HyperlinkEdit = { kind: 'save'; uri: string; text: string; bookmark?: string } | { kind: 'remove' };
 
 export class HyperlinkDialog extends ModalDialog {
   private textInput!: HTMLInputElement;
   private uriInput!: HTMLInputElement;
   private error!: HTMLParagraphElement;
   private previewButton!: HTMLButtonElement;
+  /** [hwpx-cowork] 2026-12-03 '책갈피' 탭 — 이 문서의 책갈피 고르기(감사 edit-view-insert D4) */
+  private bookmarkList!: HTMLSelectElement;
+  private activeTarget: 'web' | 'bookmark' = 'web';
+  private selectTarget!: (which: 'web' | 'bookmark') => void;
 
   constructor(
-    private initial: { text: string; uri: string; existing: boolean; canInsertText: boolean },
+    private initial: {
+      text: string; uri: string; existing: boolean; canInsertText: boolean;
+      /** 지금 링크가 가리키는 책갈피 */ bookmark?: string;
+      /** 문서의 책갈피 이름(고를 목록) */ bookmarks?: string[];
+    },
     private apply: (edit: HyperlinkEdit) => void,
   ) { super(initial.existing ? t('dialog.hyperlink.title') : t('dialog.hyperlink.title.x7e4b51'), 560); }
 
@@ -54,6 +63,15 @@ export class HyperlinkDialog extends ModalDialog {
     webTab.setAttribute('aria-selected', 'true');
     webTab.setAttribute('aria-controls', 'hyperlink-web-panel');
     tabs.append(webTab);
+    const bmTab = document.createElement('button');
+    bmTab.type = 'button';
+    bmTab.id = 'hyperlink-bookmark-tab';
+    bmTab.className = 'dialog-tab';
+    bmTab.textContent = '책갈피';
+    bmTab.setAttribute('role', 'tab');
+    bmTab.setAttribute('aria-selected', 'false');
+    bmTab.setAttribute('aria-controls', 'hyperlink-bookmark-panel');
+    tabs.append(bmTab);
     targets.append(tabs);
     const panel = document.createElement('div');
     panel.className = 'dialog-section dialog-hyperlink-panel';
@@ -97,6 +115,48 @@ export class HyperlinkDialog extends ModalDialog {
     addressRow.append(this.uriInput, this.previewButton);
     panel.append(addressRow);
     targets.append(panel);
+    // [hwpx-cowork] 2026-12-03 책갈피 탭 — 한/글 하이퍼링크 창의 '한글 문서 > 책갈피'처럼 이 문서의 책갈피를 고른다.
+    const bmPanel = document.createElement('div');
+    bmPanel.className = 'dialog-section dialog-hyperlink-panel';
+    bmPanel.id = 'hyperlink-bookmark-panel';
+    bmPanel.setAttribute('role', 'tabpanel');
+    bmPanel.setAttribute('aria-labelledby', bmTab.id);
+    bmPanel.hidden = true;
+    const bmLabel = document.createElement('label');
+    bmLabel.htmlFor = 'hyperlink-bookmark';
+    bmLabel.textContent = '이 문서의 책갈피';
+    this.bookmarkList = document.createElement('select');
+    this.bookmarkList.id = 'hyperlink-bookmark';
+    this.bookmarkList.className = 'dialog-input';
+    this.bookmarkList.size = 6;
+    const names = [...new Set(this.initial.bookmarks ?? [])];
+    for (const name of names) {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      this.bookmarkList.append(option);
+    }
+    if (this.initial.bookmark && names.includes(this.initial.bookmark)) this.bookmarkList.value = this.initial.bookmark;
+    bmPanel.append(bmLabel, this.bookmarkList);
+    if (!names.length) {
+      const none = document.createElement('p');
+      none.className = 'dialog-hyperlink-empty';
+      none.textContent = '이 문서에 책갈피가 없습니다. 입력 > 책갈피(Ctrl+K,B)로 먼저 넣으세요.';
+      bmPanel.append(none);
+    }
+    targets.append(bmPanel);
+    this.selectTarget = (which) => {
+      this.activeTarget = which;
+      const web = which === 'web';
+      webTab.classList.toggle('active', web);
+      bmTab.classList.toggle('active', !web);
+      webTab.setAttribute('aria-selected', String(web));
+      bmTab.setAttribute('aria-selected', String(!web));
+      panel.hidden = !web;
+      bmPanel.hidden = web;
+    };
+    webTab.addEventListener('click', () => this.selectTarget('web'));
+    bmTab.addEventListener('click', () => this.selectTarget('bookmark'));
     body.append(targets);
     this.error = document.createElement('p');
     this.error.setAttribute('role', 'alert');
@@ -108,7 +168,20 @@ export class HyperlinkDialog extends ModalDialog {
 
   protected onConfirm(): boolean {
     try {
-      this.apply({ kind: 'save', uri: this.uriInput.value.trim(), text: this.textInput.value });
+      if (this.activeTarget === 'bookmark') {
+        const bookmark = this.bookmarkList.value;
+        if (!bookmark) throw new Error('연결할 책갈피를 고르세요.');
+        this.apply({ kind: 'save', uri: '', text: this.textInput.value, bookmark });
+        return true;
+      }
+      // 주소 칸에 `#이름` 을 쓰고 그 이름의 책갈피가 문서에 있으면 책갈피 링크로 저장한다(한/글 꼴 `?이름;0;0;0;`).
+      const typed = this.uriInput.value.trim();
+      const hashName = typed.startsWith('#') ? typed.slice(1) : '';
+      if (hashName && (this.initial.bookmarks ?? []).includes(hashName)) {
+        this.apply({ kind: 'save', uri: '', text: this.textInput.value, bookmark: hashName });
+        return true;
+      }
+      this.apply({ kind: 'save', uri: typed, text: this.textInput.value });
       return true;
     } catch (error) {
       this.error.textContent = error instanceof Error ? error.message : String(error);
@@ -125,11 +198,20 @@ export class HyperlinkDialog extends ModalDialog {
     const confirm = this.dialog.querySelector<HTMLButtonElement>('.dialog-btn-primary')!;
     confirm.textContent = this.initial.existing ? t('dialog.hyperlink.confirm.text') : t('dialog.hyperlink.confirm.text.x3e7b4d');
     const update = () => {
-      confirm.disabled = !this.uriInput.value.trim() || !this.textInput.value.trim();
+      const target = this.activeTarget === 'bookmark' ? this.bookmarkList.value : this.uriInput.value.trim();
+      confirm.disabled = !target || !this.textInput.value.trim();
       this.previewButton.disabled = webHyperlinkUrl(this.uriInput.value) === null;
     };
     this.uriInput.addEventListener('input', update);
     this.textInput.addEventListener('input', update);
+    this.bookmarkList.addEventListener('change', update);
+    this.dialog.querySelectorAll('.dialog-tab').forEach((tab) => tab.addEventListener('click', update));
+    if (this.initial.bookmark) {
+      this.selectTarget('bookmark');
+      update();
+      this.bookmarkList.focus();
+      return;
+    }
     update();
     this.uriInput.focus();
     this.uriInput.select();

@@ -79,60 +79,41 @@ export const FULL_HALF_DEFAULT_FLAGS: FullHalfFlags = { number: true, alpha: tru
 
 const HALF_KANA = 'ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ';
 const FULL_KANA = 'ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン';
-const HALF_KANA_PUNCT = '｡｢｣､･';
-const FULL_KANA_PUNCT = '。「」、・';
-/** 탁음·반탁음이 붙는 전각 가타카나 → (바탕 글자, 붙는 표) */
-const VOICED: Record<string, [string, string]> = {};
-{
-  const base = 'カキクケコサシスセソタチツテトハヒフヘホウ';
-  const voiced = 'ガギグゲゴザジズゼゾダヂヅデドバビブベボヴ';
-  for (let i = 0; i < base.length; i++) VOICED[voiced[i]] = [base[i], 'ﾞ'];
-  const semi = 'ハヒフヘホ';
-  const semiV = 'パピプペポ';
-  for (let i = 0; i < semi.length; i++) VOICED[semiV[i]] = [semi[i], 'ﾟ'];
-}
-const VOICED_BACK: Record<string, string> = {};
-for (const [v, [b, mark]] of Object.entries(VOICED)) VOICED_BACK[b + mark] = v;
+const HALF_KANA_PUNCT = '｡｢｣､';
+const FULL_KANA_PUNCT = '。「」、';
 
 function isFullAscii(cp: number): boolean { return cp >= 0xFF01 && cp <= 0xFF5E; }
-function asciiKind(c: string): 'number' | 'alpha' | 'symbol' {
-  if (/[0-9]/.test(c)) return 'number';
-  if (/[A-Za-z]/.test(c)) return 'alpha';
-  return 'symbol';
+function asciiKind(c: string): 'number' | 'alpha' {
+  return /[0-9]/.test(c) ? 'number' : 'alpha';
 }
 
 /**
  * 전각/반각 바꾸기. toFull=false 가 한/글 Type 0(반각으로), true 가 Type 1(전각으로).
  * 한/글 실측(원문 `ABC abc 123 !?#() ｱｲｳ アイ ㄱㄴ 가 ＡＢＣ１２３！ ㈜ ﾞ`):
  * - 반각으로(모두 켬): `ＡＢＣ１２３！`→`ABC123!`, `アイ`→`ｱｲ`, `ㄱㄴ`·`가`·`㈜` 그대로.
- * - 전각으로(모두 켬): 빈칸까지 `　`(U+3000, 기호로 셈), `ｱｲｳ`→`アイウ`, 홀로 선 `ﾞ`→U+3099.
+ * - [hwpx-cowork] 한/글 2022 ConvertFullHalfWidth 각 항목 실측: 영문자 선택은 ASCII 문장 부호와 빈칸도 변환한다.
+ *   기호는 `｡｢｣､` ↔ `。「」、`를 바꾼다. 가타카나 선택은 반각 탁점·반탁점을 붙임 표로 바꾼다(`ｶﾞ` → `ガ`).
+ *   전각으로 합쳐진 탁음 `ガ`와 전각 가운데 점 `・`은 반각으로 바꿀 때 그대로 둔다.
  * - 숫자만 켜면 숫자만 바뀐다.
  * 한글 자모: 한/글은 반각으로 바꿀 때 호환 자모(ㄱ)를 반각 자모로 바꾸지 않았다(실측). 전각으로는 반각 자모(U+FFA1…)를 호환 자모로 —
  * 이 방향은 실측하지 않았다(원장).
  */
 export function convertFullHalf(text: string, toFull: boolean, flags: FullHalfFlags = FULL_HALF_DEFAULT_FLAGS): string {
-  const chars = [...text];
   const out: string[] = [];
-  for (let i = 0; i < chars.length; i++) {
-    const c = chars[i];
+  for (const c of text) {
     const cp = c.codePointAt(0)!;
     if (toFull) {
       if (cp >= 0x21 && cp <= 0x7E) {
         out.push(flags[asciiKind(c)] ? String.fromCodePoint(cp - 0x21 + 0xFF01) : c);
         continue;
       }
-      if (c === ' ') { out.push(flags.symbol ? '　' : c); continue; }
+      if (c === ' ') { out.push(flags.alpha ? '　' : c); continue; }
+      const punct = HALF_KANA_PUNCT.indexOf(c);
+      if (flags.symbol && punct >= 0) { out.push(FULL_KANA_PUNCT[punct]); continue; }
       if (flags.gata) {
         const k = HALF_KANA.indexOf(c);
-        if (k >= 0) {
-          const next = chars[i + 1];
-          const full = FULL_KANA[k];
-          if ((next === 'ﾞ' || next === 'ﾟ') && VOICED_BACK[full + next]) { out.push(VOICED_BACK[full + next]); i++; continue; }
-          out.push(full);
-          continue;
-        }
-        const p = HALF_KANA_PUNCT.indexOf(c);
-        if (p >= 0) { out.push(FULL_KANA_PUNCT[p]); continue; }
+        if (k >= 0) { out.push(FULL_KANA[k]); continue; }
+        if (c === '･') { out.push('・'); continue; }
         if (c === 'ﾞ') { out.push('゙'); continue; }
         if (c === 'ﾟ') { out.push('゚'); continue; }
       }
@@ -149,13 +130,12 @@ export function convertFullHalf(text: string, toFull: boolean, flags: FullHalfFl
         out.push(flags[asciiKind(a)] ? a : c);
         continue;
       }
-      if (c === '　') { out.push(flags.symbol ? ' ' : c); continue; }
+      if (c === '　') { out.push(flags.alpha ? ' ' : c); continue; }
+      const punct = FULL_KANA_PUNCT.indexOf(c);
+      if (flags.symbol && punct >= 0) { out.push(HALF_KANA_PUNCT[punct]); continue; }
       if (flags.gata) {
         const k = FULL_KANA.indexOf(c);
         if (k >= 0) { out.push(HALF_KANA[k]); continue; }
-        if (VOICED[c]) { const [b, m] = VOICED[c]; out.push(HALF_KANA[FULL_KANA.indexOf(b)] + m); continue; }
-        const p = FULL_KANA_PUNCT.indexOf(c);
-        if (p >= 0) { out.push(HALF_KANA_PUNCT[p]); continue; }
       }
       out.push(c);
     }
@@ -250,7 +230,7 @@ export function wrapDecision(direction: FindDirection, wrapped: boolean, confirm
 /**
  * 일어 바꾸기(ConvertHiraGata · ConvertHiraToGata 셋 Type: 0 가타카나로, 1 히라가나로 — 공식 파라미터 표).
  * 전각 히라가나 U+3041~3096·ゝゞ ↔ 가타카나 U+30A1~30F6·ヽヾ(유니코드 차례 차이 0x60). 반각 가타카나는 건드리지 않는다.
- * 한/글 결과와의 대조는 실측하지 않았다(원장).
+ * 한/글 2022에서 양방향 글자·반복 기호를 대조했다(2026-12-04 ConvertHiraGata 저장본).
  */
 export function convertKana(text: string, toKatakana: boolean): string {
   let out = '';

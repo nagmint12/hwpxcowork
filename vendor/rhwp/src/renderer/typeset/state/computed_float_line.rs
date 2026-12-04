@@ -177,6 +177,39 @@ impl TypesetState {
         }
         let start = self.data.current_height + fmt.spacing_before;
         let mut line_top = start;
+        // [hwpx-cowork] 2026-12-02 개체 속성 감사: 앞 문단 자리차지 개체가 쪽 배치 목록에 남긴 줄 띠(record_line_overlap — 줄 짓기 계획이 놓은 빈
+        // 앵커 개체 등, `object_records` 의 `set_line`)도 이 빈 앵커 줄이 피한다 — line_carve 은 목록 전체로 앵커 줄을 짓고 그 줄에
+        // 개체를 놓는다(column_fill → object_pass_place). 한/글 2022 실측(objprops num-textbox-shape-eq: 빈 앵커 자리차지 글상자 216.4..336.5px 다음
+        // 표 문단 — 표 336px 에서 시작, 종전 엔진은 띠를 안 보고 242.6px 에 겹쳐 놓음 −93.5px). 글 문단은 계획이 같은 띠를 이미 읽는다.
+        let column = self.inline_flow_column();
+        let column_y = column.y;
+        let dpi = self.data.layout.dpi;
+        // 띠는 이 단과 가로로 겹칠 때만(다단의 다른 단 개체 띠는 이 줄을 막지 않는다).
+        let column_hu = crate::renderer::px_to_hwpunit(column.x, dpi)
+            ..crate::renderer::px_to_hwpunit(column.x + column.width, dpi);
+        let listed: Vec<(f64, f64)> = self
+            .data
+            .placement_list
+            .entries()
+            .iter()
+            .filter(|entry| {
+                entry.para_index < para_index
+                    && entry.wrap == crate::renderer::page_placement_list::PlacedWrap::TopAndBottom
+            })
+            .filter_map(|entry| {
+                let line = entry.line.as_ref()?;
+                if line.horizontal.start >= column_hu.end || line.horizontal.end <= column_hu.start {
+                    return None;
+                }
+                let end = entry
+                    .object_box
+                    .map_or(line.vertical.end, |object_box| line.vertical.start.saturating_add(object_box.height));
+                Some((
+                    crate::renderer::hwpunit_to_px(line.vertical.start, dpi) - column_y,
+                    crate::renderer::hwpunit_to_px(end, dpi) - column_y,
+                ))
+            })
+            .collect();
         loop {
             let previous = line_top;
             for zone in &self.data.visible_float_exclusions {
@@ -187,6 +220,11 @@ impl TypesetState {
                     && line_top + height > zone.top
                 {
                     line_top = zone.bottom;
+                }
+            }
+            for &(top, bottom) in &listed {
+                if line_top < bottom && line_top + height > top {
+                    line_top = bottom;
                 }
             }
             if line_top == previous {

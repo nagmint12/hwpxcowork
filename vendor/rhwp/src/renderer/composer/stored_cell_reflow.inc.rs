@@ -756,9 +756,18 @@ pub(crate) fn recompose_cell_lines_in_frame_with_storage<S: crate::storage::Stor
             // 재분할하면 RowBreak 표의 쪽 나눔 기준 줄 수가 원본 세로 정보와 어긋난다.
             return Ok(());
         }
-        let uncached_form_host = crate::renderer::para_has_no_stored_line_segs(para)
-            && line_breaking::supports_inline_form_frame_controls(para);
-        if (composed.lines.is_empty() && !uncached_form_host) || !cell_box.is_usable() {
+        // [hwpx-cowork] 2026-12-02 저장 줄 없는 글자처럼 그림·수식 문단(글 없음)도 누름틀 문단처럼 이 프레임이 줄을 짓는다 —
+        // 아래 프레임(`recompose_stored_lines_in_frame_with_known_square_band`)이 이미 같은 판정
+        // (`inline_frame_admission::supports_uncached_inline_host`)으로 그 문단을 받는데, 글이 없어 들어온 줄 구성이 비었다는
+        // 이유로 여기서 먼저 돌려보냈다. 그러면 측정은 줄 없는 문단 몫(400HU)으로, 그리기는 따로 만든 그림 높이 줄
+        // (바깥 여백 빠짐)로 재서 둘이 갈렸고 행이 늘지 않아 글이 칸 밖으로 나갔다. 본문 직속 표의 칸은 불러올 때 합성 줄이
+        // 생겨(`reflow_zero_height_sections`) 이 갈래를 타지 않으므로 칸 안 표(깊이 ≥ 1)에서만 드러났다.
+        // 한/글 2022 재저장(시험지 `scripts/layout-probe-sets/cellpic.mjs`): 깊이 1 표의 그림 문단 줄 vertsize 1329
+        // (= 그림 1046 + 바깥 아래 여백 283), 글 줄 vertpos 2209, 표 sz 3591, 바깥 표 4439 — 본문 직속 같은 표(3591)와 같다.
+        let uncached_inline_host = crate::renderer::para_has_no_stored_line_segs(para)
+            && (line_breaking::supports_inline_form_frame_controls(para)
+                || inline_frame_admission::supports_uncached_inline_host(para));
+        if (composed.lines.is_empty() && !uncached_inline_host) || !cell_box.is_usable() {
             return Ok(());
         }
 

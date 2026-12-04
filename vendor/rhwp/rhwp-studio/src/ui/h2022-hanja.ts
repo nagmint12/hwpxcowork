@@ -141,3 +141,75 @@ export function formatHanja(hanja: string, hangul: string, format: HanjaFormat):
   if (format === 'hangulHanja') return `${hangul}(${hanja})`;
   return hanja;
 }
+
+// ─── [hwpx-cowork] 2026-12-03 음이 여럿인 한자는 사람에게 묻는다(한/글 '한글 선택하여 바꾸기' — 감사 D6) ───
+// 종전에는 본음(E)을 규칙으로 골라 音樂 → 음락, 不正 → 불정, 許諾 → 허낙, 金九 → 금구처럼 틀렸다. 한/글은 낱말 사전에 없는
+// 여러 음 한자를 '한글 선택하여 바꾸기' 창에서 사람이 고르게 한다(원장 ledger_edit.md 5절, COM 실측 2026-11-12).
+// 낱말 사전 자료는 없으므로 음이 여럿인 글자마다 묻고, 기본값은 종전 규칙의 음(본음·두음 법칙)이다. 음이 하나뿐이면 묻지 않는다.
+
+/**
+ * 그 자리에서 쓸 수 있는 음들(첫째가 기본값 = `readingOf`). 하나뿐이면 묻지 않는다.
+ * - 낱말 첫머리: 두음 법칙 꼴이 자료에 있으면 그 꼴로 모은다(樂 → 낙·악·요 — 락은 낙과 같은 음).
+ * - 낱말 가운데: 다른 음의 두음 법칙 꼴일 뿐인 음(來 의 내, 女 의 여)은 뺀다 — 본음(E)이면 둔다(諾 의 낙·락).
+ */
+export function readingOptions(t: HanjaTable, hanja: string, initial: boolean, prevHangul?: string): string[] {
+  const e = t.byHanja.get(hanja);
+  if (!e) return [];
+  const def = readingOf(t, hanja, initial, prevHangul) ?? e.readings[0].r;
+  const all = e.readings.map((r) => r.r);
+  const opts = initial
+    ? all.map((r) => { const d = dueum(r); return d !== r && all.includes(d) ? d : r; })
+    : e.readings.filter((r) => r.e || !all.some((o) => o !== r.r && dueum(o) === r.r)).map((r) => r.r);
+  return [...new Set([def, ...opts])];
+}
+
+/** 물어볼 자리 하나 — index 는 `[...text]` 의 글자 번호 */
+export interface HanjaAsk { index: number; hanja: string; run: string; runIndex: number; options: string[] }
+
+/** 한글로 바꿀 글에서 음이 여럿인 한자 자리들(문서 차례) */
+export function hanjaAmbiguities(t: HanjaTable, text: string): HanjaAsk[] {
+  const chars = [...text];
+  const out: HanjaAsk[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    if (!t.byHanja.has(chars[i])) { i++; continue; }
+    let j = i;
+    let read = '';
+    while (j < chars.length && t.byHanja.has(chars[j])) j++;
+    const run = chars.slice(i, j).join('');
+    for (let k = i; k < j; k++) {
+      const prev = k > 0 ? chars[k - 1] : '';
+      const initial = k === i && !(prev && isWordChar(prev, t));
+      const prevHangul = k === i ? prev : read.slice(-1);
+      const options = readingOptions(t, chars[k], initial, prevHangul);
+      if (options.length > 1) out.push({ index: k, hanja: chars[k], run, runIndex: k - i, options });
+      read += options[0] ?? chars[k];
+    }
+    i = j;
+  }
+  return out;
+}
+
+/** 고른 음(글자 번호 → 음)을 쓰는 한글로 바꾸기. 고르지 않은 글자는 `hanjaToHangul` 과 같다. */
+export function hanjaToHangulWith(t: HanjaTable, text: string, format: 'hangul' | 'hanjaHangul', choices: Map<number, string>): string {
+  const chars = [...text];
+  let out = '';
+  let i = 0;
+  while (i < chars.length) {
+    if (!t.byHanja.has(chars[i])) { out += chars[i]; i++; continue; }
+    let j = i;
+    let run = '';
+    let read = '';
+    while (j < chars.length && t.byHanja.has(chars[j])) {
+      const prev = j > 0 ? chars[j - 1] : '';
+      const initial = j === i && !(prev && isWordChar(prev, t));
+      const prevHangul = j === i ? prev : read.slice(-1);
+      run += chars[j];
+      read += choices.get(j) ?? readingOf(t, chars[j], initial, prevHangul) ?? chars[j];
+      j++;
+    }
+    out += format === 'hangul' ? read : `${run}(${read})`;
+    i = j;
+  }
+  return out;
+}

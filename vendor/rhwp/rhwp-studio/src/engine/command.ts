@@ -2790,7 +2790,15 @@ export class SetSectionPropsCommand implements EditCommand {
 
 /** [#5959] 셀 테두리/배경 적용 대상 — 다이얼로그가 범위를 데이터로 고정해 넘긴다. */
 export type CellBorderFillTarget =
-  | { kind: 'cells'; cellIdxes: number[] }
+  | {
+      kind: 'cells';
+      cellIdxes: number[];
+      /**
+       * [hwpx-cowork] 2026-12-02 칸마다 덮어쓸 속성(테두리 네 변·borderPaintSides) — 셀 블록의 바깥쪽/안쪽 변을
+       * 칸마다 다르게 칠할 때 대화상자가 계산해 넘긴다(메뉴 감사). 없으면 모든 칸이 같은 속성.
+       */
+      perCell?: Record<number, Record<string, unknown>>;
+    }
   | { kind: 'zone'; range: { startRow: number; startCol: number; endRow: number; endCol: number } };
 
 interface CellBorderFillUndoState {
@@ -2888,16 +2896,21 @@ export class SetCellBorderFillCommand implements EditCommand {
         if (target.kind !== 'cells') throw new Error(`${this.type} 잘못된 대상`);
         // The dialog's untouched preview sides describe the first selected cell.
         // Send a delta so another cell keeps its own unrelated edges and fill base.
-        const cellProps = { ...this.props };
-        const borderPaintSides = cellProps.borderPaintSides;
-        if (Array.isArray(borderPaintSides)) {
-          const keys = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'];
-          keys.forEach((key, i) => { if (!borderPaintSides[i]) delete cellProps[key]; });
-          delete cellProps.borderFillId;
-        }
+        // [hwpx-cowork] 2026-12-02 칸마다 덮어쓸 속성(perCell — 블록 바깥쪽/안쪽 변)을 먼저 합친 뒤 같은 규칙으로 줄인다.
+        const propsFor = (cellIdx: number): Record<string, unknown> => {
+          const cellProps = { ...this.props, ...(target.perCell?.[cellIdx] ?? {}) };
+          const borderPaintSides = cellProps.borderPaintSides;
+          if (Array.isArray(borderPaintSides)) {
+            const keys = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'];
+            keys.forEach((key, i) => { if (!borderPaintSides[i]) delete cellProps[key]; });
+            delete cellProps.borderFillId;
+          }
+          return cellProps;
+        };
         // 셀 수만큼 setCellProperties 를 호출하므로 재페이지네이션을 묶는다(#4118).
         wasm.runInBatch(() => {
           for (const cellIdx of target.cellIdxes) {
+            const cellProps = propsFor(cellIdx);
             const r = wasm.setCellProperties(
               this.sec, this.ppi, this.ci, cellIdx,
               cellProps as Partial<CellProperties>,

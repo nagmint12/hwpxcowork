@@ -300,6 +300,48 @@ impl DocumentCore {
             .unwrap_or(false)
     }
 
+    /// [hwpx-cowork] 한/글 2022 재저장 164-embedded-fill.hwpx: 도형의 TOTAL, REAL_PIC, 밝기·명암·alpha 0.
+    pub(crate) fn set_shape_picture_fill_native(
+        &mut self,
+        a: &ObjAddr,
+        data: &[u8],
+    ) -> Result<String, HwpError> {
+        use crate::model::style::{Fill, FillType, ImageFill, ImageFillMode};
+        let invalid = || HwpError::RenderError("PNG 또는 JPEG 그림 파일을 읽을 수 없습니다".into());
+        let format = image::guess_format(data).map_err(|_| invalid())?;
+        let extension = match format {
+            image::ImageFormat::Png => "png",
+            image::ImageFormat::Jpeg => "jpg",
+            _ => return Err(invalid()),
+        };
+        if crate::renderer::image_resolver::decode_image_with_format_limited(data, format).is_none() {
+            return Err(invalid());
+        }
+        // register_embedded_bin_data의 위치 번호는 1부터 시작한다. 주소·형식을 확인한 뒤에만 리소스를 추가한다.
+        let bin_id = u16::try_from(self.document.bin_data_content.len() + 1)
+            .map_err(|_| HwpError::RenderError("문서의 내장 그림 수가 한도에 도달했습니다".into()))?;
+        let drawing = match self.h2022_object_ctrl_mut(a) {
+            Some(Control::Shape(shape)) if shape.supports_picture_fill() => {
+                shape.drawing_mut()
+            }
+            _ => None,
+        }
+        .ok_or_else(|| HwpError::RenderError("그림을 채울 도형을 찾지 못했습니다".into()))?;
+        drawing.fill = Fill {
+            fill_type: FillType::Image,
+            image: Some(ImageFill {
+                bin_data_id: bin_id,
+                fill_mode: ImageFillMode::Total,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.register_embedded_bin_data(data, extension);
+        self.h2022_touch_sections(vec![a.sec]);
+        self.invalidate_page_tree_cache();
+        Ok(json_ok_with(&format!(r#""binDataId":{}"#, bin_id)))
+    }
+
     /// 개체 순서 바꾸기(한/글 실측 규칙 — 머리 주석). operation: front | back | forward | backward.
     /// 응답 moves = zOrder 가 바뀐 모든 개체의 {sec,ppi,ci,path,before,after}(되돌리기가 그대로 대입한다).
     pub(crate) fn h2022_change_z_order_native(
@@ -1120,5 +1162,237 @@ fn set_lock(c: &mut CommonObjAttr, locked: bool) {
         c.attr |= 1 << 30;
     } else {
         c.attr &= !(1u32 << 30);
+    }
+}
+
+#[cfg(test)]
+mod shape_picture_fill_tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    fn document(shape: &str) -> (DocumentCore, ObjAddr) {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let made = core
+            .create_shape_control_native(
+                0,
+                0,
+                0,
+                14400,
+                7200,
+                0,
+                0,
+                true,
+                "TopAndBottom",
+                shape,
+                false,
+                false,
+                &[],
+            )
+            .unwrap();
+        let pos: serde_json::Value = serde_json::from_str(&made).unwrap();
+        (
+            core,
+            ObjAddr {
+                sec: 0,
+                ppi: pos["paraIdx"].as_u64().unwrap() as usize,
+                ci: pos["controlIdx"].as_u64().unwrap() as usize,
+                path: vec![],
+            },
+        )
+    }
+
+    fn image_bytes(format: image::ImageFormat) -> Vec<u8> {
+        let picture = image::RgbImage::from_pixel(3, 2, image::Rgb([20, 50, 170]));
+        let mut out = Cursor::new(Vec::new());
+        picture.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn raster(svg: &str) -> resvg::tiny_skia::Pixmap {
+        let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+        let size = tree.size().to_int_size();
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::default(),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+    }
+
+    fn check_fill_pixels(shape: &str, before: &str, after: &str) {
+        let xml = roxmltree::Document::parse(after).unwrap();
+        let img = xml
+            .descendants()
+            .find(|n| n.tag_name().name() == "image")
+            .unwrap();
+        let attr = |name| img.attribute(name).unwrap().parse::<f64>().unwrap();
+        let (x, y, w, h) = (attr("x"), attr("y"), attr("width"), attr("height"));
+        assert_eq!((w, h), (192.0, 96.0)); // 14400 × 7200 HWPUNIT, 96 dpi
+        let (old, new) = (raster(before), raster(after));
+        let pixel = |p: &resvg::tiny_skia::Pixmap, dx: f64, dy: f64| {
+            p.pixel((x + dx).round() as u32, (y + dy).round() as u32)
+                .unwrap()
+        };
+        let center = pixel(&new, w / 2.0, h / 2.0);
+        assert!(center.blue() > 150 && center.red() < 35 && center.green() < 70);
+        for (dx, dy) in [
+            (3.0, 3.0),
+            (w - 3.0, 3.0),
+            (3.0, h - 3.0),
+            (w - 3.0, h - 3.0),
+        ] {
+            if shape == "ellipse" {
+                assert_eq!(pixel(&new, dx, dy), pixel(&old, dx, dy), "타원 바깥 모서리");
+            } else {
+                assert_eq!(pixel(&new, dx, dy), center, "사각형 안쪽 모서리");
+            }
+        }
+    }
+
+    #[test]
+    fn shape_picture_fill_save_render_undo_redo() {
+        for (shape, format) in [
+            ("rectangle", image::ImageFormat::Png),
+            ("ellipse", image::ImageFormat::Jpeg),
+        ] {
+            let (original, a) = document(shape);
+            let mut core =
+                DocumentCore::from_bytes(&original.export_hwpx_native().unwrap()).unwrap();
+            let props =
+                |d: &DocumentCore| d.get_shape_properties_native(a.sec, a.ppi, a.ci).unwrap();
+            let before = core.save_snapshot_native();
+            let old_resources = core.document.bin_data_content.len();
+            let old_props = props(&core);
+            let old_svg = core.render_page_svg_native(0).unwrap();
+            let evidence = std::env::var_os("RHWP_SHAPE_FILL_OUTPUT").map(std::path::PathBuf::from);
+            if let Some(dir) = &evidence {
+                std::fs::write(
+                    dir.join(format!("{shape}-before.hwpx")),
+                    core.export_hwpx_native().unwrap(),
+                )
+                .unwrap();
+            }
+            let bytes = image_bytes(format);
+            core.set_shape_picture_fill_native(&a, &bytes).unwrap();
+            let filled = props(&core);
+            assert!(filled.contains(r#""fillImageMode":"Total""#));
+            assert!(filled.contains(r#""fillType":"image""#));
+            let svg = core.render_page_svg_native(0).unwrap();
+            assert!(
+                svg.contains("<image") && svg.contains("base64,"),
+                "{shape} 그림 렌더"
+            );
+            assert_ne!(svg, old_svg);
+            check_fill_pixels(shape, &old_svg, &svg);
+            let package = core.export_hwpx_native().unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(&package)).unwrap();
+            let mut xml = String::new();
+            zip.by_name("Contents/section0.xml")
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            assert!(xml.contains(r#"mode="TOTAL""#) && xml.contains(r#"effect="REAL_PIC""#));
+            let reopened = DocumentCore::from_bytes(&package).unwrap();
+            assert!(props(&reopened).contains(r#""fillImageMode":"Total""#));
+            assert!(reopened
+                .render_page_svg_native(0)
+                .unwrap()
+                .contains("base64,"));
+            assert!(reopened
+                .document
+                .bin_data_content
+                .iter()
+                .any(|b| b.data.load() == bytes));
+            let redo = core.save_redo_snapshot(before);
+            core.restore_snapshot_native(before).unwrap();
+            assert_eq!(props(&core), old_props);
+            assert_eq!(core.document.bin_data_content.len(), old_resources);
+            assert_eq!(core.render_page_svg_native(0).unwrap(), old_svg);
+            core.restore_snapshot_native(redo).unwrap();
+            assert_eq!(props(&core), filled);
+            assert_eq!(core.render_page_svg_native(0).unwrap(), svg);
+            if let Some(dir) = &evidence {
+                std::fs::write(dir.join(format!("{shape}-filled.hwpx")), &package).unwrap();
+                let pixels = raster(&svg);
+                image::save_buffer(
+                    dir.join(format!("{shape}.png")),
+                    pixels.data(),
+                    pixels.width(),
+                    pixels.height(),
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                std::fs::write(dir.join(format!("{shape}.svg")), svg).unwrap();
+                std::fs::write(dir.join(format!("{shape}-properties.json")), filled).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn shape_picture_fill_rotated_outline_and_image_share_a_layer_transform() {
+        use crate::paint::{GroupKind, LayerNode, LayerNodeKind, PaintOp};
+        fn find_image(node: &LayerNode, rotated: bool, clipped: bool) -> bool {
+            match &node.kind {
+                LayerNodeKind::Group {
+                    group_kind,
+                    children,
+                    ..
+                } => {
+                    let group_transform =
+                        matches!(group_kind, GroupKind::Group(g) if g.paint_transform.is_some());
+                    children
+                        .iter()
+                        .any(|c| find_image(c, rotated || group_transform, clipped))
+                }
+                LayerNodeKind::ClipPath { child, paths } => {
+                    find_image(child, rotated, !paths.is_empty() || clipped)
+                }
+                LayerNodeKind::ClipRect { child, .. } => find_image(child, rotated, clipped),
+                LayerNodeKind::Leaf { ops } => {
+                    rotated && clipped && ops.iter().any(|op| matches!(op, PaintOp::Image { .. }))
+                }
+            }
+        }
+        let (mut core, a) = document("ellipse");
+        core.set_shape_properties_native(a.sec, a.ppi, a.ci, r#"{"rotationAngle":30}"#)
+            .unwrap();
+        // 조판은 renderingInfo의 합성 행렬을 읽는다. 회전 행렬이 있는 원래 도형에 그림을 지정한다.
+        let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        core.set_shape_picture_fill_native(&a, &image_bytes(image::ImageFormat::Png))
+            .unwrap();
+        let tree = core.build_page_layer_tree(0).unwrap();
+        assert!(find_image(&tree.root, false, false));
+    }
+
+    /// [hwpx-cowork] 2026-12-04 편집기는 flow 그림을 DOM(DIV)으로 싣는데 DIV 는 곡선 clip 을 못 싣는다 — 실제 Chromium 에서 타원
+    /// 그림 채우기가 외접 사각형까지 칠해졌다. overlay 요약의 flowImageClipped 로 그 쪽을 flow-static canvas 로 돌린다.
+    #[test]
+    fn shape_picture_fill_overlay_summary_counts_clipped_flow_image() {
+        let summary = |core: &DocumentCore| -> serde_json::Value {
+            serde_json::from_str(&core.get_page_overlay_images_native(0).unwrap()).unwrap()
+        };
+        for shape in ["ellipse", "rectangle"] {
+            let (mut core, a) = document(shape);
+            assert_eq!(summary(&core)["flowImageClipped"], 0, "{shape}: 채우기 전");
+            core.set_shape_picture_fill_native(&a, &image_bytes(image::ImageFormat::Png))
+                .unwrap();
+            let s = summary(&core);
+            assert_eq!(s["flowImageCount"], 1, "{shape}: {s}");
+            assert_eq!(s["flowImageClipped"], 1, "{shape}: {s}");
+        }
+    }
+
+    #[test]
+    fn shape_picture_fill_rejects_bad_file_and_address_without_resources() {
+        let (mut core, mut a) = document("rectangle");
+        let count = core.document.bin_data_content.len();
+        assert!(core.set_shape_picture_fill_native(&a, b"invalid").is_err());
+        let png = image_bytes(image::ImageFormat::Png);
+        assert!(core.set_shape_picture_fill_native(&a, &png[..33]).is_err());
+        a.ci = usize::MAX;
+        assert!(core.set_shape_picture_fill_native(&a, &png).is_err());
+        assert_eq!(core.document.bin_data_content.len(), count);
     }
 }

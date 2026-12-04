@@ -31,6 +31,8 @@ export const MUTATING_METHODS: readonly string[] = [
   // [hwpx-cowork] 한/글 2022 서식·쪽(h2022-format): 현재 다단·다단 설정 나누기·쪽 번호 매기기·감추기·구역 나누기·번호 수준·각주 모양
   'setColumnDefAt', 'insertColumnDefBreak', 'setPageNumbering', 'setPageHide', 'swapPageHide', 'replaceMasterText', 'swapMasterText', 'splitSection', 'changeParaNumberLevel', 'applyFootnoteShape',
   'applyMarkpen', 'applyMarkpenInCell', 'createNumberingEx', // [hwpx-cowork] 형광펜(markpen)·문단 번호 사용자 정의(h2022-format)
+  'changeNoteKind', // [hwpx-cowork] 2026-12-03 각주↔미주 바꾸기(엔진 convertNote — menu-parity format)
+  'replaceNumberingEx', // [hwpx-cowork] 2026-12-03 개요 번호 모양(번호 정의 그 자리 고치기 — menu-parity format)
   'applyMarkpenTarget', // [hwpx-cowork] 형광펜 — 머리말·꼬리말·각주·미주·표 칸 경로(중첩 표·글상자) 문단(h2022-format 3차)
   'makeTableOfContents', 'updateTableOfContents', 'updateAllTablesOfContents', 'setTitleMark', // [hwpx-cowork] 차례 만들기·새로 고침·제목 차례 표시
   // 셀 텍스트/문단
@@ -90,10 +92,13 @@ export const MUTATING_METHODS: readonly string[] = [
   'applyCharFormatInHeaderFooter', 'applyParaFormatInHf', 'insertFieldInHf', 'applyHfTemplate',
   // 필드/양식/찾아바꾸기/책갈피
   'insertHyperlink', 'updateHyperlink', 'replaceHyperlinkText', 'removeHyperlink',
+  'insertBookmarkHyperlink', 'updateBookmarkHyperlink', // [hwpx-cowork] 2026-12-03 책갈피 링크(하이퍼링크 창 책갈피 탭)
   'setFieldValue', 'setFieldValueByName', 'removeFieldAt', 'insertClickHereField',
   'updateClickHereProps', 'setFormValue', 'setFormValueInCell', 'applyFormActionUpdates',
   'replaceText', 'replaceOne', 'replaceAll',
   'addBookmark', 'deleteBookmark', 'renameBookmark',
+  'addBookmarkByPath', 'deleteBookmarkByPath', 'renameBookmarkByPath', // [hwpx-cowork] 2026-12-03 표 칸·글상자 자리 책갈피
+  'insertEquationByPath', 'setEquationPropertiesByPath', // [hwpx-cowork] 2026-12-03 표 칸·글상자 자리 수식
   // lineseg 재계산 (#177 — 저장 lineseg 를 실제로 변경)
   'reflowLinesegs',
 ];

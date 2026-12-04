@@ -306,7 +306,7 @@ export class ConvertFullHalfDialog extends ModalDialog {
     const last = ConvertFullHalfDialog.last;
     this.toFull = radios('h2022-fullhalf', [['full', '전각으로'], ['half', '반각으로']], last.toFull ? 'full' : 'half');
     b.appendChild(row('바꿀 방향', this.toFull.el));
-    const labels: Array<[keyof FullHalfFlags, string]> = [['number', '숫자'], ['alpha', '영문자'], ['symbol', '기호(빈칸 포함)'], ['gata', '가타카나'], ['jamo', '한글 자모']];
+    const labels: Array<[keyof FullHalfFlags, string]> = [['number', '숫자'], ['alpha', '영문자·문장 부호'], ['symbol', '기호'], ['gata', '가타카나'], ['jamo', '한글 자모']];
     const box = document.createElement('div');
     box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px 14px;';
     for (const [k, label] of labels) {
@@ -314,6 +314,7 @@ export class ConvertFullHalfDialog extends ModalDialog {
       l.style.cssText = 'display:flex;gap:4px;align-items:center;';
       const c = document.createElement('input');
       c.type = 'checkbox';
+      if (k === 'alpha') l.title = '영문자와 ASCII 문장 부호, 빈칸의 폭을 바꿉니다.';
       c.checked = last.flags[k];
       this.boxes[k] = c;
       l.append(c, document.createTextNode(label));
@@ -357,7 +358,12 @@ export class DateFormatDialog extends ModalDialog {
   private list!: HTMLSelectElement;
   private custom!: HTMLInputElement;
   private preview!: HTMLDivElement;
-  constructor(private insert: (text: string) => void) { super('날짜/시간 형식', 360); }
+  /** [hwpx-cowork] 2026-12-03 한/글 창의 '코드로 넣기'(감사) — 켜면 날짜/시간 코드로 넣는다(insertCode) */
+  private asCode: HTMLInputElement | null = null;
+  constructor(private insert: (text: string) => void, private code?: {
+    supports: (format: string) => boolean;
+    insert: (format: string) => void;
+  }) { super('날짜/시간 형식', 360); }
   protected createBody(): HTMLElement {
     const b = bodyBox();
     const now = new Date();
@@ -375,20 +381,38 @@ export class DateFormatDialog extends ModalDialog {
     this.custom.title = 'YYYY 해, M 달, D 날, dddd 요일, A 오전/오후, h·H 시, m 분, s 초';
     this.preview = document.createElement('div');
     this.preview.style.cssText = 'color:#555;';
-    const sync = () => { this.preview.textContent = `넣을 글: ${formatDate(new Date(), this.custom.value || DATE_FORMATS[0])}`; };
+    const sync = () => {
+      const format = this.custom.value || DATE_FORMATS[0];
+      this.preview.textContent = `넣을 글: ${formatDate(new Date(), format)}`;
+      if (this.asCode && this.code) {
+        this.asCode.disabled = !this.code.supports(format);
+        if (this.asCode.disabled) this.asCode.checked = false;
+      }
+    };
     this.list.addEventListener('change', () => { this.custom.value = this.list.value; sync(); });
     this.custom.addEventListener('input', sync);
-    sync();
     b.append(this.list, row('형식', this.custom), this.preview);
     const note = document.createElement('div');
     note.style.cssText = 'font-size:12px;color:#777;';
-    note.textContent = '문자열로 넣습니다(날짜/시간 코드는 아직 넣지 않습니다).';
+    note.textContent = this.code
+      ? '코드로 넣으면 문서를 열 때 현재 날짜와 시간으로 새로 고칠 수 있습니다.'
+      : '문자열로 넣습니다.';
+    if (this.code) {
+      const l = document.createElement('label');
+      l.style.cssText = 'display:flex;align-items:center;gap:6px;';
+      this.asCode = document.createElement('input');
+      this.asCode.type = 'checkbox';
+      l.append(this.asCode, document.createTextNode('코드로 넣기'));
+      b.appendChild(l);
+    }
+    sync();
     b.appendChild(note);
     return b;
   }
   protected onConfirm(): boolean {
     const f = this.custom.value || DATE_FORMATS[0];
     dateFormatState.format = f;
+    if (this.asCode?.checked && this.code?.supports(f)) { this.code.insert(f); return true; }
     this.insert(formatDate(new Date(), f));
     return true;
   }

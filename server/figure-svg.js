@@ -40,7 +40,7 @@ const FAMILIES = [
   [['notosanscjkkr-regular.otf', 'notosanscjk-regular.ttc'], ['notosanscjkkr-bold.otf', 'notosanscjk-bold.ttc']],
 ];
 
-function fontDirs(env = process.env) {
+export function fontDirs(env = process.env) {
   const home = os.homedir();
   const dirs = [];
   if (env.WINDIR || env.SystemRoot) dirs.push(path.join(env.WINDIR || env.SystemRoot, 'Fonts'));
@@ -51,7 +51,7 @@ function fontDirs(env = process.env) {
 }
 
 /** 글꼴 폴더들의 파일 → Map(소문자 이름 → 경로). 하위 폴더는 4단계까지 */
-function fontIndex(dirs) {
+export function fontIndex(dirs) {
   const index = new Map();
   const walk = (dir, depth) => {
     let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }

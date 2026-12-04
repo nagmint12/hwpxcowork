@@ -6,6 +6,7 @@ import { HwpDocument, hwpxToHwpJson } from './helpers/rhwp.mjs';
 
 const manual = fs.readFileSync(new URL('../docs/manuals/01 따라하기 — 한글과 복사·붙여넣기.hwpx', import.meta.url));
 const shapes = fs.readFileSync(new URL('./fixtures/shapes_hangul.hwpx', import.meta.url));
+const codeOnly = fs.readFileSync(new URL('./fixtures/codes_hangul_codeonly.hwpx', import.meta.url));
 const section = async (bytes, index = 0) => (await JSZip.loadAsync(bytes)).file(`Contents/section${index}.xml`).async('string');
 const paragraphs = xml => {
   let depth = 0;
@@ -19,6 +20,29 @@ const paragraphs = xml => {
 const board = doc => JSON.parse(/<!--\[data-hwpjson\]([\s\S]*?)-->/.exec(doc.exportClipboardHancomHtml())[1]);
 const rectangle = model => Object.values(model.cs).find(c => c.rc?.ci === 611476835);
 const corners = rect => Array.from({ length: 4 }, (_, i) => [rect.rc[`x${i}`], rect.rc[`y${i}`]]);
+
+test('조판 부호만 고른 경우와 숨은 부호 뒤에서만 시작한 복사를 구별한다', async () => {
+  const doc = new HwpDocument(codeOnly);
+  try {
+    // 한/글 2022 블록 재저장 실측: 보기를 켜고 Shift+오른쪽으로 부호를 고르면 들어간다.
+    // 보기를 끈 상태의 Home → 다음 문단 시작은 부호 뒤에서 출발한다.
+    for (const [para, name] of [[25, 'tbl'], [35, 'newNum'], [37, 'bookmark'], [49, 'rect']]) {
+      const tag = new RegExp(`<hp:${name}\\b`);
+      doc.copyCodeGap(0, para, '', 0, 0, 1);
+      assert.match(await section(doc.exportClipboardHwpx()), tag);
+      assert.equal(doc.getClipboardText(), '', '조판 부호의 화면 문자열은 복사하지 않는다');
+      doc.copySelection(0, para, 0, para + 1, 0, true);
+      assert.doesNotMatch(await section(doc.exportClipboardHwpx()), tag);
+      doc.copySelection(0, para, 0, para + 1, 0);
+      assert.match(await section(doc.exportClipboardHwpx()), tag, '두 문단을 포함하는 종전 API의 범위');
+    }
+    // 한/글에서 표시 여부에 관계 없이 글자처럼 취급하는 부호는 줄의 한 자리다.
+    for (const [para, name] of [[27, 'tbl'], [29, 'pic'], [43, 'footNote'], [55, 'equation']]) {
+      doc.copySelectionLogical(0, para, 0, para, 1);
+      assert.match(await section(doc.exportClipboardHwpx()), new RegExp(`<hp:${name}\\b`));
+    }
+  } finally { doc.free(); }
+});
 
 test('portable 복사는 원본 쪽 나누기를 보존하고 자동 경계는 HTML 표시 사본에만 싣는다', async () => {
   const doc = new HwpDocument(manual);

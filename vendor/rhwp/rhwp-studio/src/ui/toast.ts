@@ -32,15 +32,27 @@ export interface ToastOptions {
   confirmLabel?: string;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-03 알림은 오른쪽 아래(상태 표시줄 바로 위)에 띄운다. 종전 오른쪽 위(top 16px)는 좁은 창에서
+ * 메뉴 줄·리본을 덮어 — 사용자가 닫을 때까지 남는 '로컬 글꼴 사용' 알림이 '도구' 메뉴를 가렸다(운영 점검
+ * livecheck/RESULT.md 결함 3). 상태 표시줄이 숨겨졌으면 창 바닥에서 16px.
+ */
+function placeContainer(container: HTMLElement): void {
+  const bar = document.getElementById('status-bar');
+  const r = bar && bar.getClientRects().length ? bar.getBoundingClientRect() : null;
+  const above = r && r.height > 0 ? Math.max(0, window.innerHeight - r.top) : 0;
+  container.style.bottom = `${above + 12}px`;
+}
+
 function ensureContainer(): HTMLElement {
   let container = document.getElementById(CONTAINER_ID);
-  if (container) return container;
+  if (container) { placeContainer(container); return container; }
 
   container = document.createElement('div');
   container.id = CONTAINER_ID;
   container.style.position = 'fixed';
-  container.style.top = '16px';
   container.style.right = '16px';
+  placeContainer(container);
   container.style.zIndex = '21000';  // 모달 (10000~20000) 보다 위
   container.style.display = 'flex';
   container.style.flexDirection = 'column';

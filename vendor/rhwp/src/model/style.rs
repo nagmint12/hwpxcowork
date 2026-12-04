@@ -1046,6 +1046,8 @@ pub struct CharShapeMods {
     pub strike_shape: Option<u8>,
     /// 커닝 여부
     pub kerning: Option<bool>,
+    /// [hwpx-cowork] 2026-12-03 글꼴에 어울리는 빈칸(HWPX charPr useFontSpace, HWP5 속성 비트 25) — 글자 모양 창 확장 탭(감사 D5)
+    pub use_font_space: Option<bool>,
 }
 
 impl CharShapeMods {
@@ -1166,6 +1168,9 @@ impl CharShapeMods {
         if let Some(v) = self.kerning {
             cs.kerning = v;
         }
+        if let Some(v) = self.use_font_space {
+            cs.use_font_space = v;
+        }
         cs
     }
 }
@@ -1283,6 +1288,18 @@ impl ParaShapeMods {
         }
         if let Some(v) = self.english_break_unit {
             ps.attr1 = (ps.attr1 & !(0x03 << 5)) | ((v as u32 & 0x03) << 5);
+            // [hwpx-cowork] 2026-12-03 HWPX 원문 보존값(breakLatinWord)도 같은 단위로 맞춘다(감사 서식 D6).
+            // 직렬화(serializer/hwpx/header.rs)는 원문 보존값을 attr1 비트보다 먼저 쓰므로, 비트만 바꾸면 저장할 때
+            // 옛 값(대개 KEEP_WORD)으로 되돌아가 다시 열면 0 이었다. 토큰은 파서(parser/hwpx/header.rs breakSetting)의
+            // 거꿀 대응: 0 = KEEP_WORD, 1 = HYPHENATION, 2 = BREAK_WORD.
+            ps.break_latin_word = Some(
+                match v & 0x03 {
+                    1 => "HYPHENATION",
+                    2 => "BREAK_WORD",
+                    _ => "KEEP_WORD",
+                }
+                .to_string(),
+            );
         }
         if let Some(v) = self.korean_break_unit {
             ps.attr1 = (ps.attr1 & !(0x01 << 7)) | ((v as u32 & 0x01) << 7);
@@ -1312,6 +1329,31 @@ impl ParaShapeMods {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [hwpx-cowork] 2026-12-03 메뉴 대조 서식
+    #[test]
+    fn menu_parity_english_break_unit_updates_lexical_token() {
+        let base = ParaShape { break_latin_word: Some("KEEP_WORD".to_string()), ..ParaShape::default() };
+        for (unit, token) in [(1u8, "HYPHENATION"), (2, "BREAK_WORD"), (0, "KEEP_WORD")] {
+            let mods = ParaShapeMods { english_break_unit: Some(unit), ..ParaShapeMods::default() };
+            let ps = mods.apply_to(&base);
+            assert_eq!((ps.attr1 >> 5) & 0x03, unit as u32);
+            assert_eq!(ps.break_latin_word.as_deref(), Some(token));
+        }
+        // 다른 칸만 바꾸면 원문 보존값은 그대로
+        let mods = ParaShapeMods { margin_left: Some(100), ..ParaShapeMods::default() };
+        assert_eq!(mods.apply_to(&base).break_latin_word.as_deref(), Some("KEEP_WORD"));
+    }
+
+    #[test]
+    fn menu_parity_char_mods_use_font_space() {
+        let base = CharShape::default();
+        let on = CharShapeMods { use_font_space: Some(true), ..CharShapeMods::default() }.apply_to(&base);
+        assert!(on.use_font_space);
+        let off = CharShapeMods { use_font_space: Some(false), ..CharShapeMods::default() }.apply_to(&on);
+        assert!(!off.use_font_space);
+        assert!(CharShapeMods::default().apply_to(&on).use_font_space, "키가 없으면 그대로");
+    }
 
     #[test]
     fn border_width_table_is_a_lossless_bijection() {

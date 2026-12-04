@@ -16,7 +16,6 @@ import { shareUrlFromLine, signedByCloudflare, findCloudflared, installCloudflar
 import { RunnerManager, RUNNER_AIS, RUNNER_STATES, RUNNER_PAYLOAD_FILES, LOCAL_SERVER, serverAddress, runnerLine, redact, privateHost, hostLabel } from '../deploy/desktop/runners.mjs';
 import { personalConfig, sharedConfig } from '../deploy/portable/personal.mjs';
 import { parseWorkerArgs } from '../scripts/ai-worker.mjs';
-import { WORKER_PACKAGE_FILES } from '../server/worker-package.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temporary = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-desktop-win-'));
@@ -179,7 +178,7 @@ const TOKEN = 'remote-token-NEVER-IN-LOGS-0123456789';
 const LOCAL_TOKEN = 'local-admin-token-NEVER-IN-LOGS-9876';
 // safeStorage 대역: 되돌릴 수 있지만 평문이 보이지 않는 암호문
 const vault = { available: () => true, encrypt: (text) => `sealed:${Buffer.from(text).reverse().toString('base64')}`, decrypt: (sealed) => Buffer.from(String(sealed).slice(7), 'base64').reverse().toString() };
-function fakeFetch({ me = { name: '홍길동', role: 'editor' }, meStatus = 200, config = { features: { mcp2: true, mcp3: true } }, meText = null } = {}) {
+function fakeFetch({ me = { name: '홍길동', role: 'editor' }, meStatus = 200, config = { features: { mcp3: true, mcp2: false, mcpDefault: 'v3', runnerRest: 1 } }, meText = null } = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), auth: init.headers?.Authorization || null, redirect: init.redirect });
@@ -287,10 +286,10 @@ test('다른 서버 추가: /api/me·/api/config 확인 → 토큰은 safeStorag
   try {
     const { m, runners, calls } = manager(dir);
     const server = await m.addServer({ url: 'https://cowork.example.com/mcp', token: ` ${TOKEN} ` });
-    assert.deepEqual([server.url, server.host, server.user, server.roleLabel, server.mcp2], ['https://cowork.example.com/', 'cowork.example.com', '홍길동', '편집자', true]);
+    assert.deepEqual([server.url, server.host, server.user, server.roleLabel, server.mcp3], ['https://cowork.example.com/', 'cowork.example.com', '홍길동', '편집자', true]);
     assert.deepEqual(calls.map((c) => [new URL(c.url).pathname, c.auth, c.redirect]), [['/api/me', `Bearer ${TOKEN}`, 'error'], ['/api/config', null, 'error']], '토큰은 /api/me 머리글로만');
     const runner = m.addRunner({ ai: 'codex', server: server.id });
-    assert.deepEqual([runner.mcp, runner.autoStart, runner.state, runner.stateLabel], [3, true, 'off', '꺼짐'], '기본: TSV 연결(v3)·자동 시작');
+    assert.deepEqual([runner.mcp, runner.autoStart, runner.state, runner.stateLabel], [3, true, 'off', '꺼짐'], '기본: MCP v3·자동 시작');
     await m.start(runner.id);
     const child = runners.children[0];
     assert.deepEqual(child.args, ['--provider', 'codex', '--url', 'https://cowork.example.com/mcp', '--mcp', '3']);
@@ -438,13 +437,18 @@ test('실행기 추가·설정 화면에는 연결 고르기가 없고, 추가 �
   assert.match(js, /MCP v3 미지원/, '서버 목록은 MCP v3 지원 여부를 보인다');
 });
 
-test('앱 인자는 실제 ai-worker 가 받는 꼴이다(토큰은 환경 변수): codex·claude-code 의 --mcp 2/1 은 v3(3)로 받는다(2026-12-03), Google CLI 는 MCP 없이', () => {
+test('앱 인자는 실제 ai-worker 가 받는 꼴이다(토큰은 환경 변수): 4개 실행기 모두 --mcp 3, 예전 값 --mcp 1·2 는 받되 v3', () => {
   const env = { HWPX_COWORK_TOKEN: TOKEN };
-  const codex = parseWorkerArgs(['--provider', 'codex', '--url', 'https://cowork.example.com/mcp', '--mcp', '2'], env);
-  assert.deepEqual([codex.provider, codex.url, codex.mcp, codex.token], ['codex', 'https://cowork.example.com/mcp', '3', TOKEN]);
-  assert.equal(parseWorkerArgs(['--provider', 'claude-code', '--url', 'http://127.0.0.1:47123/mcp', '--mcp', '1'], env).mcp, '3');
-  for (const ai of ['gemini-cli', 'antigravity']) assert.equal(parseWorkerArgs(['--provider', ai, '--url', 'https://cowork.example.com/mcp'], env).provider, ai);
+  const codex = parseWorkerArgs(['--provider', 'codex', '--url', 'https://cowork.example.com/mcp', '--mcp', '3'], env);
+  assert.deepEqual([codex.provider, codex.url, codex.mcp, codex.token, codex.mcpNote], ['codex', 'https://cowork.example.com/mcp', '3', TOKEN, null]);
+  for (const old of ['1', '2']) {
+    const parsed = parseWorkerArgs(['--provider', 'claude-code', '--url', 'http://127.0.0.1:47123/mcp', '--mcp', old], env);
+    assert.equal(parsed.mcp, '3', `--mcp ${old} 도 v3`); assert.match(parsed.mcpNote, /v3 만 지원/);
+  }
+  assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--url', 'https://cowork.example.com/mcp', '--mcp', '4'], env), /--mcp/);
+  for (const ai of ['gemini-cli', 'antigravity']) assert.deepEqual([parseWorkerArgs(['--provider', ai, '--url', 'https://cowork.example.com/mcp', '--mcp', '3'], env).provider, parseWorkerArgs(['--provider', ai, '--url', 'https://cowork.example.com/mcp'], env).mcp], [ai, '3']);
   assert.deepEqual(Object.keys(RUNNER_AIS), ['codex', 'claude-code', 'gemini-cli', 'antigravity']);
+  assert.ok(Object.values(RUNNER_AIS).every((ai) => ai.mcp === true), '4개 실행기 모두 MCP 연결');
   assert.deepEqual(Object.values(RUNNER_STATES), ['꺼짐', '준비', '연결됨', '처리 중', '대기', '오류']);
 });
 
@@ -461,7 +465,7 @@ test('상태: 준비 → 연결됨(사용자) → 처리 중 → 연결됨, 연�
     assert.equal(view(m, runner.id).state, 'preparing'); assert.equal(view(m, runner.id).active, true);
     child.say('관리자의 요청을 처리합니다.'); child.say('자동 처리를 시작했습니다. 종료하려면 Ctrl+C를 누르세요.'); await settle();
     assert.deepEqual([view(m, runner.id).state, view(m, runner.id).user, view(m, runner.id).serverLabel], ['connected', '관리자', '이 앱의 서버']);
-    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
+    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();   // server/worker.js 가 실제로 남기는 줄(2026-12-03)
     assert.equal(view(m, runner.id).stateLabel, '처리 중');
     child.say('요청 알림 연결을 다시 시도합니다.'); await settle();
     assert.equal(view(m, runner.id).state, 'working', '처리 중에는 알림 재연결로 바꾸지 않는다');
@@ -470,7 +474,7 @@ test('상태: 준비 → 연결됨(사용자) → 처리 중 → 연결됨, 연�
     child.say('중앙 서버 연결을 확인한 뒤 다시 시도합니다.'); await settle();
     assert.equal(view(m, runner.id).state, 'waiting');
     assert.equal(timers.run(45000), 1); assert.equal(view(m, runner.id).state, 'connected', '조용해지면 다시 연결됨');
-    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();
+    child.say('Claude Code가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.'); await settle();   // server/worker.js 가 실제로 남기는 줄(2026-12-03)
     child.say('개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code) 또는 API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.'); await settle();
     assert.equal(view(m, runner.id).state, 'connected', '요청 실패 뒤에도 실행기는 계속 연결됨');
     const lines = m.lines(runner.id).map((l) => l.text);
@@ -733,7 +737,7 @@ test('진짜 프로세스: setup-worker(그대로) + 가짜 ai-worker — 상태
   } finally { await host.stop(); cleanup(dir); }
 });
 
-// ── 2026-11-17 루트 bat 정리: 공개판은 앱의 AI 실행기와 서버 시작 명령을 사용한다. ──
+// ── 2026-11-17 루트 bat 정리: 아래 bat 을 지우고 앱(AI 실행기 창·운영 방식)이 같은 일을 한다(사본: backups/v2_default_gui_2026-11-17/) ──
 //   start-codex-agent(-v2)·start-claude-worker(-v2)·start-gemini-agent·start-antigravity-agent·start-google-agent → [AI → 실행기 관리]의 실행기
 //   start-server·stop-server → 앱이 자기 서버를 켜고 끈다(혼자/함께 쓰기), 개발 폴더는 npm start(server/launcher.js)·node server/control-cli.js stop
 //   start-tunnel → [함께 쓰기 → 외부 접속 열기](scripts/quick-tunnel.mjs), start-https → 서버 감시 작업이 https/run-https.mjs 를 띄운다(docs/SERVER_RECOVERY.md)
@@ -745,28 +749,27 @@ const REMOVED_BATS = {
   'start-gemini-agent.bat': { ai: 'gemini-cli' }, 'start-antigravity-agent.bat': { ai: 'antigravity' }, 'start-google-agent.bat': { ai: 'gemini-cli' },
   'start-server.bat': null, 'stop-server.bat': null, 'start-tunnel.bat': null, 'start-https.bat': null,
 };
-test('공개 배포는 폐기된 루트 bat 대신 앱 실행기와 지원되는 명령을 제공한다', async () => {
-  const manifests = [...RUNNER_PAYLOAD_FILES, ...WORKER_PACKAGE_FILES];
+test('지운 실행기 bat 은 저장소·공개 목록에 없고 사본은 backups/ 에 있다', () => {
   for (const name of Object.keys(REMOVED_BATS)) {
     assert.equal(fs.existsSync(path.join(root, name)), false, `${name} 은 지웠다`);
-    assert.ok(!manifests.includes(name), `실행기 배포 목록에 ${name} 없음`);
+    assert.ok(fs.existsSync(path.join(root, 'backups/v2_default_gui_2026-11-17', name)), `${name} 사본`);
   }
-  const { scripts } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(scripts.start, 'node server/launcher.js');
-  assert.equal(scripts.worker, 'node scripts/ai-worker.mjs');
-  for (const file of ['server/launcher.js', 'server/control-cli.js', 'scripts/quick-tunnel.mjs', 'scripts/setup-worker.mjs', 'scripts/ai-worker.mjs']) {
-    assert.ok(fs.statSync(path.join(root, file)).isFile(), file);
-  }
+  const exportList = fs.readFileSync(path.join(root, 'scripts/export-public-repo.mjs'), 'utf8');
+  for (const name of Object.keys(REMOVED_BATS)) assert.ok(!exportList.includes(`'${name}'`), `공개 목록에 ${name} 없음`);
+});
+
+// 2026-12-03: MCP 는 v3 하나 — 예전 bat 의 --mcp 1·2(예전 연결)는 앱 실행기에서 받기만 하고 늘 --mcp 3 으로 띄운다
+test('지운 실행기 bat 이 하던 일을 앱 실행기가 같은 실행기로 한다 — 연결은 늘 --mcp 3, 토큰은 환경 변수', async () => {
   const dir = temporary();
   try {
     const { m, runners } = manager(dir);
     for (const [name, want] of Object.entries(REMOVED_BATS)) {
       if (!want || name === 'start-google-agent.bat') continue;
       const runner = m.snapshot().runners.find((r) => r.ai === want.ai) || m.addRunner({ ai: want.ai, server: LOCAL_SERVER, mcp: want.mcp ?? 3 });
-      if (want.mcp) m.updateRunner(runner.id, { mcp: want.mcp });
+      if (want.mcp) assert.equal(m.updateRunner(runner.id, { mcp: want.mcp }).mcp, 3, `${name}: 예전 연결 값은 받기만 한다`);
       await m.start(runner.id);
       const child = runners.children.at(-1);
-      // 4개 실행기(codex·claude-code·gemini-cli·antigravity) 모두 동일한 --mcp 옵션을 넘긴다
+      // 4개 실행기(codex·claude-code·gemini-cli·antigravity) 모두 같은 --mcp 3 을 넘긴다
       assert.deepEqual(child.args, ['--provider', want.ai, '--url', 'http://127.0.0.1:47123/mcp', '--mcp', '3'], name);
       assert.equal(child.env.HWPX_COWORK_TOKEN, LOCAL_TOKEN, `${name}: setx 로 둔 토큰 대신 앱이 환경 변수로`);
       await m.stop(runner.id);

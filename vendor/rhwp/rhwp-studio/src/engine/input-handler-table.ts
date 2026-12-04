@@ -5,11 +5,13 @@ import { isBodyControl } from './picture-hit-policy';
 import { MoveTableCommand, MovePictureCommand, MoveShapeCommand } from './command';
 import { getObjectProperties, setObjectProperties } from './input-handler-picture';
 import type { CellBbox } from '@/core/types';
-import type { TableCellResizeResult, TableCellResizeUpdate, TableColumnBoundaryDrag, WasmBridge } from '@/core/wasm-bridge';
+import type { TableCellResizeResult, TableCellResizeUpdate, TableColumnBoundaryDrag, TableResizeRequest, WasmBridge } from '@/core/wasm-bridge';
+import { fixedHeightBoundary, fromRenderedRows, tableBridge } from './table-object-resize';
 import type { TableRef } from './table-bbox-cache';
 import type { BorderEdge } from './table-resize-renderer';
 import {
   buildColumnResizeUpdates,
+  KEYBOARD_RESIZE_DELTA_HWP,
   findResizeCompensationNeighbors,
   type CellSelectionRange,
   type LocalResizeUpdate,
@@ -81,7 +83,7 @@ function resolveResizeDrag(state: {
   return { deltaHwpUnit, isClick, markerPos };
 }
 
-function selectTableObjectFromResize(this: any, tableRef: TableRef): void {
+export function selectTableObjectFromResize(this: any, tableRef: TableRef): void {
   this.cursor.clearSelection();
   this.cursor.exitCellSelectionMode();
   this.cellSelectionRenderer?.clear();
@@ -109,7 +111,7 @@ function selectTableObjectFromResize(this: any, tableRef: TableRef): void {
 export function startTableMoveFromBorder(
   this: any, tableRef: TableRef, pageIndex: number, pageX: number, pageY: number,
 ): boolean {
-  if (!tableRef || (tableRef.path && tableRef.path.length > 1)) return false;
+  if (!tableRef || this.isFormMode?.() || (tableRef.path && tableRef.path.length > 1)) return false;
   selectTableObjectFromResize.call(this, tableRef);
   this.isMoveDragging = true;
   this.moveDragState = {
@@ -251,8 +253,11 @@ export function startResizeDrag(this: any,
   edge: BorderEdge,
   pageX: number, pageY: number,
   pageBboxes: CellBbox[],
+  modifiers?: MouseEvent,
 ): void {
   if (!this.cachedTableRef || !this.cachedCellBboxes || !this.tableResizeRenderer) return;
+  const ref: TableRef = this.cachedTableRef;
+  if (this.isFormMode?.() || tableBridge(this.wasm, ref).getTableProperties(ref.sec, ref.ppi, ref.ci).sizeProtect) return;
   if (isTableMoveBorderAt(this, edge, pageBboxes, this.cachedTableRef)
     && startTableMoveFromBorder.call(this, this.cachedTableRef, edge.pageIndex, pageX, pageY)) return;
 
@@ -261,11 +266,14 @@ export function startResizeDrag(this: any,
   let columnMarkerScale = 1;
   let resizeBounds: { min: number; max: number };
   let affectedCellIndices: number[] = [];
+  const mode = modifiers?.shiftKey ? 'cell' : modifiers?.ctrlKey || modifiers?.metaKey ? 'grow' : null;
+  let picked: {cellIdx:number; side:'start'|'end'} | undefined;
   if (edge.type === 'col') {
     // [hwpx-cowork] 2026-11-27 E1: 열 경계 끌기는 그 경계를 공유하는 모든 행 — 한/글 2022 실측
     // 쪽 좌표에서는 경계의 셀과 방향만 찾는다. 수정 대상은 엔진이 표 모델에서 구한다.
     if (!edge.anchor) return;
     const { x, cellIdx, side } = edge.anchor;
+    picked = {cellIdx, side};
     borderOriginalPos = x;
     columnDrag = {
       cellIdx,
@@ -273,7 +281,10 @@ export function startResizeDrag(this: any,
       widthDelta: 0,
       selection: this.cursor.isInCellSelectionMode() ? this.cursor.getSelectedCellRange() : null,
     };
-    const ref: TableRef = this.cachedTableRef;
+    if (mode === 'cell') {
+      const cell = pageBboxes.find(b => b.cellIdx === cellIdx);
+      if (cell) columnDrag.selection = {startRow:cell.row, endRow:cell.row, startCol:cell.col, endCol:cell.col};
+    }
     const path = ref.path?.length ? ref.path : [{ controlIndex: ref.ci, cellIndex: 0, cellParaIndex: 0 }];
     try {
       // [hwpx-cowork] E1 e: 오른쪽선 미리보기는 그 쪽에서 엔진이 표를 놓는 정렬을 따른다(안쪽·바깥쪽은 홀짝 쪽).
@@ -291,21 +302,26 @@ export function startResizeDrag(this: any,
     const line = rowLines.find((l: { index: number }) => l.index === edge.index);
     if (!line) return;
     borderOriginalPos = line.y;
-    const rowTarget = findRowResizeTarget(pageX, pageY, this.cachedCellBboxes, borderOriginalPos);
+    const rowTarget = findRowResizeTarget(pageX, pageY, pageBboxes, borderOriginalPos);
     if (!rowTarget) return;
-    const targetBox = this.cachedCellBboxes.find((box: CellBbox) => box.cellIdx === rowTarget.cellIdx);
+    picked = rowTarget;
+    const targetBox = pageBboxes.find(box => box.cellIdx === rowTarget.cellIdx);
     if (!targetBox) return;
     const boundaryRow = rowTarget.side === 'end' ? targetBox.row + targetBox.rowSpan : targetBox.row;
     const targetCoord = Math.round(rowTarget.side === 'end' ? targetBox.y + targetBox.h : targetBox.y);
-    const aligned = this.cachedCellBboxes.filter((box: CellBbox) =>
+    const aligned = pageBboxes.filter((box: CellBbox) =>
       box.row + box.rowSpan === boundaryRow && Math.abs(Math.round(box.y + box.h) - targetCoord) <= 1);
-    const candidates = aligned.length > 0 ? aligned : this.cachedCellBboxes.filter((box: CellBbox) =>
+    const candidates = aligned.length > 0 ? aligned : pageBboxes.filter((box: CellBbox) =>
       Math.abs(Math.round((box.y + box.h) * 10) / 10 - Math.round(borderOriginalPos * 10) / 10) <= 1);
     affectedCellIndices = [...new Set<number>(candidates.map((box: CellBbox) => box.cellIdx))];
     if (affectedCellIndices.length === 0) return;
     resizeBounds = computeResizePositionBounds(this, edge, pageBboxes);
   }
 
+  if (mode === 'grow') {
+    resizeBounds.max = Infinity; // 이웃을 줄이지 않으므로 다음 괘선은 상한이 아니다.
+    columnMarkerScale = 1;
+  }
   this.isResizeDragging = true;
   this.resizeDragState = {
     edge,
@@ -314,6 +330,7 @@ export function startResizeDrag(this: any,
     pageBboxes,
     affectedCellIndices,
     columnDrag,
+    mode, picked,
     pointerStartX: pageX,
     pointerStartY: pageY,
     columnMarkerScale,
@@ -383,6 +400,15 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
     const shouldSelectTable = state.edge.type === 'col' && state.edge.index === 0;
     const tableRef = { ...state.tableRef };
     this.cleanupResizeDrag();
+    if (state.mode && this.cursor.isInCellSelectionMode()) {
+      const rc = this.hitTestCellRowCol(e);
+      if (rc) {
+        if (state.mode === 'cell') this.cursor.shiftSelectCell(rc.row, rc.col);
+        else this.cursor.ctrlToggleCell(rc.row, rc.col);
+        this.updateCellSelection();
+      }
+      return;
+    }
     if (shouldSelectTable) {
       selectTableObjectFromResize.call(this, tableRef);
     }
@@ -390,9 +416,15 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
   }
 
   const inCellSel = this.cursor.isInCellSelectionMode();
-  let updates: TableCellResizeUpdate[] | TableColumnBoundaryDrag;
+  let updates: TableResizeRequest;
 
-  if (state.edge.type === 'col') {
+  if (state.mode && state.picked) {
+    const cell = state.pageBboxes.find((b: CellBbox) => b.cellIdx === state.picked.cellIdx);
+    const request = cell && modifiedBoundaryRequest(this.wasm, state.tableRef, state.edge.type, cell, state.picked.side,
+      {startRow:cell.row, endRow:cell.row, startCol:cell.col, endCol:cell.col}, state.mode, deltaHwpUnit);
+    if (!request) { this.cleanupResizeDrag(); return; }
+    updates = request;
+  } else if (state.edge.type === 'col') {
     if (!state.columnDrag || deltaHwpUnit === 0) {
       this.cleanupResizeDrag();
       return;
@@ -421,16 +453,20 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
     updates = rowUpdates;
   }
 
+  if (state.edge.type === 'row' && (Array.isArray(updates) || 'boundary' in updates)) {
+    updates = fromRenderedRows(this.wasm, state.tableRef, state.bboxes, updates);
+  }
   // WASM 배치 API 호출 (복합 셀 보상 변경은 스냅샷으로 Undo 기록)
   try {
     let result: TableCellResizeResult | undefined;
+    const fixed = fixedHeightBoundary(state.tableRef, state.bboxes, updates);
     this.executeOperation({
       kind: 'snapshot',
       operationType: 'resizeTableCells',
       // [hwpx-cowork] 가로선 이동은 문단 원문을 보존하며 격자·줄 기록만 이력에 필요하다.
-      captureBefore: !Array.isArray(updates) && !(state.tableRef.path?.length > 1)
+      captureBefore: !Array.isArray(updates) && 'widthDelta' in updates && !(state.tableRef.path?.length > 1)
         ? (wasm: any) => wasm.saveTableWidthUndo(state.tableRef.sec, state.tableRef.ppi, state.tableRef.ci)
-        : undefined,
+        : fixed?.capture,
       operation: (wasm: any) => {
         // [#7189] 중첩 표는 경로로 확정한다. 평면 API 는 `(sec, ppi, ci)` 로 최외곽 표만
         // 가리켜, 안쪽 표에서 얻은 셀 번호가 **바깥 표에 적용**된다.
@@ -450,11 +486,13 @@ export function finishResizeDrag(this: any, e: MouseEvent): void {
             updates,
           );
         }
+        if (result?.moved !== false && fixed && !fixed.fits(wasm)) result = { ok: true, moved: false };
         return result?.moved === false ? null : this.cursor.getPosition();
       },
     });
     if (result?.moved !== false && inCellSel) {
       if (result?.columnChanges?.length) this.cursor.remapCellSelectionColumns(result.columnChanges);
+      if (result?.rowChanges?.length) this.cursor.remapCellSelectionColumns(result.rowChanges, true);
       this.updateCellSelection();
     } else if (result?.movedTable) {
       selectTableObjectFromResize.call(this, state.tableRef);
@@ -665,7 +703,7 @@ export function finishImagePlacement(this: any, e: MouseEvent): void {
 
 export function moveSelectedTable(this: any, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
   const ref = this.cursor.getSelectedTableRef();
-  if (!ref) return;
+  if (!ref || this.isFormMode?.()) return;
 
   const step = Math.round(this.gridStepMm * 7200 / 25.4); // mm → HWPUNIT
   let deltaH = 0;
@@ -678,6 +716,10 @@ export function moveSelectedTable(this: any, key: 'ArrowUp' | 'ArrowDown' | 'Arr
   }
 
   try {
+    if (ref.cellPath?.length > 1) {
+      moveNestedTable(this, {...ref, path:ref.cellPath}, deltaH, deltaV);
+      return;
+    }
     const result = this.wasm.moveTableOffset(ref.sec, ref.ppi, ref.ci, deltaH, deltaV);
     // Undo 기록
     this.executeOperation({ kind: 'record', command:
@@ -750,8 +792,12 @@ export function finishMoveDrag(this: any): void {
 
   // [hwpx-cowork] moveTableOffset은 문서 조판을 동반하므로 놓을 때만 호출한다.
   const { tableRef: ref, totalDeltaH, totalDeltaV } = state;
-  if (totalDeltaH || totalDeltaV) {
+  if ((totalDeltaH || totalDeltaV) && !this.isFormMode?.()) {
     try {
+      if (ref.path?.length > 1) {
+        moveNestedTable(this, ref, totalDeltaH, totalDeltaV);
+        return;
+      }
       const result = this.wasm.moveTableOffset(ref.sec, ref.ppi, ref.ci, totalDeltaH, totalDeltaV);
       if (result.ppi !== ref.ppi || result.ci !== ref.ci) {
         this.cursor.updateSelectedTableRef(ref.sec, result.ppi, result.ci);
@@ -780,6 +826,102 @@ export function finishMoveDrag(this: any): void {
   }
 }
 
+function moveNestedTable(self: any, ref: TableRef, dx: number, dy: number): void {
+  const addr: [number, number, number] = [ref.sec, ref.ppi, ref.ci];
+  const props = tableBridge(self.wasm, ref).getTableProperties(...addr);
+  if (props.treatAsChar) return;
+  self.executeOperation({kind:'snapshot', operationType:'moveNestedTable', operation(wasm: WasmBridge) {
+    tableBridge(wasm, ref).setTableProperties(...addr, {horzOffset:(props.horzOffset ?? 0) + dx, vertOffset:(props.vertOffset ?? 0) + dy});
+    return self.cursor.getPosition();
+  }});
+}
+
+// [hwpx-cowork] 같은 경계를 마우스와 글쇠로 고친 결과가 저장·재열기 후에도 같아야 한다.
+function modifiedBoundaryRequest(
+  wasm: WasmBridge, ref: TableRef, axis: 'col' | 'row', cell: CellBbox,
+  side: 'start' | 'end', range: CellSelectionRange, mode: 'grow' | 'cell' | 'line', delta: number,
+): TableResizeRequest | null {
+  if (!delta) return null;
+  const model = tableBridge(wasm, ref);
+  const addr: [number, number, number] = [ref.sec, ref.ppi, ref.ci];
+  const dims = model.getTableDimensions(...addr);
+  const horizontal = axis === 'col';
+  const start = horizontal ? cell.col : cell.row;
+  const boundary = start + (side === 'start' ? 0 : horizontal ? cell.colSpan : cell.rowSpan);
+  const count = horizontal ? dims.colCount : dims.rowCount;
+  if (!boundary || (boundary >= count && mode !== 'grow')) return null;
+  if (mode === 'grow') {
+    const cells: number[] = [];
+    for (let i = 0; i < dims.cellCount; i++) {
+      const info = model.getCellInfo(...addr, i);
+      const start = horizontal ? info.col : info.row;
+      const span = horizontal ? info.colSpan : info.rowSpan;
+      if (start >= boundary || start + span < boundary) continue;
+      cells.push(i);
+      if (delta < 0) {
+        const size = model.getCellProperties(...addr, i);
+        const extent = horizontal ? size.width : Math.max(size.height, pagePxToHu(cell.h) / Math.max(1, cell.rowSpan));
+        delta = Math.max(delta, Math.min(0, MIN_TABLE_CELL_SIZE_HWP - extent));
+      }
+    }
+    return cells.length && delta
+      ? cells.map(cellIdx => horizontal ? { cellIdx, widthDelta: delta } : { cellIdx, heightDelta: delta })
+      : null;
+  }
+  if (horizontal) return { cellIdx: cell.cellIdx, side, widthDelta: delta, selection: mode === 'cell' ? range : null };
+  return {
+    boundary,
+    startCol: mode === 'cell' ? range.startCol : 0,
+    endCol: mode === 'cell' ? range.endCol : dims.colCount - 1,
+    heightDelta: delta,
+  };
+}
+
+export function resizeCellBoundaryByKey(self: any, key: ResizeArrowKey, mode: 'cell' | 'line' | 'grow'): void {
+  const ctx = self.cursor.getCellTableContext();
+  if (!ctx || self.isFormMode?.()) return;
+  const ref = { ...ctx, path: ctx.cellPath };
+  const addr: [number, number, number] = [ctx.sec, ctx.ppi, ctx.ci];
+  const model = tableBridge(self.wasm, ref);
+  if (model.getTableProperties(...addr).sizeProtect) return;
+  const last = ctx.cellPath?.at(-1)?.cellIndex ?? self.cursor.getPosition().cellIndex;
+  if (last == null) return;
+  const caret = model.getCellInfo(...addr, last);
+  const selected = self.cursor.getSelectedCellRange();
+  let range = selected ?? { startRow: caret.row, endRow: caret.row, startCol: caret.col, endCol: caret.col };
+  const focus = self.cursor.getCellSelectionFocus();
+  if (focus && self.cursor.getExcludedCells().size) {
+    range = { startRow: focus.row, endRow: focus.row, startCol: focus.col, endCol: focus.col };
+  }
+  const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+  const targetRow = horizontal ? range.startRow : range.endRow;
+  const targetCol = horizontal ? range.endCol : range.startCol;
+  const boxes: CellBbox[] = model.getTableCellBboxes(...addr);
+  const cell = boxes.find(b => b.row <= targetRow && targetRow < b.row + b.rowSpan &&
+    b.col <= targetCol && targetCol < b.col + b.colSpan);
+  if (!cell) return;
+  const delta = (key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1) * KEYBOARD_RESIZE_DELTA_HWP;
+  const request = modifiedBoundaryRequest(self.wasm, ref, horizontal ? 'col' : 'row', cell, 'end', range, mode, delta);
+  if (!request) return;
+  const resize = !horizontal && (Array.isArray(request) || 'boundary' in request)
+    ? fromRenderedRows(self.wasm, ref, boxes, request) : request;
+  const fixed = fixedHeightBoundary(ref, boxes, resize);
+  let result: TableCellResizeResult | undefined;
+  self.executeOperation({
+    kind: 'snapshot', operationType: 'resizeCellBoundary', captureBefore: fixed?.capture,
+    operation(wasm: WasmBridge) {
+      result = tableBridge(wasm, ref).resizeTableCells(...addr, resize);
+      if (result.moved !== false && fixed && !fixed.fits(wasm)) result = { ok: true, moved: false };
+      return result.moved === false ? null : self.cursor.getPosition();
+    },
+  });
+  if (selected) {
+    if (result?.columnChanges?.length) self.cursor.remapCellSelectionColumns(result.columnChanges);
+    if (result?.rowChanges?.length) self.cursor.remapCellSelectionColumns(result.rowChanges, true);
+    self.updateCellSelection();
+  }
+}
+
 /** 세 모드 공통: 셀 bbox 조회 → 빌더 → snapshot 라우팅. */
 function applyKeyboardResize(
   this: any,
@@ -789,7 +931,7 @@ function applyKeyboardResize(
 ): void {
   const ctx = this.cursor.getCellTableContext();
   const range = this.cursor.getSelectedCellRange();
-  if (!ctx || !range) return;
+  if (!ctx || !range || this.isFormMode?.() || tableBridge(this.wasm, {...ctx, path:ctx.cellPath}).getTableProperties(ctx.sec, ctx.ppi, ctx.ci).sizeProtect) return;
 
   // [#7442] 중첩 표 컨텍스트는 경로 API로 bbox를 얻고 경로 API로 적용한다 —
   // 평면 질의는 최외곽 표를 가리켜 Ctrl+방향키가 바깥 표 칸을 재는 결함이 있었다.
@@ -805,6 +947,7 @@ function applyKeyboardResize(
 
   const updates = build(bboxes, range, key);
   if (updates.length === 0) return;
+  const request = fromRenderedRows(this.wasm, { ...ctx, path: ctx.cellPath }, bboxes, updates);
 
   try {
     this.executeOperation({
@@ -812,9 +955,9 @@ function applyKeyboardResize(
       operationType,
       operation: (wasm: any) => {
         if (nestedPathJson) {
-          wasm.resizeTableCellsByPath(ctx.sec, ctx.ppi, nestedPathJson, updates);
+          wasm.resizeTableCellsByPath(ctx.sec, ctx.ppi, nestedPathJson, request);
         } else {
-          wasm.resizeTableCells(ctx.sec, ctx.ppi, ctx.ci, updates);
+          wasm.resizeTableCells(ctx.sec, ctx.ppi, ctx.ci, request);
         }
         return this.cursor.getPosition();
       },
@@ -833,9 +976,9 @@ export function resizeCellByKeyboard(this: any, key: ResizeArrowKey): void {
 /** 전체 표 비율 리사이즈 (phase 3, Ctrl+방향키) */
 export function resizeTableProportional(this: any, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
   const ctx = this.cursor.getCellTableContext();
-  if (!ctx) return;
+  if (!ctx || this.isFormMode?.() || tableBridge(this.wasm, {...ctx, path:ctx.cellPath}).getTableProperties(ctx.sec, ctx.ppi, ctx.ci).sizeProtect) return;
 
-  const DELTA = 200; // 1 키스트로크 당 200 HWPUNIT
+  const DELTA = KEYBOARD_RESIZE_DELTA_HWP;
   const isHoriz = (key === 'ArrowLeft' || key === 'ArrowRight');
   const delta = (key === 'ArrowRight' || key === 'ArrowDown') ? DELTA : -DELTA;
 
@@ -862,14 +1005,15 @@ export function resizeTableProportional(this: any, key: 'ArrowUp' | 'ArrowDown' 
       }
     }
 
+    const request = fromRenderedRows(this.wasm, { ...ctx, path: ctx.cellPath }, bboxes, updates);
     this.executeOperation({
       kind: 'snapshot',
       operationType: 'resizeTableProportional',
       operation: (wasm: any) => {
         if (nestedPathJson) {
-          wasm.resizeTableCellsByPath(ctx.sec, ctx.ppi, nestedPathJson, updates);
+          wasm.resizeTableCellsByPath(ctx.sec, ctx.ppi, nestedPathJson, request);
         } else {
-          wasm.resizeTableCells(ctx.sec, ctx.ppi, ctx.ci, updates);
+          wasm.resizeTableCells(ctx.sec, ctx.ppi, ctx.ci, request);
         }
         return this.cursor.getPosition();
       },

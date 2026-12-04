@@ -351,7 +351,7 @@ const ProposalBody = {
     <div class="rc-opt" v-for="(p, i) in list" :key="p.pid" :data-pid="p.pid" :data-rid="p.rid">
       <div class="rc-opt-h muted" v-if="list.length > 1">안 {{ p.option || i + 1 }} <span>#{{ p.pid }}</span></div>
       <template v-if="p.type==='table'"><div class="muted">이 문단 뒤에 표 {{ p.table?.rows?.length || 0 }}×{{ p.table?.rows?.[0]?.length || 0 }}</div><TablePreview v-if="open" :table="p.table"/></template>
-      <div v-else-if="p.type==='toc'" class="difftext" :class="{clamp: !open}"><span class="muted">차례 새로 고침</span>{{ tocNote(p) }}</div>
+      <div v-else-if="p.type==='toc'" class="difftext" :class="{clamp: !open}"><span class="muted">{{ p.toc?.create ? '차례 만들기' : '차례 새로 고침' }}</span>{{ tocNote(p) }}</div>
       <div v-else-if="p.type==='table_edit'" class="difftext" :class="{clamp: !open}"><span class="muted">표{{ p.tableEdit?.caption ? ' 「' + p.tableEdit.caption + '」' : '' }} 고치기: </span>{{ (p.tableEdit?.labels || []).join(', ') }}</div>
       <div v-else-if="p.type==='delete'" class="difftext"><span class="muted">이 문단의 개체 지우기: </span>{{ deleteNote(p) }}</div>
       <div v-else-if="p.type==='page_layout'" class="difftext"><span class="muted">{{ p.pageLayout?.title || '쪽 구성' }}: </span>{{ (p.pageLayout?.labels || []).join(', ') }}</div>

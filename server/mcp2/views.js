@@ -40,6 +40,111 @@ function styleIdOf(doc, ref) {
   try { const { sec, p } = doc.resolve(ref); return (/\sstyleIDRef="(\d+)"/.exec(sec.xml.slice(p.start, p.start + 400)) || [])[1] ?? null; } catch { return null; }
 }
 
+// ── 자동 글머리·번호 표지(2026-12-04 — 검토 보기 갈래) ──
+// 문단 모양(paraPr heading)의 자동 글머리(BULLET)·번호(NUMBER)·개요 번호(OUTLINE)는 글이 아니라 속성이라 text·TSV 에 보이지 않았다.
+// 실제 운영 일: 요약 스타일에 자동 '-' 가 있는데 AI 가 글에도 '- ' 를 써 화면에 '- -' 로 찍혔고, 최종 검토도 글만 읽어 못 찾았다.
+// → 본문 문단 줄 앞(스타일 표지 뒤)에 ⟪자동 -⟫·⟪자동 1.⟫ 을 붙이고, 글이 같은(또는 글머리 꼴의) 기호로 시작하면 '· 글과 겹침'.
+// 번호 값은 본문 문단 차례로 센 어림이다(번호 목록 id·수준별 카운터, 더 깊은 수준은 새로 — 한/글의 '새 번호로 시작'·표 칸 안 번호는 세지 않는다).
+const attrOf = (xml, name) => (new RegExp(`\\s${name}="([^"]*)"`).exec(xml || '') || [])[1];
+const BULLET_LIKE = /^[-–—·•∙◦○●■□▪▫◆◇▶▷►▸※*✓✔➢➤☞]/u;
+const NUMBER_LIKE = /^(?:\(?\d{1,3}[.)]|\(?[가-힣][.)]|[①-⑳㉠-㉭㉮-㉻]|\(?[ivxIVX]{1,4}[.)]|\(?[A-Za-z][.)])/u;
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+const SYLLABLE = '가나다라마바사아자차카타파하';
+const JAMO = 'ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ';
+function roman(n) {
+  const t = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let s = ''; for (const [v, r] of t) while (n >= v) { s += r; n -= v; } return s;
+}
+function numText(n, format) {
+  const cyc = (set) => set[(n - 1) % set.length];
+  switch (format) {
+    case 'CIRCLED_DIGIT': return n >= 1 && n <= 20 ? CIRCLED[n - 1] : String(n);
+    case 'HANGUL_SYLLABLE': return cyc(SYLLABLE);
+    case 'CIRCLED_HANGUL_SYLLABLE': return String.fromCodePoint(0x326E + ((n - 1) % 14));
+    case 'HANGUL_JAMO': return cyc(JAMO);
+    case 'CIRCLED_HANGUL_JAMO': return String.fromCodePoint(0x3260 + ((n - 1) % 14));
+    case 'ROMAN_CAPITAL': return roman(n);
+    case 'ROMAN_SMALL': return roman(n).toLowerCase();
+    case 'LATIN_CAPITAL': return String.fromCharCode(65 + ((n - 1) % 26));
+    case 'LATIN_SMALL': return String.fromCharCode(97 + ((n - 1) % 26));
+    case 'CIRCLED_LATIN_CAPITAL': return String.fromCodePoint(0x24B6 + ((n - 1) % 26));
+    case 'CIRCLED_LATIN_SMALL': return String.fromCodePoint(0x24D0 + ((n - 1) % 26));
+    default: return String(n);
+  }
+}
+const isPua = (ch) => { const c = ch?.codePointAt(0) ?? 0; return (c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000; };
+
+/**
+ * 본문 문단 → 자동 글머리·번호 표지를 내는 함수 (ref, text) → ' ⟪자동 -⟫' | ''. 문서 차례로 불러야 번호가 맞다(textLines 의 본문 문단 차례).
+ * 표지가 하나도 없는 문서는 아무것도 바꾸지 않는다.
+ */
+export function headingMarker(doc) {
+  const header = doc.header;
+  if (!header || typeof header.block !== 'function') return () => '';
+  const heads = new Map();   // paraPr id → { type, idRef, level } | null
+  const headOf = (id) => {
+    if (heads.has(id)) return heads.get(id);
+    let h = null;
+    try {
+      const xml = header.block('paraPr', id) || '';
+      const tag = /<hh:heading\b[^>]*>/.exec(xml)?.[0];
+      const type = attrOf(tag, 'type');
+      if (type && type !== 'NONE') h = { type, idRef: attrOf(tag, 'idRef') ?? '0', level: Number(attrOf(tag, 'level') ?? 0) + 1 };
+    } catch { h = null; }
+    heads.set(id, h); return h;
+  };
+  const numberings = new Map();   // numbering id → { levels: Map(level → { pattern, format, start }) }
+  const numberingOf = (id) => {
+    if (numberings.has(id)) return numberings.get(id);
+    const levels = new Map();
+    try {
+      const xml = header.block('numbering', id) || '';
+      for (const m of xml.matchAll(/<hh:paraHead\b([^>]*?)(?:\/>|>([\s\S]*?)<\/hh:paraHead>)/g)) {
+        const level = Number(attrOf(m[1], 'level'));
+        const pattern = String(m[2] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+        levels.set(level, { pattern, format: attrOf(m[1], 'numFormat') || 'DIGIT', start: Number(attrOf(m[1], 'start') ?? 1) || 1 });
+      }
+    } catch { /* 없는 번호 목록 — 표지 없음 */ }
+    const n = { levels }; numberings.set(id, n); return n;
+  };
+  const counters = new Map();   // numbering id → number[](수준 1..10)
+  const outlineIds = new Map();  // 구역 → 개요 번호 목록 id
+  return (ref, text) => {
+    let sec, p;
+    try { ({ sec, p } = doc.resolve(ref)); } catch { return ''; }
+    const pid = /\sparaPrIDRef="(\d+)"/.exec(sec.xml.slice(p.start, p.start + 400))?.[1];
+    const h = pid != null ? headOf(pid) : null;
+    if (!h) return '';
+    const body = String(text ?? '').trimStart();
+    if (h.type === 'BULLET') {
+      const b = header.block('bullet', h.idRef) || '';
+      const ch = attrOf(/<hh:bullet\b[^>]*>/.exec(b)?.[0], 'char') || '';
+      const image = attrOf(/<hh:bullet\b[^>]*>/.exec(b)?.[0], 'useImage') === '1';
+      const shown = image ? '그림' : !ch || isPua(ch) ? '기호' : ch;
+      const overlap = body && ((ch && !isPua(ch) && body.startsWith(ch)) || BULLET_LIKE.test(body));
+      return ` ⟪자동 ${shown}${overlap ? ' · 글과 겹침' : ''}⟫`;
+    }
+    // NUMBER: 문단 모양의 번호 목록, OUTLINE: 구역의 개요 번호 목록(secPr outlineShapeIDRef)
+    let nid = h.idRef;
+    if (h.type === 'OUTLINE') {
+      if (!outlineIds.has(sec.index)) outlineIds.set(sec.index, /\soutlineShapeIDRef="(\d+)"/.exec(sec.xml)?.[1] ?? '1');
+      nid = outlineIds.get(sec.index);
+    }
+    const num = numberingOf(nid); const lv = num.levels.get(h.level);
+    if (!lv || !lv.pattern) return '';
+    if (!counters.has(nid)) counters.set(nid, []);
+    const c = counters.get(nid);
+    c[h.level] = c[h.level] ? c[h.level] + 1 : lv.start;
+    for (let k = h.level + 1; k < c.length; k++) c[k] = 0;
+    const shown = lv.pattern.replace(/\^(\d+)/g, (_, k) => {
+      const L = Number(k); const info = num.levels.get(L) || { format: 'DIGIT', start: 1 };
+      return numText(c[L] || info.start, info.format);
+    });
+    const overlap = body && (body.startsWith(shown.trim()) || NUMBER_LIKE.test(body));
+    return ` ⟪자동 ${shown}${overlap ? ' · 글과 겹침' : ''}⟫`;
+  };
+}
+
 /**
  * 본문 문단이 직접 가진 그림의 놓임 표지(글자처럼 취급이 아닌 그림만) — [{ bin(그림 파일), mark('글 앞'|'글 뒤'|null) }] (문서 차례).
  * 2026-11-17: 개체 → 본문 미리 보기(dry_run 의 after)에서 쪽 배경 그림이 '▣ 그림 210×297mm' 로만 보여, 글 앞에 남아 글을 덮는지 알 수 없었다
@@ -159,6 +264,7 @@ export function textLines(doc, { pick = null, styles = true } = {}) {
     if (c.refs.length > 1) for (const ref of c.refs) multiCellRefs.add(ref);
   }
   const names = styles ? styleNames(doc) : null;
+  const marker = styles ? headingMarker(doc) : null;   // 자동 글머리·번호 ⟪자동 …⟫(2026-12-04)
   const out = []; let lastStyle = null; let body = -1; let empties = null;
   const flushEmpties = () => {
     if (!empties) return;
@@ -172,6 +278,8 @@ export function textLines(doc, { pick = null, styles = true } = {}) {
     const p = paras[i];
     if (p.parent) continue;
     body++;
+    // 번호는 본문 문단 차례로 세므로 고르지 않은(pick 밖)·빈 문단도 센다
+    const auto = marker ? marker(p.ref, p.text) : '';
     // 이 본문 문단에 딸린 중첩 문단(다음 본문 문단 전까지)
     let j = i + 1; const nested = [];
     while (j < paras.length && paras[j].parent) nested.push(paras[j++]);
@@ -188,7 +296,7 @@ export function textLines(doc, { pick = null, styles = true } = {}) {
     flushEmpties();
     let mark = '';
     if (names) { const sid = styleIdOf(doc, p.ref); const name = sid != null ? names.get(sid) || sid : null; if (name && name !== lastStyle) { mark = ` 〔${name}〕`; lastStyle = name; } }
-    out.push({ text: `[${p.ref}]${mark} ${oneLine(p.text)}`.trimEnd(), body, ref: p.ref });
+    out.push({ text: `[${p.ref}]${mark}${p.text.trim() ? auto : ''} ${oneLine(p.text)}`.trimEnd(), body, ref: p.ref });
     for (const t of ownTables) pushTable(t, body);
     // 글 앞·글 뒤 그림은 표지를 단다(같은 그림 파일이 여럿이면 차례로 짝짓는다)
     for (const owner of [p, ...nested]) {

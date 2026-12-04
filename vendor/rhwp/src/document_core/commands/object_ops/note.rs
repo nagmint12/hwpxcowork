@@ -752,6 +752,115 @@ impl DocumentCore {
     }
 }
 
+// [hwpx-cowork] 2026-12-03 각주↔미주 바꾸기(한/글 도구 상자 > 주석 > 각주를 미주로/미주를 각주로 — 감사 format-page-review '없음').
+impl DocumentCore {
+    /// 본문 문단의 각주(미주) 컨트롤 하나를 미주(각주)로 바꾼다. 내용 문단은 그대로 옮기고, 안의 번호 부호(AutoNumber)의 종류·모양과
+    /// 장식 문자는 그 구역의 받는 쪽 주석 모양(새로 넣을 때와 같은 값 — insert_footnote/endnote_native)으로 맞춘다. 내용 문단의 스타일이
+    /// '각주'('미주') 스타일이면 받는 쪽 스타일로 바꾼다(그 밖의 스타일은 둔다). 번호는 두 종류 모두 다시 매긴다.
+    /// 한/글이 내용 문단 스타일을 바꾸는지는 미실측. 이미 받는 종류면 `{ok, changed:false}`.
+    pub fn convert_note_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        to_endnote: bool,
+    ) -> Result<String, HwpError> {
+        use crate::model::control::AutoNumberType;
+        use crate::model::footnote::{Endnote, Footnote};
+        let ctrl = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|s| s.paragraphs.get(para_idx))
+            .and_then(|p| p.controls.get(control_idx))
+            .ok_or_else(|| HwpError::RenderError("주석 위치가 범위를 벗어났습니다".to_string()))?;
+        let (from_style, to_style) = if to_endnote { (("각주", "Footnote"), ("미주", "Endnote")) } else { (("미주", "Endnote"), ("각주", "Footnote")) };
+        let mut paragraphs = match ctrl {
+            Control::Footnote(f) if to_endnote => f.paragraphs.clone(),
+            Control::Endnote(e) if !to_endnote => e.paragraphs.clone(),
+            Control::Footnote(_) | Control::Endnote(_) => {
+                return Ok("{\"ok\":true,\"changed\":false}".to_string());
+            }
+            _ => return Err(HwpError::RenderError(format!("컨트롤 {}은 각주/미주가 아닙니다", control_idx))),
+        };
+        let (instance_id, list_header_property) = match ctrl {
+            Control::Footnote(f) => (f.instance_id, f.list_header_property),
+            Control::Endnote(e) => (e.instance_id, e.list_header_property),
+            _ => (0, 0),
+        };
+        let from_style_id = self.note_style(from_style.0, from_style.1).map(|(i, _)| i);
+        let target_style = self.note_style(to_style.0, to_style.1).map(|(i, st)| (i, st.para_shape_id));
+        let shape = {
+            let sd = &self.document.sections[section_idx].section_def;
+            if to_endnote { sd.endnote_shape.clone() } else { sd.footnote_shape.clone() }
+        };
+        let code = Self::footnote_shape_number_format_code(shape.number_format);
+        let prefix = shape.prefix_char;
+        let suffix = if shape.suffix_char == ' ' { ')' } else { shape.suffix_char };
+        let kind = if to_endnote { AutoNumberType::Endnote } else { AutoNumberType::Footnote };
+        for np in &mut paragraphs {
+            if let (Some(from), Some((to, to_ps))) = (from_style_id, target_style) {
+                if np.style_id == from {
+                    np.style_id = to;
+                    np.para_shape_id = to_ps;
+                }
+            }
+            for c in &mut np.controls {
+                if let Control::AutoNumber(an) = c {
+                    if matches!(an.number_type, AutoNumberType::Footnote | AutoNumberType::Endnote) {
+                        an.number_type = kind;
+                        an.format = code;
+                        an.prefix_char = prefix;
+                        an.suffix_char = suffix;
+                    }
+                }
+            }
+        }
+        let before = if prefix == ' ' { 0 } else { prefix as u16 };
+        let after = suffix as u16;
+        let new_ctrl = if to_endnote {
+            Control::Endnote(Box::new(Endnote {
+                number: 0,
+                paragraphs,
+                before_decoration_letter: before,
+                after_decoration_letter: after,
+                number_shape: code as u32,
+                instance_id,
+                list_header_property,
+                decoration_is_user_char: false,
+            }))
+        } else {
+            Control::Footnote(Box::new(Footnote {
+                number: 0,
+                paragraphs,
+                before_decoration_letter: before,
+                after_decoration_letter: after,
+                number_shape: code as u32,
+                instance_id,
+                list_header_property,
+                decoration_is_user_char: false,
+            }))
+        };
+        {
+            let section = &mut self.document.sections[section_idx];
+            section.paragraphs[para_idx].controls[control_idx] = new_ctrl;
+            section.raw_stream = None;
+        }
+        if to_endnote {
+            Self::sync_paragraph_endnotes_with_shape(&mut self.document.sections[section_idx].paragraphs, code, prefix, suffix);
+        }
+        self.refresh_endnote_numbers(section_idx);
+        self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, 0);
+        self.reflow_paragraph(section_idx, para_idx);
+        self.mark_section_dirty(section_idx);
+        self.recompose_section(section_idx);
+        self.request_interactive_layout();
+        self.refresh_footnote_numbers(section_idx);
+        self.invalidate_page_tree_cache();
+        Ok("{\"ok\":true,\"changed\":true}".to_string())
+    }
+}
+
 #[cfg(test)]
 mod char_shape_inherit_tests {
     use crate::document_core::DocumentCore;

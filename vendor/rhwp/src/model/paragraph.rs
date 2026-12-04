@@ -2368,7 +2368,17 @@ impl Paragraph {
                     Some(self.char_offsets.get(q + 1)?.checked_sub(*self.char_offsets.get(q)?)?)
                 };
                 let is_slot = |w: Option<u32>| matches!(w, Some(w) if w >= CTRL_CHAR_CODE_UNITS && w % CTRL_CHAR_CODE_UNITS == 0);
+                // [hwpx-cowork] 2026-12-02 문단 끝 글자가 자리표이고 갭 분석이 번호를 그 글자(p = len − 1)에 둔 꼴('가나 '·' ' 만
+                // 든 문단 — 0.9.0 갭 분석): 다음 글자가 없으니 그 글자부터 스트림 끝(끝 마커 앞)까지를 본다(아래 p == len 갈래와 같은 셈).
+                // 근거: 한/글 2022 실측 codes-audit-20261202 codeonly 문단 41(쪽 번호만 든 문단 — `[쪽 번호]` 9칸, 번호 넣기 지우기 창).
+                let end_tail = |q: usize| -> Option<u32> {
+                    (q + 1 == len && self.char_offsets.len() == len)
+                        .then(|| self.char_count.saturating_sub(1).checked_sub(*self.char_offsets.get(q)?))
+                        .flatten()
+                };
                 if p + 1 < len && chars[p] == ' ' && is_slot(stride(p)) {
+                    slot.placeholder = true;
+                } else if p + 1 == len && chars[p] == ' ' && is_slot(end_tail(p)) {
                     slot.placeholder = true;
                 } else if p >= 1 && p < len && chars[p - 1] == ' ' && is_slot(stride(p - 1)) {
                     slot.char_pos = p - 1;
@@ -2506,7 +2516,8 @@ impl Paragraph {
             return (0, false);
         }
         let end = (char_offset + count).min(len);
-        // [hwpx-cowork] 붙은 글을 모두 지우는 메모는 함께 뺀다(글은 남기고 표지만 — 글은 아래에서 지운다). 먼저 빼야 아래 부호 자리가 맞다
+        // [hwpx-cowork] 메모 부호가 선택 안에 든 메모는 함께 뺀다(글은 남기고 표지만 — 글은 아래에서 지운다). 먼저 빼야 아래 부호 자리가 맞다.
+        // 2026-12-03: 붙은 글만 지우는 선택(부호는 범위 경계 밖)은 메모를 남긴다 — memos_in_deleted_range
         for ci in self.memos_in_deleted_range(char_offset, end, lead, trail) {
             self.remove_memo_field(ci);
         }
@@ -2785,11 +2796,18 @@ impl Paragraph {
 
     /// 글 없는 줄의 메모(붙은 글 없는 메모)를 모두 뺀다 — 여러 문단에 걸친 선택이 빈 줄에서 시작할 때(그 줄의 메모 부호가 선택 안).
     /// → 뺀 수
+    ///
+    /// 한/글 실측(tests/memo_delete.test.mjs '메모만 남은 빈 줄들을 골라 지우면(빈 줄에서 시작)'): 빈 줄 머리의 캐럿은 메모 부호 앞이라
+    /// 거기서 시작한 선택은 그 줄의 메모 부호를 지운다 = 사용자가 부호를 지우는 것. 문단 합치기(Backspace·Delete = mergeParagraph)는
+    /// 이 길을 타지 않아 메모가 남는다.
+    /// [hwpx-cowork] 2026-12-03 memos_in_deleted_range 가 '부호가 범위 안' 규칙으로 바뀌어(범위 [0,0) 에는 부호가 들지 않음) 그 함수에 기대지
+    /// 않고 빈 문단의 메모를 직접 고른다(종전 결과와 같음).
     pub fn remove_empty_line_memos(&mut self) -> usize {
         if !self.text.is_empty() {
             return 0;
         }
-        let list = self.memos_in_deleted_range(0, 0, false, true);
+        let mut list: Vec<usize> = self.memo_slots().into_iter().map(|(ci, _, _)| ci).collect();
+        list.sort_by(|a, b| b.cmp(a));
         let n = list.len();
         for ci in list {
             self.remove_memo_field(ci);
@@ -2797,19 +2815,20 @@ impl Paragraph {
         n
     }
 
-    /// 글자 범위 [from, to) 를 지울 때 함께 빠질 메모 — 붙은 글이 모두 범위 안인 메모, 빈 메모(붙은 글 없음)는 범위 한가운데
-    /// 틈이거나 `lead`(범위 첫 글자 앞 틈)·`trail`(끝 글자 뒤 틈) 경계 틈에 있는 것. → 컨트롤 번호(큰 것부터)
+    /// 글자 범위 [from, to) 를 지울 때 함께 빠질 메모 — 메모 부호([메모 시작] = 틈 s, [메모 끝] = 틈 e)가 지우는 범위 안에 든 메모.
+    /// 틈은 다른 조판 부호와 같은 규칙으로 센다(`delete_text_with_codes`): 범위 한가운데 틈, `lead` 면 범위 첫 글자 앞 틈,
+    /// `trail` 이면 끝 글자 뒤 틈도. → 컨트롤 번호(큰 것부터)
+    ///
+    /// [hwpx-cowork] 2026-12-03 사용자 규칙 — 메모는 사용자가 메모 조판 부호를 지울 때만 지운다. 붙은 글을 모두 지워도, 빈 범위
+    /// (빈칸만 감싼·글 없는) 메모여도, 문단·구역을 합쳐도 남는다. 종전에는 '붙은 글이 모두 범위 안'이면 부호가 범위 경계(밖)에 있어도
+    /// 메모를 뺐다(메모 글만 꼭 맞게 골라 지우면 메모가 사라짐 — artifacts/memo-loss-20261203/README.md 사례.
+    /// 시작·끝 두 부호가 모두 범위 안일 때(메모를 통째로 고른 선택)만 뺀다. 한쪽만 걸친 선택은 붙은 글만 줄고 메모는 남는다(종전과 같음).
     pub fn memos_in_deleted_range(&self, from: usize, to: usize, lead: bool, trail: bool) -> Vec<usize> {
+        let inside = |p: usize| (p > from || (lead && p == from)) && (p < to || (trail && p == to));
         let mut out: Vec<usize> = self
             .memo_slots()
             .into_iter()
-            .filter(|&(_, s, e)| {
-                if s < e {
-                    s >= from && e <= to
-                } else {
-                    (from < s && s < to) || (lead && s == from) || (trail && s == to)
-                }
-            })
+            .filter(|&(_, s, e)| inside(s) && inside(e))
             .map(|(ci, _, _)| ci)
             .collect();
         out.sort_by(|a, b| b.cmp(a));

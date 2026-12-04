@@ -1,15 +1,17 @@
 import type { CommandDef } from '../types';
-import { CharShapeDialog } from '@/ui/char-shape-dialog';
+import { CharShapeDialog, resolveCharDialogFonts } from '@/ui/char-shape-dialog';
 import { ParaShapeDialog } from '@/ui/para-shape-dialog';
 import { NumberingDialog } from '@/ui/numbering-dialog';
 import { StyleDialog } from '@/ui/style-dialog';
 import { StyleEditDialog } from '@/ui/style-edit-dialog';
-import { PicturePropsDialog } from '@/ui/picture-props-dialog';
-import { EquationPropertiesDialog } from '@/ui/equation-props-dialog';
 import { TableCellPropsDialog } from '@/ui/table-cell-props-dialog';
+import { run as runEditorCommand } from './menu-gaps';
 import { hasH2022Format } from '@/ui/h2022-format-api';
-import { numberingRowsToEngine } from '@/ui/h2022-format-model';
+import { numberingRowsFromEngine, numberingRowsToEngine } from '@/ui/h2022-format-model';
+import { NumberingCustomDialog } from '@/ui/h2022-format-numbering-custom-dialog';
+import { showToast } from '@/ui/toast';
 import { applyMarkpenSelection, pickMarkpenRange } from '@/engine/input-handler-markpen';
+import { inferRestartMode, numberingDefFromDetail, planNumbering, type NumberingDef } from '@/ui/numbering-plan';
 
 import { t } from '../../i18n/index.ts';
 import { STYLE_SHORTCUT_COUNT, styleShortcutCommandId } from '../shortcut-map';
@@ -60,6 +62,166 @@ function changeLevel(services: Parameters<CommandDef['execute']>[0], delta: numb
   } catch (err) {
     console.warn('[format:level] 수준 바꾸기 실패:', err);
   }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 문단 번호 모양 창(감사 D2)이 쓰는 문서 사정: 캐럿 앞 번호 문단 id(가까운 것부터)와 번호 정의들.
+ * 본문 문단을 구역 넘어 거꾸로 훑는다(칸 안 캐럿이면 그 표를 품은 본문 문단 앞부터 — 칸 안 앞 문단은 보지 않는다).
+ * 엔진 getNumberingDetail(h2022)이 없으면 null(종전 길).
+ */
+function numberingContext(services: Parameters<CommandDef['execute']>[0], ih: NonNullable<ReturnType<Parameters<CommandDef['execute']>[0]['getInputHandler']>>):
+  { prevIds: number[]; defs: NumberingDef[] } | null {
+  const wasm = services.wasm;
+  if (!hasH2022Format(wasm)) return null;
+  try {
+    const defs: NumberingDef[] = [];
+    for (const item of wasm.getNumberingList()) defs.push(numberingDefFromDetail(wasm.getNumberingDetail(item.id)));
+    const sel = ih.getSelection();
+    const cur = sel ? sel.start : ih.getCursorPosition();
+    const sec0 = cur.sectionIndex;
+    const para0 = cur.parentParaIndex !== undefined ? cur.parentParaIndex : cur.paragraphIndex;
+    const prevIds: number[] = [];
+    let budget = 5000;
+    for (let sec = sec0; sec >= 0 && budget > 0; sec--) {
+      const last = sec === sec0 ? para0 - 1 : wasm.getParagraphCount(sec) - 1;
+      for (let p = last; p >= 0 && budget > 0; p--, budget--) {
+        const pp = wasm.getParaPropertiesAt(sec, p);
+        if (pp.headType === 'Number' && (pp.numberingId ?? 0) > 0) prevIds.push(pp.numberingId!);
+      }
+    }
+    return { prevIds, defs };
+  } catch (err) {
+    console.warn('[format:para-num-shape] 번호 사정 읽기 실패:', err);
+    return null;
+  }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 왼쪽 여백 줄이기/늘리기·첫 줄 들여쓰기/내어쓰기(한/글 도구 상자 > 서식, 액션 ParagraphShapeDecreaseLeftMargin·
+ * IncreaseLeftMargin·IndentPositive·IndentNegative — 감사 format-page-review.md '없음' 중). 한/글 액션 표: 들여쓰기·내어쓰기 = "첫 줄을 한 글자
+ * 들여(내어) 씀". 여백 증감의 한 걸음은 공식 자료에 없어(미확인) 같은 '한 글자'(캐럿 글자 크기)로 둔다. 여백은 0 아래로 내리지 않는다.
+ * 값 단위: getParaProperties 는 px(96dpi), applyParaFormat 은 HWPUNIT 2배(para-shape-dialog ptToRaw2x 와 같음).
+ * 블록이면 캐럿 문단의 값을 기준으로 블록 문단 모두에 적용한다(문단마다 따로 더하지 않음).
+ */
+function stepParaIndent(services: Parameters<CommandDef['execute']>[0], kind: 'margin' | 'indent', dir: 1 | -1): void {
+  const ih = services.getInputHandler();
+  if (!ih) return;
+  try {
+    const p = ih.getParaProperties();
+    const c = ih.getCharProperties();
+    const oneChar = Math.max(100, Math.round(c.fontSize ?? 1000)) * 2; // 글자 크기(HWPUNIT) × 2 = 한 글자
+    const raw2x = (px: number | undefined) => Math.round((px ?? 0) * 150);
+    if (kind === 'margin') {
+      const next = Math.max(0, raw2x(p.marginLeft) + dir * oneChar);
+      if (next !== raw2x(p.marginLeft)) ih.applyParaPropsAtCursor({ marginLeft: next });
+    } else {
+      ih.applyParaPropsAtCursor({ indent: raw2x(p.indent) + dir * oneChar });
+    }
+  } catch (err) {
+    console.warn('[format:para-indent] 여백·들여쓰기 바꾸기 실패:', err);
+  }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 문단 번호 '새 번호로 시작'(한/글 PutNewParaNumber — 도구 상자 > 서식 > 문단 번호). 번호 문단에서만:
+ * 지금 모양 그대로 시작 번호 1 의 새 정의를 만들어 이 문단과, 뒤로 같은 정의를 쓰는 번호 문단들(다른 번호 정의 문단을 만나기 전까지)에 준다
+ * — 번호 이어짐이 정의 id 로만 갈리므로(numbering-plan.ts 머리 주석) 뒤 문단도 새 목록으로 옮겨야 '이 문단부터 다시'가 된다.
+ * 본문 문단만(칸·머리말·각주 안은 막고 알림). 되돌리기 한 번(snapshot).
+ */
+function restartParaNumber(services: Parameters<CommandDef['execute']>[0]): void {
+  const ih = services.getInputHandler();
+  if (!ih || !hasH2022Format(services.wasm)) return;
+  const cursor = (ih as any).cursor;
+  const cur = ih.getCursorPosition();
+  if (cur.parentParaIndex !== undefined || cursor?.isInHeaderFooter?.() || cursor?.isInFootnote?.()) {
+    showToast({ message: '새 번호로 시작은 본문 번호 문단에서만 됩니다.' });
+    return;
+  }
+  const props = services.wasm.getParaPropertiesAt(cur.sectionIndex, cur.paragraphIndex);
+  const oldId = props.numberingId ?? 0;
+  if (props.headType !== 'Number' || !(oldId > 0)) {
+    showToast({ message: '번호 문단이 아닙니다.' });
+    return;
+  }
+  try {
+    const def = numberingDefFromDetail(services.wasm.getNumberingDetail(oldId));
+    ih.executeOperation({
+      kind: 'snapshot',
+      operationType: 'newParaNumber',
+      operation: (wasm) => {
+        const id = wasm.createNumbering(JSON.stringify({ levelFormats: def.levelFormats, numberFormats: def.numberFormats, startNumber: 1 }));
+        if (!(id > 0)) return null;
+        const secCount = wasm.getSectionCount();
+        let stop = false;
+        for (let sec = cur.sectionIndex; sec < secCount && !stop; sec++) {
+          const n = wasm.getParagraphCount(sec);
+          for (let p = sec === cur.sectionIndex ? cur.paragraphIndex : 0; p < n; p++) {
+            const pp = wasm.getParaPropertiesAt(sec, p);
+            if (pp.headType !== 'Number') continue;
+            if (pp.numberingId !== oldId) { stop = true; break; }
+            wasm.applyParaFormat(sec, p, JSON.stringify({ numberingId: id }));
+          }
+        }
+        return cur;
+      },
+      meta: { actionId: 'format:new-para-number', domain: 'paraFormat', refresh: 'full', dirtyScope: 'document' },
+    });
+  } catch (err) {
+    console.warn('[format:new-para-number] 새 번호로 시작 실패:', err);
+  }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 서식 > 개요 번호 모양(한/글 MultiLevelDlg — SecDef OutlineShape=NumberingShape, 감사 '없음' 필요도 상).
+ * 구역의 개요 번호 정의(secPr outlineShapeIDRef)를 문단 번호 사용자 정의 창(10수준)으로 고친다. 정의가 없으면(0) 엔진이 쓰는 한컴 내장 기본
+ * (renderer/layout/utils.rs default_outline_numbering — 전 수준 ^N·자동 내어쓰기·거리 50%)에서 시작한다.
+ * 개요 번호 정의는 문서가 함께 쓰는 하나라 정의가 있으면 그 자리에서 고친다(엔진 replaceNumberingEx — 한/글이 고치는지 새로 만드는지는
+ * 미실측; 같은 정의를 문단 번호가 함께 쓰면 그 번호도 바뀐다). 정의가 없으면(0) 새로 만들어 지금 구역(과 0 을 쓰던 구역)의 outlineNumberingId 로
+ * 건다(엔진 setSectionDef — HWPX secPr outlineShapeIDRef 로 저장).
+ * 되돌리기 한 번(snapshot).
+ */
+function openOutlineNumberShape(services: Parameters<CommandDef['execute']>[0]): void {
+  const ih = services.getInputHandler();
+  if (!ih || !hasH2022Format(services.wasm)) return;
+  const wasm0 = services.wasm;
+  const sec = ih.getPosition().sectionIndex;
+  const sd = wasm0.getSectionDef(sec);
+  const oldId = (sd.outlineNumberingId ?? 0) as number;
+  let rows;
+  try {
+    rows = oldId > 0
+      ? numberingRowsFromEngine(wasm0.getNumberingDetail(oldId), 10)
+      : Array.from({ length: 10 }, () => ({ format: '^N', numFormat: 0, start: 1, align: 0, useInstWidth: true, autoIndent: true, widthAdjust: 0, textOffsetType: 0, textOffset: 50 }));
+  } catch (err) {
+    console.warn('[format:outline-num-shape] 개요 번호 읽기 실패:', err);
+    return;
+  }
+  const dlg = new NumberingCustomDialog(rows as never, '개요 번호 모양');
+  dlg.onDone = (picked) => {
+    ih.executeOperation({
+      kind: 'snapshot',
+      operationType: 'outlineNumberShape',
+      operation: (wasm) => {
+        // 정의가 있으면 그 자리에서 고친다 — 개요 문단은 문단 모양의 번호(heading idRef)를 먼저 읽으므로(엔진 resolve_numbering_id)
+        // 새 정의만 만들어 구역이 가리키게 해서는 한/글이 저장한 문서의 개요 번호가 바뀌지 않는다.
+        if (oldId > 0) {
+          const r = wasm.replaceNumberingEx(oldId, numberingRowsToEngine(picked));
+          if (r) return ih.getCursorPosition();
+          showToast({ message: '이 엔진은 개요 번호 고치기를 지원하지 않습니다.' });
+          return null;
+        }
+        const id = wasm.createNumberingEx(numberingRowsToEngine(picked)).id;
+        if (!(id > 0)) return null;
+        for (let s = 0; s < wasm.getSectionCount(); s++) {
+          const def = wasm.getSectionDef(s);
+          if (s === sec || (def.outlineNumberingId ?? 0) === oldId) wasm.setSectionDef(s, { ...def, outlineNumberingId: id });
+        }
+        return ih.getCursorPosition();
+      },
+      meta: { actionId: 'format:outline-num-shape', domain: 'paraFormat', refresh: 'full', dirtyScope: 'document' },
+    });
+  };
+  dlg.show();
 }
 
 /**
@@ -151,6 +313,7 @@ export const formatCommands: CommandDef[] = [
   },
   {
     id: 'format:superscript',
+    shortcutLabel: 'Alt+Shift+P',
     label: t('command.format.superscript.registryLabel'),
     canExecute: (ctx) => ctx.hasDocument,
     execute(services) {
@@ -159,6 +322,7 @@ export const formatCommands: CommandDef[] = [
   },
   {
     id: 'format:subscript',
+    shortcutLabel: 'Alt+Shift+S',
     label: t('command.format.subscript.registryLabel'),
     canExecute: (ctx) => ctx.hasDocument,
     execute(services) {
@@ -337,15 +501,12 @@ export const formatCommands: CommandDef[] = [
       const inCellBlock = ih.isInCellSelectionMode();
       // 대화상자 열기 전 선택 범위를 저장 (대화상자 조작 중 선택이 풀릴 수 있음)
       const savedSel = ih.getSelection();
-      if (!savedSel && !inCellBlock) return;
+      // [hwpx-cowork] 2026-12-02 블록이 없어도 연다 — 한/글은 캐럿 뒤 입력에 적용한다(감사 format-page-review.md D3).
+      // 종전에는 여기서 돌아가 메뉴·Alt+L·우클릭 '글자 모양'이 아무 일도 하지 않았다. 적용은 아래 applyCharPropsToCurrentTarget(캐럿 대기 서식).
       const dialog = new CharShapeDialog(services.wasm, services.eventBus);
       dialog.onApply = (mods) => {
-        // fontName → fontId 변환 (WASM parse_char_shape_mods는 fontId만 인식)
-        if (mods.fontName) {
-          const fontId = services.wasm.findOrCreateFontId(mods.fontName);
-          if (fontId >= 0) mods.fontId = fontId;
-          delete mods.fontName;
-        }
+        // fontName → fontId, 언어별 fontNames → fontIds (WASM parse_char_shape_mods는 ID 만 인식) — [hwpx-cowork] 2026-12-02 감사 D4
+        resolveCharDialogFonts(services.wasm, mods);
         if (inCellBlock || !savedSel) {
           ih.applyCharPropsToCurrentTarget(mods);
           return;
@@ -435,7 +596,14 @@ export const formatCommands: CommandDef[] = [
       const dialog = new NumberingDialog(services.wasm, services.eventBus);
       dialog.currentHeadType = props.headType ?? 'None';
       dialog.currentNumberingId = props.numberingId ?? 0;
-      dialog.currentRestartMode = (props as any).numberingRestartMode ?? 0;
+      // [hwpx-cowork] 2026-12-03 시작 번호 방식 초기값은 문서에서 읽는다(감사 D2 ④: 종전 getParaPropertiesAt 에 없는 칸을 읽어 늘 0).
+      const numCtx = numberingContext(services, ih);
+      const curNid = props.headType === 'Number' ? (props.numberingId ?? 0) : 0;
+      dialog.currentRestartMode = numCtx ? inferRestartMode(curNid, numCtx.prevIds) : 0;
+      if (numCtx && curNid > 0) {
+        const def = numCtx.defs.find((d) => d.id === curNid);
+        if (def) { dialog.currentShape = def; dialog.currentStartNumber = def.start; }
+      }
       // Bullet일 때 현재 bullet 문자 전달
       if (props.headType === 'Bullet' && props.numberingId && props.numberingId > 0) {
         try {
@@ -464,6 +632,29 @@ export const formatCommands: CommandDef[] = [
           ih.applyNumbering(nid);
         }
       };
+      // [hwpx-cowork] 2026-12-03 감사 D2: 같은 모양 정의 재사용·세 갈래(numbering-plan.ts planNumbering)·번호 문단의 모양 바꾸기.
+      // 새 정의는 되돌리기 기록(snapshot) 안에서 만든다. 이미 번호 문단이면 수준(paraLevel)은 그대로 둔다.
+      if (numCtx) {
+        dialog.onApplyShape = (shape, restartMode, startNum) => {
+          const ctxNow = numberingContext(services, ih) ?? numCtx;
+          const plan = planNumbering({ mode: restartMode, shape, startNumber: startNum, currentId: curNid, prevIds: ctxNow.prevIds, defs: ctxNow.defs });
+          let id = plan.kind === 'use' ? plan.id : 0;
+          if (plan.kind === 'create') {
+            ih.executeOperation({
+              kind: 'snapshot',
+              operationType: 'createNumbering',
+              operation: (wasm) => {
+                id = wasm.createNumbering(JSON.stringify({ levelFormats: plan.shape.levelFormats, numberFormats: plan.shape.numberFormats, startNumber: plan.start }));
+                return ih.getCursorPosition();
+              },
+              meta: { actionId: 'format:para-num-shape', domain: 'paraFormat', refresh: 'full', dirtyScope: 'document' },
+            });
+          }
+          if (!(id > 0)) return;
+          if (curNid > 0) ih.applyParaPropsAtCursor({ headType: 'Number', numberingId: id });
+          else ih.applyNumbering(id);
+        };
+      }
       dialog.onApplyBullet = (bulletChar) => {
         ih.applyBullet(bulletChar);
       };
@@ -491,10 +682,8 @@ export const formatCommands: CommandDef[] = [
     id: 'format:bullet-shape',
     label: t('command.format.bulletShape.label'),
     canExecute: (ctx) => ctx.hasDocument,
-    execute(services) {
-      // 글머리표 버튼의 팝업을 프로그래밍적으로 열기
-      const btn = document.getElementById('tb-bullet');
-      if (btn) btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    execute(services, params) {
+      services.eventBus.emit('open-bullet-picker', params?.anchorEl);
     },
   },
   // [hwpx-cowork] 형광펜 지우기(한/글 MarkPenDelete 실측: 블록 범위만 지우고 블록이 없으면 아무것도 안 한다)·이동(MarkPenNext/Prev).
@@ -565,6 +754,50 @@ export const formatCommands: CommandDef[] = [
       changeLevel(services, 1);
     },
   },
+  // [hwpx-cowork] 2026-12-03 한/글 도구 상자 > 서식: 왼쪽 여백 줄이기/늘리기·첫 줄 들여쓰기/내어쓰기·문단 번호 새 번호로 시작(감사 '없음')
+  {
+    id: 'format:outline-num-shape',
+    shortcutLabel: 'Ctrl+K,O',
+    opensDialog: true,
+    label: '개요 번호 모양',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { openOutlineNumberShape(services); },
+  },
+  {
+    id: 'format:left-margin-decrease',
+    shortcutLabel: 'Ctrl+Alt+F5',
+    label: '왼쪽 여백 줄이기',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { stepParaIndent(services, 'margin', -1); },
+  },
+  {
+    id: 'format:left-margin-increase',
+    shortcutLabel: 'Ctrl+Alt+F6',
+    label: '왼쪽 여백 늘리기',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { stepParaIndent(services, 'margin', 1); },
+  },
+  {
+    id: 'format:first-line-indent',
+    shortcutLabel: 'Ctrl+F6',
+    label: '첫 줄 들여쓰기',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { stepParaIndent(services, 'indent', 1); },
+  },
+  {
+    id: 'format:first-line-outdent',
+    shortcutLabel: 'Ctrl+F5',
+    label: '첫 줄 내어쓰기',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { stepParaIndent(services, 'indent', -1); },
+  },
+  {
+    id: 'format:new-para-number',
+    shortcutLabel: 'Alt+Shift+Insert',
+    label: '문단 번호 새 번호로 시작',
+    canExecute: (ctx) => ctx.hasDocument,
+    execute(services) { restartParaNumber(services); },
+  },
   // 스타일 대화상자
   {
     id: 'format:style-dialog',
@@ -630,15 +863,8 @@ export const formatCommands: CommandDef[] = [
 
       // 그림/도형 선택 시
       if (ih.isInPictureObjectSelection()) {
-        const ref = ih.getSelectedPictureRef();
-        if (!ref) return;
-        if (ref.type === 'equation') {
-          const dialog = new EquationPropertiesDialog(services.wasm, services.eventBus, services);
-          dialog.open(ref.sec, ref.ppi, ref.ci, ref.cellIdx, ref.cellParaIdx, ref.noteRef);
-          return;
-        }
-        const dialog = new PicturePropsDialog(services.wasm, services.eventBus, services);
-        dialog.open(ref.sec, ref.ppi, ref.ci, ref.type);
+        // [hwpx-cowork] 셀·글상자 안 개체도 선택한 경로를 그대로 개체 속성에 전달한다.
+        runEditorCommand(services, 'insert:picture-props');
         return;
       }
 

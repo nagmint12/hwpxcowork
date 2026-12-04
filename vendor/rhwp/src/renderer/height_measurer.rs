@@ -2151,14 +2151,9 @@ impl HeightMeasurer {
         // 기록(`object_alignment::object_box_any_hu` — 몸 + 바깥 여백(음수 → 0) + 위·아래 캡션 + 간격 + 도형 평행 그림자)의 높이.
         // 종전에는 여기서 sz 높이 + 바깥 여백 위·아래만 다시 셌다(캡션·그림자 빠짐, 음수 여백 그대로). 기록 생산자가 받지 않는 개체
         // (수식 — 차지 상자는 의 따로 길)만 종전 식.
-        let object_height = match crate::renderer::object_alignment::object_box_any_hu(control, None, None, false) {
-            Some(record) => record.occupied_px(self.dpi).outer_height(),
-            None => {
-                hwpunit_to_px(common.height as i32, self.dpi)
-                    + hwpunit_to_px(common.margin.top as i32, self.dpi)
-                    + hwpunit_to_px(common.margin.bottom as i32, self.dpi)
-            }
-        };
+        // [hwpx-cowork] 2026-12-02 같은 식을 그리기 띠도 읽도록 `object_flow_box_height_px` 하나로 옮김(결과 그대로).
+        let object_height =
+            crate::renderer::object_alignment::object_flow_box_height_px(control, common, self.dpi);
         if matches!(common.vert_rel_to, VertRelTo::Para) {
             if common.flow_with_text {
                 hwpunit_to_px(
@@ -3390,6 +3385,43 @@ impl HeightMeasurer {
         } else {
             measured.total_height
         }
+    }
+
+    /// [#2148] 줄 사다리 없는(저장 줄 없는·깨진) 칸의 글 + 중첩 표 흐름 높이 = 글 합 + 중첩 표 합(+ 줄이 흡수한 표가 자란 몫).
+    /// 사다리가 없으면 `cell_nested_controls_bottom` 의 문단 위(첫 줄 vpos)가 0 이라 max 로는 표 앞뒤 글이 사라진다.
+    /// [hwpx-cowork] 2026-12-02 합치지 않은 행(2단계)과 합친 칸(2-b단계)이 이 셈 하나를 읽는다 — 합친 칸은 `text_height.max(nested_bottom)`
+    /// 만 남아 표 띠 뒤 같은 문단 글줄을 잃었다. 한/글 2022 재저장(시험지 `scripts/layout-probe-sets/cellspan.mjs`, 저장 줄 없음):
+    /// 2행 합친 칸 [아래 캡션 안 표 + 글] 글줄 vertpos 5416, 바깥 표 6798 = 안 여백 282 + 5416 + 줄 1100 — 합치지 않은 같은 칸
+    /// (single-bottom 0행 6798, 표 9280)과 같은 값이다.
+    fn unladdered_nested_cell_flow_height_with_storage<S: crate::storage::Storage>(
+        &self,
+        table: &Table,
+        cell: &crate::model::table::Cell,
+        text_height: f64,
+        styles: &ResolvedStyleSet,
+        depth: usize,
+        storage: &S,
+    ) -> Result<f64, S::Error> {
+        let nested_sum =
+            self.unabsorbed_nested_tables_height_with_storage(&cell.paragraphs, styles, depth, storage)?;
+        // [#7872] 줄이 흡수한 표라도 자란 칸 내용의 초과분은 페인트가 그린다.
+        let outgrown = self.outgrown_absorbed_nested_tables_height_with_storage(
+            &cell.paragraphs,
+            styles,
+            depth,
+            storage,
+        )?;
+        Ok(
+            if !self.session_edited
+                && (self.is_native_hwp5 || self.hwpx_stored_layout)
+                && !self.render_normalization.cell_frame_reflowed(table, cell)
+                && table_wrapper::unstored_tac_wrapper_shares_anchor_line(table, cell)
+            {
+                text_height.max(nested_sum + outgrown)
+            } else {
+                text_height + nested_sum + outgrown
+            },
+        )
     }
 
     pub(crate) fn unabsorbed_nested_tables_height_with_storage<S: crate::storage::Storage>(
@@ -4868,28 +4900,14 @@ let body_height=match nested_body_heights
                     // (80168 pi=271 r6: 텍스트 2줄 + 중첩 99.7 → max 로 99.7 과소,
                     // 한글 160.2 는 합산 흐름). 텍스트 합 + 중첩 표 합(선언 max +
                     // outMargin — 이 additive 경로 한정, 한글 검산 160.1)으로 가산.
-                    let nested_sum = self.unabsorbed_nested_tables_height_with_storage(
-                        &cell.paragraphs,
+                    self.unladdered_nested_cell_flow_height_with_storage(
+                        table,
+                        cell,
+                        text_height,
                         styles,
                         depth,
                         storage,
-                    )?;
-                    // [#7872] 줄이 흡수한 표라도 자란 칸 내용의 초과분은 페인트가 그린다.
-                    let outgrown = self.outgrown_absorbed_nested_tables_height_with_storage(
-                        &cell.paragraphs,
-                        styles,
-                        depth,
-                        storage,
-                    )?;
-                    if !self.session_edited
-                        && (self.is_native_hwp5 || self.hwpx_stored_layout)
-                        && !self.render_normalization.cell_frame_reflowed(table, cell)
-                        && table_wrapper::unstored_tac_wrapper_shares_anchor_line(table, cell)
-                    {
-                        text_height.max(nested_sum + outgrown)
-                    } else {
-                        text_height + nested_sum + outgrown
-                    }
+                    )?
                 } else if has_nested_table_in_cell {
                     // 마지막 문단의 마지막 LINE_SEG의 vpos + line_height
                     let last_seg_end: i32 = cell
@@ -6105,6 +6123,25 @@ let body_height=match nested_body_heights
                                 depth,
                                 storage,
                             )?
+                    } else if cell
+                        .paragraphs
+                        .iter()
+                        .any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+                        && cell
+                            .paragraphs
+                            .iter()
+                            .all(crate::renderer::para_has_no_stored_line_segs)
+                    {
+                        // [hwpx-cowork] 2026-12-02 저장 줄 없는 칸은 합치지 않은 행과 같은 가산 흐름 — 아래 max 는 저장 사다리
+                        // (첫 줄 vpos 가 문단 위)가 있을 때의 셈이라 표 띠 뒤 같은 문단 글줄을 잃었다(cellspan span-bottom 5700 ↔ 한/글 6798).
+                        self.unladdered_nested_cell_flow_height_with_storage(
+                            table,
+                            cell,
+                            text_height,
+                            styles,
+                            depth,
+                            storage,
+                        )?
                     } else {
                         text_height.max(nested_bottom)
                     };

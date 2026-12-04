@@ -179,24 +179,28 @@ export const toolCommands: CommandDef[] = [
   },
   {
     id: 'tool:toc-update',
+    shortcutLabel: 'Ctrl+K,U',
     label: t('command.tool.tocUpdate.label'),
     canExecute: canEditToc,
     execute(services) { updateToc(services, false); },
   },
   {
     id: 'tool:toc-update-all',
+    shortcutLabel: 'Ctrl+K,A',
     label: t('command.tool.tocUpdateAll.label'),
     canExecute: canEditToc,
     execute(services) { updateToc(services, true); },
   },
   {
     id: 'tool:toc-mark-title',
+    shortcutLabel: 'Ctrl+K,T',
     label: t('command.tool.tocMarkTitle.label'),
     canExecute: canEditToc,
     execute(services) { toggleTitleMark(services, 'title'); },
   },
   {
     id: 'tool:toc-hide-title',
+    shortcutLabel: 'Ctrl+K,S',
     label: t('command.tool.tocHideTitle.label'),
     canExecute: canEditToc,
     execute(services) { toggleTitleMark(services, 'hide'); },

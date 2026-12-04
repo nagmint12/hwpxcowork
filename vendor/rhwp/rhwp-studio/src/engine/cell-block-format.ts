@@ -32,7 +32,7 @@ export type CellBlockMenuGeometry = {
   canTranspose: boolean;
 };
 
-/** [hwpx-cowork] F-02: 메뉴에 넘길 범위는 선택한 물리 셀의 전체 격자 범위다.
+/** [hwpx-cowork]: 메뉴에 넘길 범위는 선택한 물리 셀의 전체 격자 범위다.
  * 한/글의 Shift+화살표는 F5 선택 개수는 유지한 채 경계를 옮긴다(2022 메뉴 실측).
  * 새 격자선을 품은 셀은 span이 늘 수 있다. 일부만 자르거나 선택하지 않은 칸까지 넣지 않는다.
  */

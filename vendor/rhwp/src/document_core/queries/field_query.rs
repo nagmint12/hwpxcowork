@@ -3263,3 +3263,30 @@ mod tests {
         assert!(composed.lines[1].char_start > 0);
     }
 }
+
+// [hwpx-cowork] 2026-12-03 필드 새로 고침(날짜 코드·상호 참조 — 한/글 메뉴 대조 감사)이 쓰는 한 필드 바꾸기.
+impl DocumentCore {
+    /// 필드 하나의 안 글을 `value` 로 바꾸고 그 문단을 다시 조판한다(구역 다시 짜기는 부르는 쪽이 모아서).
+    /// `keep_initial` 이면 값 채움 표시(속성 비트 15)를 다시 내린다 — 한/글이 새로 고친 날짜 코드·상호 참조도 dirty="0" 으로 저장한다.
+    pub(crate) fn refresh_field_text_at(
+        &mut self,
+        location: &FieldLocation,
+        field_range_index: usize,
+        value: &str,
+        keep_initial: bool,
+    ) -> Result<(), HwpError> {
+        self.validate_field_reflow_location(location)?;
+        let stored_end = self.field_body_flow_end(location);
+        self.set_field_text_at(location, field_range_index, value)?;
+        if keep_initial {
+            let para = self.get_para_mut_at_location(location)?;
+            if let Some(ctrl) = para.field_ranges.get(field_range_index).map(|r| r.control_idx) {
+                if let Some(Control::Field(f)) = para.controls.get_mut(ctrl) {
+                    f.properties &= !(1 << 15);
+                }
+            }
+        }
+        self.reflow_field_location_after_edit(location, stored_end)
+    }
+
+}

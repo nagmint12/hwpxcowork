@@ -1,10 +1,12 @@
 import type { CommandServices } from '@/command/types';
-import type { SearchResult, ReplaceResult, ReplaceAllResult } from '@/core/types';
+import type { SearchResult, ReplaceResult, ReplaceAllResult, DocumentPosition } from '@/core/types';
 
 import { t } from '../i18n/index.ts';
 // [hwpx-cowork] 한/글 2022 찾기 옵션(온전한 낱말·여러 단어·띄어쓰기 무시·아무개 문자·자소)·찾을 방향
 import { FIND_OPTION_LABELS, FIND_OPTION_TITLES, findOptionsJson, wrapDecision, type FindDirection, type FindOptionValues } from './h2022-edit-convert';
 import { hasApi, replaceAllEx, searchTextEx } from './h2022-edit-engine';
+// [hwpx-cowork] 2026-12-03 찾기·바꾸기 같은 범위·칸 캐럿에서 이어 찾기(감사 D5)
+import { findAtFromCaret, findAtOfHit, hasEditorFind, replaceAllTextEx, replaceSearchHitEx, searchTextFromEx, type FindAt } from './h2022-edit-engine';
 export type FindMode = 'find' | 'replace';
 
 /**
@@ -20,6 +22,34 @@ export function navigateToSearchHit(ih: ReturnType<CommandServices['getInputHand
   if (!ih || !hit.found) return;
 
   const cell = hit.cellContext;
+  // [hwpx-cowork] 2026-12-03 글상자·중첩 표 칸 매치(감사 D5) — cellPath 로 캐럿을 그 칸·글상자 문단에 둔다.
+  // 위치 꼴은 엔진 hitTest 와 같다: 평면 필드 = 가장 바깥 단, cellPath = 전체 경로, paragraphIndex = 가장 안쪽 문단.
+  const path = hit.cellPath;
+  const boxes = (hit as SearchResult & { cellPathBoxes?: boolean[] }).cellPathBoxes ?? [];
+  if (path?.length && (path.length > 1 || boxes.some(Boolean))) {
+    const outer = path[0];
+    const inner = path[path.length - 1];
+    const pathPos: DocumentPosition = {
+      sectionIndex: hit.sec!,
+      paragraphIndex: inner.cellParaIndex,
+      charOffset: hit.charOffset!,
+      parentParaIndex: hit.para!,
+      controlIndex: outer.controlIndex,
+      cellIndex: outer.cellIndex,
+      cellParaIndex: outer.cellParaIndex,
+      cellPath: path.map((e) => ({ ...e })),
+      ...(boxes.some(Boolean) ? { isTextBox: true } : {}),
+    };
+    const cur = (ih as any).cursor;
+    cur?.clearSelection();
+    cur?.moveTo(pathPos);
+    if (cur) {
+      cur.setAnchor();
+      cur.moveTo({ ...pathPos, charOffset: hit.charOffset! + hit.length! });
+    }
+    (ih as any).updateCaret?.();
+    return;
+  }
   const startPos = cell
     ? {
         sectionIndex: hit.sec!,
@@ -267,6 +297,9 @@ export class FindDialog {
     this.statusLabel.setAttribute('role', 'status');
     body.appendChild(optRow);
     if (extraRow) body.appendChild(extraRow);
+    // [hwpx-cowork] 2026-12-03 서식 찾기(찾을 글자 모양) — 새 엔진(searchTextFromEx)일 때만
+    const formatRow = this.buildFormatFind();
+    if (formatRow) body.appendChild(formatRow);
     const statusRow = document.createElement('div');
     statusRow.className = 'find-dialog-status-row';
     statusRow.appendChild(this.statusLabel);
@@ -355,11 +388,102 @@ export class FindDialog {
     return o;
   }
 
-  /** [hwpx-cowork] 옵션이 있으면 searchTextEx, 없으면 종전 searchText */
-  private search(query: string, sec: number, para: number, ch: number, forward: boolean): SearchResult {
+  /**
+   * [hwpx-cowork] 2026-12-03 찾기 — 엔진에 편집기 찾기 API(searchTextFromEx)가 있으면 캐럿 경로(칸·글상자·중첩 칸)에서
+   * 찾기·바꾸기와 같은 범위로 찾는다(감사 D5). 없으면 종전 searchTextEx → searchText.
+   */
+  private search(query: string, at: FindAt, forward: boolean): SearchResult {
     const o = this.currentOptions();
-    const ex = searchTextEx(this.services.wasm, query, sec, para, ch, forward, findOptionsJson(o), true);
-    return ex ?? this.services.wasm.searchText(query, sec, para, ch, forward, this.caseSensitiveCheck.checked, true);
+    const json = this.optionsJson(o);
+    if (hasEditorFind(this.services.wasm)) {
+      const hit = searchTextFromEx(this.services.wasm, query, at, forward, json);
+      if (hit) return hit;
+    }
+    const ex = searchTextEx(this.services.wasm, query, at.sec, at.para, at.charOffset, forward, json, true);
+    return ex ?? this.services.wasm.searchText(query, at.sec, at.para, at.charOffset, forward, this.caseSensitiveCheck.checked, true);
+  }
+
+  /** [hwpx-cowork] 2026-12-03 엔진에 넘길 찾기 옵션 JSON(서식 찾기 조건 포함) */
+  private optionsJson(o: Partial<FindOptionValues>): string {
+    const base = JSON.parse(findOptionsJson(o)) as Record<string, unknown>;
+    const format = this.formatCondition();
+    if (format) base.format = format;
+    return JSON.stringify(base);
+  }
+
+  /** [hwpx-cowork] 2026-12-03 서식 찾기 조건 — 고른 칸이 없으면 null */
+  private formatCondition(): Record<string, unknown> | null {
+    const f = this.formatInputs;
+    if (!f || !f.enabled.checked) return null;
+    const out: Record<string, unknown> = {};
+    for (const [key, sel] of Object.entries(f.tri)) if (sel.value !== '') out[key] = sel.value === '1';
+    const font = f.font.value.trim();
+    if (font) out.fontName = font;
+    const size = parseFloat(f.size.value);
+    if (Number.isFinite(size) && size > 0) out.sizePt = size;
+    if (f.useColor.checked) out.color = f.color.value;
+    return Object.keys(out).length ? out : null;
+  }
+
+  /** [hwpx-cowork] 2026-12-03 서식 찾기 칸들(진하게·기울임·밑줄·취소선 = 상관없음/예/아니요, 글꼴·크기·글자 색) */
+  private formatInputs: {
+    enabled: HTMLInputElement; tri: Record<'bold' | 'italic' | 'underline' | 'strike', HTMLSelectElement>;
+    font: HTMLInputElement; size: HTMLInputElement; useColor: HTMLInputElement; color: HTMLInputElement;
+  } | null = null;
+
+  /**
+   * [hwpx-cowork] 2026-12-03 한/글 찾기 창의 [서식 찾기] → 찾을 글자 모양(감사 '없음' 하위 옵션 — 필요도 중). 찾을 말이 비면
+   * 그 모양인 글을 찾는다. 찾기·바꾸기·모두 바꾸기가 같은 조건(엔진 FindOptions.format). 스타일·문단 모양 찾기는 아직 없다.
+   */
+  private buildFormatFind(): HTMLDivElement | null {
+    if (!hasEditorFind(this.services.wasm)) return null;
+    const box = document.createElement('div');
+    box.className = 'find-dialog-row';
+    box.style.cssText = 'flex-wrap:wrap;gap:4px 8px;';
+    const reset = () => { this.currentHit = null; this.searchedQuery = null; this.wrapAsked = null; this.clearMatchCount(); };
+    const stop = (el: HTMLElement) => { el.addEventListener('keydown', (e) => e.stopPropagation()); el.addEventListener('change', reset); el.addEventListener('input', reset); };
+    const enabled = document.createElement('input');
+    enabled.type = 'checkbox';
+    stop(enabled);
+    const enabledLabel = document.createElement('label');
+    enabledLabel.style.cssText = 'display:inline-flex;align-items:center;gap:3px;';
+    enabledLabel.append(enabled, document.createTextNode('서식 찾기'));
+    const fields = document.createElement('span');
+    fields.style.cssText = 'display:none;flex-wrap:wrap;gap:4px 8px;align-items:center;';
+    enabled.addEventListener('change', () => { fields.style.display = enabled.checked ? 'inline-flex' : 'none'; });
+    const tri = {} as Record<'bold' | 'italic' | 'underline' | 'strike', HTMLSelectElement>;
+    for (const [key, label] of [['bold', '진하게'], ['italic', '기울임'], ['underline', '밑줄'], ['strike', '취소선']] as const) {
+      const sel = document.createElement('select');
+      for (const [v, text] of [['', '상관없음'], ['1', '예'], ['0', '아니요']]) {
+        const o = document.createElement('option');
+        o.value = v; o.textContent = text; sel.appendChild(o);
+      }
+      stop(sel);
+      tri[key] = sel;
+      const l = document.createElement('label');
+      l.style.cssText = 'display:inline-flex;align-items:center;gap:3px;';
+      l.append(document.createTextNode(label), sel);
+      fields.appendChild(l);
+    }
+    const font = document.createElement('input');
+    font.type = 'text'; font.placeholder = '글꼴 이름'; font.style.width = '90px';
+    stop(font);
+    const size = document.createElement('input');
+    size.type = 'number'; size.min = '1'; size.step = '0.1'; size.placeholder = 'pt'; size.style.width = '56px';
+    stop(size);
+    const useColor = document.createElement('input');
+    useColor.type = 'checkbox';
+    stop(useColor);
+    const color = document.createElement('input');
+    color.type = 'color'; color.value = '#000000';
+    stop(color);
+    const colorLabel = document.createElement('label');
+    colorLabel.style.cssText = 'display:inline-flex;align-items:center;gap:3px;';
+    colorLabel.append(useColor, document.createTextNode('글자 색'), color);
+    fields.append(font, size, colorLabel);
+    box.append(enabledLabel, fields);
+    this.formatInputs = { enabled, tri, font, size, useColor, color };
+    return box;
   }
 
   private createButton(text: string, handler: () => void): HTMLButtonElement {
@@ -443,13 +567,14 @@ export class FindDialog {
     this.replaceButtonRow.style.display = isReplace ? '' : 'none';
   }
 
-  private doSearch(forward: boolean): void {
+  private doSearch(forward: boolean, fromOverride?: FindAt): void {
     if (this.queryComposing) {
       this.pendingSearchDirection = forward;
       return;
     }
     const query = this.queryInput.value;
-    if (!query) {
+    // [hwpx-cowork] 2026-12-03 서식 찾기 조건이 있으면 찾을 말 없이도 그 모양 글을 찾는다
+    if (!query && !(this.formatCondition() && hasEditorFind(this.services.wasm))) {
       this.currentHit = null;
       this.searchedQuery = null;
       this.clearMatchCount();
@@ -467,19 +592,14 @@ export class FindDialog {
 
     // 역방향 검색 시: 현재 선택 영역의 시작 위치를 기준으로 해야
     // 현재 매치를 건너뛰고 이전 매치를 찾을 수 있다.
-    let fromSec = pos.sectionIndex;
-    let fromPara = pos.paragraphIndex;
-    let fromChar = pos.charOffset;
-
-    if (!forward && this.currentHit?.found) {
-      fromSec = this.currentHit.sec!;
-      fromPara = this.currentHit.para!;
-      fromChar = this.currentHit.charOffset!;
-    }
+    // [hwpx-cowork] 2026-12-03 캐럿이 표 칸·글상자 안이면 그 경로에서 찾는다 — 종전에는 칸 문단 번호를 본문 문단 번호로
+    // 읽어 같은 매치로 되돌아갔다(감사 D5③). 바꾼 뒤에는 바꾼 글 뒤에서 이어 찾는다(fromOverride).
+    let from: FindAt = fromOverride ?? findAtFromCaret(pos);
+    if (!fromOverride && !forward && this.currentHit?.found) from = findAtOfHit(this.currentHit);
 
     const hadHit = Boolean(this.currentHit?.found);
     // [#3865] 표 셀 안 텍스트도 찾는다(search 의 마지막 인자). [hwpx-cowork] 한/글 2022 찾기 옵션은 searchTextEx 로.
-    const result = this.search(query, fromSec, fromPara, fromChar, forward);
+    const result = this.search(query, from, forward);
 
     // [hwpx-cowork] 찾을 방향이 아래쪽·위쪽이면 문서 끝(처음)을 넘어 돌기 전에 알린다(한/글처럼) — 같은 찾기를 한 번 더 누르면 돈다
     const askKey = `${query}|${forward}`;
@@ -518,8 +638,8 @@ export class FindDialog {
   /** 편집 후 count만 갱신한다. 검색 히트 선택이나 본문 커서를 움직이지 않는다. */
   private refreshMatchCount(): void {
     const query = this.queryInput.value;
-    if (!query) { this.clearMatchCount(); return; }
-    const result = this.search(query, 0, 0, 0, true);
+    if (!query && !this.formatCondition()) { this.clearMatchCount(); return; }
+    const result = this.search(query, { sec: 0, para: 0, charOffset: 0 }, true);
     if (!result.found) this.showMatchCount(0);
     else if (typeof result.totalMatchCount === 'number') this.showMatchCount(result.totalMatchCount);
     else this.clearMatchCount();
@@ -557,7 +677,17 @@ export class FindDialog {
     // 받으므로 셀 히트의 (sec, para) 를 그대로 넘기면 **표가 놓인 바깥 문단**을 고치게 되어
     // 엉뚱한 곳이 손상된다. 찾기가 셀 매치를 반환하기 시작했으니 여기도 함께 갈라야 한다.
     const cell = hit.cellContext;
+    // [hwpx-cowork] 2026-12-03 편집기 찾기 API 가 있으면 찾은 매치 하나를 그 자리(본문·칸·글상자·중첩 칸)에서 바꾼다.
+    // 모두 바꾸기와 같은 길이라 칸 글도 글자 수 제한이 없다(종전 칸 바꾸기는 1~8글자만 — 넘으면 실패).
+    const editorFind = hasEditorFind(this.services.wasm);
+    const query = this.queryInput.value;
+    const at = findAtOfHit(hit);
+    const optionsJson = this.optionsJson(this.currentOptions());
     const applyReplace = (wasm: typeof this.services.wasm): ReplaceResult => {
+      if (editorFind) {
+        const r = replaceSearchHitEx(wasm, query, newText, at, optionsJson);
+        return { ok: !!r?.ok && (r.count ?? 0) > 0 };
+      }
       if (cell) {
         const r = wasm.replaceTextInCellDeferredPagination(
           hit.sec!, cell.parentPara, cell.ctrlIdx, cell.cellIdx, cell.cellPara,
@@ -585,13 +715,14 @@ export class FindDialog {
     if (result.ok) {
       // 바꾼 뒤 다음 검색
       this.currentHit = null;
-      this.doSearch(true);
+      if (editorFind) this.doSearch(true, { ...at, charOffset: at.charOffset + [...newText].length });
+      else this.doSearch(true);
     }
   }
 
   private doReplaceAll(): void {
     const query = this.queryInput.value;
-    if (!query) return;
+    if (!query && !(this.formatCondition() && hasEditorFind(this.services.wasm))) return;
 
     const newText = this.replaceInput.value;
 
@@ -601,7 +732,10 @@ export class FindDialog {
     const ih = this.services.getInputHandler();
     if (ih) {
       ih.executeOperation({ kind: 'snapshot', operationType: 'replaceAll', operation: (wasm) => {
-        result = replaceAllEx(wasm, query, newText, findOptionsJson(this.currentOptions()))
+        // [hwpx-cowork] 2026-12-03 찾기와 같은 범위(감사 D5) — 새 API 가 없으면 종전 replaceAllEx
+        const json = this.optionsJson(this.currentOptions());
+        result = (hasEditorFind(wasm) ? replaceAllTextEx(wasm, query, newText, json) : null)
+          ?? replaceAllEx(wasm, query, newText, json)
           ?? wasm.replaceAll(query, newText, this.caseSensitiveCheck.checked);
         return ih.getCursorPosition();
       }});

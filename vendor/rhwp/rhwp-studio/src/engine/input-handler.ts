@@ -1,4 +1,5 @@
 import { executeFormButton, applyFormActionPlan } from './input-handler-form-action';
+import { captionNumberTarget } from './caption-number-target'; // [hwpx-cowork] 2026-12-03 캡션 번호 넣기
 import { screenPxToHu } from './page-units';
 import { assertFormActionsEnabled } from '../core/form-action-policy.ts';
 import { applyMarkpenSelection } from './input-handler-markpen'; // [hwpx-cowork] 한/글 형광펜(h2022-format)
@@ -28,6 +29,9 @@ import { chartTargetFromSelection, matchChartRef } from '@/core/chart-data-targe
 import type { SelectedOleRefLike } from '@/core/chart-data-target';
 import { VirtualScroll } from '@/view/virtual-scroll';
 import { ViewportManager } from '@/view/viewport-manager';
+// [hwpx-cowork] 2026-12-03 격자 방식(자석 효과·격자에만 붙이기)을 개체 끌기에(감사 D7)
+import { getGridViewSettings } from '@/view/grid-settings';
+import { snapObjectCorner } from '@/view/grid-snap';
 import { BodyRangeFormatCommand } from './command';
 import type {
   DocumentPosition,
@@ -48,12 +52,13 @@ import type { CommandPalette } from '@/ui/command-palette';
 import type { CellSelectionRenderer } from './cell-selection-renderer';
 import type { TableObjectRenderer } from './table-object-renderer';
 import type { TableResizeRenderer, BorderEdge } from './table-resize-renderer';
-import type { CellBbox, CellPathLike } from '@/core/types';
+import type { CellBbox, CellPathEntry, CellPathLike } from '@/core/types';
 import { showConfirm } from '@/ui/confirm-dialog';
 import { askCellBlockDelete } from '@/ui/cell-block-delete-dialog';
 import { clampedCellAfterDelete } from '@/engine/table-cell-clamp';
 import * as _mouse from './input-handler-mouse';
 import * as _table from './input-handler-table';
+import { scopeBridgeToNestedTable } from './nested-table-scope';
 import * as _keyboard from './input-handler-keyboard';
 import * as _text from './input-handler-text';
 import * as _picture from './input-handler-picture';
@@ -62,6 +67,8 @@ import { isPageLocalTextEditCommand, type PageLocalTextEditOptions } from './inp
 import type { NavigationKeyInput } from './navigation-keymap';
 import { isPointNearBoxBorder } from './table-border-hit';
 import { isSameNestedTablePath } from './table-bbox-cache';
+import type { TableRef } from './table-bbox-cache';
+import { pageCells, tablePageFrame } from './table-object-resize';
 import { DeferredPaginationRunner } from './deferred-pagination-runner';
 import { tableObjectClipboardTarget } from './table-object-clipboard-target';
 import { clearObjectEditingPage } from './object-selection-page';
@@ -342,6 +349,9 @@ export class InputHandler {
     page: number; x: number; y: number; offset: number; scrollTop: number; zoom: number; generation: number;
   };
 
+  // [hwpx-cowork] 표 조절점은 놓을 때 한 번만 문서를 바꾼다.
+  private tableHandleDrag: import('./table-object-resize').TableHandleDrag | null = null;
+  private tableHandlesLocked = false;
   // 표 경계선 리사이즈 드래그 상태
   private isResizeDragging = false;
   private resizeDragState: {
@@ -622,7 +632,10 @@ export class InputHandler {
 
     // F11 브라우저 fullscreen 방지 (capture 단계에서 차단) + 컨트롤 선택 실행
     this.onF11InterceptBound = (e: KeyboardEvent) => {
-      if (e.key === 'F11') {
+      // [hwpx-cowork] 본문에 포커스가 있을 때만 개체 선택을 실행한다. 대화상자의
+      // 입력 칸과 다른 단축키(Ctrl/Alt+F11)에 문서 선택이 끼어들지 않게 한다.
+      if (e.key === 'F11' && !e.ctrlKey && !e.altKey && !e.metaKey &&
+          e.target === this.textarea && !document.querySelector('.modal-overlay')) {
         e.preventDefault();
         e.stopPropagation();
         if (e.shiftKey) {
@@ -827,8 +840,9 @@ export class InputHandler {
     edge: BorderEdge,
     pageX: number, pageY: number,
     pageBboxes: CellBbox[],
+    modifiers?: MouseEvent,
   ): void {
-    _table.startResizeDrag.call(this, edge, pageX, pageY, pageBboxes);
+    _table.startResizeDrag.call(this, edge, pageX, pageY, pageBboxes, modifiers);
   }
 
   /** 리사이즈 드래그 중 마커 위치를 갱신한다 */
@@ -875,6 +889,30 @@ export class InputHandler {
     this.imagePlacementData = { data, ext, fileName, naturalWidth, naturalHeight };
     this.imagePlacementDrag = null;
     this.container.style.cursor = 'crosshair';
+    this.focusTextarea();
+  }
+
+  /** [hwpx-cowork] 그림 놓기에서 현재 캐럿을 고른 경우 본문·표 칸·글상자 문단 안에 삽입한다. */
+  insertImageAtPlacementCaret(): void {
+    const image = this.imagePlacementData;
+    if (!image || !this.imagePlacementMode) return;
+    if (this.isInSeparateCaretSpace()) {
+      showToast({ message: '캐럿에 그림 넣기는 본문, 표 칸, 글상자에서 사용할 수 있습니다.' });
+      return;
+    }
+    const pos = this.cursor.getPosition();
+    const page = this.getPageInfoForDrop(this.cursor.rect?.pageIndex ?? 0);
+    const size = fitDroppedImageSizeRaw(image.naturalWidth, image.naturalHeight, page, this.cursor.rect?.x ?? 0);
+    try {
+      this.executeOperation({ kind: 'snapshot', operationType: 'insertPictureAtCaret', operation: (wasm) =>
+        wasm.insertPictureAtCaret(pos, image.data, size.width, size.height, image.naturalWidth, image.naturalHeight, image.ext, image.fileName),
+      });
+      this.cancelImagePlacement();
+      this.focusTextarea();
+    } catch (error) {
+      console.warn('[insert:image] 캐럿에 그림 넣기 실패:', error);
+      showToast({ message: '캐럿 위치에 그림을 넣지 못했습니다.' });
+    }
   }
 
   /** 외부 파일 드롭 그림 삽입: 한컴처럼 원본 크기, 글자처럼 취급으로 바로 넣는다. */
@@ -1940,7 +1978,7 @@ export class InputHandler {
     if (ref?.type === 'ole' && this.isChartDataEditable(ref)) {
       items.push(
         { type: 'command', commandId: 'insert:chart-data-edit', label: '차트 데이터 편집...' },
-        // [hwpx-cowork] 한/글 2022 차트 영역 빠른 메뉴 — 차트 종류 변경·차트 구성 추가·줄/칸 전환
+        // [hwpx-cowork] 한/글 2022 차트 영역 메뉴(차트 영역) — 차트 종류 변경·차트 구성 추가·줄/칸 전환
         { type: 'command', commandId: 'chart:change-type', label: '차트 종류 변경...' },
         { type: 'command', commandId: 'chart:items', label: '차트 구성 추가...' },
         { type: 'command', commandId: 'chart:switch-row-col', label: '줄/칸 전환' },
@@ -1952,7 +1990,7 @@ export class InputHandler {
       { type: 'command', commandId: 'insert:arrange-forward', label: '앞으로' },
       { type: 'command', commandId: 'insert:arrange-backward', label: '뒤로' },
       { type: 'command', commandId: 'insert:arrange-back', label: '맨 뒤로' },
-      // [hwpx-cowork] 한/글 2022 그리기 개체·그림 빠른 메뉴 — 배치·개체 모양·보호
+      // [hwpx-cowork] 한/글 2022 빠른 메뉴(그리기 개체·그림) — 배치·개체 모양·보호
       { type: 'command', commandId: 'object:in-front-of-text', label: '글 앞으로' },
       { type: 'command', commandId: 'object:behind-text', label: '글 뒤로' },
       { type: 'separator' },
@@ -1962,6 +2000,8 @@ export class InputHandler {
         { type: 'command' as const, commandId: 'object:picture-change', label: '그림 바꾸기...' },
         { type: 'command' as const, commandId: 'object:picture-effects', label: '그림 효과...' },
         { type: 'command' as const, commandId: 'object:picture-save', label: '삽입 그림 저장하기' },
+        // [hwpx-cowork] 2026-12-03 한/글 빠른 메뉴 그림 > 하이퍼링크
+        { type: 'command' as const, commandId: 'object:picture-hyperlink', label: '하이퍼링크...' },
       ] : []),
       { type: 'command', commandId: 'object:lock', label: '개체 보호하기' },
       { type: 'separator' },
@@ -2037,6 +2077,12 @@ export class InputHandler {
       { type: 'command', commandId: 'format:para-shape', label: '문단 모양' },
       { type: 'separator' },
       { type: 'command', commandId: 'format:para-num-shape', label: '문단 번호 모양(N)...' },
+      // [hwpx-cowork] 2026-12-03 캡션 안이면 한/글 캡션 빠른 메뉴의 '캡션 번호 넣기'
+      ...(captionNumberTarget(this.wasm, this.cursor.getPosition())
+        ? [{ type: 'separator' as const }, { type: 'command' as const, commandId: 'insert:caption-number', label: '캡션 번호 넣기' },
+          // [hwpx-cowork] 2026-12-03 같은 빠른 메뉴의 '캡션 없음'(DetachCaption — command/commands/menu-gaps.ts)
+          { type: 'command' as const, commandId: 'insert:caption-detach', label: '캡션 없음' }]
+        : []),
     ];
   }
 
@@ -4375,6 +4421,20 @@ export class InputHandler {
     const zoom = this.viewportManager.getZoom();
 
     try {
+      const codeSelection = this.cursor.getCodeGapSelection();
+      if (codeSelection) {
+        const { target, charOffset, first, last } = codeSelection;
+        const left = this.wasm.getCodeGapCaretAt(target, charOffset, first);
+        const right = this.wasm.getCodeGapCaretAt(target, charOffset, last);
+        if (left && right && left.pageIndex === right.pageIndex) {
+          this.selectionRenderer.render([{
+            ...left,
+            x: Math.min(left.x, right.x),
+            width: Math.abs(right.x - left.x),
+          }], zoom);
+          return;
+        }
+      }
       let rects;
       const startInCell = start.parentParaIndex !== undefined;
       const endInCell = end.parentParaIndex !== undefined;
@@ -4576,7 +4636,9 @@ export class InputHandler {
         }
         pageBboxes.push({ pageIndex, x: minX, y: minY, width: maxX - minX, height: maxY - minY });
       }
-      this.tableObjectRenderer.renderMultiPage(pageBboxes, zoom);
+      const scoped = ref.cellPath && ref.cellPath.length > 1 ? scopeBridgeToNestedTable(this.wasm, ref.cellPath) : this.wasm;
+      this.tableHandlesLocked = this.isFormMode() || !!scoped.getTableProperties(ref.sec, ref.ppi, ref.ci).sizeProtect;
+      this.tableObjectRenderer.renderMultiPage(pageBboxes, zoom, this.tableHandlesLocked);
       const selectedPage = pageHint !== undefined && byPage.has(pageHint)
         ? pageHint
         : pageBboxes[0].pageIndex;
@@ -4673,21 +4735,71 @@ export class InputHandler {
     const y = e.clientY - rect.top;
     const left = this.virtualScroll.getPageLeftResolved(state.pageIndex, sc.clientWidth);
     const top = this.virtualScroll.getPageOffset(state.pageIndex);
-    const dx = x - left - state.startPageX * zoom;
-    const dy = y - top - state.startPageY * zoom;
+    let dx = x - left - state.startPageX * zoom;
+    let dy = y - top - state.startPageY * zoom;
     if (!state.hasMoved && Math.hypot(dx, dy) < threshold) return;
     state.hasMoved = true;
+    // [hwpx-cowork] 2026-12-03 보기 > 격자 설정의 격자 방식 — 개체 왼쪽 위 꼭짓점을 격자에 붙인다(감사 D7, grid-snap.ts).
+    // 미리보기·놓을 때 오프셋·다른 쪽에 놓을 때의 자리 모두 붙인 양을 쓴다.
+    let snapX = 0;
+    let snapY = 0;
+    const grid = getGridViewSettings();
+    if (grid.visible && grid.snapMode !== 'free') {
+      const corner = this.objectMoveCorner(state);
+      if (corner) {
+        try {
+          const info = this.wasm.getPageInfo(state.pageIndex);
+          const snapped = snapObjectCorner(grid, info, corner.x + dx / zoom, corner.y + dy / zoom);
+          snapX = (snapped.x - corner.x) * zoom - dx;
+          snapY = (snapped.y - corner.y) * zoom - dy;
+          dx += snapX;
+          dy += snapY;
+        } catch { /* 쪽 정보를 못 얻으면 붙이지 않는다 */ }
+      }
+    }
     // [hwpx-cowork] 2026-11-30 K15 E-7: 화면 px → HU 는 `page-units.ts` 한 자리(같은 식).
     state.totalDeltaH = screenPxToHu(dx, zoom);
     state.totalDeltaV = screenPxToHu(dy, zoom);
     const page = this.virtualScroll.getPageAtPoint(x, y);
     state.dropPage = page;
-    state.dropX = (x - (page === state.pageIndex ? left : this.virtualScroll.getPageLeftResolved(page, sc.clientWidth))) / zoom;
-    state.dropY = (y - (page === state.pageIndex ? top : this.virtualScroll.getPageOffset(page))) / zoom;
+    state.dropX = (x + snapX - (page === state.pageIndex ? left : this.virtualScroll.getPageLeftResolved(page, sc.clientWidth))) / zoom;
+    state.dropY = (y + snapY - (page === state.pageIndex ? top : this.virtualScroll.getPageOffset(page))) / zoom;
     renderer?.previewMove(dx, dy);
   }
 
+  /** [hwpx-cowork] 2026-12-03 끌기 시작 때 개체 왼쪽 위 꼭짓점(쪽 px) — 그림은 잡은 자리에서, 표는 표 상자에서(한 번만 잰다) */
+  private objectMoveCorner(state: ObjectMovePreview): { x: number; y: number } | null {
+    const s = state as ObjectMovePreview & {
+      grabOffsetX?: number; grabOffsetY?: number; snapCorner?: { x: number; y: number } | null;
+      tableRef?: TableRef;
+    };
+    if (typeof s.grabOffsetX === 'number' && typeof s.grabOffsetY === 'number') {
+      return { x: s.startPageX - s.grabOffsetX, y: s.startPageY - s.grabOffsetY };
+    }
+    if (s.tableRef) {
+      if (s.snapCorner === undefined) {
+        try {
+          const ref = s.tableRef;
+          const b = ref.path && ref.path.length > 1
+            ? tablePageFrame(pageCells(this.wasm, ref, s.pageIndex), s.pageIndex)
+            : this.wasm.getTableBBoxAtPage(ref.sec, ref.ppi, ref.ci, s.pageIndex);
+          s.snapCorner = b && { x: b.x, y: b.y };
+        } catch { s.snapCorner = null; }
+      }
+      return s.snapCorner;
+    }
+    return null;
+  }
+
   private cancelObjectDragPreview(redraw = true): boolean {
+    if (this.tableHandleDrag || this.isResizeDragging) {
+      this.tableHandleDrag = null;
+      this.cleanupResizeDrag();
+      this.tableObjectRenderer?.clearDragPreview();
+      document.removeEventListener('mouseup', this.onMouseUpBound);
+      if (redraw && this.cursor.isInTableObjectSelection()) this.renderTableObjectSelection();
+      return true;
+    }
     if (!this.isMoveDragging && !this.isPictureMoveDragging &&
         !this.isPictureResizeDragging && !this.isPictureRotateDragging) return false;
     const hadPictureOutline = this.isPictureResizeDragging || this.isPictureRotateDragging;
@@ -5218,8 +5330,10 @@ export class InputHandler {
   isMultiPictureSelection(): boolean { return this.cursor.isMultiPictureSelection(); }
 
   /** 지정 개체를 선택 상태로 진입 */
-  selectPictureObject(sec: number, ppi: number, ci: number, type: 'image' | 'shape' | 'equation' | 'group' | 'line' | 'ole'): void {
-    this.cursor.enterPictureObjectSelectionDirect(sec, ppi, ci, type);
+  selectPictureObject(sec: number, ppi: number, ci: number, type: 'image' | 'shape' | 'equation' | 'group' | 'line' | 'ole', hostPath?: CellPathEntry[]): void {
+    this.cursor.enterPictureObjectSelectionDirect(
+      sec, ppi, ci, type, undefined, undefined, undefined, undefined, hostPath,
+    );
     this.renderPictureObjectSelection();
     this.eventBus.emit('picture-object-selection-changed', true);
   }
@@ -5245,8 +5359,8 @@ export class InputHandler {
     this.enterInlineEditing(sec, ppi, ci, 0);
   }
 
-  /** 캡션/글상자 내부 텍스트 편집 모드 진입 (charOffset 지정 가능) */
-  enterInlineEditing(sec: number, ppi: number, ci: number, charOffset = 0): void {
+  /** 글상자 내부 텍스트 편집 모드 진입 */
+  private enterInlineEditing(sec: number, ppi: number, ci: number, charOffset = 0): void {
     this.cursor.clearSelection();
     this.cursor.moveTo({
       sectionIndex: sec,
@@ -5263,21 +5377,46 @@ export class InputHandler {
     this.focusTextarea();
   }
 
-  /** 표 캡션 텍스트 편집 모드 진입 (cellIndex=65534로 캡션 구분) */
-  enterTableCaptionEditing(sec: number, ppi: number, ci: number, charOffset = 0): void {
+  /** [hwpx-cowork] 한/글 2022와 같이 선택한 개체가 소유하는 캡션 문단에서 편집을 시작한다. */
+  enterCaptionEditing(
+    sec: number, ppi: number, ci: number, charOffset: number,
+    hostPath: CellPathLike | undefined, table: boolean,
+  ): void {
+    const path: CellPathEntry[] = (hostPath ?? []).map(step => 'controlIndex' in step ? step : {
+      controlIndex: step.controlIdx, cellIndex: step.cellIdx, cellParaIndex: step.cellParaIdx,
+    });
+    const owner = { controlIndex: ci, cellIndex: table ? 65534 : 0, cellParaIndex: 0 };
+    path.push(owner);
+    const outer = path[0];
+    let isTextBox: boolean | undefined = !table && path.length === 1 ? true : undefined;
+    if (path.length > 1) {
+      try { isTextBox = !!this.wasm.getShapeProperties(sec, ppi, outer.controlIndex) || undefined; }
+      catch { /* 바깥 컨테이너는 표다. */ }
+    }
     this.cursor.clearSelection();
     this.cursor.moveTo({
       sectionIndex: sec,
       paragraphIndex: 0,
       charOffset,
       parentParaIndex: ppi,
-      controlIndex: ci,
-      cellIndex: 65534,
+      controlIndex: outer.controlIndex,
+      cellIndex: owner.cellIndex,
       cellParaIndex: 0,
+      cellPath: path,
+      isTextBox,
     });
     this.cursor.resetPreferredX();
     this.updateCaret();
     this.focusTextarea();
+  }
+
+  /** 선택한 표 또는 캐럿이 있는 표의 주소. 중첩 표의 마지막 항목은 해당 표를 가리킨다. */
+  getCaptionTableRef(): { sec: number; ppi: number; ci: number; cellPath?: CellPathEntry[] } | null {
+    const selected = this.getSelectedTableRef();
+    if (selected) return selected;
+    const pos = this.getCursorPosition();
+    if (pos.isTextBox && (pos.cellPath?.length ?? 0) < 2) return null;
+    return this.getCellTableContext();
   }
 
   /** 표 경계선 리사이즈 렌더러를 주입한다 (main.ts에서 호출) */
@@ -5285,6 +5424,8 @@ export class InputHandler {
 
   /** 선택 영역이 있는가? */
   hasSelection(): boolean { return this.getNonEmptySelection() !== null; }
+  /** [hwpx-cowork] 글자 선택과 별도로 복사할 수 있는 조판 부호 범위. */
+  hasCodeSelection(): boolean { return this.cursor.getCodeGapSelection() !== null; }
 
   /** 모양 복사 상태가 있는가? */
   hasCopiedFormat(): boolean { return readFormatBrush() !== null; }
@@ -5912,6 +6053,18 @@ export class InputHandler {
 
   /** Redo 실행 (커맨드 시스템용) */
   performRedo(): void { this.handleRedo(); }
+
+  /**
+   * [hwpx-cowork] 2026-12-03 방금 한 편집(되돌리기 맨 위가 `type`)을 없었던 일로 — 되돌린 뒤 다시 실행 기록도 버린다.
+   * 입력 > 수식처럼 '넣고 나서 편집 창'인 명령이 창 취소 때 넣은 개체를 거두는 데 쓴다(한/글: 취소하면 넣지 않음).
+   * 맨 위가 그 편집이 아니면(창이 떠 있는 동안 다른 편집이 기록됨) 아무것도 하지 않고 false.
+   */
+  cancelLastEdit(type: string): boolean {
+    if (this.history.peekUndoTop()?.type !== type) return false;
+    this.handleUndo();
+    this.history.discardRedoTop(this.wasm);
+    return true;
+  }
 
   /** 복사 (커맨드 시스템용 — 컨텍스트 메뉴/도구 상자에서 호출) */
   performCopy(): void {
@@ -6638,13 +6791,13 @@ export class InputHandler {
     return ok;
   }
 
-  getSelectedCellBlockIndices(): { sec: number; ppi: number; ci: number; cellIndices: number[] } | null {
+  getSelectedCellBlockIndices(includeNested = false): { sec: number; ppi: number; ci: number; cellIndices: number[] } | null {
     const block = this.getSelectedCellBlock();
-    if (!block || block.cellPath) return null;
+    if (!block || (block.cellPath && !includeNested)) return null;
     return { sec: block.sec, ppi: block.ppi, ci: block.ci, cellIndices: [...block.cellIndices] };
   }
 
-  /** [hwpx-cowork] F-02: 메뉴 활성화와 실행에 같은 물리 셀 범위를 쓴다. 엔진은 평면 표만 받는다. */
+  /** [hwpx-cowork]: 메뉴 활성화와 실행에 같은 물리 셀 범위를 쓴다. 엔진은 평면 표만 받는다. */
   getCellBlockMenuGeometry(): ({ sec: number; ppi: number; ci: number } & CellBlockMenuGeometry) | null {
     if (!this.cursor.isInCellSelectionMode() || this.hasExcludedCellSelection()) return null;
     const ctx = this.cursor.getCellTableContext();

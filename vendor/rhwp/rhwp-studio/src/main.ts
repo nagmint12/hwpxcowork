@@ -23,6 +23,7 @@ import {
   toolbarSplitItems,
 } from '@/ui/toolbar-split-menu';
 import { MenuBar } from '@/ui/menu-bar';
+import { CommandRibbon } from '@/ui/command-ribbon';
 import { loadWebFonts, resolveCanvasKitFontPlan } from '@/core/font-loader';
 import { withCanvasKitSurfaceBlockers } from '@/core/canvaskit-document-preflight';
 import { loadExtensionViewerSettings, type ExtensionViewerSettings } from '@/core/extension-settings';
@@ -43,11 +44,16 @@ import { syncClipMenu, syncTextMarkMenu, syncToolboxMenu, viewCommands } from '@
 import { formatCommands } from '@/command/commands/format';
 import { insertCommands } from '@/command/commands/insert';
 import { h2022EditCommands } from '@/command/commands/h2022-edit'; // [hwpx-cowork] 한/글 2022 편집·입력
+import { setupFieldRefreshNotice } from '@/command/commands/h2022-edit'; // [hwpx-cowork] 2026-12-03 감사
 import { h2022ObjectCommands } from '@/command/commands/h2022-object'; // [hwpx-cowork] 한/글 2022 개체
+import { pictureMenuCommands } from '@/command/commands/picture-menu'; // [hwpx-cowork] 2026-12-03 그림 하이퍼링크·자르기(메뉴 대조)
 import { h2022ChartCommands } from '@/command/commands/h2022-chart'; // [hwpx-cowork] 한/글 2022 차트
 import { tableCommands } from '@/command/commands/table';
 import { pageCommands } from '@/command/commands/page';
 import { toolCommands } from '@/command/commands/tool';
+import { reviewCommands } from '@/command/commands/review'; // [hwpx-cowork] 2026-12-03 한/글 2022 검토 메뉴
+import { syncReviewMenu, pruneReviewMenuIfEmpty } from './ui/cowork-review-menu'; // [hwpx-cowork] 2026-12-03
+import { menuGapCommands, applyViewChrome, syncViewChromeMenu } from '@/command/commands/menu-gaps'; // [hwpx-cowork] 2026-12-03 메뉴 대조 후속(쪽·보기·캡션·고치기)
 import { installPwaFileHandling, type FileHandlingWindowLike } from '@/command/pwa-file-handling';
 import {
   isSupportedDocumentFileName,
@@ -275,11 +281,12 @@ function getContext(): EditorContext {
   return {
     hasDocument: hasDoc,
     hasSelection: inputHandler?.hasSelection() ?? false,
+    get hasCodeSelection() { return inputHandler?.hasCodeSelection() ?? false; },
     hasCopiedFormat: inputHandler?.hasCopiedFormat() ?? false,
     inTable: inputHandler?.isInTable() ?? false,
     inCellSelectionMode: inputHandler?.isInCellSelectionMode() ?? false,
     hasMultiCellSelection: inputHandler?.hasMultiCellSelection() ?? false,
-    // [hwpx-cowork] F-02: 표 블록 명령이 이 상태를 조회할 때만 셀 범위를 계산한다.
+    // [hwpx-cowork]: 표 블록 명령이 이 상태를 조회할 때만 셀 범위를 계산한다.
     get cellBlockMenu() {
       if (cellBlockMenu === undefined) cellBlockMenu = inputHandler?.getCellBlockMenuGeometry() ?? null;
       return cellBlockMenu;
@@ -338,6 +345,7 @@ const automation = new AutomationHost({
   dispatcher,
   getContext,
   getMenuContainer: () => document.getElementById('menu-bar'),
+  onCommandChanged: id => eventBus.emit('extension-command-changed', id),
 });
 (window as any).rhwpStudio.automation = automation;
 
@@ -435,10 +443,14 @@ registry.registerAll(formatCommands);
 registry.registerAll(insertCommands);
 registry.registerAll(h2022EditCommands); // [hwpx-cowork] 덧말·글자 겹치기·글자 바꾸기·날짜/시간
 registry.registerAll(h2022ObjectCommands); // [hwpx-cowork] 개체 순서·글 앞/뒤·보호·모양 복사·그림 바꾸기/저장
+registry.registerAll(pictureMenuCommands); // [hwpx-cowork] 2026-12-03 그림 하이퍼링크·자르기
 registry.registerAll(h2022ChartCommands); // [hwpx-cowork] 차트 종류 변경·차트 구성 추가·줄/칸 전환
 registry.registerAll(tableCommands);
 registry.registerAll(pageCommands);
 registry.registerAll(toolCommands);
+registry.registerAll(reviewCommands); // [hwpx-cowork] 2026-12-03 검토 메뉴(공동 검토 웹 앱 다리)
+registry.registerAll(menuGapCommands); // [hwpx-cowork] 2026-12-03 캡션 넣기·캡션 없음·고치기·머리말/꼬리말 창·보기 컬러/회색조·문서 창
+applyViewChrome(); // [hwpx-cowork] 2026-12-03 이 브라우저에 기억한 보기 > 컬러/회색조·상황 선·눈금자
 
 /**
  * embed 프로파일의 메뉴·도구막대 정리 — index.html은 그대로 두고 부트 시 런타임에
@@ -467,6 +479,8 @@ function pruneEmbedChrome(): void {
   if (last?.classList.contains('md-sep')) last.remove();
 }
 if (chromeMode === 'embed') pruneEmbedChrome();
+// [hwpx-cowork] 2026-12-03 웹 앱 다리가 없고 편집기만으로 되는 검토 항목(문서 이력·비교)도 걷혔으면 검토 메뉴째 뺀다(빈 메뉴 금지)
+pruneReviewMenuIfEmpty(document);
 
 if (chromeMode === 'embed') {
   // 문서 로드 전에는 InputHandler가 없어 shortcut-map 경로가 저장·인쇄 단축키를
@@ -842,11 +856,17 @@ async function initialize(): Promise<void> {
       new TableObjectRenderer(container, canvasView.getVirtualScroll(), true),
     );
 
-    new MenuBar(document.getElementById('menu-bar')!, eventBus, dispatcher, registry, {
-      onMenuOpen: (menuName) => {
+    const menu = document.getElementById('menu-bar')!;
+    const menuBar = new MenuBar(menu, eventBus, dispatcher, registry, {
+      onMenuOpen: (menuName, menuEl) => {
         if (menuName === 'file') void renderRecentSubmenu();
+        if (menuName === 'review') syncReviewMenu(menuEl); // [hwpx-cowork] 2026-12-03 다리 없으면 웹 앱 항목 숨김·켜짐 표시
+        if (menuName === 'view') { syncReviewMenu(menuEl); syncViewChromeMenu(menuEl); } // [hwpx-cowork] 2026-12-03 보기 > 메모(검토 다리)·컬러/회색조·문서 창 켜짐 표시
       },
     });
+
+    new CommandRibbon(menu, registry, dispatcher, commandServices,
+      () => menuBar.closeAll(), () => iconToolbarScroller?.resetToStart());
 
     // 툴바 내 data-cmd 버튼 클릭 → 커맨드 디스패치
     document.querySelectorAll('.tb-btn[data-cmd]').forEach(btn => {
@@ -934,6 +954,7 @@ async function initialize(): Promise<void> {
     setupToolbarComboFocusReturn(); // [hwpx-cowork]
     setupGlobalShortcuts();
     setupSymbolsShortcut(); // [hwpx-cowork]
+    setupFieldRefreshNotice(commandServices); // [hwpx-cowork] 2026-12-03 열 때 날짜 코드·상호 참조 새로 고침 알림(감사)
     // 시작 진입점은 순서를 지켜야 한다 — ?url= 로드와 자동저장 복구가 문서를 열 기회를
     // 먼저 갖고, 아무도 열지 않았을 때만 빈 문서를 연다.
     void (async () => {

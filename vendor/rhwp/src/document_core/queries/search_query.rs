@@ -27,6 +27,8 @@ const MAX_NEST_DEPTH: usize = 8;
 struct CellHit {
     parent_para: usize,
     path: Vec<(usize, usize, usize)>,
+    /// [hwpx-cowork] 2026-12-03 경로 단마다 글상자인가(편집기 찾기가 캐럿을 글상자·중첩 칸으로 옮길 때 씀)
+    boxes: Vec<bool>,
 }
 
 impl CellHit {
@@ -170,6 +172,7 @@ fn search_first_body(doc: &DocumentCore, query: &str, case_sensitive: bool) -> O
 /// 내려가는 일은 하지 않는다 — 하강은 `search_nested_controls` 가 맡는다.
 #[allow(clippy::too_many_arguments)]
 fn push_container_hits(
+    doc_info: &crate::model::document::DocInfo,
     container: &crate::model::paragraph::Paragraph,
     sec_idx: usize,
     para_idx: usize,
@@ -179,7 +182,14 @@ fn push_container_hits(
     case_sensitive: bool,
     results: &mut Vec<SearchHit>,
 ) {
-    for (offset, length) in find_in_text(&container.text, query, case_sensitive) {
+    // [hwpx-cowork] 2026-12-03 서식 찾기 — 조건이 켜져 있으면 글자 모양이 맞는 매치만(찾을 말이 비면 그 모양 글 덩어리).
+    // 수식 script 는 글자 모양이 없으므로 서식 찾기에서는 보지 않는다.
+    let format = super::h2022_find::active_format();
+    let text_hits = match format.as_ref() {
+        Some(cond) => format_hits(doc_info, container, query, case_sensitive, cond),
+        None => find_in_text(&container.text, query, case_sensitive),
+    };
+    for (offset, length) in text_hits {
         results.push(SearchHit {
             sec: sec_idx,
             para: para_idx,
@@ -193,6 +203,9 @@ fn push_container_hits(
     // 수식 스크립트 — 렌더 트리(EquationNode)가 아니라 IR을 직접 순회하므로
     // #3419(export-text/markdown 쪽 수식 텍스트화)와는 별개 경로. 셀/글상자와
     // 별도 equation_control 로 표시해 커서 이동 대상에서는 제외한다.
+    if format.is_some() {
+        return;
+    }
     for (equation_index, control) in container.controls.iter().enumerate() {
         if let Control::Equation(equation) = control {
             for (offset, length) in find_in_text(&equation.script, query, case_sensitive) {
@@ -219,11 +232,14 @@ fn push_container_hits(
 /// 매치는 **문서 순서**로 쌓인다: 셀 문단 자신의 매치를 먼저 넣고 그 문단이 품은 더
 /// 깊은 표로 내려간다. `replace_matches_native` 는 이 순서를 뒤집어 뒤에서부터 치환하므로,
 /// 같은 문단 안 여러 매치의 오프셋이 서로를 밀지 않는다.
+#[allow(clippy::too_many_arguments)]
 fn search_nested_controls(
+    doc_info: &crate::model::document::DocInfo,
     container: &crate::model::paragraph::Paragraph,
     sec_idx: usize,
     parent_para: usize,
     prefix: &mut Vec<(usize, usize, usize)>,
+    boxes: &mut Vec<bool>,
     query: &str,
     case_sensitive: bool,
     results: &mut Vec<SearchHit>,
@@ -238,11 +254,14 @@ fn search_nested_controls(
                 for (cell_idx, cell) in table.cells.iter().enumerate() {
                     for (cell_para_idx, cell_para) in cell.paragraphs.iter().enumerate() {
                         prefix.push((ctrl_idx, cell_idx, cell_para_idx));
+                        boxes.push(false);
                         let hit = CellHit {
                             parent_para,
                             path: prefix.clone(),
+                            boxes: boxes.clone(),
                         };
                         push_container_hits(
+                            doc_info,
                             cell_para,
                             sec_idx,
                             parent_para,
@@ -253,15 +272,18 @@ fn search_nested_controls(
                             results,
                         );
                         search_nested_controls(
+                            doc_info,
                             cell_para,
                             sec_idx,
                             parent_para,
                             prefix,
+                            boxes,
                             query,
                             case_sensitive,
                             results,
                         );
                         prefix.pop();
+                        boxes.pop();
                     }
                 }
             }
@@ -270,11 +292,14 @@ fn search_nested_controls(
                     for (tb_para_idx, tb_para) in tb.paragraphs.iter().enumerate() {
                         // 글상자는 cell_index = 0 sentinel — path 코어와 같은 규약.
                         prefix.push((ctrl_idx, 0, tb_para_idx));
+                        boxes.push(true);
                         let hit = CellHit {
                             parent_para,
                             path: prefix.clone(),
+                            boxes: boxes.clone(),
                         };
                         push_container_hits(
+                            doc_info,
                             tb_para,
                             sec_idx,
                             parent_para,
@@ -285,15 +310,18 @@ fn search_nested_controls(
                             results,
                         );
                         search_nested_controls(
+                            doc_info,
                             tb_para,
                             sec_idx,
                             parent_para,
                             prefix,
+                            boxes,
                             query,
                             case_sensitive,
                             results,
                         );
                         prefix.pop();
+                        boxes.pop();
                     }
                 }
             }
@@ -305,11 +333,13 @@ fn search_nested_controls(
 /// 문서 전체를 순회하며 query와 일치하는 모든 위치를 반환
 fn search_all(doc: &DocumentCore, query: &str, case_sensitive: bool) -> Vec<SearchHit> {
     let mut results = vec![];
+    let doc_info = &doc.document.doc_info;
 
     for (sec_idx, section) in doc.document.sections.iter().enumerate() {
         for (para_idx, para) in section.paragraphs.iter().enumerate() {
             // 본문 문단 (자신의 텍스트 + 수식)
             push_container_hits(
+                doc_info,
                 para,
                 sec_idx,
                 para_idx,
@@ -322,11 +352,14 @@ fn search_all(doc: &DocumentCore, query: &str, case_sensitive: bool) -> Vec<Sear
 
             // 표 셀·글상자 — 중첩 표까지 내려간다
             let mut prefix = Vec::new();
+            let mut boxes = Vec::new();
             search_nested_controls(
+                doc_info,
                 para,
                 sec_idx,
                 para_idx,
                 &mut prefix,
+                &mut boxes,
                 query,
                 case_sensitive,
                 &mut results,
@@ -549,7 +582,7 @@ impl DocumentCore {
         new_text: &str,
         case_sensitive: bool,
     ) -> Result<String, HwpError> {
-        self.replace_matches_native(query, new_text, case_sensitive, None)
+        self.replace_matches_native(query, new_text, case_sensitive, None, &|_| true)
     }
 
     /// [#3395] 문서 순서 k번째(0 기준) 매치 **하나만** 치환한다. 실물 서식의 체크박스
@@ -562,7 +595,7 @@ impl DocumentCore {
         case_sensitive: bool,
         occurrence: usize,
     ) -> Result<String, HwpError> {
-        self.replace_matches_native(query, new_text, case_sensitive, Some(occurrence))
+        self.replace_matches_native(query, new_text, case_sensitive, Some(occurrence), &|_| true)
     }
 
     fn replace_matches_native(
@@ -571,15 +604,20 @@ impl DocumentCore {
         new_text: &str,
         case_sensitive: bool,
         occurrence: Option<usize>,
+        keep: &dyn Fn(&SearchHit) -> bool,
     ) -> Result<String, HwpError> {
         let normalized = normalize_text_newlines(new_text);
         let new_text = normalized.as_ref();
-        if query.is_empty() {
+        // [hwpx-cowork] 2026-12-03 서식 찾기 조건이 켜져 있으면 찾을 말이 비어도 그 모양 글 덩어리를 바꾼다.
+        if query.is_empty() && super::h2022_find::active_format().is_none() {
             return Ok(r#"{"ok":true,"count":0}"#.to_string());
         }
 
         // 모든 매치를 찾되, 역순으로 치환 (오프셋 변동 방지)
-        let mut all_hits = search_all(self, query, case_sensitive);
+        let mut all_hits: Vec<SearchHit> = search_all(self, query, case_sensitive)
+            .into_iter()
+            .filter(|h| keep(h))
+            .collect();
         if let Some(n) = occurrence {
             // 문서 순서 k번째 하나만 남긴다. 범위를 벗어나면 count 0 (판정은 데이터).
             all_hits = match all_hits.into_iter().nth(n) {
@@ -836,6 +874,189 @@ impl DocumentCore {
         let page = pages.first().copied().unwrap_or(0);
         Ok(format!("{{\"ok\":true,\"page\":{}}}", page))
     }
+}
+
+/// [hwpx-cowork] 2026-12-03 서식 찾기 — 글자 모양 조건에 맞는 매치(원문 글자 자리·길이).
+///
+/// 찾을 말이 있으면 그 매치 가운데 매치의 모든 글자가 조건에 맞는 것만, 비어 있으면 조건에 맞는 글자가
+/// 이어진 덩어리 하나하나를 매치로 낸다(한/글 찾기 창: 찾을 내용 없이 [서식 찾기]만 고르면 그 모양 글을 찾는다).
+fn format_hits(
+    doc_info: &crate::model::document::DocInfo,
+    container: &crate::model::paragraph::Paragraph,
+    query: &str,
+    case_sensitive: bool,
+    cond: &super::h2022_find::FormatCond,
+) -> Vec<(usize, usize)> {
+    let char_ok = |i: usize| {
+        container
+            .char_shape_id_at(i)
+            .and_then(|id| doc_info.char_shapes.get(id as usize))
+            .is_some_and(|cs| cond.matches(cs, &doc_info.font_faces))
+    };
+    if !query.is_empty() {
+        return find_in_text(&container.text, query, case_sensitive)
+            .into_iter()
+            .filter(|&(offset, length)| (offset..offset + length).all(char_ok))
+            .collect();
+    }
+    let mut hits = Vec::new();
+    let mut start: Option<usize> = None;
+    let len = container.text.chars().count();
+    for (i, ch) in container.text.chars().enumerate() {
+        let ok = !ch.is_control() && char_ok(i);
+        match (ok, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                hits.push((s, i - s));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        hits.push((s, len - s));
+    }
+    hits
+}
+
+/// [hwpx-cowork] 2026-12-03 편집기 찾기·바꾸기 범위(한/글 메뉴 대조 감사 D5).
+///
+/// 종전에는 [찾기]·[다음 찾기]가 글상자와 중첩 표 칸(깊이 ≥2)을 건너뛰는데 [모두 바꾸기]는 그 글까지 바꿔
+/// 찾은 개수와 바꾼 개수가 달랐다. 편집기의 찾기·바꾸기·모두 바꾸기는 같은 범위 — 본문, 모든 깊이의 표 칸, 글상자 —
+/// 를 본다. 수식 script 는 수식 편집기에서 고치는 개체 속이라 캐럿이 갈 수 없으므로 세 동작 모두에서 뺀다.
+/// 각주·미주·머리말·꼬리말 글은 종전처럼 셋 모두 보지 않는다(한/글이 그 글까지 도는지는 미확인 — 찾기와 바꾸기는 같은 범위).
+fn editor_scope(hit: &SearchHit) -> bool {
+    hit.equation_control.is_none()
+}
+
+/// 문서 차례 열쇠: (구역, 본문 문단, 경로, 글자 자리). 같은 문단 안에서는 문단 자신의 글이 품은 표·글상자보다 앞선다
+/// (`search_all` 이 쌓는 차례와 같다).
+type HitKey<'a> = (usize, usize, &'a [(usize, usize, usize)], usize);
+
+fn hit_key(hit: &SearchHit) -> HitKey<'_> {
+    let path: &[(usize, usize, usize)] = hit
+        .cell_context
+        .as_ref()
+        .map(|c| c.path.as_slice())
+        .unwrap_or(&[]);
+    (hit.sec, hit.para, path, hit.char_offset)
+}
+
+impl DocumentCore {
+    /// [hwpx-cowork] 2026-12-03 편집기 찾기(감사 D5) — 캐럿 자리(본문 또는 표 칸·글상자 경로)에서 다음(앞) 매치.
+    ///
+    /// `from_path` 는 캐럿이 든 칸·글상자 경로(본문이면 빈 배열)이고 `from_para` 는 그 표·글상자를 품은 본문 문단이다.
+    /// 종전 `search_text_native` 는 칸 캐럿의 칸 문단 번호를 본문 문단 번호로 읽어 같은 매치로 되돌아갔다(감사 D5③).
+    /// 결과 꼴은 `searchText` 와 같고, 칸·글상자 매치는 늘 `cellPath`(+ 단마다 글상자인지 `cellPathBoxes`)를 싣는다.
+    /// 깊이 1 표 칸이면 종전 `cellContext` 도 함께 싣는다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_text_from_native(
+        &self,
+        query: &str,
+        from_sec: usize,
+        from_para: usize,
+        from_path: &[(usize, usize, usize)],
+        from_char: usize,
+        forward: bool,
+        case_sensitive: bool,
+    ) -> Result<String, HwpError> {
+        if query.is_empty() && super::h2022_find::active_format().is_none() {
+            return Ok(r#"{"found":false}"#.to_string());
+        }
+        let mut hits: Vec<SearchHit> = search_all(self, query, case_sensitive)
+            .into_iter()
+            .filter(editor_scope)
+            .collect();
+        if hits.is_empty() {
+            return Ok(r#"{"found":false}"#.to_string());
+        }
+        hits.sort_by(|a, b| hit_key(a).cmp(&hit_key(b)));
+        let from: HitKey<'_> = (from_sec, from_para, from_path, from_char);
+        let total = hits.len();
+        let pick = if forward {
+            hits.iter()
+                .find(|h| hit_key(h) > from)
+                .map(|h| (h, false))
+                .unwrap_or((&hits[0], true))
+        } else {
+            hits.iter()
+                .rev()
+                .find(|h| hit_key(h) < from)
+                .map(|h| (h, false))
+                .unwrap_or((&hits[total - 1], true))
+        };
+        Ok(format_editor_hit(pick.0, pick.1, total))
+    }
+
+    /// [hwpx-cowork] 2026-12-03 편집기 [바꾸기](감사 D5) — `search_text_from_native` 가 준 매치 하나를 바꾼다.
+    ///
+    /// 그 자리에 같은 매치가 아직 있을 때만 바꾸고(`count` 1), 없으면 아무것도 고치지 않는다(`count` 0).
+    /// 몸통은 모두 바꾸기와 같은 길이라 칸·글상자·중첩 칸 모두 글자 수 제한 없이 바뀐다(종전 칸 바꾸기는 8글자까지였다).
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_search_hit_native(
+        &mut self,
+        query: &str,
+        new_text: &str,
+        case_sensitive: bool,
+        sec: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+    ) -> Result<String, HwpError> {
+        let target: Vec<(usize, usize, usize)> = path.to_vec();
+        self.replace_matches_native(query, new_text, case_sensitive, None, &|h| {
+            editor_scope(h) && hit_key(h) == (sec, para, target.as_slice(), char_offset)
+        })
+    }
+
+    /// [hwpx-cowork] 2026-12-03 편집기 [모두 바꾸기](감사 D5) — 찾기와 같은 범위(수식 script 제외).
+    pub fn replace_all_text_native(
+        &mut self,
+        query: &str,
+        new_text: &str,
+        case_sensitive: bool,
+    ) -> Result<String, HwpError> {
+        self.replace_matches_native(query, new_text, case_sensitive, None, &editor_scope)
+    }
+}
+
+/// [hwpx-cowork] 2026-12-03 편집기 찾기 결과 JSON — `format_search_hit` 꼴에 `cellPath`·`cellPathBoxes` 를 늘 싣는다.
+fn format_editor_hit(hit: &SearchHit, wrapped: bool, total_match_count: usize) -> String {
+    let mut extra = String::new();
+    if let Some(cell) = &hit.cell_context {
+        if let (Some((parent_para, ctrl_idx, cell_idx, cell_para_idx)), [false]) =
+            (cell.flat(), cell.boxes.as_slice())
+        {
+            extra.push_str(&format!(
+                ",\"cellContext\":{{\"parentPara\":{},\"ctrlIdx\":{},\"cellIdx\":{},\"cellPara\":{}}}",
+                parent_para, ctrl_idx, cell_idx, cell_para_idx
+            ));
+        }
+        let entries: Vec<String> = cell
+            .path
+            .iter()
+            .map(|(ctrl_idx, cell_idx, cell_para_idx)| {
+                format!(
+                    "{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}",
+                    ctrl_idx, cell_idx, cell_para_idx
+                )
+            })
+            .collect();
+        let boxes: Vec<&str> = cell
+            .boxes
+            .iter()
+            .map(|b| if *b { "true" } else { "false" })
+            .collect();
+        extra.push_str(&format!(
+            ",\"cellPath\":[{}],\"cellPathBoxes\":[{}]",
+            entries.join(","),
+            boxes.join(",")
+        ));
+    }
+    format!(
+        "{{\"found\":true,\"wrapped\":{},\"sec\":{},\"para\":{},\"charOffset\":{},\"length\":{},\"totalMatchCount\":{}{}}}",
+        wrapped, hit.sec, hit.para, hit.char_offset, hit.length, total_match_count, extra
+    )
 }
 
 /// 셀 히트의 JSON 조각.

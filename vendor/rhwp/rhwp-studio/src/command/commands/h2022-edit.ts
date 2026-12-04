@@ -4,13 +4,14 @@
  */
 import type { CommandDef, CommandServices } from '../types';
 import { showToast } from '@/ui/toast';
-import { InsertTextCommand } from '@/engine/command';
+import { insertTextAtPlace } from '@/engine/insert-target';
 import {
   ComposeDialog, ConvertCaseDialog, ConvertFullHalfDialog, ConvertJapaneseDialog, DateFormatDialog, DutmalDialog,
   composeTargetAt, dateFormatState, existingCompose,
 } from '@/ui/h2022-edit-dialogs';
 import { DATE_FORMATS, formatDate } from '@/ui/h2022-edit-convert';
 import { hasApi, insertDateCode } from '@/ui/h2022-edit-engine';
+import { findAtFromCaret, rawDoc } from '@/ui/h2022-edit-engine'; // [hwpx-cowork] 2026-12-03 감사
 import { applyThroughRouter } from '@/ui/dialog-apply';
 import { loadHanjaTable } from '@/ui/h2022-hanja';
 import { CrossRefDialog } from '@/ui/h2022-edit-xref-dialog';
@@ -21,38 +22,63 @@ function notSupportedHere(): void {
   showToast({ message: '이 자리(머리말·꼬리말·각주 안)에서는 아직 쓸 수 없습니다.', durationMs: 4000 });
 }
 
-/** 캐럿 자리에 글 넣기(선택이 있으면 InsertTextCommand 가 하는 대로 — 입력과 같은 경로) */
+/**
+ * 캐럿 자리에 글 넣기(입력과 같은 경로). [hwpx-cowork] 2026-12-03 머리말·꼬리말·각주 편집 중이면 그 안에 넣는다 —
+ * 종전에는 본문의 옛 캐럿 자리에 들어갔다(감사 edit-view-insert D9, 공용 '넣을 자리' engine/insert-target.ts).
+ */
 function insertAtCaret(services: CommandServices, text: string): void {
-  const ih = services.getInputHandler();
-  if (!ih || !text) return;
-  ih.executeOperation({ kind: 'command', command: new InsertTextCommand(ih.getCursorPosition(), text) });
-  services.eventBus.emit('document-changed');
-  ih.focus?.();
+  insertTextAtPlace(services, text);
 }
 
-/**
- * 날짜/시간 코드(한/글 InsertFieldDateTime) — 캐럿 자리에 DATE 필드 + 오늘 날짜 글. 한/글 기본 형식(YYYY년 M월 D일)만
- * (다른 형식의 한/글 Command 부호는 실측하지 않았다). 본문 문단에서만 — 표 셀·머리말·각주 안은 알린다.
- */
-function insertDateCodeAtCaret(services: CommandServices): void {
+function supportsDateCode(services: CommandServices, format: string): boolean {
+  const doc = rawDoc(services.wasm);
+  if (!doc || typeof doc.insertDateCode !== 'function') return false;
+  return typeof doc.supportsDateCodeFormat === 'function' ? doc.supportsDateCodeFormat(format) : format === DATE_FORMATS[0];
+}
+
+/** [hwpx-cowork] 한/글 2022 InputDateStyle과 같은 형식의 DATE 필드와 날짜 글을 넣는다. */
+function insertDateCodeAtCaret(services: CommandServices, format = dateFormatState.format): void {
   const ih = services.getInputHandler() as any;
   const cursor = ih?.cursor;
   if (!ih || !cursor) return;
   if (!hasApi(services.wasm, 'insertDateCode')) { showToast({ message: '이 편집기 엔진은 날짜/시간 코드를 넣지 못합니다.', durationMs: 4000 }); return; }
+  if (!supportsDateCode(services, format)) {
+    showToast({ message: `고른 형식(${format})은 날짜/시간 문자열(Ctrl+K,D)로 넣을 수 있습니다.`, durationMs: 6000 });
+    return;
+  }
   const pos = ih.getCursorPosition();
-  if (cursor.isInHeaderFooter?.() || cursor.isInFootnote?.() || cursor.isInCell?.()) {
-    showToast({ message: '날짜/시간 코드는 아직 본문 문단에만 넣습니다. 문자열(Ctrl+K,D)로 넣으세요.', durationMs: 5000 });
+  // [hwpx-cowork] 2026-12-03 표 칸·글상자 안에도(감사③, 엔진 insertDateCodeByPath). 머리말·꼬리말·각주는 넣을 자리 공용 처리 전까지 알림.
+  const inCell = !!cursor.isInCell?.() || !!cursor.isInTextBox?.();
+  if (cursor.isInHeaderFooter?.() || cursor.isInFootnote?.() || (inCell && !hasApi(services.wasm, 'insertDateCodeByPath'))) {
+    showToast({ message: '날짜/시간 코드는 머리말·꼬리말·각주 안에는 아직 넣지 못합니다. 문자열(Ctrl+K,D)로 넣으세요.', durationMs: 5000 });
     return;
   }
   cursor.clearSelection?.();
-  const text = formatDate(new Date(), DATE_FORMATS[0]);
+  const text = formatDate(new Date(), format);
+  if (inCell) {
+    const at = findAtFromCaret(pos);
+    const run = () => {
+      const doc = rawDoc(services.wasm);
+      if (!doc || !at.cellPath?.length) return null;
+      return JSON.parse(doc.insertDateCodeByPath(at.sec, at.para, JSON.stringify(at.cellPath), at.charOffset, text, format)) as { ok: boolean; charOffset: number; length: number };
+    };
+    applyThroughRouter({
+      services, label: 'insertDateCode', operationType: 'insertDateCode',
+      operation: () => {
+        const r = run();
+        return r?.ok ? { ...pos, charOffset: r.charOffset + r.length, codeGap: undefined } : pos;
+      },
+      fallback: () => { run(); services.eventBus.emit('document-changed'); },
+    });
+    return;
+  }
   applyThroughRouter({
     services, label: 'insertDateCode', operationType: 'insertDateCode',
     operation: () => {
-      const r = insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text);
+      const r = insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text, format);
       return r?.ok ? { ...pos, charOffset: r.charOffset + r.length, codeGap: undefined } : pos;
     },
-    fallback: () => { insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text); services.eventBus.emit('document-changed'); },
+    fallback: () => { insertDateCode(services.wasm, pos.sectionIndex, pos.paragraphIndex, pos.charOffset, text, format); services.eventBus.emit('document-changed'); },
   });
 }
 
@@ -186,9 +212,69 @@ export const h2022EditCommands: CommandDef[] = [
     shortcutLabel: 'Ctrl+K,F',
     opensDialog: true,
     canExecute: editable,
-    execute(services) { new DateFormatDialog((text) => insertAtCaret(services, text)).show(); },
+    execute(services) {
+      new DateFormatDialog((text) => insertAtCaret(services, text), {
+        supports: (format) => supportsDateCode(services, format),
+        insert: (format) => insertDateCodeAtCaret(services, format),
+      }).show();
+    },
+  },
+  {
+    // [hwpx-cowork] 2026-12-03 날짜 코드·상호 참조 새로 고침(감사①·③) — 한/글은 열 때 두 필드의 글을 다시 셈한다.
+    // 편집기는 열 때 알림의 [새로 고침]과 이 명령으로 한다(편집 — 되돌릴 수 있다).
+    id: 'insert:refresh-fields',
+    label: '날짜 코드·상호 참조 새로 고침',
+    canExecute: (ctx) => editable(ctx),
+    execute(services) {
+      if (!hasApi(services.wasm, 'refreshFields')) { showToast({ message: '이 편집기 엔진은 필드를 새로 고치지 못합니다.', durationMs: 4000 }); return; }
+      const n = refreshFields(services, false);
+      showToast({ message: n ? `날짜 코드·상호 참조 ${n}개를 새로 고쳤습니다.` : '새로 고칠 날짜 코드·상호 참조가 없습니다.', durationMs: 3000 });
+    },
   },
 ];
+
+/** 오늘 날짜(편집기 시계) */
+function todayJson(): string {
+  const d = new Date();
+  return JSON.stringify({ year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes() });
+}
+
+/** 날짜 코드·상호 참조 새로 고침 → 바꾼(dryRun 이면 바꿀) 필드 수 */
+function refreshFields(services: CommandServices, dryRun: boolean): number {
+  const doc = rawDoc(services.wasm);
+  if (!doc || typeof doc.refreshFields !== 'function') return 0;
+  const count = (r: { date?: number; crossRef?: number } | null) => (r ? (r.date ?? 0) + (r.crossRef ?? 0) : 0);
+  if (dryRun) {
+    try { return count(JSON.parse(doc.refreshFields(todayJson(), true))); } catch { return 0; }
+  }
+  let changed = 0;
+  applyThroughRouter({
+    services, label: 'refreshFields', operationType: 'refreshFields',
+    operation: (h) => { changed = count(JSON.parse(doc.refreshFields(todayJson(), false))); return h.getCursorPosition(); },
+    fallback: () => { changed = count(JSON.parse(doc.refreshFields(todayJson(), false))); services.eventBus.emit('document-changed'); },
+  });
+  return changed;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-03 문서를 열면 오늘 날짜·현재 문서와 다른 날짜 코드·상호 참조가 있는지 보고 알린다(감사①·③).
+ * 한/글은 열 때 바로 고쳐 쓰지만(원장 ledger_edit.md 4절 COM 왕복), 공동 편집에서는 연 사람의 고침으로 서버에 올라가므로
+ * 바로 바꾸지 않고 알림의 [새로 고침]으로 사람이 고른다(엔진 `auto_numbers.rs resolve_crossref_displays` 가 열 때 모델을 바꾸지 않는 까닭과 같다).
+ */
+export function setupFieldRefreshNotice(services: CommandServices): void {
+  services.eventBus.on('document-view-loaded', () => {
+    if (!hasApi(services.wasm, 'refreshFields')) return;
+    const ctx = services.getContext();
+    if (!editable(ctx)) return;
+    const n = refreshFields(services, true);
+    if (!n) return;
+    showToast({
+      message: `날짜 코드·상호 참조 ${n}개가 오늘 날짜·현재 문서와 다릅니다.`,
+      durationMs: 10000,
+      action: { label: '새로 고침', onClick: () => { refreshFields(services, false); } },
+    });
+  });
+}
 
 /** 엔진에 새 찾기 API 가 있는가(찾기 대화상자가 옵션 칸을 켤지) */
 export function hasFindOptions(services: CommandServices): boolean {

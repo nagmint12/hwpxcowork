@@ -133,10 +133,17 @@ impl DocumentCore {
             })?;
             current_para = match ctrl {
                 crate::model::control::Control::Table(t) => {
-                    let cell = t.cells.get_mut(cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!("경로[{}]: cells[{}] 범위 초과", i, cell_idx))
-                    })?;
-                    cell.paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
+                    // [hwpx-cowork] 표 캡션은 칸과 다른 문단 목록이다. 경로 읽기와 같은 주소를 쓴다.
+                    let paragraphs = if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+                        &mut t.caption.as_mut().ok_or_else(|| {
+                            HwpError::RenderError(format!("경로[{}]: 표에 캡션이 없습니다", i))
+                        })?.paragraphs
+                    } else {
+                        &mut t.cells.get_mut(cell_idx).ok_or_else(|| {
+                            HwpError::RenderError(format!("경로[{}]: cells[{}] 범위 초과", i, cell_idx))
+                        })?.paragraphs
+                    };
+                    paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: paragraphs[{}] 범위 초과",
                             i, cell_para_idx
@@ -519,7 +526,15 @@ impl DocumentCore {
         let rendered_row_height: u32 =
             cell_pad.top as u32 + inherited_line.line_height.max(0) as u32 + cell_pad.bottom as u32;
         let total_width: u32 = col_widths.iter().sum();
-        let total_height = rendered_row_height * row_count as u32;
+        // [hwpx-cowork] 2026-12-02 줄 높이를 준 표(표 만들기 '높이 임의 값')는 칸 높이·표 높이를 그 값으로(TAC 길과 같은 셈).
+        let explicit_row_heights: Option<Vec<u32>> = options
+            .row_heights
+            .as_ref()
+            .filter(|h| h.len() == row_count as usize)
+            .map(|h| h.iter().map(|v| (*v).max(rendered_row_height)).collect());
+        let total_height = explicit_row_heights
+            .as_ref()
+            .map_or(rendered_row_height * row_count as u32, |h| h.iter().sum());
 
         // BorderFill: 실선 테두리가 있는 기존 항목 재사용, 없으면 새로 생성
         let cell_border_fill_id = {
@@ -584,7 +599,10 @@ impl DocumentCore {
         for r in 0..row_count {
             for c in 0..col_count {
                 let col_width = col_widths[usize::from(c)];
-                let mut cell = Cell::new_empty(c, r, col_width, cell_height, cell_border_fill_id);
+                let row_height = explicit_row_heights
+                    .as_ref()
+                    .map_or(cell_height, |h| h[usize::from(r)]);
+                let mut cell = Cell::new_empty(c, r, col_width, row_height, cell_border_fill_id);
                 if options.repeat_header.is_some() {
                     cell.set_header(r == 0 && options.repeat_header == Some(true));
                 }
@@ -1139,12 +1157,25 @@ impl DocumentCore {
         }
 
         if !treat_as_char {
-            return self.create_table_native(
+            // [hwpx-cowork] 2026-12-02 글자처럼 취급을 끈 표(표 만들기 대화상자 기본값)도 너비·높이 '임의 값'을 쓴다 — 종전에는
+            // 여기서 일찍 돌아가 버렸다(100mm 요청 → 148mm, 감사 artifacts/menu-parity-20261202/audit/table.md D1).
+            let options = super::TableCreationOptions {
+                column_widths: col_widths_hu
+                    .filter(|w| w.len() == col_count as usize && w.iter().all(|v| *v > 0))
+                    .map(|w| super::TableColumnWidths::Absolute(w.to_vec())),
+                row_heights: row_heights_hu
+                    .filter(|h| h.len() == row_count as usize)
+                    .map(|h| h.to_vec()),
+                ..Default::default()
+            };
+            self.finish_range_source(); // create_table_native 와 같은 앞 처리
+            return self.create_table_with_options_native(
                 section_idx,
                 para_idx,
                 char_offset,
                 row_count,
                 col_count,
+                &options,
             );
         }
 

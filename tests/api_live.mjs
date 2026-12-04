@@ -257,7 +257,7 @@ try {
   section('설정 기본값(사용자 config 처럼 documents 구역 없음 → 실시간) · GET /api/docs·/:id 의 settings·canEdit·canConfigure · GET /api/users · MCP');
   const dL = await uploadDoc(srv.base, TA, await buildMainDoc(), '실시간 회의록.hwpx');
   const DL = `/api/docs/${dL.id}`;
-  const DEF = { editMode: 'realtime', editors: 'all', track: 'final', exportKind: 'final', aiMemo: 'summary', aiQuick: 'send', aiApply: 'manual' };
+  const DEF = { editMode: 'realtime', editors: 'all', track: 'final', exportKind: 'final', aiMemo: 'summary', aiQuick: 'send', aiApply: 'manual', aiFinalReview: false };
   ok(eq(dL.settings, DEF) && dL.canEdit === true && dL.canConfigure === true, `올린 응답: settings ${JSON.stringify(dL.settings)} · canEdit · canConfigure(올린 사람)`);
   const listAs = async (X) => (await X('/api/docs')).find((d) => d.id === dL.id);
   const [lB, lV, lC, lAdm] = [await listAs(B), await listAs(V), await listAs(C), await listAs(ADM)];
@@ -1350,7 +1350,7 @@ try {
   ok((await push(A, dM.id, hOldDoc)).status === 200, '옛 문서도 실시간으로 밀어 넣기 됨');
   const svcDef = (documents) => new Service({ store: { dir: fs.mkdtempSync(path.join(srv.tmpDir, 'svc-')) }, hub: { broadcast() {} }, config: { documents }, ai: null })._settingDefaults();
   ok(svcDef(undefined).editMode === 'realtime' && svcDef({ defaultEditMode: 'review' }).editMode === 'review' && svcDef({ defaultEditMode: 'bogus' }).editMode === 'realtime'
-    && eq(svcDef({ defaultAiMemo: 'detail', defaultTrack: 'tracked', defaultExportKind: 'tracked', defaultAiQuick: 'compose', defaultAiApply: 'auto' }), { editMode: 'realtime', editors: 'all', track: 'tracked', exportKind: 'tracked', aiMemo: 'detail', aiQuick: 'compose', aiApply: 'auto' })
+    && eq(svcDef({ defaultAiMemo: 'detail', defaultTrack: 'tracked', defaultExportKind: 'tracked', defaultAiQuick: 'compose', defaultAiApply: 'auto' }), { editMode: 'realtime', editors: 'all', track: 'tracked', exportKind: 'tracked', aiMemo: 'detail', aiQuick: 'compose', aiApply: 'auto', aiFinalReview: false })
     && svcDef({ defaultAiQuick: 'bogus' }).aiQuick === 'send' && svcDef({ defaultAiApply: 'bogus' }).aiApply === 'manual',
   'config.documents.defaultEditMode(없음·모르는 값 → realtime) · (서버 config 덧붙임) defaultTrack·defaultExportKind·defaultAiMemo·defaultAiQuick·defaultAiApply');
   const srvR = await startServer({ ai: 'off', config: { documents: { defaultEditMode: 'review' } } }); servers.push(srvR);

@@ -1052,6 +1052,31 @@ pub struct CellContext {
     pub in_textbox: bool,
 }
 
+impl CellContext {
+    /// [hwpx-cowork] 한/글 2022에서 칸·글상자 그림 캡션은 그림 안의 별도 문단 목록이다.
+    pub(crate) fn picture_caption(
+        host: Option<&Self>,
+        para_index: Option<usize>,
+        control_index: usize,
+    ) -> Option<Self> {
+        let mut context = match host {
+            Some(host) => host.clone(),
+            None => Self {
+                parent_para_index: para_index?,
+                path: Vec::new(),
+                in_textbox: false,
+            },
+        };
+        context.path.push(CellPathEntry {
+            control_index,
+            cell_index: 0,
+            cell_para_index: 0,
+            text_direction: 0,
+        });
+        Some(context)
+    }
+}
+
 /// [#2091] 표 컨트롤 블록 배치 결과 — early_return 은 원본의 함수 조기 return 신호.
 struct TableControlOut {
     y_offset: f64,
@@ -1842,15 +1867,16 @@ pub(crate) fn stored_head_float_pushdown_hu(
         .controls
         .iter()
         .filter_map(|control| match control {
-            Control::Picture(picture) => Some((&picture.common, 0i64)),
+            Control::Picture(picture) => Some((control, &picture.common, 0i64)),
             // [hwpx-cowork] 2026-11-04 HWPX 도형은 curSz 를 조판에 쓰지 않는다(`layout_size_hu`).
             Control::Shape(shape) => Some((
+                control,
                 shape.common(),
                 i64::from(shape.flow_height_hu().max(0)),
             )),
             _ => None,
         })
-        .filter(|(common, _)| {
+        .filter(|(_, common, _)| {
             // 어울림 계열도 글이 흐를 쪽에 자리가 없으면 같은 사다리를 남긴다(정확 일치만 받는다).
             !common.treat_as_char
                 && matches!(
@@ -1860,11 +1886,17 @@ pub(crate) fn stored_head_float_pushdown_hu(
                 && common.vert_rel_to == VertRelTo::Para
                 && matches!(common.layout_vert_align(), VertAlign::Top | VertAlign::Inside)
         })
-        .map(|(common, current_height)| {
+        .map(|(control, common, current_height)| {
+            // [hwpx-cowork] 2026-12-02 위/아래 캡션(간격 + 줄)도 차지 상자 몫이다(occupied_box — `object_alignment::ObjectBox`).
+            // 한/글 2022 재저장(시험지 audit-anchor c-pic-text-bottom): 첫 줄 8416 = 283 + 6000 + 283 + 850 + 1000. 종전 식은
+            // 캡션을 빼 정확 일치가 깨져 None 이 되고, 그림 원점이 저장 첫 줄 쪽으로 내려가 캡션이 칸 밖으로 나갔다.
+            let caption = crate::renderer::object_alignment::object_box_any_hu(control, None, None, false)
+                .map_or(0i64, |record| i64::from(record.caption_top) + i64::from(record.caption_bottom));
             i64::from(signed_hwpunit(common.vertical_offset).max(0))
                 + i64::from(common.margin.top)
                 + i64::from(common.height.min(i32::MAX as u32)).max(current_height)
                 + i64::from(common.margin.bottom)
+                + caption
         })
         .max()?;
     // 정수 HWPUNIT 반올림 한두 단위만 허용한다.
@@ -3208,7 +3240,9 @@ fn force_para_end_on_last_run(col_node: &mut RenderNode) {
 }
 
 /// 빈 TopAndBottom 표 host 문단의 조판부호를 표 시작 위치에 직접 그린다.
+#[allow(clippy::too_many_arguments)]
 fn push_empty_para_end_mark(
+    engine: &LayoutEngine,
     tree: &mut PageLayoutContext,
     col_node: &mut RenderNode,
     para: &Paragraph,
@@ -3281,6 +3315,11 @@ fn push_empty_para_end_mark(
         BoundingBox::new(x, y, 0.0, line_height),
     );
     line_node.children.push(run_node);
+    // [hwpx-cowork] 2026-12-02 조판 부호 보기: 자리차지 표만 든 문단의 앵커 줄에 그 문단의 부호 표지(`[표]`, 같은 문단의 메모 …).
+    // 한/글 2022 실측(codes-audit-20261202 codeonly 문단 25 — 줄 horzsize 0, 빈 줄 맨 앞 `[표]` 4칸). 글 줄이 따로 있는 문단은 그 줄이 갖는다.
+    if code_labels::para_has_no_text_chars(para) {
+        engine.insert_empty_line_code_labels(tree, col_node, &mut line_node, para, styles, section_index, para_index, &None);
+    }
     col_node.children.push(line_node);
 }
 
@@ -12597,12 +12636,22 @@ impl LayoutEngine {
                 let text_x = Self::empty_line_text_x(para, style, styles, &col_node.bbox);
                 let line = &mut col_node.children[child_idx];
                 // 이미 글머리표가 붙은 줄(쪽을 넘긴 표의 앵커 줄 — `push_trailing_anchor_marker_line`)은 그대로
+                // [hwpx-cowork] 2026-12-02 조판 부호 표지(field_marker 있음)는 글머리표가 아니다 — 표지가 붙은 앵커 줄에도 글머리표를 붙인다.
                 let has_marker = line.children.iter().any(|c| {
-                    matches!(&c.node_type, RenderNodeType::TextRun(r) if !r.text.is_empty())
+                    matches!(&c.node_type, RenderNodeType::TextRun(r) if !r.text.is_empty() && r.field_marker == FieldMarkerType::None)
                 });
                 if let Some(idx) = line.children.iter().position(|c| {
-                    matches!(&c.node_type, RenderNodeType::TextRun(r) if r.text.is_empty())
+                    matches!(&c.node_type, RenderNodeType::TextRun(r) if r.text.is_empty() && r.field_marker == FieldMarkerType::None)
                 }).filter(|_| !has_marker) {
+                    let caret_x0 = line.children[idx].bbox.x;
+                    // 줄 내용 머리(보기 켬이면 표지가 먼저 놓인 자리 — 표지는 빈 조각을 표지 폭만큼 뒤로 민다)
+                    let label_x0 = line
+                        .children
+                        .iter()
+                        .filter(|c| matches!(&c.node_type, RenderNodeType::TextRun(r) if r.field_marker != FieldMarkerType::None))
+                        .map(|c| c.bbox.x)
+                        .reduce(f64::min);
+                    let content_x0 = label_x0.map_or(caret_x0, |lx| lx.min(caret_x0));
                     // [hwpx-cowork] 빈 글조각은 캐럿 자리다 — 글머리표는 그 사본으로 그리고 글조각은 본문 시작 자리에 남긴다
                     // (종전에는 글조각을 글머리표로 바꿔 표 아래 빈 줄에 캐럿을 둘 수 없었다 — 한/글은 그 줄에서 Backspace 로 표를 지운다).
                     let mut caret = line.children[idx].clone();
@@ -12619,8 +12668,19 @@ impl LayoutEngine {
                         run.bbox.x = x;
                     }
                     if let Some(x) = text_x {
-                        caret.bbox.x = x;
+                        // [hwpx-cowork] 2026-12-02 조판 부호 표지(와 표지 뒤 캐럿·문단 끝 조각)는 줄 내용 머리째 본문 시작(글머리표 뒤)으로 —
+                        // 한/글 실측: 부호만 든 문단의 표지는 그 줄 본문 맨 앞(칸 1)에 놓인다(3-hangul-reference.md §1-5). 보기 끔이면
+                        // 내용 머리 = 캐럿이라 종전과 같다(캐럿 = 본문 시작).
+                        let dx = x - content_x0;
+                        caret.bbox.x = caret_x0 + dx;
                         caret.bbox.width = 0.0;
+                        if label_x0.is_some() && dx.abs() > 0.001 {
+                            for (ci, child) in line.children.iter_mut().enumerate() {
+                                if ci != idx && child.bbox.x + 0.01 >= content_x0 {
+                                    crate::renderer::layout::code_labels::translate_subtree_x(child, dx);
+                                }
+                            }
+                        }
                     }
                     line.children.push(caret);
                 }
@@ -12755,6 +12815,10 @@ impl LayoutEngine {
             }),
             BoundingBox::new(caret_x, y, 0.0, line_height),
         ));
+        // [hwpx-cowork] 2026-12-02 조판 부호 보기: 이 줄이 그 문단의 줄이다 — 부호 표지는 캐럿 자리(글머리표 뒤)부터.
+        if code_labels::para_has_no_text_chars(para) {
+            self.insert_empty_line_code_labels(tree, col_node, &mut line, para, styles, section_index, para_index, &None);
+        }
         col_node.children.push(line);
     }
 
@@ -13184,6 +13248,39 @@ impl LayoutEngine {
                                 Some(bin_data_content),
                                 ctx.wrap_anchors.get(para_index),
                             );
+                        } else if self.show_control_codes.get()
+                            && code_labels::para_has_no_text_chars(para)
+                            && (!para.gap_codes().is_empty() || !para.slot_labels().is_empty())
+                        {
+                            // [hwpx-cowork] 2026-12-02 조판 부호 보기: 글 없는 그림·도형(자리차지·선 …) host 문단도 한/글은 그 문단의 빈 줄
+                            // 하나를 두고(저장 lineseg — 자리차지 그림은 horzsize 0) 보기를 켜면 그 줄 맨 앞에 `[그림]`·`[사각형]`·`[선]` 등
+                            // 표지를 그린다(codes-audit-20261202 codeonly 문단 31·49·53, 3-hangul-reference.md §1-5). 이 갈래는 개체를
+                            // Shape 항목에 맡기고 줄을 그리지 않으므로 보기가 켜졌을 때만 표지 줄을 둔다 — 흐름(아래 전진)은 그대로,
+                            // 보기 끔의 그리기 나무도 그대로다. 줄 위끝 = 저장 줄이면 문단 원점(저장 vpos 자리), 아니면 문단 위 간격 뒤.
+                            let style_id = composed
+                                .get(*para_index)
+                                .map(|c| c.para_style_id as usize)
+                                .unwrap_or(para.para_shape_id as usize);
+                            let (sb, ml) = styles
+                                .para_styles
+                                .get(style_id)
+                                .map(|st| (st.spacing_before.max(0.0), st.margin_left))
+                                .unwrap_or((0.0, 0.0));
+                            let stored = para.line_segs.iter().any(|seg| {
+                                seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                            });
+                            push_empty_para_end_mark(
+                                self,
+                                tree,
+                                col_node,
+                                para,
+                                styles,
+                                page_content.section_index,
+                                *para_index,
+                                col_area.x + ml,
+                                if stored { y_offset } else { y_offset + sb },
+                                self.dpi,
+                            );
                         }
                         // 저장 사다리가 그 문서의 진실이다 — 한글이 이 앵커 줄을 예약했는지
                         // 다음 문단 vpos 델타로 먼저 묻고, 판별 불가일 때만 vert_rel_to
@@ -13427,6 +13524,7 @@ impl LayoutEngine {
                             if !table_here {
                                 para_start_y.entry(*para_index).or_insert(y_offset);
                                 push_empty_para_end_mark(
+                                    self,
                                     tree,
                                     col_node,
                                     para,
@@ -15930,6 +16028,7 @@ impl LayoutEngine {
                         table_y_start + column_top_outer_box_inset_y
                     };
                     push_empty_para_end_mark(
+                        self,
                         tree,
                         col_node,
                         para,

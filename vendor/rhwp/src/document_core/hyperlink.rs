@@ -151,7 +151,7 @@ impl DocumentCore {
             start,
             end,
         );
-        let end_raw = raw_boundary(&candidate, end);
+        let end_raw = link_end_raw(&candidate, end);
         let start_raw = raw_boundary(&candidate, start);
         shift_axis(&mut candidate, end_raw, 8)?;
         shift_axis(&mut candidate, start_raw, 8)?;
@@ -175,10 +175,17 @@ impl DocumentCore {
             .ctrl_data_records
             .resize(candidate.controls.len() - 1, None);
         candidate.ctrl_data_records.insert(insert_idx, None);
+        // [hwpx-cowork] 2026-12-03 링크 글자 사이의 개체 슬롯 수(파서가 FIELD_BEGIN~END 사이 컨트롤 수로 채우는 값과 같게).
+        // 범위 첫 글자 앞 틈과 마지막 글자 뒤 틈의 개체는 링크 밖이다.
+        let inner_slot_count = positions
+            .iter()
+            .filter(|&&at| start < at && at < end)
+            .count();
         candidate.field_ranges.push(FieldRange {
             start_char_idx: start,
             end_char_idx: end,
             control_idx: insert_idx,
+            inner_slot_count,
             ..Default::default()
         });
         candidate
@@ -302,6 +309,12 @@ impl DocumentCore {
         let range = &ranges[range_idx];
         let start = range.start_char_idx;
         let end = range.end_char_idx;
+        // [hwpx-cowork] 2026-12-03 글자 사이에 개체(각주 등)가 든 링크는 표시 글자를 바꾸면 그 개체가 링크 밖으로 밀린다 — 막는다.
+        if range.inner_slot_count > 0 {
+            return Err(invalid(
+                "글자 사이에 개체가 든 링크의 표시 글자는 바꿀 수 없습니다",
+            ));
+        }
         if ranges
             .iter()
             .enumerate()
@@ -399,7 +412,13 @@ impl DocumentCore {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let end_raw = raw_boundary(&candidate, range.end_char_idx);
+        // [hwpx-cowork] 2026-12-03 비어 있지 않은 링크의 끝 표식은 마지막 글자 바로 뒤 8유닛이다(`link_end_raw`) —
+        // 그 바로 뒤를 경계로 당겨야 끝 틈의 개체 슬롯 좌표도 함께 당겨진다.
+        let end_raw = if range.start_char_idx < range.end_char_idx {
+            link_end_raw(&candidate, range.end_char_idx) + 8
+        } else {
+            raw_boundary(&candidate, range.end_char_idx)
+        };
         let start_raw = if range.start_char_idx == range.end_char_idx {
             end_raw
                 .checked_sub(8)
@@ -504,14 +523,20 @@ impl DocumentCore {
         if self.document.header.version.major == 3
             || !p.orphan_field_ends.is_empty()
             || !p.title_marks.is_empty()
+            // [hwpx-cowork] 2026-12-03 개체(각주·미주·책갈피·수식·글자처럼 그림·표·쪽 번호 …)가 든 문단에도 링크를
+            // 넣는다(한/글 2022 는 막지 않는다 — 실제 문서의 본문 문단은 각주를 흔히 품는다, 감사 edit-view-insert D3).
+            // 개체는 글자 사이 틈의 8유닛 슬롯이고, 링크 끝 표식은 두 저장기 모두 범위 마지막 글자 바로 뒤
+            // (그 틈의 다른 슬롯보다 앞)에 쓴다(body_text `field_ends`·hwpx `emit_field_end_at`) — 아래
+            // `link_end_raw` 가 같은 자리를 고른다. 막는 것은 개체를 감싼 필드(inner_slot)와 알 수 없는 컨트롤뿐이다.
             || p.controls.iter().enumerate().any(|(idx, c)| match c {
-                Control::SectionDef(_) | Control::ColumnDef(_) => false,
+                // 글자를 감싼 필드는 안쪽에 개체 슬롯이 있어도 글자 축으로 다룬다(아래 삽입이 세는 inner_slot 과 같은 뜻).
                 Control::Field(_) => !p.field_ranges.iter().any(|r| {
                     r.control_idx == idx
                         && r.start_char_idx <= r.end_char_idx
-                        && r.inner_slot_count == 0
+                        && (r.inner_slot_count == 0 || r.start_char_idx < r.end_char_idx)
                 }),
-                _ => true,
+                Control::Unknown(_) => true,
+                _ => false,
             })
             || p.char_offsets.len() != p.text.chars().count()
         {
@@ -638,6 +663,17 @@ pub(crate) fn imported_html_hyperlink(p: &mut Paragraph, start: usize, end: usiz
     p.control_mask |= 1 << 3;
     p.has_para_text = true;
     Ok(())
+}
+
+/// [hwpx-cowork] 2026-12-03 링크 끝 표식(필드 끝 8유닛)이 들어갈 원시 자리 — 범위 마지막 글자 바로 뒤.
+/// 그 뒤 틈에 개체 슬롯(각주·책갈피 …)이 있어도 끝 표식은 그 앞이다(저장기의 끝 표식 자리와 같다).
+/// 종전 `raw_boundary(end)` 는 다음 글자 앞(틈의 슬롯 뒤)이라 틈의 개체를 링크 안으로 셌다.
+fn link_end_raw(p: &Paragraph, end: usize) -> u32 {
+    let last = end.saturating_sub(1);
+    match (p.char_offsets.get(last), p.text.chars().nth(last)) {
+        (Some(&offset), Some(ch)) if end > 0 => offset + Paragraph::char_stream_len(ch),
+        _ => raw_boundary(p, end),
+    }
 }
 
 fn raw_boundary(p: &Paragraph, offset: usize) -> u32 {

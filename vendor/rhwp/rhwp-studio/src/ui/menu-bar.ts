@@ -38,6 +38,42 @@ export class MenuBar {
     this.setupItemClicks();
     this.setupOutsideClose();
     this.setupKeyboardClose();
+    this.setupSubPanels(container);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-03 하위 메뉴 판 자리(menu-bar.css `.menu-dropdown .md-sub-panel` = fixed). 메뉴 펼침이 창보다 길어
+   * 스크롤 상자가 되면서 absolute 로 옆에 뜨던 판이 잘리게 되어, 하위 메뉴 줄의 화면 자리를 재서 판을 둔다 —
+   * 오른쪽에 붙이고, 창 오른쪽을 넘으면 왼쪽에, 창 아래를 넘으면 위로 올린다. 펼침을 스크롤하면 다시 잰다.
+   */
+  private setupSubPanels(container: HTMLElement): void {
+    const place = (sub: HTMLElement) => MenuBar.placeSubPanel(sub);
+    container.addEventListener('mouseover', (e) => {
+      const sub = e.target instanceof Element ? e.target.closest<HTMLElement>('.md-sub') : null;
+      if (sub && container.contains(sub)) place(sub);
+    });
+    container.addEventListener('focusin', (e) => {
+      const sub = e.target instanceof Element ? e.target.closest<HTMLElement>('.md-sub') : null;
+      if (sub && container.contains(sub)) place(sub);
+    });
+    container.addEventListener('scroll', (e) => {
+      const list = e.target;
+      if (!(list instanceof HTMLElement) || !list.classList.contains('menu-dropdown')) return;
+      for (const sub of list.querySelectorAll<HTMLElement>('.md-sub:hover, .md-sub:focus-within')) place(sub);
+    }, true);
+  }
+
+  /** 하위 메뉴 줄 sub 의 판을 화면 안 자리로(판이 fixed 일 때만 — 좁은 화면의 static 판은 그대로) */
+  static placeSubPanel(sub: HTMLElement): void {
+    const panel = sub.querySelector<HTMLElement>(':scope > .md-sub-panel');
+    if (!panel || getComputedStyle(panel).position !== 'fixed') return;
+    const r = sub.getBoundingClientRect();
+    panel.style.setProperty('--sub-left', `${r.right}px`);
+    panel.style.setProperty('--sub-top', `${r.top - 4}px`);
+    const p = panel.getBoundingClientRect();
+    if (!p.width) return; // 아직 안 보임(:hover 가 곧 보이게 한다 — 다음 mouseover 에서 다시 잰다)
+    if (p.right > innerWidth - 2) panel.style.setProperty('--sub-left', `${Math.max(2, r.left - p.width)}px`);
+    if (p.bottom > innerHeight - 4) panel.style.setProperty('--sub-top', `${Math.max(4, innerHeight - 4 - p.height)}px`);
   }
 
   /** 메뉴 타이틀 클릭 → 드롭다운 토글 */
@@ -47,14 +83,23 @@ export class MenuBar {
       if (!title) continue;
       title.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        if (this.openMenu === item) {
-          this.closeAll();
-        } else {
-          this.openMenu?.classList.remove('open');
-          item.classList.add('open');
-          this.openMenu = item;
-          this.updateMenuStates(item);
-          this.onMenuOpen?.(item.dataset.menu ?? '', item);
+        if (this.openMenu === item) this.closeAll();
+        else this.show(item);
+      });
+      title.addEventListener('click', (e) => {
+        if (e.detail !== 0) return;
+        if (this.openMenu === item) this.closeAll();
+        else this.show(item);
+      });
+      title.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (this.openMenu === item && e.key !== 'ArrowDown') this.closeAll();
+          else {
+            this.show(item);
+            this.focusMenuEntry(item.querySelector('.menu-dropdown'), 0);
+          }
         }
       });
     }
@@ -67,11 +112,7 @@ export class MenuBar {
       if (!title) continue;
       title.addEventListener('mouseenter', () => {
         if (this.openMenu && this.openMenu !== item) {
-          this.openMenu.classList.remove('open');
-          item.classList.add('open');
-          this.openMenu = item;
-          this.updateMenuStates(item);
-          this.onMenuOpen?.(item.dataset.menu ?? '', item);
+          this.show(item);
         }
       });
     }
@@ -114,8 +155,31 @@ export class MenuBar {
     document.addEventListener('keydown', (e) => {
       if (!this.openMenu) return;
       if (e.key === 'Escape') {
+        if (this.openMenu.contains(document.activeElement)) this.openMenu.querySelector<HTMLElement>('.menu-title')?.focus();
         this.closeAll();
         return;
+      }
+      const entry = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('.md-sub, .md-item') : null;
+      if (entry && this.openMenu.contains(entry)) {
+        const list = entry.parentElement!;
+        const entries = this.menuEntries(list);
+        const i = entries.indexOf(entry);
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          this.focusMenuEntry(list, i + (e.key === 'ArrowDown' ? 1 : -1));
+          return;
+        }
+        if (e.key === 'ArrowLeft' && list.classList.contains('md-sub-panel')) {
+          e.preventDefault();
+          list.parentElement?.focus();
+          return;
+        }
+        if (['Enter', ' ', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          if (entry.classList.contains('md-sub')) this.focusMenuEntry(entry.querySelector('.md-sub-panel'), 0);
+          else if (e.key !== 'ArrowRight') entry.click();
+          return;
+        }
       }
       // 메뉴 열린 상태에서 단일 키 (modifier 없음) → shortcutLabel 매칭
       if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
@@ -170,8 +234,35 @@ export class MenuBar {
     }
   }
 
-  private closeAll(): void {
+  private menuEntries(list: Element): HTMLElement[] {
+    return [...list.querySelectorAll<HTMLElement>(':scope > .md-item[data-cmd]:not(.disabled), :scope > .md-sub:not(.disabled)')]
+      .filter(el => el.style.display !== 'none');
+  }
+
+  private focusMenuEntry(list: Element | null, index: number): void {
+    if (!list) return;
+    const entries = this.menuEntries(list);
+    if (!entries.length) return;
+    const entry = entries[(index + entries.length) % entries.length];
+    entry.tabIndex = -1;
+    entry.focus();
+  }
+
+  private show(item: HTMLElement): void {
+    this.closeAll();
+    this.openMenu = item;
+    const rect = item.getBoundingClientRect();
+    item.style.setProperty('--menu-top', rect.bottom + 'px');
+    item.style.setProperty('--menu-left', rect.left + 'px');
+    item.classList.add('open');
+    item.querySelector('.menu-title')?.setAttribute('aria-expanded', 'true');
+    this.updateMenuStates(item);
+    this.onMenuOpen?.(item.dataset.menu ?? '', item);
+  }
+
+  closeAll(): void {
     this.openMenu?.classList.remove('open');
+    this.openMenu?.querySelector('.menu-title')?.setAttribute('aria-expanded', 'false');
     this.openMenu = null;
   }
 }

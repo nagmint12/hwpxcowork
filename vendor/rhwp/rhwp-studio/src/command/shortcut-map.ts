@@ -54,6 +54,9 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   [{ key: 'n', alt: true }, 'file:new-doc'],
   [{ key: 'ㅜ', alt: true }, 'file:new-doc'],
   [{ key: 'o', ctrl: true }, 'file:open'],
+  [{ key: 'o', alt: true }, 'file:open'],
+  [{ key: 's', alt: true }, 'file:save'],
+  [{ key: 'p', alt: true }, 'file:print'],
   [{ key: 'ㅐ', ctrl: true }, 'file:open'],
   [{ key: 's', ctrl: true }, 'file:save'],
   // [Task #833] Ctrl+Shift+S → 다른 이름으로 저장 (한글 IME 'ㄴ'/Process 도 함께).
@@ -65,6 +68,21 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   [{ key: 'b', ctrl: true }, 'format:bold'],
   [{ key: 'i', ctrl: true }, 'format:italic'],
   [{ key: 'u', ctrl: true }, 'format:underline'],
+  // [hwpx-cowork] 한/글 2022 단축키의 본문 글자·문단 서식. 셀/개체 전용 글쇠가 먼저 처리된다.
+  [{ key: 'b', alt: true, shift: true }, 'format:bold'],
+  [{ key: 'i', alt: true, shift: true }, 'format:italic'],
+  [{ key: 'u', alt: true, shift: true }, 'format:underline'],
+  [{ key: 'p', alt: true, shift: true }, 'format:superscript'],
+  [{ key: 's', alt: true, shift: true }, 'format:subscript'],
+  [{ key: 'f5', ctrl: true, alt: true }, 'format:left-margin-decrease'],
+  [{ key: 'f6', ctrl: true, alt: true }, 'format:left-margin-increase'],
+  [{ key: 'e', ctrl: true, shift: true }, 'format:left-margin-decrease'],
+  [{ key: 'g', ctrl: true, shift: true }, 'format:left-margin-increase'],
+  [{ key: 'f5', ctrl: true }, 'format:first-line-outdent'],
+  [{ key: 'f6', ctrl: true }, 'format:first-line-indent'],
+  [{ key: 'o', ctrl: true, shift: true }, 'format:first-line-outdent'],
+  [{ key: 'i', ctrl: true, shift: true }, 'format:first-line-indent'],
+  [{ key: 'insert', shift: true, alt: true }, 'format:new-para-number'],
   [{ key: 'l', alt: true }, 'format:char-shape'],
   [{ key: 'ㄹ', alt: true }, 'format:char-shape'],
   [{ key: 't', alt: true }, 'format:para-shape'],
@@ -102,8 +120,12 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   // 검색
   [{ key: 'f', ctrl: true }, 'edit:find'],
   [{ key: 'f2', ctrl: true }, 'edit:find-replace'],
+  [{ key: 'h', ctrl: true }, 'edit:find-replace'],
   [{ key: 'l', ctrl: true }, 'edit:find-again'],
   [{ key: 'v', alt: true, shift: true }, 'edit:compare-documents'],
+  // [hwpx-cowork] 2026-12-03 한/글 2022 골라 붙이기 PasteSpecialDlg = Ctrl+Alt+V(hwp_shortcuts.xml)
+  [{ key: 'v', code: 'KeyV', ctrl: true, alt: true }, 'edit:paste-special'],
+  [{ key: 'ㅍ', ctrl: true, alt: true }, 'edit:paste-special'],
   [{ key: 'h', ctrl: true, shift: true }, 'edit:document-history'],
   // macOS 영문 입력에서 Option+G의 key는 ©가 되지만 물리 키는 KeyG로 유지된다.
   [{ key: 'g', code: 'KeyG', alt: true }, 'edit:goto'],
@@ -170,6 +192,10 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
   [{ key: 'delete', alt: true }, 'table:delete-row-col'],
   [{ key: 'a', ctrl: true, shift: true }, 'table:block-avg'],
   [{ key: 'p', ctrl: true, shift: true }, 'table:block-product'],
+  // [hwpx-cowork] 2026-12-03 한/글 입력 도우미 > 상용구: Ctrl+F3 상용구 내용 · Alt+I 상용구 등록
+  [{ key: 'f3', code: 'F3', ctrl: true }, 'insert:autotext'],
+  [{ key: 'i', code: 'KeyI', alt: true }, 'insert:autotext-register'],
+  [{ key: 'ㅑ', alt: true }, 'insert:autotext-register'],
 ];
 
 /**
@@ -193,6 +219,10 @@ export function matchShortcut(
     if ((def.alt ?? false) !== e.altKey) continue;
     if (eventKey === def.key) return cmdId;
     if (def.code && eventCode === def.code.toLowerCase()) return cmdId;
+    // [hwpx-cowork] 한글 자모·조합(Process), macOS Option 문자는 영문 단축키와 같은
+    // 물리 글쇠다. 일반 영문 배열의 실제 입력(예: AZERTY)은 키 문자 우선순위를 유지한다.
+    if ((ctrlOrMeta || e.altKey) && !/^[a-z]$/.test(eventKey) && /^[a-z]$/.test(def.key)
+        && eventCode === 'key' + def.key) return cmdId;
   }
   return null;
 }

@@ -228,6 +228,48 @@ function firstPicture(doc) {
   return null;
 }
 
+test('쪽 기준 개체 가로 배치에서 안쪽·바깥쪽을 저장한다', async () => {
+  const shapeDoc = open(fs.readFileSync(SHAPES));
+  const pictureDoc = open(fs.readFileSync(path.join(root, 'tests/fixtures/codes_hangul_codeonly.hwpx')));
+  try {
+    const rect = bodyAddrByZ(shapeDoc).get(BASE_Z.rect);
+    const pic = firstPicture(pictureDoc);
+    // 한/글 2022 ShapeObjDialog HorzRelTo=1, HorzAlign=3/4의 저장값.
+    for (const [name, value] of [['Inside', 'INSIDE'], ['Outside', 'OUTSIDE']]) {
+      const patch = JSON.stringify({ treatAsChar: false, horzRelTo: 'Page', horzAlign: name });
+      assert.equal(J(shapeDoc.setShapeProperties(rect.sec, rect.ppi, rect.ci, patch)).ok, true);
+      assert.equal(J(pictureDoc.setPictureProperties(0, pic.p, pic.c, patch)).ok, true);
+      const savedRect = (await objectSeq(shapeDoc.exportHwpx())).find(item => item.id === ID.rect);
+      const savedPic = (await objectSeq(pictureDoc.exportHwpx())).find(item => item.tag === 'pic');
+      for (const item of [savedRect, savedPic]) {
+        const pos = /<hp:pos\s[^>]*>/.exec(objXml(item))[0];
+        assert.deepEqual([attr(pos, 'horzRelTo'), attr(pos, 'horzAlign')], ['PAGE', value]);
+      }
+    }
+  } finally {
+    shapeDoc.free();
+    pictureDoc.free();
+  }
+});
+
+test('그림 캡션의 적용 폭과 음수 간격을 한/글 저장 규칙으로 쓴다', async () => {
+  const doc = open(fs.readFileSync(path.join(root, 'tests/fixtures/codes_hangul_codeonly.hwpx')));
+  try {
+    const pic = firstPicture(doc);
+    const base = { hasCaption: true, width: 7200, height: 7200, outerMarginLeft: 283, outerMarginRight: 283 };
+    // 한/글 2022는 좌우 캡션 31mm를 8787, 위아래 캡션에 양쪽 여백을 포함한 폭을 7766으로 저장했다.
+    for (const [props, expected] of [
+      [{ captionDirection: 'Left', captionWidth: 8787, captionSpacing: 1134 }, ['LEFT', '8787', '1134']],
+      [{ captionDirection: 'Bottom', captionSpacing: -567, captionIncludeMargin: true }, ['BOTTOM', '7766', '-567']],
+    ]) {
+      doc.setPictureProperties(0, pic.p, pic.c, JSON.stringify({ ...base, ...props }));
+      const picture = (await objectSeq(doc.exportHwpx())).find(item => item.tag === 'pic');
+      const cap = /<hp:caption\s[^>]*>/.exec(objXml(picture))[0];
+      assert.deepEqual(['side', 'lastWidth', 'gap'].map(key => attr(cap, key)), expected);
+    }
+  } finally { doc.free(); }
+});
+
 test('그림 바꾸기·서버 반영: 틀 크기 그대로·imgClip/imgDim = 새 그림, 그림 순서·보호는 object 덩어리로 서버에', { skip: !fs.existsSync(MACRO) && 'testdata 없음' }, async (t) => {
   const bytes = fs.readFileSync(MACRO);
   if (!hasApi(open(bytes))) { t.skip('엔진에 h2022 개체 API 가 없습니다'); return; }

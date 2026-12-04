@@ -14283,15 +14283,14 @@ impl LayoutEngine {
                 return height;
             }
         }
+        // [hwpx-cowork] 2026-12-02 온전한 자식 행은 그리기와 같은 측정 행 높이(`nested_table_painted_row_heights`)를 쓴다 —
+        // 측정 없는 대체 셈(`resolve_row_heights(…, None, …)`)은 저장 줄 없는 합친 칸의 [표 + 글] 글줄을 빠뜨린 옛 행이라
+        // 바깥 칸 내용이 그린 자식보다 짧게 잡혀 세로 가운데·아래 정렬이 내용을 아래로 밀었다(cellvalign c-span·b-span).
+        let mut painted_rows: Option<Vec<f64>> = None;
         let mut physical = if cut.start_row > 0 && child.repeat_header {
-            let rows = self.resolve_row_heights(
-                child,
-                usize::from(child.col_count),
-                usize::from(child.row_count),
-                None,
-                styles,
-                true,
-            );
+            let rows = painted_rows
+                .get_or_insert_with(|| self.nested_table_painted_row_heights(child, styles))
+                .clone();
             let spacing = hwpunit_to_px(child.cell_spacing as i32, self.dpi);
             child
                 .leading_header_rows()
@@ -14332,15 +14331,9 @@ impl LayoutEngine {
                         }))) {
                 // A complete child row paints the same resolved frame as an
                 // ordinary table. Its source units alone omit physical space.
-                let rows = self.resolve_row_heights(
-                    child,
-                    usize::from(child.col_count),
-                    usize::from(child.row_count),
-                    None,
-                    styles,
-                    true,
-                );
-                content.max(rows[row])
+                let rows = painted_rows
+                    .get_or_insert_with(|| self.nested_table_painted_row_heights(child, styles));
+                content.max(rows.get(row).copied().unwrap_or(0.0))
             } else {
                 content
             };

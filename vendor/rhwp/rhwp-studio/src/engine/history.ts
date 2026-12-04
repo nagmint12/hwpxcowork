@@ -301,6 +301,12 @@ export class CommandHistory {
   peekUndoTop(): EditCommand | null { return this.undoStack[this.undoStack.length - 1] ?? null; }
   peekRedoTop(): EditCommand | null { return this.redoStack[this.redoStack.length - 1] ?? null; }
 
+  /** [hwpx-cowork] 2026-12-03 redo 맨 위를 버린다(리소스 해제) — '방금 넣은 개체를 창 취소로 거둠' 뒤 Ctrl+Y 로 되살아나지 않게 */
+  discardRedoTop(wasm: WasmBridge): void {
+    const top = this.redoStack.pop();
+    if (top) discardAll([top], wasm);
+  }
+
   /** 히스토리 초기화 (문서 로드 시). wasm이 있으면 스냅샷 리소스도 해제. */
   clear(wasm?: WasmBridge): void {
     if (wasm) {

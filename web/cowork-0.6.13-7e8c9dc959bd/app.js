@@ -12,6 +12,8 @@ import { createApp, ref, reactive, computed, provide, inject, watch, onMounted, 
 import { createDepartureSaves } from './departure-saves.js';
 import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText } from './util.js';
 import { quickPrompt } from './menumodel.js';
+import { AgencyMacroMenu, AGENCY_ASSIGNED_EVENT, announceAgencyAssigned, macroBusy, runSkillMacro, usable as agencyUsable } from './agency-macro-menu.js';
+import { selectedMacroObject } from '../agency-macro-editor.js';
 import { MotionPicker } from '../motion-themes/picker.js';
 import { MotionStudioDialog } from '../motion-themes/studio-dialog.js';
 import { connectMotion, disconnectMotion, openMotionStudio } from '../motion-themes/preferences.js';
@@ -604,7 +606,7 @@ const QuickReply = {
 const DocView = {
   props: { id: String, active: Boolean },
   emits: ['state', 'unavailable', 'restore'],
-  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm, MotionPicker },
+  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm, MotionPicker, AgencyMacroMenu },
   template: `<div ref="rootEl" class="docview v3" :class="{ 'view-simple': s.view !== 'detail', 'view-detail': s.view === 'detail', 'doc-live': realtime, stacked, 'panel-min': stacked && panel.min, 'panel-folded': folded, 'panel-peek': folded && !!peek, 'fold-hint': foldHint, resizing }" :style="panelVars" data-view="v3" :data-mode="ed?.mode || ''">
     <Teleport v-if="active && canRename && titleEdit !== null" :to="titleSlot">
       <input ref="titleInp" class="office-tab-title-input" data-testid="doc-title-input" aria-label="문서 제목"
@@ -657,6 +659,9 @@ const DocView = {
             <button v-for="copy in recoveryFiles" :key="copy.key" type="button" :title="copy.message"
               @click="d.download(d.base+'/departure-saves/'+copy.key+'/file', (s.info?.title || '문서')+'_접수본.hwpx')">저장 접수본 복구 · {{ new Date(copy.time).toLocaleTimeString('ko-KR') }}</button>
           </div>
+        </section>
+        <section v-else-if="moreOpen === 'macros'" id="agency-macros" ref="popoverEl" class="office-popover agency-ribbon-popover" :style="macroPlace" data-testid="agency-macros" aria-labelledby="agency-macro-title" tabindex="-1">
+          <AgencyMacroMenu :automation="documentAutomation" :writable="!!ed?.ready && !s.readOnly" @learn="learnMacro" @learn-skill="learnAgencySkill" @applied="closeMore()"/>
         </section>
         <section v-else-if="moreOpen === 'actions'" id="office-document-actions" ref="popoverEl" class="office-popover" aria-labelledby="office-work-heading" tabindex="-1" data-testid="office-document-actions">
           <h2 id="office-work-heading">문서 작업</h2>
@@ -860,6 +865,51 @@ const DocView = {
       else if (window.__doc === d) delete window.__doc;
     }, { immediate: true });
     const editorEl = ref(null);
+    // [hwpx-cowork] 2026-12-04 사용자 지시 '매크로의 위치는 AI 탭': 기관 서식 패널은 편집기 리본 [AI] → [기관 서식] 단추(같은 출처 iframe 안)
+    // 바로 아래에 연다 — 위쪽 막대의 [기관 서식] 단추는 지웠다. 자리는 화면 좌표(position: fixed)로 잡고 창 안에 들게 줄인다.
+    const AGENCY_CMD = '[data-cmd="ext:cowork.agency-learn"]';
+    const macroPlace = ref(null);
+    function agencyRibbonButton() {
+      try { return editorEl.value?.querySelector('iframe')?.contentDocument?.querySelector(AGENCY_CMD) || null; } catch { return null; }
+    }
+    function placeMacros() {
+      const f = editorEl.value?.querySelector('iframe'); const b = agencyRibbonButton();
+      const fr = f?.getBoundingClientRect(); const br = b?.getBoundingClientRect();
+      const W = window.innerWidth; const H = window.innerHeight; const M = 7;
+      const width = Math.min(345, W - 2 * M);
+      let top; let left;
+      if (fr && br && br.width > 0 && br.height > 0) { top = fr.top + br.bottom + 4; left = fr.left + br.left; }
+      else if (fr) { top = fr.top + 8; left = fr.right - width - M; } // 단추가 안 보일 때(리본 숨김 등) — 편집기 오른쪽 위
+      else { top = 60; left = W - width - M; }
+      left = Math.max(M, Math.min(left, W - width - M));
+      top = Math.max(M, Math.min(top, H - 160));
+      macroPlace.value = { position: 'fixed', top: top + 'px', left: left + 'px', insetInlineEnd: 'auto', insetBlockStart: top + 'px', width: width + 'px', maxHeight: Math.max(150, H - top - M) + 'px', zIndex: 40 };
+      // 조상에 transform 등이 있어 fixed 가 그 상자 기준이 되면 실제 자리와의 차이만큼 되돌린다
+      nextTick(() => {
+        const el = popoverEl.value; if (!el || moreOpen.value !== 'macros' || !macroPlace.value) return;
+        const r = el.getBoundingClientRect(); const dx = r.left - left; const dy = r.top - top;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) macroPlace.value = { ...macroPlace.value, top: (top - dy) + 'px', insetBlockStart: (top - dy) + 'px', left: (left - dx) + 'px' };
+      });
+    }
+    function onMacroResize() { if (moreOpen.value === 'macros') placeMacros(); }
+    window.addEventListener('resize', onMacroResize);
+    onBeforeUnmount(() => window.removeEventListener('resize', onMacroResize));
+    const agencyEnabled = computed(() => state.config?.features?.agencySkill === true);
+    function learnMacro() {
+      const object = selectedMacroObject(documentAutomation(), s.paragraphs);
+      const selected = object && d.byRef(object.key) && !s.draft.dirty ? d.targetForParagraph(object.key) : d.targetFromCw(s.sel);
+      const target = selected || { scope: 'document', display: '문서 전체', refs: [] };
+      if (object) { target.display = object.hint; target.whole = false; }
+      closeMore();
+      d.openComposer(target, 'instruct', { instruction: '선택한 서식을 다시 쓸 수 있는 매크로를 만들어 줘.', macroSource: object?.hint || '요청 대상 및 사용자가 지정한 예시' });
+    }
+    // 기관 서식 패널 [예시로 기관 서식 학습…] — 대화 탭에 /서식학습 을 꺼내 둔다(chat.js takeIntent)
+    function learnAgencySkill() {
+      if (!chatTabOn(d)) { toast('이 문서에서는 대화 탭을 쓸 수 없습니다', { kind: 'error' }); return; }
+      closeMore();
+      s.chatIntent = { skill: 'b:agency-learn', n: Date.now() };
+      s.tab = 'chat'; s.panelPing++;
+    }
     const recoveryFiles = ref([]);
     const observingSaves = new Set();
     const recoveryRequests = new AbortController();
@@ -1236,11 +1286,23 @@ const DocView = {
           return null;
         }
         case 'panel': s.tab = 'review'; return null;
-        // 리본 [AI] → [기관별 서식 학습](2026-12-03 — studio/plugin ext:cowork.agency-learn): 대화 탭에 /서식학습 을 꺼내 둔다(chat.js takeIntent)
+        // 리본 [AI] → [기관 서식](studio/plugin ext:cowork.agency-learn) — 2026-12-04 그 단추 바로 아래에 기관 서식 패널을 연다(다시 누르면 닫음)
+        // (문서의 기관 서식 지정·뼈대 넣기·표 꼴 입히기·학습·매크로가 한곳에 — 사용자 지시 '매크로의 위치는 AI 탭')
         case 'agency-learn': {
-          if (!chatTabOn(d) || state.config?.features?.agencySkill !== true) { toast('기관 서식 학습은 이 서버에서 꺼져 있습니다', { kind: 'error' }); return null; }
-          s.chatIntent = { skill: 'b:agency-learn', n: Date.now() };
-          s.tab = 'chat'; s.panelPing++;
+          if (state.config?.features?.agencySkill !== true) { toast('기관 서식은 이 서버에서 꺼져 있습니다', { kind: 'error' }); return null; }
+          if (moreOpen.value === 'macros') { closeMore(); return null; }
+          placeMacros(); toggleMore('macros');
+          return null;
+        }
+        // 2026-12-04 리본 [기관 서식] 옆 고르기·매크로 단추(studio/plugin setAgencyRibbon) — 패널과 같은 지정·실행
+        case 'agency-assign': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          assignAgencyFromRibbon(typeof p.sid === 'string' ? p.sid : null);
+          return null;
+        }
+        case 'agency-run': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          runAgencyFromRibbon(p);
           return null;
         }
         default: return null;
@@ -1385,9 +1447,10 @@ const DocView = {
     }
     // iframe의 누름은 바깥 문서로 전달되지 않으므로 열린 문서 메뉴를 여기서도 접는다.
     let frameDoc = null;
-    function onFrameDown() {
+    function onFrameDown(e) {
       if (!props.active) return;
-      if (moreOpen.value) closeMore();
+      // 리본 [기관 서식] 단추 누름은 그 단추의 동작(agency-learn — 열기·닫기)에 맡긴다(여기서 먼저 닫으면 다시 열려 닫을 수 없다)
+      if (moreOpen.value && !(moreOpen.value === 'macros' && e?.target?.closest?.(AGENCY_CMD))) closeMore();
       edgeStop();
       if (peek.value) closePeek();
     }
@@ -1544,9 +1607,14 @@ const DocView = {
       nextTick(() => { if (moreOpen.value === kind) popoverEl.value?.focus({ preventScroll: true }); });
     }
     function closeMore(restoreFocus = false) {
+      const wasMacros = moreOpen.value === 'macros';
       const trigger = moreOpen.value === 'status' ? statusTrigger : actionTrigger;
       moreOpen.value = null;
-      if (restoreFocus === true) nextTick(() => { if (props.active && !moreOpen.value) trigger.value?.focus({ preventScroll: true }); });
+      if (restoreFocus === true) nextTick(() => {
+        if (!props.active || moreOpen.value) return;
+        if (wasMacros) agencyRibbonButton()?.focus({ preventScroll: true }); // 패널을 연 리본 단추로
+        else trigger.value?.focus({ preventScroll: true });
+      });
     }
     function onDocDown(e) { if (props.active && moreOpen.value && !moreEl.value?.contains(e.target)) closeMore(); }
     function onMoreFocusOut(e) { if (e.relatedTarget && !moreEl.value?.contains(e.relatedTarget)) closeMore(); }
@@ -1582,6 +1650,87 @@ const DocView = {
       serverNotice.value = s.draft.dirty || s.draft.saving ? '서버에 다시 연결했습니다. 상단에서 입력한 글의 저장 상태를 확인하세요.' : '';
     }
     const offs = [d.on('menu-action', p => { if (props.active) onMenuAction(p); }), d.on('editor-key', onEditorKey), d.on('ws', serverRestarting), d.on('reconnect', serverReconnected), d.on('annotation-click', onAnnClick)];
+
+    // [hwpx-cowork] 2026-12-04 AI 리본 [기관 서식] 옆: 이 문서의 기관 서식 고르기 + 그 서식의 매크로 단추(사용자 지시 '기관 서식 옆에 select,
+    // 고르면 오른쪽에 아이콘으로 매크로 이름'). 목록·지정·실행은 여기(웹)가 맡고 편집기 플러그인(setAgencyRibbon)은 리본 칸만 그린다.
+    // 지정은 패널·문서 옵션의 고르기와 같은 PUT /agency-skill, 실행은 패널 단추와 같은 runSkillMacro.
+    const agencyRib = { skills: [], assigned: null, loaded: false };
+    const agencyRibRequests = new AbortController();
+    let agencyRibLoading = null;
+    function agencyRibbonState() {
+      if (!agencyEnabled.value || !agencyRib.loaded) return null;
+      const list = agencyRib.skills.filter(agencyUsable);
+      const a = agencyRib.assigned;
+      if (a && !list.some(k => k.id === a.id)) list.unshift(a);
+      const k = a ? agencyRib.skills.find(x => x.id === a.id) : null;
+      const macros = (k?.macros || []).map((m, index) => ({ index, name: String(m.name || m.kind), kind: String(m.kind || ''), ...(m.use ? { use: String(m.use) } : {}), ...(m.lead ? { lead: true } : {}), ...(m.label ? { label: String(m.label) } : {}) }));
+      return {
+        skills: list.map(x => ({ id: x.id, name: x.name + (x.macrosOnly ? ' (매크로 묶음)' : '') })),
+        assigned: a?.id || null, version: k?.version || a?.version || 1, macros,
+        canAssign: !!s.canEdit && !s.readOnly, writable: !!ed.value?.ready && !s.readOnly, busy: macroBusy.value,
+      };
+    }
+    function pushAgencyRibbon() { try { s.editor?.setAgencyRibbon?.(agencyRibbonState()); } catch { /* 편집기 없음 */ } }
+    function loadAgencyRibbon() {
+      if (!agencyEnabled.value) { pushAgencyRibbon(); return Promise.resolve(); }
+      agencyRibLoading ??= (async () => {
+        try {
+          const [a, b] = await Promise.all([api(d.base + '/agency-skill', { signal: agencyRibRequests.signal }), api('/api/chat/skills', { signal: agencyRibRequests.signal })]);
+          agencyRib.assigned = a?.skill || null; agencyRib.skills = b?.skills || []; agencyRib.loaded = true;
+        } catch { /* 꺼짐·권한 — 리본 칸 없이 */ }
+        finally { agencyRibLoading = null; }
+        pushAgencyRibbon();
+      })();
+      return agencyRibLoading;
+    }
+    async function assignAgencyFromRibbon(sid) {
+      if (!(s.canEdit && !s.readOnly)) { toast('문서를 고칠 수 있는 사람만 기관 서식을 바꿀 수 있습니다', { kind: 'error' }); pushAgencyRibbon(); return; }
+      const before = agencyRib.assigned;
+      try {
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sid: sid || null }, signal: agencyRibRequests.signal });
+        agencyRib.assigned = r?.skill || (sid ? agencyRib.skills.find(k => k.id === sid) || null : null);
+        toast(agencyRib.assigned ? '이 문서의 기관 서식: ' + agencyRib.assigned.name : '이 문서의 기관 서식 지정을 풀었습니다');
+        announceAgencyAssigned(s.id, agencyRib.assigned);
+      } catch (e) {
+        if (agencyRibRequests.signal.aborted) return;
+        agencyRib.assigned = before;
+        toast(e.message, { kind: 'error', ms: 6000 });
+      }
+      pushAgencyRibbon();
+    }
+    async function runAgencyFromRibbon(p) {
+      if (macroBusy.value) return;
+      if (!ed.value?.ready || s.readOnly) { toast('이 문서는 지금 고칠 수 없습니다', { kind: 'error' }); return; }
+      const k = agencyRib.skills.find(x => x.id === p.sid);
+      const index = Number(p.index);
+      const m = k?.macros?.[index];
+      if (!k || !m || Number(p.version) !== Number(k.version || 1)) {
+        toast('기관 서식이 바뀌었습니다 — 리본을 새로 고쳤으니 다시 눌러 주세요', { kind: 'error' });
+        await loadAgencyRibbon(); return;
+      }
+      macroBusy.value = true;
+      try {
+        await runSkillMacro(k, m, index, { getAutomation: documentAutomation, stillWritable: () => !!ed.value?.ready && !s.readOnly, signal: agencyRibRequests.signal });
+      } catch (e) {
+        if (!agencyRibRequests.signal.aborted) toast(e.message, { kind: 'error', ms: 6000 });
+      } finally { macroBusy.value = false; }
+    }
+    function onAgencyAssigned(e) {
+      if (e.detail?.doc !== s.id) return;
+      agencyRib.assigned = e.detail.skill || null;
+      pushAgencyRibbon();
+    }
+    window.addEventListener(AGENCY_ASSIGNED_EVENT, onAgencyAssigned);
+    // 다른 사람이 지정을 바꾸면(서버 알림 chat/agency-skill) 다시 읽고 패널·문서 옵션에도 알린다
+    offs.push(d.on('ws', msg => {
+      if (msg?.type !== 'chat' || msg.action !== 'agency-skill') return;
+      loadAgencyRibbon().then(() => announceAgencyAssigned(s.id, agencyRib.assigned));
+    }));
+    watch(() => [agencyEnabled.value, !!ed.value?.ready], ([on, ready]) => { if (on && ready && !agencyRib.loaded) loadAgencyRibbon(); else pushAgencyRibbon(); }, { immediate: true });
+    watch(() => [!!s.canEdit, !!s.readOnly, macroBusy.value], () => pushAgencyRibbon());
+    // 패널을 닫으면 skill 목록을 다시 읽는다(학습·매크로 만들기로 새 skill 이 생겼을 수 있다)
+    watch(moreOpen, (now, was) => { if (was === 'macros' && now !== 'macros' && agencyEnabled.value) loadAgencyRibbon(); });
+    onBeforeUnmount(() => { agencyRibRequests.abort(); window.removeEventListener(AGENCY_ASSIGNED_EVENT, onAgencyAssigned); });
     s.railOpen = railVisible(panel.value.rmode, { stacked: stacked.value });
     let viewClosed = false; let connected = false;
     let lastWorkInput = null;
@@ -1769,6 +1918,7 @@ const DocView = {
     return {
       d, s, ed, rootEl, editorEl, active, ICON, browserPersonal: !!state.me?.browserPersonal, recoveryFiles, canRename, titleEdit, titleInp, titleSlot, titleBusy, editTitle, onTitleKey, saveTitle, rebasing, carrying, saving, tabs, curTab, composerTitle, chip, compactStatus, liveToggle, liveOn, liveSwitchTip, toggleLiveSave, behind, behindTip, verLabel, verTitle, localTip, localLabel, unsupportedTip, people, present, agentLabel, crChip, crChipTip, myRole, isAdmin, showAdmin, serverNotice,
       agentTip, stacked, panel, panelVars, resizing, foldHint, splitTip, pickTab, startResize, resetPanel, keyResize, moreOpen, moreEl, popoverEl, statusTrigger, actionTrigger, optionsTrigger, openOptions, closeOptions, toggleMore, closeMore, onMoreFocusOut, tools, toggleTools, mobileEnvironment, openMobileOptions,
+      macroPlace, agencyEnabled, documentAutomation, learnMacro, learnAgencySkill,
       folded, peek, panelEl, openPeek, togglePin, edgeTip, aiGlance, onTabEnter, onTabLeave, onPanelEnter, onPanelLeave, onPanelFocusOut,
       memosOn, toggleMemos, movedMemos, resetMemoPos, railOver, over, overStyle,
       documentView, toggleDocumentView,

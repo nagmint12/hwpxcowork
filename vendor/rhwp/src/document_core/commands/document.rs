@@ -753,6 +753,11 @@ fn from_bytes_inner(
                         let width = shape.common().width as i32;
                         (shape.caption_mut(), width)
                     }
+                    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 칸 안 수식 캡션도 수식 폭으로(본문은 `reflow_zero_height_sections`).
+                    Control::Equation(equation) => {
+                        let width = crate::renderer::equation::flow_metrics_hwp(equation).0 as i32;
+                        (equation.caption.as_mut(), width)
+                    }
                     _ => continue,
                 };
                 if let Some(caption) = caption {
@@ -762,7 +767,11 @@ fn from_bytes_inner(
                         crate::model::shape::CaptionDirection::Left
                         | crate::model::shape::CaptionDirection::Right => caption.width as i32,
                     };
-                    let width = crate::renderer::hwpunit_to_px(width_hu, dpi);
+                    // [hwpx-cowork] 2026-12-04 글줄은 틀 폭을 4 HU 배수로 내린 폭으로 짓는다(한/글 2022 저장 줄 — Caption::line_width_hu)
+                    let width = crate::renderer::hwpunit_to_px(
+                        crate::model::shape::Caption::snap_line_width(width_hu),
+                        dpi,
+                    );
                     for caption_para in &mut caption.paragraphs {
                         if caption_para.line_segs.is_empty()
                             && width > 0.0
@@ -807,7 +816,34 @@ fn from_bytes_inner(
                         );
                     }
                 }
+                // [hwpx-cowork] 2026-12-02 글상자(묶음 자식 포함) 문단의 개체 캡션도 칸과 같은 규칙으로 줄을 짓는다. 종전에는 칸 안으로만
+                // 내려가 글상자 안 표·그림 캡션이 줄 기록 없이 남았고, 캡션 높이가 줄 없는 문단 대체값(400HU)으로 재어져 같은 문단 글이
+                // 600HU 위에 놓였다. 한/글 2022 재저장 실측(시험지 cellcap `tbox-tb-cap-bottom`): 캡션 줄 1000 → 글 vertpos 5416.
+                if let Control::Shape(shape) = control {
+                    Self::reflow_unstored_textbox_caption_paragraphs(shape, styles, dpi, depth + 1);
+                }
             }
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-02 [`Self::reflow_unstored_caption_paragraphs`] 의 글상자 갈래 — 도형의 글상자 문단, 묶음이면 자식마다.
+    fn reflow_unstored_textbox_caption_paragraphs(
+        shape: &mut crate::model::shape::ShapeObject,
+        styles: &ResolvedStyleSet,
+        dpi: f64,
+        depth: usize,
+    ) {
+        if depth >= 32 {
+            return;
+        }
+        if let crate::model::shape::ShapeObject::Group(group) = shape {
+            for child in &mut group.children {
+                Self::reflow_unstored_textbox_caption_paragraphs(child, styles, dpi, depth + 1);
+            }
+            return;
+        }
+        if let Some(text) = shape.drawing_mut().and_then(|d| d.text_box.as_mut()) {
+            Self::reflow_unstored_caption_paragraphs(&mut text.paragraphs, styles, dpi, depth);
         }
     }
 
@@ -956,7 +992,23 @@ fn from_bytes_inner(
                 // 글자처럼 취급한 그림 줄의 높이가 캡션 줄 높이를 쓴다(`picture_flow_extra_height_hu`).
                 for ctrl in &mut para.controls {
                     if let Control::Picture(ref mut pic) = ctrl {
-                        let owner_w = caption_owner_width_hu(pic.caption.as_ref(), pic.common.width, &pic.common.margin);
+                        // [hwpx-cowork] 2026-12-02 개체 속성 감사: 상대 폭 그림(widthRelTo ≠ ABSOLUTE — sz 폭 단위 1/100 %)은 풀린 폭으로
+                        // 캡션을 접는다 — 그리기(`resolve_object_size`)와 같은 기준(종이·본문·단). 한/글 2022 objprops pic-size: 단 50%
+                        // (sz 5000) → 21260·쪽 30%(3000) → 12756 폭에 캡션 한 줄(재저장 캡션 줄 horzsize 21260·12756), 종전 엔진은 sz 원값
+                        // 5000·3000HU 로 두세 줄 접어 뒤 문단이 20~60px 아래였다.
+                        let pic_width = {
+                            use crate::model::shape::SizeCriterion;
+                            let base = match pic.common.width_criterion {
+                                SizeCriterion::Absolute => None,
+                                SizeCriterion::Paper => Some(layout.page_width),
+                                SizeCriterion::Page => Some(layout.body_area.width),
+                                SizeCriterion::Column | SizeCriterion::Para => Some(col_width),
+                            };
+                            base.map_or(pic.common.width, |base| {
+                                px_to_hwpunit(base * f64::from(pic.common.width) / 10000.0, dpi).max(0) as u32
+                            })
+                        };
+                        let owner_w = caption_owner_width_hu(pic.caption.as_ref(), pic_width, &pic.common.margin);
                         Self::reflow_synthetic_caption(
                             pic.caption.as_mut(),
                             owner_w,
@@ -976,6 +1028,21 @@ fn from_bytes_inner(
                             shape.caption_mut(),
                             owner_w,
                             true,
+                            styles,
+                            dpi,
+                            include_empty,
+                            section_sized,
+                        );
+                    }
+                    // [hwpx-cowork] 2026-12-02 개체 속성 감사: 수식 캡션도 같은 규칙 — 글자처럼 수식 줄 높이가 캡션 줄을 쓴다
+                    // (`equation::caption_extra_hwp`). 접는 폭 = 수식 폭(한/글 2022 objprops 재저장 캡션 줄 horzsize 2080 = 수식 sz 폭).
+                    if let Control::Equation(ref mut eq) = ctrl {
+                        let eq_width = crate::renderer::equation::flow_metrics_hwp(eq).0;
+                        let owner_w = caption_owner_width_hu(eq.caption.as_ref(), eq_width, &eq.common.margin);
+                        Self::reflow_synthetic_caption(
+                            eq.caption.as_mut(),
+                            owner_w,
+                            false,
                             styles,
                             dpi,
                             include_empty,
@@ -2149,7 +2216,9 @@ fn from_bytes_inner(
         // 25850(5000 폭으로 접음)·6350. 표도 같다(11-04 개체 변수 검정 table #9 — 재저장 때 lastWidth 를 표 폭으로 고침).
         let _ = use_owner_width;
         let cap_w_hu = owner_width_hu;
-        let cap_w_px = crate::renderer::hwpunit_to_px(cap_w_hu, dpi);
+        // [hwpx-cowork] 2026-12-04 lastWidth(max_width)는 틀 폭 그대로, 글줄은 4 HU 배수로 내린 폭(Caption::line_width_hu — 한/글 2022
+        // 위 캡션 lastWidth 42239 → 저장 줄 42236)
+        let cap_w_px = crate::renderer::hwpunit_to_px(Caption::snap_line_width(cap_w_hu), dpi);
         for cap_para in &mut caption.paragraphs {
             if Self::needs_line_seg_reflow_in_scope(cap_para, include_empty, section_sized) {
                 if cap_w_hu > 0 {
@@ -5522,11 +5591,7 @@ fn caption_owner_width_hu(
     width: u32,
     margin: &crate::model::Padding,
 ) -> i32 {
-    let base = i32::try_from(width).unwrap_or(i32::MAX);
-    if caption.is_some_and(|cap| cap.include_margin) {
-        base.saturating_add(i32::from(margin.left).max(0))
-            .saturating_add(i32::from(margin.right).max(0))
-    } else {
-        base
-    }
+    // [hwpx-cowork] 저장하는 캡션 폭과 위아래 캡션의 줄 합성이 같은 값을 쓴다.
+    let frame_width = caption.map_or(width, |cap| cap.frame_width_hu(width, margin));
+    i32::try_from(frame_width).unwrap_or(i32::MAX)
 }

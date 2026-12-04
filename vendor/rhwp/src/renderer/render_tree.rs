@@ -356,9 +356,10 @@ impl RenderNode {
             | RenderNodeType::Image(_)
             | RenderNodeType::TextBox
             | RenderNodeType::Equation(_) => None,
-            RenderNodeType::Header => Some("[머리말]"),
-            RenderNodeType::Footer => Some("[꼬리말]"),
-            RenderNodeType::FootnoteArea => Some("[각주]"),
+            // [hwpx-cowork] 2026-12-03 머리말·꼬리말·각주 영역 왼쪽 위의 붉은 `[머리말]`·`[꼬리말]`·`[각주]` 도 그리지 않는다 —
+            // 한/글 2022 화면(조판 부호 보기 켬, `artifacts/followup-20261203/labellook/hangul/z150/codeonly`)에는 영역 표지가 없다
+            // (머리말 글 '머리', 각주 줄 `1)[각주 번호] 각주 본문`, 꼬리말 `- 1 -` 만). 부호 표지는 본문 글 흐름의 부호 자리에 있다.
+            RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea => None,
             _ => None,
         }
     }

@@ -231,7 +231,6 @@ export function resolveTableKeyShortcut(
     // Ctrl+Shift+Enter(단 나누기)는 표 안에서 할 일이 없다 — 본문 문단을 쪼개지 않게 막기만 한다.
     if (event.shiftKey) return { kind: 'consume' };
     // Ctrl+Enter = 줄 추가하기(현재 줄 아래)
-    if (ctx.nestedTable) return { kind: 'consume' };
     return { kind: 'dispatch', commandId: 'table:append-row' };
   }
 
@@ -241,14 +240,14 @@ export function resolveTableKeyShortcut(
     // 한/글 동작이 확인되지 않은 경우는 보수적으로: 글자 선택이 있으면 종전처럼 선택만 지우고,
     // 여러 줄 셀 블록이면 아무것도 지우지 않는다.
     if (!ctx.inCellSelectionMode && ctx.hasTextSelection) return null;
-    if (ctx.nestedTable || ctx.multiRowCellSelection) return { kind: 'consume' };
+    if (ctx.multiRowCellSelection) return { kind: 'consume' };
     return { kind: 'dispatch', commandId: 'table:subtract-row' };
   }
 
   // [hwpx-cowork] 쉬운 계산식(한/글 2022 단축키 — 표 안 캐럿): Ctrl+Shift+H/V 가로/세로 합계,
   // J/B 가로/세로 평균, K/N 가로/세로 곱. 표 밖의 같은 키(Ctrl+Shift+H 문서 이력 등)는 그대로 둔다.
   // 셀 블록에서는 B/A/P 등 블록 명령과 겹치지 않게 캐럿 상태에서만 받는다.
-  if (ctrlOrMeta && event.shiftKey && !event.altKey && !ctx.inCellSelectionMode && ctx.inTableCell && !ctx.nestedTable) {
+  if (ctrlOrMeta && event.shiftKey && !event.altKey && !ctx.inCellSelectionMode && ctx.inTableCell) {
     const easy: Record<string, TableKeyCommandId> = {
       h: 'table:easy-sum-h', v: 'table:easy-sum-v', j: 'table:easy-avg-h',
       b: 'table:easy-avg-v', k: 'table:easy-product-h', n: 'table:easy-product-v',
@@ -259,9 +258,9 @@ export function resolveTableKeyShortcut(
 
   if (!ctx.inCellSelectionMode) return null;
 
-  // 셀 블록 Ctrl+E = 셀 내용 지우기(Delete 와 같다)
+  // [hwpx-cowork] 한컴 단축키표는 셀 내용 지우기(⌃E)와 구조 지우기(⌘E)를 구분한다.
   if (ctrlOrMeta && !event.shiftKey && !event.altKey && physicalLetter(event.key, code) === 'e') {
-    return { kind: 'clear-cell-block' };
+    return event.metaKey ? { kind: 'dispatch', commandId: 'edit:delete' } : { kind: 'clear-cell-block' };
   }
   // 셀 블록 Ctrl+Shift+A / Ctrl+Shift+P = 블록 평균 / 블록 곱 (S 는 resolveCellBlockCtrlShiftS 가 소유)
   if (ctrlOrMeta && event.shiftKey && !event.altKey) {

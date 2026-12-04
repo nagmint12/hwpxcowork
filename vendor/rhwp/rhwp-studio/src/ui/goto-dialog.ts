@@ -185,9 +185,8 @@ export class GotoDialog extends ModalDialog {
       target = findForward(wasm as any, from, (s, p) => (wasm.getStyleAt(s, p).id === id ? 0 : null))?.pos ?? null;
     } else if (this.activeTab === 'ctrl') {
       const kind = this.ctrlSelect.value;
-      target = findForward(wasm as any, from, (s, p) => {
-        try { return wasm.getCodeControls({ sec: s, para: p }).find((c) => c.kind === kind)?.charPos ?? null; } catch { return null; }
-      })?.pos ?? null;
+      // [hwpx-cowork] 한/글 조판 부호 찾아가기는 메모와 글자처럼 취급한 개체의 실제 자리도 찾는다.
+      target = findForward(wasm, from, (sec, para) => wasm.getCodeNavigationOffset({ sec, para }, kind))?.pos ?? null;
     }
     if (!target) { this.statusLabel.textContent = '찾는 것이 없습니다.'; return false; }
     ih.exitFootnoteModeForBodyNavigation();

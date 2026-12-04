@@ -15,6 +15,21 @@ struct BookmarkInfo {
     ctrl_idx: usize,
     /// 텍스트 내 위치 (정렬용)
     char_pos: usize,
+    /// [hwpx-cowork] 2026-12-03 표 칸·글상자 안 책갈피면 그 문단까지의 경로(본문 부모 문단 `para` 기준,
+    /// (컨트롤, 칸/글상자, 문단)). 각주·미주·머리말·숨은 설명 안이면 None(경로판 편집 없음).
+    path: Option<Vec<(usize, usize, usize)>>,
+    /// [hwpx-cowork] 2026-12-03 본문 문단이 아닌 곳(칸·글상자·머리말·각주…)의 책갈피. 이때 `ctrl_idx` 는 그 안쪽 문단의 번호다.
+    nested: bool,
+    /// [hwpx-cowork] 2026-12-03 안쪽 문단에서의 글자 위치(nested 일 때 캐럿을 옮길 자리).
+    inner_char_pos: usize,
+}
+
+/// [hwpx-cowork] 2026-12-03 책갈피를 모으는 문단 목록의 자리 — 본문 / 경로로 닿는 칸·글상자 / 경로 없음(각주 등).
+#[derive(Clone)]
+enum BookmarkListLoc {
+    Body,
+    Path(Vec<(usize, usize, usize)>),
+    Pathless,
 }
 
 impl DocumentCore {
@@ -24,13 +39,27 @@ impl DocumentCore {
         let items: Vec<String> = bookmarks
             .iter()
             .map(|b| {
+                // [hwpx-cowork] 2026-12-03 칸·글상자 안 책갈피는 경로·안쪽 글자 위치를 덧붙인다
+                // (편집기가 그 자리로 옮기고, 지우기·이름 바꾸기를 경로판으로 부른다 — 본문 번호로 부르면 엉뚱한 컨트롤을 고친다).
+                let mut extra = String::new();
+                if b.nested {
+                    extra.push_str(&format!(",\"nested\":true,\"innerCharPos\":{}", b.inner_char_pos));
+                    if let Some(path) = &b.path {
+                        let items: Vec<String> = path
+                            .iter()
+                            .map(|(c, cell, p)| format!("[{},{},{}]", c, cell, p))
+                            .collect();
+                        extra.push_str(&format!(",\"path\":[{}]", items.join(",")));
+                    }
+                }
                 format!(
-                    "{{\"name\":{},\"sec\":{},\"para\":{},\"ctrlIdx\":{},\"charPos\":{}}}",
+                    "{{\"name\":{},\"sec\":{},\"para\":{},\"ctrlIdx\":{},\"charPos\":{}{}}}",
                     json_escape(&b.name),
                     b.sec,
                     b.para,
                     b.ctrl_idx,
-                    b.char_pos
+                    b.char_pos,
+                    extra
                 )
             })
             .collect();
@@ -48,17 +77,8 @@ impl DocumentCore {
         char_offset: usize,
         name: &str,
     ) -> Result<String, HwpError> {
-        if name.trim().is_empty() {
-            return Ok(r#"{"ok":false,"error":"책갈피 이름을 입력하세요."}"#.to_string());
-        }
-
-        // 중복 검사
-        let existing = self.collect_bookmarks();
-        if existing.iter().any(|b| b.name == name) {
-            return Ok(
-                r#"{"ok":false,"error":"같은 이름의 책갈피가 이미 등록되어 있습니다."}"#
-                    .to_string(),
-            );
+        if let Some(refused) = self.new_bookmark_name_refusal(name) {
+            return Ok(refused);
         }
 
         let section = self
@@ -71,29 +91,7 @@ impl DocumentCore {
             .get_mut(para)
             .ok_or_else(|| HwpError::RenderError("문단 범위 초과".into()))?;
 
-        // char_offset에 해당하는 컨트롤 삽입 위치 결정
-        let insert_idx = find_control_insert_index(paragraph, char_offset);
-
-        paragraph.controls.insert(
-            insert_idx,
-            Control::Bookmark(Bookmark {
-                name: name.to_string(),
-            }),
-        );
-
-        // CTRL_DATA 레코드 생성 (ParameterSet: 책갈피 이름)
-        let ctrl_data = build_bookmark_ctrl_data(name);
-        if paragraph.ctrl_data_records.len() >= insert_idx {
-            paragraph
-                .ctrl_data_records
-                .insert(insert_idx, Some(ctrl_data));
-        }
-
-        // 책갈피도 스트림에서 8유닛을 차지한다. 글자별 배열에 항목을 끼우지 않고 뒤 글자와
-        // 같은 축의 참조를 함께 민다. 삭제와 같은 이유로 저장 줄 경계는 새 조판 결과를 쓴다.
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.stored_text_partition_dirty = true;
+        let insert_idx = insert_bookmark_control(paragraph, char_offset, name);
         if let Some(active) = self.active_field.as_mut() {
             if active.section_idx == sec
                 && active.para_idx == para
@@ -142,9 +140,6 @@ impl DocumentCore {
             return Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string());
         }
 
-        // 글자별 배열에서 컨트롤 번호의 항목을 빼면 글자 하나의 원시 좌표가 사라진다.
-        // 변경 전에 8유닛 슬롯 위치를 확인하고 같은 축의 참조를 함께 당긴다.
-        let start = bookmark_raw_start(paragraph, ctrl_idx)?;
         if self.active_field.as_ref().is_some_and(|active| {
             active.section_idx == sec
                 && active
@@ -157,39 +152,11 @@ impl DocumentCore {
                 "셀 누름틀 편집을 끝낸 뒤 책갈피를 삭제하세요.".into(),
             ));
         }
-        let shift = |position: &mut u32| {
-            if *position > start {
-                *position = position.saturating_sub(8).max(start);
-            }
-        };
-        for position in &mut paragraph.char_offsets {
-            shift(position);
-        }
-        for shape in &mut paragraph.char_shapes {
-            shift(&mut shape.start_pos);
-        }
-        for range in &mut paragraph.range_tags {
-            shift(&mut range.start);
-            shift(&mut range.end);
-        }
-        for mark in &mut paragraph.markpen_marks {
-            if let Some(position) = &mut mark.utf16_pos {
-                shift(position);
-            }
-        }
-        paragraph.char_count -= 8;
-        // 저장 줄 경계는 HWPX 별도 축일 수 있으므로 새 조판 결과를 사용한다.
-        paragraph.stored_text_partition_dirty = true;
-        paragraph.controls.remove(ctrl_idx);
-        if ctrl_idx < paragraph.ctrl_data_records.len() {
-            paragraph.ctrl_data_records.remove(ctrl_idx);
-        }
-        for range in &mut paragraph.field_ranges {
-            if range.control_idx > ctrl_idx {
-                range.control_idx -= 1;
-            }
-        }
-        paragraph.forget_para_text_if_emptied();
+        // [hwpx-cowork] 2026-12-03 원시 슬롯은 저장기와 같은 셈(`inline_control::remove_slot` — 필드 시작·끝,
+        // 자동 번호, 덧말 슬롯까지 센다)으로 뗀다. 종전 셈은 앞에 하이퍼링크·누름틀·날짜 코드가 있으면
+        // '원시 슬롯 위치를 확인할 수 없습니다'로 지우지 못했다(감사 edit-view-insert D2②).
+        let paragraph = &mut self.document.sections[sec].paragraphs[para];
+        crate::document_core::inline_control::remove_slot(paragraph, ctrl_idx)?;
         if let Some(active) = self.active_field.as_mut() {
             if active.section_idx == sec
                 && active.para_idx == para
@@ -265,6 +232,167 @@ impl DocumentCore {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-03 새 책갈피 이름을 받을 수 없으면 거절 JSON 을 돌려준다(본문·경로판 공용).
+    fn new_bookmark_name_refusal(&self, name: &str) -> Option<String> {
+        if name.trim().is_empty() {
+            return Some(r#"{"ok":false,"error":"책갈피 이름을 입력하세요."}"#.to_string());
+        }
+        if self.collect_bookmarks().iter().any(|b| b.name == name) {
+            return Some(
+                r#"{"ok":false,"error":"같은 이름의 책갈피가 이미 등록되어 있습니다."}"#
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    /// [hwpx-cowork] 2026-12-03 경로판 편집 뒤 마무리(칸·글상자 문단 다시 조판·쪽 다시 나눔) — 누름틀 경로판과 같은 차례.
+    fn finish_bookmark_path_edit(
+        &mut self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+        reflow: bool,
+    ) {
+        if reflow {
+            let inner = path.last().map(|entry| entry.2).unwrap_or(0);
+            self.reflow_cell_paragraph_by_path(sec, parent_para, path, inner);
+            self.recalculate_cell_paragraph_vpos_by_path(sec, parent_para, path, inner, None);
+        }
+        self.mark_cell_control_dirty(sec, parent_para, path[0].0);
+        if let Some(section) = self.document.sections.get_mut(sec) {
+            section.raw_stream = None;
+        }
+        self.mark_section_dirty(sec);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+    }
+
+    /// [hwpx-cowork] 2026-12-03 표 칸·글상자(중첩 포함) 캐럿 자리에 책갈피를 넣는다.
+    /// 한/글 2022 는 표 칸·글상자 안에도 책갈피를 넣는다. 종전 편집기는 본문 API 만 불러
+    /// 칸 캐럿에서 [넣기]를 누르면 같은 번호의 본문 문단에 들어갔다(감사 edit-view-insert D2①).
+    pub fn add_bookmark_by_path_native(
+        &mut self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        name: &str,
+    ) -> Result<String, HwpError> {
+        if path.is_empty() {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        }
+        if let Some(refused) = self.new_bookmark_name_refusal(name) {
+            return Ok(refused);
+        }
+        let insert_idx = {
+            let paragraph = self.get_cell_paragraph_mut_by_path(sec, parent_para, path)?;
+            insert_bookmark_control(paragraph, char_offset, name)
+        };
+        if let Some(active) = self.active_field.as_mut() {
+            if active.section_idx == sec
+                && active.para_idx == parent_para
+                && active.cell_path.as_deref() == Some(path)
+                && active.control_idx >= insert_idx
+            {
+                active.control_idx += 1;
+            }
+        }
+        self.finish_bookmark_path_edit(sec, parent_para, path, true);
+        Ok(r#"{"ok":true}"#.to_string())
+    }
+
+    /// [hwpx-cowork] 2026-12-03 표 칸·글상자 안 책갈피 지우기(목록의 `path`·`ctrlIdx`).
+    pub fn delete_bookmark_by_path_native(
+        &mut self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+        ctrl_idx: usize,
+    ) -> Result<String, HwpError> {
+        if path.is_empty() {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        }
+        // 활성 누름틀이 이 문단 안쪽(더 깊은 경로)에 있으면 주소를 고칠 수 없으니 막는다.
+        if self.active_field.as_ref().is_some_and(|active| {
+            active.section_idx == sec
+                && active.para_idx == parent_para
+                && active.cell_path.as_ref().is_some_and(|ap| {
+                    ap.len() > path.len() && ap[..path.len()] == *path && ap[path.len()].0 > ctrl_idx
+                })
+        }) {
+            return Err(HwpError::InvalidField(
+                "셀 누름틀 편집을 끝낸 뒤 책갈피를 삭제하세요.".into(),
+            ));
+        }
+        {
+            let paragraph = self.get_cell_paragraph_mut_by_path(sec, parent_para, path)?;
+            if ctrl_idx >= paragraph.controls.len() {
+                return Ok(r#"{"ok":false,"error":"컨트롤 인덱스 범위 초과"}"#.to_string());
+            }
+            if !matches!(&paragraph.controls[ctrl_idx], Control::Bookmark(_)) {
+                return Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string());
+            }
+            crate::document_core::inline_control::remove_slot(paragraph, ctrl_idx)?;
+        }
+        if let Some(active) = self.active_field.as_mut() {
+            if active.section_idx == sec
+                && active.para_idx == parent_para
+                && active.cell_path.as_deref() == Some(path)
+                && active.control_idx > ctrl_idx
+            {
+                active.control_idx -= 1;
+            }
+        }
+        self.finish_bookmark_path_edit(sec, parent_para, path, true);
+        Ok(r#"{"ok":true}"#.to_string())
+    }
+
+    /// [hwpx-cowork] 2026-12-03 표 칸·글상자 안 책갈피 이름 바꾸기.
+    pub fn rename_bookmark_by_path_native(
+        &mut self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+        ctrl_idx: usize,
+        new_name: &str,
+    ) -> Result<String, HwpError> {
+        if path.is_empty() {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        }
+        if new_name.trim().is_empty() {
+            return Ok(r#"{"ok":false,"error":"책갈피 이름을 입력하세요."}"#.to_string());
+        }
+        let same = |b: &BookmarkInfo| {
+            b.sec == sec
+                && b.para == parent_para
+                && b.ctrl_idx == ctrl_idx
+                && b.path.as_deref() == Some(path)
+        };
+        if self
+            .collect_bookmarks()
+            .iter()
+            .any(|b| b.name == new_name && !same(b))
+        {
+            return Ok(
+                r#"{"ok":false,"error":"같은 이름의 책갈피가 이미 등록되어 있습니다."}"#
+                    .to_string(),
+            );
+        }
+        {
+            let paragraph = self.get_cell_paragraph_mut_by_path(sec, parent_para, path)?;
+            let Some(Control::Bookmark(bm)) = paragraph.controls.get_mut(ctrl_idx) else {
+                return Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string());
+            };
+            bm.name = new_name.to_string();
+            if ctrl_idx < paragraph.ctrl_data_records.len() {
+                paragraph.ctrl_data_records[ctrl_idx] = Some(build_bookmark_ctrl_data(new_name));
+            }
+        }
+        self.finish_bookmark_path_edit(sec, parent_para, path, false);
+        Ok(r#"{"ok":true}"#.to_string())
+    }
+
     /// 하이퍼링크 대상 검사: 점 책갈피 컨트롤과 블록 책갈피 필드(`%bmk`) 이름을 모두 본다.
     pub(crate) fn has_bookmark_named(&self, name: &str) -> bool {
         self.collect_bookmarks().iter().any(|b| b.name == name)
@@ -278,99 +406,105 @@ impl DocumentCore {
     fn collect_bookmarks(&self) -> Vec<BookmarkInfo> {
         let mut result = vec![];
         for (sec_idx, section) in self.document.sections.iter().enumerate() {
-            collect_bookmarks_from_paragraphs(&section.paragraphs, sec_idx, None, &mut result);
+            collect_bookmarks_from_paragraphs(
+                &section.paragraphs,
+                sec_idx,
+                None,
+                &BookmarkListLoc::Body,
+                &mut result,
+            );
         }
         result
     }
 }
 
-/// 컨트롤 밖의 숨은 슬롯이 없는 구간에서만 책갈피 원시 위치를 확정한다.
-fn bookmark_raw_start(paragraph: &Paragraph, control_idx: usize) -> Result<u32, HwpError> {
-    let invalid = || HwpError::InvalidField("책갈피의 원시 슬롯 위치를 확인할 수 없습니다.".into());
-    if !paragraph.title_marks.is_empty()
-        || !paragraph.orphan_field_ends.is_empty()
-        || paragraph.text.contains('\u{fffc}')
-        || paragraph.controls[..control_idx].iter().any(|control| {
-            matches!(
-                control,
-                Control::Field(_)
-                    | Control::Hyperlink(_)
-                    | Control::AutoNumber(_)
-                    | Control::NewNumber(_)
-                    | Control::Ruby(_)
-                    | Control::CharOverlap(_)
-                    | Control::Unknown(_)
-            )
-        })
-        || paragraph.char_offsets.len() != paragraph.text.chars().count()
-    {
-        return Err(invalid());
-    }
-    let checked_start = |start: u32| {
-        if start
-            .checked_add(8)
-            .is_none_or(|end| end >= paragraph.char_count)
-        {
-            Err(invalid())
-        } else {
-            Ok(start)
-        }
-    };
-    let mut remaining = u32::try_from(control_idx).map_err(|_| invalid())?;
-    let mut end = 0u32;
-    for (&offset, ch) in paragraph.char_offsets.iter().zip(paragraph.text.chars()) {
-        let gap = offset.checked_sub(end).ok_or_else(invalid)?;
-        if gap % 8 != 0 {
-            return Err(invalid());
-        }
-        if remaining < gap / 8 {
-            return checked_start(end + remaining * 8);
-        }
-        remaining -= gap / 8;
-        end = offset + if ch == '\t' { 8 } else { ch.len_utf16() as u32 };
-    }
-    let start = end
-        .checked_add(remaining.checked_mul(8).ok_or_else(invalid)?)
-        .ok_or_else(invalid)?;
-    checked_start(start)
-}
-
 /// 문단 목록에서 책갈피를 재귀적으로 수집 (표 셀, 글상자 등 중첩 구조 포함)
 ///
 /// `host_para`: 중첩 구조의 경우 소속 최상위 문단 인덱스. None이면 최상위 레벨.
+/// `loc`: [hwpx-cowork] 2026-12-03 이 목록에 닿는 경로(마지막 항목의 문단 자리는 목록 안 번호로 채운다).
 fn collect_bookmarks_from_paragraphs(
     paragraphs: &[crate::model::paragraph::Paragraph],
     sec: usize,
     host_para: Option<usize>,
+    loc: &BookmarkListLoc,
     result: &mut Vec<BookmarkInfo>,
 ) {
     for (para_idx, para) in paragraphs.iter().enumerate() {
         // 최상위 레벨이면 para_idx 사용, 중첩이면 호스트 문단 인덱스 유지
         let effective_para = host_para.unwrap_or(para_idx);
+        // 이 문단까지의 경로(본문이면 빈 경로)
+        let own_path: Option<Vec<(usize, usize, usize)>> = match loc {
+            BookmarkListLoc::Body => Some(Vec::new()),
+            BookmarkListLoc::Path(prefix) => {
+                let mut path = prefix.clone();
+                if let Some(last) = path.last_mut() {
+                    last.2 = para_idx;
+                }
+                Some(path)
+            }
+            BookmarkListLoc::Pathless => None,
+        };
+        let child = |ctrl_idx: usize, slot: usize| match &own_path {
+            Some(path) => {
+                let mut next = path.clone();
+                next.push((ctrl_idx, slot, 0));
+                BookmarkListLoc::Path(next)
+            }
+            None => BookmarkListLoc::Pathless,
+        };
         let positions = find_control_text_positions(para);
         for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
             match ctrl {
                 Control::Bookmark(bm) => {
-                    let char_pos = if host_para.is_some() {
-                        // 중첩 구조 내 책갈피: 호스트 문단 시작점으로 이동
-                        0
-                    } else {
-                        positions.get(ctrl_idx).copied().unwrap_or(0)
-                    };
+                    let inner = positions.get(ctrl_idx).copied().unwrap_or(0);
+                    let nested = host_para.is_some();
                     result.push(BookmarkInfo {
                         name: bm.name.clone(),
                         sec,
                         para: effective_para,
                         ctrl_idx,
-                        char_pos,
+                        // 중첩 구조 내 책갈피: 호스트 문단 시작점으로 이동(종전 그대로)
+                        char_pos: if nested { 0 } else { inner },
+                        path: own_path.clone().filter(|p| !p.is_empty()),
+                        nested,
+                        inner_char_pos: inner,
                     });
                 }
                 Control::Table(t) => {
-                    for cell in &t.cells {
+                    for (cell_idx, cell) in t.cells.iter().enumerate() {
                         collect_bookmarks_from_paragraphs(
                             &cell.paragraphs,
                             sec,
                             Some(effective_para),
+                            &child(ctrl_idx, cell_idx),
+                            result,
+                        );
+                    }
+                }
+                // [hwpx-cowork] 2026-12-03 글상자 안 책갈피도 모은다(종전에는 빠져 목록·하이퍼링크 대상 검사에 없었다).
+                Control::Shape(shape) => {
+                    let mut tb = 0;
+                    while let Some(text_box) =
+                        crate::document_core::helpers::get_textbox_at(shape, tb)
+                    {
+                        collect_bookmarks_from_paragraphs(
+                            &text_box.paragraphs,
+                            sec,
+                            Some(effective_para),
+                            &child(ctrl_idx, tb),
+                            result,
+                        );
+                        tb += 1;
+                    }
+                }
+                // [hwpx-cowork] 2026-12-03 그림 캡션 안 책갈피(편집기의 캡션 캐럿 경로 = (그림, 0, 문단))
+                Control::Picture(pic) => {
+                    if let Some(caption) = pic.caption.as_ref() {
+                        collect_bookmarks_from_paragraphs(
+                            &caption.paragraphs,
+                            sec,
+                            Some(effective_para),
+                            &child(ctrl_idx, 0),
                             result,
                         );
                     }
@@ -380,6 +514,7 @@ fn collect_bookmarks_from_paragraphs(
                         &h.paragraphs,
                         sec,
                         Some(effective_para),
+                        &BookmarkListLoc::Pathless,
                         result,
                     );
                 }
@@ -388,6 +523,7 @@ fn collect_bookmarks_from_paragraphs(
                         &f.paragraphs,
                         sec,
                         Some(effective_para),
+                        &BookmarkListLoc::Pathless,
                         result,
                     );
                 }
@@ -396,6 +532,7 @@ fn collect_bookmarks_from_paragraphs(
                         &n.paragraphs,
                         sec,
                         Some(effective_para),
+                        &BookmarkListLoc::Pathless,
                         result,
                     );
                 }
@@ -404,6 +541,7 @@ fn collect_bookmarks_from_paragraphs(
                         &n.paragraphs,
                         sec,
                         Some(effective_para),
+                        &BookmarkListLoc::Pathless,
                         result,
                     );
                 }
@@ -412,6 +550,7 @@ fn collect_bookmarks_from_paragraphs(
                         &hc.paragraphs,
                         sec,
                         Some(effective_para),
+                        &BookmarkListLoc::Pathless,
                         result,
                     );
                 }
@@ -419,6 +558,30 @@ fn collect_bookmarks_from_paragraphs(
             }
         }
     }
+}
+
+/// [hwpx-cowork] 2026-12-03 문단에 책갈피 컨트롤을 넣고 그 컨트롤 번호를 돌려준다(본문·경로판 공용).
+/// 책갈피도 스트림에서 8유닛을 차지한다. 글자별 배열에 항목을 끼우지 않고 뒤 글자와
+/// 같은 축의 참조를 함께 민다. 삭제와 같은 이유로 저장 줄 경계는 새 조판 결과를 쓴다.
+fn insert_bookmark_control(paragraph: &mut Paragraph, char_offset: usize, name: &str) -> usize {
+    let insert_idx = find_control_insert_index(paragraph, char_offset);
+    paragraph.controls.insert(
+        insert_idx,
+        Control::Bookmark(Bookmark {
+            name: name.to_string(),
+        }),
+    );
+    // CTRL_DATA 레코드 생성 (ParameterSet: 책갈피 이름)
+    let ctrl_data = build_bookmark_ctrl_data(name);
+    if paragraph.ctrl_data_records.len() >= insert_idx {
+        paragraph
+            .ctrl_data_records
+            .insert(insert_idx, Some(ctrl_data));
+    }
+    paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
+    paragraph.char_count += 8;
+    paragraph.stored_text_partition_dirty = true;
+    insert_idx
 }
 
 /// 문단 내 char_offset에 해당하는 컨트롤 삽입 위치를 결정

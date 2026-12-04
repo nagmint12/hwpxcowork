@@ -337,7 +337,8 @@ export class Section {
         p.chars.push({ ch: INLINE_CHAR[t.name], raw: [t.start, t.end], tok: ti, t: p._inT, run: p._run, ins: p._ins, del: p._del, inline: t.name });
         return;
       }
-      p.anchors.push({ kind: 'inline', name: t.name, pos: p.chars.length, start: t.start, end: t.end, tok: ti, attrs: a, t: p._inT, run: p._run });
+      // [hwpx-cowork] 2026-12-04 삭제 추적 범위의 제목 차례 표시는 최종본의 부호 목록에서 빠진다.
+      p.anchors.push({ kind: 'inline', name: t.name, pos: p.chars.length, start: t.start, end: t.end, tok: ti, attrs: a, t: p._inT, run: p._run, ins: p._ins, del: p._del });
       return;
     }
     // [hwpx-cowork] 2026-11-30 <hp:t> 밖 run 직속 줄바꿈·탭·소프트 하이픈은 글자도 개체도 아니다 — 한/글 2022 는 읽지 않고 다시 저장하면

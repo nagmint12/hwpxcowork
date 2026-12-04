@@ -4,7 +4,7 @@
  * 유니코드 블록별 문자 그리드를 표시하고 선택한 문자를 본문에 삽입한다.
  */
 import type { CommandServices } from '@/command/types';
-import { InsertTextCommand } from '@/engine/command';
+import { insertTextAtPlace } from '@/engine/insert-target';
 import { enableDialogDrag } from './dialog-drag';
 import { isCodePointInBlock, type UnicodeBlock } from './unicode-block.ts';
 import { UNICODE_BLOCKS } from './symbol-blocks.ts';
@@ -262,18 +262,9 @@ export class SymbolsDialog {
   private doInsert(): void {
     if (!this.selectedChar) return;
 
-    const ih = this.services.getInputHandler();
-    if (!ih) return;
-
-    const pos = ih.getCursorPosition();
-    ih.executeOperation({
-      kind: 'command',
-      command: new InsertTextCommand(pos, this.selectedChar),
-    });
-    this.services.eventBus.emit('document-changed');
-
-    // hidden textarea 포커스 복원 (후속 타이핑 가능하도록)
-    ih.focus();
+    // [hwpx-cowork] 2026-12-03 캐럿이 선 자리(머리말·꼬리말·각주 편집 중이면 그 안)에 넣는다 — 종전에는
+    // 본문 옛 캐럿 자리에 들어갔다(감사 edit-view-insert D9). 넣은 뒤 편집기로 포커스를 돌린다.
+    if (!insertTextAtPlace(this.services, this.selectedChar)) return;
 
     // 최근 문자 저장
     this.addToRecent(this.selectedChar);

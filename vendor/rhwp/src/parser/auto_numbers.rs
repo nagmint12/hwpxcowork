@@ -344,6 +344,17 @@ fn assign_auto_numbers_in_controls(
                     object_number,
                 );
             }
+            // [hwpx-cowork] 2026-12-02 개체 속성 감사: 수식 캡션의 번호도 개체 순번을 반복 표시한다(표·그림과 같은 규칙 — 수식 셈
+            // `enter_object` 는 이미 했고 캡션만 돌지 않았다). 한/글 2022 objprops: 저장 num 1·1 인 수식 캡션 둘 → '[EQ1 1]'·'[EQ2 2]'
+            // (재저장 num 1·2), 종전 엔진은 둘 다 저장값 1 을 그렸다.
+            Control::Equation(eq) => {
+                assign_caption_auto_numbers(
+                    &mut eq.caption,
+                    counters,
+                    counter_index,
+                    object_number,
+                );
+            }
             Control::Shape(shape) => {
                 use crate::model::shape::ShapeObject;
 

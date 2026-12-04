@@ -444,7 +444,40 @@ impl DocumentCore {
             desc_escaped,
             numbering_type_json(c.numbering_type), // [hwpx-cowork] 개체 속성 '번호 종류'
             crate::serializer::hwpx::shape::drop_cap_style_str(c.drop_cap_style),
-        )
+        ) + &Self::text_flow_anchor_json(c)
+    }
+
+    /// [hwpx-cowork] 2026-12-03 개체 속성 기본 탭 '본문 위치'(textFlow)와 '개체와 조판 부호를 항상 같은 쪽에 놓기'
+    /// (HWPX hp:pos holdAnchorAndSO = IR `prevent_page_break`) — 한/글 2022 메뉴 대조 감사 picture.md '없음'(본문 위치·같은 쪽).
+    /// 모델·저장(HWPX textFlow·holdAnchorAndSO, HWP 공통 속성 비트 24–25·PREVENT_PAGE_BREAK)·조판은 이미 있고 속성 창이
+    /// 읽고 쓸 길만 없었다. 앞에 쉼표를 붙인 JSON 조각을 돌려준다.
+    pub(crate) fn text_flow_anchor_json(c: &crate::model::shape::CommonObjAttr) -> String {
+        let flow = match c.text_flow {
+            crate::model::shape::TextFlow::BothSides => "BothSides",
+            crate::model::shape::TextFlow::LeftOnly => "LeftOnly",
+            crate::model::shape::TextFlow::RightOnly => "RightOnly",
+            crate::model::shape::TextFlow::LargestOnly => "LargestOnly",
+        };
+        format!(",\"textFlow\":\"{}\",\"keepWithAnchor\":{}", flow, c.prevent_page_break != 0)
+    }
+
+    /// [hwpx-cowork] 2026-12-03 `text_flow_anchor_json` 의 짝 — `textFlow`·`keepWithAnchor` 열쇠를 공통 속성에 쓴다.
+    pub(crate) fn apply_text_flow_anchor_from_json(c: &mut crate::model::shape::CommonObjAttr, props_json: &str) {
+        use crate::document_core::helpers::{json_bool, json_str};
+        if let Some(v) = json_str(props_json, "textFlow") {
+            let (flow, bits) = match v.as_str() {
+                "BothSides" => (crate::model::shape::TextFlow::BothSides, 0u32),
+                "LeftOnly" => (crate::model::shape::TextFlow::LeftOnly, 1),
+                "RightOnly" => (crate::model::shape::TextFlow::RightOnly, 2),
+                "LargestOnly" => (crate::model::shape::TextFlow::LargestOnly, 3),
+                _ => (c.text_flow, (c.attr >> 24) & 0x03),
+            };
+            c.text_flow = flow;
+            c.attr = (c.attr & !(0x03 << 24)) | (bits << 24);
+        }
+        if let Some(v) = json_bool(props_json, "keepWithAnchor") {
+            c.prevent_page_break = i32::from(v);
+        }
     }
     /// JSON → CommonObjAttr 필드 업데이트 (Shape/Picture 공용)
     pub(crate) fn apply_common_obj_attr_from_json(
@@ -493,6 +526,8 @@ impl DocumentCore {
                 "Top" => crate::model::shape::VertAlign::Top,
                 "Center" => crate::model::shape::VertAlign::Center,
                 "Bottom" => crate::model::shape::VertAlign::Bottom,
+                "Inside" => crate::model::shape::VertAlign::Inside,
+                "Outside" => crate::model::shape::VertAlign::Outside,
                 _ => c.vert_align,
             };
         }
@@ -501,6 +536,9 @@ impl DocumentCore {
                 "Left" => crate::model::shape::HorzAlign::Left,
                 "Center" => crate::model::shape::HorzAlign::Center,
                 "Right" => crate::model::shape::HorzAlign::Right,
+                // [hwpx-cowork] 한/글 2022 개체 속성에서 고른 안쪽·바깥쪽의 저장값을 보존한다.
+                "Inside" => crate::model::shape::HorzAlign::Inside,
+                "Outside" => crate::model::shape::HorzAlign::Outside,
                 _ => c.horz_align,
             };
         }
@@ -552,6 +590,7 @@ impl DocumentCore {
                 c.attr &= !(1 << 20);
             }
         }
+        Self::apply_text_flow_anchor_from_json(c, props_json); // [hwpx-cowork] 2026-12-03 본문 위치·같은 쪽
         if let Some(v) = json_u32(props_json, "vertOffset") {
             c.vertical_offset = v;
         }

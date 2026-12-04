@@ -3721,9 +3721,26 @@ impl Renderer for SvgRenderer {
         // 낱글자별 짧은 획으로 그린다. 한 줄 전체를 밑줄로 대체하지 않는다.
 
         // 그림자 렌더링 (원본 아래에 오프셋된 그림자색 텍스트)
-        if !self.suppress_text_glyphs && style.shadow_type > 0 {
+        // [hwpx-cowork] 2026-12-03 양각·음각도 같은 겹 그리기로(감사 서식 D9 — 종전 SVG(인쇄·PDF)는 양각·음각을 버렸다).
+        // 화면(web_canvas.rs draw_text 의 양각/음각 갈래)과 같은 결정: 두 효과는 서로 배타이고 그림자보다 우선,
+        // 어긋남 = max(글자 크기/20, 1), 양각 = 왼쪽 위 흰색 → 오른쪽 아래 회색, 음각 = 반대, 그 위에 원래 글자.
+        let effect_passes: Vec<(f64, f64, String)> = if style.emboss || style.engrave {
+            let offset = (font_size / 20.0).max(1.0);
+            let (first, second) = if style.emboss { ("#ffffff", "#808080") } else { ("#808080", "#ffffff") };
+            vec![(-offset, -offset, first.to_string()), (offset, offset, second.to_string())]
+        } else if style.shadow_type > 0 {
             let shadow_color = color_to_svg(style.shadow_color);
-            for [dx, dy] in crate::paint::text_shadow::offsets(style) {
+            crate::paint::text_shadow::offsets(style)
+                .into_iter()
+                .map(|[dx, dy]| (dx, dy, shadow_color.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !self.suppress_text_glyphs && !effect_passes.is_empty() {
+            for (dx, dy, pass_color) in effect_passes.iter() {
+                let (dx, dy) = (*dx, *dy);
+                let shadow_color = pass_color.clone();
                 for (char_idx, cluster_str) in clusters.iter() {
                     let painted = visual_positions
                         .as_ref()
