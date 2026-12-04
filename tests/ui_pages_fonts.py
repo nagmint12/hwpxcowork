@@ -121,6 +121,8 @@ def run(pw, url, channel):
     browser = pw.chromium.launch(**({'channel': channel} if channel else {}))
     context = browser.new_context(viewport={'width': 1440, 'height': 900})
     context.add_init_script(WATCH)
+    # Pages opens the example document on a browser's first visit (2026-12-05); this font check starts from the library.
+    context.add_init_script("try { localStorage.setItem('hwpx.pages.exampleOpened', '1') } catch {}")
     for family in ['Noto Sans KR', 'KoPub돋움체', 'Wingdings']:
         page = context.new_page()
         page.goto(url)
