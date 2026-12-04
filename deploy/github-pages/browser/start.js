@@ -17,7 +17,8 @@ async function start() {
     for (const { doc, event } of data.events) for (const room of rooms.get(doc) || []) room.onmessage?.({ data: JSON.stringify(event) });
   });
   const script = new URL('personal-worker.js', base).href;
-  const registration = await navigator.serviceWorker.register(script, { scope: base.pathname });
+  // 2026-12-04: always fetch the worker script from the network and look for a new deployment on every open.
+  const registration = await navigator.serviceWorker.register(script, { scope: base.pathname, updateViaCache: 'none' });
   if (navigator.serviceWorker.controller?.scriptURL !== script) await new Promise((resolve, reject) => {
     const installing = registration.installing;
     const check = () => {
@@ -32,10 +33,35 @@ async function start() {
     installing?.addEventListener('statechange', check);
     check();
   });
+  // A new deployment's worker takes over right away (service.js install → skipWaiting). Keep this page's code and the worker
+  // on the same version: reload once when nothing is unsaved, otherwise ask the user to reopen.
+  navigator.serviceWorker.addEventListener('controllerchange', newVersionReady);
+  registration.update().catch(() => {});
   // Report storage failures before mounting: a local persistence failure should never look like a login prompt.
   const ready = await fetch(new URL('api/config', base));
   if (!ready.ok) throw new Error((await ready.json()).message);
   await import(document.querySelector('meta[name="hwpx-personal-app"]').content);
+}
+// The app's own beforeunload guards (unsaved document body, unsent request or memo, tutorial editor) decide whether a reload
+// would lose anything; asking them does not leave the page.
+function hasUnsaved() {
+  const probe = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(probe);
+  return probe.defaultPrevented;
+}
+let reloading = false;
+function newVersionReady() {
+  if (reloading) return;
+  if (!hasUnsaved()) { reloading = true; location.reload(); return; }
+  if (document.querySelector('.pages-update-note')) return;
+  const note = document.createElement('div');
+  note.className = 'pages-update-note'; note.setAttribute('role', 'status');
+  const text = document.createElement('span');
+  text.textContent = '새 판이 준비됐습니다. 고친 글을 저장한 뒤 다시 열어 주세요.';
+  const reopen = document.createElement('button'); reopen.type = 'button'; reopen.textContent = '다시 열기';
+  reopen.onclick = () => { reloading = true; location.reload(); };
+  note.append(text, reopen);
+  document.body.append(note);
 }
 start().catch(error => {
   const root = document.getElementById('app');

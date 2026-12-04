@@ -115,7 +115,10 @@ async function handle(request, pathname) {
     return Response.json({ error: 'PAGES_STORAGE', message: '브라우저 문서함을 열거나 저장하지 못했습니다. ' + error.message }, { status: 503 });
   }
 }
-// Let open editors finish their transactions on the current worker before activating an update.
+// 2026-12-04: a new worker takes over as soon as it is installed. Waiting left browsers that had the site open on the old worker
+// until every tab of the site was gone (a fix could not reach them). Documents stay in the browser storage; each worker reads them
+// on its first request. The page (start.js) reloads once when nothing is unsaved, or asks the user to reopen.
+self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
