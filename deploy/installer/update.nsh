@@ -92,6 +92,15 @@ FunctionEnd
   DetailPrint "이전 버전 폴더를 정리하는 중…"
   nsExec::Exec '$R2 -Action Finish'
   Pop $R0
+  ; 2026-12-03: read every installed file once so the antivirus (Windows Security etc.) scans it now and
+  ; remembers it; otherwise the first start waits for those scans. Reads only, changes no security setting,
+  ; stops after 120 seconds and never fails the installation (warm-files.mjs, same folder).
+  ${If} ${FileExists} "$INSTDIR\resources\runtime\node.exe"
+    File "/oname=$PLUGINSDIR\warm-files.mjs" "${BUILD_RESOURCES_DIR}\warm-files.mjs"
+    DetailPrint "처음 실행 준비 중: 백신이 프로그램 파일을 미리 검사하도록 한 번씩 읽는 중… (1분 안팎)"
+    nsExec::Exec '"$INSTDIR\resources\runtime\node.exe" "$PLUGINSDIR\warm-files.mjs" "$INSTDIR" --seconds 120'
+    Pop $R0
+  ${EndIf}
 !macroend
 !endif
 
