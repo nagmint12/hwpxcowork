@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { ServiceError } from './service.js';
 import { createSecretBox } from './secret-box.js';
 import { DOORAY_CLOUDS, createDoorayClient, doorayEndpoint, normalizeDoorayToken } from './dooray-api.js';
-import { OFFICE_KINDS, officeKindOf } from '../integrations/genoffice/office-store.mjs';
+import { OFFICE_KINDS, officeKindOf, officeExt } from '../integrations/genoffice/office-store.mjs';
 
 export const DRIVE_MAX_BYTES = 50 * 1024 * 1024;
 /** AI 드라이브 기능은 없다(예전 확장 방식의 AI 문맥·업로드 제안은 확장과 함께 걷어 냈다) */
@@ -315,7 +315,7 @@ export class DriveService {
     if (!attachmentId && OFFICE_ID.test(String(docId)) && this.office) {
       const doc = await this.office.get(user, docId);
       const bytes = fs.readFileSync(await this.office.filePath(user, docId));
-      const ext = OFFICE_KINDS[doc.kind]?.ext || '';
+      const ext = OFFICE_KINDS[doc.kind] ? officeExt(doc) : '';
       return this.stage(user, bytes, `${doc.title || '공동 문서'}${ext}`, OFFICE_MIME[doc.kind] || 'application/octet-stream', { kind: 'library', docId, version: doc.version, location: { space: doc.space, owner: doc.spaceOwner || null, folderId: doc.folderId || null } });
     }
     this.service.assertDocRead(docId, user);

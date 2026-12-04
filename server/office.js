@@ -13,7 +13,7 @@ import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { askQuestion, questionReceipt, recordAnswer, answeredQuestions, saveQuestionUsage } from './request-question.js';
-import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn, officeReviewActions } from '../integrations/genoffice/office-store.mjs';
+import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, officeAiOn, officeReviewActions, officeExt, textFileExt } from '../integrations/genoffice/office-store.mjs';
 import { readOfficeObjects } from '../integrations/genoffice/office-objects.mjs';
 import { createChat } from './chat.js';
 import { agencySkillOn } from './agency-flag.js';
@@ -135,6 +135,12 @@ export class OfficeService {
   }
 
   get enabled() { return officeEnabled(this.cfg); }
+  // [hwpx-cowork] 2026-12-05 글 파일(.py 등 임의 확장자)을 Markdown 편집기의 텍스트 모드로 연다 — config.office.textFiles(기본 끔, Android 앱이 켠다)
+  // 환경 변수 HWPX_COWORK_TEXT_FILES=1 은 Android 앱 관리 프로세스(deploy/android/host/host.mjs)가 준다. config 에 false 면 끈다
+  get textFiles() {
+    const v = this.cfg.office?.textFiles;
+    return this.enabled && (v === true || (v !== false && process.env.HWPX_COWORK_TEXT_FILES === '1'));
+  }
 
   get store() {
     if (!this._store) {
@@ -263,6 +269,7 @@ export class OfficeService {
     const perms = this.perms(user, meta);
     return {
       id: meta.id, kind: meta.kind, title: meta.title, name: meta.name, version: meta.version, summary: meta.summary || '',
+      ...(meta.ext && meta.kind === 'md' ? { ext: meta.ext } : {}),
       createdAt: meta.createdAt, updatedAt: meta.updatedAt || meta.createdAt, createdBy: meta.createdBy || meta.by || null,
       space: meta.space || 'public', spaceOwner: meta.spaceOwner || null, folderId: meta.folderId || null,
       perms,
@@ -536,14 +543,17 @@ export class OfficeService {
   /** 올리기 — 자리(target {space, folderId?})에 'write' 권한이 있어야 한다(HWPX 올리기와 같음) */
   upload(user, { name, bytes, target = null }) {
     return this._run(async () => {
-      if (!officeKindOf(name)) throw new ServiceError('KIND', `지원하지 않는 파일입니다(${OFFICE_EXTS.join('·')}): ${clip(name, 80)}`);
+      const text = !officeKindOf(name) && this.textFiles && !!textFileExt(name);
+      if (!officeKindOf(name) && !text) throw new ServiceError('KIND', `지원하지 않는 파일입니다(${OFFICE_EXTS.join('·')}): ${clip(name, 80)}`);
       const lib = this.service.library;
-      const loc = lib.resolveTarget(user, target || { space: 'private' });
+      let loc = lib.resolveTarget(user, target || { space: 'private' });
+      // 글 파일은 PC 폴더(휴대폰 문서 폴더)와 잇지 않는다 — 폴더 훑기가 office 종류만 알아 이은 문서가 고아가 된다. 그 자리면 내 문서함 맨 위로
+      if (text && loc.folderId && lib.folder(loc.folderId)?.local) loc = lib.resolveTarget(user, { space: 'private' });
       lib.assertAt(user, loc, 'write', '이 폴더에 문서를 올릴 권한이 없습니다');
       // PC 폴더 안이면 그 폴더에 실제 파일을 만들고 그 파일과 이어진 문서로(2026-12-02 — HWPX createDocument 와 같은 뜻. 그 전에는 LOCAL_ONLY 로 거절)
       const folder = loc.folderId ? lib.folder(loc.folderId) : null;
       if (folder?.local) return this._createLocal(user, folder, loc, { name, bytes });
-      const made = await this.store.create({ name, bytes, by: user.name });
+      const made = await this.store.create({ name, bytes, by: user.name, text });
       return this._placed(user, made.id, loc);
     });
   }
@@ -653,7 +663,7 @@ export class OfficeService {
       const m0 = await this._meta(user, id, 'read');
       const perms = this.perms(user, m0);
       if (!perms.includes('edit') && !perms.includes('manage')) throw new ServiceError('FORBIDDEN', '이 문서의 이름을 바꿀 권한이 없습니다', 403);
-      const name = officeTitle(title, OFFICE_KINDS[m0.kind]?.ext || '');
+      const name = officeTitle(title, officeExt(m0) || '');
       if (!name) throw new ServiceError('BAD_TITLE', '문서 이름을 적어 주세요');
       const local = this.local;
       const after = await this.store.update(id, (m) => {

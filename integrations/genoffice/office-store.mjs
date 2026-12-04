@@ -58,6 +58,29 @@ export function officeKindOf(name) {
 /** 이 종류에 AI 요청(질문·고치기)을 받는가 — GenOffice 읽기 도구가 있는 종류만 */
 export const officeAiOn = (kind) => OFFICE_KINDS[kind]?.ai !== false;
 
+// [hwpx-cowork] 2026-12-05 사용자 지시(Android 앱 — '.py 같은 임의의 확장자도 열 수 있게, md 형식으로 텍스트로 열게'):
+// office 종류가 아닌 글 파일(HWPX·HWP 제외)은 Markdown 문서(kind md)로 받되 원래 확장자를 meta.ext 에 남긴다.
+// 작업 파일·세션 파일이 원래 확장자(work.py)라 GenOffice Markdown 편집기가 블록 편집기가 아닌 '원문 그대로' 텍스트 모드로 연다
+// (GenOffice shared/text-mode.ts — .md·.markdown·.json 이 아니면 plain). 저장·내려받기도 원래 이름 그대로. 켜는 곳은 server/office.js(config.office.textFiles).
+export const TEXT_FILE_KIND = 'md';
+const TEXT_EXT_RE = /^\.[a-z0-9][a-z0-9_+-]{0,15}$/;
+/** 문서의 파일 확장자 — 글 파일 문서는 원래 확장자(meta.ext), 그 밖에는 종류의 확장자 */
+export const officeExt = (meta) => (meta?.ext && meta.kind === TEXT_FILE_KIND ? meta.ext : OFFICE_KINDS[meta.kind].ext);
+/** 글 파일로 받을 이름인가 — office 종류도 HWPX·HWP 도 아니고 확장자가 단순한 꼴(없으면 .txt 로 받는다) */
+export function textFileExt(name) {
+  const base = path.basename(String(name || ''));
+  if (!base || officeKindOf(base) || /\.(hwpx|hwp)$/i.test(base)) return null;
+  const ext = path.extname(base).toLowerCase();
+  if (!ext) return '.txt';
+  return TEXT_EXT_RE.test(ext) ? ext : null;
+}
+/** 글 파일인가 — NUL 이 없고 UTF-8 로 풀린다(앞 BOM 허용). 그림·압축 같은 바이너리는 거절 */
+export function looksLikeText(bytes) {
+  const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  if (b.includes(0)) return false;
+  try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; }
+}
+
 export class OfficeError extends Error {
   constructor(code, message, status = 400, detail = undefined) {
     super(message); this.name = 'OfficeError'; this.code = code; this.status = status; if (detail !== undefined) this.detail = detail;
@@ -258,6 +281,14 @@ export class OfficeStore {
 
   /** 그 종류의 GenOffice(따로 띄운 것이 있으면 그것, 없으면 공용) */
   _mcp(kind) { return this.runtimes[kind] || this.mcp; }
+  /** 문서 요약(GenOffice info). 글 파일 문서(meta.ext — 2026-12-05)는 GenOffice 가 확장자를 몰라 거절하므로 서버가 줄·글자 수로 */
+  async _info(meta, bytes) {
+    if (meta.kind === TEXT_FILE_KIND && meta.ext) {
+      const text = Buffer.from(bytes ?? await fs.readFile(this._work(meta))).toString('utf8');
+      return `${meta.ext.slice(1)} 글 파일 · ${text ? text.split(/\n/).length : 0}줄 · ${text.length}자`;
+    }
+    return (await this._mcp(meta.kind).call('info', { file: this._work(meta) })).summary;
+  }
 
   async close() { await Promise.allSettled([this.mcp.close(), ...Object.values(this.runtimes).map((m) => m.close())]); }
 
@@ -273,9 +304,9 @@ export class OfficeStore {
     if (!/^o[0-9a-f]{12}$/.test(String(id))) throw new OfficeError('BAD_ID', `문서 ID 가 아닙니다: ${id}`, 404);
     return path.join(this.dir, id);
   }
-  _work(meta) { return path.join(this._docDir(meta.id), `work${OFFICE_KINDS[meta.kind].ext}`); }
-  _snap(meta, v) { return path.join(this._docDir(meta.id), 'snap', `v${v}${OFFICE_KINDS[meta.kind].ext}`); }
-  _preview(meta, pid) { return path.join(this._docDir(meta.id), 'preview', `p${pid}${OFFICE_KINDS[meta.kind].ext}`); }
+  _work(meta) { return path.join(this._docDir(meta.id), `work${officeExt(meta)}`); }
+  _snap(meta, v) { return path.join(this._docDir(meta.id), 'snap', `v${v}${officeExt(meta)}`); }
+  _preview(meta, pid) { return path.join(this._docDir(meta.id), 'preview', `p${pid}${officeExt(meta)}`); }
 
   async _load(id) {
     const file = path.join(this._docDir(id), 'meta.json');
@@ -303,7 +334,7 @@ export class OfficeStore {
     // GenOffice 는 경로를 실제 경로로 풀어 돌려준다(Windows 는 드라이브 글자 대소문자가 달라질 수 있음 — 'c:\…' → 'C:\…')
     const pat = (p) => new RegExp(p.split(/[\\/]+/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+'), process.platform === 'win32' ? 'gi' : 'g');
     const workRe = pat(this._work(meta)); const docRe = pat(this._docDir(meta.id) + path.sep); const rootRe = pat(this.dir);
-    const name = `${meta.title || meta.id}${OFFICE_KINDS[meta.kind].ext}`;
+    const name = `${meta.title || meta.id}${officeExt(meta)}`;
     const walk = (v) => {
       if (typeof v === 'string') return v.replace(workRe, name).replace(docRe, '').replace(rootRe, '');
       if (Array.isArray(v)) return v.map(walk);
@@ -404,7 +435,7 @@ export class OfficeStore {
       else segs.push({ ops: [o] });
     }
     const tmpDir = path.join(this._docDir(meta.id), 'tmp');
-    const target = path.join(tmpDir, crypto.randomUUID() + OFFICE_KINDS[meta.kind].ext);
+    const target = path.join(tmpDir, crypto.randomUUID() + officeExt(meta));
     await fs.mkdir(tmpDir, { recursive: true });
     await fs.copyFile(file, target);
     const plan = []; const records = [];
@@ -443,7 +474,7 @@ export class OfficeStore {
           // GenOffice merge 그대로 — 사본(target)을 새 사본으로 채운 뒤 바꿔 끼운다. 결과 경로·서버 경로는 싣지 않는다
           const data = s.local.data;
           if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OfficeError('BAD_OPS', 'merge 의 data 는 {"칸 이름": 값} 꼴 객체여야 합니다');
-          const next = path.join(tmpDir, crypto.randomUUID() + OFFICE_KINDS[meta.kind].ext);
+          const next = path.join(tmpDir, crypto.randomUUID() + officeExt(meta));
           try {
             const env = await this._mcp(meta.kind).call('merge', { file: target, data, out: next, force: true, ...(s.local.strict ? { strict: true } : {}) });
             await fs.rename(next, target);
@@ -523,8 +554,15 @@ export class OfficeStore {
    * id·extra(2026-12-02 — PC 폴더 문서): id 를 주면 그 id 로(PC 파일 자리에서 정한 id — 이미 있으면 ID_TAKEN), extra 는 meta 에 그대로 더할 칸
    * (문서함 자리·local 등 — 만든 뒤 따로 고쳐 저장하면 그 사이 저장 뒤 알림이 반쯤 된 meta 를 본다)
    */
-  async create({ name, bytes, title, by = '사용자', id = null, extra = null }) {
-    const kind = officeKindOf(name);
+  async create({ name, bytes, title, by = '사용자', id = null, extra = null, text = false }) {
+    let kind = officeKindOf(name);
+    // 글 파일(2026-12-05 — text:true 일 때만, server/office.js 가 config.office.textFiles 로 켠다): Markdown 문서 + 원래 확장자
+    const textExt = !kind && text ? textFileExt(name) : null;
+    if (textExt) {
+      if (!looksLikeText(bytes)) throw new OfficeError('KIND', `글 파일이 아닙니다(UTF-8 글만 텍스트로 엽니다): ${path.basename(String(name))}`);
+      kind = TEXT_FILE_KIND;
+      extra = { ...(extra && typeof extra === 'object' ? extra : {}), ext: textExt };
+    }
     if (!kind) throw new OfficeError('KIND', `지원하지 않는 파일입니다(${Object.values(OFFICE_KINDS).map((k) => k.ext).join('·')}): ${name}`);
     if (id != null) {
       this._docDir(id);   // 꼴 검사(BAD_ID)
@@ -538,8 +576,7 @@ export class OfficeStore {
     await fs.mkdir(this._docDir(id), { recursive: true });
     await fs.writeFile(this._work(meta), bytes);
     try {
-      const info = await this._mcp(kind).call('info', { file: this._work(meta) });
-      meta.summary = info.summary;
+      meta.summary = await this._info(meta, bytes);
     } catch (e) {
       await fs.rm(this._docDir(id), { recursive: true, force: true });
       throw new OfficeError('OPEN', `GenOffice 가 파일을 열지 못했습니다: ${e.message}`, 422, e.envelope);
@@ -645,6 +682,7 @@ export class OfficeStore {
   async read(id, tool, args = {}) {
     const meta = await this._load(id);
     if (!OFFICE_KINDS[meta.kind].read.includes(tool)) throw new OfficeError('TOOL', `${meta.kind} 문서에는 ${tool} 를 쓸 수 없습니다(${OFFICE_KINDS[meta.kind].read.join(', ')})`);
+    if (meta.kind === TEXT_FILE_KIND && meta.ext) return { status: 'ok', summary: await this._info(meta) };   // 글 파일: GenOffice 가 확장자를 모른다
     const env = await this._mcp(meta.kind).call(tool, { ...args, file: this._work(meta) });
     return this._scrub(meta, env);
   }
@@ -904,7 +942,7 @@ export class OfficeStore {
         if (clash) throw new OfficeError('STALE', `반영 뒤 같은 요소를 고친 단계(${clash.kind}${clash.pid ? ` #${clash.pid}` : ''})가 있어 되돌릴 수 없습니다`, 409);
       }
       const work = this._work(meta);
-      const tmp = path.join(this._docDir(meta.id), 'tmp', `undo${OFFICE_KINDS[meta.kind].ext}`);
+      const tmp = path.join(this._docDir(meta.id), 'tmp', `undo${officeExt(meta)}`);
       await fs.mkdir(path.dirname(tmp), { recursive: true });
       await fs.copyFile(path.join(this._docDir(meta.id), 'snap', meta.steps[at].snap), tmp);
       try {
@@ -995,10 +1033,7 @@ export class OfficeStore {
     }
     await this._mutate(meta, { kind: 'save', by }, async () => {
       await fs.writeFile(this._work(meta), bytes);
-      if (check) {
-        const info = await this._mcp(meta.kind).call('info', { file: this._work(meta) });
-        meta.summary = info.summary;
-      }
+      if (check) meta.summary = await this._info(meta, bytes);
     });
     if (meta.kind === 'docx') {
       const authors = new Set((await this._revisions(meta)).map((r) => r.author));

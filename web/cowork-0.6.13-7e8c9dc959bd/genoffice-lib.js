@@ -13,6 +13,8 @@ export function officeConfig() {
   if (!cfgPromise) {
     cfgPromise = api('/api/office/config').then((c) => {
       officeNow.enabled = !!c.enabled; officeNow.exts = c.exts || []; officeNow.files = !!(c.enabled && c.files); officeNow.library = !!(c.enabled && c.library);
+      // 글 파일(.py 등 임의 확장자 — 2026-12-05, Android 앱): 서버가 textFiles 를 알려 줄 때만 [파일 열기]가 받아 Markdown 편집기의 텍스트 모드로 연다
+      officeNow.textFiles = !!(c.enabled && c.files && c.textFiles);
       // 새 문서 종류 고르기·종류 아이콘·[파일 올리기] 이름(2026-12-01): 서버가 create 를 알려 줄 때만(옛 서버면 지금 화면 그대로)
       officeNow.kinds = Array.isArray(c.create); officeNow.create = c.enabled && Array.isArray(c.create) ? c.create : [];
       return c;
@@ -23,13 +25,13 @@ export function officeConfig() {
 
 /** 지금 아는 설정(아직 안 물었으면 꺼짐) — 템플릿의 accept 같은 동기 자리용.
  *  files: 앱 [파일 열기]가 office 파일도 받아 새 탭으로 여는가(서버가 알려 줄 때만 — 옛 서버에서는 지금 그대로, 2026-11-30 오후) */
-export const officeNow = reactive({ enabled: false, exts: [], files: false, library: false, kinds: false, create: [] });
+export const officeNow = reactive({ enabled: false, exts: [], files: false, library: false, kinds: false, create: [], textFiles: false });
 officeConfig();
 
 /** 앱 [파일 열기]에 더할 확장자(서버가 files 를 알려 줄 때만) */
-export const officeOpenAccept = () => (officeNow.files ? `,${officeNow.exts.join(',')}` : '');
+export const officeOpenAccept = () => (officeNow.files ? `,${officeNow.exts.join(',')}${officeNow.textFiles ? ',*/*' : ''}` : '');
 /** 앱 [파일 열기]로 고른 파일이 office 문서인가 */
-export const officeOpenable = (name) => officeNow.files && isOfficeFile(name);
+export const officeOpenable = (name) => officeNow.files && (isOfficeFile(name) || (officeNow.textFiles && !/\.(hwpx|hwp)$/i.test(String(name || ''))));
 
 /** GenOffice 편집기 iframe 이 토큰을 주소에 싣지 않고 얻는 손잡이(같은 곳의 부모 창) */
 if (typeof window !== 'undefined') window.__hwpxOfficeToken = () => state.token || null;

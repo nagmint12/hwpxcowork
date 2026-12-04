@@ -79,6 +79,17 @@ async function create() {
   app.get('/api/agent/status', (_req, res) => res.json({ sessions: [], me: { online: false, sessions: [] }, agents: {} }));
   app.get('/api/automation/status', (_req, res) => res.json({ connected: false, personalAi: inactive }));
   app.get('/api/me/ai', (_req, res) => res.json(inactive));
+  // 2026-12-05 사용자 지시 '예시 문서가 이미 올라간 상태로 열리게': 넣은 예시 문서 번호 — start.js 가 이 브라우저의 첫 화면을 그 문서 탭으로 연다.
+  // 표지 파일(예시를 넣은 기록)에 적힌 번호 중 지금도 문서함에 있는 것만 알린다(사용자가 지운 예시는 열지 않는다).
+  app.get('/api/pages/example', (_req, res) => {
+    let id = null;
+    try {
+      const mark = JSON.parse(files.readFileSync(config.dataDir + '/' + SEED_MARK, 'utf8'));
+      const have = new Set(store.list().map(m => m.id));
+      id = Object.values(mark?.seeded || {}).map(e => e?.id).find(x => x && have.has(x)) || null;
+    } catch { id = null; }
+    res.json({ id });
+  });
   installTutorialRoutes(ctx);
   installLibraryRoutes(ctx);
   ctx.collab = installCollabRoutes(ctx);

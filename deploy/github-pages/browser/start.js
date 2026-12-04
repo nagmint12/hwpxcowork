@@ -40,7 +40,19 @@ async function start() {
   // Report storage failures before mounting: a local persistence failure should never look like a login prompt.
   const ready = await fetch(new URL('api/config', base));
   if (!ready.ok) throw new Error((await ready.json()).message);
+  await openExampleOnce();
   await import(document.querySelector('meta[name="hwpx-personal-app"]').content);
+}
+// 2026-12-05 (user request): the example document put into this browser's library opens in its editor tab on the first visit,
+// so the site starts with it already uploaded and open. Once per browser; a link to another page (#/doc/…, #/tutorial…) wins.
+const EXAMPLE_OPENED = 'hwpx.pages.exampleOpened';
+async function openExampleOnce() {
+  try {
+    if (localStorage.getItem(EXAMPLE_OPENED) || !/^(#\/?)?$/.test(location.hash)) return;
+    const { id } = await (await fetch(new URL('api/pages/example', base))).json();
+    localStorage.setItem(EXAMPLE_OPENED, '1');
+    if (id && /^[\w-]+$/.test(id)) history.replaceState(null, '', '#/doc/' + id);
+  } catch { /* the library opens as before */ }
 }
 // The app's own beforeunload guards (unsaved document body, unsent request or memo, tutorial editor) decide whether a reload
 // would lose anything; asking them does not leave the page.

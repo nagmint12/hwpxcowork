@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { OfficeService, OFFICE_EXTS, OFFICE_BLANK, officeBlankAvailable } from '../office.js';
 import { OfficeAppHost, officeAppsAvailable, encodeWire, decodeWire } from '../office-host.js';
-import { OFFICE_KINDS } from '../../integrations/genoffice/office-store.mjs';
+import { OFFICE_KINDS, officeExt } from '../../integrations/genoffice/office-store.mjs';
 import { createOfficeMcpEndpoints, officeBrief, OFFICE_MCP_KINDS } from '../office-mcp.js';
 import { withAiDebug, debugRecord, currentAiDebug } from '../ai-debug.js';
 import { agencySkillOn } from '../agency-flag.js';
@@ -61,6 +61,8 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   app.get('/api/office/config', auth, (req, res) => nostore(res).json({
     enabled: office.enabled,
     exts: office.enabled ? OFFICE_EXTS : [],
+    // 2026-12-05 글 파일(.py 등)도 [파일 열기]로 받아 Markdown 편집기의 텍스트 모드로 연다(config.office.textFiles — Android 앱만 켠다). 없으면 웹은 지금 그대로
+    ...(office.textFiles ? { textFiles: true } : {}),
     editable: office.enabled ? Object.entries(OFFICE_KINDS).filter(([, k]) => k.apply).map(([k]) => k) : [],
     docsEditor: office.enabled && fs.existsSync(path.join(webDocsDist, 'index.html')) ? '/genoffice/docs/' : null,
     // 문서 대화 경로(/api/office/:id/chat — 2026-11-30)를 이 서버가 안다. 웹은 이것이 있어야 office 탭에 대화 탭을 띄운다
@@ -98,7 +100,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   app.get('/api/office/:id/file', auth, on, wrap(async (req, res) => {
     const doc = await office.get(req.user, req.params.id);
     const file = await office.filePath(req.user, req.params.id);
-    nostore(res).set({ 'Content-Type': MIME[doc.kind] || 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${doc.title}${OFFICE_KINDS[doc.kind].ext}`)}`,
+    nostore(res).set({ 'Content-Type': MIME[doc.kind] || 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${doc.title}${officeExt(doc)}`)}`,
       'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox' });
     res.send(fs.readFileSync(file));
   }));

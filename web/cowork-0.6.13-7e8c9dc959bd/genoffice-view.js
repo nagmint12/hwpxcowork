@@ -327,10 +327,11 @@ export const GenofficeView = {
     const canSend = computed(() => !sending.value && !uploading.value.length && (!!text.value.trim() || atts.value.length > 0) && !requestModel.runError.value);
 
     const base = `/api/office/${encodeURIComponent(props.id)}`;
-    const kindLabel = computed(() => KIND_LABEL[doc.value?.kind] || (doc.value?.kind || '').toUpperCase());
+    // 글 파일 문서(.py 등 — 2026-12-05 Android 앱, 서버가 ext 를 줄 때만): Markdown 편집기의 텍스트 모드로 열고 원래 확장자로 저장한다
+    const kindLabel = computed(() => (doc.value?.ext ? '글 파일' : KIND_LABEL[doc.value?.kind] || (doc.value?.kind || '').toUpperCase()));
     // 위쪽 막대의 받기 단추 — HWPX 의 [↓ 한글로 저장]과 같은 꼴(종류를 이름에, 판은 title 에)
-    const exportLabel = computed(() => `${kindLabel.value}${doc.value?.kind === 'md' ? '으로' : '로'} 저장`);
-    const exportTip = computed(() => (doc.value ? `${doc.value.title}.${doc.value.kind} 파일을 이 PC에 받습니다 · 판 ${doc.value.version}` : ''));
+    const exportLabel = computed(() => (doc.value?.ext ? '파일로 저장' : `${kindLabel.value}${doc.value?.kind === 'md' ? '으로' : '로'} 저장`));
+    const exportTip = computed(() => (doc.value ? `${doc.value.title}${doc.value.ext || '.' + doc.value.kind} 파일을 이 PC에 받습니다 · 판 ${doc.value.version}` : ''));
     const canEdit = computed(() => (doc.value?.perms || []).includes('edit'));
     provide('officeReview', { canEdit, canDecide, busy, act, reveal, downloadAttachment, openAttachment: (a) => openAttachment(a), canOpenResult: computed(() => !!cfg.value?.files) });
     const selectedPid = ref(null);
@@ -379,7 +380,7 @@ export const GenofficeView = {
         doc.value = d;
         store.sync(d);
         if ((!d.editable || !canEdit.value) && mode.value === 'edit') mode.value = 'ask';
-        emit('state', props.id, { title: d.title, dirty: false, saving: false, failed: false, canRename: false });
+        emit('state', props.id, { title: d.ext ? d.title + d.ext : d.title, dirty: false, saving: false, failed: false, canRename: false });
         await followVersion(d);
       } catch (e) {
         if (e.status === 404) { stopped = true; emit('unavailable', props.id, 'missing'); }
@@ -602,7 +603,7 @@ export const GenofficeView = {
       } catch (e) { toastError(e, '새 문서로 열지 못했습니다: '); }
     }
     async function download() {
-      try { await saveEditor(); await downloadFile(`${base}/file`, `${doc.value.title}.${doc.value.kind}`); }
+      try { await saveEditor(); await downloadFile(`${base}/file`, `${doc.value.title}${doc.value.ext || '.' + doc.value.kind}`); }
       catch (e) { toastError(e); }
     }
     return { aiOn, refresh, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,

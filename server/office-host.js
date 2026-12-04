@@ -125,7 +125,8 @@ export class OfficeAppHost {
     const dir = path.join(this.dir, 'sessions', mediaKey);
     await fs.mkdir(dir, { recursive: true });
     const safeTitle = String(view.title || 'document').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'document';
-    const file = path.join(dir, `${safeTitle}.${view.kind}`);
+    // 글 파일 문서(2026-12-05)는 원래 확장자로 — GenOffice Markdown 편집기가 확장자로 텍스트 모드를 고른다(.md 면 블록 편집기)
+    const file = path.join(dir, `${safeTitle}${view.ext && view.kind === 'md' ? view.ext : '.' + view.kind}`);
     await fs.copyFile(await this.office.filePath(user, docId), file);
     // Markdown·HTML: 문서 옆 그림 폴더(assets/)도 함께 — GenOffice 는 문서 폴더의 assets/ 에서 그림을 읽고 붙여 넣은 그림을 거기에 쓴다
     const assets = await this.office.assetsDir(user, docId);
