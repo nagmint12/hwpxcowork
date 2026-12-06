@@ -1,7 +1,7 @@
 // [hwpx-cowork] 예시 문단의 실제 모양 → 스타일 정의 값(2026-12-03 — 기관 서식 skill 핵심판, artifacts/agency-skill-macro-20261203).
 // 원칙: 수치는 AI 가 내지 않는다 — AI 는 '이 역할 = 예시의 이 문단(s0/p3)'만 고르고, 글꼴·크기·장평·자간·줄 간격·들여쓰기·글머리는 서버가 그 문단에서 읽는다.
 // 글자 모양은 글자 수가 가장 많은 모양(자간은 그 모양 안의 최빈값 — 줄 맞춤으로 run 마다 손댄 자간을 규칙으로 삼지 않는다).
-import { inspectFormatting, defineStyle, formattingCatalog } from '../formatting.js';
+import { inspectFormatting, defineStyle, formattingCatalogReadOnly } from '../formatting.js';
 import { paraMarker } from '../table-edit.js';
 import { Section } from '../section.js';
 import { attr } from '../xmlscan.js';
@@ -41,7 +41,7 @@ const LANGS = ['hangul', 'latin', 'hanja', 'japanese', 'other', 'symbol', 'user'
 const PAIR_SHARE = 0.95;
 // [hwpx-cowork] 2026-12-04 최종본 문단의 글자마다 실제 run을 센다. 표 바깥 run이 첫 칸 글을 가져가거나 XML 이스케이프가 여러 표가 되는 것을 막는다.
 function languagePairs(doc) {
-  const catalog = formattingCatalog(doc);
+  const catalog = formattingCatalogReadOnly(doc);
   const counts = new Map();
   for (const sec of doc.sections) {
     const excluded = new Set();
@@ -101,11 +101,11 @@ function headingOf(doc, paraPrId) {
  * 자간 = 그 묶음 안 다수(60% 이상)일 때만 그 값, 아니면 0(줄 맞춤으로 문단마다 손댄 자간은 규칙이 아니다)
  */
 export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
-  const f = inspectFormatting(doc, ref);
+  const f = inspectFormatting(doc, ref, { fingerprint: false });
   const refs = peers?.length ? peers : [ref];
   const groups = new Map(); const seen = new Map();
   for (const pr of refs) {
-    let info; try { info = pr === ref ? f : inspectFormatting(doc, pr); } catch { continue; }
+    let info; try { info = pr === ref ? f : inspectFormatting(doc, pr, { fingerprint: false }); } catch { continue; }
     seen.set(pr, info); const runs = info.runs;
     for (const r of runs) {
       const c = r.char; if (!String(r.text || '').trim()) continue;   // 빈칸만 든 조각(글머리 뒤 빈칸 등)은 모양 셈에서 뺀다
@@ -131,33 +131,53 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
   // [hwpx-cowork] 2026-12-04 문단 모양도 같은 글머리 문단들의 최빈값(문단 수 — 같으면 대표 문단 값): 대표 문단 하나의 고유값(정렬·줄 간격·문단 위아래 간격)이
   // 역할 값이 되지 않게. 들여쓰기·왼쪽 여백·글머리는 rolePeers 가 같은 것만 모으므로 그대로다
   const paraKey = (x) => JSON.stringify([x.align, x.lineSpacing, x.spaceBeforePt || 0, x.spaceAfterPt || 0, x.indentPt || 0, x.leftMarginPt || 0, x.rightMarginPt || 0]);
-  let p = f.paragraph;
+  let selected = f;
   if (refs.length > 1) {
     const votes = new Map();
     for (const pr of refs) {
       const q = seen.get(pr); if (!q || !String(q.text || '').trim()) continue;
-      const k = paraKey(q.paragraph); const v = votes.get(k) || { p: q.paragraph, n: 0, mine: pr === ref }; v.n++; votes.set(k, v);
+      const k = paraKey(q.paragraph);
+      const v = votes.get(k) || { n: 0, mine: pr === ref, variants: new Map() };
+      const variant = v.variants.get(q.paraPrId) || { sample: q, n: 0 };
+      variant.n++;
+      v.variants.set(q.paraPrId, variant);
+      v.n++;
+      votes.set(k, v);
     }
     const best = [...votes.values()].sort((a, b) => b.n - a.n || Number(b.mine) - Number(a.mine))[0];
-    if (best) p = best.p;
+    if (best) selected = [...best.variants.values()].sort((a, b) => b.n - a.n)[0].sample;
   }
-  const heading = headingOf(doc, f.paraPrId);
+  const p = selected.paragraph;
+  const heading = headingOf(doc, selected.paraPrId);
   const format = {
     ...(c ? { char: { font: c.font, sizePt: c.sizePt, bold: !!c.bold, italic: !!c.italic, underline: !!c.underline, ratioPct: c.ratioPct, spacingPct: spacing, color: c.color } } : {}),
     paragraph: { align: p.align, lineSpacing: p.lineSpacing, spaceBeforePt: p.spaceBeforePt || 0, spaceAfterPt: p.spaceAfterPt || 0, indentPt: p.indentPt || 0, leftMarginPt: p.leftMarginPt || 0, rightMarginPt: p.rightMarginPt || 0, ...(heading ? { heading } : {}) },
   };
   // 대표 글자 모양 id(언어별 장평·크기 비율·위치를 옮길 때 — alignLanguageShapes): 바탕 굵기 조각 가운데 자간이 고른 값인 가장 긴 것
   const rep = baseRuns.length ? [...baseRuns].sort((a, b) => (Number(b.spacing === spacing) - Number(a.spacing === spacing)) || b.n - a.n)[0] : null;
-  return { format, text: f.text, empty: !c, charPrId: rep?.id ?? null, ...(emphasis ? { emphasis, boldShare: Math.round(boldShare * 100) / 100 } : {}), peers: refs.length, spacingShare: Math.round(spacingShare * 100) / 100 };
+  return { format, text: f.text, empty: !c, paraPrId: selected.paraPrId, charPrId: rep?.id ?? null, ...(emphasis ? { emphasis, boldShare: Math.round(boldShare * 100) / 100 } : {}), peers: refs.length, spacingShare: Math.round(spacingShare * 100) / 100 };
 }
 
-/** 문단의 (문단 모양 id, 글자 수가 가장 많은 글자 모양 id) */
+/** 문단의 (문단 모양 id, 글자 수가 가장 많은 글자 모양 id) — [hwpx-cowork] 2026-12-05 header 재파싱·SHA 지문 없이 직접 읽는다 */
 function shapeKey(doc, ref) {
-  const f = inspectFormatting(doc, ref);
-  const n = new Map(); for (const r of f.runs) n.set(r.charPrId, (n.get(r.charPrId) || 0) + Math.max(1, r.end - r.start));
-  const cp = [...n].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const { p } = doc.resolve(ref);
-  return cp == null ? null : JSON.stringify([p.container, f.styleId, f.paraPrId, cp, markerKey(f.text)]);
+  const { sec, p } = doc.resolve(ref);
+  const chars = Section.visibleChars(p, 'final');
+  if (!chars.length) return null;
+  const n = new Map();
+  let text = '';
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    text += ch.ch;
+    const id = ch.run?.charPr ?? '0';
+    n.set(id, (n.get(id) || 0) + 1);
+  }
+  let cp = null, best = -1;
+  for (const [id, cnt] of n) if (cnt > best) { best = cnt; cp = id; }
+  if (cp == null) return null;
+  const tok = sec.tokens[p.openTok];
+  const styleId = attr(sec.xml, tok, 'styleIDRef') ?? '0';
+  const paraPrId = attr(sec.xml, tok, 'paraPrIDRef') ?? '0';
+  return JSON.stringify([p.container, styleId, paraPrId, cp, markerKey(text)]);
 }
 
 /**
@@ -205,13 +225,19 @@ export function defineRoleStyles(doc, styles) {
   // [hwpx-cowork] 2026-12-04 스타일 정의 전 원본에서 한 번만 센다. 나중에 내용이 달라진 문서에는 이전 결정을 재사용하지 않는다.
   const pairs = styles?.length ? languagePairs(doc) : null;
   // 역할 대표 글자 모양의 언어별 글꼴(정의 전 원본 — 정의가 더하는 글자 모양은 번호가 뒤라 겹치지 않는다)
-  const sampleFonts = styles?.length ? new Map(formattingCatalog(doc).charProperties.map((x) => [x.id, x.props.fonts])) : null;
+  const sampleFonts = styles?.length ? new Map(formattingCatalogReadOnly(doc).charProperties.map((x) => [x.id, x.props.fonts])) : null;
+  // [hwpx-cowork] 2026-12-05 실문서(행안부 등)에 '바탕글' 이름이 2개 이상 중복된 경우 namedStyle('바탕글')이 실패해 역할 스타일 0개가 되던 결함 고침 — 기준 스타일을 ID(0번/Normal/첫 바탕글)로 지정
+  const initialStyles = styles?.length ? formattingCatalogReadOnly(doc).styles : [];
+  const baseObj = initialStyles.find((x) => x.id === '0' && x.type === 'PARA')
+    || initialStyles.find((x) => (x.engName === 'Normal' || x.name === '바탕글') && x.type === 'PARA')
+    || initialStyles.find((x) => x.type === 'PARA') || null;
+  const baseStyle = baseObj ? baseObj.id : undefined;
   for (const s of styles || []) {
     const peers = s.peers === false ? [s.from] : rolePeers(doc, s.from);
-    const { format, empty, charPrId, emphasis, boldShare, spacingShare } = paragraphStyleFormat(doc, s.from, { peers });
+    const { format, empty, paraPrId, charPrId, emphasis, boldShare, spacingShare } = paragraphStyleFormat(doc, s.from, { peers });
     if (empty) throw new Error(`스타일 「${s.name}」 의 예시 문단 ${s.from} 에 글자가 없습니다 — 글이 있는 문단을 고르세요`);
-    const exists = formattingCatalog(doc).styles.some((x) => x.name === s.name);
-    const r = defineStyle(doc, { name: s.name, baseStyle: '바탕글', type: 'PARA', format, update: exists });
+    const exists = formattingCatalogReadOnly(doc).styles.some((x) => x.name === s.name);
+    const r = defineStyle(doc, { name: s.name, baseStyle, type: 'PARA', format: { char: format.char }, nativeParagraph: paraPrId, update: exists });
     const sample = charPrId != null ? sampleFonts?.get(String(charPrId)) : null;
     const langs = format.char?.font ? languageFontDecision(doc, format.char.font, pairs, sample) : {};
     if (charPrId != null) alignLanguageShapes(doc, r.id, charPrId, format.char?.spacingPct, langs);
@@ -243,7 +269,7 @@ function alignLanguageShapes(doc, styleId, srcCharPrId, spacingPct, langs = null
     if (a) {
       let fr = a;
       // [hwpx-cowork] 2026-12-04 대표 문단이 5% 소수여도 판정된 face의 해당 언어 슬롯 번호를 쓴다.
-      const fonts = formattingCatalog(doc).fonts;
+      const fonts = formattingCatalogReadOnly(doc).fonts;
       for (const [lang, choice] of Object.entries(langs)) {
         const font = fonts.find((f) => f.lang === lang.toUpperCase() && f.name === choice.face);
         if (font) fr = fr.replace(new RegExp(`(\\s${lang}=")\\d+(")`), (_, start, end) => start + font.id + end);

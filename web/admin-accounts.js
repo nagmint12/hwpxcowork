@@ -1,6 +1,6 @@
 // 관리자 설정의 'AI 응답 크기'·'사용자' 탭. 둘 다 저장하면 서버에 바로 적용된다(재시작 없음).
 import { ref, computed, onMounted } from '/vendor/vue.esm-browser.prod.js';
-import { api, copyText, state } from './util.js';
+import { api, copyText, state, saveBrowserSession } from './util.js';
 
 const changedMessage = '다른 곳에서 설정이 바뀌었습니다. 최신 상태를 다시 읽었습니다. 확인한 뒤 다시 시도하세요.';
 
@@ -74,7 +74,7 @@ export const AdminUsersPanel = {
           <td>{{ u.name }}<span v-if="u.me" class="muted"> (나)</span><span v-if="u.selfIssued" class="muted" :title="'로그인 화면에서 스스로 발급받은 계정 · ' + new Date(u.selfIssued).toLocaleString()" data-testid="admin-user-self-issued"> · 스스로 발급</span></td>
           <td><select :value="u.role" :disabled="busy" :aria-label="u.name + ' 역할'" @change="setRole(u, $event.target.value)"><option v-for="r in data.roles" :key="r" :value="r">{{ roleLabel(r) }}</option></select></td>
           <td><input type="checkbox" :checked="u.serverAi" :disabled="busy" :aria-label="u.name + ' 관리자 AI 허용'" data-testid="admin-user-server-ai" @change="setServerAi(u, $event.target.checked)"/></td>
-          <td><code>{{ u.tokenHint }}</code><button v-if="u.me && state.token" type="button" class="small" title="이 브라우저에 저장된 내 토큰을 복사합니다" data-testid="admin-user-copy-mine" @click="copy(state.token)">복사</button></td>
+          <td><code>{{ u.tokenHint }}</code><button v-if="u.me && state.token && state.me?.authKind !== 'session'" type="button" class="small" title="이 브라우저에 저장된 내 토큰을 복사합니다" data-testid="admin-user-copy-mine" @click="copy(state.token)">복사</button></td>
           <td class="admin-user-actions">
             <template v-if="editing === u.name && reissuing === u.name"><span class="admin-confirm-text" role="alert" data-testid="admin-user-token-review">{{ editToken.trim() ? '새 토큰으로 바꿀까요?' : '빈 칸이라 무작위 토큰으로 바꿉니다.' }} 이전 토큰은 바로 끊깁니다.</span>
               <button type="button" class="small danger" :disabled="busy" data-testid="admin-user-token-confirm" @click="reissue(u)">바꾸기 확인</button><button type="button" class="small" :disabled="busy" @click="reissuing = ''">취소</button></template>
@@ -132,8 +132,11 @@ export const AdminUsersPanel = {
       (r) => {
         secret.value = { name: u.name, token: r.issued.token }; editing.value = ''; editToken.value = '';
         notice.value = u.me ? '내 토큰을 바꿨습니다. 이 브라우저는 새 토큰으로 계속 로그인됩니다.' : `${u.name} 의 토큰을 바꿨습니다. 이전 토큰은 더 쓸 수 없습니다.`;
-        // 지금 로그인한 내 토큰을 바꿨으면 이 화면·브라우저에 저장한 토큰도 바꿔 로그아웃되지 않게 한다
-        if (u.me) { state.token = r.issued.token; try { localStorage.setItem('hwpx.token', r.issued.token); } catch { /* 저장 불가 */ } }
+        // 지금 로그인한 내 토큰을 바꿨으면 이 화면·브라우저에 저장한 토큰(또는 세션)도 바꿔 로그아웃되지 않게 한다
+        if (u.me) {
+          if (r.session?.token) saveBrowserSession(r.session);
+          else saveBrowserSession({ token: r.issued.token, expiresAt: null });
+        }
       });
     const remove = (u) => run(() => api(path(u), { method: 'DELETE', body: { revision: data.value.revision } }), () => {
       if (secret.value?.name === u.name) secret.value = null;   // 지운 사람의 토큰은 더 쓸 수 없다

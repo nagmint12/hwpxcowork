@@ -19,7 +19,7 @@ import { createReadStream, promises as fs, existsSync, readFileSync, readdirSync
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readPptxSkill } from '../../server/pptx-skill-format.js';
-import { insertPptxMacroMapped } from './pptx-agency.mjs';
+import { insertPptxMacroMapped, openPptxDeck, savePptxDeck } from './pptx-agency.mjs';
 import { agencySkillOn } from '../../server/agency-flag.js';
 import { GenofficeMcp, GenofficeError } from './runtime.mjs';
 import { applyTemplate, TemplateError, pptxSlideCount } from './pptx-template.mjs';
@@ -232,14 +232,15 @@ export function macroFillOps(fill, placed, name) {
   for (const [i, f] of fill.entries()) {
     const m = f && placed.ids.get(String(f.el || ''));
     if (!m) throw new OfficeError('BAD_OPS', `agency_macro 「${name}」 fill[${i}]: 매크로에 요소 ${String(f?.el || '(없음)').slice(0, 40)} 이 없다 — read(view='agency') 의 macro_contents 에 있는 el 을 준다(있는 el: ${[...placed.ids.keys()].slice(0, 20).join(', ')})`);
-    const target = { slide: placed.slide, el: m.el };
+    const target = { slide: placed.slide, el: m.parseId || m.el };
+    const grp = m.groupParseId || m.group;
     if (f.delete === true) {
       // 쓰지 않을 예시 요소(가린 연락처 ○○○ 등) — 묶음 안 요소는 GenOffice 가 바로 지우지 못하므로 글만 비운다
-      ops.push(m.group ? { op: 'setText', target, group: m.group, paragraphs: [] } : { op: 'deleteElement', target });
+      ops.push(grp ? { op: 'setText', target, group: grp, paragraphs: [] } : { op: 'deleteElement', target });
     } else if (Array.isArray(f.cells)) {
       for (const c of f.cells) ops.push({ op: 'setTableCell', target, row: c.row, col: c.col, paragraphs: paras(c) });
     } else {
-      ops.push({ op: 'setText', target, ...(m.group ? { group: m.group } : {}), paragraphs: paras(f) });
+      ops.push({ op: 'setText', target, ...(grp ? { group: grp } : {}), paragraphs: paras(f) });
     }
   }
   return ops;
@@ -439,31 +440,51 @@ export class OfficeStore {
     await fs.mkdir(tmpDir, { recursive: true });
     await fs.copyFile(file, target);
     const plan = []; const records = [];
+    // [hwpx-cowork] 2026-12-05 한 edit 안 여러 agency_macro 의 스킬·예시 덱·대상 덱을 재사용해 반복 열기·저장을 줄인다
+    const attBytes = new Map(), bundles = new Map(), openedSources = new Map();
+    let openedTarget = null;
+    const flushTarget = async () => {
+      if (!openedTarget) return;
+      await fs.writeFile(target, await savePptxDeck(openedTarget));
+      openedTarget = null;
+    };
     try {
       for (const s of segs) {
         if (isTemplateOp(s.local) || s.local?.op === 'agency_macro') {
           const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
           const isSkill = agencySkillOn() && /\.skill$/i.test(entry.name);
           if (!isSkill && !/\.pptx$/i.test(src)) throw new OfficeError('NOT_PPTX', `applyTemplate 의 첨부 ${entry.aid}(${entry.name}) 는 PPTX 가 아닙니다`);
-          let bytes = await fs.readFile(src);
+          if (!attBytes.has(src)) attBytes.set(src, await fs.readFile(src));
+          let bytes = attBytes.get(src);
           try {
-            const bundle = isSkill && await readPptxSkill(bytes);
+            let bundle = null;
+            if (isSkill) {
+              if (!bundles.has(src)) bundles.set(src, await readPptxSkill(bytes));
+              bundle = bundles.get(src);
+            }
             if (s.local.op === 'agency_macro') {
               const macro = bundle && bundle.manifest.macros.find(m => m.name === s.local.name);
               if (!macro) throw new Error('스킬에서 해당 PPT 매크로를 찾을 수 없습니다.');
-              const sample = await bundle.example(macro.example);
-              const placed = await insertPptxMacroMapped(await fs.readFile(target), sample, macro, s.local.target);
-              await fs.writeFile(target, placed.bytes);
-              const fillOps = macroFillOps(s.local.fill, placed, macro.name);
+              const srcKey = `${src}#${macro.example}`;
+              if (!openedSources.has(srcKey)) openedSources.set(srcKey, await openPptxDeck(await bundle.example(macro.example)));
+              if (!openedTarget) openedTarget = await openPptxDeck(await fs.readFile(target));
+              const placed = await insertPptxMacroMapped(null, null, macro, s.local.target, {
+                fill: s.local.fill, openedSource: openedSources.get(srcKey), openedTarget, save: false,
+              });
+              const fillOps = placed.remainingFill?.length ? macroFillOps(placed.remainingFill, placed, macro.name) : [];
               if (fillOps.length) {
+                await flushTarget();
                 try { await this._apply(meta, target, fillOps, rest); }
                 catch (e) { throw new OfficeError('PPTX_SKILL', `agency_macro 「${macro.name}」의 fill: ${e.message}`); }
               }
-              const line = `${macro.name} · ${s.local.target?.el ? '선택 표에 서식 적용' : macro.elements ? '요소 ' + macro.elements.length + '개 넣기' : '슬라이드 1장 넣기'}${fillOps.length ? ` · 글 ${fillOps.length}곳 채움` : ''}${placed.shift?.dx || placed.shift?.dy ? ` · 같은 자리에 같은 요소가 있어 ${placed.shift.dx && placed.shift.dy ? '대각선 ' : ''}${placed.shift.dx + placed.shift.dy > 0 ? '아래' : '위'}로 조금 옮김` : ''}`;
+              const totalFilled = (placed.directFilled || 0) + fillOps.length;
+              const unfilledNote = placed.unfilled?.length ? ` · 미채움 예시 글 ${placed.unfilled.length}곳(${placed.unfilled.slice(0, 6).map(u => `${u.el}「${u.text}」`).join(', ')})` : '';
+              const line = `${macro.name} · ${s.local.target?.el ? '선택 표에 서식 적용' : macro.elements ? '요소 ' + macro.elements.length + '개 넣기' : '슬라이드 1장 넣기'}${totalFilled ? ` · 글 ${totalFilled}곳 채움` : ''}${placed.shift?.dx || placed.shift?.dy ? ` · 같은 자리에 같은 요소가 있어 ${placed.shift.dx && placed.shift.dy ? '대각선 ' : ''}${placed.shift.dx + placed.shift.dy > 0 ? '아래' : '위'}로 조금 옮김` : ''}${unfilledNote}`;
               plan.push(line); records.push({ op: 'agency_macro', text: line }); continue;
             }
+            await flushTarget();
             if (bundle) bytes = await bundle.example(s.local.example ?? 1);
-          } catch (e) { throw new OfficeError('PPTX_SKILL', e.message); }
+          } catch (e) { if (e instanceof OfficeError) throw e; throw new OfficeError('PPTX_SKILL', e.message); }
           const slides = await this._templateSlides(target, s.local.slides);
           let done;
           try { done = await applyTemplate(target, bytes, { layout: s.local.layout, slides }); }
@@ -471,6 +492,7 @@ export class OfficeStore {
           plan.push(`applyTemplate ${entry.aid}(${entry.name}): masters ${done.masters}, layouts [${done.layouts.join(', ')}]${done.scale ? `, scaled ×${done.scale.x}` : ''}; slides → ${summarizeLinks(done.slides)}`);
           records.push({ op: 'applyTemplate', attachment: entry.aid, layouts: done.layouts, slides: done.slides });
         } else if (s.local?.op === 'merge') {
+          await flushTarget();
           // GenOffice merge 그대로 — 사본(target)을 새 사본으로 채운 뒤 바꿔 끼운다. 결과 경로·서버 경로는 싣지 않는다
           const data = s.local.data;
           if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OfficeError('BAD_OPS', 'merge 의 data 는 {"칸 이름": 값} 꼴 객체여야 합니다');
@@ -484,6 +506,7 @@ export class OfficeStore {
             records.push({ op: 'merge', filled: d.filled ?? null, used: d.used_keys || [], unused: d.unused_keys || [], unresolved });
           } finally { await fs.rm(next, { force: true }); }
         } else if (s.local?.op === 'edit_pivot') {
+          await flushTarget();
           const { editPivot, PivotError } = await import('./xlsx-pivot.mjs');
           const before = await fs.readFile(target);
           let done;
@@ -494,6 +517,7 @@ export class OfficeStore {
           plan.push(...(done.plan || []));
           if (done.record) records.push(done.record);
         } else if (s.local) {
+          await flushTarget();
           const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
           let picture;
           try { picture = await replaceOfficePicture(target, meta.kind, s.local.picture, await fs.readFile(src)); }
@@ -501,11 +525,13 @@ export class OfficeStore {
           plan.push(`그림 교체 · ${picture.name || picture.id} → ${entry.name}`);
           records.push({ op: 'replace_image', picture: picture.id, attachment: entry.aid });
         } else {
+          await flushTarget();
           const env = await this._apply(meta, target, sheet ? { ops: s.ops, sheet } : s.ops, rest);
           plan.push(...(env.detail?.plan || [env.summary]).filter(Boolean));
           records.push(...(env.detail?.records || []));
         }
       }
+      await flushTarget();
       if (!dry) await fs.rename(target, out || file);
     } finally { await fs.rm(target, { force: true }); }
     const n = ops.length;

@@ -276,6 +276,10 @@
 .agency-assign-label { font-weight: 650; font-size: 9pt; }
 .agency-assign select { width: 100%; max-width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel, white); color: var(--text); font: inherit; text-overflow: ellipsis; }
 .agency-assign-help { margin: 0; color: var(--muted); font-size: 8.625pt; line-height: 1.45; }
+.agency-sentences-toggle { display: flex; align-items: flex-start; gap: 6px; font-size: 9pt; line-height: 1.45; cursor: pointer; min-width: 0; }
+.agency-sentences-toggle input { flex: none; width: auto; margin: 2px 0 0; }
+.agency-sentences-toggle span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.agency-sentences-toggle small { color: var(--muted); font-size: 8.625pt; }
 details.agency-macro-group > summary { display: flex; align-items: baseline; gap: 6px; padding: 4px 7px; cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
 details.agency-macro-group > summary .agency-skill-name { min-width: 0; flex: 1 1 auto; }
 details.agency-macro-group > summary { list-style: none; }

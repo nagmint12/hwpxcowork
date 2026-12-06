@@ -312,7 +312,10 @@ function editReceipt(out) {
     return fault(env.error || env.code || 'OP_REJECTED', env.message || env.summary || '고치지 못했습니다', Object.keys(extra).length ? extra : null);
   }
   const p = env.detail?.proposal;
-  if (p) return { status: 'ok', proposal: p.pid, mode: p.mode, changes: Array.isArray(p.changes) ? p.changes.length : 0, summary: env.summary };
+  if (p) {
+    const warnings = (Array.isArray(p.changes) ? p.changes : []).filter(c => c?.type === 'agency_macro' && /미채움 예시 글/.test(c.text || '')).map(c => c.text);
+    return { status: 'ok', proposal: p.pid, mode: p.mode, changes: Array.isArray(p.changes) ? p.changes.length : 0, summary: env.summary, ...(warnings.length ? { warnings } : {}) };
+  }
   if (env.detail?.memos != null) return { status: 'ok', memos: env.detail.memos, summary: env.summary };
   // dry_run — 검사 결과 몇 줄만
   const plan = Array.isArray(env.detail?.plan) ? env.detail.plan.slice(0, 20).map((l) => clip(typeof l === 'string' ? l : JSON.stringify(l), 160)) : null;

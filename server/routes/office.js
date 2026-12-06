@@ -220,7 +220,10 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     }));
     app.put(P + '/agency-skill', auth, on, wrap(async (req, res) => {
       await pptxDoc(office, req.user, req.params.id, 'edit');
-      nostore(res).json(await office.chat.setDocAgencySkill(req.params.id, req.user, req.body?.sid ?? null));
+      // [hwpx-cowork] 2026-12-06 sid 없이 sentences 만 보내면 지정은 그대로(문장 본보기 켬/끔만)
+      const b = req.body || {};
+      const sid = 'sid' in b ? (b.sid ?? null) : ('sentences' in b ? undefined : null);
+      nostore(res).json(await office.chat.setDocAgencySkill(req.params.id, req.user, sid, { sentences: b.sentences }));
     }));
     app.post(P + '/agency-learn', auth, on, wrap(async (req, res) => {
       nostore(res).json(await learnPptxSkill(office, req.user, req.params.id, req.body?.definition, { baseVersion: req.body?.baseVersion }));

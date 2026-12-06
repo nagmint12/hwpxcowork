@@ -13,8 +13,10 @@
 // 자리 규칙(조판 부호 사이 hp:t 쪼개기·빈 문단·문단 끝 개체 뒤)은 엔진의 조판 부호 넣기·지우기 편집(engine/doc.js codeEditHelpers)을 그대로 쓴다.
 // 부호 주소 = 문단 주소 + '#c' + 그 문단이 직접 가진 부호 차례(0부터 — listCodes 가 보여 주는 차례, 표 열쇠 '#t0'·그림 '#1' 과 겹치지 않음)
 import { Section } from './section.js';
+import { controlChildren } from './section-controls.js';
+export { controlChildren, controlRemovalSpans } from './section-controls.js';
 import { EngineError } from './errors.js';
-import { attrs, escapeAttr, escapeText, decodeEntities } from './xmlscan.js';
+import { escapeAttr, escapeText, decodeEntities } from './xmlscan.js';
 import { applyEdits, codeEditHelpers } from './doc.js';
 import { formattingTransaction, applyInsertedFormatting } from './formatting.js';
 import { MM } from './picture.js';
@@ -229,43 +231,6 @@ function editableCodeHost(p) {
 function protectTrackedCode(entry, removeContent) {
   if (entry.a.ins || entry.a.del || entry.end?.ins || (removeContent && /<hp:(?:(?:insert|delete)(?:Begin|End)\b|fieldBegin\b[^>]*\btype="MEMO")/.test(entry.xml)))
     throw fail('이 부호에 처리하지 않은 변경 추적 또는 메모가 있습니다', 'OVERLAP');
-}
-// [hwpx-cowork] 2026-12-04 hp:ctrl 하나에 직계 자식이 여럿일 수 있다. 포장 범위와 각 부호의 범위를 따로 유지한다.
-export function* controlChildren(sec, p) {
-  for (const a of p.anchors) {
-    if (a.name !== 'hp:ctrl' || !a.inner) { yield a; continue; }
-    let i = a.innerTok;
-    while (i < a.closeTok) {
-      const open = sec.tokens[i++];
-      if (open.type !== 'open' && open.type !== 'selfclose') continue;
-      let depth = open.type === 'open' ? 1 : 0, end = open.end;
-      while (depth && i < a.closeTok) {
-        const t = sec.tokens[i++];
-        if (t.type === 'close') depth--; else if (t.type === 'open') depth++;
-        end = t.end;
-      }
-      yield { ...a, inner: open.name, innerAttrs: open.start === a.innerStart ? a.innerAttrs : attrs(sec.xml, open),
-        innerStart: open.start, innerEnd: open.end, elementEnd: end };
-    }
-  }
-}
-// [hwpx-cowork] 2026-12-04 뼈대·범위 조각에서 선택한 부호만 걷는다. 포장을 비우면 포장도 걷고, 바깥 부호에 포함된 삭제는 한 번만 센다.
-export function controlRemovalSpans(sec, select) {
-  const groups = new Map();
-  for (const p of sec.paras) for (const a of controlChildren(sec, p)) if (a.elementEnd != null) {
-    if (!groups.has(a.start)) groups.set(a.start, []);
-    groups.get(a.start).push(a);
-  }
-  const spans = [];
-  for (const group of groups.values()) {
-    const removed = group.filter(select);
-    if (removed.length === group.length) spans.push({ start: group[0].start, end: group[0].end });
-    else spans.push(...removed.map(a => ({ start: a.innerStart, end: a.elementEnd })));
-  }
-  const edits = [];
-  for (const span of spans.sort((a,b) => a.start - b.start || b.end - a.end))
-    if (!edits.length || span.start >= edits.at(-1).end) edits.push(span);
-  return edits;
 }
 /** 문단이 직접 가진 조판 부호(차례대로 — 부호 주소 '#c<k>' 의 k) → [{ k, kind, label, props, a, end?, pos, xml }] */
 export function paragraphCodeList(doc, sec, p) {

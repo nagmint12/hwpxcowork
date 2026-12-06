@@ -7,9 +7,20 @@ const section = z.number().int().min(0);
 const apply = z.enum(['BOTH', 'EVEN', 'ODD']);
 const text = z.string().max(10000);
 const style = z.string().max(100).optional().describe('get_formatting의 문단 스타일 이름 또는 ID');
+export const SectionOpSchema = z.object({ op: z.literal('section'), section, page_start: z.number().int().min(0).max(65535).optional(), starts_on: apply.optional(), hide_first_header: z.boolean().optional(), hide_first_footer: z.boolean().optional(), hide_first_master: z.boolean().optional(), hide_first_number: z.boolean().optional() }).strict();
+const sourceSection = z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional(), section }).strict();
+export const SectionOpSchemaV3 = SectionOpSchema.extend({
+  outline_from: sourceSection.optional()
+    .describe('HWPX 첨부 또는 기관 서식 묶음의 예시 구역에서 개요 번호 정의를 가져온다. 안쪽 section은 원본, 바깥 section은 대상이다. 둘 다 0부터 센다.'),
+  page_parts_from: sourceSection.extend({
+    parts: z.array(z.enum(['header', 'footer', 'master_page'])).min(1).max(3).optional(),
+    anchors: z.array(z.object({ from: z.number().int().min(0), to: z.number().int().min(0) }).strict()).min(1).max(100).optional()
+      .describe('머리말·꼬리말의 시작 문단을 원본 from에서 대상 to로 옮긴다. 구역 안 문단 번호는 0부터, 생략 시 같은 문단 번호를 쓴다.'),
+  }).optional().describe('HWPX 첨부 또는 묶음의 예시 구역에서 머리말·꼬리말·바탕쪽을 옮긴다. parts 생략 시 세 종류 모두 대상 구역에서 교체한다. 안쪽 section은 원본, 바깥은 대상이다.'),
+});
 export const PageLayoutOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('paper'), section, width_mm: z.number().min(40).max(1200).optional(), height_mm: z.number().min(40).max(1200).optional(), orientation: z.enum(['portrait', 'landscape']).optional(), margins: z.object(Object.fromEntries(['left', 'right', 'top', 'bottom', 'header', 'footer', 'gutter'].map(k => [k, z.number().min(0).max(300).optional()]))).strict().optional() }).strict(),
-  z.object({ op: z.literal('section'), section, page_start: z.number().int().min(0).max(65535).optional(), starts_on: apply.optional(), hide_first_header: z.boolean().optional(), hide_first_footer: z.boolean().optional(), hide_first_master: z.boolean().optional(), hide_first_number: z.boolean().optional() }).strict(),
+  SectionOpSchema,
   z.object({ op: z.literal('split_section'), before_ref: z.string().regex(/^s\d+\/p[1-9]\d*$/) }).strict(),
   z.object({ op: z.literal('merge_section'), section }).strict().describe('이 구역 뒤의 구역을 합친다. 앞 구역의 쪽 설정을 사용하며 뒤 구역의 머리말·꼬리말·쪽 번호 정의를 제거한다'),
   z.object({ op: z.enum(['header', 'footer']), section, apply_to: apply.optional(), text: text.optional(), style, clear: z.boolean().optional() }).strict(),
@@ -147,7 +158,7 @@ export const SkeletonOpSchema = z.object({
   codes: z.array(CodeSpecSchema.extend({ at: z.string().regex(/^s0\/p[1-9]\d*(?:\/[nd]\d+)*$/).describe("뼈대 HWPX 의 문단 주소('s0/p1/n1')") })).min(1).max(20).optional()
     .describe("넣은 뼈대 안 문단에 조판 부호 [{at:'s0/p1', kind:'new_number', num_type:'PAGE', num:1}] — 꼴은 code op 의 insert 와 같다"),
 }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options, ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema]);
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SectionOpSchema ? SectionOpSchemaV3 : o), ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema]);
 // [hwpx-cowork] 2026-12-03 기관 서식 skill 이 꺼졌을 때(기본 — server/agency-flag.js) 모델 입력의 꼴 검사(server/mcp2/ops.js parseOps) = 기능 전 꼴 그대로:
 // styles 의 import 는 'standard' 만·apply_now 없음, insert_document 는 after·attachment_id 만, table_like 없음
 const InsertDocumentOpSchemaBase = z.object({

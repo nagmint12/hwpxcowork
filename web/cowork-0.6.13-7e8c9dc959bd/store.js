@@ -10,7 +10,7 @@
 // 실시간 문서의 AI 반영 = 공유 문서에 바로(resolveRequest adopt → 서버 resolve { apply }, 하나 = POST /proposals/:pid/apply, 되돌리기 = /undo),
 // 한글로 저장 단추 하나(downloadHangul → /file?kind=export — 설정대로, X-Export-Fallback 이면 알림).
 import { reactive, toRaw } from '/vendor/vue.esm-browser.prod.js';
-import { api, state, toast, toastError, kindLabel, presetLabel, clip, cpLen, josa, requestProgress, proposalAccepted, batchFailText, fmtStamp } from './util.js';
+import { api, state, toast, toastError, kindLabel, presetLabel, clip, cpLen, josa, requestProgress, proposalAccepted, batchFailText, fmtStamp, notifyAuthExpired } from './util.js';
 import { colorForUser } from './annotations.js';
 import { createAppliedObserver } from '../motion-themes/observed.js';
 import { isRichProposal, adoptionRecord, formatAdoptionOf } from './formatting.js';
@@ -1272,8 +1272,14 @@ export function createDocStore(id, { onUnavailable } = {}) {
       } else if (human && !quiet && msg.type === 'doc' && msg.action === 'changed' && !msg.live && !msg.cr && !((quietUntil.get(`doc:${msg.by}`) || 0) > Date.now())) toast(`${msg.by} 님이 문서를 고쳤습니다`, { ms: 2200 });
       emit('ws', msg);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (closed) return;
+      if (ev?.code === 4001) {
+        closed = true;
+        clearTimeout(retryTimer);
+        notifyAuthExpired('로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+        return;
+      }
       dropped = true;
       clearTimeout(retryTimer); retryTimer = setTimeout(connect, retryMs);
       retryMs = Math.min(15000, retryMs * 2);

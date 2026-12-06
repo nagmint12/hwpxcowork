@@ -29,6 +29,40 @@ export function normalizeSelfIssue(v) {
   };
 }
 
+/**
+ * 브라우저 로그인 세션 만료 설정(2026-12-06): 공용·함께 쓰기 서버에서 웹 로그인 시 서버가 만료 시각이 고정된
+ * 세션 토큰을 발급하고, 지정한 시간이 지나면 해당 브라우저의 로그인이 자동으로 풀린다.
+ * 최대 2시간(120분) 상한을 넘길 수 없으며, 혼자 쓰기(isPersonalMode)에는 적용하지 않는다.
+ */
+export const BROWSER_SESSION_TTL_RANGE = Object.freeze([1, 120]);
+export const BROWSER_SESSION_DEFAULTS = Object.freeze({ ttlMinutes: 120 });
+export const BROWSER_SESSION_MAX_MS = BROWSER_SESSION_TTL_RANGE[1] * 60 * 1000;
+export function normalizeBrowserSession(v) {
+  const o = obj(v);
+  const raw = o.ttlMinutes;
+  const n = typeof raw === 'boolean' || raw === null || raw === '' ? NaN : Math.trunc(Number(raw));
+  const ttlMinutes = Number.isFinite(n) && n >= BROWSER_SESSION_TTL_RANGE[0]
+    ? Math.min(BROWSER_SESSION_TTL_RANGE[1], n)
+    : BROWSER_SESSION_DEFAULTS.ttlMinutes;
+  return { ttlMinutes };
+}
+export const browserSessionEnabled = (cfg) => !isPersonalMode(cfg);
+/**
+ * 실제 적용할 브라우저 세션 만료 시간(ms).
+ * 시험용 환경 변수 HWPX_COWORK_BROWSER_SESSION_TTL_MS(100ms~2시간) · 운영 환경 변수 HWPX_COWORK_BROWSER_SESSION_TTL_MINUTES(1~120분)가
+ * 설정 파일보다 우선하지만, 어떤 경우에도 최대 2시간(BROWSER_SESSION_MAX_MS)을 넘지 않는다.
+ */
+export function browserSessionTtlMs(cfg, env = process.env) {
+  const msEnv = Number(env?.HWPX_COWORK_BROWSER_SESSION_TTL_MS);
+  if (Number.isFinite(msEnv) && msEnv >= 100) return Math.min(BROWSER_SESSION_MAX_MS, Math.trunc(msEnv));
+  const minEnv = Number(env?.HWPX_COWORK_BROWSER_SESSION_TTL_MINUTES);
+  if (Number.isFinite(minEnv) && minEnv >= BROWSER_SESSION_TTL_RANGE[0]) {
+    return Math.min(BROWSER_SESSION_MAX_MS, Math.trunc(minEnv) * 60 * 1000);
+  }
+  const { ttlMinutes } = normalizeBrowserSession(cfg?.accounts?.browserSession);
+  return Math.min(BROWSER_SESSION_MAX_MS, ttlMinutes * 60 * 1000);
+}
+
 /** 설치한 앱(Windows 앱이 띄운 서버 또는 설치 도우미로 만든 설정)인가 — 중앙 서버(운영)는 아니다 */
 export const isInstalledApp = (config) => config?.installation?.guided === true || process.env.HWPX_COWORK_DESKTOP_MANAGED === '1';
 
@@ -196,8 +230,10 @@ export function loadConfig(root) {
   cfg.limits = { ...LIMIT_DEFAULTS, ...obj(cfg.limits) };
   cfg.limits.mcpResponseChars = clampLimit(cfg.limits.mcpResponseChars);
   // 계정 기능(관리자 → 기능 설정, 바로 적용): selfIssue = 로그인 화면의 개인 토큰 스스로 발급(기본 끔 — normalizeSelfIssue)
+  // browserSession = 브라우저 로그인 세션 만료 시간(기본·최대 120분 = 2시간, 혼자 쓰기 제외 — normalizeBrowserSession)
   cfg.accounts = { ...obj(cfg.accounts) };
   cfg.accounts.selfIssue = normalizeSelfIssue(cfg.accounts.selfIssue);
+  cfg.accounts.browserSession = normalizeBrowserSession(cfg.accounts.browserSession);
   // 개인 에이전트(§2.2): 요청 선점 lease(분), 요청자·관리자 아닌 사람도 맡을 수 있는지
   cfg.agents = { leaseMinutes: 15, othersCanTake: false, ...obj(cfg.agents) };
   cfg.agents.leaseMinutes = Number(cfg.agents.leaseMinutes) > 0 ? Number(cfg.agents.leaseMinutes) : 15;

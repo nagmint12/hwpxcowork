@@ -1,6 +1,6 @@
 // [hwpx-cowork] 2026-12-04 기관 서식 패널(위쪽 막대 [기관 서식]·리본 [AI] → [기관 서식 학습]) — 서버 features.agencySkill 일 때만 보인다.
 // 위: 이 문서의 기관 서식(GET/PUT /api/docs/:id/agency-skill) · 가운데: skill 마다 뼈대 넣기·표 꼴 입히기·예전 매크로 · 아래: 학습·매크로 만들기.
-import { computed, inject, onBeforeUnmount, onMounted, ref } from '/vendor/vue.esm-browser.prod.js';
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from '/vendor/vue.esm-browser.prod.js';
 import { api, toast } from './util.js';
 import { runAgencyMacro, selectedBodyTable, applyTableLook } from '../agency-macro-editor.js';
 
@@ -59,7 +59,7 @@ export async function runSkillMacro(k, m, index, { getAutomation, stillWritable,
 
 // 이 문서의 기관 서식 고르기(패널·문서 옵션이 함께 쓴다). 고르는 즉시 저장한다.
 export const AgencySkillSelect = {
-  props: { compact: Boolean },
+  props: { compact: Boolean, skillsList: { type: Array, default: null } },
   emits: ['changed'],
   template: `<div class="agency-assign" data-testid="agency-assign" v-if="available">
     <label :for="selId" class="agency-assign-label">이 문서의 기관 서식</label>
@@ -68,11 +68,16 @@ export const AgencySkillSelect = {
       <option v-for="k in choices" :key="k.id" :value="k.id">{{ k.name }}{{ k.macrosOnly ? ' (매크로 묶음)' : '' }}</option>
     </select>
     <p class="agency-assign-help">지정한 기관 서식은 이 문서의 AI 요청이 따릅니다.{{ canAssign ? (compact ? ' 고르는 즉시 저장합니다.' : '') : ' 문서를 고칠 수 있는 사람만 바꿀 수 있습니다.' }}</p>
+    <label v-if="assigned && assigned.sentences" class="agency-sentences-toggle" data-testid="agency-sentences-toggle">
+      <input type="checkbox" :checked="assigned.sentences.on" :disabled="!canAssign || saving || loading" @change="toggleSentences($event.target.checked)">
+      <span>문장 본보기도 함께 보내기 <small>(역할 {{ assigned.sentences.roles }}개 · 끄면 서식만 따릅니다)</small></span>
+    </label>
     <p v-if="error" class="agency-macro-message" role="alert">{{ error }}</p>
   </div>`,
   setup(props, { emit }) {
     const d = inject('doc');
-    const skills = ref([]), assigned = ref(null), loading = ref(true), saving = ref(false), error = ref(''), available = ref(true);
+    const skills = ref(Array.isArray(props.skillsList) ? props.skillsList : []), assigned = ref(null), loading = ref(true), saving = ref(false), error = ref(''), available = ref(true);
+    if (props.skillsList !== null) watch(() => props.skillsList, (v) => { if (Array.isArray(v)) skills.value = v; });
     const selId = 'agency-assign-' + d.s.id + (props.compact ? '-opt' : '');
     const canAssign = computed(() => !!d.s.canEdit && !d.s.readOnly);
     const current = computed(() => assigned.value?.id || '');
@@ -91,8 +96,13 @@ export const AgencySkillSelect = {
     onMounted(async () => {
       window.addEventListener(AGENCY_ASSIGNED_EVENT, onAssigned);
       try {
-        const [a, b] = await Promise.all([api(d.base + '/agency-skill', { signal: requests.signal }), api('/api/chat/skills', { signal: requests.signal })]);
-        assigned.value = a?.skill || null; skills.value = b?.skills || [];
+        // [hwpx-cowork] 2026-12-05 부모(AgencyMacroMenu)가 skills 를 함께 넘기면 중복 /api/chat/skills 호출을 생략한다
+        const [a, b] = await Promise.all([
+          api(d.base + '/agency-skill', { signal: requests.signal }),
+          props.skillsList !== null ? Promise.resolve(null) : api('/api/chat/skills', { signal: requests.signal }),
+        ]);
+        assigned.value = a?.skill || null;
+        if (b) skills.value = b.skills || [];
         emit('changed', assigned.value);
       } catch (e) { if (!requests.signal.aborted) available.value = false; }
       finally { loading.value = false; }
@@ -111,7 +121,21 @@ export const AgencySkillSelect = {
       } catch (e) { if (!requests.signal.aborted) { assigned.value = before; error.value = e.message; } }
       finally { saving.value = false; }
     }
-    return { selId, skills, assigned, current, choices, loading, saving, error, available, canAssign, assign };
+    // [hwpx-cowork] 2026-12-06 문장 본보기 켬/끔 — 지정은 그대로(sid 없이 sentences 만 보낸다)
+    async function toggleSentences(on) {
+      if (!canAssign.value || saving.value || !assigned.value) return;
+      saving.value = true; error.value = '';
+      const before = assigned.value;
+      try {
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sentences: !!on }, signal: requests.signal });
+        assigned.value = r?.skill || before;
+        toast(on ? '문장 본보기를 함께 보냅니다' : '문장 본보기를 보내지 않습니다(서식만 따름)');
+        emit('changed', assigned.value);
+        announceAgencyAssigned(d.s.id, assigned.value);
+      } catch (e) { if (!requests.signal.aborted) { assigned.value = { ...before }; error.value = e.message; } }
+      finally { saving.value = false; }
+    }
+    return { selId, skills, assigned, current, choices, loading, saving, error, available, canAssign, assign, toggleSentences };
   },
 };
 
@@ -120,7 +144,7 @@ export const AgencyMacroMenu = {
   props: { automation: Function, writable: Boolean },
   emits: ['learn', 'learn-skill', 'applied'],
   template: '<h2 id="agency-macro-title">기관 서식</h2>' +
-    '<AgencySkillSelect @changed="k => assignedId = k?.id || null"/>' +
+    '<AgencySkillSelect :skills-list="skills" @changed="k => assignedId = k?.id || null"/>' +
     '<p v-if="error" class="agency-macro-message" role="alert" data-testid="agency-macro-error">{{ error }}</p>' +
     '<p v-if="loading" class="agency-macro-message" role="status">기관 서식을 불러오는 중…</p>' +
     '<p v-else-if="!ordered.length && !error" class="agency-macro-message">넣을 서식이 없습니다. 예시 문서로 기관 서식을 학습하거나 AI에 매크로를 요청하세요.</p>' +
@@ -174,7 +198,7 @@ export const AgencyMacroMenu = {
         if (!requests.signal.aborted) { error.value = e.message; toast(e.message, { kind: 'error', ms: 6000 }); }
       } finally { busy.value = false; }
     }
-    return { ordered, assignedId, part, loading, error, busy, labels, run };
+    return { skills, ordered, assignedId, part, loading, error, busy, labels, run };
   },
 };
 

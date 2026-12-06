@@ -10,7 +10,7 @@
 // 실시간 문서에 내게 남은 승인 방식 때 수정본(진행 중 변경 요청)이 있으면 편집기 위 띠 '남은 내 수정본 · 변경 요청 #n · n문단' [반영] [닫기].
 import { createApp, ref, reactive, computed, provide, inject, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from '/vendor/vue.esm-browser.prod.js';
 import { createDepartureSaves } from './departure-saves.js';
-import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText } from './util.js';
+import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText, SESSION_EXPIRES_KEY, isSessionToken, isBrowserSessionEnabled, formatSessionDuration, parseSessionExpiresAt, saveBrowserSession, clearBrowserSession, exchangeBrowserSession, setAuthExpiredHandler } from './util.js';
 import { quickPrompt } from './menumodel.js';
 import { AgencyMacroMenu, AGENCY_ASSIGNED_EVENT, announceAgencyAssigned, macroBusy, runSkillMacro, usable as agencyUsable } from './agency-macro-menu.js';
 import { selectedMacroObject } from '../agency-macro-editor.js';
@@ -85,12 +85,19 @@ const retainedSaves = createDepartureSaves({
   },
 });
 function libraryLocation() { return { space: 'private', owner: state.me?.name, folderId: null }; }
-// #/t/<토큰>[/doc/<id>] : 토큰을 저장하고 이동(관리자가 링크로 나눠 줄 때 · 시작 파일·앱이 이 PC 설정의 관리자 토큰으로 열 때)
+// #/t/<토큰>[/doc/<id>] : 토큰을 임시 보관하고 이동(관리자가 링크로 나눠 줄 때 · 시작 파일·앱이 이 PC 설정의 관리자 토큰으로 열 때)
+// 공용·함께 쓰기 서버에서는 onMounted 에서 서버 세션 토큰(최대 2시간 만료)으로 교환한 뒤 저장한다 — 영구 접속 토큰을 localStorage 에 남기지 않는다
 let viaTokenLink = false;   // 이번에 토큰 주소로 들어왔는가 — 관리자 토큰 안내(admin-token-notice.js)를 띄울지 정한다
+let pendingLinkToken = '';
 (function tokenRoute() {
   if (globalThis.hwpxPages) return;
   const m = /^#\/t\/([^/]+)(\/.*)?$/.exec(location.hash || '');
-  if (m) { viaTokenLink = true; const t = decodeURIComponent(m[1]); try { localStorage.setItem('hwpx.token', t); } catch { /* 저장 불가 */ } state.token = t; location.hash = m[2] ? `#${m[2]}` : '#/'; state.route = location.hash; }
+  if (m) {
+    viaTokenLink = true;
+    pendingLinkToken = decodeURIComponent(m[1]);
+    location.hash = m[2] ? `#${m[2]}` : '#/';
+    state.route = location.hash;
+  }
 })();
 
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
@@ -125,6 +132,7 @@ const Login = {
       <section class="login" aria-labelledby="login-title">
         <h2 id="login-title">문서함에 들어가기</h2>
         <p class="login-lead">관리자에게 받은 접속 토큰을 입력하세요.</p>
+        <p v-if="state.sessionNotice" class="err" role="alert" style="margin:0 0 12px" data-testid="login-session-notice">{{ state.sessionNotice }}</p>
         <form @submit.prevent="go">
           <label for="login-token">접속 토큰</label>
           <input id="login-token" v-model="token" aria-label="접속 토큰" autocapitalize="off" spellcheck="false" :aria-invalid="err ? 'true' : null" :aria-describedby="err ? 'login-error' : null"/>
@@ -146,6 +154,7 @@ const Login = {
               <button type="button" :disabled="issueBusy" @click="issuing = false">취소</button></div>
           </form>
         </div>
+        <p class="login-hint" v-if="sessionLimitText" data-testid="login-session-hint">이 브라우저에서는 로그인 후 최대 <strong>{{ sessionLimitText }}</strong> 유지됩니다.</p>
         <p class="login-hint" v-if="tryHint" data-testid="login-tutorial-hint">체험용 접속 토큰 <strong>{{ tryHint }}</strong>{{ tryHint.includes('~') ? ' 중 하나를' : '을' }} 입력하세요.</p>
         <p class="login-hint" v-if="localHost" data-testid="login-local-hint">이 PC의 관리자는 앱이나 시작 파일로 바로 들어갈 수 있습니다.</p>
       </section>
@@ -153,15 +162,26 @@ const Login = {
     <footer class="entry-shell entry-footer">한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고했습니다. 편집기는 rhwp(MIT)입니다.</footer>
   </div>`,
   setup() {
-    const token = ref(state.token); const err = ref(''); const busy = ref(false);
+    const token = ref(isSessionToken(state.token) ? '' : state.token); const err = ref(''); const busy = ref(false);
     // 체험 토큰 안내: 서버가 알려 준 글(/api/config tutorialLogin — 체험 계정이 없으면 null, 2026-11-17).
     // 그 칸을 모르는 옛 서버(다시 띄우기 전)는 예전 글 그대로
     const tryHint = computed(() => (state.config && Object.hasOwn(state.config, 'tutorialLogin') ? state.config.tutorialLogin || '' : 'test1 ~ test100'));
+    const sessionLimitText = computed(() => (isBrowserSessionEnabled(state.config) ? formatSessionDuration(state.config?.browserSession?.ttlMinutes) : ''));
     async function go() {
       if (busy.value) return;
-      busy.value = true; err.value = ''; state.token = token.value.trim();
-      try { const me = await api('/api/me'); await enterApp(me, '#/'); try { localStorage.setItem('hwpx.token', state.token); } catch { /* ignore */ } }
-      catch (e) { err.value = e.status === 401 ? '토큰이 올바르지 않습니다' : `화면을 열지 못했습니다: ${e.message}`; }
+      busy.value = true; err.value = ''; state.sessionNotice = '';
+      try {
+        const raw = token.value.trim();
+        const session = await exchangeBrowserSession(raw);
+        saveBrowserSession(session);
+        const me = await api('/api/me');
+        if (me?.session?.expiresAt) saveBrowserSession({ token: state.token, expiresAt: me.session.expiresAt });
+        await enterApp(me, '#/');
+      }
+      catch (e) {
+        clearBrowserSession('');
+        err.value = e.status === 401 ? (e.message || '토큰이 올바르지 않습니다') : `화면을 열지 못했습니다: ${e.message}`;
+      }
       finally { busy.value = false; }
     }
     // 이 PC 에서 연 화면(localhost): 시작 파일·앱은 설정 파일의 관리자 토큰으로 자동 로그인한다는 것을 알린다
@@ -180,7 +200,7 @@ const Login = {
     }
     async function copyIssued() { copied.value = await copyText(issued.value.token); }
     function enterIssued() { token.value = issued.value.token; go(); }
-    return { token, err, busy, go, tryHint, localHost, selfIssue, issuing, issueName, issueErr, issueBusy, issued, copied, issue, copyIssued, enterIssued };
+    return { state, token, err, busy, go, tryHint, sessionLimitText, localHost, selfIssue, issuing, issueName, issueErr, issueBusy, issued, copied, issue, copyIssued, enterIssued };
   },
 };
 
@@ -2024,7 +2044,7 @@ const App = {
     </div>
     <HelpDialog/>
     <MotionStudioDialog/>
-    <AdminTokenNotice v-if="tokenNotice && state.me" @close="tokenNotice = false"/>
+    <AdminTokenNotice v-if="tokenNotice && state.me" :initial-token="linkAccessToken" @close="tokenNotice = false; linkAccessToken = ''"/>
     <div class="toasts" aria-live="polite"><div class="toast" v-for="t in toasts" :key="t.id" :class="t.kind">{{ t.msg }}</div></div></div>`,
   setup() {
     const ready = ref(false);
@@ -2107,7 +2127,7 @@ const App = {
     provide('officeEditingRowVisible', editingRowVisible);
     let exitAttempt = 0; let nativeCloseToken = null;
     const openFilesTip = window.hwpxPages ? '선택한 파일의 사본을 이 브라우저의 문서함에 저장합니다.' : 'HWPX를 선택하면 내 개인 문서함에 사본을 만들고 탭에서 엽니다.';
-    const adminOpen = ref(false); const adminContext = ref(null); const tokenNotice = ref(false);
+    const adminOpen = ref(false); const adminContext = ref(null); const tokenNotice = ref(false); const linkAccessToken = ref('');
     provide('openAdmin', (context) => { if (state.me?.role !== 'admin') return; adminContext.value = context; adminOpen.value = true; });
     provide('prepareOfficeRestart', saveAllTabs);
     provide('officeKeyboard', onOfficeKey);
@@ -2433,13 +2453,73 @@ const App = {
         return true;
       } finally { if (attempt === exitAttempt && !preparedExit) windowClosing.value = false; }
     }
-    async function logout() {
-      if (!await prepareExit()) return;
+    let sessionExpireTimer = null; let sessionWarnTimer = null; let expiringSession = false;
+    function clearSessionTimers() {
+      if (sessionExpireTimer) { clearTimeout(sessionExpireTimer); sessionExpireTimer = null; }
+      if (sessionWarnTimer) { clearTimeout(sessionWarnTimer); sessionWarnTimer = null; }
+    }
+    function expireSession(reason = '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.') {
+      if (expiringSession) return;
+      expiringSession = true;
+      clearSessionTimers();
       try {
+        const prevToken = state.token;
+        if (prevToken && isSessionToken(prevToken)) {
+          fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${prevToken}` }, keepalive: true }).catch(() => {});
+        }
         for (const id of retainedDocIds.value) retainedSaves.discard(id);
         tabs.items = []; tabs.visits = []; writeRecents([]);
-        try { localStorage.removeItem('hwpx.token'); } catch { /* 저장소를 쓸 수 없는 환경 */ }
-        disconnectMotion(); state.token = ''; state.me = null; setRoute('#/', true);
+        disconnectMotion();
+        clearBrowserSession(reason);
+        state.me = null; adminOpen.value = false; tokenNotice.value = false; linkAccessToken.value = '';
+        setRoute('#/', true);
+      } finally {
+        windowClosing.value = false; preparedExit = false; expiringSession = false;
+      }
+    }
+    function checkSessionExpiry() {
+      if (state.me && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+        expireSession('로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+      }
+    }
+    function scheduleSessionTimers() {
+      clearSessionTimers();
+      if (!state.me || !state.sessionExpiresAt) return;
+      const remaining = state.sessionExpiresAt - Date.now();
+      if (remaining <= 0) { expireSession(); return; }
+      const warnLead = 5 * 60_000;
+      if (remaining > warnLead) {
+        sessionWarnTimer = setTimeout(() => {
+          if (state.me && state.sessionExpiresAt && state.sessionExpiresAt - Date.now() > 0) {
+            toast('로그인 만료까지 5분 남았습니다. 작업 내용을 저장해 두세요.', { ms: 8000 });
+          }
+        }, Math.min(remaining - warnLead, 2_147_483_647));
+      }
+      sessionExpireTimer = setTimeout(checkSessionExpiry, Math.min(remaining, 2_147_483_647));
+    }
+    function onVisibilityCheck() { if (document.visibilityState === 'visible') checkSessionExpiry(); }
+    function onStorageSync(event) {
+      if (!state.me) return;
+      if (event.key === null || (event.key === 'hwpx.token' && !event.newValue)) {
+        expireSession('다른 탭에서 로그아웃되어 이 화면도 로그아웃되었습니다.');
+      } else if (event.key === SESSION_EXPIRES_KEY) {
+        state.sessionExpiresAt = parseSessionExpiresAt(event.newValue);
+        checkSessionExpiry();
+      }
+    }
+    watch([() => state.me, () => state.sessionExpiresAt], scheduleSessionTimers);
+
+    async function logout() {
+      if (!await prepareExit()) return;
+      clearSessionTimers();
+      try {
+        const prevToken = state.token;
+        if (prevToken && isSessionToken(prevToken)) {
+          await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${prevToken}` }, keepalive: true }).catch(() => {});
+        }
+        for (const id of retainedDocIds.value) retainedSaves.discard(id);
+        tabs.items = []; tabs.visits = []; writeRecents([]);
+        disconnectMotion(); clearBrowserSession(''); state.me = null; linkAccessToken.value = ''; tokenNotice.value = false; setRoute('#/', true);
       } finally { windowClosing.value = false; preparedExit = false; }
     }
     function onNativeCommand(event) {
@@ -2475,27 +2555,67 @@ const App = {
       windowClosing.value = false;
     }
     onMounted(async () => {
+      setAuthExpiredHandler(expireSession);
       addEventListener('hashchange', onHashChange);
       addEventListener('pointerdown', productOutside, true);
       addEventListener('keydown', productEscape, true);
       addEventListener('blur', productBlur);
       addEventListener('keydown', onOfficeKey, true);
+      addEventListener('storage', onStorageSync);
+      addEventListener('focus', checkSessionExpiry);
+      document.addEventListener('visibilitychange', onVisibilityCheck);
       addEventListener('hwpx-office-command', onNativeCommand);
       addEventListener('hwpx-office-files', onNativeFiles);
       addEventListener('hwpx-office-prepare-close', onNativeClose);
       addEventListener('hwpx-office-cancel-close', onNativeCancelClose);
       try { state.config = await (await fetch('/api/config')).json(); } catch { state.config = {}; }
-      if (state.token) { try { await enterApp(await api('/api/me')); } catch (e) { if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: '); state.token = ''; } }
+      if (pendingLinkToken) {
+        const raw = pendingLinkToken; pendingLinkToken = '';
+        try {
+          const session = await exchangeBrowserSession(raw);
+          saveBrowserSession(session);
+          linkAccessToken.value = raw;
+        } catch (e) {
+          clearBrowserSession(e.status === 401 ? '' : '');
+          if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: ');
+        }
+      } else if (state.token && isBrowserSessionEnabled(state.config) && !isSessionToken(state.token)) {
+        // 업데이트 전 저장된 영구 접속 토큰이 남아 있으면 서버 세션 토큰(최대 2시간 만료)으로 자동 교체한다
+        try {
+          const session = await exchangeBrowserSession(state.token);
+          saveBrowserSession(session);
+        } catch (e) {
+          clearBrowserSession('');
+          if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: ');
+        }
+      }
+      if (state.token) {
+        try {
+          const me = await api('/api/me');
+          if (me?.session?.expiresAt) saveBrowserSession({ token: state.token, expiresAt: me.session.expiresAt });
+          await enterApp(me);
+        } catch (e) {
+          if (e.code === 'SESSION_EXPIRED') clearBrowserSession(e.message || '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+          else if (e.status === 401) clearBrowserSession('');
+          else { toastError(e, '화면을 열지 못했습니다: '); state.token = ''; }
+        }
+      }
       tokenNotice.value = shouldShowTokenNotice({ me: state.me, viaLink: viaTokenLink, storage: localStorage });
+      if (!tokenNotice.value) linkAccessToken.value = '';
       ready.value = true;
     });
     watch(() => ready.value && !!state.me, value => { if (value) desktop?.markOfficeTabsReady?.(); }, { flush: 'post' });
     onBeforeUnmount(() => {
+      clearSessionTimers();
+      setAuthExpiredHandler(null);
       removeEventListener('hashchange', onHashChange);
       removeEventListener('pointerdown', productOutside, true);
       removeEventListener('keydown', productEscape, true);
       removeEventListener('blur', productBlur);
       removeEventListener('keydown', onOfficeKey, true);
+      removeEventListener('storage', onStorageSync);
+      removeEventListener('focus', checkSessionExpiry);
+      document.removeEventListener('visibilitychange', onVisibilityCheck);
       removeEventListener('hwpx-office-command', onNativeCommand);
       removeEventListener('hwpx-office-files', onNativeFiles);
       removeEventListener('hwpx-office-prepare-close', onNativeClose);
@@ -2507,7 +2627,7 @@ const App = {
       productMenuOpen, productMenuWrap, productMenuButton, closeProductMenu, openTutorial, openMotionSettings, openIntro, introOpen, introClose, closeIntro, bindIntroEscape,
       activateTab, clickTab, renameActiveTab, closeTab, scrollTabs, onTabKey, goLibrary, newDocument, pickFiles, filesPicked, openDocument, updateTab, documentUnavailable, restoreTab, logout, saveAllTabs,
       closeIssue, discardConfirm, cancelDiscard, retryButton, cancelCloseIssue, askDiscard, retryCloseIssue, discardFailedTab,
-      toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice, isOfficeId,
+      toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice, linkAccessToken, isOfficeId,
     };
   },
 };

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ServiceError } from './service.js';
 import { readConfigFile, checkConfigRevision, writeConfigFile } from './admin-settings.js';
-import { LIMIT_DEFAULTS, LIMIT_RANGE, SELF_ISSUE_ROLES, SELF_ISSUE_MAX_RANGE, normalizeSelfIssue, isPersonalMode } from './config.js';
+import { LIMIT_DEFAULTS, LIMIT_RANGE, SELF_ISSUE_ROLES, SELF_ISSUE_MAX_RANGE, normalizeSelfIssue, isPersonalMode, BROWSER_SESSION_TTL_RANGE, BROWSER_SESSION_DEFAULTS, normalizeBrowserSession, browserSessionEnabled } from './config.js';
 
 export const ROLES = ['admin', 'editor', 'viewer'];
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -35,7 +35,7 @@ const nameHasLetter = (s) => /[\p{L}\p{N}]/u.test(s);
 // serverAiStatus: () => { enabled, mock, restricted } — 공용 서버 AI 상태(service.serverAiStatus). 없으면 목록에 싣지 않는다
 // knownNames: () => Set — 문서·문서함 기록에 남은 이름(지운 사용자 포함). 개인 문서함·권한이 이름으로 묶여 있어,
 //   스스로 발급에서 그 이름을 다시 주면 지운 사람의 문서를 이어받는다 — 그런 이름은 발급하지 않는다
-export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null, knownNames = null, now = Date.now }) {
+export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null, knownNames = null, now = Date.now, onBrowserSessionChange = null }) {
   const file = config.configFile;
   const read = () => readConfigFile(file, fsImpl);
   const usersOf = (raw) => (Array.isArray(raw.users) ? raw.users.filter(object) : []);
@@ -152,40 +152,59 @@ export function createAdminAccounts({ config, fsImpl = fs, serverAiStatus = null
     return users(written, me);
   }
 
-  // ── 기능 설정(2026-11-18): 개인 토큰 스스로 발급 ──
+  // ── 기능 설정(2026-11-18): 개인 토큰 스스로 발급 · 브라우저 로그인 만료(2026-12-06) ──
   const themes = discoverThemes();
   const selfIssueOf = (raw) => normalizeSelfIssue(object(raw.accounts) ? raw.accounts.selfIssue : null);
+  const browserSessionOf = (raw) => normalizeBrowserSession(object(raw.accounts) ? raw.accounts.browserSession : null);
   // personal: 혼자 쓰기(개인용 설치 — config.js isPersonalMode, 2026-12-02 0.7.1). 그때는 개인 토큰 스스로 발급을 켜지 못하고(saveFeatures)
   // 켜져 있던 설정도 쓰지 않는다(issueSelf·/api/config selfIssue) — 이 PC 에서 나만 쓰는 서버라 남에게 토큰을 줄 일이 없다
   function features(current = read()) {
     return {
       motionThemes: { ...motionPolicy(current.raw.motionThemes, themes), installed: themes.map(({id,name}) => ({id,name})) },
       selfIssue: { ...selfIssueOf(current.raw), issued: usersOf(current.raw).filter((u) => u.selfIssued).length },
-      roles: [...SELF_ISSUE_ROLES], range: { max: [...SELF_ISSUE_MAX_RANGE] }, revision: current.revision,
+      browserSession: { ...browserSessionOf(current.raw), active: browserSessionEnabled(config), defaults: { ...BROWSER_SESSION_DEFAULTS } },
+      roles: [...SELF_ISSUE_ROLES], range: { max: [...SELF_ISSUE_MAX_RANGE], browserSessionTtlMinutes: [...BROWSER_SESSION_TTL_RANGE] }, revision: current.revision,
       personal: isPersonalMode(config),
     };
   }
 
-  /** next = { selfIssue: { enabled?, role?, max? } } — 준 것만 바꾼다. 바로 적용(로그인 화면은 /api/config 로 다시 읽는다) */
+  /** next = { selfIssue?: { enabled?, role?, max? }, motionThemes?: { ... }, browserSession?: { ttlMinutes } } — 준 것만 바꾼다. 바로 적용 */
   function saveFeatures(next, revision) {
     const s = object(next) && object(next.selfIssue) ? next.selfIssue : null;
+    const bs = object(next) && object(next.browserSession) ? next.browserSession : null;
     const motion = next?.motionThemes;
     if (motion !== undefined) motionPolicy(motion, themes, true);
-    if (!object(next) || Object.keys(next).some(k => !['selfIssue','motionThemes'].includes(k)) ||
-        (!s && !motion) || (next.selfIssue !== undefined && (!s || !Object.keys(s).length || Object.keys(s).some(k => !['enabled','role','max'].includes(k))))) throw fail('INVALID_FEATURES', '바꿀 수 있는 항목은 selfIssue 의 enabled·role·max 입니다');
+    if (!object(next) || Object.keys(next).some(k => !['selfIssue','motionThemes','browserSession'].includes(k)) ||
+        (!s && !bs && !motion) ||
+        (next.selfIssue !== undefined && (!s || !Object.keys(s).length || Object.keys(s).some(k => !['enabled','role','max'].includes(k)))) ||
+        (next.browserSession !== undefined && (!bs || !Object.keys(bs).length || Object.keys(bs).some(k => k !== 'ttlMinutes')))) {
+      throw fail('INVALID_FEATURES', '바꿀 수 있는 항목은 selfIssue·motionThemes·browserSession 입니다');
+    }
     if (s?.enabled !== undefined && typeof s.enabled !== 'boolean') throw fail('INVALID_FEATURES', 'enabled 는 true 또는 false 입니다');
     if (s?.role !== undefined && !SELF_ISSUE_ROLES.includes(s.role)) throw fail('INVALID_FEATURES', '발급 계정의 역할은 편집자(editor) 또는 보기만(viewer)입니다');
     const [min, max] = SELF_ISSUE_MAX_RANGE;
     if (s?.max !== undefined && !(Number.isInteger(s.max) && s.max >= min && s.max <= max)) throw fail('INVALID_FEATURES', `발급 한도는 ${min}~${max} 사이의 정수입니다`);
+    const [bsMin, bsMax] = BROWSER_SESSION_TTL_RANGE;
+    if (bs?.ttlMinutes !== undefined && !(Number.isInteger(bs.ttlMinutes) && bs.ttlMinutes >= bsMin && bs.ttlMinutes <= bsMax)) {
+      throw fail('INVALID_FEATURES', `브라우저 로그인 만료 시간은 ${bsMin}~${bsMax}분(최대 2시간) 사이의 정수입니다`);
+    }
     // 혼자 쓰기에서는 켜지 못한다(끄기·역할·한도는 받는다 — 예전에 켜 둔 설정을 끌 수 있게)
     if (s?.enabled === true && isPersonalMode(config)) throw fail('SELF_ISSUE_PERSONAL', '혼자 쓰기(이 PC에서 나만 쓰는 방식)에서는 개인 토큰 발급을 켤 수 없습니다. 함께 쓰기로 바꾸면 켤 수 있습니다.', 409);
     const current = read();
     checkConfigRevision(revision, current);
-    const merged = { ...selfIssueOf(current.raw), ...s };
-    const accounts = { ...(object(current.raw.accounts) ? current.raw.accounts : {}), selfIssue: merged };
-    const written = writeConfigFile(file, { ...current.raw, ...(s ? { accounts } : {}), ...(motion ? { motionThemes: motion } : {}) }, revision, fsImpl);
+    const prevAccounts = object(current.raw.accounts) ? { ...current.raw.accounts } : {};
+    if (s) prevAccounts.selfIssue = { ...selfIssueOf(current.raw), ...s };
+    if (bs) prevAccounts.browserSession = { ...browserSessionOf(current.raw), ttlMinutes: bs.ttlMinutes };
+    const written = writeConfigFile(file, { ...current.raw, ...((s || bs) ? { accounts: prevAccounts } : {}), ...(motion ? { motionThemes: motion } : {}) }, revision, fsImpl);
     if (motion) config.motionThemes = motion;
-    if (s) config.accounts = { ...(object(config.accounts) ? config.accounts : {}), selfIssue: normalizeSelfIssue(merged) };
+    if (s || bs) {
+      config.accounts = {
+        ...(object(config.accounts) ? config.accounts : {}),
+        ...(s ? { selfIssue: normalizeSelfIssue(prevAccounts.selfIssue) } : {}),
+        ...(bs ? { browserSession: normalizeBrowserSession(prevAccounts.browserSession) } : {}),
+      };
+    }
+    if (bs) { try { onBrowserSessionChange?.(); } catch { /* 세션 정리 알림 오류는 저장을 막지 않는다 */ } }
     return features(written);
   }
 

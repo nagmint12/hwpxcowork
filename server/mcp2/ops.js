@@ -9,9 +9,10 @@ import { FormatSchemaV2 as FormatSchema, RunsSchema, CharFormatSchema, Paragraph
 import { TableOpSchema, TableOpSchemaV3, TableOpSchemaAgency, GradientSchema, normalizeTableOps } from '../table-schema.js';
 import { TableLookSchema } from '../agency-look.js';
 import { captionPlacement, captionPlaceText } from '../../engine/caption-place.js';
-import { StructureOpSchema, StructureOpSchemaBase, StylesOpSchema, StylesOpSchemaV3, styleTarget, CodeSpecSchema } from '../page-layout-schema.js';
+import { StructureOpSchema, StructureOpSchemaBase, StylesOpSchema, StylesOpSchemaV3, SectionOpSchema, SectionOpSchemaV3, styleTarget, CodeSpecSchema } from '../page-layout-schema.js';
 import { checkCodeOp, validateCodeSpec, CODE_KINDS, NUMBER_FORMATS, PAGE_NUMBER_POSITIONS, HIDE_ITEMS, NUM_TYPES } from '../../engine/codes.js';
 import { SKILL_BRIEF } from '../agency-skill.js';
+import { WritingNoteRef, WritingRef } from '../agency-writing.js';
 import { agencySkillOn } from '../agency-flag.js';
 import { NativeChartSchema, ChartTableSourceSchema } from '../native-chart.js';
 import { SVG_MAX_CHARS } from '../figure-svg.js';
@@ -38,6 +39,7 @@ const STRUCTURE_OPS = StructureOpSchema.options.flatMap((o) => { const s = o.sha
 
 // [hwpx-cowork] 2026-12-04 codes = 그 새 문단에 넣을 조판 부호(새 장 제목의 새 번호 등 — 넣기와 한 제안, engine/codes.js)
 const paragraph = z.object({ text: text.optional(), style: z.string().max(160).optional(), format: FormatSchema.optional(), runs: RunsSchema.optional(), codes: z.array(CodeSpecSchema).min(1).max(20).optional() }).strict();
+const paragraphsWithWriting = z.array(paragraph.extend({ writing: WritingRef.optional() })).min(1).max(500);
 // [hwpx-cowork] format 의 여러 문단 대상(2026-11-18 — docs/MCP_REDESIGN_2026-11-16.md §15): 범위 's0/p3..p9'·구역 's1'·'*'(본문 문단), 표 's0/p3#t0'(모든 칸),
 // { table, row_from?, row_to?, col_from?, col_to? }(칸 범위). 실제 Codex 실행이 표 칸마다 format op 를 내 3,141개(한도 2,000)가 됐다 — 표·범위를 한 op 로 받는다
 const RANGE_AT = /^(?:\*|s\d+|s\d+\/p\d+\.\.(?:s\d+\/)?p\d+|s\d+\/p\d+(?:\/[nd]\d+)*#t\d+.*)$/;
@@ -190,7 +192,7 @@ TABLE_V3.briefBase = "{op:'table', after, rows:[[칸 글…]…], header_rows?(�
 export { TableLookSchema, GradientSchema };
 const LookRefSchema = z.object({ attachment_id: z.string().min(1).max(64).optional(), name: z.string().trim().min(1).max(60) }).strict();   // [hwpx-cowork] 2026-12-04 문서에 지정한 skill 이면 attachment_id 생략
 TABLE_V3.schema = OPS.table.schema.extend({ like: z.union([z.string().min(1).max(200), z.object({ attachment_id: z.string().min(1).max(64), resource: z.string().min(1).max(300).optional(), table: z.string().regex(/^s\d+\/p\d+(?:#t\d+)?$/) }).strict()]).optional(),
-  look: z.union([LookRefSchema, TableLookSchema]).optional(), total_row: z.boolean().optional(), page_break_before: z.boolean().optional(),
+  look: z.union([LookRefSchema, TableLookSchema]).optional(), total_row: z.boolean().optional(), page_break_before: z.boolean().optional(), notes_writing: WritingNoteRef.optional(),
   // [hwpx-cowork] 2026-12-04 같은 호출에서 만든 표의 후속 고치기(새 표는 반영 전이라 table_edit 로 따로 고칠 수 없다 — 그 표 제안 안에서 반영 때 한다)
   edits: z.array(z.record(z.string(), z.unknown())).min(1).max(40).optional() }).strict();
 const TABLE_EDIT_V3 = {
@@ -232,7 +234,7 @@ const INSERT_DOCUMENT_V3_AGENCY = {
     "2. 파이썬 등으로 zip 을 열어 Contents/section0.xml 의 첫 <hp:p>(hp:secPr 를 든 구역 정의 문단 — 그대로 둔다) 뒤에 <hp:p> 문단을 차례로 쓴다. 문단 꼴: <hp:p id=\"0\" paraPrIDRef=\"…\" styleIDRef=\"…\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"…\"><hp:t>글</hp:t></hp:run></hp:p> — 번호는 header.xml 의 hh:style(name·paraPrIDRef·charPrIDRef)에서 이름으로 고르거나 사본의 같은 꼴 문단에서 그대로 가져온다. 표는 사본의 표 문단(<hp:tbl> 포함)을 복사해 칸 글(hp:t)을 고친다(행을 늘리거나 줄이면 hp:tr 과 rowCnt·cellAddr rowAddr·cellSpan 을 맞춘다). 줄 정보(hp:linesegarray)는 빼도 된다. 개체·누름틀 id 는 서버가 새로 매긴다. zip 은 mimetype 을 맨 앞·무압축으로 다시 묶는다.",
     "3. upload_result_file({doc_id, request_id, path}) → aid. 4. edit 의 {op:'insert_document', after:'s0/p12', attachment_id:aid} — 넣은 문단 전체가 제안 하나(되돌리기 한 번). 다른 op 와 한 호출에 낼 수 있다(주소는 읽은 그대로). 먼저 dry_run 으로 문단·표 수를 볼 수 있다.",
     "skill 묶음 안 예시(기관 서식 skill): 뼈대가 있으면 {op:'skeleton', …}(SKILL.md '뼈대' 절)이 먼저다. 뼈대로 다루기 비효율적인 범위(여러 쪽 붙임 등)는 {op:'insert_document', after, attachment_id:<.skill 첨부>, resource:'agency/example.hwpx', from:'s0/p1', to:'s0/p9', fill?:[{find, with}]} — 그 예시의 문단 범위를 그대로(그림·표 모양째) 넣고 글은 fill 로 바꾼다. 자세히는 read(view='guide', id='skill').",
-    "받지 않는 것: 차트(그림 figure 로). 메모는 부호를 지우고 글만 넣는다. 빈 서식의 구역 정의 문단(쪽 설정·머리말·꼬리말)은 넣지 않는다 — 이 문서 것을 쓴다(그 문단에 쓴 글만 보통 문단으로 넣는다).",
+    "범위와 뼈대 안의 한/글 차트는 원본 데이터와 대체 OLE가 함께 옮겨져 편집할 수 있다. 메모는 부호를 지우고 글을 옮긴다. 쪽 설정·머리말·꼬리말은 대상 구역의 설정을 따른다.",
   ].join('\n'),
 };
 const INSERT_DOCUMENT_V3_BASE = {
@@ -287,6 +289,7 @@ const CELL_V3 = {
     delete_objects: "{op:'delete_objects', at, kinds?:['table'|'figure'|'shape'|'chart'], reason?} — 개체째 지운다(안의 글도). at: 's0/p3'·목록·'s0/p3..p9'·'s2'·'*'·칸 문단 's0/p3/n2'",
   },
 };
+const INSERT_AGENCY_SCHEMA = OPS.insert.schema.extend({ paragraphs: paragraphsWithWriting.optional() });
 // [hwpx-cowork] 2026-12-04 조판 부호 op 는 늘 보이는 목록에 한 줄만(사용자 지시 — 자주 쓰지 않는 기능의 자세한 쓰는 법은 물을 때만: 기존 MCP·AI 편집 성능을 방해하지 않게).
 // 종류별 값·예는 read(view='guide', id='code'), 지금 부호와 그 주소는 read(view='codes'). 시험 tests/mcp_codes.test.mjs 가 늘 보이는 도구 목록이 +400자 안인지 잰다
 export const CODE_BRIEF = "{op:'code', action:'insert'|'update'|'delete', kind, at|code} — 조판 부호(새 번호·쪽 번호·머리말·각주 등). 꼴 read(view='guide',id='code'), 지금 부호 read(view='codes')";
@@ -302,10 +305,11 @@ export const OPS_BRIEF_V3 = OPS_BRIEF_V3_BASE;   // 예전 이름(시험·다른
 export const opsBrief = (_surface, { agencySkill = agencySkillOn() } = {}) => (agencySkill ? OPS_BRIEF_V3_AGENCY : OPS_BRIEF_V3_BASE);
 // [hwpx-cowork] 2026-12-04 켜진 v3 안내에는 실제로 받는 꼴·그림·차례 인자를 표시한다.
 function sigOf2(k) {
-  if (k === 'table') return agencySkillOn() ? TABLE_V3.brief : TABLE_V3.sig;
+  if (k === 'table') return agencySkillOn() ? TABLE_V3.brief + " 새 주석의 작성 관례는 notes_writing(read(view='guide', id='skill'))." : TABLE_V3.sig;
   if (k === 'table_edit') return TABLE_EDIT_V3.sig;
   if (agencySkillOn() && k === 'figure') return CELL_V3.sig.figure + " · 묶음 로고는 {op:'figure', after, attachment_id, image:'그림 역할', align?}";
   if (agencySkillOn() && k === 'toc') return TOC_AGENCY_BRIEF;
+  if (agencySkillOn() && k === 'insert') return CELL_V3.sig.insert + " 새 글의 작성 관례는 paragraphs[].writing(read(view='guide', id='skill')).";
   return CELL_V3.sig[k] || OPS[k].sig;
 }
 
@@ -352,7 +356,14 @@ export function opsGuide(topic = 'ops') {
   if (topic === 'chart') return ["chart op — 한/글에서 값·모양을 다시 편집하는 차트 개체. 사용자가 한/글 차트 개체를 명시해 요청했을 때만 쓴다. 그 밖의 차트·그래프·시각화는 figure 로 직접 그린다(기본).",
     `· ${BRIEF.chart}`, `JSON Schema:\n${JSON.stringify(z.toJSONSchema(OPS.chart.schema))}`].join('\n');
   // 숨긴 구조 op(restyle — 여러 문단 서식의 안쪽 이름)는 꼴에서 뺀다(모델에게 보이는 이름은 format 이다 — 2026-11-18 검증에서 이 JSON Schema 에 드러난 것을 고쳤다)
-  if (topic === 'page') return `쪽 구성 op(JSON Schema):\n${JSON.stringify(z.toJSONSchema(z.union(StructureOpSchema.options.filter((o) => { const v = o.shape.op; return !(v.options ?? [...(v.values || [])]).some((name) => HIDDEN_OPS.includes(name) || V3_ONLY_OPS.includes(name) || name === 'code'); }).map((o) => (o === StylesOpSchemaV3 && !agencySkillOn() ? StylesOpSchema : o))), { reused: 'ref' }))}`;   // [hwpx-cowork] 2026-12-03 styles 의 기관 서식 칸은 그 기능이 켜졌을 때만
+  if (topic === 'page') {
+    const legacy = new Map([[StylesOpSchemaV3, StylesOpSchema], [SectionOpSchemaV3, SectionOpSchema]]);
+    const options = StructureOpSchema.options.filter(o => {
+      const v = o.shape.op;
+      return !(v.options ?? [...(v.values || [])]).some(name => HIDDEN_OPS.includes(name) || V3_ONLY_OPS.includes(name) || name === 'code');
+    });
+    return `쪽 구성 op(JSON Schema):\n${JSON.stringify(z.toJSONSchema(z.union(agencySkillOn() ? options : options.map(o => legacy.get(o) ?? o)), { reused: 'ref' }))}`;
+  }
   return ['edit 의 ops — 주소(at·after)는 read 가 보여 준 그대로 쓴다. 표 칸은 at:{table:\'s0/p3#t0\', row, col}(0부터).',
     ...Object.keys(OPS).filter((k) => !HIDDEN_OPS.includes(k)).map((k) => `· ${sigOf2(k)}`), ...Object.keys(STRUCTURE_SIG).filter((k) => k !== 'footer').map((k) => `· ${k === 'styles' && agencySkillOn() ? STYLES_AGENCY_SIG : STRUCTURE_SIG[k]}`), `· ${FIGURE_EDIT_V3.sig}`, `· ${insDoc().sig}`, ...(agencySkillOn() ? SKILL_BRIEF.map((l) => `· ${l}`) : []),
     '쪽 구성 op(paper·section·header·footer·page_number·master_page·split_section·merge_section)와 objects_to_body, styles 와 여러 문단 format, code 는 한 호출의 것을 묶어 제안 하나(되돌리기 한 번)로 낸다 — 그 안에서는 styles → 여러 문단 format → 나머지 차례로 반영된다.',
@@ -440,7 +451,7 @@ export function parseOps(ops) {
     // 쪽 구성 op 는 reason 을 받지 않는다(제안 하나로 묶인다) — 다른 op 처럼 붙여 낸 reason 때문에 전체를 다시 내지 않게 여기서 뺀다(2026-11-16 밤 실험)
     const body = isStructureOp(name) && raw && 'reason' in raw ? (({ reason, ...rest }) => rest)(raw) : raw;
     const agency = agencySkillOn();
-    const schema = isStructureOp(name) ? (agency ? StructureOpSchema : StructureOpSchemaBase) : name === 'table' && agency ? TABLE_V3.schema : name === 'table_edit' ? (agency ? TABLE_EDIT_V3.schemaAgency : TABLE_EDIT_V3.schema)
+    const schema = isStructureOp(name) ? (agency ? StructureOpSchema : StructureOpSchemaBase) : name === 'table' && agency ? TABLE_V3.schema : name === 'insert' && agency ? INSERT_AGENCY_SCHEMA : name === 'table_edit' ? (agency ? TABLE_EDIT_V3.schemaAgency : TABLE_EDIT_V3.schema)
       : name === 'figure' && agency && raw && typeof raw === 'object' && (raw.image != null || raw.align != null) ? FIGURE_AGENCY_SCHEMA : CELL_V3.schema[name] ? CELL_V3.schema[name] : OPS[name].schema;
     // [hwpx-cowork] 2026-12-04(사용자 결정): skill 묶음 예시 범위 끼워 넣기(resource·from·to·fill)는 현행대로 받는다 — 12-03 밤 잠시 거절했던 것을 되돌렸다.
     // 학습은 XML 뼈대(skeleton) 중심이고, 뼈대로 다루기 비효율적인 범위는 이 길로 넣는다

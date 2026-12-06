@@ -2,8 +2,103 @@
 import { reactive, ref } from '/vendor/vue.esm-browser.prod.js';
 import { PAGES_HOST, PAGES_HOST_HEADER } from './pages-host.js';
 
-const readToken = () => { try { return localStorage.getItem('hwpx.token') || ''; } catch { return ''; } };
-export const state = reactive({ token: readToken(), me: null, config: null, route: location.hash || '#/' });
+export const SESSION_EXPIRES_KEY = 'hwpx.sessionExpiresAt';
+export const SESSION_TOKEN_PREFIX = 'hwpxs_';
+export const isSessionToken = (token) => typeof token === 'string' && token.startsWith(SESSION_TOKEN_PREFIX);
+export const isBrowserSessionEnabled = (config = state.config) =>
+  config?.browserSession?.enabled === true && config?.personal !== true && !globalThis.hwpxPages;
+
+export function parseSessionExpiresAt(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num > 0) return num;
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return null;
+}
+
+export function formatSessionDuration(minutes) {
+  const m = Math.trunc(Number(minutes));
+  if (!Number.isFinite(m) || m <= 0) return '2시간';
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h && rem) return `${h}시간 ${rem}분`;
+  if (h) return `${h}시간`;
+  return `${rem}분`;
+}
+
+function readStoredSession() {
+  if (globalThis.hwpxPages) return { token: 'browser-personal', expiresAt: null, expired: false };
+  try {
+    const token = localStorage.getItem('hwpx.token') || '';
+    const expiresAt = parseSessionExpiresAt(localStorage.getItem(SESSION_EXPIRES_KEY));
+    if (token && expiresAt && Date.now() >= expiresAt) {
+      localStorage.removeItem('hwpx.token');
+      localStorage.removeItem(SESSION_EXPIRES_KEY);
+      return { token: '', expiresAt: null, expired: true };
+    }
+    return { token, expiresAt: token ? expiresAt : null, expired: false };
+  } catch {
+    return { token: '', expiresAt: null, expired: false };
+  }
+}
+
+const initialSession = readStoredSession();
+export const state = reactive({
+  token: initialSession.token,
+  sessionExpiresAt: initialSession.expiresAt,
+  sessionNotice: initialSession.expired ? '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.' : '',
+  me: null,
+  config: null,
+  route: (typeof location !== 'undefined' && location.hash) || '#/',
+});
+
+export function saveBrowserSession({ token, expiresAt = null } = {}) {
+  const clean = String(token || '').trim();
+  const exp = parseSessionExpiresAt(expiresAt);
+  state.token = clean;
+  state.sessionExpiresAt = clean ? exp : null;
+  if (clean) state.sessionNotice = '';
+  try {
+    if (clean) localStorage.setItem('hwpx.token', clean);
+    else localStorage.removeItem('hwpx.token');
+    if (clean && exp) localStorage.setItem(SESSION_EXPIRES_KEY, new Date(exp).toISOString());
+    else localStorage.removeItem(SESSION_EXPIRES_KEY);
+  } catch { /* 저장 불가 환경 */ }
+}
+
+export function clearBrowserSession(notice = '') {
+  try {
+    localStorage.removeItem('hwpx.token');
+    localStorage.removeItem(SESSION_EXPIRES_KEY);
+  } catch { /* 저장 불가 환경 */ }
+  state.token = '';
+  state.sessionExpiresAt = null;
+  state.sessionNotice = notice;
+}
+
+let authExpiredHandler = null;
+export function setAuthExpiredHandler(fn) { authExpiredHandler = typeof fn === 'function' ? fn : null; }
+export function notifyAuthExpired(message = '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.') {
+  if (authExpiredHandler) authExpiredHandler(message);
+}
+
+export async function exchangeBrowserSession(rawToken, config = state.config) {
+  const clean = String(rawToken || '').trim();
+  if (!clean) throw Object.assign(new Error('토큰이 올바르지 않습니다'), { code: 'unauthorized', status: 401 });
+  if (!isBrowserSessionEnabled(config)) return { mode: 'token', token: clean, expiresAt: null };
+  const r = await fetch('/api/auth/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(PAGES_HOST ? { [PAGES_HOST_HEADER]: 'github-pages' } : {}) },
+    body: JSON.stringify({ token: clean }),
+  });
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : null;
+  if (!r.ok) throw Object.assign(new Error((data && data.message) || `${r.status}`), { code: data && data.error, status: r.status, data });
+  return { mode: data?.mode || 'session', token: data?.token || clean, expiresAt: parseSessionExpiresAt(data?.expiresAt) };
+}
 
 export async function api(path, { method = 'GET', body, raw, headers = {}, signal, keepalive } = {}) {
   const h = { Authorization: `Bearer ${state.token}`, ...(PAGES_HOST ? { [PAGES_HOST_HEADER]: 'github-pages' } : {}), ...headers };
@@ -12,7 +107,12 @@ export async function api(path, { method = 'GET', body, raw, headers = {}, signa
   const r = await fetch(path, { method, headers: h, body, signal, keepalive });
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.arrayBuffer();
-  if (!r.ok) throw Object.assign(new Error((data && data.message) || `${r.status}`), { code: data && data.error, status: r.status, data });
+  if (!r.ok) {
+    if (r.status === 401 && state.me && (data?.error === 'SESSION_EXPIRED' || isSessionToken(state.token))) {
+      notifyAuthExpired(data?.message || '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+    }
+    throw Object.assign(new Error((data && data.message) || `${r.status}`), { code: data && data.error, status: r.status, data });
+  }
   return data;
 }
 

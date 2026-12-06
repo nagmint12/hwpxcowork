@@ -31,8 +31,12 @@ import { tocRegions, physicalParas, regionXml, replaceRegion, docBytesSync, cont
 import { readZipSync } from '../engine/zip-sync.js';
 import { agencySkillOn, agencySkillFromConfig, setAgencySkill } from './agency-flag.js';
 import { planTableLook, applyTableLook } from '../engine/agency/table-look.js';
+import { indexAgencySlots } from '../engine/agency/field-slots.js';
+import { recoverSkeletonSlots } from '../engine/agency/skeleton.js';
 import { TableLookSchema, namedSkeleton } from './agency-look.js';
 import { maskText } from './agency-skill.js';
+import { exampleNumber, exampleResource, slotsForExample } from './agency-example.js';
+import { ServiceError } from './service-error.js';
 import { refreshTocInEngine, createTocInEngine, lineCountsInEngine, hwpToHwpxInEngine, visiblePagesInEngine } from './toc-engine.js';
 import { tutorialConfig, shareAgentMatches } from './tutorial.js';
 import { legacyTutorialFolder, legacyTutorialTemplate } from './tutorial-catalog.js';
@@ -99,36 +103,47 @@ function skillResourceSync(bytes, resource, skeletonName) {
   if (mains.length !== 1) throw fail('SKILL.md 가 하나 있는 스킬 묶음이 필요합니다');
   const root = mains[0].slice(0, mains[0].lastIndexOf('/') + 1);
   // [hwpx-cowork] 2026-12-04 직접 제안·기존 대기 제안도 뼈대 이름과 실제 묶음 파일의 대응을 검사한다.
+  let skeleton, skeletonManifest;
   if (skeletonName != null) {
-    let manifest;
-    try { manifest = JSON.parse(Buffer.from(zip.files.get(root + 'agency/manifest.json')).toString('utf8')); }
+    try { skeletonManifest = JSON.parse(Buffer.from(zip.files.get(root + 'agency/manifest.json')).toString('utf8')); }
     catch { throw fail('뼈대가 등록된 기관 서식 묶음이 필요합니다'); }
     let named;
-    try { named = namedSkeleton(Array.isArray(manifest?.skeletons) ? manifest.skeletons : [], skeletonName); }
+    try { named = namedSkeleton(Array.isArray(skeletonManifest?.skeletons) ? skeletonManifest.skeletons : [], skeletonName); }
     catch (e) { throw fail(e.message); }
     if (resource !== named.resource) throw fail('뼈대 이름과 요청한 파일이 다릅니다');
+    skeleton = named.meta;
   }
   const data = zip.files.get(root + resource);
   if (data == null) throw fail(`스킬 안에 ${resource} 가 없습니다(있는 자료: ${names.filter((n) => n.startsWith(root)).map((n) => n.slice(root.length)).slice(0, 20).join(', ')})`);
   if (data.length > 8 * 1048576) throw fail('스킬 자료 하나는 8MB까지 읽을 수 있습니다');
   // [hwpx-cowork] 2026-12-03 자동 자리 치환은 학습 때 등록한 이름에만 적용한다. 다른 skill 자료의 중괄호는 본문이다.
-  const slotNames = new Set();
+  let slotItems = skeleton?.slots;
+  if (skeleton && !Array.isArray(slotItems)) {
+    const n = Number(skeleton.example) || 1;
+    const sample = zip.files.get(root + exampleResource(n));
+    if (sample && sample.length <= 8 * 1048576)
+      slotItems = recoverSkeletonSlots(sample, data, skeleton, slotsForExample(skeletonManifest.slots, n));
+  }
   // [hwpx-cowork] 2026-12-04 역할 스타일 이름(manifest.styles) — 묶음의 HWPX 에서 스타일을 들여올 때 그 이름만(engine/page-layout.js styles import)
   const roleStyles = new Set();
+  let scopedRoles = false;
   const manifest = /^agency\/[^/]+\.hwpx$/.test(resource) && zip.files.get(root + 'agency/manifest.json');
   if (manifest) {
     let m;
     try { m = JSON.parse(Buffer.from(manifest).toString('utf8')); }
     catch { if (resource === 'agency/example.hwpx') throw fail('기관 서식 skill의 자리 목록을 읽지 못했습니다.'); m = null; }
-    if (resource === 'agency/example.hwpx') for (const s of m?.slots || []) slotNames.add(s.name);
-    for (const s of Array.isArray(m?.styles) ? m.styles : []) if (typeof s?.name === 'string' && s.name) roleStyles.add(s.name);
+    const styles = Array.isArray(m?.styles) ? m.styles : [];
+    const number = exampleNumber(resource);
+    slotItems = slotsForExample(m?.slots, number);
+    scopedRoles = number !== null && styles.some(s => s?.example > 1);
+    for (const s of styles) {
+      if (typeof s?.name === 'string' && s.name && (!scopedRoles || (Number(s.example) || 1) === number)) roleStyles.add(s.name);
+    }
   }
-  return { bytes: Buffer.from(data), slotNames, roleStyles };
+  return { bytes: Buffer.from(data), slots: indexAgencySlots(slotItems), roleStyles: scopedRoles || roleStyles.size ? roleStyles : null };
 }
 
-export class ServiceError extends Error {
-  constructor(code, message, status = 400, extra = null) { super(message); this.code = code; this.status = status; if (extra) this.extra = extra; }
-}
+export { ServiceError };
 
 /**
  * 문서 대화 모드에 맞춘 서버 AI(예전 길 — 최종 JSON) 결과: 질문 = 답(요약)만, 검토 = 의견 메모만(2026-11-29 — server/chat.js).
@@ -2935,7 +2950,7 @@ export class Service {
     } else if (type === 'page_layout') {
       const ops = normalizePageLayoutOps(inp.pageLayout?.ops);
       // [hwpx-cowork] 2026-12-04 MCP 밖에서 직접 내는 제안도 기관 서식 스위치를 확인한다.
-      if (!agencySkillOn() && ops.some(op => op.op === 'skeleton' || (op.op === 'table_like' && op.edits)))
+      if (!agencySkillOn() && ops.some(op => op.op === 'skeleton' || (op.op === 'table_like' && op.edits) || op.outline_from || op.page_parts_from))
         throw new ServiceError('BAD_ARGS', '기관 서식 기능이 꺼져 이 제안을 만들 수 없습니다');
       // [hwpx-cowork] 2026-12-04(사용자 결정): skill 묶음 예시 범위 끼워 넣기는 현행대로 받는다(잠시 넣었던 거절을 되돌림)
       const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
@@ -3253,7 +3268,8 @@ export class Service {
     const resource = op?.resource ? skillResourceSync(bytes, op.resource, op.op === 'skeleton' ? op.name : null) : null;
     try {
       const doc = new HwpxDoc(containerFromBytesSync(resource?.bytes || bytes));
-      if (resource) { doc.agencySlotNames = resource.slotNames; doc.agencyRoleStyles = resource.roleStyles; }
+      doc.agencySlots = resource?.slots ?? { names: new Set(), refs: new Map() };
+      if (resource) doc.agencyRoleStyles = resource.roleStyles;
       return doc;
     }
     catch (e) {
@@ -4324,7 +4340,11 @@ export class Service {
         const now = pageLayoutState(doc, ops, agencySkillOn());
         if (state.styles !== now.styles) throw new ServiceError('STALE', '제안 뒤 스타일 정의나 사용 문단이 바뀌었습니다. 스타일을 다시 읽고 제안하세요.', 409);
         if (!state.localCodes && now.parts !== state.parts) throw new ServiceError('STALE', '제안한 뒤 구역 구성(구역 수·용지·여백·머리말·꼬리말·쪽 번호·바탕쪽)이 바뀌었습니다. get_page_layout으로 다시 읽고 제안하세요.', 409);
-        if ((now.sizes ?? null) !== (state.sizes ?? null)) throw new ServiceError('STALE', '제안한 뒤 문단이 늘거나 줄었습니다 — 이 쪽 구성 제안은 구역 나누기·합치기 뒤의 문단 주소를 써서 따라 옮길 수 없습니다. 다시 요청하세요.', 409);
+        if (now.runningAnchors !== state.runningAnchors) throw new ServiceError('STALE', '제안한 뒤 머리말·꼬리말이 놓인 문단이 달라졌습니다. 다시 읽고 제안하세요.', 409);
+        if ((now.sizes ?? null) !== (state.sizes ?? null)) {
+          const message = now.runningAnchors ? '제안한 뒤 문단이 늘거나 줄었습니다. 머리말·꼬리말을 놓을 문단 번호를 다시 읽고 제안하세요.' : '제안한 뒤 문단이 늘거나 줄었습니다 — 이 쪽 구성 제안은 구역 나누기·합치기 뒤의 문단 주소를 써서 따라 옮길 수 없습니다. 다시 요청하세요.';
+          throw new ServiceError('STALE', message, 409);
+        }
         if ((now.objects ?? null) !== (state.objects ?? null)) throw new ServiceError('STALE', '제안한 뒤 옮길 글상자·도형이 바뀌었습니다. 다시 요청하세요.', 409);
         // [hwpx-cowork] 2026-12-04 조판 부호 고치기·지우기가 가리킨 부호가 그새 바뀌거나 사라짐(engine/page-layout.js pageLayoutState codes)
         if ((now.codes ?? null) !== (state.codes ?? null)) throw new ServiceError('STALE', '제안한 뒤 고칠 조판 부호가 바뀌었거나 없어졌습니다. read(view=codes)로 다시 읽고 제안하세요.', 409);

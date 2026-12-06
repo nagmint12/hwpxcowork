@@ -72,16 +72,20 @@ test('꺼짐(기본) 임시 서버: features 없음 · guide skill 없음 · /�
     const refused = JSON.parse(textOf(await call('edit',{doc_id:d.id,request_id:r.rid,expected_attempt:1,ops:[
       {op:'table',after:'s0/p0',rows:[['칸']],look:{kind:'grid',body:{cells:[{}]}},total_row:false},
       {op:'figure',after:'s0/p0',attachment_id:'a1',image:'로고'},
-      {op:'table_edit',table:'s0/p1#t0',ops:[{op:'fill',gradient:{colors:['#000000','#FFFFFF']}}]}
+      {op:'table_edit',table:'s0/p1#t0',ops:[{op:'fill',gradient:{colors:['#000000','#FFFFFF']}}]},
+      {op:'section',section:0,page_parts_from:{attachment_id:'a1',section:0}},
+      {op:'insert',after:'s0/p0',paragraphs:[{text:'새 글',writing:{attachment_id:'a1',role:'본문'}}]},
+      {op:'table',after:'s0/p0',rows:[['칸']],notes:'주: 내용',notes_writing:{attachment_id:'a1',role:'주석'}},
     ]})));
-    assert.equal(refused.failed.length,3);
+    assert.equal(refused.failed.length,6);
     const simple = await A(`${D}/proposals`,{method:'POST',body:{type:'table',afterRef:'s0/p0',table:{rows:[['보통 표']],look:{kind:'fixed',header_rows:0},pageBreakBefore:true}}});
     assert.equal(simple.table.headerRows,1);
     assert.equal(simple.table.look,undefined);
     assert.equal(simple.table.pageBreakBefore,undefined);
     // [hwpx-cowork] 2026-12-04 직접 제안에서도 스위치를 확인하고 사용할 수 없는 후속 편집을 성공으로 내놓지 않는다.
     for (const body of [{ type:'table', afterRef:'s0/p0',table:{rows:[['칸']],edits:[{op:'fill',color:'#FF0000'}]} },
-      { type:'page_layout',pageLayout:{ops:[{op:'skeleton',after:'s0/p0',name:'상자',attachment_id:'a1',resource:'agency/skeletons/skeleton-1.hwpx'}]} }]) {
+      { type:'page_layout',pageLayout:{ops:[{op:'skeleton',after:'s0/p0',name:'상자',attachment_id:'a1',resource:'agency/skeletons/skeleton-1.hwpx'}]} },
+      { type:'page_layout',pageLayout:{ops:[{op:'section',section:0,page_parts_from:{attachment_id:'a1',section:0}}]} }]) {
       const denied = await A.res(`${D}/proposals`, { method:'POST', body });
       assert.ok(denied.status >= 400 && denied.status < 500);
       assert.match(JSON.stringify(denied.data), /기관 서식 기능이 꺼져/);

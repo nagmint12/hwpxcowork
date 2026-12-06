@@ -28,6 +28,8 @@ import { readPreview, PREVIEW_GUIDE } from './preview.js';   // [hwpx-cowork] 20
 import { readImages } from './pictures.js';   // [hwpx-cowork] 2026-12-04 read(view='images')
 import { SKILL_OPS, SkillSaveSchema, SkillUpdateSchema, SKILL_BRIEF, SKILL_GUIDE, runSkillOp, maskText } from '../agency-skill.js';
 import { agencySkillOn } from '../agency-flag.js';
+import { readAgencyProfile } from '../agency-example.js';
+import { resolveWritingOps } from '../agency-writing.js';
 import { openSkillArchive } from '../skill-archive.js';
 
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
@@ -184,11 +186,11 @@ function compactReports(reports) {
   // numbers = 숫자 토큰 보존 검사를 지난 수(붙거나 갈라지면 제안이 만들어지지 않는다)
   const bgText = (b) => (!b ? null : [b.removed ? `${n(b.removed)}장 지움` : '', b.behind ? `${n(b.behind)}장 글 뒤로${b.content ? `(내용으로 보여 지우지 않음 ${n(b.content)}장)` : ''}` : ''].filter(Boolean).join(' · ') || null);
   const coverText = (c) => (!c?.count ? null : `글 앞 개체 ${n(c.count)}개가 옮긴 글 영역에 겹친다(${c.items.map((x) => `${x.ref} ${x.name} ${x.mm}mm`).join(' · ')}${c.count > c.items.length ? ' …' : ''}) — 글을 가릴 수 있다: remove_rest 로 지우거나, 쪽 배경이면 background:'behind'`);
-  return (reports || []).map((r) => (r.skeleton ? dropEmpty({ skeleton: r.skeleton, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, into_empty: r.into_empty || null,
+  return (reports || []).map((r) => (r.skeleton ? dropEmpty({ skeleton: r.skeleton, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, charts: r.charts || null, into_empty: r.into_empty || null,
       edited: r.edited?.length ? r.edited.map((e) => e.table) : null })   // [hwpx-cowork] 2026-12-04 XML 뼈대 넣기
     : r.like ? dropEmpty({ table: r.table, like: r.like, rows: r.rows, cols: r.cols, after: r.after })   // 2026-12-03 예시 표 모양 새 표(table_like)
     // [hwpx-cowork] 2026-12-03 작성자가 최종 호출에서 빠진 자리를 확인할 수 있게 엔진이 찾은 이름도 넘긴다.
-    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first, unfilled_slots: r.unfilled_slots })
+    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, charts: r.charts || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first, unfilled_slots: r.unfilled_slots })
     : dropEmpty({ tables: r.tables, paragraphs: r.paragraphs, removed: r.removed, removed_rest: r.removedRest || null, kept: r.kept || null,
     backgrounds: bgText(r.backgrounds), warning: coverText(r.covering),
     dropped: r.dropped.length ? { count: r.dropped.length, why: [...new Set(r.dropped.map((d) => d.why))].join('·'), sample: r.dropped.slice(0, 5).map((d) => clip(d.text, 20)) } : null,
@@ -285,7 +287,7 @@ export const agentServiceMethods = {
    * 읽기 보기 → { text } | { content }(그림 첨부).
    * view: text(기본) · layout · outline · map · tables · objects · format · memos · proposals · changes · fields · figures · attachments · attachment · page · guide · history · requests · preview(쪽 그림 — server/mcp2/preview.js)
    */
-  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, session = null } = {}, user) {
+  async agentRead(id, { view = 'text', at = null, find = null, cursor = null, maxChars = null, item = null, detail = null, status = null, kinds = null, comparisonIds = null, session = null } = {}, user) {
     const limit = Math.max(1000, Math.min(Number(maxChars) || 20000, this.mcpLimit() - 600));
     // [hwpx-cowork 2026-12-01] 꼬리 넘김: 한도 바로 뒤에 남는 글이 한도의 1/4 이하면 이번 응답에 함께 준다(글자 수를 따로 주지 않은 읽기만, 응답 한도 안에서).
     // 운영 실행 4건 모두 21,618자 첨부를 20,000자에서 끊어 남은 1,473자를 받으려고 읽기를 한 번 더 불렀고(한 건은 그 때문에 모델 호출이 한 번 늘었다 — 입력 3.2만 토큰),
@@ -295,6 +297,7 @@ export const agentServiceMethods = {
     const paged = ['text', 'layout', 'outline', 'tables', 'objects'];
     const targets = view === 'targets';
     if (kinds && !targets) throw new ServiceError('BAD_ARGS', "kinds는 read(view='targets')에서 사용합니다");
+    if (comparisonIds && view !== 'style_profile') throw new ServiceError('BAD_ARGS', "comparison_ids는 read(view='style_profile')에서 사용합니다");
     // 앞 대화(v3 — 2026-11-30): 대화 차례 요청의 앞 차례를 필요할 때 읽는다. id = 그 요청 번호
     if (view === 'chat') {
       const rid = Number(item);
@@ -486,6 +489,7 @@ export const agentServiceMethods = {
     if (view === 'preview') return readPreview(this, id, { at, item, status, detail });
     // [hwpx-cowork] 2026-12-04 그림 목록(server/mcp2/pictures.js) — 자리·크기·모양 대조(다른 HWPX 첨부와)·그림 모음 PNG. id = 첨부 aid(없으면 이 문서)
     if (view === 'images') return readImages(this, id, { item });
+    if (view === 'style_profile' && agencySkillOn()) return readAgencyProfile(this, id, { at, item, comparisonIds }, user);
     if (view === 'attachments') return compact(await this.listAttachments(id));
     if (view === 'attachment') {
       if (!item) throw new ServiceError('BAD_ARGS', "view='attachment' 는 id 에 첨부 aid 를 줍니다(read view='attachments')");
@@ -642,6 +646,10 @@ export const agentServiceMethods = {
         const bad = parsed.ok.find((x) => x.name !== 'memo');
         if (bad) return nothing([{ index: bad.index, error: `ops[${bad.index}] ${bad.name}: ${CHAT_REVIEW_BLOCK}` }]);
       }
+    }
+    if (agencySkillOn()) {
+      const errors = await resolveWritingOps(this, id, parsed.ok, user);
+      if (errors.length) return nothing(errors);
     }
     const author = this.authorName(user, agent);
     // [hwpx-cowork] 2026-12-04 스타일 빌려쓰기(사용자 원칙 — 기관 서식 skill 이 이 요청·문서에 쓰일 때만): style 위에 따로 적은 서식은 그대로 반영하고 영수증에 참고로만 알린다(server/mcp2/ops.js borrowStyles — 서버가 빼지 않는다, 사용자 지시)

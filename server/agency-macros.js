@@ -1,13 +1,31 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { HwpxDoc } from '../engine/doc.js';
 import { containerFromBytesSync, docBytesSync } from '../engine/toc.js';
-import { applyFill, extractSnippet } from '../engine/agency/snippet.js';
+import { applyFill, clearSlotMarks, extractSnippetDoc } from '../engine/agency/snippet.js';
+import { indexAgencySlots } from '../engine/agency/field-slots.js';
+import { recoverSkeletonSlots } from '../engine/agency/skeleton.js';
 import { attr, escapeText, scan } from '../engine/xmlscan.js';
 import { editorEngine } from './toc-engine.js';
 import { applyTableLook, extractTableLook } from '../engine/agency/table-look.js';
 import { tableGeometry } from '../engine/table-edit.js';
 import { openSkillArchive } from './skill-archive.js';
+import { exampleResource, slotsForExample } from './agency-example.js';
+
+// [hwpx-cowork] 2026-12-05 불변 .skill 아카이브(sha256) 단위 LRU 캐시 — 매크로 단추 클릭·목록 확인의 반복 ZIP/HWPX 재파싱 제거
+function makeLru(limit) {
+  const m = new Map();
+  return {
+    get(k) { if (!m.has(k)) return undefined; const v = m.get(k); m.delete(k); m.set(k, v); return v; },
+    set(k, v) { if (m.has(k)) m.delete(k); m.set(k, v); if (m.size > limit) m.delete(m.keys().next().value); return v; },
+  };
+}
+const derivedCache = makeLru(32);
+const fragmentCache = makeLru(64);
+const lookCache = makeLru(64);
+const shaOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
+let _blankBytes = null;
 
 // AI가 고르는 것은 예시 주소와 고정할 칸이다. 실행 시에는 저장한 HWPX 조각이나 측정값만 사용한다.
 const name = z.string().trim().min(1).max(60).regex(/^[^\r\n\t]+$/);
@@ -27,7 +45,7 @@ const fragmentPath = i => 'agency/macros/' + i + '.hwpx';
 const sizeLimit = 8 * 1048576;
 const isFragment = kind => kind === 'table' || kind === 'toc';
 const load = bytes => new HwpxDoc(containerFromBytesSync(bytes));
-const blankBytes = () => fs.readFileSync(new URL('./templates/blank.hwpx', import.meta.url));
+const blankBytes = () => (_blankBytes ??= fs.readFileSync(new URL('./templates/blank.hwpx', import.meta.url)));
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_MACRO', status: 400 });
 
 function tableParagraph(doc, spec) {
@@ -77,7 +95,7 @@ function sameTextAdvances(header, charPr, before, after) {
 function makeFragment(doc, spec) {
   const opts = spec.kind === 'table' ? tableParagraph(doc, spec) : { from: spec.from, to: spec.to };
   const isToc = spec.kind === 'toc';
-  const snippet = load(extractSnippet(doc, { ...opts, retainSourceLines: isToc }).bytes);
+  const snippet = extractSnippetDoc(doc, { ...opts, retainSourceLines: isToc }).doc;
   return cleanFragment(snippet, { isToc, spec, doc });
 }
 
@@ -167,9 +185,9 @@ async function readMacroEntries(archive, fragments = false) {
   return entries;
 }
 
-export async function loadMacros(bytes, { fragments = false } = {}) {
+export async function loadMacros(bytes, { fragments = false, archive = null } = {}) {
   // [hwpx-cowork] 2026-12-04 기관 서식의 앞 판에서 매크로를 이어 받을 때도 실제 해제 크기를 확인한다.
-  return readMacroEntries(await openSkillArchive(bytes, { bounded: true }), fragments);
+  return readMacroEntries(archive || await openSkillArchive(bytes, { bounded: true }), fragments);
 }
 
 export async function macroPayload(bytes, index) {
@@ -244,9 +262,15 @@ export function pageNumberLabel(v) {
   return [POSITION_NAMES[v.position], look, v.start ? `${v.start}부터` : '앞 구역에 이어 매김'].join(' · ');
 }
 
-/** 묶음 → { buttons(화면용), entries(실행용 — 자리 정보 포함) }. 기관 서식 묶음이 아니면 예전 매크로만 */
-export async function deriveMacros(bytes) {
-  const archive = await openSkillArchive(bytes, { bounded: true });
+/** 묶음 → { buttons(화면용), entries(실행용 — 자리 정보 포함), archive }. 기관 서식 묶음이 아니면 예전 매크로만 */
+export async function deriveMacros(bytes, { sha = null, archive: opened = null, needArchive = true } = {}) {
+  const key = sha || (bytes ? shaOf(bytes) : null);
+  const hit = key ? derivedCache.get(key) : null;
+  if (hit) {
+    const archive = needArchive ? (opened || await openSkillArchive(bytes, { bounded: true })) : null;
+    return { buttons: hit.buttons, entries: hit.entries, archive };
+  }
+  const archive = opened || await openSkillArchive(bytes, { bounded: true });
   const has = (p) => archive.resources.some((r) => r.path === p);
   let manifest = {};
   if (has('agency/manifest.json')) { try { manifest = JSON.parse((await archive.read('agency/manifest.json')).text) || {}; } catch { manifest = {}; } }
@@ -263,25 +287,35 @@ export async function deriveMacros(bytes) {
   // 표만 든 뼈대는 표 단추 하나(만들기 = 그 뼈대 그대로), 글·그림이 함께 든 뼈대는 [넣기] 단추 + 그 표의 표 단추(만들기 = 그 표만).
   const tableButtons = [];
   for (const k of skeletons) {
-    let top = []; let pure = false;
+    let top = []; let pure = false; let slots = k.slots;
     try {
-      const d = load((await archive.read('agency/skeletons/' + k.file)).bytes);
+      const { bytes } = await archive.read('agency/skeletons/' + k.file);
+      const d = load(bytes);
       top = d.tables().filter((t) => TOP_TABLE.test(t.key));
       if (top.length === 1) {
         const host = /^s\d+\/p\d+/.exec(top[0].key)[0];
         pure = d.paragraphs({ nested: false }).every((p) => p.ref === host || !String(p.text || '').trim());
       }
+      if (!Array.isArray(slots)) {
+        const n = Number(k.example) || 1, path = exampleResource(n);
+        const prior = slotsForExample(manifest.slots, n);
+        if (prior.length && has(path)) slots = recoverSkeletonSlots((await archive.read(path)).bytes, bytes, k, prior);
+      }
     } catch { top = []; }
     const use = String(k.use || '');
     if (top.length === 1 && pure) {
-      tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'skeleton', file: k.file, table: top[0].key, use: [use, TABLE_USE].filter(Boolean).join(' — '), ...(typeof k.lead === 'string' ? { lead: k.lead } : {}) });
+      tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'skeleton', file: k.file, table: top[0].key, slots, use: [use, TABLE_USE].filter(Boolean).join(' — '), ...(typeof k.lead === 'string' ? { lead: k.lead } : {}) });
       continue;
     }
-    entries.push({ name: unique(k.name, 'skeleton'), kind: 'skeleton', use, ...(typeof k.lead === 'string' ? { lead: k.lead } : {}), file: k.file });
-    if (top.length === 1) tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'table', file: k.file, table: top[0].key, use: TABLE_USE });
+    entries.push({ name: unique(k.name, 'skeleton'), kind: 'skeleton', use, ...(typeof k.lead === 'string' ? { lead: k.lead } : {}), file: k.file, slots });
+    if (top.length === 1) tableButtons.push({ name: k.name, kind: 'table', source: 'skeleton', insert: 'table', file: k.file, table: top[0].key, slots, use: TABLE_USE });
   }
   for (const t of Array.isArray(manifest.tables) ? manifest.tables : []) {
-    if (t && typeof t.name === 'string') tableButtons.push({ name: t.name, kind: 'table', source: 'look', insert: 'table', look: t.name, from: typeof t.from === 'string' ? t.from : null, example: Number(t.example) || 1, lookKind: t.kind, header_rows: Number(t.header_rows) || null, use: TABLE_USE });
+    if (t && typeof t.name === 'string') {
+      const example = Number(t.example) || 1;
+      const slots = slotsForExample(manifest.slots, example);
+      tableButtons.push({ name: t.name, kind: 'table', source: 'look', insert: 'table', look: t.name, from: typeof t.from === 'string' ? t.from : null, example, slots, lookKind: t.kind, header_rows: Number(t.header_rows) || null, use: TABLE_USE });
+    }
   }
   for (const x of tableButtons) entries.push({ ...x, name: unique(x.name, 'table') });
   // 용지·여백·쪽 번호(구역마다 — 예시에서 읽은 값이 있을 때만)
@@ -297,12 +331,31 @@ export async function deriveMacros(bytes) {
   try { legacy = await readMacroEntries(archive); } catch { legacy = []; }
   legacy.forEach((m, i) => entries.push({ name: unique(m.spec.name, m.spec.kind), kind: m.spec.kind, legacy: i, ...(m.page ? { page: m.page } : {}) }));
   const buttons = entries.map(({ name, kind, use, lead, source, insert, page, section, label }) => ({ name, kind, ...(use != null ? { use } : {}), ...(lead ? { lead } : {}), ...(source ? { source } : {}), ...(insert ? { insert } : {}), ...(page ? { page } : {}), ...(section != null ? { section } : {}), ...(label ? { label } : {}) }));
-  return { buttons, entries, archive };
+  if (key) derivedCache.set(key, { buttons, entries });
+  return { buttons, entries, archive: needArchive ? archive : null };
+}
+
+/** [hwpx-cowork] 2026-12-05 매크로 조각·표 꼴 캐시 조회(같은 아카이브 sha·항목이면 재계산 생략) */
+export async function cachedMacroFragment(sha, key, compute) {
+  const k = sha ? `${sha}:${key}` : null;
+  if (k) { const hit = fragmentCache.get(k); if (hit) return { ...hit, bytes: Buffer.from(hit.bytes) }; }
+  const out = await compute();
+  if (k && out?.bytes) fragmentCache.set(k, { ...out, bytes: Buffer.from(out.bytes) });
+  return out;
+}
+export async function cachedMacroLook(sha, key, compute) {
+  const k = sha ? `${sha}:${key}` : null;
+  if (k) { const hit = lookCache.get(k); if (hit) return structuredClone(hit); }
+  const out = await compute();
+  if (k && out) lookCache.set(k, structuredClone(out));
+  return out;
 }
 
 /** 뼈대 HWPX → 편집기 붙여넣기 조각(예전 table·toc 조각과 같은 꼴 — 빈 문서 + insertDocumentAfter, 구역 정의 문단은 합친다) */
-export function skeletonFragment(bytes) {
-  const out = cleanFragment(load(bytes), { spec: { kind: 'skeleton' } });
+export function skeletonFragment(bytes, items) {
+  const doc = load(bytes);
+  if (items?.length) clearSlotMarks(doc, [], { slots: indexAgencySlots(items) });
+  const out = cleanFragment(doc, { spec: { kind: 'skeleton' } });
   return out.bytes;
 }
 
@@ -329,9 +382,20 @@ function tableOnlyFragment(doc, key) {
   const { sec, t } = doc._tableTarget(key);
   const p = t.owner;
   const paragraphXml = sec.xml.slice(p.start, sec.tokens[p.openTok].end) + '<hp:run charPrIDRef="0">' + sec.xml.slice(t.start, t.end) + '</hp:run></hp:p>';
-  const snippet = load(extractSnippet(doc, { from: /^s\d+\/p\d+/.exec(t.ref)[0], paragraphXml }).bytes);
+  const snippet = extractSnippetDoc(doc, { from: /^s\d+\/p\d+/.exec(t.ref)[0], paragraphXml }).doc;
   return cleanFragment(snippet).bytes;
 }
+
+function clearTableSlots(doc, key, items, headerRows = null) {
+  if (!items?.length) return;
+  const { sec, t } = doc._tableTarget(key);
+  const ranges = headerRows === null ? [t] : t.cells.filter(c => c.row < headerRows);
+  clearSlotMarks(doc, [], {
+    slots: indexAgencySlots(items),
+    inScope: (section, p) => section === sec && ranges.some(c => p.start >= c.start && p.end <= c.end),
+  });
+}
+
 /**
  * [hwpx-cowork] 2026-12-04 표 단추의 '만들기'(커서가 표 밖일 때) → { bytes, insert }.
  * 뼈대 표 = 그 뼈대(표만 든 뼈대) 또는 그 표만. 배운 꼴 = 묶음의 예시 사본(가린 사본 — 회차별 글은 자리 이름) 의 그 표: 고정 꼴은 그대로(고정 글·칸 그림째),
@@ -340,18 +404,21 @@ function tableOnlyFragment(doc, key) {
 export async function tableCreateFragment(archive, entry) {
   if (entry.source === 'skeleton') {
     const bytes = (await archive.read('agency/skeletons/' + entry.file)).bytes;
-    if (entry.insert === 'skeleton') return { bytes: skeletonFragment(bytes), insert: 'skeleton' };
-    return { bytes: tableOnlyFragment(load(bytes), entry.table), insert: 'table' };
+    if (entry.insert === 'skeleton') return { bytes: skeletonFragment(bytes, entry.slots), insert: 'skeleton' };
+    const doc = load(bytes);
+    clearTableSlots(doc, entry.table, entry.slots);
+    return { bytes: tableOnlyFragment(doc, entry.table), insert: 'table' };
   }
   const has = (p) => archive.resources.some((r) => r.path === p);
-  const file = entry.example === 2 && has('agency/example-2.hwpx') ? 'agency/example-2.hwpx' : 'agency/example.hwpx';
+  const file = exampleResource(entry.example ?? 1);
   if (!entry.from || !has(file)) throw invalid('묶음에 그 표의 예시가 없습니다. ' + entry.look);
   const doc = load((await archive.read(file)).bytes);
   const key = /#t\d+$/.test(entry.from) ? entry.from : entry.from + '#t0';
   let tbl = null; try { tbl = doc.tables().find((x) => x.key === key) || null; } catch { tbl = null; }
   if (!tbl) throw invalid('예시에서 그 표를 찾을 수 없습니다. ' + entry.from);
-  if (entry.lookKind === 'grid') {
-    const hr = Math.min(Math.max(1, entry.header_rows || 1), tbl.rows - 1);
+  const hr = entry.lookKind === 'grid' ? Math.min(Math.max(1, entry.header_rows || 1), tbl.rows - 1) : null;
+  clearTableSlots(doc, key, entry.slots, hr);
+  if (hr !== null) {
     // [hwpx-cowork] 2026-12-04 예시 본문 줄 높이는 그 글 양으로 늘어난 값(7~96mm)이다 — 비운 새 줄은 예시 본문 줄 가운데 가장 낮은 높이(한 줄)로.
     // 한/글 칸 높이는 '적어도'라 글을 치면 다시 늘어난다
     let bodyMm = null;

@@ -55,6 +55,11 @@
     "maxBytes": 52428800,
     "maxTextChars": 200000
   },
+  "accounts": {
+    "browserSession": {
+      "ttlMinutes": 120
+    }
+  },
   "agents": {
     "leaseMinutes": 15,
     "othersCanTake": false

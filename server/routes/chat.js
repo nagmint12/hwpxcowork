@@ -49,7 +49,12 @@ export function installChatRoutes({ app, auth, wrap, chat, raw, bodyBytes, safeD
   }));
   // [hwpx-cowork] 2026-12-04 문서에 지정한 기관 서식 skill(그 문서의 모든 AI 요청에 실린다)
   app.get('/api/docs/:id/agency-skill', auth, (req, res, next) => (agencySkillOn() ? next() : res.sendStatus(404)), wrap(async (req, res) => nostore(res).json(chat.docAgencySkill(req.params.id, req.user))));
-  app.put('/api/docs/:id/agency-skill', auth, (req, res, next) => (agencySkillOn() ? next() : res.sendStatus(404)), wrap(async (req, res) => nostore(res).json(await chat.setDocAgencySkill(req.params.id, req.user, req.body?.sid ?? null))));
+  app.put('/api/docs/:id/agency-skill', auth, (req, res, next) => (agencySkillOn() ? next() : res.sendStatus(404)), wrap(async (req, res) => {
+    // [hwpx-cowork] 2026-12-06 sid 없이 sentences 만 보내면 지정은 그대로(문장 본보기 켬/끔만)
+    const b = req.body || {};
+    const sid = 'sid' in b ? (b.sid ?? null) : ('sentences' in b ? undefined : null);
+    nostore(res).json(await chat.setDocAgencySkill(req.params.id, req.user, sid, { sentences: b.sentences }));
+  }));
   app.put('/api/chat/skills/:sid', auth, wrap(async (req, res) => nostore(res).json(chat.updateSkill(req.user, req.params.sid, req.body || {}))));
   app.delete('/api/chat/skills/:sid', auth, wrap(async (req, res) => nostore(res).json(chat.deleteSkill(req.user, req.params.sid))));
   app.post('/api/chat/skills/:sid/copy', auth, wrap(async (req, res) => nostore(res).json(chat.copySkill(req.user, req.params.sid))));

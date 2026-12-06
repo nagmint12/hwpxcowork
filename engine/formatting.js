@@ -680,10 +680,34 @@ export function styleDetail(doc, s) {
     heading: styleHeading(doc, s), tabs: { autoLeft: attrXml(tab, 'autoTabLeft') === '1', autoRight: attrXml(tab, 'autoTabRight') === '1', stops }, border } };
 }
 
-export function formattingCatalog(doc) {
+// [hwpx-cowork] 2026-12-05 같은 header.xml 반복 조회(스타일 학습·표 꼴 추출·일괄 서식 점검)의 fonts·charProps·paraProps 캐시
+const inspectCaches = new WeakMap();
+function inspectCacheFor(doc) {
+  const header = doc.header; const modern = modernUnits(doc);
+  let c = inspectCaches.get(header);
+  if (!c || c.xml !== header.xml || c.modern !== modern) {
+    c = { xml: header.xml, modern, fonts: null, chars: new Map(), paras: new Map() };
+    if (header && typeof header === 'object') inspectCaches.set(header, c);
+  }
+  return c;
+}
+function cachedFonts(doc, c) { return c.fonts ?? (c.fonts = fonts(doc.header)); }
+function cachedCharProps(doc, c, id) {
+  const k = String(id);
+  if (!c.chars.has(k)) c.chars.set(k, charProps(doc.header, k, cachedFonts(doc, c)));
+  return { ...c.chars.get(k) };
+}
+function cachedParaProps(doc, c, id) {
+  const k = String(id);
+  if (!c.paras.has(k)) c.paras.set(k, paraProps(doc.header, k, c.modern));
+  return { ...c.paras.get(k) };
+}
+
+/** [hwpx-cowork] 2026-12-05 읽기 전용 카탈로그(호출자가 결과를 수정하지 않을 때 structuredClone 생략) */
+export function formattingCatalogReadOnly(doc) {
   const header = doc.header; const modern = modernUnits(doc);
   const previous = catalogs.get(header);
-  if (previous && previous.xml === header.xml && previous.modern === modern) return structuredClone(previous.value);
+  if (previous && previous.xml === header.xml && previous.modern === modern) return previous.value;
   const list = fonts(header);
   const value = {
     styles: styleDefinitions(doc),
@@ -691,16 +715,21 @@ export function formattingCatalog(doc) {
     paragraphProperties: elements(header.xml, 'hh:paraPr').map(t => { const id = attrXml(t.xml, 'id'); return { id, props: paraProps(header, id, modern) }; }),
     fonts: list.map(font => ({ ...font })),
   };
-  if (header && typeof header === 'object') catalogs.set(header, { xml: header.xml, modern, value: structuredClone(value) });
+  if (header && typeof header === 'object') catalogs.set(header, { xml: header.xml, modern, value });
   return value;
 }
 
-export function inspectFormatting(doc, ref) {
-  const { sec, p } = doc.resolve(ref); const chars = Section.visibleChars(p, 'final'); const runs = []; const list = fonts(doc.header);
+export function formattingCatalog(doc) {
+  return structuredClone(formattingCatalogReadOnly(doc));
+}
+
+export function inspectFormatting(doc, ref, { fingerprint: wantFp = true } = {}) {
+  const { sec, p } = doc.resolve(ref); const chars = Section.visibleChars(p, 'final'); const runs = [];
+  const cache = inspectCacheFor(doc);
   for (let i = 0; i < chars.length; i++) {
     const charPrId = chars[i].run?.charPr ?? '0'; const last = runs.at(-1);
     if (last?.charPrId === charPrId) { last.end++; last.text += chars[i].ch; }
-    else runs.push({ start: i, end: i + 1, text: chars[i].ch, charPrId, char: charProps(doc.header, charPrId, list) });
+    else runs.push({ start: i, end: i + 1, text: chars[i].ch, charPrId, char: cachedCharProps(doc, cache, charPrId) });
   }
   const styleId = attr(sec.xml, sec.tokens[p.openTok], 'styleIDRef') ?? '0';
   const paraPrId = attr(sec.xml, sec.tokens[p.openTok], 'paraPrIDRef') ?? '0';
@@ -708,8 +737,8 @@ export function inspectFormatting(doc, ref) {
   const fr = Section.finalRuns(p);
   const emptyCharPrId = chars.length ? null : (fr.find(r => !p.anchors.some(a => a.run === r && a.kind === 'ctrl'))?.charPr ?? fr.at(-1)?.charPr ?? '0');
   const text = chars.map(c => c.ch).join('');
-  const fingerprint = hash({ styleId, paraPrId, runs: runs.map(r => [r.start, r.end, r.charPrId]), emptyCharPrId, semantic: formattingFingerprint(doc, ref) });
-  return { ref, text, length: chars.length, styleId, paraPrId, paragraph: paraProps(doc.header, paraPrId, modernUnits(doc)), runs, emptyCharPrId, ...paragraphBreaks(sec, p), fingerprint };
+  const fingerprint = wantFp ? hash({ styleId, paraPrId, runs: runs.map(r => [r.start, r.end, r.charPrId]), emptyCharPrId, semantic: formattingFingerprint(doc, ref) }) : null;
+  return { ref, text, length: chars.length, styleId, paraPrId, paragraph: cachedParaProps(doc, cache, paraPrId), runs, emptyCharPrId, ...paragraphBreaks(sec, p), ...(wantFp ? { fingerprint } : {}) };
 }
 
 /** cp별 모양을 현재 run에 적용한다. 컨트롤/메모 본문은 범위에 포함시키지 않는다. */
@@ -902,10 +931,20 @@ export function validateTextFormatting(text, { format, runs } = {}) {
 // doc.inlineXml과 같은 XML 문자 정리. CRLF/금지 문자를 좌표 계산에 세지 않는다.
 export function normalizedInsertedText(text) { return decodeEntities(escapeText(String(text).replace(/\r\n/g, '\n'))); }
 
-export function formattingTransaction(doc, operation) {
+export function formattingTransaction(doc, operation, { assets = false } = {}) {
   const header = doc.header.xml; const sections = doc.sections.map(s => s.xml);
+  const archive = assets ? { files: new Map(doc.container.files), order: [...doc.container.order], revision: doc.container.revision } : null;
   try { return operation(); }
-  catch (e) { doc.header.xml = header; doc.sections.forEach((s, i) => { if (s.xml !== sections[i]) s.load(sections[i]); }); throw e; }
+  catch (e) {
+    doc.header.xml = header;
+    doc.sections.forEach((s, i) => { if (s.xml !== sections[i]) s.load(sections[i]); });
+    if (archive && doc.container.revision !== archive.revision) {
+      doc.container.files = archive.files;
+      doc.container.order = archive.order;
+      doc.container.revision++;
+    }
+    throw e;
+  }
 }
 
 export function applyInsertedFormatting(doc, ref, start, text, options, shapeIds) {
@@ -1147,25 +1186,43 @@ export async function copyStyleDefinitionsFrom(doc, source) {
 // 주지 않으면 종전처럼 문서에 있는 이름은 그대로 두고, 값이 원본과 다른 것을 kept[].diff 로 알린다 — 고를 몫은 호출한 쪽(AI)에.
 // 실측(artifacts/agency-skill-macro-20261203/private/round5/run-mcst): 들여오기 꼴을 두 번 틀린 AI 가 역할 스타일 9개를 스스로 정의한 뒤 올바르게 들여왔지만
 // '0개(이미 모두 있음)'만 받아 추측한 값(줄 간격 180%·돋움)이 그대로 남았다.
-export function copyStyleDefinitionsFromSync(doc, source, { only = null, replace = false } = {}) {
+export function copyStyleDefinitionsFromSync(doc, source, options = {}) {
+  const copy = () => copyStyleDefinitions(doc, source, options);
+  return options.importBinaries ? formattingTransaction(doc, copy, { assets: true }) : copy();
+}
+
+function copyStyleDefinitions(doc, source, { only = null, replace = false, importBinaries = false }) {
   const before = doc.header.xml;
-  const { header, imported, remember } = formatImporter(doc, source);
+  const plan = formatImporter(doc, source);
+  const { header, imported, remember, shapeSource } = plan;
   const targetStyles = new Map(elements(doc.header.xml, 'hh:style').map(t => [attrXml(t.xml, 'name'), attrXml(t.xml, 'id')]).filter(([n]) => n));
   const want = only ? new Set([...only].map(String)) : null;
   const added = []; const kept = []; const swaps = [];
-  for (const item of elements(source.header.xml, 'hh:style')) {
-    const name = attrXml(item.xml, 'name');
-    if (want && !want.has(name)) continue;
-    if (!targetStyles.has(name)) { imported('style', attrXml(item.xml, 'id')); added.push(name); continue; }
-    const targetId = targetStyles.get(name);
-    const diff = styleValueDiff(doc, targetId, source, attrXml(item.xml, 'id'));
-    if (!diff.length) continue;
-    if (!replace) { kept.push({ name, diff }); continue; }
-    const now = shape(header, 'style', targetId);
-    const oldPara = attrXml(now, 'paraPrIDRef', '0'); const oldChar = attrXml(now, 'charPrIDRef', '0');
-    const newPara = imported('paraPr', attrXml(item.xml, 'paraPrIDRef', '0')); const newChar = imported('charPr', attrXml(item.xml, 'charPrIDRef', '0'));
-    header.xml = header.xml.replace(now, () => rootAttrs(now, { paraPrIDRef: newPara, charPrIDRef: newChar }));
-    swaps.push({ name, id: targetId, oldPara, oldChar, newPara, newChar, diff });
+  plan.binary = importBinaries ? (id) => doc._importBinary(source, id) : null;
+  try {
+    for (const item of elements(source.header.xml, 'hh:style')) {
+      const name = attrXml(item.xml, 'name');
+      if (want && !want.has(name)) continue;
+      const sourceId = attrXml(item.xml, 'id');
+      if (!targetStyles.has(name)) { imported('style', sourceId); added.push(name); continue; }
+      const targetId = targetStyles.get(name);
+      const now = shape(header, 'style', targetId);
+      const oldPara = attrXml(now, 'paraPrIDRef', '0'); const oldChar = attrXml(now, 'charPrIDRef', '0');
+      const sourcePara = attrXml(item.xml, 'paraPrIDRef', '0'); const sourceChar = attrXml(item.xml, 'charPrIDRef', '0');
+      const diff = styleValueDiff(doc, targetId, source, sourceId);
+      if (importBinaries && !diff.length) {
+        if (semanticShapeHash(doc, 'paraPr', oldPara) !== semanticShapeHash(shapeSource, 'paraPr', sourcePara)) diff.push('문단 상세 정의');
+        if (semanticShapeHash(doc, 'charPr', oldChar) !== semanticShapeHash(shapeSource, 'charPr', sourceChar)) diff.push('글자 상세 정의');
+      }
+      if (!diff.length) continue;
+      if (!replace) { kept.push({ name, diff }); continue; }
+      const newPara = imported('paraPr', sourcePara); const newChar = imported('charPr', sourceChar);
+      if (oldPara === newPara && oldChar === newChar) continue;
+      header.xml = header.xml.replace(now, () => rootAttrs(now, { paraPrIDRef: newPara, charPrIDRef: newChar }));
+      swaps.push({ name, id: targetId, oldPara, oldChar, newPara, newChar, diff });
+    }
+  } finally {
+    plan.binary = null;
   }
   doc.header.xml = header.xml; remember();
   const replaced = swaps.length ? restyleUsers(doc, swaps) : [];
@@ -1174,10 +1231,18 @@ export function copyStyleDefinitionsFromSync(doc, source, { only = null, replace
 
 const STYLE_DIFF_LABEL = { 'paragraph.lineSpacing.value': '줄 간격', 'char.font': '글꼴', 'char.sizePt': '크기', 'char.spacingPct': '자간', 'char.ratioPct': '장평',
   'char.bold': '굵게', 'char.italic': '기울임', 'char.color': '글자 색', 'paragraph.align': '정렬', 'paragraph.indentPt': '들여쓰기', 'paragraph.leftMarginPt': '왼쪽 여백',
-  'paragraph.rightMarginPt': '오른쪽 여백', 'paragraph.spaceBeforePt': '문단 위', 'paragraph.spaceAfterPt': '문단 아래' };
-/** 두 문서의 스타일 값(글자·문단 모양 — 번호·탭·테두리 정의 번호는 빼고) 차이 → ['줄 간격 180→150', '글꼴 돋움→돋움체', …](이 문서 값 → 원본 값) */
+  'paragraph.rightMarginPt': '오른쪽 여백', 'paragraph.spaceBeforePt': '문단 위', 'paragraph.spaceAfterPt': '문단 아래',
+  'paragraph.heading.type': '글머리 종류', 'paragraph.heading.char': '글머리 문자', 'paragraph.heading.level': '문단 번호 수준',
+  'paragraph.heading.format': '문단 번호 종류', 'paragraph.heading.start': '문단 시작 번호', 'paragraph.heading.pattern': '문단 번호 꼴',
+  'paragraph.tabs.stops': '탭 위치', 'paragraph.tabs.autoLeft': '자동 왼쪽 탭', 'paragraph.tabs.autoRight': '자동 오른쪽 탭',
+  'paragraph.border.fill': '문단 테두리 배경' };
 function styleValueDiff(doc, id, source, sourceId) {
-  const pick = (d, sid) => { const s = styleDefinitions(d).find(x => x.id === String(sid)); if (!s) return null; const x = styleDetail(d, s); return { char: x.char, paragraph: { ...x.paragraph, heading: undefined, tabs: undefined, border: undefined } }; };
+  const pick = (d, sid) => {
+    const s = styleDefinitions(d).find(x => x.id === String(sid));
+    if (!s) return null;
+    const { char, paragraph } = styleDetail(d, s);
+    return { char, paragraph };
+  };
   const flat = (o, p = '', out = {}) => { if (o && typeof o === 'object' && !Array.isArray(o)) { for (const [k, v] of Object.entries(o)) if (!/^(id|.*Id|.*IDRef)$/.test(k)) flat(v, p ? `${p}.${k}` : k, out); } else if (o !== undefined) out[p] = JSON.stringify(o); return out; };
   const a = pick(doc, id); const b = pick(source, sourceId);
   if (!a || !b) return [];
@@ -1185,7 +1250,11 @@ function styleValueDiff(doc, id, source, sourceId) {
   const keys = [...new Set([...Object.keys(fa), ...Object.keys(fb)])].filter(k => fa[k] !== fb[k]);
   // 언어별 글꼴(char.fonts.*)도 차이로 센다(바꿀지 정하는 데 — 영문 글꼴만 다른 스타일도 있다). 대표 글꼴이 이미 다르면 글에는 한 번만
   const fontShown = keys.includes('char.font');
-  const show = v => (v === undefined ? '없음' : String(JSON.parse(v)));
+  const show = value => {
+    if (value === undefined) return '없음';
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? value : String(parsed);
+  };
   return keys.filter(k => !(fontShown && /^char\.fonts\./.test(k)))
     .map(k => `${STYLE_DIFF_LABEL[k] || (/^char\.fonts\./.test(k) ? `글꼴(${k.slice('char.fonts.'.length)})` : k)} ${show(fa[k])}→${show(fb[k])}`);
 }
@@ -1221,7 +1290,7 @@ function restyleUsers(doc, swaps) {
 }
 
 /** 임의 XML 없이 기존 스타일을 바탕으로 이름 있는 문단/글자 스타일을 정의한다. */
-export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, update = false, applyToBase = false }) {
+export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, update = false, applyToBase = false, nativeParagraph = null }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\x00-\x1f<>]/.test(name)) fail('FORMAT_SPEC', '스타일 이름을 확인하세요');
   const list = styleDefinitions(doc);
   if (!update && list.some(s => s.name.trim() === name.trim())) fail('STYLE_EXISTS', `이미 있는 스타일입니다: ${name}`);
@@ -1235,7 +1304,8 @@ export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, 
   if (type === 'CHAR' && spec.paragraph) fail('FORMAT_SPEC', '글자 스타일에는 문단모양을 넣지 않습니다');
   const header = new doc.header.constructor(doc.header.xml);
   const charId = charVariant(header, base.charPrId, spec.char);
-  const paraId = paraVariant(header, base.paraPrId, spec.paragraph, modernUnits(doc), charId);
+  const paraId = nativeParagraph == null ? paraVariant(header, base.paraPrId, spec.paragraph, modernUnits(doc), charId) : String(nativeParagraph);
+  if (nativeParagraph != null) shape(header, 'paraPr', paraId);
   let styleId = base.id;
   if (update) {
     const original = shape(header, 'style', base.id);
@@ -1319,7 +1389,12 @@ export function importFormattingRefs(doc, source, xml, opts = {}) {
     const edits = [];
     for (const t of scan(xml)) if (t.type === 'open' || t.type === 'selfclose') {
       const patch = {};
-      for (const [key, value] of attrs(xml, t)) if (REFERENCES[key]) patch[key] = imported(REFERENCES[key][1], value);
+      for (const [key, value] of attrs(xml, t)) {
+        if (REFERENCES[key]) patch[key] = imported(REFERENCES[key][1], value);
+        else if (t.name === 'hp:secPr' && key === 'outlineShapeIDRef') {
+          patch[key] = value !== '0' && source.header.block('numbering', value) ? imported('numbering', value) : '0';
+        }
+      }
       if (Object.keys(patch).length) edits.push({ start: t.start, end: t.end, text: setAttrs(xml.slice(t.start, t.end), patch) });
     }
     const out = apply(xml, edits);
@@ -1416,7 +1491,7 @@ function formatImporter(doc, source) {
     if (index?.stable && appendStable(semantic) && !index.ids.has(wanted)) index.ids.set(wanted, destination);
     active.delete(key); mapping.set(key, destination); return destination;
   };
-  const plan = { header, imported, rebase(xml) {
+  const plan = { header, imported, shapeSource: from, rebase(xml) {
     const old = header.xml; header.xml = xml;
     for (const index of candidates.values()) if (index.xml === old) index.xml = xml;
     if (temp._semanticFormats?.xml === old) temp._semanticFormats.xml = xml;

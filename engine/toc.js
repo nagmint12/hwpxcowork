@@ -62,11 +62,16 @@ export function replaceRegion(doc, reg, xml) {
 
 /** 이 문서의 지금 모습을 HWPX 바이트로(동기 — 무압축 ZIP). 편집기 엔진에 넣을 때 쓴다 */
 export function docBytesSync(doc) {
+  return writeZipSync(cloneContainerSync(doc));
+}
+
+/** [hwpx-cowork] 2026-12-05 ZIP 직렬화·역직렬화 없이 메모리에서 컨테이너 사본을 만든다(조각·뼈대·예시 복제 성능). */
+export function cloneContainerSync(doc) {
   const files = new Map(doc.container.files);
   const enc = new TextEncoder();
   files.set('Contents/header.xml', enc.encode(doc.header.xml));
   doc.sections.forEach((s, i) => files.set(doc.sectionNames[i], enc.encode(s.xml)));
-  return writeZipSync(new HwpxContainer(files, [...doc.container.order]));
+  return new HwpxContainer(files, [...doc.container.order]);
 }
 
 /** HWPX 바이트 → 컨테이너(동기) */

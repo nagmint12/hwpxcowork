@@ -3,15 +3,17 @@ import crypto from 'node:crypto';
 import { scan, attrs, escapeAttr, escapeText, decodeEntities } from './xmlscan.js';
 import { Section } from './section.js';
 import { imageInfo, pictureXml, MM, PX } from './picture.js';
+import { applyEdits, codeEditHelpers, reidentifyImportedContent } from './doc.js';
+import { chartRefs, requireChartParts } from './chart-parts.js';
 import fs from 'node:fs';
 import { docBytesSync, containerFromBytesSync } from './toc.js';
-import { formatParagraphs, copyStyleDefinitionsFromSync, defineStyle, formattingCatalog, formattingTransaction, namedStyle, styleUsage, styleDefinitions, styleDependencies } from './formatting.js';
+import { formatParagraphs, copyStyleDefinitionsFromSync, defineStyle, formattingCatalog, formattingTransaction, importFormattingRefs, namedStyle, styleUsage, styleDefinitions, styleDependencies } from './formatting.js';
 import { objectsToBody } from './flow.js';
 import { layoutFingerprint } from './layout.js';
 import { extractSnippet, applyFill, clearSlotMarks } from './agency/snippet.js';
 import { insertTableLikeExternal } from './agency/table-like.js';
 import { skeletonKeyIn, prepareSkeleton } from './agency/skeleton.js';
-import { applyCodeOp, codeIdentity, controlChildren, paragraphCodeList, insertCodedParagraphs, insertCode } from './codes.js';
+import { applyCodeOp, codeIdentity, controlChildren, controlRemovalSpans, paragraphCodeList, insertCodedParagraphs, insertCode } from './codes.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -62,13 +64,16 @@ function updateSecPr(sec, fn) {
   if (sp.length !== 1) throw fail('PAGE_LAYOUT', '구역 정의가 하나인 구역만 편집할 수 있습니다. 문단 나눔 변경을 먼저 정리하세요.');
   sec.load(sec.xml.slice(0, sp[0].start) + fn(sp[0].xml) + sec.xml.slice(sp[0].end));
 }
-function firstRunInsert(sec, value) {
-  const run = sec.bodyParas[0]?.runs[0];
-  if (!run) throw fail('PAGE_LAYOUT', '구역 첫 문단에 run이 없습니다.');
+function firstRunInsert(sec, value, { paragraph = 0, clearLines = false } = {}) {
+  const p = sec.bodyParas[paragraph];
+  const run = p?.runs[0];
+  if (!run) throw fail('PAGE_LAYOUT', `구역 문단 p${paragraph}에 run이 없습니다.`);
   const existing = elements(sec.xml, 'hp:secPr').find(e => e.start >= run.start && e.end <= run.end);
   const at = existing ? run.end : run.start;
   const controlRun = `<hp:run charPrIDRef="${escapeAttr(run.charPr)}">${value}</hp:run>`;
-  sec.load(sec.xml.slice(0, at) + controlRun + sec.xml.slice(at));
+  const edits = [{ start: at, end: at, insert: controlRun }];
+  if (clearLines) codeEditHelpers.dropLineseg(p, edits);
+  sec.load(applyEdits(sec.xml, edits));
 }
 function clearControls(sec, tag, match = () => true) {
   sec.load(removeElements(sec.xml, `hp:${tag}`, match).replace(/<hp:ctrl\s*>\s*<\/hp:ctrl>/g, ''));
@@ -161,7 +166,9 @@ export function pageLayoutState(doc, ops, agencySkill) {
     sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => e.xml))),
     masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, doc.container.getText(n)]),
   }) };
-  if (trailing) out.sizes = digest(doc.sections.map(s => s.bodyParas.length));
+  const importsPageParts = ops.some(op => op.page_parts_from);
+  if (trailing || importsPageParts) out.sizes = digest(doc.sections.map(s => s.bodyParas.length));
+  if (importsPageParts) out.runningAnchors = digest(doc.sections.map(sec => pagePartControls(sec, RUNNING_PARTS).map(c => [c.kind, c.paragraph])));
   const watched = new Map();
   for (const op of ops || []) {
     if (op.op === 'styles') {
@@ -288,10 +295,145 @@ export function remapLayoutOps(ops, mapRef, agencySkill) {
   return { ops: changed || lost ? next : ops, changed, lost };
 }
 
-export function getPageLayout(doc) {
+function sectionOutlineId(sec) {
+  return elements(sec.xml, 'hp:secPr')[0]?.attrs.outlineShapeIDRef ?? '0';
+}
+
+function outlineSummary(doc, sec) {
+  const id = sectionOutlineId(sec);
+  const xml = id === '0' ? '' : doc.header.block('numbering', id);
+  if (!xml) return { type: 'default' };
+  const levels = elements(xml, 'hh:paraHead').slice(0, 10).map(({ attrs }) => ({
+    level: Number(attrs.level), start: Number(attrs.start ?? 1), format: attrs.numFormat ?? 'DIGIT',
+  }));
+  return { type: 'document', levels };
+}
+
+function sectionOutlineFrom(doc, source, from) {
+  const outline = `<hp:secPr outlineShapeIDRef="${escapeAttr(sectionOutlineId(from))}"/>`;
+  const imported = importFormattingRefs(doc, source, outline, { binary: id => doc._importBinary(source, id) });
+  return elements(imported, 'hp:secPr')[0].attrs.outlineShapeIDRef;
+}
+
+function addMasterPage(doc, xml) {
+  const manifest = 'Contents/content.hpf';
+  const hpf = doc.container.getText(manifest);
+  if (!hpf?.includes('</opf:manifest>')) throw fail('NO_MANIFEST', '바탕쪽을 넣을 문서의 매니페스트가 없습니다.');
+  const ids = new Set(elements(hpf, 'opf:item').map(item => item.attrs.id));
+  let n = 0;
+  while (ids.has(`masterpage${n}`) || doc.container.has(`Contents/masterpage${n}.xml`)) n++;
+  const id = `masterpage${n}`, name = `Contents/${id}.xml`;
+  doc.container.setText(name, attrPatch(xml, 'masterPage', { id }));
+  const item = `<opf:item id="${id}" href="${name}" media-type="application/xml"/>`;
+  doc.container.setText(manifest, hpf.replace('</opf:manifest>', item + '</opf:manifest>'));
+  return id;
+}
+
+function setMasterPages(xml, refs) {
+  return attrPatch(removeElements(xml, 'hp:masterPage'), 'hp:secPr', { masterPageCnt: refs.length })
+    .replace('</hp:secPr>', refs.map(id => `<hp:masterPage idRef="${escapeAttr(id)}"/>`).join('') + '</hp:secPr>');
+}
+
+const PAGE_PART_VISIBILITY = { header: 'hideFirstHeader', footer: 'hideFirstFooter', master_page: 'hideFirstMasterPage' };
+const RUNNING_PARTS = new Set(['header', 'footer']);
+function pagePartControls(sec, selected) {
+  if (!selected.has('header') && !selected.has('footer')) return [];
+  const out = [];
+  for (const p of sec.paras) {
+    let host = p;
+    while (host.parent && host.container === 'hp:tbl') host = host.parent;
+    if (host.body == null) continue;
+    for (const anchor of controlChildren(sec, p)) {
+      const kind = anchor.inner?.slice(3);
+      if (anchor.elementEnd != null && RUNNING_PARTS.has(kind) && selected.has(kind)) out.push({ anchor, kind, paragraph: host.body, owner: p });
+    }
+  }
+  return out.sort((a, b) => a.anchor.innerStart - b.anchor.innerStart);
+}
+
+function pagePartsFrom(doc, sec, source, from, { parts, anchors = [] }) {
+  const selected = new Set(parts ?? Object.keys(PAGE_PART_VISIBILITY));
+  const controls = pagePartControls(from, selected);
+  const replaced = pagePartControls(sec, selected);
+  const checkControls = (owner, list) => list.forEach(({ anchor: a }) => {
+    if (a.ins || a.del || /<hp:(?:(?:insert|delete)(?:Begin|End)\b|fieldBegin\b[^>]*\btype="MEMO")/.test(owner.xml.slice(a.innerStart, a.elementEnd))) {
+      throw fail('OVERLAP', '바꿀 머리말·꼬리말에 메모 또는 처리하지 않은 변경 추적이 있습니다.');
+    }
+  });
+  checkControls(from, controls);
+  checkControls(sec, replaced);
+  const destinations = new Map(anchors.map(({ from, to }) => [from, to]));
+  const sourceParagraphs = new Set(controls.map(c => c.paragraph));
+  if (destinations.size !== anchors.length || [...destinations.keys()].some(p => !sourceParagraphs.has(p))) {
+    throw fail('RANGE', '머리말·꼬리말이 있는 원본 문단마다 옮길 위치를 한 번만 지정하세요.');
+  }
+  const running = new Map();
+  for (const { anchor, paragraph } of controls) {
+    const to = destinations.get(paragraph) ?? paragraph;
+    if (!sec.bodyParas[to]?.runs.length) throw fail('RANGE', `머리말·꼬리말을 놓을 대상 문단 p${to}가 없습니다. anchors로 위치를 지정하세요.`);
+    const ctrl = `<hp:ctrl>${from.xml.slice(anchor.innerStart, anchor.elementEnd)}</hp:ctrl>`;
+    running.set(to, (running.get(to) || '') + ctrl);
+  }
+  const sourceDefinition = elements(from.xml, 'hp:secPr')[0];
+  if (!sourceDefinition) throw fail('BAD_DOCUMENT', '예시에서 구역 정의를 찾지 못했습니다.');
+  const visibility = elements(sourceDefinition.xml, 'hp:visibility')[0]?.attrs ?? {};
+  const masterSources = [];
+  if (selected.has('master_page')) {
+    const refs = elements(sourceDefinition.xml, 'hp:masterPage');
+    const manifest = elements(source.container.getText('Contents/content.hpf') || '', 'opf:item');
+    if (!refs.length && Number(sourceDefinition.attrs.masterPageCnt) > 0) throw fail('BAD_DOCUMENT', '예시 구역의 바탕쪽 참조가 없습니다.');
+    for (const { attrs: { idRef } } of refs) {
+      const href = manifest.find(item => item.attrs.id === idRef)?.attrs.href ?? `Contents/${idRef}.xml`;
+      const master = source.container.getText(href);
+      if (!master || !elements(master, 'masterPage').length) throw fail('BAD_DOCUMENT', '예시 구역의 바탕쪽 자료를 찾지 못했습니다.');
+      requireChartParts(source, master);
+      masterSources.push(master);
+    }
+  }
+
+  const importedIds = new Map();
+  const binary = id => {
+    if (!importedIds.has(id)) importedIds.set(id, doc._importBinary(source, id));
+    return importedIds.get(id);
+  };
+  const importXml = xml => importFormattingRefs(doc, source, xml, { binary }).replace(/(\bbinaryItemIDRef=")([^"]+)(")/g,
+    (_match, open, id, close) => `${open}${escapeAttr(binary(decodeEntities(id)))}${close}`);
+  let taken = doc.sections.map(s => s.xml).join('');
+  for (const file of doc.container.order) if (/^Contents\/masterpage\d+\.xml$/i.test(file)) taken += doc.container.getText(file) || '';
+  const identify = xml => {
+    const result = reidentifyImportedContent(xml, taken, { pageParts: true });
+    taken += result;
+    return result;
+  };
+  for (const [to, xml] of running) {
+    requireChartParts(source, xml);
+    running.set(to, identify(doc._importShapeParts(source, importXml(xml))));
+  }
+  const ids = masterSources.map(xml => addMasterPage(doc, identify(doc._importShapeParts(source, importXml(xml)))));
+  const hide = Object.fromEntries([...selected].map(key => {
+    const name = PAGE_PART_VISIBILITY[key];
+    return [name, visibility[name] ?? '0'];
+  }));
+  const old = new Set(replaced.map(({ anchor }) => anchor.innerStart));
+  if (old.size) {
+    const edits = controlRemovalSpans(sec, a => old.has(a.innerStart)).map(span => ({ ...span, insert: '' }));
+    for (const p of new Set(replaced.map(c => c.owner))) codeEditHelpers.dropLineseg(p, edits);
+    sec.load(applyEdits(sec.xml, edits));
+  }
+  for (const [paragraph, xml] of running) firstRunInsert(sec, xml, { paragraph, clearLines: true });
+  updateSecPr(sec, xml => {
+    const patched = attrPatch(xml, 'hp:visibility', hide);
+    return selected.has('master_page') ? setMasterPages(patched, ids) : patched;
+  });
+}
+
+export function getPageLayout(doc, { agencyDetails = false } = {}) {
   return { unit: 'mm', sections: doc.sections.map((sec, section) => {
     const prop = elements(sec.xml, 'hp:secPr')[0]?.xml || '', page = elements(prop, 'hp:pagePr')[0]?.attrs || {};
-    return { section, first_ref: `s${section}/p0`, paragraphs: sec.bodyParas.length,
+    return { section, first_ref: `s${section}/p0`, paragraphs: sec.bodyParas.length, ...(agencyDetails ? {
+      outline_numbering: outlineSummary(doc, sec),
+      page_part_anchors: pagePartControls(sec, RUNNING_PARTS).map(({ kind, paragraph }) => ({ kind, paragraph })),
+    } : {}),
       paper: { width_mm: mm(page.width), height_mm: mm(page.height), orientation: page.landscape === 'NARROWLY' ? 'landscape' : 'portrait', margins: Object.fromEntries(Object.entries(elements(prop, 'hp:margin')[0]?.attrs || {}).map(([k,v]) => [k, mm(v)])) },
       start: elements(prop, 'hp:startNum')[0]?.attrs || {}, visibility: elements(prop, 'hp:visibility')[0]?.attrs || {},
       headers: elements(sec.xml, 'hp:header').map(e => ({ ...e.attrs, text: plain(e.xml) })),
@@ -300,7 +442,8 @@ export function getPageLayout(doc) {
       master_pages: elements(prop, 'hp:masterPage').map(e => {
         const xml = doc.container.getText(`Contents/${e.attrs.idRef}.xml`) || '';
         const a = elements(xml, 'masterPage')[0]?.attrs || {};
-        return { id: e.attrs.idRef, type: a.type, pageNumber: a.pageNumber, pageDuplicate: a.pageDuplicate, pageFront: a.pageFront, text: plain(xml), images: elements(xml, 'hc:img').map(i => i.attrs.binaryItemIDRef) };
+        const charts = agencyDetails ? chartRefs(xml).length : 0;
+        return { id: e.attrs.idRef, type: a.type, pageNumber: a.pageNumber, pageDuplicate: a.pageDuplicate, pageFront: a.pageFront, text: plain(xml), images: elements(xml, 'hc:img').map(i => i.attrs.binaryItemIDRef), ...(charts ? { charts } : {}) };
       }) };
   }) };
 }
@@ -456,7 +599,8 @@ export function firstParagraphHoldsNoContent(doc) {
 /** Returns reversible address maps; callers remap proposals/requests/memo threads. */
 export function editPageLayout(doc, ops, options = {}) {
   const onlyStyles = ops.every(op => op.op === 'styles' || op.op === 'restyle');
-  return onlyStyles ? formattingTransaction(doc, () => applyLayoutOps(doc, ops, options, true)) : applyLayoutOps(doc, ops, options, false);
+  const assets = options.agencySkill === true && ops.some(op => op.op === 'styles' && op.import && typeof op.import === 'object');
+  return onlyStyles ? formattingTransaction(doc, () => applyLayoutOps(doc, ops, options, true), { assets }) : applyLayoutOps(doc, ops, options, false);
 }
 
 function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IMAGE', '그림 첨부가 필요합니다.'); }, documentOf = () => { throw fail('BAD_DOCUMENT', '끼워 넣을 문서 첨부가 필요합니다.'); }, author = null,
@@ -523,6 +667,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
     // [hwpx-cowork] 스타일 들여오기·정의(2026-11-18): 머리(header.xml)에 정의만 더한다 — 본문·주소는 그대로
     if (op.op === 'styles') {
       if (!op.import && !op.define?.length && !op.update?.length) throw fail('PAGE_LAYOUT', "styles 는 import:'standard', define 또는 update가 필요합니다.");
+      const importBinaries = !!(agencySkill && op.import && typeof op.import === 'object');
       const labels = formattingTransaction(doc, () => {
         const result = [];
         if (op.import === 'standard') {
@@ -535,7 +680,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
           const before = styleDefinitions(doc).length;
           // [hwpx-cowork] 2026-12-04 기관 서식 묶음의 HWPX(서버가 manifest 의 역할 스타일 이름을 source.agencyRoleStyles 로 준다)면 역할 스타일만 — 예시 템플릿의 다른 스타일('&표주석' 등)은 들이지 않는다
           const source = sourceOf(op.import.attachment_id, op.import);
-          const r = copyStyleDefinitionsFromSync(doc, source, { ...(source?.agencyRoleStyles?.size ? { only: source.agencyRoleStyles } : {}), replace: op.import.replace === true });
+          const r = copyStyleDefinitionsFromSync(doc, source, { only: source.agencyRoleStyles, replace: op.import.replace === true, importBinaries });
           const added = styleDefinitions(doc).length - before;
           // [hwpx-cowork] 2026-12-04 같은 이름이 이미 있으면 무엇이 다른지·어떻게 바꾸는지까지 알린다(종전 '0개(이미 모두 있음)'만으로는 추측해 정의한 값이 그대로 남았다 — round5 문체부)
           const list = (xs) => xs.slice(0, 6).map((x) => `「${x.name}」(${x.diff.slice(0, 3).join('·')})`).join(' ') + (xs.length > 6 ? ` 외 ${xs.length - 6}개` : '');
@@ -557,7 +702,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
           if (names.length) result.push(`스타일 ${update ? '수정' : '정의'} ${names.join('·')}`);
         }
         return result.join(' · ');
-      });
+      }, { assets: !onlyStyles && importBinaries });
       notes.set(op, labels);
       continue;
     }
@@ -602,16 +747,18 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       // 범위(from~to)는 원본을 읽기만 하는 사본으로, 범위 없이 통째면 넣기가 원본을 고치므로(변경 수락·메모 지움) 따로 읽은 것으로
       const range = op.from || op.to;
       const input = range ? sourceOf(op.attachment_id, op) : documentOf(op.attachment_id, op);
-      const source = range ? new doc.constructor(containerFromBytesSync(extractSnippet(input, { from: op.from || op.to, to: op.to || op.from }).bytes)) : input;
+      const template = agencySkill && (op.resource || range) ? { fill: op.fill, slots: input.agencySlots } : null;
+      const snippet = range ? extractSnippet(input, { from: op.from || op.to, to: op.to || op.from, template }) : null;
+      const source = snippet ? new doc.constructor(containerFromBytesSync(snippet.bytes)) : input;
       // [hwpx-cowork] 2026-12-03 fill: 넣기 전에 사본 안 글을 바꾼다(제목 상자 칸 글 등 — 넣은 대기 제안 안 주소는 아직 문서에 없으므로 넣을 때 바꾼다)
       // [hwpx-cowork] 2026-12-03 묶음의 등록 자리와 원본 범위만 대상으로 삼고 일반 첨부의 중괄호 글은 그대로 둔다.
-      const unfilled = [];
-      if (agencySkill && (op.resource || range)) unfilled.push(...clearSlotMarks(source, op.fill, input.agencySlotNames));
-      else if (op.fill?.length) applyFill(source, op.fill);
+      let unfilled = snippet?.report.unfilled_slots ?? [];
+      if (!snippet && template) unfilled = clearSlotMarks(source, op.fill, template);
+      else if (!template && op.fill?.length) applyFill(source, op.fill);
       // [hwpx-cowork] 2026-12-03 빈 새 문서의 맨 앞(구역 0 첫 문단 — 글·개체 없음) 뒤에 예시 범위를 넣으면 그 빈 문단 자리에 채운다(구역 정의는 그 자리에 남김).
       // 운영 실험에서 경기도 보도자료 머리 표 위에 새 문서의 빈 첫 줄이 남아 원본(머리 표 = 첫 문단)과 달랐다. 범위 넣기(skill 예시 — from·to)만
       const blank = fillFirst && (op.from || op.to) && si === 0 && pi === 0 && !stacks.has(op.after) && blankFirstParagraph(doc);
-      const out = doc.insertDocumentAfter(si, pi, source, { intoEmpty: !!blank, importBinaries: agencySkill });
+      const out = doc.insertDocumentAfter(si, pi, source, { intoEmpty: !!blank, importBinaries: agencySkill, allowCharts: agencySkill, preserveSectionBody: agencySkill });
       rebuild(doc);
       move((s, i) => (s === si && i > pi ? [s, i + out.count] : [s, i]));
       placed(op, si, out.merged ? pi : pi + 1, pi + out.count);
@@ -625,7 +772,6 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       const [si, pi] = insertAt(op, '뼈대를 넣을');
       if (!/^agency\/skeletons\/skeleton-\d+\.hwpx$/.test(String(op.resource || ''))) throw fail('SKELETON', `뼈대 「${op.name}」 을 skill 묶음에서 찾지 못했습니다`);
       const source = documentOf(op.attachment_id, op);
-      if (op.fill?.length) applyFill(source, op.fill);
       // [hwpx-cowork] 2026-12-04 대상은 첨부 뼈대 안에서 먼저 찾는다. 범위 밖 번호로 원래 문서의 다음 문단을 고칠 수 없다.
       const prepared = prepareSkeleton(source, op);
       const blank = fillFirst && si === 0 && pi === 0 && !stacks.has(op.after) && blankFirstParagraph(doc);
@@ -652,7 +798,8 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
         coded[index] = { at, kind: spec.kind };
       }
       reports.set(op, { ...out.report, skeleton: op.name, after: op.after, ...(out.merged ? { into_empty: true } : {}),
-        ...(prepared.stripped ? { stripped_codes: prepared.stripped } : {}), ...(edited.length ? { edited } : {}), ...(coded.length ? { coded } : {}) });
+        ...(prepared.stripped ? { stripped_codes: prepared.stripped } : {}), ...(edited.length ? { edited } : {}), ...(coded.length ? { coded } : {}),
+        ...(prepared.unfilled.length ? { unfilled_slots: prepared.unfilled } : {}) });
       continue;
     }
     if (op.op === 'table_like') {
@@ -715,12 +862,31 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       if (Number(margin.left)+Number(margin.right)+Number(margin.gutter) >= w || Number(margin.top)+Number(margin.bottom) >= h) throw fail('PAGE_LAYOUT', '여백이 용지 크기보다 큽니다.');
       return xml;
     });
-    else if (op.op === 'section') updateSecPr(sec, xml => {
-      xml = attrPatch(xml, 'hp:startNum', { page: op.page_start, pageStartsOn: op.starts_on });
-      const vis = {};
-      for (const [key, attr] of Object.entries({ hide_first_header: 'hideFirstHeader', hide_first_footer: 'hideFirstFooter', hide_first_master: 'hideFirstMasterPage', hide_first_number: 'hideFirstPageNum' })) if (op[key] != null) vis[attr] = op[key] ? '1' : '0';
-      return Object.keys(vis).length ? attrPatch(xml, 'hp:visibility', vis) : xml;
-    });
+    else if (op.op === 'section') {
+      const change = outlineShapeIDRef => updateSecPr(sec, xml => {
+        if (op.page_start != null || op.starts_on != null) xml = attrPatch(xml, 'hp:startNum', { page: op.page_start, pageStartsOn: op.starts_on });
+        const vis = {};
+        for (const [key, attr] of Object.entries({ hide_first_header: 'hideFirstHeader', hide_first_footer: 'hideFirstFooter', hide_first_master: 'hideFirstMasterPage', hide_first_number: 'hideFirstPageNum' })) if (op[key] != null) vis[attr] = op[key] ? '1' : '0';
+        if (Object.keys(vis).length) xml = attrPatch(xml, 'hp:visibility', vis);
+        return outlineShapeIDRef == null ? xml : attrPatch(xml, 'hp:secPr', { outlineShapeIDRef });
+      });
+      if (op.outline_from || op.page_parts_from) {
+        if (!agencySkill) throw fail('PAGE_LAYOUT', '기관 서식 기능이 꺼져 있습니다.');
+        const withSource = (ref, fn) => {
+          const source = sourceOf(ref.attachment_id, ref);
+          const from = source.sections[ref.section];
+          if (!from) throw fail('NO_SECTION', `예시 구역이 없습니다: ${ref.section}`);
+          return fn(source, from);
+        };
+        formattingTransaction(doc, () => {
+          if (op.page_parts_from) withSource(op.page_parts_from, (source, from) => pagePartsFrom(doc, sec, source, from, op.page_parts_from));
+          const outlineId = op.outline_from ? withSource(op.outline_from, (source, from) => sectionOutlineFrom(doc, source, from)) : null;
+          change(outlineId);
+        }, { assets: true });
+        const items = [op.outline_from && '개요 번호', op.page_parts_from && '머리말·꼬리말·바탕쪽'].filter(Boolean);
+        notes.set(op, `구역 ${op.section + 1} 예시 서식 가져오기(${items.join(' · ')})`);
+      } else change(null);
+    }
     else if (op.op === 'header' || op.op === 'footer') {
       const apply = op.apply_to || 'BOTH';
       clearControls(sec, op.op, e => op.clear && !op.apply_to || !op.clear && apply === 'BOTH' || e.attrs.applyPageType === apply);
@@ -740,8 +906,6 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       refs = refs.filter(id => { const xml = doc.container.getText(`Contents/${id}.xml`) || ''; return !(op.clear && !op.apply_to || !op.clear && apply === 'BOTH' || elements(xml, 'masterPage')[0]?.attrs.type === apply); });
       if (!op.clear) {
         if (op.text == null && !op.attachment_id) throw fail('PAGE_LAYOUT', '바탕쪽 text·attachment_id 또는 clear가 필요합니다.');
-        let n = 0; while (doc.container.has(`Contents/masterpage${n}.xml`)) n++;
-        const id = `masterpage${n}`, name = `Contents/${id}.xml`;
         let content = '';
         if (op.attachment_id) {
           const data = attachmentBytes(op.attachment_id), info = imageInfo(data);
@@ -752,12 +916,9 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
           content = pictureXml({ id: 1, instid: 1, zOrder: 0, attrs: picAttrs, binId: doc._addBinary(data, info), org: { w: info.width*PX, h: info.height*PX }, cur: { w,h }, pos: '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PAPER" horzRelTo="PAPER" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>', outMargin: '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' });
         }
         const namespaces = /<hs:sec\b([^>]*)>/.exec(sec.xml)?.[1] || '';
-        doc.container.setText(name, `<?xml version="1.0" encoding="UTF-8"?><masterPage${namespaces} id="${id}" type="${apply}" pageNumber="0" pageDuplicate="0" pageFront="0">${subList(paragraph(doc, op.text || '', op.style, content))}</masterPage>`);
-        let hpf = doc.container.getText('Contents/content.hpf');
-        doc.container.setText('Contents/content.hpf', hpf.replace('</opf:manifest>', `<opf:item id="${id}" href="${name}" media-type="application/xml"/></opf:manifest>`));
-        refs.push(id);
+        refs.push(addMasterPage(doc, `<?xml version="1.0" encoding="UTF-8"?><masterPage${namespaces} type="${apply}" pageNumber="0" pageDuplicate="0" pageFront="0">${subList(paragraph(doc, op.text || '', op.style, content))}</masterPage>`));
       }
-      updateSecPr(sec, xml => attrPatch(removeElements(xml, 'hp:masterPage'), 'hp:secPr', { masterPageCnt: refs.length }).replace('</hp:secPr>', refs.map(id => `<hp:masterPage idRef="${escapeAttr(id)}"/>`).join('') + '</hp:secPr>'));
+      updateSecPr(sec, xml => setMasterPages(xml, refs));
     }
   }
   // 서식은 문단을 옮기지 않는다. 머리말·꼬리말 안의 XML이 바뀌어도 주소는 그대로이고 바탕쪽 파일도 정리할 이유가 없다.
@@ -793,11 +954,11 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
   }));
   return { mapping, refMapping, inserted: insertions.flatMap(b => b.refs), insertions, reports: ops.filter(op => reports.has(op)).map(op => reports.get(op)), labels: ops.map(op => {
     if (op.op === 'objects_to_body') return structureLabel(reports.get(op));
-    if (op.op === 'skeleton') { const r = reports.get(op) || {}; return `뼈대 넣기(${op.after} 뒤): 「${op.name}」 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.edited?.length ? ` · 표 고치기 ${r.edited.length}` : ''}${r.coded?.length ? ` · 조판 부호 ${r.coded.length}` : ''}`; }
+    if (op.op === 'skeleton') { const r = reports.get(op) || {}; return `뼈대 넣기(${op.after} 뒤): 「${op.name}」 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.charts ? ` · 차트 ${r.charts}개` : ''}${r.edited?.length ? ` · 표 고치기 ${r.edited.length}` : ''}${r.coded?.length ? ` · 조판 부호 ${r.coded.length}` : ''}`; }
     if (op.op === 'table_like') { const r = reports.get(op) || {}; return `표 넣기(${op.after} 뒤, 예시 표 ${r.like} 모양): ${r.rows}×${r.cols}`; }
-    if (op.op === 'insert_document') { const r = reports.get(op) || {}; return `문서 끼워 넣기(${op.after} 뒤): 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.first ? ` — 「${r.first}」` : ''}`; }
+    if (op.op === 'insert_document') { const r = reports.get(op) || {}; return `문서 끼워 넣기(${op.after} 뒤): 문단 ${r.paragraphs ?? 0}개${r.tables ? ` · 표 ${r.tables}개` : ''}${r.figures ? ` · 그림 ${r.figures}개` : ''}${r.charts ? ` · 차트 ${r.charts}개` : ''}${r.first ? ` — 「${r.first}」` : ''}`; }
     if (op.op === 'styles' || op.op === 'restyle') return formatLabel(op);
-    if (op.op === 'figure_edit' || op.op === 'code') return notes.get(op);
+    if (op.op === 'figure_edit' || op.op === 'code' || op.outline_from || op.page_parts_from) return notes.get(op);
     if (op.op === 'insert_coded') { const n = op.paragraphs.reduce((k, x) => k + (x.codes?.length || 0), 0); return `문단 넣기(${op.after} 뒤): 문단 ${op.paragraphs.length}개 · 조판 부호 ${n}개 — 「${String(op.paragraphs[0]?.text ?? op.paragraphs[0]?.runs?.map((r) => r.text).join('') ?? '').slice(0, 30)}」`; }
     const name = ({ paper:'용지·여백', section:'구역 설정', split_section:'구역 나누기', merge_section:'구역 합치기', header:'머리말', footer:'꼬리말', page_number:'쪽 번호', master_page:'바탕쪽' })[op.op];
     if (op.op === 'split_section') return `${op.before_ref} 앞에서 구역 나누기`;

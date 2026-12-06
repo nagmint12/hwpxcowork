@@ -8,6 +8,7 @@ import { opsBrief } from './mcp2/ops.js';
 import { TSV_READ_NOTE, briefTextParts } from './editor-instructions.js';
 import { targetKinds } from './mcp2/edit-targets.js';
 import { MCP_SURFACE } from './tool-profiles.js';
+import { agencySkillOn } from './agency-flag.js';
 
 /** 도구 범위: 'core'(작업 도구 + 그림·스킬 파일) | 'all'(+ 문서 목록·새 문서·메모·변경 요청·Work 파일) — 머리글 X-Hwpx-Tools 또는 ?tools= */
 export function mcpToolset(req) {
@@ -55,6 +56,10 @@ const attempt = z.number().int().min(1).optional().describe('task의 attempt');
 export function registerTaskTools({ register, service, user, wrap, text, actor, agent, sessionId }) {
   const fail = (code, message) => Object.assign(new Error(message), { code });
   const surface = MCP_SURFACE;
+  const agency = agencySkillOn();
+  const readView = agency
+    ? z.enum([...VIEWS, 'style_profile']).describe("style_profile: 문서·HWP/HWPX 첨부의 구조·서식·작성 관례. id=첨부 aid, at=구역·본문 범위")
+    : z.enum(VIEWS);
   const cellAddress = z.object({ table: z.string().max(200), row: z.number().int().min(0), col: z.number().int().min(0) });
   const groupedAddress = z.union([z.string().max(100), cellAddress]);
 
@@ -76,12 +81,13 @@ export function registerTaskTools({ register, service, user, wrap, text, actor, 
     title: '문서 읽기',
     // 2026-11-19(§17): 실제 Codex 요청 3건 모두 read(at:{table,row,col})를 시도했고 입력 검사에서 거절됐다. 칸 안 문단 나눔 ¶ 와 칸 문단 주소
     description: "글·주소 읽기. view: text(기본 본문·표, 표마다 TSV 블록. 탭·줄바꿈·큰따옴표를 담은 칸은 인용한다. 이어지는 행 조각은 오프셋 순으로 붙인다) · targets(줄마다 JSON. 글은 text와 replace용 at, 표·그림은 개체용 table_edit.table·figure.replace, 누름틀은 fill. host는 위치 문맥. kinds로 여러 종류, find로 원문, at에 상위 문단·개체 ID·칸 목록. 주소 없이 kinds만 가능) · layout(글상자·선으로 흩어진 글을 줄·표로 묶음, at 없으면 요약) · outline · map · tables(id=표 열쇠면 그 표) · objects · format(at=문단들 — 표 열쇠면 머리행·첫 줄 칸) · styles(이름·사용 수, id=한 스타일 상세) · memos · proposals · changes · fields(누름틀) · figures(그림 주소 목록) · figure(id=figure 주소, 원본 이미지). 그래프 수치·범례는 figure로 확인. 코드 모드는 image 블록을 image()로 표시 · attachments · attachment(id=aid) · page(쪽 구성·쪽 수, id=요청 번호면 모두 반영한 쪽 수도) · guide(작성 지침, id='ops' = 모든 op 의 자세한 꼴) · history · requests · chat(id=대화 요청 번호 — 그 차례 앞의 대화, 요청 내용이 앞 대화를 싣지 않았을 때 필요하면) · codes(조판 부호와 그 주소, at 범위) · preview(쪽 그림 PNG — id=쪽·at=문단, guide id='preview') · images(그림 목록·모음 — id=HWPX 첨부, 다른 첨부와 같은 그림 대조). at: 's0/p3' · 's0/p3..s0/p20' · 's2'(구역) · 표 칸 {table,row,col}·칸 문단 's0/p3/n9'(그 칸의 문단마다 주소) · 생략=전체. find=일치 줄. 같은 view·at에 cursor로 이어 읽기.",
-    inputSchema: { doc_id: z.string(), view: z.enum(VIEWS).optional(), at: z.union([z.string().max(400), z.array(groupedAddress).max(200), cellAddress]).optional(), find: z.string().max(200).optional(),
+    inputSchema: { doc_id: z.string(), view: readView.optional(), at: z.union([z.string().max(400), z.array(groupedAddress).max(200), cellAddress]).optional(), find: z.string().max(200).optional(),
       kinds: z.array(z.enum(targetKinds)).min(1).max(targetKinds.length).optional().describe("targets에서 함께 찾을 종류. 생략하면 전체"),
+      ...(agency ? { comparison_ids: z.array(z.string().trim().min(1).max(64)).min(1).max(4).optional().describe('style_profile에서 작성 관례를 비교할 HWP·HWPX 첨부 aid') } : {}),
       id: z.string().max(200).optional(), cursor: z.string().max(200).optional(), max_chars: z.number().int().positive().optional(), detail: z.boolean().optional(), status: z.string().max(40).optional() },
     annotations: { readOnlyHint: true, idempotentHint: true },
-  }, wrap(async ({ doc_id, view, at, find, id, cursor, max_chars, detail, status, kinds }) => {
-    const out = await service.agentRead(doc_id, { view: view || 'text', at: at ?? null, find: find ?? null, cursor: cursor ?? null, maxChars: max_chars ?? null, item: id ?? null, detail: detail ?? null, status: status ?? null, kinds: kinds ?? null, session: sessionId() }, user);
+  }, wrap(async ({ doc_id, view, at, find, id, cursor, max_chars, detail, status, kinds, comparison_ids }) => {
+    const out = await service.agentRead(doc_id, { view: view || 'text', at: at ?? null, find: find ?? null, cursor: cursor ?? null, maxChars: max_chars ?? null, item: id ?? null, detail: detail ?? null, status: status ?? null, kinds: kinds ?? null, comparisonIds: comparison_ids, session: sessionId() }, user);
     return out.content ? { content: out.content } : text(out.text);
   }));
 

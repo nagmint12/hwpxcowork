@@ -7,8 +7,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { loadDoc, saveDoc } from './helpers/agency-fixtures.mjs';
-import { root } from './helpers/server.mjs';
+import { root, startServer, uploadDoc } from './helpers/server.mjs';
 import { defineStyle, copyStyleDefinitionsFromSync, inspectFormatting, formattingCatalog, styleDetail, formattingTransaction, formatParagraphs, formatRange } from '../engine/formatting.js';
 import { setAgencySkill } from '../server/agency-flag.js';
 import { parseOps, opsGuide } from '../server/mcp2/ops.js';
@@ -73,6 +75,61 @@ test('replace:true: 그 스타일을 쓰는 문단 — 스타일 모양 그대�
   const re = loadDoc(saveDoc(doc));
   const ref2 = re.paragraphs({ nested: false }).find((p) => p.text === '보도 본문 글 굵게').ref;
   assert.equal(inspectFormatting(re, ref2).paragraph.lineSpacing.value, 150, '저장·다시 읽어도 같다');
+});
+
+test('MCP v3의 동명 스타일 교체는 글꼴이 같아도 원본 글머리·탭·문단 테두리를 적용한다', async (t) => {
+  const source = blank();
+  const sourceParagraph = { heading: { type: 'NUMBER', level: 1, start: 3, format: 'HANGUL_SYLLABLE', pattern: '(^1)' },
+    tabs: { stops: [{ posPt: 64, type: 'RIGHT', leader: 'DOT' }] },
+    border: { bottom: { type: 'SOLID', widthMm: 0.5, color: '#23547B' }, fill: '#E5F0FA' } };
+  defineStyle(source, { name: NAME, format: { paragraph: sourceParagraph } });
+  const dest = blank();
+  const old = defineStyle(dest, { name: NAME, format: { paragraph: { heading: { type: 'BULLET', char: '◆' },
+    tabs: { stops: [{ posPt: 32, type: 'LEFT' }] } } } });
+  dest.insertFinalParagraphsAfter(0, 0, ['항목']);
+  formatParagraphs(dest, ['s0/p1'], { styleId: old.id });
+
+  const srv = await startServer({ config: { experiments: { agencySkill: true } } });
+  t.after(() => srv.stop());
+  const client = new Client({ name: 'agency-style-complex', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(srv.base + '/mcp'), {
+    requestInit: { headers: { Authorization: 'Bearer ' + srv.tokens.a } },
+  }));
+  t.after(() => client.close());
+  const { id } = await uploadDoc(srv.base, srv.tokens.a, saveDoc(dest), '기존 문서.hwpx');
+  const api = srv.api('a');
+  const sample = await api(`/api/docs/${id}/attachments`, {
+    method: 'POST', body: saveDoc(source), headers: { 'x-file-name': 'source.hwpx' },
+  });
+  const result = await client.callTool({ name: 'edit', arguments: { doc_id: id, ops: [
+    { op: 'styles', apply_now: true, import: { attachment_id: sample.aid, replace: true } },
+  ] } });
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  const receipt = JSON.parse(result.content[0].text);
+  assert.deepEqual(receipt.failed ?? [], [], JSON.stringify(receipt));
+  const copy = loadDoc(Buffer.from((await api.res(`/api/docs/${id}/file?kind=working`)).data));
+  const imported = styleOf(copy, NAME);
+  assert.deepEqual(imported.paragraph.heading, sourceParagraph.heading);
+  assert.deepEqual(imported.paragraph.tabs.stops, sourceParagraph.tabs.stops);
+  assert.equal(imported.paragraph.border.fill, sourceParagraph.border.fill);
+  assert.deepEqual(imported.paragraph.border.bottom, sourceParagraph.border.bottom);
+  assert.equal(inspectFormatting(copy, 's0/p1').paraPrId, imported.paraPrId);
+});
+
+test('글머리·탭·문단 배경 중 하나만 달라도 동명 스타일의 차이를 발견한다', () => {
+  const changes = {
+    heading: { type: 'BULLET', char: '◆' },
+    tabs: { stops: [{ posPt: 64, type: 'RIGHT', leader: 'DOT' }] },
+    border: { fill: '#E5F0FA' },
+  };
+  for (const [property, value] of Object.entries(changes)) {
+    const src = blank();
+    const dest = blank();
+    defineStyle(src, { name: NAME, format: { paragraph: { [property]: value } } });
+    defineStyle(dest, { name: NAME });
+    const result = copyStyleDefinitionsFromSync(dest, src, { only: [NAME] });
+    assert.deepEqual(result.kept.map(s => s.name), [NAME], property);
+  }
 });
 
 test('기관 서식 켬: styles 꼴 오류 글에 import:{attachment_id, resource, replace} · 꺼짐이면 종전 꼴', () => {

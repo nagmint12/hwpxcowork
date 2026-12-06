@@ -2,6 +2,7 @@
 // 모든 수정은 구역 XML 문자열을 잘라 붙인 뒤 다시 파싱한다(원문 보존, 한글 호환 우선).
 import { HwpxContainer } from './container.js';
 import { Section, anchorTag, isObjectAnchor } from './section.js';
+import { detachSectionSetup } from './section-controls.js';
 import { objectWhat, objectChangeLabel, OBJECT_TRACK, breakChangeLabel, BREAK_TRACK } from './track-objects.js';
 import { Header } from './header.js';
 import { EngineError } from './errors.js';
@@ -14,7 +15,7 @@ import { lookEditOps } from './agency/table-look.js';
 import { attachmentLayout } from './captions-notes.js';
 import { captionPlacement, captionIn, isSideCaption, captionPlaceText, CAPTION_SIDES, CAPTION_ALIGNS, fitCaptionLastWidth, captionLastWidth } from './caption-place.js';
 import { imageInfo, scanPictures, pictureXml, PX, MM } from './picture.js';
-import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, pruneChartParts, syncSwitchCopies } from './chart-parts.js';
+import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, pairedChartObjectStarts, pruneChartParts, requireChartParts, syncSwitchCopies } from './chart-parts.js';
 import { SHAPE_TAGS, shapeProps, shapePrintText, shapeChange, shapeKey, pairShapes, patchShape, shapeName, shapeFlowsText } from './shapes.js';
 import { planBody, planBodyAnchored, charOps, entryKind, foldOwners } from './diff.js';
 import { crossrefFields, crossrefOps } from './crossref-text.js';
@@ -3012,12 +3013,16 @@ export class HwpxDoc {
    *  - 글자·문단 모양·스타일·테두리 번호는 이 문서의 같은 정의로(importFormattingRefs — 빈 서식은 이 문서 머리를 그대로 가지므로 대개 그대로)
    *  - 개체(표·그림·도형)·누름틀 id 는 새로 매긴다(모델이 이 문서 사본의 표를 본떠 오면 id 가 겹친다), 그림 파일은 이 문서로(_importBinary)
    *  - 줄 정보(hp:linesegarray)는 지운다(자리가 바뀌므로 한/글·편집기가 다시 잰다)
-   *  - 메모는 부호만 지우고 글은 남긴다(report.memos), 차트(부분 파일이 따로 있다)가 든 문단은 아직 받지 않는다
+   *  - 메모는 부호만 지우고 글은 남긴다(report.memos). 차트는 Chart 부분과 대체 OLE를 함께 옮긴다.
    * [hwpx-cowork] 2026-12-03 opts.intoEmpty: afterIdx 문단(빈 문단 — 호출자가 확인)에 첫 넣을 문단을 채운다 — 그 문단의 조판 부호 run(구역 정의·단 정의·머리말 등)은
    *   맨 앞에 그대로 두고, 문단 모양·스타일·글은 첫 넣을 문단의 것. 빈 새 문서 맨 앞에 예시 범위(머리 표 등)를 넣을 때 빈 첫 줄이 남지 않게
    * → { count(새로 생긴 본문 문단 수 — intoEmpty 면 하나 적다), merged?, report: { paragraphs, tables, figures, shapes, chars, memos? } }
    */
   insertDocumentAfter(sectionIndex, afterIdx, source, opts = {}) {
+    return formattingTransaction(this, () => this._insertDocumentAfter(sectionIndex, afterIdx, source, opts), { assets: true });
+  }
+
+  _insertDocumentAfter(sectionIndex, afterIdx, source, opts) {
     const sec = this.sections[sectionIndex];
     if (!sec || !Number.isInteger(afterIdx) || afterIdx < 0 || afterIdx >= sec.bodyParas.length) throw new EngineError('RANGE', `끼워 넣을 자리가 본문 문단 범위 밖입니다: s${sectionIndex}/p${afterIdx}`);
     if (typeof source.acceptAll === 'function' && source.changes().length) source.acceptAll();
@@ -3029,6 +3034,11 @@ export class HwpxDoc {
       for (const [bi, p] of s.bodyParas.entries()) {
         const xml = s.xml.slice(p.start, p.end);
         if (/<hp:secPr\b/.test(xml)) {
+          if (opts.preserveSectionBody) {
+            const content = detachSectionSetup(xml);
+            if (content.hasContent) parts.push(content.xml);
+            continue;
+          }
           // 구역 정의 문단: 글이 있으면 글만(첫 글자 모양·문단 모양·스타일 그대로) — 쪽 설정·머리말·꼬리말·쪽 번호는 이 문서 것을 쓴다
           const text = source.text(`s${si}/p${bi}`, 'final');
           if (!text.trim()) continue;
@@ -3042,7 +3052,8 @@ export class HwpxDoc {
     }
     if (!parts.length) throw new EngineError('EMPTY', '끼워 넣을 본문 문단이 없습니다 — 빈 서식의 첫 문단(구역 정의) 뒤에 문단을 쓰세요');
     let x = parts.join('');
-    if (/chartIDRef=/.test(x)) throw new EngineError('UNSUPPORTED', '차트가 든 문서는 아직 끼워 넣을 수 없습니다 — 차트는 그림(figure)으로 넣으세요');
+    if (opts.allowCharts === false && /\bchartIDRef=/.test(x)) throw new EngineError('UNSUPPORTED', '차트가 든 문서는 아직 끼워 넣을 수 없습니다 — 차트는 그림(figure)으로 넣으세요');
+    const charts = requireChartParts(source, x);
     if (/<hp:fieldBegin\b[^>]*\btype="MEMO"/.test(x)) throw new EngineError('UNSUPPORTED', '메모가 든 문단은 끼워 넣을 수 없습니다 — 메모를 빼고 다시 올리세요');
     x = opts.preserveDrawingLines ? movedDrawingLines(x) : x.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');
     // [hwpx-cowork] 2026-12-03 그림 채우기 테두리·배경 서식의 그림도 이 문서로(engine/formatting.js importFormattingRefs opts.binary)
@@ -3050,19 +3061,8 @@ export class HwpxDoc {
     x = importFormattingRefs(this, source, x, opts.importBinaries ? { binary: (id) => this._importBinary(source, id) } : {});
     // 개체·누름틀·각주/미주 id 새로: 이 문서에서 쓰는 id·instid·instId 다음 번호부터(32비트 안 — 넘으면 1부터 빈 번호).
     // 2026-11-20 검증: 각주·미주의 instId(대문자 I)도 겹치지 않게, 넣기를 거듭해 4e9 를 넘겨도 앞 번호와 겹치지 않게
-    const all = this.sections.map((s) => s.xml).join('');
-    const U32 = 4294967295;
-    const used = new Set([...all.matchAll(/\s(?:id|instid|instId)="(\d{1,10})"/g)].map((m) => Number(m[1])).filter((n) => n <= U32));
-    let cursor = Math.max(0, ...used);
-    const fresh = () => {
-      for (;;) { cursor = cursor >= U32 ? 1 : cursor + 1; if (!used.has(cursor)) { used.add(cursor); return cursor; } }
-    };
-    const fieldIds = new Map();
-    x = x.replace(/<hp:(tbl|pic|rect|line|ellipse|arc|polygon|curve|connectLine|container|equation|ole|textart)\b[^>]*>/g, (tag) => tag
-      .replace(/(\sid=")\d+(")/, (m, a, b) => `${a}${fresh()}${b}`).replace(/(\sinstid=")\d+(")/, (m, a, b) => `${a}${fresh()}${b}`));
-    x = x.replace(/<hp:(footNote|endNote)\b[^>]*>/g, (tag) => tag.replace(/(\sinstId=")\d+(")/, (m, a, b) => `${a}${fresh()}${b}`));
-    x = x.replace(/<hp:fieldBegin\b[^>]*>/g, (tag) => tag.replace(/(\sid=")(\d+)(")/, (m, a, old, b) => { const n = fresh(); fieldIds.set(old, n); return `${a}${n}${b}`; }));
-    x = x.replace(/(<hp:fieldEnd\b[^>]*\sbeginIDRef=")(\d+)(")/g, (m, a, old, b) => `${a}${fieldIds.get(old) ?? old}${b}`);
+    x = reidentifyImportedContent(x, this.sections.map(s => s.xml).join(''));
+    if (charts) x = importChartParts(this, source, x);
     const bins = new Map();
     x = x.replace(/binaryItemIDRef="([^"]+)"/g, (m, id) => { if (!bins.has(id)) bins.set(id, this._importBinary(source, id)); return `binaryItemIDRef="${bins.get(id)}"`; });
     let merged = false;
@@ -3096,7 +3096,7 @@ export class HwpxDoc {
     const count = (re) => (x.match(re) || []).length;
     // 첫 글(카드·영수증에서 무엇을 넣는지 알아보게 — 표 칸 글이 아닌 첫 본문 글 40자)
     const first = parts.map((q) => q.replace(/<hp:tbl\b[\s\S]*<\/hp:tbl>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
-    return { count: parts.length - (merged ? 1 : 0), ...(merged ? { merged: true } : {}), report: { paragraphs: parts.length, tables: count(/<hp:tbl\b/g), figures: count(/<hp:pic\b/g), shapes: count(/<hp:(?:rect|line|ellipse|arc|polygon|curve|connectLine|container)\b/g), chars: [...x.replace(/<[^>]+>/g, '')].length, ...(memos ? { memos } : {}), ...(first ? { first: [...first].length > 40 ? `${[...first].slice(0, 40).join('')}…` : first } : {}) } };
+    return { count: parts.length - (merged ? 1 : 0), ...(merged ? { merged: true } : {}), report: { paragraphs: parts.length, tables: count(/<hp:tbl\b/g), figures: count(/<hp:pic\b/g), shapes: count(/<hp:(?:rect|line|ellipse|arc|polygon|curve|connectLine|container)\b/g), chars: [...x.replace(/<[^>]+>/g, '')].length, ...(charts ? { charts } : {}), ...(memos ? { memos } : {}), ...(first ? { first: [...first].length > 40 ? `${[...first].slice(0, 40).join('')}…` : first } : {}) } };
   }
 
   /** source 의 그림 파일 binId 를 이 문서로 — 같은 id 에 같은 바이트가 있으면 그것, 아니면 새 항목(BinData·매니페스트) → 이 문서의 id */
@@ -4397,6 +4397,44 @@ function sectionBreakAt(sec, p) {
  * [hwpx-cowork] 다른 구역에서 옮겨 올 본문 XML 의 필드 id(fieldBegin id · fieldEnd beginIDRef · fieldid)가 받는 구역 XML 과 겹치면 새 번호로
  * (한 구역 안에서 필드 id 는 고유해야 한다 — 메모 짝이 엉킨다)
  */
+export function reidentifyImportedContent(xml, target, { pageParts = false } = {}) {
+  const limit = 4294967295;
+  const used = new Set();
+  let cursor = 0;
+  for (const match of target.matchAll(/\s(?:id|instid|instId)="(\d{1,10})"/g)) {
+    const id = Number(match[1]);
+    if (id > limit) continue;
+    used.add(id);
+    cursor = Math.max(cursor, id);
+  }
+  const fresh = () => {
+    do cursor = cursor >= limit ? 1 : cursor + 1; while (used.has(cursor));
+    used.add(cursor);
+    return cursor;
+  };
+  const newId = (_match, a, b) => `${a}${fresh()}${b}`;
+  const fieldIds = new Map();
+  if (pageParts) {
+    xml = xml.replace(/<hp:(?:header|footer)\b[^>]*>/g, tag => tag.replace(/(\sid=")\d+(")/, newId));
+  }
+  const paired = xml.includes('<hp:chart') ? pairedChartObjectStarts(xml) : new Map();
+  const objectIds = new Map();
+  xml = xml.replace(/<hp:(?:tbl|pic|rect|line|ellipse|arc|polygon|curve|connectLine|container|equation|chart|ole|textart)\b[^>]*>/g, (tag, at) => tag
+    .replace(/(\sid=")\d+(")/, (_match, a, b) => {
+      const pair = paired.get(at);
+      if (pair == null) return newId(_match, a, b);
+      if (!objectIds.has(pair)) objectIds.set(pair, fresh());
+      return `${a}${objectIds.get(pair)}${b}`;
+    }).replace(/(\sinstid=")\d+(")/, newId));
+  xml = xml.replace(/<hp:(footNote|endNote)\b[^>]*>/g, tag => tag.replace(/(\sinstId=")\d+(")/, newId));
+  xml = xml.replace(/<hp:fieldBegin\b[^>]*>/g, tag => tag.replace(/(\sid=")(\d+)(")/, (_match, a, old, b) => {
+    const id = fresh();
+    fieldIds.set(old, id);
+    return `${a}${id}${b}`;
+  }));
+  return xml.replace(/(<hp:fieldEnd\b[^>]*\sbeginIDRef=")(\d+)(")/g, (_match, a, old, b) => `${a}${fieldIds.get(old) ?? old}${b}`);
+}
+
 function renumberFieldIds(body, target) {
   const taken = (attr, n) => target.includes(`${attr}="${n}"`) || (attr === 'id' && target.includes(`beginIDRef="${n}"`));
   let out = body;

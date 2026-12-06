@@ -6,13 +6,47 @@
 // 서버 문서(HwpxDoc)로 차트를 옮기거나 지울 때 Chart 부분도 따라 옮기고 거둔다(engine/doc.js _importShapeParts·_releaseShapeParts 갈고리).
 // 대체 OLE 는 BinData 라 그림 파일 경로(_importBinary·removeUnusedBinary)가 맡는다.
 import { createHash } from 'node:crypto';
+import { EngineError } from './errors.js';
 import { Section } from './section.js';
+import { attr, scan } from './xmlscan.js';
 
 const PART = /^Chart\/chart(\d+)\.xml$/;
+const MASTER_PART = /^Contents\/masterpage\d+\.xml$/i;
 
 /** XML 조각이 가리키는 차트 부분 경로들(차례대로) */
 export function chartRefs(xml) {
   return [...String(xml || '').matchAll(/chartIDRef="([^"]+)"/g)].map((m) => m[1]);
+}
+
+export function requireChartParts(source, xml) {
+  const refs = chartRefs(xml);
+  if (refs.some(ref => !source.container.getBytes(ref)?.length)) {
+    throw new EngineError('NO_CHART_PART', '원본 문서의 차트 데이터 파일을 읽을 수 없습니다.');
+  }
+  return refs.length;
+}
+
+export function pairedChartObjectStarts(xml) {
+  const stack = [], switches = new Map(), pairs = new Map();
+  for (const token of scan(xml)) {
+    if (token.type === 'close') stack.pop();
+    else if (token.type === 'open' || token.type === 'selfclose') {
+      const branch = stack.at(-1)?.name, parent = stack.at(-2);
+      const chart = branch === 'hp:case' && token.name === 'hp:chart';
+      const fallback = branch === 'hp:default' && token.name === 'hp:ole';
+      if (parent?.name === 'hp:switch' && (chart || fallback)) {
+        if (!switches.has(parent.start)) switches.set(parent.start, { charts: [], fallbacks: [] });
+        const group = switches.get(parent.start);
+        (chart ? group.charts : group.fallbacks).push(token.start);
+      }
+      if (token.type === 'open') stack.push(token);
+    }
+  }
+  for (const { charts, fallbacks } of switches.values()) if (charts.length === 1 && fallbacks.length === 1) {
+    pairs.set(charts[0], charts[0]);
+    pairs.set(fallbacks[0], charts[0]);
+  }
+  return pairs;
 }
 
 /** 차트 부분의 내용 열쇠(도형 지문용 — 편집기에서 값만 바꿔도 지문이 달라진다). 없으면 missing:경로 */
@@ -23,18 +57,40 @@ export function chartPartKey(doc, ref) {
 
 const same = (a, b) => !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]);
 
-/** 이 문서 구역들이 chartIDRef 로 가리키는 횟수 */
-function useCount(doc, ref) {
-  const needle = `chartIDRef="${ref}"`;
-  let n = 0;
-  for (const s of doc.sections) { let i = -1; while ((i = s.xml.indexOf(needle, i + 1)) >= 0) n++; }
-  return n;
+/** 한/글 2022 재저장본은 구역의 바탕쪽 차트에 먼저 번호를 주고 본문 차트에 이어서 준다. */
+function chartXmlParts(doc) {
+  const masters = new Set();
+  const parts = [];
+  let hrefs;
+  function addMaster(name) {
+    if (!name || masters.has(name)) return;
+    masters.add(name);
+    const xml = doc.container.getText(name);
+    if (xml && /<(?:hm:)?masterPage[\s>]/u.test(xml)) parts.push({ xml, name });
+  }
+  for (const section of doc.sections) {
+    if (section.xml.includes('<hp:masterPage')) {
+      if (!hrefs) {
+        const manifest = doc.container.getText('Contents/content.hpf') || '';
+        const items = scan(manifest).filter(t => t.name === 'opf:item' && t.type !== 'close');
+        hrefs = new Map(items.map(t => [attr(manifest, t, 'id'), attr(manifest, t, 'href')]));
+      }
+      for (const token of section.tokens) {
+        if (token.name !== 'hp:masterPage' || token.type === 'close') continue;
+        const id = attr(section.xml, token, 'idRef');
+        if (id) addMaster(hrefs.get(id) ?? `Contents/${id}.xml`);
+      }
+    }
+    parts.push({ xml: section.xml, section });
+  }
+  for (const name of doc.container.order) if (MASTER_PART.test(name)) addMaster(name);
+  return parts;
 }
 
 /** 아직 쓰지 않는 차트 부분 경로(있는 번호 다음) */
-function freePart(doc) {
+function freePart(doc, used) {
   let max = 0;
-  for (const n of doc.container.order) { const m = PART.exec(n); if (m) max = Math.max(max, parseInt(m[1], 10)); }
+  for (const n of [...doc.container.order, ...used]) { const m = PART.exec(n); if (m) max = Math.max(max, parseInt(m[1], 10)); }
   return `Chart/chart${max + 1}.xml`;
 }
 
@@ -46,7 +102,10 @@ function freePart(doc) {
  * source 에 그 부분이 없으면 참조를 그대로 둔다.
  */
 export function importChartParts(target, source, xml, keep = null) {
+  if (!String(xml).includes('chartIDRef=')) return String(xml);
+  const used = new Set(chartXmlParts(target).flatMap(part => chartRefs(part.xml)));
   const keptRefs = chartRefs(keep);
+  const claimed = new Set();
   let k = 0;
   return String(xml).replace(/(chartIDRef=")([^"]+)(")/g, (m, a, ref, b) => {
     const bytes = source.container.getBytes(ref);
@@ -54,12 +113,14 @@ export function importChartParts(target, source, xml, keep = null) {
     if (!bytes) return m;
     if (old && PART.test(old) && same(target.container.getBytes(old), bytes)) return `${a}${old}${b}`;
     const mine = target.container.getBytes(ref);
-    if (PART.test(ref) && (!mine || (same(mine, bytes) && useCount(target, ref) === 0))) {
+    if (PART.test(ref) && !used.has(ref) && !claimed.has(ref) && (!mine || same(mine, bytes))) {
       if (!mine) target.container.setBytes(ref, bytes);
+      claimed.add(ref);
       return m;
     }
-    const name = freePart(target);
+    const name = freePart(target, used);
     target.container.setBytes(name, bytes);
+    claimed.add(name);
     return `${a}${name}${b}`;
   });
 }
@@ -88,33 +149,36 @@ export function fixSwitchIds(xml, keep, all = '') {
  */
 export function pruneChartParts(doc) {
   let n = 0;
-  const secXml = doc.sections.map((s) => s.xml).join('');
+  const parts = chartXmlParts(doc);
+  const used = new Set(parts.flatMap(part => chartRefs(part.xml)));
   for (const name of [...doc.container.order]) {
-    if (PART.test(name) && !secXml.includes(`chartIDRef="${name}"`)) { doc.container.remove(name); n++; }
+    if (PART.test(name) && !used.has(name)) { doc.container.remove(name); n++; }
   }
   const hpf = doc.container.getText('Contents/content.hpf') || '';
   for (const m of hpf.matchAll(/<opf:item\b[^>]*\bid="([^"]+)"[^>]*\bhref="BinData\/[^"]+\.ole"[^>]*\/>/gi)) {
-    if (!secXml.includes(`binaryItemIDRef="${m[1]}"`) && doc.removeUnusedBinary(m[1])) n++;
+    if (!parts.some(part => part.xml.includes(`binaryItemIDRef="${m[1]}"`)) && doc.removeUnusedBinary(m[1])) n++;
   }
-  renumberChartParts(doc);
+  renumberChartParts(doc, parts, used);
   return n;
 }
 
 /**
  * 한/글처럼 차트 부분을 문서 차례대로 chart1·chart2… 로 다시 매긴다(한/글은 chart1 을 지우고 저장하면 남은 chart2 를 chart1 로 쓴다 —
- * 한글 COM 실측 2026-10-30). 이미 그 차례면 아무것도 안 한다. 구역 XML 의 chartIDRef 만 바꾼다 → 바꿨는가
+ * 한글 COM 실측 2026-10-30). 이미 그 차례면 아무것도 안 한다. 구역·바탕쪽 XML의 chartIDRef를 바꾼다 → 바꿨는가
  */
-export function renumberChartParts(doc) {
-  const order = [];
-  for (const s of doc.sections) for (const r of chartRefs(s.xml)) if (PART.test(r) && !order.includes(r) && doc.container.has(r)) order.push(r);
+export function renumberChartParts(doc, parts = chartXmlParts(doc), refs = new Set(parts.flatMap(({ xml }) => chartRefs(xml)))) {
+  const order = [...refs].filter(ref => PART.test(ref));
+  if (order.some(ref => !doc.container.has(ref))) return false;
   const map = new Map(order.map((r, i) => [r, `Chart/chart${i + 1}.xml`]));
   if ([...map].every(([a, b]) => a === b)) return false;
   const bytes = new Map(order.map((r) => [r, doc.container.getBytes(r)]));
   for (const r of order) doc.container.remove(r);
   for (const r of order) doc.container.setBytes(map.get(r), bytes.get(r));
-  for (const s of doc.sections) {
-    const xml = s.xml.replace(/(chartIDRef=")([^"]+)(")/g, (m, a, r, b) => (map.has(r) ? `${a}${map.get(r)}${b}` : m));
-    if (xml !== s.xml) s.load(xml);
+  for (const part of parts) {
+    const xml = part.xml.replace(/(chartIDRef=")([^"]+)(")/g, (m, a, r, b) => (map.has(r) ? `${a}${map.get(r)}${b}` : m));
+    if (xml === part.xml) continue;
+    if (part.section) part.section.load(xml);
+    else doc.container.setText(part.name, xml);
   }
   return true;
 }
@@ -122,8 +186,11 @@ export function renumberChartParts(doc) {
 /** 지운 도형 XML 이 가리키던 차트 부분을 이 문서에서 아무도 안 쓰면 거둔다 → 거둔 수 */
 export function releaseChartParts(doc, xml) {
   let n = 0;
-  for (const ref of new Set(chartRefs(xml))) {
-    if (!PART.test(ref) || !doc.container.has(ref) || useCount(doc, ref) > 0) continue;
+  const refs = chartRefs(xml).filter(ref => PART.test(ref) && doc.container.has(ref));
+  if (!refs.length) return n;
+  const used = new Set(chartXmlParts(doc).flatMap(part => chartRefs(part.xml)));
+  for (const ref of new Set(refs)) {
+    if (used.has(ref)) continue;
     doc.container.remove(ref); n++;
   }
   return n;
@@ -132,7 +199,7 @@ export function releaseChartParts(doc, xml) {
 /** 문서 꾸러미의 차트 부분 점검 → { parts, refs, orphans(아무도 안 쓰는 부분), dangling(없는 부분을 가리킴) } */
 export function chartPartReport(doc) {
   const parts = doc.container.order.filter((n) => PART.test(n));
-  const refs = doc.sections.flatMap((s) => chartRefs(s.xml));
+  const refs = chartXmlParts(doc).flatMap(part => chartRefs(part.xml));
   return { parts, refs, orphans: parts.filter((p) => !refs.includes(p)), dangling: [...new Set(refs.filter((r) => !doc.container.has(r)))] };
 }
 

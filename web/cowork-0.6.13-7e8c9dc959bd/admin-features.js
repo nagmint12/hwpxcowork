@@ -4,7 +4,7 @@
 //   혼자 쓰기(개인용 설치 — 서버 features.personal·/api/config personal)면 개인 토큰 발급 대신 안내 한 줄,
 //   Windows 앱(preload 의 hwpxDesktopEnvironment.resetAll 이 있을 때만)에는 맨 아래 '모든 사용 내역 초기화'.
 import { ref, computed, onMounted } from '/vendor/vue.esm-browser.prod.js';
-import { api, state, toastError } from './util.js';
+import { api, state, toastError, formatSessionDuration, saveBrowserSession } from './util.js';
 
 const ROLE_LABELS = { editor: '편집자', viewer: '보기만' };
 const changedMessage = '다른 곳에서 설정이 바뀌었습니다. 최신 상태를 다시 읽었습니다. 확인한 뒤 다시 저장하세요.';
@@ -40,6 +40,16 @@ export const AdminFeaturesPanel = {
           </fieldset>
           <p v-if="!personal && enabled && publicOpen" class="admin-message pending" data-testid="admin-self-issue-public">외부 주소로 열린 서버입니다. 발급받은 계정은 [사용자] 탭에서 확인하고 삭제할 수 있습니다.</p>
         </section>
+        <section v-if="data.browserSession" class="af-section" aria-labelledby="af-session-title" data-testid="admin-browser-session">
+          <h3 id="af-session-title" class="af-title">브라우저 로그인 만료</h3>
+          <p v-if="personal" class="muted af-note" data-testid="admin-browser-session-personal">{{ sessionPersonalNote }}</p>
+          <fieldset v-else :disabled="busy"><legend class="sr-only">브라우저 로그인 만료</legend>
+            <p class="muted af-lead">로그인한 시점부터 지정한 시간이 지나면 해당 브라우저의 로그인이 자동으로 풀립니다. 시간을 줄이면 이미 로그인한 브라우저에도 바로 적용됩니다. MCP·AI 실행기 연결은 유지됩니다.</p>
+            <div class="admin-field af-default"><label for="admin-browser-session-ttl">최대 로그인 유지 시간 (분)</label>
+              <input id="admin-browser-session-ttl" v-model="sessionTtl" type="text" inputmode="numeric" autocomplete="off" aria-describedby="admin-browser-session-help" data-testid="admin-browser-session-ttl"/></div>
+            <p id="admin-browser-session-help" class="muted af-note" style="margin-top:6px" data-testid="admin-browser-session-help">{{ sessionRange[0] }}–{{ sessionRange[1] }}분(최대 2시간) · 기본 {{ data.browserSession.defaults?.ttlMinutes ?? 120 }}분 · 지금 적용 {{ data.browserSession.ttlMinutes }}분({{ formatSessionDuration(data.browserSession.ttlMinutes) }})</p>
+          </fieldset>
+        </section>
         <section v-if="data.motionThemes" class="af-section" aria-labelledby="af-motion-title">
           <h3 id="af-motion-title" class="af-title">반영 효과</h3>
           <fieldset :disabled="busy"><legend class="sr-only">사용자가 고를 수 있는 반영 효과 테마</legend>
@@ -71,19 +81,33 @@ export const AdminFeaturesPanel = {
     const data = ref(null); const loading = ref(true); const busy = ref(false); const error = ref(''); const notice = ref('');
     const allowed = ref([]); const defaultTheme = ref('basic');
     const enabled = ref(false); const role = ref('editor'); const max = ref('');
+    const sessionTtl = ref('');
     const roleLabel = (r) => ROLE_LABELS[r] || r;
     // 혼자 쓰기(개인용 설치): 서버가 알려 준 값(기능 설정 응답 personal, 없으면 /api/config personal). 옛 서버면 둘 다 없어 예전 화면 그대로
     const personal = computed(() => data.value?.personal === true || (data.value?.personal === undefined && state.config?.personal === true));
     const personalNote = desktopEnv()
       ? '개인 토큰 발급은 여러 사람과 함께 쓸 때만 필요합니다. 메뉴 [사용 방식]에서 함께 쓰기로 바꾸면 켤 수 있습니다.'
       : '개인 토큰 발급은 여러 사람과 함께 쓸 때만 필요합니다. 함께 쓰기(공동 작업용)로 설치한 서버에서 켤 수 있습니다.';
+    const sessionPersonalNote = desktopEnv()
+      ? '혼자 쓰기(이 PC에서 나만 쓰는 방식)에서는 브라우저 로그인 만료를 적용하지 않습니다. 메뉴 [사용 방식]에서 함께 쓰기로 바꾸면 설정할 수 있습니다.'
+      : '혼자 쓰기(이 PC에서 나만 쓰는 방식)에서는 브라우저 로그인 만료를 적용하지 않습니다. 함께 쓰기(공동 작업용)로 설치한 서버에서 설정할 수 있습니다.';
     const saved = computed(() => data.value?.selfIssue || {});
+    const sessionRange = computed(() => data.value?.range?.browserSessionTtlMinutes || [1, 120]);
     const tokenChanged = computed(() => !personal.value && (enabled.value !== saved.value.enabled || role.value !== saved.value.role || String(max.value).trim() !== String(saved.value.max)));
+    const sessionChanged = computed(() => !personal.value && !!data.value?.browserSession && String(sessionTtl.value).trim() !== String(data.value.browserSession.ttlMinutes));
     const themeChanged = computed(() => data.value?.motionThemes && (defaultTheme.value !== data.value.motionThemes.defaultTheme || allowed.value.slice().sort().join() !== data.value.motionThemes.allowed.slice().sort().join()));
-    const dirty = computed(() => !!data.value && (tokenChanged.value || themeChanged.value));
+    const dirty = computed(() => !!data.value && (tokenChanged.value || sessionChanged.value || themeChanged.value));
     // 공유 주소가 있거나 이 PC 밖 주소로 들어왔으면 외부에 열린 서버로 본다(안내 한 줄만)
     const publicOpen = computed(() => !!state.config?.publicUrl || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname));
-    const fill = (d) => { data.value = d; allowed.value = [...(d.motionThemes?.allowed || [])]; defaultTheme.value = d.motionThemes?.defaultTheme; enabled.value = d.selfIssue.enabled; role.value = d.selfIssue.role; max.value = String(d.selfIssue.max); };
+    const fill = (d) => {
+      data.value = d;
+      allowed.value = [...(d.motionThemes?.allowed || [])];
+      defaultTheme.value = d.motionThemes?.defaultTheme;
+      enabled.value = d.selfIssue.enabled;
+      role.value = d.selfIssue.role;
+      max.value = String(d.selfIssue.max);
+      if (d.browserSession) sessionTtl.value = String(d.browserSession.ttlMinutes);
+    };
     async function load() {
       loading.value = true; error.value = '';
       try { fill(await api('/api/admin/features')); } catch (e) { error.value = `설정을 읽지 못했습니다: ${e.message}`; } finally { loading.value = false; }
@@ -92,17 +116,36 @@ export const AdminFeaturesPanel = {
       error.value = ''; notice.value = '';
       const [lo, hi] = data.value.range.max; const n = Number(String(max.value).trim());
       if (tokenChanged.value && (!/^\d+$/.test(String(max.value).trim()) || n < lo || n > hi)) { error.value = `발급 한도는 ${lo}–${hi} 사이의 정수로 입력하세요.`; return; }
+      const [slo, shi] = sessionRange.value; const ttl = Number(String(sessionTtl.value).trim());
+      if (sessionChanged.value && (!/^\d+$/.test(String(sessionTtl.value).trim()) || ttl < slo || ttl > shi)) { error.value = `브라우저 로그인 만료 시간은 ${slo}–${shi}분(최대 2시간) 사이의 정수로 입력하세요.`; return; }
       if (data.value.motionThemes && !allowed.value.includes(defaultTheme.value)) { error.value = '허용한 테마 중 기본 테마를 고르세요.'; return; }
       busy.value = true;
       try {
         const features = {};
         if (themeChanged.value) features.motionThemes = {allowed:allowed.value,defaultTheme:defaultTheme.value};
         if (tokenChanged.value) features.selfIssue = {enabled:enabled.value,role:role.value,max:n};
+        if (sessionChanged.value) features.browserSession = { ttlMinutes: ttl };
         fill(await api('/api/admin/features', { method: 'PATCH', body: { features, revision: data.value.revision } }));
-        // 로그인 화면이 보는 값(/api/config selfIssue)도 이 화면에 맞춘다(혼자 쓰기면 늘 끔 — 서버도 받지 않는다)
-        if (state.config) state.config = { ...state.config, selfIssue: data.value.selfIssue.enabled && data.value.personal !== true };
-        notice.value = features.selfIssue ? (data.value.selfIssue.enabled ? '저장했습니다. 로그인 화면에 [개인 토큰 발급받기]가 보입니다.' : '저장했습니다. 개인 토큰 발급을 받지 않습니다.') : '반영 효과를 저장했습니다.';
+        // 로그인 화면이 보는 값(/api/config selfIssue·browserSession)도 이 화면에 맞춘다(혼자 쓰기면 늘 끔 — 서버도 받지 않는다)
+        if (state.config) {
+          state.config = {
+            ...state.config,
+            selfIssue: data.value.selfIssue.enabled && data.value.personal !== true,
+            ...(data.value.browserSession ? { browserSession: { ...(state.config.browserSession || {}), enabled: data.value.browserSession.active === true, ttlMinutes: data.value.browserSession.ttlMinutes, maxTtlMinutes: sessionRange.value[1] } } : {}),
+          };
+        }
+        const savedNotes = [];
+        if (features.selfIssue) savedNotes.push(data.value.selfIssue.enabled ? '개인 토큰 발급을 켰습니다.' : '개인 토큰 발급을 껐습니다.');
+        if (features.browserSession) savedNotes.push(`브라우저 로그인 만료 시간을 ${data.value.browserSession.ttlMinutes}분(${formatSessionDuration(data.value.browserSession.ttlMinutes)})으로 저장했습니다.`);
+        if (features.motionThemes) savedNotes.push('반영 효과를 저장했습니다.');
+        notice.value = savedNotes.length ? `저장했습니다. ${savedNotes.join(' ')}` : '저장했습니다.';
         if (features.motionThemes) dispatchEvent(new Event('hwpx-motion-policy'));
+        if (features.browserSession && state.me?.authKind === 'session') {
+          try {
+            const me = await api('/api/me');
+            if (me?.session?.expiresAt) saveBrowserSession({ token: state.token, expiresAt: me.session.expiresAt });
+          } catch { /* 401 만료 시 api() 가 자동 로그아웃 처리한다 */ }
+        }
       } catch (e) { if (e.code === 'CONFIG_CHANGED') { await load(); error.value = changedMessage; } else error.value = `저장하지 못했습니다: ${e.message}`; }
       finally { busy.value = false; }
     }
@@ -118,6 +161,6 @@ export const AdminFeaturesPanel = {
       } catch (e) { resetState.value = ''; toastError(e, '초기화하지 못했습니다: '); }
     }
     onMounted(load);
-    return { data, loading, busy, error, notice, allowed, defaultTheme, enabled, role, max, dirty, publicOpen, personal, personalNote, roleLabel, load, save, canReset, resetState, resetAll };
+    return { data, loading, busy, error, notice, allowed, defaultTheme, enabled, role, max, sessionTtl, sessionRange, sessionPersonalNote, formatSessionDuration, dirty, publicOpen, personal, personalNote, roleLabel, load, save, canReset, resetState, resetAll };
   },
 };

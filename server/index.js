@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { loadConfig, userByToken, tokenFromRequest, isPersonalMode } from './config.js';
+import { loadConfig, userByToken, tokenFromRequest, isPersonalMode, browserSessionEnabled, BROWSER_SESSION_TTL_RANGE } from './config.js';
+import { createBrowserSessions, isSessionToken } from './browser-sessions.js';
 import { TutorialStore as Store } from './tutorial-store.js';
 import { Hub } from './hub.js';
 import { Service, ServiceError } from './service.js';
@@ -62,6 +63,13 @@ installProcessDiagnostics({ journal: runtimeJournal });
 const oauth = createOAuthService({ config: cfg });
 const store = new Store(cfg.dataDir);
 const hub = new Hub({ onConnectionError: error => runtimeJournal.write('websocket-connection-error', { code: error.code, name: error.name }) });
+// 브라우저 로그인 세션(2026-12-06): 공용·함께 쓰기 서버에서 웹 로그인 시 최대 2시간 만료 세션 토큰을 발급·검증한다
+const browserSessions = createBrowserSessions({ config: cfg });
+hub.checkSession = (session) => browserSessions.isSessionValid(session);
+const sweepBrowserSessions = () => { browserSessions.prune(); hub.closeExpiredSessions(); };
+const browserSessionSweepMs = Math.min(15_000, Math.max(500, Math.floor(browserSessions.ttlMs() / 2)));
+const browserSessionTimer = setInterval(sweepBrowserSessions, browserSessionSweepMs);
+browserSessionTimer.unref();
 const ai = new AiProposer(cfg);
 if (cfg.ai.forcedOff) ai.reason = 'HWPX_COWORK_AI=off(환경 변수로 끔)';
 const service = new Service({ store, hub, config: cfg, ai });
@@ -150,10 +158,31 @@ app.use((req, res, next) => {
 app.use('/api', jsonCompression());
 
 // ── 인증 ──
+function resolveRequestAuth(suppliedToken) {
+  const user = userByToken(cfg, suppliedToken);
+  if (user) return { user, authKind: 'token', session: null, expired: false, reason: null };
+  if (isSessionToken(suppliedToken)) {
+    const res = browserSessions.resolve(suppliedToken);
+    if (res?.user) return { user: res.user, authKind: 'session', session: res.session, expired: false, reason: null };
+    return { user: null, authKind: null, session: null, expired: true, reason: res?.reason || 'SESSION_EXPIRED' };
+  }
+  return { user: null, authKind: null, session: null, expired: false, reason: null };
+}
 function auth(req, res, next) {
-  const user = userByToken(cfg, tokenFromRequest(req));
-  if (!user) return res.status(401).json({ error: 'unauthorized', message: '토큰이 올바르지 않습니다' });
-  req.user = user; next();
+  const resolved = resolveRequestAuth(tokenFromRequest(req));
+  if (!resolved.user) {
+    if (resolved.expired) {
+      return res.status(401).set('Cache-Control', 'no-store').json({
+        error: 'SESSION_EXPIRED',
+        message: '로그인 시간이 만료되었습니다. 다시 로그인해 주세요.',
+      });
+    }
+    return res.status(401).json({ error: 'unauthorized', message: '토큰이 올바르지 않습니다' });
+  }
+  req.user = resolved.user;
+  req.authKind = resolved.authKind;
+  req.browserSession = resolved.session;
+  next();
 }
 const wrap = (fn) => (req, res) => trackOperation(() => fn(req, res)).catch((e) => {
   if (e instanceof ServiceError) return res.status(e.status).json({ error: e.code, message: e.message, ...(e.extra || {}) });
@@ -221,7 +250,9 @@ app.get('/api/config', (req, res) => {
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
-    features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen' },
+    features: { motionThemes: true, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, chat: true, undoRequest: 'reopen', browserSession: true },
+    // 브라우저 로그인 세션 만료 설정(2026-12-06): 공용·함께 쓰기 서버만 활성화(혼자 쓰기 제외), 최대 120분(2시간)
+    browserSession: { enabled: browserSessionEnabled(cfg), ttlMinutes: cfg.accounts?.browserSession?.ttlMinutes ?? BROWSER_SESSION_TTL_RANGE[1], maxTtlMinutes: BROWSER_SESSION_TTL_RANGE[1] },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
     // 혼자 쓰기(개인용 설치)에서는 켜 있어도 받지 않는다(2026-12-02 0.7.1 — admin-accounts.js issueSelf)
     selfIssue: cfg.accounts?.selfIssue?.enabled === true && !isPersonalMode(cfg),
@@ -234,6 +265,33 @@ app.get('/api/config', (req, res) => {
     mcpEvents: { enabled: mcpEvents.enabled(), protocolVersion: '2026-07-28', event: 'ai_request.created' },
   });
 });
+// 브라우저 로그인 세션 발급·종료(2026-12-06): 원래 접속 토큰으로만 새 세션을 발급한다(세션 토큰으로 연장 불가 — 최대 2시간 고정 만료)
+app.post('/api/auth/session', wrap(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const supplied = typeof req.body?.token === 'string' && req.body.token.trim()
+    ? req.body.token.trim()
+    : tokenFromRequest(req);
+  if (!supplied) return res.status(401).json({ error: 'unauthorized', message: '토큰이 올바르지 않습니다' });
+  if (isSessionToken(supplied)) {
+    return res.status(401).json({ error: 'ACCESS_TOKEN_REQUIRED', message: '브라우저 세션은 연장할 수 없습니다. 접속 토큰으로 다시 로그인해 주세요.' });
+  }
+  const user = userByToken(cfg, supplied);
+  if (!user) return res.status(401).json({ error: 'unauthorized', message: '토큰이 올바르지 않습니다' });
+  if (!browserSessions.enabled()) {
+    return res.json({ mode: 'token', token: supplied, createdAt: null, expiresAt: null, ttlMinutes: null, user: { name: user.name, role: user.role } });
+  }
+  const issued = browserSessions.issue(user);
+  res.json({ mode: 'session', token: issued.token, createdAt: issued.createdAt, expiresAt: issued.expiresAt, ttlMs: issued.ttlMs, ttlMinutes: issued.ttlMinutes, user: { name: user.name, role: user.role } });
+}));
+app.post('/api/auth/logout', wrap(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const supplied = tokenFromRequest(req);
+  if (supplied && isSessionToken(supplied)) {
+    browserSessions.revoke(supplied);
+    hub.closeExpiredSessions();
+  }
+  res.json({ ok: true });
+}));
 installClientLog(app, { auth, dir: process.env.HWPX_COWORK_RUNTIME_DIR || path.join(cfg.dataDir, 'runtime') });
 app.get('/api/me', auth, (req, res) => {
   // 개인 AI 설정 파일이 망가져도 로그인은 된다(화면은 토큰 확인에 /api/me 를 쓴다)
@@ -243,7 +301,8 @@ app.get('/api/me', auth, (req, res) => {
   // tutorial은 메뉴 사용 여부. tutorialAuto는 이전 클라이언트의 자동 시작 호환용이다.
   const tour = tutorial.canUse(req.user.name);
   // serverAi: 이 계정이 공용 서버 AI 를 쓸 수 있는가(켜져 있고 허용된 계정 — 관리자 화면 '사용자' 탭의 서버 AI 칸)
-  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, features: { motionThemes: true }, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
+  const session = req.browserSession ? { createdAt: req.browserSession.createdAtIso, expiresAt: req.browserSession.expiresAtIso, ttlMinutes: req.browserSession.ttlMinutes } : null;
+  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, authKind: req.authKind || 'token', session, features: { motionThemes: true }, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
 });
 installMotionRoutes({ app, auth, wrap, config: cfg });
 installTutorialRoutes({ app, auth, wrap, tutorial });
@@ -285,7 +344,7 @@ installLibraryRoutes(routeCtx);
 installLocalRoutes(routeCtx);
 installConnectionRoutes(routeCtx);
 routeCtx.drive=installDriveRoutes({ ...routeCtx, rawAttachment });
-installAdminRoutes(routeCtx);
+installAdminRoutes({ ...routeCtx, browserSessions, onBrowserSessionChange: sweepBrowserSessions });
 installChatRoutes({ ...routeCtx, chat });
 if (agencySkillOn()) installAgencyRoutes({ ...routeCtx, chat });
 service.office = installOfficeRoutes({ ...routeCtx, oauth, version: pkg.version });   // /api/office·/genoffice/docs, 종류별 AI MCP /mcp/docx·pptx·xlsx(server/office-mcp.js — HWPX /mcp 와 따로)
@@ -481,10 +540,10 @@ server.on('upgrade', (req, socket, head) => {
   if (desktop && !desktop.authorize(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
   if (desktop && u.pathname === '/local/stdio') { desktop.upgrade(req, socket, head); return; }
   if (u.pathname !== '/ws') { socket.destroy(); return; }
-  const user = userByToken(cfg, u.searchParams.get('token')); const docId = u.searchParams.get('doc');
+  const resolved = resolveRequestAuth(u.searchParams.get('token')); const user = resolved.user; const docId = u.searchParams.get('doc');
   let meta = null; try { meta = docId ? store.peekMeta(docId) : null; } catch { meta = null; }   // 읽기 권한만 본다 — 읽기 전용 사본
   if (!user || !meta || !service.canRead(user, meta)) { socket.destroy(); return; }
-  hub.wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, { docId, user }));
+  hub.wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, { docId, user, session: resolved.session }));
 });
 server.on('error', (e) => {
   runtimeJournal.write('http-server-error', { code: e.code, message: e.message });
@@ -554,6 +613,7 @@ async function prepareShutdown({ reason = 'restart' } = {}) {
   runtimeJournal.write('drain-work-complete', { reason });
   await service.telemetry?.close?.();   // (던지지 않는다) 남은 텔레메트리 구간을 보낸다(오래 걸리면 5초에서 그만)
   clearInterval(mcpSessionTimer);
+  clearInterval(browserSessionTimer);
   routeCtx.agents?.closeAll();
   desktop?.close();
   // 긴 SSE·MCP·WS 연결은 저장이 끝난 다음 정리한다.

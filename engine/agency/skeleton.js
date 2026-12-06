@@ -2,13 +2,14 @@
 // 뼈대에 서식은 반드시 빼야 하는 것은 아니다(판단은 AI). 다만 새 번호로 시작처럼 반복해 문서를 만들 때 매번 들어가면 안 되는 조판 부호는 skill 의 뼈대 XML 에 없어야 한다."
 // 뼈대 = 예시(가린 사본)의 본문 문단 범위를 떼어 낸 독립 HWPX(engine/agency/snippet.js extractSnippet) − 한 번만 쓰는 조판 부호.
 // 쓸 때는 server 가 그 HWPX 를 insertDocumentAfter 로 끼운다(engine/page-layout.js 의 skeleton op — 글은 fill 로 AI 가 바꾼다).
-import { extractSnippet } from './snippet.js';
+import { applyFill, clearSlotMarks, extractSnippetDoc } from './snippet.js';
 import { containerFromBytesSync, docBytesSync } from '../toc.js';
 import { paragraphCodeList, controlRemovalSpans, controlChildren } from '../codes.js';
 import { Section } from '../section.js';
-import { applyEdits } from '../doc.js';
+import { applyEdits, HwpxDoc } from '../doc.js';
 import { attr } from '../xmlscan.js';
 import { EngineError } from '../errors.js';
+import { agencyFieldSlot, isAgencyFieldSlot } from './field-slots.js';
 
 // [hwpx-cowork] 2026-12-04 원본 문서의 차례·참조 대상·개인 정보에 묶인 필드도 표지만 뺀다. 사용자가 채울 보이는 글은 남긴다.
 const REPEAT_KINDS = new Set(['new_number', 'page_number', 'page_hiding', 'page_start', 'header', 'footer', 'bookmark']);
@@ -61,7 +62,7 @@ export function stripRepeatCodes(xml) {
 }
 
 /** 뼈대 문서의 보이는 글 조각(fill 의 find 로 쓰라고 SKILL.md 에 싣는다 — 가린 사본의 글) */
-export function skeletonTexts(doc, { max = 16, maxChars = 40 } = {}) {
+export function skeletonTexts(doc, { max = 28, maxChars = 40 } = {}) {
   const out = [];
   for (const sec of doc.sections) {
     for (const p of sec.paras) {
@@ -96,7 +97,70 @@ export function leadFrom(doc, from) {
   return `s${m[1]}/p0`;
 }
 
-export function buildSkeleton(doc, { from, to = null } = {}) {
+function markSkeletonSlots(doc, slots, from, to) {
+  if (!slots.length) return null;
+  const range = /^s(\d+)\/p(\d+)$/u;
+  const first = range.exec(from), last = range.exec(to);
+  if (!first || !last || first[1] !== last[1]) return null;
+  const sec = doc.sections[Number(first[1])];
+  if (!sec) return null;
+  const inScope = p => {
+    while (p.parent) {
+      if (p.container === 'hp:header' || p.container === 'hp:footer') return false;
+      p = p.parent;
+    }
+    return p.body >= Number(first[2]) && p.body <= Number(last[2]);
+  };
+  let marker = 'coworkSkeletonSlot';
+  while (sec.xml.includes(marker)) marker += '_';
+  const marks = [], bindings = [];
+  for (const slot of slots) {
+    if (typeof slot?.at !== 'string' || !slot.name || !slot.at.startsWith(`s${sec.index}/`)) continue;
+    let pos;
+    if (isAgencyFieldSlot(slot.at)) {
+      const target = agencyFieldSlot(doc, slot.at);
+      const selected = target.paragraphs.filter(inScope).length;
+      if (!selected) continue;
+      if (selected !== target.paragraphs.length) throw new EngineError('FIELD_SCOPE', `${slot.at}부터 ${target.paragraphs.at(-1).ref}까지 누름틀 전체를 뼈대에 포함하세요`);
+      pos = target.begin.innerStart + '<hp:fieldBegin'.length;
+    } else {
+      const { p } = doc.resolve(slot.at);
+      if (!inScope(p)) continue;
+      pos = sec.tokens[p.openTok].attrStart;
+    }
+    const id = String(bindings.length);
+    bindings.push(slot.name);
+    marks.push({ pos, insert: ` ${marker}="${id}"` });
+  }
+  if (!marks.length) return null;
+  const copy = new doc.constructor(containerFromBytesSync(docBytesSync(doc)));
+  copy.sections[sec.index].load(applyEdits(sec.xml, marks));
+  return { copy, marker, bindings };
+}
+
+function readSkeletonSlots(sk, marked) {
+  if (!marked) return [];
+  const sec = sk.sections[0], { marker, bindings } = marked;
+  const found = new Map();
+  const add = (id, at) => {
+    if (id == null) return;
+    if (found.has(id)) throw new EngineError('BAD_SLOT', '뼈대에서 같은 등록 자리의 주소가 여럿입니다');
+    found.set(id, at);
+  };
+  for (const p of sec.paras) {
+    add(attr(sec.xml, sec.tokens[p.openTok], marker), p.ref);
+    for (const entry of paragraphCodeList(sk, sec, p)) add(entry.a.innerAttrs?.get(marker), `${p.ref}#c${entry.k}`);
+  }
+  const slots = bindings.map((name, index) => {
+    const at = found.get(String(index));
+    if (!at) throw new EngineError('BAD_SLOT', `뼈대에서 등록 자리 「${name}」의 주소를 찾지 못했습니다`);
+    return { name, at };
+  });
+  sec.load(sec.xml.replace(new RegExp(` ${marker}="\\d+"`, 'gu'), ''));
+  return slots;
+}
+
+export function buildSkeleton(doc, { from, to = null, slots = [] } = {}) {
   // [hwpx-cowork] 2026-12-04 어느 원본 구역이든 뼈대에서는 s0/p1부터 같은 주소를 쓴다.
   const lead = leadFrom(doc, from);
   if (lead !== from) { to = to || from; from = lead; }
@@ -109,16 +173,32 @@ export function buildSkeleton(doc, { from, to = null } = {}) {
     const ls = /<hh:lineSpacing\b[^>]*\btype="([^"]+)"[^>]*\bvalue="([^"]+)"/.exec(doc.header.block('paraPr', pp) || '');
     leadLine = ls ? (ls[1] === 'PERCENT' ? `${ls[2]}%` : `${ls[1]} ${ls[2]}`) : '?';
   }
-  const snippet = extractSnippet(doc, { from, to: to || from, skeleton: true });
-  const sk = new doc.constructor(containerFromBytesSync(snippet.bytes));
+  const marked = markSkeletonSlots(doc, slots, from, to || from);
+  const snippet = extractSnippetDoc(marked?.copy ?? doc, { from, to: to || from, skeleton: true });
+  const sk = snippet.doc;
   // [hwpx-cowork] 2026-12-04 빼기 전에 자리(뼈대 안 문단 주소)와 값(op 꼴)을 재 둔다 — 쓰는 AI 가 같은 자리에 다시 넣으려면 skeleton 의 codes 로(첫 문단 = 구역 정의는 넣지 않으므로 뺀다)
   const bins = new Set([...sk.sections[0].xml.matchAll(/\bbinaryItemIDRef="([^"]+)"/g)].map(m => m[1]));
   const stripped = stripSkeletonSection(sk.sections[0]);
+  const projected = readSkeletonSlots(sk, marked);
   // 머리말을 빼면서 거기서만 쓰던 그림도 묶음에서 거둔다.
   let pruned = 0;
   for (const id of bins) if (sk.removeUnusedBinary(id)) pruned++;
   const bytes = Buffer.from(docBytesSync(sk));
-  return { bytes, report: { ...snippet.report, tables: sk.tables().length, pictures: sk.figures().length, binaries: snippet.report.binaries - pruned, pruned: snippet.report.pruned + pruned, bytes: bytes.length }, stripped, texts: skeletonTexts(sk), ...(leadLine ? { lead: leadLine } : {}) };
+  return { bytes, report: { ...snippet.report, tables: sk.tables().length, pictures: sk.figures().length, binaries: snippet.report.binaries - pruned, pruned: snippet.report.pruned + pruned, bytes: bytes.length }, stripped, texts: skeletonTexts(sk), slots: projected, ...(leadLine ? { lead: leadLine } : {}) };
+}
+
+export function recoverSkeletonSlots(exampleBytes, skeletonBytes, { from, to }, slots) {
+  if (!exampleBytes || !slots.length) return [];
+  try {
+    const load = bytes => new HwpxDoc(containerFromBytesSync(bytes));
+    const rebuilt = buildSkeleton(load(exampleBytes), { from, to, slots });
+    if (!rebuilt.slots.length) return [];
+    const saved = load(skeletonBytes), checked = load(rebuilt.bytes);
+    if (saved.sections.length !== checked.sections.length || !saved.sections.every((sec, i) => sec.xml === checked.sections[i].xml)) return [];
+    return rebuilt.slots;
+  } catch {
+    return [];
+  }
 }
 
 /** 뼈대 안 표 열쇠('s0/p2#t0' — 뼈대 HWPX 의 주소) → 넣은 문서의 열쇠(넣은 첫 문단 = 문서 s{si}/p{first}) */
@@ -146,8 +226,17 @@ export function prepareSkeleton(source, op) {
     if (!/^s0\/p[1-9]\d*(?:\/n\d+)*$/.test(c.at) || !sec.byRef(c.at)) throw fail(`뼈대 안에 문단 ${c.at} 이 없습니다`);
     return { ...c };
   });
+  const fill = paragraphMarker => {
+    const slots = source.agencySlots;
+    if (slots?.fields?.size || slots?.refs?.size) return clearSlotMarks(source, op.fill, { slots, paragraphMarker });
+    if (op.fill?.length) applyFill(source, op.fill);
+    return [];
+  };
   // [hwpx-cowork] 2026-12-04 이미 배포된 옛 첨부도 현재의 반복 부호 규칙을 따른다. 부호를 걷기 전 주소로 지정한 대상은 아래에서 표시해 둔다.
-  if (!op.edits?.length && !codes.length) return { codes, edited: [], stripped: stripSkeletonSection(sec).length };
+  if (!op.edits?.length && !codes.length) {
+    const unfilled = fill();
+    return { codes, edited: [], stripped: stripSkeletonSection(sec).length, unfilled };
+  }
   let marker = 'coworkSkeletonRef';
   while (sec.xml.includes(marker)) marker += '_';
   const marks = new Map();
@@ -164,6 +253,7 @@ export function prepareSkeleton(source, op) {
   });
   const paraIds = codes.map(c => mark(sec.tokens[sec.byRef(c.at).openTok].attrStart));
   sec.load(applyEdits(sec.xml, [...marks].map(([pos, id]) => ({ pos, insert: ` ${marker}="${id}"` }))));
+  const unfilled = fill(marker);
   const stripped = stripSkeletonSection(sec).length;
   const liveTable = id => {
     const matches = tableIndex().filter(t => t.attrs.get(marker) === id);
@@ -173,10 +263,10 @@ export function prepareSkeleton(source, op) {
   const edited = targets.map(t => ({ labels: source.editTable(liveTable(t.id), t.ops).labels }));
   edited.forEach((e, i) => { e.table = liveTable(targets[i].id); });
   codes.forEach((c, i) => {
-    const matches = sec.paras.filter(p => attr(sec.xml, sec.tokens[p.openTok], marker) === paraIds[i]);
-    if (matches.length !== 1) throw fail(`표 고치기 뒤에 부호를 넣을 원래 문단 ${c.at} 을 구별할 수 없습니다`);
+    const matches = sec.paras.filter(p => attr(sec.xml, sec.tokens[p.openTok], marker)?.split(' ').includes(paraIds[i]));
+    if (matches.length !== 1) throw fail(`값 채우기와 표 고치기 뒤에 부호를 넣을 원래 문단 ${c.at} 을 찾을 수 없습니다`);
     c.at = matches[0].ref;
   });
-  sec.load(sec.xml.replace(new RegExp(` ${marker}="\\d+"`, 'g'), ''));
-  return { codes, edited, stripped };
+  sec.load(sec.xml.replace(new RegExp(` ${marker}="[0-9 ]+"`, 'gu'), ''));
+  return { codes, edited, stripped, unfilled };
 }

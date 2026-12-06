@@ -12,8 +12,9 @@ import { ServiceError } from './service.js';
 import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand } from './chat-skills.js';
 import { agencySkillOn } from './agency-flag.js';
 import { pptxAgencyInfo, pptxButtons, pptxBuiltin, readPptxSkill } from './pptx-skill-format.js';
-import { loadMacros, macroButtons, macroPayload, deriveMacros, skeletonFragment, lookOfEntry, restyledTableFragment, tableCreateFragment, MACRO_SET } from './agency-macros.js';
+import { loadMacros, macroButtons, macroPayload, deriveMacros, skeletonFragment, lookOfEntry, restyledTableFragment, tableCreateFragment, cachedMacroFragment, cachedMacroLook, MACRO_SET } from './agency-macros.js';
 import { TableLookSchema } from './agency-look.js';
+import { sentencesBlock } from './agency-sentences.js';
 
 export const CHAT_MODES = Object.freeze(['ask', 'edit', 'review']);
 export const MODE_LABEL = Object.freeze({ ask: '질문', edit: '편집', review: '검토' });
@@ -269,7 +270,9 @@ export function createChat({ config, service }) {
   function agencySummary(a, k) {
     let prompts = (Array.isArray(a.prompts) ? a.prompts : []).filter((p) => p && p.text).slice(0, 8).map((p) => ({ label: clip(String(p.label || p.text), 24), text: String(p.text).slice(0, 2000) }));
     if (!prompts.length) prompts = defaultAgencyPrompts(k.name);
-    return { ...(a.format === 'pptx' ? { format: 'pptx' } : {}), examples: Math.max(1, Number(a.examples) || 1), prompts, slots: (Array.isArray(a.slots) ? a.slots : []).slice(0, 40).map(String) };
+    // [hwpx-cowork] 2026-12-06 문장 본보기가 있을 때만 역할·줄 수(없으면 칸이 없다 — 요약이 기능 전과 같게)
+    const sentences = (Array.isArray(a.sentences) ? a.sentences : []).filter((s) => s && Array.isArray(s.lines)).map((s) => ({ role: String(s.role), lines: s.lines.length }));
+    return { ...(a.format === 'pptx' ? { format: 'pptx' } : {}), examples: Math.max(1, Number(a.examples) || 1), prompts, slots: (Array.isArray(a.slots) ? a.slots : []).slice(0, 40).map(String), ...(sentences.length ? { sentences } : {}) };
   }
   // ── 기본 제공 skill 삭제·되살리기(2026-12-04 사용자 지시 '서버엔진이 기본적으로 제공하는 기본 skill을 삭제 가능하도록') ──
   // 삭제 = 목록·고르기·/명령·resolveSkills(늘 쓰는 skill·AI 요청 지침)에서 빠짐. 지난 차례는 저장된 이름 그대로 보인다(차례에 이름이 적혀 있다).
@@ -495,38 +498,42 @@ export function createChat({ config, service }) {
       } catch { /* 묶음을 읽지 못하면 예전 단추 그대로 */ }
     }
   }
-  async function macroEntry(user, sid, index, version) {
+  async function macroEntry(user, sid, index, version, { needArchive = true } = {}) {
     const k = getSkill(sid, user);
     if (k.agency?.format === 'pptx') throw fail('WRONG_KIND', 'PPT 매크로는 PPT 편집기에서 사용합니다.', 400);
     if (k.version !== version) throw fail('STALE_SKILL', '매크로가 변경되었습니다. 목록을 다시 열어 주세요.', 409);
     if (!Number.isInteger(index) || index < 0 || !k.macros?.[index]) throw fail('NO_MACRO', '매크로를 찾을 수 없습니다.', 404);
-    const bytes = fs.readFileSync(files.archive(k.id));
-    if (!(k.macroSet >= 2)) return { k, bytes, legacy: index };
-    const d = await deriveMacros(bytes);
+    const sha = k.archive?.sha || null;
+    let bytes = null;
+    const getBytes = () => (bytes ??= fs.readFileSync(files.archive(k.id)));
+    if (!(k.macroSet >= 2)) return { k, sha, getBytes, legacy: index };
+    const d = await deriveMacros(sha && !needArchive ? null : getBytes(), { sha, needArchive }).catch(() => deriveMacros(getBytes(), { sha, needArchive }));
     const e = d.entries[index];
     if (!e || e.name !== k.macros[index].name || e.kind !== k.macros[index].kind) throw fail('STALE_SKILL', '매크로가 변경되었습니다. 목록을 다시 열어 주세요.', 409);
-    return { k, bytes, entry: e, archive: d.archive };
+    let archive = d.archive;
+    const getArchive = async () => (archive ??= (await deriveMacros(getBytes(), { sha, needArchive: true })).archive);
+    return { k, sha, getBytes, entry: e, getArchive };
   }
   const macroFail = (e) => { if (e?.code === 'INVALID_MACRO' || e?.code === 'SKILL_RESOURCE' || e?.code === 'TABLE_LOOK' || e?.name === 'EngineError') throw fail(e.code || 'INVALID_MACRO', e.message, 400); throw e; };
   async function readMacro(user, sid, index, version, { create = false } = {}) {
-    const m = await macroEntry(user, sid, index, version);
+    const m = await macroEntry(user, sid, index, version, { needArchive: false });
     try {
-      if (m.legacy != null) return await macroPayload(m.bytes, m.legacy);
-      if (m.entry.kind === 'skeleton') return { bytes: skeletonFragment((await m.archive.read('agency/skeletons/' + m.entry.file)).bytes) };
+      if (m.legacy != null) return await macroPayload(m.getBytes(), m.legacy);
+      if (m.entry.kind === 'skeleton') return await cachedMacroFragment(m.sha, `sk:${index}`, async () => ({ bytes: skeletonFragment((await (await m.getArchive()).read('agency/skeletons/' + m.entry.file)).bytes, m.entry.slots) }));
       if (m.entry.kind === 'table_look') return { kind: 'table_look', source: m.entry.source };
       // [hwpx-cowork] 2026-12-04 표 단추: ?create=1 = 표 밖에서 누름 → 그 표를 만드는 붙여넣기 조각(server/agency-macros.js tableCreateFragment)
-      if (m.entry.kind === 'table' && m.entry.source) return create ? await tableCreateFragment(m.archive, m.entry) : { kind: 'table', source: m.entry.source, insert: m.entry.insert };
+      if (m.entry.kind === 'table' && m.entry.source) return create ? await cachedMacroFragment(m.sha, `tc:${index}`, async () => tableCreateFragment(await m.getArchive(), m.entry)) : { kind: 'table', source: m.entry.source, insert: m.entry.insert };
       // [hwpx-cowork] 2026-12-04 용지·여백·쪽 번호: 예시의 HWPUNIT 그대로(편집기가 setPageDef·setPageNumbering 으로 넣고 다시 읽어 맞춘다)
       if (m.entry.kind === 'page_setup' || m.entry.kind === 'page_number') return { ...m.entry.value, label: m.entry.label };
-      return await macroPayload(m.bytes, m.entry.legacy);
+      return await macroPayload(m.getBytes(), m.entry.legacy);
     } catch (e) { return macroFail(e); }
   }
   /** 꼴 단추: 문서(바이트)의 표에 꼴을 입힌 붙여넣기 조각(표 하나) — 줄·칸·병합·칸 글 그대로 */
   async function applyMacro(user, sid, index, version, docBytes, table) {
-    const m = await macroEntry(user, sid, index, version);
+    const m = await macroEntry(user, sid, index, version, { needArchive: false });
     if (m.entry?.kind !== 'table_look' && !(m.entry?.kind === 'table' && m.entry?.source)) throw fail('NOT_LOOK', '표 꼴 매크로만 표에 입힐 수 있습니다.', 400);
     try {
-      const look = await lookOfEntry(m.archive, m.entry, { parse: (x) => TableLookSchema.parse(x) });
+      const look = await cachedMacroLook(m.sha, `lk:${index}`, async () => lookOfEntry(await m.getArchive(), m.entry, { parse: (x) => TableLookSchema.parse(x) }));
       return { bytes: restyledTableFragment(docBytes, String(table || ''), look) };
     } catch (e) { return macroFail(e); }
   }
@@ -541,17 +548,23 @@ export function createChat({ config, service }) {
     const id = mainThread(docId).settings.agencySkill;
     if (!id) return { skill: null };
     let k; try { k = agencySkillFor(id, user, docId); } catch { return { skill: null }; }
-    return { skill: { id: k.id, name: k.name, version: k.version || 1, ...(k.macrosOnly ? { macrosOnly: true } : {}) } };
+    // [hwpx-cowork] 2026-12-06 문장 본보기가 든 skill 이면 켬/끔 상태도(없으면 칸 자체가 없다 — 화면은 이 칸이 있을 때만 스위치를 보인다)
+    const n = sentenceCount(k);
+    return { skill: { id: k.id, name: k.name, version: k.version || 1, ...(k.macrosOnly ? { macrosOnly: true } : {}), ...(n ? { sentences: { roles: n, on: sentencesOn(docId) } } : {}) } };
   }
-  async function setDocAgencySkill(docId, user, sid) {
+  async function setDocAgencySkill(docId, user, sid, opts = {}) {
     const meta = metaOf(docId);
     if (!meta) throw fail('NO_DOC', '문서가 없습니다', 404);
     if (!service.canEdit(user, meta)) throw fail('FORBIDDEN', '이 문서를 고칠 수 있는 사람만 기관 서식을 지정할 수 있습니다', 403);
+    // sid === undefined = 지정은 그대로 두고 문장 본보기 켬/끔만 바꾼다
     if (sid != null && typeof sid !== 'string') throw fail('INVALID_CHAT', 'sid 는 skill id 또는 null 입니다');
+    if (opts.sentences != null && typeof opts.sentences !== 'boolean') throw fail('INVALID_CHAT', 'sentences 는 true·false 입니다');
     const k = sid ? agencySkillFor(sid, user, docId) : null;
     await withLock(`${docId}/${MAIN}`, () => {
       const t = mainThread(docId);
-      if (k) t.settings.agencySkill = k.id; else delete t.settings.agencySkill;
+      if (sid !== undefined) { if (k) t.settings.agencySkill = k.id; else delete t.settings.agencySkill; }
+      // 기본은 켬 — 끈 것만 적는다(설정 파일이 기능 전과 같게)
+      if (opts.sentences === false) t.settings.agencySentences = false; else if (opts.sentences === true) delete t.settings.agencySentences;
       saveThread(t);
     });
     try { service.hub?.broadcast(docId, { type: 'chat', action: 'agency-skill', by: user.name }); } catch { /* 무시 */ }
@@ -572,6 +585,18 @@ export function createChat({ config, service }) {
     if (!agencySkillOn()) return ids || [];
     const a = docId ? mainThread(docId).settings.agencySkill : null;
     return a ? [...new Set([...(ids || []), a])] : (ids || []);
+  };
+  // [hwpx-cowork] 2026-12-06 문장 본보기 — skill 지침(SKILL.md)에는 넣지 않고, 문서 설정이 켜졌을 때만 요청 지침 끝에 짧게(SENTENCE_BUDGET) 붙인다.
+  // 본보기가 없는 skill·끈 문서는 지침이 기능 전과 같다(토큰 0)
+  const sentenceCount = (k) => (Array.isArray(k?.agency?.sentences) ? k.agency.sentences.length : 0);
+  const sentencesOn = (docId) => !!docId && mainThread(docId).settings.agencySentences !== false;
+  const withSentences = (docId, skills) => {
+    if (!agencySkillOn() || !sentencesOn(docId)) return skills;
+    return skills.map((k) => {
+      if (!isAgency(k) || !sentenceCount(k)) return k;
+      const block = sentencesBlock(k.agency.sentences);
+      return block ? { ...k, instructions: `${k.instructions || ''}\n\n${block}` } : k;
+    });
   };
   async function exportSkill(user, sid) {
     const k = getSkill(sid, user);
@@ -884,7 +909,7 @@ export function createChat({ config, service }) {
       const mode = body.mode || t.settings.mode || mine.mode;
       if (!t.main) t.settings.mode = mode;   // 문서 대화의 모드는 함께 쓰는 설정이라 보낸 모드로 바꾸지 않는다
       const skills = resolveSkills(withAssigned(docId, [...(t.settings.skills || []), ...(Array.isArray(body.skills) ? body.skills : [])]), user, docId);
-      const instructions = composeInstructions({ org: org().prompt, mine: mine.prompt, doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills, reply: t.settings.reply || mine.reply });
+      const instructions = composeInstructions({ org: org().prompt, mine: mine.prompt, doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills: withSentences(docId, skills), reply: t.settings.reply || mine.reply });
       const ph = instructions ? hash(instructions).slice(0, 16) : null;
       if (ph) t.prompts[ph] = instructions;
       t.seq += 1;
@@ -1023,7 +1048,7 @@ export function createChat({ config, service }) {
     const docId = meta?.id; if (!docId) return null;
     const t = mainThread(docId);
     const skills = resolveSkills(withAssigned(docId, t.settings.skills), userNamed(r.by), docId);
-    const instructions = composeInstructions({ doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills });
+    const instructions = composeInstructions({ doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills: withSentences(docId, skills) });
     return instructions ? { source: 'document', mode: 'edit', instructions, history: [], earlier: 0, omitted: 0 } : null;
   }
   /** 문서 대화의 늘 쓰는 skill 가운데 묶음(.skill)이 있는 것을 그 문서 첨부로 → aid 목록 */

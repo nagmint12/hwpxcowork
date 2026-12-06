@@ -6,7 +6,7 @@
 //   fixed — 모양이 정해진 장식 표(장 머리 띠·제목 상자·요약 상자·참고 상자): 칸마다 그대로, 병합 그대로, 크기가 같아야 한다
 // 열 수가 꼴과 다르면(grid): 첫 열 = 꼴 첫 열, 끝 열 = 꼴 끝 열, 가운데 열 = 꼴 가운데 열(가까운 것) — 너비는 첫·끝 열 그대로, 나머지를 가운데 열들이 나눈다.
 import { EngineError } from '../errors.js';
-import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalog, forcedPageBreak } from '../formatting.js';
+import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalogReadOnly, forcedPageBreak } from '../formatting.js';
 import { tableGeometry, readBorderFill, lineSpec } from '../table-edit.js';
 import { sectionTextHeight } from '../table.js';
 import { captionPlacement } from '../caption-place.js';
@@ -57,7 +57,7 @@ function cellLook(doc, geo, c, cellInfo, roleById, emptyShapes) {
   const refs = cellInfo?.refs || [];
   const first = refs.find((ref) => doc.text(ref, 'final').trim()) || refs[0];
   if (first) {
-    const f = inspectFormatting(doc, first);
+    const f = inspectFormatting(doc, first, { fingerprint: false });
     // [hwpx-cowork] 2026-12-04 예시의 빈 입력 칸에도 새 글을 쓸 글자 모양이 있다.
     const ch = mainChar(f, emptyShapes);
     if (ch) out.char = ch;
@@ -130,7 +130,7 @@ const keyOf = (look) => JSON.stringify({ ...look, height_mm: undefined });
  */
 export function extractTableLook(doc, key, opts = {}) {
   const roleNames = new Set(opts.roleNames || []);
-  const catalog = formattingCatalog(doc);
+  const catalog = formattingCatalogReadOnly(doc);
   const roleById = new Map(catalog.styles.filter((s) => roleNames.has(s.name)).map((s) => [s.id, s.name]));
   const emptyShapes = new Map(catalog.charProperties.map(s => [s.id, s.props]));
   const { sec, t } = doc._tableTarget(key);
@@ -147,7 +147,7 @@ export function extractTableLook(doc, key, opts = {}) {
   while (flagged.has(leading)) leading++;
   const dataRows = (opts.header_rows ?? leading) > 0 && (opts.header_rows ?? leading) < geo.rows;
   const kind = opts.kind || (!dataRows && opts.total_row == null && geo.rows <= 3 && (merged.length || geo.rows * geo.cols <= 3) ? 'fixed' : 'grid');
-  const host = inspectFormatting(doc, t.ref);
+  const host = inspectFormatting(doc, t.ref, { fingerprint: false });
   const pageBreak = forcedPageBreak(doc, t.ref);
   const base = { kind, width_mm: r3(geo.colW.reduce((s, v) => s + v, 0) / MM), col_widths_mm: geo.colW.map((w) => r3(w / MM)), align: host.paragraph.align, ...(pageBreak ? { page_break_before: true } : {}) };
   // [hwpx-cowork] 2026-12-04 문단 정렬과 개체 배치는 별개다. 자기 표의 머리에서 반복·쪽 나눔·캡션 자리만 읽는다.
@@ -499,7 +499,7 @@ export function applyTableLook(doc, key, look, { headerRows = null, merges = nul
   const refsAt = new Map(tt.cells.map((c) => [coord(c.row, c.col), c.refs]));
   // [hwpx-cowork] 2026-12-04 새 표의 칸 스타일: 새 표는 칸 모양을 문서의 다른 표(뼈대의 제목 띠 등)에서 빌려 만들어 그 칸의 역할 스타일 이름이 따라왔다
   // (운영 실측: 문체부·교육부 연락처 표 칸이 '문체부 표제 요약'). 꼴이 칸 스타일을 주지 않으면 바탕 스타일(바탕글 — Normal, 없으면 0번)로 두고 그 위에 꼴의 글자·문단 값
-  const cat = formattingCatalog(doc);
+  const cat = formattingCatalogReadOnly(doc);
   const normal = keepGrid ? null : cat.styles.find((s) => s.engName === 'Normal' && s.type === 'PARA') || cat.styles.find((s) => s.id === '0' && s.type === 'PARA') || null;
   const roleChars = plan.formats.some(f => f.style) || normal ? new Map(cat.charProperties.map(s => [s.id, s.props])) : new Map();
   const styled = new Set();
@@ -520,16 +520,16 @@ export function applyTableLook(doc, key, look, { headerRows = null, merges = nul
   if (normal) {
     // 꼴에 글 모양이 없는 칸(빈 칸·덮인 자리의 꼴이 없는 칸)도 빌린 역할 스타일 대신 바탕 스타일로
     const rest = tt.cells.filter((c) => !styled.has(coord(c.row, c.col))).flatMap((c) => c.refs || [])
-      .filter((ref) => { try { return inspectFormatting(doc, ref).styleId !== normal.id; } catch { return false; } });
+      .filter((ref) => { try { return inspectFormatting(doc, ref, { fingerprint: false }).styleId !== normal.id; } catch { return false; } });
     if (rest.length) formatParagraphs(doc, rest, { styleId: normal.id });
   }
   if (plan.pageBreakBefore && !skipPageBreak && !keepGrid && !/\/n\d/.test(t.ref)) {
-    const len = inspectFormatting(doc, t.ref).length;
+    const len = inspectFormatting(doc, t.ref, { fingerprint: false }).length;
     formatRange(doc, t.ref, { start: 0, end: len, paragraph: { pageBreakBefore: true } });
     labels.push('새 쪽에서 시작');
   }
   if (plan.align && !keepGrid && !/\/n\d/.test(t.ref)) {
-    const f = inspectFormatting(doc, t.ref);
+    const f = inspectFormatting(doc, t.ref, { fingerprint: false });
     if (f.paragraph.align !== plan.align) formatRange(doc, t.ref, { start: 0, end: f.length, paragraph: { align: plan.align } });
   }
   return { labels };

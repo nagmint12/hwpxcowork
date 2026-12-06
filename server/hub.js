@@ -12,14 +12,15 @@ export class Hub {
     this.rooms = new Map(); // docId -> Set<ws>
     this.agents = null;     // AgentRegistry(server/agents.js) 또는 null
     this.observers = new Set();
+    this.checkSession = null; // (session) => boolean — 브라우저 세션 만료 검사
   }
 
   onEvent(listener) { this.observers.add(listener); return () => this.observers.delete(listener); }
 
-  attach(ws, { docId, user }) {
+  attach(ws, { docId, user, session = null }) {
     // A protocol/transport error belongs to this connection, not the server.
     ws.on('error', error => { try { this.onConnectionError(error); } catch {} ws.terminate(); });
-    ws.docId = docId; ws.user = user;
+    ws.docId = docId; ws.user = user; ws.session = session;
     if (!this.rooms.has(docId)) this.rooms.set(docId, new Set());
     this.rooms.get(docId).add(ws);
     ws.on('close', () => {
@@ -28,6 +29,10 @@ export class Hub {
       this.presence(docId);
     });
     ws.on('message', (raw) => {
+      if (ws.session && this.checkSession && !this.checkSession(ws.session)) {
+        try { ws.close(4001, 'SESSION_EXPIRED'); } catch { ws.terminate(); }
+        return;
+      }
       try {
         const msg = JSON.parse(String(raw));
         if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
@@ -36,6 +41,19 @@ export class Hub {
     });
     this.send(ws, JSON.stringify({ type: 'hello', user: user.name, docId }));
     this.presence(docId);
+  }
+
+  /** 만료·폐기된 브라우저 세션의 WebSocket 연결을 즉시 닫는다(4001 SESSION_EXPIRED) */
+  closeExpiredSessions(isValid = this.checkSession) {
+    if (typeof isValid !== 'function') return 0;
+    let closed = 0;
+    for (const ws of this.wss.clients) {
+      if (ws.session && !isValid(ws.session)) {
+        try { ws.close(4001, 'SESSION_EXPIRED'); } catch { ws.terminate(); }
+        closed++;
+      }
+    }
+    return closed;
   }
 
   presence(docId) {

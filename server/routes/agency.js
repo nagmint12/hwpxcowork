@@ -12,11 +12,23 @@ import { HwpxDoc } from '../../engine/doc.js';
 import { containerFromBytesSync } from '../../engine/toc.js';
 import { pageNumberLabel, pageNumberValue, pageSetupLabel, pageSetupValue } from '../agency-macros.js';
 import { ServiceError } from '../service.js';
+import { fillAgencyTemplate, slotsForExample } from '../agency-example.js';
 import { readPptxSkill, pptxResource } from '../pptx-skill-format.js';
 
 const EX_RE = /^agency\/example(?:-(\d+))?\.hwpx$/;
 const clip = (s, n) => { const a = [...String(s ?? '')]; return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join(''); };
 const safeBase = (s) => String(s || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || '문서';
+// [hwpx-cowork] 2026-12-05 구판 스킬 확인 화면의 예시 HWPX 반복 압축 해제 방지(아카이브 sha 기준 LRU)
+const statsCache = new Map();
+function cachedExampleStats(sha, resource, readFn) {
+  const key = sha ? `${sha}:${resource}` : null;
+  if (key && statsCache.has(key)) { const v = statsCache.get(key); statsCache.delete(key); statsCache.set(key, v); return Promise.resolve(v); }
+  return readFn().then((bytes) => {
+    const s = exampleStats(bytes);
+    if (key) { statsCache.set(key, s); if (statsCache.size > 64) statsCache.delete(statsCache.keys().next().value); }
+    return s;
+  });
+}
 
 /** 묶음 → { manifest, examples:[{ n, resource, file }] } */
 async function openBundle(archive) {
@@ -117,9 +129,13 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     const k = b.skill; const m = b.manifest;
     const labels = Array.isArray(m.examples) ? m.examples : [];
     const examples = [];
+    const archiveSha = k.archive?.sha || null;
     for (const x of b.examples) {
-      const stats = exampleStats(await x.read());
-      const label = labels.find((e) => Number(e.n) === x.n)?.label || (x.n === 1 ? m.source?.label : '') || '';
+      const metaEx = labels.find((e) => Number(e.n) === x.n);
+      const stats = metaEx?.stats && typeof metaEx.stats.paragraphs === 'number'
+        ? metaEx.stats
+        : await cachedExampleStats(archiveSha, x.resource, x.read);
+      const label = metaEx?.label || (x.n === 1 ? m.source?.label : '') || '';
       examples.push({ n: x.n, resource: x.resource, label: clip(String(label).replace(/\.hwpx?$/i, ''), 60), ...stats });
     }
     const masked = m.masked || {};
@@ -138,8 +154,8 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       // [hwpx-cowork] 2026-12-04 XML 뼈대: 이름·언제 쓰는지·구성·뺀 조판 부호(글 조각은 싣지 않는다 — 예시 글은 템플릿 열기로 본다)
       skeletons: (Array.isArray(m.skeletons) ? m.skeletons : []).map((k) => ({ name: clip(String(k.name || ''), 40), use: clip(String(k.use || ''), 200), example: Number(k.example) || 1, from: k.from || null, to: k.to || null,
         paragraphs: Number(k.paragraphs) || 0, tables: Number(k.tables) || 0, pictures: Number(k.pictures) || 0, stripped: (Array.isArray(k.stripped) ? k.stripped : []).map((x) => clip(String(x), 60)).slice(0, 10) })),
-      tables: (Array.isArray(m.tables) ? m.tables : []).map((t) => ({ name: t.name, kind: t.kind || null, summary: clip(String(t.summary || ''), 160), from: t.from || null })),
-      images: (Array.isArray(m.images) ? m.images : []).map((im) => ({ name: im.name, size: im.width_mm && im.height_mm ? `${Math.round(im.width_mm * 10) / 10}×${Math.round(im.height_mm * 10) / 10}mm` : '', from: im.from || null })),
+      tables: (Array.isArray(m.tables) ? m.tables : []).map((t) => ({ name: t.name, kind: t.kind || null, summary: clip(String(t.summary || ''), 160), from: t.from || null, example: t.example || 1 })),
+      images: (Array.isArray(m.images) ? m.images : []).map((im) => ({ name: im.name, size: im.width_mm && im.height_mm ? `${Math.round(im.width_mm * 10) / 10}×${Math.round(im.height_mm * 10) / 10}mm` : '', from: im.from || null, example: im.example || 1 })),
       slots: (Array.isArray(m.slots) ? m.slots : []).map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean),
       prompts: view.agency?.prompts || [],
       masked: { total: (masked.texts || 0) + (masked.meta || 0), kinds },
@@ -156,10 +172,14 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       const doc = await service.office.upload(req.user, { name: safeBase('[템플릿] ' + b.skill.name) + '.pptx', bytes: await b.pptx.example(want), target: placeMine(req.user) });
       return nostore(res).json({ doc: { id: doc.id, title: doc.title } });
     }
-    const x = b.examples.find((e) => e.n === want) || b.examples[0];
+    const fields = req.body?.fields;
+    const x = b.examples.find((e) => e.n === want) || (fields === undefined ? b.examples[0] : null);
     if (!x) throw fail('NO_EXAMPLE', '이 skill 묶음에 예시 문서가 없습니다', 404);
     const title = clip(`[템플릿] ${b.skill.name}${x.n > 1 ? ` 예시 ${x.n}` : ''}`, 80);
-    const doc = await service.createDocument({ fileName: `${safeBase(title)}.hwpx`, title, bytes: await x.read(), user: req.user, location: placeMine(req.user), note: `skill 「${b.skill.name}」 판 ${b.skill.version || 1} 예시` });
+    const source = await x.read();
+    const slots = slotsForExample(b.manifest.slots, x.n).filter(s => s.name && s.at);
+    const bytes = fields === undefined ? source : fillAgencyTemplate(source, slots, fields);
+    const doc = await service.createDocument({ fileName: `${safeBase(title)}.hwpx`, title, bytes, user: req.user, location: placeMine(req.user), note: `skill 「${b.skill.name}」 판 ${b.skill.version || 1} 예시` });
     nostore(res).json({ doc: { id: doc.id, title: doc.title } });
   }));
 
