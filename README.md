@@ -106,6 +106,14 @@ node scripts/package-windows-desktop.mjs   # → artifacts/windows-desktop-<날�
 Apache License 2.0 — [`LICENSE`](LICENSE) (Copyright 2026 nagmint12). 고치거나 다시 배포할 때는 [`NOTICE`](NOTICE) 의 원작자 표기를 함께 실어야 합니다. 제3자 고지: [`NOTICE.md`](NOTICE.md).
 제3자 구성 요소: rhwp(MIT, `vendor/rhwp/LICENSE`·`THIRD_PARTY*.md`), [GenOffice](https://github.com/genspark-ai/genoffice)(Apache-2.0 — office 문서 기능, 저장소에는 없고 `scripts/prepare-genoffice.mjs` 로 받으며 Windows 앱에는 빌드가 들어 있음), 편집기 글꼴(`studio/dist/fonts/FONTS.md` — 각 글꼴의 라이선스), npm 의존성(각 패키지 라이선스).
 
+**저작자와 출처 표시**
+
+- HWPX Cowork(hwpx-cowork)의 저작자는 nagmint12이며, 2026-11-18부터 이 저장소에서 공개하고 있습니다. 공개 이력은 커밋과 [릴리스](https://github.com/nagmint12/hwpxcowork/releases) 기록에서 확인할 수 있습니다.
+- 누구나 Apache License 2.0에 따라 쓰고, 고치고, 다시 배포할 수 있습니다. 다시 배포하거나 게시할 때는 [`LICENSE`](LICENSE) 사본과 [`NOTICE`](NOTICE)의 원작자 표기, 소스의 저작권 고지를 그대로 싣고, 고친 파일에는 고쳤다는 표시를 해야 합니다(제4조).
+- 이 라이선스는 이용을 허락할 뿐 저작자를 바꾸지 않습니다. 원작자 표기를 지우거나 빼고 다시 배포·게시하는 것, 이 프로그램이나 고친 판을 자신이 처음 만든 것으로 표시하는 것은 이 라이선스가 허락하지 않습니다.
+- 'HWPX Cowork'·'hwpx-cowork'라는 제품 이름은 출처를 밝히는 데 필요한 범위에서만 쓸 수 있습니다(제6조).
+- 표기 예: "이 프로그램은 [hwpx-cowork](https://github.com/nagmint12/hwpxcowork)(Copyright 2026 nagmint12, Apache License 2.0)를 바탕으로 합니다."
+
 ### (1) rhwp
 
 HWPX 엔진·편집기(`vendor/rhwp`, 빌드 결과 `vendor/rhwp/pkg`·`studio/dist`)는 [rhwp](https://github.com/edwardkim/rhwp)를 바탕으로 고친 판입니다.

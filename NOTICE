@@ -8,5 +8,23 @@ This product includes software developed by nagmint12
 이 소스를 고치거나 다시 배포할 때는 Apache License 2.0 제4조에 따라
 이 NOTICE 의 내용을 함께 실어야 합니다.
 
+저작자와 출처 표시 (Attribution)
+
+- 원본 저장소: https://github.com/nagmint12/hwpxcowork (2026-11-18 공개)
+- 이 프로그램이나 고친 판을 다시 배포·게시할 때는 LICENSE 사본과 이 NOTICE,
+  소스 파일의 저작권·출처 고지를 그대로 싣고, 고친 파일에는 고쳤다는 표시를 합니다.
+- Apache License 2.0 은 이용을 허락할 뿐 저작자를 바꾸지 않습니다. 원작자 표기를
+  지우거나 빼고 다시 배포·게시하는 것, 이 프로그램이나 고친 판을 자신이 처음 만든
+  것으로 표시하는 것은 이 라이선스가 허락하지 않습니다.
+- 표기 예: "이 프로그램은 hwpx-cowork (https://github.com/nagmint12/hwpxcowork,
+  Copyright 2026 nagmint12, Apache License 2.0) 를 바탕으로 합니다."
+
+hwpx-cowork was created by nagmint12 and is published at the repository above
+(public since 2026-11-18). If you redistribute or publish this work or a modified
+version, keep the LICENSE, this NOTICE and the copyright and attribution notices,
+and mark the files you changed (Apache License 2.0, Section 4). The license does
+not grant permission to remove these notices or to present the work as your own
+original creation.
+
 Third-party components (rhwp — MIT, GenOffice — Apache License 2.0,
 fonts and npm packages) keep their own licenses. See NOTICE.md.
