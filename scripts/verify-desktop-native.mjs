@@ -181,7 +181,8 @@ try {
     const rows = Array.isArray(ps) ? ps : ps.paragraphs;
     return rows?.some(r => (r.text || '').includes(marker + '한'));
   }, 'automatic save to private server');
-  const JSZip = createRequire(path.join(payload, 'package.json'))('jszip');
+  // jszip: from the payload, or (bundled app — scripts/bundle-app.mjs removes node_modules) from this checkout
+  const JSZip = (() => { try { return createRequire(path.join(payload, 'package.json'))('jszip'); } catch { return createRequire(import.meta.url)('jszip'); } })();
   // The server API can show the queued revision before afterCommit writes the PC file.
   await poll(async () => {
     const zip = await JSZip.loadAsync(fs.readFileSync(copied));

@@ -119,13 +119,22 @@ await assertFontDistributionTree(path.join(payloadDir, 'app'));
 put(path.join(payloadDir, 'desktop-product.json'), JSON.stringify({ ...productAudit, realMacTested: undefined, platform: 'win32' }, null, 2) + '\n');
 // [hwpx-cowork] 2026-12-03 서버를 파일 몇 개로 묶는다 — Windows 보안 실시간 검사가 서버가 처음 여는 JS 파일 약 550개를 하나씩 검사해
 // 하루 첫 실행·재부팅 뒤 앱 시작이 10초 남짓 걸렸다(묶으면 처음 실행에서 문서함이 보일 때까지 9.9 → 2.2초).
-// 원래 파일·node_modules 는 그대로 둔다(AI 실행기·MCP 다리가 따로 읽는다). --no-bundle-server 로 끄고, --esbuild <폴더> 로 esbuild 를 준다.
+// 2026-12-18 앱 묶음 전체로 넓힘(scripts/bundle-app.mjs — 사용자 지시 '파일 묶기 진행'): 설치가 약 11,900 파일을 풀고 백신이 파일마다 검사해
+// 오래 멈춘 듯 보였다 → 모든 Node 시작 파일(서버·작업자·실행기·MCP 다리·CLI)을 한 번에 묶고, 묶인 원래 파일과 꾸러미(node_modules)를 지운다.
+// --bundle-server 면 예전처럼 서버만 묶고 원래 파일을 둔다, --no-bundle-server 면 묶지 않는다. --esbuild <폴더> 로 esbuild 를 준다.
 let serverBundle = null;
-if (!process.argv.includes('--no-bundle-server')) {
+const esbuildArg = process.argv.includes('--esbuild') ? ['--esbuild', value('--esbuild')] : [];
+if (process.argv.includes('--no-bundle-server')) log('묶지 않음(--no-bundle-server)');
+else if (process.argv.includes('--bundle-server')) {
   log('서버 묶기(시작할 때 여는 파일 수 줄이기)…');
-  const r = run(process.execPath, ['scripts/bundle-server.mjs', path.join(payloadDir, 'app'), ...(process.argv.includes('--esbuild') ? ['--esbuild', value('--esbuild')] : [])]);
-  serverBundle = JSON.parse(r.trim().split('\n').pop());
+  const r = run(process.execPath, ['scripts/bundle-server.mjs', path.join(payloadDir, 'app'), ...esbuildArg]);
+  serverBundle = { kind: 'server', ...JSON.parse(r.trim().split('\n').pop()) };
   log(`서버 묶음: 입력 ${serverBundle.inputs}개 → 파일 ${serverBundle.outputs.length}개(${Math.round(serverBundle.bytes / 1024)}KB)`);
+} else {
+  log('앱 묶기(설치·시작 때 파일 수 줄이기)…');
+  const r = run(process.execPath, ['scripts/bundle-app.mjs', path.join(payloadDir, 'app'), '--desktop-source', desktopSource, ...esbuildArg]);
+  serverBundle = { kind: 'app', ...JSON.parse(r.trim().split('\n').pop()) };
+  log(`앱 묶음: 시작 파일 ${serverBundle.entries}개·입력 ${serverBundle.inputs}개 → 파일 ${serverBundle.outputs.length}개(${Math.round(serverBundle.bytes / 1024)}KB), 앱 파일 ${serverBundle.files}개`);
 }
 
 // ── 4. 공식 Node(Windows x64) — node.exe 와 npm(AI CLI 설치용)만 ──
@@ -186,7 +195,7 @@ const info = {
   product: 'Hwpx Cowork (Windows 앱)', version, revision: stamp, platform: 'win32', arch: 'x64', electron: ELECTRON, node: NODE, nodeArchiveSha256: nodeHash,
   installer: { file: artifactName, bytes: bytes.length, sha256: sha(bytes), kind: 'NSIS (electron-builder ' + BUILDER + '), per-user, Korean' },
   wasmSha256: productAudit.wasmSha256, webPatchCount: productAudit.editorPatches.length, coworkPlugin: true,
-  office: withOffice, serverBundle: serverBundle ? { inputs: serverBundle.inputs, files: serverBundle.outputs.length, bytes: serverBundle.bytes } : 'none',
+  office: withOffice, serverBundle: serverBundle ? { kind: serverBundle.kind, inputs: serverBundle.inputs, files: serverBundle.outputs.length, bytes: serverBundle.bytes, ...(serverBundle.kind === 'app' ? { appFiles: serverBundle.files, deletedPackages: serverBundle.deleted?.packages } : {}) } : 'none',
   googleDriveKeys: driveKeys.bundled ? 'bundled (Desktop OAuth client + Picker key, project ' + driveKeys.projectNumber + ')' : 'none',
   signing: 'none (Windows SmartScreen 경고 — 추가 정보 → 실행 안내)', builtAt: new Date().toISOString(),
 };
