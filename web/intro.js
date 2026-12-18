@@ -5,7 +5,8 @@
   if (here.hash.startsWith('#/t/')) return;
   if (here.searchParams.get('teaser') === '0') return;
   try {
-    if (localStorage.getItem('hwpx-cowork.teaserSeen') || localStorage.getItem('hwpx-cowork.teaser3Seen') || localStorage.getItem('hwpx.token')) return;
+    // hwpx.pages.exampleOpened: GitHub Pages 개인 편집기를 이미 써 본 브라우저(2026-12-18 Pages 에도 첫 방문 소개 영상 — 그 전에 들른 사람은 건너뛴다)
+    if (localStorage.getItem('hwpx-cowork.teaserSeen') || localStorage.getItem('hwpx-cowork.teaser3Seen') || localStorage.getItem('hwpx.token') || localStorage.getItem('hwpx.pages.exampleOpened')) return;
     localStorage.setItem('hwpx-cowork.teaserSeen', new Date().toISOString());
   } catch {
     // 저장소가 차단돼도 영상을 한 번 보여 준다. 돌아오는 주소에만 우회 표시를 넣어 무한 이동을 막는다.

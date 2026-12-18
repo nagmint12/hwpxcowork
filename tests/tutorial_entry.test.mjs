@@ -5,25 +5,15 @@ import path from 'node:path';
 import { startServer } from './helpers/server.mjs';
 import { prepareTutorialEntry } from '../web/tutorial-entry.js';
 
-test('인증 직후 준비가 끝나기 전에는 화면을 선택하지 않고 미완료 결과보고서로 바로 간다', async () => {
-  const first = { tutorial: true, tutorialIntroRequired: true };
-  for (const route of ['#/', '#/doc/shared-report', '#/admin', '#/tutorial']) {
-    let resolve; const ready = new Promise(r => { resolve = r; });
-    let called = false;
-    const entry = prepareTutorialEntry(first, route, async (url, options) => {
-      called = true;
-      if (url === '/api/docs/shared-report') { assert.equal(options, undefined); return { tutorialSession: false }; }
-      assert.equal(url, '/api/tutorial/entry'); assert.equal(options.method, 'POST');
-      return ready;
-    });
-    assert.equal(called, true);
-    resolve({ docId: 'report-session' });
-    assert.deepEqual(await entry, { route: '#/doc/report-session', introDocId: 'report-session' });
-  }
-  const noRequest = () => { throw new Error('완료한 토큰은 새 문서를 만들지 않는다'); };
-  assert.deepEqual(await prepareTutorialEntry({ tutorial: true, tutorialIntroRequired: false }, '#/', noRequest), { route: '#/' });
-  assert.deepEqual(await prepareTutorialEntry({ tutorial: false, tutorialIntroRequired: true }, '#/admin', noRequest), { route: '#/admin' });
-  assert.deepEqual(await prepareTutorialEntry(first, '#/', async () => ({ skipped: true })), { route: '#/' });
+// 2026-12-18 사용자 지시: 첫 화면에서 결과보고서 연습을 강제로 열지 않는다 — 한 번도 해 보지 않은 토큰에게는 묻기 창(tutorial-ask.js)으로 묻는다.
+test('첫 화면은 요청한 경로 그대로 열고(연습을 강제로 열지 않음), 물을지만 함께 돌려준다', async () => {
+  const noRequest = () => { throw new Error('첫 화면을 정하려고 서버에 연습 문서를 만들지 않는다'); };
+  const fresh = { name: '새 사용자', tutorial: true, tutorialAsk: true, tutorialIntroRequired: true };
+  for (const route of ['#/', '#/doc/shared-report', '#/admin'])
+    assert.deepEqual(await prepareTutorialEntry(fresh, route, noRequest), { route, ask: true });
+  assert.deepEqual(await prepareTutorialEntry(fresh, '#/tutorial', noRequest), { route: '#/tutorial', ask: false }, '튜토리얼 화면으로 가는 중이면 묻지 않는다');
+  assert.deepEqual(await prepareTutorialEntry({ ...fresh, tutorialAsk: false }, '#/', noRequest), { route: '#/', ask: false });
+  assert.deepEqual(await prepareTutorialEntry({ ...fresh, tutorial: false }, '#/', noRequest), { route: '#/', ask: false });
 });
 
 test('메뉴 방문·옛 시작 기록과 무관하게 미완료 토큰은 보고서를 재사용하고 단계는 서버에 남긴다', async () => {

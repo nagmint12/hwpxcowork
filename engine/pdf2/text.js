@@ -10,6 +10,10 @@ const median = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x
 const median2 = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), k = s.length >> 1; return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
 // 글자 크기는 0.5pt(50 HU) 걸음으로 — PDF 는 크기를 9.96 처럼 근사해 적는다(사용자 원칙: 0.5 단위)
 export const snapSize = hu => Math.max(50, Math.round(hu / 50) * 50);
+// [hwpx-cowork] 2026-12-18 AB 글자 크기 0.1pt: 0.1pt 크기를 쓰는 한/글 PDF(index.js fineSize)면 글자의 Tf 칸 후보에서 고른 c.hsz(참 HU), 아니면 예전대로 0.5pt 칸.
+//   relsz 로 한글 크기를 받은 라틴(lookSize)은 그 값. 크기 후보가 둘인 run(r.szc)은 solveLooks 가 글자 자리로 고른다.
+const sizeOf = c => c.hsz != null ? (c.lookSize ?? c.hsz) : snapSize(c.lookSize ?? c.size);
+const niceSize = v => (v % 100 === 0 ? 0 : v % 50 === 0 ? 1 : 2);
 // [hwpx-cowork] 2026-12-18 relsz: 문서 전체에서 배운 라틴 상대 크기·글자 위치 — (글꼴|한글 크기) → {rel|off: 표 수}. pdfToHwpx 가 문서마다 새로 연다(relDoc.reset),
 //   run 은 그때의 표(map)를 쥔다(relMap) — 줄에 근거가 모자란 run(10pt 표 칸, 영문 2자 미만 줄)은 내보낼 때(index.js cpOf) 다수 값을 쓴다
 export const relDoc = {
@@ -42,7 +46,7 @@ export function angleOf(dir) {
 }
 
 // 글자 모양 열쇠(같은 열쇠 = 같은 run)
-const lookKey = c => `${c.font}|${snapSize(c.lookSize ?? c.size)}|${c.color}|${c.bold}|${Math.round(c.hscale)}|${c.script || 0}`;
+const lookKey = c => `${c.font}|${sizeOf(c)}|${c.szc && c.lookSize == null ? c.szc.join('/') : ''}|${c.color}|${c.bold}|${Math.round(c.hscale)}|${c.script || 0}`;
 
 /**
  * 가로 글자들 → 줄 목록. 줄: { x0, x1, y(기준선), size(가장 큰 본문 글자 크기), chars[], segs[] }
@@ -196,7 +200,7 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
         }
         const H = median2(h.map(c => c.size));
         if (h.some(c => Math.abs(c.size - H) > 6)) continue;
-        const Ht = Math.abs(snapSize(H) - H) <= 6 ? snapSize(H) : H;
+        const Ht = h[0].hsz != null && h.every(c => c.hsz === h[0].hsz) ? h[0].hsz : Math.abs(snapSize(H) - H) <= 6 ? snapSize(H) : H;   // AB: 0.1pt 문서는 Tf 칸 크기
         const fcs = cs.filter(c => c.font === font && !c.script);
         const dkey = font + '|' + Ht;
         let K = null, O = null;
@@ -270,7 +274,7 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
         if (p.space) { if (run) run.text += ' '; continue; }
         const key = lookKey(p) + '|' + p.spg;
         if (!run || run.key !== key) {
-          run = { key, text: '', font: p.font, fontId: p.fontId, size: snapSize(p.lookSize ?? p.size), ...(p.relKey ? { relKey: p.relKey, relMap: relDoc.cur, relK: p.relK, relO: p.relO } : {}), color: p.color, bold: p.bold, hscale: Math.round(p.hscale), script: p.script || 0, x0: p.x, x1: p.x + p.w };
+          run = { key, text: '', font: p.font, fontId: p.fontId, size: sizeOf(p), ...(p.szc && p.lookSize == null ? { szc: p.szc } : {}), ...(p.relKey ? { relKey: p.relKey, relMap: relDoc.cur, relK: p.relK, relO: p.relO } : {}), color: p.color, bold: p.bold, hscale: Math.round(p.hscale), script: p.script || 0, x0: p.x, x1: p.x + p.w };
           s.runs.push(run);
         }
         run.text += p.c;
@@ -294,6 +298,7 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
     }
     const body = cs.filter(c => !c.space && !c.script);
     const size = body.length ? Math.max(...body.map(c => c.size)) : row.size;
+    const lsize = body.length && body.some(c => c.hsz != null) ? Math.max(...body.map(c => c.hsz ?? snapSize(c.size))) : snapSize(size);   // AB
     // endSpace = 줄 끝에 빈칸 글자가 있었나(낱말 경계에서 꺾인 줄), spaces = 이 줄의 빈칸 글자 수(PDF 가 빈칸을 글자로 싣는가)
     // 줄 안 빈칸이 늘어나 있나(양쪽 맞춤): 빈칸 진행의 가운데값이 '절반 빈칸'·'글꼴 빈칸' 어느 쪽보다도 15% 넘게 넓으면
     const advs = [], spaceFit = [];
@@ -304,11 +309,11 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       spaceFit.push([adv, half, own]);   // 최소 공백(condense) 판정용 — 빈칸 폭 꼴(절반·글꼴)은 문서 전체로 정해진 뒤 고른다(index.js)
     }
     const stretched = advs.length >= 2 && median(advs) > 1.15;
-    fitChains(cs, segs);
-    lines.push({ x0: segs[0].x0, x1: segs.at(-1).x1, y: row.y, size: snapSize(size), track, sp: rowSp, segs, endSpace: pendingSpace, spaces: cs.filter(c => c.space).length, spaceVotes, stretched, spaceFit });
+    fitChains(cs, segs, stretched);
+    lines.push({ x0: segs[0].x0, x1: segs.at(-1).x1, y: row.y, size: lsize, track, sp: rowSp, segs, endSpace: pendingSpace, spaces: cs.filter(c => c.space).length, spaceVotes, stretched, spaceFit });
     // [hwpx-cowork] 2026-12-18 고침 X-para: 줄 앞 빈칸 글자(한/글 PDF 는 빈칸도 글자로 찍는다 — 위 4) 에서 버림)를 기억한다. 영역 왼쪽 끝에서 시작하면
     //   원본은 빈칸을 친 문단(왼쪽 여백 0) — page.js paragraphs() 가 빈칸을 글로 되살린다(시험 문서 2쪽 '  ▸…' 다섯 문단)
-    { let n = 0; while (n < cs.length && cs[n].space) n++; if (n && n < cs.length) lines.at(-1).lead = { n, x: cs[0].x, next: cs[n].x, font: cs[0].font, fontId: cs[0].fontId, size: snapSize(cs[0].size), color: cs[0].color, bold: !!cs[0].bold, hscale: Math.round(cs[0].hscale || 100) }; }
+    { let n = 0; while (n < cs.length && cs[n].space) n++; if (n && n < cs.length) lines.at(-1).lead = { n, x: cs[0].x, next: cs[n].x, font: cs[0].font, fontId: cs[0].fontId, size: cs[0].hsz ?? snapSize(cs[0].size), color: cs[0].color, bold: !!cs[0].bold, hscale: Math.round(cs[0].hscale || 100) }; }
   }
   solveLooks(lines);
   return lines.sort((a, b) => a.y - b.y || a.x0 - b.x0);
@@ -325,8 +330,31 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
 //     → 행렬 장평에 가까운 값. 줄의 본 글꼴 묶음(굵게 포함 같은 이름 갈래) run 은 공통 자간을 먼저, 다른 갈래 글꼴(한/글 대체 글꼴로 찍힌 ▸ 등)은 행렬 장평을 먼저 따른다.
 //  ④ 이웃 run 과 (장평, 자간)이 같아지면 한 run 으로 합친다(±1 잡음으로 run 이 갈리지 않게).
 const famOf = f => String(f || '').replace(/^[A-Z]{6}\+/, '').replace(/[-,]?(Bold|Italic|Oblique|Regular|Black|Heavy|Light|Medium|SemiBold|DemiBold|ExtraBold|Bd|It)+$/i, '').toLowerCase();
-function fitChains(cs, segs) {
+// [hwpx-cowork] 2026-12-18 AB: 글자 자리를 한/글 HU 로 — 한/글은 600dpi 장치 단위(12 HU)로 찍고, PDF 쪽 행렬이 그 단위를 c.dev HU 로 그린다
+//   (시험 문서 0.120 → 12, 크기 시험지 가로 0.119935 → 11.994·세로 0.119869 → 11.987). 가로 잰 거리 × 12 / 가로 단위(c.devx) = 한/글 거리.
+const devK = c => (c.dev > 11.8 && c.dev < 12.2 && c.devx > 11.8 && c.devx < 12.2 ? 12 / c.devx : 1);
+// [hwpx-cowork] 2026-12-18 AB: 한/글은 글자 진행을 4 HU 로 버린 크기로 셈한다 — 진행 = 4⌊크기/4⌋ × 글자 폭(크기 시험지 10.0~30.0pt 5 글꼴: 한글·숫자 평균 오차 0.0 HU,
+//   10.3pt 한글 1028·10.5pt 1048; 크기 그대로 재면 한글 7자에서 평균 −6 HU). 시험 문서 10.5pt 1048·11.5pt 1148 도 같은 규칙.
+const q4 = v => 4 * Math.floor(v / 4);
+// [hwpx-cowork] 2026-12-18 AC 한/글 글자 진행 정확식(1000문단 시험지 맑은 고딕 — 10.1~11.0pt × 장평 90~110 × 자간 −10~+10, 글자 객체 시작 자리로 잼):
+//   b = 4⌊S/4⌋ × 글자 폭(em), 글자 g = 장평 100 이면 4 × 반올림(b/4), 아니면 4⌊b × 장평/100 / 4⌋, 진행 = g + 4 × 반올림(g × 자간/400)(.5 는 0 에서 먼 쪽).
+//   한글·숫자 객체 1000/1000 줄, '(0123)ABC' 객체까지 923/1000 줄이 장치 단위로 정확히 맞음(나머지는 4~16 HU 차 — 영문 허용을 글자당 2 HU 넓힘).
+const r4a = v => 4 * Math.sign(v) * Math.floor(Math.abs(v) / 4 + 0.5);
+const hwpAdv = (b, r, s) => { b = Math.round(b * 1e4) / 1e4; const g = r === 100 ? r4a(b) : q4(Math.round(b * r * 1e4) / 1e6); return g + r4a(Math.round(g * s * 1e4) / 1e6); };   // 1200 이 1199.9999… 로 와 내림이 한 칸 덜 되던 것을 막는다
+const isHan1 = (c, b, S4) => /[가-힣]/.test(c.c || '') && Math.abs(b - S4) < 0.5;
+// [hwpx-cowork] 2026-12-18 AB 굵은 글자 자리: 한/글은 굵은 글꼴 글자(PDF 폭 = 굵은 파일 폭)를 보통 글꼴 진행 칸 가운데에 놓되, 글자 객체(Tm)의 첫 글자를 기준으로 민다 —
+//   PDF x = 배치 x + (δ(글자) − δ(객체 첫 글자)) / 2, δ = 보통 진행(c.lw) − PDF 폭(c.w). 맑은 고딕 굵게 실측(10~30pt): '(0' 317.2·'3)' 538.5·')A' 308.6·'BC' 608.3·'C가' 610.0
+//   (em/1000) = 이 식 316.9·538.6·308.6·608.4·610.2. 배치 x 로 되돌려 잰다(굵은 글꼴 이름·진하게 글자만).
+const boldF = c => /bold|black|heavy/i.test(String(c.font)) || !!c.bold;
+function fitChains(cs, segs, stretched = false) {
   const idx = new Map(cs.map((c, i) => [c, i]));
+  const del = c => (c.lw != null && c.w > 0 && boldF(c) && /^[\x21-\x7e]$/.test(c.c) && Math.abs(c.lw - c.w) <= 0.08 * c.size ? c.lw - c.w : 0);   // 영문·숫자만(실측 범위), 폭 차 8% 안
+  const tobFirst = new Map();
+  for (const c of cs) if (c.tob != null && !tobFirst.has(c.tob)) tobFirst.set(c.tob, c);
+  const shOf = c => { const f = c.tob != null ? tobFirst.get(c.tob) : null; return f && boldF(c) ? (del(c) - del(f)) / 2 : 0; };
+  const asc = c => /^[\x21-\x7e]$/.test(c.c || '');
+  // 고치는 쌍: 굵은 영문·숫자 → 같은 객체의 영문·숫자, 또는 → 새 객체의 첫 글자(밀림 0). 빈칸·한글로 가는 같은 객체 안 쌍은 그대로(실측 밖)
+  const dOf = (c, n) => { let k = 0; if (boldF(c) && asc(c)) { if (n.tob === c.tob) { if (asc(n)) k = shOf(n) - shOf(c); } else if (tobFirst.get(n.tob) === n) k = -shOf(c); } return n.x - c.x - k; };
   const lead = [];
   for (const c of cs) { if (!c.space) break; lead.push(c); }
   let first = true;
@@ -338,15 +366,15 @@ function fitChains(cs, segs) {
     let cur = null, last = null;
     if (first && lead.length && rcs[0] === cs[lead.length]) {
       // 줄 앞 빈칸(글머리 앞 들여 쓴 빈칸): 한/글 기본 빈칸 = 글자 크기 절반 × 장평 × (1 + 자간) — 맞지 않으면 아래에서 뺀다
-      cur = { B: 0, D: 0, n: 0, lead: true };
-      for (const c of lead) { const n = cs[idx.get(c) + 1]; if (!n || n.x <= c.x) { cur = null; break; } cur.B += 0.5 * c.size; cur.D += n.x - c.x; cur.n++; }
+      cur = { B: 0, D: 0, n: 0, lead: true, bs: [], nO: 0, ex: false };   // AC: 줄 앞 빈칸 사슬은 정확식 밖
+      for (const c of lead) { const n = cs[idx.get(c) + 1]; if (!n || n.x <= c.x) { cur = null; break; } cur.B += 0.5 * c.size; cur.D += (n.x - c.x) * devK(c); cur.n++; }
       last = cur ? rcs[0] : null;
     }
     first = false;
     // [hwpx-cowork] 2026-12-18 고침 HU-solver(크기): 진행 폭은 한/글이 적은 글자 크기(HU — run 크기, 0.5pt 칸)로 셈한다. PDF 글꼴 행렬의 크기는
     //   반올림돼 조금 작다(시험 문서 표 10pt → 9.96pt = 996 HU). 그 크기로 재면 진행이 0.4% 짧게 예측돼 장평·자간이 0.4% 넓은 쌍(99/−9, 101/−11 …)으로
     //   풀렸다(정답 100/−10). 글자 크기 비 k = run 크기 / 행렬 크기(±2% 안)로 고친다.
-    const kOf = c => { const k = r.size / (c.lookSize ?? c.size); return Math.abs(k - 1) < 0.02 ? k : 1; };
+    const kOf = c => { const k = r.size / (c.lookSize ?? c.size); return Math.abs(k - 1) < 0.02 ? k * q4(r.size) / r.size : 1; };   // AB: 4 HU 크기
     if (cur?.lead) cur.B *= kOf(lead[0]);
     // 잰 글자 쌍(글자 → 다음 글자 자리). 줄 끝 빈칸으로 가는 쌍(양쪽 맞춤 줄 끝은 자리가 밀린다)과 run 가운데값에서 24 HU 넘게 벗어난 쌍은 뺀다
     const pairs = [];
@@ -357,32 +385,79 @@ function fitChains(cs, segs) {
       const n = cs[j];
       if (!n || (n.space && !cs.slice(j + 1).some(q => !q.space))) continue;
       const b = c.lw / ((c.hscale || 100) / 100) * kOf(c);
-      pairs.push({ c, n, b, d: n.x - c.x });
+      pairs.push({ c, n, b, d: dOf(c, n) * devK(c) });
     }
     const km = median(pairs.map(q => q.d / q.b));
+    // [hwpx-cowork] 2026-12-18 AC 글자 객체 사슬: 한/글 PDF 는 글자 객체(Tm) 시작만 배치 자리(장치 단위 반올림)이고, 객체 안 글자는 Tz 폭으로 찍고 TJ 보정을
+    //   빼먹기도 한다(1000문단 시험지 104/−4: 한글 객체 안 1060 HU 간격, 객체 길이는 7 × 1008). 객체 첫 글자부터 다음 객체 첫 글자까지 이어진 쌍은 가운데 자리가
+    //   어떻든 합이 정확하므로 한 사슬로 묶고 쌍 하나하나의 벗어남(24 HU)으로 빼지 않는다(합이 진행 비 km 의 3% 안일 때).
+    const objUsed = new Set();
+    for (let i = 0; i < pairs.length; i++) {
+      const p0 = pairs[i], T = p0.c.tob;
+      if (T == null || tobFirst.get(T) !== p0.c) continue;
+      let j = i;
+      while (j < pairs.length && pairs[j].c.tob === T && pairs[j].n.tob === T && pairs[j + 1]?.c === pairs[j].n) j++;
+      const pj = pairs[j];
+      if (!pj || pj.c.tob !== T || pj.n.tob === T || pj.n.tob == null || tobFirst.get(pj.n.tob) !== pj.n || pj.n.space || j === i) continue;
+      const seg = pairs.slice(i, j + 1), B = seg.reduce((a, q) => a + q.b, 0), D = seg.reduce((a, q) => a + q.d, 0);
+      if (seg.some(q => boldF(q.c) && !isHan1(q.c, q.b, q4(r.size)))) { i = j; continue; }   // 굵은 영문 객체는 진행이 보통 폭 식과 수십 HU 달라(17.2pt '(0123)ABC' +44) 예전 쌍 사슬로
+      if (Math.abs(D - km * B) > 0.03 * B + 24) continue;
+      if (cur?.n) chains.push(cur);
+      // 이어진 객체 사슬(앞 사슬 끝 글자 = 이 사슬 첫 글자)은 한 묶음 g — 풀이에서 객체 시작들이 한 장치 칸 안 시작점으로 함께 맞는지 본다
+      const prev = chains.at(-1), g = prev?.obj && prev.p1 + 1 === i ? prev.g : i;
+      cur = { B: 0, D: 0, n: 0, obj: true, bs: [], nO: 0, ex: seg.every(q => q.c.dev != null), p0: i, p1: j, g };
+      for (const q of seg) { cur.B += q.b; cur.D += q.d; cur.n++; cur.bs.push(q.b); if (!isHan1(q.c, q.b, q4(r.size))) cur.nO++; objUsed.add(q); }
+      chains.push(cur); cur = null; i = j;
+    }
     for (const q of pairs) {
+      if (objUsed.has(q)) continue;
       if (Math.abs(q.d - km * q.b) > 24) continue;
-      if (!cur || last !== q.c) { if (cur?.n) chains.push(cur); cur = { B: 0, D: 0, n: 0 }; }
-      cur.B += q.b; cur.D += q.d; cur.n++;
+      if (!cur || last !== q.c) { if (cur?.n) chains.push(cur); cur = { B: 0, D: 0, n: 0, bs: [], nO: 0, ex: true }; }
+      cur.B += q.b; cur.D += q.d; cur.n++; cur.bs.push(q.b); if (!isHan1(q.c, q.b, q4(r.size))) { cur.nO++; if (boldF(q.c)) cur.ex = false; } if (q.c.dev == null) cur.ex = false;
       last = q.n;
     }
     if (cur?.n) chains.push(cur);
-    const H = rcs.find(c => !c.space)?.hscale || r.hscale || 100;
+    const c0 = rcs.find(c => !c.space);
+    // AC: 행렬 장평 = Tz × (가로 단위 / 세로 단위) — 크기 시험지 0.119935/0.119869 → Tz 100 이 100.055. 한/글 PDF 장치 단위면 세로/가로로 되돌린다
+    const H = (c0?.hscale || r.hscale || 100) * (c0?.dev > 11.8 && c0?.dev < 12.2 && c0?.devx > 11.8 && c0?.devx < 12.2 ? c0.dev / c0.devx : 1);
     const bold = /bold|black|heavy/i.test(String(r.font)) || !!r.bold;
-    r.fit = { chains, H, bold, fam: famOf(r.font), w: chains.filter(q => !q.lead).reduce((a, q) => a + q.n, 0) };
+    // [hwpx-cowork] 2026-12-18 AA 진하게(채우고 테두리, 2 Tr): 한/글은 테두리 두께(크기의 2%)만큼 넓어진 글자 폭으로 Tz 를 셈해 Tz 가 작다 —
+    //   시험 문서 장 표지 휴먼명조 20pt 장평 90: Tz 88.235(= 90 × 167/(167+3.34)), 글자 사이는 TJ −18 로 채워 진행 = 90%. Tz 가 있을 때(≠100)만
+    //   장평 거리(dr)를 Tz × (1 + 두께/크기)에서 잰다(Tz 100 인 진하게 글자는 그대로 100 — 한/글이 장평 100 이면 Tz 를 안 적는다).
+    const sw = rcs.find(c => !c.space)?.sw || 0;
+    const Hd = sw > 0 && Math.abs(H - 100) > 0.05 ? H * (1 + sw) : H;
+    // AB: 0.1pt 문서(c.hsz)는 영문 글자 객체 안 자리 반올림이 큰 크기에서 1.5 장치 단위(18 HU)까지 쌓인다(크기 시험지 14.5pt) — 허용을 진행의 0.12% 더 넓힌다
+    if (rcs.some(c => c.hsz != null)) for (const q of chains) q.tx = 0.0012 * q.B;
+    // AC: Tz 칸 — 한/글은 Tz = round(A × 장평/100)/A, A = round(Tf × 글꼴 평균 폭)(GDI lfWidth; 맑은 고딕 Tf 84 → 39). 평균 폭을 0.40em 으로 잡아
+    //   칸 반폭 = 50/(0.40·Tf) 안의 장평은 Tz 로 가를 수 없다 → 정확식 사슬만 있는 run 은 이 칸 안에서 오차로 고른다(ex)
+    // AC: 양쪽 맞춤으로 늘어난 줄(빈칸이 15% 넘게 넓음)은 늘린 몫이 글자 사이에도 들어 정확식이 맞지 않는다 — 예전 근사·장평 100 끌기 그대로
+    if (stretched) for (const q of chains) q.ex = false;
+    const ex = chains.length > 0 && chains.every(q => q.ex && q.bs) && c0?.tf > 20;
+    r.fit = { chains, H, Hd, ex, half: ex ? 125 / Math.round(c0.tf) : 0, szc: r.szc, size0: r.size, bold, fam: famOf(r.font), w: chains.filter(q => !q.lead).reduce((a, q) => a + q.n, 0) };
   }
 }
+const SL2 = 3;   // AC: 기본값 쪽 쌍을 함께 남길 때 영문 글자당 여유(HU) — 2: 크기 시험지 20pt 100/0 이 99/1 로, 4: 1000문단 −1
 const SNAP_REL = +(process.env.SNAP_REL ?? 0.003);
 function solveLooks(lines) {
-  const tolOf = q => 13 + 0.3 * q.n;
-  const errOf = (q, r, s) => q.D - q.B * r / 100 * (1 + s / 100);
+  const tolOf = q => (q.ex && q.bs ? 13 + 0.3 * q.n + 2 * q.nO : 13 + 0.3 * q.n + (q.tx || 0));
+  const errOf = (q, r, s) => q.D - (q.ex && q.bs ? q.bs.reduce((a, b) => a + hwpAdv(b, r, s), 0) : q.B * r / 100 * (1 + s / 100));   // AC: 한/글 PDF 는 정확식
   const ok = (chains, r, s) => chains.every(q => Math.abs(errOf(q, r, s)) <= tolOf(q));
+  // AC: 이어진 객체 시작들이 함께 맞는가 — 참 시작점 T0 이 첫 객체의 장치 칸(12 HU) 안 어디든, 뒤 객체 시작이 모두 제 장치 칸에 떨어지려면
+  //   누적 오차(첫 객체 0 포함)의 폭이 12 HU 보다 작아야 한다(영문 객체는 8% 가 4~16 HU 어긋나지만 여유를 주면 가를 수 있는 쌍이 섞여 더 나빴다 — 여유 0. 어긋난 줄은 맞는 쌍이 없어 예전 근사로 간다)
+  const grpOk = (chains, r, s, sl = 0) => {
+    const by = new Map();
+    for (const q of chains) if (q.obj && q.ex && q.bs && q.g != null) { const a = by.get(q.g) || []; a.push(q); by.set(q.g, a); }
+    for (const a of by.values()) { if (a.length < 2) continue; let e = 0, lo = 0, hi = 0, nO = 0; for (const q of a) { e += errOf(q, r, s); nO += q.nO; lo = Math.min(lo, e); hi = Math.max(hi, e); } if (hi - lo >= 12.5 + sl * nO) return false; }
+    return true;
+  };
   const costOf = (chains, r, s) => chains.reduce((a, q) => a + errOf(q, r, s) ** 2, 0);
   // [hwpx-cowork] 2026-12-18 고침 HU-solver: 행렬에 Tz 가 없으면(H = 100) 장평 99·100·101 이 같은 칸이다. 한/글 사용자가 치는 값은 100 —
   //   맞는 쌍에 장평 100 이 없고(99/−9, 101/−11, 98/−8 처럼 장평·자간이 맞바뀐 쌍만 남음) 장평 100 + 자간 s 가 run 진행 합의 0.3% 안에서 맞으면
   //   장평 100 을 쓴다(그 0.3% 는 양쪽 맞춤이 글자 사이에 나눠 준 폭 — 인쇄 결과일 뿐 원본 값이 아니다: 시험 문서 표 100/−10 → 99/−9 4354 글자).
   const snap100 = (f, out) => {
     if (Math.abs(f.H - 100) > 0.05 || out.some(c => c.r === 100)) return out;
+    // AC: 정확식으로 장치 단위 안(사슬마다 12 HU + 영문 글자당 2 HU)에 드는 쌍이 있으면 양쪽 맞춤 몫이 아니다 — 장평 100 으로 끌지 않는다
+    if (f.ex && out.some(c => c.tightEx)) return out;
     const ch = f.chains.filter(q => !q.lead);
     if (!ch.length) return out;
     const rel = [];
@@ -394,16 +469,47 @@ function solveLooks(lines) {
     for (const wide of [1.1, 3]) for (const useLead of [true, false]) {
       const ch = useLead ? f.chains : f.chains.filter(q => !q.lead);
       if (!ch.length) return [];
-      const lo = Math.ceil(f.H - wide), hi = Math.floor((f.bold && f.H < 99.5 ? f.H * 1.08 : f.H) + wide);
+      const wd = f.ex ? Math.max(wide, f.half + 0.1) : wide;
+      const lo = Math.ceil(f.H - wd), hi = Math.floor((f.bold && f.H < 99.5 ? f.H * 1.08 : f.H) + wd);
       const out = [];
-      for (let r = Math.max(50, lo); r <= Math.min(200, hi); r++) for (let s = -50; s <= 50; s++) if (!(f.bold && f.H < 99.5 && r === 100) && ok(ch, r, s)) out.push({ r, s, cost: costOf(ch, r, s), dr: Math.abs(r - f.H), tight: ch.every(q => Math.abs(errOf(q, r, s)) <= tolOf(q) - 4) });
+      const drOfR = r => (f.ex ? Math.max(0, Math.abs(r - (f.Hd ?? f.H)) - f.half) : Math.abs(r - (f.Hd ?? f.H)));
+      for (let r = Math.max(50, lo); r <= Math.min(200, hi); r++) for (let s = -50; s <= 50; s++) if (!(f.bold && f.H < 99.5 && r === 100) && ok(ch, r, s)) out.push({ r, s, cost: costOf(ch, r, s), dr: drOfR(r), tight: ch.every(q => Math.abs(errOf(q, r, s)) <= tolOf(q) - 4), tightEx: f.ex && ch.every(q => Math.abs(errOf(q, r, s)) <= 12) && grpOk(ch, r, s), tightEx2: f.ex && ch.every(q => Math.abs(errOf(q, r, s)) <= 12 + SL2 * q.nO) && grpOk(ch, r, s, SL2) });
+      // AC: 정확식 run 은 장치 단위 안에 드는 쌍만 남긴다(그 쌍들은 PDF 로 가를 수 없음 — 고르기는 기본값 → 오차)
+      //   영문 객체는 보통 폭 식이 4~16 HU 어긋나는 일이 있어(8%) 영문 글자당 2 HU 여유로만 맞는 쌍은, 기본값에서 벗어난 수가 더 적을 때만 함께 남긴다
+      //   (크기 시험지 100/0 줄이 여유 없이는 99/1 로 풀리던 것 — 여유를 모두 주면 1000문단에서 가를 수 있는 쌍이 섞여 663 → 616)
+      if (f.ex && out.some(c => c.tightEx)) {
+        const nd0 = Math.min(...out.filter(c => c.tightEx).map(c => (c.r !== 100) + (c.s !== 0)));
+        return out.filter(c => c.tightEx || (c.tightEx2 && (c.r !== 100) + (c.s !== 0) < nd0)).map(c => ({ ...c, tightEx: true }));
+      }
       if (out.length) return snap100(f, out);
     }
     return [];
   };
+  // [hwpx-cowork] 2026-12-18 AB 글자 크기 0.1pt: Tf 칸 하나에 0.1pt 크기가 둘 들 때(10.5·10.6 → Tf 88) run 의 글자 자리로 고른다 — 크기마다 맞는 (장평, 자간)을 풀고
+  //   ① 기본값(장평 100·자간 0)에서 벗어난 개수가 적은 크기 → ② 쉬운 크기(1pt → 0.5pt → 0.1pt) → ③ 행렬 장평 거리 → ④ 오차. 진행 = 크기 × 장평 × (1+자간)이라
+  //   10.6pt 100/0 과 10.5pt 101/0 은 자리로 갈리지 않는다(PDF 로 알 수 없음) — 그때 기본값 쪽.
+  const candsSz = f => {
+    if (!f.szc || f.szc.length < 2) return cands(f);
+    let best = null;
+    for (const S of f.szc) {
+      const k = q4(S) / q4(f.size0);
+      const out = cands({ ...f, chains: f.chains.map(q => ({ ...q, B: q.B * k, ...(q.bs ? { bs: q.bs.map(b => b * k) } : {}) })) });
+      if (!out.length) continue;
+      const nd = Math.min(...out.map(c => (c.r !== 100) + (c.s !== 0)));
+      const top = out.filter(c => (c.r !== 100) + (c.s !== 0) === nd);
+      // AC: 정확식 run 은 장치 단위 안에 드는 크기를 먼저(10.6pt 줄이 10.5pt + 자간으로 풀리던 것)
+      //   (여유로만 맞는 크기는 기본값 100/0 일 때만 같은 줄에 선다 — 크기 시험지 바탕 14.2pt 100/0 이 14.1pt 101/0 으로 가던 것)
+      const score = [f.ex && !out.some(c => c.tightEx || (c.tightEx2 && c.r === 100 && c.s === 0)) ? 1 : 0, nd, niceSize(S), Math.min(...top.map(c => Math.round(c.dr))), Math.min(...top.map(c => c.cost))];
+      const i = best ? score.findIndex((v, j) => v !== best.score[j]) : -1;
+      if (!best || (i >= 0 && score[i] < best.score[i])) best = { S, out, score };
+    }
+    if (!best) return [];
+    f.S = best.S;
+    return best.out;
+  };
   const runsOf = l => l.segs.flatMap(s => s.runs).filter(r => r.fit);
   for (const l of lines) {
-    for (const r of runsOf(l)) r.fit.cands = cands(r.fit);
+    for (const r of runsOf(l)) r.fit.cands = candsSz(r.fit);
     const rs = runsOf(l).filter(r => r.fit.cands.length);
     const wsum = new Map();
     for (const r of rs) for (const fam of [r.fit.fam]) wsum.set(fam, (wsum.get(fam) || 0) + r.fit.w);
@@ -413,6 +519,11 @@ function solveLooks(lines) {
   }
   // 공통 자간: 1차 = 맞는 글자 수 → 행렬 장평에 가까움, 2차 = 맞는 글자 수 → 이웃 줄(같은 크기, 위·아래 2.2em 안)의 1차 값과 같음 → 행렬 장평에 가까움
   const drOf = (l, s) => runsOf(l).filter(r => r.fit.fam === l.mainFam && r.fit.cands.length).reduce((a, r) => a + Math.min(99, ...r.fit.cands.filter(c => c.s === s).map(c => c.dr)), 0);
+  // AC: 정확식 run 들의 그 자간 최소 오차 합(정확식이 아닌 run 은 0 — 예전 차례 그대로)
+  // 기본값에서 벗어난 정도: 장평을 바꾼 것이 자간을 바꾼 것보다 드물다(한/글 문서는 줄 맞춤에 자간을 쓴다) — 장평 100 + 자간 −1 이 장평 99 + 자간 0 보다 앞
+  const ndOf = c => 1.5 * (c.r !== 100) + (c.s !== 0);
+  //   정확식으로 장치 칸 안에 드는 쌍이 하나도 없는 run(긴 영문·기호 객체처럼 식이 맞지 않는 줄)은 넣지 않는다 — 예전 차례 그대로(자율 표 '(A×0.25)+…' 100/−10)
+  const exCost = (l, s) => runsOf(l).filter(r => r.fit.fam === l.mainFam && r.fit.ex && r.fit.cands.some(c => c.tightEx)).reduce((a, r) => a + Math.min(1e9, ...r.fit.cands.filter(c => c.s === s).map(c => (c.tightEx ? ndOf(c) * 1e6 : 3e6) + c.cost)), 0);
   const tail = (l, a, b) => drOf(l, a) - drOf(l, b) || Math.abs(a / 100 - l.sp) - Math.abs(b / 100 - l.sp);
   for (const l of lines) l.S1 = l.votes.size ? [...l.votes.keys()].sort((a, b) => l.votes.get(b) - l.votes.get(a) || tail(l, a, b))[0] : null;
   for (const l of lines) {
@@ -421,12 +532,14 @@ function solveLooks(lines) {
     const nb = lines.filter(m => m !== l && m.S1 != null && m.size === l.size && Math.abs(m.y - l.y) <= 2.2 * l.size && m.x0 < l.x1 && m.x1 > l.x0);
     const nbVote = s => nb.filter(m => m.S1 === s).length;
     let S = null;
-    if (l.votes.size) S = [...l.votes.keys()].sort((a, b) => l.votes.get(b) - l.votes.get(a) || drOf(l, a) - drOf(l, b) || nbVote(b) - nbVote(a) || tail(l, a, b))[0];
+    // AC: 정확식 오차까지 같으면(PDF 로 가를 수 없음 — 109/−9 와 110/−10 은 글자 진행·Tz 가 똑같다) 기본값(자간 0)에 가까운 쪽
+    const exTie = (a, b) => (rs.some(r => r.fit.ex && r.fit.cands.some(c => c.tightEx)) ? Math.abs(a) - Math.abs(b) : 0);
+    if (l.votes.size) S = [...l.votes.keys()].sort((a, b) => l.votes.get(b) - l.votes.get(a) || drOf(l, a) - drOf(l, b) || exCost(l, a) - exCost(l, b) || exTie(a, b) || nbVote(b) - nbVote(a) || tail(l, a, b))[0];
     for (const r of rs) {
       const cs0 = r.fit.cands;
       if (!cs0.length) continue;
       let best;
-      if (r.fit.fam === l.mainFam && S != null && cs0.some(c => c.s === S)) best = cs0.filter(c => c.s === S).sort((a, b) => a.dr - b.dr || a.cost - b.cost)[0];
+      if (r.fit.fam === l.mainFam && S != null && cs0.some(c => c.s === S)) best = cs0.filter(c => c.s === S).sort((a, b) => a.dr - b.dr || (r.fit.ex && cs0.some(c => c.tightEx) ? ndOf(a) - ndOf(b) : 0) || a.cost - b.cost)[0];
       else {
         const minDr = Math.min(...cs0.map(c => Math.round(c.dr)));
         // 공통 자간으로 안 맞는 run: 장칸 오차 안쪽(±9 HU)에 드는 쌍 가운데 공통 자간에 가까운 것(▸ −10 ↔ 줄 −11, □ −15 ↔ 줄 −10)
@@ -435,8 +548,9 @@ function solveLooks(lines) {
         best = pool.sort((a, b) => (S == null ? 0 : Math.abs(a.s - S) - Math.abs(b.s - S)) || a.dr - b.dr || a.cost - b.cost)[0];
       }
       r.hscale = best.r; r.sp = best.s / 100;
+      if (r.fit.S) { if (l.size === r.size) l.size = r.fit.S; r.size = r.fit.S; }   // AB: 고른 크기
     }
-    for (const r of rs) delete r.fit;
+    for (const r of rs) { delete r.fit; delete r.szc; }
     // 이웃 run 이 같은 모양이 되면 합친다
     for (const s of l.segs) {
       for (const r of s.runs) r.key = `${r.font}|${r.size}|${r.color}|${r.bold}|${r.hscale}|${r.script || 0}|${r.sp}`;

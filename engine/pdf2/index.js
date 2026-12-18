@@ -10,6 +10,7 @@ import { fontFit, targetAdvance, slotOf } from './fontfit.js';
 import { artSvg } from './vector.js';
 import { isHancomPdf, markDrawOrder } from './drawlayer.js';
 import { relLookup } from './text.js';   // [hwpx-cowork] 2026-12-18 relsz
+import { recoverOutlineText } from './glyphtext.js';   // [hwpx-cowork] 2026-12-18 고침 AD-글자윤곽: 채운 윤곽으로 그린 글자 → 글자
 // 반투명 채움 = 흰 바탕과 섞은 색(한/글 칸·도형 채움에는 투명도를 쓰지 않는다). 거의 안 보이는 채움(2% 아래)만 없는 것으로.
 const tone = (fill, alpha = 1) => {
   if (!fill || alpha <= 0.02) return null;
@@ -35,6 +36,8 @@ async function imageBin(im, doc, cache) {
   const obj = await im.get();
   let img = toRgba(obj);
   if (!img) return null;
+  // [hwpx-cowork] 2026-12-18 고침 AD-마스크: 칠한 칸이 하나도 없는 그림(빈 마스크)은 안 보이는 그림이다 — 싣지 않는다(실패로 세지 않는다)
+  if (obj?.mask && !img.rgba.some((v, i) => (i & 3) === 3 && v)) { im.empty = true; return null; }
   const m = im.m;
   // 단위 정사각 → 쪽: 축에 나란한 놓임만 그대로(뒤집기 반영), 돌린 그림은 상자에 맞춘다
   const fx = m[0] < 0, fy = m[3] > 0;      // 보통 m[3] < 0 (그림 위가 쪽 위)
@@ -898,6 +901,7 @@ export async function pdfToHwpx(bytes, opts = {}) {
   const stats = { sourcePages: pdf.pages, pages: 0, tables: 0, cells: 0, diagonals: 0, hatchCells: 0, shapes: 0, pictures: 0, artImages: 0, artFailed: 0, textBoxes: 0, textArt: 0,
     paragraphs: 0, naturalParas: 0, headers: 0, footers: 0, master: 0, headerItems: 0, imagesFailed: 0, spreads: 0, unknownFonts: new Set(), ms: {} };
   const binCache = new Map();
+  const inlineCps = [];   // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 이 변환이 넣은 그림 자리표(끝나면 지운다)
   const raws = [];
   const want = opts.pages ? new Set(opts.pages) : null;
   try {
@@ -906,12 +910,34 @@ export async function pdfToHwpx(bytes, opts = {}) {
     for (let i = 0; i < pdf.pages; i++) {
       if (want && !want.has(i)) continue;
       const scene = await pdf.page(i);
+      // [hwpx-cowork] 2026-12-18 고침 AD-글자윤곽: 글자를 채운 윤곽 경로로 그린 PDF(cairo — 시험 문서의 숫자·영문·문장부호)는 그 경로를 같은 줄 글자로 되살린다(glyphtext.js).
+      //   예전엔 떠 있는 그림·검은 다각형이 되고 글에서 빠져 줄이 바뀌고 쪽이 늘었다. 끄기: opts.outlineText=false · PDF2_OUTLINE_TEXT=0
+      if (opts.outlineText !== false && process.env.PDF2_OUTLINE_TEXT !== '0') {
+        const o = recoverOutlineText(scene, { debug: !!process.env.PDF2_OUTLINE_DEBUG, outlineDoc: (stats.outlineText?.made || 0) >= 10 });
+        if (o.found) { const s = (stats.outlineText ||= { found: 0, made: 0, left: 0, pics: 0 }); s.found += o.found; s.made += o.made; s.left += o.left; s.pics += o.pics || 0; }
+        // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 읽지 못한 윤곽 글자 = 글자처럼 놓인 그림. 그림 상자는 글자 윗끝 ~ 기준선(기준선 위 첨자는 아래를 비워
+        //   기준선에 앉힌다 — 한/글은 글자처럼 놓인 개체의 아래 끝을 기준선에 둔다). 자리표 글자를 그 그림의 표(X.inlineMark) 글자로 바꾼다.
+        for (const c of scene.chars) {
+          if (!c.glyphPic) continue;
+          const g = c.glyphPic, box = { x0: g.box.x0, x1: g.box.x1, y0: g.box.y0, y1: Math.max(g.box.y1, g.base) };
+          const w = box.x1 - box.x0, h = box.y1 - box.y0;
+          let bin = null;
+          try { bin = doc.bin((await svgToPng(artSvg([g.path], box), Math.min(400, Math.max(8, Math.round(w / 100 * 12))))).png); } catch { bin = null; }
+          delete c.glyphPic;
+          if (!bin) { c.c = ''; continue; }
+          const cp = X.inlineMark(X.pic(doc, bin, w, h, { p: X.pos({ treat: 1 }) }));
+          inlineCps.push(cp);
+          c.c = String.fromCodePoint(cp);
+          stats.pictures++;
+        }
+        scene.chars = scene.chars.filter(c => c.c !== '');
+      }
       if (hancom && opts.unscale !== false && process.env.PDF2_UNSCALE !== '0') unscaleDrawings(scene, stats);
       if (process.env.PDF2_COVERED !== '0') dropCoveredChars(scene, stats);
       const raw = rawPage(scene);
       for (const im of raw.images) {
         try { im.bin = await imageBin(im, doc, binCache); im.hash = im.bin?.hash; } catch { im.bin = null; }
-        if (!im.bin) stats.imagesFailed++;
+        if (!im.bin && !im.empty) stats.imagesFailed++;   // [hwpx-cowork] 2026-12-18 고침 AD-마스크: 빈 마스크는 실패가 아니다
         // 펼침쪽 가운데를 걸친 그림은 반쪽 조각 둘을 지금 만들어 둔다(쪽을 나눈 뒤에는 그림 자료를 다시 읽지 못한다)
         if (im.bin && raw.width > raw.height * 1.25 && im.bin.box.x0 < raw.width / 2 - 100 && im.bin.box.x1 > raw.width / 2 + 100) {
           try {
@@ -944,6 +970,7 @@ export async function pdfToHwpx(bytes, opts = {}) {
     // [hwpx-cowork] 2026-12-18 W(숫자 폭): 한/글 PDF 의 알려진 글꼴은 한/글이 '보통 글꼴 파일' 폭으로 글자를 늘어놓는다(굵게도 — fontfit.js 머리말 실측).
     // PDF 에 실린 굵은 글꼴의 폭(W 표 — 맑은 고딕 굵게 숫자 0.579em)은 그 진행(0.551em)보다 넓어, 자간을 거기서 재면 -5% 로 읽혀 숫자·괄호가 5% 좁게 다시 찍혔다
     // (정답지 자간 0). 자간을 잴 때의 '원래 진행'(c.lw)을 대상 글꼴 표의 폭 × 크기 × 장평으로 둔다. 글자 자리·폭(c.w)은 그대로.
+    const hftMap = isHancomPdf(meta) ? learnHft(raws) : new Map();   // [hwpx-cowork] 2026-12-18 AA: Type3 폭을 쓸 HFT 글꼴 개체(아래)와 makeText 가 함께 쓴다
     if (hancom && opts.layoutWidth !== false) {
       const known = new Map();
       for (const p of pages) for (const c of p.chars || []) {
@@ -952,9 +979,40 @@ export async function pdfToHwpx(bytes, opts = {}) {
         const face = known.get(c.font);
         const t = face ? targetAdvance(face, c.c) : null;
         if (t > 0) c.lw = t / 1000 * c.size * (c.hscale || 100) / 100;
+        // [hwpx-cowork] 2026-12-18 AA Type3: 한/글은 HFT 글꼴(HCI Poppy 등)을 이름 없는 Type3 로 싣고, HFT 파일은 읽을 수 없다 — 그 진행 폭은 PDF 의
+        //   Type3 Widths(FontMatrix .001, 1/1000 em 정수: 숫자 498·'-' 332·'.' 248)가 유일한 출처다. 그 폭(c.w = 폭 × 크기 × 장평)을 '원래 진행'으로 두어
+        //   장평·자간 풀이(text.js solveLooks)에 넣는다(전에는 c.lw 가 없어 그 run 을 풀이에서 뺐다). 폭이 HFT 영문 글꼴 값과 맞은 개체(learnHft)만 —
+        //   기호 Type3(장 표지 Ⅰ·Ⅱ·Ⅲ: Widths 가 모두 1000 인 자리값, 실제 진행 1.047em)는 PDF 폭이 진행이 아니어서 넣지 않는다.
+        else if (TYPE3(c.font) && c.w > 0 && hftMap.has(c.fontId)) c.lw = c.w;
       }
     }
-    ctx.text = makeText(doc, pdf.fonts, stats, fit, isHancomPdf(meta) ? learnHft(raws) : new Map());
+    // [hwpx-cowork] 2026-12-18 AB 글자 크기 0.1pt (사용자 지시 '10pt 10.1pt 10.2pt 등을 구분'; 실측 artifacts/pt-sweep-20261218 — 10.0~30.0pt × 5 글꼴):
+    //   한/글은 글자 크기를 600dpi 장치 단위(12 HU)의 Tf 정수로 적는다: Tf = rh(크기 HU / 12) (rh = .5 올림 — 10.5pt 87.5 → 88, 10.6pt 88.33 → 88).
+    //   그래서 Tf 하나에 든 0.1pt 크기 = [12·Tf − 6, 12·Tf + 6) 안의 10 HU 배수 — 하나(10.1pt → 84 → 1010)거나 둘(Tf 83 → 9.9·10.0, Tf 88 → 10.5·10.6; 10~30pt 에 33쌍).
+    //   c.dev = 장치 단위 하나의 PDF HU(쪽 행렬: 시험 문서 12, 크기 시험지 11.987), c.szc = 그 글자의 크기 후보.
+    //   문서가 0.1pt 크기를 쓰는가(fine): 후보가 하나뿐인 한글 글자 가운데 0.5pt 칸 밖 크기가 10자 이상·1% 이상이면 — 아니면 예전대로 0.5pt 칸(시험 문서: 모두 0.5pt 칸).
+    //   fine 이면 글자 크기 = 후보(하나면 그것, 둘이면 우선 쉬운 크기 — text.js solveLooks 가 글자 자리로 다시 고른다).
+    if (hancom && opts.fineSize !== false) {
+      const candOf = tf => { const out = []; for (let v = Math.ceil((12 * tf - 6) / 10) * 10; v < 12 * tf + 6; v += 10) out.push(v); return out; };
+      const nice = v => (v % 100 === 0 ? 0 : v % 50 === 0 ? 1 : 2);
+      let on = 0, off = 0;
+      for (const p of pages) for (const c of p.chars || []) {
+        const T = Math.round(c.tf || 0);
+        if (!(T > 0) || Math.abs(c.tf - T) > 0.01 || !(c.size > 0)) continue;
+        const dev = c.size / T;
+        if (!(dev > 11.8 && dev < 12.2)) continue;
+        c.dev = dev; c.szc = candOf(T);
+        if (!c.space && /[가-힣]/.test(c.c || '') && c.szc.length === 1) { if (c.szc[0] % 50) off++; else on++; }
+      }
+      const fine = off >= 10 && off >= 0.01 * (on + off);
+      stats.fineSize = { on, off, fine };
+      for (const p of pages) for (const c of p.chars || []) {
+        if (!c.szc) continue;
+        if (fine && c.szc.length) c.hsz = [...c.szc].sort((a, b) => nice(a) - nice(b))[0];
+        if (!fine || c.szc.length < 2) delete c.szc;
+      }
+    }
+    ctx.text = makeText(doc, pdf.fonts, stats, fit, hftMap);
     ctx.glyphs = ctxGlyphs = await openGlyphs(bytes);
     const { buildLines, relDoc } = await import('./text.js');
     relDoc.reset();   // [hwpx-cowork] 2026-12-18 relsz: 문서마다 새로 배운다
@@ -1007,7 +1065,10 @@ export async function pdfToHwpx(bytes, opts = {}) {
       const MM = 7200 / 25.4, snapMM = v => { const s = Math.round(Math.round(v / MM * 10) / 10 * MM); return Math.abs(s - v) <= 30 ? s : null; };
       const allLines = structs.flatMap(s => s.lines);
       const tL = edgeOf(allLines.map(l => l.x0), true), tR = edgeOf(allLines.map(l => l.x1), false);
-      const mL = tL != null ? snapMM(tL) : null, mR = tR != null ? snapMM(W - tR) : null;
+      // [hwpx-cowork] 2026-12-18 고침 AD-여백: 오른쪽 여백을 0.1mm 칸으로 올려 잡으면 본문 폭이 PDF 의 가장 긴 줄보다 좁아진다(시험 문서 1쪽:
+      //   '배 경 훈' 의 '훈' 이 오른쪽 끝 535.5pt 에 딱 닿는데 21.0mm = 5953 HU 로 3 HU 좁아져 '훈' 이 다음 줄로 → 쪽 밀림). 올림이면 내림 칸(20.9mm)을 쓴다.
+      const snapDown = v => { const s = snapMM(v); if (s == null || s <= v) return s; const d = Math.round(Math.floor(v / MM * 10) / 10 * MM); return Math.abs(d - v) <= 30 ? d : s; };
+      const mL = tL != null ? snapMM(tL) : null, mR = tR != null ? snapDown(W - tR) : null;
       stats.margins = { textLeft: tL, textRight: tR, left: mL, right: mR };
       if (bx0 === Infinity) { bx0 = 0.1 * W; bx1 = 0.9 * W; by0 = 0.1 * H; by1 = 0.9 * H; }
       const inkL = bx0, inkR = bx1;
@@ -1411,5 +1472,5 @@ export async function pdfToHwpx(bytes, opts = {}) {
     stats.fonts = doc.fonts.slice();
     stats.bins = doc.bins.length;
     return { bytes: hwpx, stats, model };
-  } finally { await pdf.close(); try { await ctxGlyphs?.close(); } catch { /* 무시 */ } }
+  } finally { X.inlineDrop(inlineCps); await pdf.close(); try { await ctxGlyphs?.close(); } catch { /* 무시 */ } }   // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: inlineDrop
 }

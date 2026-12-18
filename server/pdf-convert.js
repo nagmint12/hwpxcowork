@@ -2,7 +2,8 @@
 // 문서함에 PDF 를 올리거나 파일 열기로 PDF 를 고를 때 'HWPX 로 바꿔 열기'를 고르면 서버가 PDF 가져오기를 켠 따로 빌드한 엔진으로
 // 편집 우선(editable — 본문 흐름·쪽 여백·단을 원본에서 잰 꼴) HWPX 를 만들어 보통 문서로 등록한다(server/service.js createDocument).
 // · 편집기 엔진(vendor/rhwp/pkg — 웹 WASM)은 그대로다(PDF 가져오기를 넣으면 웹 WASM 이 커진다 — 2026-11-10 뺐다).
-// · 변환 엔진 자리 HWPX_COWORK_PDF_ENGINE_PKG(기본 vendor/rhwp-pdf/pkg). 없거나 PDF 가져오기가 빠진 빌드면 기능이 꺼진다(features.pdfConvert 없음).
+// · 변환 엔진 자리 HWPX_COWORK_PDF_ENGINE_PKG(기본 vendor/rhwp-pdf/pkg). 없거나 PDF 가져오기가 빠진 빌드면 예전 길이 꺼진다
+//   (2026-12-18 부터 새 엔진 engine/pdf2 가 있으면 features.pdfConvert 는 켜진다 — 아래 pdfConvertAvailable).
 // · 엔진은 동기라 작업자 스레드(server/pdf-convert-worker.js)에서 돌리고 일마다 새로 띄워 끝나면 버린다(WASM 메모리를 남기지 않는다).
 //   한 번에 하나, 기다림은 PDF_MAX_QUEUE 까지(넘으면 BUSY), 시간 제한을 넘으면 작업자를 끝낸다(TIMEOUT).
 import fs from 'node:fs';
@@ -23,8 +24,8 @@ export class PdfConvertError extends Error {
 }
 
 let available = null;
-/** 변환 엔진이 있고 PDF 가져오기를 켠 빌드인가(빌드 정보 cowork-engine.json 의 features 가 'default' — 서버 시작 뒤 한 번 본다) */
-export function pdfConvertAvailable() {
+/** 예전 길의 변환 엔진이 있고 PDF 가져오기를 켠 빌드인가(빌드 정보 cowork-engine.json 의 features 가 'default' — 서버 시작 뒤 한 번 본다) */
+export function pdfLegacyAvailable() {
   if (available != null) return available;
   try {
     const ok = fs.existsSync(path.join(pkgDir, 'rhwp.js')) && fs.existsSync(path.join(pkgDir, 'rhwp_bg.wasm'));
@@ -33,6 +34,22 @@ export function pdfConvertAvailable() {
   } catch { available = false; }
   return available;
 }
+
+// [hwpx-cowork] 2026-12-18 새 엔진만 있어도 변환을 켠다(사용자 지시 '0.8.5 APK … 새로 바뀐 pdf 변환 기능 포함해서 가능해야') — 설치 앱·APK 에는
+// 예전 길의 PDF 전용 WASM(vendor/rhwp-pdf/pkg)이 없어 변환이 늘 꺼져 있었다. 새 엔진 engine/pdf2 는 순수 JS(unpdf 의 pdf.js)라 함께 실린다.
+// 예전 길이 있으면 지금처럼 새 엔진이 못 읽은 PDF 와 두 번째 시도(fidelity)를 맡고, 없으면 새 엔진 한 번으로 끝낸다(못 읽으면 웹이 쪽 그림 길로).
+// HWPX_COWORK_PDF_ENGINE=legacy 면 예전 길만(그 엔진이 없으면 꺼짐 — 작업자의 엔진 고르기와 같다).
+let pdf2 = null;
+function pdf2Available() {
+  if (pdf2 != null) return pdf2;
+  pdf2 = process.env.HWPX_COWORK_PDF_ENGINE !== 'legacy'
+    && fs.existsSync(path.join(root, 'engine', 'pdf2', 'index.js'))
+    && fs.existsSync(path.join(root, 'node_modules', 'unpdf', 'dist', 'index.mjs'));
+  return pdf2;
+}
+
+/** PDF 를 HWPX 로 바꿀 수 있나(새 엔진 또는 예전 길) — features.pdfConvert */
+export function pdfConvertAvailable() { return pdfLegacyAvailable() || pdf2Available(); }
 
 /** 엔진 오류 앞머리 → 사용자 글·HTTP 상태 */
 function explain(code, message) {
@@ -60,7 +77,8 @@ function next() {
   running = job;
   const t0 = Date.now();
   let settled = false;
-  const w = new Worker(workerFile, { workerData: { pkgDir }, resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } });
+  // legacy = 예전 길이 있나(없으면 작업자는 새 엔진 한 번으로 끝낸다 — 2026-12-18)
+  const w = new Worker(workerFile, { workerData: { pkgDir, legacy: pdfLegacyAvailable() }, resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } });
   const layout = job.layouts[0];
   const finish = (err, out) => {
     if (settled) return;
@@ -110,7 +128,10 @@ export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs = TIMEOUT_MS }
   if (buf.length > MAX_BYTES) return Promise.reject(new PdfConvertError('TOO_LARGE', `PDF 가 너무 큽니다(${Math.round(MAX_BYTES / 1048576)}MB 까지)`, 413));
   if (buf.subarray(0, 1024).indexOf('%PDF-') < 0) return Promise.reject(new PdfConvertError('BAD_FILE', 'PDF 파일이 아닙니다', 400));
   if (queue.length >= MAX_QUEUE) { pdfConvertStats.busy++; return Promise.reject(new PdfConvertError('BUSY', '다른 PDF 를 바꾸는 중입니다 — 잠시 뒤 다시 해 주세요', 503)); }
-  // editable 이 실패하면 fidelity 로 한 번 더(위 finish) — fidelity 를 고른 일은 한 번만
-  const layouts = layout === 'fidelity' ? ['fidelity'] : ['editable', 'fidelity'];
+  // editable 이 실패하면 fidelity 로 한 번 더(위 finish) — fidelity 를 고른 일은 한 번만.
+  // fidelity 는 예전 길만 하므로 그 엔진이 없으면 다시 시도하지 않고, fidelity 를 고른 일은 받지 않는다(2026-12-18).
+  const legacy = pdfLegacyAvailable();
+  if (layout === 'fidelity' && !legacy) return Promise.reject(new PdfConvertError('NOT_READY', '쪽 모양 우선(fidelity) 변환 엔진이 준비되지 않았습니다', 503));
+  const layouts = layout === 'fidelity' ? ['fidelity'] : legacy ? ['editable', 'fidelity'] : ['editable'];
   return new Promise((resolve, reject) => { queue.push({ bytes: buf, layouts, nativeFlow: layout !== 'fidelity', failures: [], timeoutMs, resolve, reject }); next(); });
 }

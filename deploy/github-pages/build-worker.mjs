@@ -37,13 +37,14 @@ export async function buildWorker(output) {
         if (args.path.endsWith('/ai-debug.js')) return { path: 'debug', namespace: 'platform' };
         if (args.path.endsWith('/layout-check.js')) return { path: 'layout', namespace: 'platform' };
         if (args.path === './local.js' && args.importer.endsWith('library.js')) return { path: 'machine', namespace: 'platform' };
-        if (args.path === 'unpdf') return { path: 'pdf', namespace: 'platform' };
+        // 2026-12-18 user request: PDF → HWPX on Pages too — the real pdf.js (unpdf) goes into the worker (it also reads PDF attachments' text now),
+        // and server/pdf-convert.js (worker threads + WASM fallback) is replaced by the in-place pdf2 engine (browser/pdf-convert.js)
+        if (args.path === './pdf-convert.js' && /[\\/]server[\\/]service\.js$/.test(args.importer)) return { path: path.join(browser, 'pdf-convert.js') };
         if (args.path === 'exceljs') return { path: require.resolve('exceljs/dist/exceljs.min.js') };
       });
       b.onLoad({ filter: /.*/, namespace: 'platform' }, args => ({ contents: publicModules[args.path] ?? ({
         debug, layout: 'export const enqueueLayoutCheck=()=>{}; export const takeLayoutNote=()=>null; export const layoutChecker=()=>null; export const pageEstimateEnabled=()=>false;',
         machine: 'export const isSameMachine=()=>false;',
-        pdf: "export async function extractText(){throw new Error('PDF 본문 읽기는 설치판에서 제공합니다.')}",
       })[args.path] }));
       b.onLoad({ filter: /[\\/]studio[\\/]dist[\\/]rhwp\.js$/ }, args => ({
         contents: fs.readFileSync(args.path, 'utf8').replaceAll('import.meta.url', 'new URL("studio/rhwp.js", self.registration.scope).href'),
@@ -63,6 +64,30 @@ export async function buildWorker(output) {
           const cut = contents.indexOf('export function render' + kind + '(');
           if (cut < 0) throw Error('튜토리얼 그림 생성기를 확인하세요.');
           contents = contents.slice(0,cut) + "export { render" + kind + " } from '../deploy/github-pages/browser/figures.js';";
+        }
+        if (relative === 'engine/pdf2/scene.js') {
+          // A service worker has OffscreenCanvas and ImageDecoder: pdf.js would hand images over as ImageBitmap. The engine reads raw pixels
+          // (as in Node), so turn both off — the same image data the server gets.
+          const open = 'isEvalSupported: false,';
+          if (contents.split(open).length !== 3) throw Error('PDF 엔진의 pdf.js 열기 옵션을 확인하세요: ' + relative);
+          contents = contents.replaceAll(open, open + ' isOffscreenCanvasSupported: false, isImageDecoderSupported: false,');
+        }
+        if (relative === 'engine/pdf2/png.js') {
+          // Vector art → PNG uses resvg: the installed server reads its wasm from node_modules; here it comes from the site (build-personal copies it).
+          const start = contents.indexOf('let resvgPromise = null;'), end = contents.indexOf('/** SVG 글 → PNG', start);
+          if (start < 0 || end < 0) throw Error('PDF 엔진의 그림 엔진 읽기 코드를 확인하세요: ' + relative);
+          contents = contents.slice(0, start) + `import * as ResvgWasm from '@resvg/resvg-wasm';
+let resvgPromise = null;
+async function resvg() {
+  resvgPromise ||= (async () => {
+    const response = await fetch(new URL('vendor/resvg/index_bg.wasm', self.registration.scope));
+    if (!response.ok) throw new Error('그림 엔진을 읽지 못했습니다 (' + response.status + ')');
+    try { await ResvgWasm.initWasm(response); } catch (e) { if (!/already/i.test(String(e?.message))) throw e; }
+    return ResvgWasm.Resvg;
+  })().catch(e => { resvgPromise = null; throw e; });
+  return resvgPromise;
+}
+` + contents.slice(end);
         }
         if (relative === 'server/mcp2/preview.js' || relative === 'server/mcp2/pictures.js') {
           // 따로 스레드 시작 줄(최상위 await)은 브라우저 묶음(iife)에 넣을 수 없고 브라우저에는 그 스레드도 없다

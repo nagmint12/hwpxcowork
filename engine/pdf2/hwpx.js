@@ -221,9 +221,24 @@ const TAB = '<hp:tab width="0" leader="0" type="1"/>';
 /** 글(\n = 줄 나눔, \t = 탭) + 같은 run 안 앞에 붙는 개체·조판 부호(extra) */
 export function run(text, cp, extra = '') {
   let t = '';
-  if (text != null && text !== '') t = '<hp:t>' + String(text).split('\n').map(p => p.split('\t').map(esc).join(TAB)).join('<hp:lineBreak/>') + '</hp:t>';
+  const tx = s => (s ? '<hp:t>' + String(s).split('\n').map(p => p.split('\t').map(esc).join(TAB)).join('<hp:lineBreak/>') + '</hp:t>' : '');
+  // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 글 안의 그림 자리표(평면 16 사용자 영역, inlineMark)는 그 자리에 글자처럼 놓인 개체 XML 로
+  if (text != null && text !== '' && INLINE.test(text)) {
+    for (const part of String(text).split(INLINE_SPLIT)) { const x = part && inlineObjs.get(part.codePointAt(0)); t += x && [...part].length === 1 ? x : tx(part); }
+  } else if (text != null && text !== '') t = tx(text);
   return `<hp:run charPrIDRef="${cp}">${extra}${t}</hp:run>`;
 }
+// [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 그림 자리표 글자(U+100000~) → 개체 XML. 변환 하나가 끝나면 그 변환이 넣은 것을 지운다(inlineDrop)
+const INLINE = /[\u{100000}-\u{10FFFD}]/u, INLINE_SPLIT = /([\u{100000}-\u{10FFFD}])/u;
+const inlineObjs = new Map();
+let inlineNext = 0;
+export function inlineMark(xml) {
+  let cp;
+  for (let i = 0; i < 65000; i++) { cp = 0x100000 + (inlineNext++ % 65000); if (!inlineObjs.has(cp)) break; }
+  inlineObjs.set(cp, xml);
+  return cp;
+}
+export function inlineDrop(cps) { for (const cp of cps) inlineObjs.delete(cp); }
 export function para(runs, pp, { style = 0, cpEmpty = 0, pageBreak = 0, columnBreak = 0 } = {}) {
   const body = (Array.isArray(runs) ? runs.join('') : runs) || `<hp:run charPrIDRef="${cpEmpty}"/>`;
   return `<hp:p id="0" paraPrIDRef="${pp}" styleIDRef="${style}" pageBreak="${pageBreak}" columnBreak="${columnBreak}" merged="0">${body}</hp:p>`;

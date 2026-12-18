@@ -130,13 +130,36 @@ test('PDF의 두 선으로 그린 표지, 리드문 선, 가운데·왼쪽 칸�
   }
 });
 
-test('변환 엔진이 없으면 features.pdfConvert 가 없고 x-convert 는 NOT_READY', { timeout: 120000 }, async () => {
-  const srv = await startServer({ env: { HWPX_COWORK_PDF_ENGINE_PKG: path.join(root, 'tests', 'fixtures', '__no_pdf_engine__') } });
+// 2026-12-18: 새 엔진(engine/pdf2)만 있어도 변환이 켜진다 — '엔진 없음'은 예전 길만 고른 설정(HWPX_COWORK_PDF_ENGINE=legacy)에 예전 길이 없을 때다
+test('예전 길만 고르고 그 엔진이 없으면 features.pdfConvert 가 없고 x-convert 는 NOT_READY', { timeout: 120000 }, async () => {
+  const srv = await startServer({ env: { HWPX_COWORK_PDF_ENGINE_PKG: path.join(root, 'tests', 'fixtures', '__no_pdf_engine__'), HWPX_COWORK_PDF_ENGINE: 'legacy' } });
   try {
     const A = srv.api('a');
     assert.equal((await A('/api/config')).features.pdfConvert, undefined);
     const r = await A.res('/api/docs', { method: 'POST', body: tinyPdf(['x']), headers: { 'x-file-name': encodeURIComponent('가.pdf'), 'x-convert': 'hwpx' } });
     assert.equal(r.status, 503); assert.equal(r.data.error, 'NOT_READY');
+  } finally { await srv.stop(); }
+});
+
+// 2026-12-18 (사용자 지시 '0.8.5 APK … 새로 바뀐 pdf 변환기능 포함해서 가능해야') — 설치 앱·APK 처럼 예전 길의 PDF 전용 WASM 이 없어도
+// 새 엔진으로 바꾸고, 새 엔진이 못 읽은 PDF 는 다시 시도 없이 예전 길과 같은 오류 부호를 낸다(웹은 그 뒤 쪽 그림 길로 연다).
+test('PDF 전용 WASM 이 없어도 새 엔진으로 바꾸고, 못 읽은 PDF 는 다시 시도 없이 끝낸다', { timeout: 120000 }, async () => {
+  const srv = await startServer({ env: { HWPX_COWORK_PDF_ENGINE_PKG: path.join(root, 'tests', 'fixtures', '__no_pdf_engine__') } });
+  try {
+    const A = srv.api('a');
+    assert.equal((await A('/api/config')).features.pdfConvert, 'hwpx', '새 엔진만으로 PDF 바꾸기 선택을 연다');
+    const doc = await A('/api/docs', { method: 'POST', body: tinyPdf(['Quarterly report draft', 'Second line of body text']), headers: { 'x-file-name': encodeURIComponent('새 엔진.pdf'), 'x-convert': 'hwpx' } });
+    assert.equal(doc.title, '새 엔진');
+    const paras = await A(`/api/docs/${doc.id}/paragraphs`);
+    const text = (Array.isArray(paras) ? paras : paras.paragraphs).map((p) => p.text || '').join('\n');
+    assert.match(text, /Quarterly report draft/);
+    assert.match(text, /Second line of body text/);
+    const t0 = Date.now();
+    const broken = await A.res('/api/docs', { method: 'POST', body: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\n%%EOF'), headers: { 'x-file-name': encodeURIComponent('깨짐.pdf'), 'x-convert': 'hwpx' } });
+    assert.equal(broken.status, 400, `깨진 PDF 는 BAD_FILE(${broken.status} ${broken.data?.error} ${broken.data?.message})`);
+    assert.equal(broken.data.error, 'BAD_FILE');
+    assert.ok(Date.now() - t0 < 60000, '예전 길 없이 다시 시도하지 않는다');
+    assert.equal((await A('/api/config')).features.pdfConvert, 'hwpx', '깨진 PDF 뒤에도 서버가 답한다');
   } finally { await srv.stop(); }
 });
 

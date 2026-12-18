@@ -103,8 +103,8 @@ async function create() {
     next();
   });
   app.get('/api/config', (_req, res) => res.json({ name: 'HWPX Cowork', browserPersonal: true, studio: { mode: 'local', available: true, plugin: true }, studioUrl: new URL('studio/', scope).href,
-    publicUrl: scope.href, aiEnabled: false, allowDirectApply: true, attachments: config.attachments, kinds: KINDS, presets: PRESETS, features: {}, local: false }));
-  app.get('/api/me', (_req, res) => res.json({ ...user, browserPersonal: true, tutorial: true, tutorialIntroRequired: false, serverAi: false, personalAi: inactive }));
+    publicUrl: scope.href, aiEnabled: false, allowDirectApply: true, attachments: config.attachments, kinds: KINDS, presets: PRESETS, features: { pdfConvert: 'hwpx', pdfPages: 1 }, local: false }));   // 2026-12-18 PDF → HWPX(browser/pdf-convert.js) and the page-picture fallback
+  app.get('/api/me', (_req, res) => res.json({ ...user, browserPersonal: true, tutorial: true, tutorialIntroRequired: false, tutorialAsk: tutorial.askFor(user), serverAi: false, personalAi: inactive }));
   app.get('/api/agent/status', (_req, res) => res.json({ sessions: [], me: { online: false, sessions: [] }, agents: {} }));
   app.get('/api/automation/status', (_req, res) => res.json({ connected: false, personalAi: inactive }));
   app.get('/api/me/ai', (_req, res) => res.json(inactive));

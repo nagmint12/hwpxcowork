@@ -331,7 +331,7 @@ app.get('/api/me', auth, (req, res) => {
   const tour = tutorial.canUse(req.user.name);
   // serverAi: 이 계정이 공용 서버 AI 를 쓸 수 있는가(켜져 있고 허용된 계정 — 관리자 화면 '사용자' 탭의 서버 AI 칸)
   const session = req.browserSession ? { createdAt: req.browserSession.createdAtIso, expiresAt: req.browserSession.expiresAtIso, ttlMinutes: req.browserSession.ttlMinutes } : null;
-  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, authKind: req.authKind || 'token', session, features: { motionThemes: true }, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
+  res.set('Cache-Control', 'no-store').json({ name: req.user.name, role: req.user.role, authKind: req.authKind || 'token', session, features: { motionThemes: true }, personalAi: personal, serverAi: service.aiOn && service.serverAiAllowed(req.user.name), ...(tutorial.isUser(req.user.name) ? { tutorialApiOnly: true } : {}), ...(tour ? { tutorial: true, tutorialIntroRequired: tutorial.introFor(req.user), tutorialAsk: tutorial.askFor(req.user), tutorialAi: service.tutorialAiStatus(req.user.name), ...(tutorial.autoFor(req.user.name) ? { tutorialAuto: true } : {}) } : {}) });
 });
 installMotionRoutes({ app, auth, wrap, config: cfg });
 service.newDocStyle = createNewDocStyles({ dataDir: cfg.dataDir, service });   // service.createBlankDocument 가 새 문서 바이트를 여기서 받는다

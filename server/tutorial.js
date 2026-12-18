@@ -69,6 +69,8 @@ export function tutorialConfig(cfg) {
     everyone,
     autoStart: has && t.autoStart !== false,
     introOnLogin: t.introOnLogin !== false,
+    // 2026-12-18 사용자 지시: 튜토리얼을 한 번도 해 보지 않은 토큰에게 첫 화면에서 '튜토리얼을 해 보시겠어요?'를 묻는다(끄기 askOnLogin:false)
+    askOnLogin: t.askOnLogin !== false,
     doc: path.resolve(root, t.doc || path.join('tutorial', '결과보고서.hwpx')),
     title: String(t.title || '결과보고서').trim() || '결과보고서',
     // 변경 추적을 켠 채 연습(문서 설정 track·exportKind tracked + 한/글 변경 내용 추적 켬). 2026-11-04 기본은 끔 — 켜면 반영 오류가 있었다
@@ -203,6 +205,16 @@ export function createTutorial({ service, config }) {
     } catch (e) { console.error('[튜토리얼] 이전 연습 문서를 토큰에 연결하지 못했습니다:', e.message); }
   })();
   const introFor = user => { const item = entryCourse(); return conf().introOnLogin && canUse(user?.name) && !!item && !completion(user, item.id); };
+  // 2026-12-18 사용자 지시: '튜토리얼을 단 한 번도 해 보지 못한 사용자(토큰별)'에게 첫 화면에서 묻는다 — 강제로 열지 않고 간단한 창으로.
+  // 해 봤다 = 이 토큰의 완료 기록(어느 과정이든)이 있거나, 이 토큰의 연습 문서(진행 중·완료)가 있다. 메뉴를 열어 보기만 한 것은 세지 않는다.
+  // 찾기만 한다 — 읽기 전용 meta(completion 과 같은 길)
+  function tried(user) {
+    if (Object.keys(readState()[tutorialOwnerKey(user)]?.completed || {}).length) return true;
+    if (sessionMetas().some(m => ownsTutorial(user, m))) return true;
+    const metas = typeof service._metaViews === 'function' ? service._metaViews() : service.store.list();
+    return metas.some(m => m.tutorialCompletedAt && ownsTutorial(user, m));
+  }
+  const askFor = user => conf().askOnLogin && canUse(user?.name) && !!entryCourse() && !tried(user);
   function recordCompletion(user, meta) {
     const all = readState(); const key = tutorialOwnerKey(user);
     all[key] ||= { completed: {} };
@@ -347,5 +359,5 @@ export function createTutorial({ service, config }) {
     });
   }
 
-  return { conf, isUser, canUse, autoFor, introFor, visit, status, entry, progress, saveProgress, restore, start, complete, discard, definition, saveDefinition };
+  return { conf, isUser, canUse, autoFor, introFor, askFor, visit, status, entry, progress, saveProgress, restore, start, complete, discard, definition, saveDefinition };
 }

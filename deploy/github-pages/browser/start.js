@@ -75,7 +75,9 @@ function newVersionReady() {
   note.append(text, reopen);
   document.body.append(note);
 }
-start().catch(error => {
+// 2026-12-18: the first visit goes to the teaser first (web/intro.js marks the page while it moves there) — do not open the library meanwhile
+// (it would also mark the example document as opened before the visitor ever sees it).
+if (!document.documentElement.dataset.introRedirect) start().catch(error => {
   const root = document.getElementById('app');
   const p = document.createElement('p'); p.setAttribute('role', 'alert'); p.textContent = error.message;
   const retry = document.createElement('button'); retry.textContent = '다시 열기'; retry.onclick = () => location.reload();

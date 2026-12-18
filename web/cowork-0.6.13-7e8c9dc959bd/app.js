@@ -31,7 +31,8 @@ import { FloatWin, Composer, EditPopover, MemoEditor, InlineConfirm, openCr as o
 import { createCoworkReview } from './review-menu.js';   // [hwpx-cowork] 2026-12-03 편집기 상단 '검토' 메뉴 다리
 import { loadTour, saveTour, clearTour, flushTour } from './tutorial.js';
 import { TutorialMenu } from './tutorial-menu.js';
-import { prepareTutorialEntry } from './tutorial-entry.js';
+import { prepareTutorialEntry, shouldAskTutorial, rememberTutorialAnswer } from './tutorial-entry.js';
+import { TutorialAsk } from './tutorial-ask.js';
 import { consumeWelcomeIntent } from './onboarding-model.js';
 import { nextTutorialId } from './tutorial-navigation.js';
 import { PANEL_TABS, panelTabs, chatTabOn } from './panels.js';
@@ -107,8 +108,11 @@ const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '
 // 사용자 상태를 공개하기 전에 첫 화면을 정해 문서함·문서 화면이 먼저 그려지지 않게 한다.
 async function enterApp(me, requested = state.route) {
   const welcome = consumeWelcomeIntent(location, history);
-  const entry = welcome ? { route: welcome === 'tutorial' && me?.tutorial ? '#/tutorial' : requested } : await prepareTutorialEntry(me, requested, api);
+  const storage = { local: localStorage, session: sessionStorage };
+  const entry = welcome ? { route: welcome === 'tutorial' && me?.tutorial ? '#/tutorial' : requested } : await prepareTutorialEntry(me, requested, api, storage);
   const route = entry.route;
+  // 2026-12-18 사용자 지시: 튜토리얼을 한 번도 해 보지 않은 토큰이면 첫 화면 위에 '튜토리얼을 해 보시겠어요?'(tutorial-ask.js) — 강제로 열지 않는다
+  state.tutorialAsk = welcome !== 'tutorial' && shouldAskTutorial(me, route, storage);
   if (location.hash !== route) history.replaceState(null, '', route);
   state.route = route;
   state.tutorialIntroDocId = entry.introDocId || null;
@@ -2413,7 +2417,7 @@ const DocView = {
 };
 
 const App = {
-  components: { GenofficeView: GenofficeViewAsync, Login, DocList, DocView, HelpDialog, AdminServerPanel, TutorialMenu, AdminTokenNotice, MotionStudioDialog },
+  components: { GenofficeView: GenofficeViewAsync, Login, DocList, DocView, HelpDialog, AdminServerPanel, TutorialMenu, AdminTokenNotice, TutorialAsk, MotionStudioDialog },
   template: `<div class="app office-app">
     <Login v-if="!state.me && ready"/>
     <header v-if="state.me" class="office-bar" aria-label="문서 작업 공간" data-testid="office-primary-row" :inert="introOpen">
@@ -2427,7 +2431,7 @@ const App = {
           <button v-if="state.me.role==='admin' && !state.me.browserPersonal" type="button" data-testid="admin-list" @click="openAdminPage">관리자</button>
           <button type="button" data-testid="cowork-motion-studio" @click="openMotionSettings">반영 효과</button>
           <hr>
-          <button v-if="state.me.tutorial" type="button" data-testid="cowork-tutorial" @click="openTutorial">튜토리얼</button>
+          <button v-if="state.me.tutorial" type="button" class="office-menu-tutorial" data-testid="cowork-tutorial" @click="openTutorial">튜토리얼</button>
           <button type="button" data-testid="help-list" @click="openManual">사용 설명서</button>
           <a href="/onboarding.html?next=%2F%3Fteaser%3D0" data-testid="onboarding-list" @click="closeProductMenu()">시작 안내</a>
           <button type="button" data-testid="cowork-intro" @click="openIntro">소개 영상</button>
@@ -2526,6 +2530,7 @@ const App = {
     <HelpDialog/>
     <MotionStudioDialog/>
     <AdminTokenNotice v-if="tokenNotice && state.me" :initial-token="linkAccessToken" @close="tokenNotice = false; linkAccessToken = ''"/>
+    <TutorialAsk v-if="state.tutorialAsk && state.me && !tokenNotice && !tutorialRoute" @go="goTutorialAsk" @later="laterTutorialAsk"/>
     <div class="toasts" aria-live="polite"><div class="toast" v-for="t in toasts" :key="t.id" :class="t.kind">{{ t.msg }}</div></div></div>`,
   setup() {
     const ready = ref(false);
@@ -2582,6 +2587,16 @@ const App = {
     function openTutorial() {
       closeProductMenu();
       if (state.me) void navigate('#/tutorial');
+    }
+    // 튜토리얼 묻기 창(2026-12-18): [튜토리얼 시작] = 튜토리얼 메뉴로, [나중에] = 이 탭에서는 다시 묻지 않음(다시 묻지 않기 표시면 이 브라우저에서)
+    function goTutorialAsk() {
+      rememberTutorialAnswer(state.me, { session: sessionStorage });
+      state.tutorialAsk = false;
+      if (state.me) void navigate('#/tutorial');
+    }
+    function laterTutorialAsk(never) {
+      rememberTutorialAnswer(state.me, { never: !!never, local: localStorage, session: sessionStorage });
+      state.tutorialAsk = false;
     }
     function openMotionSettings() {
       closeProductMenu();
@@ -3162,7 +3177,7 @@ const App = {
       productMenuOpen, productMenuWrap, productMenuButton, closeProductMenu, tabSwitchOpen, tabSwitchWrap, openTutorial, openMotionSettings, openIntro, introOpen, introClose, closeIntro, bindIntroEscape,
       activateTab, clickTab, renameActiveTab, closeTab, scrollTabs, onTabKey, goLibrary, newDocument, pickFiles, filesPicked, openDocument, updateTab, documentUnavailable, restoreTab, logout, saveAllTabs,
       closeIssue, discardConfirm, cancelDiscard, retryButton, cancelCloseIssue, askDiscard, retryCloseIssue, discardFailedTab,
-      toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice, linkAccessToken, isOfficeId,
+      toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice, linkAccessToken, isOfficeId, goTutorialAsk, laterTutorialAsk,
     };
   },
 };

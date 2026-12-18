@@ -18,6 +18,9 @@ const ENGINE = /^(pdf2|legacy)$/.test(process.env.HWPX_COWORK_PDF_ENGINE || '') 
 
 const t0 = Date.now();
 const pkgDir = workerData?.pkgDir;
+// [hwpx-cowork] 2026-12-18 예전 길이 있나(띄운 쪽 server/pdf-convert.js 가 알려 준다 — 그 칸이 없는 앞 판 띄운 쪽은 있다고 본다).
+// 없으면(설치 앱·APK) 새 엔진 한 번으로 끝내고, 못 읽은 PDF 는 그 까닭을 오류로 돌려준다(웹이 쪽 그림 길로 연다).
+const legacyOk = workerData?.legacy !== false;
 let mod = null, modError = null;
 /** 예전 길의 PDF 전용 WASM — 처음 쓸 때 읽는다(새 엔진만 쓰는 일에서는 읽지 않는다) */
 async function legacyModule() {
@@ -58,7 +61,16 @@ async function convertPdf2(job, t1) {
     const hwpx = transferable(bytes);
     parentPort.postMessage({ ok: true, hwpx, pages: stats.pages, sourcePages: stats.sourcePages, warnings: 0, flow, ms: Date.now() - t1, initMs: t1 - t0 }, [hwpx]);
     return true;
-  } catch (e) { return String(e?.message ?? e).slice(0, 300); }
+  } catch (e) { pdf2Failure = e; return String(e?.message ?? e).slice(0, 300); }
+}
+
+// 새 엔진이 던진 오류(pdf.js 의 예외 이름)를 예전 길과 같은 오류 부호로 — 예전 길이 없을 때만 쓴다
+let pdf2Failure = null;
+function pdf2Code(e) {
+  const s = `${e?.name || ''} ${e?.message || e || ''}`;
+  if (/PasswordException|password/i.test(s)) return 'PDF_PASSWORD_REQUIRED';
+  if (/InvalidPDFException|MissingPDFException|Invalid PDF|FormatError/i.test(s)) return 'PDF_PARSE_FAILED';
+  return 'PDF2_FAILED';
 }
 
 /** 예전 길(2026-12-16 판 그대로). pdf2Error = 새 엔진이 넘긴 까닭(결과의 flow 에 적는다). */
@@ -106,6 +118,10 @@ else {
     const first = ENGINE === 'pdf2' && job.nativeFlow !== false && job.layout !== 'fidelity';
     const tried = first ? await convertPdf2(job, t1) : null;
     if (tried === true) return;
+    if (!legacyOk) {
+      parentPort.postMessage({ ok: false, code: first ? pdf2Code(pdf2Failure || tried) : 'NOT_READY', message: first ? `새 변환 엔진이 이 PDF 를 바꾸지 못했습니다: ${tried}` : '예전 길의 PDF 변환 엔진이 없습니다' });
+      return;
+    }
     await convertLegacy(job, t1, tried);
   });
 }

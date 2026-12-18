@@ -101,6 +101,17 @@
 .office-product-menu > hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--line, #d9dde5); }
 .office-product-menu > .office-menu-ai { gap: 6px; color: var(--ai); font-weight: 600; }
 .office-product-menu > .office-menu-ai:is(:hover, :focus-visible) { background: var(--ai-soft); }
+/* 2026-12-18 사용자 지시: 메뉴의 [튜토리얼]은 옅은 금빛(과하지 않게) — 글은 짙은 황금 갈색, 바탕은 아주 옅은 금빛 */
+.office-product-menu > .office-menu-tutorial { color: #8a5d00; font-weight: 600; background: #fdf4dc; }
+.office-product-menu > .office-menu-tutorial:is(:hover, :focus-visible) { background: #f9e7b4; }
+:root[data-office-theme="dark"] .office-product-menu > .office-menu-tutorial { color: #f2cd6b; background: #f2cd6b14; }
+:root[data-office-theme="dark"] .office-product-menu > .office-menu-tutorial:is(:hover, :focus-visible) { background: #f2cd6b2b; }
+/* 튜토리얼 묻기 창(tutorial-ask.js, 2026-12-18) */
+.tutorial-ask .ld-body p { margin: 0; line-height: 1.5; }
+.tutorial-ask .tutorial-ask-lead { font-size: 12.5pt; font-weight: 600; }
+.tutorial-ask .tutorial-ask-never { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; width: auto; color: var(--muted); font-size: 10pt; white-space: nowrap; cursor: pointer; }
+.tutorial-ask .tutorial-ask-never > input { flex: none; width: auto; min-width: 0; height: auto; margin: 0; padding: 0; }
+.tutorial-ask .row { display: flex; gap: 6px; align-items: center; }
 .office-product-menu kbd { margin-inline-start: auto; padding-inline-start: 16px; font: inherit; font-size: 9pt; color: var(--muted); }
 .office-intro-overlay { position: fixed; inset: 0; z-index: 12500; display: grid; place-items: center; padding: 10px; background: #101729aa; }
 .office-intro-dialog { width: min(900px, 100%); max-height: calc(100vh - 20px); overflow: auto; background: #121925; color: #fff; border-radius: 9px; }

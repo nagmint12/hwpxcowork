@@ -172,7 +172,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
       const list = await pg.getOperatorList();
       const { fnArray, argsArray } = list;
       const chars = [], paths = [], images = [];
-      let z = 0;
+      let z = 0, tob = 0;   // tob: 글자 객체(BT·Tm) 번호 — text.js 굵은 글자 자리(AB)
       let ctm = base.slice();
       let clip = null, pendingClip = false, clipEllipse = null;
       let st = { font: null, fontId: '', size: 0, fontMatrix: [0.001, 0, 0, 0.001, 0, 0], dir: 1, h: 1, cs: 0, ws: 0, rise: 0, leading: 0,
@@ -216,7 +216,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           if (visible && text) {
             chars.push({ c: text, x: p[0], y: p[1], w: Math.abs(gw * d) * sxLen, size, font: font.name || st.fontId, fontId: st.fontId, g: g.fontChar,
               color: st.mode === 1 ? (st.stroke || '#000000') : (st.fill || '#000000'), dir, hscale, cs: st.cs * Math.abs(st.h) * sxLen,
-              bold: st.mode === 2 ? 1 : 0, space: /^\s+$/.test(text) || (g.isSpace && !/\S/.test(text)) ? 1 : 0, vertical, alpha: st.fa, clip, z: z++ });
+              tf: st.size * Math.hypot(st.tm[2], st.tm[3]), devx: Math.hypot(ctm[0], ctm[1]), tob, bold: st.mode === 2 ? 1 : 0, sw: st.mode === 2 ? st.lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) / size : 0, space: /^\s+$/.test(text) || (g.isSpace && !/\S/.test(text)) ? 1 : 0, vertical, alpha: st.fa, clip, z: z++ });
           }
           w += vertical ? gw - spacing * st.dir : gw + spacing * st.dir;
         }
@@ -280,7 +280,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
           case OPS.clip: case OPS.eoClip: pendingClip = true; break;
           case OPS.constructPath: addPath(a[0], a); break;
           case OPS.endPath: pendingClip = false; break;
-          case OPS.beginText: st.tm = ID.slice(); st.x = st.y = st.lx = st.ly = 0; break;
+          case OPS.beginText: st.tm = ID.slice(); st.x = st.y = st.lx = st.ly = 0; tob++; break;
           case OPS.setFont: {
             st.fontId = a[0];
             st.font = fontOf(a[0]);
@@ -289,7 +289,7 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
             st.fontMatrix = st.font?.fontMatrix || [0.001, 0, 0, 0.001, 0, 0];
             break;
           }
-          case OPS.setTextMatrix: st.tm = Array.from(a.length === 6 ? a : a[0]); st.x = st.y = st.lx = st.ly = 0; break;
+          case OPS.setTextMatrix: st.tm = Array.from(a.length === 6 ? a : a[0]); st.x = st.y = st.lx = st.ly = 0; tob++; break;
           case OPS.moveText: st.x = st.lx += a[0]; st.y = st.ly += a[1]; break;
           case OPS.setLeadingMoveText: st.leading = a[1]; st.x = st.lx += a[0]; st.y = st.ly += a[1]; break;
           case OPS.nextLine: st.x = st.lx; st.y = st.ly += st.leading; break;
@@ -338,6 +338,12 @@ export async function openPdf(bytes, { maxPathsPerPage = 60000 } = {}) {
               store.get(im.id, resolve);
             } catch { resolve(null); }
           });
+        }
+        // [hwpx-cowork] 2026-12-18 고침 AD-마스크: pdf.js 는 그림 마스크(ImageMask)의 비트를 인자에 싣지 않고 'mask_N' 이름으로 쪽 개체에 따로 보낸다 —
+        //   예전엔 그 이름(글자열)을 비트로 읽어 모든 칸이 '칠함'이 되어 검은 네모가 나왔다(시험 문서 1쪽 '<주무부처>' 앞: 안 보이는 32×21 빈 마스크).
+        if (obj && typeof obj.data === 'string') {
+          const real = await new Promise(resolve => { try { pg.objs.get(obj.data, resolve); } catch { resolve(null); } });
+          obj = real?.data && typeof real.data !== 'string' ? { ...obj, data: real.data, width: real.width || obj.width, height: real.height || obj.height } : null;
         }
         return obj || null;
       };

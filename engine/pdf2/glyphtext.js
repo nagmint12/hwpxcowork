@@ -1,0 +1,358 @@
+// [hwpx-cowork] 2026-12-18 고침 AD-글자윤곽: PDF 가 글자를 글자가 아니라 '채운 윤곽 경로'로 그린 것(cairo 1.15 — 시험 문서: 숫자·영문·문장부호 188자 넘게)을
+// 글자로 되살린다. 예전에는 그 경로가 떠 있는 그림·다각형이 되어 '2026년 12월 14일' 이 '년 월 일' 로 나오고 줄이 바뀌어 쪽이 하나 늘었다.
+// PDF 에 있는 것만 쓴다: 경로의 모양·크기·자리, 같은 줄 글자(기준선·크기·글꼴·굵기·색). 모양 견줌은 공개 글꼴(나눔명조·나눔고딕, OFL)로 만든
+// 격자표(glyphrefs.js — 생성기 gen-pdf-glyph-refs.mjs)와 한다. 견줌이 모호하면 되살리지 않는다(경로 그대로 — 예전 결과).
+// 글자로 보는 경로(모두 만족):
+//   1) 채우기만(선 없음·무늬 없음·불투명), 닫힌 윤곽, 축에 나란한 사각형 하나가 아님(선·칸·밑줄)
+//   2) 같은 줄 글자(기준선 ±)의 글자 상자 안: 위 끝 ≥ 기준선 − 1.1em, 아래 끝 ≤ 기준선 + 0.45em, 크기 ≤ 1.3em(폭)·1.4em(높이)
+//   3) 그 줄의 글자나 이미 글자로 본 윤곽에서 가로로 2.5em 안(사슬로 이어짐)
+//   4) 견줌표와 모양(격자 상관)·자리(기준선에서 위·아래 끝, 폭 — em)가 맞고(점수 ≥ 0.55) 다른 글자보다 뚜렷이 낫다(차 ≥ 0.06)
+//   5) 단순 도형(삼각·사각·원 꼴)은 앞뒤 0.35em 안에 글자가 붙어 있을 때만(낱말 안) — 글머리표로 그린 도형은 도형으로 둔다
+import { GLYPH_REFS, GLYPH_GRID } from './glyphrefs.js';
+
+export const GRID = 10;
+const R = GRID * 4;
+
+// 윤곽(다각형 목록, y 위로 +) → 격자 농도 + 구멍 수 + 덩이 수 + 상자. 가로·세로를 따로 격자에 채운다(가로세로 비·자리는 상자로 따로 견준다 —
+// 글꼴마다 다른 비례에 덜 흔들리게). 너무 가는 쪽(긴 변의 1/4 아래)은 그 변 가운데만 채운다('l'·'-'·'.' 의 꼴이 부풀지 않게)
+export function glyphFeature(polys, even = false) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of polys) for (const [x, y] of p) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (!(x1 > x0) || !(y1 > y0)) return null;
+  const w = x1 - x0, h = y1 - y0, side = Math.max(w, h) / 4, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const bw = Math.max(w, side), bh = Math.max(h, side);
+  const box = { x0: cx - bw / 2, x1: cx + bw / 2, y0: cy - bh / 2, y1: cy + bh / 2 };
+  const bm = raster(polys, box, R, even), grid = new Array(GRID * GRID).fill(0);
+  for (let r = 0; r < R; r++) for (let c = 0; c < R; c++) if (bm[r * R + c]) grid[(r >> 2) * GRID + (c >> 2)]++;
+  // 구멍·덩이: 윤곽으로 센 것과 칠한 그림으로 센 것(한 윤곽에 구멍을 틈으로 이어 그린 글꼴 — 'R' 이 윤곽 하나)을 함께 본다
+  // 구멍 수는 [가장 적게, 가장 많이]: 그대로 센 것 ~ 한 칸 넓혀 센 것(팔라티노 꼴 'R'·'P' 처럼 고리가 줄기에 닿지 않는 글꼴 — 고리 틈이 4칸(격자 40칸 중) 안이면 닫힌 것으로도 본다)
+  const h0 = Math.max(holesOf(polys), rasterHoles(bm, R)), h1 = Math.max(h0, rasterHoles(dilate(dilate(bm, R), R), R));
+  const holes = [h0, h1];
+  return { grid, holes, parts: rasterParts(bm, R), box: { x0, y0, x1, y1 } };
+}
+// 칠한 그림의 구멍 = 가장자리에 닿지 않는 빈 칸 덩이(4방향)
+function rasterHoles(bm, N) {
+  const seen = new Uint8Array(N * N); let n = 0;
+  for (let s = 0; s < N * N; s++) {
+    if (bm[s] || seen[s]) continue;
+    let edge = false, size = 0; const st = [s]; seen[s] = 1;
+    while (st.length) {
+      const i = st.pop(), r = (i / N) | 0, c = i % N; size++;
+      if (!r || !c || r === N - 1 || c === N - 1) edge = true;
+      for (const j of [r ? i - N : -1, r < N - 1 ? i + N : -1, c ? i - 1 : -1, c < N - 1 ? i + 1 : -1]) if (j >= 0 && !bm[j] && !seen[j]) { seen[j] = 1; st.push(j); }
+    }
+    if (!edge && size >= 2) n++;
+  }
+  return n;
+}
+// 덩이 = 칠한 칸의 8방향 덩이(한 칸 넓혀 가는 획의 끊김을 잇는다)
+function rasterParts(bm, N) {
+  const fat = new Uint8Array(N * N);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (bm[r * N + c]) for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && cc >= 0 && rr < N && cc < N) fat[rr * N + cc] = 1; }
+  const seen = new Uint8Array(N * N); let n = 0;
+  for (let s = 0; s < N * N; s++) {
+    if (!fat[s] || seen[s]) continue;
+    n++; const st = [s]; seen[s] = 1;
+    while (st.length) {
+      const i = st.pop(), r = (i / N) | 0, c = i % N;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc, j = rr * N + cc; if (rr >= 0 && cc >= 0 && rr < N && cc < N && fat[j] && !seen[j]) { seen[j] = 1; st.push(j); } }
+    }
+  }
+  return n;
+}
+// 견줄 때는 격자를 3×3 로 흐리게 한다(굵기·조금 어긋난 자리에 덜 흔들리게)
+function blur(g) {
+  const out = new Array(GRID * GRID).fill(0);
+  for (let r = 0; r < GRID; r++) for (let c = 0; c < GRID; c++) {
+    let s = 0;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || cc < 0 || rr >= GRID || cc >= GRID) continue;
+      s += g[rr * GRID + cc] * (dr ? 1 : 2) * (dc ? 1 : 2);
+    }
+    out[r * GRID + c] = s;
+  }
+  return out;
+}
+
+function raster(polys, box, N, even) {
+  const out = new Uint8Array(N * N), edges = [];
+  for (const p of polys) for (let i = 0; i < p.length; i++) edges.push([p[i], p[(i + 1) % p.length]]);
+  const h = box.y1 - box.y0, w = box.x1 - box.x0;
+  for (let r = 0; r < N; r++) {
+    const y = box.y1 - (r + 0.5) * h / N, xs = [];
+    for (const [a, b] of edges) {
+      if ((a[1] <= y) === (b[1] <= y)) continue;
+      xs.push([a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), b[1] > a[1] ? 1 : -1]);
+    }
+    xs.sort((m, n) => m[0] - n[0]);
+    let wind = 0;
+    for (let i = 0; i < xs.length - 1; i++) {
+      wind = even ? wind ^ 1 : wind + xs[i][1];
+      if (!wind) continue;
+      const c0 = Math.max(0, Math.ceil((xs[i][0] - box.x0) * N / w - 0.5)), c1 = Math.min(N - 1, Math.floor((xs[i + 1][0] - box.x0) * N / w - 0.5));
+      for (let c = c0; c <= c1; c++) out[r * N + c] = 1;
+    }
+  }
+  return out;
+}
+const inside = (pt, poly) => {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+};
+// 구멍 = 다른 윤곽 홀수 개 안에 든 윤곽(감김 방향과 무관 — 짝홀 채움에도 맞다)
+function holesOf(polys) {
+  let n = 0;
+  for (const p of polys) { let d = 0; for (const q of polys) if (q !== p && inside(p[0], q)) d++; if (d % 2) n++; }
+  return n;
+}
+
+// 쪽 경로의 줄기(선분·3차 곡선, 쪽 HU y 아래로) → 다각형
+function pathPolys(path) {
+  const out = [];
+  for (const s of path.subs) {
+    const pts = [s.segs[0].a];
+    for (const g of s.segs) {
+      if (g.t === 'C') for (let k = 1; k <= 6; k++) {
+        const t = k / 6, u = 1 - t;
+        pts.push([u * u * u * g.a[0] + 3 * u * u * t * g.c1[0] + 3 * u * t * t * g.c2[0] + t * t * t * g.b[0], u * u * u * g.a[1] + 3 * u * u * t * g.c1[1] + 3 * u * t * t * g.c2[1] + t * t * t * g.b[1]]);
+      } else pts.push(g.b);
+    }
+    if (pts.length > 2) out.push(pts);
+  }
+  return out;
+}
+
+const corr = (a, b) => {
+  const n = a.length; let sa = 0, sb = 0;
+  for (let i = 0; i < n; i++) { sa += a[i]; sb += b[i]; }
+  const ma = sa / n, mb = sb / n; let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; num += x * y; da += x * x; db += y * y; }
+  return da && db ? num / Math.sqrt(da * db) : (!da && !db ? 1 : 0);
+};
+let REFS = null;
+function refs() {
+  if (REFS) return REFS;
+  REFS = GLYPH_GRID === GRID ? GLYPH_REFS.map(([ch, font, holes, x0, y0, x1, y1, adv, g, parts]) => ({ ch, font, holes, parts, x0: x0 / 1000, y0: y0 / 1000, x1: x1 / 1000, y1: y1 / 1000, adv: adv / 1000, grid: blur(Array.from(g, v => parseInt(v, 36))) })) : [];
+  return REFS;
+}
+
+/** 윤곽 하나(em, 기준선 y=0 위로 +)의 견줌: [{ch, score, ref}] 점수 차례(글자마다 가장 좋은 것) */
+// 자리 차이는 글꼴마다 다른 몫(0.05em)을 빼고 센다
+const soft = v => Math.max(0, Math.abs(v) - 0.05);
+export function matchGlyph(ft) {
+  const best = new Map();
+  const w = ft.box.x1 - ft.box.x0, t = ft.box.y1, b = ft.box.y0, g = blur(ft.grid);
+  for (const r of refs()) {
+    const sh = corr(g, r.grid);
+    const geo = 2 * (soft(t - r.y1) + soft(b - r.y0)) + soft(w - (r.x1 - r.x0));
+    const s = sh - geo - (ft.holes[1] < r.holes[0] || ft.holes[0] > r.holes[1] ? 0.3 : 0) - (ft.parts !== r.parts ? 0.3 : 0);
+    const o = best.get(r.ch);
+    if (!o || s > o.score) best.set(r.ch, { ch: r.ch, score: s, ref: r, sh, geo, topo: s + geo - sh });
+  }
+  const list = [...best.values()];
+  // 모양이 뚜렷한 글자(모양 상관 0.95 넘고 다른 글자 모두 0.15 넘게 낮음 — '<'·'>')는 자리 차이를 1/4 만 센다: 견줌 글꼴(한글 글꼴)의 '<' 는 전각 비례라
+  // 자리가 영문 글꼴과 크게 다르다. 모양이 같고 자리만 다른 글자('.'·'·', ','·''', '-'·'_')는 모양 상관이 같아 이 길로 가지 않는다.
+  const bySh = [...list].sort((p, q) => q.sh - p.sh);
+  if (bySh[0] && bySh[0].sh >= 0.95 && (!bySh[1] || bySh[1].sh < bySh[0].sh - 0.15)) {
+    const u = bySh[0];
+    u.score = Math.max(u.score, u.sh - u.geo / 4 + u.topo);
+  }
+  return list.sort((p, q) => q.score - p.score);
+}
+// 숫자·영문 꼴이 같은 짝(서체마다 'l'·'1'·'I', 'O'·'0', 'S'·'5' 가 거의 같다) — 둘레 글자로 가른다
+const DIGIT = /^[0-9]$/, LATIN = /^[A-Za-z]$/;
+
+// 단순 도형: 직선만으로 된 4변 이하 한 줄기(삼각·사각·마름모) 또는 곡선만으로 된 원·타원 꼴(한두 줄기, 가로세로 비 0.8~1.25)
+function simpleShape(path) {
+  const subs = path.subs;
+  if (subs.length === 1 && subs[0].segs.every(g => g.t === 'L') && subs[0].segs.length <= 4) return true;
+  const w = path.box.x1 - path.box.x0, h = path.box.y1 - path.box.y0;
+  if (subs.length <= 2 && subs.every(s => s.segs.every(g => g.t === 'C')) && w > 0 && h > 0 && w / h > 0.8 && w / h < 1.25) return true;
+  return false;
+}
+const axisRect = path => path.subs.length === 1 && path.subs[0].segs.length <= 5 && path.subs[0].segs.every(g => g.t === 'L' && (Math.abs(g.a[0] - g.b[0]) < 2 || Math.abs(g.a[1] - g.b[1]) < 2));
+
+/**
+ * 장면의 윤곽 글자 경로를 글자로 바꾼다(scene.chars 에 넣고 scene.paths 에서 뺀다). 돌려줌 { found, made, left }
+ */
+export function recoverOutlineText(scene, { debug = false, outlineDoc = false } = {}) {
+  const stat = { found: 0, made: 0, left: 0 };
+  if (!refs().length || !scene.paths.length) return stat;
+  const text = scene.chars.filter(c => c.size >= 150 && !c.vertical && Math.abs(c.dir?.[1] || 0) < 0.01 && (c.dir?.[0] ?? 1) > 0);
+  if (!text.length) return stat;
+  const cands = [];
+  for (const p of scene.paths) {
+    if (!p.fill || p.stroke || p.pattern || (p.alpha ?? 1) < 0.99 || !p.subs?.length) continue;
+    const w = p.box.x1 - p.box.x0, h = p.box.y1 - p.box.y0;
+    if (w > 3000 || h > 3000 || (w < 30 && h < 30)) continue;
+    if (p.subs.some(s => !s.closed && Math.hypot(s.segs[0].a[0] - s.segs.at(-1).b[0], s.segs[0].a[1] - s.segs.at(-1).b[1]) > 5)) continue;
+    if (axisRect(p)) continue;
+    cands.push({ p, box: p.box, row: null });
+  }
+  if (!cands.length) return stat;
+  // 줄 자리: 글자 상자 안에 드는 글자 중 가로로 가장 가까운 것(빈칸 아닌 글자 먼저)
+  const fits = (b, y, S) => b.y0 >= y - 1.1 * S && b.y1 <= y + 0.45 * S && b.x1 - b.x0 <= 1.3 * S && b.y1 - b.y0 <= 1.4 * S;
+  const hdist = (b, x0, x1) => Math.max(0, x0 - b.x1, b.x0 - x1);
+  for (const k of cands) {
+    let best = null;
+    for (const c of text) {
+      if (!fits(k.box, c.y, c.size)) continue;
+      const d = hdist(k.box, c.x, c.x + Math.max(c.w, 0)) / c.size;
+      if (d > 2.5) continue;
+      const key = d + (c.space ? 0.5 : 0) + Math.abs(k.box.y1 - c.y) / c.size * 0.1;
+      if (!best || key < best.key) best = { key, c };
+    }
+    if (best) k.row = { y: best.c.y, S: best.c.size, tpl: best.c };
+  }
+  // 사슬: 줄을 얻은 윤곽 옆(2.5em 안)의 윤곽은 같은 줄
+  for (let more = true; more;) {
+    more = false;
+    for (const k of cands) {
+      if (k.row) continue;
+      for (const o of cands) {
+        if (!o.row || !fits(k.box, o.row.y, o.row.S) || hdist(k.box, o.box.x0, o.box.x1) > 2.5 * o.row.S) continue;
+        k.row = o.row; more = true; break;
+      }
+    }
+  }
+  // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 글자 없이 윤곽 글자만 늘어선 줄(시험 문서 6쪽 굵은 제목 '이의신청서' — 한글 윤곽은 읽지 못한다)도
+  //   글 흐름에 든 그림 줄로 둔다. 윤곽 글자를 이미 되살린 문서(outlineDoc)에서만, 곡선 든 비슷한 크기(높이 ±15%, 위아래 끝 ±10%) 윤곽이 셋 넘게
+  //   0.5em 안 간격으로 이어질 때만. 글자 크기 = 가장 큰 높이(한글 글자 높이 ≈ 글자 크기), 기준선 = 아래 끝, 글꼴·색 = 쪽에서 가장 흔한 글자 꼴.
+  if (outlineDoc) {
+    const lone = cands.filter(k => !k.row && !simpleShape(k.p) && k.p.subs.some(s => s.segs.some(g => g.t === 'C')) && k.box.y1 - k.box.y0 >= 500).sort((a, b) => a.box.x0 - b.box.x0);
+    const used = new Set();
+    for (const k of lone) {
+      if (used.has(k)) continue;
+      const h = k.box.y1 - k.box.y0, run = [k];
+      for (const o of lone) {
+        if (used.has(o) || run.includes(o)) continue;
+        const last = run.at(-1), oh = o.box.y1 - o.box.y0;
+        if (Math.abs(oh - h) <= 0.15 * h && Math.abs(o.box.y0 - k.box.y0) <= 0.1 * h && Math.abs(o.box.y1 - k.box.y1) <= 0.1 * h && o.box.x0 >= last.box.x1 - 0.1 * h && o.box.x0 - last.box.x1 <= 0.5 * h) run.push(o);
+      }
+      if (run.length < 3) continue;
+      const S = Math.max(...run.map(o => o.box.y1 - o.box.y0)), y = Math.max(...run.map(o => o.box.y1));
+      const tpl = text.filter(c => !c.space)[0] || text[0];
+      const row = { y, S, tpl: { ...tpl, size: S, hscale: 100, bold: 0, sw: 0 }, lone: true };
+      for (const o of run) { used.add(o); o.row = row; o.tpl = row.tpl; }
+    }
+  }
+  // 굵기·글꼴은 같은 줄의 빈칸 아닌 글자에서(가장 가까운 것)
+  const styleOf = k => {
+    let best = null;
+    for (const c of text) {
+      if (c.space || !c.c.trim() || Math.abs(c.y - k.row.y) > 0.15 * k.row.S) continue;
+      const d = hdist(k.box, c.x, c.x + Math.max(c.w, 0));
+      if (!best || d < best.d) best = { d, c };
+    }
+    return best ? best.c : k.row.tpl;
+  };
+  const made = [];
+  for (const k of cands) {
+    if (!k.row) continue;
+    if (k.row.lone) { stat.found++; continue; }   // 글자 없는 줄의 윤곽(한글 제목)은 영문 견줌표와 견주지 않는다 — 그림으로
+    stat.found++;
+    const { y, S } = k.row, tpl = styleOf(k), hs = (tpl.hscale || 100) / 100;
+    const polys = pathPolys(k.p).map(pts => pts.map(([x, yy]) => [(x - k.box.x0) / (S * hs), (y - yy) / S]));
+    const ft = glyphFeature(polys, !!k.p.even);
+    if (!ft) continue;
+    const m = matchGlyph(ft);
+    k.m = m; k.tpl = tpl; k.hs = hs;
+    const top = m[0], second = m[1];
+    if (debug) k.dbg = m.slice(0, 3).map(o => `${o.ch}:${o.score.toFixed(2)}(${o.sh.toFixed(2)}/${o.geo.toFixed(2)})`).join(' ');
+    if (!top || top.score < 0.55) continue;
+    if (second && top.score - second.score < 0.06) {
+      // 숫자·영문 짝만 둘레로 가른다(아래). 그 밖의 모호함은 되살리지 않는다
+      const pair = m.filter(o => o.score >= top.score - 0.06 && o.score >= 0.55);
+      const d = pair.find(o => DIGIT.test(o.ch)), l = pair.find(o => LATIN.test(o.ch));
+      if (d && l && pair.length <= 3) k.alt = { d: d.ch, l: l.ch };
+      continue;
+    }
+    k.ch = top.ch;
+  }
+  const sameRow = (a, b) => Math.abs(a.row.y - b.row.y) <= 0.15 * Math.min(a.row.S, b.row.S);
+  // 숫자·영문 짝: 바로 옆(0.6em 안) 글자가 숫자면 숫자, 영문이면 영문, 한글이면 숫자(한글에 붙은 'l'·'I'·'O' 보다 숫자가 흔하다 — '붙임1')
+  for (let round = 0; round < 4; round++) {
+    let changed = false;
+    for (const k of cands) {
+      if (!k.alt || k.ch) continue;
+      const S = k.row.S, nb = [];
+      for (const c of text) if (!c.space && Math.abs(c.y - k.row.y) <= 0.15 * S && hdist(k.box, c.x, c.x + Math.max(c.w, 0)) <= 0.6 * S) nb.push(c.c);
+      for (const o of cands) if (o !== k && o.ch && sameRow(o, k) && hdist(k.box, o.box.x0, o.box.x1) <= 0.6 * S) nb.push(o.ch);
+      const pick = nb.some(c => DIGIT.test(c)) ? k.alt.d : nb.some(c => LATIN.test(c)) ? k.alt.l : nb.some(c => /[가-힣]/.test(c)) ? k.alt.d : null;
+      if (pick) { k.ch = pick; changed = true; }
+    }
+    if (!changed) break;
+  }
+  // 단순 도형은 낱말 안(앞이나 뒤 0.35em 안에 글자·되살린 글자)일 때만
+  const ink = k => [...text.filter(c => !c.space && Math.abs(c.y - k.row.y) <= 0.15 * k.row.S).map(c => [c.x, c.x + c.w]), ...cands.filter(o => o !== k && o.ch && sameRow(o, k)).map(o => [o.box.x0, o.box.x1])];
+  for (const k of cands) {
+    if (!k.ch || !simpleShape(k.p)) continue;
+    const near = ink(k).some(([a, b]) => hdist(k.box, a, b) <= 0.35 * k.row.S);
+    if (!near) k.ch = null;
+  }
+  // 글자 만들기: 자리 = 상자 왼쪽 − 견줌 글자의 왼쪽 곁(em), 진행 = 같은 줄 다음 글자까지(0.6em 안) 아니면 견줌 글자의 진행
+  const got = cands.filter(k => k.ch);
+  for (const k of got) { const r = k.m[0].ref; k.x = k.box.x0 - Math.max(0, r.x0) * k.row.S * k.hs; }
+  for (const k of got) {
+    const r = k.m[0].ref, S = k.row.S;
+    let next = Infinity;
+    for (const c of text) if (Math.abs(c.y - k.row.y) <= 0.15 * S && c.x > k.box.x1 - 0.2 * S && c.x < next) next = c.x;
+    for (const o of got) if (o !== k && sameRow(o, k) && o.x > k.box.x1 - 0.2 * S && o.x < next) next = o.x;
+    const own = r.adv * S * k.hs;
+    // 다음 글자가 견줌 글자 진행 ± 0.15em 안이면 그 자리까지(붙은 글자), 더 멀면 견줌 진행만(그 사이는 낱말 사이 빈칸으로 남는다 — '<주무부처> 부총리')
+    const gap = next - k.x;
+    k.w = gap > 0 && Math.abs(gap - Math.max(own, k.box.x1 - k.x)) <= 0.15 * S ? gap : own;
+    if (k.w < k.box.x1 - k.x) k.w = k.box.x1 - k.x;
+  }
+  for (const k of got) {
+    const t = k.tpl;
+    made.push({ ...t, c: k.ch, x: k.x, y: k.row.y, w: k.w, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined, outline: 1 });
+  }
+  // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 글자로 읽지 못한 윤곽 글자(첨자 '*' 등)는 줄 안 글자처럼 놓인 그림(treatAsChar)으로 — 떠 있는 그림·다각형이면
+  //   글 흐름이 바뀔 때 글에서 떨어지고 다각형은 한/글에서 검은 네모로 그려진다. 단순 도형(글머리표 꼴)·1em 넘는 것·잉크에서 0.6em 넘게 떨어진 것은 예전대로 둔다.
+  //   글자 자리에는 그림 자리표 글자(평면 16 사용자 영역 — index.js 가 그림으로 바꾼다)를 둔다. c.glyphPic = { path, box(쪽 HU), base(기준선) }
+  const pics = [];
+  for (const k of cands) {
+    if (!k.row || k.ch || simpleShape(k.p)) continue;
+    const S = k.row.S, b = k.box;
+    if (b.x1 - b.x0 > S || b.y1 - b.y0 > S) continue;
+    if (!k.row.lone && !ink(k).some(([a, e]) => hdist(b, a, e) <= 0.6 * S)) continue;
+    const t = k.tpl || styleOf(k);
+    pics.push(k);
+    // 글자 없는 줄의 그림 글자는 다음 그림 글자까지의 틈을 그림 오른쪽 빈자리로 넣는다(글자 사이 간격 — 0.5em 까지)
+    let padR = 0;
+    if (k.row.lone) for (const o of cands) if (o !== k && o.row === k.row && o.box.x0 >= b.x1 - 10) { const g = o.box.x0 - b.x1; if (g > 0 && g <= 0.5 * S && (!padR || g < padR)) padR = g; }
+    made.push({ ...t, c: '￼', x: b.x0, y: k.row.y, w: b.x1 - b.x0 + padR, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined,
+      glyphPic: { path: k.p, box: { ...b, x1: b.x1 + padR }, base: k.row.y } });
+  }
+  stat.pics = pics.length;
+  if (debug) {
+    const rows = new Map();
+    for (const k of cands) if (k.row) { if (!rows.has(k.row.y)) rows.set(k.row.y, []); rows.get(k.row.y).push(k); }
+    for (const [y, ks] of rows) {
+      ks.sort((a, b) => a.box.x0 - b.box.x0);
+      console.error(`[윤곽] 쪽${scene.index + 1} y=${(y / 100).toFixed(1)} ` + ks.map(k => k.ch ?? '?').join('') + '\n    ' + ks.map(k => `${k.ch ?? '?'}[${(k.box.x0 / 100).toFixed(1)} ${k.dbg || ''}]`).join('\n    '));
+    }
+    const lone = cands.filter(k => !k.row);
+    if (lone.length) console.error(`[윤곽] 쪽${scene.index + 1} 줄 없음 ${lone.length}: ` + lone.slice(0, 12).map(k => `${((k.box.x1 - k.box.x0) / 100).toFixed(1)}x${((k.box.y1 - k.box.y0) / 100).toFixed(1)}@${(k.box.x0 / 100).toFixed(0)},${(k.box.y0 / 100).toFixed(0)}`).join(' '));
+  }
+  if (made.length) {
+    const gone = new Set([...got, ...pics].map(k => k.p));
+    scene.paths = scene.paths.filter(p => !gone.has(p));
+    scene.chars.push(...made);
+    scene.chars.sort((a, b) => a.z - b.z);
+  }
+  stat.made = made.length - pics.length;
+  stat.left = stat.found - stat.made;
+  return stat;
+}
+function dilate(bm, N) {
+  const out = new Uint8Array(N * N);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (bm[r * N + c]) for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && cc >= 0 && rr < N && cc < N) out[rr * N + cc] = 1; }
+  return out;
+}

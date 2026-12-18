@@ -52,6 +52,16 @@ export async function buildPersonal(out, base) {
   fs.mkdirSync(dest('vendor'), { recursive: true });
   fs.copyFileSync(require.resolve('vue/dist/vue.esm-browser.prod.js'), dest('vendor/vue.esm-browser.prod.js'));
   fs.cpSync(from('vendor/rhwp/npm/editor'), dest('vendor/rhwp-editor'), { recursive: true, filter: p => fs.statSync(p).isDirectory() ? path.basename(p) !== 'tests' : /(?:\.js|LICENSE)$/.test(p) });
+  // 2026-12-18 user request (PDF → HWPX on Pages): the page draws PDF pages with pdf.js for the page-picture fallback (web pdf-open-choice.js,
+  // /vendor/pdfjs/ — the installed server serves the same files), and the worker's PDF engine loads resvg's wasm for vector art (build-worker.mjs).
+  fs.mkdirSync(dest('vendor/pdfjs'), { recursive: true });
+  fs.copyFileSync(from('node_modules/unpdf/dist/pdfjs.mjs'), dest('vendor/pdfjs/pdfjs.mjs'));
+  for (const part of ['cmaps', 'standard_fonts', 'wasm']) {
+    const dir = from('integrations', 'genoffice', 'web-apps', 'pdf', 'dist', 'pdfjs', part);
+    if (fs.existsSync(dir)) fs.cpSync(dir, dest('vendor/pdfjs', part), { recursive: true });
+  }
+  fs.mkdirSync(dest('vendor/resvg'), { recursive: true });
+  fs.copyFileSync(require.resolve('@resvg/resvg-wasm/index_bg.wasm'), dest('vendor/resvg/index_bg.wasm'));
   fs.mkdirSync(dest('manual-resources'),{recursive:true});
   for (const name of ['AGENT_SETUP.md', 'MCP_EVENTS_GUIDE.md', 'CHATGPT_WORK_FILES.md', 'AUTOMATIC_AI_GUIDE.md', 'SERVER_MIGRATION.md']) {
     const markdown = fs.readFileSync(from('docs', name), 'utf8');
@@ -72,7 +82,9 @@ export async function buildPersonal(out, base) {
   for (const name of ['about.html', 'privacy.html', 'terms.html', 'site.css', 'hwpx-cowork-logo-purple.png', 'google9ca4ee124be68f95.html']) {
     fs.copyFileSync(path.join(here, name), dest(name));
   }
-  const html = index.replace(/<script src="\/intro\.js"><\/script>/,'')
+  // 2026-12-18 user request: Pages shows the teaser on the first visit too, like the live site (web/intro.js — rebased to the site path below;
+  // browser/start.js waits while intro.js is moving to the teaser)
+  const html = index
     .replace('</head>', '<link rel="stylesheet" href="./personal.css"><link rel="help" href="./about.html"><link rel="privacy-policy" href="./privacy.html"><link rel="terms-of-service" href="./terms.html"></head>')
     .replace(/<script type="module">[\s\S]*?<\/script>/, '<meta name="hwpx-personal-app" content="' + prefix + entry + '"><script type="module" src="./personal-start.js"></script>')
     .replace('<div id="app"></div>', '<noscript><a href="./about.html">HWPX Cowork 앱 소개와 이용 안내</a></noscript><div id="app"><p role="status" style="padding:1rem">개인 문서함을 여는 중…</p></div>');

@@ -11,7 +11,8 @@
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
-| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장 |
+| Android 휴대폰(64비트 ARM) | **[최신 APK `HwpxCowork-Android-<판>-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/latest)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장, PDF를 HWPX로 바꾸기 |
 
 ### (1) 설치
 
