@@ -1,0 +1,3128 @@
+{
+ "format": 1,
+ "rev": 2,
+ "exampleId": "tutorial-agency-skill",
+ "requires": [
+  "agencySkill"
+ ],
+ "title": "[튜토리얼] 기관서식기능",
+ "fileName": "[튜토리얼] 기관서식기능.hwpx",
+ "createdAt": "2026-12-15T05:31:30.635Z",
+ "baseTime": "2026-12-15T05:31:34.590Z",
+ "settings": {
+  "editMode": "realtime",
+  "editors": "all",
+  "track": "final",
+  "exportKind": "final",
+  "aiMemo": "summary",
+  "aiQuick": "send",
+  "aiApply": "manual"
+ },
+ "seq": {
+  "proposal": 41,
+  "request": 2,
+  "attachment": 3,
+  "cr": 0
+ },
+ "attachments": [
+  {
+   "aid": "a1",
+   "name": "[0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx",
+   "size": 120475,
+   "mime": "application/vnd.hancom.hwpx",
+   "kind": "doc",
+   "file": "a1.hwpx",
+   "text": {
+    "chars": 6115,
+    "truncated": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-15T05:31:31.191Z",
+   "generated": {
+    "rid": 1,
+    "attempt": 1,
+    "sourceFileId": "tutorial:tutorial/agency-skill/[0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx",
+    "sha256": "a2f39c1c0d9b26a574ae39cecbcf3fde930305703d7190ef98185f1216650b28"
+   }
+  },
+  {
+   "aid": "a2",
+   "name": "[튜토리얼]-문체부-업무보고-보도자료-서식.skill",
+   "size": 145918,
+   "mime": "application/zip",
+   "kind": "skill",
+   "file": "a2.skill",
+   "text": {
+    "chars": 11205,
+    "truncated": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-15T05:31:32.288Z",
+   "generated": {
+    "rid": 1,
+    "attempt": 1,
+    "sourceFileId": "skill:kf1e96ed69dd7:v1",
+    "sha256": "f899b80265a81cd4e80efba8b7fc282318d98c9a4f39649475bdc1e2aaae421d"
+   }
+  },
+  {
+   "aid": "a3",
+   "name": "[튜토리얼]-문체부-업무보고-보도자료-서식.skill",
+   "size": 146072,
+   "mime": "application/zip",
+   "kind": "skill",
+   "file": "a3.skill",
+   "text": {
+    "chars": 11803,
+    "truncated": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-15T05:31:33.238Z",
+   "generated": {
+    "rid": 1,
+    "attempt": 1,
+    "sourceFileId": "skill:kf1e96ed69dd7:v2",
+    "sha256": "4665f8dcb74077171c4b8f22656e6fb92671b72b4cc382c88fe5247305cb670b"
+   }
+  }
+ ],
+ "requests": [
+  {
+   "rid": 1,
+   "kind": "instruct",
+   "preset": null,
+   "label": "지시",
+   "instruction": "문체부의 AI학습이 허용된 누리집에서 문체부 업무보고 hwpx 문서를 하나 가지고오고 기관서식 스킬로 저장해줘.\n(분량이 5페이지 이상되는 문서면 더 좋겠다)",
+   "instructionSummary": "누리집의 업무보고 보도자료를 받아 기관 서식 skill 로 저장",
+   "instructionSummaryBy": "ai",
+   "target": {
+    "ref": "s0/p0",
+    "start": 0,
+    "end": 0,
+    "text": "",
+    "refs": [
+     "s0/p0"
+    ],
+    "scope": "document",
+    "from": null,
+    "to": null,
+    "emptyDoc": true
+   },
+   "attachments": [],
+   "attachmentInfo": [],
+   "options": {
+    "count": 1,
+    "includeInstruction": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-15T05:31:30.649Z",
+   "status": "done",
+   "handledBy": "예시 답변",
+   "doneAt": "2026-12-15T05:31:33.255Z",
+   "error": null,
+   "summary": "문체부 누리집(공공누리 표시)의 2026년 하반기 업무보고 보도자료 hwpx(7쪽)를 받아 '[튜토리얼] 문체부 업무보고 보도자료 서식' 기관 서식 skill 로 저장했습니다. 역할 스타일 5개(본문·과제 제목·붙임·붙임 다음 줄·표 본문), 뼈대 2개(머리 상자·꼬리 로고), 표 꼴 2개(소제목 상자·담당 부서 표), 문서 틀 영역 7개가 들어 있습니다.",
+   "summaryBy": "ai",
+   "memoId": null,
+   "proposals": [],
+   "comments": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:30.649Z",
+     "by": "{{OWNER}}",
+     "action": "request",
+     "detail": "요청"
+    },
+    {
+     "at": "2026-12-15T05:31:31.191Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "files",
+     "detail": "결과 파일 [0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx"
+    },
+    {
+     "at": "2026-12-15T05:31:32.288Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "files",
+     "detail": "결과 파일 [튜토리얼]-문체부-업무보고-보도자료-서식.skill"
+    },
+    {
+     "at": "2026-12-15T05:31:33.238Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "files",
+     "detail": "결과 파일 [튜토리얼]-문체부-업무보고-보도자료-서식.skill"
+    },
+    {
+     "at": "2026-12-15T05:31:33.255Z",
+     "by": "예시 답변",
+     "action": "proposals",
+     "detail": "고칠 곳 없음"
+    },
+    {
+     "at": "2026-12-15T05:31:33.255Z",
+     "by": "예시 답변",
+     "action": "done",
+     "detail": "완료"
+    },
+    {
+     "at": "2026-12-15T05:31:33.263Z",
+     "by": "예시 답변",
+     "action": "resolve",
+     "detail": "해결"
+    }
+   ],
+   "route": "server",
+   "routeWanted": "server",
+   "resolvedAt": "2026-12-15T05:31:33.263Z",
+   "resolvedBy": "예시 답변",
+   "tutorialSession": false,
+   "resultAttachments": [
+    "a1",
+    "a2",
+    "a3"
+   ],
+   "agencySkill": {
+    "id": "kf1e96ed69dd7",
+    "name": "[튜토리얼] 문체부 업무보고 보도자료 서식",
+    "version": 2
+   },
+   "aiSummary": "문체부 누리집(공공누리 표시)의 2026년 하반기 업무보고 보도자료 hwpx(7쪽)를 받아 '[튜토리얼] 문체부 업무보고 보도자료 서식' 기관 서식 skill 로 저장했습니다. 역할 스타일 5개(본문·과제 제목·붙임·붙임 다음 줄·표 본문), 뼈대 2개(머리 상자·꼬리 로고), 표 꼴 2개(소제목 상자·담당 부서 표), 문서 틀 영역 7개가 들어 있습니다.",
+   "model": "예시 답변",
+   "claim": null
+  },
+  {
+   "rid": 2,
+   "kind": "instruct",
+   "preset": null,
+   "label": "지시",
+   "instruction": "학습한 기관서식으로 2026년 12월 특별 문체부 업무보고로 기관서식을 활용한 K-문화확산을 주제로 업무보고 자료를 제시해줘 (가상임을 밝혀야함)",
+   "instructionSummary": "학습한 기관 서식으로 가상의 특별 업무보고 작성",
+   "instructionSummaryBy": "ai",
+   "target": {
+    "ref": "s0/p0",
+    "start": 0,
+    "end": 0,
+    "text": "",
+    "refs": [
+     "s0/p0"
+    ],
+    "scope": "document",
+    "from": null,
+    "to": null,
+    "emptyDoc": true
+   },
+   "attachments": [],
+   "attachmentInfo": [],
+   "options": {
+    "count": 1,
+    "includeInstruction": false
+   },
+   "by": "{{OWNER}}",
+   "at": "2026-12-15T05:31:33.276Z",
+   "status": "done",
+   "handledBy": "예시 답변",
+   "doneAt": "2026-12-15T05:31:34.590Z",
+   "error": null,
+   "summary": "학습한 기관 서식을 적용해 「2026년 12월 특별 업무보고」(가상)를 작성했습니다. 기관 서식을 활용한 K-문화 확산 과제 4개를 제시하고, 제목과 본문에 실제 정부 발표가 아닌 가상 자료임을 밝혔습니다.",
+   "summaryBy": "ai",
+   "memoId": null,
+   "proposals": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41
+   ],
+   "comments": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.276Z",
+     "by": "{{OWNER}}",
+     "action": "request",
+     "detail": "요청"
+    },
+    {
+     "at": "2026-12-15T05:31:33.441Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.456Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "apply",
+     "detail": "#1 적용"
+    },
+    {
+     "at": "2026-12-15T05:31:33.842Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.848Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "apply",
+     "detail": "#2 적용"
+    },
+    {
+     "at": "2026-12-15T05:31:33.881Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.888Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.911Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.917Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 3건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.932Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.938Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 5건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.952Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.969Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 25건"
+    },
+    {
+     "at": "2026-12-15T05:31:33.984Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "proposals",
+     "detail": "제안 1건"
+    },
+    {
+     "at": "2026-12-15T05:31:34.590Z",
+     "by": "예시 답변",
+     "action": "proposals",
+     "detail": "제안 41건"
+    },
+    {
+     "at": "2026-12-15T05:31:34.590Z",
+     "by": "예시 답변",
+     "action": "done",
+     "detail": "완료"
+    }
+   ],
+   "route": "server",
+   "routeWanted": "server",
+   "resolvedAt": null,
+   "resolvedBy": null,
+   "tutorialSession": false,
+   "resultAttachments": [],
+   "aiSummary": "학습한 기관 서식을 적용해 「2026년 12월 특별 업무보고」(가상)를 작성했습니다. 기관 서식을 활용한 K-문화 확산 과제 4개를 제시하고, 제목과 본문에 실제 정부 발표가 아닌 가상 자료임을 밝혔습니다.",
+   "model": "예시 답변",
+   "claim": null
+  }
+ ],
+ "proposals": [
+  {
+   "pid": 1,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.428Z",
+   "status": "applied",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.428Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    },
+    {
+     "at": "2026-12-15T05:31:33.456Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "apply",
+     "detail": "적용"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "styles",
+      "import": {
+       "attachment_id": "a3",
+       "resource": "agency/example.hwpx"
+      },
+      "apply_now": true
+     }
+    ],
+    "labels": [
+     "스타일 들여오기 5개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "title": "서식"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false,
+   "layoutUndo": {
+    "before": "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",
+    "mapping": [],
+    "refs": [],
+    "proposalSeq": 1,
+    "after": "3d12887278163fd78ad49e03383839996907e0017565e627c21d728225697909"
+   },
+   "appliedBy": "{{OWNER}}(예시 답변)",
+   "appliedAt": "2026-12-15T05:31:33.456Z",
+   "appliedVersion": 2
+  },
+  {
+   "pid": 2,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.834Z",
+   "status": "applied",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.834Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    },
+    {
+     "at": "2026-12-15T05:31:33.848Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "apply",
+     "detail": "적용"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "styles",
+      "import": {
+       "attachment_id": "a3",
+       "resource": "agency/example.hwpx"
+      },
+      "apply_now": true
+     }
+    ],
+    "labels": [
+     "스타일 들여오기 0개(이미 모두 있음 — 값도 원본과 같음)"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "title": "서식"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false,
+   "layoutUndo": {
+    "before": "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",
+    "mapping": [],
+    "refs": [],
+    "proposalSeq": 2,
+    "after": "3d12887278163fd78ad49e03383839996907e0017565e627c21d728225697909"
+   },
+   "appliedBy": "{{OWNER}}(예시 답변)",
+   "appliedAt": "2026-12-15T05:31:33.848Z",
+   "appliedVersion": 3
+  },
+  {
+   "pid": 3,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.862Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.862Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "attachment_id": "a3",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p0",
+      "to": "s0/p1",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p1/n1",
+        "whole": true,
+        "with": "해당 없음(가상 보고)"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p1/n3",
+        "whole": true,
+        "with": "실제 배포 없음"
+       }
+      ],
+      "new_section": false,
+      "page_setup": true
+     }
+    ],
+    "labels": [
+     "문서 끼워 넣기(s0/p0 뒤): 문단 2개 · 표 2개 · 그림 2개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "fillFirst": true,
+    "memoLine": false,
+    "result": [
+     {
+      "paragraphs": 2,
+      "tables": 2,
+      "figures": 2,
+      "shapes": 0,
+      "chars": 109,
+      "inserted": "a3",
+      "after": "s0/p0",
+      "into_empty": true,
+      "unnumbered_tables": 2,
+      "section": 0,
+      "page_setup": true,
+      "paper": true,
+      "page_parts": true,
+      "fill_ops": "fill 의 op 2개를 원본 사본에 반영(replace 2)"
+     }
+    ],
+    "objects": null,
+    "title": "본문 추가"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false
+  },
+  {
+   "pid": 4,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.888Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.888Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 3
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 160
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 5,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.893Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.893Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "attachment_id": "a3",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p3",
+      "to": "s0/p4",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p3/n0",
+        "whole": true,
+        "with": "[가상] 2026년 12월 문체부 특별 업무보고"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p3/n1",
+        "whole": true,
+        "with": "기관서식으로 넓히는 K-문화"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p3/n2",
+        "whole": true,
+        "with": "- 지역문화 자료를 다국어로 만들어 국내외 협력기관이 함께 활용"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p3/n3",
+        "whole": true,
+        "with": "- 공통 서식 개발부터 현지 적용·성과 검증까지 4대 과제 제안"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p4/n0",
+        "whole": true,
+        "with": "<4대 역점 과제>"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p4/n1",
+        "whole": true,
+        "with": "① K-문화 공통 문서 서식 개발"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p4/n2",
+        "whole": true,
+        "with": "② 지역문화 콘텐츠의 해외 현지화"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p4/n3",
+        "whole": true,
+        "with": "③ 저작권·번역·접근성 점검"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p4/n4",
+        "whole": true,
+        "with": "④ 시범 운영 및 성과 검증"
+       },
+       {
+        "op": "delete_paragraphs",
+        "at": "s0/p4/n5..n6"
+       }
+      ]
+     }
+    ],
+    "labels": [
+     "문서 끼워 넣기(s0/p0 뒤): 문단 2개 · 표 2개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "fillFirst": true,
+    "memoLine": false,
+    "result": [
+     {
+      "paragraphs": 2,
+      "tables": 2,
+      "figures": 0,
+      "shapes": 0,
+      "chars": 193,
+      "inserted": "a3",
+      "after": "s0/p0",
+      "into_empty": true,
+      "unnumbered_tables": 2,
+      "fill_ops": "fill 의 op 10개를 원본 사본에 반영(replace 9 · delete_paragraphs)",
+      "fill_notes": [
+       "fill[9]: 표 s0/p4#t0 의 칸 문단 수를 바꾸는 것(칸(0, 0) 문단 7 → 5개)은 표 고치기 제안 하나로 냈습니다(영수증의 op 9) — 변경 추적 없이 바로 고칩니다"
+      ]
+     }
+    ],
+    "objects": null,
+    "title": "본문 추가"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false
+  },
+  {
+   "pid": 6,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.916Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.916Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b60fe409a3559",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 9
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 7,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.917Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.917Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b60fe409a3559",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  문화체육관광부(이하 문체부)가 2026년 12월 특별 업무보고에서 ‘기관서식을 활용한 K-문화 확산’을 보고하는 상황을 가정했다. 이 자료의 보고와 추진 계획은 모두 가상이며, 실제 정부 발표나 확정 사업이 아니다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  문화체육관광부(이하 문체부)가 2026년 12월 특별 업무보고에서 "
+    },
+    {
+     "text": "‘기관서식을 활용한 K-문화 확산’",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "을 보고하는 상황을 가정했다. 이 자료의 보고와 추진 계획은 모두 가상이며, 실제 정부 발표나 확정 사업이 아니다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 8,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.917Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.917Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b60fe409a3559",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 9,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.922Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.922Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "attachment_id": "a3",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p8",
+      "to": "s0/p8",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p8/n0",
+        "find": "2026년 상반기 콘텐츠 불법유통 차단 등",
+        "with": "기관마다 다른 문화 소개 자료를"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p8/n0",
+        "find": "성과",
+        "with": "공통 서식"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p8/n0",
+        "find": "를 이루어냈습니다.",
+        "with": "으로 연결하겠습니다."
+       }
+      ]
+     }
+    ],
+    "labels": [
+     "문서 끼워 넣기(s0/p0 뒤): 문단 1개 · 표 1개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "fillFirst": true,
+    "memoLine": false,
+    "result": [
+     {
+      "paragraphs": 1,
+      "tables": 1,
+      "figures": 0,
+      "shapes": 0,
+      "chars": 35,
+      "inserted": "a3",
+      "after": "s0/p0",
+      "into_empty": true,
+      "unnumbered_tables": 1,
+      "fill_ops": "fill 의 op 3개를 원본 사본에 반영(replace 3)"
+     }
+    ],
+    "objects": null,
+    "title": "본문 추가"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false
+  },
+  {
+   "pid": 10,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.937Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.937Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "bf2177fb7598d",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 10
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 11,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.937Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.937Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "bf2177fb7598d",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  이번 보고안은 지역문화 콘텐츠를 다른 기관에서 소개할 때 번역과 권리 확인을 처음부터 반복해야 하는 상황을 해결하고자 마련했다. 가령 지역 공예 전시의 해설문에 사진의 재사용 범위와 고유어 표기가 빠져 있으면, 해외 협력기관은 같은 자료를 받더라도 전시나 교육에 곧바로 쓰기 어렵다. 작성 단계에서 이런 정보를 함께 담으면 자료를 받은 기관이 활용 가능 여부를 바로 판단할 수 있다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  이번 보고안은 지역문화 콘텐츠를 다른 기관에서 소개할 때 "
+    },
+    {
+     "text": "번역과 권리 확인을 처음부터 반복해야 하는 상황",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "을 해결하고자 마련했다. 가령 지역 공예 전시의 해설문에 사진의 재사용 범위와 고유어 표기가 빠져 있으면, 해외 협력기관은 같은 자료를 받더라도 전시나 교육에 곧바로 쓰기 어렵다. 작성 단계에서 이런 정보를 함께 담으면 자료를 받은 기관이 활용 가능 여부를 바로 판단할 수 있다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 12,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.937Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.937Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "bf2177fb7598d",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 13,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.937Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.937Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "bf2177fb7598d",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  공통으로 정하는 것은 꼭 필요한 항목과 검토 절차에 한정한다. 작품을 소개하는 방식과 현지 언어의 표현은 지역 창작자와 현지 편집자가 함께 정한다. 서식은 문서를 똑같이 만드는 데 그치지 않고, 서로 다른 기관이 자료를 안심하고 다시 쓸 수 있도록 설계한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  공통으로 정하는 것은 "
+    },
+    {
+     "text": "꼭 필요한 항목과 검토 절차",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "에 한정한다. 작품을 소개하는 방식과 현지 언어의 표현은 지역 창작자와 현지 편집자가 함께 정한다. 서식은 문서를 똑같이 만드는 데 그치지 않고, 서로 다른 기관이 자료를 안심하고 다시 쓸 수 있도록 설계한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 14,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.937Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.937Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "bf2177fb7598d",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 15,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.943Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.943Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "insert_document",
+      "after": "s0/p0",
+      "attachment_id": "a3",
+      "resource": "agency/example.hwpx",
+      "from": "s0/p20",
+      "to": "s0/p20",
+      "fill": [
+       {
+        "op": "replace",
+        "at": "s0/p20/n0",
+        "find": "6대 역점과제",
+        "with": "4대 역점 과제로"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p20/n0",
+        "find": "추진을 통해",
+        "with": "현장에서"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p20/n0",
+        "find": "문화강국을 실현",
+        "with": "서식의 효과를 검증"
+       },
+       {
+        "op": "replace",
+        "at": "s0/p20/n0",
+        "find": "하겠습니다.",
+        "with": "하겠습니다."
+       }
+      ],
+      "page_break_before": true
+     }
+    ],
+    "labels": [
+     "문서 끼워 넣기(s0/p0 뒤): 문단 1개 · 표 1개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "fillFirst": true,
+    "memoLine": false,
+    "result": [
+     {
+      "paragraphs": 1,
+      "tables": 1,
+      "figures": 0,
+      "shapes": 0,
+      "chars": 32,
+      "inserted": "a3",
+      "after": "s0/p0",
+      "into_empty": true,
+      "unnumbered_tables": 1,
+      "fill_ops": "fill 의 op 4개를 원본 사본에 반영(replace 4)",
+      "fill_notes": [
+       "fill[3] replace: 원문과 같아 건너뜀 — 원문과 제안이 같습니다(문단 s0/p20/n0 「하겠습니다.」)"
+      ]
+     }
+    ],
+    "objects": null,
+    "title": "본문 추가"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false
+  },
+  {
+   "pid": 16,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 17,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": " ❶ K-문화 공통 문서 서식을 만들겠습니다.",
+   "format": {
+    "styleId": "26"
+   },
+   "memo": false
+  },
+  {
+   "pid": 18,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "styleId": "24",
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 19,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  문체부는 행사 안내문·전시 해설문·교육 활동지부터 공통 서식으로 만든다. 서식에는 국문 원문, 다국어 표기, 출처, 이용 허락 범위, 수정일을 기록하는 공통 항목을 둔다. 관람 시간이나 준비물과 같이 자료마다 다른 정보는 선택 항목으로 둔다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  문체부는 "
+    },
+    {
+     "text": "행사 안내문·전시 해설문·교육 활동지",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "부터 공통 서식으로 만든다. 서식에는 국문 원문, 다국어 표기, 출처, 이용 허락 범위, 수정일을 기록하는 공통 항목을 둔다. 관람 시간이나 준비물과 같이 자료마다 다른 정보는 선택 항목으로 둔다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 20,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 21,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  참여 기관에는 편집 가능한 원본과 작성 예시를 함께 제공한다. 예를 들어 전시 해설문의 고유명사 표기와 소장처는 여러 판본에서 동일하게 유지하되, 해설의 길이와 어휘는 관람객에 맞춰 조정한다. 항목이나 문구가 바뀌면 개정일과 변경 내용도 남긴다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  참여 기관에는 "
+    },
+    {
+     "text": "편집 가능한 원본과 작성 예시",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "를 함께 제공한다. 예를 들어 전시 해설문의 고유명사 표기와 소장처는 여러 판본에서 동일하게 유지하되, 해설의 길이와 어휘는 관람객에 맞춰 조정한다. 항목이나 문구가 바뀌면 개정일과 변경 내용도 남긴다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 22,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 23,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": " ❷ 지역문화 콘텐츠를 현지 관객에게 맞추겠습니다.",
+   "format": {
+    "styleId": "26"
+   },
+   "memo": false
+  },
+  {
+   "pid": 24,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "styleId": "24",
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 25,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  지역 문화기관은 공예·공연 등 현지에서 소개할 수 있는 소재를 발굴하고 창작자와 원문을 함께 작성한다. 재외 협력기관은 현지 관객이 낯설어하는 용어에 짧은 설명을 덧붙이고, 학교나 도서관 프로그램에 맞게 사례와 활동을 바꾼다. 원문을 수정할 때는 지역 창작자가 의미가 달라지지 않았는지 확인한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  지역 문화기관은 공예·공연 등 "
+    },
+    {
+     "text": "현지에서 소개할 수 있는 소재",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "를 발굴하고 창작자와 원문을 함께 작성한다. 재외 협력기관은 현지 관객이 낯설어하는 용어에 짧은 설명을 덧붙이고, 학교나 도서관 프로그램에 맞게 사례와 활동을 바꾼다. 원문을 수정할 때는 지역 창작자가 의미가 달라지지 않았는지 확인한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 26,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 27,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  가령 지역 공예 전시 자료는 전시 해설과 수업 활동지로 각각 편집한다. 전시장에서는 작품의 쓰임과 제작 방식을 짧게 소개하고, 수업에서는 현지의 비슷한 생활 도구와 비교할 수 있도록 질문을 붙인다. 현지판과 그 수정 이유를 원본 기관에 돌려줘 다음 자료를 개선하는 데 쓴다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  가령 지역 공예 전시 자료는 "
+    },
+    {
+     "text": "전시 해설과 수업 활동지",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "로 각각 편집한다. 전시장에서는 작품의 쓰임과 제작 방식을 짧게 소개하고, 수업에서는 현지의 비슷한 생활 도구와 비교할 수 있도록 질문을 붙인다. 현지판과 그 수정 이유를 원본 기관에 돌려줘 다음 자료를 개선하는 데 쓴다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 28,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": " ❸ 저작권과 번역 품질, 접근성을 점검하겠습니다.",
+   "format": {
+    "styleId": "26",
+    "paragraph": {
+     "pageBreakBefore": true
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 29,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.958Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.958Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "styleId": "24",
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 30,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  자료를 공개하기 전 복제·번역·온라인 게시 허용 범위를 글과 이미지별로 확인한다. 이용 허락을 확인하지 못한 자료는 배포 대상에서 제외하거나 사용 가능한 자료로 바꾼다. 번역본의 고유명사와 역사·문화적 맥락은 원문 기관과 현지 편집자가 함께 확인한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  자료를 공개하기 전 "
+    },
+    {
+     "text": "복제·번역·온라인 게시 허용 범위",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "를 글과 이미지별로 확인한다. 이용 허락을 확인하지 못한 자료는 배포 대상에서 제외하거나 사용 가능한 자료로 바꾼다. 번역본의 고유명사와 역사·문화적 맥락은 원문 기관과 현지 편집자가 함께 확인한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 31,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 32,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  온라인 자료에는 이미지 대체 설명과 영상 자막을 제공하고, 관람 안내는 쉬운 문장으로 별도 제공한다. 공개 뒤 오류가 확인되면 원본과 배포본을 함께 고친다. 배포처에는 수정 사항과 교체할 파일을 알려 이전 판본이 계속 쓰이지 않도록 한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  온라인 자료에는 "
+    },
+    {
+     "text": "이미지 대체 설명과 영상 자막",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "을 제공하고, 관람 안내는 쉬운 문장으로 별도 제공한다. 공개 뒤 오류가 확인되면 원본과 배포본을 함께 고친다. 배포처에는 수정 사항과 교체할 파일을 알려 이전 판본이 계속 쓰이지 않도록 한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 33,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 34,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": " ❹ 시범 운영 결과를 보고 확대 여부를 결정하겠습니다.",
+   "format": {
+    "styleId": "26"
+   },
+   "memo": false
+  },
+  {
+   "pid": 35,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "styleId": "24",
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 36,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  가상 추진 일정은 2027년 상반기 서식 설계·현장 적용, 하반기 결과 점검으로 잡았다. 상반기에는 지역 문화기관과 해외 협력기관이 안내문과 해설문을 함께 만들고 실제 전시나 수업에 적용하는 방식으로 시험한다. 하반기에는 작성자와 현지 이용자의 의견을 받아 서식을 개정한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  가상 추진 일정은 "
+    },
+    {
+     "text": "2027년 상반기 서식 설계·현장 적용, 하반기 결과 점검",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "으로 잡았다. 상반기에는 지역 문화기관과 해외 협력기관이 안내문과 해설문을 함께 만들고 실제 전시나 수업에 적용하는 방식으로 시험한다. 하반기에는 작성자와 현지 이용자의 의견을 받아 서식을 개정한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 37,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 38,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "  성과는 단순 배포량보다 작성·검수 시간과 현지 재사용을 중심으로 살핀다. 같은 유형의 자료를 기존 방식과 공통 서식으로 만들 때 걸린 시간을 비교하고, 배포한 자료 중 현지 전시·수업에 실제 쓰인 비율을 집계한다. 업무시간이 줄더라도 권리 확인이나 접근성 기준을 충족하지 못한 서식은 보완한 뒤 확대 여부를 결정한다.",
+   "format": {
+    "styleId": "24"
+   },
+   "runs": [
+    {
+     "text": "  성과는 단순 배포량보다 "
+    },
+    {
+     "text": "작성·검수 시간과 현지 재사용",
+     "char": {
+      "bold": true
+     }
+    },
+    {
+     "text": "을 중심으로 살핀다. 같은 유형의 자료를 기존 방식과 공통 서식으로 만들 때 걸린 시간을 비교하고, 배포한 자료 중 현지 전시·수업에 실제 쓰인 비율을 집계한다. 업무시간이 줄더라도 권리 확인이나 접근성 기준을 충족하지 못한 서식은 보완한 뒤 확대 여부를 결정한다."
+    }
+   ],
+   "memo": false
+  },
+  {
+   "pid": 39,
+   "type": "insert",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "text": "",
+   "blank": true,
+   "format": {
+    "char": {
+     "sizePt": 14
+    },
+    "paragraph": {
+     "lineSpacing": {
+      "type": "PERCENT",
+      "value": 140
+     }
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 40,
+   "type": "table",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.959Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.959Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "bundle": "b84149e65105e",
+   "afterRef": "s0/p0",
+   "ref": "s0/p0",
+   "table": {
+    "rows": [
+     [
+      "담당 부서",
+      "사업 총괄(가상)",
+      "책임자",
+      "총괄",
+      "",
+      "연락처 없음"
+     ],
+     [
+      "",
+      "현장 협력(가상)",
+      "담당자",
+      "실무",
+      "",
+      "연락처 없음"
+     ]
+    ],
+    "headerRows": 0,
+    "caption": "",
+    "edits": [
+     {
+      "op": "border",
+      "sides": [
+       "top"
+      ],
+      "line": {
+       "type": "SOLID",
+       "width_mm": 0.12,
+       "color": "#000000"
+      }
+     },
+     {
+      "op": "cell_align",
+      "range": {
+       "row_from": 0,
+       "row_to": 1,
+       "col_from": 0,
+       "col_to": 0
+      },
+      "vert_align": "CENTER"
+     }
+    ],
+    "merges": [
+     "r0c0:r1c0"
+    ],
+    "look": {
+     "kind": "grid",
+     "width_mm": 168.264,
+     "col_widths_mm": [
+      21.999,
+      53.506,
+      21.452,
+      19.773,
+      19.773,
+      31.761
+     ],
+     "align": "JUSTIFY",
+     "cols": 6,
+     "header_rows": 0,
+     "header": [],
+     "body": {
+      "height_mm": 4.523,
+      "cells": [
+       {
+        "lines": {
+         "left": "SOLID 0.12 #000000",
+         "right": "SOLID 0.12 #000000",
+         "top": "NONE 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "TOP",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": 0
+        },
+        "paragraph": {
+         "align": "CENTER",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       },
+       {
+        "lines": {
+         "left": "SOLID 0.12 #000000",
+         "right": "SOLID 0.12 #000000",
+         "top": "NONE 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "TOP",
+        "style": "문체부 업무보고 보도자료 표 본문",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": 0
+        },
+        "paragraph": {
+         "align": "CENTER",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       },
+       {
+        "lines": {
+         "left": "SOLID 0.12 #000000",
+         "right": "SOLID 0.12 #000000",
+         "top": "SOLID 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "CENTER",
+        "style": "문체부 업무보고 보도자료 표 본문",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": 0
+        },
+        "paragraph": {
+         "align": "CENTER",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       },
+       {
+        "lines": {
+         "left": "SOLID 0.12 #000000",
+         "right": "NONE 0.12 #000000",
+         "top": "SOLID 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "CENTER",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": 0
+        },
+        "paragraph": {
+         "align": "RIGHT",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       },
+       {
+        "lines": {
+         "left": "NONE 0.12 #000000",
+         "right": "NONE 0.12 #000000",
+         "top": "SOLID 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "CENTER",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": 0
+        },
+        "paragraph": {
+         "align": "RIGHT",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       },
+       {
+        "lines": {
+         "left": "NONE 0.12 #000000",
+         "right": "SOLID 0.12 #000000",
+         "top": "SOLID 0.12 #000000",
+         "bottom": "SOLID 0.12 #000000"
+        },
+        "valign": "CENTER",
+        "char": {
+         "font": "돋움체",
+         "sizePt": 10,
+         "bold": false,
+         "italic": false,
+         "underline": false,
+         "color": "#000000",
+         "ratioPct": 100,
+         "spacingPct": -1
+        },
+        "paragraph": {
+         "align": "LEFT",
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         },
+         "spaceBeforePt": 0,
+         "spaceAfterPt": 0,
+         "indentPt": 0,
+         "leftMarginPt": 0,
+         "rightMarginPt": 0
+        },
+        "padding_mm": {
+         "left": 0.497,
+         "right": 0.497,
+         "top": 0.497,
+         "bottom": 0.497
+        }
+       }
+      ]
+     },
+     "bottom_lines": [
+      "SOLID 0.12 #000000",
+      "SOLID 0.12 #000000",
+      "SOLID 0.12 #000000",
+      "SOLID 0.12 #000000",
+      "SOLID 0.12 #000000",
+      "SOLID 0.12 #000000"
+     ],
+     "band": {
+      "rows": [
+       {
+        "height_mm": 4.523,
+        "cells": [
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "NONE 0.12 #000000"
+          },
+          "valign": "BOTTOM",
+          "style": "문체부 업무보고 보도자료 표 본문",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "NONE 0.12 #000000"
+          },
+          "valign": "BOTTOM",
+          "style": "문체부 업무보고 보도자료 표 본문",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "style": "문체부 업무보고 보도자료 표 본문",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "NONE 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "RIGHT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "NONE 0.12 #000000",
+           "right": "NONE 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "RIGHT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "NONE 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": -1
+          },
+          "paragraph": {
+           "align": "LEFT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         }
+        ]
+       },
+       {
+        "height_mm": 4.523,
+        "cells": [
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "NONE 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "TOP",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "NONE 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "TOP",
+          "style": "문체부 업무보고 보도자료 표 본문",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "style": "문체부 업무보고 보도자료 표 본문",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "CENTER",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "SOLID 0.12 #000000",
+           "right": "NONE 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "RIGHT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "NONE 0.12 #000000",
+           "right": "NONE 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": 0
+          },
+          "paragraph": {
+           "align": "RIGHT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         },
+         {
+          "lines": {
+           "left": "NONE 0.12 #000000",
+           "right": "SOLID 0.12 #000000",
+           "top": "SOLID 0.12 #000000",
+           "bottom": "SOLID 0.12 #000000"
+          },
+          "valign": "CENTER",
+          "char": {
+           "font": "돋움체",
+           "sizePt": 10,
+           "bold": false,
+           "italic": false,
+           "underline": false,
+           "color": "#000000",
+           "ratioPct": 100,
+           "spacingPct": -1
+          },
+          "paragraph": {
+           "align": "LEFT",
+           "lineSpacing": {
+            "type": "PERCENT",
+            "value": 160
+           },
+           "spaceBeforePt": 0,
+           "spaceAfterPt": 0,
+           "indentPt": 0,
+           "leftMarginPt": 0,
+           "rightMarginPt": 0
+          },
+          "padding_mm": {
+           "left": 0.497,
+           "right": 0.497,
+           "top": 0.497,
+           "bottom": 0.497
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "treat_as_char": false,
+     "page_break": "CELL",
+     "repeat_header": true,
+     "table_box": {
+      "in_margin_mm": {
+       "left": 0.497,
+       "right": 0.497,
+       "top": 0.497,
+       "bottom": 0.497
+      },
+      "out_margin_mm": {
+       "left": 0.998,
+       "right": 0.998,
+       "top": 0.998,
+       "bottom": 0.998
+      },
+      "lines": {
+       "left": "SOLID 0.12 #000000",
+       "right": "SOLID 0.12 #000000",
+       "top": "SOLID 0.12 #000000",
+       "bottom": "SOLID 0.12 #000000"
+      }
+     }
+    },
+    "blanks": {
+     "before": [],
+     "after": [
+      {
+       "format": {
+        "styleId": "0",
+        "char": {
+         "sizePt": 3
+        },
+        "paragraph": {
+         "lineSpacing": {
+          "type": "PERCENT",
+          "value": 160
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "memo": false
+  },
+  {
+   "pid": 41,
+   "type": "page_layout",
+   "by": "{{OWNER}}(예시 답변)",
+   "at": "2026-12-15T05:31:33.976Z",
+   "status": "pending",
+   "reason": "",
+   "changeIds": [],
+   "log": [
+    {
+     "at": "2026-12-15T05:31:33.976Z",
+     "by": "{{OWNER}}(예시 답변)",
+     "action": "propose",
+     "detail": "제안"
+    }
+   ],
+   "rid": 2,
+   "pageLayout": {
+    "ops": [
+     {
+      "op": "skeleton",
+      "after": "s0/p0",
+      "attachment_id": "a3",
+      "name": "꼬리 로고",
+      "resource": "agency/skeletons/skeleton-2.hwpx"
+     }
+    ],
+    "labels": [
+     "뼈대 넣기(s0/p0 뒤): 「꼬리 로고」 문단 1개 · 표 1개 · 그림 4개"
+    ],
+    "fingerprint": "99150c5758e3db83b7dcb3cd123a0df9b383857f8fdc7cfac1070abfe285c8cb",
+    "state": {
+     "v": 2,
+     "parts": "272416ba0d45679b33f7fabdf4c54965b299a14b4b3f327d1e760ef1a16d558a",
+     "shape": {
+      "sections": [
+       {
+        "secPr": "1:7e41c429",
+        "header": "0:4f53cda1",
+        "footer": "0:4f53cda1",
+        "pageNum": "0:4f53cda1"
+       }
+      ],
+      "paras": [
+       1
+      ],
+      "masters": "4f53cda1"
+     }
+    },
+    "fillFirst": true,
+    "memoLine": false,
+    "result": [
+     {
+      "paragraphs": 1,
+      "tables": 1,
+      "figures": 4,
+      "shapes": 0,
+      "chars": 359,
+      "skeleton": "꼬리 로고",
+      "after": "s0/p0",
+      "into_empty": true,
+      "unnumbered_tables": 1
+     }
+    ],
+    "objects": null,
+    "title": "본문 추가"
+   },
+   "ref": "s0/p0",
+   "afterRef": "s0/p0",
+   "memo": false
+  }
+ ],
+ "activity": [
+  {
+   "at": "2026-12-15T05:31:30.651Z",
+   "by": "{{OWNER}}",
+   "type": "request.add",
+   "detail": "#1 instruct @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:31.192Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "attachment.result",
+   "detail": "#1 a1 [0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx"
+  },
+  {
+   "at": "2026-12-15T05:31:33.263Z",
+   "by": "예시 답변",
+   "type": "ai.run",
+   "detail": "#1 고칠 곳 없음, 토큰 0/0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.277Z",
+   "by": "{{OWNER}}",
+   "type": "request.add",
+   "detail": "#2 instruct @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.456Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.applyNow",
+   "detail": "#1 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.848Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.applyNow",
+   "detail": "#2 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.881Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "#3 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.888Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "1건"
+  },
+  {
+   "at": "2026-12-15T05:31:33.911Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "#5 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.917Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "3건"
+  },
+  {
+   "at": "2026-12-15T05:31:33.932Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "#9 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.938Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "5건"
+  },
+  {
+   "at": "2026-12-15T05:31:33.952Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "#15 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:33.969Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "25건"
+  },
+  {
+   "at": "2026-12-15T05:31:33.984Z",
+   "by": "{{OWNER}}(예시 답변)",
+   "type": "proposal.add",
+   "detail": "#41 @s0/p0"
+  },
+  {
+   "at": "2026-12-15T05:31:34.598Z",
+   "by": "예시 답변",
+   "type": "ai.run",
+   "detail": "#2 제안 41건, 토큰 0/0"
+  }
+ ]
+}

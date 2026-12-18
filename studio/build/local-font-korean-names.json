@@ -1,0 +1,817 @@
+{
+ "_about": "로컬 글꼴(Local Font Access)의 PostScript 이름 → 글꼴 파일 이름표의 한국어 이름 [가족(name 16·1, 0x412), 전체 이름(name 4, 0x412)]. 2026-12-15 이 PC 설치 글꼴 659개를 브라우저로 읽어 만든 표(Windows·한/글 동봉·나눔·KoPub 등) — 목록에 한글 이름을 보이려고 쓴다. 손으로 고치지 않고 같은 방법으로 다시 만든다(artifacts/localfont-korean-20261215/README.md).",
+ "names": {
+  "10X10": [
+   "10X10",
+   "10X10"
+  ],
+  "10X10Bold": [
+   "10X10",
+   "10X10 Bold"
+  ],
+  "AmiR-HM": [
+   "휴먼아미체",
+   "휴먼아미체"
+  ],
+  "Batang": [
+   "바탕",
+   "바탕"
+  ],
+  "BatangChe": [
+   "바탕체",
+   "바탕체"
+  ],
+  "Dotum": [
+   "돋움",
+   "돋움"
+  ],
+  "DotumChe": [
+   "돋움체",
+   "돋움체"
+  ],
+  "ExpoM-HM": [
+   "휴먼엑스포",
+   "휴먼엑스포"
+  ],
+  "FZSY--SURROGATE-0": [
+   "한컴바탕확장",
+   "한컴바탕확장"
+  ],
+  "Gulim": [
+   "굴림",
+   "굴림"
+  ],
+  "GulimChe": [
+   "굴림체",
+   "굴림체"
+  ],
+  "Gungsuh": [
+   "궁서",
+   "궁서"
+  ],
+  "GungsuhChe": [
+   "궁서체",
+   "궁서체"
+  ],
+  "GyeonggiBatangB": [
+   "경기천년바탕",
+   "경기천년바탕 Bold"
+  ],
+  "GyeonggiBatangR": [
+   "경기천년바탕",
+   "경기천년바탕 Regular"
+  ],
+  "GyeonggiTitleB": [
+   "경기천년제목",
+   "경기천년제목 Bold"
+  ],
+  "GyeonggiTitleL": [
+   "경기천년제목",
+   "경기천년제목 Light"
+  ],
+  "GyeonggiTitleM": [
+   "경기천년제목",
+   "경기천년제목 Medium"
+  ],
+  "GyeonggiTitleV": [
+   "경기천년제목V",
+   "경기천년제목V Bold"
+  ],
+  "H2gprM": [
+   "HY그래픽M",
+   "HY그래픽M"
+  ],
+  "H2gsrB": [
+   "HY궁서B",
+   "HY궁서B"
+  ],
+  "H2gtrE": [
+   "HY견고딕",
+   "HY견고딕"
+  ],
+  "H2gtrM": [
+   "HY중고딕",
+   "HY중고딕"
+  ],
+  "H2hdrM": [
+   "HY헤드라인M",
+   "HY헤드라인M"
+  ],
+  "H2mjrE": [
+   "HY견명조",
+   "HY견명조"
+  ],
+  "H2mjsM": [
+   "HY신명조",
+   "HY신명조"
+  ],
+  "H2mkpB": [
+   "HY목각파임B",
+   "HY목각파임B"
+  ],
+  "H2porL": [
+   "HY엽서L",
+   "HY엽서L"
+  ],
+  "H2porM": [
+   "HY엽서M",
+   "HY엽서M"
+  ],
+  "H2sa1M": [
+   "HY얕은샘물M",
+   "HY얕은샘물M"
+  ],
+  "HCRBatang": [
+   "함초롬바탕",
+   "함초롬바탕"
+  ],
+  "HCRBatang-Bold": [
+   "함초롬바탕",
+   "함초롬바탕 Bold"
+  ],
+  "HCRBatangExt": [
+   "함초롬바탕 확장",
+   "함초롬바탕 확장"
+  ],
+  "HCRBatangExtB": [
+   "함초롬바탕 확장B",
+   "함초롬바탕 확장B"
+  ],
+  "HCRBatangExtB-Bold": [
+   "함초롬바탕 확장B",
+   "함초롬바탕 확장B Bold"
+  ],
+  "HCRDotum": [
+   "함초롬돋움",
+   "함초롬돋움"
+  ],
+  "HCRDotum-Bold": [
+   "함초롬돋움",
+   "함초롬돋움 Bold"
+  ],
+  "HCRDotumExt": [
+   "함초롬돋움 확장",
+   "함초롬돋움 확장"
+  ],
+  "HMKBP": [
+   "휴먼굵은팸체",
+   "휴먼굵은팸체"
+  ],
+  "HMKBS": [
+   "휴먼굵은샘체",
+   "휴먼굵은샘체"
+  ],
+  "HYbdaL": [
+   "HY바다L",
+   "HY바다L"
+  ],
+  "HYbdaM": [
+   "HY바다M",
+   "HY바다M"
+  ],
+  "HYbsrB": [
+   "HY백송B",
+   "HY백송B"
+  ],
+  "HYcysM": [
+   "HY크리스탈M",
+   "HY크리스탈M"
+  ],
+  "HYdnkB": [
+   "HY동녘B",
+   "HY동녘B"
+  ],
+  "HYdnkM": [
+   "HY동녘M",
+   "HY동녘M"
+  ],
+  "HYgprM": [
+   "HY그래픽",
+   "HY그래픽"
+  ],
+  "HYgsrB": [
+   "HY궁서",
+   "HY궁서"
+  ],
+  "HYhaeseo": [
+   "한양해서",
+   "한양해서"
+  ],
+  "HYkanB": [
+   "HY강B",
+   "HY강B"
+  ],
+  "HYkanM": [
+   "HY강M",
+   "HY강M"
+  ],
+  "HYmprL": [
+   "HY목판L",
+   "HY목판L"
+  ],
+  "HYnamB": [
+   "HY나무B",
+   "HY나무B"
+  ],
+  "HYnamL": [
+   "HY나무L",
+   "HY나무L"
+  ],
+  "HYnamM": [
+   "HY나무M",
+   "HY나무M"
+  ],
+  "HYsanB": [
+   "HY산B",
+   "HY산B"
+  ],
+  "HYsnrL": [
+   "HY센스L",
+   "HY센스L"
+  ],
+  "HYsupB": [
+   "HY수평선B",
+   "HY수평선B"
+  ],
+  "HYsupM": [
+   "HY수평선M",
+   "HY수평선M"
+  ],
+  "HYtbrB": [
+   "HY태백B",
+   "HY태백B"
+  ],
+  "HYwulB": [
+   "HY울릉도B",
+   "HY울릉도B"
+  ],
+  "HYwulM": [
+   "HY울릉도M",
+   "HY울릉도M"
+  ],
+  "HaanBaekjeB": [
+   "한컴 백제 B",
+   "한컴 백제 B"
+  ],
+  "HaanBaekjeM": [
+   "한컴 백제 M",
+   "한컴 백제 M"
+  ],
+  "HaanCjaB": [
+   "한컴 쿨재즈 B",
+   "한컴 쿨재즈 B"
+  ],
+  "HaanCjaL": [
+   "한컴 쿨재즈 L",
+   "한컴 쿨재즈 L"
+  ],
+  "HaanCjaM": [
+   "한컴 쿨재즈 M",
+   "한컴 쿨재즈 M"
+  ],
+  "HaanSaleB": [
+   "한컴 바겐세일 B",
+   "한컴 바겐세일 B"
+  ],
+  "HaanSaleM": [
+   "한컴 바겐세일 M",
+   "한컴 바겐세일 M"
+  ],
+  "HaanSollipB": [
+   "한컴 솔잎 B",
+   "한컴 솔잎 B"
+  ],
+  "HaanSollipM": [
+   "한컴 솔잎 M",
+   "한컴 솔잎 M"
+  ],
+  "HaanSomangB": [
+   "한컴 소망 B",
+   "한컴 소망 B"
+  ],
+  "HaanSomangM": [
+   "한컴 소망 M",
+   "한컴 소망 M"
+  ],
+  "HaanYGodic23": [
+   "한컴 윤고딕 230",
+   "한컴 윤고딕 230"
+  ],
+  "HaanYGodic24": [
+   "한컴 윤고딕 240",
+   "한컴 윤고딕 240"
+  ],
+  "HaanYGodic25": [
+   "한컴 윤고딕 250",
+   "한컴 윤고딕 250"
+  ],
+  "HaanYHeadB": [
+   "한컴 윤체 B",
+   "한컴 윤체 B"
+  ],
+  "HaanYHeadL": [
+   "한컴 윤체 L",
+   "한컴 윤체 L"
+  ],
+  "HaanYHeadM": [
+   "한컴 윤체 M",
+   "한컴 윤체 M"
+  ],
+  "HaanYoonGothic720": [
+   "한컴 윤고딕 720",
+   "한컴 윤고딕 720"
+  ],
+  "HaanYoonGothic740": [
+   "한컴 윤고딕 740",
+   "한컴 윤고딕 740"
+  ],
+  "HaanYoonGothic760": [
+   "한컴 윤고딕 760",
+   "한컴 윤고딕 760"
+  ],
+  "Haansoft Batang": [
+   "한컴바탕",
+   "한컴바탕"
+  ],
+  "Haansoft Dotum": [
+   "한컴돋움",
+   "한컴돋움"
+  ],
+  "HanSantteutDotumBold": [
+   "한컴산뜻돋움",
+   "한컴산뜻돋움 Bold"
+  ],
+  "HanSantteutDotumRegular": [
+   "한컴산뜻돋움",
+   "한컴산뜻돋움 Regular"
+  ],
+  "HancomEQN": [
+   "HancomEQN",
+   "HancomEQN"
+  ],
+  "HancomGothicBold": [
+   "한컴 고딕",
+   "한컴 고딕 Bold"
+  ],
+  "HancomGothicRegular": [
+   "한컴 고딕",
+   "한컴 고딕 Regular"
+  ],
+  "HancomHoonminjeongeumH": [
+   "한컴 훈민정음 가로쓰기",
+   "한컴 훈민정음 가로쓰기"
+  ],
+  "HancomHoonminjeongeumV": [
+   "한컴 훈민정음 세로쓰기",
+   "한컴 훈민정음 세로쓰기"
+  ],
+  "HancomMalangMalang-Bold": [
+   "한컴 말랑말랑",
+   "한컴 말랑말랑 Bold"
+  ],
+  "HancomMalangMalang-Regular": [
+   "한컴 말랑말랑",
+   "한컴 말랑말랑 Regular"
+  ],
+  "HeadlineR-HM": [
+   "휴먼둥근헤드라인",
+   "휴먼둥근헤드라인"
+  ],
+  "HyhwpEQ": [
+   "HyhwpEQ",
+   "HyhwpEQ"
+  ],
+  "KoPubBatangBold": [
+   "KoPub바탕체",
+   "KoPub바탕체 Bold"
+  ],
+  "KoPubBatangLight": [
+   "KoPub바탕체",
+   "KoPub바탕체 Light"
+  ],
+  "KoPubBatangMedium": [
+   "KoPub바탕체",
+   "KoPub바탕체 Medium"
+  ],
+  "KoPubDotumBold": [
+   "KoPub돋움체 Bold",
+   "KoPub돋움체 Bold"
+  ],
+  "KoPubDotumLight": [
+   "KoPub돋움체 Light",
+   "KoPub돋움체 Light"
+  ],
+  "KoPubDotumMedium": [
+   "KoPub돋움체 Medium",
+   "KoPub돋움체 Medium"
+  ],
+  "KoPubDotumPM": [
+   "KoPub돋움체_Pro",
+   "KoPub돋움체_Pro Medium"
+  ],
+  "KoPubWorldBatangBold": [
+   "KoPubWorld바탕체",
+   "KoPubWorld바탕체 Bold"
+  ],
+  "KoPubWorldBatangLight": [
+   "KoPubWorld바탕체",
+   "KoPubWorld바탕체 Light"
+  ],
+  "KoPubWorldBatangMedium": [
+   "KoPubWorld바탕체",
+   "KoPubWorld바탕체 Medium"
+  ],
+  "KoPubWorldDotumBold": [
+   "KoPubWorld돋움체",
+   "KoPubWorld돋움체 Bold"
+  ],
+  "KoPubWorldDotumLight": [
+   "KoPubWorld돋움체",
+   "KoPubWorld돋움체 Light"
+  ],
+  "KoPubWorldDotumMedium": [
+   "KoPubWorld돋움체",
+   "KoPubWorld돋움체 Medium"
+  ],
+  "MDAlong": [
+   "MD아롱체",
+   "MD아롱체"
+  ],
+  "MDArt": [
+   "MD아트체",
+   "MD아트체"
+  ],
+  "MDEasop": [
+   "MD이솝체",
+   "MD이솝체"
+  ],
+  "MDGaesung": [
+   "MD개성체",
+   "MD개성체"
+  ],
+  "MDSol": [
+   "MD솔체",
+   "MD솔체"
+  ],
+  "MagicR-HM": [
+   "휴먼매직체",
+   "휴먼매직체"
+  ],
+  "MalgunGothic": [
+   "맑은 고딕",
+   "맑은 고딕"
+  ],
+  "MalgunGothic-Semilight": [
+   "맑은 고딕",
+   "맑은 고딕 Semilight"
+  ],
+  "MalgunGothicBold": [
+   "맑은 고딕",
+   "맑은 고딕 Bold"
+  ],
+  "MoeumTR-HM": [
+   "휴먼모음T",
+   "휴먼모음T"
+  ],
+  "NanumBarunGothic": [
+   "나눔바른고딕",
+   "나눔바른고딕"
+  ],
+  "NanumBarunGothicBold": [
+   "나눔바른고딕",
+   "나눔바른고딕 Bold"
+  ],
+  "NanumBarunGothicLight": [
+   "나눔바른고딕",
+   "나눔바른고딕 Light"
+  ],
+  "NanumBarunGothicOTFLight": [
+   "나눔바른고딕OTF",
+   "나눔바른고딕OTF Light"
+  ],
+  "NanumBarunGothicOTFUltraLight": [
+   "나눔바른고딕OTF",
+   "나눔바른고딕OTF UltraLight"
+  ],
+  "NanumBarunGothicUltraLight": [
+   "나눔바른고딕",
+   "나눔바른고딕 UltraLight"
+  ],
+  "NanumBarunpen": [
+   "나눔바른펜",
+   "나눔바른펜"
+  ],
+  "NanumBarunpen-Bold": [
+   "나눔바른펜",
+   "나눔바른펜 Bold"
+  ],
+  "NanumBrush": [
+   "나눔손글씨 붓",
+   "나눔손글씨 붓"
+  ],
+  "NanumGothic": [
+   "나눔고딕",
+   "나눔고딕"
+  ],
+  "NanumGothicBold": [
+   "나눔고딕",
+   "나눔고딕 Bold"
+  ],
+  "NanumGothicExtraBold": [
+   "나눔고딕",
+   "나눔고딕 ExtraBold"
+  ],
+  "NanumGothicLight": [
+   "나눔고딕",
+   "나눔고딕 Light"
+  ],
+  "NanumGothicOTF": [
+   "나눔고딕OTF",
+   "나눔고딕OTF"
+  ],
+  "NanumMyeongjo": [
+   "나눔명조",
+   "나눔명조"
+  ],
+  "NanumMyeongjoBold": [
+   "나눔명조",
+   "나눔명조 Bold"
+  ],
+  "NanumMyeongjoExtraBold": [
+   "나눔명조",
+   "나눔명조 ExtraBold"
+  ],
+  "NanumPen": [
+   "나눔손글씨 펜",
+   "나눔손글씨 펜"
+  ],
+  "NanumSquareB": [
+   "나눔스퀘어",
+   "나눔스퀘어 Bold"
+  ],
+  "NanumSquareEB": [
+   "나눔스퀘어",
+   "나눔스퀘어 ExtraBold"
+  ],
+  "NanumSquareL": [
+   "나눔스퀘어",
+   "나눔스퀘어 Light"
+  ],
+  "NanumSquareR": [
+   "나눔스퀘어",
+   "나눔스퀘어 Regular"
+  ],
+  "New Gulim": [
+   "새굴림",
+   "새굴림"
+  ],
+  "PyunjiR-HM": [
+   "휴먼편지체",
+   "휴먼편지체"
+  ],
+  "RixBGEB": [
+   "Rix밝은고딕 EB",
+   "Rix밝은고딕 EB"
+  ],
+  "RixBGM": [
+   "Rix밝은고딕 M",
+   "Rix밝은고딕 M"
+  ],
+  "RixMGoL": [
+   "Rix모던고딕 L",
+   "Rix모던고딕 L"
+  ],
+  "SamsungOneUIKorean-LightCondensed": [
+   "SamsungOneUIKorean",
+   "SamsungOneUIKorean Light Condensed"
+  ],
+  "SamsungOneUIKorean-MediumCondensed": [
+   "SamsungOneUIKorean",
+   "SamsungOneUIKorean Medium Condensed"
+  ],
+  "SamsungOneUIKorean-RegularCondensed": [
+   "SamsungOneUIKorean",
+   "SamsungOneUIKorean Regular Condensed"
+  ],
+  "SeoulHangangB": [
+   "서울한강체",
+   "서울한강체 B"
+  ],
+  "SeoulHangangCB": [
+   "서울한강 장체",
+   "서울한강 장체 B"
+  ],
+  "SeoulHangangCBL": [
+   "서울한강 장체",
+   "서울한강 장체 BL"
+  ],
+  "SeoulHangangCEB": [
+   "서울한강 장체",
+   "서울한강 장체 EB"
+  ],
+  "SeoulHangangCL": [
+   "서울한강 장체",
+   "서울한강 장체 L"
+  ],
+  "SeoulHangangCM": [
+   "서울한강 장체",
+   "서울한강 장체 M"
+  ],
+  "SeoulHangangEB": [
+   "서울한강체",
+   "서울한강체 EB"
+  ],
+  "SeoulHangangL": [
+   "서울한강체",
+   "서울한강체 L"
+  ],
+  "SeoulHangangM": [
+   "서울한강체",
+   "서울한강체 M"
+  ],
+  "SeoulNamsanB": [
+   "서울남산체",
+   "서울남산체 B"
+  ],
+  "SeoulNamsanCB": [
+   "서울남산 장체",
+   "서울남산 장체 B"
+  ],
+  "SeoulNamsanCBL": [
+   "서울남산 장체",
+   "서울남산 장체 BL"
+  ],
+  "SeoulNamsanCEB": [
+   "서울남산 장체",
+   "서울남산 장체 EB"
+  ],
+  "SeoulNamsanCL": [
+   "서울남산 장체",
+   "서울남산 장체 L"
+  ],
+  "SeoulNamsanCM": [
+   "서울남산 장체",
+   "서울남산 장체 M"
+  ],
+  "SeoulNamsanEB": [
+   "서울남산체",
+   "서울남산체 EB"
+  ],
+  "SeoulNamsanL": [
+   "서울남산체",
+   "서울남산체 L"
+  ],
+  "SeoulNamsanM": [
+   "서울남산체",
+   "서울남산체 M"
+  ],
+  "SeoulNamsanvert": [
+   "서울남산체",
+   "서울남산체 vert"
+  ],
+  "TSTNamr": [
+   "태 나무",
+   "태 나무"
+  ],
+  "TSTPenC": [
+   "펜흘림",
+   "펜흘림"
+  ],
+  "TmonMonsoriBlack": [
+   "Tmon몬소리",
+   "Tmon몬소리 Black"
+  ],
+  "TmonMonsoriOTFBlack": [
+   "Tmon몬소리OTF",
+   "Tmon몬소리OTF Black"
+  ],
+  "YDIYGO330": [
+   "-윤고딕330",
+   "-윤고딕330"
+  ],
+  "YJ BELLA Medium": [
+   "양재벨라체M",
+   "양재벨라체M"
+  ],
+  "YJ BLOCK Medium": [
+   "양재블럭체",
+   "양재블럭체"
+  ],
+  "YJ BONMOKGAK Medium": [
+   "양재본목각체M",
+   "양재본목각체M"
+  ],
+  "YJ INJANG Medium": [
+   "양재인장체M",
+   "양재인장체M"
+  ],
+  "YetR-HM": [
+   "휴먼옛체",
+   "휴먼옛체"
+  ],
+  "Yj BACDOO Bold": [
+   "양재백두체B",
+   "양재백두체B"
+  ],
+  "Yj BUTGOT Light": [
+   "양재붓꽃체L",
+   "양재붓꽃체L"
+  ],
+  "Yj CHMSOOT Bold": [
+   "양재참숯체B",
+   "양재참숯체B"
+  ],
+  "Yj DOOLGI Medium": [
+   "양재둘기체M",
+   "양재둘기체M"
+  ],
+  "Yj DWMMOOGJO Medium": [
+   "양재다운명조M",
+   "양재다운명조M"
+  ],
+  "Yj GABI Bold": [
+   "양재깨비체B",
+   "양재깨비체B"
+  ],
+  "Yj GOTGAE Medium": [
+   "양재꽃게체M",
+   "양재꽃게체M"
+  ],
+  "Yj INITIALPOSITIVE Medium": [
+   "양재이니셜체",
+   "양재이니셜체"
+  ],
+  "Yj MAEHWA  SemiBold": [
+   "양재매화체S",
+   "양재매화체S"
+  ],
+  "Yj NANCHO Medium": [
+   "양재난초체M",
+   "양재난초체M"
+  ],
+  "Yj SHANALL Medium": [
+   "양재샤넬체M",
+   "양재샤넬체M"
+  ],
+  "Yj SOSEL SemiBold": [
+   "양재소슬체S",
+   "양재소슬체S"
+  ],
+  "Yj TEUNTEUN  Bold": [
+   "양재튼튼체B",
+   "양재튼튼체B"
+  ],
+  "Yj WADAG Medium": [
+   "양재와당체M",
+   "양재와당체M"
+  ],
+  "ahn2006-B": [
+   "안상수2006굵은",
+   "안상수2006굵은"
+  ],
+  "ahn2006-L": [
+   "안상수2006가는",
+   "안상수2006가는"
+  ],
+  "ahn2006-M": [
+   "안상수2006중간",
+   "안상수2006중간"
+  ],
+  "가는안상수체": [
+   "가는안상수체",
+   "가는안상수체"
+  ],
+  "굵은안상수체": [
+   "굵은안상수체",
+   "굵은안상수체"
+  ],
+  "중간안상수체": [
+   "중간안상수체",
+   "중간안상수체"
+  ],
+  "휴먼가는샘체": [
+   "휴먼가는샘체",
+   "휴먼가는샘체"
+  ],
+  "휴먼가는팸체": [
+   "휴먼가는팸체",
+   "휴먼가는팸체"
+  ],
+  "휴먼고딕": [
+   "휴먼고딕",
+   "휴먼고딕"
+  ],
+  "휴먼명조": [
+   "휴먼명조",
+   "휴먼명조"
+  ],
+  "휴먼중간샘체": [
+   "휴먼중간샘체",
+   "휴먼중간샘체"
+  ],
+  "휴먼중간팸체": [
+   "휴먼중간팸체",
+   "휴먼중간팸체"
+  ]
+ }
+}

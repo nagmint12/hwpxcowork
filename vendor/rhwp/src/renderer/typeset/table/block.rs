@@ -1,0 +1,188 @@
+//! 블록 표의 통째 배치·분할 준비·이어받기 호출 경로.
+
+use crate::renderer::typeset::{
+    table, ComposedParagraph, FormattedParagraph, FormattedTable,
+    MeasuredTable, Paragraph, ResolvedStyleSet, TypesetEngine, TypesetState,
+};
+
+use host_placement::HostPlacementConstraint;
+
+mod computed_host_frame;
+mod deferred_float;
+mod entry;
+pub(in crate::renderer::typeset) mod host_placement;
+mod prepare;
+mod split_host;
+mod unrestricted_float;
+mod whole_fit;
+
+#[derive(Clone, Copy)]
+struct BlockTableInput<'a> {
+    para_idx: usize,
+    ctrl_idx: usize,
+    para: &'a Paragraph,
+    table: &'a crate::model::table::Table,
+    ft: &'a FormattedTable,
+    fmt: &'a FormattedParagraph,
+    mt: Option<&'a MeasuredTable>,
+    styles: &'a ResolvedStyleSet,
+    para_start_height: f64,
+    budget_para_start_height: f64,
+    is_first_placed: bool,
+    is_last_placed: bool,
+    paragraphs_all: &'a [Paragraph],
+    composed_all: &'a [ComposedParagraph],
+}
+
+/// 통째 배치 시도 뒤 분할 준비로 넘기는 값과 저장 프레임의 소유 단 식별자.
+struct SplitTableEntry<'a> {
+    computed_host_tail: Option<crate::renderer::typeset::paragraph::metrics::FormattedHostTail>,
+    total_footnote: f64,
+    next_starts_new_page: bool,
+    next_rewinds_after_table: bool,
+    host_spacing_total: f64,
+    table_total: f64,
+    stored_ordinary_rowbreak_rewind_uses_actual_footnote_boundary: bool,
+    available: f64,
+    declared_object_total: f64,
+    native_hwp5_internal_reset_rewind_needs_anchor_resync: bool,
+    placement_para_start_height: f64,
+    source_host_origin: Option<f64>,
+    source_anchor_splits_here: bool,
+    stored_rewinding_rowbreak_uses_painted_row_footprint: bool,
+    closed_source_frame_placement:
+        Option<crate::renderer::float_placement::ParagraphFloatPlacement>,
+    closed_source_frame_key: (usize, u16, u64),
+    unconstrained_host_placement: Option<crate::renderer::float_placement::ParagraphFloatPlacement>,
+    constrain_host_placement: HostPlacementConstraint<'a>,
+    mt: &'a MeasuredTable,
+    row_geometry_table: &'a crate::model::table::Table,
+    declared_table_height: f64,
+}
+
+impl TypesetEngine {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::renderer::typeset) fn typeset_block_table(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        ctrl_idx: usize,
+        para: &Paragraph,
+        table: &crate::model::table::Table,
+        ft: &FormattedTable,
+        fmt: &FormattedParagraph,
+        mt: Option<&MeasuredTable>,
+        styles: &ResolvedStyleSet,
+        para_start_height: f64,
+        budget_para_start_height: f64,
+        is_first_placed: bool,
+        is_last_placed: bool,
+        paragraphs_all: &[Paragraph],
+        composed_all: &[ComposedParagraph],
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let issue2424_profile_enabled =
+            std::env::var("RHWP_2424_PROFILE").is_ok_and(|value| !value.is_empty() && value != "0");
+        #[cfg(target_arch = "wasm32")]
+        let issue2424_profile_enabled = false;
+        let issue2424_started = issue2424_profile_enabled.then(std::time::Instant::now);
+        let issue2424_pages_before = st.pages.len();
+
+        self.typeset_block_table_inner(
+            st,
+            para_idx,
+            ctrl_idx,
+            para,
+            table,
+            ft,
+            fmt,
+            mt,
+            styles,
+            para_start_height,
+            budget_para_start_height,
+            is_first_placed,
+            is_last_placed,
+            paragraphs_all,
+            composed_all,
+        );
+
+        if let Some(started) = issue2424_started {
+            eprintln!(
+                "RHWP_2424_BLOCK_TABLE_PROFILE section={} para={} control={} rows={} elapsed_ms={:.3} pages_added={}",
+                st.section_index,
+                para_idx,
+                ctrl_idx,
+                table.row_count,
+                started.elapsed().as_secs_f64() * 1000.0,
+                st.pages.len().saturating_sub(issue2424_pages_before),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::renderer::typeset) fn typeset_block_table_inner(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        ctrl_idx: usize,
+        para: &Paragraph,
+        table: &crate::model::table::Table,
+        ft: &FormattedTable,
+        fmt: &FormattedParagraph,
+        mt: Option<&MeasuredTable>,
+        styles: &ResolvedStyleSet,
+        para_start_height: f64,
+        // [Task #1860] 예산 전용 참 para_start(문단의 참 시작 흐름 높이). 대부분
+        // para_start_height 와 같으나, 지연 co-anchored 배치에선 para_start_height 가
+        // 라이브 current_height(선행 캡션 반영)라 out-of-flow float 예산이 이중차감된다.
+        // 렌더 위치는 para_start_height, 빈-host float 예산만 이 값을 쓴다.
+        budget_para_start_height: f64,
+        is_first_placed: bool,
+        is_last_placed: bool,
+        // [Task #1753] 지연 이월 직전 후속 문단 prefill 용 전체 슬라이스.
+        paragraphs_all: &[Paragraph],
+        composed_all: &[ComposedParagraph],
+    ) {
+        let input = BlockTableInput {
+            para_idx,
+            ctrl_idx,
+            para,
+            table,
+            ft,
+            fmt,
+            mt,
+            styles,
+            para_start_height,
+            budget_para_start_height,
+            is_first_placed,
+            is_last_placed,
+            paragraphs_all,
+            composed_all,
+        };
+        let Some(entry) = self.prepare_block_table_entry(st, input) else { return };
+        // [hwpx-cowork] 단 채우기의 소유 문단 → 표 조각. 이미 정해진 단·호스트 원점과
+        // 나뉘는 표 결정을 가진 바로 이 호출에서만 첫 조각을 양보한다.
+        let requested = matches!(st.table_start, super::super::state::TableStart::Requested(p, c)
+            if (p, c) == (para_idx, ctrl_idx));
+        if requested { st.table_start = super::super::state::TableStart::None; }
+        // [hwpx-cowork] 보관한 행 안의 컷으로 시작해도 실제 단 조판기가 같은 쪽의 뒤 문단까지 놓는다.
+        let resume = matches!(&st.table_start, super::super::state::TableStart::Resume(p,c,_,_)
+            if (*p,*c)==(para_idx,ctrl_idx));
+        let saved = if resume { Some(std::mem::take(&mut st.table_start)) } else { None };
+        let (mut context, source) = self.prepare_block_table_continuation(st, input, entry);
+        if let Some(super::super::state::TableStart::Resume(_,_,cut,height)) = saved {
+            Self::resume_block_at_cut(&mut context, 0, &cut, height);
+        }
+        if requested {
+            // [hwpx-cowork] 실제 흐름은 작업으로 이동한다. 첫 조각을 놓기 전의 작은 사본만
+            // 바깥 호출을 빠져나오는 데 쓴다. 공개되는 쪽과 다음 조각은 원래 흐름에서 만든다.
+            *st = context.flow_state.clone();
+            st.table_start = super::super::state::TableStart::Prepared(Box::new(std::sync::Mutex::new(context)));
+            return;
+        }
+        self.drain_block_table_continuation(st, context, source);
+        if ft.strict_following_plain_text_fit && is_last_placed {
+            st.require_strict_following_text_fit();
+        }
+    }
+}

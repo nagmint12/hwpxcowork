@@ -1,0 +1,805 @@
+{
+ "hwp": "12, 0, 0, 3146",
+ "desk": "HwpxCoworkHidden",
+ "out": {
+  "fixture-field:select_all": {
+   "seq": "A",
+   "selected": "첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:p1_all": {
+   "seq": "BPE",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:p1_from1_end": {
+   "seq": "BPnE",
+   "selected": "나다라마",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:p1_1_4": {
+   "seq": "BPnsss",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:p1_na": {
+   "seq": "BPns",
+   "selected": "",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 2,
+     "text": "가나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:x_p0from1_to_p1_3": {
+   "seq": "BnEsss",
+   "selected": " 문단\\n가",
+   "after": [
+    {
+     "lines": 4,
+     "text": "첫나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:x_p1from1_docend": {
+   "seq": "BPnD",
+   "selected": "나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-field:x_doc_sel": {
+   "seq": "BD",
+   "selected": "첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:select_all": {
+   "seq": "A",
+   "selected": "첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:p1_all": {
+   "seq": "BPE",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:p1_from1_end": {
+   "seq": "BPnE",
+   "selected": "나다라마",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:p1_1_4": {
+   "seq": "BPnsss",
+   "selected": "나다라",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:p1_na": {
+   "seq": "BPns",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:x_p0from1_to_p1_3": {
+   "seq": "BnEsss",
+   "selected": " 문단\\n가나",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:x_p1from1_docend": {
+   "seq": "BPnD",
+   "selected": "나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "body-mark:x_doc_sel": {
+   "seq": "BD",
+   "selected": "첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_all": {
+   "seq": "CE",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_inside": {
+   "seq": "Cnsss",
+   "selected": "나다라",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_end_at_anchor": {
+   "seq": "Css",
+   "selected": "가나",
+   "after": [
+    {
+     "lines": 0,
+     "text": "다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_start_at_anchor": {
+   "seq": "Cnns",
+   "selected": "다",
+   "after": [
+    {
+     "lines": 2,
+     "text": "가나라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_na": {
+   "seq": "Cns",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_from1_end": {
+   "seq": "CnE",
+   "selected": "나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell:c_selall": {
+   "seq": "CnA",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_all": {
+   "seq": "CE",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_inside": {
+   "seq": "Cnsss",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_end_at_anchor": {
+   "seq": "Css",
+   "selected": "가",
+   "after": [
+    {
+     "lines": 2,
+     "text": "나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_start_at_anchor": {
+   "seq": "Cnns",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 2,
+     "text": "가다라마",
+     "fields": [
+      "CLICK_HERE"
+     ],
+     "fieldEnds": 1,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_na": {
+   "seq": "Cns",
+   "selected": "",
+   "after": [
+    {
+     "lines": 2,
+     "text": "가나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_from1_end": {
+   "seq": "CnE",
+   "selected": "나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-field:c_selall": {
+   "seq": "CnA",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_all": {
+   "seq": "CE",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_inside": {
+   "seq": "Cnsss",
+   "selected": "나다라",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_end_at_anchor": {
+   "seq": "Css",
+   "selected": "가나",
+   "after": [
+    {
+     "lines": 0,
+     "text": "다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_start_at_anchor": {
+   "seq": "Cnns",
+   "selected": "다",
+   "after": [
+    {
+     "lines": 2,
+     "text": "가나라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 1
+    }
+   ]
+  },
+  "cell-mark:c_na": {
+   "seq": "Cns",
+   "selected": "나",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_from1_end": {
+   "seq": "CnE",
+   "selected": "나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "가",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "cell-mark:c_selall": {
+   "seq": "CnA",
+   "selected": "가나다라마",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo:select_all": {
+   "seq": "A",
+   "selected": "\\n첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo:x_p0from1_docend": {
+   "seq": "BnD",
+   "selected": "첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo:p0_all": {
+   "seq": "BE",
+   "selected": "\\n첫 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 2,
+     "text": "가나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "끝 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo:x_doc_sel": {
+   "seq": "BD",
+   "selected": "\\n첫 문단\\n가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo:x_p1_to_end": {
+   "seq": "BPD",
+   "selected": "가나다라마\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "작업 기록첫 문단",
+     "fields": [
+      "MEMO"
+     ],
+     "fieldEnds": 1,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo-p2:select_all": {
+   "seq": "A",
+   "selected": "첫 문단\\n가나다라마\\n\\n끝 문단",
+   "after": [
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo-p2:x_p0from1_docend": {
+   "seq": "BnD",
+   "selected": " 문단\\n가나다라마\\n\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo-p2:p0_all": {
+   "seq": "BE",
+   "selected": "첫 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 2,
+     "text": "가나다라마",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "작업 기록끝 문단",
+     "fields": [
+      "MEMO"
+     ],
+     "fieldEnds": 1,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo-p2:x_doc_sel": {
+   "seq": "BD",
+   "selected": "첫 문단\\n가나다라마\\n\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  },
+  "fixture-memo-p2:x_p1_to_end": {
+   "seq": "BPD",
+   "selected": "가나다라마\\n\\n끝 문단",
+   "after": [
+    {
+     "lines": 2,
+     "text": "첫 문단",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    },
+    {
+     "lines": 0,
+     "text": "",
+     "fields": [],
+     "fieldEnds": 0,
+     "markpens": 0
+    }
+   ]
+  }
+ }
+}

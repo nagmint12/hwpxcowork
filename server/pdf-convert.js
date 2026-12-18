@@ -1,0 +1,116 @@
+// [hwpx-cowork] PDF → HWPX 변환(2026-12-08 사용자 지시 '운영에서 켜고' — 고른 방식: 서버에서 변환).
+// 문서함에 PDF 를 올리거나 파일 열기로 PDF 를 고를 때 'HWPX 로 바꿔 열기'를 고르면 서버가 PDF 가져오기를 켠 따로 빌드한 엔진으로
+// 편집 우선(editable — 본문 흐름·쪽 여백·단을 원본에서 잰 꼴) HWPX 를 만들어 보통 문서로 등록한다(server/service.js createDocument).
+// · 편집기 엔진(vendor/rhwp/pkg — 웹 WASM)은 그대로다(PDF 가져오기를 넣으면 웹 WASM 이 커진다 — 2026-11-10 뺐다).
+// · 변환 엔진 자리 HWPX_COWORK_PDF_ENGINE_PKG(기본 vendor/rhwp-pdf/pkg). 없거나 PDF 가져오기가 빠진 빌드면 기능이 꺼진다(features.pdfConvert 없음).
+// · 엔진은 동기라 작업자 스레드(server/pdf-convert-worker.js)에서 돌리고 일마다 새로 띄워 끝나면 버린다(WASM 메모리를 남기지 않는다).
+//   한 번에 하나, 기다림은 PDF_MAX_QUEUE 까지(넘으면 BUSY), 시간 제한을 넘으면 작업자를 끝낸다(TIMEOUT).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pkgDir = path.resolve(root, process.env.HWPX_COWORK_PDF_ENGINE_PKG || path.join('vendor', 'rhwp-pdf', 'pkg'));
+const workerFile = path.join(root, 'server', 'pdf-convert-worker.js');   // layout-check.js 와 같은 꼴(묶은 앱에서도 server/ 기준)
+const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+const TIMEOUT_MS = num(process.env.HWPX_COWORK_PDF_TIMEOUT_MS, 180000);
+const MAX_BYTES = num(process.env.HWPX_COWORK_PDF_MAX_BYTES, 100 * 1024 * 1024);
+const MAX_QUEUE = 3;
+
+export class PdfConvertError extends Error {
+  constructor(code, message, status = 400, detail = null) { super(message); this.code = code; this.status = status; if (detail) this.detail = String(detail).slice(0, 500); }
+}
+
+let available = null;
+/** 변환 엔진이 있고 PDF 가져오기를 켠 빌드인가(빌드 정보 cowork-engine.json 의 features 가 'default' — 서버 시작 뒤 한 번 본다) */
+export function pdfConvertAvailable() {
+  if (available != null) return available;
+  try {
+    const ok = fs.existsSync(path.join(pkgDir, 'rhwp.js')) && fs.existsSync(path.join(pkgDir, 'rhwp_bg.wasm'));
+    const info = ok && fs.existsSync(path.join(pkgDir, 'cowork-engine.json')) ? JSON.parse(fs.readFileSync(path.join(pkgDir, 'cowork-engine.json'), 'utf8')) : null;
+    available = !!ok && (!info || info.features === 'default');
+  } catch { available = false; }
+  return available;
+}
+
+/** 엔진 오류 앞머리 → 사용자 글·HTTP 상태 */
+function explain(code, message) {
+  if (/^PDF_(PASSWORD_REQUIRED|PASSWORD_INVALID|ENCRYPTION_UNSUPPORTED)$/.test(code)) return new PdfConvertError('PDF_LOCKED', '암호가 걸린 PDF 는 HWPX 로 바꿀 수 없습니다', 400);
+  if (/^PDF_(INVALID_INPUT|PARSE_FAILED|NO_DOCUMENT)$/.test(code)) return new PdfConvertError('BAD_FILE', 'PDF 를 읽지 못했습니다 — 손상되었거나 PDF 가 아닌 파일입니다', 400);
+  if (/^PDF_RESOURCE_(LIMIT|POLICY)$/.test(code)) return new PdfConvertError('TOO_LARGE', 'PDF 가 너무 크거나 복잡해 HWPX 로 바꾸지 못했습니다', 413);
+  if (code === 'NOT_READY' || code === 'PDF_IMPORT_DISABLED') return new PdfConvertError('NOT_READY', 'PDF 변환 엔진이 준비되지 않았습니다', 503);
+  return new PdfConvertError('CONVERT_FAILED', `PDF 를 HWPX 로 바꾸지 못했습니다 (${code})`, 422, message);
+}
+
+const queue = [];
+let running = null;
+export const pdfConvertStats = { done: 0, failed: 0, timeouts: 0, busy: 0, retries: 0, lastMs: null };
+// 다른 꼴로 다시 해 볼 만한 실패(엔진 오류·작업자 멈춤). PDF_LOCKED·BAD_FILE·TOO_LARGE·TIMEOUT·BUSY·NOT_READY 는 꼴과 무관하다
+const RETRY_CODES = new Set(['CONVERT_FAILED']);
+
+// [hwpx-cowork] 2026-12-16 변환 작업자 JS 힙 512 → 1024 MB. 117쪽 한컴 PDF(시험 문서 사업계획서)의 본문 조립(engine/pdf-flow.js —
+// 구역마다 XML 을 읽고 고친다)이 512 MB 에서 'JS heap out of memory' 로 멈춰 쪽 그림으로만 들어갔다(1024 MB 면 20초 120쪽,
+// artifacts/pdf-reject-20261216/heap.mjs). 변환은 한 번에 하나(queue)라 동시에 하나만 잡는다. WASM 메모리는 이 한도 밖.
+const HEAP_MB = 1024;
+
+function next() {
+  if (running || !queue.length) return;
+  const job = queue.shift();
+  running = job;
+  const t0 = Date.now();
+  let settled = false;
+  const w = new Worker(workerFile, { workerData: { pkgDir }, resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } });
+  const layout = job.layouts[0];
+  const finish = (err, out) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    w.terminate().catch(() => {});
+    running = null;
+    // [hwpx-cowork] 2026-12-08 편집 우선(editable) 꼴이 실패하면 같은 일 자리에서 쪽 모양 우선(fidelity) 꼴로 한 번 더 —
+    // editable 만 거치는 단 흐름 짜기의 엔진 결함(빈 목록 중앙값 패닉 등)으로 PDF 하나가 통째로 안 열리던 것(ActionObject.pdf).
+    // 엔진이 패닉하면 그 WASM 인스턴스는 다시 못 쓰므로 새 작업자로. 암호·손상·크기 한도·시간 초과는 꼴을 바꿔도 같으니 다시 하지 않는다.
+    if (err && job.layouts.length > 1 && RETRY_CODES.has(err.code)) {
+      job.layouts.shift();
+      job.failures.push({ layout, code: err.code, detail: err.detail || err.message });
+      pdfConvertStats.retries++;
+      queue.unshift(job);
+      setImmediate(next);
+      return;
+    }
+    if (err) { pdfConvertStats.failed++; if (job.failures.length) err.tried = [...job.failures.map((f) => f.layout), layout]; job.reject(err); } else {
+      pdfConvertStats.done++; pdfConvertStats.lastMs = Date.now() - t0;
+      job.resolve({ ...out, layout, ...(job.failures.length ? { fallbackFrom: job.failures } : {}) });
+    }
+    setImmediate(next);
+  };
+  const timer = setTimeout(() => { pdfConvertStats.timeouts++; finish(new PdfConvertError('TIMEOUT', `PDF 변환이 ${Math.round(job.timeoutMs / 1000)}초 안에 끝나지 않아 멈췄습니다`, 504)); }, job.timeoutMs);
+  w.on('message', (m) => {
+    if (m?.ok) finish(null, { bytes: Buffer.from(m.hwpx), pages: m.pages, sourcePages: m.sourcePages ?? null, warnings: m.warnings || 0, ms: m.ms,
+      ...(m.flow ? { flow: m.flow } : {}) });
+    else finish(explain(m?.code || 'ENGINE', m?.message || ''));
+  });
+  w.on('error', (e) => finish(new PdfConvertError('CONVERT_FAILED', `PDF 변환 작업자가 멈췄습니다: ${e?.message || e}`, 500)));
+  w.on('exit', (c) => finish(new PdfConvertError('CONVERT_FAILED', `PDF 변환 작업자가 끝났습니다(코드 ${c})`, 500)));
+  // PDF 바이트는 작업자에게 넘긴다(복사본 — 부른 쪽의 Buffer 는 그대로)
+  const ab = job.bytes.buffer.slice(job.bytes.byteOffset, job.bytes.byteOffset + job.bytes.byteLength);
+  // 편집 변환의 두 번째 시도도 좌표만 fidelity로 얻는다. 최종 문서는 같은 본문 생성기를 거친다.
+  w.postMessage({ bytes: ab, layout, nativeFlow: job.nativeFlow }, [ab]);
+}
+
+/**
+ * PDF 바이트 → { bytes: HWPX Buffer, pages(바꾼 문서 쪽 수), sourcePages, warnings(엔진 경고 수), ms, layout(실제로 바꾼 꼴), fallbackFrom?([{layout, code, detail}]) }.
+ * layout 'editable'(기본 — 편집 우선) | 'fidelity'(쪽마다 글상자). 실패면 PdfConvertError(code·status).
+ */
+export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs = TIMEOUT_MS } = {}) {
+  if (!pdfConvertAvailable()) return Promise.reject(new PdfConvertError('NOT_READY', 'PDF 변환 엔진이 준비되지 않았습니다', 503));
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  if (!buf.length) return Promise.reject(new PdfConvertError('BAD_FILE', '빈 파일입니다', 400));
+  if (buf.length > MAX_BYTES) return Promise.reject(new PdfConvertError('TOO_LARGE', `PDF 가 너무 큽니다(${Math.round(MAX_BYTES / 1048576)}MB 까지)`, 413));
+  if (buf.subarray(0, 1024).indexOf('%PDF-') < 0) return Promise.reject(new PdfConvertError('BAD_FILE', 'PDF 파일이 아닙니다', 400));
+  if (queue.length >= MAX_QUEUE) { pdfConvertStats.busy++; return Promise.reject(new PdfConvertError('BUSY', '다른 PDF 를 바꾸는 중입니다 — 잠시 뒤 다시 해 주세요', 503)); }
+  // editable 이 실패하면 fidelity 로 한 번 더(위 finish) — fidelity 를 고른 일은 한 번만
+  const layouts = layout === 'fidelity' ? ['fidelity'] : ['editable', 'fidelity'];
+  return new Promise((resolve, reject) => { queue.push({ bytes: buf, layouts, nativeFlow: layout !== 'fidelity', failures: [], timeoutMs, resolve, reject }); next(); });
+}

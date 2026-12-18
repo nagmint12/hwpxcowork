@@ -1,0 +1,9 @@
+{
+  "name": "hwpx-cowork-personal",
+  "productName": "HWPX Cowork",
+  "version": "0.8.5",
+  "distribution": "portable",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs"
+}

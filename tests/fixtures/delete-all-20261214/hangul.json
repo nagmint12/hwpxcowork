@@ -1,0 +1,218 @@
+{
+ "hwp": "12, 0, 0, 3146",
+ "desk": "HwpxCoworkHidden",
+ "measured": "2026-12-14",
+ "doc": "fixture.hwpx",
+ "tool": "hangul_fixture.py",
+ "cases": {
+  "select_all": "A",
+  "p0_all": "BE",
+  "p0_tail": "BnE",
+  "p1_all": "BPE",
+  "p1_before": "BPs",
+  "p1_inside": "BPnsss",
+  "p1_after": "BPnnnE",
+  "p1_end_at_anchor": "BPss",
+  "p1_start_at_anchor": "BPnns",
+  "x_doc_sel": "BD",
+  "x_p0from1_docend": "BnD",
+  "x_p0_to_p1_1": "BEss",
+  "x_p0from1_to_p1_0": "BnEs",
+  "x_p0end_to_p1_1": "Bess",
+  "x_p1from2_docend": "BPnnD",
+  "x_p1from3_docend": "BPnnnD",
+  "x_p0end_to_p1_2": "Besss"
+ },
+ "out": {
+  "select_all": [
+   {
+    "lines": 0,
+    "text": ""
+   }
+  ],
+  "p0_all": [
+   {
+    "lines": 2,
+    "text": ""
+   },
+   {
+    "lines": 2,
+    "text": "가나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p0_tail": [
+   {
+    "lines": 2,
+    "text": "첫"
+   },
+   {
+    "lines": 2,
+    "text": "가나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_all": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 0,
+    "text": ""
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_before": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 2,
+    "text": "나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_inside": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 0,
+    "text": "가마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_after": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 2,
+    "text": "가나다"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_end_at_anchor": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 0,
+    "text": "다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "p1_start_at_anchor": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 2,
+    "text": "가나라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "x_doc_sel": [
+   {
+    "lines": 2,
+    "text": ""
+   }
+  ],
+  "x_p0from1_docend": [
+   {
+    "lines": 2,
+    "text": "첫"
+   }
+  ],
+  "x_p0_to_p1_1": [
+   {
+    "lines": 4,
+    "text": "나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "x_p0from1_to_p1_0": [
+   {
+    "lines": 4,
+    "text": "첫가나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "x_p0end_to_p1_1": [
+   {
+    "lines": 4,
+    "text": "첫 문단나다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ],
+  "x_p1from2_docend": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 2,
+    "text": "가나"
+   }
+  ],
+  "x_p1from3_docend": [
+   {
+    "lines": 2,
+    "text": "첫 문단"
+   },
+   {
+    "lines": 2,
+    "text": "가나다"
+   }
+  ],
+  "x_p0end_to_p1_2": [
+   {
+    "lines": 2,
+    "text": "첫 문단다라마"
+   },
+   {
+    "lines": 0,
+    "text": "끝 문단"
+   }
+  ]
+ }
+}

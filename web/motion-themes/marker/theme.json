@@ -1,0 +1,54 @@
+{
+  "id": "marker",
+  "name": "형광펜 마커",
+  "category": "하이라이터",
+  "accent": "#eab308",
+  "description": "따뜻한 형광펜 스윕과 깔끔한 밑줄로 바뀐 문장을 직관적으로 짚습니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 형광펜 마커 스윕",
+        "reject": "펼침 · 교정펜 취소선",
+        "fail": "펼침 · 앰버 경고 테두리"
+      },
+      "replace": {
+        "apply": "바꿈 · 형광펜 마커 스윕",
+        "reject": "바꿈 · 교정펜 취소선",
+        "fail": "바꿈 · 앰버 경고 테두리"
+      },
+      "edit": {
+        "apply": "편집 · 형광펜 마커 스윕",
+        "reject": "편집 · 교정펜 취소선",
+        "fail": "편집 · 앰버 경고 테두리"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "marker",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

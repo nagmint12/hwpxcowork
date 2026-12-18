@@ -1,0 +1,43 @@
+# 제3자 구성 요소 고지
+
+## rhwp (MIT)
+
+이 저장소의 `vendor/rhwp`(엔진·편집기 빌드에 필요한 원본 — `src`·`crates`·`vendor`·`rhwp-studio`·`rhwp-shared`·`npm`·`assets/fonts` 등)와
+그 빌드 결과(`vendor/rhwp/pkg`, `studio/dist` 안의 WASM·편집기)는 [rhwp](https://github.com/edwardkim/rhwp)(Copyright (c) 2025-2026 Edward Kim, MIT)를
+바탕으로 **고친 판**입니다. `vendor/rhwp/vendor/` 의 crate 들은 rhwp 가 들여온 제3자 코드로 각자의 라이선스를 따릅니다(각 폴더의 LICENSE).
+
+- 바탕: rhwp v0.9.0(커밋 `c9095c5f67`)에 hwpx-cowork 의 수정(한/글 2022 동작 맞춤 — 소스에 `// [hwpx-cowork]` 표시)을 git 3-way 병합한 fork.
+- rhwp 원저작자와 upstream 프로젝트는 이 수정판을 만들거나 보증하지 않았습니다. 문제는 이 저장소로 알려 주세요.
+- 라이선스 전문: `vendor/rhwp/LICENSE`, rhwp 가 쓰는 구성 요소: `vendor/rhwp/THIRD_PARTY.md`·`vendor/rhwp/THIRD_PARTY_LICENSES.md`.
+
+## GenOffice (Apache License 2.0)
+
+office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML 편집과 그 AI 도구)은 [GenOffice](https://github.com/genspark-ai/genoffice)
+(Copyright 2026 Mainfunc, Inc., Apache License 2.0)를 씁니다. GenOffice 의 NOTICE 는 다음과 같습니다.
+
+> GenOffice
+> Copyright 2026 Mainfunc, Inc.
+>
+> This product includes software developed at Mainfunc, Inc.
+
+- 이 저장소에는 GenOffice 소스를 넣지 않았습니다. `integrations/genoffice/` 는 hwpx-cowork 가 만든 연결 코드(Apache-2.0)이고,
+  `node scripts/prepare-genoffice.mjs` 가 정한 커밋(`2c17f6a8ec`)의 GenOffice 를 `vendor/genoffice` 에 받아 빌드합니다.
+- Windows 앱 설치 파일에는 그 빌드(GenOffice CLI·Excel 계산 엔진 xlsx-sidecar·편집기 화면과 앱 메인 코드)가 들어 있고,
+  설치 폴더의 `resources\payload\NOTICES\` 에 GenOffice 의 LICENSE·NOTICE, GenOffice 가 묶은 제3자 구성 요소 고지(`genoffice-THIRD-PARTY-NOTICES.txt`),
+  바꾼 점(`genoffice.md`)을 함께 둡니다.
+- 바꾼 점: GenOffice 원본 소스 파일은 고치지 않았습니다. 편집기 화면과 앱 메인 코드를 웹 서버용으로 빌드하면서 Electron 대신 연결 코드를 끼웠고,
+  편집기 안 GenOffice 자체 AI 단추를 숨겼습니다.
+- 글꼴: GenOffice 원본에 든 글꼴(문서 편집기의 Liberation·Carlito·Caladea 와 그 폭 맞춤 글꼴, GenOffice 한글 폭 맞춤 글꼴, Noto CJK 일부, KaTeX, pdf.js 표준 글꼴 —
+  SIL OFL 1.1·Apache-2.0 등)을 고치지 않은 그대로 office 편집기와 함께 싣습니다. 목록과 지문은 `scripts/genoffice-approved-fonts.json`,
+  라이선스는 `genoffice-THIRD-PARTY-NOTICES.txt` 3절과 pdf.js `standard_fonts/LICENSE_FOXIT`·`LICENSE_LIBERATION` 에 있습니다.
+- GenOffice 의 상용 라이선스 부분(`ee/`)은 쓰지 않습니다.
+
+## 편집기 글꼴
+
+`studio/dist/fonts/` 의 웹 글꼴은 각 글꼴의 배포 허용 라이선스(SIL OFL 등)를 따릅니다 — 목록과 라이선스: `studio/dist/fonts/FONTS.md`, `studio/dist/fonts/licenses/`.
+배포가 허용되지 않은 글꼴 파일은 넣지 않았습니다(`scripts/font-distribution-policy.*` 로 검사).
+문서가 쓰는 글꼴이 PC 에 설치돼 있으면 그 글꼴로 그리고, 없을 때만 이 웹 글꼴로 대신 그립니다.
+
+## npm 의존성
+
+`package.json` 의 의존성은 `npm ci` 로 받으며 각 패키지의 라이선스를 따릅니다(Vue·Express·MCP SDK 등).

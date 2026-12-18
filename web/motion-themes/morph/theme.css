@@ -1,0 +1,4 @@
+[data-fx-theme="morph"] { --cfx-accent: #0f766e; --cfx-rgb: 15,118,110; --cfx-done: #0f766e; }
+[data-fx-theme="morph"] .cfx-lock { border: 1px solid rgba(var(--cfx-rgb),.48); background: transparent; box-shadow: none; }
+[data-fx-theme="morph"] .cfx-wash { border-radius: 2px; background: rgba(220,243,238,.82); }
+[data-fx-theme="morph"] .cfx-done { border-color: var(--cfx-accent); }

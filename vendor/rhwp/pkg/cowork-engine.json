@@ -1,0 +1,26 @@
+{
+  "builtAt": "2026-12-18T03:36:27.167Z",
+  "profile": "release",
+  "source": "vendor\\rhwp",
+  "base": {
+    "tag": "v0.9.0",
+    "commit": null
+  },
+  "modified": [],
+  "wasmBindgen": "0.2.127",
+  "features": "console_error_panic_hook,wasm-api",
+  "sccache": true,
+  "nameSection": false,
+  "targetDir": "..\\..\\public-build-20261113\\target",
+  "cacheLastSource": "..\\x20-theirs\\vendor\\rhwp",
+  "workspaceRefreshed": [
+    "rhwp-contracts",
+    "rhwp-ooxml-chart",
+    "rhwp-password-crypto",
+    "rhwp",
+    "rhwp-native-ffi",
+    "llm-verifier-verdict-protocol",
+    "llm-verifier-claim-bind",
+    "llm-verifier-criteria-decomp"
+  ]
+}

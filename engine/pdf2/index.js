@@ -1,0 +1,1415 @@
+// [hwpx-cowork] PDF → HWPX 새 엔진(2026-12-16 다시 설계) — 들머리.
+// PDF 바이트 → 편집할 수 있는 HWPX. 순수 JS(pdf.js)로만 돈다: Rust·WASM 빌드가 필요 없다.
+//   장면(scene.js) → 쪽 해석(page.js: 표·문단·그리기 개체) → 문서 조립(여기: 반복 배경 = 바탕쪽·머리말·꼬리말, 여백, 본문 흐름) → HWPX(hwpx.js)
+// 본문은 떠 있는 글상자가 아니라 흐르는 문단이다. 문단 자리는 한/글 줄 규칙으로 정확히 맞춘다:
+//   줄 위 = 기준선 − round(0.85 × 글자 크기), 다음 줄 위 = 이 줄 위 + 줄 간격, 다음 문단 위 = 마지막 줄 위 + 줄 간격 + 문단 아래 간격.
+import { openPdf, openGlyphs } from './scene.js';
+import { rawPage, isSpread, splitSpread, structure, paragraphs, topOf, lineOf } from './page.js';
+import { resolveFont } from './fonts.js';
+import { fontFit, targetAdvance, slotOf } from './fontfit.js';
+import { artSvg } from './vector.js';
+import { isHancomPdf, markDrawOrder } from './drawlayer.js';
+import { relLookup } from './text.js';   // [hwpx-cowork] 2026-12-18 relsz
+// 반투명 채움 = 흰 바탕과 섞은 색(한/글 칸·도형 채움에는 투명도를 쓰지 않는다). 거의 안 보이는 채움(2% 아래)만 없는 것으로.
+const tone = (fill, alpha = 1) => {
+  if (!fill || alpha <= 0.02) return null;
+  if (alpha >= 0.99 || !/^#[0-9A-Fa-f]{6}$/.test(fill)) return fill;
+  const v = i => Math.round(255 - (255 - parseInt(fill.slice(i, i + 2), 16)) * alpha).toString(16).padStart(2, '0').toUpperCase();
+  return '#' + v(1) + v(3) + v(5);
+};
+// 도안의 잉크가 경로 상자 밖으로 나가는 폭: 선 굵기의 반(선이 있는 경로만)
+const inkPad = paths => Math.ceil(Math.max(0, ...paths.map(p => (p.stroke ? (p.lw || 0) / 2 : 0))));
+import { toRgba, shrink, flip, crop, encodePng, encodeBmp, svgToPng } from './png.js';
+import * as X from './hwpx.js';
+import crypto from 'node:crypto';
+
+const R = Math.round;
+const q = (v, s = 50) => R(v / s);
+
+// ---------- 그림 ----------
+const IMAGE_PX_PER_PT = 300 / 72, IMAGE_PX_PER_PT_BIG = 2.2, IMAGE_KEEP_PX = 1.5e6;
+async function imageBin(im, doc, cache) {
+  // 쪽에 놓인 크기(HU) 기준 300dpi(4.17px/pt)까지 원본 화소 그대로 — 다만 그림 한 장이 150만 화소를 넘으면 그 안으로 줄인다(예전 한도 2.2px/pt 아래로는 줄이지 않는다).
+  // [hwpx-cowork] 2026-12-18 예전에는 모든 그림을 2.2px/pt(158dpi)로 줄여 도표 그림이 원본보다 흐렸다(시험 문서 52쪽 조직도: 원본 1394×575 = 208dpi → 1060×437).
+  //   모든 그림을 300dpi 로 두면 사진이 많은 문서가 2~3배 커진다(시험 문서 21.7 → 64MB) — 큰 사진은 예전 한도 그대로 둔다
+  const obj = await im.get();
+  let img = toRgba(obj);
+  if (!img) return null;
+  const m = im.m;
+  // 단위 정사각 → 쪽: 축에 나란한 놓임만 그대로(뒤집기 반영), 돌린 그림은 상자에 맞춘다
+  const fx = m[0] < 0, fy = m[3] > 0;      // 보통 m[3] < 0 (그림 위가 쪽 위)
+  img = flip(img, fx, fy);
+  const full = { x0: Math.min(m[4], m[4] + m[0]), x1: Math.max(m[4], m[4] + m[0]), y0: Math.min(m[5], m[5] + m[3]), y1: Math.max(m[5], m[5] + m[3]) };
+  let box = { ...full };
+  const cut = b => { if (b) { box.x0 = Math.max(box.x0, b.x0); box.y0 = Math.max(box.y0, b.y0); box.x1 = Math.min(box.x1, b.x1); box.y1 = Math.min(box.y1, b.y1); } };
+  cut(im.clip);
+  if (im.cut) cut({ x0: im.cut.lo + im.cut.dx, x1: im.cut.hi + im.cut.dx, y0: -1e9, y1: 1e9 });
+  if (box.x1 - box.x0 < 20 || box.y1 - box.y0 < 20) return null;
+  const fw = full.x1 - full.x0, fh = full.y1 - full.y0;
+  if (fw > 0 && fh > 0 && (box.x1 - box.x0 < fw - 20 || box.y1 - box.y0 < fh - 20)) {
+    img = crop(img, (box.x0 - full.x0) / fw * img.width, (box.y0 - full.y0) / fh * img.height, (box.x1 - full.x0) / fw * img.width, (box.y1 - full.y0) / fh * img.height);
+  }
+  {
+    const wpt = (box.x1 - box.x0) / 100, hpt = (box.y1 - box.y0) / 100;
+    let dens = IMAGE_PX_PER_PT;
+    const n = Math.min(img.width, wpt * dens) * Math.min(img.height, hpt * dens);
+    if (n > IMAGE_KEEP_PX) dens = Math.max(IMAGE_PX_PER_PT_BIG, dens * Math.sqrt(IMAGE_KEEP_PX / n));
+    img = shrink(img, wpt * dens, hpt * dens);
+  }
+  const png = encodePng(img.rgba, img.width, img.height);
+  const hash = crypto.createHash('sha1').update(png).digest('hex');
+  if (!cache.has(hash)) cache.set(hash, doc.bin(png));
+  // 불투명 그림은 칸 그림 채우기에 쓸 때 BMP 로도 낸다(bmp() — 처음 부를 때 한 번 넣는다).
+  // 한/글 2022 실측(artifacts/pdf2-margin-20261218/fmt): 칸 그림 채우기가 PNG 면 PDF 로 인쇄할 때 밝은 색이 3% 쯤 밝아지고(225 → 233), BMP 면 그대로다
+  let opaque = true;
+  for (let i = 3; i < img.rgba.length; i += 4) if (img.rgba[i] !== 255) { opaque = false; break; }
+  const keep = opaque && img.width * img.height <= 6e6 ? img : null;
+  const bmp = keep ? () => { const k = 'bmp:' + hash; if (!cache.has(k)) cache.set(k, doc.bin(encodeBmp(keep.rgba, keep.width, keep.height), 'bmp')); return cache.get(k); } : null;
+  return { bin: cache.get(hash), box, hash, opaque, bmp };
+}
+
+// ---------- 쪽 꾸밈(머리말·꼬리말·바탕쪽) 가르기 ----------
+// 규칙(artifacts/pdf2hwpx-ref7-20261217/README.md '쪽 꾸밈 규칙'). 판정에 쓰는 사실은 둘뿐이다 — ① 이웃 쪽으로 이어지는가 ② 그 쪽 본문의 위·아래·옆 어디에 있는가.
+// 몇 % 의 쪽에 나오는가(쪽 비율)·여백 비율은 쓰지 않는다(6개 PDF 실측: 같은 종류의 개체가 문턱 양쪽에 갈리고, 긴 문서는 장마다 바뀌어 문턱을 넘는 것이 거의 없다).
+// 같은 자리 = 좌표가 0.15pt 안에서 같다. PDF 를 만든 프로그램이 같은 선을 쪽에 따라 0.05~0.1pt 다르게 적는 일이 있어(대조 문서 본문 옆 세로선: 51.45 / 51.40)
+// 묶음 경계로 가르지 않고, 먼저 본 값을 대표로 삼아 0.15pt 안의 값을 그 대표로 읽는다(눈에 보이지 않는 차이 — 0.05mm).
+const SAME = 15;
+function snapper() {
+  const cells = new Map();
+  return v => {
+    const k = Math.round(v / SAME);
+    for (const c of [k, k - 1, k + 1]) { const r = cells.get(c); if (r != null && Math.abs(r - v) <= SAME) return r; }
+    cells.set(k, v);
+    return v;
+  };
+}
+const NUM = /^(\D*)(\d{1,4})(\D[\s\S]*)?$/;                         // 앞 글 + 숫자 + 뒤 글('12' · '- 12 -' · '01 / 13')
+function pageItems(p, sx, sy) {
+  const out = [];
+  const q5 = v => Math.round(v);
+  const geoBox = b => `${Math.round(sx(b.x0))},${Math.round(sy(b.y0))},${Math.round(sx(b.x1))},${Math.round(sy(b.y1))}`;
+  const add = (kind, o, box, geo, look) => out.push({ kind, o, box, geo, sig: geo + '|' + look });
+  const span = d => ({ x0: Math.min(d.x0, d.x1), x1: Math.max(d.x0, d.x1), y0: Math.min(d.y0, d.y1), y1: Math.max(d.y0, d.y1) });
+  for (const r of p.rules) add('rules', r, span(r), 'R|' + geoBox(span(r)), `${r.color}|${q5(r.lw || 0)}`);
+  for (const x of p.boxes) add('boxes', x, x, 'B|' + geoBox(x), `${x.fill}|${x.stroke}`);
+  for (const d of p.diags) add('diags', d, span(d), `D|${Math.round(sx(d.x0))},${Math.round(sy(d.y0))},${Math.round(sx(d.x1))},${Math.round(sy(d.y1))}`, String(d.color));
+  for (const h of p.hatches) add('hatches', h, h, 'H|' + geoBox(h), `${h.style}|${h.color}`);
+  for (const x of p.shapes) add('shapes', x, x.box, `S|${x.kind}|` + geoBox(x.box), `${x.fill}|${x.stroke}`);
+  for (const x of p.arts) add('arts', x, x.box, 'A|' + geoBox(x.box), `${x.fill}|${x.stroke}|${x.subs.reduce((n, u) => n + u.segs.length, 0)}`);
+  for (const im of p.images) add('images', im, im.box, 'I|' + geoBox(im.box), String(im.hash || im.id));
+  for (const r of p.rot) add('rot', r, r, `T|${r.angle}|` + geoBox(r), `${r.text}|${r.color}`);
+  for (const l of p.textLines) for (const x of l.segs) {
+    const text = x.text.trim();
+    if (!text) continue;
+    // 글의 자리 = 제 기준선·글자 크기 + 맞춤 기준(왼쪽 끝·오른쪽 끝·가운데 가운데 하나가 같으면 같은 자리)
+    const one = lineOf(l, [x]);
+    out.push({ kind: 'seg', o: x, line: l, text, box: { x0: x.x0, x1: x.x1, y0: topOf(one), y1: one.y + Math.round(0.2 * one.size) },
+      base: `${Math.round(sy(one.y))}|${one.size}`, L: x.x0, R: x.x1, C: (x.x0 + x.x1) / 2, Lk: Math.round(sx(x.x0)) });
+  }
+  return out;
+}
+
+/**
+ * 쪽 묶음(같은 종이 크기)에서 쪽 꾸밈을 찾아 쪽에서 떼어 낸다. 쪽마다 p.furn = [{ band:'top'|'bottom'|'back', kind, o, seg, line, sig, slot, box, root }].
+ *  1) 확인: 색·글까지 똑같은 것이 이웃한 쪽(홀짝 문서는 한 쪽 건너)의 같은 자리에 있다. 글은 쪽 번호(쪽이 d 늘 때 숫자도 d 늚)도 확인이다.
+ *  2) 같은 자리의 다른 모습(장마다 색이 다른 배지)·한 쪽짜리 장의 글(그 쪽의 확인된 꾸밈과 같은 줄에 나란할 때만)도 쪽 꾸밈이다.
+ *  3) 본문과 맞닿은 것(표의 되풀이되는 머리줄처럼 본문 도형과 붙은 것)·본문 글 사이에 낀 글은 본문이다.
+ *  4) 나오는 모든 쪽에서 그 쪽 본문보다 위에만 있으면 top(머리말), 아래에만 있으면 bottom(꼬리말), 그 밖은 back(바탕쪽 쪽).
+ *     채운 상자 안에 든 것(배지 안의 번호)은 그 상자를 따른다.
+ */
+function splitFurniture(pages, lines, { drawOrder = false } = {}) {
+  const N = pages.length;
+  const sx = snapper(), sy = snapper();
+  // drawOrder(한/글이 인쇄한 PDF): 그리기 차례로 한 쪽 안에서도 가를 수 있다(drawlayer.js) — 한 쪽짜리 묶음도 본다
+  pages.forEach((p, i) => { p.textLines = lines[i]; p.furn = []; p.items = N >= 2 || drawOrder ? pageItems(p, sx, sy) : []; });
+  if (N < 2 && !drawOrder) return;
+  // 글: 같은 글이면 왼쪽 끝이 같다(첫 글자 원점은 쪽마다 정확히 같다). 글이 다른 것끼리(쪽 번호, 장마다 다른 제목)는 왼쪽 끝·오른쪽 끝·가운데 가운데
+  // 하나가 0.1pt 안에서 같으면 같은 자리다 — 오른쪽 끝·가운데는 글자 폭을 더한 값이라 쪽마다 0.0x pt 씩 다를 수 있어 묶음 경계로 가르지 않는다.
+  const NEAR_X = 10, TYPES = ['L', 'R', 'C'];
+  const exact = pages.map(p => { const m = new Set(); for (const it of p.items) m.add(it.kind === 'seg' ? `X|${it.base}|${it.Lk}|${it.text}` : it.sig); return m; });
+  const rowAt = pages.map(p => { const m = new Map(); for (const it of p.items) if (it.kind === 'seg') { if (!m.has(it.base)) m.set(it.base, []); m.get(it.base).push(it); } return m; });
+  const reps = new Map();                                         // 쪽 꾸밈 글 자리: '맞춤|기준선|크기' → 대표 좌표들
+  const slotKey = (type, base, v) => {
+    const k = type + '|' + base;
+    if (!reps.has(k)) reps.set(k, []);
+    let r = reps.get(k).find(x => Math.abs(x - v) <= NEAR_X);
+    if (r == null) { r = v; reps.get(k).push(r); }
+    return `X${type}|${base}|${Math.round(r)}`;
+  };
+  const knownSlot = it => { for (const t of TYPES) { const r = (reps.get(t + '|' + it.base) || []).find(x => Math.abs(x - it[t]) <= NEAR_X); if (r != null) return `X${t}|${it.base}|${Math.round(r)}`; } return null; };
+  const STEPS = [-1, 1, -2, 2];
+  const near = (i, key) => STEPS.some(d => exact[i + d]?.has(key));
+  // 쪽 번호: 이웃 쪽 같은 줄에 숫자만 그만큼 다른 글. 맞춤 기준은 문서의 그 줄 숫자 글이 가장 많이 모이는 것(자릿수가 달라도 맞는 쪽)
+  const counting = (i, it) => {
+    const m = NUM.exec(it.text);
+    if (!m) return null;
+    const ok = TYPES.filter(t => STEPS.some(d => (rowAt[i + d]?.get(it.base) || []).some(o => { const n = NUM.exec(o.text); return n && n[1] === m[1] && (n[3] || '') === (m[3] || '') && Number(n[2]) - Number(m[2]) === d && Math.abs(o[t] - it[t]) <= NEAR_X; })));
+    if (!ok.length) return null;
+    const crowd = t => rowAt.reduce((n, row) => n + (row.get(it.base) || []).filter(o => NUM.test(o.text) && Math.abs(o[t] - it[t]) <= NEAR_X).length, 0);
+    return ok.map(t => [t, crowd(t)]).sort((x, y) => y[1] - x[1])[0][0];
+  };
+  const furnGeo = new Set();
+  // 되풀이 쪽 수(같은 자리·같은 모습). 글은 세 쪽 이상 되풀이될 때만 쪽 꾸밈이다 — 이웃한 두 쪽의 같은 자리에 우연히 같은 본문 제목이 오는 일이 있다
+  // (시험 문서 21·22쪽 '(3) 예산 규모 …' — 프로그램마다 새 쪽에서 같은 제목으로 시작). 쪽 번호(숫자만 쪽만큼 다른 글)는 두 쪽이어도 꾸밈.
+  const seen = new Map();
+  for (const m of exact) for (const k of m) seen.set(k, (seen.get(k) || 0) + 1);
+  const MIN_REPEAT = Math.min(3, N);
+  const demoted = pages.map(() => []);
+  const countSlots = new Set();                                   // 쪽 번호로 확인된 자리
+  pages.forEach((p, i) => {
+    for (const it of p.items) {
+      if (it.kind === 'seg') {
+        const key = `X|${it.base}|${it.Lk}|${it.text}`;
+        let t = near(i, key) ? 'L' : null;
+        if (t && seen.get(key) < MIN_REPEAT) { demoted[i].push(it); t = null; }
+        t ||= counting(i, it);
+        if (t) { it.slot = slotKey(t, it.base, it[t]); it.state = 'sure'; if (!near(i, key)) countSlots.add(it.slot); }
+      } else if (near(i, it.sig)) { it.state = 'sure'; furnGeo.add(it.geo); }
+    }
+  });
+  // 본문으로 돌린 제목에 붙은 꾸밈(제목 막대·밑줄 — 그 제목과 함께 두 쪽에만 되풀이된 것)도 본문
+  const GAP = 1000;
+  pages.forEach((p, i) => {
+    if (!demoted[i].length) return;
+    for (const it of p.items) {
+      if (it.kind === 'seg' || it.state !== 'sure' || seen.get(it.sig) >= MIN_REPEAT) continue;
+      if (demoted[i].some(d => it.box.x0 <= d.box.x1 + GAP && d.box.x0 <= it.box.x1 + GAP && it.box.y0 <= d.box.y1 + GAP && d.box.y0 <= it.box.y1 + GAP)) it.state = null;
+    }
+  });
+  for (const p of pages) for (const it of p.items) {
+    if (it.state) continue;
+    // 쪽 번호 자리에 같은 꼴로 놓인 숫자 글은 번호가 새로 시작한 쪽 번호다(별첨의 '- 1 -' — 이웃 쪽과 숫자가 이어지지 않는다)
+    if (it.kind === 'seg') { const k = knownSlot(it); if (k) { it.slot = k; it.state = countSlots.has(k) && NUM.test(it.text) ? 'sure' : 'maybe'; } }
+    else if (furnGeo.has(it.geo)) it.state = 'sure';
+  }
+  // 그리기 차례(한/글 PDF 만 — drawlayer.js): 본문 흐름보다 먼저 그린 흐르는 글·머리말 층 개체는 쪽 꾸밈, 본문 흐름 뒤에 본문 자리에 그린 것은 본문.
+  // 되풀이 판정을 고친다. 차례로 쪽 꾸밈이 된 것은 아래 '본문과 맞닿음·본문 범위 안' 판정에서 빼지 않는다(forced).
+  if (drawOrder) for (const p of pages) {
+    const r = markDrawOrder(p, p.items, { known: it => !!it.state });
+    p.drawOrder = r ? { bodyZ: r.bodyZ, hfZ: Number.isFinite(r.hfZ) ? r.hfZ : null, runs: r.runs, bodyRuns: r.bodyRuns, furn: r.furn, body: r.bodyItems } : null;
+    for (const it of p.items) {
+      if (it.order === 'body') it.state = null;
+      else if (it.order === 'furn') { it.state = 'sure'; it.forced = true; }
+    }
+  }
+  const T = 50;                                                   // 맞닿음 판정의 선 굵기 여유(0.5pt)
+  const hit = (u, v) => u.x0 <= v.x1 + T && v.x0 <= u.x1 + T && u.y0 <= v.y1 + T && v.y0 <= u.y1 + T;
+  const holds = (u, v) => u.x0 <= v.x0 + T && u.y0 <= v.y0 + T && u.x1 >= v.x1 - T && u.y1 >= v.y1 - T;      // u 가 v 를 품는다
+  const mid = u => (u.y0 + u.y1) / 2;
+  const sameRow = (u, v) => mid(u) >= v.y0 && mid(u) <= v.y1 && mid(v) >= u.y0 && mid(v) <= u.y1;          // 서로의 가운데가 서로의 높이 안
+  for (const p of pages) {
+    const cand = new Set(p.items.filter(it => it.state === 'sure'));
+    // 3) 본문 도형과 맞닿은 것은 본문(품고 있는 틀·배경은 맞닿음이 아니다). 본문이 된 것과 맞닿은 것도 본문 — 더 바뀌지 않을 때까지
+    for (let changed = true; changed;) {
+      changed = false;
+      const body = p.items.filter(it => it.kind !== 'seg' && !cand.has(it));
+      for (const it of [...cand]) if (!it.forced && body.some(o => hit(it.box, o.box) && !holds(it.box, o.box))) { cand.delete(it); changed = true; }
+    }
+    const sure = [...cand];
+    for (const it of p.items) if (it.state === 'maybe' && sure.some(c => sameRow(it.box, c.box))) cand.add(it);
+    const boxOf = list => (list.length ? { x0: Math.min(...list.map(it => it.box.x0)), y0: Math.min(...list.map(it => it.box.y0)), x1: Math.max(...list.map(it => it.box.x1)), y1: Math.max(...list.map(it => it.box.y1)) } : null);
+    const fills = [...cand].filter(c => c.kind === 'boxes' && c.o.fill);
+    // 쪽 꾸밈인 채운 상자 안에 든 것(배지 안의 번호 — 장마다 글이 달라 되풀이로는 확인되지 않는다)은 그 상자를 따른다.
+    // 다만 그 상자가 본문 밖(나머지 본문과 겹치지 않는 자리)에 있을 때만 — 본문 자리의 되풀이 상자 안 글은 본문이다.
+    for (const h of fills) {
+      const rest0 = p.items.filter(it => !cand.has(it));
+      const inside = rest0.filter(it => holds(h.box, it.box));
+      if (!inside.length) continue;
+      const others = boxOf(rest0.filter(it => !inside.includes(it)));
+      if (!others || h.box.y1 <= others.y0 || h.box.y0 >= others.y1 || h.box.x1 <= others.x0 || h.box.x0 >= others.x1) for (const it of inside) cand.add(it);
+    }
+    // 본문 범위 안에 있는 것은 되풀이돼도 본문이다(쪽마다 같은 자리에 오는 리드문 막대·소제목 꾸밈). 쪽 꾸밈은 그 쪽 본문의 위·아래·옆에 있거나
+    // 본문을 통째로 품는 것(쪽 테두리·배경)뿐이다. 쪽 꾸밈 상자 안에 든 것은 그 상자와 함께 본다. 본문이 늘면 다시 본다(더 바뀌지 않을 때까지).
+    const where = (u, bb) => (!bb ? 'any' : u.y1 <= bb.y0 ? 'top' : u.y0 >= bb.y1 ? 'bottom' : u.x1 <= bb.x0 || u.x0 >= bb.x1 ? 'side' : holds(u, bb) ? 'frame' : 'inside');
+    let bb = boxOf(p.items.filter(it => !cand.has(it)));
+    for (let changed = true; changed;) {
+      changed = false;
+      const shells = [...cand].filter(c => c.kind === 'boxes' && c.o.fill && where(c.box, bb) !== 'frame');
+      for (const it of [...cand]) {
+        if (!cand.has(it) || shells.some(h => h !== it && cand.has(h) && holds(h.box, it.box))) continue;      // 상자 안의 것은 상자가 정한다
+        if (it.forced || where(it.box, bb) !== 'inside') continue;
+        cand.delete(it);
+        if (it.kind === 'boxes' && it.o.fill) for (const o of [...cand]) if (holds(it.box, o.box)) cand.delete(o);
+        changed = true;
+      }
+      if (changed) bb = boxOf(p.items.filter(it => !cand.has(it)));
+    }
+    // 그리기 차례가 정한 띠(머리말 층 = 위·꼬리말 층 = 아래)가 있으면 그것을 쓴다 — 본문 범위를 넓힌 본문 글 뒤 개체에 흔들리지 않게
+    for (const it of cand) it.rel = it.orderBand ? (it.orderBand === 'back' ? 'side' : it.orderBand) : where(it.box, bb);
+    if (process.env.PDF2_FURN_DEBUG != null && pages.indexOf(p) === Number(process.env.PDF2_FURN_DEBUG)) {
+      const f = v => (v / 100).toFixed(1);
+      console.error('쪽', pages.indexOf(p) + 1, '본문 범위', bb && [f(bb.x0), f(bb.y0), f(bb.x1), f(bb.y1)]);
+      for (const it of p.items) if (it.box.y1 < 7000) console.error('  ', it.kind, it.state || '-', cand.has(it) ? '꾸밈' : '본문', 'x', f(it.box.x0), f(it.box.x1), 'y', f(it.box.y0), f(it.box.y1), it.text || it.sig.slice(-24));
+    }
+    p.cand = cand; p.bodyBox = bb;
+  }
+  // 4) 띠: 그 자리의 것이 나오는 모든 쪽에서 그 쪽 본문과 견준다
+  const groupOf = it => (it.kind === 'seg' ? it.slot || `XL|${it.base}|${Math.round(it.L)}` : it.geo);
+  const rels = new Map();
+  for (const p of pages) for (const it of p.cand) {
+    if (!rels.has(groupOf(it))) rels.set(groupOf(it), new Set());
+    rels.get(groupOf(it)).add(it.rel);
+  }
+  const bandOf = k => { const r = rels.get(k), only = v => [...r].every(x => x === v || x === 'any'); return r.has('top') && only('top') ? 'top' : r.has('bottom') && only('bottom') ? 'bottom' : 'back'; };
+  const area = u => (u.x1 - u.x0) * (u.y1 - u.y0);
+  for (const p of pages) {
+    const list = [...p.cand].map(it => ({ kind: it.kind, o: it.o, seg: it.kind === 'seg' ? it.o : null, line: it.line || null, sig: it.sig, slot: it.kind === 'seg' ? groupOf(it) : null, geo: it.geo || null, box: it.box, band: bandOf(groupOf(it)), parent: null }));
+    // 채운 상자 안에 든 것은 그 상자를 따른다(쪽 전체를 덮는 배경 상자는 그릇이 아니다)
+    const hosts = list.filter(e => e.kind === 'boxes' && e.o.fill && !(p.bodyBox ? holds(e.box, p.bodyBox) : list.every(o => o === e || holds(e.box, o.box))));
+    for (const e of list) e.parent = hosts.filter(h => h !== e && holds(h.box, e.box) && area(h.box) > area(e.box)).sort((x, y) => area(x.box) - area(y.box))[0] || null;
+    for (const e of list) { let r = e, n = 0; while (r.parent && n++ < 20) r = r.parent; e.root = r; e.band = r.band; }
+    p.furn = list;
+    const gone = new Set(list.map(e => e.o));
+    for (const k of ['rules', 'boxes', 'diags', 'hatches', 'shapes', 'arts', 'images', 'rot']) p[k] = p[k].filter(o => !gone.has(o));
+    p.bgSegs = new Set(list.filter(e => e.kind === 'seg').map(e => e.o));
+    delete p.items; delete p.cand;
+  }
+}
+
+/** 차트 한 장: 도형 경로 + 글자(글리프 윤곽)를 SVG 로 그려 PNG 로. 윤곽을 못 얻는 글자가 있으면 null(도형 + 글상자로 낸다). */
+async function chartBin(ctx, f) {
+  if (f.bin !== undefined) return f.bin;
+  f.bin = null;
+  if (f.page == null || !ctx.glyphs) return null;
+  const paths = [];
+  for (const d of f.items) { const q = d.kind === 'art' ? d.path : d.src; if (!q) return null; if (!paths.includes(q)) paths.push(q); }
+  let pg;
+  try { pg = await ctx.glyphs.page(f.page); } catch { return null; }
+  const n = v => +(v / 100).toFixed(3);
+  let extra = '';
+  try {
+    for (const c of f.chars) {
+      if (c.space) continue;
+      if (c.vertical || Math.abs(c.dir?.[0] ?? 1) < 0.999) return null;          // 돌린 글자는 다루지 않는다
+      const gp = pg.path(c.font, c.g);
+      if (!gp) return null;
+      const p = gp.path;
+      let d = '';
+      for (let i = 0; i < p.length;) {
+        const op = p[i++];
+        if (op === 0) d += `M${p[i++]} ${p[i++]}`;
+        else if (op === 1) d += `L${p[i++]} ${p[i++]}`;
+        else if (op === 2) d += `C${p[i++]} ${p[i++]} ${p[i++]} ${p[i++]} ${p[i++]} ${p[i++]}`;
+        else if (op === 3) d += `Q${p[i++]} ${p[i++]} ${p[i++]} ${p[i++]}`;
+        else if (op === 4) d += 'Z';
+        else return null;
+      }
+      if (!d) continue;
+      // pdf.js 의 글리프 윤곽은 em 단위(글꼴 행렬을 이미 곱한 값)다 → 쪽: x = 원점 + gx × 크기 × 장평, y = 기준선 − gy × 크기
+      const sx = c.size / 100 * (c.hscale || 100) / 100, sy = c.size / 100;
+      extra += `<path transform="translate(${n(c.x - f.x0)} ${n(c.y - f.y0)}) scale(${+sx.toFixed(6)} ${+(-sy).toFixed(6)})" d="${d}" fill="${c.color || '#000000'}"${c.alpha < 1 ? ` opacity="${+c.alpha.toFixed(3)}"` : ''}/>`;
+    }
+  } finally { pg.release(); }
+  try { f.bin = ctx.doc.bin((await svgToPng(artSvg(paths, f, extra), Math.min(2400, Math.max(64, R((f.x1 - f.x0) / 100 * 4))))).png); } catch { f.bin = null; }
+  return f.bin;
+}
+
+// ---------- 글 → run ----------
+// 기호 글꼴의 글자: 한/글은 Wingdings·Symbol 글자를 U+F000+바이트(사용자 영역)로 적는다(정답지 HWPX 실측: U+F09E·U+F0A7).
+// PDF 의 ToUnicode 는 그 바이트를 Latin-1·cp1252 로 풀어 준다(0xA7 → '§', 0x6C → 'l', 0x9E → 'ž', 0x9F → 'Ÿ').
+// [hwpx-cowork] 2026-12-17 사용자 지시 '원본 문자대로 맵핑' — 빈칸을 뺀 모든 바이트(0x21~0xFF, cp1252 의 0x80~0x9F 칸 포함)를 U+F000+바이트로 되돌린다.
+// 예전에는 0x20~0xFF 를 그대로 두었다(한/글이 Wingdings '§' 를 ▪ 로 그려 보이는 모양은 같지만, 저장 코드가 '§' 라 글꼴을 바꾸거나 복사하면 '§' 가 된다).
+const CP1252_HI = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+const SYMBOL_FACE = /^(Wingdings|Wingdings 2|Wingdings 3|Symbol|Webdings)$/;
+// [hwpx-cowork] 2026-12-17 사용자 지적: 원본 HWPX 는 Wingdings 글자(U+F0A7 ▪·U+F09E ·)에 기호 글꼴을 지정하지 않는다 — 앞뒤 글과 같은
+// '맑은 고딕' run 안에 두고, 그 글꼴에 없는 글자를 한/글이 인쇄할 때 Wingdings 로 대신 그려 PDF 에 'Wingdings' 로 남는다(시험 문서 원본 실측 170자 모두).
+// 그래서 Wingdings 글자는 U+F000+바이트로 되돌리고 글꼴은 같은 줄의 보통 글꼴을 따른다. Symbol·Webdings 등은 한/글의 대신 그리기가 Wingdings 라 글꼴을 그대로 둔다.
+const SELF_FALLBACK_FACE = /^Wingdings$/;
+const TYPE3 = f => /^(Type3|g_d\d+_f\d+)$/i.test(String(f).replace(/^[A-Z]{6}\+/, ''));
+// [hwpx-cowork] 2026-12-18 한/글 HFT 영문 글꼴 알아보기: 한/글 PDF 는 HFT 글꼴을 이름 없는 Type3 로 싣는다. 시험 문서 정답 HWPX 1·2쪽
+//   숫자·'-'·'~'·'/'·'.' = 영문 'HCI Poppy'(type HFT, 한글 칸은 휴먼명조) — 문서 전체에서 Type3 글꼴 개체(fontId)의 글자 진행 폭(em)이 그 글꼴 값과 맞으면(90% 넘게)
+//   그 개체의 영문만 든 run 을 HCI Poppy 로 쓴다(장 표지 19pt '.' 0.223em 은 장평으로 좁아진 것).
+const HFT_LATIN = [['HCI Poppy', { '0': 0.498, '1': 0.498, '2': 0.498, '3': 0.498, '4': 0.498, '5': 0.498, '6': 0.498, '7': 0.498, '8': 0.498, '9': 0.498, '-': 0.332, '~': 0.605, '/': 0.605, '.': 0.248 }]];
+// 글꼴 개체(fontId)마다: 표에 있는 Type3 글자 3개 이상이 그 글꼴 진행 폭(±0.015em)이고 어긋난 것이 10% 아래면 그 HFT 글꼴. 한/글 PDF 만(isHancomPdf).
+function learnHft(pages) {
+  const acc = new Map();   // fontId → 글꼴 이름 → [맞음, 다름]
+  for (const p of pages) for (const c of p.chars || []) {
+    if (!c.fontId || !TYPE3(c.font) || c.space || !c.c || !(c.size > 0)) continue;
+    const a = acc.get(c.fontId) || new Map();
+    acc.set(c.fontId, a);
+    for (const [face, tbl] of HFT_LATIN) {
+      if (tbl[c.c] == null) continue;
+      const n = a.get(face) || [0, 0];
+      n[Math.abs(c.w / c.size - tbl[c.c]) <= 0.015 ? 0 : 1]++;
+      a.set(face, n);
+    }
+  }
+  const out = new Map();
+  for (const [id, a] of acc) {
+    const best = [...a].filter(([, [ok, bad]]) => ok >= 3 && bad <= 0.1 * ok).sort((x, y) => y[1][0] - x[1][0])[0];
+    if (best) out.set(id, best[0]);
+  }
+  return out;
+}
+export function symbolPua(text) {
+  return [...text].map(ch => {
+    const c = ch.codePointAt(0);
+    if (c > 0x20 && c <= 0xff) return String.fromCharCode(0xf000 + c);
+    const k = c > 0xff ? CP1252_HI.indexOf(ch) : -1;
+    return k >= 0 ? String.fromCharCode(0xf080 + k) : ch;
+  }).join('');
+}
+function makeText(doc, fonts, stats, fit = null, hft = new Map()) {
+  const hftOf = r => (r && TYPE3(r.font) && r.fontId && /^[\x20-\x7e]+$/.test(r.text || '') && hft.get(r.fontId)) || null;   // HFT 영문 글꼴(learnHft)
+  const type3Learned = new Map();   // Type3 fontId → 같은 줄에서 배운 { font, bold }
+  const opt = { fontSpace: 1 };       // 빈칸 폭 꼴 — 문서 전체 다수결로 정한다(pdfToHwpx 가 쪽 구조를 만든 뒤 고친다)
+  // 자간: run 마다 원본에서 잰 글자 폭 비례 값(run.sp) — 없으면 예전처럼 줄 값(track, em 기준)
+  // [hwpx-cowork] 2026-12-18 relsz: 라틴 상대 크기·위치 — 줄에서 잰 값(relLatin) 또는 문서가 같은 글꼴·크기에서 배운 값(relKey → text.js relDoc), 모든 언어 상대 크기(relAll)
+  const relOfRun = r => {
+    const lr = r.relLatin ? { rel: r.relLatin, off: r.offLatin || 0 } : relLookup(r.relMap, r.relKey, r.relK, r.relO);
+    return { relLatin: lr ? lr.rel : 100, offLatin: lr ? lr.off : 0, relAll: r.relAll || 100 };
+  };
+  const cpOf = (r, track) => {
+    const f0 = resolveFont(r.font, fonts.get(r.font) || {});
+    const f = r.latinFace ? { ...f0, face: r.latinFace, known: true } : f0;   // HFT 영문 글꼴(learnHft) — 글자는 모두 영문 칸
+    if (!f.known) stats.unknownFonts.add(String(r.font).replace(/^[A-Z]{6}\+/, ''));
+    const sp = r.sp != null ? r.sp : track;
+    return doc.cp({ size: r.size, color: r.color || '#000000', bold: f.bold || !!r.bold, italic: f.italic, font: f.face,
+      spacing: Math.abs(sp) >= 0.01 ? Math.round(sp * 100) : 0, ratio: fit ? fit.ratios(r.font, f.face, r.hscale || 100) : (r.hscale || 100), underline: r.underline || null, script: r.script || 0, shade: r.shade || 'none', fontSpace: opt.fontSpace, offset: r.offset || 0, ...relOfRun(r) });
+  };
+  /** 줄 하나의 run XML 들. 조각 사이는 탭(tabs 가 있을 때) 또는 빈칸. lead = 줄 앞에 붙일 글('\n' 등) */
+  // [hwpx-cowork] 2026-12-18 relsz: 대체 글꼴로 찍힌 기호(함초롬돋움 「」 등)는 줄 본 글꼴의 라틴 상대 크기·위치를 따른다(한 글자 모양)
+  const relCopy = n => ({ relLatin: n.relLatin, offLatin: n.offLatin, relKey: n.relKey, relMap: n.relMap, relK: n.relK, relO: n.relO, relAll: n.relAll });
+  const lineRuns = (l, { tabs = false, lead = '', extra = '', track = null } = {}) => {
+    const out = [];
+    // Type3(글자 윤곽만 든 글꼴)는 이름이 없다 — 같은 줄의 이름 있는 글꼴을 따른다
+    const faceOf = r => resolveFont(r.font, fonts.get(r.font) || {}).face;
+    // 이름 있는 글꼴 = 같은 줄에서 글자가 가장 많은 것(『 한 글자의 다른 글꼴보다 줄의 본 글꼴 — 시험 문서 1쪽 제목: 정답 = 휴먼명조 굵게)
+    const named = l.segs.flatMap(s => s.runs).filter(r => !TYPE3(r.font) && !SYMBOL_FACE.test(faceOf(r))).sort((p, q) => q.text.trim().length - p.text.trim().length)[0];
+    // [hwpx-cowork] 2026-12-18 같은 Type3 글꼴 개체(fontId)는 같은 글꼴·굵기다 — 이름 있는 글꼴이 같은 줄에 있으면 배우고, 없는 줄(1쪽 '2024. 9.' — 정답 휴먼명조 굵게)은 배운 것을 쓴다
+    for (const r of l.segs.flatMap(s => s.runs)) if (named && TYPE3(r.font) && r.fontId && !type3Learned.has(r.fontId)) type3Learned.set(r.fontId, { font: named.font, bold: r.bold || named.bold });
+    l.segs.forEach((s, i) => {
+      if (s.pageNum) {
+        const cp = cpOf(s.runs[0], 0), head = i ? (tabs ? '\t' : ' ') : lead;
+        out.push(X.run(head + s.pageNum.before, cp, !i ? extra : ''), X.run(null, cp, X.pageNumber(s.pageNum.pad)));
+        if (s.pageNum.after) out.push(X.run(s.pageNum.after, cp));
+        return;
+      }
+      s.runs.forEach((r0, k) => {
+      // [hwpx-cowork] 2026-12-18 시험 문서 1쪽(정답 HWPX: '- 2024년 …' 한 글자 모양 = 휴먼명조 굵게, 영문 HCI Poppy(HFT)): 한/글 PDF 는 HFT 글자를 이름 없는 Type3 로,
+      //   굵게를 글리프 자체에 그려 찍는다(채우기+외곽선 표시 없음) — 같은 줄 보통 글꼴 글자의 글꼴과 굵게를 따른다(예전: 글꼴만 따라 숫자가 가늘었다)
+      const learned = !named && TYPE3(r0.font) && r0.fontId ? type3Learned.get(r0.fontId) : null;
+      let r = named && TYPE3(r0.font) ? { ...r0, font: named.font, bold: r0.bold || named.bold } : learned ? { ...r0, font: learned.font, bold: r0.bold || learned.bold } : r0;
+      const hf = hftOf(r0);
+      if (hf) r = { ...r, latinFace: hf };
+      let text = r.text;
+      // [hwpx-cowork] 2026-12-18 X-char: 한/글은 본문 글꼴에 없는 기호(▸ 등)를 함초롬돋움(HCRDotum)으로 대신 그린다 — PDF 에는 HCRDotum 으로 찍혀도
+      //   원본 글자 모양은 둘레 글의 글꼴이다(시험 문서 2쪽 '▸' 정답 = 맑은 고딕). 같은 크기 기호 한 글자 run 이 함초롬돋움이고 줄의 본 글꼴이 다르면 본 글꼴로 쓴다(굵기는 제 것).
+      if (named && named !== r && /^함초롬돋움$/.test(faceOf(r)) && faceOf(named) !== faceOf(r) && named.size === r.size && [...r.text.trim()].length === 1 && slotOf(r.text.trim()) === 5)
+        r = { ...r, font: named.font, ...relCopy(named) };
+      if (SYMBOL_FACE.test(faceOf(r))) {
+        text = symbolPua(text);
+        if (named && SELF_FALLBACK_FACE.test(faceOf(r))) r = { ...r, font: named.font, bold: r.bold || named.bold, ...relCopy(named) };
+      }
+      if (i && !k) text = (tabs ? '\t' : ' ') + text;
+      if (!i && !k) text = lead + text;
+      out.push(X.run(text, cpOf(r, track ?? (l.track || 0)), !i && !k ? extra : ''));
+      });
+    });
+    return out;
+  };
+  return { cpOf, lineRuns, opt, hftOf };
+}
+
+// ---------- 흐름 배치 ----------
+/**
+ * 영역 안 블록들(문단·표)을 위→아래 흐름으로 쓴다.
+ *  region: { x0, x1, y0(영역 위), y1(영역 아래) },  blocks: [{ top, bottom, kind:'para'|'table', … }]
+ * 돌려줌 문단 XML 목록. firstExtra = 첫 문단 첫 run 에 넣을 조판 부호·개체.
+ */
+// [hwpx-cowork] 2026-12-18 줄 간격 비율 고르기(한/글 2022 PDF 실측 — 줄 기준선은 600dpi 장치 칸 = 12 HU 로 반올림해 찍힌다): 원래 줄 간격 = 글자 크기 × 비율 이
+//   'PDF 줄 사이 간격 ± 12 HU' 안에 있다. 모든 간격이 그 안에 드는 비율 가운데 10 의 배수 → 5 의 배수 → 정수 차례, 같은 차례면 평균에 가까운 것.
+const LINE_Q = 12;
+function pickPct(size, gaps, lo, hi, step = 1) {
+  const ok = v => gaps.every(g => Math.abs(size * v / 100 - g) <= LINE_Q);
+  const cands = []; for (let v = lo; v <= hi; v++) if (v % step === 0 && ok(v)) cands.push(v);
+  if (!cands.length) return null;
+  const mean = gaps.reduce((a, g) => a + g, 0) / gaps.length / size * 100;
+  const best = list => list.length ? list.sort((a, c) => Math.abs(a - mean) - Math.abs(c - mean))[0] : null;
+  return best(cands.filter(v => v % 10 === 0)) ?? best(cands.filter(v => v % 5 === 0)) ?? best(cands);
+}
+
+function flow(ctx, region, blocks, { firstExtra = '', pageBreak = 0, docPct = 160, squeeze = false, tailFill = false, cellPrior = null } = {}) {
+  const { doc, text } = ctx;
+  const out = [];
+  const tiny = doc.cp({ size: 100 });
+  blocks = [...blocks].sort((a, b) => a.top - b.top || a.x0 - b.x0);
+  let cursor = region.y0, first = true;
+  const lead = () => { const e = first ? firstExtra : ''; const pb = first ? pageBreak : 0; first = false; return { e, pb }; };
+  if (!blocks.length) {
+    const { e, pb } = lead();
+    out.push(X.para([X.run(null, tiny, e)], doc.pp({ line: 100, lineType: 'FIXED' }), { pageBreak: pb }));
+    return out;
+  }
+  // 첫 블록 위의 빈 자리 = 받침 문단 한 줄(고정 줄 간격)
+  const gap0 = blocks[0].top - cursor;
+  if (gap0 >= 30) {
+    const { e, pb } = lead();
+    out.push(X.para([X.run(null, tiny, e)], doc.pp({ line: gap0, lineType: 'FIXED' }), { pageBreak: pb }));
+    cursor += gap0;
+  }
+  // 떠 있는 표(make)는 바로 뒤 글 문단에 붙인다 — 그 문단 자리에 표를 두고(세로 = 표끼리의 차이), 문단 글은 표 아래로 밀린다.
+  // 표 아래와 글 사이 = 표의 바깥 아래 여백. 한/글 2022 실측: 붙인 문단의 글은 표가 그 글보다 아래에 있어도 표 아래로 밀린다 — 그래서 앞 문단에는 붙이지 않는다.
+  // 뒤에 글 문단이 없으면 표 자리에 받침 문단(1pt 고정 줄)을 두고 붙인다 — 그 줄은 표 아래로 밀린다.
+  const hosts = new Map();
+  for (let i = 0; i < blocks.length; i++) {
+    if (!blocks[i].make) continue;
+    let j = i; while (j < blocks.length && blocks[j].make) j++;
+    // 묶음의 마지막 표만 옆 글과 나란하면(앞 표들은 그 글보다 위에서 끝남) 그 표를 떼어 어울림으로 — 앞 표들은 따로 묶는다(시험 문서 7쪽 사업목표 표 · 기타 표)
+    if (j - i > 1 && j < blocks.length && blocks[j].kind === 'para' && !blocks[j].make && blocks[j].top < blocks[j - 1].top + blocks[j - 1].height - 50 &&
+        blocks.slice(i, j - 1).every(t => t.top + t.height <= blocks[j].top - 50) && blocks[j - 1].top > Math.max(...blocks.slice(i, j - 1).map(t => t.top + t.height)) + 300) j--;
+    const group = blocks.slice(i, j);
+    const top0 = Math.min(...group.map(t => t.top)), low = Math.max(...group.map(t => t.top + t.height));
+    // 표 옆에 나란한 글(표 세로 범위 안에서 시작하는 다음 블록)이 있으면 위아래 배치가 그 글을 표 아래로 민다 — 그 표들은 글자처럼 둔다
+    // 표 하나 옆에 글 문단이 나란하면(가로로 겹치지 않음) 어울림 — 원본 한/글 문서의 꼴. 표 위에서 시작한 바로 앞 글 문단에 붙이고(세로 = 표 위 − 문단 위),
+    // 글은 제자리에 흐른다(어울림은 붙인 문단 글을 밀지 않는다). 한/글 2022 실측: 문단 기준 세로 자리가 음수면 0 으로 놓는다 — 뒤 문단에는 붙이지 않는다.
+    if (j < blocks.length && blocks[j].top < low - 50 && group.length === 1 && blocks[j].kind === 'para' && !blocks[j].make) {
+      const t = group[0], s = blocks[j], sx1 = Math.max(...s.para.lines.map(l => l.x1)), sx0 = Math.min(...s.para.lines.map(l => l.x0));
+      const gap = Math.max(t.x0 - sx1, sx0 - (t.x0 + t.width));
+      let k = i - 1; while (k >= 0 && blocks[k].hosted) k--;
+      const h = k >= 0 && blocks[k].kind === 'para' && !hosts.has(blocks[k]) ? blocks[k] : null;
+      if (gap > 100 && t.width != null && h && t.top - h.top >= 0 && t.top - h.top < 20000) {
+        t.hosted = 'square'; (h.squares ||= []).push({ t, vo: t.top - h.top, gap });
+        i = j - 1; continue;
+      }
+      // 앞에 붙일 글 문단이 없으면 표 자리에 제 받침 문단(1pt 고정 줄) — 어울림이라 그 줄은 밀리지 않고 표 옆에 선다
+      if (gap > 100 && t.width != null) {
+        t.squareOwn = gap; ctx.stats.squareTables = (ctx.stats.squareTables || 0) + 1;
+        hosts.set(t, { tables: [t], top: t.top, low: t.top, own: true, square: true });   // 받침 줄은 표 위에 그대로
+        i = j - 1; continue;
+      }
+    }
+    if (j < blocks.length && blocks[j].top < low - 50) { i = j - 1; continue; }
+    const host = j < blocks.length && blocks[j].kind === 'para' ? blocks[j] : group[0];
+    const own = host === group[0];
+    for (const t of group) { t.hosted = t !== host; t.vo = t.top - top0; t.below = own ? 0 : Math.max(0, host.top - low); }
+    hosts.set(host, { tables: group, top: top0, low, own });
+    i = j - 1;
+  }
+  blocks.forEach((b, i) => {
+    const lastOne = !blocks.slice(i + 1).some(x => x.hosted !== 'square');
+    const nb = blocks.slice(i + 1).find(x => x.hosted !== 'square');    // 어울림 표는 흐름에 자리를 차지하지 않는다
+    let nextTop = !nb ? Math.max(region.y1, b.top + 1) : nb.top;
+    if (lastOne && !tailFill) {
+      // 마지막 블록 뒤는 비워 둔다: 표는 제 높이, 문단은 제 줄 간격만큼만
+      const own = b.kind === 'table' ? b.height : (b.para.lines.length > 1 ? b.para.top + b.para.pitch * b.para.lines.length : b.para.top + Math.round(b.para.size * 1.0)) - b.top;
+      nextTop = Math.min(nextTop, b.top + own);
+    }
+    if (b.hosted) return;                              // 다른 문단에 붙인 떠 있는 표
+    const host = hosts.get(b);
+    // 표가 앞에 붙은 문단: 문단 시작 = 표 위(앞 블록이 거기까지 채웠다), 글은 표 아래 + 바깥 여백 = 원래 자리
+    if (host && !host.own) cursor = b.top + (cursor - host.top);
+    const lead0 = lead();
+    const hostXml = (host ? host.tables.map(t => t.make(t.squareOwn ? { vo: 0, ho: t.x0 - region.x0, wrap: 'SQUARE', side: Math.min(t.squareOwn - 50, 300) } : { vo: t.vo, ho: t.x0 - region.x0, below: t.below })).join('') : '') +
+      (b.squares || []).map(q => q.t.make({ vo: q.vo, ho: q.t.x0 - region.x0, wrap: 'SQUARE', side: Math.min(q.gap - 50, 300) })).join('');
+    if (b.squares) ctx.stats.squareTables = (ctx.stats.squareTables || 0) + b.squares.length;
+    const e = lead0.e + hostXml, pb = lead0.pb;
+    if (host) ctx.stats.floatTables = (ctx.stats.floatTables || 0) + host.tables.length;
+    const drift = cursor - b.top;                      // 앞에서 못 맞춘 만큼(보통 0)
+    if (host?.own) {
+      // 받침 문단: 시작 = 표 위, 1pt 줄은 표 아래로 밀린다 → 다음 블록까지 남은 만큼은 문단 뒤 간격
+      const after = blocks.slice(i + 1).find(x => !x.hosted);
+      const end = after ? after.top : host.low + 100;
+      out.push(X.para([X.run(null, tiny, e)], doc.pp({ line: 100, lineType: 'FIXED', next: Math.max(0, end - (host.low + drift) - 100) }), { pageBreak: pb }));
+      cursor = Math.max(host.low + drift + 100, end + drift);
+      return;
+    }
+    if (b.kind === 'table') {
+      const h = b.height, avail = nextTop - (b.top + drift);
+      const pp = doc.pp({ align: 'LEFT', left: Math.max(0, b.x0 - region.x0), line: 100, lineType: 'PERCENT', next: Math.max(0, avail - h) });
+      out.push(X.para([X.run(null, tiny, e + (b.xml || b.make({ inline: true })))], pp, { pageBreak: pb }));
+      cursor += h + Math.max(0, avail - h);
+      return;
+    }
+    const p = b.para, n = p.lines.length, size = p.size;
+    // [hwpx-cowork] 2026-12-18 사용자 지시 '줄 간격 변환 공식을 글자 크기와 이어 HU 까지' — 한/글 2022 PDF 실측: 줄 기준선은 600dpi 장치 칸(12 HU)으로
+    //   반올림해 찍힌다(10pt 130% = 1300 HU → 1296, 11pt 150% = 1650 → 1644·1656, 8pt 100% = 800 → 804·792). 그래서 원래 줄 간격(= 글자 크기 × 비율)은
+    //   'PDF 줄 사이 간격 ± 12 HU' 안에 있다 — 모든 줄 사이가 그 안에 드는 비율을 10 의 배수 → 5 의 배수 → 정수 차례로 고른다(예전: 첫 간격만 재고 0.4% 안만 받아
+    //   1296·1644 를 고정 줄 간격으로 넣었다). 한 줄 문단은 다음 블록 위까지가 그 줄 간격(+ 문단 아래 간격)이다: 같은 방식으로 100~200% 안에서 고르고,
+    //   남는 나머지(12 HU 안)는 문단 아래 간격으로 둔다(예전: 160·130·100% 가운데 드는 것 + 나머지는 아래 간격 — 150% 가 130% + 240 이 되었다).
+    // 표 칸 안(squeeze)은 예전 길 그대로(사용자 결정 2026-12-18 — 표 크기가 같으면 칸 안 줄 간격은 합격): 칸 글 높이가 바뀌면 한/글이 행 높이를 다시 맞춰 표 아래 본문이 움직인다
+    const exact = !squeeze;
+    const lastTop = (n > 1 ? (exact ? topOf(p.lines[n - 1]) : p.top + p.pitch * (n - 1)) : p.top) + drift;
+    const avail = nextTop - lastTop;                   // 마지막 줄이 쓸 수 있는 높이
+    let lineType = 'FIXED', line, slot, byFormula = false;
+    const plainNext = nb && nb.kind === 'para' && !nb.make && !hosts.has(nb) && !nb.squares;
+    if (n > 1) {
+      const gaps = p.lines.slice(1).map((l, k) => l.y - p.lines[k].y);
+      const same = p.lines.every(l => l.size === size);
+      // [hwpx-cowork] 2026-12-18 표 칸 안도 같은 공식(사용자 지시 '문서 전체'): 칸 줄 사이 간격 ± 12 HU 안의 비율(예전: 평균 간격 / 크기가 정수 ± 0.4% 안일 때만 — 1296 → 고정 1296, 1310 → 131%)
+      const pct = exact || ctx.hwpGrid ? (same ? pickPct(size, gaps, 50, 300) : null) : (same && Math.abs(p.pitch / size * 100 - R(p.pitch / size * 100)) <= 0.4 && p.pitch / size >= 1 && p.pitch / size <= 3 ? R(p.pitch / size * 100) : null);
+      if (pct && squeeze) { const m = (ctx.cellPcts ||= new Map()); const k = m.get(size) || new Map(); k.set(pct, (k.get(pct) || 0) + n); m.set(size, k); }
+      if (pct) { lineType = 'PERCENT'; line = pct; slot = size * line / 100; byFormula = exact; }
+      else { line = R(exact ? gaps.reduce((a, g) => a + g, 0) / gaps.length : p.pitch); slot = line; }
+    } else {
+      // 다음 블록이 글 문단일 때만(표·표를 붙인 문단이면 PDF 의 다음 위 = 표 테두리라 줄 간격 밖의 여백이 섞인다 — 예전 길)
+      // 다음이 표 등이면 간격에 그 개체의 바깥 여백이 섞여 비율을 잴 수 없다 — 예전 길. 같은 글자 모양 문단의 비율을 빌리는 길은 시험했다가 뺐다
+      //   (이 문서는 같은 모양의 제목이 150·160·170% 로 갈린다 — 맞는 문단 2 늘고 틀린 문단 19 생김)
+      let pct = exact && plainNext ? pickPct(size, [avail], 100, 200, 5) : null;   // 한 줄 문단은 근거가 간격 하나뿐 — 5 의 배수만(158% 같은 값은 다음 줄의 글자 크기 차이가 섞인 것)
+      // [hwpx-cowork] 2026-12-18 표 칸 안 한 줄 문단: 같은 칸 다음 문단까지 간격 ± 12 HU 로 비율을 고르고(70~200%, 5 의 배수), 간격이 없으면(칸 마지막 문단)
+      //   이 문서 칸 문단에서 PDF 로 잰 같은 크기 비율의 최빈값 — 그 줄이 칸 안 남은 높이에 들어갈 때만(행이 늘지 않게). 예전: 늘 100%
+      // [hwpx-cowork] 2026-12-18 다음이 표(또는 표를 붙인 문단)면 간격 = 줄 간격 + 표 바깥 위 여백(한/글 기본 0.5mm = 141 HU — 정답지 '1) …' 12pt 150%: PDF 1944 = 1800 + 144)
+      if (exact && ctx.hwpGrid && !pct && nb && !plainNext && process.env.PDF2_LS_TBL !== '0') pct = pickPct(size, [avail - 141], 100, 200, 5);
+      let prior = null;
+      if (squeeze && ctx.hwpGrid && !pct) {
+        if (plainNext && !lastOne) pct = pickPct(size, [avail], 70, 200, 5);
+        if (pct) { const m = (ctx.cellPcts ||= new Map()); const k = m.get(size) || new Map(); k.set(pct, (k.get(pct) || 0) + 1); m.set(size, k); }
+        else prior = cellPrior?.(size) ?? null;
+      }
+      byFormula = pct != null && exact;
+      // 칸 마지막 문단의 마지막 줄 간격은 칸 높이·가운데 맞춤에 들지 않는다(위 실측 — 다시 인쇄에서 y·쪽 그대로) → 남은 높이와 무관하게 빌린다
+      const room = squeeze && lastOne && ctx.hwpGrid ? Infinity : avail + 1;
+      const fit = pct ?? (prior != null && size * prior / 100 <= room ? prior : null) ?? [docPct, 130, 100].find(v => size * v / 100 <= avail + 1);
+      if (fit) { lineType = 'PERCENT'; line = fit; slot = size * fit / 100; }
+      else { line = Math.max(1, R(avail)); slot = line; }
+    }
+    const tabs = p.tabs?.length ? doc.tabPr(p.tabs) : 0;
+    // [hwpx-cowork] 2026-12-17 한/글 2022 실측(시험 문서 95쪽 인쇄): 글머리 글자 폭 = Latin-1 코드(U+00A1 등) 반각 · 사용자 영역 U+F0xx 1em. 기호 글꼴 글머리는 이제 symbolPua 로 U+F0xx(원본 코드)라 1em
+    const headSym = !!p.head && SYMBOL_FACE.test(resolveFont(p.head.run.font, ctx.fonts.get(p.head.run.font) || {}).face);
+    const headChar = p.head && (headSym ? symbolPua(p.head.char) : p.head.char);
+    const hc = headChar ? headChar.codePointAt(0) : 0;
+    // 2026-12-18 시험 문서 27쪽 '·'(U+00B7, 맑은 고딕): 한/글은 0.5em 으로 잡는다(widthAdjust −336 이 글 시작을 글머리 + 264 로 — 다시 인쇄로 확인) — Latin-1 까지 반각
+    const halfHead = !!headChar && hc < 0x100;   // 기호 글꼴 글머리는 symbolPua 로 사용자 영역 U+F0xx — 1em(시험 문서 51쪽 'Ÿ' 실측, 원본 U+F0A7 와 같은 꼴)
+    // 글머리 글자도 원본처럼 문단 글꼴(첫 보통 글자의 글꼴)로 — Wingdings 글머리를 한/글이 스스로 대신 그린다
+    const plainRun = headSym && SELF_FALLBACK_FACE.test(resolveFont(p.head.run.font, ctx.fonts.get(p.head.run.font) || {}).face)
+      && p.lines.flatMap(l => l.segs.flatMap(s => s.runs)).find(r => !TYPE3(r.font) && !SYMBOL_FACE.test(resolveFont(r.font, ctx.fonts.get(r.font) || {}).face));
+    // [hwpx-cowork] 2026-12-18 Type3 글머리(1쪽 '- 2024년 …' 의 '-' — 정답 휴먼명조 굵게·영문 HCI Poppy): 문단 첫 이름 있는 글꼴·굵게 + HFT 영문 글꼴(예전: 이름 없는 글꼴 → 함초롬돋움)
+    const t3Named = p.head && TYPE3(p.head.run.font) && p.lines.flatMap(l => l.segs.flatMap(s => s.runs)).find(r => !TYPE3(r.font) && !SYMBOL_FACE.test(resolveFont(r.font, ctx.fonts.get(r.font) || {}).face));
+    const headRun = p.head && (t3Named ? { ...p.head.run, font: t3Named.font, bold: p.head.run.bold || t3Named.bold, latinFace: text.hftOf(p.head.run) } : p.head.run);
+    const bullet = p.head ? doc.bullet({ char: headChar, cp: text.cpOf(plainRun ? { ...headRun, font: plainRun.font } : headRun, 0), widthAdjust: p.head.gap - (halfHead ? p.head.size / 2 : p.head.size) })   // 한/글 2022 실측: 반각 글머리는 0.5em
+      : p.icon ? doc.bullet({ image: p.icon.bin, textOffset: p.icon.off }) : 0;
+    if (bullet) ctx.stats.bullets = (ctx.stats.bullets || 0) + 1;
+    const runs = [];
+    let pp;
+    // 왼쪽 세로 막대 = 문단 왼쪽 테두리(자리 공식은 위 '문단 꾸밈' 주석)
+    let nextGap = Math.max(0, avail - slot);   // 12 HU 안 나머지도 남긴다 — 다음 블록이 PDF 에서 잰 자리에 놓인다(지우면 본문 줄 y 같음 401 → 368)
+    // [hwpx-cowork] 2026-12-18 문단 아래 간격이 이 문단 줄 간격의 정수 배(± 12 HU)면 원본은 같은 모양의 빈 문단이다(정답지: next 0 → 1800 = 12pt 150% 빈 줄) — 빈 문단으로 쓴다
+    // [hwpx-cowork] 2026-12-18 칸 안 문단 아래 간격: 한/글 줄 높이 공식(정답지 lineseg 실측 — 줄 높이 = 크기 + (비율 − 100)% × 크기 를 4 HU 로 반올림: 11pt 150% → 1652,
+    //   10pt 135% → 1352, 9pt 135% → 1216)으로 이 문단 끝을 셈하고, 다음 문단 위까지 나머지가 12 HU(PDF 기준선 칸) 안이면 0(정답지 칸 문단 next 0)
+    if (squeeze && ctx.hwpGrid && lineType === 'PERCENT') {
+      const hp = size + Math.round(size * (line - 100) / 400) * 4;
+      const r = nextTop - (p.top + drift + hp * n);
+      if (Math.abs(r) <= LINE_Q) nextGap = 0;
+    }
+    let blank = 0;
+    if (exact && ctx.hwpGrid && process.env.PDF2_LS_BLANK !== '0' && lineType === 'PERCENT' && !p.bar && nextGap >= slot - LINE_Q) {
+      const k = Math.round(nextGap / slot);
+      if (k >= 1 && k <= 3 && Math.abs(nextGap - k * slot) <= LINE_Q) { blank = k; nextGap = Math.max(0, nextGap - k * slot); }
+    }
+    const edge = p.bar ? { border: doc.bf({ left: ['SOLID', X.borderWidth(p.bar.w), p.bar.color] }),
+      boff: [R(region.x0 - p.bar.x), 0, R(b.top + drift - p.bar.y0), R(p.bar.y1 - (lastTop + slot + nextGap))] } : {};
+    if (p.bar) ctx.stats.leadBars = (ctx.stats.leadBars || 0) + 1;
+    if (p.natural && !squeeze && ctx.wrap !== 'keep') {
+      // 자동 줄바꿈 문단: 줄을 이어 한 문단으로(줄 끝이 낱말 경계면 빈칸, 낱말 가운데면 그대로). 폭·여백·자간이 원본과 같으면 한/글이 같은 자리에서 꺾는다.
+      // 줄 잇기 빈칸: 한/글 PDF 는 줄 끝 빈칸을 싣지 않는다. 남은 자리가 다음 줄 첫 글자보다 넓으면 낱말 단위로 꺾인 줄(빈칸).
+      // 남은 자리가 한 글자보다 좁으면 낱말 단위·글자 단위 어느 쪽인지 그 줄만으로는 모른다 — 문단의 다른 꺾임에 낱말 단위 증거가 있거나,
+      // 꺾임이 하나뿐이면 낱말 단위로 본다(정답지: 본문의 긴 문단 121개 중 107개가 어절 단위 KEEP_WORD). 꺾임이 둘 넘는데 모두 한 글자보다
+      // 좁고 빈칸이 늘어나 있지 않으면 글자 단위(BREAK_WORD) 문단이다.
+      const joins = p.lines.map((l, k) => {
+        if (!k) return null;
+        const pl = p.lines[k - 1];
+        if (pl.endSpace) return 'space';
+        const cs = l.segs[0].chars, room = region.x1 - pl.x1;
+        if (!cs?.length) return 'tight';
+        return room >= cs[0].w || pl.stretched ? 'word' : 'tight';
+      });
+      // 글자 단위로 볼 증거는 꺾임 셋 이상이 모두 빠듯할 때만 — 둘뿐이면 어절 단위 문단도 우연히 그렇다(시험 문서 53쪽 '교육방식을 다양한' 빈칸이 빠져 줄이 다시 흐름)
+      const charWrap = joins.filter(Boolean).length >= 3 && joins.every(j => j == null || j === 'tight');
+      const joinSpace = joins.map(j => (j == null ? '' : j === 'tight' && charWrap ? '' : ' '));
+      const midWord = joinSpace.slice(1).some(s => !s);
+      // 글머리표 문단은 글 시작이 원본과 정확히 같아 여유가 없다 — 한/글의 글자 폭이 원본보다 조금만 넓어도 줄 끝 낱말이 넘어가 줄이 는다(시험 문서 61쪽).
+      // 오른쪽으로 5pt 여유를 준다(한글 한 글자 폭보다 작아 낱말이 더 들어오지는 않는다). 음수 오른쪽 여백도 한/글이 받는다.
+      // 오른쪽 여백: 가장 긴 줄 끝이 영역 끝에서 1em 안이면 원본은 영역 끝에서 꺾였다 → 0 (예전: 그 줄 끝 + 0.2pt 로 빠듯해 끝 낱말이 넘어갔다)
+      const gapR = region.x1 - Math.max(p.rightEdge, ...p.lines.map(l => l.x1));
+      const right = p.head ? gapR - 500 : (gapR < size ? 0 : Math.max(0, gapR - 20));
+      // [hwpx-cowork] 2026-12-17 최소 공백(문단 condense): 한/글은 양쪽 맞춤 줄의 빈칸을 늘리기만 한다 — 원본의 꺾인 줄(마지막 줄 빼고) 빈칸이 제 폭보다
+      //   좁으면 원본 문단에 최소 공백이 있었다(그만큼 빈칸을 줄여 낱말을 더 넣었다). 그 비를 문단 condense 로(한/글 2022 실측: 시험 문서 95쪽 —
+      //   condense 0 이면 '경기'가 다음 줄로 넘어가 줄이 하나 늘고 쪽이 넘쳤다). 관찰한 만큼만 준다(더 주면 원본보다 낱말이 더 들어갈 수 있다).
+      let condense = 0;
+      if (p.align === 'JUSTIFY') {
+        const fs = ctx.text.opt.fontSpace;
+        const rs = p.lines.slice(0, -1).flatMap(l => (l.spaceFit || []).map(([adv, half, own]) => adv / Math.max(1, fs ? own : half)));
+        if (rs.length >= 2) { const shrink = 1 - Math.min(...rs); if (shrink > 0.02) condense = Math.min(75, Math.ceil(shrink * 100) + 1); }
+      }
+      pp = doc.pp({ align: p.align, left: p.left, indent: p.indent || 0, right, line, lineType, next: nextGap, keepWord: !midWord, bullet, condense, ...edge });
+      if (condense) ctx.stats.condensed = (ctx.stats.condensed || 0) + 1;
+      p.lines.forEach((l, k) => runs.push(...text.lineRuns(l, { lead: joinSpace[k], extra: k ? '' : e })));
+      ctx.stats.naturalParas++;
+    } else {
+      // [hwpx-cowork] 2026-12-18 고침 cell-HU: 표 칸(한/글 PDF) 여러 줄 문단은 줄 끝이 칸 끝에 닿으면 양쪽 맞춤 그대로(정답지 JUSTIFY 89 곳이 LEFT 였다)
+      let align = p.align === 'JUSTIFY' && !(p.cell && p.hwpGrid) ? 'LEFT' : p.align;      // 줄을 PDF 자리에서 나눴으므로 왼쪽 맞춤(양쪽 맞춤은 자동 줄바꿈일 때만)
+      // [hwpx-cowork] 2026-12-18 고침 X-para: 한 줄 왼쪽 맞춤 문단은 양쪽 맞춤으로(한/글 기본값 — 정답지 2쪽 '□ …' 한 줄 문단 넷. 한 줄은 마지막 줄이라 찍힌 꼴은 같다)
+      if (n === 1 && align === 'LEFT' && !p.tabs?.length && p.hwpGrid) align = 'JUSTIFY';
+      pp = doc.pp({ align, left: p.left, indent: p.indent || 0, right: p.rightGap || 0, line, lineType, next: nextGap, tab: tabs, squeeze: squeeze || !!(p.centered && (p.left || p.rightGap)) || (n === 1 && !p.tabs?.length), bullet, ...edge });
+      p.lines.forEach((l, k) => runs.push(...text.lineRuns(l, { tabs: !!p.tabs?.length, lead: k ? '\n' : '', extra: k ? '' : e })));
+    }
+    out.push(X.para(runs, pp, { pageBreak: pb }));
+    for (let k = 0; k < blank; k++) out.push(X.para([X.run(null, doc.cp({ size: R(size) }))], doc.pp({ align: 'JUSTIFY', left: p.left, line, lineType })));
+    if (blank) ctx.stats.blankParas = (ctx.stats.blankParas || 0) + blank;
+    cursor = lastTop + slot + Math.max(0, avail - slot);
+  });
+  return out;
+}
+
+// ---------- 용지 ----------
+// 한/글 용지 크기(HWPUNIT). 한/글 2022 실측: PDF 로 인쇄하면 MediaBox 를 pt 정수로 버려 적는다(A4 59528×84188 → [0 0 595 841]).
+// 그래서 PDF 크기가 표준 용지보다 작고 1pt 안이면 그 용지의 정확한 HU 로 둔다(가로 놓기도).
+const PAPERS = { A3: [84188, 119055], A4: [59528, 84188], A5: [41952, 59528], B4: [72852, 103180], B5: [51592, 72852], Letter: [61200, 79200], Legal: [61200, 100800] };
+export function paperHU(w, h) {
+  for (const [name, [pw, ph]] of Object.entries(PAPERS)) for (const [a, b] of [[pw, ph], [ph, pw]]) {
+    if (w <= a + 5 && a - w < 100 && h <= b + 5 && b - h < 100) return { W: a, H: b, paper: name };
+  }
+  return { W: R(w), H: R(h), paper: null };
+}
+
+// [hwpx-cowork] 2026-12-18 한/글 2022 PDF 실측(시험 문서 원본 HWPX ↔ 원본 PDF, 사용자 지시 '표 크기가 비례해 잘못 그려지는 것은 변환 버그 — 다 고쳐'):
+//   한/글은 용지(A4 59528×84188 HU)를 pt 정수로 버린 MediaBox(595×841) 안에 600dpi 장치 칸(12 HU) 수 = 내림(MediaBox HU / 12) 로 줄여 그린다 —
+//   선·상자·그림(그리기)은 그 축척이 걸린 자리(쪽 왼쪽 위가 원점: 표 위 선 29412 → 29379.9, 아래 선 47820 → 47767.7 = × 0.99891 = 84096/84188),
+//   글자는 걸리지 않은 자리(정답 문단 기준선과 PDF 기준선 차이가 쪽 위·아래 모두 −5~−6 HU 로 같다)에 찍는다. 그래서 그리기 좌표만 용지 HU 로 되돌린다
+//   (예전: 표 폭 −25~−34 · 높이 −0.1% 로 작아지고 다시 인쇄하면 또 줄어 쪽 아래로 갈수록 표 선이 −84 HU 까지 올라갔다). 표준 용지 크기 PDF 에만.
+function unscaleDrawings(scene, stats) {
+  const { W, H, paper } = paperHU(scene.width, scene.height);
+  if (!paper) return;
+  const dw = Math.floor(scene.width / 12) * 12, dh = Math.floor(scene.height / 12) * 12;
+  const sx = W / dw, sy = H / dh;
+  if (Math.abs(sx - 1) > 0.003 || Math.abs(sy - 1) > 0.003 || (sx === 1 && sy === 1)) return;
+  // 글자가 12 HU 칸 위에 있어야(한/글 2022: 글자는 축척 없이 장치 칸에 찍음) — 한/글 2014 PDF 처럼 쪽 전체(글자까지)에 축척 행렬이 걸린 PDF 는
+  //   글자도 같은 축척이라 그리기만 되돌리면 둘이 어긋난다(시험 문서: 1pt 86.0 → 82.7%) — 그대로 둔다
+  const ys = scene.chars.filter(c => c.c && c.c.trim()).map(c => c.y);
+  if (ys.length < 5 || ys.filter(y => Math.abs(y / 12 - Math.round(y / 12)) < 0.02).length < 0.9 * ys.length) return;
+  const pt = q => { q[0] *= sx; q[1] *= sy; };
+  const bx = b => { if (b) { b.x0 *= sx; b.x1 *= sx; b.y0 *= sy; b.y1 *= sy; } };
+  const seen = new Set();
+  const once = (o, f) => { if (o && !seen.has(o)) { seen.add(o); f(o); } };
+  for (const p of scene.paths) {
+    for (const sub of p.subs || []) {
+      for (const q of sub.pts || []) once(q, pt);
+      for (const g of sub.segs || []) for (const k of ['a', 'b', 'c1', 'c2']) once(g[k], pt);
+    }
+    once(p.box, bx); once(p.clip, bx);
+    if (p.lw) p.lw *= Math.sqrt(sx * sy);
+  }
+  for (const im of scene.images) {
+    once(im.box, bx); once(im.clip, bx);
+    if (im.m) im.m = [im.m[0] * sx, im.m[1] * sy, im.m[2] * sx, im.m[3] * sy, im.m[4] * sx, im.m[5] * sy];
+  }
+  (stats.unscale ||= { sx, sy, pages: 0 }).pages++;
+}
+
+// [hwpx-cowork] 2026-12-18 나중에 그린 불투명 채움에 덮인 글자는 보이지 않는 글자다 — 뺀다(시험 문서 장 표지: 그림자 사각형에 든 'Ⅰ' 이 흰 사각형에 덮여 있다.
+//   예전엔 그 글자가 본문 글로 나와 틀 안 왼쪽에 작은 'Ⅰ' 이 보였다). 무늬·반투명 채움과 작은 조각(3pt 아래)은 덮개로 보지 않는다.
+function dropCoveredChars(scene, stats) {
+  const covers = scene.paths.filter(p => p.fill && !p.pattern && (p.alpha ?? 1) >= 0.999 && p.box.x1 - p.box.x0 >= 300 && p.box.y1 - p.box.y0 >= 300);
+  if (!covers.length) return;
+  const inBox = (b, x0, y0, x1, y1) => !b || (b.x0 <= x0 + 1 && b.x1 >= x1 - 1 && b.y0 <= y0 + 1 && b.y1 >= y1 - 1);
+  const before = scene.chars.length;
+  scene.chars = scene.chars.filter(c => {
+    if (c.z == null || c.vertical) return true;
+    const x0 = Math.min(c.x, c.x + (c.w || 0)), x1 = Math.max(c.x, c.x + (c.w || 0)), y0 = c.y - 0.7 * c.size, y1 = c.y;
+    return !covers.some(p => p.z > c.z && inBox(p.box, x0, y0, x1, y1) && inBox(p.clip, x0, y0, x1, y1));
+  });
+  if (scene.chars.length < before) stats.coveredChars = (stats.coveredChars || 0) + before - scene.chars.length;
+}
+
+// ---------- 표 ----------
+function tableXml(ctx, g, mt = 0) {
+  const { doc } = ctx;
+  const colW = g.xs.slice(1).map((v, i) => v - g.xs[i]), rowH = g.ys.slice(1).map((v, i) => v - g.ys[i]);
+  const rows = rowH.map(() => []);
+  const tiny = doc.cp({ size: 100 });
+  // [hwpx-cowork] 2026-12-18 칸 문단 줄 간격 비율의 이웃 근거: 칸마다·표마다 PDF 로 잰 비율(여러 줄 문단의 줄 사이, 같은 칸 다음 문단까지의 간격 ± 12 HU) 최빈값.
+  //   칸 마지막 한 줄 문단은 줄 간격이 PDF 에 보이지 않는다(한/글은 칸 안 가운데 맞춤에 마지막 줄 간격을 넣지 않는다 — 이 PDF 칸 2773 개 below − above 가 ±20 HU 안)
+  //   → 같은 칸 → 같은 표 → 문서 칸 문단 차례로 같은 크기의 잰 비율을 빌린다.
+  const tally = (m, size, v, n) => { const k = m.get(size) || new Map(); k.set(v, (k.get(v) || 0) + n); m.set(size, k); };
+  const modeOf = (m, size) => { const k = m?.get(size); return k ? [...k].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0] : null; };
+  const tPcts = new Map(), cPcts = new Map();
+  if (ctx.hwpGrid) for (const c of g.cells) {
+    const m = new Map(); cPcts.set(c, m);
+    (c.paras || []).forEach((q, i) => {
+      const n = q.lines.length;
+      if (n > 1 && q.lines.every(l => l.size === q.size)) { const v = pickPct(q.size, q.lines.slice(1).map((l, k) => l.y - q.lines[k].y), 50, 300); if (v) { tally(m, q.size, v, n); tally(tPcts, q.size, v, n); } }
+      const nx = c.paras[i + 1];
+      if (n === 1 && nx) { const v = pickPct(q.size, [nx.top - q.top], 70, 200, 5); if (v) { tally(m, q.size, v, 1); tally(tPcts, q.size, v, 1); } }
+    });
+  }
+  for (const c of [...g.cells].sort((a, b) => a.r - b.r || a.c - b.c)) {
+    const cellPrior = size => modeOf(cPcts.get(c), size) ?? modeOf(tPcts, size) ?? modeOf(ctx.cellPcts, size);
+    const B = c.borders;
+    const bf = doc.bf({ left: X.borderOf(B.l), right: X.borderOf(B.r), top: X.borderOf(B.t), bottom: X.borderOf(B.b),
+      fill: tone(c.fill, c.alpha), hatch: c.hatch || null, image: (c.imageBmp && c.imageBmp()) || c.image || null,
+      slash: c.slash ? [c.slash.double ? 'DOUBLE_SLIM' : 'SOLID', X.borderWidth(c.slash.lw), c.slash.color] : null, backSlash: c.backSlash ? [c.backSlash.double ? 'DOUBLE_SLIM' : 'SOLID', X.borderWidth(c.backSlash.lw), c.backSlash.color] : null });
+    const w = c.x1 - c.x0, h = c.y1 - c.y0;
+    const sd = c.side || 0, sl = c.sideL ?? sd;   // 왼쪽 여백 sl 은 칸 왼쪽에 붙은 글의 시작까지(page.js cell-HU)
+    let paras, valign = 'CENTER', margin = [sl, sd, 0, 0];
+    if (c.paras?.length) {
+      const blocks = c.paras.map(p => ({ kind: 'para', para: p, top: p.top, x0: p.lines[0].x0 }));
+      const firstTop = c.paras[0].top, last = c.paras.at(-1), lastLine = last.lines.at(-1);
+      const contentBottom = topOf(lastLine) + lastLine.size;
+      const above = firstTop - c.y0, below = c.y1 - contentBottom;
+      const centered = Math.abs(above - below) <= Math.max(150, 0.45 * c.paras[0].size) || above < 0;
+      if (centered) {
+        // 가운데 맞춤: 내용 높이 = 첫 줄 위 ~ 마지막 줄 글자 아래. 마지막 줄 자리는 글자 높이만큼만.
+        // [hwpx-cowork] 2026-12-18 시험 문서 38→39쪽: 위아래 안 여백 = 남는 높이 안에서 한/글 기본 0.5mm(141 HU)까지 — 가운데 맞춤이라 글 자리는 그대로다.
+        //   한/글은 쪽 끝에서 행을 나눌 때 '위 여백 + 첫 줄'이 들어가야 나눈다: 여백이 0 이면 원본이 행째 다음 쪽으로 넘긴 행을 쪽 끝에서 나눴다
+        //   36 = 한/글이 잡는 내용 높이와 어림의 차이 여유(여백이 행을 늘리지 않게 — 26·39·46쪽 실측)
+        if (c.cs >= 1 && !c.image) { const vm = Math.max(0, Math.min(141, Math.floor((h - (contentBottom - firstTop)) / 2) - 36)); margin = [sl, sd, vm, vm]; }
+        paras = flow(ctx, { x0: c.x0 + sl, x1: c.x1 - sd, y0: firstTop, y1: contentBottom }, blocks, { docPct: 100, squeeze: true, tailFill: true, cellPrior });
+      } else {
+        valign = 'TOP';
+        margin = [sl, sd, Math.max(0, above), 0];
+        paras = flow(ctx, { x0: c.x0 + sl, x1: c.x1 - sd, y0: firstTop, y1: Math.min(c.y1, contentBottom) }, blocks, { docPct: 100, squeeze: true, tailFill: true, cellPrior });
+      }
+    } else paras = [X.para([X.run(null, tiny)], doc.pp({ line: 100, lineType: 'FIXED' }))];
+    rows[c.r].push(X.cell(paras, c.c, c.r, w, h, bf, { cs: c.cs, rs: c.rs, valign, margin, header: c.r < (g.headerRows || 0) }));
+  }
+  ctx.stats.tables++;
+  ctx.stats.cells += g.cells.length;
+  ctx.stats.diagonals += g.cells.filter(c => c.slash || c.backSlash).length;
+  ctx.stats.hatchCells += g.cells.filter(c => c.hatch).length;
+  // 떠 있는 표(원본 한/글 문서의 꼴: 위아래 배치·세로는 문단 기준·가로는 단 기준) — 자리는 흐름이 정한다
+  return ({ vo = 0, ho = 0, below = 0, inline = false, wrap = 'TOP_AND_BOTTOM', side = 0 } = {}) => X.table(doc, rows, colW, rowH, inline ? { repeatHeader: !!g.headerRows } : { wrap, repeatHeader: !!g.headerRows,
+    // 겹침 허용: 한/글 2022 실측 — 허용하지 않으면 칸 위에 얹힌 그림(아이콘)을 피해 표를 아래로 옮긴다(대조 문서 2쪽 20pt). PDF 는 이미 겹친 그대로다.
+    p: X.pos({ treat: 0, vrel: 'PARA', hrel: 'COLUMN', vo, ho, flow: 1, overlap: 1 }), margin: [side, side, inline ? 0 : mt, inline ? below : Math.max(below, mt)] });
+}
+
+// ---------- 떠 있는 개체 ----------
+// 개체의 위 차례 = 그 개체에서 가장 나중에 그린 조각(그림 덩이는 여러 조각) — 겹친 글과의 앞뒤는 이것으로 본다
+const zTop = f => { const zs = (f.items || []).map(d => d.z ?? d.path?.z).filter(z => z != null); return zs.length ? Math.max(f.z ?? 0, ...zs) : (f.z ?? 0); };
+// 겹침 차례(zOrder) = PDF 그리기 차례. 글상자는 보통 글 앞 층이지만, PDF 가 그 글보다 나중에 그린 조각(그 글 자리를 덮는 크기)이 있으면
+// (장 표지의 흰 상자에 가려진 작은 장 번호) 글상자를 글 뒤 층으로 내리고 덮는 개체를 그 위 차례에 둔다 — 본문 글·다른 글상자는 그대로 위.
+// 순위는 1000 걸음(차트가 낱 개체로 돌아갈 때 그 사이에 넣는다).
+const partBox = d => d.path?.box || d.box || d;
+function rankFloats(list, base = 0, step = 1000) {
+  list = [...list];
+  for (const b of list) {
+    if (b.kind !== 'textbox' || b.z == null) continue;
+    const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, area = (b.x1 - b.x0) * (b.y1 - b.y0);
+    for (const f of list) {
+      if (f === b || f.kind === 'textbox' || f.kind === 'textart') continue;
+      const parts = f.items?.length ? f.items : [f];
+      const cover = parts.filter(d => { const z = d.z ?? d.path?.z, q = partBox(d);
+        return z > b.z && Math.min(q.x0, q.x1) < cx && Math.max(q.x0, q.x1) > cx && Math.min(q.y0, q.y1) < cy && Math.max(q.y0, q.y1) > cy &&
+          Math.abs((q.x1 - q.x0) * (q.y1 - q.y0)) >= area; }).map(d => d.z ?? d.path?.z);
+      if (cover.length) { b.back = true; f.zKey = Math.max(f.zKey ?? -Infinity, Math.max(...cover)); }
+    }
+  }
+  const order = list.map(f => ({ f, k: f.zKey ?? (f.z ?? 0) })).sort((a, c) => a.k - c.k);
+  order.forEach((o, i) => { o.f.rank = base + (i + 1) * step; });
+  return order;
+}
+async function floatXml(ctx, f, org = null) {
+  const { doc, text, stats } = ctx;
+  // 한/글 2022 실측: 머리말 안의 '종이 기준' 개체는 (왼쪽 여백, 위 여백)만큼, 꼬리말 안은 (왼쪽 여백, 꼬리말 영역 위)만큼 밀려 그려진다 — 그만큼 빼서 준다.
+  const P = org ? (x, y) => X.paperPos(x - org.x, y - org.y) : X.paperPos;
+  const w = f.x1 - f.x0, h = f.y1 - f.y0;
+  // 표 위에 놓인 개체(칸 안 아이콘·그림)는 글 앞으로 — 글 뒤로 두면 칸 배경에 가린다
+  const o = { z: f.rank ?? Math.min(R(f.z ?? 0), 60000), wrap: f.front ? 'IN_FRONT_OF_TEXT' : 'BEHIND_TEXT' };
+  if (f.kind === 'rect') {
+    stats.shapes++;
+    const ratio = f.radius ? Math.min(50, R(f.radius / Math.max(1, Math.min(w, h)) * 100)) : 0;
+    // 작은 상자 안의 글 한 조각(장 번호 배지 등) = 글이 든 상자: 글 자리는 상자 안 여백으로
+    const t = f.text;
+    // 글 자리는 상자의 안 여백(왼쪽·위)으로 준다 — 한/글 2022 는 글상자 안 '한 줄로 입력' 문단의 왼쪽 여백을 쓰지 않았다(실측: 글이 상자 왼쪽 끝에 붙음)
+    const paras = t ? [X.para(text.lineRuns(t), doc.pp({ line: R(t.size * 1.2), lineType: 'FIXED', squeeze: true }))] : undefined;
+    if (t) stats.textBoxes++;
+    return X.rect(doc, w, h, { ...o, fill: tone(f.fill, f.alpha), hatch: f.hatch, line: f.stroke ? { color: f.stroke, lw: f.lw, dash: f.dash } : null, ratio, paras, valign: 'TOP',
+      margin: t ? [R(Math.max(0, t.x0 - f.x0)), 0, R(Math.max(0, topOf(t) - f.y0)), 0] : undefined, p: P(f.x0, f.y0) });
+  }
+  if (f.kind === 'line') {
+    stats.shapes++;
+    const x0 = Math.min(f.x0, f.x1), y0 = Math.min(f.y0, f.y1);
+    // 이중선(표 밖)은 그린 대로 가는 선 두 개
+    if (f.double) {
+      const d = f.sep / 2, h = Math.abs(f.y1 - f.y0) < Math.abs(f.x1 - f.x0);
+      return [-d, d].map(k => (h ? X.line(doc, f.x0, f.y0 + k, f.x1, f.y1 + k, { ...o, color: f.color, lw: f.lw0, p: P(x0, y0 + k) })
+        : X.line(doc, f.x0 + k, f.y0, f.x1 + k, f.y1, { ...o, color: f.color, lw: f.lw0, p: P(x0 + k, y0) }))).join('');
+    }
+    return X.line(doc, f.x0, f.y0, f.x1, f.y1, { ...o, color: f.color, lw: f.lw, dash: f.dash, p: P(x0, y0) });
+  }
+  if (f.kind === 'ellipse') { stats.shapes++; return X.ellipse(doc, w, h, { ...o, fill: tone(f.fill, f.alpha), line: f.stroke ? { color: f.stroke, lw: f.lw } : null, p: P(f.x0, f.y0) }); }
+  if (f.kind === 'polygon') {
+    stats.shapes++;
+    return X.polygon(doc, w, h, f.pts.map(p => [p[0] - f.x0, p[1] - f.y0]), { ...o, fill: tone(f.fill, f.alpha), line: f.stroke ? { color: f.stroke, lw: f.lw } : null, p: P(f.x0, f.y0) });
+  }
+  if (f.kind === 'art') {
+    // 덩이의 경로(와 함께 묶인 직선 도형)를 SVG 한 장으로 그려 그림 하나로
+    const paths = [];
+    for (const d of f.items) {
+      if (d.kind === 'art') paths.push(d.path);
+      else if (d.src) { if (!paths.includes(d.src)) paths.push(d.src); }
+    }
+    if (!paths.length || w < 10 || h < 10) return '';
+    const key = crypto.createHash('sha1').update(JSON.stringify(paths.map(p => [p.fill, p.stroke, R(p.lw), p.subs.map(s => s.segs.map(g => [R(g.a[0] - f.x0), R(g.a[1] - f.y0), R(g.b[0] - f.x0), R(g.b[1] - f.y0)]))]))).digest('hex');
+    let bin = ctx.artCache.get(key);
+    const pad = inkPad(paths);
+    if (!bin) {
+      const svg = artSvg(paths, { x0: f.x0 - pad, y0: f.y0 - pad, x1: f.x1 + pad, y1: f.y1 + pad });
+      const px = Math.min(1600, Math.max(8, (w + 2 * pad) / 100 * 3));
+      try { bin = doc.bin((await svgToPng(svg, px)).png); } catch { stats.artFailed++; return ''; }
+      ctx.artCache.set(key, bin);
+      stats.artImages++;
+    }
+    stats.pictures++;
+    return X.pic(doc, bin, w + 2 * pad, h + 2 * pad, { ...o, p: P(f.x0 - pad, f.y0 - pad) });
+  }
+  if (f.kind === 'image') {
+    const r = f.image.bin;
+    if (!r) return '';
+    stats.pictures++;
+    return X.pic(doc, r.bin, r.box.x1 - r.box.x0, r.box.y1 - r.box.y0, { ...o, p: P(r.box.x0, r.box.y0) });
+  }
+  if (f.kind === 'chart') {
+    const bin = await chartBin(ctx, f);
+    if (!bin) {
+      // 차트 그림을 못 지으면 낱 개체로 — 겹침 차례는 그 안에서 다시 PDF 차례로(차트 자리 순위 바로 아래)
+      const fb = f.fallback.map(o => ({ ...o, front: f.front || o.front }));
+      const order = rankFloats(fb, (f.rank ?? 1000) - 1000, 1);
+      return (await Promise.all(order.map(x => floatXml(ctx, x.f, org)))).join('');
+    }
+    stats.pictures++; stats.charts = (stats.charts || 0) + 1;
+    return X.pic(doc, bin, w, h, { ...o, p: P(f.x0, f.y0) });
+  }
+  if (f.kind === 'textbox') {
+    stats.textBoxes++;
+    const l = f.line, size = l.size;
+    const pp = doc.pp({ line: R(size * 1.2), lineType: 'FIXED', squeeze: true });
+    const extra = f.pageNumber ? X.pageNumber() : '';
+    const runs = f.pageNumber ? [X.run(null, text.cpOf(l.segs[0].runs[0], 0), extra)] : text.lineRuns(l);
+    return X.rect(doc, w + R(size * 0.8), R(size * 1.2), { z: o.z, wrap: f.back ? 'BEHIND_TEXT' : 'IN_FRONT_OF_TEXT', paras: [X.para(runs, pp)], valign: 'TOP', p: P(f.x0, f.y0) });
+  }
+  if (f.kind === 'textart') {
+    stats.textArt++;
+    const r = f.rot, font = resolveFont(r.font, ctx.fonts.get(r.font) || {});
+    const g = org ? { ...f, x0: f.x0 - org.x, x1: f.x1 - org.x, y0: f.y0 - org.y, y1: f.y1 - org.y } : f;
+    return X.textArt(doc, g, { angle: r.angle, text: r.text, face: font.face, color: r.color, z: 60002 });
+  }
+  return '';
+}
+
+/**
+ * PDF → HWPX.  opts: { pages?: [0부터 쪽 번호], split?: 'auto'|false(펼침쪽 나누기) }
+ * 돌려줌 { bytes, stats, model } — model 은 시험용(쪽마다 PDF 에서 잰 글 줄 자리).
+ */
+export async function pdfToHwpx(bytes, opts = {}) {
+  const t0 = Date.now();
+  const pdf = await openPdf(bytes);
+  let ctxGlyphs = null;
+  const doc = new X.Doc();
+  const stats = { sourcePages: pdf.pages, pages: 0, tables: 0, cells: 0, diagonals: 0, hatchCells: 0, shapes: 0, pictures: 0, artImages: 0, artFailed: 0, textBoxes: 0, textArt: 0,
+    paragraphs: 0, naturalParas: 0, headers: 0, footers: 0, master: 0, headerItems: 0, imagesFailed: 0, spreads: 0, unknownFonts: new Set(), ms: {} };
+  const binCache = new Map();
+  const raws = [];
+  const want = opts.pages ? new Set(opts.pages) : null;
+  try {
+    const meta = await pdf.meta();
+    const hancom = opts.drawOrder !== false && process.env.PDF2_DRAW_ORDER !== '0' && isHancomPdf(meta);
+    for (let i = 0; i < pdf.pages; i++) {
+      if (want && !want.has(i)) continue;
+      const scene = await pdf.page(i);
+      if (hancom && opts.unscale !== false && process.env.PDF2_UNSCALE !== '0') unscaleDrawings(scene, stats);
+      if (process.env.PDF2_COVERED !== '0') dropCoveredChars(scene, stats);
+      const raw = rawPage(scene);
+      for (const im of raw.images) {
+        try { im.bin = await imageBin(im, doc, binCache); im.hash = im.bin?.hash; } catch { im.bin = null; }
+        if (!im.bin) stats.imagesFailed++;
+        // 펼침쪽 가운데를 걸친 그림은 반쪽 조각 둘을 지금 만들어 둔다(쪽을 나눈 뒤에는 그림 자료를 다시 읽지 못한다)
+        if (im.bin && raw.width > raw.height * 1.25 && im.bin.box.x0 < raw.width / 2 - 100 && im.bin.box.x1 > raw.width / 2 + 100) {
+          try {
+            im.binL = await imageBin({ ...im, cut: { lo: 0, hi: raw.width / 2, dx: 0 } }, doc, binCache);
+            im.binR = await imageBin({ ...im, cut: { lo: raw.width / 2, hi: raw.width, dx: 0 } }, doc, binCache);
+          } catch { im.binL = im.binR = null; }
+        }
+        delete im.get;
+      }
+      raw.images = raw.images.filter(im => im.bin);
+      scene.release();
+      raws.push(raw);
+    }
+    stats.ms.read = Date.now() - t0;
+    stats.drawOrder = { hancom, pages: 0, furn: 0, body: 0 };
+    // 펼침쪽 나누기: 가로 쪽 대부분이 펼침쪽이면 나눈다
+    const wide = raws.filter(p => p.width > p.height * 1.25);
+    const spread = opts.split !== false && wide.length && wide.filter(isSpread).length >= 0.6 * wide.length;
+    let pages = [];
+    for (const p of raws) {
+      if (spread && p.width > p.height * 1.25 && isSpread(p)) { pages.push(...splitSpread(p)); stats.spreads++; } else pages.push(p);
+    }
+    const ctx = { doc, stats, fonts: pdf.fonts, artCache: new Map(), wrap: opts.wrap || 'auto' };
+    // 대체 글꼴 폭 보정: PDF 글꼴마다·언어 칸마다 정해진 장평 비(fontfit.js — 줄·문단마다 바꾸지 않는다)
+    // [hwpx-cowork] 2026-12-18 시험 문서(42쪽 줄 바꿈 → 쪽 밀림): 한/글이 만든 PDF 의 알려진 글꼴(같은 이름의 한/글 글꼴로 되돌아가는 것)은 폭 보정을 하지 않는다 —
+    // PDF 의 글자 폭이 곧 한/글이 그 글꼴로 그린 폭이다. 맑은 고딕 굵게의 영문은 한/글이 굵은 글꼴 파일(malgunbd) 폭으로 그려 보통 글꼴 폭 표와 5% 달랐고,
+    // 보정이 장평 105% 를 넣어 두 번 넓어졌다(원본 HWPX 는 100%). 대체 글꼴(표에 없는 글꼴 → 함초롬돋움 등)·다른 프로그램의 PDF 는 예전대로 보정한다.
+    const fit = opts.fontFit === false ? null : fontFit(raws, name => { const f = resolveFont(name, pdf.fonts.get(name) || {}); return hancom && f.known ? null : f.face; });
+    if (fit) stats.fontFit = fit.report;
+    // [hwpx-cowork] 2026-12-18 W(숫자 폭): 한/글 PDF 의 알려진 글꼴은 한/글이 '보통 글꼴 파일' 폭으로 글자를 늘어놓는다(굵게도 — fontfit.js 머리말 실측).
+    // PDF 에 실린 굵은 글꼴의 폭(W 표 — 맑은 고딕 굵게 숫자 0.579em)은 그 진행(0.551em)보다 넓어, 자간을 거기서 재면 -5% 로 읽혀 숫자·괄호가 5% 좁게 다시 찍혔다
+    // (정답지 자간 0). 자간을 잴 때의 '원래 진행'(c.lw)을 대상 글꼴 표의 폭 × 크기 × 장평으로 둔다. 글자 자리·폭(c.w)은 그대로.
+    if (hancom && opts.layoutWidth !== false) {
+      const known = new Map();
+      for (const p of pages) for (const c of p.chars || []) {
+        if (c.space || !c.c || [...c.c].length !== 1 || !(c.size > 0)) continue;
+        if (!known.has(c.font)) { const f = resolveFont(c.font, pdf.fonts.get(c.font) || {}); known.set(c.font, f.known && !TYPE3(c.font) ? f.face : null); }
+        const face = known.get(c.font);
+        const t = face ? targetAdvance(face, c.c) : null;
+        if (t > 0) c.lw = t / 1000 * c.size * (c.hscale || 100) / 100;
+      }
+    }
+    ctx.text = makeText(doc, pdf.fonts, stats, fit, isHancomPdf(meta) ? learnHft(raws) : new Map());
+    ctx.glyphs = ctxGlyphs = await openGlyphs(bytes);
+    const { buildLines, relDoc } = await import('./text.js');
+    relDoc.reset();   // [hwpx-cowork] 2026-12-18 relsz: 문서마다 새로 배운다
+    // 같은 종이 크기끼리 한 구역
+    const groups = [];
+    for (const p of pages) {
+      const g = groups.at(-1);
+      if (g && Math.abs(g.w - p.width) <= 320 && Math.abs(g.h - p.height) <= 320) { g.pages.push(p); g.w = Math.max(g.w, p.width); g.h = Math.max(g.h, p.height); }
+      else groups.push({ w: p.width, h: p.height, pages: [p] });
+    }
+    const sections = [], masters = [], model = [];
+    for (const g of groups) {
+      const { W, H } = paperHU(g.w, g.h);
+      const lines = g.pages.map(p => buildLines(p.chars));
+      // 그리기 차례 근거: 한/글이 인쇄한 PDF 이고 펼침쪽을 나누지 않은 묶음만(끄기 opts.drawOrder=false · PDF2_DRAW_ORDER=0)
+      const drawOrder = hancom && !g.pages.some(p => p.part != null);
+      splitFurniture(g.pages, lines, { drawOrder });
+      if (drawOrder) for (const p of g.pages) if (p.drawOrder) {
+        stats.drawOrder.pages++; stats.drawOrder.furn += p.drawOrder.furn; stats.drawOrder.body += p.drawOrder.body;
+        if (process.env.PDF2_ORDER_DEBUG) console.error('차례', p.index + 1, JSON.stringify(p.drawOrder));
+      }
+      // 배경으로 간 글 조각을 쪽 글자에서 뺀다
+      g.pages.forEach(p => {
+        if (!p.bgSegs?.size) return;
+        const gone = new Set();
+        for (const l of p.textLines) for (const s of l.segs) if (p.bgSegs.has(s)) for (const c of s.chars) gone.add(c);
+        p.chars = p.chars.filter(c => !gone.has(c));
+      });
+      const structs = g.pages.map(p => structure(p));
+      // 빈칸 폭 꼴(useFontSpace): 원본 빈칸 진행이 '글자 크기 절반'(한/글 기본)에 가까운 쪽이 많으면 0
+      { const v = g.pages.reduce((a, p) => [a[0] + (p.spaceVotes?.[0] || 0), a[1] + (p.spaceVotes?.[1] || 0)], [0, 0]);
+        ctx.text.opt.fontSpace = v[0] > v[1] ? 0 : 1; stats.spaceVotes = v; }
+      // 본문 영역: 모든 쪽의 흐름 블록(글 줄·표)이 차지하는 범위
+      let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+      for (const s of structs) {
+        for (const l of s.lines) { bx0 = Math.min(bx0, l.x0); bx1 = Math.max(bx1, l.x1); by0 = Math.min(by0, topOf(l)); by1 = Math.max(by1, l.y + 0.6 * l.size); }
+        for (const t of s.tables) { bx0 = Math.min(bx0, t.x0); bx1 = Math.max(bx1, t.x1); by0 = Math.min(by0, t.y0); by1 = Math.max(by1, t.y1); }
+      }
+      // 본문 왼쪽·오른쪽(2026-12-17 사용자 지시 — 여백은 정확히): PDF 에 여백 값이 없다. 잉크 끝(표 테두리·본문 밖으로 나간 표)이 아니라
+      // 들여쓰기 없는 글 줄의 시작(가장 왼쪽 무리)·양쪽 맞춤 줄의 끝(가장 오른쪽 무리)으로 정한다. 한/글 PDF 는 좌표를 0.12pt(12 HU) 격자로 내리고
+      // 한/글 여백 입력은 0.1mm 단위라, 그 값을 0.1mm 격자에 맞춘다(시험 문서: 5664 → 20.0mm = 5669, 53856 → 5669). 무리가 없으면 예전 잉크 끝.
+      const edgeOf = (vals, low) => {
+        const v = vals.filter(Number.isFinite).sort((a, b) => (low ? a - b : b - a));
+        for (let i = 0; i < v.length; i++) {
+          const grp = v.filter(x => Math.abs(x - v[i]) <= 15);
+          if (grp.length >= 3) return grp.sort((a, b) => a - b)[grp.length >> 1];
+        }
+        return null;
+      };
+      const MM = 7200 / 25.4, snapMM = v => { const s = Math.round(Math.round(v / MM * 10) / 10 * MM); return Math.abs(s - v) <= 30 ? s : null; };
+      const allLines = structs.flatMap(s => s.lines);
+      const tL = edgeOf(allLines.map(l => l.x0), true), tR = edgeOf(allLines.map(l => l.x1), false);
+      const mL = tL != null ? snapMM(tL) : null, mR = tR != null ? snapMM(W - tR) : null;
+      stats.margins = { textLeft: tL, textRight: tR, left: mL, right: mR };
+      if (bx0 === Infinity) { bx0 = 0.1 * W; bx1 = 0.9 * W; by0 = 0.1 * H; by1 = 0.9 * H; }
+      const inkL = bx0, inkR = bx1;
+      bx0 = Math.max(0, Math.floor(bx0)); by0 = Math.max(0, Math.floor(by0));
+      bx1 = Math.min(W, Math.ceil(bx1) + 100); by1 = Math.min(H, Math.ceil(by1) + 200);
+      // 글 줄 끝과 잉크 끝이 250 HU 안에서 맞는 쪽만(맞지 않으면 그 쪽 글이 본문 끝까지 가지 않는 문서 — 예전 잉크 끝)
+      if (mL != null && Math.abs(tL - inkL) <= 250 && mL < bx1) bx0 = mL; else stats.margins.left = null;
+      if (mR != null && Math.abs(tR - inkR) <= 250 && W - mR > bx0) bx1 = W - mR; else stats.margins.right = null;
+      // [hwpx-cowork] 2026-12-18 사용자 지시 '머리글·본문·꼬리글로 용지 여백을 HU 까지 정확히' — 한/글 2022 실측(artifacts/pdf2-margin-20261218, 숨은 한/글 시험지):
+      // 한/글 PDF 는 글자를 600dpi 장치 좌표(12 HU 칸)에 찍는다. 쪽 첫 줄(문단 위 간격 없는 첫 줄)의 기준선 칸 = rh((위 여백 + 머리말)/12) + rh(0.85 × 글자 크기/12)
+      // (rh = 반올림, .5 는 올림) — 그래서 쪽 첫 줄 칸들의 다수결로 '위 여백 + 머리말'을 12 HU 창 안으로 좁히고, 한/글 여백 입력 단위(mm — 저장은 버림 HU)로 고른다.
+      // 머리말 글이 없는 문서는 위 여백·머리말의 나눔이 PDF 에 남지 않는다 — 머리말 10mm 로 둔다(보이는 결과는 합만 정한다).
+      const rh = v => Math.floor(v + 0.5), mmHU = mm => Math.floor(mm * MM);
+      const grid = hancom && allLines.length >= 10 && allLines.filter(l => Math.abs(l.y / 12 - Math.round(l.y / 12)) < 0.02).length >= 0.9 * allLines.length;
+      ctx.hwpGrid = grid;   // 줄 간격 HU 규칙(flow·tableXml)은 한/글 12 HU 칸 PDF 에만 — 다른 PDF(PowerPoint 로 만든 시험 PDF)는 예전 길
+      const pickHU = (lo, hi, prefer = []) => {
+        for (const v of prefer) if (v >= lo && v <= hi) return v;
+        for (let mm = 0; mm <= 1000; mm++) { const v = mmHU(mm / 10); if (v >= lo && v <= hi) return v; }
+        return Math.round((lo + hi) / 2);
+      };
+      let bodyTop = null;
+      if (grid) {
+        const ks = new Map();
+        for (const s of structs) {
+          const fl = s.lines.reduce((a, l) => (!a || l.y < a.y ? l : a), null);
+          if (!fl || s.tables.some(t => t.y0 < topOf(fl))) continue;
+          const k = Math.round(fl.y / 12) - rh(0.85 * Math.round(fl.size / 50) * 50 / 12);
+          ks.set(k, (ks.get(k) || 0) + 1);
+        }
+        const [k] = [...ks].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0] || [];
+        if (k != null) {
+          const lo = 12 * k - 6, hi = 12 * k + 5;
+          bodyTop = pickHU(lo, hi, Array.from({ length: 61 }, (_, mm) => mmHU(mm) + mmHU(10)));
+          stats.margins.bodyTop = { k, lo, hi, value: bodyTop, pages: ks.get(k) };
+        }
+      }
+      const region = { x0: bx0, x1: bx1, y0: bodyTop ?? by0, y1: by1 };
+      // 줄 간격의 흔한 비율(한 줄 문단의 줄 간격으로 쓴다)
+      const pcts = new Map();
+      const bodyParas = structs.map(s => {
+        // 표를 사이에 두고 줄 묶음을 가른다
+        const marks = s.tables.map(t => t.y0).sort((a, b) => a - b);
+        const chunks = [[]];
+        let k = 0;
+        for (const l of s.lines) { while (k < marks.length && topOf(l) >= marks[k]) { chunks.push([]); k++; } chunks.at(-1).push(l); }
+        return chunks.flatMap(c => paragraphs(c, bx0, bx1, { grid }));
+      });
+      for (const ps of bodyParas) for (const p of ps) if (p.lines.length > 1) { const v = R(p.pitch / p.size * 100); if (Math.abs(p.pitch / p.size * 100 - v) <= 0.4) pcts.set(v, (pcts.get(v) || 0) + p.lines.length); }
+      const docPct = [...pcts].sort((a, b) => b[1] - a[1])[0]?.[0] || 160;
+      // 문단 꾸밈(한/글 2022 실측 — artifacts/pdf2hwpx-ref7-20261217/probe/mk-border.mjs):
+      //  · 문단 바로 왼쪽의 가는 세로 막대 = 문단 왼쪽 테두리. 선 x = 본문 왼쪽 − offsetLeft(문단 왼쪽 여백과 무관), 위 = 문단 위 − offsetTop,
+      //    아래 = 문단 위 + 줄 높이 합 + 문단 아래 간격 + offsetBottom.
+      //  · 한 줄 제목 바로 왼쪽의 작은 도안 = 그림 글머리표. 그림은 글자 크기(1em) 정사각으로 문단 왼쪽 여백 자리, 위 = 기준선 − 0.85 × 글자 크기에 그려지고
+      //    글은 왼쪽 여백 + 1em + textOffset 에서 시작한다.
+      for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        for (const p of bodyParas[i]) {
+          if (p.head || p.centered || (p.align !== 'LEFT' && p.align !== 'JUSTIFY') || p.lines[0].segs.length > 1) continue;
+          const f = p.lines[0], h = f.size, x = f.x0, top = p.top, last = p.lines.at(-1);
+          // 막대: 가는 세로 채움 상자 또는 굵은 세로 선
+          const asBar = o => {
+            if (o.kind === 'rect' && o.fill && o.fill !== '#FFFFFF' && !o.stroke && !o.hatch && !o.text && o.x1 - o.x0 < h / 3 && o.y1 - o.y0 > 3 * (o.x1 - o.x0))
+              return { x: (o.x0 + o.x1) / 2, w: o.x1 - o.x0, y0: o.y0, y1: o.y1, color: o.fill };
+            if (o.kind === 'line' && Math.abs(o.x1 - o.x0) < 30 && o.color && o.color !== '#FFFFFF' && !o.dash && (o.lw || 0) >= 50 && o.lw < h / 3)
+              return { x: (o.x0 + o.x1) / 2, w: o.lw, y0: Math.min(o.y0, o.y1), y1: Math.max(o.y0, o.y1), color: o.color };
+            return null;
+          };
+          let bar = null;
+          const barOf = s.floats.find(o => {
+            const c = asBar(o);
+            if (!c || !(c.x < x && x - c.x <= 1.5 * h && c.y0 <= top + h / 2 && c.y1 >= last.y - h / 2 && c.y1 - c.y0 < last.y - top + 1.5 * h && c.y1 - c.y0 >= 0.8 * h)) return false;
+            bar = c; return true;
+          });
+          if (barOf) { p.bar = bar; s.floats.splice(s.floats.indexOf(barOf), 1); continue; }
+          if (p.lines.length !== 1) continue;
+          // 도안: 글 바로 왼쪽, 줄 높이 안의 작은 조각들(그림 경로·원·다각형·짧은 선)
+          const hits = s.floats.filter(o => ['art', 'ellipse', 'polygon', 'line', 'rect'].includes(o.kind) && !o.text && !o.hatch &&
+            o.x0 >= x - 2.2 * h && o.x1 <= x && Math.min(o.y0, o.y1) >= top - h / 3 && Math.max(o.y0, o.y1) <= top + h * 4 / 3 &&
+            Math.abs(o.x1 - o.x0) <= 1.5 * h && Math.abs(o.y1 - o.y0) <= 1.5 * h);
+          if (!hits.length || hits.length > 32) continue;
+          const ix0 = Math.min(...hits.map(o => Math.min(o.x0, o.x1))), ix1 = Math.max(...hits.map(o => Math.max(o.x0, o.x1)));
+          const iy0 = Math.min(...hits.map(o => Math.min(o.y0, o.y1))), iy1 = Math.max(...hits.map(o => Math.max(o.y0, o.y1)));
+          if (ix1 - ix0 < h / 3 || iy1 - iy0 < h / 3 || x - ix0 < 0.8 * h || x - ix1 > h) continue;
+          const paths = [];
+          let whole = true;
+          for (const o of hits) {
+            if (o.kind === 'art') { for (const d of o.items) { const q = d.kind === 'art' ? d.path : d.src; if (!q) whole = false; else if (!paths.includes(q)) paths.push(q); } }
+            else if (o.src) { if (!paths.includes(o.src)) paths.push(o.src); }
+            else whole = false;
+          }
+          if (!whole || !paths.length) continue;
+          // 도안을 글자 크기 정사각(왼쪽 = 도안 왼쪽, 위 = 글 위)에 그린다. 도안이 그 밖으로 나가면 그만큼 넓힌 정사각(한/글이 1em 으로 줄여 그린다)
+          // 그림 왼쪽·위는 도안의 잉크(경로 상자 + 선 굵기의 반)에 맞춘다 — 경로 상자에 맞추면 가장자리 획의 반이 잘린다.
+          // 문단 왼쪽 여백은 0 아래로 내리지 않으므로 그림 왼쪽은 본문 왼쪽보다 왼쪽으로 가지 않는다.
+          const pad = inkPad(paths), kx0 = Math.max(Math.min(bx0, ix0), ix0 - pad);
+          const y0 = Math.min(top, iy0 - pad), side = Math.max(h, Math.max(top + h, iy1 + pad) - y0, ix1 + pad - kx0);
+          const box = { x0: kx0, y0, x1: kx0 + side, y1: y0 + side };
+          let bin;
+          try { bin = doc.bin((await svgToPng(artSvg(paths, box), Math.min(256, Math.max(48, R(side / 100 * 6))))).png); } catch { continue; }
+          p.icon = { bin, off: (x - kx0) - h };
+          p.left = Math.max(0, kx0 - bx0); p.indent = 0;
+          for (const o of hits) s.floats.splice(s.floats.indexOf(o), 1);
+          stats.iconBullets = (stats.iconBullets || 0) + 1;
+        }
+      }
+      // 바탕쪽·머리말·꼬리말
+      // 한/글 2022 실측(artifacts/pdf2hwpx-ref7-20261217/probe): 머리말 안 '종이 기준' 개체는 (왼쪽 여백, 위 여백)만큼, 꼬리말 안 개체는 (왼쪽 여백,
+      // 꼬리말 영역 위)만큼 밀리고 꼬리말 개체는 그 영역 위로 올라가지 못한다. 바탕쪽·본문은 그대로다. 머리말·꼬리말의 글은 영역 위에서부터 흐른다.
+      // → 위 여백 0(머리말 높이 = 본문 위)으로 두고 머리말 개체는 왼쪽 여백만 뺀다.
+      const tiny = doc.cp({ size: 100 }), hold = doc.pp({ line: 100, lineType: 'FIXED' });
+      const { clusters } = await import('./vector.js');
+      const emit = async (list, org) => {
+        const order = rankFloats(list);
+        if (process.env.PDF2_EMIT_DEBUG) console.error('emit', order.map(o => [o.f.kind, o.k, o.f.front ? 'F' : 'B', Math.round(o.f.x0), Math.round(o.f.y0)].join(':')).join(' '));
+        return (await Promise.all(order.map(o => floatXml(ctx, o.f, org)))).join('');
+      };
+      const HORG = { x: bx0, y: 0 };
+      const floatsOf = (b) => {
+        const fl = [];
+        for (const o of b.boxes || []) fl.push({ kind: 'rect', ...o });
+        for (const o of b.rules || []) fl.push({ kind: 'line', ...o });
+        for (const o of b.diags || []) fl.push({ kind: 'line', ...o });
+        for (const o of b.hatches || []) fl.push({ kind: 'rect', x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1, hatch: { style: o.style, color: o.color }, z: o.z });
+        for (const o of b.shapes || []) fl.push({ kind: o.kind, ...o, x0: o.box.x0, y0: o.box.y0, x1: o.box.x1, y1: o.box.y1 });
+        if (b.arts?.length) for (const grp of clusters(b.arts.map(a => ({ ...a.box, a })), 250)) {
+          fl.push({ kind: 'art', x0: Math.min(...grp.map(i => i.x0)), y0: Math.min(...grp.map(i => i.y0)), x1: Math.max(...grp.map(i => i.x1)), y1: Math.max(...grp.map(i => i.y1)), z: Math.min(...grp.map(i => i.a.z)), items: grp.map(i => ({ kind: 'art', path: i.a })) });
+        }
+        for (const o of b.images || []) fl.push({ kind: 'image', ...o.box, z: o.z, image: o });
+        for (const o of b.rot || []) fl.push({ kind: 'textart', x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1, rot: o });
+        return fl;
+      };
+      const byKind = items => { const b = {}; for (const e of items) if (e.kind !== 'seg') (b[e.kind] ||= []).push(e.o); return b; };
+      const textBox = (seg, line) => { const one = lineOf(line, [seg]); const zs = (seg.chars || []).map(c => c.z).filter(z => z != null); return { kind: 'textbox', x0: seg.x0, y0: topOf(one), x1: seg.x1, y1: topOf(one) + R(one.size * 1.2), z: zs.length ? Math.min(...zs) : 9000, line: one }; };
+      // 작은 상자(40pt 이하) 안에 통째로 든 글 조각은 그 상자의 글로 — 남은 조각을 돌려준다
+      const withBoxText = (floats, pairs) => pairs.filter(pr => {
+        const l = lineOf(pr.line, [pr.seg]), t = topOf(l);
+        const box = floats.find(f => f.kind === 'rect' && !f.text && !f.hatch && f.fill && f.x1 - f.x0 <= 4000 && f.y1 - f.y0 <= 4000 &&
+          pr.seg.x0 >= f.x0 - 30 && pr.seg.x1 <= f.x1 + 30 && t >= f.y0 - 100 && l.y <= f.y1 + 30);
+        if (box) { box.text = l; return false; }
+        return true;
+      });
+      // 쪽 꾸밈 항목 → 떠 있는 개체(도형·그림·글맵시 + 글은 상자 글 또는 글상자)
+      const toFloats = (items, skip = null) => {
+        const fl = floatsOf(byKind(items));
+        for (const pr of withBoxText(fl, items.filter(e => e.kind === 'seg' && !(skip && skip.has(e))).map(e => ({ seg: e.seg, line: e.line })))) fl.push(textBox(pr.seg, pr.line));
+        return fl;
+      };
+      const isTop = b => b.y1 <= by0 + 50;
+      const inWidth = seg => seg.x0 >= bx0 - 50 && seg.x1 <= bx1 + 50;
+      const furn = g.pages.map(p => p.furn || []);
+      const nPages = g.pages.length;
+      // 쪽 번호: 같은 자리의 글이 쪽이 d 늘 때 숫자도 d 는다(이웃 두 쪽 안에서) → 쪽 번호 필드. pageBase[i] = 그 쪽의 (번호 − i) — 달라지는 쪽에 '새 번호로 시작'.
+      // 앞에 0 을 붙인 표기('01')는 번호가 한 자리인 동안만 필드의 앞 글자로 나타낼 수 있다 — 아니면 글로 둔다.
+      const pageBase = new Array(nPages).fill(null);
+      {
+        const bySlot = new Map();
+        furn.forEach((list, i) => { for (const e of list) if (e.kind === 'seg') { if (!bySlot.has(e.slot)) bySlot.set(e.slot, []); bySlot.get(e.slot).push({ e, i, m: NUM.exec(e.seg.text.trim()) }); } });
+        for (const [slot, list] of bySlot) {
+          const nums = list.filter(x => x.m);
+          const hit = nums.filter(x => nums.some(y => y !== x && Math.abs(y.i - x.i) <= 2 && y.m[1] === x.m[1] && (y.m[3] || '') === (x.m[3] || '') && Number(y.m[2]) - Number(x.m[2]) === y.i - x.i));
+          if (!hit.length) continue;
+          // 같은 자리·같은 앞뒤 글의 숫자인데 이웃과 이어지지 않는 것 = 번호를 새로 시작한 쪽
+          for (const x of nums) if (!hit.includes(x) && hit.some(y => y.m[1] === x.m[1] && (y.m[3] || '') === (x.m[3] || ''))) hit.push(x);
+          const padded = hit.some(x => x.m[2].length > 1 && x.m[2][0] === '0');
+          if (padded && !(hit.every(x => x.m[2].length === 2) && Math.max(...hit.map(x => Number(x.m[2]))) <= 9)) continue;
+          for (const x of hit) { x.e.seg.pageNum = { before: x.m[1], after: x.m[3] || '', pad: padded ? '0' : '' }; x.e.seg.alignRight = slot.startsWith('XR'); x.e.seg.alignCenter = slot.startsWith('XC'); pageBase[x.i] ??= Number(x.m[2]) - x.i; }
+        }
+      }
+      const pageNo = [];
+      { let cur = 1; for (let i = 0; i < nPages; i++) { if (pageBase[i] != null && pageBase[i] + i >= 1) cur = pageBase[i]; pageNo.push(cur + i); } }
+      const start = pageNo[0] || 1;
+      // 가족(채운 상자와 그 안의 것)을 한 단위로 본다. 열쇠 = 모습(색·글)까지 — 쪽 번호 필드가 된 자리는 쪽마다 같은 것
+      const keyOf = e => (e.kind === 'seg' ? (e.seg.pageNum ? 'PN|' + e.slot : e.slot + '|' + e.seg.text) : e.sig);
+      const families = furn.map(list => {
+        const m = new Map();
+        for (const e of list) { if (!m.has(e.root)) m.set(e.root, []); m.get(e.root).push(e); }
+        return [...m].map(([root, members]) => ({ band: root.band, members, key: [keyOf(root), ...members.filter(e => e !== root).map(keyOf).sort()].join('>') }));
+      });
+      // 바탕쪽 = 본문 옆·본문 높이에 걸친 꾸밈 가운데 구역의 모든 쪽(또는 모든 홀수 쪽·모든 짝수 쪽)에 똑같이 있는 것. 쪽·장마다 바뀌는 것은 그 쪽 머리말의 개체로.
+      const backKeys = families.map(l => new Set(l.filter(f => f.band === 'back').map(f => f.key)));
+      const isOdd = i => pageNo[i] % 2 === 1;
+      const masterType = f => {
+        if (f.band !== 'back') return null;
+        if (backKeys.every(k => k.has(f.key))) return 'BOTH';
+        for (const odd of [true, false]) if (backKeys.some((k, i) => isOdd(i) === odd) && backKeys.every((k, i) => (isOdd(i) === odd) === k.has(f.key))) return odd ? 'ODD' : 'EVEN';
+        return null;
+      };
+      const masterIds = [];
+      for (const type of ['BOTH', 'ODD', 'EVEN']) {
+        const at = families.findIndex(l => l.some(f => masterType(f) === type));
+        if (at < 0) continue;
+        const fl = toFloats(families[at].filter(f => masterType(f) === type).flatMap(f => f.members));
+        if (!fl.length) continue;
+        masterIds.push(masters.length);
+        masters.push({ type, paras: [X.para([X.run(null, tiny, await emit(fl))], hold)] });
+        stats.master += fl.length;
+      }
+      // 머리말·꼬리말의 글: 조각마다 문단 하나 — 왼쪽 여백 = 조각 자리, 고정 줄 간격 = 다음 조각 위까지(같은 줄의 조각은 줄 높이 0 에 가깝게 겹쳐 놓인다).
+      // 본문 오른쪽 끝을 넘는 조각은 오른쪽 여백을 음수로 주어 한 줄에 둔다. 줄 위 = 기준선 − 0.85 × 글자 크기(고정 줄 간격이 작아도 같다).
+      const bandParas = (pairs, fx, y0, stops = []) => {
+        const items = pairs.map(({ seg, line }) => { const l = lineOf(line, [seg]); return { l, top: topOf(l) }; }).sort((a, c) => a.top - c.top || a.l.x0 - c.l.x0);
+        const gap0 = Math.max(1, items.length ? items[0].top - y0 : 100);
+        const out = [X.para([X.run(null, tiny, fx)], doc.pp({ line: gap0, lineType: 'FIXED' }))];
+        let cursor = y0 + gap0;
+        items.forEach((it, i) => {
+          const next = items[i + 1];
+          const h = next ? Math.max(1, next.top - cursor) : R(it.l.size * 1.2);
+          // 오른쪽 끝이 같은 쪽 번호, 또는 쪽 가운데보다 오른쪽에 있는 한 조각 글의 끝 바로 오른쪽(−0.5pt ~ 글자 크기 1em — 선은 가운데 좌표라 굵기만큼 여유)에서 세로로 그 줄에 걸친 개체가 시작하면
+          // (막대에 붙여 끝을 맞춘 머리말 글) = 오른쪽 맞춤
+          const abut = it.l.segs.length === 1 && it.l.x0 > (bx0 + bx1) / 2 &&
+            stops.some(b => b.x0 >= it.l.x1 - 50 && b.x0 - it.l.x1 <= Math.max(300, it.l.size) && b.y0 <= it.l.y && b.y1 >= it.top);
+          const right = it.l.segs[0].alignRight || abut;
+          // 가운데가 같은 쪽 번호('- 7 -' · '- 29 -') = 가운데 맞춤 — 꼬리말 하나로 모든 쪽의 번호가 제자리에 선다
+          const cx = (it.l.x0 + it.l.x1) / 2;
+          out.push(X.para(ctx.text.lineRuns(it.l), doc.pp(it.l.segs[0].alignCenter ? { align: 'CENTER', left: Math.max(0, 2 * cx - bx0 - bx1), right: Math.max(0, bx0 + bx1 - 2 * cx), line: h, lineType: 'FIXED' }
+            : right ? { align: 'RIGHT', right: bx1 - it.l.x1, line: h, lineType: 'FIXED' }
+            : { left: Math.max(0, it.l.x0 - bx0), right: Math.min(0, bx1 - it.l.x1 - 500), line: h, lineType: 'FIXED' })));
+          cursor += h;
+        });
+        return out;
+      };
+      // 머리말 = 본문 위 띠의 꾸밈 + 바탕쪽에 두지 못한(쪽·장마다 바뀌는) 꾸밈
+      const headOf = i => families[i].filter(f => f.band === 'top' || (f.band === 'back' && !masterType(f)));
+      const footOf = i => families[i].filter(f => f.band === 'bottom');
+      const keysOf = pick => g.pages.map((p, i) => pick(i).map(f => f.key).sort().join('\n'));
+      const headKeys = keysOf(headOf), footKeys = keysOf(footOf), footKeys0 = [...footKeys];
+      const runHeaders = headKeys.some(Boolean);
+      // 홀·짝 쪽으로 번갈아 다르면 홀수·짝수 머리말(꼬리말)로 — 새 것은 같은 쪽 종류의 앞 것과 다를 때만
+      const changes = (keys, step) => keys.reduce((n, k, i) => n + (i < step || k !== keys[i - step] ? 1 : 0), 0);
+      const headParity = runHeaders && changes(headKeys, 2) < changes(headKeys, 1);
+      const headerOf = async (i, type = 'BOTH') => {
+        const items = headOf(i).flatMap(f => f.members);
+        // 본문 위 띠 안, 본문 폭 안의 글(상자에 든 것이 아닌)은 머리말의 진짜 글, 나머지는 개체
+        const flowing = new Set(items.filter(e => e.kind === 'seg' && e.root === e && e.band === 'top' && inWidth(e.seg) && isTop(e.box)));
+        stats.headers++;
+        return `<hp:ctrl><hp:header id="${doc.nid() % 100000}" applyPageType="${type}">${X.sublist(bandParas([...flowing].map(e => ({ seg: e.seg, line: e.line })), await emit(toFloats(items, flowing), HORG), 0, items.filter(e => e.kind !== 'seg').map(e => e.box)))}</hp:header></hp:ctrl>`;
+      };
+      // 꼬리말 영역 위 = 아래 띠 꾸밈의 가장 높은 자리 바로 위(= 종이 높이 − 아래 여백 − 꼬리말 높이). 본문과 겹치면 꼬리말을 만들지 않고 그 쪽의 개체로 둔다.
+      const bottoms = g.pages.flatMap((p, i) => footOf(i).flatMap(f => f.members));
+      let bottomM = Math.min(Math.max(0, H - by1), 1000), footerM = 0, footTop = null;
+      if (bottoms.length) {
+        const top = Math.min(...bottoms.map(e => e.box.y0)) - 50, last = Math.max(...bottoms.map(e => (e.kind === 'seg' ? e.line.y + R(0.3 * e.line.size) : e.box.y1)));
+        if (top >= by1 - 200) { footTop = top; bottomM = Math.max(0, Math.min(1000, H - last - 100)); footerM = H - bottomM - footTop; }
+      }
+      // [hwpx-cowork] 2026-12-18 쪽 번호만 있는 아래 띠(가운데 '- n -' 또는 'n') = 한/글 '쪽 번호 매기기'(원본 한/글 문서의 꼴 — 꼬리말이 아니다).
+      // 한/글 2022 실측: 쪽 번호 기준선 = 용지 높이 − 아래 여백 − (0.24 × 쪽 번호 글자 크기 − 7.5) — 꼬리말 크기와 무관, 가로는 본문 가운데, 글자는 '쪽 번호' 글자 스타일.
+      // 그래서 쪽 번호 칸에서 아래 여백을 12 HU 창으로 좁혀 mm 로 고르고, 꼬리말은 모든 본문(글 줄 아래 = 기준선 + 0.15 × 크기)이 드는 가장 큰 mm 로 둔다.
+      let pageNumCtrl = null;
+      if (grid && bodyTop != null && bottoms.length && bottoms.every(e => e.kind === 'seg' && e.seg.pageNum && e.seg.alignCenter)) {
+        const sides = new Set(bottoms.map(e => `${e.seg.pageNum.before.trim()}|${e.seg.pageNum.after.trim()}`));
+        const side = sides.size === 1 ? { '-|-': '-', '|': '' }[[...sides][0]] : undefined;
+        const ys = new Set(bottoms.map(e => Math.round(e.line.y / 12))), sizes = new Set(bottoms.map(e => Math.round(e.line.size / 50) * 50));
+        if (side != null && ys.size === 1 && sizes.size === 1) {
+          const dev = [...ys][0], S = [...sizes][0], c = 0.24 * S - 7.5;
+          const bottom = pickHU(Math.ceil(H - c - 12 * dev - 6 - 1.5), Math.floor(H - c - 12 * dev + 6 + 1.5));
+          let low = 0;
+          for (const s of structs) { for (const l of s.lines) low = Math.max(low, l.y + 0.15 * l.size + 6); for (const t of s.tables) low = Math.max(low, t.y1 + 6); }
+          let footer = 0;
+          for (let mm = 60; mm >= 0; mm--) if (H - bottom - mmHU(mm) >= low) { footer = mmHU(mm); break; }
+          const e0 = bottoms[0];
+          if (!doc.styles.length) doc.styles.push({ name: '바탕글', eng: 'Normal', pp: 0, cp: 0 });
+          doc.styles.push({ name: '쪽 번호', eng: 'Page Number', type: 'CHAR', pp: 0, cp: ctx.text.cpOf(e0.seg.runs[0], 0) });
+          pageNumCtrl = `<hp:ctrl><hp:pageNum pos="BOTTOM_CENTER" formatType="DIGIT" sideChar="${side}"/></hp:ctrl>`;
+          footTop = null; bottomM = bottom; footerM = footer;
+          stats.margins.pageNum = { dev, size: S, bottom, footer, contentLow: Math.round(low) };
+        }
+      }
+      // 꼬리말이 없는 쪽(표지·장 표지)은 꼬리말을 바꾸지 않고 그 쪽에서 감춘다(원본 한/글 문서의 꼴 — '감추기'). 앞쪽 쪽들이 비었으면 첫 꼬리말을 첫 쪽에 둔다.
+      const firstFoot = footKeys.findIndex(Boolean);
+      const footHide = footKeys.map(k => footTop != null && firstFoot >= 0 && !k);
+      const footSrc = footKeys.map((k, i) => { if (k) return i; let j = i; while (j >= 0 && !footKeys[j]) j--; return j >= 0 ? j : firstFoot; });
+      for (let i = 0; i < footKeys.length; i++) if (!footKeys[i] && firstFoot >= 0) footKeys[i] = footKeys[footSrc[i]];
+      const footParity = footTop != null && changes(footKeys, 2) < changes(footKeys, 1);
+      const footerOf = async (i, type = 'BOTH') => {
+        const items = footOf(i).flatMap(f => f.members);
+        const flowing = new Set(items.filter(e => e.kind === 'seg' && e.root === e && e.seg.x0 >= bx0 - 50));
+        stats.footers++;
+        return `<hp:ctrl><hp:footer id="${doc.nid() % 100000}" applyPageType="${type}">${X.sublist(bandParas([...flowing].map(e => ({ seg: e.seg, line: e.line })), await emit(toFloats(items, flowing), { x: bx0, y: footTop }), footTop, items.filter(e => e.kind !== 'seg').map(e => e.box)))}</hp:footer></hp:ctrl>`;
+      };
+      if (process.env.PDF2_FURN_DEBUG != null) families.forEach((l, i) => console.error('쪽', i + 1, '본문', g.pages[i].bodyBox && [g.pages[i].bodyBox.y0, g.pages[i].bodyBox.y1].map(v => (v / 100).toFixed(1)), 'top', l.filter(f => f.band === 'top').length, 'bottom', l.filter(f => f.band === 'bottom').length, 'back', l.filter(f => f.band === 'back').length, '바탕쪽감', l.filter(f => masterType(f)).length, '| back:', JSON.stringify(l.filter(f => f.band === 'back').map(f => f.key.replace(/\|/g, ' ').slice(0, 46) + ' ×' + backKeys.filter(k => k.has(f.key)).length))));
+      if (process.env.PDF2_FURN_DEBUG != null) console.error('꼬리말 열쇠', footKeys.map(k => k.replace(/\n/g, ' ⏎ ')), '홀짝', footParity, '쪽 번호', pageNo);
+      const hdrM = bodyTop != null && !runHeaders && bodyTop >= mmHU(10) ? mmHU(10) : 0;
+      const sec = X.secPr({ pw: W, ph: H, left: bx0, right: Math.max(0, W - bx1), top: runHeaders ? 0 : (bodyTop ?? by0) - hdrM, header: runHeaders ? (bodyTop ?? by0) : hdrM,
+        bottom: bottomM, footer: footerM, masters: masterIds, pageStart: start !== 1 ? start : 0 });
+      // 쪽을 넘는 표(사용자 결정 2026-12-17 — 쪽 모양보다 '한 표'라는 정보가 중요하다): 쪽 맨 아래 표(그 아래 글 없음)와 다음 쪽 맨 위 표(그 위 글 없음)가
+      // 좌우 끝이 같고, 다음 쪽 표의 첫 행(들)이 앞 표의 제목 행과 칸 자리·글까지 같으면(= 한/글의 제목 줄 되풀이) 한 표로 잇는다.
+      // 되풀이된 제목 행은 빼고 제목 칸 표시 + 제목 줄 되풀이로 둔다(원본 한/글 문서의 꼴). 열 경계는 합친다. 다음 쪽은 쪽 나누기 없이 표 다음부터 흐른다 —
+      // 한/글이 표를 다시 나누므로 뒤 내용이 앞 쪽으로 올라갈 수 있다(같은 글꼴이 없으면 줄 높이를 HU 까지 맞출 수 없다 — 오류로 세지 않음).
+      const cellText = c => (c.paras || []).flatMap(p => p.lines.flatMap(l => l.segs.map(s => s.text))).join('').replace(/\s+/g, '');
+      const headerRows = (h, b) => {
+        // h 의 위 k 행과 b 의 위 k 행이 같은가(칸 자리 1pt 안·행 높이 1pt 안·글 같음, k 행 경계를 넘는 칸 없음) — 가장 큰 k
+        let best = 0;
+        for (let k = 1; k <= Math.min(4, h.ys.length - 1, b.ys.length - 2); k++) {
+          const ha = h.hdrCells.filter(c => c.r < k), hb = b.cells.filter(c => c.r < k);
+          if (!ha.length || ha.length !== hb.length || ha.some(c => c.r + c.rs > k) || hb.some(c => c.r + c.rs > k)) continue;
+          if (Math.abs((h.hdrYs[k] - h.hdrYs[0]) - (b.ys[k] - b.ys[0])) > 100) continue;
+          const same = hb.every(c => ha.some(d => d.r === c.r && d.rs === c.rs && Math.abs(d.x0 - c.x0) <= 100 && Math.abs(d.x1 - c.x1) <= 100 && cellText(d) === cellText(c)));
+          if (same && ha.some(c => cellText(c))) best = k;
+        }
+        return best;
+      };
+      const cont = new Array(g.pages.length).fill(null);       // cont[i] = 이 쪽 맨 위 표를 앞 쪽 표에 이었다 → { bottom: 이 쪽에서 표가 끝나는 자리 }
+      if (process.env.PDF2_JOIN_TABLES !== '0') for (let i = 0; i + 1 < g.pages.length; i++) {
+        const sa = structs[i], sb = structs[i + 1];
+        const a = sa.tables.length ? sa.tables.reduce((m, t) => (t.y1 > m.y1 ? t : m)) : null, b = sb.tables.length ? sb.tables.reduce((m, t) => (t.y0 < m.y0 ? t : m)) : null;
+        if (!a || !b) continue;
+        const below = bodyParas[i].some(p => p.top > a.y0) || sa.tables.some(t => t !== a && t.y0 >= a.y1 - 50);
+        const above = bodyParas[i + 1].some(p => p.top < b.y0) || sb.tables.some(t => t !== b && t.y0 < b.y0 + 50);
+        if (below || above || by1 - a.y1 > 2000 || Math.abs(a.x0 - b.x0) > 100 || Math.abs(a.x1 - b.x1) > 100) continue;
+        const head = a.join || a;                                // 앞 쪽에서 이미 이어 온 표면 그 맨 앞 표
+        head.hdrCells ??= head.cells.map(c => ({ ...c })); head.hdrYs ??= [...head.ys];
+        // 제목 줄이 되풀이되지 않아도 위 자리 조건이 맞으면 잇는다(사용자 결정 2026-12-17 '우연히 이어도 괜찮다 한 표로 잇는다') — 되풀이된 제목 행만 뺀다
+        const k = headerRows(head, b);
+        if (k) head.headerRows = Math.max(head.headerRows || 0, k);
+        const xs = [...head.xs];
+        for (const x of b.xs) if (!xs.some(v => Math.abs(v - x) <= 60)) xs.push(x);
+        xs.sort((p, q) => p - q);
+        const col = x => xs.reduce((k, v, j) => (Math.abs(v - x) < Math.abs(xs[k] - x) ? j : k), 0);
+        // [hwpx-cowork] 2026-12-18 시험 문서 47~50쪽(66행 표): 칸 가장자리도 합친 열 경계로 맞춘다 — 칸 폭은 칸 가장자리로 쓰므로, 선 없는 바깥 변을 칠로 잡아
+        //   쪽마다 48·60 HU 다른 가장자리가 남으면 이어진 쪽 칸이 열보다 넓어져 한/글이 표 전체를 48 HU 밀어 그렸다
+        const remap = c => { const c0 = col(c.x0), c1 = col(c.x1); return { ...c, c: c0, cs: Math.max(1, c1 - c0), x0: xs[c0], x1: xs[Math.max(c1, c0 + 1)] }; };
+        const nr = head.ys.length - 1;
+        head.joinedTo ??= head.y1;                               // 첫 쪽에 보이는 표 아래 끝
+        head.cells = head.cells.map(remap).concat(b.cells.filter(c => c.r >= k).map(c => ({ ...remap(c), r: c.r - k + nr })));
+        head.ys = [...head.ys, ...b.ys.slice(k + 1).map(y => y - b.ys[k] + head.ys.at(-1))];
+        head.xs = xs;
+        head.y1 = head.ys.at(-1);
+        b.join = head; b.joined = true;
+        // [hwpx-cowork] 2026-12-18 한/글 2022 실측(시험 문서 정답 HWPX): 쪽을 넘는 표의 다음 쪽 조각은 본문 위 + 표 바깥 위 여백에 선다(여백 141 HU → 쪽 첫 선 +144, 283 → +288).
+        //   PDF 에 여백 값은 없지만 이어진 쪽 맨 위에서는 본문 위와 표 위 선 사이가 그 여백이다 — 표 바깥 위 여백으로 되살린다(예전: 0 이라 이어진 쪽 전체가 144·288 HU 올라갔다).
+        // 한/글은 mm 여백을 HU 로 버려 둔다(0.5mm = 141) — 잰 값에 가장 가까운 0.1mm 값이 12 HU 안이면 그것으로
+        const gapRaw = b.y0 - region.y0, mm01 = Math.floor(Math.round(gapRaw / (MM / 10)) * MM / 10);
+        const gapTop = Math.abs(mm01 - gapRaw) <= 12 ? mm01 : R(gapRaw);
+        //   아래 여백도 같은 값(원본은 네 변 같은 여백): 한/글은 쪽 끝 행이 '행 + 아래 여백' 으로 들어가지 않으면 다음 쪽으로 넘긴다(39쪽 첫 행이 38쪽 끝에 남던 것)
+        if (gapTop > 0 && gapTop <= 1500 && head.outTop == null) { head.outTop = gapTop; stats.tableTopMargins = (stats.tableTopMargins || 0) + 1; }
+        cont[i + 1] = { bottom: b.y1, mb: head.outTop || 0 };
+        stats.joinedTables = (stats.joinedTables || 0) + 1;
+      }
+      const out = [];
+      for (let i = 0; i < g.pages.length; i++) {
+        const s = structs[i], p = g.pages[i];
+        const blocks = bodyParas[i].map(para => ({ kind: 'para', para, top: para.top, x0: para.lines[0].x0 }));
+        // 이어진 표는 맨 앞 표 자리에 한 번만(높이 = 그 쪽에 보이는 만큼 — 나머지는 다음 쪽으로 넘어간다)
+        // 바깥 위 여백이 있는 표: 블록은 여백만큼 위에서 시작하고(붙인 문단 위 = 여백 위), 표는 그 아래에 그려진다(문단 기준 자리 + 위 여백)
+        for (const t of s.tables) if (!t.joined) { const mt = t.outTop || 0; blocks.push({ kind: 'table', top: t.y0 - mt, x0: t.x0, height: (t.joinedTo ?? t.y1) - t.y0 + mt, width: t.x1 - t.x0, make: tableXml(ctx, t, mt) }); }
+        for (const f of s.floats) {
+          const cx = (f.x0 + f.x1) / 2, cy = (f.y0 + f.y1) / 2;
+          let over = s.tables.some(t => cx > t.x0 && cx < t.x1 && cy > t.y0 && cy < t.y1);
+          // [hwpx-cowork] 2026-12-18 굵은 칸 테두리는 칸 밖으로도 굵기 절반만큼 덮는다 — 그 자리에 나중에 그린 개체(시험 문서 장 표지: 흰 2mm 테두리 위의 둥근 점)도 표 위다
+          if (!over && f.z != null) over = s.tables.some(t => {
+            const bs = t.cells.flatMap(c => Object.values(c.borders || {})).filter(q => q && q.lw >= 200);
+            if (!bs.length) return false;
+            const pad = Math.max(...bs.map(q => q.lw)) / 2, zt = Math.max(...bs.map(q => q.z ?? -1));
+            return f.z > zt && f.x1 > t.x0 - pad && f.x0 < t.x1 + pad && f.y1 > t.y0 - pad && f.y0 < t.y1 + pad;
+          });
+          if (!over) continue;
+          // PDF 가 이 개체보다 나중에 그린 글이 개체 자리에 있으면 원본에서도 글이 위다 — 글 앞에 두면 글을 가린다(시험 문서 8쪽 '프로그램 1' 띠 그림)
+          const textOver = f.z != null && (p.chars || []).some(c => !c.space && c.z > f.z && c.x >= f.x0 && c.x <= f.x1 && c.y >= f.y0 && c.y <= f.y1);
+          if (!textOver) f.front = true;
+        }
+        for (const f of [...s.floats]) {
+          if (f.kind !== 'chart') continue;
+          f.page = p.index;
+          const alone = !blocks.some(b => { const y0 = b.top, y1 = b.kind === 'table' ? b.top + b.height : b.para.lines.at(-1).y; return y1 > f.y0 + 100 && y0 < f.y1 - 100; });
+          if (!alone || f.x0 < bx0 - 50) continue;
+          const bin = await chartBin(ctx, f);
+          if (!bin) continue;
+          stats.pictures++; stats.charts = (stats.charts || 0) + 1;
+          blocks.push({ kind: 'table', top: f.y0, x0: f.x0, height: f.y1 - f.y0, xml: X.pic(doc, bin, f.x1 - f.x0, f.y1 - f.y0, { z: 1 }) });
+          s.floats.splice(s.floats.indexOf(f), 1);
+        }
+        // 꼬리말 영역을 잡지 못한 문서의 아래 띠 꾸밈은 그 쪽의 개체·글상자로
+        if (footTop == null && !pageNumCtrl) s.floats.push(...toFloats(footOf(i).flatMap(f => f.members)));
+        const fx = await emit(s.floats);
+        let extra = '';
+        if (i === 0) extra += sec + (pageNumCtrl || '');
+        if (pageNumCtrl && !footKeys0[i]) extra += '<hp:ctrl><hp:pageHiding hideHeader="0" hideFooter="0" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="1"/></hp:ctrl>';
+        // 쪽 번호가 문서 중간에서 새로 시작하면(앞부분은 번호 없음, 번호를 세지 않는 간지 뒤) 그 쪽에 '새 번호로 시작'을 넣는다
+        if (i && pageNo[i] - i !== pageNo[i - 1] - (i - 1)) extra += `<hp:ctrl><hp:newNum num="${pageNo[i]}" numType="PAGE"/></hp:ctrl>`;
+        const side = isOdd(i) ? 'ODD' : 'EVEN';
+        if (runHeaders && headParity) { if (i < 2 || headKeys[i] !== headKeys[i - 2]) extra += await headerOf(i, side); }
+        else if (runHeaders && (i === 0 || headKeys[i] !== headKeys[i - 1])) extra += await headerOf(i);
+        if (footTop != null && footParity) { if (i < 2 || footKeys[i] !== footKeys[i - 2]) extra += await footerOf(footSrc[i], side); }
+        else if (footTop != null && (i === 0 ? footKeys[i] : footKeys[i] !== footKeys[i - 1])) extra += await footerOf(footSrc[i]);
+        if (footHide[i]) extra += '<hp:ctrl><hp:pageHiding hideHeader="0" hideFooter="1" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="0"/></hp:ctrl>';
+        extra += fx;
+        const here = cont[i] ? { ...region, y0: cont[i].bottom + cont[i].mb + 100 } : region;   // 이어진 쪽: 앞 표의 바깥 아래 여백 + 받침 줄(1pt) 아래부터
+        const paras = cont[i] && !blocks.length ? (extra ? [X.para([X.run(null, doc.cp({ size: 100 }), extra)], doc.pp({ line: 100, lineType: 'FIXED' }))] : []) : flow(ctx, here, blocks, { firstExtra: extra, pageBreak: i && !cont[i] ? 1 : 0, docPct });
+        out.push(...paras);
+        stats.paragraphs += blocks.filter(b => b.kind === 'para').length;
+        stats.pages++;
+        model.push({ source: p.index, part: p.part ?? null, width: W, height: H,
+          lines: [...s.lines, ...s.tables.flatMap(t => t.cells.flatMap(c => c.lines || []))].map(l => ({ x: R(l.x0), y: R(l.y), size: l.size, text: l.segs.map(q2 => q2.text).join(' ') })) });
+      }
+      sections.push(out.join(''));
+    }
+    stats.ms.build = Date.now() - t0 - stats.ms.read;
+    const hwpx = await doc.save(sections, { title: meta?.Title || '', masters });
+    stats.ms.total = Date.now() - t0;
+    stats.unknownFonts = [...stats.unknownFonts];
+    stats.fonts = doc.fonts.slice();
+    stats.bins = doc.bins.length;
+    return { bytes: hwpx, stats, model };
+  } finally { await pdf.close(); try { await ctxGlyphs?.close(); } catch { /* 무시 */ } }
+}

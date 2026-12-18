@@ -1,0 +1,4 @@
+{
+ "note": "개인용 앱(Windows 앱·설치 도우미)·Pages 가 처음 켜질 때 문서함에 넣는 예시와 그 차례(server/example-docs.js seedIds). 2026-12-15 사용자 지시 — 반영 직전 문서 2개. 여기 없는 묶음(paper-5p)은 넣지 않는다.",
+ "seed": ["tutorial-example-doc", "tutorial-agency-skill"]
+}

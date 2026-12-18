@@ -1,0 +1,54 @@
+{
+  "id": "morph",
+  "name": "글자 모핑",
+  "category": "텍스트",
+  "accent": "#0f766e",
+  "description": "같은 글자는 자리를 이어 가고 바뀐 글자만 나타나거나 사라집니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "새 글 나타내기",
+        "reject": "펼침 · 가로 취소선",
+        "fail": "펼침 · 주황 틀"
+      },
+      "replace": {
+        "apply": "공통 글자 이동 · 추가와 삭제",
+        "reject": "바꿈 · 가로 취소선",
+        "fail": "바꿈 · 주황 틀"
+      },
+      "edit": {
+        "apply": "편집 · 밑줄과 여백 체크",
+        "reject": "편집 · 가로 취소선",
+        "fail": "편집 · 주황 틀"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "morph",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "lines",
+    "draftInsert": "lines",
+    "order": "screen"
+  }
+}

@@ -1,0 +1,74 @@
+// 시작 파일 하나로 일반 요청을 처리한다. 인증값은 환경에서만 받는다.
+// 'AI 협업'(멀티에이전트) 기능은 2026-12-01 사용자 지시로 지웠다 — 이 실행기는 일반 요청만 처리한다.
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseWorkerArgs, createWorkerAi, checkWorkerConnection } from './ai-worker.mjs';
+import { createApiWorker } from '../server/worker.js';
+
+const HELP = `Codex MCP 직접 자동 처리 실행기
+  node scripts/codex-agent.mjs [--check] [--model <모델 ID>] [--effort low|medium|high|xhigh|max|ultra] [--url <중앙 MCP 주소>]
+  일반 요청은 MCP v3(작업 도구 다섯 task·read·ask·edit·finish, 표는 TSV — docs/MCP_REDESIGN_2026-11-16.md)로 처리합니다.
+  예전 값 --mcp 1|2(또는 HWPX_COWORK_MCP)는 받기만 하고 v3 로 연결합니다(2026-12-03 서버에서 v1·v2 를 지웠습니다).
+  모델·추론 강도는 웹 문서함의 'AI 모델·추론 강도'에서 정하면 요청마다 그 값이 우선합니다
+  Windows 앱(Hwpx Cowork)에서는 [AI → 실행기 관리]에서 켜고 끕니다(2026-11-17 start-codex-agent.bat 을 대신함).
+  이 실행기는 일반 AI 요청을 처리합니다.
+  Codex가 MCP(read)로 원문·메모·첨부를 조회하고 edit 로 표·서식·그림 제안과 완료(done)를 직접 등록합니다.
+  필수: HWPX_COWORK_TOKEN, 최초 로그인: codex login
+  선택: --codex-command <실행 파일>, HWPX_COWORK_URL
+  --check는 로그인과 서버 도구만 확인하며 모델을 호출하거나 작업을 선점하지 않습니다.
+  종료: Ctrl+C`;
+
+export function parseCodexAgentArgs(argv, env = process.env) {
+  return parseWorkerArgs([...argv, '--provider', 'codex'], env);
+}
+
+export async function runCodexAgent({ options, env = process.env, dependencies = {} }) {
+  const log = dependencies.log || (line => process.stderr.write(`[hwpx Codex] ${line}\n`));
+  const normalAi = (dependencies.createWorkerAi || createWorkerAi)(options, env);
+  const makeNormal = dependencies.createApiWorker || createApiWorker;
+  const workers = [];
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return; stopped = true;
+    await Promise.allSettled(workers.map(worker => worker.stop()));
+  };
+  try {
+    log('Codex 로그인과 실행 준비 상태를 확인합니다.');
+    const auth = await normalAi.check();
+    if (!auth.ready) throw Object.assign(new Error('Codex 로그인 점검에 실패했습니다.'), { code: auth.code || 'CODEX_AUTH_REQUIRED' });
+    const normal = makeNormal({ url: options.url, token: options.token, ai: normalAi, agent: 'ChatGPT (Codex)', clientName: 'hwpx-codex-worker' });
+    workers.push(normal);
+    log('중앙 서버의 일반 요청 도구를 확인합니다.');
+    const connection = await (dependencies.checkWorkerConnection || checkWorkerConnection)(normal);
+    // 일반 요청을 처리할 MCP 연결: v3 하나(2026-12-03)
+    const mcp = 3;
+    const summary = { provider: 'codex', connected: !!connection.connected, ordinaryReady: true, mcp,
+      modelCalled: false, queueClaimed: false };
+    if (options.check) { await stop(); return { summary, stop, workers }; }
+    normal.start();
+    log('일반 요청 자동 처리를 시작했습니다.');
+    if (options.mcpNote) log(options.mcpNote);
+    log('일반 요청은 MCP v3(작업 도구 다섯 task·read·ask·edit·finish, TSV 표 읽기)로 처리합니다.');
+    log('작업이 없으면 대기합니다. 종료하려면 Ctrl+C를 누르세요.');
+    return { summary, stop, workers };
+  } catch (error) { await stop(); throw error; }
+}
+
+export async function main(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
+  let control;
+  try {
+    const options = parseCodexAgentArgs(argv, env);
+    if (options.help) { process.stdout.write(`${HELP}\n`); return; }
+    control = await runCodexAgent({ options, env, dependencies });
+    if (options.check) { process.stdout.write(`${JSON.stringify(control.summary, null, 2)}\n`); return; }
+    const shutdown = async () => { process.off('SIGINT', shutdown); process.off('SIGTERM', shutdown); await control.stop(); };
+    process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+  } catch (error) {
+    await control?.stop();
+    const code = /^[A-Z_]{2,64}$/.test(error.code || '') ? error.code : 'START_FAILED';
+    process.stderr.write(`[hwpx Codex] 시작 실패(${code}). 서버 연결·본인 토큰·codex login·프로필 모델 설정을 확인하세요.\n`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main();

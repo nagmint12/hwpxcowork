@@ -1,0 +1,1467 @@
+{
+ "note": "튜토리얼 「예시 문서 작성」의 예시 답변 — 빈 표준서식 문서에 아래 지시를 보냈을 때 실제 AI(2026-12-15)가 낸 마지막 edit 를 그대로 옮겼다(미리 본 그림 id 는 그 SVG 로). 수치는 모두 가상 자료.",
+ "instruction": "5페이지 짜리 시각화 및 표를 포함한 예시 논문을 작성한다. 주제는 기관서식기능과 업무효율성의 관계이다. 적절한 선행연구(이는 가상이 아닌 실제로 존재하는 선행연구여야함) 를 실제로 찾고 예시 데이터를 가상으로 생성해서 논문을 5페이지로 작성한다. 추가로 참고문헌을 작성한다. 참고문헌은 5페이지 작성 뒤에 별도로 작성한다.",
+ "steps": {
+  "E1": {
+   "when": [
+    {
+     "instruction": "논문"
+    },
+    {
+     "instruction": "기관서식"
+    },
+    {
+     "instruction": "예시 문서"
+    }
+   ],
+   "summary": "기관서식 기능과 업무효율성의 관계를 다룬 예시 논문을 본문 5쪽으로 작성했습니다. 가상 자료로 만든 표 2개와 그림 1개를 넣고, 검증한 문헌 4편의 참고문헌을 별도 1쪽에 정리했습니다.",
+   "instructionSummary": "기관서식 기능과 업무효율성의 관계 — 5쪽 예시 논문과 참고문헌",
+   "calls": [
+    {
+     "name": "edit",
+     "args": {
+      "ops": [
+       {
+        "op": "paper",
+        "section": 0,
+        "orientation": "portrait",
+        "width_mm": 210,
+        "height_mm": 297,
+        "margins": {
+         "left": 30,
+         "right": 30,
+         "top": 20,
+         "bottom": 15,
+         "header": 15,
+         "footer": 15
+        }
+       },
+       {
+        "op": "page_number",
+        "section": 0,
+        "position": "BOTTOM_CENTER",
+        "start": 1
+       },
+       {
+        "op": "replace",
+        "at": "s0/p0",
+        "find": "",
+        "with": "기관서식 기능과 업무효율성의 관계",
+        "style": "&본문제목"
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "행정문서 작성 과제를 이용한 가상 자료 분석",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "font": "KoPubWorld돋움체 Light",
+            "sizePt": 11,
+            "color": "#374753"
+           },
+           "paragraph": {
+            "align": "CENTER",
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 150
+            },
+            "spaceAfterPt": 10
+           }
+          }
+         },
+         {
+          "text": "초록",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "이 연구는 기관서식 기능을 사용했을 때 반복 행정문서의 완료시간과 제출 시 형식 오류가 어떻게 달라지는지 보여 주는 방법론 예시이다. 가상 작성자 16명이 일반 편집(A)과 기관서식 기능 사용(B) 조건에서 사업계획 요약서를 한 번씩 작성하는 교차 설계를 구성하였다. 기관서식 기능에는 공통 문단·표 서식 적용, 필수 항목 표시, 제출 전 형식 점검이 포함되었다. 가상 자료에서 평균 완료시간은 557.3초에서 461.0초로 17.3% 짧아졌고, 제출본당 형식 오류는 평균 1.75개에서 0.69개로 줄었다. 다만 16명 중 2명은 기관서식 조건에서 시간이 더 걸렸다. 이 수치는 실제 기관이나 작성자의 성과가 아니라, 가상 자료를 분석한 결과이다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 10.5
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 160
+            },
+            "spaceAfterPt": 6
+           }
+          }
+         },
+         {
+          "runs": [
+           {
+            "text": "주제어  ",
+            "char": {
+             "bold": true
+            }
+           },
+           {
+            "text": "기관서식, 업무효율성, 과업–기술 적합성, 문서 표준화, 가상 자료"
+           }
+          ],
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 10
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 150
+            },
+            "spaceAfterPt": 12
+           }
+          }
+         },
+         {
+          "text": "1. 서론",
+          "style": "&본문 1."
+         },
+         {
+          "text": "1.1 연구 배경",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "행정문서 작성자는 내용을 결정하는 일과 정해진 모양과 입력 규칙을 따르는 일을 함께 수행한다. 반복적으로 작성하는 사업계획 요약서라면 문단의 단계, 표의 모양, 날짜 표기 같은 규칙을 문서마다 다시 적용해야 한다. 작성자가 규칙을 따로 찾아보거나 과거 문서에서 서식을 복사하면 버전 혼용이나 필수 항목 누락이 발생할 수 있다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "기관서식 기능은 기관이 승인한 문서 구조와 입력 규칙을 편집기에서 재사용하도록 지원한다. 그러나 단순히 정해진 모양을 입힌다고 작업이 빨라지는 것은 아니다. 문서 유형에 맞지 않는 항목을 조정하거나 검증 경고를 해석하는 데 시간이 더 들 수도 있다. 따라서 서식의 효과를 평가하려면 완료시간과 함께 제출본의 형식 오류를 살펴볼 필요가 있다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "1.2 연구 목적과 범위",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "연구 질문은 ‘같은 작성자가 같은 유형의 문서를 작성할 때 기관서식 기능 사용 여부에 따라 완료시간과 제출 시 형식 오류가 어떻게 달라지는가?’이다. 분석 범위는 계획 요약서의 작성 시작부터 첫 제출본을 저장하는 시점까지로 한정한다. 이후 검토·결재에 걸린 시간이나 문서 내용의 타당성은 평가하지 않는다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "2. 이론적 배경과 선행연구",
+          "style": "&본문 1.",
+          "format": {
+           "paragraph": {
+            "pageBreakBefore": true
+           }
+          }
+         },
+         {
+          "text": "2.1 과업–기술 적합성",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "Goodhue와 Thompson(1995)은 정보기술이 개인의 성과에 기여하려면 실제로 이용되어야 하고 지원 대상 과업에 적합해야 한다고 보았다. 두 기업의 이용자 자료는 이 모형을 부분적으로 뒷받침했다. 이 관점에서 기관서식 기능의 가치는 서식의 개수가 아니라 작성자가 반복적으로 수행하는 작업을 얼마나 잘 지원하느냐에 달려 있다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "예를 들어 제목과 표를 매번 만드는 문서에는 공통 서식 적용이 유용하지만, 새로운 사업 유형에 맞추어 목차와 표를 크게 바꾸어야 한다면 정해진 틀이 오히려 추가 작업을 만든다. 이 예시 논문은 과업–기술 적합성을 별도의 설문으로 측정하지 않고, 반복 서식 작성에서 조건별 차이가 나타날 수 있는 이유를 설명하는 데 사용한다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "2.2 전자양식 설계와 입력 오류",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "Bargas-Avila 등(2011)은 166명이 참여한 온라인 실험에서 날짜 등 입력 형식에 제약이 있는 경우 그 규칙을 사전에 제시하면 오류와 입력 시도 횟수가 줄어드는 것을 확인했다. 이 결과는 작성 도중에 규칙을 확인할 수 있게 설계할 근거가 되지만, 입력 제한에 관한 연구이므로 문서 전체에 공통 서식을 적용하는 효과까지 보여 주지는 않는다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "Seckler 등(2014)은 65명을 대상으로 웹 양식의 원본과 설계 지침을 적용한 버전을 비교했다. 개선된 양식에서는 작성 완료가 빨라지고 제출 시도도 줄었다. 여러 지침을 함께 적용한 연구이므로 각각의 기능이 얼마나 기여했는지는 그 결과만으로 구분할 수 없다. 또한 웹 양식 입력과 행정문서 작성은 편집 자유도와 검토 절차에서 다르므로 보고된 효과 크기를 그대로 가져올 수 없다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "2.3 평가 지표와 가설",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "선행연구를 바탕으로 서식 맞춤에 쓰는 시간과 입력 오류를 줄일 가능성을 구분해서 살펴본다. 공통 문단·표 서식의 자동 적용은 모양을 설정하는 작업을 줄이고, 필수 항목 표시와 형식 점검은 오류를 제출 전에 알아차리도록 돕는다고 예상한다. 그러나 이 예시는 두 기능을 묶어 비교하므로 개별 기능의 기여나 중간 과정을 직접 검증하지 않는다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "runs": [
+           {
+            "text": "가설 1.  ",
+            "char": {
+             "bold": true
+            }
+           },
+           {
+            "text": "기관서식 조건(B)의 완료시간은 일반 편집 조건(A)보다 짧다."
+           }
+          ],
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "runs": [
+           {
+            "text": "가설 2.  ",
+            "char": {
+             "bold": true
+            }
+           },
+           {
+            "text": "기관서식 조건(B)의 첫 제출본에는 일반 편집 조건(A)보다 형식 오류가 적다."
+           }
+          ],
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "3. 연구 방법",
+          "style": "&본문 1.",
+          "format": {
+           "paragraph": {
+            "pageBreakBefore": true
+           }
+          }
+         },
+         {
+          "text": "3.1 작성 과제와 비교 조건",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "가상 작성자 16명이 동일한 편집기에서 사업계획 요약서를 두 차례 작성한다고 가정했다. A는 안내서와 빈 문서에서 수동으로 작성하는 조건이다. B는 같은 안내서를 제공하되 제목·문단·표 서식이 적용된 틀, 필수 항목 표시, 제출 전 오류 점검을 제공한다. 점검은 경고만 표시하고 제출을 막지 않는다. 두 조건의 완성본 요구사항은 동일하다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "과제 X와 Y는 제공 자료만 다르고 분량과 필수 항목 8개(사업명, 부서, 담당자, 시작일, 종료일, 인원, 예산, 주요 일정)는 같다. 작성자 4명씩 AX→BY, AY→BX, BX→AY, BY→AX에 배치했다. 두 조건의 제시 순서와 과제 배정을 균형화하고, 개인 내 차이를 중심으로 분석하는 데 Dwan 등(2019)을 참고했다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "3.2 지표의 정의와 가상 자료",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "완료시간은 과제 시작부터 첫 제출본 저장까지의 초이며, 형식 오류는 제출본의 필수 항목 누락, 날짜 표기 불일치, 수치 형식 위반이다. 같은 항목의 위반은 한 번만 센다. [표 1]의 값은 단축·지연, 오류 감소·불변·증가 사례가 모두 포함되도록 구성한 가상 값이다. 실제 참여자나 로그는 사용하지 않았다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "table",
+        "after": "s0/p0",
+        "header_rows": 1,
+        "caption": "가상 작성자별 관측값",
+        "rows": [
+         [
+          "ID",
+          "시간 A/B (초)",
+          "오류 A/B (개)",
+          "ID",
+          "시간 A/B (초)",
+          "오류 A/B (개)"
+         ],
+         [
+          "01",
+          "568 / 453",
+          "2 / 1",
+          "09",
+          "540 / 472",
+          "1 / 1"
+         ],
+         [
+          "02",
+          "485 / 394",
+          "1 / 0",
+          "10",
+          "663 / 524",
+          "3 / 1"
+         ],
+         [
+          "03",
+          "620 / 458",
+          "3 / 1",
+          "11",
+          "458 / 412",
+          "1 / 0"
+         ],
+         [
+          "04",
+          "530 / 492",
+          "1 / 1",
+          "12",
+          "590 / 438",
+          "2 / 1"
+         ],
+         [
+          "05",
+          "577 / 464",
+          "2 / 0",
+          "13",
+          "484 / 491",
+          "1 / 1"
+         ],
+         [
+          "06",
+          "495 / 514",
+          "1 / 2",
+          "14",
+          "623 / 479",
+          "2 / 0"
+         ],
+         [
+          "07",
+          "648 / 495",
+          "3 / 1",
+          "15",
+          "517 / 450",
+          "0 / 0"
+         ],
+         [
+          "08",
+          "551 / 421",
+          "2 / 0",
+          "16",
+          "568 / 419",
+          "3 / 1"
+         ]
+        ],
+        "look": {
+         "kind": "grid",
+         "col_widths_mm": [
+          13,
+          30,
+          31.5,
+          13,
+          30,
+          31.5
+         ],
+         "width_mm": 149,
+         "header_rows": 1,
+         "align": "CENTER",
+         "caption_position": "TOP",
+         "header": [
+          {
+           "height_mm": 5.2,
+           "cells": [
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "NONE",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "NONE",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            }
+           ]
+          }
+         ],
+         "body": {
+          "height_mm": 4.3,
+          "cells": [
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "NONE",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "CENTER"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "NONE",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           }
+          ]
+         }
+        },
+        "notes": [
+         "주. ID 01–04: AX→BY, 05–08: AY→BX, 09–12: BX→AY, 13–16: BY→AX."
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "",
+          "style": "바탕글"
+         },
+         {
+          "text": "3.3 분석 방법",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "각 ID의 A값에서 B값을 빼 짝별 차이를 구했다. 양수면 B에서 시간이나 오류가 줄었음을 뜻한다. 평균과 표본 표준편차를 보고하고, 상대 감소율은 ‘(A 평균−B 평균)÷A 평균×100’으로 계산했다. 가상 자료이므로 유의확률이나 신뢰구간은 제시하지 않았다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "4. 분석 결과",
+          "style": "&본문 1.",
+          "format": {
+           "paragraph": {
+            "pageBreakBefore": true
+           }
+          }
+         },
+         {
+          "text": "4.1 완료시간",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "가상 자료에서 완료시간은 일반 편집 평균 557.3초, 기관서식 평균 461.0초였다. 평균 차이는 96.3초로 일반 편집 평균 대비 17.3%에 해당한다. [그림 1]에서 16명 중 14명은 기관서식 조건에서 시간이 짧았고, 2명은 각각 19초와 7초 더 걸렸다. 개인별 완료시간 차이의 범위는 −19초에서 162초였다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "figure",
+        "after": "s0/p0",
+        "width_mm": 146,
+        "caption": "조건 제시 순서별 개인 내 완료시간 차이(가상 자료)",
+        "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 900 298\">\n<rect x=\"248\" y=\"57\" width=\"598\" height=\"161\" rx=\"10\" fill=\"#F2F5F7\"/>\n<rect x=\"248\" y=\"57\" width=\"109\" height=\"161\" fill=\"#FBF1EE\"/>\n<line x1=\"248\" y1=\"137\" x2=\"846\" y2=\"137\" stroke=\"#D1D9E0\" stroke-width=\"1\"/>\n<line x1=\"248\" y1=\"57\" x2=\"248\" y2=\"218\" stroke=\"#D7DEE4\" stroke-width=\"1.15\"/><text x=\"248\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">-40</text><line x1=\"356.8\" y1=\"57\" x2=\"356.8\" y2=\"218\" stroke=\"#566977\" stroke-width=\"2.6\"/><text x=\"356.8\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">0</text><line x1=\"465.6\" y1=\"57\" x2=\"465.6\" y2=\"218\" stroke=\"#D7DEE4\" stroke-width=\"1.15\"/><text x=\"465.6\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">40</text><line x1=\"574.4000000000001\" y1=\"57\" x2=\"574.4000000000001\" y2=\"218\" stroke=\"#D7DEE4\" stroke-width=\"1.15\"/><text x=\"574.4000000000001\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">80</text><line x1=\"683.2\" y1=\"57\" x2=\"683.2\" y2=\"218\" stroke=\"#D7DEE4\" stroke-width=\"1.15\"/><text x=\"683.2\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">120</text><line x1=\"792\" y1=\"57\" x2=\"792\" y2=\"218\" stroke=\"#D7DEE4\" stroke-width=\"1.15\"/><text x=\"792\" y=\"249\" text-anchor=\"middle\" fill=\"#3D4C58\" font-size=\"23\">160</text>\n<text x=\"300\" y=\"38\" text-anchor=\"middle\" fill=\"#974234\" font-size=\"24\" font-weight=\"bold\">지연</text>\n<text x=\"600\" y=\"38\" text-anchor=\"middle\" fill=\"#195B70\" font-size=\"24\" font-weight=\"bold\">단축</text>\n<text x=\"72\" y=\"106\" fill=\"#192B3A\" font-size=\"27\" font-weight=\"bold\">A 먼저</text>\n<text x=\"72\" y=\"187\" fill=\"#192B3A\" font-size=\"27\" font-weight=\"bold\">B 먼저</text>\n<circle cx=\"669.6\" cy=\"83\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"604.32\" cy=\"104\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"797.44\" cy=\"87\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"460.16\" cy=\"109\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"664.1600000000001\" cy=\"111\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><rect x=\"298.12\" y=\"90\" width=\"14\" height=\"14\" rx=\"2\" fill=\"#AA4A3B\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"772.96\" cy=\"115\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"710.4000000000001\" cy=\"94\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"541.76\" cy=\"188\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"734.8800000000001\" cy=\"164\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"481.92\" cy=\"167\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"770.24\" cy=\"193\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><rect x=\"330.76\" y=\"171\" width=\"14\" height=\"14\" rx=\"2\" fill=\"#AA4A3B\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"748.48\" cy=\"190\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"539.04\" cy=\"166\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/><circle cx=\"762.08\" cy=\"170\" r=\"8.4\" fill=\"#176B82\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/>\n<text x=\"547\" y=\"284\" text-anchor=\"middle\" fill=\"#263B4A\" font-size=\"24\">완료시간 차이 A−B (초)</text>\n</svg>"
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "",
+          "style": "바탕글"
+         },
+         {
+          "text": "평균 단축 시간은 A를 먼저 수행한 8명에서 97.9초, B를 먼저 수행한 8명에서 94.8초였다. 방향은 같았지만 이 결과만으로 학습이나 피로의 영향을 배제할 수는 없다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "4.2 제출 시 형식 오류",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "형식 오류는 일반 편집에서 총 28개, 기관서식에서 총 11개였다. 제출본당 평균 기준으로 1.06개 줄었다. 작성자별로는 11명이 감소, 4명이 동일, 1명이 증가했다. 오류가 한 개라도 있는 최초 제출본은 15건에서 10건으로 줄었으나, 기관서식 조건에서도 오류가 남았다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "table",
+        "after": "s0/p0",
+        "header_rows": 1,
+        "caption": "조건별 완료시간과 형식 오류 비교(가상 자료)",
+        "rows": [
+         [
+          "지표",
+          "일반 편집 A",
+          "기관서식 B",
+          "차이 A−B"
+         ],
+         [
+          "완료시간 (초)",
+          "557.3 (61.3)",
+          "461.0 (37.6)",
+          "96.3"
+         ],
+         [
+          "형식 오류 (개)",
+          "1.75 (0.93)",
+          "0.69 (0.60)",
+          "1.06"
+         ],
+         [
+          "오류가 있는 제출 (건)",
+          "15 / 16",
+          "10 / 16",
+          "5"
+         ]
+        ],
+        "look": {
+         "kind": "grid",
+         "col_widths_mm": [
+          52,
+          34,
+          34,
+          29
+         ],
+         "width_mm": 149,
+         "header_rows": 1,
+         "align": "CENTER",
+         "caption_position": "TOP",
+         "header": [
+          {
+           "height_mm": 6.1,
+           "cells": [
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "NONE",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "SOLID 0.15 #919191",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            },
+            {
+             "style": "&표내용__",
+             "fill": "#BFBFBF",
+             "valign": "CENTER",
+             "char": {
+              "bold": true
+             },
+             "paragraph": {
+              "align": "CENTER"
+             },
+             "padding_mm": {
+              "left": 1,
+              "right": 1,
+              "top": 0.5,
+              "bottom": 0.5
+             },
+             "lines": {
+              "left": "SOLID 0.15 #919191",
+              "right": "NONE",
+              "top": "SOLID 0.5 #414141",
+              "bottom": "DOUBLE_SLIM 0.5 #555555"
+             }
+            }
+           ]
+          }
+         ],
+         "body": {
+          "height_mm": 5.8,
+          "cells": [
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "LEFT"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "NONE",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "RIGHT"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "RIGHT"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "SOLID 0.15 #919191",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           },
+           {
+            "style": "&표내용__",
+            "valign": "CENTER",
+            "paragraph": {
+             "align": "RIGHT"
+            },
+            "padding_mm": {
+             "left": 1.4,
+             "right": 1.4,
+             "top": 0.4,
+             "bottom": 0.4
+            },
+            "lines": {
+             "left": "SOLID 0.15 #919191",
+             "right": "NONE",
+             "bottom": "SOLID 0.15 #919191"
+            }
+           }
+          ]
+         }
+        },
+        "notes": [
+         "주. 완료시간과 오류는 평균(표본 표준편차)이며, 오류가 있는 제출은 건수이다. 조건별 제출본은 16건이다."
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "",
+          "style": "바탕글"
+         },
+         {
+          "text": "두 지표의 평균 차이는 가설과 방향이 같았지만, 가상 값으로 얻은 결과이므로 현장 검증을 대신하지 못한다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "5. 논의 및 결론",
+          "style": "&본문 1.",
+          "format": {
+           "paragraph": {
+            "pageBreakBefore": true
+           }
+          }
+         },
+         {
+          "text": "5.1 결과의 해석",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 0
+           }
+          }
+         },
+         {
+          "text": "이 예시는 기관서식 기능을 평가할 때 빠른 작성과 적은 오류를 함께 보아야 하는 이유를 보여 준다. 시간만 짧아지고 잘못된 제출이 늘어난다면 뒤이은 검토 단계로 부담이 옮겨갔을 수 있다. 반대로 작성이 조금 느려져도 제출 오류가 크게 감소한다면 검토까지 포함한 업무 전체에서는 이득일 수 있다. 이번 예시는 첫 제출까지만 다루므로 두 경우의 총비용은 알 수 없다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "기관서식 조건에서도 일부 가상 작성자의 작업시간이 늘었고 형식 오류도 남았다. 반복 과제의 평균이 개선되더라도 모든 사용자가 이득을 보는 것은 아니라는 예시다. 현장에서는 안내가 불명확하거나 필수 항목과 실제 업무 요구가 맞지 않는 경우를 구분하여 살펴봐야 한다. 전자양식 연구는 항목별 규칙 제시의 타당성을 뒷받침하지만, 서식에 예외 처리가 필요한 업무에도 동일한 이득이 발생한다고 볼 수는 없다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "5.2 한계와 후속 검증",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "첫째, 관측값은 실제로 수집하지 않았으므로 17.3%라는 시간 차이를 도입 목표나 예상 절감률로 사용해서는 안 된다. 둘째, 공통 서식 적용과 입력 지원을 함께 제공했으므로 각각의 기여를 구분할 수 없다. 셋째, 외부로 제출되는 공문이나 예외 항목이 많은 보고서를 다루지 않았고, 내용 정확성·결재 시간·서식 유지보수 부담도 측정하지 않았다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "실제 검증은 반복 작성 빈도가 높은 문서 한 종류에서 시작한다. 조건의 제시 순서를 균형화하고 같은 기준으로 작성시간과 제출 오류를 기록한다. 첫 제출 이후의 반려 건수와 수정 시간도 수집하면 작성자의 시간 단축이 검토자의 부담 증가로 이어졌는지 살필 수 있다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "기능별 기여를 구분하려면 공통 서식만 쓰는 조건과 입력 지원만 쓰는 조건을 각각 추가한다. 또 시범 운영에서는 사용한 서식의 버전과 예외 처리 사례를 기록해, 실제 업무에 맞지 않아 수동으로 고친 부분을 다음 서식 개정에 반영한다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         },
+         {
+          "text": "5.3 결론",
+          "style": "&본문1)",
+          "format": {
+           "paragraph": {
+            "spaceBeforePt": 6
+           }
+          }
+         },
+         {
+          "text": "기관서식 기능의 적합성은 정해진 서식의 일관성뿐 아니라 그것이 실제 과업에서 시간과 오류를 얼마나 줄이는지로 판단해야 한다. 본 논문의 기여는 그러한 관계를 확인할 수 있도록 비교 조건, 측정 지표, 짝지은 가상 자료와 해석 범위를 하나의 평가 사례로 제시한 데 있다.",
+          "style": "바탕글",
+          "format": {
+           "char": {
+            "sizePt": 11,
+            "spacingPct": -3
+           },
+           "paragraph": {
+            "lineSpacing": {
+             "type": "PERCENT",
+             "value": 170
+            },
+            "indentPt": 10,
+            "spaceAfterPt": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "op": "insert",
+        "after": "s0/p0",
+        "paragraphs": [
+         {
+          "text": "참고문헌",
+          "style": "&본문 1.",
+          "format": {
+           "paragraph": {
+            "pageBreakBefore": true
+           }
+          }
+         },
+         {
+          "style": "&참고문헌",
+          "runs": [
+           {
+            "text": "Bargas-Avila, J. A., Orsini, S., Piosczyk, H., Urwyler, D., & Opwis, K. (2011). Enhancing online forms: Use format specifications for fields with format restrictions to help respondents. "
+           },
+           {
+            "text": "Interacting with Computers, 23",
+            "char": {
+             "italic": true
+            }
+           },
+           {
+            "text": "(1), 33–39. https://doi.org/10.1016/j.intcom.2010.08.001"
+           }
+          ]
+         },
+         {
+          "style": "&참고문헌",
+          "runs": [
+           {
+            "text": "Dwan, K., Li, T., Altman, D. G., & Elbourne, D. (2019). CONSORT 2010 statement: Extension to randomised crossover trials. "
+           },
+           {
+            "text": "BMJ, 366",
+            "char": {
+             "italic": true
+            }
+           },
+           {
+            "text": ", l4378. https://doi.org/10.1136/bmj.l4378"
+           }
+          ]
+         },
+         {
+          "style": "&참고문헌",
+          "runs": [
+           {
+            "text": "Goodhue, D. L., & Thompson, R. L. (1995). Task-technology fit and individual performance. "
+           },
+           {
+            "text": "MIS Quarterly, 19",
+            "char": {
+             "italic": true
+            }
+           },
+           {
+            "text": "(2), 213–236. https://doi.org/10.2307/249689"
+           }
+          ]
+         },
+         {
+          "style": "&참고문헌",
+          "runs": [
+           {
+            "text": "Seckler, M., Heinz, S., Bargas-Avila, J. A., Opwis, K., & Tuch, A. N. (2014). Designing usable web forms: Empirical evaluation of web form improvement guidelines. In "
+           },
+           {
+            "text": "Proceedings of the SIGCHI Conference on Human Factors in Computing Systems",
+            "char": {
+             "italic": true
+            }
+           },
+           {
+            "text": " (pp. 1275–1284). Association for Computing Machinery. https://doi.org/10.1145/2556288.2557265"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

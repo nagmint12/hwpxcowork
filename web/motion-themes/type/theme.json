@@ -1,0 +1,54 @@
+{
+  "id": "type",
+  "name": "타자",
+  "category": "타이핑",
+  "accent": "#0f766e",
+  "description": "새 글이 읽는 차례대로 정밀한 캐럿과 함께 드러납니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 줄별 타자",
+        "reject": "펼침 · 백스페이스",
+        "fail": "펼침 · 교정 표시"
+      },
+      "replace": {
+        "apply": "바꿈 · 줄별 타자",
+        "reject": "바꿈 · 백스페이스",
+        "fail": "바꿈 · 교정 표시"
+      },
+      "edit": {
+        "apply": "편집 · 줄별 타자",
+        "reject": "편집 · 백스페이스",
+        "fail": "편집 · 교정 표시"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "문서 읽기 순서",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "type",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "실제 줄을 얻지 못한 곳은 문단 또는 개체 덮개",
+  "painting": {
+    "text": "lines",
+    "draftInsert": "lines",
+    "order": "document"
+  }
+}

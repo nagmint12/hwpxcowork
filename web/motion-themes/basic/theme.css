@@ -1,0 +1,2 @@
+/* 기본 모션의 원래 스타일은 theme.js가 편집기·멈춘 화면에 동기 설치한다. */
+.cfx-g[data-fx-theme="basic"] { pointer-events: none; }
