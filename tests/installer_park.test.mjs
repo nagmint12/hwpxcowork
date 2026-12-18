@@ -27,9 +27,9 @@ function fakeInstall(dir) {
   fs.writeFileSync(path.join(dir, 'resources/payload/app/logs/short.log'), 'short');
   return file;
 }
-function run(action, { install, appdata, localappdata }) {
+function run(action, { install, appdata, localappdata }, extra = []) {
   const r = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-    '-Destination', install, '-Previous', install, '-Action', action], { env: { ...process.env, APPDATA: appdata, LOCALAPPDATA: localappdata }, encoding: 'utf8' });
+    '-Destination', install, '-Previous', install, '-Action', action, ...extra], { env: { ...process.env, APPDATA: appdata, LOCALAPPDATA: localappdata }, encoding: 'utf8' });
   return { code: r.status, err: r.stderr };
 }
 
@@ -79,6 +79,31 @@ test('설치 도우미: 긴 경로가 든 이전 설치를 옆으로 옮기고, 
     const linked = path.join(root, 'Linked'); fs.symlinkSync(real, linked, 'junction');
     r = run('Park', { ...env, install: linked }); assert.equal(r.code, 21, r.err); assert.ok(fs.existsSync(path.join(real, 'Hwpx Cowork.exe')));
     fs.rmdirSync(linked);
+  } finally {
+    spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\cmd.exe'), ['/d', '/c', 'rd', '/s', '/q', long(root)]);
+  }
+});
+
+// 2026-12-18: 레지스트리 열쇠가 없으면 reg export 가 오류 글을 stderr 에 쓰고, $ErrorActionPreference='Stop' 아래 Windows PowerShell 5.1 은
+// 그것을 멈추는 오류로 바꿔 Park 가 폴더를 이미 옮긴 뒤 코드 1 로 끝났다(상태 파일 없이 — 설치 창은 '아무 파일도 바꾸지 않았다'고 안내).
+// reg import 는 성공 글도 stderr 에 써서 Restore 가 늘 코드 1 이었다. 레지스트리는 읽기만 한다(없는 열쇠를 export).
+test('설치 도우미: 레지스트리 열쇠가 없어도 Park 는 성공하고 상태를 남긴다(Restore 로 되돌릴 수 있다)', { skip: !windows }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-park-reg-'));
+  try {
+    const programs = path.join(root, 'Programs'); const install = path.join(programs, 'Hwpx Cowork');
+    const appdata = path.join(root, 'Roaming'); const localappdata = path.join(root, 'Local');
+    fs.mkdirSync(appdata, { recursive: true }); fs.mkdirSync(localappdata, { recursive: true });
+    fakeInstall(install);
+    const env = { install, appdata, localappdata };
+    const missing = 'Software\\HwpxCoworkTestNoSuchKey-' + process.pid + '-' + Date.now();
+    let r = run('Park', env, ['-UninstallKey', missing, '-InstallKey', missing + '-install']);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(fs.existsSync(install), false, '옮김');
+    const state = JSON.parse(fs.readFileSync(path.join(localappdata, 'Hwpx Cowork Setup/parked.json'), 'utf8').replace(/^\uFEFF/, ''));
+    assert.equal(state.entries.length, 1, '상태 파일에 옮긴 폴더');
+    assert.match(fs.readFileSync(path.join(localappdata, 'Hwpx Cowork Setup/setup.log'), 'utf8'), /registry export failed/);
+    r = run('Restore', env); assert.equal(r.code, 0, r.err);
+    assert.deepEqual(fs.readdirSync(programs), ['Hwpx Cowork']);
   } finally {
     spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\cmd.exe'), ['/d', '/c', 'rd', '/s', '/q', long(root)]);
   }

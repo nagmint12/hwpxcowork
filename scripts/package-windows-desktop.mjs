@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import JSZip from 'jszip';
 import { MACOS_COMPAT } from '../deploy/macos-compat.mjs';
 import { auditDesktopProduct } from './desktop-product-audit.mjs';
+import { patchExtractTemplateFile } from './nsis-extract-patch.mjs';
 import { stageDesktopDrive, bundleDesktopDriveKeys } from './stage-desktop-drive.mjs';
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionTree } from './rhwp-original-font-policy.mjs';
@@ -72,6 +73,8 @@ if (!have('@electron/packager', PACKAGER) || !have('electron-builder', BUILDER))
 }
 const { packager } = await import(pathToFileURL(requireTools.resolve('@electron/packager')).href);
 const builder = requireTools('electron-builder');
+// 설치 때 7z 를 설치 폴더에 바로 푼다(임시 폴더에 푼 뒤 다시 복사하던 것 — deploy/installer/update.nsh coworkExtract7z)
+{ const r = patchExtractTemplateFile(tools); log(r.changed ? 'NSIS 압축 풀기 틀 고침(바로 풀기)' : 'NSIS 압축 풀기 틀은 이미 고쳐져 있음'); }
 
 // ── 2. 앱 코드(deploy/desktop)를 한 번 고정해 쓴다 ──
 const desktopSource = path.join(out, 'desktop-source');

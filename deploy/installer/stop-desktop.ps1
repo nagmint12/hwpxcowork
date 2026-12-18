@@ -75,12 +75,21 @@ function Test-ParkedPair([string]$from, [string]$to) {
     $base = $to -replace '\.old-\d{8}-\d{6}(-\d+)?$', ''
     return [string]::Equals($base, $from, [StringComparison]::OrdinalIgnoreCase)
 }
+# reg.exe and cmd's rd write to stderr also when they succeed (the "operation completed" line after reg import) or for a
+# missing key (reg export). Under 'Stop', Windows PowerShell 5.1 turns redirected native stderr into a terminating
+# error, so Park ended with code 1 after it had already renamed the folder, and Restore ended with code 1 after it
+# had put the folder back (2026-12-18). These tools run with 'Continue' and are judged by their exit code or result.
+function Invoke-Tool([string]$exe) {
+    $ErrorActionPreference = 'Continue'
+    & $exe @args 2>$null | Out-Null
+    return $LASTEXITCODE
+}
 # Long-path safe removal that does not follow junctions or symbolic links (rd removes the link itself).
 function Remove-Tree([string]$folder) {
     if (!(Test-Path -LiteralPath $folder)) { return $true }
     $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
-    & $cmd /d /c "rd /s /q `"\\?\$folder`"" 2>$null | Out-Null
-    if (Test-Path -LiteralPath $folder) { & $cmd /d /c "rd /s /q `"\\?\$folder`"" 2>$null | Out-Null }
+    $null = Invoke-Tool $cmd /d /c "rd /s /q `"\\?\$folder`""
+    if (Test-Path -LiteralPath $folder) { $null = Invoke-Tool $cmd /d /c "rd /s /q `"\\?\$folder`"" }
     return !(Test-Path -LiteralPath $folder)
 }
 function Count-Files([string]$folder) {
@@ -134,8 +143,8 @@ if ($Action -eq 'Park') {
     foreach ($pair in @(@('uninstall', $UninstallKey), @('install', $InstallKey))) {
         if (!$pair[1]) { continue }
         $file = Join-Path $stateDir "registry-$($pair[0])-$runId.reg"
-        & $reg export ('HKCU\' + $pair[1]) $file /y 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $registry += $file } else { Write-SetupLog 'park' "registry export failed ($LASTEXITCODE): HKCU\$($pair[1])" }
+        $code = Invoke-Tool $reg export ('HKCU\' + $pair[1]) $file /y
+        if ($code -eq 0) { $registry += $file } else { Write-SetupLog 'park' "registry export failed ($code): HKCU\$($pair[1])" }
     }
     Save-State ([pscustomobject]@{ run = $runId; entries = $entries.ToArray(); registry = $registry })
     exit 0
@@ -161,7 +170,11 @@ if ($Action -eq 'Restore') {
     }
     if (!$failed) {
         $reg = Join-Path $env:SystemRoot 'System32\reg.exe'
-        foreach ($file in @($state.registry)) { if ($file -and (Test-Path -LiteralPath $file)) { & $reg import $file 2>$null | Out-Null } }
+        foreach ($file in @($state.registry)) {
+            if (!$file -or !(Test-Path -LiteralPath $file)) { continue }
+            $code = Invoke-Tool $reg import $file
+            if ($code -ne 0) { Write-SetupLog 'restore' "registry import failed ($code): $file" }
+        }
         $state.entries = @($state.entries | Where-Object { $_.run -ne $state.run })
         Save-State $state
         exit 0

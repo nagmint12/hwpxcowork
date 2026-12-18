@@ -12,11 +12,67 @@
 ; A failed install puts the folder and the registry entries back (.onInstFailed -> Restore); a finished one
 ; keeps the old logs under %APPDATA%\Hwpx Cowork\logs and removes the old folder (customInstall -> Finish).
 ; Diagnostics: %LOCALAPPDATA%\Hwpx Cowork Setup\setup.log
+;
+; 2026-12-18: a user saw the progress bar fill twice and then stand still for about ten minutes, with no text.
+; electron-builder hides every status line (SetDetailsPrint none, ShowInstDetails nevershow), and it extracted
+; the 7z package to $PLUGINSDIR\7z-out and then copied the 11,000+ files again into the installation folder
+; (CopyFiles /SILENT, no progress) - the antivirus scanned every file twice. Now each step writes its own line
+; above the progress bar (coworkStatus), and an empty destination is extracted straight into the installation
+; folder with a percentage line (coworkExtract7z, called from electron-builder's extractUsing7za through
+; scripts/nsis-extract-patch.mjs).
 
 ; This file is included before multiUser.nsh, and .onInstFailed below expands the macro right here:
 ; define the registry keys the same way multiUser.nsh does (it uses /ifndef too).
 !define /ifndef INSTALL_REGISTRY_KEY "Software\${APP_GUID}"
 !define /ifndef UNINSTALL_REGISTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}"
+
+; The line above the progress bar. textonly writes only that line (the details list stays hidden) and
+; lastused puts back electron-builder's mode, so its own steps keep the line quiet until the next one.
+!macro coworkStatus TEXT
+  SetDetailsPrint textonly
+  DetailPrint "${TEXT}"
+  SetDetailsPrint lastused
+!macroend
+
+; One line in setup.log in the format of stop-desktop.ps1 (same folder: the LOCALAPPDATA environment variable).
+; ASCII text only (no paths: user names may not be). Keeps $0-$7 and leaves the error flag clear.
+!macro coworkLog STEP TEXT
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  StrCpy $7 "${TEXT}"
+  System::Call '*(&i2,&i2,&i2,&i2,&i2,&i2,&i2,&i2)p.r0'
+  System::Call 'kernel32::GetLocalTime(pr0)'
+  System::Call '*$0(&i2.r1,&i2.r2,&i2,&i2.r3,&i2.r4,&i2.r5,&i2.r6,&i2)'
+  System::Free $0
+  IntFmt $2 "%02d" $2
+  IntFmt $3 "%02d" $3
+  IntFmt $4 "%02d" $4
+  IntFmt $5 "%02d" $5
+  IntFmt $6 "%02d" $6
+  ReadEnvStr $0 LOCALAPPDATA
+  CreateDirectory "$0\Hwpx Cowork Setup"
+  ClearErrors
+  FileOpen $0 "$0\Hwpx Cowork Setup\setup.log" a
+  IfErrors +4
+    FileSeek $0 0 END   ; mode "a" keeps the contents but starts at the beginning
+    FileWrite $0 "$1-$2-$3T$4:$5:$6 [${STEP}] $7$\r$\n"
+    FileClose $0
+  ClearErrors
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
 
 !macro coworkHelperCommand
   InitPluginsDir
@@ -33,6 +89,7 @@
 !macro customCheckAppRunning
   !insertmacro coworkHelperCommand
   cowork_check:
+    !insertmacro coworkStatus "실행 중인 Hwpx Cowork가 있는지 확인하는 중…"
     nsExec::Exec '$R2 -Action Check'
     Pop $R0
     StrCmp $R0 0 cowork_done
@@ -40,7 +97,7 @@
     IfSilent cowork_close
     MessageBox MB_OKCANCEL|MB_ICONINFORMATION "실행 중인 Hwpx Cowork 앱과 이 설치에서 시작한 서버를 먼저 종료합니다.$\r$\n$\r$\n[확인]을 누른 뒤, 편집 중인 문서에 저장 확인이 나타나면 앱에서 마무리해 주세요." IDOK cowork_close IDCANCEL cowork_cancel
   cowork_close:
-    DetailPrint "앱과 서버가 저장을 마치고 종료될 때까지 기다리는 중…"
+    !insertmacro coworkStatus "앱과 서버가 저장을 마치고 종료될 때까지 기다리는 중…"
     nsExec::Exec '$R2 -Action Close'
     Pop $R0
     StrCmp $R0 0 cowork_done
@@ -52,7 +109,7 @@
     Quit
   cowork_done:
   !ifndef BUILD_UNINSTALLER
-    DetailPrint "이전 버전 폴더를 옆으로 옮기는 중…"
+    !insertmacro coworkStatus "이전 버전 폴더를 옆으로 옮기는 중…"
     nsExec::Exec '$R2 -Action Park -UninstallKey "${UNINSTALL_REGISTRY_KEY}" -InstallKey "${INSTALL_REGISTRY_KEY}"'
     Pop $R0
     StrCmp $R0 0 cowork_parked
@@ -60,14 +117,93 @@
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "이전 버전 폴더를 옮기지 못했습니다(코드 $R0). 아무 파일도 바꾸지 않았습니다.$\r$\n$\r$\n다른 프로그램(탐색기 창·백신 검사 등)이 설치 폴더를 쓰고 있으면 닫은 뒤 [다시 시도]를 누르세요.$\r$\n자세한 기록: $LOCALAPPDATA\Hwpx Cowork Setup\setup.log" IDRETRY cowork_check
     Goto cowork_cancel
   cowork_parked:
+    ; electron-builder now writes the 7z package (about 250 MB) to the temporary folder: the first bar
+    !insertmacro coworkStatus "설치 1/3: 설치 파일을 준비하는 중…"
   !endif
+!macroend
+
+; [hwpx-cowork] Inserted at the top of electron-builder's extractUsing7za (scripts/nsis-extract-patch.mjs).
+; $OUTDIR is the installation folder. When it holds nothing but uninstallerIcon.ico - a new installation, or an
+; update after Park moved the previous folder aside - the package is extracted straight into it with a percentage
+; line, checked, and electron-builder's temporary copy (7z-out + CopyFiles) is skipped. Anything else in the
+; folder keeps electron-builder's way (extract to 7z-out, then copy). Missing files after the extraction
+; (antivirus quarantine, full disk) ask to try again; [Cancel] or a silent install fails the section, so
+; .onInstFailed puts the previous version back. Plain StrCmp/IfFileExists: no LogicLib needed.
+!macro coworkExtract7z FILE
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+  StrCpy $R6 "empty"
+  ClearErrors
+  FindFirst $R7 $R8 "$OUTDIR\*"
+  cowork_x_scan:
+    StrCmp $R8 "" cowork_x_scanned
+    StrCmp $R8 "." cowork_x_next
+    StrCmp $R8 ".." cowork_x_next
+    StrCmp $R8 "uninstallerIcon.ico" cowork_x_next
+    StrCpy $R6 "used"
+    Goto cowork_x_scanned
+  cowork_x_next:
+    FindNext $R7 $R8
+    Goto cowork_x_scan
+  cowork_x_scanned:
+  FindClose $R7
+  ClearErrors
+  StrCmp $R6 "empty" cowork_x_direct
+    !insertmacro coworkLog "install" "extract via temporary folder (destination not empty)"
+    !insertmacro coworkStatus "설치 2/3: 프로그램 파일을 푸는 중… (몇 분 걸릴 수 있습니다)"
+    Pop $R9
+    Pop $R8
+    Pop $R7
+    Pop $R6
+    Goto cowork_x_end
+  cowork_x_direct:
+    !insertmacro coworkLog "install" "extract direct start"
+    System::Call 'kernel32::GetTickCount()i.R9'
+  cowork_x_extract:
+    Nsis7z::ExtractWithDetails "${FILE}" "설치 2/3: 프로그램 파일 설치 중 %s · 백신 검사로 잠시 멈출 수 있음"
+    IfFileExists "$OUTDIR\${APP_EXECUTABLE_FILENAME}" 0 cowork_x_missing
+    IfFileExists "$OUTDIR\resources\app.asar" 0 cowork_x_missing
+    IfFileExists "$OUTDIR\resources\runtime\node.exe" 0 cowork_x_missing
+    IfFileExists "$OUTDIR\resources\payload\app\server\index.js" 0 cowork_x_missing
+    System::Call 'kernel32::GetTickCount()i.R8'
+    IntOp $R8 $R8 - $R9
+    IntOp $R8 $R8 / 1000
+    !insertmacro coworkLog "install" "extract direct done in $R8 s"
+    Delete "${FILE}"
+    ClearErrors
+    Pop $R9
+    Pop $R8
+    Pop $R7
+    Pop $R6
+    Goto DoneExtract7za
+  cowork_x_missing:
+    !insertmacro coworkLog "install" "extract direct: program files missing after extraction"
+    IfSilent cowork_x_fail
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "프로그램 파일 일부가 설치 폴더에 없습니다. 백신 프로그램이 파일을 격리했거나 디스크 공간이 모자랄 수 있습니다.$\r$\n$\r$\n[다시 시도]를 누르면 다시 풉니다. [취소]를 누르면 설치를 멈춥니다(이전 버전이 있으면 설치 창의 [취소]로 되돌립니다).$\r$\n자세한 기록: $LOCALAPPDATA\Hwpx Cowork Setup\setup.log" IDRETRY cowork_x_extract
+  cowork_x_fail:
+    Pop $R9
+    Pop $R8
+    Pop $R7
+    Pop $R6
+    !insertmacro coworkLog "install" "extract direct: installation stopped"
+    ; NSIS calls .onInstFailed (Restore) when [Cancel] is pressed on the failed page: say so on the status line
+    ; (Abort shows its text there only when details printing is on; electron-builder turned it off)
+    SetDetailsPrint textonly
+    Abort "설치하지 못했습니다. [취소]를 누르면 설치를 마칩니다(이전 버전이 있으면 되돌립니다)."
+  cowork_x_end:
 !macroend
 
 !ifndef BUILD_UNINSTALLER
 ; Extraction or another step failed after Park: put the previous installation back.
 Function .onInstFailed
+  ; SetOutPath $INSTDIR made the installation folder this process's current directory, and nsExec children
+  ; inherit it: Windows refuses to rename a folder that is a current directory (Restore failed with win32=32,
+  ; found by the 2026-12-18 harness). Step out of it first ($TEMP, not $PLUGINSDIR: NSIS removes that one on exit).
+  SetOutPath "$TEMP"
   !insertmacro coworkHelperCommand
-  DetailPrint "설치하지 못해 이전 버전을 되돌리는 중…"
+  !insertmacro coworkStatus "설치하지 못해 이전 버전을 되돌리는 중…"
   nsExec::Exec '$R2 -Action Restore'
   Pop $R0
   StrCmp $R0 0 +2
@@ -75,6 +211,7 @@ Function .onInstFailed
 FunctionEnd
 
 !macro customInstall
+  !insertmacro coworkStatus "설치 3/3: 바로 가기를 만들고 이전 버전 폴더를 정리하는 중…"
   ; Both shortcuts, also when an earlier install, test or uninstall removed them
   ${IfNot} ${FileExists} "$newStartMenuLink"
     CreateShortCut "$newStartMenuLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
@@ -89,7 +226,6 @@ FunctionEnd
   ${EndIf}
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
   !insertmacro coworkHelperCommand
-  DetailPrint "이전 버전 폴더를 정리하는 중…"
   nsExec::Exec '$R2 -Action Finish'
   Pop $R0
   ; 2026-12-03: read every installed file once so the antivirus (Windows Security etc.) scans it now and
@@ -97,7 +233,7 @@ FunctionEnd
   ; stops after 120 seconds and never fails the installation (warm-files.mjs, same folder).
   ${If} ${FileExists} "$INSTDIR\resources\runtime\node.exe"
     File "/oname=$PLUGINSDIR\warm-files.mjs" "${BUILD_RESOURCES_DIR}\warm-files.mjs"
-    DetailPrint "처음 실행 준비 중: 백신이 프로그램 파일을 미리 검사하도록 한 번씩 읽는 중… (1분 안팎)"
+    !insertmacro coworkStatus "설치 3/3: 백신 검사를 미리 끝내는 중… (최대 2분)"
     nsExec::Exec '"$INSTDIR\resources\runtime\node.exe" "$PLUGINSDIR\warm-files.mjs" "$INSTDIR" --seconds 120'
     Pop $R0
   ${EndIf}
