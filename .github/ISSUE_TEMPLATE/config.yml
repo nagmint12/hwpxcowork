@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 보안 취약점 비공개 신고
+    url: https://github.com/nagmint12/hwpxcowork/security/advisories
+    about: 보안 문제의 세부 내용은 GitHub 비공개 신고 양식으로 보내 주세요.

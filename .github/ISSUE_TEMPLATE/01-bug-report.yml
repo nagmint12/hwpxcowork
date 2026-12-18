@@ -1,0 +1,37 @@
+name: 버그 신고
+description: 설치, 문서 편집, 저장 또는 공동 작업 중에 발생한 오류를 알려 주세요.
+title: "[버그] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈와 첨부 파일은 공개됩니다. 문서 원본, 개인정보, 토큰은 올리지 마세요.
+        보안 취약점은 [비공개 신고](https://github.com/nagmint12/hwpxcowork/security/advisories)로 보내 주세요.
+  - type: input
+    id: environment
+    attributes:
+      label: 사용 환경과 버전
+      description: 사용한 앱이나 웹 편집기, 버전, 운영체제와 브라우저를 알려 주세요. 앱 버전은 도움말에서 확인할 수 있습니다.
+      placeholder: "예시 — Windows 11, HWPX Cowork 0.8.5"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 순서
+      description: 어느 화면에서 어떤 메뉴를 눌렀는지 순서대로 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 기대한 결과와 실제 결과
+      description: 오류 문구가 있으면 함께 적어 주세요. 한/글과 비교했다면 한/글 버전과 문제가 있는 쪽도 알려 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 화면 캡처 또는 재현용 문서
+      description: 공개 가능한 자료만 첨부해 주세요. HWP·HWPX는 같은 문제가 재현되는 예시 파일을 ZIP(25MB 이하)으로 압축해 붙여 주세요.
