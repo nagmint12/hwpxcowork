@@ -147,6 +147,47 @@ export async function listAntigravityModels({ command = 'agy', spawn, env = proc
 }
 
 /**
+ * [hwpx-cowork 2026-12-21] Gemini CLI 가 지금 계정에서 고를 수 있는 모델 목록 — 모델을 부르지 않는다(사용자 지시: 코드에 박은 모델 목록을 두지 않는다).
+ * ACP 모드(`gemini --acp`)에 initialize · session/new 두 줄을 보내고 입력을 닫으면 CLI 가 두 답을 내고 끝난다(0.66 실측 약 4초).
+ * session/new 답의 models.availableModels[{modelId, name}] 를 쓴다. 로그인이 안 됐거나 계정이 이 CLI 를 못 쓰면 [](오류 글은 싣지 않는다).
+ * 작업 폴더는 빈 임시 폴더 — 사용자 설정의 MCP·훅을 싣지 않게 그 폴더의 .gemini/settings.json 으로 끈다(실제 실행과 같은 꼴).
+ */
+export async function listGeminiCliModels({ command = 'gemini', spawn, env = process.env, resolveCommand = resolveGoogleCli, signal, tempRoot = os.tmpdir() } = {}) {
+  let launch;
+  try { launch = await resolveCommand('gemini-cli', command, env); } catch { return []; }
+  let directory = null;
+  try {
+    directory = await fs.mkdtemp(path.join(tempRoot, 'hwpx-gemini-models-'));
+    await fs.mkdir(path.join(directory, '.gemini'), { recursive: true });
+    await fs.writeFile(path.join(directory, '.gemini', 'settings.json'), JSON.stringify({ mcpServers: {}, hooksConfig: { enabled: false }, telemetry: { enabled: false } }), 'utf8');
+    const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } } }) + '\n'
+      + JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: directory, mcpServers: [] } }) + '\n';
+    const res = await runProcess(launch, ['--acp'], { spawn, env: { ...codexEnvironment(env), GEMINI_CLI_TRUST_WORKSPACE: 'true' }, cwd: directory, input, signal, timeoutMs: 40000, outputLimit: 1024 * 1024 });
+    let available = null;
+    for (const line of String(res.stdout || '').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let msg; try { msg = JSON.parse(line); } catch { continue; }
+      if (msg?.id === 2 && Array.isArray(msg.result?.models?.availableModels)) available = msg.result.models.availableModels;
+    }
+    const seen = new Set();
+    const out = [];
+    for (const m of available || []) {
+      const id = String(m?.modelId || '').trim();
+      if (!id || id.startsWith('-') || !/^[A-Za-z0-9._:/@-]{1,200}$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      const label = String(m?.name || '').trim().slice(0, 80);
+      out.push(label && label !== id ? { id, label } : { id });
+    }
+    return out;
+  } catch (e) {
+    if (e?.code === 'ABORTED') throw e;
+    return [];
+  } finally {
+    if (directory) await cleanupRunDirectory(directory).catch(() => {});
+  }
+}
+
+/**
  * [hwpx-cowork 2026-12-02] Google CLI(Antigravity `agy -p --output-format stream-json` · Gemini CLI `--output-format stream-json`) 스트림 파서.
  * 사용량(input·output·cacheRead·modelCalls·toolCalls)·모델명·오류 텍스트를 추출한다.
  */
@@ -262,10 +303,10 @@ export class GoogleCliProposer {
     this.effort = effort || undefined;
   }
 
-  /** Antigravity 는 `agy models` 로 현재 계정에서 쓸 수 있는 모델 목록을 과금 없이 조회한다 */
+  /** 지금 계정에서 쓸 수 있는 모델 목록을 과금 없이 받는다 — Antigravity `agy models`, Gemini CLI ACP session/new(2026-12-21 — 박아 둔 목록 없음) */
   async listModels({ signal } = {}) {
-    if (this.provider !== 'antigravity') return [];
-    return listAntigravityModels({ command: this.command || 'agy', spawn: this.spawn, env: this.env, resolveCommand: this.resolveCommand, signal });
+    if (this.provider === 'antigravity') return listAntigravityModels({ command: this.command || 'agy', spawn: this.spawn, env: this.env, resolveCommand: this.resolveCommand, signal });
+    return listGeminiCliModels({ command: this.command || 'gemini', spawn: this.spawn, env: this.env, resolveCommand: this.resolveCommand, signal, tempRoot: this.tempRoot });
   }
 
   async invoke(launch, args, options = {}) {

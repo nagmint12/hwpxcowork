@@ -18,6 +18,9 @@ button.danger:hover:not(:disabled) { background: var(--danger-hover, #991b1b); b
 /* ── 그 자리 확인 줄 ── */
 .confirm-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: var(--danger-soft); border: 1px solid #f3c2c2; font-size: 9.375pt; }
 .confirm-row .cf-msg { color: var(--danger, #7f1d1d); }
+/* [2026-12-20] 요청 창의 같은 지시 다시 보내기 확인(ui.js Composer dupAsk) — 위험한 일이 아니라 중립 색, 낱말 단위 줄 바꿈 */
+.confirm-row.cmp-dup { background: var(--warn-soft); border-color: #f0c36d; }
+.confirm-row.cmp-dup .cf-msg { color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
 
 /* ── 스레드(답글) ── */
 .thread { margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--line-soft); display: grid; gap: 3px; }

@@ -158,6 +158,14 @@ impl TypesetEngine {
                 st.record_previous_layout_paragraph(None);
                 st.record_vpos_page_origin(None);
                 st.record_vpos_lazy_origin(None);
+            } else if st.current_items.is_empty() && !st.pages.is_empty() {
+                // [hwpx-cowork] 2026-12-19 E1: 이 문단을 놓은 뒤 쪽(단)을 넘겼으면(쪽 끝을 채운 표 조각 뒤의 넘김 — 표 끝
+                // `fragment/emit.rs` 의 `advance_column_or_new_page`) 새 단에는 이 문단의 항목이 없다 — 새 단의 앞 문단이 아니다
+                // (위 `current_origin_rewinds` 의 '앞 단의 주인은 이어진 단의 앞 문단이 아니다'와 같은 뜻). 앞 문단으로 남기면 다음 문단의
+                // 저장 vpos 0(새 쪽 맨 위)을 앞 쪽 사다리로 읽어 앞 쪽 흐름 끝에 그렸다. 한/글 2022 재저장: 01-1 p6 = 2쪽 vpos 0 ↔ 엔진
+                // 2쪽 56198(= 앞 문단 p5 줄 끝) · 03-1 p10 = 2쪽 0 ↔ 30060 — 둘 다 문단 기준 자리차지 표가 1쪽 끝을 채운 뒤.
+                st.record_previous_layout_paragraph(None);
+                st.record_previous_partial_table(false);
             } else {
                 st.record_previous_layout_paragraph(Some(para_idx));
                 // [#2243] 저장-앵커 사다리 dirty 태깅: 저장 lineseg 없는 문단(생성기

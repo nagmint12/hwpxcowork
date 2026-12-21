@@ -24,6 +24,10 @@ test('서버: GitHub 페이지 화면의 API 키·두레이 토큰 저장은 거
       assert.notEqual(direct.data?.error, 'PAGES_NO_SECRETS', `${path}: 직접 연 화면은 막지 않는다`);
       if (path === '/api/drive/connection') assert.equal(direct.data.connected, true);
     }
+    // 저장 전 모델 목록(2026-12-21)도 넣은 키를 실으므로 Pages 화면에서는 막는다 — 직접 연 화면은 그대로(이 시험 서버는 AI 꺼짐이라 409)
+    const list = await A.res('/api/me/ai/models', { method: 'POST', body: { gateway: 'direct', provider: 'openai', key: key.key }, headers: PAGES });
+    assert.equal(list.status, 403); assert.equal(list.data.error, 'PAGES_NO_SECRETS');
+    assert.notEqual((await A.res('/api/me/ai/models', { method: 'POST', body: { gateway: 'direct', provider: 'openai', key: key.key } })).data?.error, 'PAGES_NO_SECRETS');
     // 읽기·지우기와 다른 머리글 값은 막지 않는다
     assert.equal((await A.res('/api/me/ai', { headers: PAGES })).status, 200);
     assert.equal((await A.res('/api/me', { headers: PAGES })).status, 200);

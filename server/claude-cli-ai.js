@@ -214,6 +214,42 @@ export async function checkClaudeCode({ command = 'claude', spawn = nodeSpawn, e
   return state;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-21 이 PC 의 Claude Code 가 이 계정으로 쓸 수 있다고 알려 주는 모델 목록 — 모델을 부르지 않는다.
+ *  stream-json 입력의 시작 요청(control_request initialize) 하나를 보내고 stdin 을 닫으면 Claude Code 는 응답(control_response)만 쓰고 끝난다
+ *  (2.1.327 실측 0.6~1.5초 — 응답의 models[]: value·resolvedModel·displayName·supportedEffortLevels, 목록 명령 `claude models` 는 없다).
+ *  사용자 지시 '하드코딩 목록이 아예 없도록 하고 목록을 받아서 제시' — 별칭(opus·sonnet…)도 Claude Code 가 준 것만 싣는다.
+ *  → [{ id, label?, efforts?, defaultEffort? }] ('default' 는 웹의 '기본'과 같아 빼고, 쓸 수 없는 모델(disabled)도 뺀다)
+ */
+export async function listClaudeModels({ command = 'claude', spawn = nodeSpawn, env = process.env, resolveCommand = resolveClaudeCommand, signal } = {}) {
+  const launch = await resolveCommand(command, env);
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--restricted', '--tools', 'Read', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-session-persistence', '--disable-slash-commands'];
+  const input = `${JSON.stringify({ type: 'control_request', request_id: 'hwpx-models', request: { subtype: 'initialize' } })}\n`;
+  const res = await runProcess(launch, args, { spawn, env: claudeEnvironment(env), input, signal, timeoutMs: 30000, outputLimit: 1024 * 1024 });
+  let reply = null;
+  for (const line of String(res.stdout || '').split('\n')) {
+    let event; try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === 'control_response' && event.response?.request_id === 'hwpx-models') reply = event.response.response || null;
+  }
+  if (!reply || !Array.isArray(reply.models)) return [];
+  const out = []; const seen = new Set();
+  for (const m of reply.models) {
+    const id = String(m?.value ?? '').trim();
+    if (!id || id === 'default' || m?.disabled || seen.has(id) || !/^[A-Za-z0-9._:/@-]{1,200}$/.test(id) || id.startsWith('-')) continue;
+    seen.add(id);
+    const name = String(m?.displayName ?? '').replace(/[\u0000-\u001f]/g, '').trim();
+    const resolved = String(m?.resolvedModel ?? '').trim();
+    // 별칭(opus 등 — 그 PC 의 Claude Code 가 아는 가장 새 모델로 풀린다)은 이름 뒤에 별칭을 적어 고정 ID 와 가른다
+    const label = (id !== resolved && name ? `${name} (${id} — 최신)` : name).slice(0, 80);
+    const item = label && label !== id ? { id, label } : { id };
+    const efforts = Array.isArray(m?.supportedEffortLevels) ? m.supportedEffortLevels.map(String).filter((e) => CLAUDE_EFFORTS.includes(e)) : [];
+    if (m?.supportsEffort !== false && efforts.length) item.efforts = [...new Set(efforts)];
+    out.push(item);
+  }
+  return out;
+}
+
 /** stream-json 출력 → { init, result, usage }. 사용량은 CLI 가 알린 토큰과 확인한 모델 응답·도구 호출 수만 센다 */
 export function parseClaudeStream(stdout = '') {
   let init = null; let result = null;
@@ -263,6 +299,9 @@ export class ClaudeCodeProposer {
     checkModel(model); checkEffort(effort);
     this.model = model?.trim() || undefined; this.effort = effort || undefined;
   }
+
+  /** 이 계정으로 쓸 수 있는 모델 목록(웹 [AI 모델·추론 강도] — server/worker.js reportModels 가 켤 때와 30분마다 알린다, 모델 호출 없음) */
+  listModels({ signal } = {}) { return listClaudeModels({ command: this.command, spawn: this.spawn, env: this.env, resolveCommand: this.resolveCommand, signal }); }
 
   // personal: 이 요청이 실행기 주인 본인의 것인가(server/worker.js 가 정한다) — 그때만 개인 CLAUDE.md 를 붙인다
   // resumed(2026-12-13): 결과 기록 없이 끊긴 실행 뒤 실행기가 같은 요청을 다시 시작할 때 { why } — 첫 입력에 한 줄(claudeMcpPrompt)

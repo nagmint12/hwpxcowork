@@ -1,7 +1,7 @@
 // tests/format_fit_review.test.mjs — 서식 작업 1단계 독립 검토(2026-12-10) 뒤 고침의 시험(설계 docs/MCP_REDESIGN_2026-11-16.md §39.1).
 // ① fit 은 본문 흐름 안 개체만(배경·떠 있는·묶음·칸 안 그림은 그대로) ② 본문 폭이 실제로 줄었을 때, 그 전 본문 안에 들던 것만(원래 넘침은 그대로 알림)
 // ③ 같은 호출의 구역 나누기 뒤에도 그 구역을 맞춘다 ④ 장평은 글자 모양마다 같은 비율(하한 50 알림) ⑤ 기관 서식이 아닌 끼워 넣기는 표 번호 셈 그대로
-// ⑥ 여러 구역 범위의 fill·못 채운 자리 ⑦ same_as 0개 오류 ⑧ 간격 근거 없는 옛 skill 의 format.writing 알림 ⑨ 기관 서식 꺼짐 paper fit(임시 서버)
+// ⑥ 여러 구역 범위의 fill·못 채운 자리 ⑦ same_as 0개 오류 ⑨ 기관 서식 꺼짐 paper fit(임시 서버)
 // 엔진 몸통은 순수 함수로, ⑨ 는 임시 서버(빈 포트·임시 data·모의 AI)에서만 — 운영 data/·config.json 을 쓰지 않는다. 문서는 모두 가상.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +15,6 @@ import { formattingCatalog } from '../engine/formatting.js';
 import { scanPictures } from '../engine/picture.js';
 import { sectionTextWidth } from '../engine/table.js';
 import { expandSameAs } from '../server/mcp2/format-stage1.js';
-import { formatWritingOps } from '../server/agency-format-writing.js';
 
 const blankBytes = () => fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx'));
 const MM = 7200 / 25.4;
@@ -148,18 +147,13 @@ test('⑥ 여러 구역 범위: fill 은 찾은 조각에서만 · 못 채운 �
   assert.throws(() => run([{ find: '어디에도 없는 글', with: 'x' }]), (e) => e.code === 'FILL_NOT_FOUND' && /어느 조각에서도/.test(e.message));
 });
 
-test('⑦ same_as 로 고른 문단이 0개면 op 오류 · ⑧ 간격 근거 없는 옛 skill 의 format.writing 은 그렇다고 알린다', () => {
+test('⑦ same_as 로 고른 문단이 0개면 op 오류', () => {   // [2026-12-18] ⑧ format.writing 은 없앴다(tests/mcp_format_stage1.test.mjs ⑤)
   const doc = textsDoc(['가 글', '나 글']);
   doc.formatRange('s0/p2', { start: 0, end: 3, char: { bold: true } });   // 꼴이 다른 문단
   const errors = [], notes = [];
   const fail = (index, name, error) => ({ index, error: `ops[${index}] ${name}: ${error}` });
   expandSameAs(doc, [{ index: 0, name: 'format', op: { op: 'format', at: { same_as: 's0/p1', in: 's0/p2..p2' }, char: { bold: true } } }], { errors, notes, fail });
   assert.equal(errors.length, 1); assert.match(errors[0].error, /꼴이 같은 문단이 없습니다/);
-  const op = { op: 'format', at: 's0/p1', writing: { role: '장 제목' } };
-  const parsed = [{ index: 0, name: 'format', op }];
-  const out = formatWritingOps(doc, parsed, [{ index: 0, op, role: '장 제목', strict: new Set(), fields: new Set(['page_break', 'blank_lines']), exp: null }]);
-  assert.equal(out.errors.length, 0);
-  assert.match(out.notes[0].note, /이 skill 에는 간격 근거가 없습니다/);
 });
 
 test('⑨ 기관 서식이 꺼진 서버의 paper 도 fit(좁힌 규칙) — 본문 안에 들던 표를 맞춘다', async (t) => {

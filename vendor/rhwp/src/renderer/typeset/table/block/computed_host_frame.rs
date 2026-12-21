@@ -24,10 +24,11 @@ pub(super) fn resolve(
 pub(super) fn resolve_stored_offset_host(
     input: BlockTableInput<'_>,
     origin: f64,
+    float_stack: bool,
     dpi: f64,
 ) -> Option<ParagraphFloatPlacement> {
     let BlockTableInput { para, table, .. } = input;
-    if !stored_offset_empty_table_host(para, table) {
+    if !stored_offset_empty_table_host(para, table, float_stack) {
         return None;
     }
     resolve_with(input, origin, true, dpi)
@@ -37,6 +38,7 @@ pub(super) fn resolve_stored_offset_host(
 pub(super) fn stored_offset_empty_table_host(
     para: &crate::model::paragraph::Paragraph,
     table: &crate::model::table::Table,
+    float_stack: bool,
 ) -> bool {
     let mut objects = para.controls.iter().filter(|control| {
         !crate::renderer::float_placement::control_leaves_table_anchor_empty(control)
@@ -54,7 +56,13 @@ pub(super) fn stored_offset_empty_table_host(
         && only_table
         && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
         && matches!(table.common.layout_vert_align(), crate::model::shape::VertAlign::Top)
-        && signed_hwpunit(table.common.vertical_offset) > 0
+        // [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 2, 저장 줄 길): HWPX 빈 앵커 스택(`float_placement::hwpx_empty_para_float_anchor_stack`)의
+        // 앞 host 는 오프셋 0 이어도 같은 프레임 — 흐름은 앵커 줄 끝, 표 바깥 상자가 띠(뒤 host 의 줄은 그 띠 끝, 원점은 줄 − 앞 간격).
+        // 종전(오프셋 0 = 흐름을 표 바깥 아래끝으로)에서는 뒤 host 의 원점이 띠 끝이 되어 뒤 표가 앞 간격만큼 아래였다. 한/글 2022 e3chain
+        // 재저장본(앞 간격 700, 오프셋 1000/0/1000): 오프셋 0 host 뒤 host 줄 13524 = 앞 표 바깥 아래끝, 그 표 위 13965 = 13524 − 700 + 141 + 1000
+        // (엔진 종전 14665). 홀로 선 오프셋 0 빈 앵커(스택 아님)는 재지 않아 종전 그대로.
+        && (signed_hwpunit(table.common.vertical_offset) > 0
+            || (float_stack && signed_hwpunit(table.common.vertical_offset) == 0))
 }
 
 fn resolve_with(

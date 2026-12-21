@@ -21,6 +21,15 @@ import crypto from 'node:crypto';
 import { readPptxSkill, pptxResource } from '../../server/pptx-skill-format.js';
 import { insertPptxMacroMapped, insertPptxRangeMapped, replacePptxText, openPptxDeck, savePptxDeck, CUSTOM_IN_FILL } from './pptx-agency.mjs';
 import { agencySkillOn } from '../../server/agency-flag.js';
+// [hwpx-cowork 2026-12-18] Word(DOCX) — HWPX 꼴 op(replace·insert·format)와 기관 서식 op(insert_document·applyTemplate·agency_macro)
+import { readDocxSkill } from '../../server/docx-skill-format.js';
+import { ensureTrailingParagraph, blockCount, DOCX_SERVER_OPS, DocxEditContext, DocxImporter, openDocx, saveDocx, bodyOf, isBlankDocx, insertDocxRange, applyDocxTemplate, docxReplace, docxInsert, docxFormat, docxHeaderText, styleIdOf, blockNo } from './docx-agency.mjs';
+const DOCX_AGENCY_OPS = new Set(['insert_document', 'applyTemplate', 'agency_macro']);
+// [hwpx-cowork] 2026-12-20 W2 — 서버 길로 못 한 set_header_footer 는 GenOffice 에 그대로 넘긴다. 넘길 사본은 여기 표시해 서버 op 로 다시 잡지 않는다(다시 잡으면 끝없이 돈다)
+const DOCX_NATIVE_PASS = new WeakSet();
+const docxServerOp = (o) => DOCX_SERVER_OPS.has(o?.op) && !DOCX_NATIVE_PASS.has(o);
+/** 문서가 그새 바뀌어도 자리가 어긋나지 않는 DOCX op(끝에 넣기·서식 들이기·글 찾아 바꾸기) — 반영 때 STALE 로 막지 않는다 */
+export const docxAnchorless = (o) => o?.op === 'applyTemplate' || (['insert_document', 'agency_macro', 'insert'].includes(o?.op) && (o.after == null || o.after === 'end')) || (o?.op === 'findReplace' && !o.target);
 import { GenofficeMcp, GenofficeError } from './runtime.mjs';
 import { applyTemplate, TemplateError, pptxSlideCount } from './pptx-template.mjs';
 import { pptxVisualFingerprints, replaceOfficePicture, refreshWorkbookCharts } from './office-objects.mjs';
@@ -411,10 +420,11 @@ export function withSetTextAlign(list) {
   return out;
 }
 const clip = (s, n) => { const v = String(s ?? ''); return v.length > n ? v.slice(0, n - 1) + '…' : v; };
+const omitKeys = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
 /** insert_document 의 resource('pptx/example-2.pptx' · 2 · 빼면 1) → 예시 번호 */
 const exampleNo = (r) => { if (r == null || r === '') return 1; if (Number.isInteger(r)) return r; const m = /(?:^|example-)(\d+)(?:\.pptx)?$/.exec(String(r)); return m ? Number(m[1]) : NaN; };
 /** [hwpx-cowork 2026-12-15] 기관 서식이 켜졌을 때 우리 서버가 PPTX 사본에 직접 하는 op(HWPX 와 같은 이름 — agency_macro 는 2026-12-04) */
-export const PPTX_AGENCY_OPS = new Set(['agency_macro', 'insert_document', 'replace', 'replace_all']);
+export const PPTX_AGENCY_OPS = new Set(['agency_macro', 'insert_document', 'replace', 'replace_all', 'delete_field']);   // [2026-12-21 Q2] delete_field = 글을 바꿔도 남는 필드(쪽 번호·날짜)를 지우기
 const isServerOp = (kind, o) => !!o && Object.hasOwn(SERVER_OPS, o.op) && SERVER_OPS[o.op].includes(kind);
 /** 제안 카드 한 줄: merge 결과(채운 칸·남은 칸) */
 function mergeLine(out) {
@@ -575,6 +585,7 @@ export class OfficeStore {
     const list = Array.isArray(ops) ? ops : ops?.ops;
     if (meta.kind === 'xlsx' && ops?.cells?.length && list?.length) throw new OfficeError('BAD_OPS', 'cells와 ops는 한 번에 하나만 보냅니다. 칸 값과 개체를 함께 제안할 때는 ops에 set_cell을 넣으세요.');
     const custom = (op) => isServerOp(meta.kind, op) || (meta.kind === 'pptx' ? isTemplateOp(op) || (agencySkillOn() && PPTX_AGENCY_OPS.has(op?.op)) : op?.op === 'replace_image');
+    if (meta.kind === 'docx' && Array.isArray(list) && list.some(docxServerOp)) return this._applyDocxOps(meta, file, list, custom, extra);
     if (Array.isArray(list) && list.some(custom)) return this._applyPackageOps(meta, file, list, custom, ops.sheet, extra);
     // 묶음 꼴(sheet_apply)의 파일 칸은 서버가 정한다 — AI 가 준 file·out·force 는 버린다
     const { file: _f, out: _o, force: _fo, ...given } = Array.isArray(ops) ? {} : (ops || {});
@@ -624,13 +635,15 @@ export class OfficeStore {
     };
     try {
       for (const s of segs) {
-        if (s.local?.op === 'replace' || s.local?.op === 'replace_all') {
+        if (s.local?.op === 'replace' || s.local?.op === 'replace_all' || s.local?.op === 'delete_field') {
           // [hwpx-cowork 2026-12-15] 글 바꾸기(HWPX replace·replace_all 꼴) — 글자 모양은 그 자리 run 의 것
           if (!openedTarget) openedTarget = await openPptxDeck(await fs.readFile(target));
           let done;
           try { done = replacePptxText(openedTarget, s.local, ops.indexOf(s.local)); }
           catch (e) { if (e instanceof OfficeError) throw e; throw new OfficeError('BAD_OPS', e.message); }
-          const line = `${s.local.op} ${s.local.at ? clip(JSON.stringify(s.local.at), 40) + ' ' : ''}「${clip(String(s.local.find ?? ''), 30) || '글 전체'}」 → 「${clip(String(s.local.with ?? s.local.text ?? ''), 30)}」 · ${done.changed}곳${done.notes.length ? ' · ' + done.notes.join(' · ') : ''}`;
+          const line = s.local.op === 'delete_field'
+            ? `delete_field ${clip(JSON.stringify(s.local.at ?? ''), 40)} ${s.local.field ? '종류 ' + clip(String(s.local.field), 20) : '모든 필드'}${s.local.occurrence ? ' ' + s.local.occurrence + '번째' : ''} · ${done.changed}개 지움`
+            : `${s.local.op} ${s.local.at ? clip(JSON.stringify(s.local.at), 40) + ' ' : ''}「${clip(String(s.local.find ?? ''), 30) || '글 전체'}」 → 「${clip(String(s.local.with ?? s.local.text ?? ''), 30)}」 · ${done.changed}곳${done.notes.length ? ' · ' + done.notes.join(' · ') : ''}`;
           plan.push(line); records.push({ op: s.local.op, text: line });
         } else if (isTemplateOp(s.local) || s.local?.op === 'agency_macro' || s.local?.op === 'insert_document') {
           const { entry, file: src } = this._attachmentFile(meta, s.local.attachment);
@@ -739,6 +752,147 @@ export class OfficeStore {
     } finally { await fs.rm(target, { force: true }); }
     const n = ops.length;
     return { status: 'ok', command: OFFICE_KINDS[meta.kind].apply, summary: dry ? `dry run: ${n} of ${n} ops validated` : `applied ${n} op(s)`, detail: { plan, records } };
+  }
+
+  /**
+   * [hwpx-cowork 2026-12-18] Word(DOCX) 의 서버 op 와 GenOffice op 를 요청 순서대로 같은 사본에. 블록 번호는 GenOffice docs_apply 와 같은 규칙 —
+   * 한 묶음 안에서는 앞 op 결과를 본 번호(넣기 뒤로 밀린다, OFFICE_MCP_SPEC.docx.address). 잇단 GenOffice op 는 한 번에 부른다. 마지막 op 까지 성공한 사본만 넘긴다.
+   */
+  async _applyDocxOps(meta, file, ops, custom, extra) {
+    const { dry_run: dry = false, out = null, force: _f, track: _t, author: _a, ...rest } = extra;
+    const tmpDir = path.join(this._docDir(meta.id), 'tmp');
+    const target = path.join(tmpDir, crypto.randomUUID() + '.docx');
+    await fs.mkdir(tmpDir, { recursive: true });
+    await fs.copyFile(file, target);
+    const plan = []; const records = [];
+    let pkg = null; const importers = new Map(); const sources = new Map(); const bundles = new Map(); let blankAtStart = null;
+    // 처음 열 때 표로 끝나는 본문이면 끝 빈 문단을 넣는다(Word·GenOffice 가 보는 번호와 같게 — ensureTrailingParagraph)
+    const open = async () => { if (!pkg) { pkg = await openDocx(await fs.readFile(target), { label: 'Word 문서' }); await ensureTrailingParagraph(pkg); } return pkg; };
+    // 저장 전 표로 끝나는 본문이면 끝 빈 문단(Word·GenOffice 가 보는 블록 번호와 같게 — ensureTrailingParagraph)
+    const flush = async () => { if (pkg) { await ensureTrailingParagraph(pkg); await fs.writeFile(target, await saveDocx(pkg)); pkg = null; importers.clear(); } };
+    const blocks = async () => blockCount((await bodyOf(await open())).scan);   // 사본을 다시 쓰지 않고 센다
+    // 오류 글 앞에 자리(ops[i] op) — 이미 그 자리로 시작하면 다시 붙이지 않는다
+    const bad = (e, where) => { if (e instanceof OfficeError) return e; const msg = String(e.message || e); return new OfficeError(e.code && /^[A-Z_]+$/.test(e.code) ? e.code : 'BAD_OPS', msg.startsWith(where) ? msg : `${where}: ${msg}`); };
+    /** 첨부(.skill 또는 .docx) → { bundle?, example(n) → 열린 예시 } */
+    const sourceOf = async (aid, where) => {
+      if (aid == null) throw new OfficeError('NO_ATTACHMENT', `${where}: attachment(기관 서식 skill 묶음 또는 DOCX 첨부)이 없다 — 이 문서에 기관 서식을 지정하거나(skill_assign) 첨부 id 를 준다`);
+      const { entry, file: src } = this._attachmentFile(meta, aid);
+      if (!bundles.has(src)) {
+        const bytes = await fs.readFile(src);
+        if (/\.skill$/i.test(entry.name)) {
+          if (!agencySkillOn()) throw new OfficeError('NOT_DOCX', `${where}: 기관 서식 기능이 꺼져 있다`);
+          let bundle; try { bundle = await readDocxSkill(bytes); } catch (e) { throw new OfficeError('DOCX_SKILL', `${where}: 첨부 ${entry.aid}(${entry.name}) 는 Word 기관 서식 skill 묶음이 아니다(${e.message})`); }
+          bundles.set(src, { entry, bundle });
+        } else if (/\.docx$/i.test(entry.name)) bundles.set(src, { entry, bytes });
+        else throw new OfficeError('NOT_DOCX', `${where}: 첨부 ${entry.aid}(${entry.name}) 는 DOCX·Word 기관 서식 skill 묶음이 아니다`);
+      }
+      const b = bundles.get(src);
+      return { entry: b.entry, bundle: b.bundle || null, example: async (n = 1) => {
+        const key = `${src}#${b.bundle ? n : 0}`;
+        if (!sources.has(key)) {
+          let bytes = b.bytes;
+          if (b.bundle) { if (!b.bundle.manifest.examples[n - 1]) throw new OfficeError('DOCX_SKILL', `${where}: 이 skill 에 docx/example-${n}.docx 이 없다(예시 ${b.bundle.manifest.examples.length}개)`); bytes = await b.bundle.example(n); }
+          const sp = await openDocx(bytes, { label: '예시 DOCX' });
+          await ensureTrailingParagraph(sp);   // 첨부 DOCX 도 GenOffice 번호(read(attachment) 가 보인 번호)와 같게
+          sources.set(key, { key, pkg: sp });
+        }
+        return sources.get(key);
+      } };
+    };
+    const importerFor = async (src) => {
+      const t = await open();
+      if (blankAtStart == null) blankAtStart = await isBlankDocx(t);
+      if (!importers.has(src.key)) importers.set(src.key, new DocxImporter(t, src.pkg, { adoptDefaults: blankAtStart }));
+      return importers.get(src.key);
+    };
+    const exNo = (r) => { if (r == null || r === '') return 1; if (Number.isInteger(r)) return r; const m = /(?:^|example-)(\d+)(?:\.docx)?$/.exec(String(r)); return m ? Number(m[1]) : NaN; };
+    const after = (v, where, ctx) => (v == null || v === 'end' ? 'end' : v === 'start' ? 'start' : ctx.now(blockNo(v) ?? -1, where));
+    /** 스타일(이름·id) — 문서에 없으면 op 의 attachment(지정한 기관 서식)에서 들인다 */
+    const styleFor = (op, where) => async (name) => styleIdOf(await open(), name, { where, resolveMissing: op.attachment == null ? null : async (v) => {
+      const src = await (await sourceOf(op.attachment, where)).example(1);
+      const imp = await importerFor(src);
+      const sd = (await import('./docx-package.mjs'));
+      const parts = await sd.mainParts(src.pkg); const d = parts.styles && await sd.domOf(src.pkg, parts.styles);
+      const hit = d && sd.wAll(d, 'style').find((x) => sd.wa(sd.kid(x, 'name'), 'val').toLowerCase() === v.toLowerCase());
+      return hit ? imp.style(sd.wa(hit, 'styleId')) : null;
+    } });
+    const ctxNow = async () => new DocxEditContext(await blocks());   // 지금 문서 번호 그대로(범위만 본다)
+    const native = [];   // 잇단 GenOffice op
+    const runNative = async () => {
+      if (!native.length) return;
+      await flush();
+      const batch = native.splice(0);
+      try {
+        const env = await this._apply(meta, target, batch.map((x) => x.op), rest);
+        plan.push(...(env.detail?.plan || [env.summary]).filter(Boolean));
+        // 카드에 보일 줄 — GenOffice 기록에는 글이 없어 op 마다 한 줄(findReplace 는 바꾼 글)
+        for (const { op } of batch) {
+          const t = op.op === 'findReplace' ? `글 바꾸기 「${clip(op.find, 30)}」 → 「${clip(op.replace, 30)}」`
+            : op.op === 'deleteBlocks' ? `블록 지우기 ${clip(JSON.stringify(op.target?.blockIndexes ?? op.target ?? ''), 40)}`
+              : op.op === 'moveBlocks' ? `블록 옮기기 ${clip(JSON.stringify(op.blockIndexes), 30)} → ${op.afterBlockIndex} 뒤` : `${op.op} ${clip(JSON.stringify(omitKeys(op, ['op'])), 80)}`;
+          records.push({ op: op.op, text: t });
+        }
+      } catch (e) { throw bad(e, batch.length === 1 ? batch[0].where : `ops[${batch[0].i}~${batch.at(-1).i}]`); }
+    };
+    try {
+      // 빈 문서인지는 이 묶음을 시작할 때의 문서로(앞 op 가 글을 넣은 뒤로 미루지 않는다 — 빈 문서면 넣기가 빈 문단을 걷고 예시 기본값을 들인다)
+      if (ops.some((o) => ['applyTemplate', 'insert_document', 'agency_macro'].includes(o?.op))) blankAtStart = await isBlankDocx(await open());
+      for (const [i, op] of ops.entries()) {
+        const where = `ops[${i}] ${op?.op}`;
+        if (!docxServerOp(op) && !custom(op)) { native.push({ op, i, where }); continue; }
+        await runNative();
+        const ctx = await ctxNow();
+        try {
+          if (DOCX_AGENCY_OPS.has(op?.op) && !agencySkillOn()) throw new OfficeError('BAD_OPS', `${where}: 기관 서식 기능이 꺼져 있다`);
+          if (op.op === 'replace') {
+            const r = await docxReplace(await open(), ctx, op, i);
+            plan.push(r.line); records.push({ op: 'replace', text: r.line });
+          } else if (op.op === 'insert') {
+            const r = await docxInsert(await open(), ctx, op, i, { styleFor: (name) => styleFor(op, where)(name) });
+            plan.push(r.line); records.push({ op: 'insert', text: r.line });
+          } else if (op.op === 'format') {
+            const r = await docxFormat(await open(), ctx, op, i, { styleFor: (name) => styleFor(op, where)(name) });
+            plan.push(r.line); records.push({ op: 'format', text: r.line });
+          } else if (op.op === 'set_header_footer') {
+            // [hwpx-cowork] 2026-12-20 W2 — 글만 든 머리말·꼬리말은 서버가 글 자리만 바꾼다(문단·글자 모양 그대로), 못 하는 꼴은 예전대로 GenOffice
+            const r = await docxHeaderText(await open(), op, i);
+            if (r) { plan.push(r.line); records.push({ op: 'set_header_footer', text: r.line }); } else { const pass = { ...op }; DOCX_NATIVE_PASS.add(pass); native.push({ op: pass, i, where }); }
+          } else if (op.op === 'applyTemplate') {
+            const s = await sourceOf(op.attachment, where);
+            const src = await s.example(exNo(op.example ?? op.resource));
+            const imp = await importerFor(src);
+            const got = await applyDocxTemplate({ source: src.pkg, target: await open(), importer: imp, styles: op.styles ?? true, page: op.page !== false, header_footer: op.header_footer !== false, roles: (s.bundle?.manifest.roles || []).map((r) => r.name) });
+            const line = `applyTemplate ${s.entry.aid}(${s.entry.name}) · 스타일 ${got.styles}개${got.page ? ' · 용지·여백' : ''}${got.headers ? ` · 머리말·꼬리말 ${got.headers}개` : ''}${got.notes.length ? ' · ' + got.notes.join(' · ') : ''}`;
+            plan.push(line); records.push({ op: 'applyTemplate', text: line, attachment: s.entry.aid });
+          } else if (op.op === 'insert_document' || op.op === 'agency_macro') {
+            const s = await sourceOf(op.attachment, where);
+            let n = exNo(op.resource), from = op.from, to = op.to, name;
+            if (op.op === 'agency_macro') {
+              const m = s.bundle?.manifest.macros.find((x) => x.name === op.name);
+              if (!m) throw new OfficeError('NO_MACRO', `${where}: 매크로 「${clip(op.name, 40)}」 가 없다 — 있는 매크로: ${(s.bundle?.manifest.macros || []).map((x) => x.name).join(', ') || '(없음)'}`);
+              n = m.example; from = m.from; to = m.to; name = m.name;
+            } else name = `insert_document ${from ?? 'b0'}${to != null && to !== from ? '~' + to : ''}`;
+            if (!Number.isInteger(n) || n < 1) throw new OfficeError('BAD_OPS', `${where}: resource ${clip(op.resource, 30)} 를 읽지 못했다('docx/example-1.docx')`);
+            const src = await s.example(n);
+            const imp = await importerFor(src);
+            const at = after(op.after ?? op.target?.after, where, ctx);
+            const got = await insertDocxRange({ source: src.pkg, target: await open(), importer: imp, from, to, after: at, fill: op.fill, name, newSection: !!op.new_section, pageSetup: op.page_setup !== false });   // [hwpx-cowork] 2026-12-19 page_setup:false = 빈 문서 첫 내용의 유효한 머리말 세우기 끔
+            const line = `${name} · 블록 ${got.added}개 넣기(${got.first}번째부터)${got.filled ? ` · 글 ${got.filled}곳 채움` : ''}${got.unfilled.length ? ` · 미채움 예시 글 ${got.unfilled.length}곳(${got.unfilled.slice(0, 6).map((u) => `${u.at}「${u.text}」`).join(', ')})` : ''}${got.notes.length ? ' · ' + got.notes.join(' · ') : ''}${imp.report().length && !records.some((r) => r.importNotes) ? ' · ' + imp.report().join(' · ') : ''}`;
+            plan.push(line); records.push({ op: op.op, text: line, blocks: got.added, unfilled: got.unfilled.length, importNotes: true });
+          } else {
+            // merge·replace_image — 패키지 op 길(같은 사본에)
+            await flush();
+            const env = await this._applyPackageOps(meta, target, [op], custom, null, { ...rest, force: true });
+            plan.push(...(env.detail?.plan || [])); records.push(...(env.detail?.records || []));
+          }
+        } catch (e) { throw bad(e, where); }
+      }
+      await runNative();
+      await flush();
+      if (!dry) await fs.rename(target, out || file);
+    } finally { await fs.rm(target, { force: true }); }
+    const n = ops.length;
+    return { status: 'ok', command: 'docs_apply', summary: dry ? `dry run: ${n} of ${n} ops validated` : `applied ${n} op(s)`, detail: { plan, records } };
   }
 
   /** applyTemplate 의 slides[].slide — 0부터 차례 또는 GenOffice 슬라이드 id(s_n) → 차례 */
@@ -970,7 +1124,7 @@ export class OfficeStore {
       };
       const preview = this._preview(meta, pid);
       await fs.mkdir(path.dirname(preview), { recursive: true });
-      let held = kind.mode === 'held' || ops.some((o) => FILE_OBJECT_OPS.has(o?.op))
+      let held = kind.mode === 'held' || ops.some((o) => FILE_OBJECT_OPS.has(o?.op) || (meta.kind === 'docx' && DOCX_SERVER_OPS.has(o?.op)))
         || (ops.length > 1 && !ops.every((o) => TRACKED_BODY_OPS.has(o?.op)));
       if (!held) {
         p.mode = 'tracked'; p.author = this.authorLabel(by, pid);
@@ -1004,7 +1158,7 @@ export class OfficeStore {
             })),
             ...(out.detail?.records || []).filter((r) => r.op === TEMPLATE_OP).map((r) => ({ type: TEMPLATE_OP, attachment: r.attachment, text: `템플릿 적용 — 레이아웃 ${r.layouts.length}개(${r.layouts.join(', ')}), 슬라이드 ${r.slides.length}장 다시 이음` })),
             ...(out.detail?.records || []).filter((r) => r.op === 'merge').map(() => ({ type: 'merge', text: mergeLine(out) })),
-            ...(out.detail?.records || []).filter(r => ['agency_macro', 'insert_document', 'replace', 'replace_all'].includes(r.op)).map(r => ({ type: r.op, text: r.text })),
+            ...(out.detail?.records || []).filter(r => ['agency_macro', 'insert_document', 'replace', 'replace_all', 'delete_field'].includes(r.op)).map(r => ({ type: r.op, text: r.text })),
             ...(out.detail?.records || []).filter((r) => r.op !== TEMPLATE_OP && r.op !== 'merge' && (r.created?.length || /^add|duplicate|delete/i.test(r.op))).map((r) => ({ type: r.op, slide: r.slide, created: r.created || [] })),
           ];
         } else if (meta.kind === 'xlsx') {
@@ -1023,7 +1177,9 @@ export class OfficeStore {
           if (!p.changes.length) p.changes.push({ type: 'summary', text: (dry.detail?.plan || []).join(', ') || 'workbook change' });
         } else {
           // DOCX 인데 변경 추적으로 남지 않는 op — 사본만(빨간 줄 비교 `docs compare` 는 CLI 에만 있고 MCP 도구에는 없다)
-          p.changes = ops.map((o) => ({ type: o.op, text: o.op === 'replace_image' ? `그림 교체 · ${o.picture}` : o.op === 'edit_chart' ? `차트 변경 · 문단 ${o.blockIndex}` : o.op === 'merge' ? mergeLine(out) : o.op }));
+          const recs = (out.detail?.records || []).filter((r) => r && r.text);
+          p.changes = recs.length && ops.some((o) => DOCX_SERVER_OPS.has(o?.op)) ? recs.map((r) => ({ type: r.op, text: r.text }))
+            : ops.map((o) => ({ type: o.op, text: o.op === 'replace_image' ? `그림 교체 · ${o.picture}` : o.op === 'edit_chart' ? `차트 변경 · 문단 ${o.blockIndex}` : o.op === 'merge' ? mergeLine(out) : o.op }));
         }
       }
       meta.proposals.push(p);
@@ -1124,7 +1280,7 @@ export class OfficeStore {
           const moved = (p.targets || []).filter((t) => (now.get(t.ref) ?? null) !== t.before);
           if (moved.length) throw new OfficeError('STALE', `제안 #${p.pid} 을 만든 뒤 같은 칸이 바뀌었습니다: ${moved.map((t) => t.ref.replace(/^!/, '')).join(', ')}`, 409, { moved });
         }
-        if (meta.version !== p.baseVersion && meta.kind === 'docx') {
+        if (meta.version !== p.baseVersion && meta.kind === 'docx' && !p.ops.every(docxAnchorless)) {
           throw new OfficeError('STALE', `제안 #${p.pid} 을 만든 뒤 문서가 바뀌었습니다(위치 기준 op) — AI 에게 다시 맡기세요`, 409);
         }
         const preview = this._preview(meta, p.pid);

@@ -59,9 +59,76 @@ const META_CACHE_ON = process.env.HWPX_META_CACHE !== '0';
 const META_CACHE_MAX = Math.max(8, Number(process.env.HWPX_META_CACHE_MB) || 128) * 1024 * 1024;
 
 // 메모리 문서 캐시(id -> { version, doc }). 지우면(반쯤 고친 문서를 버릴 때 등 — cache.delete) 그 문서를 읽고 있던 작업도 캐시에 넣지 않는다(Store.doc)
+// [hwpx-cowork] 2026-12-18 한도(사용자 지시 '문서 캐시 한도 근본 고침') — 예전에는 한도가 없어 한 번 연 문서(HwpxDoc)를 재시작까지 들고 있었고, 큰 문서를
+// 많이 연 날 운영 서버가 힙 부족(4GB)으로 죽었다(docs/CLAUDE_HISTORY.md#r20261218-heap-8g). 이제 최근 쓴 차례(Map 차례 = get·set 이 뒤로 옮김)로
+// ① 어림 크기 합 ② 문서 수 ③ 쉰 시간 한도를 넘으면 오래 쓰지 않은 문서부터 비운다. 비운 문서는 다음 요청 때 다시 읽는다(Store.doc — 같은 기록이라 내용 같음).
+// 경계: 그 문서의 작업 큐가 돌거나(withDoc — 트랜잭션이 같은 객체를 다시 부를 수 있다) 읽는 중(_loading)이면 비우지 않는다(isBusy).
+// 비우기는 cache.delete 와 달리 _onDelete 를 부르지 않는다(읽는 중인 것은 애초에 건너뛴다).
+// 어림 크기 = 압축 푼 파일 바이트 × 1.5 + 구역·머리 XML 글자 수 × 12 (샘플 HWPX 56개 실측 합 1,035MB ↔ 어림 990MB — artifacts/doc-cache-limit-20261218/README.md).
+// 한도: config.server.docCacheMb·docCacheDocs·docCacheIdleMin 또는 HWPX_DOC_CACHE_MB·HWPX_DOC_CACHE_DOCS·HWPX_DOC_CACHE_IDLE_MIN(0 = 그 한도 끔). 끄기 HWPX_DOC_CACHE_LIMIT=0.
+export const DOC_CACHE_DEFAULTS = { mb: 2048, docs: 64, idleMin: 30 };
+const MB = 1024 * 1024;
+export function docWeight(doc) {
+  let bytes = 0, chars = 0;
+  try { for (const v of doc?.container?.files?.values?.() || []) bytes += v?.byteLength || v?.length || 0; } catch { /* 어림 */ }
+  try { for (const s of doc?.sections || []) chars += s?.xml?.length || 0; } catch { /* 어림 */ }
+  chars += doc?.header?.xml?.length || 0;
+  return Math.round(bytes * 1.5 + chars * 12);
+}
+function limitNumber(env, conf, fallback) {
+  const raw = env != null && env !== '' ? Number(env) : conf != null ? Number(conf) : fallback;
+  return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+}
 class DocCache extends Map {
-  constructor(onDelete) { super(); this._onDelete = onDelete; }
-  delete(id) { this._onDelete(id); return super.delete(id); }
+  constructor(onDelete, isBusy = () => false) {
+    super(); this._onDelete = onDelete; this._isBusy = isBusy;
+    this._weights = new Map(); this._used = new Map(); this.weight = 0;
+    this.counts = { evicted: 0, evictedIdle: 0, skippedBusy: 0 };
+    this.configure();
+  }
+  /** 한도 정하기(서버 시작 때 config.server 로 — 없으면 환경 변수·기본값) */
+  configure(conf = {}, env = process.env) {
+    this.on = env.HWPX_DOC_CACHE_LIMIT !== '0';
+    this.maxBytes = limitNumber(env.HWPX_DOC_CACHE_MB, conf.docCacheMb, DOC_CACHE_DEFAULTS.mb) * MB;
+    this.maxDocs = limitNumber(env.HWPX_DOC_CACHE_DOCS, conf.docCacheDocs, DOC_CACHE_DEFAULTS.docs);
+    this.idleMs = limitNumber(env.HWPX_DOC_CACHE_IDLE_MIN, conf.docCacheIdleMin, DOC_CACHE_DEFAULTS.idleMin) * 60 * 1000;
+    return this;
+  }
+  get(id) {
+    const e = super.get(id);
+    if (e) { super.delete(id); super.set(id, e); this._used.set(id, Date.now()); }
+    return e;
+  }
+  set(id, entry) {
+    super.delete(id); super.set(id, entry);
+    const w = entry?.doc ? docWeight(entry.doc) : 0;
+    this.weight += w - (this._weights.get(id) || 0); this._weights.set(id, w); this._used.set(id, Date.now());
+    this.trim(id);
+    return this;
+  }
+  delete(id) { this._onDelete(id); return this._forget(id); }
+  clear() { for (const id of [...this.keys()]) this.delete(id); }
+  _forget(id) {
+    this.weight -= this._weights.get(id) || 0; this._weights.delete(id); this._used.delete(id);
+    return super.delete(id);
+  }
+  /** 한도를 넘은 만큼 오래 쓰지 않은 문서부터 비운다(keep = 방금 넣은 문서 — 비우지 않음). → 비운 수 */
+  trim(keep = null, now = Date.now()) {
+    if (!this.on) return 0;
+    let n = 0;
+    for (const id of [...this.keys()]) {
+      const over = (this.maxBytes > 0 && this.weight > this.maxBytes) || (this.maxDocs > 0 && this.size > this.maxDocs);
+      const idle = this.idleMs > 0 && now - (this._used.get(id) || 0) > this.idleMs;
+      if (!over && !idle) continue;
+      if (id === keep) continue;
+      if (this._isBusy(id)) { this.counts.skippedBusy++; continue; }
+      this._forget(id); n++; this.counts.evicted++; if (!over) this.counts.evictedIdle++;
+    }
+    return n;
+  }
+  stats() {
+    return { on: this.on, docs: this.size, bytes: this.weight, ...this.counts, limits: { bytes: this.maxBytes, docs: this.maxDocs, idleMs: this.idleMs } };
+  }
 }
 
 function badArg(message) { const e = new Error(message); e.code = 'BAD_ARG'; e.status = 400; return e; }
@@ -95,8 +162,12 @@ export class Store {
     this.dir = path.join(dataDir, 'docs');
     fs.mkdirSync(this.dir, { recursive: true });
     this._loading = new Map(); // id -> { version, promise } — 지금 읽고 있는 문서(Store.doc — 같은 문서를 한꺼번에 처음 읽는 요청이 함께 기다린다)
-    this.cache = new DocCache((id) => this._loading.delete(id)); // id -> { version, doc }
     this.queues = new Map(); // id -> Promise chain (문서별 직렬화)
+    // id -> { version, doc } — 한도 있음(DocCache): 작업 큐가 돌거나 읽는 중인 문서는 비우지 않는다
+    this.cache = new DocCache((id) => this._loading.delete(id), (id) => this.queues.has(id) || this._loading.has(id));
+    // 쉰 문서 비우기(DocCache.trim — 기본 30분 쉰 문서): 5분마다, 프로세스를 붙잡지 않는다
+    this._cacheSweep = setInterval(() => { try { this.cache.trim(); } catch { /* 다음에 */ } }, 5 * 60 * 1000);
+    this._cacheSweep.unref?.();
     this._peek = new Map(); // id -> { file, mtimeMs, size, ino, meta } — 읽기 전용 meta 사본(peekMeta), 최근 쓴 것이 뒤
     this._peekBytes = 0;
     this._sweepTmp();
@@ -247,6 +318,7 @@ export class Store {
       seq: { proposal: 0, request: 0, attachment: 0, cr: 0 },
       // 문단 주소가 처음부터 최종 보기 번호(지운 나눔으로 이은 문단 = 하나 — 2026-10-30, service._migrateBreakView 가 옮길 일 없음)
       breakView: 1, memoRefs: 1,   // 12-14 칸 문단 주소의 메모 셈(새 셈) — service._migrateMemoRefs
+      cellBreaks: 1,   // 12-21 제안의 칸 글 뜻(줄바꿈 = 칸 안 문단) — service._migrateCellBreaks
       ...(settings ? { settings } : {}),   // v0.4 문서 설정(V4 §1 — 서비스가 기본값을 정해 넘긴다)
       // 문서함 자리(docs/LIBRARY_SPEC.md): { space, spaceOwner?, folderId? } — 없으면 공용 문서함 맨 위(옛 문서와 같음)
       ...(location || {}),

@@ -9,11 +9,15 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeFileAtomic } from './store.js';
 import { ServiceError } from './service.js';
-import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand, SKILL_LIMITS } from './chat-skills.js';
+import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand, SKILL_LIMITS, hasAgencyTag } from './chat-skills.js';   // [2026-12-20] hasAgencyTag = 태그 '서식묶음'·'기관 서식'(별칭 넷)
 import { agencySkillOn } from './agency-flag.js';
+import { retireWritingText } from './retired-writing.js';
 import { squash } from './format-index.js';
 import { findSkillRefs, similarSkills, splitSkillKey } from './skill-refs.js';
 import { pptxAgencyInfo, pptxButtons, pptxBuiltin, readPptxSkill } from './pptx-skill-format.js';
+// [hwpx-cowork 2026-12-18] Word(DOCX) 기관 서식 — PPT 와 같은 자리마다 docx 갈래
+import { docxAgencyInfo, docxButtons, docxBuiltin, readDocxSkill } from './docx-skill-format.js';
+const OFFICE_AGENCY = new Set(['pptx', 'docx']);
 import { loadMacros, macroButtons, macroPayload, deriveMacros, skeletonFragment, lookOfEntry, restyledTableFragment, tableCreateFragment, cachedMacroFragment, cachedMacroLook, roleStyleCarrier, MACRO_SET } from './agency-macros.js';
 import { TableLookSchema } from './agency-look.js';
 import { sentencesBlock } from './agency-sentences.js';
@@ -103,12 +107,12 @@ export function composeInstructions({ org = '', mine = '', doc = '', thread = ''
   add('이 대화 지침', thread);
   for (const k of skills) {
     const from = k.scope === 'builtin' ? '기본 제공' : k.scope === 'shared' ? `공용${k.owner ? ` · ${k.owner}` : ''}` : '내 skill';
-    add(`skill: ${k.name} (${from})`, k.instructions);
+    add(`skill: ${k.name} (${from})`, retireWritingText(k.instructions));   // [hwpx-cowork] 2026-12-19 12-18 판 SKILL.md 의 없앤 writing 칸 안내 → 지금 문장(server/retired-writing.js)
   }
   if (REPLY_GUIDE[reply]) add('답변 방식', REPLY_GUIDE[reply]);
   const text = parts.join('\n\n');
   // [hwpx-cowork] 2026-12-11 기관 서식 skill(묶음이 있는 agency·'기관 서식' 태그)이 들면 그 SKILL.md 가 잘리지 않는 한도
-  const agency = skills.some((k) => k && k.scope !== 'builtin' && k.archive && (k.agency || (k.tags || []).includes('기관 서식')));
+  const agency = skills.some((k) => k && k.scope !== 'builtin' && k.archive && (k.agency || hasAgencyTag(k.tags)));
   const max = agency ? CHAT_LIMITS.agencyComposed : CHAT_LIMITS.instructions;
   return chars(text) > max ? `${clip(text, max - 40)}\n(지침이 길어 뒷부분을 줄였습니다)` : text;
 }
@@ -335,7 +339,7 @@ export function createChat({ config, service }) {
     if (full) { v.instructions = k.instructions || ''; v.starter = k.starter || ''; }
     // [hwpx-cowork] 2026-12-03 기관 서식 skill(server/agency-skill.js 가 저장 때 적은 요약) — 기능이 꺼지면 싣지 않는다(목록이 기능 전과 같게)
     // 요약 기록이 생기기 전(2026-12-03 15:50~)에 저장한 기관 서식 skill 은 태그·묶음으로 알아본다
-    const ag = k.agency || (k.scope !== 'builtin' && k.archive && (k.tags || []).includes('기관 서식') ? { examples: 1 } : null);
+    const ag = k.agency || (k.scope !== 'builtin' && k.archive && hasAgencyTag(k.tags) ? { examples: 1 } : null);
     if (ag && agencySkillOn()) v.agency = agencySummary(ag, k);
     return v;
   }
@@ -345,7 +349,7 @@ export function createChat({ config, service }) {
     if (!prompts.length) prompts = defaultAgencyPrompts(k.name);
     // [hwpx-cowork] 2026-12-06 문장 본보기가 있을 때만 역할·줄 수(없으면 칸이 없다 — 요약이 기능 전과 같게)
     const sentences = (Array.isArray(a.sentences) ? a.sentences : []).filter((s) => s && Array.isArray(s.lines)).map((s) => ({ role: String(s.role), lines: s.lines.length }));
-    return { ...(a.format === 'pptx' ? { format: 'pptx' } : {}), examples: Math.max(1, Number(a.examples) || 1), prompts, slots: (Array.isArray(a.slots) ? a.slots : []).slice(0, 40).map(String), ...(sentences.length ? { sentences } : {}) };
+    return { ...(OFFICE_AGENCY.has(a.format) ? { format: a.format } : {}), examples: Math.max(1, Number(a.examples) || 1), prompts, slots: (Array.isArray(a.slots) ? a.slots : []).slice(0, 40).map(String), ...(sentences.length ? { sentences } : {}) };
   }
   // ── 기본 제공 skill 삭제·되살리기(2026-12-04 사용자 지시 '서버엔진이 기본적으로 제공하는 기본 skill을 삭제 가능하도록') ──
   // 삭제 = 목록·고르기·/명령·resolveSkills(늘 쓰는 skill·AI 요청 지침)에서 빠짐. 지난 차례는 저장된 이름 그대로 보인다(차례에 이름이 적혀 있다).
@@ -488,7 +492,20 @@ export function createChat({ config, service }) {
     // 기록 정리는 지우기를 막지 않는다(skill 은 위에서 이미 지웠다 — 읽기·지우기 오류는 건너뛴다)
     try { hist = fs.readdirSync(histDir); } catch { hist = []; }
     for (const n of hist) if (n.startsWith(`${k.id}.v`) && /^\d+\.(?:json|skill)$/.test(n.slice(k.id.length + 2))) { try { fs.rmSync(path.join(histDir, n), { force: true }); } catch { /* 다음 것 */ } }
+    // [hwpx-cowork] 2026-12-19 L6 — 엔진 평가 기록(skills/eval/<id>.v<판>.json)·사용자 평가(<id>.review.json)도 지우고 도는 평가를 멈춘다(server/agency-eval-service.js forget).
+    // 평가 서비스가 없는 서버(기관 서식 끔)에도 앞서 남은 기록이 있으면 지운다. 기록 정리는 지우기를 막지 않는다
+    try { if (service.agencyEval?.forget) service.agencyEval.forget(k.id); else for (const n of fs.readdirSync(path.join(files.skills, 'eval'))) if (n.startsWith(`${k.id}.`)) fs.unlinkSync(path.join(files.skills, 'eval', n)); } catch { /* 없거나 지우지 못한 기록은 건너뛴다 */ }
     return { deleted: k.id };
+  }
+  /**
+   * [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js): 이 사람이 볼 수 있는 skill 의 평가 대상 정보(묶음은 읽지 않는다 — 경로만).
+   * 볼 수 없으면 getSkill 의 404. supported = 예시 묶음이 있는 한글(HWPX)·Word(DOCX — 2026-12-21 Q2 4-B, server/docx-eval.js) 기관 서식 skill(매크로만 담은 묶음·PPT 서식은 아님)
+   */
+  function skillEvalTarget(user, sid) {
+    const k = getSkill(String(sid), user);
+    const format = k.agency?.format || 'hwpx';
+    const reason = !isAgency(k) ? '예시 묶음이 있는 기관 서식 skill 이 아닙니다' : format !== 'hwpx' && format !== 'docx' ? `${format.toUpperCase()} 기관 서식은 엔진 평가를 하지 않습니다` : k.macrosOnly ? '매크로만 담은 묶음에는 예시 문서가 없습니다' : null;
+    return { id: k.id, name: k.name, version: k.version || 1, sha256: k.archive?.sha || null, canEdit: canManage(k, user), supported: !reason, reason, archive: reason ? null : files.archive(k.id) };
   }
   function copySkill(user, sid) {
     const k = getSkill(sid, user);
@@ -562,7 +579,7 @@ export function createChat({ config, service }) {
   /** 이 skill 로 만든 예시 문서를 적어 둔다(사람마다 최근 10개 — 판은 올리지 않는다) */
   function noteAgencySample(sid, user, sample) {
     const cur = readSkill(String(sid)); if (!cur) return;
-    if (!cur.agency) { if (!(cur.archive && (cur.tags || []).includes('기관 서식'))) return; cur.agency = { examples: 1 }; }
+    if (!cur.agency) { if (!(cur.archive && hasAgencyTag(cur.tags))) return; cur.agency = { examples: 1 }; }
     const list = [{ ...sample, by: user.name, at: nowIso() }, ...(cur.agency.samples || []).filter((x) => x.doc !== sample.doc)];
     const mine = list.filter((x) => x.by === user.name).slice(0, 10);
     cur.agency.samples = [...mine, ...list.filter((x) => x.by !== user.name)].slice(0, 60);
@@ -579,7 +596,7 @@ export function createChat({ config, service }) {
     // [hwpx-cowork] 2026-12-11 오류 자리 — 고칠 수 있는 내 skill 후보·막힌 skill 이 누구 것인지
     if (!k) {
       const mine = candidates.filter((x) => x.owner === user.name && x.scope === 'personal');
-      throw fail('NO_SKILL', `skill 「${want}」 이 없습니다 — 고칠 수 있는 내 ${format === 'pptx' ? 'PPT ' : ''}skill: ${someOf(mine.map((x) => `${quote(x.name)}(${x.id}${x.command ? ` ${x.command}` : ''})`), 8) || '(없음)'} (id·이름·/명령으로 고른다)`, 404);
+      throw fail('NO_SKILL', `skill 「${want}」 이 없습니다 — 고칠 수 있는 내 ${format === 'pptx' ? 'PPT ' : format === 'docx' ? 'Word ' : ''}skill: ${someOf(mine.map((x) => `${quote(x.name)}(${x.id}${x.command ? ` ${x.command}` : ''})`), 8) || '(없음)'} (id·이름·/명령으로 고른다)`, 404);
     }
     if (!(k.scope === 'personal' && k.owner === user.name)) throw fail('FORBIDDEN', `${k.scope === 'builtin' ? '기본 제공 skill 은 고칠 수 없습니다 — 복사해서 고치세요' : '요청한 사람의 내 skill 만 고칠 수 있습니다(공용은 복사해서)'} (${quote(k.name)}(${k.id})은 ${k.scope === 'builtin' ? '기본 제공' : k.scope === 'shared' ? '공용' : '다른 사람의'} skill)`, 403);
     let archive = null; if (k.archive) { try { archive = fs.readFileSync(files.archive(k.id)); } catch { archive = null; } }
@@ -596,12 +613,18 @@ export function createChat({ config, service }) {
         return createSkill(user, { ...parsed.fields, scope }, { archive: parsed.archive, macros: pptxButtons(m),
           extra: { agency: pptxAgencyInfo(m), macrosOnly: m.macrosOnly } });
       }
+      const docx = await readDocxSkill(parsed.archive, { optional: true, verifyExamples: true }).catch(e => { throw fail('INVALID_SKILL', e.message); });
+      if (docx) {
+        const m = docx.manifest;
+        return createSkill(user, { ...parsed.fields, scope }, { archive: parsed.archive, macros: docxButtons(m),
+          extra: { agency: docxAgencyInfo(m), macrosOnly: m.macrosOnly } });
+      }
       try { await loadMacros(parsed.archive); macros = (await deriveMacros(parsed.archive)).buttons; }
       catch (e) { throw fail('INVALID_MACRO', '매크로 묶음을 읽을 수 없습니다. ' + e.message, 400); }
     }
     return createSkill(user, { ...parsed.fields, scope }, { archive: parsed.archive, macros, extra: parsed.archive ? { macroSet: MACRO_SET } : null, ...(parsed.agency ? { max: agencyMax } : {}) });
   }
-  const isAgency = (k) => !!(k && k.scope !== 'builtin' && k.archive && (k.agency || (k.tags || []).includes('기관 서식')));
+  const isAgency = (k) => !!(k && k.scope !== 'builtin' && k.archive && (k.agency || hasAgencyTag(k.tags)));
   /**
    * [hwpx-cowork] 2026-12-04 매크로 재설계: 단추 목록 = 뼈대마다 하나 + 꼴 단추 + 예전 매크로(server/agency-macros.js deriveMacros).
    * 저장할 때 적어 두고(macroSet = MACRO_SET — 12-04 용지·여백·쪽 번호 단추를 더해 3), 그보다 낮은 판의 기관 서식 skill 은 목록을 열 때 한 번 다시 만든다
@@ -609,7 +632,7 @@ export function createChat({ config, service }) {
   async function refreshMacroButtons(user) {
     if (!agencySkillOn()) return;
     for (const k of storedSkills()) {
-      if (!visible(k, user) || !isAgency(k) || k.agency?.format === 'pptx' || k.macroSet >= MACRO_SET) continue;
+      if (!visible(k, user) || !isAgency(k) || OFFICE_AGENCY.has(k.agency?.format) || k.macroSet >= MACRO_SET) continue;
       try {
         const { buttons } = await deriveMacros(fs.readFileSync(files.archive(k.id)));
         const cur = readSkill(k.id); if (!cur || cur.version !== k.version) continue;
@@ -622,6 +645,7 @@ export function createChat({ config, service }) {
   async function macroEntry(user, sid, index, version, { needArchive = true, docId = null } = {}) {
     const k = getSkill(sid, user);
     if (k.agency?.format === 'pptx') throw fail('WRONG_KIND', 'PPT 매크로는 PPT 편집기에서 사용합니다.', 400);
+    if (k.agency?.format === 'docx') throw fail('WRONG_KIND', 'Word 매크로는 Word 편집기에서 사용합니다.', 400);
     const stale = '매크로가 변경되었습니다. 목록을 다시 열어 주세요.';
     if (docId != null) versionInDoc(user, k, String(docId), version, stale);
     else requireCurrent(k, version, stale);
@@ -670,7 +694,7 @@ export function createChat({ config, service }) {
     if (!meta) throw fail('NO_DOC', '문서가 없습니다', 404);
     if (!service.canEdit(user, meta)) throw fail('FORBIDDEN', '이 문서를 고칠 수 있는 사람만 기관 서식 스타일을 넣을 수 있습니다', 403);
     const k = agencySkillFor(sid, user, docId);
-    if (k.agency?.format === 'pptx') return { names: [], hwpx: null };
+    if (OFFICE_AGENCY.has(k.agency?.format)) return { names: [], hwpx: null };
     requireCurrent(k, version);
     const file = files.archive(k.id);
     const sha = k.archive?.sha || null;
@@ -693,32 +717,67 @@ export function createChat({ config, service }) {
     return k;
   }
   /** [hwpx-cowork] 2026-12-04 문서에 지정한 기관 서식 skill(문서 대화 main 의 settings.agencySkill) */
+  // [hwpx-cowork] 2026-12-20 사용자 지시 — 표준서식도 서식묶음 하나: 문서에 표준서식을 서식묶음으로 지정하면 settings.formatBundle = 'standard'
+  // (기관 서식 지정 settings.agencySkill 과 함께 두지 않는다 — 하나를 지정하면 다른 하나를 지운다). 응답의 standard = 그 지정이 있는가
   function docAgencySkill(docId, user) {
     const t = mainThread(docId);
     const id = t.settings.agencySkill;
-    if (!id) return { skill: null };
-    let k; try { k = agencySkillFor(id, user, docId); } catch { return { skill: null }; }
+    const standard = !id && t.settings.formatBundle === 'standard';
+    if (!id) return { skill: null, standard };
+    let k; try { k = agencySkillFor(id, user, docId); } catch { return { skill: null, standard: false }; }
     const latest = k.version || 1;
     const n = sentenceCount(k);
     return { skill: { id: k.id, name: k.name, version: latest,
-      ...(k.macrosOnly ? { macrosOnly: true } : {}), ...(n ? { sentences: { roles: n, on: sentencesOn(docId) } } : {}) } };
+      ...(k.macrosOnly ? { macrosOnly: true } : {}), ...(n ? { sentences: { roles: n, on: sentencesOn(docId) } } : {}) }, standard: false };
+  }
+  /**
+   * [hwpx-cowork] 2026-12-20 사용자 지시 — 만든 서식묶음으로 새 문서를 시작: 이 사람이 볼 수 있는 HWPX 서식묶음(예시 문서가 든 기관 서식 skill — 매크로만 담은 묶음 빼고)
+   * → [{ id, name, version, description? }](내 것 → 공용, 이름 차례). 기관 서식이 꺼진 서버는 빈 목록(GET /api/me/new-doc-style 은 칸을 싣지 않는다)
+   */
+  function formatBundles(user) {
+    if (!agencySkillOn() || !user) return [];
+    const order = { personal: 0, shared: 1 };
+    return storedSkills().filter((k) => visible(k, user) && isAgency(k) && (k.agency?.format || 'hwpx') === 'hwpx' && !k.macrosOnly)
+      .sort((a, b) => (order[a.scope] ?? 2) - (order[b.scope] ?? 2) || String(a.name).localeCompare(String(b.name), 'ko'))
+      .map((k) => ({ id: k.id, name: k.name, version: k.version || 1, ...(k.description ? { description: [...String(k.description)].slice(0, 200).join('') } : {}) }));
+  }
+  /** [hwpx-cowork] 2026-12-20 고른 skill 목록([{id,name}]·id 글) → [{id, name, bundle}](요청 기록 r.skillNames — 이름은 그때 이름, bundle = 서식묶음인가). 8개까지 */
+  function skillNamesOf(list) {
+    const out = [];
+    for (const x of (Array.isArray(list) ? list : []).slice(0, 8)) {
+      const id = typeof x === 'string' ? x : x?.id; if (!id) continue;
+      let k = null; try { k = String(id).startsWith('b:') ? builtinSkills().find((b) => b.id === id) || null : readSkill(String(id)); } catch { k = null; }
+      const name = (typeof x === 'object' && x?.name) || k?.name || String(id);
+      out.push({ id: String(id), name: String(name), bundle: isAgency(k) });
+    }
+    return out;
+  }
+  /** [hwpx-cowork] 2026-12-20 문서에 지정한 서식묶음이 표준서식인가(요청 내용 format·read(view='guide') — server/service.js briefFormat·formatGuide) */
+  function docStandardBundle(docId) {
+    try { const t = mainThread(docId); return !t.settings.agencySkill && t.settings.formatBundle === 'standard'; } catch { return false; }
   }
   async function setDocAgencySkill(docId, user, sid, opts = {}) {
     const meta = metaOf(docId);
     if (!meta) throw fail('NO_DOC', '문서가 없습니다', 404);
     if (!service.canEdit(user, meta)) throw fail('FORBIDDEN', '이 문서를 고칠 수 있는 사람만 기관 서식을 지정할 수 있습니다', 403);
     // sid === undefined = 지정은 그대로 두고 문장 본보기 켬/끔만 바꾼다
-    if (sid != null && typeof sid !== 'string') throw fail('INVALID_CHAT', `sid 는 skill id 또는 null 입니다(받은 값의 꼴: ${typeof sid})`);
+    if (sid != null && typeof sid !== 'string') throw fail('INVALID_CHAT', `sid 는 기관 서식(skill) id·'standard' 또는 null 입니다(받은 값의 꼴: ${typeof sid})`);
+    if (sid === '') sid = null;
+    // [hwpx-cowork] 2026-12-20 'standard' = 표준서식 서식묶음(HWPX 문서만 — 표준서식 틀은 한/글 문서다)
+    const standard = sid === 'standard';
+    if (standard && (meta.kind || 'hwpx') !== 'hwpx') throw fail('INVALID_CHAT', `표준서식은 한/글(HWPX) 문서에만 지정합니다(이 문서는 ${String(meta.kind).toUpperCase()})`);
+    if (standard && opts.version != null) throw fail('INVALID_CHAT', `표준서식에는 판(version)이 없습니다(받은 값: ${quote(opts.version)})`);
     if (opts.sentences != null && typeof opts.sentences !== 'boolean') throw fail('INVALID_CHAT', `sentences 는 true·false 입니다(받은 값의 꼴: ${typeof opts.sentences})`);
     if (opts.version != null && !(Number.isInteger(opts.version) && opts.version >= 1)) throw fail('INVALID_CHAT', `version 은 1 이상의 판 번호입니다(받은 값: ${quote(opts.version)})`);
     if (opts.version != null && !sid) throw fail('INVALID_CHAT', 'version 은 확인할 서식의 sid 와 함께 보냅니다');
-    const k = sid ? agencySkillFor(sid, user, docId) : null;
+    const k = sid && !standard ? agencySkillFor(sid, user, docId) : null;
     if (k) checkAssignmentVersion(k, opts.version);
     await withLock(`${docId}/${MAIN}`, () => {
       const t = mainThread(docId);
       if (sid !== undefined) {
         if (k) t.settings.agencySkill = k.id;
         else delete t.settings.agencySkill;
+        if (standard) t.settings.formatBundle = 'standard'; else delete t.settings.formatBundle;   // [2026-12-20] 하나만 — 진짜 skill·null 은 표준서식 지정을 지운다
       }
       // 기본은 켬 — 끈 것만 적는다(설정 파일이 기능 전과 같게)
       if (opts.sentences === false) t.settings.agencySentences = false; else if (opts.sentences === true) delete t.settings.agencySentences;
@@ -733,7 +792,7 @@ export function createChat({ config, service }) {
    * [hwpx-cowork] 2026-12-09 MCP skill_assign(server/agency-skill.js runSkillAssign): 이 사람이 볼 수 있는 기관 서식 skill 을 id·이름·/명령으로 찾아 문서에 지정하고
    * 그 묶음을 문서 첨부로 붙인다(뒤 op 의 attachment_id 생략 — assignedSkillAid). key null = 지정 풀기. 권한은 setDocAgencySkill 과 같다(그 문서를 고칠 수 있는 사람)
    */
-  async function assignAgencySkill(docId, user, key, { dryRun = false, version = null } = {}) {
+  async function assignAgencySkill(docId, user, key, { dryRun = false, version = null, prefer = null } = {}) {
     const meta = metaOf(docId);
     if (!meta) throw fail('NO_DOC', '문서가 없습니다', 404);
     if (!service.canEdit(user, meta)) throw fail('FORBIDDEN', '이 문서를 고칠 수 있는 사람의 요청만 기관 서식을 지정할 수 있습니다', 403);
@@ -748,8 +807,11 @@ export function createChat({ config, service }) {
     // [2026-12-10 레인 L] 이름이 비슷한 skill 이 여럿일 때: 정확히 같은 이름만 고르고, 같은 이름이 여럿이면 id 로 고르게 알린다.
     // 글 끝의 판('… 판 3'·'3판'·'v3')과 따옴표는 글 전체로 못 찾았을 때만 뗀다(이름에 'v2' 가 든 skill 도 있다)
     // [hwpx-cowork] 2026-12-15 skill_save 는 늘 새 skill(같은 이름이면 「이름 (2)」) — 이 문서에서 그 이름으로 저장하라고 한 새 skill(origin.name)이 있으면 그것을(가장 나중 것). 튜토리얼을 두 번 하면 작성 단계가 옛 skill 을 지정하던 것(검증 지적)
-    const made = list.filter((x) => x.owner === user.name && x.origin?.doc === String(docId) && x.origin?.name === want).sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
-    let got = made ? { k: made } : pickSkill(list, user, want);
+    // [hwpx-cowork] 2026-12-21 id 로 준 skill 은 그대로(검토 — 이 편의 길이 id 를 준 지정보다 앞서지 않게), 이 요청에 고른 skill(prefer)의 이름이면 그것을 먼저
+    const byId = list.find((x) => x.id === want);
+    const preferred = !byId && prefer?.length ? list.filter((x) => prefer.includes(x.id) && x.name === want) : [];
+    const made = byId || preferred.length ? null : list.filter((x) => x.owner === user.name && x.origin?.doc === String(docId) && x.origin?.name === want).sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
+    let got = byId ? { k: byId } : preferred.length === 1 ? { k: preferred[0] } : made ? { k: made } : pickSkill(list, user, want);
     // [hwpx-cowork 2026-12-16] 이 문서에 붙은 skill 묶음 첨부의 id('a3'·'attachment:a3')도 그 skill 로(실제 평가: 두 실행에서 AI 가 첨부 id 로 지정했다).
     // 첨부가 적은 skill(PPT = 묶음 sha · HWPX = skillRef.id)과 같은 skill 이 있을 때만 — 없으면 예전대로 이름으로 찾는다
     if (!got.k && !got.many && /^(?:attachment:)?a\d+$/.test(want)) {
@@ -823,7 +885,7 @@ export function createChat({ config, service }) {
     const k0 = id ? readSkill(String(id)) : null;
     if (!k0?.archive) return null;
     const meta = metaOf(docId);
-    if (meta?.kind === 'pptx') return user && visible(k0, user) && k0.agency?.format === 'pptx'
+    if (OFFICE_AGENCY.has(meta?.kind)) return user && visible(k0, user) && k0.agency?.format === meta.kind
       ? (meta.attachments || []).find(a => a.skillArchiveSha === k0.archive.sha)?.aid ?? null : null;
     return bundleAid(meta, k0);
   }
@@ -906,8 +968,8 @@ export function createChat({ config, service }) {
     for (const id of [...new Set((ids || []).map(String))].slice(0, CHAT_LIMITS.skillsPerTurn)) {
       try {
         const k = getSkill(id, user);
-        if (kind && isAgency(k) && ((k.agency?.format || 'hwpx') !== kind || (kind === 'pptx' && !agencySkillOn()))) continue;
-        out.push(kind === 'pptx' ? pptxBuiltin(k) : k);
+        if (kind && isAgency(k) && ((k.agency?.format || 'hwpx') !== kind || (OFFICE_AGENCY.has(kind) && !agencySkillOn()))) continue;
+        out.push(kind === 'pptx' ? pptxBuiltin(k) : kind === 'docx' ? docxBuiltin(k) : k);
       } catch { /* 지워졌거나 볼 수 없음 */ }
     }
     return out;
@@ -921,7 +983,7 @@ export function createChat({ config, service }) {
   async function skillAttachment(docId, k, user) {
     if (!k.archive) return null;
     const meta = metaOf(docId);
-    const pptx = k.agency?.format === 'pptx';
+    const pptx = OFFICE_AGENCY.has(k.agency?.format);   // PPT·Word 묶음은 sha 로 찾는다(skillArchiveSha)
     const same = pptx ? (meta?.attachments || []).find((a) => a.skillArchiveSha === k.archive.sha)?.aid : bundleAid(meta, k);
     if (same) return same;
     const file = files.archive(k.id);
@@ -1168,8 +1230,15 @@ export function createChat({ config, service }) {
     const known = new Set((meta0.attachments || []).map((a) => a.aid));
     const aids = [...new Set((body.attachments || []).map(String))].filter((a) => known.has(a));
     let created = false; const cancel = []; const marked = [];
+    // [hwpx-cowork] 2026-12-20 같은 차례 두 번 막기: 웹이 보낸 차례 열쇠(clientKey)가 이 사람의 앞 차례에 있으면 차례·요청을 새로 만들지 않고 그 차례를 돌려준다
+    // (응답을 못 받고 다시 보냄 — 요청 창의 service.createRequest clientKey 와 같은 규칙). 대화를 처음 여는 보내기(thread 없음)는 내 대화들에서 찾는다
+    const clientKey = typeof body.clientKey === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.clientKey) ? body.clientKey : null;
+    const keyed = (t0) => (clientKey ? (t0.turns || []).find((x) => x.clientKey === clientKey && x.by === user.name) || null : null);
     const step1 = await withLock(`${docId}/${body.thread || 'new'}`, () => {
       let t = body.thread ? threadFor(docId, String(body.thread), user, { own: true }) : null;
+      if (clientKey) {
+        for (const t0 of t ? [t] : threadFiles(docId).filter((x) => x.owner === user.name)) { const u0 = keyed(t0); if (u0) return { reused: { t: t0, u: u0 } }; }
+      }
       if (!t) {
         if (threadFiles(docId).filter((x) => x.owner === user.name).length >= CHAT_LIMITS.threadsPerUser) throw fail('TOO_MANY', `한 문서에 대화는 ${CHAT_LIMITS.threadsPerUser}개까지입니다`, 409);
         t = newThread(docId, user, { title: str(body.title).trim(), mode: body.mode });
@@ -1213,12 +1282,18 @@ export function createChat({ config, service }) {
       // 앞 대화를 이 차례에 함께 보내는가: 보낼 때 고른 것(body.history) → 대화 설정 → 내 기본(read = 보내지 않음 — AI 가 필요하면 read(view='chat')로 읽는다)
       const history = typeof body.history === 'boolean' ? body.history : (t.settings.historyMode ?? mine.historyMode) === 'send';
       const turn = { id: `u${t.seq}`, at: nowIso(), by: user.name, text, mode, history, target: targetLabel(body.target), attachments: aids,
-        skills: skills.map((k) => ({ id: k.id, name: k.name, scope: k.scope, command: k.command || null })), prompt: ph, rid: null, ...(editOf ? { editOf } : {}) };
+        skills: skills.map((k) => ({ id: k.id, name: k.name, scope: k.scope, command: k.command || null })), prompt: ph, rid: null, ...(editOf ? { editOf } : {}), ...(clientKey ? { clientKey } : {}) };
       t.turns.push(turn);
       t.updatedAt = turn.at;
       saveThread(t);
       return { t, turn, skills, memo: t.settings.memo ?? mine.memo ?? org().memo };
     });
+    if (step1.reused) {
+      const { t: t0, u: u0 } = step1.reused;
+      let request = null;
+      if (u0.rid != null) { try { request = await service.getRequestView(docId, u0.rid, user); } catch { request = null; } }
+      return { thread: threadView(t0, user), turn: u0.id, request, route: request?.route || null, queued: false, failed: false, hint: null, reused: true };
+    }
     const { t, turn, skills, memo } = step1;
     broadcast(docId, t, created ? 'create' : 'turn');
     // skill 참조 자료(.skill 묶음)는 첨부로 함께
@@ -1231,7 +1306,7 @@ export function createChat({ config, service }) {
       res = await service.createRequest(docId, {
         kind: 'instruct', instruction: text, target: body.target && isObj(body.target) ? body.target : { scope: 'document' }, attachments: all, route,
         options: runSettings && route !== 'server' ? { runSettings } : {},
-      }, user, { chat: { thread: t.id, turn: turn.id, mode: turn.mode, memo: !!memo } });
+      }, user, { detach: body.detach === true, chat: { thread: t.id, turn: turn.id, mode: turn.mode, memo: !!memo }, ...(agencySkillOn() && turn.skills.length ? { skillNames: turn.skills } : {}) });   // [2026-12-20] 요청 기록 r.skillNames(서식묶음 켬일 때만)
     } catch (e) {
       // 요청을 만들지 못했으면(대상이 바뀜 등) 그 차례를 거둔다 — 글은 화면 입력 칸에 남아 있다
       await withLock(`${docId}/${t.id}`, () => {
@@ -1274,10 +1349,10 @@ export function createChat({ config, service }) {
     broadcast(docId, t, 'turn');
     return threadView(readThread(docId, tid) || t, user);
   }
-  async function retryTurn(docId, tid, uid, user) {
+  async function retryTurn(docId, tid, uid, user, { detach = false } = {}) {
     assertOn();
     const { t, r } = turnRequest(docId, tid, uid, user);
-    const out = await service.retryRequest(docId, r.rid, user);
+    const out = await service.retryRequest(docId, r.rid, user, null, { detach });   // [2026-12-20] 웹이 detach 를 주면 서버 AI 는 뒤에서(응답을 붙잡지 않는다 — service._runAiDetached)
     broadcast(docId, t, 'turn');
     return { thread: threadView(readThread(docId, tid) || t, user), request: out?.request || null };
   }
@@ -1489,8 +1564,8 @@ export function createChat({ config, service }) {
   return {
     config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
     listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill, putSkillVersion, findOwnSkill,
-    removedBuiltins, restoreBuiltin,
-    skillWithArchive, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, setDocAgencySkill, assignedSkillAid, isPastAgencyBundle, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
+    removedBuiltins, restoreBuiltin, skillEvalTarget, skillsChanged,   // [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js)
+    skillWithArchive, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, docStandardBundle, formatBundles, skillNamesOf, setDocAgencySkill, assignedSkillAid, isPastAgencyBundle, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
     attachAgencySkill: (docId, user, sid) => skillAttachment(docId, agencySkillFor(sid, user, docId), user),
     overview, listThreads, getThread, createThread, patchThread, deleteThread, duplicateThread, exportThread,
     send, stopTurn, retryTurn, contextFor, docContextFor, docSkillAttachments, requestSkills, noteSkillUses: noteUses, readHistory, normCommand,

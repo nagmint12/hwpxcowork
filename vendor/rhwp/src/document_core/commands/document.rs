@@ -748,36 +748,39 @@ fn from_bytes_inner(
         }
         for para in paragraphs {
             for control in &mut para.controls {
-                let (caption, frame_width_hu) = match control {
-                    Control::Table(table) => (
-                        table.caption.as_mut(),
-                        crate::renderer::float_placement::signed_hwpunit(table.common.width),
-                    ),
+                // [hwpx-cowork] 2026-12-18 틀 폭 = 개체 폭 + (위/아래 캡션이 바깥 여백 포함이면) 왼·오른 바깥 여백, 옆 캡션은 캡션 폭 —
+                // 본문 단계와 같은 `caption_owner_width_hu`(`Caption::frame_width_hu`). 종전 이 단계는 바깥 여백 포함(fullSz)을 보지 않아
+                // 칸 안 개체 캡션만 표 폭으로 접혔다.
+                let (caption, frame_width_hu, margins) = match control {
+                    Control::Table(table) => {
+                        let margins = table_outer_margins(table);
+                        let width = crate::renderer::float_placement::signed_hwpunit(table.common.width);
+                        (table.caption.as_mut(), width, margins)
+                    }
                     Control::Picture(picture) => {
                         let (width, _) =
                             crate::renderer::layout::picture_flow_frame_size_hu(picture);
-                        (picture.caption.as_mut(), width)
+                        let margins = picture.common.margin;
+                        (picture.caption.as_mut(), width, margins)
                     }
                     // [hwpx-cowork] 2026-11-17 도형·차트·OLE 캡션도 같은 규칙 — 글자처럼 취급한 도형 줄 높이가
                     // 캡션 줄 높이를 쓴다(`tac_caption_extra_height_hu`).
                     Control::Shape(shape) => {
                         let width = shape.common().width as i32;
-                        (shape.caption_mut(), width)
+                        let margins = shape.common().margin;
+                        (shape.caption_mut(), width, margins)
                     }
                     // [hwpx-cowork] 2026-12-02 개체 속성 감사: 칸 안 수식 캡션도 수식 폭으로(본문은 `reflow_zero_height_sections`).
                     Control::Equation(equation) => {
                         let width = crate::renderer::equation::flow_metrics_hwp(equation).0 as i32;
-                        (equation.caption.as_mut(), width)
+                        let margins = equation.common.margin;
+                        (equation.caption.as_mut(), width, margins)
                     }
                     _ => continue,
                 };
                 if let Some(caption) = caption {
-                    let width_hu = match caption.direction {
-                        crate::model::shape::CaptionDirection::Top
-                        | crate::model::shape::CaptionDirection::Bottom => frame_width_hu,
-                        crate::model::shape::CaptionDirection::Left
-                        | crate::model::shape::CaptionDirection::Right => caption.width as i32,
-                    };
+                    let width_hu =
+                        caption_owner_width_hu(Some(&*caption), frame_width_hu.max(0) as u32, &margins);
                     // [hwpx-cowork] 2026-12-04 글줄은 틀 폭을 4 HU 배수로 내린 폭으로 짓는다(한/글 2022 저장 줄 — Caption::line_width_hu)
                     let width = crate::renderer::hwpunit_to_px(
                         crate::model::shape::Caption::snap_line_width(width_hu),
@@ -1078,6 +1081,28 @@ fn from_bytes_inner(
                             section_sized,
                         );
                     }
+                    // [hwpx-cowork] 2026-12-18 표의 위/아래 캡션도 같은 규칙 — 본문 줄보다 먼저 짓는다. 글자처럼 표 줄의 높이가
+                    // 캡션 줄 높이를 쓰는데(`inline_control_occupied_size_hwp_with_storage` → `measure_caption_with_storage`), 표만 칸 문단
+                    // 단계(본문 줄 뒤)에서 지어 본문 줄이 줄 없는 캡션의 대체값 400HU 로 재어졌다. 한/글 2022: 기관 서식 결과 17 구역 1
+                    // 문단 26(글자처럼 표 42317×38698, 바깥 여백 141×4, 위 캡션 = 빈 문단 1pt·간격 850) 줄 39930 = 141 + 100 + 850 +
+                    // 38698 + 141 — 엔진은 40230(캡션 400). 접는 폭 = `caption_owner_width_hu`(표 폭, 캡션이 바깥 여백 포함이면 + 왼·오른 바깥 여백 —
+                    // 칸·글상자 단계 `reflow_unstored_caption_paragraphs` 와 같은 함수).
+                    if let Control::Table(ref mut table) = ctrl {
+                        let owner_w = caption_owner_width_hu(
+                            table.caption.as_ref(),
+                            table.common.width,
+                            &table_outer_margins(table),
+                        );
+                        Self::reflow_synthetic_caption(
+                            table.caption.as_mut(),
+                            owner_w,
+                            false,
+                            styles,
+                            dpi,
+                            include_empty,
+                            section_sized,
+                        );
+                    }
                     // [hwpx-cowork] 2026-12-02 개체 속성 감사: 수식 캡션도 같은 규칙 — 글자처럼 수식 줄 높이가 캡션 줄을 쓴다
                     // (`equation::caption_extra_hwp`). 접는 폭 = 수식 폭(한/글 2022 objprops 재저장 캡션 줄 horzsize 2080 = 수식 sz 폭).
                     if let Control::Equation(ref mut eq) = ctrl {
@@ -1109,6 +1134,13 @@ fn from_bytes_inner(
                         }
                     }
                 }
+                // [hwpx-cowork] 2026-12-18 이 문단 안 개체의 남은 캡션(옆 캡션, 칸·글상자 문단의 개체 캡션, 캡션 안 개체 캡션)도 이 문단과
+                // 그 칸 문단을 재기 **전에** 짓는다 — 짓는 함수는 구역 끝의 캡션 단계(`reflow_unstored_caption_paragraphs`)와 같고, 짓는 때만
+                // 앞당긴다(이미 지은 캡션은 건너뛴다). 종전에는 칸 문단(아래 '표 셀 내부 문단 reflow')이 칸 안 글자처럼 표의 캡션을 짓기 전에
+                // 재어 캡션 높이가 줄 없는 캡션의 대체값 400HU 였다 — 한/글 2022 시험지 tacap3(바깥 표 칸 안 글자처럼 표 30000×5000 + 위/아래
+                // 캡션): 칸 줄 = 141 + 캡션 + 850 + 5000 + 141(빈 1pt 캡션 6232, 10pt 한 줄 7132, 두 줄 8632) — 엔진은 6533·6533·6531·6532·…
+                // (본문 문단의 같은 꼴은 위 캡션 단계가 이미 먼저 지었다 — tacap2).
+                Self::reflow_unstored_caption_paragraphs(std::slice::from_mut(para), styles, dpi, 0);
                 if include_empty && section_sized {
                     Self::drop_stale_tac_picture_line(para);
                 }
@@ -1254,22 +1286,8 @@ fn from_bytes_inner(
                 // 표 셀 내부 문단 reflow
                 for ctrl in &mut para.controls {
                     if let Control::Table(ref mut table) = ctrl {
-                        // [hwpx-cowork] 위/아래 캡션 문단도 저장 줄이 없으면 합성한다 — `reflow_synthetic_caption`.
-                        let owner_w = table.common.width as i32
-                            + if table.caption.as_ref().is_some_and(|cap| cap.include_margin) {
-                                i32::from(table.outer_margin_left.max(0)) + i32::from(table.outer_margin_right.max(0))
-                            } else {
-                                0
-                            };
-                        Self::reflow_synthetic_caption(
-                            table.caption.as_mut(),
-                            owner_w,
-                            false,
-                            styles,
-                            dpi,
-                            include_empty,
-                            section_sized,
-                        );
+                        // [hwpx-cowork] 2026-12-18 위/아래 캡션 줄은 위의 캡션 단계(본문 문단 reflow 앞, 그림·도형·수식과 같은 자리)에서
+                        // 지었다. 여기서는 칸 문단만 짓는다.
                         let is_rowbreak_table = matches!(
                             table.layout_page_break(),
                             crate::model::table::TablePageBreak::RowBreak
@@ -1376,6 +1394,15 @@ fn from_bytes_inner(
                                         styles,
                                         dpi,
                                         section_sized,
+                                    );
+                                }
+                                if include_empty {
+                                    Self::reflow_nested_unstored_cell_paragraphs(
+                                        cell_para,
+                                        styles,
+                                        dpi,
+                                        section_sized,
+                                        0,
                                     );
                                 }
                             }
@@ -2916,6 +2943,64 @@ fn from_bytes_inner(
                         styles,
                         dpi,
                         section_sized,
+                    );
+                }
+            }
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-21 E-3: 저장 줄 없는 HWPX 의 **칸 안 표(중첩 표) 칸 문단**도 바깥 표 칸 문단과 같은 규칙
+    /// (칸 안쪽 폭 `cell_line_frame::inline_extent_px` · 문단 여백을 뺀 `content_for_style_in_flow` · `reflow_line_segs`)으로
+    /// 열 때 줄을 짓는다. 종전에는 바깥 칸만 지어 중첩 칸 문단의 줄 기록이 비어 있었다 — 쪽 배치(그릴 때 같은 폭으로 다시
+    /// 짓는다)는 두 줄인데 줄 정보 API(`getLineInfoByPath` — 줄 기록을 읽는다)는 한 줄을 냈다(재시험 19 서명란 칸 안 표
+    /// '㈜세이프엣지': 쪽 배치 '㈜세이프엣 / 지', 줄 정보 1줄 — 서버 `cell_wrap` 판정이 느린 길로 돌고, 편집기 Home/End 도 문단
+    /// 끝으로 갔다). 편집하면 `reflow_cell_paragraph_by_path` 가 같은 상자로 줄을 지으므로 열 때와 편집 뒤가 같아진다.
+    /// 저장 줄이 있는 칸 문단(한/글이 저장한 문서)은 건드리지 않는다 — 비어 있는 문단만. 지은 줄은 합성 표시(구현 줄)라
+    /// 저장 때 내지 않는다 — 쪽 배치는 종전처럼 저장 줄 없는 칸으로 다시 짓는다.
+    fn reflow_nested_unstored_cell_paragraphs(
+        para: &mut Paragraph,
+        styles: &ResolvedStyleSet,
+        dpi: f64,
+        section_sized: bool,
+        depth: usize,
+    ) {
+        if depth >= 32 {
+            return;
+        }
+        for control in &mut para.controls {
+            let Control::Table(table) = control else {
+                continue;
+            };
+            let owner_widths = table.paragraph_frame_owner_widths();
+            let table_padding = table.padding;
+            for (cell, owner_width) in table.cells.iter_mut().zip(owner_widths) {
+                let Some(inner_width) =
+                    cell_line_frame::inline_extent_px(cell, owner_width, &table_padding, dpi)
+                else {
+                    continue;
+                };
+                for child_para in &mut cell.paragraphs {
+                    if child_para.line_segs.is_empty()
+                        && Self::needs_line_seg_reflow_in_scope(child_para, true, section_sized)
+                    {
+                        reflow_line_segs(
+                            child_para,
+                            ParagraphBox::content_for_style_in_flow(
+                                inner_width,
+                                styles.para_styles.get(child_para.para_shape_id as usize),
+                                dpi,
+                                cell.text_direction != 0,
+                            ),
+                            styles,
+                            dpi,
+                        );
+                    }
+                    Self::reflow_nested_unstored_cell_paragraphs(
+                        child_para,
+                        styles,
+                        dpi,
+                        section_sized,
+                        depth + 1,
                     );
                 }
             }
@@ -5649,6 +5734,17 @@ mod set_document_tests {
 
 /// [hwpx-cowork] 2026-11-25: 위/아래 캡션 글을 접는 폭 = 개체 폭, 캡션 fullSz(`include_margin`)면 좌우 바깥 여백을 더한다.
 /// 한/글 2022 실측(tacobj-caption): 그림 30000 + 좌우 여백 3000 + fullSz 1 → 캡션 두 줄(줄 6350), fullSz 0 → 세 줄(7850).
+/// [hwpx-cowork] 2026-12-18 표의 바깥 여백(`hp:outMargin`) — 캡션 틀 폭의 왼·오른 여백. 표는 바깥 여백을 공통 개체 여백과 따로 든다
+/// (HWPX 읽기는 둘을 같게 두지만 HWP5 는 표 레코드에서 읽는다 — 표 캡션은 이 값을 쓴다).
+fn table_outer_margins(table: &crate::model::table::Table) -> crate::model::Padding {
+    crate::model::Padding {
+        left: table.outer_margin_left,
+        right: table.outer_margin_right,
+        top: table.outer_margin_top,
+        bottom: table.outer_margin_bottom,
+    }
+}
+
 fn caption_owner_width_hu(
     caption: Option<&Caption>,
     width: u32,

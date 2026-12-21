@@ -11,7 +11,7 @@ import path from 'node:path';
 import { readZipSync } from '../engine/zip-sync.js';
 import { SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
 import { agencySkillOn } from './agency-flag.js';
-import { checkLine, checkList, CHECK_GROUPS, BLOCKING, skeletonFreeLooks, exampleRoleSections, exampleCellShare, exampleLeadLooks } from './format-check.js';
+import { checkLine, checkList, CHECK_GROUPS, BLOCKING, skeletonFreeLooks, exampleRoleSections, exampleCellShare, exampleLeadLooks, exampleWideLooks, exampleWidthLooks } from './format-check.js';
 import { fontDirs } from './figure-svg.js';
 import { hangulCheckAvailable, hangulCompare } from './format-check-hangul.js';
 import { docBytesSync, containerFromBytesSync } from '../engine/toc.js';
@@ -134,38 +134,36 @@ function roleSectionsOf(zip, manifestName, m, exDoc = plainExDoc(zip, manifestNa
 function placementOf(zip, manifestName, exDoc = plainExDoc(zip, manifestName)) {
   try {
     const doc = exDoc(1);
-    if (!doc) return { cells: null, leads: null };
-    return { cells: exampleCellShare(doc), leads: exampleLeadLooks(doc) };
-  } catch { return { cells: null, leads: null }; }
+    if (!doc) return { cells: null, leads: null, wides: null, widths: null };
+    // [hwpx-cowork] 2026-12-20 widths = 예시의 '스타일과 장평·자간만 다른' 문단 꼴(style_override 에서 뺄 것 — server/format-check.js exampleWidthLooks)
+    return { cells: exampleCellShare(doc), leads: exampleLeadLooks(doc), wides: exampleWideLooks(doc), widths: exampleWidthLooks(doc) };   // [hwpx-cowork] 2026-12-18 예시의 넘침 꼴
+  } catch { return { cells: null, leads: null, wides: null, widths: null }; }
 }
 
-// [hwpx-cowork] 2026-12-11 레인 W: skill 예시들(agency/example.hwpx · example-<n>.hwpx)의 글 — 문단 글을 공백 하나로 이은 것(남은 틀 글의 '작성 안내 문장'은 이 글에 있을 때만 센다,
-// engine/agency/leftover.js source). 읽지 못하면 null(그 항목만 예전대로 꼴로 센다). 글자 수 상한 2,000,000(넘으면 null — 예전대로)
-const SOURCE_MAX = 2_000_000;
-function exampleTextOf(zip, manifestName, exDoc = plainExDoc(zip, manifestName)) {
-  try {
-    const parts = []; let size = 0;
-    for (let n = 1; n <= 9; n++) {
-      const doc = exDoc(n);
-      if (!doc) { if (n > 1) break; continue; }
-      for (const sec of doc.sections) for (const p of sec.paras) {
-        if (!Section.visibleParagraph(p, 'final')) continue;
-        const t = Section.text(p, 'final').replace(/\s+/g, ' ').trim();
-        if (!t) continue;
-        parts.push(t); size += t.length + 1;
-        if (size > SOURCE_MAX) return null;
-      }
+// [hwpx-cowork] 2026-12-19 첨부 문서의 넘침 꼴(2차 작성 평가 14 — 원 공고 HWPX 첨부의 법정 서식 표(글자처럼 취급, 높이 242 > 본문 240mm)를 insert_document 로
+// 그대로 옮겼는데 '새 넘침'으로 막혔다. 한/글은 한 쪽에 그린다 — 지정 skill 예시와 같은 까닭으로, 첨부 문서에도 같은 넘침이면 그 문서대로 옮긴 것이다).
+// 문서의 HWPX·HWP(올릴 때 바꿔 둔 HWPX) 첨부만, .skill 은 뺀다(위 예시 길). 열쇠 = 문서·첨부 번호·크기, 32개까지 기억
+const attachmentWides = new Map();
+const ATTACH_WIDE_MAX_BYTES = 64 << 20, ATTACH_WIDE_MAX_FILES = 12;
+function attachmentWideLooks(service, id) {
+  let meta; try { meta = service._metaView(id); } catch { return null; }
+  const list = (meta?.attachments || []).filter((a) => /\.(hwpx|hwp)$/i.test(String(a?.name || '')) && !(Number(a?.size) > ATTACH_WIDE_MAX_BYTES)).slice(-ATTACH_WIDE_MAX_FILES);
+  let out = null;
+  for (const a of list) {
+    const key = `${id}\u0000${a.aid}\u0000${a.size}`;
+    let got = attachmentWides.get(key);
+    if (got === undefined) {
+      got = null;
+      try {
+        const src = typeof service.attach?.engineBytes === 'function' ? service.attach.engineBytes(id, a) : { bytes: service.attach.bytes(id, a) };
+        const b = src?.bytes;
+        if (b?.length > 4 && b[0] === 0x50 && b[1] === 0x4b) got = exampleWideLooks(new HwpxDoc(containerFromBytesSync(new Uint8Array(b))));   // HWPX(zip)만 — 바꾸지 못한 HWP 는 건너뛴다
+      } catch { got = null; }
+      attachmentWides.set(key, got); while (attachmentWides.size > 32) attachmentWides.delete(attachmentWides.keys().next().value);
     }
-    return parts.length ? parts.join('\n') : null;
-  } catch { return null; }
-}
-// skill 의 남은 틀 글 설정(manifest.leftover — server/agency-skill.js LeftoverArg)
-function leftoverOf(m) {
-  const v = m?.leftover;
-  if (!v || typeof v !== 'object') return null;
-  const keep = Array.isArray(v.keep) ? v.keep.filter((x) => typeof x === 'string' && x.trim()).slice(0, 50) : [];
-  const out = { ...(v.check === false ? { check: false } : {}), ...(keep.length ? { keep } : {}) };
-  return Object.keys(out).length ? out : null;
+    if (got?.size) out = out ? new Set([...out, ...got]) : new Set(got);
+  }
+  return out;
 }
 
 export const formatCheckMethods = {
@@ -173,6 +171,7 @@ export const formatCheckMethods = {
   async _formatCheckCtx(id) {
     const ctx = {};
     const fonts = serverFontNames(this.cfg); if (fonts?.size) ctx.fonts = fonts;
+    const attWides = attachmentWideLooks(this, id); if (attWides) ctx.wideLooks = attWides;   // [hwpx-cowork] 2026-12-19 첨부 문서에도 있는 넘침
     if (!agencySkillOn()) return ctx;
     let aid = null; try { aid = this.chat?.assignedSkillAid?.(id) ?? null; } catch { aid = null; }
     const a = aid == null ? null : this._metaView(id)?.attachments?.find((x) => x.aid === String(aid));
@@ -191,7 +190,12 @@ export const formatCheckMethods = {
         const zip = readZipSync(a ? this.attach.bytes(id, a) : assigned.bytes, SKILL_ARCHIVE_LIMITS);
         const name = [...zip.files.keys()].find((n) => /(^|\/)agency\/manifest\.json$/.test(n));
         // [hwpx-cowork] 2026-12-14 평가 뒤 고침(4-4) — 예시 HWPX 를 넷이 저마다 다시 풀던 것을 한 번만(읽기만 하는 셈들이라 함께 쓴다)
-        if (name) { const m = JSON.parse(Buffer.from(zip.files.get(name)).toString('utf8')); const exDoc = plainExDoc(zip, name); got = { m, free: freeLooksOf(zip, name, exDoc), sections: roleSectionsOf(zip, name, m, exDoc), source: exampleTextOf(zip, name, exDoc), ...placementOf(zip, name, exDoc) }; }
+        if (name) {
+          const m = JSON.parse(Buffer.from(zip.files.get(name)).toString('utf8')); const exDoc = plainExDoc(zip, name); got = { m, free: freeLooksOf(zip, name, exDoc), sections: roleSectionsOf(zip, name, m, exDoc), ...placementOf(zip, name, exDoc) };
+          // [hwpx-cowork] 2026-12-19 예시 1 의 바이트 — 쪽 끝에 홀로 남은 제목을 셀 때 예시에도 같은 스타일의 홀로 남은 제목이 있는지(조판이 필요해 server/page-estimate.js 가 제목이 보일 때만 잰다)
+          const ex1 = zip.files.get(name.slice(0, name.length - 'manifest.json'.length) + 'example.hwpx');
+          if (ex1) got.headEx = { key, bytes: Buffer.from(ex1) };
+        }
       } catch { got = null; }
       manifests.set(key, got); while (manifests.size > 32) manifests.delete(manifests.keys().next().value);
     }
@@ -203,12 +207,11 @@ export const formatCheckMethods = {
     if (got.sections) ctx.roleSections = got.sections;
     if (got.cells) ctx.cellShare = got.cells;   // [hwpx-cowork] 2026-12-12 예시의 구역별 표 안 글 몫
     if (got.leads) ctx.leadLooks = got.leads;   // 예시가 스스로 쓴 '앞 공백 > 내어쓰기' 줄의 꼴
+    if (got.widths) ctx.widthLooks = got.widths;   // [hwpx-cowork] 2026-12-20 예시에도 있는 장평·자간 꼴(학습이 범위 밖 값을 예시에 남긴다 — 레인 L10)
+    if (got.wides) ctx.wideLooks = ctx.wideLooks ? new Set([...ctx.wideLooks, ...got.wides]) : got.wides;   // [hwpx-cowork] 2026-12-18 예시에도 있는 넘침(표·그림 폭) — 서식대로 옮긴 것은 세지 않는다
     if (Array.isArray(m.paper) && m.paper.length) ctx.paper = m.paper;
-    // 학습 때 표시한 안내 문구(§5.4 학습 초안 — 묶음 manifest 의 guide_phrases: [글])
-    if (Array.isArray(m.guide_phrases)) ctx.known = m.guide_phrases.filter((x) => typeof x === 'string').slice(0, 200);
-    // [hwpx-cowork] 2026-12-11 레인 W: 예시 글(작성 안내 문장은 예시에도 있는 글만 센다)·남은 틀 글 설정. sourceKey = 점검 기억 열쇠(page-estimate.js ctxSig)
-    if (got.source) { ctx.source = got.source; ctx.sourceKey = key; }
-    const lo = leftoverOf(m); if (lo) ctx.leftover = lo;
+    if (got.headEx) ctx.headExample = got.headEx;   // [hwpx-cowork] 2026-12-19 홀로 남은 제목 — 예시에도 같은 꼴이면 세지 않는다(server/page-estimate.js)
+    // [hwpx-cowork] 2026-12-18 '남은 틀 글' 갈래를 뺐다(server/format-check.js) — 그 갈래만 쓰던 안내 문구·예시 글·남은 틀 글 설정은 싣지 않는다
     let name = null; try { name = this.chat?.docAgencySkill?.(id, null)?.skill?.name || null; } catch { name = null; }
     ctx.skill = name || a?.name?.replace(/\.skill$/i, '') || '지정 서식';
     return ctx;

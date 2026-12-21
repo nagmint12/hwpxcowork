@@ -89,12 +89,14 @@ export function refreshTocInEngine(bytes, { sec, para }) {
 }
 
 /** 빈 문단을 차례 필드로 바꾼 사본. 호출자는 차례 영역만 원본에 import한다. */
-export function createTocInEngine(bytes, { sec, para, collectStyles = [] }) {
+export function createTocInEngine(bytes, { sec, para, collectStyles = [], lists = null }) {
   const aliases = tocStyleAliases(bytes);
   const d = open(aliases.bytes);
   try {
     if (typeof d.makeTableOfContents !== 'function') throw new TocEngineError('NOT_READY', '편집기 엔진에 차례 만들기가 없습니다');
-    const options = { field: true, title: true, outline: true, table: true, picture: true, equation: false,
+    // [hwpx-cowork] 2026-12-21 lists = 넣을 목록(toc op lists — 없으면 예전 제목·표·그림)
+    const on = (k, dflt) => (Array.isArray(lists) && lists.length ? lists.includes(k) : dflt);
+    const options = { field: true, title: on('title', true), outline: on('title', true), table: on('table', true), picture: on('picture', true), equation: on('equation', false),
       ...(collectStyles.length ? { useStyles: true, styles: collectStyles } : {}) };
     const r = parse(d.makeTableOfContents(JSON.stringify({ sec, para, options })), 'makeTableOfContents');
     if (!r.ok) throw new TocEngineError('ENGINE', '차례를 만들지 못했습니다');

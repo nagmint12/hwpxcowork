@@ -418,13 +418,19 @@ pub(super) fn hangul_word_char(ch: char) -> bool {
 /// probe_objects_symrun4(el-end·el-mid·col-el·el-close·el-sp k 8–14 — 넘친 글자가 `]`·`,`·`}` 면 머리 `:`, `…` 면 `j`·`e`):
 /// 열 문단 모두 이 셈과 같다. 사용자 문서 mwn9gwlfa6a7f9 구역 0 문단 189(`:…}],`)·224(`=[…])`+백틱 — 넘친 백틱의 낱말 머리
 /// `]` 에서 `]`·`…` 되감아 `[` 앞). 돌려주는 자리가 줄 처음 이하면 `None`(이 셈 밖).
-pub(super) fn hangul_overflow_break(text_chars: &[char], overflow: usize, line_start: usize) -> Option<usize> {
+pub(super) fn hangul_overflow_break(
+    text_chars: &[char],
+    overflow: usize,
+    line_start: usize,
+    words: HangulWordUnits,
+) -> Option<usize> {
     if overflow <= line_start || overflow >= text_chars.len() {
         return None;
     }
+    let word_char = |ch: char| (words.latin && hangul_word_char(ch)) || (words.hangul && is_hangul(ch));
     let mut pos = overflow;
-    if hangul_word_char(text_chars[pos]) {
-        while pos > line_start && hangul_word_char(text_chars[pos - 1]) {
+    if word_char(text_chars[pos]) {
+        while pos > line_start && word_char(text_chars[pos - 1]) {
             pos -= 1;
         }
     }
@@ -440,6 +446,17 @@ pub(super) fn hangul_overflow_break(text_chars: &[char], overflow: usize, line_s
         steps += 1;
     }
     (pos > line_start).then_some(pos)
+}
+
+/// [hwpx-cowork] 2026-12-18 `hangul_overflow_break` 의 낱말 머리 찾기(한/글 2022 낱말 머리 찾기)가 '낱말 글자'로 보는 글자 갈래 — 문단의 줄 나눔
+/// 단위를 따른다. 영문 낱말 단위(KEEP_WORD)면 영문 낱말 글자(`hangul_word_char`), 한글 어절 단위(HWPX breakNonLatinWord BREAK_WORD —
+/// 엔진 [#2185] `korean_break_unit == 0`)면 한글. 글자 단위 쪽 글자는 낱말 머리로 되감지 않고 넘친 글자 자리에서 끊는다.
+/// 한/글 2022 재저장 줄(시험지 breakmodes·numbreak, 2026-12-18): 영문 BREAK_WORD 문단은 `+1|2가나`·`2,3|00만`·`AB|CD가`·
+/// `ab12|+cd가나`(넘친 글자 자리), 한글 어절이면 `·12|가나`·`~|가나다`(한글 낱말 머리), 줄 머리 금칙 `%`·`~` 는 두 번까지 되감음.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HangulWordUnits {
+    pub(super) latin: bool,
+    pub(super) hangul: bool,
 }
 
 /// [hwpx-cowork] 2026-12-01 줄 시작 3: 한/글 2022 기본 줄 머리 금칙 글자 — 문서가 금칙 글자를 바꾸지 않았을 때의

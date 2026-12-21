@@ -1,6 +1,6 @@
 // tests/mcp_format_stage1.test.mjs — 서식 작업 1단계(2026-12-10 — 계획 docs/FORMAT_WORK_PLAN_2026-12-09.md §5.1, 설계 docs/MCP_REDESIGN_2026-11-16.md §39.1).
 // 도구 정확성·효율: ① 같은 꼴 문단 고르기 {same_as} ② 예시 문단으로 스타일 짓기 define.from ③ 구역 쪽 설정 한 번에 setup_from ④ 쪽 설정을 바꾼 구역의 표·그림 맞추기 fit
-// ⑤ 있는 문단의 역할 간격 format.writing ⑥ 탭 ⑦ 캡션 없는 배치용 표의 번호 셈 ⑧ 거절하던 길(본보기 표의 단위·주석·병합 · 여러 구역 범위 · 표 꼴로 못 담는 표 · 고정 꼴의 total_row · 쪽 그림 시간)
+// ⑤ format.writing 은 없어진 칸(2026-12-18) ⑥ 탭 ⑦ 캡션 없는 배치용 표의 번호 셈 ⑧ 거절하던 길(본보기 표의 단위·주석·병합 · 여러 구역 범위 · 표 꼴로 못 담는 표 · 고정 꼴의 total_row · 쪽 그림 시간)
 // 엔진 몸통은 순수 함수로, MCP 길은 임시 서버(빈 포트·임시 data·모의 AI)에서만 — 운영 data/·config.json 을 쓰지 않는다. 문서는 모두 가상(tests/helpers/agency-fixtures.mjs·이 파일).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -160,27 +160,17 @@ test('임시 서버: 서식 작업 1단계', async (t) => {
     assert.match(margin, new RegExp(`left="${Math.round(20 * MM)}"`), '용지·여백 = 예시(왼쪽 20mm)');
   });
 
-  await t.test('⑤ 있는 문단의 역할 간격: 모자란 빈 문단만 더하고 번호 꼴을 맞춘다 · 남는 빈 문단은 지우지 않고 알린다', async () => {
-    const ex = textsDoc(['제 1 장 서론', '서론 본문입니다.', '', '제 2 장 방법', '방법 본문입니다.', '', '제 3 장 결과', '결과 본문입니다.']);
-    const d = await uploadDoc(srv.base, srv.tokens.a, textsDoc(['제1장 서론', '서론 글.', '제2장 방법', '방법 글.', '', '', '제3장 결과', '결과 글.']), '장 문서.hwpx');
-    const exAid = await attach(d.id, '장 예시.hwpx', ex);
-    const rid = await request(d.id, { instruction: '예시처럼 장 제목 간격을 맞춰 줘', attachments: [exAid] });
+  // [hwpx-cowork] 2026-12-18 format.writing 을 없앴다(사용자 지시 — 샘플 30개 평가에서 쓰이지 않음): writing 만 준 format 은 바꿀 길을 알리는 오류,
+  // 다른 서식과 함께 주면 writing 만 받아 두지 않고 영수증에 알린다(앞 판 SKILL.md 를 따른 호출이 통째로 거절되지 않게)
+  await t.test('⑤ format.writing 은 없어진 칸 — writing 만이면 바꿀 길을 알리는 오류, 다른 서식과 함께면 받아 두지 않고 알림', async () => {
+    const d = await uploadDoc(srv.base, srv.tokens.a, textsDoc(['제1장 서론', '서론 글.']), '장 문서.hwpx');
+    const rid = await request(d.id, { instruction: '장 제목 간격을 맞춰 줘' });
     await m.task(d.id, rid);
-    const save = await m.edit(d.id, [{ op: 'skill_save', name: '장 서식(시험)', source: exAid, instructions: '## 장 제목',
-      writing_roles: [{ name: '장 제목', samples: [{ at: ['s0/p1', 's0/p4', 's0/p7'] }] }] }], { rid, attempt: 1 });
-    const skillAid = save.skills[0].file.aid;
-    const r = await m.edit(d.id, [{ op: 'format', at: ['s0/p1', 's0/p3', 's0/p7'], writing: { role: '장 제목', attachment_id: skillAid } }], { rid, attempt: 1 });
-    assert.equal(r.failed, undefined, JSON.stringify(r).slice(0, 800));
-    const note = (r.notes || []).find((n) => /서식 「장 제목」/.test(n.note))?.note || '';
-    assert.match(note, /앞 빈 문단 1개.*1개 더함/, note);
-    assert.match(note, /번호 꼴 '제␣N␣장␣'.*바꿈 3곳/, note);
-    assert.match(note, /빈 문단이 예시보다 많은 틈 \d+곳\(있는 빈 문단은 그대로\)/, note);   // 2026-12-11 레인 W: 짧은 글
-    await applyAll(d.id);
-    const lines = (await bodyLines(d.id)).map((l) => l.replace(/^\[s0\/p\d+\] (〔[^〕]*〕 )?/, ''));
-    assert.deepEqual(lines.filter(Boolean).filter((l) => /장/.test(l)), ['제 1 장 서론', '제 2 장 방법', '제 3 장 결과']);
-    const doc = await fileOf(d.id);
-    const texts = doc.sections[0].bodyParas.map((p) => doc.text(p.ref, 'final'));
-    assert.deepEqual(texts.slice(1), ['제 1 장 서론', '서론 글.', '', '제 2 장 방법', '방법 글.', '', '', '제 3 장 결과', '결과 글.'], '모자란 앞(1개)만 더하고 남는 둘은 그대로');
+    const only = await m.edit(d.id, [{ op: 'format', at: ['s0/p1'], writing: { role: '장 제목' } }], { rid, attempt: 1, dryRun: true });
+    assert.match(only.failed?.[0]?.error ?? '', /writing 은 없어진 칸입니다 — 역할 스타일은 style.*pageBreakBefore:true/, JSON.stringify(only).slice(0, 600));
+    const both = await m.edit(d.id, [{ op: 'format', at: ['s0/p1'], writing: { role: '장 제목' }, paragraph: { pageBreakBefore: true } }], { rid, attempt: 1, dryRun: true });
+    assert.deepEqual(both.failed || [], [], JSON.stringify(both).slice(0, 600));
+    assert.ok((both.notes || []).some((n) => /ops\[0\] 참고: format 의 writing 은 없어진 칸이라/.test(n.note ?? n)), JSON.stringify(both.notes));
   });
 
   await t.test('⑥⑦⑧ 탭 · 표 번호 셈 · 본보기 표의 단위·주석·병합 · 여러 구역 범위 · 고정 꼴의 total_row · 용지 fit 영수증', async () => {

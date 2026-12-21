@@ -362,6 +362,7 @@ class ApiWorker {
           completed = await abortable(this.ai.runV2({ brief: task.brief, office: true, system: officeSystemInstructions(task.brief) }, { signal, toolContext: tools.context }), signal);
         } finally { await tools.close(); }
       }
+      this.codexFailStreak = 0;   // [hwpx-cowork] 2026-12-19 실행이 끝까지 돌았다 — 잇단 CODEX_FAILED 셈을 비운다(stopOnFailure)
       this.reportModelSelection(completed);
       this.reportUsage(completed?.usage, completed?.execution);
       const s = await state();
@@ -391,11 +392,11 @@ class ApiWorker {
       this.statsValue.failed++;
       if (e?.usage) this.reportUsage(e.usage, e.execution);
       const message = e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
-        : '개인 AI 처리에 실패했습니다. 개인 PC의 AI 로그인(Codex·Claude Code·Gemini CLI·Antigravity)·API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.';
+        : `개인 AI 처리에 실패했습니다${e?.cutOff ? `(${e.cutOff})` : ''}. 개인 PC의 AI 로그인(Codex·Claude Code·Gemini CLI·Antigravity)·API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.`;
       await fail(message);
       await this.persistOfficeUsage(post, e);
       this.say(message);
-      if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED'].includes(e?.code)) {
+      if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED'])) {
         this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
         void this.stop();
       }
@@ -638,14 +639,31 @@ class ApiWorker {
           if (!again) throw e;
           try { completed = await runOnce(again.brief, { why: e.cutOff }); }
           catch (e2) { throw Object.assign(e2, { usage: addUsage(e.usage, e2.usage), restarted: true }); }
-          completed = { ...completed, usage: addUsage(e.usage, completed?.usage) };
+          completed = { ...completed, usage: addUsage(e.usage, completed?.usage), restarted: true };
         }
         nativeResult = completed;
-        this.cutOffStreak = 0;
+        this.cutOffStreak = 0; this.codexFailStreak = 0;
         this.reportModelSelection(completed);
         this.reportUsage(completed?.usage, completed?.execution);
-        const finished = await this.claimState(request, signal);
+        let finished = await this.claimState(request, signal);
         if (await this.questionPaused(request, finished, nativeResult)) return;
+        // [hwpx-cowork] 2026-12-19 W6(2차 작성 평가 14번 첫 작성 — dry_run 둘 뒤 task 를 다시 부르고 결과 줄로 끝남, 저장한 것이 없어 '완료·실패를 등록하지 않았습니다'로 실패, 9.5분):
+        // Claude Code 실행이 결과 줄은 냈는데 완료(edit 의 done·finish)도 저장한 결과도 없이 끝났으면, 결과 줄 없이 끊긴 실행처럼 같은 요청을 한 번 다시 시작한다
+        // (restartAfterCutOff — 요청이 아직 이 실행기 것으로 처리 중일 때만). 저장한 결과가 있으면 예전처럼 CODEX_MCP_INCOMPLETE(부분 결과를 사람이 본다). Codex 는 그 길이 없다
+        if (!['done', 'failed'].includes(finished.status) && this.runKind === 'claude-code' && !completed?.restarted) {
+          let saved = true; try { saved = !!(await this.brief(request, signal)).existing; } catch { saved = true; }
+          const why = '결과 줄은 냈지만 완료(edit 의 done·finish)도 저장한 결과도 없이 끝남';
+          const again = saved ? null : await this.restartAfterCutOff(request, { restartable: true, cutOff: why }, signal);
+          if (again) {
+            let second;
+            try { second = await runOnce(again.brief, { why }); }
+            catch (e2) { throw Object.assign(e2, { usage: addUsage(completed?.usage, e2.usage), restarted: true }); }
+            completed = { ...second, usage: addUsage(completed?.usage, second?.usage), restarted: true }; nativeResult = completed;
+            this.reportUsage(second?.usage, second?.execution);
+            finished = await this.claimState(request, signal);
+            if (await this.questionPaused(request, finished, nativeResult)) return;
+          }
+        }
         if (!['done', 'failed'].includes(finished.status)) throw Object.assign(new Error('MCP 완료 등록이 없습니다.'), { code: 'CODEX_MCP_INCOMPLETE' });
         await this.persistNativeUsage(request, finished, completed, signal);
         this.statsValue[finished.status === 'done' ? 'completed' : 'failed']++;
@@ -659,6 +677,7 @@ class ApiWorker {
       const tools = await this.apiToolsV2(request, signal);
       try { nativeResult = await abortable(this.ai.runV2({ brief }, { signal, toolContext: tools.context }), signal); }
       finally { await tools.close(); }
+      this.codexFailStreak = 0;   // [hwpx-cowork] 2026-12-19 끝까지 돈 실행 — 잇단 실패 셈을 비운다(stopOnFailure)
       this.reportUsage(nativeResult?.usage, nativeResult?.execution);
       const finished = await this.claimState(request, signal);
       if (await this.questionPaused(request, finished, nativeResult)) return;
@@ -702,7 +721,7 @@ class ApiWorker {
           this.say(`${this.who()} 실행이 요청 ${this.cutOffStreak}건 잇달아 결과 기록 없이 끝나 개인 AI 실행기를 중지합니다. CLI 판·사용 한도·연결을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.`);
           void this.stop();
         }
-        if (['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'].includes(e?.code)) {
+        if (this.stopOnFailure(e, ['CODEX_NOT_FOUND', 'CODEX_UNSUPPORTED', 'CODEX_AUTH_REQUIRED', 'CODEX_API_AUTH', 'CODEX_FAILED', 'GOOGLE_CLI_NOT_FOUND', 'GOOGLE_CLI_UNSUPPORTED', 'GOOGLE_CLI_AUTH_REQUIRED', 'API_TOOLS_UNAVAILABLE', 'API_FILE_DOWNLOAD', 'API_FILE_UPLOAD'])) {
           this.say('개인 AI 실행기를 중지합니다. 로그인·사용 권한·모델·API 도구 설정을 점검하고 다시 켜 주세요. 남은 대기 요청은 유지됩니다.');
           // process() 안에서 drainTask를 기다리면 자기 자신을 기다리므로 종료를 시작만 한다.
           void this.stop();
@@ -712,6 +731,19 @@ class ApiWorker {
       clearTimeout(timer); controller.abort(); await renewal?.catch(() => {});
       if (this.active === active) this.active = null;
     }
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-19 실패 뒤 실행기를 멈출까 — codes 의 오류면 멈춘다. 다만 CODEX_FAILED(까닭을 모르는 Codex CLI 실패)는 한 번으로 멈추지 않고
+   * 요청 2건이 잇달아 그렇게 끝날 때만(12-18 20:22 한 번 실패로 실행기가 밤새 멈춤). 로그인 만료·CLI 없음 같은 고칠 수 없는 오류는 예전처럼 바로 멈춘다
+   */
+  stopOnFailure(e, codes) {
+    if (e?.code === 'CODEX_FAILED') {
+      this.codexFailStreak = (this.codexFailStreak || 0) + 1;
+      if (this.codexFailStreak < 2) { this.say(`${this.who()} 실행이 실패했습니다(잇달아 ${this.codexFailStreak}번) — 다음 요청은 계속 처리합니다. 2번 잇달아 실패하면 실행기를 멈춥니다.`); return false; }
+      return true;
+    }
+    return codes.includes(e?.code);
   }
 
   /**

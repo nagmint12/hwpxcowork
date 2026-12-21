@@ -23,6 +23,7 @@ import { withAiDebug, debugRecord, currentAiDebug } from '../ai-debug.js';
 import { agencySkillOn } from '../agency-flag.js';
 import { attachmentBody, streamFile } from '../upload-limits.js';   // [2026-12-11] 첨부 한도(관리자 [기능 설정] — 재시작 없이)·받기 예산·흘려 보내기
 import { learnPptxSkill, pptxDoc } from '../pptx-agency.js';
+import { learnDocxSkill, docxDoc } from '../docx-agency.js';   // [hwpx-cowork 2026-12-18] Word 기관 서식(PPT 와 같은 길)
 import { ServiceError } from '../service.js';
 
 const MAX_UPLOAD = 100 * 1024 * 1024;
@@ -78,7 +79,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     editors: office.enabled && config.office?.apps !== false ? Object.fromEntries(Object.entries(editorKinds()).filter(([k]) => k !== 'docx')) : {},
     // 문서함 [새 문서로 시작]에서 한글 말고도 고를 수 있는 종류(POST /api/office/new, 2026-12-01). 웹은 이것이 있을 때만 고르기를 보인다
     create: office.enabled ? creatable() : [],
-    ...(office.enabled && agencySkillOn() ? { pptxAgency: true } : {}),
+    ...(office.enabled && agencySkillOn() ? { pptxAgency: true, docxAgency: true } : {}),
   }));
 
   app.get('/api/office', auth, on, wrap(async (req, res) => nostore(res).json({ docs: await office.list(req.user) })));
@@ -235,40 +236,54 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   const gate = (fn) => wrap(async (req, res) => { await office.get(req.user, req.params.id); nostore(res).json(await fn(req)); });
   if (agencySkillOn()) {
     const P = '/api/office/:id';
+    // PPT·Word 문서(종류는 문서에서) — 다른 종류는 각 guard 의 거절 글
+    const AGENCY_DOC = { pptx: pptxDoc, docx: docxDoc };
+    const KIND_LABEL = { pptx: 'PPT', docx: 'Word 문서' };
+    const agencyDoc = async (user, id, perm = 'read') => {
+      let kind = 'pptx';
+      try { kind = office.store.peekMeta(id)?.kind || 'pptx'; } catch { kind = 'pptx'; }
+      return (AGENCY_DOC[kind] || pptxDoc)(office, user, id, perm);
+    };
     app.get(P + '/agency-skill', auth, on, wrap(async (req, res) => {
-      await pptxDoc(office, req.user, req.params.id);
+      const meta = await agencyDoc(req.user, req.params.id);
       nostore(res).json({ ...office.chat.docAgencySkill(req.params.id, req.user),
-        skills: office.chat.listSkills(req.user).filter(k => k.agency?.format === 'pptx') });
+        skills: office.chat.listSkills(req.user).filter(k => k.agency?.format === meta.kind) });
     }));
     app.put(P + '/agency-skill', auth, on, wrap(async (req, res) => {
-      await pptxDoc(office, req.user, req.params.id, 'edit');
+      await agencyDoc(req.user, req.params.id, 'edit');
       // [hwpx-cowork] 2026-12-06 sid 없이 sentences 만 보내면 지정은 그대로(문장 본보기 켬/끔만)
       const b = req.body || {};
-      const sid = 'sid' in b ? (b.sid ?? null) : ('sentences' in b ? undefined : null);
+      // [hwpx-cowork] 2026-12-20 서식묶음 계약(artifacts/format-bundle-20261220/COMMON.md §5): 'skill' 칸도 sid 와 같은 뜻으로 받는다('standard' = 표준서식 — HWPX 만)
+      const sid = 'sid' in b ? (b.sid ?? null) : 'skill' in b ? (b.skill ?? null) : ('sentences' in b ? undefined : null);
       nostore(res).json(await office.chat.setDocAgencySkill(req.params.id, req.user, sid, { sentences: b.sentences }));
     }));
     app.post(P + '/agency-learn', auth, on, wrap(async (req, res) => {
-      nostore(res).json(await learnPptxSkill(office, req.user, req.params.id, req.body?.definition, { baseVersion: req.body?.baseVersion }));
+      const meta = await agencyDoc(req.user, req.params.id);
+      const learn = meta.kind === 'docx' ? learnDocxSkill : learnPptxSkill;
+      nostore(res).json(await learn(office, req.user, req.params.id, req.body?.definition, { baseVersion: req.body?.baseVersion }));
     }));
     app.post(P + '/agency-macro', auth, on, wrap(async (req, res) => {
       const { id } = req.params, { skill, name, version, baseVersion, target } = req.body || {};
-      await pptxDoc(office, req.user, id, 'edit');
+      const meta = await agencyDoc(req.user, id, 'edit');
+      const label = KIND_LABEL[meta.kind];
       const k = office.chat.getSkill(skill, req.user);
-      if (k.agency?.format !== 'pptx' || k.version !== version) throw new ServiceError('STALE_SKILL', 'PPT 서식 목록을 다시 열어 주세요.', 409);
+      if (k.agency?.format !== meta.kind || k.version !== version) throw new ServiceError('STALE_SKILL', `${label} 서식 목록을 다시 열어 주세요.`, 409);
       if (name == null && k.macrosOnly) throw new ServiceError('INVALID_MACRO', '실행할 매크로를 선택하세요.');
       const attachment = await office.chat.attachAgencySkill(id, req.user, skill);
-      const op = name == null ? { op: 'applyTemplate', attachment } : { op: 'agency_macro', attachment, name, target };
-      const p = await office._run(() => office.store.propose(id, { tool: 'slides_apply', ops: [op], by: req.user.name, reason: name || k.name,
-        guard: m => { if (baseVersion !== m.version) throw new ServiceError('STALE', 'PPT가 바뀌었습니다. 다시 선택해 주세요.', 409); } }));
+      // Word 범위 매크로는 블록 번호 뒤(빼면 문서 끝) — target.after
+      const op = name == null ? { op: 'applyTemplate', attachment }
+        : meta.kind === 'docx' ? { op: 'agency_macro', attachment, name, after: target?.after ?? 'end' } : { op: 'agency_macro', attachment, name, target };
+      const p = await office._run(() => office.store.propose(id, { tool: meta.kind === 'docx' ? 'docs_apply' : 'slides_apply', ops: [op], by: req.user.name, reason: name || k.name,
+        guard: m => { if (baseVersion !== m.version) throw new ServiceError('STALE', `${label}가 바뀌었습니다. 다시 선택해 주세요.`, 409); } }));
       nostore(res).json(await office.proposalAction(req.user, id, p.pid, 'apply'));
     }));
     app.post(P + '/attachments/from-doc', auth, on, wrap(async (req, res) => {
       const { id } = req.params, src = String(req.body?.doc || '');
-      await pptxDoc(office, req.user, id);
-      if (src === id) throw new ServiceError('SAME_DOC', '추가할 다른 예시 PPT를 선택하세요.');
-      const other = await pptxDoc(office, req.user, src);
+      const meta = await agencyDoc(req.user, id);
+      if (src === id) throw new ServiceError('SAME_DOC', `추가할 다른 예시 ${KIND_LABEL[meta.kind]}를 선택하세요.`);
+      const other = await (AGENCY_DOC[meta.kind])(office, req.user, src);
       const bytes = await office.store.withDoc(src, (_m, io) => fs.promises.readFile(io.work));
-      nostore(res).json(await office.addAttachment(req.user, id, { name: other.title + '.pptx', bytes }));
+      nostore(res).json(await office.addAttachment(req.user, id, { name: `${other.title}.${meta.kind}`, bytes }));
     }));
   }
   const attachmentName = (name) => `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;

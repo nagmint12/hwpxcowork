@@ -534,9 +534,11 @@ pub(super) struct TabFill<'a> {
     pub(super) hang_last_period: bool,
     /// [hwpx-cowork] 2026-12-01 L-linebreak: 영문 줄 나눔이 낱말 유지(KEEP_WORD — `ResolvedParaStyle::latin_keep_word`)인가.
     /// 기호가 뒤 영문·숫자에 붙는 규칙(`char_mode_allows_break_after`)은 이때만 — 한/글 2022 재저장 probe_objects_breakmodes:
-    /// 영문 BREAK_WORD 문단은 `+12`·`ab12+cd` 를 기호 뒤·숫자 사이에서도 끊는다(엔진은 아직 HWPX 영문 BREAK_WORD 를 줄 채우기에
-    /// 싣지 않아 그 갈래는 종전 그대로 — 사용자 문서 9개가 씀, 남은 일).
+    /// 영문 BREAK_WORD 문단은 `+12`·`ab12+cd` 를 기호 뒤·숫자 사이에서도 끊는다 — 그 갈래는 `latin_char_mode`(2026-12-18).
     pub(super) latin_word_mode: bool,
+    /// [hwpx-cowork] 2026-12-18 영문 줄 나눔이 글자 단위(HWP5 attr1 bit5–6 = 2, HWPX breakLatinWord BREAK_WORD)인가 — 넘친 줄의 끝 자리를
+    /// 한/글 규칙(`hangul_overflow_break`)으로 고른다(낱말 머리로 되감지 않음).
+    pub(super) latin_char_mode: bool,
 }
 
 impl<'a> TabFill<'a> {
@@ -550,6 +552,7 @@ impl<'a> TabFill<'a> {
             word_compat_target: false,
             hang_last_period: false,
             latin_word_mode: true,
+            latin_char_mode: false,
         }
     }
 
@@ -573,6 +576,7 @@ impl<'a> TabFill<'a> {
             word_compat_target: false,
             hang_last_period: false,
             latin_word_mode: style.latin_keep_word,
+            latin_char_mode: style.english_break_unit == 2,
         }
     }
 

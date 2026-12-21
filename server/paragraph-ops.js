@@ -52,6 +52,7 @@ export const paragraphOpMethods = {
       // [hwpx-cowork] 2026-12-11 오류 자리 — 이미 있는 제안 번호를 함께(다시 내지 않고 그 제안을 쓰면 된다)
       throw new ServiceError('SAME', `${p.ref} 부터 문단 ${plan.count}개를 ${move ? `${p.afterRef} 뒤로 옮기는` : '지우는'} 제안이 이미 있습니다(제안 ${same.pid})`);
     }
+    if (inp.afterToc && !move) p.afterToc = true;   // [hwpx-cowork] 2026-12-21 toc op 의 replace — 차례 반영 뒤에 지운다(server/memotext.js applyRank)
     p.paras = { count: plan.count, first: plan.first, ...(plan.last ? { last: plan.last } : {}), prints: plan.prints, ...(move ? { dest: plan.dest } : {}) };
     return { ref: p.ref, start: 0, end: [...doc.text(p.ref, 'final')].length };
   },

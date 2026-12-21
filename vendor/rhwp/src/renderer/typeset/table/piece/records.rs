@@ -227,7 +227,16 @@ pub(in crate::renderer::typeset) fn fragment_record(
         // [hwpx-cowork] 2026-11-30 K9e B-split: 다음 조각으로 이어지는 끝 행(이어짐)은 이 조각에 실린 몫 = 조각 아래끝 − 그 행 위끝이다
         // (U — 행 기록 높이는 조각 안 몫). 끝 행 높이 지정이 없는 블록 컷에서는 측정 행 전체 높이가 적혀
         // 다음 조각의 '행 높이 − 앞 몫' 셈(`fragment/emit.rs`)이 틀렸다(mwmovzmt 구역 3 표 254 행 16: 20860 이 적힘, 한/글 조각 몫 5053).
-        let row_height = if is_last && !cuts.end_cut.is_empty() && cuts.end_override.is_none() {
+        // [hwpx-cowork] 2026-12-20 E-float: 앞 조각에서 이어받은 행(시작 행 높이 지정)이 이 조각에서도 끝나지 않고 다음 조각으로 또 이어지면
+        // 그 행의 기록도 이 조각에 실린 몫(조각 아래끝 − 행 위끝)이다 — 시작 행 높이 지정(앞 조각이 넘긴 남은 몫 전체)을 적으면 다음 조각의
+        // '행 높이 − 앞 몫' 셈(`fragment/emit.rs` split_row_consumed)이 남는 몫을 0 으로 잃었다. 한/글 2022 실측(E3 시험지 e3split2, 세 쪽에
+        // 걸친 1×1 칸 선언 158400): 끝 조각 = 선언 − 첫 조각 상자 − 가운데 조각 상자(예: 상자 0·줄 간격 160% → 다음 문단 vpos 29904 =
+        // 282 + 158400 − 63399 − 65381), 엔진 종전 = 남은 내용만(12225).
+        let carried_row_continues = row == start_row && cuts.start_override.is_some();
+        let row_height = if is_last
+            && !cuts.end_cut.is_empty()
+            && (cuts.end_override.is_none() || carried_row_continues)
+        {
             (top_hu + height_hu - row_top).max(0)
         } else {
             row_height

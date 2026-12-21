@@ -149,13 +149,13 @@ function workerCommand() {
   const effort = ['low','medium','high'].includes($('effort').value) ? $('effort').value : '';
   const envName = baze ? 'BAZE_API_KEY' : { openai:'OPENAI_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY' }[provider];
   const raw = $('model-id').value.trim(); const valid = !raw || /^[a-zA-Z0-9._:/-]+$/.test(raw);
-  const model = valid && raw ? raw : 'MODEL_ID';
+  // 2026-12-21 모델 ID 를 미리 적어 두지 않는다 — 비우면 실행기가 켜질 때 그 키의 모델 목록을 웹에 알리고 거기서 고른다
+  const model = valid && raw ? raw : '';
   $('model-note').textContent = !valid ? '모델 ID에 공백이나 셸 문자를 넣지 마세요.'
-    : baze ? 'MODEL_ID 자리에 API 모델 목록의 ID(예: gpt-6.1-sol)를 넣으세요. 키는 API 제공업체에서 발급한 키 하나만 씁니다. 추론 강도는 OpenAI·Claude 추론 모델에만 적용됩니다.'
-      : 'MODEL_ID 자리에 제공업체에서 확인한 모델 ID를 넣으세요. 키와 개인 토큰은 예제의 자리표시자를 본인 값으로 바꿉니다.';
+    : `${model ? '' : '모델은 실행기를 켠 뒤 웹 [AI 모델·추론 강도]의 \'API 실행기\' 줄에서 이 키의 모델 목록 중 고릅니다. '}${baze ? '키는 API 제공업체에서 발급한 키 하나만 씁니다. 추론 강도는 OpenAI·Claude 추론 모델에만 적용됩니다.' : '키와 개인 토큰은 예제의 자리표시자를 본인 값으로 바꿉니다.'}`;
   $('worker-command').textContent = `$env:HWPX_COWORK_URL = ${psQuote(urls().mcpUrl || 'CENTRAL_MCP_URL')}\n`
     + "$env:HWPX_COWORK_TOKEN = '관리자에게_받은_개인_토큰'\n"
-    + `$env:${envName} = '발급받은_API_키'\nnpm.cmd run worker -- --provider ${provider}${baze ? ' --gateway baze' : ''} --model ${psQuote(model)}${effort ? ` --effort ${effort}` : ''}`;
+    + `$env:${envName} = '발급받은_API_키'\nnpm.cmd run worker -- --provider ${provider}${baze ? ' --gateway baze' : ''}${model ? ` --model ${psQuote(model)}` : ''}${effort ? ` --effort ${effort}` : ''}`;
 }
 function notice(message) {
   const el = $('copy-status'); el.textContent = message; el.classList.add('on'); clearTimeout(statusTimer);

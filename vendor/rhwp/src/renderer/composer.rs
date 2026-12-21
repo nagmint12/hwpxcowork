@@ -374,6 +374,12 @@ pub(crate) use line_breaking::squeeze_text_lines;
 pub(crate) use line_breaking::{line_metrics, line_spacing};
 // [hwpx-cowork] 2026-11-30 mwoip: 폭 0 줄 항목 부호 판정(줄 짓기·쪽 나누기가 같은 판정을 읽는다).
 pub(crate) use line_breaking::control_is_zero_width_line_item;
+// [hwpx-cowork] 2026-12-19 글 없는 개체 문단의 줄 나눔·줄 소유 표지(폭 0 줄 항목 + 머리말·꼬리말) — 줄 짓기와 쪽 예산이 같은 판정.
+pub(crate) use line_breaking::control_is_row_marker;
+// [hwpx-cowork] 2026-12-18 줄 항목 부호(높이·간격 기준)와 항목 글자 크기 — 줄 구성·그리기 계획이 같은 판정을 읽는다.
+pub(crate) use line_breaking::{control_is_line_marker_item, item_font_size_px};
+// [hwpx-cowork] 2026-12-18 글자처럼 개체가 줄에서 차지하는 상자 — 쪽 예산(`typeset/paragraph/format.rs`)이 줄 밖 바깥 여백을 셀 때 읽는다.
+pub(crate) use line_breaking::inline_control_occupied_size_hwp_with_storage;
 pub(crate) use line_breaking::{
     bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, object_row_metrics, text_item_metrics,
     PictureTextMetrics,

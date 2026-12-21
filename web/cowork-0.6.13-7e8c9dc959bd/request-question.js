@@ -61,7 +61,7 @@ export const RequestQuestion = {
       busy.value = true;
       try {
         const answer = selected.value === 'other' ? { text: draft.value.trim() } : { choice: q.options[selected.value] };
-        await api(`${d.base}/requests/${props.request.rid}/answer`, { method: 'POST', body: { questionId: q.id, ...answer } });
+        await api(`${d.base}/requests/${props.request.rid}/answer`, { method: 'POST', body: { questionId: q.id, ...answer, detach: true } });
         sent.value = q.id;
         emit('answered');
         await d.refresh?.(['requests']);

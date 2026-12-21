@@ -501,11 +501,26 @@ impl TypesetEngine {
                             == (picture_host_origin.0, picture_host_origin.1);
                         let generated = crate::renderer::para_has_no_stored_line_segs(para);
                         let host_top = if !same_frame {
-                            None
+                            // [hwpx-cowork] 2026-12-19 ENG C4: 원점(`picture_host_origin`)은 줄 수용 전에 잡아, 첫 줄이 앞 단 끝에 들지 않아
+                            // 통째 넘긴 문단이면 앞 단 것이다. 저장 줄 없는 문단이 이 단에서 통째 시작했으면(이 단의 시작 기록 + 문단 항목이
+                            // 온전히 이 단에) 그 시작이 원점이다 — 한/글 2022 시험지 e5sq sq-flow·sq-flow-tac: 넘어간 쪽 맨 위 빈 host 의
+                            // 본문 폭 어울림 그림 아래로 뒤 문단 20000(엔진은 띠를 등록하지 않아 1980), 쪽 나누기로 시작한 같은 꼴(sq-full)은
+                            // 같은 쪽이라 원래 길에서 이미 맞았다. 계획 길(`register_side_wrap_picture` 의 plan.start)과 같은 뜻.
+                            (generated
+                                && st.current_items.iter().any(|item| {
+                                    matches!(item, PageItem::FullParagraph { para_index } if *para_index == para_idx)
+                                }))
+                            .then(|| st.generated_para_start_in_column(para_idx))
+                            .flatten()
                         } else if para.line_segs.is_empty() {
                             Some(picture_host_origin.2)
                         } else if generated {
                             Some(st.generated_paragraph_top(para_idx).unwrap_or(picture_host_origin.2))
+                        } else if crate::renderer::float_placement::stored_no_room_square_picture_host(para, ctrl) {
+                            // [hwpx-cowork] 2026-12-19 ENG C4(저장 줄): 빈 host 의 저장 줄이 폭 0(한/글이 그림 옆에 글 자리가 없다고 적음)이면
+                            // 그 어울림 그림은 뒤 문단을 막는 띠다 — 한/글 2022 시험지 e5sq_saved(본문 폭·넘는 폭·600 남김·단 기준·
+                            // LARGEST_ONLY·바깥 아래 여백): 뒤 문단 저장 줄 = 그림 아래끝(+여백), 엔진은 띠를 등록하지 않아 0(말뭉치 25-1 1단계 p36).
+                            Some(picture_host_origin.2)
                         } else {
                             None
                         };

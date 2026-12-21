@@ -57,28 +57,29 @@ test('SKILL.md 의 빈 줄 크기 줄 — 늘 싣는다 · 다수 크기와 횟�
   assert.match(line, /근거가 갈린 역할은 앞의 다수 크기로 쓴다/u);
   assert.match(line, /여기 없는 역할 앞 빈 줄은 기본이 바탕글 빈 문단이다/u);
   assert.match(line, /format:\{char:\{sizePt:n\}\}/u);
-  assert.match(line, /어느 길이든 결과는 같다/u, '손으로 넣는 빈 줄과 writing 은 같은 결과');
+  assert.match(line, /역할 스타일로 넣은 문단 앞뒤는 서버가 모자란 수만큼 그 크기로 더한다/u, '2026-12-18 writing 없이 역할 스타일 문단에 서버가 더한다');
+  assert.doesNotMatch(line, /writing:\{role\}/u, '없앤 writing 을 안내하지 않는다');
   assert.match(line, /새 쪽 맨 위\(쪽 나눔·구역 시작 바로 뒤\)와 표 칸·글상자의 첫 줄/u);
   const one = blankSizeLine([roles[0], { name: '○ 둘째', samples: [sample([[8, 150, 3]])] }]);
   assert.match(one, /「○ 항목」 앞 8pt\(32번 모두\) · 「○ 둘째」 앞 8pt\(3번 모두\)/u, '크기가 하나뿐이어도 싣는다');
   assert.equal(blankSizeLine([{ name: '빈 근거', samples: [] }]), '', '앞 빈 줄 크기를 센 역할이 없으면 줄이 없다');
 });
 
-test('같은 호출이 넣은 빈 줄의 크기가 다르면 알린다 — writing 문단·스타일만 준 문단, 바꾸지 않는다', () => {
+test('같은 호출이 넣은 빈 줄의 크기가 다르면 알린다 — 역할 스타일 문단(계획 문단), 바꾸지 않는다', () => {
   const doc = loadDoc(fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')));
   defineStyle(doc, { name: '빈 줄 8pt', baseStyle: '바탕글', format: { char: { sizePt: 8 } } });
   defineStyle(doc, { name: '항목꼴', baseStyle: '바탕글' });
   const exp = spacingExpectations([sample([[4, 150, 14]], '항목꼴')]);
-  // 스타일만 준 문단(writing 없음) — 역할 견주기
+  // 역할 스타일 문단(2026-12-18 — 서버가 그 역할의 빈 줄을 기본으로: 이미 빈 줄이 있으면 더하지 않고 크기만 알린다)
   const blankLine = { text: '', style: '빈 줄 8pt' };
   const ops = [{ name: 'insert', index: 0, op: { op: 'insert', after: 's0/p0', paragraphs: [{ text: '앞 글' }, blankLine, { text: '① 첫째', style: '항목꼴' }] } }];
   const notes = layoutWritingOps(doc, ops, { plans: new Map(), check: { roleOf: s => (s === '항목꼴' ? { name: '① 항목', exp } : null) } }).map(n => n.note);
-  assert.deepEqual(notes, ["ops[0] 참고(서식 「① 항목」): 앞 빈 문단 크기 4pt(14/14) · 이번 8pt — 빈 줄은 {text:'', format:{char:{sizePt:4}}} 또는 그 크기의 빈 줄 스타일로"]);
+  assert.deepEqual(notes, ["ops[0] 참고(서식 「① 항목」): 앞 빈 문단 크기 4pt(14/14) · 이번 8pt — 빈 줄은 {text:'', format:{char:{sizePt:4}}} 또는 그 크기의 빈 줄 스타일로 — 그대로 두었습니다"]);
   assert.equal(ops[0].op.paragraphs[1], blankLine, '빈 줄은 바꾸지 않는다');
   // 크기가 맞으면 조용
   const fine = [{ name: 'insert', index: 0, op: { op: 'insert', after: 's0/p0', paragraphs: [{ text: '앞 글' }, { text: '', format: { char: { sizePt: 4 } } }, { text: '① 첫째', style: '항목꼴' }] } }];
   assert.deepEqual(layoutWritingOps(doc, fine, { plans: new Map(), check: { roleOf: s => (s === '항목꼴' ? { name: '① 항목', exp } : null) } }), []);
-  // writing 문단: 빈 줄이 이미 있으면 더하지 않고 크기만 알린다 — 빈 줄이 없으면 서버가 4pt 로 더한다
+  // 계획을 직접 준 문단(예전 writing 꼴 — layoutWritingOps 는 그대로 받는다): 빈 줄이 이미 있으면 더하지 않고 크기만 알린다 — 빈 줄이 없으면 서버가 4pt 로 더한다
   const item = { text: '① 둘째', style: '항목꼴' };
   const plan = { index: 0, role: '① 항목', phrases: [], page: null, blankBefore: exp.blankBefore, blankAfter: null };
   const withBlank = [{ name: 'insert', index: 0, op: { op: 'insert', after: 's0/p0', paragraphs: [{ text: '앞 글' }, { text: '', style: '빈 줄 8pt' }, item] } }];

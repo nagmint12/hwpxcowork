@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // [hwpx-cowork] PDF → HWPX 새 엔진의 빠른 확인 도구 — Rust 빌드·한/글·운영 서버 없이 Node 만으로 돈다(수 초).
-//   node scripts/pdf2hwpx-check.mjs <입력.pdf> <결과 폴더> [--pages 1-3] [--png 1,2] [--no-split]
+//   node scripts/pdf2hwpx-check.mjs <입력.pdf> <결과 폴더> [--pages 1-3] [--png 1,2] [--no-split] [--ocr]
 // 하는 일: ① 새 엔진으로 변환 ② 이미 빌드된 편집기 엔진(vendor/rhwp/pkg — 다시 빌드하지 않는다)으로 조판
 //          ③ PDF 에서 잰 글 줄마다 조판 결과의 같은 글 줄을 찾아 자리 차이(pt)를 잰다 ④ 고른 쪽을 PNG 로 그린다.
 // 결과: <폴더>/out.hwpx · report.json(쪽 수·글 줄 대응·자리 오차·개체 수) · p<쪽>.png(조판 결과 그림)
@@ -23,7 +23,7 @@ const list = spec => { if (!spec) return null; const out = []; for (const part o
 fs.mkdirSync(outDir, { recursive: true });
 
 const t0 = Date.now();
-const { bytes, stats, model } = await pdfToHwpx(fs.readFileSync(input), { pages: list(valueOf('--pages')), split: args.includes('--no-split') ? false : 'auto', wrap: args.includes('--keep-lines') ? 'keep' : 'auto' });
+const { bytes, stats, model } = await pdfToHwpx(fs.readFileSync(input), { pages: list(valueOf('--pages')), split: args.includes('--no-split') ? false : 'auto', wrap: args.includes('--keep-lines') ? 'keep' : 'auto', ...(args.includes('--ocr') ? { ocr: 'paddle' } : {}) });   // --ocr: PaddleOCR 로 윤곽 글자 읽기(2026-12-21)
 fs.writeFileSync(path.join(outDir, 'out.hwpx'), bytes);
 const tConvert = Date.now() - t0;
 

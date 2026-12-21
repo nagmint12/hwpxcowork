@@ -634,6 +634,24 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
     {
         flow.tac_separate_line_h = None;
     }
+    // [hwpx-cowork] 2026-12-19 E3: 쪽 맨 위에서 시작한 빈 문단이 문단 기준 위아래 표(위 정렬·오프셋 ≥ 0)를 먼저 품고 그 뒤 글자처럼
+    // 그림·도형을 품으면, 개체의 줄은 표 띠 아래로 밀린다 — 그 줄이 이 쪽에 들지 않으면 한/글은 표만 이 쪽에 두고 개체 줄을 다음 쪽
+    // 맨 위에서 연다. 한/글 2022 12.0.0.3146(시험지 e3cover — 표 60000 + 개체 60000: 표 이 쪽·줄 다음 쪽 0·뒤 글 60880, 표 40000 +
+    // 개체 25000·표 30000 + 30000·표 60000 + 3000: 같은 쪽 표 아래(밀린 줄 = 표 + 566) / 19-2 표지 PDF: 표 1쪽·목차 그림 2쪽).
+    // 종전 엔진은 개체 줄을 같은 쪽 표 위·아래에 겹쳐 그려 쪽 밖으로 넘겼다(19-2 49/50쪽). 앞에 글이 있는 쪽(한/글은 표째 다음 쪽으로
+    // 보낸다 — 시험지 cv-lead-big)과 들어가는 경우(합성 줄 사본의 줄 내림)는 이 고침 밖이다.
+    if st.col_count == 1 && flow.tac_separate_line_h.is_none() && para_start_height < 1.0 && !st.current_items.is_empty() {
+        if let Some((advance, fit, band)) = shape_flow::tac_line_below_host_table(ctrl, para, ctrl_idx, dpi) {
+            if para_start_height + band <= st.available_height() + 0.5
+                && para_start_height + band + fit > st.available_height() + 0.5
+            {
+                st.trace_fallback(para_idx, "E3.table_host_tac_line_next_page");
+                st.advance_column_or_new_page_with_storage(storage)?;
+                flow.tac_separate_line_h = Some(advance);
+                flow.tac_separate_line_fit_h = Some(fit);
+            }
+        }
+    }
     // [#8462] 문단 위끝에서 용지 밖에 놓인 비-TAC 개체는 이 쪽 본문 흐름을 밀지 않는다.
     let offpage_top = (matches!(ctrl, Control::Shape(_)) && flow.non_tac_pushdown_h.is_some())
         .then(|| shape_flow::para_offset_top_px(ctrl, dpi))

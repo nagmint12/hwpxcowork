@@ -143,7 +143,8 @@ test('임시 서버: 뼈대 = 매크로 단추 · 뼈대 조각 · 꼴 입히기
     assert.equal(bad.status, 400, '용지 단추는 표에 입히지 않는다');
     // 문서 지정 → 그 문서의 AI 작업 탭 요청에 skill 묶음·지침이 실린다
     const d2 = await uploadDoc(srv.base, srv.tokens.a, exFile, '새 보고서.hwpx');
-    assert.deepEqual(await A(`/api/docs/${d2.id}/agency-skill`), { skill: null });
+    // [hwpx-cowork] 2026-12-21 INT4 — 12-20 서식묶음 반영부터 응답에 standard(표준서식 서식묶음 지정 여부 — server/chat.js docAgencySkill)가 함께 온다
+    assert.deepEqual(await A(`/api/docs/${d2.id}/agency-skill`), { skill: null, standard: false });
     const put = await A(`/api/docs/${d2.id}/agency-skill`, { method: 'PUT', body: { sid: k.id } });
     assert.deepEqual(put.skill, { id: k.id, name: '가상A 매크로', version: k.version });
     const rq = await A(`/api/docs/${d2.id}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '보고서를 써 줘', target: { scope: 'document' }, route: 'queue' } });

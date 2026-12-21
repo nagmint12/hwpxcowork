@@ -59,7 +59,8 @@ const readRest = (worker) => (path, body = null) => worker.rest(body ? 'POST' : 
 test('개인 worker 설정: 명시한 모델·개인 환경키만 사용하고, MCP v3 실행(runMcp·runV2)이 없는 처리자는 거절', () => {
   const opts = parseWorkerArgs(['--provider', 'chatgpt', '--model', 'my-model'], { HWPX_COWORK_TOKEN: 'personal-token', OPENAI_API_KEY: 'personal-api-key' });
   assert.equal(opts.provider, 'openai'); assert.equal(opts.key, 'personal-api-key');
-  assert.throws(() => parseWorkerArgs(['--provider', 'gemini'], { GEMINI_API_KEY: 'x', HWPX_COWORK_TOKEN: 'y' }), /--model/);
+  // 2026-12-21 --model 없이도 켠다 — 켜면 그 키의 모델 목록을 웹에 알리고, 요청마다 웹에서 고른 모델을 쓴다(코드에 모델 ID 없음)
+  assert.equal(parseWorkerArgs(['--provider', 'gemini'], { GEMINI_API_KEY: 'x', HWPX_COWORK_TOKEN: 'y' }).model, undefined);
   assert.equal(parseWorkerArgs(['--provider', 'gemini', '--model', 'test'], { HWPX_COWORK_TOKEN: 'y', GOOGLE_API_KEY: 'fallback' }).key, 'fallback');
   assert.throws(() => createApiWorker({ url: 'https://x/mcp?token=secret', token: 'x', ai: v3ai(() => {}) }), /인증정보/);
   // 예전 최종 JSON 길(ai.run 만 있는 처리자)은 2026-12-03 지웠다

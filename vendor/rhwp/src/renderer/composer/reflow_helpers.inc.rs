@@ -50,9 +50,8 @@ fn regenerated_half_space_width(style: &TextStyle) -> f64 {
 /// - (a) **사선(대각선) 셀** — 셀 BF 또는 cellzone BF(#1623)에 사선. 한글은
 ///   사선 셀 문단("|직렬" 등)을 일반 텍스트 흐름으로 배치하지 않고 코너
 ///   라벨로 그리므로 행높이가 저장 선언 그대로다 (21761835 r0 c0).
-/// - (b) **고정(Fixed) 줄간격 모순 셀** — 전 문단 Fixed ls 합이 선언 내부높이
-///   초과 (21761835 r0 c1 "계급|직류": 37.76px×2 > 48.6px). 저장 스타일과
-///   저장 지오메트리가 충돌하면 한글은 지오메트리(선언 행높이)를 유지한다.
+/// - (b) [hwpx-cowork] 2026-12-20 지움 — '고정(Fixed) 줄간격 합 > 선언 내부높이면
+///   선언 유지'는 한/글 규칙이 아니었다(아래 본문 주석).
 ///
 /// 재합성 줄높이가 선언을 초과해도 선언높이를 신뢰한다 (#1763/#2097 계열).
 ///
@@ -91,29 +90,18 @@ pub(crate) fn no_ls_short_label_cell(
                 && cell.col <= z.end_col
                 && bf_has_diagonal(z.border_fill_id)
         });
-    // 저장 고정(Fixed) 줄간격의 합이 선언 내부높이를 초과하는 모순 셀
-    // (21761835 r0 c1 "계급|직류": ps Fixed 37.76px ×2문단 > 선언 내부 48.6px).
-    // 저장 스타일과 저장 지오메트리가 충돌할 때 한글은 지오메트리(선언 행높이)
-    // 를 유지한다 — 선언 신뢰 가능한 국소 모순 신호.
-    let fixed_ls_contradicts_declared = {
-        let mut sum = 0.0f64;
-        let all_fixed = cell.paragraphs.iter().all(|p| {
-            styles
-                .para_styles
-                .get(p.para_shape_id as usize)
-                .map(|ps| {
-                    if ps.line_spacing_type == crate::model::style::LineSpacingType::Fixed {
-                        sum += ps.line_spacing;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(false)
-        });
-        all_fixed && sum > cell_inner_height
-    };
-    if !cell_has_diagonal && !fixed_ls_contradicts_declared {
+    // [hwpx-cowork] 2026-12-20 E-box: 종전 (b) '전 문단 고정(Fixed) 줄간격 합이 선언 내부높이를 넘으면
+    // 선언 행높이 유지'를 지웠다. 한/글 2022 실측으로 그런 규칙은 없다:
+    // - 합성 시험지(저장 줄 없는 1×1 칸, 한 줄 문단 8개, 글꼴 돋움·함초롬바탕·한양중고딕 × 10·12·16pt,
+    //   선언 높이 = 필요 − 60HU — `artifacts/conduct-20261219/E-box/probe-sets/ebox.mjs`)에서 한/글은
+    //   줄 간격 종류와 상관없이 행을 키운다. 고정 줄간격도 '앞 줄들 = 고정값, 끝 줄 = 글자 크기 + 위아래
+    //   안 여백'(10pt·고정 16pt: 7×1600 + 1000 + 282 = 12482)까지 — 이 규칙은 고정값 합(1600×8 = 12800)이
+    //   안 높이를 넘는 칸만 선언에 묶어 글이 아래 테두리를 넘게 했다.
+    // - 근거였던 21761835 r0 c1 "계급|직류" 의 '37.76px×2 > 48.6px' 는 HWP5 고정값을 반감하지 않던
+    //   때의 값이다(#2070 이 `style_resolver.rs` 에서 /2 — 지금은 18.88px). 한/글 재저장 그 칸:
+    //   FIXED 1416 · 줄 vpos 0/1416 · 칸 높이 3928 그대로 — 모순이 없고 보통 측정(1416 + 1000 + 282
+    //   ≤ 3928)이 같은 높이를 낸다.
+    if !cell_has_diagonal {
         return false;
     }
     if !cell.paragraphs.iter().all(|p| p.line_segs.is_empty()) {

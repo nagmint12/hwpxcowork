@@ -18,7 +18,8 @@ import { MotionPicker } from '../motion-themes/picker.js';
 import { MotionStudioDialog } from '../motion-themes/studio-dialog.js';
 import { connectMotion, disconnectMotion, openMotionStudio } from '../motion-themes/preferences.js';
 import { createDocStore } from './store.js';
-import { NewDocStyleDialog, newDocStyleOn } from './new-doc-style.js';   // [hwpx-cowork] 2026-12-10 새 문서 기본 스타일 목록
+import { NewDocStyleDialog, newDocStyleOn } from './new-doc-style.js';
+import { FormatBundleStrip, STANDARD } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 서식묶음 띠(오른쪽 패널 모든 탭 위)   // [hwpx-cowork] 2026-12-10 새 문서 기본 스타일 목록
 // [genoffice] DOCX·PPTX·PDF 문서(GenOffice 엔진, 2026-11-30) — 서버 /api/office/config 가 켜졌을 때만 목록·올리기·탭에 끼어든다
 import { isOfficeId, mergeOfficeDocs, isOfficeFile, uploadOffice, officeAccept, GenofficeViewAsync, officeOpenAccept, officeOpenable, uploadOfficeBytes, docApiBase, officeNow, createOfficeDoc, officeSummary, uploadKindsText } from './genoffice-lib.js';
 import { pdfConvertOn, isPdfName, pdfAccept, askPdfOpen, uploadPdfAsHwpx } from './pdf-open-choice.js';   // [hwpx-cowork] 2026-12-08 PDF → 한글 문서로 바꿔 열기(서버 features.pdfConvert)
@@ -478,6 +479,9 @@ const DocList = {
           const doc = await api('/api/library/docs', { method: 'POST', body: { title: name, space: c.space, ...(c.space === 'private' ? { owner: c.owner } : {}), ...(c.folderId ? { folderId: c.folderId } : {}), ...(x.style ? { style: x.style } : {}) } });   // style = 새 문서 창에서 고른 스타일 목록(2026-12-10)
           done.resolve();
           if (doc.title !== name) toast(`같은 이름이 있어 '${doc.title}'(으)로 만들었습니다`);
+          // [hwpx-cowork] 2026-12-20 서식묶음으로 시작(style 'skill:<id>') — 서버가 지정까지 했으면 알리고, 문서는 만들었는데 지정만 못 했으면 그 까닭을 알린다
+          if (doc.formatBundle?.name) toast(`기관 서식 「${doc.formatBundle.name}」으로 시작했습니다`);
+          else if (doc.formatBundleError) toast('문서는 만들었지만 기관 서식을 지정하지 못했습니다: ' + (doc.formatBundleError.message || doc.formatBundleError), { kind: 'error', ms: 6000 });
           open(doc);
           return;
         }
@@ -1013,7 +1017,7 @@ const QuickReply = {
 const DocView = {
   props: { id: String, active: Boolean },
   emits: ['state', 'unavailable', 'restore'],
-  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm, MotionPicker, AgencyMacroMenu, NewDocStyleDialog },
+  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm, MotionPicker, AgencyMacroMenu, NewDocStyleDialog, FormatBundleStrip },
   template: `<div ref="rootEl" class="docview v3" :class="{ 'view-simple': s.view !== 'detail', 'view-detail': s.view === 'detail', 'doc-live': realtime, stacked, 'panel-min': stacked && panel.min, 'panel-folded': folded, 'panel-peek': folded && !!peek, 'fold-hint': foldHint, resizing }" :style="panelVars" data-view="v3" :data-mode="ed?.mode || ''">
     <Teleport v-if="active && canRename && titleEdit !== null" :to="titleSlot">
       <input ref="titleInp" class="office-tab-title-input" data-testid="doc-title-input" aria-label="문서 제목"
@@ -1158,6 +1162,7 @@ const DocView = {
           :aria-valuenow="stacked ? Math.round((panel.min ? 0 : panel.h) * 100) : panel.w" :title="splitTip"
           @pointerdown="startResize" @dblclick="resetPanel" @keydown="keyResize"><span class="grip" aria-hidden="true"></span></div>
         <div class="tabs" role="tablist"><button v-for="t in tabs" :key="t.id" role="tab" :data-tab="t.id" :aria-selected="curTab===t.id" :class="{active: curTab===t.id}" @click="pickTab(t.id)">{{ t.label }}<template v-if="t.glance?.length"><span v-for="g in t.glance" :key="g.ph" class="cnt" :class="'ph-' + g.ph" :data-ph="g.ph" :title="g.tip">{{ g.n }}</span></template><span v-else-if="t.count" class="cnt">{{ t.count }}</span></button></div>
+        <FormatBundleStrip/>
         <div class="tabbody">
           <template v-for="t in tabs" :key="t.id"><component :is="t.comp" v-if="curTab===t.id"/></template>
         </div>
@@ -2100,7 +2105,7 @@ const DocView = {
     // [hwpx-cowork] 2026-12-04 AI 리본 [기관 서식] 옆: 이 문서의 기관 서식 고르기 + 그 서식의 매크로 단추(사용자 지시 '기관 서식 옆에 select,
     // 고르면 오른쪽에 아이콘으로 매크로 이름'). 목록·지정·실행은 여기(웹)가 맡고 편집기 플러그인(setAgencyRibbon)은 리본 칸만 그린다.
     // 지정은 패널·문서 옵션의 고르기와 같은 PUT /agency-skill, 실행은 패널 단추와 같은 runSkillMacro.
-    const agencyRib = { skills: [], assigned: null, loaded: false };
+    const agencyRib = { skills: [], assigned: null, standard: false, loaded: false };
     const agencyRibRequests = new AbortController();
     let agencyRibLoading = null;
     function agencyRibbonState() {
@@ -2110,9 +2115,11 @@ const DocView = {
       if (a && !list.some(k => k.id === a.id)) list.unshift(a);
       const k = a ? documentSkill(agencyRib.skills.find(x => x.id === a.id) || a, a, s.id) : null;
       const macros = (k?.macros || []).map((m, index) => ({ index, name: String(m.name || m.kind), kind: String(m.kind || ''), ...(m.use ? { use: String(m.use) } : {}), ...(m.lead ? { lead: true } : {}), ...(m.label ? { label: String(m.label) } : {}) }));
+      // [hwpx-cowork] 2026-12-20 표준서식도 서식묶음 하나 — 리본 고르기 목록 맨 앞(features.formatBundle 서버). 플러그인은 id 'standard' 를 그대로 돌려준다
+      const std = !!state.config?.features?.formatBundle;
       return {
-        skills: list.map(x => ({ id: x.id, name: x.name + (x.macrosOnly ? ' (매크로 묶음)' : '') })),
-        assigned: a?.id || null, version: k?.version || a?.version || 1, macros,
+        skills: [...(std ? [{ id: STANDARD.id, name: STANDARD.name }] : []), ...list.map(x => ({ id: x.id, name: x.name + (x.macrosOnly ? ' (매크로 묶음)' : '') }))],
+        assigned: a?.id || (std && agencyRib.standard ? STANDARD.id : null), version: k?.version || a?.version || 1, macros,
         canAssign: !!s.canEdit && !s.readOnly, writable: !!ed.value?.ready && !s.readOnly, busy: macroBusy.value,
         canLearn: chatTabOn(d), ...(k?.macrosOnly ? { styles: false } : {}),
       };
@@ -2128,7 +2135,7 @@ const DocView = {
           agencyRibAgain = false;
           try {
             const [a, b] = await Promise.all([api(d.base + '/agency-skill', { signal: agencyRibRequests.signal }), api('/api/chat/skills', { signal: agencyRibRequests.signal })]);
-            agencyRib.assigned = a?.skill || null; agencyRib.skills = b?.skills || []; agencyRib.loaded = true;
+            agencyRib.assigned = a?.skill || null; agencyRib.standard = !a?.skill && a?.standard === true; agencyRib.skills = b?.skills || []; agencyRib.loaded = true;
           } catch { /* 꺼짐·권한 — 리본 칸 없이 */ }
         } while (agencyRibAgain && !agencyRibRequests.signal.aborted);
         agencyRibLoading = null;
@@ -2138,12 +2145,16 @@ const DocView = {
     }
     async function assignAgencyFromRibbon(sid) {
       if (!(s.canEdit && !s.readOnly)) { toast('문서를 고칠 수 있는 사람만 기관 서식을 바꿀 수 있습니다', { kind: 'error' }); pushAgencyRibbon(); return; }
-      const before = agencyRib.assigned;
+      const before = agencyRib.assigned; const beforeStd = agencyRib.standard;
       try {
-        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sid: sid || null }, signal: agencyRibRequests.signal });
-        agencyRib.assigned = r?.skill || (sid ? agencyRib.skills.find(k => k.id === sid) || null : null);
-        announceAgencyAssigned(s.id, agencyRib.assigned);
+        // [hwpx-cowork] 2026-12-20 리본 고르기의 '표준서식'(id 'standard') — 서식묶음 서버만(PUT sid 'standard')
+        const std = sid === STANDARD.id;
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: std ? { sid: STANDARD.id, skill: STANDARD.id } : { sid: sid || null }, signal: agencyRibRequests.signal });
+        agencyRib.assigned = r?.skill || (sid && !std ? agencyRib.skills.find(k => k.id === sid) || null : null);
+        agencyRib.standard = !agencyRib.assigned && r?.standard === true;
+        try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: s.id, skill: agencyRib.assigned || null, standard: agencyRib.standard } })); } catch { /* 무시 */ }
         pushAgencyRibbon();
+        if (std) { toast(agencyRib.standard ? '이 문서의 기관 서식을 표준서식으로 지정했습니다' : '이 서버는 표준서식을 지정하지 못합니다', agencyRib.standard ? {} : { kind: 'error' }); return; }
         // [hwpx-cowork] 2026-12-07 지정한 skill 의 역할 스타일을 넣는다(기본 세트 문서 = 2번째부터, 그 밖 = 확인 뒤 2번째부터·취소면 맨 끝)
         let styles = null, pages = null;
         if (agencyRib.assigned && agencyRib.assigned.id !== before?.id) {
@@ -2157,7 +2168,7 @@ const DocView = {
         if (!agencyRibRequests.signal.aborted) toast(assignedMessage(agencyRib.assigned, styles, pages));
       } catch (e) {
         if (agencyRibRequests.signal.aborted) return;
-        agencyRib.assigned = before;
+        agencyRib.assigned = before; agencyRib.standard = beforeStd;
         toast(e.message, { kind: 'error', ms: 6000 });
       }
       pushAgencyRibbon();
@@ -2187,7 +2198,7 @@ const DocView = {
       if (macroBusy.value) return;
       if (!ed.value?.ready || s.readOnly) { toast('이 문서는 지금 고칠 수 없습니다', { kind: 'error' }); return; }
       const a = agencyRib.assigned;
-      if (!a || (p?.sid && p.sid !== a.id)) { toast(a ? '기관 서식이 바뀌었습니다 — 다시 눌러 주세요' : '먼저 이 문서의 기관 서식을 지정하세요', { kind: 'error' }); pushAgencyRibbon(); return; }
+      if (!a || (p?.sid && p.sid !== a.id)) { toast(a ? '기관 서식이 바뀌었습니다 — 다시 눌러 주세요' : agencyRib.standard ? '표준서식은 스타일 넣기 단추가 없습니다 — AI 요청에는 표준서식으로 갑니다' : '먼저 이 문서의 기관 서식을 지정하세요', { kind: 'error' }); pushAgencyRibbon(); return; }
       const k = documentSkill(agencyRib.skills.find(x => x.id === a.id) || a, a, s.id);
       macroBusy.value = true;
       try {
@@ -2199,7 +2210,7 @@ const DocView = {
     }
     function onAgencyAssigned(e) {
       if (e.detail?.doc !== s.id) return;
-      agencyRib.assigned = e.detail.skill || null;
+      agencyRib.assigned = e.detail.skill || null; agencyRib.standard = !e.detail.skill && !!e.detail.standard;
       pushAgencyRibbon();
     }
     window.addEventListener(AGENCY_ASSIGNED_EVENT, onAgencyAssigned);
@@ -2210,7 +2221,7 @@ const DocView = {
       // 리본 고르기 목록을 다시 읽는다(전에는 문서를 다시 열어야 보였다)
       if (msg.action === 'skills') { if (agencyEnabled.value) loadAgencyRibbon(); return; }
       if (msg.action !== 'agency-skill') return;
-      loadAgencyRibbon().then(() => announceAgencyAssigned(s.id, agencyRib.assigned));
+      loadAgencyRibbon().then(() => { try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: s.id, skill: agencyRib.assigned || null, standard: agencyRib.standard } })); } catch { /* 무시 */ } });
     }));
     watch(() => [agencyEnabled.value, !!ed.value?.ready], ([on, ready]) => { if (on && ready && !agencyRib.loaded) loadAgencyRibbon(); else pushAgencyRibbon(); }, { immediate: true });
     watch(() => [!!s.canEdit, !!s.readOnly, macroBusy.value], () => pushAgencyRibbon());

@@ -11,18 +11,21 @@ import { createHash } from 'node:crypto';
 import { HwpxDoc, applyEdits } from '../engine/doc.js';
 import { Section } from '../engine/section.js';
 import { attr, decodeEntities, escapeAttr, escapeText, escapeTextTabs, scan } from '../engine/xmlscan.js';
-import { cloneContainerSync, containerFromBytesSync, docBytesSync } from '../engine/toc.js';
+import { slimPictures } from './picture-slim.js';   // [hwpx-cowork] 2026-12-18 BMP→PNG · PNG 1MB
+import { cloneContainerSync, containerFromBytesSync, docBytesSync, docBytesPackedSync, packHwpxSync } from '../engine/toc.js';
 import { extractTableLook, lookSummary, lookLostObjects } from '../engine/agency/table-look.js';
 import { roleSampleSplits, styleMinorityShapes, roleShapeNotes } from '../engine/agency/role-shapes.js';
+import { charBreakNote } from '../engine/agency/style-from.js';   // [hwpx-cowork] 2026-12-19 L10 글자 단위 줄 나눔 알림
 import { buildSkeleton, recoverSkeletonSlots, skeletonTexts, stripSkeletonSection } from '../engine/agency/skeleton.js';
 import { baseCharPr } from '../engine/agency/snippet.js';
-import { namedStyle, styleHeading } from '../engine/formatting.js';
-import { skillMarkdown, SKILL_LIMITS, AGENCY_FINISH_LINE, AGENCY_LAYOUT_LINE, AGENCY_VIEW_LINE, AGENCY_GOAL_LINE, AGENCY_ADAPT_LINE, AGENCY_REVIEW_LINE, normCommand } from './chat-skills.js';
+import { namedStyle, styleHeading, addStyleLeftMargin } from '../engine/formatting.js';
+import { skillMarkdown, SKILL_LIMITS, AGENCY_FINISH_LINE, AGENCY_LAYOUT_LINE, AGENCY_VIEW_LINE, AGENCY_GOAL_LINE, AGENCY_ADAPT_LINE, AGENCY_REVIEW_LINE, normCommand, AGENCY_TAGS } from './chat-skills.js';
 import { MACRO_SET, MacroList, compileMacros, deriveMacros, loadMacros, macroButtons, mergeMacroSpecs, pageNumberLabel, pageNumberValue, pageSetupLabel, pageSetupValue, writeMacros } from './agency-macros.js';
 import { openSkillArchive } from './skill-archive.js';
 import { imageFileName, TableLookSchema } from './agency-look.js';
 import { validateImage } from './image-integrity.js';
-import { checkRetainedExampleSources, exampleNumber, exampleResource, EXAMPLE_RESOURCE, learnAgencyRoles, learnDateSlot, pruneExampleStyles, loadAgencyAttachment, selectAgencyExample, slotsForExample } from './agency-example.js';
+import { learnTocPlan, finishTocPlan, tocSkillLine } from '../engine/agency/toc-learn.js';   // [hwpx-cowork] 2026-12-21 예시 차례의 수준별 스타일 학습
+import { checkRetainedExampleSources, exampleNumber, exampleResource, EXAMPLE_RESOURCE, learnAgencyRoles, learnDateSlot, pruneExampleStyles, keepTocStyles, loadAgencyAttachment, selectAgencyExample, slotsForExample } from './agency-example.js';
 import { analyzeAgencyProfile, compareAgencyProfiles } from '../engine/agency/profile.js';
 import { AGENCY_SLOT_AT, agencyFieldSlot, agencySlotParagraphRefs, fillAgencyFieldSlots, isAgencyFieldSlot } from '../engine/agency/field-slots.js';
 import { examplePages } from './agency-pages.js';
@@ -41,10 +44,12 @@ const PARA_REF = /^s\d+\/p\d+(?:\/n\d+)*$/;
 // [hwpx-cowork] 2026-12-04 같은 기호를 다른 역할에도 쓰면 지정한 대표 문단만 선택할 수 있다.
 const exampleArg = z.number().int().min(1).max(5).optional();
 // [hwpx-cowork] 2026-12-14 peers 목록 = 이 역할의 다른 예시 문단('s0/p6' · 범위 's0/p11..s0/p12' — 같은 꼴을 여러 역할이 쓸 때 문단마다 역할을 정한다, engine/agency/same-look.js)
-const PEER_REF = /^s\d{1,4}\/p\d{1,6}(?:\/n\d{1,6})*$|^s\d{1,4}\/p\d{1,6}\s*\.\.\s*(?:s\d{1,4}\/)?p\d{1,6}$/;
+// [hwpx-cowork] 2026-12-18 칸·글상자 안 범위 's0/p3/n1..n6' 도(engine/agency/same-look.js expandPeerRefs) · 빈 목록 [] 은 peers 를 주지 않은 것으로(샘플 30개 평가: 17·24 거절)
+const PEER_REF = /^s\d{1,4}\/p\d{1,6}(?:\/n\d{1,6})*$|^s\d{1,4}\/p\d{1,6}\s*\.\.\s*(?:s\d{1,4}\/)?p\d{1,6}$|^s\d{1,4}\/p\d{1,6}(?:\/n\d{1,6})*\/n\d{1,6}\s*\.\.\s*(?:s\d{1,4}\/p\d{1,6}(?:\/n\d{1,6})*\/)?n\d{1,6}$/;
+const emptyAsNone = (v) => (Array.isArray(v) && !v.length ? undefined : v);
 // [hwpx-cowork] 2026-12-14 사람이 옮기라고 한 예시 스타일(예시에 쓰인 문단이 없어도 남겨 함께 들인다 — server/agency-example.js pruneExampleStyles)
 const keepStylesArg = z.array(z.object({ style: z.string().trim().min(1).max(60), example: exampleArg }).strict()).max(20).optional();
-const styleItem = z.object({ name: z.string().trim().min(1).max(60), from: z.string().regex(PARA_REF), peers: z.union([z.boolean(), z.array(z.string().regex(PEER_REF)).min(1).max(400)]).optional(), example: exampleArg }).strict();
+const styleItem = z.object({ name: z.string().trim().min(1).max(60), from: z.string().regex(PARA_REF), peers: z.preprocess(emptyAsNone, z.union([z.boolean(), z.array(z.string().regex(PEER_REF)).min(1).max(400)]).optional()), example: exampleArg }).strict();
 const lines = z.array(z.string().trim().min(1).max(500)).min(1).max(50);
 // [hwpx-cowork] 2026-12-03(사용자 지시 — 개인정보·칸 채우기): slots = 회차마다 바뀌는 칸·문단(그 글을 {{이름}} 자리로 바꿔 저장), mask = 가릴 개인정보 글(사람 이름 등)
 const slotItem = z.object({ name: z.string().trim().min(1).max(30).regex(/^[^{}<>\x00-\x1f]+$/), at: z.string().regex(AGENCY_SLOT_AT), example: exampleArg, type: z.literal('date').optional() }).strict();
@@ -78,15 +83,18 @@ const sentencesArg = z.array(sentenceItem).max(8).optional();
 // [hwpx-cowork] 2026-12-10 안내 문구(§5.4 학습 초안 — 예시 양식에 글로 적힌 작성 안내 '(16pt)'·'줄간격 170이상'): 묶음 manifest 의 guide_phrases 로 남아 서식 점검(engine/agency/leftover.js known)이 '남은 안내 글'로 알아본다
 const guidePhrasesArg = z.array(z.string().trim().min(1).max(200)).max(60).optional();
 // [hwpx-cowork] 2026-12-11 레인 W: 서식 점검의 '남은 틀 글' 설정 — check:false 면 그 갈래를 세지 않고, keep 의 글(자리 표시·안내 문장)은 남은 틀 글로 세지 않는다(manifest.leftover → server/format-check-service.js)
+// [hwpx-cowork] 2026-12-18 서식 점검의 '남은 틀 글' 갈래를 뺐다(server/format-check.js) — 앞 판 안내대로 주는 호출이 거절되지 않게 받기만 한다(효과 없음, 안내에서 뺌)
 const leftoverArg = z.object({ check: z.boolean().optional(), keep: z.array(z.string().trim().min(1).max(120)).max(50).optional() }).strict().optional();
 // [hwpx-cowork] 2026-12-13 문서 틀(사용자 지시 — 0수준 영역 + 영역 안 수준 + 예시 답변 ops, engine/agency/frame.js): AI 는 예시를 위에서 아래로 자른 0수준 영역의 시작 문단(from)과
 // 이름만 낸다(다음 영역의 from 앞까지가 그 영역). optional = 새 문서에 그 내용이 없으면 빼는 영역(부록 등), varies = 주제에 따라 이름·수가 바뀌는 영역(분석 방법 장 등),
 // repeat = 같은 틀로 되풀이할 수 있는 영역, note = 그 영역에 무엇을 쓰는지·안에서 늘 지키는 하위 틀(끝의 요약 표 등). 영역 안 수준과 ops 는 서버가 예시에서 만든다
 const frameRegion = z.object({ from: z.string().regex(/^s\d+\/p\d+$/), name: z.string().trim().min(1).max(40).regex(/^[^{}<>\x00-\x1f]+$/), note: z.string().trim().max(300).optional(),
   optional: z.boolean().optional(), varies: z.boolean().optional(), repeat: z.boolean().optional() }).strict();
+const joinLines = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.map((x) => x.trim()).filter(Boolean).join(' ') : v);
 const basisArg = z.object({
   kind: z.enum(['form', 'example', 'mixed']).optional(),
-  observed: z.string().trim().max(500).optional(), suggested: z.string().trim().max(500).optional(),
+  // [hwpx-cowork] 2026-12-18 글 배열로 줘도 받는다(이어 붙임) — 샘플 30개 평가: 12건이 observed·suggested 를 배열로 줘 거절됐다
+  observed: z.preprocess(joinLines, z.string().trim().max(500)).optional(), suggested: z.preprocess(joinLines, z.string().trim().max(500)).optional(),
 }).strict();
 const frameArg = z.object({ regions: z.array(frameRegion).min(1).max(FRAME_REGION_MAX), basis: basisArg.optional() }).strict().optional();
 const GUIDE_HEAD = '## 양식의 작성 안내';
@@ -154,7 +162,7 @@ const PROFILE_LINES = [   // 예시 서식 분석(배우기)
   // [hwpx-cowork] 2026-12-10 학습 초안(§5.4-2 — server/agency-draft.js)
   "■ 학습 초안: read(view='skill_draft', id?:<HWP·HWPX 첨부 aid>) — 서버가 예시에서 센 역할(꼴 묶음·쓰인 수)·뼈대 후보·표 꼴·작성 관례 근거·칸 자리·안내 문구(guide_phrases)로 그대로 낼 수 있는 skill_save 인자와 후보별 근거(candidates)를 준다. 이름·use·뺄 항목·톤앤매너를 고쳐 skill_save 로 낸다.",
   // [hwpx-cowork] 2026-12-11 사용자 지시 — 검증예시5: 초안의 writing_roles 를 빼고 저장해 빈 줄의 크기·수가 skill 에 남지 않았다(빈 줄 64개가 본문 크기로)
-  "· 초안의 writing_roles 는 빼지 않는다 — 서버가 그 역할 문단 앞뒤 빈 줄의 수·크기·줄 간격과 새 쪽 시작을 세어 skill 에 남기고, 쓸 때 writing:{role} 이 그대로 넣는다. 역할 이름을 고치면 writing_roles 의 name 도 같은 이름으로, 대표 문단을 바꾸면 samples 에 그 역할의 글 문단을 넣는다.",
+  "· 초안의 writing_roles 는 빼지 않는다 — 서버가 그 역할 문단 앞뒤 빈 줄의 수·크기·줄 간격과 새 쪽 시작을 세어 skill 에 남기고, 쓸 때 그 역할 스타일로 넣은 문단에 그대로 더한다(역할 ↔ 스타일은 samples 문단의 스타일로 잇는다). 대표 문단을 바꾸면 samples 에 그 역할 스타일의 글 문단을 넣는다.",
   "■ 예시 서식 분석: read(view='style_profile', id?:<HWP·HWPX 첨부 aid>, at?:'s0/p2..p20') — 생략하면 현재 문서 전체. 구조·서식·조판 부호와 작성 관례의 관찰 횟수 및 근거 주소를 준다. 구역이나 본문 범위를 지정할 수 있다.",
   "· 여러 예시의 관례를 대조하려면 comparison_ids:[첨부 aid,…]를 준다. 예시별 최빈값과 근거 주소, 관찰 누락·동률·최빈값 차이를 알려 준다. 동일 최빈값도 관찰된 공통 경향으로 기록하고, 꼭 지킬 규칙인지는 문맥과 지시로 확인한다.",
   "· 표 칸·캡션·글상자·각주 등 안쪽 문단의 작성 관례는 style_profile의 nested_conventions.items에서 본다. 관찰 횟수와 근거 주소로 같은 쓰임의 문단을 골라 writing_roles에 넣는다.",
@@ -162,13 +170,15 @@ const PROFILE_LINES = [   // 예시 서식 분석(배우기)
   "· style_profile.form_fields에 쓰기 가능한 누름틀 주소가 있다. slots:[{name:'접수일',at:'s0/p2#c0'}]로 등록하면 값만 가리고 안내문과 주변 글을 살린다. 양식 복제의 fields:{접수일:'새 값'} 또는 insert_document.fill:[{find:'{{접수일}}',with:'새 값'}]로 채운다.",
   "· 여러 문단에 걸친 누름틀의 끝은 style_profile.form_fields.items[].to에 있다. 범위 재현에서는 누름틀 시작부터 끝까지 선택한다. 누름틀 값의 줄바꿈은 새 문단이 된다.",
 ];
+// [hwpx-cowork] 2026-12-18 writing:{role}·format.writing·notes_writing·writing.dates 를 없앴다(사용자 지시 — 샘플 30개 평가에서 쓰이지 않음). 새 쪽·앞뒤 빈 줄은
+// 역할 스타일로 넣은 문단에 서버가 기본으로 맞춘다(server/agency-spacing.js layoutWritingOps), 글 관례(앞 공백·끝 문장부호·번호 꼴·글자 벌림·날짜 표기)는 AI 가 글에 쓴다
 const WRITING_LINES = [   // 새 문단의 작성 관례(쓰기·바꾸기)
-  "· 새로 쓰는 문단에 insert.paragraphs[].writing:{attachment_id?:<묶음 첨부 — 문서에 지정한 skill 이면 생략>, role:'본문', example?, fields?}을 주면 예시 근거가 일치하는 관례를 적용한다: 앞 공백·비어 있는 끝 문장부호, 새 쪽(page_break), 앞뒤 빈 문단 수와 모양(blank_lines — 문서와 같은 호출의 이웃 빈 문단을 세어 모자란 만큼만 더한다), 번호 꼴 띄어쓰기(number_spacing), 글자 벌림(letter_spread). fields:['leading_whitespace','terminal_punctuation','page_break','blank_lines','number_spacing','letter_spread']로 고르면 고른 항목만 적용하고 근거가 모자라면 오류, 생략하면 근거가 갈리거나 없는 항목은 그대로 두고 영수증 notes 로 알린다. 새 표 주석은 notes와 notes_writing:{attachment_id,role,example?}으로 끝 문장부호를 배운다. 앞 공백·끝 문장부호는 일치하는 근거 문단이 두 개 이상이어야 한다. 제공된 원문과 입력된 끝 문장부호를 보존한다.",
+  "· 지정한 기관 서식의 역할 스타일(style)로 넣은 새 문단은 서버가 그 역할의 예시 근거(writing_roles)에 맞춰 새 쪽(쪽 나눔)과 앞뒤 빈 줄(수·크기 — 같은 호출의 이웃 빈 문단을 세어 모자란 만큼만)을 더하고 영수증 notes 로 알린다. 근거가 예시마다 갈리면 그대로 둔다. 그 쪽 나눔을 빼려면 그 문단에 format:{paragraph:{pageBreakBefore:false}} 를 준다.",
+  "· 앞 공백·끝 문장부호·번호 꼴 띄어쓰기('제 1 장'·'1. ')·글자 벌림('목     차')·날짜 표기(구분자·앞자리 0·요일)는 예시 꼴대로 글에 쓴다 — 서버는 글을 바꾸지 않고, 번호 꼴·글자 벌림이 예시와 다르면 영수증 notes 로 알린다.",
   // [hwpx-cowork] 2026-12-11 사용자 지시 — 쪽 채우기 빈 문단을 따라 하지 않게(글 분량이 바뀌면 채운 빈 문단이 다음 쪽 머리에 남는다)
-  "· 새 쪽에서 시작할 글은 쪽 나눔(insert 문단의 format:{paragraph:{pageBreakBefore:true}}·writing 의 page_break·skeleton·insert_document 의 new_section·page_break_before)으로 낸다 — 빈 문단을 채워 쪽을 넘기지 않는다(글 분량이 바뀌면 남은 빈 문단이 다음 쪽 머리에 온다). 빈 줄은 SKILL.md 의 '빈 줄 크기'(다음 줄의 역할마다)대로 한 줄씩 — {text:'', style:<빈 줄 스타일>} 로 직접 넣든 writing 의 blank_lines 로 더하든 결과는 같다. 적히지 않은 역할 앞 빈 줄의 기본은 바탕글 빈 문단.",   // [hwpx-cowork] 2026-12-11 레인 W(실험 8 점검 A3·B14)
-  // [hwpx-cowork] 2026-12-10 있는 문단(§39.1 — server/agency-format-writing.js)
-  "· 이미 있는 문단은 format {at, style?, writing:{role, attachment_id?, fields?}} 로 같은 관례를 입힌다: 새 쪽은 그 문단(예시가 빈 문단에 걸었으면 앞 빈 문단)에 쪽 나눔, 앞뒤 빈 문단은 모자란 수만 더하고 남는 빈 문단은 그대로 두며, 번호 꼴·글자 벌림은 글의 공백만 바꾼다. at 은 문단 목록·범위·{same_as:'s0/p12'}(같은 꼴 문단 전체). 무엇을 했는지는 영수증 notes.",
-  "· 새 문장의 날짜는 {{날짜}} 표시를 둔 뒤 writing.dates:[{find:'{{날짜}}',date:'2028-02-29'}]로 넣는다. 월 단위 값은 YYYY-MM이다. 예시의 구분자·공백·앞자리 0·요일 표기를 따르며, 이미 적은 날짜는 그대로 둔다. 양식 복제의 날짜 자리는 slots:[{name:'작성일',at:'s0/p3',type:'date'}]로 배우고 fields:{작성일:{date:'2028-02-29'}}로 채운다.",
+  "· 새 쪽에서 시작할 글은 쪽 나눔(insert 문단의 format:{paragraph:{pageBreakBefore:true}}·역할 스타일의 새 쪽·skeleton·insert_document 의 new_section·page_break_before)으로 낸다 — 빈 문단을 채워 쪽을 넘기지 않는다(글 분량이 바뀌면 남은 빈 문단이 다음 쪽 머리에 온다). 빈 줄은 SKILL.md 의 '빈 줄 크기'(다음 줄의 역할마다)대로 한 줄씩 — 역할 스타일 문단 앞뒤는 서버가 더하고, 직접 넣을 때는 {text:'', style:<빈 줄 스타일>}. 적히지 않은 역할 앞 빈 줄의 기본은 바탕글 빈 문단.",   // [hwpx-cowork] 2026-12-11 레인 W(실험 8 점검 A3·B14)
+  "· 이미 있는 문단을 이 서식으로 바꿀 때는 format {at, style} 로 역할 스타일을 입히고(at 은 문단 목록·범위·{same_as:'s0/p12'}), 새 쪽은 format:{paragraph:{pageBreakBefore:true}}, 빈 줄은 insert 의 빈 문단으로 낸다.",
+  "· 양식 복제의 날짜 자리는 slots:[{name:'작성일',at:'s0/p3',type:'date'}]로 배우고 fields:{작성일:{date:'2028-02-29'}}로 채운다(월 단위 값은 YYYY-MM).",
 ];
 const SECTION_COPY_LINES = [   // 예시 구역의 개요 번호·머리말 옮기기(바꾸기)
   "· 구역의 개요 번호 정의는 style_profile의 sections.items[].outline_numbering에서 확인한다. 역할이 구역의 개요 번호를 따르고 그 꼴도 재현하려면 {op:'section', section:<대상 구역>, outline_from:{attachment_id, resource?, section:<예시 구역>}}를 쓴다. 두 구역 번호는 0부터 센다.",
@@ -192,6 +202,7 @@ const MACRO_LINES = [
   "· 선택한 그림을 본보기 너비로 조정 → {kind:'picture_width', name:'기관 그림 너비', figure:'s0/p4/n0#1'}. figures의 ref와 n(1부터)을 쓴다. 실행할 그림의 가로세로 비율을 유지한다.",
   '· 저장하면 편집기 매크로 메뉴에 단추가 생긴다. 같은 skill에 단추를 더하거나 수정할 때는 skill_update를 쓴다. 새로 지정한 단추는 지금 열린 문서 또는 source 첨부에서 학습한다. 한 skill에 여러 문서에서 배운 단추를 모을 수 있다.',
 ];
+// [hwpx-cowork] 2026-12-21 사용자 지시 — 이름을 다시 '기관 서식'으로(12-20 에 머리에 밝힌 '서식묶음' 이름을 걷음 — 12-20 전 글)
 const INTRO_LINE = '기관 서식 skill(실험 — v3): 예시 문서를 배워 skill 로 저장하고, 그 skill 로 같은 서식의 문서를 쓴다. skill = 문서 틀(예시를 위에서 아래로 본 0수준 영역 → 영역 안 수준 + 영역마다 그대로 내면 예시가 다시 지어지는 예시 답변 ops — 서버가 만든다) + XML 뼈대(예시에서 그대로 쓸 개체 — 제목 상자·장 머리 띠·표지 등, AI 가 고른다) + 서식의 묘사(역할 스타일·표 꼴·그림·용지 — 값은 서버가 예시에서 읽어 JSON 으로) + 톤앤매너(지침 글). 글은 AI 가 새로 쓰고, 뼈대에 든 예시 글도 fill 로 바꾼다. 학습은 뼈대 중심이고, 뼈대로 다루기 비효율적인 큰 범위는 예시 범위 끼워 넣기(insert_document {resource, from, to, fill})도 쓸 수 있다.';
 const SAVE_LINES = [
   '■ 저장 {op:\'skill_save\', name, command?, description?, instructions, frame?, styles?, skeletons?, tables?, images?, source?}',
@@ -201,7 +212,9 @@ const SAVE_LINES = [
   "· 초안·문서 틀의 「도식 표 R×C」 = 칸 테두리로 그린 상자·연결선(체계도·관계도·절차도 — 서버가 빈 칸·선 없는 변·화살표로 가린다). 그 영역 note 에 도식이 담는 내용(단계·기관·절차와 그 관계)과 새 주제에서 바뀌는 것(상자 수·이름)을 적는다 — 쓰는 AI 는 그 영역을 읽으면 도식의 꼴(diagram)을 받아 예시를 옮기거나, 새 도식 표·그림으로 그린다.",
   "· 예시 답변의 글 문단은 그 문단의 역할 스타일로 적힌다(스타일과 다른 값만 format 으로) — 역할이 없는 글 문단은 예시 문단을 통째로 옮기는 op 가 되므로(영수증 notes 가 그 문단을 알린다) 쓰인 꼴마다 styles 에 역할을 둔다.",
   // [hwpx-cowork] 2026-12-14 같은 꼴의 역할(사용자 지시 — 꼴이 같아도 역할은 따로 스타일, 차례는 스타일로 모은다: engine/agency/same-look.js)
-  "· styles:[{name:'기관 1수준', from:'s0/p5', peers?:false|['s0/p9','s0/p20..s0/p22']}] — 같은 본문 글머리·기존 스타일·들여쓰기에서 글자 모양을 배운다. 같은 기호의 쓰임이 여럿이면 peers:false로 대표 문단만 고른다. 역할은 꼴과 따로 센다 — 제목·장 제목·본문·주석이 모두 같은 글꼴·크기·문단 모양이어도 역할마다 스타일을 하나씩 둔다(차례·서식 점검은 스타일로 모은다). 같은 꼴을 여러 역할이 쓰면 peers 목록에 그 역할의 다른 예시 문단(주소·범위)을 적는다 — 적은 문단이 먼저고, 적지 않은 문단은 서버가 글머리·영역 머리(frame.regions)·글의 생김(짧은 제목 꼴/문장)으로 가르고 영수증 notes 에 알린다(초안은 꼴이 같은 역할에 peers 를 적어 둔다). 문단 모양은 같은 글머리 문단들의 최빈값(같으면 대표 문단 값), 언어별 글꼴은 대표 문단의 짝이 그 한글 글꼴 글자의 절반을 넘거나 예시 전체에서 95% 이상 짝인 값이다.",
+  // [hwpx-cowork] 2026-12-21 예시 차례 학습 — 서버가 수준·항목 꼴을 센다(engine/agency/toc-learn.js)
+  "· 예시에 차례가 있으면 서버가 항목마다 본문 제목과 맞춰 수준(들여쓰기)과 수준별 항목 꼴을 센다 — 여러 수준이 한 스타일 + 직접 서식이면 수준마다 차례 스타일 역할('차례 n수준')을 더해 입히고, SKILL.md '차례' 줄에 수준마다 모을 제목 스타일·항목 스타일을 담은 toc op 를 적는다(영수증 toc·notes). 차례 항목이 가리키는 본문 제목은 역할 스타일로 둔다(그래야 차례가 그 수준으로 모은다).",
+  "· styles:[{name:'기관 1수준', from:'s0/p5', peers?:false|['s0/p9','s0/p20..s0/p22','s0/p3/n1..n6']}] — 같은 본문 글머리·기존 스타일·들여쓰기에서 글자 모양을 배운다. 같은 기호의 쓰임이 여럿이면 peers:false로 대표 문단만 고른다. 역할은 꼴과 따로 센다 — 제목·장 제목·본문·주석이 모두 같은 글꼴·크기·문단 모양이어도 역할마다 스타일을 하나씩 둔다(차례·서식 점검은 스타일로 모은다). 같은 꼴을 여러 역할이 쓰면 peers 목록에 그 역할의 다른 예시 문단(주소·범위)을 적는다 — 적은 문단이 먼저고, 적지 않은 문단은 서버가 글머리·영역 머리(frame.regions)·글의 생김(짧은 제목 꼴/문장)으로 가르고 영수증 notes 에 알린다(초안은 꼴이 같은 역할에 peers 를 적어 둔다). 문단 모양은 같은 글머리 문단들의 최빈값(같으면 대표 문단 값), 언어별 글꼴은 대표 문단의 짝이 그 한글 글꼴 글자의 절반을 넘거나 예시 전체에서 95% 이상 짝인 값이다.",
   "· 선택된 문단의 원본 정의를 쓴다. 번호 시작값과 번호 꼴, 탭, 문단 테두리와 배경도 역할 스타일에 들어가며 들여올 때 그 정의가 참조하는 그림 파일도 함께 옮긴다.",
   // [hwpx-cowork] 2026-12-14 예시를 스타일로 적용해 저장(사용자 지시 — engine/agency/style-from.js applyRoleStyles·server/agency-example.js pruneExampleStyles)
   "· 저장되는 예시는 역할 스타일이 적용된 문서다: 서버가 역할 문단마다 그 스타일의 문단 모양·글자 모양을 입히고, 문단 일부의 굵게·밑줄·색 같은 강조는 조각의 글자 모양으로 남긴다(강조는 스타일이 아니다). 예시 작성자가 같은 스타일로 묶은 문단은 그 스타일 문단 대부분이 든 역할로 넓힌다. 역할이 없는 본문 글 문단은 영수증 notes 에 예시 스타일별로 알린다 — 같은 역할이면 peers 에, 다른 꼴·뜻이면 역할을 더한다(표 칸·글상자 안 문단은 표·상자째 옮겨진다). 정렬·여백·들여쓰기·문단 머리·쪽 나눔·글자 크기·글꼴이 스타일과 다른 문단은 그 꼴을 남기고 영수증 notes 에 알린다 — 그 꼴에 뜻이 있으면(양식 안 번호 항목 등) 그 문단을 peers 로 묶은 다른 역할로 나눈다. 예시에서 쓰이지 않는 스타일은 묶음에서 빠진다 — 사람이 옮기라고 한 예시 스타일(예: '이 참고문헌 스타일을 이 서식의 참고문헌으로')은 그 스타일이 쓰인 문단이 있으면 styles 의 역할로, 쓰인 문단이 없으면 keep_styles:[{style:'<예시의 스타일 이름>', example?}]로 남긴다(역할 스타일과 함께 들인다).",
@@ -220,20 +233,18 @@ const SAVE_LINES = [
   "· examples:['a3', …] — 함께 배울 HWP·HWPX를 예시 2–5로(그 차례대로) 저장한다. styles·tables·images·skeletons·slots 항목의 example 번호가 그 예시의 from 을 읽게 한다(생략하면 예시 1). 각 예시에서 배운 역할 스타일은 SKILL.md에 적힌 그 예시 자료에서 들인다. 묶음의 agency/manifest.json에는 가린 사본별 서식 관찰이 있다.",
   "· prompts:[{label:'1쪽 보도자료', text:'1쪽 분량으로 ○○ 행사 보도자료를 써 줘'}, …] — 사람이 [예시 만들기]로 이 skill 을 시험할 예시 요청 2~4개(쪽 수·구성 요소를 밝힌다: 1쪽 · 3쪽 표 포함 · 5쪽 붙임까지). 실제 기관·사람·수치는 쓰지 않는다.",
   "· sentences:[{role:'본문', at:['s0/p5','s0/p9'], example?, note?}] — 문장 본보기(선택, 8역할·역할마다 문단 4개까지): 문체가 잘 드러나는 예시 문단 주소만 고른다. 글은 서버가 가린 예시 사본에서 읽어 묶음에 두고, SKILL.md 에는 싣지 않는다(문서 설정에서 켠 때만 요청에 짧게 붙는다). 사람이 문장(문체)만 배우라고 하면 styles·skeletons·tables·images 없이 {op:'skill_save', name, instructions:<톤앤매너만>, sentences} — 서식 자료 절 없이 저장된다. 있는 skill 에 더하기는 {op:'skill_update', skill, sentences, sentences_source?:'document'|<HWPX 첨부 aid>}(생략하면 저장된 예시에서 읽는다, []는 지움).",
-  // [hwpx-cowork] 2026-12-11 레인 W: 남은 틀 글 점검 설정(실험 8 점검 A4 — 새 안내문의 '…기재' 끝맺음 오탐)
-  "· leftover?:{check?:false, keep?:['…']} — 서식 점검의 '남은 틀 글' 설정(선택). 기본: 작성 안내 문장(…를 기재·…를 작성할 것)은 예시에도 있는 글만 세고, 자리 표시(○○○·{{…}})·괄호 안 서식 지정은 꼴로 센다. 예시 양식이 그대로 두는 글(예: 늘 남기는 '○○'·안내 문장)은 keep 에, 그 점검이 맞지 않는 서식이면 check:false.",
   "· mask:['홍길동', …] — 예시 속 사람 이름 등 개인정보 글. 서버가 묶음의 예시 사본과 지침 글에서 ○ 로 가린다(전화·이메일·주민번호 꼴과 문서 작성자 정보는 서버가 알아서).",
   // [hwpx-cowork] 2026-12-04 운영 실측(문체부·교육부·동대문): 학습이 놓친 관례
   "· 예시의 관례를 SKILL.md 에 적는다: 문단 앞 공백 들여쓰기(예: 본문 문단 앞 빈칸 두 칸 — 글에 그대로 쓴다)·블록(장·항목 묶음) 사이 빈 문단(역할로 기록한 문단의 앞뒤 빈 문단·새 쪽·번호 꼴·글자 벌림은 서버가 역할 줄에 관찰 수로 적는다)·자동 글머리가 있는 역할(그 역할은 글에 기호를 쓰지 않는다 — 서버가 역할 줄에 '자동 글머리'를 적는다)·쪽 번호 감추기(어느 쪽에서 — 표지 등).",
   // [hwpx-cowork] 2026-12-11 사용자 지시 — 쪽 나누기(Ctrl+Enter) 대신 빈 문단을 채워 다음 글을 새 쪽으로 넘긴 문서가 많다: 그 수를 서식으로 배우지 않게
-  "· 쪽 채우기 빈 문단: 한/글 문서를 쓰는 사람은 다음 장·제목을 새 쪽에서 시작하려고 쪽 나누기 대신 쪽 끝에 빈 문단을 여러 개 채우기도 한다 — 그 빈 문단의 목적은 새 쪽 시작이고 빈 문단의 수는 서식이 아니다. 서버가 예시를 조판해 가린다: writing_roles 역할 문단 앞의 빈 문단 덩이(둘 이상, 그 역할의 보통 빈 문단 수보다 많음)에 쪽 경계가 걸리면 그 역할의 새 쪽 시작('빈 문단을 채워 쪽 넘김')으로 세고 그 빈 문단 수는 앞뒤 빈 문단으로 세지 않는다 — 그 장·제목을 writing_roles 에 넣으면 쓸 때 writing:{role} 이 쪽 나눔으로 낸다. '장 끝에 빈 문단 10개' 같은 규칙으로 적지 않고 그 빈 문단을 빈 줄 스타일로 저장하지 않는다 — SKILL.md 에는 '그 제목은 새 쪽에서 시작'으로 적는다.",
+  "· 쪽 채우기 빈 문단: 한/글 문서를 쓰는 사람은 다음 장·제목을 새 쪽에서 시작하려고 쪽 나누기 대신 쪽 끝에 빈 문단을 여러 개 채우기도 한다 — 그 빈 문단의 목적은 새 쪽 시작이고 빈 문단의 수는 서식이 아니다. 서버가 예시를 조판해 가린다: writing_roles 역할 문단 앞의 빈 문단 덩이(둘 이상, 그 역할의 보통 빈 문단 수보다 많음)에 쪽 경계가 걸리면 그 역할의 새 쪽 시작('빈 문단을 채워 쪽 넘김')으로 세고 그 빈 문단 수는 앞뒤 빈 문단으로 세지 않는다 — 그 장·제목을 writing_roles 에 넣으면 쓸 때 그 역할 스타일로 넣은 문단에 서버가 쪽 나눔을 넣는다(2026-12-19 — writing 칸은 없앴다). '장 끝에 빈 문단 10개' 같은 규칙으로 적지 않고 그 빈 문단을 빈 줄 스타일로 저장하지 않는다 — SKILL.md 에는 '그 제목은 새 쪽에서 시작'으로 적는다.",
   "· 예시마다 고유한 역할(날짜·서명·수신처·붙임 머리 등)도 역할 스타일로 저장한다. 예시 2의 문단이면 styles에 example:2와 그 예시의 주소를 준다.",
   '· instructions: SKILL.md 본문 = 쓰는 법(100,000자까지 — 서버가 붙이는 서식 자료는 따로 센다). 예시 글을 옮겨 적지 않는다 — 쓰는 법을 적는다. 절 제목은 \'## \'. 권하는 절: ## 톤앤매너(문체·끝맺음·수준별 쓰임새 예·핵심어 굵게·한 문장 길이·숫자·날짜 꼴) · ## 내용과 서식(영역마다 주제가 바뀌어도 남는 것과 바뀌는 것 — 고정 문구, 새 문서의 것으로 한결같이 바꿀 기관·사업·연도 낱말, 근거가 확인된 공통 규정) · ## 표와 상자(관찰한 꼴과 활용 예 — 이름은 tables·skeletons 의 이름) · ## 반드시 쓰는 문구(명시된 경우에만). 영역 차례·영역 안 수준·분량·넣는 op 는 서버가 문서 틀(frame)과 예시 답변으로 싣는다 — 지침에 다시 적지 않는다.',
 ];
 const UPDATE_LINES = [
   '■ 고치기 {op:\'skill_update\', skill:\'이름\'|\'/명령\'|\'k…\', instructions?(새 본문) | append?:{section:\'반드시 쓰는 문구\', lines:[\'문서 끝에 「끝.」\']} | remove?:{section?, lines[]}, styles?, skeletons?, tables?, images?, source?, slots?, mask?}',
   '· skeletons·tables·images 를 주면 그 목록으로 바꾼다(예시 = 저장된 예시, styles·source 를 함께 주면 그 문서). 주지 않으면 앞 판 그대로.',
-  '· 요청자의 내 skill을 고쳐 새 판으로 저장한다. 고칠 수 있는 skill 은 이 요청이 만든 skill, 또는 사용자가 지시에 적었거나(「이름」·/명령·id) 요청에 고른 skill 이다. /서식학습 요청에서 기존 skill 의 판을 올리려면 먼저 ask 로 그 skill 이름을 적어 \'새 판으로 올림\'과 \'새 skill 로 따로 만듦\' 가운데 고르게 묻는다. 문서에는 최신판이 적용되고 이전 판은 비교용이다. styles를 주면 source 또는 지금 문서에서 예시를 다시 읽는다. 같은 예시의 스타일만 고치면 기존 영역·학습 메모를 이어받는다. 영역을 다시 정하려면 frame.regions를 준다.',
+  '· 요청자의 내 skill을 고쳐 새 판으로 저장한다. 고칠 수 있는 skill 은 이 요청이 만든 skill, 또는 사용자가 지시에 적었거나(「이름」·/명령·id) 요청에 고른 skill 이다. /서식학습 요청에서 기존 skill 의 판을 올리려면 먼저 ask 로 묻는다 — options 는 [\'기존 서식 「<그 skill 이름>」의 새 판으로 올림\', \'새 서식으로 따로 만듦\'] 그대로(사용자가 첫 보기를 고른 답만 판 올림으로 받는다). 문서에는 최신판이 적용되고 이전 판은 비교용이다. styles를 주면 source 또는 지금 문서에서 예시를 다시 읽는다. 같은 예시의 스타일만 고치면 기존 영역·학습 메모를 이어받는다. 영역을 다시 정하려면 frame.regions를 준다.',
   '· slots 또는 mask만 주면 저장된 예시 사본에 적용한다. 원본을 다시 읽을 때는 가릴 값(mask)을 함께 준다. 학습 자료를 바꾸면 새 자료에 맞는 자리와 작성 관례를 확인하고 필요에 따라 slots·writing_roles·frame.basis를 정한다.',
   '· 고쳐 배우기(사람이 고칠 점을 말로 줄 때): 처음부터 다시 배우지 않는다 — 말한 곳만 append·remove·instructions·styles(그 역할만 다시 고르면 전체 styles 를 새로 준다)·prompts 로 고치고 나머지는 앞 판 그대로. examples 를 주면 함께 배울 예시를 그것으로 바꾼다(주지 않으면 앞 판 예시 그대로).',
 ];
@@ -256,14 +267,17 @@ const FRAME_WRITE_LINES = [
 ];
 const WRITE_STEPS = [
   "2. 시작 자리: 빈 새 문서(빈 첫 문단 하나)면 after:'s0/p0' 에 바로. 문서에 이미 글·빈 문단이 있으면(의미 없는 글·공백 문단 포함) 그대로 두고 — 지울지는 지시가 정한다 — 서식의 첫 내용(표지·로고 띠·첫 쪽 고정 표·제목)은 새 쪽 맨 위에서 시작한다: 그 첫 뼈대(또는 insert_document)에 new_section:true → 넣은 첫 문단부터 새 구역(새 쪽)이 되고 그 구역에 예시의 용지·여백·머리말·꼬리말·바탕쪽·쪽 번호가 든다(그래서 paper·section page_parts_from 을 따로 낼 일이 없다). 뒤 내용은 같은 after 로 이어 내면 낸 차례대로 그 새 구역의 뼈대 뒤에 놓인다. 같은 용지·머리말로 이어 쓰면 page_break_before:true(새 쪽만). 쪽 맨 위에서 시작해야 하는지 애매하면 new_section — 앞 글에 밀리면 첫 쪽 고정 표가 두 쪽에 걸치거나 로고가 쪽 중간에 온다.",
-  "3. 다음 호출부터 문서 차례대로: 뼈대 = {op:'skeleton', after, attachment_id:<.skill aid>, name:'장 머리', fill:[{find:'뼈대의 예시 글', with:'새 글'}…], edits?:[{table:0, ops:[{op:'insert_rows', row:1, values:[[…]]}]}]} — SKILL.md '뼈대' 절의 이름과 '언제 쓰는지'로 고른다. 뼈대 안 글은 그 절의 글 조각(또는 read_skill_resource 로 뼈대 HWPX 를 읽어)을 find 로 모두 새 글로 바꾼다(글자 모양 그대로 — 바꾸지 않은 글은 예시 글로 남는다). 목차·목록처럼 새 글의 줄이 예시보다 적으면 남는 줄을 with:'' 로 비우고 drop_emptied_lines:true 로 그 줄을 지운다(빼면 빈 줄로 남고 영수증 emptied_lines 가 알린다 — 상자 높이는 그대로이니 줄이려면 edits 의 row_height). 줄이 예시보다 많으면 find 를 그 줄(문단) 글 전체로 주고 with 에 줄바꿈(\n) — 그 줄 뒤에 같은 모양의 문단으로 늘린다(insert_document 의 fill 도 같다). 그래서 긴 예시 범위(제안요청서·붙임 서식)도 새 주제의 내용으로 바꿔 넣을 수 있다 — 예시 글이 남지 않게 범위 안 글 문단을 모두 fill 로 바꾼다. 넣은 뼈대 안 표의 줄·칸·배경은 edits(table_edit 의 ops, table = 뼈대 안 표 차례 0부터 또는 뼈대 표 열쇠)로 같은 제안 안에서 고친다. 뼈대에서 뺀 조판 부호가 필요하면 그 뼈대 안이면 skeleton 의 codes(SKILL.md 에 적힌 꼴 그대로 — 예: 본문 1장 장 머리에만 새 번호로 시작), 다른 자리면 code op 로 넣는다(꼴은 read(view='guide', id='code')).",
+  "3. 다음 호출부터 문서 차례대로: 뼈대 = {op:'skeleton', after, attachment_id:<.skill aid>, name:'장 머리', fill:[{find:'뼈대의 예시 글', with:'새 글'}…], edits?:[{table:0, ops:[{op:'insert_rows', row:1, values:[[…]]}]}]} — SKILL.md '뼈대' 절의 이름과 '언제 쓰는지'로 고른다. 뼈대 안 글은 그 절의 글 조각(또는 read_skill_resource 로 뼈대 HWPX 를 읽어)을 find 로 모두 새 글로 바꾼다(글자 모양 그대로 — 바꾸지 않은 글은 예시 글로 남는다). 목차·목록처럼 새 글의 줄이 예시보다 적으면 남는 줄을 with:'' 로 비우고 drop_emptied_lines:true 로 그 줄을 지운다(빼면 빈 줄로 남고 영수증 emptied_lines 가 알린다 — 상자 높이는 그대로이니 줄이려면 edits 의 row_height). 줄이 예시보다 많으면 find 를 그 줄(문단) 글 전체로 주고 with 에 줄바꿈(\n) — 그 줄 뒤에 같은 모양의 문단으로 늘린다(insert_document 의 fill 도 같다 — 남는 줄 지우기 drop_emptied_lines:true 도 insert_document 에 준다, 2026-12-19). 그래서 긴 예시 범위(제안요청서·붙임 서식)도 새 주제의 내용으로 바꿔 넣을 수 있다 — 예시 글이 남지 않게 범위 안 글 문단을 모두 fill 로 바꾼다. 넣은 뼈대 안 표의 줄·칸·배경은 edits(table_edit 의 ops, table = 뼈대 안 표 차례 0부터 또는 뼈대 표 열쇠)로 같은 제안 안에서 고친다. 뼈대 첫 문단의 쪽 나눔: 예시에서 그 꼴이 늘 새 쪽에서 시작하면 뼈대에 실려 오고, 쪽 중간에서도 시작하면 빼고 넣는다(영수증 lead_break) — 새 쪽에서 시작할 자리는 page_break_before:true, 빼려면 false. 뼈대에서 뺀 조판 부호가 필요하면 그 뼈대 안이면 skeleton 의 codes(SKILL.md 에 적힌 꼴 그대로 — 예: 본문 1장 장 머리에만 새 번호로 시작), 다른 자리면 code op 로 넣는다(꼴은 read(view='guide', id='code')).",
   FILL_OPS_LINE,
   "   표·상자 = {op:'table', after, rows:[[칸 글…]…], look:{attachment_id:<.skill aid>, name:'꼴 이름'}} — 꼴(칸 너비·선·배경·칸 글 모양·새 쪽)은 서버가 입힌다. 고정 꼴(fixed)은 SKILL.md 에 적힌 줄×칸 그대로(덮이는 칸·빈 칸은 ''), 자료 표 꼴(grid)은 줄·열 수를 바꿀 수 있다. header_rows 생략 시 학습한 머리행 수, total_row:true|false로 마지막 줄의 합계 여부를 지정한다. 합칠 칸은 merges(꼴의 합계 줄 병합은 서버가 한다). 단위 줄·표 아래 주석은 unit·notes.",
   "   그림 = {op:'figure', after, attachment_id:<.skill aid>, image:'로고'}(폭·정렬은 예시 그대로 — 그림 바이트는 묶음의 agency/images 에 있고 서버가 image 이름으로 넣는다, AI 는 첨부 id 와 이름만 쓴다). 글 = {op:'insert', after, paragraphs:[{text, style:'<기관> 1수준'}]} — 핵심어 굵게인 역할은 runs:[{text:'□ '}, {text:'핵심어', char:{bold:true}}, {text:' 나머지'}] 와 style 을 함께.",
+  // [hwpx-cowork] 2026-12-19 L10 A5(기관서식 샘플 30 평가 04·07·08·10·21·29 — 기관이 달라 AI 가 로고를 지우고 자리를 비움): 쓰기 장면의 기본 한 줄(늘 실리는 글이 아니다)
+  '   기본: 기관이 바뀌어 예시의 로고·표장을 그대로 쓸 수 없으면 그 그림 자리를 남기고(같은 크기의 빈 상자 또는 자리 글 \'[기관 로고]\') 끝낼 때 요약(done)에 그 자리를 알린다.',
   '   자리: 같은 after 로 낸 넣기(insert·skeleton·table·figure)는 낸 차례대로 그 뒤에 쌓인다 — 빈 새 문서면 모두 after:\'s0/p0\' 로 문서 차례대로 내면 된다(한 호출에 여러 장을 내도 차례가 지켜진다).',
   "   모르는 모양의 표는 look 을 꼴 JSON 으로 직접 묘사한다(read(view='guide', id='look')). 이미 들어간 표는 table_edit(선·배경 그러데이션·너비·높이)·format(칸 글 모양)으로 고친다.",
   // [hwpx-cowork] 2026-12-04 차례 수준({style, level})·표 칸 안 문단은 모이지 않음(편집기 엔진 규칙 — 실측, 예전 글 '표 칸 안에 있어도 모은다'는 틀렸다)
-  "4. 차례(목차)가 서식에 있으면 다른 작업을 다 낸 뒤 {op:'toc', create_if_missing:true, after:<표지 뒤 문단>, collect_styles:['<기관> 장 제목', {style:'<기관> 절 제목', level:2}, …], styles:{title?, level1?, level2?}} — 본문 문단만 모은다(표 칸 안 장 머리 띠의 글은 모이지 않는다). 자세히 read(view='guide', id='toc').",
+  // [hwpx-cowork] 2026-12-21 수준별 차례 스타일(사용자 지시 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다): skill 이 예시 차례에서 배운 toc op(SKILL.md '차례' 줄)를 그대로
+  "4. 차례(목차)가 서식에 있으면 다른 작업을 다 낸 뒤 SKILL.md '차례' 줄의 toc op 를 after 만 바꿔 낸다(수준마다 모을 제목 스타일과 입힐 항목 스타일을 예시 차례에서 배웠다 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다). 그 줄이 없으면 {op:'toc', create_if_missing:true, after:<표지 뒤 문단>, collect_styles:['<기관> 장 제목', {style:'<기관> 절 제목', level:2}, …], styles:{title?, level1?, level2?, …level9?}} — 본문 문단만 모은다(표 칸 안 장 머리 띠의 글은 모이지 않는다). 표·그림 차례가 함께 생기므로 표 안에 그림을 넣은 문서는 먼저 read(view='numbering') 로 번호 종류를 본다. 자세히 read(view='guide', id='toc').",
   '5. SKILL.md 의 \'반드시 쓰는 문구\'·톤앤매너를 확인한다(끝 표시·붙임 꼴·날짜 꼴 등).',
 ];
 // [hwpx-cowork] 2026-12-10 §5.4-3 서식 파일·이름만 있는 지시(서식을 찾아·첨부한 서식으로 … 고쳐/써)의 첫 걸음 — 바꾸기·쓰기 장면이 함께 싣는다
@@ -283,6 +297,9 @@ const BORROW_PART = [
   "· 문서의 서식(지정된 skill)은 그대로 둔다. 스타일은 {op:'styles', import:{attachment_id:<그 skill 첨부>, resource:'agency/example.hwpx', only:['이름'…]}, apply_now:true} — 문서에 다른 기관 서식이 지정돼 있으면 같은 이름은 문서 것 그대로가 기본(영수증에 다른 값 — 그 skill 값으로 들이려면 replace:true, 문서 것은 「이름_이전」으로 남는다). 표는 {op:'table', rows, look:{attachment_id:<그 skill 첨부>, name}} 또는 있는 표에 table_edit look.",
 ];
 const RULE_LINES = [BORROW_LINE, TABLE_WAYS_LINE, SOURCE_KEEP_LINE, AGENCY_REVIEW_LINE, AGENCY_FINISH_LINE];
+// [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js) — 영수증 사실 한 줄 · 고치기 장면(skill:learn)의 사실 한 줄(엔진 평가를 쓰는 서버에서만)
+const EVAL_RECEIPT_NOTE = "엔진 평가(예시 답변을 되살린 문서 ↔ 예시)를 뒤에서 돌린다 — read(view='skill_eval') 로 본다";
+const EVAL_LEARN_LINE = "· 엔진 평가(판단 자료): skill_save·skill_update 로 묶음이 바뀌면 서버가 뒤에서 문서 틀의 예시 답변을 그대로 반영해 되살린 문서를 예시와 0수준 영역마다 견준다(글·스타일·모양·표·개체·조판 부호·머리말·꼬리말·쪽 번호 — 쪽 수는 기준 밖). 결과와 사용자가 남긴 영역 평가는 read(view='skill_eval'[, id=<skill id>]) — 큰 차이가 난 영역은 그 영역의 frame.regions·styles·예시 범위를 고쳐 배울 단서다.";
 // 경계(까닭과 함께): 2026-12-03 실제 Codex 실행이 예시를 내려받아 고친 HWPX 를 끼웠다 → 로고·그림·역할 스타일 이름이 빠졌다
 const NO_FILE_GUIDE = "경계: 이 skill 로 쓸 때 HWPX 파일을 새로 만들지 않는다 — 직접 만든 파일에는 로고·그림·역할 스타일 이름이 빠진다. 넣는 길은 skeleton·table·figure·insert, 뼈대로 다루기 비효율적인 큰 범위(여러 쪽 붙임 등)는 insert_document {attachment_id:<이 skill 첨부>, resource:'agency/example.hwpx', from, to, fill}.";
 const join = (...parts) => parts.flat(Infinity).join('\n');
@@ -291,17 +308,17 @@ export const SKILL_GUIDE = join(SCENE_INDEX, PROFILE_LINES, WRITING_LINES, SECTI
 // 장면 = 위 조각 모음(차례는 그 장면에서 하는 차례). 바꾸기는 쓰기의 0·1(지정·스타일 들이기)을 함께 싣는다
 const SCENE_PARTS = {
   // [hwpx-cowork] 2026-12-13 배우기는 관점·목적에서 시작한다(위에서 아래로 0수준 영역 → 영역 안 수준 — 기본 제공 /서식학습 과 같은 글)
-  learn: () => [`■ ${AGENCY_VIEW_LINE}`, `· ${AGENCY_GOAL_LINE}`, '', PROFILE_LINES, '', SAVE_LINES, '', UPDATE_LINES, '', AGENCY_LAYOUT_LINE],
+  learn: (o = {}) => [`■ ${AGENCY_VIEW_LINE}`, `· ${AGENCY_GOAL_LINE}`, '', PROFILE_LINES, '', SAVE_LINES, '', UPDATE_LINES, ...(o.evalOn ? [EVAL_LEARN_LINE] : []), '', AGENCY_LAYOUT_LINE],
   write: () => [WRITE_HEAD, LEARN_FIRST, FRAME_WRITE_LINES, WRITE_START, WRITE_STEPS, WRITING_LINES, '', RULE_LINES, '', NO_FILE_GUIDE],
   convert: () => [CONVERT_LINES[0], CONVERT_LINES[1], WRITE_HEAD, WRITE_START, CONVERT_LINES.slice(2), FILL_OPS_LINE, WRITING_LINES, SECTION_COPY_LINES, '', RULE_LINES, '', NO_FILE_GUIDE],
   borrow: () => [BORROW_PART, '', BORROW_LINE, TABLE_WAYS_LINE],
   macro: () => [MACRO_LINES],
 };
-/** read(view='guide', id='skill' | 'skill:<장면>') 의 글 — 장면이 없거나 모르는 이름이면 모두 */
-export function skillGuide(id = 'skill') {
+/** read(view='guide', id='skill' | 'skill:<장면>') 의 글 — 장면이 없거나 모르는 이름이면 모두. opts.evalOn = 이 서버가 엔진 평가를 쓴다(2026-12-19 L6 — 고치기 장면에 한 줄) */
+export function skillGuide(id = 'skill', opts = {}) {
   const scene = String(id).startsWith('skill:') ? String(id).slice(6) : '';
   if (!SCENE_PARTS[scene]) return SKILL_GUIDE;
-  return join(`기관 서식 skill — ${SKILL_SCENES[scene]}. ${SCENE_INDEX}`, INTRO_LINE, '', SCENE_PARTS[scene]());
+  return join(`기관 서식 skill — ${SKILL_SCENES[scene]}. ${SCENE_INDEX}`, INTRO_LINE, '', SCENE_PARTS[scene](opts));
 }
 
 const folderOf = (k) => (k.command || k.name || 'skill').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40) || 'skill';
@@ -435,7 +452,7 @@ function fragmentList(texts, compact) {
   n = Math.max(1, n);
   return n >= all.length ? all.join(' ') : `${all.slice(0, n).join(' ')} … 외 ${all.length - n}개(전체는 read_skill_resource resource:'agency/manifest.json' 의 skeletons[].texts)`;
 }
-function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], extras = [], analyzed = [], writingRoles = [], slots = [], prompts = [], macros = [], tables = [], images = [], skeletons = [], compact = false, frame = null, keptStyles = [] } = {}) {
+function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], extras = [], analyzed = [], writingRoles = [], slots = [], prompts = [], macros = [], tables = [], images = [], skeletons = [], compact = false, frame = null, keptStyles = [], toc = null } = {}) {
   const out = [AUTO_HEAD, `- 묶음 안 예시: \`${EXAMPLE_RESOURCE}\`(${Math.round(example.length / 1024)}KB) — 역할 스타일을 들이는 데(styles import)·사람의 확인·뼈대로 두지 않은 범위를 그대로 넣을 때(insert_document {resource, from, to, fill}) 쓴다.`];
   // [hwpx-cowork] 2026-12-13 문서 틀 — 예시를 위에서 아래로 본 0수준 영역 차례(영역 안 수준은 한 줄 요약). 예시 답변 ops 는 묶음 agency/frame.json(read view='frame')
   out.push(`- ${AGENCY_ADAPT_LINE}`);
@@ -463,6 +480,7 @@ function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], e
   }
   if (styles.length) out.push(`- 역할 스타일(styles import 로 들인다 — 값은 서버가 예시에서 읽었다): ${styles.map(styleLine).join(' · ')}`);
   // [hwpx-cowork] 2026-12-14 keep_styles — 예시에 쓰인 문단은 없지만 사람이 옮기라고 한 스타일
+  { const line = tocSkillLine(toc); if (line) out.push(line); }   // [hwpx-cowork] 2026-12-21 차례(수준마다 모을 제목 스타일 → 항목 스타일)
   if (keptStyles.length) out.push(`- 옮겨 둔 스타일(예시에 쓰인 문단은 없다 — styles import 로 역할 스타일과 함께 들어온다): ${keptStyles.map((k) => `「${k.name}」${k.font && k.sizePt ? `(${k.font} ${k.sizePt}pt)` : ''}`).join(' · ')}`);
   const outlines = new Set();
   for (const s of styles) {
@@ -483,10 +501,11 @@ function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], e
   if (pairs.size) out.push(`- 언어별 글꼴: ${[...pairs].join(' · ')}`);
   out.push(`- ${BORROW_LINE}`, `- ${TABLE_WAYS_LINE}`, `- ${SOURCE_KEEP_LINE}`);
   // [hwpx-cowork] 2026-12-09 간격·공백 관찰(앞뒤 빈 문단·새 쪽·번호 꼴·글자 벌림)이 있는 역할이면 그 적용 길과 공백 표기를 한 문장 더한다(없으면 예전 글 그대로)
-  if (writingRoles.length) out.push('- 역할별 작성 관례(예시별 관찰과 근거 주소). 새 글의 앞 공백·끝 문장부호는 insert 문단의 writing:{attachment_id:<이 skill 첨부>, role, example?, fields?}, 새 표 주석의 끝 문장부호는 table의 notes_writing:{attachment_id, role, example?}으로 적용한다. 명시한 날짜에 writing.dates:[{find:"{{날짜}}",date:"2028-02-29"}]를 쓸 수 있다. 글머리와 끝맺음은 새 글을 쓸 때 문맥과 함께 참고한다.'
-    + (hasSpacingLines(writingRoles) ? " '간격·공백'(예시 합 관찰 수 — 공백은 ␣ 반각·⍽ 전각·⇥ 탭·⌴ 고정폭 빈칸(글자 U+2007 로 쓰면 한/글 고정폭 빈칸으로 저장)·⎵ 묶음 빈칸(U+00A0))의 새 쪽·앞뒤 빈 문단·번호 꼴·글자 벌림도 같은 writing 이 근거가 일치할 때 맞춘다(이 문서에 지정한 skill 이면 attachment_id 생략 가능)." : '')
+  // [hwpx-cowork] 2026-12-18 writing·notes_writing·writing.dates 를 없앴다 — 새 쪽·앞뒤 빈 문단은 역할 스타일 문단에 서버가, 글 관례는 AI 가 글에(server/agency-spacing.js)
+  if (writingRoles.length) out.push('- 역할별 작성 관례(예시별 관찰과 근거 주소). 앞 공백·끝 문장부호·날짜 표기·글머리·끝맺음은 새 글을 쓸 때 이 관찰대로 글에 쓴다.'
+    + (hasSpacingLines(writingRoles) ? " '간격·공백'(예시 합 관찰 수 — 공백은 ␣ 반각·⍽ 전각·⇥ 탭·⌴ 고정폭 빈칸(글자 U+2007 로 쓰면 한/글 고정폭 빈칸으로 저장)·⎵ 묶음 빈칸(U+00A0))의 새 쪽·앞뒤 빈 문단은 그 역할 스타일로 넣은 문단에 서버가 근거가 일치할 때 맞추고, 번호 꼴·글자 벌림은 이 꼴대로 글에 쓴다." : '')
     // [hwpx-cowork] 2026-12-11 빈 문단을 채워 쪽을 넘긴 예시(server/agency-pages.js) — 쓸 때는 그 빈 문단이 아니라 쪽 나눔
-    + (hasPageFill(writingRoles) ? " '빈 문단을 채워 쪽 넘김'은 예시가 빈 문단을 여러 개 채워 새 쪽을 만든 자리다 — 새 쪽 시작으로 세었고 그 빈 문단 수는 앞뒤 빈 문단에 넣지 않았다. writing 은 그 자리에 쪽 나눔을 넣는다(빈 문단을 채우지 않는다)." : ''), ...writingRoleLines(writingRoles));
+    + (hasPageFill(writingRoles) ? " '빈 문단을 채워 쪽 넘김'은 예시가 빈 문단을 여러 개 채워 새 쪽을 만든 자리다 — 새 쪽 시작으로 세었고 그 빈 문단 수는 앞뒤 빈 문단에 넣지 않았다. 그 역할 스타일로 넣은 문단에는 서버가 쪽 나눔을 넣는다(빈 문단을 채우지 않는다)." : ''), ...writingRoleLines(writingRoles));   // [hwpx-cowork] 2026-12-19 남은 writing 글 고침 — server/retired-writing.js 와 같은 문장
   // [hwpx-cowork] 2026-12-11 빈 줄 크기 = 다음 줄 역할로(blankSizeLine — 앞 빈 줄 관찰이 있으면 늘, 기본·빈 줄 없는 자리 줄과 함께 — 레인 W)
   if (writingRoles.length) { const line = blankSizeLine(writingRoles, styles); if (line) out.push(line); }
   if (slots.some(slot => slot?.type === 'date')) out.push('- 날짜 자리의 배운 표기는 agency/manifest.json에 있다. 양식 복제에서 그 자리에 {date:"2028-02-29"} 또는 월 단위 {date:"2028-02"}를 주면 예시의 표기로 채운다. 문자열을 주면 입력한 글을 그대로 쓴다.');
@@ -945,6 +964,22 @@ async function learnSentences(service, docId, op, { doc, extraDocs, old, masks }
   });
 }
 
+/**
+ * [hwpx-cowork] 2026-12-20 예시가 압축해도 묶음 안 자료 하나의 한도(8MB)를 넘을 때의 거절 — 압축한 바이트에서 글(XML)과 그림 몫을 사실로 적는다
+ * (그림을 자리 그림으로 줄이고 쓰지 않는 문단의 그림을 뺀 뒤에도 넘는 경우다). 한도는 묶음을 읽는 쪽(server/skill-archive.js SKILL_ARCHIVE_LIMITS.entry)과 같은 값이라 설정으로 바꾸지 않는다
+ */
+function tooLargeExample(what, bytes, doc) {
+  const mb = (n) => `${(n / 1048576).toFixed(1)}MB`;
+  let xml = 0, pics = 0, picN = 0;
+  try {
+    const c = containerFromBytesSync(bytes);
+    for (const [name, data] of c.files) { if (/^BinData\//.test(name)) { picN++; pics += data.length; } else xml += data.length; }
+  } catch { /* 나눠 세지 못하면 전체만 */ }
+  const share = picN ? ` — 그 가운데 그림 ${picN}장 ${mb(pics)}(그림은 압축해도 거의 줄지 않는다)·글(XML, 풀린 크기) ${mb(xml)}` : '';
+  const way = pics > bytes.length / 2 ? '그림이 적은 쪽 범위만 든 예시나 그림을 줄인 예시를 쓰세요' : '쪽 범위를 나눈 예시로 skill 을 둘로 만드세요';
+  return Object.assign(new Error(`${what}가 압축해도 ${mb(bytes.length)}로 skill 자료 하나의 한도 8MB 를 넘습니다${share} — ${way}`), { code: 'TOO_LARGE' });
+}
+
 async function buildArchive(k, instructions, exampleBytes, manifest, extras, macros, looks = {}, images = [], skeletons = [], frame = null) {
   const zip = new JSZip(); const folder = folderOf(k);
   zip.file(`${folder}/SKILL.md`, skillMarkdown({ ...k, instructions }));
@@ -985,7 +1020,10 @@ export async function runSkillAssign(service, docId, { op, rid = null, dryRun = 
   const chat = service.chat;
   if (!chat?.assignAgencySkill) throw Object.assign(new Error('이 서버에는 기관 서식 지정이 없습니다'), { code: 'NO_SKILL_STORE' });
   const owner = ownerOf(service, docId, rid, user);
-  const out = await chat.assignAgencySkill(docId, owner, op.skill, { dryRun, version: op.version ?? null });
+  // [hwpx-cowork] 2026-12-21 이 요청에 고른 skill(요청 창·대화 차례)을 같은 이름의 다른 skill 보다 먼저(검토 — 고른 원본 대신 「이름 (2)」 가 지정됐다)
+  let prefer = null;
+  if (rid != null && chat.chosenAgencySkills) { try { const meta = service._metaView(docId); prefer = chat.chosenAgencySkills(meta, service._req(meta, rid)).map((k) => k.id); } catch { prefer = null; } }
+  const out = await chat.assignAgencySkill(docId, owner, op.skill, { dryRun, version: op.version ?? null, prefer });
   return { op: 'skill_assign', ...out, ...(dryRun ? { dry_run: true } : {}) };
 }
 
@@ -1015,6 +1053,10 @@ async function skillToChange(service, docId, rid, op, owner) {
  * [hwpx-cowork] 2026-12-15 기존 skill 의 판을 올려도 되는지(skillToChange 의 뒤 절 — PPTX 학습 server/pptx-agency.js 도 같은 판정을 쓴다):
  * 지시 글이 가리키거나 요청에 고른 skill 이어야 하고(SKILL_NOT_NAMED), /서식학습 요청이면 그 skill 을 적은 ask 에 답이 있어야 한다(SKILL_UPDATE_ASK)
  */
+// [hwpx-cowork] 2026-12-21 판 올림을 묻는 보기 글(검토 artifacts/agency-mcp-review-20261221-123308 — 예전에는 그 skill 을 적은 질문에 답이 있기만 하면 판을 올려,
+// '새 서식으로 따로 만듦'을 골라도 기존 skill 이 2판이 됐다). 서버가 보기 글을 정하고, 사용자가 판 올림 보기를 그대로 고른 답만 판 올림으로 받는다
+export const skillUpgradeChoices = (k) => [`기존 서식 「${k.name}」의 새 판으로 올림`, '새 서식으로 따로 만듦'];
+
 export function skillUpdateGate(chat, meta, r, k) {
   if (!r || !k || !chat?.requestSkillUse) return;
   const use = chat.requestSkillUse(meta, r);
@@ -1023,10 +1065,15 @@ export function skillUpdateGate(chat, meta, r, k) {
     throw Object.assign(new Error(`skill ${label} 은 이 요청의 지시가 가리킨 skill 이 아닙니다 — 기존 skill 의 판은 사용자가 지시에 그 skill(「이름」·/명령·id)을 적었거나 요청에 골랐을 때만 skill_update 로 올린다. 새로 배운 서식은 skill_save 로 새 skill 을 만든다`), { code: 'SKILL_NOT_NAMED', status: 409 });
   }
   if (use.learn) {
-    // 질문이 그 skill 을 가리켰는지 — id, 또는 이름 뒤에 ' (2)' 같은 번호가 붙지 않은 이름(「이름 (2)」 를 물은 질문으로 「이름」 을 고치지 않게 — 검증 지적)
-    const names = (text) => { const t = String(text || ''); if (t.includes(k.id)) return true; for (let i = t.indexOf(k.name); i >= 0; i = t.indexOf(k.name, i + 1)) if (!/^\s*\(\d+\)/.test(t.slice(i + k.name.length))) return true; return false; };
-    const asked = (r.clarifications || []).some((q) => q.answer != null && names(q.question));
-    if (!asked) throw Object.assign(new Error(`/서식학습 요청에서는 기존 skill ${label} 의 판을 바로 올리지 않는다 — 먼저 ask 로 사용자에게 묻는다(질문에 「${k.name}」을 적고 '기존 skill 의 새 판으로 올림'과 '새 skill 로 따로 만듦' 가운데 고르게). 답이 판 올림이면 다시 skill_update, 아니면 skill_save 로 새 skill 을 만든다`), { code: 'SKILL_UPDATE_ASK', status: 409 });
+    // 판 올림 = 서버가 정한 판 올림 보기를 사용자가 그대로 고른 답(직접 입력·다른 질문의 답·'따로 만듦'은 아니다). 답한 뒤 그 skill 의 판이 바뀌었으면(updatedAt — 판을 올릴 때만 바뀐다) 다시 묻는다
+    const [up, apart] = skillUpgradeChoices(k);
+    const answered = (r.clarifications || []).filter((q) => q.answer != null && (q.options || []).includes(up));
+    const yes = answered.find((q) => q.answer === up && !(k.updatedAt && q.answeredAt && String(k.updatedAt) > String(q.answeredAt)));
+    if (!yes) {
+      const chose = answered.at(-1);
+      const why = !chose ? '먼저 ask 로 사용자에게 묻는다' : chose.answer === up ? '사용자가 판 올림을 고른 뒤 그 skill 의 판이 바뀌었다 — 다시 묻는다' : `사용자가 「${chose.answer}」을 골랐다 — 판을 올리지 않고 skill_save 로 새 skill 을 만든다`;
+      throw Object.assign(new Error(`/서식학습 요청에서는 기존 skill ${label} 의 판을 바로 올리지 않는다 — ${why}(ask 의 options 는 이 둘 그대로: ${JSON.stringify([up, apart])} — 서버는 사용자가 첫 보기를 그대로 고른 답만 판 올림으로 받는다). 판 올림이면 다시 skill_update, 아니면 skill_save 로 새 skill 을 만든다`), { code: 'SKILL_UPDATE_ASK', status: 409 });
+    }
   }
 }
 
@@ -1057,7 +1104,8 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   instructions = maskText(instructions, op.mask || []);
   // [hwpx-cowork] 2026-12-03 새 예시와 이전 판 사본 모두 같은 저장 단계를 거친다. 다른 문서에서 mask·slots만 고쳐도 그 문서를 예시로 바꾸지 않는다.
   let doc, styles, source, marked = 0, shrunk = 0, dropped = 0, roleAmbiguous = [], roleDecided = [];
-  let roleApplied = null, roleWidened = [], keptStyles = [], prunedStyles = 0, preShapeNotes = null;   // [hwpx-cowork] 2026-12-14 예시에 입힌 역할 스타일·옮겨 둔 스타일·지운 스타일 수·입히기 전에 센 놓임 꼴 알림
+  let tocLearn = null;   // [hwpx-cowork] 2026-12-21 예시 차례 학습 결과(engine/agency/toc-learn.js finishTocPlan — 앞 판 그대로면 manifest.toc)
+  let roleApplied = null, roleWidened = [], keptStyles = [], prunedStyles = 0, preShapeNotes = null, roleCharBreak = [];   // [hwpx-cowork] 2026-12-19 L10 roleCharBreak — 글자 단위 줄 나눔 알림   // [hwpx-cowork] 2026-12-14 예시에 입힌 역할 스타일·옮겨 둔 스타일·지운 스타일 수·입히기 전에 센 놓임 꼴 알림
   let old = {}; let zOld = null;   // 앞 판 manifest·묶음(고치기 — 예시 요청·함께 배운 예시를 이어 받는다)
   // [hwpx-cowork] 2026-12-04 예전 판도 SKILL.md 루트 기준으로 경로와 해제 크기를 확인한다.
   if (archiveOld) {
@@ -1066,6 +1114,9 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   }
   const previous = zOld ? await loadMacros(archiveOld, { fragments: true, archive: zOld }) : [];
   const rebuild = op.op === 'skill_save' || op.styles || op.source;
+  // [hwpx-cowork] 2026-12-21 S-num — 이 판의 예시가 역할 스타일을 입힌 예시인가(learnAgencyRoles 가 늘 입힌다 — rebuild 면 이번에 입힘, 아니면 앞 판 표시를 잇는다).
+  // manifest.rolesApplied 로 남겨 문서 틀이 '역할 스타일 없는 글 문단 = 학습이 일부러 남긴 것'으로 읽게 한다(engine/agency/frame.js buildFrame stamped)
+  const rolesApplied = rebuild ? true : old.rolesApplied === true;
   if (rebuild) {
     const ex = await exampleDoc(service, docId, op.source);
     doc = ex.doc;
@@ -1077,6 +1128,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     if (!zOld.resources.some(r => r.path === EXAMPLE_RESOURCE)) throw Object.assign(new Error('앞 판 묶음에 example.hwpx 가 없습니다'), { code: 'NO_EXAMPLE' });
     doc = cleanExample(new HwpxDoc(containerFromBytesSync((await zOld.read(EXAMPLE_RESOURCE)).bytes)));
     styles = old.styles || []; source = old.source || null; shrunk = old.pictures_placeholder || 0; keptStyles = Array.isArray(old.keepStyles) ? old.keepStyles : [];
+    tocLearn = old.toc && Array.isArray(old.toc.levels) ? old.toc : null;
   }
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 같은 이름 skill_save 가 다른 자료(다른 문서·첨부, 또는 같은 문서의 글이 바뀜)로 배우면 앞 판 묶음의 내용
   // (함께 배운 예시 2..N·예시 요청·문장 본보기·표 꼴·그림·뼈대·안내 문구·남은 틀 글 설정·설명)을 새 판에 옮기지 않는다 — 앞 자료의 사실이 새 자료의 것처럼 남던 결함.
@@ -1115,6 +1167,9 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     }
     extraDocs.sort((a, b) => a.n - b.n);
   }
+  // [hwpx-cowork] 2026-12-18 그림 줄이기(사용자 지시 'BMP→PNG 변환부터, PNG 기준 1MB 최대') — 뼈대·표 꼴·예시를 떼기 전에 예시마다 한 번(server/picture-slim.js).
+  // 샘플 30개 평가: 큰 BMP 로 예시 8MB·뼈대 8MB·묶음 푼 크기 32MB 에 걸려 거절되거나(18·19·24·25) 회색 자리 그림으로 바뀌었다(19·24)
+  const slim = await slimPictures([doc, ...extraDocs.map((x) => x.doc)]);
   const priorWriting = op.op === 'skill_update' && !op.writing_roles ? retainedWritingSpecs(old.writing_roles) : [];
   const changedExamples = checkRetainedExampleSources(op, { ...old, writing_roles: priorWriting }, extraDocs);
   if (rebuild && !verifiedSource && !op.writing_roles && priorWriting.some(role => role.samples.some(s => s.example === 1))) {
@@ -1143,11 +1198,21 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
       return roleShapeNotes(op.writing_roles ? roleSampleSplits(docOf, writingSpecs) : [], op.styles ? styleMinorityShapes(docOf, op.styles) : []);
     } catch { return []; }
   });
+  // [hwpx-cowork] 2026-12-21 예시 차례(사용자 지시 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다, 기관 서식의 수준별 차례 꼴을 배워 정확히 만든다):
+  // 역할 스타일을 입히기 전(원래 꼴)에 수준·항목 꼴을 세고, 스타일만으로 수준이 갈리지 않으면 수준마다 차례 스타일 역할('차례 n수준')을 더한다. 읽지 못하면 차례 학습만 빠진다
+  let tocPlan = null;
+  let tocMiss = null;
+  if (rebuild) { try { tocPlan = service._engine(() => learnTocPlan(doc, op.styles || [])); } catch { tocPlan = null; } }
+  if (tocPlan?.miss) { tocMiss = tocPlan.miss; tocPlan = null; }   // [hwpx-cowork] 2026-12-21 차례 줄은 찾았지만 제목과 맞추지 못함 — 영수증 notes 로만
   if (rebuild) {
-    ({ styles, marked, ambiguous: roleAmbiguous, decided: roleDecided, applied: roleApplied, widened: roleWidened } = service._engine(() => learnAgencyRoles(doc, extraDocs, op.styles || [], {
+    ({ styles, marked, ambiguous: roleAmbiguous, decided: roleDecided, applied: roleApplied, widened: roleWidened, charBreak: roleCharBreak } = service._engine(() => learnAgencyRoles(doc, extraDocs, [...(op.styles || []), ...(tocPlan?.autoSpecs || [])], {
       heads: op.frame?.regions?.map((r) => r.from) || null, beforeApply: () => { if (op.writing_roles || op.styles) preShapeNotes = shapeNotesOf(extraDocs); } })));
     // [hwpx-cowork] 2026-12-14 예시에서 쓰는 스타일만 묶음에 — keep_styles(사람이 옮기라고 한 스타일)·역할 스타일은 남긴다
     ({ kept: keptStyles, removed: prunedStyles } = service._engine(() => pruneExampleStyles(doc, extraDocs, op.keep_styles || [], styles.map((x) => x.name))));
+    if (tocPlan) { try { tocLearn = service._engine(() => finishTocPlan(doc, tocPlan, styles.map((x) => x.name))); } catch { tocLearn = null; } }
+    // [hwpx-cowork] 2026-12-21 앞 빈칸으로만 낸 수준 들여쓰기(손으로 친 차례)는 배운 차례 스타일의 왼쪽 여백으로 — 새 차례 항목에는 그 빈칸이 없다
+    if (tocLearn?.levels) { try { service._engine(() => { for (const L of tocLearn.levels) if (L.auto && L.leadPt > 0 && L.entry) addStyleLeftMargin(doc, L.entry, L.leadPt); }); } catch { /* 여백을 못 옮기면 수준 들여쓰기만 빠진다 */ } }
+    if (tocLearn?.op) { try { service._engine(() => keepTocStyles(doc, Object.values(tocLearn.op.styles || {}), styles.map((x) => x.name), keptStyles)); } catch { /* 남기지 못하면 쓸 때 STYLE_MISSING 으로 알린다 */ } }
   }
   // 찾을 글과 대체 글도 묶음에 들어가므로 예시 사본과 같은 가리기를 적용한다.
   const safeSpec = spec => spec.fill ? { ...spec, fill: spec.fill.map(f => ({ ...f, find: maskText(f.find, masks), with: maskText(f.with, masks) })) } : spec;
@@ -1175,13 +1240,21 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   })));
   const nativeSlots = new Map();
   const ordinarySlots = [];
+  const dateAsText = [];   // [hwpx-cowork] 2026-12-18 날짜 표기를 배우지 못해 글 자리로 등록한 날짜 자리(영수증 notes)
   let slotCount = 0;
   for (const slot of slots) {
     if (!slot?.at) continue;
     const example = selectAgencyExample(doc, extraDocs, slot);
     service._engine(() => { try {
       const native = isAgencyFieldSlot(slot.at) ? agencyFieldSlot(example, slot.at) : null;
-      if (slot.type === 'date') slot.date_format = learnDateSlot(example, slot, priorSlots.get(slotKey(slot)), native?.field.value);
+      // [hwpx-cowork] 2026-12-18 날짜 하나만 든 문단이 아니면 거절하지 않고 글 자리로 등록한다(영수증 notes) — 샘플 30개 평가: 「보도시점: 2026. 3. 5.(목)」 같은
+      // 문단을 type:'date' 로 줘 11건이 BAD_DATE_FORMAT 으로 거절됐고, AI 는 모두 type 을 빼고 다시 냈다(같은 결과를 서버가 한 번에)
+      if (slot.type === 'date') {
+        try { slot.date_format = learnDateSlot(example, slot, priorSlots.get(slotKey(slot)), native?.field.value); } catch (e) {
+          if (e?.code !== 'BAD_DATE_FORMAT') throw e;
+          delete slot.type; delete slot.date_format; dateAsText.push(`${quote(slot.name)}(${slot.at})`);
+        }
+      }
       if (native) {
         const whole = native.paragraphs.find(p => paragraphSlots.has(JSON.stringify([slot.example || 1, p.ref])));
         if (whole) {
@@ -1215,7 +1288,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     if (entry.bytes && !additions.includes(entry)) {
       const fragment = new HwpxDoc(containerFromBytesSync(entry.bytes));
       service._engine(() => maskPersonal(fragment, masks));
-      return { ...entry, spec, bytes: Buffer.from(docBytesSync(fragment)) };
+      return { ...entry, spec, bytes: Buffer.from(docBytesPackedSync(fragment)) };   // [hwpx-cowork] 2026-12-20 S6 앞 판 조각을 다시 가려 쓸 때도 압축 꼴(server/agency-macros.js cleanFragment 와 같게)
     }
     return { ...entry, spec };
   });
@@ -1371,7 +1444,9 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   }
   skeletons.forEach((k, i) => {
     k.file = `skeleton-${i + 1}.hwpx`;
-    if (k.bytes.length > RESOURCE_MAX) throw Object.assign(new Error(`뼈대 「${k.name}」 가 ${Math.round(k.bytes.length / 1048576)}MB 로 skill 자료 한도 8MB 를 넘습니다 — 범위를 줄이세요`), { code: 'TOO_LARGE' });
+    // [hwpx-cowork] 2026-12-20 뼈대도 압축한 HWPX 로 묶는다(뼈대마다 예시의 머리 글 통째 — 18번 시행지침 3MB × 뼈대 수가 묶음 푼 크기 32MB 를 채웠다). 한도는 묶음 안 자료 하나 = 압축한 크기
+    k.bytes = service._engine(() => packHwpxSync(k.bytes));
+    if (k.bytes.length > RESOURCE_MAX) throw Object.assign(new Error(`뼈대 「${k.name}」 가 압축해도 ${(k.bytes.length / 1048576).toFixed(1)}MB 로 skill 자료 하나의 한도 8MB 를 넘습니다 — 범위를 줄이세요`), { code: 'TOO_LARGE' });
   });
   for (const [lookName, look] of Object.entries(looks)) {
     const checked = TableLookSchema.safeParse(look);
@@ -1380,24 +1455,26 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
       throw Object.assign(new Error(`이 예시 표의 속성은 현재 표 꼴로 저장할 수 없습니다 — 표 ${quote(lookName)}(${tables.find((x) => x.name === lookName)?.from || '앞 판'}): ${issue?.path?.join('.') || ''} ${issue?.message || ''}`.trimEnd()), { code: 'TABLE_LOOK' });
     }
   }
-  let exampleBytes = Buffer.from(docBytesSync(doc));
+  // [hwpx-cowork] 2026-12-20 예시 사본은 압축한 HWPX 로 묶고 한도(묶음 안 자료 하나 8MB — 묶음을 읽는 쪽 SKILL_ARCHIVE_LIMITS.entry 와 같다)는 그 크기로 본다.
+  // 예전 무압축 사본은 그림을 다 빼도 190쪽 시행지침(18번)의 본문 XML 8.5MB 만으로 한도를 넘어 거절되고, 그 전에 그림을 자리 그림으로 바꾸고 뺐다(압축하면 1.4MB — 그림 그대로)
+  let exampleBytes = Buffer.from(docBytesPackedSync(doc));
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 8MB 넘는 예시: 큰 그림(256KB 넘는 것)을 자리 그림으로 먼저 줄이고, 그래도 넘칠 때만 쓰지 않는 문단의 그림을 뺀다.
   // 예전에는 빼기가 먼저라 styles[].from·지침·매크로가 가리키지 않은 작은 그림(로고·틀 그림 — 문서 틀이 예시 그대로 옮기는 개체)까지 사라졌다
   if (exampleBytes.length > RESOURCE_MAX) {
-    shrunk += service._engine(() => shrinkLargePictures(doc)); exampleBytes = Buffer.from(docBytesSync(doc));
+    shrunk += service._engine(() => shrinkLargePictures(doc)); exampleBytes = Buffer.from(docBytesPackedSync(doc));
     if (exampleBytes.length > RESOURCE_MAX) {
       // 남길 문단 = 역할 스타일 정의·지침·매크로가 가리킨 문단 + 예시 1 에서 뗀 표 꼴·그림·뼈대 범위·영역 머리(그 범위를 예시 그대로 넣을 때 그림이 남게)
       const one = (x) => (Number(x?.example) || 1) === 1;
       const learnedRefs = [...tables.filter(one).map((t) => t.from), ...images.filter(one).map((im) => im.from), ...skeletons.filter(one).map((k) => (k.to ? `${k.from}..${k.to}` : k.from)), ...(op.frame?.regions || []).map((r) => r.from)];
       dropped = service._engine(() => dropPicturesOutside(doc, keepParagraphs(styles, [instructions, ...learnedRefs, ...updates.flatMap(m => [m.table, m.figure, m.from && (m.from + '..' + (m.to || m.from))])].filter(Boolean).join(' '))));
-      exampleBytes = Buffer.from(docBytesSync(doc));
+      exampleBytes = Buffer.from(docBytesPackedSync(doc));
     }
   }
-  if (exampleBytes.length > RESOURCE_MAX) throw Object.assign(new Error(`예시 문서가 ${Math.round(exampleBytes.length / 1048576)}MB 로 skill 자료 한도 8MB 를 넘습니다 — 쪽 수를 줄인 예시를 쓰세요`), { code: 'TOO_LARGE' });
+  if (exampleBytes.length > RESOURCE_MAX) throw tooLargeExample('예시 문서', exampleBytes, doc);
   const extras = extraDocs.map(x => {
-    let bytes = Buffer.from(docBytesSync(x.doc));
-    if (bytes.length > RESOURCE_MAX) { shrunk += service._engine(() => shrinkLargePictures(x.doc)); bytes = Buffer.from(docBytesSync(x.doc)); }
-    if (bytes.length > RESOURCE_MAX) throw Object.assign(new Error(`예시 ${x.n}(${x.label || '첨부'})가 skill 자료 한도 8MB를 넘습니다 — 쪽 수를 줄인 예시를 쓰세요`), { code: 'TOO_LARGE' });
+    let bytes = Buffer.from(docBytesPackedSync(x.doc));
+    if (bytes.length > RESOURCE_MAX) { shrunk += service._engine(() => shrinkLargePictures(x.doc)); bytes = Buffer.from(docBytesPackedSync(x.doc)); }
+    if (bytes.length > RESOURCE_MAX) throw tooLargeExample(`예시 ${x.n}(${x.label || '첨부'})`, bytes, x.doc);
     return { ...x, bytes };
   });
   // [hwpx-cowork] 2026-12-04 역할 스타일의 자동 글머리(예시 사본에 정의된 그 스타일의 문단 모양 heading) — SKILL.md 역할 줄에 '글에 쓰지 않는다'(교육부 실측 '- -')
@@ -1431,10 +1508,10 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     const given = op.frame?.regions;
     frameSpec = given ? given.map((r) => ({ from: r.from, name: maskText(r.name, masks), ...(r.note ? { note: maskText(r.note, masks) } : {}), ...(r.optional ? { optional: true } : {}), ...(r.varies ? { varies: true } : {}), ...(r.repeat ? { repeat: true } : {}) })) : null;
     const roleList = styles.filter((x) => (x.example || 1) === 1).map((x) => ({ name: x.name, blank: !!x.blank }));
-    try { frame = service._engine(() => buildFrame(doc, { roles: roleList, regions: frameSpec })); }
+    try { frame = service._engine(() => buildFrame(doc, { roles: roleList, regions: frameSpec, stamped: rolesApplied || null })); }
     catch (e) {
       if (requestedRegions || e?.code !== 'FRAME') throw e;
-      frameSpec = null; frame = service._engine(() => buildFrame(doc, { roles: roleList }));
+      frameSpec = null; frame = service._engine(() => buildFrame(doc, { roles: roleList, stamped: rolesApplied || null }));
       frameNotes.push('앞 판의 문서 틀 영역이 이 예시와 맞지 않아 서버가 영역을 다시 나눴다 — frame.regions 를 주면 그 영역으로 저장한다');
     }
     if (!frame.regions.length) frame = null;
@@ -1451,7 +1528,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   const sentencesOnly = sentences.length > 0 && !styles.length && !skeletons.length && !tables.length && !images.length && !specs.length && !writingRoles.length && !slots.length && !extras.length && !legacyParts.length;
   const autoOf = (compact) => sentencesOnly
     ? [AUTO_HEAD, `- 이 skill 은 문체(톤앤매너)만 담는다 — 문서의 서식·용지·스타일은 바꾸지 않고, 글만 이 문체로 쓴다. 역할별 문장 본보기 ${sentences.length}개는 문서 설정에서 켜면 요청에 함께 간다.`, ...(prompts.length ? ['', '## 예시 요청(사람이 [예시 만들기]로 시험)', ...prompts.map((p) => `- ${p.label}: ${p.text}`)] : [])].join('\n')
-    : autoSection(styles, exampleBytes, { paper, shrunk, pageNums, extras, analyzed, writingRoles, slots, prompts, macros: specs, tables, images, skeletons, compact, frame, keptStyles });
+    : autoSection(styles, exampleBytes, { paper, shrunk, pageNums, extras, analyzed, writingRoles, slots, prompts, macros: specs, tables, images, skeletons, compact, frame, keptStyles, toc: tocLearn });
   const fullOf = (auto) => `${instructions}\n\n${auto}${guideSec}${legacyParts.length ? "\n- 예전 판의 구성 요소가 있습니다. /서식고치기에 tables·images를 주어 표 꼴과 그림 역할을 선택하세요." : ""}`;
   // [hwpx-cowork] 2026-12-11 한도 = 지침(instructions — 스키마가 100,000자 SKILL_LIMITS.agencyOwn) + 서버 서식 자료를 합친 SKILL.md 140,000자(SKILL_LIMITS.agencyInstructions). 넘으면 글 조각 목록을 줄여 다시 적고,
   // 그래도 넘으면 지침이 쓸 수 있는 자리를 알린다(예전 글은 '톤앤매너'를 줄이라고만 해서 서버 자료가 넘친 경우에도 지침 탓으로 읽혀 장별 내용 지도를 지우게 했다)
@@ -1464,7 +1541,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
       ? `SKILL.md 가 ${LIMIT}자를 넘습니다(지금 ${[...full].length}자) — 서버가 예시에서 적는 서식 자료만 ${data}자입니다(뼈대 ${skeletons.length}개·표 꼴 ${tables.length}개·역할 ${styles.length}개). skeletons·tables 를 덜 고르거나(자주 되풀이되는 꼴 하나씩) 예시 범위를 나눠 skill 을 둘로 만든다`
       : `SKILL.md 가 ${LIMIT}자를 넘습니다(지금 ${[...full].length}자 — instructions ${own}자 + 서버가 예시에서 적는 서식 자료 ${data}자). 서식 자료는 서버 몫이라 instructions 는 ${room}자까지 쓸 수 있다 — 예시 글을 옮겨 적은 문장부터 줄인다(장·참고·첨부마다 무엇을 쓰는지 적은 '## 문서 뼈대'는 다른 주제로 같은 구성을 쓸 때 필요하다)`), { code: 'TOO_LONG' });
   }
-  const fields = { name: op.op === 'skill_save' ? (renamed?.name || op.name) : base.name, command: op.op === 'skill_save' ? (renamed ? renamed.command : (op.command || null)) : base.command, description: maskText(op.description ?? (freshSave ? '' : base?.description) ?? '', masks), instructions: full, mode: 'edit', tags: ['기관 서식'] };   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 새 자료의 skill_save 는 앞 판 설명을 옮기지 않는다
+  const fields = { name: op.op === 'skill_save' ? (renamed?.name || op.name) : base.name, command: op.op === 'skill_save' ? (renamed ? renamed.command : (op.command || null)) : base.command, description: maskText(op.description ?? (freshSave ? '' : base?.description) ?? '', masks), instructions: full, mode: 'edit', tags: [...AGENCY_TAGS] };   // [hwpx-cowork] 2026-12-21 태그 '기관 서식'(사용자 지시 — 이름을 다시 '기관 서식'으로, 판정은 별칭 넷 그대로)   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 새 자료의 skill_save 는 앞 판 설명을 옮기지 않는다
   const docStats = (d) => {
     let paragraphs = 0, tables = 0, pictures = 0;
     for (const sec of d.sections) {
@@ -1474,7 +1551,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     }
     return { paragraphs, tables, pictures, sections: d.sections.length };
   };
-  const manifest = { schema: legacyParts.length ? 1 : 2, kind: 'agency', styles, source, parts: legacyParts, skeletons: skeletons.map(({ bytes, ...k }) => k), tables, images: images.map(({ bytes, bin, ...im }) => im), paper, pageNumbers: pageNums, slots, masked, ...(shrunk ? { pictures_placeholder: shrunk } : {}), ...(keptStyles.length ? { keepStyles: keptStyles } : {}), savedAt: new Date().toISOString(),
+  const manifest = { schema: legacyParts.length ? 1 : 2, kind: 'agency', styles, source, parts: legacyParts, skeletons: skeletons.map(({ bytes, ...k }) => k), tables, images: images.map(({ bytes, bin, ...im }) => im), paper, pageNumbers: pageNums, slots, masked, ...(shrunk ? { pictures_placeholder: shrunk } : {}), ...(keptStyles.length ? { keepStyles: keptStyles } : {}), ...(tocLearn ? { toc: (({ notes, fixable, ...t }) => t)(tocLearn) } : {}), ...(rolesApplied ? { rolesApplied: true } : {}), savedAt: new Date().toISOString(),
     examples: [{ n: 1, label: source?.label || '', stats: docStats(doc) }, ...extras.map(x => ({ n: x.n, label: x.label, stats: docStats(x.doc),
       ...(x.attachment ? { doc: x.sourceDoc, attachment: x.attachment } : {}) }))], prompts };
   if (analyzed.length) {
@@ -1493,7 +1570,8 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   const built = await openSkillArchive(archive, { bounded: true });
   const tooBig = built.resources.find(r => r.size > RESOURCE_MAX);
   if (tooBig) throw Object.assign(new Error(`skill 자료 하나가 8MB를 넘습니다 — ${quote(tooBig.path, 80)} ${Math.ceil(tooBig.size / 1048576)}MB`), { code: 'TOO_LARGE' });
-  const out = { op: op.op, styles, ...(skeletons.length ? { skeletons: skeletons.map((k) => ({ name: k.name, paragraphs: k.paragraphs, tables: k.tables, pictures: k.pictures, ...(k.stripped.length ? { stripped: k.stripped } : {}) })) } : {}), ...(tables.length ? { tables: tables.map((t) => ({ name: t.name, kind: t.kind, summary: t.summary })) } : {}), ...(images.length ? { images: images.map((im) => ({ name: im.name, size_mm: [im.width_mm, im.height_mm], ...(im.align ? { align: im.align } : {}) })) } : {}), example_bytes: exampleBytes.length, archive_bytes: archive.length, ...(extras.length ? { examples: 1 + extras.length } : {}), ...(prompts.length ? { prompts: prompts.length } : {}), ...(dropped ? { pictures_dropped: dropped } : {}), ...(shrunk ? { pictures_placeholder: shrunk } : {}), ...(slotCount ? { slots: slotCount } : {}), ...(masked && (masked.texts || masked.meta) ? { masked } : {}), ...(marked ? { styled_paragraphs: marked } : {}) };
+  const out = { op: op.op, styles, ...(skeletons.length ? { skeletons: skeletons.map((k) => ({ name: k.name, paragraphs: k.paragraphs, tables: k.tables, pictures: k.pictures, ...(k.stripped.length ? { stripped: k.stripped } : {}) })) } : {}), ...(tables.length ? { tables: tables.map((t) => ({ name: t.name, kind: t.kind, summary: t.summary })) } : {}), ...(images.length ? { images: images.map((im) => ({ name: im.name, size_mm: [im.width_mm, im.height_mm], ...(im.align ? { align: im.align } : {}) })) } : {}), example_bytes: exampleBytes.length, archive_bytes: archive.length, ...(extras.length ? { examples: 1 + extras.length } : {}), ...(prompts.length ? { prompts: prompts.length } : {}), ...(slim.bmp ? { pictures_bmp_to_png: slim.bmp } : {}), ...(slim.scaled ? { pictures_scaled: slim.scaled } : {}), ...(dropped ? { pictures_dropped: dropped } : {}), ...(shrunk ? { pictures_placeholder: shrunk } : {}), ...(slotCount ? { slots: slotCount } : {}), ...(masked && (masked.texts || masked.meta) ? { masked } : {}), ...(marked ? { styled_paragraphs: marked } : {}) };
+  if (dateAsText.length) (out.notes ||= []).push(`날짜 자리 ${someOf(dateAsText, 8)}는 날짜 하나만 든 문단이 아니어서 글 자리로 등록했다(날짜 표기는 배우지 않음 — 채울 때 문단 글째 준다). 날짜만 따로 채우려면 날짜만 든 문단·누름틀을 at 으로 준다`);
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 같은 이름 skill_save 의 새 자료: 앞 판에서 옮기지 않은 것을 알린다(막지 않는다 — 고칠 수 있는 알림 수 fixable_notes 에도 세지 않는다)
   if (leftBehind.length) (out.notes ||= []).push(`같은 이름의 앞 판(판 ${base.version})과 학습 자료가 달라 앞 판의 ${leftBehind.join('·')}은 새 판에 옮기지 않았다${previous.length ? ' — 매크로 단추는 이어 쌓았다' : ''}. 앞 판은 판 기록에 남는다. 이 자료에서도 쓸 항목은 이번 호출의 그 칸(examples·prompts·sentences·tables·images·skeletons·guide_phrases·leftover·description)으로 준다`);
   // [hwpx-cowork] 2026-12-13 문서 틀 — 영역 수·예시 답변 op 수와, 서버가 영역을 골랐는지
@@ -1521,6 +1599,8 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   // [hwpx-cowork] 2026-12-14 같은 꼴 역할(사용자 지시 — 꼴이 같아도 역할은 따로 스타일, 차례는 스타일로 모은다): 서버가 근거로 정한 문단은 알리고(맞는지 보라고),
   // 정하지 못한 문단은 고칠 수 있는 알림 — 그 문단은 예시 답변에서 예시 문단 그대로 옮겨진다(역할 스타일이 없다)
   // [hwpx-cowork] 2026-12-14 peers 목록은 400문단까지 — 넘친 문단은 적지 않은 문단처럼 서버가 가른다(알림)
+  // [hwpx-cowork] 2026-12-19 L10 L3 — 줄 나눔 '글자' 인데 예시 저장 줄은 어절에서 끊긴 역할(사실 한 줄 — fixable 로 세지 않는다: done 을 미루지 않는다)
+  { const line = charBreakNote(roleCharBreak); if (line) (out.notes ||= []).push(line); }
   const peersCut = (styles || []).filter((s) => s?.peersCut);
   if (peersCut.length) (out.notes ||= []).push(`peers 는 역할마다 400문단까지 받는다 — ${peersCut.map((s) => `「${s.name}」 ${s.peersCut}개`).join(' · ')}는 적지 않은 문단처럼 서버가 글머리·영역 머리·글의 생김으로 갈랐다`);
   if (roleDecided.length) {
@@ -1555,6 +1635,13 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
       fixable += 1;
     }
   }
+  // [hwpx-cowork] 2026-12-21 예시 차례 학습 — 수준·항목 스타일과 알림(고칠 수 있는 알림 수에는 세지 않는다: 새 done 미루기를 만들지 않게)
+  if (rebuild && tocMiss && !tocLearn) (out.notes ||= []).push(tocMiss);
+  if (rebuild && tocLearn) {
+    out.toc = { rows: tocLearn.rows, matched: tocLearn.matched, levels: tocLearn.levels.map((L) => ({ level: L.level, entry: L.entry, collect: L.collect })) };
+    if (tocLearn.auto?.length) (out.notes ||= []).push(`예시 차례의 수준이 스타일만으로 갈리지 않아(여러 수준이 한 스타일 + 직접 서식) 수준마다 차례 스타일 ${tocLearn.auto.map((n) => `「${n}」`).join('·')}을 더해 항목에 입혔다 — 차례를 만들 때 수준마다 이 스타일을 입힌다(SKILL.md '차례' 줄의 toc op)`);
+    if (tocLearn.notes?.length) (out.notes ||= []).push(...tocLearn.notes);
+  }
   if (fixable) out.fixable_notes = fixable;
   if (layout?.missing.length) (out.notes ||= []).push(...layout.missing.map((m) => `예시 ${m.n} 의 쪽 배치를 읽지 못했다(${m.why}) — 작성 관례의 앞뒤 빈 문단을 쪽 경계와 견주지 않고 셌다(빈 문단을 채워 새 쪽으로 넘긴 자리도 빈 문단 수로 남는다). 다시 저장하면 다시 잰다`));
   if (sentences.length) out.sentences = sentences.map(s => ({ role: s.role, lines: s.lines.length }));
@@ -1569,6 +1656,12 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   const origin = !base && rid != null ? { doc: String(docId), rid, name: op.name } : null;
   const saved = chat.putSkillVersion(owner, fields, { archive, sid: base?.id || null, newOnly: !base, expectedVersion: base?.version ?? 0, macros: buttons, extra: { macroSet: MACRO_SET, macrosOnly, ...(origin ? { origin } : {}) }, agency: { examples: 1 + extras.length, prompts, slots: slots.map((x) => x.name), skeletons: skeletons.length, tables: tables.length, images: images.length, ...(sentences.length ? { sentences } : {}) } });
   out.skill = { id: saved.id, name: saved.name, command: saved.command, version: saved.version, ...(saved.previous ? { previous: saved.previous } : {}), owner: maskText(owner.name, masks) };
+  // [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js afterSave): 저장한 묶음을 서버가 뒤에서 평가한다 — 기다리지 않고 막지 않는다(판단 자료 — 12-14).
+  // 같은 묶음(sha)의 결과가 있으면 다시 돌리지 않는다(cached). 평가 대기열 오류는 저장과 무관
+  try {
+    const ev = service.agencyEval?.afterSave?.({ id: saved.id, version: saved.version, archive, macrosOnly, by: owner.name, name: saved.name });
+    if (ev) out.evaluation = { ...ev, ...(ev.status === 'queued' ? { note: EVAL_RECEIPT_NOTE } : {}) };
+  } catch { /* 평가는 저장과 무관 */ }
   if (rid != null) {
     try {
       const f = await service.addRequestFile(docId, { rid, name: `${folderOf(fields)}.skill`, bytes: archive, sourceFileId: `skill:${saved.id}:v${saved.version}` }, user, agent);

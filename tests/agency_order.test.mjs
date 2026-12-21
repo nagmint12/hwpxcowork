@@ -129,7 +129,10 @@ test('저장 사본의 나뉜 이름·바탕쪽·원본 미리보기와 작성�
   const dest = loadDoc(blankBytes());
   const r = editPageLayout(dest, [{ op: 'insert_document', after: 's0/p0', attachment_id: 'a', from: 's0/p13', fill: [{ find: '{{값&날짜}}', with: '{{새 문구}}' }] }], { documentOf: () => doc });
   assert.equal(r.reports[0].unfilled_slots, undefined);
-  assert.equal(dest.text('s0/p0/n2'), '{{새 문구}}');
+  // [hwpx-cowork] 2026-12-19 L1 — 빈 문서에 처음 넣는 예시 범위(s0/p13 — 구역 첫 문단이 아님)는 그 자리에 유효한 머리말·꼬리말을 넣은 첫 문단에 세운다(page_codes_default).
+  // 머리말·꼬리말 안 문단도 '/n' 차례에 들어 칸 주소가 밀리므로 칸은 표 자리(줄·칸)로 찾는다
+  assert.ok(r.reports[0].page_codes_default?.length, JSON.stringify(r.reports[0]));
+  assert.equal(dest.tables()[0].cells.find((c) => c.row === 0 && c.col === 2).text, '{{새 문구}}');
 });
 
 // [hwpx-cowork] 2026-12-07 글 앞에 빈 run(·공백만 든 run)이 있는 자리 문단(과기정통부 공고 예시 2 표지 제목 — 17pt 빈 run 뒤 24pt 제목)에서

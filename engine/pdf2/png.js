@@ -107,6 +107,33 @@ export function flip(img, fx, fy) {
   }
   return { width: w, height: h, rgba: out };
 }
+/** [hwpx-cowork] 2026-12-18 고침 AG-회전: 가로·세로 바꾸기(전치) — 90°·270° 로 놓인 그림을 쪽 방향으로(flip 과 함께) */
+export function transpose(img) {
+  const { width: w, height: h, rgba } = img, out = new Uint8Array(rgba.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const s = (y * w + x) * 4, o = (x * h + y) * 4;
+    out[o] = rgba[s]; out[o + 1] = rgba[s + 1]; out[o + 2] = rgba[s + 2]; out[o + 3] = rgba[s + 3];
+  }
+  return { width: h, height: w, rgba: out };
+}
+/** [hwpx-cowork] 2026-12-18 고침 AG-회전: 기운 그림을 네 모서리 상자(box)에 다시 그린다 — m = 단위 정사각(그림 위가 v=1) → 쪽 HU 행렬,
+ *  px = 1 HU 당 화소. 상자 안 그림 밖은 투명. 쌍선형(이웃 네 화소) 보간 */
+export function affineInto(img, m, box, px) {
+  const W = Math.max(1, Math.round((box.x1 - box.x0) * px)), H = Math.max(1, Math.round((box.y1 - box.y0) * px));
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (!det) return null;
+  const { width: sw, height: sh, rgba: src } = img, out = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = box.x0 + (x + 0.5) * (box.x1 - box.x0) / W - m[4], dy = box.y0 + (y + 0.5) * (box.y1 - box.y0) / H - m[5];
+    const u = (m[3] * dx - m[2] * dy) / det, v = (m[0] * dy - m[1] * dx) / det;
+    if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+    const fx = Math.min(sw - 1, Math.max(0, u * sw - 0.5)), fy = Math.min(sh - 1, Math.max(0, (1 - v) * sh - 0.5));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), ax = fx - x0, ay = fy - y0;
+    const a = (y0 * sw + x0) * 4, b = (y0 * sw + x1) * 4, c = (y1 * sw + x0) * 4, d = (y1 * sw + x1) * 4, o = (y * W + x) * 4;
+    for (let k = 0; k < 4; k++) out[o + k] = Math.round((src[a + k] * (1 - ax) + src[b + k] * ax) * (1 - ay) + (src[c + k] * (1 - ax) + src[d + k] * ax) * ay);
+  }
+  return { width: W, height: H, rgba: out };
+}
 /** 잘라 내기(픽셀) */
 export function crop(img, x0, y0, x1, y1) {
   x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0)); x1 = Math.min(img.width, Math.round(x1)); y1 = Math.min(img.height, Math.round(y1));
@@ -132,6 +159,8 @@ async function resvg() {
   }
   return resvgPromise;
 }
+/** Resvg 생성자(@resvg/resvg-wasm — 처음 부를 때 WASM 을 읽는다) — ocrrows.js 가 RGBA 를 바로 얻으려고 쓴다(2026-12-21) */
+export const resvgClass = () => resvg();
 /** SVG 글 → PNG(투명 바탕). widthPx = 그릴 폭 */
 export async function svgToPng(svg, widthPx) {
   const Resvg = await resvg();

@@ -4,6 +4,9 @@
 // [PDF 그대로 보기] = 지금처럼 office(GenOffice) PDF 문서 — 그 판이 PDF 를 열 수 있을 때만 보인다. 꼴은 기관 서식 스타일 확인 창(agency-macro-menu.js confirmStylePlace)과 같다.
 // 2026-12-08 오후: 변환 엔진이 실패하면(서버가 editable·fidelity 둘 다 못 바꾸면) 브라우저가 pdf.js 로 쪽을 그려 '쪽마다 그림 한 장'
 // 한글 문서로 연다(x-convert: pages → server/pdf-pages.js) — 서버가 features.pdfPages 를 알려 줄 때만(그 전 서버면 지금 그대로).
+// 2026-12-21 'OCR 로 글자 읽기' 칸(사용자 지시 — PDF 불러올 때 OCR 로 불러올지 개인이 고른다): 서버가 features.pdfOcr 를 알릴 때만 보이고,
+// 고른 값은 이 브라우저에 사람마다 기억한다(localStorage hwpx.pdfOcr:<이름>). 켜면 변환 머리글 x-pdf-ocr: 1 — 서버가 글자를 그림(윤곽)으로 그린 PDF 의 글을
+// PaddleOCR 한국어 모델로 읽어 글로 넣는다(engine/pdf2/ocrrows.js). 기본 끔.
 import { state, api } from './util.js';
 
 const feats = () => state.config?.features || {};
@@ -11,6 +14,11 @@ export const pdfConvertOn = () => !!(feats().pdfConvert || feats().pdfPages);
 export const isPdfName = (name) => /\.pdf$/i.test(String(name || '').trim());
 /** 파일 고르기 accept 에 더할 것 — 바꾸기가 켜졌는데 PDF 가 아직 목록에 없으면 ',.pdf' */
 export const pdfAccept = (accept = '') => (pdfConvertOn() && !/(^|,)\.pdf(,|$)/i.test(String(accept)) ? ',.pdf' : '');
+
+const ocrKey = () => `hwpx.pdfOcr:${state.me?.name || ''}`;
+/** 'OCR 로 글자 읽기'를 켰나(서버가 할 수 있고 이 사람이 켜 둔 때) */
+export const pdfOcrOn = () => { if (!feats().pdfOcr) return false; try { return localStorage.getItem(ocrKey()) === '1'; } catch { return false; } };
+const setPdfOcr = (on) => { try { if (on) localStorage.setItem(ocrKey(), '1'); else localStorage.removeItem(ocrKey()); } catch { /* 저장 못 함 — 이번만 */ } };
 
 /** 고른 PDF 들을 어떻게 열까 → 'hwpx' | 'view' | null(취소). 한 번에 고른 PDF 는 한 번만 묻는다 */
 export function askPdfOpen({ names, canView }) {
@@ -30,13 +38,25 @@ export function askPdfOpen({ names, canView }) {
         + (feats().pdfPages ? ' 글로 바꾸지 못하는 PDF 는 쪽 모양 그대로 그림으로 넣습니다(글은 고칠 수 없습니다).' : '')
       : '한글 문서로 바꾸면 쪽마다 원본 모양 그대로 그림으로 들어갑니다(글은 고칠 수 없습니다). 원본 PDF 는 따로 남지 않습니다.')
       + (canView ? ' PDF 그대로 보기는 원본 그대로 보여 주지만 글을 고칠 수는 없습니다.' : '');
+    // OCR 칸 — 한글 문서로 바꿀 때만 쓰인다(PDF 그대로 보기에는 상관없다)
+    let ocr = null;
+    if (feats().pdfConvert && feats().pdfOcr) {
+      const lab = document.createElement('label'); lab.className = 'pdf-open-ocr'; lab.dataset.testid = 'pdf-open-ocr';
+      ocr = document.createElement('input'); ocr.type = 'checkbox'; ocr.checked = pdfOcrOn(); ocr.dataset.testid = 'pdf-open-ocr-check';
+      const t = document.createElement('span'); t.className = 'pdf-open-ocr-text';
+      const b = document.createElement('b'); b.textContent = 'OCR 로 글자 읽기';
+      const s = document.createElement('small'); s.textContent = '글자가 그림(윤곽선)으로 그려진 PDF 의 글을 읽어 고칠 수 있는 글로 넣습니다. 바꾸는 데 시간이 더 걸립니다.';
+      t.append(b, s); lab.append(ocr, t);
+      box.append(lab);
+    }
     const row = document.createElement('div'); row.className = 'agency-style-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '취소'; cancel.dataset.testid = 'pdf-open-cancel';
     const view = canView ? document.createElement('button') : null;
     if (view) { view.type = 'button'; view.textContent = 'PDF 그대로 보기'; view.dataset.testid = 'pdf-open-view'; }
     const hwpx = document.createElement('button'); hwpx.type = 'button'; hwpx.className = 'primary'; hwpx.textContent = '한글 문서(HWPX)로 바꾸기'; hwpx.dataset.testid = 'pdf-open-hwpx';
     const order = [cancel, view, hwpx].filter(Boolean);
-    row.append(...order); box.append(h, p, files, note, row); back.append(box);
+    row.append(...order); box.prepend(h, p, files, note); box.append(row); back.append(box);   // 차례: 제목·글·파일·안내·(OCR 칸)·단추
+    if (ocr) order.unshift(ocr);   // Tab 차례: OCR 칸 → 취소 → … → 바꾸기
     const before = document.activeElement;
     const done = (v) => { document.removeEventListener('keydown', onKey, true); back.remove(); try { before?.focus?.(); } catch { /* 없음 */ } resolve(v); };
     const onKey = (e) => {
@@ -47,7 +67,7 @@ export function askPdfOpen({ names, canView }) {
         order[(i < 0 ? 0 : i + (e.shiftKey ? order.length - 1 : 1)) % order.length].focus();
       }
     };
-    cancel.onclick = () => done(null); hwpx.onclick = () => done('hwpx'); if (view) view.onclick = () => done('view');
+    cancel.onclick = () => done(null); hwpx.onclick = () => { if (ocr) setPdfOcr(ocr.checked); done('hwpx'); }; if (view) view.onclick = () => done('view');
     back.addEventListener('mousedown', (e) => { if (e.target === back) done(null); });
     document.addEventListener('keydown', onKey, true);
     document.body.append(back); hwpx.focus();
@@ -65,7 +85,7 @@ const fallbackOk = (err) => !!feats().pdfPages && !NO_PAGES_FALLBACK.has(err?.co
  */
 export async function uploadPdfAsHwpx(body, headers, { onStep } = {}) {
   if (feats().pdfConvert) {
-    try { return await api('/api/docs', { method: 'POST', body, raw: true, headers: { ...headers, 'x-convert': 'hwpx' } }); }
+    try { return await api('/api/docs', { method: 'POST', body, raw: true, headers: { ...headers, 'x-convert': 'hwpx', ...(pdfOcrOn() ? { 'x-pdf-ocr': '1' } : {}) } }); }
     catch (err) { if (!fallbackOk(err)) throw err; }
   } else if (!feats().pdfPages) throw Object.assign(new Error('이 서버는 PDF 를 한글 문서로 바꾸지 못합니다'), { code: 'NOT_READY' });
   const pack = await renderPdfPages(body, { onStep });

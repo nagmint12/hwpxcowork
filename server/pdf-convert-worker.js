@@ -1,6 +1,6 @@
 // [hwpx-cowork] PDF → HWPX 변환 작업자(2026-12-08) — worker_threads 안에서만 돈다(server/pdf-convert.js 가 일마다 띄우고 끝나면 버린다).
 // 시간 제한은 띄운 쪽이 작업자를 끝내 지킨다.
-// 받는 일: { bytes: ArrayBuffer(PDF), layout: 'editable'|'fidelity', nativeFlow?: boolean } → 돌려줌: { ok, hwpx: ArrayBuffer, pages, warnings, ms } 또는 { ok:false, code, message }
+// 받는 일: { bytes: ArrayBuffer(PDF), layout: 'editable'|'fidelity', nativeFlow?: boolean, ocr?: 'paddle' } → 돌려줌: { ok, hwpx: ArrayBuffer, pages, warnings, ms } 또는 { ok:false, code, message }
 //
 // [hwpx-cowork] 2026-12-17 변환 엔진 둘(사용자 지시 '운영에 반영' — docs/PDF2HWPX_REDESIGN_2026-12-16.md):
 //   'pdf2'   새 엔진 engine/pdf2(순수 JS — pdf.js 로 한 번 읽어 표·칸 대각선·빗금 무늬·문단·바탕쪽으로). 편집 변환의 첫 시도에 쓴다.
@@ -52,12 +52,13 @@ async function convertPdf2(job, t1) {
   try {
     const { pdfToHwpx } = await import('../engine/pdf2/index.js');
     // pdfToHwpx 는 받은 바이트를 복사해 읽는다 — 실패해도 job.bytes 는 예전 길이 그대로 쓴다
-    const { bytes, stats } = await pdfToHwpx(new Uint8Array(job.bytes));
+    // ocr 'paddle' = 글자를 윤곽으로 그린 PDF 의 글을 PaddleOCR 로 읽는다(2026-12-21 — engine/pdf2/ocrrows.js, 사용자가 고른 때만)
+    const { bytes, stats } = await pdfToHwpx(new Uint8Array(job.bytes), job.ocr === 'paddle' ? { ocr: 'paddle' } : {});
     if (!stats.pages || !bytes?.length) return '쪽이 없습니다';
     const flow = { engine: 'pdf2', frames: 0, paragraphs: stats.paragraphs, naturalParas: stats.naturalParas, tables: stats.tables, cells: stats.cells,
       diagonals: stats.diagonals, hatchCells: stats.hatchCells, shapes: stats.shapes, pictures: stats.pictures, bins: stats.bins, textBoxes: stats.textBoxes,
       textart: stats.textArt, master: stats.master, headerItems: stats.headerItems, spreads: stats.spreads, imagesFailed: stats.imagesFailed,
-      unknownFonts: stats.unknownFonts.length };
+      unknownFonts: stats.unknownFonts.length, ...(stats.paddle?.requested ? { ocr: { available: !!stats.paddle.available, rows: stats.paddle.rows || 0, made: stats.paddle.made || 0, left: stats.paddle.left || 0, ms: stats.paddle.ms || 0, ...(stats.paddle.error ? { error: String(stats.paddle.error).slice(0, 200) } : {}) } } : {}) };
     const hwpx = transferable(bytes);
     parentPort.postMessage({ ok: true, hwpx, pages: stats.pages, sourcePages: stats.sourcePages, warnings: 0, flow, ms: Date.now() - t1, initMs: t1 - t0 }, [hwpx]);
     return true;

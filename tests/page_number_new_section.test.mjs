@@ -17,8 +17,10 @@ const PN = '<hp:ctrl><hp:pageNum pos="BOTTOM_CENTER" formatType="DIGIT" sideChar
 const blank = () => loadDoc(fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')));
 const count = (xml) => (xml.match(/<hp:pageNum\b/g) || []).length;
 /** 예시: 가상기관 A(s0/p1 = 글자처럼 취급한 표만 든 문단)의 s0/p2 첫 run 에 쪽 번호 부호 — 예시처럼 머리 표 다음 문단에 */
-function example() {
-  const src = loadDoc(makeAgency('A').bytes); const sec = src.sections[0]; const p2 = sec.bodyParas[2];
+// [hwpx-cowork] 2026-12-19 L1 at — 쪽 번호 부호를 둘 예시 문단(기본 p2). '쪽 번호를 바꿔야 하는데' 시험은 p0(넣은 범위 p1 앞 — 그 자리에 유효한 쪽 번호):
+// 새 규칙은 범위 시작에 유효한 것(그 자리 또는 앞)만 세우고 범위 뒤의 부호를 끌어오지 않는다(예전 시험지는 범위 뒤 p2 의 부호가 끌려오는 것에 기댔다 — 샘플 20 의 결함과 같은 길)
+function example(at0 = 2) {
+  const src = loadDoc(makeAgency('A').bytes); const sec = src.sections[0]; const p2 = sec.bodyParas[at0];
   const at = sec.xml.indexOf('>', sec.xml.indexOf('<hp:run', p2.start)) + 1;
   sec.load(sec.xml.slice(0, at) + PN + sec.xml.slice(at));
   return src;
@@ -54,7 +56,7 @@ test('넣은 범위가 예시의 쪽 번호 부호를 품으면 그 자리 그�
 });
 
 test('쪽 번호를 바꿔야 하는데 첫 문단이 표를 품으면 그 표 첫 칸의 첫 문단 맨 앞', () => {
-  const src = example(); const d = target(false);
+  const src = example(0); const d = target(false);   // [hwpx-cowork] 2026-12-19 L1 — 예시 쪽 번호는 범위(p1) 앞 p0(그 자리에 유효한 것)
   editPageLayout(d, [{ op: 'insert_document', after: 's0/p1', attachment_id: 'a', from: 's0/p1', to: 's0/p1', new_section: true }], { agencySkill: true, documentOf: () => src });
   const sec = d.sections[1];
   assert.equal(count(sec.xml), 1);

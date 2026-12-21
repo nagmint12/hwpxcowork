@@ -90,8 +90,9 @@ export class LayoutChecker {
     this.running.timer.unref?.();
     if (job.kind === 'tighten' || job.kind === 'paraPages') { w.postMessage({ job: n, kind: job.kind, ...job.input }); return; }
     // 바이트는 복사해 보낸다(넘기면 — transfer — 호출자의 버퍼가 비게 된다)
+    // [hwpx-cowork] 2026-12-21 headsOnly(지정 서식 예시를 재는 표지 — server/page-estimate.js exampleLooks)도 넘긴다: 빠져 있어 예시의 홀로 남은 제목·좁은 칸 줄 바뀜·배경 그림 칸 여유를 재지 못했다(예시와 같은 꼴 빼기가 늘 빈 셈)
     // ops·covered(2026-11-17 server/page-estimate.js — 큰 문서의 구조 op 반영·가려진 쪽)는 그대로 넘긴다, sparsePlan(2026-12-11 새로 생긴 거의 빈 쪽을 당기는 안 — layout-worker.js sparsePlans)도
-    w.postMessage({ job: n, kind: 'pages', sparseBelow: job.sparseBelow ?? null, docs: job.docs.map((d) => ({ ...(d.file ? { file: d.file } : { bytes: d.bytes }), ...(d.ops ? { ops: d.ops } : {}), ...(d.covered ? { covered: true } : {}), ...(d.sparsePlan ? { sparsePlan: d.sparsePlan } : {}) })) });
+    w.postMessage({ job: n, kind: 'pages', sparseBelow: job.sparseBelow ?? null, docs: job.docs.map((d) => ({ ...(d.file ? { file: d.file } : { bytes: d.bytes }), ...(d.ops ? { ops: d.ops } : {}), ...(d.covered ? { covered: true } : {}), ...(d.sparsePlan ? { sparsePlan: d.sparsePlan } : {}), ...(d.headsOnly ? { headsOnly: true } : {}) })) });
   }
 
   _finishEstimate(job, m) {

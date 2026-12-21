@@ -120,7 +120,22 @@ impl TypesetEngine {
             table.common.text_wrap,
             crate::model::shape::TextWrap::TopAndBottom
         ) && (layout_engine.row_has_plain_line_units(table, r, styles)
-            || crate::renderer::typeset::is_reparsed_single_column_cell_split_row(table, r));
+            || crate::renderer::typeset::is_reparsed_single_column_cell_split_row(table, r)
+            // [hwpx-cowork] 2026-12-20 E-float: 칸 안 글자처럼 표(통째 유닛)가 든 글줄 칸도 같은 물리 하단(`row_has_inline_table_line_units`)
+            // — 남은 내용이 이 쪽에 다 들지 않아 내용으로 나뉘는 행(비끝 조각)만. 내용이 다 드는 끝 조각은 종전 예산 그대로다: 18-2(처음부터
+            // 조판) 문단 307 표(칸 선언 116470 > 두 조각)의 끝 조각에 101 을 빼면 선언 남은 몫 ~100 HU 가 빈 셋째 조각이 되어 뒤 문단이
+            // 667 HU 내려갔다(한/글은 두 조각, 뒤 문단 쪽 맨 위).
+            || (layout_engine.row_has_inline_table_line_units(table, r, styles)
+                && consumed
+                    + cs_before
+                    + layout_engine.row_cut_content_height(
+                        table,
+                        r,
+                        if r == cursor_row { start_cut } else { &[] },
+                        &[],
+                        styles,
+                    )
+                    > v.avail_for_rows));
         // [hwpx-cowork]. 한/글 noAdjust 칸은 선언 최소가 있어도 글줄은
         // 내용 하단으로 검사한다. 1101HU에 이월, 1102HU에 수용하며 빈 띠는 별도다.
         let strict_content = plain_body_band
@@ -2180,7 +2195,19 @@ impl TypesetEngine {
             }
             false
         })();
+        // [hwpx-cowork] 2026-12-20 E-float: 넘겨받은 남은 행 상자를 이어받은 재조판 행이 이 쪽에서 또 나뉘면 그 조각 상자는 내용이 아니라
+        // 첫 조각과 같은 쪽 끝 상자다 — 아래 '재조판 행의 앞 상자' 갈래가 min(넘겨받은 남은 몫, 쪽 끝까지)으로 정한다(여기서 내용으로
+        // 닫지 않는다). 한/글 2022 실측(E3 시험지 e3split2, 세 쪽에 걸친 1×1 칸 선언 158400): 가운데 조각 상자 = 쪽 끝까지(상자 0·줄 간격
+        // 160%: 65381 HU), 끝 조각 = 선언 − 두 상자. 엔진 종전 가운데 = 내용 64742 → 끝 조각 +636 HU.
+        let carried_reflow_frame_below = owns_plain_row_frame
+            && !keep_scanning
+            && end_row_height_override.is_none()
+            && split_block_start.is_none()
+            && end_row == scan_start_row + 1
+            && scan_start_row == cursor_row
+            && layout_engine.row_uses_reflow_physical_frame(table, cursor_row);
         if start_row_height_override.is_some()
+            && !carried_reflow_frame_below
             && split_end_limit > 0.0
             && end_row == cursor_row + 1
             && (layout_engine.row_uses_reflow_physical_frame(table, cursor_row)

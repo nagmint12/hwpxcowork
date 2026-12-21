@@ -14,8 +14,13 @@ import { EngineError, quote } from '../errors.js';
 import { roleMark } from './draft.js';
 import { roleEvidence, paragraphEvidence, pickSameLook, textKind } from './same-look.js';
 import { diagramTables, diagramOf, diagramOutline } from './diagram-table.js';   // [hwpx-cowork] 2026-12-14 도식 표
+import { pageCodeIndex, pageChangesAt, pageSetupAt } from './page-codes.js';   // [hwpx-cowork] 2026-12-19 L1 쪽 설정 구간
+import { controlChildren } from '../section-controls.js';   // [hwpx-cowork] 2026-12-19 L1 N1·N2 여러 문단에 걸친 누름틀
+import { headerTextSlots } from '../codes.js';   // [hwpx-cowork] 2026-12-20 H1 머리말·꼬리말 글 줄
 
-export const FRAME_VERSION = 1;
+// [hwpx-cowork] 2026-12-20 S1 판 2 — 문단 머리·줄 나눔 설정·문단 테두리가 역할 스타일과 다른 글 문단을 범위 넣기로 적는다(paraBeyondFormat).
+// 판 1 로 저장된 frame.json 은 server/agency-frame.js 가 읽을 때 지금 엔진으로 다시 짓는다(AI 가 붙인 영역 이름·차례가 같을 때만 — 묶음은 고쳐 쓰지 않는다)
+export const FRAME_VERSION = 2;
 export const FRAME_RESOURCE = 'agency/frame.json';
 const EXAMPLE = 'agency/example.hwpx';
 const AFTER = 's0/p0';
@@ -138,6 +143,14 @@ function fillItems(ref, p, lookOf, missed = null) {
   const t = text.trim();
   if (!t) return [];
   if (/^\{\{[^{}]+\}\}$/u.test(t)) return [{ find: t, with: t }];
+  // [hwpx-cowork] 2026-12-19 L1 — 누름틀(칸 자리)이 든 문단: 자리 표시({{이름}})는 자리 줄로, 자리 밖 글만 바꾸기 줄로. 자리까지 덮는 바꾸기 줄(whole·find)은
+  // 누름틀 안 글을 지워 그 자리가 못 채운 자리(○○○)가 되었다(샘플 01 — 예시 답변을 그대로 내도 {{채용기관}} 이 ○○○)
+  const marks = [...new Set(text.match(/\{\{[^{}]+\}\}/gu) || [])];
+  if (marks.length && Section.fieldCtrls(p).some((a) => a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') === 'CLICK_HERE')) {
+    const out = marks.map((m) => ({ find: m, with: m }));
+    for (const piece of new Set(text.split(/\{\{[^{}]+\}\}|\n/u).map((x) => x.trim()).filter(Boolean))) if (countOf(text, piece) === 1) out.push({ op: 'replace', at: ref, find: piece, with: piece });
+    return out;
+  }
   const segs = shapeSegments(p, lookOf);
   const shapes = new Set(segs.filter((s) => s.text.trim()).map((s) => s.id));
   const whole = [{ op: 'replace', at: ref, whole: true, with: text }];
@@ -186,15 +199,102 @@ function collectItems(doc, cat) {
       let f; try { f = inspectFormatting(doc, p.ref, { fingerprint: false }); } catch { f = null; }
       const objects = objectsOf(doc, sec, p, tablesByRef, diagramsByTop);
       const lead = first; first = false;
-      const copy = lead || p.anchors.length > 0 || text.includes('\n') || !f;
+      // [hwpx-cowork] 2026-12-19 L1 — 단 나누기(columnBreak)가 걸린 문단도 예시 XML 그대로(insert 의 format 은 단 나누기를 적지 못한다 — 샘플 19)
+      // [hwpx-cowork] 2026-12-19 L1 — 빈칸만 든 문단('  ')도 예시 XML 그대로(빈 줄 역할로 적으면 빈칸·줄 간격이 예시와 달라진다 — 샘플 30 신청서의 빈칸 줄)
+      const copy = lead || p.anchors.length > 0 || text.includes('\n') || !f || !!f?.columnBreak || (text !== '' && !text.trim());
       const pi = refNo(p.ref)?.[1] ?? items.length;
-      items.push({ si, pi, ref: p.ref, p, text, copy, blank: !text.trim() && !objects, objects, lead, pageBreak: !!f?.pageBreak, f,
+      items.push({ si, pi, ref: p.ref, p, secRef: sec, text, copy, blank: !text && !objects, objects, lead, pageBreak: !!f?.pageBreak, f,
         style: f ? styleName.get(String(f.styleId)) || '' : '', mark: markOf(text), lead_n: leadSpaces(text), ...(autoHead(f) ? { autoHead: true } : {}) });
     }
   });
   return items;
 }
 
+/**
+ * [hwpx-cowork] 2026-12-19 L1 N1·N2 — 여러 본문 문단에 걸친 필드(누름틀 등 — 메모 빼고): 시작과 끝이 다른 본문 문단이면 [시작 항목 차례, 끝 항목 차례].
+ * 예시 답변이 그 사이를 글 넣기·다른 범위로 자르면 범위 넣기가 짝 없는 필드 표지를 걷어 누름틀이 사라지고(05·04·23) 칸 자리 검사가 거절했다(07 FIELD_SCOPE — 문단 11개 빠짐)
+ */
+function fieldSpans(items, doc = null) {
+  const begins = new Map(); const spans = [];
+  // 등록한 칸 자리 누름틀(skill 묶음의 slots — 서버가 연 예시에 agencySlots.fields 로 실린다): 범위 넣기가 그 누름틀 전체를 품어야 넣는다(engine/agency/field-slots.js FIELD_SCOPE).
+  // 자리 정보가 없는 문서(skill 저장 때)는 이름 있는 누름틀을 등록한 자리로 본다
+  const reg = doc?.agencySlots?.fields instanceof Map ? [...doc.agencySlots.fields.keys()].map((k) => String(k).replace(/#c\d+$/, '')) : null;
+  items.forEach((it, i) => {
+    const sec = it.p && it.secRef; if (!sec) return;
+    for (const a of controlChildren(sec, it.p)) {
+      if (a.del) continue;
+      if (a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') !== 'MEMO') begins.set(`${it.si}|${a.innerAttrs?.get('id')}`, { i, named: reg ? reg.includes(it.ref) : !!String(a.innerAttrs?.get('name') || '').trim() });
+      else if (a.inner === 'hp:fieldEnd') {
+        const b = begins.get(`${it.si}|${a.innerAttrs?.get('beginIDRef')}`);
+        // 등록한 칸 자리 누름틀과 짧은 누름틀(세 문단까지)만 — 본문 전체를 감싼 안내 누름틀(05 '이곳을 마우스로 누르고…')은 묶지 않는다
+        // (예시 답변이 통째 범위 하나가 되어 글 넣기 꼴을 잃는다 — 그 안내 누름틀은 빠진다)
+        if (b != null && b.i < i && (b.named || i - b.i <= 2)) spans.push([b.i, i]);
+      }
+    }
+  });
+  return spans;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 H1(H3 에서 넘김) — 본문 여러 문단(넷 이상)을 감싼 누름틀(CLICK_HERE — 예시 본문 전체를 감싼 안내 누름틀)의 시작 → [{ at(시작 문단), to(끝 문단), name }].
+ * fieldSpans 가 묶지 않는 긴 누름틀이다. 틀 보기는 그 영역에 사실 한 줄을 싣는다(server/agency-frame.js) — 그 첫 문단을 범위 넣기로 옮기면 누름틀이 남는다
+ * (engine/agency/snippet.js 가 시작만 든 범위는 범위 끝에서 닫는다 — H3), 글 넣기로 바꿔 쓰면 누름틀은 없다(실제 AI 07)
+ */
+export function longClickHereStarts(doc) {
+  const out = [];
+  doc.sections.forEach((sec, si) => {
+    const begins = new Map();
+    sec.bodyParas.forEach((p, pi) => {
+      if (!Section.visibleParagraph(p)) return;
+      for (const a of controlChildren(sec, p)) {
+        if (a.del) continue;
+        if (a.inner === 'hp:fieldBegin' && a.innerAttrs?.get('type') === 'CLICK_HERE') begins.set(a.innerAttrs?.get('id'), { pi, ref: p.ref, name: String(a.innerAttrs?.get('name') || '').trim() });
+        else if (a.inner === 'hp:fieldEnd') {
+          const b = begins.get(a.innerAttrs?.get('beginIDRef'));
+          if (b && pi - b.pi > 2) out.push({ at: b.ref, to: p.ref, ...(b.name ? { name: b.name } : {}) });
+        }
+      }
+    });
+  });
+  return out;
+}
+/** [hwpx-cowork] 2026-12-19 L1 N4 — 글이 든 조각 가운데 한글 칸 밖 언어별 글꼴이 base(역할 스타일 글자 모양)와 다른 것이 있는가 */
+function slotFontsDiffer(f, base) {
+  const want = base?.fonts; if (!want) return false;
+  return (f?.runs || []).some((r) => String(r.text || '').trim() && r.char?.fonts && Object.keys(want).some((k) => k !== 'hangul' && (r.char.fonts[k] ?? null) !== (want[k] ?? null)));
+}
+/**
+ * [hwpx-cowork] 2026-12-20 S1 — 글 문단의 문단 모양 가운데 insert 의 format 이 적지 못하는 값(server/format-schema.js ParagraphFormatSchemaV2 밖:
+ * 문단 머리 — 자동 번호·글머리·개요 · 줄 나눔 설정의 다음 문단과 함께·문단 보호·외톨이 줄 · 보이는 문단 테두리·배경)이 역할 스타일의 문단 모양과 다른가 → 다른 것의 이름들.
+ * 학습(engine/agency/style-from.js applyRoleStyles)은 문단 머리 등이 스타일과 다른 역할 문단의 문단 모양을 그대로 남기는데(다른 꼴 — 영수증 알림),
+ * 그 문단을 역할 스타일 + format 으로 적으면 남긴 값이 빠졌다(실제 AI 재시험 18: 「표 제목」 역할의 s0/p595 가 문단 번호 1수준 — 되살린 문서에서 번호가 사라짐)
+ */
+function paraShapeSig(doc, id, memo) {
+  const k = String(id ?? '');
+  if (memo.has(k)) return memo.get(k);
+  const x = doc.header.block('paraPr', id) || '';
+  const tag = (name) => new RegExp(`<${name}\\b[^>]*/?>`).exec(x)?.[0] || '';
+  const av = (t, n) => new RegExp(`\\s${n}="([^"]*)"`).exec(t)?.[1] ?? '';
+  const h = tag('hh:heading'); const type = av(h, 'type') || 'NONE';
+  const heading = type === 'NONE' ? 'NONE' : `${type}|${av(h, 'idRef')}|${av(h, 'level')}`;
+  const bs = tag('hh:breakSetting');
+  const on = (n) => (['1', 'true'].includes(av(bs, n)) ? '1' : '0');
+  const breaks = `${on('keepWithNext')}${on('keepLines')}${on('widowOrphan')}`;
+  // 테두리·배경은 보이는 것만(모든 변 NONE·면 없음은 '없음' — 기본 테두리 번호만 다른 문단 모양을 다르다고 하지 않는다, engine/agency/fidelity.js 와 같은 판단)
+  const br = tag('hh:border'); const bf = doc.header.block('borderFill', av(br, 'borderFillIDRef')) || '';
+  const lines = [...bf.matchAll(/<hh:(left|right|top|bottom)Border\b[^>]*>/g)].map((m) => `${m[1]}:${av(m[0], 'type')}:${av(m[0], 'width')}:${av(m[0], 'color')}`);
+  const face = av(/<hc:winBrush\b[^>]*>/.exec(bf)?.[0] || '', 'faceColor');
+  const visible = lines.some((l) => !/:NONE:/.test(l)) || (face && face.toLowerCase() !== 'none') || /<hc:(?:imgBrush|gradation)\b/.test(bf);
+  const border = visible ? `${lines.join(',')}|${face}|${['offsetLeft', 'offsetRight', 'offsetTop', 'offsetBottom', 'connect', 'ignoreMargin'].map((n) => av(br, n)).join('/')}` : 'NONE';
+  const sig = { heading, breaks, border };
+  memo.set(k, sig);
+  return sig;
+}
+const PARA_BEYOND_WORDS = { heading: '문단 머리', breaks: '줄 나눔 설정', border: '문단 테두리' };
+function paraBeyondFormat(doc, f, role, memo) {
+  if (!f || role?.paraPrId == null || f.paraPrId == null || String(f.paraPrId) === String(role.paraPrId)) return [];
+  const a = paraShapeSig(doc, f.paraPrId, memo); const b = paraShapeSig(doc, role.paraPrId, memo);
+  return Object.keys(PARA_BEYOND_WORDS).filter((k) => a[k] !== b[k]);
+}
 /** 글이 가장 많은 조각의 글자 모양 */
 function dominantChar(f) {
   let best = null; let n = -1;
@@ -213,7 +313,7 @@ function roleTable(doc, cat, roles, items, { heads = null } = {}) {
   const table = new Map();
   for (const r of roles || []) {
     const st = byName.get(r.name); if (!st) continue;
-    table.set(r.name, { name: r.name, blank: !!r.blank, char: chars.get(String(st.charPrId)) || null, para: paras.get(String(st.paraPrId)) || null, marks: new Map(), leads: new Map(), sections: new Set(), count: 0, samples: [] });
+    table.set(r.name, { name: r.name, blank: !!r.blank, char: chars.get(String(st.charPrId)) || null, para: paras.get(String(st.paraPrId)) || null, paraPrId: st.paraPrId ?? null, marks: new Map(), leads: new Map(), sections: new Set(), count: 0, samples: [] });
   }
   for (const it of items) {
     const r = table.get(it.style); if (!r || r.blank || !it.text.trim()) continue;
@@ -294,6 +394,29 @@ function blankItem(it, roles) {
   return { item: out, size: Number.isFinite(size) ? round(size) : null, style: hit?.name || null };
 }
 
+/** [hwpx-cowork] 2026-12-19 문단 안 머리말·꼬리말 글의 칸 자리 표시({{이름}}) */
+function runningSlots(p, out = new Set()) {
+  for (const c of p.children || []) {
+    if (c.container === 'hp:header' || c.container === 'hp:footer') for (const m of Section.text(c, 'final').match(/\{\{[^{}]+\}\}/gu) || []) out.add(m);
+    runningSlots(c, out);
+  }
+  return out;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 H1 — 본문 문단 p(와 그 칸 안 문단)가 가진 머리말·꼬리말의 글 → fill 의 부호 고치기 줄 [{op:'code', action:'update', code, text}].
+ * 쓰는 AI 는 text 만 바꾸고, 서버는 예시 머리말의 꼴(문단 모양·글자 모양·탭 자리)에 글 자리만 바꾼다(engine/codes.js headerTextSlots·headerSlotEdits —
+ * 그대로 내면 바뀌는 것이 없다). 실제 AI 재시험 18: 이 줄이 없어 AI 가 장마다 머리말을 스스로 고쳤고, 서버가 '머리말' 스타일 새 문단으로 써서
+ * 홀수 쪽 장 이름이 회색 탭 밖(왼쪽 위)에 찍혔다. 칸 자리({{이름}})가 든 머리말은 바꾸기 줄(runningSlots)이 맡는다.
+ * 구역 첫 문단(p0)은 부르는 쪽이 뺀다(그 머리말 글은 범위 넣기가 예시 글 그대로 옮긴다 — 위 runningSlots 와 같은 까닭). 예전 frame.json 은 server/agency-frame.js 가 읽을 때 같은 줄을 보충한다
+ */
+export function headerFillLines(sec, p) {
+  const out = [];
+  for (const q of [p, ...nestedOf(p)]) for (const h of headerTextSlots(sec, q)) {
+    if (/\{\{[^{}]+\}\}/u.test(h.text)) continue;
+    out.push({ op: 'code', action: 'update', code: `${q.ref}#c${h.k}`, text: h.text });
+  }
+  return out;
+}
 /** 개체·부호 문단 묶음 → insert_document op(예시 XML 그대로 + 안 글마다 fill) */
 function copyOp(group, lookOf, missed = null) {
   const op = { op: 'insert_document', after: AFTER, resource: EXAMPLE, from: group[0].ref, to: group.at(-1).ref };
@@ -303,7 +426,13 @@ function copyOp(group, lookOf, missed = null) {
   for (const it of group) {
     fill.push(...fillItems(it.ref, it.p, lookOf, missed));
     for (const n of nestedOf(it.p)) fill.push(...fillItems(n.ref, n, lookOf, missed));
+    // [hwpx-cowork] 2026-12-19 L1 — 범위 안 머리말·꼬리말의 칸 자리({{이름}})도 fill 한 줄로(그 자리를 새 글로 바꾸는 줄 — 줄이 없으면 못 채운 자리로 ○○○ 가 되어
+    // 예시 답변을 그대로 내도 머리말 글이 예시와 달랐다: 18 짝수 쪽 머리말 {{문서 제목}})
+    // 구역 첫 문단(본문 p0)의 머리말 글은 칸 자리 채우기 범위 밖이라(engine/agency/snippet.js snippetParagraph — 예시 글 그대로 옮긴다) 줄을 싣지 않는다
+    if (it.pi !== 0) for (const m of runningSlots(it.p)) if (!fill.some((x) => x.find === m)) fill.push({ find: m, with: m });
   }
+  // [hwpx-cowork] 2026-12-20 H1 — 범위 안 머리말·꼬리말의 글 줄(headerFillLines) — 본문 줄(at 이 그 문단 안 주소) 뒤에 둔다: 머리말 안 문단 수가 바뀌어도 앞 줄의 주소는 그대로
+  for (const it of group) if (it.pi !== 0) for (const line of headerFillLines(it.secRef, it.p)) if (!fill.some((x) => x.op === 'code' && x.code === line.code)) fill.push(line);
   if (fill.length) op.fill = fill;
   return op;
 }
@@ -478,22 +607,43 @@ export function paragraphLevels(doc) {
  * @param opts.regions AI 가 정한 0수준 영역 [{ from, name, note?, optional?, varies?, repeat? }] — 없으면 서버가 고른 자를 곳
  * @returns { version, example, sections, setup, regions:[{ n, name, from, to, section, start, note?, optional?, varies?, repeat?, levels, flow, stats, ops }], notes }
  */
-export function buildFrame(doc, { roles = [], regions = null } = {}) {
+// [hwpx-cowork] 2026-12-20 S1 asSaved = skill 저장 때와 같은 조건(저장할 예시 사본에는 자리 정보 agencySlots 가 없다 — fieldSpans 가 이름 있는 누름틀을 등록한 자리로 본다).
+// 판이 낮은 틀을 읽을 때 다시 짓는 길(server/agency-frame.js supplementFramePages)이 저장 때 지은 ops 와 같게 — 서버가 연 예시에는 자리 정보가 실려 있다
+// [hwpx-cowork] 2026-12-21 S-num stamped = 예시가 역할 스타일을 입힌 예시인가(skill 묶음 manifest.rolesApplied — server/agency-skill.js). true/false 를 주면 그대로,
+// 주지 않으면(그 표시가 없는 예전 묶음) 예전 판정 그대로(역할 스타일 글 문단이 절반 넘음)
+export function buildFrame(doc, { roles = [], regions = null, asSaved = false, stamped: stampedGiven = null } = {}) {
   const cat = formattingCatalogReadOnly(doc);
   const items = collectItems(doc, cat);
   if (!items.length) return { version: FRAME_VERSION, example: EXAMPLE, sections: doc.sections.length, setup: [], regions: [], notes: ['본문 문단이 없습니다'] };
+  items.forEach((it, i) => { it.idx = i; });   // [hwpx-cowork] 2026-12-19 항목 차례(여러 문단 누름틀 범위)
   const rt = roleTable(doc, cat, roles, items, { heads: regions?.length ? new Set(regions.map((r) => r.from)) : null });
   const lookOf = lookTable(cat);
   const bodySize = bodySizeOf(items);
+  // [hwpx-cowork] 2026-12-19 L1 — 학습이 예시 문단에 역할 스타일을 입힌 예시(글 문단의 절반 넘게 역할 스타일 — 12-14 부터의 학습)면 역할 스타일이 없는 글 문단은
+  // 학습이 일부러 남긴 것(역할 밖 — 넓히지 않는 역할·꼴이 다른 문단)이라 꼴로 역할을 짐작하지 않고 예시 문단을 그대로 옮긴다(18: 바탕글 문단 34개가 역할 스타일로 적혀 예시와 달랐다).
+  // 예전 학습(역할 스타일을 입히지 않은 예시)은 예전대로 가장 가까운 역할(nearestRole)
+  const textItems = items.filter((it) => !it.blank && it.text.trim() && it.f);
+  // [hwpx-cowork] 2026-12-21 S-num — 절반 판정은 peers 를 적게 준 학습(서버 초안 학습 02·08·18-2)에서 틀려 학습이 입힌 예시인데도 역할을 짐작했다 — 표시가 있으면 표시대로
+  const stamped = typeof stampedGiven === 'boolean' ? stampedGiven : textItems.length > 0 && textItems.filter((it) => { const r = rt.table.get(it.style); return r && !r.blank; }).length * 2 > textItems.length;
+  const paraSigs = new Map();
   for (const it of items) {
     if (it.blank || !it.text.trim() || !it.f) continue;
     const tagged = rt.table.get(it.style);
-    it.role = tagged && !tagged.blank ? tagged : nearestRole(it, rt);
+    it.role = tagged && !tagged.blank ? tagged : stamped ? null : nearestRole(it, rt);
     it.rank = rankOf(it, bodySize);
     // 역할 스타일이 없는 글 문단은 예시 문단을 그대로 옮긴다(스타일 없이 넣은 새 문단은 앞 문단의 모양을 이어받아 예시와 달라진다 — 되살리기 시험: 밑줄·왼쪽 여백)
     if (!it.role && !it.copy) { it.copy = true; it.noRole = true; }
+    // [hwpx-cowork] 2026-12-19 L1 N4 — 글 조각의 언어별 글꼴(한글 밖 영문·한자·일어·외국어·기호·사용자 칸)이 역할 스타일과 다르면 예시 문단을 그대로 옮긴다:
+    // insert 의 char 는 글꼴 하나(font — 한글 칸)만 적을 수 있어, 스타일로 다시 쓴 문단의 영문·한자 글꼴이 예시와 달라졌다(기관 서식 샘플 03·06·08·17·18·22·30 — 57건)
+    else if (it.role && !it.copy && slotFontsDiffer(it.f, it.role.char)) { it.copy = true; it.slotCopy = true; }
+    // [hwpx-cowork] 2026-12-20 S1 — 문단 머리(자동 번호·글머리)·줄 나눔 설정·문단 테두리가 역할 스타일과 다른 글 문단도 예시 문단을 그대로 옮긴다(paraBeyondFormat 주석)
+    else if (it.role && !it.copy) { const why = paraBeyondFormat(doc, it.f, it.role, paraSigs); if (why.length) { it.copy = true; it.paraCopy = why; } }
   }
   const notes = [];
+  // [hwpx-cowork] 2026-12-19 L1 N1·N2 — 여러 본문 문단에 걸친 필드(누름틀)의 문단들은 한 범위 넣기로(예시 XML 그대로 — fieldSpans 주석). inSpan = 범위의 둘째 항목부터(앞과 끊지 않는다)
+  const spans = fieldSpans(items, asSaved ? null : doc);
+  const inSpan = new Set();
+  for (const [a, b] of spans) for (let i = a; i <= b; i++) { if (!items[i].copy) { items[i].copy = true; items[i].fieldCopy = true; } if (i > a) inSpan.add(i); }
   const indexOfRef = new Map(items.map((it, i) => [it.ref, i]));
   // 자를 곳
   let cuts;
@@ -516,6 +666,32 @@ export function buildFrame(doc, { roles = [], regions = null } = {}) {
     cuts.sort((a, b) => a.index - b.index);
   } else cuts = autoCuts(items, bodySize);
   if (!cuts.length || cuts[0].index > 0) cuts.unshift({ index: 0, ref: items[0].ref, why: '문서 시작' });
+  // [hwpx-cowork] 2026-12-19 L1 쪽 설정 구간(사용자 지시 — 한/글 문서는 머리말·꼬리말·쪽 번호 시작이 쪽 구간마다 다를 수 있다, 그런 구간은 영역으로 나눈다):
+  // 머리말·꼬리말·쪽 번호 위치가 앞에서 이어지던 것과 다르게 놓이거나 쪽 번호가 새로 시작하는 문단(engine/agency/page-codes.js pageChangesAt)은 영역 경계다.
+  // AI 가 준 영역 안에 그런 자리가 있으면 서버가 경계를 더한다 — AI 가 준 영역(이름·note·optional·varies·repeat)은 앞 조각이 그대로 갖고, 더한 영역은 named:false · added:'쪽 설정'
+  const pageIndex = pageCodeIndex(doc);
+  {
+    const have = new Set(cuts.map((c) => c.index));
+    items.forEach((it, i) => {
+      if (have.has(i)) return;
+      const changes = pageChangesAt(doc, it.si, it.pi, { index: pageIndex });
+      if (changes.length) cuts.push({ index: i, ref: it.ref, why: `쪽 설정이 바뀜(${changes.join(' · ')})`, page: true });
+    });
+    cuts.sort((a, b) => a.index - b.index);
+    // [hwpx-cowork] 2026-12-19 L1 N2 — 자를 곳이 여러 문단에 걸친 필드 안이면 그 필드가 끝난 다음 문단으로 옮긴다(겹치면 앞 것을 남긴다)
+    if (spans.length) {
+      const moved = [];
+      for (const c of cuts) { const sp = spans.find(([a, b]) => c.index > a && c.index <= b); if (!sp) continue; moved.push(`${c.ref}→${items[sp[1] + 1]?.ref ?? '(끝)'}`); c.index = sp[1] + 1; c.ref = items[c.index]?.ref; }
+      const seen = new Set();
+      for (let k = cuts.length - 1; k >= 0; k--) if (cuts[k].index >= items.length) cuts.splice(k, 1);
+      cuts.sort((a, b) => a.index - b.index || Number(!!b.spec) - Number(!!a.spec));
+      for (let k = 0; k < cuts.length; k++) { if (seen.has(cuts[k].index)) { cuts.splice(k, 1); k--; } else seen.add(cuts[k].index); }
+      if (moved.length) notes.push(`여러 문단에 걸친 누름틀 안에 있던 영역 경계 ${moved.length}곳을 그 누름틀 뒤로 옮겼다(${moved.slice(0, 4).join(' · ')}${moved.length > 4 ? ' …' : ''}) — 누름틀이 든 문단들은 한 범위 넣기로 옮긴다`);
+    }
+    // 더한 조각은 그것을 품었던 AI 영역의 표지(optional·varies·repeat)를 함께 갖는다(part_of = 그 영역 이름) — 생략 가능한 영역을 반만 빼지 않게
+    let owner = null;
+    for (const c of cuts) { if (c.spec) owner = c.spec; else if (c.auto) owner = null; else if (c.page && owner) c.inherit = owner; }
+  }
 
   const out = [];
   let noRole = 0; const noRoleRefs = [];
@@ -534,7 +710,7 @@ export function buildFrame(doc, { roles = [], regions = null } = {}) {
     for (const it of list) {
       if (it.copy) {
         // 이어진 개체·부호 문단은 한 범위로 — 구역 첫 문단·쪽 나눔 문단은 새 범위의 처음
-        if (group.length && (it.lead || it.pageBreak || it.pi !== group.at(-1).pi + 1)) closeGroup();
+        if (group.length && !inSpan.has(it.idx) && (it.lead || it.pageBreak || it.pi !== group.at(-1).pi + 1)) closeGroup();   // [hwpx-cowork] 2026-12-19 N1 — 여러 문단 누름틀 안은 끊지 않는다
         group.push(it);
         if (it.objects) { stats.blocks++; stats.tables += it.objects.tables; stats.figures += it.objects.pictures; }
         if (it.blank) stats.blanks++;
@@ -558,16 +734,29 @@ export function buildFrame(doc, { roles = [], regions = null } = {}) {
     const auto = firstTextOf(list);
     const first = list[0];
     out.push({
-      n: k + 1, name: clip(spec.name || auto || `영역 ${k + 1}`, NAME_MAX), ...(spec.name ? { named: true } : {}), from: first.ref, to: list.at(-1).ref, section: first.si,
+      n: k + 1, name: clip(spec.name || auto || `영역 ${k + 1}`, NAME_MAX), ...(spec.name ? { named: true } : cut.page ? { named: false, added: '쪽 설정' } : {}), from: first.ref, to: list.at(-1).ref, section: first.si,
       start: first.lead ? 'section' : first.pageBreak ? 'page' : null,
       ...(cut.why ? { why: cut.why } : {}),
       ...(spec.note ? { note: String(spec.note) } : {}), ...(spec.optional ? { optional: true } : {}), ...(spec.varies ? { varies: true } : {}), ...(spec.repeat ? { repeat: true } : {}),
+      ...(cut.inherit ? { part_of: clip(cut.inherit.name || '', NAME_MAX), ...(cut.inherit.optional ? { optional: true } : {}), ...(cut.inherit.varies ? { varies: true } : {}), ...(cut.inherit.repeat ? { repeat: true } : {}) } : {}),
       levels: [...levels.values()].sort((a, b) => a.level - b.level || b.count - a.count),
       flow, stats, ops, ...(diagrams.length ? { diagrams } : {}),
+      // [hwpx-cowork] 2026-12-19 L1 이 영역 시작에 유효한 쪽 설정(머리말·꼬리말·쪽 번호 위치 — 앞에서 이어지는 것 포함, 쪽 번호 시작·첫 쪽 감추기, 구역 첫 영역이면 용지·여백)과
+      // 그 자리에서 바뀌는 것(changes). 어느 영역부터 써도 그 영역의 첫 예시 범위 넣기가 이 쪽 설정을 세운다(engine/page-layout.js)
+      page: pageSetupAt(doc, first.si, first.pi, { sectionStart: !!first.lead, index: pageIndex }),
     });
   }
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 같은 글이 겹쳐 있어 fill 항목으로 집지 못한 조각(그 조각은 예시 글 그대로 남는다)
   if (missed.length) notes.push(`같은 글이 겹쳐 있어 fill 항목으로 자리를 집지 못한 조각 ${missed.length}개: ${missed.slice(0, 6).join(' · ')}${missed.length > 6 ? ` 외 ${missed.length - 6}개` : ''} — 그 조각은 예시 글 그대로 남는다(바꾸려면 그 문단 fill 에 앞뒤 글까지 넓힌 find 를 더한다)`);
+  const slotCopies = items.filter((it) => it.slotCopy).length;
+  if (slotCopies) notes.push(`언어별 글꼴(영문·한자 등)이 역할 스타일과 다른 글 문단 ${slotCopies}개는 예시 문단을 그대로 옮기는 op(insert_document + fill)로 적었다 — insert 의 char 는 한글 글꼴 하나만 적는다`);
+  // [hwpx-cowork] 2026-12-20 S1 문단 머리·줄 나눔 설정·문단 테두리가 역할 스타일과 다른 글 문단(paraBeyondFormat)
+  const paraCopies = items.filter((it) => it.paraCopy);
+  if (paraCopies.length) {
+    const what = [...new Set(paraCopies.flatMap((it) => it.paraCopy))].map((k) => PARA_BEYOND_WORDS[k]).join('·');
+    const shown = paraCopies.slice(0, 6).map((it) => `${it.ref}(${clip(it.text, 14)} — ${it.role.name})`);
+    notes.push(`${what} 값이 역할 스타일과 다른 글 문단 ${paraCopies.length}개는 예시 문단을 그대로 옮기는 op(insert_document + fill)로 적었다(${shown.join(' · ')}${paraCopies.length > shown.length ? ' …' : ''}) — insert 의 format 은 그 값을 적지 못한다. 그 꼴로 새 글을 쓰려면 그 꼴의 역할을 styles 에 더한다`);
+  }
   if (noRole) notes.push(`역할 스타일이 없는 글 문단 ${noRole}개는 예시 문단을 그대로 옮기는 op(insert_document + fill)로 적었습니다(${noRoleRefs.join(' · ')}${noRole > noRoleRefs.length ? ' …' : ''}) — 그 꼴을 styles 에 역할로 더하면 스타일 이름으로 쓴다`);
   const setup = [{ op: 'styles', import: { resource: EXAMPLE }, apply_now: true }];
   return { version: FRAME_VERSION, example: EXAMPLE, sections: doc.sections.length, setup, regions: out, notes };
@@ -575,7 +764,8 @@ export function buildFrame(doc, { roles = [], regions = null } = {}) {
 
 /** 묶음 manifest·SKILL.md 에 싣는 틀 요약(ops 없이) */
 export function frameSummary(frame) {
-  return { version: frame.version, ...(frame.basis ? { basis: frame.basis } : {}), regions: frame.regions.map(({ ops, flow, ...r }) => ({ ...r, ops: ops.length, fills: ops.reduce((n, o) => n + (o.fill?.length || 0), 0) })) };
+  // [hwpx-cowork] 2026-12-19 page(영역의 쪽 설정)는 frame.json 에만 — manifest 요약에는 싣지 않는다
+  return { version: frame.version, ...(frame.basis ? { basis: frame.basis } : {}), regions: frame.regions.map(({ ops, flow, page, ...r }) => ({ ...r, ops: ops.length, fills: ops.reduce((n, o) => n + (o.fill?.length || 0), 0) })) };
 }
 
 /** 역할 스타일 이름들이 함께 가진 앞머리(skill 이름 — 빈칸으로 끝나는 가장 긴 것). 이름이 둘 이상일 때만 */
@@ -602,7 +792,8 @@ export function frameLines(frame, { compact = false } = {}) {
   const prefix = frameRolePrefix(frame);
   const short = (n) => (prefix && n.startsWith(prefix) ? n.slice(prefix.length) : n);
   const lines = frame.regions.map((r) => {
-    const tags = [r.start === 'section' ? '새 구역' : r.start === 'page' ? '새 쪽' : '', r.optional ? '해당 없으면 뺌' : '', r.varies ? '주제에 따라 이름·수가 바뀜' : '', r.repeat ? '되풀이할 수 있음' : ''].filter(Boolean).join(' · ');
+    // [hwpx-cowork] 2026-12-19 L1 — 머리말·꼬리말·쪽 번호가 바뀌는 영역(첫 영역 빼고)
+    const tags = [r.start === 'section' ? '새 구역' : r.start === 'page' ? '새 쪽' : '', r.optional ? '해당 없으면 뺌' : '', r.varies ? '주제에 따라 이름·수가 바뀜' : '', r.repeat ? '되풀이할 수 있음' : '', r.n > 1 && r.page?.changes?.length ? `쪽 설정 바뀜(${r.page.changes.join(' · ')})` : ''].filter(Boolean).join(' · ');
     const s = r.stats;
     // 이름은 AI 가 붙인 것만 싣는다 — 서버가 붙인 이름(영역의 첫 글)은 예시 글이라 SKILL.md 에 옮기지 않는다(read view='frame' 에서는 보인다)
     const head = `  ${r.n}. ${r.named ? `「${r.name}」` : '(이름 없음)'} ${r.from}${r.to !== r.from ? `~${r.to.replace(/^s\d+\//u, '')}` : ''}${tags ? ` [${tags}]` : ''}`;

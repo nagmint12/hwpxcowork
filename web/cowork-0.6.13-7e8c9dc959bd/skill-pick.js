@@ -54,7 +54,7 @@ export function slashSplit(text, skills) {
 }
 
 /** 기관 서식 학습(기본 제공 b:agency-*)을 이 문서에서 쓸 수 있는가: 기관 서식이 켜졌고 HWPX 이거나 기관 서식을 아는 PPTX */
-export const canLearnAgency = (d) => agencyOn() && (!d?.s?.info?.office || (d.s.info?.kind === 'pptx' && !!d.s.pptxAgency));
+export const canLearnAgency = (d) => agencyOn() && (!d?.s?.info?.office || (d.s.info?.kind === 'pptx' && !!d.s.pptxAgency) || (d.s.info?.kind === 'docx' && !!d.s.docxAgency));
 /** 이 문서에 맞는 skill 인가 — 기관 서식 skill 은 같은 문서 종류만, 기관 서식 기본 제공은 배울 수 있을 때만 */
 export const skillFitsDoc = (k, d) => (!k.agency || (k.agency.format || 'hwpx') === (d?.s?.info?.office ? d.s.info.kind : 'hwpx'))
   && (!String(k.id || '').startsWith('b:agency-') || canLearnAgency(d));
@@ -96,6 +96,8 @@ export const AGENCY_LEARN = 'b:agency-learn';
 const FIND_FORM = '공식 HWP·HWPX 양식이나 작성 사례를 찾아 기관 서식으로 저장해 줘.';
 // [hwpx-cowork] 2026-12-15 PPT 문서에서는 공식 PPTX 양식을 찾는다(서버 pptxSceneGuide('learn') 과 같은 뜻)
 const FIND_FORM_PPTX = '공식 PPTX 발표 양식이나 템플릿을 찾아 기관 서식으로 저장해 줘.';
+// [hwpx-cowork] 2026-12-18 Word 문서에서는 공식 DOCX 양식을 찾는다(서버 docxSceneGuide('learn') 과 같은 뜻)
+const FIND_FORM_DOCX = '공식 DOCX(Word) 양식이나 작성 사례를 찾아 기관 서식으로 저장해 줘.';
 const AGENCY_RELEARN = 'b:agency-relearn';
 // [hwpx-cowork] 2026-12-04 기본 제공 skill 삭제: 빠진 skill 을 부르는 곳(리본 [기관 서식 학습]·고쳐 학습)의 알림 글
 export function removedBuiltinNote(x, fallback) {
@@ -116,7 +118,7 @@ export const SkillOptions = {
     <span v-else class="muted" :title="'배울 예시 = 이 문서' + (ui.learnAtts.length ? ' + 첨부 ' + ui.learnAtts.map((a) => a.name).join(', ') : '')">배울 예시: 이 문서{{ ui.learnAtts.length ? ' + 첨부 ' + ui.learnAtts.length + '개' : '' }}</span>
     <span class="spacer"></span>
     <button type="button" class="mini" title="문서함에서 같은 서식의 문서를 골라 함께 배웁니다" @click="ui.pickerOpen = true">문서함에서 더하기</button>
-    <label class="mini btnlike" title="같은 기관 서식의 예시 파일을 첨부합니다">파일 더하기<input type="file" :accept="ui.pptx ? '.pptx' : '.hwpx,.hwp'" multiple hidden @change="$emit('files', $event)"/></label></div>`,
+    <label class="mini btnlike" title="같은 서식의 예시 파일을 첨부합니다">파일 더하기<input type="file" :accept="ui.pptx ? '.pptx' : ui.docx ? '.docx' : '.hwpx,.hwp'" multiple hidden @change="$emit('files', $event)"/></label></div>`,
 };
 
 /** 문서의 해당 입력 칸에만 선택을 돌려준다. 대화와 AI 작업은 초안·첨부·보내기 경로가 서로 다르다. */
@@ -213,6 +215,8 @@ export function useSkillPicker(d, { draft, field, input, selected, enabled = () 
 
   const canLearn = computed(() => canLearnAgency(d));
   const pptx = computed(() => d.s.info?.kind === 'pptx' && !!d.s.pptxAgency);
+  const docx = computed(() => d.s.info?.kind === 'docx' && !!d.s.docxAgency);
+  const findForm = () => (pptx.value ? FIND_FORM_PPTX : docx.value ? FIND_FORM_DOCX : FIND_FORM);
   const actions = inject('agencyActions', null);
   const tools = computed(() => ({
     hwpx: !d.s.info?.office && !!actions, canLearn: canLearn.value, readOnly: !!d.s.readOnly,
@@ -224,13 +228,13 @@ export function useSkillPicker(d, { draft, field, input, selected, enabled = () 
     return k;
   }
   function startLearn(source) {
-    const k = builtin(AGENCY_LEARN, '기관 서식 학습을 쓸 수 없습니다(서버에서 꺼짐)');
+    const k = builtin(AGENCY_LEARN, '서식 학습을 쓸 수 없습니다(서버에서 꺼짐)');
     if (!k) return;
     if (source !== 'find') { useSkill(k); return; }
     const before = (draft[field] || '').trim();
     attachSkill(k);
     const subject = before && before !== k.starter?.trim() ? before : '기관명과 문서 종류';
-    const form = pptx.value ? FIND_FORM_PPTX : FIND_FORM;
+    const form = findForm();
     setText(subject.includes(form) ? subject : subject + ' ' + form, subject === '기관명과 문서 종류' ? subject.length : 0);
   }
   function relearn(k) {
@@ -261,11 +265,11 @@ export function useSkillPicker(d, { draft, field, input, selected, enabled = () 
   }
   const skillUi = reactive({
     dialog, cfg, skills: compatible, removed, tools, closeSkills, loadSkills, useSkill, startLearn, relearn, skillMacro,
-    docId: d.id, pptx, pickerOpen, addDocs, setText,
+    docId: d.id, pptx, docx, pickerOpen, addDocs, setText,
     prompts: computed(() => draftSkills.value.flatMap((k) => k.agency?.prompts || []).slice(0, 8)),
     learning: computed(() => canLearn.value && draft.skills.some((id) => id === AGENCY_LEARN || id === AGENCY_RELEARN)),
-    finding: computed(() => draft.skills.includes(AGENCY_LEARN) && (draft[field] || '').includes(pptx.value ? FIND_FORM_PPTX : FIND_FORM)),
-    learnAtts: computed(() => (d.s.attachments || []).filter((a) => draft.attachments.includes(a.aid) && (pptx.value ? /\.pptx$/i : /\.hwpx?$/i).test(a.name || ''))),
+    finding: computed(() => draft.skills.includes(AGENCY_LEARN) && (draft[field] || '').includes(findForm())),
+    learnAtts: computed(() => (d.s.attachments || []).filter((a) => draft.attachments.includes(a.aid) && (pptx.value ? /\.pptx$/i : docx.value ? /\.docx$/i : /\.hwpx?$/i).test(a.name || ''))),
   });
   return { skills, byId, pickable, draftSkills, loadSkills, menu, menuItems, composing, pickMenu, onSkillInput, onSkillKey,
     skillUi, openSkills, closeSkills, useSkill, dropSkill, canLearn, startLearn };

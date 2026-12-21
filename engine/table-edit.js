@@ -10,6 +10,8 @@ import { scan, attrs, attr, escapeAttr, escapeText, escapeTextTabs, hpInlineXml,
 import { EngineError, quote, someOf, withWhere } from './errors.js';
 import { CAPTION_SIDES, CAPTION_ALIGNS, captionIn, captionPlaceText, isSideCaption, fitCaptionLastWidth } from './caption-place.js';
 
+import { cellParagraphs as cellTextParas } from './table.js';   // [hwpx-cowork] 2026-12-21 칸 글의 뜻 한 곳(blankCell — '\n' = 칸 안 문단, 줄 구분자 = 문단 안 줄바꿈)
+
 /** 표 XML 지문(되돌리기 전에 그새 바뀌지 않았는지 본다) */
 export const tableHash = (xml) => createHash('sha256').update(String(xml)).digest('hex');
 
@@ -130,8 +132,11 @@ function blankCell(model, src, row, col, rowSpan = 1, colSpan = 1, text = '') {
   const run = /<hp:run\b[^>]*\bcharPrIDRef="(\d+)"/.exec(inner);
   const pOpen = p ? setAttr(setAttr(setAttr(setAttr(p[0], 'id', '0'), 'pageBreak', '0'), 'columnBreak', '0'), 'merged', '0') : '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">';
   // [hwpx-cowork] 넣는 줄·칸의 글(values — 합계 줄처럼 새 줄과 그 칸 글을 한 번에): 옆 칸의 문단·글자 모양 그대로
-  const t = String(text ?? '').replace(/[\r\n]+/g, ' ');
-  const para = `${pOpen}<hp:run charPrIDRef="${run ? run[1] : '0'}"${t ? `><hp:t>${escapeTextTabs(t)}</hp:t></hp:run>` : '/>'}</hp:p>`;
+  // [hwpx-cowork] 2026-12-21 칸 글의 '\n'(과 문단 구분자) = 칸 안 문단 나눔(문단마다 옆 칸의 같은 모양), 줄 구분자 = 문단 안 줄바꿈(hp:lineBreak — hpInlineXml).
+  // 새 표 칸 글과 같은 뜻(engine/table.js cellParagraphs — 12-20 까지는 줄바꿈을 빈칸으로 접었다: 그때 저장된 제안은 서버가 옮긴다 server/service.js _migrateCellBreaks)
+  const charPr = run ? run[1] : '0';
+  const para = cellTextParas(text)
+    .map((t) => `${pOpen}<hp:run charPrIDRef="${charPr}"${t ? `><hp:t>${hpInlineXml(t)}</hp:t></hp:run>` : '/>'}</hp:p>`).join('');
   const kids = src.kids.filter((k) => k.name !== 'hp:subList').map((k) => ({ ...k }));
   const sub = kid(src, 'hp:subList');
   const subXml = sub ? `${subListOpen(src)}${para}</hp:subList>` : `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${para}</hp:subList>`;
@@ -171,6 +176,9 @@ function cellParagraphs(inner) {
   }
   return depth === 0 ? out : null;
 }
+
+/** [hwpx-cowork] 2026-12-21 칸 문단 XML 이 글만 든 문단인가(개체·부호·변경 추적 없음 — 통째로 다시 써도 잃는 것이 없다: server/mcp2/ops.js 의 칸 문단 가르기가 미리 본다) */
+export const plainParagraphXml = (xml) => !NOT_PLAIN.test(String(xml ?? '').replace(COLPR, ''));
 
 /** 칸 문단 하나(가장 바깥 hp:p XML) → { open(여는 태그), runs: [{ charPr, text }](가장 바깥 run 의 글 — 문단 안 개체의 글은 세지 않는다), text, plain(글만 든 문단인가), colPr(단 정의 XML | null) } */
 function paraInfo(xml) {
@@ -953,10 +961,15 @@ export function editTableXml(xml, ops, { header, cellTable = null, cellMake = nu
         captionAdded = true; captionTouched = true; any = true;
       }
       // [hwpx-cowork] 2026-12-10 번호 셈(numbering — none: 표지·결재란 같은 배치용 표가 '[표 n]' 번호를 차지하지 않게, table: 다시 셈). 캡션 있는 표는 그 캡션 번호가 이 셈이라 빼지 않는다
+      // [hwpx-cowork] 2026-12-21 picture: 표 자체를 그림 번호로(사용자 지시 — 그림 둘을 넣은 표를 '그림 n' 으로 세는 문서). 한/글 2022 실측(artifacts/toc-levels-20261221/hangul/m2):
+      // 번호 종류를 바꾸면 그 개체가 새 종류의 차례로 번호를 받고(캡션 없는 개체도 번호를 먹는다), 캡션 자동 번호의 numType 은 그대로 둔다 — 편집기 엔진이 같은 번호를
+      // 보이게 이 표 자신의 캡션 자동 번호 numType 도 새 종류로 맞춘다(캡션 글 '[표' 같은 라벨은 글이라 그대로 — 같은 호출의 replace 로 고친다)
       if (o.numbering != null) {
-        if (!['none', 'table'].includes(o.numbering)) fail('TABLE_SPEC', `${name}: numbering 은 none·table 입니다(받은 ${got(o.numbering)})`);
-        if (o.numbering === 'none' && (captionIn(head) || o.caption != null)) fail('TABLE_SPEC', `${name}: 캡션이 있는 표는 번호 셈을 뺄 수 없습니다(캡션의 [표 n] 이 이 셈이다) — 캡션 없는 배치용 표에 줍니다`);
-        tblOpen = setAttr(tblOpen, 'numberingType', o.numbering === 'none' ? 'NONE' : 'TABLE'); any = true;
+        if (!['none', 'table', 'picture'].includes(o.numbering)) fail('TABLE_SPEC', `${name}: numbering 은 none·table·picture 입니다(받은 ${got(o.numbering)})`);
+        if (o.numbering === 'none' && (captionIn(head) || o.caption != null)) fail('TABLE_SPEC', `${name}: 캡션이 있는 표는 번호 셈을 뺄 수 없습니다(캡션의 [표 n] 이 이 셈이다) — 캡션 없는 배치용 표에 주거나, 표를 그림으로 세려면 numbering:'picture'`);
+        const type = o.numbering === 'none' ? 'NONE' : o.numbering === 'picture' ? 'PICTURE' : 'TABLE';
+        tblOpen = setAttr(tblOpen, 'numberingType', type); any = true;
+        if (type !== 'NONE' && captionIn(head)) head = head.replace(/<hp:caption\b[\s\S]*?<\/hp:caption>/, (seg) => seg.replace(/(<hp:autoNum\b[^>]*\bnumType=")(TABLE|PICTURE)(")/g, `$1${type}$3`));
       }
       if (o.caption_position != null || o.caption_align != null || o.caption_width_mm != null) {
         const cap = captionIn(head);

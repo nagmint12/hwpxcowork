@@ -206,8 +206,9 @@ export function loadConfig(root) {
   const aiSection = obj(cfg.ai);
   const provider = process.env.HWPX_COWORK_AI_PROVIDER || aiSection.provider || 'anthropic';
   const anthropic = ['anthropic', 'claude'].includes(provider);
+  // [hwpx-cowork] 2026-12-21 모델 기본값을 코드에 두지 않는다 — config.ai.model(또는 HWPX_COWORK_AI_MODEL)로 정한다(쓸 수 있는 ID 는 그 키의 모델 목록)
   // effort 기본(medium)은 Claude 만 — OpenAI·Gemini 는 적었을 때만 보낸다(추론이 없는 모델은 reasoning 을 거절한다)
-  cfg.ai = { enabled: false, provider, keyFile: anthropic ? '~/.needs/anthropic_api_key.txt' : null, model: anthropic ? 'claude-opus-5-5' : null, effort: anthropic ? 'medium' : null, maxProposals: 10, ...aiSection, provider };
+  cfg.ai = { enabled: false, provider, keyFile: anthropic ? '~/.needs/anthropic_api_key.txt' : null, model: null, effort: anthropic ? 'medium' : null, maxProposals: 10, ...aiSection, provider };
   if (process.env.HWPX_COWORK_AI_MODEL) cfg.ai.model = process.env.HWPX_COWORK_AI_MODEL;
   // API 연결 방식(direct·baze)·기본 주소·추론 강도 — server/ai.js AI_GATEWAYS
   if (process.env.HWPX_COWORK_AI_GATEWAY) cfg.ai.gateway = process.env.HWPX_COWORK_AI_GATEWAY;

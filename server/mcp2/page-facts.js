@@ -60,16 +60,19 @@ function splitLines(items) {
 export function rawFacts(d) {
   const N = d.pageCount();
   const pages = []; const groups = new Map(); const tables = new Map();
-  const contentOn = [];   // 쪽마다 글·개체가 있는 본문 문단 열쇠
+  const perPage = [];     // [hwpx-cowork] 2026-12-19 쪽마다 { paras, content, body } — orphanHeads 의 입력
   const props = new Map(); const propsOf = (sec, para) => {
     const k = `${sec}/${para}`;
     if (!props.has(k)) { try { props.set(k, JSON.parse(d.getParaPropertiesAt(sec, para))); } catch { props.set(k, null); } }
     return props.get(k);
   };
+  // [hwpx-cowork] 2026-12-19 머리말·꼬리말 안 그림(2차 작성 평가 18번 — 쪽마다 's0/p0(이어짐)'으로 잡혀 새 쪽 시작 표시가 가려졌다): foreignControl
+  const foreign = foreignControl(paraFirsts(d));
   for (let p = 0; p < N; p++) {
     let info = {}; try { info = JSON.parse(d.getPageInfo(p)) || {}; } catch { info = {}; }
     let runs = []; try { runs = JSON.parse(d.getPageTextLayout(p)).runs || []; } catch { runs = []; }
     let all = []; try { all = JSON.parse(d.getPageControlLayout(p)).controls || []; } catch { all = []; }
+    all = all.filter((c) => !foreign(c, p));
     const ctls = bodyControls(all);
     const top = info.headerArea ? info.headerArea.y + info.headerArea.height : (info.marginTop || 0) + (info.marginHeader || 0);
     const bottom = info.footerArea ? info.footerArea.y : (info.height || 0) - (info.marginBottom || 0) - (info.marginFooter || 0);
@@ -117,7 +120,7 @@ export function rawFacts(d) {
       if (g.row == null && meta.row != null) { g.row = meta.row; g.col = meta.col; g.wide = meta.wide; }
       g.items.push({ p, cy: r.y + r.h / 2, h: r.h, x: r.x, text: r.text });
     }
-    contentOn.push(content);
+    perPage.push({ paras: [...paras.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]), content, body });
     pages.push({ shown: info.pageNumber ?? p + 1, sec: info.sectionIndex ?? 0, w: info.width, h: info.height, fill, paras: [...paras.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]), firstLine: clip(firstLine, 40), tables: nt, images: ni, objs, wide });
   }
   // 쪽 첫 문단이 앞 쪽에서 이어졌는지, 쪽 나눔으로 시작했는지
@@ -129,31 +132,97 @@ export function rawFacts(d) {
     if (!pages[p].firstCont && p > 0) pages[p].firstBreak = propsOf(first[0], first[1])?.pageBreakBefore === true;
   }
   // 마지막 줄이 짧은 문단(둘째 줄부터)
-  const short = []; const lineCount = new Map();
+  const short = [];
   for (const g of groups.values()) {
     const lines = splitLines(g.items);
-    if (g.ctl == null) lineCount.set(`${g.sec}/${g.host}`, lines);
     if (lines.length < 2) continue;
     const last = lines.at(-1); const v = chars(visible(last.text));
     if (g.ctl != null && g.wide !== true) continue;   // 좁은 칸은 짧은 끝 줄이 흔하다 — 본문 폭 절반이 넘는 칸만
     if (v.length >= 1 && v.length <= SHORT_LAST) short.push({ page: last.p, sec: g.sec, host: g.host, ctl: g.ctl ?? null, cell: g.cell ?? null, row: g.row ?? null, col: g.col ?? null, text: v.join(''), lines: lines.length });
   }
   // 쪽 맨 아래에 홀로 남은 한 줄 문단(제목 후보 — 제목인지는 주 스레드가 스타일·글로 가린다)
+  // [hwpx-cowork] 2026-12-19 판정은 orphanHeads 한 곳(조판 작업자의 저장 영수증·서식 점검 — server/layout-worker.js — 도 같은 함수)
+  const heads = orphanHeads(perPage, propsOf);
+  return { pages, short, heads, tables: [...tables].flatMap(([k, s]) => [...s].sort((a, b) => a - b).map((ctl) => [...k.split('/').map(Number), ctl])) };
+}
+
+/** [hwpx-cowork] 2026-12-19 구역마다 본문 문단의 첫 쪽(엔진 getPageOfPosition — 거의 0) → [[쪽…] 구역마다] */
+export function paraFirsts(d) {
+  const out = [];
+  for (let s = 0; s < 1000; s++) {
+    const f = [];
+    for (let i = 0; i < 100000; i++) { let r = null; try { r = JSON.parse(d.getPageOfPosition(s, i)); } catch { r = null; } if (!r?.ok) break; f.push(r.page); }
+    if (!f.length) break;
+    out.push(f);
+  }
+  return out;
+}
+/**
+ * [hwpx-cowork] 2026-12-19 머리말·꼬리말(바탕쪽) 안 개체인가 → (control, 쪽) => 참이면 본문 문단의 것으로 세지 않는다.
+ * 엔진은 머리말 글 줄은 paraIdx 0xFFFFFFFF 로 내지만 머리말 안 그림·도형은 그 머리말 문단 번호(대개 0)로 낸다 — 본문 s0/p0 의 개체처럼 보였다(2차 작성 평가 18번).
+ * 본문의 그림·도형·글상자는 제 문단이 놓인 쪽(그 문단의 첫 쪽 ~ 다음 문단의 첫 쪽)에만 있다 — 그 밖의 쪽에 나온 표가 아닌 개체는 머리말·꼬리말 것으로 본다
+ * (쪽 사실표·조판 작업자의 홀로 남은 제목·마지막 쪽 표가 함께 쓴다. 넘길 것: engine/page-controls.js bodyControls 의 다른 쓰임 — 서식이 정한 새 쪽 판정 등)
+ */
+export function foreignControl(firsts) {
+  return (c, p) => {
+    if (c?.type === 'table' || !topLevel(c)) return false;
+    const f = firsts[c.secIdx ?? 0]; if (!f || c.paraIdx >= f.length) return false;
+    const lo = f[c.paraIdx]; const hi = c.paraIdx + 1 < f.length ? f[c.paraIdx + 1] : (firsts[(c.secIdx ?? 0) + 1]?.[0] ?? Infinity);
+    return p < lo || p > hi;
+  };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-19 쪽 하나의 본문 문단·글·개체가 있는 문단·본문 글 조각 — orphanHeads 의 입력(조판 작업자가 쓴다 — rawFacts 와 같은 셈)
+ * → { paras:[[구역, 엔진 문단, charStart]…](차례), content:Set('구역/문단'), body:[글 조각] }
+ */
+export function pageSlice(d, p, foreign = null) {
+  let runs = []; try { runs = JSON.parse(d.getPageTextLayout(p)).runs || []; } catch { runs = []; }
+  let all = []; try { all = JSON.parse(d.getPageControlLayout(p)).controls || []; } catch { all = []; }
+  const ctls = bodyControls(foreign ? all.filter((c) => !foreign(c, p)) : all);
+  const body = runs.filter((r) => r.paraIdx != null && r.paraIdx < HF);
+  const paras = new Map(); addParas(paras, runs, ctls);
+  const content = new Set();
+  for (const c of ctls) if (topLevel(c)) content.add(`${c.secIdx ?? 0}/${c.paraIdx}`);
+  for (const r of body) if (visible(r.text) && r.parentParaIdx == null) content.add(`${r.secIdx ?? 0}/${r.paraIdx}`);
+  return { paras: [...paras.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]), content, body };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-19 쪽 맨 아래에 홀로 남은 한 줄 문단(제목 후보) — 쪽 사실표(read(view='pages'))와 저장 영수증·서식 점검(조판 작업자)이 같은 판정을 쓴다.
+ * perPage[p] = pageSlice 꼴. 조건: 그 쪽의 마지막 글·개체 문단이 그 쪽에서 시작한 한 줄 글이고(앞 쪽에서 이어지지 않음, 다음 쪽에 이어지지 않음), 다음 쪽 첫 내용이 다른 문단, 글 HEAD_MAX 자 이하.
+ * → [{ page(0부터), sec, para(엔진 문단), text, headType, keepWithNext }]
+ */
+export function orphanHeads(perPage, propsOf = () => null) {
   const heads = [];
+  const N = perPage.length;
   for (let p = 0; p + 1 < N; p++) {
-    const order = pages[p].paras.filter((x) => contentOn[p].has(`${x[0]}/${x[1]}`));
-    const L = order.at(-1); if (!L) continue;
-    const lines = lineCount.get(`${L[0]}/${L[1]}`);
-    if (!lines || lines.length !== 1 || lines[0].p !== p) continue;
-    if (L[2] > 0 || (p > 0 && pages[p - 1].paras.some((x) => x[0] === L[0] && x[1] === L[1]))) continue;
-    const next = pages[p + 1].paras.find((x) => contentOn[p + 1].has(`${x[0]}/${x[1]}`));
+    const pg = perPage[p];
+    const L = pg.paras.filter((x) => pg.content.has(`${x[0]}/${x[1]}`)).at(-1); if (!L) continue;
+    if (L[2] > 0 || (p > 0 && perPage[p - 1].paras.some((x) => x[0] === L[0] && x[1] === L[1]))) continue;
+    const nx = perPage[p + 1];
+    const next = nx.paras.find((x) => nx.content.has(`${x[0]}/${x[1]}`));
     if (!next || (next[0] === L[0] && next[1] === L[1])) continue;
+    // [hwpx-cowork] 2026-12-20 다음 글이 서식이 정한 새 쪽(새 구역·'앞에서 쪽 나눔')에서 시작하면 홀로 남은 제목이 아니다 — 흐름 때문에 넘어간 때만 센다.
+    //  (통합 확인: 구역 끝 줄 '3부 본문' 뒤 새 구역 · 샘플 18 결과의 차례 끝 줄·서명 줄 뒤 쪽 나눔이 잡혀 fix 가 그 줄 혼자 한 쪽을 차지하게 권했다.
+    //   진짜 사례(샘플 18 표 제목 「< 선정 심사 기준 >」 뒤 표가 흐름으로 다음 쪽)는 그대로 잡힌다. dropIntendedSparse·tailShort 의 '서식이 정한 새 쪽'과 같은 셈)
+    if (next[0] !== L[0] || propsOf(next[0], next[1])?.pageBreakBefore === true) continue;
+    // [hwpx-cowork] 2026-12-20 다음 쪽이 빈 문단으로 시작하고 그 빈 문단이 쪽 나눔(서식이 정한 새 쪽 — 장 간지 뒤 빈 쪽·장 시작)이면 홀로 남은 제목이 아니다(재시험 18:
+    //  장 간지의 절 목록 끝 줄 「3. 기관별 역할」 — 다음 쪽 첫 문단은 쪽 나눔 pageBreak="1" 이 걸린 빈 문단이고 글은 그 뒤 문단에서 시작했다). lead = 다음 쪽에서 next 까지의
+    //  문단(그 쪽에서 시작한 것) — 엔진 속성은 여기서, XML 의 pageBreak="1" 은 문서를 가진 쪽(server/layout-worker.js orphanHeadsOf · buildFacts)이 본다
+    const upto = nx.paras.findIndex((x) => x[0] === next[0] && x[1] === next[1]);
+    const lead = nx.paras.slice(0, upto + 1).filter((x) => x[0] === L[0] && x[1] > L[1] && !(x[2] > 0)).map((x) => x[1]);
+    if (lead.some((q) => propsOf(L[0], q)?.pageBreakBefore === true)) continue;
+    if (nx.body.some((r) => r.parentParaIdx == null && (r.secIdx ?? 0) === L[0] && r.paraIdx === L[1] && visible(r.text))) continue;   // 다음 쪽에 이어진 글
+    const items = pg.body.filter((r) => r.parentParaIdx == null && (r.secIdx ?? 0) === L[0] && r.paraIdx === L[1] && visible(r.text)).map((r) => ({ p, cy: r.y + r.h / 2, h: r.h, x: r.x, text: r.text }));
+    const lines = splitLines(items);
+    if (lines.length !== 1) continue;
     const text = lines[0].text;
     if (chars(visible(text)).length > HEAD_MAX) continue;
     const pr = propsOf(L[0], L[1]);
-    heads.push({ page: p, sec: L[0], para: L[1], text: clip(text, HEAD_MAX), headType: pr?.headType ?? null, keepWithNext: pr?.keepWithNext === true });
+    heads.push({ page: p, sec: L[0], para: L[1], text: clip(text, HEAD_MAX), headType: pr?.headType ?? null, keepWithNext: pr?.keepWithNext === true, lead });
   }
-  return { pages, short, heads, tables: [...tables].flatMap(([k, s]) => [...s].sort((a, b) => a - b).map((ctl) => [...k.split('/').map(Number), ctl])) };
+  return heads;
 }
 
 // ── 주 스레드 ──
@@ -175,6 +244,14 @@ const LEAD = /^[\s□■○●◦▪▫◆◇◈※▶▷►\-–—·*]*(?:제\
 const norm = (s) => String(s || '').replace(/[\s.·…‥ㆍ…]+/g, '');
 // 문장 끝(제목이 아닌 줄): '…다.'·'…요.'(마침표까지 — '개요'·'필요' 같은 제목 낱말은 문장 끝이 아니다), '…니다'·'…이다'·'…한다', 개조식 '…음·함·임·됨'
 const SENTENCE_END = /(?:[다요]\.|니다|이다|한다|된다|[음함임됨]\.?)\s*$/;
+/** [hwpx-cowork] 2026-12-19 홀로 남은 한 줄 문단이 제목처럼 보이는가(스타일 이름·개요 수준·글머리·문장 끝) — 쪽 사실표와 저장 영수증이 같은 판정 */
+// [hwpx-cowork] 2026-12-20 제목 글머리(headLooks 만 — 차례 맞추기의 LEAD 는 그대로): 숫자 번호는 한 마디 1~2자리이고 뒤에 '.'·')'·빈칸이 있을 때만.
+//  LEAD 는 숫자 뒤를 묻지 않아 '3부 본문'(숫자 + 글자)·'2027.1.14.'(표지 날짜 — 샘플 22 결과)까지 제목 글머리로 읽었다
+const HEAD_LEAD = /^[\s□■○●◦▪▫◆◇◈※▶▷►\-–—·*]*(?:제\s*\d+\s*[장절편부관조]|\d{1,2}(?:[.-]\d{1,2})*(?:[.)]|\s)|[IVXⅠ-Ⅻ]+[.)]|[가-힣][.)]|\(\d+\)|\([가-힣]\)|[①-⑳])/;
+export function headLooks(h, styleName = '') {
+  const t = String(h?.text || '').trim();
+  return /제목|개요|heading|title/i.test(styleName || '') || /^outline$/i.test(String(h?.headType || '')) || (HEAD_LEAD.test(t) && !SENTENCE_END.test(t) && chars(visible(t)).length <= 30);
+}
 const refPos = (ref) => { const m = /^s(\d+)\/p(\d+)/.exec(ref); return m ? [Number(m[1]), Number(m[2])] : [0, 0]; };
 const after = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
 
@@ -265,8 +342,8 @@ export function buildFacts(raw, doc) {
   for (const h of raw.heads) {
     const name = styleName(h.sec, h.para) || '';
     const t = h.text.trim();
-    const looks = /제목|개요|heading|title/i.test(name) || /^outline$/i.test(String(h.headType || '')) || (LEAD.test(t) && !SENTENCE_END.test(t) && chars(visible(t)).length <= 30);
-    if (!looks) continue;
+    if (!headLooks(h, name)) continue;
+    if ((h.lead || []).some((q) => xmlBreak(h.sec, q))) continue;   // [hwpx-cowork] 2026-12-20 다음 쪽 앞머리 문단(빈 문단 포함)의 쪽 나눔 pageBreak="1" = 서식이 정한 새 쪽
     pages[h.page]?.flags.push(`[${refOf(h.sec, h.para)}] 「${t}」${name ? `(${name})` : ''} 가 쪽 맨 아래에 홀로 남음 — 다음 글은 다음 쪽`);
   }
   // ⚠ 아래가 비었다 — 다음 쪽 첫 내용이 통째로 넘어감(서식이 정한 새 쪽이 아닐 때)

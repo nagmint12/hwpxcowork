@@ -1368,12 +1368,16 @@ export function createMotion(d) {
       const live = preVeil.liveRectsOf(v, cands[i].pid);
       return live ? Promise.resolve(live) : placeCached(v, cands[i]);
     };
+    // [hwpx-cowork] 2026-12-18 재는 동안 12ms 마다 한 번 쉰다 — 느린 PC 에서 수십 건을 쉬지 않고 재면 편집기 그리기·입력이 멈췄다
+    let slice = performance.now();
+    const breathe = async () => { if (performance.now() - slice > 12) { await new Promise((r) => setTimeout(r, 0)); slice = performance.now(); } };
     const n = cands.length; const step = Math.max(1, Math.ceil(n / 16));
     const marks = []; for (let i = 0; i < n; i += step) marks.push(i);
     if (marks[marks.length - 1] !== n - 1) marks.push(n - 1);
     let lo = 0, hi = n - 1;
     for (const i of marks) {
       const rs = await at(i);
+      await breathe();
       if (!rs.length) continue;
       const top = Math.min(...rs.map((r) => r.y)), bot = Math.max(...rs.map((r) => r.y + r.h));
       if (bot < view.y) lo = i;
@@ -1383,6 +1387,7 @@ export function createMotion(d) {
     for (let i = lo; i <= hi && picks.length < cap; i++) {
       const rs = await at(i);
       if (rs.length && visiblePart(v, rs).length) picks.push(cands[i]);
+      await breathe();
     }
     return picks;
   }

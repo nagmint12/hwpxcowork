@@ -2,11 +2,13 @@
 .chat { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 9.75pt; }
 .chat-off { padding: 16px; }
 .chat .spacer { flex: 1 1 auto; }
-.chat .mini, .chat-learn .mini { font-size: 8.25pt; padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; line-height: 1.6; }
+.chat .mini, .chat-learn .mini { font-size: 8.25pt; padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; line-height: 1.6;
+  line-height: calc(round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px) + round(nearest, 1.6em - (round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px)), 2px)); /* 2026-12-21 남는 줄 간격을 짝수 px — 글자 위아래 가운데(docs/UI_TEXT_CENTERING.md) */ }
 .chat .mini:hover, .chat-learn .mini:hover { background: var(--accent-soft); }
 .chat .mini.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 .chat .mini.danger, .chat .chat-menu .danger { color: var(--danger); }
-.chat .mini.ai-send::before { content: '✦ '; color: var(--ai); }
+/* 2026-12-21 ✦ 는 그림(style.css button.ai-send::before) — 작은 단추는 7px, 보라 */
+.chat .mini.ai-send::before { width: 7px; height: 7px; background: var(--ai); }
 .chat .linkish { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
 .chat .cnt { margin-left: 4px; font-size: 8.25pt; color: var(--muted); }
 .chat .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
@@ -53,7 +55,8 @@
 .chat-empty { margin: auto 0; padding: 18px 6px; text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .chat-empty-h { font-size: 12pt; font-weight: 600; color: var(--ai); }
 .chat-starters { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; max-width: 420px; }
-.chat-starter { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 2px 9px; font: inherit; color: var(--text); }
+/* 2026-12-21 첫 화면 추천 칩 — 줄 높이를 짝수 간격으로(글자 위아래 가운데), 끝 글자 '기' 등의 오른쪽 옆 여백만큼 글을 0.5px 오른쪽으로(docs/UI_TEXT_CENTERING.md) */
+.chat-starter { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 2px 8.5px 2px 9.5px; font: inherit; line-height: calc(round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px) + round(nearest, 1.5em - (round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px)), 2px)); color: var(--text); }
 .chat-starter:hover { border-color: var(--ai); }
 .chat-layers { font-size: 8.25pt; }
 .chat-old-toggle { text-align: center; font-size: 8.25pt; }
@@ -143,7 +146,7 @@
 
 /* skill 관리·대화 설정 창(FloatWin) */
 .chat-skills, .agd-picker, .cs-menu { font-size: 9.75pt; }
-.chat-skills .mini, .agd-picker .mini { line-height: 1.6; }
+.chat-skills .mini, .agd-picker .mini { line-height: 1.6; line-height: calc(round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px) + round(nearest, 1.6em - (round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px)), 2px)); }
 .chat-win .fw-body { max-height: 72vh; overflow: auto; }
 .chat-win label { display: flex; flex-direction: column; gap: 3px; font-size: 9pt; margin-bottom: 8px; }
 .chat-win label.check { flex-direction: row; align-items: center; gap: 6px; }
@@ -266,6 +269,50 @@
 .agd-sample { color: var(--accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agd-sample:hover { text-decoration: underline; }
 .agd-foot { display: flex; gap: 6px; align-items: center; font-size: 8.25pt; }
+/* [hwpx-cowork] 2026-12-19 서식 평가(판 폴더 agency-eval.js) — 같은 창의 '문서 구조' 꼴을 따른다 */
+.agd-ev-h { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.agd-ev-h .pill { height: 18px; font-size: 8.25pt; font-weight: 500; }
+.agd-ev-h .muted { margin-left: 0; }
+.agd-ev-h .spacer { flex: 1; }
+.agd-eval p { margin: 0; }
+.agd-ev-sum { line-height: 1.55; }
+.agd-ev-doc summary { cursor: pointer; color: var(--muted); font-size: 8.25pt; }
+.agd-ev-codes { margin: 3px 0 0; padding-left: 18px; font-size: 8.25pt; line-height: 1.5; overflow-wrap: anywhere; }
+.agd-ev-pages { margin: 0; }
+.agd-ev-filter .seg button { font-size: 8.25pt; padding: 2px 8px; }
+.agd-ev-v { flex: 0 0 auto; font-size: 8.25pt; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); white-space: nowrap; }
+.agd-ev-v.v-same { color: var(--ok); border-color: #a3d8b8; background: var(--ok-soft); }
+.agd-ev-v.v-major { color: var(--warn); border-color: #f0c48a; background: var(--warn-soft); }
+.agd-ev-region { padding-left: 14px; }
+.agd-ev-diffs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.agd-ev-diff { padding: 4px 6px; border-left: 2px solid var(--warn); background: var(--panel); border-radius: 0 4px 4px 0; min-width: 0; }
+.agd-ev-diff.minor { border-left-color: var(--line); }
+.agd-ev-dh { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; font-size: 8.25pt; }
+.agd-ev-kind { font-weight: 600; }
+.agd-ev-note { overflow-wrap: anywhere; }
+.agd-ev-vals { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 6px; font-size: 8.25pt; line-height: 1.5; }
+.agd-ev-vals b { color: var(--ai); font-weight: 500; white-space: nowrap; }
+.agd-ev-vals span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agd-ev-parts { display: grid; gap: 3px; padding: 4px 6px; border: 1px dashed var(--line); border-radius: 4px; }
+.agd-ev-ph { font-size: 8.25pt; font-weight: 600; }
+.agd-ev-parts .agd-ev-vals { grid-template-columns: auto minmax(0, 1fr); }
+.agd-ev-minor summary { cursor: pointer; color: var(--muted); font-size: 8.25pt; padding: 2px 0; }
+.agd-ev-empty { padding: 6px 3px; font-size: 8.25pt; }
+.agd-ev-review { border-top: 1px solid var(--line-soft); padding-top: 4px; }
+.agd-ev-review > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; padding: 3px 0; font-weight: 600; }
+.agd-ev-review > summary { list-style: none; }
+.agd-ev-review > summary::before { content: ''; width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin: 0 3px; }
+.agd-ev-review[open] > summary::before { transform: rotate(45deg); }
+.agd-ev-review > summary .muted { font-weight: 400; font-size: 8.25pt; }
+.agd-ev-review > summary .pill { height: 18px; font-size: 8.25pt; font-weight: 500; }
+.agd-ev-rsum { min-width: 0; overflow-wrap: anywhere; }
+.agd-ev-rbody { display: grid; gap: 5px; padding: 4px 0 2px; }
+.agd-ev-rbody .seg button { font-size: 8.25pt; padding: 2px 8px; }
+.agd-ev-rrow { display: grid; grid-template-columns: 2em minmax(0, 1fr) auto; align-items: center; gap: 3px 6px; }
+.agd-ev-rname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-win input.agd-ev-rnote, .agd-ev-rnote { grid-column: 2 / -1; min-width: 0; width: 100%; box-sizing: border-box; font-size: 8.25pt; }
+.agd-ev-rrow.ro { grid-template-columns: 2em minmax(0, 1fr) auto; }
+.agd-ev-rnote-ro { grid-column: 2 / -1; font-size: 8.25pt; overflow-wrap: anywhere; }
 .ct-skillsaved { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 4px 8px; border-radius: 7px; background: var(--ai-soft); color: var(--ai); font-size: 8.25pt; }
 .ct-skillsaved .spacer { flex: 1; }
 .chat-agency-prompts, .chat-learn { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 8.25pt; }
@@ -311,3 +358,7 @@
 .csm-macros > .csm-macros-note, .csm-macros > .agency-macro-message { grid-column: 1 / -1; margin: 0; font-size: 8.25pt; }
 /* 이름 줄(이름·명령·표지)은 낱말 단위로 줄을 바꾼다('자료 포함'이 '자/료'로 끊기지 않게) — 띄어쓰기 없는 아주 긴 이름은 그래도 칸 안에서 끊는다 */
 .csm-main > div:first-child { word-break: keep-all; overflow-wrap: anywhere; }
+
+/* [hwpx-cowork] 2026-12-20 서식묶음 거르기 맨 앞 '표준서식' 줄(chat.js SkillManager standardRow — 읽기 전용) */
+.csm-row .csm-star-ph { visibility: hidden; cursor: default; }
+.csm-badge.s-builtin { color: var(--muted); }

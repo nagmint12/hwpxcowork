@@ -11,12 +11,12 @@ HWPX_COWORK_URL=http://localhost:8787/mcp
 WORKER_ARGS=--provider codex
 # Claude 구독 로그인: Claude Code 설치 후 claude auth login (채널 없이 자동 처리, API 키 없음)
 #WORKER_ARGS=--provider claude-code
-# API 키(BAZE_API_KEY) — 모델 ID 는 API 목록의 이름
-#WORKER_ARGS=--provider openai --gateway baze --model gpt-6.1-sol --effort medium
+# API 키(BAZE_API_KEY) — 모델은 켠 뒤 웹 [AI 모델·추론 강도]의 'API 실행기' 줄에서 이 키의 모델 목록 중 고릅니다(또는 --model <모델 ID>)
+#WORKER_ARGS=--provider openai --gateway baze --effort medium
 # OpenAI API 키(OPENAI_API_KEY)
-#WORKER_ARGS=--provider openai --model 모델-ID
+#WORKER_ARGS=--provider openai
 # Claude API 키(ANTHROPIC_API_KEY)
-#WORKER_ARGS=--provider anthropic --model 모델-ID
+#WORKER_ARGS=--provider anthropic
 # Gemini CLI 로그인(gemini 설치 후 로그인)
 #WORKER_ARGS=--provider gemini-cli
 

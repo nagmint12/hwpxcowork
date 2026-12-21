@@ -21,28 +21,9 @@ import { writeFileAtomic } from './store.js';
 import { quote } from '../engine/errors.js';
 
 export const CLAUDE_CODE_EFFORTS = CLAUDE_EFFORTS;
-// Claude Code 는 목록 명령이 없다(2.1.327 확인) — 별칭(fable·opus·sonnet·haiku)을 앞에 둔다. 별칭은 그 PC 의 Claude Code 가
-// 아는 가장 새 모델로 풀리므로 새 모델이 나와도 이 목록을 고치지 않고 따라간다(2026-11-18 — `claude --help` 의 --model 설명). 뒤는 고정 ID.
-const CLAUDE_CODE_MODELS = Object.freeze([
-  { id: 'fable', label: 'Fable 최신 (자동)' }, { id: 'opus', label: 'Opus 최신 (자동)' },
-  { id: 'sonnet', label: 'Sonnet 최신 (자동)' }, { id: 'haiku', label: 'Haiku 최신 (자동)' },
-  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' }, { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
-]);
-// [hwpx-cowork 2026-12-02] Gemini CLI·Antigravity(agy) 기본 목록 — Antigravity 실행기는 켤 때 `agy models` 로 최신 목록을 덮어쓴다.
-const GEMINI_CLI_MODELS = Object.freeze([
-  { id: 'auto', label: 'Gemini 최신 (자동)' },
-  { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
-  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-]);
-const ANTIGRAVITY_MODELS = Object.freeze([
-  { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-  { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-  { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
-  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-]);
+// [hwpx-cowork] 2026-12-21 모델 목록을 코드에 두지 않는다(사용자 지시 '하드코딩 목록이 아예 없도록 하고 목록을 받아서 제시') — 모든 연결의 목록은 실행기가 알려 준 것만 보인다:
+//   Codex `codex debug models` · Claude Code 시작 요청(initialize)의 models · Gemini CLI ACP session/new 의 models · Antigravity `agy models` ·
+//   API 실행기 = 그 키의 제공자 모델 목록(server/worker.js reportModels — 켤 때와 30분마다). 목록이 아직 없으면 '기본'(그 AI 의 기본값)과 직접 입력만.
 
 /** 연결 종류 — applies: 'request'(요청마다 적용) | 'launch'(다음 실행부터), launchNote: 같은 값을 띄울 때 쓰는 다른 연결(채널)의 안내.
  *  차례 = 웹 표의 차례: 구독 AI(Codex·Claude Code — 추가 비용 없음) 먼저, API 실행기(사용료 별도) 마지막(2026-11-13 운영 결정) */
@@ -52,10 +33,10 @@ const APP_RUNNERS = 'Windows 앱 [AI → 실행기 관리…]';
 const workerCmd = (provider) => `npm run worker -- --provider ${provider}`;
 export const RUN_KINDS = Object.freeze([
   { id: 'codex', label: 'Codex (ChatGPT 로그인)', efforts: CODEX_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('codex')}` },
-  { id: 'claude-code', label: 'Claude Code (Claude 로그인)', efforts: CLAUDE_CODE_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('claude-code')}`, launchNote: '채널(start-agent.bat)은 다음에 띄울 때부터', models: CLAUDE_CODE_MODELS },
-  { id: 'gemini-cli', label: 'Gemini CLI (Google 로그인)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}`, models: GEMINI_CLI_MODELS },
-  { id: 'antigravity', label: 'Antigravity (agy -p)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('antigravity')}`, models: ANTIGRAVITY_MODELS },
-  { id: 'api', label: 'API 실행기 (사용료 별도)', efforts: AI_EFFORTS.filter((e) => e !== 'none' && e !== 'minimal'), applies: 'request', start: `${workerCmd('openai|anthropic|gemini')} --model <모델 ID> · 실행기 ZIP 의 start-worker.bat` },
+  { id: 'claude-code', label: 'Claude Code (Claude 로그인)', efforts: CLAUDE_CODE_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('claude-code')}`, launchNote: '채널(start-agent.bat)은 다음에 띄울 때부터' },
+  { id: 'gemini-cli', label: 'Gemini CLI (Google 로그인)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('gemini-cli')}` },
+  { id: 'antigravity', label: 'Antigravity (agy -p)', efforts: GOOGLE_CLI_EFFORTS, applies: 'request', start: `${APP_RUNNERS} · ${workerCmd('antigravity')}` },
+  { id: 'api', label: 'API 실행기 (사용료 별도)', efforts: AI_EFFORTS.filter((e) => e !== 'none' && e !== 'minimal'), applies: 'request', start: `${workerCmd('openai|anthropic|gemini')} · 실행기 ZIP 의 start-worker.bat` },
 ]);
 const KIND = new Map(RUN_KINDS.map((k) => [k.id, k]));
 // 모델 ID: 실행 파일 인자·배치 파일로 넘어가므로 영문·숫자와 . _ : / @ - 만
@@ -107,14 +88,14 @@ export function createAiRun({ config }) {
   function save() { fs.mkdirSync(config.dataDir, { recursive: true }); writeFileAtomic(file, JSON.stringify(data(), null, 1)); }
   const kindOr400 = (id) => { const k = KIND.get(String(id ?? '')); if (!k) throw bad(`연결 종류는 ${RUN_KINDS.map((x) => x.id).join('·')} 중 하나입니다(받은 값 ${quote(id ?? '없음', 30)})`); return k; };
 
-  /** GET /api/me/ai-run → { kinds: [{ id, label, efforts, applies, start, models(목록), modelsFrom('reported'|'builtin'|null), modelsAt }], settings: { 종류: { model, effort } } } */
+  /** GET /api/me/ai-run → { kinds: [{ id, label, efforts, applies, start, models(실행기가 알려 준 목록), modelsFrom('reported'|null), modelsAt }], settings: { 종류: { model, effort } } } */
   function view(user) {
     const mine = data().users[user.name] || {}; const cat = data().catalogs[user.name] || {};
     return {
       kinds: RUN_KINDS.map((k) => {
         const reported = cat[k.id];
-        const models = reported?.models?.length ? reported.models : (k.models || []);
-        return { id: k.id, label: k.label, efforts: [...k.efforts], applies: k.applies, start: k.start, ...(k.launchNote ? { launchNote: k.launchNote } : {}), models, modelsFrom: reported?.models?.length ? 'reported' : k.models ? 'builtin' : null, modelsAt: reported?.at || null,
+        const models = reported?.models?.length ? reported.models : [];
+        return { id: k.id, label: k.label, efforts: [...k.efforts], applies: k.applies, start: k.start, ...(k.launchNote ? { launchNote: k.launchNote } : {}), models, modelsFrom: reported?.models?.length ? 'reported' : null, modelsAt: reported?.at || null,
           ...(k.id === 'codex' && user.role === 'admin' ? { canSelectModel: true } : {}) };
       }),
       settings: {
@@ -152,7 +133,7 @@ export function createAiRun({ config }) {
     if (!model && !effort) return body.pin === true ? { kind: k.id, model: null, effort: null } : null;
     const savedModel = data().users[user.name]?.[k.id]?.model;
     const reported = data().catalogs[user.name]?.[k.id]?.models;
-    const models = reported?.length ? reported : k.models;
+    const models = reported?.length ? reported : null;
     const allowed = models?.find(m => m.id === (model || savedModel))?.efforts;
     if (effort && allowed?.length && !allowed.includes(effort)) throw bad(`이 모델의 추론 강도는 ${allowed.join('·')} 중 하나입니다(모델 ${model || savedModel}, 받은 값 ${quote(effort, 30)})`);
     return { kind: k.id, model: model || null, effort: effort || null };

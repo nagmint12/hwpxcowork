@@ -119,6 +119,8 @@
 .office-intro-dialog h2 { margin: 0; font-size: 1rem; }
 .office-intro-dialog iframe { display: block; width: 100%; height: min(70vh, 506px); border: 0; background: #121925; }
 .office-action > .ic { margin-inline-end: 0; }
+/* 2026-12-21 막대 단추의 아이콘은 그림 안 왼쪽 여백(약 2~3px)이 글자 오른쪽 옆 여백(약 1.5px)보다 커 묶음이 오른쪽으로 쏠렸다 — 아이콘을 1px 당긴다 */
+.office-bar > .office-action > .ic { margin-inline-start: -1px; }
 /* 여백까지 스크롤 영역에 넣어 처음·마지막 탭의 곡선이 잘리지 않게 한다. */
 .office-tab-region {
   flex: 0 1 auto;
@@ -235,7 +237,9 @@
 #office-document-controls { flex: 0 0 auto; margin-inline-start: auto; }
 .office-document-tools { display: flex; align-items: center; gap: 4px; padding-inline-start: 5px; border-inline-start: 1px solid var(--office-divider); }
 .office-document-tools > button { padding: 0 7px; color: var(--text); }
-.office-document-tools > .office-save-status { height: 26px; min-height: 26px; padding: 0 6px; border-color: var(--office-divider); background: transparent; }
+/* 2026-12-21 ↓ 는 글자 양옆 여백이 약 1.9px — 왼쪽을 1px 줄이고 오른쪽을 1px 늘려 묶음을 가운데로 */
+.office-document-tools > .office-direct-export { padding: 0 8px 0 6px; }
+.office-document-tools > .office-save-status { height: 26px; min-height: 26px; padding: 0 5.5px 0 6.5px; /* 2026-12-21 글자 오른쪽 옆 여백이 왼쪽보다 1px 커 왼쪽으로 쏠렸다 */ border-color: var(--office-divider); background: transparent; }
 .office-save-status.saved .office-status-mark,
 .office-save-status.clean .office-status-mark { color: var(--ok); }
 .office-save-status.dirty .office-status-mark { color: var(--warn); }
@@ -293,6 +297,12 @@
 .agency-style-names { padding: 6px 8px; border-radius: 6px; background: var(--surface-hover, #f0f3f8); font-size: 9pt; }
 .agency-style-note { color: var(--muted); font-size: 8.625pt; }
 .agency-style-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+/* [hwpx-cowork] 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기' 칸(pdf-open-choice.js) */
+.pdf-open-ocr { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 2px 8px; margin: 4px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--surface-hover, #f0f3f8); cursor: pointer; }
+.pdf-open-ocr input { margin: 3px 0 0; width: 16px; height: 16px; cursor: pointer; }
+.pdf-open-ocr-text { display: grid; gap: 2px; min-width: 0; }
+.pdf-open-ocr-text b { font-size: 9.375pt; font-weight: 650; line-height: 22px; }
+.pdf-open-ocr-text small { color: var(--muted); font-size: 8.625pt; line-height: 1.45; overflow-wrap: anywhere; }
 /* [hwpx-cowork] 2026-12-15 기관 서식 지정 때 구역별 용지·여백 창(agency-macro-menu.js confirmPagePlan) */
 .agency-page-dialog { width: min(560px, 100%); }
 .agency-page-rows { display: grid; gap: 8px; max-height: min(52vh, 420px); overflow: auto; padding: 2px 2px 4px; }
@@ -409,6 +419,9 @@ details.agency-macro-group > button { display: grid; gap: 2px; width: 100%; over
     overflow: hidden;
   }
   .office-bar > .office-library-home { min-width: 80px; }
+  /* 2026-12-21 글자를 숨긴 아이콘 단추: 아이콘을 16px(그림 칸 16 그대로 1:1)로 그려 상자 안 정수 px 자리에 둔다 — 15px 이면 26·16px 칸 안
+     반 px(5.5·0.5) 자리에 놓이고 Chrome 이 정수 px 로 옮겨 그려 0.5px 씩 어긋났다. 넓은 화면의 −1px 당김도 하지 않는다(docs/UI_TEXT_CENTERING.md 2.7) */
+  .office-bar > .office-action:not(.office-library-home) > .ic { width: 16px; height: 16px; margin-inline-start: 0; }
 }
 @media (max-width: 759px) {
   .office-app { --office-tab-width: 180px; --office-foot: 8px; }
@@ -416,6 +429,9 @@ details.agency-macro-group > button { display: grid; gap: 2px; width: 100%; over
   .office-bar > .office-library-home { min-width: 32px; padding-inline: 7px; }
   .office-library-home > .office-action-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .office-bar > .office-action { min-width: 30px; padding: 0 6px; }
+  /* 2026-12-21 바로 위 줄이 문서함 탭의 여백(7px)과 아래 4px 발까지 지워, 휴대폰 폭에서 문서함 아이콘이 문서 탭 글자보다 2px 아래였다 — 되돌린다 */
+  .office-bar > .office-library-home { padding: 0 7px 4px; }
+  .office-bar > .office-library-home > .ic { width: 16px; height: 16px; margin-inline-start: 0; }
   .office-document-tools > .office-document-menu { justify-content: center; min-width: 30px; }
 }
 @media (max-width: 560px) {
@@ -469,3 +485,22 @@ details.agency-macro-group > button { display: grid; gap: 2px; width: 100%; over
   /* 열린 문서 목록이 있으면 [새 문서]·[파일 열기]는 그 목록 안에서 — 지금 문서 탭 이름 자리를 넓힌다 */
   .office-tab-switch-wrap ~ [data-testid="office-new-document"], .office-tab-switch-wrap ~ [data-testid="office-open-files"] { display: none; }
 }
+
+/* [hwpx-cowork] 2026-12-20 서식묶음 띠(format-bundle.js FormatBundleStrip) — 오른쪽 패널 탭 머리 바로 아래, 모든 탭 위 한 줄.
+   높이를 고정해 탭을 바꿔도 칸이 뛰지 않게, 글은 상자 안 위아래·좌우 가운데(line-height = 높이 − 테두리). */
+.fb-strip { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--panel, #fff); flex-shrink: 0; min-width: 0; font-size: 9pt; }
+.fb-strip .fb-label { flex: 0 0 auto; color: var(--ai); font-weight: 600; white-space: nowrap; height: 24px; line-height: 24px; cursor: help; }
+.fb-strip .fb-select { flex: 1 1 auto; min-width: 0; width: auto; height: 24px; padding: 0 4px 0 6px; font-size: 9pt; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.fb-strip .fb-btn { flex: 0 0 auto; height: 24px; padding: 0 10px; font-size: 9pt; line-height: 22px; justify-content: center; align-items: center; }
+.fb-strip.ro .fb-select:disabled { opacity: 1; color: var(--muted); background: var(--bg); cursor: default; }
+/* AI 요청 입력 칸의 '함께 보냄' 칩(BundleSendChip) — 요청 창(cmp)·대화 입력(chat-ctx) */
+.fb-send { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 9px; border-radius: 11px; border: 1px solid #cdbff1; background: var(--ai-soft); color: var(--ai); font-size: 8.25pt; line-height: 20px; white-space: nowrap; overflow: hidden; cursor: help; }
+.fb-send .fb-send-k { font-weight: 600; flex: 0 0 auto; }
+.fb-send .fb-send-v { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.composer > .fb-send { justify-self: start; }
+/* 요청 카드·대화 차례의 서식묶음·skill 표지(RequestBundleTags) */
+.fb-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 100%; vertical-align: middle; }
+.card.req > .fb-tags { display: flex; margin: 3px 0 2px; }
+.fb-tag { display: inline-block; vertical-align: middle; height: 18px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 7.875pt; line-height: 16px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.fb-tag.fb-tag-bundle { border-color: #cdbff1; background: var(--ai-soft); color: var(--ai); }
+@media (max-width: 760px) { .fb-strip { padding: 0 8px; } }

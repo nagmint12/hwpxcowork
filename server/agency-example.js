@@ -3,7 +3,7 @@ import { analyzeAgencyProfile, compareAgencyProfiles } from '../engine/agency/pr
 import { isDateFormat, observeDateSlot, renderAgencyDate } from '../engine/agency/date-format.js';
 import { agencyFieldMarkerName, agencyFieldSlot, fillAgencyFieldSlots, isAgencyFieldSlot } from '../engine/agency/field-slots.js';
 import { applyFill } from '../engine/agency/snippet.js';
-import { defineRoleStyles, markRoleParagraphs, applyRoleStyles, exampleStyleRefs, markByExampleStyle } from '../engine/agency/style-from.js';
+import { defineRoleStyles, markRoleParagraphs, applyRoleStyles, exampleStyleRefs, markByExampleStyle, charBreakParagraphs } from '../engine/agency/style-from.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { styleDefinitions, charShapeProps, dropUnusedStyles } from '../engine/formatting.js';
 import { containerFromBytesSync, docBytesSync } from '../engine/toc.js';
@@ -101,6 +101,18 @@ export function learnAgencyRoles(primary, extras, specs, { heads = null, beforeA
       ...(s.blank ? { blank: true, ...(s.values.paragraph?.lineSpacing ? { lineSpacing: s.values.paragraph.lineSpacing } : {}) } : {}) });   // [hwpx-cowork] 2026-12-11 빈 줄 역할 스타일
   }
   beforeApply?.();
+  // [hwpx-cowork] 2026-12-19 L10 L3 — 줄 나눔 '글자' 인데 저장 줄은 어절에서 끊긴 역할 문단(입히기 전에 센다 — 입힌 문단은 저장 줄이 지워진다). 알림만(server/agency-skill.js)
+  const charBreak = [];
+  for (const [doc, made, n] of madeBy) {
+    const ids = new Map(made.map((s) => [String(s.id), s.name])); const by = new Map();
+    for (const p of doc.paragraphs({ nested: true })) {
+      if (p.hidden) continue;
+      let hit; try { hit = doc.resolve(p.ref); } catch { continue; }
+      const name = ids.get(String(/\sstyleIDRef="([^"]*)"/.exec(hit.sec.xml.slice(hit.p.start, hit.sec.xml.indexOf('>', hit.p.start) + 1))?.[1] ?? ''));
+      if (name) { if (!by.has(name)) by.set(name, []); by.get(name).push(p.ref); }
+    }
+    for (const [name, refs] of by) { try { const r = charBreakParagraphs(doc, refs); if ((r.word.length || r.oneLine.length) && !r.mid) charBreak.push({ name, word: r.word, oneLine: r.oneLine, ...(n ? { example: n } : {}) }); } catch { /* 알림만 빠진다 */ } }
+  }
   const applied = { applied: 0, changed: 0, kept: [], roleless: [] };
   for (const [doc, made, n] of madeBy) {
     const r = applyRoleStyles(doc, made);
@@ -110,7 +122,7 @@ export function learnAgencyRoles(primary, extras, specs, { heads = null, beforeA
     const unsureRefs = new Set(ambiguous.filter((x) => (x.example || 0) === (n || 0)).map((x) => x.ref));
     applied.roleless.push(...r.roleless.map((k) => ({ ...k, refs: k.refs.filter((ref) => !unsureRefs.has(ref)) })).filter((k) => k.refs.length).map((k) => (n ? { ...k, example: n } : k)));
   }
-  return { marked, ambiguous, decided, applied, widened, styles: specs.map(s => ({ ...styles.get(s.name), ...(s.example > 1 ? { example: s.example } : {}) })) };
+  return { marked, ambiguous, decided, applied, widened, charBreak, styles: specs.map(s => ({ ...styles.get(s.name), ...(s.example > 1 ? { example: s.example } : {}) })) };
 }
 
 export const DateValue = z.string().regex(/^\d{4}-\d{2}(?:-\d{2})?$/u);
@@ -278,4 +290,22 @@ export function pruneExampleStyles(primary, extras, keep = [], roleNames = []) {
     removed += dropUnusedStyles(doc, keepIds).removed.length;
   }
   return { kept, removed };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-21 실제 기관 차례 시험(실문서A 문서 — 수준마다 원래 차례 스타일 '치안목차 - 2수준'·제목 '치안목차 - 목차종류'): 예시 차례의 toc op 가 쓰는
+ * 차례 제목·항목 스타일이 역할 스타일이 아니면 keep_styles 처럼 남겨 역할 스타일과 함께 들인다(styles import 가 들이지 않으면 새 문서의 toc op 가 STYLE_MISSING).
+ * kept(pruneExampleStyles 결과)에 더한다 → 더한 이름 목록
+ */
+export function keepTocStyles(doc, names, roleNames, kept) {
+  const roles = new Set(roleNames); const have = new Set(kept.map((k) => k.name)); const added = [];
+  const list = styleDefinitions(doc);
+  for (const name of new Set(names)) {
+    if (!name || roles.has(name) || have.has(name) || name === '바탕글') continue;
+    const hit = list.find((x) => x.name === name); if (!hit) continue;
+    const c = charShapeProps(doc, hit.charPrId);
+    kept.push({ name: hit.name, toc: true, ...(c?.font ? { font: c.font } : {}), ...(c?.sizePt ? { sizePt: c.sizePt } : {}) });
+    have.add(name); added.push(name);
+  }
+  return added;
 }

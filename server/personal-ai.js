@@ -94,7 +94,8 @@ export function createPersonalAi({ config, fetchImpl = null, secretFile = null, 
     return { configured: true, active: active(), available: active(), provider: entry.provider, gateway: entry.gateway, ...(entry.gateway === 'local' ? { baseUrl: entry.baseUrl } : {}), model: entry.model, effort: entry.effort || null, workspace: entry.workspace || 'mcp', ...(entry.anthropicWorkspaceId ? { anthropicWorkspaceId: entry.anthropicWorkspaceId } : {}), keyHint: entry.keyHint, updatedAt: entry.updatedAt, lastCheck: entry.lastCheck || null };
   }
 
-  function normalize(input, previous) {
+  // listing: 저장 전 모델 목록 받기(previewModels) — 모델은 아직 고르지 않았을 수 있다
+  function normalize(input, previous, { listing = false } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw bad('설정 값이 올바르지 않습니다');
     const provider = ALIASES[input.provider] || input.provider;
     if (!PROVIDERS.includes(provider)) throw bad('제공자는 openai·anthropic·gemini 중 하나입니다');
@@ -103,7 +104,7 @@ export function createPersonalAi({ config, fetchImpl = null, secretFile = null, 
     if (gateway === 'local' && provider !== 'openai') throw bad('로컬 AI는 OpenAI 호환 API로 연결하세요');
     const baseUrl = gateway === 'local' ? localBaseUrl(input.baseUrl ?? (previous?.gateway === 'local' ? previous.baseUrl : null)) : null;
     const model = String(input.model ?? '').trim();
-    if (!MODEL_RE.test(model)) throw bad('모델 ID를 확인하세요(공백·특수 문자 없이)');
+    if (!(listing && !model) && !MODEL_RE.test(model)) throw bad(model ? '모델 ID를 확인하세요(공백·특수 문자 없이)' : '모델을 고르세요 — [모델 목록 받기]로 이 키의 모델 목록을 받아 고릅니다');
     const effort = input.effort == null || input.effort === '' ? null : String(input.effort).trim().toLowerCase();
     if (effort && !AI_EFFORTS.includes(effort)) throw bad(`추론 강도는 ${AI_EFFORTS.join('·')} 중 하나입니다`);
     const workspace = input.workspace || (gateway === 'local' ? 'mcp' : previous?.workspace || 'mcp');
@@ -128,6 +129,21 @@ export function createPersonalAi({ config, fetchImpl = null, secretFile = null, 
   }
 
   function entryOf(user) { return data().users[user.name] || null; }
+
+  /** 저장된 칸(또는 저장 전 normalize 결과)과 풀린 키로 AI 를 만든다. 로컬 연결은 그 주소로만 보낸다 */
+  function makeAi(entry, key, { allowNoModel = false } = {}) {
+    const local = entry.gateway === 'local';
+    const baseUrl = local ? localBaseUrl(entry.baseUrl) : undefined;
+    const label = local ? `로컬 AI ${entry.model || ''}`.trim() : `${entry.gateway === 'baze' ? 'API ' : ''}${entry.model || ''} · 개인 키`;
+    const localFetch = local ? (url, init = {}) => {
+      if (new URL(url).origin !== new URL(baseUrl).origin) throw bad('등록한 로컬 API 주소로만 요청할 수 있습니다');
+      const headers = new Headers(init.headers);
+      if (entry.noAuth) headers.delete('Authorization');
+      return (fetchImpl || fetch)(url, { ...init, headers, redirect: 'error' });
+    } : fetchImpl;
+    // MCP 연결(ai.mcp — server/ai.js normalizeMcp)은 서버 설정을 따른다: config.ai.mcp 가 없으면 정하지 않음 → 서버가 새 연결(v2)로 돌린다(service._serverAiV2)
+    return new AiProposer({ ai: { provider: entry.provider, gateway: local ? 'direct' : entry.gateway, ...(local ? { baseUrl } : {}), model: entry.model || null, effort: entry.effort, workspace: entry.workspace || 'mcp', ...(entry.anthropicWorkspaceId ? { anthropicWorkspaceId: entry.anthropicWorkspaceId } : {}), enabled: true, timeoutMs: config.ai?.timeoutMs, mcp: config.ai?.mcp, maxTokens: config.ai?.maxTokens } }, { key, fetch: localFetch, label, allowNoModel });
+  }
 
   return {
     active,
@@ -166,19 +182,31 @@ export function createPersonalAi({ config, fetchImpl = null, secretFile = null, 
       let key;
       try { key = unseal(entry.secret, name); }
       catch (e) { log(`[개인 AI] ${name}의 키를 풀지 못했습니다(암호 열쇠가 바뀌었으면 키를 다시 넣어야 합니다)`); return null; }
-      const local = entry.gateway === 'local';
-      const baseUrl = local ? localBaseUrl(entry.baseUrl) : undefined;
-      const label = local ? `로컬 AI ${entry.model}` : `${entry.gateway === 'baze' ? 'API ' : ''}${entry.model} · 개인 키`;
-      const localFetch = local ? (url, init = {}) => {
-        if (new URL(url).origin !== new URL(baseUrl).origin) throw bad('등록한 로컬 API 주소로만 요청할 수 있습니다');
-        const headers = new Headers(init.headers);
-        if (entry.noAuth) headers.delete('Authorization');
-        return (fetchImpl || fetch)(url, { ...init, headers, redirect: 'error' });
-      } : fetchImpl;
-      // MCP 연결(ai.mcp — server/ai.js normalizeMcp)은 서버 설정을 따른다: config.ai.mcp 가 없으면 정하지 않음 → 서버가 새 연결(v2)로 돌린다(service._serverAiV2)
-      const ai = new AiProposer({ ai: { provider: entry.provider, gateway: local ? 'direct' : entry.gateway, ...(local ? { baseUrl } : {}), model: entry.model, effort: entry.effort, workspace: entry.workspace || 'mcp', ...(entry.anthropicWorkspaceId ? { anthropicWorkspaceId: entry.anthropicWorkspaceId } : {}), enabled: true, timeoutMs: config.ai?.timeoutMs, mcp: config.ai?.mcp, maxTokens: config.ai?.maxTokens } }, { key, fetch: localFetch, label });
+      const ai = makeAi(entry, key);
       cache.set(name, { updatedAt: entry.updatedAt, ai });
       return ai;
+    },
+
+    /**
+     * 저장하기 전에 넣은 키(또는 같은 곳으로 보내는 저장된 키)로 모델 목록 받기 — 목록 조회만(생성 호출·과금 없음).
+     * [hwpx-cowork 2026-12-21] 화면에 모델 ID 를 미리 적어 두지 않으므로(사용자 지시) 처음 키를 넣을 때도 목록에서 고르게 한다.
+     * 키를 보낼 곳 규칙은 저장(save)과 같다 — 저장된 키를 다른 회사·다른 로컬 주소로 보내지 않는다. 아무것도 저장하지 않는다.
+     */
+    async previewModels(user, input) {
+      if (!active()) throw new ServiceError('PERSONAL_AI_OFF', '이 서버는 지금 개인 키로 AI 를 부르지 않습니다(모의·꺼짐 설정)', 409);
+      const previous = entryOf(user);
+      const wantsLocal = String(input?.gateway || '').trim().toLowerCase() === 'local';
+      if (wantsLocal && !(user?.role === 'admin' && localAllowed(user.name))) throw new ServiceError('LOCAL_AI_ADMIN_ONLY', '로컬 AI(서버 PC 의 주소)는 관리자만 등록할 수 있습니다', 403);
+      const next = normalize(input, previous, { listing: true });
+      let key = next.key;
+      if (!key) {
+        try { key = unseal(previous.secret, user.name); }
+        catch { throw new ServiceError('PERSONAL_AI_BROKEN', '저장한 키를 읽지 못했습니다. 키를 다시 넣어 주세요', 409); }
+      }
+      const ai = makeAi({ ...next, noAuth: next.noAuth }, key, { allowNoModel: true });
+      if (!ai.enabled) throw bad(ai.reason || 'AI 연결 설정을 확인하세요');
+      try { return { models: await ai.listModels() }; }
+      catch (e) { throw new ServiceError('PERSONAL_AI_MODELS', e.message, 502); }
     },
 
     /** 키·모델 확인(모델 정보 조회만 — 생성 호출·과금 없음) */

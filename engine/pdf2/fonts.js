@@ -45,20 +45,30 @@ const SHORT_WEIGHTS = [
 // 바탕·명조 계열 이름(대체 글꼴 고르기 — hwpx.js 도 쓴다)
 export const serifFace = face => /명조|바탕|궁서|부리|myeong|myung|batang|gungsuh|serif|times|georgia|garamond|ming|song|buri/i.test(face) && !/sans/i.test(face);
 
+// [hwpx-cowork] 2026-12-18 고침 AF-글꼴이름: cairo 는 한글 글꼴 이름을 UTF-8 바이트로 적는다(시험 문서 '휴먼명조' = #ED#9C#B4…) — CP949 로만 풀어
+//   이름을 못 읽고 대체 글꼴(굴림체)로 갔다. UTF-8 로 먼저 풀어 본다(CP949 한글 바이트 B0~C8 는 UTF-8 이음 바이트라 UTF-8 로는 풀리지 않는다 — 서로 헷갈리지 않는다).
 function decodeCp949(name) {
   if (!/[\u0080-ÿ]/.test(name) || /[Ā-￿]/.test(name)) return name;
+  const bytes = Uint8Array.from([...name].map(c => c.charCodeAt(0)));
+  try { const u = new TextDecoder('utf-8', { fatal: true }).decode(bytes); if (/[가-힣]/.test(u)) return u; } catch { /* UTF-8 아님 */ }
   try {
-    const bytes = Uint8Array.from([...name].map(c => c.charCodeAt(0)));
     const s = new TextDecoder('euc-kr', { fatal: true }).decode(bytes);
     return /[가-힣]/.test(s) ? s : name;
   } catch { return name; }
 }
+
+// [hwpx-cowork] 2026-12-18 고침 AF-굵기: 이름으로 알 수 없는 글꼴(cairo 대체 글꼴 'CairoFont-1-1')을 글자 윤곽으로 가린 결과(docfonts.js) — 변환 하나 동안만.
+//   { face, bold } — 이름 풀이보다 먼저 쓴다. index.js 가 변환 처음·끝에 비운다.
+const aliases = new Map();
+export function setFontAliases(map) { aliases.clear(); if (map) for (const [k, v] of map) aliases.set(k, v); }
 
 const cache = new Map();
 /**
  * PDF 글꼴 이름(+ pdf.js 가 준 갈래 정보) → { face(한/글 글꼴 이름), bold, italic, known }
  */
 export function resolveFont(pdfName, info = {}, opts = {}) {
+  const al = aliases.get(pdfName);
+  if (al) return { face: al.face, bold: !!al.bold || !!info.bold || !!info.black, italic: !!info.italic, known: true, alias: true };
   const key = pdfName + '|' + (info.serif ? 1 : 0) + (info.bold ? 1 : 0) + (info.italic ? 1 : 0) + (opts.keepUnknown ? 1 : 0) + '|' + (info.weight || 0);
   if (cache.has(key)) return cache.get(key);
   let name = decodeCp949(String(pdfName || '').replace(/^[A-Z]{6}\+/, '')).trim();

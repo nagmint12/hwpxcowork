@@ -319,7 +319,17 @@ pub(super) fn resolve(
             is_table_anchor && !source_frame_reset
         })
         .unwrap_or(false);
-    let suppress_empty_anchor_spacing = is_topbottom_empty_anchor && !next_is_empty_table_anchor;
+    // [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 1): HWPX 빈 앵커 문단 기준 자리차지 표 스택은 홀로 선 빈 앵커와 같게 억제한다 —
+    // 앞 간격을 표 위에 더하지 않고(아래 `before`) host 줄 간격을 표 뒤 몫에 넣지 않는다(띠 끝 = 바깥 상자 아래끝). 근거·범위는
+    // `float_placement::hwpx_empty_para_float_anchor_stack`(한/글 2022 e3chain 실측, HWP5 계보 스택 규칙은 그대로).
+    let hwpx_float_stack = crate::renderer::float_placement::hwpx_empty_para_float_anchor_stack(
+        profile(),
+        para,
+        table,
+        next_para,
+    );
+    let suppress_empty_anchor_spacing =
+        is_topbottom_empty_anchor && (!next_is_empty_table_anchor || hwpx_float_stack);
 
     // 같은 빈 호스트의 흐름 표는 각 개체의 바깥 여백을 소유하지만,
     // 호스트 줄간격은 마지막 흐름 표 뒤에서 한 번만 소비한다.

@@ -14,6 +14,7 @@ import { pageNumberLabel, pageNumberValue, pageSetupLabel, pageSetupValue } from
 import { ServiceError } from '../service.js';
 import { fillAgencyTemplate, slotsForExample } from '../agency-example.js';
 import { readPptxSkill, pptxResource } from '../pptx-skill-format.js';
+import { readDocxSkill, docxResource } from '../docx-skill-format.js';   // [hwpx-cowork 2026-12-18] Word 기관 서식
 import { FRAME_REGION_MAX } from '../../engine/agency/frame.js';
 import { learningEvidence, compareLearning } from '../agency-inspection.js';
 import { positionOf, renderDocPage } from '../mcp2/preview.js';
@@ -138,9 +139,32 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       const pptx = await readPptxSkill(got.archive);
       return { ...got, pptx };
     }
+    if (got.view.agency.format === 'docx') {
+      if (!service.office?.enabled) throw fail('OFFICE_OFF', 'Word 편집기를 사용할 수 없습니다.', 404);
+      const docx = await readDocxSkill(got.archive);
+      return { ...got, docx };
+    }
     return { ...got, ...(await openBundle(got.archive)) };
   }
   const placeMine = (user) => ({ space: 'private', owner: user.name });
+
+  // [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가(server/agency-eval-service.js — COMMON §11 계약). 평가 작업자를 쓸 수 있는 서버에서만 길을 단다
+  //   GET  /api/skills/:sid/evaluation[?full=1]   { status:'none'|'queued'|'running'|'done'|'failed', skill:{id,name,version,sha256}, at?, ms?, stale?, error?, result?, review? }
+  //   POST /api/skills/:sid/evaluation { force? }  → 202 { status }(같은 묶음의 결과가 있고 force 가 아니면 그 결과의 status)
+  //   PUT  /api/skills/:sid/evaluation/review { overall, items:[{region, verdict, note?}] } → { review } — 선택 기능, skill 의 판을 올리지 않는다
+  // 권한: 그 skill 을 볼 수 있는 사람이 읽고(남의 개인 skill 은 404), 고칠 수 있는 사람이 실행·사용자 평가 쓰기. 같은 길을 /api/chat/skills/:sid/evaluation 으로도 받는다
+  const evals = service.agencyEval;
+  if (evals?.available) {
+    for (const base of ['/api/skills/:sid/evaluation', '/api/chat/skills/:sid/evaluation']) {
+      app.get(base, auth, wrap(async (req, res) => nostore(res).json(evals.statusOf(req.user, req.params.sid, { full: req.query.full === '1' || req.query.full === 'true' }))));
+      app.post(base, auth, wrap(async (req, res) => {
+        const force = req.body?.force;
+        if (force != null && typeof force !== 'boolean') throw fail('BAD_ARGS', `force 는 true·false 입니다(받은 값의 꼴: ${typeof force})`);
+        nostore(res).status(202).json(evals.run(req.user, req.params.sid, { force: force === true }));
+      }));
+      app.put(`${base}/review`, auth, wrap(async (req, res) => nostore(res).json(evals.saveReview(req.user, req.params.sid, req.body || {}))));
+    }
+  }
 
   app.get('/api/chat/skills/:sid/agency', auth, wrap(async (req, res) => {
     const b = await bundleOf(req);
@@ -152,6 +176,18 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       }
       return nostore(res).json({ ...b.view, format: 'pptx', examples: manifest.examples.map((e, i) => ({ ...e, n: i + 1, resource: pptxResource(i + 1) })),
         macros: manifest.macros, styles: [], parts: [], samples, prompts: b.view.agency.prompts, masked: { total: manifest.examples.reduce((n, e) => n + e.masked, 0) } });
+    }
+    if (b.docx) {
+      const { manifest } = b.docx;
+      const samples = [];
+      for (const s of (b.skill.agency.samples || []).filter(s => s.by === req.user.name).slice(0, 10)) {
+        try { const doc = await service.office.get(req.user, s.doc); samples.push({ doc: doc.id, title: doc.title, at: s.at, prompt: s.prompt }); } catch { /* 지웠거나 접근권이 바뀐 예시 */ }
+      }
+      const pg = manifest.examples[0]?.page;
+      return nostore(res).json({ ...b.view, format: 'docx', examples: manifest.examples.map((e, i) => ({ ...e, n: i + 1, resource: docxResource(i + 1) })),
+        macros: manifest.macros, styles: (manifest.roles || []).map((r) => ({ name: r.name, from: r.from || null, example: 1 })), parts: [], samples, prompts: b.view.agency.prompts,
+        masked: { total: manifest.examples.reduce((n, e) => n + (e.masked || 0), 0) },
+        ...(pg?.width_mm ? { paper: `${pg.width_mm}×${pg.height_mm}mm` } : {}) });
     }
     const k = b.skill; const m = b.manifest;
     const labels = Array.isArray(m.examples) ? m.examples : [];
@@ -203,7 +239,7 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
 
   app.get('/api/chat/skills/:sid/agency/compare', auth, wrap(async (req, res) => {
     const b = await bundleOf(req);
-    if (b.pptx) throw fail('WRONG_KIND', '한글 기관 서식에서만 판을 비교할 수 있습니다.');
+    if (b.pptx || b.docx) throw fail('WRONG_KIND', '한글 기관 서식에서만 판을 비교할 수 있습니다.');
     const latest = b.skill.version || 1;
     const old = chat.skillForComparison(req.user, b.skill.id, latest, Number(req.query.previous));
     const previous = await openBundle(old.archive);
@@ -248,6 +284,7 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     const p = Number(page ?? 1);
     if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger(p) || p < 1) throw fail('BAD_ARGS', '예시와 쪽은 1부터 시작합니다.');
     const b = await bundleOf(req);
+    if (b.docx) throw fail('NO_PREVIEW', 'Word 예시는 [템플릿 열기]로 열어 확인합니다.', 400);
     if (b.pptx) {
       if (at != null) throw fail('BAD_ARGS', 'PPT 예시는 장 번호(page)로 봅니다.');
       if (n > b.pptx.manifest.examples.length) throw fail('NO_EXAMPLE', '해당 예시 문서가 없습니다.', 404);
@@ -279,6 +316,11 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       const doc = await service.office.upload(req.user, { name: safeBase('[템플릿] ' + b.skill.name) + '.pptx', bytes: await b.pptx.example(want), target: placeMine(req.user) });
       return nostore(res).json({ doc: { id: doc.id, title: doc.title } });
     }
+    if (b.docx) {
+      let bytes; try { bytes = await b.docx.example(want); } catch { throw fail('NO_EXAMPLE', `이 skill 묶음에 예시 ${want} 이 없습니다(예시 ${b.docx.manifest.examples.length}개)`, 404); }
+      const doc = await service.office.upload(req.user, { name: safeBase('[템플릿] ' + b.skill.name) + '.docx', bytes, target: placeMine(req.user) });
+      return nostore(res).json({ doc: { id: doc.id, title: doc.title } });
+    }
     const fields = req.body?.fields;
     const x = b.examples.find((e) => e.n === want);
     if (!x) throw fail('NO_EXAMPLE', `이 skill 묶음에 예시 문서가 없습니다(받은 예시 ${want} — 있는 예시: ${b.examples.map((e) => e.n).join(', ') || '없음'})`, 404);
@@ -295,9 +337,9 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     if (!prompt) throw fail('NO_TEXT', '예시 요청 글이 필요합니다');
     const b = await bundleOf(req);
     const label = clip(String(req.body?.label || '').trim() || prompt.replace(/\s+/g, ' '), 30);
-    if (b.pptx) {
+    if (b.pptx || b.docx) {
       const office = service.office;
-      const doc = await office.createBlank(req.user, { kind: 'pptx', title: clip(`[예시] ${b.skill.name} — ${label}`, 80), target: placeMine(req.user) });
+      const doc = await office.createBlank(req.user, { kind: b.docx ? 'docx' : 'pptx', title: clip(`[예시] ${b.skill.name} — ${label}`, 80), target: placeMine(req.user) });
       await office.chat.setDocAgencySkill(doc.id, req.user, b.skill.id);
       const sent = await office.chat.send(doc.id, req.user, { text: prompt, mode: 'edit', skills: [b.skill.id], thread: 'main' });
       chat.noteAgencySample(b.skill.id, req.user, { doc: doc.id, title: doc.title, prompt });

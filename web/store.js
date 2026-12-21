@@ -192,7 +192,9 @@ export function createDocStore(id) {
     activity: {},
   });
   const listeners = new Map();
-  const on = (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); return () => listeners.get(ev).delete(fn); };
+  // [hwpx-cowork] 2026-12-19 해제는 그때 넣은 묶음에서 — close() 가 listeners 를 비운 뒤 늦게 내려가는 화면(onBeforeUnmount)의 해제가
+  // 없는 묶음을 읽어 콘솔 오류가 나던 것(skill-pick.js 등, 문서 화면 닫을 때). 비운 뒤 다시 넣은 새 구독도 건드리지 않는다
+  const on = (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, new Set()); const set = listeners.get(ev); set.add(fn); return () => { set.delete(fn); }; };
   const emit = (ev, data) => { for (const fn of listeners.get(ev) || []) { try { fn(data); } catch (e) { console.warn(ev, e); } } };
   const base = `/api/docs/${id}`;
   const me = () => state.me || { name: '', role: '' };

@@ -306,9 +306,10 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
                         .map(|occupied| (start, Some(occupied)))
                         // [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 폭 0 줄 항목 부호도 필드 시작처럼 폭 없는 줄 내용이다
                         // (`control_is_zero_width_line_item`, 한/글 2022 값 tallline·tallline2).
+                        // [hwpx-cowork] 2026-12-19 머리말·꼬리말 정의 부호도 같다(`control_is_row_marker` — 한/글 2022 실측 e2tacctl-wide).
                         .or_else(|| {
                             (matches!(ctrl, Control::Field(_))
-                                || crate::renderer::composer::line_breaking::control_is_zero_width_line_item(ctrl))
+                                || crate::renderer::composer::line_breaking::control_is_row_marker(ctrl))
                             .then_some((start, None))
                         })
                 }),
@@ -364,13 +365,29 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
             // 기록 mwu2xx1g9127bb 구역 3 문단 125([글자처럼 표 run 11pt][글자처럼 표 + 문단 끝 run 14pt], 180%): 줄 0 간격 880 = 1100 × 80%,
             // 줄 1 간격 1120 = 1400 × 80%(종전 엔진 둘 다 1120 — 둘째 표 줄이 240 아래).
             let line_starts: Vec<u32> = line_specs.iter().map(|spec| spec.0).collect();
+            // [hwpx-cowork] 2026-12-18 줄 항목 부호(`control_is_line_marker_item`)는 줄 나눔에 끼지 않아도(문단 앞머리 구역·단 정의) 그
+            // 줄의 높이·간격 기준에 든다 — 한/글 2022 `probe_objects_lineitems` li-col-pic: [단 정의 15pt][그림 1pt] → 간격 1200(종전 80).
+            let marker_positions = storage.collect(
+                para.controls
+                    .iter()
+                    .scan(0u32, |utf16_pos, ctrl| {
+                        let start = *utf16_pos;
+                        if ctrl.occupies_ctrl_char_slot() {
+                            *utf16_pos += CTRL_CHAR_CODE_UNITS;
+                        }
+                        Some((start, ctrl))
+                    })
+                    .filter(|(_, ctrl)| crate::renderer::composer::control_is_line_marker_item(ctrl))
+                    .map(|(start, _)| start),
+            )?;
             let line_items_font_px = |line_idx: usize, start_pos: u32| -> Option<f64> {
                 let end_pos = line_starts.get(line_idx + 1).copied().unwrap_or(u32::MAX);
                 let last_line = line_idx + 1 == line_starts.len();
                 inline_sizes
                     .iter()
-                    .filter(|(pos, _)| *pos >= start_pos && *pos < end_pos)
                     .map(|(pos, _)| *pos)
+                    .chain(marker_positions.iter().copied())
+                    .filter(|pos| *pos >= start_pos && *pos < end_pos)
                     .chain(last_line.then(|| para.char_count.saturating_sub(1)).into_iter())
                     .filter_map(|pos| item_font_size_px(para, styles, pos))
                     .fold(None, |acc: Option<f64>, fs| Some(acc.map_or(fs, |a| a.max(fs))))
@@ -836,6 +853,13 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
             .flatten();
     let floating_anchors = floating_anchor_char_font_sizes_with_storage(para, styles, storage)?;
     let marker_items = marker_item_char_font_sizes_with_storage(para, styles, storage)?;
+    // [hwpx-cowork] 2026-12-19 글자처럼 표·그림·수식 run 의 글자 모양 — 그 개체가 든 줄의 간격 기준에만(`tac_object_run_font_sizes_with_storage`,
+    // 한/글 2022 실측 e2objrun). 높이는 그대로 둔다.
+    let object_runs_utf16 = tac_object_run_font_sizes_with_storage(para, styles, storage)?;
+    let object_runs: Vec<(usize, f64)> = object_runs_utf16
+        .iter()
+        .map(|(text_pos, _, fs)| (*text_pos, *fs))
+        .collect();
     let preserved_prefix_len = preserved_prefix.len();
     let mut new_line_segs: Vec<LineSeg> = preserved_prefix;
     for (line_idx, lb) in line_breaks.iter().enumerate() {
@@ -869,7 +893,21 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
             lb.end_idx == text_len,
             text_len,
         ));
-        let fs = if line_idx + 1 == line_breaks.len() {
+        // A control assigned its own row after this text prefix owns that
+        // row's height only. A terminal anchor can also equal text_len; the
+        // general last-line ownership rule must not reserve it in both rows.
+        let control_after_text = forced_inline_line.is_some_and(|(position, ..)| {
+            position > lb.start_idx
+                && (position < lb.end_idx
+                    || (position == lb.end_idx && line_idx + 1 == line_breaks.len()))
+        });
+        // [hwpx-cowork] 2026-12-19 마지막 글 뒤의 개체가 제 줄로 넘어가면 문단 끝 표지는 그 개체 줄의 항목이다 — 글 줄 높이·간격에 넣지
+        // 않는다. 한/글 2022 실측 e2objrun([글 10pt][넓은 표 run 15pt][문단 끝 17pt]): 글 줄 1000·800, 표 줄 3000·1360(종전 엔진 글 줄
+        // 1700·1360), 말뭉치 18-2 2단계 p1133([글 9pt][넓은 표 run 15pt + 문단 끝]): 글 줄 900·92, 표 줄 56670·152(엔진 1500·152).
+        let end_on_control_line = control_after_text
+            && line_idx + 1 == line_breaks.len()
+            && forced_inline_line.is_some_and(|(position, ..)| position == lb.end_idx);
+        let fs = if line_idx + 1 == line_breaks.len() && !end_on_control_line {
             fs.max(paragraph_end_font_size_px(para, styles))
         } else {
             fs
@@ -881,6 +919,24 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         );
         if let Some(word) = word.as_ref() {
             word.apply_to(&mut text_seg, ls_type, ls_value, dpi);
+        } else {
+            // [hwpx-cowork] 2026-12-19 이 줄의 글자처럼 개체 run 글자 모양은 간격 기준에만(높이 그대로). 제 줄로 넘어간 개체는 빼고
+            // (그 줄은 아래 `control_seg`), 문단 끝 개체는 마지막 줄에.
+            let forced_position = forced_inline_line
+                .filter(|_| control_after_text)
+                .map(|(position, ..)| position);
+            let object_fs = object_runs
+                .iter()
+                .filter(|(pos, _)| Some(*pos) != forced_position)
+                .filter(|(pos, _)| {
+                    (lb.start_idx..lb.end_idx).contains(pos)
+                        || (line_idx + 1 == line_breaks.len() && *pos == text_len)
+                })
+                .map(|(_, fs)| *fs)
+                .fold(0.0, f64::max);
+            if object_fs > fs {
+                text_seg.line_spacing = line_spacing_for_font_px(ls_type, ls_value, object_fs, dpi);
+            }
         }
         // [hwpx-cowork] 자리차지 개체 앵커 + 줄 바꿈만 있는 줄: 한/글은 높이(vertsize)를 문단 글자 크기(900)로, 전진은 그 줄
         // 글자(textheight 100 + 줄간격 12 = 112)로 쓴다. 쪽 끝 판정은 vertsize 다 — 표는 들어가도 이 줄이 900 을 못 담으면
@@ -904,20 +960,29 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         }
         let text_only_baseline = text_seg.baseline_distance;
         let text_only_height = text_seg.line_height;
-        // A control assigned its own row after this text prefix owns that
-        // row's height only. A terminal anchor can also equal text_len; the
-        // general last-line ownership rule must not reserve it in both rows.
-        let control_after_text = forced_inline_line.is_some_and(|(position, ..)| {
-            position > lb.start_idx
-                && (position < lb.end_idx
-                    || (position == lb.end_idx && line_idx + 1 == line_breaks.len()))
-        });
         if forced_inline_line.is_some_and(|(position, ..)| position == lb.start_idx) {
-            let (_, _, height_hwp, _) = forced_inline_line.expect("checked inline control");
+            let (position, _, height_hwp, suffix_row) = forced_inline_line.expect("checked inline control");
+            // [hwpx-cowork] 2026-12-19 문단 맨 앞 개체 뒤 글이 다음 줄로 가면(`leading_control_suffix_row`) 이 줄의 항목은 개체뿐이다 —
+            // 글자·문단 끝 표지는 다음 줄(아래 `suffix_row` 줄)의 몫이고, 간격 기준은 개체 run 글자 모양(말뭉치 24-1 s4/p107).
+            if position == 0 && lb.start_idx == 0 && suffix_row && word.is_none() {
+                let control_utf16 = forced_inline_line.map(|(_, utf16, ..)| utf16);
+                let object_fs = object_runs_utf16
+                    .iter()
+                    .filter(|(_, utf16, _)| Some(*utf16) == control_utf16)
+                    .map(|(_, _, fs)| *fs)
+                    .fold(0.0, f64::max);
+                if object_fs > 0.0 {
+                    text_seg = make_line_seg(utf16_start, object_fs);
+                }
+            }
             apply_inline_control_line_height(&mut text_seg, height_hwp);
         }
+        // [hwpx-cowork] 2026-12-19 문단 맨 앞 개체가 제 줄을 가지면(`leading_control_suffix_row`) 이 줄의 다른 글자처럼 개체는 다음 줄 몫이다.
+        let leading_split = lb.start_idx == 0
+            && forced_inline_line.is_some_and(|(position, _, _, suffix_row)| position == 0 && suffix_row);
         let row_controls = inline_controls
             .iter()
+            .filter(|_| !leading_split)
             .filter(|control| {
                 inline_control_flow::owns_line(control, lb, text_len)
                     && !(control_after_text
@@ -1007,11 +1072,72 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         if control_after_text {
             let (_, control_start, height_hwp, _) =
                 forced_inline_line.expect("checked inline control");
-            let mut control_seg = make_line_seg(control_start, fs);
+            // [hwpx-cowork] 2026-12-19 개체 줄의 글자 항목 = 문단 끝 표지(마지막이면), 간격 기준에는 그 개체 run 글자 모양도
+            // (`tac_object_run_font_sizes_with_storage` — 한/글 2022 실측 e2objrun 넓은 표 줄 1200·1360, 18-2 p1133 152).
+            let control_fs = if end_on_control_line {
+                paragraph_end_font_size_px(para, styles)
+            } else {
+                fs
+            };
+            let mut control_seg = make_line_seg(control_start, control_fs);
             apply_inline_control_line_height(&mut control_seg, height_hwp);
+            if word.is_none() {
+                let forced_position = forced_inline_line.map(|(position, ..)| position);
+                let object_fs = object_runs
+                    .iter()
+                    .filter(|(pos, _)| Some(*pos) == forced_position)
+                    .map(|(_, fs)| *fs)
+                    .fold(0.0, f64::max);
+                if object_fs > control_fs {
+                    control_seg.line_spacing = line_spacing_for_font_px(ls_type, ls_value, object_fs, dpi);
+                }
+            }
             new_line_segs.push(control_seg);
         }
-        if let Some((position, _, _, true)) = forced_inline_line
+        if leading_split {
+            // [hwpx-cowork] 2026-12-19 맨 앞 개체 줄 다음 줄 = 같은 0번 자리의 다음 개체(있으면 그 원시 자리)부터 — 그 줄의 글자처럼 개체
+            // 높이·기준선과 개체 run 간격 기준(`tac_object_run_font_sizes_with_storage`)을 이 줄에 싣는다(한/글 2022 e2objrun or-tblwide-pics,
+            // 04-1 p23: 줄 1 textpos 8, 그림 높이).
+            let control_utf16 = forced_inline_line.map(|(_, utf16, ..)| utf16);
+            let suffix_start = occupied_controls
+                .iter()
+                .filter(|(position, ..)| *position == 0)
+                .nth(1)
+                .map(|(_, utf16, ..)| *utf16)
+                .unwrap_or_else(|| char_index_to_utf16_offset(para, 0));
+            let mut suffix_seg = make_line_seg(suffix_start, fs);
+            let owned: Vec<&FlowInlineControl> = inline_controls
+                .iter()
+                .filter(|control| inline_control_flow::owns_line(control, lb, text_len))
+                .collect();
+            if let Some(control) = owned
+                .iter()
+                .max_by_key(|control| (control.height_hwp, control.baseline_distance_hwp))
+            {
+                let owns_height = control.height_hwp > suffix_seg.line_height;
+                apply_inline_control_line_height(&mut suffix_seg, control.height_hwp);
+                if owns_height {
+                    if let Some(baseline) = control.baseline_distance_hwp {
+                        suffix_seg.baseline_distance = baseline;
+                    }
+                }
+            }
+            if word.is_none() {
+                let object_fs = object_runs_utf16
+                    .iter()
+                    .filter(|(text_pos, utf16, _)| {
+                        Some(*utf16) != control_utf16
+                            && ((lb.start_idx..lb.end_idx).contains(text_pos)
+                                || (line_idx + 1 == line_breaks.len() && *text_pos == text_len))
+                    })
+                    .map(|(_, _, fs)| *fs)
+                    .fold(0.0, f64::max);
+                if object_fs > fs {
+                    suffix_seg.line_spacing = line_spacing_for_font_px(ls_type, ls_value, object_fs, dpi);
+                }
+            }
+            new_line_segs.push(suffix_seg);
+        } else if let Some((position, _, _, true)) = forced_inline_line
             .filter(|(position, ..)| control_after_text || *position == lb.start_idx)
         {
             new_line_segs.push(make_line_seg(

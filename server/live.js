@@ -25,6 +25,14 @@
 // 같은 기준에서 같은 글을 다시 보낸 문단은 건너뛴다. (2026-11-03) 옛 기준 뒤 기록이 모두 이 창(seq 천 단위 머리 = 편집기 창)의 앞선 밀어 넣기면
 // 그 마지막 기록을 기준으로 본다(ownBase — 전체를 잘라 낸 뒤 같은 글을 다시 붙인 글이 '바뀐 것 없음'으로 버려지던 것). 남는 한계: 그 사이에
 // 남의 기록이 끼면 그 뒤로는 예전 규칙이라, 그때 자기가 앞서 보낸 고침을 되돌린 것은 실리지 않는다(맞춘 뒤 다시 고치면 된다).
+// (2026-12-19) 그래서 같은 창이 같은 옛 기준에서 다시 보낸 문단은 그 창이 마지막에 보낸 글을 3-way 의 기준으로 합친다 — 옛 기준 글로 합치면
+// 앞서 보낸 내 글이 '남이 같은 자리에 넣은 글'로 잡혀 keepInserts(12-16)가 둘 다 남겼다(남의 기록이 다른 문단에 하나만 끼어도 치는 동안 친 글이
+// 두 번 들어감). 같은 사람의 다른 창은 남처럼(옛 기준) 본다. 몫 sent[사람][창] = { base, ref: 기준 ref, v: 그 기록, at: 그 기록의 주소, h: 보낸 글
+// 지문, d?: 기록 글 → 보낸 글 편집 목록(JSON 글), t?: 보낸 글 } — 기준이 낡은 밀어 넣기(n ≠ 지금 판)만 적는다(기준이 지금 판이면 그 기록이 기준 바로 뒤라 다음
+// 밀어 넣기는 ownBase 가 그 기록까지 기준으로 보아 보낸 글이 기준 글에 이미 들어 있다). 보낸 글은 meta 에 두지 않고 그 기록 파일(versions/v)의 그 주소
+// 글에서 다시 얻는다 — 그 밀어 넣기가 남의 고침과 합쳐져 기록 글이 보낸 글과 다를 때만 d(남의 고침만큼 작다, 크면 t)를 붙인다(meta.json 이 커지지
+// 않게 — 보낸 글을 늘 적던 판은 400자 문단 300개 붙여넣기에 1KB → 463KB). 3-way 기준이 이 사람이 그 문단에 마지막에 보낸 글이면
+// (다시 보냄 · ownBase 로 옮긴 기준 · 내가 넣은 문단) 같은 자리 넣기는 내 글 먼저 — 이어 친 낱말이 남이 그새 같은 끝에 친 글 사이로 갈라지지 않게.
 // (2026-11-03) '변경 추적으로' 문서의 큰 지우기·붙여넣기는 엔진 묶음 함수(clearParagraphsTracked·deleteBreaksTracked·
 // insertTrackedParagraphsAfter)로 구역을 한 번만 다시 읽는다 — 하나씩 한 것과 같은 XML(tests/live_track_batch.test.mjs). 흉내 낼 수 없는
 // 문단(부호가 든 문단·표·그림 문단 넣기)은 예전처럼 하나씩, 차례는 그대로. 큰 밀어 넣기는 보낸 창에 진행(WS live progress)을 알린다.
@@ -42,8 +50,35 @@ const BODY_RE = /^s(\d+)\/p(\d+)$/;
 const EMPTY_APPLIED = () => ({ changed: [], inserted: [], deleted: [] });
 /** 이벤트 루프에 한 번 차례를 내준다(문서 큐는 그대로 쥔 채 — 다른 문서 요청·WebSocket·감시 신호가 돌게) */
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-/** 문단 글 지문(liveTouch pushed — 같은 글인지만 본다; meta 가 커지지 않게 글 대신) */
+/** 문단 글 지문(liveTouch pushed — 같은 글인지만 본다; meta 가 커지지 않게 글 대신. 3-way 기준 글은 창마다 sent 에 — SENT_WINDOWS) */
 const textPrint = (s) => crypto.createHash('sha1').update(String(s ?? ''), 'utf8').digest('base64').slice(0, 16);
+/** [hwpx-cowork] 2026-12-19 liveTouch[ref].sent[사람] 에 남기는 창 수(가장 나중에 보낸 창부터) — 넘치면 가장 오래 보낸 창은 예전 규칙(옛 기준 글)으로 합친다 */
+const SENT_WINDOWS = 8;
+/** [hwpx-cowork] 2026-12-19 sent 몫에 붙이는 글(d = 기록 글 → 보낸 글 편집 목록의 JSON 글, 아니면 t = 보낸 글)이 meta.json 에서 차지하는 바이트:
+ *  밀어 넣기 하나에 BUDGET, 문서 전체에 TOTAL 까지(d·t 는 글 하나라 meta 를 들여 써도 늘지 않는다 — 센 바이트 그대로). 넘쳐 글을 못 붙인 몫은
+ *  지문만(그 기록 글이 보낸 글과 같을 때만 쓰인다). 몫 수는 문서 전체에 ENTRIES_MAX 까지 — 넘치면 몫이 가장 많은 사람의 가장 오래 보낸 몫부터
+ *  지운다(큰 붙여넣기가 남이 치던 문단의 몫을 밀어내지 않게, 지운 몫으로 다시 보내면 예전 규칙) */
+const SENT_TEXT_BUDGET = 32 * 1024;
+const SENT_TEXT_TOTAL = 128 * 1024;
+const SENT_ENTRIES_MAX = 1000;
+/** 글 하나가 meta.json 에 적힐 때의 바이트(따옴표·이스케이프 포함) */
+const jsonBytes = (s) => Buffer.byteLength(JSON.stringify(s));
+/** sent 몫에 붙은 글의 바이트 */
+const sentBytes = (e) => (typeof e?.t === 'string' ? jsonBytes(e.t) : 0) + (typeof e?.d === 'string' ? jsonBytes(e.d) : 0);
+/**
+ * [hwpx-cowork] 2026-12-19 글에 charOps(engine/diff.js) 편집 목록을 적용한 글 — 같은 자리면 넣기가 범위보다 앞(engine/diff.js applyOps 와 같은 규칙).
+ * 목록이 글 범위를 벗어나거나 겹치면 null(sent 몫의 d 를 기록 글에 적용할 때 — 맞지 않으면 그 몫을 쓰지 않는다)
+ */
+function applyCharOps(text, ops) {
+  const cp = Array.from(String(text ?? ''));
+  const list = [...ops].sort((x, y) => (x.start - y.start) || ((x.end - x.start) - (y.end - y.start)));
+  let out = ''; let pos = 0;
+  for (const o of list) {
+    if (!Number.isInteger(o?.start) || !Number.isInteger(o?.end) || o.start < pos || o.end < o.start || o.end > cp.length || typeof o.text !== 'string') return null;
+    out += cp.slice(pos, o.start).join('') + o.text; pos = o.end;
+  }
+  return out + cp.slice(pos).join('');
+}
 
 // ── merge3 의 충돌 규칙(engine/diff.js 안쪽 함수의 사본 — 엔진을 고치지 않으려고 여기 둔다. 규칙을 바꾸면 두 곳을 같이) ──
 const sameOp = (x, y) => x.start === y.start && x.end === y.end && x.text === y.text;
@@ -768,6 +803,8 @@ function alignCodes(svc, ctx, src, touched) {
 
 // [hwpx-cowork] 2026-12-16 실시간: 같은 자리에 두 사람이 친 글은 둘 다 남긴다(engine/diff.js merge3 keepInserts)
 const KEEP_INSERTS = { keepInserts: true };
+/** [hwpx-cowork] 2026-12-19 base = 이 사람이 그 문단에 마지막에 보낸 글인 3-way — 같은 자리 넣기는 내 글 먼저(이어 친 글이 앞서 보낸 내 글에 붙게, engine/diff.js merge3) */
+const KEEP_INSERTS_MINE = { keepInserts: true, mineFirst: true };
 
 export class LiveEditor {
   /** @param {{ service, crs }} o  crs = server/crs.js ChangeRequests(기록 문서·정렬 지도·덩어리 자리 — 변경 요청 반영과 같은 것을 쓴다) */
@@ -1011,12 +1048,38 @@ export class LiveEditor {
       // 이 사람이 이 기준(n)에서 보낸 기준 문단의 지금 자리: 기준 ref → { ref: 지금 ref, h: 보낸 글 지문 } · 지금 ref → 기준 ref(본문 문단만 — 중첩 ref 는
       // 메모 쓰기로 번호가 밀려도 liveTouch 열쇠가 따라가지 않으므로 자리로 쓰지 않는다)
       const shadowIdx = new Map(); const claimed = new Map();
+      // [hwpx-cowork] 2026-12-19 이 창이 이 기준(n)에서 마지막에 보낸 문단 글: 기준 ref → { ref: 지금 ref, t: 보낸 글 } — 다시 보낸 문단의 3-way 기준
+      // (아래 from). 창 = seq 의 천 단위(ownBase 와 같음). 창을 모르는 밀어 넣기(되돌리기 등)는 쓰지 않는다
+      const sentIdx = new Map();
       if (n !== meta.version) {
         for (const [k, v] of Object.entries(touch)) {
+          const w = win != null ? v?.sent?.[by]?.[win] : null;
+          if (w && w.base === n && typeof w.ref === 'string' && (typeof w.t === 'string' || typeof w.h === 'string')) {
+            sentIdx.set(w.ref, { ref: k, t: typeof w.t === 'string' ? w.t : null, h: w.h ?? null, v: w.v, at: w.at, d: typeof w.d === 'string' ? w.d : null });
+          }
           const s = v?.pushed?.[by];
           if (!s || s.base !== n || typeof s.ref !== 'string') continue;
           shadowIdx.set(s.ref, { ref: k, h: s.h });
           if (BODY_RE.test(k) && BODY_RE.test(s.ref)) claimed.set(k, s.ref);
+        }
+        // 보낸 글(t)을 적지 않은 몫: 지금 글이 보낸 글이면(지문) 지금 글, 아니면 그 기록 파일(versions/v)의 그 주소 글에 d(기록 글 → 보낸 글 편집 —
+        // 그 밀어 넣기가 남의 고침과 합쳐져 기록 글이 보낸 글과 다를 때 적음)를 적용한 글 — 지문이 맞지 않으면(기록 파일이 정리됨·주소가 어긋남)
+        // 쓰지 않는다(예전 규칙 — 옛 기준 글). 기록 파일은 기록 차례로 읽는다(_versionDoc 은 셋만 기억)
+        const byFile = [];
+        for (const [bref, e] of sentIdx) {
+          if (e.t != null) continue;
+          let t = null;
+          try { t = doc.text(e.ref, 'final'); } catch { t = null; }
+          if (t != null && textPrint(t) === e.h) e.t = t;
+          else if (Number.isInteger(e.v) && typeof e.at === 'string') byFile.push([bref, e]);
+          else sentIdx.delete(bref);
+        }
+        byFile.sort((x, y) => x[1].v - y[1].v);
+        for (const [bref, e] of byFile) {
+          let t = null;
+          try { t = (await crs._versionDoc(id, e.v)).text(e.at, 'final'); } catch { t = null; }
+          if (t != null && e.d != null) { let ops = null; try { ops = JSON.parse(e.d); } catch { ops = null; } t = Array.isArray(ops) ? applyCharOps(t, ops) : null; }
+          if (t != null && textPrint(t) === e.h) e.t = t; else sentIdx.delete(bref);
         }
       }
       const edits = []; const structural = []; const formats = []; const objects = [];
@@ -1034,7 +1097,7 @@ export class LiveEditor {
       const curBefore = (ref) => { const m = BODY_RE.exec(String(ref || '')); if (!m) return null; const i = Number(m[2]); return i > 0 ? `s${m[1]}/p${i - 1}` : null; };
       // 문단 합침·가름(2단계 — 문단 나눔을 추적하는 문서): 이웃 덩어리를 나눔 변경 하나로(합침 = 나눔 지움, 가름 = 나눔 넣음 + 꼬리 옮김). 옛 기준에서
       // 다시 보낸 문서(같은 창이 넣은 문단·보낸 글 기억)는 기본 규칙으로만 — 짝을 알 수 없다
-      const bpOk = n === meta.version || (!fresh.size && !shadowIdx.size);
+      const bpOk = n === meta.version || (!fresh.size && !shadowIdx.size && !sentIdx.size);
       const bp = brk && bpOk ? planBreaks(svc, crs, doc, ce, map, hunks, { track: true, src })
         : !brk && bpOk && mode === 'final' ? planBreaks(svc, crs, doc, ce, map, hunks, { physical: true, src }) : null;
       if (bp) structural.push(...bp.steps);
@@ -1083,7 +1146,8 @@ export class LiveEditor {
               let cur; try { cur = doc.text(ref, 'final'); } catch { cur = mine; }
               let target = mine; let clashed = false;
               if (cur !== mine && cur !== was) {
-                const m = merge3(was, mine, cur, KEEP_INSERTS);
+                // [hwpx-cowork] 2026-12-19 was = 이 창이 이 문단에 마지막에 보낸 글 — 같은 자리 넣기는 내 글 먼저(아래 바꾼 문단과 같은 규칙)
+                const m = merge3(was, mine, cur, KEEP_INSERTS_MINE);
                 if (m.ok) target = m.text; else { target = mergePreferMine(was, mine, cur); clashed = true; }
               }
               if (target === cur) ownSeen.push({ ref, kind: 'touch', insText: mine });
@@ -1124,30 +1188,39 @@ export class LiveEditor {
         }   // 지울 문단이 이미 없으면 할 일 없음
         if (shAt && shAt.ref === curRef && shAt.h === textPrint(mineText)) return;
         const shadow = { ref: curRef, kind: 'shadow', baseRef: h.ref, shText: mineText };
+        // [hwpx-cowork] 2026-12-19 3-way 기준: 이 창이 같은 기준에서 이 문단에 앞서 보낸 글이 있으면 그 글(지금 글과 견주면 그 뒤 남이 고친 것만 남는다).
+        // 옛 기준 글로 합치면 앞서 보낸 내 글을 남이 같은 자리에 넣은 글로 읽어 keepInserts 가 내 글을 한 번 더 넣었다(ui_studio [13c] —
+        // 치는 동안 두 번째 밀어 넣기, 그 사이 남의 기록이 다른 문단에 하나). 없으면 예전처럼 옛 기준 글
+        const sent = sentIdx.get(h.ref);
+        const resent = !!sent && sent.ref === curRef;
+        const from = resent ? sent.t : h.baseText;
+        // 같은 자리 넣기의 차례: 3-way 기준이 이 사람이 이 문단에 마지막에 보낸 글이면(다시 보냄 · ownBase 가 내 기록까지 옮긴 기준 —
+        // pushed 지문으로 안다) 새로 친 글은 앞서 친 내 글에 잇는다(내 글 먼저). 아니면 먼저 들어온 글 먼저(12-16)
+        const how = resent || textPrint(from) === touch[curRef]?.pushed?.[by]?.h ? KEEP_INSERTS_MINE : KEEP_INSERTS;
         let target; let clashed = p.reason === 'OBJECT';
         if (h.type === 'delete') {
-          if (cur === h.baseText) target = '';
+          if (cur === from) target = '';
           else {
-            const m = merge3(h.baseText, '', cur, KEEP_INSERTS);
+            const m = merge3(from, '', cur, how);
             if (m.ok) target = m.text;
             else if (undo) undoBlock(curRef, '고쳤습니다');
             else {
-              target = mergePreferMine(h.baseText, '', cur); clashed = true;
+              target = mergePreferMine(from, '', cur); clashed = true;
               // ② 내가 지운 문단에 남이 그새 친 글 — 지움은 그대로(마지막 사람), 남의 글은 건져 둔다
               const who = touch[curRef]?.by; if (who && who !== by) rescue(who, cur, curBefore(curRef), 'deleted');
             }
           }
         } else if (cur === mineText) { shadows.push(shadow); return; }   // 이미 같은 글
-        else if (cur === h.baseText) target = mineText;
+        else if (cur === from) target = mineText;
         else {
-          const m = merge3(h.baseText, mineText, cur, KEEP_INSERTS);
+          const m = merge3(from, mineText, cur, how);
           if (m.ok) target = m.text;
           else if (undo) undoBlock(curRef, '고쳤습니다');
           else {
-            target = mergePreferMine(h.baseText, mineText, cur); clashed = true;   // 겹침 — 보낸 글(마지막에 친 사람)이 이긴다
+            target = mergePreferMine(from, mineText, cur); clashed = true;   // 겹침 — 보낸 글(마지막에 친 사람)이 이긴다
             // ③ 내가 통째로 새로 쓴 문단(남은 글자 30% 미만)에 남이 그새 고친 글 — 새로 쓴 글이 이기고, 남의 판은 건져 둔다
             const who = touch[curRef]?.by;
-            if (who && who !== by && renewed(h.baseText, mineText)) rescue(who, cur, curBefore(curRef), 'rewritten');
+            if (who && who !== by && renewed(from, mineText)) rescue(who, cur, curBefore(curRef), 'rewritten');
           }
         }
         const prev = clashed ? (touch[curRef] || null) : null;
@@ -1535,13 +1608,74 @@ export class LiveEditor {
         const insOf = () => ({ by, base: n, text: r.insText, v: r.kind === 'inserted' ? made : (Number.isInteger(old?.ins?.v) ? old.ins.v : made) });
         if (r.kind === 'touch') { if (old) lt[r.ref] = { ...old, ins: insOf() }; continue; }
         const ins = r.insText != null ? insOf() : old?.ins;
-        lt[r.ref] = { by, at, ...(ins ? { ins } : {}), ...(old?.pushed ? { pushed: old.pushed } : {}) };
+        lt[r.ref] = { by, at, ...(ins ? { ins } : {}), ...(old?.pushed ? { pushed: old.pushed } : {}), ...(old?.sent ? { sent: old.sent } : {}) };
       }
       // 이 사람이 이 기준에서 보낸 문단 글(지문) — 같은 기준에서 같은 글을 다시 보내면 건너뛴다(위 1)
+      // [hwpx-cowork] 2026-12-19 그 글은 이 창(win)의 몫으로도 — 같은 창이 같은 기준에서 다시 보내면 그 글이 3-way 기준(위 1)의 from).
+      // 기준이 낡은 밀어 넣기(n ≠ 지금 판 — 이 기록이 기준 바로 뒤에 붙지 않는다)만: 기준이 지금 판이면 같은 창의 다음 밀어 넣기는 ownBase 가
+      // 이 기록까지 기준으로 보아 보낸 글이 기준 글에 들어 있다(그 창의 옛 몫은 지운다). v = 이 커밋이 만들 기록, at = 그 기록에서 이 문단 주소
+      // (recs 는 문단 넣기·지우기를 따라 옮겨진 주소), h = 보낸 글 지문. 보낸 글은 그 기록 파일에서 다시 얻는다 — 이 커밋 뒤 그 문단 글이 보낸 글과
+      // 같으면 몫은 지문만, 다르면(남의 고침과 합쳐짐 — 기록에는 합친 글) d = 기록 글 → 보낸 글 편집(charOps, 남의 고침만큼 작다), d 가 보낸 글보다
+      // 크면 t = 보낸 글. d·t 는 밀어 넣기 하나에 SENT_TEXT_BUDGET·문서 전체에 SENT_TEXT_TOTAL 바이트까지(넘친 몫은 지문만 — 기록 글이 보낸 글과
+      // 달라 쓰이지 않고 예전 규칙). 가장 오래 보낸 창부터 SENT_WINDOWS 넘는 것을 버리고, 문서 전체 몫은 SENT_ENTRIES_MAX 까지
+      const stale = n !== meta.version;
+      let textBudget = SENT_TEXT_BUDGET;
+      // 문서 전체에 남은 d·t 바이트 — 이 밀어 넣기가 바꿀 몫은 아래에서 뺀다
+      let textTotal = 0;
+      if (stale) for (const v of Object.values(lt)) for (const ws of Object.values(v?.sent || {})) for (const e of Object.values(ws || {})) textTotal += sentBytes(e);
       for (const r of recs) {
         if (r.kind !== 'shadow') continue;
         const o = lt[r.ref] || { by, at };
-        lt[r.ref] = { ...o, pushed: { ...(o.pushed || {}), [by]: { base: n, ref: r.baseRef, h: textPrint(r.shText) } } };
+        const h = textPrint(r.shText);
+        const next = { ...o, pushed: { ...(o.pushed || {}), [by]: { base: n, ref: r.baseRef, h } } };
+        if (win != null && typeof r.shText === 'string' && (stale || o.sent?.[by]?.[win])) {
+          const mine = { ...(o.sent?.[by] || {}) };
+          if (stale) {
+            textTotal -= sentBytes(mine[win]);
+            const e = { base: n, ref: r.baseRef, v: made, at: r.ref, h };
+            let back = null; try { back = doc.text(r.ref, 'final'); } catch { back = null; }
+            if (back !== r.shText) {
+              const d = back != null ? JSON.stringify(charOps(back, r.shText)) : null;
+              const dSize = d != null ? jsonBytes(d) : Infinity;
+              const tSize = jsonBytes(r.shText);
+              const room = (size) => size <= textBudget && textTotal + size <= SENT_TEXT_TOTAL;
+              if (dSize < tSize && room(dSize)) { e.d = d; textBudget -= dSize; textTotal += dSize; }
+              else if (room(tSize)) { e.t = r.shText; textBudget -= tSize; textTotal += tSize; }
+            }
+            mine[win] = e;
+          } else delete mine[win];
+          const keep = Object.entries(mine).sort((a, b) => (Number(b[1]?.v) || 0) - (Number(a[1]?.v) || 0)).slice(0, SENT_WINDOWS);
+          const sent = { ...(o.sent || {}) };
+          if (keep.length) sent[by] = Object.fromEntries(keep); else delete sent[by];
+          if (Object.keys(sent).length) next.sent = sent; else delete next.sent;
+        }
+        lt[r.ref] = next;
+      }
+      // 문서 전체 sent 몫 수의 상한(SENT_ENTRIES_MAX) — 넘치면 몫이 가장 많은 사람의 가장 오래 보낸 몫부터
+      if (stale) {
+        const groups = new Map(); let count = 0;
+        for (const [k, v] of Object.entries(lt)) for (const [who, ws] of Object.entries(v?.sent || {})) for (const [w, e] of Object.entries(ws || {})) {
+          if (!groups.has(who)) groups.set(who, { who, list: [], i: 0 });
+          groups.get(who).list.push({ k, w, v: Number(e?.v) || 0 }); count++;
+        }
+        if (count > SENT_ENTRIES_MAX) {
+          for (const g of groups.values()) g.list.sort((x, y) => x.v - y.v);
+          const drop = new Map();
+          for (let over = count - SENT_ENTRIES_MAX; over > 0; over--) {
+            let top = null;
+            for (const g of groups.values()) if (g.i < g.list.length && (!top || g.list.length - g.i > top.list.length - top.i)) top = g;
+            const x = top.list[top.i++];
+            if (!drop.has(x.k)) drop.set(x.k, []);
+            drop.get(x.k).push([top.who, x.w]);
+          }
+          for (const [k, pairs] of drop) {
+            const sent = { ...(lt[k].sent || {}) };
+            for (const [who, w] of pairs) { const ws = { ...(sent[who] || {}) }; delete ws[w]; if (Object.keys(ws).length) sent[who] = ws; else delete sent[who]; }
+            const next = { ...lt[k] };
+            if (Object.keys(sent).length) next.sent = sent; else delete next.sent;
+            lt[k] = next;
+          }
+        }
       }
       // (같은 문단의 글·서식·그림/부호가 함께 바뀌면 기록이 여럿이다 — 한 번씩)
       const refsOf = (k) => [...new Set(recs.filter((r) => r.kind === k).map((r) => r.ref))].sort(cmpRef);

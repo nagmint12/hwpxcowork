@@ -190,6 +190,16 @@ impl TypesetState {
             .column_generated_para_starts
             .push((para_index, start));
     }
+    /// [hwpx-cowork] 2026-12-19 ENG C4: 저장 줄 없는 문단이 **현재 단에서** 시작했다고 적힌 흐름(단 상대 px)만 — 단을 바꾸면 기록이 비므로
+    /// 앞 단의 계획 시작(`inline_flow_plans`)은 보지 않는다(통째 넘긴 문단의 원점 — `section/controls.rs`).
+    pub(in crate::renderer::typeset) fn generated_para_start_in_column(&self, para_index: usize) -> Option<f64> {
+        self.data
+            .column_generated_para_starts
+            .iter()
+            .rev()
+            .find(|(pi, _)| *pi == para_index)
+            .map(|(_, start)| *start)
+    }
     /// [hwpx-cowork] 2026-11-25 R4A: 저장 줄 없는 문단이 현재 단에서 실제로 시작한 흐름(단 상대 px) — 줄 짓기 계획이
     /// 소유한 문단은 그 계획의 시작, 아니면 맞춤 전에 띠 아래로 옮긴 시작(`record_generated_para_start`). 문단 기준 개체의
     /// 자리식이 쓰는 문단 위이고 배치의 문단 위와 같다.

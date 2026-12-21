@@ -180,10 +180,11 @@ export function adoptedCid(p) {
  * [모두 반영]·자동 반영·반영 흉내의 차례(2026-12-10): 보통 제안(제안 번호 차례) → 서식 묶음(server/format-bundle.js — 묶음째) → 차례 새로 고침(맨 뒤 — 다른 반영 뒤의
  * 제목·쪽 번호로). 묶음을 보통 제안 뒤에 두면 그 거래의 마지막 바꿈이 묶음이라 묶음째 되돌리기 사본이 남는다
  */
-export const applyRank = (p) => (p.formatBundle ? 1 : p.type === 'toc' ? 2 : 0);
+// [hwpx-cowork] 2026-12-21 toc op 의 replace 가 낸 지우기(afterToc)는 차례 다음(같은 호출의 스타일 정의가 그 목차 줄을 본보기로 읽은 뒤에 지운다)
+export const applyRank = (p) => (p.afterToc ? 3 : p.formatBundle ? 1 : p.type === 'toc' ? 2 : 0);
 export const applyOrder = (a, b) => applyRank(a) - applyRank(b) || a.pid - b.pid;
 /** 서식 묶음 안의 반영 차례(차례 새로 고침은 그 묶음의 맨 뒤 — server/format-bundle.js _bundleApplyCore) */
-export const bundleOrder = (a, b) => Number(a.type === 'toc') - Number(b.type === 'toc') || a.pid - b.pid;
+export const bundleOrder = (a, b) => (Number(a.type === 'toc') + 2 * Number(!!a.afterToc)) - (Number(b.type === 'toc') + 2 * Number(!!b.afterToc)) || a.pid - b.pid;
 /** applyOrder 로 늘어놓은 목록에서 서식 묶음은 처음 나온 자리에 그 묶음의 구성원을 bundleOrder 로 모은다 — 실제 [모두 반영]·자동 반영이 묶음을 그렇게 반영한다(반영 흉내·검토 그림이 같은 차례로) */
 export function groupBundles(list) {
   const out = []; const done = new Set();

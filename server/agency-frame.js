@@ -5,13 +5,14 @@
 // 기관 서식 스위치가 켜졌을 때만 부른다(server/mcp2/service.js — 꺼지면 이 보기·칸은 없다).
 import crypto from 'node:crypto';
 import { AGENCY_ADAPT_LINE } from './chat-skills.js';
-import { buildFrame, frameOpsFor, frameRolePrefix, FRAME_RESOURCE } from '../engine/agency/frame.js';
+import { buildFrame, frameOpsFor, frameRolePrefix, FRAME_RESOURCE, FRAME_VERSION, headerFillLines, longClickHereStarts } from '../engine/agency/frame.js';
 import { openSkillArchive } from './skill-archive.js';
 import { ServiceError } from './service-error.js';
 import { Section } from '../engine/section.js';
 import { rangeXml } from '../engine/agency/xml-insert.js';
-import { detachSectionSetup } from '../engine/section-controls.js';
+import { detachSectionDefinition } from '../engine/agency/snippet.js';   // [hwpx-cowork] 2026-12-19 L1 — 구역 첫 문단은 구역 정의만 떼고 쪽 설정 부호는 제자리(범위 넣기와 같게)
 import { diagramTables, diagramOf, diagramOutline, diagramSummary, diagramStats, diagramGaps } from '../engine/agency/diagram-table.js';   // [hwpx-cowork] 2026-12-14 도식 표
+import { pageCodeIndex, pageChangesAt, pageSetupAt, pageFactLine } from '../engine/agency/page-codes.js';   // [hwpx-cowork] 2026-12-19 L1 쪽 설정 구간
 
 const EXAMPLE = 'agency/example.hwpx';
 const CACHE_MAX = 8;
@@ -21,10 +22,14 @@ export const FRAME_READ_CHARS = 60000;
 /** 틀 전체의 ops 가 이만큼 이하면 요청 내용에 그대로 싣는다(짧은 서식 — 한두 쪽 공문·보도자료) */
 export const FRAME_INLINE_CHARS = 12000;
 
+// [hwpx-cowork] 2026-12-19 L1 — 쪽 설정은 영역마다(regions[].page): 머리말·꼬리말·쪽 번호가 바뀌는 자리는 영역 경계다
+export const SETUP_NOTE = '첫 호출에 한 번 — 역할 스타일을 들인다. 용지·여백·머리말·꼬리말·쪽 번호는 영역마다 다를 수 있다(regions[].page = 그 영역 시작의 쪽 설정): 영역의 예시 범위 넣기(insert_document)가 범위 안의 부호를 제자리로 옮기고, new_section 은 그 범위 시작에 유효한 쪽 설정을 세운다. 영역마다 첫 op 의 region 표지 — 빈 문서의 첫 내용 op 가 그 표지를 달고 있으면 서버가 그 영역 시작의 쪽 설정(용지·여백·머리말·꼬리말·쪽 번호)을 먼저 세운다(첫 영역을 건너뛰어도 · 글 넣기로 시작해도). 세우지 않으려면 region 표지를 빼거나 region.page_setup:false. 표지 없이 빈 문서에 처음 넣는 예시 범위도 그 자리에 유효한 머리말·꼬리말·쪽 번호를 세운다(빼려면 그 넣기에 page_setup:false)';
 export const FRAME_HOW = [
   "ops 는 예시 답변이다. 예시 재현이 목적이면 그대로 쓰고, 새 문서라면 필요한 배치와 역할을 골라 응용한다. 글은 insert 의 text·runs 의 text와 fill 의 with에서 바꾼다.",
   "style·format·runs 의 char 는 그 자리 예시 문단의 꼴이다 — 같은 수준·같은 쓰임의 새 글은 그대로 두고 글만 바꾼다(굵게·크기·색으로 가른 조각은 새 글에서도 같은 쓰임의 조각으로 — 예: 굵은 핵심어 + 설명). char 의 spacingPct·ratioPct(자간·장평)는 예시 글의 줄 길이를 맞춘 값이다 — 새 글에서는 조각을 그 값대로 가르지 않고 빼도 된다. 문단을 더하면 같은 수준의 항목을 본떠 같은 style 로(그 문단에만 있던 format 은 빼도 된다), 새 내용에 없는 문단·빈 줄은 뺀다.",
   "insert_document 는 예시의 표·상자·그림·조판 부호가 든 문단을 XML 그대로 옮긴다(resource·from·to 는 예시 주소 — 그대로 둔다). 그 안 글은 fill 의 한 줄씩이다: with 만 새 글로 바꾸고 at·find 는 그대로(새 문서에서도 그대로 두는 글 — 항목 이름·고정 문구 — 의 fill 줄은 빼도 결과가 같다). 줄 수가 달라지는 표는 fill 에 {op:'table_edit', table:'<예시 표 열쇠>', ops:[{op:'insert_rows'|'delete_rows', …}]} 를 더한다.",
+  // [hwpx-cowork] 2026-12-20 H1 머리말·꼬리말 글 줄 — 실제 AI 재시험 18: 장마다 머리말 글을 바꾸며 예시 머리말의 꼴(탭 자리)을 잃었다
+  "머리말·꼬리말 글은 fill 의 {op:'code', action:'update', code, text} 줄에서 text 만 바꾼다 — 맞춤·글자 모양·탭 자리 같은 꼴은 예시 머리말 그대로 남는다. 예시에 없는 장을 더할 때도 같은 갈래 장의 첫 넣기(그 머리말이 든 범위)를 옮겨 text 만 바꾼다.",
   AGENCY_ADAPT_LINE,
   "optional(생략 가능)·varies(이름·수 변경)·repeat(반복 가능)·note는 활용 단서다. 표시가 없는 영역도 내용에 맞게 조정할 수 있다.",
   "넣는 자리(after)는 이 문서에 맞춰 적혀 있다 — 같은 after 로 낸 넣기는 낸 차례대로 쌓이므로 영역 차례대로 내면 된다. 한 호출에 여러 영역을 내도 된다.",
@@ -80,6 +85,15 @@ function attachDiagrams(service, bytes, frame) {
   try { const doc = service._skillDoc(bytes, EXAMPLE, null, { readOnly: true }); list = service._engine(() => diagramTables(doc).map((d) => ({ table: d.key, ref: d.ref, size: d.size, ...(d.nested ? { nested: true } : {}), outline: diagramOutline(diagramOf(doc, d.key), { max: 24 }).slice(0, 12) }))); } catch { list = []; }
   for (const r of frame.regions) { const mine = list.filter((d) => within(d.ref, r.from, r.to)); if (mine.length) r.diagrams = mine; }
 }
+// [hwpx-cowork] 2026-12-20 H1(H3 에서 넘김) — 본문 여러 문단을 감싼 누름틀(CLICK_HERE)의 시작 문단: 영역 머리에 사실 한 줄(누름틀이 없는 skill 은 칸이 없다 — 글이 늘지 않는다).
+// 실제 AI 07 은 예시 답변의 그 문단 범위 넣기를 역할 스타일 글 넣기로 바꿔 써서 누름틀이 빠졌다. 틀은 묶음 그대로 — 읽을 때 셈(attachDiagrams 처럼)
+function attachFieldStarts(service, bytes, frame) {
+  let list = [];
+  try { const doc = service._skillDoc(bytes, EXAMPLE, null, { readOnly: true }); list = service._engine(() => longClickHereStarts(doc)); } catch { list = []; }
+  if (!list.length) return frame;
+  return { ...frame, regions: frame.regions.map((r) => { const mine = list.filter((f) => within(f.at, r.from, r.to)); return mine.length ? { ...r, field_starts: mine } : r; }) };
+}
+const fieldHead = (r) => (r.field_starts?.length ? { fields: r.field_starts.map((f) => `${f.at} 는 누름틀${f.name ? ` 「${f.name}」` : ''}의 시작이다(${f.at}~${f.to}) — 이 문단을 범위 넣기(insert_document from·to = ${f.at})로 옮기면 누름틀이 남고, 글 넣기로 쓰면 누름틀은 없다`) } : {});
 const diagramHead = (r) => (r.diagrams?.length ? { diagrams: r.diagrams.map((d) => `도식 표 ${d.ref} ${d.size}${d.nested ? '(칸 안)' : ''} 「${(d.outline || []).slice(0, 4).join(' / ')}${(d.outline || []).length > 4 ? ' …' : ''}」`) } : {});
 
 function bundleKey(service, bytes) {
@@ -102,16 +116,99 @@ export async function skillFrameOf(service, bytes) {
     if (!has(EXAMPLE) || manifest?.kind !== 'agency' || !(manifest.styles?.length || manifest.skeletons?.length || manifest.tables?.length)) return null;
     const doc = service._skillDoc(bytes, EXAMPLE, null, { readOnly: true });
     const roles = (Array.isArray(manifest.styles) ? manifest.styles : []).filter((s) => (Number(s.example) || 1) === 1).map((s) => ({ name: s.name, blank: !!s.blank }));
-    frame = service._engine(() => buildFrame(doc, { roles }));
+    frame = service._engine(() => buildFrame(doc, { roles, stamped: manifest.rolesApplied === true || null }));   // [hwpx-cowork] 2026-12-21 S-num 학습 표시(manifest.rolesApplied)
     built = true;
   }
+  // [hwpx-cowork] 2026-12-19 L1 쪽 설정 구간 — 영역 page 칸이 없는 예전 frame.json(12-19 전 저장)은 읽을 때 그 자리에서 보충한다(묶음은 고쳐 쓰지 않는다):
+  // AI 가 준 영역(manifest.frame.spec)으로 지금 엔진이 틀을 다시 지어 AI 가 붙인 이름·차례가 같으면 그 틀(쪽 설정이 바뀌는 자리에 경계를 더한 것)을 쓰고(basis·notes 는 이어받는다),
+  // 다시 짓지 못하거나 이름·차례가 다르면 저장된 영역에 page 칸만 더한다(영역 안에서 바뀌는 자리는 page.inside)
+  // [hwpx-cowork] 2026-12-20 S1 — 판이 지금 엔진(FRAME_VERSION)보다 낮은 frame.json 도 같은 길로 다시 짓는다(판 2: 문단 머리 등이 역할 스타일과 다른 글 문단을 범위 넣기로 —
+  // engine/agency/frame.js paraBeyondFormat). 영역 이름·차례가 같을 때만 새 틀을 쓰고, 다르면 저장된 ops 그대로(page 칸만 다시 잰다)
+  if (!built && has(EXAMPLE) && manifest?.kind === 'agency' && (!frame.regions.every((r) => r.page) || (Number(frame.version) || 1) < FRAME_VERSION)) frame = supplementFramePages(service, bytes, manifest, frame, { asSaved: frame.regions.every((r) => r.page) });
+  // [hwpx-cowork] 2026-12-20 H1 — 예시 답변의 머리말·꼬리말 글 줄(engine/agency/frame.js headerFillLines)이 없는 예전 frame.json 은 읽을 때 보충한다(묶음은 고쳐 쓰지 않는다)
+  if (!built && has(EXAMPLE) && manifest?.kind === 'agency') frame = supplementHeaderFills(service, bytes, frame);
   if (has(EXAMPLE)) attachDiagrams(service, bytes, frame);
+  if (has(EXAMPLE)) frame = attachFieldStarts(service, bytes, frame);   // [hwpx-cowork] 2026-12-20 H1 긴 누름틀의 시작(사실 한 줄)
   let skill = '';
   try { skill = /^name:\s*(.+)$/mu.exec((await z.read('SKILL.md')).text || '')?.[1]?.trim() || ''; } catch { skill = ''; }
   const out = { frame, built, skill };
   cache.set(key, out);
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return out;
+}
+
+// [hwpx-cowork] 2026-12-19 L1 영역 표지 — 예시 답변의 영역마다 첫 op 에 region:{n, at(그 영역의 예시 시작 문단), attachment_id}. 빈 문서의 첫 내용 op 가 이 표지를 달고 있으면
+// 서버가 그 영역 시작에 유효한 쪽 설정(용지·여백·머리말·꼬리말·쪽 번호 — 틀의 page 칸)을 그 앞에 세운다(server/mcp2/ops.js prepareOps → 엔진 op page_default).
+// 첫 영역을 건너뛰고 둘째 영역부터 써도(그 영역이 글 넣기로 시작해도) 그 영역의 쪽 설정이 선다. 표지를 빼거나 region.page_setup:false 면 세우지 않는다
+// 영역의 다른 op 에는 region:{n} 만 — 예시 답변의 op 라는 표지(빈 줄·쪽 나눔은 그 op 가 준 그대로 — 서버가 역할 근거로 더하지 않는다, server/agency-spacing.js)
+const markRegion = (ops, r, aid) => ops.map((op, i) => ({ ...op, region: i ? { n: r.n } : { n: r.n, at: r.from, ...(aid ? { attachment_id: String(aid) } : {}) } }));
+const refPair = (ref) => { const m = /^s(\d+)\/p(\d+)$/.exec(String(ref || '')); return m ? [Number(m[1]), Number(m[2])] : null; };
+/** [hwpx-cowork] 2026-12-19 L1 — 예전 frame.json 에 영역의 쪽 설정(page)을 보충한 사본(위 skillFrameOf 주석). 실패하면 받은 틀 그대로 */
+// [hwpx-cowork] 2026-12-20 S1 asSaved — page 칸이 있는 틀(12-19 뒤 저장 — 저장 때 buildFrame 이 자리 정보 없는 예시 사본으로 누름틀 범위를 잡았다)은 판만 올려 다시 지을 때 같은 조건으로(buildFrame asSaved).
+// page 칸이 없는 예전 틀은 예전대로(서버가 연 예시의 자리 정보 — 12-19 평가 기준선이 이 길이다)
+function supplementFramePages(service, bytes, manifest, frame, { asSaved = false } = {}) {
+  let doc;
+  try { doc = service._skillDoc(bytes, EXAMPLE, null, { readOnly: true }); } catch { return frame; }
+  try {
+    const roles = (Array.isArray(manifest.styles) ? manifest.styles : []).filter((s) => (Number(s.example) || 1) === 1).map((s) => ({ name: s.name, blank: !!s.blank }));
+    const spec = Array.isArray(manifest.frame?.spec) && manifest.frame.spec.length ? manifest.frame.spec : null;
+    const fresh = service._engine(() => buildFrame(doc, { roles, regions: spec, asSaved, stamped: manifest.rolesApplied === true || null }));
+    const named = (f) => f.regions.filter((r) => r.named).map((r) => `${r.from}|${r.name}`).join('\n');
+    if (fresh.regions.length && named(fresh) === named(frame)) {
+      return { ...fresh, ...(frame.basis ? { basis: frame.basis } : {}), notes: [...new Set([...(frame.notes || []), ...(fresh.notes || [])])], page_supplement: 'rebuilt' };
+    }
+  } catch { /* 아래 — page 칸만 */ }
+  try {
+    const index = pageCodeIndex(doc);
+    const regions = frame.regions.map((r) => {
+      const a = refPair(r.from); const z = refPair(r.to);
+      if (!a) return r;
+      const page = service._engine(() => pageSetupAt(doc, a[0], a[1], { sectionStart: r.start === 'section', index }));
+      const inside = [];
+      if (z) for (let si = a[0]; si <= z[0] && si < doc.sections.length; si++) {
+        const n = doc.sections[si].bodyParas.length;
+        for (let pi = si === a[0] ? a[1] + 1 : 0; pi <= (si === z[0] ? z[1] : n - 1); pi++) { const ch = pageChangesAt(doc, si, pi, { index }); if (ch.length) inside.push({ at: `s${si}/p${pi}`, changes: ch }); }
+      }
+      return { ...r, page: { ...page, ...(inside.length ? { inside } : {}) } };
+    });
+    return { ...frame, regions, page_supplement: 'page' };
+  } catch { return frame; }
+}
+
+/**
+ * [hwpx-cowork] 2026-12-20 H1 — 예시 범위 넣기(insert_document from·to)의 fill 에 그 범위 머리말·꼬리말의 글 줄({op:'code', action:'update', code, text})을 보충한 사본.
+ * 12-20 전에 저장한 frame.json 에는 이 줄이 없어 쓰는 AI 가 머리말을 스스로 고쳤다(실제 AI 재시험 18 — 장 이름이 탭 밖에 찍힘). 이미 있는 줄은 그대로, 실패하면 받은 틀 그대로
+ */
+function supplementHeaderFills(service, bytes, frame) {
+  let doc;
+  try { doc = service._skillDoc(bytes, EXAMPLE, null, { readOnly: true }); } catch { return frame; }
+  try {
+    let any = false;
+    const regions = frame.regions.map((r) => {
+      let changed = false;
+      const ops = (r.ops || []).map((op) => {
+        if (op?.op !== 'insert_document' || op.resource !== EXAMPLE || op.xml != null) return op;
+        const a = refPair(op.from); const z = refPair(op.to ?? op.from);
+        if (!a || !z) return op;
+        const add = [];
+        for (let si = a[0]; si <= z[0] && si < doc.sections.length; si++) {
+          const sec = doc.sections[si]; const end = si === z[0] ? z[1] : sec.bodyParas.length - 1;
+          for (let pi = si === a[0] ? a[1] : 0; pi <= end; pi++) {
+            const p = sec.bodyParas[pi];
+            if (!p || pi === 0 || !Section.visibleParagraph(p)) continue;   // 구역 첫 문단은 싣지 않는다(engine/agency/frame.js copyOp 와 같다)
+            for (const line of service._engine(() => headerFillLines(sec, p))) if (!(op.fill || []).some((x) => x?.op === 'code' && x.code === line.code)) add.push(line);
+          }
+        }
+        if (!add.length) return op;
+        changed = true;
+        return { ...op, fill: [...(op.fill || []), ...add] };
+      });
+      if (!changed) return r;
+      any = true;
+      return { ...r, ops };
+    });
+    return any ? { ...frame, regions } : frame;
+  } catch { return frame; }
 }
 
 /** 이 문서에서 쓸 skill 묶음 — aid 를 주면 그 첨부, 아니면 문서에 지정한 skill 의 첨부 */
@@ -147,12 +244,19 @@ const levelLine = (levels, short = (n) => n) => {
 };
 const regionHints = (r) => ({
   ...(r.optional ? { optional: true } : {}), ...(r.varies ? { varies: true } : {}), ...(r.repeat ? { repeat: true } : {}), ...(r.note ? { note: r.note } : {}),
+  ...(r.part_of ? { part_of: r.part_of } : {}),   // [hwpx-cowork] 2026-12-19 L1 쪽 설정 경계로 나뉜 AI 영역의 뒤 조각
 });
+// [hwpx-cowork] 2026-12-19 L1 영역의 쪽 설정(사실 한 줄 — engine/agency/page-codes.js pageFactLine)과 영역 안에서 바뀌는 자리(예전 틀을 다시 짓지 못했을 때만)
+const pageHead = (r) => {
+  const line = pageFactLine(r.page, { first: r.n === 1 });
+  const inside = (r.page?.inside || []).map((x) => `${x.at} 부터 ${x.changes.join(' · ')}`);
+  return { ...(line ? { page: line } : {}), ...(inside.length ? { page_inside: inside } : {}) };
+};
 const regionHead = (r, chars = null, short = (n) => n) => ({
   n: r.n, name: r.name, from: r.from, to: r.to, ...(r.start ? { start: r.start === 'section' ? '새 구역' : '새 쪽' } : {}),
-  ...regionHints(r),
+  ...regionHints(r), ...pageHead(r),
   levels: levelLine(r.levels, short), items: `글 ${r.stats.paragraphs} · 빈 줄 ${r.stats.blanks}${r.stats.blocks ? ` · 개체 ${r.stats.blocks}` : ''}`,
-  ops: r.ops.length, ...(chars != null ? { chars } : {}), ...diagramHead(r),
+  ops: r.ops.length, ...(chars != null ? { chars } : {}), ...diagramHead(r), ...fieldHead(r),
 });
 /** 보기의 levels·flow 에 적는 역할 이름 — 스타일 이름들이 함께 가진 앞머리(skill 이름)를 한 번만 알리고 뗀다(ops 의 style 은 온전한 이름 그대로) */
 function roleNames(frame) {
@@ -203,7 +307,7 @@ export async function readSkillFrame(service, docId, { item = null, cursor = nul
       frame: `예시를 위에서 아래로 본 0수준 영역 ${frame.regions.length}개(구역 ${frame.sections}개). 영역 안은 0수준(제목·머리 개체) → 1수준 → 2수준 … 으로 겹치고, 개체(표·그림)는 바로 앞 글의 아래 수준이다. 역할 = 문단 스타일`,
       ...(names.note ? { roles: names.note } : {}),
       ...(got.built ? { built: '이 묶음은 틀을 따로 저장하지 않은 판이라 예시에서 서버가 영역을 나눴다(영역 이름 = 첫 글)' } : {}),
-      setup: { ops: opsOf(frame.setup), note: '첫 호출에 한 번 — 역할 스타일을 들인다(용지·여백·머리말·꼬리말·쪽 번호는 첫 영역의 new_section 넣기가 예시 구역의 것으로 입힌다)' },
+      setup: { ops: opsOf(frame.setup), note: SETUP_NOTE },
       regions,
       read: `영역의 예시 답변: read(view='frame', id='${pre}<영역 번호>') — 여러 영역은 '${pre}2..4' · 모두는 '${pre}all'(길면 more.cursor 로 이어 읽는다)`,
       how: FRAME_HOW,
@@ -218,13 +322,13 @@ export async function readSkillFrame(service, docId, { item = null, cursor = nul
   const xmlImages = [];
   const asXml = (op) => {
     if (!example || op.op !== 'insert_document' || !op.from || op.xml != null) return op;
-    let got; try { got = service._engine(() => rangeXml(example, op.from, op.to || op.from, detachSectionSetup)); } catch { return op; }
+    let got; try { got = service._engine(() => rangeXml(example, op.from, op.to || op.from, (x) => ({ xml: detachSectionDefinition(x) }))); } catch { return op; }
     if (Object.keys(got.images).length) xmlImages.push({ from: op.from, images: got.images });
     const { to, fill, ...rest } = op;
     return { ...rest, xml: got.xml };
   };
   for (const n of picked) {
-    const r = frame.regions[n - 1]; const ops = opsOf(r.ops).map(asXml);
+    const r = frame.regions[n - 1]; const ops = markRegion(opsOf(r.ops), r, b.aid).map(asXml);
     heads.push({ ...regionHead(r, null, names.short), flow: (r.flow || []).map((e) => ({ ...e, role: names.short(e.role) })), at: [flat.length, flat.length + ops.length - 1] });
     flat.push(...ops);
   }
@@ -272,7 +376,7 @@ export async function frameBrief(service, docId, user, { doc = null } = {}) {
   if (chars <= FRAME_INLINE_CHARS && doc) {
     const after = anchorOf(doc);
     out.setup = frameOpsFor(frame.setup, { attachmentId: b.aid, after });
-    out.answer = frame.regions.map((r) => ({ n: r.n, name: r.name, ...regionHints(r), ops: frameOpsFor(r.ops, { attachmentId: b.aid, after }) }));
+    out.answer = frame.regions.map((r) => ({ n: r.n, name: r.name, ...regionHints(r), ...pageHead(r), ...fieldHead(r), ops: markRegion(frameOpsFor(r.ops, { attachmentId: b.aid, after }), r, b.aid) }));
   }
   return out;
 }

@@ -4248,17 +4248,16 @@ pub(crate) fn empty_host_float_successor_absorbed_spacing_px(
     let Some(Control::Table(table)) = host.controls.get(control_index) else {
         return 0.0;
     };
-    if !is_para_topbottom_float(&table.common) || signed_hwpunit(table.common.vertical_offset) != 0
-    {
+    if !is_para_topbottom_float(&table.common) {
         return 0.0;
     }
-    let outer_bottom = hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi).max(0.0);
-    if spacing_before > outer_bottom {
-        return 0.0;
-    }
-    let absorbed = spacing_before;
     // 다음 문단의 저장 첫 줄이 이 쪽 커서 기준으로 앞 간격 소비량(0..=앞 간격)을 증언하면 그
-    // 값을 쓴다. 증언 범위 밖의 vpos(구역·쪽 경계 되감기 등)면 위 규칙을 그대로 쓴다.
+    // 값을 쓴다. 증언 범위 밖의 vpos(구역·쪽 경계 되감기 등)면 아래 규칙을 그대로 쓴다.
+    // [hwpx-cowork] 2026-12-19 E1: 증언은 바깥 아래 여백·세로 오프셋 판정보다 먼저 읽는다 — 여백 규칙은 증언이 없을 때(저장 줄 없는
+    // 다음 문단)의 대안이다. 한/글 2022 재저장 HWPX: 여백 0 인 빈 host 표 뒤 문단의 저장 줄이 띠 끝에 있다(18-2 p129 = 33817 =
+    // 앞 문단 위 4952 + 표 28865, 앞 간격 700 소비 · p911 = 47824 = 1440 + 46384, 앞 간격 1000 소비 · p131 오프셋 1283 표 뒤 46351) —
+    //(paraflow20)의 `max(앵커 글 끝 + 뒤 앞 간격, 앵커 시작 + 개체)` 와 같다. 종전에는 여백(0) < 앞 간격이라 증언을 보기 전에 0 을
+    // 돌려줘 띠 끝 위에 앞 간격을 더 얹었다.
     let stored_consumption = stored_layout
         .then(|| paragraphs.get(para_index))
         .flatten()
@@ -4271,13 +4270,23 @@ pub(crate) fn empty_host_float_successor_absorbed_spacing_px(
         .filter(|saved_top| *saved_top > 0.0)
         .map(|saved_top| flow_from_body_top + spacing_before - saved_top)
         .filter(|consumed| (-1.0..=spacing_before + 1.0).contains(consumed));
-    match stored_consumption {
-        Some(consumed) if (consumed - absorbed).abs() <= 1.0 => absorbed,
-        Some(consumed) if consumed.abs() <= 1.0 => 0.0,
-        Some(consumed) if (consumed - spacing_before).abs() <= 1.0 => spacing_before,
-        Some(consumed) => consumed.clamp(0.0, spacing_before),
-        None => absorbed,
+    if let Some(consumed) = stored_consumption {
+        return if consumed.abs() <= 1.0 {
+            0.0
+        } else if (consumed - spacing_before).abs() <= 1.0 {
+            spacing_before
+        } else {
+            consumed.clamp(0.0, spacing_before)
+        };
     }
+    if signed_hwpunit(table.common.vertical_offset) != 0 {
+        return 0.0;
+    }
+    let outer_bottom = hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi).max(0.0);
+    if spacing_before > outer_bottom {
+        return 0.0;
+    }
+    spacing_before
 }
 
 /// A genuine source ladder and its independently stored successor close the
@@ -4674,6 +4683,33 @@ pub struct ParagraphHostLine {
     pub char_start: usize,
     pub top: f64,
     pub height: f64,
+}
+
+/// [hwpx-cowork] 2026-12-18 계산 줄(저장 줄 없는 문단)에서 글자 위치 `char_pos` 에 있는 0폭 제어문자(문단 기준 개체)가 속한 줄.
+///
+/// 글자 없는 개체 줄 — 줄 폭을 채우는 블록 글자처럼 표의 줄(composer `block_tac_split_pos`) — 은 뒤 글줄과 같은 `char_start` 를
+/// 가진다. 한/글은 폭 없는 제어문자와 그 뒤 빈칸을 앞 줄 끝에 남기고 첫 보이는 글자 앞에서 줄을 바꾼다: 한/글 2022 다시 저장본
+/// (기관 서식 실험 2026-12-18 샘플 01 결과 문단 4 = [문단 기준 자리차지 표][글자처럼 띠 표]"  □ 직위 주요 업무")의 둘째 줄
+/// textpos 18 = 제어 둘 16 + 빈칸 2 — 두 제어 모두 첫 줄이고, 자리차지 표는 문단 위끝 + 세로 오프셋(26252 + 6527)에 놓여 뒤 문단이
+/// 51876 에서 시작한다. 그래서 같은 시작 위치의 줄이 여럿이고 제어문자가 바로 그 위치에 있으면 그 무리의 **첫 줄**(개체 줄)
+/// 소속이다. 그 위치보다 뒤(앞 글자가 같은 줄에 있는 자리)의 제어문자는 종전대로 그 위치를 덮는 마지막 줄. 줄 시작이 하나뿐인
+/// 경계(앞 줄이 그 위치에서 끝나는 글 줄 바꿈)도 종전과 같다 — 이 함수는 같은 시작 줄 무리의 고르기만 바꾼다.
+/// 저장 줄은 UTF-16 경계로 따로 정한다(`stored_control_line_indices`).
+pub(crate) fn computed_control_line_index<T>(
+    lines: &[T],
+    char_start: impl Fn(&T) -> usize,
+    char_pos: usize,
+) -> Option<usize> {
+    let last = lines.iter().rposition(|line| char_start(line) <= char_pos)?;
+    let start = char_start(&lines[last]);
+    if start != char_pos {
+        return Some(last);
+    }
+    let mut first = last;
+    while first > 0 && char_start(&lines[first - 1]) == start {
+        first -= 1;
+    }
+    Some(first)
 }
 
 /// 양수 앞 간격을 가진 빈 후속 줄의 기존 저장 프레임 계약.
@@ -6985,10 +7021,10 @@ impl ParagraphFloatPlacement {
         {
             return None;
         }
-        let anchor = lines
-            .iter()
-            .rev()
-            .find(|line| line.char_start <= char_pos)?;
+        // [hwpx-cowork] 2026-12-18 같은 시작 위치의 개체 줄·글줄 무리에서 그 위치의 제어문자는 첫 줄(개체 줄) 소속 —
+        // `computed_control_line_index`. 종전 `rev().find(char_start <= char_pos)` 는 무리의 마지막 글줄을 골라 문단 기준
+        // 표를 둘째 줄 위끝에서 재었다(샘플 01: 표·뒤 문단 4206HU 아래, 뒤 두 문단이 표 위 빈자리로 들어가 상자가 겹침).
+        let anchor = &lines[computed_control_line_index(lines, |line| line.char_start, char_pos)?];
         if signed_hwpunit(table.common.vertical_offset) <= 0 {
             return computed_host_origin::stacked_frame(
                 para,
@@ -7051,6 +7087,14 @@ impl ParagraphFloatPlacement {
                 let shift = band.end - self.table_top;
                 self.table_top = band.end;
                 self.occupied_bottom += shift;
+                // [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 3): 계산 빈 호스트의 바깥 상자·띠(`ComputedEmptyHost`)도 같은 표 상자다 —
+                // 앞 띠 아래로 내린 표의 띠를 옛 자리에 두면 다음 빈 앵커 줄(`push_empty_anchor_line_below_computed_bands`)이 내려간 표를
+                // 못 보고 옛 띠 끝에 놓인다. 한/글 2022 e3chain(앞 간격 0·오프셋 3409/1543/1545): 첫 host 표가 앞 글 문단 표 띠 아래
+                // 9812 로 내려가고 다음 host 줄 13953 = 그 내려간 표 바깥 아래끝(엔진 종전 9780 = 옛 띠 끝).
+                if let ParagraphFloatFlow::ComputedEmptyHost { outer_box_top, band_bottom, .. } = &mut self.flow {
+                    *outer_box_top += shift;
+                    *band_bottom += shift;
+                }
             }
         }
         self
@@ -8624,8 +8668,32 @@ pub(crate) fn stored_block_cell_flow_with_storage<S: crate::storage::Storage>(
     // 30000 = 표 높이 30000, 뒤 문단 31980 — 표 위는 칸 글 위(0). 종전에는 30000 에서 흐름을 열어
     // 표가 400px 아래에 놓이고 칸 아래 끝에서 잘렸다.
     let first_vpos = paragraphs[0].line_segs[0].vertical_pos;
-    let head_pushdown = stored_head_block_table_pushdown_hu(&paragraphs[0]).unwrap_or(0);
-    let mut cursor = hwpunit_to_px(first_vpos.saturating_sub(head_pushdown), dpi);
+    let head_pushdown = stored_head_block_table_pushdown_hu(&paragraphs[0]);
+    // [hwpx-cowork] 2026-12-19 E3: 칸 첫 문단의 저장 첫 줄 vpos 는 그 문단의 앞 간격을 품는다(문단 위 0 + 앞 간격).
+    // 문단 기준 자리차지 표의 원점은 문단 위다 — 둘째 문단부터 앞 간격을 더하지 않는 것(`before = 0`)과 같다.
+    // 한/글 2022 12.0.0.3146 재저장(시험지 e3nest, 칸 첫 문단 빈 host 줄 vpos = 앞 간격 700·2000): 겉 1×1 표 높이는
+    // 앞 간격 0·700·2000 모두 6564(= 칸 안 여백 282 + 안쪽 표 6000 + 바깥 여백 282) · 세로 오프셋 1000 이면 7564 ·
+    // 표 뒤 칸 글 한 줄이면 7664(앞 간격과 무관). 종전에는 줄 vpos 에서 흐름을 열어 앞 간격만큼 겉 표가 컸다
+    // (18-2 p491 쪽 끝 표가 700 커져 둘로 나뉨). 줄이 표 띠 아래로 밀린 꼴(head_pushdown)은 그대로다.
+    let first_lead = if head_pushdown.is_none()
+        && paragraphs[0]
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Table(_)))
+    {
+        super::cell_first_para_stored_lead(
+            &paragraphs[0],
+            styles
+                .para_styles
+                .get(paragraphs[0].para_shape_id as usize)
+                .map_or(0.0, |s| s.spacing_before),
+            dpi,
+        )
+    } else {
+        0.0
+    };
+    let mut cursor =
+        hwpunit_to_px(first_vpos.saturating_sub(head_pushdown.unwrap_or(0)), dpi) - first_lead;
     for (pi, para) in paragraphs.iter().enumerate() {
         let style = styles.para_styles.get(para.para_shape_id as usize);
         let has_block = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
@@ -9523,6 +9591,33 @@ pub(crate) fn is_para_topbottom_float(common: &CommonObjAttr) -> bool {
         && matches!(common.vert_rel_to, VertRelTo::Para)
 }
 
+/// [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 1): HWPX 의 빈 앵커 문단 기준 자리차지 표 뒤에 또 빈 앵커 문단 기준 자리차지 표가
+/// 이어지는 꼴(빈 앵커 스택). 한/글 2022 12.0.0.3146 은 이 스택의 앞 host 표도 홀로 선 빈 앵커와 같게 놓는다 — 표 위 = 문단 위(앞 간격
+/// 전) + 바깥 위 여백 + 세로 오프셋, 띠 끝 = 표 바깥 상자 아래끝(그 사이에 host 줄 간격을 두지 않음). 실측: 합성 시험지 e3chain
+/// (E3-tables/probe-sets/e3chain.mjs — 빈 host 둘, 앞 간격 0·700, 오프셋 0/1543/1000, 바깥 여백 141·0), 저장 줄 없는 원본과 한/글 재저장본
+/// 모두: 앞 간격 700·오프셋 0 첫 host 표 위 8383 = 문단 위 8242 + 141(엔진 종전 + 700), 다음 host 줄 12524 = 그 표 바깥 아래끝(종전 + 700),
+/// 오프셋 1543 첫 host 표 위 10655 = 밀린 줄 9671 − 700 + 141 + 1543. 앞 간격·줄 간격을 보존하는 #1133·#1863·#1880 스택 규칙은 HWP5
+/// 계보(원본 HWP5·HWP5 에서 온 HWPX)의 실측이라 그대로 둔다. 뒤가 빈 글자처럼 표 앵커인 꼴은 재지 않아 넣지 않는다.
+/// 조판(`host_spacing.rs` 앞 간격·host 줄 간격)과 그리기(빈 앵커 줄 표지 자리)가 이 한 술어를 함께 쓴다.
+pub(crate) fn hwpx_empty_para_float_anchor_stack(
+    profile: crate::model::provenance::LayoutCompatibilityProfile,
+    para: &Paragraph,
+    table: &Table,
+    next_para: Option<&Paragraph>,
+) -> bool {
+    let empty_text = |p: &Paragraph| !p.text.chars().any(|c| c > '\u{001F}' && c != '\u{FFFC}');
+    profile.hwpx_stored_layout()
+        && !profile.hwp5_stored_pagination_layout()
+        && para.text.is_empty()
+        && is_para_topbottom_float(&table.common)
+        && next_para.is_some_and(|next| {
+            empty_text(next)
+                && next.controls.iter().any(|control| {
+                    matches!(control, Control::Table(t) if is_para_topbottom_float(&t.common))
+                })
+        })
+}
+
 /// [hwpx-cowork] 2026-11-26 R8T: 옆에 줄 조각을 둘 자리가 없는 문단 기준 어울림 표 — 한/글 2022 는
 /// 개체를 뺀 조각이 하나도 최소 폭(1440HU) 이상이 아니면 줄을 가장 가까운 개체 아래끝으로 옮긴다(실측
 /// 옆 폭 1440 → 옆, 1439 → 아래). 그러면 앵커 줄은 자리차지 표처럼 표 아래에 놓이고, 표가 쪽을 넘기면 끝 조각 뒤에 온다
@@ -9568,6 +9663,30 @@ pub(crate) fn page_square_split_leaves_no_line_slice(table: &Table, column_width
         _ => left_gap >= MIN_SLICE_HU || right_gap >= MIN_SLICE_HU,
     };
     !has_slice
+}
+
+/// [hwpx-cowork] 2026-12-19 ENG C4(저장 줄): 글 없는 host 의 저장 줄이 하나이고 폭이 0 이면 — 한/글이 그 어울림(Square) 그림 옆에
+/// 글 자리가 남지 않았다고 적은 것이다 — 그 그림은 뒤 문단을 막는 띠로 쪽 배치 목록에 든다(저장 줄 없는 길이 이미 하는 일).
+/// 한/글 2022 시험지 e5sq_saved: 빈 host 줄 = vpos 0·폭 0, 뒤 문단 = 그림 아래끝(본문 폭·넘는 폭·600 남김·단 기준·LARGEST_ONLY 같음,
+/// 바깥 아래 여백 1000 이면 +1000). 폭이 남은 꼴(2000 남김 — 한/글은 그 자리에 글을 흘림)·글 있는 host·세로 오프셋으로 host 줄이 그림
+/// 위에 든 꼴(줄 폭 > 0)은 이 판정 밖이다(저장 줄 증언이 다르다).
+pub(crate) fn stored_no_room_square_picture_host(para: &Paragraph, ctrl: &Control) -> bool {
+    let Control::Picture(picture) = ctrl else {
+        return false;
+    };
+    let common = &picture.common;
+    !common.treat_as_char
+        && common.flow_with_text
+        && common.text_wrap == TextWrap::Square
+        && common.vert_rel_to == VertRelTo::Para
+        && common.width > 0
+        && common.height > 0
+        && para.text.trim().is_empty()
+        && !para.stored_text_partition_is_dirty()
+        && para.controls.len() == 1
+        && para.line_segs.len() == 1
+        && para.line_segs[0].segment_width == 0
+        && para.line_segs[0].line_height > 0
 }
 
 pub(crate) fn square_float_leaves_no_line_slice(para: &Paragraph, table: &Table) -> bool {

@@ -24,7 +24,9 @@ FIX = f'{ROOT}/tests/fixtures/tool_memo_tracked.hwpx'
 A = {'name': '홍길동', 'role': 'admin', 'token': secrets.token_hex(16)}
 SESSION = 'ui_insert_order_agent'
 TEXTS = ['넣기 차례 첫째 문단', '넣기 차례 둘째 문단', '넣기 차례 셋째 문단']
-FRAME_JS = "document.querySelector('.editorhost iframe')"
+# 운영 판 폴더 화면은 연 문서를 탭으로 살려 둔다(web/cowork-*/app.js — 다른 탭은 section.office-document.parked). 편집기는 지금 보이는 탭의 것을 고른다
+# (2026-12-19: 첫 편집기를 고르면 [3]·[4]가 앞 문서의 숨은 편집기를 읽고 눌렀다 — tests/ui_studio.py 와 같은 선택)
+FRAME_JS = "(document.querySelector('.office-document:not(.parked) .editorhost iframe') || document.querySelector('.editorhost iframe'))"
 RESULTS = []
 
 
@@ -48,15 +50,24 @@ def rest(path, method='GET', body=None, headers=None, raw=False):
 
 
 def mcp(name, args):
+    """AI 가 할 도구 호출 한 번(MCP v3, 같은 에이전트 세션 — 2026-12-19: 12-03 부터 MCP 는 v3 하나, 옛 도구·얇은 흐름 머리글은 없다).
+    edit 는 한 호출이 모두 저장되거나 하나도 저장되지 않으므로 영수증의 failed(저장 안 됨)·done 을 줬는데 완료 안 됨도 여기서 오류로 멈춘다"""
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}).encode('utf-8')
     h = {'Authorization': f'Bearer {A["token"]}', 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
-         'X-Hwpx-Agent-Session': SESSION, 'X-Hwpx-Lean': '1'}
+         'X-Hwpx-Agent-Session': SESSION}
     req = urllib.request.Request(f'{REST}/mcp?agent={urllib.parse.quote("Claude Code")}', data=body, method='POST', headers=h)
     raw = urllib.request.urlopen(req, timeout=30).read().decode('utf-8')
     line = next((l for l in raw.splitlines() if l.startswith('data:')), None)
     out = json.loads(line[5:] if line else raw)
     if 'error' in out or out.get('result', {}).get('isError'):
         raise RuntimeError(f'MCP {name} 실패: {json.dumps(out, ensure_ascii=False)[:300]}')
+    if name == 'edit':
+        try:
+            v = json.loads(out['result']['content'][0]['text'])
+        except Exception:  # noqa: BLE001
+            v = None
+        if not isinstance(v, dict) or v.get('failed') or (args.get('done') and v.get('completed') is not True):
+            raise RuntimeError(f'MCP edit 저장·완료 안 됨: {json.dumps(v, ensure_ascii=False)[:400]}')
     return out
 
 
@@ -118,8 +129,8 @@ def new_doc(name):
     rq = rest(f'/api/docs/{did}/requests', 'POST', {'kind': 'instruct', 'instruction': '이 문단 뒤에 문단 셋을 넣어 줘(시험)', 'route': 'queue',
                                                     'target': {'ref': after, 'start': 0, 'end': len(body[k]['text']), 'text': body[k]['text']}})['request']
     rid = rq['rid']; ids = {'doc_id': did, 'request_id': rid, 'expected_attempt': 1}
-    mcp('start_request', ids)
-    mcp('propose_insert', {**ids, 'after_ref': after, 'paragraphs': [{'text': t} for t in TEXTS], 'complete': '문단 셋을 넣었습니다(시험).'})
+    mcp('task', ids)
+    mcp('edit', {**ids, 'ops': [{'op': 'insert', 'after': after, 'paragraphs': [{'text': t} for t in TEXTS]}], 'done': '문단 셋을 넣었습니다(시험).'})
     pids = sorted(p['pid'] for p in rest(f'/api/docs/{did}/proposals') if p.get('rid') == rid)
     ok(len(pids) == 3, f'넣기 제안 셋({pids}) — 기준 {after}')
     return did, body[k]['text'], body[k + 1]['text'], pids, rid
@@ -217,7 +228,8 @@ def main():
             open_doc(pg, did)
             adopt(pg, pids[0]); adopt(pg, pids[1])
             type_after(pg, TEXTS[0], ' 고침')
-            ok(after_texts(pg, base, 3) == [TEXTS[0] + ' 고침', TEXTS[1], nxt], '사람이 #1 초안 끝에 글을 더함')
+            got3 = after_texts(pg, base, 3)
+            ok(got3 == [TEXTS[0] + ' 고침', TEXTS[1], nxt], f'사람이 #1 초안 끝에 글을 더함({got3})')
             adopt(pg, pids[2])
             got = after_texts(pg, base)
             ok(got == [TEXTS[0] + ' 고침', TEXTS[1], TEXTS[2], nxt], f"차례 1'·2·3({got})")

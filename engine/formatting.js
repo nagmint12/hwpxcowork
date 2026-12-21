@@ -1074,7 +1074,7 @@ export function formatRange(doc, ref, input) {
  * refs: 문단 주소(본문·표 칸·글상자 안 — 겹쳐도 한 번만), input: { styleId?, char?, paragraph? }. 쪽 나눔(pageBreakBefore)·범위·모양 번호 직접 지정은 받지 않는다.
  * 실패하면 문서는 그대로다(구역·머리를 모두 계산한 뒤에 바꿔 끼운다). → { changed(서식이 바뀐 문단 수), total }
  */
-export function formatParagraphs(doc, refs, input, styleChange = null) {
+export function formatParagraphs(doc, refs, input, styleChange = null, { keepLook = false } = {}) {
   // 스타일 교체·갱신에서는 지정한 속성만 바꾼다. 기존 format(styleId)의 전체 서식 적용 계약은 그대로 사용한다.
   const spec = styleChange && !Object.keys(input).length ? {} : validateFormatSpec(input);
   if (['start', 'end', 'expectedFingerprint', 'charPrId', 'paraPrId'].some(k => spec[k] !== undefined)) fail('FORMAT_SPEC', `여러 문단 서식은 스타일·글자모양·문단모양만 받습니다 — 받지 않는 키 ${['start', 'end', 'expectedFingerprint', 'charPrId', 'paraPrId'].filter(k => spec[k] !== undefined).join(', ')}`);
@@ -1087,7 +1087,9 @@ export function formatParagraphs(doc, refs, input, styleChange = null) {
   if (spec.styleId !== undefined && !style) fail('NO_FORMAT', `스타일 ${spec.styleId}를 찾을 수 없습니다${styleIdHint(doc)}`);
   const paraStyle = !!style && !['CHAR', 'CHARACTER'].includes(style.type);
   const changesPara = paraStyle || !!styleChange || Object.keys(spec.paragraph || {}).length > 0;
-  const changesChar = !!style || Object.keys(spec.char || {}).length > 0;
+  // [hwpx-cowork] 2026-12-21 keepLook: 문단 스타일 이름(styleIDRef)만 달고 문단·글자 모양은 그대로 — 차례에 모을 제목 표시처럼 보이는 꼴을 바꾸지 않을 때(v3 format keep_look)
+  if (keepLook && (!paraStyle || styleChange || Object.keys(spec.char || {}).length || Object.keys(spec.paragraph || {}).length)) fail('FORMAT_SPEC', 'keepLook 은 문단 스타일 하나만 받습니다');
+  const changesChar = !keepLook && (!!style || Object.keys(spec.char || {}).length > 0);
   if (!changesPara && !changesChar) fail('FORMAT_SPEC', '바꿀 서식(스타일·글자모양·문단모양)이 없습니다');
   const modern = modernUnits(doc); const chars = new Map(); const paras = new Map();
   const charOf = original => { const base = style?.charPrId ?? original; if (!chars.has(base)) chars.set(base, charVariant(header, base, spec.char)); return chars.get(base); };
@@ -1095,6 +1097,7 @@ export function formatParagraphs(doc, refs, input, styleChange = null) {
   const resolvedHeading = heading ? Object.fromEntries(attrs(heading, open(heading))) : null;
   const paraOf = original => {
     if (styleChange && original === styleChange.baseParaPrId) return styleChange.paraPrId;
+    if (keepLook) return original;
     const base = paraStyle ? style.paraPrId : original;
     if (!paras.has(base)) paras.set(base, paraVariant(header, base, spec.paragraph, modern, style?.charPrId, resolvedHeading));
     return paras.get(base);
@@ -1132,7 +1135,7 @@ export function formatParagraphs(doc, refs, input, styleChange = null) {
       }
       if (!mine.length) continue;
       changed++;
-      for (const ls of Section.linesegs(p)) mine.push({ start: ls.start, end: ls.end, text: '' });   // 저장된 줄 정보는 서식이 바뀌면 맞지 않는다(commit 과 같다)
+      if (!keepLook) for (const ls of Section.linesegs(p)) mine.push({ start: ls.start, end: ls.end, text: '' });   // 저장된 줄 정보는 서식이 바뀌면 맞지 않는다(commit 과 같다) — 이름만 단 문단(keepLook)은 꼴이 그대로라 남긴다
       edits.push(...mine);
     }
     // 고칠 자리가 수천이라 조각을 한 번만 잇는다(applyDisjoint — 자리마다 구역 글 전체를 복사하지 않는다). 문단마다 자리가 겹치지 않는다
@@ -1894,6 +1897,21 @@ function restyleUsers(doc, swaps) {
 }
 
 /** 임의 XML 없이 기존 스타일을 바탕으로 이름 있는 문단/글자 스타일을 정의한다. */
+/**
+ * [hwpx-cowork] 2026-12-21 스타일 정의의 문단 왼쪽 여백만 늘린다(그 스타일을 쓰는 문단의 모양은 그대로 — 문단은 제 문단 모양을 가리킨다).
+ * 차례 학습: 손으로 친 차례가 수준을 앞 빈칸으로만 낸 것(과업내용서 '  1. 과업명')을 수준 스타일의 왼쪽 여백으로 옮긴다(engine/agency/toc-learn.js). → 바꿨으면 true
+ */
+export function addStyleLeftMargin(doc, name, addPt) {
+  if (!(addPt > 0)) return false;
+  const list = styleDefinitions(doc); const base = namedStyle(doc, name, list); if (!base || base.type !== 'PARA') return false;
+  const header = new doc.header.constructor(doc.header.xml); const modern = modernUnits(doc);
+  const now = paraProps(header, base.paraPrId, modern).leftMarginPt || 0;
+  const paraId = paraVariant(header, base.paraPrId, { leftMarginPt: Math.round((now + addPt) * 10) / 10 }, modern, base.charPrId);
+  const original = shape(header, 'style', base.id);
+  header.xml = header.xml.replace(original, () => rootAttrs(original, { paraPrIDRef: paraId }));
+  doc.header.xml = header.xml; return true;
+}
+
 export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, update = false, applyToBase = false, nativeParagraph = null }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\x00-\x1f<>]/.test(name)) fail('FORMAT_SPEC', `스타일 이름을 확인하세요 — 받은 값 ${got(name)}(1~160자 글, 줄바꿈·< > 없이)`);
   const list = styleDefinitions(doc);

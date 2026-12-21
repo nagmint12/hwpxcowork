@@ -71,11 +71,12 @@ function scaleRatios(doc, refs, shrink, ratios) {
   return { pairs, floor };
 }
 
-function fitTables(doc, si, { before, after }, out, tally) {
+function fitTables(doc, si, { before, after, skip }, out, tally) {
   const sec = doc.sections[si];
   const wide = [];
   for (const t of doc._tableIndex(sec).tables) {
     if (t.hidden || t.owner.parent) continue;
+    if (skip?.has(t.owner.body)) continue;   // [hwpx-cowork] 2026-12-21 쪽 설정과 함께 들어온 예시 개체(engine/page-layout.js markFit own)
     const open = sec.xml.slice(t.start, t.openEnd);
     if (!inBodyFlow(open, t.parts['hp:pos'])) { tally.skipped++; continue; }
     const w = int(attrOf(t.parts['hp:sz'], 'width'));
@@ -96,11 +97,12 @@ function fitTables(doc, si, { before, after }, out, tally) {
   }
 }
 
-function fitFigures(doc, si, { before, after }, out, tally) {
+function fitFigures(doc, si, { before, after, skip }, out, tally) {
   const sec = doc.sections[si];
   const edits = [];
   for (const pic of scanPictures(sec)) {
     if (!pic.owner || pic.owner.parent || !pic.body || doc._hiddenPicture(pic)) continue;
+    if (skip?.has(pic.owner.body)) continue;   // [hwpx-cowork] 2026-12-21 쪽 설정과 함께 들어온 예시 개체(engine/page-layout.js markFit own)
     const posTag = (/<hp:pos\b[^>]*\/>/.exec(pic.head) || [''])[0];
     if (inGroup(sec.xml, pic.owner.start, pic.start) || !inBodyFlow(pic.open, posTag)) { tally.skipped++; continue; }
     const cur = /<hp:curSz width="(\d+)" height="(\d+)"/.exec(pic.head);
@@ -126,21 +128,24 @@ function fitFigures(doc, si, { before, after }, out, tally) {
 }
 
 /**
- * targets = [{ section, before }] — 쪽 설정을 바꾼 구역과 바꾸기 전 본문 폭(HWPUNIT). 본문 폭이 줄지 않은 구역은 건너뛴다.
+ * targets = [{ section, before, skip? }] — 쪽 설정을 바꾼 구역과 바꾸기 전 본문 폭(HWPUNIT). 본문 폭이 줄지 않은 구역은 건너뛴다.
+ * skip = 맞추지 않을 본문 문단 번호(Set — 쪽 설정과 함께 들어온 예시 개체, 2026-12-21)
  * → { items: [{kind:'table'|'figure', at, section, from_mm, to_mm, ratio?, floor?}], kept, skipped, floor, sections: {구역: {kept, skipped}} }
  */
 export function fitObjectsToBody(doc, targets) {
   const items = []; const all = { kept: 0, skipped: 0, floor: false, sections: {} };
   const bySec = new Map();
-  for (const t of targets) if (!bySec.has(t.section)) bySec.set(t.section, t.before);
+  const skips = new Map();
+  for (const t of targets) { if (!bySec.has(t.section)) bySec.set(t.section, t.before); if (t.skip?.size) { const s = skips.get(t.section) || new Set(); for (const i of t.skip) s.add(i); skips.set(t.section, s); } }
   for (const si of [...bySec.keys()].sort((a, b) => a - b)) {
     const sec = doc.sections[si];
     if (!sec) continue;
     const before = bySec.get(si), after = sectionTextWidth(sec);
     if (!(after < before - SLACK)) continue;   // 본문 폭이 줄지 않았다
     const tally = { kept: 0, skipped: 0, floor: false };
-    fitTables(doc, si, { before, after }, items, tally);
-    fitFigures(doc, si, { before, after: sectionTextWidth(doc.sections[si]) }, items, tally);
+    const skip = skips.get(si) || null;
+    fitTables(doc, si, { before, after, skip }, items, tally);
+    fitFigures(doc, si, { before, after: sectionTextWidth(doc.sections[si]), skip }, items, tally);
     all.kept += tally.kept; all.skipped += tally.skipped; all.floor ||= tally.floor;
     all.sections[si] = { kept: tally.kept, skipped: tally.skipped, floor: tally.floor };
   }

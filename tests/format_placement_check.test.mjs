@@ -11,6 +11,7 @@ import { formatParagraphs } from '../engine/formatting.js';
 import { formatCheck, exampleCellShare, exampleLeadLooks, BLOCKING, CHECK_GROUPS } from '../server/format-check.js';
 import { loadDoc } from './helpers/agency-fixtures.mjs';
 import { root } from './helpers/server.mjs';
+import { lineBreakRows } from './helpers/cell-breaks.mjs';
 
 const blank = () => loadDoc(fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')));
 const settle = (doc) => { if (doc.changes().length) doc.acceptAll(); return doc; };
@@ -91,7 +92,8 @@ test('lead_hang: 내어쓰기 6pt 아래는 보지 않는다 · 줄 정보 없�
 
 test('break_hang: 내어쓰기 문단에서 같은 갈래 글머리의 항목을 줄 나눔으로 이은 것만', () => {
   const doc = blank();
-  doc.insertTableAfter(0, 0, { rows: [
+  // [2026-12-21] 받침의 줄바꿈은 '문단 안 줄바꿈'이다(이 점검이 보는 꼴) — 엔진 칸 글의 줄바꿈은 칸 안 문단 나눔이 되어 줄 구분자로 적는다(lineBreakRows)
+  doc.insertTableAfter(0, 0, { rows: lineBreakRows([
     ['① 첫 항목\n② 둘째 항목\n③ 셋째 항목'],            // n0: 같은 갈래(①) — 센다
     ['가. 필요성\n(15)'],                                 // n1: 덧붙임 줄 — 세지 않는다
     ['□ 큰 항목\n· 딸린 줄 하나\n· 딸린 줄 둘'],          // n2: 첫 줄 아래 딸린 줄 — 세지 않는다
@@ -108,7 +110,7 @@ test('break_hang: 내어쓰기 문단에서 같은 갈래 글머리의 항목을
     ['- 2026년 계획\n- 2027년 계획'],                     // n13: 줄표 + 공백 + 숫자로 시작하는 항목 — 센다(2차 검증 A-1)
     ['3.  1.(월) 접수\n3.  8.(월) 마감'],                 // n14: 공백 두 칸 날짜 — 세지 않는다(A-2)
     ['1. 1.5배 늘림\n2. 2026. 3. 1. 접수'],               // n15: 번호 뒤 글이 수치·날짜로 시작하는 항목 — 센다(A-3)
-  ], headerRows: 0 });
+  ]), headerRows: 0 });
   settle(doc);
   const cell = (n) => `s0/p1/n${n}`;
   formatParagraphs(doc, [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(cell), { paragraph: { indentPt: -30 } });

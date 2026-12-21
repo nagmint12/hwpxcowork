@@ -70,10 +70,34 @@ test('skill_save 는 늘 새 skill, 기존 skill 의 판은 명시·확인했을
   const u3 = await m.edit(d.id, [{ op: 'skill_update', skill: k1.id, styles: STYLES }], { rid: r3, attempt: 1 });
   assert.match(errorsOf(u3), /먼저 ask 로 사용자에게 묻는다/);
   assert.equal((await skillsNow()).find((k) => k.id === k1.id).version, 2);
-  await m.call('ask', { doc_id: d.id, request_id: r3, expected_attempt: 1, question: '「가상A 서식」을 새 판으로 올릴까요, 새 skill 로 따로 만들까요?', options: ['새 판으로 올림', '새 skill 로 만듦'] });
+  // [hwpx-cowork] 2026-12-21 보기 글은 서버가 정한 둘(오류 글이 알려 준다) — 사용자가 첫 보기를 그대로 고른 답만 판 올림(검토: '따로 만듦'을 골라도 판이 올랐다)
+  assert.match(errorsOf(u3), /기존 서식 「가상A 서식」의 새 판으로 올림/);
+  const UP = ['기존 서식 「가상A 서식」의 새 판으로 올림', '새 서식으로 따로 만듦'];
+  // ④-1 '새 서식으로 따로 만듦'을 고르면 판을 올리지 않는다
+  const r3a = await send('/서식학습 이 문서로 「가상A 서식」을 업데이트해 줘', ['b:agency-learn']);
+  await m.task(d.id, r3a);
+  await m.call('ask', { doc_id: d.id, request_id: r3a, expected_attempt: 1, question: '「가상A 서식」을 새 판으로 올릴까요?', options: UP });
+  const w3a = await A(`/api/docs/${d.id}/requests/${r3a}`);
+  await A(`/api/docs/${d.id}/requests/${r3a}/answer`, { method: 'POST', body: { questionId: w3a.clarifications[0].id, choice: UP[1] } });
+  await m.task(d.id, r3a);
+  const u3a = await m.edit(d.id, [{ op: 'skill_update', skill: k1.id, styles: STYLES }], { rid: r3a, attempt: 2 });
+  assert.match(errorsOf(u3a), /사용자가 「새 서식으로 따로 만듦」을 골랐다/);
+  assert.equal((await skillsNow()).find((k) => k.id === k1.id).version, 2, '따로 만듦을 고르면 판 그대로');
+  // ④-2 직접 입력한 답(보기와 다른 글)도 판 올림이 아니다
+  const r3c = await send('/서식학습 이 문서로 「가상A 서식」을 업데이트해 줘', ['b:agency-learn']);
+  await m.task(d.id, r3c);
+  await m.call('ask', { doc_id: d.id, request_id: r3c, expected_attempt: 1, question: '「가상A 서식」을 새 판으로 올릴까요?', options: UP });
+  const w3c = await A(`/api/docs/${d.id}/requests/${r3c}`);
+  await A(`/api/docs/${d.id}/requests/${r3c}/answer`, { method: 'POST', body: { questionId: w3c.clarifications[0].id, text: '음 글쎄요 올려도 될 것 같기도' } });
+  await m.task(d.id, r3c);
+  const u3c = await m.edit(d.id, [{ op: 'skill_update', skill: k1.id, styles: STYLES }], { rid: r3c, attempt: 2 });
+  assert.match(errorsOf(u3c), /판을 올리지 않고/);
+  assert.equal((await skillsNow()).find((k) => k.id === k1.id).version, 2);
+  // ④-3 판 올림 보기를 고르면 올린다
+  await m.call('ask', { doc_id: d.id, request_id: r3, expected_attempt: 1, question: '「가상A 서식」을 새 판으로 올릴까요?', options: UP });
   const waiting = await A(`/api/docs/${d.id}/requests/${r3}`);
   assert.equal(waiting.status, 'awaiting_answer');
-  await A(`/api/docs/${d.id}/requests/${r3}/answer`, { method: 'POST', body: { questionId: waiting.clarifications[0].id, choice: '새 판으로 올림' } });
+  await A(`/api/docs/${d.id}/requests/${r3}/answer`, { method: 'POST', body: { questionId: waiting.clarifications[0].id, choice: UP[0] } });
   await m.task(d.id, r3);
   const u3b = await m.edit(d.id, [{ op: 'skill_update', skill: k1.id, styles: STYLES }], { rid: r3, attempt: 2, done: '새 판으로 올렸습니다.' });
   assert.equal(errorsOf(u3b), '[]', '답을 받은 뒤에는 판을 올린다');

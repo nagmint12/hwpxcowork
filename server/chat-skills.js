@@ -38,6 +38,12 @@ export const AGENCY_VIEW_LINE = '관점: 한/글 문서는 위에서 아래로 �
 export const AGENCY_GOAL_LINE = '목적: 한 문서로도 같은 기관의 다른 주제에 쓸 수 있게 배운다. 대상 기관과 문서 종류를 먼저 확인하고, 다른 기관이나 다른 종류의 서식은 그 대상의 자료에서 새로 배운다. 예시에서 관찰한 모양·반복·문체와 양식에 명시된 작성 지침, 추정한 활용법을 구분한다. 한 번 나온 내용·순서·분량을 기관 규칙으로 단정하지 않는다. 빈 양식이면 보이는 서식과 빈 자리의 쓰임을 배우고, 드러나지 않는 구성·문체는 작성 시 보완할 수 있게 남긴다. 선택 사항인 frame.basis에는 kind(form 양식·example 작성 사례·mixed 혼합), observed(확인한 근거), suggested(새 문서에 응용할 제안)를 구분해 적을 수 있다. 자동으로 나눈 영역 이름에 예시의 주제·날짜가 남으면 다른 주제에서도 뜻이 통하는 역할 이름을 고려한다. 예시 원문과 개인정보는 싣지 않는다.';
 export const AGENCY_ADAPT_LINE = '새 문서의 구성과 분량은 사용자의 목적·자료와 대상 기관의 명시된 지침을 기준으로 판단한다. 예시의 영역·순서·개수는 참고다. 필요한 장을 새로 만들거나 옮기고 합치고 생략해도 된다. 예시보다 자료가 많다면 핵심 주장과 근거, 사례, 한계 등 독자에게 필요한 내용을 충분히 전개한다. 서식 차이는 검토 자료이며 의도한 차이는 유지할 수 있다. 내용이나 문체가 드러나지 않는 양식이면 문서 종류·독자에 맞는 일반 지식으로 구성과 어조를 보완한다. 예컨대 표지만 있는 학위논문도 연구에 맞게 연구 문제·방법·결과 등을 전개할 수 있다. 기관 고유 규정이나 실제 수치·연구 결과는 근거 없이 만들지 않는다.';
 export const AGENCY_REVIEW_LINE = "점검은 판단 자료다. 필요하면 read(view='check')와 read(view='pages')로 위치를 찾고 read(view='preview', id='flagged')나 id='changed'로 살핀다. 의도한 차이는 유지할 수 있다. 경고를 없애려고 내용을 줄이거나 서식을 일괄 변경할 필요는 없다.";
+// [hwpx-cowork] 2026-12-20 '서식묶음'·'기관 서식' 두 말 모두 알아듣게: 판정은 넷(서식묶음·서식 묶음·기관 서식·기관서식) 가운데 하나만 있어도 참(빈칸을 걷고 견준다)
+// [hwpx-cowork] 2026-12-21 사용자 지시 — 이름을 다시 '기관 서식'으로: 새로 만드는 skill 의 태그는 '기관 서식' 하나(이미 '서식묶음' 태그로 저장된 skill 도 판정은 참 — 고쳐 쓰지 않는다)
+export const AGENCY_TAGS = Object.freeze(['기관 서식']);
+const AGENCY_TAG_KEYS = new Set(['서식묶음', '기관서식']);
+export const isAgencyTag = (t) => typeof t === 'string' && AGENCY_TAG_KEYS.has(t.replace(/\s+/g, ''));
+export const hasAgencyTag = (tags) => Array.isArray(tags) && tags.some(isAgencyTag);
 export const AGENCY_BUILTIN_SKILLS = Object.freeze([
   // [hwpx-cowork] 2026-12-03 기관 서식 skill 핵심판(server/agency-skill.js): 예시 문서를 배워 skill 로 저장하는 절차. 수치는 내지 않고 예시 문단 주소만 고른다
   {
@@ -59,7 +65,7 @@ export const AGENCY_BUILTIN_SKILLS = Object.freeze([
       '- 다른 회차 예시가 함께 붙었으면(HWP·HWPX 첨부) examples:[aid…] 로 예시 2~5 로 함께 저장하고(styles·skeletons·tables·images·slots 항목의 example 번호가 그 예시의 주소를 읽는다) read(view="style_profile", comparison_ids:[aid…]) 로 견주어 예시마다 다른 것은 그 서식을 쓸 조건으로 적는다.',
       '- prompts:[{label, text}] 2~4개 — 사람이 [예시 만들기]로 이 skill 을 시험할 요청(주제가 다른 문서로, 쪽 수·들어갈 표를 밝혀 — 실제 기관·사람·수치는 쓰지 않는다). 이름은 사용자가 준 것, 없으면 \'<기관> <문서 종류> 서식\'.',
       // [hwpx-cowork] 2026-12-15 사용자 지시 — '/서식학습은 새 skill 을 만드는 명령, 업데이트를 요청했어도 반드시 묻고 판을 올린다(아니면 skill 2개)'(서버도 server/agency-skill.js skillToChange 로 지킨다)
-      '- /서식학습은 새 skill 을 만든다: skill_save 는 늘 새 skill 이다(내 skill 에 같은 이름이 있으면 서버가 「이름 (2)」로 만든다). 사용자가 기존 skill 을 고치거나 새 판으로 올려 달라고 했으면 저장하기 전에 ask 로 그 skill 이름을 적어 \'기존 skill 의 새 판으로 올림\'과 \'새 skill 로 따로 만듦\' 가운데 고르게 묻는다 — 판 올림이라고 답하면 skill_update {skill:<그 skill>}, 아니면 skill_save.',
+      '- /서식학습은 새 skill 을 만든다: skill_save 는 늘 새 skill 이다(내 skill 에 같은 이름이 있으면 서버가 「이름 (2)」로 만든다). 사용자가 기존 skill 을 고치거나 새 판으로 올려 달라고 했으면 저장하기 전에 ask 로 묻는다 — options 는 [\'기존 서식 「<그 skill 이름>」의 새 판으로 올림\', \'새 서식으로 따로 만듦\'] 그대로(서버는 사용자가 첫 보기를 고른 답만 판 올림으로 받는다) — 첫 보기를 고르면 skill_update {skill:<그 skill>}, 아니면 skill_save.',
       '- 저장 영수증을 읽는다: frame(영역 수·이름)과 notes(역할 스타일이 없는 글 문단·놓임 꼴이 갈린 역할·스타일 없는 작성 역할). 실제로 학습을 잘못한 부분이 있으면 skill_update 로 이번에 저장한 skill(영수증 skill.id)의 그 항목만 고친 뒤 끝낸다(영역 차례는 read(view="frame", id=<영수증 file.aid>) 로 볼 수 있다). 문장(문체)만 배우라는 지시면 styles·frame 없이 {op:"skill_save", name, instructions:<## 톤앤매너만>, sentences:[{role, at:[…]}]}, 매크로·단추를 만들라는 지시면 read(view="guide", id="skill:macro").',
       AGENCY_FINISH_LINE,
     ].join('\n'),

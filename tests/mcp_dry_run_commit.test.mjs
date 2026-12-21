@@ -311,7 +311,15 @@ test('dry_run 상태에서 read(view=check|preview, dry_run_id)로 저장 전 �
   const chk1 = await mcp.call('read', { doc_id: docId, view: 'check', dry_run_id: d1.dry_run_id });
   assert.equal(chk1.dry_run_id, d1.dry_run_id);
   assert.match(chk1.basis, /아직 저장 안 됨/);
-  assert.ok(chk1.items.some((x) => x.kind === 'placeholder' && String(x.text).includes('○○○')), JSON.stringify(chk1));
+  // [hwpx-cowork] 2026-12-19 예전 기대(kind 'placeholder' — '남은 틀 글' 갈래)는 12-19 에 그 갈래를 지워(사용자 지시) 운영에서도 실패했다.
+  // 이 시험이 보려던 것 — read(view='check', dry_run_id)가 저장한 문서가 아니라 dry_run 사본을 센다 — 을 남아 있는 '서식 일치' 갈래로 본다:
+  // 사본에 넣은 두 문단(s1/p4·s1/p5 — s1/p3 의 「&본문 1.」 모양을 이어받아 스타일과 다른 문단 모양)이 그 스타일의 style_override 에 더해져 있고(새로 생김 fresh),
+  // 지금 문서의 같은 항목에는 없다
+  const nowChk = await mcp.call('read', { doc_id: docId, view: 'check' });
+  const body1 = (r) => r.items.find((x) => x.kind === 'style_override' && String(x.text).includes('「&본문 1.」'));
+  assert.ok(body1(chk1)?.fresh && ['s1/p4', 's1/p5'].every((ref) => body1(chk1).refs.includes(ref)), JSON.stringify(chk1));
+  assert.equal(body1(chk1).count, body1(nowChk).count + 2, JSON.stringify({ copy: body1(chk1), now: body1(nowChk) }));
+  assert.match(nowChk.basis, /지금 문서/);
 
   // 3) 저장 전 read(view='preview', id='1', dry_run_id) → PNG 그림 블록 + dry_run 안내 텍스트
   const rawPrev = await mcp.raw('read', { doc_id: docId, view: 'preview', id: '1', dry_run_id: d1.dry_run_id });
@@ -332,18 +340,21 @@ test('dry_run 상태에서 read(view=check|preview, dry_run_id)로 저장 전 �
   await assert.rejects(() => mcp.call('read', { doc_id: docId, view: 'memos', dry_run_id: d1.dry_run_id }), /dry_run 사본은 .*'text'/);
   await assert.rejects(() => mcp.call('read', { doc_id: docId2, view: 'check', dry_run_id: d1.dry_run_id }), /다른 문서/);
 
-  // 5) patch 로 '○○○' 만 고쳐 재 dry_run → check 에서 placeholder 사라짐 → dry_run_id 로 커밋
+  // 5) patch 로 두 문단에 스타일을 바로 주어(paragraphs 배열 + merge — 2026-12-19 받음) 재 dry_run → 새 사본의 점검에서 그 두 문단이 빠짐 → dry_run_id 로 커밋
+  //    ([2026-12-19] 예전에는 '○○○' 를 고쳐 placeholder 가 사라지는지 보았다 — 그 갈래를 지워 같은 뜻을 서식 일치 항목으로)
   const d2 = await mcp.call('edit', {
     doc_id: docId,
     request_id: rid,
     expected_attempt: 1,
     dry_run: true,
     dry_run_id: d1.dry_run_id,
-    patch: [{ op: 0, paragraph: 0, merge: { text: '작성자: 홍길동 연구원' } }],
+    patch: [{ op: 0, paragraph: 0, merge: { text: '작성자: 홍길동 연구원' } }, { op: 0, paragraphs: [0, 1], merge: { style: '&본문 1.' } }],
   });
   assert.match(d2.dry_run_id, /^dr[0-9a-f]{6}$/);
   const chk2 = await mcp.call('read', { doc_id: docId, view: 'check', dry_run_id: d2.dry_run_id });
-  assert.ok(!chk2.items.some((x) => x.kind === 'placeholder' && String(x.text).includes('○○○')), JSON.stringify(chk2));
+  assert.equal(chk2.dry_run_id, d2.dry_run_id);
+  assert.ok(!['s1/p4', 's1/p5'].some((ref) => body1(chk2)?.refs.includes(ref)), JSON.stringify(chk2));
+  assert.equal(body1(chk2)?.count, body1(nowChk).count, JSON.stringify({ copy: body1(chk2), now: body1(nowChk) }));
 
   const fin = await mcp.call('edit', {
     doc_id: docId,

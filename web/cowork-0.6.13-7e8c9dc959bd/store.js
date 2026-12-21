@@ -193,7 +193,9 @@ export function createDocStore(id, { onUnavailable } = {}) {
     activity: {},
   });
   const listeners = new Map();
-  const on = (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); return () => listeners.get(ev).delete(fn); };
+  // [hwpx-cowork] 2026-12-19 해제는 그때 넣은 묶음에서 — close() 가 listeners 를 비운 뒤 늦게 내려가는 화면(onBeforeUnmount)의 해제가
+  // 없는 묶음을 읽어 콘솔 오류가 나던 것(skill-pick.js 등, 문서 화면 닫을 때). 비운 뒤 다시 넣은 새 구독도 건드리지 않는다
+  const on = (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, new Set()); const set = listeners.get(ev); set.add(fn); return () => { set.delete(fn); }; };
   const emit = (ev, data) => { for (const fn of listeners.get(ev) || []) { try { fn(data); } catch (e) { console.warn(ev, e); } } };
   const base = `/api/docs/${id}`;
   const me = () => state.me || { name: '', role: '' };
@@ -561,7 +563,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     const label = realtime() ? { apply: '문서에 반영', reject: '거절', undo: '되돌림', reopen: '다시 열기', reinsert: '새 문단으로 넣음' }[action] : { apply: '문서에 적용', reject: '거절', undo: '복구', reopen: '다시 열기', reinsert: '새 문단으로 넣음' }[action];
     // 서식 묶음(2026-12-10): 서버가 구성원 하나의 동작을 묶음 전체로 넓힌다 — 알림도 묶음으로
     const fb = proposal(pid)?.formatBundle; const fbn = fb ? (s.proposals || []).filter((q) => q.formatBundle === fb).length : 0;
-    toast(fb ? `서식 묶음(제안 ${fbn}건) ${label}` : `제안 #${pid} ${label}`); emit('doc-edit', { pid, action });
+    toast(fb ? `제안 묶음(제안 ${fbn}건) ${label}` : `제안 #${pid} ${label}`); emit('doc-edit', { pid, action });
     // [hwpx-cowork] 2026-12-16 제안한 뒤 그 문단이 바뀌었으면 알린다(사람 글은 그대로 두고 얹었다 — server/collab-safety.js)
     if (r?.applyNote?.text) toast(`제안 #${pid}: ${r.applyNote.text}`, { kind: 'warn', ms: 9000 });
     return r;
@@ -644,7 +646,8 @@ export function createDocStore(id, { onUnavailable } = {}) {
     if (c.kind === 'instruct' && c.workflow === 'content_format' && state.config?.features?.contentFormatWorkflow) body.options.workflow = 'content_format';
     if (c.tutorialStep) body.tutorialStep = c.tutorialStep;   // 튜토리얼 6 의 단계(연결이 없으면 그 단계의 예시 답변)
     if (c.format) body.options.format = c.format;
-    if (Array.isArray(c.skills) && c.skills.length) body.skills = c.skills.slice(0, 8);   // [hwpx-cowork] 2026-12-15 요청 창에서 고른 skill(id) — 서버가 대화 차례와 같게 첨부·지침으로(server/service.js createRequest)
+    if (Array.isArray(c.skills) && c.skills.length) body.skills = c.skills.slice(0, 8);
+    if (typeof c.clientKey === 'string' && c.clientKey) body.clientKey = c.clientKey;   // [2026-12-20] 같은 요청 두 번 막기(서버 _createRequestCore)   // [hwpx-cowork] 2026-12-15 요청 창에서 고른 skill(id) — 서버가 대화 차례와 같게 첨부·지침으로(server/service.js createRequest)
     return body;
   }
   let formattingLoad = null;
@@ -664,7 +667,21 @@ export function createDocStore(id, { onUnavailable } = {}) {
     try {
       let body = requestBody(c);
       if (!v2()) body = { ...body, ref: body.target.ref || undefined, instruction: body.instruction || `${kindLabel(c.kind)}${c.preset ? `(${presetLabel(c.preset)})` : ''}: 「${clip(body.target.text, 200)}」` };
-      const r = await api(`${base}/requests`, { method: 'POST', body });
+      // [hwpx-cowork] 2026-12-20 같은 AI 작업이 두 번 돌던 것(운영 mxvuxwgxb5a203): detach = 서버 AI 도 요청을 만든 뒤 바로 답한다(진행은 실시간 알림으로).
+      // 응답 없이 끊기면(e.status 없음) 서버가 받았을 수 있다 — 같은 요청 열쇠(clientKey)로 한 번 더 보내면 서버가 앞 요청을 돌려준다(새로 만들지 않음)
+      const post = () => api(`${base}/requests`, { method: 'POST', body: { ...body, detach: true } });
+      let r;
+      try { r = await post(); }
+      catch (e) {
+        if (e.status || !body.clientKey) throw e;
+        await new Promise((ok) => setTimeout(ok, 1500));
+        try { r = await post(); }
+        catch (e2) {
+          if (e2.status) throw e2;
+          try { await refresh(); } catch { /* 연결이 없으면 목록도 못 읽는다 */ }
+          throw Object.assign(new Error('연결이 끊겨 요청이 들어갔는지 확인하지 못했습니다 — 아래 AI 작업 목록을 보세요. 다시 보내도 같은 요청으로 이어집니다'), { code: 'NETWORK_UNSURE' });
+        }
+      }
       await refresh(); return r;
     } catch (e) {
       if (e.data?.request) { await refresh(); return { failed: true, request: e.data.request, message: e.message }; }
@@ -675,7 +692,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     return call(() => api(`${base}/requests/${r.rid}`, { method: 'PATCH', body: patch }), ['requests', 'memos', 'info']);
   }
   const cancelRequest = (r) => call(() => api(`${base}/requests/${r.rid}/cancel`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 취소`));
-  const retryRequest = (r) => call(() => api(`${base}/requests/${r.rid}/retry`, { method: 'POST' })).then(() => toast(`AI 작업 #${r.rid} 다시 요청`));
+  const retryRequest = (r) => call(() => api(`${base}/requests/${r.rid}/retry`, { method: 'POST', body: { detach: true } })).then(() => toast(`AI 작업 #${r.rid} 다시 요청`));
   async function finalReview(r) {
     await saveDraftNow();
     if (s.editor?.dirty || s.live.error) throw new Error(s.live.error || '편집을 저장한 뒤 최종 검토를 요청하세요.');
@@ -1038,7 +1055,7 @@ export function createDocStore(id, { onUnavailable } = {}) {
     const type = prop.type || 'replace';
     // 문단 지우기·옮기기(para_delete·para_move — 2026-11-17)도 수정본(편집기 글)에 넣을 수 없다 — 문서에 바로 적용만
     // [hwpx-cowork] 2026-12-10 서식 묶음(server/format-bundle.js)은 내 수정본에 넣지 않는다 — 묶음째 문서에 바로 적용(서버도 거절한다)
-    if (prop.formatBundle) { toast('서식 묶음은 묶음째 문서에 바로 적용합니다 — AI 작업 탭의 서식 묶음 [반영]을 쓰세요(바로 적용 권한)', { kind: 'warn', ms: 7000 }); return { ok: false, reason: 'BUNDLE' }; }
+    if (prop.formatBundle) { toast('제안 묶음은 묶음째 문서에 바로 적용합니다 — AI 작업 탭의 제안 묶음 [반영]을 쓰세요(바로 적용 권한)', { kind: 'warn', ms: 7000 }); return { ok: false, reason: 'BUNDLE' }; }
     if (['table', 'table_edit', 'toc', 'figure', 'page_layout', 'delete', 'edit_batch', 'para_delete', 'para_move'].includes(type)) { toast(`${type === 'edit_batch' ? '내용·서식 묶음' : type === 'page_layout' ? '쪽 구성' : type === 'figure' ? '그림' : type === 'toc' ? '차례 새로 고침' : type === 'delete' ? '개체 지우기' : type === 'para_delete' ? '문단 지우기' : type === 'para_move' ? '문단 옮기기' : '표'} 제안은 [문서에 바로 적용]을 쓰세요`); return { ok: false, reason: 'TABLE' }; }
     if (prop.status !== 'pending') { toast(`대기 중인 제안만 반영할 수 있습니다(지금: ${prop.status})`); return { ok: false, reason: 'STATE' }; }
     if (isRichProposal(prop)) {

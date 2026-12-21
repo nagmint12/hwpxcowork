@@ -17,6 +17,56 @@ pub(in crate::renderer::typeset) struct ParagraphFlowInput<'a> {
     pub is_last_in_section: bool,
 }
 
+/// 앞 문단의 자리차지 개체 띠가 이 문단의 앞 간격을 소비한 몫(px) — 옛 문단 흐름이 쓰던 판정 사슬 그대로
+/// (확정 개체 프레임의 후속 원점 → 글 있는 host 의 저장 후속 → [#8149] 글 없는 host 자리차지 표 상자).
+/// [hwpx-cowork] 2026-12-19 E1: 줄 짓기 계획(`typeset_inline_flow`)도 같은 몫을 읽게 한 함수로 뺐다 — K9d 가 저장 줄 글 문단을
+/// 계획 길로 옮긴 뒤 계획 길에는 이 소비가 없어, 글 없는 자리차지 표 host 뒤 문단이 띠 아래끝에 앞 간격을 한 번 더 얹었다
+/// (한/글 2022 재저장: 18-2 p911 = 띠 끝 47824 ↔ 엔진 +1000 · p788 +500 · p129 +700 — `max(글 끝 + 앞 간격, 띠 끝)`).
+pub(in crate::renderer::typeset) fn float_successor_shared_spacing_px(
+    st: &TypesetState,
+    paragraphs: &[Paragraph],
+    para_idx: usize,
+    spacing_before: f64,
+    dpi: f64,
+) -> f64 {
+    let stored_frame_shared_spacing =
+        crate::renderer::float_placement::stored_frame_successor_shared_spacing_px(
+            &st.paragraph_float_placements,
+            para_idx,
+            spacing_before,
+            st.current_height,
+        );
+    if stored_frame_shared_spacing > 0.0 {
+        return stored_frame_shared_spacing;
+    }
+    let stored_visible = crate::renderer::float_placement::stored_visible_host_successor_spacing(
+        &st.current_items,
+        paragraphs,
+        para_idx,
+        spacing_before,
+        (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
+            && !st.profile.session_edited(),
+        st.current_height,
+        dpi,
+    );
+    if stored_visible > 0.0 {
+        return stored_visible;
+    }
+    // [#8149] 인증 배치가 없는 빈 host 자리차지 표 상자 뒤도 같은 앞 간격 소비를 따른다.
+    crate::renderer::float_placement::empty_host_float_successor_absorbed_spacing_px(
+        st.current_items.last(),
+        paragraphs,
+        para_idx,
+        spacing_before,
+        (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
+            && !st.profile.session_edited(),
+        st.profile.hwpx_container(),
+        st.profile.hwp5_origin_hwpx(),
+        st.current_height,
+        dpi,
+    )
+}
+
 pub(in crate::renderer::typeset) fn place(
     st: &mut TypesetState,
     input: ParagraphFlowInput<'_>,
@@ -106,43 +156,7 @@ pub(in crate::renderer::typeset) fn place_with_note_marker<S: crate::storage::St
         collect_own_line_notes(st, engine, para_idx, para, fmt, styles, paragraphs);
     }
     let stored_frame_shared_spacing =
-        crate::renderer::float_placement::stored_frame_successor_shared_spacing_px(
-            &st.paragraph_float_placements,
-            para_idx,
-            fmt.spacing_before,
-            st.current_height,
-        );
-    let stored_frame_shared_spacing = if stored_frame_shared_spacing > 0.0 {
-        stored_frame_shared_spacing
-    } else {
-        crate::renderer::float_placement::stored_visible_host_successor_spacing(
-            &st.current_items,
-            paragraphs,
-            para_idx,
-            fmt.spacing_before,
-            (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
-                && !st.profile.session_edited(),
-            st.current_height,
-            dpi,
-        )
-    };
-    // [#8149] 인증 배치가 없는 빈 host 자리차지 표 상자 뒤도 같은 앞 간격 소비를 따른다.
-    let stored_frame_shared_spacing = if stored_frame_shared_spacing > 0.0 {
-        stored_frame_shared_spacing
-    } else {
-        crate::renderer::float_placement::empty_host_float_successor_absorbed_spacing_px(
-            st.current_items.last(),
-            paragraphs,
-            para_idx,
-            fmt.spacing_before,
-            (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
-                && !st.profile.session_edited(),
-            st.profile.hwpx_container(),
-            st.profile.hwp5_origin_hwpx(),
-            st.current_height,
-            dpi,
-        )
-    };
+        float_successor_shared_spacing_px(st, paragraphs, para_idx, fmt.spacing_before, dpi);
     st.reclaim_flow_by(stored_frame_shared_spacing.min(st.current_height));
     let previous_is_partial_table = st.current_items.last().is_some_and(
         |item| matches!(item, PageItem::PartialTable { para_index, .. } if *para_index < para_idx),

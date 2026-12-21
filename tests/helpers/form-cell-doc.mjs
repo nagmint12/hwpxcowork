@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HwpxDoc } from '../../engine/doc.js';
+import { LB } from './cell-breaks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -56,7 +57,7 @@ export async function formCellDoc({ bookmarkAt = null } = {}) {
   const { tableKey: key } = doc.insertTableAfter(0, 1, { headerRows: 0, rows: [
     ['회의일시', '2031. 3. 4.(화) 10:00 ~ 11:00', '회의장소', '소회의실'],
     ['참석', '가나다, 라마바', '', ''],
-    ['안건 및\n회의내용', '내용', '', ''],
+    ['안건 및' + LB + '회의내용', '내용', '', ''],   // [2026-12-21] 문단 안 줄바꿈 = 줄 구분자(엔진 칸 글의 줄바꿈은 칸 안 문단 나눔)
     ['서명', '', '', ''],
   ] }, { author: '시험' });
   doc.editTable(key, [

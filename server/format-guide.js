@@ -83,16 +83,18 @@ export function standardObjectNote(doc) {
   ].join('\n');
 }
 
+// [hwpx-cowork] 2026-12-21 사용자 지시 — 이름을 다시 '기관 서식'으로: 요청 내용 format·이 안내의 머리 = '기관 서식 「이름」'(12-20 전 글과 같다)
+export const AGENCY_FORMAT_LABEL = '기관 서식';
 /** 문서에 지정된 기관 서식 skill: 그 skill 의 지침(SKILL.md)이 기준. aid = 그 묶음이 이 문서 첨부로 있을 때의 첨부 번호(없으면 null) */
 export function agencyFormatGuide(name, aid = null) {
   return [
-    `# 이 문서의 서식 안내 — 기관 서식 「${name}」`,
+    `# 이 문서의 서식 안내 — ${AGENCY_FORMAT_LABEL} 「${name}」`,
     '',
     `이 문서에는 기관 서식 skill 「${name}」 이 지정돼 있다. 서식의 기준은 그 skill 의 지침(SKILL.md — 역할 스타일·뼈대·표 꼴·작성 관례·예시 자료)이다.`,
     aid
       ? `- 지침: read_skill_resource {attachment_id:'${aid}', resource:'SKILL.md'}(요청 내용의 chat.instructions 에 이미 실려 있으면 다시 읽지 않아도 된다).`
       : "- 지침은 요청 내용의 chat.instructions 에 실려 온다. 묶음 첨부는 read(view='attachments') 의 .skill 첨부다.",
-    "- 쓰는 op 꼴(스타일 들여오기·뼈대·표 꼴·작성 관례 writing)은 read(view='guide', id='skill:write')(빈 문서·새 내용 쓰기) · id='skill:convert'(이미 쓴 글을 이 서식으로 바꾸기).",
+    "- 쓰는 op 꼴(스타일 들여오기·뼈대·표 꼴·역할 스타일의 새 쪽·빈 줄)은 read(view='guide', id='skill:write')(빈 문서·새 내용 쓰기) · id='skill:convert'(이미 쓴 글을 이 서식으로 바꾸기).",
     '- skill 이 정하지 않은 것은 이 문서에 이미 있는 스타일과 관례를 따른다. 지시가 다르게 정하면 지시를 따른다.',
   ].join('\n');
 }

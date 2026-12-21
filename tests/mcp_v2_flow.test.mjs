@@ -230,7 +230,8 @@ test('임시 서버: 작업 도구 다섯으로 맡기 → 읽기 → 고치기(
   //  · 12-11 13:58 긴 기관 서식(r20261211-longform-agency) +57 — patch 설명에 merge 의 뜻(맨 윗 키 단위·null = 지우기) 한 구절
   //  · 12-11 성능·fill·쪽 맞추기 위험 판(r20261211-perf-fill, 사용자 지시) +10 — read dry_run_id 설명에 view 'tighten'(dry_run 사본의 거의 빈 쪽 안) — 잰 값 14,612자, 한도 그대로
   // 한도 = 잰 값 + 여유 90(12-11 13:58 판 기준)
-  assert.ok(size < 14692, `v3(core) 도구 정의 ${size}자`);
+  //  · 12-20 TSV 칸 문단(사용자 결정) +12 — edit 의 표 op 꼴 '칸 글 줄바꿈 = 칸 안 줄 나눔' → '칸 안 문단(⏎ = 문단 안 줄바꿈)' — 잰 값 14,701자, 한도 = 잰 값 + 여유 30
+  assert.ok(size < 14731, `v3(core) 도구 정의 ${size}자`);
   assert.match(v3.client.getInstructions(), /task\(맡기/);
   const all = await connect(srv, 'a'); open.push(all);
   const allNames = (await all.client.listTools()).tools.map((x) => x.name);

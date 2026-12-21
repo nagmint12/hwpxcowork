@@ -403,7 +403,7 @@ export function docMap(doc, { title = '' } = {}) {
  */
 export function textLines(doc, { pick = null, styles = true } = {}) {
   const paras = doc.paragraphs({ view: 'final', nested: true, editTargets: true });
-  const tables = doc.tables({ captionParagraphs: true, captionPlace: true }); const tablesAt = new Map();
+  const tables = doc.tables({ captionParagraphs: true, captionPlace: true, cellTexts: true }); const tablesAt = new Map();
   const figures = typeof doc.figures === 'function' ? doc.figures({ captionParagraphs: true, captionPlace: true }) : [];
   const targets = editTargetIndex(doc, paras, tables, figures);
   for (const t of tables) {

@@ -40,7 +40,7 @@ export function sameShapeRefs(doc, from, scope) {
   return { refs, key };
 }
 
-// [hwpx-cowork] 2026-12-10 꼴 열쇠 → 문단 목록을 문서 상태마다 한 번만 만든다(한 호출의 same_as 여럿·format.writing 이 같은 문서를 거듭 훑지 않게 — 검토 2026-12-10).
+// [hwpx-cowork] 2026-12-10 꼴 열쇠 → 문단 목록을 문서 상태마다 한 번만 만든다(한 호출의 same_as 여럿이 같은 문서를 거듭 훑지 않게 — 검토 2026-12-10).
 // 구역 XML 이 하나라도 바뀌면 다시 만든다(같은 문서 객체를 편집한 뒤)
 const SHAPES = new WeakMap();
 function shapeIndex(doc) {

@@ -434,8 +434,9 @@ pub struct ResolvedParaStyle {
     /// 줄 나눔 기준 영어 단위 (0=단어, 1=하이픈, 2=글자) — attr1 bit 5-6
     pub english_break_unit: u8,
     /// [hwpx-cowork] 2026-12-01 영문 줄 나눔이 낱말 유지(HWP5 attr1 bit5–6 = 0 이고 HWPX breakLatinWord 가 없거나 KEEP_WORD)인가.
-    /// 줄 채우기는 아직 HWPX breakLatinWord 를 `english_break_unit` 에 싣지 않는다(종전 그대로) — 이 값은 기호 + 영문 묶음 규칙
-    /// (`line_fill::tokens::char_mode_allows_break_after`)을 실측한 설정(KEEP_WORD)에만 걸기 위한 것.
+    /// 이 값은 기호 + 영문 묶음 규칙(`line_fill::tokens::char_mode_allows_break_after`)을 실측한 설정(KEEP_WORD)에만 걸기 위한 것.
+    /// HWPX breakLatinWord 는 12-01 부터 `english_break_unit` 에도 싣는다(`parser::hwpx::header` breakSetting) — 글자 단위(2)의 넘친
+    /// 줄 끝 자리는 `line_fill::fit::TabFill::latin_char_mode`(2026-12-18).
     pub latin_keep_word: bool,
     /// 줄 나눔 기준 한글 단위 (0=어절, 1=글자) — attr1 bit 7
     pub korean_break_unit: u8,

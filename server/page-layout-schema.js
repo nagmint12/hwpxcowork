@@ -80,7 +80,8 @@ export const StylesOpSchemaV3 = StylesOpSchema.extend({
   import: z.union([z.literal('standard'), z.object({ attachment_id: z.string().min(1).max(64).optional(), resource: z.string().min(1).max(300).optional(), only: z.array(z.string().trim().min(1).max(160)).min(1).max(60).optional(), replace: z.boolean().optional() }).strict()]).optional().describe("표준서식 스타일 세트 또는 {attachment_id, resource?, only?, replace?} 의 첨부(HWPX·HWP — 서버가 바꿔 읽는다)·skill 묶음 HWPX 의 스타일을 들여온다. only = 그 이름만. 같은 이름에 값이 다를 때: replace:true(skill 묶음의 기본) = 문서의 것은 「이름_이전」으로 이름을 바꿔 남기고 원본을 그 이름으로 들인다(옛 스타일을 쓰던 문단은 모양 그대로), replace:false(일반 첨부·다른 기관 서식이 지정된 문서의 기본) = 문서 것 그대로 두고 영수증에 다른 값"),
   apply_now: z.boolean().optional().describe('이 스타일 op 만 바로 반영한다(권한이 없으면 제안). 다음 호출의 insert 의 style 이 그 이름을 쓴다'),
   // [hwpx-cowork] 2026-12-10 예시 문단으로 짓기(engine/agency/style-define-from.js) — from 의 at 은 이 문서 또는 첨부(attachment_id)의 문단 주소
-  define: z.array(defineItem.extend({ from: z.object({ at: z.string().regex(/^s\d+\/p\d+(?:\/[nd]\d+)*$/), attachment_id: z.string().min(1).max(64).optional(), resource: z.string().min(1).max(300).optional() }).strict().optional()
+  // [hwpx-cowork] 2026-12-21 from 에 주소 글자만 주면 {at} 으로 받는다(모델이 흔히 내는 꼴 — 차례 안내의 예를 그렇게 읽은 일)
+  define: z.array(defineItem.extend({ from: z.preprocess((v) => (typeof v === 'string' ? { at: v } : v), z.object({ at: z.string().regex(/^s\d+\/p\d+(?:\/[nd]\d+)*$/), attachment_id: z.string().min(1).max(64).optional(), resource: z.string().min(1).max(300).optional() }).strict()).optional()
     .describe('예시 문단(문단 모양·글자 모양·언어별 글꼴·탭·문단 머리 번호)으로 짓는다') }).strict()).min(1).max(50).optional().describe('새 스타일. applyToBase:true면 base를 쓰는 문단 전체에 함께 적용'),
 }).strict();
 export const RestyleOpSchema = z.object({
@@ -89,6 +90,7 @@ export const RestyleOpSchema = z.object({
   style: styleName.optional(), char: CharFormatSchema.optional(), paragraph: ParagraphFormatSchema.extend({ tabs: styleParagraphFields.tabs, pageBreakBefore: z.boolean().optional() }).strict().optional(),   // [hwpx-cowork] 2026-12-10 문단 서식의 탭·쪽 나눔(본문 문단 — formatParagraphs)
   // [hwpx-cowork] 2026-12-10 쪽 맞추기 조이기(v3 op tighten 의 안쪽 꼴 — engine/formatting.js tightenParagraphs): 문단마다 기준에서 허용 범위 안으로
   tighten: z.object({ line: z.number().min(1).max(500).optional(), lineDown: z.number().min(0).max(100).optional(), condense: z.number().int().min(90).max(100).optional() }).strict().optional(),
+  keepLook: z.boolean().optional(),   // [hwpx-cowork] 2026-12-21 스타일 이름만(v3 format keep_look — engine/formatting.js formatParagraphs)
 }).strict();
 // 문서 끼워 넣기(MCP v3 실험 — 2026-11-20, docs/MCP_REDESIGN_2026-11-16.md §21): 이 문서의 빈 서식(download_attachment_file 'template')에 쓴 HWPX 를
 // upload_result_file 로 올린 첨부(attachment_id)의 본문을 after 문단 뒤에 — 제안 하나(쪽 구성 제안과 같은 길: 사본으로 되돌림·주소 옮기기)
@@ -113,10 +115,13 @@ export const InsertDocumentOpSchema = z.object({
   // [hwpx-cowork] 2026-12-13 XML 원문 넣기(engine/agency/xml-insert.js — 사용자 지시): 원본(resource)의 문단 XML 을 고친 것을 그대로 — from·to 범위 대신. 번호(글자·문단 모양·스타일·테두리·그림)는 원본의 것
   xml: z.string().min(8).max(2000000).optional().describe("원본 문단 XML 원문(<hp:p>…</hp:p> 하나 이상 — read(view='frame', id, detail:true) 가 보인 것을 고쳐서). from·to 범위 대신 이 XML 을 넣는다: 번호(charPrIDRef·paraPrIDRef·styleIDRef·borderFillIDRef·binaryItemIDRef)는 원본의 것을 그대로 두고 글·줄·칸만 고친다(그림 파일은 서버가 함께 옮긴다). from 을 함께 주면 그 문단의 구역이 new_section 의 쪽 설정 원본. fill·to 와 함께 쓰지 않는다"),
   // [hwpx-cowork] 2026-12-09 서식의 첫 내용을 쪽 맨 위에서(engine/page-layout.js startPart)
-  new_section: z.boolean().optional().describe('true = 넣은 첫 문단부터 새 구역(새 쪽). 용지·여백은 넣은 원본 첫 구역의 것, 머리말·꼬리말·바탕쪽·쪽 번호는 skill 예시(또는 넣은 문서) 첫 구역의 것. 빈 새 문서의 맨 앞(s0/p0)이면 나누지 않고 첫 구역에 입힌다'),
-  page_break_before: z.boolean().optional().describe('true = 넣은 첫 문단 앞 쪽 나눔(같은 구역 — 용지·머리말은 그대로)'),
+  new_section: z.boolean().optional().describe('true = 넣은 첫 문단부터 새 구역(새 쪽). 용지·여백은 넣은 원본 구역의 것, 머리말·꼬리말·쪽 번호는 그 범위 시작에 유효한 것(범위 안의 부호는 제자리로 옮긴다). 빈 새 문서의 맨 앞(s0/p0)이면 나누지 않고 첫 구역에 입힌다'),   // [hwpx-cowork] 2026-12-19 L1
+  // [hwpx-cowork] 2026-12-21 세 값의 뜻을 insert_document·skeleton·표에 같게(검토 — false 가 뼈대는 끄고 예시 범위 넣기는 무시했다)
+  page_break_before: z.boolean().optional().describe('넣은 첫 문단의 쪽 나눔: true = 새 쪽에서 시작(같은 구역 — 용지·머리말은 그대로), false = 쪽 나눔을 끈다(원본에 있어도), 안 줌 = 원본대로(뼈대는 서버가 예시 조판으로 판정). new_section 과 함께면 new_section 이 이긴다'),
+  // [hwpx-cowork] 2026-12-19 L10 W5 — 뼈대(skeleton)와 같은 칸: 예시 범위의 목록 줄이 새 글보다 많을 때 fill 로 비운 줄을 지운다(engine/page-layout.js emptiedInSnippet)
+  drop_emptied_lines: z.boolean().optional().describe("true = fill 의 글 바꾸기로 글이 모두 없어진 줄(문단)을 지운다 — 목차·목록처럼 예시보다 줄이 적을 때(칸의 마지막 줄·조판 부호·개체가 든 줄은 남긴다). 예시 범위(from·to)를 넣을 때"),
   fit,
-  page_setup: z.boolean().optional().describe('true = 구역은 나누지 않고 넣은 곳의 구역에 new_section 과 같은 쪽 설정(용지·여백·머리말·꼬리말·바탕쪽·쪽 번호)을 입힌다 — 쓴 문서를 그 서식으로 바꿀 때'),
+  page_setup: z.boolean().optional().describe('true = 구역은 나누지 않고 넣은 곳의 구역에 new_section 과 같은 쪽 설정(용지·여백·바탕쪽, 그 범위 시작에 유효한 머리말·꼬리말·쪽 번호)을 입힌다 — 쓴 문서를 그 서식으로 바꿀 때. false = 빈 문서에 처음 넣는 예시 범위의 쪽 설정 기본을 끈다'),   // [hwpx-cowork] 2026-12-19 L1
 }).strict();
 // [hwpx-cowork] 2026-12-03 새 표의 외부 본보기(v3 — table 의 like 가 {attachment_id, resource?, table} 일 때 server/mcp2/ops.js 가 이 안쪽 op 로 푼다, 모델에게는 table 로 보인다)
 export const TableLikeOpSchema = z.object({
@@ -131,7 +136,7 @@ export const TableLikeOpSchema = z.object({
   // [hwpx-cowork] 2026-12-10 보통 표 op 와 같은 단위 줄·주석·병합(server/mcp2/ops.js 가 table 의 것을 그대로 옮긴다)
   unit: z.string().max(200).optional(), notes: z.union([z.string().max(5000), z.array(z.string().max(2000)).max(50)]).optional(),
   merges: z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).min(1).max(2000).optional(),
-  page_break_before: z.boolean().optional(),   // [hwpx-cowork] 2026-12-11 표 문단(단위 줄이 있으면 그 줄)을 새 쪽에서
+  page_break_before: z.boolean().optional(),   // [hwpx-cowork] 2026-12-11 표 문단(단위 줄이 있으면 그 줄)을 새 쪽에서 · 2026-12-21 false = 표 꼴(look)의 새 쪽도 끈다(넣기 op 와 같은 뜻)
 }).strict();
 // 그림 캡션 자리(MCP v3 — 2026-11-27, docs/MCP_REDESIGN_2026-11-16.md §25): 있는 그림의 캡션 자리만(engine/doc.js setFigureCaption). 그림 주소는 read 의 그림 주소 그대로.
 // 쪽 구성 제안과 같은 길(제안 하나·고치기 전 사본으로 되돌림·주소 옮기기 — engine/page-layout.js)
@@ -143,6 +148,8 @@ export const FigureEditOpSchema = z.object({
   caption_position: z.enum(['TOP', 'BOTTOM', 'LEFT', 'RIGHT']).optional().describe('캡션 자리 — TOP 위 · BOTTOM 아래 · LEFT 왼쪽 · RIGHT 오른쪽'),
   caption_align: z.enum(['TOP', 'CENTER', 'BOTTOM']).optional().describe('왼쪽·오른쪽 캡션의 세로 맞춤(생략하면 지금 맞춤, 위·아래에서 옆으로 옮기면 TOP)'),
   caption_width_mm: z.number().min(5).max(200).optional().describe('왼쪽·오른쪽 캡션 폭 mm(생략하면 지금 폭). 옆 캡션이 자리를 넘으면 서버가 그림을 줄여 맞춘다'),
+  // [hwpx-cowork] 2026-12-21 번호 종류(사용자 지시 — 그림 번호로 센 표 안의 그림처럼 번호를 먹지 않을 그림은 none)
+  numbering: z.enum(['none', 'picture']).optional().describe("번호 종류 — none 그림 번호를 세지 않음(캡션 없는 그림만 — 표를 그림으로 센 표 안 그림 등) · picture 그림 번호를 셈"),
 }).strict();
 // [hwpx-cowork] 2026-12-04 조판 부호 op(MCP v3 — engine/codes.js, docs/MCP_REDESIGN_2026-11-16.md §31): 문단 자리의 조판 부호 넣기·고치기·지우기.
 // 쪽 구성 묶음 제안과 같은 길(제안 하나·고치기 전 사본으로 되돌림). 종류마다 받는 값·자리 규칙은 엔진 검사(validateCodeSpec·checkCodeOp)가 고쳐 쓰는 법과 함께 알린다
@@ -177,6 +184,8 @@ export const SkeletonOpSchema = z.object({
   attachment_id: z.string().min(1).max(64).optional().describe('.skill 첨부 aid(문서에 지정한 기관 서식 skill 이면 생략)'),
   name: z.string().trim().min(1).max(40).describe("SKILL.md '뼈대' 절의 이름"),
   resource: z.string().regex(/^agency\/skeletons\/skeleton-\d+\.hwpx$/).optional(),
+  // [hwpx-cowork] 2026-12-19 서버가 채운다(server/skeleton-lead.js — 모델이 낸 값은 서버가 지우고 다시 정한다): 뼈대 첫 문단의 쪽 나눔을 빼고 넣을지와 예시 근거
+  lead_break: z.object({ drop: z.literal(true), starts: z.number().int().min(0), of: z.number().int().min(1) }).strict().optional(),
   fill: InsertDocumentOpSchema.shape.fill.describe("넣기 전에 뼈대 사본을 고친다 — 항목은 글 바꾸기 {find:'뼈대의 글', with:'새 글', occurrence?(뼈대 안 차례 1부터)} 또는 edit 의 op 하나(edit 과 같은 JSON, 주소는 read_skill_resource 가 보인 뼈대 HWPX 의 주소). 글 바꾸기는 글자 모양 그대로(표 칸·글상자 포함). find 가 문단 글 전체면 with 의 줄바꿈(\\n)마다 같은 모양의 문단을 그 뒤에 늘린다(목록 줄이 예시보다 많을 때 — 적을 때는 with:'' + drop_emptied_lines)"),
   edits: z.array(z.object({
     table: z.union([z.number().int().min(0).max(200), z.string().regex(/^s0\/p[1-9]\d*(?:\/[nd]\d+)*#t\d+$/)]).describe("뼈대 안 표: 차례(0부터) 또는 뼈대 HWPX 의 표 열쇠('s0/p2#t0')"),
@@ -191,8 +200,12 @@ export const SkeletonOpSchema = z.object({
   // [hwpx-cowork] 2026-12-11 검증예시5: 목차 상자의 남는 줄 8개를 fill 의 빈 글(with:'')로 비워 빈 줄로 남았다 — 줄째 지우는 길
   drop_emptied_lines: z.boolean().optional().describe("true = fill 로 글이 모두 없어진 줄(문단)을 지운다 — 목차·목록처럼 예시보다 줄이 적을 때(칸의 마지막 줄·조판 부호·개체가 든 줄은 남긴다)"),
   fit,
+  source_from: z.string().regex(/^s\d+\/p\d+$/).optional(),   // [hwpx-cowork] 2026-12-19 L1 — 서버가 싣는 뼈대의 예시 범위 시작(manifest skeletons[].from — new_section·page_setup 이 그 자리의 쪽 설정을 세운다)
 }).strict();
-export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SectionOpSchema ? SectionOpSchemaV3 : o), ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema]);
+// [hwpx-cowork] 2026-12-19 L1 영역 표지의 쪽 설정 기본 — 서버(server/mcp2/ops.js prepareOps)만 내는 안쪽 op(모델 입력으로는 받지 않는다 — parseOps). engine/page-layout.js page_default
+const PageDefaultOpSchema = z.object({ op: z.literal('page_default'), section: z.literal(0).optional(), attachment_id: z.string().min(1).max(100), resource: z.string().max(200).optional(),
+  from: z.string().regex(/^s\d+\/p\d+$/), region: z.number().int().min(1).optional(), fit }).strict();
+export const StructureOpSchema = z.discriminatedUnion('op', [...PageLayoutOpSchema.options.map(o => o === SectionOpSchema ? SectionOpSchemaV3 : o), ObjectsToBodyOpSchema, StylesOpSchemaV3, RestyleOpSchema, InsertDocumentOpSchema, FigureEditOpSchema, TableLikeOpSchema, CodeOpSchema, InsertCodedOpSchema, SkeletonOpSchema, PageDefaultOpSchema]);
 // [hwpx-cowork] 2026-12-03 기관 서식 skill 이 꺼졌을 때(기본 — server/agency-flag.js) 모델 입력의 꼴 검사(server/mcp2/ops.js parseOps) = 기능 전 꼴 그대로:
 // styles 의 import 는 'standard' 만·apply_now 없음, insert_document 는 after·attachment_id 만, table_like 없음
 const InsertDocumentOpSchemaBase = z.object({

@@ -45,6 +45,18 @@ export function numberHead(text) {
   const cls = numberClass(number);
   return { class: cls, shape, kind: `${cls}|${shape.replace(/[\t 　\u2007\u00A0]/gu, '')}`, number, start: lead, end: lead + m[0].length };
 }
+/**
+ * [hwpx-cowork] 2026-12-19 '제N조 중 …'·'제3항 및 …' 처럼 조·항 번호를 글 속에서 가리키는 문구인가(번호 제목이 아니다 — 2차 작성 평가 13번: 정상 문구 '제7조 중'을
+ * 번호 꼴 어긋남으로 알렸다). 제 N 장·조… 표지 뒤에 빈칸이 있고 그 뒤가 가리키는 말(중·및·에·의·을·를·와·과·부터·까지·단서·본문·전단·후단·제 N·쉼표)이면 참.
+ * 번호 꼴 알림(server/agency-spacing.js ④)만 쓴다 — 학습의 셈은 그대로
+ */
+const CHAPTER_REF = new RegExp(`^(?:중|및|또는|에서|에|의|을|를|은|는|이|가|와|과|부터|까지|단서|본문|전단|후단|각${SPACE}*호|제${SPACE}*\\d|[,·ㆍ「『"'])`, 'u');
+export function chapterReference(text) {
+  const lead = /^[\t 　\u2007\u00A0]*/u.exec(text)[0].length;
+  const m = CHAPTER.exec(text.slice(lead));
+  if (!m || !m[5]) return false;   // 표지 뒤 빈칸이 없으면(제7조(목적)) 제목 꼴
+  return CHAPTER_REF.test(text.slice(lead + m[0].length));
+}
 export const numberKind = (value) => `${value.class}|${String(value.shape).replace(/[\t 　\u2007\u00A0]/gu, '')}`;
 
 /**

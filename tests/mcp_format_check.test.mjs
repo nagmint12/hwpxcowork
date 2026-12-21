@@ -69,17 +69,17 @@ test('§2.3 네 문제: 넘침(쪽 설정 뒤) · [표 2](표지 표) · 남은 
   assert.equal(by('ref_mismatch')[0].ref, refOf('본 연구의 결과는 표 1과 같다.'));
   assert.match(by('ref_mismatch')[0].text, /'표 1' — 캡션 번호에 없다\(캡션: 2\)/);
   assert.equal(by('bullet_overlap')[0].ref, refOf('◦ 응답자는 모두 120명이다.'));
-  // ③ 남은 틀 글
-  assert.deepEqual(r.items.filter((x) => x.group === 'leftover').map((x) => x.ref), [refOf('논문 제목의 둘째 줄은 중앙에 균형있게 표시'), refOf('장 제목(16pt)'), refOf('작성자: OOO')]);
+  // ③ 남은 틀 글 — 2026-12-18 서식 점검에서 뺐다(샘플 30개 평가: AI 가 이 경고를 따라 고친 결과물이 없고 진짜 경고를 가렸다, 사용자 지시). 판정 함수는 학습 초안이 쓴다
+  assert.deepEqual(r.items.filter((x) => x.group === 'leftover'), []);
   // ④ 역할 없는 문단(문서 다수는 역할 스타일)
   assert.deepEqual(by('no_role')[0].refs, [refOf('연구 방법은 설문과 면담을 함께 썼다.'), refOf('자료는 기관 누리집에서 받았다.')]);
   // 셈·막는 항목·한 줄
-  assert.deepEqual(r.counts, { overflow: 2, number: 3, leftover: 3, format: 1 });
+  assert.deepEqual(r.counts, { overflow: 2, number: 3, format: 1 });
   assert.equal(r.blocking, 3, '넘침 2 + 글머리 겹침 1 — 캡션 없는 표·본문 표 N 은 보고만(2026-12-10 독립 검토)');
   assert.ok(!BLOCKING.has('numbered_no_caption') && !BLOCKING.has('ref_mismatch'));
   assert.ok(r.items.every((x) => x.text && x.fix), '항목마다 고치는 길');
   const line = checkLine(r, { rid: 7 });
-  assert.match(line, /^넘침 2\(s0\/p\d+#t0 표 폭 150 > 본문 130mm …\) · 번호 3\(.+\) · 남은 틀 글 3 · 서식 일치 1 · 자세히 read\(view='check', id='7'\)$/);
+  assert.match(line, /^넘침 2\(s0\/p\d+#t0 표 폭 150 > 본문 130mm …\) · 번호 3\(.+\) · 서식 일치 1 · 자세히 read\(view='check', id='7'\)$/);
   assert.equal(checkList(r)[0].group, '넘침');
 });
 
@@ -152,15 +152,15 @@ test('임시 서버: 영수증 check · read(view=check) · done·finish 한 번
     // 자세히 보기: 대기 제안을 모두 반영한 사본
     const v = await m.read(d.id, { view: 'check', id: String(rid) });
     assert.match(v.basis, new RegExp(`요청 #${rid} 의 대기 제안을 모두 반영한 사본`));
-    assert.deepEqual(v.counts, { 넘침: 2, 번호: 3, '남은 틀 글': 3, '서식 일치': 1 });
+    assert.deepEqual(v.counts, { 넘침: 2, 번호: 3, '서식 일치': 1 });
     assert.ok(v.items.every((x) => x.group && x.text && x.fix));
     assert.equal(v.hangul, undefined, '한/글이 없는 서버는 대조 단추를 보이지 않는다');
     // 요청 카드 요약(r.formatCheck)
     const req = (await A(`/api/docs/${d.id}/requests`)).find?.((x) => x.rid === rid) || (await A(`/api/docs/${d.id}/requests/${rid}`));
-    assert.equal((req.request || req).formatCheck.n, 9);
+    assert.equal((req.request || req).formatCheck.n, 6);   // 2026-12-18 남은 틀 글 3 을 뺐다
     // REST [점검 보기]
     const rest = await A(`/api/docs/${d.id}/requests/${rid}/check`);
-    assert.equal(rest.total, 9);
+    assert.equal(rest.total, 6);
     // done: 처음은 되돌린다(저장은 됐다)
     const at = (t) => checkFixtureDoc().refOf(t);   // 받침 문서의 주소(쪽 설정은 문단을 옮기지 않는다)
     const first = await m.edit(d.id, [{ op: 'replace', at: at('결론은 다음과 같다.'), find: '다음과', with: '아래와' }], { rid, attempt: 1, done: '용지를 바꿨다' });

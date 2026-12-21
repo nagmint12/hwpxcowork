@@ -346,6 +346,83 @@ struct RowContext<'a> {
     bottom_objects: bool,
     /// [hwpx-cowork] 2026-11-26 R6C: 줄 격자 입력(구역 줄 격자) — 줄마다 칸·줄 위 덧붙임(`grid::line_cell`).
     grid: super::typeset::paragraph::grid::LineGridRule,
+    /// [hwpx-cowork] 2026-12-18 줄 항목 부호(`composer::control_is_line_marker_item`)의 글자 상자와 붙는 줄 — 상자를 두지 않는
+    /// 폭 0 부호도 그 줄의 높이·간격 기준이다(줄 집계). 줄 구성과 같은 판정(`line_items_box`).
+    marks: &'a [LineItemMark],
+    /// [hwpx-cowork] 2026-12-18 글자처럼 표·그림이 든 run 의 글자 상자(개체 번호별) — 개체 항목도 그 자리 글자 모양 높이를 줄에 낸다
+    /// (줄 구성 `line_build/reflow.rs` 의 `item_font_size_px` 와 같은 셈). 한/글 2022 `probe_objects_lineitems` li-pic15·li-tbl15:
+    /// [그림·표 run 15pt][문단 끝 1pt] → 간격 1200(그리기 계획 종전 80).
+    object_runs: &'a [Option<(f64, f64)>],
+}
+
+/// [hwpx-cowork] 2026-12-18 줄 항목 부호가 붙는 원자 — 글이 있는 문단은 그 부호 자리의 글자(줄 구성 글줄 길: 그 자리를 품은 줄),
+/// 글 없는 문단은 바로 앞 개체(줄 구성 개체 줄 길: 줄은 개체에서 시작하고 부호는 앞 줄에 남는다), 앞 원자가 없으면 첫 줄.
+#[derive(Clone, Copy)]
+enum LineItemAnchor {
+    First,
+    Char(usize),
+    Control(usize),
+}
+
+#[derive(Clone, Copy)]
+struct LineItemMark {
+    anchor: LineItemAnchor,
+    /// 글자 상자 높이(px)
+    height: f64,
+    /// 정렬 기준선(px) — 글자 상자와 같은 셈(세로 정렬 문단은 높이 × 정렬 비율)
+    baseline: f64,
+}
+
+/// [hwpx-cowork] 2026-12-18 원시 자리 `utf16_pos` 항목의 글자 상자(높이·정렬 기준선 px) — 글자 원자와 같은 셈(글자 모양의 선언
+/// 크기 → `line_metrics::aggregate`, 글꼴 메트릭 문단이면 `text_item_metrics`).
+fn line_item_box(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    style: &ResolvedParaStyle,
+    utf16_pos: u32,
+    dpi: f64,
+) -> Option<(f64, f64)> {
+    let cs = super::composer::find_active_char_shape(&para.char_shapes, utf16_pos);
+    let font = styles.char_styles.get(cs as usize)?.font_size;
+    if !(font > 0.0) {
+        return None;
+    }
+    let mut metrics = super::composer::line_metrics::aggregate( // [hwpx-cowork] 2026-11-28 줄 조각 K8: 줄 메트릭 들머리로 — 결과 그대로
+        font,
+        12.0,
+        style.line_spacing_type,
+        style.line_spacing,
+        dpi,
+    );
+    if let Some((height, baseline)) = super::composer::text_item_metrics(para, styles, cs, None, dpi) {
+        metrics.line_height = height;
+        metrics.baseline_distance = baseline;
+    }
+    let height = hwpunit_to_px(metrics.line_height, dpi);
+    let baseline = if style.vertical_alignment != 0 {
+        height * super::composer::inline_picture_ascent_ratio(style.vertical_alignment)
+    } else {
+        hwpunit_to_px(metrics.baseline_distance, dpi)
+    };
+    Some((height, baseline))
+}
+
+/// 바로 앞 원자(줄에 들어가는 상자·개행)의 이름 — 떠 있는 개체의 회피 상자(`Atom::Float`)는 줄 원자가 아니라 건너뛴다.
+fn last_atom_anchor(atoms: &[Atom]) -> LineItemAnchor {
+    atoms
+        .iter()
+        .rev()
+        .find_map(|atom| match atom {
+            Atom::Box(item) | Atom::Break(item) => Some(match &item.content {
+                InlineFlowContent::Text { range, .. } => LineItemAnchor::Char(range.start),
+                InlineFlowContent::Table { control, .. }
+                | InlineFlowContent::Picture { control, .. }
+                | InlineFlowContent::FloatingTable { control, .. }
+                | InlineFlowContent::FloatingShape { control } => LineItemAnchor::Control(*control),
+            }),
+            Atom::Float(_) => None,
+        })
+        .unwrap_or(LineItemAnchor::First)
 }
 
 enum Atom {
@@ -477,7 +554,25 @@ fn plan_in_list_with_storage<S: crate::storage::Storage>(
         bottom_objects: bottom_picture_text.is_none()
             && super::composer::bottom_object_baseline(para, styles),
         grid,
+        marks: &[],
+        object_runs: &[],
     };
+    // [hwpx-cowork] 2026-12-18 줄 항목의 글자 상자(`RowContext::marks`·`object_runs`) — 개체·부호의 원시 자리.
+    let control_utf16 = para.control_utf16_positions_with_storage(storage)?;
+    // 개체 run 은 줄 구성(`line_build/reflow.rs` 개체 줄 길·글줄 길)과 같은 범위. [hwpx-cowork] 2026-12-19 글이 있는 문단도 —
+    // 글 줄에서는 간격 기준에만 든다(아래 `finish_row_with_storage`, `composer::tac_object_run_font_sizes_with_storage` 의 실측).
+    let object_runs = storage.collect(para.controls.iter().enumerate().map(|(ci, control)| {
+        let tac_object = match control {
+            Control::Table(table) => table.common.treat_as_char,
+            Control::Picture(picture) => picture.common.treat_as_char,
+            _ => false,
+        };
+        tac_object
+            .then(|| control_utf16.get(ci).copied())
+            .flatten()
+            .and_then(|pos| line_item_box(para, styles, style, pos, frame.dpi))
+    }))?;
+    let mut marks: Vec<LineItemMark> = Vec::new();
     // [hwpx-cowork] 2026-11-26 R6C: 격자 문단의 첫 줄 위끝 = G(앞 흐름 끝) + G(문단 위 간격)( — 글줄 조판 `grid::at_height` 와
     // 같은 셈). 둘째 갈래(baseLineSpacingOnLineGrid — MS_WORD)는 앞 흐름 끝·위 간격 그대로(한/글 기준값 r6cvposg). 단 위끝 기준 HU.
     let top = if grid.grid > 0 && !grid.base_on_grid {
@@ -597,6 +692,21 @@ fn plan_in_list_with_storage<S: crate::storage::Storage>(
                         frame.picture_exclusion(picture, para, ci, styles)
                     {
                         storage.push(&mut atoms, Atom::Float(exclusion))?;
+                    }
+                }
+                // [hwpx-cowork] 2026-12-18 줄 항목 부호는 상자를 두지 않지만 붙는 줄의 높이·간격 기준이다(`RowContext::marks`).
+                // 실험 08 문단 1([쪽 번호 위치 15pt][그림 1pt], 138%): 한/글 2022 간격 572, 종전 그리기 계획 40(1pt 기준) — 뒤 문단 모두 −533.
+                control if super::composer::control_is_line_marker_item(control) => {
+                    if let Some((height, baseline)) = control_utf16
+                        .get(ci)
+                        .and_then(|&pos| line_item_box(para, styles, style, pos, frame.dpi))
+                    {
+                        let anchor = if !chars.is_empty() && position < chars.len() {
+                            LineItemAnchor::Char(position)
+                        } else {
+                            last_atom_anchor(&atoms)
+                        };
+                        storage.push(&mut marks, LineItemMark { anchor, height, baseline })?;
                     }
                 }
                 _ => {}
@@ -834,6 +944,25 @@ fn plan_in_list_with_storage<S: crate::storage::Storage>(
             .and_then(|r| styles.char_styles.get(r.char_shape_id as usize))
             .map_or(12.0, |s| s.font_size),
     };
+    // [hwpx-cowork] 2026-12-18 문단 끝 표지도 마지막 줄의 줄 항목이다(줄 집계 — 줄에 놓인 항목마다 그 글자 모양 높이). 줄 구성의
+    // 개체 줄 길(`line_build/reflow.rs` `line_items_font_px` — 마지막 줄은 `char_count − 1` 자리를 더한다)과 같은 범위(글 없는 문단에
+    // 글자처럼 표·그림이 있을 때 — 위 `object_runs`)·같은 상자(`line_item_box`)로, 마지막 원자(개체)가 든 줄에 붙인다. 한/글 2022: 기관
+    // 서식 실험 19 결과 문서 구역 0 문단 220([글자처럼 표 run 10pt][문단 끝 빈 run 14pt], 160%) 줄 간격 840 = 14pt 기준 — 줄 구성도
+    // 840 인데 그리기 계획은 표 run 10pt 만 세어 600 이라, 뒤 문단 다섯이 240 HU 위에 그려졌다(다음 표 문단에서 쪽 흐름 자리로 되돌아옴 —
+    // 잰 값과 그린 값이 갈림). 시험지 `probe_objects_lineend`(표·그림 run × 문단 끝 run 글자 크기).
+    // [hwpx-cowork] 2026-12-19 글이 있는 문단도 마지막 원자가 개체면(글 뒤 개체가 제 줄로 넘어간 꼴 포함) 문단 끝 표지는 그 개체 줄의 항목 —
+    // 한/글 2022 실측 e2objrun([글 10pt][넓은 표 run 15pt][문단 끝 17pt]): 표 줄 간격 1360. 마지막 원자가 글이면 글 원자가 이미 센다.
+    let end_on_object = matches!(last_atom_anchor(&atoms), LineItemAnchor::Control(_));
+    if (para.text.is_empty() || end_on_object) && object_runs.iter().any(Option::is_some) {
+        if let Some((height, baseline)) = para
+            .char_count
+            .checked_sub(1)
+            .and_then(|pos| line_item_box(para, styles, style, pos, frame.dpi))
+        {
+            storage.push(&mut marks, LineItemMark { anchor: last_atom_anchor(&atoms), height, baseline })?;
+        }
+    }
+    let row_ctx = RowContext { marks: &marks, object_runs: &object_runs, ..row_ctx };
     let mut row = Vec::new();
     let mut row_metrics = RowMetrics::default();
     for atom in atoms {
@@ -1133,6 +1262,84 @@ fn finish_row_with_storage<S: crate::storage::Storage>(
     let mut row_metrics = row
         .iter()
         .fold(RowMetrics::default(), |metrics, item| metrics.with(item));
+    // [hwpx-cowork] 2026-12-18 줄 항목의 글자 상자(줄 집계 — 줄에 놓인 항목마다 그 글자 모양 높이): 이 줄에 붙은 줄 항목 부호와
+    // 이 줄의 글자처럼 표·그림이 든 run. 줄 구성(`line_build/reflow.rs`·`marker_item_char_font_sizes_with_storage`)과 같은 판정이라
+    // 측정(줄 구성)과 그리기·흐름(이 계획)이 같은 줄 높이·간격을 쓴다. 폭은 없다.
+    let first_row = plan.rows.is_empty();
+    let mark_in_row = |mark: &&LineItemMark| match mark.anchor {
+        LineItemAnchor::First => first_row,
+        LineItemAnchor::Char(position) => row.iter().any(|item| {
+            matches!(&item.content, InlineFlowContent::Text { range, .. } if range.start == position)
+        }),
+        LineItemAnchor::Control(control) => row.iter().any(|item| match &item.content {
+            InlineFlowContent::Table { control: c, .. }
+            | InlineFlowContent::Picture { control: c, .. }
+            | InlineFlowContent::FloatingTable { control: c, .. }
+            | InlineFlowContent::FloatingShape { control: c } => *c == control,
+            InlineFlowContent::Text { .. } => false,
+        }),
+    };
+    let object_run = |item: &InlineFlowBox| match &item.content {
+        InlineFlowContent::Table { control, .. } | InlineFlowContent::Picture { control, .. } => {
+            ctx.object_runs.get(*control).copied().flatten()
+        }
+        _ => None,
+    };
+    let mut item_font_size: Option<f64> = None;
+    let mut item_box: Option<(f64, f64)> = None;
+    // [hwpx-cowork] 2026-12-19 글 줄의 개체 run 글자 상자는 간격 기준에만 — 줄 높이·기준선은 글자 항목과 개체 차지 상자가 정한다.
+    // 한/글 2022 실측 e2objrun: [글 10pt][그림 1000 run 17pt][글] → 줄 1000·간격 1360, [표 1500 run 15pt][글 10pt] → 1500·1200.
+    // 글 없는 줄(개체·빈칸만)은 종전대로 상자째(li-pic15·li-tbl15, 30-1 p26 [표 run 15pt][' '] → 간격 900).
+    let object_items: Vec<(f64, f64)> = row.iter().filter_map(object_run).collect();
+    for (height, baseline) in ctx
+        .marks
+        .iter()
+        .filter(mark_in_row)
+        .map(|mark| (mark.height, mark.baseline))
+        .chain(object_items.iter().copied().filter(|_| !row_has_text))
+    {
+        item_box = Some(item_box.map_or((height, baseline), |(h, b): (f64, f64)| (h.max(height), b.max(baseline))));
+        item_font_size = Some(item_font_size.map_or(height, |size: f64| size.max(height)));
+    }
+    if row_has_text {
+        for (height, _) in object_items.iter().copied() {
+            item_font_size = Some(item_font_size.map_or(height, |size: f64| size.max(height)));
+        }
+    }
+    if let Some((box_height, box_baseline)) = item_box {
+        if row_has_text {
+            // 글자 항목이 있는 줄: 부호의 글자 상자도 글자 항목처럼 기준선에 놓인다(li-pn-text [쪽 번호 위치 17pt][글 10pt] → 1700).
+            row_metrics.baseline = row_metrics.baseline.max(box_baseline);
+            row_metrics.descent = row_metrics.descent.max(box_height - box_baseline);
+        } else {
+            // [hwpx-cowork] 2026-12-18 글자 항목이 없는 줄(개체·부호만): 글자 상자는 그 줄의 글자 항목 값이고, 개체와는 줄 구성
+            // 길(`line_build/reflow.rs` — 개체만 든 문단의 합성 줄)과 같은 한 식 `object_row_metrics`(글자 항목 없음 = 디센트 없음,
+            // 줄 집계)로 합친다 — 개체가 글자 상자보다 크면 줄은 개체 그대로, 작으면 글자 상자. 글자 상자의 기준선·디센트를 개체
+            // 위에 따로 쌓으면 개체 아래 기준점(MS_WORD adjustBaselineOfObjectToBottom) 줄에 디센트가 생긴다 — 한/글 2022 값
+            // probe_objects_metric_s2tw 문단 4(글자처럼 표, 글꼴 메트릭 글자 상자 2203): 줄 = 표 높이(쌓으면 +795), compatlimitw
+            // cell-0-false 줄 4245·기준선 4245. 보통 문단 li-pic15·li-tbl15(개체 2000, 글자 상자 15pt): 줄 2000·간격 1200.
+            let to_hu = |px: f64| (px * super::HWPUNIT_PER_INCH / dpi).round() as i32;
+            let object_hu = row
+                .iter()
+                .filter(|item| {
+                    matches!(item.content, InlineFlowContent::Table { .. } | InlineFlowContent::Picture { .. })
+                })
+                .map(|item| to_hu(item.height))
+                .max()
+                .unwrap_or(0);
+            let (height, baseline) = super::composer::object_row_metrics(
+                to_hu(box_height),
+                to_hu(box_baseline),
+                false,
+                object_hu,
+                ctx.bottom_objects,
+            );
+            if height > object_hu {
+                row_metrics.baseline = hwpunit_to_px(baseline, dpi);
+                row_metrics.descent = hwpunit_to_px(height - baseline, dpi);
+            }
+        }
+    }
     if row_metrics.baseline + row_metrics.descent == 0.0 {
         // A row containing only a floating anchor still has a paragraph line.
         let mut metrics = super::composer::line_metrics::aggregate( // [hwpx-cowork] 2026-11-28 줄 조각 K8: 줄 메트릭 들머리로 — 결과 그대로
@@ -1250,6 +1457,8 @@ fn finish_row_with_storage<S: crate::storage::Storage>(
             )
         })
         .map(|item| item.height)
+        // [hwpx-cowork] 2026-12-18 줄 항목 부호·개체 run 의 글자 상자도 간격 기준(위 `item_font_size`).
+        .chain(item_font_size)
         .reduce(f64::max)
         // [hwpx-cowork] 2026-11-26 R5C: 글자 항목이 없는 줄(글자처럼 표만)의 간격 기준은 그 자리 글자 항목 값 — 글꼴 메트릭 문단이면
         // 문단 끝 표지의 메트릭(한/글 기준값 compatlimitw cell-*: MS_WORD 표 줄 간격 1760 = 180% × 2203, 종전 880 = 1100 기준).

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { HwpxDoc } from '../engine/doc.js';
-import { containerFromBytesSync, docBytesSync } from '../engine/toc.js';
+import { containerFromBytesSync, docBytesSync, docBytesPackedSync } from '../engine/toc.js';
 import { applyFill, clearSlotMarks, extractSnippetDoc } from '../engine/agency/snippet.js';
 import { indexAgencySlots } from '../engine/agency/field-slots.js';
 import { recoverSkeletonSlots } from '../engine/agency/skeleton.js';
@@ -123,8 +123,10 @@ function cleanFragment(snippet, { isToc = false, spec = {}, doc = null } = {}) {
   }
   sec.load(xml);
   if (spec.fill?.length) applyFill(clean, spec.fill, { sameAdvances: (cp, a, b) => sameTextAdvances(clean.header.xml, cp, a, b) });
-  const bytes = Buffer.from(docBytesSync(clean));
-  if (bytes.length > sizeLimit) throw invalid('매크로 조각이 8MB를 넘습니다. 예시 범위를 줄여 주세요.');
+  // [hwpx-cowork] 2026-12-20 S6 조각도 압축한 HWPX 로(예시·뼈대와 같게 — engine/toc.js docBytesPackedSync). 한도 8MB 는 압축한 크기 = 묶음 안 자료 하나(읽는 쪽
+  // server/skill-archive.js SKILL_ARCHIVE_LIMITS.entry·readMacroEntries 의 resource.size 와 같은 값 — 쓰기 한도만 올리지 않는다). 앞 판 묶음의 무압축 조각도 그대로 읽힌다(HWPX 읽기는 두 꼴 모두)
+  const bytes = Buffer.from(docBytesPackedSync(clean));
+  if (bytes.length > sizeLimit) throw invalid(`매크로 조각이 압축해도 ${(bytes.length / 1048576).toFixed(1)}MB 로 8MB를 넘습니다. 예시 범위를 줄여 주세요.`);
   return { bytes, ...(page === 'source' ? { page } : {}) };
 }
 

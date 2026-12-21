@@ -3143,12 +3143,13 @@ impl Renderer for WebCanvasRenderer {
                         // 브라우저가 그 TTF 가 없어 다른 글꼴로 그리면 상자 폭이 달라 가운데가 어긋난다(한양신명조 `·` →
                         // HY신명조 전각 상자를 0.31em 왼쪽에 둔 자리에 Noto Serif KR 의 좁은 `·` 가 앞 글자 획 안에 찍혔다).
                         // 실제로 그릴 글리프 상자를 같은 가운데에 다시 둔다 — 그 TTF 로 그리면 차이 0.
+                        // [hwpx-cowork] 2026-12-19 맞춤은 투영과 같은 값(`hft_ttf::box_align` — 짝 부호는 칸 끝·시작).
                         if fit.is_none() {
-                            if let Some(expected) = style.paint_box_width.filter(|w| w.is_finite() && *w > 0.0) {
+                            if let Some((expected, align)) = style.paint_box_width.filter(|(w, _)| w.is_finite() && *w > 0.0) {
                                 if let Ok(metrics) = self.ctx.measure_text(glyph_text) {
                                     let actual = metrics.width();
                                     if actual.is_finite() && actual > 0.0 && (expected - actual).abs() > 0.25 {
-                                        fit_dx = (expected - actual) * ratio / 2.0;
+                                        fit_dx = (expected - actual) * ratio * align;
                                     }
                                 }
                             }

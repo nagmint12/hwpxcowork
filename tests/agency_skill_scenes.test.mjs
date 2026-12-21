@@ -34,7 +34,8 @@ test('장면별 절: 그 절만 · 통째의 줄은 모두 어느 장면에 · �
   // 장면마다 그 일에 쓰는 꼴(사실·하는 법)
   assert.match(texts.learn, /skill_save/); assert.match(texts.learn, /writing_roles/); assert.match(texts.learn, /style_profile/); assert.match(texts.learn, /skill_update/);
   for (const k of ['write', 'convert']) {
-    for (const re of [/\{op:'skill_assign'/, /import:\{attachment_id:<\.skill aid>, resource:'agency\/example\.hwpx'\}/, /빌려쓰기 원칙/, /표 만들기\(네 길\)/, /원문 보존/, /writing:\{attachment_id/, /경계: 이 skill 로 쓸 때 HWPX 파일을 새로 만들지 않는다/, /id='skill:learn'/])
+    for (const re of [/\{op:'skill_assign'/, /import:\{attachment_id:<\.skill aid>, resource:'agency\/example\.hwpx'\}/, /빌려쓰기 원칙/, /표 만들기\(네 길\)/, /원문 보존/, /역할 스타일\(style\)로 넣은 새 문단은 서버가/,   // [2026-12-18] writing:{role} 을 없앴다 — 새 쪽·빈 줄은 역할 스타일 기본
+       /경계: 이 skill 로 쓸 때 HWPX 파일을 새로 만들지 않는다/, /id='skill:learn'/])
       assert.match(texts[k], re, `${k}: ${re}`);
   }
   assert.match(texts.write, /\{op:'skeleton', after, attachment_id/); assert.match(texts.write, /new_section/); assert.match(texts.write, /\{op:'toc', create_if_missing/);

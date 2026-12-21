@@ -96,11 +96,19 @@ test('서버 기억이 없는 옛 차례에 없는 제목이 앞에 생겨도 �
   assert.deepEqual(inferTocLevels(reopened, tocRegions(reopened)[0], NAMES), levels);
 });
 
-test('엔진 단위: 스타일로 모은 항목 → 수준의 차례 N 꼴(엔진 규칙), 표 칸 안 제목은 모이지 않음, 문서 안 기억 읽기', { skip: SKIP }, async () => {
-  const d = await HwpxDoc.load(makeDoc(BLANK, LINES, { cell: ['3장 칸 제목', '&본문제목'] }));
+test('엔진 단위: 스타일로 모은 항목 → 수준의 차례 N 꼴(엔진 규칙), 표 칸 안 제목도 모음, 문서 안 기억 읽기', { skip: SKIP }, async () => {
+  // [hwpx-cowork] 2026-12-21 한/글 2022 '모든 차례 새로 고침' 실측(artifacts/toc-levels-20261221/cellprobe): 표 칸 안 문단도 스타일로 모은다(문서 차례 — 표는 문서 끝).
+  // 예전 기대(본문 5개만 — '편집기 엔진이 모으지 않는다')는 엔진 출력이었고 한/글과 달랐다
+  const dc = await HwpxDoc.load(makeDoc(BLANK, LINES, { cell: ['3장 칸 제목', '&본문제목'] }));
+  dc.insertFinalParagraphsAfter(0, 0, ['']);
+  const outC = createTocInEngine(docBytesSync(dc), { sec: 0, para: 1, collectStyles: NAMES });
+  assert.equal(outC.entries, 6, '본문 제목 5개 + 표 칸 안 제목 1개');
+  const sc = await HwpxDoc.load(outC.bytes);
+  assert.deepEqual(rowStyles(sc).slice(1, 7).map((r) => r[0].split('\t')[0]), ['1장 서론', '1.1 배경', '가) 세부', '2장 결론', '2.1 요약', '3장 칸 제목']);
+  const d = await HwpxDoc.load(makeDoc(BLANK, LINES));
   d.insertFinalParagraphsAfter(0, 0, ['']);
   const out = createTocInEngine(docBytesSync(d), { sec: 0, para: 1, collectStyles: NAMES });
-  assert.equal(out.entries, 5, '본문 제목 5개만 — 표 칸 안 제목(3장 칸 제목)은 편집기 엔진이 모으지 않는다');
+  assert.equal(out.entries, 5);
   const s = await HwpxDoc.load(out.bytes);
   const reg = tocRegions(s)[0];
   assert.deepEqual(tocCommandStyles(reg.command), NAMES);
@@ -170,7 +178,7 @@ test('임시 서버 MCP v3: 빈 새 문서 한 호출(표지·차례·제목) �
     assert.match(tocLine, /read guide id='toc'/); assert.doesNotMatch(tocLine, /level/);
     const guide = await m.read(doc.id, { view: 'guide', id: 'toc' });
     assert.equal(guide, opGuide('toc'));
-    assert.match(guide, /\{style, level\}/); assert.match(guide, /표 칸·글상자 안 문단은/); assert.match(guide, /\[표지 insert, toc, 1장 insert/);
+    assert.match(guide, /\{style, level\}/); assert.match(guide, /표 칸 안 문단\(칸 안 표까지\)도/);   /* 2026-12-21 한/글 실측 — 칸 안 제목도 모은다(예전: '표 칸·글상자 안 문단은 … 모으지 않는다') */ assert.match(guide, /\[표지 insert, toc, 1장 insert/);
     const req = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '차례가 있는 보고서 뼈대를 써 줘', route: 'queue', target: { scope: 'document' } } })).request;
     await m.task(doc.id, req.rid);
     const collect = ['&본문제목', { style: '&본문 1.', level: 2 }, { style: '&본문1)', level: 3 }];

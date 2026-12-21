@@ -8,7 +8,8 @@
 //  ③ 판: 가리킨 바로 뒤의 '판 3'·'3판'·'3번째 판'·'v3'·'버전 3'
 //  ④ 비슷한 이름: ①② 가 하나도 없고 지시에 서식 낱말(서식·양식·skill …)이 있을 때만 — 이름 낱말 둘 이상이 지시 낱말과 앞머리가 맞는 skill 을 후보로(고르지 않는다)
 //  같은 이름(빈칸·부호를 빼고 같다)의 skill 이 둘 이상이면 이름으로는 가릴 수 없다 — 후보(why 'same_name')로 돌려 id 로 고르게 한다
-import { squash, PUNCT, MIN_NAME } from './format-index.js';
+import { squash, PUNCT, MIN_NAME, aliasNorm } from './format-index.js';
+export { aliasNorm };
 
 const ASCII = /[a-z0-9]/;
 const esc = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -21,7 +22,8 @@ const FORMAT_WORD = /서식|양식|형식|스킬|skill|템플릿|틀|(?:으?로|
 // 낱말 뒤에 붙어도 같은 낱말로 보는 글(조사·'○○대'↔'○○대학교')
 const PARTICLE = /^(?:은|는|이|가|을|를|의|에|에서|에게|로|으로|와|과|도|만|이나|나|학교|대학교|대학원)?$/;
 // 비슷한 이름 셈에서 빼는 흔한 낱말(이것만 같아서는 비슷하지 않다)
-const GENERIC = new Set(['서식', '양식', '형식', '스킬', 'skill', '템플릿', '문서', '기관', '서식파일', '양식파일', '버전', '수정', '최종']);
+const GENERIC = new Set(['서식', '양식', '형식', '스킬', 'skill', '템플릿', '문서', '기관', '서식파일', '양식파일', '버전', '수정', '최종', '서식묶음', '묶음', '기관서식']);
+// [hwpx-cowork] 2026-12-20 지시 글과 skill 이름의 별칭 넷(서식묶음·서식 묶음·기관 서식·기관서식)은 한 꼴로 바꾼 뒤 견준다(aliasNorm — server/format-index.js)
 export const SKILL_REF_LIMITS = Object.freeze({ refs: 5, candidates: 5 });
 
 const versionAt = (low, end) => { const m = VERSION_AFTER.exec(low.slice(end, end + 24)); return m ? Number(m[1] || m[2]) : null; };
@@ -40,7 +42,7 @@ function wordHit(w, tokens) {
 
 /** 이름 전체를 글자 사이 빈칸·부호를 건너뛰며 찾는 꼴(nameHit ① 과 같다) */
 function wholeRe(name) {
-  const cs = [...squash(name)];
+  const cs = [...squash(aliasNorm(name))];
   if (cs.length < MIN_NAME) return null;
   return { len: cs.length, re: new RegExp(`${ASCII.test(cs[0]) ? '(?<![a-z0-9])' : ''}${cs.map(esc).join(`[${PUNCT}]*`)}${ASCII.test(cs.at(-1)) ? '(?![a-z0-9])' : ''}`, 'gu') };
 }
@@ -50,7 +52,7 @@ function wholeRe(name) {
  * → { refs: [{id, how:'id'|'command'|'quoted'|'name', version?}], candidates: [{id, why:'same_name'|'similar'}] } (지시에 나온 차례)
  */
 export function findSkillRefs(text, skills) {
-  const low = String(text ?? '').normalize('NFC').toLowerCase();
+  const low = aliasNorm(text).toLowerCase();   // [2026-12-20] 별칭을 한 꼴로
   const out = { refs: [], candidates: [] };
   if (!low.trim() || !Array.isArray(skills) || !skills.length) return out;
   const found = new Map();   // id → {id, how, version?, at}
@@ -58,7 +60,7 @@ export function findSkillRefs(text, skills) {
   const same = new Map();    // id → {id, why:'same_name', at}
   const byId = new Map(skills.map((k) => [k.id, k]));
   const byName = new Map();
-  for (const k of skills) { const s = squash(k.name); if (s) { if (!byName.has(s)) byName.set(s, []); byName.get(s).push(k); } }
+  for (const k of skills) { const s = squash(aliasNorm(k.name)); if (s) { if (!byName.has(s)) byName.set(s, []); byName.get(s).push(k); } }
   // ① id
   for (const m of low.matchAll(SID_IN)) { const k = byId.get(m[0]); if (k) add(k, 'id', m.index, m.index + m[0].length); }
   // ① /명령(명령은 빈칸 없는 소문자 — server/chat-skills.js normCommand)
@@ -69,7 +71,7 @@ export function findSkillRefs(text, skills) {
   }
   // ① 「이름」·『이름』·"이름"
   for (const m of low.matchAll(/[「『"“]([^」』"”\n]{1,80})[」』"”]/gu)) {
-    const ks = byName.get(squash(m[1]));
+    const ks = byName.get(squash(aliasNorm(m[1])));
     if (ks?.length === 1) add(ks[0], 'quoted', m.index, m.index + m[0].length);
     else if (ks?.length > 1) for (const k of ks) if (!same.has(k.id)) same.set(k.id, { id: k.id, why: 'same_name', at: m.index });
   }
@@ -101,10 +103,10 @@ export function findSkillRefs(text, skills) {
 
 /** 이름 낱말(흔한 낱말 빼고) 둘 이상이 글의 낱말과 맞는 skill(이름 낱말이 하나면 그 하나) — 맞은 글자 수가 많은 차례 → [{id, score}] */
 export function similarSkills(text, skills, limit = SKILL_REF_LIMITS.candidates) {
-  const tokens = words(String(text ?? ''));
+  const tokens = words(aliasNorm(text));
   const scored = [];
   for (const k of skills || []) {
-    const ws = words(k.name).filter((w) => !GENERIC.has(w));
+    const ws = words(aliasNorm(k.name)).filter((w) => !GENERIC.has(w));
     if (!ws.length) continue;
     let hit = 0; let score = 0;
     for (const w of ws) { const n = wordHit(w, tokens); if (n) { hit += 1; score += n; } }

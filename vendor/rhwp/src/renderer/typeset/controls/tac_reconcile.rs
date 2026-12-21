@@ -162,7 +162,10 @@ pub(super) fn measure(
         if let Control::Table(t) = c {
             if flow.is_effective_tac_table(para, t, fmt) {
                 let composed_rows = crate::renderer::para_has_composed_object_rows(para);
+                // [hwpx-cowork] 2026-12-19 저장 줄이 없는 문단(rhwp 가 지은 줄)도 표가 든 줄을 제어 위치로 찾는다 — 표 앞에 글 줄이 있으면
+                // 표 차례(`tac_idx`)는 줄 번호가 아니다(말뭉치 18-2 p1133: 줄 0 = 글, 줄 1 = 표 — 종전에는 글 줄 높이로 표 줄을 셌다).
                 let seg_index = if composed_rows
+                    || crate::renderer::para_has_no_stored_line_segs(para)
                     || (profile.hwp5_stored_pagination_layout() && !profile.session_edited())
                 {
                     crate::renderer::layout::control_line_seg_index(para, ci).unwrap_or(tac_idx)
@@ -277,7 +280,12 @@ pub(super) fn measure(
     // 표 줄 231.6px 만 세어 제목 줄 44.8px 를 잃었다).
     // [#8507] 재조판한 개체 줄의 표 앞 줄(필드 시작만 남은 빈 줄)은 이 문단이 쌓는 줄이다.
     // 저장 앵커 줄의 회수 계약(#5524)과 달리 rhwp 가 정한 줄 구성이라 그대로 센다.
-    if crate::renderer::para_has_composed_object_rows(para)
+    // [hwpx-cowork] 2026-12-19 저장 줄이 하나도 없는 문단(rhwp 가 지은 줄)의 표 **앞** 글줄도 이 문단이 쌓는 줄이다 — 저장 앵커 줄의
+    // 회수는 저장 줄의 계약이고, 합성 줄에는 회수할 저장 자리가 없다(조판은 그 글줄을 PartialParagraph 로 이미 전진시켰다).
+    // 한/글 2022 재저장 말뭉치 18-2 2단계 p1133([글 9pt][단보다 넓은 글자처럼 표 42315×56388]): 줄 0 = 글 900·92, 줄 1 = 표 56670·152,
+    // 다음 문단 vpos 57814 = 992 + 56670 + 152(종전 엔진 상한이 글 줄을 되감아 56625).
+    if (crate::renderer::para_has_composed_object_rows(para)
+        || crate::renderer::para_has_no_stored_line_segs(para))
         && fmt.line_heights.len() == para.line_segs.len()
         && fmt.line_spacings.len() == fmt.line_heights.len()
     {
@@ -352,7 +360,15 @@ pub(super) fn measure(
     }
     let cap = if tac_seg_total > 0.0 {
         let is_col_top = height_before < 1.0;
-        let effective_sb = if is_col_top { 0.0 } else { fmt.spacing_before };
+        // [hwpx-cowork] 2026-12-18 저장 줄 없이 지은 문단은 단 맨 위에서도 위 간격을 둔다(`composed_column_top_keeps_spacing`) —
+        // 조판이 흐름에 더한 그 간격을 상한이 되감지 않는다(시험지 tacprev2 t2-top-cell: 뒤 문단 4902, 종전 상한 4680).
+        let effective_sb = if is_col_top
+            && !crate::renderer::stored_line_ladder::composed_column_top_keeps_spacing(para)
+        {
+            0.0
+        } else {
+            fmt.spacing_before
+        };
         let outer_top: f64 = para
             .controls
             .iter()

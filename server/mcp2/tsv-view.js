@@ -1,5 +1,6 @@
 // MCP v3 본문. 표의 읽기 표현만 만든다. 편집 주소·서식은 원래 HWPX에서 조회한다.
 import { captionPlaceText } from '../../engine/caption-place.js';
+import { cellShownText } from '../../engine/table.js';
 
 function tsvField(value) {
   return /[\t\r\n"]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
@@ -39,7 +40,8 @@ export function tsvTableLines(t, parentCell = null, { caption: show = null } = {
   for (let row = 0; row < t.rows; row++) {
     const cells = anchors.get(row) || [];
     const fields = Array(t.cols).fill('');
-    for (const c of cells) fields[c.col] = tsvField(c.text);
+    // [hwpx-cowork] 2026-12-20 칸 안 문단 경계 = 따옴표 안 줄바꿈, 문단 안 줄바꿈 = ⏎(engine/table.js cellShownText — 쓰기 rows 와 같은 뜻)
+    for (const c of cells) fields[c.col] = tsvField(cellShownText(c));
     out.push({ text: fields.join('\t'), table: t.key, kind: 'tsv', label, row, cells });
   }
   if (!out.length) out.push({ text: `${label} · TSV (빈 표)`, table: t.key });

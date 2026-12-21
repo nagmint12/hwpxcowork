@@ -6773,7 +6773,8 @@ impl LayoutEngine {
             // (`cell_has_plain_text_line_units`). 한/글 2022 splitCell pic/rect TOP_AND_BOTTOM 생성본: 띠를 다음 쪽으로
             // 미룬 조각도 쪽 끝 줄을 뒤 줄간격 없이 담는다(다음 문단 31426 = fork 31427).
             || !(self.cell_has_plain_text_line_units(cell, table, styles)
-                || self.cell_plain_text_lines_beside_deferred_table(cell, table, styles, units, end_cut))
+                || self.cell_plain_text_lines_beside_deferred_table(cell, table, styles, units, end_cut)
+                || self.cell_text_lines_beside_inline_table_atoms(cell, table, styles))
         {
             return 0.0;
         }
@@ -15197,6 +15198,33 @@ impl LayoutEngine {
                 .all(|&index| self.cell_has_plain_line_units(&table.cells[index], table, styles))
     }
 
+    /// [hwpx-cowork] 2026-12-20 E-float: `row_has_plain_line_units` 에 칸 안 글자처럼 취급 표(통째 유닛)만 더 든 칸을 받아 주는 판정 —
+    /// 행 컷의 물리 본문 하단(`plain_row_available_height` 의 plain_body_band: 비끝 조각 상자 = 본문 끝 − 바깥 아래 여백 − 101)만 쓴다.
+    /// 한/글 2022 실측(E-float 시험지 efsplit nt-*: 1×1 칸 첫 문단 = 글자처럼 안쪽 표 8000, 뒤 칸 문단 40): 칸 글 한도 = 본문 끝 − 141 − 101 − 141
+    /// = 65379 HU(상자 1500 → 28줄째 아래끝 65222 이 이 쪽, 1700 → 65422 는 다음 쪽 — 일반 글줄 칸 pe-* 의 한도 창과 같다). 엔진은 이 칸을
+    /// 일반 글줄 칸으로 보지 않아 101 을 빼지 않은 한도(65476)로 받았다.
+    pub(crate) fn row_has_inline_table_line_units(
+        &self,
+        table: &crate::model::table::Table,
+        row: usize,
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        if self
+            .nested_table_ptrs
+            .borrow()
+            .contains(&(table as *const crate::model::table::Table as usize))
+        {
+            return false;
+        }
+        let owners = self.indexed_row_cut_cell_order(table, row);
+        !owners.is_empty()
+            && owners.iter().all(|&index| {
+                let cell = &table.cells[index];
+                self.cell_has_plain_line_units(cell, table, styles)
+                    || self.cell_text_lines_beside_inline_table_atoms(cell, table, styles)
+            })
+    }
+
     /// [hwpx-cowork] X2 flow0: 셀의 선언 높이와 일반 글줄 검사가 같은 본문 소유자를 본다.
     pub(super) fn fixed_cell_rowbreak_paragraph(
         &self,
@@ -15225,6 +15253,34 @@ impl LayoutEngine {
         cell.paragraphs.iter().enumerate().all(|(pi, para)| {
             fixed == Some(pi) || plain_cell_flow::paragraph_has_plain_line_flow_in_cell(para, cell)
         }) && self.cell_units(cell, table, styles).iter().all(|unit| {
+                unit.nested_row.is_none()
+                    && unit.nested_table_fragment.is_none()
+                    && !unit.mixed_nested_fragment
+            })
+    }
+
+    /// [hwpx-cowork] 2026-12-20 E-float: 칸 안 표가 글자처럼 취급 표이고 그 표가 든 줄이 통째 유닛으로만 놓이는 칸은 —
+    /// 표가 든 줄도 칸 글줄이므로 — 쪽 끝 글줄의 뒤 줄간격을 일반 글줄 칸처럼 회수한다(`reflow_cut_trailing_spacing`).
+    /// 표를 행으로 나누는 유닛(`nested_row`·`nested_table_fragment`·혼합 조각)이 하나라도 있으면 종전처럼 제외한다.
+    /// 한/글 2022 실측: 30-2(처음부터 조판) 구역 1 문단 148 표 6행 c2(문단 6·12 = 글자처럼 안쪽 표) 쪽 14 조각 —
+    /// 끝 줄(문단 16 셋째 줄, 아래끝 70526 HU)이 쪽 끝 한도 70768 안이면 뒤 간격 720 이 넘쳐도 앞 쪽(한/글 칸 줄 vpos 69044,
+    /// 다음 문단 17 은 다음 쪽 vpos 0). 엔진은 이 칸을 일반 글줄 칸으로 보지 않아 그 줄을 다음 쪽으로 보냈다(쪽 하나 밀림).
+    pub(super) fn cell_text_lines_beside_inline_table_atoms(
+        &self,
+        cell: &crate::model::table::Cell,
+        table: &crate::model::table::Table,
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let mut has_inline_table = false;
+        cell.paragraphs.iter().all(|para| {
+            plain_cell_flow::paragraph_has_plain_line_flow_in_cell(para, cell)
+                || plain_cell_flow::paragraph_has_inline_table_line_flow_in_cell(
+                    para,
+                    cell,
+                    &mut has_inline_table,
+                )
+        }) && has_inline_table
+            && self.cell_units(cell, table, styles).iter().all(|unit| {
                 unit.nested_row.is_none()
                     && unit.nested_table_fragment.is_none()
                     && !unit.mixed_nested_fragment

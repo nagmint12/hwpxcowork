@@ -5,6 +5,7 @@
 import { archiveName } from '../file-types.js';   // [2026-12-11] 풀지 않은 압축 첨부(사실 한 줄)
 import { createHash, randomUUID } from 'node:crypto';
 import { agencyBundle, TableLookSchema, tablePictureInput } from '../agency-look.js';
+import { skeletonLeadDecision, bundleKey } from '../skeleton-lead.js';   // [hwpx-cowork] 2026-12-19 뼈대 첫 문단의 쪽 나눔(2차 작성 평가 18)
 import { HwpxDoc } from '../../engine/doc.js';
 import { extractTableLook } from '../../engine/agency/table-look.js';
 import { docBytesSync, containerFromBytesSync } from '../../engine/toc.js';
@@ -28,18 +29,19 @@ import { replaceRange, rangeConflicts, shortText } from './apply-check.js';
 import { reviewNotes } from './edit-review.js';   // [2026-12-09] 금지문 대신 영수증으로 알리는 검토 참고
 import { captionPlaceText } from '../../engine/caption-place.js';
 import { codeLines } from '../../engine/codes.js';   // [hwpx-cowork] 2026-12-04 read(view='codes')
-import { readPreview, readPageFacts, PREVIEW_GUIDE } from './preview.js';   // [hwpx-cowork] 2026-12-04 read(view='preview') · 2026-12-14 여러 쪽·read(view='pages')
+import { readPreview, readPageFacts, PREVIEW_GUIDE } from './preview.js';
+import { numberingFacts, numberingText } from '../../engine/numbering-check.js';   // [hwpx-cowork] 2026-12-21 read(view='numbering')   // [hwpx-cowork] 2026-12-04 read(view='preview') · 2026-12-14 여러 쪽·read(view='pages')
 import { TIGHTEN_GUIDE } from '../tighten-plan.js';   // [hwpx-cowork] 2026-12-10 read(view='guide', id='tighten')
 import { readImages } from './pictures.js';   // [hwpx-cowork] 2026-12-04 read(view='images')
 import { skillScene, sceneTodo } from '../agency-scenes.js';   // [hwpx-cowork] 2026-12-10 §5.4-3 장면 안내
 import { SKILL_OPS, SkillSaveSchema, SkillUpdateSchema, SkillAssignSchema, SKILL_BRIEF, skillGuide, runSkillOp, runSkillAssign, maskText } from '../agency-skill.js';
 import { agencySkillOn } from '../agency-flag.js';
+import { AGENCY_FORMAT_LABEL } from '../format-guide.js';   // [2026-12-20] 요청 내용 format 의 서식묶음 이름
 import { readAgencyProfile, loadAgencyAttachment } from '../agency-example.js';
 import { readSkillDraft } from '../agency-draft.js';
 import { readSkillFrame, frameBrief, frameTodo, diagramView } from '../agency-frame.js';   // [hwpx-cowork] 2026-12-13 문서 틀(0수준 영역 + 예시 답변 ops)
 import { resolveWritingOps } from '../agency-writing.js';
 import { layoutWritingOps } from '../agency-spacing.js';
-import { formatWritingOps } from '../agency-format-writing.js';   // [hwpx-cowork] 2026-12-10 있는 문단의 역할 간격(§39.1)
 import { objectContext, objectDefaultsOps, skillObjectDefaults } from '../object-defaults.js';   // [hwpx-cowork] 2026-12-10 개체 관례 §39.2
 import { openSkillArchive } from '../skill-archive.js';
 import { nestedSnapshot, nestedHosts, remapNested, nestedChanged } from './nested-refs.js';
@@ -49,6 +51,8 @@ const ADDRESS_VIEWS = new Set(['text', 'outline', 'tables', 'targets', 'format',
 import { formatCheckMethods } from '../format-check-service.js';
 import { FORMAT_BUNDLE, EDIT_CALL } from '../format-bundle.js';   // [hwpx-cowork] 2026-12-10 서식 묶음 열쇠는 만들 때 단다   // [hwpx-cowork] 2026-12-10 서식 점검(read(view='check')·영수증 check·done 한 번 되돌림)
 import { DR_ID_RE as DRY_ID_RE, rememberDryRun, lookupDryRun, markDryRunCommitted, applyDryRunPatch, attachDryRunArtifacts, mergeLossText } from './dry-run-store.js';   // [hwpx-cowork] 2026-12-10 dry_run 결과 그대로 저장·부분 수정(patch)·사본 미리보기/점검 캐시
+// [hwpx-cowork] 2026-12-19 status 를 받는 read 보기(proposals·requests = 목록 거르기, preview·pages = 'pending' 사본)
+const STATUS_VIEWS = new Set(['proposals', 'requests', 'preview', 'pages']);
 
 const VERIFY_NOTE = Symbol.for('hwpx-cowork.verifyNote');
 const STOP = new Set(['REQUEST_CLOSED', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED', 'NOT_OWNER']);
@@ -62,7 +66,7 @@ const DRY_HEAD_NOTE = '저장하지 않은 사본에 이 요청의 대기 제안
 // read(view='figure', id=<첨부 aid>, at=<그림 주소>) · id='a1:s0/p12#2' 꼴도 받는다
 const ATTACHMENT_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'styles', 'format', 'targets', 'figures', 'figure']);
 // [hwpx-cowork] 2026-12-11 모르는 view 오류에 싣는 보기 목록 — server/mcp2.js VIEWS 와 같게(그쪽을 고치면 함께)
-const READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'format', 'styles', 'memos', 'proposals', 'changes', 'fields', 'figures', 'figure', 'attachments', 'attachment', 'page', 'guide', 'history', 'requests', 'targets', 'chat', 'codes', 'preview', 'pages', 'images', 'check', 'tighten']);
+const READ_VIEWS = Object.freeze(['text', 'layout', 'outline', 'map', 'tables', 'objects', 'format', 'styles', 'memos', 'proposals', 'changes', 'fields', 'figures', 'figure', 'attachments', 'attachment', 'page', 'guide', 'history', 'requests', 'targets', 'chat', 'codes', 'preview', 'pages', 'images', 'check', 'tighten', 'numbering']);
 // 완료 막기 안내(agentEdit done — 2026-11-17 REPORT.md 문제 1)
 const BLOCKED_NOTE = '요청을 완료하지 않았습니다(저장은 됐다) — [모두 반영]하면 apply_failed 의 제안이 실패한다. withdraw 로 그 제안을 거두고 고쳐 다시 내거나, 먼저 반영돼야 할 제안이 앞 번호가 되게 다시 낸 뒤 done 을 다시 준다';
 /** pages.apply_failed(반영에서 실패할 제안)를 영수증 맨 위 칸으로도 올린다 — pages 안에 묻혀 모델이 지나치지 않게(2026-11-17 같은 문제). v3 는 _withApplyCheck 가 apply_check 와 함께 한다(2026-11-20 §19) */
@@ -95,6 +99,8 @@ function skillReceipt(r) {
 // 저장 전 검사(사본에서 만들어 보기)의 한도: 쪽 수 어림(server/page-estimate.js LIMITS)과 같은 문서 크기·시간. 넘으면 검사 없이 저장하고 실패하면 되돌린다
 const PREFLIGHT_MAX_CHARS = 6_000_000;
 const PREFLIGHT_MS = 6000;
+// [hwpx-cowork] 2026-12-21 C0 다른 요청에 차례를 준다(문서 대기열·메모리에 있는 문서는 await 만으로는 이벤트 루프에 돌아가지 않는다 — 실제로 72초 막힌 일)
+const yieldLoop = () => new Promise((r) => setImmediate(r));
 // finish 의 summary 한도(server/mcp2.js finish inputSchema 와 같다) — summary·error 를 함께 받아 완료로 닫을 때 합친 요약도 이 안에서(agentFinish)
 const FINISH_SUMMARY_MAX = 2000;
 // 문서 전체 대상인데 본문이 이만큼 이하면 끊지 않고 다 싣는다 — 2026-11-16 밤 실험에서 8,600자 문서가 116/141줄에서 끊겨 12건 가운데 6건이 이어 읽기를 한 번 더 불렀다
@@ -192,6 +198,16 @@ const TODO = {
 // [hwpx-cowork] 2026-12-09 요청에 고른 기관 서식 skill(문서에 지정 전) — 사실과 하는 법 한 줄(사용자 지시: 대화에서 고른 skill 을 문서의 기관 서식으로 지정하는 도구,
 // 일부만 가져오는 지시면 문서 서식은 그대로). 어느 쪽인지는 AI 가 지시를 보고 정한다
 // [hwpx-cowork] 2026-12-10 지시가 가리킨 기관 서식 skill(레인 L — server/skill-refs.js · server/chat.js skillRefs): 사실과 하는 법. 가리킨 것이 없으면 싣지 않는다
+// [hwpx-cowork] 2026-12-21 attachment_id 를 생략해 문서에 지정된 기관 서식 묶음을 읽는 op 인가(_agencyEditSources 와 같은 판정 — 검토: 같은 호출의 skill_assign 과 함께 낸 뼈대가
+// dry_run 에서는 옛 지정, 저장에서는 새 지정을 읽어 미리보기와 반영 결과가 달랐다)
+export function readsAssignedSkill(name, op) {
+  if (!op || typeof op !== 'object') return false;
+  const refs = [op.import, op.look, op.like, op.page_parts_from, op.outline_from];
+  if (op.attachment_id || name === 'skeleton' || (name === 'figure' && op.image)) refs.push(op);
+  for (const parts of [op.ops, op.edits]) if (Array.isArray(parts)) for (const part of parts) if (part?.look) refs.push(part.look);
+  return refs.some((ref) => ref && typeof ref === 'object' && ref.attachment_id == null && !ref.kind && !!(ref.name || ref.role || ref.skeleton || ref === op.import || ref === op));
+}
+
 function skillRefsTodo(sr, { guide = false } = {}) {
   const out = [];
   const r0 = sr.refs[0];
@@ -206,8 +222,9 @@ function skillRefsTodo(sr, { guide = false } = {}) {
 
 function chosenAgencyTodo(chosen, assigned, scene = null) {
   const names = chosen.map((k) => `「${k.name}」`).join(' · ');
-  const first = chosen[0].name.replace(/'/g, '');
-  return `이 요청에 고른 기관 서식 skill ${names}${assigned ? ` — 이 문서는 ${assigned}` : ''}. 문서 전체를 그 서식으로 쓰거나 바꾸는 지시면 edit 의 {op:'skill_assign', skill:'${first}'} 로 이 문서에 지정하고 read(view='guide', id='skill:${scene === 'convert' ? 'convert' : 'write'}') 대로 한다. 표 꼴·스타일 몇 개만 가져오는 지시면 지정은 그대로 두고 styles import 의 only·table_edit 의 look 으로 가져온다.`;
+  // [hwpx-cowork] 2026-12-21 지정은 고른 skill 의 id 로(검토 — 이름으로 안내하면 같은 문서에서 같은 이름으로 다시 배운 「이름 (2)」 가 지정됐다)
+  const first = String(chosen[0].id || chosen[0].name).replace(/'/g, '');
+  return `이 요청에 고른 기관 서식 skill ${chosen.map((k) => `「${k.name}」(${k.id})`).join(' · ') || names}${assigned ? ` — 이 문서는 ${assigned}` : ''}. 문서 전체를 그 서식으로 쓰거나 바꾸는 지시면 edit 의 {op:'skill_assign', skill:'${first}'} 로 이 문서에 지정하고 read(view='guide', id='skill:${scene === 'convert' ? 'convert' : 'write'}') 대로 한다. 표 꼴·스타일 몇 개만 가져오는 지시면 지정은 그대로 두고 styles import 의 only·table_edit 의 look 으로 가져온다.`;
 }
 
 // 문서 대화(채팅)의 차례(2026-11-29 — server/chat.js): 모드마다 할 일 한 줄. 답은 done·finish summary(2000자) — 대화 창에 AI 의 답으로 보인다
@@ -256,9 +273,26 @@ function compactSaved(rows, summaries = []) {
 }
 // [hwpx-cowork] 2026-12-10 끼운 캡션 없는 표의 번호 셈 빼기(engine/agency/layout-tables.js) 알림
 const unnumberedNote = (r) => (r.unnumbered_tables ? `캡션 없는 표 ${r.unnumbered_tables}개는 표 번호를 세지 않게 넣었다(배치용 표${agencySkillOn() ? " — 번호를 세려면 table_edit {op:'table', numbering:'table'}" : ''})` : null);
+// [hwpx-cowork] 2026-12-19 L1 — 범위 넣기·뼈대가 세운 쪽 설정 부호(engine/page-layout.js setPageCodes)·겹쳐 뺀 쪽 번호 — 영수증 칸(사실 한 줄)
+const pageCodesReport = (r) => dropEmpty({
+  page_codes_set: r.page_codes_set?.length ? `그 범위 시작에 유효한 쪽 설정을 세웠다: ${r.page_codes_set.join(' · ')}(범위 안의 부호는 제자리)` : null,
+  page_codes_default: r.page_codes_default?.length ? `빈 문서에 처음 넣은 예시 범위라 그 자리에 유효한 쪽 설정을 세웠다: ${r.page_codes_default.join(' · ')} — 빼려면 이 넣기에 page_setup:false` : null,
+  page_number_dropped: r.page_number_dropped ? `앞에서 이어지는 같은 꼴 쪽 번호와 겹친 범위 안 쪽 번호 위치 ${r.page_number_dropped}개를 뺐다` : null,
+  // [hwpx-cowork] 2026-12-21 page_break_before:false 가 넣은 첫 문단의 쪽 나눔을 껐다 · new_section 과 함께 줘 new_section 을 따랐다
+  page_break_cleared: r.page_break_cleared ? '넣은 첫 문단의 쪽 나눔을 껐다(page_break_before:false)' : null,
+  page_break_note: r.page_break_note || null,
+});
+// [hwpx-cowork] 2026-12-21 Q1(사용자 결정 1-A) 예시의 여러 문단 누름틀을 범위 끝에서 닫아 남겼을 때 덮는 범위가 예시보다 줄었다는 사실 — 막지 않는다(engine/agency/snippet.js closedFieldSpans)
+const fieldsClosedNote = (r) => (!r.fields_closed?.length ? null : someOf(r.fields_closed.map((f) =>
+  `누름틀 ${quote(f.name || '(이름 없음)', 40)}: 예시에서는 ${f.example}문단(${f.from}~${f.example_to})을 덮고, 이 넣기에서는 범위 끝 ${f.to} 에서 닫았습니다(${f.here}문단 — 시작·이름·안내 글은 그대로)`), 3));
 // [hwpx-cowork] 2026-12-11 fill 의 op 항목(engine/agency/fill-ops.js)·같은 글 여러 곳 알림·fill 이 단 메모(넣은 문단에 다시 달았다) — 영수증 칸
 const fillReport = (r) => dropEmpty({ fill_ops: r.fill_ops || null, fill_notes: r.fill_notes?.length ? r.fill_notes : null,
   fill_memos: r.fill_memos ? `fill 의 메모 ${r.fill_memos}개를 넣은 문단에 달았다${r.fill_memos_lost ? ` — ${r.fill_memos_lost}개는 넣은 범위 밖·구역 설정 문단이라 달지 못했다` : ''}` : r.fill_memos_lost ? `fill 의 메모 ${r.fill_memos_lost}개는 넣은 범위 밖·구역 설정 문단이라 달지 못했다` : null });
+// [hwpx-cowork] 2026-12-19 L10 W5 — 예시 범위 넣기(insert_document)의 fill 로 글이 모두 없어진 줄(뼈대 영수증과 같은 글 — engine/page-layout.js emptiedInSnippet)
+const emptiedReport = (r, name) => dropEmpty({
+  emptied_lines: r.emptied_lines?.length ? `fill 로 글이 모두 없어진 줄 ${r.emptied_lines.length}개가 빈 줄로 남았다(${someOf(r.emptied_lines, 6)})${r.removed_lines || r.drop_emptied ? ' — 칸의 마지막 줄·개체나 조판 부호가 든 줄은 지우지 않는다' : ` — 줄째 지우려면 이 ${name} 에 drop_emptied_lines:true`}` : null,
+  removed_lines: r.removed_lines ? `fill 로 글이 모두 없어진 줄 ${r.removed_lines}개를 지웠다(drop_emptied_lines)` : null,
+  emptied_unknown: r.emptied_unknown ? 'fill 이 줄을 늘린 항목과 함께라 글이 없어진 줄을 맞대지 못했다(지우지 않음) — 줄째 지우려면 fill 의 op {op:\'delete_paragraphs\', at:[예시 주소]}' : null });
 /** 개체 → 본문 결과(영수증용 — 버린 줄은 종류별 수와 보기 몇 개만) */
 function compactReports(reports) {
   const n = (v) => Number(v || 0).toLocaleString('ko-KR');
@@ -269,12 +303,15 @@ function compactReports(reports) {
   const coverText = (c) => (!c?.count ? null : `글 앞 개체 ${n(c.count)}개가 옮긴 글 영역에 겹친다(${c.items.map((x) => `${x.ref} ${x.name} ${x.mm}mm`).join(' · ')}${c.count > c.items.length ? ' …' : ''}) — 글을 가릴 수 있다: remove_rest 로 지우거나, 쪽 배경이면 background:'behind'`);
   return (reports || []).map((r) => (r.skeleton ? dropEmpty({ skeleton: r.skeleton, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, charts: r.charts || null, into_empty: r.into_empty || null,
       edited: r.edited?.length ? r.edited.map((e) => e.table) : null, unnumbered_tables: unnumberedNote(r),
+      // [hwpx-cowork] 2026-12-19 뼈대 첫 문단의 쪽 나눔을 뺀 것(server/skeleton-lead.js — 2차 작성 평가 18)
+      lead_break: !r.lead_break ? null : r.lead_break.asked ? '뼈대 첫 문단의 쪽 나눔을 빼고 넣었다(page_break_before:false)'
+        : `뼈대 첫 문단의 쪽 나눔은 빼고 넣었다 — 예시에서 같은 꼴 ${r.lead_break.of}개 중 ${r.lead_break.starts}개만 새 쪽에서 시작한다(쪽 나눔은 자리마다 정한 것). 이 자리를 새 쪽에서 시작하려면 이 skeleton 에 page_break_before:true`,
       // [hwpx-cowork] 2026-12-11 fill 로 글이 모두 없어진 줄(검증예시5 목차 상자의 빈 줄 8개)
       emptied_lines: r.emptied_lines?.length ? `fill 로 글이 모두 없어진 줄 ${r.emptied_lines.length}개가 빈 줄로 남았다(${someOf(r.emptied_lines, 6)})${r.removed_lines || r.drop_emptied ? ' — 칸의 마지막 줄·개체나 조판 부호가 든 줄은 지우지 않는다' : ' — 줄째 지우려면 이 skeleton 에 drop_emptied_lines:true'}` : null,
-      removed_lines: r.removed_lines ? `fill 로 글이 모두 없어진 줄 ${r.removed_lines}개를 지웠다(drop_emptied_lines)` : null, ...fillReport(r) })   // [hwpx-cowork] 2026-12-04 XML 뼈대 넣기
+      removed_lines: r.removed_lines ? `fill 로 글이 모두 없어진 줄 ${r.removed_lines}개를 지웠다(drop_emptied_lines)` : null, ...pageCodesReport(r), ...fillReport(r) })   // [hwpx-cowork] 2026-12-04 XML 뼈대 넣기
     : r.like ? dropEmpty({ table: r.table, like: r.like, rows: r.rows, cols: r.cols, after: r.after })   // 2026-12-03 예시 표 모양 새 표(table_like)
     // [hwpx-cowork] 2026-12-03 작성자가 최종 호출에서 빠진 자리를 확인할 수 있게 엔진이 찾은 이름도 넘긴다.
-    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, charts: r.charts || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first, unfilled_slots: r.unfilled_slots, unnumbered_tables: unnumberedNote(r), sections: r.sections > 1 ? `원본 구역 ${r.sections}개에 걸친 범위 — 구역마다 잘라 이어 넣었다(구역 경계는 옮기지 않음 — 둘째 조각부터의 원본 쪽 설정(용지·여백·머리말)은 들어오지 않았다)` : null, ...fillReport(r) })
+    : r.inserted ? dropEmpty({ document: r.inserted, after: r.after, paragraphs: r.paragraphs, tables: r.tables || null, figures: r.figures || null, charts: r.charts || null, shapes: r.shapes || null, chars: r.chars, memos_dropped: r.memos || null, first: r.first, unfilled_slots: r.unfilled_slots, unnumbered_tables: unnumberedNote(r), fields_closed: fieldsClosedNote(r), ...emptiedReport(r, 'insert_document'), sections: r.sections > 1 ? `원본 구역 ${r.sections}개에 걸친 범위 — 구역마다 잘라 이어 넣었다(구역 경계는 옮기지 않음 — 둘째 조각부터의 원본 쪽 설정(용지·여백·머리말)은 들어오지 않았다)` : null, ...pageCodesReport(r), ...fillReport(r) })
     : dropEmpty({ tables: r.tables, paragraphs: r.paragraphs, removed: r.removed, removed_rest: r.removedRest || null, kept: r.kept || null,
     backgrounds: bgText(r.backgrounds), warning: coverText(r.covering),
     dropped: r.dropped.length ? { count: r.dropped.length, why: [...new Set(r.dropped.map((d) => d.why))].join('·'), sample: r.dropped.slice(0, 5).map((d) => clip(d.text, 20)) } : null,
@@ -356,13 +393,15 @@ export const agentServiceMethods = {
       // [hwpx-cowork] 2026-12-03(결정 A2): 대화 차례가 아닌 요청(AI 작업 탭·메모 답장)에도 문서 대화에 걸어 둔 늘 쓰는 skill·문서 지침 — chat.source 'document'
       const chat = !v.instructionHidden ? this._chatContext(meta, r) : null;
       const turn = !!(chat && r.chat);
-      const formatKind = this._formatKind(doc); const standardDoc = formatKind != null;   // 한 번만 잰다(할 일 줄과 format 칸이 함께 쓴다)
+      const rawKind = this._formatKind(doc);   // 한 번만 잰다(할 일 줄과 format 칸이 함께 쓴다)
+      // [hwpx-cowork] 2026-12-20 표준서식을 서식묶음으로 지정한 문서 = 표준서식(format 칸·할 일 줄). 장면 고르기의 '빈 문서'는 문서 그대로(rawKind)
+      const formatKind = this._standardBundle(id) ? 'standard' : rawKind; const standardDoc = formatKind != null;
       // [hwpx-cowork] 2026-12-09 문서의 서식 = 지정한 기관 서식이 있으면 그것(표준서식 줄은 싣지 않는다), 대화·늘 쓰는 skill 로 고른 기관 서식 skill 이 지정 전이면 그 사실 한 줄
       const docFormat = this.briefFormat(id, doc, user, formatKind);
-      const agencyFormat = /^기관 서식/.test(docFormat || '');
+      const agencyFormat = docFormat != null && docFormat.startsWith(AGENCY_FORMAT_LABEL);   // [2026-12-20] '기관 서식 「이름」'(2026-12-21 이름을 다시 '기관 서식'으로)
       let chosen = []; if (agencySkillOn() && !closed) { try { chosen = this.chat?.chosenAgencySkills?.(meta, r) || []; } catch { chosen = []; } }
       // [hwpx-cowork] 2026-12-10 §5.4-3 서식 작업 장면(server/agency-scenes.js) — 할 일에 skill 안내의 그 절 하나만
-      const scene = agencySkillOn() && !closed && !v.instructionHidden && (r.kind || 'instruct') === 'instruct' && !['ask', 'review'].includes(chat?.mode) ? skillScene({ instruction: v.instruction || r.followUp?.instruction, blank: formatKind === 'blank' }) : null;
+      const scene = agencySkillOn() && !closed && !v.instructionHidden && (r.kind || 'instruct') === 'instruct' && !['ask', 'review'].includes(chat?.mode) ? skillScene({ instruction: v.instruction || r.followUp?.instruction, blank: rawKind === 'blank' }) : null;
       // [2026-12-10] 서식 색인(server/format-index.js — 관리자가 배워 둔 공용 기관 서식): 지시에 든 이름과 맞는 항목 → format_sources·할 일 한 줄(대화 질문·검토 모드는 skill_assign 을 거절하므로 싣지 않는다)
       let sources = []; if (agencySkillOn() && !closed && !v.instructionHidden && this.formatIndex && !['ask', 'review'].includes(r.chat?.mode)) { try { sources = this.formatIndex.match([v.instruction, r.followUp?.instruction].filter(Boolean).join('\n'), user, { kind: meta.kind || 'hwpx', assignedSkill: this.chat?.docAgencySkill?.(id, user)?.skill?.id || null }); } catch { sources = []; } }
       // [2026-12-10 레인 L] 지시가 가리킨 기관 서식 skill — 같은 skill 을 대화에서 골랐거나 서식 색인이 이미 실었으면(판을 말하지 않았을 때) 빼고, 후보는 고른 것이 없을 때만
@@ -476,6 +515,8 @@ export const agentServiceMethods = {
     const targets = view === 'targets';
     if (kinds && !targets) throw new ServiceError('BAD_ARGS', `kinds는 read(view='targets')에서 사용합니다(받은 view='${view}')`);
     if (comparisonIds && view !== 'style_profile') throw new ServiceError('BAD_ARGS', `comparison_ids는 read(view='style_profile')에서 사용합니다(받은 view='${view}')`);
+    // [hwpx-cowork] 2026-12-19 status 를 받는 보기만(2차 작성 평가 10 — read(view='text', status:'pending') 이 status 를 조용히 무시해 대기 제안 반영 전 빈 문서를 찾았다)
+    if (status != null && status !== '' && !STATUS_VIEWS.has(view)) throw new ServiceError('BAD_ARGS', `status 는 read(view='proposals'·'requests'·'preview'·'pages') 에서 쓴다(받은 view='${view}') — '${view}' 는 지금 반영된 문서를 보인다. 대기 제안까지 반영한 쪽 모습은 view='preview'·'pages' 의 status='pending', 저장 전 결과는 dry_run_id 로 본다`);
     // [hwpx-cowork] 2026-12-13 dry_run 사본을 글·구조 보기로(실험 9건 — e2-cx·e3-cx·e3-cc·e5-cx 가 dry_run_id 를 text·layout·page 에 주고 BAD_ARGS 를 받아
     // 사본 대신 저장한 문서를 읽거나 그대로 저장했다). 사본 = 이 요청의 대기 제안 + 그 dry_run 의 op 를 모두 반영한 모습(preview·check·tighten 과 같은 사본 — _dryRunDoc)
     // [hwpx-cowork] 2026-12-14 dry_run 번호를 id 로 준 읽기는 그 사본을 읽는다(Claude API 실측 mxmr0dg1d2ca47 r3: read(view='check', id='dr…') 가 id 를 조용히 무시하고 저장한 문서의 점검을 돌려줬다)
@@ -631,7 +672,7 @@ export const agentServiceMethods = {
           head = pick || detail ? '배치(줄 L 번호·표 줄)' : "배치 요약 — 자세히는 at='s0/p0' 처럼 문단을 주거나 detail:true";
         } else if (view === 'outline') { lines = outlineLines(doc, { pick }); head = '제목 얼개'; }
         else if (view === 'tables') {
-          const tables = doc.tables({ captionParagraphs: tsv, captionPlace: tsv });
+          const tables = doc.tables({ captionParagraphs: tsv, captionPlace: tsv, cellTexts: tsv });
           let caption = null;
           const captionTitle = (t) => (t.caption?.paragraphs ? t.caption.paragraphs.map((p) => (caption ??= captionFormatter(doc))(p).title).join(' ') : t.caption?.text || '');
           if (item) {
@@ -778,6 +819,13 @@ export const agentServiceMethods = {
     if (view === 'style_profile' && agencySkillOn()) return readAgencyProfile(this, id, { at, item, comparisonIds }, user);
     if (view === 'skill_draft' && agencySkillOn()) return readSkillDraft(this, id, { item }, user);   // [hwpx-cowork] 2026-12-10 학습 초안(server/agency-draft.js — §5.4-2)
     if (view === 'frame' && agencySkillOn()) return readSkillFrame(this, id, { item, cursor, maxChars, detail: detail === true }, user);   // [hwpx-cowork] 2026-12-13 문서 틀(server/agency-frame.js)
+    // [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가(server/agency-eval-service.js viewText) — id = skill id(없으면 이 문서에 지정된 skill). 평가를 돌리는 op 는 없다(사람이 화면에서)
+    if (view === 'skill_eval' && agencySkillOn() && this.agencyEval?.available) {
+      this.assertDocRead(id, user);
+      const sid = item != null && String(item).trim() ? String(item).trim() : this.chat?.docAgencySkill?.(id, user)?.skill?.id;
+      if (!sid) throw new ServiceError('BAD_ARGS', "이 문서에 지정된 기관 서식 skill 이 없다 — read(view='skill_eval', id='<skill id k…>') 로 skill 을 준다(skill id 는 skill_save 영수증·read(view='guide', id='skill'))");
+      return { text: this.agencyEval.viewText(user, sid, { maxChars: limit }) };
+    }
     // [hwpx-cowork] 2026-12-14 문서에 있는 표를 도식 꼴로(server/agency-frame.js diagramView) — id·at = 표 열쇠·표 문단(없으면 도식 표 목록), id='a<번호>' 면 첨부 문서(at = 그 표), dry_run_id 면 사본
     if (view === 'diagram' && agencySkillOn()) {
       // 표 하나: 표 열쇠·표 문단 주소, 또는 칸 주소 {table,row,col} 의 표(그 밖의 꼴은 목록으로 넘기지 않고 알린다 — 검증 지적)
@@ -823,7 +871,7 @@ export const agentServiceMethods = {
     if (view === 'guide') {
       if (item && ['ops', 'table_edit', 'chart', 'page', 'styles', 'document', 'code'].includes(item)) return { text: opsGuide(item) };
       // [hwpx-cowork] 2026-12-03 기관 서식 skill(v3 실험)
-      if (/^skill(?::|$)/.test(String(item ?? '')) && agencySkillOn()) return { text: skillGuide(item) };   // [2026-12-10 §5.1-9] 'skill:<장면>' = 그 절만
+      if (/^skill(?::|$)/.test(String(item ?? '')) && agencySkillOn()) return { text: skillGuide(item, { evalOn: !!this.agencyEval?.available }) };   // [2026-12-10 §5.1-9] 'skill:<장면>' = 그 절만 · [2026-12-19 L6] 엔진 평가 한 줄
       if (item === 'look' && agencySkillOn()) return { text: lookGuide() };
       if (item === 'diagram' && agencySkillOn()) return { text: diagramGuide() };   // [hwpx-cowork] 2026-12-14 도식 표
       if (item === 'preview' || item === 'pages') return { text: PREVIEW_GUIDE };
@@ -837,6 +885,8 @@ export const agentServiceMethods = {
       return compact(await this.formatGuide(id, user));
     }
     // [hwpx-cowork] 2026-12-04 조판 부호(§31 — engine/codes.js): '[부호 주소] 이름(값) @글자 자리' 줄들. code op 의 update·delete 가 이 주소를 쓴다
+    // [hwpx-cowork] 2026-12-21 표·그림 번호 점검(engine/numbering-check.js — 사용자 지시: 그림을 담은 표를 '그림'이라 부르는 문서 등, 차례를 만들기 전에 번호 종류·캡션을 확인)
+    if (view === 'numbering') return this._read(id, async () => { const { doc } = await this._loadView(id); return { text: numberingText(numberingFacts(doc)) }; });
     if (view === 'codes') {
       return this._read(id, async () => {
         // [hwpx-cowork] 2026-12-04 칸 좌표도 공개 read 꼴 그대로 해석한다. 범위가 잘못돼도 문서 전체로 넓히지 않는다.
@@ -858,21 +908,37 @@ export const agentServiceMethods = {
     if (view === 'history') return compact(await this.history(id));
     if (view === 'requests') return compact((await this.mcpListRequests(id, { mine: true, status: status || undefined, session }, user)).map((r) => dropEmpty({ doc_id: r.docId, request_id: r.rid, attempt: r.attempt, status: r.status, kind: r.kind, instruction: r.instructionHidden ? null : clip(r.instruction, 120), mine: r.claim?.mine || null })));
     // [hwpx-cowork] 2026-12-11 오류 자리: 있는 보기 이름을 함께(server/mcp2.js VIEWS 와 같은 목록 — 기관 서식이 켜져 있으면 style_profile·skill_draft 도)
-    throw new ServiceError('BAD_ARGS', `모르는 view: ${shownValue(String(view), 30)} — 있는 보기: ${[...READ_VIEWS, ...(agencySkillOn() ? ['style_profile', 'skill_draft', 'frame', 'diagram'] : [])].join(' · ')}`);
+    throw new ServiceError('BAD_ARGS', `모르는 view: ${shownValue(String(view), 30)} — 있는 보기: ${[...READ_VIEWS, ...(agencySkillOn() ? ['style_profile', 'skill_draft', 'frame', 'diagram', ...(this.agencyEval?.available ? ['skill_eval'] : [])] : [])].join(' · ')}`);
   },
 
-  /** 쪽 구성·개체 → 본문 ops 를 사본에서 미리 해 본다(문서는 그대로) → { labels, result, after(결과 문서 앞부분) } */
-  async agentPreviewStructure(id, ops, author) {
+  /** [hwpx-cowork] 2026-12-21 C0 한 시점의 사본(문서 바이트·meta 깊은 사본) — 큰 문서(PREFLIGHT_MAX_CHARS 넘음)면 null */
+  async _previewSnap(id) {
     return this._read(id, async () => {
       const { doc, meta } = await this._load(id);
-      const clone = new HwpxDoc(containerFromBytesSync(docBytesSync(doc)));
+      const chars = (doc.header?.xml?.length || 0) + doc.sections.reduce((n, s) => n + s.xml.length, 0);
+      if (chars > PREFLIGHT_MAX_CHARS) return null;
+      return { bytes: docBytesSync(doc), meta: structuredClone(meta) };
+    });
+  },
+
+  /** 쪽 구성·개체 → 본문 ops 를 사본에서 미리 해 본다(문서는 그대로) → { labels, result, after(결과 문서 앞부분) }. snap(2026-12-21 C0) = 이미 잡은 사본(여러 번 미리 볼 때 한 판으로) */
+  async agentPreviewStructure(id, ops, author, snap = null) {
+    if (snap) return this._previewOn(id, new HwpxDoc(containerFromBytesSync(snap.bytes)), snap.meta, ops, author);
+    return this._read(id, async () => {
+      const { doc, meta } = await this._load(id);
+      return this._previewOn(id, new HwpxDoc(containerFromBytesSync(docBytesSync(doc))), meta, ops, author);
+    });
+  },
+
+  _previewOn(id, clone, meta, ops, author) {
+    {   // (예전 _read 안 몸통 그대로)
       const dry = this._engine(() => editPageLayout(clone, ops, { attachmentBytes: (aid) => this._layoutAttachment({ id, meta }, aid), documentOf: (aid, op, o) => this._layoutDocument({ id, meta }, aid, op, o), fillOps: this._fillOpsFor({ id, meta }, author), author, agencySkill: agencySkillOn() }));
       // 스타일 들여오기·여러 문단 서식만이면(2026-11-18) 글·주소가 그대로라 뒤 글을 싣지 않는다 — 무엇이 몇 곳인지는 labels 에 있다
       if (ops.every((op) => op.op === 'styles' || op.op === 'restyle')) return { labels: dry.labels };
       const lines = textLines(clone, { surface: 'v3' }).lines;
       const page = pageTsvLines(lines, { maxChars: 3000 });
       return { labels: dry.labels, result: compactReports(dry.reports), after: `${page.text}${page.done ? '' : `\n… (${page.total}줄 가운데 ${page.to}줄)`}` };
-    });
+    }
   },
 
   /**
@@ -919,9 +985,23 @@ export const agentServiceMethods = {
     // [hwpx-cowork] 2026-12-09 skill_assign 은 나머지 op 보다 먼저 한다 — 같은 호출의 styles import·skeleton·look 이 새 지정(기본값·첨부 생략)을 보게
     const assigns = skillOps.filter((s) => s.op.op === 'skill_assign');
     const saves = skillOps.filter((s) => s.op.op !== 'skill_assign');
+    let assignChange = null;
     for (const s of assigns) {
-      try { await runSkillAssign(this, id, { op: s.op, rid, dryRun: true }, user); }
+      let r;
+      try { r = await runSkillAssign(this, id, { op: s.op, rid, dryRun: true }, user); }
       catch (e) { return nothing([{ op: s.index, error: `ops[${s.index}] skill_assign: ${e.message}` }]); }
+      if ((r?.assigned?.id ?? null) !== (r?.previous?.id ?? null)) assignChange = { index: s.index, to: r?.assigned || null, from: r?.previous || null };
+    }
+    // [hwpx-cowork] 2026-12-21 같은 호출에서 지정을 바꾸면서 attachment_id 를 생략한 op(지정 묶음을 읽는 op)를 내면: dry_run 은 새 지정을 적용하지 않아 옛 묶음을 읽고
+    // 저장은 새 지정을 먼저 적용한다(검토 — 미리보기와 반영 결과가 달랐다). dry_run 이면 그 op 를 미리 해 보지 않고 알리고, 지정 해제면 출처가 없어지므로 지정을 바꾸기 전에 막는다
+    if (assignChange && (dryRun || !assignChange.to)) {
+      const bad = rest.map((o, k) => ({ o, i: restIdx[k] })).filter(({ o }) => readsAssignedSkill(o?.op, o));
+      if (bad.length) {
+        const from = assignChange.from ? `「${assignChange.from.name}」` : '(지정 없음)';
+        return nothing(bad.map(({ o, i }) => ({ op: i, error: !assignChange.to
+          ? `ops[${i}] ${o.op}: 같은 호출의 skill_assign(ops[${assignChange.index}])이 문서의 기관 서식 지정을 풀어 attachment_id 를 생략한 이 op 의 출처가 없어진다 — attachment_id(.skill 첨부)를 주거나 지정을 풀지 않는다(지정은 바꾸지 않았다)`
+          : `ops[${i}] ${o.op}: dry_run 은 같은 호출의 skill_assign(ops[${assignChange.index}] → 「${assignChange.to.name}」)을 적용하지 않아 attachment_id 를 생략한 이 op 는 지금 지정 ${from} 의 묶음을 읽는다(저장하면 새 지정을 읽어 결과가 다르다) — skill_assign 을 먼저 따로 내면(dry_run 없이 — 바로 지정된다) 그다음 dry_run 이 새 지정으로 미리 본다` })));
+      }
     }
     for (const s of !dryRun && (rest.length || saves.length > 1) ? saves : []) {
       try { await runSkillOp(this, id, { op: s.op, rid, dryRun: true }, user, agent); }
@@ -995,6 +1075,7 @@ export const agentServiceMethods = {
    * 글 넣기가 쓰는 스타일이 문서에 이미 모두 있으면 먼저 반영하지 않는다(되풀이한 dry_run 마다 빈 들이기 기록을 남기지 않는다). dry_run_id 호출은 그대로 둔다
    */
   async agentEdit(id, input = {}, user, agent) {
+    const callT0 = Date.now();   // [hwpx-cowork] 2026-12-21 C0 dry_run 한 호출 전체 한도의 시작
     let pre = null;
     try {
       const ops = input?.ops;
@@ -1019,13 +1100,13 @@ export const agentServiceMethods = {
     // [hwpx-cowork] 2026-12-16 이 호출 동안 문단 변화 이력을 붙잡아 둔다(준비한 뒤 저장 단계 사이에 남이 문단을 넣거나 지워도 주소를 옮기게) — 끝나면 놓는다
     const trailKey = `\u0002edit:${randomUUID()}`;
     let out;
-    try { out = await this._agentEditCore(id, { ...input, _trailKey: trailKey }, user, agent); }
+    try { out = await this._agentEditCore(id, { ...input, _trailKey: trailKey, _t0: callT0 }, user, agent); }
     finally { this._trailReaders?.get(id)?.delete(this._trailReaderKey(user, trailKey)); }
     if (pre && out && typeof out === 'object') out.notes = [pre, ...(Array.isArray(out.notes) ? out.notes : out.notes ? [out.notes] : [])];
     return out;
   },
 
-  async _agentEditCore(id, { ops, dryRunId = null, patch = null, rid = null, dryRun = false, done = null, session = null, assignPending = false, bundle = null, _fromSkillEdit = false, _preStyles = false, _trailKey = null } = {}, user, agent) {
+  async _agentEditCore(id, { ops, dryRunId = null, patch = null, rid = null, dryRun = false, done = null, session = null, assignPending = false, bundle = null, _fromSkillEdit = false, _preStyles = false, _trailKey = null, _t0 = null } = {}, user, agent) {
     // [hwpx-cowork] 2026-12-10 dry_run 결과 기억·그대로 저장·부분 수정(patch):
     // 최상위 호출에서 dry_run_id(+ patch)를 풀어 ops 를 준비하고, dry_run 이나 저장 전 실패 때는 dry_run_id 를 영수증에 싣는다.
     let sourceDryEntry = null; let committedRedo = null;
@@ -1179,7 +1260,7 @@ export const agentServiceMethods = {
         if (bad) return nothing([{ index: bad.index, error: `ops[${bad.index}] ${bad.name}: ${CHAT_REVIEW_BLOCK}` }]);
       }
     }
-    // [hwpx-cowork] 2026-12-09 writing 의 attachment_id 를 생략하면 문서에 지정한 기관 서식 skill 첨부로. 앞뒤 빈 문단·새 쪽은 문서를 읽은 뒤(아래 _read 안 layoutWritingOps)
+    // [hwpx-cowork] 2026-12-18 역할 스타일 ↔ 지정 skill 의 작성 관례 역할(앞뒤 빈 문단·새 쪽은 문서를 읽은 뒤 아래 _read 안 layoutWritingOps)
     let writing = null;
     if (agencySkillOn()) {
       const stale = await this._agencyEditSources(id, parsed.ok, user, !dryRun);
@@ -1212,24 +1293,18 @@ export const agentServiceMethods = {
         borrowNotes = groupBorrowNotes(borrowStyles(parsed.ok, { hasStyle: (n) => styleNames.has(n) }).notes);
       }
       // 빌려쓰기 알림을 센 뒤에 빈 문단(글자 크기·줄 간격을 준)을 더한다 — 서버가 더한 서식이 'AI 가 따로 적은 서식' 알림에 섞이지 않게
-      let spacingNotes = [];
-      if (writing && (writing.plans.size || writing.check)) {
+      // [hwpx-cowork] 2026-12-18 역할 스타일로 넣은 새 문단의 새 쪽·앞뒤 빈 줄을 서버가 맞춘다(writing:{role} 을 없앴다 — server/agency-writing.js resolveWritingOps)
+      let spacingNotes = [...(writing?.legacy || [])];
+      if (writing?.check) {
         const names = new Set(doc.formattingCatalog().styles.map((s) => s.name));
-        spacingNotes = this._engine(() => layoutWritingOps(doc, parsed.ok, writing, { hasStyle: (n) => names.has(n) }));
-      }
-      // [hwpx-cowork] 2026-12-10 있는 문단의 format {writing:{role}} — 새 쪽·빈 문단·번호 꼴을 서버가 센 수로 op 로 푼다(server/agency-format-writing.js)
-      if (writing?.formatPlans?.length) {
-        const names = new Set(doc.formattingCatalog().styles.map((s) => s.name));
-        const fw = this._engine(() => formatWritingOps(doc, parsed.ok, writing.formatPlans, { hasStyle: (n) => names.has(n) }));
-        if (fw.errors.length) return { errors: fw.errors, steps: [], notes: [] };
-        spacingNotes.push(...fw.notes);
+        spacingNotes.push(...this._engine(() => layoutWritingOps(doc, parsed.ok, writing, { hasStyle: (n) => names.has(n) })));
       }
       const objectNotes = parsed.ok.some((x) => x.name === 'table' || x.name === 'figure') ? this._engine(() => objectDefaultsOps(doc, parsed.ok, { skill: objectSkill, ...objectContext(doc, meta, rid, parsed.ok) })) : [];
       // 이 요청이 앞선 호출에서 낸, 아직 대기 중인 objects_to_body 제안 — 같은 문단의 개체 지우기를 뒤에 따로 제안하지 않게 prepareOps 에 알린다
       const earlier = rid == null ? [] : meta.proposals.filter((p) => p.rid === Number(rid) && p.type === 'page_layout' && p.status === 'pending')
         .flatMap((p) => (p.pageLayout?.ops || []).filter((op) => op.op === 'objects_to_body').map((op) => ({ pid: p.pid, at: op.at })));
       const incoming = this._incomingStyles(id, meta, parsed.ok);
-      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true, incomingStyles: incoming.styles }));
+      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true, incomingStyles: incoming.styles, pending: meta.proposals.filter((p) => p.status === 'pending').length }));   // [hwpx-cowork] 2026-12-19 L1 pending — 영역 표지의 쪽 설정은 대기 제안이 없는 빈 문서에서만
       out.errors.push(...incoming.errors);   // 들여올 원본을 못 읽었으면 그 styles op 의 오류로(같은 호출의 format 이 '스타일이 없습니다'로만 실패하지 않게)
       if (trailNotes.length) out.notes.push(...trailNotes);
       if (borrowNotes.length) out.notes.push(...borrowNotes);
@@ -1237,7 +1312,8 @@ export const agentServiceMethods = {
       if (objectNotes.length) out.notes.push(...objectNotes);
       // [2026-12-09 지침 구조 §35] 금지문 대신 서버가 알린다: 대상 밖 수정·바뀐 수치·지우고 같은 글로 다시 넣은 문단(저장은 막지 않는다 — server/mcp2/edit-review.js)
       { let target = null; if (rid != null) { try { target = this._req(meta, rid)?.target || null; } catch { target = null; } }
-        out.notes.push(...reviewNotes(doc, parsed.ok, { target })); }
+        // [hwpx-cowork] 2026-12-19 L10 sourceDoc = insert_document 의 skill 묶음 예시(마스터 캐시의 읽기 전용 문서) — fill 의 통째 바꾸기가 없애는 글자 모양 조각을 센다(edit-review.js wholeEmphasis)
+        out.notes.push(...reviewNotes(doc, parsed.ok, { target, sourceDoc: (op) => (op?.resource ? this._layoutDocument({ id, meta }, String(op.attachment_id), op, { readOnly: true }) : null) })); }
       // 거두기 대상(같은 요청·같은 작성자·대기 — server/proposal-withdraw.js)과 메모·답글을 붙일 자리는 저장 전에 본다(만들기 흉내는 메모를 만들지 않는다)
       for (const s of out.steps) {
         if (s.kind === 'withdraw') {
@@ -1288,7 +1364,10 @@ export const agentServiceMethods = {
       // 2026-11-17(§10.4 나-7·나-9): 사본에서 제안을 만들고 이 요청의 앞선 대기 제안과 함께 반영해 본다 — 저장해도 실패할 op(failed)·반영에서 실패할 제안·쪽 수.
       // 한도를 넘으면 made 가 없고 예전 안내 글 그대로(server/page-estimate.js)
       // check: 모델이 일부러 묻는 검사라 긴 한도(server/page-estimate.js checkBudgetMs). 바꿈만이면 반영 충돌은 글 범위 검사가 끝까지 봤다 — 흉내는 쪽 수 몫
-      const est = await this.agentEstimate(id, { rid, steps: prep.steps, author, check: !!prep.check, formatCheck: true, keepBytes: !!drId, rawOps: drId ? memorableOps : null, dryRunId: drId });   // [hwpx-cowork] 2026-12-11 rawOps·dryRunId: 새로 생긴 거의 빈 쪽의 고치는 안(patch)
+      // [hwpx-cowork] 2026-12-21 C0 dry_run 한 호출 전체의 한도(server/page-estimate.js dryTotalMs — 감시·실행기 도구 한도 120초보다 짧게): 넘으면 그때까지의 결과 + 확인 못 한 op
+      const dryLim = estimateLimits(this.cfg);
+      const until = (_t0 ?? Date.now()) + (Number(dryLim.dryTotalMs) > 0 ? Number(dryLim.dryTotalMs) : 90000);
+      const est = await this.agentEstimate(id, { rid, steps: prep.steps, author, check: !!prep.check, formatCheck: true, keepBytes: !!drId, rawOps: drId ? memorableOps : null, dryRunId: drId, until });   // [hwpx-cowork] 2026-12-11 rawOps·dryRunId: 새로 생긴 거의 빈 쪽의 고치는 안(patch)
       const stopped = est.pages?.stopped;
       if (drId) {
         attachDryRunArtifacts(this, drId, {
@@ -1299,6 +1378,8 @@ export const agentServiceMethods = {
           applyFailed: est.pages?.apply_failed || [],
           // [hwpx-cowork] 2026-12-12 저장 때 같은 상태면 이 흉내 결과를 다시 쓴다(server/page-estimate.js _reusedEstimate — 서식 묶음은 저장 전 검사가 따로라 빼 둔다)
           reuse: est.reuse && !bundle && !est.pages?.skipped && !est.pages?.stopped ? { ...est.reuse, author, pages: structuredClone(est.pages) } : null,
+          // [hwpx-cowork] 2026-12-21 P3 흉내가 멈췄으면 그 판·까닭·한도를 적는다 — 같은 판의 사본 보기(pages·preview·dry 읽기)가 같은 흉내를 다시 하지 않게(_simulateDryRun)
+          simStop: est.pages?.stopped && est.pages?.stop_budget_ms != null && currentDocVersion != null ? { version: currentDocVersion, why: est.pages.stopped, budgetMs: est.pages.stop_budget_ms } : null,
         });
       }
       if (est.made != null) {
@@ -1312,17 +1393,37 @@ export const agentServiceMethods = {
       // 흉내가 중간에 멈췄을 때 만들기 검사를 다시 하는 것은 v3 만(2026-11-20 — v2 는 예전 그대로 걸리는 시간·응답)
       if (est.made == null || (stopped && prep.check)) {
         // 쪽 수 어림이 꺼졌거나 한도를 넘었으면 저장 전 검사(만들어 보기)만이라도 — 저장할 때 아무것도 저장되지 않을 op 를 미리 안다(2026-11-17 §10.4 나-4)
-        const pre = await this._agentPreflight(id, { rid, steps: prep.steps, author });
+        // [hwpx-cowork] 2026-12-21 C3 흉내가 만들기 단계를 끝까지 했으면(반영 중에 멈춤) 만들기 실패는 이미 모두 셌다 — 저장 전 검사를 다시 하지 않는다.
+        // 쪽 구성 제안(예시 넣기)의 미리 본 결과도 흉내가 만들 때 해 본 것을 쓰고(같은 문서 바이트·같은 op — _proposeCore 가 같은 editPageLayout 을 한다), 못 닿은 op 만 남은 시간 안에서
+        const reached = new Set(est.reached || []);
+        const seen = new Map((est.layouts || []).map(([op, labels, result]) => [op, { labels, result }]));
+        // 한 시점의 사본(문서 바이트·meta) 하나로 저장 전 검사·미리 보기를 한다 — 차례 사이에 다른 요청에 양보하는 동안 남이 문서를 바꿔도 이 검사 안은 한 판(C0)
+        const left = () => until - Date.now();
+        let view = est.created ? undefined : await this._previewSnap(id);   // undefined = 아직 안 잡음, null = 큰 문서(예전처럼 그때그때 읽는다)
+        const pre = est.created ? { failed: est.failed || [], reached: [...reached] } : await this._agentPreflight(id, { rid, steps: prep.steps, author, deadline: until - 3000, snap: view, partial: true });
         if (pre.failed.length) out.failed = pre.failed;
+        for (const i of pre.reached || []) reached.add(i);
+        for (const [op, labels, result] of pre.layouts || []) if (!seen.has(op)) seen.set(op, { labels, result });   // 저장 전 검사가 만들어 본 쪽 구성 제안도 같은 미리 보기다
         // [hwpx-cowork] 2026-12-13 op 하나 = 제안 하나인 넣기(뼈대·예시 범위 넣기·본보기 표 — solo_layout)도 사본에서 해 본다: 쪽 수 어림이 없을 때 fill 의 틀린 주소 같은
         // 오류를 저장 전에 알린다(예시 범위 넣기가 구조 묶음이던 때는 structure 미리 보기가 알렸다). 결과는 layout 에(뒤 글은 싣지 않는다)
-        const layout = [];
+        const layout = []; const unchecked = [];
         for (const st1 of prep.steps.filter((x) => x.kind === 'solo_layout')) {
           if (out.failed?.some((f) => f.op === st1.index)) continue;
-          try { const pv = await this.agentPreviewStructure(id, st1.ops, author); layout.push(dropEmpty({ op: st1.index, labels: pv.labels, result: pv.result })); }
+          if (seen.has(st1.index)) { const v = seen.get(st1.index); layout.push(dropEmpty({ op: st1.index, labels: v.labels, result: compactReports(v.result) })); continue; }
+          if (left() < 2000) { unchecked.push(st1.index); continue; }   // [hwpx-cowork] 2026-12-21 C0 한 호출 전체 한도 안에서만
+          await yieldLoop();   // [hwpx-cowork] 2026-12-21 C0 미리 보기 하나(예시 넣기 1초 남짓)마다 다른 요청에 차례를 준다
+          if (view === undefined) view = await this._previewSnap(id);
+          try { const pv = await this.agentPreviewStructure(id, st1.ops, author, view); layout.push(dropEmpty({ op: st1.index, labels: pv.labels, result: pv.result })); }
           catch (e) { if (!e?.code) throw e; (out.failed ||= []).push({ op: st1.index, error: `오류(${e.code}): ${e.message}` }); }
         }
         if (layout.length) out.layout = layout;
+        // 만들기도 미리 보기도 닿지 못한 op — 거절이 아니라 판단 자료(저장할 때 저장 전 검사가 다시 본다)
+        // 저장 전 검사가 시간 한도로 멈췄을 때만 만들어 보지 못한 op 를 센다(큰 문서로 건너뛴 검사는 예전처럼 알리지 않는다)
+        const timeCut = !est.created && pre.skipped != null && /시간/.test(String(pre.skipped));
+        const made1 = (s2) => ['proposals', 'structure', 'solo_layout', 'alternatives', 'chart', 'figure'].includes(s2.kind);
+        const notMade = timeCut ? prep.steps.filter(made1).flatMap((s2) => (s2.items ? s2.items.map((x) => x.index) : s2.indexes || [s2.index])).filter((i) => !reached.has(i)) : [];
+        const skippedOps = [...new Set([...unchecked, ...notMade])].sort((a, b) => a - b);
+        if (skippedOps.length) out.unchecked = { ops: opList(skippedOps), note: `dry_run 한 호출의 시간 한도(${Math.round((Number(dryLim.dryTotalMs) || 90000) / 1000)}초) 안에 만들어 보거나 미리 보지 못한 op — 저장할 때 저장 전 검사가 다시 본다` };
       }
       if (out.failed?.length) out.note += ' failed 의 op 가 있어 이대로 저장하면 아무것도 저장되지 않는다.';
       if (drId) {
@@ -1405,7 +1506,15 @@ export const agentServiceMethods = {
     for (const step of order) {
       const first = step.index ?? step.indexes?.[0] ?? step.items?.[0]?.index ?? 0;
       try {
-        if (stepNo++ > 0) await realign(step); else realignBody(step);
+        // [hwpx-cowork] 2026-12-21 C0 저장 단계 사이(예시 넣기 제안 하나 1초 남짓)에 다른 요청에 차례를 준다 — 그새 남이 문서를 바꾸면 아래 realign 이 주소를 옮기거나 GONE 으로 되돌린다(예전 그대로)
+        if (stepNo++ > 0) {
+          const vYield = this._metaView(id).version;
+          await yieldLoop();
+          // 쉬는 동안 남이 문서를 바꿨는데 문단 변화 이력으로 주소를 옮길 수 없으면 엉뚱한 문단에 저장하지 않고 이 호출을 거둔다(다시 읽고 내게)
+          const mNow = this._metaView(id);
+          if (mNow.version !== vYield && (trailBasis == null || !trailMapper(mNow, vYield))) throw new ServiceError('STALE', `저장하는 동안 다른 사람이 문서를 바꿨습니다(판 ${vYield} → ${mNow.version}) — 다시 읽고(read) 내세요`, 409);
+          await realign(step);
+        } else realignBody(step);
         if (step.kind === 'withdraw') {
           if (step.targets.length) pulled = (await this.withdrawProposals(id, rid, { pids: step.targets }, user, agent)).pids;
           withdrawn = { ops: step.indexes.length > 1 ? step.indexes : step.indexes[0], pids: pidRanges(pulled) || null, count: pulled.length };
@@ -1576,14 +1685,9 @@ export const agentServiceMethods = {
       : null;
     const snap = await this._read(id, async () => {
       const { doc, meta } = await this._load(id);
-      if (writing && (writing.plans.size || writing.check)) {
+      if (writing?.check) {
         const names = new Set(doc.formattingCatalog().styles.map((s) => s.name));
         this._engine(() => layoutWritingOps(doc, parsed.ok, writing, { hasStyle: (n) => names.has(n) }));
-      }
-      if (writing?.formatPlans?.length) {
-        const names = new Set(doc.formattingCatalog().styles.map((s) => s.name));
-        const fw = this._engine(() => formatWritingOps(doc, parsed.ok, writing.formatPlans, { hasStyle: (n) => names.has(n) }));
-        if (fw.errors.length) return { error: fw.errors[0].error };
       }
       if (parsed.ok.some((x) => x.name === 'table' || x.name === 'figure')) {
         this._engine(() => objectDefaultsOps(doc, parsed.ok, { skill: objectSkill, ...objectContext(doc, meta, rid, parsed.ok) }));
@@ -1591,12 +1695,17 @@ export const agentServiceMethods = {
       const earlier = rid == null ? [] : meta.proposals.filter((p) => p.rid === Number(rid) && p.type === 'page_layout' && p.status === 'pending')
         .flatMap((p) => (p.pageLayout?.ops || []).filter((op) => op.op === 'objects_to_body').map((op) => ({ pid: p.pid, at: op.at })));
       const incoming = this._incomingStyles(id, meta, parsed.ok);
-      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true, incomingStyles: incoming.styles }));
+      const out = this._engine(() => prepareOps(doc, parsed.ok, { earlier, textRanges: true, incomingStyles: incoming.styles, pending: meta.proposals.filter((p) => p.status === 'pending').length }));   // [hwpx-cowork] 2026-12-19 L1 pending — 영역 표지의 쪽 설정은 대기 제안이 없는 빈 문서에서만
       out.errors.push(...incoming.errors);
       if (out.errors.length) return { error: out.errors[0].error };
       return { version: meta.version, bytes: Buffer.from(docBytesSync(doc)), meta: structuredClone(meta), steps: out.steps, notes: out.notes };
     });
     if (snap.error) return { error: snap.error };
+    // [hwpx-cowork] 2026-12-21 P3 같은 판에서 이 dry_run 의 흉내가 이미 시간 한도로 멈췄고 이번 한도가 그보다 크지 않으면 다시 하지 않는다(같은 일·같은 한도 → 다시 멈춘다).
+    // 12-21 운영: 대기 337건 뒤 멈춘 patch dry_run 의 read(view='pages')가 같은 흉내를 75초 다시 해 PREVIEW_FAILED 였다. 판이 바뀌면 다시 해 본다
+    const simBudget = checkBudgetMs(estimateLimits(this.cfg), { steps: snap.steps });
+    const stop = entry.simStop;
+    if (stop && stop.version === snap.version && Number(stop.budgetMs) >= simBudget) return { appliedBytes: null, formatCheck: null, pages: entry.pages || null, applied: null, applyFailed: [], error: `${stop.why} — 같은 상태(문서 판 ${snap.version})에서 앞서 해 본 결과: 문서가 바뀌면 다시 해 본다. 저장한 뒤 보거나 영수증의 pages·apply_check 를 본다` };
     if (agencySkillOn()) {
       const unresolved = await this._resolveSkillRefs(id, snap.steps, snap.notes);
       if (unresolved.length) return { error: unresolved[0].error };
@@ -1607,12 +1716,13 @@ export const agentServiceMethods = {
       // [hwpx-cowork] 2026-12-14 평가 뒤 고침(B13) — 이미 저장한 dry_run 이면 그 저장이 만든 제안은 빼고(같은 ops 를 여기서 다시 만든다 — 두 번 반영 막기)
       skipPids: entry.committedAt != null ? (entry.committedPids || []) : null,
       // [hwpx-cowork] 2026-12-11 dry_run 과 같은 한도(일의 양만큼 — server/page-estimate.js checkBudgetMs). 예전 20초 고정은 긴 쓰기의 쪽 그림을 PREVIEW_FAILED 로 막았다
-      author: this.authorName(user, null), deadline: Date.now() + checkBudgetMs(estimateLimits(this.cfg), { steps: snap.steps }), checkCtx,
+      author: this.authorName(user, null), deadline: Date.now() + simBudget, checkCtx,
     });
     const fc = sim.check && !sim.abort ? { ...sim.check, basis: 'all_applied' } : null;
     if (entry.docVersion === snap.version && !sim.abort) {
-      attachDryRunArtifacts(this, entry.id, { appliedBytes: sim.after || null, formatCheck: fc, applied: sim.applied, applyFailed: sim.applyFailed || [] });
+      attachDryRunArtifacts(this, entry.id, { appliedBytes: sim.after || null, formatCheck: fc, applied: sim.applied, applyFailed: sim.applyFailed || [], simStop: null });
     }
+    if (sim.abort) attachDryRunArtifacts(this, entry.id, { simStop: { version: snap.version, why: sim.abort, budgetMs: simBudget } });   // [hwpx-cowork] 2026-12-21 P3 다시 해 본 흉내도 멈췄으면 적는다
     return { appliedBytes: sim.abort ? null : (sim.after || null), formatCheck: fc, pages: entry.pages || null, applied: sim.applied, applyFailed: sim.applyFailed || [], error: sim.abort || null };
   },
 
@@ -1821,18 +1931,16 @@ export const agentServiceMethods = {
     let needsAssigned = false;
     let attachments;
     for (const { index, name, op } of items) {
-      const refs = [op.import, op.look, op.like, op.writing, op.page_parts_from, op.outline_from];
+      // [hwpx-cowork] 2026-12-18 writing·notes_writing 은 받아 버리는 칸이라 세지 않는다(server/agency-writing.js resolveWritingOps)
+      const refs = [op.import, op.look, op.like, op.page_parts_from, op.outline_from];
       if (op.attachment_id || name === 'skeleton' || (name === 'figure' && op.image)) refs.push(op);
-      if (Array.isArray(op.paragraphs)) for (const row of op.paragraphs) if (row?.writing) refs.push(row.writing);
       for (const parts of [op.ops, op.edits]) {
         if (Array.isArray(parts)) for (const part of parts) if (part?.look) refs.push(part.look);
       }
+      if (readsAssignedSkill(name, op)) needsAssigned = true;   // 같은 판정 한 곳(위 readsAssignedSkill)
       for (const ref of refs) {
         if (!ref || typeof ref !== 'object') continue;
-        if (ref.attachment_id == null) {
-          if (!ref.kind && (ref.name || ref.role || ref.skeleton || ref === op.import || ref === op)) needsAssigned = true;
-          continue;
-        }
+        if (ref.attachment_id == null) continue;
         const aid = String(ref.attachment_id);
         if (!seen.has(aid)) {
           attachments ??= new Map((this._metaView(id)?.attachments || []).map(a => [String(a.aid), a]));
@@ -1882,7 +1990,9 @@ export const agentServiceMethods = {
     const bundle = (aid) => {
       if (!cache.has(aid)) cache.set(aid, (async () => {
         const { entry, bytes } = await this.getAttachment(id, aid);
-        return agencyBundle(entry, bytes);
+        const b = await agencyBundle(entry, bytes);
+        b.key = bundleKey(entry, bytes);   // [hwpx-cowork] 2026-12-19 뼈대 쪽 나눔 판정의 기억 열쇠(server/skeleton-lead.js)
+        return b;
       })());
       return cache.get(aid);
     };
@@ -2034,6 +2144,19 @@ export const agentServiceMethods = {
         if (op.op !== 'skeleton') continue;
         try { op.attachment_id = aidOf(op.attachment_id); op.resource = (await bundle(op.attachment_id)).skeleton(op.name).resource; }
         catch (e) { errors.push({ index: s.index, error: `ops[${s.index}] skeleton: 뼈대를 읽지 못했습니다 — ${e?.message || e}` }); continue; }
+        // [hwpx-cowork] 2026-12-19 L1 — 뼈대의 예시 범위 시작(manifest skeletons[].from, 예시 1 의 것만): new_section·page_setup 이 그 자리에 유효한 쪽 설정을 세운다(engine/page-layout.js skeletonAt)
+        delete op.source_from;
+        try { const meta = (await bundle(op.attachment_id)).skeleton(op.name).meta; if ((Number(meta?.example) || 1) === 1 && /^s\d+\/p\d+$/.test(String(meta?.from || ''))) op.source_from = String(meta.from); } catch { /* 모르면 예시 첫 문단 기준 */ }
+        // [hwpx-cowork] 2026-12-19 뼈대 첫 문단의 쪽 나눔이 예시 자리의 것이면(같은 꼴이 예시에서 쪽 중간에서도 시작) 빼고 넣는다 — 판정은 서버(예시 조판, 묶음마다 기억).
+        // page_break_before 를 준 op 는 그 뜻대로(true = 새 쪽, false = 늘 뺌). 판정이 실패해도 넣기는 막지 않는다(예전대로 뼈대 그대로)
+        delete op.lead_break;
+        if (op.page_break_before == null) {
+          try {
+            const b = await bundle(op.attachment_id); const sk = b.skeleton(op.name);
+            const d = await skeletonLeadDecision(this.cfg, b, sk.meta, sk.resource);
+            if (d?.drop) op.lead_break = { drop: true, starts: d.starts, of: d.of };
+          } catch { /* 판정 못 함 — 뼈대 그대로 */ }
+        }
         // [hwpx-cowork] 2026-12-04 뼈대 edits 안 {op:'look', look:{name}|{skeleton}} = 꼴 이름 → 꼴 JSON(attachment_id 를 생략하면 그 뼈대의 묶음 — 영등포 실측 TABLE_LOOK 2회)
         if (Array.isArray(op.edits) && op.edits.some((e) => (e?.ops || []).some((o) => o?.op === 'look' && o.look && !o.look.kind))) {
           let lookAt = '';   // [hwpx-cowork] 2026-12-11 오류 자리: 몇째 edits 의 몇째 ops 꼴인지
@@ -2067,22 +2190,22 @@ export const agentServiceMethods = {
    * 만들 제안이 없거나(메모·답글·거두기만) 문서가 크거나 시간 한도를 넘으면 건너뛴다 — 그때는 저장 단계 실패를 되돌림(_agentRollback)이 맡는다.
    * 비용: 사본 직렬화·읽기(10쪽 연습 보고서 9ms) + 제안 만들기(그림은 72dpi 로 그린다)
    */
-  async _agentPreflight(id, { rid, steps, author, bundle = false }) {
+  // [hwpx-cowork] 2026-12-21 C0 deadline(절대 시각 ms — 한 호출 전체 한도 안), snap(이미 잡은 사본 — _previewSnap)
+  // partial(dry_run 의 뒤처리만): 시간 한도로 멈췄어도 그때까지 만들어 본 op 의 실패를 돌려준다 — 저장 길은 예전처럼(멈추면 실패 없음 → 저장 단계가 되돌림)
+  async _agentPreflight(id, { rid, steps, author, bundle = false, deadline = null, snap: given = null, partial = false }) {
     if (!steps.some((s) => ['proposals', 'structure', 'alternatives', 'chart', 'figure'].includes(s.kind))) return { failed: [] };
+    if (deadline != null && deadline - Date.now() < 500) return { failed: [], skipped: '시간 한도' };
     try {
-      const snap = await this._read(id, async () => {
-        const { doc, meta } = await this._load(id);
-        const chars = (doc.header?.xml?.length || 0) + doc.sections.reduce((n, s) => n + s.xml.length, 0);
-        if (chars > PREFLIGHT_MAX_CHARS) return null;
-        return { bytes: docBytesSync(doc), meta: structuredClone(meta) };
-      });
+      const snap = given ? { bytes: given.bytes, meta: structuredClone(given.meta) } : await this._previewSnap(id);
       if (!snap) return { failed: [], skipped: 'big' };
       // [hwpx-cowork] 2026-12-10 서식 묶음: 만들기에 더해 이 호출의 제안만 차례대로 반영해 본다(묶음째 반영이 될지 — 시간 한도는 dry_run·완료 막기의 반영 검사와 같다,
       // server/page-estimate.js estimateLimits checkBudgetMs — 30ms 마다 물러나며 돈다)
       const lim = estimateLimits(this.cfg);
-      const sim = await this._simulateAll(id, { ...snap, rid: rid != null ? Number(rid) : null, pids: [], steps, author, deadline: Date.now() + (bundle ? Math.max(lim.budgetMs, lim.checkBudgetMs || 0) : PREFLIGHT_MS), createOnly: !bundle, onlyMade: bundle });
-      if (sim.abort) return { failed: [], skipped: sim.abort, ...(bundle && sim.applyFailed?.length ? { applyFailed: sim.applyFailed } : {}) };
-      return { failed: sim.failed, ...(bundle && sim.applyFailed?.length ? { applyFailed: sim.applyFailed } : {}) };
+      const own = Date.now() + (bundle ? Math.max(lim.budgetMs, lim.checkBudgetMs || 0) : PREFLIGHT_MS);
+      const sim = await this._simulateAll(id, { bytes: snap.bytes, meta: snap.meta, rid: rid != null ? Number(rid) : null, pids: [], steps, author, deadline: deadline != null ? Math.min(own, deadline) : own, createOnly: !bundle, onlyMade: bundle });
+      // [hwpx-cowork] 2026-12-21 C0 dry_run 뒤처리(partial)는 멈췄어도 그때까지 만들어 본 op 의 실패를 알린다(같은 만들기라 저장 때도 실패한다), reached = 만들어 본 op
+      if (sim.abort) return { failed: partial && !bundle ? sim.failed : [], reached: sim.reached || [], layouts: sim.layouts || [], skipped: sim.abort, ...(bundle && sim.applyFailed?.length ? { applyFailed: sim.applyFailed } : {}) };
+      return { failed: sim.failed, reached: sim.reached || [], layouts: sim.layouts || [], ...(bundle && sim.applyFailed?.length ? { applyFailed: sim.applyFailed } : {}) };
     } catch (e) {
       // 검사는 덤이다 — 검사가 깨져도 저장은 되돌림으로 지킨다
       console.error('[저장 전 검사]', e?.stack || e);

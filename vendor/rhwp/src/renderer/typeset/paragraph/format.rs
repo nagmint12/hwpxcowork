@@ -89,19 +89,42 @@ pub(in crate::renderer::typeset) fn format_paragraph_for_flow_with_storage<
     // `lineseg` 를 그대로 쓰므로 여기서 또 더하면 이중 가산이 되어, 분할 표 꼬리가 페이지를
     // 단독 점유하고 뒤 본문이 밀린다(#2373 핀: 한글 2022 정답지 4쪽 ↔ 가산 시 5쪽).
     // 다시 조판해야 하는 문단(붙여넣기·생성계)에서만 이 몫이 실제로 빠져 있다.
+    //
+    // [hwpx-cowork] 2026-12-18 더하는 것은 **줄 상자가 담지 않은 여백 몫**만이다. 위 경고를 쓸 때의 합성 줄은 표 본체 높이였지만,
+    // 지금 합성 줄은 표 + 바깥 여백을 줄 높이로 담기도 한다(#8507 — 개체만 든 문단·인라인 틀 투영이 쓰는
+    // `inline_control_occupied_size_hwp*`). 그 줄에 여백을 또 더하면 예산이 여백만큼 커져 뒤 문단이 그만큼 내려간다 — 한/글 2022:
+    // 기관 서식 실험 28 결과 문서 문단 14·28(글자처럼 1×1 표 36911×2248, 바깥 여백 141×2, 175%·14pt) 줄 2530/1052, 다음 문단 =
+    // 표 줄 + 2530 + 1052(엔진 종전 + 282 — 그 쪽 뒤 문단 모두 아래로). 몫 = clamp(차지 상자 − 그 표의 줄 높이, 0, 여백):
+    // 본체만 담은 줄(`tac_table_host_line_metrics`)은 종전처럼 여백 전부, 표의 줄을 못 찾으면 종전대로 여백 전부.
     let tac_outer_margin_v_px: f64 = if crate::renderer::para_has_no_stored_line_segs(para) {
-        para.controls
-            .iter()
-            .filter_map(|ctrl| match ctrl {
-                Control::Table(t) if t.common.treat_as_char => {
-                    Some(crate::renderer::hwpunit_to_px(
-                        i32::from(t.common.margin.top) + i32::from(t.common.margin.bottom),
-                        ctx.dpi(),
-                    ))
-                }
-                _ => None,
-            })
-            .fold(0.0f64, f64::max)
+        let mut outside = 0.0f64;
+        for (control_index, ctrl) in para.controls.iter().enumerate() {
+            let Control::Table(t) = ctrl else { continue };
+            if !t.common.treat_as_char {
+                continue;
+            }
+            let margin = crate::renderer::hwpunit_to_px(
+                i32::from(t.common.margin.top) + i32::from(t.common.margin.bottom),
+                ctx.dpi(),
+            );
+            let occupied = crate::renderer::composer::inline_control_occupied_size_hwp_with_storage(
+                ctrl,
+                styles,
+                ctx.dpi(),
+                storage,
+            )?
+            .map(|(_, height)| crate::renderer::hwpunit_to_px(height, ctx.dpi()));
+            let line = (line_heights.len() == para.line_segs.len())
+                .then(|| crate::renderer::composer::control_slot_line_index(para, control_index))
+                .flatten()
+                .and_then(|line_index| line_heights.get(line_index).copied());
+            let not_in_line = match (occupied, line) {
+                (Some(occupied), Some(line)) => (occupied - line).clamp(0.0, margin),
+                _ => margin,
+            };
+            outside = outside.max(not_in_line);
+        }
+        outside
     } else {
         0.0
     };
@@ -843,6 +866,8 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
 
 /// [hwpx-cowork] 2026-11-30 mwoip 첫 갈림: 줄 `line_idx` 의 원시 범위(이 줄 `text_start` ~ 다음 줄 `text_start`)에
 /// 폭 0 줄 항목 부호가 있는가(`composer::control_is_zero_width_line_item`).
+/// [hwpx-cowork] 2026-12-19 머리말·꼬리말 정의 부호도 — 줄 짓기(`line_build/reflow.rs`)가 그 부호만 든 줄을 따로 두므로 그 줄을
+/// 안내 줄로 접지 않는다(`composer::control_is_row_marker`, 한/글 2022 실측 e2tacctl-wide: 부호 줄 1100 + 880 뒤 표 줄).
 fn line_owns_page_marker(para: &Paragraph, comp: &ComposedParagraph, line_idx: usize) -> bool {
     let (Some(start), Some(end)) = (
         para.line_segs.get(line_idx).map(|seg| seg.text_start),
@@ -874,7 +899,7 @@ fn line_owns_page_marker(para: &Paragraph, comp: &ComposedParagraph, line_idx: u
         return para.controls.iter().enumerate().any(|(index, control)| {
             index < next_owned
                 && owned_before.is_none_or(|before| index > before)
-                && crate::renderer::composer::control_is_zero_width_line_item(control)
+                && crate::renderer::composer::control_is_row_marker(control)
         });
     };
     end > start
@@ -885,6 +910,6 @@ fn line_owns_page_marker(para: &Paragraph, comp: &ComposedParagraph, line_idx: u
             .any(|(control, position)| {
                 position >= start
                     && position < end
-                    && crate::renderer::composer::control_is_zero_width_line_item(control)
+                    && crate::renderer::composer::control_is_row_marker(control)
             })
 }

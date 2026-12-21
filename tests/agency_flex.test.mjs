@@ -5,18 +5,26 @@ import { connectV3 } from './helpers/mcp3.mjs';
 import { startServer, uploadDoc } from './helpers/server.mjs';
 import { makeAgency, loadDoc } from './helpers/agency-fixtures.mjs';
 import { docBytesSync } from '../engine/toc.js';
+import { defineStyle, styleDefinitions, formatParagraphs } from '../engine/formatting.js';
 import { leftoverKinds } from '../engine/agency/leftover.js';
 import { pageParas } from '../server/mcp2/page-facts.js';
 import { AGENCY_BUILTIN_SKILLS } from '../server/chat-skills.js';
 import { skillGuide } from '../server/agency-skill.js';
 
 const blank = fs.readFileSync(new URL('../server/templates/blank.hwpx', import.meta.url));
-function example(lines) {
+function example(lines, styled = null) {
   const doc = loadDoc(blank);
   doc.insertFinalParagraphsAfter(0, 0, lines);
   if (doc.changes().length) doc.acceptAll();
+  // [hwpx-cowork] 2026-12-18 styled = { 스타일 이름: 문단 주소 } — 그 이름의 스타일을 만들어 입힌다(점검이 어느 판의 역할 이름을 쓰는지 보려고)
+  for (const [name, ref] of Object.entries(styled || {})) {
+    defineStyle(doc, { name, format: { char: { sizePt: 11 } } });
+    formatParagraphs(doc, [ref], { styleId: styleDefinitions(doc).find((x) => x.name === name).id });
+  }
   return Buffer.from(docBytesSync(doc));
 }
+// [hwpx-cowork] 2026-12-18 지정 서식의 역할 밖 글 문단(no_role) 주소 — '남은 틀 글' 갈래를 뺀 뒤(server/format-check.js) 점검이 지정 skill 을 쓰는지는 이것으로 본다
+const noRoleRefs = (items) => items.filter((i) => i.kind === 'no_role').flatMap((i) => (i.text || '').match(/s\d+\/p\d+/g) || []);
 async function setup(t) {
   const s = await startServer({ ai: 'mock', config: { experiments: { agencySkill: true }, tutorial: { enabled: false } } });
   t.after(() => s.stop());
@@ -110,11 +118,11 @@ test('예시와 다른 문서에 지정한 직후에도 묶음 첨부를 만들�
   const base = '/api/docs/' + target.id;
   await api(base + '/agency-skill', { method: 'PUT', body: { sid: saved.skills[0].skill.id } });
   const before = await api(base + '/attachments');
-  const check = async () => (await m.read(target.id, { view: 'check' })).items.filter(i => ['guide', 'placeholder'].includes(i.kind)).map(i => i.ref);
-  assert.deepEqual(await check(), ['s0/p1', 's0/p2', 's0/p4']);
+  const check = async () => noRoleRefs((await m.read(target.id, { view: 'check' })).items);
+  assert.deepEqual(await check(), ['s0/p1', 's0/p2', 's0/p3', 's0/p4', 's0/p5'], '지정 서식의 역할로 점검한다(묶음 첨부 없이)');
   assert.deepEqual(await api(base + '/attachments'), before);
   await m.read(target.id, { view: 'frame' });
-  assert.deepEqual(await check(), ['s0/p1', 's0/p2', 's0/p4']);
+  assert.deepEqual(await check(), ['s0/p1', 's0/p2', 's0/p3', 's0/p4', 's0/p5']);
 });
 
 test('최신판의 입력 칸과 부분 채우기, 여러 줄, 빈 자리 및 원본 보존', { timeout: 120000 }, async t => {
@@ -218,7 +226,7 @@ test('이전 묶음이 붙은 문서도 새 요청이 오기 전에 최신 틀�
   const { m, api, upload } = await setup(t);
   const lines = ['사업명을 작성할 것', '사업명을 기재해 주세요', '담당자 ○○○', '예산 ○○○원'];
   const ex = await upload(example(lines), '학습 예시');
-  const target = await upload(example(lines), '활용 문서');
+  const target = await upload(example(lines, { '새 자료': 's0/p3' }), '활용 문서');   // s0/p3 = 2판의 역할 스타일 이름
   const base = '/api/docs/' + target.id;
   const save = async (label, keep, sid) => {
     const res = await m.edit(ex.id, [{ ...(sid ? { op: 'skill_update', skill: sid } : { op: 'skill_save', name: '사업 양식' }), instructions: '## 안내\n' + label,
@@ -230,19 +238,20 @@ test('이전 묶음이 붙은 문서도 새 요청이 오기 전에 최신 틀�
   const first = await m.edit(target.id, [{ op: 'skill_assign', skill: sid }]);
   const aid = first.skills[0].attachment_id;
   assert.ok(aid);
-  const check = async () => (await m.read(target.id, { view: 'check' })).items.filter(i => i.kind === 'placeholder').map(i => i.ref);
+  // 1판 역할 = '첫 자료' → s0/p3('새 자료')도 역할 밖 · 2판 역할 = '새 자료' → s0/p3 은 역할(점검이 최신 판을 쓰는지)
+  const check = async () => noRoleRefs((await m.read(target.id, { view: 'check' })).items).includes('s0/p3') ? '1판' : '2판';
   const frame = async () => (await m.read(target.id, { view: 'frame' })).basis.observed;
   assert.equal(await frame(), '첫 자료');
-  assert.deepEqual(await check(), ['s0/p4']);
+  assert.equal(await check(), '1판');
   assert.equal(await save('새 자료', lines[3], sid), sid);
   const before = await api(base + '/attachments');
   assert.equal((await api(base + '/agency-skill')).skill.version, 2);
-  assert.deepEqual(await check(), ['s0/p3']);
+  assert.equal(await check(), '2판');
   assert.deepEqual(await api(base + '/attachments'), before);
   const stale = await m.edit(target.id, [{ op: 'styles', import: { attachment_id: aid, resource: 'agency/example.hwpx' }, apply_now: true }]);
   assert.match(JSON.stringify(stale.failed), /이전 판/);
   assert.equal(await frame(), '새 자료');
-  assert.deepEqual(await check(), ['s0/p3']);
+  assert.equal(await check(), '2판');
   const after = await api(base + '/attachments');
   assert.notDeepEqual(after, before);
   assert.equal(await frame(), '새 자료');

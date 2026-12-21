@@ -9,23 +9,26 @@ import { state, api, toast, toastError, fmt } from './util.js';
 import { AdminCreditsPanel } from './admin-credits.js';
 import { PAGES_HOST } from './pages-host.js';
 
-// 연결 고르기: 연결 방식·제공자와 처음 넣어 둘 모델(API는 API 모델 목록의 ID)·추론 강도. 첫 항목이 기본
+// 연결 고르기: 연결 방식·제공자·추론 강도. 첫 항목이 기본
+// [hwpx-cowork 2026-12-21] 모델 ID 는 코드에 두지 않는다(사용자 지시 '하드코딩 목록이 아예 없도록 하고 목록을 받아서 제시') —
+// [모델 목록 받기]가 넣은 키(또는 같은 곳의 저장된 키)로 그 키의 모델 목록을 받아 보여 주고, 사람이 고른다(POST /api/me/ai/models — 저장하지 않음)
 export const PERSONAL_AI_CHOICES = [
-  { id: 'baze-openai', label: 'API · GPT 모델', group: 'gateway', gateway: 'baze', provider: 'openai', model: 'gpt-6.1-sol', effort: 'medium' },
-  { id: 'baze-anthropic', label: 'API · Claude 모델', group: 'gateway', gateway: 'baze', provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium' },
-  { id: 'baze-gemini', label: 'API · Gemini 모델', group: 'gateway', gateway: 'baze', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'medium' },
-  { id: 'direct-openai', label: 'OpenAI API 직접', group: 'direct', gateway: 'direct', provider: 'openai', model: '', effort: 'medium' },
-  { id: 'direct-anthropic', label: 'Claude API 직접', group: 'direct', gateway: 'direct', provider: 'anthropic', model: '', effort: 'medium' },
-  { id: 'direct-gemini', label: 'Gemini API 직접', group: 'direct', gateway: 'direct', provider: 'gemini', model: '', effort: 'medium' },
-  { id: 'local-openai', label: '로컬 AI · OpenAI 호환 API', group: 'direct', gateway: 'local', provider: 'openai', baseUrl: 'http://localhost:1234/v1', model: '', effort: '' },
+  { id: 'baze-openai', label: 'API · GPT 모델', group: 'gateway', gateway: 'baze', provider: 'openai', effort: 'medium' },
+  { id: 'baze-anthropic', label: 'API · Claude 모델', group: 'gateway', gateway: 'baze', provider: 'anthropic', effort: 'medium' },
+  { id: 'baze-gemini', label: 'API · Gemini 모델', group: 'gateway', gateway: 'baze', provider: 'gemini', effort: 'medium' },
+  { id: 'direct-openai', label: 'OpenAI API 직접', group: 'direct', gateway: 'direct', provider: 'openai', effort: 'medium' },
+  { id: 'direct-anthropic', label: 'Claude API 직접', group: 'direct', gateway: 'direct', provider: 'anthropic', effort: 'medium' },
+  { id: 'direct-gemini', label: 'Gemini API 직접', group: 'direct', gateway: 'direct', provider: 'gemini', effort: 'medium' },
+  { id: 'local-openai', label: '로컬 AI · OpenAI 호환 API', group: 'direct', gateway: 'local', provider: 'openai', baseUrl: 'http://localhost:1234/v1', effort: '' },
 ];
 const choiceOf = (s) => PERSONAL_AI_CHOICES.find((c) => c.gateway === s?.gateway && c.provider === s?.provider) || PERSONAL_AI_CHOICES[0];
+const CUSTOM = '__custom__';   // 모델 칸의 '직접 입력…'
 
 export const PersonalAiPanel = {
   components: { AdminCreditsPanel },
   // 체험 계정(config.tutorial)이 관리자가 공유한 키를 쓰면(shared) 등록 칸 대신 한 줄만 — 남의 키를 지우거나 확인하는 단추를 보이지 않는다
   template: `<p v-if="st.shared" class="muted personal-ai-shared" data-testid="personal-ai-shared" title="체험 계정은 관리자가 공유한 API로만 요청을 처리합니다">AI: {{ st.active ? '관리자가 공유한 API · ' + sharedLabel : '체험용 관리자 API 연결 필요' }}</p>
-  <details v-else class="personal-ai lib-ai-card" data-testid="personal-ai">
+  <details v-else class="personal-ai lib-ai-card" data-testid="personal-ai" @toggle="onToggle">
     <summary><span class="lib-ai-card-title">내 AI 키</span><span class="lib-ai-card-state" :class="{ off: !st.configured }">{{ summary }}</span>
       <span class="lib-ai-card-desc" title="기본은 내 PC의 Codex·Claude Code·Gemini CLI·Antigravity(구독 — 추가 비용 없음)입니다. 내 AI 키는 사용료가 따로 듭니다">선택 · 사용료 별도 — PC를 켜 두기 어려울 때 서버가 내 키로 바로 처리합니다</span></summary>
     <p class="muted">기본은 <b>내 PC의 Codex·Claude Code·Gemini CLI·Antigravity</b>(구독 — 추가 비용 없음)입니다. 그 PC를 켜 두기 어려우면 <b>API·제공업체 API 키 또는 로컬 AI 주소</b>를 등록해 서버가 바로 처리하게 할 수 있습니다. API는 크레딧이 차감되고 제공업체 API는 해당 요금이 적용됩니다. 키는 서버에 암호로 잠가 보관하며 다시 보여 주지 않습니다.</p>
@@ -33,14 +36,19 @@ export const PersonalAiPanel = {
     <div v-else class="pai-form">
       <label>연결<select v-model="f.choice" @change="pick" aria-label="AI 연결 방식"><optgroup label="API"><option v-for="c in gatewayChoices" :key="c.id" :value="c.id">{{ c.label }}</option></optgroup><optgroup label="제공업체·로컬 API 직접"><option v-for="c in directChoices" :key="c.id" :value="c.id">{{ c.label }}</option></optgroup></select></label>
       <label v-if="current.gateway === 'local'">로컬 API 주소<input v-model.trim="f.baseUrl" placeholder="http://localhost:1234/v1" spellcheck="false" autocomplete="off" aria-label="로컬 API 주소"/></label>
-      <label>모델 ID<span class="pai-model"><input v-model.trim="f.model" list="pai-model-list" :placeholder="current.gateway === 'local' ? '예: qwen/qwen3.8-27b' : current.gateway === 'baze' ? '예: gpt-6.1-sol (API 모델 목록의 ID)' : '제공업체에서 확인한 모델 ID'" spellcheck="false" autocomplete="off" aria-label="모델 ID"/>
-        <button v-if="st.configured" type="button" class="small" :disabled="busy" data-testid="personal-ai-models" title="저장한 키로 쓸 수 있는 모델 목록을 받아 옵니다(목록 조회만 — 사용료 없음)" @click="loadModels">목록</button></span>
-        <datalist id="pai-model-list"><option v-for="m in models" :key="m.id" :value="m.id">{{ m.label || m.id }}</option></datalist></label>
+      <label class="pai-model-field">모델<span class="pai-model"><select v-if="models.length && !typing" :value="f.model" aria-label="모델" data-testid="personal-ai-model-select" @change="pickModel($event.target.value)">
+          <option value="" disabled>모델을 고르세요 ({{ models.length }}개)</option>
+          <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label ? m.label + ' — ' + m.id : m.id }}</option>
+          <option v-if="f.model && !models.some((m) => m.id === f.model)" :value="f.model">{{ f.model }}</option>
+          <option :value="CUSTOM">직접 입력…</option>
+        </select>
+        <input v-else v-model.trim="f.model" :placeholder="canList ? '[모델 목록 받기]로 고르거나 모델 ID 입력' : 'API 키를 넣고 [모델 목록 받기]'" spellcheck="false" autocomplete="off" aria-label="모델 ID"/>
+        <button type="button" class="small" :disabled="busy || !canList" data-testid="personal-ai-models" :title="canList ? '이 키로 쓸 수 있는 모델 목록을 받아 옵니다(목록 조회만 — 사용료 없음, 저장하지 않음)' : 'API 키를 먼저 넣으세요'" @click="loadModels()">모델 목록 받기</button></span></label>
       <label v-if="current.gateway === 'direct' && current.provider === 'anthropic'" title="sk-ant-usr-·sk-ant-svc 로 시작하는 키는 Console → Settings → Workspaces 의 ID가 필요합니다. 일반 키(sk-ant-api…)는 비워 두세요">워크스페이스 ID<input v-model.trim="f.workspaceId" placeholder="wrkspc_… (계정·서비스 계정 키만)" spellcheck="false" autocomplete="off" aria-label="워크스페이스 ID"/></label>
       <label>추론 강도<select v-model="f.effort" aria-label="추론 강도"><option value="">모델 기본값</option><option v-for="e in EFFORTS" :key="e" :value="e">{{ e }}</option></select></label>
       <label>{{ current.gateway === 'local' ? 'API 키(선택)' : 'API 키' }}<input v-model="f.key" type="password" :placeholder="current.gateway === 'local' ? (st.gateway === 'local' && st.keyHint ? '바꿀 때만 입력 (지금 ' + st.keyHint + ')' : '키가 없는 로컬 서버는 비워 두세요') : st.configured && st.gateway === current.gateway && st.keyHint ? '바꿀 때만 입력 (지금 ' + st.keyHint + ')' : (current.gateway === 'baze' ? 'API 제공업체에서 발급한 키' : '제공업체 API 키')" autocomplete="new-password" spellcheck="false" aria-label="API 키"/></label>
     </div>
-    <p v-if="current.gateway === 'local' && !pagesHost" class="muted">localhost는 이 웹 서비스의 서버가 실행되는 PC입니다. 같은 PC의 LM Studio 등에서 OpenAI 호환 API 서버를 켜 두세요. 별도 개인 실행기는 필요 없습니다. 모델 ID를 저장한 뒤 목록·연결 확인을 사용할 수 있습니다.</p>
+    <p v-if="current.gateway === 'local' && !pagesHost" class="muted">localhost는 이 웹 서비스의 서버가 실행되는 PC입니다. 같은 PC의 LM Studio 등에서 OpenAI 호환 API 서버를 켜 두세요. 별도 개인 실행기는 필요 없습니다. [모델 목록 받기]로 그 서버의 모델을 받아 고릅니다.</p>
     <div class="row pai-actions">
       <button v-if="!pagesHost" class="primary small" :disabled="busy" @click="save" data-testid="personal-ai-save">저장</button>
       <button class="small" v-if="st.configured" :disabled="busy" @click="check" data-testid="personal-ai-check">연결 확인</button>
@@ -55,18 +63,37 @@ export const PersonalAiPanel = {
   setup() {
     const st = computed(() => state.me?.personalAi || { configured: false });
     const first = choiceOf(st.value);
-    const f = reactive({ choice: first.id, baseUrl: st.value.baseUrl || first.baseUrl || '', model: st.value.model || first.model, effort: st.value.configured ? (st.value.effort || '') : first.effort, key: '', workspaceId: st.value.anthropicWorkspaceId || '' });
+    const f = reactive({ choice: first.id, baseUrl: st.value.baseUrl || first.baseUrl || '', model: st.value.model || '', effort: st.value.configured ? (st.value.effort || '') : first.effort, key: '', workspaceId: st.value.anthropicWorkspaceId || '' });
     const current = computed(() => PERSONAL_AI_CHOICES.find((c) => c.id === f.choice) || PERSONAL_AI_CHOICES[0]);
     const busy = ref(false);
     const models = ref([]);
-    async function loadModels() {
-      busy.value = true;
-      try { models.value = (await api('/api/me/ai/models')).models || []; toast(models.value.length ? `모델 ${models.value.length}개 — 모델 ID 칸에서 고르세요` : '받은 모델이 없습니다'); }
-      catch (e) { toastError(e, '모델 목록을 받지 못했습니다: '); } finally { busy.value = false; }
+    const typing = ref(false);   // 목록에 없는 ID 를 직접 넣는 중
+    // 넣은 키 없이 목록을 받을 수 있나: 로컬, 또는 저장된 키를 같은 곳으로 보낼 때(서버 personal-ai.js normalize 의 sameDestination 과 같게)
+    const sameDestination = computed(() => {
+      const s = st.value; const c = current.value;
+      if (!s.configured) return false;
+      return s.gateway === 'baze' ? c.gateway === 'baze' : s.gateway === c.gateway && s.provider === c.provider && (c.gateway !== 'local' || (s.baseUrl || '') === (f.baseUrl || ''));
+    });
+    const canList = computed(() => current.value.gateway === 'local' || !!f.key.trim() || sameDestination.value);
+    function listBody() {
+      const c = current.value;
+      return { gateway: c.gateway, provider: c.provider, ...(c.gateway === 'local' ? { baseUrl: f.baseUrl } : {}), ...(c.gateway === 'direct' && c.provider === 'anthropic' ? { anthropicWorkspaceId: f.workspaceId || null } : {}), ...(f.key.trim() ? { key: f.key.trim() } : {}) };
     }
+    async function loadModels({ quiet = false } = {}) {
+      busy.value = true;
+      try {
+        models.value = (await api('/api/me/ai/models', { method: 'POST', body: listBody() })).models || [];
+        typing.value = false;
+        if (!quiet) toast(models.value.length ? `모델 ${models.value.length}개 — 모델 칸에서 고르세요` : '받은 모델이 없습니다');
+      }
+      catch (e) { if (!quiet) toastError(e, '모델 목록을 받지 못했습니다: '); } finally { busy.value = false; }
+    }
+    function pickModel(value) { if (value === CUSTOM) { typing.value = true; return; } f.model = value; }
+    // 펼칠 때 저장된 키로 목록을 한 번 받아 둔다(목록 조회만 — 사용료 없음)
+    function onToggle(e) { if (e.target.open && !models.value.length && sameDestination.value && st.value.active && !PAGES_HOST) loadModels({ quiet: true }); }
     const summary = computed(() => (st.value.configured ? `${choiceOf(st.value).label} · ${st.value.model}${st.value.keyHint ? ' · 키 ' + st.value.keyHint : ''}` : '등록 안 됨'));
     const sharedLabel = computed(() => `${choiceOf(st.value).label} · ${st.value.model || ''}`);
-    function pick() { f.model = current.value.model; f.effort = current.value.effort; f.baseUrl = current.value.baseUrl || ''; f.key = ''; models.value = []; }
+    function pick() { f.model = ''; f.effort = current.value.effort; f.baseUrl = current.value.baseUrl || ''; f.key = ''; models.value = []; typing.value = false; if (sameDestination.value) { f.model = st.value.model || ''; if (st.value.active) loadModels({ quiet: true }); } }
     function apply(view) { if (state.me && view) state.me.personalAi = view; }
     async function run(call, done) {
       busy.value = true;
@@ -87,15 +114,15 @@ export const PersonalAiPanel = {
     const remove = () => { if (confirm('등록한 내 AI 키를 서버에서 지울까요?')) run(() => api('/api/me/ai', { method: 'DELETE' }), '내 AI 키를 지웠습니다'); };
     // GitHub 페이지에 끼워 연 화면(web/pages-host.js)에서는 키를 저장하지 않는다 — 서버 주소로 직접 열어 저장한다(2026-11-18)
     const serverUrl = location.origin + '/';
-    return { pagesHost: PAGES_HOST, serverUrl, st, f, current, busy, summary, sharedLabel, models, loadModels, EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'], choices: PERSONAL_AI_CHOICES, gatewayChoices: PERSONAL_AI_CHOICES.filter((c) => c.group === 'gateway'), directChoices: PERSONAL_AI_CHOICES.filter((c) => c.group === 'direct'), pick, save, check, remove };
+    return { pagesHost: PAGES_HOST, serverUrl, st, f, current, busy, summary, sharedLabel, models, typing, canList, loadModels, pickModel, onToggle, CUSTOM, EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'], choices: PERSONAL_AI_CHOICES, gatewayChoices: PERSONAL_AI_CHOICES.filter((c) => c.group === 'gateway'), directChoices: PERSONAL_AI_CHOICES.filter((c) => c.group === 'direct'), pick, save, check, remove };
   },
 };
 
 // 연결별 모델·추론 강도(server/ai-run.js, 2026-10-31) — 내 PC 의 실행기·채널 에이전트가 쓸 모델과 추론 강도를 웹에서 정한다.
 // 실행기(Codex·Claude Code·Gemini CLI·Antigravity·개인 API)는 요청마다 이 값을 읽고, 직접 띄운 Claude Code 채널은 다음에 띄울 때부터 쓴다.
-// 모델 목록은 실행기가 켜질 때 알려 준 것(Codex 는 codex debug models), Claude Code 는 기본 목록. 목록에 없는 ID 는 직접 입력.
+// 모델 목록은 실행기가 켜질 때·30분마다 알려 준 것만(Codex codex debug models · Claude Code 첫 인사의 모델 목록 · Gemini CLI ACP · Antigravity agy models · API 실행기 그 키의 목록).
+// 2026-12-21 코드에 박아 둔 목록은 없앴다(사용자 지시) — 실행기를 켜기 전에는 목록이 비고, 목록에 없는 ID 는 직접 입력.
 // ChatGPT·Claude 웹 대화처럼 앱이 모델을 고르는 연결은 서버가 바꿀 수 없다(마지막 줄 안내).
-const CUSTOM = '__custom__';
 export const AiRunPanel = {
   template: `<details class="personal-ai ai-run lib-ai-card" data-testid="ai-run" @toggle="onToggle">
     <summary><span class="lib-ai-card-title">AI 모델·추론 강도</span><span class="lib-ai-card-state" v-if="summary">{{ summary }}</span>
@@ -161,8 +188,8 @@ export const AiRunPanel = {
         toast(k.applies === 'launch' ? `${k.label}: 저장했습니다 — 다음에 띄울 때부터` : `${k.label}: 저장했습니다 — 다음 요청부터${k.launchNote ? ` · ${k.launchNote}` : ''}`);
       } catch (e) { toastError(e, '저장하지 못했습니다: '); await load(); }
     }
-    const srcLabel = (k) => (k.modelsFrom === 'reported' ? `목록 ${fmt(k.modelsAt)}` : k.modelsFrom === 'builtin' ? '기본 목록' : '');
-    const srcTip = (k) => (k.modelsFrom === 'reported' ? '실행기가 이 계정으로 쓸 수 있다고 알려 준 목록(켤 때와 30분마다 다시 읽음)' : k.modelsFrom === 'builtin' ? '알려진 모델 목록 — "최신 (자동)" 별칭은 그 PC 의 Claude Code 가 아는 가장 새 모델을 씁니다' : `실행기를 켜면 쓸 수 있는 모델 목록이 여기에 들어옵니다${k.start ? ` — 켜기: ${k.start}` : ''}`);
+    const srcLabel = (k) => (k.modelsFrom === 'reported' ? `목록 ${fmt(k.modelsAt)}` : '목록 없음');
+    const srcTip = (k) => (k.modelsFrom === 'reported' ? '실행기가 이 계정으로 쓸 수 있다고 알려 준 목록(켤 때와 30분마다 다시 읽음)' : `실행기를 켜면 그 계정으로 쓸 수 있는 모델 목록이 여기에 들어옵니다${k.start ? ` — 켜기: ${k.start}` : ''}`);
     const summary = computed(() => {
       if (!view.value) return '';
       const set = view.value.kinds.filter((k) => view.value.settings[k.id]).map((k) => `${k.label.split(' ')[0]} ${view.value.settings[k.id].modelSelection === 'auto' ? '자동 선택' : [view.value.settings[k.id].model, view.value.settings[k.id].effort].filter(Boolean).join('·')}`);

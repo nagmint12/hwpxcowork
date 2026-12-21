@@ -2027,7 +2027,7 @@ pub(crate) fn local_grid_letter_spacing_px(
 ) -> Option<f64> {
     let cs = styles.char_styles.get(style_id as usize)?;
     // [hwpx-cowork] 폭을 잴 face(없는 글꼴 → 한컴바탕 등)가 따로 있으면 그것으로 — 글자 폭 갈래와 같게.
-    let family = cs.metric_face_for_lang(lang)
+    let declared = cs.metric_face_for_lang(lang)
         .unwrap_or_else(|| cs.font_family_for_lang(lang));
     let trusted = cs.font_metric_trusted_for_lang(lang);
     let em = if let Some(em) = native_hft_symbol_advance(cs.hft_fullwidth_dot_for_lang(lang), c, cs.bold) {
@@ -2035,19 +2035,14 @@ pub(crate) fn local_grid_letter_spacing_px(
     } else if matches!(c, ' ' | '\u{00A0}') {
         cs.font_space_em
     } else {
-        // [hwpx-cowork] Match local_font_char_width when only the document's
-        // declared SFNT substitute is installed; primary-name lookup alone
-        // would incorrectly fall back to em-based trailing letter spacing.
-        let face = crate::renderer::local_font_width::find_local_face(family)
-            .or_else(|| trusted.then(|| crate::renderer::hancom_fontdb::select_glyph(
-                family, c, cs.bold, cs.italic, lang)).flatten().map(|s| s.metric_face))?;
-        Some((if trusted && (!styles.hangul2024_missing_glyphs
-            || crate::renderer::hft_ttf::uses_extracted_policy(family)) {
-            crate::renderer::hancom_fontdb::advance_em(family, c, cs.bold, cs.italic, lang)
-        } else { None }).or_else(|| face.advance_em(c))
-            .or_else(|| crate::renderer::missing_glyph_policy::fallback_em(
-                family, c, styles.hangul2024_missing_glyphs))
-            .or_else(|| local_missing_glyph_fallback_em(family, c))?)
+        // [hwpx-cowork] 2026-12-18 자간 몫은 글자 폭(`local_font_char_width`)과 **같은** 글리프 em 으로 잰다 — 한/글 격자 자간은
+        // 글리프 자연 폭의 백분율이라(`hancom_advance_hu`) em 이 다르면 자간 몫도 다르다. 이 함수는 줄 채움(새 줄)만 부르므로
+        // 측정 굵기·측정 face 는 새 줄 계약(`regenerated_font_metrics = true` — `ParagraphMetricScope::try_style` 과 같게)으로 고른다.
+        // 종전에는 이 갈래만 꾸밈 측정 face(맑은 고딕 굵게 → 보통 전진, `legacy_font_advances`)를 풀지 않고 굵은 글리프 em 을 써,
+        // 줄 끝 글자의 자간을 되돌려 더할 때(`FitWidthHwp::trimmed`) 굵은 글의 줄이 한/글보다 24~32HU 일찍 넘쳤다.
+        // 한/글 2022 실측(시험지 fwthresh3 — 맑은 고딕 11pt 자간 −21%, 칸 줄 폭 8HU 걸음): 굵게·보통 모두 「경력경쟁채용>」 5984 ·
+        // 「국가공무원 경력경쟁채용>」 10752 에서 한 줄(엔진 종전 굵게 6008·10784), 자간 0 굵게는 종전과 같다(7376·13420).
+        Some(local_grid_glyph_em(declared, c, cs.bold, cs.italic, trusted, styles.hangul2024_missing_glyphs, true)?.0)
     };
     let base = if cs.font_size > 0.0 { cs.font_size } else { 12.0 };
     let size_hu = (cs.font_size_for_lang(lang) * 75.0).round() as i64;
@@ -2056,6 +2051,49 @@ pub(crate) fn local_grid_letter_spacing_px(
     let with = crate::renderer::local_font_width::hancom_advance_hu(em, size_hu, ratio_pct, spacing_pct);
     let without = crate::renderer::local_font_width::hancom_advance_hu(em, size_hu, ratio_pct, 0);
     Some((with - without) as f64 / 75.0)
+}
+
+/// [hwpx-cowork] 2026-12-18 한/글 격자 폭(`hancom_advance_hu`)에 넣는 글리프 em 과 그 face — 글자 폭(`local_font_char_width`)과
+/// 줄 채움의 자간 몫(`local_grid_letter_spacing_px`)이 함께 쓰는 **하나의** 결정이다. 한/글 격자 자간은 글리프 자연 폭의 백분율이므로
+/// 두 셈이 다른 em(예: 굵은 글리프와 보통 글리프)을 쓰면 같은 글자의 폭과 자간이 서로 어긋난다.
+/// - 측정 face·측정 굵기: 선언 이름이 꾸밈 측정 계약(`legacy_font_advances`)이면 그 계약의 face·굵기(새 줄이면 맑은 고딕 굵게도 보통 전진).
+/// - em: 믿을 수 있는 글꼴이면 2022 FontDB(이탤릭·굵게 실측) → 설치 글꼴 hmtx → 없는 글자 정책 → 로컬 대체.
+/// 공백은 부르는 쪽이 따로 정한다(글꼴 공백폭·반각 — face 는 여기서 같이 찾는다). 공백의 em 은 그 face 의 hmtx 값일 뿐 쓰지 않아도 된다.
+fn local_grid_glyph_em(
+    declared_family: &str,
+    c: char,
+    bold: bool,
+    italic: bool,
+    trusted: bool,
+    hangul2024_missing_glyphs: bool,
+    regenerated_font_metrics: bool,
+) -> Option<(f64, &'static crate::renderer::font_metrics_local::LocalFontFace)> {
+    // [hwpx-cowork] A virtual decoration identity is not a missing font.
+    // Resolve its physical metric face and advance weight before FontDB lookup,
+    // including punctuation/leader glyphs which need the local hmtx path.
+    let measured_bold = crate::renderer::legacy_font_advances::measurement_bold(
+        declared_family, bold, regenerated_font_metrics);
+    let metric_family = crate::renderer::legacy_font_advances::measurement_face(declared_family);
+    let lang = crate::renderer::hancom_fontdb::glyph_lang(c);
+    // [hwpx-cowork] A supplied document substitute is part of the same glyph
+    // decision as paint. An absent primary name must not bypass its metrics.
+    let face = crate::renderer::local_font_width::find_local_face(metric_family)
+        .or_else(|| trusted.then(|| crate::renderer::hancom_fontdb::select_glyph(
+            metric_family, c, measured_bold, italic, lang))
+            .flatten().map(|selection| selection.metric_face))?;
+    if matches!(c, ' ' | '\u{00A0}') {
+        return Some((face.advance_em(c).unwrap_or(0.5), face));
+    }
+    // [hwpx-cowork] Paint and measurement follow the same conditional
+    // 2022 FontDB path, including genuine italic and regular Bold advance.
+    let em = (if trusted && (!hangul2024_missing_glyphs
+        || crate::renderer::hft_ttf::uses_extracted_policy(metric_family)) {
+        crate::renderer::hancom_fontdb::advance_em(metric_family, c, measured_bold, italic, lang)
+    } else { None }).or_else(|| face.advance_em(c))
+        .or_else(|| crate::renderer::missing_glyph_policy::fallback_em(
+            metric_family, c, hangul2024_missing_glyphs))
+        .or_else(|| local_missing_glyph_fallback_em(metric_family, c))?;
+    Some((em, face))
 }
 
 /// [hwpx-cowork] 설치 글꼴 폭 표(`font_metrics_local.rs`)로 잰 한/글 격자 폭. 표에 없는 글꼴·글자,
@@ -2083,19 +2121,18 @@ fn local_font_char_width<'a>(
             .as_deref()
             .unwrap_or(&style.font_family),
     };
-    // [hwpx-cowork] A virtual decoration identity is not a missing font.
-    // Resolve its physical metric face and advance weight before FontDB lookup,
-    // including punctuation/leader glyphs which need the local hmtx path.
-    let measured_bold = crate::renderer::legacy_font_advances::measurement_bold(
-        metric_family, style.bold, style.regenerated_font_metrics);
-    let metric_family = crate::renderer::legacy_font_advances::measurement_face(metric_family);
     let font_metric_trusted = latin.map_or(style.font_metric_trusted, |l| l.font_metric_trusted);
-    // [hwpx-cowork] A supplied document substitute is part of the same glyph
-    // decision as paint. An absent primary name must not bypass its metrics.
-    let face = crate::renderer::local_font_width::find_local_face(metric_family)
-        .or_else(|| font_metric_trusted.then(|| crate::renderer::hancom_fontdb::select_glyph(
-            metric_family, c, measured_bold, style.italic, crate::renderer::hancom_fontdb::glyph_lang(c)))
-            .flatten().map(|selection| selection.metric_face))?;
+    // [hwpx-cowork] 2026-12-18 글리프 em(측정 face·측정 굵기·대체 글리프)은 줄 채움의 자간 몫(`local_grid_letter_spacing_px`)과
+    // 같은 함수로 고른다(`local_grid_glyph_em`). 공백은 아래 공백 갈래가 정하므로 face 만 쓴다.
+    let (glyph_em, face) = local_grid_glyph_em(
+        metric_family,
+        c,
+        style.bold,
+        style.italic,
+        font_metric_trusted,
+        style.hangul2024_missing_glyphs,
+        style.regenerated_font_metrics,
+    )?;
     let (font_size, _, _) = style_params(style);
     let base_size = if style.font_size > 0.0 {
         style.font_size
@@ -2111,16 +2148,7 @@ fn local_font_char_width<'a>(
             style.font_space_em
         }
     } else {
-        // [hwpx-cowork] Paint and measurement follow the same conditional
-        // 2022 FontDB path, including genuine italic and regular Bold advance.
-        Some((if font_metric_trusted && (!style.hangul2024_missing_glyphs
-            || crate::renderer::hft_ttf::uses_extracted_policy(metric_family)) {
-            crate::renderer::hancom_fontdb::advance_em(metric_family, c, measured_bold, style.italic,
-                crate::renderer::hancom_fontdb::glyph_lang(c))
-        } else { None }).or_else(|| face.advance_em(c))
-            .or_else(|| crate::renderer::missing_glyph_policy::fallback_em(
-                metric_family, c, style.hangul2024_missing_glyphs))
-            .or_else(|| local_missing_glyph_fallback_em(metric_family, c))?)
+        Some(glyph_em)
     };
     // [hwpx-cowork] 2026-11-04 #7092 가운뎃점 신뢰 규칙 — 표가 전각(1em 이상)으로 적은 `·`(U+00B7)는
     // 그 글꼴 자신의 폭으로 믿을 수 있을 때(`font_metric_trusted`)만 따르고, 아니면 종전 갈래
@@ -2246,7 +2274,10 @@ fn char_width_decision_with_hft_tracking<'a>(
     // [#7418] 영문 슬롯으로 재는 구두점 — 글꼴·폭 표·자간·장평만 영문 슬롯 값이고, 배치가
     // 얹는 여분(양쪽 정렬 등)은 run 의 값 그대로다. 비ASCII 구두점은 재조판
     // composer가 결정한 run 슬롯을 따른다. 저장 run의 표시 글꼴과 다른 폭을 덮어쓰지 않는다.
-    let latin = crate::renderer::composer::is_latin_slot_punct(c)
+    // [hwpx-cowork] 2026-12-19 한/글 2022 실측(e4r 슬롯 시험지): 기호 글꼴 사용자 영역 U+F000–F0FF 는 표시 기호(F09E·F0A0 → `·`)가
+    // 영문 슬롯 구두점이어도 원래 글자의 기호 슬롯 장평·자간으로 잰다(F09E 기호 슬롯 장평 50% 에서 156HU — 영문 슬롯 90% 의 280 이 아님).
+    let latin = (crate::renderer::composer::is_latin_slot_punct(c)
+        && !('\u{F000}'..='\u{F0FF}').contains(&chars[i]))
         .then_some(style.ascii_punct_latin.as_deref())
         .flatten();
     let ratio = latin.map_or(ratio, |l| if l.ratio > 0.0 { l.ratio } else { 1.0 });

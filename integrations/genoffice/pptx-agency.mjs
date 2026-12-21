@@ -333,42 +333,152 @@ function rPrFromEnd(doc, endPr) {
   for (const ch of Array.from(endPr.childNodes || [])) rPr.appendChild(ch.cloneNode(true));
   return rPr;
 }
-function replaceTxBodyLines(txBody, lines) {
+function replaceTxBodyLines(txBody, lines, kept = null) {
+  // [hwpx-cowork] 2026-12-20 W-word — 예전: 문단마다 첫 run 의 rPr 하나로 다시 써서 여러 run 문단의 글자 모양이 사라지고(합성 PPTX 실측:
+  // '제1장 '(흰 굵은 24pt) + '사업 개요'(14pt 남색)를 바꾸면 모두 흰 굵은 24pt), 쪽 번호·날짜 필드(a:fld)가 든 문단은 필드가 빠졌다.
+  // 지금: 줄 i = 원래 문단 i 를 글자별 앞뒤 공통 셈으로 고쳐 쓴다(HWPX engine/codes.js slotShapes · Word hfShapes 와 같은 셈 — pptRewriteParagraph).
+  // 남는 줄은 마지막 문단의 꼴로 더하고, 줄보다 많은 문단은 지운다. 문단 모양(pPr)·문단 끝 표지(endParaRPr)는 그대로
+  // [hwpx-cowork] 2026-12-21 Q2(사용자 결정 3-A '쪽 번호 필드는 빼지 말고 남김') — 필드(a:fld)는 새 글에 그 글이 없어도 빼지 않는다:
+  // 줄마다 제 문단의 필드를 새 글의 그 자리 또는 글 끝에 두고, 남는 줄(마지막 문단의 고치기 전 꼴을 복사)에는 같은 필드를 겹쳐 두지 않으며(먼저 자리를 찾은 줄 하나),
+  // 줄보다 많아 지우는 문단의 필드는 남는 글 끝으로 옮긴다. 정말 지우려면 따로 내는 op delete_field. kept = { n } — 글 끝에 남긴 필드 수(영수증 알림)
   const doc = txBody.ownerDocument;
   const origParas = directKids(txBody, 'p');
-  // 각 원문 문단의 pPr·rPr·endParaRPr 서식 템플릿을 보존한다
-  let fallbackRPr = null, fallbackEndPr = null, fallbackPPr = null;
-  const templates = origParas.map(p => {
-    const pPr = directKids(p, 'pPr')[0] || null;
-    const endPr = directKids(p, 'endParaRPr')[0] || null;
-    const firstRun = directKids(p, 'r')[0] || null;
-    const rPr = (firstRun && directKids(firstRun, 'rPr')[0]) || rPrFromEnd(doc, endPr) || null;
-    if (!fallbackPPr && pPr) fallbackPPr = pPr;
-    if (!fallbackRPr && rPr) fallbackRPr = rPr;
-    if (!fallbackEndPr && endPr) fallbackEndPr = endPr;
-    return { pPr, rPr, endPr };
-  });
-  for (const p of origParas) txBody.removeChild(p);
+  let fallbackRPr = null;
+  for (const p of origParas) { const r = directKids(p, 'r')[0]; const rp = (r && directKids(r, 'rPr')[0]) || rPrFromEnd(doc, directKids(p, 'endParaRPr')[0]); if (rp) { fallbackRPr = rp; break; } }
   const outLines = lines.length ? lines : [''];
-  for (let i = 0; i < outLines.length; i++) {
-    const line = outLines[i];
-    const tpl = templates[Math.min(i, templates.length - 1)] || {};
-    const pPr = tpl.pPr || fallbackPPr;
-    const rPr = tpl.rPr || fallbackRPr;
-    const endPr = tpl.endPr || fallbackEndPr;
-    const pEl = doc.createElementNS(A_NS, 'a:p');
-    if (pPr) pEl.appendChild(pPr.cloneNode(true));
-    if (line.length) {
-      const rEl = doc.createElementNS(A_NS, 'a:r');
-      if (rPr) rEl.appendChild(rPr.cloneNode(true));
-      const tEl = doc.createElementNS(A_NS, 'a:t');
-      tEl.appendChild(doc.createTextNode(line));
-      rEl.appendChild(tEl);
-      pEl.appendChild(rEl);
-    }
-    if (endPr) pEl.appendChild(endPr.cloneNode(true));
-    txBody.appendChild(pEl);
+  if (!origParas.length) { const p = doc.createElementNS(A_NS, 'a:p'); txBody.appendChild(p); origParas.push(p); }
+  const lastOrig = origParas[origParas.length - 1];
+  const proto = lastOrig.cloneNode(true);
+  const groups = new Map();   // 필드의 원래 문단 → [{p, line}] (원래 문단이 먼저, 그 꼴의 복사가 뒤)
+  let anchor = lastOrig, endP = null;
+  outLines.forEach((line, i) => {
+    const src = i < origParas.length ? origParas[i] : lastOrig;
+    const p = i < origParas.length ? origParas[i] : proto.cloneNode(true);
+    if (p !== src) { anchor.parentNode.insertBefore(p, anchor.nextSibling); anchor = p; }
+    if (!groups.has(src)) groups.set(src, []);
+    groups.get(src).push({ p, line });
+    endP = p;
+  });
+  let n = 0;
+  for (const g of groups.values()) n += pptRewriteGroup(g, { fallbackRPr });
+  for (const p of origParas.slice(outLines.length)) {
+    for (const f of directKids(p, 'fld')) { pptAppendField(endP, f); n++; }
+    txBody.removeChild(p);
   }
+  if (kept) kept.n += n;
+  return n;
+}
+/** 문단 p 의 글 낱말 — 글자 하나·줄바꿈(a:br)·필드(a:fld — 통째 하나, k = 문단 안 필드 차례) */
+function pptTokens(p) {
+  const out = []; let k = 0;
+  for (const ch of Array.from(p.childNodes)) {
+    if (ch.nodeType !== 1) continue;
+    if (ch.localName === 'r') { const t = directKids(ch, 't')[0]; if (t) for (const c of Array.from(t.textContent)) out.push({ kind: 'ch', ch: c, node: ch, len: c.length }); }
+    else if (ch.localName === 'fld') { const t = directKids(ch, 't')[0]; out.push({ kind: 'fld', text: t ? t.textContent : '', node: ch, len: t ? t.textContent.length : 0, k: k++ }); }
+    else if (ch.localName === 'br') out.push({ kind: 'br', ch: '\n', node: ch, len: 1 });
+  }
+  return out;
+}
+const pptSame = (o, n) => o.kind === n.kind && (o.kind === 'fld' ? o.node === n.node : o.ch === n.ch);
+/** 필드를 문단 끝(문단 끝 표지 앞)에 */
+const pptAppendField = (p, f) => p.insertBefore(f, directKids(p, 'endParaRPr')[0] || null);
+/** 필드를 같은 모양·같은 글의 보통 run 으로(한 필드가 여러 줄에 자리를 찾았을 때 둘째부터 — 같은 id 의 필드를 겹쳐 두지 않는다) */
+function pptFieldToText(f) {
+  const doc = f.ownerDocument; const r = doc.createElementNS(A_NS, 'a:r');
+  const rPr = directKids(f, 'rPr')[0]; if (rPr) r.appendChild(rPr.cloneNode(true));
+  const t = doc.createElementNS(A_NS, 'a:t'); t.appendChild(doc.createTextNode(directKids(f, 't')[0]?.textContent || '')); r.appendChild(t);
+  f.parentNode.replaceChild(r, f);
+}
+/**
+ * [hwpx-cowork] 2026-12-21 Q2 — 한 문단에서 나온 문단 묶음(원래 문단 + 그 꼴을 복사한 남는 줄)을 줄마다 고쳐 쓰고 필드를 하나씩만 남긴다.
+ * entries[0].p = 원래 문단, 뒤는 고치기 전 꼴의 복사(같은 필드를 같은 차례로 품음). 필드마다 새 글에서 먼저 자리를 찾은 줄이 그 필드를 갖고,
+ * 어느 줄에도 자리가 없으면 원래 필드를 묶음의 마지막 줄 끝에 둔다 → 글 끝에 남긴 필드 수
+ */
+function pptRewriteGroup(entries, opts = {}) {
+  const res = entries.map((e) => pptRewriteParagraph(e.p, e.line, { ...opts, ...(e.opts || {}), relocate: false }));
+  const seen = new Set();
+  for (const r of res) for (const [k, node] of r.placed) { if (seen.has(k)) pptFieldToText(node); else seen.add(k); }
+  const end = entries[entries.length - 1].p;
+  let n = 0;
+  for (const [k, node] of res[0].unplaced) if (!seen.has(k)) { pptAppendField(end, node); n++; }
+  return n;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 W-word — 문단 p 의 글을 line 으로(\n = a:br). 앞뒤 같은 글은 제 run 모양, 바뀐 가운데는 그 자리 run 모양(넘치면 마지막, 지운 자리면 앞 run).
+ * 필드(a:fld)는 글을 넣지 않고 통째로 옮긴다. maxPre·maxSuf = 앞뒤 공통으로 볼 글자 수 상한(찾아 바꾸기의 범위 밖만 제 모양으로 두게). 글이 같으면 그대로
+ * [hwpx-cowork] 2026-12-21 Q2(사용자 결정 3-A) — 필드는 빼지 않는다: 앞뒤 공통 셈에서 필드는 그 캐시 글(빈 글이면 늘 맞음)로 맞추어 제자리에 두고,
+ * 바뀐 가운데의 필드는 새 가운데 글에서 그 글이 처음 나오는 자리(필드 차례대로), 거기에도 없으면 문단 끝(relocate=false 면 떼어 돌려준다 — 묶음이 정한다).
+ * 예전: 새 글 전체를 앞에서부터 훑어 필드 글이 처음 나오는 곳을 필드로 삼아('쪽 ⟨3⟩' → '3장 쪽 3' 이면 앞 '3' 이 필드), 글이 없으면 필드를 뺐다.
+ * → { placed: Map(k → 필드 노드), unplaced: Map(k → 필드 노드) }
+ */
+function pptRewriteParagraph(p, line, { fallbackRPr = null, maxPre = Infinity, maxSuf = Infinity, relocate = true } = {}) {
+  const doc = p.ownerDocument;
+  const old = pptTokens(p);
+  const textOf = (t) => (t.kind === 'fld' ? t.text : t.ch);
+  // 앞 공통 — 글자·줄바꿈은 같은 글자, 필드는 그 캐시 글. 캐시 글 없는 필드는 그 뒤 글도 맞을 때만 앞에 둔다(문단이 그 필드뿐이면 글 끝 — 3-A)
+  let a = 0, pos = 0;
+  while (a < old.length) {
+    const s = textOf(old[a]);
+    if (pos + s.length > maxPre || !line.startsWith(s, pos)) break;
+    if (!s && old[a].kind === 'fld') { let j = a + 1; while (j < old.length && !textOf(old[j])) j++; if (j >= old.length || !line.startsWith(textOf(old[j]), pos) || pos + textOf(old[j]).length > maxPre) break; }
+    pos += s.length; a++;
+  }
+  // 뒤 공통 — 앞 공통과 겹치지 않게
+  let b = 0, end = line.length;
+  while (b < old.length - a) {
+    const s = textOf(old[old.length - 1 - b]);
+    if (line.length - end + s.length > maxSuf || end - s.length < pos || line.slice(end - s.length, end) !== s) break;
+    end -= s.length; b++;
+  }
+  const oldMid = old.slice(a, old.length - b), mid = line.slice(pos, end);
+  // 바뀐 가운데의 필드 — 새 가운데 글에서 그 글이 처음 나오는 자리(차례대로)
+  const marks = []; let cur = 0;
+  for (const f of oldMid) {
+    if (f.kind !== 'fld' || !f.text) continue;
+    const at = mid.indexOf(f.text, cur);
+    if (at < 0) continue;
+    marks.push({ at, f }); cur = at + f.text.length;
+  }
+  const neuMid = [];
+  for (let i = 0, m = 0; i < mid.length;) {
+    while (m < marks.length && marks[m].at < i) m++;
+    if (m < marks.length && marks[m].at === i) { const f = marks[m++].f; neuMid.push({ kind: 'fld', node: f.node, text: f.text, len: f.text.length, k: f.k }); i += f.text.length; continue; }
+    const c = String.fromCodePoint(mid.codePointAt(i));
+    neuMid.push(c === '\n' ? { kind: 'br', ch: c, len: 1 } : { kind: 'ch', ch: c, len: c.length }); i += c.length;
+  }
+  const neu = [...old.slice(0, a), ...neuMid, ...old.slice(old.length - b)];
+  const placed = new Map(), unplaced = new Map();
+  for (const t of neu) if (t.kind === 'fld') placed.set(t.k, t.node);
+  for (const t of oldMid) if (t.kind === 'fld' && !placed.has(t.k)) unplaced.set(t.k, t.node);
+  if (old.length === neu.length && old.every((o, i) => pptSame(o, neu[i]))) return { placed, unplaced };
+  const om = oldMid.length, nm = neuMid.length;
+  const rPrOf = (t) => (t ? directKids(t.node, 'rPr')[0] || null : null);
+  const pick = (j) => (om > 0 ? old[a + Math.min(j, om - 1)] : a > 0 ? old[a - 1] : old[a] || null);
+  // 모양 원천 — 글 run 을 먼저(필드·줄바꿈이면 그 rPr), 없으면 fallback
+  const src = [];
+  for (let i = 0; i < a; i++) src.push(rPrOf(old[i]));
+  for (let j = 0; j < nm; j++) { let t = pick(j); if (t && t.kind !== 'ch') { const near = oldMid.find((x) => x.kind === 'ch') || old.slice(0, a).reverse().find((x) => x.kind === 'ch') || old.slice(a + om).find((x) => x.kind === 'ch'); if (near) t = near; } src.push(rPrOf(t) || fallbackRPr); }
+  for (let j = 0; j < b; j++) src.push(rPrOf(old[old.length - b + j]));
+  const anchor = directKids(p, 'endParaRPr')[0] || null;
+  for (const t of old) if (t.node.parentNode === p && t.kind !== 'fld') p.removeChild(t.node);
+  for (const t of old) if (t.kind === 'fld' && t.node.parentNode === p) p.removeChild(t.node);
+  for (const r of directKids(p, 'r')) if (!directKids(r, 't')[0]) p.removeChild(r);   // 글 없는 run 은 이미 낱말이 아니다
+  let curRun = null, curPr;
+  const flush = () => { if (curRun) { p.insertBefore(curRun.r, anchor); curRun = null; } };
+  neu.forEach((t, i) => {
+    const pr = src[i];
+    if (t.kind === 'fld') { flush(); p.insertBefore(t.node, anchor); return; }
+    if (t.kind === 'br') { flush(); const br = doc.createElementNS(A_NS, 'a:br'); if (pr) br.appendChild(pr.cloneNode(true)); p.insertBefore(br, anchor); return; }
+    if (!curRun || curPr !== pr) {
+      flush(); curPr = pr;
+      const r = doc.createElementNS(A_NS, 'a:r'); if (pr) r.appendChild(pr.cloneNode(true));
+      const te = doc.createElementNS(A_NS, 'a:t'); r.appendChild(te); curRun = { r, t: te };
+    }
+    curRun.t.appendChild(doc.createTextNode(t.ch));
+  });
+  flush();
+  if (relocate) for (const node of unplaced.values()) pptAppendField(p, node);
+  return { placed, unplaced };
 }
 function ensureTxBody(shapeNode) {
   let tx = directKids(shapeNode, 'txBody')[0];
@@ -420,6 +530,13 @@ export function fillItem(f, i, name) {
     if (f.row != null || f.col != null) return { kind: 'el', i, slide: r.slide, f: { el: r.el, cells: [{ row: Number(f.row), col: Number(f.col), ...(Array.isArray(f.paragraphs) ? { paragraphs: f.paragraphs } : { text: String(text ?? '') }) }] } };
     return { kind: 'el', i, slide: r.slide, f: { el: r.el, ...(Array.isArray(f.paragraphs) ? { paragraphs: f.paragraphs } : { text: String(text ?? '') }) } };
   }
+  if (op === 'delete_field') {
+    // [hwpx-cowork] 2026-12-21 Q2(사용자 결정 3-A) — 글을 바꿔도 남는 필드(a:fld — 쪽 번호·날짜)를 정말 지우는 op: {op:'delete_field', at, field?(종류 앞부분 — 'slidenum'·'datetime'), occurrence?(1부터), row?, col?}
+    const r = fillRef(f.at ?? f.target ?? f.el);
+    if (!r.el) throw fail(`${where}: delete_field 의 at(필드가 든 요소 — 's_3/e_2')이 없다`);
+    const cell = f.row != null || f.col != null ? { row: Number(f.row), col: Number(f.col) } : null;
+    return { kind: 'field', i, slide: r.slide, el: r.el, field: f.field == null || f.field === '' ? null : String(f.field), occurrence: f.occurrence == null ? 0 : Number(f.occurrence), cell };
+  }
   if (op === 'delete' || op === 'deleteElement') {
     const r = fillRef(f.at ?? f.target ?? f.el);
     if (!r.el) throw fail(`${where}: ${op} 의 지울 요소(at 또는 target.el)가 없다`);
@@ -430,17 +547,19 @@ export function fillItem(f, i, name) {
 }
 
 /** 요소 안 글(문단 a:p — 표 칸·묶음 안 포함, 문서 차례)에서 find 를 바꾼다. counter.n = 지금까지 본 곳 수(범위 전체), want = 바꿀 차례(0 = 모두) → 바꾼 수 */
-function replaceInNode(node, find, withText, want, counter) {
+function replaceInNode(node, find, withText, want, counter, kept = null) {
   let done = 0;
   for (const p of nodes(node, 'p')) {
     if (p.namespaceURI !== A_NS) continue;
-    for (let from = 0; ;) {
+    // [hwpx-cowork] 2026-12-21 Q2 — 글 끝에 남긴 필드의 글(limit 뒤)은 다시 찾지 않는다(replace_all '‹#›' → '' 가 같은 필드를 끝없이 다시 찾던 길)
+    for (let from = 0, limit = Infinity; ;) {
       const segs = paraSegs(p), text = segs.map((s) => s.text).join('');
       const at = text.indexOf(find, from);
-      if (at < 0) break;
+      if (at < 0 || at + find.length > limit) break;
       counter.n++;
       if (want && counter.n !== want) { from = at + find.length; continue; }
-      spliceParagraph(p, segs, at, at + find.length, withText, text);
+      const moved = spliceParagraph(p, segs, at, at + find.length, withText, text);
+      if (moved.n) { if (kept) kept.n += moved.n; const after = paraSegs(p).map((x) => x.text).join(''); limit = after.length - moved.len; }
       done++;
       if (want) return done;
       from = at + withText.length;
@@ -461,51 +580,23 @@ function paraSegs(p) {
 const setT = (t, s) => { while (t.firstChild) t.removeChild(t.firstChild); t.appendChild(t.ownerDocument.createTextNode(s)); };
 /** 문단 p 의 [s, e) 를 w 로 — 글자 모양은 그 자리 run 의 것. 문단 글 전체를 바꾸며 w 에 줄바꿈이 있으면 같은 모양의 문단 여러 개, 아니면 줄바꿈은 a:br */
 function spliceParagraph(p, segs, s, e, w, whole) {
-  const doc = p.ownerDocument;
+  // [hwpx-cowork] 2026-12-20 W-word — 예전: 찾은 범위의 첫 run(필드일 수도)에 새 글을 모두 넣었다 — 필드(a:fld)에 글이 들어가고, 범위가 run 을 넘으면 뒤 run 모양을 잃었다.
+  // 지금: 문단 글 전체를 새 글로 놓고 pptRewriteParagraph(앞 s 자·뒤 끝 자는 제 모양, 바뀐 가운데는 그 자리 run). 문단 글 전체를 여러 줄로 바꾸면 같은 꼴의 문단 여러 개
+  // [hwpx-cowork] 2026-12-21 Q2(3-A) — 필드는 빼지 않는다(여러 줄이면 묶음 — 같은 필드를 복사 문단에 겹쳐 두지 않는다) → { n: 글 끝에 남긴 필드 수, len: 그 필드 글 길이 합(이 문단 끝 — 여러 줄이면 0) }
+  void segs;
   const lines = w.split('\n');
   if (s === 0 && e === whole.length && lines.length > 1) {
-    const proto = p.cloneNode(true); let anchor = p;
+    const proto = p.cloneNode(true); let anchor = p; const entries = [];
     for (const [k, line] of lines.entries()) {
       const q = k === 0 ? p : proto.cloneNode(true);
-      const qs = paraSegs(q);
-      const host = qs.find((x) => x.run);
-      for (const x of qs) if (x !== host) q.removeChild(x.run || x.br);
-      if (host) { if (line) setT(host.t, line); else q.removeChild(host.run); }
-      else if (line) { const r = doc.createElementNS(A_NS, 'a:r'), t = doc.createElementNS(A_NS, 'a:t'); t.appendChild(doc.createTextNode(line)); r.appendChild(t); q.insertBefore(r, directKids(q, 'endParaRPr')[0] || null); }
       if (k > 0) { anchor.parentNode.insertBefore(q, anchor.nextSibling); anchor = q; }
+      entries.push({ p: q, line });
     }
-    return;
+    return { n: pptRewriteGroup(entries), len: 0 };
   }
-  let pos = 0; const hit = [];
-  for (const x of segs) { const a = pos, b = pos + x.text.length; pos = b; if (b > s && a < e) hit.push({ x, a, b }); else if (a === b && a === s) hit.push({ x, a, b }); }
-  const host = hit.find((h) => h.x.run) || null;
-  for (const h of hit) {
-    if (h === host) continue;
-    if (h.x.br) { p.removeChild(h.x.br); continue; }
-    const rest = h.x.text.slice(0, Math.max(s, h.a) - h.a) + h.x.text.slice(Math.min(e, h.b) - h.a);
-    if (rest) setT(h.x.t, rest); else p.removeChild(h.x.run);
-  }
-  if (!host) {   // 줄바꿈만 걸렸다 — 앞 글 run 끝(없으면 새 run)에 붙인다
-    const prev = segs.filter((x) => x.run && segs.indexOf(x) < segs.indexOf(hit[0]?.x)).at(-1);
-    if (prev) { setT(prev.t, prev.t.textContent + lines[0]); appendBreaks(prev.run, lines.slice(1)); }
-    return;
-  }
-  const pre = host.x.text.slice(0, Math.max(s, host.a) - host.a), post = host.x.text.slice(Math.min(e, host.b) - host.a);
-  if (lines.length === 1) { const v = pre + w + post; if (v) setT(host.x.t, v); else p.removeChild(host.x.run); return; }
-  setT(host.x.t, pre + lines[0]);
-  const last = appendBreaks(host.x.run, lines.slice(1));
-  const lt = directKids(last, 't')[0]; setT(lt, lt.textContent + post);
-}
-function appendBreaks(run, more) {
-  const doc = run.ownerDocument; let cur = run;
-  const rPr = directKids(run, 'rPr')[0];
-  for (const line of more) {
-    const br = doc.createElementNS(A_NS, 'a:br'); if (rPr) br.appendChild(rPr.cloneNode(true));
-    cur.parentNode.insertBefore(br, cur.nextSibling); cur = br;
-    const r = run.cloneNode(true); setT(directKids(r, 't')[0], line);
-    cur.parentNode.insertBefore(r, cur.nextSibling); cur = r;
-  }
-  return cur;
+  const r = pptRewriteParagraph(p, whole.slice(0, s) + w + whole.slice(e), { maxPre: s, maxSuf: whole.length - e });
+  let len = 0; for (const f of r.unplaced.values()) len += directKids(f, 't')[0]?.textContent.length || 0;
+  return { n: r.unplaced.size, len };
 }
 function countIn(node, find) {
   let n = 0;
@@ -532,6 +623,8 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
   const deletedRoots = new Set();
   const touched = new Set();
   let applied = 0, same = 0;
+  const kept = { n: 0, where: new Set() };   // [hwpx-cowork] 2026-12-21 Q2 — 글 끝에 남긴 필드(3-A) 수·요소
+  const keptAt = (key, before) => { if (kept.n > before) kept.where.add(key); };
   // [2026-12-15] 원문과 같은 바꾸기는 건너뛴다(HWPX fill 과 같은 규칙 — 영수증 알림) — 예시 답변(read(view='frame'))을 그대로 내면 예시가 그대로 지어진다(문단 안 run 모양 그대로)
   const sameText = (tx, lines) => !!tx && directKids(tx, 'p').map((p) => paraSegs(p).map((x) => x.text).join('')).join('\n') === lines.join('\n');
   const rootTag = xml(slideXml).documentElement;
@@ -565,6 +658,26 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
       if (it.el) look(it.el, i);
       ops.push(it); continue;
     }
+    if (it.kind === 'field') {
+      // [hwpx-cowork] 2026-12-21 Q2(3-A) — delete_field: 요소(표 칸) 안 필드를 종류·차례로 골라 지운다(캐시 글째)
+      const m = look(it.el, i);
+      if (!m.root?.anchor?.originalXml) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 의 필드를 지울 수 없다`);
+      const d = domOf(m.root); let node = d.nodes.get(it.el);
+      if (!node) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 을 찾지 못했다`);
+      if (it.cell) {
+        const tr = directKids(nodes(node, 'tbl')[0] || node, 'tr')[it.cell.row];
+        node = tr && directKids(tr, 'tc')[it.cell.col];
+        if (!node) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 표 칸 (${it.cell.row}, ${it.cell.col}) 이 없다`);
+      }
+      const all = nodes(node, 'fld').filter((x) => x.namespaceURI === A_NS);
+      const want = it.field ? it.field.toLowerCase() : null;
+      const match = all.filter((x) => !want || String(x.getAttribute('type') || '').toLowerCase().startsWith(want));
+      const pick = it.occurrence > 0 ? match.slice(it.occurrence - 1, it.occurrence) : match;
+      if (!pick.length) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 에 ${want ? `종류 ${it.field} 인 ` : ''}필드${it.occurrence > 0 ? ` ${it.occurrence}번째` : ''}가 없다(이 요소의 필드: ${all.length ? all.map((x) => `${x.getAttribute('type') || '?'}「${clipText(directKids(x, 't')[0]?.textContent ?? '', 20)}」`).join(', ') : '없음'})`);
+      for (const x of pick) x.parentNode.removeChild(x);
+      d.dirty = true; touched.add(it.el); applied += pick.length;
+      continue;
+    }
     if (it.kind === 'partial') {
       const m = look(it.el, i);
       if (!m.root?.anchor?.originalXml) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 의 글을 바꿀 수 없다`);
@@ -575,7 +688,9 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
         node = tr && directKids(tr, 'tc')[it.cell.col];
         if (!node) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 표 칸 (${it.cell.row}, ${it.cell.col}) 이 없다`);
       }
-      const n = replaceInNode(node, it.find, it.with, Number.isInteger(it.occurrence) && it.occurrence > 0 ? it.occurrence : 1, { n: 0 });
+      const k0 = kept.n;
+      const n = replaceInNode(node, it.find, it.with, Number.isInteger(it.occurrence) && it.occurrence > 0 ? it.occurrence : 1, { n: 0 }, kept);
+      keptAt(it.el, k0);
       if (!n) throw fail(`agency_macro 「${macroName}」 fill[${i}]: ${it.el} 에 찾는 글 「${clipText(it.find, 40)}」 이 없다(그 요소의 글: 「${clipText(nodeText(node), 80)}」)`);
       d.dirty = true; touched.add(it.el); applied++;
       continue;
@@ -614,7 +729,9 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
         // a:tc 의 차례는 txBody → tcPr — 없던 txBody 는 tcPr 앞에 넣는다
         if (sameText(tx, extractLines(c))) { same++; applied++; continue; }
         if (!tx) { tx = d.doc.createElementNS(A_NS, 'a:txBody'); tx.appendChild(d.doc.createElementNS(A_NS, 'a:bodyPr')); tx.appendChild(d.doc.createElementNS(A_NS, 'a:lstStyle')); tc.insertBefore(tx, directKids(tc, 'tcPr')[0] || directKids(tc, 'extLst')[0] || null); }
-        replaceTxBodyLines(tx, extractLines(c));
+        const k0 = kept.n;
+        replaceTxBodyLines(tx, extractLines(c), kept);
+        keptAt(key, k0);
         applied++;
       }
       d.dirty = true;
@@ -622,7 +739,9 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
       // 글은 p:sp 에만(선 p:cxnSp·그림·표 틀에는 p:txBody 가 들어갈 수 없다)
       if (node.localName !== 'sp') throw fail(`agency_macro 「${macroName}」: ${f.el} 에는 글을 넣을 수 없다(${node.localName}) — 쓰지 않으면 delete:true`);
       if (sameText(directKids(node, 'txBody')[0], extractLines(f))) { same++; applied++; continue; }
-      replaceTxBodyLines(ensureTxBody(node), extractLines(f));
+      const k0 = kept.n;
+      replaceTxBodyLines(ensureTxBody(node), extractLines(f), kept);
+      keptAt(key, k0);
       applied++; d.dirty = true;
     }
   }
@@ -636,7 +755,9 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
     for (const [key, m] of leaves) {
       const d = domOf(m.root), node = d.nodes.get(key);
       if (!node || !node.parentNode) continue;
-      const n = replaceInNode(node, fi.find, fi.with, fi.all ? 0 : (Number.isInteger(fi.occurrence) && fi.occurrence > 0 ? fi.occurrence : 1), counter);
+      const k0 = kept.n;
+      const n = replaceInNode(node, fi.find, fi.with, fi.all ? 0 : (Number.isInteger(fi.occurrence) && fi.occurrence > 0 ? fi.occurrence : 1), counter, kept);
+      keptAt(key, k0);
       if (n) { d.dirty = true; touched.add(key); applied += n; counter.done += n; if (!fi.all) break; }
     }
   }
@@ -653,8 +774,13 @@ function applyDirectFill(slideObj, slideXml, ids, fill, macroName, { items = nul
     rootEl.anchor.originalXml = bodyStart > 0 && bodyEnd >= bodyStart ? wrapped.slice(bodyStart, bodyEnd) : serialize(d.top);
     slideObj.structureDirty = true;
   }
-  return { applied, remaining, ops, deletedRoots, touched, notes: same ? [`「${macroName}」 fill 의 ${same}곳은 예시 글과 같아 그대로 두었다`] : [] };
+  const notes = same ? [`「${macroName}」 fill 의 ${same}곳은 예시 글과 같아 그대로 두었다`] : [];
+  if (kept.n) notes.push(fieldKeptNote(kept.n, [...kept.where]));
+  return { applied, remaining, ops, deletedRoots, touched, notes };
 }
+/** [hwpx-cowork] 2026-12-21 Q2(3-A) — 글 끝에 남긴 필드 알림(영수증·fill_notes). 범위 넣기는 이 꼴을 슬라이드마다 더한다(FIELD_KEPT) */
+const fieldKeptNote = (n, where) => `필드 ${n}개를 글 끝에 남겼다(${where.slice(0, 8).join(', ')}${where.length > 8 ? ' 외' : ''}) — 새 글에 그 필드(쪽 번호·날짜 a:fld)의 글이 없었다. 필드는 글을 바꿔도 남는다 — 지우려면 {op:'delete_field', at, field?}`;
+const FIELD_KEPT = /^필드 (\d+)개를 글 끝에 남겼다\(([^)]*)\)/;
 /** 범위 전체 글 바꾸기의 끝맺음 — 못 찾은 find 는 오류, 첫 곳만 바꾼 find 의 남은 곳 수는 notes(HWPX fill_notes 와 같은 뜻) */
 export function finishFinds(finds, state, name) {
   const notes = [];
@@ -883,7 +1009,9 @@ export async function insertPptxRangeMapped({ openedSource, openedTarget, from, 
     dest = one.slide; placed.push(one);
   }
   const sameN = placed.reduce((s, p) => s + (p.fillNotes || []).reduce((k, x) => k + Number(/fill 의 (\d+)곳은 예시 글과 같아/.exec(x)?.[1] || 0), 0), 0);
-  const notes = [...(sameN ? [`「${name}」 fill 의 ${sameN}곳은 예시 글과 같아 그대로 두었다`] : []), ...finishFinds(finds, state, name)];
+  let keptN = 0; const keptWhere = [];
+  for (const p of placed) for (const x of p.fillNotes || []) { const m = FIELD_KEPT.exec(x); if (m) { keptN += Number(m[1]); keptWhere.push(...m[2].split(', ').map((w) => w.replace(/ 외$/, '')).filter(Boolean).map((w) => `${p.sourceSlide}/${w}`)); } }
+  const notes = [...(sameN ? [`「${name}」 fill 의 ${sameN}곳은 예시 글과 같아 그대로 두었다`] : []), ...(keptN ? [fieldKeptNote(keptN, keptWhere)] : []), ...finishFinds(finds, state, name)];
   return { placed, notes, first: placed[0].slide, count: placed.length, unfilled: placed.flatMap((p) => p.unfilled.map((u) => ({ ...u, el: `${p.sourceSlide}/${u.el}` }))) };
 }
 /** fill 안에서 쓸 수 없는 우리 op(넣기·학습 — 넣은 뒤에 따로) */
@@ -899,9 +1027,11 @@ export function replacePptxText(opened, op, idx = 0) {
   const name = `ops[${idx}] ${op.op}`;
   const it = fillItem(op, idx, name);
   const mapOf = (s) => { const m = new Map(); zipIds(t, s.elements, s.elements, m, undefined, true); return m; };
+  const notes = [];   // [hwpx-cowork] 2026-12-21 Q2 — applyDirectFill 의 글 끝에 남긴 필드 알림을 영수증으로
   const run = (s, items, finds, state) => {
     const r = applyDirectFill(s, opened.archive.readText(s.path), mapOf(s), null, name, { items, finds, state });
     if (r.remaining.length || r.ops.length) throw fail(`${name}: 이 요소의 글은 replace 로 바꿀 수 없다 — setText 로 낸다`);
+    notes.push(...(r.notes || []).filter((x) => FIELD_KEPT.test(x)));   // 같은 글 알림(fill 꼴 글)은 예전처럼 싣지 않는다
     return r.applied;
   };
   if (it.kind === 'find') {
@@ -909,11 +1039,12 @@ export function replacePptxText(opened, op, idx = 0) {
     const slides = op.slide == null ? deck.slides : [deck.slides[slideIndex(deck, slideRef(op.slide))]];
     let changed = 0;
     for (const s of slides) changed += run(s, [], [it], state);
-    return { changed, notes: finishFinds([it], state, name) };
+    return { changed, notes: [...notes, ...finishFinds([it], state, name)] };
   }
   if (!it.slide) throw fail(`${name}: at 에 슬라이드를 적는다 — 's_3/e_2'`);
   const s = deck.slides[slideIndex(deck, slideRef(it.slide))];
-  return { changed: run(s, [it], [], { counters: new Map() }), notes: [] };
+  const changed = run(s, [it], [], { counters: new Map() });
+  return { changed, notes };
 }
 
 // ── [hwpx-cowork 2026-12-15 사용자 지시 'PPT 기관 서식도 HWPX 와 같게'] 문서 틀(영역)·예시 답변·학습 초안 ──────────────────────────

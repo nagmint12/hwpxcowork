@@ -71,7 +71,7 @@ export function drawLayers(p, items, { known = () => false } = {}) {
   if (process.env.PDF2_ORDER_PAGE && Number(process.env.PDF2_ORDER_PAGE) === p.index + 1)
     runs.forEach((r, k) => console.error('묶음', k, r.segs.map(x => `${x.z}:${(x.mid / 100).toFixed(0)}:${x.it.text.slice(0, 10)}`).join(' | ').slice(0, 900)));
   // 3) 본문 흐름 = 가장 큰 묶음(조각이 가장 많은 것)과 그 뒤 모두 — 쪽 꾸밈 층은 늘 본문보다 먼저 그려진다.
-  //    마지막 묶음으로 잡으면 본문 흐름 뒤에 그린 오림 없는 글(그림·도표 안 글 — 다른 프로그램이 만든 시험 PDF 16쪽)을 본문으로 잡는다.
+  //    마지막 묶음으로 잡으면 본문 흐름 뒤에 그린 오림 없는 글(그림·도표 안 글 — 시험 문서 16쪽 다른 프로그램의 PDF)을 본문으로 잡는다.
   //    앞 묶음의 줄 대부분이 본문 높이 범위 안이면(다단의 앞 단, 단 수가 바뀌는 쪽의 위쪽) 본문에 넣는다.
   //    머리말(위)·꼬리말(아래) 글 묶음은 본문 높이 범위 밖이라 멈춘다.
   let b = 0;

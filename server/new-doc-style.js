@@ -7,6 +7,9 @@
 //   PUT    /api/me/new-doc-style  {docId}   → 그 문서(읽기 권한)의 스타일 목록을 내 기본으로
 //   DELETE /api/me/new-doc-style            → 내 기본 지우기(서버 기본 → 표준서식)
 //   PUT/DELETE /api/admin/new-doc-style     → 서버 기본(관리자만)
+// [hwpx-cowork] 2026-12-20 사용자 지시 — 만든 서식묶음(기관 서식 skill)으로 새 문서 시작, 표준서식도 서식묶음 하나:
+//   GET 응답에 bundles:[{id,name,version,description?}](기관 서식 켬일 때만) · 새 문서 style 'skill:<id>' = 그 서식묶음 예시 1 의 스타일 목록·쪽 설정만 든 빈 문서
+//   (templateFromDoc — '문서 → 빈 틀'과 같은 길) + 그 문서에 그 서식묶음 지정(server/service.js createBlankDocument)
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -16,11 +19,16 @@ import { Section } from '../engine/section.js';
 import { elements, removeElements } from '../engine/page-layout.js';
 import { ServiceError } from './service.js';
 import { writeFileAtomic } from './store.js';
+import { agencySkillOn } from './agency-flag.js';
+import { openSkillArchive } from './skill-archive.js';
 
 const STANDARD_HWPX = fileURLToPath(new URL('./templates/blank.hwpx', import.meta.url));
 export const NEW_DOC_STYLE_CHOICES = ['mine', 'server', 'standard'];
 const MAX_TEMPLATE = 32 * 1024 * 1024;   // 머리·쪽 설정만 남긴 틀 — 머리에 든 그림(테두리 채우기)까지 넉넉히
 const LANG_FACE = 'HANGUL';
+export const BUNDLE_STYLE = /^skill:(.+)$/;   // [2026-12-20] 새 문서 style 'skill:<서식묶음 id>'
+const EXAMPLE_RE = /^agency\/example(?:-(\d+))?\.hwpx$/;   // 묶음 안 예시(server/routes/agency.js EX_RE 와 같다)
+const quoteVal = (v) => `「${[...String(v ?? '')].slice(0, 40).join('')}」`;
 
 /** 문서의 바탕글(없으면 스타일 0) */
 function normalStyle(doc) { return doc.header.style({ name: '바탕글' }) || doc.header.style({ id: 0 }); }
@@ -106,12 +114,39 @@ export function createNewDocStyles({ dataDir, service }) {
   /** 이 사람에게 쓰일 차례: 내 기본 → 서버 기본 → 표준서식 */
   async function view(user) {
     const mine = user?.name ? readMeta(user.name) : null; const server = readMeta('server');
-    return { mine: shown(mine), server: shown(server), standard: await standard(), effective: mine ? 'mine' : server ? 'server' : 'standard' };
+    // [2026-12-20] 서식묶음 목록 — 기관 서식이 꺼진 서버는 칸을 싣지 않는다(응답이 기능 전과 같게)
+    let bundles = null; if (agencySkillOn() && service?.chat?.formatBundles) { try { bundles = service.chat.formatBundles(user); } catch { bundles = []; } }
+    return { mine: shown(mine), server: shown(server), standard: await standard(), effective: mine ? 'mine' : server ? 'server' : 'standard', ...(bundles ? { bundles } : {}) };
+  }
+
+  // [2026-12-20] 서식묶음 → 빈 문서 틀. 같은 묶음(sha)은 다시 만들지 않는다(8개까지 기억)
+  const bundleCache = new Map();
+  /** style 'skill:<id>' 의 바이트 → { bytes, skill:{id,name,version} }. 기관 서식이 꺼졌거나 볼 수 없는·예시가 없는 skill 이면 오류(문서를 만들기 전) */
+  async function bundleBytes(user, sid) {
+    if (!agencySkillOn() || !service?.chat?.skillWithArchive) throw new ServiceError('BAD_NEW_DOC_STYLE', `기관 서식 기능이 꺼진 서버입니다(받은 style: ${quoteVal('skill:' + sid)}) — mine·server·standard 중 하나를 고릅니다`, 400);
+    let got;
+    try { got = service.chat.skillWithArchive(user, sid); }
+    catch (e) { if (e?.status === 404 || e?.code === 'NO_SKILL') throw new ServiceError('NO_FORMAT_BUNDLE', `기관 서식 ${quoteVal(sid)} 이 없거나 이 사람에게 보이지 않습니다(받은 style: ${quoteVal('skill:' + sid)})`, 404); throw e; }
+    const k = got.skill; const v = got.view || {};
+    const label = `${quoteVal(k.name)}(${k.id})`;
+    if (!v.agency || !got.archive) throw new ServiceError('NOT_FORMAT_BUNDLE', `${label}은 예시 묶음이 든 기관 서식 skill 이 아닙니다 — 새 문서를 시작할 수 없습니다`, 400);
+    if ((v.agency.format || 'hwpx') !== 'hwpx') throw new ServiceError('NOT_FORMAT_BUNDLE', `${label}은 ${String(v.agency.format).toUpperCase()} 기관 서식이라 한/글(HWPX) 새 문서를 만들지 않습니다`, 400);
+    if (k.macrosOnly) throw new ServiceError('NOT_FORMAT_BUNDLE', `${label}은 매크로만 담은 묶음이라 예시 문서가 없습니다 — 새 문서를 시작할 수 없습니다`, 400);
+    const sha = k.archive?.sha || null;
+    let made = sha ? bundleCache.get(sha) : null;
+    if (!made) {
+      const zip = await openSkillArchive(got.archive, { bounded: true });
+      const ex = zip.resources.map((r) => ({ path: r.path, m: EXAMPLE_RE.exec(r.path) })).filter((x) => x.m).sort((a, b) => Number(a.m[1] || 1) - Number(b.m[1] || 1))[0];
+      if (!ex) throw new ServiceError('NO_EXAMPLE', `${label}의 묶음에 예시 문서가 없습니다 — 새 문서를 시작할 수 없습니다`, 404);
+      made = await templateFromDoc((await zip.read(ex.path)).bytes);
+      if (sha) { bundleCache.set(sha, made); while (bundleCache.size > 8) bundleCache.delete(bundleCache.keys().next().value); }
+    }
+    return { bytes: Buffer.from(made.bytes), skill: { id: k.id, name: k.name, version: k.version || 1 } };
   }
 
   /** 새 문서에 쓸 바이트. choice 를 주면 그것(없으면 오류), 주지 않으면 view 의 effective */
   function bytesFor(user, choice = null) {
-    if (choice != null && !NEW_DOC_STYLE_CHOICES.includes(choice)) throw new ServiceError('BAD_NEW_DOC_STYLE', `style 은 mine·server·standard 중 하나입니다(받은 값: ${String(choice).slice(0, 40)})`, 400);
+    if (choice != null && !NEW_DOC_STYLE_CHOICES.includes(choice)) throw new ServiceError('BAD_NEW_DOC_STYLE', `style 은 mine·server·standard${agencySkillOn() ? "·'skill:<기관 서식 id>'" : ''} 중 하나입니다(받은 값: ${String(choice).slice(0, 40)})`, 400);   // [2026-12-20] 서식묶음은 bundleBytes
     const order = choice ? [choice] : ['mine', 'server', 'standard'];
     for (const c of order) {
       if (c === 'standard') return { kind: 'standard', bytes: fs.readFileSync(STANDARD_HWPX) };
@@ -141,7 +176,7 @@ export function createNewDocStyles({ dataDir, service }) {
 
   function clear(who) { const f = files(who); for (const p of [f.meta, f.bytes]) fs.rmSync(p, { force: true }); }
 
-  return { view, bytesFor, setFromDoc, clear, dir };
+  return { view, bytesFor, bundleBytes, setFromDoc, clear, dir };
 }
 
 /** 길 — features.newDocStyle 은 index.js 의 /api/config 가 알린다 */

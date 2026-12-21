@@ -159,3 +159,20 @@ test('서비스 경계: 사람 첨부·AI 결과 파일·문서 올리기 모두
   await assert.rejects(() => service.addAttachment(id, { name: '메모.txt', bytes: Buffer.from('글') }, user), (e) => e.code === 'NO_SPACE' && e.status === 507);
   assert.throws(() => checkDiskRoom(dir, 0, Number.MAX_SAFE_INTEGER), (e) => e.code === 'NO_SPACE');
 });
+
+// [hwpx-cowork] 2026-12-19 배포용(암호화) HWPX — 매니페스트에 암호화 표지 + 본문이 XML 이 아니면 올릴 때 422 UNSAFE_FILE(샘플 21-1). 합성 묶음(표지만 흉내)
+test('거절: 배포용(암호화) HWPX — 매니페스트 표지 + 이진 본문 · 표지만 있고 본문이 XML 이면 받는다', async () => {
+  const man = '<?xml version="1.0"?><odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><odf:file-entry odf:full-path="Contents/section0.xml" odf:media-type="application/xml"><odf:encryption-data odf:checksum-type="SHA1" odf:checksum="AAAA"><odf:algorithm odf:algorithm-name="AES"/></odf:encryption-data></odf:file-entry></odf:manifest>';
+  const bin = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 37 + 11) & 255));
+  const base = [{ name: 'mimetype', data: 'application/hwp+zip', method: 0 }, { name: 'META-INF/manifest.xml', data: man }, { name: 'Contents/header.xml', data: '<hh:head/>' }];
+  for (const method of [0, 8]) {
+    const enc = makeZip([...base, { name: 'Contents/section0.xml', data: bin, method }]);
+    await assert.rejects(() => inspectUpload('배포용.hwpx', enc), (e) => e.code === 'UNSAFE_FILE' && e.status === 422 && /배포용\(암호화\) 문서라 서버가 본문을 읽을 수 없습니다/.test(e.message) && /해제/.test(e.message), `method ${method}`);
+    await assert.rejects(() => inspectUpload('배포용.hwp', enc), (e) => e.code === 'UNSAFE_FILE', '.hwp 이름의 HWPX 도');
+  }
+  const plain = makeZip([...base, { name: 'Contents/section0.xml', data: '\uFEFF<?xml version="1.0"?><hs:sec/>' }]);
+  assert.equal((await inspectUpload('표지만.hwpx', plain)).form, 'zip');
+  const noMark = makeZip([{ name: 'mimetype', data: 'application/hwp+zip', method: 0 }, { name: 'META-INF/manifest.xml', data: '<odf:manifest/>' }, { name: 'Contents/section0.xml', data: bin, method: 0 }]);
+  assert.equal((await inspectUpload('표지없음.hwpx', noMark)).form, 'zip', '표지가 없으면 예전처럼(본문 검사는 엔진이)');
+  assert.equal((await inspectUpload('a.hwpx', HWPX)).form, 'zip');
+});

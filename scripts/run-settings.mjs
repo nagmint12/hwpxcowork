@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 웹에서 정한 연결별 모델·추론 강도(server/ai-run.js)를 실행 인자로 찍는다 — start-agent.bat 이 claude 를 띄울 때 붙인다.
-//   node scripts/run-settings.mjs claude-code [--port 8787 | --url http://서버]   → 예: --model claude-opus-5-5 --effort high
+//   node scripts/run-settings.mjs claude-code [--port 8787 | --url http://서버]   → 예: --model <모델 ID> --effort high
 // 토큰은 HWPX_COWORK_TOKEN 에서만 읽는다. 서버에 닿지 못하거나 정한 값이 없으면 아무것도 찍지 않는다(그 AI 의 기본값으로 뜸).
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';

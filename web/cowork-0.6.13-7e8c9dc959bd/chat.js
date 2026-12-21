@@ -7,10 +7,12 @@ import { ResultView, RequestActions, RequestActivity, requestBadge, focusIn, Flo
 // [hwpx-cowork] 2026-12-08 사용자 지시: AI 작업 탭과 대화 탭은 동일한 보낼 곳·모델 선택 UI 를 쓴다(request-model.js 공용 부품)
 import { RequestModelPanel, useRequestRouteModel } from './request-model.js';
 // [hwpx-cowork] 2026-12-09 skill 창의 기관 서식 거르기가 예전 기관 서식 패널의 지정 칸·매크로 단추를 그대로 쓴다
-import { AgencySkillSelect, AgencySkillMacros, documentSkill, skillQuery } from './agency-macro-menu.js';
+import { AgencySkillSelect, AgencySkillMacros, documentSkill, skillQuery, AGENCY_ASSIGNED_EVENT } from './agency-macro-menu.js';
+import { BundleSendChip, RequestBundleTags } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 서식묶음 칩·요청 표지
 import { AgencyStructure, AgencyPage, AgencyComparison, AgencyFields, MacroThumb } from './agency-structure.js';
-import { ensureChatCss, SCOPE_LABEL, agencyOn, AGENCY_LEARN, slashSplit, SkillMenu, SkillOptions, useSkillPicker } from './skill-pick.js?v=20261215-pptx';
-export { withJosa, fillStarter, slashItems, slashSplit, removedBuiltinNote } from './skill-pick.js?v=20261215-pptx';
+import { AgencyEvaluation, skillEvalOn } from './agency-eval.js';   // [hwpx-cowork] 2026-12-19 서식 평가(엔진·내 평가) — features.skillEval 일 때만
+import { ensureChatCss, SCOPE_LABEL, agencyOn, AGENCY_LEARN, slashSplit, SkillMenu, SkillOptions, useSkillPicker } from './skill-pick.js?v=20261218-docx';
+export { withJosa, fillStarter, slashItems, slashSplit, removedBuiltinNote } from './skill-pick.js?v=20261218-docx';
 
 export const MODES = [
   { id: 'ask', label: '질문', tip: '문서를 고치지 않고 답만 받습니다' },
@@ -34,7 +36,7 @@ const pick = (t) => (t ? { ref: t.ref, start: t.start, end: t.end, text: t.text,
 import { RequestQuestion } from './request-question.js';
 
 const ChatTurn = {
-  components: { RequestQuestion, ResultView, RequestActions, RequestActivity },
+  components: { RequestQuestion, ResultView, RequestActions, RequestActivity, RequestBundleTags },
   props: { u: Object, thread: Object, readOnly: Boolean },
   emits: ['edit', 'retry', 'stop', 'branch', 'skill'],
   template: `<div class="ct" :data-turn="u.id" :class="{ 'ct-old': u.superseded }">
@@ -45,6 +47,7 @@ const ChatTurn = {
         <button v-if="u.target" class="ct-target linkish" :title="u.target.scope === 'document' ? '문서 전체' : '누르면 그 자리로'" @click="goTarget">{{ u.target.label }}</button>
         <span v-for="k in u.skills" :key="k.id" class="ct-skill" :title="scopeLabel(k.scope)">/{{ k.command || k.name }}</span>
         <span v-if="u.history" class="ct-hist" title="이 차례는 앞 대화를 함께 보냈습니다">+앞 대화</span>
+        <RequestBundleTags v-if="r" :r="r" bundle-only/>
         <span class="spacer"></span><span class="muted ct-at">{{ fmtShort(u.at) }}</span></div>
       <div v-if="u.hidden" class="ct-text muted" title="다른 사람이 맡긴 AI 작업의 지시는 그 사람만 봅니다(AI 작업 탭과 같음)">(지시 비공개)</div>
       <div v-else class="ct-text pre">{{ u.text || (u.kindLabel ? '[' + u.kindLabel + ']' : '') }}</div>
@@ -130,7 +133,7 @@ const ChatTurn = {
 // ───────── 기관 서식 skill 확인(2026-12-03 — 서버 GET /api/chat/skills/:sid/agency) ─────────
 // 사람이 학습 결과를 믿고 쓰게: 배운 예시 문서(가린 사본)를 문서로 열어 보기 · 역할 스타일·구성 요소·칸 자리·가린 개인정보 · 예시 요청으로 실제 문서 만들어 보기 · 만든 예시 다시 열기
 const AgencyDetail = {
-  components: { AgencyStructure, AgencyPage, AgencyComparison, AgencyFields, MacroThumb },
+  components: { AgencyStructure, AgencyPage, AgencyComparison, AgencyFields, MacroThumb, AgencyEvaluation },
   props: { skill: Object },
   emits: ['relearn'],
   template: `<div class="agd" :data-agency="skill.id">
@@ -143,9 +146,10 @@ const AgencyDetail = {
         <div class="agd-ex">
           <span class="agd-exn">예시 {{ x.n }}</span><span class="agd-exl" :title="x.label">{{ x.label || x.resource }}</span>
           <span v-if="info.format === 'pptx'" class="muted">슬라이드 {{ x.slides }}장 · 레이아웃 {{ x.layouts.length }}개</span>
+          <span v-else-if="info.format === 'docx'" class="muted">블록 {{ x.blocks }}개</span>
           <span v-else class="muted">{{ x.paragraphs }}문단<template v-if="x.tables"> · 표 {{ x.tables }}</template><template v-if="x.pictures"> · 그림 {{ x.pictures }}</template><template v-if="x.sections > 1"> · 구역 {{ x.sections }}</template></span>
           <span class="spacer"></span>
-          <button type="button" class="mini" :aria-expanded="example === x.n" @click="example = example === x.n ? null : x.n">{{ info.format === 'pptx' ? '슬라이드 미리보기' : '쪽 미리보기' }}</button>
+          <button v-if="info.format !== 'docx'" type="button" class="mini" :aria-expanded="example === x.n" @click="example = example === x.n ? null : x.n">{{ info.format === 'pptx' ? '슬라이드 미리보기' : '쪽 미리보기' }}</button>
           <button class="mini" :disabled="busy" title="이 skill 에 저장된 예시(개인정보를 가린 사본)를 내 문서함에 문서로 엽니다" @click="openTemplate(x.n)">템플릿 열기</button>
         </div>
         <AgencyPage v-if="example === x.n" :info="info" :example="x.n" @close="example = null"/>
@@ -157,6 +161,11 @@ const AgencyDetail = {
       </section>
       <AgencyComparison v-if="info.previousVersions?.length" :info="info"/>
       <AgencyStructure :info="info" @relearn="$emit('relearn', { ...skill, region: $event })"/>
+      <AgencyEvaluation v-if="evalOn" :info="info"/>
+      <section class="agd-sec" v-if="info.format === 'docx' && info.macros?.length">
+        <div class="agd-h">Word 매크로 <span class="muted">예시의 블록 범위 — Word 편집기 [기관 서식] 탭에서 넣습니다</span></div>
+        <div v-for="m in info.macros" :key="m.name" class="agd-part"><b>{{ m.name }}</b> <span class="muted">예시 {{ m.example }} · {{ m.from }}{{ m.to && m.to !== m.from ? ' ~ ' + m.to : '' }}</span></div>
+      </section>
       <section class="agd-sec" v-if="info.format === 'pptx' && info.macros?.length">
         <div class="agd-h">PPT 매크로</div>
         <div class="agd-macros"><div v-for="m in info.macros" :key="m.name" class="agd-macro"><MacroThumb :sid="info.id" :version="info.version" :name="m.name" :w="240"/>
@@ -165,7 +174,7 @@ const AgencyDetail = {
       <section class="agd-sec" v-if="info.styles.length">
         <div class="agd-h">역할 스타일 <span class="muted">{{ info.styles.length }}</span></div>
         <div class="agd-chips"><template v-for="s in info.styles" :key="s.name">
-          <button v-if="s.from && info.format !== 'pptx'" type="button" class="chip agd-link" :aria-expanded="styleSample === s" :title="'예시 ' + s.example + ' · ' + s.from" @click="styleSample = styleSample === s ? null : s">{{ s.name }}</button>
+          <button v-if="s.from && info.format !== 'pptx' && info.format !== 'docx'" type="button" class="chip agd-link" :aria-expanded="styleSample === s" :title="'예시 ' + s.example + ' · ' + s.from" @click="styleSample = styleSample === s ? null : s">{{ s.name }}</button>
           <span v-else class="chip">{{ s.name }}</span>
         </template></div>
         <AgencyPage v-if="styleSample" :info="info" :example="styleSample.example" :at="styleSample.from" :label="styleSample.name" @close="styleSample = null"/>
@@ -188,7 +197,7 @@ const AgencyDetail = {
       <section class="agd-sec">
         <div class="agd-h">예시 만들기 <span class="muted">이 skill 로 실제 문서를 써 봅니다(내 문서함에 새 문서)</span></div>
         <div class="agd-prompts"><button v-for="(p, i) in info.prompts" :key="i" class="chip agd-prompt" :title="p.text" :disabled="busy" @click="sample(p)">{{ p.label }}</button></div>
-        <div class="agd-custom"><textarea v-model="custom" rows="2" maxlength="4000" :placeholder="info.format === 'pptx' ? '예: 5장 분량의 사업 추진 계획 발표자료' : '직접 요청 — 예: 3쪽 분량, ○○ 사업 추진 계획 보고서'"></textarea>
+        <div class="agd-custom"><textarea v-model="custom" rows="2" maxlength="4000" :placeholder="info.format === 'pptx' ? '예: 5장 분량의 사업 추진 계획 발표자료' : info.format === 'docx' ? '예: 3쪽 분량의 ○○ 사업 추진 계획(Word)' : '직접 요청 — 예: 3쪽 분량, ○○ 사업 추진 계획 보고서'"></textarea>
           <button class="small ai-send" :disabled="busy || !custom.trim()" @click="sample({ label: '직접 요청', text: custom })"><span v-if="busy" class="spin"></span>만들기</button></div>
         <div v-if="info.samples?.length" class="agd-samples"><div class="muted">만든 예시</div>
           <a v-for="x in info.samples" :key="x.doc" class="agd-sample" :href="'#/doc/' + x.doc" :title="x.prompt">{{ x.title }} <span class="muted">{{ fmtShort(x.at) }}</span></a></div>
@@ -223,14 +232,15 @@ const AgencyDetail = {
         custom.value = ''; load(); openDoc(out.doc.id);
       } catch (e) { toastError(e, '예시를 만들지 못했습니다: '); } finally { busy.value = false; }
     }
-    return { info, example, styleSample, loading, err, busy, custom, openTemplate, sample, fmtShort };
+    const evalOn = skillEvalOn();   // [hwpx-cowork] 2026-12-19 서버가 엔진 평가를 모르면 절째 없음(기능 전과 같은 화면)
+    return { info, example, styleSample, loading, err, busy, custom, openTemplate, sample, fmtShort, evalOn };
   },
 };
 
 // ───────── 학습할 예시 문서 고르기(문서함 — 2026-12-03, 서버 POST /api/docs/:id/attachments/from-doc) ─────────
 const DocPicker = {
   components: { FloatWin },
-  props: { exclude: String, pptx: Boolean },
+  props: { exclude: String, pptx: Boolean, kind: String },
   emits: ['close', 'pick'],
   template: `<FloatWin title="학습할 예시 문서 더하기" cls="chat-win agd-picker" :width="520" @close="$emit('close')">
     <div class="muted agd-note">고른 문서를 이 문서의 첨부로 더해 함께 배웁니다(원본은 그대로). 같은 서식의 문서를 여러 개 고르면 공통 서식을 더 잘 찾습니다.</div>
@@ -248,8 +258,10 @@ const DocPicker = {
     const docs = ref([]); const loading = ref(true); const q = ref(''); const picked = ref([]); const adding = ref(false);
     onMounted(async () => {
       try {
-        const v = await api(props.pptx ? '/api/office' : '/api/library');
-        docs.value = (v.docs || []).filter((x) => x.id !== props.exclude && (props.pptx ? x.kind === 'pptx' : !String(x.id).startsWith('o')) && !x.tutorial && !x.tutorialId && x.local?.state !== 'file')
+        // [2026-12-18] Word 문서는 Word 예시를(office 문서함), PPT 는 PPT 를, 한글 문서는 한글 문서를
+        const okind = props.kind || (props.pptx ? 'pptx' : '');
+        const v = await api(okind ? '/api/office' : '/api/library');
+        docs.value = (v.docs || []).filter((x) => x.id !== props.exclude && (okind ? x.kind === okind : !String(x.id).startsWith('o')) && !x.tutorial && !x.tutorialId && x.local?.state !== 'file')
           .map((x) => ({ id: x.id, title: x.title || x.fileName || x.id, place: x.space === 'private' ? '개인' : '공용', at: x.updatedAt || x.createdAt || '' }))
           .sort((a, b) => String(b.at).localeCompare(String(a.at)));
       } catch (e) { toastError(e); } finally { loading.value = false; }
@@ -265,11 +277,14 @@ const DocPicker = {
 // 거르기를 켜면 이 문서의 기관 서식 지정과 [예시로 기관 서식 학습…]·[AI로 매크로 만들기…](예전 기관 서식 패널 아래 두 단추) · skill 마다 [매크로] 단추 묶음.
 // 편집기 리본 [기관 서식]은 이 창을 거르기를 켠 채로 연다(app.js 'agency-learn' → d.s.chatIntent { act: 'skills', filter: 'agency' }).
 /** 기관 서식 skill 인가: 예시에서 배운 것·매크로 묶음·기본 제공 기관 서식 skill(태그 '기관 서식') */
-export const isAgencySkill = (k) => !!(k && (k.agency || k.macrosOnly || (k.tags || []).includes('기관 서식')));
+// [hwpx-cowork] 2026-12-20 이름 '서식묶음' — 태그는 '서식묶음'·'기관 서식'(둘 다 같은 뜻, 띄어 쓴 꼴도) 어느 것이든 서식묶음
+export const BUNDLE_TAGS = ['서식묶음', '서식 묶음', '기관 서식', '기관서식'];
+export const hasBundleTag = (tags) => (tags || []).some((t) => BUNDLE_TAGS.includes(String(t).trim()));
+export const isAgencySkill = (k) => !!(k && (k.agency || k.macrosOnly || hasBundleTag(k.tags)));
 // [hwpx-cowork] 2026-12-11 지침 칸 한도 — 서버(server/chat.js isAgency)와 같게: 묶음이 든 기관 서식 skill 140,000자, 그 밖 20,000자(편집 중 tags 는 쉼표로 이은 글)
 const agencyEditMax = (k) => {
   const tags = Array.isArray(k?.tags) ? k.tags : String(k?.tags || '').split(',').map((x) => x.trim());
-  return k && k.archive && (k.agency || tags.includes('기관 서식')) ? 140000 : 20000;
+  return k && k.archive && (k.agency || hasBundleTag(tags)) ? 140000 : 20000;
 };
 const SkillManager = {
   components: { FloatWin, Hint, AgencyDetail, AgencySkillSelect, AgencySkillMacros },
@@ -281,7 +296,7 @@ const SkillManager = {
       <div class="csm-bar">
         <div class="seg" role="tablist"><button v-for="t in TABS" :key="t.id" role="tab" :class="{ on: tab === t.id }" :aria-selected="tab === t.id" @click="tab = t.id">{{ t.label }}</button></div>
         <button v-if="agency" type="button" class="csm-filter" :class="{ on: agencyOnly }" :aria-pressed="agencyOnly" data-testid="skill-agency-filter"
-          :title="agencyOnly ? '기관 서식 거르기 끄기 — 모든 skill 보기' : '기관 서식 skill 만 보기(예시에서 배운 서식·매크로 묶음·기관 서식 학습)'" @click="agencyOnly = !agencyOnly">기관 서식<span class="cnt" v-if="agencyCount">{{ agencyCount }}</span></button>
+          :title="agencyOnly ? '서식 거르기 끄기 — 모든 skill 보기' : '서식만 보기(예시에서 배운 서식·매크로 묶음·서식 학습)'" @click="agencyOnly = !agencyOnly">서식<span class="cnt" v-if="agencyCount">{{ agencyCount }}</span></button>
         <input ref="search" v-model="q" class="csm-q" type="search" placeholder="찾기" aria-label="skill 찾기"/>
         <span class="spacer"></span>
         <label class="small csm-import" title=".skill(zip) 또는 SKILL.md 파일을 가져옵니다">가져오기<input type="file" accept=".skill,.zip,.md,.txt" hidden @change="importFile"/></label>
@@ -289,23 +304,34 @@ const SkillManager = {
         <Hint text="skill = AI가 따를 지침과 입력 칸에 넣을 시작 문장. 입력 칸에서 / 로 부릅니다" :href="HELP"/>
       </div>
       <div v-if="agency" v-show="agencyOnly" class="csm-agency-head" data-testid="skill-agency-head">
-        <AgencySkillSelect v-if="tools.hwpx" :skills-list="skills" @changed="(k) => onAssigned(k)"/>
+        <AgencySkillSelect v-if="tools.hwpx" :skills-list="skills" noun="서식" @changed="(k, std) => onAssigned(k, std)"/>
         <div class="csm-agency-acts">
-          <button type="button" class="small" data-testid="skill-agency-learn" :disabled="!tools.canLearn" title="지금 문서(와 첨부한 같은 서식의 문서)를 예시로 기관 서식을 배워 skill 로 저장합니다 — 입력 칸에 /서식학습 을 넣어 둡니다" @click="$emit('learn-skill')">예시로 기관 서식 학습…</button>
+          <button type="button" class="small" data-testid="skill-agency-learn" :disabled="!tools.canLearn" title="지금 문서(와 첨부한 같은 서식의 문서)를 예시로 서식을 배워 skill 로 저장합니다 — 입력 칸에 /서식학습 을 넣어 둡니다" @click="$emit('learn-skill')">예시로 서식 학습…</button>
           <button v-if="tools.hwpx" type="button" class="small" data-testid="skill-agency-find" :disabled="!tools.canLearn" title="입력 칸에 기관명과 문서 종류를 적어 공식 서식을 찾아 배우도록 요청합니다" @click="$emit('learn-skill', 'find')">공식 서식 찾아 학습…</button>
           <button type="button" class="small" data-testid="skill-agency-macro" :disabled="!tools.canLearn" title="고른 표·글상자·범위를 다시 쓸 수 있는 매크로 단추로 만들도록 AI에게 맡깁니다" @click="$emit('learn-macro')">AI로 매크로 만들기…</button>
         </div>
       </div>
       <div class="csm-list">
-        <div v-if="!shown.length" class="muted csm-empty">{{ agencyOnly ? '기관 서식 skill 없음 — [예시로 기관 서식 학습…]으로 만드세요' : 'skill 없음' }}</div>
+        <div v-if="standardRow" class="csm-row csm-standard" data-skill="standard" data-testid="skill-standard-row">
+          <span class="star csm-star-ph" aria-hidden="true">☆</span>
+          <div class="csm-main">
+            <div><b>표준서식</b> <span class="csm-badge s-builtin">기본 제공</span><span class="csm-badge s-agency" title="표준서식 — 기본 제공 서식">서식</span>
+              <span class="csm-badge s-doc" v-if="standardAssigned" title="이 문서의 서식">이 문서</span><span class="muted"> · 읽기 전용</span></div>
+            <div class="muted csm-desc">기본 제공 보고서 서식 — 고치거나 지울 수 없습니다. 지정하면 이 문서의 AI 요청마다 표준서식 지침이 함께 갑니다.</div>
+          </div>
+          <div class="csm-acts">
+            <button v-if="!standardAssigned" class="mini primary" data-testid="skill-standard-assign" :disabled="!canAssignStd || stdBusy" :title="canAssignStd ? '이 문서의 서식을 표준서식으로 지정합니다' : '문서를 고칠 수 있는 사람만 바꿉니다'" @click="assignStandard">이 문서에 지정</button>
+          </div>
+        </div>
+        <div v-if="!shown.length" class="muted csm-empty">{{ agencyOnly ? '서식 없음 — [예시로 서식 학습…]으로 만드세요' : 'skill 없음' }}</div>
         <div v-for="k in shown" :key="k.id" class="csm-row" :data-skill="k.id">
           <button class="star" :class="{ on: k.favorite }" :title="k.favorite ? '즐겨찾기 빼기' : '즐겨찾기(목록 맨 앞)'" @click="toggleFav(k)">{{ k.favorite ? '★' : '☆' }}</button>
           <div class="csm-main">
             <div><b>{{ k.name }}</b> <span class="cs-cmd" v-if="k.command">/{{ k.command }}</span>
               <span class="csm-badge" :class="'s-' + k.scope">{{ SCOPE_LABEL[k.scope] }}</span><span class="csm-badge" v-if="k.mode">{{ MODE_LABEL[k.mode] }}</span>
-              <span class="csm-badge s-agency" v-if="k.agency" :title="'예시 문서 ' + (k.agency.examples || 1) + '개에서 배운 기관 서식'">기관 서식</span>
+              <span class="csm-badge s-agency" v-if="k.agency" :title="'예시 문서 ' + (k.agency.examples || 1) + '개에서 배운 서식'">서식</span>
               <span class="csm-badge s-agency" v-else-if="k.macrosOnly" title="skill 없이 매크로 단추만 든 묶음">매크로 묶음</span>
-              <span class="csm-badge s-doc" v-if="assignedId && k.id === assignedId" title="이 문서의 기관 서식">이 문서 · 최신 {{ active(k).version }}판</span>
+              <span class="csm-badge s-doc" v-if="assignedId && k.id === assignedId" title="이 문서의 서식">이 문서 · 최신 {{ active(k).version }}판</span>
               <span class="muted" v-if="k.scope === 'shared' && k.owner"> · {{ k.owner }}</span><span class="muted" v-if="k.archive" title="참조 자료가 든 .skill 묶음 — 요청에 쓰면 문서 첨부로 함께 갑니다"> · 자료 포함</span></div>
             <div class="muted csm-desc">{{ k.description || clip(k.instructions, 90) }}</div>
           </div>
@@ -368,8 +394,24 @@ const SkillManager = {
     const active = k => documentSkill(k, assignment.value, doc?.s?.id);
     const tools = computed(() => props.agencyTools || { hwpx: false, canLearn: false, automation: null, writable: () => false, readOnly: false });
     const macroWritable = computed(() => !!tools.value.writable?.());
-    const hasMacros = (k) => !!(tools.value.hwpx && active(k).macros?.length && k.agency?.format !== 'pptx');
-    function onAssigned(k) {
+    const hasMacros = (k) => !!(tools.value.hwpx && active(k).macros?.length && !['pptx', 'docx'].includes(k.agency?.format));
+    // [hwpx-cowork] 2026-12-20 서식묶음 거르기 맨 앞의 기본 제공 '표준서식' 줄(읽기 전용 — features.formatBundle 서버, HWPX 문서만)
+    const standardAssigned = ref(false); const stdBusy = ref(false);
+    const standardRow = computed(() => agencyOnly.value && !!state.config?.features?.formatBundle && !!tools.value.hwpx && !!doc?.base && (tab.value === 'all' || tab.value === 'builtin') && !q.value.trim());
+    const canAssignStd = computed(() => !!doc?.s?.canEdit && !doc?.s?.readOnly);
+    async function assignStandard() {
+      if (!canAssignStd.value || stdBusy.value) return;
+      stdBusy.value = true;
+      try {
+        const r = await api(doc.base + '/agency-skill', { method: 'PUT', body: { sid: 'standard', skill: 'standard' } });
+        if (r?.standard !== true) throw new Error('이 서버는 표준서식을 지정하지 못합니다');
+        try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: doc.s.id, skill: null, standard: true } })); } catch { /* 무시 */ }
+        standardAssigned.value = true; assignment.value = null;
+        toast('이 문서의 서식을 표준서식으로 지정했습니다');
+      } catch (e) { toastError(e); } finally { stdBusy.value = false; }
+    }
+    function onAssigned(k, std) {
+      standardAssigned.value = !k && !!std;
       assignment.value = k || null;
       if (!autoOpened && agencyOnly.value && k && hasMacros((props.skills || []).find((x) => x.id === k.id) || {})) { openMacros.value = k.id; autoOpened = true; }
     }
@@ -442,7 +484,8 @@ const SkillManager = {
       else if (!props.anchor) search.value?.focus({ preventScroll: true });
     });
     return { search, TABS, tab, q, shown, edit, busy, error, openAgency, isAgencySkill, agencyEditMax, startNew, startEdit, save, copy, remove, removedShown, restore, toggleFav, importFile, exportHref, exportSkill, SCOPE_LABEL, MODE_LABEL, MODES, clip, fmtShort, HELP,
-      agencyOnly, agencyCount, openMacros, assignedId, tools, macroWritable, hasMacros, onAssigned, active, skillQuery };
+      agencyOnly, agencyCount, openMacros, assignedId, tools, macroWritable, hasMacros, onAssigned, active, skillQuery,
+      standardRow, standardAssigned, canAssignStd, stdBusy, assignStandard };
   },
 };
 
@@ -453,7 +496,7 @@ export const SkillWindows = {
   template: `<SkillManager v-if="ui.dialog" :key="ui.dialog.key" :skills="ui.skills" :cfg="ui.cfg" :focus="ui.dialog.focus" :removed="ui.removed || []" :builtin-del="!!ui.removed && !!ui.cfg"
       :agency="agencyOn()" :agency-filter="ui.dialog.filter === 'agency'" :anchor="ui.dialog.anchor" :agency-tools="ui.tools"
       @close="ui.closeSkills" @changed="ui.loadSkills" @use="ui.useSkill" @relearn="ui.relearn" @learn-skill="ui.startLearn" @learn-macro="ui.skillMacro" @applied="ui.closeSkills"/>
-    <DocPicker v-if="ui.pickerOpen" :exclude="ui.docId" :pptx="ui.pptx" @close="ui.pickerOpen = false" @pick="ui.addDocs"/>`,
+    <DocPicker v-if="ui.pickerOpen" :exclude="ui.docId" :pptx="ui.pptx" :kind="ui.docx ? 'docx' : ui.pptx ? 'pptx' : ''" @close="ui.pickerOpen = false" @pick="ui.addDocs"/>`,
   setup() { return { agencyOn }; },
 };
 
@@ -553,7 +596,7 @@ const ChatSettings = {
 
 // ───────── 대화 탭 ─────────
 export const ChatTab = {
-  components: { ChatTurn, SkillMenu, SkillOptions, SkillWindows, ChatSettings, Hint, RequestModelPanel },
+  components: { ChatTurn, SkillMenu, SkillOptions, SkillWindows, ChatSettings, Hint, RequestModelPanel, BundleSendChip },
   template: `<div class="chat" :class="{ 'chat-hist-open': histOpen }" data-testid="chat-tab">
     <div v-if="cfg && !cfg.enabled" class="chat-off muted">관리자가 문서 대화를 꺼 두었습니다.</div>
     <template v-else>
@@ -585,7 +628,7 @@ export const ChatTab = {
           <hr v-if="thread"/>
           <button @click="openSettings('')">대화 설정</button>
           <button @click="openSkills()">skill 관리</button>
-          <button v-if="canLearn" class="chat-agency-learn" title="예시 문서에서 기관 서식을 배워 스킬로 저장합니다" @click="startLearn">기관별 서식 학습</button>
+          <button v-if="canLearn" class="chat-agency-learn" title="예시 문서에서 서식을 배워 스킬로 저장합니다" @click="startLearn">서식 학습</button>
           <template v-if="thread && thread.mine && !thread.main"><hr/><button class="danger" @click="removeThread">대화 삭제</button></template>
         </div>
       </div>
@@ -622,6 +665,7 @@ export const ChatTab = {
         <span class="chat-ctx-target" :class="{ doc: !target }" :title="targetTip">{{ targetLabel }}</span>
         <button v-if="target" class="mini" title="고른 글 대신 문서 전체에" @click="draft.scope = 'document'">✕</button>
         <button v-else-if="selTarget && draft.scope === 'document'" class="mini" title="고른 글에" @click="draft.scope = 'auto'">고른 글</button>
+        <BundleSendChip/>
         <span v-for="k in draftSkills" :key="k.id" class="chat-skill-chip" :title="k.description || k.name">/{{ k.command || k.name }}<button class="x" :aria-label="k.name + ' 빼기'" @click="dropSkill(k.id)">×</button></span>
         <span v-for="a in draftAttachments" :key="a.aid" class="chat-att-chip" :title="a.name">📎 {{ clip(a.name, 16) }}<button class="x" :aria-label="a.name + ' 빼기'" @click="dropAtt(a.aid)">×</button></span>
         <button v-if="liveTurns.length" type="button" class="chat-hist-chip" :class="{ on: sendHistory }" :aria-pressed="sendHistory" data-testid="chat-history-chip"
@@ -647,6 +691,10 @@ export const ChatTab = {
           모델<span class="cmp-run-chevron" aria-hidden="true"></span></button>
         <button class="small primary ai-send chat-send" :disabled="!canSend" :title="sendTip" @click="send"><span v-if="sending" class="spin"></span>보내기</button></span>
       </div>
+      <div class="confirm-row cmp-dup chat-dup" v-if="dupAsk" role="alertdialog" data-testid="chat-dup" @keydown.esc.stop.prevent="answerDup(false)">
+        <span class="cf-msg">AI 작업 #{{ dupAsk.rid }}이 같은 지시로 아직 처리 중입니다. 한 번 더 보낼까요?</span><span class="spacer"></span>
+        <button class="small" ref="dupCancel" @click.stop="answerDup(false)">취소</button>
+        <button class="small primary" data-testid="chat-dup-send" @click.stop="answerDup(true)">한 번 더 보내기</button></div>
       <div class="error chat-err" v-if="problem">{{ problem }}</div>
     </div>
 
@@ -754,8 +802,11 @@ export const ChatTab = {
         else openSkills({ filter: it.filter || null, anchor: it.anchor || null });
         return;
       }
-      if (it.skill === AGENCY_LEARN) startLearn();
-      if (it.skill === 'b:agency-macro') { const k = byId.value.get(it.skill); if (k) useSkill(k); else toast('매크로 학습 스킬을 사용할 수 없습니다.'); }
+      if (it.skill === AGENCY_LEARN) startLearn(it.find ? 'find' : undefined);
+      else if (it.skill === 'b:agency-macro') { const k = byId.value.get(it.skill); if (k) useSkill(k); else toast('매크로 학습 스킬을 사용할 수 없습니다.'); }
+      // [hwpx-cowork] 2026-12-20 서식묶음 띠의 [관리] 창에서 [쓰기]·[고쳐 학습]을 누르면 이 입력 칸으로 넘어온다(format-bundle.js)
+      else if (it.skill) { const k = byId.value.get(it.skill); if (k) useSkill(k); else toast('그 skill 을 이 문서에서 쓸 수 없습니다', { kind: 'error' }); }
+      else if (it.relearn) skillUi.relearn(it.relearn);
     }
     watch([() => d.s.chatIntent, () => skills.value.length], takeIntent, { immediate: true });
     const dropAtt = (aid) => { draft.attachments = draft.attachments.filter((x) => x !== aid); };
@@ -798,7 +849,30 @@ export const ChatTab = {
     const routeTip = computed(() => env.value.ownAi ? '보낼 곳 — 예시 답변' : runSettings.value ? `${runName.value} 실행기가 처리합니다` : `보낼 곳 — 자동: ${env.value.connected || '연결된 AI'}, 없으면 대기열`);
     const sendTip = computed(() => `${MODE_LABEL[draft.mode]} 모드로 보냅니다 · ${cfg.value?.me?.enterSends === false ? 'Ctrl+Enter' : 'Enter'}`);
     const placeholder = computed(() => (draft.mode === 'ask' ? '문서에 대해 물어보세요 — / 로 skill' : draft.mode === 'review' ? '무엇을 검토할까요 — / 로 skill' : 'AI에게 시킬 일 — / 로 skill'));
+    // [hwpx-cowork] 2026-12-20 같은 지시 두 번 보내기 확인·차례 열쇠(요청 창 ui.js Composer 와 같은 규칙): 내가 같은 글로 보낸 요청이 아직 처리 중이면 묻고,
+    // 보낼 때 차례 열쇠(clientKey)를 실어 응답 없이 끊기면 같은 열쇠로 한 번 더 묻는다 — 서버(server/chat.js send)가 앞 차례를 돌려준다
+    const dupAsk = ref(null); const dupCancel = ref(null);
+    const sentKey = { key: null, sig: null };
+    function runningSame(text) {
+      const me = state.me?.name; const t = String(text || '').trim();
+      if (!me || !t || !Array.isArray(d.s?.requests)) return null;
+      return d.s.requests.find((r) => r.by === me && ['pending', 'working', 'awaiting_answer'].includes(r.status) && String(r.instruction || '').trim() === t) || null;
+    }
+    function askDup(rid) {
+      if (dupAsk.value) dupAsk.value.resolve(false);
+      return new Promise((resolve) => { dupAsk.value = { rid, resolve }; nextTick(() => dupCancel.value?.focus({ preventScroll: true })); });
+    }
+    function answerDup(ok) { const a = dupAsk.value; dupAsk.value = null; a?.resolve(ok); }
+    function keyFor(sig) {
+      if (sentKey.key && sentKey.sig === sig) return sentKey.key;
+      const b = globalThis.crypto?.getRandomValues ? [...globalThis.crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('') : Date.now().toString(36) + Math.random().toString(36).slice(2);
+      sentKey.key = 'ck' + b; sentKey.sig = sig; return sentKey.key;
+    }
     async function send() {
+      if (!canSend.value) return;
+      if (dupAsk.value) return;
+      const same = runningSame(draft.text);
+      if (same && !(await askDup(same.rid))) return;
       if (!canSend.value) return;
       const sl = slashSplit(draft.text, pickable.value);
       if (sl) { if (!draft.skills.includes(sl.skill.id)) draft.skills.push(sl.skill.id); if (sl.skill.mode) draft.mode = sl.skill.mode; draft.text = sl.text; }
@@ -806,12 +880,27 @@ export const ChatTab = {
         route: sendRoute.value,
         ...(thread.value ? { thread: thread.value.id } : {}), ...(draft.replace ? { replace: draft.replace } : {}), ...(draft.history != null ? { history: draft.history } : {}),
         ...(runSettings.value ? { runSettings: runSettings.value } : {}) };
+      body.clientKey = keyFor(JSON.stringify([body.text, body.mode, body.thread || '', body.replace || '', body.route || '', body.skills, body.attachments]));
       const keep = { text: draft.text, skills: [...draft.skills], attachments: [...draft.attachments], replace: draft.replace, history: draft.history };
       Object.assign(draft, { text: '', skills: [], attachments: [], replace: null, history: null });
       sending.value = true;
       try {
         await d.beforeRequest?.();
-        const out = await api(`${chatBase}/send`, { method: 'POST', body });
+        const post = () => api(`${chatBase}/send`, { method: 'POST', body: { ...body, detach: true } });   // [2026-12-20] 서버 AI 도 바로 답한다(진행은 실시간 알림)
+        let out;
+        try { out = await post(); }
+        catch (e) {
+          if (e.status) throw e;
+          await new Promise((ok) => setTimeout(ok, 1500));
+          try { out = await post(); }
+          catch (e2) {
+            if (e2.status) throw e2;
+            try { await d.refresh?.(['requests']); } catch { /* 연결이 없으면 목록도 못 읽는다 */ }
+            throw Object.assign(new Error('연결이 끊겨 보냈는지 확인하지 못했습니다 — 대화 목록을 보세요. 다시 보내도 같은 차례로 이어집니다'), { code: 'NETWORK_UNSURE' });
+          }
+        }
+        sentKey.key = null; sentKey.sig = null;
+        if (out.reused) toast('앞서 보낸 차례로 이어졌습니다');
         thread.value = out.thread; lsSet(lsKey(d.id), out.thread.id);
         if (hasRunOverride.value) clearOverrides();   // 모델·추론 강도 지정은 그 차례에만(고른 실행기는 유지 — AI 작업 탭과 같게)
         if (out.queued && out.hint && out.route === 'queue') toast(out.hint, { ms: 6000 });
@@ -823,7 +912,7 @@ export const ChatTab = {
     }
     function startEdit(u) { draft.replace = u.id; draft.text = u.text; draft.mode = u.mode || draft.mode; draft.skills = (u.skills || []).map((k) => k.id).filter((id) => byId.value.has(id)); nextTick(() => inputEl.value?.focus()); }
     function cancelEdit() { draft.replace = null; draft.text = ''; draft.skills = []; }
-    async function retry(u) { try { const out = await api(`${chatBase}/threads/${thread.value.id}/turns/${u.id}/retry`, { method: 'POST' }); thread.value = out.thread; } catch (e) { toastError(e); } }
+    async function retry(u) { try { const out = await api(`${chatBase}/threads/${thread.value.id}/turns/${u.id}/retry`, { method: 'POST', body: { detach: true } }); thread.value = out.thread; } catch (e) { toastError(e); } }
     async function stop(u) { try { thread.value = await api(`${chatBase}/threads/${thread.value.id}/turns/${u.id}/stop`, { method: 'POST' }); } catch (e) { toastError(e); } }
     async function branch(u) {
       try { const t = await api(`${chatBase}/threads/${thread.value.id}/duplicate`, { method: 'POST', body: u ? { upTo: u.id } : {} }); thread.value = t; lsSet(lsKey(d.id), t.id); loadOverview(); toast('새 대화로 이어 갑니다'); scrollEnd(); }
@@ -874,6 +963,7 @@ export const ChatTab = {
       canSend, routeValue, routeOpts, routeTip, sendTip, placeholder, layerNote, sendHistory, canChooseRun, hasRunOverride, requestModel, ...requestModel,
       skillUi, openSkill, startLearn, canLearn, openSkills,
       loadList, open, newThread, useSkill, dropSkill, dropAtt, addAtt, attachFiles, pickMenu, onSkillInput, onKey, send, startEdit, cancelEdit,
+      dupAsk, dupCancel, answerDup,
       retry, stop, branch, patch, startRename, saveRename, removeThread, exportThread, openSettings, onSaved, statusText,
       MODES, fmtShort, clip,
     };

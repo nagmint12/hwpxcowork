@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { inspectFormatting } from '../engine/formatting.js';
 import { combineDateFormats, observeDateSlot, observedDateFormats, renderAgencyDate } from '../engine/agency/date-format.js';
 import { loadDoc, saveDoc } from './helpers/agency-fixtures.mjs';
 import { assertSaved, receiptPids } from './helpers/feat3-tbl-util.mjs';
@@ -78,20 +77,14 @@ test('MCP v3와 양식 복제는 명시한 날짜만 배운 자리와 예시의 
   assert.deepEqual(mf.slots.slice(0, 3).map(s => s.date_format), ['YYYY. MM. DD. (ddd)', 'YYYY년 M월 D일(dddd)', 'YYYY. M?.']);
   assert.equal(mf.writing_roles[0].samples[0].dated_paragraphs, 2);
   assert.doesNotMatch(JSON.stringify(mf.slots), /2026|02\. 05/u);
-  const write = (example, date = '2028-02-29') => ({ attachment_id: aid, role: '일정', example, dates: [{ find: '{{날짜}}', date }] });
+  // [hwpx-cowork] 2026-12-18 writing.dates 를 없앴다(사용자 지시 — 샘플 30개 평가에서 쓰이지 않음): 새 문장의 날짜는 AI 가 예시 표기대로 글에 쓴다.
+  // 앞 판 SKILL.md 를 따라 준 writing 은 거절하지 않고 받아 두지 않은 채 알린다(글은 그대로)
   const targetRoute = `/api/docs/${target.id}`;
-  for (const writing of [write(undefined), write(1, '2027-02-29')]) {
-    const reject = await m.edit(target.id, [{ op: 'insert', after: 's0/p0', paragraphs: [{ text: '{{날짜}}', writing }] }]);
-    assert.match(reject.failed[0].error, /WRITING_EVIDENCE|BAD_DATE/u);
-  }
-  assert.deepEqual(await api(`${targetRoute}/proposals`), []);
-  const applied = assertSaved(await m.edit(target.id, [{ op: 'insert', after: 's0/p0', paragraphs: [
-    { runs: [{ text: '시작 {{날', char: { bold: true } }, { text: '짜}} 예정이며 기존 2026-01-01 보존' }], writing: write(1) },
-    { text: '{{날짜}} 시작', writing: write(2) },
+  const legacy = assertSaved(await m.edit(target.id, [{ op: 'insert', after: 's0/p0', paragraphs: [
+    { text: '{{날짜}} 시작', writing: { attachment_id: aid, role: '일정', example: 1, dates: [{ find: '{{날짜}}', date: '2028-02-29' }] } },
   ] }]));
+  assert.ok((legacy.notes || []).some(n => /paragraphs\[\]\.writing 은 없어진 칸이라/u.test(n.note ?? n)), JSON.stringify(legacy.notes));
   const proposals = await api(`${targetRoute}/proposals`);
-  for (const pid of receiptPids(applied)) if (proposals.find(p => p.pid === pid)?.status === 'pending') await api(`${targetRoute}/proposals/${pid}/apply`, { method: 'POST', body: {} });
-  const result = await fileOf(target.id);
-  assert.deepEqual(['s0/p1', 's0/p2'].map(p => result.text(p)), ['시작 2028. 02. 29. (화) 예정이며 기존 2026-01-01 보존', '2028년 2월 29일(화요일) 시작']);
-  assert.ok(inspectFormatting(result, 's0/p1').runs.some(r => r.char.bold && r.text.includes('2028. 02. 29. (화)')));
+  for (const pid of receiptPids(legacy)) if (proposals.find(p => p.pid === pid)?.status === 'pending') await api(`${targetRoute}/proposals/${pid}/apply`, { method: 'POST', body: {} });
+  assert.equal((await fileOf(target.id)).text('s0/p1'), '{{날짜}} 시작', '글은 그대로');
 });

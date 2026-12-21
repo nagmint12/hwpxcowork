@@ -17,6 +17,19 @@ import { OfficeStore, OfficeError, OFFICE_KINDS, officeKindOf, commentOnly, offi
 import { readOfficeObjects } from '../integrations/genoffice/office-objects.mjs';
 import { createChat } from './chat.js';
 import { readPptxSkill } from './pptx-skill-format.js';
+import { readDocxSkill } from './docx-skill-format.js';
+// [hwpx-cowork 2026-12-18] 기관 서식이 있는 office 종류(PPT 12-15 · Word 12-18 — 요청 내용·첨부 읽기 갈래가 같다)
+export const AGENCY_KINDS = new Set(['pptx', 'docx']);
+/** 기관 서식 skill 묶음 바이트 → { kind, bundle } (PPT·Word 가 아니면 오류) */
+export async function readOfficeSkill(bytes) {
+  const pptx = await readPptxSkill(bytes, { optional: true });
+  if (pptx) return { kind: 'pptx', bundle: pptx };
+  const docx = await readDocxSkill(bytes, { optional: true });
+  if (docx) return { kind: 'docx', bundle: docx };
+  throw new Error('PPT·Word 기관 서식 skill 묶음이 아닙니다');
+}
+/** resource('pptx/example-2.pptx'·'docx/example-2.docx'·'2'·빈 값) → 예시 번호 */
+const exampleNo = (kind, res) => (/^\d+$/.test(res) ? Number(res) : Number(new RegExp(`(?:^|example-)(\\d+)(?:\\.${kind})?$`).exec(res)?.[1]));
 import { agencySkillOn } from './agency-flag.js';
 import { GenofficeMcp, genofficeAvailable } from '../integrations/genoffice/runtime.mjs';
 import { callOfficeTool } from '../integrations/genoffice/ai-tools.mjs';
@@ -561,21 +574,22 @@ export class OfficeService {
       // [hwpx-cowork 2026-12-15] PPT 기관 서식 skill 묶음(.skill) 첨부는 그 안의 예시 PPTX(resource — 빼면 pptx/example-1.pptx)를 읽는다(HWPX 의
       // .skill 첨부 보기 = 묶음 안 예시 문서와 같은 뜻). 실제 평가: 세 기관 모두 read(view='slides', attachment=<.skill>) 가 NOT_OFFICE 라 묶음을 내려받아 스크립트로 풀었다
       const skill = /\.skill$/i.test(entry.name || '');
-      const kind = skill ? 'pptx' : officeKindOf(entry.name);
+      let skillOf = null;
+      if (skill) { try { skillOf = await readOfficeSkill(this.attach.bytes(doc, entry)); } catch (e) { throw new ServiceError('NOT_OFFICE', `첨부 ${entry.aid}(${clip(entry.name, 60)}) 는 PPT·Word 기관 서식 skill 묶음이 아닙니다(${clip(e?.message || e, 80)}) — read(view='attachment', id='${entry.aid}') 로 글을 읽는다`, 400); } }
+      const kind = skill ? skillOf.kind : officeKindOf(entry.name);
       const allowed = kind ? [...(OFFICE_KINDS[kind].read || [])] : [];
       if (!allowed.length) throw new ServiceError('NOT_OFFICE', `첨부 ${entry.aid}(${clip(entry.name, 60)}) 는 DOCX·PPTX·XLSX·PDF 가 아닙니다 — read(view='attachment', id='${entry.aid}') 로 글을 읽는다`, 400);
       if (!allowed.includes(tool)) throw new ServiceError('BAD_VIEW', `첨부 ${entry.aid} 는 ${kind.toUpperCase()} 라 이 보기(${clip(tool, 30)})를 쓸 수 없습니다(쓸 수 있는 도구: ${allowed.join(', ')})`, 400);
       let file, tmp = null, shown = entry.name;
       if (skill) {
-        let bundle; try { bundle = await readPptxSkill(this.attach.bytes(doc, entry)); }
-        catch (e) { throw new ServiceError('NOT_OFFICE', `첨부 ${entry.aid}(${clip(entry.name, 60)}) 는 PPT 기관 서식 skill 묶음이 아닙니다(${clip(e?.message || e, 80)}) — read(view='attachment', id='${entry.aid}') 로 글을 읽는다`, 400); }
-        const res = resource == null || resource === '' ? 'pptx/example-1.pptx' : String(resource);
-        const no = /^\d+$/.test(res) ? Number(res) : Number(/(?:^|example-)(\d+)(?:\.pptx)?$/.exec(res)?.[1]);
-        let bytes; try { bytes = await bundle.example(no); } catch { throw new ServiceError('NO_RESOURCE', `skill 묶음 ${entry.aid} 에 예시 ${clip(res, 40)} 가 없습니다(예시 ${bundle.manifest.examples.length}개 — pptx/example-1.pptx…)`, 400); }
-        tmp = path.join(this.store.dir, 'tmp', `skill-${crypto.randomBytes(6).toString('hex')}.pptx`);
+        const bundle = skillOf.bundle;
+        const res = resource == null || resource === '' ? `${kind}/example-1.${kind}` : String(resource);
+        const no = exampleNo(kind, res);
+        let bytes; try { bytes = await bundle.example(no); } catch { throw new ServiceError('NO_RESOURCE', `skill 묶음 ${entry.aid} 에 예시 ${clip(res, 40)} 가 없습니다(예시 ${bundle.manifest.examples.length}개 — ${kind}/example-1.${kind}…)`, 400); }
+        tmp = path.join(this.store.dir, 'tmp', `skill-${crypto.randomBytes(6).toString('hex')}.${kind}`);
         await fsp.mkdir(path.dirname(tmp), { recursive: true });
         await fsp.writeFile(tmp, bytes);
-        file = tmp; shown = `${entry.name} 안 pptx/example-${no}.pptx`;
+        file = tmp; shown = `${entry.name} 안 ${kind}/example-${no}.${kind}`;
       } else {
         try { file = this.attach.filePath(doc, entry); } catch { file = null; }
         if (!file || !existsSync(file)) throw new ServiceError('NO_FILE', '첨부 파일이 없습니다', 404);
@@ -625,12 +639,12 @@ export class OfficeService {
       const entry = aid == null ? null : this._attOf(meta, String(aid).replace(/^attachment:/, ''));
       // [2026-12-16] PPT 기관 서식 skill 묶음 첨부는 그 안 예시 PPTX 의 그림·차트(readAttachmentDoc 과 같은 뜻 — 실제 평가에서 AI 가 pictures 로 불렀다)
       if (entry && agencySkillOn() && /\.skill$/i.test(entry.name || '')) {
-        let bundle; try { bundle = await readPptxSkill(this.attach.bytes(doc, entry)); }
-        catch { throw new ServiceError('INVALID_VIEW', `첨부 ${entry.aid}(${clip(entry.name, 40)})는 PPT 기관 서식 skill 묶음이 아닙니다`); }
-        const tmp = path.join(this.store.dir, 'tmp', `skill-${crypto.randomBytes(6).toString('hex')}.pptx`);
+        let got; try { got = await readOfficeSkill(this.attach.bytes(doc, entry)); }
+        catch { throw new ServiceError('INVALID_VIEW', `첨부 ${entry.aid}(${clip(entry.name, 40)})는 PPT·Word 기관 서식 skill 묶음이 아닙니다`); }
+        const tmp = path.join(this.store.dir, 'tmp', `skill-${crypto.randomBytes(6).toString('hex')}.${got.kind}`);
         await fsp.mkdir(path.dirname(tmp), { recursive: true });
-        await fsp.writeFile(tmp, await bundle.example(1));
-        try { return await readOfficeObjects(tmp, 'pptx', view, id, { from, maxRows }); }
+        await fsp.writeFile(tmp, await got.bundle.example(1));
+        try { return await readOfficeObjects(tmp, got.kind, view, id, { from, maxRows, ...(got.kind === 'docx' ? { readBlocks: async () => { const env = await this.store._mcp('docx').call('docs_read', { file: tmp, max_chars: 1 }); return env.detail?.items || []; } } : {}) }); }
         finally { await fsp.rm(tmp, { force: true }).catch(() => {}); }
       }
       const kind = entry ? officeKindOf(entry.name) : meta.kind;
@@ -912,7 +926,7 @@ export class OfficeService {
       const meta0 = await this._meta(user, id, mode === 'ask' ? 'read' : 'edit');
       const tgt = normalizeTarget(meta0.kind, target);
       const t = String(text || '').trim();
-      const pptx = agencySkillOn() && meta0.kind === 'pptx';
+      const pptx = agencySkillOn() && AGENCY_KINDS.has(meta0.kind);   // PPT·Word 기관 서식(요청 내용 칸 이름은 pptxContext 그대로 — 저장된 요청과 같게)
       let picked = null;
       if (!chat && Array.isArray(skills) && skills.length && this.chat?.requestSkills) { try { picked = await this.chat.requestSkills(id, user, skills.map(String).slice(0, 8)); } catch { picked = null; } }
       const pickedSkills = picked?.skills?.length ? picked.skills : null;
@@ -1249,7 +1263,7 @@ export class OfficeService {
     const hidden = !this._canSeeInstruction(user, r);
     let chat = null;
     if (r.chat && !hidden) { try { chat = this.chat.contextFor(this.adaptMeta(this.store.peekMeta(doc)), r); } catch { chat = null; } }
-    if (!r.chat && !hidden && meta.kind === 'pptx' && agencySkillOn()) {
+    if (!r.chat && !hidden && AGENCY_KINDS.has(meta.kind) && agencySkillOn()) {
       chat = r.pptxContext ? (r.pptxContext.instructions ? { instructions: r.pptxContext.instructions, mode: r.mode } : null) : this.chat.docContextFor(meta, r);
     } else if (!r.chat && !hidden && r.docContext?.instructions) chat = { instructions: r.docContext.instructions, mode: r.mode };
     const atts = (r.attachments || []).map((a) => {

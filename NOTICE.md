@@ -32,6 +32,14 @@ office 문서 기능(DOCX·PPTX·XLSX·PDF·Markdown·HTML 편집과 그 AI 도�
   라이선스는 `genoffice-THIRD-PARTY-NOTICES.txt` 3절과 pdf.js `standard_fonts/LICENSE_FOXIT`·`LICENSE_LIBERATION` 에 있습니다.
 - GenOffice 의 상용 라이선스 부분(`ee/`)은 쓰지 않습니다.
 
+## PaddleOCR 한국어 글자 인식 모델 (Apache License 2.0) · ONNX Runtime Web (MIT)
+
+PDF → HWPX 변환의 'OCR 로 글자 읽기'(글자를 윤곽으로 그린 PDF)는 `vendor/paddleocr/korean/` 의 korean_PP-OCRv5_mobile_rec 모델을 씁니다.
+원본은 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv5(Copyright (c) PaddlePaddle Authors, Apache License 2.0)이고,
+ONNX 변환본은 Hugging Face `monkt/paddleocr-onnx`(Apache License 2.0, paddle2onnx 로 변환)에서 받아 고치지 않고 그대로 넣었습니다 — 파일·지문: `vendor/paddleocr/README.md`.
+실행은 npm `onnxruntime-web`(Copyright (c) Microsoft Corporation, MIT)의 WASM 으로 합니다. Windows 앱·Android 앱에는 이 모델과
+`onnxruntime-web` 의 Node 실행 파일만 싣습니다. onnxruntime 라이선스 전문: `vendor/paddleocr/onnxruntime-web-LICENSE.txt`(설치 폴더에는 `resources\payload\NOTICES\`).
+
 ## 편집기 글꼴
 
 `studio/dist/fonts/` 의 웹 글꼴은 각 글꼴의 배포 허용 라이선스(SIL OFL 등)를 따릅니다 — 목록과 라이선스: `studio/dist/fonts/FONTS.md`, `studio/dist/fonts/licenses/`.

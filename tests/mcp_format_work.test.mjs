@@ -314,7 +314,8 @@ test('임시 서버: 서식 작업 도구 고침', async (t) => {
     ];
     // dry_run 은 skill_assign 을 적용하지 않는다 — 첨부를 생략한 import 는 미리 해 볼 수 없다는 사실을 알린다
     const dry = await rawEdit({ ...call, dry_run: true, ops });
-    assert.match(dry.failed[0].error, /^ops\[1\] styles: dry_run 은 같은 호출의 skill_assign 을 적용하지 않아/);
+    // [hwpx-cowork] 2026-12-21 오류 글이 바뀌는 지정과 읽을 묶음을 함께 알린다(server/mcp2/service.js readsAssignedSkill — 뼈대·표 꼴도 같은 판정)
+    assert.match(dry.failed[0].error, /^ops\[1\] styles: dry_run 은 같은 호출의 skill_assign\(ops\[0\] → 「가상A 서식\(시험\)」\)을 적용하지 않아/);
     const conv = await m.edit(d.id, ops, { rid, attempt: 1 });
     assert.equal(conv.failed, undefined, JSON.stringify(conv).slice(0, 500));
     assert.equal(conv.skills[0].op, 'skill_assign');

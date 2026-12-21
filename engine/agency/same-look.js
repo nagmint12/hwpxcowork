@@ -60,7 +60,7 @@ export function pickSameLook(para, roles) {
 }
 
 /**
- * peers 목록 풀기 — ['s0/p6', 's0/p11..s0/p12', 's0/p3/n1'] → 주소 목록(차례·겹침 정리, max 개까지). 범위는 같은 구역의 본문 문단만.
+ * peers 목록 풀기 — ['s0/p6', 's0/p11..s0/p12', 's0/p3/n1', 's0/p3/n1..n6'] → 주소 목록(차례·겹침 정리, max 개까지). 범위는 같은 구역의 본문 문단만.
  * 잘못된 꼴은 { bad } 로 돌려준다(부르는 쪽이 오류 자리를 붙인다)
  */
 export function expandPeerRefs(list, max = 400) {
@@ -78,7 +78,17 @@ export function expandPeerRefs(list, max = 400) {
       for (let i = from; i <= to; i++) if (!add(`s${sa}/p${i}`)) { cut += to - i; break; }
       continue;
     }
-    if (!/^s\d+\/p\d+(?:\/n\d+)*$/u.test(s)) return { bad: s, why: "주소 꼴은 's0/p6' 또는 범위 's0/p11..s0/p12'" };
+    // [hwpx-cowork] 2026-12-18 칸·글상자 안 범위 's0/p3/n1..n6'(또는 '..s0/p3/n6') — 같은 칸 안 문단 차례. 샘플 30개 평가: 01·24 가 이 꼴로 줘 거절됐다
+    const nested = /^(s\d+\/p\d+(?:\/n\d+)*)\/n(\d+)\s*\.\.\s*(?:(s\d+\/p\d+(?:\/n\d+)*)\/)?n(\d+)$/u.exec(s);
+    if (nested) {
+      const [, parent, a, parent2, b] = nested;
+      if (parent2 != null && parent2 !== parent) return { bad: s, why: '칸 안 범위는 같은 칸(같은 상위 주소) 안에서만 적는다' };
+      const from = Number(a); const to = Number(b);
+      if (to < from) return { bad: s, why: '범위의 끝이 시작보다 앞이다' };
+      for (let i = from; i <= to; i++) if (!add(`${parent}/n${i}`)) { cut += to - i; break; }
+      continue;
+    }
+    if (!/^s\d+\/p\d+(?:\/n\d+)*$/u.test(s)) return { bad: s, why: "주소 꼴은 's0/p6' · 범위 's0/p11..s0/p12' · 칸 안 범위 's0/p3/n1..n6'" };
     add(s);
   }
   return cut ? { refs: out, cut } : { refs: out };

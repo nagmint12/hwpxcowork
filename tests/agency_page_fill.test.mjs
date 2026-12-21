@@ -1,6 +1,6 @@
 // 기관 서식 skill — 빈 문단을 채워 다음 장을 새 쪽으로 넘긴 예시(2026-12-11 사용자 지시 '새 쪽 시작은 사람도 판단하는 기준 — 빈 문단 여러 개와 새 쪽 시작이
 // 겹치면 새 쪽 시작을 위한 빈 문단으로 알아보게'). 예시를 조판한 쪽 배치(server/agency-pages.js)로 가린 자리를 새 쪽 시작 'blank_fill' 로 배우고, 그 빈 문단 수는
-// 앞뒤 빈 문단으로 세지 않으며, 쓸 때 writing:{role} 은 빈 문단이 아니라 쪽 나눔을 넣는다. 예시 문서는 빈 문서 틀에 엔진으로 만든다(실제 기관 문서 아님).
+// 앞뒤 빈 문단으로 세지 않으며, 쓸 때 그 역할 스타일 문단에는 빈 문단이 아니라 쪽 나눔을 넣는다(2026-12-18 — writing:{role} 을 없앴다). 예시 문서는 빈 문서 틀에 엔진으로 만든다(실제 기관 문서 아님).
 // 임시 서버(빈 포트·임시 data·모의 AI)만 쓴다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,7 +82,7 @@ test('배우기: 빈 문단 하나·보통 수 안이면 새 쪽으로 배우지
   assert.equal(r.edges.page_fill, 1);
 });
 
-test('저장·쓰기: SKILL.md 에 빈 문단을 채워 쪽 넘김 · writing 은 쪽 나눔으로', { timeout: 240000 }, async (t) => {
+test('저장·쓰기: SKILL.md 에 빈 문단을 채워 쪽 넘김 · 역할 스타일 문단은 쪽 나눔으로', { timeout: 240000 }, async (t) => {
   const ex = example();
   const srv = await startServer({ config: { experiments: { agencySkill: true } } });
   t.after(() => srv.stop());
@@ -91,6 +91,7 @@ test('저장·쓰기: SKILL.md 에 빈 문단을 채워 쪽 넘김 · writing �
   const api = srv.api('a');
   const source = await uploadDoc(srv.base, srv.tokens.a, ex.bytes);
   const learned = await m.edit(source.id, [{ op: 'skill_save', name: '쪽 채우기 서식', instructions: '장 제목은 새 쪽에서 시작한다.',
+    styles: [{ name: '장제목', from: ex.titles[0] }],
     writing_roles: [{ name: '장 제목', samples: [{ at: ex.titles }] }] }]);
   assert.deepEqual(learned.failed || [], [], JSON.stringify(learned));
   assert.ok(!(JSON.stringify(learned).includes('쪽 배치를 읽지 못했다')), '쪽 배치를 읽었다');
@@ -109,10 +110,12 @@ test('저장·쓰기: SKILL.md 에 빈 문단을 채워 쪽 넘김 · writing �
 
   // 쓸 문서: 머리 · 빈 · 다음 문단 — 새 장 제목은 쪽 나눔으로(빈 문단을 채우지 않는다)
   const target = blankDoc();
+  defineStyle(target, { name: '장제목', baseStyle: '바탕글', format: { char: { bold: true } } });
   target.insertFinalParagraphsAfter(0, 0, ['기존 머리 문단', '', '기존 다음 문단']);
   const d = await uploadDoc(srv.base, srv.tokens.a, saveDoc(target));
-  const skill = await api(`/api/docs/${d.id}/attachments`, { method: 'POST', body: archive, headers: { 'x-file-name': 'pagefill.skill' } });
-  const saved = assertSaved(await m.edit(d.id, [{ op: 'insert', after: 's0/p3', paragraphs: [{ text: '제 4 장 부칙', writing: { attachment_id: skill.aid, role: '장 제목' } }] }]));
+  await api(`/api/docs/${d.id}/agency-skill`, { method: 'PUT', body: { sid } });
+  await api(`/api/docs/${d.id}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '장을 더해 줘', target: { scope: 'document' }, route: 'queue' } });
+  const saved = assertSaved(await m.edit(d.id, [{ op: 'insert', after: 's0/p3', paragraphs: [{ text: '제 4 장 부칙', style: '장제목' }] }]));
   const notes = (saved.notes || []).map((n) => n.note ?? n).join('\n');
   assert.match(notes, /앞 쪽 나눔\(2\/2\)/u);
   assert.match(notes, /예시 1건은 빈 문단을 채워 새 쪽으로 넘겼다 — 빈 문단 대신 쪽 나눔으로 넣었습니다/u);

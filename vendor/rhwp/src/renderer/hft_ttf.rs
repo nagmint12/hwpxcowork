@@ -134,12 +134,29 @@ fn chosen(key:&str,c:char,bold:bool,italic:bool)->Option<(&'static Program,bool,
 
 pub(crate) struct Placement {
     pub family: &'static str, pub character: char, pub advance: f64,
-    /// Centre the TTF advance box inside the HFT advance (one rule for all glyphs).
+    /// Place the TTF advance box inside the HFT advance — centred, except paired
+    /// punctuation (`box_align`).
     pub dx: f64,
     /// Font-level baseline shift (em, positive = down) and uniform TTF scale.
     pub dy: f64, pub scale: f64,
-    /// [hwpx-cowork] 2026-12-10 가운데에 둔 TTF 상자 폭(em, `scale × TTF 전진`) — Canvas 가 실제로 그린 글리프 폭과 견준다.
+    /// [hwpx-cowork] 2026-12-10 HFT 칸에 둔 TTF 상자 폭(em, `scale × TTF 전진`) — Canvas 가 실제로 그린 글리프 폭과 견준다.
     pub box_em: Option<f64>,
+    /// [hwpx-cowork] 2026-12-19 그 상자를 칸 안 어디에 맞췄는가(0 = 시작, 0.5 = 가운데, 1 = 끝 — `box_align`).
+    pub align: f64,
+}
+
+/// [hwpx-cowork] 2026-12-19 한/글 2022 쪽 그림(숨은 한/글 CreatePageImage — artifacts/conduct-20261219/E4-font/sheets/marks-hg·
+/// marks-cmp-a.png, 명조·한양신명조·한양중고딕 HFT 문단 '가“가”가‘가’가…'): HFT 의 여는 따옴표·괄호는 잉크가 제 칸 안 오른쪽,
+/// 닫는 것은 왼쪽에 있어 앞뒤 글자에 붙되 겹치지 않는다. 대응 TTF(HY신명조·HY중고딕·HY견명조 — 여는 부호 잉크 0.64~0.94em,
+/// 닫는 부호 0.06~0.36em, 전진 1em)의 상자는 HFT 칸(따옴표 0.6em 안팎)보다 넓어, 가운데에 두면 여는 부호 잉크가 칸을 넘어
+/// 뒤 글자 위에, 닫는 부호 잉크가 앞 글자 위에 그려졌다. 짝 부호의 상자는 여는 것을 칸 끝에, 닫는 것을 칸 시작에 맞춘다 —
+/// 상자(전진폭)만 옮기고 글리프마다 잉크로 맞추지 않는다(2026-11-07 규칙 그대로, 그 밖의 글자는 가운데).
+pub(crate) fn box_align(c:char)->f64 {
+    match c {
+        '\u{2018}'|'\u{201C}'|'\u{300C}'|'\u{300E}'|'\u{3008}'|'\u{300A}'|'\u{3010}'|'\u{3014}'|'('=>1.0,
+        '\u{2019}'|'\u{201D}'|'\u{300D}'|'\u{300F}'|'\u{3009}'|'\u{300B}'|'\u{3011}'|'\u{3015}'|')'=>0.0,
+        _=>0.5,
+    }
 }
 /// A single decision is consumed by width calculation and the render-tree
 /// projection upstream of SVG, Canvas, CanvasKit JSON, HTML/PDF and Skia.
@@ -163,8 +180,10 @@ pub(crate) fn placement(key:&str,c:char,bold:bool,italic:bool)->Option<Placement
     // [hwpx-cowork] 2026-11-07: no per-glyph ink fitting. The TTF glyph keeps
     // its own side bearings; its scaled advance box is centred in the HFT
     // advance, so U+2024 -> U+00B7 sits in the middle of HFT's 1em cell.
-    let dx=ttf_advance.map_or(0.0,|t|(source_advance-scale*t)/2.0);
-    Some(Placement {family,character,advance,dx,dy,scale,box_em:ttf_advance.map(|t|scale*t)})
+    // [hwpx-cowork] 2026-12-19 짝 부호는 칸 끝·시작에 맞춘다(`box_align` — 한/글 2022 쪽 그림).
+    let align=box_align(c);
+    let dx=ttf_advance.map_or(0.0,|t|(source_advance-scale*t)*align);
+    Some(Placement {family,character,advance,dx,dy,scale,box_em:ttf_advance.map(|t|scale*t),align})
 }
 pub(crate) fn select_glyph(key:&str,c:char,bold:bool,italic:bool)->Option<GlyphSelection> {
     let p=placement(key,c,bold,italic)?;
@@ -258,7 +277,7 @@ pub(crate) fn project_tree(tree:&mut super::render_tree::PageRenderTree) {
                         // scale (no per-glyph x/y compensation or ink retarget).
                         r.style.paint_font_geometry=Some((source_size*p.scale,run.style.ratio));
                         r.style.paint_ink_bounds=None;
-                        r.style.paint_box_width=p.box_em.map(|b|b*draw_size);
+                        r.style.paint_box_width=p.box_em.map(|b|(b*draw_size,p.align));
                     }
                 }
                 children.push(projected);

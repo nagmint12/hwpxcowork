@@ -94,6 +94,65 @@ pub(super) fn prepare(
     }
 }
 
+/// [hwpx-cowork] 2026-12-19 E3: 글 없는 문단에서 문단 기준 위아래 표(글자처럼 아님·위 정렬·오프셋 ≥ 0) 뒤 첫 줄에 놓인 글자처럼
+/// 그림·도형의 줄(앞에 글자처럼 개체 없음) — (줄 전진, 줄 높이, 표 띠 높이 = 오프셋 + 바깥 위 여백 + 표 높이 + 바깥 아래 여백) px.
+/// 그 줄은 표 띠 아래로 밀린다(한/글 2022 시험지 e3cover). 저장 줄이 있으면 그 줄의 높이·간격, 없으면 개체 높이.
+pub(super) fn tac_line_below_host_table(
+    ctrl: &Control,
+    para: &Paragraph,
+    ctrl_idx: usize,
+    dpi: f64,
+) -> Option<(f64, f64, f64)> {
+    use crate::model::shape::{TextWrap, VertAlign, VertRelTo};
+    let common = match ctrl {
+        Control::Picture(p) if p.common.treat_as_char => &p.common,
+        Control::Shape(s) if s.common().treat_as_char => s.common(),
+        _ => return None,
+    };
+    if para.text.chars().any(|c| c != '\u{FFFC}' && !c.is_whitespace()) {
+        return None;
+    }
+    let before = para.controls.iter().take(ctrl_idx);
+    if before.clone().any(|c| match c {
+        Control::Table(t) => t.common.treat_as_char,
+        Control::Picture(p) => p.common.treat_as_char,
+        Control::Shape(s) => s.common().treat_as_char,
+        _ => false,
+    }) {
+        return None;
+    }
+    let band = before
+        .filter_map(|c| match c {
+            Control::Table(t)
+                if !t.common.treat_as_char
+                    && t.layout_text_wrap() == TextWrap::TopAndBottom
+                    && t.common.vert_rel_to == VertRelTo::Para
+                    && t.common.layout_vert_align() == VertAlign::Top
+                    && crate::renderer::float_placement::signed_hwpunit(t.common.vertical_offset) >= 0 =>
+            {
+                Some(
+                    i64::from(crate::renderer::float_placement::signed_hwpunit(t.common.vertical_offset))
+                        + i64::from(t.outer_margin_top)
+                        + i64::from(t.common.height.min(i32::MAX as u32))
+                        + i64::from(t.outer_margin_bottom),
+                )
+            }
+            _ => None,
+        })
+        .max()?;
+    let (height, spacing) = match para.line_segs.first() {
+        Some(seg) if seg.line_height > 0 && !crate::renderer::para_has_no_stored_line_segs(para) => {
+            (seg.line_height, seg.line_spacing.max(0))
+        }
+        _ => (
+            i32::try_from(common.height).ok()? + i32::from(common.margin.top) + i32::from(common.margin.bottom),
+            0,
+        ),
+    };
+    let fit = hwpunit_to_px(height, dpi);
+    Some((fit + hwpunit_to_px(spacing, dpi), fit, hwpunit_to_px(i32::try_from(band).ok()?, dpi)))
+}
+
 impl TableHostShapeFlow {
     /// [#8435] 앵커 줄을 밀어낸 개체는 저장 사다리가 앵커 줄 자리(`origin`)를 이미
     /// 확정했다. 세로 오프셋도 그 자리 기준이므로 별도 앵커 해석 없이 상자를 만든다.

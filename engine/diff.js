@@ -241,10 +241,13 @@ export function splitPoints(baseText, headTexts) {
  * @param {string} base 공통 조상 글
  * @param {string} mine 내 글
  * @param {string} theirs 다른 쪽(지금) 글
+ * @param {{ keepInserts?: boolean, mineFirst?: boolean }} [opts] keepInserts = 같은 자리 넣기를 충돌로 보지 않고 둘 다 남긴다(theirs 먼저).
+ *   mineFirst(2026-12-19) = 그때 mine 먼저 — base 가 '이 쪽이 마지막에 보낸 글'인 3-way(server/live.js 같은 창 다시 보내기)에서 같은 자리에
+ *   이어 친 내 글이 앞서 보낸 내 글에 붙어 있게(남의 글이 내 낱말 사이에 끼지 않게)
  * @returns {{ ok: true, text: string } | { ok: false, conflicts: Array<{ start: number, end: number, base: string, mine: string, theirs: string }> }}
  *   conflicts 의 start·end 는 base 의 코드포인트 범위(겹친 편집들을 합친 범위), base·mine·theirs 는 그 범위의 각 쪽 글
  */
-export function merge3(base, mine, theirs, { keepInserts = false } = {}) {
+export function merge3(base, mine, theirs, { keepInserts = false, mineFirst = false } = {}) {
   base = toText(base); mine = toText(mine); theirs = toText(theirs);
   if (mine === theirs) return { ok: true, text: mine };
   if (mine === base) return { ok: true, text: theirs };
@@ -258,8 +261,9 @@ export function merge3(base, mine, theirs, { keepInserts = false } = {}) {
     }
   }
   const cp = Array.from(base);
-  // [hwpx-cowork] 2026-12-16 keepInserts 면 같은 자리 넣기는 theirs(먼저 들어온 글) 먼저 — 그 밖에는 예전 차례 그대로
-  if (!edges.length) { const T2 = T.filter((_, b) => !shared.has(b)); return { ok: true, text: applyOps(cp, 0, cp.length, keepInserts ? [...T2, ...M] : [...M, ...T2]) }; }
+  // [hwpx-cowork] 2026-12-16 keepInserts 면 같은 자리 넣기는 theirs(먼저 들어온 글) 먼저 — 그 밖에는 예전 차례 그대로.
+  // 2026-12-19 mineFirst 면 mine 먼저(base = 이 쪽이 마지막에 보낸 글일 때 — 위 머리 주석)
+  if (!edges.length) { const T2 = T.filter((_, b) => !shared.has(b)); return { ok: true, text: applyOps(cp, 0, cp.length, keepInserts && !mineFirst ? [...T2, ...M] : [...M, ...T2]) }; }
   // 충돌 묶음: 서로 겹친 편집을 이어 붙인 덩어리(합집합 찾기). 노드 번호 = mine 은 a, theirs 는 M.length + b
   const parent = Array.from({ length: M.length + T.length }, (_, n) => n);
   const find = (n) => { while (parent[n] !== n) { parent[n] = parent[parent[n]]; n = parent[n]; } return n; };

@@ -491,7 +491,25 @@ export function structure(page) {
     const t = segs.find(q => r.y0 > q.y + 0.03 * q.size && r.y0 < q.y + 0.3 * q.size && r.x0 >= q.x0 - 0.4 * q.size && r.x1 <= q.x1 + 0.4 * q.size && r.lw <= 0.12 * q.size);
     if (!t) continue;
     let any = false;
-    for (const run of t.s.runs) if (run.x1 > r.x0 + 20 && run.x0 < r.x1 - 20) { run.underline = r.color; any = true; }
+    // [hwpx-cowork] 2026-12-18 고침 AF-밑줄: 선이 run 의 일부 글자 아래에만 있으면 글자 자리에서 run 을 나눠 그 글자들에만 밑줄 — 시험 문서 2쪽
+    //   '(주관연구기관 승인 포함) : 2026.12.24.(목)' 이 한 run 이라 밑줄이 ': 2026.12.24.(목)' 까지 이어졌다. 글자 가운데가 선 안(±10 HU)이면 밑줄 글자,
+    //   조각 사이 빈칸은 밑줄 없는 쪽에 둔다. 끄기: PDF2_UL_SPLIT=0
+    const inR = c => c.x + c.w / 2 >= r.x0 - 10 && c.x + c.w / 2 <= r.x1 + 10;
+    for (const run of [...t.s.runs]) if (run.x1 > r.x0 + 20 && run.x0 < r.x1 - 20) {
+      const cs = run.uc, ci = run.ci;
+      if (process.env.PDF2_UL_SPLIT !== '0' && cs?.length > 1 && ci?.length === cs.length && cs.some(inR) && !cs.every(inR)) {
+        const pieces = [];
+        for (let a = 0, i = 1; i <= cs.length; i++) if (i === cs.length || inR(cs[i]) !== inR(cs[a])) { pieces.push([a, i]); a = i; }
+        const cut = pieces.map(([a, b], k) => (k === pieces.length - 1 ? run.text.length : inR(cs[a]) ? ci[b - 1] + cs[b - 1].c.length : ci[b]));
+        const repl = pieces.map(([a, b], k) => ({ ...run, text: run.text.slice(k ? cut[k - 1] : 0, cut[k]), x0: cs[a].x, x1: cs[b - 1].x + cs[b - 1].w, uc: cs.slice(a, b),
+          ci: ci.slice(a, b).map(v => v - (k ? cut[k - 1] : 0)), underline: inR(cs[a]) ? r.color : run.underline }));
+        t.s.runs.splice(t.s.runs.indexOf(run), 1, ...repl);
+        any = true;
+        continue;
+      }
+      if (process.env.PDF2_UL_SPLIT !== '0' && cs?.length && ci?.length === cs.length && !cs.some(inR)) continue;   // 글자가 모두 선 밖(끝에 걸친 ')' 등)
+      run.underline = r.color; any = true;
+    }
     if (any) rules.splice(rules.indexOf(r), 1);
   }
 
@@ -546,6 +564,58 @@ export function structure(page) {
   rules = rules.filter(r => !tinyRules.includes(r));
   const items = [...boxes.map(b => ({ ...b, _b: b })), ...rules.map(r => ({ x0: r.x0 - (r.h ? 0 : r.lw / 2), x1: r.x1 + (r.h ? 0 : r.lw / 2), y0: r.y0 - (r.h ? r.lw / 2 : 0), y1: r.y1 + (r.h ? r.lw / 2 : 0), _r: r }))];
   let comps = clusters(items, 160).map(list => ({ boxes: list.filter(i => i._b).map(i => i._b), rules: list.filter(i => i._r).map(i => i._r), ...bbox(list) }));
+  // [hwpx-cowork] 2026-12-18 AE 진단: PDF2_STRUCT_DEBUG=<쪽 번호> — 그 쪽의 선·상자·덩이·글 조각과 찾은 열린 상자를 stderr 로
+  const DBG = process.env.PDF2_STRUCT_DEBUG && Number(process.env.PDF2_STRUCT_DEBUG) === (page.index ?? -2) + 1;
+  if (DBG) {
+    const R = v => Math.round(v);
+    console.error('쪽', page.index + 1, 'rules', JSON.stringify(rules.map(r => [r.h ? 'H' : 'V', R(r.x0), R(r.y0), R(r.x1), R(r.y1), R(r.lw), r.color, r.dash ? 'd' : '', r.z])));
+    console.error('boxes', JSON.stringify(boxes.map(b => [R(b.x0), R(b.y0), R(b.x1), R(b.y1), b.fill, b.stroke, R(b.lw || 0), b.z])));
+    console.error('comps', JSON.stringify(comps.map(c => [R(c.x0), R(c.y0), R(c.x1), R(c.y1), c.boxes.length, c.rules.length])));
+    console.error('segs', JSON.stringify(segs.map(t => [R(t.x0), R(t.y), R(t.x1), t.s.text?.slice(0, 12)])));
+  }
+  // [hwpx-cowork] 2026-12-18 고침 AE-열린상자: 위아래 가로줄만으로 글을 두른 상자(세로줄 없음) = 위·아래 테두리만 있는 1칸 표.
+  //   시험 문서 6쪽 양식 아래 '위와 같이 … 귀하'(0.75pt 두 줄), 7쪽 '앞표지 작성 요령'(머리 칸 아래 1.5pt 줄 ~ 맨 아래 1.5pt 줄): 줄과 줄이 멀어
+  //   한 덩이로 묶이지 않아 표 후보가 못 되고 떠 있는 선이 되었으며 그 사이 글은 표 밖 본문이었다.
+  //   두 줄: 길이 30pt 이상·양 끝이 3pt 안에서 같고, 위 줄 덩이는 그 줄에서 끝나고 아래 줄 덩이는 그 줄에서 시작하며(적어도 하나는 홀로 그은 줄),
+  //   사이(높이 300pt 이하)에 글이 있고 글이 줄 끝 밖으로 나가지 않으며 다른 도형·그림이 없다.
+  //   끄기: PDF2_OPEN_BOX=0
+  if (process.env.PDF2_OPEN_BOX !== '0') {
+    const TX = 300, long = rules.filter(r => r.h && r.x1 - r.x0 >= 3000).sort((a, b) => a.y0 - b.y0);
+    const compOf = new Map();
+    for (const c of comps) for (const r of c.rules) compOf.set(r, c);
+    const lone = r => compOf.get(r).rules.length === 1 && !compOf.get(r).boxes.length;
+    const pics = [...page.images.map(im => im.box), ...page.shapes.map(s => s.box), ...page.arts.map(a => a.box)];
+    const used = new Set();
+    const comp0 = new Map(compOf);
+    const sameEnds = (p, q) => Math.abs(q.x0 - p.x0) <= TX && Math.abs(q.x1 - p.x1) <= TX;
+    const textBetween = (y0, y1, x0, x1) => segs.some(t => t.cy > y0 && t.cy < y1 && t.x1 > x0 && t.x0 < x1);
+    // 줄마다 가로줄로 나눈 목록(사다리 — 시험 문서 7쪽 로드맵: 0.36pt 줄 사이마다 글 한 줄)은 열린 상자가 아니다: 두 줄의 바깥쪽 이웃 줄(같은 양 끝)과
+    // 그 줄 사이에도 글이 있으면(그 이웃이 같은 덩이의 줄 — 머리 칸 상자의 변 — 이 아니면) 짝짓지 않는다
+    const ladder = (r, dir) => {
+      const nb = dir < 0 ? long.filter(q => q.y0 < r.y0 - 1 && sameEnds(r, q)).at(-1) : long.find(q => q.y0 > r.y0 + 1 && sameEnds(r, q));
+      return !!nb && comp0.get(nb) !== comp0.get(r) && textBetween(Math.min(nb.y0, r.y0), Math.max(nb.y0, r.y0), r.x0, r.x1);
+    };
+    for (const a of long) {
+      if (used.has(a)) continue;
+      const b = long.find(q => q.y0 > a.y0 + 400 && sameEnds(a, q));
+      if (!b || used.has(b)) continue;
+      const ca = compOf.get(a), cb = compOf.get(b);
+      if (ca === cb || (!lone(a) && !lone(b)) || ca.y1 > a.y0 + 200 || cb.y0 < b.y0 - 200) continue;
+      if (ladder(a, -1) || ladder(b, 1)) continue;
+      const band = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: a.y0, y1: b.y0 };
+      if (band.y1 - band.y0 > 30000) continue;
+      const inner = o => o.x1 > band.x0 + 60 && o.x0 < band.x1 - 60 && o.y1 > band.y0 + 60 && o.y0 < band.y1 - 60;
+      if (comps.some(c => c !== ca && c !== cb && inner(c)) || pics.some(inner) || page.diags.some(d => inner({ x0: Math.min(d.x0, d.x1), x1: Math.max(d.x0, d.x1), y0: Math.min(d.y0, d.y1), y1: Math.max(d.y0, d.y1) }))) continue;
+      const txt = segs.filter(t => t.cy > band.y0 && t.cy < band.y1 && t.x1 > band.x0 && t.x0 < band.x1);
+      if (!txt.length || txt.some(t => t.x0 < band.x0 - 200 || t.x1 > band.x1 + 200)) continue;
+      used.add(a); used.add(b);
+      const m = { boxes: [...ca.boxes, ...cb.boxes], rules: [...ca.rules, ...cb.rules], ...bbox([ca, cb]), band: true };
+      comps = comps.filter(c => c !== ca && c !== cb);
+      comps.push(m);
+      for (const r of m.rules) compOf.set(r, m);
+      if (DBG) console.error('열린 상자', Math.round(a.y0), Math.round(b.y0), Math.round(band.x0), Math.round(band.x1));
+    }
+  }
   // 표 후보: 글을 품은 상자가 있거나 가로·세로 선이 얽힌 덩이
   const textIn = c => segs.filter(t => inside(c, t.cx, t.cy, 60));
   const candidate = c => {
@@ -553,6 +623,7 @@ export function structure(page) {
     if (w < 1500 || h < 800) return false;
     const t = textIn(c);
     if (!t.length) return false;
+    if (c.band) return true;
     const hr = c.rules.filter(r => r.h).length, vr = c.rules.length - hr;
     if (c.boxes.some(b => (b.fill || b.stroke) && b.y1 - b.y0 >= 900 && t.some(q => inside(b, q.cx, q.cy)))) return true;
     return hr >= 2 && (vr >= 2 || hr >= 3);

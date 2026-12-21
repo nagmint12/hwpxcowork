@@ -14,7 +14,8 @@ import { colorForUser, paragraphGeo, proposalRange } from './annotations.js';
 import { adoptionInEffect } from './store.js';
 import { installHoldToEdit, focusEditingInput } from './hold-to-edit.js';
 import { FormatCheck } from './format-check.js';   // [hwpx-cowork] 2026-12-10 서식 점검 한 줄(요청 카드)
-import { SkillMenu, SkillOptions, slashSplit, skillPickOn, useSkillPicker } from './skill-pick.js?v=20261215-pptx';
+import { SkillMenu, SkillOptions, slashSplit, skillPickOn, useSkillPicker } from './skill-pick.js?v=20261218-docx';
+import { BundleSendChip } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 서식묶음 '함께 보냄' 칩
 import { paragraphFormatRequested, formatSummary, runPreviewStyle, isRichProposal, formatAdoptionOf, adoptionRecord } from './formatting.js';
 
 // ───────── 떠 있는 창: 기준점 근처에 두고 화면 안으로 맞춤, 머리줄로 끌어 옮기기 ─────────
@@ -222,7 +223,7 @@ export const FormatPreview = {
 // chat.js도 이 파일의 FloatWin을 사용한다. 관리 창·문서함을 열 때만 해당 부품을 읽는다.
 const SkillWindows = defineAsyncComponent(() => import('./chat.js').then((m) => m.SkillWindows));
 export const Composer = {
-  components: { AttachChips, DropZone, Hint, RequestModelPanel, SkillMenu, SkillOptions, SkillWindows, ResultView: null },
+  components: { AttachChips, DropZone, Hint, RequestModelPanel, SkillMenu, SkillOptions, SkillWindows, BundleSendChip, ResultView: null },
   props: { model: Object, docked: Boolean },
   emits: ['close'],
   template: `<div class="composer" :class="{docked}" @keydown.ctrl.enter.prevent="send" @keydown.meta.enter.prevent="send" @keydown.esc="closeRun" @paste="paste"
@@ -249,12 +250,17 @@ export const Composer = {
         <button v-if="skillOn" type="button" class="small chat-skill-btn cmp-skill-btn" title="skill 관리 (/skill)" data-testid="cmp-skill-btn" @click="openSkills()">skill</button>
         <select v-if="pickable.length" class="cmp-pick" @change="pickExisting" aria-label="문서 첨부함에서 고르기" title="이 문서에 올려 둔 첨부에서 고르기"><option value="">첨부함에서…</option><option v-for="a in pickable" :key="a.aid" :value="a.aid">{{ a.name }}</option></select>
       </div>
+      <BundleSendChip/>
       <div class="cmp-chips" v-if="m.attachments.length || busyNames.length || draftSkills.length"><span v-for="k in draftSkills" :key="k.id" class="chat-skill-chip" :title="k.description || k.name" :data-skill="k.id">/{{ k.command || k.name }}<button type="button" class="x" :aria-label="k.name + ' 빼기'" @click="dropSkill(k.id)">×</button></span><AttachChips :aids="m.attachments" removable @remove="removeAtt"/><span class="chip uploading" v-for="u in busyNames" :key="u"><span class="spin dark"></span>{{ u }} 올리는 중…</span></div>
       <div class="cmp-opts" v-if="m.kind==='suggest' || showInstrOpt">
         <label v-if="m.kind==='suggest'" title="기본은 권장안 1개 — 표현을 비교할 때만 늘리세요">결과 <select v-model="m.count" aria-label="문장 제안 개수"><option :value="1">권장안 1개</option><option v-for="n in [2,3,4,5]" :key="n" :value="n">{{ n }}개 비교</option></select></label>
         <label v-if="showInstrOpt" class="check" title="지시 글도 한글 메모(공유 요약)에 함께 남깁니다. 기본은 AI 요약만 남깁니다"><input type="checkbox" v-model="m.includeInstruction"/> 메모에 지시 포함</label>
       </div>
       <div class="muted warn" v-if="warn">{{ warn }}</div>
+      <div class="confirm-row cmp-dup" v-if="dupAsk" role="alertdialog" data-testid="cmp-dup" @keydown.esc.stop.prevent="answerDup(false)">
+        <span class="cf-msg">AI 작업 #{{ dupAsk.rid }}이 같은 지시로 아직 처리 중입니다. 한 번 더 보낼까요?</span><span class="spacer"></span>
+        <button class="small" ref="dupCancel" @click.stop="answerDup(false)">취소</button>
+        <button class="small primary" data-testid="cmp-dup-send" @click.stop="answerDup(true)">한 번 더 보내기</button></div>
       <div class="muted cmp-noai" v-if="noAi" :title="NO_AI_TIP" data-testid="cmp-noai">연결된 AI 없음 — 내 PC의 Codex·Claude Code 실행기를 켜면 바로 처리 <Hint :text="NO_AI_TIP + ' — 누르면 연결 방법'" :href="CONNECT_HELP"/></div>
       <RequestModelPanel :rm="requestModel" :disabled="m.phase==='sending'" test-id="cmp-run" aria-label="이 요청의 모델 설정"/>
       <div class="cmp-foot">
@@ -389,7 +395,28 @@ export const Composer = {
     function drop(e) { dragOver.value = false; const f = [...(e.dataTransfer?.files || [])]; if (f.length) addFiles(f); }
     function onLeave(e) { if (!e.currentTarget.contains(e.relatedTarget)) dragOver.value = false; }
     // forceRoute: 문자열일 때만(단축키 Ctrl+Enter 는 이벤트를 넘긴다). quiet: 알림은 부른 쪽이(프롬프트 복사)
+    // [hwpx-cowork] 2026-12-20 같은 지시 두 번 보내기 확인: 내가 같은 지시로 보낸 요청이 아직 처리 중(대기·처리 중·답변 대기)이면 보내기 전에 그 자리에서 묻는다
+    const dupAsk = ref(null); const dupCancel = ref(null);
+    function runningSame(text) {
+      const me = state.me?.name; const t = String(text || '').trim();
+      if (!me || !t || !Array.isArray(d.s?.requests)) return null;
+      return d.s.requests.find((r) => r.by === me && ['pending', 'working', 'awaiting_answer'].includes(r.status) && String(r.instruction || '').trim() === t) || null;
+    }
+    function askDup(rid) {
+      if (dupAsk.value) dupAsk.value.resolve(false);
+      return new Promise((resolve) => { dupAsk.value = { rid, resolve }; nextTick(() => dupCancel.value?.focus({ preventScroll: true })); });
+    }
+    function answerDup(ok) { const a = dupAsk.value; dupAsk.value = null; a?.resolve(ok); }
+    // 보내는 요청의 열쇠(서버가 같은 열쇠의 앞 요청을 돌려준다) — 보낸 글·대상·경로가 같으면 성공할 때까지 같은 열쇠
+    function clientKeyFor(sig) {
+      if (m.clientKey && m.clientKeySig === sig) return m.clientKey;
+      const b = globalThis.crypto?.getRandomValues ? [...globalThis.crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('') : Date.now().toString(36) + Math.random().toString(36).slice(2);
+      m.clientKey = 'ck' + b; m.clientKeySig = sig; return m.clientKey;
+    }
     async function send(forceRoute, { quiet = false } = {}) {
+      if (!canSend.value) return null;
+      const same = runningSame(m.instruction);
+      if (same && !(await askDup(same.rid))) return null;
       if (!canSend.value) return null;
       const kind = sendKind(m);
       let target = m.target;
@@ -400,14 +427,16 @@ export const Composer = {
       if (sl) { if (!m.skills.includes(sl.skill.id)) m.skills.push(sl.skill.id); m.instruction = sl.text; }
       const skills = skillOn.value ? (m.skills || []).filter((sid) => skillById.value.has(sid)) : [];
       m.phase = 'sending'; m.error = '';
+      const clientKey = clientKeyFor(JSON.stringify([kind, m.instruction, target?.ref || '', target?.scope || '', wanted, skills]));
       try {
-        const r = await d.createRequest({ ...m, kind, target, route: wanted, runSettings: rs, skills });
+        const r = await d.createRequest({ ...m, kind, target, route: wanted, runSettings: rs, skills, clientKey });
+        m.clientKey = null; m.clientKeySig = null;
         m.skills = [];   // 고른 skill 은 그 요청에만(대화 탭과 같게)
         m.rid = r.request?.rid ?? null;
         if (r.failed) { m.error = `AI 처리 실패: ${r.message}`; }
         if (m.rid != null) m.phase = 'result';
         else { m.phase = 'edit'; m.instruction = ''; }   // 보낸 지시는 '쓰다 만 글'로 남기지 않는다
-        const msg = r.route === 'agent' ? `${agentEnvName(r.request?.delivery?.agent) || routeName.value}에 보냈습니다`
+        const msg = r.reused ? `앞서 보낸 AI 작업 #${m.rid}로 이어졌습니다` : r.route === 'agent' ? `${agentEnvName(r.request?.delivery?.agent) || routeName.value}에 보냈습니다`
           : r.queued ? '대기열에 넣었습니다' : m.rid == null ? '요청했습니다' : '';
         if (msg && !quiet) toast(msg);
         return r;
@@ -420,12 +449,18 @@ export const Composer = {
       if (!req) return;
       toast(await copyText(agentPrompt(d, req)) ? '대기열에 넣고 프롬프트를 복사했습니다 — AI 대화창에 붙여 넣으세요' : '대기열에 넣었습니다');
     }
-    function again() { m.phase = 'edit'; m.rid = null; m.instruction = ''; m.count = 1; m.error = ''; clearOverrides(); nextTick(() => focusEditingInput(ta.value)); }
+    function again({ focus = true } = {}) { m.phase = 'edit'; m.rid = null; m.instruction = ''; m.count = 1; m.error = ''; clearOverrides(); if (focus) nextTick(() => focusEditingInput(ta.value)); }
+    // [hwpx-cowork] 2026-12-20 사용자 피드백 'AI 작업하고 반영하면 대화 탭을 갔다 와야 요청 창이 뜬다': AI 작업 탭 위의 요청 창(docked)은 보낸 뒤 결과를 보이고
+    // [새 요청]을 눌러야 입력 칸으로 돌아왔다(탭은 v-if 라 다른 탭을 다녀오면 새로 만들어져 입력 칸이 됐다). 남은 제안을 모두 정해(반영·거절) 할 일이 없어지면
+    // 입력 칸으로 돌아간다 — 결과는 아래 'AI 작업' 목록 카드에 그대로 있다. 포커스는 옮기지 않는다(레일·편집기에서 반영했을 수 있다). 떠 있는 창은 그대로.
+    const doneRequest = computed(() => (props.docked && m.phase === 'result' && m.rid != null && typeof d.request === 'function' ? d.request(m.rid) : null));
+    const openLeft = computed(() => { const r = doneRequest.value; const g = r && typeof d.progress === 'function' ? d.progress(r) : null; return g ? (g.open || 0) : null; });
+    watch(openLeft, (n, before) => { if (n === 0 && before > 0 && doneRequest.value?.status === 'done') again({ focus: false }); });
     onMounted(() => { if (m.pickFile) { m.pickFile = false; dz.value?.pick(); } else if (!props.docked) focusEditingInput(ta.value); });
     // [D] AI 빠른 작업 바로 보내기(store openComposer 의 autoSend — 문서 설정 aiQuick 'send'): 열리자마자 [보내기]와 같은 길로 한 번. 보낼 수 없으면 보내지 않고 창에 경고(warn)만
     onMounted(() => { if (m.autoSend) { m.autoSend = false; if (canSend.value) send(); } });
     return { skillOn, draftSkills, menu, menuItems, composing, pickMenu, dropSkill, onSkillInput, onSkillKey, openSkills, skillUi, attachSkillFiles,
-      d, refName, refWordsOf, m, ta, dz, uploading, busyNames, dragOver, aiOn, memoEnabled, showInstrOpt, workspaceEnabled, isCell, kindList, presetList, placeholder, afterNote, pickable, problem, warn, canSend, clip, setKind, addFiles, pickExisting, removeAtt, paste, drop, onLeave, send, sendAndCopy, again, agent, env, route, routeValue, routeOpts, routeTip, routeHelp, noAi, NO_AI_TIP, CONNECT_HELP, sendLabel, sendTip, COPY_TIP, canChooseRun, hasRunOverride, requestModel, ...requestModel };
+      dupAsk, dupCancel, answerDup, d, refName, refWordsOf, m, ta, dz, uploading, busyNames, dragOver, aiOn, memoEnabled, showInstrOpt, workspaceEnabled, isCell, kindList, presetList, placeholder, afterNote, pickable, problem, warn, canSend, clip, setKind, addFiles, pickExisting, removeAtt, paste, drop, onLeave, send, sendAndCopy, again, agent, env, route, routeValue, routeOpts, routeTip, routeHelp, noAi, NO_AI_TIP, CONNECT_HELP, sendLabel, sendTip, COPY_TIP, canChooseRun, hasRunOverride, requestModel, ...requestModel };
   },
 };
 
@@ -590,7 +625,7 @@ const BundleReview = {
   components: { FloatWin },
   props: { pid: Number, title: String, rows: Array, state: String },
   emits: ['close'],
-  template: `<FloatWin :title="'서식 묶음 검토'" cls="bundle-review" :width="980" @close="$emit('close')">
+  template: `<FloatWin :title="'제안 묶음 검토'" cls="bundle-review" :width="980" @close="$emit('close')">
     <div class="bv-head"><b class="bv-title">{{ title }}</b></div>
     <div class="bv-bar">
       <button class="small bv-prev" :disabled="!!busy || page <= 1" @click="go(page - 1)">‹ 앞 쪽</button>
@@ -657,17 +692,17 @@ const BundleItem = {
     <div class="rs-b-peek" v-if="!expanded">
       <div class="difftext" v-for="x in peek" :key="x.pid">{{ peekText(x) }}</div>
       <div class="muted" v-if="it.list.length > peek.length">… 외 {{ it.list.length - peek.length }}건</div></div>
-    <InlineConfirm v-if="asking" :message="it.atomic ? '이 서식 묶음(' + left.length + '건)을 거절할까요?' : '이 묶음의 남은 ' + left.length + '건을 거절할까요?'" ok-label="거절" danger :busy="busy === 'reject'" @ok="reject" @cancel="asking=false"/>
+    <InlineConfirm v-if="asking" :message="it.atomic ? '이 제안 묶음(' + left.length + '건)을 거절할까요?' : '이 묶음의 남은 ' + left.length + '건을 거절할까요?'" ok-label="거절" danger :busy="busy === 'reject'" @ok="reject" @cancel="asking=false"/>
     <div class="actions" v-else-if="it.atomic">
       <button v-if="reviewable" class="small rs-b-review" :aria-expanded="reviewing ? 'true' : 'false'" title="반영 전·뒤 쪽 그림과 바꾸는 것 목록" @click="reviewing = !reviewing">검토</button>
       <template v-if="!ro">
-        <span v-if="saving" class="muted rs-b-saving" role="status"><span class="spin dark"></span>서식 묶음을 저장하는 중…</span>
+        <span v-if="saving" class="muted rs-b-saving" role="status"><span class="spin dark"></span>제안 묶음을 저장하는 중…</span>
         <template v-else-if="it.state === 'open' && left.length">
           <button v-if="canApply" class="small primary rs-b-apply" :disabled="!!busy" :title="live ? LIVE_TIP : DIRECT_TIP" @click="run(live ? 'adopt' : 'apply')"><span v-if="busy==='apply' || busy==='adopt'" class="spin"></span>반영 ({{ left.length }})</button>
           <button class="small rs-b-reject" :disabled="!!busy" @click="asking=true">거절 ({{ left.length }})</button>
         </template>
-        <button v-else-if="appliedPid && canApply" class="small rs-b-undo" :disabled="!!busy" title="서식 묶음 전체를 반영 전으로 되돌립니다" @click="one('undo', appliedPid)"><span v-if="busy==='undo'" class="spin dark"></span>되돌리기</button>
-        <button v-else-if="rejectedPid" class="small rs-b-reopen" :disabled="!!busy" title="서식 묶음을 다시 대기로 엽니다" @click="one('reopen', rejectedPid)"><span v-if="busy==='reopen'" class="spin dark"></span>다시 열기</button>
+        <button v-else-if="appliedPid && canApply" class="small rs-b-undo" :disabled="!!busy" title="제안 묶음 전체를 반영 전으로 되돌립니다" @click="one('undo', appliedPid)"><span v-if="busy==='undo'" class="spin dark"></span>되돌리기</button>
+        <button v-else-if="rejectedPid" class="small rs-b-reopen" :disabled="!!busy" title="제안 묶음을 다시 대기로 엽니다" @click="one('reopen', rejectedPid)"><span v-if="busy==='reopen'" class="spin dark"></span>다시 열기</button>
       </template>
       <button class="small rs-b-more" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">{{ expanded ? '접기' : '펼치기' }}</button></div>
     <div class="actions" v-else>
@@ -678,7 +713,7 @@ const BundleItem = {
         <button class="small rs-b-reject" :disabled="!!busy" @click="asking=true">거절 ({{ left.length }})</button>
       </template>
       <button class="small rs-b-more" :aria-expanded="expanded ? 'true' : 'false'" @click="expanded = !expanded">{{ expanded ? '접기' : '펼치기' }}</button></div>
-    <div class="muted rs-b-note" v-if="it.atomic && !ro && !asking && !saving && it.state === 'open' && left.length && !canApply">서식 묶음은 문서에 바로 적용할 권한이 있어야 반영합니다(거절은 됩니다)</div>
+    <div class="muted rs-b-note" v-if="it.atomic && !ro && !asking && !saving && it.state === 'open' && left.length && !canApply">제안 묶음은 문서에 바로 적용할 권한이 있어야 반영합니다(거절은 됩니다)</div>
     <div class="rs-b-list" v-if="expanded"><ResultItem v-for="m in members" :key="'p' + m.list[0].pid" :it="m" :req="req" :ro="ro || !!it.atomic"/></div>
     <BundleReview v-if="reviewing" :pid="Number(it.list[0].pid)" :title="label" :rows="reviewRows" :state="it.state" @close="reviewing=false"/>
   </div>`,
@@ -691,7 +726,7 @@ const BundleItem = {
     const left = computed(() => props.it.list.filter((p) => openSet.value.has(Number(p.pid))));
     // 비실시간 문서의 [반영] = 내 수정본에 넣을 수 있는 바꿈·문단 추가만(표·그림은 [모두 반영]처럼 남는다), 실시간 문서는 남은 것 모두를 공유 문서에
     const adoptN = computed(() => (live.value ? left.value.length : left.value.filter((p) => !BUNDLE_OBJECTS.includes(p.type)).length));
-    const label = computed(() => `${props.it.atomic ? '서식 묶음 — ' : ''}${bundleLabel(props.it.list)}`);
+    const label = computed(() => `${props.it.atomic ? '제안 묶음 — ' : ''}${bundleLabel(props.it.list)}`);
     // [hwpx-cowork] 2026-12-10 서식 묶음(server/format-bundle.js — bundle:'format'): 묶음째 반영·거절·되돌리기·다시 열기, [검토] = 반영 전·뒤 쪽 그림.
     // 서버가 구성원 하나의 동작을 묶음 전체로 넓힌다 — 화면은 구성원마다의 단추를 두지 않는다(펼친 목록은 읽기만). 실시간 문서는 수정 권한으로 공유 문서에, 아니면 바로 적용 권한
     const reviewing = ref(false);
@@ -707,7 +742,7 @@ const BundleItem = {
     async function one(action, pid) {
       if (busy.value || pid == null) return;
       busy.value = action;
-      try { await (action === 'undo' ? d.undoProposal(pid) : d.reopenProposal(pid)); } catch (e) { toastError(e, '서식 묶음: '); } finally { busy.value = ''; }
+      try { await (action === 'undo' ? d.undoProposal(pid) : d.reopenProposal(pid)); } catch (e) { toastError(e, '제안 묶음: '); } finally { busy.value = ''; }
     }
     const countText = computed(() => {
       const n = props.it.list.length; const l = left.value.length;

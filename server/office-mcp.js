@@ -29,6 +29,23 @@ import { officeKindOf } from '../integrations/genoffice/office-store.mjs';
 import { traceOfficeToolCall } from './telemetry.js';
 import { rememberDryRun, lookupDryRun, markDryRunCommitted, applyDryRunPatch } from './mcp2/dry-run-store.js';
 import { pptxPreview, pptxPreviewAvailable } from './pptx-preview.js';   // [hwpx-cowork] 2026-12-16 PPT 쪽 그림 미리보기
+// [hwpx-cowork 2026-12-18] Word(DOCX) — HWPX 꼴 op(replace·insert·format …)와 기관 서식(사용자 지시 '워드도 hwpx 처럼, 기관서식도 동일하게')
+import { learnDocxSchema, docxSkillGuide, readDocxSkill, DOCX_SCENE_IDS, docxSceneGuide, DOCX_FILL_FORMS } from './docx-skill-format.js';
+import { learnDocxSkill } from './docx-agency.js';
+import { docxExampleBlocks, docxFrame, docxSkillDraft, docxLeftover, docxNativeOp, DOCX_SERVER_OPS } from '../integrations/genoffice/docx-agency.mjs';
+/** 기관 서식이 있는 office 종류(PPT·Word) */
+const agencyKind = (kind) => (kind === 'pptx' || kind === 'docx') && agencySkillOn();
+const KIND_WORD = { pptx: 'PPT', docx: 'Word' };
+/** .skill 첨부 바이트 → { kind, bundle } (PPT·Word) */
+async function officeSkillBundle(bytes) {
+  const pptx = await readPptxSkill(bytes, { optional: true });
+  if (pptx) return { kind: 'pptx', bundle: pptx };
+  const docx = await readDocxSkill(bytes, { optional: true });
+  if (docx) return { kind: 'docx', bundle: docx };
+  throw new Error('PPT·Word 기관 서식 skill 묶음이 아니다');
+}
+// HWPX 와 같은 꼴의 Word op — 서버가 처리한다(integrations/genoffice/docx-agency.mjs · office-store _applyDocxOps)
+const DOCX_EDIT_GUIDE = "[hwpx-cowork] HWPX 와 같은 꼴의 Word op(서버가 처리) — replace {at:12, with}(블록 글 전체 — with 의 줄바꿈 \\n 은 같은 꼴의 새 문단, 글자 모양은 그 문단에서 글자가 가장 많은 run) · replace {at, find, with, occurrence?}(블록 안 일부 — 그 자리 글자 모양 그대로) · replace {at, row, col, with}(표 칸, 0부터 — col 은 격자 열) · replace_all {find, with, at?}(문서 전체 글 바꾸기 = findReplace) · insert {after:12|'end'|'start', text|paragraphs:[{text, style?}], style?}(새 문단 — style 을 빼면 after 문단의 꼴) · format {at:12|[12,13]|'b3..b9', style}(문단 스타일 — 이름 또는 id) · delete_paragraphs {at}(= deleteBlocks) · move_paragraphs {at, after}(= moveBlocks, 맨 앞은 after:'start'). at·after 는 블록 번호(12 · 'b12'). 이 op 가 든 묶음은 제안 하나로 붙잡았다가 반영 때 적용한다.";
 
 export const OFFICE_MCP_KINDS = ['docx', 'pptx', 'xlsx'];
 /** 요청 내용의 문서 얼개(map) 한도 — 넘으면 줄이고 more 로 이어 읽기를 알린다 */
@@ -123,7 +140,9 @@ const OBJECT_GUIDES = {
 // 전체 스키마를 요청하는 MCP 클라이언트도 실제 서버가 실행하는 첨부 편집을 선택할 수 있어야 한다.
 function editFields(kind, nativeFields) {
   const fields = omit(nativeFields, ['doc', 'rid', 'file', 'best_effort', 'stop_on_error', 'isolation']);
-  const variants = fields.ops?.items?.anyOf;
+  // GenOffice docs_apply 의 ops 는 anyOf [배열(items 아무 꼴), 객체] — 배열 갈래의 items 를 '아무 GenOffice op + 서버 op' 로 넓혀 같은 길을 탄다(2026-12-18)
+  const arrayBranch = kind === 'docx' && !fields.ops?.items && Array.isArray(fields.ops?.anyOf) ? fields.ops.anyOf.find((x) => x?.type === 'array') : null;
+  const variants = fields.ops?.items?.anyOf || (arrayBranch ? [{ type: 'object', description: `GenOffice ${kind === 'docx' ? 'docs' : kind} op` }] : null);
   if (!Array.isArray(variants)) return fields;
   const str = { type: 'string' };
   const indexOrId = { anyOf: [str, { type: 'integer' }] };
@@ -146,6 +165,26 @@ function editFields(kind, nativeFields) {
         op('insert_document', { attachment: str, resource: str, from: ref, to: ref, after: ref, fill }, ['from']),
         op('replace', { at: str, find: str, with: str, occurrence: { type: 'integer' }, row: { type: 'integer' }, col: { type: 'integer' } }, ['at', 'with']),
         op('replace_all', { find: str, with: str, slide: ref }, ['find', 'with']),
+        op('delete_field', { at: str, field: str, occurrence: { type: 'integer' }, row: { type: 'integer' }, col: { type: 'integer' } }, ['at']),   // [2026-12-21 Q2] 필드(쪽 번호·날짜)는 글을 바꿔도 남는다 — 지우기는 이 op
+        op('skill_assign', { skill: str }, ['skill']));
+    }
+  } else if (kind === 'docx') {
+    // [hwpx-cowork 2026-12-18] HWPX 와 같은 꼴의 Word op(서버가 처리) + 기관 서식
+    const ref = { anyOf: [str, { type: 'integer' }] };
+    const refs = { anyOf: [str, { type: 'integer' }, { type: 'array', items: ref }] };
+    supported = [op('replace_image', { picture: str, attachment: str }, ['picture', 'attachment']),
+      op('replace', { at: ref, find: str, with: str, occurrence: { type: 'integer' }, row: { type: 'integer' }, col: { type: 'integer' } }, ['at', 'with']),
+      op('replace_all', { find: str, with: str, at: refs }, ['find', 'with']),
+      op('insert', { after: ref, text: str, paragraphs: { type: 'array', items: { anyOf: [str, { type: 'object', properties: { text: str, style: str } }] } }, style: str }, ['after']),
+      op('format', { at: refs, style: str }, ['at', 'style']),
+      op('delete_paragraphs', { at: refs }, ['at']),
+      op('move_paragraphs', { at: refs, after: ref }, ['at', 'after'])];
+    if (agencySkillOn()) {
+      const fill = { type: 'array', items: { type: 'object' }, description: "fill 항목 — {find, with, occurrence?} · {op:'replace', at:'b12', find?, with} · {op:'replace', at, row, col, with} · {op:'delete', at} · {op:'insert', after, text, style?} · {op:'format', at, style} (at = 예시 블록 번호)" };
+      supported.push(learnDocxSchema.toJSONSchema(),
+        op('applyTemplate', { attachment: str, example: { type: 'integer' }, styles: { anyOf: [{ type: 'boolean' }, { type: 'array', items: str }] }, page: { type: 'boolean' }, header_footer: { type: 'boolean' } }, []),
+        op('agency_macro', { attachment: str, name: str, after: ref, fill }, ['name']),
+        op('insert_document', { attachment: str, resource: str, from: ref, to: ref, after: ref, fill, new_section: { type: 'boolean' }, page_setup: { type: 'boolean' } }, []),
         op('skill_assign', { skill: str }, ['skill']));
     }
   } else {
@@ -157,6 +196,7 @@ function editFields(kind, nativeFields) {
     const any = { anyOf: [str, { type: 'array', items: str }] };   // 이름 하나 또는 이름 목록(add_pivot 과 같음)
     supported.push(op('edit_pivot', { pivot: str, sheet: str, sourceRange: str, rowFields: any, columnField: any, pageFields: { type: 'array' }, values: { type: 'array' }, groupings: { type: 'array' }, filters: { type: 'array' } }, ['pivot']));
   }
+  if (arrayBranch) return { ...fields, ops: { ...fields.ops, anyOf: fields.ops.anyOf.map((x) => (x === arrayBranch ? { ...x, items: { anyOf: [...variants, ...supported] } } : x)) } };
   return { ...fields, ops: { ...fields.ops, items: { ...fields.ops.items, anyOf: [...variants, ...supported] } } };
 }
 
@@ -216,8 +256,8 @@ const TRACE_PROPS = {
 /** 종류별 다섯 도구 정의(GenOffice 읽기·고치기 도구의 인자 꼴은 그대로 가져온다 — file 대신 doc_id) */
 const defsCache = new Map();
 export async function officeMcpTools(office, kind) {
-  const agency = kind === 'pptx' && agencySkillOn();
-  const cacheKey = agency ? 'pptx-agency' : kind;
+  const agency = agencyKind(kind);
+  const cacheKey = agency ? `${kind}-agency` : kind;
   if (defsCache.has(cacheKey)) return defsCache.get(cacheKey);
   const spec = OFFICE_MCP_SPEC[kind];
   const gen = await officeToolset(office.store, { kind });
@@ -271,9 +311,10 @@ export async function officeMcpTools(office, kind) {
         file_name: { type: 'string', description: '저장할 표시 이름(생략하면 받은 파일 이름)' } }, required: ['doc_id'] },
       _meta: { 'openai/fileParams': ['file'] } },
   ];
+  if (kind === 'docx') defs.find(t => t.name === 'edit').description += `\n${DOCX_EDIT_GUIDE}`;
   if (agency) {
-    defs.find(t => t.name === 'read').description += ' agency는 지정하거나 첨부한 PPT 기관 서식의 예시와 매크로를 보여 준다.';
-    defs.find(t => t.name === 'edit').description += '\nPPT 기관 서식: skill_save · skill_update · agency_macro · applyTemplate. 사용법은 read(view="guide", id="skill").';
+    defs.find(t => t.name === 'read').description += ` agency는 지정하거나 첨부한 ${KIND_WORD[kind]} 기관 서식의 예시와 매크로를 보여 준다.`;
+    defs.find(t => t.name === 'edit').description += `\n${KIND_WORD[kind]} 기관 서식: skill_save · skill_update · agency_macro · applyTemplate${kind === 'docx' ? ' · insert_document' : ''}. 사용법은 read(view="guide", id="skill").`;
   }
   defsCache.set(cacheKey, defs);
   return defs;
@@ -319,12 +360,12 @@ export async function officeBrief(office, { user, agent = null, kind, doc, rid }
   }
   // [2026-12-10] 서식 색인(server/format-index.js — 관리자 [기관 서식 모음]): PPTX 지시에 든 이름과 맞는 항목 → format_sources·할 일 한 줄(질문·검토 요청은 싣지 않는다)
   let sources = [];
-  if (kind === 'pptx' && agencySkillOn() && !['ask', 'review'].includes(mode) && !b0.instruction_hidden && b0.status !== 'done' && b0.status !== 'cancelled' && office.service?.formatIndex) {
-    try { sources = office.service.formatIndex.match(b0.instruction || '', user, { kind: 'pptx', assignedSkill: office.chat?.docAgencySkill?.(doc, user)?.skill?.id || null }); } catch { sources = []; }
+  if (agencyKind(kind) && !['ask', 'review'].includes(mode) && !b0.instruction_hidden && b0.status !== 'done' && b0.status !== 'cancelled' && office.service?.formatIndex) {
+    try { sources = office.service.formatIndex.match(b0.instruction || '', user, { kind, assignedSkill: office.chat?.docAgencySkill?.(doc, user)?.skill?.id || null }); } catch { sources = []; }
   }
   // [hwpx-cowork 2026-12-15 사용자 지시 'PPT 기관 서식도 HWPX 와 같게'] 요청 내용의 format(지정한 기관 서식) · skill_refs·skill_candidates(지시가 가리킨 skill) ·
   // 고른 skill(요청 창·대화 차례·늘 쓰는 skill — 지정 전) 할 일 한 줄 — server/mcp2/service.js agentBrief 와 같은 칸·같은 걸러내기
-  const agency = kind === 'pptx' && agencySkillOn() && !['ask', 'review'].includes(mode) && !b0.instruction_hidden && b0.status !== 'done' && b0.status !== 'cancelled';
+  const agency = agencyKind(kind) && !['ask', 'review'].includes(mode) && !b0.instruction_hidden && b0.status !== 'done' && b0.status !== 'cancelled';
   let format = null, skillRefs = null, chosen = [], frameBrief = null;
   if (agency && office.chat) {
     let skill = null; try { skill = office.chat.docAgencySkill?.(doc, user)?.skill || null; } catch { skill = null; }
@@ -333,8 +374,8 @@ export async function officeBrief(office, { user, agent = null, kind, doc, rid }
     if (format) {
       try {
         const aid = await office.pptxSkillAid(user, doc, rid);
-        const f = aid ? await pptxFrameView(office, user, doc, aid) : null;
-        if (f && !f.error) frameBrief = { regions: f.regions.map((r) => ({ n: r.n, name: r.name, from: r.from, to: r.to, slides: r.slides, ...(r.optional ? { optional: true } : {}), ...(r.repeat ? { repeat: true } : {}) })),
+        const f = aid ? await (kind === 'docx' ? docxFrameView : pptxFrameView)(office, user, doc, aid) : null;
+        if (f && !f.error) frameBrief = { regions: f.regions.map((r) => ({ n: r.n, name: r.name, from: r.from, to: r.to, ...(r.slides != null ? { slides: r.slides } : { blocks: r.blocks }), ...(r.optional ? { optional: true } : {}), ...(r.repeat ? { repeat: true } : {}) })),
           how: "영역마다 예시 답변 ops 가 read(view='frame'[, id=영역 번호]) 에 있다 — 그대로 내면 예시가 다시 지어지므로 그 답변에서 시작해 글만 바꾼다." };
       } catch { frameBrief = null; }
     }
@@ -357,13 +398,16 @@ export async function officeBrief(office, { user, agent = null, kind, doc, rid }
         : `편집은 edit 의 ops 한 묶음(= 제안 하나). op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='<op 이름>').`,
     b0.chat ? (b0.chat.earlier ? `앞 대화가 필요하면 read(view='chat', id='${rid}').` : '') : '',
     b0.attachments?.length || b0.doc_attachments?.length ? "첨부 글은 read(view='attachment', id=첨부 id), DOCX·PPTX·XLSX·PDF 첨부의 꼴(레이아웃·자리·글꼴·색)은 read(view=…, attachment=첨부 id). op 의 파일 칸에는 'attachment:<첨부 id>'." : '',
+    kind === 'docx' && agencySkillOn() && b0.attachments?.some(x => /\.skill$/i.test(x.name || '')) ? `Word 기관 서식: 문서를 그 서식으로 쓰면 문서 틀의 예시 답변 read(view='frame'[, attachment=스킬 첨부 id])에서 시작해 fill 의 글만 바꾼다(read(view='guide', id='skill:write')). 범위 하나는 read(view='agency') 의 macros 로 agency_macro. ${DOCX_FILL_FORMS}` :
     kind === 'pptx' && agencySkillOn() && b0.attachments?.some(x => /\.skill$/i.test(x.name || '')) ? `PPT 기관 서식: 발표자료를 그 서식으로 쓰면 문서 틀의 예시 답변 read(view='frame'[, attachment=스킬 첨부 id])에서 시작해 fill 의 글만 바꾼다(read(view='guide', id='skill:write')). 장·요소 하나는 read(view='agency') 의 macro_contents 로 agency_macro. ${PPTX_FILL_RULE}` : '',
     !b0.attachments?.length && b0.doc_attachments?.length ? '이 요청에 붙은 첨부는 없다 — 지시가 말하는 첨부는 doc_attachments(이 문서에 앞서 올린 자료)에서 고른다.' : '',
     kind === 'pptx' && mode !== 'ask' && [...(b0.attachments || []), ...(b0.doc_attachments || [])].some((x) => /\.pptx$/i.test(x.name || ''))
       ? "PPTX 첨부의 테마·슬라이드 마스터·레이아웃을 이 덱에 들이려면 op applyTemplate(read(view='guide', id='applyTemplate'))." : '',
-    sources.length ? formatSourcesTodo(sources, { kind: 'pptx' }) : '',
-    chosen.length ? pptxChosenTodo(chosen, format) : '',
-    skillRefs ? pptxSkillRefsTodo(skillRefs) : '',
+    kind === 'docx' && mode !== 'ask' && [...(b0.attachments || []), ...(b0.doc_attachments || [])].some((x) => /\.docx$/i.test(x.name || '')) && agencySkillOn()
+      ? "DOCX 첨부의 스타일·용지·머리말을 이 문서에 들이려면 op applyTemplate {attachment}, 첨부의 블록 범위를 넣으려면 insert_document {attachment, from, to, after}(read(view='guide', id='skill:write'))." : '',
+    sources.length ? formatSourcesTodo(sources, { kind }) : '',
+    chosen.length ? pptxChosenTodo(chosen, format, kind) : '',
+    skillRefs ? pptxSkillRefsTodo(skillRefs, kind) : '',
     b0.target && b0.target.scope !== '문서 전체' ? `대상: 사용자가 고른 곳(target)이 지시가 가리키는 곳이다 — 지시가 따로 말하지 않으면 이곳만 고치거나 이곳에 대해 답한다.` : '',
     `주소: ${spec.address}.`,
     `답(summary·done)에서 문서 자리를 가리킬 때는 ${spec.cite} 꼴로 적는다 — 사용자가 누르면 편집기가 그 자리로 간다.`,
@@ -390,18 +434,36 @@ async function skillAssignAid(office, user, doc, skill) {
   const got = await office.chat.assignAgencySkill(doc, user, skill, { dryRun: true });
   return got?.assigned?.id ? office.chat.attachAgencySkill(doc, user, got.assigned.id) : null;
 }
-/** ops 의 skill_assign 은 빼고(사본 읽기는 지정하지 않는다) 기관 서식 op 의 첨부를 문서 지정 skill — 없으면 그 skill_assign 의 skill — 로 채운다 */
-async function resolveAgencyOps(office, user, doc, rid, ops) {
+/**
+ * [hwpx-cowork 2026-12-18] Word 의 HWPX 꼴 op 를 GenOffice op 로 옮긴다(replace_all → findReplace · delete_paragraphs → deleteBlocks · move_paragraphs → moveBlocks),
+ * attachment_id → attachment. replace·insert·format 과 기관 서식 op 는 서버가 그대로 처리한다(office-store _applyDocxOps). 틀린 op 는 { error } — 자리(ops[i])와 함께
+ */
+function translateDocxOps(ops) {
   if (!Array.isArray(ops)) return { ops };
+  const out = [];
+  for (const [i, o0] of ops.entries()) {
+    let o = o0;
+    if (o && typeof o === 'object' && o.attachment == null && o.attachment_id != null) { const { attachment_id, ...x } = o; o = { ...x, attachment: String(attachment_id) }; }
+    try { out.push(docxNativeOp(o) || o); } catch (e) { return { error: `ops[${i}] ${clip(o?.op ?? '?', 30)}: ${e.message}` }; }
+  }
+  return { ops: out };
+}
+/** Word — 문서에 지정한 기관 서식이 있으면 스타일을 쓰는 insert·format 도 그 묶음에서 없는 스타일을 들인다(지정이 없으면 문서 스타일만) */
+const docxStyleOp = (o) => o && ['insert', 'format'].includes(o.op) && !o.attachment && (o.style || (Array.isArray(o.paragraphs) && o.paragraphs.some((x) => x && x.style)));
+/** ops 의 skill_assign 은 빼고(사본 읽기는 지정하지 않는다) 기관 서식 op 의 첨부를 문서 지정 skill — 없으면 그 skill_assign 의 skill — 로 채운다 */
+async function resolveAgencyOps(office, user, doc, rid, ops, kind = 'pptx') {
+  if (!Array.isArray(ops)) return { ops };
+  if (kind === 'docx') { const t = translateDocxOps(ops); if (t.error) return t; ops = t.ops; }
   const assign = ops.find((o) => o?.op === 'skill_assign' && o.skill);
   const rest = ops.filter((o) => o?.op !== 'skill_assign');
   const needs = (o) => o && ['applyTemplate', 'agency_macro', 'insert_document'].includes(o.op) && !o.attachment;
-  if (!rest.some(needs)) return { ops: rest };
+  const soft = (o) => kind === 'docx' && docxStyleOp(o);
+  if (!rest.some(needs) && !rest.some(soft)) return { ops: rest };
   let aid = null;
   if (assign) { try { aid = await skillAssignAid(office, user, doc, assign.skill); } catch { aid = null; } }
   aid ||= await office.pptxSkillAid(user, doc, rid);
-  if (!aid) return { error: '이 dry_run 의 기관 서식 op 가 쓸 skill 이 없다 — 이 문서에 지정한 PPT 기관 서식도, 쓸 수 있는 skill_assign 도 없다' };
-  return { ops: rest.map((o) => (needs(o) ? { ...o, attachment: aid } : o)) };
+  if (!aid && rest.some(needs)) return { error: `이 dry_run 의 기관 서식 op 가 쓸 skill 이 없다 — 이 문서에 지정한 ${KIND_WORD[kind] || ''} 기관 서식도, 쓸 수 있는 skill_assign 도 없다` };
+  return { ops: rest.map((o) => (aid && (needs(o) || soft(o)) ? { ...o, attachment: aid } : o)) };
 }
 /** 남은 예시 글 — 지정 skill 의 대표 예시 글 가운데(6자 이상, 예시 두 장 넘게 되풀이되는 서식 글은 뺀다) 이 덱에 그대로 남은 줄 */
 async function pptxLeftover(office, user, doc, rid, bytes) {
@@ -442,14 +504,42 @@ async function pptxFrameView(office, user, doc, aid, id = null) {
     ...(big ? { answer_omitted: `예시 답변이 길어 영역마다 나눠 준다 — read(view='frame', id=영역 번호)` } : { answer }), how: FRAME_HOW };
 }
 const FRAME_ANSWER_CHARS = 60000;
+// [hwpx-cowork 2026-12-18] Word 기관 서식 — 문서 틀·남은 예시 글(PPT 와 같은 뜻, 주소 = 예시 블록 번호 'b12')
+const DOCX_FRAME_HOW = "예시 답변 ops(applyTemplate → 영역마다 insert_document — fill 은 예시 글 그대로의 replace) 는 그대로 내고 모두 반영하면 예시 문서가 다시 지어진다. 새 문서는 이 답변에서 시작해 fill 의 with 를 새 내용으로 바꾼다 — 쓰지 않을 예시 블록은 fill 의 {op:'delete', at}, 더 쓸 문단은 {op:'insert', after, text}, 같은 영역을 여러 번 쓰면 그 op 를 되풀이한다. 영역의 차례·개수·분량은 지시와 내용에 맞게 AI 가 정한다(원본 재현이 목적일 때만 그대로). at 은 예시 블록 번호(대상 문서 번호가 아니다). 구역(sections — 용지 방향·머리말이 바뀌는 곳): 영역의 section_ends 블록을 넣으면 그 구역이 그 블록에서 끝나고 그 구역의 용지·머리말이 함께 들어온다. 그 블록을 빼면 그 구역은 들어오지 않는다. 구역 끝 블록이 든 영역을 되풀이하면 구역도 되풀이되므로, 예시처럼 구역 하나로 두려면 앞 되풀이는 to 를 그 블록 앞까지로 넣고 마지막 되풀이에만 그 블록을 넣는다. 구역마다 header·footer(앞 구역에서 잇는 것은 '(앞 구역 것)'), first_page·even_pages(첫 쪽·짝수 쪽 머리말), page_number_start(쪽 번호 새로 시작), section_start(구역 시작 종류)가 있고, 영역의 section 은 그 영역 첫 블록이 든 구역이다. 빈 문서의 첫 내용으로 구역 나누기가 든 범위를 넣으면 넣은 첫 구역에 그 자리에 유효한 예시 머리말·꼬리말이 선다(insert_document {page_setup:false} = 세우지 않음). applyTemplate 은 문서 끝 구역과, 문서가 원래 가진 구역 가운데 용지·머리말이 끝 구역과 같은 것에 예시 끝 구역의 설정을 입히고, 예시에서 넣은 구역과 용지·머리말이 다른 구역은 그대로 둔다(영수증에 알림).";   // [hwpx-cowork] 2026-12-19 2차: 구역 칸 풀이·page_setup·applyTemplate 구역 규칙
+async function docxFrameView(office, user, doc, aid, id = null) {
+  const f = await office.attachmentFile(user, doc, aid);
+  const bundle = await readDocxSkill(f.bytes);
+  const ex = await docxExampleBlocks(await bundle.example(1), { sha: `${bundle.sha}:1` });
+  const frame = docxFrame(ex, bundle.manifest.frame?.regions || null);
+  const head = { skill_attachment: aid, basis: frame.basis === 'skill' ? '학습 때 정한 영역' : '영역 어림(학습 때 frame 을 주지 않은 skill)', ...(bundle.manifest.frame?.basis ? { frame_basis: bundle.manifest.frame.basis } : {}), blocks: frame.blocks, ...(frame.sections ? { sections: frame.sections } : {}) };
+  if (id != null && id !== '' && id !== 'all') {
+    const n = Number(id); const r = frame.regions.find((x) => x.n === n);
+    if (!r) return { error: `영역 번호 ${clip(String(id), 20)} 이 없다 — 1~${frame.regions.length}` };
+    return { ...head, region: r, how: DOCX_FRAME_HOW };
+  }
+  // 빈 문서면 넣기가 빈 문단을 걷는다(insert_document 영수증 blankRemoved) — 따로 지우는 op 는 없다
+  const answer = [{ op: 'applyTemplate' }, ...frame.regions.flatMap((r) => r.ops)];
+  const big = JSON.stringify(answer).length > FRAME_ANSWER_CHARS;
+  return { ...head, regions: frame.regions.map((r) => big ? { ...r, ops: undefined, fill_items: r.ops[0].fill.length } : r),
+    ...(big ? { answer_omitted: `예시 답변이 길어 영역마다 나눠 준다 — read(view='frame', id=영역 번호)` } : { answer }), how: DOCX_FRAME_HOW };
+}
+async function docxLeftoverView(office, user, doc, rid, bytes) {
+  const aid = await office.pptxSkillAid(user, doc, rid);
+  if (!aid) return null;
+  const bundle = await readDocxSkill((await office.attachmentFile(user, doc, String(aid))).bytes);
+  const out = await docxLeftover(bytes, await bundle.example(1), { sha: `${bundle.sha}:1` });
+  return { skill_attachment: String(aid), leftover: out.slice(0, 40), leftover_count: out.length };
+}
+const DOCX_SKILL_DRAFT_HOW = "서버가 예시에서 어림한 초안이다. regions(영역 — 표지·차례·장 머리·본문·끝 어림)와 macros(다시 쓸 블록 범위)·styles(역할 스타일 후보 — from 은 그 역할의 예시 블록)를 예시의 뜻에 맞게 고치고, instructions 에 되풀이되는 서식 관찰(용지·글꼴·번호 꼴·문체)을 적어 skill_save 로 낸다(예시 글은 싣지 않는다).";
 /** 고른 PPT 기관 서식 skill(문서 지정 전) — HWPX chosenAgencyTodo 와 같은 뜻(server/mcp2/service.js) */
-function pptxChosenTodo(chosen, assigned) {
+function pptxChosenTodo(chosen, assigned, kind = 'pptx') {
   const names = chosen.map((k) => `「${k.name}」`).join(' · ');
   const first = chosen[0].name.replace(/'/g, '');
+  if (kind === 'docx') return `이 요청에 고른 기관 서식 skill ${names}${assigned ? ` — 이 문서는 ${assigned}` : ''}. 문서 전체를 그 서식으로 쓰거나 바꾸는 지시면 edit 의 {op:'skill_assign', skill:'${first}'} 로 이 문서에 지정하고 read(view='guide', id='skill:write') 대로 한다. 스타일·범위 몇 개만 가져오는 지시면 지정은 그대로 두고 그 skill 첨부의 applyTemplate·agency_macro·insert_document 로 가져온다.`;
   return `이 요청에 고른 기관 서식 skill ${names}${assigned ? ` — 이 문서는 ${assigned}` : ''}. 발표자료 전체를 그 서식으로 쓰거나 바꾸는 지시면 edit 의 {op:'skill_assign', skill:'${first}'} 로 이 문서에 지정하고 read(view='guide', id='skill:write') 대로 한다. 테마·슬라이드 몇 장만 가져오는 지시면 지정은 그대로 두고 그 skill 첨부의 applyTemplate·agency_macro·insert_document 로 가져온다.`;
 }
 /** 지시가 가리킨 PPT 기관 서식 skill — HWPX skillRefsTodo 와 같은 뜻 */
-function pptxSkillRefsTodo(sr) {
+function pptxSkillRefsTodo(sr, kind = 'pptx') {
   const out = [];
   const r0 = sr.refs[0];
   if (r0) {
@@ -472,11 +562,13 @@ function editReceipt(out) {
   }
   const p = env.detail?.proposal;
   if (p) {
-    const agencyLines = (Array.isArray(p.changes) ? p.changes : []).filter(c => ['agency_macro', 'insert_document', 'replace', 'replace_all'].includes(c?.type));
+    const agencyLines = (Array.isArray(p.changes) ? p.changes : []).filter(c => ['agency_macro', 'insert_document', 'replace', 'replace_all', 'delete_field'].includes(c?.type));
     const warnings = agencyLines.filter(c => /미채움 예시 글/.test(c.text || '')).map(c => c.text);
     // [hwpx-cowork 2026-12-15] 첫 곳만 바꾼 글 바꾸기의 남은 곳(HWPX 영수증 fill_notes 와 같은 뜻)
     const fillNotes = agencyLines.filter(c => /곳 더 있다|예시 글과 같아 그대로/.test(c.text || '') && !warnings.includes(c.text)).map(c => c.text);
-    return { status: 'ok', proposal: p.pid, mode: p.mode, changes: Array.isArray(p.changes) ? p.changes.length : 0, summary: env.summary, ...(warnings.length ? { warnings } : {}), ...(fillNotes.length ? { fill_notes: fillNotes } : {}) };
+    // [hwpx-cowork 2026-12-19 실제 AI 확인] Word applyTemplate 의 알림(「이름_이전」·문서 조판 설정 다름)은 dry_run plan 에만 있어 바로 저장한 AI 가 보지 못했다 — 저장 영수증에도
+    const template = (Array.isArray(p.changes) ? p.changes : []).filter(c => c?.type === 'applyTemplate' && c.text).map(c => clip(c.text, 400));
+    return { status: 'ok', proposal: p.pid, mode: p.mode, changes: Array.isArray(p.changes) ? p.changes.length : 0, summary: env.summary, ...(template.length ? { template } : {}), ...(warnings.length ? { warnings } : {}), ...(fillNotes.length ? { fill_notes: fillNotes } : {}) };
   }
   if (env.detail?.memos != null) return { status: 'ok', memos: env.detail.memos, summary: env.summary };
   // dry_run — 검사 결과 몇 줄만
@@ -524,6 +616,14 @@ async function callTool(ctx, name, args = {}) {
     const view = String(a.view || (a.attachment != null ? '' : spec.defaultView));
     if (view === 'guide') {
       if (kind === 'pptx' && agencySkillOn() && ['skill', 'skill_save', 'skill_update', 'agency_macro'].includes(a.id)) return text(pptxSkillGuide);
+      // [2026-12-18] Word — HWPX 꼴 op 안내 · 기관 서식 장면
+      if (kind === 'docx' && ['replace', 'replace_all', 'insert', 'format', 'delete_paragraphs', 'move_paragraphs', 'hwpx'].includes(String(a.id || ''))) return text(DOCX_EDIT_GUIDE);
+      if (kind === 'docx' && agencySkillOn() && ['skill', 'skill_save', 'skill_update', 'agency_macro'].includes(a.id)) return text(docxSkillGuide);
+      if (kind === 'docx' && agencySkillOn() && /^skill:/.test(String(a.id || ''))) {
+        const scene = String(a.id).slice(6);
+        return DOCX_SCENE_IDS.includes(scene) ? text(docxSceneGuide(scene)) : fault('INVALID', `장면은 ${DOCX_SCENE_IDS.map((x) => 'skill:' + x).join(' · ')} 이다(받음: ${clip(String(a.id), 40)})`);
+      }
+      if (kind === 'docx' && agencySkillOn() && ['fill', 'insert_document', 'frame', 'applyTemplate'].includes(a.id)) return text(`${docxSceneGuide('write')}\n${DOCX_FILL_FORMS}`);
       // [2026-12-15] 장면별 절(HWPX read(view='guide', id='skill:learn|write|convert|macro') 와 같은 이름) · fill 꼴
       if (kind === 'pptx' && agencySkillOn() && /^skill:/.test(String(a.id || ''))) {
         const scene = String(a.id).slice(6);
@@ -537,6 +637,7 @@ async function callTool(ctx, name, args = {}) {
       const g = await office.store.mcp.callRaw('guide', { domain, ...(a.id ? { topic: String(a.id) } : {}) });
       if (!a.id) g.content = [...(g.content || []), { type: 'text', text: Object.values(OBJECT_GUIDES[kind]).join('\n') }];
       if (kind === 'pptx' && !a.id) g.content = [...(g.content || []), { type: 'text', text: `[hwpx-cowork] ${TEMPLATE_GUIDE.split('\n')[0]}\n${ATTACH_REF_NOTE}` }];
+      if (kind === 'docx' && !a.id) g.content = [...(g.content || []), { type: 'text', text: DOCX_EDIT_GUIDE }];
       return g;
     }
     if (view === 'attachments') return text(d.attachments || []);
@@ -552,13 +653,25 @@ async function callTool(ctx, name, args = {}) {
         if (dryId) {
           const got = lookupDryRun(office, doc, dryId, { rid, by: user.name, allowCommitted: true });
           if (got.error) return fault('DRY_RUN_' + got.error, `dry_run_id ${clip(dryId, 20)} 를 읽지 못했습니다(${got.error})`);
-          const ops = await resolveAgencyOps(office, user, doc, rid, got.entry.ops);
+          const ops = await resolveAgencyOps(office, user, doc, rid, got.entry.ops, kind);
           if (ops.error) return fault('DRY_RUN', ops.error);
           return await office.store.withDryCopy(doc, ops.ops, ({ bytes }) => draw(bytes, `dry_run 사본 ${dryId}(그 ops 를 반영한 것 — 문서는 그대로)`));
         }
         const src = await office.previewPptxBytes(user, { doc, aid: a.attachment ?? null, resource: a.resource ?? null });
         return await draw(src.bytes, src.source);
       } catch (e) { return fault(e.code || 'PREVIEW_FAILED', e.message); }
+    }
+    if (kind === 'docx' && agencySkillOn() && view === 'agency') {
+      const aid = a.attachment || await office.pptxSkillAid(user, doc, rid);
+      if (!aid) { const skills = (d.attachments || []).filter((x) => /\.skill$/i.test(x.name || '')).map((x) => `${x.aid}(${clip(x.name, 40)})`); return fault('NO_ATTACHMENT', `Word 스킬 첨부를 지정하세요 — read(view='agency', attachment='<첨부 id>'). 이 문서의 .skill 첨부: ${skills.length ? skills.slice(0, 8).join(', ') : '없음'}`); }
+      const f = await office.attachmentFile(user, doc, String(aid).replace(/^attachment:/, ''));
+      const bundle = await readDocxSkill(f.bytes);
+      let blocks = null;
+      try {
+        const ex = await docxExampleBlocks(await bundle.example(1), { sha: `${bundle.sha}:1` });
+        blocks = ex.blocks.filter((b) => b.kind !== 'section').map((b) => dropNull({ at: b.at, kind: b.kind, style: b.style || null, level: b.level ?? null, text: clip(b.text, 80) })).slice(0, 400);
+      } catch { blocks = null; }
+      return text({ ...bundle.manifest, ...(blocks ? { example_blocks: blocks } : {}), fill_rule: DOCX_FILL_FORMS });
     }
     if (kind === 'pptx' && agencySkillOn() && view === 'agency') {
       const aid = a.attachment || await office.pptxSkillAid(user, doc, rid);
@@ -574,22 +687,22 @@ async function callTool(ctx, name, args = {}) {
     // [hwpx-cowork 2026-12-15] 점검·dry_run 사본 읽기(HWPX read(view='check'|…, id=dry_run_id) 와 같은 뜻) — check 는 GenOffice 점검 도구 + (PPT 기관 서식) 남은 예시 글
     const dryId = typeof a.id === 'string' && DRY_ID.test(a.id) ? a.id : null;
     const checkTool = { pptx: 'slides_audit', docx: 'docs_check', xlsx: 'sheet_check' }[kind];
-    if (dryId || (view === 'check' && kind === 'pptx')) {
+    if (dryId || (view === 'check' && (kind === 'pptx' || kind === 'docx'))) {
       const v = view === 'check' ? [checkTool, {}] : spec.views[view];
       if (!v || v[0] === SERVER_VIEW) return fault('INVALID_VIEW', `dry_run 사본은 ${[...Object.keys(spec.views).filter((k) => spec.views[k][0] !== SERVER_VIEW), 'check'].join(' · ')} 보기로 읽는다(받음: ${clip(view, 40)})`);
-      const agencyCheck = view === 'check' && kind === 'pptx' && agencySkillOn();
+      const agencyCheck = view === 'check' && agencyKind(kind);
       const look = async ({ bytes, read }) => {
         const raw = await read(v[0], { ...omit(a, ['doc_id', 'request_id', 'expected_attempt', 'view', 'id', 'from', 'cursor', 'attachment']), ...v[1] });
         const env = raw?.content ? parseEnv(raw) : raw;
         if (view !== 'check') return env;
         const audit = env ? { summary: env.summary || null, detail: clipJson(env.detail, 8000) } : null;
-        const left = agencyCheck ? await pptxLeftover(office, user, doc, rid, bytes).catch(() => null) : null;
+        const left = agencyCheck ? await (kind === 'docx' ? docxLeftoverView : pptxLeftover)(office, user, doc, rid, bytes).catch(() => null) : null;
         return dropNull({ source: dryId ? 'dry_run' : 'document', audit, ...(left || {}), how: CHECK_HOW });
       };
       if (dryId) {
         const got = lookupDryRun(office, doc, dryId, { rid, by: user.name, allowCommitted: true });
         if (got.error) return fault('DRY_RUN_' + got.error, `dry_run_id ${clip(dryId, 20)} 를 읽지 못했습니다(${got.error})`);
-        const ops = await resolveAgencyOps(office, user, doc, rid, got.entry.ops);
+        const ops = await resolveAgencyOps(office, user, doc, rid, got.entry.ops, kind);
         if (ops.error) return fault('DRY_RUN', ops.error);
         return text(await office.store.withDryCopy(doc, ops.ops, look));
       }
@@ -597,6 +710,25 @@ async function callTool(ctx, name, args = {}) {
       return text(await look({ bytes, read: async (tool, args) => office.tool(user, null, { doc, rid: null, name: tool, args }) }));
     }
     // [hwpx-cowork 2026-12-15] 문서 틀·학습 초안(HWPX read(view='frame'|'skill_draft') 와 같은 뜻 — server/agency-frame.js·agency-draft.js)
+    if (kind === 'docx' && agencySkillOn() && view === 'frame') {
+      const aid = a.attachment || await office.pptxSkillAid(user, doc, rid);
+      if (!aid) return fault('NO_ATTACHMENT', "문서 틀은 Word 기관 서식 skill 에 있다 — 이 문서에 지정한 skill 이 없다. skill_assign 으로 지정하거나 read(view='frame', attachment='<.skill 첨부 id>')");
+      const out = await docxFrameView(office, user, doc, String(aid).replace(/^attachment:/, ''), a.id);
+      return out.error ? fault('INVALID', out.error) : text(out);
+    }
+    if (kind === 'docx' && agencySkillOn() && view === 'skill_draft') {
+      let bytes, name;
+      if (a.attachment != null) {
+        const aid = String(a.attachment).replace(/^attachment:/, '');
+        const entry = (d.attachments || []).find((x) => x.aid === aid);
+        if (!entry || !/\.docx$/i.test(entry.name || '')) return fault('NO_ATTACHMENT', `학습 초안은 DOCX 예시로 만든다 — 첨부 ${clip(aid, 40)} 는 DOCX 가 아니다(이 문서 DOCX 첨부: ${(d.attachments || []).filter((x) => /\.docx$/i.test(x.name || '')).map((x) => x.aid).join(', ') || '없음'})`);
+        bytes = (await office.attachmentFile(user, doc, aid)).bytes; name = entry.name.replace(/\.docx$/i, '');
+      } else { bytes = await office.store.withDoc(doc, (_m, io) => fs.promises.readFile(io.work)); name = d.title || ''; }
+      let draft;
+      try { draft = await docxSkillDraft(bytes, { name: `${clip(name, 30)} 서식` }); } catch (e) { return fault(e.code || 'INVALID', e.message); }
+      if (a.attachment != null && draft.skill_save) draft.skill_save.source = String(a.attachment).replace(/^attachment:/, '');
+      return text({ ...draft, how: DOCX_SKILL_DRAFT_HOW });
+    }
     if (kind === 'pptx' && agencySkillOn() && view === 'frame') {
       const aid = a.attachment || await office.pptxSkillAid(user, doc, rid);
       if (!aid) return fault('NO_ATTACHMENT', "문서 틀은 PPT 기관 서식 skill 에 있다 — 이 문서에 지정한 skill 이 없다. skill_assign 으로 지정하거나 read(view='frame', attachment='<.skill 첨부 id>')");
@@ -625,7 +757,10 @@ async function callTool(ctx, name, args = {}) {
       const entry = (d.attachments || []).find((x) => x.aid === aid);
       if (!entry) return fault('NO_ATTACHMENT', `첨부가 없습니다: ${clip(aid, 40)} — 이 문서 첨부: ${(d.attachments || []).map((x) => `${x.aid}(${clip(x.name, 50)})`).join(', ') || '없음'}`);
       // [2026-12-15] PPT 기관 서식 skill 묶음 첨부는 그 안의 예시 PPTX 로 읽는다(resource — 빼면 pptx/example-1.pptx, office.readAttachmentDoc)
-      const ak = /\.skill$/i.test(entry.name || '') && agencySkillOn() ? 'pptx' : officeKindOf(entry.name);
+      let ak = officeKindOf(entry.name);
+      if (/\.skill$/i.test(entry.name || '') && agencySkillOn()) {
+        try { ak = (await officeSkillBundle((await office.attachmentFile(user, doc, aid)).bytes)).kind; } catch { ak = 'pptx'; }
+      }
       const av = ATTACHMENT_VIEWS[ak];
       if (!av) return fault('NOT_OFFICE', `첨부 ${aid}(${clip(entry.name, 60)}) 는 DOCX·PPTX·XLSX·PDF 가 아니다 — read(view='attachment', id='${aid}') 로 글을 읽는다`);
       const vname = view || av.defaultView;
@@ -687,14 +822,24 @@ async function callTool(ctx, name, args = {}) {
       return { ...res, dry_run_id: drId, next: how };
     };
     let r;
-    const pptxOps = kind === 'pptx' && agencySkillOn() && Array.isArray(rest.ops);
+    const pptxOps = agencyKind(kind) && Array.isArray(rest.ops);
+    // [hwpx-cowork 2026-12-18] Word 의 HWPX 꼴 op(replace_all·delete_paragraphs·move_paragraphs)를 GenOffice op 로 — 기관 서식이 꺼져 있어도
+    if (kind === 'docx' && !agencySkillOn() && Array.isArray(rest.ops)) {
+      const i = rest.ops.findIndex(o => ['skill_save', 'skill_update', 'skill_assign', 'agency_macro', 'insert_document', 'applyTemplate'].includes(o?.op));
+      if (i >= 0) return fault('BAD_OPS', `ops[${i}] ${clip(rest.ops[i].op, 30)}: 기관 서식 기능이 꺼져 있다(이 서버) — 글 고치기는 replace·insert·format·replace_all·delete_paragraphs·move_paragraphs 와 GenOffice op 로 한다`);
+    }
+    if (kind === 'docx' && Array.isArray(rest.ops) && !rest.ops.some(o => ['skill_save', 'skill_update'].includes(o?.op))) {
+      const t = translateDocxOps(rest.ops);
+      if (t.error) return withDryId(fault('BAD_OPS', t.error));
+      rest.ops = t.ops;
+    }
     if (pptxOps && rest.ops.some(o => ['skill_save', 'skill_update'].includes(o?.op))) {
       if (rid == null || attempt == null || rest.ops.length !== 1) {
         // [hwpx-cowork] 2026-12-11 오류 자리 — 무엇이 빠졌는지(요청 번호·시도 번호·op 수와 이름)
         const miss = [rid == null ? 'request_id 없음' : '', attempt == null ? 'expected_attempt 없음' : '', rest.ops.length !== 1 ? `ops ${rest.ops.length}개(${rest.ops.slice(0, 6).map((o, i) => `ops[${i}] ${clip(o?.op ?? '?', 20)}`).join(' · ')}) — skill_save·skill_update 는 다른 op 없이 한 호출에 하나만` : ''].filter(Boolean);
         return fault('BAD_OPS', `서식 학습은 맡은 요청·시도 번호와 학습 op 하나가 필요합니다: ${miss.join(' / ')}`);
       }
-      r = await learnPptxSkill(office, user, doc, rest.ops[0], { dryRun: !!rest.dry_run, claim: { rid, attempt, session } });
+      r = await (kind === 'docx' ? learnDocxSkill : learnPptxSkill)(office, user, doc, rest.ops[0], { dryRun: !!rest.dry_run, claim: { rid, attempt, session } });
       // [hwpx-cowork] 2026-12-15 HWPX 와 같게 — 저장한 skill 묶음을 이 요청의 결과 파일(.skill)로도 남긴다(받아 가거나 다른 문서에 첨부)
       if (r.archive && r.skill?.id) {
         try {
@@ -707,7 +852,7 @@ async function callTool(ctx, name, args = {}) {
       if (pptxOps) rest.ops = rest.ops.map(o => o && typeof o === 'object' && o.attachment == null && o.attachment_id != null ? (({ attachment_id, ...x }) => ({ ...x, attachment: String(attachment_id) }))(o) : o);
       // [hwpx-cowork 2026-12-15] skill_assign(HWPX 와 같은 op) — 대화·지시가 고른 PPT 기관 서식을 이 문서에 지정한다. 같은 호출의 뒤 op(applyTemplate·agency_macro·
       // insert_document)가 attachment 없이 오면 새로 지정한 skill 을 쓴다. dry_run 이면 지정하지 않고 고를 skill 만 알린다
-      let assigned = null, assignedAid = null;
+      let assigned = null, assignedAid = null, keptIdx = null;
       const assigns = pptxOps ? rest.ops.filter(o => o?.op === 'skill_assign') : [];
       if (assigns.length > 1) return fault('BAD_OPS', `skill_assign 은 한 호출에 하나만(${assigns.length}개)`);
       if (assigns.length) {
@@ -718,6 +863,8 @@ async function callTool(ctx, name, args = {}) {
         // dry_run 은 지정하지 않지만 같은 호출의 뒤 op 는 그 skill 의 묶음을 쓴다(skillAssignAid — 이미 붙은 묶음이면 그 첨부)
         if (assigned.assigned?.id && (!rest.dry_run || rest.ops.some(o => o && o.op !== 'skill_assign' && ['applyTemplate', 'agency_macro', 'insert_document'].includes(o.op) && !o.attachment && o.attachment_id == null)))
           assignedAid = await office.chat.attachAgencySkill(doc, user, assigned.assigned.id);
+        // [hwpx-cowork 2026-12-19 실제 AI 확인] 뒤 op 의 오류 글 'ops[i]' 는 skill_assign 을 뺀 차례다 — AI 가 낸 차례로 되돌릴 번호표
+        keptIdx = rest.ops.map((o, i) => (o?.op === 'skill_assign' ? -1 : i)).filter((i) => i >= 0);
         rest.ops = rest.ops.filter(o => o?.op !== 'skill_assign');
         if (!rest.ops.length) {
           const out = { status: 'ok', skill_assign: { ...assigned, ...(rest.dry_run ? { dry_run: true } : {}) } };
@@ -730,8 +877,14 @@ async function callTool(ctx, name, args = {}) {
         const attachment = assignedAid || await office.pptxSkillAid(user, doc, rid);
         rest.ops = rest.ops.map(o => needsSkill(o) ? { ...o, attachment } : o);
       }
+      // Word — 지정한 기관 서식이 있으면 스타일을 쓰는 insert·format 도 그 묶음의 스타일을 들일 수 있게(지정이 없으면 문서 스타일만)
+      if (kind === 'docx' && pptxOps && rest.ops.some(docxStyleOp)) {
+        const attachment = assignedAid || await office.pptxSkillAid(user, doc, rid);
+        if (attachment) rest.ops = rest.ops.map(o => docxStyleOp(o) ? { ...o, attachment } : o);
+      }
       const out = await office.tool(user, agent, { doc, rid, name: spec.apply, args: rest }, { session, attempt });
       r = editReceipt(out);
+      if (r.isError && keptIdx) r = { ...r, content: (r.content || []).map((c) => (c?.type === 'text' ? { ...c, text: String(c.text).replace(/ops\[(\d+)\]/g, (m, k) => `ops[${keptIdx[Number(k)] ?? k}]`) } : c)) };
       if (assigned && !r.isError) r = { ...r, skill_assign: { ...assigned, ...(rest.dry_run ? { dry_run: true } : {}) } };
     }
     if (r.isError) return withDryId(r);

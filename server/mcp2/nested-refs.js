@@ -15,7 +15,7 @@ const RANGE_TAIL = /^\.\.(?:(s\d+\/p\d+)\/)?n(\d+)$/;
 // 주소를 싣는 열쇠(글·값 열쇠 find·with·text·rows … 는 보지 않는다 — 글이 주소처럼 생겨도 고치지 않게). replaceRef = 그림 바꾸기 단계의 그림 주소('s0/p0/n2#1')
 const REF_KEYS = new Set(['ref', 'afterRef', 'beforeRef', 'replaceRef', 'at', 'after', 'before', 'refs', 'code', 'table', 'figure', 'like', 'anchor', 'host', 'same_as']);   // same_as: 2026-12-10 format 의 같은 꼴 선택자
 // 다른 문서(첨부·skill 예시·뼈대 HWPX)의 주소나 글을 싣는 자리 — 이 문서의 번호표로 고치지 않는다(codes = 뼈대 안 조판 부호의 자리·새 문단의 부호)
-const FOREIGN_KEYS = new Set(['edits', 'fill', 'codes', 'styles', 'skeletons', 'tables', 'images', 'slots', 'writing_roles', 'sentences', 'macros']);
+export const FOREIGN_KEYS = new Set(['edits', 'fill', 'codes', 'styles', 'skeletons', 'tables', 'images', 'slots', 'writing_roles', 'sentences', 'macros']);
 // 메모가 줄어든 쪽(결과 줄이 빠짐 등)으로 낡은 주소: 메모 한 건의 줄 수 변화는 한두 줄이다
 const BACK = 2;
 

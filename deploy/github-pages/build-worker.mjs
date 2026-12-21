@@ -23,6 +23,8 @@ const publicModules = {
   'node:stream/promises': "export function pipeline(){throw new Error('Native stream unavailable')}",
   // 2026-12-12 첨부 크기 한도(server/upload-limits.js — 서버의 첨부 본문 받기 미들웨어)가 express 를 들여온다: 브라우저에는 HTTP 서버가 없으니 부를 때 오류
   express: "const express=()=>{throw new Error('Native server unavailable')}; express.raw=()=>()=>{throw new Error('Native server unavailable')}; export default express;",
+  // 2026-12-21 PDF 변환의 'OCR 로 글자 읽기'(engine/pdf2/paddleocr.js — onnxruntime-web·모델은 설치판에만): Pages 는 features.pdfOcr 를 알리지 않으니 부를 일이 없다 — 묶음에 런타임을 싣지 않게 막이만
+  'onnxruntime-web': "const off=()=>{throw new Error('설치판에서 제공합니다: OCR')}; export const env={wasm:{}}; export const InferenceSession={create:off}; export const Tensor=class{constructor(){off()}}; export default {env,InferenceSession,Tensor};",
 };
 const debug = `export const withAiDebug=(_,fn)=>fn(); export const debugRecord=()=>{}; export const debugError=e=>e?.message; export const debugServiceState=()=>null;
   export const currentAiDebug=()=>null; export const debugHttpResponse=r=>r; export const connectDebugTransport=(s,t)=>s.connect(t); export const debugStream=()=>null;`;
@@ -87,6 +89,7 @@ async function resvg() {
   })().catch(e => { resvgPromise = null; throw e; });
   return resvgPromise;
 }
+export const resvgClass = () => resvg();
 ` + contents.slice(end);
         }
         if (relative === 'server/mcp2/preview.js' || relative === 'server/mcp2/pictures.js') {

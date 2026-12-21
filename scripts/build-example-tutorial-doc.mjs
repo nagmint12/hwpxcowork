@@ -88,6 +88,7 @@ async function build(exampleId) {
       format: 1, rev: REV, exampleId, ...(spec.requires ? { requires: spec.requires } : {}), title: spec.title, fileName: `${spec.title}.hwpx`,
       createdAt: meta.createdAt, baseTime: r.doneAt || meta.updatedAt,
       settings: SETTINGS, seq: meta.seq, attachments: meta.attachments, requests, proposals: meta.proposals,
+      cellBreaks: 1,   // [2026-12-21] 제안의 칸 글이 지금 뜻('\n' = 칸 안 문단) — 넣을 때 옮기지 않는다(server/example-docs.js)
       activity: (meta.activity || []).filter((a) => a.type !== 'create' && !/튜토리얼/.test(a.detail || '')),
     });
     const text = `${JSON.stringify(bundle, null, 1)}\n`;

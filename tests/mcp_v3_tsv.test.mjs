@@ -11,6 +11,7 @@ import { floatingDoc, textBox } from './helpers/floating-doc.mjs';
 import { makePng } from './helpers/image.mjs';
 import { insertDocumentFeature } from '../server/document-edit.js';
 import { fixture, root, startServer, uploadDoc } from './helpers/server.mjs';
+import { lineBreakRows } from './helpers/cell-breaks.mjs';   // [2026-12-21] 받침 표의 '\n' = 문단 안 줄바꿈(줄 구분자) — 엔진 칸 글의 줄바꿈은 칸 안 문단 나눔
 
 const BEFORE = '첫 구역 표 앞 본문';
 const AFTER = '첫 구역 표 뒤 본문';
@@ -20,7 +21,8 @@ const MATCH = '안건 "인용"\n접은 줄\t|';
 const PARAS = [MATCH, '이어지는 새 문단'];
 const OUTER_GRID = [
   ['키|제목', '탭\t"인용"', '', '머리끝'],
-  ['유일한 병합값', '', '안건 "인용"\n접은 줄\t|\n이어지는 새 문단', '오른쪽'],
+  // 2026-12-20 칸 안 문단 경계 = 줄바꿈, 문단 안 줄바꿈(MATCH 의 hp:lineBreak) = ' ⏎ '(engine/table.js cellShownText)
+  ['유일한 병합값', '', '안건 "인용" ⏎ 접은 줄\t|\n이어지는 새 문단', '오른쪽'],
   ['', '', '바깥 칸 본문', ''],
   ['마지막 | 행', '여백', '끝', '가😀𠮷'],
 ];
@@ -161,12 +163,12 @@ async function smallDocument() {
   doc.sections.push(new Section(doc.sections[0].xml, 1));
   doc._rewriteSectionFiles();
   doc.insertFinalParagraphsAfter(0, 0, [BEFORE]);
-  const outer = doc.insertTableAfter(0, 1, { rows: [OUTER_GRID[0], [OUTER_GRID[1][0], '', MATCH, '오른쪽'], ...OUTER_GRID.slice(2)], headerRows: 1 });
+  const outer = doc.insertTableAfter(0, 1, { rows: lineBreakRows([OUTER_GRID[0], [OUTER_GRID[1][0], '', MATCH, '오른쪽'], ...OUTER_GRID.slice(2)]), headerRows: 1 });
   doc.editTable(outer.tableKey, [
     { op: 'merge', range: { row_from: 1, row_to: 2, col_from: 0, col_to: 1 } },
     { op: 'cell_paragraphs', row: 1, col: 2, count: 1, paragraphs: PARAS.map((text) => ({ text })) },
   ]);
-  const temporary = doc.insertTableAfter(0, 2, { rows: INNER_GRID, headerRows: 0 });
+  const temporary = doc.insertTableAfter(0, 2, { rows: lineBreakRows(INNER_GRID), headerRows: 0 });
   const innerXml = takeTableXml(doc, temporary.ref);
   const [innerOwner] = cellRefs(doc, outer.tableKey, 2, 2);
   const { sec, p: target } = doc.resolve(innerOwner);
@@ -174,7 +176,7 @@ async function smallDocument() {
   sec.load(sec.xml.slice(0, target.start) + updated + sec.xml.slice(target.end));
   doc.insertFinalParagraphsAfter(0, 2, [AFTER]);
   doc.insertFinalParagraphsAfter(1, 0, [SECOND]);
-  const second = doc.insertTableAfter(1, 1, { rows: SECOND_GRID });
+  const second = doc.insertTableAfter(1, 1, { rows: lineBreakRows(SECOND_GRID) });
   const innerKey = `${innerOwner}#t0`;
   const refs = cellRefs(doc, outer.tableKey, 1, 2);
   const bytes = Buffer.from(await doc.save());
@@ -186,10 +188,13 @@ async function smallDocument() {
 
 const LONG = '시작:' + '한\t글"😀𠮷\n가'.repeat(320) + ':끝';
 const LONG_GRID = [['첫 행', '오른쪽'], [LONG, '같은 행 끝'], ['다음 행', '마지막 칸']];
+// 2026-12-20 TSV 칸 글: 문단 안 줄바꿈(hp:lineBreak)은 ' ⏎ '(칸 안 문단 경계만 줄바꿈 — engine/table.js cellShownText)
+const shownCell = (s) => s.replace(/[ \t]*\n[ \t]*/g, ' ⏎ ');
+const LONG_SHOWN = LONG_GRID.map((row) => row.map(shownCell));
 async function longDocument(value = LONG) {
   const doc = await blank();
   doc.insertFinalParagraphsAfter(0, 0, [BEFORE]);
-  const { tableKey } = doc.insertTableAfter(0, 1, { rows: [LONG_GRID[0], [value, LONG_GRID[1][1]], LONG_GRID[2]], headerRows: 1 });
+  const { tableKey } = doc.insertTableAfter(0, 1, { rows: lineBreakRows([LONG_GRID[0], [value, LONG_GRID[1][1]], LONG_GRID[2]]), headerRows: 1 });
   const bytes = Buffer.from(await doc.save());
   const reloaded = await HwpxDoc.load(bytes);
   const [ref] = cellRefs(reloaded, tableKey, 1, 0);
@@ -273,7 +278,7 @@ test('MCP v3 같은 본문 문단의 표와 중첩 표는 XML 차례를 따르�
   const lastWords = '캡션의 끝 고유어 𠮷';
   const caption = '이 표의 긴 캡션과  원래 띄어쓰기. '.repeat(10) + lastWords;
   const siblingGrid = [['같은 문단의 둘째 표', '둘째 표의 값'], ['형제 표 끝', '']];
-  const sibling = doc.insertTableAfter(0, 2, { rows: siblingGrid, caption }, { author: '시험' });
+  const sibling = doc.insertTableAfter(0, 2, { rows: lineBreakRows(siblingGrid), caption }, { author: '시험' });
   const tableXml = takeTableXml(doc, sibling.ref);
   const { sec, p } = doc.resolve(owner);
   const original = sec.xml.slice(p.start, p.end);
@@ -327,7 +332,7 @@ test('MCP v3 이어 읽기는 긴 행의 식별·원형을 유지하고 다른 �
   } while (cursor);
   const assembled = rowsFromPages(allBlocks, tableKey);
   assert.ok(originalCursor && assembled.fragments > 1 && pages > 2, '긴 한 행을 여러 응답으로 이어서 읽었다');
-  assert.deepEqual(assembled.rows, LONG_GRID.map((row, index) => [index, row]));
+  assert.deepEqual(assembled.rows, LONG_SHOWN.map((row, index) => [index, row]));
 
   const wrong = await tool(v3, 'read', { doc_id: other, ...args, cursor: originalCursor });
   assert.equal(wrong.isError, true);
@@ -371,7 +376,7 @@ test('MCP v3 문서 전체 brief는 혼합 문서에서 실제 본문과 표를 
   const { srv, open } = await testServer(t);
   const doc = await floatingDoc({ pages: [{ title: '떠 있는 글상자 '.repeat(12) }] });
   doc.insertFinalParagraphsAfter(0, 0, ['혼합 문서의 본문']);
-  const { tableKey } = doc.insertTableAfter(0, 1, { rows: SECOND_GRID });
+  const { tableKey } = doc.insertTableAfter(0, 1, { rows: lineBreakRows(SECOND_GRID) });
   const { id } = await uploadDoc(srv.base, srv.tokens.a, Buffer.from(await doc.save()), '혼합 문서 TSV.hwpx');
   const api = srv.api('a');
   const D = `/api/docs/${id}`;
@@ -420,7 +425,7 @@ test('MCP v3 범위 brief의 안내 그대로 이어 읽으면 표 범위와 원
   for (const page of pages) assert.ok(!page.includes(BEFORE), '범위 밖 본문이 섞이지 않는다');
   const assembled = rowsFromPages(pages.flatMap(tableBlocks), tableKey);
   assert.ok(assembled.fragments > 1);
-  assert.deepEqual(assembled.rows, [[0, LONG_GRID[0]], [1, [long, LONG_GRID[1][1]]], [2, LONG_GRID[2]]]);
+  assert.deepEqual(assembled.rows, [[0, LONG_SHOWN[0]], [1, [shownCell(long), LONG_SHOWN[1][1]]], [2, LONG_SHOWN[2]]]);
 });
 
 // A fresh MCP client only receives the request and current tool results. Fixture construction

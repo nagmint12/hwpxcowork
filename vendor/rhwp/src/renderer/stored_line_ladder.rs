@@ -135,6 +135,17 @@ pub(crate) fn stored_line_ladder_is_uniform_filler(
     contradicting * CONTRADICTION_RATIO_DIVISOR >= paragraphs.len()
 }
 
+/// [hwpx-cowork] 2026-12-18 저장 줄 없이 지은(합성 줄만 가진) 문단은 쪽·단 맨 위에서도 문단 위 간격을 그대로 둔다.
+///
+/// 아래 [#8474] 의 한/글 규칙(문단 첫 줄 자리 = 흐름 + 위 간격, 쪽 맨 위 예외 없음 —
+/// 1번)을 저장 증거 없이 적용한다. 저장 줄이 있으면 그 첫 줄 자리(vpos)가 증거이므로 이 함수는 거짓이다. 한/글 2022 실측:
+/// 시험지 tacprev·tacprev2(글자처럼 취급 표만 든 문단, 위 간격 500·1500, 바깥 여백 283·0, 줄 간격 180%·85%, 쪽 나눔 CELL·NONE·
+/// TABLE, 넘침·강제 쪽 나눔 — 새 쪽 첫 줄 vpos 가 늘 위 간격), 조판 회귀 20261104 W 'textPrev' straddle(830). 글 문단은 이미
+/// 같았다(tacprev tp-top-plain). 쪽·단 맨 위에서 위 간격을 걷는 자리(표 줄 상한·소유 줄 계획 등)는 이 판정을 먼저 본다.
+pub(crate) fn composed_column_top_keeps_spacing(para: &Paragraph) -> bool {
+    !para.line_segs.is_empty() && para.has_no_stored_line_segs()
+}
+
 /// [#8474] 단 맨 위 문단의 저장 첫 줄이 증언하는 쪽 위 간격(px).
 ///
 /// 한/글은 문단 위 간격을 쪽 맨 위에서도 적용한다 — 구역 첫 쪽·쪽 나누기·자연 쪽 넘김
@@ -148,6 +159,9 @@ pub(crate) fn stored_column_top_spacing(
     stored_profile: bool,
     dpi: f64,
 ) -> f64 {
+    if spacing_before > 0.0 && composed_column_top_keeps_spacing(para) {
+        return spacing_before;
+    }
     if !stored_profile
         || spacing_before <= 0.0
         || para.stored_text_partition_is_dirty()

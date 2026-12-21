@@ -142,6 +142,27 @@ function inflateWithin(raw, max, name) {
   });
 }
 
+// [hwpx-cowork] 2026-12-19 배포용(암호화) HWPX(기관 서식 샘플 21-1 — 받은 뒤 서버가 문단 0개로 읽어 학습에서 's0/p0 — 본문 문단은 p0~p-1' 오류):
+// 매니페스트(META-INF/manifest.xml)에 암호화 표지(encryption-data)가 있고 본문(Contents/section*.xml)의 첫 바이트가 XML 이 아니면 올릴 때 거절한다.
+// 표지만 있고 본문이 XML 인 문서는 받는다(읽을 수 있다). 자료는 앞부분만 푼다(매니페스트 1MB·본문 4KB — 크기는 위 검사가 이미 한도 안으로 봤다)
+const ENTRY_HEAD = (b, en, max) => {
+  const raw = b.subarray(en.dataAt, en.dataAt + en.csize);
+  if (en.method === 0) return raw.subarray(0, max);
+  try { return zlib.inflateRawSync(raw.subarray(0, Math.min(raw.length, max)), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).subarray(0, max); } catch { return null; }   // 풀리지 않는 본문 = XML 이 아니다
+};
+function encryptedHwpx(b, entries, name) {
+  const man = entries.find((e) => e.name === 'META-INF/manifest.xml');
+  if (!man) return;
+  const text = ENTRY_HEAD(b, man, 1 << 20);
+  if (!text || !/encryption-data/i.test(text.toString('latin1'))) return;
+  const sec = entries.find((e) => /^Contents\/section\d+\.xml$/i.test(e.name) && e.size > 0);
+  if (!sec) return;
+  const h = ENTRY_HEAD(b, sec, 4096);
+  const t = h ? h.toString('latin1').replace(/^\xEF\xBB\xBF/, '').trimStart() : '';
+  if (t.startsWith('<')) return;
+  throw unsafe(name, '배포용(암호화) 문서라 서버가 본문을 읽을 수 없습니다 — 한/글에서 배포용 문서를 해제하거나 일반 문서로 다시 저장한 뒤 올려 주세요');
+}
+
 /** ZIP 꼴 파일 검사(구조·한도·실제 풀림·종류별 필수 자료·매크로) */
 async function inspectZip(b, name, ext, limits) {
   const { entries, names, total } = zipEntries(b, name, ext, limits);
@@ -155,6 +176,7 @@ async function inspectZip(b, name, ext, limits) {
     skill: [/(^|\/)SKILL\.md$/, 'SKILL.md 가 없음'],
   }[kind];
   if (need && !has(need[0])) throw typeFail(name, ext, need[1]);
+  if (kind === 'hwpx') encryptedHwpx(b, entries, name);
   if ((kind === 'docx' || kind === 'pptx' || kind === 'xlsx') && !names.has('[Content_Types].xml')) throw typeFail(name, ext, '[Content_Types].xml 이 없음');
   if (MACRO_FREE.has(ext) && has(/(^|\/)vbaProject\.bin$/i)) throw unsafe(name, `매크로가 든 Office 파일입니다(${ext} 는 매크로를 담지 않는 꼴)`);
   return { form: 'zip', entries: entries.length, unpacked: total };

@@ -98,7 +98,11 @@ async function startManagedChild({ root = projectRoot, entry = path.join(root, '
   }
   async function launch({ recovery = false, snapshot } = {}) {
     const configuration = snapshot || readLaunchConfiguration(root, childEnv);
-    const child = fork(entry, [], { cwd: root, env: childEnv, stdio: output, windowsHide: true });
+    // [hwpx-cowork] 2026-12-18 서버 JS 힙 한도 — 운영 서버가 Node 기본 한도(약 4GB)에서 힙 부족으로 죽은 뒤(사용자 지시 '서버 메모리 제한 8기가로'),
+    // config.server.maxHeapMb(또는 HWPX_COWORK_MAX_HEAP_MB)가 있으면 자식에 --max-old-space-size 를 준다. 없으면 예전과 같다. 자식을 띄울 때마다 config 를 읽는다.
+    const heapMb = Math.floor(Number(childEnv.HWPX_COWORK_MAX_HEAP_MB || configuration.raw?.server?.maxHeapMb) || 0);
+    const execArgv = heapMb >= 512 ? [...process.execArgv.filter((a) => !a.startsWith('--max-old-space-size')), `--max-old-space-size=${heapMb}`] : process.execArgv;
+    const child = fork(entry, [], { cwd: root, env: childEnv, stdio: output, windowsHide: true, execArgv });
     onSpawn(child);
     const record = { child, config: configuration, ready: false, drained: false, timer: null, failedStartTimer: null };
     active = record;

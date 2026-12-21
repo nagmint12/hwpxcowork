@@ -9,6 +9,7 @@
 //   4) 견줌표와 모양(격자 상관)·자리(기준선에서 위·아래 끝, 폭 — em)가 맞고(점수 ≥ 0.55) 다른 글자보다 뚜렷이 낫다(차 ≥ 0.06)
 //   5) 단순 도형(삼각·사각·원 꼴)은 앞뒤 0.35em 안에 글자가 붙어 있을 때만(낱말 안) — 글머리표로 그린 도형은 도형으로 둔다
 import { GLYPH_REFS, GLYPH_GRID } from './glyphrefs.js';
+import { shapeOf, shapeSim, strokeOf } from './docfonts.js';   // [hwpx-cowork] 2026-12-18 고침 AF-첨자: 문서 안에서 이미 읽은 윤곽 글자와 모양 견줌
 
 export const GRID = 10;
 const R = GRID * 4;
@@ -112,7 +113,7 @@ function holesOf(polys) {
 }
 
 // 쪽 경로의 줄기(선분·3차 곡선, 쪽 HU y 아래로) → 다각형
-function pathPolys(path) {
+export function pathPolys(path) {
   const out = [];
   for (const s of path.subs) {
     const pts = [s.segs[0].a];
@@ -180,7 +181,7 @@ const axisRect = path => path.subs.length === 1 && path.subs[0].segs.length <= 5
 /**
  * 장면의 윤곽 글자 경로를 글자로 바꾼다(scene.chars 에 넣고 scene.paths 에서 뺀다). 돌려줌 { found, made, left }
  */
-export function recoverOutlineText(scene, { debug = false, outlineDoc = false } = {}) {
+export function recoverOutlineText(scene, { debug = false, outlineDoc = false, memo = null, pics: picsOn = true } = {}) {   // pics:false = 읽지 못한 윤곽을 그림 글자로 바꾸지 않는다(2026-12-21 — OCR 을 고른 변환은 그 윤곽을 ocrrows.js 가 읽는다)
   const stat = { found: 0, made: 0, left: 0 };
   if (!refs().length || !scene.paths.length) return stat;
   const text = scene.chars.filter(c => c.size >= 150 && !c.vertical && Math.abs(c.dir?.[1] || 0) < 0.01 && (c.dir?.[0] ?? 1) > 0);
@@ -242,14 +243,18 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     }
   }
   // 굵기·글꼴은 같은 줄의 빈칸 아닌 글자에서(가장 가까운 것)
+  // [hwpx-cowork] 2026-12-18 고침 AF-윤곽굵기: 글자(한글·영문·숫자)를 기호보다 앞세운다 — '※ 12.24.' 의 숫자가 '※'(함초롬바탕 — 휴먼명조에 없는 기호)의 글꼴을 받았다.
+  //   3em 안에 글자가 없을 때만 기호에서. 끄기: PDF2_OUTLINE_WORDSTYLE=0
+  const WORD = /[가-힣A-Za-z0-9]/, wordFirst = process.env.PDF2_OUTLINE_WORDSTYLE !== '0';
   const styleOf = k => {
-    let best = null;
+    let best = null, word = null;
     for (const c of text) {
       if (c.space || !c.c.trim() || Math.abs(c.y - k.row.y) > 0.15 * k.row.S) continue;
       const d = hdist(k.box, c.x, c.x + Math.max(c.w, 0));
       if (!best || d < best.d) best = { d, c };
+      if (wordFirst && WORD.test(c.c) && d <= 3 * k.row.S && (!word || d < word.d)) word = { d, c };
     }
-    return best ? best.c : k.row.tpl;
+    return word ? word.c : best ? best.c : k.row.tpl;
   };
   const made = [];
   for (const k of cands) {
@@ -288,6 +293,33 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     }
     if (!changed) break;
   }
+  // [hwpx-cowork] 2026-12-18 고침 AF-첨자: 견줌표로 읽지 못한 윤곽(2쪽 위첨자 '*' — 줄 글자 크기의 절반 남짓이라 자리 점수가 크게 깎였다)을 이 문서에서
+  //   이미 글자로 읽은 윤곽(이 쪽·앞 쪽들 — memo)과 상자에 맞춘 모양으로 견준다. 닮음 0.8 넘고 다른 글자보다 0.1 넘게 나을 때만 그 글자로 —
+  //   크기 = 읽은 글자의 줄 크기 × 높이 비, 기준선·왼쪽 곁·진행도 그 비로(작고 높이 뜬 글자는 text.js 가 위첨자로 묶는다). 끄기: PDF2_OUTLINE_SELF=0
+  const selfOn = process.env.PDF2_OUTLINE_SELF !== '0';
+  const learn = [];
+  if (selfOn) {
+    for (const k of cands) {
+      const ref = k.ch && k.row && !k.row.lone ? k.m?.find(o => o.ch === k.ch)?.ref : null;
+      if (!ref) continue;
+      const sh = shapeOf(pathPolys(k.p));
+      if (sh) learn.push({ ch: k.ch, sh, h: k.box.y1 - k.box.y0, S: k.row.S, off: k.row.y - k.box.y1, lb: Math.max(0, ref.x0) * k.row.S * k.hs, adv: ref.adv * k.row.S * k.hs });
+    }
+    const pool = [...learn, ...(memo?.outlines || [])];
+    if (pool.length) for (const k of cands) {
+      if (!k.row || k.row.lone || k.ch || simpleShape(k.p)) continue;
+      const sh = shapeOf(pathPolys(k.p));
+      if (!sh) continue;
+      const best = new Map();
+      for (const o of pool) { const s = shapeSim(sh, o.sh); if (!best.has(o.ch) || s > best.get(o.ch).s) best.set(o.ch, { s, o }); }
+      const l = [...best.values()].sort((a, b) => b.s - a.s);
+      if (debug) k.dbg = (k.dbg || '') + ' 자기:' + l.slice(0, 3).map(v => `${v.o.ch}:${v.s.toFixed(2)}`).join(' ');
+      if (!l[0] || l[0].s < 0.8 || (l[1] && l[1].s > l[0].s - 0.1)) continue;
+      const o = l[0].o, f = (k.box.y1 - k.box.y0) / o.h;
+      if (!(f > 0.3 && f < 3)) continue;
+      k.ch = o.ch; k.self = { size: o.S * f, y: k.box.y1 + o.off * f, lb: o.lb * f, adv: o.adv * f };
+    }
+  }
   // 단순 도형은 낱말 안(앞이나 뒤 0.35em 안에 글자·되살린 글자)일 때만
   const ink = k => [...text.filter(c => !c.space && Math.abs(c.y - k.row.y) <= 0.15 * k.row.S).map(c => [c.x, c.x + c.w]), ...cands.filter(o => o !== k && o.ch && sameRow(o, k)).map(o => [o.box.x0, o.box.x1])];
   for (const k of cands) {
@@ -296,7 +328,7 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     if (!near) k.ch = null;
   }
   // 글자 만들기: 자리 = 상자 왼쪽 − 견줌 글자의 왼쪽 곁(em), 진행 = 같은 줄 다음 글자까지(0.6em 안) 아니면 견줌 글자의 진행
-  const got = cands.filter(k => k.ch);
+  const got = cands.filter(k => k.ch && !k.self);
   for (const k of got) { const r = k.m[0].ref; k.x = k.box.x0 - Math.max(0, r.x0) * k.row.S * k.hs; }
   for (const k of got) {
     const r = k.m[0].ref, S = k.row.S;
@@ -309,15 +341,26 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     k.w = gap > 0 && Math.abs(gap - Math.max(own, k.box.x1 - k.x)) <= 0.15 * S ? gap : own;
     if (k.w < k.box.x1 - k.x) k.w = k.box.x1 - k.x;
   }
+  // [hwpx-cowork] 2026-12-18 고침 AF-윤곽굵기: 되살린 글자마다 윤곽의 획 굵기(1000 em — 넓이 × 2 / 둘레)를 적어 둔다(ostroke). 굵기는 둘레 글자를 따르지 않고
+  //   문서 전체 같은 글자의 획 굵기로 가린다(index.js — '※ 12.24.(목) 23:59:59까지'의 숫자는 굵은데 앞 '※'·뒤 '후에는' 이 보통이라 보통으로 나왔다).
+  const ostrokeOf = k => { const S = k.row.S; return strokeOf(pathPolys(k.p).map(q => q.map(([x, y]) => [x / S, y / S]))); };
   for (const k of got) {
     const t = k.tpl;
-    made.push({ ...t, c: k.ch, x: k.x, y: k.row.y, w: k.w, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined, outline: 1 });
+    made.push({ ...t, c: k.ch, x: k.x, y: k.row.y, w: k.w, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined, outline: 1, ostroke: ostrokeOf(k) });
   }
+  // [hwpx-cowork] 2026-12-18 고침 AF-첨자: 문서 안 윤곽과 견줘 읽은 글자(제 크기·기준선)
+  const selfGot = cands.filter(k => k.ch && k.self);
+  for (const k of selfGot) {
+    const t = k.tpl || styleOf(k), v = k.self;
+    made.push({ ...t, c: k.ch, x: k.box.x0 - v.lb, y: v.y, w: Math.max(v.adv, k.box.x1 - k.box.x0 + v.lb), size: v.size, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined, hsz: undefined, szc: undefined, outline: 1 });
+  }
+  if (memo && learn.length) { memo.outlines ||= []; for (const o of learn) if (memo.outlines.length < 400 && !memo.outlines.some(q => q.ch === o.ch && Math.abs(q.S - o.S) < 1)) memo.outlines.push(o); }
   // [hwpx-cowork] 2026-12-18 고침 AD-글자그림: 글자로 읽지 못한 윤곽 글자(첨자 '*' 등)는 줄 안 글자처럼 놓인 그림(treatAsChar)으로 — 떠 있는 그림·다각형이면
   //   글 흐름이 바뀔 때 글에서 떨어지고 다각형은 한/글에서 검은 네모로 그려진다. 단순 도형(글머리표 꼴)·1em 넘는 것·잉크에서 0.6em 넘게 떨어진 것은 예전대로 둔다.
   //   글자 자리에는 그림 자리표 글자(평면 16 사용자 영역 — index.js 가 그림으로 바꾼다)를 둔다. c.glyphPic = { path, box(쪽 HU), base(기준선) }
   const pics = [];
   for (const k of cands) {
+    if (!picsOn) break;
     if (!k.row || k.ch || simpleShape(k.p)) continue;
     const S = k.row.S, b = k.box;
     if (b.x1 - b.x0 > S || b.y1 - b.y0 > S) continue;
@@ -328,7 +371,7 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     let padR = 0;
     if (k.row.lone) for (const o of cands) if (o !== k && o.row === k.row && o.box.x0 >= b.x1 - 10) { const g = o.box.x0 - b.x1; if (g > 0 && g <= 0.5 * S && (!padR || g < padR)) padR = g; }
     made.push({ ...t, c: '￼', x: b.x0, y: k.row.y, w: b.x1 - b.x0 + padR, z: k.p.z, clip: k.p.clip, color: k.p.fill || t.color, space: 0, g: undefined, sp: undefined, lw: undefined,
-      glyphPic: { path: k.p, box: { ...b, x1: b.x1 + padR }, base: k.row.y } });
+      glyphPic: { path: k.p, box: { ...b, x1: b.x1 + padR }, base: k.row.y, row: k.row.lone ? k.row : null } });   // row: AF-OCR(글자 없는 줄 묶음)
   }
   stat.pics = pics.length;
   if (debug) {
@@ -342,12 +385,13 @@ export function recoverOutlineText(scene, { debug = false, outlineDoc = false } 
     if (lone.length) console.error(`[윤곽] 쪽${scene.index + 1} 줄 없음 ${lone.length}: ` + lone.slice(0, 12).map(k => `${((k.box.x1 - k.box.x0) / 100).toFixed(1)}x${((k.box.y1 - k.box.y0) / 100).toFixed(1)}@${(k.box.x0 / 100).toFixed(0)},${(k.box.y0 / 100).toFixed(0)}`).join(' '));
   }
   if (made.length) {
-    const gone = new Set([...got, ...pics].map(k => k.p));
+    const gone = new Set([...got, ...selfGot, ...pics].map(k => k.p));
     scene.paths = scene.paths.filter(p => !gone.has(p));
     scene.chars.push(...made);
     scene.chars.sort((a, b) => a.z - b.z);
   }
   stat.made = made.length - pics.length;
+  stat.self = selfGot.length;
   stat.left = stat.found - stat.made;
   return stat;
 }

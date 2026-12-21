@@ -7,10 +7,14 @@
 // 돌려줌: { job, ok, before:{pages}, after:{pages}, changedPages:[쪽(0부터)], refPages:[{ref, page}], overflow:[{kind, page, cell}], ms, rss }
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
+import crypto from 'node:crypto';   // [hwpx-cowork] 2026-12-21 배경 그림 지문(imgSlacksOf)
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { diffArrays } from 'diff';
 import { topLevel, bodyControls } from '../engine/page-controls.js';   // 2026-12-14 칸 안 표를 본문 문단으로 세지 않게(server/mcp2/page-facts.js 와 한 곳)
+// [hwpx-cowork] 2026-12-19 쪽 사실표와 같은 판정(홀로 남은 제목·머리말 안 개체) — 정적 import: page-facts 는 engine/ 만 부르고 이 작업자로 되돌아오는 고리가 없다
+// (앱 묶기 규칙 '순환 고리 안의 모듈을 동적 import 하지 않는다'에 걸리지 않지만 정적으로 둔다. 엔진 모듈은 첫 쪽 수 어림에서 어차피 읽는다 — 작업자 시작 약 0.2초 더)
+import * as pf from './mcp2/page-facts.js';
 
 const pkgDir = workerData?.pkgDir;
 const mod = await import(pathToFileURL(path.join(pkgDir, 'rhwp.js')).href);
@@ -153,10 +157,14 @@ function pageStats(d, sparseBelow = null) {
 // [hwpx-cowork] 2026-12-10 서식이 정한 새 쪽(측정 12회 — 표지·인준지·제목 쪽이 '거의 빈 쪽'으로 잡혔다, 찬 비율 2~10%):
 // 그 쪽이 서식이 정한 자리에서 시작하고(문서 첫 쪽·새 구역·쪽 나누기 pageBreak="1"·문단 '앞에서 쪽 나눔') 다음 쪽도 그렇게 시작하면 그 쪽은 서식대로 짧은 쪽이다.
 // 앞 쪽에서 넘친 몇 줄(그 쪽 첫 문단이 앞 쪽에도 걸침 — 다음 쪽이 새 장이어도)과 다음 쪽으로 밀린 큰 표·그림(다음 쪽 첫 문단에 쪽 나눔 없음)은 그대로 센다
+// [hwpx-cowork] 2026-12-19 문서마다 머리말·꼬리말 안 개체 판정(server/mcp2/page-facts.js foreignControl — estimatePages 가 넣는다): 엔진이 머리말 그림을 본문 s0/p0 번호로 내
+// 쪽마다 첫 문단이 's0/p0 이어짐'이 되어 서식이 정한 새 쪽·장 끝 줄만 남은 쪽 판정이 어긋났다(2차 작성 평가 18번)
+const foreignByDoc = new WeakMap();
 function pageParas(d, p) {
   const out = new Map();   // '구역/문단' → [구역, 문단, 그 쪽 첫 글 줄의 charStart]
   let runs = []; try { runs = JSON.parse(d.getPageTextLayout(p)).runs || []; } catch { runs = []; }
   let controls = []; try { controls = JSON.parse(d.getPageControlLayout(p)).controls || []; } catch { controls = []; }
+  const fg = foreignByDoc.get(d); if (fg) controls = controls.filter((c) => !fg(c, p));
   // 칸 안 표는 엔진이 칸 문단 번호로 낸다 — 본문 문단의 개체만(engine/page-controls.js)
   for (const x of [...runs, ...bodyControls(controls)]) {
     if (!topLevel(x)) continue;
@@ -259,6 +267,317 @@ function withChars(e, doc, picks) {
     } catch { return x; }
   });
 }
+// [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목 → stats.heads = [{ page(0부터), ref(본문 주소), next(다음 쪽 첫 문단 주소), text, style }] (10개까지) ·
+// 있으면 stats.texts(본문 글 — 주소를 이번 호출의 op 로 잇는 데 쓴다, server/tighten-fix.js mapAfterRefs — 영수증에는 싣지 않는다).
+// 판정은 쪽 사실표와 한 곳(server/mcp2/page-facts.js). 쪽이 HEADS_MAX_PAGES 를 넘으면 재지 않는다(쪽마다 배치를 읽는다)
+const HEADS_MAX_PAGES = 400;
+/** 엔진 문단 번호 → 본문 주소(처음 쓸 때 문서를 한 번 읽는다 — orphanHeadsOf·lastAloneOf 가 함께) → async () => { ref(sec, para), doc } */
+function lazyRefs(bytesOf) {
+  let got = null;
+  return () => (got ??= (async () => {
+    const e = await structureEngine();
+    const doc = new e.HwpxDoc(e.containerFromBytesSync(new Uint8Array(bytesOf())));
+    const R = pf.physRefs(doc);
+    return { doc, R, ref: (sec, para) => R.ref(sec, para) || `s${sec}/p${para}` };
+  })());
+}
+async function orphanHeadsOf(d, stats, bytesOf, refs = lazyRefs(bytesOf)) {
+  if (stats.pages < 2 || stats.pages > HEADS_MAX_PAGES) return;
+  // 쪽 배치(getPageTextLayout)는 쪽마다 10ms 남짓이라 모든 쪽을 읽지 않는다(39쪽 실측 350ms): 문단의 첫 쪽(getPageOfPosition — 거의 0)으로
+  // '그 쪽에서 시작하고 다음 문단이 다음 쪽에서 시작하는 짧은 글 문단'만 후보로 고르고, 그 쪽과 다음 쪽만 읽는다. 판정은 쪽 사실표와 같은 orphanHeads
+  const { doc, R, ref: refOf } = await refs();
+  const firsts = pf.paraFirsts(d); const foreign = pf.foreignControl(firsts);   // 머리말·꼬리말 안 그림은 본문 문단으로 세지 않는다(쪽 사실표와 같게)
+  const short = (sec, para) => { const e = R.entry(sec, para); if (e?.body == null) return false; let t = ''; try { t = doc.text(`s${sec}/p${e.body}`, 'final'); } catch { return false; } const n = [...t.replace(/\s+/g, '')].length; return n >= 1 && n <= 40; };
+  const cands = new Set(); const need = new Set();
+  firsts.forEach((f, s) => f.forEach((p, i) => {
+    const nextP = i + 1 < f.length ? f[i + 1] : firsts[s + 1]?.[0];
+    if (nextP !== p + 1 || p + 1 >= stats.pages || !short(s, i)) return;
+    cands.add(`${s}/${i}`); need.add(p); need.add(p + 1);
+  }));
+  if (!cands.size) return;
+  const stub = { paras: [], content: new Set(), body: [] };
+  const perPage = Array.from({ length: stats.pages }, (_, p) => (need.has(p) ? pf.pageSlice(d, p, foreign) : stub));
+  const props = new Map(); const propsOf = (sec, para) => { const k = `${sec}/${para}`; if (!props.has(k)) { try { props.set(k, JSON.parse(d.getParaPropertiesAt(sec, para))); } catch { props.set(k, null); } } return props.get(k); };
+  const styleOf = (sec, para) => { try { return JSON.parse(d.getStyleAt(sec, para))?.name || ''; } catch { return ''; } };
+  // 후보만(빈 쪽 자리는 앞 쪽 검사가 비어 지나가므로 '그 쪽에서 시작한' 후보 문단으로 거른다)
+  const hits = pf.orphanHeads(perPage, propsOf).filter((h) => cands.has(`${h.sec}/${h.para}`)).map((h) => ({ ...h, style: styleOf(h.sec, h.para) })).filter((h) => pf.headLooks(h, h.style)).slice(0, 10);
+  if (!hits.length) return;
+  const xmlBreak = (ref) => { const m = /^s(\d+)\/p(\d+)$/.exec(ref); const S = m && doc.sections[Number(m[1])]; const rec = S?.bodyParas[Number(m[2])]; return !!rec && /\spageBreak="1"/.test(S.xml.slice(rec.start, S.xml.indexOf('>', rec.start))); };
+  // [hwpx-cowork] 2026-12-20 다음 쪽 첫 문단이 '앞에서 쪽 나눔'(서식이 정한 새 쪽)이면 홀로 남은 제목이 아니다 — 엔진 속성은 orphanHeads 가 이미 보고, 여기서는 XML 의
+  //  pageBreak="1" 로 한 번 더(속성을 못 읽은 문단 — dropIntendedSparse 의 breaksBefore 와 같은 셈). 예전 nextBreak(쪽 나눔을 제목 앞으로 옮기는 fix)는 이제 나오지 않는다
+  const heads = hits.map((h) => {
+    const nx = perPage[h.page + 1]; const n = nx.paras.find((x) => nx.content.has(`${x[0]}/${x[1]}`));
+    // [hwpx-cowork] 2026-12-20 다음 쪽 앞머리의 빈 문단이 쪽 나눔이어도 서식이 정한 새 쪽(h.lead — 다음 쪽에서 다음 글까지의 문단, page-facts orphanHeads)
+    const physBreak = (q) => { const x = R.entry(h.sec, q); const S = doc.sections[h.sec]; return !!x?.rec && !(x.k > 0) && !!S && /\spageBreak="1"/.test(S.xml.slice(x.rec.start, S.xml.indexOf('>', x.rec.start))); };
+    const byFormat = (n && xmlBreak(refOf(n[0], n[1]))) || (h.lead || []).some(physBreak);
+    return { page: h.page, ref: refOf(h.sec, h.para), ...(n ? { next: refOf(n[0], n[1]) } : {}), ...(byFormat ? { byFormat: true } : {}), text: h.text, ...(h.style ? { style: h.style } : {}) };
+  }).filter((h) => !h.byFormat);
+  if (!heads.length) return;
+  stats.heads = heads;
+  stats.texts = bodyTexts(doc);
+}
+/**
+ * [hwpx-cowork] 2026-12-19 마지막 쪽이 앞 쪽에서 통째로 밀린 표·개체 하나만 담았는가 → stats.lastAlone = { page(0부터), ref, kind('table'|'image'|…), fill }.
+ * 조건: 쪽이 둘 이상 · 마지막 쪽의 글·개체 문단이 하나 · 그 문단이 개체를 품고 그 쪽에서 시작(앞 쪽에서 이어지지 않음) · 마지막 쪽이 서식이 정한 새 쪽이 아님(쪽 나누기·새 구역이면 의도).
+ * 글이 이어지다 끝난 덜 찬 마지막 쪽·글 문단만 남은 쪽은 알리지 않는다
+ */
+async function lastAloneOf(d, stats, bytesOf, refs) {
+  const N = stats.pages; if (N < 2) return;
+  const foreign = pf.foreignControl(pf.paraFirsts(d));
+  const last = pf.pageSlice(d, N - 1, foreign);
+  const items = last.paras.filter((x) => last.content.has(`${x[0]}/${x[1]}`));
+  if (items.length !== 1) return;
+  const [sec, para, cs] = items[0];
+  if (cs > 0) return;
+  const prev = pf.pageSlice(d, N - 2, foreign);
+  if (prev.paras.some((x) => x[0] === sec && x[1] === para)) return;
+  let ctls = []; try { ctls = bodyControls((JSON.parse(d.getPageControlLayout(N - 1)).controls || []).filter((c) => !foreign(c, N - 1))); } catch { ctls = []; }
+  const own = ctls.find((c) => topLevel(c) && (c.secIdx ?? 0) === sec && c.paraIdx === para);
+  if (!own) return;
+  if (await formatStarts(d, bytesOf).startsByFormat(N - 1)) return;
+  const { ref } = await refs();
+  stats.lastAlone = { page: N - 1, ref: ref(sec, para), kind: own.type || 'object', fill: stats.lastFill };
+}
+/**
+ * [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(재시험 18 — 적용범위 상자: 칸 묶음(hp:cellzone)의 배경 그림(borderFill imgBrush)으로 그린 꼬리표·둥근 틀 안에
+ * 예시는 10줄(가운데 맞춤 여유 1073 HU)이었는데 결과는 11줄이라 여유가 53 HU 로 줄어 글이 꼬리표 밑·틀선에 붙었다. 엔진과 한/글은 줄 자리까지 같았다 — E-box 실측).
+ * 그림은 칸 크기에 맞춰 늘거나 제자리에 그려지고 글은 칸 높이만큼 늘어 그림과 겹친다. 사실만 잰다: 배경 그림 칸 묶음 안(또는 칸 자기 배경 그림)의 글 칸마다
+ * 세로 여유 = 칸 높이 − (첫 줄 위끝 ~ 끝 줄 아래끝)(HU, 쪽 그림 나무). 예시와 견주는 판정은 부르는 쪽(server/page-estimate.js — 같은 꼴 열쇠의 예시 여유)이 한다.
+ * → stats.imgSlacks = [{ page(0부터), ref(표 열쇠), row, col, key(그림 지문·칸 자리·칸 폭·표 크기), slack(HU), lines }] (IMG_MAX 개까지, 쪽은 IMG_PAGES 쪽까지)
+ */
+const IMG_MAX = 200; const IMG_PAGES = 40; const PX_HU = 75;
+async function imgSlacksOf(d, stats, refs) {
+  if (stats.pages > HEADS_MAX_PAGES || process.env.HWPX_COWORK_IMG_BOX === '0') return;   // 끄기: 환경 HWPX_COWORK_IMG_BOX=0
+  const { doc, R } = await refs();
+  const hx = doc.header?.xml || '';
+  if (!/<hc:imgBrush\b/.test(hx)) return;   // 배경 그림이 없는 문서(대부분)는 여기서 끝
+  const files = doc.container?.files;
+  const imgOf = new Map();   // borderFill id → 그림 지문(채우기 방식 + 그림 바이트 sha1 앞 10자)
+  for (const m of hx.matchAll(/<hh:borderFill\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/hh:borderFill>/g)) {
+    const b = /<hc:imgBrush\b[^>]*mode="([^"]*)"[\s\S]*?binaryItemIDRef="([^"]*)"/.exec(m[2]); if (!b) continue;
+    let data = null; if (files instanceof Map) { const k = [...files.keys()].find((x) => x.startsWith(`BinData/${b[2]}.`)); data = k ? files.get(k) : null; }
+    imgOf.set(m[1], `${b[1]}:${data ? crypto.createHash('sha1').update(Buffer.from(data)).digest('hex').slice(0, 10) : b[2]}`);
+  }
+  // 구역|물리 문단|겉 표 차례 → 배경 그림 칸 묶음들(칸 자기 배경 그림은 그 칸 하나짜리 묶음). 칸 안 표는 세지 않는다(쪽 그림 나무의 Table pi 가 본문 문단 번호)
+  const zonesAt = new Map(); const firstPage = new Map();
+  doc.sections.forEach((sec, si) => sec.bodyParas.forEach((p, bi) => {
+    const xml = sec.xml.slice(p.start, p.end);
+    if (!/<hp:tbl\b/.test(xml) || !/borderFillIDRef/.test(xml)) return;
+    const phys = R.firstPhys(si, bi); if (phys < 0) return;
+    let depth = 0; let ci = 0; const stack = []; let m;
+    const re = /<hp:tbl\b|<\/hp:tbl>|<hp:cellzone\b[^>]*>|<hp:tc\b[^>]*>[\s\S]*?<hp:cellAddr\b[^>]*>/g;
+    while ((m = re.exec(xml))) {
+      if (m[0] === '<hp:tbl') { stack.push(depth === 0 ? ci++ : null); depth++; continue; }
+      if (m[0] === '</hp:tbl>') { depth--; stack.pop(); continue; }
+      if (depth !== 1 || stack.at(-1) == null) continue;
+      const bf = /borderFillIDRef="(\d+)"/.exec(m[0])?.[1]; if (!imgOf.has(bf)) continue;
+      let z;
+      if (m[0].startsWith('<hp:tc')) { const ca = /<hp:cellAddr\b[^>]*>/.exec(m[0])[0]; const r = Number(/rowAddr="(\d+)"/.exec(ca)?.[1]); const c = Number(/colAddr="(\d+)"/.exec(ca)?.[1]); z = { img: `tc-${imgOf.get(bf)}`, r0: r, c0: c, r1: r, c1: c }; }
+      else { const a = (k) => Number(new RegExp(`${k}="(\\d+)"`).exec(m[0])?.[1]); z = { img: imgOf.get(bf), r0: a('startRowAddr'), c0: a('startColAddr'), r1: a('endRowAddr'), c1: a('endColAddr') }; }
+      const key = `${si}|${phys}|${stack.at(-1)}`;
+      if (!zonesAt.has(key)) { zonesAt.set(key, []); firstPage.set(key, { si, phys, bi, ci: stack.at(-1) }); }
+      zonesAt.get(key).push(z);
+    }
+  }));
+  if (!zonesAt.size) return;
+  const firsts = pf.paraFirsts(d);
+  const pages = new Set();
+  for (const x of firstPage.values()) { const pg = firsts[x.si]?.[x.phys]; if (Number.isInteger(pg)) { pages.add(pg); if (pg + 1 < stats.pages) pages.add(pg + 1); } if (pages.size >= IMG_PAGES) break; }
+  const out = [];
+  for (const pg of [...pages].sort((a, b) => a - b)) {
+    if (out.length >= IMG_MAX) break;
+    let si = 0; try { si = JSON.parse(d.getPageInfo(pg)).sectionIndex ?? 0; } catch { si = 0; }
+    let tree = null; try { tree = JSON.parse(d.getPageRenderTree(pg)); } catch { tree = null; }
+    if (!tree) continue;
+    const walk = (node, table) => {
+      const t = node.type || node.kind;
+      if (t === 'Table') table = node;
+      if (t === 'Cell' && table?.pi != null && out.length < IMG_MAX) {
+        const tk = `${si}|${table.pi}|${table.ci ?? 0}`;
+        const z = (zonesAt.get(tk) || []).find((x) => node.row >= x.r0 && node.row <= x.r1 && node.col >= x.c0 && node.col <= x.c1);
+        if (z) {
+          const lines = [];
+          const lw = (q) => { const k = q.type || q.kind; if (k === 'TextLine') { lines.push(q.bbox); return; } if (k === 'Table') return; for (const c of q.children || []) lw(c); };
+          lw(node);
+          const cb = node.bbox;
+          if (cb && lines.some((b) => b.h >= 3)) {
+            const top = Math.min(...lines.map((b) => b.y)); const bot = Math.max(...lines.map((b) => b.y + b.h));
+            const at = firstPage.get(tk);
+            out.push({ page: pg, ref: `s${at.si}/p${at.bi}#t${at.ci}`, row: node.row, col: node.col, key: `${z.img}|r${node.row}c${node.col}|w${Math.round(cb.w)}|t${table.rows}x${table.cols}`, slack: Math.round(((top - cb.y) + (cb.y + cb.h - bot)) * PX_HU), lines: lines.length });
+          }
+        }
+      }
+      for (const c of node.children || []) walk(c, table);
+    };
+    walk(tree.root || tree, null);
+  }
+  if (out.length) stats.imgSlacks = out;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 좁은 칸에서 줄이 바뀐 글(재시험 18·19 — 표지 기관명 '서울특별 / 시', 요건 표 좁은 첫 열의 '입 / 지'·'권 / 리 / 관 / 계',
+ * 신청서 서명란 '㈜세이프엣 / 지': 작성 AI 가 칸 폭을 모르고 긴 글을 넣었는데 어느 점검에도 잡히지 않았다) → stats.cellWraps = [{ page(0부터 — 그 표가 시작하는 쪽), ref(표 열쇠),
+ * row, col, text, n(빈칸 뺀 글자), lines, most(한 줄 가장 많은 글자), least, widthMm(칸 안쪽 폭), sizePt, kind('stack' 한두 자씩 쌓임 | 'split' 짧은 글이 갈림) }] (WRAP_MAX 개까지 — 서식 점검은 표마다 항목 하나로 묶는다).
+ * 엔진은 칸 높이를 내용만큼 늘린다(글이 테두리 밖으로 나가지 않는다 — artifacts/conduct-20261219/H2-overflow/tools/grow.mjs 실측) — 그래서 '넘침'의 사실은 줄 나눔이다:
+ *  · stack: 세 줄 이상이고 줄마다 WRAP_FEW 자 이하(좁은 열에 긴 글)
+ *  · split: 빈칸 뺀 글이 WRAP_SHORT 자 이하이고, 한 자만 든 줄이 이웃 줄과 낱말 가운데에서 갈렸다(앞 줄 끝·뒤 줄 머리가 모두 글자·숫자 — '서울특별 / 시').
+ *    빈칸에서 바뀐 줄('사업 / 관리')과 두 자 넘게 갈린 줄('수요 / 기업'·'설계 / 비에 포함' — 한/글 글자 단위 줄 나눔의 보통 꼴)은 세지 않는다
+ * 줄 나눔 부호(\n) 뒤에서 시작한 줄은 덩이를 끊어 덩이마다 본다. 사람이 쓴 예시(재시험 18 예시 195쪽 19곳·19 예시 63쪽 4곳)보다 AI 결과(35쪽 20곳 넘게·68쪽 20곳 넘게)에 많다.
+ * 모든 쪽 배치를 읽지 않는다(쪽마다 5ms 남짓): 문서 XML 로 줄이 바뀔 만한 칸 문단(글 폭 어림 — 쌓일 만큼 좁은 칸이거나 짧은 글의 끝 줄이 두 자 남짓)만 고르고,
+ * 본문 표의 칸은 엔진의 칸 문단 줄 정보(getLineInfoByPath — 1ms 안)로 줄을 읽는다. 칸 안 표의 칸과 줄 정보가 글과 어긋난 칸은 그 표가 있는 쪽의 배치(getPageTextLayout)로 읽는다
+ * (칸 안 표의 칸은 줄 정보 API 가 쪽 배치와 다른 줄을 냈다 — 재시험 19 '㈜세이프엣지': 줄 정보 1줄, 쪽 배치 2줄 — 넘길 것). 칸 경로는 XML 차례로 짓고 엔진의 행·열(getCellInfoByPath)로 맞춰 본다
+ */
+const WRAP_SHORT = 12; const WRAP_FEW = 2; const WRAP_MAX = 60; const WRAP_CANDS = 400; const WRAP_PAGES = 16; const WRAP_SPAN = 3;
+const HU_MM = 7200 / 25.4;
+const WRAP_WORD = /[\p{L}\p{N}]/u;
+/** 덩이(줄 글 배열) 하나 → { kind, n, lines, most, least, shown } | null — 위 stack·split 셈 */
+function wrapKind(seg) {
+  const live = seg.filter((l) => /\S/.test(l));
+  const counts = live.map((l) => [...l.replace(/\s+/g, '')].length);
+  const n = counts.reduce((x, y) => x + y, 0); const L = counts.length;
+  if (L < 2 || n < 2) return null;
+  const most = Math.max(...counts); const least = Math.min(...counts);
+  const midWord = (x, y) => { const a = [...x]; const b = [...y]; return a.length > 0 && b.length > 0 && WRAP_WORD.test(a.at(-1)) && WRAP_WORD.test(b[0]); };
+  const broken = live.some((l, i) => counts[i] <= 1 && ((i > 0 && midWord(live[i - 1], l)) || (i + 1 < L && midWord(l, live[i + 1]))));
+  const kind = L >= 3 && most <= WRAP_FEW ? 'stack' : n <= WRAP_SHORT && broken ? 'split' : null;
+  return kind ? { kind, n, lines: L, most, least, shown: live.join('').trim() } : null;
+}
+async function cellWrapsOf(d, stats, refs) {
+  if (stats.pages > HEADS_MAX_PAGES || process.env.HWPX_COWORK_CELL_WRAP === '0') return;   // 끄기: 환경 HWPX_COWORK_CELL_WRAP=0
+  const { doc, R } = await refs();
+  const e = await structureEngine();
+  // 글자 크기·장평만 머리 글의 그 모양에서 읽는다(formattingCatalogReadOnly 는 큰 문서에서 200ms 남짓 — 쓰는 모양만)
+  const charById = new Map();
+  const charOf = (id) => {
+    const k = String(id ?? '0'); if (charById.has(k)) return charById.get(k);
+    let x = ''; try { x = doc.header.block('charPr', k) || ''; } catch { x = ''; }
+    const v = { sizePt: (Number(/\sheight="(\d+)"/.exec(x)?.[1]) || 1000) / 100, ratioPct: Number(/<hh:ratio\b[^>]*\shangul="(\d+)"/.exec(x)?.[1]) || 100 };
+    charById.set(k, v); return v;
+  };
+  const num = (s, k) => Number((new RegExp(`\\s${k}="(-?\\d+)"`).exec(s || '') || [])[1]) || 0;
+  const out = []; const pending = new Map();   // 쪽 배치로 읽을 칸: '구역|물리 문단|칸 경로' → { meta, text }
+  let firsts = null; const pageOf = (si, phys) => { firsts ??= pf.paraFirsts(d); return firsts[si]?.[phys] ?? 0; };
+  let tried = 0;
+  const push = (meta, seg) => { const k = wrapKind(seg); if (!k) return false; out.push({ ...meta, text: [...k.shown].length > 24 ? `${[...k.shown].slice(0, 23).join('')}…` : k.shown, n: k.n, lines: k.lines, most: k.most, least: k.least, kind: k.kind }); return true; };
+  for (let si = 0; si < doc.sections.length && out.length < WRAP_MAX && tried < WRAP_CANDS; si++) {
+    const sec = doc.sections[si];
+    const bodyIdx = new Map(sec.bodyParas.map((r, i) => [r, i]));
+    const { tables, cellOf } = e.scanTables(sec);
+    // 표 → { phys(본문 물리 문단), levels:[{ table, cellIndex, cellParaIndex }…바깥 표부터] } (칸 안 표는 바깥 칸 경로를 앞에)
+    const chainMemo = new Map();
+    const chainOf = (t) => {
+      if (chainMemo.has(t)) return chainMemo.get(t);
+      let r = null;
+      if (!t.owner.parent) { const bi = bodyIdx.get(t.owner); const phys = bi != null ? R.firstPhys(si, bi) : -1; r = phys >= 0 ? { phys, levels: [] } : null; }
+      else {
+        const cell = cellOf.get(t.owner); const up = cell ? chainOf(cell.table) : null;
+        r = up ? { phys: up.phys, levels: [...up.levels, { table: cell.table, cellIndex: cell.table.cells.indexOf(cell), cellParaIndex: cell.paras.indexOf(t.owner) }] } : null;
+      }
+      chainMemo.set(t, r); return r;
+    };
+    const ctlMemo = new Map();   // 표 → 엔진 조판 부호 번호(맞춰 본 것)
+    for (const t of tables) {
+      if (t.hidden || out.length >= WRAP_MAX) continue;
+      const tin = t.parts['hp:inMargin'] || '';
+      for (const c of t.cells) {
+        const own = c.attrs.get('hasMargin') === '1' ? (c.parts['hp:cellMargin'] || '') : tin;
+        const inner = (Number(c.width) || 0) - num(own, 'left') - num(own, 'right');
+        if (!(inner > 0)) continue;
+        const innerPt = inner / 100;
+        c.paras.forEach((p, pi) => {
+          if (out.length >= WRAP_MAX || tried >= WRAP_CANDS || !e.Section.visibleParagraph(p, 'final')) return;
+          const chars = e.Section.visibleChars(p, 'final');
+          let n = 0; let est = 0; let big = 0; let size = 0;
+          for (const ch of chars) {
+            const pr = charOf(ch.run?.charPr); const sz = Number(pr?.sizePt) || 10;
+            const w = sz * ((Number(pr?.ratioPct) || 100) / 100) * (ch.ch.codePointAt(0) >= 0x1100 ? 1 : 0.5);
+            est += w; if (!/\s/.test(ch.ch)) { n++; big = Math.max(big, w); size = Math.max(size, sz); }
+          }
+          // 빈칸 네 개 넘게 이어 자리를 맞춘 글('          2027년 2월 10일')은 빈칸 폭 어림이 엔진과 달라 아래 나머지 셈을 믿을 수 없다 — 쌓임은 세지 않고, 갈림은 어림 없이 엔진 줄로 본다
+          // [hwpx-cowork] 2026-12-20 S-fill — 예전엔 통째로 뺐다: 재시험 19 확약서 날짜 줄 '2027년  2월  10 / 일'(한/글도 같은 자리에서 갈림 — V-hangul/v4/r19-wrap.json)을 못 알렸다
+          const padded = /[ \u3000]{4}/.test(chars.map((x) => x.ch).join(''));
+          if (n < 2 || est <= innerPt * 0.9) return;
+          // 쌓임 = 두 자 남짓만 드는 칸에 긴 글 · 갈림 = 짧은 글의 끝 줄(글 폭 어림을 칸 폭으로 나눈 나머지)이 두 자 남짓(어림의 틀림 ±10% 안에서)
+          const stack = !padded && n >= 3 && innerPt < (WRAP_FEW + 0.6) * big && est > innerPt * 1.5;
+          const split = n <= WRAP_SHORT && (padded || [0.9, 1, 1.1].some((m) => { const x = est * m; return x > innerPt && x - Math.floor(x / innerPt) * innerPt <= (WRAP_FEW + 0.8) * big; }));
+          if (!stack && !split) return;
+          const chain = chainOf(t); if (!chain) return;
+          tried++;
+          // 칸 경로: 바깥 표들(맞춰 본 번호) + 이 표. 조판 부호 번호는 그 문단 안 표 차례부터 몇 개 위까지 맞춰 본다(문단 안 다른 조판 부호가 앞에 올 수 있다)
+          const tryCtl = (tbl, prefix, cellIndex, cellParaIndex, cell) => {
+            if (ctlMemo.has(tbl)) return ctlMemo.get(tbl);
+            for (let k = tbl.index; k <= tbl.index + 4; k++) {
+              const path = [...prefix, { controlIndex: k, cellIndex, cellParaIndex }];
+              let info = null; try { info = JSON.parse(d.getCellInfoByPath(si, chain.phys, JSON.stringify(path))); } catch { info = null; }
+              if (info && info.row === cell.row && info.col === cell.col && (info.rowSpan ?? 1) === cell.rowSpan && (info.colSpan ?? 1) === cell.colSpan) { ctlMemo.set(tbl, k); return k; }
+            }
+            ctlMemo.set(tbl, null); return null;
+          };
+          const prefix = [];
+          for (const lv of chain.levels) {
+            const k = tryCtl(lv.table, prefix, lv.cellIndex, lv.cellParaIndex, lv.table.cells[lv.cellIndex]); if (k == null) return;
+            prefix.push({ controlIndex: k, cellIndex: lv.cellIndex, cellParaIndex: lv.cellParaIndex });
+          }
+          const k = tryCtl(t, prefix, t.cells.indexOf(c), pi, c); if (k == null) return;
+          const path = [...prefix, { controlIndex: k, cellIndex: t.cells.indexOf(c), cellParaIndex: pi }];
+          const meta = { page: pageOf(si, chain.phys), ref: t.key, row: c.row, col: c.col, widthMm: Math.round((inner / HU_MM) * 10) / 10, sizePt: Math.round(size * 10) / 10 };
+          const text = chars.map((x) => x.ch);
+          const later = () => { if (pending.size < WRAP_CANDS) pending.set(`${si}|${chain.phys}|${JSON.stringify(path)}`, { meta, si, phys: chain.phys, text }); };
+          // [hwpx-cowork] 2026-12-21 E-3: 칸 안 표의 칸도 줄 정보(getLineInfoByPath)로 읽는다 — 엔진이 열 때 칸 안 표 칸 문단도 줄을 지어(E-next dfe0a1d524)
+          // 줄 정보가 쪽 배치·한/글 재저장과 같아졌다(재시험 19 칸 안 표 칸 문단 87/87). 글이 어긋난 칸은 아래에서 예전처럼 쪽 배치로 읽는다.
+          // 줄마다 [시작, 끝) — 엔진 글자 번호. 글이 XML 의 보이는 글자 수와 같을 때만 믿는다(아니면 쪽 배치로)
+          const pathJson = JSON.stringify(path);
+          const lines = []; let at = 0;
+          for (let guard = 0; guard < 200; guard++) {
+            let li = null; try { li = JSON.parse(d.getLineInfoByPath(si, chain.phys, pathJson, at)); } catch { li = null; }
+            if (!li || !Number.isFinite(li.charEnd) || li.charEnd <= li.charStart) break;
+            lines.push([li.charStart, li.charEnd]);
+            if (li.lineIndex >= li.lineCount - 1) break;
+            at = li.charEnd;
+          }
+          if (!lines.length || lines[0][0] !== 0 || lines.at(-1)[1] !== text.length) { later(); return; }
+          if (lines.length < 2) return;
+          // 덩이: 줄 나눔 부호(\n — 보이는 글자에 든다) 바로 뒤에서 시작한 줄은 일부러 나눈 줄
+          const segs = [[]];
+          lines.forEach(([a, b], i) => { if (i && text[a - 1] === '\n') segs.push([]); segs.at(-1).push(text.slice(a, b).join('').replace(/\n/g, '')); });
+          for (const seg of segs) if (push(meta, seg)) break;
+        });
+      }
+    }
+  }
+  // 쪽 배치로 읽는 칸(칸 안 표·줄 정보가 어긋난 칸): 그 표가 시작하는 쪽부터 WRAP_SPAN 쪽, 모두 WRAP_PAGES 쪽까지
+  if (pending.size && out.length < WRAP_MAX) {
+    const pages = new Set();
+    for (const x of pending.values()) for (let q = x.meta.page; q < Math.min(stats.pages, x.meta.page + WRAP_SPAN) && pages.size < WRAP_PAGES; q++) pages.add(q);
+    const items = new Map();
+    for (const q of [...pages].sort((a, b) => a - b)) {
+      let runs = []; try { runs = JSON.parse(d.getPageTextLayout(q)).runs || []; } catch { runs = []; }
+      for (const r of runs) {
+        if (r.parentParaIdx == null || !Array.isArray(r.cellPath) || !r.text) continue;
+        const k = `${r.secIdx ?? 0}|${r.parentParaIdx}|${JSON.stringify(r.cellPath.map((x) => ({ controlIndex: x.controlIndex, cellIndex: x.cellIndex, cellParaIndex: x.cellParaIndex })))}`;
+        if (!pending.has(k)) continue;
+        if (!items.has(k)) items.set(k, []);
+        items.get(k).push({ q, y: Math.round(r.y * 10), h: r.h, cs: r.charStart ?? 0, text: String(r.text) });
+      }
+    }
+    for (const [k, list] of items) {
+      if (out.length >= WRAP_MAX) break;
+      const x = pending.get(k);
+      // 줄 = 같은 쪽·같은 위치(세로 가운데가 글자 높이의 절반 안) → 글자 번호 차례로 [시작, 끝)
+      const rows = [];
+      for (const it of list.slice().sort((a, b) => a.q - b.q || a.y - b.y || a.cs - b.cs)) {
+        const L = rows.at(-1);
+        if (L && L.q === it.q && Math.abs(it.y - L.y) < 5 * Math.max(it.h, L.h)) { L.parts.push(it); continue; }
+        rows.push({ q: it.q, y: it.y, h: it.h, parts: [it] });
+      }
+      const lines = rows.map((l) => [Math.min(...l.parts.map((p) => p.cs)), Math.max(...l.parts.map((p) => p.cs + [...p.text].length))]).sort((a, b) => a[0] - b[0]);
+      if (lines.length < 2 || lines.at(-1)[1] > x.text.length) continue;
+      const segs = [[]];
+      lines.forEach(([a, b], i) => { if (i && (x.text[a - 1] === '\n' || a !== lines[i - 1][1])) segs.push([]); segs.at(-1).push(x.text.slice(a, b).join('').replace(/\n/g, '')); });
+      for (const seg of segs) if (push(x.meta, seg)) break;
+    }
+  }
+  if (out.length) stats.cellWraps = out.sort((a, b) => a.page - b.page);
+}
 const SPARSE_PLAN_CHUNK = 12;   // 덩이가 이보다 길면(쪽) 재지 않는다 — 시간 한도 안에 단계를 재기 어렵다
 const SPARSE_PLAN_STEPS = [97, 94, 90];
 async function sparsePlans(d, stats, bytes, fmt, { known = [], budgetMs = 3000, max = 2 } = {}) {
@@ -334,8 +653,9 @@ function coveredPages(d, pages) {
 // 개체 → 본문·쪽 구성을 반영한 뒤 그 결과를 조판한다. 엔진은 처음 쓸 때만 읽는다
 let engine = null;
 function structureEngine() {
-  engine ??= Promise.all([import('../engine/doc.js'), import('../engine/toc.js'), import('../engine/page-layout.js'), import('../engine/formatting.js')])
-    .then(([doc, toc, layout, fmt]) => ({ HwpxDoc: doc.HwpxDoc, containerFromBytesSync: toc.containerFromBytesSync, docBytesSync: toc.docBytesSync, editPageLayout: layout.editPageLayout,
+  engine ??= Promise.all([import('../engine/doc.js'), import('../engine/toc.js'), import('../engine/page-layout.js'), import('../engine/formatting.js'), import('../engine/table.js'), import('../engine/section.js')])
+    .then(([doc, toc, layout, fmt, table, section]) => ({ HwpxDoc: doc.HwpxDoc, containerFromBytesSync: toc.containerFromBytesSync, docBytesSync: toc.docBytesSync, editPageLayout: layout.editPageLayout,
+      scanTables: table.scanTables, Section: section.Section,   // [hwpx-cowork] 2026-12-20 좁은 칸 줄 바뀜(cellWrapsOf)
       restyleRefs: layout.restyleRefs, tightenRefs: layout.tightenRefs, tightenParagraphs: fmt.tightenParagraphs, tightenParaInfo: fmt.tightenParaInfo,
       condensedValues: fmt.condensedValues, formattingCatalogReadOnly: fmt.formattingCatalogReadOnly }));
   return engine;
@@ -363,6 +683,7 @@ async function estimatePages(m, t0) {
     try {
       const stats = pageStats(d, Number.isFinite(m.sparseBelow) ? m.sparseBelow : null);
       if (Number.isFinite(m.sparseBelow)) {
+        try { foreignByDoc.set(d, pf.foreignControl(pf.paraFirsts(d))); } catch { /* 판정 없이 예전대로 */ }
         const bytesOf = () => bytes ?? fs.readFileSync(x.file); const fmt = formatStarts(d, bytesOf);
         await dropIntendedSparse(d, stats, m.sparseBelow, bytesOf, fmt); sparseWhere(d, stats, m.sparseBelow);
         // [hwpx-cowork] 2026-12-11 거의 빈 쪽의 글 지문(다음 어림이 새로 생긴 쪽을 가른다)과, sparsePlan 을 받은 문서(dry_run 의 모두 반영한 사본)면 새로 생긴 쪽을 당기는 안
@@ -374,6 +695,18 @@ async function estimatePages(m, t0) {
         }
       }
       if (x.covered) stats.covered = coveredPages(d, stats.pages);
+      // [hwpx-cowork] 2026-12-19 쪽 끝에 홀로 남은 제목(쪽 사실표 read(view='pages') 와 같은 판정 — server/mcp2/page-facts.js orphanHeads·headLooks):
+      // 저장 영수증·서식 점검에 '쪽 채움' 갈래로(막지 않는다). 거의 빈 쪽을 잴 때(sparseBelow)만, x.headsOnly = 이것만(지정 서식 예시의 같은 꼴 — server/page-estimate.js)
+      if (Number.isFinite(m.sparseBelow) || x.headsOnly) {
+        const bytesOf = () => bytes ?? fs.readFileSync(x.file); const refs = lazyRefs(bytesOf);
+        try { await orphanHeadsOf(d, stats, bytesOf, refs); } catch (err) { stats.headsError = String(err?.message || err).slice(0, 120); }
+        // [hwpx-cowork] 2026-12-20 좁은 칸에서 줄이 바뀐 글(서식 점검 '넘침' 갈래의 cell_wrap — 막지 않는다). 지정 서식 예시(headsOnly)도 같은 셈으로 재어 예시에도 있는 꼴은 뺀다
+        try { await cellWrapsOf(d, stats, refs); } catch (err) { stats.cellWrapsError = String(err?.message || err).slice(0, 120); }
+        // [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(서식 점검 '넘침' 갈래의 img_box — 막지 않는다). 예시(headsOnly)도 같은 셈으로 재어 예시 여유와 견준다
+        try { await imgSlacksOf(d, stats, refs); } catch (err) { stats.imgSlacksError = String(err?.message || err).slice(0, 120); }
+        // [hwpx-cowork] 2026-12-19 마지막 쪽에 통째로 밀린 표·개체 하나만(08번 재확인 — 마지막 연락처 표만 2쪽에 홀로): 사실 한 줄(pages.tail 과 같은 성격 — 막지 않는다)
+        if (!x.headsOnly) { try { await lastAloneOf(d, stats, bytesOf, refs); } catch (err) { stats.lastAloneError = String(err?.message || err).slice(0, 120); } }
+      }
       results.push(stats);
     } finally { d.free?.(); }
   }
@@ -575,22 +908,15 @@ function paraPages(m, t0) {
   const d = new mod.HwpDocument(new Uint8Array(m.bytes));
   try {
     const pages = d.pageCount(); const lastOn = new Map();
+    // [hwpx-cowork] 2026-12-19 머리말·꼬리말 안 그림은 본문 문단 0 의 개체로 세지 않는다(server/mcp2/page-facts.js foreignControl — 쪽 사실표·쪽 수 어림과 같은 판정):
+    // 엔진이 머리말 그림을 머리말 문단 번호(0)로 내 문단 0 의 끝 쪽이 머리말이 있는 마지막 쪽으로 잡혔다(2차 작성 평가 18번)
+    const first = pf.paraFirsts(d); const foreign = pf.foreignControl(first);
     for (let p = 0; p < pages; p++) {
       let runs = []; try { runs = JSON.parse(d.getPageTextLayout(p)).runs || []; } catch { runs = []; }
       let controls = []; try { controls = JSON.parse(d.getPageControlLayout(p)).controls || []; } catch { controls = []; }
-      for (const x of [...runs, ...bodyControls(controls)]) if (topLevel(x)) lastOn.set(`${x.secIdx ?? 0}/${x.paraIdx}`, p);
+      for (const x of [...runs, ...bodyControls(controls.filter((c) => !foreign(c, p)))]) if (topLevel(x)) lastOn.set(`${x.secIdx ?? 0}/${x.paraIdx}`, p);
     }
-    const first = [], last = [];
-    for (let s = 0; s < 1000; s++) {
-      const f = [];
-      for (let i = 0; i < 100000; i++) {
-        let r = null; try { r = JSON.parse(d.getPageOfPosition(s, i)); } catch { r = null; }
-        if (!r?.ok) break;
-        f.push(r.page);
-      }
-      if (!f.length) break;
-      first.push(f); last.push(f.map((pg, i) => Math.max(pg, lastOn.get(`${s}/${i}`) ?? pg)));
-    }
+    const last = first.map((f, s) => f.map((pg, i) => Math.max(pg, lastOn.get(`${s}/${i}`) ?? pg)));
     return { pages, first, last, ms: Math.round(performance.now() - t0) };
   } finally { d.free?.(); }
 }

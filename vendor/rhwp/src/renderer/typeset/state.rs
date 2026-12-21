@@ -332,9 +332,13 @@ impl TypesetState {
     }
 
     /// 기존 배타 영역을 소비한 뒤 그 시점의 가용 단 너비를 반환한다.
-    pub(super) fn prepare_table_paragraph_column(&mut self, para_index: usize) -> f64 {
+    pub(super) fn prepare_table_paragraph_column(
+        &mut self,
+        para_index: usize,
+        absorbed_spacing_before: f64,
+    ) -> f64 {
         let before = self.data.current_height;
-        self.apply_visible_float_exclusions(0.0, None);
+        self.apply_visible_float_exclusions_absorbing(0.0, absorbed_spacing_before, None);
         // [hwpx-cowork] 2026-11-26 R8fix: 줄 고리 계획이 놓은 앞 문단 자리차지 표의 띠(`register_planned_own_table`)가 이 문단의 앵커
         // 줄을 띠 아래로 밀었으면 그 시작을 배치에도 넘긴다 — 쪽·종이 띠와 같은 계약(`page_band_flow_starts`, 그리기가
         //

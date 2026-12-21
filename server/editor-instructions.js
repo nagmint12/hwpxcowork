@@ -66,7 +66,7 @@ const BACKSLASH = String.fromCharCode(92);
 export const tagSafeJson = (json) => json.replace(/[<>]/g, (ch) => `${BACKSLASH}u00${ch.charCodeAt(0).toString(16)}`);
 
 // v3에서는 TSV 필드·행 구분자를 모델에게 실제 문자로 보낸다. JSON 속에 다시 문자열화하지 않는다.
-export const TSV_READ_NOTE = "▦ 표는 TSV다. 탭은 열, 따옴표 밖 줄바꿈은 행, 안쪽 줄바꿈은 칸 안 글이다. 큰따옴표는 두 번 쓴다. 병합값은 왼쪽 위에 한 번만 표시한다. 칸은 at:{table,row,col}(0부터), 한 문단은 [주소]로 고친다. 캡션·각주·미주·글상자도 [주소]가 replace.at이다. 표 ID는 table_edit.table, 그림 ID는 원본 조회·figure.replace에 쓴다. 빠진 글은 read(view='targets',kinds=['table_caption','footnote','endnote'])로 묶어 찾는다. at에 상위 문단·개체 목록, find에 원문을 줄 수 있다. 누름틀은 fill의 name·occurrence를 쓴다.";
+export const TSV_READ_NOTE = "▦ 표는 TSV다. 탭은 열, 따옴표 밖 줄바꿈은 행, 안쪽 줄바꿈은 칸 안 문단, ⏎ 는 줄바꿈. 큰따옴표는 두 번 쓴다. 병합값은 왼쪽 위에 한 번만 표시한다. 칸은 at:{table,row,col}(0부터), 한 문단은 [주소]로 고친다. 캡션·각주·미주·글상자도 [주소]가 replace.at이다. 표 ID는 table_edit.table, 그림 ID는 원본 조회·figure.replace에 쓴다. 빠진 글은 read(view='targets',kinds=['table_caption','footnote','endnote'])로 묶어 찾는다. at에 상위 문단·개체 목록, find에 원문을 줄 수 있다. 누름틀은 fill의 name·occurrence를 쓴다.";
 
 export function briefTextParts(brief) {
   if (brief?.surface !== 'v3') return [tagSafeJson(JSON.stringify(brief))];

@@ -214,7 +214,11 @@ test('실행기 인자: --provider claude-code(별칭 claude-cli)는 구독 전�
   assert.equal(parseWorkerArgs(['--provider', 'claude-cli'], { ...env, HWPX_COWORK_CLAUDE_COMMAND: 'claude2' }).command, 'claude2');
   for (const extra of [['--gateway', 'baze'], ['--base-url', 'http://x'], ['--workspace', 'mcp'], ['--codex-command', 'codex']]) assert.throws(() => parseWorkerArgs(['--provider', 'claude-code', ...extra], env), /구독 로그인 전용/);
   assert.throws(() => parseWorkerArgs(['--provider', 'claude-code', '--effort', 'ultra'], env), /--effort/);
-  assert.throws(() => parseWorkerArgs(['--provider', 'claude'], { ...env, ANTHROPIC_API_KEY: 'k' }), /--model/, "'claude' 는 여전히 Claude API(모델 필수)");
+  // 'claude' 는 여전히 Claude API — 2026-12-21 부터 --model 없이도 켜고(키의 모델 목록을 웹에 알림), 모델은 웹에서 고른다
+  const api = parseWorkerArgs(['--provider', 'claude'], { ...env, ANTHROPIC_API_KEY: 'k' });
+  assert.equal(api.provider, 'anthropic'); assert.equal(api.model, undefined);
+  const apiAi = createWorkerAi(api, { ...env, ANTHROPIC_API_KEY: 'k' });
+  assert.equal(apiAi instanceof ClaudeCodeProposer, false); assert.equal(apiAi.enabled, true, '모델 없이도 목록 조회용으로 켠다');
   assert.ok(createWorkerAi(o, env) instanceof ClaudeCodeProposer);
   assert.equal(workerAgentName(o), CLAUDE_AGENT_NAME);
   const kind = RUN_KINDS.find((k) => k.id === 'claude-code');

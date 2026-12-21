@@ -128,6 +128,8 @@ def main():
                 pg.wait_for_selector('#worker-api', state='visible')
                 command = pg.locator('#worker-command').inner_text()
                 ok('BAZE_API_KEY' in command and '--provider openai --gateway baze' in command, '관리자 API 실행기 예제는 API(--gateway baze)이 기본')
+                ok('--model' not in command and '웹 [AI 모델·추론 강도]' in pg.locator('#model-note').inner_text(), '모델 ID 를 비우면 --model 없이 — 웹 목록에서 고른다(2026-12-21 모델 ID 를 미리 적어 두지 않음)')
+                ok('gpt-' not in (pg.locator('#model-id').get_attribute('placeholder') or ''), '모델 칸에 모델 ID 예시 없음')
                 pg.select_option('#gateway', 'direct'); pg.select_option('#provider', 'gemini'); pg.fill('#model-id', 'models/test-gemini')
                 command = pg.locator('#worker-command').inner_text()
                 ok('GEMINI_API_KEY' in command and "--provider gemini --model 'models/test-gemini'" in command, 'Gemini 개인 worker 예제 생성')

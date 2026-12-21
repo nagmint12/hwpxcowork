@@ -70,7 +70,21 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     // 소비한다 — 종전에는 텍스트 경로(typeset_paragraph)만 소비해, 후속 표
     // 문단의 블록 표 fit 이 존 위에 겹쳐 배치됐다 (19439117: 870px 서식 표
     // 존 [31..902] 위에 866px 표가 y≈36 에 통배치 → 1쪽, 한글 2쪽).
-    let host_col_w = st.prepare_table_paragraph_column(para_idx);
+    // [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 2): 저장 줄 없는 빈 앵커 문단 기준 자리차지 표 문단의 시작이 앞 문단 표 띠 안이면
+    // 앵커 줄은 띠 끝에 놓이고 문단 원점은 그 줄 − 앞 간격이다(글 문단 `paragraph.rs` 의 흡수와 같은 계약 — 표 위 = 원점 + 바깥 위 여백 +
+    // 오프셋, 그리기는 원점 + 앞 간격에 줄 표지). 종전에는 원점을 띠 끝으로 옮겨 줄·표가 앞 간격만큼 아래였다. 한/글 2022 실측: 사용자
+    // 문서 사본(저장 줄 없음) 18-2 문단 120 줄 24783 = 앞 글 문단 표 바깥 아래끝(엔진 종전 25485, 앞 간격 700), e3chain 규칙과 같다.
+    let absorbed_spacing_before = if crate::renderer::para_has_no_stored_line_segs(para)
+        && super::super::para_is_empty_topbottom_table_anchor(para)
+    {
+        styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .map_or(0.0, |style| style.spacing_before.max(0.0))
+    } else {
+        0.0
+    };
+    let host_col_w = st.prepare_table_paragraph_column(para_idx, absorbed_spacing_before);
     if st.place_mixed_host_line(para_idx, para, styles, measured_tables, engine.dpi) {
         // [hwpx-cowork] 2026-11-27 개체: 앞 진입이 낸 경계를 옛 길(줄 조각 혼합 줄)이 받아 놓아도 그 까닭 한 줄.
         object_place::record_handed(st, para_idx, handed);

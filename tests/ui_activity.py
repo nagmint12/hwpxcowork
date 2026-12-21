@@ -1,12 +1,13 @@
 # 화면 시험(AI 작업 진행 기록 — 2026-11-10): AI 가 요청을 처리하며 부른 도구가 AI 작업 탭 카드에 실시간으로 한 줄씩 보이는가.
 #   1) 요청을 맡으면 카드에 '지금' 한 줄(요청을 맡음)과 [작업 기록 1]이 생긴다(새로 고침 없이 — WebSocket)
 #   2) 문서 읽기 → 줄이 바뀌고, 도구를 부르지 않는 동안 '→ 생각 중 n초'가 올라간다
-#   3) 의견 3번 → 한 줄로 묶인다(의견 남김 ×3), 앞 단계와 3초 넘게 벌어지면 '+n초'
-#   4) 쓰기에 complete → '지금' 줄이 사라지고 [작업 기록 n · 걸린 시간]만 남는다(완료 칩)
+#   3) 의견 3번 → 한 줄로 묶인다(의견 ×3), 앞 단계와 3초 넘게 벌어지면 '+n초'
+#   4) 쓰기에 done(완료) → '지금' 줄이 사라지고 [작업 기록 n · 걸린 시간]만 남는다(완료 칩)
 #   5) 화면을 다시 열어도 방금 끝난 요청의 기록이 보인다(서버에서 읽음)
 #   python -I tests/ui_activity.py   → 스크린숏 tests/out/activity_ui_*.png, 서버 기록 tests/out/activity_ui_server.log
 # 서버는 포트 8776(UI_ACTIVITY_PORT)에 임시 data 폴더 + 임시 config + AI 끔(진짜 config.json·data/ 는 읽지도 쓰지도 않음). 모델을 부르지 않는다 —
-# AI 가 할 도구 호출을 이 시험이 HTTP MCP 로 대신 보낸다(얇은 흐름 머리글 X-Hwpx-Lean).
+# AI 가 할 도구 호출을 이 시험이 HTTP MCP v3 로 대신 보낸다(task·read·edit — 2026-12-19: 12-03 부터 MCP 는 v3 하나, 옛 도구·얇은 흐름 머리글은 없다).
+# 줄 글은 server/activity.js 의 v3 도구 글(task '요청을 맡음' · read '문서 읽기 · 주소' · edit op 종류 '의견'·'수정 제안', done 이면 ' · 완료')이다.
 import json, os, secrets, socket, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
 
@@ -44,10 +45,10 @@ def rest(path, method='GET', body=None, headers=None, raw=False):
 
 
 def mcp(name, args):
-    """AI 가 할 도구 호출 한 번(얇은 흐름 연결, 같은 에이전트 세션)"""
+    """AI 가 할 도구 호출 한 번(MCP v3, 같은 에이전트 세션 — 읽기 도구는 이 세션이 맡은 요청의 기록에 남는다)"""
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}).encode('utf-8')
     h = {'Authorization': f'Bearer {A["token"]}', 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
-         'X-Hwpx-Agent-Session': SESSION, 'X-Hwpx-Lean': '1'}
+         'X-Hwpx-Agent-Session': SESSION}
     req = urllib.request.Request(f'{REST}/mcp?agent={urllib.parse.quote("Claude Code")}', data=body, method='POST', headers=h)
     raw = urllib.request.urlopen(req, timeout=30).read().decode('utf-8')
     line = next((l for l in raw.splitlines() if l.startswith('data:')), None)
@@ -130,14 +131,14 @@ def main():
             ok(card.locator('.req-activity').count() == 0, '맡기 전: 진행 기록 없음(대기 칩만)')
 
             print('[1] 요청을 맡으면 지금 줄과 작업 기록이 생긴다', flush=True)
-            mcp('start_request', ids)
+            mcp('task', ids)
             wait_until(lambda: card.locator('.req-activity .rq-now-label').count() == 1 and card.locator('.rq-now-label').inner_text().strip() == '요청을 맡음', msg='지금 줄 = 요청을 맡음')
             ok(card.locator('.rq-log summary').inner_text().strip().startswith('작업 기록 1'), '[작업 기록 1]')
             ok(card.locator('.rq-log').get_attribute('open') is not None and card.locator('.rq-chat li').count() == 1, 'AI 작업 탭: 처리 중에는 펼쳐 둔다(한 줄)')
 
             print('[2] 문서 읽기 → 줄이 바뀌고, 쉬는 동안 생각 중 n초', flush=True)
-            mcp('read_document', {'doc_id': did, 'from': 0, 'to': 3})
-            wait_until(lambda: card.locator('.rq-now-label').inner_text().strip().startswith('문서 읽기 · 본문 0~'), msg='지금 줄 = 문서 읽기')
+            mcp('read', {'doc_id': did, 'at': 's0/p0..s0/p3'})
+            wait_until(lambda: card.locator('.rq-now-label').inner_text().strip() == '문서 읽기 · s0/p0..s0/p3', msg='지금 줄 = 문서 읽기 · 읽은 범위')
             wait_until(lambda: '생각 중' in card.locator('.rq-now-time').inner_text(), timeout=8, msg='생각 중 n초')
             first = card.locator('.rq-now-time').inner_text()
             time.sleep(1.3)
@@ -146,20 +147,21 @@ def main():
 
             print('[3] 의견 3번 → 한 줄로 묶이고 앞 단계와의 간격(+n초)', flush=True)
             for i in range(3):
-                mcp('add_memo', {**ids, 'ref': para['ref'], 'text': f'확인이 필요한 곳 {i + 1}'})
+                out = mcp('edit', {**ids, 'ops': [{'op': 'memo', 'at': para['ref'], 'text': f'확인이 필요한 곳 {i + 1}'}]})
+                ok(not json.loads(out['result']['content'][0]['text']).get('failed'), f'의견 {i + 1} 저장')
             wait_until(lambda: card.locator('.rq-chat li').count() == 3, msg='세 줄(맡음·읽기·의견 ×3)')
             last = card.locator('.rq-chat li').nth(2)
-            ok(last.locator('.rq-l').inner_text().replace(' ', '') == '의견남김×3', f"의견 남김 ×3({last.locator('.rq-l').inner_text()})")
+            ok(last.locator('.rq-l').inner_text().replace(' ', '') == '의견×3', f"의견 ×3({last.locator('.rq-l').inner_text()})")
             ok(last.locator('.rq-gap').count() == 1 and last.locator('.rq-gap').inner_text().startswith('+'), f"앞 단계 뒤 간격({last.locator('.rq-gap').inner_text() if last.locator('.rq-gap').count() else '없음'})")
             ok(card.locator('.rq-log summary').inner_text().strip().startswith('작업 기록 5'), '[작업 기록 5](줄은 묶어도 수는 호출 수)')
 
-            print('[4] 쓰기에 complete → 지금 줄이 사라지고 걸린 시간이 남는다', flush=True)
-            out = mcp('propose_changes', {**ids, 'proposals': [{'ref': para['ref'], 'find': find, 'replace': find + '!'}], 'complete': '낱말을 다듬었습니다.'})
-            ok(json.loads(out['result']['content'][0]['text']).get('completed') is True, 'complete 로 완료')
+            print('[4] 쓰기에 done → 지금 줄이 사라지고 걸린 시간이 남는다', flush=True)
+            out = mcp('edit', {**ids, 'ops': [{'op': 'replace', 'at': para['ref'], 'find': find, 'with': find + '!'}], 'done': '낱말을 다듬었습니다.'})
+            ok(json.loads(out['result']['content'][0]['text']).get('completed') is True, 'done 으로 완료')
             wait_until(lambda: card.locator('.rq-now').count() == 0, msg='지금 줄 사라짐')
             summary = card.locator('.rq-log summary').inner_text().strip()
             ok(summary.startswith('작업 기록 6') and '초' in summary, f'[{summary}]')
-            ok(card.locator('.rq-chat li').last.locator('.rq-l').text_content().strip() == '수정 제안 1건 · 완료', '마지막 줄 = 수정 제안 1건 · 완료')
+            ok(card.locator('.rq-chat li').last.locator('.rq-l').text_content().strip() == '수정 제안 · 완료', '마지막 줄 = 수정 제안 · 완료')
             # 처리 중에는 펼쳐 두고 끝나면 접는다(docs/UI_TERMS.md §7 — 2026-11-16 전에는 끝나도 펼친 채였다)
             wait_until(lambda: card.locator('.rq-log').get_attribute('open') is None, timeout=5, msg='끝나면 작업 기록을 접는다')
             ok(card.evaluate('(e) => e.scrollWidth <= e.clientWidth + 1'), '카드가 옆으로 넘치지 않는다')

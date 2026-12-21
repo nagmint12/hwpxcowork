@@ -1,7 +1,7 @@
 // [hwpx-cowork] 2026-12-04 기관 서식 패널(위쪽 막대 [기관 서식]·리본 [AI] → [기관 서식 학습]) — 서버 features.agencySkill 일 때만 보인다.
 // 위: 이 문서의 기관 서식(GET/PUT /api/docs/:id/agency-skill) · 가운데: skill 마다 뼈대 넣기·표 꼴 입히기·예전 매크로 · 아래: 학습·매크로 만들기.
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from '/vendor/vue.esm-browser.prod.js';
-import { api, toast } from './util.js';
+import { api, toast, state } from './util.js';
 import { runAgencyMacro, selectedBodyTable, applyTableLook, documentStyles, importAgencyStyles, isDefaultStyleSet, orderAgencyStyles, documentPages, applyPageSetups } from '../agency-macro-editor.js';
 
 export function documentSkill(k, assigned, docId) {
@@ -250,8 +250,9 @@ export async function addAgencyPages({ skill, getAutomation, signal, confirm = c
   return { changed: applyPageSetups(automation, list), sections: sections.length };
 }
 /** 지정 알림 글: 기관 서식 이름 + 넣은 스타일 + 맞춘 용지 */
-export function assignedMessage(skill, styles, pages) {
-  if (!skill) return '이 문서의 기관 서식 지정을 풀었습니다';
+// [hwpx-cowork] 2026-12-21 noun = 부르는 이름(사용자 지시 — AI 작업·대화 탭 화면은 '서식', 그 밖은 '기관 서식')
+export function assignedMessage(skill, styles, pages, noun = '기관 서식') {
+  if (!skill) return '이 문서의 ' + noun + ' 지정을 풀었습니다';
   const n = styles?.added?.length || 0;
   return skill.name + ' · 최신판 사용' + (n ? ` · 스타일 ${n}개를 ${styles.place === 'end' ? '맨 끝에' : '바탕글 다음(2번째)부터'} 넣었습니다` : '')
     + (pages?.changed ? ` · 구역 ${pages.changed}개의 용지·여백을 맞췄습니다` : '');
@@ -259,16 +260,18 @@ export function assignedMessage(skill, styles, pages) {
 
 // 이 문서의 기관 서식 고르기(패널·문서 옵션이 함께 쓴다). 고르는 즉시 저장한다.
 export const AgencySkillSelect = {
-  props: { compact: Boolean, skillsList: { type: Array, default: null } },
+  // [hwpx-cowork] 2026-12-21 noun = 부르는 이름(skill 관리 창 머리 칸 = AI 작업·대화 탭 화면은 '서식' — chat.js SkillManager, 문서 옵션·옛 패널은 기본 '기관 서식')
+  props: { compact: Boolean, skillsList: { type: Array, default: null }, noun: { type: String, default: '기관 서식' } },
   emits: ['changed'],
   template: `<div class="agency-assign" data-testid="agency-assign" v-if="available">
-    <label :for="selId" class="agency-assign-label">이 문서의 기관 서식</label>
+    <label :for="selId" class="agency-assign-label">이 문서의 {{ noun }}</label>
     <select :id="selId" data-testid="agency-assign-select" :disabled="!canAssign || saving || loading" :value="current" @change="assign($event.target.value)">
-      <option value="">없음</option>
+      <option value="">지정 안 함</option>
+      <option v-if="standardOk || standard" value="standard">표준서식</option>
       <option v-for="k in choices" :key="k.id" :value="k.id">{{ k.name }}{{ k.macrosOnly ? ' (매크로 묶음)' : '' }}</option>
     </select>
     <span v-if="assigned?.version" class="agency-edition" data-testid="agency-latest">최신 {{ assigned.version }}판 사용</span>
-    <p class="agency-assign-help">이 문서의 AI 요청과 매크로에 적용됩니다.{{ canAssign ? ' 선택하면 바로 저장됩니다.' : ' 문서를 고칠 수 있는 사람만 바꿀 수 있습니다.' }}</p>
+    <p class="agency-assign-help">이 문서의 AI 요청마다 skill 로 함께 가고 매크로에 쓰입니다.{{ canAssign ? ' 선택하면 바로 저장됩니다.' : ' 문서를 고칠 수 있는 사람만 바꿀 수 있습니다.' }}</p>
     <label v-if="assigned && assigned.sentences" class="agency-sentences-toggle" data-testid="agency-sentences-toggle">
       <input type="checkbox" :checked="assigned.sentences.on" :disabled="!canAssign || saving || loading" @change="toggleSentences($event.target.checked)">
       <span>문장 본보기도 함께 보내기 <small>(역할 {{ assigned.sentences.roles }}개 · 끄면 서식만 따릅니다)</small></span>
@@ -282,7 +285,10 @@ export const AgencySkillSelect = {
     if (props.skillsList !== null) watch(() => props.skillsList, (v) => { if (Array.isArray(v)) skills.value = v; });
     const selId = 'agency-assign-' + d.s.id + (props.compact ? '-opt' : '');
     const canAssign = computed(() => !!d.s.canEdit && !d.s.readOnly);
-    const current = computed(() => assigned.value?.id || '');
+    // [hwpx-cowork] 2026-12-20 표준서식도 서식묶음 하나(features.formatBundle 서버 — PUT sid 'standard', 응답 standard: true)
+    const standard = ref(false);
+    const standardOk = computed(() => !!state.config?.features?.formatBundle);
+    const current = computed(() => (standard.value ? 'standard' : assigned.value?.id || ''));
     const choices = computed(() => {
       const list = skills.value.filter(usable);
       if (assigned.value && !list.some(k => k.id === assigned.value.id)) list.unshift(assigned.value);
@@ -292,8 +298,8 @@ export const AgencySkillSelect = {
     // 다른 곳(리본·패널·문서 옵션)에서 바꾸면 따라간다
     const onAssigned = (e) => {
       if (e.detail?.doc !== d.s.id) return;
-      assigned.value = e.detail.skill || null;
-      emit('changed', assigned.value);
+      assigned.value = e.detail.skill || null; standard.value = !e.detail.skill && !!e.detail.standard;
+      emit('changed', assigned.value, standard.value);
     };
     onMounted(async () => {
       window.addEventListener(AGENCY_ASSIGNED_EVENT, onAssigned);
@@ -303,9 +309,9 @@ export const AgencySkillSelect = {
           api(d.base + '/agency-skill', { signal: requests.signal }),
           props.skillsList !== null ? Promise.resolve(null) : api('/api/chat/skills', { signal: requests.signal }),
         ]);
-        assigned.value = a?.skill || null;
+        assigned.value = a?.skill || null; standard.value = !a?.skill && a?.standard === true;
         if (b) skills.value = b.skills || [];
-        emit('changed', assigned.value);
+        emit('changed', assigned.value, standard.value);
       } catch (e) { if (!requests.signal.aborted) available.value = false; }
       finally { loading.value = false; }
     });
@@ -315,23 +321,26 @@ export const AgencySkillSelect = {
     async function assign(sid) {
       if (!canAssign.value || saving.value) return;
       saving.value = true; error.value = '';
-      const before = assigned.value;
+      const before = assigned.value; const beforeStd = standard.value;
       try {
-        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sid: sid || null }, signal: requests.signal });
-        assigned.value = r?.skill || (sid ? skills.value.find(k => k.id === sid) || null : null);
-        emit('changed', assigned.value);
-        announceAgencyAssigned(d.s.id, assigned.value);
+        const std = sid === 'standard';
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: std ? { sid: 'standard', skill: 'standard' } : { sid: sid || null }, signal: requests.signal });
+        assigned.value = r?.skill || (sid && !std ? skills.value.find(k => k.id === sid) || null : null);
+        standard.value = !assigned.value && r?.standard === true;
+        emit('changed', assigned.value, standard.value);
+        try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: d.s.id, skill: assigned.value || null, standard: standard.value } })); } catch { /* 무시 */ }
+        if (std) { toast(standard.value ? '이 문서의 ' + props.noun + '을 표준서식으로 지정했습니다' : '이 서버는 표준서식을 지정하지 못합니다', standard.value ? {} : { kind: 'error' }); return; }
         // 지정은 저장됐다 — 스타일 넣기가 실패해도 지정은 그대로 두고 알린다
         let styles = null, pages = null;
         if (assigned.value && (assigned.value.id !== before?.id || assigned.value.version !== before?.version)) {
           try { styles = await addAgencyStyles({ skill: assigned.value, docBase: d.base, getAutomation, signal: requests.signal }); }
-          catch (e) { if (!requests.signal.aborted) toast('기관 서식은 지정했지만 스타일을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
+          catch (e) { if (!requests.signal.aborted) toast(props.noun + '은 지정했지만 스타일을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
           // [hwpx-cowork] 2026-12-15 이어서 구역별 용지·여백을 묻고 넣는다(매크로 목록은 skill 목록 쪽에 있다)
           try { pages = await addAgencyPages({ skill: documentSkill(skills.value.find(k => k.id === assigned.value.id) || assigned.value, assigned.value, d.s.id), getAutomation, signal: requests.signal }); }
-          catch (e) { if (!requests.signal.aborted) toast('기관 서식은 지정했지만 용지·여백을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
+          catch (e) { if (!requests.signal.aborted) toast(props.noun + '은 지정했지만 용지·여백을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
         }
-        if (!requests.signal.aborted || styles || pages) toast(assignedMessage(assigned.value, styles, pages));
-      } catch (e) { if (!requests.signal.aborted) { assigned.value = before; error.value = e.message; } }
+        if (!requests.signal.aborted || styles || pages) toast(assignedMessage(assigned.value, styles, pages, props.noun));
+      } catch (e) { if (!requests.signal.aborted) { assigned.value = before; standard.value = beforeStd; error.value = e.message; } }
       finally { saving.value = false; }
     }
     // [hwpx-cowork] 2026-12-06 문장 본보기 켬/끔 — 지정은 그대로(sid 없이 sentences 만 보낸다)
@@ -343,12 +352,12 @@ export const AgencySkillSelect = {
         const r = await api(d.base + '/agency-skill', { method: 'PUT', body: { sentences: !!on }, signal: requests.signal });
         assigned.value = r?.skill || before;
         toast(on ? '문장 본보기를 함께 보냅니다' : '문장 본보기를 보내지 않습니다(서식만 따름)');
-        emit('changed', assigned.value);
+        emit('changed', assigned.value, standard.value);
         announceAgencyAssigned(d.s.id, assigned.value);
       } catch (e) { if (!requests.signal.aborted) { assigned.value = { ...before }; error.value = e.message; } }
       finally { saving.value = false; }
     }
-    return { selId, skills, assigned, current, choices, loading, saving, error, available, canAssign, assign, toggleSentences };
+    return { selId, skills, assigned, standard, standardOk, current, choices, loading, saving, error, available, canAssign, assign, toggleSentences };
   },
 };
 

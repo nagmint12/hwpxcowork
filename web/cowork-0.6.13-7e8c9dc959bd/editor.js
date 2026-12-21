@@ -80,6 +80,11 @@ const SYNC_LATE_IDLE_MS = 400;   // 그때는 이만큼만 쉬어도
 const SYNC_RETRY_MS = 150;   // 밀어 넣기·열기 중이면 이만큼 뒤 다시 본다
 const SYNC_BUSY_MS = 300;    // 플러그인이 BUSY(한글 조합·머리말 편집 중)면 이만큼 뒤 다시
 const SYNC_BUSY_MAX = 10;    // BUSY 가 이만큼 되풀이되면 다시 열기로
+// [hwpx-cowork] 2026-12-18 대량 반영 뒤 맞추기: 편집기는 바뀐 문단을 하나씩 고치며(syncToBase) 한 문단마다 엔진 조판이 문서 길이만큼 돈다 —
+// 문단 341개(30쪽) 문서에서 하나 약 60ms(220건 23초 멈춤), 1,618개(150쪽)에서 하나 약 380ms(30건 11.5초). 다시 열기는 0.2초·0.9초였다.
+// 고칠 문단 수 × 문서 문단 수가 이보다 크면 한 번 다시 연다(스크롤·캐럿 그대로 — reopenKeep). 1~2 문단은 늘 제자리 맞추기(잠그지 않음)
+const SYNC_REOPEN_WORK = 8000;
+const SYNC_REOPEN_MIN = 3;
 // [hwpx-cowork] 2026-12-02 메모 맞추기(머리 주석 4)
 const MEMO_CHECK_MS = 250;   // 메모 목록·기준이 바뀐 뒤 이만큼 모아 한 번 견준다
 const MEMO_BUSY_MS = 400;    // 밀어 넣기·맞추기·잠금 중이면 이만큼 뒤 다시
@@ -137,6 +142,19 @@ function draftFields(p) {
   return { changed, inserted, deleted, count: Number.isInteger(p?.count) ? p.count : changed.length + inserted.length + deleted.length };
 }
 
+/** 맞출 때 고칠 문단 수 어림: 기준 글 묶음끼리 견줘 새로 생긴 글·사라진 글 가운데 많은 쪽(바꿈은 둘 다에 하나씩, 넣기·지우기는 한쪽에). 문단 주소는 넣기·지우기로 밀리므로 글로 센다 */
+function syncEditCount(prev, next) {
+  const left = new Map();
+  for (const p of Array.isArray(prev) ? prev : []) { if (!p || p.where === '메모') continue; const t = String(p.text ?? ''); left.set(t, (left.get(t) || 0) + 1); }
+  let added = 0;
+  for (const p of Array.isArray(next) ? next : []) {
+    if (!p || p.where === '메모') continue;
+    const t = String(p.text ?? ''); const c = left.get(t) || 0;
+    if (c > 0) left.set(t, c - 1); else added++;
+  }
+  let gone = 0; for (const c of left.values()) gone += c;
+  return Math.max(added, gone);
+}
 /**
  * 기준 문단 목록의 글 서명 — 메모 본문은 빼고, ref 도 빼고(메모를 달면 그 문단 안 중첩 번호가 밀린다) 문서 순서의 글·칸 자리만.
  * 서명이 같으면 새 버전은 메모·요청·제안 메모만 늘어난 것(본문 글은 그대로)이다.
@@ -1889,6 +1907,14 @@ export function mountEditor(el, d, { foreground = true } = {}) {
       if (rb.version <= base.version) return;   // 이미 맞음(내 밀어 넣기가 기준을 옮겼다)
       // 그새 친 글이 있으면(맞추면 그 글이 지워진다) 맞추지 않고 다음 쉼에 — 먼저 밀어 넣는다
       if (mode === 'live' && lastSeq > savedSeq) { requeue(w); return; }
+      // [hwpx-cowork] 2026-12-18 고칠 문단이 많으면(대량 반영·남의 큰 고침) 하나씩 맞추지 않고 한 번 다시 연다 — SYNC_REOPEN_WORK
+      const many = syncEditCount(base.pars, rb.paragraphs);
+      const size = Array.isArray(rb.paragraphs) ? rb.paragraphs.length : 0;
+      if (many >= SYNC_REOPEN_MIN && many * Math.max(1, size) > SYNC_REOPEN_WORK) {
+        console.info(`[editor] 맞추기 대신 다시 열기(고칠 문단 약 ${many}개 · 문서 문단 ${size}개)`);
+        await reopenKeep({ push: true });
+        return;
+      }
       const seq0 = lastSeq;
       const prev = { ...base };
       await setBaseTo(rb.version, rb.paragraphs);

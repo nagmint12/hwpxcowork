@@ -262,6 +262,20 @@ export async function cleanupRunDirectory(target, label = '실행기') {
   return result;
 }
 
+// [hwpx-cowork] 2026-12-19 Codex 실패의 stderr 끝(AI 디버그 기록 codex.failed 에만 싣는다) — 마지막 줄 몇 개, 경로·토큰·메일 주소는 가린다(남의 PC 경로·비밀을 서버로 보내지 않는다), 300자까지
+export const CODEX_AUTH_LOST = /\b401\b|unauthori[sz]ed|not logged in|please (?:log|sign) ?in|authentication (?:failed|required)|token (?:has )?expired|refresh[_ ]token/i;
+export function stderrTail(text, { lines = 4, max = 300 } = {}) {
+  const ansi = new RegExp(String.fromCharCode(27) + '\\[[0-9;]*[A-Za-z]', 'g');
+  const list = String(text || '').replace(ansi, '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean).slice(-lines);
+  const masked = list.join(' ⏎ ')
+    .replace(/(?:[A-Za-z]:[\\/]|\\\\|\/(?:home|Users|tmp|var|root|mnt|data|private)\/)[^\s"'<>|]*/g, '<경로>')
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '<토큰>')
+    .replace(/\b(?:sk|hwpx|hwpxs|hwpx_at|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{8,}/gi, '<토큰>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<토큰>')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<메일>');
+  return [...masked].length > max ? `…${[...masked].slice(-max).join('')}` : masked;
+}
+
 /**
  * outputLimit = 모은 출력(그림 자료를 줄인 뒤)의 보호 한도, lineLimit = 줄 끝이 오기 전 한 줄로 받아 두는 원문의 한도(도구 결과 하나의 첨부 자료 —
  * 기본은 MAX_LINE, 작은 outputLimit 을 준 점검 호출은 그 2배까지). 한 줄은 줄인 뒤의 크기로 outputLimit 에 센다
@@ -482,7 +496,17 @@ export class CodexProposer {
       const usage = combineCodexUsage(selected.usage, codexUsage(result.stdout));
       const metadata = { usage, model: selected.model || 'codex-default', effort: selected.effort, selection: selected.selection, execution: 'tool-agent' };
       if (signal?.aborted) throw Object.assign(error('ABORTED', '개인 AI 요청이 취소되었습니다.'), metadata);
-      if (result.code !== 0) throw Object.assign(error('CODEX_FAILED', 'Codex가 검토를 완료하지 못했습니다. 로그인·모델·사용 한도·기관 정책을 확인해 주세요.'), metadata);
+      // [hwpx-cowork] 2026-12-19 실패 까닭이 남지 않던 것(12-18 20:22 — 세션을 만들기 전에 0 아닌 코드로 끝나 원인 미확인): 종료 코드·stderr 줄 수는 오류(cutOff —
+      // 실행기 로그·서버의 실패 글), stderr 끝 몇 줄(경로·토큰·메일은 가림)은 AI 디버그 기록(codex.failed)에만 — 12-13 규칙(제공자 오류 원문에는 키·지시가 들 수 있어
+      // 서버·실행기 로그로 보내지 않는다, Claude Code 길의 claude.cut_off 와 같은 자리). 로그인이 풀린 꼴이면 CODEX_AUTH_REQUIRED(바로 멈춤), 아니면 CODEX_FAILED(잇달아 2번이면 멈춤)
+      if (result.code !== 0) {
+        const n = String(result.stderr || '').split(/\r?\n/).filter((x) => x.trim()).length;
+        const code = CODEX_AUTH_LOST.test(String(result.stderr || '')) ? 'CODEX_AUTH_REQUIRED' : 'CODEX_FAILED';
+        const cutOff = `CLI 종료 코드 ${result.code ?? '없음'} · ${n ? `stderr ${n}줄(AI 디버그 기록)` : 'stderr 없음'}`;
+        debugRecord('codex.failed', { code, exitCode: result.code, text: cutOff, detail: stderrTail(result.stderr) });
+        throw Object.assign(error(code, code === 'CODEX_AUTH_REQUIRED' ? 'Codex 로그인이 풀렸거나 인증이 거절되었습니다. 이 PC 에서 Codex 에 다시 로그인해 주세요.' : 'Codex가 검토를 완료하지 못했습니다. 로그인·모델·사용 한도·기관 정책을 확인해 주세요.'),
+          metadata, { exitCode: result.code, cutOff });
+      }
       return { directMcp: true, ...metadata };
 
     } finally {

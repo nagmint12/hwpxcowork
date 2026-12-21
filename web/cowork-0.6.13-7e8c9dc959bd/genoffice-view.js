@@ -10,7 +10,7 @@ import { officeDocStore } from './genoffice-store.js';
 import { AttachChips, DropZone } from './ui.js';
 import { RequestQuestion } from './request-question.js';
 import { useRequestModel } from './request-model.js';
-import { SkillMenu, SkillOptions, skillPickOn, useSkillPicker } from './skill-pick.js?v=20261215-pptx';
+import { SkillMenu, SkillOptions, skillPickOn, useSkillPicker } from './skill-pick.js?v=20261218-docx';
 import { PANEL, readPanel, writePanel, clampPanelW, clampPanelH, panelHeightFrom } from './view.js';
 
 // office 요청을 맡는 실행기 종류(server/office.js OFFICE_RUN_KINDS · server/worker.js officeCapable 과 일치)
@@ -19,6 +19,7 @@ const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigravity', '
 // 대화 탭 = HWPX 문서의 대화 탭과 같은 부품(chat.js ChatTab — 처음 열 때 읽는다). 서버는 /api/office/<id>/chat(server/chat.js 그대로 + office 어댑터)
 const ChatTab = defineAsyncComponent(() => import('./chat.js').then((m) => m.ChatTab));
 const PptxAgency = defineAsyncComponent(() => import('./pptx-agency.js').then(m => m.PptxAgency));
+const DocxAgency = defineAsyncComponent(() => import('./docx-agency.js?v=20261218').then(m => m.DocxAgency));   // [2026-12-18] Word 기관 서식 탭
 // [hwpx-cowork] 2026-12-15 요청 창의 skill 관리 창 — HWPX 요청 창(ui.js Composer)과 같은 부품
 const SkillWindows = defineAsyncComponent(() => import('./chat.js').then((m) => m.SkillWindows));
 
@@ -117,7 +118,7 @@ const OfficeCite = {
 };
 
 export const GenofficeView = {
-  components: { RequestQuestion, ChatTab, PptxAgency, AttachChips, DropZone, OfficeResults, OfficeCite, SkillMenu, SkillOptions, SkillWindows },
+  components: { RequestQuestion, ChatTab, PptxAgency, DocxAgency, AttachChips, DropZone, OfficeResults, OfficeCite, SkillMenu, SkillOptions, SkillWindows },
   props: { id: { type: String, required: true }, active: Boolean },
   emits: ['state', 'unavailable'],
   template: `<div class="gof" :data-kind="doc && doc.kind" data-testid="genoffice-view">
@@ -172,8 +173,9 @@ export const GenofficeView = {
         <div class="tabs" role="tablist" aria-label="AI 작업 창 탭">
           <button type="button" role="tab" :aria-selected="tab === 'work'" :class="{ active: tab === 'work' }" data-tab="ai" data-testid="gof-tab-work" @click="pickTab('work')">AI 작업<span v-for="g in glance" :key="g.ph" class="cnt" :class="'ph-' + g.ph" :title="g.tip" :data-testid="g.ph === 'act' ? 'gof-pending' : null">{{ g.n }}</span></button>
           <button v-if="chatOn" type="button" role="tab" :aria-selected="tab === 'chat'" :class="{ active: tab === 'chat' }" data-tab="chat" data-testid="gof-tab-chat" @click="pickTab('chat')">대화</button>
-          <button v-if="cfg?.pptxAgency && doc?.kind === 'pptx'" type="button" role="tab" :aria-selected="tab === 'agency'" :class="{active: tab === 'agency'}" @click="pickTab('agency')">기관 서식</button>
+          <button v-if="agencyTab" type="button" role="tab" :aria-selected="tab === 'agency'" :class="{active: tab === 'agency'}" data-testid="gof-tab-agency" @click="pickTab('agency')">기관 서식</button>
         </div>
+        <div v-if="tab === 'agency' && agencyTab && doc?.kind === 'docx'" class="gof-pane"><DocxAgency :can-edit="canEdit" :chat-on="chatOn" :selection="docxSelection" :prepare="prepareAgency" @chat="agencyChat" @applied="agencyApplied" @saved="agencySaved"/></div>
         <div v-if="tab === 'agency' && cfg?.pptxAgency && doc?.kind === 'pptx'" class="gof-pane"><PptxAgency :can-edit="canEdit" :chat-on="chatOn" :selection="pptxSelection" :prepare="prepareAgency" @chat="agencyChat" @applied="agencyApplied" @saved="agencySaved"/></div>
         <div v-if="chatOn" v-show="tab === 'chat'" class="gof-pane gof-chat-pane" data-testid="gof-chat-pane"><ChatTab/></div>
         <div v-show="tab === 'work'" class="gof-pane gof-work-pane tab-ai" data-testid="gof-work-pane">
@@ -344,14 +346,30 @@ export const GenofficeView = {
       if (sel?.status !== 'ok' || !Number.isInteger(sel.result?.slide)) throw new Error('편집기에서 사용할 슬라이드를 선택해 주세요.');
       return sel.result;
     }
+    // [2026-12-18] Word — 편집기에서 고른 블록(캐럿만 있어도 그 블록) {blocks:[처음, 끝]}
+    async function docxSelection() {
+      const sel = await control({ cmd: 'selection' });
+      const b = sel?.status === 'ok' ? sel.result?.blocks : null;
+      if (!Array.isArray(b) || b.length !== 2 || !b.every(Number.isInteger)) throw new Error('편집기에서 쓸 문단·표를 고르거나 그 자리에 캐럿을 두세요.');
+      return sel.result;
+    }
+    const agencyTab = computed(() => (doc.value?.kind === 'pptx' && !!cfg.value?.pptxAgency) || (doc.value?.kind === 'docx' && !!cfg.value?.docxAgency));
+    // [2026-12-18] 기관 서식 탭의 적용 뒤 편집기 다시 열기(Word 는 act() 처럼 reopen — followVersion 은 Word 를 건너뛴다). 다음 동작은 그것을 기다린다
+    let agencyReopen = null;
     async function prepareAgency() {
+      if (agencyReopen) await agencyReopen.catch(() => {});
       await saveEditor();
       const opened = bridge()?.state?.version;
       return opened ?? doc.value.version;
     }
     async function agencyApplied(updated) {
+      const prior = doc.value?.version;
       doc.value = updated; store.sync(updated);
-      await followVersion(updated);
+      if (updated?.kind !== 'docx') { await followVersion(updated); return; }
+      if (updated.version === prior) return;
+      const b = bridge();
+      agencyReopen = (async () => { if (b && typeof b.reopen === 'function') await b.reopen(); else frameKey.value++; })();
+      try { await agencyReopen; } finally { agencyReopen = null; }
     }
     watch(chatOn, (on) => { if (!on) tab.value = 'work'; });
     const pendingCount = computed(() => (doc.value?.proposals || []).filter((p) => p.status === 'pending').length);
@@ -488,7 +506,7 @@ export const GenofficeView = {
       }
     }
     function schedule() { clearTimeout(timer); if (!stopped) timer = setTimeout(async () => { if (props.active) await refresh(); schedule(); }, POLL_MS); }
-    onMounted(async () => { cfg.value = await officeConfig(); store.s.pptxAgency = !!cfg.value.pptxAgency; await refresh(); schedule(); });
+    onMounted(async () => { cfg.value = await officeConfig(); store.s.pptxAgency = !!cfg.value.pptxAgency; store.s.docxAgency = !!cfg.value.docxAgency; await refresh(); schedule(); });
     onBeforeUnmount(() => { stopped = true; clearTimeout(timer); });
     watch(() => props.active, (v) => { if (v) refresh(); });
 
@@ -709,7 +727,7 @@ export const GenofficeView = {
       catch (e) { toastError(e); }
     }
     return { stacked, panel, panelVars, resizing, splitTip, startResize, resetPanel, keyResize, aiOn, refresh, fileOpen, fileBtn, fileItems, onFrameLoad, onFileFocusOut, runFile, cfg, frameKey, editorApp, chatOn, tab, pickTab, pendingCount, glance, exportLabel, exportTip, doc, text, mode, sending, busy, frame, kindLabel, canEdit, requests, looseProposals, editorUrl, statusLabel, fmt, clip, send, cancel, download,
-      selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act, pptxSelection, prepareAgency, agencyApplied, agencyChat, agencySaved,
+      selectedPid, reviewChoices, reviewTarget, proposalLabel, canDecide, act, pptxSelection, docxSelection, agencyTab, prepareAgency, agencyApplied, agencyChat, agencySaved,
       // 고른 곳·자리 옮기기(2026-12-03)
       target, clearTarget, gotoTarget, gotoStored,
       // 첨부·모델 설정(2026-12-01)

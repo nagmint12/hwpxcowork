@@ -14,6 +14,9 @@ import * as MT from './memotext.js';
 import { carrierShift, stageMarks, stageRemap } from './fill-refs.js';
 const STAGE_BUDGET_MS = 30000;   // [hwpx-cowork] 2026-12-13 뼈대 첫 문단 주소·나눠 반영
 
+/** 준비 단계 오류가 '찾기 실패'인가 — 앞 fill 이 그 글을 만들면 풀릴 수 있다(나눠 반영할 근거) */
+const findMissed = (x) => x?.notFound === true || x?.code === 'NOT_FOUND' || /찾지 못했|을 찾을 수 없|NOT_FOUND/u.test(String(x?.error));
+
 const STEP_TEXT = { reply: '메모 답글(reply_to)은 문서의 메모에 단다 — 넣은 뒤 edit 의 memo 로', chart: FILL_OP_OFF.chart, figure: FILL_OP_OFF.figure, withdraw: FILL_OP_OFF.withdraw, solo_layout: FILL_OP_OFF.skeleton };
 
 export const fillOpsMethods = {
@@ -82,7 +85,10 @@ export const fillOpsMethods = {
     if (prep.errors.length) {
       const e = new EngineError('FILL_OP', join(prep.errors.map((x) => relabel(x.error))));
       const first = Math.min(...prep.errors.map((x) => (Number.isInteger(x.index) ? x.index : Infinity)));
-      if (Number.isFinite(first) && prep.errors.every((x) => /찾지 못했|을 찾을 수 없|NOT_FOUND/u.test(String(x.error)))) e.fillAt = first; else e.fillStage = false;
+      // [hwpx-cowork] 2026-12-19 W3 — 글 정규식이 아니라 찾기 실패 표지(notFound — server/mcp2/ops.js 칸 찾기·낡은 주소 바꿈)로 가른다: 칸 찾기 오류 글
+      // ('칸(2, 0)의 문단 3개 어디에도 「…」 이 없습니다')이 예전 정규식에 걸리지 않아 앞 fill 이 바꾼 칸 글을 뒤 항목이 찾으면 나누지 않고 실패했다(13번 대비표 밑줄).
+      // 표지가 없는 예전 엔진 글(NOT_FOUND 꼴)은 예전처럼 받는다
+      if (Number.isFinite(first) && prep.errors.every(findMissed)) e.fillAt = first; else e.fillStage = false;
       throw e;
     }
     const sim = sandbox(this);
@@ -98,6 +104,8 @@ export const fillOpsMethods = {
         // [hwpx-cowork] 2026-12-11 사용자 결정 '영수증 알림': 원문과 같은 글 바꾸기(바꿀 것이 없음)는 호출 전체를 실패로 하지 않고 건너뛰어 fill_notes 에 알린다
         // (실험 9 — 예시 글을 그대로 두려던 fill 항목 하나로 insert_document 전체가 오류 SAME). 다른 SAME(같은 지우기·옮기기 제안이 이미 있음)은 그대로 오류
         if (e?.code === 'SAME' && Object.hasOwn(rest, 'replace')) { same.push({ j, text: `${where(j)}: 원문과 같아 건너뜀 — ${relabel(e.message)}` }); return null; }
+        // [hwpx-cowork] 2026-12-19 W4 — 같은 서식(이미 그 서식)도 같은 길로 건너뛰고 알린다(바꿀 것이 없음 — 예시 꼴을 그대로 두려던 format 한 줄로 넣기 전체가 실패하던 것)
+        if (e?.code === 'SAME' && rest.type === 'format') { same.push({ j, text: `${where(j)}: 이미 그 서식이라 건너뜀 — ${relabel(e.message)}` }); return null; }
         throw wrap(j, e);
       }
     };
@@ -134,7 +142,11 @@ export const fillOpsMethods = {
     const todo = MT.groupBundles(meta.proposals.filter((p) => p.status === 'pending' && p.gid == null).sort(MT.applyOrder));
     const ordered = sim._orderedApplier(fctx, todo, who);
     for (const p of todo) {
-      try { ordered.apply(p); } catch (e) { throw wrap(made.get(p.pid), e, '원본 사본에 반영하지 못했습니다 — '); }
+      try { ordered.apply(p); } catch (e) {
+        // [hwpx-cowork] 2026-12-19 W4 — 서식 제안을 반영할 때 '이미 그 서식'(SAME)이면 건너뛰고 알린다(지우기·옮기기의 SAME 은 그대로 오류)
+        if (e?.code === 'SAME' && p.type === 'format') { same.push({ j: made.get(p.pid), text: `${where(made.get(p.pid))}: 이미 그 서식이라 건너뜀 — ${relabel(e.message)}` }); continue; }
+        throw wrap(made.get(p.pid), e, '원본 사본에 반영하지 못했습니다 — ');
+      }
     }
     const fresh = src.changes().map((c) => c.id).filter((x) => !before.has(x));
     if (fresh.length) { try { src.resolveChanges(fresh, 'accept', { tolerant: true }); } catch { /* 넣기가 남은 변경을 모두 수락한다(engine/doc.js insertDocumentAfter) */ } }
@@ -142,7 +154,7 @@ export const fillOpsMethods = {
     // [hwpx-cowork] 2026-12-13 원문과 같은 바꾸기 알림: 셋까지는 항목마다(12-11 그대로), 그보다 많으면 한 줄로 — 문서 틀의 예시 답변은 그대로 두는 고정 글도
     // fill 한 줄씩 싣고 있어(그대로 내면 모두 '원문과 같음') 영수증이 그 줄 수만큼 길어졌다. 그대로 둘 글의 fill 줄은 내지 않아도 결과가 같다는 사실을 함께 알린다
     if (same.length <= 3) notes.unshift(...same.map((x) => x.text));
-    else notes.unshift(`fill 의 바꾸기 ${same.length}개는 원문과 같아 건너뜀(그대로 두는 글 — 그 fill 줄은 내지 않아도 결과가 같다): ${same.slice(0, 8).map((x) => `fill[${kOf(x.j)}]`).join('·')}${same.length > 8 ? ` 외 ${same.length - 8}개` : ''}`);
+    else notes.unshift(`fill 의 바꾸기·서식 ${same.length}개는 원문·지금 서식과 같아 건너뜀(그대로 두는 글 — 그 fill 줄은 내지 않아도 결과가 같다): ${same.slice(0, 8).map((x) => `fill[${kOf(x.j)}]`).join('·')}${same.length > 8 ? ` 외 ${same.length - 8}개` : ''}`);
     for (const n of prep.notes || []) { const t = typeof n === 'string' ? n : n?.note; if (t) notes.push(relabel(t)); }
     notesOut.push(...notes);
     return true;

@@ -132,6 +132,9 @@ export async function startServer({ ai = 'off', port = 0, users, env: moreEnv = 
     ai: { enabled: false, mock: false, keyFile: path.join(tmpDir, 'no-such-key.txt'), model: 'claude-opus-5-5', effort: 'medium', maxProposals: 10 },
     studio: { mode: 'local' }, agents: { leaseMinutes: 15, othersCanTake: false }, changeRequests: { requireApprovals: 1 },
     // MCP 는 v3 하나다(2026-12-03 — 예전 연결 v1·v2·lean 은 지웠다). 받침 서버도 운영과 같은 v3
+    // [hwpx-cowork] 2026-12-19 기관 서식 skill 저장 뒤 자동 엔진 평가(server/agency-eval-service.js)는 받침 서버에서 기본 끔 —
+    // 기관 서식 시험마다 평가 자식 프로세스·임시 서버가 뜨지 않게. 자동 평가를 보는 시험은 config.agencyEval 을 직접 준다(통째로 덮는다)
+    agencyEval: { auto: false },
     ...moreConfig,
   };
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 1));

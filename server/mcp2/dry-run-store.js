@@ -64,6 +64,7 @@ export function rememberDryRun(service, docId, { rid = null, by = null, ops, bun
     applied: null,
     applyFailed: null,
     reuse: null,
+    simStop: null,
   });
   store.chars += serialized.length;
   prune(store, now);
@@ -74,7 +75,7 @@ export function rememberDryRun(service, docId, { rid = null, by = null, ops, bun
  * dry_run 실행 중 이미 계산한 사본 HWPX 바이트·서식 점검 결과를 항목에 붙인다.
  * read(view='preview'|'check', dry_run_id)가 다시 시뮬레이션하지 않고 바로 쓸 수 있다.
  */
-export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, formatCheck = null, pages = null, applied = null, applyFailed = null, reuse = undefined } = {}) {
+export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, formatCheck = null, pages = null, applied = null, applyFailed = null, reuse = undefined, simStop = undefined } = {}) {
   const store = storeOf(service);
   const e = store.map.get(String(dryRunId ?? ''));
   if (!e) return;
@@ -92,6 +93,9 @@ export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, 
   if (applied != null) e.applied = applied;
   if (applyFailed != null) e.applyFailed = applyFailed;
   if (reuse !== undefined) e.reuse = reuse;   // [hwpx-cowork] 2026-12-12 저장 때 다시 쓸 반영 흉내 결과(server/page-estimate.js _reusedEstimate) — dry_run 만 붙인다
+  // [hwpx-cowork] 2026-12-21 P3 simStop = { version, why, budgetMs } — 이 항목의 반영 흉내가 시간 한도로 멈춘 판·까닭·그때 한도(server/mcp2/service.js _simulateDryRun 이
+  // 같은 판에서 한도가 더 크지 않으면 다시 흉내하지 않고 곧바로 답한다 — 12-21 운영: 멈춘 dry_run 의 read(view='pages')가 같은 흉내를 75초 다시 해 PREVIEW_FAILED). null = 지움
+  if (simStop !== undefined) e.simStop = simStop;
   e.at = Date.now();
   prune(store, e.at);
 }
@@ -353,15 +357,26 @@ function applyParagraphPatches(oi, op, items) {
       continue;
     }
 
-    // 다중 삭제 ({ op, paragraphs: [1, 3], remove: true })
+    // 여러 문단 ({ op, paragraphs: [1, 3], remove: true | merge:{…} | set:{…} })
+    // [hwpx-cowork] 2026-12-19 merge·set 도 받는다(문단마다 같은 merge·set) — 2차 작성 평가 20번: {op:24, paragraphs:[9,11,14], merge:{style}} 가
+    // 'remove:true 와 함께만'으로 거절돼 문단마다 따로 세 번 다시 냈다
     if (item.paragraphs !== undefined) {
-      if (item.paragraph !== undefined || item.remove !== true || item.set !== undefined || item.merge !== undefined || item.add !== undefined) {
-        fail(pi, 'paragraphs 배열은 remove:true 와 함께만 씁니다'); continue;
+      const acts = [item.remove !== undefined, item.set !== undefined, item.merge !== undefined].filter(Boolean).length;
+      if (item.paragraph !== undefined || item.add !== undefined || acts !== 1) {
+        fail(pi, 'paragraphs 배열에는 remove:true · merge · set 가운데 하나를 적습니다(문단마다 같은 값)'); continue;
       }
       if (!Array.isArray(item.paragraphs) || !item.paragraphs.length) { fail(pi, 'paragraphs 는 1개 이상의 문단 번호 배열이어야 합니다'); continue; }
-      for (const idx of item.paragraphs) {
-        if (!isInt(idx) || idx < 0 || idx >= m) { fail(pi, `paragraphs 번호(${idx}) 가 범위 밖입니다(0 ~ ${m - 1})`); break; }
-        removed.add(idx); touch(idx, pi, 'remove');
+      if (item.remove !== undefined && item.remove !== true) { fail(pi, 'remove 는 true 만 받습니다'); continue; }
+      if (item.merge !== undefined && !isObj(item.merge)) { fail(pi, 'merge 는 객체여야 합니다'); continue; }
+      if (item.set !== undefined && !isObj(item.set)) { fail(pi, 'set 은 문단 객체여야 합니다'); continue; }
+      const badIdx = item.paragraphs.find((idx) => !isInt(idx) || idx < 0 || idx >= m);
+      if (badIdx !== undefined) { fail(pi, `paragraphs 번호(${badIdx}) 가 범위 밖입니다(0 ~ ${m - 1})`); continue; }
+      for (const idx of new Set(item.paragraphs)) {
+        if (item.remove) { removed.add(idx); touch(idx, pi, 'remove'); }
+        else if (item.set !== undefined) {
+          if (replaced.has(idx)) { fail(pi, `paragraphs[${idx}] 를 두 번 set 했습니다(앞서 ${(by.get(idx) || []).join(' · ')})`); break; }
+          replaced.set(idx, structuredClone(item.set)); touch(idx, pi, 'set');
+        } else { const list = merges.get(idx) || []; list.push(item.merge); merges.set(idx, list); touch(idx, pi, 'merge'); }
       }
       continue;
     }

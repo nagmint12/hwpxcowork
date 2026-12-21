@@ -14,6 +14,7 @@ import { normUnit } from '../engine/captions-notes.js';
 import { parseOps, prepareOps, opsBrief, opsGuide } from '../server/mcp2/ops.js';
 import { taskEditorInstructions } from '../server/editor-instructions.js';
 import { HwpxDoc } from '../engine/doc.js';
+import { LB } from './helpers/cell-breaks.mjs';   // [2026-12-21] 문단 안 줄바꿈 = 줄 구분자(칸 글의 줄바꿈 = 칸 안 문단 나눔 — 엔진·REST 도)
 import { setAgencySkill, agencySkillOn } from '../server/agency-flag.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,7 +43,7 @@ async function addTable(store, service, docId, table) {
 // 단위 행·머리 행·본문 두 행·주석 행 — 엑셀 사례와 같은 꼴(단위·주석이 표 안 행, 가로로 합침)
 const ROWS = [
   ['(단위: 명, 점: 5점 척도)', '', '', ''],
-  ['구분', '', 'N', 't/F\n(사후검정)'],
+  ['구분', '', 'N', 't/F' + LB + '(사후검정)'],
   ['성별', '남성', '115', '1.984*'],
   ['', '여성', '211', ''],
   ['주) * p < .05', '', '', ''],

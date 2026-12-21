@@ -18,7 +18,9 @@ export function installDocumentRoutes(routeCtx) {
     // x-convert: pages — 브라우저가 그린 PDF 쪽 그림 묶음으로 '쪽마다 그림 한 장' HWPX 를 만든다(2026-12-08, server/pdf-pages.js — 변환이 실패한 PDF 의 마지막 길)
     const how = String(req.headers['x-convert'] || '').toLowerCase();
     const convertPdf = how === 'hwpx' ? true : how === 'pages' ? 'pages' : false;
-    res.json(await service.createDocument({ fileName, bytes: bodyBytes(req), user: req.user, location, convertPdf }));
+    // x-pdf-ocr: 1 — 바꿀 때 글자를 그림(윤곽)으로 그린 PDF 의 글을 PaddleOCR 로 읽는다(2026-12-21, 사용자가 PDF 열기 창에서 고른다 — features.pdfOcr 일 때)
+    const pdfOcr = convertPdf === true && /^(1|true|paddle)$/i.test(String(req.headers['x-pdf-ocr'] || ''));
+    res.json(await service.createDocument({ fileName, bytes: bodyBytes(req), user: req.user, location, convertPdf, pdfOcr }));
   }));
   app.get('/api/docs/:id', auth, wrap(async (req, res) => res.json(await service.getDocument(req.params.id, req.user))));
   app.delete('/api/docs/:id', auth, wrap(async (req, res) => res.json({ ok: await service.deleteDocument(req.params.id, req.user) })));
@@ -275,8 +277,8 @@ export function installDocumentRoutes(routeCtx) {
   app.patch('/api/docs/:id/requests/:rid', auth, wrap(async (req, res) => res.json(await service.patchRequest(req.params.id, req.params.rid, req.body || {}, req.user))));
   app.post('/api/docs/:id/requests/:rid/cancel', auth, wrap(async (req, res) => res.json(await service.cancelRequest(req.params.id, req.params.rid, req.user))));
   app.post('/api/docs/:id/requests/:rid/question-usage', auth, wrap(async (req, res) => res.json(await service.questionUsage(req.params.id, req.params.rid, req.body || {}, req.user))));
-  app.post('/api/docs/:id/requests/:rid/answer', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user, req.body || {}))));
-  app.post('/api/docs/:id/requests/:rid/retry', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user))));
+  app.post('/api/docs/:id/requests/:rid/answer', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user, req.body || {}, { detach: req.body?.detach === true }))));
+  app.post('/api/docs/:id/requests/:rid/retry', auth, wrap(async (req, res) => res.json(await service.retryRequest(req.params.id, req.params.rid, req.user, null, { detach: req.body?.detach === true }))));
   app.post('/api/docs/:id/requests/:rid/recover', auth, wrap(async (req, res) => res.json(await service.recoverRequest(req.params.id, req.params.rid, req.user))));
   app.post('/api/docs/:id/requests/:rid/final-review', auth, wrap(async (req, res) => res.json(await service.requestFinalReview(req.params.id, req.params.rid, req.body?.after, req.user))));
   // AI 작업 하나를 한 번에 정하기(V3 §9.5): { adopt?, apply?: pid[]|'rest', reject?: pid[]|'rest', cid? } → { request, results, counts, version, milestone }

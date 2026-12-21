@@ -227,10 +227,32 @@ test('op 풀기: 칸 주소 = 칸의 문단 전체, whole 의 줄바꿈 = 문단
   // 칸 문단 하나의 글 전체를 여러 줄로(실제 Codex 실행의 셋째 요청 꼴) = 그 문단을 줄마다 한 문단으로
   assert.deepEqual(paras(prep([{ op: 'replace', at: refs[1], whole: true, with: 'ㅇ 하나\nㅇ 둘' }])), [[cellOp([keep(0), { text: 'ㅇ 하나', near: 1 }, { text: 'ㅇ 둘', near: 1 }, ...[2, 3, 4, 5, 6, 7, 8].map(keep)])]]);
   assert.deepEqual(paras(prep([{ op: 'replace', at: { ...cell, para: 8 }, find: TEXTS[8], with: 'ㅇ 가\nㅇ 나' }])), [[cellOp([...[0, 1, 2, 3, 4, 5, 6, 7].map(keep), { text: 'ㅇ 가', near: 8 }, { text: 'ㅇ 나', near: 8 }])]]);
-  // 글 일부만 바꾸는 줄바꿈은 예전처럼 같은 문단 안 줄 나눔 — 영수증 notes 로 알린다
+  // [2026-12-21 사용자 결정] 글 일부만 바꾸는 줄바꿈도 칸 안 문단 나눔 — 첫 줄은 그 문단의 글 바꿈(변경 추적 — 그 문단의 부분 강조·같은 호출의 다른 글 바꿈과 함께 간다),
+  // 줄바꿈 뒤 줄은 그 문단 뒤의 새 칸 문단(표 고치기 제안), 바꾼 자리 뒤에 남은 글은 마지막 새 문단으로. 12-20 까지는 같은 문단 안 줄 나눔이었다
   const part = prep([{ op: 'replace', at: refs[5], find: ' — ', with: '\n' }]);
-  assert.deepEqual(inputs(part).map((x) => [x.type, x.ref, x.replace]), [['replace', refs[5], '\n']]);
-  assert.ok(part.notes.some((n) => /줄 나눔\(같은 문단\)/.test(n.note)));
+  const cut = TEXTS[5].indexOf(' — ');
+  assert.ok(cut > 0, '받침: 여섯째 문단에 「 — 」');
+  assert.deepEqual(inputs(part).filter((x) => x.type === 'replace').map((x) => [x.ref, x.find, x.replace, x.occurrence]), [[refs[5], TEXTS[5].slice(cut), '', 1]], '첫 줄: 찾은 자리부터 문단 끝까지를 걷는 글 바꿈');
+  assert.deepEqual(paras(part), [[cellOp([...[0, 1, 2, 3, 4, 5].map(keep), { text: TEXTS[5].slice(cut + 3), near: 5 }, ...[6, 7, 8].map(keep)])]]);
+  assert.ok(part.notes.some((n) => /새 칸 문단 1개로 넣었습니다/.test(n.note) && /바꾼 자리 뒤의 글은 마지막 새 문단으로 옮김/.test(n.note) && /문단 안 줄바꿈은 ⏎/.test(n.note)), JSON.stringify(part.notes));
+  // 문단 끝 글 뒤에 항목을 덧붙이는 꼴: 그 문단은 그대로(글 바꿈 없음), 새 칸 문단만
+  const tailWord = TEXTS[8].slice(-2);
+  const add = prep([{ op: 'replace', at: refs[8], find: tailWord, occurrence: TEXTS[8].split(tailWord).length - 1, with: `${tailWord}\nㅇ 덧붙인 항목` }]);
+  assert.deepEqual(inputs(add).filter((x) => x.type === 'replace'), []);
+  assert.deepEqual(paras(add), [[cellOp([...[0, 1, 2, 3, 4, 5, 6, 7, 8].map(keep), { text: 'ㅇ 덧붙인 항목', near: 8 }])]]);
+  // 같은 호출의 replace_all 이 옮긴 글 안의 글을 고치면 옮긴 글에도 같은 바꿈을 넣는다(따로 제안하지 않음 — 독립 검증 D-1)
+  const moved = TEXTS[5].slice(cut + 3); const word = [...moved].slice(0, 2).join('');
+  const both = prepareOps(doc, parseOps([{ op: 'replace', at: refs[5], find: ' — ', with: '\n' }, { op: 'replace_all', find: word, with: '바뀜', at: refs[5] }]).ok, { textRanges: true });
+  assert.deepEqual(both.errors, []);
+  const movedNow = paras(both)[0][0].paragraphs.find((e) => e.near === 5).text;
+  assert.equal(movedNow, moved.split(word).join('바뀜'), '옮긴 글에 replace_all 이 들어갔다');
+  // 문단 안 줄바꿈(⏎)만 넣는 부분 바꿈은 문단을 나누지 않는다(그 문단의 바꿈 제안 — 변경 추적)
+  const soft = prep([{ op: 'replace', at: refs[5], find: ' — ', with: ' ⏎ ' }]);
+  assert.deepEqual(inputs(soft).map((x) => [x.type, x.ref]), [['replace', refs[5]]]);
+  // 서식을 함께 주는 부분 바꿈은 예전처럼 같은 문단 안 줄 나눔(알림)
+  const rich = prep([{ op: 'replace', at: refs[5], find: ' — ', with: '\n', format: { char: { bold: true } } }]);
+  assert.deepEqual(inputs(rich).map((x) => [x.type, x.ref, x.replace]), [['replace', refs[5], '\n']]);
+  assert.ok(rich.notes.some((n) => /줄 나눔\(같은 문단\)/.test(n.note)));
   // 줄바꿈 없는 문단 바꿈은 예전 그대로(문단마다의 바꿈 제안 — 변경 추적)
   assert.deepEqual(inputs(prep([{ op: 'replace', at: refs[8], whole: true, with: 'ㅇ 고친 줄' }])).map((x) => [x.type, x.ref, x.find, x.replace]), [['replace', refs[8], TEXTS[8], 'ㅇ 고친 줄']]);
 
@@ -377,7 +399,8 @@ test('임시 서버: 서식 문서의 내용 칸 — 요청 내용·읽기에 �
   const brief = json(await v2.call('task'));
   assert.equal(brief.request_id, r1.rid); assert.equal(brief.surface, 'v3');
   assert.ok(brief.context.includes(`▦ ${key} 표 4×4`), brief.context);
-  assert.ok(brief.context.includes(`"안건 및\n회의내용"\t"${TEXTS.join('\n')}"\t\t\n`), brief.context);
+  // 2026-12-20 머리 칸 「안건 및⏎회의내용」은 한 문단 안 줄바꿈 → ⏎(인용 없음), 내용 칸의 문단 9개는 인용한 칸 안 줄바꿈
+  assert.ok(brief.context.includes(`안건 및 ⏎ 회의내용\t"${TEXTS.join('\n')}"\t\t\n`), brief.context);
   for (let i = 0; i < 9; i++) assert.ok(brief.context.includes(`[${refs[i]}] (표 셀) ${TEXTS[i]}`), `칸 문단 ${i} 의 주소 줄`);
   assert.ok(brief.context.includes(`"${FORM_SIGN.join('\n')}"\t\t\t\n`), '문단 둘인 칸은 칸 안 줄바꿈(인용)');
 

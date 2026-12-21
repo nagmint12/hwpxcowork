@@ -7,6 +7,7 @@
 import { EngineError, quote, someOf } from '../errors.js';
 import { tableGeometry, readBorderFill } from '../table-edit.js';
 import { extractTableLook } from './table-look.js';
+import { cellShownText } from '../table.js';
 
 const fail = (msg) => { throw new EngineError('TABLE_DIAGRAM', msg); };
 const SIDES = ['top', 'bottom', 'left', 'right'];
@@ -74,8 +75,9 @@ const lineKey = (v) => { const s = String(v || 'NONE').trim(); if (/^NONE\b/u.te
 export function diagramOf(doc, key, { roleNames = [] } = {}) {
   const look = extractTableLook(doc, key, { kind: 'fixed', roleNames });
   const { t } = doc._tableTarget(key);
-  const pub = doc.tables().find((x) => x.key === t.key) || { cells: [] };
-  const textAt = new Map(pub.cells.map((c) => [`${c.row},${c.col}`, String(c.text || '').replace(/\s+$/u, '')]));
+  const pub = doc.tables({ cellTexts: true }).find((x) => x.key === t.key) || { cells: [] };
+  // [hwpx-cowork] 2026-12-20 상자 글: 칸 안 문단 경계 = '\n', 문단 안 줄바꿈 = ⏎(engine/table.js cellShownText — 다시 그릴 때 table {diagram} 이 같은 뜻으로 받는다)
+  const textAt = new Map(pub.cells.map((c) => [`${c.row},${c.col}`, cellShownText(c).replace(/\s+$/u, '')]));
   const spans = new Map(pub.cells.map((c) => [`${c.row},${c.col}`, [c.rowSpan || 1, c.colSpan || 1]]));
   const R = look.rows, C = look.cols;
   // 가장 흔한 상자 선을 기본 선으로(상자마다 되풀이하지 않게)
@@ -209,7 +211,7 @@ export function diagramTable(spec, { where = 'diagram' } = {}) {
       if (owner[r][c] >= 0) fail(`${w}.at ${b.at}: boxes[${owner[r][c]}] ${boxes[owner[r][c]].at} 와 칸 r${r}c${c} 에서 겹칩니다 — 상자는 겹치지 않게`);
       owner[r][c] = i;
     }
-    if (b.text != null && typeof b.text !== 'string' && typeof b.text !== 'number') fail(`${w}.text: 글(문자열)입니다 — 여러 줄은 \\n 으로(받은 ${quote(JSON.stringify(b.text))})`);
+    if (b.text != null && typeof b.text !== 'string' && typeof b.text !== 'number') fail(`${w}.text: 글(문자열)입니다 — 칸 안 문단은 \\n, 문단 안 줄바꿈은 ⏎ 로(받은 ${quote(JSON.stringify(b.text))})`);
     if (b.style != null && typeof b.style !== 'string') fail(`${w}.style: 스타일 이름(문자열)입니다(받은 ${quote(JSON.stringify(b.style))})`);
     for (const k of ['char', 'paragraph', 'lines']) if (b[k] != null && (typeof b[k] !== 'object' || Array.isArray(b[k]))) fail(`${w}.${k}: {…} 꼴입니다(받은 ${quote(JSON.stringify(b[k]))})`);
     const text = String(b.text ?? '');

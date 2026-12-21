@@ -140,11 +140,12 @@ export const NewDocDialog = {
       </div>
       <input ref="inp" v-model="name" maxlength="100" placeholder="문서 이름" aria-label="문서 이름" data-testid="folder-name" @keyup.enter="submit"/>
       <div class="nd-style" v-if="kind === 'hwpx' && styleView" data-testid="newdoc-style">
-        <label class="nd-style-row"><span class="nd-style-label" title="새 문서의 스타일 목록 — 글꼴은 그 목록의 바탕글. 기본은 문서를 연 뒤 [문서 작업] → [새 문서 기본 스타일]에서 정합니다">스타일</span>
-          <select v-model="style" data-testid="newdoc-style-select" aria-label="새 문서 스타일 목록" :title="choiceName(styleView, style)">
+        <label class="nd-style-row"><span class="nd-style-label" title="새 문서를 시작할 기관 서식 — 표준서식·내 기본·서버 기본(스타일 목록) 또는 만든 기관 서식(그 서식의 스타일·용지로 빈 문서를 만들고 이 문서에 지정). 기본 스타일 목록은 문서를 연 뒤 [문서 작업] → [새 문서 기본 스타일]에서 정합니다">기관 서식</span>
+          <select v-model="style" data-testid="newdoc-style-select" aria-label="새 문서 기관 서식" :title="pickName">
             <option v-for="k in styleChoices" :key="k" :value="k">{{ choiceName(styleView, k) }}</option>
+            <optgroup v-if="bundles.length" label="만든 기관 서식"><option v-for="b in bundles" :key="b.id" :value="'skill:' + b.id" :data-bundle="b.id">{{ b.name }}</option></optgroup>
           </select></label>
-        <span class="nd-style-sum" data-testid="newdoc-style-sum">{{ styleSummary(style === 'standard' ? styleView.standard : styleView[style]) }}</span>
+        <span class="nd-style-sum" data-testid="newdoc-style-sum">{{ pickSummary }}</span>
       </div>
       <div class="err" v-if="error">{{ error }}</div>
       <div class="row end"><span class="spacer"></span><button class="small" @click="$emit('close')">취소</button>
@@ -155,7 +156,16 @@ export const NewDocDialog = {
     const kind = ref(props.kinds.some((k) => k.kind === saved) ? saved : props.kinds[0]?.kind || 'hwpx');
     const name = ref(props.value); const inp = ref(null); const busy = ref(false); const error = ref('');
     const styleView = ref(null); const style = ref(null);
-    const styleChoices = computed(() => ['mine', 'server', 'standard'].filter((k) => k === 'standard' || styleView.value?.[k]));
+    // [hwpx-cowork] 2026-12-20 표준서식도 서식묶음 하나 — 차례: 표준서식 · 내 기본 · 서버 기본 · 만든 서식묶음(서버 view.bundles → style 'skill:<id>')
+    const styleChoices = computed(() => ['standard', 'mine', 'server'].filter((k) => k === 'standard' || styleView.value?.[k]));
+    const bundles = computed(() => (Array.isArray(styleView.value?.bundles) ? styleView.value.bundles : []).filter((b) => b && b.id && b.name));
+    const pickedBundle = computed(() => (String(style.value || '').startsWith('skill:') ? bundles.value.find((b) => 'skill:' + b.id === style.value) || null : null));
+    const pickName = computed(() => (pickedBundle.value ? '기관 서식 「' + pickedBundle.value.name + '」' : choiceName(styleView.value, style.value)));
+    const pickSummary = computed(() => {
+      const b = pickedBundle.value;
+      if (b) return [b.version ? '최신 ' + b.version + '판' : '', '그 서식의 스타일·용지로 빈 문서를 만들고 기관 서식으로 지정', b.description || ''].filter(Boolean).join(' · ');
+      return styleSummary(style.value === 'standard' ? styleView.value?.standard : styleView.value?.[style.value]);
+    });
     onMounted(() => {
       inp.value?.focus(); inp.value?.select();
       // 새 문서 기본 스타일 목록 — 읽지 못하면 고르기 없이 전처럼(서버가 내 기본 → 서버 기본 → 표준서식으로 정한다)
@@ -170,7 +180,7 @@ export const NewDocDialog = {
         emit('close');
       } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
     }
-    return { kind, name, inp, busy, error, submit, fileIcon, styleView, style, styleChoices, styleSummary, choiceName };
+    return { kind, name, inp, busy, error, submit, fileIcon, styleView, style, styleChoices, styleSummary, choiceName, bundles, pickName, pickSummary };
   },
 };
 

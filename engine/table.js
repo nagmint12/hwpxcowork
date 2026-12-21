@@ -7,6 +7,35 @@ import { attrs, escapeAttr } from './xmlscan.js';
 const int = (v, d = 0) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
 
 /**
+ * [hwpx-cowork] 2026-12-20 읽기 보기의 칸 글(사용자 결정): 칸 안 문단 경계 = '\n', 문단 안 줄바꿈(hp:lineBreak) = ' ⏎ '(본문 보기와 같은 표지).
+ * 쓰기도 같은 뜻이다 — 새 표 rows·줄 넣기 values 의 '\n' = 칸 안 문단 나눔, ⏎ = 문단 안 줄바꿈(server/mcp2/ops.js viewBreaks 'cell' 이 ⏎ 를 줄 구분자로 바꾼다).
+ * cell = doc.tables() 의 칸({ texts?, text }) — texts(문단마다의 글)가 없으면 text 그대로(예전 꼴)
+ */
+export function cellShownText(cell) {
+  if (!Array.isArray(cell?.texts)) return String(cell?.text ?? '');
+  return cell.texts.map((t) => String(t ?? '').replace(/[ \t]*\n[ \t]*/g, ' ⏎ ')).join('\n');
+}
+
+/**
+ * [hwpx-cowork] 2026-12-21 쓰는 칸 글의 뜻(사용자 결정 — 엔진·REST 도 MCP 와 같은 뜻): '\n'(과 문단 구분자) = 칸 안 문단 나눔,
+ * 줄 구분자(LINE_SEP) = 문단 안 줄바꿈(hp:lineBreak — engine/xmlscan.js hpInlineXml 이 쓴다). 12-20 까지는 '\n' = 문단 안 줄바꿈, 문단 구분자 = 칸 안 문단이었다 —
+ * 그때 저장된 표 제안은 서버가 문서를 처음 열 때 한 번 옮긴다(server/service.js _migrateCellBreaks · 아래 legacyCellText).
+ * 새 표(tableXml)·줄·칸 넣기(table-edit.js blankCell)·열 너비 어림(columnWidths)이 함께 쓴다 — 칸 글을 문단으로 가르는 새 길도 이것을 거친다
+ */
+export const PARA_SEP = String.fromCharCode(0x2029);
+export const LINE_SEP = String.fromCharCode(0x2028);
+const CELL_PARA_SPLIT = new RegExp(`[\\n${PARA_SEP}]`);
+const CELL_LINE_SPLIT = new RegExp(`[\\n${PARA_SEP}${LINE_SEP}]`);
+/** 칸 글 → 칸 안 문단마다의 글(문단 안 줄바꿈은 줄 구분자로 남는다) */
+export function cellParagraphs(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n').split(CELL_PARA_SPLIT);
+}
+/** 12-20 까지의 뜻으로 적힌 칸 글('\n' = 문단 안 줄바꿈, 문단 구분자 = 칸 안 문단) → 지금 뜻('\n' = 칸 안 문단, 줄 구분자 = 문단 안 줄바꿈) */
+export function legacyCellText(text) {
+  return typeof text !== 'string' ? text : text.replace(/\r\n?/g, '\n').replaceAll('\n', LINE_SEP).replaceAll(PARA_SEP, '\n');
+}
+
+/**
  * 구역의 표 목록(문서 순서, 셀 안의 중첩 표 포함)과 문단 → 셀/캡션 연결.
  * 표를 직접 품은 문단(가장 가까운 hp:p)이 표의 주인이고 key = `${주인 ref}#t${주인 안 순번}`.
  * @returns {{ tables: object[], cellOf: Map<object, object>, captionOf: Map<object, object> }}
@@ -152,7 +181,7 @@ function lineEm(s) { let w = 0; for (const ch of s) w += ch === ' ' ? 0.5 : ch.c
 export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000 } = {}) {
   const nCols = Math.max(...rows.map((r) => r.length));
   const want = Array.from({ length: nCols }, (_, c) => {
-    const longest = Math.max(0, ...rows.flatMap((r) => String(r[c] ?? '').split('\n').map(lineEm)));
+    const longest = Math.max(0, ...rows.flatMap((r) => String(r[c] ?? '').split(CELL_LINE_SPLIT).map(lineEm)));   // [hwpx-cowork] 2026-12-21 칸 안 문단·문단 안 줄바꿈(줄 구분자) 모두 한 줄씩
     return Math.max(minCol, Math.ceil(longest * em) + pad);
   });
   const sum = want.reduce((a, b) => a + b, 0);
@@ -175,7 +204,7 @@ export function columnWidths(rows, total, { em = 1000, minCol = 2400, pad = 1000
 /**
  * 새 표 XML(hp:tbl 하나). 모양 값은 style 에서 받는다.
  * @param {object} o { id, zOrder, rows: string[][], headerRows, width, style, textXml(글 → 인라인 XML), numbering('TABLE'|'NONE'), captionXml(hp:caption 요소 | '') }
- *   style: { tblAttrs: Map, pos, outMargin, inMargin, em(칸 글자 크기), cell(r, c, nRows, nCols, headerRows, { numeric }) → { borderFill, paraPr, styleId, charPr, vertAlign, margin, height, hasMargin } }
+ *   style: { tblAttrs: Map, pos, outMargin, inMargin, em(칸 글자 크기), cell(r, c, nRows, nCols, headerRows, { numeric }) → { borderFill, paraPr, styleId, charPr, vertAlign, margin, height, hasMargin, colPr?, colCharPr? } }
  * 열 너비는 글 길이에 맞춘다(columnWidths). 캡션은 한글 순서대로 outMargin 과 inMargin 사이.
  */
 function scaleWidths(ws, width) {
@@ -197,9 +226,11 @@ export function tableXml({ id, zOrder, rows, headerRows, width, style, textXml, 
       const s = style.cell(r, c, nRows, nCols, headerRows, { numeric: numeric[c] });
       const text = rows[r][c] == null ? '' : String(rows[r][c]);
       rowH = Math.max(rowH, s.height);
-      // [hwpx-cowork] 2026-12-15 칸 글의 U+2029(문단 구분자) = 칸 안 문단 나눔(server/mcp2/ops.js viewBreaks — 보기 표지 ¶) — 문단마다 같은 모양
+      // [hwpx-cowork] 2026-12-21 칸 글의 '\n'(과 문단 구분자) = 칸 안 문단 나눔 — 문단마다 같은 모양, 줄 구분자 = 문단 안 줄바꿈(textXml — cellParagraphs)
       const runOf = (t) => (t ? `<hp:run charPrIDRef="${s.charPr}"><hp:t>${textXml(t)}</hp:t></hp:run>` : `<hp:run charPrIDRef="${s.charPr}"/>`);
-      const paras = text.split('\u2029').map((t) => `<hp:p id="0" paraPrIDRef="${s.paraPr}" styleIDRef="${s.styleId}" pageBreak="0" columnBreak="0" merged="0">${runOf(t)}</hp:p>`).join('');
+      // [hwpx-cowork] 2026-12-20 S3 본보기 칸의 단 정의(s.colPr — hp:ctrl>hp:colPr)는 칸 첫 문단 머리의 제 run 에(한/글·편집기 꼴 — engine/table-edit.js 칸 다시 짓기와 같게)
+      const colHead = s.colPr ? `<hp:run charPrIDRef="${s.colCharPr ?? s.charPr}">${s.colPr}</hp:run>` : '';
+      const paras = cellParagraphs(text).map((t, i) => `<hp:p id="0" paraPrIDRef="${s.paraPr}" styleIDRef="${s.styleId}" pageBreak="0" columnBreak="0" merged="0">${i === 0 ? colHead : ''}${runOf(t)}</hp:p>`).join('');
       tcs.push(`<hp:tc name="" header="${r < headerRows ? 1 : 0}" hasMargin="${s.hasMargin}" protect="0" editable="0" dirty="0" borderFillIDRef="${s.borderFill}">`
         + `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="${s.vertAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">`
         + `${paras}</hp:subList>`

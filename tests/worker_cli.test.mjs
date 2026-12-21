@@ -22,7 +22,8 @@ test('ChatGPT 로그인 실행기는 API 키 없이 선택하고 API 제공자 �
   assert.equal(parseWorkerArgs(['--provider', 'codex'], { HWPX_COWORK_TOKEN: 't', HWPX_COWORK_CODEX_MODEL: 'my-model' }).model, 'my-model');
   assert.throws(() => parseWorkerArgs(['--provider', 'codex'], {}), /HWPX_COWORK_TOKEN/);
   assert.throws(() => parseWorkerArgs(['--provider', 'codex', '--codex-command'], env), /값/);
-  assert.throws(() => parseWorkerArgs(['--provider', 'openai'], { HWPX_COWORK_TOKEN: 't' }), /--model/);
+  assert.throws(() => parseWorkerArgs(['--provider', 'openai'], { HWPX_COWORK_TOKEN: 't' }), /OPENAI_API_KEY/);
+  assert.equal(parseWorkerArgs(['--provider', 'openai'], { HWPX_COWORK_TOKEN: 't', OPENAI_API_KEY: 'k' }).model, undefined, '2026-12-21 API 도 --model 없이 — 웹 목록에서 고른다');
   assert.equal(parseWorkerArgs(['--provider', 'chatgpt', '--model', 'api-model'], env).provider, 'openai');
 });
 

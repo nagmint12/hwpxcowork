@@ -79,6 +79,24 @@ export class Section {
     this.paras = next.paras;
     this.bodyParas = next.bodyParas;
     this._shape = next.shape;
+    this._shared = next.fresh ? null : next.shared;   // [hwpx-cowork] 2026-12-21 E-perf C5 — 전체 읽기 = 이 구역만의 새 기록 · 부분 = 함께 쓰는 앞쪽 경계(아래 shared)
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-21 E-perf C5 — 같은 글의 구역을 다시 읽지 않고 읽은 상태(토큰·기록)를 함께 쓰는 새 구역 객체(engine/doc-share.js shareDocSync — 예시 사본).
+   * 예시 끼우기 반영 하나가 30쪽 예시(본문 560만 자)의 사본을 둘(fill 의 op 사본 · 조각 사본) 처음부터 다시 읽어 반영 시간의 43%(Section.load)를 썼다.
+   * 함께 쓰는 동안(_shared = { paras, tokens } — 앞에서부터 이 수만큼의 기록·토큰은 다른 객체와 함께 쓸 수 있다, 두 객체 모두에 표시) 부분 다시 읽기는 옮길 뒤쪽 가운데
+   * 함께 쓰는 것만 사본으로 떠서 옮긴다(제자리에서 옮기면 다른 객체의 기록이 바뀐다 — cloneTail, 검증 모드 verifyTail 과 같은 사본 뜨기). 앞쪽 기록은 부분 다시 읽기가
+   * 고치지 않으므로 그대로 함께 쓰고, 사본으로 뜬 뒤쪽·새로 읽은 기록은 이 객체의 것이 된다(경계가 앞으로 줄어든다). 전체 다시 읽기를 하면 그 객체는 제 기록만 갖는다.
+   * 결과(xml·기록 값)는 같은 글을 새로 읽은 구역과 같다 — 기록은 부분 다시 읽기 = 전체 다시 읽기(HWPX_SECTION_VERIFY)인 상태만 함께 쓴다
+   */
+  static shared(src) {
+    const s = Object.create(Section.prototype);
+    s.index = src.index; s.xml = src.xml; s.tokens = src.tokens; s.paras = src.paras; s.bodyParas = src.bodyParas; s._shape = src._shape;
+    s.loadSeq = 1; s.stamp = ++loadStamp;
+    s._shared = { paras: src.paras.length, tokens: src.tokens.length };
+    src._shared = { paras: src.paras.length, tokens: src.tokens.length };
+    return s;
   }
 
   /** 전체 읽기 → { tokens, paras, bodyParas, shape } (this 는 건드리지 않는다) */
@@ -86,7 +104,7 @@ export class Section {
     const b = builder(xml, this.index, scan(xml), 0, 0);
     b._run(0, b.tokens.length, [], null);
     sectionLoadStats.full++;
-    return { tokens: b.tokens, paras: b.paras, bodyParas: b.bodyParas, shape: b._shapeOut };
+    return { tokens: b.tokens, paras: b.paras, bodyParas: b.bodyParas, shape: b._shapeOut, fresh: true };
   }
 
   /** 예전 이름(전체 읽기를 this 에) */
@@ -102,7 +120,7 @@ export class Section {
     if (typeof xml !== 'string' || typeof old !== 'string') return why('type');
     if (!shape || !shape.uniform || shape.bodyFrames == null || !shape.root || shape.root.close == null || shape.index !== this.index) return why('shape');
     // 같은 XML(서식 되돌리기 등): 값이 같은 상태를 새 배열로(전체 다시 읽기도 값이 같은 새 객체를 만든다)
-    if (xml === old) { sectionLoadStats.partial++; return { tokens: this.tokens.slice(), paras: this.paras.slice(), bodyParas: this.bodyParas.slice(), shape }; }
+    if (xml === old) { sectionLoadStats.partial++; return { tokens: this.tokens.slice(), paras: this.paras.slice(), bodyParas: this.bodyParas.slice(), shape, shared: this._shared }; }
     const n0 = old.length, n1 = xml.length;
     // 같은 앞부분은 그 자리를 품은 옛 토큰의 시작까지 줄인다(뒤 태그와 첫 글자가 같으면 — 예: '</hs:sec>' 앞에 '<hp:p' 넣기 — 다름이 태그 안에서 시작해 뿌리 태그를 품게 된다)
     let P = commonPrefix(old, xml);
@@ -160,7 +178,16 @@ export class Section {
     const bd = bld.bodyParas.length - (i0 <= i1 ? i1 - i0 + 1 : 0);
     let tailTok = ot.slice(ib); let tailParas = this.paras.slice(paraEnd);
     let tailBody = body.slice(i0 <= i1 ? i1 + 1 : i0);
-    if (VERIFY) ({ tailTok, tailParas, tailBody } = verifyTail(tailTok, tailParas, tailBody));
+    // [hwpx-cowork] 2026-12-21 E-perf C5 — 다른 구역 객체와 기록을 함께 쓰면(Section.shared) 뒤쪽은 사본을 옮긴다(옮길 것이 있을 때만). 옛 기록은 다른 객체가 계속 쓰므로
+    // 검증 모드에서도 옛 기록 읽기 표시(poison)를 하지 않는다 — 결과 견주기(verifyPartial)는 그대로 한다
+    const sh = this._shared; let shared = sh;
+    if (sh && (d || td || idd || bd)) {
+      // 옮길 뒤쪽 가운데 함께 쓰는 것(옛 번호가 경계 앞)만 — 경계는 본문 기록 경계라 사본과 남는 것 사이에 부모·자식이 걸치지 않는다
+      const np = VERIFY ? tailParas.length : Math.max(0, Math.min(tailParas.length, sh.paras - paraEnd));
+      const nt = VERIFY ? tailTok.length : Math.max(0, Math.min(tailTok.length, sh.tokens - ib));
+      if (np || nt) ({ tailTok, tailParas, tailBody } = cloneTail(tailTok, tailParas, tailBody, np, nt));
+      shared = { paras: Math.min(sh.paras, paraStart), tokens: Math.min(sh.tokens, ia) };   // 뒤쪽은 모두 이 객체의 것이 됐다
+    } else if (VERIFY) ({ tailTok, tailParas, tailBody } = verifyTail(tailTok, tailParas, tailBody));
     shiftTokens(tailTok, d);
     shiftParas(tailParas, d, td, idd, bd, this.index);
     const next = {
@@ -168,6 +195,7 @@ export class Section {
       paras: this.paras.slice(0, paraStart).concat(bld.paras, tailParas),
       bodyParas: body.slice(0, i0).concat(bld.bodyParas, tailBody),
       shape: { ...shape, root: { open: shape.root.open, close: shape.root.close + td }, contTail: (i0 <= i1 ? i1 + 1 : i0) >= body.length ? !!bld._contEnd : shape.contTail },
+      shared,
     };
     if (VERIFY) verifyPartial(this, xml, next);
     return next;
@@ -730,10 +758,18 @@ function poison(obj, keys) {
       set(x) { v = x; } });
   }
 }
-function verifyTail(tailTok, tailParas, tailBody) {
-  const tok = tailTok.map((t) => ({ ...t }));
+// [hwpx-cowork] 2026-12-21 E-perf C5 — 뒤쪽 기록·토큰의 사본(안쪽 참조 — run·hp:t·줄 정보·member·부호의 objects/attach/marks·부모/자식 — 를 사본끼리 잇는다).
+// 검증 모드(verifyTail)와 기록을 함께 쓰는 구역(Section.shared)의 부분 다시 읽기가 쓴다 — 옛 객체는 건드리지 않는다
+// [hwpx-cowork] 2026-12-21 토큰 사본 — xmlscan.js walk 가 만드는 꼴(태그 = type·name·start·end·attrStart·attrEnd, 글·그 밖 = type·start·end)은 글자 그대로 짓는다
+// (펼치기 { ...t } 는 13만 토큰에 40ms — 첫 부분 다시 읽기 시간의 절반이었다). 다른 꼴(CDATA 등)은 펼친다
+const cloneToken = (t) => (t.cdata !== undefined ? { ...t }
+  : t.attrStart !== undefined ? { type: t.type, name: t.name, start: t.start, end: t.end, attrStart: t.attrStart, attrEnd: t.attrEnd }
+  : t.name === undefined ? { type: t.type, start: t.start, end: t.end } : { ...t });
+function cloneTail(tailTok, tailParas, tailBody, np = tailParas.length, nt = tailTok.length) {
+  const tok = tailTok.map((t, i) => (i < nt ? cloneToken(t) : t));   // [hwpx-cowork] 2026-12-21 앞 np 기록·nt 토큰만 사본(나머지는 이미 이 객체의 것)
   const map = new Map();
-  const paras = tailParas.map((p) => {
+  const paras = tailParas.map((p, i) => {
+    if (i >= np) return p;
     const rm = new Map(p.runs.map((r) => [r, { ...r }])); const tm = new Map(p.ts.map((t) => [t, { ...t, run: rm.get(t.run) ?? t.run }]));
     const lm = new Map(); const ls = (x) => { if (!x) return x; if (!lm.has(x)) lm.set(x, { ...x }); return lm.get(x); };
     const am = new Map(p.anchors.map((a) => [a, { ...a, t: tm.get(a.t) ?? a.t, run: rm.get(a.run) ?? a.run }]));
@@ -749,7 +785,11 @@ function verifyTail(tailTok, tailParas, tailBody) {
     if (p.members) q.members = p.members.map((m) => ({ ...m, lineseg: ls(m.lineseg) }));
     map.set(p, q); return q;
   });
-  for (const q of paras) { q.parent = q.parent ? (map.get(q.parent) ?? q.parent) : null; q.children = q.children.map((c) => map.get(c) ?? c); }
+  for (const [i, q] of paras.entries()) { if (i >= np) break; q.parent = q.parent ? (map.get(q.parent) ?? q.parent) : null; q.children = q.children.map((c) => map.get(c) ?? c); }
+  return { tailTok: tok, tailParas: paras, tailBody: tailBody.map((p) => map.get(p) ?? p) };
+}
+function verifyTail(tailTok, tailParas, tailBody) {
+  const out = cloneTail(tailTok, tailParas, tailBody);
   // 옛 객체: 값은 그대로(예전처럼 옛 자리), 다시 읽은 뒤의 읽기는 staleReads 에
   for (const t of tailTok) poison(t, POS_KEYS.token);
   for (const p of tailParas) {
@@ -761,7 +801,7 @@ function verifyTail(tailTok, tailParas, tailBody) {
     for (const c of p.chars) { poison(c, POS_KEYS.char); poison(c.raw, ['0', '1']); }
     for (const a of p.anchors) poison(a, POS_KEYS.anchor);
   }
-  return { tailTok: tok, tailParas: paras, tailBody: tailBody.map((p) => map.get(p)) };
+  return out;
 }
 
 /** 상태를 견줄 수 있는 글로(객체 참조는 번호로, 키는 차례대로) */

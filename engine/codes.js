@@ -16,10 +16,11 @@ import { Section, kidKind } from './section.js';
 import { controlChildren } from './section-controls.js';
 export { controlChildren, controlRemovalSpans } from './section-controls.js';
 import { EngineError, quote, someOf, withWhere } from './errors.js';
-import { escapeAttr, escapeText, decodeEntities } from './xmlscan.js';
-import { applyEdits, codeEditHelpers } from './doc.js';
+import { escapeAttr, escapeText, escapeTextTabs, decodeEntities } from './xmlscan.js';
+import { applyEdits, codeEditHelpers, reidentifyImportedContent } from './doc.js';
 import { formattingTransaction, applyInsertedFormatting } from './formatting.js';
 import { MM } from './picture.js';
+import { effectivePageCodes } from './agency/page-codes.js';   // [hwpx-cowork] 2026-12-20 H1 새 머리말의 본보기 = 그 자리에 유효한 같은 쪽 머리말
 
 const { ctrlInsertEdit, ctrlPointBefore, ctrlPointAfter, inlineInsertEdit, runStartEdit, codeRemoveEdit, dropLineseg } = codeEditHelpers;
 const fail = (message, code = 'CODE_SPEC') => new EngineError(code, message);
@@ -407,6 +408,13 @@ export function insertCode(doc, ref, spec, onChildrenInserted = null) {
   const { sec, p } = doc.resolve(ref);
   editableCodeHost(p);
   const parts = codeParts(doc, spec, { section: sec.index });
+  // [hwpx-cowork] 2026-12-20 H1 새 머리말·꼬리말 글은 그 자리에 유효한 같은 쪽 머리말의 꼴로(headerTemplate) — 본보기가 없거나 개체가 든 본보기면 예전 길
+  let like = null;
+  if ((spec.kind === 'header' || spec.kind === 'footer') && !parts.items?.some((x) => x.runs || x.style)) {
+    // [hwpx-cowork] 2026-12-21 S5 표·그림이 든 본보기도 — 개체 번호(id·instid·누름틀 id)를 새로 매겨 옮긴다. 새 머리말 부호(parts.begin)의 id 와도 겹치지 않게 함께 센다
+    like = headerTemplate(doc, sec, p, spec, slotLines(spec), parts.begin);
+    if (like?.inner != null) { parts.begin = parts.begin.replace(/(<hp:subList\b[^>]*>)[\s\S]*(<\/hp:subList>)/, (m, o, c) => `${o}${like.inner}${c}`); parts.items = Array.from({ length: like.count }, () => ({ runs: null })); }
+  }
   const fc = Section.visibleChars(p, 'final');
   const text = Section.text(p, 'final');
   let range = null;
@@ -456,7 +464,10 @@ export function insertCode(doc, ref, spec, onChildrenInserted = null) {
     const pos = edits[0].pos ?? edits[0].start;
     onChildrenInserted(p.children.filter(c => kidKind(c) === 'n' && c.start < pos).length, parts.items.length);
   }
-  return { ref, kind: spec.kind, label: `${KIND_KO[spec.kind]} 넣기` };
+  // [hwpx-cowork] 2026-12-21 S5 본보기에 표·그림이 들었으면 그 사실도 · 본보기를 쓰지 못한 까닭(글 자리 없는 로고 머리말 등)은 영수증 사실 한 줄로
+  const likeNote = like?.inner != null ? `꼴은 그 자리에 이어지던 ${KIND_KO[spec.kind]}(${like.from} 의 부호)를 본떴다 — 글 자리만 새 글${like.objects ? '(표·그림은 개체 번호를 새로 매겨 그대로 옮김)' : ''}`
+    : like?.skip ? `그 자리에 이어지던 ${KIND_KO[spec.kind]}(${like.from} 의 부호)는 ${like.skip} 본뜨지 않았다 — 새 ${KIND_KO[spec.kind]}은 '머리말' 스타일 문단` : null;
+  return { ref, kind: spec.kind, label: `${KIND_KO[spec.kind]} 넣기`, ...(likeNote ? { note: likeNote } : {}) };
 }
 // [hwpx-cowork] 2026-12-13 문단마다 하나만 두는 부호 — 이미 있는 문단에 넣으라면 그 부호를 넣은 값으로 고친다(e3pdf-cc-2)
 const ONE_PER_PARAGRAPH = ['columns', 'title_mark'];
@@ -494,6 +505,187 @@ function applyRuns(doc, ref, items, kind, id) {
 }
 /** 문단 ref 에 부호 여럿(차례대로) → [{ ref, kind, label }] */
 export function insertCodes(doc, ref, specs) { return (specs || []).map((spec) => insertCode(doc, ref, spec)); }
+
+// ───────── 머리말·꼬리말 글 자리(꼴은 그 머리말 것) ─────────
+// [hwpx-cowork] 2026-12-20 H1 — 머리말·꼬리말의 글 고치기(update {text}·스타일·runs 없는 paragraphs)는 글 자리만 바꾼다(문단 모양·스타일·글자 모양·개체는 그 머리말 것).
+// 실제 AI 재시험 18(시행지침 서식): 예시의 홀수 쪽 머리말은 오른쪽 맞춤·오른쪽 여백·흰 9pt 글(paraPr 591·charPr 664~666)로 바탕쪽의 회색 탭 그림 안에
+// 찍히는데, 작성 AI 가 예시 범위를 옮기고 fill {op:'code', action:'update', code, text:'Ⅰ. …'} 로 글만 바꾸자 서버가 안 문단을 '머리말' 스타일 새 문단으로
+// 다시 써서(paraPr·스타일·글자 모양을 버림) 장 이름이 왼쪽 위 검은 작은 글로 찍히고 탭은 비었다(12-19 2차 평가부터). 수치·꼴은 AI 가 내지 않고 예시에서
+// 옮긴다(사용자 규칙) — 본문 fill 과 같은 길로 머리말도 '옮기고 글만 바꾼다'.
+//  · 글 자리 = 머리말 안 문단(표 칸·글상자 안 문단 포함) 가운데 개체·부호 없이 글만 든 문단의 글이 있는 것(차례대로). 없으면 글만 든 빈 안 문단 하나.
+//  · 줄 i → 자리 i. 줄이 더 많으면 마지막 자리에(본문 쪽 안 문단이면 그 꼴의 문단을 더 · 칸 안이면 줄바꿈), 자리가 더 많으면 남는 안 문단은 지우고(칸 안이면 비움).
+//  · 새 글의 글자 모양 = 옛 글과 같은 앞·뒤 글자는 그 글자 것, 바뀐 가운데는 옛 가운데의 같은 차례 글자 것(넘치면 마지막 것).
+//  · 자리를 못 집으면(글이 부호·개체와 한 문단에 섞인 머리말 등) null — 예전 길(안 문단을 새로 쓴다).
+const visibleKids = (q) => (q.children || []).filter((c) => !c.hidden && !c.alt && !c.memo);
+const plainPara = (q) => !q.members && !q.anchors.length && !visibleKids(q).length;
+/** 옛 글자들(visibleChars) → 새 글(글자 배열)의 글자 모양 id 들 */
+function slotShapes(old, chars, fallback) {
+  const o = old.map((c) => c.ch); const id = old.map((c) => String(c.run?.charPr ?? fallback));
+  let a = 0; while (a < o.length && a < chars.length && o[a] === chars[a]) a++;
+  let b = 0; while (b < o.length - a && b < chars.length - a && o[o.length - 1 - b] === chars[chars.length - 1 - b]) b++;
+  const om = o.length - a - b; const nm = chars.length - a - b;
+  const out = [];
+  for (let i = 0; i < a; i++) out.push(id[i]);
+  for (let j = 0; j < nm; j++) out.push(om > 0 ? id[a + Math.min(j, om - 1)] : a > 0 ? id[a - 1] : o.length ? id[a] : fallback);
+  for (let j = 0; j < b; j++) out.push(id[o.length - b + j]);
+  return out;
+}
+/** 글 자리 문단 q 의 꼴(여는 태그·글자 모양)로 글 text 를 든 문단 XML(줄 정보는 뺀다 — 글이 바뀌었다) */
+function slotParagraphXml(sec, q, text) {
+  const openEnd = sec.xml.indexOf('>', q.start) + 1;
+  const open = sec.xml.slice(q.start, openEnd).replace(/\s*\/>$/, '>');
+  const old = Section.visibleChars(q, 'final');
+  const fallback = String(q.runs[0]?.charPr ?? '0');
+  const chars = Array.from(String(text ?? ''));
+  const ids = slotShapes(old, chars, fallback);
+  const tabs = [...sec.xml.slice(q.start, q.end).matchAll(/<hp:tab\b[^>]*\/>/g)].map((m) => m[0]);   // 원래 탭(너비·채움)을 차례대로 다시 쓴다
+  const groups = [];
+  chars.forEach((ch, i) => { const g = groups.at(-1); if (g && g.id === ids[i]) g.text += ch; else groups.push({ id: ids[i], text: ch }); });
+  const tXmlOf = (s) => s.split('\n').map((line) => escapeTextTabs(line, tabs)).join('<hp:lineBreak/>');
+  const runs = groups.length ? groups.map((g) => `<hp:run charPrIDRef="${escapeAttr(g.id)}"><hp:t>${tXmlOf(g.text)}</hp:t></hp:run>`).join('')
+    : `<hp:run charPrIDRef="${escapeAttr(fallback)}"><hp:t></hp:t></hp:run>`;
+  return `${open}${runs}</hp:p>`;
+}
+/** 머리말·꼬리말 부호 a(문단 p 안)의 글 자리 → { kids(안 문단), slots(글 자리 차례), top(안 문단 집합) } — 자리를 못 집으면 null */
+function headerSlots(sec, p, a) {
+  const kids = p.children.filter((c) => !c.hidden && !c.alt && !c.memo && c.start >= a.innerStart && c.end <= a.elementEnd);
+  const all = []; const walk = (q) => { all.push(q); for (const c of visibleKids(q)) walk(c); };
+  kids.forEach(walk);
+  let slots = all.filter((q) => plainPara(q) && Section.text(q, 'final') !== '');
+  if (!slots.length) { const empty = kids.filter(plainPara); if (empty.length) slots = [empty[0]]; }
+  if (!slots.length) return null;
+  // 글이 부호·개체와 한 문단에 섞인 안 문단(꼬리말의 탭 + 쪽 번호 + 글 등)이 있으면 그 글은 이 길로 옮기지 못한다 — 예전 길
+  if (all.some((q) => !plainPara(q) && Section.visibleChars(q, 'final').some((c) => c.ch.trim() !== ''))) return null;
+  return { kids, slots, top: new Set(kids) };
+}
+/**
+ * 머리말·꼬리말 부호 a(문단 p 안)의 글을 lines(글 자리마다 한 줄)로 — 글 자리만 바꾸는 편집들. 자리를 못 집으면 null, 글이 그대로면 [](바꿀 것 없음)
+ */
+function headerSlotEdits(sec, p, a, lines) {
+  const hs = headerSlots(sec, p, a);
+  if (!hs) return null;
+  const { slots, top } = hs;
+  const m = slots.length; const k = lines.length;
+  if (k === m && slots.every((q, i) => Section.text(q, 'final') === lines[i])) return [];
+  const edits = [];
+  slots.forEach((q, i) => {
+    if (i < k) {
+      const mine = i === m - 1 ? lines.slice(i) : [lines[i]];   // 마지막 자리는 남는 줄을 모두 받는다
+      if (mine.length === 1 && Section.text(q, 'final') === mine[0]) return;   // 글이 같은 자리는 그대로(줄 정보까지)
+      const xml = top.has(q) ? mine.map((t) => slotParagraphXml(sec, q, t)).join('') : slotParagraphXml(sec, q, mine.join('\n'));
+      edits.push({ start: q.start, end: q.end, insert: xml });
+    } else edits.push({ start: q.start, end: q.end, insert: top.has(q) ? '' : slotParagraphXml(sec, q, '') });
+  });
+  return edits;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 H1 문단 p 가 직접 가진 머리말·꼬리말 가운데 글 자리 길로 글을 바꿀 수 있는 것 → [{ k(부호 차례 — '#c<k>'), kind, apply, text(글 자리 글, 자리마다 한 줄) }].
+ * 문서 틀의 예시 답변이 영역 첫 넣기의 fill 에 머리말 글 줄({op:'code', action:'update', code, text})을 싣는 데 쓴다 — 그 줄을 그대로 내면 바뀌는 것이 없다(headerSlotEdits 가 [])
+ */
+export function headerTextSlots(sec, p) {
+  const out = [];
+  for (const e of paragraphCodeList(null, sec, p)) {
+    if (e.kind !== 'header' && e.kind !== 'footer') continue;
+    const hs = headerSlots(sec, p, e.a); if (!hs) continue;
+    const text = hs.slots.map((q) => Section.text(q, 'final')).join('\n');
+    if (!text.trim()) continue;
+    out.push({ k: e.k, kind: e.kind, apply: e.props.apply_to ?? 'BOTH', text });
+  }
+  return out;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 H1 — 새 머리말·꼬리말(insert {text} 또는 스타일·runs 없는 paragraphs)의 본보기: 그 자리에 유효한 같은 종류·같은 적용 쪽의 머리말(문서에서 하나로 정해진다).
+ * 본보기 안이 모두 글만 든 문단(개체·표·부호 없음 — 번호(id)를 새로 매길 것이 없다)이면 그 안 문단의 꼴로 글 자리만 바꾼 안 XML 과 안 문단 수, 아니면 null(예전 길 — '머리말' 스타일 새 문단).
+ * 기관 서식 문서에서는 앞 영역에서 옮긴 예시 머리말이 본보기가 된다 — AI 가 새 장의 머리말을 넣기로 써도 예시의 탭 자리 꼴을 입는다(실제 AI 재시험 18)
+ * [hwpx-cowork] 2026-12-21 S5 — 표·그림·도형(·글 없는 부호)이 든 본보기도 옮긴다: 같은 문서 안에서 옮기므로 그림 파일(binaryItemIDRef)은 같은 항목을
+ *  그대로 가리키고(그 항목이 문서에 있을 때만 — 엔진은 아무도 안 쓰는 그림 파일만 거둔다: removeUnusedBinary), 개체 id·instid·누름틀 id 는 문서 전체(+ reserve)와
+ *  겹치지 않게 새로 매긴다(engine/doc.js reidentifyImportedContent — 예시 범위 넣기와 같은 길). 차트(차트 부분 파일)·OLE·메모·책갈피(이름이 겹친다)·
+ *  처리하지 않은 변경 추적이 든 본보기는 옮기지 않는다(예전 길 + 영수증 까닭). 글 자리가 없는 본보기(표·그림만 — 12-18 샘플 19-2·19-3·30-2 의 로고 머리말)는
+ *  새 글이 비었을 때만 통째로 옮기고, 글을 주면 놓을 자리를 지어내지 않고 예전 길 + 까닭(skip).
+ * → { inner, count(안 문단 수 — 맨 바깥만), from, objects } | { skip(까닭 글), from } | null(본보기 없음 — 예전 길, 까닭 없음)
+ */
+const HEADER_COPY_BLOCK = [
+  [/\bchartIDRef=/, '차트가 들어'],
+  [/<hp:ole\b/, 'OLE 개체가 들어'],
+  [/<hp:fieldBegin\b[^>]*\btype="(?:MEMO|BOOKMARK)"|<hp:bookmark\b/, '메모·책갈피가 들어'],
+  [/<hp:(?:insert|delete)Begin\b/, '처리하지 않은 변경 추적이 들어'],
+];
+/** 맨 바깥 안 문단 수(표 칸 안 문단은 세지 않는다 — /nK 번호는 부호 바로 안 문단만 센다) */
+function topParagraphCount(inner) {
+  let depth = 0; let n = 0;
+  for (const m of inner.matchAll(/<hp:p\b[^>]*?(\/?)>|<\/hp:p>/g)) {
+    if (m[0].startsWith('</')) depth -= 1;
+    else { if (depth === 0) n += 1; if (!m[1]) depth += 1; }
+  }
+  return n;
+}
+/** 옮긴 머리말 안 XML 의 개체·누름틀 번호를 문서(+ reserve — 아직 문서에 없는 새 부호 XML)와 겹치지 않게 새로.
+ *  번호는 2^31 아래에서(한/글 id 처럼 — 위 freshNumbers 와 같은 셈): 한/글 2022 는 2^31 이상인 개체 id 를 열 때 제 번호로 바꿔 저장한다(12-21 숨은 한/글
+ *  실측 — 샘플 19-3 원본의 사각형 id 2147526548 도, 이 길의 예전 판이 매긴 표 id 2942318853 도 다시 저장하면 2^31 아래 번호). 아래 번호의 맨 큰 것 다음 하나는
+ *  비워 둔다(쪽 구성 op header 는 새 머리말 id 를 '문서의 맨 큰 id + 1' 로 매긴다 — engine/page-layout.js). 새 번호가 문서의 번호와 겹치면(2^31 바로 아래까지 찬
+ *  문서) 문서 전체 번호로 다시(reidentifyImportedContent 의 셈 그대로) */
+function renumberCopied(doc, inner, reserve = '') {
+  const target = doc.sections.map((s) => s.xml).join('') + reserve;
+  const taken = new Set(); let top = 0;
+  for (const m of target.matchAll(/\s(?:id|instid|instId|beginIDRef)="(\d{1,10})"/g)) { const n = Number(m[1]); taken.add(n); if (n < 2 ** 31 - 1 && n > top) top = n; }
+  const below = [...taken].filter((n) => n < 2 ** 31 - 1).map((n) => ` id="${n}"`).join('');
+  const out = reidentifyImportedContent(inner, `${below} id="${top + 1}"`);
+  const fresh = [...out.matchAll(/<hp:(?:tbl|pic|rect|line|ellipse|arc|polygon|curve|connectLine|container|equation|chart|ole|textart|fieldBegin)\b[^>]*>/g)]
+    .flatMap((m) => [...m[0].matchAll(/\s(?:id|instid)="(\d+)"/g)].map((x) => Number(x[1])));
+  if (fresh.every((n) => n < 2 ** 31 - 1 && !taken.has(n))) return out;
+  let all = top; for (const n of taken) if (n <= 4294967295 && n > all) all = n;
+  return reidentifyImportedContent(inner, `${target} id="${all + 1}"`);
+}
+function headerTemplate(doc, sec, p, spec, lines, reserve = '') {
+  if (!lines) return null;
+  let host = p; while (host.parent) host = host.parent;
+  const want = `hp:${spec.kind}|${spec.apply_to || 'BOTH'}`;
+  const t = effectivePageCodes(doc, sec.index, host.body ?? 0).get(want);
+  if (!t) return null;
+  const from = `${t.owner.ref}`;
+  const x = t.sec.xml;
+  const open = x.indexOf('>', x.indexOf('<hp:subList', t.anchor.innerStart)) + 1;
+  const close = x.lastIndexOf('</hp:subList>', t.anchor.elementEnd);
+  const whole = x.slice(open, close);
+  const kids = t.owner.children.filter((c) => !c.hidden && !c.alt && !c.memo && c.start >= t.anchor.innerStart && c.end <= t.anchor.elementEnd);
+  const objects = !kids.every(plainPara);   // 개체·표·부호가 든 본보기 — 번호를 새로 매겨 옮긴다
+  if (objects) {
+    const block = HEADER_COPY_BLOCK.find(([re]) => re.test(whole));
+    if (block) return { skip: `${block[1]}`, from };
+    for (const m of whole.matchAll(/\bbinaryItemIDRef="([^"]+)"/g)) if (!doc.binaryItem(m[1])) return { skip: `그림 파일(${m[1]})이 문서에 없어`, from };
+  }
+  const hs = headerSlots(t.sec, t.owner, t.anchor);
+  let inner;
+  if (hs) {
+    const edits = headerSlotEdits(t.sec, t.owner, t.anchor, lines);
+    if (!edits) return null;
+    inner = whole;
+    for (const e of [...edits].sort((a, b) => b.start - a.start)) inner = inner.slice(0, e.start - open) + e.insert + inner.slice(e.end - open);
+  } else {
+    if (!objects) return null;
+    // 글 자리를 집지 못한 본보기 — 글이 없는(표·그림만) 꼴이면 새 글이 빌 때만 통째로, 아니면 까닭만(놓을 자리를 지어내지 않는다)
+    const all = []; const walk = (q) => { all.push(q); for (const c of visibleKids(q)) walk(c); };
+    kids.forEach(walk);
+    const textless = all.every((q) => Section.visibleChars(q, 'final').every((c) => c.ch.trim() === ''));
+    if (!textless) return { skip: '글이 표·그림·부호와 한 문단에 섞여 글 자리를 집지 못해', from };
+    if (lines.some((l) => l !== '')) return { skip: '글 자리 없이 표·그림만 들어(새 글을 놓을 자리가 없어)', from };
+    inner = whole;
+  }
+  if (objects) inner = renumberCopied(doc, inner, reserve);
+  return { inner, count: topParagraphCount(inner), from, objects };
+}
+/** [hwpx-cowork] 2026-12-20 H1 쪽 구성 op header·footer {text}(구역의 머리말을 새로)도 같은 본보기 — 구역 첫 문단 자리에 유효한 같은 쪽 머리말(engine/page-layout.js). 없으면 null
+ *  [hwpx-cowork] 2026-12-21 S5 표·그림이 든 본보기도(번호 새로) — 본보기를 쓰지 못한 까닭(skip)은 여기서 null(쪽 구성 op 는 예전 길) */
+export function headerLikeBody(doc, sec, kind, apply, text) {
+  const p = sec.bodyParas[0]; if (!p) return null;
+  const like = headerTemplate(doc, sec, p, { kind, apply_to: apply }, String(text ?? '').replace(/\r\n?/g, '\n').split('\n'));
+  return like?.inner != null ? like : null;
+}
+/** update 명세 → 안 문단마다 한 줄(글 자리 길로 고칠 수 있을 때만 — 스타일·runs 를 준 paragraphs 는 null) */
+function slotLines(spec) {
+  if (spec.paragraphs !== undefined) return spec.paragraphs.every((x) => x.style == null && x.runs == null) ? spec.paragraphs.map((x) => String(x.text ?? '')) : null;
+  return String(spec.text ?? '').replace(/\r\n?/g, '\n').split('\n');
+}
 
 // ───────── 고치기 ─────────
 function innerSpan(sec, a) {
@@ -552,6 +744,18 @@ export function updateCode(doc, code, props, { ident = null, ref: refNow = null 
       if (spec.apply_to) x = x.replace(/^<hp:(?:header|footer)\b[^>]*>/, (t) => patchTag(t, { applyPageType: spec.apply_to }));
       if (spec.text !== undefined || spec.paragraphs !== undefined) {
         const note = kind === 'footnote' || kind === 'endnote';
+        // [hwpx-cowork] 2026-12-20 H1 머리말·꼬리말은 글 자리만 바꾼다(꼴은 그 머리말 것 — headerSlotEdits). 자리를 못 집으면 아래 예전 길
+        const lines = note ? null : slotLines(spec);
+        const slot = lines ? headerSlotEdits(sec, p, a, lines) : null;
+        if (slot) {
+          const own = [];
+          if (spec.apply_to) { const openEnd = sec.xml.indexOf('>', a.innerStart) + 1; own.push({ start: a.innerStart, end: openEnd, insert: patchTag(sec.xml.slice(a.innerStart, openEnd), { applyPageType: spec.apply_to }) }); }
+          own.push(...slot);
+          if (!own.length) return { code, label: `${entry.label} 고치기` };   // 글·적용 쪽이 그대로 — 바꿀 것 없음(예시 답변의 머리말 fill 줄을 그대로 낸 때)
+          dropLineseg(p, own);
+          sec.load(applyEdits(sec.xml, own));
+          return { code, label: `${entry.label} 고치기` };
+        }
         const items = paraItems(spec, [note ? (kind === 'footnote' ? '각주' : '미주') : '머리말']);
         const lead = note ? (/<hp:ctrl><hp:autoNum\b[\s\S]*?<\/hp:ctrl>/.exec(x)?.[0] || '') : '';
         const body = items.map((it, i) => paragraphXml(doc, it, i || !note ? {} : { lead, prefix: ' ' })).join('');
@@ -717,7 +921,7 @@ export function applyCodeOp(doc, op, { mapRef = (r) => r, ident = null } = {}) {
     const r = insertCode(doc, ref, pick(op, ['kind', ...PLACE_KEYS, ...ALL_PROPS]));
     // [hwpx-cowork] 2026-12-13 이미 있는 부호를 고친 insert(e3pdf-cc-2) — 영수증에 update 로 한 것과 그 부호 주소를 싣는다
     if (r.asUpdate) return { label: `조판 부호 ${r.same ? '그대로' : '고치기'}: ${KIND_KO[op.kind]}${describe(op)} — ${r.code} · ${r.note}`, ref: r.ref, asUpdate: r.code };
-    return { label: `조판 부호 넣기: ${KIND_KO[op.kind]}${describe(op)} — ${op.at}${op.find != null ? ` 「${clip(op.find, 20)}」 ${op.side === 'after' || (op.side == null && ['footnote', 'endnote'].includes(op.kind)) ? '뒤' : op.kind === 'hyperlink' ? '둘레' : '앞'}` : ''}`, ref: r.ref };
+    return { label: `조판 부호 넣기: ${KIND_KO[op.kind]}${describe(op)} — ${op.at}${op.find != null ? ` 「${clip(op.find, 20)}」 ${op.side === 'after' || (op.side == null && ['footnote', 'endnote'].includes(op.kind)) ? '뒤' : op.kind === 'hyperlink' ? '둘레' : '앞'}` : ''}${r.note ? ` · ${r.note}` : ''}`, ref: r.ref };
   }
   if (op.code == null) { const byKind = codeByKind(doc, { ...op, at: op.at != null ? mapRef(op.at) : op.at }); if (byKind) { const { at: _at, ...rest } = op; op = { ...rest, code: byKind }; } }   // at + kind 로 가리킨 부호(codeByKind)
   const m = CODE_RE.exec(op.code); const ref = mapRef(m[1]);

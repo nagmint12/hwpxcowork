@@ -30,8 +30,13 @@ const esc = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * ② 두 낱말 이상: 낱말마다 지시의 어떤 낱말의 **앞머리**여야(한국어 조사·'대학교' 꼴 — '○○대' ↔ '○○대학교'), 영문 낱말은 그 뒤가 영문·숫자가 아니어야. 차례는 묻지 않는다.
  * 이름(빈칸·부호 뺀 것)이 MIN_NAME 자보다 짧으면 맞추지 않는다
  */
-export function nameHit(text, name) {
-  const t = String(text ?? '').normalize('NFC').toLowerCase();
+// [hwpx-cowork] 2026-12-20 사용자 지시 — '서식묶음'(새 이름)과 '기관 서식'(옛 이름)을 같은 말로: 별칭 넷(서식묶음·서식 묶음·기관 서식·기관서식)을
+// 한 꼴로 바꾼 뒤 견준다('○○부 기관서식' 을 '○○부 서식묶음' 으로 불러도 맞게 — server/skill-refs.js 도 쓴다)
+const ALIAS = /기관\s*서식|서식\s*묶음/g;
+export const aliasNorm = (s) => String(s ?? '').normalize('NFC').replace(ALIAS, '서식묶음');
+export function nameHit(text, name0) {
+  const t = aliasNorm(text).toLowerCase();
+  const name = aliasNorm(name0);
   const whole = squash(name);
   if (!t.trim() || chars(whole) < MIN_NAME) return 0;
   const cs = [...whole];

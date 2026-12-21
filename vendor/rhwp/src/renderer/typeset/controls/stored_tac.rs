@@ -349,11 +349,22 @@ pub(super) fn prepare_computed(
     // 상자를 같은 fit/paint 계획으로 전달한다. 자리차지 장식과 다른 표는
     // 일반 컨트롤 경로에 남기며, 합성 줄의 기존 단축 조건은 유지한다.
     let mut owned_table = None;
+    // [hwpx-cowork] 2026-12-19 머리말·꼬리말 정의·쪽 감추기 부호는 본문 줄의 흐름을 차지하지 않는다 — 건너뛴다. 종전에는 이 부호가
+    // 표 앞에 있으면 합성 표 줄 길을 사양해 순차 고리로 가 쪽 맨 위 문단 위 간격을 잃었다. 한/글 2022 실측 시험지 e2tacctl
+    // (강제 쪽 나눔 + 꼬리말·머리말·감추기 부호 + 글자처럼 표 40000×4000, 위 간격 500·1500): 표 줄 vpos = 위 간격, 뒤 문단 =
+    // 위 간격 + 4566 + 880 — 부호 없는 표 문단과 같다. 말뭉치 18-2 2단계 p749·p984(꼬리말 + 표, 위 700·500)도 같다.
+    // 잰 부호만 — 구역·단 정의·쪽 번호 위치가 든 구역 첫 문단(말뭉치 11-3 p0)은 이 길로 오면 뒤 간격을 반만 두어 갈렸다(종전 길 유지).
+    let page_frame_marker = |control: &Control| {
+        matches!(control, Control::Header(_) | Control::Footer(_) | Control::PageHide(_))
+    };
+    // 저장 줄 문단은 종전 판정 그대로(실측은 합성 줄만 — 저장 줄은 그 자리의 증거를 따른다).
+    let computed = crate::renderer::para_has_no_stored_line_segs(para);
     for (index, control) in para.controls.iter().enumerate() {
         match control {
             Control::Table(table) if table.common.treat_as_char && owned_table.is_none() => {
                 owned_table = Some((index, table));
             }
+            control if computed && page_frame_marker(control) => {}
             Control::Table(table)
                 if !table.common.treat_as_char
                     && !table.common.flow_with_text
@@ -378,8 +389,8 @@ pub(super) fn prepare_computed(
     let [seg] = para.line_segs.as_slice() else {
         return None;
     };
-    let computed = crate::renderer::para_has_no_stored_line_segs(para);
-    if computed && para.controls.len() != 1 {
+    // [hwpx-cowork] 2026-12-19 합성 줄은 흐름을 차지하는 개체가 그 표 하나일 때만(위 `page_frame_marker` 는 세지 않는다).
+    if computed && para.controls.iter().filter(|control| !page_frame_marker(control)).count() != 1 {
         return None;
     }
     let source_vpos = para
@@ -457,8 +468,13 @@ pub(super) fn prepare_computed(
     {
         return None;
     }
+    // [hwpx-cowork] 2026-12-18 저장 줄 없는(합성) 표 줄은 단 맨 위에서도 문단 위 간격을 둔다 — 원본 줄은 그 자리의 저장
+    // 간격(`saved_column_top`)이 증거지만 합성 줄에는 증거가 없어 한/글 규칙을 쓴다. 한/글 2022 실측 시험지 tacprev(글자처럼
+    // 표만 든 문단, 위 간격 500·1500, 바깥 여백 283·0, 넘침·강제 쪽 나눔): 새 쪽 첫 줄 vpos = 위 간격(500·1500), 글 문단과 같다.
+    // 기관 서식 실험 17·18 결과 문서(위 간격 500 TAC 표 문단이 쪽 맨 위 vpos 500)도 같다. 종전 0 은 표·뒤 문단을 위 간격만큼 당겨
+    // 다음 쪽으로 가야 할 표를 그 쪽에 남겼다.
     let flow_origin = page.current_height
-        + if page.current_height < 1.0 {
+        + if page.current_height < 1.0 && !computed {
             if saved_column_top {
                 saved_top
             } else {

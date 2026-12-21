@@ -264,9 +264,9 @@ export class HwpxDoc {
 
   /**
    * 표 목록(문서 순서, 셀 안 중첩 표도 따로). cells 는 XML 순서.
-   * → [{ key, ref, index, rows, cols, caption: {ref,text}|null, cells: [{row,col,rowSpan,colSpan,header,refs,text}] }]
+   * → [{ key, ref, index, rows, cols, caption: {ref,text}|null, cells: [{row,col,rowSpan,colSpan,header,refs,text, texts?(cellTexts)}] }]
    */
-  tables({ captionParagraphs = false, captionPlace = false } = {}) {
+  tables({ captionParagraphs = false, captionPlace = false, cellTexts = false } = {}) {
     const out = [];
     for (const sec of this.sections) {
       for (const t of this._tableIndex(sec).tables) {
@@ -282,6 +282,9 @@ export class HwpxDoc {
           cells: t.cells.map((c) => ({
             row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan, header: c.header,
             refs: c.paras.map((p) => p.ref), text: c.paras.map((p) => Section.text(p, 'final')).join('\n'),
+            // [hwpx-cowork] 2026-12-20 칸 문단마다의 글(문단 안 줄바꿈 = '\n') — 읽기 보기가 문단 경계('\n')와 문단 안 줄바꿈(⏎)을 가른다(engine/table.js cellShownText).
+            // 물을 때만(cellTexts — TSV 보기·도식 읽기): REST 표 목록 등 tables() 를 그대로 내는 응답 꼴은 그대로
+            ...(cellTexts ? { texts: c.paras.map((p) => Section.text(p, 'final')) } : {}),
           })),
         });
       }
@@ -2840,7 +2843,7 @@ export class HwpxDoc {
    * 위·아래는 목록 vertAlign TOP. 옆 캡션이 자리(본문 폭 / 칸 안쪽 폭 − 그림 바깥 왼·오른 여백)를 넘으면 그림을 비율대로 줄여 맞춘다. lastWidth = 위·아래는 그림 폭, 옆 캡션은 캡션 폭(한/글 2022 실측).
    * → { labels } (구조 묶음 제안 — engine/page-layout.js figure_edit 가 부르고, 되돌리기는 그 제안의 고치기 전 사본)
    */
-  setFigureCaption(addr, { side = null, align = null, widthMm = null, caption = null } = {}) {
+  setFigureCaption(addr, { side = null, align = null, widthMm = null, caption = null, numbering = null } = {}) {
     const m = /^(s\d+\/p\d+(?:\/[nd]\d+)*)#(\d+)$/.exec(String(addr || ''));
     if (!m) throw new EngineError('BAD_FIGURE', `그림 주소가 올바르지 않습니다: ${addr} (read 의 그림 주소 — 예: s0/p12#1)`);
     let hit = null;
@@ -2865,6 +2868,22 @@ export class HwpxDoc {
       if (tagAttr(pic.open, 'numberingType') !== 'PICTURE') xml = setTagAttrs(pic.open, { numberingType: 'PICTURE' }) + xml.slice(pic.open.length);
       added = clipCaption(caption);
     }
+    // [hwpx-cowork] 2026-12-21 번호 종류(numbering — none·picture): 그림의 numberingType 과 그 그림 자신의 캡션 자동 번호 numType(편집기 엔진이 한/글과 같은 번호를 보이게 —
+    // 한/글 2022 실측: 번호 종류를 바꾸면 그 종류의 차례로 번호를 받는다, artifacts/toc-levels-20261221/hangul/m2). none 은 캡션 없는 그림만(캡션의 [그림 n] 이 이 셈이다)
+    const numLabels = [];
+    if (numbering != null) {
+      if (!['none', 'picture'].includes(numbering)) throw new EngineError('BAD_CAPTION', `numbering 은 none·picture 입니다(받은 값 ${quote(numbering)})`);
+      if (numbering === 'none' && captionIn(xml.slice(pic.head.length))) throw new EngineError('BAD_CAPTION', `캡션이 있는 그림은 번호 셈을 뺄 수 없습니다(${addr})`);
+      const type = numbering === 'none' ? 'NONE' : 'PICTURE';
+      const open = /^<hp:pic\b[^>]*>/.exec(xml)?.[0] || pic.open;   // 캡션 넣기가 여는 태그를 이미 고쳤을 수 있다 — 지금 xml 의 것
+      if (tagAttr(open, 'numberingType') !== type) xml = setTagAttrs(open, { numberingType: type }) + xml.slice(open.length);
+      if (type === 'PICTURE') xml = xml.replace(/<hp:caption\b[\s\S]*?<\/hp:caption>/, (seg) => seg.replace(/(<hp:autoNum\b[^>]*\bnumType=")(TABLE|EQUATION)(")/g, '$1PICTURE$3'));
+      numLabels.push(numbering === 'none' ? '그림 번호 세지 않음' : '그림 번호로 셈');
+      if (side == null && align == null && widthMm == null && caption == null) {
+        sec.load(sec.xml.slice(0, pic.start) + xml + sec.xml.slice(pic.end));
+        return { labels: numLabels };
+      }
+    }
     const capAt = xml.indexOf('<hp:caption');
     let head = capAt < 0 ? xml : xml.slice(0, capAt); let tail = xml.slice(head.length);
     const cap = captionIn(tail);
@@ -2877,7 +2896,7 @@ export class HwpxDoc {
     const va = isSideCaption(to) ? (align ?? (isSideCaption(cap.placement.side) ? cap.placement.align : 'TOP')) : 'TOP';
     const capW = widthMm != null ? Math.round(widthMm * MM) : cap.placement.width;
     const placeText = captionPlaceText({ side: to, ...(isSideCaption(to) ? { align: va } : {}) });
-    const labels = [added != null ? `그림 캡션 넣기(${placeText}) 「${added}」` : `그림 캡션 ${placeText}`];
+    const labels = [added != null ? `그림 캡션 넣기(${placeText}) 「${added}」` : `그림 캡션 ${placeText}`, ...numLabels];
     // 그림 폭: 옆 캡션이 자리를 넘으면 비율대로 줄인다(replacePicture 와 같은 크기 속성 — 보이는 크기·개체 크기·회전 중심·배율)
     const cur = /<hp:curSz width="(\d+)" height="(\d+)"/.exec(head);
     let w = cur ? Number(cur[1]) : 0; let h = cur ? Number(cur[2]) : 0;
@@ -4443,6 +4462,8 @@ export class HwpxDoc {
       // 나눌 수 없는 꼴까지 같게. 열 폭은 열 수가 같으면 본보기 비율대로(한 칸짜리 칸의 폭, 없으면 합친 칸 폭을 나눔)
       const exact = !!(model.picked && shape && shape.rows === t.rows && shape.cols === t.cols);
       const cover = (r, c) => t.cells.find((x) => r >= x.row && r < x.row + x.rowSpan && c >= x.col && c < x.col + x.colSpan) || null;
+      // [hwpx-cowork] 2026-12-20 S3 본보기 칸 문단 머리의 단 정의도 새 칸 첫 문단으로(tableXml colPr — 본문 새 표·칸 안 새 표·외부 본보기 table_like 모두 이 cell 을 거친다)
+      const colDef = (sp) => { const d = cellColumnDef(sec.xml, sp); return d ? { colPr: d.xml, colCharPr: d.charPr } : {}; };
       let colWidths = null;
       if (model.picked && shape && shape.cols === C) {
         colWidths = range(0, C - 1).map((c) => {
@@ -4479,7 +4500,7 @@ export class HwpxDoc {
               const out = { borderFill: x.attrs.get('borderFillIDRef') || '1', hasMargin: x.attrs.get('hasMargin') || '0',
                 paraPr: attrOf(sec.xml, sp, 'paraPrIDRef'), styleId: attrOf(sec.xml, sp, 'styleIDRef'), charPr: textRunCharPr(sp),
                 vertAlign: x.subListAttrs?.get('vertAlign') || 'CENTER', margin: x.parts['hp:cellMargin'] || DEFAULT_CELL_MARGIN,
-                height: Math.max(500, Math.round((x.height || 1282) / (x.rowSpan || 1))) };
+                height: Math.max(500, Math.round((x.height || 1282) / (x.rowSpan || 1))), ...colDef(sp) };
               cache.set(key, out); return out;
             }
           }
@@ -4516,6 +4537,7 @@ export class HwpxDoc {
             vertAlign: src.subListAttrs?.get('vertAlign') || 'CENTER',
             margin: src.parts['hp:cellMargin'] || DEFAULT_CELL_MARGIN,
             height: Math.max(500, Math.round((src.height || 1282) / (src.rowSpan || 1))),
+            ...colDef(sp),
           };
           cache.set(key, out); return out;
         },
@@ -6787,6 +6809,18 @@ function colPrSpan(xml, from) {
   if (open[0].endsWith('/>')) return [start, start + open[0].length];
   const k = xml.indexOf('</hp:colPr>', start);
   return k < 0 ? null : [start, k + '</hp:colPr>'.length];
+}
+
+/**
+ * [hwpx-cowork] 2026-12-20 S3 칸 문단 머리의 단 정의(hp:ctrl>hp:colPr — 본문 첫 문단에서 옮겨 붙인 글에 딸려 온 칸 안 1단 정의 등) → { xml(hp:ctrl 요소), charPr(그 부호가 든 run 의 글자 모양) } | null.
+ * 본보기 표(like)의 칸 모양을 새 칸에 빌릴 때 이것도 옮긴다(19번 재시험 — table {like, rows} 가 칸을 다시 지으며 칸 안 단 정의 7 → 6). 지운 부호·문단 가운데 부호는 옮기지 않는다
+ */
+function cellColumnDef(xml, p) {
+  if (!p?.anchors) return null;
+  const a = p.anchors.find((b) => b.kind === 'ctrl' && b.name === 'hp:ctrl' && b.inner === 'hp:colPr' && !b.del && !b.ins && b.pos === 0);
+  if (!a || a.innerStart == null) return null;
+  const s = colPrSpan(xml, a.innerStart);
+  return s ? { xml: `<hp:ctrl>${xml.slice(s[0], s[1])}</hp:ctrl>`, charPr: a.run?.charPr ?? null } : null;
 }
 
 /** [hwpx-cowork] 구역 첫 단 정의를 source 의 것으로 바꾸는 편집(자리 그대로) */

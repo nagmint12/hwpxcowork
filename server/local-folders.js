@@ -687,7 +687,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     return {
       id, title: stem(baseOf(f.rel)), fileName: baseOf(f.rel), createdAt: new Date(f.birthMs || f.mtimeMs).toISOString(), createdBy: link.owner, updatedAt: new Date(f.mtimeMs).toISOString(),
       version: 0, versions: [], milestones: [], proposals: [], requests: [], attachments: [], locks: {}, activity: [], changeRequests: [], memoThreads: {},
-      seq: { proposal: 0, request: 0, attachment: 0, cr: 0 }, breakView: 1, memoRefs: 1,
+      seq: { proposal: 0, request: 0, attachment: 0, cr: 0 }, breakView: 1, memoRefs: 1, cellBreaks: 1,
       space: 'private', spaceOwner: link.owner, folderId: dir ? folderIdOf(link.id, dir) : link.folderId,
       local: { link: link.id, rel: f.rel, size: f.size, mtimeMs: f.mtimeMs, state: 'file' },
     };

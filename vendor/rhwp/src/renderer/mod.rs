@@ -612,10 +612,11 @@ pub struct TextStyle {
     /// 앞 글자 슬롯의 값(`composer::punctuation_slots::try_font_space_context`). 글리프는 그대로 영문 슬롯 글꼴의 공백이다.
     #[serde(skip_serializing)]
     pub font_space_origin: Option<(f64, f64)>,
-    /// [hwpx-cowork] 2026-12-10 HFT→TTF 투영이 HFT 칸 가운데에 둔 TTF 글자 상자의 폭(px, 장평 전) — `hft_ttf::project_tree`.
-    /// 브라우저가 그 TTF 없이 다른 글꼴로 그리면 실제 상자 폭이 달라지므로, Canvas 는 차이의 절반만큼 옮겨 같은 가운데에 둔다.
+    /// [hwpx-cowork] 2026-12-10 HFT→TTF 투영이 HFT 칸에 둔 TTF 글자 상자의 (폭 px 장평 전, 맞춤 0 시작·0.5 가운데·1 끝) — `hft_ttf::project_tree`.
+    /// 브라우저가 그 TTF 없이 다른 글꼴로 그리면 실제 상자 폭이 달라지므로, Canvas 는 차이 × 맞춤만큼 옮겨 같은 맞춤에 둔다
+    /// (2026-12-19 짝 부호 맞춤 `hft_ttf::box_align`).
     #[serde(skip_serializing)]
-    pub paint_box_width: Option<f64>,
+    pub paint_box_width: Option<(f64, f64)>,
     /// 줄 구성에서 선택한 반각 공백 규칙. 원문의 useFontSpace와 구별한다.
     #[serde(skip_serializing)]
     pub layout_half_space: bool,

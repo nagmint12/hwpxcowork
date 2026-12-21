@@ -69,6 +69,9 @@ export function fillAgencyFieldSlots(doc, edits, { keepParagraphs = false, parag
       const text = String(edit.with).replace(/\r\n?/gu, '\n');
       const expected = keepParagraphs ? text + '\n'.repeat(paragraphs.length - 1) : text;
       if (field.value === expected) continue;
+      // [hwpx-cowork] 2026-12-19 L1 N1 — 자리 표시를 그대로 둔 채움(with = 누름틀의 첫 줄 글 그대로, 나머지 줄은 빈 줄)은 바꾸지 않는다: 예시 답변(문서 틀 — {find:'{{본문}}', with:'{{본문}}'})을
+      // 그대로 냈더니 여러 문단에 걸친 누름틀의 빈 줄(역할 스타일을 입힌 틀 줄)이 한 문단으로 접혀 예시와 달랐다(샘플 07 — 본문 누름틀 9문단 → 3문단)
+      { const lines = field.value.split('\n'); if (lines.length > 1 && text === lines[0] && lines.slice(1).every((l) => !l.trim())) continue; }
       if (paragraphs.length > 1 || text.includes('\n')) writeFieldParagraphs(sec, paragraphs, begin, end, text, { keepParagraphs, paragraphMarker });
       else {
         const { changeIds } = fillFieldTracked(doc, p.ref, field.id, text, { author: '기관 서식' });
@@ -100,7 +103,8 @@ export function planAgencyFieldFill(doc, fill, slots, inScope) {
     const included = inScope ? paragraphs.filter(q => inScope(sec, q)).length : paragraphs.length;
     if (!included) continue;
     if (included !== paragraphs.length) throw new EngineError('FIELD_SCOPE', `${at}부터 ${paragraphs.at(-1).ref}까지 누름틀 전체를 범위에 포함하세요`);
-    if (agencyFieldMarkerName(field.value) !== name) throw new EngineError('BAD_SLOT', `${at}의 누름틀에 등록한 자리 표시 {{${name}}} 가 없습니다(지금 글 ${quote(field.value)})`);
+    // [hwpx-cowork] 2026-12-19 고칠 길도(2차 작성 평가 01 — fill 의 replace find 「{{채용기관}} ｢{{공모 직위}}｣」 가 두 누름틀에 걸쳐 바꿔 자리 표시가 지워졌고, 이 글만 받은 AI 가 그 문단의 다른 바꾸기까지 걷어냈다)
+    if (agencyFieldMarkerName(field.value) !== name) throw new EngineError('BAD_SLOT', `${at}의 누름틀에 등록한 자리 표시 {{${name}}} 가 없습니다(지금 글 ${quote(field.value)}) — fill 의 replace(find·whole)가 이 누름틀 안 글까지 바꾸면 이렇게 된다. 누름틀 자리는 글 바꾸기 항목 {find:'{{${name}}}', with:'…'} 로 자리마다 따로 채우고, replace 의 find 는 누름틀 밖 글만 고른다`);
     const last = paragraphs.at(-1);
     for (const q of paragraphs) {
       if (!protectedSpans.has(q.ref)) protectedSpans.set(q.ref, []);

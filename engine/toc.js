@@ -65,6 +65,19 @@ export function docBytesSync(doc) {
   return writeZipSync(cloneContainerSync(doc));
 }
 
+/**
+ * [hwpx-cowork] 2026-12-20 오래 두는 사본(기관 서식 skill 묶음의 예시·뼈대 — server/agency-skill.js)의 HWPX 바이트 = 압축한 ZIP.
+ * 무압축 사본은 190쪽 시행지침의 본문 XML(머리 2.8MB + 본문 5.7MB)만으로 묶음 자료 하나 한도 8MB 를 넘었다(압축하면 0.4MB — 원본 한글 문서도 압축 꼴)
+ */
+export function docBytesPackedSync(doc) {
+  return writeZipSync(cloneContainerSync(doc), { deflate: true });
+}
+
+/** [hwpx-cowork] 2026-12-20 이미 만든 HWPX 바이트(무압축 사본)를 압축한 꼴로 — 읽기는 문서 열기 한도 안에서 */
+export function packHwpxSync(bytes) {
+  return writeZipSync(readZipSync(bytes, DOC_READ_LIMITS), { deflate: true });
+}
+
 /** [hwpx-cowork] 2026-12-05 ZIP 직렬화·역직렬화 없이 메모리에서 컨테이너 사본을 만든다(조각·뼈대·예시 복제 성능). */
 export function cloneContainerSync(doc) {
   const files = new Map(doc.container.files);
@@ -220,6 +233,39 @@ export function tocCommandStyles(command) {
   return body.split(';').map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * [hwpx-cowork] 2026-12-21 차례 필드 Command 의 모을 스타일을 names 로 바꾼 새 Command(나머지 항목 — 개요·표·그림·수준·탭·채움·링크 — 은 그대로).
+ * 꼴은 편집기 엔진 toc.rs TocOptions::command 와 같다: 스타일로 모으기 비트(32)와 제목 차례 비트(1)를 켜고, ContentsStyles 길이·set 길이는 UTF-16 단위로 다시 센다.
+ * 알아보지 못하는 Command 면 null
+ */
+export function setTocCommandStyles(command, names) {
+  const cmd = String(command || '');
+  const make = /ContentsMake:uint:(\d+)/.exec(cmd); if (!make) return null;
+  const tail = (key, def) => { const m = new RegExp(`${key}:(\\d+)`).exec(cmd); return m ? m[1] : def; };
+  const styles = (names || []).map((s) => `${String(s).trim()};`).filter((s) => s !== ';').join('');
+  const bits = Number(make[1]) | 1 | (styles ? 32 : 0);
+  const u16 = (s) => [...s].reduce((n, ch) => n + (ch.codePointAt(0) > 0xffff ? 2 : 1), 0);
+  const inner = `ContentsMake:uint:${bits} ContentsStyles:wstring:${u16(styles)}:${styles} ContentsLevel:int:${tail('ContentsLevel:int', '2')} ContentsAutoTabRight:int:${tail('ContentsAutoTabRight:int', '0')} ContentsLeader:int:${tail('ContentsLeader:int', '3')} ContentsHyperlink:bool:${tail('ContentsHyperlink:bool', '1')}  `;
+  return `TableOfContents:set:${Math.max(0, u16(inner) - 1)}:${inner}`;
+}
+
+/** [hwpx-cowork] 2026-12-21 차례 필드(fieldId)의 Command 를 바꿔 쓴다(구역을 다시 읽는다). 바꿨으면 true */
+export function rewriteTocCommand(doc, reg, command) {
+  const sec = doc.sections[reg.sec]; const phys = physicalParas(sec);
+  const start = phys[reg.start].start; const end = phys[reg.start].end;
+  const x = sec.xml.slice(start, end);
+  const begin = new RegExp(`<hp:fieldBegin\\b[^>]*\\bid="${reg.fieldId}"[^>]*\\btype="TABLEOFCONTENTS"[^>]*>|<hp:fieldBegin\\b[^>]*\\btype="TABLEOFCONTENTS"[^>]*\\bid="${reg.fieldId}"[^>]*>`).exec(x);
+  if (!begin) return false;
+  const re = /(<hp:stringParam\b[^>]*\bname="Command"[^>]*>)([\s\S]*?)(<\/hp:stringParam>)/;
+  const after = x.slice(begin.index);
+  const m = re.exec(after); if (!m) return false;
+  const value = escapeAttr(command).replace(/"/g, '&quot;');
+  const next = x.slice(0, begin.index) + after.slice(0, m.index) + m[1] + value + m[3] + after.slice(m.index + m[0].length);
+  if (next === x) return false;
+  sec.load(sec.xml.slice(0, start) + next + sec.xml.slice(end));
+  return true;
+}
+
 /** 문서 스타일 목록(header 차례) → [{ id, name, engName, paraPr, charPr }] */
 function headerStyles(doc) {
   return scan(doc.header.xml).filter((t) => t.name === 'hh:style' && t.type !== 'close').map((t) => ({
@@ -254,20 +300,40 @@ export function tocStyleSources(doc, names, skip = null) {
   const want = new Set(names || []); if (!want.size) return [];
   const byId = new Map(headerStyles(doc).map((s) => [s.id, s.name]));
   const out = [];
+  // [hwpx-cowork] 2026-12-21 표 칸 안 제목(칸 안 표까지)도 그 스타일이면 원문 — 편집기 엔진 차례 모으기와 같다(한/글 2022 실측: 칸 문단도 모으고 문서 차례로,
+  // vendor/rhwp toc.rs toc_cell_titles). 본문 문단 바로 뒤에 그 문단이 품은 표의 칸 문단을 칸 차례로(칸 안 표는 그 칸 문단 뒤)
+  let hosts = null;
+  const cellSources = (si, sec, hostRef, para) => {
+    if (!hosts) { hosts = new Map(); try { for (const t of doc.tables()) { if (!hosts.has(t.ref)) hosts.set(t.ref, []); hosts.get(t.ref).push(t); } } catch { /* 표를 읽지 못하면 칸 항목은 수준 1 그대로 */ } }
+    for (const t of hosts.get(hostRef) || []) for (const c of t.cells || []) for (const ref of c.refs || []) {
+      let r; try { r = doc.resolve(ref); } catch { continue; }
+      const head = /^<hp:p\b[^>]*>/.exec(sec.xml.slice(r.p.start, Math.min(r.p.end, r.p.start + 400)))?.[0] || '';
+      const style = byId.get(xmlAttr(head, 'styleIDRef'));
+      if (want.has(style) && ![...controlChildren(sec, r.p)].some((a) => !a.del && a.name === 'hp:titleMark' && a.attrs?.get('ignore') === '0')) {
+        let text = ''; try { text = cleanTocText(doc.text(ref)); } catch { /* 읽지 못한 칸 문단은 건너뛴다 */ }
+        if (text.trim()) out.push({ sec: si, para, ref, style, text });
+      }
+      cellSources(si, sec, ref, para);
+    }
+  };
   doc.sections.forEach((sec, si) => {
     physicalParas(sec).forEach((q, i) => {
       if (skip && skip.sec === si && i >= skip.start && i <= skip.end) return;
+      let cells = [];
+      if (q.k === 0) { const at = out.length; cellSources(si, sec, q.rec.ref, i); cells = out.splice(at); }
+      const push = (x) => { out.push(x); out.push(...cells); cells = []; };
+      const flush = () => { out.push(...cells); cells = []; };
       const x = sec.xml.slice(q.start, q.end);
       const head = /^<hp:p\b[^>]*>/.exec(x)?.[0] || '';
       const style = byId.get(xmlAttr(head, 'styleIDRef'));
-      if (!want.has(style)) return;
+      if (!want.has(style)) return flush();
       // [hwpx-cowork] 2026-12-04 칸 안의 차례 숨김·필드는 칸을 품은 본문 제목에 적용되지 않는다.
       if ([...controlChildren(sec, q.rec)].some(a => !a.del && ((a.inner === 'hp:fieldBegin' && a.innerAttrs.get('type') === 'TABLEOFCONTENTS')
-        || (a.name === 'hp:titleMark' && a.attrs?.get('ignore') === '0')))) return;
-      if (q.k !== 0 || !q.last) return;   // 처리 안 된 문단 나눔 추적이 든 기록 — 글을 나눠 셀 수 없어 맞추지 않는다(그 항목은 수준 1 그대로)
-      let text; try { text = cleanTocText(doc.text(q.rec.ref)); } catch { return; }
-      if (!text.trim()) return;
-      out.push({ sec: si, para: i, ref: q.rec.ref, style, text });
+        || (a.name === 'hp:titleMark' && a.attrs?.get('ignore') === '0')))) return flush();
+      if (q.k !== 0 || !q.last) return flush();   // 처리 안 된 문단 나눔 추적이 든 기록 — 글을 나눠 셀 수 없어 맞추지 않는다(그 항목은 수준 1 그대로)
+      let text; try { text = cleanTocText(doc.text(q.rec.ref)); } catch { return flush(); }
+      if (!text.trim()) return flush();
+      push({ sec: si, para: i, ref: q.rec.ref, style, text });
     });
   });
   return out;
@@ -372,6 +438,35 @@ export function applyTocLevels(doc, reg, levels, names = Object.keys(levels || {
   }
   if (edits.length) sec.load(applyTocEdits(sec.xml, edits));
   return { rows: done.sort((a, b) => a.phys - b.phys), changed: edits.length };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-21 실제 기관 차례 시험(과업내용서 — 손으로 친 차례는 쪽 번호를 '-----' 채움 글자로만 맞추고 오른쪽 탭이 없다): 차례 항목에 수준 스타일을 입힐 때
+ * 그 스타일 문단 모양에 오른쪽 탭이 없으면 엔진이 만든 오른쪽 탭 정의(입히기 전 항목의 tabPrIDRef)를 이식한다 — preserveTocFormatting 의 이름 복구와 같은 규칙.
+ * apply() 가 항목 서식을 바꾸고(formatRange) 나면 탭만 되살린다 → 이식했으면 true
+ */
+const rightTabShapes = new WeakMap();
+export function withTocRightTab(doc, ref, apply) {
+  const at = () => { for (const sec of doc.sections) { const q = physicalParas(sec).find((x) => x.rec.ref === ref); if (q) return { sec, q }; } return null; };
+  const hasRight = (tabId) => /type="RIGHT"|autoTabRight="1"/.test(doc.header.block('tabPr', tabId) || '');
+  // [hwpx-cowork] 2026-12-21 오른쪽 탭 자리(HWPUNIT — 자동 오른쪽 탭이면 끝없음, 없으면 null). 글상자 안 손 차례 줄로 지은 스타일은 탭이 그 글상자 폭에 맞춰져
+  // 본문 차례에서는 쪽 번호가 오른쪽 끝에 못 미친다(운영 문서 mxwlurr266af15 — 탭 41,847 · 엔진 차례 탭 48,190) → 엔진 탭의 90% 에 못 미치면 엔진 탭을 이식한다
+  const rightPos = (tabId) => { const x = (doc.header.block('tabPr', tabId) || '').split('<hp:default>')[0]; if (/autoTabRight="1"/.test(x)) return Infinity;
+    const ps = [...x.matchAll(/<hh:tabItem\b[^>]*\bpos="(\d+)"[^>]*\btype="RIGHT"/g)].map((m) => Number(m[1])); return ps.length ? Math.max(...ps) : null; };
+  const ppOf = (h) => xmlAttr(/^<hp:p\b[^>]*>/.exec(h.sec.xml.slice(h.q.start, h.q.end))?.[0] || '', 'paraPrIDRef');
+  const h0 = at(); const before = h0 && xmlAttr(doc.header.block('paraPr', ppOf(h0)) || '', 'tabPrIDRef');
+  const out = apply();
+  const h = at(); if (!h || before == null || !hasRight(before)) return out;
+  const pp = ppOf(h); const base = doc.header.block('paraPr', pp); if (!base) return out;
+  const mine = rightPos(xmlAttr(base, 'tabPrIDRef')); const theirs = rightPos(before);
+  if (mine != null && !(Number.isFinite(theirs) && mine < theirs * 0.9)) return out;
+  let memo = rightTabShapes.get(doc.header); if (!memo) rightTabShapes.set(doc.header, (memo = new Map()));   // 같은 (문단 모양, 탭) 짝은 모양 하나
+  const key = `${pp}/${before}`;
+  if (!memo.has(key)) memo.set(key, doc.header.addItem('paraProperties', 'paraPr', base.replace(/^<hh:paraPr\b[^>]*>/, (tag) => setTocAttrs(tag, { tabPrIDRef: before }))));
+  const moved = memo.get(key);
+  const head = /^<hp:p\b[^>]*>/.exec(h.sec.xml.slice(h.q.start, h.q.end))[0];
+  h.sec.load(applyTocEdits(h.sec.xml, [{ start: h.q.start, end: h.q.start + head.length, text: setTocAttrs(head, { paraPrIDRef: moved }) }]));
+  return out;
 }
 
 /**

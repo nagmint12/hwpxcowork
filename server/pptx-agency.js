@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
 import { preparePptxExample, resolvePptxMacros, pptxExampleSlides } from '../integrations/genoffice/pptx-agency.mjs';
 import { maskFixedLength, maskText, skillUpdateGate } from './agency-skill.js';
-import { skillMarkdown, cleanSkill, SKILL_LIMITS, normCommand } from './chat-skills.js';
+import { skillMarkdown, cleanSkill, SKILL_LIMITS, normCommand, AGENCY_TAGS } from './chat-skills.js';
 import { ServiceError } from './service.js';
 import { learnPptxSchema, parsePptxManifest, pptxResource, pptxManifestPath, readPptxSkill, pptxAgencyInfo, pptxButtons } from './pptx-skill-format.js';
 import { openSkillArchive } from './skill-archive.js';
@@ -158,7 +158,7 @@ export async function learnPptxSkill(office, user, doc, input, { dryRun = false,
     const instructions = mask(op.instructions ?? old?.instructions?.split(RESOURCE_SECTION)[0] ?? DEFAULT_RULE) || DEFAULT_RULE;
     const room = SKILL_LIMITS.instructions - [...instructions].length - RESOURCE_SECTION.length;
     const fields = cleanSkill({ name: renamed?.name || mask(op.name || old.name), command: renamed ? renamed.command : op.command ?? old?.command,
-      description: mask(op.description ?? old?.description ?? 'PPT 기관 서식'), mode: 'edit', tags: ['기관 서식', 'PPTX'],
+      description: mask(op.description ?? old?.description ?? 'PPT 기관 서식'), mode: 'edit', tags: [...AGENCY_TAGS, 'PPTX'],   // [hwpx-cowork] 2026-12-21 이름을 다시 '기관 서식'(사용자 지시 — 태그도 '기관 서식' 하나)
       instructions: room > 0 ? instructions + RESOURCE_SECTION + [...resources].slice(0, room).join('') : instructions });
     const zip = new JSZip();
     zip.file('SKILL.md', skillMarkdown(fields)); zip.file(pptxManifestPath, JSON.stringify(manifest));

@@ -3,6 +3,9 @@
 // 조건 없는 금지문은 지시가 그 일을 바랄 때(전체 재구성·수치 갱신·문단 다시 쓰기)에도 모델을 멈칫하게 한다. 그래서 금지하지 않고,
 // 그런 일이 실제로 일어났을 때 서버가 영수증에 한 줄로 알린다 — 지시대로면 그대로 두고, 뜻하지 않았으면 모델이 withdraw 로 거둔다.
 // 저장을 막지 않는다(오류 아님). 이 파일의 함수는 던지지 않는다 — 알 수 없는 꼴은 조용히 건너뛴다.
+import { Section } from '../../engine/section.js';
+import { charOps } from '../../engine/diff.js';
+import { normalizedInsertedText } from '../../engine/formatting.js';
 
 const BODY = /^(s\d+\/p\d+)/;
 const hostOf = (ref) => BODY.exec(String(ref ?? ''))?.[1] || null;
@@ -157,13 +160,209 @@ function tableNoBreak(ops) {
   return out;
 }
 
+// [hwpx-cowork] 2026-12-19 ⑤ 통째 바꾼 문단의 글자 모양 조각(기관서식 샘플 30 평가 A3 — 01·05·08·15: 빨강 보도시점·파랑 날짜·앞 글머리 ◉ 가
+// 바탕 모양 하나가 됐다). 문단 전체를 바꾸면 새 글은 그 문단의 바탕 모양을 받는다 — edit 의 replace 는 같은 글자만 원래 모양을 지키고
+// 새 글자는 지운 구간의 다수 모양(engine/format-projection.js replacementShapes), fill 의 글 바꾸기 {find, with} 는 모양이 섞인 구간이면
+// 바탕 모양 덩어리에만 쓴다(12-07 규칙 — engine/agency/snippet.js applyFill). 규칙은 그대로 두고(막지 않는다) 사라질 조각 수와 살리는 길을 한 줄로 알린다.
+// 바탕과 다른 모양 조각이 없거나 새 글에도 남으면 조용하다. runs 를 준 바꿈은 AI 가 모양을 정한 것이라 세지 않는다.
+// fill 항목은 예시 문서(skill 묶음 자료)의 주소라 sourceDoc(op) 가 그 문서를 줄 때만 센다(부르는 쪽 — server/mcp2/service.js — 이 넘기지 않으면 edit 의 replace 만).
+const compactText = (s) => String(s ?? '').replace(/\s+/gu, '');
+const wordCh = (ch) => /[\p{L}\p{N}]/u.test(String(ch ?? ''));
+/** 글자 모양 id → 강조를 견줄 꼴(자간·장평·id 를 뺀 charPr XML — 색·굵게·기울임·밑줄·음영·글꼴·크기가 같으면 같은 꼴) */
+function charLooks(doc) {
+  const xml = doc?.header?.xml || '';
+  const memo = new Map();
+  return (id) => {
+    const key = String(id ?? '0');
+    if (!memo.has(key)) {
+      const m = new RegExp(`<hh:charPr\\b[^>]*?\\bid="${key.replace(/\D/g, '')}"[^>]*>[\\s\\S]*?</hh:charPr>`).exec(xml);
+      memo.set(key, m ? m[0].replace(/\sid="[^"]*"/, '').replace(/<hh:spacing\b[^>]*\/>/g, '').replace(/<hh:ratio\b[^>]*\/>/g, '') : `#${key}`);
+    }
+    return memo.get(key);
+  };
+}
+/** 문단의 보이는 글자(최종본, 개체·탭 같은 부호는 뺀다) → [{ ch, id }] */
+function visibleLetters(doc, ref) {
+  const { p } = doc.resolve(ref);
+  return Section.visibleChars(p, 'final').filter((c) => !c.inline).map((c) => ({ ch: c.ch, id: String(c.run?.charPr ?? '0'), c }));
+}
+/** 바탕과 다른 꼴의 조각들 → { base, frags:[{ look, text, from, to }] }(빈칸은 조각을 끊지 않는다) */
+function emphasisFragments(letters, lookOf) {
+  const count = new Map();
+  for (const x of letters) if (!x.skip && x.ch.trim()) { const l = lookOf(x.id); count.set(l, (count.get(l) || 0) + 1); }
+  if (count.size < 2) return { base: [...count.keys()][0] ?? null, frags: [] };
+  const base = [...count].sort((a, b) => b[1] - a[1])[0][0];
+  const frags = []; let cur = null;
+  letters.forEach((x, i) => {
+    if (x.skip) return;
+    if (!x.ch.trim()) { if (cur) cur.text += x.ch; return; }
+    const l = lookOf(x.id);
+    if (cur && cur.look === l) { cur.text += x.ch; cur.to = i; cur.idx.push(i); return; }
+    if (cur && cur.look !== base) frags.push(cur);
+    cur = { look: l, text: x.ch, from: i, to: i, idx: [i] };
+  });
+  if (cur && cur.look !== base) frags.push(cur);
+  return { base, frags: frags.map((f) => ({ ...f, text: f.text.trim() })) };
+}
+/** edit 의 replace(그리고 fill 의 op 항목 — 같은 제안·반영 길) — 같은 글자는 원래 모양, 새 글자는 지운 구간의 다수 모양(replacementShapes 와 같은 charOps).
+ *  사라지는 조각 = 글자의 절반 넘게가 바뀌는 조각(우연히 맞은 글자 하나 — 「:」 등 — 가 원래 모양으로 남아도 조각은 사라진다) */
+function lostByProjection(doc, ref, withText) {
+  const { p } = doc.resolve(ref);
+  const fc = Section.visibleChars(p, 'final');
+  const lookOf = charLooks(doc);
+  const letters = fc.map((c) => ({ ch: c.ch, id: String(c.run?.charPr ?? '0'), skip: !!c.inline }));
+  const { frags } = emphasisFragments(letters, lookOf);
+  if (!frags.length) return [];
+  const gone = new Set();
+  for (const o of charOps(fc.map((c) => c.ch).join(''), normalizedInsertedText(withText))) for (let i = o.start; i < o.end; i++) gone.add(i);
+  return frags.filter((f) => f.idx.filter((i) => gone.has(i)).length * 2 > f.idx.length);
+}
+/** fill 의 글 바꾸기 {find, with}(문단 전체) — 공통 앞·뒤 글은 원래 모양으로 남고(모양이 섞였으면 낱말 가운데에서 끊지 않게 줄인다), 나머지 새 글은 바탕 모양 하나 */
+function lostByFill(doc, ref, withText) {
+  const lookOf = charLooks(doc);
+  const letters = visibleLetters(doc, ref);
+  const { frags } = emphasisFragments(letters, lookOf);
+  if (!frags.length) return [];
+  const old = letters.map((x) => x.ch); const neo = Array.from(String(withText ?? ''));
+  let pre = 0; while (pre < old.length && pre < neo.length && old[pre] === neo[pre]) pre++;
+  let suf = 0; while (suf < old.length - pre && suf < neo.length - pre && old[old.length - 1 - suf] === neo[neo.length - 1 - suf]) suf++;
+  while (pre > 0 && wordCh(old[pre - 1]) && (wordCh(old[pre]) || wordCh(neo[pre]))) pre--;
+  while (suf > 0 && wordCh(old[old.length - suf]) && (wordCh(old[old.length - 1 - suf]) || wordCh(neo[neo.length - 1 - suf]))) suf--;
+  return frags.filter((f) => !(f.to < pre || f.from >= old.length - suf));
+}
+/** 문단 전체를 바꾸는 replace 인가 → 새 글의 첫 줄(여러 줄이면 둘째 줄부터는 새 문단) | null */
+function wholeWith(doc, op) {
+  if (op?.op !== undefined && op.op !== 'replace') return null;
+  if (typeof op.at !== 'string' || typeof op.with !== 'string' || op.runs) return null;
+  let whole = op.whole === true;
+  if (!whole && typeof op.find === 'string' && op.find.trim()) {
+    let text = null; try { text = doc.text(op.at, 'final'); } catch { text = null; }
+    whole = text != null && compactText(text) === compactText(op.find);
+  }
+  return whole ? op.with.split('\n')[0] : null;
+}
+/** fill 의 글 바꾸기 {find, with} 가 원본 범위의 어느 문단 전체를 바꾸나 → 그 문단 주소 | null(at 이 있으면 그 문단만) */
+function fillWholeRef(src, f, range) {
+  if (typeof f.find !== 'string' || !f.find.trim() || typeof f.with !== 'string') return null;
+  const want = compactText(f.find);
+  const inRange = (ref) => {
+    if (!range) return true;
+    const m = /^s(\d+)\/p(\d+)/.exec(ref); const a = /^s(\d+)\/p(\d+)$/.exec(String(range.from ?? '')); const b = /^s(\d+)\/p(\d+)$/.exec(String(range.to ?? ''));
+    if (!m || !a || !b) return true;
+    const key = (x) => Number(x[1]) * 1e6 + Number(x[2]);
+    return key(m) >= key(a) && key(m) <= key(b);
+  };
+  if (typeof f.at === 'string') { try { return compactText(src.text(f.at, 'final')) === want ? f.at : null; } catch { return null; } }
+  let seen = 0; const nth = Number.isInteger(f.occurrence) ? f.occurrence : 1;
+  for (const sec of src.sections) for (const p of sec.paras) {
+    if (p.hidden || p.alt || !p.ref || !inRange(p.ref)) continue;
+    if (compactText(Section.text(p, 'final')) === want && ++seen === nth) return p.ref;
+  }
+  return null;
+}
+function wholeEmphasis(doc, ops, sourceDoc) {
+  const hits = [];
+  const push = (where, index, frags, fill) => { if (frags.length) hits.push({ where, index, frags, fill }); };
+  for (const { name, index, op } of ops) {
+    if (name === 'replace') { try { const w = wholeWith(doc, op); if (w != null) push(`ops[${index}] ${op.at}`, index, lostByProjection(doc, op.at, w), false); } catch { /* 읽지 못하는 문단 — 건너뛴다 */ } continue; }
+    if (name !== 'insert_document' || !Array.isArray(op.fill) || !op.fill.length || typeof sourceDoc !== 'function') continue;
+    const cands = op.fill.map((f, k) => ({ f, k })).filter(({ f }) => f && typeof f === 'object' && (f.op === 'replace' ? !f.runs && typeof f.at === 'string' : f.op == null && typeof f.find === 'string'));
+    if (!cands.length) continue;
+    let src = null; try { src = sourceDoc(op); } catch { src = null; }
+    if (!src) continue;
+    for (const { f, k } of cands.slice(0, 400)) {
+      try {
+        if (f.op === 'replace') { const w = wholeWith(src, f); if (w != null) push(`ops[${index}].fill[${k}] 예시 ${f.at}`, index, lostByProjection(src, f.at, w), false); continue; }
+        const ref = fillWholeRef(src, f, op.from != null ? { from: op.from, to: op.to } : null);
+        if (ref) push(`ops[${index}].fill[${k}] 예시 ${ref}`, index, lostByFill(src, ref, f.with.split('\n')[0]), true);
+      } catch { /* 알 수 없는 꼴 — 건너뛴다 */ }
+    }
+  }
+  if (!hits.length) return [];
+  const total = hits.reduce((s, h) => s + h.frags.length, 0);
+  const eg = hits.slice(0, SHOW).map((h) => `${h.where} ${h.frags.slice(0, 3).map((f) => `「${clip(f.text, 12)}」`).join('·')}${h.frags.length > 3 ? ` 외 ${h.frags.length - 3}` : ''}`).join(' · ');
+  const fillWay = hits.some((h) => h.fill) ? ' fill 의 글 바꾸기 {find, with} 는 바탕 모양 하나로 쓴다 — 그 항목을 {op:\'replace\', at, whole:true, with, runs} 로 주면 runs 의 모양대로 들어간다.' : '';
+  return [{ op: hits[0].index, note: `참고(통째 바꾼 문단의 글자 모양): 문단 전체를 바꾸는 바꿈 ${hits.length}건이 그 문단의 바탕과 다른 글자 모양 조각(색·굵게·음영·글머리 글자 등) ${total}개를 새 글에 남기지 않는다 — ${eg}${hits.length > SHOW ? ' …' : ''}. 새 글은 그 문단의 바탕 모양으로 들어간다. 조각 모양을 살리려면 runs 로 모양별 글을 주거나(runs:[{text:'◉ ', char:{…}}, {text:'나머지'}]) find 로 바뀌는 부분만 바꾼다.${fillWay}` }];
+}
+
+// [hwpx-cowork] 2026-12-21 ⑥ 빈 문단을 통째 바꾸는 바꿈의 숨은 글자 모양(19번 재시험 — 요약서 칸의 빈 문단 s0/p13/n23 은 글 없는 run 하나가 굵은 모양(자간 -20)이었고,
+// 그 칸 앞뒤 글은 보통 모양이었다. fill {op:'replace', whole:true} 의 새 글 세 줄이 그 숨은 굵은 모양을 받았다 — 빈 문단에 넣는 글은 그 자리 run 의 모양을 받는 규칙대로).
+// 규칙은 그대로 두고(막지 않는다) 숨은 모양이 같은 칸(칸에 다른 글이 없으면 이웃 문단)의 대부분 글 모양과 다를 때만 한 줄 알린다. runs·format·style 을 준 바꿈은 AI 가 모양을 정한 것이라 세지 않는다
+/** 빈 문단(보이는 글자가 빈칸뿐)이면 새 글이 받을 글자 모양 id, 아니면 null */
+function blankLookId(doc, ref) {
+  const { p } = doc.resolve(ref);
+  const fc = Section.visibleChars(p, 'final').filter((c) => !c.inline);
+  if (fc.some((c) => c.ch.trim())) return null;
+  return String(fc[0]?.run?.charPr ?? (p.runs || []).find((r) => r?.charPr != null)?.charPr ?? '0');
+}
+/** 견줄 이웃: 같은 칸의 다른 문단 → 없으면(칸에 그 문단뿐·본문) 같은 줄기의 앞뒤 글 있는 문단 둘씩(6문단 안) */
+function peerParas(doc, ref) {
+  const { sec, p } = doc.resolve(ref);
+  const hasLetters = (q) => q !== p && Section.visibleChars(q, 'final').some((c) => !c.inline && c.ch.trim());
+  let ti = null; try { ti = doc._tableIndex(sec); } catch { ti = null; }
+  const cell = ti?.cellOf?.get(p);
+  if (cell) {
+    const same = sec.paras.filter((q) => { const d = ti.cellOf.get(q); return d && d.table === cell.table && d.row === cell.row && d.col === cell.col && hasLetters(q); });
+    if (same.length) return { where: '같은 칸', paras: same };
+  }
+  const line = p.parent ? sec.paras.filter((q) => q.parent === p.parent && q.container === p.container) : (sec.bodyParas || sec.paras.filter((q) => !q.parent));
+  const at = line.indexOf(p); if (at < 0) return null;
+  const pick = (dir) => { const out = []; for (let k = at + dir, n = 0; k >= 0 && k < line.length && n < 6 && out.length < 2; k += dir, n++) if (hasLetters(line[k])) out.push(line[k]); return out; };
+  const paras = [...pick(-1), ...pick(1)];
+  return paras.length ? { where: '이웃 문단', paras } : null;
+}
+/** 숨은 모양 a 가 이웃 대부분 모양 b 에 없는 강조를 더하는가 → 더한 강조 이름들('굵게'·'기울임'·'밑줄'·'색 #…'·'음영 #…'). 강조를 덜어 내는 차이(크기·글꼴만 다름, 이웃이 굵은 머리 칸)는 세지 않는다 —
+ *  서식 칸의 값 칸은 굵은 이름 칸 옆의 보통 글이 흔하다(19번 예시 s0/p13/n2·n56: 이름 칸 15pt 굵게 옆 값 칸 11pt) */
+function addedEmphasis(a, b) {
+  const attr = (x, n) => new RegExp(`\\b${n}="([^"]*)"`).exec(x)?.[1];
+  const has = (x, t) => new RegExp(`<hh:${t}\\b`).test(x);
+  const ul = (x) => /<hh:underline\b[^>]*type="(?!NONE)/.test(x);
+  const out = [];
+  if (has(a, 'bold') && !has(b, 'bold')) out.push('굵게');
+  if (has(a, 'italic') && !has(b, 'italic')) out.push('기울임');
+  if (ul(a) && !ul(b)) out.push('밑줄');
+  const ca = attr(a, 'textColor'); if (ca && ca !== attr(b, 'textColor') && !/^#0{6}$/.test(ca)) out.push(`색 ${ca}`);
+  const sa = attr(a, 'shadeColor'); if (sa && sa !== 'none' && sa !== attr(b, 'shadeColor') && !/^#f{6}$/i.test(sa)) out.push(`음영 ${sa}`);
+  return out;
+}
+function blankHiddenLook(doc, ops, sourceDoc) {
+  const hits = [];
+  const check = (d, ref, where, index) => {
+    const id = blankLookId(d, ref); if (id == null) return;
+    const peers = peerParas(d, ref); if (!peers) return;
+    const lookOf = charLooks(d);
+    const count = new Map();
+    for (const q of peers.paras) for (const c of Section.visibleChars(q, 'final')) if (!c.inline && c.ch.trim()) { const l = lookOf(String(c.run?.charPr ?? '0')); count.set(l, (count.get(l) || 0) + 1); }
+    if (!count.size) return;
+    const major = [...count].sort((x, y) => y[1] - x[1])[0][0];
+    const mine = lookOf(id);
+    if (mine === major) return;
+    const added = addedEmphasis(mine, major); if (!added.length) return;
+    hits.push({ where, index, peers: peers.where, diff: added.join('·') });
+  };
+  const plain = (op) => !op.runs && !op.style && !(op.format && typeof op.format === 'object' && op.format.char);
+  for (const { name, index, op } of ops) {
+    if (name === 'replace') { if ((op?.whole === true || op?.find === '') && typeof op.at === 'string' && typeof op.with === 'string' && op.with.trim() && plain(op)) { try { check(doc, op.at, `ops[${index}] ${op.at}`, index); } catch { /* 읽지 못하는 문단 */ } } continue; }
+    if (name !== 'insert_document' || !Array.isArray(op.fill) || !op.fill.length || typeof sourceDoc !== 'function') continue;
+    const cands = op.fill.map((f, k) => ({ f, k })).filter(({ f }) => f && typeof f === 'object' && f.op === 'replace' && (f.whole === true || f.find === '') && typeof f.at === 'string' && typeof f.with === 'string' && f.with.trim() && plain(f));
+    if (!cands.length) continue;
+    let src = null; try { src = sourceDoc(op); } catch { src = null; }
+    if (!src) continue;
+    for (const { f, k } of cands.slice(0, 400)) { try { check(src, f.at, `ops[${index}].fill[${k}] 예시 ${f.at}`, index); } catch { /* 알 수 없는 꼴 */ } }
+  }
+  if (!hits.length) return [];
+  const eg = hits.slice(0, SHOW).map((h) => `${h.where} ${h.diff}(${h.peers}에는 없음)`).join(' · ');
+  return [{ op: hits[0].index, note: `참고(빈 문단의 숨은 글자 모양): 빈 문단에 글을 넣는 바꿈 ${hits.length}건의 새 글이 그 빈 문단에 남은 글자 모양(이웃 글에 없는 강조)을 받는다 — ${eg}${hits.length > SHOW ? ' …' : ''}. 그 모양이 뜻한 것이면 그대로 두고, 이웃 글처럼 쓰려면 그 바꿈에 runs 로 모양을 준다(runs:[{text:'…', char:{bold:false}}])` }];
+}
+
 /**
  * 한 edit 호출의 검토 참고. ops = parseOps 를 지난 [{ name, index, op }], target = 그 요청의 대상(요청 없이 직접 고치면 null).
+ * sourceDoc(op) = insert_document 의 원본 문서(읽기만 — 없으면 fill 항목은 세지 않는다).
  * 반환 [{ op, note }] — 영수증 notes 에 그대로 붙인다(없으면 빈 배열).
  */
-export function reviewNotes(doc, ops, { target = null } = {}) {
+export function reviewNotes(doc, ops, { target = null, sourceDoc = null } = {}) {
   const out = [];
-  for (const check of [() => outsideTarget(ops, target), () => changedNumbers(doc, ops), () => retyped(doc, ops), () => tableNoBreak(ops)]) {
+  for (const check of [() => outsideTarget(ops, target), () => changedNumbers(doc, ops), () => retyped(doc, ops), () => tableNoBreak(ops), () => wholeEmphasis(doc, ops, sourceDoc), () => blankHiddenLook(doc, ops, sourceDoc)]) {
     try { out.push(...check()); } catch { /* 검토 참고는 저장을 막지 않는다 */ }
   }
   return out;

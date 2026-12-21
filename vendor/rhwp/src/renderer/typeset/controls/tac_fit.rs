@@ -134,8 +134,15 @@ pub(super) fn prepare(
             .fold(0.0f64, f64::max);
         // 저장 줄 없는 문단의 `height_for_fit` 에는 format 이 이미 같은 여백을 더했다
         // (`tac_outer_margin_v_px`). 두 번 더하면 쪽 끝에 들어가는 표를 다음 쪽으로 민다.
+        // [hwpx-cowork] 2026-12-18 저장 줄 없는 문단은 줄 상자가 담지 않은 여백 몫(format 의 `tac_outer_margin_v_px` — 합성 줄이
+        // 여백을 담으면 0)만 더한다. 여백을 담은 합성 줄에 여백 전부를 다시 더하면 들어가는 표를 다음 쪽으로 민다(실험 28 문단 14·28 꼴).
+        let outside_line = if crate::renderer::para_has_no_stored_line_segs(para) {
+            fmt.tac_outer_margin_v_px
+        } else {
+            tac_outer_margin_px
+        };
         let base = first_line_tac_height.unwrap_or(fmt.height_for_fit - fmt.tac_outer_margin_v_px)
-            + tac_outer_margin_px;
+            + outside_line;
         measured_tac_floor.map_or(base, |grown| base.max(grown))
     } else {
         fmt.total_height

@@ -7,25 +7,34 @@ import { quote } from './errors.js';   // [hwpx-cowork] 2026-12-11 오류 자리
 const u16 = (b, o) => b.readUInt16LE(o);
 const u32 = (b, o) => b.readUInt32LE(o);
 
-/** HwpxContainer → ZIP 바이트(mimetype 먼저, 모두 STORE) */
-export function writeZipSync(container) {
+/**
+ * HwpxContainer → ZIP 바이트(mimetype 먼저, 기본은 모두 STORE).
+ * [hwpx-cowork] 2026-12-20 { deflate:true } = 오래 두는 사본(기관 서식 skill 묶음의 예시·뼈대)용 — mimetype·version.xml·빈 자료는 STORE, 나머지는 deflate(level 6)
+ * 하되 줄지 않는 자료(JPEG·PNG 등)는 STORE. 읽기(readZipSync·JSZip·rhwp)는 두 꼴 모두 읽는다. 편집기 엔진에 바로 넣는 길은 예전처럼 STORE(빠르다)
+ */
+export function writeZipSync(container, { deflate = false } = {}) {
   const names = ['mimetype', ...container.order.filter((n) => n !== 'mimetype')].filter((n) => container.files.get(n) != null);
   const local = []; const central = []; let offset = 0;
   for (const name of names) {
     const data = Buffer.from(container.files.get(name));
     const nameBuf = Buffer.from(name, 'utf8');
     const crc = zlib.crc32(data) >>> 0;
+    let body = data; let method = 0;
+    if (deflate && data.length && name !== 'mimetype' && name !== 'version.xml') {
+      const packed = zlib.deflateRawSync(data, { level: 6 });
+      if (packed.length < data.length) { body = packed; method = 8; }
+    }
     const h = Buffer.alloc(30);
-    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(0, 8);
-    h.writeUInt16LE(0, 10); h.writeUInt16LE(0x21, 12); h.writeUInt32LE(crc, 14); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(data.length, 22);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x0800, 6); h.writeUInt16LE(method, 8);
+    h.writeUInt16LE(0, 10); h.writeUInt16LE(0x21, 12); h.writeUInt32LE(crc, 14); h.writeUInt32LE(body.length, 18); h.writeUInt32LE(data.length, 22);
     h.writeUInt16LE(nameBuf.length, 26); h.writeUInt16LE(0, 28);
-    local.push(h, nameBuf, data);
+    local.push(h, nameBuf, body);
     const c = Buffer.alloc(46);
-    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8); c.writeUInt16LE(0, 10);
-    c.writeUInt16LE(0, 12); c.writeUInt16LE(0x21, 14); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(data.length, 24);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8); c.writeUInt16LE(method, 10);
+    c.writeUInt16LE(0, 12); c.writeUInt16LE(0x21, 14); c.writeUInt32LE(crc, 16); c.writeUInt32LE(body.length, 20); c.writeUInt32LE(data.length, 24);
     c.writeUInt16LE(nameBuf.length, 28); c.writeUInt32LE(offset, 42);
     central.push(c, nameBuf);
-    offset += 30 + nameBuf.length + data.length;
+    offset += 30 + nameBuf.length + body.length;
   }
   const cd = Buffer.concat(central);
   const end = Buffer.alloc(22);

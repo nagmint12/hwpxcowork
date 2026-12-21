@@ -37,7 +37,6 @@ const ALLOWED = [
   { re: /`guides\/` 는 고치지 않는다/, kind: 'boundary', why: '에이전트가 자기 설정·지침을 바꾸지 않는다(settings 가 함께 막는다)' },
   { re: /expected_attempt를 쓰지 않습니다/, kind: 'fact', why: 'API 실행기의 도구에는 그 인자가 없다' },
   { re: /글로만 답하면 요청이 끝나지 않습니다/, kind: 'fact', why: '끝내는 도구를 불러야 요청이 닫힌다' },
-  { re: /표 칸 안 문단은 모으지 않는다/, kind: 'fact', why: '차례는 본문 문단만 모은다(편집기 엔진 규칙)' },
   { re: /아무것도 저장되지 않은 것/, kind: 'fact', why: '한 호출은 다 저장되거나 하나도 저장되지 않는다' },
   { re: /빈 줄이 남지 않고/, kind: 'fact', why: 'delete_paragraphs·move_paragraphs 는 문단째 다룬다' },
   { re: /지시가 가리키지 않은 글·수치·표·그림은 그대로 두/, kind: 'default', why: "'기본:' 줄 — 지시가 범위를 넓히면 그만큼 고친다(앞 문장)" },
@@ -125,7 +124,8 @@ test('서식 안내 글: 지정된 서식이 없는 문서에는 문서를 본�
     assert.deepEqual(negativeSentences(g), [], '센 꼴 줄도 금지문 없이');
   }
   const a = agencyFormatGuide('○○부 보도자료', 'a7');
-  assert.match(a, /기관 서식 「○○부 보도자료」/); assert.match(a, /read_skill_resource \{attachment_id:'a7', resource:'SKILL\.md'\}/); assert.match(a, /지시가 다르게 정하면 지시를 따른다/);
+  assert.match(a, /기관 서식 「○○부 보도자료」/);   // [2026-12-21] 이름을 다시 '기관 서식'(사용자 지시 — 12-20 전 기대값)
+  assert.match(a, /read_skill_resource \{attachment_id:'a7', resource:'SKILL\.md'\}/); assert.match(a, /지시가 다르게 정하면 지시를 따른다/);
   assert.match(agencyFormatGuide('x', null), /read\(view='attachments'\)/);
 });
 

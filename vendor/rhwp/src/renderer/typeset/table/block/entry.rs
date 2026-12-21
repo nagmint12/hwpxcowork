@@ -2352,6 +2352,12 @@ impl TypesetEngine {
                     super::computed_host_frame::resolve_stored_offset_host(
                         input,
                         placement_para_start_height,
+                        crate::renderer::float_placement::hwpx_empty_para_float_anchor_stack(
+                            st.profile,
+                            para,
+                            table,
+                            paragraphs_all.get(para_idx + 1),
+                        ),
                         self.dpi,
                     )
                 })
@@ -3097,48 +3103,12 @@ impl TypesetEngine {
             effective_row_geometry_table
         };
 
+        // [hwpx-cowork] 2026-12-18 저장 줄 없는 문단의 한 행 '나눔'(HWPX CELL) 표를 칸이 가운데 맞춤·표 안 여백이라는
+        // 까닭으로 통째 다음 쪽에 넘기던 갈래(upstream #7280 무렵의 어림)를 걷었다 — 저장 줄 유무·칸 세로 맞춤은 쪽 나눔
+        // 방식을 바꾸지 않는다. 한/글 2022 실측(기관 서식 실험 03 결과 문서 문단 10: 1×1 표 47626×41687, pageBreak CELL,
+        // 위아래·문단 기준·본문 제한 끔, 칸 가운데 맞춤·hasMargin 0, 앞 문단 끝 29960 HU): 표를 이 쪽에서 칸 안 글줄로
+        // 나누고 뒤 문단은 2쪽 2963 HU. 종전 엔진은 표 통째 2쪽 → 뒤 문단 42353 HU·쪽 수 +1. 이제 보통 나눔 길(아래).
         let declared_table_height = (declared_object_total - host_spacing_total).max(0.0);
-        let declared_table_does_not_fit_remaining =
-            declared_table_height > 0.0 && st.current_height + declared_table_height > available;
-        let single_cell_uses_table_padding_center = table.cells.first().is_some_and(|cell| {
-            !cell.apply_inner_margin
-                && matches!(
-                    cell.vertical_align,
-                    crate::model::table::VerticalAlign::Center
-                )
-        });
-        if !table.common.treat_as_char
-            && table.row_count == 1
-            && matches!(
-                table.layout_page_break(),
-                crate::model::table::TablePageBreak::RowBreak
-            )
-            && !para_has_stored_line_seg
-            && !para_has_visible_text(para)
-            && single_cell_uses_table_padding_center
-            && declared_table_does_not_fit_remaining
-            && !st.current_items.is_empty()
-            && st.current_height + table_total > available
-            && table_total <= available
-        {
-            st.advance_column_or_new_page();
-            self.place_table_with_text(
-                st,
-                para_idx,
-                ctrl_idx,
-                para,
-                table,
-                fmt,
-                para_start_height,
-                table_total,
-                ft.effective_height,
-                is_first_placed,
-                is_last_placed,
-                ft.strict_following_plain_text_fit,
-                styles,
-            );
-            return None;
-        }
 
         // [#2097] 쪽나눔=None 표는 fresh 쪽보다 커도 행 분할하지 않는다 — 한글은
         // 통째 배치 후 본문 아래(꼬리말·하단 여백)로 오버플로한다 (3023771 위촉장:

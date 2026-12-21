@@ -103,16 +103,49 @@ def mcp(token, name, args, agent='PyAgent'):
     return out
 
 
+def tool_value(out):
+    """MCP 도구 결과의 첫 글(JSON 이면 풀어서, 아니면 None)"""
+    try:
+        return json.loads(out['result']['content'][0]['text'])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def edit(token, did, rid, ops, agent='PyAgent', **extra):
+    """MCP v3 edit 한 번(2026-12-19 — 12-03 부터 MCP 는 v3 하나, 옛 propose_* 도구는 없다). 한 호출은 모두 저장되거나 하나도 저장되지 않는다 —
+    영수증에 failed 가 있으면 저장 안 됨이므로 여기서 오류로 멈춘다(뒤 단계가 엉뚱한 자리에서 실패하지 않게)"""
+    v = tool_value(mcp(token, 'edit', {'doc_id': did, 'request_id': rid, 'ops': ops, **extra}, agent=agent))
+    if not isinstance(v, dict) or v.get('failed'):
+        raise RuntimeError(f'MCP edit 저장 안 됨: {json.dumps(v, ensure_ascii=False)[:400]}')
+    return v
+
+
+def finish(token, did, rid, agent='PyAgent', **args):
+    """MCP v3 finish(옛 complete_request 자리) — 완료되지 않은 영수증(서식 점검으로 한 번 미룸 등)은 오류로 멈춘다"""
+    v = tool_value(mcp(token, 'finish', {'doc_id': did, 'request_id': rid, **args}, agent=agent))
+    if not isinstance(v, dict) or v.get('completed') is not True:
+        raise RuntimeError(f'MCP finish 완료 안 됨: {json.dumps(v, ensure_ascii=False)[:400]}')
+    return v
+
+
+def replace_ops(changes):
+    """옛 propose_changes 항목 {ref, find, replace, reason} → v3 replace op"""
+    return [{'op': 'replace', 'at': c['ref'], 'find': c['find'], 'with': c['replace'], **({'reason': c['reason']} if c.get('reason') else {})} for c in changes]
+
+
 def ai_job(did, token, ref, text, changes, insert=None, agent='PyAgent'):
-    """AI 작업 하나(대기열 — REST) → 가짜 에이전트(MCP)가 그 요청(request_id)으로 제안 여러 건(바꿈 + 문단 추가)을 남기고 완료 → (rid, [pid…] pid 순)"""
+    """AI 작업 하나(대기열 — REST) → 가짜 에이전트(MCP v3)가 그 요청(request_id)을 맡아(task) 제안 여러 건(바꿈 + 문단 추가)을 남기고(edit) 완료(finish) → (rid, [pid…] pid 순)"""
     r = rest(f'/api/docs/{did}/requests', 'POST', {'kind': 'instruct', 'instruction': '여러 곳 끝맺음 다듬기(시험)', 'route': 'queue',
                                                    'target': {'ref': ref, 'start': 0, 'end': len(text), 'text': text}}, token=token)
     rid = r['request']['rid']
-    mcp(token, 'start_request', {'doc_id': did, 'request_id': rid}, agent=agent)
-    mcp(token, 'propose_changes', {'doc_id': did, 'request_id': rid, 'proposals': changes}, agent=agent)
+    mcp(token, 'task', {'doc_id': did, 'request_id': rid}, agent=agent)
+    # 옛 propose_changes 는 제안마다 따로였다. v3 는 한 edit 호출의 같은 종류 바꿈을 묶음 하나로 보이므로(server/mcp2/ops.js markBundles (d) —
+    # 2026-11-17) 이 시험이 보는 요청 단위 셈('제안 n건 — 남음 n'·반영 수)을 그대로 두려고 바꿈마다 edit 를 한 번씩 부른다(묶음 화면은 tests/ui_proposal_place.py)
+    for op in replace_ops(changes):
+        edit(token, did, rid, [op], agent=agent)
     if insert:
-        mcp(token, 'propose_insert', {'doc_id': did, 'request_id': rid, 'after_ref': insert['after'], 'text': insert['text'], 'reason': '보완(시험)'}, agent=agent)
-    mcp(token, 'complete_request', {'doc_id': did, 'request_id': rid, 'summary': '끝맺음 여러 곳을 다듬도록 제안함(시험)'}, agent=agent)
+        edit(token, did, rid, [{'op': 'insert', 'after': insert['after'], 'text': insert['text'], 'reason': '보완(시험)'}], agent=agent)
+    finish(token, did, rid, agent=agent, summary='끝맺음 여러 곳을 다듬도록 제안함(시험)')
     return rid, sorted(p['pid'] for p in rest(f'/api/docs/{did}/proposals', token=token) if p.get('rid') == rid)
 
 
@@ -856,9 +889,10 @@ def v04_live(context, tmp, errors):
     dlg = la.locator('[data-testid="settings-dialog"]')
     dlg.wait_for(timeout=5000)
     labels = [x.strip() for x in dlg.locator('.ds-label .ds-name').all_inner_texts()]
-    # 이름표 = 판 폴더 view.js SETTING_FIELDS(2026-11 이름 바꿈 — 편집 방식 → 편집 반영 방식 …, 줄 차례는 그대로)
-    ok(labels == ['편집 반영 방식', '편집 가능한 사람', '실시간 편집 기록', '파일에 담을 내용', 'AI 작업 메모', '빠른 AI 요청', 'AI 제안 반영'] and la.locator('[data-testid="settings-save"]').is_disabled(),
-       f'설정 창 일곱 줄 {labels} · 바뀐 것이 없으면 [저장] 꺼짐')
+    # 이름표 = 판 폴더 view.js SETTING_FIELDS(2026-11 이름 바꿈 — 편집 방식 → 편집 반영 방식 …, 줄 차례는 그대로).
+    # 2026-12-19: '반영 후 최종 검토'(aiFinalReview — 켬/끔, 12-03 SETTING_FIELDS 에 더함)가 '빠른 AI 요청' 뒤에 들어 여덟 줄
+    ok(labels == ['편집 반영 방식', '편집 가능한 사람', '실시간 편집 기록', '파일에 담을 내용', 'AI 작업 메모', '빠른 AI 요청', '반영 후 최종 검토', 'AI 제안 반영'] and la.locator('[data-testid="settings-save"]').is_disabled(),
+       f'설정 창 여덟 줄 {labels} · 바뀐 것이 없으면 [저장] 꺼짐')
     dlg.locator('[data-setting="editMode"] input[data-value="realtime"]').check()
     shot4(la, 'settings_dialog')
     la.click('[data-testid="settings-save"]')
@@ -915,7 +949,8 @@ def v04_live(context, tmp, errors):
     wait_until(lambda: text(lb, 's0/p2') == want2, timeout=8, step=0.05, msg='B 가 손을 멈춘 뒤')
     dt1 = time.time() - t1
     want5 = P['s0/p5'] + ' 비' + '가' * 12
-    ok(dt1 <= 2.5 and text(lb, 's0/p5') == want5, f'B 가 손을 멈추고 {dt1:.2f}초 만에 A 글 · B 가 친 글 「…{want5[-8:]}」 그대로')
+    got5 = text(lb, 's0/p5')
+    ok(dt1 <= 2.5 and got5 == want5, f'B 가 손을 멈추고 {dt1:.2f}초 만에 A 글 · B 가 친 글 「…{want5[-8:]}」 그대로' + ('' if got5 == want5 else f'(B 편집기 s0/p5 = 「{got5}」)'))
     wait_until(lambda: para_text(dl, 's0/p5') == want5 and text(la, 's0/p5') == want5, timeout=10, msg='A 편집기에 B 글')
     ok(True, 'B 글도 공유 문서와 A 편집기에')
 
@@ -1052,9 +1087,9 @@ def v04_live(context, tmp, errors):
     t2 = para_text(dl, 's0/p2')
     r2 = rest(f'/api/docs/{dl}/requests', 'POST', {'kind': 'make_table', 'instruction': '표(시험)', 'route': 'queue', 'target': {'ref': 's0/p2', 'start': 0, 'end': len(cps(t2)), 'text': t2}}, token=A['token'])
     rid2 = r2['request']['rid']
-    mcp(A['token'], 'start_request', {'doc_id': dl, 'request_id': rid2})
-    mcp(A['token'], 'propose_table', {'doc_id': dl, 'request_id': rid2, 'after_ref': 's0/p2', 'rows': [['구분', '값'], ['가', '1']], 'caption': '시험 표'})
-    mcp(A['token'], 'complete_request', {'doc_id': dl, 'request_id': rid2, 'summary': '표를 만듦(시험)'})
+    mcp(A['token'], 'task', {'doc_id': dl, 'request_id': rid2})
+    edit(A['token'], dl, rid2, [{'op': 'table', 'after': 's0/p2', 'rows': [['구분', '값'], ['가', '1']], 'caption': '시험 표'}])
+    finish(A['token'], dl, rid2, summary='표를 만듦(시험)')
     wait_until(lambda: store(la, f's.proposals.some((p) => p.rid === {rid2} && p.status === "pending") && s.requests.some((r) => r.rid === {rid2} && r.status === "done")'), timeout=15, msg='A 표 제안')
     out = la.evaluate(f"async () => {{ const r = await window.__doc.resolveRequest({rid2}, 'adopt'); return r ? r.counts : null; }}")
     ok(out and out['applied'] == 1, f"A(요청자) [모두 반영] → 표 제안도 공유 문서에 바로(resolve apply — {out})")
@@ -1134,15 +1169,21 @@ def build_form_doc(tmp):
 
 
 def v04_cell_enter(context, tmp, errors):
-    """[13k] 실시간 문서 표 칸 안 Enter·Backspace(V4 §2.2·§2.5 — 사용자 회의록처럼 내용이 큰 표 칸 하나에): A 가 칸 안에서 Enter 하고 이어 치면
-    공유 문서에는 그 칸 문단에 줄바꿈으로 들어가고(칸 문단 수 그대로), A 편집기는 다시 열지 않고 접어 맞춘다(캐럿 그 글자 자리 — 이어 친 글이 표 밖으로
-    가지 않음) · B 편집기도 같은 글 · Enter 여러 번·맨 앞 Enter · 같은 칸 다른 줄을 B 가 동시에 고쳐도 둘 다 · Backspace 로 칸 문단 합침(빈 문단 남음) ·
-    가만히 두면 더 바뀌지 않음(되풀이·깜빡임 없음)"""
-    print('[13k] 실시간 표 칸 안 Enter·Backspace: 줄바꿈으로 공유 · 다시 열지 않음 · 캐럿 그 자리 · B 도 같은 글 · 같은 칸 동시 편집 · 되풀이 없음', flush=True)
+    """[13k] 실시간 문서 표 칸 안 Enter·Backspace — 2026-12-09 규칙(칸 안 Enter = 진짜 칸 문단, 칸 문단 수가 바뀐 표는 표째 공유 — 그 전 V4 §8-16 '칸 접기'
+    (줄바꿈 <hp:lineBreak/>)는 끝, docs/CLAUDE_HISTORY.md#r20261209-cell-enter-split): A 가 칸 안에서 Enter 하고 이어 치면 공유 문서의 그 칸 문단이 하나
+    늘어 새 문단에 들어가고(줄바꿈으로 접지 않음), A 편집기는 다시 열지 않고 캐럿은 새 칸 문단의 친 글 끝(표 밖으로 가지 않음) · B 편집기도 같은 글
+    (표째 바뀐 문서는 다시 열어 맞춤) · Enter 여러 번·맨 앞 Enter(빈 문단이 그 문단 앞에) · Backspace 로 칸 문단 합침(칸 문단이 하나 줄고 합친 자리에
+    이어 침) · 가만히 두면 더 바뀌지 않음(되풀이·깜빡임 없음). 같은 칸 동시 편집은 [13l]"""
+    print('[13k] 실시간 표 칸 안 Enter·Backspace: 진짜 칸 문단으로 공유 · A 다시 열지 않음 · 캐럿 그 자리 · B 도 같은 글 · 되풀이 없음', flush=True)
     did = upload(build_form_doc(tmp), '회의록서식.hwpx', token=A['token'])['id']
     rest(f'/api/docs/{did}/settings', 'PATCH', {'editMode': 'realtime'}, token=A['token'])
     base = {p['ref']: p['text'] for p in rest(f'/api/docs/{did}/paragraphs')}
     ok([base[f's0/p1/n{k}'] for k in range(5, 10)] == FORM_CELL and base['s0/p1'] == '', f'(전제) 서식 문서: 본문 s0/p1 = 표, 내용 칸 (2,1) = s0/p1/n5..n9(빈 줄 포함)')
+
+    def section_xml():
+        with zipfile.ZipFile(io.BytesIO(rest(f'/api/docs/{did}/file?kind=final'))) as z:
+            return z.read('Contents/section0.xml').decode('utf-8')
+    breaks0 = section_xml().count('<hp:lineBreak/>')
 
     def text(pg, ref):
         return cw(pg, 'cw.debug.text(arg)', ref)
@@ -1162,84 +1203,129 @@ def v04_cell_enter(context, tmp, errors):
         raw = (cw(pg, 'cw.debug.stats()').get('editor') or {}).get('caret') or {}
         return caret(pg), {k: raw.get(k) for k in ('parentParaIndex', 'cellIndex', 'cellParaIndex', 'charOffset')}
 
+    def cell():
+        """공유 문서의 내용 칸 (2,1) 문단 [(ref, 글)] — 칸 문단이 늘고 줄면 뒤 번호가 밀린다"""
+        return [(p['ref'], p['text']) for p in rest(f'/api/docs/{did}/paragraphs') if p.get('cell') and p['cell']['row'] == 2 and p['cell']['col'] == 1]
+
+    def settled(pg):
+        return not store(pg, 's.draft.dirty') and not store(pg, 's.editor.syncing')
+
+    def same_everywhere(want):
+        """공유 문서·A·B 편집기의 내용 칸 글이 모두 want(차례대로)"""
+        refs = [r for r, _ in cell()]
+        return [t for _, t in cell()] == want and [text(la, r) for r in refs] == want and [text(lb, r) for r in refs] == want
+
     srv = lambda ref: para_text(did, ref)  # noqa: E731
     ctxA, la = context(A, 'KA', view=None)
     ctxB, lb = context(B, 'KB', view=None)
     open_doc(la, did)
     open_doc(lb, did)
     wait_until(lambda: store(la, 's.editor.ready && s.editor.mode') == 'live' and store(lb, 's.editor.ready && s.editor.mode') == 'live', timeout=30, msg='두 편집기 실시간')
-    n6 = 's0/p1/n6'; t6 = FORM_CELL[1]
+    t5, t6, t7, t8, t9 = FORM_CELL
     ca0 = counts(la); cb0 = counts(lb)
-    # 1) 칸 둘째 문단 끝에서 Enter + 이어 침
+    # 1) 칸 둘째 문단 끝에서 Enter + 이어 침 → 그 칸에 새 문단(n7), 뒤 문단 번호가 하나씩 밀림
+    n6 = 's0/p1/n6'; n7 = 's0/p1/n7'
     type_at(la, n6, len(cps(t6)))
     la.keyboard.press('Enter')
     la.keyboard.type('새 줄 글')
-    want = t6 + '\n새 줄 글'
-    wait_until(lambda: srv(n6) == want, timeout=10, msg='공유 문서에 줄바꿈 글')
-    wait_until(lambda: text(lb, n6) == want, timeout=10, msg='B 편집기')
-    wait_until(lambda: counts(la)[2] > ca0[2] and text(la, n6) == want and not store(la, 's.draft.dirty'), timeout=15, msg='A 맞춤(접기)')
+    want = [t5, t6, '새 줄 글', t7, t8, t9]
+    wait_until(lambda: [t for _, t in cell()] == want, timeout=15, msg='공유 문서에 새 칸 문단')
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='A·B 편집기 같은 글')
     ca1 = counts(la)
-    nested = [p for p in rest(f'/api/docs/{did}/paragraphs') if p.get('cell') and p['cell']['row'] == 2 and p['cell']['col'] == 1]
-    ok(len(nested) == len(FORM_CELL) and [p['text'] for p in nested][1] == want,
-       f'칸 안 Enter + 이어 친 글 → 공유 문서는 칸 문단 수 그대로({len(nested)}) · 그 문단에 줄바꿈 「{want.replace(chr(10), "⏎")}」')
-    ok(ca1[:2] == ca0[:2] and counts(lb)[:2] == cb0[:2], f'A·B 편집기 모두 다시 열지 않음(열기·다시 열기 {ca0[:2]} → {ca1[:2]}, 맞추기 {ca1[2] - ca0[2]}번)')
-    sel1, raw1 = caret_at(la, [n6, len(cps(want))])
-    ok(sel1 == [n6, len(cps(want))] and raw1['cellParaIndex'] == 1 and raw1['charOffset'] == len(cps(want)),
-       f'A 캐럿 = 접힌 문단 안 친 글 끝 {sel1}(편집기 {raw1} — 칸 둘째 문단, 표 밖으로 가지 않음)')
+    ok([r for r, _ in cell()] == [f's0/p1/n{k}' for k in range(5, 11)] and srv(n7) == '새 줄 글',
+       f'칸 안 Enter + 이어 친 글 → 공유 문서는 그 칸 문단이 하나 늘어({len(FORM_CELL)} → {len(want)}) 새 문단 {n7} 에 「새 줄 글」(줄바꿈으로 접지 않음)')
+    ok(ca1[:2] == ca0[:2], f'A 편집기 다시 열지 않음(열기·다시 열기 {ca0[:2]} → {ca1[:2]}) · B 는 표째 바뀐 문서를 맞춤(열기·다시 열기·맞추기 {cb0} → {counts(lb)})')
+    sel1, raw1 = caret_at(la, [n7, len(cps('새 줄 글'))])
+    ok(sel1 == [n7, len(cps('새 줄 글'))] and raw1['cellParaIndex'] == 2 and raw1['charOffset'] == len(cps('새 줄 글')),
+       f'A 캐럿 = 새 칸 문단의 친 글 끝 {sel1}(편집기 {raw1} — 칸 셋째 문단, 표 밖으로 가지 않음)')
     la.keyboard.type('[이어]')
-    want = want + '[이어]'
-    wait_until(lambda: srv(n6) == want and text(lb, n6) == want, timeout=10, msg='이어 친 글')
-    ok(srv('s0/p1') == '' and srv('s0/p1/n7') == '', '이어 친 글도 그 칸 그 자리에(표 밖 본문 문단·다음 빈 줄은 그대로)')
+    want[2] = '새 줄 글[이어]'
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='이어 친 글')
+    ok(srv('s0/p1') == '' and srv('s0/p1/n8') == t7, '이어 친 글도 그 칸 새 문단에(표 밖 본문 문단·다음 빈 줄은 그대로)')
     shot4(la, 'cell_enter_A')
-    # 2) Enter 여러 번 + 맨 앞 Enter(빈 줄을 그 문단 앞에)
+    # 2) Enter 여러 번 → 칸 문단이 그만큼 늘고, 맨 앞 Enter → 그 문단 앞에 빈 문단
     for k in range(3):
         la.keyboard.press('Enter'); la.keyboard.type(f'줄{k}')
         time.sleep(0.4)
-    want = want + '\n줄0\n줄1\n줄2'
-    wait_until(lambda: srv(n6) == want and text(la, n6) == want and text(lb, n6) == want, timeout=15, msg='Enter 여러 번')
-    n8 = 's0/p1/n8'; t8 = FORM_CELL[3]
-    type_at(la, n8, 0)
+    want = want[:3] + ['줄0', '줄1', '줄2'] + want[3:]
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='Enter 여러 번')
+    sel_m, raw_m = caret_at(la, ['s0/p1/n10', 2])
+    r8 = cell()[want.index(t8)][0]
+    type_at(la, r8, 0)
     la.keyboard.press('Enter')
     la.keyboard.type('앞줄')
-    want8 = '\n앞줄' + t8
-    wait_until(lambda: srv(n8) == want8 and text(la, n8) == want8 and text(lb, n8) == want8, timeout=15, msg='맨 앞 Enter')
-    wait_until(lambda: not store(la, 's.draft.dirty') and not store(la, 's.editor.syncing'), timeout=10, msg='A 맞춤')
-    sel2, raw2 = caret_at(la, [n8, 3])
-    ok(srv('s0/p1/n7') == '' and counts(la)[:2] == ca0[:2] and sel2 == [n8, 3],
-       f'Enter 여러 번 → 「…⏎줄0⏎줄1⏎줄2」 · 맨 앞 Enter → 「⏎앞줄…」(빈 줄은 그 문단 앞 · 앞 빈 줄 그대로) · 다시 열지 않음 · 캐럿 {sel2}(편집기 {raw2})')
-    # 3) 같은 칸의 다른 줄을 B 가 동시에 고침 — A 는 Enter 하고 침
-    n9 = 's0/p1/n9'; t9 = FORM_CELL[4]; n5 = 's0/p1/n5'; t5 = FORM_CELL[0]
-    type_at(lb, n5, len(cps(t5)))
-    type_at(la, n9, len(cps(t9)))
-    cb1 = counts(lb)
-    la.keyboard.press('Enter'); la.keyboard.type('에이')
-    lb.keyboard.type('(비)')
-    want9 = t9 + '\n에이'; want5 = t5 + '(비)'
-    wait_until(lambda: srv(n9) == want9 and srv(n5) == want5, timeout=15, msg='둘 다 공유 문서에')
-    wait_until(lambda: text(la, n5) == want5 and text(la, n9) == want9 and text(lb, n9) == want9 and text(lb, n5) == want5, timeout=15, msg='두 편집기 같은 글')
-    wait_until(lambda: not store(la, 's.draft.dirty') and not store(la, 's.editor.syncing') and caret(la) == [n9, len(cps(want9))], timeout=10, msg='A 캐럿')
-    ok(counts(la)[:2] == ca0[:2] and counts(lb)[:2] == cb1[:2], f'같은 칸 다른 줄 동시 편집 → 둘 다 남음 · 다시 열지 않음 · A 캐럿 그 자리 {caret(la)}')
-    # 4) Backspace 로 칸 문단 합침(n9 맨 앞 → n8 과) — 공유 문서는 앞 문단에 합친 글 + 빈 문단(칸 문단 수 그대로), A 편집기도 빈 문단을 되살려 맞춤
-    type_at(la, n9, 0)
+    i8 = want.index(t8)
+    want = want[:i8] + ['', '앞줄' + t8] + want[i8 + 1:]
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='맨 앞 Enter')
+    r8 = cell()[want.index('앞줄' + t8)][0]
+    sel2, raw2 = caret_at(la, [r8, 2])
+    ok(counts(la)[:2] == ca0[:2] and sel_m == ['s0/p1/n10', 2] and sel2 == [r8, 2] and want[i8 - 1] == t7,
+       f'Enter 여러 번 → 칸 문단 「줄0」「줄1」「줄2」 · 맨 앞 Enter → 빈 문단이 그 문단 앞에(원래 빈 줄 그대로) · 다시 열지 않음 · 캐럿 {sel_m}·{sel2}(편집기 {raw2})')
+    # 3) Backspace 로 칸 문단 합침(마지막 문단 맨 앞 → 앞 문단 끝으로) — 칸 문단이 하나 줄고, 합친 자리에 이어 친 글
+    r9 = cell()[want.index(t9)][0]
+    type_at(la, r9, 0)
     la.keyboard.press('Backspace')
-    merged = want8 + want9
-    wait_until(lambda: srv(n8) == merged and srv(n9) == '', timeout=15, msg='합친 글')
-    wait_until(lambda: text(la, n8) == merged and text(la, n9) == '' and text(lb, n8) == merged and text(lb, n9) == '', timeout=15, msg='두 편집기 합친 글')
-    wait_until(lambda: not store(la, 's.draft.dirty') and not store(la, 's.editor.syncing') and caret(la) == [n8, len(cps(want8))], timeout=10, msg='A 캐럿(합친 자리)')
+    want = want[:-2] + ['앞줄' + t8 + t9]
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='합친 글')
+    rm = cell()[-1][0]
+    sel3, raw3 = caret_at(la, [rm, len(cps('앞줄' + t8))])
     la.keyboard.type('@')
-    wait_until(lambda: srv(n8) == want8 + '@' + want9, timeout=10, msg='합친 자리에 친 글')
-    ok(counts(la)[:2] == ca0[:2], f'Backspace 합침 → 앞 문단에 합친 글 · 뒤 문단은 빈 문단 · 다시 열지 않음 · 합친 자리에 이어 친 「@」')
-    # 5) 가만히 두면 더 바뀌지 않는다(되풀이·깜빡임 없음)
+    want[-1] = '앞줄' + t8 + '@' + t9
+    wait_until(lambda: settled(la) and same_everywhere(want), timeout=15, msg='합친 자리에 친 글')
+    ok(counts(la)[:2] == ca0[:2] and sel3 == [rm, len(cps('앞줄' + t8))] and len(cell()) == len(want),
+       f'Backspace 합침 → 칸 문단이 하나 줄고({len(want) + 1} → {len(want)}) 앞 문단에 합친 글 · 다시 열지 않음 · 캐럿 {sel3}(편집기 {raw3}) · 합친 자리에 이어 친 「@」')
+    # 4) 가만히 두면 더 바뀌지 않는다(되풀이·깜빡임 없음)
     wait_until(lambda: not store(la, 's.draft.dirty') and not store(lb, 's.draft.dirty'), timeout=10, msg='쉼')
     v0 = rest(f'/api/docs/{did}')['version']; ca2 = counts(la); cb2 = counts(lb)
     time.sleep(4)
     ok(rest(f'/api/docs/{did}')['version'] == v0 and counts(la) == ca2 and counts(lb) == cb2, f'가만히 4초 → 기록·맞추기·다시 열기 그대로(판 {v0})')
-    # 공유 문서 파일: 줄바꿈 글은 같은 문단 안 <hp:lineBreak/>(한글·편집기가 줄바꿈으로 읽음) · 칸 문단 수 그대로
-    with zipfile.ZipFile(io.BytesIO(rest(f'/api/docs/{did}/file?kind=final'))) as z:
-        sx = z.read('Contents/section0.xml').decode('utf-8')
-    ok(sx.count('<hp:lineBreak/>') >= 6 and '줄0<hp:lineBreak/>줄1' in sx and '검토<hp:lineBreak/>새 줄 글' in sx,
-       f"공유 문서 XML: 줄바꿈 = <hp:lineBreak/>({sx.count('<hp:lineBreak/>')}개)")
+    # 공유 문서 파일: 나눈 칸 문단은 따로 <hp:p> — 줄바꿈(<hp:lineBreak/>)이 생기지 않음
+    sx = section_xml()
+    ok(sx.count('<hp:lineBreak/>') == breaks0 and '줄0<hp:lineBreak/>줄1' not in sx and '>줄0<' in sx and '>줄1<' in sx,
+       f"공유 문서 XML: 나눈 칸 문단 = 따로 문단(줄바꿈 {breaks0} → {sx.count('<hp:lineBreak/>')}개)")
     shot4(lb, 'cell_enter_B')
+    for c in (ctxA, ctxB):
+        c.close()
+
+
+def v04_cell_concurrent(context, tmp, errors):
+    """[13l] 같은 표 칸 동시 편집(옛 [13k] 3): A 는 칸 안 Enter 로 칸 문단을 나누고 B 는 같은 칸 다른 줄을 동시에 고친다 → 둘 다 남는다.
+    2026-12-09 표째 반영 뒤 결함을 잡는다(고치기 전에는 실패 — 그래서 맨 끝): B 가 먼저 들어가면 A 의 표째 덩어리가 B 글을 덮고, A 가 먼저면
+    B 의 칸 글 고침이 GONE 으로 빠진다(재현 artifacts/live-dup-fix-20261219/probe_cell_concurrent.test.mjs)"""
+    print('[13l] 같은 표 칸 동시 편집: A 칸 문단 나눔 + B 같은 칸 다른 줄 고침 → 둘 다 남음', flush=True)
+    did = upload(build_form_doc(tmp), '회의록서식-동시.hwpx', token=A['token'])['id']
+    rest(f'/api/docs/{did}/settings', 'PATCH', {'editMode': 'realtime'}, token=A['token'])
+
+    def text(pg, ref):
+        return cw(pg, 'cw.debug.text(arg)', ref)
+
+    def cell():
+        return [p['text'] for p in rest(f'/api/docs/{did}/paragraphs') if p.get('cell') and p['cell']['row'] == 2 and p['cell']['col'] == 1]
+
+    ctxA, la = context(A, 'LA', view=None)
+    ctxB, lb = context(B, 'LB', view=None)
+    open_doc(la, did)
+    open_doc(lb, did)
+    wait_until(lambda: store(la, 's.editor.ready && s.editor.mode') == 'live' and store(lb, 's.editor.ready && s.editor.mode') == 'live', timeout=30, msg='두 편집기 실시간')
+    t5, t6, t7, t8, t9 = FORM_CELL
+    type_at(lb, 's0/p1/n5', len(cps(t5)))
+    type_at(la, 's0/p1/n9', len(cps(t9)))
+    la.keyboard.press('Enter'); la.keyboard.type('에이')
+    lb.keyboard.type('(비)')
+    want = [t5 + '(비)', t6, t7, t8, t9, '에이']
+    try:
+        wait_until(lambda: cell() == want, timeout=20, msg='둘 다 공유 문서에')
+    except AssertionError:
+        pass
+    try:
+        wait_until(lambda: not store(la, 's.draft.dirty') and not store(lb, 's.draft.dirty') and not store(la, 's.editor.syncing') and not store(lb, 's.editor.syncing'), timeout=15, msg='두 편집기 쉼')
+    except AssertionError:
+        pass
+    got = cell()
+    ok(got == want, f'같은 칸 다른 줄 동시 편집 → 둘 다 남음(공유 문서 칸 {got})')
+    refs = [f's0/p1/n{k}' for k in range(5, 5 + len(want))]
+    wait_until(lambda: [text(la, r) for r in refs] == want and [text(lb, r) for r in refs] == want, timeout=15, msg='두 편집기 같은 글')
+    ok(True, '두 편집기도 같은 글')
     for c in (ctxA, ctxB):
         c.close()
 
@@ -1286,7 +1372,7 @@ def main():
             ctxA, pa = context(A, 'A')
             ctxB, pb = context(B, 'B')
 
-            if os.environ.get('UI_STUDIO_ONLY') in ('review', 'jobs', 'live', 'cell'):   # 개발용: [11] 검토 고침만 · [12] AI 작업 한 번에만 · [13] 실시간만 · [13k] 칸 안 Enter 만(전체 시험은 이 변수 없이)
+            if os.environ.get('UI_STUDIO_ONLY') in ('review', 'jobs', 'live', 'cell'):   # 개발용: [11] 검토 고침만 · [12] AI 작업 한 번에만 · [13] 실시간만 · [13k]·[13l] 칸 안 Enter 만(전체 시험은 이 변수 없이)
                 if os.environ.get('UI_STUDIO_ONLY') == 'jobs':
                     v031_jobs(pa, tmp)
                 elif os.environ.get('UI_STUDIO_ONLY') == 'live':
@@ -1298,6 +1384,10 @@ def main():
                     review_fixes(context, pa, tmp, errors)
                 bad = [e for e in errors if 'favicon' not in e]
                 ok(not bad, f'페이지 오류 없음{"" if not bad else ": " + " | ".join(bad[:5])}')
+                if os.environ.get('UI_STUDIO_ONLY') in ('live', 'cell'):
+                    v04_cell_concurrent(context, tmp, errors)
+                    bad = [e for e in errors if 'favicon' not in e]
+                    ok(not bad, f'페이지 오류 없음([13l] 뒤){"" if not bad else ": " + " | ".join(bad[:5])}')
                 br.close()
                 raise OnlyReview()
 
@@ -1976,6 +2066,10 @@ def main():
 
             bad = [e for e in errors if 'favicon' not in e]
             ok(not bad, f'페이지 오류 없음{"" if not bad else ": " + " | ".join(bad[:5])}')
+            # [13l] 같은 표 칸 동시 편집 — 2026-12-09 표째 반영의 결함을 잡는 시험(고치기 전에는 실패하므로 맨 끝에)
+            v04_cell_concurrent(context, tmp, errors)
+            bad = [e for e in errors if 'favicon' not in e]
+            ok(not bad, f'페이지 오류 없음([13l] 뒤){"" if not bad else ": " + " | ".join(bad[:5])}')
             br.close()
     except OnlyReview:
         pass

@@ -185,10 +185,12 @@ test('칸 안 새 표의 꼴이 편집기 엔진(rhwp createTableInCellByPath �
   assert.deepEqual(shape(doc), shape(ref));
 });
 
-test('v3 TSV: 칸 안 줄바꿈·큰따옴표는 큰따옴표로 감싼 한 칸(문단 나눔과 줄 나눔 모두 줄바꿈)', async () => {
+// 2026-12-20 사용자 결정: 칸 안 문단 경계 = 인용한 칸 안 줄바꿈, 문단 안 줄바꿈(hp:lineBreak) = ' ⏎ '(예전에는 둘 다 줄바꿈이라 가를 수 없었다)
+test('v3 TSV: 칸 안 문단 경계는 큰따옴표로 감싼 칸 안 줄바꿈, 문단 안 줄바꿈은 ⏎, 큰따옴표는 두 번', async () => {
   const doc = await nestedTableDoc();
-  const { tableKey } = doc.insertTableAfter(0, 1, { headerRows: 0, rows: [['일정', '1단계\n2단계', '"가나" 팀']] }, { author: '시험' });
+  const PS = String.fromCharCode(0x2029); const LB = String.fromCharCode(0x2028);   // [2026-12-21] 엔진 rows: 줄바꿈·문단 구분자 = 칸 안 문단 나눔, 줄 구분자 = 문단 안 줄바꿈(engine/table.js cellParagraphs)
+  const { tableKey } = doc.insertTableAfter(0, 1, { headerRows: 0, rows: [['일정', `1단계${LB}2단계`, `가${PS}나`, '"가나" 팀', '다\n라']] }, { author: '시험' });
   const lines = textLines(doc).lines.filter((l) => l.table === tableKey && l.kind === 'tsv');
   assert.equal(lines.length, 1);
-  assert.equal(lines[0].text, '일정\t"1단계\n2단계"\t"""가나"" 팀"');
+  assert.equal(lines[0].text, '일정\t1단계 ⏎ 2단계\t"가\n나"\t"""가나"" 팀"\t"다\n라"');
 });

@@ -643,6 +643,38 @@ pub(super) fn paragraph_has_plain_line_flow_in_cell(
     }
 }
 
+/// [hwpx-cowork] 2026-12-20 E-float: `paragraph_has_plain_line_flow_in_cell` 에 글자처럼 취급 표를 더한 판정 — 그 표는 글줄 상자를
+/// 키우지만 줄 하나로 놓인다. 쓰는 곳(`cell_text_lines_beside_inline_table_atoms`)이 그 표의 유닛이 나뉘지 않았는지 따로 본다.
+/// 글자처럼 취급 표가 하나라도 있으면 `has_inline_table` 을 켠다.
+pub(super) fn paragraph_has_inline_table_line_flow_in_cell(
+    paragraph: &Paragraph,
+    cell: &crate::model::table::Cell,
+    has_inline_table: &mut bool,
+) -> bool {
+    use crate::model::control::Control;
+    let inner = i64::from(cell.width)
+        - i64::from(cell.padding.left)
+        - i64::from(cell.padding.right);
+    let mut found = false;
+    let ok = paragraph.controls.iter().all(|control| match control {
+        Control::Table(table) if table.common.treat_as_char => {
+            found = true;
+            true
+        }
+        Control::Table(table) => {
+            crate::renderer::layout::LayoutEngine::split_cell_nested_table_is_flowless_in(table, inner)
+        }
+        Control::Picture(picture) => !picture.common.treat_as_char,
+        Control::Shape(shape) => !shape.common().treat_as_char,
+        Control::Equation(equation) => !equation.common.treat_as_char,
+        other => paragraph_has_plain_flow_control(other),
+    });
+    if ok && found {
+        *has_inline_table = true;
+    }
+    ok
+}
+
 pub(super) fn paragraph_has_plain_line_flow(paragraph: &Paragraph) -> bool {
     use crate::model::control::Control;
     paragraph.controls.iter().all(|control| {

@@ -40,9 +40,10 @@ pub(crate) fn fallback_families_for(family: &str, c: char) -> Vec<&'static str> 
 }
 
 pub(crate) fn default_fallback_em(family: &str, c: char) -> Option<f64> {
-    fallback_families_for(family, c).iter().find_map(|name| {
-        find_local_face(name).and_then(|face| face.advance_em(c))
-    })
+    // [hwpx-cowork] 2026-12-19 폭은 글자 하나의 사슬로 잰다 — 기호 슬롯 Wingdings 기호 범위(U+F020–F0FF)가 이 글자에서만
+    // 사슬에 든다(`hancom_fontdb::wingdings_symbol_scalar`, 한/글 2022 실측). 그리기 쪽 `fallback_families_for` 는 그대로.
+    super::hancom_fontdb::fallback_candidates_for_scalar(family, super::hancom_fontdb::glyph_lang(c), c).iter()
+        .find_map(|name| super::hancom_fontdb::chain_face_advance_em(name, c))
 }
 
 /// [hwpx-cowork] 2026-12-10 한/글 2022 실측: 대체 사슬의 어느 글꼴에도 글리프가 없는 글자는 전각(1em)으로 잰다

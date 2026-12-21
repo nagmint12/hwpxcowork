@@ -189,8 +189,45 @@ pub(crate) fn hft_route_candidates(hft_name: &str, lang: usize, c: char) -> Vec<
     for name in fallback_candidates_from("\u{2}", "T", lang, Some(c)) {
         if !out.contains(&(name, false)) { out.push((name, false)); }
     }
-    out.retain(|(face, hft)| *hft || !super::excluded_symbol_font(face));
+    out.retain(|(face, hft)| *hft || !super::excluded_symbol_font(face) || wingdings_symbol_scalar(face, Some(c)));
     out
+}
+
+/// [hwpx-cowork] 2026-12-19 한/글 2022 실측:
+/// 기호 슬롯 기본 목록의 Wingdings 는 그 기호 코드 페이지 U+F000–F0FF 글자에서만 대체 글꼴이다 — 맑은 고딕·한양중고딕 문서의
+/// U+F020–F0FF 223자가 모두 Wingdings 전진폭(원래 글꼴 em 으로 다시 셈)과 같다(F0FC 맑은 고딕 10pt 784·한양중고딕 788).
+/// 앞선 사슬 글꼴이 가진 글자(Segoe UI Symbol 의 F006–F009·F010–F013)는 그 글꼴 폭이고, Wingdings cmap 에 없는
+/// F000–F005·F00A–F00F·F014–F01F·F07F 는 0.5em = Wingdings `.notdef` 전진(아래 `WINGDINGS_NOTDEF_EM`) — GDI 는 기호
+/// 코드 페이지 안의 빈 코드에 .notdef 폭을 준다. 그 밖의 글자에는 종전 제외를 지킨다 — Wingdings 의 옛 cmap 은
+/// 글자·숫자(0x20–0xFF)도 그림 기호로 그린다.
+fn wingdings_symbol_scalar(face: &str, c: Option<char>) -> bool {
+    c.is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c))
+        && face.trim().trim_matches(['\'', '"']).eq_ignore_ascii_case("Wingdings")
+}
+
+/// wingding.ttf 의 `.notdef`(글리프 0) hmtx 전진 1024/2048 — 폭 표(`font_metrics_local.rs`)는 cmap 글자만 싣는다.
+const WINGDINGS_NOTDEF_EM: f64 = 1024.0 / 2048.0;
+
+/// [hwpx-cowork] 2026-12-19 대체 사슬의 이 글꼴이 글자 `c` 의 폭을 주는가 — 보통은 cmap(`covered`), Wingdings 는 기호 코드
+/// 페이지 안 빈 코드도 `.notdef` 폭(`wingdings_symbol_scalar`). 측정·그리기 같은 선택.
+fn covered_in_chain(family: &str, c: char, bold: bool, italic: bool) -> Option<GlyphSelection> {
+    covered(family, c, bold, italic).or_else(|| {
+        if !wingdings_symbol_scalar(family, Some(c)) { return None; }
+        let style = face_style(family, false, false)?;
+        Some(GlyphSelection { paint_family: &style.full, metric_face: LOCAL_FONT_FACES.get(style.index)?,
+            advance_em: WINGDINGS_NOTDEF_EM, requested_family: false })
+    })
+}
+
+/// [hwpx-cowork] 2026-12-19 `covered_in_chain` 의 폭만(설치 글꼴 폭 표 사슬 — `missing_glyph_policy::default_fallback_em`).
+pub(crate) fn chain_face_advance_em(family: &str, c: char) -> Option<f64> {
+    find_local_face(family).and_then(|face| face.advance_em(c))
+        .or_else(|| (wingdings_symbol_scalar(family, Some(c)) && find_local_face(family).is_some()).then_some(WINGDINGS_NOTDEF_EM))
+}
+
+/// [hwpx-cowork] 2026-12-19 글자 하나의 대체 사슬(그 글자에만 쓰는 기본 목록 줄·Wingdings 기호 범위 포함) — 폭을 잴 때 쓴다.
+pub(crate) fn fallback_candidates_for_scalar(family: &str, lang: usize, c: char) -> Vec<&'static str> {
+    fallback_candidates_for_char(family, lang, Some(c))
 }
 
 fn fallback_candidates_from(family: &str, start_kind: &str, lang: usize, c: Option<char>) -> Vec<&'static str> {
@@ -226,7 +263,8 @@ fn fallback_candidates_from(family: &str, start_kind: &str, lang: usize, c: Opti
             }
         }
         // [hwpx-cowork] Apply the product exclusion to all slots, including scalar-specific defaults.
-        output.retain(|face| !super::excluded_symbol_font(face));
+        // 2026-12-19 기호 슬롯의 Wingdings 기호 범위 글자만 예외(`wingdings_symbol_scalar` — 한/글 2022 실측).
+        output.retain(|face| !super::excluded_symbol_font(face) || wingdings_symbol_scalar(face, c));
         cache.borrow_mut().insert(key, output.clone());
         output
     })
@@ -444,7 +482,7 @@ fn select_glyph_uncached(family: &str, c: char, bold: bool, italic: bool, lang: 
                             Some(hft_em_advance(GlyphSelection { advance_em: w, ..ch }, Some(em), primary_em(primary)))
                         }),
                     }
-                } else { covered(cand, c, bold, italic).map(|ch| gdi_em_advance(ch, c, primary_em(primary))) };
+                } else { covered_in_chain(cand, c, bold, italic).map(|ch| gdi_em_advance(ch, c, primary_em(primary))) };
                 if choice.is_some() { return choice; }
             }
         }
@@ -470,7 +508,7 @@ fn select_glyph_uncached(family: &str, c: char, bold: bool, italic: bool, lang: 
     }
     let em = primary_em(primary);
     for name in fallback_candidates_for_char(family, lang, Some(c)) {
-        if let Some(choice) = covered(name, c, bold, italic) { return Some(gdi_em_advance(choice, c, em)); }
+        if let Some(choice) = covered_in_chain(name, c, bold, italic) { return Some(gdi_em_advance(choice, c, em)); }
     }
     None
 }

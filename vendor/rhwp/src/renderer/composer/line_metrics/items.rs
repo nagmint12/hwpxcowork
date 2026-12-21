@@ -156,13 +156,68 @@ pub(crate) fn floating_anchor_char_font_sizes_with_storage<S: crate::storage::St
     })
 }
 
+/// [hwpx-cowork] 2026-12-19 글자처럼 취급한 표·그림·수식 run 의 글자 모양 크기(px) — 그 개체가 든 줄의 **줄 간격 기준**에만 든다
+/// (줄 높이는 개체 차지 높이·글자 항목이 정한다). 반환 = (텍스트 문자 인덱스, UTF-16 원시 자리, 크기).
+/// 한/글 2022 실측 시험지 e2objrun(문단 180%, 글 10pt): [글][그림 3000×1000 run 17pt][글] → 줄 1000·간격 1360(17pt — 높이는 그대로),
+/// [그림 run 17pt][글] 같음, [표 20000×1500 run 15pt][빈칸 10pt]·[표 run 15pt][글]·[글][표 run 15pt][글] → 1500·1200(15pt), [글][수식 run 17pt][글]
+/// → 1500·1360, 대조 [그림 run 1pt][글 17pt] → 1700·1360. 개체가 제 줄로 넘어간 문단([글][단보다 넓은 표 run 15pt][문단 끝 10pt])은
+/// 글 줄 1000·800, 표 줄 3000·1200 — 개체 run 은 개체가 든 줄에만. 말뭉치(2단계 한/글 재저장): 30-1 p26 [표 run 15pt][' ' 14pt] 160%
+/// → 간격 900, 25-1 p248 [글 12pt][수식 run 18pt]×3 → 1080. 도형·양식 개체는 재지 않아 넣지 않는다.
+pub(crate) fn tac_object_run_font_sizes_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    storage: &S,
+) -> Result<Vec<(usize, u32, f64)>, S::Error> {
+    if para.controls.is_empty() || para.char_shapes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let text_positions = para.try_control_text_positions(storage)?;
+    let utf16_positions = para.control_utf16_positions_with_storage(storage)?;
+    storage.collect(
+        para.controls
+            .iter()
+            .zip(text_positions)
+            .zip(utf16_positions)
+            .filter(|((ctrl, _), _)| tac_object_run_control(ctrl))
+            .filter_map(|((_, text_pos), utf16_pos)| {
+                item_font_size_px(para, styles, utf16_pos).map(|fs| (text_pos, utf16_pos, fs))
+            }),
+    )
+}
+
+/// [hwpx-cowork] 2026-12-19 `tac_object_run_font_sizes_with_storage` 이 세는 개체 — 글자처럼 취급한 표·그림·수식(실측한 종류).
+pub(crate) fn tac_object_run_control(control: &Control) -> bool {
+    match control {
+        Control::Table(table) => table.common.treat_as_char,
+        Control::Picture(picture) => picture.common.treat_as_char,
+        Control::Equation(equation) => equation.common.treat_as_char,
+        _ => false,
+    }
+}
+
+/// [hwpx-cowork] 2026-12-19 글자 크기 `font_px` 를 기준으로 한 줄 간격(HU) — 틀·스칼라 줄 짓기와 같은 식(`frame_metrics_for_line`).
+pub(crate) fn line_spacing_for_font_px(
+    line_spacing_type: LineSpacingType,
+    line_spacing_value: f64,
+    font_px: f64,
+    dpi: f64,
+) -> i32 {
+    super::line_spacing::spacing(
+        line_spacing_type,
+        line_spacing_value,
+        font_size_to_line_height(font_px, dpi).max(1),
+        dpi,
+    )
+}
+
 /// [hwpx-cowork] 2026-11-30 Z-ctrlrun-height: 줄 나눔에서 폭 0 으로 지나가는 부호 항목(구역 정의·단 정의·필드 시작)의
 /// 자리(텍스트 문자 인덱스)와 그 자리 글자 모양 크기(px). 줄 높이에는 줄에 놓인 항목마다 그 항목의 글자 모양 높이가
 /// 든다 — 폭 0 인 부호도 줄의 항목이다. 한/글 2022 줄 기록(사용자 문서, 글은 옮기지 않음):
 /// mwepphsad88f56·mwqbi1v881f95f 구역 0 문단 0 = [구역·단 정의만 든 17pt run][12pt·11pt 글] → 줄 높이 1700(엔진 1200·1100,
 /// 뒤 줄 모두 −900·−1080), mwk6n90e88937c 문단 0 = [메모 필드 시작만 든 16pt run][10pt 글] → 1600(엔진 1000).
 /// 개체 기준 문자(`floating_anchor_char_font_sizes`)와 따로 둔다 — 그 목록은 '앵커 + 줄 바꿈만 있는 줄' 규칙도 읽는다.
-/// 다른 폭 0 부호(감추기·책갈피·쪽 번호 위치 등)는 높이 실측이 없어 넣지 않았다(미검증).
+/// [hwpx-cowork] 2026-12-18 고른 부호 = 줄 항목 부호 판정 하나(`control_is_line_marker_item`) — 종전 목록(구역·단 정의·필드)에
+/// 빠져 있던 쪽 번호 위치·책갈피 등도 실측으로 든다(그 판정의 주석).
 pub(crate) fn marker_item_char_font_sizes_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     styles: &ResolvedStyleSet,
@@ -178,12 +233,31 @@ pub(crate) fn marker_item_char_font_sizes_with_storage<S: crate::storage::Storag
             .iter()
             .zip(text_positions)
             .zip(utf16_positions)
-            .filter(|((ctrl, _), _)| {
-                matches!(ctrl, Control::SectionDef(_) | Control::ColumnDef(_) | Control::Field(_))
-            })
+            .filter(|((ctrl, _), _)| control_is_line_marker_item(ctrl))
             .filter_map(|((_, text_pos), utf16_pos)| {
                 item_font_size_px(para, styles, utf16_pos).map(|fs| (text_pos, fs))
             }),
+    )
+}
+
+/// [hwpx-cowork] 2026-12-18 줄 항목 부호(`control_is_line_marker_item`)의 원시 자리(UTF-16)와 그 자리 글자 모양 크기(px) — 줄(행)의
+/// 원시 범위와 견주는 틀 채우기(`line_build.rs`)용. 그 길은 개체를 U+FFFC 토큰으로 바꾼 투영 문단의 글자 축으로 줄을 짓고, 토큰으로
+/// 두지 않는 부호(구역·단 정의·필드)는 그 축에 자리가 없어 원래 문단의 원시 축으로 센다.
+pub(crate) fn marker_item_utf16_font_sizes_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    storage: &S,
+) -> Result<Vec<(u32, f64)>, S::Error> {
+    if para.controls.is_empty() || para.char_shapes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let utf16_positions = para.control_utf16_positions_with_storage(storage)?;
+    storage.collect(
+        para.controls
+            .iter()
+            .zip(utf16_positions)
+            .filter(|(ctrl, _)| control_is_line_marker_item(ctrl))
+            .filter_map(|(_, utf16_pos)| item_font_size_px(para, styles, utf16_pos).map(|fs| (utf16_pos, fs))),
     )
 }
 
@@ -439,6 +513,31 @@ pub(crate) fn control_is_zero_width_line_item(control: &Control) -> bool {
             // `indexmark_only_wide_table`(표지 + 단보다 넓은 TAC 표, 글 없음): 줄 0 = 표지만(글자 높이), 표는 다음 줄.
             | Control::IndexMark(_)
     )
+}
+
+/// [hwpx-cowork] 2026-12-19 글 없는 개체 문단의 줄 나눔·줄 소유 물음의 표지 — 폭 0 줄 항목 부호(`control_is_zero_width_line_item`)
+/// + 머리말·꼬리말 정의 부호. 머리말·꼬리말도 본문에 8 유닛 자리를 차지하는 폭 0 줄 내용이라, 그 뒤 남은 폭에 들지 않는 글자처럼
+/// 개체는 다음 줄로 가고 부호만 든 줄이 글자 높이로 남는다(인라인 틀 입력 `inline_frame_input` 은 이미 같은 토큰으로 둔다).
+/// 한/글 2022 실측 시험지 e2tacctl(-wide)([꼬리말·머리말 부호][단보다 넓은 TAC 표 42000 + 바깥 여백 566 > 42520], 문단 180%·11pt):
+/// 줄 0 = 부호만(textpos 0, 글 높이 1100·간격 880), 줄 1 = 표(textpos 8, vpos 위 간격 + 1980) — 감추기 부호와 같다. 말뭉치 18-2
+/// 2단계 p1011(꼬리말 + 표 42454 + 바깥 282 > 42520 — 한/글 줄 0 = 1300·780, 표 줄 2580). 줄 높이·간격 기준(`control_is_line_marker_item`)
+/// 에는 넣지 않는다 — 글줄과 함께 든 머리말·꼬리말 부호의 높이는 실측하지 않았다.
+pub(crate) fn control_is_row_marker(control: &Control) -> bool {
+    matches!(control, Control::Header(_) | Control::Footer(_)) || control_is_zero_width_line_item(control)
+}
+
+/// [hwpx-cowork] 2026-12-18 줄 항목 부호 — 그 자리 글자 모양의 높이가 그 줄의 높이·줄 간격 기준에 드는 폭 0 조판 부호(줄 집계 ←
+/// item_metrics: 줄에 놓인 항목마다 그 항목의 글자 모양 높이). 줄 나눔 물음(`control_is_zero_width_line_item` — 문단 앞머리 구역·단 정의는
+/// 첫 위치 표지가 건너뛴다)과 다른 물음이다: 구역·단 정의도 줄의 항목이라 높이·간격에는 든다.
+/// 한/글 2022 실측 `probe_objects_lineitems`(글자 모양 8 을 본뜬 15·17pt 부호 run, 문단 180%): 글줄 [쪽 번호 위치·책갈피·단 정의
+/// 17pt][10pt 글] → 줄 1700·간격 1360(종전 엔진 1000·800 — 단 정의는 종전부터 같음), [글][쪽 번호 위치 17pt][글] 도 같음; 그림 줄
+/// [단 정의·쪽 번호 위치·책갈피 15pt][그림 1pt]·[그림 1pt][쪽 번호 위치 15pt] → 간격 1200(= 1500 × 80%, 종전 엔진 단 정의 80);
+/// 표 줄 [쪽 번호 위치 15pt][표 1pt] → 1200. 종전 실측: 구역·단 정의·필드 시작(Z-ctrlrun-height), 쪽 감추기(tallline).
+/// 글줄 짓기(`marker_item_char_font_sizes_with_storage`)·개체만 든 문단의 합성 줄(`line_build/reflow.rs`)·그리기 계획
+/// (`inline_flow.rs`)이 이 한 판정을 쓴다.
+pub(crate) fn control_is_line_marker_item(control: &Control) -> bool {
+    matches!(control, Control::SectionDef(_) | Control::ColumnDef(_) | Control::Field(_))
+        || control_is_zero_width_line_item(control)
 }
 
 /// 줄의 점유 상자는 표 본체와 바깥 여백을 함께 포함한다.

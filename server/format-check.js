@@ -4,11 +4,13 @@
 //
 // 갈래(계획 §5.3 표 그대로)와 항목 kind:
 //   overflow(넘침)  table_width · picture_width(본문 폭을 넘는 표·그림) · tall_inline(한 쪽보다 긴 글자처럼 표) · sparse_page(거의 빈 쪽 — 쪽 수 어림 결과)
+//                   · cell_wrap(좁은 칸에서 글이 한두 자씩 갈려 줄이 바뀜 — 쪽 수 어림 결과, 2026-12-20, 막지 않는다)
+//                   · img_box(배경 그림 칸의 세로 여유가 지정 서식 예시의 같은 칸보다 크게 줄어 글이 그림 틀에 닿음 — 쪽 수 어림 결과, 2026-12-21, 막지 않는다)
 //   number(번호)    ref_mismatch(본문의 '표 N'·'그림 N' 이 캡션 번호에 없음) · numbered_no_caption(번호를 차지하는 캡션 없는 표·그림) · bullet_overlap(자동 글머리와 글의 같은 기호)
-//   leftover(남은 틀 글) placeholder(○○○·{{…}}·[ ]) · guide('(16pt)'·'~를 기재' 꼴 — engine/agency/leftover.js)
 //   format(서식 일치 — 지정된 서식이나 문서 다수가 있을 때만) no_role(역할 스타일 없는 글 문단) · role_section(지정 서식의 예시가 다른 구역에만 쓰는 역할 — 2026-12-11) · style_override(스타일과 다르게 덧준 서식) · object_minority(다수와 옵션이 다른 표·그림) · paper(용지·여백이 서식과 다름)
 //                       · cell_share(지정 서식의 예시는 그 구역 글이 거의 표 칸 안인데 본문으로 풀어 씀) · lead_hang(글 앞 공백이 내어쓰기보다 넓어 둘째 줄이 첫 줄 글보다 왼쪽) · break_hang(내어쓰기 문단 안에서 줄 나눔으로 이은 목록) — 2026-12-12, 뒤의 둘은 서식 지정이 없어도 센다
 //   render(그리기)  font_missing(서버에 없는 글꼴 — 알림만, 한컴 HFT 글꼴은 빼고)
+//   page(쪽 채움)   sparse_page(위 — 2026-12-14 이 갈래로) · orphan_head(쪽 끝에 홀로 남은 제목 — 쪽 수 어림 결과, 2026-12-19) — 둘 다 막지 않는다
 // 항목마다 고치는 길 한 줄(fix — 오류 글 꼴: 사실·하는 법 — 글은 모두 아래 FIX 한 곳). done 을 되돌려 주는 항목은 BLOCKING(넘침 가운데 거의 빈 쪽을 뺀 것 · 글머리 겹침)
 // — 그것도 이 요청의 제안을 모두 반영한 사본에 새로 생긴 것만(markFresh — server/format-check-service.js).
 import { sectionTextWidth, sectionTextHeight, scanTables } from '../engine/table.js';
@@ -18,7 +20,6 @@ import { styleDefinitions, formattingCatalogReadOnly, sameShapeValues } from '..
 import { captionIn } from '../engine/caption-place.js';
 import { attr } from '../engine/xmlscan.js';
 import { tocRegions, physicalParas } from '../engine/toc.js';
-import { findLeftovers } from '../engine/agency/leftover.js';
 import { paraMarker } from '../engine/table-edit.js';
 import { headingMarker, captionShower } from './mcp2/views.js';
 import { TableOpSchemaV3, TableOpSchemaAgency } from './table-schema.js';
@@ -26,7 +27,7 @@ import { agencySkillOn } from './agency-flag.js';
 
 // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 거의 빈 쪽(sparse_page)은 '넘침'이 아니라 따로 '쪽 채움' 갈래(page)다: 넘침 갈래로 영수증에 나와 AI 가 고쳐야 할
 // 넘침(본문 폭을 넘는 표 같은)으로 읽었다. 막지 않는 것은 그대로(BLOCKING 밖), 셈·고치는 길(FIX.sparse_page)도 그대로
-export const CHECK_GROUPS = Object.freeze({ overflow: '넘침', page: '쪽 채움', number: '번호', leftover: '남은 틀 글', format: '서식 일치', render: '그리기' });
+export const CHECK_GROUPS = Object.freeze({ overflow: '넘침', page: '쪽 채움', number: '번호', format: '서식 일치', render: '그리기' });
 const GROUP_ORDER = Object.keys(CHECK_GROUPS);
 // done 을 한 번 되돌려 주는 항목(사용자 결정 7 — 넘침·번호). 거의 빈 쪽은 장마다 새 쪽 같은 서식의 결과일 때가 많아 넣지 않는다(카드·영수증에는 보인다).
 // 2026-12-10 독립 검토: 번호를 차지하는 캡션 없는 표(numbered_no_caption)는 지금 고치는 길이 캡션 넣기뿐이라(표지 표에 제목을 넣으라는 셈) 보고만,
@@ -54,8 +55,6 @@ export const FIX = Object.freeze({
     : `캡션을 넣는다(figure_edit {figure:'${key}', caption:'제목'}) — 뒤 그림의 캡션 번호는 이 그림 몫을 센다`),
   ref_mismatch: (label) => `캡션 번호를 밀어낸 개체(번호를 차지하는 캡션 없는 ${label})를 고치거나, 본문의 번호를 replace 로 캡션에 맞춘다`,
   bullet_overlap: () => 'replace 로 글 앞의 기호를 지운다(자동 글머리는 문단 모양이 그린다)',
-  placeholder: () => '채울 글로 replace(누름틀이면 fill)하거나, 쓰지 않는 자리면 지운다',
-  guide: () => '서식 파일의 작성 안내다 — 그 자리에 들어갈 글로 replace 하거나 문단을 지운다(delete_paragraphs)',
   no_role: () => "format {at:[주소…], style:'역할 이름'} — 같은 역할 문단을 한 op 에",
   role_section: (here) => `${here.length ? `그 구역의 역할(${here.slice(0, 8).map((n) => `「${n}」`).join('·')})로 ` : ''}format {at:[주소…], style:'역할 이름'} — 예시의 그 구역이 같은 내용을 표 칸에 두면 그 꼴을 본뜬다. 이 구역에 쓰는 것이 내용에 맞으면 그대로 둔다`,  // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 판단 자료(cell_share 와 같은 맺음)
   style_override: (name) => `같은 꼴로 맞출 것이면 format {at:[주소…], style:'${name}'}(덧준 서식을 걷는다), 덧준 꼴이 맞으면 styles 의 define 으로 스타일을 그 꼴로`,
@@ -67,6 +66,12 @@ export const FIX = Object.freeze({
   lead_hang: () => '글 앞 공백 수를 그 꼴의 내어쓰기에 맞게 고친다(replace 로 앞 공백만 — 예시의 같은 스타일 문단이 쓰는 수) 또는 그 앞 공백에 맞는 내어쓰기의 스타일로 바꾼다(format {at:[주소…], style})',
   break_hang: () => "항목마다 문단으로 나눈다 — 표 칸이면 replace {at:{table,row,col}, whole:true, with:'항목마다 한 줄'}(with 의 줄마다 한 문단), 본문이면 항목마다 insert 문단으로. 줄 나눔 뒤 줄을 일부러 들여 둔 것이면 그대로 둔다",
   // 2026-12-10 측정 S1: 문단 간격을 스타일과 다르게 덧줘 쪽을 맞춘 AI 가 서식 일치 항목을 새로 만들었다 — 두 항목의 관계를 사실로 싣는다
+  // 2026-12-19 쪽 끝에 홀로 남은 제목(쪽 사실표와 같은 판정 — 쪽 수 어림의 heads): 바로 낼 고치기는 영수증 pages.heads[].fix
+  orphan_head: (fix) => (fix?.op ? `format {at:'${fix.op.at}', paragraph:{pageBreakBefore:true}} — 그 제목이 다음 쪽에서 시작한다` : fix?.patch ? '영수증 pages.heads[].fix 의 patch(그 제목 앞에서 새 쪽)' : "format {at:'<그 제목 문단>', paragraph:{pageBreakBefore:true}} — 그 제목이 다음 쪽에서 시작한다") + '. 서식이 그 자리에서 쪽을 나누지 않는 것이 맞으면 그대로 둔다',
+  // 2026-12-20 좁은 칸 줄 바뀜(쪽 수 어림의 cellWraps — 칸 폭은 글자 수에 맞춰 늘지 않고 높이만 는다): 고르는 길은 나열만(어느 것이 맞는지는 내용과 서식이 정한다)
+  cell_wrap: (key, c) => `글을 칸 폭에 드는 길이로 줄이거나(replace {at:{table:'${key}', row:${c.row}, col:${c.col}}}) · 글자 장평을 줄이거나(format 의 char.ratioPct) · 칸 너비를 넓힌다(table_edit {table:'${key}', ops:[{op:'col_widths', widths:[…]}]}). 지정 서식 예시에 같은 칸 폭·글자 크기의 줄 바뀜이 있으면 세지 않는다`,
+  // 2026-12-21 배경 그림 칸의 세로 여유(쪽 수 어림의 imgBoxes — 그림은 칸 크기에 맞춰 그려지고 글은 칸 높이만큼 는다): 고르는 길은 나열만
+  img_box: (c) => `그 칸의 글을 예시의 줄 수 안으로 줄이거나(replace {at:{table:'${c.ref}', row:${c.row}, col:${c.col}}}) · 글을 다른 칸·본문으로 나눈다. 칸 위아래에 남는 자리가 그대로여도 괜찮으면 그대로 둔다`,
   sparse_page: () => '앞 쪽에서 넘친 몇 줄이면 그 글을 줄이거나 쪽 나눔 자리를 옮긴다 — 서식이 정한 새 쪽이면 그대로 둔다. 문단 간격·줄 간격을 스타일과 다르게 덧주면 서식 일치(style_override)로 센다(허용 범위 안의 tighten 은 세지 않는다)',
 });
 
@@ -93,11 +98,10 @@ export function formatCheck(doc, ctx = {}) {
   const marker = headingMarker(doc);
   const shower = captionShower(doc);
   const bodyText = [];   // 본문 글 문단 { ref, text, sec, p }
-  const allText = [];    // 남은 틀 글을 볼 문단(본문·칸·캡션·글상자·각주 — 메모 본문 빼고)
   const captionRefs = new Set();
   const placed = [];     // 놓임 꼴(앞 공백·내어쓰기·줄 나눔)을 볼 글 문단(본문·칸·글상자 — 차례 항목 빼고) { ref, text, sec, p }
   const tables = []; const pictures = [];
-  // 차례 필드 안 문단(차례 항목)은 한/글이 만든 꼴·제목의 되풀이다 — 서식 일치·번호·남은 틀 글에서 뺀다
+  // 차례 필드 안 문단(차례 항목)은 한/글이 만든 꼴·제목의 되풀이다 — 서식 일치·번호에서 뺀다
   const tocRefs = tocRefsOf(doc);
 
   for (const sec of doc.sections) {
@@ -130,24 +134,28 @@ export function formatCheck(doc, ctx = {}) {
       if (p.container === 'hp:fieldBegin' || !Section.visibleParagraph(p, 'final') || tocRefs.has(p.ref)) continue;
       const text = Section.text(p, 'final');
       if (!text.trim()) continue;
-      allText.push({ ref: p.ref, text });
       if (!p.parent) bodyText.push({ ref: p.ref, text, sec, p });
       placed.push({ ref: p.ref, text, sec, p });
     }
   }
 
   // ── 넘침 ──
+  // [hwpx-cowork] 2026-12-18 지정 서식 예시에도 같은 넘침(같은 종류·같은 폭·같은 본문 폭 — ctx.wideLooks, exampleWideLooks)이면 서식대로 옮긴 것이다 — 세지 않는다.
+  // 기관서식 샘플 30개 평가: 막는 넘침 7건이 모두 예시를 그대로 옮긴 표·그림이었고(예시도 본문보다 1~10mm 넓다) 한/글 인쇄에서 넘친 글이 없었는데,
+  // 막는 종류라 끝맺음을 한 번 미루고 '막는 점검이 남은 채 완료'로 보였다(artifacts/check-wide-example-20261218)
+  const wideLooks = ctx.wideLooks instanceof Set && ctx.wideLooks.size ? ctx.wideLooks : null;
+  const addOverflow = (kind, o) => { if (wideLooks && wideLooks.has(wideKey(kind, o.text))) return; add('overflow', kind, o); };
   for (const t of tables) {
     if (!t.body) continue;   // 칸 안 표는 칸 폭을 따른다(본문 폭과 견주지 않는다)
     // 종이 기준이면 용지 폭, 쪽 기준(단을 가로지르는 배치)이면 다단 나누기 전 본문 폭, 그 밖(글자처럼·단·문단 기준)은 단 폭
     const limit = !t.tac && t.relTo === 'PAPER' ? t.pageW : !t.tac && t.relTo === 'PAGE' ? t.fw : t.tw;
-    if (t.width > limit + TOL) add('overflow', 'table_width', { ref: t.key, text: `${t.key} 표 폭 ${mm(t.width)} > 본문 ${mm(limit)}mm`, fix: FIX.table_width(t.key, mm(limit)) });
-    if (t.tac && t.height > t.th + TOL) add('overflow', 'tall_inline', { ref: t.key, text: `${t.key} 글자처럼 취급한 표 높이 ${mm(t.height)} > 쪽 본문 ${mm(t.th)}mm — 쪽에서 나뉘지 않는다`, fix: FIX.tall_inline(t.key) });
+    if (t.width > limit + TOL) addOverflow('table_width', { ref: t.key, text: `${t.key} 표 폭 ${mm(t.width)} > 본문 ${mm(limit)}mm`, fix: FIX.table_width(t.key, mm(limit)) });
+    if (t.tac && t.height > t.th + TOL) addOverflow('tall_inline', { ref: t.key, text: `${t.key} 글자처럼 취급한 표 높이 ${mm(t.height)} > 쪽 본문 ${mm(t.th)}mm — 쪽에서 나뉘지 않는다`, fix: FIX.tall_inline(t.key) });
   }
   for (const f of pictures) {
     if (!f.body || (!f.tac && (f.relTo === 'PAPER' || f.wrap === 'BEHIND_TEXT' || f.wrap === 'IN_FRONT_OF_TEXT'))) continue;   // 쪽 배경·글 앞뒤 그림은 일부러 넓게 둔다
     const limit = !f.tac && f.relTo === 'PAGE' ? f.fw : f.tw;
-    if (f.width > limit + TOL) add('overflow', 'picture_width', { ref: f.key, text: `${f.key} 그림 폭 ${mm(f.width)} > 본문 ${mm(limit)}mm`, fix: FIX.picture_width(f.key, mm(limit)) });
+    if (f.width > limit + TOL) addOverflow('picture_width', { ref: f.key, text: `${f.key} 그림 폭 ${mm(f.width)} > 본문 ${mm(limit)}mm`, fix: FIX.picture_width(f.key, mm(limit)) });
   }
 
   // ── 번호 ──
@@ -193,18 +201,9 @@ export function formatCheck(doc, ctx = {}) {
     }
   }
 
-  // ── 남은 틀 글 ──
-  // 한 문단의 같은 갈래는 한 항목으로(자리 표시 'OOO (내선 ○○○○)' 은 둘이 아니라 하나)
-  const lefts = new Map();
-  // [hwpx-cowork] 2026-12-11 레인 W: 지정 서식이 있으면 작성 안내 문장은 예시에도 있는 글만(ctx.source), skill 의 leftover 설정(끄기·세지 않을 글)을 따른다
-  const leftoverOff = ctx.leftover?.check === false;
-  for (const h of leftoverOff ? [] : findLeftovers(allText, { known: ctx.known || [], source: typeof ctx.source === 'string' ? ctx.source : null, keep: ctx.leftover?.keep || [] })) { const k = `${h.ref}\u0000${h.kind}`; if (!lefts.has(k)) lefts.set(k, []); lefts.get(k).push(h); }
-  for (const list of lefts.values()) {
-    const h = list[0]; const why = h.kind === 'placeholder' ? '자리 표시' : h.why;
-    add('leftover', h.kind, { ref: h.ref, text: `[${h.ref}] ${why} ${list.slice(0, 4).map((x) => `「${clip(x.match, 40)}」`).join(' ')}${list.length > 4 ? ' …' : ''}`,
-      fix: h.kind === 'placeholder' ? FIX.placeholder() : FIX.guide() });
-  }
-
+  // [hwpx-cowork] 2026-12-18 '남은 틀 글'(○○○·{{…}}·[ ]·작성 안내 문장) 갈래를 뺐다(사용자 지시 — 샘플 30개 평가: 서식 점검 항목 252개 중 201개가 이 갈래였고,
+  // AI 가 이 경고를 따라 고친 결과물은 없었다(남은 수가 경고 뒤에 줄지 않음). 넘침·빈 쪽 같은 진짜 경고를 가렸다. 채우지 않은 서버 자리 {{…}}는 넣을 때의
+  // 영수증(unfilled_slots — engine/page-layout.js)이 알린다. engine/agency/leftover.js 는 학습 초안(engine/agency/draft.js)이 그대로 쓴다
   // ── 서식 일치(지정된 서식·문서 다수가 있을 때) ──
   const textParas = bodyText.filter((b) => !captionRefs.has(b.ref) && !(b.p.anchors || []).some((a) => !a.del && isObjectAnchor(a)));
   const styleOf = (b) => attr(b.sec.xml, b.sec.tokens[b.p.openTok], 'styleIDRef') ?? '0';
@@ -246,16 +245,18 @@ export function formatCheck(doc, ctx = {}) {
   }
   if (styled.length) {
     const over = [];
+    // [hwpx-cowork] 2026-12-20 지정 서식 예시에도 있는 '스타일과 장평·자간만 다른' 꼴(ctx.widthLooks — exampleWidthLooks)이면 서식대로 옮긴 것 — 세지 않는다
+    const widthLooks = ctx.widthLooks instanceof Set && ctx.widthLooks.size ? ctx.widthLooks : null;
+    const faceOf = widthLooks ? fontFaces(doc) : null;
     for (const b of styled) {
       const def = styleById.get(styleOf(b)); if (!def) continue;
-      const chars = Section.visibleChars(b.p, 'final'); const tally = new Map();
-      for (const c of chars) { if (/\s/.test(c.ch)) continue; const k = c.run?.charPr ?? '0'; tally.set(k, (tally.get(k) || 0) + 1); }
-      const main = [...tally].sort((x, y) => y[1] - x[1])[0]?.[0];
+      const main = mainCharOf(b.p);
       // [hwpx-cowork] 2026-12-10 쪽 맞추기 조이기(허용 범위 안의 줄 간격·장평·자간)로만 다른 모양은 스타일대로로 본다(engine/formatting.js tightenedOnly)
       // [hwpx-cowork] 2026-12-14 번호가 아니라 값으로 견준다 — 값이 같은 다른 번호의 모양·강조(굵게·밑줄·색 — 문단 일부에 주는 글자 모양, 사용자 지시: 어긋남이 아니다)는
       // 스타일대로(engine/formatting.js sameShapeValues — 글자 모양은 바탕 값만)
       const paraDiff = !sameShapeValues(doc.header, 'paraPr', paraPrOf(b), def.paraPrId);
       const charDiff = main != null && !sameShapeValues(doc.header, 'charPr', main, def.charPrId);
+      if (!paraDiff && charDiff && widthLooks && widthLooks.has(widthLookKey(doc.header, faceOf, main, def))) continue;
       if (paraDiff || charDiff) over.push({ ref: b.ref, what: [paraDiff ? '문단 모양' : '', charDiff ? '글자 모양' : ''].filter(Boolean).join('·'), style: def.name });
     }
     // 덧준 서식이 문단 몇 개뿐이면 일부러 준 강조일 수 있다 — 같은 스타일 문단의 1/4 이상이 덧준 꼴일 때만 알린다(스타일을 고치는 편이 맞는 경우)
@@ -454,6 +455,65 @@ function leadExcess(p, hang, charById) {
   }
   return n && width > hang + LEAD_TOL_PT ? { n, width, hang } : null;
 }
+// [hwpx-cowork] 2026-12-18 넘침 항목의 꼴 열쇠 — 종류 + 주소를 뺀 글('표 폭 171 > 본문 170mm' 등, 폭은 mm 반올림)
+const wideKey = (kind, text) => `${kind}|${String(text || '').replace(/^\S+ /, '')}`;
+/**
+ * [hwpx-cowork] 2026-12-18 지정 서식 예시(예시 1)의 넘침 꼴 열쇠 모음(wideKey) — 예시를 그대로 옮긴 표·그림의 넘침은 서식대로다(formatCheck 의 ctx.wideLooks). 없으면 null
+ */
+export function exampleWideLooks(doc) {
+  if (!doc?.sections?.length) return null;
+  try {
+    const out = new Set(formatCheck(doc, {}).items.filter((x) => x.group === 'overflow').map((x) => wideKey(x.kind, x.text)));
+    return out.size ? out : null;
+  } catch { return null; }
+}
+// [hwpx-cowork] 2026-12-20 문단의 주된 글자 모양(빈칸 뺀 글자 수로 가장 많은 조각) — style_override 와 예시 꼴(exampleWidthLooks)이 같은 셈
+function mainCharOf(p) {
+  const tally = new Map();
+  for (const c of Section.visibleChars(p, 'final')) { if (/\s/.test(c.ch)) continue; const k = c.run?.charPr ?? '0'; tally.set(k, (tally.get(k) || 0) + 1); }
+  return [...tally].sort((x, y) => y[1] - x[1])[0]?.[0];
+}
+/** 글꼴 참조 번호 → 이름(언어마다) — 번호가 달라도 같은 이름이면 같은 글꼴 */
+function fontFaces(doc) {
+  let fonts = []; try { fonts = formattingCatalogReadOnly(doc).fonts || []; } catch { fonts = []; }
+  return (lang, fid) => fonts.find((x) => x.lang === String(lang).toUpperCase() && String(x.id) === String(fid))?.name ?? `#${fid}`;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 글자 모양 cur 가 스타일 def 의 글자 모양과 장평·자간(과 강조)만 다르면 꼴 열쇠 '스타일 이름|장평|자간', 아니면 null.
+ * (engine/agency/style-from.js widthOnlyApart 와 같은 견줌 — 학습이 조이기 범위 밖 장평·자간을 예시 문단에 남긴다: 레인 L10)
+ */
+function widthLookKey(header, faceOf, cur, def) {
+  if (cur == null || def?.charPrId == null) return null;
+  const a = header.block('charPr', cur); const b = header.block('charPr', def.charPrId); if (!a || !b) return null;
+  const norm = (x) => x.replace(/^(<hh:charPr\b[^>]*?)\sid="[^"]*"/, '$1')
+    .replace(/\s(?:textColor|shadeColor|borderFillIDRef)="[^"]*"/g, '')
+    .replace(/<hh:(?:italic|bold|underline|strikeout|outline|shadow|emboss|engrave|ratio|spacing)\b[^>]*\/>/g, '')
+    .replace(/<hh:fontRef\b[^>]*\/>/, (tag) => tag.replace(/\b(hangul|latin|hanja|japanese|other|symbol|user)="([^"]*)"/g, (m, lang, id) => `${lang}="@${faceOf(lang, id)}"`));
+  if (norm(a) !== norm(b)) return null;
+  const tag = (x, n) => (new RegExp(`<hh:${n}\\b[^>]*\\/>`).exec(x)?.[0] || '').replace(/\s+/g, ' ');
+  return `${def.name}|${tag(a, 'ratio')}|${tag(a, 'spacing')}`;
+}
+/**
+ * [hwpx-cowork] 2026-12-20 지정 서식 예시(예시 1)에서 스타일과 장평·자간만 다른 글 문단의 꼴 열쇠 모음(widthLookKey) — 예시 답변을 옮긴 문단은 서식대로다
+ * (formatCheck 의 ctx.widthLooks — style_override 에서 뺀다). 예시에 없는 값은 그대로 센다. 없으면 null
+ */
+export function exampleWidthLooks(doc) {
+  if (!doc?.sections?.length) return null;
+  const out = new Set();
+  try {
+    const byId = new Map(styleDefinitions(doc).map((x) => [x.id, x]));
+    const faceOf = fontFaces(doc);
+    for (const sec of doc.sections) for (const p of sec.paras) {
+      if (p.container === 'hp:fieldBegin' || !Section.visibleParagraph(p, 'final')) continue;
+      const sid = attr(sec.xml, sec.tokens[p.openTok], 'styleIDRef') ?? '0';
+      if (sid === '0') continue;
+      const def = byId.get(sid); const main = mainCharOf(p);
+      if (!def || main == null || sameShapeValues(doc.header, 'charPr', main, def.charPrId)) continue;
+      const k = widthLookKey(doc.header, faceOf, main, def); if (k) out.add(k);
+    }
+  } catch { return null; }
+  return out.size ? out : null;
+}
 const leadKey = (x) => `${x.n}|${Math.round(x.width)}|${Math.round(x.hang)}`;
 /**
  * [hwpx-cowork] 2026-12-12 지정 서식 예시(예시 1)에서 글 앞 공백이 내어쓰기보다 넓은 문단의 꼴 열쇠 모음(공백 수|폭|내어쓰기 — leadKey).
@@ -568,11 +628,37 @@ export function skeletonFreeLooks(doc, ranges, roles) {
 
 // [hwpx-cowork] 2026-12-11 그 쪽에 놓인 본문 문단(쪽 그림을 넘겨 찾지 않게 — server/layout-worker.js sparseWhere)
 const sparseWhereText = (s) => (s.at?.length ? ` — 그 쪽 본문 문단 ${s.at.join('~')}${s.continued ? '(첫 문단은 앞 쪽에서 이어짐)' : ''}` : '');
-/** 쪽 수 어림의 거의 빈 쪽([{page, fill, at?, continued?}] — 1부터)을 쪽 채움 항목(넘침 갈래 바로 뒤)으로 더한 새 결과(조판 뒤에야 안다 — server/page-estimate.js) */
-export function addSparse(res, sparse) {
-  if (!res || res.skipped || !Array.isArray(sparse) || !sparse.length) return res;
+/**
+ * 쪽 수 어림의 거의 빈 쪽([{page, fill, at?, continued?}] — 1부터)을 쪽 채움 항목(넘침 갈래 바로 뒤)으로 더한 새 결과(조판 뒤에야 안다 — server/page-estimate.js)
+ * [hwpx-cowork] 2026-12-19 heads = 쪽 끝에 홀로 남은 제목([{page, at, text, style?, fix}]) — 같은 '쪽 채움' 갈래의 orphan_head(막지 않는다 — BLOCKING 밖)
+ */
+export function addSparse(res, sparse, heads = null, cells = null, imgs = null) {
+  const hs = Array.isArray(heads) ? heads : [];
+  const cs = Array.isArray(cells) ? cells : [];
+  const ims = Array.isArray(imgs) ? imgs : [];
+  if (!res || res.skipped || ((!Array.isArray(sparse) || !sparse.length) && !hs.length && !cs.length && !ims.length)) return res;
   const items = [...res.items];
-  const at = items.findIndex((x) => x.group !== 'overflow'); const extra = sparse.map((s) => ({ group: 'page', kind: 'sparse_page', page: s.page, ...(s.at ? { refs: s.at } : {}), text: `${s.page}쪽이 거의 비었다(찬 비율 ${Math.round((s.fill || 0) * 100)}%)${sparseWhereText(s)}`, fix: FIX.sparse_page() }));
+  // [hwpx-cowork] 2026-12-21 배경 그림 칸의 세로 여유(쪽 수 어림의 imgBoxes — server/layout-worker.js imgSlacksOf, 예시와 견줌은 server/page-estimate.js) → 칸마다 항목(넘침 갈래 끝, 막지 않는다 — BLOCKING 밖).
+  // 재시험 18 적용범위 상자: 예시 10줄(여유 2430 HU)이 11줄(390 HU)이 되어 글이 꼬리표 그림 밑·틀선에 붙었다(엔진 = 한/글 줄 자리). 칸 넷까지
+  for (const c of ims.slice(0, 4)) {
+    const item = { group: 'overflow', kind: 'img_box', page: c.page + 1, ref: c.ref, ...(c.fresh ? { fresh: true } : {}),
+      text: `배경 그림 칸 ${c.ref} (${c.row},${c.col}) 의 위아래 남는 자리가 ${c.slack} HU 로 지정 서식 예시의 같은 칸(${c.example} HU)의 1/4 아래 — 글 ${c.lines}줄이 칸 배경 그림의 틀·꼬리표에 닿거나 겹칠 수 있다`, fix: FIX.img_box(c) };
+    const end = items.findIndex((x) => x.group !== 'overflow');
+    items.splice(end < 0 ? items.length : end, 0, item);
+  }
+  // [hwpx-cowork] 2026-12-20 좁은 칸 줄 바뀜(쪽 수 어림의 cellWraps — server/layout-worker.js cellWrapsOf) → 항목 하나(넘침 갈래 끝, 막지 않는다 — BLOCKING 밖).
+  // 칸이 많아도 한 줄(다른 경고를 가리지 않게 — 12-19 '남은 틀 글' 갈래를 뺀 까닭): 칸 넷까지 보이고 refs 는 표 열쇠. 이 요청이 새로 만든 칸이 있으면 fresh(done 은 붙잡지 않는다)
+  if (cs.length) {
+    const tables = [...new Set(cs.map((c) => c.ref))];
+    const one = (c) => `${c.ref} (${c.row},${c.col}) 「${c.text}」 칸 폭 ${c.widthMm}mm·${c.n}자 → ${c.lines}줄(${c.kind === 'stack' ? `줄마다 ${c.most}자 이하` : `한 줄 ${c.least}자`})`;
+    const show = [...cs.filter((c) => c.fresh), ...cs.filter((c) => !c.fresh)].slice(0, 4);
+    const item = { group: 'overflow', kind: 'cell_wrap', page: cs[0].page + 1, refs: tables.slice(0, REFS_MAX), count: cs.length, ...(cs.some((c) => c.fresh) ? { fresh: true } : {}),
+      text: `좁은 칸에서 글이 한두 자씩 갈려 줄이 바뀐 칸 ${cs.length}곳(표 ${tables.length}개) — ${show.map(one).join(' · ')}${cs.length > show.length ? ' …' : ''}`, fix: FIX.cell_wrap(show[0].ref, show[0]) };
+    const end = items.findIndex((x) => x.group !== 'overflow');
+    items.splice(end < 0 ? items.length : end, 0, item);
+  }
+  const at = items.findIndex((x) => x.group !== 'overflow'); const extra = (Array.isArray(sparse) ? sparse : []).map((s) => ({ group: 'page', kind: 'sparse_page', page: s.page, ...(s.at ? { refs: s.at } : {}), text: `${s.page}쪽이 거의 비었다(찬 비율 ${Math.round((s.fill || 0) * 100)}%)${sparseWhereText(s)}`, fix: FIX.sparse_page() }));
+  for (const h of hs) extra.push({ group: 'page', kind: 'orphan_head', page: h.page, ref: h.at, text: `${h.page}쪽 맨 아래에 제목 [${h.at}] 「${h.text}」${h.style ? `(${h.style})` : ''} 가 홀로 남음 — 다음 글${h.next ? ` [${h.next}]` : ''}은 다음 쪽`, fix: FIX.orphan_head(h.fix) });
   items.splice(at < 0 ? items.length : at, 0, ...extra);
   const counts = {}; for (const g of GROUP_ORDER) { const n = items.filter((x) => x.group === g).length; if (n) counts[g] = n; }
   return { ...res, items, counts, total: items.length };

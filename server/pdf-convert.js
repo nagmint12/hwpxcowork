@@ -51,6 +51,22 @@ function pdf2Available() {
 /** PDF 를 HWPX 로 바꿀 수 있나(새 엔진 또는 예전 길) — features.pdfConvert */
 export function pdfConvertAvailable() { return pdfLegacyAvailable() || pdf2Available(); }
 
+// [hwpx-cowork] 2026-12-21 PaddleOCR 한국어 글자 인식(사용자 지시 'PaddleOCR 한국어 모델(cls 끔)을 별도로 넣어줘 … PDF 불러올 때 OCR 로 불러올지 개인이 선택').
+// 새 엔진(engine/pdf2/ocrrows.js)이 글자를 윤곽 경로로 그린 PDF 의 글을 읽는다. 모델 vendor/paddleocr/korean(HWPX_COWORK_OCR_MODEL_DIR)·런타임 onnxruntime-web 이
+// 있어야 켜진다 — features.pdfOcr. 본 프로세스에서는 파일만 본다(모델은 변환 작업자가 읽는다).
+let ocrOk = null;
+export function pdfOcrAvailable() {
+  if (ocrOk != null) return ocrOk;
+  try {
+    const dir = path.resolve(process.env.HWPX_COWORK_OCR_MODEL_DIR || path.join(root, 'vendor', 'paddleocr', 'korean'));
+    ocrOk = pdf2Available() && fs.existsSync(path.join(dir, 'rec.onnx')) && fs.existsSync(path.join(dir, 'dict.txt'))
+      && fs.existsSync(path.join(root, 'node_modules', 'onnxruntime-web', 'package.json'));
+  } catch { ocrOk = false; }
+  return ocrOk;
+}
+// OCR 을 켠 변환의 시간 제한 배수 — 윤곽 글자 1,800자 10쪽이 약 18초(작업자 한 코어). 글이 많은 긴 문서도 끝나게
+const OCR_TIMEOUT_FACTOR = 3;
+
 /** 엔진 오류 앞머리 → 사용자 글·HTTP 상태 */
 function explain(code, message) {
   if (/^PDF_(PASSWORD_REQUIRED|PASSWORD_INVALID|ENCRYPTION_UNSUPPORTED)$/.test(code)) return new PdfConvertError('PDF_LOCKED', '암호가 걸린 PDF 는 HWPX 로 바꿀 수 없습니다', 400);
@@ -114,14 +130,17 @@ function next() {
   // PDF 바이트는 작업자에게 넘긴다(복사본 — 부른 쪽의 Buffer 는 그대로)
   const ab = job.bytes.buffer.slice(job.bytes.byteOffset, job.bytes.byteOffset + job.bytes.byteLength);
   // 편집 변환의 두 번째 시도도 좌표만 fidelity로 얻는다. 최종 문서는 같은 본문 생성기를 거친다.
-  w.postMessage({ bytes: ab, layout, nativeFlow: job.nativeFlow }, [ab]);
+  w.postMessage({ bytes: ab, layout, nativeFlow: job.nativeFlow, ...(job.ocr ? { ocr: job.ocr } : {}) }, [ab]);
 }
 
 /**
  * PDF 바이트 → { bytes: HWPX Buffer, pages(바꾼 문서 쪽 수), sourcePages, warnings(엔진 경고 수), ms, layout(실제로 바꾼 꼴), fallbackFrom?([{layout, code, detail}]) }.
- * layout 'editable'(기본 — 편집 우선) | 'fidelity'(쪽마다 글상자). 실패면 PdfConvertError(code·status).
+ * layout 'editable'(기본 — 편집 우선) | 'fidelity'(쪽마다 글상자). ocr 'paddle' = 윤곽 글자를 PaddleOCR 로 읽기(새 엔진 길만 — 못 쓰면 그냥 바꾼다).
+ * 실패면 PdfConvertError(code·status).
  */
-export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs = TIMEOUT_MS } = {}) {
+export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs, ocr = null } = {}) {
+  const wantOcr = ocr === 'paddle' && pdfOcrAvailable();
+  timeoutMs ??= wantOcr ? TIMEOUT_MS * OCR_TIMEOUT_FACTOR : TIMEOUT_MS;
   if (!pdfConvertAvailable()) return Promise.reject(new PdfConvertError('NOT_READY', 'PDF 변환 엔진이 준비되지 않았습니다', 503));
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
   if (!buf.length) return Promise.reject(new PdfConvertError('BAD_FILE', '빈 파일입니다', 400));
@@ -133,5 +152,5 @@ export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs = TIMEOUT_MS }
   const legacy = pdfLegacyAvailable();
   if (layout === 'fidelity' && !legacy) return Promise.reject(new PdfConvertError('NOT_READY', '쪽 모양 우선(fidelity) 변환 엔진이 준비되지 않았습니다', 503));
   const layouts = layout === 'fidelity' ? ['fidelity'] : legacy ? ['editable', 'fidelity'] : ['editable'];
-  return new Promise((resolve, reject) => { queue.push({ bytes: buf, layouts, nativeFlow: layout !== 'fidelity', failures: [], timeoutMs, resolve, reject }); next(); });
+  return new Promise((resolve, reject) => { queue.push({ bytes: buf, layouts, nativeFlow: layout !== 'fidelity', failures: [], timeoutMs, ...(wantOcr ? { ocr: 'paddle' } : {}), resolve, reject }); next(); });
 }

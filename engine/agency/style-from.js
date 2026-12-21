@@ -110,6 +110,27 @@ function headingOf(doc, paraPrId) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-19 L10 글자 모양 id → 강조 상태 글(음영 색 · 글자 테두리·배경의 모양 · 기울임·밑줄·취소선·외곽선·그림자·양각·음각 — 굵게 뺌).
+ * 글자 테두리는 번호가 아니라 borderFill 정의(번호 뺀)로 견준다 — 번호만 다르고 모양이 같은(둘 다 없음) 테두리를 다른 강조로 세지 않게
+ */
+function emphasisSignature(doc) {
+  const memo = new Map();
+  const fill = (id) => (doc.header.block('borderFill', id) || `#${id}`).replace(/^(<hh:borderFill\b[^>]*?)\sid="[^"]*"/, '$1');
+  return (id) => {
+    const key = String(id ?? '');
+    if (!memo.has(key)) {
+      const x = doc.header.block('charPr', key) || '';
+      const head = /^<hh:charPr\b[^>]*>/.exec(x)?.[0] || '';
+      const shade = /\sshadeColor="([^"]*)"/.exec(head)?.[1] ?? 'none';
+      const bf = /\sborderFillIDRef="([^"]*)"/.exec(head)?.[1];
+      const tags = (x.match(/<hh:(?:italic|underline|strikeout|outline|shadow|emboss|engrave)\b[^>]*\/>/g) || []).join('');
+      memo.set(key, `${shade}|${bf == null ? '' : fill(bf)}|${tags}`);
+    }
+    return memo.get(key);
+  };
+}
+
+/**
  * 예시 문단 ref(와 같은 글머리 문단들 — peers) → { format: defineStyle 의 format, text, empty, charPrId, emphasis?, peers, spacingShare }.
  * 바탕 모양 = 글꼴·크기·기울임·밑줄·장평·색이 같은 묶음 가운데 글자 수가 가장 많은 것. 그 안에서 굵은 글자가 15~85% 면 바탕은 보통, emphasis:'bold'(핵심어 굵게).
  * 자간 = 그 묶음 안 다수(60% 이상)일 때만 그 값, 아니면 0(줄 맞춤으로 문단마다 손댄 자간은 규칙이 아니다)
@@ -184,7 +205,13 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
     paragraph: { align: p.align, lineSpacing: p.lineSpacing, spaceBeforePt: p.spaceBeforePt || 0, spaceAfterPt: p.spaceAfterPt || 0, indentPt: p.indentPt || 0, leftMarginPt: p.leftMarginPt || 0, rightMarginPt: p.rightMarginPt || 0, ...(heading ? { heading } : {}) },
   };
   // 대표 글자 모양 id(언어별 장평·크기 비율·위치를 옮길 때 — alignLanguageShapes): 바탕 굵기 조각 가운데 자간이 고른 값인 가장 긴 것
-  const rep = baseRuns.length ? [...baseRuns].sort((a, b) => (Number(b.spacing === spacing) - Number(a.spacing === spacing)) || b.n - a.n)[0] : null;
+  // [hwpx-cowork] 2026-12-19 L10 — 먼저 강조 상태(음영·글자 테두리·밑줄·기울임 등 — 굵게는 위 baseBold)가 바탕 조각들의 글자 수로 가장 많은 조각들에서 고른다
+  // (1차 평가 24: 줄 맞춤으로 조각마다 자간이 달라 스타일 자간이 0 이 되자 자간 0 인 조각 = 라벨 '(총괄)' 두 글자(회색 글자 배경)가 대표가 되어 스타일 전체가 음영 —
+  // 12-14 alignLanguageShapes 가 대표 모양을 글자 테두리·음영까지 그대로 옮긴다). 부분 강조는 스타일이 아니다(12-14 규칙) — 문단 전체가 음영이면 음영이 바탕
+  const emphOf = emphasisSignature(doc);
+  const sigN = new Map(); for (const r of baseRuns) { const s = emphOf(r.id); sigN.set(s, (sigN.get(s) || 0) + r.n); }
+  const mainSig = [...sigN].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const rep = baseRuns.length ? [...baseRuns].sort((a, b) => (Number(emphOf(b.id) === mainSig) - Number(emphOf(a.id) === mainSig)) || (Number(b.spacing === spacing) - Number(a.spacing === spacing)) || b.n - a.n)[0] : null;
   return { format, text: f.text, empty: !c, paraPrId: selected.paraPrId, charPrId: rep?.id ?? null, ...(emphasis ? { emphasis, boldShare: Math.round(boldShare * 100) / 100 } : {}), peers: refs.length, spacingShare: Math.round(spacingShare * 100) / 100 };
 }
 
@@ -399,6 +426,65 @@ function charLook(doc, id, faceOf) {
 }
 const LOOK_WORDS = { align: '정렬', margin: '여백·들여쓰기', heading: '문단 머리', pageBreak: '쪽 나눔', height: '글자 크기', face: '글꼴' };
 /**
+ * [hwpx-cowork] 2026-12-19 L10 L3(기관서식 샘플 30 평가 07·08·09·16): 줄 나눔이 '글자'(문단 모양 breakNonLatinWord="BREAK_WORD")인데 저장 줄은 어절 경계에서 끊긴
+ * 문단 — 한/글은 저장 줄의 가로 기하가 맞으면 저장 줄을 받아 예시는 어절 단위로 보이고, 새로 쓴 글만 낱말 가운데에서 끊긴다. 사실을 알리기만 한다(줄 나눔 설정은 바꾸지 않는다).
+ * refs(문단 주소들) → { word:[저장 줄이 모두 어절에서 끊긴 '글자' 문단], oneLine:[저장 줄이 한 줄뿐인 문장 길이(빈칸 뺀 글자 20 이상) '글자' 문단 — 예시에서 줄 나눔이 드러나지 않는다
+ *   (샘플 07·08·09·16 의 '글자' 문단 대부분이 이 꼴이었다)], mid(낱말 가운데에서 끊긴 '글자' 문단 수) }. 저장 줄이 없는 문단·짧은 한 줄 문단·글자 단위가 아닌 문단은 세지 않는다.
+ * 글자와 누름틀 부호만 든 문단만 본다(줄 정보 textpos 단위 = 글자의 UTF-16 길이 · 부호 하나 8 — engine/doc.js unitModel 과 같은 모형, 탭·개체가 든 문단은 모름)
+ */
+export function charBreakParagraphs(doc, refs) {
+  const out = { word: [], oneLine: [], mid: 0 };
+  const memo = new Map();
+  const unitOf = (id) => { if (!memo.has(id)) memo.set(id, /\sbreakNonLatinWord="([^"]*)"/.exec(doc.header.block('paraPr', id) || '')?.[1] ?? null); return memo.get(id); };
+  for (const ref of refs || []) {
+    let sec, p; try { ({ sec, p } = doc.resolve(ref)); } catch { continue; }
+    const tok = sec.tokens[p.openTok];
+    if (unitOf(attr(sec.xml, tok, 'paraPrIDRef') ?? '0') !== 'BREAK_WORD') continue;
+    if (p.members || !p.lineseg || p.chars.some((c) => c.inline || c.del || c.ins)) continue;
+    if (p.anchors.some((a) => !(a.kind === 'ctrl' && a.name === 'hp:ctrl' && (a.inner === 'hp:fieldBegin' || a.inner === 'hp:fieldEnd')))) continue;
+    const at = new Map(); let u = 0; let k = 0;   // textpos 단위 → 글자 번호
+    const anchors = [...p.anchors].sort((x, y) => x.pos - y.pos || x.start - y.start);
+    for (let b = 0; b <= p.chars.length; b++) {
+      while (k < anchors.length && anchors[k].pos === b) { u += 8; k++; }
+      at.set(u, b);
+      if (b < p.chars.length) u += p.chars[b].ch.length;
+    }
+    const starts = [...sec.xml.slice(p.lineseg.start, p.lineseg.end).matchAll(/<hp:lineseg\b[^>]*?\btextpos="(\d+)"/g)].map((m) => Number(m[1])).slice(1);
+    if (!starts.length) { if (p.chars.filter((c) => String(c.ch).trim()).length >= 20) out.oneLine.push(ref); continue; }
+    let mid = false; let known = 0;
+    for (const s of starts) {
+      const b = at.get(s); if (b == null || b <= 0 || b >= p.chars.length) continue;
+      known++;
+      const prev = p.chars[b - 1].ch; const next = p.chars[b].ch;
+      if (/[\p{L}\p{N}]/u.test(prev) && /[\p{L}\p{N}]/u.test(next)) mid = true;
+    }
+    if (!known) continue;
+    if (mid) out.mid++; else out.word.push(ref);
+  }
+  return out;
+}
+/** [hwpx-cowork] 2026-12-19 L10 역할별 알림 글 — items = [{ name, word:[주소], example? }] → 한 줄(없으면 null). 고칠 거리가 아니라 사실(판단은 쓰는 AI) */
+export function charBreakNote(items) {
+  const list = (items || []).map((x) => ({ ...x, word: [...(x.word || []), ...(x.oneLine || [])] })).filter((x) => x.word.length);
+  if (!list.length) return null;
+  const shown = list.slice(0, 6).map((x) => `「${x.name}」 ${x.word.length}문단(${x.word.slice(0, 3).map((r) => `${x.example ? `예시 ${x.example} ` : ''}${r}`).join('·')}${x.word.length > 3 ? ' …' : ''})`).join(' · ');
+  return `줄 나눔이 글자 단위(문단 모양의 한글 줄 나눔 '글자')인데 예시에서는 낱말 가운데 줄 나눔이 드러나지 않는 역할(저장 줄이 어절에서만 끊기거나 한 줄): ${shown}${list.length > 6 ? ` 외 ${list.length - 6}역할` : ''} — 한/글은 저장 줄을 받아 예시는 어절 단위로 보이고, 이 역할로 새로 쓴 글은 낱말 가운데에서도 줄이 나뉜다. 넣은 뒤 줄 모양은 read(view='preview') 로 본다`;
+}
+/**
+ * [hwpx-cowork] 2026-12-19 L10 두 글자 모양이 장평·자간(과 강조 — 굵게·색 등, sameShapeValues 와 같은 강조 목록)만 다른가. 글꼴은 번호가 아니라 언어별 이름으로 견준다
+ * (sameShapeValues 의 namedFontRef 와 같은 셈). 조이기 범위(TIGHTEN_LIMITS)를 보지 않는다 — 범위 안이면 sameShapeValues 가 이미 참이다
+ */
+function widthOnlyApart(doc, a, b, faceOfLang) {
+  if (a == null || b == null) return false;
+  const xa = doc.header.block('charPr', a); const xb = doc.header.block('charPr', b);
+  if (!xa || !xb) return false;
+  const norm = (x) => x.replace(/^(<hh:charPr\b[^>]*?)\sid="[^"]*"/, '$1')
+    .replace(/\s(?:textColor|shadeColor|borderFillIDRef)="[^"]*"/g, '')
+    .replace(/<hh:(?:italic|bold|underline|strikeout|outline|shadow|emboss|engrave|ratio|spacing)\b[^>]*\/>/g, '')
+    .replace(/<hh:fontRef\b[^>]*\/>/, (tag) => tag.replace(/\b(hangul|latin|hanja|japanese|other|symbol|user)="([^"]*)"/g, (m, lang, id) => `${lang}="@${faceOfLang(lang, id)}"`));
+  return norm(xa) === norm(xb);
+}
+/**
  * roles = [{ name, id }] → { applied(입힌 문단 수), kept: [{ name, refs:[], what:[…] }](다른 꼴이라 문단 모양을 남긴 역할), changed(모양이 바뀐 문단 수),
  *   roleless: [{ style, refs }](역할 스타일이 없는 본문 글 문단 — 예시의 원래 스타일마다. 표 칸·글상자 안 문단은 표·상자째 옮겨지므로 세지 않는다) }
  */
@@ -415,6 +501,7 @@ export function applyRoleStyles(doc, roles) {
   if (!byId.size) return out;
   const fonts = formattingCatalogReadOnly(doc).fonts;
   const faceOf = (fid) => fonts.find((f) => f.lang === 'HANGUL' && String(f.id) === String(fid))?.name ?? String(fid);
+  const faceOfLang = (lang, fid) => fonts.find((f) => f.lang === String(lang).toUpperCase() && String(f.id) === String(fid))?.name ?? `#${fid}`;
   const pLook = new Map(); const cLook = new Map();
   const pl = (id) => { if (!pLook.has(id)) pLook.set(id, paraLook(doc, id)); return pLook.get(id); };
   const cl = (id) => { if (!cLook.has(id)) cLook.set(id, charLook(doc, id, faceOf)); return cLook.get(id); };
@@ -453,7 +540,9 @@ export function applyRoleStyles(doc, roles) {
     // 바탕 글자 모양 = 스타일 것 + 그 문단 전체에 준 강조(굵게 등)·조이기(장평·자간 — 서식 점검이 스타일대로로 보는 범위)
     const only = new Set(EMPHASIS_NAMES);
     // 조이기 판정은 강조를 뺀 바탕 값으로(sameShapeValues — 서식 점검과 같은 셈): 굵게 등 강조가 든 문단의 자간 −1 을 스타일 0 으로 펴던 것(30쪽 공고문 s0/p78 — 줄이 늘어 쪽이 밀림)
-    if (sameShapeValues(doc.header, 'charPr', base, st.charPrId)) { only.add('ratio'); only.add('spacing'); }
+    // [hwpx-cowork] 2026-12-19 L10 — 장평·자간만 다른 바탕(쪽 맞추기 조이기 범위 밖도)이면 그 문단의 장평·자간을 남긴다(2차 작성 평가 01: 좁은 표 칸 머리 글의 자간 −19% 가
+    // 범위(−10%) 밖이라 스타일 값 0 으로 펴져 학습한 예시부터 칸이 넘쳤다). 장평·자간은 작성자가 그 자리(칸 폭·줄)에 맞춘 값이다 — 그 밖의 값(글꼴·크기 등)이 다르면 예전 길 그대로
+    if (sameShapeValues(doc.header, 'charPr', base, st.charPrId) || widthOnlyApart(doc, base, st.charPrId, faceOfLang)) { only.add('ratio'); only.add('spacing'); }
     const charPrId = charDeltaVariant(doc.header, st.charPrId, st.charPrId, base, memo, only);
     items.push({ ref: p.ref, paraPrId, charPrId, base });
   }

@@ -764,10 +764,25 @@ pub(super) fn fill_one_interval(
                     // 줄에 안 드는 글자(같은 들어감 판정). 한/글은 넘친 글자의 '낱말'(라틴 글자 — `…`·한글은 아님) 머리에서 금칙을 두 번까지
                     // 글자 단위로 되감아 낱말 안에서도 끊는다(`:…}],`·`=[…])`+백틱). 근거·실측은 `hangul_overflow_break` 주석. 커닝 세션·꼬리
                     // 마침표 넘침(Hunmin 호환)은 이 셈 밖 — 종전 그대로.
-                    if *start_idx > cursor.line_start_idx
-                        && cursor.last_break_token_idx.is_some()
-                        && korean_break_unit == 1
+                    // [hwpx-cowork] 2026-12-18 영문 글자 단위(HWPX breakLatinWord BREAK_WORD) 문단도 같은 한/글 규칙으로 끊는다 — 낱말 머리
+                    // 찾기는 그 문단의 낱말 단위 쪽만(`HangulWordUnits`): 영문은 넘친 글자 자리, 한글 어절이면 한글 낱말 머리. 종전에는 영문 글자를
+                    // 낱글자 토큰으로 나누고도 그 사이를 줄 끝 자리로 올리지 않아, 영문·숫자 덩이째 또는 앞 기호 뒤에서 끊었다(한/글 2022 재저장
+                    // 줄 — 시험지 breakmodes 10문단·numbreak 10문단, 기관 서식 결과 23 `6,0|00억`: 엔진 `6,|000억`). 앞에 줄 끝 자리가 없어도
+                    // 넘친 글자 자리로 끊는다(낱글자 토큰이라 줄 끝 자리가 등록되지 않았을 수 있다).
+                    let hangul_words = if korean_break_unit == 1
                         && tabs.latin_word_mode
+                        && cursor.last_break_token_idx.is_some()
+                    {
+                        Some(HangulWordUnits { latin: true, hangul: false })
+                    } else if tabs.latin_char_mode {
+                        Some(HangulWordUnits { latin: false, hangul: korean_break_unit == 0 })
+                    } else {
+                        None
+                    };
+                    // 한/글 셈은 글자 자리만 본다 — 영문 글자 단위 문단은 줄 첫머리에서 시작한 긴 토큰(한글 어절 + 붙은 기호 `가…가~가나다`)이
+                    // 넘쳐도 같은 셈이다(시험지 breakmodes B/B tilde·pct: 한/글 `…가~|가나다`·`…가|가~12`, 엔진 종전 `…~가|나다`·`…가가|~12`).
+                    if (*start_idx > cursor.line_start_idx || tabs.latin_char_mode)
+                        && hangul_words.is_some()
                         && !tabs.hang_last_period
                         && kerning.is_none()
                     {
@@ -801,7 +816,7 @@ pub(super) fn fill_one_interval(
                             i
                         };
                         if let Some(hangul_break) = overflow
-                            .and_then(|o| hangul_overflow_break(text_chars, o, cursor.line_start_idx))
+                            .and_then(|o| hangul_overflow_break(text_chars, o, cursor.line_start_idx, hangul_words?))
                         {
                             let next_start = skip_spaces(hangul_break);
                             if next_start != skip_spaces(cursor.last_break_char_idx)

@@ -31,7 +31,8 @@ const rel = (abs) => posix(path.relative(app, abs));
 //   @resvg/resvg-wasm  require.resolve('…/index_bg.wasm') 로 wasm 을 찾는다(figure-svg-worker·mcp2/pictures·preview·pptx-preview·engine/pdf2/png)
 //   unpdf              engine/pdf2/scene.js 가 파일 경로로도 부르고, server/pdf-convert.js 가 있는지 보고, dist/pdfjs.mjs 를 브라우저에 준다
 //   vue                브라우저에 파일 그대로 준다(server/index.js /vendor/vue.esm-browser.prod.js)
-export const KEEP_PACKAGES = ['@resvg/resvg-wasm', 'unpdf', 'vue'];
+// onnxruntime-web·onnxruntime-common(2026-12-21 PDF OCR — engine/pdf2/paddleocr.js 가 createRequire 로 자리를 찾아 그 dist 의 wasm 을 읽는다)
+export const KEEP_PACKAGES = ['@resvg/resvg-wasm', 'unpdf', 'vue', 'onnxruntime-web', 'onnxruntime-common'];
 // 묶지 않는 이름(설치돼 있지 않은 선택 의존성·Electron 안에서만 있는 것) — 부르면 그때 없다고 나는 것이 묶기 전과 같다
 const EXTERNAL = [...KEEP_PACKAGES, 'bufferutil', 'utf-8-validate', 'esbuild', 'canvas', 'supports-color', 'electron'];
 

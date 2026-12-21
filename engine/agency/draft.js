@@ -17,6 +17,7 @@ import { listCodes } from '../codes.js';
 import { objectConventions } from '../object-conventions.js';
 import { blankParagraph, blankShape } from './spacing.js';
 import { paragraphLevels } from './frame.js';
+import { charBreakParagraphs, charBreakNote, rolePeers } from './style-from.js';   // [hwpx-cowork] 2026-12-19 L10 글자 단위 줄 나눔 알림 · 2026-12-21 S4 학습의 자동 표본
 import { textKind } from './same-look.js';   // 서로 불러오지만(frame.js 는 roleMark 를 쓴다) 둘 다 함수 선언이라 부를 때 풀린다
 
 const ROLE_MAX = 40;          // 역할 스타일(skill_save.styles 는 200 까지 — 초안은 쓰인 꼴 16개, 나머지는 후보 목록) — 표 칸·캡션 자리 몫을 먼저 잡는다
@@ -487,8 +488,8 @@ function instructionsDraft({ roles, skeletons, tables, slots, blanks = null }) {
     for (const t of tables) L.push(`- 표 꼴 「${t.name}」: ${t.kind === 'grid' ? '줄 수가 바뀌는 자료 표' : '모양이 정해진 상자'}`);
   }
   if (blanks?.roles?.length) {
-    // 빈 줄 크기는 다음 줄의 역할로 — 서버가 센 값(blankStyleCandidates). writing:{role} 을 주면 서버가 같은 크기로 더한다(server/agency-spacing.js)
-    L.push('', '## 빈 줄', '- 빈 줄의 높이는 다음 줄의 역할로 정해진다(예시에서 센 값): ' + blanks.roles.map((x) => `${x.before} 앞 「${x.style}」(${x.count >= x.observations ? `${x.observations}번 모두` : `${x.observations}번 중 ${x.count}번`})`).join(' · ') + ' — {text:\'\', style:<그 빈 줄 스타일>} 로 넣거나, 역할 문단에 writing:{role} 을 주면 서버가 그 크기로 더한다.');
+    // 빈 줄 크기는 다음 줄의 역할로 — 서버가 센 값(blankStyleCandidates). 역할 스타일로 넣은 문단 앞뒤는 서버가 같은 크기로 더한다(server/agency-spacing.js — 2026-12-18 writing 없이)
+    L.push('', '## 빈 줄', '- 빈 줄의 높이는 다음 줄의 역할로 정해진다(예시에서 센 값): ' + blanks.roles.map((x) => `${x.before} 앞 「${x.style}」(${x.count >= x.observations ? `${x.observations}번 모두` : `${x.observations}번 중 ${x.count}번`})`).join(' · ') + ' — 역할 스타일로 넣은 문단 앞뒤는 서버가 그 크기로 더하고, 직접 넣을 때는 {text:\'\', style:<그 빈 줄 스타일>}.');
   }
   if (slots.length) L.push('', '## 반드시 쓰는 문구', `- 회차마다 바뀌는 칸(${slots.slice(0, 8).map((s) => `{{${s.name}}}`).join(' · ')})은 새 값으로 채운다 — 새 자료에 없는 값은 ○○○ 같은 자리 표시로 둔다.`);
   L.push('', '## 쓰는 절차', '- 문서 전체를 쓸 때는 문서 틀의 예시 답변에서 시작한다: read(view=\'frame\') 로 영역 차례와 준비 ops 를, read(view=\'frame\', id=<영역 번호>) 로 그 영역의 ops 를 받아 글만 새 내용으로 바꿔 영역 차례대로 낸다(같은 after 로 낸 넣기는 낸 차례대로 쌓인다).', '- 한 부분만 쓸 때는 역할 스타일 들여오기({op:\'styles\', import:{attachment_id:<이 skill 첨부>, resource:\'agency/example.hwpx\'}, apply_now:true}) 뒤 그 자리의 뼈대·표·글을 낸다.');
@@ -554,14 +555,22 @@ export function skillDraft(doc, { name = null, label = '', source = null, findLe
   // 그 꼴에서 문단이 가장 많은 역할(흔히 본문)은 적지 않는다 — 적지 않은 문단은 서버가 글머리·영역 머리·글의 생김으로 가르고, 문단을 적은 역할에는 넓히지 않는다
   const lookUsers = new Map();
   for (const r of roles) for (const k of r.looks) { if (!lookUsers.has(k)) lookUsers.set(k, []); lookUsers.get(k).push(r); }
+  // [hwpx-cowork] 2026-12-21 S4 — 한 역할이 꼴 여럿(줄 간격·여백·스타일만 다른 꼴 — r.looks)을 묶었는데 학습의 자동 표본(style-from.js rolePeers — 같은 글머리·
+  // 같은 스타일·여백·글자 크기)이 그 문단을 다 덮지 못하면 역할의 문단을 peers 로 적는다. 적지 않으면 학습이 from 과 꼴이 같은 문단에만 역할 스타일을 입혀
+  // 나머지는 예시 스타일(바탕글) 그대로 남고, 그 문단이 예시 글 문단의 절반을 넘으면 문서 틀이 '예전 학습'으로 보아 꼴로 역할을 짐작해(frame.js nearestRole)
+  // 그대로 낸 예시 답변이 예시와 다른 스타일이 됐다(샘플 02 큰 차이 style 27 · 08 style 3 — 초안을 고치지 않고 저장한 skill)
+  const autoCovers = (r) => { if (r.area !== 'body' || r.refs.length < 2 || r.looks.length < 2) return true; let auto; try { auto = new Set(rolePeers(doc, r.from)); } catch { return true; } return r.refs.every((x) => auto.has(x)); };
   for (const r of roles) {
     const mates = [...new Set(r.looks.flatMap((k) => lookUsers.get(k)))].filter((x) => x !== r);
     const biggest = !mates.some((m) => m.count > r.count || (m.count === r.count && roles.indexOf(m) < roles.indexOf(r)));
-    if (!mates.length || biggest || r.refs.length < 2) continue;
+    if (r.refs.length < 2 || ((!mates.length || biggest) && autoCovers(r))) continue;
     const peers = rangedRefs(r.refs.filter((x) => x !== r.from));
     if (peers.length <= PEERS_LIST_MAX) r.peers = peers;
   }
   const extra = body.filter((g) => !kept.has(g)).map(toRole);
+  // [hwpx-cowork] 2026-12-19 L10 L3 — 줄 나눔 '글자' 인데 예시 저장 줄은 어절에서 끊긴 역할(사실 한 줄 — 줄 나눔 설정은 바꾸지 않는다, 판단은 쓰는 AI)
+  { const items = []; for (const r of roles) { try { const x = charBreakParagraphs(doc, r.refs); if ((x.word.length || x.oneLine.length) && !x.mid) items.push({ name: r.style, word: x.word, oneLine: x.oneLine }); } catch { /* 알림만 빠진다 */ } }
+    const line = charBreakNote(items); if (line) notes.push(line); }
   if (extra.length) notes.push(`문단 꼴이 많아 쓰인 문단이 적은 꼴 ${extra.length}개는 후보 목록에만 두었습니다(skill_save.styles 밖)`);
   const skeletons = skeletonCandidates(doc);
   const tables = tableCandidates(doc, skeletons);

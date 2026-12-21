@@ -59,6 +59,19 @@ pub(super) fn inline_control_requires_own_line(
     space_metric: SpaceMetric,
 ) -> Option<(usize, u32, i32, bool)> {
     let text_len = para.text.chars().count();
+    // [hwpx-cowork] 2026-12-19 문단 맨 앞 개체 뒤 첫 항목이 옆에 들지 않는 꼴을 먼저 본다(`leading_control_suffix_row`).
+    if let Some(leading) = leading_control_suffix_row(
+        para,
+        occupied_controls,
+        text_chars,
+        line_breaks,
+        available_width_px,
+        indent_px,
+        styles,
+        space_metric,
+    ) {
+        return Some(leading);
+    }
     let mut candidates = occupied_controls
         .iter()
         .copied()
@@ -140,6 +153,78 @@ pub(super) fn inline_control_requires_own_line(
         && control_width + width_of(position..suffix_end)
             > row_hwp + line_break_tolerance_hwp(row_hwp);
     Some((position, utf16_start, height, suffix_row))
+}
+
+/// [hwpx-cowork] 2026-12-19 문단 맨 앞(0번 자리, 앞선 표지 없음) 글자처럼 개체 하나 뒤의 글이 그 개체 옆 남은 폭에 한 글자도 들지 않으면
+/// 개체 줄 다음 줄에서 시작한다 — 개체는 줄 첫 항목이라 넘쳐도 그 줄에 남고(조각 하나 채우기 첫 항목 수용), 뒤 글은 폭 판정을 받는다. 종전에는 0번 자리
+/// 개체를 이 판정에서 빼, 글 줄 나눔이 개체 폭을 보지 않아 개체와 뒤 글이 한 줄(개체 높이)로 합쳐졌다. 저장 줄이 없는 문단만(실측 범위).
+/// 한/글 2022 재저장 말뭉치 24-1 2단계 s4/p107([글자처럼 표 47903 + 바깥 282 = 48185][글 '2. 임금 및 근로시간'], 단 48188): 줄 0 = 표
+/// (textpos 0, 2622), 줄 1 = 글(textpos 8, 1500) — 쪽 끝에서 표 줄은 앞 쪽, 글 줄은 다음 쪽. 시험지 e2tablead 가 표 폭·뒤 글 길이를 바꿔 잰다.
+#[allow(clippy::too_many_arguments)]
+fn leading_control_suffix_row(
+    para: &Paragraph,
+    occupied_controls: &[(usize, u32, i32, i32)],
+    text_chars: &[char],
+    line_breaks: &[LineBreakResult],
+    available_width_px: f64,
+    indent_px: f64,
+    styles: &ResolvedStyleSet,
+    space_metric: SpaceMetric,
+) -> Option<(usize, u32, i32, bool)> {
+    if !crate::renderer::para_has_no_stored_line_segs(para) {
+        return None;
+    }
+    // 첫 항목 = 0번 자리의 첫 개체(제어 차례). 그 뒤 첫 항목 = 같은 0번 자리의 다음 개체(그 차지 폭), 없으면 뒤 글의 첫 글자.
+    let Some(&(0, utf16_start, control_width, height)) = occupied_controls.first() else {
+        return None;
+    };
+    let line = line_breaks.first().filter(|line| line.start_idx == 0)?;
+    // 한/글 2022 실측 e2objrun or-tblwide-pics([표 42000][그림 3000][빈칸][그림], 단 42520): 줄 0 = 표, 줄 1 = 그림·빈칸·그림(textpos 8),
+    // 말뭉치 04-1 2단계 p23([표 47697 + 566][그림 6780][' '][그림 8950], 단 48188): 줄 0 표 6826·132, 줄 1 그림 3163(textpos 8).
+    if let Some(&(0, _, next_width, _)) = occupied_controls.get(1) {
+        let row_hwp = if indent_px > 0.0 {
+            to_hwp((available_width_px - indent_px).max(1.0))
+        } else {
+            to_hwp(available_width_px)
+        };
+        return (control_width + next_width > row_hwp + line_break_tolerance_hwp(row_hwp))
+            .then_some((0, utf16_start, height, true));
+    }
+    if occupied_controls.len() != 1 {
+        return None;
+    }
+    // 0번 자리 개체는 첫 줄의 첫 항목 — 들여쓰기는 첫 줄 몫이다.
+    let row_hwp = if indent_px > 0.0 {
+        to_hwp((available_width_px - indent_px).max(1.0))
+    } else {
+        to_hwp(available_width_px)
+    };
+    // 판정 단위는 뒤 글의 첫 글자 하나 — 그 글자도 개체 옆에 들지 않을 때만(옆에 들 자리가 없으면 글 전체가 다음 줄에서 시작하고, 그
+    // 줄 나눔은 지금 줄 나눔(온 폭) 그대로다). 첫 글자가 들면 옆 자리에 글을 채우는 줄 나눔이 따로 필요해 이 판정은 손대지 않는다(미실측).
+    let Some(first) = (0..line.end_idx).find(|&i| !text_chars[i].is_whitespace()) else {
+        return None;
+    };
+    let suffix_end = first + 1;
+    let font_space = super::super::punctuation_slots::font_space_context(
+        text_chars, &para.char_offsets, &para.char_shapes, styles,
+    );
+    let scope = ParagraphMetricScope::new(text_chars, styles)
+        .with_space_metric(space_metric)
+        .with_literal_figure_spaces(&para.literal_figure_spaces)
+        .with_font_space_context(&font_space);
+    let text: String = text_chars[0..suffix_end].iter().collect();
+    let suffix_width = to_hwp(measure_token_width(
+        &scope,
+        &text,
+        0,
+        &para.char_offsets,
+        &para.char_shapes,
+        styles,
+        0,
+        &[],
+    ));
+    (control_width + suffix_width > row_hwp + line_break_tolerance_hwp(row_hwp))
+        .then_some((0, utf16_start, height, true))
 }
 
 pub(super) fn char_index_to_utf16_offset(para: &Paragraph, char_index: usize) -> u32 {

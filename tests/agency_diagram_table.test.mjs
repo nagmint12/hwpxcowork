@@ -18,7 +18,7 @@ import { connectV3 } from './helpers/mcp3.mjs';
 import { diagramTable, diagramOf, diagramStats, diagramTables, diagramOutline, diagramSummary, diagramGaps } from '../engine/agency/diagram-table.js';
 import { applyTableLook } from '../engine/agency/table-look.js';
 import { buildFrame, frameLines } from '../engine/agency/frame.js';
-import { parseOps, prepareOps, diagramGuide } from '../server/mcp2/ops.js';
+import { parseOps, prepareOps, diagramGuide, viewBreaks } from '../server/mcp2/ops.js';
 import { Service } from '../server/service.js';
 import { Store } from '../server/store.js';
 import { setAgencySkill } from '../server/agency-flag.js';
@@ -40,7 +40,8 @@ const ORG = {
 
 function drawn(spec, doc = blank(), after = 0) {
   const made = diagramTable(spec);
-  const res = doc.insertTableAfter(0, after, { rows: made.rows, headerRows: 0 });
+  // 2026-12-20 칸 글은 MCP 길과 같은 뜻으로(줄바꿈 = 칸 안 문단 나눔, ⏎ = 문단 안 줄바꿈 — server/mcp2/ops.js viewBreaks 'cell')
+  const res = doc.insertTableAfter(0, after, { rows: made.rows.map((r) => r.map((c) => viewBreaks(c, 'cell'))), headerRows: 0 });
   const ops = made.merges.map((s) => { const [row_from, col_from, row_to, col_to] = s.match(/\d+/g).map(Number); return { op: 'merge', range: { row_from, row_to, col_from, col_to } }; });
   if (ops.length) doc.editTable(res.tableKey, ops);
   applyTableLook(doc, res.tableKey, made.look, { headerRows: 0, merges: made.merges });

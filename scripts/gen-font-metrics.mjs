@@ -278,7 +278,13 @@ const BLOCKS = [[0x0020, 0x052F], [0x1100, 0x11FF], [0x1E00, 0x1EFF], [0x2000, 0
   // [hwpx-cowork] 2026-12-01 보충 사용자 영역 A(U+F0000–FFFFD — 한컴 기호 PUA). 글꼴 cmap 에 실제로 든 글자만 표에 오른다(runs 는 map 의 글자만).
   // 한/글 2022 줄 기록 probe_objects_puawidth: KoPubWorld바탕체 Light 에 없는 U+F02EA·U+F0288 을 1100HU(11pt, 1em) = 한컴바탕(HBATANG.TTF)
   // 전진폭 1024/1024 로 잰다(엔진은 이 범위가 표에 없어 대체 글꼴 폭을 못 찾고 반각 어림 550HU). 사용자 문서 mwn9gwlfa6a7f9 구역 0 문단 336.
-  [0xF0000, 0xFFFFD]];
+  [0xF0000, 0xFFFFD],
+  // [hwpx-cowork] 2026-12-19 한/글 2022 실측 글자 전진, 슬롯마다 장평을 달리한 맑은 고딕·한양중고딕 시험지
+  // artifacts/conduct-20261219/E4-font/sheets/e4r·e4s): U+2E00–2E7F(보충 문장부호)는 기호 슬롯에서 대체 사슬(함초롬돋움 →
+  // Segoe UI Symbol → … → Times New Roman) 글꼴의 폭이고 어디에도 없으면 1em(⸺ 등), U+F000–F0FF 는 사슬에서 그 글자를 가진
+  // 첫 글꼴(Segoe UI Symbol 의 F006–F013 등) 아니면 기호 슬롯 기본 목록의 Wingdings 폭(F020–F0FF 223자 모두 같음 — Wingdings 에
+  // 없는 F000–F005·F07F 등은 Wingdings .notdef 0.5em)이다. 이 범위가 표에 없어 엔진이 반각 어림(0.5em)·표시 기호의 1em 을 썼다.
+  [0x2E00, 0x2E7F], [0xF000, 0xF0FF]];
 const inBlocks = (c) => BLOCKS.some(([a, b]) => c >= a && c <= b);
 
 // 같은 폭이 이어지는 코드 구간으로 줄인다. 한자 블록은 빠진 글자를 건너 이어 붙인다(KS X 1001 한자처럼

@@ -48,7 +48,7 @@ const MACOS_COMPAT_NODE_VERSION = '22.23.5';
 
 // ── 허용 목록 ──────────────────────────────────────────────────────────────
 // 서버가 실제로 import 하는 외부 패키지(server/launcher.js·index.js 부터 따라간 결과). vue 는 브라우저용 파일 하나만 내보낸다.
-const SERVER_DEPENDENCIES = ['@modelcontextprotocol/sdk', '@resvg/resvg-wasm', '@xmldom/xmldom', 'diff', 'exceljs', 'express', 'ipaddr.js', 'jszip', 'standardwebhooks', 'unpdf', 'ws', 'zod'];
+const SERVER_DEPENDENCIES = ['@modelcontextprotocol/sdk', '@resvg/resvg-wasm', '@xmldom/xmldom', 'diff', 'exceljs', 'express', 'ipaddr.js', 'jszip', 'standardwebhooks', 'unpdf', 'ws', 'zod', 'onnxruntime-web'];   // onnxruntime-web = PDF 변환 'OCR 로 글자 읽기'(2026-12-21 — KEEP_PACKAGE_FILES 의 Node 실행 파일만)
 const WORKER_DEPENDENCIES = ['@modelcontextprotocol/sdk', 'zod', 'ipaddr.js'];   // ipaddr.js = 실행기 쪽 웹 파일 받기의 공개 주소 검사(server/webhook-http.js — 2026-12-11)   // Claude API 는 SDK 없이 fetch(api-messages-agent)
 // 배포물에 기관 자료·개인정보를 넣지 않는다. Windows 앱의 바탕인 personal-lite에 공개용 소개 영상과 실습 자료를 추가한다.
 // 설명서는 문서함에 미리 복사하지 않고, 묶은 뒤 auditPrivate가 글·압축 문서 안·로고 해시를 검사한다.
@@ -74,8 +74,12 @@ const SERVER_FILES = [
   'integrations/genoffice/runtime.mjs', 'integrations/genoffice/office-store.mjs', 'integrations/genoffice/office-objects.mjs', 'integrations/genoffice/pptx-template.mjs', 'integrations/genoffice/ai-tools.mjs',
   // 2026-12-03 XLSX 피벗 고치기·칸 참조 따라가기(office-store·office-mcp 가 필요할 때 불러온다)
   'integrations/genoffice/xlsx-pivot.mjs', 'integrations/genoffice/xlsx-refs.mjs', 'integrations/genoffice/pptx-agency.mjs',
+  // 2026-12-18 Word(DOCX) 기관 서식·HWPX 꼴 op — office-store·office-mcp·docx-agency 가 불러온다(없으면 서버가 시작하지 못한다)
+  'integrations/genoffice/docx-package.mjs', 'integrations/genoffice/docx-import.mjs', 'integrations/genoffice/docx-agency.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
+  // 2026-12-21 PDF 변환 'OCR 로 글자 읽기' — PaddleOCR 한국어 인식 모델(Apache-2.0, 고지는 README 와 NOTICES) · engine/pdf2/paddleocr.js 가 읽는다(없으면 features.pdfOcr 가 꺼질 뿐)
+  'vendor/paddleocr/README.md', 'vendor/paddleocr/onnxruntime-web-LICENSE.txt', 'vendor/paddleocr/korean/rec.onnx', 'vendor/paddleocr/korean/dict.txt',   // korean/config.json(모델 설명)은 싣지 않는다 — 묶음 금지 이름 config.json, 읽는 코드 없음
 ];
 // [hwpx-cowork] 2026-12-02 --with-office: office 문서 기능(DOCX·PPTX·XLSX·PDF·MD·HTML)을 켤 수 있게 GenOffice 번들도 싣는다(Windows 앱).
 // GenOffice(Apache-2.0, vendor/genoffice — 상용 라이선스 ee/ 는 싣지 않음)의 번들 CLI·Excel 보조 실행 파일, 우리 연결부의 앱 메인 묶음·편집기 화면 빌드.
@@ -159,6 +163,8 @@ const STRIP_FILE = /\.(map|d\.ts|d\.mts|d\.cts|ts|mts|cts|tsbuildinfo|md|markdow
 const KEEP_NOTICE = /^(licen[cs]e|notice|copying|authors|patents)/i;
 const STRIP_DIRS = new Set(['__tests__', '.github', '.vscode']);
 const STRIP_PACKAGE_DIRS = { exceljs: ['dist'] };
+// 이 꾸러미는 이 파일들만 싣는다(꾸러미 안 상대 경로) — onnxruntime-web 145MB 중 Node 진입점(ort.node.min.js·mjs)이 읽는 단일 스레드 SIMD wasm 하나(2026-12-21 PDF OCR)
+const KEEP_PACKAGE_FILES = { 'onnxruntime-web': /^(package\.json|dist\/ort\.node\.min\.m?js|dist\/ort-wasm-simd-threaded\.(mjs|wasm))$/ };
 // 들어가면 안 되는 이름(어느 폴더든)
 const FORBIDDEN = [/(^|\/)config\.json$/, /(^|\/)\.hwpx-cowork-secret$/, /(^|\/)\.env(\..*)?$/, /(^|\/)\.mcp\.json$/, /(^|\/)personal-ai\.json$/, /(^|\/)settings\.local\.json$/];
 
@@ -319,12 +325,15 @@ function copyDependencies(stage, names) {
   let stripped = 0;
   for (const top of tops) {
     const pruneDirs = (STRIP_PACKAGE_DIRS[top] || []).map((d) => path.join(root, 'node_modules', top, d));
+    const onlyFiles = KEEP_PACKAGE_FILES[top];
+    const topDir = path.join(root, 'node_modules', top);
     fs.cpSync(path.join(root, 'node_modules', top), path.join(stage, 'node_modules', top), {
       recursive: true,
       filter(src) {
         const name = path.basename(src);
         const stat = fs.statSync(src);
         if (stat.isDirectory()) return !STRIP_DIRS.has(name) && !pruneDirs.includes(src);
+        if (onlyFiles && !onlyFiles.test(posix(path.relative(topDir, src)))) { stripped += stat.size; return false; }
         if (STRIP_FILE.test(name) && !KEEP_NOTICE.test(name)) { stripped += stat.size; return false; }
         return true;
       },
@@ -806,6 +815,9 @@ async function main() {
     { path: 'NOTICES/rhwp-LICENSE.txt', src: path.join(root, 'vendor/rhwp/LICENSE') },
     { path: 'NOTICES/rhwp-THIRD_PARTY_LICENSES.md', src: path.join(root, 'vendor/rhwp/THIRD_PARTY_LICENSES.md') },
     { path: 'NOTICES/FONTS.md', src: path.join(root, 'studio/dist/fonts/FONTS.md') },
+    // 2026-12-21 PDF OCR — 모델(Apache-2.0) 고지와 onnxruntime-web(MIT — 꾸러미에 LICENSE 파일이 없어 전문을 따로)
+    { path: 'NOTICES/paddleocr-korean-README.md', src: path.join(root, 'vendor/paddleocr/README.md') },
+    { path: 'NOTICES/onnxruntime-web-LICENSE.txt', src: path.join(root, 'vendor/paddleocr/onnxruntime-web-LICENSE.txt') },
     ...(withOffice ? genofficeNotices() : []),
   ];
 

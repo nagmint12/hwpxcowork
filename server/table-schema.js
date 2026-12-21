@@ -68,7 +68,7 @@ export const TableOpSchemaAgency = TableOpSchemaV3.extend({
   op: z.enum([...TABLE_OPS, 'look']).describe('… · look 있는 표에 꼴 입히기'),
   look: opt(z.record(z.string(), z.unknown())).describe("look: {attachment_id?, name:'표 꼴 이름'} | {attachment_id?, skeleton:'뼈대 이름'} | 꼴 JSON(read view='guide' id='look')"),
   // [hwpx-cowork] 2026-12-10 배치용 표(표지·결재란 — 캡션 없음)가 표 번호를 차지하지 않게(engine/table-edit.js table op numbering)
-  numbering: opt(z.enum(['none', 'table'])).describe("table: 표 번호 셈 — none 번호를 세지 않는 배치용 표(캡션 없는 표만) · table 표 번호를 셈"),
+  numbering: opt(z.enum(['none', 'table', 'picture'])).describe("table: 번호 종류 — none 번호를 세지 않는 배치용 표(캡션 없는 표만) · table 표 번호 · picture 표 자체를 그림 번호로(그림을 담은 표를 '그림 n' 으로 셀 때)"),
 }).strict();
 
 /**

@@ -1285,6 +1285,15 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
         if try_absorb_empty_page_start_with_storage(st, para_idx, para, storage)? {
             return Ok(());
         }
+        // [hwpx-cowork] 2026-12-19 ENG C4: 첫 줄이 앞 단 끝에 들지 않아 통째 넘긴 저장 줄 없는 문단은 넘긴 단에서 시작한다 — 그 시작을
+        // 다시 적는다(단을 바꿀 때 `column_generated_para_starts` 가 비워져 앞 단의 시작만 남았다). 문단 기준 개체의 원점(`section/controls.rs`
+        // host_top)이 이 기록을 읽는다 — 한/글 2022 시험지 e5sq sq-flow·sq-flow-tac(앞 쪽 끝에서 넘어간 빈 host 의 본문 폭 어울림 그림 아래로
+        // 뒤 문단 20000, 엔진은 띠를 등록하지 않아 1980 — 말뭉치 25-1 2단계 p36~p41 꼴).
+        if crate::renderer::para_has_no_stored_line_segs(para)
+            && !st.endnote_para_base.is_some_and(|base| para_idx >= base)
+        {
+            st.record_generated_para_start(para_idx);
+        }
         safety.entry = safety.continuation;
     }
 

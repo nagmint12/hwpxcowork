@@ -57,9 +57,10 @@ test('켠 서버(config.office.textFiles): .py → Markdown 문서 + 원래 확�
   assert.equal(file.status, 200);
   assert.match(decodeURIComponent(file.headers.get('content-disposition')), /run\.py$/);
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), PY);
+  // 글이 아닌 파일(NUL 바이트): 2026-12-11 부터 들어오는 파일 검사(server/upload-guard.js — 확장자와 내용 꼴)가 저장소보다 먼저 415 BAD_FILE_TYPE 으로 막는다
   const bin = await post(srv, 'a', 'photo.raw', Buffer.from([1, 2, 0, 3]));
-  assert.equal(bin.status, 400);
-  assert.equal((await bin.json()).error, 'KIND');
+  assert.equal(bin.status, 415);
+  assert.equal((await bin.json()).error, 'BAD_FILE_TYPE');
   const listed = (await A('/api/office')).docs.find((d) => d.id === doc.id);
   assert.equal(listed?.ext, '.py');
 });

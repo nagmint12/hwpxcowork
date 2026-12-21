@@ -59,7 +59,8 @@ export function installChatRoutes({ app, auth, wrap, chat, raw, bodyBytes, safeD
   app.put('/api/docs/:id/agency-skill', auth, (req, res, next) => (agencySkillOn() ? next() : res.sendStatus(404)), wrap(async (req, res) => {
     // [hwpx-cowork] 2026-12-06 sid 없이 sentences 만 보내면 지정은 그대로(문장 본보기 켬/끔만)
     const b = req.body || {};
-    const sid = 'sid' in b ? (b.sid ?? null) : ('sentences' in b ? undefined : null);
+    // [hwpx-cowork] 2026-12-20 서식묶음 계약(artifacts/format-bundle-20261220/COMMON.md §5): 'skill' 칸도 sid 와 같은 뜻으로 받는다('standard' = 표준서식 — HWPX 만)
+    const sid = 'sid' in b ? (b.sid ?? null) : 'skill' in b ? (b.skill ?? null) : ('sentences' in b ? undefined : null);
     nostore(res).json(await chat.setDocAgencySkill(req.params.id, req.user, sid, { sentences: b.sentences, version: b.version ?? null }));
   }));
   app.put('/api/chat/skills/:sid', auth, wrap(async (req, res) => nostore(res).json(chat.updateSkill(req.user, req.params.sid, req.body || {}))));
@@ -84,7 +85,7 @@ export function installChatRoutes({ app, auth, wrap, chat, raw, bodyBytes, safeD
     nostore(res).set({ 'Content-Type': out.type, 'Content-Disposition': attachmentName(out.name) }).send(out.body);
   }));
   app.post(`${D}/threads/:tid/turns/:uid/stop`, auth, wrap(async (req, res) => nostore(res).json(await chat.stopTurn(req.params.id, req.params.tid, req.params.uid, req.user))));
-  app.post(`${D}/threads/:tid/turns/:uid/retry`, auth, wrap(async (req, res) => nostore(res).json(await chat.retryTurn(req.params.id, req.params.tid, req.params.uid, req.user))));
+  app.post(`${D}/threads/:tid/turns/:uid/retry`, auth, wrap(async (req, res) => nostore(res).json(await chat.retryTurn(req.params.id, req.params.tid, req.params.uid, req.user, { detach: req.body?.detach === true }))));
   app.post(`${D}/send`, auth, wrap(async (req, res) => nostore(res).json(await chat.send(req.params.id, req.user, req.body || {}))));
   app.put(`${D}/prompt`, auth, wrap(async (req, res) => nostore(res).json(chat.saveDocPrompt(req.params.id, req.user, req.body?.prompt ?? ''))));
 }

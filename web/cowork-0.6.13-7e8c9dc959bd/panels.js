@@ -12,6 +12,7 @@ import { ICON } from './icons.js';
 import { AppliedHistory } from './applied-history.js';
 import { RequestQuestion } from './request-question.js';
 import { requestWait } from './request-wait.js';
+import { RequestBundleTags } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 요청 카드의 서식묶음·고른 skill 표지(r.formatBundle·r.skillNames)
 import { changeGroupLabel, changeText, visibleChanges } from './menumodel.js';
 import { panelTabIds, REVIEW_FILTERS, reviewFilterIds, filterPass, groupHistory, liveGroupLabel } from './view.js';
 
@@ -31,7 +32,7 @@ const goTo = (d, ref_, start, end) => { if (ref_) focusIn(d, { ref: ref_, start,
 /** 카드에 보일 요약: 사람·AI 가 쓴 것만(summaryBy 'auto'·없음은 숨김 — server/memotext.js autoSummary) */
 const realSummary = (r) => (r?.summaryBy === 'ai' || r?.summaryBy === 'user' ? String(r.summary || '') : '');
 export const AiTab = {
-  components: { RequestQuestion, Composer, ResultView, MemoEditor, AttachChips, CollabHost, RequestActions, RequestActivity, Hint },
+  components: { RequestQuestion, Composer, ResultView, MemoEditor, AttachChips, CollabHost, RequestActions, RequestActivity, Hint, RequestBundleTags },
   template: `<div class="tab-ai" ref="aiRoot" :data-office-unsent="pm.phase === 'edit' && (!!pm.instruction.trim() || !!pm.attachments.length)"><CollabHost/>
     <div class="sec-h">새 요청<Hint text="본문에서 범위를 고르면 그 범위가, 고르지 않으면 문서 전체가 대상입니다" href="/help.html#review"/></div>
     <Composer :model="pm" docked :key="pm.key"/>
@@ -50,6 +51,7 @@ export const AiTab = {
       <MemoEditor v-if="editing===r.rid" :value="realSummary(r)" :rows="2" placeholder="메모 요약" :busy="savingSummary" @save="(t) => saveSummary(r, t)" @cancel="editing=null"/>
       <div class="sum" v-else-if="realSummary(r)"><span class="pre">{{ r.summary }}</span>
         <button class="icon" v-if="mine(r)" title="메모 요약 고치기" aria-label="메모 요약 고치기" @click="editing=r.rid" v-html="ICON.edit"></button></div>
+      <RequestBundleTags :r="r"/>
       <AttachChips v-if="r.attachments?.length" :aids="r.attachments"/>
       <details v-if="r.instruction" class="instr"><summary>지시</summary><div class="pre">{{ r.instruction }}</div></details>
       <div class="muted instr-hidden" v-else-if="r.instructionHidden">지시는 요청자만 봅니다</div>

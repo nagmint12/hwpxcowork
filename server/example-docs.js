@@ -132,6 +132,9 @@ async function seedOne({ service, owner, exampleId, dir, now, space = 'private' 
     if (meta.activity?.[0]?.type === 'create') meta.activity[0].at = created;
     meta.settings = service._normSettings({ ...(meta.settings || {}), ...(b.settings || {}) });
     meta.proposals = b.proposals || [];
+    // [hwpx-cowork] 2026-12-21 12-20 까지 만든 묶음의 제안은 칸 글이 예전 뜻('\n' = 문단 안 줄바꿈)이다 — 표시를 지워 처음 열 때 한 번 옮기게 한다(service._migrateCellBreaks).
+    // 그 뒤에 만든 묶음(cellBreaks: 1 — scripts/build-example-tutorial-doc.mjs)은 처음부터 지금 뜻이라 표시를 둔다
+    if (b.cellBreaks !== 1) delete meta.cellBreaks;
     meta.requests = (b.requests || []).map((r) => ({ ...r, memoId: null, claim: null }));
     meta.attachments = b.attachments || [];
     meta.activity = [...(meta.activity || []), ...(b.activity || [])];

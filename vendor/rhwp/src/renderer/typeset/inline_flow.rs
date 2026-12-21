@@ -205,7 +205,21 @@ impl TypesetEngine {
         // (계획의 글 위끝 = 문단 위 + 문단 모양의 앞 간격). 종전에는 조각 끝(흐름) 위에 앞 간격을 그대로 더했다(mwoip342183149 쪽 176 문단 886:
         // 한/글 줄 1848 = 조각 차지 끝 ↔ 2348).
         let absorbed_spacing = super::paragraph::spacing::split_successor_spacing_before(st, para, paragraphs, spacing_before_of(para))
-            .map_or(0.0, |before| (spacing_before_of(para) - before).max(0.0));
+            .map_or_else(
+                // [hwpx-cowork] 2026-12-19 E1: 조각이 아닌 자리차지 개체 띠 뒤도 옛 문단 흐름과 같은 소비(`float_successor_shared_spacing_px`).
+                // 저장 줄이 있는 HWPX(한/글 저장본)에서만 — 저장 줄 없는 길은 계산 host 의 배제 띠(계획의 깎기)가 같은 일을 한다.
+                || {
+                    if st.profile.hwpx_stored_layout() && !st.profile.session_edited() {
+                        super::paragraph::flow::float_successor_shared_spacing_px(
+                            st, paragraphs, para_index, spacing_before_of(para), self.dpi,
+                        )
+                        .min(st.current_height + restored_trim)
+                    } else {
+                        0.0
+                    }
+                },
+                |before| (spacing_before_of(para) - before).max(0.0),
+            );
         let Some(mut plan) = build(st, stored_host_start.unwrap_or(st.current_height + restored_trim) - absorbed_spacing, true)? else {
             // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — line.inline.no_plan
             st.trace_fallback(para_index, "line.inline.no_plan");

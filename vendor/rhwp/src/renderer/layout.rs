@@ -15835,8 +15835,17 @@ impl LayoutEngine {
                                 // 자리라 거기에 줄 자리를 더하면 앞 줄이 두 번 든다. 한/글 2022 실측 mwu2xx1g9127bb 구역 3 문단 125
                                 // (글자처럼 표 둘, 줄 0·줄 1): 둘째 표 상자 24677 = 줄 1 위 24394 + 283, 종전 엔진 49268.
                                 .map(|offset| {
+                                    // [hwpx-cowork] 2026-12-19 줄 자리는 문단 첫 줄 위끝(= 문단 원점 + 문단 위 간격)에서 잰다 — 저장 줄 없는 문단은
+                                    // 쪽·단 맨 위에서도 위 간격을 둔다(`composed_column_top_keeps_spacing`, 조판 흐름과 같은 자리). 한/글 2022 실측
+                                    // e2tacctl-wide([꼬리말·감추기 부호][넓은 표], 위 500, 강제 쪽 나눔): 부호 줄 500, 표 줄 2480 → 표 상자 2763(종전
+                                    // 엔진 2263 — 흐름·뒤 문단은 맞고 그림만 위 간격만큼 위). 말뭉치 18-2 2단계 p1011(꼬리말 + 넓은 표, 위 500): 표 줄 2580.
+                                    let before = styles
+                                        .para_styles
+                                        .get(para.para_shape_id as usize)
+                                        .map_or(0.0, |style| style.spacing_before.max(0.0));
                                     table_y_start.max(
                                         para_y_for_table
+                                            + before
                                             + offset
                                             + hwpunit_to_px(t.outer_margin_top as i32, self.dpi),
                                     )
@@ -16004,9 +16013,19 @@ impl LayoutEngine {
                         // 종전 표지 그대로(시험지 compatlimith Hunmin: 한/글 문단 위 — 실측 범위 밖이라 건드리지 않는다).
                         let pushed_by_indent =
                             crate::renderer::line_pieces::empty_anchor_pushed_by_indent(para, control_index, styles);
+                        // [hwpx-cowork] 2026-12-21 E-next(E-4 연쇄 갈래 1): HWPX 빈 앵커 스택의 앞 host 는 조판이 앞 간격을 표 위에 더하지
+                        // 않으므로(`hwpx_empty_para_float_anchor_stack`) 표 위끝이 줄 자리(문단 위 + 앞 간격)보다 위일 수 있다 — 한/글은 줄을
+                        // 표 위끝으로 올리지 않는다(e3chain 앞 간격 700·오프셋 0: 줄 8942 = 문단 위 8242 + 700, 표 8383).
+                        let float_stack_host = crate::renderer::float_placement::hwpx_empty_para_float_anchor_stack(
+                            self.profile.get(),
+                            para,
+                            t,
+                            paragraphs.get(para_index + 1),
+                        );
                         match host_line_drop {
                             Some(drop) => para_y_for_table + spacing_before + drop,
                             None if pushed_by_indent => table_visual_end + hwpunit_to_px(t.outer_margin_bottom as i32, self.dpi),
+                            None if float_stack_host => para_y_for_table + spacing_before,
                             None => (para_y_for_table + spacing_before).min(table_y_start + column_top_outer_box_inset_y),
                         }
                     } else if let Some(anchor_y) = para

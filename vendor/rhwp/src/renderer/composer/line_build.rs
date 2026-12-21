@@ -164,6 +164,9 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
     } else {
         None
     };
+    // [hwpx-cowork] 2026-12-18 줄 항목 부호의 글자 상자(줄 집계) — 원래 문단의 원시 자리로 센다(투영 문단은 토큰이 아닌 부호의 자리를
+    // 잃는다). 한/글 2022 `probe_objects_lineitems` li-col-pic: [단 정의 15pt][그림 1pt] → 간격 1200(이 길 종전 80).
+    let marker_items_utf16 = marker_item_utf16_font_sizes_with_storage(para, styles, storage)?;
     let para = projected.as_ref().map_or(para, |(input, _)| input);
     let mut text_chars = storage.collect(para.text.chars())?;
     // 필드는 공백을 건너뛰는 줄 경계가 아닌 원자 토큰이다. 토큰화 전용
@@ -540,6 +543,8 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
                     InlineRowMetrics::default()
                 };
                 let mut row_terminated = false;
+                // [hwpx-cowork] 2026-12-19 글자 줄의 개체 슬롯 글자 모양(간격 기준만 — 아래 `slot_fs`).
+                let mut slot_spacing_font_size = 0.0_f64;
                 let mut row_end = cursor_checkpoint.line_start_idx;
                 // [hwpx-cowork] 저장 줄이 없는 칸도 문단의 '한 줄로 입력'을
                 // 실제 프레임 채움에 전달한다. 원래 상자 폭은 배치·자간에 쓴다.
@@ -661,7 +666,38 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
                         filled
                     };
                     let line = &filled.line;
-                    maximum_font_size = maximum_font_size.max(line.max_font_size);
+                    // [hwpx-cowork] 2026-12-19 개체 슬롯(투영 문단의 U+FFFC — 그 개체 run 의 글자 모양)은 글자 줄의 간격 기준에만 든다.
+                    // 높이는 개체 차지 높이(`row_objects`)와 글자 항목이 정한다. 한/글 2022 실측 e2objrun: [글 10pt][그림 1000 run 17pt][글]
+                    // → 줄 1000·간격 1360(종전 엔진 1700·1360). 글 없는 줄(개체·빈칸만)은 종전대로(재지 않음).
+                    let slot_fs = text_chars
+                        .get(line.start_idx..line.end_idx)
+                        .unwrap_or(&[])
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ch)| **ch == '\u{FFFC}')
+                        .filter_map(|(offset, _)| para.char_shape_id_at(line.start_idx + offset))
+                        .filter_map(|id| styles.char_styles.get(id as usize))
+                        .map(|style| style.font_size)
+                        .fold(0.0, f64::max);
+                    let glyph_fs = text_chars
+                        .get(line.start_idx..line.end_idx)
+                        .unwrap_or(&[])
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ch)| **ch != '\u{FFFC}')
+                        .filter_map(|(offset, _)| para.char_shape_id_at(line.start_idx + offset))
+                        .filter_map(|id| styles.char_styles.get(id as usize))
+                        .map(|style| style.font_size)
+                        .fold(0.0, f64::max);
+                    let line_has_glyph = text_chars
+                        .get(line.start_idx..line.end_idx)
+                        .is_some_and(row_has_visible_text);
+                    if line_has_glyph && slot_fs > glyph_fs && line.max_font_size > glyph_fs {
+                        maximum_font_size = maximum_font_size.max(glyph_fs);
+                        slot_spacing_font_size = slot_spacing_font_size.max(slot_fs);
+                    } else {
+                        maximum_font_size = maximum_font_size.max(line.max_font_size);
+                    }
                     if filled.termination == FillTermination::ParagraphEnd {
                         maximum_font_size = maximum_font_size.max(paragraph_end_font_size);
                     }
@@ -713,6 +749,17 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
                     }
                 }
 
+                // [hwpx-cowork] 2026-12-18 이 줄(행)의 원시 범위에 놓인 줄 항목 부호(위 `marker_items_utf16`)의 글자 상자 — 행은 첫 조각
+                // 시작부터 끝 조각 끝까지([시작, 끝) — 경계 자리는 뒤 행, 글줄 길 `marker_item_char_font_sizes_with_storage` 와 같음),
+                // 문단 끝까지 채운 행은 끝 뒤 부호까지.
+                if let (Some(first), Some(last)) = (segments.first(), segments.last()) {
+                    let (row_start, row_end_utf16) = (first.text_range.start, last.text_range.end);
+                    for &(utf16_pos, font_size) in &marker_items_utf16 {
+                        if utf16_pos >= row_start && (utf16_pos < row_end_utf16 || cursor.finished) {
+                            maximum_font_size = maximum_font_size.max(font_size);
+                        }
+                    }
+                }
                 // [hwpx-cowork] 2026-12-13 이 줄에 놓인 머리말·꼬리말 기준 문자(위 `header_footer_anchors`)의 글자 상자.
                 if !header_footer_anchors.is_empty() {
                     maximum_font_size = maximum_font_size.max(floating_anchor_font_size_px(
@@ -739,6 +786,14 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
                     para, styles, &text_chars, cursor_checkpoint.line_start_idx..row_end,
                     cursor.finished, dpi,
                 );
+                if word.is_none() && slot_spacing_font_size > maximum_font_size {
+                    metrics.line_spacing = line_spacing_for_font_px(
+                        line_spacing_type,
+                        line_spacing_value,
+                        slot_spacing_font_size,
+                        dpi,
+                    );
+                }
                 if let Some(word) = word.as_ref() {
                     metrics.line_height = word.height;
                     metrics.text_height = word.height;

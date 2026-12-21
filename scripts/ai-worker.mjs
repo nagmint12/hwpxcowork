@@ -29,7 +29,8 @@ const HELP = `개인 AI 자동 처리 실행기
     Codex·Claude Code와 동일하게 MCP v3 및 Office(DOCX·PPTX·XLSX) 요청을 직접 처리합니다.
     Google CLI --check는 설치·연결 점검이며 로그인·모델 권한의 실제 유효성은 요청 시 확인합니다.
   [선택 — 사용료 별도]
-  개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini --model <모델 ID> [--effort ${AI_EFFORTS.join('|')}] [--max-tokens 64000]
+  개인 API: node scripts/ai-worker.mjs --provider openai|anthropic|gemini [--model <모델 ID>] [--effort ${AI_EFFORTS.join('|')}] [--max-tokens 64000]
+    --model 을 비우면 웹 [AI 모델·추론 강도]의 'API 실행기' 줄에서 고른 모델을 씁니다 — 그 줄의 목록은 실행기가 켜질 때 이 키로 받아 알립니다.
   선택: --url <중앙 MCP 주소> (기본 HWPX_COWORK_URL 또는 http://localhost:8787/mcp)
   필수 환경 변수: HWPX_COWORK_TOKEN
   --check: 로그인·서버 연결·필수 도구만 확인하고 종료(요청 선점·모델 호출 없음)
@@ -47,7 +48,7 @@ const HELP = `개인 AI 자동 처리 실행기
   최대 출력 토큰(선택): --max-tokens <1024~128000> (HWPX_COWORK_AI_MAX_TOKENS, v3 기본 64,000)
   API 작업 도구: --workspace mcp|hosted (기본 mcp — 세 API 모두 MCP 도구, hosted 는 OpenAI 호환 API 작업공간)
     mcp: 기존 MCP 그림 도구 사용. hosted: API Code Interpreter도 사용(게이트웨이 지원·사용료 확인).
-    예: npm run worker -- --provider openai --gateway baze --model gpt-6.1-sol --effort medium
+    예: npm run worker -- --provider openai --gateway baze --effort medium   (모델은 웹 목록에서 고르거나 --model <모델 ID>)
   검토 요청을 자동으로 받아 제안·확인 의견·요약을 돌려줍니다. 문서 반영은 편집기에서 결정합니다.
   실행기를 켜 둔 동안 새 요청을 자동 처리하며, 시작할 때 기존 대기 요청도 처리합니다.
   codex·claude-code는 ChatGPT·Claude 구독의 사용 한도와 조직 권한을 따르고, API 방식은 별도 API 비용이 발생합니다.
@@ -71,7 +72,7 @@ export function parseWorkerArgs(argv, env = process.env) {
   const claudeCode = options.provider === 'claude-code';
   options.model ||= googleCli ? env[options.provider === 'gemini-cli' ? 'HWPX_COWORK_GEMINI_MODEL' : 'HWPX_COWORK_ANTIGRAVITY_MODEL'] : options.provider === 'codex' ? env.HWPX_COWORK_CODEX_MODEL : claudeCode ? env.HWPX_COWORK_CLAUDE_MODEL : env.HWPX_COWORK_AI_MODEL;
   if (options.model != null && !options.model.trim()) throw new Error('--model 값이 비어 있습니다');
-  if (options.provider !== 'codex' && !claudeCode && !googleCli && !options.model?.trim()) throw new Error('--model 에 계정에서 사용할 모델 ID를 지정해 주세요');
+  // [hwpx-cowork 2026-12-21] API 제공자도 --model 없이 켤 수 있다 — 켜면 이 키의 모델 목록을 웹에 알리고, 요청마다 웹에서 고른 모델을 쓴다(모델 ID 를 코드에 두지 않는다)
   options.url ||= env.HWPX_COWORK_URL || 'http://localhost:8787/mcp';
   options.token = env.HWPX_COWORK_TOKEN;
   if (!options.token?.trim()) throw new Error('HWPX_COWORK_TOKEN 이 필요합니다');
@@ -147,7 +148,7 @@ export function createWorkerAi(options, env = process.env) {
   return options.provider === 'codex'
     ? new CodexProposer({ model: options.model, effort: options.effort || undefined, command: options.command, mcp: options.mcp }, { env })
     // API 제공자도 MCP v3 작업 도구로 처리한다(runV2 — read·ask·edit·finish)
-    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}), workspace: options.workspace, enabled: true, maxProposals: 10, mcp: 'v3' } }, { key: options.key });
+    : new AiProposer({ ai: { provider: options.provider, model: options.model, gateway: options.gateway, baseUrl: options.baseUrl, effort: options.effort, ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}), workspace: options.workspace, enabled: true, maxProposals: 10, mcp: 'v3' } }, { key: options.key, allowNoModel: true });
 }
 
 /** 요청·메모에 남는 처리자 이름: 'OpenAI API', 'OpenAI API (게이트웨이)' */

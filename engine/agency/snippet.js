@@ -3,13 +3,15 @@
 // 다른 문서에 그대로 끼울 수 있는 꼴. 구역 정의 문단은 쪽 설정만 남기고(머리말·꼬리말·쪽 번호·바탕쪽은 뺀다), 안 쓰는 그림 파일을 거둔다
 // (M0 실측: 보도자료 제목 상자 조각 13.86MB → 0.34MB), 바뀌는 글(제목·날짜)은 누름틀로 바꿀 수 있다(fields — fill 로 채운다).
 import { cloneContainerSync, docBytesSync } from '../toc.js';
+import { writeZipSync } from '../zip-sync.js';   // [hwpx-cowork] 2026-12-21 E-perf C6 — 조각 바이트는 읽을 때(snippetOut)
 import { escapeText, escapeTextTabs, escapeAttr } from '../xmlscan.js';
 import { EngineError, quote, someOf } from '../errors.js';
 import { pruneChartParts } from '../chart-parts.js';
 import { applyEdits } from '../doc.js';
 import { controlChildren, controlRemovalSpans, detachSectionSetup } from '../section-controls.js';
 import { Section } from '../section.js';
-import { BoundedMemo, docContentKey } from '../content-key.js';
+import { BoundedMemo, docContentKey, CONTENT_MEMO_OFF } from '../content-key.js';
+import { shareDocSync, cloneContainerShared, zipImage } from '../doc-share.js';   // [hwpx-cowork] 2026-12-21 E-perf C5·C6 — 예시 사본을 다시 읽지 않고 · 조각을 ZIP 없이
 import { agencySlotMarkerName as slotName, fillAgencyFieldSlots, planAgencyFieldFill } from './field-slots.js';
 import { isFillOp } from './fill-ops.js';   // [hwpx-cowork] 2026-12-11 fill 의 op 항목(engine/agency/fill-ops.js — 글 바꾸기 앞에 따로 반영)
 
@@ -28,25 +30,111 @@ export function bareFirstParagraph(xml, sectionColumns) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-19 구역 첫 문단 XML 에서 구역 정의(hp:secPr)와 그 문단의 단 정의(hp:colPr)만 뗀다 — 머리말·꼬리말·쪽 번호 위치·감추기·새 번호·
+ * 홀짝 쪽 시작은 제자리(표 칸 안 것도)에 둔다. 범위 넣기의 규칙 '범위 안의 부호는 제자리에 그대로 옮긴다'(L1 — 예전 detachSectionSetup 은 그 문단과 칸 안의
+ * 쪽 설정 부호를 모두 걷어, 표지 칸 n5·n6 의 감추기 둘 중 하나만 startPart 가 다시 달고 새 번호는 잃었다 — 기관 서식 샘플 13·14·18·19)
+ */
+export function detachSectionDefinition(xml) {
+  const sec = new Section(xml, 0);
+  const p = sec.bodyParas[0];
+  if (!p) return xml;
+  const own = new Set(p.anchors.map((a) => a.start));
+  const direct = p.anchors.filter((a) => a.name === 'hp:secPr' && a.end != null);
+  const spans = [...direct, ...controlRemovalSpans(sec, (a) => own.has(a.start) && a.inner === 'hp:colPr')].sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept = []; let cursor = 0;
+  for (const { start, end } of spans) { if (start < cursor) continue; kept.push(xml.slice(cursor, start)); cursor = end; }
+  kept.push(xml.slice(cursor));
+  const out = kept.join('').replace(/<hp:ctrl\b[^>]*>\s*<\/hp:ctrl>/g, '');
+  // [hwpx-cowork] 2026-12-19 L1 N5 — 구역 정의를 뗀 뒤 빈 run 이 남으면 뺀다(다른 run 이 있을 때만): 남은 빈 run 이 빈 문단의 글자 모양이 되어
+  // 구역 첫 빈 줄의 크기가 예시와 달랐다(08 예시 1pt → 15pt · 24 11pt → 18pt — 예시는 개체 run 의 글자 모양)
+  // 그 문단 바로 아래 run 만(표 칸·글상자 안 문단의 빈 run 은 그 빈 줄의 글자 모양 — 건드리지 않는다)
+  const s2 = new Section(out, 0); const q = s2.bodyParas[0];
+  if (!q?.runs?.length) return out;
+  const runSpans = q.runs.map((r) => {
+    const o = s2.tokens[r.openTok]; const c = r.closeTok != null && r.closeTok !== r.openTok ? s2.tokens[r.closeTok] : null;
+    return { start: o.start, end: c ? c.end : o.end, empty: !c || !out.slice(o.end, c.start).trim() };
+  });
+  const drop = runSpans.filter((x) => x.empty);
+  if (!drop.length || drop.length === runSpans.length) return out;
+  const parts = []; let at = 0;
+  for (const x of drop) { parts.push(out.slice(at, x.start)); at = x.end; }
+  parts.push(out.slice(at));
+  return parts.join('');
+}
+
+/**
  * 짝이 범위 밖인 필드 표지를 뺀다(글은 남긴다) — 문단을 건너 이어진 필드(메모·하이퍼링크·누름틀 등)의 한쪽만 담긴 범위를 떼어 내면
  * fieldBegin/fieldEnd 짝이 깨져 반영 때 구조 검사(server/edit-verify.js V1 — '필드 시작의 끝 없음')에 걸린다(2026-12-03 보도자료 실제 Codex 실행)
  * → { xml, dropped }
  */
-export function dropUnpairedFields(xml) {
+// [hwpx-cowork] 2026-12-20 H3 closeClickHere — 범위가 여러 문단 누름틀(CLICK_HERE)의 시작만 품으면(끝은 범위 뒤) 그 누름틀을 빼지 않고
+// 범위 마지막 본문 문단 끝에서 닫는다(같은 id·fieldid 의 fieldEnd — 짝이 맞는 꼴). 예시의 본문 전체를 감싼 안내 누름틀('이곳을 마우스로 누르고 …')이
+// 예시 답변·작성 AI 의 범위 넣기에서 사라지던 것(샘플 04·05·23 예시 답변 되살리기 — 예시 답변은 그 누름틀 안 문단들을 글 넣기·다른 범위로 나눠 낸다:
+// 한 제안마다 V1 구조 검사를 받으므로 짝이 다른 제안에 걸칠 수는 없다). 누름틀이 덮는 끝 자리는 범위 끝으로 줄어든다(시작·이름·안내 글 속성은 그대로).
+// 본문 문단 시작만 — 칸·글상자 안 문단의 누름틀, 범위 앞에서 시작한 누름틀의 끝 쪽, 다른 필드(하이퍼링크·책갈피 등)는 예전대로 뺀다.
+// 한/글 미실측 가정: 한/글에서 이런 범위를 복사해 붙일 때의 꼴은 재지 않았다(이 꼴 자체 — 한 문단 안 시작·끝 짝 — 은 한/글이 늘 쓰는 꼴)
+export function dropUnpairedFields(xml, { closeClickHere = false } = {}) {
   // [hwpx-cowork] 2026-12-04 공유 포장의 첫째·둘째 필드도 따로 찾는다. 범위 밖 짝 때문에 이웃 부호까지 빼지 않는다.
   if (!xml.includes('<hp:field')) return { xml, dropped: 0 };
   const sec = new Section(xml, 0), begins = new Set(), ends = new Set();
+  const top = new Set(sec.bodyParas);
+  const openBegins = [];   // [hwpx-cowork] 2026-12-20 H3 닫을 누름틀 { id, fieldid } — 문서 차례
   for (const p of sec.paras) for (const a of controlChildren(sec,p)) {
     if (a.inner === 'hp:fieldBegin') begins.add(a.innerAttrs.get('id'));
     if (a.inner === 'hp:fieldEnd') ends.add(a.innerAttrs.get('beginIDRef'));
   }
+  if (closeClickHere) for (const p of sec.paras) for (const a of controlChildren(sec, p)) {
+    if (a.inner !== 'hp:fieldBegin' || a.del || ends.has(a.innerAttrs.get('id')) || a.innerAttrs.get('type') !== 'CLICK_HERE' || !top.has(p)) continue;
+    const id = a.innerAttrs.get('id'); const fieldid = a.innerAttrs.get('fieldid');
+    if (/^\d+$/.test(String(id || '')) && /^\d+$/.test(String(fieldid ?? '0'))) openBegins.push({ id, fieldid: fieldid ?? '0', name: a.innerAttrs.get('name') ?? '' });
+  }
+  const closing = new Set(openBegins.map((b) => b.id));
   let dropped = 0;
   const spans = controlRemovalSpans(sec, a => {
-    const remove = a.inner === 'hp:fieldBegin' ? !ends.has(a.innerAttrs.get('id')) : a.inner === 'hp:fieldEnd' && !begins.has(a.innerAttrs.get('beginIDRef'));
+    const remove = a.inner === 'hp:fieldBegin' ? !ends.has(a.innerAttrs.get('id')) && !closing.has(a.innerAttrs.get('id')) : a.inner === 'hp:fieldEnd' && !begins.has(a.innerAttrs.get('beginIDRef'));
     if (remove) dropped++;
     return remove;
   });
-  return { xml: applyEdits(xml, spans), dropped };
+  let out = applyEdits(xml, spans);
+  if (openBegins.length) {
+    const closed = closeAtEnd(out, openBegins);
+    if (closed != null) out = closed;
+    else { dropped += openBegins.length; out = applyEdits(xml, controlRemovalSpans(sec, a => a.inner === 'hp:fieldBegin' ? !ends.has(a.innerAttrs.get('id')) : a.inner === 'hp:fieldEnd' && !begins.has(a.innerAttrs.get('beginIDRef')))); }
+  }
+  // [hwpx-cowork] 2026-12-21 Q1 — closed = 범위 끝에서 닫은 누름틀 { id, name }(닫지 못하고 뺐으면 없음 — 영수증 알림 fields_closed 의 근거)
+  const ok = openBegins.length && !dropped0(out, openBegins);
+  return { xml: out, dropped, ...(ok ? { closedFields: openBegins.length, closed: openBegins.map(({ id, name }) => ({ id, name })) } : {}) };
+}
+/** [hwpx-cowork] 2026-12-21 Q1 닫으려던 누름틀의 끝이 결과에 없으면(closeAtEnd 실패 — 시작째 뺐다) 참 */
+const dropped0 = (xml, opens) => opens.some((b) => !xml.includes(`beginIDRef="${b.id}"`));
+/** [hwpx-cowork] 2026-12-20 H3 범위 XML(본문 문단들) 마지막 본문 문단의 마지막 run 끝에 fieldEnd 들을 넣는다(나중에 연 것부터 — 겹친 짝이 엇갈리지 않게). 꼴을 못 찾으면 null */
+function closeAtEnd(xml, opens) {
+  const ends = opens.slice().reverse().map((b) => `<hp:ctrl><hp:fieldEnd beginIDRef="${b.id}" fieldid="${b.fieldid}"/></hp:ctrl>`).join('');
+  const m = /(<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>)?<\/hp:p>\s*$/u.exec(xml);
+  if (!m) return null;
+  const head = xml.slice(0, m.index);
+  if (head.endsWith('</hp:run>')) return head.slice(0, -'</hp:run>'.length) + ends + '</hp:run>' + xml.slice(m.index);
+  const self = /<hp:run\b([^>]*?)\/>$/u.exec(head);
+  if (self) return head.slice(0, self.index) + `<hp:run${self[1]}>${ends}</hp:run>` + xml.slice(m.index);
+  return null;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-21 Q1(사용자 결정 1-A) 범위 끝에서 닫은 누름틀마다 예시(범위를 뜬 문서 — fill 의 op 뒤 주소)에서 덮던 문단과 이 넣기에서 덮는 문단
+ * → [{ name, from, example_to, to, example, here }] (주소 = 본문 문단 's0/p3'; 끝을 못 찾으면 그 누름틀은 싣지 않는다). 막지 않는다 — 영수증 한 줄(server/mcp2/service.js fieldsClosedNote)
+ */
+function closedFieldSpans(sec, closed, si, b) {
+  if (!sec) return [];
+  const x = sec.xml, paras = sec.bodyParas;
+  const at = (pos) => (pos < 0 ? -1 : paras.findIndex((p) => p.start <= pos && pos < p.end));
+  const out = [];
+  for (const { id, name } of closed) {
+    const bi = at(x.search(new RegExp(`<hp:fieldBegin\\b[^>]*\\sid="${id}"`, 'u')));
+    const ei = at(x.search(new RegExp(`<hp:fieldEnd\\b[^>]*beginIDRef="${id}"`, 'u')));
+    if (bi < 0 || ei < bi || b < bi || ei <= b) continue;
+    out.push({ name, from: `s${si}/p${bi}`, example_to: `s${si}/p${ei}`, to: `s${si}/p${b}`, example: ei - bi + 1, here: b - bi + 1 });
+  }
+  return out;
 }
 
 const clickHere =(id, fieldid, name) => {
@@ -63,12 +151,15 @@ const clickHere =(id, fieldid, name) => {
 /**
  * [hwpx-cowork] 2026-12-05 조각 HwpxDoc 사본을 ZIP 직렬화 없이 바로 만든다(buildSkeleton·makeFragment 재파싱 제거).
  */
-export function extractSnippetDoc(doc, { from, to = null, fields = [], paragraphXml, retainSourceLines = false, skeleton = false, template = null } = {}) {
+// [hwpx-cowork] 2026-12-19 keepPageParts — 범위가 구역 첫 문단에서 시작해도 그 문단의 쪽 설정 부호(머리말·꼬리말·쪽 번호·감추기·새 번호)를 제자리에 둔다
+// (insert_document 의 범위 넣기 — engine/page-layout.js. 리본 매크로 등 다른 길은 예전대로 걷는다)
+export function extractSnippetDoc(doc, { from, to = null, fields = [], paragraphXml, retainSourceLines = false, skeleton = false, template = null, keepPageParts = false } = {}) {
   const m1 = /^s(\d+)\/p(\d+)$/.exec(String(from || '')); const m2 = /^s(\d+)\/p(\d+)$/.exec(String(to || from || ''));
   if (!m1 || !m2) throw new EngineError('RANGE', `조각 범위 주소가 본문 문단 꼴('s0/p3')이 아닙니다: ${from}..${to}${SIG}`);
   if (m1[1] !== m2[1]) throw new EngineError('RANGE', `조각 범위가 다른 구역입니다: ${from}..${to} — 한 구역 안의 범위만 됩니다${SIG}`);
   const si = Number(m1[1]); const a = Number(m1[2]); const b = Number(m2[2]);
-  const copy = new doc.constructor(cloneContainerSync(doc));
+  // [hwpx-cowork] 2026-12-21 E-perf C5 — 사본은 원본의 읽은 구역을 함께 쓴다(engine/doc-share.js — 결과는 new doc.constructor(cloneContainerSync(doc)) 와 같다)
+  const copy = shareDocSync(doc);
   const sec = copy.sections[si];
   if (!sec) throw new EngineError('RANGE', `원본에 구역 s${si} 가 없습니다(구역 ${copy.sections.length}개 — s0..s${copy.sections.length - 1})${SIG}`);
   if (a > b) throw new EngineError('RANGE', `조각 범위가 거꾸로입니다: ${from}..${to}(from 이 앞 문단)${SIG}`);
@@ -92,10 +183,11 @@ export function extractSnippetDoc(doc, { from, to = null, fields = [], paragraph
       const spans = columns ? [{ start: columns.innerStart, end: columns.elementEnd }] : [];
       if (section) spans.push(section);
       body += applyEdits(x, spans.map(a => ({ start: a.start - paras[i].start, end: a.end - paras[i].start, insert: '' }))).replace(/<hp:ctrl\b[^>]*>\s*<\/hp:ctrl>/g,'');
-    } else body += i === 0 ? detachSectionSetup(x).xml : x;
+    } else body += i === 0 ? (keepPageParts ? detachSectionDefinition(x) : detachSectionSetup(x).xml) : x;
   }
   if (!retainSourceLines) body = body.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');
-  const unpaired = dropUnpairedFields(body); body = unpaired.xml;
+  const unpaired = dropUnpairedFields(body, { closeClickHere: true }); body = unpaired.xml;   // [hwpx-cowork] 2026-12-20 H3 여러 문단 누름틀의 시작만 든 범위는 범위 끝에서 닫는다
+  const closedFields = unpaired.closed ? closedFieldSpans(doc.sections[si], unpaired.closed, si, b) : [];   // [hwpx-cowork] 2026-12-21 Q1 줄어든 덮는 범위 — 영수증 알림
   // 누름틀: 같은 <hp:t> 안에 든 글만(여러 run 에 걸친 글은 고르지 않는다 — report 에 ok:false)
   const fieldReport = [];
   if (fields.length) {
@@ -135,36 +227,62 @@ export function extractSnippetDoc(doc, { from, to = null, fields = [], paragraph
   pruneChartParts(copy);
   const all = copy.sections.map((s) => s.xml).join('');
   return { doc: copy, report: { paragraphs: filledEnd - a + 1, tables: (body.match(/<hp:tbl\b/g) || []).length, pictures: (all.match(/<hp:pic\b/g) || []).length,
-    binaries: binIds.length - pruned, pruned, fields: fieldReport, unpairedFieldsDropped: unpaired.dropped,
+    binaries: binIds.length - pruned, pruned, fields: fieldReport, unpairedFieldsDropped: unpaired.dropped, ...(unpaired.closedFields ? { fieldsClosedAtEnd: unpaired.closedFields } : {}),
+    ...(closedFields.length ? { fields_closed: closedFields } : {}),
     ...(unfilled.length ? { unfilled_slots: unfilled } : {}) } };
 }
 
 // [hwpx-cowork] 2026-12-11 같은 원본(내용 열쇠 — engine/content-key.js)·같은 범위·같은 fill 이면 앞서 만든 조각을 다시 쓴다. 영수증 미리 보기·제안 만들기 검사·
 // 반영 흉내가 같은 예시 범위 조각을 세 번(조각마다 예시 전체 사본을 읽어) 만들던 것. 조각은 원본 내용과 이 값들로만 정해진다(같은 바이트 — 시험
 // tests/master_cache.test.mjs). 실패는 기억하지 않는다(늘 새로 해서 같은 오류)
-const snippetMemo = new BoundedMemo('snippets', { entries: 96, chars: 32 << 20 });
+// [hwpx-cowork] 2026-12-21 E-perf C6 — 덩이 = 조각 묶음의 파일(ZIP 바이트가 아니라 — 다시 열 때 ZIP 을 풀지 않는다, engine/doc-share.js zipImage). 덩이마다 머리(2.8MB)를 따로 들던 것:
+// 30쪽 시행지침 예시에서 32MB 한도에 덩이 10개뿐이라 반영 흉내(예시 끼우기 71개를 차례로 — 작업 집합이 한도보다 커 LRU 가 늘 밀어낸다)에서 적중 49/실패 513.
+// 큰 글 바이트는 같은 글이면 한 벌이고(cloneContainerShared), 셈(chars 칸 = 바이트)은 덩이들이 붙잡은 서로 다른 바이트 배열의 크기 합이다(함께 쓰는 배열은 한 번)
+class SnippetMemo extends BoundedMemo {
+  constructor(name, limits) { super(name, limits); this.refs = new Map(); }
+  set(key, value) {
+    if (CONTENT_MEMO_OFF || key == null) return value;
+    const old = this.map.get(key); if (old) { this.map.delete(key); this._release(old.value); }
+    this._hold(value); this.map.set(key, { value, chars: 0 });
+    while (this.map.size > this.limits.entries || (this.chars > this.limits.chars && this.map.size > 1)) {
+      const [k, v] = this.map.entries().next().value; this.map.delete(k); this._release(v.value); this.counts.evicted++;
+    }
+    return value;
+  }
+  clear() { super.clear(); this.refs.clear(); }
+  _hold(v) { for (const a of new Set(v.image.files.values())) { const n = this.refs.get(a) || 0; if (!n) this.chars += a.byteLength; this.refs.set(a, n + 1); } }
+  _release(v) { for (const a of new Set(v.image.files.values())) { const n = this.refs.get(a) - 1; if (n > 0) this.refs.set(a, n); else { this.refs.delete(a); this.chars -= a.byteLength; } } }
+}
+const snippetMemo = new SnippetMemo('snippets', { entries: 1024, chars: 128 << 20 });
 const slotsKey = (slots) => slots ? [[...(slots.names || [])], [...(slots.refs || [])], [...(slots.fields || [])]] : null;
 function snippetKey(doc, opts) {
   const base = docContentKey(doc); if (!base) return null;
-  const { from, to = null, fields = [], paragraphXml, retainSourceLines = false, skeleton = false, template = null, ...rest } = opts;
+  const { from, to = null, fields = [], paragraphXml, retainSourceLines = false, skeleton = false, template = null, keepPageParts = false, ...rest } = opts;   // [hwpx-cowork] 2026-12-19 keepPageParts 도 열쇠에
   // 열쇠에 다 담지 못하는 값(모르는 칸·template 의 fill·slots 밖 칸)이 있으면 기억하지 않는다
   // [hwpx-cowork] 2026-12-11 template.notes 는 입력이 아니라 알림을 받는 칸(fill_notes) — 열쇠에서 빼고 기억에 그 알림을 함께 둔다(extractSnippet)
   if (Object.keys(rest).length || (template && Object.keys(template).some((k) => k !== 'fill' && k !== 'slots' && k !== 'notes'))) return null;
   try {
-    return `${base}|${JSON.stringify([from, to, fields, paragraphXml ?? null, retainSourceLines, skeleton, template ? [template.fill ?? null, slotsKey(template.slots)] : null])}`;
+    return `${base}|${JSON.stringify([from, to, fields, paragraphXml ?? null, retainSourceLines, skeleton, template ? [template.fill ?? null, slotsKey(template.slots)] : null, !!keepPageParts])}`;
   } catch { return null; }
 }
 
+// [hwpx-cowork] 2026-12-21 E-perf C6 — 돌려주는 것: bytes(조각 HWPX 바이트 — 무압축 ZIP, 예전과 같은 바이트, 처음 읽을 때 만든다) · report · container()(있으면 —
+// containerFromBytesSync(bytes) 와 같은 새 컨테이너를 ZIP 없이, 파일 바이트는 함께 쓴다). 왕복이 같다고 말할 수 없는 조각은 예전처럼 바이트만
+const snippetOut = (image, bytes, report) => {
+  let b = bytes;
+  return { get bytes() { return (b ??= Buffer.from(writeZipSync(image.make()))); }, report, ...(image ? { container: () => image.make() } : {}) };
+};
 export function extractSnippet(doc, opts = {}) {
   const key = snippetKey(doc, opts);
   const notes = Array.isArray(opts.template?.notes) ? opts.template.notes : null;
   const hit = snippetMemo.get(key);
-  if (hit) { if (notes) notes.push(...hit.notes); return { bytes: hit.bytes, report: structuredClone(hit.report) }; }
+  if (hit) { if (notes) notes.push(...hit.notes); return snippetOut(hit.image, null, structuredClone(hit.report)); }
   const at = notes ? notes.length : 0;
   const { doc: copy, report } = extractSnippetDoc(doc, opts);
-  const bytes = Buffer.from(docBytesSync(copy));
-  const out = { bytes, report: { ...report, bytes: bytes.length } };
-  if (key) snippetMemo.set(key, { bytes, report: structuredClone(out.report), notes: notes ? notes.slice(at) : [] }, bytes.length);
+  const image = zipImage(cloneContainerShared(copy).container);
+  if (!image) { const bytes = Buffer.from(docBytesSync(copy)); return { bytes, report: { ...report, bytes: bytes.length } }; }   // 예전 길(기억하지 않음 — 드문 꼴)
+  const out = snippetOut(image, null, { ...report, bytes: image.byteLength });
+  if (key) snippetMemo.set(key, { image, report: structuredClone(out.report), notes: notes ? notes.slice(at) : [] });
   return out;
 }
 

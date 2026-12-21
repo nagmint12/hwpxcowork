@@ -9,7 +9,12 @@ use crate::renderer::typeset::{
 
 // [hwpx-cowork] 한/글 2022에서는 빈 문단도 실제 줄 상자를 차지한다.
 // 다음 쪽으로 간 문단의 앞 간격까지 현재 쪽에 들일 필요는 없다.
-fn stored_empty_line_fits_current_page(st: &TypesetState, para: &Paragraph, dpi: f64) -> bool {
+fn stored_empty_line_fits_current_page(
+    st: &TypesetState,
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> bool {
     if !st.profile.hwpx_stored_layout() || st.col_count != 1 || st.wrap_around_cs >= 0
         || !para.text.is_empty() || !para.controls.is_empty()
     {
@@ -24,8 +29,20 @@ fn stored_empty_line_fits_current_page(st: &TypesetState, para: &Paragraph, dpi:
     let origin = st.vpos_page_base.unwrap_or(0);
     let top = st.vpos_col_anchor + hwpunit_to_px(line.vertical_pos.saturating_sub(origin), dpi);
     let bottom = top + hwpunit_to_px(line.line_height, dpi);
-    (top - st.current_height).abs() <= LADDER_FIT_EPSILON_PX
-        && bottom <= st.available_height() + LADDER_FIT_EPSILON_PX
+    // [hwpx-cowork] 2026-12-19 E1: 저장 줄의 vertpos 는 그 문단의 앞 간격 뒤다(한/글 2022 재저장 — 18-2 p813 43140+700=43840,
+    // 02-2 p429 66525+500≈67028, 30-2 s1/p96 +800). 앞 간격이 있는 빈 문단은 '흐름 + 앞 간격' 자리에 저장 줄이 있으면 이 쪽에 든다.
+    // 종전 비교(흐름 그대로)는 앞 간격 0 일 때만 맞아, 앞 간격 있는 빈 문단을 들지 않는다고 보고 0 높이로 거둬 한/글보다 앞 간격만큼 위에 두었다.
+    // 흐름 그대로인 저장 줄(앞 간격을 담지 않은 사다리)은 종전대로 받는다.
+    let spacing_before = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .map(|style| style.spacing_before)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let at_flow = (top - st.current_height).abs() <= LADDER_FIT_EPSILON_PX
+        || (spacing_before > 0.0
+            && (top - (st.current_height + spacing_before)).abs() <= LADDER_FIT_EPSILON_PX);
+    at_flow && bottom <= st.available_height() + LADDER_FIT_EPSILON_PX
 }
 
 impl TypesetEngine {
@@ -165,7 +182,7 @@ impl TypesetEngine {
         // 빈 줄 뒤 첫 본문이 소유한 경계만 확인한다. 현재 빈 문단이
         // 이미 페이지 하단 vpos 를 가지고 있고, 뒤쪽 저장 flow 가 reset 을 명확히 보일 때만
         // 0-높이로 흡수한다.
-        let empty_line_fits = stored_empty_line_fits_current_page(st, para, self.dpi);
+        let empty_line_fits = stored_empty_line_fits_current_page(st, para, styles, self.dpi);
         let empty_tail_bridge_to_reset = !next_will_vpos_reset
             && !empty_line_fits
             && !st.current_items.is_empty()
@@ -442,8 +459,23 @@ impl TypesetEngine {
             // 사다리가 없어 우리가 합성한 줄에는 그 근거가 없으므로, 추정으로 쪽 경계를 옮기지
             // 않는다. `4859b3b0f`(#7429)가 고친 `tail_overflow_candidate` 는 이 가드가 먼저
             // 결론을 내려 닿지 못했다.
+            // [hwpx-cowork] 2026-12-19 E1: 파일이 적어 둔 배치가 '다음 쪽'이면 흡수하지 않는다 — 빈 문단의 저장 줄이 앞 문단의
+            // 저장 줄에서 되감기면(쪽 위로 다시 시작) 그 문단은 저장 사다리상 새 쪽의 첫 줄이다. 한/글 2022 재저장(18-2 p19:
+            // 앞 문단 vpos 54994 → 이 빈 문단 vpos 500 = 앞 간격, 다음 문단 쪽 나누기)도 그 빈 줄만 든 쪽을 만든다 — 흡수하면
+            // 한 쪽이 모자라 뒤 392문단이 한 쪽씩 앞당겨졌다. 저장 줄이 없는 길(위 #7429)과 같은 결론이 된다.
+            let empty_tail_recorded_on_next_page = para_idx > 0
+                && stored_vpos_rewinds(
+                    paragraphs[para_idx - 1]
+                        .line_segs
+                        .iter()
+                        .rev()
+                        .find(|seg| !is_synthetic_line_seg(seg))
+                        .map(|seg| seg.vertical_pos),
+                    para,
+                );
             let empty_tail_placement_is_stored =
-                para.line_segs.iter().any(|seg| !is_synthetic_line_seg(seg));
+                para.line_segs.iter().any(|seg| !is_synthetic_line_seg(seg))
+                    && !empty_tail_recorded_on_next_page;
             if next_force_break && is_curr_empty && empty_tail_placement_is_stored {
                 // empty paragraph 의 예상 height = first line_seg 의 lh + ls
                 // [hwpx-cowork] 2026-11-28 단 K9c: 첫 줄 전진 = 줄 기록.

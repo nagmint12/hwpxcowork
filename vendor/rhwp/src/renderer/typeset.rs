@@ -4749,6 +4749,22 @@ impl TypesetEngine {
             && ft.total_height > table_height + 0.5;
         let owns_tac_band =
             ladder_omits_band || hwpx_rowbreak_tac_missing_owned_line || unstored_cell_band;
+        // [hwpx-cowork] 2026-12-18 저장 줄 없이 지은 host 의 한 줄 TAC 표 줄은 아래·위 두 갈래(저장 줄 없는 칸 글의 띠
+        // `ft.effective_height + 바깥 여백`, 소유 줄 높이 `owned_rowbreak_tac_height`)가 한/글 줄 기록의 vertsize(개체 차지 높이)만
+        // 담는다 — 줄 간격·문단 뒤 간격은 끝 간격 복원(`restore_terminal_tac_spacing`)이 더하지만 문단 위 간격은 어느 곳도 더하지
+        // 않아 흐름에서 빠졌다(쪽 중간: 그리기는 위 간격 아래에 표를 두고 뒤 문단은 그만큼 위 → 겹침, 새 쪽 맨 위: 표·뒤 문단이 위
+        // 간격만큼 위). 문단 높이(`height_for_fit`)를 쓰는 갈래는 위 간격을 이미 담는다. 한/글 2022 실측 시험지 tacprev2(위 간격
+        // 500·1500, 줄 간격 85% → 표 줄 간격 −164): 나눔(CELL) 표 줄 = 쪽 중간 앞 끝 + 500(6440), 넘침·강제 쪽 나눔으로 새 쪽 맨 위
+        // 500·1500, 뒤 문단 = 표 줄 + 4566 − 164. 나누지 않음(NONE)·셀 단위(TABLE)는 종전에도 같았다. 기관 서식 실험 17 결과 문서
+        // 문단 33(위 간격 500, 85%, 3행 표 54075): 한/글 3쪽 500 — 엔진 0 이라 뒤 표(문단 34)가 같은 쪽에 남아 쪽 수 −1.
+        let composed_vertsize_band = para_has_only_composed_line_segs(para)
+            && tac_count == 1
+            && fmt.line_heights.len() == 1
+            && if owns_tac_band {
+                unstored_cell_band
+            } else {
+                owned_single_tac_row_height.is_some_and(|owned| (owned - table_height).abs() <= 0.01)
+            };
         let table_height = if owns_tac_band {
             if std::env::var("RHWP_5699_DBG").is_ok() {
                 eprintln!(
@@ -4785,6 +4801,12 @@ impl TypesetEngine {
         } else {
             table_height
         };
+        let composed_band_before = if composed_vertsize_band {
+            fmt.spacing_before.max(0.0)
+        } else {
+            0.0
+        };
+        let table_height = table_height + composed_band_before;
 
         // TAC 표는 분할하지 않고 통째로 배치
         let column = st.inline_flow_column();
@@ -5049,6 +5071,17 @@ impl TypesetEngine {
                 st.advance_flow_by(before_text);
                 st.mark_pre_emitted_host(para_idx);
                 table_height -= before_text;
+                // [hwpx-cowork] 2026-12-18 저장 줄 없이 지은 문단: 다음 쪽으로 넘어가는 표 줄은 문단의 첫 줄이 아니라 위 간격이
+                // 없고(앞 쪽 첫 글줄 몫), 재조판한 개체 줄 높이는 이미 표 + 바깥 여백(vertsize, #8507)이라 문단 예산의 바깥 여백 몫
+                // (`tac_outer_margin_v_px`)도 다시 들지 않는다 — 남은 줄의 내용 높이만 나른다(뒤 줄 간격은 끝 간격 복원이 더한다).
+                // 한/글 2022: 기관 서식 실험 17 결과 문서 문단 87(글줄 + 글자처럼 취급 표 줄, 위 간격 500, 바깥 여백 140·141): 표 줄은
+                // 다음 쪽 vpos 0·lh 27247, 다음 문단 28199(= 27247 + 줄 간격 452 + 위 간격 500). 종전 28980(위 간격·바깥 여백을 또 셈).
+                if para_has_only_composed_line_segs(para) {
+                    table_height = fmt.line_content_height(
+                        tac_table_line_idx.unwrap_or(0)..fmt.line_count(),
+                        0.0,
+                    );
+                }
                 prefix_carried_separately = true;
             }
             st.advance_column_or_new_page();
@@ -5095,6 +5128,22 @@ impl TypesetEngine {
             }
         }
 
+        // [hwpx-cowork] 2026-12-18 위 `composed_band_before` 가 흐름에 더한 문단 위 간격을 쪽·단 맨 위에서도 그리기가 같은 자리에
+        // 두게 기록한다 — `layout_table_item` 은 단 맨 위에서는 이 기록이 있을 때만 위 간격을 둔다(쪽 중간은 늘 둔다). 한/글 2022
+        // 시험지 tacprev2 넘침·강제 쪽 나눔: 표 줄 500·1500.
+        if composed_band_before > 0.0
+            && st.current_height.abs() < 1.0
+            && !st.stored_column_top_spacings.contains_key(&para_idx)
+        {
+            st.record_stored_column_top_spacing(
+                para_idx,
+                crate::renderer::float_placement::StoredColumnTopSpacing {
+                    before: composed_band_before,
+                    source_origin_hu: 0,
+                },
+            );
+            st.mark_vpos_ladder_dirty();
+        }
         // [#8474] 단 맨 위에서는 저장 첫 줄이 증언하는 쪽 위 간격을 원점에 둔다.
         // paint 는 이 계획의 원점을 그대로 쓴다(`layout_table_control_block`).
         let leading_spacing = if st.current_height < 1.0 {
@@ -6312,8 +6361,12 @@ impl TypesetEngine {
                 if extra > 0.5 {
                     st.advance_flow_by(extra);
                 }
-            } else if let Some(spacing) =
-                self.composed_tac_line_spacing_before_post_text(para, table, fmt, post_table_start)
+            } else if let Some(spacing) = self
+                .composed_tac_line_spacing_before_post_text(para, table, fmt, post_table_start)
+                // [hwpx-cowork] 2026-12-19 개체 줄 끝(`computed_table_row_end` = 원점 + 줄 높이 + 줄 간격 + 바깥 여백)으로 이미 맞춘 흐름은 표 줄의
+                // 줄 간격을 지났다 — 다시 더하지 않는다. 한/글 2022 실측 e2objrun or-tblwide-pics([표 42000][그림][빈칸][그림], 180%·11pt):
+                // 표 줄 3000·880, 그림 줄 5860, 뒤 문단 7940(종전 엔진 8820 — 간격 880 을 두 번).
+                .filter(|_| computed_table_row_end.is_none())
             {
                 // [hwpx-cowork] 저장 줄 없는 문단의 표 줄 0 뒤에 글줄이 이어지면 흐름은 표 줄의 줄간격도 지난다 —
                 // 그리기는 이미 표 줄 끝 + 줄간격에 첫 글줄을 놓는다(한/글 2022 재저장 줄도 같다: 표 줄 vpos + lh + ls = 다음 줄

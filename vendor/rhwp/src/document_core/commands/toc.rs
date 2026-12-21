@@ -515,9 +515,12 @@ impl DocumentCore {
     }
 
     /// (구역, 문단) → 보이는 쪽 번호, (구역, 문단, 컨트롤) → 보이는 쪽 번호
-    fn toc_page_maps(&self) -> (HashMap<(usize, usize), u32>, HashMap<(usize, usize, usize), u32>) {
+    #[allow(clippy::type_complexity)]
+    fn toc_page_maps(&self) -> (HashMap<(usize, usize), u32>, HashMap<(usize, usize, usize), u32>, HashMap<(usize, usize, usize), Vec<(usize, usize, u32)>>) {
         let mut paras = HashMap::new();
         let mut ctrls = HashMap::new();
+        // [hwpx-cowork] 2026-12-21 나뉜 표의 (시작 행, 끝 행, 쪽) — 칸 안 제목의 쪽 번호(한/글 2022 실측: 칸 문단이 놓인 쪽)
+        let mut rows: HashMap<(usize, usize, usize), Vec<(usize, usize, u32)>> = HashMap::new();
         for (s, pr) in self.pagination.iter().enumerate() {
             for page in &pr.pages {
                 let n = page.page_number.max(1);
@@ -532,6 +535,9 @@ impl DocumentCore {
                             | PageItem::Shape { para_index, control_index } => {
                                 paras.entry((s, *para_index)).or_insert(n);
                                 ctrls.entry((s, *para_index, *control_index)).or_insert(n);
+                                if let PageItem::PartialTable { start_row, end_row, .. } = item {
+                                    rows.entry((s, *para_index, *control_index)).or_default().push((*start_row, *end_row, n));
+                                }
                             }
                             _ => {}
                         }
@@ -539,12 +545,49 @@ impl DocumentCore {
                 }
             }
         }
-        (paras, ctrls)
+        (paras, ctrls, rows)
+    }
+
+    /// 차례 제목 항목의 글(개요·번호 문단은 번호 글 + 본문)
+    fn toc_title_text(&self, para: &Paragraph) -> String {
+        let ps = self.document.doc_info.para_shapes.get(para.para_shape_id as usize);
+        let body = clean_text(&para.text);
+        let head = match (&para.numbering_marker, ps.map(|ps| ps.head_type)) {
+            (crate::model::paragraph::NumberingMarker::Text(t, _), Some(HeadType::Outline | HeadType::Number)) => clean_text(t),
+            _ => String::new(),
+        };
+        match (head.is_empty(), body.trim().is_empty()) {
+            (true, _) => body,
+            (false, true) => head,
+            (false, false) => format!("{} {}", head, body),
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-21 문단이 품은 표의 칸 문단(칸 안 표까지)에서 모을 제목을 문서 차례로 — (글, (표 컨트롤, 칸, 칸 문단) 경로)
+    fn toc_cell_titles(host: &Paragraph, path: &mut Vec<(usize, usize, usize)>, code: bool, style_ids: &HashSet<u8>, out: &mut Vec<(String, Vec<(usize, usize, usize)>)>) {
+        for (ci, ctrl) in host.controls.iter().enumerate() {
+            let Control::Table(t) = ctrl else { continue };
+            for (cell_i, cell) in t.cells.iter().enumerate() {
+                for (cp_i, cp) in cell.paragraphs.iter().enumerate() {
+                    path.push((ci, cell_i, cp_i));
+                    let mark = cp.title_marks.iter().any(|m: &TitleMark| m.ignore);
+                    let hidden = cp.title_marks.iter().any(|m: &TitleMark| !m.ignore);
+                    if !hidden && ((code && mark) || style_ids.contains(&cp.style_id)) {
+                        let text = clean_text(&cp.text);
+                        if !text.trim().is_empty() {
+                            out.push((text, path.clone()));
+                        }
+                    }
+                    Self::toc_cell_titles(cp, path, code, style_ids, out);
+                    path.pop();
+                }
+            }
+        }
     }
 
     /// 차례 항목 모으기(skip = 지금 차례 자리 — 그 안은 모으지 않는다). 쪽 번호는 지금 쪽 나눔으로
     fn collect_toc_entries(&self, opts: &TocOptions, skip: Option<TocRegion>) -> Vec<TocEntry> {
-        let (page_of_para, page_of_ctrl) = self.toc_page_maps();
+        let (page_of_para, page_of_ctrl, page_of_rows) = self.toc_page_maps();
         let style_ids: HashSet<u8> = if opts.title_by_style() {
             self.document
                 .doc_info
@@ -582,23 +625,31 @@ impl DocumentCore {
                         let by_style = !style_ids.is_empty() && style_ids.contains(&para.style_id);
                         let by_outline = opts.outline && is_outline && outline_level <= opts.level;
                         if by_code || by_style || by_outline {
-                            let body = clean_text(&para.text);
-                            let head = match (&para.numbering_marker, ps.map(|ps| ps.head_type)) {
-                                (crate::model::paragraph::NumberingMarker::Text(t, _), Some(HeadType::Outline | HeadType::Number)) => {
-                                    clean_text(t)
-                                }
-                                _ => String::new(),
-                            };
-                            let text = match (head.is_empty(), body.trim().is_empty()) {
-                                (true, _) => body,
-                                (false, true) => head,
-                                (false, false) => format!("{} {}", head, body),
-                            };
+                            let text = self.toc_title_text(para);
                             if !text.trim().is_empty() {
                                 let level = if by_code || by_style { 0 } else { outline_level };
                                 let link = !(by_code || by_style);
                                 titles.push(TocEntry { kind: TocKind::Title, level, text, sec: s, para: p, obj: None, page, target: 0, link });
                             }
+                        }
+                    }
+                    // [hwpx-cowork] 2026-12-21 표 칸 안 제목(칸 안 표까지) — 한/글 2022 '모든 차례 새로 고침' 실측: 스타일·제목 차례 표시 부호로
+                    // 칸 문단도 모으고(개요 번호 문단은 재지 않아 모으지 않는다), 차례는 문서 차례, 쪽 번호는 그 칸 문단이 놓인 쪽(나뉜 표는 그 칸의 행이 놓인 쪽).
+                    // 시험지 artifacts/toc-levels-20261221/cellprobe(probe-hangul·probe3-hangul). 본문 제목처럼 하이퍼링크는 걸지 않는다(스타일·부호 항목 = link 없음)
+                    if opts.code || !style_ids.is_empty() {
+                        let mut found: Vec<(String, Vec<(usize, usize, usize)>)> = Vec::new();
+                        Self::toc_cell_titles(para, &mut Vec::new(), opts.code, &style_ids, &mut found);
+                        for (text, path) in found {
+                            let (ci, cell_i, _) = path[0];
+                            let row = match para.controls.get(ci) {
+                                Some(Control::Table(t)) => t.cells.get(cell_i).map(|c| c.row as usize),
+                                _ => None,
+                            };
+                            let cpage = row
+                                .and_then(|r| page_of_rows.get(&(s, p, ci)).and_then(|v| v.iter().find(|(a, b, _)| *a <= r && r < *b).map(|x| x.2)))
+                                .or_else(|| page_of_ctrl.get(&(s, p, ci)).copied())
+                                .unwrap_or(page);
+                            titles.push(TocEntry { kind: TocKind::Title, level: 0, text, sec: s, para: p, obj: Some(ObjRef { ctrl: ci, path }), page: cpage, target: 0, link: false });
                         }
                     }
                 }

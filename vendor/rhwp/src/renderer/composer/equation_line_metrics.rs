@@ -50,6 +50,9 @@ fn try_refresh_rows<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     try_refresh_single_tac_host_row(composed, para, styles, storage)?;
     let positions = para.try_control_text_positions(storage)?;
+    // [hwpx-cowork] 2026-12-19 수식 run 의 글자 모양은 그 줄의 간격 기준(`tac_object_run_font_sizes_with_storage` — 한/글 2022 실측
+    // e2objrun [글 10pt][수식 run 17pt][글] → 간격 1360, 말뭉치 25-1 p248 [글 12pt][수식 run 18pt]×3 → 1080).
+    let utf16_positions = para.control_utf16_positions_with_storage(storage)?;
     let dpi = styles.resolved_dpi.unwrap_or(DEFAULT_DPI);
     let tac_offsets_px: Vec<_> = storage.collect(
         composed
@@ -100,6 +103,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
         let mut new_ascent = 0_i32;
         let mut new_descent = 0_i32;
         let mut spacing_object_height = 0_i32;
+        let mut object_run_font_px = 0.0_f64;
         let mut changed = false;
         let mut has_equation = false;
         let mut has_form = false;
@@ -141,6 +145,12 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                     new_descent = new_descent.max(height - baseline);
                     if equation.common.affect_line_spacing {
                         spacing_object_height = spacing_object_height.max(height);
+                    }
+                    if let Some(fs) = utf16_positions
+                        .get(control_index)
+                        .and_then(|pos| super::line_breaking::item_font_size_px(para, styles, *pos))
+                    {
+                        object_run_font_px = object_run_font_px.max(fs);
                     }
                     // 한글 대체 글꼴 경로도 같은 flow 메트릭을 발행한다.
                     // 특정 정규화 helper의 실행 여부 대신 실제 변경을 소비한다.
@@ -349,7 +359,9 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                 // '줄 간격에 영향'이 켜진 개체만 비율 간격의 기준 상자에 참여한다.
                 // 물리 기준선 합집합은 위에서 별도로 계산한 같은 결과를 유지한다.
                 super::line_metrics::aggregate(
-                    font_size.max(hwpunit_to_px(spacing_object_height, dpi)),
+                    font_size
+                        .max(hwpunit_to_px(spacing_object_height, dpi))
+                        .max(object_run_font_px),
                     font_size,
                     ps.map_or(crate::model::style::LineSpacingType::Percent, |style| {
                         style.line_spacing_type

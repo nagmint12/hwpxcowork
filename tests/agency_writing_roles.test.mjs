@@ -21,7 +21,7 @@ const fixture = punctuation => {
   return { bytes: saveDoc(doc), notes };
 };
 
-test('MCP v3는 역할별 근거를 보존하고 합의가 있는 항목을 새 글에만 적용한다', async t => {
+test('MCP v3는 역할별 근거를 보존하고, 앞 판 writing·notes_writing 은 받아 두지 않고 알린다(2026-12-18)', async t => {
   const first = fixture('.');
   const second = fixture('!');
   const srv = await startServer({ config: { experiments: { agencySkill: true } } });
@@ -64,29 +64,17 @@ test('MCP v3는 역할별 근거를 보존하고 합의가 있는 항목을 새 
   assert.match(guide, /역할별 작성 관례[\s\S]*「본문」[\s\S]*예시 1[\s\S]*예시 2/u);
   assert.doesNotMatch(guide + JSON.stringify(manifest.writing_roles), /민감 근거 본문|접수한 서류|확인할 기준/u);
 
+  // [hwpx-cowork] 2026-12-18 writing·notes_writing 을 없앴다(사용자 지시 — 샘플 30개 평가에서 쓰이지 않음): 배운 근거(위)는 그대로 남고, 쓰는 쪽은
+  // 글을 바꾸지 않는다(앞 공백·끝 문장부호는 AI 가 글에 쓴다). 앞 판 SKILL.md 를 따른 writing 은 거절하지 않고 받아 두지 않은 채 알린다
   const writing = (role, extra = {}) => ({ attachment_id: attached.aid, role, ...extra });
   const after = 's0/p0';
   const proposals = () => api(`${route}/proposals`);
-  const before = await proposals();
-  // [hwpx-cowork] 2026-12-09 계약 바뀜(artifacts/agency-spacing-20261209/BRIEF.md §3): fields 를 생략하면 근거가 일치하는 항목만 적용하고, 갈리거나 모자란
-  // 항목(예시끼리 끝 문장부호가 다른 '본문', 근거 문단이 하나인 '한 줄 근거')은 오류 대신 그대로 두고 영수증 notes 로 알린다. fields 로 적은 항목은 예전처럼 WRITING_EVIDENCE.
-  for (const role of ['본문', '한 줄 근거']) {
-    const ops = [{ op: 'insert', after, paragraphs: [{ text: '같은 호출 새 문단' }, { text: '근거 부족', writing: writing(role) }] }];
-    const noted = await m.edit(dest.id, ops, { dryRun: true });
-    assert.deepEqual(noted.failed || [], [], JSON.stringify(noted));
-    assert.ok((noted.notes || []).some(n => /끝 문장부호 — 일치하는 근거가 부족해 그대로 두었습니다/u.test(n.note ?? n)), JSON.stringify(noted.notes));
-    const rejected = await m.edit(dest.id, [{ op: 'insert', after, paragraphs: [{ text: '같은 호출 새 문단' }, { text: '근거 부족', writing: writing(role, { fields: ['terminal_punctuation'] }) }] }]);
-    assert.match(rejected.failed[0].error, /WRITING_EVIDENCE/u);
-  }
-  assert.deepEqual(await proposals(), before);
   const applied = assertSaved(await m.edit(dest.id, [{ op: 'insert', after, paragraphs: [
     { text: '새 제목', writing: writing('제목') },
-    { runs: [{ text: '새', char: { bold: true } }, { text: ' 본문입니다' }], writing: writing('본문', { example: 1 }) },
-    { text: '다른 예시의 본문', writing: writing('본문', { example: 2 }) },
-    { text: '의문을 유지합니까?', writing: writing('본문', { example: 1 }) },
-    { text: '공통 공백만', writing: writing('본문', { fields: ['leading_whitespace'] }) },
+    { runs: [{ text: '새', char: { bold: true } }, { text: ' 본문입니다' }], writing: writing('본문', { example: 1, fields: ['terminal_punctuation'] }) },
     { text: '원문 그대로' },
   ] }]));
+  assert.ok((applied.notes || []).some(n => /ops\[0\] 참고: paragraphs\[\]\.writing 은 없어진 칸이라/u.test(n.note ?? n)), JSON.stringify(applied.notes));
   const applyAll = async result => {
     const current = await proposals();
     for (const pid of receiptPids(result)) if (current.find(p => p.pid === pid)?.status === 'pending') {
@@ -96,12 +84,13 @@ test('MCP v3는 역할별 근거를 보존하고 합의가 있는 항목을 새 
   await applyAll(applied);
   const working = async () => loadDoc(Buffer.from((await api.res(`${route}/file?kind=working`)).data));
   const doc = await working();
-  assert.deepEqual(doc.paragraphs({ nested: false }).map(p => p.text).filter(Boolean),
-    ['새 제목', '  새 본문입니다.', '  다른 예시의 본문!', '  의문을 유지합니까?', '  공통 공백만', '원문 그대로']);
+  assert.deepEqual(doc.paragraphs({ nested: false }).map(p => p.text).filter(Boolean), ['새 제목', '새 본문입니다', '원문 그대로'], '글은 그대로');
   const emphasized = doc.paragraphs({ nested: false }).find(p => p.text.includes('새 본문입니다'));
   assert.ok(inspectFormatting(doc, emphasized.ref).runs.some(r => r.char.bold && r.text.includes('새')));
-  const note = assertSaved(await m.edit(dest.id, [{ op: 'table', after: 's0/p6', rows: [['구분', '값'], ['신규', '1']],
+  const note = assertSaved(await m.edit(dest.id, [{ op: 'table', after: 's0/p3', rows: [['구분', '값'], ['신규', '1']],
     notes: '주: 확인 범위', notes_writing: writing('표 주석') }]));
+  assert.ok((note.notes || []).some(n => /notes_writing 은 없어진 칸이라/u.test(n.note ?? n)), JSON.stringify(note.notes));
   await applyAll(note);
-  assert.ok((await working()).paragraphs().some(p => p.text.includes('주: 확인 범위:')));
+  const after2 = (await working()).paragraphs().map(p => p.text);
+  assert.ok(after2.some(t => t.includes('주: 확인 범위') && !t.includes('범위:')), JSON.stringify(after2));
 });

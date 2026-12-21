@@ -3,6 +3,8 @@
 //   그리기: 편집기와 같은 엔진(rhwp WASM — vendor/rhwp/pkg)으로 문서 HWPX 를 열어 쪽을 SVG 로(renderPageSvg) → resvg(WASM)로 PNG.
 //   둘 다 따로 스레드(이 파일이 worker 로도 돈다 — workerData.kind 'hwpx-page-preview')에서, 시간 제한을 두고. WASM 모듈은 주 스레드에서 한 번 컴파일해 넘긴다.
 //   글꼴: SVG 의 글자는 글자마다 엔진이 잰 자리에 놓인다(줄 나눔·쪽 나눔은 엔진 조판 그대로). 서버 PC 에 그 글꼴이 없으면 대체 글꼴로 모양만 다르게 그린다.
+//   [hwpx-cowork] 2026-12-19 칠하기 보정(server/mcp2/preview-paint.js): 실은 글꼴에 없는 글꼴은 편집기처럼 계열 대체(명조 → Noto Serif KR, 그 밖 → 고딕),
+//   굵은 꼴이 실려 있지 않은 굵게는 같은 색 획(글자 크기 × 0.02 — 엔진의 한/글 가짜 굵기 값)으로 합성한다. 자리는 엔진 SVG 그대로.
 //   대기 제안 반영 모습(status='pending'): 사본에 [모두 반영]과 같은 고르기로 반영해 본 바이트(page-estimate.js _simulateAll)를 그린다 — 문서·meta 는 바뀌지 않는다.
 // [hwpx-cowork] 2026-12-14 여러 쪽 보기(사용자 지시 — '모아 보기(기본)와 자세히 보기로 나누고, 범위를 지정해 보내고, 한 호출은 크기가 허용하는 한 장수 제한 없이 — 넘치면 나눠서'):
 //   모아 보기(기본) = 쪽마다 가로 352px 회색 16단계, 6쪽(3×2)씩 한 장에 쪽 번호 띠를 붙여(쪽 배치·표 모양·빈자리·넘침). 자세히 보기(detail) = 쪽마다 컬러 가로 1000px 한 장(오타·글자 모양·작은 차이).
@@ -19,6 +21,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { woff2ToSfnt, renameFamily } from '../woff2.js';
+import { paintFacts, prepareSvgForResvg } from './preview-paint.js';
 
 const WORKER_KIND = 'hwpx-page-preview';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -362,7 +365,9 @@ async function pageSource(service, id, { at = null, status = null, dryRunId = nu
     const posList = hasDryId ? null : await positionsOf(doc, at);
     if (posList?.error) throw new ServiceError('BAD_ARGS', posList.error);
     const open = meta.proposals.filter((p) => p.status === 'pending' && p.gid == null);
-    return { bytes: Buffer.from(docBytesSync(doc)), version: meta.version, posList, pendingPids: open.map((p) => p.pid), meta: pending && open.length ? structuredClone(meta) : null, tracked: doc.changes().length };
+    // [hwpx-cowork] 2026-12-21 C2 sig = 대기 제안을 모두 반영한 사본 기억의 상태 지문(server/page-estimate.js _pendingViewSim — 같은 대기열 안에서 센다)
+    const sig = pending && open.length && typeof service._estimateState === 'function' ? service._estimateState(meta, null, open.map((p) => p.pid), '서버').sig : null;
+    return { bytes: Buffer.from(docBytesSync(doc)), version: meta.version, posList, pendingPids: open.map((p) => p.pid), meta: pending && open.length ? structuredClone(meta) : null, tracked: doc.changes().length, sig };
   });
   // ② 대기 제안 또는 dry_run 결과를 사본에 반영해 본다(문서·meta 그대로)
   let bytes = snap.bytes; let applied = null; let failed = []; let posList = snap.posList;
@@ -384,8 +389,11 @@ async function pageSource(service, id, { at = null, status = null, dryRunId = nu
     // 예전 20초 고정은 대기 제안이 수백 건인 긴 쓰기에서 PREVIEW_FAILED 로 끝날 수 있었다. 한도는 남긴다(읽기 호출 하나가 끝없이 붙잡히지 않게)
     // 2026-12-15 한도는 서비스 메서드로(server/mcp2/service.js _pendingCheckBudgetMs — page-estimate.js 를 여기서 동적 import 하면 묶은 앱 서버의 모듈 실행 차례가 바뀐다)
     const budget = service._pendingCheckBudgetMs(snap.pendingPids.length);
-    const sim = await service._simulateAll(id, { bytes: snap.bytes, meta: snap.meta, rid: null, pids: snap.pendingPids, steps: null, author: '서버', deadline: Date.now() + budget });
-    if (sim.abort || !sim.after) throw new ServiceError('PREVIEW_FAILED', `대기 제안을 반영해 보지 못했습니다(${sim.abort || '결과 없음'}) — status 없이 지금 문서를 보세요`);
+    // [hwpx-cowork] 2026-12-21 C2 같은 상태(판·대기 제안·설정)면 앞서 반영해 본 사본(실패도)을 다시 쓴다 — 서비스 메서드(page-estimate.js 를 여기서 들이지 않는다)
+    const sim = typeof service._pendingViewSim === 'function'
+      ? await service._pendingViewSim(id, { bytes: snap.bytes, meta: snap.meta, pids: snap.pendingPids, sig: snap.sig, budget })
+      : await service._simulateAll(id, { bytes: snap.bytes, meta: snap.meta, rid: null, pids: snap.pendingPids, steps: null, author: '서버', deadline: Date.now() + budget });
+    if (sim.abort || !sim.after) throw new ServiceError('PREVIEW_FAILED', `대기 제안을 반영해 보지 못했습니다(${sim.abort || '결과 없음'}${sim.memo ? ' — 같은 상태에서 앞서 해 본 결과: 대기 제안이나 문서가 바뀌면 다시 해 본다' : ''}) — status 없이 지금 문서를 보세요`);
     bytes = Buffer.from(sim.after); applied = sim.applied; failed = sim.applyFailed || [];
   }
   const failText = failed.length ? ` — 반영 실패 ${failed.length}건(${failed.slice(0, 3).map((f) => f.pid != null ? `#${f.pid}` : `op ${f.op}`).join(', ')})은 빠짐` : '';
@@ -602,7 +610,7 @@ function drawNumber(buf, W, x0, y0, text, level = 0) {
 async function runWorker() {
   const { bytes, fonts, engine, resvg, pkg } = workerData;
   globalThis.measureTextWidth ??= (font, text) => String(text).length * 10;   // 조판은 엔진 안 글꼴 폭 표로 잰다(server/toc-engine.js 와 같은 스텁)
-  let d = null; let N = null; let infos = []; let Resvg = null; let fontBuffers = null;
+  let d = null; let N = null; let infos = []; let Resvg = null; let fontBuffers = null; let facts0 = null;
   const svgs = new Map(); const sigMemo = new Map(); let svgChars = 0;
   const svgOf = (p) => {
     if (svgs.has(p)) return svgs.get(p);
@@ -630,7 +638,11 @@ async function runWorker() {
     await api.initWasm(resvg); Resvg = api.Resvg;
     fontBuffers = [];
     for (const f of fonts) { try { fontBuffers.push(new Uint8Array(fs.readFileSync(f))); } catch { /* 없는 글꼴은 건너뛴다 */ } }
+    // [hwpx-cowork] 2026-12-19 칠할 글꼴 사실(이름·굵은 꼴) — 없는 글꼴의 계열 대체·합성 굵기(server/mcp2/preview-paint.js). 끄기 HWPX_PREVIEW_PAINT=0
+    facts0 = process.env.HWPX_PREVIEW_PAINT === '0' ? null : paintFacts(fontBuffers);
   };
+  /** resvg 로 칠할 SVG — 글자 자리는 엔진 그대로, 칠할 글꼴·합성 굵기만 편집기와 맞춘다 */
+  const paintSvgOf = (p) => (facts0 ? prepareSvgForResvg(svgOf(p), facts0).svg : svgOf(p));
   const tileSize = (p) => { const i = infos[p]; const sc = Math.min(SHEET_TILE / i.w, SHEET_TILE_H / i.h); return [Math.max(40, Math.round(i.w * sc)), Math.max(40, Math.round(i.h * sc))]; };
   const sheetSize = (sizes) => {
     const cols = Math.min(SHEET_COLS, sizes.length); const rows = Math.ceil(sizes.length / cols);
@@ -639,7 +651,7 @@ async function runWorker() {
   };
   const grayTile = (p) => {
     const [tw] = tileSize(p);
-    const r = new Resvg(svgOf(p), { font: { fontBuffers, defaultFontSize: 16 }, fitTo: { mode: 'width', value: tw }, background: 'white', shapeRendering: 2, textRendering: 1, imageRendering: 0 });
+    const r = new Resvg(paintSvgOf(p), { font: { fontBuffers, defaultFontSize: 16 }, fitTo: { mode: 'width', value: tw }, background: 'white', shapeRendering: 2, textRendering: 1, imageRendering: 0 });
     const img = r.render(); const w = img.width, h = img.height; const px = img.pixels; img.free(); r.free();
     const g = new Uint8Array(w * h);
     for (let i = 0, o = 0; i < g.length; i++, o += 4) g[i] = Math.round(((px[o] * 299 + px[o + 1] * 587 + px[o + 2] * 114) / 1000) * 15 / 255);
@@ -659,7 +671,7 @@ async function runWorker() {
     return { png: grayPng4(W, H, buf), width: W, height: H };
   };
   const colorPage = (p, widthPx) => {
-    const svg = svgOf(p);
+    const svg = paintSvgOf(p);
     const probe = new Resvg(svg, { font: { fontBuffers, defaultFontSize: 16 } });
     const w0 = probe.width, h0 = probe.height; probe.free();
     let px = Math.max(200, Math.min(Number(widthPx) || PREVIEW_WIDTH, MAX_SIDE, Math.floor((MAX_SIDE * w0) / Math.max(1, h0))));

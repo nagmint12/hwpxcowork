@@ -47,5 +47,7 @@ test('v3 부분 재현은 등록 주소의 자리만 채우고 동일한 원문 
   assert.equal(rendered.tables()[0].cells.find(c => c.col === 1).text, '새 표 제목');
   const body = rendered.paragraphs({ nested: false }).map(p => p.text).filter(s => s.trim());
   assert.deepEqual(body, ['{{제목}}', '{{유지}}', '○○○']);
-  assert.ok(!rendered.paragraphs().some(p => p.container === 'hp:header'));
+  // [hwpx-cowork] 2026-12-19 L1 — 기대값 바꿈: 범위 안의 부호는 제자리에 그대로 옮긴다(범위가 구역 첫 문단 s0/p0 에서 시작해도 그 문단의 머리말·꼬리말). 예전에는 구역 첫 문단의
+  // 쪽 설정 부호만 걷어(둘째 문단부터 시작한 범위의 머리말은 옮기면서) 이 시험이 '머리말 없음'을 보았다. 지금은 예시와 같은 하나 — 겹치지 않는다
+  assert.equal(rendered.paragraphs().filter(p => p.container === 'hp:header').length, original.paragraphs().filter(p => p.container === 'hp:header').length);
 });

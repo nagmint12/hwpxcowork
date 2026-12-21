@@ -10,7 +10,7 @@ import { tutorialStepKey } from '../web/tutorial-step-id.js';
 
 // [2026-12-14] memoRefs: 메모 문단 셈 표시(server/service.js _migrateMemoRefs) — 표시가 없는 옛 단계로 되돌리면 표시도 지워져, 되살린 예전 셈 주소를 다음 열기에 다시 옮긴다
 const RESTORE_FIELDS = ['title', 'fileName', 'settings', 'proposals', 'requests', 'attachments',
-  'changeRequests', 'memoThreads', 'memoTrash', 'seq', 'breakView', 'memoRefs', 'legacyProposalMemos'];
+  'changeRequests', 'memoThreads', 'memoTrash', 'seq', 'breakView', 'memoRefs', 'cellBreaks', 'legacyProposalMemos'];   // [2026-12-21] cellBreaks: 제안의 칸 글 뜻 표시(_migrateCellBreaks) — proposals 와 함께 되돌린다
 const ASSET_DIRS = ['attachments', 'drafts', 'undo'];
 const SAFE_ID = /^[a-f0-9]{32}$/;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');

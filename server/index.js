@@ -43,6 +43,7 @@ import { installAgencyRoutes } from './routes/agency.js';   // 기관 서식 ski
 import { installFormatRoutes } from './routes/formats.js';   // [2026-12-10] 관리자 [기관 서식 모음](서식 색인 — 기관 서식 기능이 켜졌을 때만)
 import { createFormatIndex } from './format-index.js';
 import { agencySkillOn } from './agency-flag.js';
+import { createAgencyEval } from './agency-eval-service.js';   // [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가(자식 프로세스 — 기관 서식 켬일 때만)
 import { installOfficeRoutes } from './routes/office.js';   // DOCX·PPTX·PDF(GenOffice) — config.office.enabled 일 때만 동작(2026-11-30)
 import { createAiRun } from './ai-run.js';
 import { seedManualsOnce } from './manual-seed.js';
@@ -57,7 +58,7 @@ import { createLocalFolders } from './local-folders.js';
 import { installLocalRoutes } from './routes/local.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug, createAiDebug, debugServiceState } from './ai-debug.js';
 import { createTelemetry } from './telemetry.js';
-import { pdfConvertAvailable } from './pdf-convert.js';
+import { pdfConvertAvailable, pdfOcrAvailable } from './pdf-convert.js';
 import { attachmentBody, UPLOAD_TIMEOUT_MS, attachMaxBytes } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정] — 재시작 없이)·받기 예산
 import { startHangulProbe } from './format-check-hangul.js';   // [hwpx-cowork] 2026-12-10 서식 점검의 한/글 대조 — 한/글이 있는지 시작 때 뒤에서 잰다
 
@@ -69,6 +70,8 @@ const runtimeJournal = createJournal(process.env.HWPX_COWORK_RUNTIME_DIR || path
 installProcessDiagnostics({ journal: runtimeJournal });
 const oauth = createOAuthService({ config: cfg });
 const store = new Store(cfg.dataDir);
+// 문서 캐시 한도(2026-12-18 — server/store.js DocCache): config.server.docCacheMb·docCacheDocs·docCacheIdleMin, 없으면 기본 2048MB·64개·30분
+store.cache.configure(cfg.server || {});
 const hub = new Hub({ onConnectionError: error => runtimeJournal.write('websocket-connection-error', { code: error.code, name: error.name }) });
 // 브라우저 로그인 세션(2026-12-06): 공용·함께 쓰기 서버에서 웹 로그인 시 최대 2시간 만료 세션 토큰을 발급·검증한다
 const browserSessions = createBrowserSessions({ config: cfg });
@@ -101,6 +104,8 @@ service.tutorialChatGPTReady = () => mcpEvents.hasTutorialSubscriber();
 service.tutorialChatGPTDelivery = (docId, rid, attempt) => mcpEvents.tutorialRequestStatus(docId, rid, attempt);
 // 이 프로세스의 표식: 시험 받침이 '내가 띄운 서버'인지 확인한다(남은 옛 서버와 섞이지 않게, §6.0)
 const NONCE = crypto.randomBytes(8).toString('hex');
+// [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가: skill_save·skill_update 뒤 뒤에서 한 번(대기열·자식 하나) — REST(routes/agency.js)·MCP read(view='skill_eval')
+if (agencySkillOn()) service.agencyEval = createAgencyEval({ config: cfg, chat, instance: NONCE });
 // PC 폴더 연결(개인용 앱 — config.local.enabled): 이 PC 의 폴더를 관리자의 개인 문서함에 비추고, 고친 문서를 그 파일에 쓴다(server/local-folders.js)
 if (cfg.local.enabled) service.local = createLocalFolders({ config: cfg, service, instanceId: NONCE });
 // 응답 연결이 끊겨도 이미 실행 중인 저장·AI·MCP 작업은 마친 뒤 재시작한다.
@@ -155,7 +160,8 @@ app.use((req, res, next) => (req.method === 'POST' || req.method === 'PUT') && R
 app.use(oauth.middleware);
 // GitHub Pages 에 끼워 연 화면(web/pages-host.js 가 X-Hwpx-Host: github-pages 를 붙인다 — deploy/github-pages/app.html)에서는
 // 개인 API 키·두레이 토큰을 저장하지 않는다(2026-11-18 사용자 결정 — 누구나 여는 공개 페이지라 위험, GitHub 페이지에만 적용). 서버 주소로 직접 연 화면은 그대로
-const PAGES_SECRET_ROUTES = [['PUT', '/api/me/ai'], ['PUT', '/api/drive/connection']];
+// 2026-12-21 저장 전 모델 목록(POST /api/me/ai/models)도 넣은 키를 실어 오므로 같은 막음 — Pages 화면은 키 칸을 보이지 않는다
+const PAGES_SECRET_ROUTES = [['PUT', '/api/me/ai'], ['POST', '/api/me/ai/models'], ['PUT', '/api/drive/connection']];
 app.use((req, res, next) => {
   if (String(req.get('x-hwpx-host') || '').toLowerCase() === 'github-pages' && PAGES_SECRET_ROUTES.some(([m, p]) => req.method === m && req.path === p)) {
     return res.status(403).set('Cache-Control', 'no-store').json({ error: 'PAGES_NO_SECRETS', message: 'GitHub 페이지에서는 API 키·토큰을 저장하지 않습니다. 서버 주소에서 직접 열어 저장하세요.' });
@@ -268,7 +274,7 @@ app.get('/api/config', (req, res) => {
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
-    features: { motionThemes: true, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */ } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true },
+    features: { motionThemes: true, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */, formatBundle: 1 /* [hwpx-cowork] 2026-12-20 '서식묶음'(기관 서식) 이름·표준서식 지정·서식묶음으로 새 문서 — 웹이 새 UI 를 켤지 고른다 */, ...(service.agencyEval?.available ? { skillEval: true /* 2026-12-19 L6 엔진 평가 — /api/skills/:id/evaluation */ } : {}) } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), ...(pdfOcrAvailable() ? { pdfOcr: 'paddle' /* 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기'(머리글 x-pdf-ocr: 1) — server/pdf-convert.js */ } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true },
     // 브라우저 로그인 세션 만료 설정(2026-12-06): 공용·함께 쓰기 서버만 활성화(혼자 쓰기 제외), 최대 120분(2시간)
     browserSession: { enabled: browserSessionEnabled(cfg), ttlMinutes: cfg.accounts?.browserSession?.ttlMinutes ?? BROWSER_SESSION_TTL_RANGE[1], maxTtlMinutes: BROWSER_SESSION_TTL_RANGE[1] },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
@@ -344,6 +350,8 @@ app.put('/api/me/ai', auth, wrap(async (req, res) => res.set('Cache-Control', 'n
 app.delete('/api/me/ai', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(personalAi.remove(req.user))));
 app.post('/api/me/ai/check', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await personalAi.check(req.user))));
 app.get('/api/me/ai/models', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await personalAi.models(req.user))));
+// 저장 전 모델 목록(2026-12-21 — 화면에 모델 ID 를 미리 적어 두지 않는다): 본문 = 저장과 같은 꼴(키 없으면 같은 곳의 저장된 키), 아무것도 저장하지 않는다
+app.post('/api/me/ai/models', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await personalAi.previewModels(req.user, req.body || {}))));
 // 내 키의 API 잔액·이번 달 사용량(GET 만 — 과금 없음). 키를 등록한 사람은 누구나 자기 것만
 app.get('/api/me/ai/credits', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await aiCredits(personalAi, cfg, req.user.name, req.query.refresh === '1', { ownOnly: true }))));
 // 연결별 모델·추론 강도(server/ai-run.js): 웹에서 정하고, 내 PC 실행기·채널 에이전트가 읽어 쓴다. catalog = 실행기가 알려 주는 모델 목록
@@ -690,6 +698,7 @@ async function prepareShutdown({ reason = 'restart' } = {}) {
     if (!activeRequests.size && !activeOperations.size && !store.queues.size) break;
   }
   runtimeJournal.write('drain-work-complete', { reason });
+  await service.agencyEval?.close?.();   // [hwpx-cowork] 2026-12-19 L6 도는 엔진 평가(자식 프로세스)를 끈다 — 평가는 판단 자료라 기다리지 않는다
   await service.telemetry?.close?.();   // (던지지 않는다) 남은 텔레메트리 구간을 보낸다(오래 걸리면 5초에서 그만)
   clearInterval(mcpSessionTimer);
   clearInterval(browserSessionTimer);

@@ -226,7 +226,8 @@ export function skeletonKeyIn(key, si, first, firstChildren = 0) {
  * [hwpx-cowork] 2026-12-11 fill 로 글이 모두 없어진 줄(had = fill 앞에 글이 있던 문단 주소) → { left:[주소], removed:n }.
  * drop 이면 그 줄을 지운다 — 같은 칸(subList)에 다른 문단이 남고, 개체·조판 부호·뼈대 표지(marker)가 없는 줄만(나머지는 left 로 알린다)
  */
-function emptiedLines(sec, had, { drop = false, marker = null } = {}) {
+// [hwpx-cowork] 2026-12-19 L10 내보냄 — insert_document 의 drop_emptied_lines 도 같은 규칙(engine/page-layout.js emptiedInSnippet)
+export function emptiedLines(sec, had, { drop = false, marker = null } = {}) {
   const gone = sec.paras.filter(p => had.has(p.ref) && !p.chars.some(c => !c.del && String(c.ch).trim()));
   if (!gone.length) return { left: [], removed: 0 };
   const xml = sec.xml;
@@ -358,3 +359,59 @@ export function prepareSkeleton(source, op, { beforeFill = null, notes = null } 
   sec.load(sec.xml.replace(new RegExp(` ${marker}="[0-9 ]+"`, 'gu'), ''));
   return { codes, edited, stripped, unfilled, emptied };
 }
+
+// [hwpx-cowork] 2026-12-19 뼈대 첫 문단의 쪽 나눔 = 예시에서 그 자리의 것인지(2차 작성 평가 18 — 「번호 제목 띠」 뼈대를 예시 첫 띠 문단(쪽 나눔 있음)에서 떠
+// 넣은 띠 19개가 모두 새 쪽에서 시작했다. 예시의 같은 띠 20개 가운데 새 쪽에서 시작한 것은 13개 — 쪽 나눔은 띠의 꼴이 아니라 그 자리마다 작성자가 정한 것이다).
+// 예시에서 뼈대 첫 문단과 같은 꼴(본문 문단 — 표를 품은 문단은 표 짜임, 글 문단은 스타일·문단 모양·글머리 꼴)인 문단을 세어 새 쪽에서 시작한 수를 돌려준다.
+// 새 쪽 시작 = 그 문단의 쪽 나눔 · 구역 맨 앞(구역 정의만 든 첫 줄 다음 포함) · 바로 앞이 쪽 나눔 있는 빈 문단. 빈 문단·표 아닌 개체만 든 문단은 꼴로 세지 않는다(null).
+const leadBreakMemo = new WeakMap();
+const openTag = (sec, p) => sec.xml.slice(p.start, sec.xml.indexOf('>', p.start) + 1);
+const pageBreakOf = (sec, p) => /\spageBreak="1"/.test(openTag(sec, p));
+const leadOnly = (sec, p) => p === sec.bodyParas[0] && !Section.text(p, 'final').trim() && !/<hp:tbl\b/.test(sec.xml.slice(p.start, p.end));
+function leadShape(sec, p) {
+  const body = sec.xml.slice(p.start, p.end);
+  const tbl = /<hp:tbl\b[^>]*>/.exec(body);
+  if (tbl) {
+    const a = (n) => new RegExp(`\\b${n}="([^"]*)"`).exec(tbl[0])?.[1] ?? '';
+    const cells = [...body.slice(tbl.index).matchAll(/<hp:tc\b[^>]*\bborderFillIDRef="(\d+)"/g)].slice(0, 8).map((m) => m[1]).join(',');
+    return `t|${a('rowCnt')}x${a('colCnt')}|${a('borderFillIDRef')}|${cells}`;
+  }
+  const text = Section.text(p, 'final').trim();
+  if (!text) return null;
+  const open = openTag(sec, p);
+  const mark = text.slice(0, 2).replace(/\d+/gu, '#').replace(/[Ⅰ-Ⅻ]/gu, 'Ⅰ').replace(/[ⅰ-ⅻ]/gu, 'ⅰ').replace(/[①-⑳]/gu, '①').replace(/^[가-힣](?=[.)])/u, '가');
+  return `p|${/styleIDRef="([^"]*)"/.exec(open)?.[1]}|${/paraPrIDRef="([^"]*)"/.exec(open)?.[1]}|${mark}`;
+}
+export function leadBreakEvidence(example, from) {
+  const m = /^s(\d+)\/p(\d+)$/.exec(String(from || ''));
+  if (!example?.sections || !m) return null;
+  let memo = leadBreakMemo.get(example);
+  if (!memo) leadBreakMemo.set(example, memo = new Map());
+  if (memo.has(from)) return memo.get(from);
+  let out = null;
+  const S = example.sections[Number(m[1])], self = S?.bodyParas[Number(m[2])];
+  const shape = self && !leadOnly(S, self) ? leadShape(S, self) : null;
+  if (shape) {
+    let instances = 0, breaks = 0; const refs = [];
+    for (const sec of example.sections) {
+      sec.bodyParas.forEach((p, i) => {
+        if (leadShape(sec, p) !== shape) return;
+        instances++; refs.push(p.ref);
+        const prev = sec.bodyParas[i - 1];
+        if (pageBreakOf(sec, p) || i === 0 || (i === 1 && leadOnly(sec, prev)) || (prev && pageBreakOf(sec, prev) && !Section.text(prev, 'final').trim() && !/<hp:tbl\b/.test(sec.xml.slice(prev.start, prev.end)))) { breaks++; refs[refs.length - 1] += '*'; }
+      });
+    }
+    out = { instances, breaks, refs, shape };
+  }
+  memo.set(from, out);
+  return out;
+}
+/** 뼈대 사본(s0/p0 = 구역 정의, s0/p1 = 첫 본문)의 첫 본문 쪽 나눔을 뺀다 — 뺐으면 true */
+export function dropSkeletonLeadBreak(source) {
+  const sec = source.sections[0], p = sec?.bodyParas[1];
+  if (!p || !pageBreakOf(sec, p)) return false;
+  const open = openTag(sec, p);
+  sec.load(sec.xml.slice(0, p.start) + open.replace(/\spageBreak="1"/, ' pageBreak="0"') + sec.xml.slice(p.start + open.length));
+  return true;
+}
+export const skeletonLeadBreaks = (source) => { const sec = source.sections[0], p = sec?.bodyParas[1]; return !!(p && pageBreakOf(sec, p)); };

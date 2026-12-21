@@ -199,6 +199,42 @@ test('연결 확인은 모델 정보만 조회하고(생성 호출 없음) 결�
   assert.deepEqual(calls.at(-1), { url: 'https://api.openai.com/v1/models/gpt-x', method: 'GET' });
 });
 
+test('저장 전 모델 목록(previewModels, 2026-12-21): 넣은 키로 목록만 받고 아무것도 저장하지 않으며, 저장된 키는 같은 곳으로만', async (t) => {
+  const calls = [];
+  const s = setup(t, { fetchImpl: async (url, init) => {
+    const h = new Headers(init.headers);
+    calls.push({ url: String(url), method: init.method || 'GET', auth: h.get('authorization'), goog: h.get('x-goog-api-key') });
+    if (String(url).includes('generativelanguage.googleapis.com')) return json({ models: [{ name: 'models/g-text', displayName: 'G 글', supportedGenerationMethods: ['generateContent'] }, { name: 'models/g-embed', supportedGenerationMethods: ['embedContent'] }] });
+    return json({ data: [{ id: 'old-model', created: 2 }, { id: 'new-model', created: 9, display_name: '새 모델' }] });
+  } });
+  const me = { name: '홍길동' };
+  await assert.rejects(s.personal.previewModels(me, { gateway: 'baze', provider: 'openai' }), /API 키를 넣어 주세요/);
+  // 넣은 키로 — 모델을 아직 고르지 않아도 된다, 만든 때가 있으면 새것부터
+  const listed = await s.personal.previewModels(me, { gateway: 'baze', provider: 'anthropic', key: KEY });
+  assert.deepEqual(listed, { models: [{ id: 'new-model', label: '새 모델' }, { id: 'old-model' }] });
+  assert.equal(calls[0].url, 'https://api.baze.co/v1/gateway/models/'); assert.equal(calls[0].method, 'GET'); assert.equal(calls[0].auth, `Bearer ${KEY}`);
+  assert.equal(fs.existsSync(s.file), false, '목록을 받아도 저장하지 않는다');
+  // Gemini 는 글을 만들 수 있는 모델만(목록이 알려 줄 때)
+  const g = await s.personal.previewModels(me, { gateway: 'direct', provider: 'gemini', key: 'gemini-key-1234' });
+  assert.deepEqual(g, { models: [{ id: 'g-text', label: 'G 글' }] });
+  assert.equal(calls.at(-1).goog, 'gemini-key-1234');
+  // 저장된 BAZE 키는 BAZE 안에서 제공자만 바꿀 때 키 없이 — 다른 회사로는 보내지 않는다
+  s.personal.save(me, { gateway: 'baze', provider: 'openai', model: 'new-model', key: KEY });
+  calls.length = 0;
+  assert.equal((await s.personal.previewModels(me, { gateway: 'baze', provider: 'gemini' })).models.length, 2);
+  assert.equal(calls[0].auth, `Bearer ${KEY}`);
+  await assert.rejects(s.personal.previewModels(me, { gateway: 'direct', provider: 'openai' }), /API 키를 다시 넣어/);
+  // 로컬 주소는 관리자만
+  await assert.rejects(s.personal.previewModels({ name: '편집자', role: 'editor' }, { gateway: 'local', provider: 'openai' }), (e) => e.code === 'LOCAL_AI_ADMIN_ONLY');
+  // 저장은 여전히 모델이 있어야 한다
+  assert.throws(() => s.personal.save(me, { gateway: 'baze', provider: 'openai', model: '' }), /모델을 고르세요/);
+  // 모의·강제 끔·personal:false 에서는 부르지 않는다
+  for (const ai of [{ mock: true }, { forcedOff: true }, { personal: false }]) {
+    const off = setup(t, { ai, fetchImpl: () => assert.fail('실제 API 호출 금지') });
+    await assert.rejects(off.personal.previewModels(me, { gateway: 'baze', provider: 'openai', key: KEY }), (e) => e.code === 'PERSONAL_AI_OFF');
+  }
+});
+
 test('서비스: 키를 등록한 사람의 요청은 서버가 그 사람 키로 처리하고, 등록하지 않은 사람은 대기열로 간다', async (t) => {
   const seen = [];
   const s = setup(t, { fetchImpl: async (url, init) => {
@@ -247,6 +283,9 @@ test('REST: /api/me 에 내 AI 키 상태(키 없이), 저장·삭제는 본인 
     assert.ok(fs.existsSync(path.join(srv.tmpDir, '.hwpx-cowork-secret')), '암호 열쇠는 임시 config 옆');
     const off = await a.res('/api/me/ai/check', { method: 'POST' });
     assert.equal(off.status, 409); assert.equal(off.data.error, 'PERSONAL_AI_OFF');
+    const list = await a.res('/api/me/ai/models', { method: 'POST', body: { gateway: 'baze', provider: 'openai', key: KEY } });
+    assert.equal(list.status, 409, '저장 전 목록 길도 있다 — 꺼진 시험 서버에서는 부르지 않는다'); assert.equal(list.data.error, 'PERSONAL_AI_OFF');
+    assert.equal((await srv.api(null).res('/api/me/ai/models', { method: 'POST', body: {} })).status, 401);
     assert.equal((await a('/api/me/ai', { method: 'DELETE' })).removed, true);
     assert.equal((await srv.api(null).res('/api/me/ai')).status, 401);
   } finally { await srv.stop(); }

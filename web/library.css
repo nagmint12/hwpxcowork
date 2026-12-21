@@ -24,7 +24,8 @@ html.side-resizing, html.side-resizing * { cursor: col-resize !important; user-s
 .libtree ul { list-style: none; margin: 0; padding: 0; }
 .lt-sec + .lt-sec { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .lt-head { font-size: 9.75pt; padding: 2px 8px 4px; }
-.lt-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 10.5pt; line-height: 1.35; min-height: 32px; }
+.lt-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 10.5pt; line-height: 1.35;
+  line-height: calc(round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px) + round(nearest, 1.35em - (round(nearest, 0.9521em, 1px) + round(nearest, 0.2412em, 1px)), 2px)); /* 2026-12-21 남는 줄 간격을 짝수 px — 글자가 아이콘과 같은 높이(docs/UI_TEXT_CENTERING.md) */ min-height: 32px; }
 .lt-row:hover { background: var(--surface-hover, #f1f4f8); }
 .lt-row.on { background: var(--entry-tint); color: var(--entry-accent); font-weight: 600; }
 .lt-row.nav { color: var(--muted); }
@@ -139,9 +140,11 @@ tr:hover .lib-acts button.icon, .lib-acts button.icon:focus-visible { opacity: 1
 /* 새 문서 스타일 목록 고르기·[새 문서 기본 스타일] 창(2026-12-10 — cowork-*/new-doc-style.js) */
 .newdocdlg .nd-style { display: flex; flex-direction: column; gap: 3px; }
 .newdocdlg .nd-style-row { display: flex; align-items: center; gap: 8px; }
-.newdocdlg .nd-style-label { flex: none; font-size: 9.5pt; color: var(--muted); cursor: help; }
+/* [hwpx-cowork] 2026-12-21 이름표 '기관 서식'(사용자 지시 — 이름을 다시 기관 서식으로)은 넉 자 폭보다 좁다 → 이름표 칸을 넉 자 폭으로 두어 고르기 칸 시작 = 요약 시작 */
+.newdocdlg .nd-style-label { flex: none; min-width: calc(9.5pt * 4); font-size: 9.5pt; color: var(--muted); cursor: help; }
 .newdocdlg .nd-style select { flex: 1; min-width: 0; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
-.newdocdlg .nd-style-sum { padding-left: calc(9.5pt * 2 + 10px); font-size: 8.5pt; color: var(--muted); overflow-wrap: anywhere; }
+/* [hwpx-cowork] 2026-12-20 이름표 넉 자 폭(12-21 '기관 서식' — 위 min-width) — 요약은 고르기 칸 시작에 맞춘 덩어리(여러 줄도 같은 들여쓰기) */
+.newdocdlg .nd-style-sum { display: block; padding-left: calc(9.5pt * 4 + 8px); font-size: 8.5pt; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; }
 .ndsdlg .nds-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ndsdlg .nds-doc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .ndsdlg .nds-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; }

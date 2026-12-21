@@ -365,7 +365,7 @@ const ProposalBody = {
       <div class="muted rc-reason" v-if="p.reason && open">{{ p.reason }}</div>
       <div class="muted rc-others" v-if="!live && others(p)">{{ others(p) }}</div>
       <div class="muted rc-lost" v-if="p.lost && p.status==='pending'" :title="lostTip(p)">⚠ {{ lostTip(p) }}</div>
-      <div class="muted rc-bundle" v-if="p.formatBundle" title="서버가 이 묶음의 제안을 함께 반영·거절·되돌립니다 — 반영 전·뒤 쪽 그림은 AI 작업 탭의 [검토]">{{ saving(p) ? '서식 묶음을 저장하는 중…' : '서식 묶음 — 반영·거절은 묶음째' }}</div>
+      <div class="muted rc-bundle" v-if="p.formatBundle" title="서버가 이 묶음의 제안을 함께 반영·거절·되돌립니다 — 반영 전·뒤 쪽 그림은 AI 작업 탭의 [검토]">{{ saving(p) ? '제안 묶음을 저장하는 중…' : '제안 묶음 — 반영·거절은 묶음째' }}</div>
       <div class="rc-actions" v-if="decide && !saving(p)">
         <template v-if="live"><button class="small primary rc-adopt rc-live" :disabled="busy" title="공유 문서에 바로 반영합니다(모두에게 보임)" @click.stop="adopt(p)">반영</button></template>
         <template v-else>

@@ -142,6 +142,7 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
       while (j < cs.length && !cs[j].space && cs[j].c === c.c && Math.abs(cs[j].x - c.x) < c.size * 0.08) j++;   // 겹쳐 찍은 굵게
       const n = cs[j];
       if (!n || n.x <= c.x) continue;
+      if (n.spcPrev === c) continue;   // [hwpx-cowork] 2026-12-18 고침 AF-빈칸: 다시 짓는 칸 줄 — 사이에 빈칸 글자가 있던 자리는 자간 표본이 아니다
       const r = (n.x - c.x) / cw - 1;
       if (r > -0.5 && r < 0.5) c.sp = r;
     }
@@ -247,7 +248,10 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
         seg = { x0: c.x, x1: c.x + c.w, parts: [], gap: seg ? gap : 0, ...(leaderNext && seg ? { leader: 'DASH' } : {}) };   // 채움 = DASH: 한/글 2022 실측(probe/mk-L.mjs) DASH 는 '·' 글자 줄, DOT 은 2.4pt 줄표로 인쇄
         segs.push(seg);
         leaderNext = false;
-      } else if (pendingSpace || gap - usualSp(prev) * prev.w > 0.12 * em) seg.parts.push({ space: true });   // 흔한 자간은 글자 폭 비례(라틴 가짜 빈칸 막기)
+      } else if (pendingSpace || c.spcPrev === prev || gap - usualSp(prev) * prev.w > 0.12 * em) seg.parts.push({ space: true });   // 흔한 자간은 글자 폭 비례(라틴 가짜 빈칸 막기)
+      // [hwpx-cowork] 2026-12-18 고침 AF-빈칸: 빈칸 글자가 있던 자리를 글자에 적어 둔다(c.spcPrev = 앞 글자). 표 칸 안 줄은 빈칸 글자 없이 글자만으로 다시 짓는데
+      //   (page.js — 칸마다 줄 다시 짓기), 그때 틈만으로 빈칸을 다시 가리면 자간이 고르지 않은 줄('(2쪽 중 2쪽)' — 자간 −9%·+45%)에서 빈칸이 빠졌다.
+      if (pendingSpace && prev) c.spcPrev = prev;
       seg.parts.push(c);
       seg.x1 = Math.max(seg.x1, c.x + c.w);
       prev = c; pendingSpace = false;
@@ -277,6 +281,7 @@ export function buildLines(chars, { splitGap = 0.8 } = {}) {
           run = { key, text: '', font: p.font, fontId: p.fontId, size: sizeOf(p), ...(p.szc && p.lookSize == null ? { szc: p.szc } : {}), ...(p.relKey ? { relKey: p.relKey, relMap: relDoc.cur, relK: p.relK, relO: p.relO } : {}), color: p.color, bold: p.bold, hscale: Math.round(p.hscale), script: p.script || 0, x0: p.x, x1: p.x + p.w };
           s.runs.push(run);
         }
+        (run.ci ||= []).push(run.text.length); (run.uc ||= []).push(p);   // [hwpx-cowork] 2026-12-18 고침 AF-밑줄: 글자와 run 글 안 자리(page.js 가 밑줄 끝에서 run 을 나눈다)
         run.text += p.c;
         run.x1 = p.x + p.w;
         (run.sps ||= []).push(p.sp);
@@ -555,7 +560,13 @@ function solveLooks(lines) {
     for (const s of l.segs) {
       for (const r of s.runs) r.key = `${r.font}|${r.size}|${r.color}|${r.bold}|${r.hscale}|${r.script || 0}|${r.sp}`;
       const out = [];
-      for (const r of s.runs) { const q = out.at(-1); if (q && q.key === r.key) { q.text += r.text; q.x1 = r.x1; } else out.push(r); }
+      for (const r of s.runs) {
+        const q = out.at(-1);
+        if (q && q.key === r.key) {
+          if (q.ci && r.ci && q.uc && r.uc) { q.ci = [...q.ci, ...r.ci.map(v => v + q.text.length)]; q.uc = [...q.uc, ...r.uc]; } else { delete q.ci; delete q.uc; }   // AF-밑줄
+          q.text += r.text; q.x1 = r.x1;
+        } else out.push(r);
+      }
       s.runs = out;
     }
   }

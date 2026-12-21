@@ -102,7 +102,9 @@ export function apiBaseUrl(raw) {
 }
 
 export class AiProposer {
-  /** opts.key·opts.fetch 는 시험용(가짜 fetch 로 실제 모드 요청 모양을 네트워크 없이 확인), opts.label 은 처리자 이름(개인 키) */
+  /** opts.key·opts.fetch 는 시험용(가짜 fetch 로 실제 모드 요청 모양을 네트워크 없이 확인), opts.label 은 처리자 이름(개인 키)
+   *  opts.allowNoModel: 모델 없이도 켠다 — 목록 조회(listModels)만 하는 쓰임(내 AI 키 저장 전 목록·모델 없이 켠 API 실행기).
+   *  [hwpx-cowork] 2026-12-21 모델 ID 를 코드에 두지 않는다(사용자 지시 '하드코딩 목록이 아예 없도록 하고 목록을 받아서 제시') — 모델은 늘 설정·웹에서 고른 값 */
   constructor(cfg, opts = {}) {
     this.cfg = { ...cfg.ai }; this.key = null; this.enabled = false; this.reason = ''; this.mock = !!this.cfg.mock; this._fetch = opts.fetch || null; this.label = opts.label || null;
     this.provider = ({ claude: 'anthropic', chatgpt: 'openai', google: 'gemini' })[this.cfg.provider] || this.cfg.provider || 'anthropic';
@@ -114,7 +116,7 @@ export class AiProposer {
     try { this.customBase = apiBaseUrl(this.cfg.baseUrl); } catch (e) { this.reason = e.message; return; }
     this.baseUrl = this.customBase || AI_GATEWAYS[this.gateway].base[this.provider];
     if (this.cfg.effort != null && this.cfg.effort !== '' && !AI_EFFORTS.includes(this.cfg.effort)) { this.reason = `추론 강도(effort)는 ${AI_EFFORTS.join('·')} 중 하나입니다`; return; }
-    if (!this.mock && this.provider !== 'anthropic' && !String(this.cfg.model || '').trim()) { this.reason = 'AI 모델 ID(model)를 설정하세요'; return; }
+    if (!this.mock && !opts.allowNoModel && !String(this.cfg.model || '').trim()) { this.reason = 'AI 모델 ID(model)를 설정하세요 — 쓸 수 있는 ID 는 그 키의 모델 목록에서 고릅니다'; return; }
     if (opts.key) { this.key = opts.key; this.enabled = true; this.mock = false; return; }
     if (this.mock) { this.enabled = true; this.reason = '모의 AI(HWPX_COWORK_AI_MOCK=1 또는 config.ai.mock)'; return; }
     if (!this.cfg.enabled) { this.reason = 'config.ai.enabled 가 false'; return; }
@@ -176,6 +178,10 @@ export class AiProposer {
       const list = await this._getJson(`${this.baseUrl}/models${this.provider === 'gemini' ? '?pageSize=1000' : ''}`, this._authHeaders(native), signal);
       items = list.data || list.models || [];
     }
+    // [hwpx-cowork 2026-12-21] 목록 그대로 보이되 글을 만들 수 없는 모델(Gemini 의 임베딩 등 — 목록이 알려 줄 때만)은 빼고,
+    // 만든 때(created)가 모두 있으면 새것부터 — 모델 이름으로 고르거나 거르지 않는다
+    items = items.filter((m) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'));
+    if (items.length > 1 && items.every((m) => Number.isFinite(Number(m?.created)) && m.created != null)) items = [...items].sort((a, b) => Number(b.created) - Number(a.created));
     return items.map((m) => ({ id: String(m.id || m.name || '').replace(/^models\//, ''), label: String(m.display_name || m.displayName || '').trim() }))
       .filter((m) => m.id).map((m) => (m.label && m.label !== m.id ? m : { id: m.id })).slice(0, 500);
   }
@@ -248,6 +254,8 @@ export class AiProposer {
     debugRecord('ai.input', input, { provider: this.provider, model: this.cfg.model, effort: this.cfg.effort, surface: toolContext?.surface });
     if (!this.enabled) throw new Error(`서버 AI 호출이 꺼져 있습니다 (${this.reason})`);
     if (this.mock || !isTaskSurface(toolContext?.surface)) throw Object.assign(new Error('MCP v3 실행에는 작업 도구(read·edit·finish) 연결이 필요합니다'), { code: 'API_TOOL_UNSUPPORTED' });
+    // 모델 없이 켠 API 실행기(allowNoModel): 웹 [AI 모델·추론 강도]의 목록에서 고른 모델이 있어야 부른다
+    if (!String(this.cfg.model || '').trim()) throw Object.assign(new Error('쓸 모델을 정하지 않았습니다 — 웹 [AI 모델·추론 강도]의 \'API 실행기\' 줄에서 이 키의 모델 목록 중 하나를 고르세요'), { code: 'AI_MODEL_REQUIRED' });
     const brief = input?.brief;
     const expectedSurface = input?.office ? 'office' : 'v3';
     if (!brief || typeof brief !== 'object' || brief.surface !== expectedSurface) throw Object.assign(new Error('요청 내용(brief)을 받지 못했습니다'), { code: 'SERVER_UPDATE_REQUIRED' });
@@ -288,9 +296,9 @@ export class AiProposer {
         generationConfig: { maxOutputTokens: maxTokens, ...(thinkingConfig ? { thinkingConfig } : {}) },
       }, { signal, toolContext, parse: null });
     }
-    const maxTokens = apiMaxTokens('anthropic', this.cfg.model || 'claude-opus-5-5', this.cfg.maxTokens);
+    const maxTokens = apiMaxTokens('anthropic', this.cfg.model, this.cfg.maxTokens);
     return runMessagesAgent(this, input, {
-      model: this.cfg.model || 'claude-opus-5-5', max_tokens: maxTokens, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+      model: this.cfg.model, max_tokens: maxTokens, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
       system: system + outputLimitNote(maxTokens), output_config: { effort: this.cfg.effort || 'medium' }, messages: [{ role: 'user', content: blocks('anthropic') }],
     }, { signal, toolContext, parse: null });
   }
@@ -302,6 +310,8 @@ export class AiProposer {
   async checkModel({ signal } = {}) {
     if (!this.enabled || this.mock) throw new Error(`AI 연결을 확인할 수 없습니다 (${this.reason || '모의 AI'})`);
     const model = String(this.cfg.model || '').replace(/^models\//, '');
+    // 모델을 아직 고르지 않았으면 키만 본다(목록 조회 — 과금 없음)
+    if (!model) { const models = await this.listModels({ signal }); return { ok: true, model: null, models: models.length }; }
     const gateway = AI_GATEWAYS[this.gateway];
     if (gateway?.models && !this.customBase) {
       const list = await this._getJson(gateway.models, this._authHeaders({}), signal);

@@ -25,7 +25,8 @@ test('저장·검사: 종류별 추론 강도, 모델 ID 글자, 비우면 기�
     const v0 = run.view(me);
     assert.deepEqual(v0.kinds.map((k) => k.id), RUN_KINDS.map((k) => k.id));
     assert.deepEqual(v0.settings, {});
-    assert.equal(v0.kinds.find((k) => k.id === 'claude-code').modelsFrom, 'builtin');
+    // 2026-12-21 코드에 박아 둔 목록 없음 — 실행기가 알리기 전에는 모든 연결의 목록이 비어 있다
+    for (const k of v0.kinds) assert.deepEqual([k.id, k.modelsFrom, k.models], [k.id, null, []]);
     const v1 = run.save(me, { kind: 'codex', model: 'gpt-6.1-sol', effort: 'ultra' });
     assert.deepEqual(v1.settings.codex, { model: 'gpt-6.1-sol', effort: 'ultra' });
     // 2026-12-02: Gemini CLI·Antigravity 도 Claude Code 와 동일한 추론 강도(low·medium·high·xhigh·max)를 지원하고, 목록 밖 값은 거절한다
@@ -157,10 +158,19 @@ test('실행기: 모델 목록을 켤 때와 일정 간격마다 다시 알림, 
   assert.ok(modelLogs.some((l) => l.includes('새 모델 gpt-6.2-sol')), modelLogs.join('\n'));
 });
 
-test('Claude Code 기본 목록: 최신 별칭이 앞에', async () => {
+test('모델 목록은 코드에 없다(2026-12-21 사용자 지시): RUN_KINDS 에 models 칸이 없고 요청 설정도 알린 목록만 본다', async () => {
   const { RUN_KINDS } = await import('../server/ai-run.js');
-  const ids = RUN_KINDS.find((k) => k.id === 'claude-code').models.map((m) => m.id);
-  assert.deepEqual(ids.slice(0, 4), ['fable', 'opus', 'sonnet', 'haiku']);
+  for (const k of RUN_KINDS) assert.equal('models' in k, false, k.id);
+  const dir = tmp();
+  try {
+    const run = createAiRun({ config: { dataDir: dir } });
+    const me = { name: '홍길동' };
+    // 목록이 없으면 어떤 ID 든(글자 규칙 안에서) 그대로 받는다 — 고를 목록을 코드가 정하지 않는다
+    assert.deepEqual(run.requestSettings(me, { kind: 'claude-code', model: 'some-new-model', effort: 'high' }), { kind: 'claude-code', model: 'some-new-model', effort: 'high' });
+    run.report(me, { kind: 'claude-code', models: [{ id: 'opus', label: 'Opus (opus — 최신)', efforts: ['low', 'high'] }] });
+    const cc = run.view(me).kinds.find((k) => k.id === 'claude-code');
+    assert.deepEqual([cc.modelsFrom, cc.models.map((m) => m.id)], ['reported', ['opus']]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('실행기 인자: codex 도 --effort(ultra 까지)·HWPX_COWORK_AI_EFFORT, 틀린 값은 거절', () => {

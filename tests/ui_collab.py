@@ -214,17 +214,97 @@ def mcp(token, name, args, agent='PyAgent', session=None):
     return out
 
 
+# 상단 막대의 펼침 창(tests/ui_studio.py 와 같다): [문서 작업] 창(⋯ — data-testid=office-document-actions) 안에 접속자(presence) 등이 있다
+# 문서 옆 메모(.review-rail)는 문서마다 그 문서 칸(section.office-document) 안에 있고, 연 문서는 탭으로 남는다(다른 탭 = .parked) —
+# 메모 id(memo2 등)는 문서마다 새로 매기므로 두 문서의 카드가 같은 id 일 수 있다 → 레일은 늘 보이는 문서 칸 안에서 찾는다
+# 앱이 실린 모듈 자리(운영 판 폴더 '/cowork-<판>-<해시>/' — web/index.html 이 import 하는 app.js 옆, 옛 화면이면 '/') — ui_studio.py 와 같은 도우미.
+# 시험이 앱 모듈(util.js·crs.js)을 import 할 때 앱과 같은 모듈 인스턴스를 받도록 이 자리에서 부른다(루트 '/util.js' 는 다른 사본이라 state.config 가 비어 있다).
+# page.evaluate 의 JS 안에서 APP_MOD('util.js') 처럼 쓴다.
+APP_MOD = ("((name) => { const m = [...document.querySelectorAll('script[type=module]')].map((x) => /import\\('([^']*\\/)app\\.js'\\)/.exec(x.textContent)).find(Boolean);"
+           " return (m ? m[1] : '/') + name; })")
+
+MORE = {'status': ('draft-chip', 'office-save-details'), 'actions': ('bar-more-toggle', 'office-document-actions')}
+
+
+def more_open(pg, kind):
+    """kind('status'·'actions') 펼침 창을 연다(이미 열려 있으면 그대로) → 그 창 locator"""
+    trig, box = MORE[kind]
+    loc = pg.locator(f'[data-testid="{box}"]')
+    if loc.count() == 0:
+        pg.click(f'[data-testid="{trig}"]')
+        loc.wait_for(timeout=5000)
+    return loc
+
+
+def more_close(pg):
+    """열린 펼침 창을 닫는다(같은 단추를 다시 누름)"""
+    for trig, box in MORE.values():
+        if pg.locator(f'[data-testid="{box}"]').count():
+            pg.click(f'[data-testid="{trig}"]')
+            pg.locator(f'[data-testid="{box}"]').wait_for(state='detached', timeout=5000)
+
+
+def in_more(pg, kind, testid):
+    """kind 펼침 창을 열고 그 안의 data-testid 요소 locator(없으면 count() == 0)"""
+    return more_open(pg, kind).locator(f'[data-testid="{testid}"]')
+
+
+def more_text(pg, kind, testid, sub=None):
+    """펼침 창 안 요소의 글 — 창을 열어 읽고 닫는다(창이 열린 채 다른 곳을 누르지 않게). 요소가 없으면 None.
+    상단 막대 개편 뒤 [문서 작업](actions) 창: 검토 요청·검토 중 칩(cr-chip)·남은 수정본(leftover-banner)·접속자·AI 연결(agent-pill — 값은 .office-item-value),
+    [저장 상태](status — 저장 칩 draft-chip 을 누름) 창: 버전 단추(version-pill — 'v1 · 버전 이력')"""
+    loc = in_more(pg, kind, testid)
+    if sub:
+        loc = loc.locator(sub)
+    t = loc.inner_text().strip() if loc.count() else None
+    more_close(pg)
+    return t
+
+
+def tool_value(out):
+    """MCP 도구 결과의 첫 글(JSON 이면 풀어서, 아니면 None)"""
+    try:
+        return json.loads(out['result']['content'][0]['text'])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def edit(token, did, rid, ops, agent='PyAgent', session=None, **extra):
+    """MCP v3 edit 한 번(2026-12-19 — 12-03 부터 MCP 는 v3 하나, 옛 propose_* 도구는 없다). 한 호출은 모두 저장되거나 하나도 저장되지 않는다 —
+    영수증에 failed 가 있으면 저장 안 됨이므로 여기서 오류로 멈춘다(뒤 단계가 엉뚱한 자리에서 실패하지 않게)"""
+    v = tool_value(mcp(token, 'edit', {'doc_id': did, 'request_id': rid, 'ops': ops, **extra}, agent=agent, session=session))
+    if not isinstance(v, dict) or v.get('failed'):
+        raise RuntimeError(f'MCP edit 저장 안 됨: {json.dumps(v, ensure_ascii=False)[:400]}')
+    return v
+
+
+def finish(token, did, rid, agent='PyAgent', session=None, **args):
+    """MCP v3 finish(옛 complete_request 자리) — 완료되지 않은 영수증(서식 점검으로 한 번 미룸 등)은 오류로 멈춘다"""
+    v = tool_value(mcp(token, 'finish', {'doc_id': did, 'request_id': rid, **args}, agent=agent, session=session))
+    if not isinstance(v, dict) or v.get('completed') is not True:
+        raise RuntimeError(f'MCP finish 완료 안 됨: {json.dumps(v, ensure_ascii=False)[:400]}')
+    return v
+
+
+def replace_ops(changes):
+    """옛 propose_changes 항목 {ref, find, replace, reason} → v3 replace op"""
+    return [{'op': 'replace', 'at': c['ref'], 'find': c['find'], 'with': c['replace'], **({'reason': c['reason']} if c.get('reason') else {})} for c in changes]
+
+
 def ai_job(did, token, ref, text, changes, insert=None, agent='PyAgent'):
-    """AI 작업 하나(대기열 — REST) → 가짜 에이전트(MCP, 요청자 토큰)가 그 요청(request_id)으로 제안 여러 건(바꿈 + 문단 추가)을 남기고 완료.
+    """AI 작업 하나(대기열 — REST) → 가짜 에이전트(MCP v3, 요청자 토큰)가 그 요청(request_id)을 맡아(task) 제안 여러 건(바꿈 + 문단 추가)을 남기고(edit) 완료(finish).
     → (rid, [pid…] pid 순). 요청에 딸린 제안은 제안 메모 없이 그 요청의 작업 기록 메모 하나에 모인다(§9.3)"""
     r = rest(f'/api/docs/{did}/requests', 'POST', {'kind': 'instruct', 'instruction': '여러 곳 끝맺음 다듬기(시험)', 'route': 'queue',
                                                    'target': {'ref': ref, 'start': 0, 'end': len(text), 'text': text}}, token=token)
     rid = r['request']['rid']
-    mcp(token, 'start_request', {'doc_id': did, 'request_id': rid}, agent=agent)
-    mcp(token, 'propose_changes', {'doc_id': did, 'request_id': rid, 'proposals': changes}, agent=agent)
+    mcp(token, 'task', {'doc_id': did, 'request_id': rid}, agent=agent)
+    # 옛 propose_changes 는 제안마다 따로였다. v3 는 한 edit 호출의 같은 종류 바꿈을 묶음 하나로 보이므로(server/mcp2/ops.js markBundles (d) —
+    # 2026-11-17) 이 시험이 보는 요청 단위 셈('제안 n건 — 남음 n'·반영 수)을 그대로 두려고 바꿈마다 edit 를 한 번씩 부른다(묶음 화면은 tests/ui_proposal_place.py)
+    for op in replace_ops(changes):
+        edit(token, did, rid, [op], agent=agent)
     if insert:
-        mcp(token, 'propose_insert', {'doc_id': did, 'request_id': rid, 'after_ref': insert['after'], 'text': insert['text'], 'reason': '보완(시험)'}, agent=agent)
-    mcp(token, 'complete_request', {'doc_id': did, 'request_id': rid, 'summary': '끝맺음 여러 곳을 다듬도록 제안함(시험)'}, agent=agent)
+        edit(token, did, rid, [{'op': 'insert', 'after': insert['after'], 'text': insert['text'], 'reason': '보완(시험)'}], agent=agent)
+    finish(token, did, rid, agent=agent, summary='끝맺음 여러 곳을 다듬도록 제안함(시험)')
     return rid, sorted(p['pid'] for p in rest(f'/api/docs/{did}/proposals', token=token) if p.get('rid') == rid)
 
 
@@ -256,14 +336,14 @@ def v031_jobs(pa, pb, tmp):
     ok(card1.locator('.ra-line').inner_text().strip() == '제안 4건 — 남음 4', f"AI 작업 탭 카드 진행 줄 「{card1.locator('.ra-line').inner_text().strip()}」")
     ok(card1.locator('.ra-adopt').inner_text().strip() == '남은 4건 반영' and card1.locator('.ra-reject').inner_text().strip() == '남은 4건 거절', '요청자에게 [남은 4건 반영] · [남은 4건 거절]')
     ok(card1.locator('.ra-apply').count() == 0, '편집자(allowDirectApply 꺼짐)에게는 [문서에 바로 적용 (n)] 없음')
-    rc1 = pa.locator(f'.review-rail .rcard.k-request[data-id="{mid1}"]')
+    rc1 = pa.locator(f'.office-document:not(.parked) .review-rail .rcard.k-request[data-id="{mid1}"]')
     wait_until(lambda: rc1.count() == 1 and '제안 4건 — 남음 4' in text_of(rc1), timeout=20, msg='레일 AI 작업 카드 진행 줄')
     ok(rc1.locator('.ra-adopt').count() == 1 and rc1.locator('.ra-one').count() == 1 and rc1.locator('.rc-reply').count() == 1 and rc1.locator('.rc-resolve').count() == 0,
        '레일 AI 작업 카드: 진행 줄 · [모두 반영] · [하나씩 보기] · [답글] — 메모 스레드 [해결] 단추 없음')
     shot31(pa, 'job_card')
     # 남(b)의 요청: 진행 줄과 [하나씩 보기]만
     open_doc(pb, dj)
-    rcb = pb.locator(f'.review-rail .rcard.k-request[data-id="{mid1}"]')
+    rcb = pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-request[data-id="{mid1}"]')
     wait_until(lambda: rcb.count() == 1 and '제안 4건 — 남음 4' in text_of(rcb), timeout=20, msg='b 레일 AI 작업 카드')
     ok(rcb.locator('.ra-adopt').count() == 0 and rcb.locator('.ra-reject').count() == 0 and rcb.locator('.ra-one').count() == 1, '남(b)의 요청: 진행 줄과 [하나씩 보기]만(일괄 단추 없음)')
     rcb.locator('.ra-one').click()
@@ -272,9 +352,9 @@ def v031_jobs(pa, pb, tmp):
     shot31(pb, 'job_other_view')
 
     # 하나 거절(레일 제안 카드 — 머리에 'AI 작업 #n' 꼬리표) → 진행 줄 거절 1 · 남음 3
-    pc4 = pa.locator(f'.review-rail .rc-opt[data-pid="{pid_of["s0/p4"]}"]')
+    pc4 = pa.locator(f'.office-document:not(.parked) .review-rail .rc-opt[data-pid="{pid_of["s0/p4"]}"]')
     wait_until(lambda: pc4.count() == 1, timeout=15, msg='레일 제안 카드(s0/p4)')
-    pcard4 = pa.locator('.review-rail .rcard.k-proposal', has=pa.locator(f'.rc-opt[data-pid="{pid_of["s0/p4"]}"]'))
+    pcard4 = pa.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal', has=pa.locator(f'.rc-opt[data-pid="{pid_of["s0/p4"]}"]'))
     ok(pcard4.locator('.rc-rtag').inner_text().strip() == f'AI 작업 #{rid1}', "제안 카드 머리에 'AI 작업 #n' 꼬리표")
     pc4.locator('.rc-reject').click()
     wait_until(lambda: next(x for x in rest(f'/api/docs/{dj}/proposals') if x['pid'] == pid_of['s0/p4'])['status'] == 'rejected', msg='하나 거절')
@@ -299,7 +379,7 @@ def v031_jobs(pa, pb, tmp):
     t_ad = wait_until(lambda: next((x for x in pa.locator('.toasts .toast').all_inner_texts() if f'AI 작업 #{rid1}: 3건을 내 수정본에 반영했습니다' in x), None), timeout=10, msg='알림')
     ok('Ctrl+Z 한 번' in t_ad, f'알림 「{t_ad}」')
     wait_until(lambda: rc1.count() == 0, timeout=15, msg='해결 → 레일 AI 작업 카드 사라짐')
-    wait_until(lambda: pa.locator('.review-rail .rcard.k-proposal').count() == 0, timeout=10, msg='반영한 제안 카드도 빠짐')
+    wait_until(lambda: pa.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal').count() == 0, timeout=10, msg='반영한 제안 카드도 빠짐')
     ok(True, '해결 → 레일의 AI 작업 카드·제안 카드가 사라짐(해결된 메모처럼)')
     ok(rest(f'/api/docs/{dj}')['milestone']['v'] == 1, '내 수정본에만 반영 → 사람용 버전은 그대로(v1)')
     mtext = next(x for x in rest(f'/api/docs/{dj}/memos') if x['id'] == mid1)['text']
@@ -344,7 +424,7 @@ def v031_jobs(pa, pb, tmp):
     pa.evaluate('() => window.__doc.discardMine({ confirmFirst: false })')
     wait_until(lambda: rest(f'/api/docs/{dj}/drafts/mine')['cr'] is None, timeout=15, msg='정리(내 수정본 버림)')
     # 이력 파일 교체: 누른 줄 바로 아래에서 확인하고 결과 알림에는 버전 이름을 표시한다.
-    pa.locator('[data-testid="version-pill"]').click()
+    in_more(pa, 'status', 'version-pill').click()   # [저장 상태] ▸ 버전 단추(누르면 창이 닫히고 이력 탭)
     hv1 = pa.locator('.tab-history .hist-v[data-v="1"]')
     wait_until(lambda: hv1.count() == 1 and hv1.locator('.hist-restore').count() == 1, msg='v1 [이 파일로 교체]')
     hv1.locator('.hist-restore').click()
@@ -359,7 +439,7 @@ def v031_jobs(pa, pb, tmp):
 
 # ───────── 화면 도우미 ─────────
 
-def open_doc(pg, did, reload=False, suffix=''):
+def open_doc(pg, did, reload=False, suffix='', keep_tabs=False):
     url = f'{BASE}/#/doc/{did}{suffix}'
     if reload and pg.url == url:
         pg.reload()   # 같은 주소(해시만)로 goto 하면 다시 열리지 않는다
@@ -371,6 +451,39 @@ def open_doc(pg, did, reload=False, suffix=''):
     ok(not err, f'편집기 준비{"" if not err else ": " + err}')
     pg.wait_for_function('() => window.__doc.s.loaded', timeout=30000)
     time.sleep(0.5)
+    if not keep_tabs:
+        close_other_tabs(pg, did)
+
+
+def close_other_tabs(pg, did):
+    """운영 판 폴더 화면은 연 문서를 탭으로 살려 둔다 — 탭마다 편집기·문서 옆 메모·패널(.tabs 등)이 남아 있으면 시험의 화면 찾기가 여러 문서에 걸리므로
+    옛 화면처럼 이 창에 문서 하나만 남긴다(did 말고 다른 탭을 [탭 닫기] — 닫기 전 저장은 앱이 한다, prepareClose). ui_studio.py 와 같은 도우미.
+    저장하지 못해 묻는 줄(office-close-problem)이 뜨면 앞 절이 남긴 글이므로 버리고 닫고, 그렇게 했다고 적는다"""
+    gone = lambda t: pg.locator(f'[data-testid="office-tab"][data-doc-id="{t}"]').count() == 0   # noqa: E731
+    for _ in range(20):
+        ids = [x for x in pg.eval_on_selector_all('[data-testid="office-tab"]', 'els => els.map((e) => e.dataset.docId)') if x != did]
+        if not ids:
+            return
+        tid = ids[0]
+        pg.locator(f'[data-testid="office-tab-close"][data-doc-id="{tid}"]').click()
+        wait_until(lambda: gone(tid) or pg.locator('[data-testid="office-close-problem"]').count() == 1, timeout=30, msg=f'탭 닫기 {tid}')
+        if not gone(tid):
+            why = pg.locator('[data-testid="office-close-problem"] .office-close-message').inner_text().strip()
+            print(f'    (앞 절의 문서 탭 {tid}: 저장하지 못한 글을 버리고 닫음 — 「{why[:60]}」)', flush=True)
+            pg.click('[data-testid="office-close-discard"]')
+            pg.click('[data-testid="office-close-discard-confirm"]')
+            wait_until(lambda: gone(tid), timeout=15, msg=f'탭 버리고 닫기 {tid}')
+
+
+def close_menu(pg, fr):
+    """편집기 오른쪽 단추 메뉴를 닫는다 — Esc 한 번은 한 단계(하위 메뉴를 펼쳤으면 하위 메뉴)만 닫으므로 메뉴가 사라질 때까지 누른다.
+    편집기 메뉴가 열려 있는 동안은 문서 옆 메모 칸이 숨는다(2026-12-03 editor.js watchEditorPopups → :root[data-editor-popup])"""
+    shown = "() => [...document.querySelectorAll('.context-menu')].some((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden')"
+    for _ in range(3):
+        if not fr.evaluate(shown):
+            break
+        pg.keyboard.press('Escape'); time.sleep(0.15)
+    wait_until(lambda: not fr.evaluate(shown) and pg.evaluate("() => !document.documentElement.hasAttribute('data-editor-popup')"), timeout=5, msg='편집기 메뉴 닫힘')
 
 
 def tab(pg, tid):
@@ -440,29 +553,31 @@ def v04_panels(context, tmp):
     ])
     pid_of = {p['ref']: p['pid'] for p in rest(f'/api/docs/{dv}/proposals') if p.get('rid') == rid}
     mid = rest(f'/api/docs/{dv}/requests/{rid}')['memoId']
-    rca = pa.locator(f'.review-rail .rcard.k-request[data-id="{mid}"]')
+    rca = pa.locator(f'.office-document:not(.parked) .review-rail .rcard.k-request[data-id="{mid}"]')
     wait_until(lambda: rca.count() == 1 and '제안 3건 — 남음 3' in text_of(rca), timeout=20, msg='A 레일 AI 작업 카드')
-    wait_until(lambda: pa.locator('.review-rail .rcard.k-proposal').count() == 3, timeout=15, msg='A 제안 카드 3')
-    ok(rca.locator('.ra-adopt').inner_text().strip() == '남은 3건 반영' and pa.locator('.review-rail .rcard.k-proposal .rc-adopt.rc-live').count() == 3
-       and pa.locator('.review-rail .rc-apply').count() == 0 and rca.locator('.ra-apply').count() == 0,
+    wait_until(lambda: pa.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal').count() == 3, timeout=15, msg='A 제안 카드 3')
+    ok(rca.locator('.ra-adopt').inner_text().strip() == '남은 3건 반영' and pa.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal .rc-adopt.rc-live').count() == 3
+       and pa.locator('.office-document:not(.parked) .review-rail .rc-apply').count() == 0 and rca.locator('.ra-apply').count() == 0,
        '요청자 A(간단히): AI 작업 카드 [남은 3건 반영] · 제안 카드 3개마다 [반영](공유 문서에 바로 — [기준에 바로 적용] 없음)')
-    rcb = pb.locator('.review-rail .rcard.k-summary')
-    wait_until(lambda: rcb.count() == 1 and pb.locator(f'.review-rail .rail-slot.placed .rcard.k-summary').count() == 1, timeout=20, msg='B 한 줄 요약 카드')
+    rcb = pb.locator('.office-document:not(.parked) .review-rail .rcard.k-summary')
+    wait_until(lambda: rcb.count() == 1 and pb.locator(f'.office-document:not(.parked) .review-rail .rail-slot.placed .rcard.k-summary').count() == 1, timeout=20, msg='B 한 줄 요약 카드')
     head = rcb.locator('.rc-sum-head').inner_text().strip()
     ok(head == f'AI 작업 #{rid} · {A["name"]}' and '끝맺음 여러 곳을 다듬도록 제안함' in rcb.locator('.rc-sum-text').inner_text()
-       and rcb.locator('.rc-sum-chip').inner_text().strip() == '확인 필요' and pb.locator('.review-rail .rcard.k-proposal').count() == 0 and pb.locator('.review-rail .ra-adopt').count() == 0,
+       and rcb.locator('.rc-sum-chip').inner_text().strip() == '확인 필요' and pb.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal').count() == 0 and pb.locator('.office-document:not(.parked) .review-rail .ra-adopt').count() == 0,
        f'B(간단히): 한 줄 요약 카드 「{head}」 + 상태 칩 하나(확인 필요 — 남은 제안 3) + 요약 — 제안 카드·[모두 반영] 없음')
     ok(not [x for x in overlays(pb) if x['kind'] == 'proposal'] and len({x['id'] for x in overlays(pa) if x['kind'] == 'proposal'}) == 3,
        'B 편집기: 남의 AI 작업 제안 강조 없음 · A 편집기에는 제안 3개 강조')
-    fa = next(f for f in pa.frames if '/studio/' in f.url)
-    fb = next(f for f in pb.frames if '/studio/' in f.url)
-    pt = pb.evaluate("() => window.__doc.editor.frame().contentWindow.rhwpCowork.debug.pointFor('s0/p4', 20)")
+    # 편집기 프레임 = 보이는 문서의 편집기(window.__doc.editor.frame() — 좌표를 재는 그 iframe). 첫 '/studio/' 프레임은 닫히는 탭의 것일 수 있다
+    fa = pa.evaluate_handle('() => window.__doc.editor.frame()').as_element().content_frame()
+    fb = pb.evaluate_handle('() => window.__doc.editor.frame()').as_element().content_frame()
+    # 막 연 편집기는 그 문단을 아직 그리지 않았을 수 있다(좌표 null) — 그려질 때까지 기다린다
+    pt = wait_until(lambda: pb.evaluate("() => window.__doc.editor.frame().contentWindow.rhwpCowork.debug.pointFor('s0/p4', 20)"), timeout=10, msg='B 편집기 s0/p4 좌표')
     off = pb.evaluate("() => { const r = window.__doc.editor.frame().getBoundingClientRect(); return { x: r.left, y: r.top }; }")
     pb.mouse.click(off['x'] + pt['x'], off['y'] + pt['y'], button='right')
     fb.wait_for_selector('.context-menu [data-cowork-action="instruct"]', timeout=5000)
     ok(fb.locator('.context-menu [data-cowork-sub^="rv-proposal:"]').count() == 0, 'B 우클릭(남의 제안이 덮는 자리): 제안 하위 메뉴 없음')
-    pb.keyboard.press('Escape')
-    pt = pa.evaluate("() => window.__doc.editor.frame().contentWindow.rhwpCowork.debug.pointFor('s0/p4', 20)")
+    close_menu(pb, fb)
+    pt = wait_until(lambda: pa.evaluate("() => window.__doc.editor.frame().contentWindow.rhwpCowork.debug.pointFor('s0/p4', 20)"), timeout=10, msg='A 편집기 s0/p4 좌표')
     off = pa.evaluate("() => { const r = window.__doc.editor.frame().getBoundingClientRect(); return { x: r.left, y: r.top }; }")
     pa.mouse.click(off['x'] + pt['x'], off['y'] + pt['y'], button='right')
     psub = f'[data-cowork-sub="rv-proposal:{pid_of["s0/p4"]}"]'
@@ -471,7 +586,7 @@ def v04_panels(context, tmp):
     item = fa.locator(f'.context-menu {psub} [data-cowork-action="proposal-adopt"]')
     item.wait_for(timeout=3000)
     ok(item.inner_text().strip().endswith('문서에 반영'), f"A 우클릭 제안 ▸ 「{item.inner_text().strip()}」(실시간 문서 — 내 수정본이 아니라 공유 문서에)")
-    pa.keyboard.press('Escape')
+    close_menu(pa, fa)   # 하위 메뉴(제안 ▸)를 펼쳤으므로 Esc 두 번
     shot4(pb, 'summary_card_B')
     shot4(pa, 'requester_cards_A')
 
@@ -484,18 +599,21 @@ def v04_panels(context, tmp):
        f"B 결과 창: 남은 제안 3건이 보이되 읽기만 — 「{res_b.locator('.rs-ro').inner_text().strip()[:40]}…」")
 
     print("[13c] 보기 '자세히' 전환: 남의 제안 카드·여섯 탭 · 다시 열어도 그대로(localStorage) · '간단히'로 돌아옴", flush=True)
-    ok(tabs_of(pb) == ['ai', 'review'], f'B 간단히 탭 {tabs_of(pb)}')
-    pb.locator('[data-testid="view-toggle"] [data-view="detail"]').click()
-    wait_until(lambda: pb.locator('.review-rail .rcard.k-proposal').count() == 3 and pb.locator('.review-rail .rcard.k-summary').count() == 0, timeout=10, msg='B 자세히')
-    ok(tabs_of(pb) == ['ai', 'review', 'cr', 'change', 'attach', 'history'] and pb.evaluate("() => localStorage.getItem('hwpx.view')") == 'detail'
+    # 대화 탭(chat)은 AI 작업 탭 바로 뒤(2026-11-29~30 — web/cowork-*/view.js panelTabIds, 서버 features.chat 이 있고 체험 문서가 아닐 때)
+    ok(tabs_of(pb) == ['ai', 'chat', 'review'], f'B 간단히 탭 {tabs_of(pb)}')
+    # 간단히·자세히 = [문서 작업] 창 안 '검토 표시'(상단 막대 개편 뒤 — 누른 쪽은 aria-pressed)
+    in_more(pb, 'actions', 'view-toggle').locator('[data-view="detail"]').click(); more_close(pb)
+    wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal').count() == 3 and pb.locator('.office-document:not(.parked) .review-rail .rcard.k-summary').count() == 0, timeout=10, msg='B 자세히')
+    ok(tabs_of(pb) == ['ai', 'chat', 'review', 'cr', 'change', 'attach', 'history'] and pb.evaluate("() => localStorage.getItem('hwpx.view')") == 'detail'
        and any(x['kind'] == 'proposal' for x in overlays(pb)),
-       "B 자세히: 남의 제안 카드 3 · 편집기 강조 · 탭 여섯(v0.3.1 그대로) · localStorage hwpx.view = detail")
+       "B 자세히: 남의 제안 카드 3 · 편집기 강조 · 탭 여섯 + 대화(v0.3.1 그대로) · localStorage hwpx.view = detail")
     shot4(pb, 'detail_view_B')
     open_doc(pb, dv, reload=True)
-    ok(doc_state(pb, 's.view') == 'detail' and pb.locator('[data-testid="view-toggle"] [data-view="detail"].on').count() == 1, '다시 열어도 자세히(이 브라우저에 기억)')
-    pb.locator('[data-testid="view-toggle"] [data-view="simple"]').click()
-    wait_until(lambda: pb.locator('.review-rail .rcard.k-summary').count() == 1 and pb.locator('.review-rail .rcard.k-proposal').count() == 0, timeout=10, msg='B 간단히')
-    ok(tabs_of(pb) == ['ai', 'review'], "'간단히'로 돌아옴 — 한 줄 요약 카드·네 탭")
+    pressed = in_more(pb, 'actions', 'view-toggle').locator('[data-view="detail"]').get_attribute('aria-pressed'); more_close(pb)
+    ok(doc_state(pb, 's.view') == 'detail' and pressed == 'true', '다시 열어도 자세히(이 브라우저에 기억)')
+    in_more(pb, 'actions', 'view-toggle').locator('[data-view="simple"]').click(); more_close(pb)
+    wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rcard.k-summary').count() == 1 and pb.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal').count() == 0, timeout=10, msg='B 간단히')
+    ok(tabs_of(pb) == ['ai', 'chat', 'review'], "'간단히'로 돌아옴 — 한 줄 요약 카드·탭(AI 작업·대화·검토)")
 
     print('[13d] A [남은 3건 반영] → 공유 문서에 바로 → B 편집기에도(다시 열지 않음) · B 요약 칩 ✓', flush=True)
     opens_b = doc_state(pb, 'd.editor.opens')
@@ -512,7 +630,7 @@ def v04_panels(context, tmp):
     ok(doc_state(pb, 'd.editor.opens') == opens_b and doc_state(pb, 's.live.syncs') >= 1, f"A 알림 「{t_ad[:40]}…」 → B 편집기에 바로(맞추기 — 다시 열지 않음)")
     rq = rest(f'/api/docs/{dv}/requests/{rid}')
     ok(rq['outcome']['resolved'] is True and rq['outcome']['applied'] == 3 and rest(f'/api/docs/{dv}')['milestone']['v'] == 2, '서버: 적용 3 · 해결 · 사람용 버전 v2(AI 작업 해결)')
-    wait_until(lambda: pb.locator('.review-rail .rcard.k-summary').count() == 0, timeout=10, msg='해결 → 레일에서 빠짐')
+    wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rcard.k-summary').count() == 0, timeout=10, msg='해결 → 레일에서 빠짐')
     tab(pb, 'review')
     pb.locator('.rt-filters [data-filter="resolved"]').click(); time.sleep(0.3)
     scard = pb.locator(f'.rt-list .rcard.k-summary[data-rid="{rid}"]')
@@ -540,8 +658,8 @@ def v04_panels(context, tmp):
         wait_until(lambda: para(dv, 's0/p6') == cur + w, timeout=10, msg=f'밀어 넣기 {w}')
         time.sleep(0.3)
     # 이력 탭은 '자세히' 보기에만 있다(web/view.js panelTabIds) — 버전 칩으로 열기 전에 자세히로
-    pa.locator('[data-testid="view-toggle"] [data-view="detail"]').click(); time.sleep(0.5)
-    pa.locator('[data-testid="version-pill"]').click()
+    in_more(pa, 'actions', 'view-toggle').locator('[data-view="detail"]').click(); more_close(pa); time.sleep(0.5)
+    in_more(pa, 'status', 'version-pill').click()   # [저장 상태] ▸ 버전 단추
     wait_until(lambda: doc_state(pa, 's.tab') == 'history', msg='이력 탭')
     top = pa.locator('.tab-history .hist-top')
     wait_until(lambda: top.locator('.hist-recs > summary').count() == 1, timeout=10, msg='변경 이력 보기')
@@ -573,10 +691,10 @@ def v04_panels(context, tmp):
     open_doc(pm, dr)
     ok(doc_state(pm, 'd.editor.mode') == 'review' and pm.locator('[data-testid="doc-settings"]').count() == 1, '관리자: 승인 방식 문서 · ⚙ 문서 설정')
     # 간단히 + 승인 방식: 남의 '수정 중' 덩어리 카드는 변경 요청마다 한 줄 · 진행 중 변경 요청이 있으니 '변경 요청' 탭이 보임
-    dline = pm.locator('.review-rail .rcard.k-draftline')
-    wait_until(lambda: dline.count() == 1 and pm.locator('.review-rail .rail-slot.placed .rcard.k-draftline').count() == 1, timeout=20, msg='수정 중 한 줄')
-    ok(dline.locator('.rc-draft-title').inner_text().strip() == f'✎ {B["name"]} 수정 중 · 1문단' and pm.locator('.review-rail .rcard.k-draft:not(.k-draftline)').count() == 0
-       and tabs_of(pm) == ['ai', 'review', 'cr'],
+    dline = pm.locator('.office-document:not(.parked) .review-rail .rcard.k-draftline')
+    wait_until(lambda: dline.count() == 1 and pm.locator('.office-document:not(.parked) .review-rail .rail-slot.placed .rcard.k-draftline').count() == 1, timeout=20, msg='수정 중 한 줄')
+    ok(dline.locator('.rc-draft-title').inner_text().strip() == f'✎ {B["name"]} 수정 중 · 1문단' and pm.locator('.office-document:not(.parked) .review-rail .rcard.k-draft:not(.k-draftline)').count() == 0
+       and tabs_of(pm) == ['ai', 'chat', 'review', 'cr'],
        f"관리자(간단히): 남의 수정 중 = 변경 요청마다 한 줄 「{dline.locator('.rc-draft-title').inner_text().strip()}」 [보기] · 탭 {tabs_of(pm)}")
     dline.locator('.rc-show').click()
     wait_until(lambda: doc_state(pm, 's.tab') == 'cr' and pm.locator(f'.cr-detail[data-cid="{bcid}"]').count() == 1, timeout=10, msg='[보기] → 변경 요청 상세')
@@ -593,14 +711,16 @@ def v04_panels(context, tmp):
     pm.click('[data-testid="settings-save"]')
     wait_until(lambda: dlg.count() == 0 and rest(f'/api/docs/{dr}')['settings']['editMode'] == 'realtime', timeout=10, msg='실시간으로')
     open_doc(pb, dr)
-    ban = pb.locator('[data-testid="leftover-banner"]')
-    wait_until(lambda: ban.count() == 1 and doc_state(pb, 'd.editor.mode') == 'live', timeout=15, msg='남은 수정본 띠')
-    ok(ban.locator('.lo-text').inner_text().strip() == f'남은 내 수정본 · 변경 요청 #{bcid} · 1문단' and ed_text(pb, 's0/p4') == P['s0/p4'],
-       f"B(실시간 편집기 — 수정본을 열지 않음): 띠 「{ban.locator('.lo-text').inner_text().strip()}」")
+    # 남은 수정본 띠 = 상단 막대 개편 뒤 [문서 작업] 창 안 상자(글은 <b> — 옛 상단 띠 .leftover-strip .lo-text 대신)
+    wait_until(lambda: doc_state(pb, 'd.editor.mode') == 'live' and in_more(pb, 'actions', 'leftover-banner').count() == 1, timeout=15, msg='남은 수정본 띠')
+    ban = in_more(pb, 'actions', 'leftover-banner')
+    ok(ban.locator('b').first.inner_text().strip() == f'남은 내 수정본 · 변경 요청 #{bcid} · 1문단' and ed_text(pb, 's0/p4') == P['s0/p4'],
+       f"B(실시간 편집기 — 수정본을 열지 않음): 띠 「{ban.locator('b').first.inner_text().strip()}」")
     shot4(pb, 'leftover_banner')
     ban.locator('[data-testid="leftover-merge"]').click()
     wait_until(lambda: rest(f'/api/docs/{dr}/change-requests/{bcid}')['status'] == 'merged', timeout=20, msg='반영')
-    wait_until(lambda: ban.count() == 0 and '4월부터' in (ed_text(pb, 's0/p4') or ''), timeout=20, msg='띠 사라짐 · 편집기')
+    wait_until(lambda: in_more(pb, 'actions', 'leftover-banner').count() == 0 and '4월부터' in (ed_text(pb, 's0/p4') or ''), timeout=20, msg='띠 사라짐 · 편집기')
+    more_close(pb)
     ok('4월부터' in para(dr, 's0/p4'), '띠 [반영] → 승인 없이 반영(실시간 문서 — 수정 권한) · 띠 사라짐 · 편집기·공유 문서에 그 글')
     # 설정 저장 실패(서버 오류) → 창 안에 오류 글(창은 그대로)
     pat = re.compile(r'/api/docs/[^/]+/settings$')
@@ -677,21 +797,21 @@ def main():
             print('[1] b: 레일에 a 의 수정 중 카드', flush=True)
             open_doc(pb, did)
             ok(doc_state(pb, 's.railOpen') is True, '넓은 창 = 레일 펼침')
-            card = pb.locator('.review-rail .rcard.k-draft')
+            card = pb.locator('.office-document:not(.parked) .review-rail .rcard.k-draft')
             wait_until(lambda: card.count() == 2, timeout=30, msg='수정 중 카드 2개')
             # 카드는 자리를 잡을 때까지(다음 프레임) visibility:hidden — 그동안 innerText 는 빈 글이다
-            wait_until(lambda: pb.locator('.review-rail .rail-slot.placed .rcard.k-draft').count() == 2, msg='수정 중 카드 자리 잡음')
+            wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rail-slot.placed .rcard.k-draft').count() == 2, msg='수정 중 카드 자리 잡음')
             t = text_of(card.first)
             tag = card.first.locator('.rc-crtag')
             ok('✎ 홍길동 수정 중' in t and tag.inner_text().strip() == f'#{cid}' and '초안' in (tag.get_attribute('title') or ''), f'카드 머리: {t[:60]}(변경 요청 #{cid} · 초안은 title)')
             ok('3' in card.first.locator('.difftext del').inner_text() and '4' in card.first.locator('.difftext ins').inner_text(), '카드에 기준→수정 글자 차이(del 3 / ins 4)')
-            who = pb.evaluate("() => getComputedStyle(document.querySelector('.review-rail .rcard.k-draft')).borderLeftColor")
+            who = pb.evaluate("() => getComputedStyle(document.querySelector('.office-document:not(.parked) .review-rail .rcard.k-draft')).borderLeftColor")
             exp = pb.evaluate("() => { const c = window.__doc.colorOf('홍길동'); const h = c.replace('#', ''); return `rgb(${parseInt(h.slice(0,2),16)}, ${parseInt(h.slice(2,4),16)}, ${parseInt(h.slice(4,6),16)})`; }")
             ok(who == exp, f'카드 왼쪽 띠 = a 의 사람 색 {exp}')
             # 카드 자리: 강조 y(편집기 iframe → 레일 좌표)에 두고, 겹치면 아래로 8px 간격(v0.2 말풍선 규칙)
             lay = pb.evaluate('''() => {
               window.__rail.layout();
-              const rail = document.querySelector('.review-rail').getBoundingClientRect().top;
+              const rail = document.querySelector('.office-document:not(.parked) .review-rail').getBoundingClientRect().top;
               const off = window.__doc.editor.anchorToPage({ x: 0, y: 0 }).y - rail;
               return window.__rail.cards().map((c) => ({ ...c, want: c.y + off - 6, h: document.querySelector(`.rail-slot[data-key="${CSS.escape(c.key)}"]`).offsetHeight }))
                 .sort((a, b) => a.top - b.top); }''')
@@ -716,11 +836,13 @@ def main():
             ok(True, '카드 누르기 → 편집기 그 자리 깜빡임(focusRange)')
             pb.mouse.move(5, 5)
             wait_until(lambda: doc_state(pb, 's.hover') is None, msg='hover 풀림')
-            # 상단 막대 접속자 창: 내 역할은 한국어로
-            pb.hover('[data-testid="presence"]')
-            pop = pb.locator('.whopop')
-            pop.wait_for(state='visible', timeout=3000)
+            # 상단 막대 접속자: 내 역할은 한국어로 — 접속자는 [문서 작업] 창 안 접기 목록(옛 마우스 올림 창 .whopop 대신 — 펼쳐서 읽는다, tests/ui_studio.py 와 같다)
+            pop = in_more(pb, 'actions', 'presence')
+            if pop.get_attribute('open') is None:
+                pop.locator('summary').click()
+            wait_until(lambda: pop.get_attribute('open') is not None, timeout=3, msg='접속자 펼침')
             ok(pop.locator('.wp-me').inner_text().strip() == '(나 · 편집자)', f"접속자 창: 「김검토 {pop.locator('.wp-me').inner_text().strip()}」(역할 한국어)")
+            more_close(pb)
             pb.mouse.move(5, 5)
 
             print('[2] b: 변경 요청 탭에 a 의 초안 — 초안에는 승인할 수 없음(검토 요청 뒤에)', flush=True)
@@ -752,7 +874,7 @@ def main():
             open_doc(pa, did)
             wait_until(lambda: doc_state(pa, 's.myCr && s.myCr.cid') == cid, msg='a 의 내 변경 요청')
             ok(doc_state(pa, 'd.editor.source') == 'draft', 'a 의 편집기 = 내 수정본')
-            pa.locator('[data-testid="submit-cr"]').click()
+            in_more(pa, 'actions', 'submit-cr').click()   # [문서 작업] ▸ [검토 요청](누르면 창이 닫힌다)
             dlg = pa.locator('.floatwin.cr-submit')
             dlg.wait_for(timeout=10000)
             ttl = dlg.locator('.cr-submit-title')
@@ -772,7 +894,7 @@ def main():
             wait_until(lambda: pa.locator(f'.cr-detail[data-cid="{cid}"]').count() == 1, msg='a: 변경 요청 상세')
             ok(doc_state(pa, 's.tab') == 'cr', 'a: 변경 요청 탭에서 상세가 열림')
             chip0 = f'검토 중 #{cid} · 승인 0'
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').count() == 1 and pa.locator('[data-testid="cr-chip"]').inner_text().strip() == chip0, msg='상단 칩')
+            wait_until(lambda: more_text(pa, 'actions', 'cr-chip') == chip0, msg='상단 칩')   # [문서 작업] ▸ 검토 중 칩
             ok(True, f'상단 칩 「{chip0}」')
             # 승인 없이 반영 → NEED_APPROVAL: 막힘 이유 줄이 이미 그 까닭을 보이므로 설명은 한 번만(실패 줄을 또 쓰지 않고 그 막힘 줄을 짚는다)
             deta0 = pa.locator(f'.cr-detail[data-cid="{cid}"]')
@@ -788,9 +910,9 @@ def main():
             print('[4] b: 덩어리에 의견(레일·상세) + 승인', flush=True)
             wait_until(lambda: '검토 중' in text_of(pb.locator(f'.cr-card[data-cid="{cid}"]')), msg='b 목록 = 검토 중(WS)')
             ok('검토 중' in pb.locator('.cr-list').inner_text().split('다른 사람이 수정 중')[0], '남의 검토 중 묶음')
-            wait_until(lambda: '검토 중 #' in text_of(pb.locator('.review-rail .rcard.k-draft').first), msg='레일 카드 = 검토 중')
+            wait_until(lambda: '검토 중 #' in text_of(pb.locator('.office-document:not(.parked) .review-rail .rcard.k-draft').first), msg='레일 카드 = 검토 중')
             # 레일 카드 [의견]
-            rc = pb.locator('.review-rail .rcard.k-draft').first
+            rc = pb.locator('.office-document:not(.parked) .review-rail .rcard.k-draft').first
             rc.locator('.rc-comment').click()
             rc.locator('.memoedit textarea').fill('4월 시작 근거가 있나요?')
             rc.locator('.memoedit button:has-text("의견 달기")').click()
@@ -842,7 +964,7 @@ def main():
                "b: [수정 요청] → 알림 '수정을 요청했습니다' · 검토 목록 '수정 요청' · 수 '수정 요청 1'")
             ok(a_toast(f'김검토 님이 내 변경 요청 #{cid}에 수정을 요청했습니다'), '작성자 a 에게 알림: 수정을 요청했습니다')
             chip1 = f'검토 중 #{cid} · 승인 0 · 수정 요청 1 · 의견 2'
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').inner_text().strip() == chip1, msg='a 칩: 수정 요청 1 · 의견 2')
+            wait_until(lambda: more_text(pa, 'actions', 'cr-chip') == chip1, msg='a 칩: 수정 요청 1 · 의견 2')
             ok(True, f'작성자 a 상단 칩 「{chip1}」')
             # 승인
             ok(det.locator('.cr-approve').count() == 1 and det.locator('.cr-approve').is_enabled(), '남(b)에게는 [승인] 단추(검토 중 — 누를 수 있음)')
@@ -856,7 +978,7 @@ def main():
             ta3 = wait_until(lambda: next((x for x in pa.locator('.toasts .toast').all_inner_texts() if f'김검토 님이 내 변경 요청 #{cid}' in x and '승인했습니다' in x), None), timeout=10, msg='a 승인 알림')
             ok('(를)' not in ta3, f'작성자 a 에게 알림 「{ta3}」(조사 골라 씀)')
             chip2 = f'검토 중 #{cid} · 승인 1 · 의견 2'
-            wait_until(lambda: pa.locator('[data-testid="cr-chip"]').inner_text().strip() == chip2, msg='a 칩: 승인 1')
+            wait_until(lambda: more_text(pa, 'actions', 'cr-chip') == chip2, msg='a 칩: 승인 1')
             ok(True, f'작성자 a 상단 칩 「{chip2}」')
             shot(pb, '04_b_review')
 
@@ -871,24 +993,28 @@ def main():
             shot(pa, '05_a_before_merge')
             # b 는 레일 메모 카드에 답글을 쓰는 중 — a 가 반영하면 b 의 편집기가 새 기준으로 다시 열린다(카드·쓰던 글은 남아야 함)
             m0 = next(x for x in rest(f'/api/docs/{did}/memos', token=B['token']) if x['ref'] == 's0/p0')
-            m0c = pb.locator(f'.review-rail .rcard[data-id="{m0["id"]}"]')
-            wait_until(lambda: m0c.count() == 1 and pb.locator(f'.review-rail .rail-slot.placed .rcard[data-id="{m0["id"]}"]').count() == 1, msg='b 레일: s0/p0 메모 카드')
+            m0c = pb.locator(f'.office-document:not(.parked) .review-rail .rcard[data-id="{m0["id"]}"]')
+            wait_until(lambda: m0c.count() == 1 and pb.locator(f'.office-document:not(.parked) .review-rail .rail-slot.placed .rcard[data-id="{m0["id"]}"]').count() == 1, msg='b 레일: s0/p0 메모 카드')
             m0c.locator('.rc-reply').click()
             m0c.locator('.memoedit textarea').fill('반영되는 동안 쓰던 답글')
             # 사람용 버전(§9.4): 상단 막대는 v1(올림) — 메모·스레드 같은 기록은 버전을 올리지 않는다
-            vpa, vpb = pa.locator('[data-testid="version-pill"]'), pb.locator('[data-testid="version-pill"]')
-            ok(vpa.inner_text().strip() == 'v1' and vpb.inner_text().strip() == 'v1', f'반영 전 상단 버전 v1(a {vpa.inner_text().strip()} · b {vpb.inner_text().strip()})')
+            # 버전 = [저장 상태] 창 안 버전 단추(글 'v1 · 버전 이력' — 상단 막대 개편 뒤, 옛 상단 알약 'v1' 대신)
+            ver = lambda pg: more_text(pg, 'status', 'version-pill')   # noqa: E731
+            va, vb = ver(pa), ver(pb)
+            ok(va == 'v1 · 버전 이력' and vb == 'v1 · 버전 이력', f'반영 전 상단 버전 v1(a {va} · b {vb})')
             deta.locator('.cr-merge').click()
             wait_until(lambda: rest(f'/api/docs/{did}/change-requests/{cid}')['status'] == 'merged', msg='반영됨')
+            # 반영 알림은 3.8초 뒤 사라진다 — 버전 단추를 [저장 상태] 창으로 여닫으며 기다리기 전에 먼저 읽는다
+            tm = wait_until(lambda: next((x for x in pa.locator('.toasts .toast').all_inner_texts() if f'변경 요청 #{cid}' in x and '반영했습니다' in x), None), timeout=10, msg='a 반영 알림')
+            ok('(v2)' in tm, f'반영 알림에 사람용 버전 「{tm}」')
             v1 = rest(f'/api/docs/{did}')['version']
             ok(v1 == v0 + 1, f'기준 문서 새 기록(내부 판 {v1})')
             info5 = rest(f'/api/docs/{did}')
             ok(info5['milestone']['v'] == 2 and info5['milestone']['kind'] == 'merge', f"서버 이정표 v{info5['milestone']['v']}({info5['milestone']['kind']})")
-            wait_until(lambda: vpa.inner_text().strip() == 'v2' and vpb.inner_text().strip() == 'v2', timeout=15, msg='상단 v2')
-            tip = vpa.get_attribute('title') or ''
+            wait_until(lambda: ver(pa) == 'v2 · 버전 이력' and ver(pb) == 'v2 · 버전 이력', timeout=15, msg='상단 v2')
+            tip = in_more(pa, 'status', 'version-pill').get_attribute('title') or ''
+            more_close(pa)
             ok('버전 v2' in tip and f'변경 요청 #{cid} 반영' in tip and '이력 탭' in tip, f'상단 v1 → 변경 요청 반영 뒤 v2 · 설명 「{tip}」')
-            tm = wait_until(lambda: next((x for x in pa.locator('.toasts .toast').all_inner_texts() if f'변경 요청 #{cid}' in x and '반영했습니다' in x), None), timeout=10, msg='a 반영 알림')
-            ok('(v2)' in tm, f'반영 알림에 사람용 버전 「{tm}」')
             wait_until(lambda: doc_state(pb, 'd.editor.ready && d.editor.baseVersion') == v1, timeout=30, msg='b 편집기 = 새 기준으로 다시 엶')
             time.sleep(0.5)
             ok(m0c.count() == 1 and m0c.locator('.memoedit textarea').input_value() == '반영되는 동안 쓰던 답글', 'b 편집기를 새 기준으로 다시 열어도 답글 칸 · 쓰던 글 그대로')
@@ -920,11 +1046,11 @@ def main():
             ok('1억 원' in texts['s0/p5'] and '2억' not in texts['s0/p5'], '교체를 함께 거절 → 원래 글(1억 원)')
             wait_until(lambda: pa.locator('.card.chg.pair').count() == 1, msg='묶음 1개 남음')
             # b 의 레일: 수정 중 카드가 사라짐(반영됨)
-            wait_until(lambda: pb.locator('.review-rail .rcard.k-draft').count() == 0, timeout=30, msg='b 레일의 수정 중 카드 사라짐')
+            wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rcard.k-draft').count() == 0, timeout=30, msg='b 레일의 수정 중 카드 사라짐')
             ok(True, '반영 뒤 b 레일의 수정 중 카드 사라짐')
 
             print('[5b] 이력 탭: v2 이후 변경 이력 → [버전 저장](한 줄 메모) → v3 · 남(b)에게 알림 · 버전 목록·내려받기 이름(기록 번호 없음)', flush=True)
-            vpa.click()   # 상단 버전 알약 → 이력 탭
+            in_more(pa, 'status', 'version-pill').click()   # 버전 단추 → 이력 탭(창은 닫힌다)
             wait_until(lambda: doc_state(pa, 's.tab') == 'history', msg='알약 → 이력 탭')
             info6 = rest(f'/api/docs/{did}')
             since6 = info6['sinceMilestone']
@@ -946,7 +1072,7 @@ def main():
             wait_until(lambda: (rest(f'/api/docs/{did}/history')['milestones'] or [{}])[-1].get('v') == 3, msg='버전 저장')
             m3 = rest(f'/api/docs/{did}/history')['milestones'][-1]
             ok(m3['kind'] == 'manual' and m3['note'] == '1차 검토 반영' and m3['by'] == A['name'], f"POST /milestones → v3(manual, 「{m3['note']}」, {m3['by']})")
-            wait_until(lambda: vpa.inner_text().strip() == 'v3' and vpb.inner_text().strip() == 'v3', timeout=10, msg='상단 v3(a·b)')
+            wait_until(lambda: ver(pa) == 'v3 · 버전 이력' and ver(pb) == 'v3 · 버전 이력', timeout=10, msg='상단 v3(a·b)')
             ok(True, '[버전 저장] → 상단 v3(b 도 WS doc milestone 으로)')
             tb3 = wait_until(lambda: next((x for x in pb.locator('.toasts .toast').all_inner_texts() if '버전 v3' in x), None), timeout=10, msg='b 알림')
             ok(tb3 == f'{A["name"]} 님이 버전 v3을 저장했습니다', f'남(b)에게 알림 「{tb3}」')
@@ -962,7 +1088,7 @@ def main():
             print('[6] 메모 스레드: API 메모 → 레일 카드 답글·해결 → 검토 탭 해결됨', flush=True)
             m = rest(f'/api/docs/{did}/memos', 'POST', {'ref': 's0/p6', 'start': 0, 'end': 5, 'text': '기대 효과에 수치를 넣어 주세요'}, token=ADMIN['token'])
             mid = m['id']
-            mc = pb.locator(f'.review-rail .rcard.k-memo[data-id="{mid}"]')
+            mc = pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-memo[data-id="{mid}"]')
             wait_until(lambda: mc.count() == 1, timeout=30, msg='레일 메모 카드')
             # 자리를 잡기 전(visibility:hidden)에는 innerText 가 빈 글 — 글이 보일 때까지 기다린다
             wait_until(lambda: '기대 효과에 수치를' in text_of(mc), msg='메모 카드 글(자리 잡음)')
@@ -981,7 +1107,7 @@ def main():
             shot(pb, '07_memo_thread')
             mc.locator('.rc-resolve').click()
             wait_until(lambda: memo()['thread']['resolved'] is not None, msg='메모 해결')
-            wait_until(lambda: pb.locator(f'.review-rail .rcard.k-memo[data-id="{mid}"]').count() == 0, msg='해결된 메모는 레일에서 빠짐')
+            wait_until(lambda: pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-memo[data-id="{mid}"]').count() == 0, msg='해결된 메모는 레일에서 빠짐')
             ok(True, '해결 → 레일·편집기 강조에서 빠짐')
             tab(pb, 'review')
             ok(pb.locator(f'.rt-list .rcard[data-id="{mid}"]').count() == 0, '검토 탭 "전체"에는 해결된 메모가 없음')
@@ -991,7 +1117,7 @@ def main():
                '검토 탭 "완료"에 그 메모(답글·✓ 완료 표시 · [다시 열기])')
             rv.locator('.rc-resolve').click()
             wait_until(lambda: memo()['thread']['resolved'] is None, msg='다시 열기')
-            wait_until(lambda: pb.locator(f'.review-rail .rcard.k-memo[data-id="{mid}"]').count() == 1, msg='다시 열면 레일에 다시')
+            wait_until(lambda: pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-memo[data-id="{mid}"]').count() == 1, msg='다시 열면 레일에 다시')
             ok(True, '해결됨 → [다시 열기] → 레일에 다시')
             pb.locator('.rt-filters [data-filter="all"]').click(); time.sleep(0.2)
             items = pb.locator('.rt-list .rcard')
@@ -1012,7 +1138,7 @@ def main():
             print('[6b] 남의 수정 중: 작성자가 더 고쳐 저장해도(hid 바뀜) 의견 칸·쓰던 글·고름·스레드가 그 덩어리에', flush=True)
             # 순수 도우미(브라우저에서 같은 모듈): 덩어리 열쇠 · 옛 hid NO_HUNK → 다시 읽어 한 번 더 / 덩어리가 없어지면 hid 없이 · 스레드 붙이기
             u = pb.evaluate('''async () => {
-              const m = await import('/crs.js');
+              const m = await import(''' + APP_MOD + '''('crs.js'));
               const out = {};
               out.keys = m.hunkKeys([{ type: 'replace', ref: 's0/p1' }, { type: 'insert', afterRef: 's0/p1', ref: 's0/p1' }, { type: 'insert', afterRef: 's0/p1', ref: 's0/p1' }, { type: 'insert', afterRef: null, ref: 's0/p0' }, { type: 'delete', ref: 's0/p2' }]);
               const hOld = { hid: 'hOLD', type: 'replace', ref: 's0/p3', curRef: 's0/p3', baseText: '가나', newText: '가나다' };
@@ -1048,7 +1174,7 @@ def main():
             def admin_draft(to):
                 return node_helper(['draft', '--base', REST, '--doc', did, '--edits', json.dumps([{'ref': 's0/p3', 'from': '사업 개요', 'to': to}], ensure_ascii=False)], token=ADMIN['token'])['cr']
             cidx = admin_draft('사업 개요(1차)')['cid']
-            dc = pb.locator(f'.review-rail .rcard.k-draft[data-key="draft:{cidx}:replace:s0/p3"]')
+            dc = pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-draft[data-key="draft:{cidx}:replace:s0/p3"]')
             wait_until(lambda: dc.count() == 1 and '(1차)' in text_of(dc), timeout=30, msg='관리자 수정 중 카드')
             id0 = dc.get_attribute('data-id')
             dc.locator('.rc-comment').click()
@@ -1092,7 +1218,7 @@ def main():
             ok(vx['threads'][1]['hid'] == vx['hunks'][0]['hid'], '상세 의견도 지금 hid 로')
             shot(pb, '08b_draft_rehid')
             rest(f'/api/docs/{did}/drafts/mine', 'DELETE', token=ADMIN['token'])
-            wait_until(lambda: pb.locator('.review-rail .rcard.k-draft').count() == 0, msg='관리자 수정본 버림 → 카드 사라짐')
+            wait_until(lambda: pb.locator('.office-document:not(.parked) .review-rail .rcard.k-draft').count() == 0, msg='관리자 수정본 버림 → 카드 사라짐')
             wait_until(lambda: pb.locator('.cr-detail').count() == 0 or '지워졌' in text_of(pb.locator('.cr-detail')), msg='상세 = 지워짐')
             if pb.locator('.cr-detail').count():
                 pb.locator('.cr-detail .cr-top button:has-text("목록")').click(); time.sleep(0.2)
@@ -1105,8 +1231,8 @@ def main():
             ml2 = rest(f'/api/docs/{did_l}/memos', 'POST', {'ref': 's0/p5', 'start': 0, 'end': 3, 'text': '칸 없는 메모'}, token=ADMIN['token'])
             open_doc(pb, did_l)
             lk = f'memo:{ml["id"]}'
-            lc = pb.locator(f'.review-rail .rcard.k-memo[data-id="{ml["id"]}"]')
-            lc2 = pb.locator(f'.review-rail .rcard.k-memo[data-id="{ml2["id"]}"]')
+            lc = pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-memo[data-id="{ml["id"]}"]')
+            lc2 = pb.locator(f'.office-document:not(.parked) .review-rail .rcard.k-memo[data-id="{ml2["id"]}"]')
             wait_until(lambda: '스크롤 시험' in text_of(lc) and lc2.count() == 1, timeout=30, msg='긴 문서 메모 카드')
             lc.locator('.rc-reply').click()
             lc.locator('.memoedit textarea').fill('스크롤 전에 쓰던 답글')
@@ -1118,7 +1244,7 @@ def main():
                 return next((c for c in pb.evaluate('() => window.__rail.cards()') if c['key'] == key), None)
 
             def in_rail(key):
-                return pb.evaluate(f'''() => {{ const r = document.querySelector('.review-rail').getBoundingClientRect();
+                return pb.evaluate(f'''() => {{ const r = document.querySelector('.office-document:not(.parked) .review-rail').getBoundingClientRect();
                   const s = document.querySelector('.rail-slot[data-key="{key}"]'); if (!s) return null; const c = s.getBoundingClientRect();
                   return c.top >= r.top - 1 && c.bottom <= r.bottom + 1; }}''')
             # 조금 내림: 강조가 편집기 위로 나감(같은 쪽이라 자리는 있음) → 카드는 레일 맨 위에 붙고 ↑ 표시
@@ -1145,29 +1271,33 @@ def main():
 
             print('[7] AI 작업 탭: 연결 없음 — 보낼 곳 · ?(설명서) · 프롬프트 복사(docs/UI_TERMS.md)', flush=True)
             tab(pa, 'ai')
-            pill = pa.locator('[data-testid="agent-pill"]')
-            ok(pill.inner_text().strip() == '○ 연결 안 됨', f'상단 AI 알약: {pill.inner_text().strip()}')
+            # 내 AI 연결 = [문서 작업] 창 안 'AI 연결' 단추(값은 .office-item-value — 상단 막대 개편 뒤, 옛 상단 알약 대신)
+            pill_text = lambda: more_text(pa, 'actions', 'agent-pill', '.office-item-value')   # noqa: E731
+            ok(pill_text() == '○ 연결 안 됨', f'상단 AI 알약: {pill_text()}')
             ok(pa.locator('.tab-ai .agent-line').count() == 0 and pa.locator('.tab-ai #agent-setup').count() == 0, 'AI 작업 탭에 연결 줄·연결 안내 상자 없음(설명서 #ai)')
             kinds_ = pa.locator('.tab-ai .composer.docked .chips.kinds .chip').all_inner_texts()
             ok(kinds_ == ['요청', '다듬기'], f'요청 창 종류 칩 = 요청·다듬기 둘: {kinds_}')
             send = pa.locator('.tab-ai .composer.docked .cmp-send')
             ok(send.inner_text().strip() == '보내기' and 'AI에 보냅니다' in (send.get_attribute('title') or ''), f"보내기 단추(모의 AI): {send.inner_text().strip()} · title {send.get_attribute('title')}")
             route_opts = pa.locator('.tab-ai .route-sel option').all_inner_texts()
-            ok(route_opts == ['자동', '대기열'], f"보낼 곳: 연결된 환경 없음 → '자동'·'대기열'(서버 AI 숨김): {route_opts}")
+            # 2026-12-08 사용자 지시(web/cowork-*/request-model.js ALWAYS_KINDS): 보낼 곳에 API 는 늘 보인다(사용료 별도) — 서버 AI 는 여전히 숨김(아래 줄)
+            ok(route_opts == ['자동', 'API (사용료 별도)', '대기열'], f"보낼 곳: 연결된 환경 없음 → '자동'·'API (사용료 별도)'·'대기열'(서버 AI 숨김): {route_opts}")
             ok('서버 AI' not in pa.locator('.tab-ai').inner_text(), "AI 작업 탭에 '서버 AI' 없음")
             ok(pa.locator('.tab-ai details.mcp').count() == 0, 'v0.2 MCP 도움말 카드 없음')
             pa.locator('.tab-ai .route-sel').select_option('queue'); time.sleep(0.15)
             ok(send.inner_text().strip() == '보내기' and '대기열에 넣습니다' in (send.get_attribute('title') or ''), '보낼 곳 = 대기열 → [보내기] title "대기열에 넣습니다"')
             ok(pa.locator('.tab-ai .cmp-copy').is_visible() and pa.locator('.tab-ai .cmp-copy').inner_text().strip() == '프롬프트 복사', '[프롬프트 복사]')
-            # 보낼 곳 옆 '?' → 프로그램 안 설명서(#ai) 창 · 상단 AI 알약도 같은 절
+            # 보낼 곳 옆 '?' → 프로그램 안 설명서 창 · 상단 AI 알약도 같은 절 — 연결 방법 절 '#agents'(web/cowork-*/util.js CONNECT_HELP — 11-13 'AI 연결 차례',
+            # app.js agentHelpHash: docs/UI_TERMS.md §1-5). 옛 '#ai'(AI 연결 개요) 대신
             pa.locator('.tab-ai .composer.docked .cmp-foot .hint').click()
-            wait_until(lambda: pa.evaluate("() => !!document.querySelector('[data-testid=help-dialog]')?.open && (document.querySelector('.help-dialog-frame')?.getAttribute('src') || '').includes('#ai')"), timeout=10, msg='설명서 창 #ai')
-            ok(True, "보낼 곳 '?' → 설명서 창(#ai)")
+            wait_until(lambda: pa.evaluate("() => !!document.querySelector('[data-testid=help-dialog]')?.open && (document.querySelector('.help-dialog-frame')?.getAttribute('src') || '').includes('#agents')"), timeout=10, msg='설명서 창 #agents')
+            ok(True, "보낼 곳 '?' → 설명서 창(#agents)")
             pa.locator('[data-testid=help-close]').click(); time.sleep(0.2)
-            pill.click()
-            wait_until(lambda: pa.evaluate("() => !!document.querySelector('[data-testid=help-dialog]')?.open && (document.querySelector('.help-dialog-frame')?.contentWindow?.location.hash || '') === '#ai'"), timeout=10, msg='알약 → 설명서 #ai')
-            ok(True, '상단 AI 알약 → 설명서 창(#ai)')
+            in_more(pa, 'actions', 'agent-pill').click()
+            wait_until(lambda: pa.evaluate("() => !!document.querySelector('[data-testid=help-dialog]')?.open && (document.querySelector('.help-dialog-frame')?.contentWindow?.location.hash || '') === '#agents'"), timeout=10, msg='알약 → 설명서 #agents')
+            ok(True, '상단 AI 알약 → 설명서 창(#agents)')
             pa.locator('[data-testid=help-close]').click(); time.sleep(0.2)
+            more_close(pa)
             shot(pa, '09_ai_offline')
             nreq = len(rest(f'/api/docs/{did}/requests'))
             pa.locator('.tab-ai .cmp-copy').click()
@@ -1192,7 +1322,8 @@ def main():
             ok(sel_ok is not False, '편집기에서 s0/p7 선택')
             wait_until(lambda: doc_state(pa, 's.sel && !s.sel.collapsed && s.sel.ref') == 's0/p7', msg='선택 → s.sel')
             dock = pa.locator('.tab-ai .composer.docked')
-            wait_until(lambda: 's0/p7' in dock.locator('.cmp-target').inner_text(), msg='요청 대상 = 선택')
+            # 대상 이름 = 사람이 읽는 자리(12-07 proposal-place.js placeLabel — 's0/p7' → '문단 8'), 주소는 그 title 에
+            wait_until(lambda: dock.locator('.cmp-target .ref').count() == 1 and dock.locator('.cmp-target .ref').inner_text().strip() == '문단 8', msg='요청 대상 = 선택')
             ok(dock.locator('.chips.kinds .chip:has-text("문장 제안")').count() == 0, "AI 작업 탭 요청 창에는 '문장 제안' 칩 없음(우클릭에서 연 창에만)")
             pa.evaluate("() => { const d = window.__doc; d.openComposer(d.targetFromCw(d.s.sel), 'suggest'); }")
             win = pa.locator('.composer-win')
@@ -1226,17 +1357,17 @@ def main():
             win.locator('.fw-head button[aria-label="닫기"]').click(); time.sleep(0.2)
 
             print('[7c] 레일 제안 카드(여러 안 한 카드)', flush=True)
-            pc = pa.locator('.review-rail .rcard.k-proposal')
+            pc = pa.locator('.office-document:not(.parked) .review-rail .rcard.k-proposal')
             wait_until(lambda: pc.count() == 1 and pc.locator('.rc-opt').count() == 3, timeout=15, msg='제안 카드(3안)')
             ok(pc.locator(f'.rc-opt[data-pid="{alt1["pid"]}"] .adopted').count() == 1, '반영한 안에 "내 수정본에 반영됨"')
             ok(pc.locator('.rc-apply').count() == 0 and pc.locator('.rc-adopt').count() == 2, '편집자: [기준에 바로 적용] 없음 · 남은 안에 [내 수정본에 반영]')
             # '기준에 바로 적용'은 관리자 또는 /api/config 의 allowDirectApply 가 true 일 때만(이 시험 config 는 false)
             ok(conf.get('allowDirectApply') is False, f"/api/config allowDirectApply = {conf.get('allowDirectApply')}(편집자는 못 씀)")
-            pa.evaluate("async () => { const m = await import('/util.js'); m.state.config.allowDirectApply = true; }")
+            pa.evaluate("async () => { const m = await import(" + APP_MOD + "('util.js')); m.state.config.allowDirectApply = true; }")
             nopt = pc.locator('.rc-opt').count()
             wait_until(lambda: pc.locator('.rc-apply').count() == nopt, timeout=5, msg='allowDirectApply true → 단추')
             ok(nopt == 3, f"allowDirectApply 가 true 면 편집자에게도 [기준에 바로 적용](안마다 {nopt}개)")
-            pa.evaluate("async () => { const m = await import('/util.js'); m.state.config.allowDirectApply = false; }")
+            pa.evaluate("async () => { const m = await import(" + APP_MOD + "('util.js')); m.state.config.allowDirectApply = false; }")
             wait_until(lambda: pc.locator('.rc-apply').count() == 0, timeout=5, msg='allowDirectApply false → 단추 없음')
             ok(pc.locator(f'.rc-opt[data-pid="{alt3["pid"]}"] .difftext ins').count() >= 1, '안마다 원문 → 제안 차이')
             pc.locator(f'.rc-opt[data-pid="{alt3["pid"]}"] .rc-reject').click()
@@ -1250,12 +1381,13 @@ def main():
             sse = Sse(A['token'], agent='PyAgent')
             ok(sse.status == 200, f'SSE 연결 {sse.status}')
             wait_until(lambda: 'hello' in sse.names() and 'snapshot' in sse.names(), msg='hello·snapshot')
-            wait_until(lambda: pill.inner_text().strip() == '● PyAgent', timeout=15, msg='알약 ●')
+            wait_until(lambda: pill_text() == '● PyAgent', timeout=15, msg='알약 ●')
             ok(True, '상단 AI 알약 = ● PyAgent')
             wait_until(lambda: 'PyAgent에 보냅니다' in (send.get_attribute('title') or ''), msg='보내기 = 연결된 작업 환경으로')
             ok(send.inner_text().strip() == '보내기', '보내기 단추 = "보내기"(갈 곳은 보낼 곳 칸 · 단추 title)')
             route_opts = pa.locator('.tab-ai .route-sel option').all_inner_texts()
-            ok(route_opts == ['자동 · PyAgent', 'PyAgent', '대기열'], f'보낼 곳 = 연결된 환경 이름만(서버 AI 없음): {route_opts}')
+            # 12-08 사용자 지시(request-model.js ALWAYS_KINDS): 연결된 실행기 + API(늘) + 대기열 — 서버 AI 는 없음
+            ok(route_opts == ['자동 · PyAgent', 'PyAgent', 'API (사용료 별도)', '대기열'], f'보낼 곳 = 연결된 환경 이름 + API(늘)(서버 AI 없음): {route_opts}')
             shot(pa, '10_agent_online')
             send.click()
             wait_until(lambda: any(e == 'ai_request' for e in sse.names()), msg='SSE ai_request')
@@ -1269,15 +1401,15 @@ def main():
             ok('PyAgent에 전달' in (card2.locator('.req-st').get_attribute('title') or '') and card2.locator('.route-chip').count() == 0 and card2.locator('.claim-line').count() == 0,
                '카드: 상태 칩 하나 "전달됨"(보낸 곳 PyAgent 는 칩 title — 경로 칩·전달 줄 없음)')
             # 레일의 AI 작업 카드도 '전달됨'
-            rr = pa.locator('.review-rail .rcard.k-request')
+            rr = pa.locator('.office-document:not(.parked) .review-rail .rcard.k-request')
             wait_until(lambda: any(rr.nth(i).locator('.req-st').inner_text().strip() == '전달됨' for i in range(rr.count())), timeout=15, msg='레일 AI 작업 카드 = 전달됨')
             ok(True, '레일 AI 작업 카드 상태 알약 = 전달됨')
             shot(pa, '11_agent_delivered')
             rr_req = [rr.nth(i) for i in range(rr.count()) if rr.nth(i).locator('.req-st').inner_text().strip() == '전달됨'][0]
             rr_req.locator('.rc-result').click(); time.sleep(0.3)
             ok(doc_state(pa, 's.activeRid') == ev['rid'] and doc_state(pa, 's.tab') == 'ai', '레일 [결과 보기] → AI 작업 탭 결과')
-            # 에이전트가 맡음(start_request, 같은 세션) → 처리 중(맡은 이·시각은 칩 title) → 완료
-            mcp(A['token'], 'start_request', {'doc_id': did, 'request_id': ev['rid']}, session=sse.session)
+            # 에이전트가 맡음(MCP v3 task, 같은 세션) → 처리 중(맡은 이·시각은 칩 title) → 완료
+            mcp(A['token'], 'task', {'doc_id': did, 'request_id': ev['rid']}, session=sse.session)
             wait_until(lambda: card2.locator('.req-st').inner_text().strip() == '처리 중', msg='카드 = 처리 중')
             tt = card2.locator('.req-st').get_attribute('title') or ''
             ok('PyAgent 처리 중' in tt and '까지 맡음' in tt, f"상태 칩 title: {tt}")
@@ -1285,24 +1417,24 @@ def main():
             wait_until(lambda: '처리 중' in pa.locator('.tab-ai .rs-wait').first.inner_text(), msg='결과 창 = 처리 중')
             ok('PyAgent' in pa.locator('.tab-ai .rs-wait').first.inner_text(), '결과 창: 처리 중 · PyAgent')
             # 결과 없이 끝내는 검토는 변경 불필요 사유가 있어야 완료된다(2026-11-05 NO_RESULTS 규칙 — 요약은 '문서 변경 없음: 사유')
-            mcp(A['token'], 'complete_request', {'doc_id': did, 'request_id': ev['rid'], 'summary': '문서 전체를 훑어 고칠 곳이 없음을 확인함(시험)',
-                                                 'no_changes_reason': '문서 전체를 훑어 고칠 곳이 없음을 확인함(시험)'}, session=sse.session)
+            finish(A['token'], did, ev['rid'], session=sse.session, summary='문서 전체를 훑어 고칠 곳이 없음을 확인함(시험)',
+                   no_changes_reason='문서 전체를 훑어 고칠 곳이 없음을 확인함(시험)')
             wait_until(lambda: card2.locator('.req-st').inner_text().strip() == '완료', msg='카드 = 완료')
             ok('고칠 곳이 없음을 확인함' in card2.inner_text(), '완료 → 요약이 카드에')
             shot(pa, '13_agent_done')
             sse.close(); sse = None
-            wait_until(lambda: pill.inner_text().strip() == '○ 연결 안 됨', timeout=15, msg='끊으면 ○')
+            wait_until(lambda: pill_text() == '○ 연결 안 됨', timeout=15, msg='끊으면 ○')
             ok(True, '에이전트 끊기 → ○ 연결 안 됨')
 
             print('[9] 관리자 [기준에 바로 적용] → a 의 반영 충돌 → 최신 반영 → 변경 추적 정리 → 반영', flush=True)
             px = rest(f'/api/docs/{did}/proposals', 'POST', {'type': 'replace', 'ref': 's0/p7', 'find': '맺음말입니다', 'replace': '맺음말이다', 'reason': '끝맺음 통일(시험)'}, token=ADMIN['token'])
             pxid = px['pid']
-            pcx = pa.locator(f'.review-rail .rc-opt[data-pid="{pxid}"]')
+            pcx = pa.locator(f'.office-document:not(.parked) .review-rail .rc-opt[data-pid="{pxid}"]')
             wait_until(lambda: pcx.count() == 1, timeout=20, msg='a 레일에 관리자 제안 카드')
             ok(pcx.locator('.rc-apply').count() == 0 and pcx.locator('.rc-adopt').count() == 1, '편집자(a): [내 수정본에 반영]만')
             ctx_m, pm = context(ADMIN)
             open_doc(pm, did)
-            pmx = pm.locator(f'.review-rail .rc-opt[data-pid="{pxid}"]')
+            pmx = pm.locator(f'.office-document:not(.parked) .review-rail .rc-opt[data-pid="{pxid}"]')
             wait_until(lambda: pmx.count() == 1, timeout=20, msg='관리자 레일에 제안 카드')
             ok(pmx.locator('.rc-apply').count() == 1, '관리자: [기준에 바로 적용] 보임')
             shot(pm, '14_admin_direct')
@@ -1315,9 +1447,8 @@ def main():
             rest(f'/api/docs/{did}/change-requests/{cid2}/reviews', 'POST', {'verdict': 'approve'}, token=B['token'])
             # 셸 상단 '변경 요청 #n · 검토 중' 칩(d.s.activeCid) → 변경 요청 탭 상세
             tab(pa, 'ai')
-            chipb = pa.locator('[data-testid="cr-chip"]')
-            wait_until(lambda: chipb.count() == 1 and f'#{cid2}' in chipb.inner_text(), msg='상단 변경 요청 칩')
-            chipb.click()
+            wait_until(lambda: f'#{cid2}' in (more_text(pa, 'actions', 'cr-chip') or ''), msg='상단 변경 요청 칩')
+            in_more(pa, 'actions', 'cr-chip').click()   # [문서 작업] ▸ 검토 중 칩(누르면 창이 닫힌다)
             det2 = pa.locator(f'.cr-detail[data-cid="{cid2}"]')
             det2.wait_for(timeout=10000)
             ok(doc_state(pa, 's.tab') == 'cr' and doc_state(pa, 's.activeCid') is None, '상단 칩 → 변경 요청 탭 그 상세(activeCid 받음)')
@@ -1340,7 +1471,8 @@ def main():
             ok(True, '반영 막힘 이유: 처리 안 된 변경 추적과 겹침')
             wait_until(lambda: doc_state(pa, 'd.editor.ready && d.editor.source') == 'draft', timeout=30, msg='편집기 = 다시 맞춘 수정본')
             tab(pa, 'change')
-            g7 = pa.locator('.card.chg:has(.ref:text-is("s0/p7"))')
+            # 변경 묶음 카드의 자리 = 사람이 읽는 이름(12-07 placeLabel — 's0/p7' → '문단 8')
+            g7 = pa.locator('.card.chg:has(.ref:text-is("문단 8"))')
             wait_until(lambda: g7.count() == 1, msg='s0/p7 변경 묶음')
             g7.locator('.chg-accept').click()
             wait_until(lambda: not any(c['ref'] == 's0/p7' for c in rest(f'/api/docs/{did}/changes')), msg='s0/p7 변경 수락')
@@ -1415,7 +1547,7 @@ def main():
             wait_until(lambda: doc_state(pa, 's.myCr && s.myCr.status') == 'draft', msg='a 의 내 수정본(초안)')
             pa.set_viewport_size({'width': 880, 'height': 900})
             wait_until(lambda: pa.locator('[data-testid="rail"]').count() == 0, msg='문서 옆 메모 숨음')
-            pa.locator('[data-testid="submit-cr"]').click()
+            in_more(pa, 'actions', 'submit-cr').click()   # [문서 작업] ▸ [검토 요청]
             dlg = pa.locator('.floatwin.cr-submit')
             dlg.wait_for(timeout=10000)
             wait_until(lambda: dlg.locator('.cr-submit-title').input_value() != '', msg='제목 기본값')
@@ -1435,7 +1567,7 @@ def main():
             shot(pa, '18b_submit_kept')
             d2.locator('button:has-text("취소")').click()
             wait_until(lambda: pa.locator('.floatwin.cr-submit').count() == 0 and doc_state(pa, 's.submitForm') is None, msg='취소 → 창·적던 글 지움')
-            pa.locator('[data-testid="submit-cr"]').click()
+            in_more(pa, 'actions', 'submit-cr').click()   # [문서 작업] ▸ [검토 요청]
             dlg = pa.locator('.floatwin.cr-submit')
             dlg.wait_for(timeout=10000)
             wait_until(lambda: dlg.locator('.cr-submit-title').input_value() != '', msg='제목 기본값(다시 열기)')

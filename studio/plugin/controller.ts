@@ -206,7 +206,7 @@ export class CoworkController {
     cmd('ext:cowork.panel', '검토 패널 열기', { type: 'panel' });
     // [hwpx-cowork] 2026-12-03 기관 서식 학습: AI 리본에서 menu-action 'agency-learn' 을 웹 앱에 알린다
     // 2026-12-04 사용자 지시 '매크로의 위치는 AI 탭': 웹 앱이 이 리본 단추 바로 아래에 기관 서식 패널(지정·뼈대·표 꼴·학습·매크로)을 연다 — 도구 메뉴 항목은 뺐다.
-    cmd('ext:cowork.agency-learn', '기관 서식', { type: 'agency-learn' });
+    cmd('ext:cowork.agency-learn', '기관 서식', { type: 'agency-learn' });   // [hwpx-cowork] 2026-12-21 이름을 다시 '기관 서식'(사용자 지시 — 12-20 '기관 서식' 되돌림)
     // AI 리본도 미니 도구 막대와 같은 빠른 요청과 문서별 보내기 설정을 쓴다.
     for (const task of quickTasks(this.presets())) {
       if ('id' in task && (task.id === 'review' || task.id === 'suggest')) {
@@ -1109,26 +1109,33 @@ export class CoworkController {
       // [hwpx-cowork] 2026-12-09 사용자 지시 '기관 서식 오른쪽에 두 기능': [기관 서식 학습] = 대화 탭에 학습 요청 글(/서식학습 의 예시 문구)을 쳐 두고
       // 그 입력 칸으로 포커스, [기관 서식 스타일] = 지정한 기관 서식의 역할 스타일을 바탕글 다음 2·3·4…번째(Ctrl+2·Ctrl+3…)로 옮긴다(없는 것은 넣는다).
       items.push({
+        // [hwpx-cowork] 2026-12-21 사용자 지시: 이름을 다시 '기관 서식'으로(12-20 '기관 서식' 되돌림 — 명령 id·menu-action 은 그대로)
         kind: 'button', id: 'agency-learn-chat', label: '기관 서식 학습', icon: 'aiRequest',
         title: '기관 서식 학습 — 대화 탭에 학습 요청 글을 써 둡니다(지금 문서를 예시로 기관 서식 skill 만들기)',
         disabled: x.canLearn === false,
         onClick: () => emit('agency-learn-chat', {}),
       });
+      // [hwpx-cowork] 2026-12-20 표준서식도 기관 서식 하나(웹이 allowStandard 를 줄 때만 고르기에 보인다) — 역할 스타일 넣기·매크로는 skill 기관 서식에만
+      const standard = assigned === 'standard';
+      const stdInList = x.skills.some((k) => String(k?.id) === 'standard'); const hasStandard = !!x.allowStandard || stdInList;
       items.push({
         kind: 'button', id: 'agency-style-order', label: '기관 서식 스타일', icon: 'manageStyles',
         title: !assigned ? '기관 서식 스타일 — 먼저 이 문서의 기관 서식을 지정하세요'
+          : standard ? '기관 서식 스타일 — 표준서식은 문서에 이미 표준서식 스타일이 있습니다'
           : x.styles === false ? '기관 서식 스타일 — 이 기관 서식에는 역할 스타일이 없습니다'
           : '기관 서식 스타일 — 지정한 기관 서식의 역할 스타일을 바탕글 다음(2번째, Ctrl+2)부터 차례로 둡니다',
-        disabled: !assigned || x.styles === false || !x.writable || !!x.busy,
+        disabled: !assigned || standard || x.styles === false || !x.writable || !!x.busy,
         onClick: () => emit('agency-style-order', { sid: assigned, version: x.version ?? 1 }),
       });
       items.push({
         kind: 'select', id: 'agency-skill', label: '이 문서의 기관 서식', value: assigned, disabled: !x.canAssign || !!x.busy,
-        title: x.canAssign ? '이 문서의 기관 서식 — 고르는 즉시 저장합니다' : '문서를 고칠 수 있는 사람만 바꿀 수 있습니다',
-        options: [{ value: '', label: '기관 서식 없음' }, ...x.skills.map((k) => ({ value: String(k.id), label: String(k.name) }))],
+        title: x.canAssign ? '이 문서의 기관 서식 — 고르는 즉시 저장합니다(AI 요청 때 skill 로 함께 보냅니다)' : '문서를 고칠 수 있는 사람만 바꿀 수 있습니다',
+        // 웹(app.js agencyRibbonState)은 표준서식을 skills 맨 앞 { id: 'standard' } 로 넘긴다 — allowStandard 만 줄 때는 여기서 넣는다(두 번 넣지 않음)
+        options: [{ value: '', label: hasStandard ? '지정 안 함' : '기관 서식 없음' }, ...(x.allowStandard && !stdInList ? [{ value: 'standard', label: '표준서식' }] : []),
+          ...x.skills.map((k) => ({ value: String(k.id), label: String(k.name) }))],
         onChange: (v: string) => emit('agency-assign', { sid: v || null }),
       });
-      const macros = assigned && Array.isArray(x.macros) ? x.macros : [];
+      const macros = assigned && !standard && Array.isArray(x.macros) ? x.macros : [];
       const shown = macros.slice(0, AGENCY_RIBBON_MAX);
       for (const m of shown) {
         const hint = m.kind === 'table_look' ? '본문 표를 선택한 뒤 누르세요'
@@ -1744,6 +1751,8 @@ export interface AgencyRibbonState {
   canLearn?: boolean;
   /** 2026-12-09 지정한 기관 서식에 역할 스타일이 있나 — false 면 [기관 서식 스타일]을 끈다(모르면 켠다) */
   styles?: boolean;
+  /** 2026-12-20 고르기에 '표준서식'(value 'standard')을 둔다 — 웹이 서버의 표준서식 기관 서식(features.formatBundle)을 알 때만 */
+  allowStandard?: boolean;
 }
 /** 리본에 바로 보이는 매크로 단추 수(나머지는 [더 보기] → 기관 서식 패널) */
 const AGENCY_RIBBON_MAX = 6;

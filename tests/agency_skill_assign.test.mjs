@@ -147,7 +147,8 @@ test('임시 서버: 대화에서 고른 기관 서식 → format·할 일 → s
   const rid = turn.thread.turns.at(-1).rid;
   const brief = await m.task(J.id, rid);
   assert.match(brief.format, /^빈 문서/, `빈 문서 — ${brief.format}`);
-  assert.match(brief.todo, /\{op:'skill_assign', skill:'가상A 서식'\}/);
+  // [hwpx-cowork] 2026-12-21 고른 skill 은 id 로 안내(검토 — 이름으로 안내하면 같은 이름으로 다시 배운 「이름 (2)」 가 지정됐다)
+  assert.ok(brief.todo.includes(`{op:'skill_assign', skill:'${skA.id}'}`), brief.todo.slice(0, 300));
   assert.doesNotMatch(brief.todo, /표준서식 문서 —|기본은 표준서식/, '고른 기관 서식이 있으면 표준서식 줄은 없다');
 
   const as = await m.edit(J.id, [{ op: 'skill_assign', skill: '가상A 서식' }], { rid, attempt: 1 });
@@ -192,7 +193,7 @@ test('임시 서버: 대화에서 고른 기관 서식 → format·할 일 → s
   const rid2 = turn2.thread.turns.at(-1).rid;
   const brief3 = await m.task(J.id, rid2);
   assert.equal(brief3.format, '기관 서식 「가상A 서식」');
-  assert.match(brief3.todo, /고른 기관 서식 skill 「다른 기관」 — 이 문서는 기관 서식 「가상A 서식」/);
+  assert.match(brief3.todo, /고른 기관 서식 skill 「다른 기관」\(k[0-9a-f]+\) — 이 문서는 기관 서식 「가상A 서식」/);
   const atts = await A(`${D}/attachments`);
   const aidB = String((Array.isArray(atts) ? atts : atts.attachments).filter((a) => /\.skill$/.test(a.name)).find((a) => String(a.aid) !== String(aidA)).aid);
   const keep = await m.edit(J.id, [{ op: 'styles', import: { attachment_id: aidB, resource: 'agency/example.hwpx', only: ['공통 제목'] }, apply_now: true }], { rid: rid2, attempt: 1 });
