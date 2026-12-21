@@ -11,10 +11,11 @@
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
+| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[최신 ZIP `HwpxCowork-macOS-<판>-<날짜>.zip`](https://github.com/nagmint12/hwpxcowork/releases/latest)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[최신 APK `HwpxCowork-Android-<판>-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/latest)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장, PDF를 HWPX로 바꾸기 |
 
-### (1) 설치
+### (1) Windows 설치
 
 1. 받은 설치 파일을 실행합니다. 관리자 권한은 필요 없습니다.
 2. **Windows의 PC 보호** 창이 뜨면 [**추가 정보**] → [**실행**]을 누릅니다(설치 파일에 아직 코드 서명이 없습니다).
@@ -32,6 +33,16 @@
 > 회사·학교에서 관리하는 PC는 이 설정을 바꿀 수 없을 수 있습니다. 그때는 웹에서 열어 쓰세요.
 
 0.7.2부터는 앱이 GitHub 릴리스에서 바뀐 파일만 받아 업데이트합니다. 켤 때 조용히 받아 두고 알림으로 알려 드리며, 다음에 켤 때 적용됩니다(**도움말 → 업데이트 확인…**). 앱 본체가 바뀐 판과 0.7.1 이전 판에서는 새 설치 파일을 다시 실행합니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
+
+### (2) Mac 설치(시험판)
+
+1. 받은 ZIP을 두 번 눌러 풀고, **Hwpx Cowork.app**을 [**응용 프로그램**] 폴더로 옮깁니다.
+2. 처음 열 때는 앱을 **Control-클릭**(또는 오른쪽 클릭) → [**열기**] → 확인 창에서 [**열기**]를 누릅니다(Apple 공증을 받지 않은 앱이라 첫 실행만 이렇게 엽니다). macOS 15부터는 한 번 열려다 막힌 뒤 **시스템 설정 → 개인정보 보호 및 보안** → [**그래도 열기**]를 누릅니다.
+3. 처음 실행할 때 Windows 앱과 같이 사용 방식(혼자 쓰기·여러 사람과 함께 쓰기·AI 실행기만)을 고릅니다.
+
+- AI 실행기는 macOS 12에서 Codex·Gemini CLI, macOS 13 이상에서 Claude Code·Antigravity까지 쓸 수 있습니다.
+- Windows 앱과 달리 Excel 편집, [**외부 접속 열기**], 자동 업데이트가 없습니다. 새 판은 새 ZIP을 받아 앱을 바꿉니다(설정·문서 기록은 남습니다).
+- 실제 Mac에서 충분히 확인하지 못한 시험판입니다. 문제가 있으면 [Issues](https://github.com/nagmint12/hwpxcowork/issues)로 알려 주세요.
 
 ## 2. 데모
 
