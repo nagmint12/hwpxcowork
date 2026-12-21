@@ -2720,12 +2720,44 @@ fn right_leader_number_origin(
 /// A left automatic tab fixes the label's end position. Distribution belongs
 /// to text after that anchor, including when character styles split the label.
 fn fixed_auto_tab_prefix_by_run(line: &ComposedLine) -> Vec<usize> {
-    let mut remaining = line
+    fixed_tab_prefix_by_run(line, false)
+}
+
+/// [hwpx-cowork] 2026-12-21 나눔 정렬(Split, HWPX `DISTRIBUTE_SPACE`) 줄에 탭이 있으면 한/글 2022 는 **마지막 탭까지**의 글(앞 제목의
+/// 낱말 공백 포함)을 자연 폭에 두고, 남는 폭을 마지막 탭 뒤 공백에만 나눈다 — 차례 줄 `제목<오른쪽 탭(점선)><탭> 쪽` 의 쪽 번호가
+/// 본문 오른쪽 끝에 붙고 제목 공백은 벌어지지 않는다(사용자 문서 차례 쪽, 숨은 한/글 PDF 글자 기준점 실측: `I. 서론` 의 `서` x 97.9px ·
+/// 번호 끝 = 본문 오른쪽 끝 718px; 종전 엔진은 제목 공백을 +37.7px 벌리고 번호를 633px 에 두었다).
+fn fixed_last_tab_prefix_by_run(line: &ComposedLine) -> Vec<usize> {
+    fixed_tab_prefix_by_run(line, true)
+}
+
+/// [hwpx-cowork] 2026-12-21 나눔 정렬 줄의 마지막 탭이 저장 폭 있는 명시적 왼쪽 인라인 탭(`<hp:tab type="1" width>0>`)이면 그 뒤 쪽 번호를
+/// 점선 오른쪽 탭 정지점에 당기지 않는다 — 한/글 2022 는 저장 폭만큼 전진한 뒤 쪽 번호를 흐름에 두고, 남는 폭을 그 앞 공백에 나눠
+/// 번호 끝을 본문 오른쪽 끝에 붙인다(차례 줄 `제목<오른쪽 점선 탭><왼쪽 탭 1480> 1`, 숨은 한/글 PDF 실측 — 위 `fixed_last_tab_prefix_by_run`).
+fn split_last_tab_is_stored_left(alignment: Alignment, text: &str, inline_tabs: &[[u16; 7]]) -> bool {
+    if alignment != Alignment::Split {
+        return false;
+    }
+    let tabs = text.chars().filter(|c| *c == '\t').count();
+    tabs > 0
+        && inline_tabs.get(tabs - 1).is_some_and(|ext| {
+            !crate::model::paragraph::tab_ext_is_placeholder(ext)
+                && ext[0] > 0
+                && ((ext[2] >> 8) & 0xFF) == 1
+        })
+}
+
+fn fixed_tab_prefix_by_run(line: &ComposedLine, last: bool) -> Vec<usize> {
+    let chars = line
         .runs
         .iter()
-        .flat_map(|run| effective_text_for_metrics(run).chars())
-        .position(|c| c == '\t')
-        .map_or(0, |index| index + 1);
+        .flat_map(|run| effective_text_for_metrics(run).chars());
+    let anchor = if last {
+        chars.enumerate().filter(|(_, c)| *c == '\t').last().map(|(i, _)| i)
+    } else {
+        chars.enumerate().find(|(_, c)| *c == '\t').map(|(i, _)| i)
+    };
+    let mut remaining = anchor.map_or(0, |index| index + 1);
     line.runs
         .iter()
         .map(|run| {
@@ -3065,9 +3097,15 @@ fn compute_line_extra_spacing_with_dash_plan(
         // 후행 공백 폭 계산
         let trailing_width = measured.trailing_width;
         if interior_spaces > 0 {
+            // [hwpx-cowork] 2026-12-21 접두(나눔 정렬 + 탭 줄의 마지막 탭까지)는 탭을 품는다 — `total_char_count` 처럼 탭은 세지 않는다
+            // (세면 `제목<탭><탭> 1` 의 공백 한 칸 줄이 분배 글자 0 으로 빠져 쪽 번호가 오른쪽 끝에 닿지 않았다). 문단 앞 공백만인 접두는 값이 같다.
+            let prefix_glyphs = all_chars[..leading_space_plan.leading_spaces.min(all_chars.len())]
+                .iter()
+                .filter(|c| **c != '\t')
+                .count();
             let spacing_char_count = total_char_count
-                - leading_space_plan.leading_spaces
-                - leading_space_plan.field_char_count();
+                .saturating_sub(prefix_glyphs)
+                .saturating_sub(leading_space_plan.field_char_count());
             if spacing_char_count == 0 {
                 return (0.0, 0.0, 0.0);
             }
@@ -8830,7 +8868,21 @@ impl LayoutEngine {
             } else {
                 Some(comp_line.char_start)
             };
+            // [hwpx-cowork] 2026-12-21 나눔 정렬 + 탭 줄은 마지막 탭까지 자연 폭 접두 런(`fixed_last_tab_prefix_by_run` 근거).
+            let split_tab_prefix = if needs_justify && has_tabs && alignment == Alignment::Split {
+                comp_line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.text.chars())
+                    .enumerate()
+                    .filter(|(_, c)| *c == '\t')
+                    .last()
+                    .map_or(0, |(index, _)| index + 1)
+            } else {
+                0
+            };
             let mut leading_space_plan = LeadingSpacePlan::new(comp_line, first_inline_pos)
+                .with_fixed_prefix(split_tab_prefix)
                 .with_inline_objects(&line_tac_offsets_for_width)
                 .with_body_fields(para.map_or(&[], |p| p.layout_field_values.as_slice()));
             let trailing_space_limit = trailing_space_limit_after_last_inline_object(
@@ -8973,6 +9025,8 @@ impl LayoutEngine {
                     .is_some_and(|style| style.auto_tab_left && style.indent < 0.0)
             {
                 fixed_auto_tab_prefix_by_run(&leading_space_plan.line)
+            } else if needs_justify_spacing && has_tabs && alignment == Alignment::Split {
+                fixed_last_tab_prefix_by_run(&leading_space_plan.line)
             } else if needs_justify_spacing && !is_hancom_company_pua_logo_line {
                 // Both measurement and emitted advances stop indentation at
                 // the same visible owner, including a note marker outside
@@ -10268,6 +10322,8 @@ impl LayoutEngine {
             mut pending_right_leader_digit_render,
             mut current_line_reserved_tac_picture_height,
         } = st;
+        let mut split_digit_blank_spaces = 0usize;
+        let mut split_digit_shift = 0.0f64;
         // 글자·참조 번호·글자 배경은 최종 글줄 원점을 소비한다.
         // 상태의 y는 개체 배치와 문단 흐름의 원점이므로 그대로 돌려준다.
         let text_y = line_node.bbox.y;
@@ -10414,6 +10470,7 @@ impl LayoutEngine {
             if pending_right_leader_digit_render {
                 if run.text.trim().is_empty() {
                     pending_right_leader_digit_render = true;
+                    split_digit_blank_spaces += run.text.chars().filter(|c| *c == ' ').count();
                 } else {
                     if run.text.trim().chars().all(|ch| ch.is_ascii_digit()) {
                         if let Some(target) = super::leader_tab::right_aligned_target(
@@ -10427,9 +10484,17 @@ impl LayoutEngine {
                                 styles,
                             );
                             x = col_area.x + target - digit_w;
+                            // [hwpx-cowork] 2026-12-21 나눔 정렬 줄은 오른쪽 탭 정렬을 자연 폭으로 마친 뒤 남는 폭을 탭 뒤 공백에 나눈다 —
+                            // 앞 공백 런이 받은 낱말 여분만큼 번호도 오른쪽으로(차례 줄 `제목<오른쪽 점선 탭> 19` 의 번호 끝 = 본문 오른쪽 끝,
+                            // 숨은 한/글 PDF 실측 — `fixed_last_tab_prefix_by_run`). 줄 폭 어림(`estimate_line_run_widths`)은 자연 폭 그대로.
+                            // 아래 교차 런 탭 정렬이 x 를 다시 정하므로 그 뒤에 더한다.
+                            if alignment == Alignment::Split {
+                                split_digit_shift = extra_word_sp * split_digit_blank_spaces as f64;
+                            }
                             resolved_tab_block = true;
                         }
                     }
+                    split_digit_blank_spaces = 0;
                     pending_right_leader_digit_render = false;
                 }
             }
@@ -10471,6 +10536,9 @@ impl LayoutEngine {
                     x = col_area.x + pending.block_start(next_w);
                     resolved_tab_block = true;
                 } // end else (non-blank run)
+            }
+            if resolved_tab_block {
+                x += std::mem::take(&mut split_digit_shift);
             }
             text_style.cell_squeeze_overlap = composed.cell_line_wrap_squeeze && extra_char_sp < 0.0;
             // 명시적 cross-run 탭과 숫자 리더 fallback이 확정한 같은 끝을 소비한다.
@@ -10760,6 +10828,7 @@ impl LayoutEngine {
                 && tab_stops
                     .iter()
                     .any(|tab| tab.tab_type == 1 && tab.fill_type != 0)
+                && !split_last_tab_is_stored_left(alignment, &run.text, &text_style.inline_tabs)
             {
                 pending_right_leader_digit_render = true;
             }
@@ -12507,6 +12576,11 @@ impl LayoutEngine {
         let mut est_x = est_x_init;
         let mut pending_right_tab_est: Option<PendingTab> = None;
         let mut pending_right_leader_digit_est = false;
+        // [hwpx-cowork] 2026-12-21 방출과 같은 판정 — `split_last_tab_is_stored_left`.
+        let est_alignment = styles
+            .para_styles
+            .get(composed.para_style_id as usize)
+            .map_or(Alignment::Justify, |style| style.alignment);
         let mut run_char_pos_est = comp_line.char_start;
         let mut included_tac_width_in_est = 0.0f64;
         // cross-run 탭 감지용 inline_tabs(composed.tab_extended) 커서 — Task #290
@@ -12760,6 +12834,7 @@ impl LayoutEngine {
                 && tab_stops
                     .iter()
                     .any(|tab| tab.tab_type == 1 && tab.fill_type != 0)
+                && !split_last_tab_is_stored_left(est_alignment, &run.text, &ts.inline_tabs)
             {
                 pending_right_leader_digit_est = true;
             }

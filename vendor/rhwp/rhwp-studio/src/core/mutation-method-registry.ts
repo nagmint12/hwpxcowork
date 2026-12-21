@@ -102,6 +102,11 @@ export const MUTATING_METHODS: readonly string[] = [
   'insertEquationByPath', 'setEquationPropertiesByPath', // [hwpx-cowork] 2026-12-03 표 칸·글상자 자리 수식
   // lineseg 재계산 (#177 — 저장 lineseg 를 실제로 변경)
   'reflowLinesegs',
+  // [hwpx-cowork] 2026-12-21 분류 보충(가드 점검) — 조판 부호 틈(codeGap) 자리의 넣기·나누기·지우기·붙여넣기(한/글 2022 캐럿 축 — 모두 command.ts 의 Command 또는 executeOperation snapshot 안)
+  'splitParagraphAtCodeGap', 'insertTextAtCodeGap', 'deleteRangeAtCodeGaps', 'deleteRangeAtCodeGapsByPath', 'deleteRangeAcrossAtCodeGaps', 'pasteInternalAtCodeGap',
+  'tryDeleteWholeBodySelection', // [hwpx-cowork] 본문 전체 선택 지우기의 빠른 길(DeleteSelectionCommand 안)
+  'deleteCellTableControlByPath', // [hwpx-cowork] 칸·글상자 안 표 지우기(조판 부호 지우기 — executeOperation snapshot 안)
+  'insertPictureAtCaret', 'pasteClipboardWithPage', // [hwpx-cowork] 브리지 도우미 — 캐럿 자리 그림 넣기 · 용지 포함 붙여넣기(둘 다 executeOperation snapshot 안)
 ];
 
 /**
@@ -156,4 +161,24 @@ export const EXCLUDED_NON_DOCUMENT: readonly string[] = [
   'getCellCharPropertiesAtByPath', 'getCharShapeRunsInCellByPath',
   // [hwpx-cowork] 2026-12-16 스타일 조회 — 이미 낸 스타일 범위 서식(이력은 그 명령이 가짐)을 그 문단에 먼저 펼치느라 `&mut self`.
   'getStyleAt',
+  // [hwpx-cowork] 2026-12-21 분류 보충(가드 점검) — 아래는 `&mut self` 내보내기지만 사용자 편집이 아니다.
+  // ① 조회·그리기·적중 — 본문은 읽기뿐. `&mut` 는 이미 이력에 기록된 범위 서식 명령을 그 쪽·문단에 먼저 펼치거나
+  //    (prepare_format_page·resolve_body_format_at — getStyleAt 과 같은 취급) 칸 줄 배치를 미리 재느라(prepare_cell_geometry_*).
+  'getCharPropertiesAt', 'getParaPropertiesAt', 'getCharShapeRuns', 'hitTest',
+  'getCursorRectInCell', 'getCursorRectByPath', 'getCursorRectByPathNear', 'getLineInfoInCell',
+  'getPageControlLayout', 'getPageLayerTree',
+  'renderPageSvg', 'renderPageSvgWithProfile', 'renderPageToCanvas', 'renderPageToCanvasFiltered',
+  // ② 저장(내보내기) — 문서는 읽기만. `&mut` 는 저장 전에 미뤄 둔 뒤쪽 조판을 마무리하느라(finish_interactive_layout_for_export — 파생 상태).
+  'beginHwpxSave', 'exportHwpx', 'exportHwpxWithReport', 'exportHwpxWithPassword', 'exportHwpxWithPasswordAndReport',
+  'exportHwp', 'exportHwpWithReport', 'exportHwpWithPassword', 'exportHwpWithPasswordAndReport', 'exportHwpVerify', 'exportHml',
+  // ③ 내부 클립보드·서식 복사 적재 — 위 copySelection 과 같은 취급(문서는 읽기만, 미완 범위 서식을 먼저 펼침).
+  'copyCodeGap', 'copySelectionAtCodeGaps', 'copySelectionAcrossAtCodeGaps', 'copySelectionInCellAtCodeGaps',
+  'exportSelectionHtml', 'exportFormatBrush', 'getFormatBrushInfo',
+  // ④ 되돌리기 저장소 적재 — saveSnapshot 과 같은 취급(문서 사본·표 조각을 저장소에 담을 뿐 IR 비변경).
+  'saveRedoSnapshot', 'savePageBreakUndo', 'saveInsertRowUndo', 'saveTableRowUndo', 'saveTableColumnUndo',
+  'saveTableCellsUndo', 'saveTableAttrsUndo', 'saveTableWidthUndo',
+  'capturePageHide', // 감추기 저널 capture — 위 capture* 와 같은 취급(문단 사본만, 미완 서식을 먼저 펼침). 짝 swapPageHide 는 MUTATING
+  // ⑤ 이력 단일 경로 — restoreSnapshot·restoreDeleteFragment 와 같은 취급: 표 기준점 되살리기는 command.ts 의
+  //    표 기준점 옮기기 Command 의 execute(redo)·undo 에서만 부른다. 그 밖의 히스토리 밖 직접 호출 금지.
+  'restoreTableAnchor',
 ];

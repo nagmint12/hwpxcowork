@@ -79,6 +79,57 @@ impl<'a> LeadingSpacePlan<'a> {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-21 줄 앞 `count` 글자를 자연 폭 접두 런으로 뗀다(문단 앞 공백과 같은 길 — 배분 여분을 받지 않는다).
+    /// 나눔 정렬 줄의 마지막 탭까지를 고정할 때 쓴다(`paragraph_layout.rs fixed_last_tab_prefix_by_run` 의 근거).
+    pub fn with_fixed_prefix(self, count: usize) -> Self {
+        if count <= self.leading_spaces || !self.body_field_runs.is_empty() {
+            return self;
+        }
+        let source = self.line.into_owned();
+        let mut prepared = source.clone();
+        prepared.runs.clear();
+        let mut remaining = count;
+        let mut natural_prefix_runs = 0;
+        for run in &source.runs {
+            if remaining == 0 {
+                prepared.runs.push(run.clone());
+                continue;
+            }
+            let take = remaining.min(run.text.chars().count());
+            let split_byte = run
+                .text
+                .char_indices()
+                .nth(take)
+                .map_or(run.text.len(), |(byte, _)| byte);
+            if split_byte == run.text.len() {
+                prepared.runs.push(run.clone());
+            } else {
+                let mut prefix = run.clone();
+                prefix.text.truncate(split_byte);
+                prefix.display_text = run.display_for_model_range(0, take);
+                prepared.runs.push(prefix);
+                let mut rest = run.clone();
+                rest.text = run.text[split_byte..].to_owned();
+                rest.display_text = run.display_for_model_range(take, run.source_scalar_count());
+                prepared.runs.push(rest);
+            }
+            natural_prefix_runs += 1;
+            remaining -= take;
+        }
+        // 배분 계산(`spacing_chars`)은 표시 글자로 센다 — 접두 길이도 같은 축으로 둔다(원문 글자 수와 다를 수 있다).
+        let shown = prepared.runs[..natural_prefix_runs]
+            .iter()
+            .map(|run| effective_text_for_metrics(run).chars().count())
+            .sum();
+        Self {
+            line: Cow::Owned(prepared),
+            leading_spaces: shown,
+            natural_prefix_runs,
+            body_field_runs: Vec::new(),
+            terminal_inline_object: self.terminal_inline_object,
+        }
+    }
+
     /// 마지막 가시 글자 다음에 실제 개체가 있으면 그 사이 자간도 소비한다.
     pub fn with_inline_objects(mut self, offsets: &[(usize, f64, usize)]) -> Self {
         let text_end = self.line.char_start

@@ -1317,7 +1317,10 @@ export class DeleteSelectionCommand implements EditCommand {
     if (isCell(start) || isCell(end) || start.cellPath?.length || end.cellPath?.length) {
       const startPath = cellPathForEdit(start);
       const endPath = cellPathForEdit(end);
-      const sameCell = start.parentParaIndex === end.parentParaIndex
+      // [hwpx-cowork] 2026-12-21 구역 번호도 견준다 — 문단·경로 번호만 보면 다른 구역의 같은 번호 칸이 같은 칸으로 통과해
+      // 시작 칸 글을 끝 칸 오프셋까지 지웠다(cell-target-issue8102 — 저장·변경 전 거절).
+      const sameCell = start.sectionIndex === end.sectionIndex
+        && start.parentParaIndex === end.parentParaIndex
         && startPath.length === endPath.length
         && startPath.every((entry, i) => entry.controlIndex === endPath[i].controlIndex
           && entry.cellIndex === endPath[i].cellIndex
