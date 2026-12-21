@@ -30,6 +30,8 @@ const debug = `export const withAiDebug=(_,fn)=>fn(); export const debugRecord=(
   export const currentAiDebug=()=>null; export const debugHttpResponse=r=>r; export const connectDebugTransport=(s,t)=>s.connect(t); export const debugStream=()=>null;`;
 export async function buildWorker(output) {
   await build({ entryPoints: [path.join(browser, 'service.js')], outfile: output, bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true,
+    // 2026-12-21: 한국어 글을 \uXXXX 대신 UTF-8 그대로(글자마다 6 → 3바이트 — 묶음 약 0.5MB 줄어듦). 서비스 워커 스크립트는 늘 UTF-8 로 읽힌다
+    charset: 'utf8',
     legalComments: 'eof', inject: [path.join(browser, 'platform.js')], define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'personal-browser', setup(b) {
       b.onResolve({ filter: /.*/ }, args => {
@@ -101,4 +103,8 @@ export const resvgClass = () => resvg();
         return { contents: contents.replaceAll('import.meta.url', JSON.stringify('file:///project/' + relative)), resolveDir: path.dirname(args.path), loader: 'js' };
       });
     } }] });
+  // 2026-12-21: Chrome 시크릿 창(디스크 대신 메모리 캐시)은 6.25MiB 넘는 항목을 담지 못해 서비스 워커 등록이 'Failed to access storage' 로 실패한다
+  // (0.8.9 첫 빌드 6,609,102 B — 시크릿 창·Pages 워크플로의 글꼴 확인에서 앱이 열리지 않았다). 6MiB 를 넘으면 빌드를 멈춘다 — 묶음에서 뺄 것을 찾는다
+  const bytes = fs.statSync(output).size;
+  if (bytes > 6 * 1024 * 1024) throw new Error(`서비스 워커 묶음이 너무 큽니다: ${bytes} B (6MiB 넘음 — Chrome 시크릿 창에서 등록 실패)`);
 }
