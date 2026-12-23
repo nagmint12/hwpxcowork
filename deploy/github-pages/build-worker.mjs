@@ -52,7 +52,7 @@ const debug = `export const withAiDebug=(_,fn)=>fn(); export const debugRecord=(
   export const createAiDebug=()=>({record(){},directory:null}); export const createDebugStdioTransport=(C,o)=>new C(o);`;
 
 const once = (text, from, to, where) => { if (text.split(from).length !== 2) throw Error(`${where}: 바꿀 자리가 하나가 아닙니다 — ${String(from).slice(0, 80)}`); return text.replace(from, () => to); };
-const ENTRY_LINE = 'if (!isMainThread && workerData?.kind === WORKER_KIND) await runWorker();';
+const ENTRY_LINE = 'if (!isMainThread && workerData?.kind === WORKER_KIND) void runWorker();';
 
 /** worker_threads 로 돌던 파일을 같은 스레드에서 부르는 함수로: 정적 import 는 위에 두고 나머지 몸통을 run(parentPort, workerData) 안에 넣는다 */
 function inProcess(contents, relative) {

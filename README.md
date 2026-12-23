@@ -12,7 +12,7 @@
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.0 ZIP `HwpxCowork-macOS-0.9.0-20261223.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/android-mac-app-0.9.0-20261223)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[0.9.0 APK `HwpxCowork-Android-0.9.0-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/android-mac-app-0.9.0-20261223)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Android 휴대폰(64비트 ARM) | **[0.9.1 APK `HwpxCowork-Android-0.9.1-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.9.1-20261223)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex 연결([방법](#웹-편집기에서-연결하기)) |
 
 ### (1) Windows 설치
@@ -32,7 +32,7 @@
 >
 > 회사·학교에서 관리하는 PC는 이 설정을 바꿀 수 없을 수 있습니다. 그때는 웹에서 열어 쓰세요.
 
-0.7.2부터는 앱이 GitHub 릴리스에서 바뀐 파일만 받아 업데이트합니다. 켤 때 조용히 받아 두고 알림으로 알려 드리며, 다음에 켤 때 적용됩니다(**도움말 → 업데이트 확인…**). 앱 본체가 바뀐 판과 0.7.1 이전 판에서는 새 설치 파일을 다시 실행합니다. **0.9.0은 앱 본체가 바뀐 판이라 설치 파일로 업데이트합니다.** 쓰던 앱을 지우지 않고 실행하면 문서와 설정이 남습니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
+0.7.2부터는 앱이 GitHub 릴리스에서 바뀐 파일만 받아 업데이트합니다. 켤 때 조용히 받아 두고 알림으로 알려 드리며, 다음에 켤 때 적용됩니다(**도움말 → 업데이트 확인…**). 앱 본체가 바뀐 판과 0.7.1 이전 판에서는 새 설치 파일을 다시 실행합니다. **0.9.0은 앱 본체가 바뀐 판이라, 0.8.10 이전 판에서는 최신 설치 파일로 업데이트합니다. 0.9.0에서 0.9.1로는 앱이 알아서 업데이트합니다.** 쓰던 앱을 지우지 않고 실행하면 문서와 설정이 남습니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
 
 ### (2) Mac 설치(시험판)
 

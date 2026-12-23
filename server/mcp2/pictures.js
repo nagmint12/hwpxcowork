@@ -370,4 +370,5 @@ async function runWorker() {
   }
 }
 
-if (!isMainThread && workerData?.kind === WORKER_KIND) await runWorker();
+// [2026-12-23] 최상위 await 를 쓰지 않는다: 답을 받은 쪽이 바로 terminate() 하는 순간 모듈 평가가 끝나면 Node 24 가 통째로 죽는다(V8 "Check failed: (location_) != nullptr" — 앱 묶음에서 그림 25장에 거의 늘 재현, server/figure-svg-worker.js — 이 꼴로 바꾼 뒤 360장에 0번)
+if (!isMainThread && workerData?.kind === WORKER_KIND) void runWorker();

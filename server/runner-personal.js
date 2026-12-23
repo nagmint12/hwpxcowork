@@ -50,6 +50,7 @@ export async function claudePersonalPlugin({ env = process.env, skills = false, 
       let list; try { list = fs.readdirSync(dir).sort(); } catch { return; }
       for (const n of list) {
         if (['node_modules', '.git'].includes(n)) continue; const p = path.join(dir, n); const r = `${rel}/${n}`; let s; try { s = fs.statSync(p); } catch { continue; }
+        if (s.isDirectory() && n.startsWith('.') && !rel.includes('/')) continue;   // [2026-12-23] skills/.trash 같은 숨은 폴더는 스킬이 아니다(지운 스킬 48MB 를 요청마다 살피고 베꼈다)
         if (s.isDirectory()) walk(p, r, [...seen, real]); else if (s.isFile()) { bytes += s.size; files.push([p, r]); h.update(`${r}\0${s.size}\0${Math.round(s.mtimeMs)}\n`); }
         if (bytes > MAX_BYTES || files.length > MAX_FILES) throw Object.assign(new Error('개인 스킬 폴더가 너무 큽니다(300MB·2만 개까지)'), { shown: true });
       }

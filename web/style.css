@@ -289,7 +289,7 @@ tr.doc:hover { background: var(--surface-muted, #f5f8fc); cursor: pointer; }
 .card.req .req-by { font-size: 9pt; white-space: nowrap; }
 .card.req .quote { font-size: 9pt; margin: 1px 0 2px; overflow-wrap: anywhere; }
 .card.req .sum { display: flex; align-items: flex-start; gap: 4px; margin: 3px 0; font-size: 9.75pt; }
-.card.req .sum .pre { flex: 1; }
+.card.req .sum .pre { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .card.req .actions { margin-top: 5px; gap: 5px; }
 .card.req .actions button.icon { padding: 1px 3px; }
 .card.req .instr-hidden { font-size: 8.625pt; }

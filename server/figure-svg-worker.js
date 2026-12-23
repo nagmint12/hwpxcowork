@@ -9,7 +9,8 @@ const require = createRequire(import.meta.url);
 const MAX_SIDE = 6000;    // PNG 한 변 최대 픽셀
 const MAX_PIXELS = 24e6;  // PNG 전체 픽셀
 
-try {
+// [2026-12-23] 최상위 await 를 쓰지 않는다: 답을 받은 쪽이 바로 terminate() 하는 순간 모듈 평가가 끝나면 Node 24 가 통째로 죽는다(V8 "Check failed: (location_) != nullptr" — 앱 묶음에서 그림 25장에 거의 늘 재현, 이 꼴로 바꾼 뒤 360장에 0번)
+(async () => { try {
   // dpi = PNG 해상도(보이는 폭 기준) — 문서에 넣을 그림은 300, 미리보기(preview_figure)는 낮게
   const { svg, widthMm = null, maxWidthMm = 300, dpi = 300, fonts = [] } = workerData;
   const DPI = Math.max(48, Math.min(300, Number(dpi) || 300));
@@ -33,4 +34,4 @@ try {
   image.free(); resvg.free();
 } catch (e) {
   parentPort.postMessage({ ok: false, code: e?.code || 'BAD_SVG', message: String(e?.message || e) });
-}
+} })();

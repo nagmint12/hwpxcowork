@@ -38,7 +38,8 @@ function scaleDown(bytes, maxBytes) {
   return null;
 }
 
-try {
+// [2026-12-23] 최상위 await 를 쓰지 않는다: 답을 받은 쪽이 바로 terminate() 하는 순간 모듈 평가가 끝나면 Node 24 가 통째로 죽는다(V8 "Check failed: (location_) != nullptr" — 앱 묶음에서 그림 25장에 거의 늘 재현, 이 꼴로 바꾼 뒤 360장에 0번)
+(async () => { try {
   const { jobs = [], maxBytes } = workerData;
   let ready = false;
   for (const job of jobs) {
@@ -56,4 +57,4 @@ try {
   parentPort.postMessage({ done: true });
 } catch (e) {
   parentPort.postMessage({ done: true, error: String(e?.message || e) });
-}
+} })();
