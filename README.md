@@ -50,7 +50,7 @@
 
 ### (1) AI 반영
 
-<img src="docs/assets/readme-ai-apply.webp" width="100%" alt="예시 문서에서 AI 제안의 [남은 3건 반영]을 누르자 빈 문서에 본문이 반영 모션과 함께 채워지는 화면">
+<img src="docs/assets/readme-ai-apply.webp" width="100%" alt="소개 논문 예시에서 AI 제안의 [남은 1건 반영]을 누르자 4.4 기관 서식 쪽의 제목과 본문, 그림이 반영 모션과 함께 채워지는 화면">
 
 AI에게 요청하고 받은 제안을 [**반영**]하여 바로 본문에 적용 가능합니다. 
 이는 내 구독 AI로 검토가 가능하며 AI에게 맡기면 제안과 메모가 돌아오고, 반영과 거절은 사람이 정합니다. Codex(ChatGPT 구독)나 Claude Code(Claude 구독)를 연결하므로 API 키나 별도 요금이 필요 없습니다.
