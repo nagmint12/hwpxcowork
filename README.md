@@ -11,8 +11,8 @@
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
-| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.8.10 ZIP `HwpxCowork-macOS-0.8.10-20261221.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[0.8.10 APK `HwpxCowork-Android-0.8.10-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.9.0 ZIP `HwpxCowork-macOS-0.9.0-20261223.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/android-mac-app-0.9.0-20261223)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
+| Android 휴대폰(64비트 ARM) | **[0.9.0 APK `HwpxCowork-Android-0.9.0-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/android-mac-app-0.9.0-20261223)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex 연결([방법](#웹-편집기에서-연결하기)) |
 
 ### (1) Windows 설치
