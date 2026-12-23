@@ -57,6 +57,18 @@ AI에게 요청하고 받은 제안을 [**반영**]하여 바로 본문에 적�
 
 AI는 파일마다 앞 대화를 이어 가고, 만든 코드와 자료를 내 PC의 작업 폴더에 남깁니다. 모르는 내용을 첨부에서만 찾을지, 웹에서 찾을지, 비워 둘지도 요청할 때 고릅니다. 비워 둔 자리는 `[[시행일]]`처럼 표시하고 목록으로 모아 보여 줍니다.
 
+**요청하고 반영하기**
+
+글을 고르고 할 일을 적어 보냅니다. AI는 문서를 직접 고치지 않고 제안을 돌려주며, 반영한 뒤에도 처음 상태로 되돌릴 수 있습니다.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="web/help-assets/anim/ai-work-dark.webp"><img src="web/help-assets/anim/ai-work.webp" width="100%" alt="할 일 적기, skill 고르기, 보내기, 제안 반영, 모두 되돌리기 순서로 AI에게 맡기는 과정"></picture>
+
+**기관 서식 배우기**
+
+예시 문서 하나로 기관의 서식을 배워 두면, 주제가 다른 새 문서도 같은 모양으로 씁니다.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="web/help-assets/anim/agency-dark.webp"><img src="web/help-assets/anim/agency.webp" width="100%" alt="예시 문서로 서식을 학습하고 새 문서에 지정해 주제만 바꿔 쓰는 과정"></picture>
+
 ### (2) 한/글 편집 경험 향상 
 
 Windows에서는 탐색기에서 HWPX·HWP를 두 번 눌러 앱으로 엽니다. HWPX는 고친 내용을 그 파일에 저장하고, HWP는 원본을 두고 같은 폴더에 HWPX로 저장합니다.
