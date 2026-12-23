@@ -13,7 +13,7 @@ export async function buildPersonal(out, base) {
   const from = (...parts) => path.join(root, ...parts);
   const dest = (...parts) => path.join(out, ...parts);
   const prefix = base.slice(0, -1);
-  const staticNames = /(["'`(=]|\$\{location\.origin\})\/(?=(?:api|studio|vendor|icons|teaser3?|tutorial-assets|tutorial-media|onboarding-assets|manual-resources|help-assets|rhwp-fonts|cowork-[\w.-]+)(?:[/?#'"`])|(?:manual\.md|[\w.-]+\.(?:html|css|js|ico))(?:\$\{|[?#'"`])|\?teaser=)/g;
+  const staticNames = /(["'`(=]|\$\{location\.origin\})\/(?=(?:api|studio|vendor|icons|teaser3?|tutorial-assets|tutorial-media|onboarding-assets|manual-resources|help-assets|rhwp-fonts|cowork-[\w.-]+|app-[0-9a-f]+)(?:[/?#'"`])|(?:manual\.md|[\w.-]+\.(?:html|css|js|ico))(?:\$\{|[?#'"`])|\?teaser=)/g;
   const release = process.env.PAGES_RELEASE_JSON ? JSON.parse(fs.readFileSync(process.env.PAGES_RELEASE_JSON, 'utf8')) : null;
   const { links, packages } = pagesDownloads(release, base);
   fs.writeFileSync(dest('personal-downloads.json'), JSON.stringify({ packages }));
@@ -34,8 +34,10 @@ export async function buildPersonal(out, base) {
       for (const child of fs.readdirSync(src)) copyWeb(path.join(src, child), path.join(dst, child));
     } else if (jsStyles.test(src)) {
       const text = fs.readFileSync(src, 'utf8');
-      const output = path.basename(src) === 'help.html'
+      let output = path.basename(src) === 'help.html'
         ? text.replace('<html lang="ko">', '<html lang="ko" data-browser-personal>') : text;
+      // 화면 판 폴더(app-<해시>/)의 CSS 사본은 한 단계 아래에 있다 — 상대 주소로 적힌 글꼴 자리를 맞춘다
+      if (src.endsWith('.css') && path.dirname(path.dirname(src)) === web && /^app-/.test(path.basename(path.dirname(src)))) output = output.replaceAll('url("studio/', 'url("../studio/');
       fs.writeFileSync(dst, rebase(output));
     } else fs.copyFileSync(src,dst);
   }

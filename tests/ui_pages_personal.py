@@ -101,7 +101,7 @@ def test_app(pw, url, profile, channel):
     page.on('dialog', lambda dialog: dialog.accept())
     # Opening the actual file starts at its cover. The guided tutorial jumps to an exercise instead.
     cover = ctx.new_page()
-    cover.goto(url)
+    cover.goto(url + '?teaser=0')   # the first visit plays the introduction (2026-12-18); this test starts at the app
     cover.get_by_test_id('office-file-input').set_input_files(ROOT / 'tutorial/결과보고서.hwpx')
     date_fonts = cover.wait_for_function("""() => [...document.querySelectorAll('.editorhost iframe')]
       .map(f => f.contentWindow?.firstReportDate).find(Boolean)""", timeout=90000).json_value()
