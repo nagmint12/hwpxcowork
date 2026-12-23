@@ -178,6 +178,20 @@ export const PATCHES = [
       },
     ],
   },
+  {
+    id: 'pdf-no-auto-ocr',
+    file: 'apps/pdf/src/renderer/App.tsx',
+    summary: 'PDF 보기 — 문서를 열 때 글자 층 없는 쪽을 스스로 OCR 하지 않는다(수동 [보기] → 텍스트 인식 단추는 그대로)',
+    // 사용자 지시 2026-12-21 '자동 OCR 끄기': PDF 를 '그대로 보기'로 올렸는데 OCR 이 적용돼 있었다.
+    // GenOffice PDF 보기는 열 때마다 글자 층 없는 쪽을 서버 PC 의 Windows OCR(win-ocr.exe)로 읽고, 그 화면에서 저장하면
+    // 읽은 글을 보이지 않는 글자 층으로 PDF 에 굽는다. 자동 시작만 빼고, 여는 효과의 상태 초기화·정리는 그대로 둔다.
+    edits: [
+      {
+        find: '    if (!doc || sizes.length !== doc.numPages) return\n    startOcrPass(null)\n    return () => {',
+        replace: '    if (!doc || sizes.length !== doc.numPages) return\n    // [hwpx-cowork] 2026-12-21 열 때 자동 OCR 하지 않는다(수동 텍스트 인식 단추만)\n    return () => {',
+      },
+    ],
+  },
 ];
 
 /** 원본에 없는 새 파일(덧붙임) — overlays/<GenOffice 상대 경로> 가 그 자리에 있는 것처럼 묶는다(그 파일의 import 는 GenOffice 자리 기준으로 풀린다) */

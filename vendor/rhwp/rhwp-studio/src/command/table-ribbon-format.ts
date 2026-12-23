@@ -10,7 +10,7 @@ export const borderTypes = [1, 2, 3, 8] as const;
 export const borderWidths = [[0, '0.10'], [2, '0.15'], [4, '0.25'], [7, '0.50'], [10, '1.00']] as const;
 export const borderKeys = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'] as const;
 type Side = typeof borderKeys[number];
-// 대학혁신센터 표준 HWPX의 본문 표: 제목행 회색, 검정 0.15 mm 격자, 0.50 mm 윗선·제목행 아래 이중선.
+// 표준 보고서 HWPX의 본문 표: 제목행 회색, 검정 0.15 mm 격자, 0.50 mm 윗선·제목행 아래 이중선.
 export const standardHeaderFill = '#BFBFBF';
 const rule = (type: number, width: number): BorderLineInfo => ({ type, width, color: '#000000' });
 const none = rule(0, 2);

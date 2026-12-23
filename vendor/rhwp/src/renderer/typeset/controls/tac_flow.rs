@@ -169,12 +169,17 @@ impl<'a> TacFlowQuery<'a> {
     /// `treatAsChar`로 채운다. 하지만 HWPX의 inline 의미는 `treatAsChar`와
     /// `flowWithText`가 모두 참일 때만 성립한다. 후자가 거짓인 표를 TAC으로
     /// 오인하면 큰 표가 통째로 배치되어 저장 직후 쪽 경계가 압축된다 (#3930).
+    ///
+    /// [hwpx-cowork] 2026-12-22 ups093: 위 #3930 의 `flowWithText` 조건은 한/글 2022 와 다르다 — 글자처럼 취급한 표는
+    /// `flowWithText` 와 상관없이 늘 한 글자이고 쪽을 넘어 나뉘지 않는다. 실측(upstream 시험 문서 2,361개의 글자처럼 표
+    /// 11,706개): 나뉜 표 0개, 본문보다 큰 표(높이 60,000HU 넘는 633개 포함)도 한 쪽에 통째. 종전에는 `flowWithText=0` 인
+    /// 큰 표를 행에서 나눠 쪽이 늘고, 나눔 기록의 위끝에 바깥 위 여백이 빠져 표가 그만큼 위로 갔다.
     pub(in crate::renderer::typeset) fn uses_tac_table_flow(
         &self,
         table: &crate::model::table::Table,
     ) -> bool {
         if self.profile.get().hwpx_stored_layout() {
-            table.common.treat_as_char && table.common.flow_with_text
+            table.common.treat_as_char
         } else {
             table.attr & 0x01 != 0
         }

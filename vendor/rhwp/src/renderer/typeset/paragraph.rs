@@ -346,7 +346,9 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
                     .max(0.0)
             }
         } else {
-            (base_available - reserve).max(0.0)
+            // 앞 쪽에서 넘어온 각주(쪽 전환 때 이 쪽 각주 영역에 먼저 놓인다)는
+            // 이어받은 본문 줄보다 먼저 쪽 아래를 차지한다.
+            (base_available - reserve - st.current_footnote_height).max(0.0)
         };
 
         let sp_b = if cursor_line == 0 {
@@ -491,10 +493,6 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
             let mut best: Option<(f64, split::SplitBoundary, bool)> = None;
             for level in 0..=note_levels.len() {
                 let previous = level.checked_sub(1).map(|index| note_levels[index]);
-                if previous.is_some_and(|previous| previous.blocks_later_lines) {
-                    // 앞부분만 들어간 각주가 쪽 나머지를 차지한다.
-                    break;
-                }
                 let cap = note_levels.get(level).map(|next| next.line + 1);
                 let level_avail =
                     (avail_for_lines - previous.map_or(0.0, |previous| previous.cost)).max(0.0);
@@ -763,6 +761,13 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
     grid::publish(st, para_idx, fmt, storage)?;
     let defer_preceding_float =
         placement::defer_preceding_float(&st.current_items, paragraphs, para_idx, para);
+    // [#8859] 표 위 틈을 채운 본문 뒤의 흐름은 표 아래에서 이어진다. 조판은 이 표를 host 줄
+    // 바로 뒤에 예약했으므로(양수 오프셋 미가산), 실제 표 아래끝은 그 예약 끝보다
+    // `오프셋 − host 줄 전진` 만큼 아래다. 틈의 본문이 그보다 짧으면 표 아래끝이 하한이다.
+    let deferred_float_floor = defer_preceding_float
+        .then(|| placement::deferred_float_flow_floor(&st.current_items, paragraphs, para, dpi))
+        .flatten()
+        .map(|extra| st.current_height + extra);
     let split_float_spacing_before = match st.current_items.last() {
         _ if confirmed.is_some() => None,
         Some(PageItem::PartialTable {
@@ -946,6 +951,9 @@ pub(super) fn place_fitted_paragraph_with_storage<S: crate::storage::Storage>(
         let compacted_lines_height = fmt.line_advances_sum(0..fmt.line_heights.len());
         st.record_compacted_stored_rows(stored_lines_height - compacted_lines_height);
     };
+    if let Some(floor) = deferred_float_floor.filter(|floor| *floor > st.current_height) {
+        st.align_flow_to(floor);
+    }
     Ok(())
 }
 
@@ -1294,6 +1302,18 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
         {
             st.record_generated_para_start(para_idx);
         }
+        // [hwpx-cowork] 2026-12-22 ups093: 넘긴 쪽 맨 위를 앞 쪽 앵커의 그림이 차지했으면 이 문단의 앞 간격은 그 띠에 묻힌다 — 앞 쪽에서 잰
+        // 앞 간격 몫(`float_successor_shared_spacing_px`)은 새 쪽 띠를 모르므로 여기서 문단 위를 그만큼 올린다(첫 줄 = 띠 아래끝).
+        let shared = crate::renderer::float_placement::stored_frame_successor_shared_spacing_px(
+            &st.paragraph_float_placements,
+            para_idx,
+            fmt.spacing_before,
+            st.current_height,
+        );
+        if shared > 0.0 && st.current_items.is_empty() {
+            st.align_flow_to((st.current_height - shared).max(0.0));
+        }
+        st.record_moved_para_start(para_idx);
         safety.entry = safety.continuation;
     }
 
@@ -1468,6 +1488,7 @@ pub(super) fn prepare_fit_budget_with_storage<S: crate::storage::Storage>(
     );
     st.reclaim_flow_by(shared.min(st.current_height));
     st.resolve_computed_float_first_line(para_idx, fmt, dpi);
+    st.release_bottom_fixed_exclusion_below_band();
     let tail_overflow =
         st.take_paragraph_tail_overflow(strict_after_empty_host_float, fmt.height_for_fit);
     let available = (st.available_height() - safety + tail_overflow).max(0.0);
@@ -1725,6 +1746,11 @@ pub(super) fn try_place_multicolumn_paragraph_with_storage<S: crate::storage::St
             } else {
                 hwpunit_to_px(para.line_segs[break_start].vertical_pos, dpi)
             };
+        }
+        if break_end >= line_count {
+            // [hwpx-cowork] 2026-12-22 ups093: 단을 넘어 나뉜 문단도 마지막 조각 뒤에 문단 아래 간격이 있다(통 문단과 같음). 한/글 2022 줄 기록
+            // basic/treatise 문단 21→22: 끝 줄 2996 + 1580 + 아래 200 + 위 200 = 4976, 종전 엔진 4777.
+            fragment.height += fmt.spacing_after;
         }
         st.commit_multicolumn_paragraph_fragment_with_storage(fragment, storage)?;
         // 마지막 조각이 아니면 다음 단으로 진행.

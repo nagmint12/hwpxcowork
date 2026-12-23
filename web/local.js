@@ -13,10 +13,11 @@ const HELP = '/help.html#local';
 /** PC 파일 표시의 풀이(마우스 올림): 경로 + 지금 상태 */
 export function localTip(local) {
   if (!local) return '';
-  const where = local.path ? `PC 파일: ${local.path}` : 'PC 폴더의 파일';
+  const where = local.path ? `${local.state === 'unwritten' ? '저장할 PC 파일' : 'PC 파일'}: ${local.path}` : 'PC 폴더의 파일';
   const state = {
     file: '아직 열지 않은 파일(열면 이 앱에 기록이 생깁니다)',
     ok: local.syncedAt ? `PC 파일에 저장됨 ${fmt(local.syncedAt)}` : 'PC 파일과 같음',
+    unwritten: 'HWP 원본은 그대로 두고, 고치면 이 HWPX 로 저장합니다',
     saving: 'PC 파일에 저장하는 중',
     locked: '다른 프로그램(한/글 등)에서 열려 있어 PC 파일에 쓰지 못했습니다 — 닫으면 저장합니다',
     unreadable: 'PC 파일을 읽지 못했습니다(HWPX 가 아니거나 저장 중) — 앱의 문서는 그대로입니다',

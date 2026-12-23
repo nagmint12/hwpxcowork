@@ -1,0 +1,54 @@
+{
+  "id": "silk",
+  "name": "실크 리본",
+  "category": "에어리",
+  "accent": "#06b6d4",
+  "description": "가벼운 시안 실크 광선과 투명한 베일이 글 가독성을 해치지 않고 흐릅니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 실크 리본 스캔",
+        "reject": "펼침 · 로즈 리본 취소선",
+        "fail": "펼침 · 소프트 앰버 경고"
+      },
+      "replace": {
+        "apply": "바꿈 · 실크 리본 스캔",
+        "reject": "바꿈 · 로즈 리본 취소선",
+        "fail": "바꿈 · 소프트 앰버 경고"
+      },
+      "edit": {
+        "apply": "편집 · 실크 리본 스캔",
+        "reject": "편집 · 로즈 리본 취소선",
+        "fail": "편집 · 소프트 앰버 경고"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "silk",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

@@ -80,6 +80,7 @@ impl From<bool> for StoredGeometryPolicy {
 /// boolean은 1:1로 보존하고, 포맷별 저장 계약이 필요할 때는 정확한 출처 질의를
 /// 별도로 추가한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct LayoutCompatibilityProfile {
     hwp3_layout: bool,
     hwp3_native_layout: bool,

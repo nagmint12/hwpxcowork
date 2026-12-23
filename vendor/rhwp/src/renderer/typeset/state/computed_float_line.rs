@@ -231,6 +231,37 @@ impl TypesetState {
                 break;
             }
         }
+        // [hwpx-cowork] 2026-12-22 ups093: 앞 쪽에서 이어진 자리차지 표의 끝 조각 바로 뒤 빈 앵커 줄은 띠 아래끝에 놓이고 앞 간격은 띠에 묻힌다.
+        // 이 문단 표의 세로 기준은 '줄 위끝 − 앞 간격'이므로 표 위끝 = 띠 끝 + max(세로 오프셋 − 앞 간격, 0) + 바깥 위 여백이다.
+        // 한/글 2022 줄 기록 19건(앞 표 통째 17·나뉜 표 2) 모두 이 값이다(issue8732 문단 826: 띠 끝 17616 − 1000 + 1089 + 283 = 17988).
+        // 오프셋이 앞 간격보다 작으면 표가 앞 띠 위로 올라가지 않게 묻히는 몫을 오프셋까지로 둔다.
+        let follows_split_table = !para.controls.is_empty()
+            && matches!(
+                self.data.current_items.last(),
+                Some(crate::renderer::pagination::PageItem::PartialTable { para_index: owner, is_continuation: true, .. })
+                    if owner.checked_add(1) == Some(para_index)
+            );
+        if follows_split_table && fmt.spacing_before > 0.5 && line_top <= start + 0.5 {
+            let mut floats = para.controls.iter().filter_map(|control| match control {
+                crate::model::control::Control::Table(table)
+                    if crate::renderer::float_placement::is_para_topbottom_float(&table.common) =>
+                {
+                    Some(crate::renderer::float_placement::signed_hwpunit(table.common.vertical_offset))
+                }
+                _ => None,
+            });
+            if let (Some(offset), None) = (floats.next(), floats.next()) {
+                let absorbed = fmt
+                    .spacing_before
+                    .min(crate::renderer::hwpunit_to_px(offset.max(0), dpi));
+                if absorbed > 0.5 {
+                    let origin = (self.data.current_height - absorbed).max(0.0);
+                    self.align_flow_to(origin);
+                    self.data.page_band_flow_starts.insert(para_index, origin);
+                }
+            }
+            return;
+        }
         if line_top > start + 0.5 {
             let origin = line_top - fmt.spacing_before;
             self.align_flow_to(origin);

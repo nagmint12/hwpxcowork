@@ -13,8 +13,8 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.existsSync(path.join(here, '..', 'server', 'index.js')) ? path.resolve(here, '..') : path.resolve(here, '..', '..', '..');
-const BUNDLE = 'cowork-0.6.13-7e8c9dc959bd';
-const { countIds, serverMemoIds, memoDiff, memoBaseline, addOk } = await import(pathToFileURL(path.join(here, '..', 'web', BUNDLE, 'memo-sync.js')).href);
+// [hwpx-cowork] 2026-12-21 웹 원본은 루트 web/ 하나다(판 폴더는 scripts/web-release.mjs 가 만드는 사본) — 시험은 원본을 읽는다.
+const { countIds, serverMemoIds, memoDiff, memoBaseline, addOk } = await import(pathToFileURL(path.join(here, '..', 'web', 'memo-sync.js')).href);
 const { startServer, uploadDoc, fixture } = await import(pathToFileURL(path.join(root, 'tests', 'helpers', 'server.mjs')).href);
 
 const pkgDir = path.resolve(root, process.env.RHWP_PKG || 'vendor/rhwp/pkg');

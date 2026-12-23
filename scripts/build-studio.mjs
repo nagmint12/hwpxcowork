@@ -1,19 +1,21 @@
 // rhwp-studio(vendor/rhwp, v0.8.7 스냅샷)를 우리 통합 층(studio/)과 묶어 /studio/ 로 빌드한다.
 // vendor/rhwp 는 손대지 않는다 — 바꿀 것은 모두 studio/ 의 빌드 시점 패치·플러그인으로 넣는다.
-//   node scripts/build-studio.mjs              빌드(studio/dist)
+//   node scripts/build-studio.mjs              빌드 → 운영 묶음 studio/dist 에 덧붙여 들이고 옛 자산을 정리(아래 [2026-12-21])
 //   node scripts/build-studio.mjs --check      패치 기준 글(anchor)만 확인
 //   node scripts/build-studio.mjs --typecheck  cowork 플러그인·저장 작업자 형 검사 — vendor 의 tsc 사용
 //   node scripts/build-studio.mjs --out artifacts/<작업>/studio-dist  서비스 빌드와 분리해 검증
+//   … --extension  브라우저 확장 안에 넣는 편집기(integrations/browser-open/build.mjs 가 부른다 — 같은 엔진·패치, 서버 대신 editor-host.js)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { assertFontDistributionTree } from './font-distribution-policy.mjs';
+import { installStudioDist, planPrune, applyPrune, DEFAULT_KEEP } from './studio-dist.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 모르는 인자는 빌드하지 않고 멈춘다(2026-11-18: `--help` 를 주자 인자를 무시하고 운영 번들 studio/dist 를 통째로 다시 빌드했다).
 {
-  const FLAGS = new Set(['--check', '--typecheck']); const VALUED = new Set(['--out', '--source', '--engine-pkg']);
+  const FLAGS = new Set(['--check', '--typecheck', '--extension']); const VALUED = new Set(['--out', '--source', '--engine-pkg']);
   const args = process.argv.slice(2); const unknown = [];
   for (let i = 0; i < args.length; i++) { if (VALUED.has(args[i])) i++; else if (!FLAGS.has(args[i])) unknown.push(args[i]); }
   if (unknown.length) {
@@ -29,7 +31,12 @@ const studioSrc = path.join(vendor, 'rhwp-studio');
 const layer = path.join(root, 'studio');
 const pluginDir = path.join(layer, 'plugin');
 const outAt = process.argv.indexOf('--out');
-const outDir = outAt < 0 ? path.join(layer, 'dist') : path.resolve(root, process.argv[outAt + 1] || '');
+// [hwpx-cowork] 2026-12-21 운영 묶음(studio/dist)은 그 자리에서 비우고 짓지 않는다 — 따로(studio/.build/dist) 지은 뒤 덧붙여 들인다(scripts/studio-dist.mjs):
+// 비우고 지으면 빌드하는 동안 운영 편집기가 깨지고, 열린 탭이 늦게 읽는 옛 청크와 반영 스크립트의 되돌리기(index.html 만 되돌림)가 기대는 옛 자산이 사라진다.
+// 들인 뒤에는 지금 빌드 + 바로 앞 빌드 몇 개만 남기고 옛 해시 자산을 지운다(12-21 까지 138개 빌드·3.7GB 가 쌓였었다).
+const liveDist = path.join(layer, 'dist');
+const installLive = outAt < 0;
+const outDir = installLive ? path.join(layer, '.build', 'dist') : path.resolve(root, process.argv[outAt + 1] || '');
 if (outAt >= 0 && (!process.argv[outAt + 1] || !outDir.startsWith(path.join(root, 'artifacts') + path.sep) || path.basename(outDir) !== 'studio-dist')) throw new Error('--out은 artifacts 아래의 별도 studio-dist 폴더여야 합니다');
 if (sourceAt >= 0 && outAt < 0 && !process.argv.includes('--check')) throw new Error('별도 소스 빌드는 --out artifacts/<작업>/studio-dist로 분리해야 합니다');
 const engineAt = process.argv.indexOf('--engine-pkg');
@@ -38,6 +45,8 @@ if (engineAt >= 0 && (!process.argv[engineAt + 1] || !enginePkg.startsWith(path.
 const staging = outAt < 0 ? path.join(layer, '.build', 'public') : path.join(path.dirname(outDir), 'studio-public');
 const checkOnly = process.argv.includes('--check');
 const typecheck = process.argv.includes('--typecheck');
+const extension = process.argv.includes('--extension');
+if (extension && installLive) throw new Error('--extension 은 --out 과 함께 씁니다(운영 편집기로 들이지 않는다)');
 
 function fail(msg) { console.error(`[build-studio] ${msg}`); process.exit(1); }
 const posix = (p) => p.replace(/\\/g, '/');
@@ -115,6 +124,7 @@ const coworkAlias = [
   { find: /^\.\.\/\.\.\/pkg\/rhwp\.js$/, replacement: posix(path.join(enginePkg, 'rhwp.js')) },
   { find: /^@wasm\/rhwp\.js$/, replacement: posix(path.join(enginePkg, 'rhwp.js')) },
   { find: /^@wasm\/(.+)$/, replacement: `${posix(enginePkg)}/$1` },
+  { find: /^@cowork\/extension-host$/, replacement: posix(path.join(root, 'integrations/browser-open/editor-host.js')) },
   { find: /^@cowork\/studio-plugin$/, replacement: posix(path.join(pluginDir, 'index.ts')) },
   { find: /^@cowork\/performance\/(.+)$/, replacement: `${posix(path.join(layer, 'performance'))}/$1` },
   { find: /^@cowork\/web\/(.+)$/, replacement: `${posix(path.join(root, 'web'))}/$1` },
@@ -141,11 +151,36 @@ const legacyPolyfillWorker = {
 };
 const baseWorker = base.worker || {};
 const baseWorkerPlugins = typeof baseWorker.plugins === 'function' ? baseWorker.plugins : () => (baseWorker.plugins || []);
+// 확장 편집기: 파일 열기·저장을 editor-host.js 에 맡긴다. 확장 쪽(CSP 'self')은 인라인 스크립트를 막으므로 옛 Safari 보완은 넣지 않는다(크롬 116+ 만).
+const extensionHost = {
+  name: 'cowork-extension-host', enforce: 'pre',
+  transform(code, id) {
+    const file = posix(id.split('?')[0]);
+    const once = (from, to) => { if (code.split(from).length !== 2) throw new Error(`[extension] 고칠 자리가 하나가 아닙니다: ${from}`); code = code.replace(from, to); };
+    if (file.endsWith('/rhwp-studio/src/ui/document-title.ts')) {   // 탭 이름은 파일 이름만
+      once("(appModes.matches ? bridge.fileName : `${bridge.fileName} - rhwp-studio`)", 'bridge.fileName');
+      once("      : 'rhwp-studio';", "      : 'Hwpx Cowork';");
+      return { code, map: null };
+    }
+    if (!file.endsWith('/rhwp-studio/src/main.ts')) return null;
+    once('  maybeShowSkinOnboarding();', '  return;');   // 받은 문서가 안내 창에 가리지 않게 · 내장 AI 도우미는 올리지 않는다(문서를 바깥으로 보내지 않는다)
+    // 다른 탭에서 고치는 중인 문서의 임시 저장본을 '복구할까요?' 로 묻지 않게(파일을 열러 온 탭만 — 빈 편집기는 그대로 묻는다)
+    once('function shouldSkipInitialAutosaveRecovery(): boolean {', "function shouldSkipInitialAutosaveRecovery(): boolean {\n  if (location.hash.startsWith('#file=')) return true;");
+    return { map: null, code: `import { installExtensionHost } from '@cowork/extension-host';\nimport { HwpDocument as ExtensionHwpDocument } from '@wasm/rhwp.js';\n${code}
+      installExtensionHost({
+        ready: () => initPromise,
+        load: (bytes, name, handle) => loadBytes(bytes, name, handle, undefined, { skipRecent: true, suppressDialogs: true }),
+        hwpToHwpx: (bytes) => { const doc = new ExtensionHwpDocument(bytes); try { return doc.exportHwpx(); } finally { doc.free(); } },
+        fail: showLoadErrorUnlessCancelled,
+        toast: showToast,
+      });\n` };
+  },
+};
 const config = {
   ...base,
   configFile: false,
   root: studioSrc,
-  base: '/studio/',
+  base: extension ? '/editor/' : '/studio/',
   publicDir: staging,
   logLevel: 'warn',
   define: {
@@ -158,7 +193,7 @@ const config = {
     alias,
   },
   server: undefined,
-  plugins: [legacyPolyfillHtml, ...coworkBuildPlugins({ studioSrc, layer, patches }), ...vendorPlugins],
+  plugins: [...(extension ? [] : [legacyPolyfillHtml]), ...coworkBuildPlugins({ studioSrc, layer, patches }), ...(extension ? [extensionHost] : []), ...vendorPlugins],
   worker: { ...baseWorker, plugins: () => [legacyPolyfillWorker, ...baseWorkerPlugins()] },
   build: {
     ...(base.build || {}),
@@ -172,7 +207,7 @@ const t0 = Date.now();
 await vite.build(config);
 // 문서 탭이 열어 주는 편집기도 방금 빌드한 해시 자산을 사용해야 한다.
 const { buildStudioEmbed } = await import('../office-tabs/build-studio-embed.mjs');
-await buildStudioEmbed(outDir);
+if (!extension) await buildStudioEmbed(outDir);
 await assertFontDistributionTree(outDir);
 const pluginPkg = (() => { try { return /PLUGIN_VERSION\s*=\s*'([^']+)'/.exec(fs.readFileSync(path.join(pluginDir, 'types.ts'), 'utf8'))?.[1] ?? null; } catch { return null; } })();
 const info = {
@@ -190,3 +225,13 @@ const info = {
 };
 fs.writeFileSync(path.join(outDir, 'cowork-build.json'), JSON.stringify(info, null, 2));
 console.log(`[build-studio] 완료 ${((Date.now() - t0) / 1000).toFixed(1)}s → ${path.relative(root, outDir)} (패치 ${patches.length}개)`);
+if (installLive) {
+  // 자산 먼저, index.html 등 맨 위 파일은 마지막에 바꾼다. 바뀌는 맨 위 파일은 사본을 남긴다(WASM 사본은 빼고 — 되돌리기에 필요 없다).
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, 'Z');
+  const backup = path.join(root, 'backups', `studio-dist-install_${stamp}`);
+  const r = installStudioDist(outDir, liveDist, { backup, skipBackup: (rel) => rel.endsWith('.wasm') });
+  const plan = planPrune(liveDist, { keep: DEFAULT_KEEP });
+  const pruned = applyPrune(plan);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  console.log(`[build-studio] 운영 묶음에 들임 → ${path.relative(root, liveDist)}: 새 파일 ${r.added.length}개 · 바뀐 파일 ${r.changed.length}개(사본 ${fs.existsSync(backup) ? path.relative(root, backup) : '없음'}) · 옛 자산 ${pruned.removed}개 ${(pruned.bytes / 1048576).toFixed(1)}MB 정리(빌드 ${plan.keptBuilds.length}개 남김)`);
+}

@@ -238,12 +238,14 @@ impl TypesetEngine {
             )
             .and_then(|vpos| {
                 let body_hu = crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
+                // [hwpx-cowork] 2026-12-22 ups093: 기준 줄의 단 자리를 더한다(`section/controls.rs` 의 같은 계산과 같은 뜻).
                 let local = match st.vpos_page_base {
                     Some(base) => vpos - base,
                     None if (0..=body_hu).contains(&vpos) => vpos,
                     None => return None,
                 };
-                Some(hwpunit_to_px(local, self.dpi))
+                let anchor = if st.vpos_page_base.is_some() { st.vpos_col_anchor } else { 0.0 };
+                Some(anchor + hwpunit_to_px(local, self.dpi))
             });
             // [hwpx-cowork] #9060: defer only if the actual opening cut
             // cannot fit. Equal zero origins can be authentic when a later
@@ -680,6 +682,9 @@ impl TypesetEngine {
                     )
                 })
                 .flatten()
+                // [hwpx-cowork] 2026-12-22: 앵커 줄의 줄 간격이 음수면 다음 문단은 줄 상자 안에서 시작한다(다음 줄 = 줄 끝 + 간격 — 위 술어가 이미
+                // 확인). 한/글 2022 exam_science 문단 0: 8929 + 1350 − 1348 = 8931, 종전 10279 라 뒤 시험지 전체가 1348 아래로 갔다.
+                .map(|end| end + para.line_segs.first().map_or(0, |line| line.line_spacing.min(0)))
                 .map(|end| hwpunit_to_px(end, self.dpi));
                 // 호스트 본문 lines + 표는 절대 좌표 → cur_h 는 first_vpos + host lines 만 진행.
                 let pre_lines_h = fmt.line_advances_sum(0..fmt.line_heights.len());
@@ -726,6 +731,17 @@ impl TypesetEngine {
                     );
                     if let Some(end) = saved_host_line_end {
                         st.align_flow_to(end);
+                    }
+                    // [hwpx-cowork] 2026-12-22 ups093 #29: 용지 기준 자리차지 표의 글 있는 host 는 보통 글 문단이다 — 글줄 뒤에
+                    // 문단 아래 간격도 흐름에 든다. 이 길은 host 글줄(`pre_height`)만 더하고 간격을 빠뜨려 뒤 문단이 모두 그만큼
+                    // 위로 갔다. 한/글 2022 실측(exam_kor 제목 문단, 아래 간격 1830): 글줄 7085 + 1610 + 1830 = 다음 문단 10525,
+                    // 종전 엔진 8695.
+                    if is_last_placed
+                        && !is_paper_behind_infront
+                        && saved_host_line_end.is_none()
+                        && para_has_visible_text(para)
+                    {
+                        st.advance_flow_by(fmt.spacing_after);
                     }
                     return None;
                 }
@@ -873,7 +889,13 @@ impl TypesetEngine {
                     signed_hwpunit(table.common.vertical_offset).max(0),
                     self.dpi,
                 );
-                let prospective_excl = st.current_bottom_fixed_exclusion.max(block_height + v_off);
+                // [#8864] 배치는 표를 세로 오프셋과 아래 바깥 여백 위에 놓는다. 띠 위끝이 실제 표 위끝과
+                // 같은 좌표여야 표와 겹치는 글 끝을 가려낸다(36338125 `pi=23 ci=2`: 여백 140HU 를
+                // 빼면 여유 +0.77px 로 1쪽에 남고, 넣으면 −1.09px 로 한/글처럼 2쪽으로 넘어간다).
+                let bottom_margin_px = hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi);
+                let prospective_excl = st
+                    .current_bottom_fixed_exclusion
+                    .max(block_height + v_off + bottom_margin_px);
                 // available(12359)은 배타 영역 미차감 값(base - 각주 - zone)이다. 이 블록
                 // 편입 후의 배타 영역(prospective_excl)을 차감해 "본문 텍스트 끝이 배타
                 // 영역을 침범하는가"를 판정한다. [Issue #1920] 종전 `available +
@@ -991,6 +1013,7 @@ impl TypesetEngine {
                     }
                     st.advance_column_or_new_page();
                 }
+                let host_top = st.current_height;
                 // 하단 고정 표 본체는 절대배치되고 호스트 글줄은 본문 흐름을
                 // 소비한다. 본체 높이를 넣고 전부 롤백하면 함께 방출한 공백 줄도 잃는다.
                 self.place_table_with_text(
@@ -1008,12 +1031,30 @@ impl TypesetEngine {
                     ft.strict_following_plain_text_fit,
                     styles,
                 );
+                // [hwpx-cowork] 2026-12-22 ups093b: 글 없는 host 는 글 조각을 내지 않아 제 앵커 줄이 흐름에서 빠졌다. 저장 줄에서 다음 문단이
+                // 그 줄 바로 뒤에 이어지면 줄은 이 쪽 자리를 차지한다(한/글 2022 issue10102 문단 9: 줄 0 + 1020 + 816 → 문단 10 1836).
+                if host_line_advance > 0.0
+                    && (st.current_height - host_top).abs() < 0.01
+                    && !para_has_visible_text(para)
+                    && para.line_segs.len() == 1
+                    && paragraphs_all
+                        .get(para_idx + 1)
+                        .and_then(|next| next.line_segs.first())
+                        .is_some_and(|next| {
+                            let own = &para.line_segs[0];
+                            !crate::renderer::typeset::is_synthetic_line_seg(next)
+                                && next.vertical_pos - own.vertical_pos == own.line_height + own.line_spacing
+                        })
+                {
+                    st.advance_flow_by(host_line_advance);
+                }
                 // 저장 사다리에서 뺄 몫도 절대배치 본체만이다. 호스트 글줄의
                 // 전진은 위에서 발행한 PartialParagraph의 같은 메트릭을 유지한다.
                 let consumed = ladder_block_height.max(0.0);
                 st.reserve_bottom_fixed_flow(
                     consumed,
                     st.current_bottom_fixed_exclusion.max(block_height + v_off),
+                    available - v_off,
                 );
                 // [Issue #1920] 후속 일반 문단의 vpos 캘리브레이션(vpos_snap_current_height)은
                 // 저장 flow 좌표를 그대로 따라간다. 한글 저장 vpos 는 하단 고정 틀의 높이도
@@ -1840,7 +1881,9 @@ impl TypesetEngine {
                         .get(&(previous_index, end_line))
                         .is_some_and(|bounds| bounds.content_bottom <= placement.table_top)
             });
-            placement.table_top < st.current_height
+            // [hwpx-cowork] 2026-12-22 ups093: 같은 자리(반올림 1HU 안)는 앞 흐름과 겹치는 것이 아니다. hwpx_sample2 문단 81: 저장 표 위끝
+            // 21719HU 와 흐름 끝이 소수 끝자리만 달라 표가 다음 쪽으로 갔고 뒤가 한 쪽씩 밀렸다(한/글 2022: 9쪽 21719).
+            placement.table_top + hwpunit_to_px(1, self.dpi) < st.current_height
                 && !preceding_host_tail_is_free
                 && table.common.flow_with_text
                 && !table.common.allow_overlap
@@ -1868,7 +1911,7 @@ impl TypesetEngine {
                                 .is_some_and(|previous| {
                                     previous.occupied_bottom <= placement.table_top
                                 }))
-                        && paragraphs_all
+                        && (paragraphs_all
                             .get(*para_index)
                             .and_then(|host| host.controls.get(*control_index))
                             .is_some_and(|control| {
@@ -1877,6 +1920,11 @@ impl TypesetEngine {
                                         && previous.common.flow_with_text
                                         && !previous.common.allow_overlap)
                             })
+                            || stored_frame_inside_tac_host_line(
+                                paragraphs_all.get(*para_index),
+                                *control_index,
+                                para,
+                            ))
                 })
         });
         // 전체 실측 상자가 저장 후속 줄을 새 쪽 원점에서 정확히 닫으면,
@@ -2445,7 +2493,16 @@ impl TypesetEngine {
                                     })
                             })))
                     && !st.vpos_ladder_dirty
-                    && st.col_count == 1
+                    // [hwpx-cowork] 2026-12-22: 다단은 이 host 의 저장 줄 자리와 흐름이 같을 때(두 축이 같다는 증언)만. 한/글 2022 regression-20261104
+                    // W-158f85fc7889 재저장본(2단, 전폭 어울림 표, 오프셋 2000): 표 212px·뒤 문단 35960, 종전 표 185px·뒤 5056.
+                    && (st.col_count == 1
+                        || para.line_segs.first().is_some_and(|line| {
+                            (hwpunit_to_px(line.vertical_pos, self.dpi)
+                                - fmt.spacing_before
+                                - placement_para_start_height)
+                                .abs()
+                                <= 0.5
+                        }))
                     && !self.render_normalization.table_text_reflowed(table))
                 .then(|| {
                     crate::renderer::float_placement::ParagraphFloatPlacement::from_empty_stored_ladder_host(
@@ -2607,9 +2664,19 @@ impl TypesetEngine {
             }) {
                 0.0
             } else {
+                // 형제 표는 세로 오프셋 순서로 놓이므로 컨트롤 순서가 뒤인 형제가 먼저
+                // 이 쪽에 놓였을 수 있다. 이 쪽에 이미 놓인 형제의 문단 원점을 공유한다.
                 st.paragraph_float_placements
                     .iter()
-                    .filter(|((owner, control), _)| *owner == para_idx && *control < ctrl_idx)
+                    .filter(|((owner, control), _)| {
+                        *owner == para_idx
+                            && *control != ctrl_idx
+                            && st.current_items.iter().any(|item| {
+                                matches!(item, PageItem::Table { para_index, control_index }
+                                    | PageItem::PartialTable { para_index, control_index, .. }
+                                    if *para_index == para_idx && control_index == control)
+                            })
+                    })
                     .min_by_key(|((_, control), _)| *control)
                     .map_or(st.current_height, |(_, placement)| placement.anchor_y)
             };
@@ -2974,13 +3041,21 @@ impl TypesetEngine {
             // RowBreak 표를 통째 수용해도 빈 호스트의 흐름 전용 하단여백은
             // 사라지지 않는다. fit에서는 면제하되, 별도 프레임이 소유하지 않는
             // 순차 배치에서는 마지막 조각과 같이 후속 흐름에 한 번 전달한다.
+            // [#8888] 다음 문단에 저장 줄이 없으면 저장 사다리가 이 여백을 복원할
+            // 수 없다. 쪽나눔 종류와 관계없이 같은 여백을 후속 흐름에 전달한다
+            // (36384898: 다음 문단 위끝 = 위 여백 + 표 + 아래 여백 17645HU).
+            let next_cannot_restore_flow_tail = paragraphs_all
+                .get(para_idx + 1)
+                .is_some_and(crate::renderer::para_has_no_stored_line_segs);
             let unreserved_flow_tail = if resolved_host_placement.is_none()
                 && !coanchored_visible_float
                 && saved_table_source_frame.is_none()
-                && matches!(
-                    table.layout_page_break(),
-                    crate::model::table::TablePageBreak::RowBreak
-                ) {
+                && (next_cannot_restore_flow_tail
+                    || matches!(
+                        table.layout_page_break(),
+                        crate::model::table::TablePageBreak::RowBreak
+                    ))
+            {
                 ft.host_spacing.after - ft.host_spacing.after_for_fit
             } else {
                 0.0
@@ -3202,4 +3277,37 @@ fn first_tac_nested_table_line_px(
         + i64::from(nested.outer_margin_top)
         + i64::from(nested.outer_margin_bottom);
     (height > 0).then(|| hwpunit_to_px(height.min(i64::from(i32::MAX)) as i32, dpi))
+}
+
+/// 앞 글자처럼 취급 표의 host 글줄은 저장 사다리에서 표 높이만큼 흐름을 차지한다.
+/// 뒤 문단의 저장 원점이 그 글줄이 끝나기 전이면 같은 쪽의 프레임이 아니다
+/// (한/글은 vpos 를 되감아 새 쪽에서 시작한다).
+fn stored_frame_inside_tac_host_line(
+    host: Option<&crate::model::paragraph::Paragraph>,
+    control_index: usize,
+    para: &crate::model::paragraph::Paragraph,
+) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if !matches!(host.controls.get(control_index),
+        Some(Control::Table(table)) if table.common.treat_as_char)
+        || host.line_segs.is_empty()
+        || host.line_segs.iter().any(is_synthetic_line_seg)
+    {
+        return false;
+    }
+    let Some(origin) = para
+        .line_segs
+        .first()
+        .filter(|line| !is_synthetic_line_seg(line))
+        .map(|line| line.vertical_pos)
+    else {
+        return false;
+    };
+    host.line_segs
+        .iter()
+        .map(|line| line.vertical_pos.saturating_add(line.line_height))
+        .max()
+        .is_some_and(|host_end| origin < host_end)
 }

@@ -76,7 +76,7 @@ test('P3 ①: [모두 반영] 동안 다른 요청이 답하고, 같은 문서 �
 });
 
 test('P3 ②: 양보를 끄면(예전 길) 같은 [모두 반영]이 이벤트 루프를 붙잡는다 — 시험이 막힘을 잡는다', { timeout: 120000 }, async (t) => {
-  const { A, ADMIN, doc, rid } = await setup(t, { HWPX_TX_YIELD: '0' });
+  const { A, ADMIN, doc, rid } = await setup(t, { HWPX_TX_YIELD: '0', HWPX_DOC_WORKERS: '0' });   // [hwpx-cowork] 2026-12-22 예전 길 = 문서 작업자도 끔(켜면 메인은 막히지 않는다)
   const r = await whilePinging(A, () => ADMIN(`/api/docs/${doc.id}/requests/${rid}/resolve`, { method: 'POST', body: { apply: 'rest' } }));
   t.diagnostic(`양보 끔: 모두 반영 ${r.ms}ms · 가장 늦은 답 ${r.maxPing}ms`);
   assert.equal(r.value.counts.applied, N);

@@ -1,0 +1,9 @@
+{
+  "name": "kr.hwpx.cowork.open",
+  "description": "Hwpx Cowork 문서 열기",
+  "path": "native-host.cmd",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://dfpjpljjdpfbfdflenpddgfdpojkknef/"
+  ]
+}

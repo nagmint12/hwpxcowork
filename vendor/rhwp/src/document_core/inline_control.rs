@@ -1,5 +1,6 @@
 //! 글자처럼 취급하는 개체의 슬롯과 문단 소유권을 함께 옮긴다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{header_footer_apply_from_u8, helpers::get_textbox_at_mut, DocumentCore};
 use crate::{
     error::HwpError,
@@ -811,8 +812,9 @@ impl DocumentCore {
             self.document.sections[address.section].raw_stream = None;
             self.reflow_inline_control_owner(address);
         }
-        for (section_index, _) in sections {
-            self.recompose_section(section_index);
+        let changed = [(source_address.section, source_address.root), (destination_address.section, destination_address.root)];
+        for (section_index, first_para) in crate::document_core::layout_coordinator::first_change_per_section(changed) {
+            self.recompose_changed(section_index, LayoutChange::From(first_para));
         }
         self.active_field = None;
         self.paginate_if_needed();

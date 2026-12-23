@@ -523,7 +523,7 @@ impl DocumentCore {
         self.reflow_html_cell_host(section_idx, parent_para_idx, outer_ctrl);
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::HtmlImported {

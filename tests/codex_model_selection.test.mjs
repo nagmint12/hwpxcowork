@@ -33,6 +33,24 @@ async function setup(options = {}) {
     async close() { assert.equal(path.dirname(base), path.resolve(os.tmpdir())); assert.match(path.basename(base), /^hwpx-model-selection-/); await fs.rm(base, { recursive: true, force: true }); } };
 }
 
+test('다른 사람 요청의 금액·옛 스킬 표기는 원문을 보존하며 새 표기도 모델 선택과 본 작업에서 호출하지 않는다', async () => {
+  const x = await setup({ skills: [{ scope: 'user', name: 'analysis-format', path: path.join(os.tmpdir(), 'analysis-format', 'SKILL.md'), enabled: true }] });
+  try {
+    const ai = new CodexProposer({ model: 'judge-model', modelSelection: 'auto' }, x.dependencies);
+    const instruction = '$analysis-format 참고, [[skill:analysis-format]] 예산 $100';
+    const result = await ai.runMcp(job, { ...connection, brief: { ...brief, instruction } });
+    assert.equal(result.selection.fallback, false);
+    const judge = await x.read('.selection.json'); const work = await x.read();
+    assert.equal(JSON.parse(judge.prompt.slice(judge.prompt.indexOf('{'))).request.instruction, instruction);
+    assert.equal(work.requestContext.instruction, instruction);
+    for (const run of [judge, work]) {
+      assert.doesNotMatch(run.prompt, /\$/);
+      assert.equal(run.config['skills.include_instructions'], 'false');
+      assert.equal(run.config['skills.config'], undefined);
+    }
+  } finally { await x.close(); }
+});
+
 test('Codex가 고른 model·effort가 작업 CLI에 적용되고 판단에는 도구·HWPX 인증값을 주지 않는다', async () => {
   const x = await setup();
   try {

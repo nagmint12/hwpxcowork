@@ -178,6 +178,11 @@ export async function learnPptxSkill(office, user, doc, input, { dryRun = false,
     const saved = chat.putSkillVersion(user, fields, { sid: old?.id, newOnly: !old, archive, macros: buttons, expectedVersion,
       agency: pptxAgencyInfo(manifest), extra: { macrosOnly, ...(origin ? { origin } : {}) } });
     result.skill = { id: saved.id, name: saved.name, version: saved.version, previous: saved.previous };
+    // [hwpx-cowork] 2026-12-21 E2 PPT 서식 평가(server/pptx-eval.js — Word 와 같은 agency-eval-service afterSave): 뒤에서 평가한다 — 기다리지 않고 막지 않는다(판단 자료)
+    try {
+      const ev = office.service?.agencyEval?.afterSave?.({ id: saved.id, version: saved.version, archive, macrosOnly, by: user.name, name: saved.name });
+      if (ev) result.evaluation = { ...ev, ...(ev.status === 'queued' ? { note: '서식 평가(예시 답변을 빈 덱에 되살려 예시와 슬라이드 영역마다 견줌)를 뒤에서 돌린다 — 사람이 skill 확인 창([확인·예시])의 서식 평가에서 본다' } : {}) };
+    } catch { /* 평가는 저장과 무관 */ }
     if (req) { req.agencySkill = result.skill; req.agencySaveHash = opHash; await io.save(); }
     // 묶음 바이트는 결과 파일(요청 첨부 .skill — HWPX runSkillOp 의 addRequestFile 과 같은 뜻)용으로만 — 영수증 JSON 에는 싣지 않는다
     Object.defineProperty(result, 'archive', { value: archive, enumerable: false });

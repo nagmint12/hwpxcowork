@@ -1,4 +1,5 @@
 //! Fixed forms keep identity and stage only roots containing selected targets.
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{
     invalid,
     repeat::table_keys,
@@ -211,7 +212,7 @@ impl DocumentCore {
             self.dpi,
             hwp3_layout,
         );
-        self.recompose_section(scope.section_index);
+        self.recompose_changed(scope.section_index, LayoutChange::From(result.paragraphs[0]));
         self.paginate_if_needed();
         self.event_log.push(event);
         Ok(result)

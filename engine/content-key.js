@@ -38,15 +38,28 @@ export function docContentKey(doc) {
   return key;
 }
 
-/** 갯수·글자 수 한도가 있는 기억(가장 오래 쓰지 않은 것부터 버림) — get/set, 셈은 stats() */
+/**
+ * 갯수·글자 수 한도가 있는 기억(가장 오래 쓰지 않은 것부터 버림) — get/set, 셈은 stats().
+ * idleMs(12-22): 그동안 쓰지 않으면 모두 비운다 — 글을 쓰는 몇 분에만 쓸모가 있는데 서버가 한가한 내내 큰 문서 사본을 붙잡아, 메모리 정리가 한 번에 몇 초씩 걸렸다
+ */
 export class BoundedMemo {
-  constructor(name, { entries = 128, chars = 48 << 20 } = {}) {
-    this.name = name; this.limits = { entries, chars }; this.map = new Map(); this.chars = 0;
-    this.counts = { hits: 0, misses: 0, evicted: 0 };
+  constructor(name, { entries = 128, chars = 48 << 20, idleMs = 0 } = {}) {
+    this.name = name; this.limits = { entries, chars, ...(idleMs ? { idleMs } : {}) }; this.map = new Map(); this.chars = 0;
+    this.counts = { hits: 0, misses: 0, evicted: 0, ...(idleMs ? { idle: 0 } : {}) }; this.usedAt = 0; this.timer = null;
     MEMOS.add(this);
+  }
+  _touch() { if (!this.limits.idleMs) return; this.usedAt = Date.now(); if (!this.timer) this._arm(this.limits.idleMs); }
+  _arm(ms) {
+    this.timer = setTimeout(() => {
+      this.timer = null; if (!this.map.size) return;
+      const left = this.usedAt + this.limits.idleMs - Date.now(); if (left > 0) { this._arm(left); return; }
+      this.counts.idle += this.map.size; this.map.clear(); this.chars = 0;
+    }, ms);
+    this.timer.unref?.();
   }
   get(key) {
     if (CONTENT_MEMO_OFF || key == null) return undefined;
+    this._touch();
     const hit = this.map.get(key);
     if (hit === undefined) { this.counts.misses++; return undefined; }
     this.map.delete(key); this.map.set(key, hit); this.counts.hits++;
@@ -54,6 +67,7 @@ export class BoundedMemo {
   }
   set(key, value, chars = 0) {
     if (CONTENT_MEMO_OFF || key == null) return value;
+    this._touch();
     const old = this.map.get(key); if (old) { this.map.delete(key); this.chars -= old.chars; }
     this.map.set(key, { value, chars }); this.chars += chars;
     while (this.map.size > this.limits.entries || (this.chars > this.limits.chars && this.map.size > 1)) {

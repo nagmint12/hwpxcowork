@@ -1,4 +1,5 @@
 //! Copy complete row groups, fill detached cells, and replace one owning root.
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{
     budget, invalid, owned,
     repeat::table_keys,
@@ -123,7 +124,7 @@ impl DocumentCore {
         self.render_normalization
             .text_reflowed_tables
             .extend(inherited);
-        self.recompose_section(r.section_index);
+        self.recompose_changed(r.section_index, LayoutChange::From(r.paragraph_index));
         self.paginate_if_needed();
         self.event_log.push(DocumentEvent::TableRowInserted {
             section: r.section_index,

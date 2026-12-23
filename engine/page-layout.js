@@ -1,7 +1,7 @@
 // Typed page editing, preserving unrelated XML and document text.
 import crypto from 'node:crypto';
-import { scan, attrs, escapeAttr, escapeText, escapeTextTabs, decodeEntities } from './xmlscan.js';
-import { Section } from './section.js';
+import { scan, attr, attrs, escapeAttr, escapeText, escapeTextTabs, decodeEntities } from './xmlscan.js';
+import { Section, commonPrefix, commonSuffix } from './section.js';
 import { imageInfo, pictureXml, MM, PX } from './picture.js';
 import { applyEdits, codeEditHelpers, reidentifyImportedContent } from './doc.js';
 import { chartRefs, requireChartParts } from './chart-parts.js';
@@ -276,16 +276,8 @@ export function describeParaCounts(before, after) {
   for (let i = 0; i < Math.min(before.paras.length, after.paras.length); i++) if (before.paras[i] !== after.paras[i]) out.push(`구역 ${i + 1}(s${i}) 본문 문단 ${before.paras[i]} → ${after.paras[i]}개`);
   return out.length ? out.slice(0, 6).join(' · ') + (out.length > 6 ? ` 외 ${out.length - 6}곳` : '') : null;
 }
-/** 쪽 구성 제안이 기대는 상태(위 머리 주석) */
-export function pageLayoutState(doc, ops, agencySkill, { skipFirst = false } = {}) {
-  const { trailing } = layoutOpsRefs(ops, agencySkill);
-  const out = { v: 2, parts: digest({
-    sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => e.xml))),
-    masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, doc.container.getText(n)]),
-  }) };
-  const importsPageParts = ops.some(op => op.page_parts_from);
-  if (trailing || importsPageParts) out.sizes = digest(doc.sections.map(s => s.bodyParas.length));
-  if (importsPageParts) out.runningAnchors = digest(doc.sections.map(sec => pagePartControls(sec, RUNNING_PARTS).map(c => [c.kind, c.paragraph])));
+/** 스타일 수정이 기대는 스타일들 → Map(이름 → 쓰는 문단까지 보는가) */
+export function watchedStyles(ops) {
   const watched = new Map();
   for (const op of ops || []) {
     if (op.op === 'styles') {
@@ -298,7 +290,22 @@ export function pageLayoutState(doc, ops, agencySkill, { skipFirst = false } = {
       }
     }
   }
-  if (watched.size) out.styles = digest(styleDependencies(doc, watched, { skipFirst }));
+  return watched;
+}
+/** 그 스타일들의 지금 정의·쓰는 문단의 지문(sig = pageLayoutState 의 styles). skip = 없는 것으로 셀 문단 주소(server/style-follow.js) */
+export function styleState(doc, watched, opts = {}) { return { sig: digest(styleDependencies(doc, watched, opts)) }; }
+/** 쪽 구성 제안이 기대는 상태(위 머리 주석) */
+export function pageLayoutState(doc, ops, agencySkill, { skipFirst = false } = {}) {
+  const { trailing } = layoutOpsRefs(ops, agencySkill);
+  const out = { v: 2, parts: digest({
+    sections: doc.sections.map(s => ['hp:secPr','hp:header','hp:footer','hp:pageNum'].map(tag => elements(s.xml, tag).map(e => e.xml))),
+    masters: [...doc.container.files.keys()].filter(n => /^Contents\/masterpage\d+\.xml$/.test(n)).sort().map(n => [n, doc.container.getText(n)]),
+  }) };
+  const importsPageParts = ops.some(op => op.page_parts_from);
+  if (trailing || importsPageParts) out.sizes = digest(doc.sections.map(s => s.bodyParas.length));
+  if (importsPageParts) out.runningAnchors = digest(doc.sections.map(sec => pagePartControls(sec, RUNNING_PARTS).map(c => [c.kind, c.paragraph])));
+  const watched = watchedStyles(ops);
+  if (watched.size) out.styles = styleState(doc, watched, { skipFirst }).sig;
   // [hwpx-cowork] 2026-12-04 조판 부호 고치기·지우기(code update·delete)가 기대는 부호(그 문단에서 같은 XML 의 몇째) — 그새 그 부호가 바뀌거나 사라지면 STALE
   const codeOps = (ops || []).filter((op) => op?.op === 'code' && op.code);
   const identities = codeOps.map(op => { try { return codeIdentity(doc, op.code); } catch { return null; } });
@@ -386,7 +393,8 @@ export function remapLayoutOps(ops, mapRef, agencySkill) {
       else if (item && typeof item.table === 'string') { const v = move(item.table); if (v == null) changed = true; else at.push(v === item.table ? item : { ...item, table: v }); }
       else at.push(item);
     }
-    if ((op.at || []).length && !at.length) lost = true;
+    // [hwpx-cowork] 2026-12-23 대상 문단이 모두 지워진 서식 하나 때문에 함께 낸 스타일까지 버리지 않는다 — 그 서식만 비운다(남은 op 가 없으면 lost)
+    if ((op.at || []).length && !at.length) { if (ops.some((o) => o !== op && !o.none)) { changed = true; return { op: 'styles', none: true }; } lost = true; }
     return { ...op, at };
   };
   // 그림 고치기(figure_edit)의 그림 주소: 본문 번호만 옮기고 꼬리('/n2#1')는 그대로, 그림이 든 문단이 지워졌으면 lost
@@ -788,7 +796,7 @@ export function restyleRefs(doc, at) {
 // 표준서식 스타일 원본(새 문서 바탕 server/templates/blank.hwpx — '&본문 1.'·'&표내용__' 등 24개(2026-12-10 '&참고문헌' 더함), 실험 편집 server/document-edit.js 의 import_styles 와 같은 원본).
 // 한 번만 읽는다. 들여오기(copyStyleDefinitionsFromSync)는 받는 문서의 머리만 고친다
 let standardSource = null;
-function standardStyleSource(doc) {
+export function standardStyleSource(doc) {
   standardSource ??= new doc.constructor(containerFromBytesSync(fs.readFileSync(new URL('../server/templates/blank.hwpx', import.meta.url))));
   return standardSource;
 }
@@ -885,7 +893,17 @@ export function firstParagraphHoldsNoContent(doc) {
 // 다시 반영했다. 결과는 원본 내용(docContentKey)·등록 자리·범위·fill op 값·서버 길의 조건(fillOps.memoKey — 문서·작성자·첨부 목록)만으로 정해지므로 앞서 만든 결과를 준다:
 // 사본 길(copy)은 결과 사본을, 제자리 길(뼈대 — 이 op 만의 사본을 고친다)은 결과 글(머리·구역)을 그 문서에 다시 읽힌다(Section.load — 전체 다시 읽기와 같은 결과).
 // 기억하지 않는 것: 메모를 단 fill(메모 시각·번호가 그때마다 다르다)·오류·제자리 길에서 묶음 자료(그림 파일 등)·구역 수가 바뀐 fill. 끄기 HWPX_CONTENT_MEMO=0
-const fillStageMemo = new BoundedMemo('fillStage', { entries: 48, chars: 192 << 20 });
+// [hwpx-cowork] 2026-12-22 결과 사본을 통째로(읽은 구조까지) 들던 것을 원본과 다른 부분의 글만 들게 — 긴 시행지침(예시 690만 자)으로 쓴 시험 반영 한 번 뒤 정리해도 힙 2.2GB 가 남아
+// (기억을 끄면 0.35GB) 운영 서버가 한가할 때도 메모리를 정리하느라 4~8초씩 멈췄다. 쓸 때는 원본의 새 사본에 그 부분을 끼워 넣는다(반영을 막 마친 사본과 같은 상태 — 뼈대 길이 하던 것과 같은 원리).
+// fill 이 묶음 자료(그림 파일 등)·구역 수까지 바꾼 결과는 예전처럼 사본째(셈은 문서 글자 수 전체). 5분 안 쓰면 비운다
+const fillStageMemo = new BoundedMemo('fillStage', { entries: 96, chars: 32 << 20, idleMs: 5 * 60 * 1000 });
+/** was → now 에서 달라진 가운데 { n(was 길이), a(같은 앞), b(같은 뒤), mid } | null(같음). mid 는 새로 만든 글이다 — 잘라 낸 글은 원래 글 전체를 붙잡는다(V8) */
+function textDelta(was, now) {
+  if (was === now) return null;
+  const a = commonPrefix(was, now); const b = commonSuffix(was, now, Math.min(was.length, now.length) - a);
+  return { n: was.length, a, b, mid: JSON.parse(JSON.stringify(now.slice(a, now.length - b))) };
+}
+const withDelta = (was, d) => was.slice(0, d.a) + d.mid + was.slice(was.length - d.b);
 const memoJson = (v) => JSON.stringify(v ?? null, (k, x) => (x instanceof Map ? ['Map', [...x]] : x instanceof Set ? ['Set', [...x]] : x));
 function fillStageKey(input, items, { fillOps, range, what, copy }) {
   if (typeof fillOps?.memoKey !== 'string') return null;
@@ -933,31 +951,27 @@ function fillOpStage(input, op, { copy = false, fillOps = null, range = null, wh
   const span = range ? { from: op.from || op.to, to: op.to || op.from } : null;
   const key = fillStageKey(input, items, { fillOps, range: span, what, copy });
   const hit = key ? fillStageMemo.get(key) : undefined;
-  if (hit) {
-    let work = input;
-    if (copy) {
-      work = shareDocSync(hit.doc);   // [hwpx-cowork] 2026-12-21 E-perf C5 — = new input.constructor(cloneContainerSync(hit.doc)), 구역은 다시 읽지 않는다
-      if (input.agencyRoleStyles !== undefined) work.agencyRoleStyles = input.agencyRoleStyles;
-    } else {
-      input.header.xml = hit.header;
-      input.sections.forEach((s, i) => s.load(hit.sections[i]));
+  // [hwpx-cowork] 2026-12-21 E-perf C5 — 사본 = new input.constructor(cloneContainerSync(input)), 구역은 다시 읽지 않는다
+  let work = copy ? shareDocSync(hit?.doc || input) : input;
+  if (copy) for (const k of ['agencySlots', 'agencyRoleStyles']) if (input[k] !== undefined) work[k] = input[k];
+  const fits = (d, x) => !d || d.n === x.length;
+  if (hit && (hit.doc || (fits(hit.header, work.header.xml) && hit.sections.length === work.sections.length && hit.sections.every((d, i) => fits(d, work.sections[i].xml))))) {
+    if (!hit.doc) {
+      if (hit.header) work.header.xml = withDelta(work.header.xml, hit.header);
+      hit.sections.forEach((d, i) => { if (d) work.sections[i].load(withDelta(work.sections[i].xml, d)); });
     }
     if (hit.slots !== undefined) work.agencySlots = structuredClone(hit.slots);
     return { doc: work, ...hit.res, memos: new Set(), labels: [...hit.res.labels], notes: [...hit.res.notes] };
   }
-  let work = input;
-  if (copy) {
-    work = shareDocSync(input);   // [hwpx-cowork] 2026-12-21 E-perf C5 — = new input.constructor(cloneContainerSync(input)), 구역은 다시 읽지 않는다
-    for (const k of ['agencySlots', 'agencyRoleStyles']) if (input[k] !== undefined) work[k] = input[k];
-  }
-  const shape = key && !copy ? docShape(input) : null;
+  const was = key ? { shape: docShape(work), header: work.header.xml, sections: work.sections.map((s) => s.xml) } : null;
   const res = runFillOps(work, items, fillOps, { what, range: span });
-  if (key && res && !res.memos.size && (copy || sameShape(shape, docShape(input)))) {
+  const light = !!was && sameShape(was.shape, docShape(work));
+  if (key && res && !res.memos.size && (copy || light)) {
     const { memos, ...rest } = res;
-    const header = work.header.xml; const sections = work.sections.map((s) => s.xml);
-    const chars = header.length + sections.reduce((n, s) => n + s.length, 0);
     const saved = { slots: work.agencySlots === undefined ? undefined : structuredClone(work.agencySlots), res: { ...rest, labels: [...(rest.labels || [])], notes: [...(rest.notes || [])] } };
-    if (copy) saved.doc = shareDocSync(work); else Object.assign(saved, { header, sections });
+    let chars = 0;
+    if (light) { saved.header = textDelta(was.header, work.header.xml); saved.sections = work.sections.map((s, i) => textDelta(was.sections[i], s.xml)); for (const d of [saved.header, ...saved.sections]) chars += d ? d.mid.length : 0; }
+    else { saved.doc = shareDocSync(work); chars = work.header.xml.length + work.sections.reduce((n, s) => n + s.xml.length, 0); }
     fillStageMemo.set(key, saved, chars);
   }
   return { doc: work, ...res };
@@ -979,7 +993,9 @@ export function editPageLayout(doc, ops, options = {}) {
 }
 
 function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IMAGE', '그림 첨부가 필요합니다.'); }, documentOf = () => { throw fail('BAD_DOCUMENT', '끼워 넣을 문서 첨부가 필요합니다.'); }, author = null, fillOps = null,
-  agencySkill = ops.some(isAgencyInsertion), fillFirst = doc.sections.length === 1 && doc.sections[0].bodyParas.length === 1, memoLine = false }, onlyStyles) {
+  agencySkill = ops.some(isAgencyInsertion), fillFirst = doc.sections.length === 1 && doc.sections[0].bodyParas.length === 1, memoLine = false, notFirst = false, keepDirect = null }, onlyStyles) {
+  // [hwpx-cowork] 2026-12-22 notFirst = 이 넣기 앞에 같은 요청의 다른 넣기가 먼저 놓인다(server/service.js _firstSpotTaken — 제안을 만들 때 아직 빈 문서에 해 보는 미리 보기).
+  // 반영할 때는 빈 문서의 첫 내용이 아니므로 쪽 설정 기본(page_codes_default)을 세우지 않고 그렇게 알리지도 않는다
   const beforeNested = onlyStyles ? [] : nestedSnapshot(doc);
   const mapping = doc.sections.map((s, si) => s.bodyParas.map((_, i) => ({ old: [si, i], to: [si, i] }))).flat();
   // 지워진 문단(to = null — 개체 → 본문이 비게 된 문단을 지운다)은 그대로 둔다
@@ -1174,6 +1190,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
     }
     // [hwpx-cowork] 스타일 들여오기·정의(2026-11-18): 머리(header.xml)에 정의만 더한다 — 본문·주소는 그대로
     if (op.op === 'styles') {
+      if (op.none) { notes.set(op, ''); continue; }   // [hwpx-cowork] 2026-12-23 할 것이 없어진 op 의 빈자리(대상 문단이 지워짐 등 — remapLayoutOps·server/style-follow.js)
       if (!op.import && !op.define?.length && !op.update?.length) throw fail('PAGE_LAYOUT', "styles 는 import:'standard', define 또는 update가 필요합니다.");
       const importBinaries = !!(agencySkill && op.import && typeof op.import === 'object');
       const labels = formattingTransaction(doc, () => {
@@ -1225,7 +1242,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
             const char = clean(d.char); const paragraph = clean(d.paragraph);
             const format = { ...(Object.keys(char).length ? { char } : {}), ...(Object.keys(paragraph).length ? { paragraph } : {}) };
             let edit;
-            try { edit = defineStyle(doc, { name: d.name, baseStyle: d.base, type: d.type || 'PARA', format, applyToBase: d.applyToBase, update }); }
+            try { edit = defineStyle(doc, { name: d.name, baseStyle: d.base, type: d.type || 'PARA', format, applyToBase: d.applyToBase, update, keep: keepDirect?.refs }); if (keepDirect && edit.kept) keepDirect.kept += edit.kept; }   // [hwpx-cowork] 2026-12-22 직접 정한 값 두기
             catch (e) { throw withWhere(e, `${update ? 'update' : 'define'}[${(update ? op.update : op.define).indexOf(d)}] ${quote(d.name)}`); }   // [hwpx-cowork] 2026-12-11 오류 자리
             names.push(`「${edit.name}」${edit.total == null ? '' : ` 사용 문단 ${edit.total}곳`}`);
           }
@@ -1254,7 +1271,15 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       }
       const clean = (v) => (v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x != null)) : {});
       const char = clean(op.char); const paragraph = clean(op.paragraph);
-      const out = formatParagraphs(doc, refs, { ...(styleId != null ? { styleId } : {}), ...(Object.keys(char).length ? { char } : {}), ...(Object.keys(paragraph).length ? { paragraph } : {}) }, null, { keepLook: !!op.keepLook });
+      // [hwpx-cowork] 2026-12-23 제안한 뒤 직접 정한 값이 있는 문단(keepDirect — server/style-follow.js): 글자·문단 값은 그 문단 스타일의 값 그대로인 속성만, 스타일을 갈아 끼우는 것은 그 문단을 뺀다
+      const input = { ...(styleId != null ? { styleId } : {}), ...(Object.keys(char).length ? { char } : {}), ...(Object.keys(paragraph).length ? { paragraph } : {}) };
+      const marked = keepDirect && op.at.some((a) => a?.style) ? [...new Set(refs)].filter((r) => keepDirect.byStyle?.has(r)) : []; const free = marked.length ? refs.filter((r) => !keepDirect.byStyle.has(r)) : refs;
+      const out = free.length ? formatParagraphs(doc, free, input, null, { keepLook: !!op.keepLook }) : { changed: 0, total: 0 };
+      if (marked.length && styleId != null) keepDirect.kept += marked.length;
+      else if (marked.length) {
+        const groups = new Map(); for (const r of marked) { const { sec, p } = doc.resolve(r); const id = attr(sec.xml, sec.tokens[p.openTok], 'styleIDRef') ?? '0'; if (!groups.has(id)) groups.set(id, []); groups.get(id).push(r); }
+        for (const [id, list] of groups) { const st = styleDefinitions(doc).find((s) => s.id === id); const r = formatParagraphs(doc, list, input, null, { keep: new Map(list.map((x) => [x, keepDirect.byStyle.get(x)])), baseCharPrId: st?.charPrId ?? '0', baseParaPrId: st?.paraPrId ?? '0' }); out.changed += r.changed; out.total += r.total; keepDirect.kept += r.kept || 0; }
+      }
       notes.set(op, { ...out, style: op.style ?? null, char: Object.keys(char).length > 0, paragraph: Object.keys(paragraph).length > 0 });
       continue;
     }
@@ -1385,7 +1410,7 @@ function applyLayoutOps(doc, ops, { attachmentBytes = () => { throw fail('BAD_IM
       // [hwpx-cowork] 2026-12-19 L1 — 빈 문서에 처음 넣는 예시 범위가 예시 구역의 첫 문단이 아니고(첫 영역을 건너뛰었다) 이 넣기가 쪽 설정을 세우지 않으면(new_section·page_setup 없음)
       // 그 범위 시작에 유효한 머리말·꼬리말·쪽 번호 위치를 넣은 첫 문단에 기본으로 세운다(사용자 지시 12-19 — 어느 영역부터 써도 그 영역의 쪽 설정이 선다. 샘플 20: 첫 영역을 건너뛰어 머리말이 사라짐).
       // 아무것도 지우지 않고 문서에 이미 있는 칸(AI 의 page_number 등)은 그대로 둔다. 끄기 = page_setup:false. 용지·여백은 건드리지 않는다(paper op·new_section 의 몫)
-      if (range && agencySkill && !op.new_section && !op.page_setup && op.page_setup !== false) {
+      if (range && agencySkill && !notFirst && !op.new_section && !op.page_setup && op.page_setup !== false) {
         const blk = blocks.find((b) => b.op === op && !b.gone);
         const target = blk?.si ?? si; const at0 = blk?.first ?? first;
         const blankBefore = target === 0 && Array.from({ length: at0 }, (_, i) => i).every((i) => blankFirstParagraph(doc, { memos: true, at: i }));

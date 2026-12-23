@@ -2375,7 +2375,8 @@ fn owned_rowbreak_tac_height_selects_current_or_multirow_frames() {
         owned_rowbreak_tac_height(&current_single_row, 0),
         Some(32_339)
     );
-    // 현재 생성한 개체 소유 줄에만 기존 반간격을 적용한다.
+    // [hwpx-cowork] 2026-12-22 ups093: 현재 생성한 개체 소유 줄도 간격 전량이다 — 한/글 2022 줄 기록에서 글자처럼 표 뒤
+    // 줄 간격은 9,143/9,143건이 전량(반간격 0건).
     assert_eq!(
         tac_host_trailing_spacing(
             &current_single_row,
@@ -2385,7 +2386,7 @@ fn owned_rowbreak_tac_height_selects_current_or_multirow_frames() {
             false,
             96.0,
         ),
-        8.0
+        16.0
     );
     assert_eq!(
         tac_host_trailing_spacing(

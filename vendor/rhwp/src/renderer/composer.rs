@@ -35,6 +35,7 @@ pub(crate) use nested_table_frames::{
 };
 pub(crate) use vertical_cell_lines::compose_vertical_cell_lines;
 mod inline_frame_admission;
+pub(crate) use inline_frame_admission::reflow_overfull_terminal_inline_table;
 mod inline_picture_metrics;
 mod resolved_fields;
 pub(crate) mod stored_margin_context;
@@ -76,6 +77,7 @@ crate::storage::clone_fields!(CharOverlapInfo, {border_type, inner_char_size, co
 
 /// 구성된 텍스트 런 (줄 내 동일 스타일 + 동일 언어 구간)
 #[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ComposedTextRun {
     /// 리터럴 소프트 하이픈의 표시 투영은 원문 글자 메트릭을 유지한다.
     pub literal_soft_hyphen: bool,
@@ -90,6 +92,7 @@ pub struct ComposedTextRun {
     /// 중립 공백의 반각 전진을 소유한 원래 언어. 표시·자간 슬롯과 구분한다.
     pub neutral_space_origin: Option<usize>,
     /// 글자겹침 정보 (CharOverlap 컨트롤에서 생성된 런인 경우)
+    #[serde(with = "crate::renderer::page_pool::absent")] // 글자겹침이 든 쪽은 화면 쪽이 스스로 짠다.
     pub char_overlap: Option<CharOverlapInfo>,
     /// 각주/미주 마커 (Some이면 위첨자로 렌더링, 텍스트 흐름에 포함)
     pub footnote_marker: Option<u16>,
@@ -206,6 +209,7 @@ pub(crate) mod supplemental_clusters;
 
 /// 구성된 줄 (LineSeg 기반)
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ComposedLine {
     /// 스타일별 텍스트 런 목록
     pub runs: Vec<ComposedTextRun>,
@@ -228,6 +232,7 @@ crate::storage::clone_fields!(ComposedLine, {runs, line_height, baseline_distanc
 
 /// 인라인 컨트롤 종류
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum InlineControlType {
     /// 표
     Table,
@@ -240,6 +245,7 @@ crate::storage::clone_copy!(InlineControlType);
 
 /// 인라인 컨트롤 위치 정보
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct InlineControl {
     /// 삽입될 줄 인덱스
     pub line_index: usize,
@@ -252,6 +258,7 @@ crate::storage::clone_fields!(InlineControl, {line_index, control_index, control
 
 /// 구성된 문단
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ComposedParagraph {
     // [hwpx-cowork] Cell SQUEEZE is local composition state, not a mutation
     // of the shared paragraph style (Hancom M22/M28/M34: one visual line).
@@ -283,6 +290,7 @@ pub struct ComposedParagraph {
     pub(crate) frame_geometry: Option<std::sync::Arc<frame_geometry::FrameGeometry>>,
     /// Q2-C에서 qualified된 dormant shaping 결과. D1은 수명만 composition
     /// owner로 넘기며 line breaking·layout·paint는 아직 이 값을 소비하지 않는다.
+    #[serde(with = "crate::renderer::page_pool::absent")] // 아직 쓰지 않는 값 — 들어 있으면 묶지 않는다.
     pub(crate) horizontal_shaping:
         Option<std::sync::Arc<crate::renderer::shaping_paragraph::HorizontalShapingLineOutcome>>,
 }

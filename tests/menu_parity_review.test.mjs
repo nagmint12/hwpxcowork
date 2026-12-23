@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WEB_REL = 'web/cowork-0.6.13-7e8c9dc959bd';
+const WEB_REL = 'web';   // [2026-12-21] 웹 원본은 루트 web/ 하나(판 폴더는 그 사본)
 const STAGE = process.env.MENU_PARITY_REVIEW_STAGE ? path.resolve(ROOT, process.env.MENU_PARITY_REVIEW_STAGE) : null;
 const webFile = (name) => {
   const staged = STAGE && path.join(STAGE, WEB_REL, name);

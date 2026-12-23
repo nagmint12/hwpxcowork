@@ -16,18 +16,20 @@ export async function installWatchdog({ root, env = process.env } = {}) {
   const vbsEnv = Object.entries(inherited).map(([key,value]) => `sh.Environment("Process")("${key}") = "${value.replaceAll('"','""')}"`).join('\r\n');
   // 고정 HTTPS 주소(https\run-https.mjs — 포터블 묶음엔 없음)가 있으면 같은 작업이 함께 깨운다. 켜져 있으면 바로 끝난다.
   const httpsScript = path.join(root, 'https/run-https.mjs');
-  const httpsRun = fs.existsSync(httpsScript) && fs.existsSync(path.join(root, 'https/duckdns-token.txt'))
+  const httpsRun = fs.existsSync(httpsScript)
     ? `sh.Run """${process.execPath.replaceAll('"', '""')}"" ""${httpsScript.replaceAll('"', '""')}"" --background", 0, False\r\n` : '';
   const vbsContent = `Set sh = CreateObject("WScript.Shell")\r\n${vbsEnv}\r\nsh.Run """${process.execPath.replaceAll('"', '""')}"" ""${script.replaceAll('"', '""')}""", 0, False\r\n${httpsRun}`;
   fs.writeFileSync(vbsPath, vbsContent, 'utf-8');
 
+  // [hwpx-cowork] 2026-12-22 -Priority 4(보통): 적지 않으면 Windows 가 7 로 등록해 이 작업이 켠 launcher·서버·HTTPS 중계가 CPU 보통보다 낮음·디스크 낮음·메모리 2(보통 5)를
+  // 물려받는다 — PC 가 바쁘면 서버가 맨 뒤로 밀려 1분까지 멈췄다(그동안 서버 자신은 CPU 를 거의 쓰지 않았다)
   const command = `
     $ErrorActionPreference='Stop'
     $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action=New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psQuote(`"${vbsPath}"`)} -WorkingDirectory ${psQuote(root)}
     $repeat=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
     $login=New-ScheduledTaskTrigger -AtLogOn -User $user
-    $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+    $settings=New-ScheduledTaskSettingsSet -Priority 4 -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
     $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $null=Register-ScheduledTask -TaskName ${psQuote(name)} -Action $action -Trigger @($repeat,$login) -Settings $settings -Principal $principal -Description 'Recover this HWPX server only while its persisted desired state is running.' -Force
     Start-ScheduledTask -TaskName ${psQuote(name)}

@@ -12,6 +12,7 @@ import { ServiceError } from './service.js';
 import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand, SKILL_LIMITS, hasAgencyTag } from './chat-skills.js';   // [2026-12-20] hasAgencyTag = 태그 '서식묶음'·'기관 서식'(별칭 넷)
 import { agencySkillOn } from './agency-flag.js';
 import { retireWritingText } from './retired-writing.js';
+import { currentSkillText } from './agency-frame.js';   // [hwpx-cowork] 2026-12-22 지침의 '문서 틀' 줄 = read(view='frame') 의 영역 번호
 import { squash } from './format-index.js';
 import { findSkillRefs, similarSkills, splitSkillKey } from './skill-refs.js';
 import { pptxAgencyInfo, pptxButtons, pptxBuiltin, readPptxSkill } from './pptx-skill-format.js';
@@ -158,7 +159,7 @@ function aiTurnText(r, meta) {
   return [replyOf(r) || '(답 없음)', counts ? `〔결과: ${counts}〕` : ''].filter(Boolean).join('\n');
 }
 
-export function createChat({ config, service }) {
+export function createChat({ config, service, withLock = lockSet() }) {   // [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 작업자는 메인의 대화 잠금을 받아 쓴다
   const root = path.join(config.dataDir, 'chat');
   const files = {
     org: path.join(root, 'org.json'),
@@ -173,7 +174,6 @@ export function createChat({ config, service }) {
     builtins: path.join(root, 'builtins.json'),
     userBuiltins: (name) => path.join(root, 'users', `${hash(name)}.builtins.json`),
   };
-  const withLock = lockSet();
   const broadcast = (docId, t, action) => { try { service.hub?.broadcast(docId, { type: 'chat', action, thread: t.id, owner: t.owner, shared: !!t.shared }); } catch { /* 알림 실패는 무시 */ } };
   const metaOf = (docId) => { try { return service._metaView(docId); } catch { return null; } };
   const isAdmin = (user) => user?.role === 'admin';
@@ -504,7 +504,7 @@ export function createChat({ config, service }) {
   function skillEvalTarget(user, sid) {
     const k = getSkill(String(sid), user);
     const format = k.agency?.format || 'hwpx';
-    const reason = !isAgency(k) ? '예시 묶음이 있는 기관 서식 skill 이 아닙니다' : format !== 'hwpx' && format !== 'docx' ? `${format.toUpperCase()} 기관 서식은 엔진 평가를 하지 않습니다` : k.macrosOnly ? '매크로만 담은 묶음에는 예시 문서가 없습니다' : null;
+    const reason = !isAgency(k) ? '예시 묶음이 있는 기관 서식 skill 이 아닙니다' : format !== 'hwpx' && format !== 'docx' && format !== 'pptx' ? `${format.toUpperCase()} 기관 서식은 엔진 평가를 하지 않습니다` : k.macrosOnly ? '매크로만 담은 묶음에는 예시 문서가 없습니다' : null;
     return { id: k.id, name: k.name, version: k.version || 1, sha256: k.archive?.sha || null, canEdit: canManage(k, user), supported: !reason, reason, archive: reason ? null : files.archive(k.id) };
   }
   function copySkill(user, sid) {
@@ -890,6 +890,23 @@ export function createChat({ config, service }) {
     return bundleAid(meta, k0);
   }
   /**
+   * [hwpx-cowork] 2026-12-23 이 문서를 예시로 배워 저장한 기관 서식(지정은 하지 않은 학습 문서) → { id, name, aid(가장 나중 묶음 첨부), others? } | null.
+   * 서식(기관 서식·표준서식)이 지정된 문서면 null — 지정이 먼저다. 틀이 없는 매크로만 담은 묶음은 고르지 않는다. 학습한 AI 가 방금 만든 서식을 되읽을 때만 쓴다(계획 문서 실험 — read(view='frame'·'skill_eval') 이 '지정된 skill 이 없다'로 거절). 배운 서식이 둘 이상이면 가장 나중 것이고 others 에 나머지를 싣는다
+   */
+  function learnedSkill(docId, user) {
+    if (!agencySkillOn()) return null;
+    const meta = metaOf(docId); if (!meta || !canReadDoc(user, meta)) return null;
+    const set = mainThread(docId).settings || {}; if (set.agencySkill || set.formatBundle) return null;
+    const got = new Map();   // skill id → 가장 나중에 붙은 묶음
+    for (const a of meta.attachments || []) {
+      const ref = a.generated ? bundleRef(a) : null; if (!ref) continue;
+      const k = readSkill(ref.id); if (!isAgency(k) || k.macrosOnly || !visible(k, user) || k.origin?.doc !== String(docId)) continue;
+      got.delete(ref.id); got.set(ref.id, { id: k.id, name: k.name, aid: String(a.aid) });
+    }
+    const list = [...got.values()]; if (!list.length) return null;
+    return { ...list.at(-1), ...(list.length > 1 ? { others: list.slice(0, -1) } : {}) };
+  }
+  /**
    * [hwpx-cowork] 2026-12-14 서식 점검(검토용 — _formatCheckCtx 가 assignedSkillAid 가 null 일 때만): 문서에 지정한 기관 서식 묶음이 아직 첨부되지 않았을 때
    * 동기 · 읽기만(문서 첨부·대화 파일을 쓰지 않는다 — 경로로 내보내지 않는 서버 안 점검용). 기관 서식이 꺼져 있으면 null.
    * 공개 범위: user 를 주면 그 사람이 그 문서를 볼 수 있고 그 skill 이 보일 때만. user 없이는 공용 skill, 또는 개인 skill 이면 주인이 그 문서를 고칠 수 있을 때만
@@ -955,6 +972,12 @@ export function createChat({ config, service }) {
       return block ? { ...k, instructions: `${k.instructions || ''}\n\n${block}` } : k;
     });
   };
+  // [hwpx-cowork] 2026-12-22 요청 지침에 싣는 기관 서식 SKILL.md 의 '문서 틀' 줄을 지금 틀의 번호·수준으로(저장된 지침·묶음은 그대로 — server/agency-frame.js currentSkillText)
+  const withFrames = (skills) => (!agencySkillOn() ? skills : skills.map((k) => {
+    if (!isAgency(k) || !k.archive || (k.agency?.format || 'hwpx') !== 'hwpx') return k;
+    const instructions = currentSkillText(service, k.instructions, { sha: k.archive.sha || null, bytes: () => fs.readFileSync(files.archive(k.id)) });
+    return instructions === k.instructions ? k : { ...k, instructions };
+  }));
   async function exportSkill(user, sid) {
     const k = getSkill(sid, user);
     let archive = null;
@@ -1187,6 +1210,7 @@ export function createChat({ config, service }) {
     if (String(tid) === MAIN) throw mainFixed();
     const t = await withLock(`${docId}/${tid}`, () => { const t0 = threadFor(docId, tid, user, { own: true }); fs.rmSync(files.thread(docId, t0.id), { force: true }); return t0; });
     broadcast(docId, t, 'delete');
+    try { service?.aiSessions?.forgetThread(user, docId, t.id); } catch (e) { console.error('[AI 세션] 대화 기억 지우기를 맡기지 못했습니다:', e.message); }   // 2026-12-23 실행기 PC 의 이어지는 대화도
     return { deleted: t.id };
   }
   /** 대화 복제(이어서 대화): 공유받은 대화나 내 대화의 한 차례까지를 내 새 대화로. 앞 차례의 요청·답은 그대로 가리킨다 */
@@ -1275,7 +1299,7 @@ export function createChat({ config, service }) {
       const mode = body.mode || t.settings.mode || mine.mode;
       if (!t.main) t.settings.mode = mode;   // 문서 대화의 모드는 함께 쓰는 설정이라 보낸 모드로 바꾸지 않는다
       const skills = resolveSkills(withAssigned(docId, [...(t.settings.skills || []), ...(Array.isArray(body.skills) ? body.skills : [])]), user, docId);
-      const instructions = composeInstructions({ org: org().prompt, mine: mine.prompt, doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills: withSentences(docId, skills), reply: t.settings.reply || mine.reply });
+      const instructions = composeInstructions({ org: org().prompt, mine: mine.prompt, doc: docPrompt(docId).prompt, thread: t.settings.prompt, skills: withSentences(docId, withFrames(skills)), reply: t.settings.reply || mine.reply });
       const ph = instructions ? hash(instructions).slice(0, 16) : null;
       if (ph) t.prompts[ph] = instructions;
       t.seq += 1;
@@ -1305,7 +1329,7 @@ export function createChat({ config, service }) {
     try {
       res = await service.createRequest(docId, {
         kind: 'instruct', instruction: text, target: body.target && isObj(body.target) ? body.target : { scope: 'document' }, attachments: all, route,
-        options: runSettings && route !== 'server' ? { runSettings } : {},
+        options: { ...(runSettings && route !== 'server' ? { runSettings } : {}), ...(body.facts ? { facts: body.facts } : {}) },
       }, user, { detach: body.detach === true, chat: { thread: t.id, turn: turn.id, mode: turn.mode, memo: !!memo }, ...(agencySkillOn() && turn.skills.length ? { skillNames: turn.skills } : {}) });   // [2026-12-20] 요청 기록 r.skillNames(서식묶음 켬일 때만)
     } catch (e) {
       // 요청을 만들지 못했으면(대상이 바뀜 등) 그 차례를 거둔다 — 글은 화면 입력 칸에 남아 있다
@@ -1425,7 +1449,7 @@ export function createChat({ config, service }) {
     if (!on && !chosen.length) return null;
     const t = mainThread(docId);
     const skills = resolveSkills(withAssigned(docId, [...(on ? t.settings.skills || [] : []), ...chosen]), userNamed(r.by), docId);
-    const instructions = composeInstructions({ doc: on ? docPrompt(docId).prompt : '', thread: on ? t.settings.prompt : '', skills: withSentences(docId, skills) });
+    const instructions = composeInstructions({ doc: on ? docPrompt(docId).prompt : '', thread: on ? t.settings.prompt : '', skills: withSentences(docId, withFrames(skills)) });
     return instructions ? { source: 'document', mode: 'edit', instructions, history: [], earlier: 0, omitted: 0 } : null;
   }
   /**
@@ -1562,10 +1586,10 @@ export function createChat({ config, service }) {
   }
 
   return {
-    config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
+    withLock, config: config_, org, saveOrg, me, saveMe, docPrompt, saveDocPrompt,
     listSkills, getSkill: (sid, user) => skillView(getSkill(sid, user), user), createSkill, updateSkill, deleteSkill, copySkill, importSkill, exportSkill, putSkillVersion, findOwnSkill,
     removedBuiltins, restoreBuiltin, skillEvalTarget, skillsChanged,   // [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js)
-    skillWithArchive, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, docStandardBundle, formatBundles, skillNamesOf, setDocAgencySkill, assignedSkillAid, isPastAgencyBundle, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
+    skillWithArchive, learnedSkill, skillForComparison, noteAgencySample, readMacro, applyMacro, agencyRoleStyles, refreshMacroButtons, docAgencySkill, docStandardBundle, formatBundles, skillNamesOf, setDocAgencySkill, assignedSkillAid, isPastAgencyBundle, assignedAgencyArchive, assignAgencySkill, chosenAgencySkills, skillRefs, requestSkillUse, freeSkillName, requestOwnSkill,
     attachAgencySkill: (docId, user, sid) => skillAttachment(docId, agencySkillFor(sid, user, docId), user),
     overview, listThreads, getThread, createThread, patchThread, deleteThread, duplicateThread, exportThread,
     send, stopTurn, retryTurn, contextFor, docContextFor, docSkillAttachments, requestSkills, noteSkillUses: noteUses, readHistory, normCommand,

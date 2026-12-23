@@ -32,10 +32,14 @@ mod font_environment;
 mod progressive_open;
 pub(crate) use progressive_open::{open_mark, open_profile_json}; // [hwpx-cowork] 2026-11-29 열기 단계 진단
 pub(crate) mod master_edit; // [hwpx-cowork] 실제 바탕쪽·표 셀·글상자 원본 주소
+pub(crate) mod layout_coordinator; // [hwpx-cowork] 편집이 알린 바뀐 자리로 조판을 정한다.
+mod visible_pages; // [hwpx-cowork] 구역 전체가 바뀌면 화면이 요청한 쪽부터 짠다.
 mod interactive_layout; // [hwpx-cowork] 편집 원본과 마지막 발행된 쪽의 수명을 구분한다.
 pub(crate) mod range_format;
 // [hwpx-cowork] 2026-11-20 뒤쪽 미루기 — 편집한 쪽 근처까지만 바로 조판하고 나머지는 쉬는 동안.
 mod typeset_tail;
+mod layout_package; // [hwpx-cowork] 별도 작업자의 사본 엔진이 끝까지 짠 조판을 주고받는다.
+pub use layout_package::PrepareState;
 mod table_window; // [hwpx-cowork] 표 중간 칸의 쪽 우선 조판
 mod flow_window; // [hwpx-cowork] 독립된 본문 흐름 구간의 구조 편집
 pub use typeset_tail::TypesetTailState;
@@ -189,6 +193,11 @@ pub(crate) struct TypesetCheckpointStore {
 #[derive(Default)]
 pub(crate) struct TypesetResumeControl {
     pub(crate) disabled: std::cell::Cell<bool>,
+    /// 작업자의 조판을 받은 구역 수와, 지문이 달라 버린 횟수(`layout_package`).
+    pub(crate) package_sections: std::cell::Cell<u64>,
+    pub(crate) package_rejected: std::cell::Cell<u64>,
+    /// 받는 도중 문서가 바뀌어 쓰지 않은 구역 수.
+    pub(crate) package_expired: std::cell::Cell<u64>,
     pub(crate) verify: std::cell::Cell<bool>,
     pub(crate) resumed: std::cell::Cell<u64>,
     pub(crate) full: std::cell::Cell<u64>,
@@ -382,6 +391,14 @@ pub struct DocumentCore {
     pub(crate) typeset_resume: TypesetResumeControl,
     /// [hwpx-cowork] 2026-11-20 뒤쪽 미루기: 편집기가 켠다(기본 끔 — 서버·다른 사용처는 늘 끝까지 바로 조판).
     pub(crate) typeset_tail_deferral: bool,
+    /// [hwpx-cowork] 2026-12-22 다음 쪽 나눔이 처음부터 다시 짤 구역(용지·단 등 — `layout_coordinator`).
+    pub(crate) reshaped_sections: Vec<usize>,
+    /// [hwpx-cowork] 2026-12-22 작업자 엔진이면 구역마다 후처리 전 조판(`layout_package`).
+    pub(crate) layout_export: Option<layout_package::LayoutExport>,
+    /// 화면 쪽이 작업자에게서 받아 확인하고 있는 조판.
+    pub(crate) supplied_layout: Option<layout_package::SuppliedLayout>,
+    /// 화면이 마지막으로 요청한 쪽 몇 개(`visible_pages`).
+    pub(crate) recent_pages: Vec<u32>,
     /// 멈춘 구역 조판(뒤쪽은 지난 조판의 잠정 쪽). 다음 쪽 나눔이 시작하면 버린다.
     pub(crate) typeset_tail_job: Option<typeset_tail::TypesetTailJob>,
     /// 끝낸 멈춘 작업의 결과 — 다음 쪽 나눔이 조판 대신 받아 후처리한다.
@@ -816,10 +833,7 @@ impl DocumentCore {
         self.styles.supplemental_metrics = supplemental_metrics;
         // [#7436] 번호 문자열은 문단 모양·번호 정의에서 정해지므로 스타일과 함께 다시 계산한다.
         // 문서를 열 때의 재조판(저장 줄 없는 문단)도 번호 폭을 알고 줄을 나눈다.
-        crate::renderer::layout::assign_numbering_markers(
-            &mut self.document.sections,
-            &self.styles,
-        );
+        self.refresh_numbering_markers();
         equation_frames_changed
     }
 
@@ -902,6 +916,10 @@ impl DocumentCore {
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
             typeset_tail_deferral: false,
+            reshaped_sections: Vec::new(),
+            layout_export: None,
+            supplied_layout: None,
+            recent_pages: Vec::new(),
             typeset_tail_job: None,
             typeset_tail_completed: None,
             cell_compose_memo: Default::default(),

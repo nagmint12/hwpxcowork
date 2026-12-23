@@ -1,4 +1,5 @@
 //! #6788: 문자 단위 모양 구간 조회와 원자적 문단 복원.
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::event::DocumentEvent;
@@ -128,7 +129,7 @@ impl DocumentCore {
         paragraph.restore_char_shape_runs(start, end, &runs);
         reflow_line_segs(paragraph, available, &styles, self.dpi);
         self.document.sections[sec].raw_stream = None;
-        self.rebuild_paragraph_deferred_in_batch(sec, para);
+        self.rebuild_changed_in_batch(sec, LayoutChange::Paragraph(para), false);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec,
             para,
@@ -183,7 +184,7 @@ impl DocumentCore {
         }
         self.mark_cell_control_dirty(sec, para, path[0].0);
         self.document.sections[sec].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec);
+        self.rebuild_changed_in_batch(sec, LayoutChange::Paragraph(para), true);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec,
             para,

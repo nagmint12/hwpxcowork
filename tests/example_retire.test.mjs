@@ -1,5 +1,5 @@
 // node --test tests/example_retire.test.mjs — 앞 판의 예시를 문서함에서 빼기(server/example-docs.js retireExampleDocs).
-// 2026-12-15 사용자 지시: 설치 앱·Pages 에는 정확히 예시 2개(seed.json) — 0.8.2 까지 넣던 '[예시] 5페이지 논문작성'(paper-5p)은 업데이트 뒤 문서함에 남지 않는다.
+// 2026-12-15 사용자 지시: 설치 앱·Pages 에는 정확히 seed.json 의 예시만(12-21 부터 셋 — '[예시] HWPX Cowork 소개 논문' 더함) — 0.8.2 까지 넣던 '[예시] 5페이지 논문작성'(paper-5p)은 업데이트 뒤 문서함에 남지 않는다.
 // 지우지 않고 데이터 폴더의 examples-retired/<문서 id>/ 로 옮긴다. 임시 data 폴더만 쓴다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,12 +9,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Service } from '../server/service.js';
 import { TutorialStore as Store } from '../server/tutorial-store.js';
-import { seedExampleDocs, retireExampleDocs, SEED_MARK, RETIRED_DIR } from '../server/example-docs.js';
+import { seedExampleDocs, retireExampleDocs, exampleRev, SEED_MARK, RETIRED_DIR, EXAMPLES_DIR } from '../server/example-docs.js';
 import { setAgencySkill } from '../server/agency-flag.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const admin = { name: '관리자', role: 'admin', token: 'admin-token' };
-const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능'];
+const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능', '[예시] HWPX Cowork 소개 논문'];
 
 function setup(t, examples = { seed: true }) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-example-retire-'));
@@ -29,7 +29,7 @@ function setup(t, examples = { seed: true }) {
 }
 const examples = (store) => store.list().filter((m) => m.exampleId);
 
-test('앞 판 예시(paper-5p)는 업데이트 뒤 문서함에서 빠지고 예시는 정확히 둘 — 지우지 않고 옮긴다', async (t) => {
+test('앞 판 예시(paper-5p)는 업데이트 뒤 문서함에서 빠지고 예시는 정확히 seed.json 의 셋 — 지우지 않고 옮긴다', async (t) => {
   const s = setup(t);
   // 0.8.2 처럼 paper-5p 만 넣은 프로필
   const old = await seedExampleDocs({ service: s.service, config: { ...s.config, examples: { seed: true, ids: ['paper-5p'] } } });
@@ -43,9 +43,9 @@ test('앞 판 예시(paper-5p)는 업데이트 뒤 문서함에서 빠지고 예
   const out = await seedExampleDocs({ service: s.service, config: s.config });
   assert.deepEqual(out.errors, []);
   assert.deepEqual(out.retired.map((x) => x.exampleId), ['paper-5p']);
-  assert.equal(out.seeded.length, 2);
+  assert.equal(out.seeded.length, 3);
   const left = examples(s.store);
-  assert.equal(left.length, 2, left.map((m) => m.title).join(', '));
+  assert.equal(left.length, 3, left.map((m) => m.title).join(', '));
   assert.deepEqual(left.map((m) => m.title).sort(), [...FIRST].sort());
   assert.ok(!s.store.has(oldId), '문서함에 남지 않는다');
   const moved = path.join(s.config.dataDir, RETIRED_DIR, oldId);
@@ -58,7 +58,7 @@ test('앞 판 예시(paper-5p)는 업데이트 뒤 문서함에서 빠지고 예
   const again = await seedExampleDocs({ service: s.service, config: s.config });
   assert.deepEqual(again.retired, []);
   assert.equal(again.seeded.length, 0);
-  assert.equal(examples(s.store).length, 2);
+  assert.equal(examples(s.store).length, 3);
 });
 
 test('이미 지운 앞 판 예시는 표지에만 적고, 예시가 아닌 문서·목록 안 예시는 건드리지 않는다', async (t) => {
@@ -92,10 +92,11 @@ test('묶음의 판(rev)이 올라가면 앞 판으로 넣은 예시를 빼고 �
   const s = setup(t);
   const first = await seedExampleDocs({ service: s.service, config: s.config });
   assert.deepEqual(first.errors, []);
-  assert.equal(first.seeded.length, 2);
+  assert.equal(first.seeded.length, 3);
   const markFile = path.join(s.config.dataDir, SEED_MARK);
   let mark = JSON.parse(fs.readFileSync(markFile, 'utf8'));
-  assert.ok(Object.values(mark.seeded).every((e) => e.rev >= 2), '넣을 때 묶음의 판을 적는다');
+  assert.ok(Object.entries(mark.seeded).every(([k, e]) => e.rev === exampleRev(EXAMPLES_DIR, k)), '넣을 때 묶음의 판을 적는다');
+  assert.ok(mark.seeded['tutorial-example-doc'].rev >= 2, '튜토리얼 묶음은 2 판(이름 칸 {{OWNER}})');
   // 1 판(이름 칸 '관리자')을 넣었던 설치·브라우저처럼 — 표지에 판이 없다
   const old = Object.fromEntries(Object.entries(mark.seeded).map(([k, e]) => [k, e.id]));
   for (const e of Object.values(mark.seeded)) delete e.rev;
@@ -107,11 +108,14 @@ test('묶음의 판(rev)이 올라가면 앞 판으로 넣은 예시를 빼고 �
   assert.deepEqual(out.errors, []);
   assert.deepEqual(out.retired.map((x) => [x.exampleId, x.id]), [['tutorial-example-doc', old['tutorial-example-doc']]]);
   assert.deepEqual(out.seeded.map((x) => x.exampleId), ['tutorial-example-doc'], '지운 예시는 다시 넣지 않는다');
+  // 2026-12-21 '[예시] HWPX Cowork 소개 논문'(1 판 — 판이 없는 표지와 같다)는 그대로 남는다
   const left = examples(s.store);
-  assert.equal(left.length, 1);
-  assert.notEqual(left[0].id, old['tutorial-example-doc'], '새 문서');
+  assert.deepEqual(left.map((m) => m.exampleId).sort(), ['example-cowork-paper', 'tutorial-example-doc']);
+  assert.equal(left.find((m) => m.exampleId === 'example-cowork-paper').id, old['example-cowork-paper'], '판이 그대로인 예시는 바꾸지 않는다');
+  const fresh = left.find((m) => m.exampleId === 'tutorial-example-doc');
+  assert.notEqual(fresh.id, old['tutorial-example-doc'], '새 문서');
   assert.ok(fs.existsSync(path.join(s.config.dataDir, RETIRED_DIR, old['tutorial-example-doc'], 'meta.json')), '앞 판 문서는 지우지 않고 옮긴다');
-  const meta = s.service._meta(left[0].id);
+  const meta = s.service._meta(fresh.id);
   assert.ok(meta.requests.every((r) => r.by === admin.name), '새 판의 요청자 = 앱 주인');
   mark = JSON.parse(fs.readFileSync(markFile, 'utf8'));
   assert.equal(mark.replaced.length, 1);
@@ -121,5 +125,5 @@ test('묶음의 판(rev)이 올라가면 앞 판으로 넣은 예시를 빼고 �
   // 다시 불러도 그대로
   const again = await seedExampleDocs({ service: s.service, config: s.config });
   assert.deepEqual([again.retired.length, again.seeded.length], [0, 0]);
-  assert.equal(examples(s.store).length, 1);
+  assert.equal(examples(s.store).length, 2);
 });

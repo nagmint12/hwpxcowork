@@ -57,10 +57,7 @@ export function installCollabRoutes(ctx) {
   const CR = `${D}/change-requests/:cid`;
 
   app.get(`${D}/formatting`, auth, wrap(async (req, res) => {
-    const out = await store.withDoc(req.params.id, async () => {
-      const { doc, meta } = await service._load(req.params.id);
-      return { version: meta.version, catalog: doc.formattingCatalog(), ...(req.query.ref ? { paragraph: doc.inspectFormatting(req.query.ref) } : {}) };
-    });
+    const out = await service.formattingView(req.params.id, req.query.ref || null);
     res.json(out);
   }));
   app.post(`${D}/proposals/:pid/adopt-format`, auth, wrap(async (req, res) => res.json(await crs.adoptFormat(req.params.id, req.params.pid, req.body || {}, req.user))));

@@ -1,5 +1,6 @@
 //! 내부 클립보드 + HTML 내보내기 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
     clipboard_color_to_css, clipboard_escape_html, detect_clipboard_image_mime,
     logical_paragraph_length, logical_to_text_offset, utf16_pos_to_char_idx,
@@ -2135,7 +2136,7 @@ impl DocumentCore {
         }
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::ContentPasted {
@@ -2192,7 +2193,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::ContentPasted {
@@ -2478,7 +2479,7 @@ impl DocumentCore {
         );
 
         // 리플로우 + 페이지네이션
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::ContentPasted {

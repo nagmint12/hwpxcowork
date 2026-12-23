@@ -144,7 +144,8 @@ export function formatSummary(format) {
 }
 
 function proposalFormatSummary(p) {
-  const parts = [formatSummary(p.format)].filter(Boolean);
+  // [hwpx-cowork] 2026-12-22 늦은 스타일(server/service.js _bindLateStyle)은 이름으로 — 번호는 반영할 때 정해진다
+  const parts = [p.styleName ? `스타일 「${clip(xmlSafe(p.styleName), 40)}」` : '', formatSummary(p.styleName && p.format ? { ...p.format, styleId: null } : p.format)].filter(Boolean);
   if (p.runs?.length) parts.push(...p.runs.map(run => {
     const summary = formatSummary({ charPrId: run.charPrId, char: run.char });
     return summary ? `「${clip(run.text, 20)}」 ${summary}` : '';
@@ -357,7 +358,7 @@ function acceptedLine(it, crOf) {
   let s;
   if (p.type === 'insert') s = p.blank ? ' · 빈 줄 추가' : ` · 문단 추가 「${clip(p.text, 30)}」`;
   else if (p.type === 'edit_batch') s = ` · 내용·형식 묶음(내용 ${p.batch?.contentOperations || 0}건 · 형식 ${p.batch?.formatOperations || 0}건)`;
-  else if (p.type === 'format') s = ` · 「${clip(p.find || '빈 문단', 30)}」 서식 변경: ${formatSummary(p.format)}`;
+  else if (p.type === 'format') s = ` · 「${clip(p.find || '빈 문단', 30)}」 서식 변경: ${proposalFormatSummary(p)}`;
   else if (p.type === 'table') {
     const rows = p.table?.rows || []; const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
     s = ` · 표 ${rows.length}×${cols}${p.table?.caption ? ` 「${clip(p.table.caption)}」` : ''}`;
@@ -380,7 +381,7 @@ function acceptedLine(it, crOf) {
     const [a, b] = changeExcerpt(p.find, p.replace);
     s = ` · ${it.gid != null ? `안 ${p.option ?? '?'}: ` : ''}「${a}」→「${b}」`;
   }
-  if (p.type !== 'format' && (p.format || p.runs?.length)) s += ` — 서식: ${clip(proposalFormatSummary(p), 120)}`;
+  if (p.type !== 'format' && (p.format || p.styleName || p.runs?.length)) s += ` — 서식: ${clip(proposalFormatSummary(p), 120)}`;
   if (it.via === 'adopted') {   // 기준에는 아직 없음(누군가의 수정본에만 반영)
     const cid = crOf(p);
     s += cid != null ? ` — 변경 요청 #${cid}` : ' — 수정본';
@@ -546,7 +547,7 @@ export function renderProposalMemo(p, request = null, { thread = null } = {}) {
     lines.push(`「${p.text || ''}」`);
   } else if (p.type === 'format') {
     lines.push(p.find ? `대상: 「${p.find}」` : '대상: 빈 문단');
-    lines.push(`서식 변경: ${formatSummary(p.format)}`);
+    lines.push(`서식 변경: ${proposalFormatSummary(p)}`);
   } else if (p.type === 'table') {
     const rows = p.table?.rows || []; const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
     const names = request ? attachmentNames(request) : [];
@@ -569,7 +570,7 @@ export function renderProposalMemo(p, request = null, { thread = null } = {}) {
     lines.push(`「${p.find ?? ''}」`);
     lines.push(`→ 「${p.replace ?? ''}」`);
   }
-  if (p.type !== 'format' && (p.format || p.runs?.length)) lines.push(`서식: ${proposalFormatSummary(p)}`);
+  if (p.type !== 'format' && (p.format || p.styleName || p.runs?.length)) lines.push(`서식: ${proposalFormatSummary(p)}`);
   if (p.reason) lines.push(`이유: ${oneLine(p.reason)}`);
   if (p.note) lines.push(`메모: ${p.note}`);
   const st = statusLine(p);

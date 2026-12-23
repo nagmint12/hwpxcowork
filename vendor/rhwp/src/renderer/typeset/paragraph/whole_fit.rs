@@ -52,6 +52,8 @@ pub(in crate::renderer::typeset) struct WholeFitPage<'a> {
     pub body_height: f64,
     pub visible_float_exclusions: &'a [VisibleFloatExclusion],
     pub hangul2024_reclaimed: f64,
+    /// 이 쪽에 앵커 줄보다 먼저 놓은 쪽·종이 기준 띠 개체 — (앵커 문단, 단 기준 위끝).
+    pub placed_page_bands: Vec<(usize, f64)>,
 }
 
 pub(super) struct WholeFitEvidence {
@@ -220,7 +222,15 @@ pub(super) fn inspect(
     // [#3837] 저장 vpos 가 되돌아가면 한글은 거기서 쪽을 끊었다.
     let boundary_already_consumed =
         accepted_opening_owner.is_some() && accepted_opening_owner == para_idx.checked_sub(1);
+    // [hwpx-cowork] 2026-12-22 ups093: 쪽 기준 띠 개체(쪽 아래 고정 표)는 앵커 줄보다 먼저 판정해 놓는다. 이 문단의 띠가 이미 이 쪽에
+    // 놓였고 앵커 줄이 그 띠 위에 온전히 들어가면 표와 줄은 같은 쪽이다 — 붙들기(넘김 신호) 판정이 이미 두 자리를 함께 정했으므로 저장
+    // 되감김(vpos 0)으로 줄만 다음 쪽에 떼어 놓지 않는다. 앞 내용을 지워 띠가 올라온 뒤에도 되감김은 남는다(task2279 결재 문서:
+    // 앞 문단 넷을 지우면 표 1쪽·빈 줄 2쪽). 줄이 띠에 걸려 밀리는 꼴(fl_reltb a-bottom-h20000-n23)은 그대로 저장 경계를 따른다.
+    let own_page_band_below_line = page.placed_page_bands.iter().any(|(owner, band_top)| {
+        *owner == para_idx && page.current_height + fmt.height_for_fit <= band_top + 0.5
+    });
     let stored_vpos_rewind_base = !boundary_already_consumed
+        && !own_page_band_below_line
         && !stored_frame_prefix_consumed
         && page.col_count == 1
         && !super::stored_lines::stored_page_boundary_invalidated_by_reflow(
@@ -305,6 +315,15 @@ pub(super) fn inspect(
             page.current_height + need <= available + page.hangul2024_reclaimed
         };
     let stored_vpos_rewind_break = stored_vpos_rewind_break && !hangul2024_rewind_override;
+    // [#9987] 저장 줄 신뢰(`saved_single_line_bottom_fits`)는 이 줄이 **현재 쪽의 꼬리**에
+    // 저장됐다는 전제다. 그런데 겹침 판정(`top <= 흐름 + 줄높이`)은 줄 높이가 본문에 가까우면
+    // 쪽 위에서 시작한 줄도 쪽 바닥의 흐름과 «겹친다»고 읽는다. 저장 사다리가 앞 줄의
+    // 아래끝 뒤에서 이 문단을 되감고(`stored_vpos_rewind_overflow_break`, #8805) 문단이
+    // 흐름으로도 들어가지 않으면 한/글은 거기서 쪽을 끊었다 — 같은 저장 줄을 이 쪽 꼬리의
+    // 근거로 쓰지 않는다(156725701 pi=46: 앞 그림 줄 4545..69489 뒤 vpos 0, 935.7px 그림을
+    // 흐름 934.5px 의 3쪽 바닥에 두어 쪽수 −1).
+    let saved_single_line_bottom_fits =
+        saved_single_line_bottom_fits && !stored_vpos_rewind_overflow_break;
     WholeFitEvidence {
         stored_first_line_bottom_outside_body,
         saved_single_line_bottom_fits,

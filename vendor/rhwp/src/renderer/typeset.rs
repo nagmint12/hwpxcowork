@@ -221,6 +221,7 @@ crate::storage::clone_fields!(TableBreakToken, {start_row, cell_content_offsets}
 /// `fragment_split`은 native HWP5 cell-footnote의 실제 stored vpos reset을 그대로
 /// 옮긴 경우에만 채운다. 단순 capacity 부족은 일반 각주처럼 원자적으로 유지한다.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct TableCellFootnote {
     number: u16,
     cell_path: Vec<crate::renderer::pagination::TableFootnotePathEntry>,
@@ -237,6 +238,7 @@ crate::storage::clone_fields!(TableCellFootnote, {number, cell_path, row, conten
 /// 한/글은 각주를 참조 줄과 같은 쪽 아래에 두며, 참조 줄 뒤의 본문 줄은 그 각주
 /// 영역 위에서 끝난다. 분할 판정은 이미 받은 줄의 각주를 다음 줄보다 먼저 예약한다.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct OwnLineNote {
     pub para_index: usize,
     pub line: usize,
@@ -294,6 +296,7 @@ struct FormattedTable {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct VisibleFloatExclusion {
     /// 이 밴드를 만든 host 문단. 같은 문단의 co-anchored float 은 밴드를 서로
     /// 넘겨 짚으면 안 되므로(`#1510`) 소유자를 함께 싣는다.
@@ -315,6 +318,7 @@ crate::storage::clone_copy!(VisibleFloatExclusion);
 /// 채 그림만 다음 쪽의 wrap band로 이월한다. `PageItem`을 현재 쪽에 즉시 넣으면 layout
 /// 단계에서는 그 단의 anchor 좌표밖에 모르므로 본문/각주 위에 겹친다.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct DeferredSquarePictureControl {
     para_index: usize,
     control_index: usize,
@@ -328,6 +332,7 @@ crate::storage::clone_fields!(DeferredSquarePictureControl, {para_index, control
 
 /// 저장 정보 또는 확정한 계산 프레임으로 다음 쪽 상단 소유가 확인된 개체.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 enum DeferredStoredFrameKind {
     Picture,
     Table,
@@ -347,6 +352,7 @@ impl crate::storage::CloneWithStorage for DeferredStoredFrameKind {
 }
 
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct DeferredStoredFrameControl {
     kind: DeferredStoredFrameKind,
     para_index: usize,
@@ -403,6 +409,8 @@ pub struct TypesetEngine {
     /// [#7840] 본문 흐름이 지금 구성하는 문단 바로 뒤 문단의 첫 저장 줄 vpos.
     /// 흐름 진입에서만 set 하고 구성 직후 비운다 — 다른 구성 경로는 None 을 본다.
     format_next_stored_vpos: std::cell::Cell<Option<i32>>,
+    /// [hwpx-cowork] 2026-12-22 ups093: 지금 구성하는 문단이 미주인가(`format_endnote_paragraph` 안에서만 참).
+    format_endnote_flow: std::cell::Cell<bool>,
     render_normalization:
         std::sync::Arc<crate::renderer::render_normalization::RenderNormalizationOverlay>,
     /// 같은 상태 세대에서 반복된 미주 단 측정 결과.
@@ -3352,8 +3360,9 @@ mod skeleton;
 pub(crate) mod line_advance;
 // [hwpx-cowork] 초기 열기의 불변 입력과 소유된 조판 이어받기 상태.
 pub(crate) use section::{
+    PackedCheckpoints,
     ParkedOutcome, ParkedSection, ResumeOutcome, ResumeRequest, SectionCheckpoints,
-    SectionTypesetInput, SectionTypesetJob, TailWindow,
+    SectionTypesetInput, SectionTypesetJob, TailWindow, tail_items_fit,
 };
 mod state;
 mod stored_table_frame;
@@ -3545,6 +3554,7 @@ impl TypesetEngine {
             uniform_filler_ladder: std::cell::Cell::new(false),
             float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             format_next_stored_vpos: std::cell::Cell::new(None),
+            format_endnote_flow: std::cell::Cell::new(false),
             render_normalization,
             endnote_measure_memo: Default::default(),
             cell_compose_memo: None,
@@ -4068,7 +4078,8 @@ impl TypesetEngine {
             &self.uniform_filler_ladder,
             &self.float_carve_evidence,
             self.format_next_stored_vpos.get(),
-        );
+        )
+        .with_endnote_flow(self.format_endnote_flow.get());
         // [hwpx-cowork] 2026-11-20 문단 구성 안의 글자처럼 취급 표 측정(표 높이 목록·줄 나눔의 개체 크기)도
         // 문서의 칸 줄 구성 기억을 쓴다(`composer::reflow_table_memo_scope`). 한정된 Storage 는 기억을 거치지 않는다.
         // 이 문단의 표는 이 문단 구성 안에서 한 번만 잰다(표 높이 목록과 줄 나눔이 같은 표를 잰다).
@@ -4566,7 +4577,10 @@ impl TypesetEngine {
                 .map(|s| s.vertical_pos)
                 == Some(0);
         let intra_para_reset = ctrl_reset || seg_reset;
-        if intra_para_reset && !st.current_items.is_empty() {
+        // [hwpx-cowork] 2026-12-22 ups093: 앞줄이 이 쪽에 남는 꼴이면 아래 앞줄 나르기가 쪽을 넘긴다(`prefix_line_stays_on_this_page`).
+        let prefix_line_stays = tac_table_line_idx.is_some_and(|line| line > 0)
+            && controls::prefix_line_stays_on_this_page(st, para, table, para_idx, self.dpi);
+        if intra_para_reset && !prefix_line_stays && !st.current_items.is_empty() {
             st.advance_column_or_new_page();
         }
         // 다중 TAC 표: LINE_SEG 기반 개별 높이 계산
@@ -4629,7 +4643,20 @@ impl TypesetEngine {
             // line_advance를 쓰면 HWPX lineSeg가 `표줄 + 다음 텍스트줄`로
             // 분리된 문서에서, 표 자체는 남은 영역에 들어가는데도 spacing 때문에
             // 표가 다음 페이지로 밀린다(2025 donations HWPX pi=25).
-            fmt.line_heights[0]
+            //
+            // [#1142] 문단 앞 간격은 표 줄 위에 놓인다. 저장 사다리의 표 줄 vpos 는 앞 간격
+            // 아래에서 시작하고(156749446 pi=13: 앞 문단 끝 60400 + 2000 = 62400) 그리기도
+            // 그 자리에 표를 둔다. 단일 TAC 의 `height_for_fit` 처럼 앞 간격을 함께 소비해야
+            // 뒤 줄 개체의 쪽 판정이 실제 위치를 본다.
+            //
+            // [hwpx-cowork] 2026-12-22 ups093: 저장 줄이 없는 문단은 아래 `computed_table_row_end` 가 앞 간격을 원점에 더한다 —
+            // 여기서도 넣으면 그 판정(전체 높이 = 표 높이)이 어긋나 간격 없이 그린다(조판 회귀 20261104 W 'straddle' 생성본 16개:
+            // 한/글 2022 재저장 줄 = 쪽 위 830HU, 종전 2HU).
+            if crate::renderer::para_has_no_stored_line_segs(para) {
+                fmt.line_heights[0]
+            } else {
+                fmt.spacing_before + fmt.line_heights[0]
+            }
         } else if intra_para_reset && tac_seg_idx < fmt.line_heights.len() {
             // [#2311] intra-para reset(저장 vpos==0)으로 새 쪽에 온 표는 자신의
             // 줄(매핑 lineseg)부터만 계상한다. 문단 전체 height_for_fit 을
@@ -4860,10 +4887,29 @@ impl TypesetEngine {
             hwpunit_to_px(frame.object_advance_hu, self.dpi)
         });
         // 앞선 TAC 소유 줄은 이미 각자의 표 경로에서 소비됐다.
+        // [hwpx-cowork] 2026-12-22 ups093: 저장 줄에 앞선 글자처럼 표가 가진 줄까지는 그 표의 경로가 이미 놓았다 — 그 뒤
+        // 줄부터만 '표 앞 글줄'이다. issue5877 문단 13(표 줄 45894 + 표 줄 70243): 한/글은 4쪽·5쪽 한 줄씩, 종전에는 첫 표
+        // 줄을 다음 쪽에 한 번 더 내고 둘째 표를 한 쪽 더 밀었다.
+        let first_prefix_line = if para.line_segs.is_empty() {
+            0
+        } else {
+            para.controls[..ctrl_idx.min(para.controls.len())]
+                .iter()
+                .enumerate()
+                .filter(|(_, control)| {
+                    matches!(control, Control::Table(earlier) if earlier.common.treat_as_char)
+                })
+                .filter_map(|(index, _)| {
+                    crate::renderer::layout::control_line_seg_index(para, index)
+                })
+                .map(|line| line + 1)
+                .max()
+                .unwrap_or(0)
+        };
         let before_text: f64 = if owned_row.is_some() {
             0.0
         } else {
-            (0..tac_table_line_idx.unwrap_or(0))
+            (first_prefix_line..tac_table_line_idx.unwrap_or(0))
                 .map(|line| fmt.line_advance(line))
                 .sum()
         };
@@ -5057,7 +5103,7 @@ impl TypesetEngine {
             if tac_table_line_idx.is_some_and(|owner| owner > 0)
                 && !prefix_rows_rewind_to_para_start
                 && before_text > 0.0
-                && st.current_height + fmt.line_content_height(0..tac_table_line_idx.unwrap(), 0.0)
+                && st.current_height + fmt.line_content_height(first_prefix_line..tac_table_line_idx.unwrap(), 0.0)
                     <= available
                 && !st.pre_emitted_host_paras.contains(&para_idx)
             {
@@ -5065,12 +5111,15 @@ impl TypesetEngine {
                 // the object row. Its height is no longer in the next fragment.
                 st.append_item(PageItem::PartialParagraph {
                     para_index: para_idx,
-                    start_line: 0,
+                    start_line: first_prefix_line,
                     end_line: tac_table_line_idx.unwrap(),
                 });
                 st.advance_flow_by(before_text);
                 st.mark_pre_emitted_host(para_idx);
-                table_height -= before_text;
+                // 되감긴 표 줄의 높이(`intra_para_reset` 갈래)는 앞줄을 이미 뺀 값이다(issue8782 문단 2: 표 줄 6408, 다음 문단 7368).
+                if !(intra_para_reset && prefix_line_stays && tac_count == 1) {
+                    table_height -= before_text;
+                }
                 // [hwpx-cowork] 2026-12-18 저장 줄 없이 지은 문단: 다음 쪽으로 넘어가는 표 줄은 문단의 첫 줄이 아니라 위 간격이
                 // 없고(앞 쪽 첫 글줄 몫), 재조판한 개체 줄 높이는 이미 표 + 바깥 여백(vertsize, #8507)이라 문단 예산의 바깥 여백 몫
                 // (`tac_outer_margin_v_px`)도 다시 들지 않는다 — 남은 줄의 내용 높이만 나른다(뒤 줄 간격은 끝 간격 복원이 더한다).
@@ -5786,6 +5835,8 @@ impl TypesetEngine {
                 )
             })
             .flatten();
+        // 저장 줄 host 간격 가산이 이미 넣은 문단 아래 간격 — 끝 간격 복원이 두 번 넣지 않게 한다.
+        let mut host_after_counted_px = 0.0;
         if no_lineseg_band_host {
             let v_off_px = crate::renderer::hwpunit_to_px(signed_vertical_offset, self.dpi);
             let host_h = if fmt.square_host_plan.is_some() {
@@ -5817,6 +5868,27 @@ impl TypesetEngine {
             st.advance_flow_by(pre_height);
             // 뒤 재조판 문단이 표 상자를 직접 피한다(rel-square r5 — 저장 줄 유무와 무관).
             st.register_page_anchored_square_table(para_idx, ctrl_idx, para, table, anchor_start);
+        } else if let Some(host_advance_hu) = is_wrap_around_table
+            .then(|| {
+                crate::renderer::float_placement::flanking_successor_host_advance_hu(
+                    para,
+                    st.next_para_lane_probe,
+                    table,
+                )
+            })
+            .flatten()
+        {
+            // [hwpx-cowork] 2026-12-22 upstream v0.9.3 #9228: 뒤 문단의 저장 줄이 표 상자 양옆 차선에서 host 줄 바로 다음에 이어진다 — 흐름은 host
+            // 줄만큼만 전진하고 표 상자는 배타 띠로 남는다(한/글 2022 issue9228 문단 76~80, 종전 뒤 문단이 표 아래로 1300 밀려 한 쪽이 늘었다).
+            let origin = st.current_height + pre_height;
+            let frame_bottom = origin
+                + hwpunit_to_px(signed_vertical_offset, self.dpi)
+                + hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi)
+                + hwpunit_to_px(table.common.height as i32, self.dpi)
+                + hwpunit_to_px(i32::from(table.outer_margin_bottom), self.dpi);
+            st.register_square_band(origin, frame_bottom);
+            st.advance_flow_by(pre_height + hwpunit_to_px(host_advance_hu, self.dpi));
+            st.record_stored_flow_wrap_host(para_idx);
         } else if is_wrap_around_table
             && crate::renderer::float_placement::square_successor_starts_beside_table(
                 para,
@@ -6061,6 +6133,7 @@ impl TypesetEngine {
             // anchor 로의 후방 스냅이 성장분을 되돌리지 못하게 dirty 처리.
             st.advance_flow_by(host_spacing_px + pre_height + table_total_height);
             st.mark_vpos_ladder_dirty();
+            host_after_counted_px = fmt.spacing_after;
             // [#2279 sb+α 진단] host spacing 가산 내역. 동작 불변.
             if std::env::var("RHWP_DIAG_TAC").is_ok() {
                 eprintln!(
@@ -6158,13 +6231,43 @@ impl TypesetEngine {
                 st.advance_flow_by(pre_height + stored_host_line_px.unwrap_or(0.0));
             } else if hangul_flowed_beside_table {
                 let band_top = st.current_height + pre_height;
-                st.align_flow_to(band_top + stored_host_line_px.unwrap_or(0.0));
-                let frame = st.paragraph_float_placements.get(&(para_idx, ctrl_idx));
+                let band_bottom = st
+                    .paragraph_float_placements
+                    .get(&(para_idx, ctrl_idx))
+                    .map_or(band_top + table_total_height, |frame| frame.occupied_bottom);
+                // [hwpx-cowork] 2026-12-22 ups093: 표가 단 폭을 채워 옆에 글 놓을 틈이 없으면 앵커 줄은 표 아래(아래 바깥 여백 뒤)로
+                // 내려간다 — 저장 줄이 단 전체 폭이면서 표 띠와 세로로 겹칠 자리인 것이 그 증거다(틈이 있으면 저장 줄 폭이 좁다).
+                // 한/글 2022 줄 기록 6/6건: issue8485 구역 3 문단 139(단 36848, 표 36527 + 여백 566, 표 아래끝 32466) 줄 32749.
+                let host_line_below_table =
+                    crate::renderer::float_placement::square_table_leaves_no_side_lane(para, table);
+                let host_top = if host_line_below_table {
+                    // 글 있는 앵커 갈래와 같은 차지 아래끝(오프셋 + 위 여백 + 잰 높이 + 아래 여백) — `band_bottom` 은 아래 여백이
+                    // 빠지고 줄 간격이 들어 있다.
+                    band_top
+                        + crate::renderer::hwpunit_to_px(
+                            table.common.vertical_offset as i32
+                                + i32::from(table.outer_margin_top)
+                                + i32::from(table.outer_margin_bottom),
+                            self.dpi,
+                        )
+                        + table_body_height
+                } else {
+                    band_top
+                };
+                // 표 아래로 내려간 줄은 여느 줄처럼 줄 간격·문단 아래 간격까지 흐름을 차지한다(issue10266 문단 2: 1000 − 1000 → 뒤
+                // 문단도 14780). 옆에 남은 줄은 종전처럼 높이만 — 나머지는 뒤 문단의 저장 자리 맞춤이 채운다.
+                let host_tail = if host_line_below_table {
+                    host_after_counted_px = fmt.spacing_after;
+                    hwpunit_to_px(para.line_segs[0].line_spacing, self.dpi) + fmt.spacing_after
+                } else {
+                    0.0
+                };
+                st.align_flow_to(host_top + stored_host_line_px.unwrap_or(0.0) + host_tail);
                 st.register_square_band(
                     // Absorbed source offsets are relative to the host's
                     // line origin, not the displaced object's physical top.
                     band_top,
-                    frame.map_or(band_top + table_total_height, |frame| frame.occupied_bottom),
+                    band_bottom,
                 );
             } else if let Some(extras_hu) = empty_host_physical_extras_hu {
                 st.advance_flow_by(
@@ -6182,7 +6285,13 @@ impl TypesetEngine {
                 // 표 9: 표 끝 58906 → 다음 문단 58967). 그리기(`PageItem::Table`)도 같은 값을 더한다.
                 st.advance_flow_by(pre_height + table_total_height + margin);
             } else {
-                st.advance_flow_by(pre_height + table_total_height);
+                // [hwpx-cowork] 2026-12-22 ups093: 쪽 영역 제한이 꺼진 표가 음수 오프셋으로 문단 위로 올라간 몫은 흐름을 밀지
+                // 않는다(issue9431: 오프셋 −2968 + 5244 + 아래 1417 = 다음 문단 3693).
+                let overhang = crate::renderer::float_placement::topbottom_overhang_above_para_px(
+                    &table.common,
+                    self.dpi,
+                );
+                st.advance_flow_by((pre_height + table_total_height - overhang).max(0.0));
             }
             // [hwpx-cowork] 2026-11-04 글 없는 host 의 저장 줄이 표 **뒤**(줄 너비 > 0)에 있고 다음 문단 vpos 가 그 줄 끝 + 문단 뒤
             // 간격과 정확히 같으면, 한/글은 바깥 위 여백 + 표 + 바깥 아래 여백 + host 줄 + 뒤 간격을 흐름에 쓴다 — 그리기도 표 뒤에
@@ -6219,11 +6328,17 @@ impl TypesetEngine {
                 // compatlimitw(MS_WORD, 머리말·꼬리말 늘림으로 본문 52342): forward-table 문단이 새 쪽으로 넘어간 뒤 앞 쪽
                 // 시작 높이 686.9px + 표 몫으로 흐름을 796px 로 올려 다음 문단이 한 쪽 더 밀렸다.
                 if line_after_table && para_start_height <= st.current_height + 0.5 {
+                    // [hwpx-cowork] 2026-12-22: 공백뿐인 host 는 아래 표 뒤 글(`should_add_post_text`)이 이 줄을 낸다 — 여기서는 줄 앞까지만 맞춘다.
+                    // 한/글 2022 regression-20261104 W-09cb68626bd3 재저장본: 앵커 줄 33960·뒤 문단 35940, 종전 37922(줄을 두 번 셈).
+                    let host_line = if is_last_placed && !para.text.is_empty() && pre_table_end_line == 0 {
+                        0
+                    } else {
+                        seg.line_height + seg.line_spacing
+                    };
                     let flow_hu = i32::from(table.outer_margin_top)
                         + table.common.height as i32
                         + i32::from(table.outer_margin_bottom)
-                        + seg.line_height
-                        + seg.line_spacing;
+                        + host_line;
                     let want = para_start_height
                         + crate::renderer::hwpunit_to_px(flow_hu, self.dpi)
                         + fmt.spacing_after;
@@ -6265,6 +6380,24 @@ impl TypesetEngine {
                 end_line: pre_table_end_line.max(1),
             });
             st.finish_deferred_host_line();
+            // [hwpx-cowork] 2026-12-22 ups093: 글 없는 문단에 자리차지 표가 여럿이고 저장 글줄이 마지막 표 바로 아래에 있으면, 한/글은
+            // 그 글줄 높이 + 줄 간격까지 쓰고 다음 문단을 놓는다(표가 하나인 경우는 위 `line_after_table` 이 이미 더한다). 종전에는
+            // 문단 끝이 표 끝이라 rnote labnote-001-cp-02 문단 1(표 셋, 글줄 76450 + 1600, 본문 78520)에서 다음 문단이 앞 쪽에
+            // 들어가 그 표 첫 행이 19px 조각으로 잘렸다 — 한/글 2022 는 다음 문단을 통째로 다음 쪽에 둔다.
+            if let [seg] = para.line_segs.as_slice() {
+                if !para_has_non_whitespace_text(para)
+                    && !st.profile.session_edited()
+                    && !is_synthetic_line_seg(seg)
+                    && seg.line_height > 0
+                    && seg.line_spacing >= 0
+                    && (hwpunit_to_px(seg.vertical_pos, self.dpi) - st.current_height).abs() <= 1.0
+                {
+                    let end = st.current_height
+                        + hwpunit_to_px(seg.line_height + seg.line_spacing, self.dpi)
+                        + fmt.spacing_after;
+                    st.record_stored_paragraph_flow_end(para_idx, end);
+                }
+            }
         }
 
         // post-table 텍스트
@@ -6338,9 +6471,13 @@ impl TypesetEngine {
             && tac_table_count <= 1
             && has_post_text
             && !pre_text_exists
+            // [hwpx-cowork] 2026-12-22: 글 놓을 틈이 없는 어울림 표의 빈·공백 host 줄은 host 간격이 이미 센다(`host_spacing.rs` — 표 아래 host 줄) —
+            // 공백 문단에서만 같은 줄을 한 번 더 냈다. 한/글 2022 regression-20261104 W-218598a1be83: 앵커 줄 33960·뒤 문단 35940, 종전 37922.
+            && empty_square_host_geometry.is_none()
             && !no_lineseg_band_host;
         if should_add_post_text {
             let post_height: f64 = fmt.line_advances_sum(post_table_start..total_lines);
+            let table_line_end = st.current_height;
             let stored_host_origin = st
                 .paragraph_float_placements
                 .get(&(para_idx, ctrl_idx))
@@ -6360,6 +6497,9 @@ impl TypesetEngine {
                 let extra = step - table_total_height;
                 if extra > 0.5 {
                     st.advance_flow_by(extra);
+                } else if extra < -0.5 {
+                    // 음수 줄간격: 뒤 글줄은 표 줄 끝보다 그만큼 위에서 시작한다.
+                    st.reclaim_flow_by(-extra);
                 }
             } else if let Some(spacing) = self
                 .composed_tac_line_spacing_before_post_text(para, table, fmt, post_table_start)
@@ -6372,6 +6512,25 @@ impl TypesetEngine {
                 // 그리기는 이미 표 줄 끝 + 줄간격에 첫 글줄을 놓는다(한/글 2022 재저장 줄도 같다: 표 줄 vpos + lh + ls = 다음 줄
                 // vpos, 2026-11-16 시험지 tachost). 빼면 표 + 주석 문단마다 조판 흐름이 그리기보다 그 간격만큼 위에 남는다.
                 st.advance_flow_by(spacing);
+            }
+            // [hwpx-cowork] 2026-12-22 ups093: 표 줄의 확정 끝(`advance_end`)은 뒤 글줄이 시작하는 자리다 — 위에서 지난 줄 간격을
+            // 끝점에도 넣는다(아래 마지막 표의 #8418 과 같은 뜻). 빼면 그리기가 표 끝에 바로 글을 붙인다. 한/글 2022 줄 기록:
+            // 사용자 문서 4개 구역 1 문단 17(캡션 있는 글자처럼 표 14689 + 간격 92 + 출처 줄) 둘째 줄 31985, 종전 후보 31890.
+            if st.current_height != table_line_end {
+                if let Some(mut placement) = st
+                    .inline_placements
+                    .get(&(para_idx, ctrl_idx))
+                    .copied()
+                    .filter(|placement| {
+                        placement.stored_horizontal_pen.is_some()
+                            && placement.advance_end.is_some_and(|end| {
+                                (end - table_line_end).abs() <= self.dpi / 7200.0
+                            })
+                    })
+                {
+                    placement.advance_end = Some(st.current_height);
+                    st.record_inline_placement((para_idx, ctrl_idx), placement);
+                }
             }
             // [#2808] 소비 조건을 layout 의 same_owner_table_precedes 와 동일하게
             // 다중 co-anchored float host 로 한정 — 단일 표 host post-text 는 기존
@@ -6645,21 +6804,37 @@ impl TypesetEngine {
         });
         // 표 줄 뒤에 컨트롤만 남은 저장 줄(쪽 번호 감추기 등)은 post-text 로 나가지 않지만
         // 한/글은 그 줄 상자를 쌓는다. 표 줄 간격과 그 줄들을 여기서 더하고, 마지막 줄
-        // 간격은 아래 terminal 복원이 더한다.
-        let control_only_tail_px = (is_tac
+        // 간격은 아래 terminal 복원이 더한다. 표 줄 간격 뒤 그 줄이 쪽에 들어가지 않으면
+        // 한/글은 다음 쪽 맨 위에 줄을 놓는다(저장 vpos 재시작) — 그 줄을 다음 쪽 항목으로 낸다.
+        let control_only_tail = (is_tac
             && !has_post_text
             && !has_following_tac_table
             && tac_table_count == 1
             && total_lines == para.line_segs.len()
             && self.tac_table_line_index(para, table, fmt) == Some(0))
-        .then(|| crate::renderer::tac_host_control_only_tail_hu(para, 0))
-        .flatten()
-        .zip(para.line_segs.first().zip(para.line_segs.last()))
-        .map(|(tail, (first, last))| {
-            hwpunit_to_px(first.line_spacing + tail - last.line_spacing, self.dpi)
-        });
-        if let Some(advance) = control_only_tail_px {
-            st.advance_flow_by(advance);
+        .then(|| crate::renderer::tac_host_control_only_tail(para, 0))
+        .flatten();
+        if let Some(tail) = control_only_tail {
+            st.advance_flow_by(hwpunit_to_px(para.line_segs[0].line_spacing, self.dpi));
+            let first_tail_height = hwpunit_to_px(tail.lines[0].line_height, self.dpi);
+            if st.current_height + first_tail_height > st.available_height() + 0.5
+                && !st.current_items.is_empty()
+            {
+                st.advance_column_or_new_page();
+                st.record_host_text_fragment(para_idx, 1..total_lines, para, fmt, self.dpi);
+                st.append_item(PageItem::PartialParagraph {
+                    para_index: para_idx,
+                    start_line: 1,
+                    end_line: total_lines,
+                });
+            }
+            let tail_hu: i32 = tail
+                .lines
+                .iter()
+                .map(|line| line.line_height + line.line_spacing)
+                .sum::<i32>()
+                - tail.lines.last().map_or(0, |line| line.line_spacing);
+            st.advance_flow_by(hwpunit_to_px(tail_hu, self.dpi));
         }
         let stored_tail = (is_last_placed
             && table.common.treat_as_char
@@ -6709,7 +6884,9 @@ impl TypesetEngine {
             is_tac && (!has_post_text || whitespace_ends_before_table) && !has_following_tac_table;
         if restore_terminal_tac_spacing {
             let occupied_end = st.current_height;
-            st.advance_flow_by(fmt.total_height - fmt.height_for_fit);
+            // [hwpx-cowork] 2026-12-22 ups093 #226·#658: 위 host 간격 가산(sb+sa)이 문단 아래 간격을 이미 넣었으면 여기서 다시 넣지 않는다 —
+            // 한/글 2022 줄 기록: 표 문단 다음 줄 = 표 줄 + 줄 간격 + 문단 아래 간격 **한 번**(tac-img-02 문단 47, 종전 +400HU).
+            st.advance_flow_by(fmt.total_height - fmt.height_for_fit - host_after_counted_px);
             // 같은 줄의 확정 끝에도 복원한 간격을 반영해 뒤 상한이 되감지 않게 한다.
             // [#8418] 저장 pen이 소유한 끝은 1HU 이내의 환산 잡음까지 같은 끝으로 본다.
             if let Some(mut placement) = st
@@ -6865,9 +7042,11 @@ impl TypesetEngine {
             return None;
         }
         let (table_line, post_line) = para.line_segs.first().zip(para.line_segs.get(1))?;
+        // 줄간격은 음수일 수도 있다. 뒤 글줄이 그 간격만큼 표 줄 끝보다 위에서 시작한다는
+        // 저장 증언도 같은 프레임의 흐름이다.
         if is_synthetic_line_seg(table_line)
             || is_synthetic_line_seg(post_line)
-            || table_line.line_spacing <= 0
+            || table_line.line_spacing == 0
         {
             return None;
         }
@@ -7078,7 +7257,39 @@ impl TypesetEngine {
             .unwrap_or(0.0)
             .max(0.0);
         if st.current_height + (host_h - trailing_spacing).max(0.0) > st.available_height() {
-            return false;
+            // [hwpx-cowork] 2026-12-22 ups093b: 다 들지 않으면 드는 줄까지 이 쪽에, 남은 줄은 다음 쪽에 잇는다. 종전에는 배치의 지연 렌더에
+            // 맡겨 글이 용지 아래로 넘쳐 그려지고 쪽이 모자랐다(한/글 2022: issue6924 문단 1 앞에 긴 글을 넣으면 7쪽, 종전 6쪽).
+            let mut line = start_line;
+            while line < end_line {
+                let room = st.available_height() - st.current_height;
+                let mut used = 0.0;
+                let mut end = line;
+                while end < end_line {
+                    let height = host_fmt.line_heights.get(end).copied().unwrap_or(0.0);
+                    if used + height > room && (end > line || !st.current_items.is_empty()) {
+                        break;
+                    }
+                    used += host_fmt.line_advance(end);
+                    end += 1;
+                }
+                if end > line {
+                    st.append_item(PageItem::PartialParagraph {
+                        para_index: para_idx,
+                        start_line: line,
+                        end_line: end,
+                    });
+                    if line == 0 {
+                        st.record_float_pushed_line_spacing(para_idx, host_push.max(0.0));
+                    }
+                    st.advance_flow_by(used);
+                }
+                line = end;
+                if line < end_line {
+                    st.advance_column_or_new_page();
+                }
+            }
+            st.mark_pre_emitted_host(para_idx);
+            return true;
         }
         st.append_item(PageItem::PartialParagraph {
             para_index: para_idx,
@@ -7107,6 +7318,16 @@ impl TypesetEngine {
             return false;
         }
         if st.pre_emitted_host_paras.contains(&para_idx) {
+            return true;
+        }
+        // [hwpx-cowork] 2026-12-22: 틀 길 들머리(`place_frame_host_objects` — 표 띠 위에 드는 host 줄)가 이미 이 단에 확정한 앵커 줄을 또 내지
+        // 않는다. 한/글 2022 regression-20261103 v-offset-90000(다음 쪽·단으로 가는 표): 앵커 3960·뒤 문단 5940, 종전 뒤 문단 7922(앵커 줄을 두 번 셈).
+        if st
+            .current_items
+            .iter()
+            .any(|item| matches!(item, PageItem::FullParagraph { para_index } if *para_index == para_idx))
+        {
+            st.mark_pre_emitted_host(para_idx);
             return true;
         }
         let col_w = st
@@ -7351,7 +7572,16 @@ fn compute_body_wide_top_reserve_for_para(
                 shape_bottom_abs - body_top,
             )
         } else {
-            (raw_v_offset, raw_v_offset + shape_h)
+            // [hwpx-cowork] 2026-12-22 ups093: 문단 기준 표의 상자는 바깥 위 여백 뒤에서 시작한다(오프셋 + 위 여백). 다음 단은
+            // 상자 아래끝 + 바깥 아래 여백에서 시작한다 — 한/글 2022 줄 기록 33/33건(issue7826: 283 + 7593 + 283 = 8159,
+            // 종전 7876).
+            let outer_top = match ctrl {
+                Control::Table(_) if common.vert_rel_to == VertRelTo::Para => {
+                    crate::renderer::hwpunit_to_px(common.margin.top as i32, dpi)
+                }
+                _ => 0.0,
+            };
+            (raw_v_offset, raw_v_offset + outer_top + shape_h)
         };
 
         if body_y > body_h / 3.0 {

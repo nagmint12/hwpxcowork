@@ -13,6 +13,7 @@ use std::ops::Range;
 
 /// 개체 배치 방식(HWP 개체 공통 속성 비트 21–23). HWPX 의 TIGHT·THROUGH 는 가져오기에서 어울림(0)이 된다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) enum PlacedWrap {
     Square,
     TopAndBottom,
@@ -49,6 +50,7 @@ impl PlacedWrap {
 
 /// 쪽 배치 목록의 기록 하나(배치 기록 배치 기록 의 x·y·차지 상자 + 개체 속성 몇 개).
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct PlacedObject {
     /// 문서 순서 열쇠(목록 → 문단 → 문단 안 글자 자리 — 같은 문단에서는 조판 부호 차례).
     pub(crate) para_index: usize,
@@ -415,6 +417,7 @@ pub(crate) fn control_common(control: &Control) -> Option<&CommonObjAttr> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct PagePlacementList {
     /// 배치 목록 차례 비교 차례(층 → zOrder → 끼운 차례).
     entries: Vec<PlacedObject>,

@@ -865,12 +865,15 @@ ${B.FALLBACK_INSTRUCTIONS}` && ins.includes('브리지에 내장된 안내') && 
     const outer = path.join(tmp, 'outer-proj'); const ws2 = path.join(outer, 'agent-ws');
     fs.mkdirSync(path.join(ws2, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(outer, 'CLAUDE.md'), '# 개발 메모\n');
+    fs.mkdirSync(path.join(outer, '.claude', 'rules'), { recursive: true });
     fs.writeFileSync(path.join(ws2, '.claude', 'settings.local.json'), JSON.stringify({ keep: 1, claudeMdExcludes: ['x/CLAUDE.md'] }));
     const s4 = await runNode([SETUP, '--dir', ws2, '--url', stub.mcpUrl, '--no-claude', '--no-server'], envBase);
     const local = JSON.parse(fs.readFileSync(path.join(ws2, '.claude', 'settings.local.json'), 'utf-8'));
     const outerMd = path.join(outer, 'CLAUDE.md').split(path.sep).join('/');
     ok(s4.code === 0 && local.keep === 1 && local.claudeMdExcludes.includes('x/CLAUDE.md') && local.claudeMdExcludes.includes(outerMd) && local.claudeMdExcludes.includes('**/outer-proj/CLAUDE.md') && !local.claudeMdExcludes.some((p) => p.endsWith('agent-ws/CLAUDE.md')),
       '위 폴더의 CLAUDE.md 를 settings.local.json 의 claudeMdExcludes 에 더함(다른 키·기존 무늬 유지, 작업 공간 CLAUDE.md 는 빼지 않음)');
+    ok(local.claudeMdExcludes.includes('**/outer-proj/.claude/rules/**') && same(SA.ancestorRulePatterns(['C:/no-such-folder/CLAUDE.md']), []),
+      '위 폴더의 .claude/rules(나눈 개발 규칙)도 뺀다 — 그 폴더가 있을 때만(2026-12-22)');
   }
 
   ok(same(watched.map(stamp), before), '진짜 config.json·agent/.mcp.json·agent/.claude/settings.local.json 은 그대로');

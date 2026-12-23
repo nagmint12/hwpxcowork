@@ -4,6 +4,7 @@
 //! 글자 자리이고, 같은 자리의 다른 컨트롤 뒤에 놓는다(각주 넣기와 같다). 본문 문단과 함께
 //! 표 셀·글상자·머리말/꼬리말(셀 경로)과 각주·미주 문단에서도 넣고 고친다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{CharOverlap, Control, Ruby};
@@ -208,7 +209,7 @@ impl DocumentCore {
         match host {
             ComposeHost::Body { para, .. } => {
                 self.reflow_paragraph(sec, para);
-                self.recompose_section(sec);
+                self.recompose_changed(sec, LayoutChange::Paragraph(para));
             }
             ComposeHost::Cell {
                 parent_para, path, ..
@@ -223,7 +224,7 @@ impl DocumentCore {
                     None,
                 );
                 self.mark_cell_control_dirty(sec, parent_para, path[0].0);
-                self.mark_section_dirty(sec);
+                self.mark_section_dirty_from(sec, parent_para);
             }
             ComposeHost::Note {
                 para,
@@ -232,7 +233,7 @@ impl DocumentCore {
                 ..
             } => {
                 self.reflow_footnote_paragraph(sec, para, control, note_para);
-                self.mark_section_dirty(sec);
+                self.mark_section_dirty_from(sec, para);
             }
         }
         self.paginate_if_needed();

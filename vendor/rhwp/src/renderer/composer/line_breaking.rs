@@ -24,6 +24,7 @@ use std::ops::Range;
 
 mod inline_frame_input;
 mod list_marker_metrics;
+pub(super) use list_marker_metrics::heading_font_size_px;
 mod stored_external_geometry;
 mod carve_height;
 mod word_line_metrics;

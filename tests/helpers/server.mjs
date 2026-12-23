@@ -107,10 +107,11 @@ async function fetchConfig(base, notNonce, timeoutMs = 10000) {
  *           밖(process.env)의 HWPX_COWORK_* 는 넘기지 않는다.
  *   config  임시 config 에 덧붙일 값(예: { studio: { mode: 'remote' }, studioUrl: '…' }). MCP 는 v3 하나(운영과 같다)
  *   log     서버 출력을 덧붙여 쓸 파일 경로(선택)
+ *   newUsers true 면 새 설치 그대로(AI 세션 설정 파일 없음 — 모두 새 사용자)
  * → { base, port, nonce, config(/api/config 응답), users: { admin, a, b }, tokens: { admin, a, b }, userList,
  *     dataDir, configPath, tmpDir, child, lines(stdout 줄), output(), api(who), restart({ ai }), stop() }
  */
-export async function startServer({ ai = 'off', port = 0, users, env: moreEnv = {}, config: moreConfig = {}, log, startTimeoutMs = 30000 } = {}) {
+export async function startServer({ ai = 'off', port = 0, users, env: moreEnv = {}, config: moreConfig = {}, log, startTimeoutMs = 30000, newUsers = false } = {}) {
   hookExit();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-srv-'));
   const dataDir = path.join(tmpDir, 'data');
@@ -138,6 +139,8 @@ export async function startServer({ ai = 'off', port = 0, users, env: moreEnv = 
     ...moreConfig,
   };
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 1));
+  // [hwpx-cowork] 2026-12-23 받침 서버의 사람은 'AI 세션을 이미 쓰던 사람'(개인 도구 끔에서 시작). 새 사용자 기본값은 newUsers: true 로 본다
+  if (!newUsers) fs.writeFileSync(path.join(dataDir, 'ai-sessions.json'), JSON.stringify({ version: 1, users: {} }));
 
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!/^HWPX_COWORK_/i.test(k)) env[k] = v;

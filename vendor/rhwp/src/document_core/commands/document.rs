@@ -521,6 +521,10 @@ fn from_bytes_inner(
             typeset_unchanged_before: Vec::new(),
             typeset_resume: Default::default(),
             typeset_tail_deferral: false,
+            reshaped_sections: Vec::new(),
+            layout_export: None,
+            supplied_layout: None,
+            recent_pages: Vec::new(),
             typeset_tail_job: None,
             typeset_tail_completed: None,
             cell_compose_memo: Default::default(),
@@ -938,6 +942,18 @@ fn from_bytes_inner(
             && (profile.hwpx_stored_layout() || profile.hwp5_stored_pagination_layout());
         let check_cell_text_height = include_empty && profile.hwpx_container();
         for section in sections {
+            // [hwpx-cowork] 2026-12-22 ups093: 생성기가 문단마다 같은 줄 하나로 채운 사다리는 저장 줄이 아니다 — 한/글은 줄을
+            // 버리고 새로 짓는다. hwpx-02(문단 122개 전부 1000/600·1600 걸음): 한/글 2022 줄 기록은 문단 0 부터 줄 높이
+            // 1400(글자 14pt)·간격 604, 문단 5 는 저장 1줄 ↔ 4줄. 종전에는 글자 크기만 다시 뽑고 줄 나눔은 저장값이었다.
+            if include_empty
+                && profile.hwpx_stored_layout()
+                && !profile.session_edited()
+                && crate::renderer::stored_line_ladder_is_uniform_filler(&section.paragraphs, styles)
+            {
+                for para in &mut section.paragraphs {
+                    para.line_segs.clear();
+                }
+            }
             // [#4898] 이 구역의 저장 lineseg 가 배치 권위를 갖는지 먼저 판정한다 —
             // 권위가 있으면 0높이 lineseg(한컴이 접어 둔 숨은 블록)를 재조판하지 않는다.
             let section_sized = Self::section_has_sized_lineseg(section);
@@ -1214,6 +1230,23 @@ fn from_bytes_inner(
                     // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 빈 앵커 줄 제자리 판정 — 호환 doNotAdjustEmptyAnchorLine 은 판정 함수가 본다
                     // (예: Hunmin 본문 빈 그림 앵커는 1980 대신 그림 하단 9980HU 에 놓인다 — 그 옵션이 켜져 있으면 함수가 거짓).
                     Self::mark_absorbed_empty_anchor_line(para, styles, dpi);
+                } else if repair_stored_body_geometry
+                    && crate::renderer::composer::reflow_overfull_terminal_inline_table(
+                        para,
+                        &ParagraphBox::body_for_style(
+                            col_width,
+                            styles.para_styles.get(para.para_shape_id as usize),
+                            dpi,
+                        ),
+                        styles,
+                        dpi,
+                    )
+                {
+                    // [hwpx-cowork] 2026-12-22 ups093b: 표 앞에 글이 든 뒤의 낡은 표 줄 하나.
+                    first_changed_para.get_or_insert(pi);
+                    changed_body_paras[pi] = true;
+                    body_line_seg_changed = true;
+                    reflowed_paras.insert(pi);
                 } else if original_text_line.is_some() || changed_body_paras[pi] {
                     first_changed_para.get_or_insert(pi);
                     changed_body_paras[pi] = true;
@@ -4630,7 +4663,7 @@ fn from_bytes_inner(
         self.flush_cell_format_vpos();
         // [hwpx-cowork] 묶음의 모든 변경이 같은 행 창에 들어갔으면 마지막 원문을 한 번만 잰다.
         if !self.finish_batch_row_edits() {
-            self.paginate();
+            self.layout_after_change();
         }
         let result = self.serialize_event_log();
         self.event_log.clear();
@@ -4903,7 +4936,7 @@ fn from_bytes_inner(
         self.bump_bin_data_epoch();
         // [hwpx-cowork] 원문과 동일한 스냅샷의 조판만 재사용한다. 순서와 무관하게 같은 ID는 같은 절대 상태다.
         let layout = self.snapshot_layouts.iter().find(|(sid, _)| *sid == id).map(|(_, cache)| cache.clone());
-        self.rebuild_snapshot_derived_state(layout.as_deref());
+        self.rebuild_snapshot_derived_state(layout.as_deref(), true);
         Ok(super::super::helpers::json_ok())
     }
 

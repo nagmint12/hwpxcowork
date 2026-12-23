@@ -396,30 +396,30 @@ impl TypesetEngine {
         // Paginator engine.rs:356-372 동일 시멘틱.
         // 후속 paragraph 가 동일 cs/sw 를 가지면 흡수.
         if has_table {
-            let has_tac_block = para
-                .controls
-                .iter()
-                .any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char));
-            let has_non_tac_table = !has_tac_block;
-            if has_non_tac_table {
+            {
                 let is_wrap_around = para.controls.iter().any(|c| {
                     if let Control::Table(t) = c {
-                        matches!(t.layout_text_wrap(), crate::model::shape::TextWrap::Square)
+                        !t.common.treat_as_char
+                            && matches!(t.layout_text_wrap(), crate::model::shape::TextWrap::Square)
                             // [hwpx-cowork] 2026-12-08 rel-square r7: 쪽·종이 기준 어울림 표는 뒤 문단 흡수 띠(cs/sw 맞추기)를 열지 않는다 — 뒤
                             // 문단은 쪽 배치 목록의 차지 상자로 줄을 깎는다(`register_page_anchored_square_table` — 기록과 줄 상자 겹침, 차수 0).
                             // 저장 줄 없는 host 의 합성 줄 폭(본문 폭)이 다단의 단 폭과 달라 띠가 열리면, 뒤 문단의 같은 합성 폭이 흡수돼
                             // 그리지 않았다(한/글 2022 실측 fl_rel d-2col-page-fit-right: 뒤 문단 17820·19800 단 0 전폭 — 엔진은 줄 없음).
-                            && !(!t.common.treat_as_char
-                                && matches!(
-                                    t.common.vert_rel_to,
-                                    crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper
-                                ))
+                            && !matches!(
+                                t.common.vert_rel_to,
+                                crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper
+                            )
                     // [hwpx-cowork] 2026-11-04 표 TIGHT/THROUGH = SQUARE
                     } else {
                         false
                     }
                 });
-                if is_wrap_around {
+                // [hwpx-cowork] 2026-12-22: 쪽을 넘는 어울림 표의 첫 조각이 앵커 글줄을 이미 조각 옆에 놓았으면(`finalize_side_wrap_square_fragment`)
+                // 뒤 문단은 쪽 배치 목록의 조각 상자로 깎인다 — 흡수 띠를 또 열면 앵커 글줄과 뒤 문단을 앞 간격만큼 아래에 한 번 더 그렸다
+                // (한/글 2022 regression-20261103 B-fdd6b70b3fe4 등 8개 재저장본: 앵커 54290·뒤 문단 56270, 종전 55120·57100).
+                let fragment_placed_host_line = st.pre_emitted_host_paras.contains(&para_idx)
+                    && st.inline_flow_plans.contains_key(&para_idx);
+                if is_wrap_around && !fragment_placed_host_line {
                     // [Task #1745] 텍스트 혼합 anchor(첫 LINE_SEG 가 전폭 텍스트 줄)면
                     // anchor LINE_SEG 가 wrap 띠를 인코딩하지 않으므로 표 geometry 로
                     // 띠 (cs, sw) 를 도출해 후속 문단 매칭에 사용 (한글: 후속 문단을

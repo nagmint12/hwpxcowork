@@ -2,7 +2,7 @@
 // 'AI 협업'(멀티에이전트) 기능은 2026-12-01 사용자 지시로 지웠다 — 이 실행기는 일반 요청만 처리한다.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseWorkerArgs, createWorkerAi, checkWorkerConnection } from './ai-worker.mjs';
+import { parseWorkerArgs, createWorkerAi, createRunnerSessions, checkWorkerConnection } from './ai-worker.mjs';
 import { createApiWorker } from '../server/worker.js';
 
 const HELP = `Codex MCP 직접 자동 처리 실행기
@@ -36,7 +36,7 @@ export async function runCodexAgent({ options, env = process.env, dependencies =
     log('Codex 로그인과 실행 준비 상태를 확인합니다.');
     const auth = await normalAi.check();
     if (!auth.ready) throw Object.assign(new Error('Codex 로그인 점검에 실패했습니다.'), { code: auth.code || 'CODEX_AUTH_REQUIRED' });
-    const normal = makeNormal({ url: options.url, token: options.token, ai: normalAi, agent: 'ChatGPT (Codex)', clientName: 'hwpx-codex-worker' });
+    const normal = makeNormal({ url: options.url, token: options.token, ai: normalAi, agent: 'ChatGPT (Codex)', clientName: 'hwpx-codex-worker', sessions: createRunnerSessions(options, env), cliUpdate: true });
     workers.push(normal);
     log('중앙 서버의 일반 요청 도구를 확인합니다.');
     const connection = await (dependencies.checkWorkerConnection || checkWorkerConnection)(normal);

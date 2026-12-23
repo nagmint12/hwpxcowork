@@ -7,12 +7,13 @@
 // 모델(값·바뀐 것·사람 목록·경고)은 순수 함수(web/view.js — tests/view.test.mjs).
 import { ref, reactive, computed, inject, onMounted } from '/vendor/vue.esm-browser.prod.js';
 import { MotionPicker } from './motion-themes/picker.js';
-import { toast } from './util.js';
+import { toast, state } from './util.js';
+import { AgencySkillSelect } from './agency-macro-menu.js';
 import { FloatWin } from './ui.js';
 import { SETTING_FIELDS, SETTINGS_WARN_TIP, settingsForm, settingsPatch, editorChoices, settingsWarning } from './view.js';
 
 export const SettingsDialog = {
-  components: { FloatWin, MotionPicker },
+  components: { FloatWin, MotionPicker, AgencySkillSelect },
   props: { browserPersonal: Boolean },
   emits: ['close'],
   template: `<FloatWin :anchor="null" :width="580" role="dialog" aria-label="문서 옵션" title="문서 옵션" cls="docsettings" @close="$emit('close')">
@@ -45,6 +46,10 @@ export const SettingsDialog = {
               <span class="muted" v-if="!loadingUsers && !people.length">사람 목록이 없습니다</span>
             </div>
           </div>
+        </section>
+        <section v-if="agencyOn" class="ds-group" data-testid="settings-agency">
+          <h3>기관 서식</h3>
+          <div class="ds-row ds-row-agency" data-setting="agencySkill" style="display: block"><AgencySkillSelect compact/></div>
         </section>
         <section class="ds-group" data-testid="settings-motion">
           <h3>화면 표시</h3>
@@ -115,7 +120,8 @@ export const SettingsDialog = {
         emit('close');
       } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
     }
-    return { d, form, groups, content, expanded, helpId, serverOnlyReason, valueOf, idle, setValue, togglePerson, people, loadingUsers, busy, error, dirty, warning, warnTip: SETTINGS_WARN_TIP, save };
+    const agencyOn = computed(() => !props.browserPersonal && state.config?.features?.agencySkill === true);
+    return { agencyOn, d, form, groups, content, expanded, helpId, serverOnlyReason, valueOf, idle, setValue, togglePerson, people, loadingUsers, busy, error, dirty, warning, warnTip: SETTINGS_WARN_TIP, save };
   },
 };
 export default SettingsDialog;

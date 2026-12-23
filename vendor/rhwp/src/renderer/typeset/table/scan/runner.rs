@@ -112,9 +112,15 @@ impl TypesetEngine {
         };
         while progress.r < v.row_count {
             let r = progress.r;
-            if v.source_terminal_suffix_start
-                .is_some_and(|start| v.cursor_row < start && r >= start)
-            {
+            // [hwpx-cowork] 2026-12-22 ups093: 이어진 조각이 병합 묶음 중간에서 시작하면 커서는 묶음 첫 행이지만 실제 시작은 끝 조각의 첫 행
+            // (묶음 안)이다 — 이미 끝 조각이므로 여기서 멈추지 않는다. 종전에는 묶음만 놓고 쪽을 한 번 더 넘겼다(issue8842 구역 2 문단
+            // 32: 행 14~15 병합, 끝 조각 = 머리 행 3058 + 행 15 1407 + 행 16~31 27585 = 32050, 한/글은 78쪽 하나).
+            if v.source_terminal_suffix_start.is_some_and(|start| {
+                v.cursor_row < start
+                    && r >= start
+                    && !(v.start_cut_is_block
+                        && mt.row_block_for(v.cursor_row).1 > start)
+            }) {
                 break;
             }
             let cs_before = if r > v.cursor_row { v.cs } else { 0.0 };

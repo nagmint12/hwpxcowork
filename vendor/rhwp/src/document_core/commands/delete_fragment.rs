@@ -102,6 +102,8 @@ impl DocumentCore {
             row_paint,
             row_text,
             typeset_unchanged_before,
+            reshaped_sections,
+            recent_pages,
             typeset_tail_job,
             typeset_tail_completed,
             cell_compose_memo,

@@ -1,0 +1,54 @@
+{
+  "id": "flow",
+  "name": "흐르는 빛",
+  "category": "오로라",
+  "accent": "#8b5cf6",
+  "description": "오로라 그라데이션과 빛 꼬리가 부드럽게 훑습니다.",
+  "version": 1,
+  "scenes": {
+    "actions": {
+      "create": {
+        "apply": "펼침 · 빛 훑기",
+        "reject": "펼침 · 빛 식히기",
+        "fail": "펼침 · 호박색 잔광"
+      },
+      "replace": {
+        "apply": "바꿈 · 빛 훑기",
+        "reject": "바꿈 · 빛 식히기",
+        "fail": "바꿈 · 호박색 잔광"
+      },
+      "edit": {
+        "apply": "편집 · 빛 훑기",
+        "reject": "편집 · 빛 식히기",
+        "fail": "편집 · 호박색 잔광"
+      }
+    },
+    "mode": {
+      "realtime": "공유 문서",
+      "review": "내 수정본"
+    },
+    "scope": {
+      "single": "대상 한 곳",
+      "batch": "화면 위에서부터",
+      "outside": "요약 칩"
+    },
+    "phase": {
+      "steady": "문서 층",
+      "reopen": "쪽 그림과 테마 층 복사"
+    }
+  },
+  "strengths": {
+    "full": "flow",
+    "reduced": "still",
+    "off": "none"
+  },
+  "module": "theme.js",
+  "css": "theme.css",
+  "preview": "preview.svg",
+  "fallback": "모듈·스타일 읽기 실패 시 기본",
+  "painting": {
+    "text": "region",
+    "draftInsert": "region",
+    "order": "screen"
+  }
+}

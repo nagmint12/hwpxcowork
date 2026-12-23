@@ -10,7 +10,14 @@ import { quote, withWhere } from '../engine/errors.js';
 const roleName = z.string().trim().min(1).max(60).regex(/^[^{}<>\x00-\x1f]+$/u);
 const example = z.number().int().min(1).max(5);
 const ref = z.string().regex(/^s\d+\/p\d+(?:\/n\d+)*$/u);
-const sample = z.object({ example: example.optional(), at: z.array(ref).min(1).max(50) }).strict();
+// [hwpx-cowork] 2026-12-22 근거 문단은 예시마다 50개까지 센다(묶음 manifest 의 꼴 — 아래 storedSample, 앞 판 앱도 같은 한도로 읽는다). 더 많이 주면 거절하지 않고 처음부터 끝까지 고르게
+// 50개를 골라 센다(WRITING_AT_MAX·evenRefs — server/agency-skill.js 가 고르고 영수증 notes 로 알린다). 운영 12-15~12-19 학습 저장 3번이 52·55·88개로 통째로 거절됐다
+export const WRITING_AT_MAX = 50;
+export function evenRefs(refs, max = WRITING_AT_MAX) {
+  const list = [...new Set(refs)];
+  return list.length <= max ? list : Array.from({ length: max }, (_, i) => list[Math.round((i * (list.length - 1)) / (max - 1))]);
+}
+const sample = z.object({ example: example.optional(), at: z.array(ref).min(1).max(1000) }).strict();
 // [hwpx-cowork] 2026-12-11 레인 W: 작성 관례 역할 20 → 200(역할 스타일 한도와 같게 — server/agency-skill.js STYLES_MAX, 30쪽 공고문 학습에서 23~28개)
 export const WRITING_ROLES_MAX = 200;
 const subject = { leading_whitespace: '앞 공백', terminal_punctuation: '끝 문장부호', literal_start: '글머리',

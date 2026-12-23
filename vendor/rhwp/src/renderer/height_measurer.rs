@@ -659,6 +659,7 @@ fn empty_paragraph_fallback_line_metrics(
 
 /// 문단의 측정된 높이 정보
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct MeasuredParagraph {
     /// 문단 인덱스
     pub para_index: usize,
@@ -798,6 +799,7 @@ pub(crate) fn reflowed_tac_table_host_trailing_spacing_px(
 
 /// 표의 측정된 높이 정보
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct MeasuredTable {
     /// 문단 인덱스
     pub para_index: usize,
@@ -1406,6 +1408,18 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     {
         return Ok((fitted, false));
     }
+    // [hwpx-cowork] 2026-12-22 ups093: 행 선언 합이 개체 높이보다 1282HU 넘게 크면 개체 높이는 쪽에서 나뉜 표의 첫 조각 높이다 —
+    // 행 중간에서 나뉜 표도 같다. 한/글 2022 개체 기록(upstream 시험 문서 2,361개, 글자처럼이 아닌 표): 그 차이가 1282HU 를 넘는
+    // 960개가 모두 나뉘었고 한 상자로 남은 것은 하나도 없다. 1282HU 이하는 쪽 끝에서 빈 꼬리를 버린 표(39개)와 나뉜 표(18개)가 섞여
+    // 아래 화해를 그대로 쓴다. 종전에는 HACCP 보고서 문단 550(행 30997 + 30997, 개체 59058)을 5% 줄여 한 쪽에 두고 뒤 조각 2936 을 잃었다.
+    if !table.common.treat_as_char
+        && table.layout_page_break() != crate::model::table::TablePageBreak::None
+        && declared.iter().all(|&height| height > 0.0)
+        && declared.iter().sum::<f64>() + cell_spacing_total
+            > target_body_height + hwpunit_to_px(1282, dpi) + 0.01
+    {
+        return Ok((fitted, false));
+    }
     // 첫 조각의 마지막 행만 내용으로 자란 표도 같다. 그 행은 선언 높이만큼 첫 쪽에 놓이고
     // 나머지 줄은 다음 쪽으로 이어진다(1613000 185쪽 29×3 표: 개체 58227HU = 행 0–26 선언 합,
     // 행 26 은 두 줄로 38.4px 까지 자라지만 한/글 2020 정본은 첫 줄만 185쪽에 두고 둘째 줄을
@@ -1802,6 +1816,7 @@ pub(crate) fn fit_stored_declared_tail_row_heights_with_storage<S: crate::storag
 
 /// 셀의 줄 단위 측정 정보 (행 내부 분할용)
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct MeasuredCell {
     /// 행 인덱스
     pub row: usize,
@@ -1929,6 +1944,36 @@ pub struct HeightMeasurer {
 /// (`measure_section_incremental`), 바뀌지 않은 문단은 줄을 다시 짜지 않는다. 줄 높이를 정하는 나머지 계산은
 /// 기억하지 않고 늘 지금 문단으로 다시 한다.
 pub(crate) use super::composer::frame_memo::FrameMemo as MeasureFrameMemo;
+
+/// [hwpx-cowork] 2026-12-22: 문단 안에서 저장 줄이 0 으로 되감기는 칸의 조각 높이 합(HU). 그런 되감김이 없으면 `None`.
+/// 문단 사이의 0(무너진 사다리)과 같은 줄의 가로 조각은 되감김으로 보지 않는다.
+fn stored_mid_paragraph_frames_extent_hu(paragraphs: &[Paragraph]) -> Option<i32> {
+    let mut closed = 0i32;
+    let mut end = 0i32;
+    let mut spacing = 0i32;
+    let mut resets = 0;
+    for para in paragraphs {
+        for (index, seg) in para.line_segs.iter().enumerate() {
+            let previous = index.checked_sub(1).map(|i| &para.line_segs[i]);
+            if seg.vertical_pos == 0
+                && previous.is_some_and(|prev| {
+                    prev.vertical_pos > 0 && seg.text_start > prev.text_start
+                })
+                && !stored_seg_is_row_fragment(para, index)
+            {
+                closed = closed.saturating_add(end).saturating_add(spacing.max(0));
+                end = 0;
+                resets += 1;
+            }
+            let bottom = seg.vertical_pos.saturating_add(seg.line_height);
+            if bottom >= end {
+                end = bottom;
+                spacing = seg.line_spacing;
+            }
+        }
+    }
+    (resets > 0).then(|| closed.saturating_add(end))
+}
 
 /// [#6299] 이 저장 seg 가 **앞 줄의 가로 조각**인가 — 같은 물리 줄의 오른쪽 조각.
 ///
@@ -2178,8 +2223,12 @@ impl HeightMeasurer {
     ///
     /// `TopAndBottom` 은 여기서 제외한 채로 둔다. 그 개체는 줄을 실제로 밀어 한컴이
     /// 저장 vpos 에 흡수하므로(#1486 악보 셀), 여기서 다시 세면 이중 계상이 된다.
+    ///
+    /// [hwpx-cowork] 2026-12-22 ups093b: 세로 기준이 쪽·종이인 개체는 칸이 아니라 쪽 좌표에 놓이므로(`nested_float_escapes_to_page`)
+    /// 칸 높이에 세지 않는다 — 한/글 2022 개체 기록 pk40991 paper_front·paper_square(칸 1765 안 종이 기준 사각형 12000): 바깥 표 65745
+    /// = 선언 그대로, 한 쪽. 종전에는 그 칸이 12285 로 커져 마지막 행이 다음 쪽으로 넘어갔다.
     fn cell_wrap_object_visual_bottom(&self, common: &CommonObjAttr) -> f64 {
-        if common.treat_as_char {
+        if common.treat_as_char || crate::renderer::float_placement::nested_float_escapes_to_page(common) {
             return 0.0;
         }
         if !matches!(
@@ -2819,7 +2868,7 @@ impl HeightMeasurer {
         reference_width: i64,
         storage: &S,
     ) -> Result<f64, S::Error> {
-        let mut bands: Vec<(i64, i64, f64)> = Vec::new();
+        let mut bands: Vec<(i64, i64, f64, f64)> = Vec::new();
         for ctrl in &para.controls {
             // [hwpx-cowork] 2026-11-10 S1: 자리차지 수식도 칸 흐름 띠, 칸 밖에서 시작하는 개체는 띠 없음 —
             // 배치·칸 유닛 원장과 같은 판정(`float_placement::cell_flow_object_common_within`).
@@ -2833,12 +2882,15 @@ impl HeightMeasurer {
             if height <= 0.0 {
                 continue;
             }
-            storage.push(
-                &mut bands,
-                Self::object_horizontal_band(common, reference_width, height),
-            )?;
+            let (left, right, _) = Self::object_horizontal_band(common, reference_width, height);
+            let top = if matches!(common.vert_rel_to, VertRelTo::Para) {
+                hwpunit_to_px(crate::renderer::float_placement::topbottom_flow_vertical_offset_hu(common), self.dpi)
+            } else {
+                0.0
+            };
+            storage.push(&mut bands, (left, right, top.min(height), height))?;
         }
-        Self::stacked_band_height_with_storage(&mut bands, storage)
+        Ok(Self::placed_band_height(&bands))
     }
 
     /// [hwpx-cowork] 2026-11-26 R8C: 반환 = 띠(쌓은 아래끝 px, 문단 위에서)와 글 앵커의 줄 밀기 거리(`push`) — 해당 없으면 `None`.
@@ -3013,6 +3065,30 @@ impl HeightMeasurer {
             Ok(value) => value,
             Err(never) => match never {},
         }
+    }
+
+    /// [hwpx-cowork] 2026-12-22 ups093b: 한 문단의 띠 개체들을 문서 차례로 제 세로 오프셋에 놓고, 앞 개체와 가로·세로로 겹치면 그 아래로
+    /// 민다(겹침 피하기). `bands` = (왼, 오른, 위 = 오프셋, 아래 = 오프셋 + 차지 높이). 오프셋이 모두 0 이면 종전 쌓기와 같다. 종전 셈은
+    /// 오프셋까지 모두 더해, 서로 다른 높이에 놓인 그림 넷의 칸이 두 배로 컸다(한/글 2022 issue9038 문단 251 행 4: 안쪽 칸 19890,
+    /// 종전 42743).
+    pub(crate) fn placed_band_height(bands: &[(i64, i64, f64, f64)]) -> f64 {
+        let mut placed: Vec<(i64, i64, f64, f64)> = Vec::with_capacity(bands.len());
+        let mut bottom = 0.0f64;
+        for &(left, right, top, end) in bands {
+            let height = (end - top).max(0.0);
+            let mut y = top;
+            while let Some(below) = placed
+                .iter()
+                .filter(|(l, r, t, b)| left < *r && *l < right && y + 0.01 < *b && *t < y + height - 0.01)
+                .map(|band| band.3)
+                .reduce(f64::max)
+            {
+                y = below;
+            }
+            bottom = bottom.max(y + height);
+            placed.push((left, right, y, y + height));
+        }
+        bottom
     }
 
     pub(crate) fn stacked_band_height_with_storage<S: crate::storage::Storage>(
@@ -3398,6 +3474,7 @@ impl HeightMeasurer {
         table: &Table,
         cell: &crate::model::table::Cell,
         text_height: f64,
+        paragraph_heights: &[f64],
         styles: &ResolvedStyleSet,
         depth: usize,
         storage: &S,
@@ -3411,6 +3488,9 @@ impl HeightMeasurer {
             depth,
             storage,
         )?;
+        // [hwpx-cowork] 2026-12-22 ups093b: 글 앞/뒤 중첩 표는 글줄에 더하지 않고 칸의 끝만 제 끝까지 늘린다.
+        let overlay_end =
+            self.overlay_tables_reach_with_storage(cell, paragraph_heights, styles, depth, storage)?;
         Ok(
             if !self.session_edited
                 && (self.is_native_hwp5 || self.hwpx_stored_layout)
@@ -3420,8 +3500,49 @@ impl HeightMeasurer {
                 text_height.max(nested_sum + outgrown)
             } else {
                 text_height + nested_sum + outgrown
-            },
+            }
+            .max(overlay_end),
         )
+    }
+
+    /// [hwpx-cowork] 2026-12-22 ups093b: 칸 문단의 글 앞/뒤 중첩 표 끝(문단 원점 + 세로 오프셋 + 바깥 높이)의 최댓값.
+    /// 한/글 2022 개체 기록: 칸 선언 72000·글 앞 표 86400 인 pr9349 paper-107200 의 바깥 표 = 90763(= 칸이 표 끝까지 자람).
+    fn overlay_tables_reach_with_storage<S: crate::storage::Storage>(
+        &self,
+        cell: &crate::model::table::Cell,
+        paragraph_heights: &[f64],
+        styles: &ResolvedStyleSet,
+        depth: usize,
+        storage: &S,
+    ) -> Result<f64, S::Error> {
+        let mut origin = 0.0;
+        let mut reach = 0.0_f64;
+        if depth >= Self::MAX_NESTED_DEPTH {
+            return Ok(reach);
+        }
+        for (index, para) in cell.paragraphs.iter().enumerate() {
+            for control in &para.controls {
+                let Control::Table(child) = control else {
+                    continue;
+                };
+                if !crate::renderer::float_placement::overlay_table_grows_cell(para, child) {
+                    continue;
+                }
+                let stretch = self.render_normalization.nested_table_width_scale(child);
+                let body = self.measure_table_impl_with_storage(child, 0, 0, styles, depth + 1, stretch, storage)?;
+                let margins = i32::from(child.outer_margin_top) + i32::from(child.outer_margin_bottom);
+                if let Some(frame) = crate::renderer::float_placement::nested_overlay_outer_frame(
+                    child,
+                    origin,
+                    body.total_height + hwpunit_to_px(margins, self.dpi),
+                    self.dpi,
+                ) {
+                    reach = reach.max(frame.end);
+                }
+            }
+            origin += paragraph_heights.get(index).copied().unwrap_or_default();
+        }
+        Ok(reach)
     }
 
     pub(crate) fn unabsorbed_nested_tables_height_with_storage<S: crate::storage::Storage>(
@@ -4073,8 +4194,25 @@ let body_height=match nested_body_heights
                                     crate::model::shape::VertRelTo::Para
                                 ))
                         });
+                    // [hwpx-cowork] 2026-12-22: 앞 문단이 있는 host 도 같다 — 앞 줄 끝에서 이 줄까지의 틈이 표 공간과 같으면 이 줄은 옆 자리가 없는 표에
+                    // 밀린 자리다. 한/글 2022 issue6264 1쪽 표 행 3(칸 끝 문단, 전폭 어울림 표 42890): 앞 줄 끝 18676, 이 줄 61756(틈 43080), 표
+                    // 전체 70481 = 선언 — 종전 표 높이를 또 더해 112260(용지 밖 452px).
+                    let host_line_displaced_mid_cell = self.hwpx_stored_layout
+                        && pidx > 0
+                        && prev_end.is_finite()
+                        && prev_end > 0.0
+                        && gap_before + 8.0 >= nested_h
+                        && gap_before <= nested_h * 1.05 + 8.0
+                        && p.line_segs.len() == 1
+                        && p.controls.iter().all(|ctrl| {
+                            !matches!(ctrl, Control::Table(nested)
+                            if nested.common.treat_as_char
+                                || nested.common.vert_rel_to != crate::model::shape::VertRelTo::Para)
+                        });
                     let candidate = if host_line_displaced_below_float {
                         nested_h
+                    } else if host_line_displaced_mid_cell {
+                        prev_end + nested_h
                     } else {
                         para_top + nested_h
                     };
@@ -4417,6 +4555,8 @@ let body_height=match nested_body_heights
                 // 셀 내 문단들의 실제 높이 합산
                 let mut frame_paragraphs = None;
                 let mut stored_ladder_discarded = false;
+                // [hwpx-cowork] 2026-12-22 ups093b: 글 앞/뒤 중첩 표의 문단 원점(`overlay_tables_reach_with_storage`).
+                let mut paragraph_heights: Vec<f64> = storage.vec(0)?;
                 let text_height: f64 = if cell.text_direction != 0 {
                     // 세로쓰기: line_seg.segment_width가 열의 세로 길이
                     // 셀 높이 = 최대 segment_width
@@ -4752,7 +4892,7 @@ let body_height=match nested_body_heights
                                     ).unwrap_or(lines_total) - reflow_nested_height
                                 } else { object_host_share(lines_total) } + spacing_after
                             })
-}) .try_fold(0.0_f64, |sum,value| -> Result<f64,S::Error>{Ok(sum + value?)})?
+}) .try_fold(0.0_f64, |sum,value| -> Result<f64,S::Error>{let value = value?; storage.push(&mut paragraph_heights, value)?; Ok(sum + value)})?
                 };
                 // 뒤의 저장 extent·프레임 판정도 실제 구성한 줄 좌표를 소비한다.
                 let frame_cell = frame_paragraphs
@@ -4891,7 +5031,11 @@ let body_height=match nested_body_heights
                     // A block and its saved anchor line share an origin. The
                     // same plan places both the table and its following lines;
                     // additive fallback must not prepend the anchor line again.
-                    flow.bottom
+                    // [hwpx-cowork] 2026-12-22: 칸이 두 쪽에 나뉘어 저장됐으면 조각 높이의 합까지(아래 `stored_mid_paragraph_frames_extent_hu`).
+                    flow.bottom.max(
+                        stored_mid_paragraph_frames_extent_hu(&cell.paragraphs)
+                            .map_or(0.0, |extent| hwpunit_to_px(extent, self.dpi)),
+                    )
                 } else if has_nested_table_in_cell
                     && (cell_all_no_ls || !ladder_intact || compressed_monotonic_ladder)
                 {
@@ -4904,6 +5048,7 @@ let body_height=match nested_body_heights
                         table,
                         cell,
                         text_height,
+                        &paragraph_heights,
                         styles,
                         depth,
                         storage,
@@ -4920,9 +5065,18 @@ let body_height=match nested_body_heights
                     let nested_bottom = self.cell_nested_controls_bottom_with_storage(
                         cell, styles, depth, cell_w_px, storage,
                     )?;
+                    // [hwpx-cowork] 2026-12-22: 문단 안에서 0 으로 되감긴 저장 줄은 칸이 두 쪽에 나뉘어 저장된 자리다 — 칸 내용은 조각 높이의 합이다.
+                    // 한/글 2022 issue8060 문단 339: 첫 조각 22284, 이어진 조각 7440(다음 쪽 표 8004). 종전 첫 조각 끝까지만 재어 행이 통째로
+                    // 들어간다고 보고 뒤 7줄을 용지 밖에 그렸다.
+                    let last_seg_end = stored_mid_paragraph_frames_extent_hu(&cell.paragraphs)
+                        .map_or(last_seg_end, |extent| extent.max(last_seg_end));
                     hwpunit_to_px(last_seg_end, self.dpi)
                         .max(text_height)
                         .max(nested_bottom)
+                        // [hwpx-cowork] 2026-12-22 ups093b: 저장 줄 칸도 글 앞/뒤 표 끝까지 자란다(`overlay_table_grows_cell`).
+                        .max(self.overlay_tables_reach_with_storage(
+                            cell, &paragraph_heights, styles, depth, storage,
+                        )?)
                         .max(self.cell_wrap_objects_bottom_height(&cell.paragraphs, styles))
                 } else {
                     // 단, 비-인라인 이미지/도형은 LINE_SEG에 미포함이므로 별도 합산
@@ -5108,8 +5262,14 @@ let body_height=match nested_body_heights
                     } else {
                         text_height
                     };
-                    let additive =
-                        (anchor_text_height - empty_para_line_height).max(0.0) + non_inline_h;
+                    // [hwpx-cowork] 2026-12-22 rhwp 0.9.3 #10335: 글줄 아래에서 시작하는 자리차지 그림은 그 줄 전진과 문단 원점을 공유한다.
+                    let shared_host_lines: f64 = cell
+                        .paragraphs
+                        .iter()
+                        .map(|pp| crate::renderer::float_placement::text_host_topbottom_picture_overlap_px(pp, self.dpi))
+                        .sum();
+                    let additive = (anchor_text_height - empty_para_line_height).max(0.0)
+                        + (non_inline_h - shared_host_lines).max(0.0);
                     // trust 는 "저장 ladder 가 개체 밀림을 이미 반영한" 셀에만 —
                     // 증거: 텍스트-빈 문단의 첫 seg vpos > 0 (줄이 개체 아래로 밀림).
                     // 반례 캘리브: KTX TOC(개체 없음 — additive 가 한컴 쪽),
@@ -5768,6 +5928,8 @@ let body_height=match nested_body_heights
                     cell_w_px, pad_left, pad_right, self.dpi,
                 );
                 let mut frame_paragraphs = None;
+                // [hwpx-cowork] 2026-12-22 ups093b: 글 앞/뒤 중첩 표의 문단 원점(`overlay_tables_reach_with_storage`).
+                let mut paragraph_heights: Vec<f64> = storage.vec(0)?;
                 let text_height: f64 = if cell.text_direction != 0 {
                     // 세로쓰기: max(segment_width)
                     let mut max_h: f64 = 0.0;
@@ -6072,7 +6234,7 @@ let body_height=match nested_body_heights
                                     ).unwrap_or(lines_total) - reflow_nested_height
                                 } else { object_host_share(lines_total) } + spacing_after
                             })
-}) .try_fold(0.0_f64, |sum,value| -> Result<f64,S::Error>{Ok(sum + value?)})?
+}) .try_fold(0.0_f64, |sum,value| -> Result<f64,S::Error>{let value = value?; storage.push(&mut paragraph_heights, value)?; Ok(sum + value)})?
                 };
                 // LINE_SEG의 line_height에 이미 셀 내 중첩 표 높이가 반영되어 있으므로
                 // controls_height를 별도로 더하면 이중 계산됨
@@ -6162,6 +6324,7 @@ let body_height=match nested_body_heights
                             table,
                             cell,
                             text_height,
+                            &paragraph_heights,
                             styles,
                             depth,
                             storage,
@@ -6515,10 +6678,11 @@ let body_height=match nested_body_heights
             && raw_table_height <= common_h * 1.05
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
-                // 선언높이(hp:sz)를 넘는 문서에서 한글은 행을 비례 축소해 표 선언을
-                // 지킨다 (156739836 일러두기 3×3: Σ셀선언 981.8 > 표선언 966.2,
-                // 오라클 괘선 실측 ×0.984 균일 축소 → 한 쪽에 통째 배치. rhwp 는
-                // 983.7px 로 12.4px 넘겨 불필요한 쪽나눔 → 전 문서 +1쪽).
+                // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
+                // (156739836 일러두기 3×3: Σ셀선언 981.8 > 표선언 966.2, 한 쪽에 통째
+                // 배치. rhwp 는 983.7px 로 12.4px 넘겨 불필요한 쪽나눔 → 전 문서 +1쪽).
+                // 이 표의 괘선 18 / 18.5 / 928.5 는 비례 축소와 마지막 행 회수를
+                // 가르지 못한다(#8682 재측정).
                 //
                 // 콘텐츠가 선언을 밀어 키운 표(#5714 행 성장 축)는 건드리면 안 되므로,
                 // 측정 합이 셀 선언 합을 사실상 넘지 않는 경우(성장분 ≤ 축소 임계)로
@@ -6552,9 +6716,22 @@ let body_height=match nested_body_heights
                 fire
             }
         {
-            let scale = common_h / raw_table_height;
-            for h in &mut row_heights {
-                *h *= scale;
+            // [#8682] 마지막 행의 빈 공간이 초과분을 담으면 앞 행은 저장 선언 그대로 둔다.
+            // 별지 서식 1쪽 7행 표: 선언 794.9 > 표 선언 782.5, 한/글 괘선은 앞 6행이 선언대로이고
+            // 마지막 행만 372.8 → 360.5 로 줄어든다. 비례 축소는 저장 행 경계를 위로 끌어 표 안
+            // 글이 아래로 갈수록 어긋난다. 회수를 입증하지 못한 표만 종전대로 비례 축소한다.
+            if let Some(tail) = crate::renderer::table_row_frame::declared_tail_row_height(
+                table,
+                &row_heights,
+                cell_spacing,
+                self.dpi,
+            ) {
+                row_heights[row_count - 1] = tail;
+            } else {
+                let scale = common_h / raw_table_height;
+                for h in &mut row_heights {
+                    *h *= scale;
+                }
             }
             common_h
         } else if !table.common.treat_as_char

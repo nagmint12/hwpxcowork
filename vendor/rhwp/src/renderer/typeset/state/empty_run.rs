@@ -4,6 +4,7 @@ use super::*;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 
 #[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct SavedEmptyRun {
     first: usize,
     reset: usize,

@@ -320,7 +320,16 @@ fn try_refresh_rows<S: crate::storage::Storage>(
         // 과거 상자의 높이를 따로 소유하지 않는다. 모든 수식이 같은 현재
         // 프레임 계약을 따르고, 그 밖의 텍스트/개체가 예약 높이를 소유하지
         // 않는 온전한 저장 줄에서만 실제 기준선 합집합을 재발행한다.
+        // [hwpx-cowork] 2026-12-22 ups093: 첫 줄 높이를 문단 번호·글머리 글자가 냈으면(머리 글자 크기 = 저장 줄 높이) 낡은 줄이
+        // 아니다. issue7826(번호 14pt + 글 10pt + 수식 1125): 저장 1400·간격 1120 = 한/글 2022 줄 기록, 종전에는 수식·글
+        // 합집합 1125 로 다시 내 전진이 280 짧았다.
+        let head_owns_row = line_index == 0
+            && para.line_segs.first().is_some_and(|source| {
+                super::line_breaking::heading_font_size_px(para, styles)
+                    .is_some_and(|px| (px_to_hwpunit(px, dpi) - source.line_height).abs() <= 1)
+            });
         let stale_current_math_row = current_simple_row
+            && !head_owns_row
             && !para.stored_text_partition_is_dirty()
             && line_count == para.line_segs.len()
             && para.line_segs.get(line_index).is_some_and(|source| {

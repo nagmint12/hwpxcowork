@@ -359,7 +359,10 @@ export function buildFacts(raw, doc) {
     const [sec, body] = refPos(ref); const ph = R.firstPhys(sec, body); if (ph < 0) return null;
     const p = firstPage.get(`${sec}/${ph}`); return p == null ? null : raw.pages[p].shown;
   };
-  const toc = tocCheck(doc, shownOfRef);
+  // [hwpx-cowork] 2026-12-23 사용자 지시로 끔(tocCheck 는 남겨 둔다) — 본문 제목보다 앞에 있는 도식·표 칸의 같은 글을 제목으로 잡아 맞는 목차를 틀렸다고 알렸다
+  // (12쪽 업무계획: 8줄 가운데 3줄, 추진방향 도식의 과제 이름). 다시 켜려면 진짜 제목을 가리는 법부터 고친다.
+  // const toc = tocCheck(doc, shownOfRef);
+  const toc = null;
   const flagged = pages.filter((x) => x.flags.length).map((x) => x.n);
   if (toc?.wrong.length) {
     const p = firstPage.get((() => { const [sec, body] = refPos(toc.wrong[0].ref); return `${sec}/${R.firstPhys(sec, body)}`; })());

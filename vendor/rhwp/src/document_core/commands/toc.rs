@@ -18,6 +18,7 @@
 //! - 제목 차례 표시(`<hp:titleMark ignore="1"/>` = HWP5 `Mtit`)·차례 숨김(`ignore="0"` = `Mign`): 숨김 문단은 어느 방식으로도 모으지 않는다.
 //! - 새로 고침(한/글 `UpdateAllContents`)은 필드의 Command 로 같은 차례를 다시 만든다 — 차례 안에서 고친 글은 사라진다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use std::collections::{HashMap, HashSet};
 
 use crate::document_core::DocumentCore;
@@ -1075,7 +1076,7 @@ impl DocumentCore {
             self.dpi,
             hwp3,
         );
-        self.rebuild_section(sec);
+        self.rebuild_changed(sec, LayoutChange::From(region.start));
     }
 
     /// 쪽 번호가 맞을 때까지(차례를 넣으면 뒤 쪽이 밀린다) 차례 문단을 다시 만든다 — 최대 3번
@@ -1227,7 +1228,7 @@ impl DocumentCore {
             _ => "none",
         };
         self.document.sections[sec].raw_stream = None;
-        self.mark_section_dirty(sec);
+        self.mark_section_dirty_from(sec, para);
         Ok(now)
     }
 

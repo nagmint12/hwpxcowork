@@ -2430,7 +2430,7 @@ const catalog = {
   "ribbon.table.apa": "APA 양식표",
   "ribbon.table.plainHint": "표 전체에 가는 격자선 적용",
   "ribbon.table.filledHint": "굵은 바깥선과 회색 교차 음영 적용",
-  "ribbon.table.reportHint": "대학혁신센터 표준양식의 회색 제목행과 이중 구분선 적용",
+  "ribbon.table.reportHint": "표준 보고서 양식의 회색 제목행과 이중 구분선 적용",
   "ribbon.table.apaHint": "가로선만 표 위·제목 줄 아래·표 아래에 적용",
   "ribbon.table.border.all": "모든 테두리",
   "ribbon.table.border.outside": "바깥 테두리",

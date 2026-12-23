@@ -114,6 +114,7 @@ pub(super) fn place_decoration_table(
         paragraphs,
         dpi,
         anchor_origin,
+        None,
         |top| Ok(format(top)),
         engine,
         styles,
@@ -134,6 +135,7 @@ pub(super) fn place_decoration_table_with_storage<S: crate::storage::Storage>(
     paragraphs: &[Paragraph],
     dpi: f64,
     anchor_origin: Option<f64>,
+    paragraph_top: Option<f64>,
     format: impl FnOnce(bool) -> Result<FormattedTable, S::Error>,
     engine: &super::TypesetEngine,
     styles: &ResolvedStyleSet,
@@ -242,7 +244,9 @@ pub(super) fn place_decoration_table_with_storage<S: crate::storage::Storage>(
         table,
         next_para,
         &ft,
-        origin,
+        // [hwpx-cowork] 2026-12-22 ups093: 문단 기준 표의 자리는 문단 위끝에서 잰다. 같은 문단의 앞 표(글자처럼 등)가 흐름을 먼저 전진시킨 뒤의
+        // 높이로 재면 그만큼 아래에 있다고 보아 드는 표를 나눴다(opengov 36382399: 문단 위 + 1924 + 78354 = 80278 ≤ 81354).
+        paragraph_top.map_or(origin, |top| top.min(origin)),
         dpi,
         || st.base_available_height(),
         |row, available| {
@@ -277,6 +281,7 @@ pub(super) fn prepare_table_control(
     ctrl_idx: usize,
     order_pos: usize,
     next_para: Option<&Paragraph>,
+    following: &[Paragraph],
     measured_tables: &[MeasuredTable],
     has_tac: bool,
     host_col_w: f64,
@@ -291,6 +296,7 @@ pub(super) fn prepare_table_control(
         ctrl_idx,
         order_pos,
         next_para,
+        following,
         measured_tables,
         has_tac,
         host_col_w,
@@ -311,6 +317,7 @@ pub(super) fn prepare_table_control_with_storage<S: crate::storage::Storage>(
     ctrl_idx: usize,
     order_pos: usize,
     next_para: Option<&Paragraph>,
+    following: &[Paragraph],
     measured_tables: &[MeasuredTable],
     has_tac: bool,
     host_col_w: f64,
@@ -346,7 +353,8 @@ pub(super) fn prepare_table_control_with_storage<S: crate::storage::Storage>(
         order_pos,
         st.table_control_page().has_items,
         dpi,
-    ) {
+    ) && !prefix_line_stays_on_this_page(st, para, table, para_idx, dpi)
+    {
         st.advance_column_or_new_page_with_storage(storage)?;
     }
     let frame = st.inline_flow_input(0.0, false);
@@ -363,9 +371,40 @@ pub(super) fn prepare_table_control_with_storage<S: crate::storage::Storage>(
         *frame.body,
         frame.page_height,
         dpi,
+        st.current_height,
+        following,
         || st.base_available_height(),
         original_hwpx,
     ))
+}
+
+/// [hwpx-cowork] 2026-12-22 ups093: 되감긴 글자처럼 표 줄 앞에 이 문단의 줄이 있고 아직 이 쪽에 아무것도 놓지 않았으며, 표가 남은 자리에
+/// 들어가지 않는가 — 그러면 쪽을 넘기는 일은 표 배치(`typeset_tac_table` 의 앞줄 나르기)가 맡는다: 앞줄은 이 쪽에 남고 표 줄만 넘어간다.
+/// 여기서 먼저 넘기면 앞줄이 새 쪽을 혼자 차지하고 표가 한 쪽 더 밀린다. 한/글 2022 줄 기록 issue8596 정책위원회 안건 문단 110(쪽 감추기만 든
+/// 줄 + 표 67366): 앞줄 8쪽 63153, 표 줄 9쪽 0. 종전 엔진은 앞줄 9쪽·표 10쪽으로 한 쪽이 늘었다.
+pub(super) fn prefix_line_stays_on_this_page(
+    st: &TypesetState,
+    para: &Paragraph,
+    table: &Table,
+    para_idx: usize,
+    dpi: f64,
+) -> bool {
+    let table_height = hwpunit_to_px(
+        table.common.height as i32
+            + table.outer_margin_top as i32
+            + table.outer_margin_bottom as i32,
+        dpi,
+    );
+    let placed_here = st
+        .current_items
+        .iter()
+        .any(|item| crate::renderer::typeset::page_item_para_index(item) == Some(para_idx));
+    let first_line = para.line_segs.first().map_or(0.0, |line| {
+        hwpunit_to_px(line.text_height.min(line.line_height), dpi)
+    });
+    !placed_here
+        && st.current_height + first_line <= st.available_height()
+        && st.current_height + table_height > st.available_height()
 }
 
 /// 모든 컨트롤 앵커 확정 뒤, TAC 높이 정산 전에 host 텍스트를 한 번 반영한다.
@@ -427,6 +466,35 @@ pub(super) fn place_decoration_host_text_with_storage<S: crate::storage::Storage
         st.commit_decoration_host_text_with_storage(fragment, storage)?;
     };
     Ok(())
+}
+
+/// 저장 펜이 소유한 표 줄의 확정 끝(`end`)에서 바로 이어 낸 같은 문단 뒤 글줄의 높이. 그런 글줄이 없으면 0.
+fn stored_pen_tail_height(
+    st: &TypesetState,
+    para_idx: usize,
+    fmt: &FormattedParagraph,
+    end: f64,
+    dpi: f64,
+) -> f64 {
+    use crate::renderer::typeset::PageItem;
+    let [.., PageItem::Table { para_index: owner, control_index }, PageItem::PartialParagraph { para_index, start_line, end_line }] =
+        st.current_items.as_slice()
+    else {
+        return 0.0;
+    };
+    let owned_end = st
+        .inline_placements
+        .get(&(*owner, *control_index))
+        .filter(|placement| placement.stored_horizontal_pen.is_some())
+        .and_then(|placement| placement.advance_end);
+    if *owner != para_idx
+        || *para_index != para_idx
+        || *start_line == 0
+        || !owned_end.is_some_and(|owned| (owned - end).abs() <= dpi / 7200.0)
+    {
+        return 0.0;
+    }
+    fmt.line_advances_sum(*start_line..*end_line)
 }
 
 /// TAC 높이 조회 → 누락 표시/진단/무효화 → 앵커·상한 확정 순서를 보존한다.
@@ -503,6 +571,16 @@ pub(super) fn reconcile_tac_height(
         st.tac_height_page(),
         dpi,
     );
+    // [hwpx-cowork] 2026-12-22 ups093: 쪽·단 맨 위에 저장 앞 간격을 두고 놓은 표 문단은 줄들이 그 간격 아래에서 시작한다 —
+    // 줄 합계 상한도 거기서부터 잰다(조판 회귀 20261104 W 'straddle' 2단 저장본: 뒤 문단 한/글 33690, 종전 32860 = 앞 간격 830 빠짐).
+    let snapped_base = if (cap - tac_seg_total).abs() <= 0.5 {
+        snapped_base
+            + st.stored_column_top_spacings
+                .get(&para_idx)
+                .map_or(0.0, |frame| frame.before.max(0.0))
+    } else {
+        snapped_base
+    };
     let cap =
         tac_reconcile::effective_cap(cap, ladder_total, ladder_omits_spacing, measured_tac_floor);
     // 현재 조판한 단일 표 줄의 확정 끝점에는 바깥 여백과 후행 간격도 들어 있다.
@@ -534,6 +612,9 @@ pub(super) fn reconcile_tac_height(
 
     let capped_bottom =
         tac_reconcile::capped_bottom(para_idx, snapped_base, cap, st.tac_height_page());
+    // [hwpx-cowork] 2026-12-22 ups093: 확정 끝은 표 줄까지다 — 그 끝에서 이어 낸 뒤 글줄은 문단이 실제로 차지한 높이이므로 상한이
+    // 되감지 않는다(되감으면 뒤 문단의 조판 원점이 그 글줄만큼 위로 가고 그리기와 갈라진다).
+    let capped_bottom = capped_bottom + stored_pen_tail_height(st, para_idx, fmt, capped_bottom, dpi);
     let advance_end = {
         let page = st.tac_height_page();
         page.inline_placements
@@ -688,8 +769,21 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
             )
             && st.layout.body_area.y + st.current_height + extra <= st.layout.page_height + 0.5
     });
+    // [hwpx-cowork] 2026-12-22 ups093: 한 문단의 문단 기준 자리차지 표와 그림은 차례로 쌓이고 그 문단의 글은 그 아래에 놓인다(한/글 2022 줄 기록
+    // 8/8 문단). 엔진은 글을 먼저 흐름에 넣으므로, 이 개체가 들어가는지 볼 때 이미 놓은 제 글의 마지막 줄 간격은 쪽 끝 줄처럼 세지
+    // 않는다(issue8382 구역 1 문단 951: 표 18177 + 그림 20621 + 글 2줄 = 67520 ≤ 본문 68031, 종전 960HU 를 더해 그림만 다음 쪽).
+    let own_tail_spacing = match st.current_items.last() {
+        Some(crate::renderer::pagination::PageItem::PartialParagraph { para_index, end_line, .. })
+            if *para_index == para_idx && *end_line >= para.line_segs.len() && flow.non_tac_pushdown_h.is_some() =>
+        {
+            para.line_segs
+                .last()
+                .map_or(0.0, |line| crate::renderer::hwpunit_to_px(line.line_spacing.max(0), dpi))
+        }
+        _ => 0.0,
+    };
     while !spills_to_leaving_page
-        && flow.needs_advance(st.table_host_shape_page(), || st.available_height())
+        && flow.needs_advance(st.table_host_shape_page(), || st.available_height() + own_tail_spacing)
     {
         // 단 기준 개체가 다음 단에 들어가면 개체만 이월한다. 뒤 본문은 남은
         // 현재 단을 채우며, 저장 줄의 단 경계에서 예약 개체 뒤로 이어진다.

@@ -210,7 +210,7 @@ test('MCP에서 요청·조회·미리보기·한 카드 저장·반영·HWPX �
   assert.equal(restyleRefs(exported, [{ style: '채운 네모' }]).length, 20); assert.equal((await get('채운 네모')).paragraph.heading.char, '■');
   await api(url + '/proposals/' + p.pid + '/undo', { method: 'POST', body: {} });
   assert.equal((await get(original)).count, 20); assert.doesNotMatch(await call('read', { view: 'styles' }), /채운 네모/);
-  // 같은 원본에 낸 두 제안. 하나가 원래 정의를 바꾸면 남은 제안은 검토 당시의 대상에만 쓸 수 있다.
+  // 같은 원본에 낸 두 제안. 하나가 원래 정의를 바꿔도 남은 제안을 막지 않는다(2026-12-23 사용자 지시)
   const proposal = async op => {
     const { request: r } = await api(url + '/requests', { method: 'POST', body: { kind: 'instruct', instruction: '같은 스타일 전체 수정', target: { scope: 'document', ref: 's0/p0' }, route: 'queue' } });
     await call('task', { request_id: r.rid });
@@ -221,8 +221,6 @@ test('MCP에서 요청·조회·미리보기·한 카드 저장·반영·HWPX �
   const newer = await proposal(update(original, { heading: { type: 'BULLET', char: '◆' } }));
   const accept = rid => api(url + '/requests/' + rid + '/resolve', { method: 'POST', body: { apply: 'rest' } });
   assert.equal((await accept(newer)).counts.applied, 1);
-  const stale = await accept(older);
-  assert.equal(stale.counts.failed, 1); assert.match(JSON.stringify(stale.results), /STALE/);
-  assert.equal((await get(original)).paragraph.heading.char, '◆');
-  assert.doesNotMatch(await call('read', { view: 'styles' }), /채운 네모/);
+  assert.equal((await accept(older)).counts.applied, 1);
+  assert.equal((await get('채운 네모')).paragraph.heading.char, '■'); assert.equal((await get('채운 네모')).count, 20); assert.equal((await get(original)).paragraph.heading.char, '◆');
 });

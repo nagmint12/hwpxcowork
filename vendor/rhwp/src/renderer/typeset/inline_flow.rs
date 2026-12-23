@@ -71,7 +71,13 @@ impl TypesetEngine {
         // [hwpx-cowork] 2026-11-30 K9e 갈래 1: 글 뒤·앞 개체만 가진 저장 줄 글 문단도 같은 갈래(`supports_stored_layered_text` — 그 개체는 줄을 막지 않음).
         let frame_line_stored = (inline_flow::supports_stored_plain_text(para) || inline_flow::supports_stored_layered_text(para))
             && inline_flow::stored_float_host_lines_valid(para)
-            && !stored_ladder_resets;
+            // [hwpx-cowork] 2026-12-22: 저장 줄의 가로 기하가 본문 틀과 다르면 한/글은 줄을 다시 짓는다 — 옛 사다리의 되돌아감은 증언이 아니다(issue3751
+            // 문단 20: 저장 34줄·가운데 되돌아감 → 한/글 다시 지은 줄이 한 쪽에 이어짐). 다단은 단마다 폭이 달라 되돌아간 뒤의 줄 폭이 다른 것이
+            // 정상이다(basic KTX 문단 28: 단 1 폭 33355 → 단 2 폭 44863 — 저장 그대로가 한/글과 같음) — 한 단만.
+            && (!stored_ladder_resets
+                || (st.col_count == 1
+                    && st.placement_list.entries().is_empty()
+                    && crate::renderer::composer::stored_body_rows_rebuilt_by_frame(para, column.width, styles, self.dpi)));
         // [hwpx-cowork] 2026-11-30 K9e (A): 저장 줄 없는 빈 앵커 문단(글자 없음 + 자기 자리차지 개체 하나)도 줄 고리 길로 — 한/글은
         // 이 문단도 같은 규칙으로 앵커 줄을 짓고 빈 앵커 줄은 폭 0 으로 제자리에 둔다. 표 문단 진입
         // (`controls/object_place.rs` — `empty_anchor_host`)이 이미 같은 계획을 쓴다. 종전에는 옛 문단 흐름 + 개체를 놓은 뒤 흐름을 개체
@@ -125,7 +131,7 @@ impl TypesetEngine {
             && !para
                 .controls
                 .iter()
-                .any(crate::renderer::composer::control_is_square_float_object)
+                .any(inline_flow::is_square_float)
             // [hwpx-cowork] 2026-11-26 R4P2: 앵커 줄을 덮는 자기 자리차지 개체도 줄 조각 입력이다.
             && !inline_flow::supports_unstored_topbottom_float_host(para)
             && !empty_anchor_host
@@ -196,6 +202,26 @@ impl TypesetEngine {
             st.vpos_snap_pre_flow
                 .filter(|&(pi, y)| pi == para_index && y < st.current_height)
                 .map(|(_, y)| y)
+        } else if stored_float_host {
+            // [hwpx-cowork] 2026-12-22: 옆에 글 자리가 없는 어울림 개체(전폭 그림·'왼쪽만' 흐름의 왼쪽 개체)도 앵커 첫 줄을 개체 아래로 민다 —
+            // 저장 첫 줄 vpos 는 그 밀린 자리다. 스냅 앞 진행 y 에서 지은 첫 줄이 저장 첫 줄과 같으면 그 자리가 문단 위다(저장 줄이 스스로 증언
+            // — 다르면 스냅 자리 그대로). 종전에는 밀린 자리에 개체를 다시 놓아 두 번 밀었다 — 한/글 2022 regression-20261104 W-10c6ef3cb0b6
+            // 재저장본: 그림 190px(문단 위 3960)·앵커 줄 24526, 종전 그림 463px·줄 45093.
+            let pushed = st
+                .vpos_snap_pre_flow
+                .filter(|&(pi, y)| pi == para_index && y + 0.5 < st.current_height)
+                .map(|(_, y)| y);
+            match pushed {
+                Some(y) => build(st, y, true)?
+                    .filter(|plan| {
+                        plan.text_rows.as_deref().and_then(|rows| rows.first()).is_some_and(|row| {
+                            row.vertical_pos > 0
+                                && (plan.start + crate::renderer::hwpunit_to_px(row.vertical_pos, self.dpi) - st.current_height).abs() <= 0.5
+                        })
+                    })
+                    .map(|_| y),
+                None => None,
+            }
         } else {
             None
         };
@@ -241,6 +267,12 @@ impl TypesetEngine {
             // 이어지는지와 관계없이). 이 문단 자신은 저장 줄이 없어 저장 vpos 로 되감을 줄이 없다 — 앞 문단이 저장 vpos 로 그려진
             // 옛 길 문단이면 그 커서와 갈릴 수 있어(위 주석) 빌드 판정에서 볼 자리(K9d 예측 표 위험 1).
             && !((frame_line_without_exclusions || frame_line_stored) && plan.text_rows.is_some())
+            // [hwpx-cowork] 2026-12-22: 자기 떠 있는 개체를 놓은 계획은 글줄이 깎이지 않아도(개체가 글줄 아래에 있거나 다음 쪽 대기열로 감) 이 계획이
+            // 주인이다 — 옛 길은 개체를 글줄 뒤에 다시 쌓는다(`object.overlap.paragraph_stack`). 한/글 2022 regression-20261103 B-a027045f9de0
+            // (앞 간격 825 + 세로 오프셋 2000 자리차지 그림): 앵커 2810·뒤 문단 23980 = 그림 아래끝, 종전 24790.
+            // 저장 줄 문단은 저장 줄·저장 자리가 주인인 종전 길에 둔다 — 여러 줄 문단의 앵커 줄(교육 통합 시험지·issue9396), 지금 글자 크기와 다른 저장 줄
+            // 높이(issue10447 문단 522), 뒤 문단의 저장 자리 맞춤(issue8759 문단 1500)이 이 계획 밖이다.
+            && (plan.own_floats.is_empty() || !super::super::para_has_no_stored_line_segs(para))
             && (plan.text_rows.is_none() || !follows_shared_rows)
         {
             // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — line.inline.no_carve_or_shared_cursor
@@ -326,6 +358,11 @@ impl TypesetEngine {
                 && plan.text_rows.is_some()
                 && plan.boxes.is_empty()
                 && plan.floating_shapes.is_empty()
+                // [hwpx-cowork] 2026-12-22 ups093: 첫 줄부터 넘치고 제 떠 있는 개체를 가진 문단은 새 단 후보로 — 옛 문단
+                // 소유자는 넘긴 단에서 글줄을 제 개체 아래로 밀지 않았다. 한/글 2022 줄 기록 issue10447 문단 271(쪽 끝에서 넘어간
+                // 그림 캡션, 그림 1664 + 21689): 글줄 23353(그림 아래), 다음 문단 25853 — 종전 글줄이 그림 위에 겹치고 다음 문단 −1500.
+                && (plan.own_floats.is_empty()
+                    || plan.rows.first().is_some_and(|row| !exceeds(&plan, row.y + row.height, st.available_height())))
             {
                 // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — column.inline.text_prefix_split
                 st.trace_fallback(para_index, "column.inline.text_prefix_split");

@@ -769,6 +769,19 @@ impl TypesetEngine {
                 },
                 physical_minimum_splittable,
             );
+            // [hwpx-cowork] 2026-12-22: 빈 쪽 하나에도 들지 않는 행은 칸 유닛이 둘 이상이면 나눈다. 측정기는 두 행 이상인 안쪽 표만 '나눌 수 있는
+            // 행'으로 세어(`nested_split_row_count`), 한 칸 표 안에 한 칸 표가 든 문서는 여러 쪽 분량을 한 쪽에 놓고 나머지를 용지 밖에 그렸다.
+            // 한/글 2022 basic issue2007_…_42065 문단 7: 13쪽에 걸쳐 나뉨(65762 · 66072 · …), 종전 801958 을 한 쪽에(글 586줄이 안 보임).
+            let splittable = splittable
+                || (can_intra_split
+                    && mt.allows_row_break_split()
+                    && !rowspan_touched[r]
+                    && !crate::renderer::typeset::none_table_is_atomic_here(table)
+                    && !crate::renderer::typeset::cell_unit_row_is_atomic_here(table)
+                    && mt.row_heights[r] > st.base_available_height() + 0.5
+                    && layout_engine.cells_starting_on_row(table, r).any(|cell| {
+                        cell.row_span == 1 && layout_engine.cell_unit_count(cell, table, styles) > 1
+                    }));
             // [hwpx-cowork] 값 2 «나눔» 표가 쪽 중간에서 시작하고 첫 행이 한 줄짜리(글줄만, 선언 높이 > 내용)라도 남은 자리를
             // 넘으면 아래 밴드 컷 후보로 보낸다(한/글 2022 실측 — 아래 `first_fragment_band_cut` 설명).
             let splittable = splittable
@@ -783,6 +796,30 @@ impl TypesetEngine {
                     && !crate::renderer::typeset::cell_unit_row_is_atomic_here(table)
                     && table::scan::row::ordinary_band_row_shape(layout_engine, table, r, row_total, self.dpi)
                     && row_total > avail_for_rows - cs_before + 0.5);
+            // [hwpx-cowork] 2026-12-22 ups093b: 나눌 수 없는(한 줄 칸뿐인) 보통 행도 칸마다 첫 줄 판단으로 받는다 — 행 하나 칸 조판 → 칸 하나 조판, 위 병합
+            // 행의 `hangul_row_accepted` 와 같은 규칙. 내용이 남은 높이에 다 들고 선언 꼬리가 문턱(1282HU) 이하면 행을 남은 높이에서 닫는다.
+            // 한/글 2022 issue8470 구역 1 문단 6 넷째 표: 13행 합 42965, 쪽 끝 한도 42875 → 한 조각 42875(끝 행 1703 → 1613).
+            // 종전에는 끝 행만 다음 쪽으로 넘겼다.
+            if !splittable && !st.profile.hwp5_stored_pagination_layout() {
+                let rest = (avail_for_rows - consumed - cs_before).max(0.0);
+                if mt.allows_row_break_split()
+                    && r > cursor_row
+                    && !rowspan_touched[r]
+                    && row_start_cut.is_empty()
+                    && row_total > rest
+                    && layout_engine.complete_row_blank_tail_is_absorbed(row_total - rest)
+                    && row_query.row_cells_place_first_line(row_start_cut, rest)
+                    && layout_engine.row_content_fits_page_rest(
+                        layout_engine.row_complete_cut_content_height(table, r, styles),
+                        rest,
+                    )
+                {
+                    consumed += cs_before + rest;
+                    end_row = r + 1;
+                    end_row_height_override = Some(rest);
+                    return false;
+                }
+            }
             if !splittable {
                 if r == cursor_row {
                     // 페이지 시작 행 — 강제 통째 배치(오버플로 감수).
@@ -1233,7 +1270,9 @@ impl TypesetEngine {
                     && row_total > declared_overflow_rest
                     && row_query.row_cells_place_first_line(row_start_cut, declared_overflow_rest)
                     && layout_engine.row_content_fits_page_rest(
-                        res.consumed_height + mt.max_padding_for_row(r),
+                        // [hwpx-cowork] 2026-12-22 ups093b: 내용은 칸마다 제 안 여백과 함께 잰다(rhwp 0.9.3 f71d6d35e3, #10235). 행의 최대 안
+                        // 여백을 다른 칸 내용에 더하면 어느 칸도 차지하지 않는 높이가 된다.
+                        layout_engine.row_cut_content_height(table, r, row_start_cut, &res.end_cut, styles),
                         declared_overflow_rest,
                     )
                 {

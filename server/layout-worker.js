@@ -15,6 +15,8 @@ import { topLevel, bodyControls } from '../engine/page-controls.js';   // 2026-1
 // [hwpx-cowork] 2026-12-19 쪽 사실표와 같은 판정(홀로 남은 제목·머리말 안 개체) — 정적 import: page-facts 는 engine/ 만 부르고 이 작업자로 되돌아오는 고리가 없다
 // (앱 묶기 규칙 '순환 고리 안의 모듈을 동적 import 하지 않는다'에 걸리지 않지만 정적으로 둔다. 엔진 모듈은 첫 쪽 수 어림에서 어차피 읽는다 — 작업자 시작 약 0.2초 더)
 import * as pf from './mcp2/page-facts.js';
+// [hwpx-cowork] 2026-12-22 서식 점검의 고침을 조판으로 고르고 확인하는 일(kind 'checkFix' — server/check-fix.js 가 맡긴다)
+import { checkFixJob } from './check-fix-layout.js';
 
 const pkgDir = workerData?.pkgDir;
 const mod = await import(pathToFileURL(path.join(pkgDir, 'rhwp.js')).href);
@@ -403,7 +405,7 @@ async function imgSlacksOf(d, stats, refs) {
           if (cb && lines.some((b) => b.h >= 3)) {
             const top = Math.min(...lines.map((b) => b.y)); const bot = Math.max(...lines.map((b) => b.y + b.h));
             const at = firstPage.get(tk);
-            out.push({ page: pg, ref: `s${at.si}/p${at.bi}#t${at.ci}`, row: node.row, col: node.col, key: `${z.img}|r${node.row}c${node.col}|w${Math.round(cb.w)}|t${table.rows}x${table.cols}`, slack: Math.round(((top - cb.y) + (cb.y + cb.h - bot)) * PX_HU), lines: lines.length });
+            out.push({ page: pg, ref: `s${at.si}/p${at.bi}#t${at.ci}`, row: node.row, col: node.col, key: `${z.img}|r${node.row}c${node.col}|w${Math.round(cb.w)}|t${table.rows}x${table.cols}`, slack: Math.round(((top - cb.y) + (cb.y + cb.h - bot)) * PX_HU), lines: lines.length, textHu: Math.round((bot - top) * PX_HU) });
           }
         }
       }
@@ -519,7 +521,7 @@ async function cellWrapsOf(d, stats, refs) {
           }
           const k = tryCtl(t, prefix, t.cells.indexOf(c), pi, c); if (k == null) return;
           const path = [...prefix, { controlIndex: k, cellIndex: t.cells.indexOf(c), cellParaIndex: pi }];
-          const meta = { page: pageOf(si, chain.phys), ref: t.key, row: c.row, col: c.col, widthMm: Math.round((inner / HU_MM) * 10) / 10, sizePt: Math.round(size * 10) / 10 };
+          const meta = { page: pageOf(si, chain.phys), ref: t.key, row: c.row, col: c.col, at: p.ref, widthMm: Math.round((inner / HU_MM) * 10) / 10, sizePt: Math.round(size * 10) / 10 };
           const text = chars.map((x) => x.ch);
           const later = () => { if (pending.size < WRAP_CANDS) pending.set(`${si}|${chain.phys}|${JSON.stringify(path)}`, { meta, si, phys: chain.phys, text }); };
           // [hwpx-cowork] 2026-12-21 E-3: 칸 안 표의 칸도 줄 정보(getLineInfoByPath)로 읽는다 — 엔진이 열 때 칸 안 표 칸 문단도 줄을 지어(E-next dfe0a1d524)
@@ -653,9 +655,9 @@ function coveredPages(d, pages) {
 // 개체 → 본문·쪽 구성을 반영한 뒤 그 결과를 조판한다. 엔진은 처음 쓸 때만 읽는다
 let engine = null;
 function structureEngine() {
-  engine ??= Promise.all([import('../engine/doc.js'), import('../engine/toc.js'), import('../engine/page-layout.js'), import('../engine/formatting.js'), import('../engine/table.js'), import('../engine/section.js')])
-    .then(([doc, toc, layout, fmt, table, section]) => ({ HwpxDoc: doc.HwpxDoc, containerFromBytesSync: toc.containerFromBytesSync, docBytesSync: toc.docBytesSync, editPageLayout: layout.editPageLayout,
-      scanTables: table.scanTables, Section: section.Section,   // [hwpx-cowork] 2026-12-20 좁은 칸 줄 바뀜(cellWrapsOf)
+  engine ??= Promise.all([import('../engine/doc.js'), import('../engine/toc.js'), import('../engine/page-layout.js'), import('../engine/formatting.js'), import('../engine/table.js'), import('../engine/section.js'), import('../engine/table-edit.js')])
+    .then(([doc, toc, layout, fmt, table, section, tableEdit]) => ({ HwpxDoc: doc.HwpxDoc, containerFromBytesSync: toc.containerFromBytesSync, docBytesSync: toc.docBytesSync, editPageLayout: layout.editPageLayout,
+      scanTables: table.scanTables, Section: section.Section, tableGeometry: tableEdit.tableGeometry,   // [hwpx-cowork] 2026-12-20 좁은 칸 줄 바뀜(cellWrapsOf)
       restyleRefs: layout.restyleRefs, tightenRefs: layout.tightenRefs, tightenParagraphs: fmt.tightenParagraphs, tightenParaInfo: fmt.tightenParaInfo,
       condensedValues: fmt.condensedValues, formattingCatalogReadOnly: fmt.formattingCatalogReadOnly }));
   return engine;
@@ -926,6 +928,12 @@ parentPort.on('message', (m) => {
   if (m?.kind === 'paraPages') {
     try { parentPort.postMessage({ job: m.job, ok: true, data: paraPages(m, t0), ms: performance.now() - t0, rss: process.memoryUsage().rss }); }
     catch (e) { parentPort.postMessage({ job: m.job, ok: false, error: String(e?.message || e).slice(0, 200), ms: performance.now() - t0 }); }
+    return;
+  }
+  // [hwpx-cowork] 2026-12-22 서식 점검의 고침(좁은 칸 줄 바뀜·배경 그림 칸 등)을 조판으로 확인한다
+  if (m?.kind === 'checkFix') {
+    checkFixJob(m, { mod, pf, structureEngine, wrapKind, imgSlacksOf, estimatePages }).then((data) => parentPort.postMessage({ job: m.job, ok: true, data, ms: performance.now() - t0, rss: process.memoryUsage().rss }),
+      (e) => parentPort.postMessage({ job: m.job, ok: false, error: `${e?.code ? `${e.code}: ` : ''}${String(e?.message || e)}`.slice(0, 200), ms: performance.now() - t0 }));
     return;
   }
   if (m?.kind === 'tighten') {

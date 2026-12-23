@@ -619,9 +619,10 @@ pub(super) fn paragraph_has_plain_line_flow_in_cell(
     cell: &crate::model::table::Cell,
 ) -> bool {
     use crate::model::control::Control;
-    let inner = i64::from(cell.width)
-        - i64::from(cell.padding.left)
-        - i64::from(cell.padding.right);
+    let inner = crate::renderer::layout::LayoutEngine::split_cell_side_lane_width_hu(
+        cell,
+        i64::from(cell.width) - i64::from(cell.padding.left) - i64::from(cell.padding.right),
+    );
     paragraph.controls.iter().all(|control| match control {
         Control::Table(table) => {
             crate::renderer::layout::LayoutEngine::split_cell_nested_table_is_flowless_in(table, inner)
@@ -652,9 +653,10 @@ pub(super) fn paragraph_has_inline_table_line_flow_in_cell(
     has_inline_table: &mut bool,
 ) -> bool {
     use crate::model::control::Control;
-    let inner = i64::from(cell.width)
-        - i64::from(cell.padding.left)
-        - i64::from(cell.padding.right);
+    let inner = crate::renderer::layout::LayoutEngine::split_cell_side_lane_width_hu(
+        cell,
+        i64::from(cell.width) - i64::from(cell.padding.left) - i64::from(cell.padding.right),
+    );
     let mut found = false;
     let ok = paragraph.controls.iter().all(|control| match control {
         Control::Table(table) if table.common.treat_as_char => {

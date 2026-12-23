@@ -4,6 +4,8 @@ import { AiProposer, AI_GATEWAYS, AI_EFFORTS, apiBaseUrl } from '../server/ai.js
 import { CodexProposer, CODEX_EFFORTS } from '../server/codex-ai.js';
 import { GoogleCliProposer, GOOGLE_CLI_EFFORTS } from '../server/google-cli-ai.js';
 import { createApiWorker } from '../server/worker.js';
+import { RunnerSessions } from '../server/runner-sessions.js';
+import { conversationForgetters } from '../server/runner-conversations.js';
 import { pipeFetch } from '../server/desktop-pipe.js';
 import { apiBaseFrom } from '../server/bridge.js';
 import path from 'node:path';
@@ -22,6 +24,7 @@ const HELP = `개인 AI 자동 처리 실행기
   Claude 구독(Claude Code): node scripts/ai-worker.mjs --provider claude-code [--model opus|sonnet|<모델 ID>] [--effort ${(claudeCli?.CLAUDE_EFFORTS || ['low', 'medium', 'high', 'xhigh', 'max']).join('|')}]
     claude auth login 으로 본인 Claude 계정에 먼저 로그인(API 키 로그인은 거절). 채널 없이 요청마다 claude -p 를 한 번 띄웁니다.
     실행 파일: --cli-command <경로> 또는 HWPX_COWORK_CLAUDE_COMMAND. 이 실행에는 명령·코드 실행 도구가 없습니다(그림은 SVG·차트 도구).
+    요청이 없을 때 Claude Code·Codex 를 새 판으로 업데이트합니다. 끄려면 HWPX_COWORK_CLI_UPDATE=0
     모델·추론 강도는 웹 문서함의 'AI 모델·추론 강도'에서 정하면 요청마다 그 값이 우선합니다(실행할 때 준 값은 기본값)
   [선택 — 구독 로그인]
   개인 Google CLI: node scripts/ai-worker.mjs --provider gemini-cli|antigravity [--model <모델 ID>] [--effort ${GOOGLE_CLI_EFFORTS.join('|')}]
@@ -137,6 +140,11 @@ export function parseWorkerArgs(argv, env = process.env) {
   return options;
 }
 
+/** 본인 요청의 세션(2026-12-23 — 파일마다 이어지는 대화와 작업 폴더). 실행기를 켜는 길(이 파일·codex-agent.mjs)은 모두 이것을 createApiWorker 에 넘긴다 */
+export function createRunnerSessions(options, env = process.env) {
+  return new RunnerSessions({ env, forgetters: conversationForgetters({ env, commands: { [options.provider]: options.command } }) });
+}
+
 export function createWorkerAi(options, env = process.env) {
   if (options.provider === 'claude-code') {
     if (!claudeCli) throw new Error(CLAUDE_MISSING);
@@ -193,7 +201,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const auth = typeof ai.check === 'function' ? await ai.check() : { ready: true, authMode: 'api_key_configured', note: 'API 키의 실제 유효성은 모델 호출 시 확인됩니다.' };
     if (!auth.ready) throw Object.assign(new Error(auth.reason || (options.provider === 'claude-code' ? 'claude auth login으로 본인 Claude 계정에 로그인하세요.' : 'codex login으로 본인 ChatGPT 계정에 로그인하세요.')), { code: 'PREFLIGHT_FAILED' });
     const fetchImpl = pipeFetch(env.HWPX_COWORK_DESKTOP_PIPE && JSON.parse(env.HWPX_COWORK_DESKTOP_PIPE));
-    worker = createApiWorker({ url: options.url, token: options.token, ai, agent: workerAgentName(options), fetchImpl,
+    const sessions = createRunnerSessions(options, env);
+    worker = createApiWorker({ url: options.url, token: options.token, ai, agent: workerAgentName(options), fetchImpl, sessions, cliUpdate: true,
       clientName: ['codex', 'claude-code', 'gemini-cli', 'antigravity'].includes(options.provider) ? 'hwpx-' + options.provider + '-worker' : 'hwpx-api-worker' });
     const connection = await checkWorkerConnection(worker, { fetchImpl });
     if (options.check) {

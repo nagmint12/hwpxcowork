@@ -47,6 +47,9 @@ import * as MT from './memotext.js';
 export const LIVE_TOUCH_MS = 30 * 60 * 1000;
 
 const BODY_RE = /^s(\d+)\/p(\d+)$/;
+const NESTED_RE = /^s(\d+)\/p(\d+)((?:\/n\d+)+)$/;
+/** [hwpx-cowork] 2026-12-21 표 칸 XML 통째 복원(다른 칸 동시 Enter)에서 제외할 복합 태그 — 순수 글 문단 칸만 XML 로 옮긴다 */
+const UNSAFE_CELL_XML_RE = /<(?:hp:fieldBegin|hp:fieldEnd|hp:insertBegin|hp:insertEnd|hp:deleteBegin|hp:deleteEnd|hp:tbl|hp:pic|hp:equation|hp:rect|hp:container)\b|<\/hp:subList>/;
 const EMPTY_APPLIED = () => ({ changed: [], inserted: [], deleted: [] });
 /** 이벤트 루프에 한 번 차례를 내준다(문서 큐는 그대로 쥔 채 — 다른 문서 요청·WebSocket·감시 신호가 돌게) */
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -209,6 +212,87 @@ function newSince(touch, ce, by, n) {
     add(fresh, s, j); if (mine) add(own, s, j);
   }
   return { fresh, own };
+}
+
+/**
+ * [hwpx-cowork] 2026-12-21 본문 문단 안 중첩 목록([{ref, text, sig}])을 연속된 같은 sig 묶음(칸·캡션 슬롯)으로 묶는다.
+ * 같은 표의 칸 문단 수만 바뀌고(칸 안 Enter·Backspace) 표 격자(행·열·개체 구조)가 그대로면 양쪽 문서의 슬롯 sig 차례가 같다.
+ */
+function nestedSlots(nested) {
+  const out = [];
+  for (const item of nested || []) {
+    const prev = out[out.length - 1];
+    if (prev && prev.sig === item.sig) prev.items.push(item);
+    else out.push({ sig: item.sig, items: [item] });
+  }
+  return out;
+}
+const sameSlotSig = (a, b) => a.length > 0 && a.length === b.length && a.every((g, i) => g.sig === b[i].sig);
+/** 슬롯(한 칸) 안 문단 짝짓기: 문단 수가 같으면 줄 번호 1:1, 다르면 글 정렬(planBody) */
+function alignSlot(baseItems, targetItems) {
+  if (baseItems.length === targetItems.length) return baseItems.map((_, k) => [k, k]);
+  return planBody(baseItems.map((x) => x.text), targetItems.map((x) => x.text)).pairs;
+}
+/** 본문 문단 하나의 현재 중첩 목록({ref, text, sig}) — 엔진 _nestedItems(메모 본문 제외) */
+function nestedOf(svc, doc, ref) {
+  try {
+    return svc._engine(() => {
+      const { sec, p } = doc.resolve(ref);
+      return doc._nestedItems(sec, p).map(({ ref: r, text, sig }) => ({ ref: r, text, sig }));
+    });
+  } catch { return []; }
+}
+/**
+ * [hwpx-cowork] 2026-12-21 표 칸 문단 수가 그사이 바뀐 문서에서도 기준 중첩 ref(s0/p1/nK)를 지금 문서의 같은 칸 대응 문단으로 매핑한다.
+ * crs._refMap 은 중첩 길이가 다르면 null 을 돌려주어(A 가 표 칸에서 Enter 한 뒤 B 가 같은 표의 같은 칸·다른 칸 글을 밀어 넣으면 GONE 유실),
+ * 표 격자(슬롯 sig 차례)가 같을 때만 슬롯 단위로 짝지어 A→B 동시 편집이 3-way 병합으로 정상 반영되게 한다.
+ */
+function cellAwareMap(baseMap, be, ce) {
+  const cache = new Map();
+  return {
+    bodyIdx: (s, i) => baseMap.bodyIdx(s, i),
+    insertAfter: (afterRef, sec0) => baseMap.insertAfter(afterRef, sec0),
+    ref: (r) => {
+      const direct = baseMap.ref(r);
+      if (direct != null) return direct;
+      const m = NESTED_RE.exec(String(r ?? ''));
+      if (!m) return null;
+      const s = Number(m[1]); const i = Number(m[2]);
+      const j = baseMap.bodyIdx(s, i);
+      if (j == null) return null;
+      const key = `${s}:${i}:${j}`;
+      let map = cache.get(key);
+      if (map === undefined) {
+        map = null;
+        const bSlots = nestedSlots(be[s]?.[i]?.nested);
+        const cSlots = nestedSlots(ce[s]?.[j]?.nested);
+        if (sameSlotSig(bSlots, cSlots)) {
+          map = new Map();
+          for (let g = 0; g < bSlots.length; g++) {
+            const bi = bSlots[g].items; const ci = cSlots[g].items;
+            for (const [a, b] of alignSlot(bi, ci)) map.set(bi[a].ref, ci[b].ref);
+          }
+        }
+        cache.set(key, map);
+      }
+      return map ? (map.get(r) ?? null) : null;
+    },
+  };
+}
+/** 순수 글 문단 칸(메모·변경 추적·중첩 개체 없음)의 <hp:p>...</hp:p> 원문 XML — 다른 칸 동시 Enter 복원용 */
+function safeCellParasXml(svc, doc, items) {
+  if (!items?.length) return null;
+  try {
+    return svc._engine(() => {
+      const first = doc.resolve(items[0].ref);
+      const last = doc.resolve(items[items.length - 1].ref);
+      if (first.sec !== last.sec || first.p.parent !== last.p.parent || first.p.container !== 'hp:tbl' || last.p.container !== 'hp:tbl') return null;
+      if (!(first.p.start < last.p.end)) return null;
+      const xml = first.sec.xml.slice(first.p.start, last.p.end);
+      if (!xml.startsWith('<hp:p') || !xml.endsWith('</hp:p>') || UNSAFE_CELL_XML_RE.test(xml)) return null;
+      return xml;
+    });
+  } catch { return null; }
 }
 
 /**
@@ -1034,7 +1118,7 @@ export class LiveEditor {
       // 옛 기준에서 보낸 문서: 기준 뒤에 넣은 문단은 기준 문단의 짝에서 빼고(fresh), 같은 창이 앞서 넣은 문단(own)은 다시 넣지 않고 그 문단을
       // 고친다(아니면 문단이 두 번 들어간다)
       const { fresh, own } = n === meta.version ? { fresh: new Map(), own: new Map() } : newSince(touch, ce, by, n);
-      const map = fresh.size ? freshAwareMap(crs, be, ce, fresh) : crs._refMap(be, ce);
+      const map = cellAwareMap(fresh.size ? freshAwareMap(crs, be, ce, fresh) : crs._refMap(be, ce), be, ce);
       const imgs = new Map();   // 구역 → 기준 문단의 짝인 지금 번호(오름차순) — 문단 넣을 틈의 끝
       const gapEnd = (sec, after) => {
         if (!imgs.has(sec)) {
@@ -1120,7 +1204,7 @@ export class LiveEditor {
         if (h.type === 'object') {
           // 그새 남이 같은 그림·부호를 바꿨어도(conflict) 보낸 쪽이 이긴다(글 겹침과 같은 규칙). 문단이 없으면 건너뛴다
           if (p.curRef == null || p.kind === 'skip' || ownInserted(p.curRef)) return;
-          objects.push({ ref: p.curRef, headRef: h.headRef, hid: h.hid });
+          objects.push({ ref: p.curRef, headRef: h.headRef, baseRef: h.ref, hid: h.hid });
           return;
         }
         if (h.type === 'format' && ownInserted(p.curRef)) return;
@@ -1177,8 +1261,8 @@ export class LiveEditor {
           if (undo && h.type === 'replace') undoBlock(h.ref, '지웠습니다');
           if (h.type === 'replace') {
             skipped.push({ hid: h.hid, reason: 'GONE' });
-            // ① 남이 지운 문단에 내가 친 글 — 그 문단 바로 앞에서 남은 문단 뒤가 넣을 자리
-            const m = BODY_RE.exec(String(h.ref || ''));
+            // ① 남이 지운 문단(또는 표 칸 문단)에 내가 친 글 — 그 문단 바로 앞에서 남은 문단 뒤가 넣을 자리
+            const m = /^s(\d+)\/p(\d+)/.exec(String(h.ref || ''));
             if (m && mineText !== h.baseText) {
               const ia = map.insertAfter?.(Number(m[2]) > 0 ? `s${m[1]}/p${Number(m[2]) - 1}` : null, Number(m[1]));
               rescue(by, mineText, ia && ia.after >= 0 ? `s${ia.sec}/p${ia.after}` : null, 'gone');
@@ -1244,16 +1328,19 @@ export class LiveEditor {
       });
 
       // 건진 글 = 대상을 잃은 넣기 제안(메모 없이). 넣을 자리는 지금 문서 주소 — 아래 넣기·지우기가 _remapSectionsDeep 로 따라 옮긴다
-      for (const r of rescues) {
-        const sec = Number(/^s(\d+)/.exec(String(r.anchor || ''))?.[1] ?? 0);
-        const afterRef = r.anchor || `s${sec}/p0`;
-        const why = { gone: '다른 사람이 지운 문단에 친 글', deleted: '다른 사람이 지운 문단의 글', rewritten: '다른 사람이 새로 쓴 문단의 앞 글' }[r.why];
-        try {
-          const p = svc._proposeCore(ctx, { type: 'insert', afterRef, text: r.text, reason: `${why} — 지워지지 않게 남김([새 문단으로 넣기]로 그 자리에 넣는다)`, memo: false }, r.who);
-          p.lost = true; p.lostAfter = r.anchor; p.lostWhy = r.why; p.lostAt = new Date().toISOString(); p.rescue = { why: r.why, by };
-          rescued.push(p.pid);
-        } catch (e) { if (!(e instanceof ServiceError) && !e?.code) throw e; }
-      }
+      const flushRescues = () => {
+        for (const r of rescues.splice(0, rescues.length)) {
+          const sec = Number(/^s(\d+)/.exec(String(r.anchor || ''))?.[1] ?? 0);
+          const afterRef = r.anchor || `s${sec}/p0`;
+          const why = { gone: '다른 사람이 지운 문단에 친 글', deleted: '다른 사람이 지운 문단의 글', rewritten: '다른 사람이 새로 쓴 문단의 앞 글' }[r.why];
+          try {
+            const p = svc._proposeCore(ctx, { type: 'insert', afterRef, text: r.text, reason: `${why} — 지워지지 않게 남김([새 문단으로 넣기]로 그 자리에 넣는다)`, memo: false }, r.who);
+            p.lost = true; p.lostAfter = r.anchor; p.lostWhy = r.why; p.lostAt = new Date().toISOString(); p.rescue = { why: r.why, by };
+            rescued.push(p.pid);
+          } catch (e) { if (!(e instanceof ServiceError) && !e?.code) throw e; }
+        }
+      };
+      flushRescues();
       // (2026-11-03) 큰 밀어 넣기의 진행 — 보낸 창(seq 로 알아봄)의 상태 칩 '반영 중 n/m'. 1초에 한 번만 WS 로
       const prog = { done: 0, at: Date.now(), total: edits.length + formats.length + objects.length + structural.length
         + (brk ? structural.filter((s) => s.kind === 'remove' && s.track).length : 0) };
@@ -1294,13 +1381,201 @@ export class LiveEditor {
         return e.remove ? doc.removeOwnObjects(e.ref, { wholeParagraph: true }) > 0 : doc.copyObjectsFrom(src, e.headRef, e.ref);
       };
       for (const e of objects) {
+        // [hwpx-cowork] 2026-12-21 B→A 표 칸 동시 편집 보존 + A 표 교체 시 바꾼 칸 작성자 기록:
+        //   ① 기준 n 뒤에 다른 변경이 있었으면 표 통째 교체(copyObjectsFrom/Tracked) 전에 현재 문서의 표 칸 글·작성자(·순수 칸 XML)를 스냅샷해 두고,
+        //      교체 직후 칸 단위 3-way 로 B 의 변경을 되살린다.
+        //   ② A 가 같은 옛 기준에서 2연타 Enter+타이핑을 보내 doc 과 src 의 칸 문단 수가 이미 같아져 objectStep 이 false 를 돌려준 경우에도
+        //      src 의 바뀐 칸 글을 doc 의 대응 칸 문단에 3-way 로 반영한다.
+        //   ③ 표 교체(changed)로 A 가 실제로 글을 바꾼 칸 문단의 작성자(lt[mItem.ref])도 남겨 뒤이은 A→B 충돌 알림의 to 가 정확히 잡히게 한다.
+        const bm = !e.remove && e.baseRef ? BODY_RE.exec(String(e.baseRef)) : null;
+        const baseSlots = bm ? nestedSlots(be[Number(bm[1])]?.[Number(bm[2])]?.nested) : [];
+        let cellSnap = null;
+        if (bm && n !== meta.version && baseSlots.length) {
+          const cSlots = nestedSlots(nestedOf(svc, doc, e.ref));
+          if (sameSlotSig(baseSlots, cSlots)) {
+            const dirtySlots = [];
+            for (let g = 0; g < baseSlots.length; g++) {
+              const bi = baseSlots[g].items; const ci = cSlots[g].items;
+              const same = bi.length === ci.length && bi.every((x, k) => x.text === ci[k].text);
+              if (same) continue;
+              const xml = !trk && mode === 'final' && bi.length !== ci.length ? safeCellParasXml(svc, doc, ci) : null;
+              dirtySlots.push({
+                g, bItems: bi, xml,
+                cItems: ci.map((x) => ({ ...x, touch: touch[x.ref] ? { ...touch[x.ref] } : null })),
+              });
+            }
+            if (dirtySlots.length) cellSnap = { bSlots: baseSlots, cSlots, dirtySlots, parentTouch: touch[e.ref] ? { ...touch[e.ref] } : null };
+          }
+        }
         const changed = svc._engine(() => objectStep(e));
         tick();
         await new Promise((resolve) => setImmediate(resolve));
-        if (!changed) continue;
+        if (!changed) {
+          // A 가 같은 옛 기준에서 2연타를 보내 표 문단 수가 현재 doc 과 이미 같아 copyObjectsFrom 이 건너뛴 경우:
+          // src 에서 바뀐 칸 글만 doc 의 같은 칸 문단에 3-way 로 반영(그사이 B 가 고친 다른 줄은 그대로 지킨다).
+          if (cellSnap && e.headRef) {
+            const sSlots = nestedSlots(nestedOf(svc, src, e.headRef));
+            const curSlots = cellSnap.cSlots;
+            if (sameSlotSig(cellSnap.bSlots, sSlots) && sameSlotSig(curSlots, sSlots)) {
+              for (let g = 0; g < sSlots.length; g++) {
+                const bItems = cellSnap.bSlots[g].items;
+                const cItems = curSlots[g].items;
+                const sItems = sSlots[g].items;
+                if (cItems.length !== sItems.length) continue;
+                const bPairs = alignSlot(bItems, cItems);
+                const bOfC = new Map(bPairs.map(([bi, ci]) => [ci, bi]));
+                for (let ci = 0; ci < cItems.length; ci++) {
+                  const tText = cItems[ci].text;
+                  const mText = sItems[ci].text;
+                  if (mText === tText) continue;
+                  const curTouch = touch[cItems[ci].ref] ? { ...touch[cItems[ci].ref] } : null;
+                  const bi = bOfC.get(ci);
+                  if (bi != null) {
+                    const bText = bItems[bi].text;
+                    const sent = sentIdx.get(bItems[bi].ref);
+                    const resent = !!sent && sent.ref === cItems[ci].ref;
+                    const from = resent ? sent.t : bText;
+                    if (mText === from) continue;   // A 는 이 줄을 안 바꿨고 B 만 바꾼 글 → 그대로 둔다
+                    let target; let clashed = false;
+                    if (tText === from) target = mText;
+                    else {
+                      const how = resent || textPrint(from) === curTouch?.pushed?.[by]?.h ? KEEP_INSERTS_MINE : KEEP_INSERTS;
+                      const merged = merge3(from, mText, tText, how);
+                      if (merged.ok) target = merged.text;
+                      else if (undo) undoBlock(cItems[ci].ref, '고쳤습니다');
+                      else { target = mergePreferMine(from, mText, tText); clashed = true; }
+                    }
+                    if (target !== tText) {
+                      svc.applyLiveText(ctx, cItems[ci].ref, target, by);
+                      ctx.dirty = true; ctx.changed.add(cItems[ci].ref);
+                      recs.push({ ref: cItems[ci].ref, kind: 'changed', hid: e.hid, clashed, prev: clashed ? curTouch : null });
+                    }
+                  } else {
+                    // 기준에 없던 추가 문단(예: A 의 1차 Enter 새 줄에 2차 타이핑): 작성자가 A(또는 부모 표 작성자가 A)면 새 글로 갱신
+                    const who = curTouch?.by || cellSnap.parentTouch?.by;
+                    if (!who || who === by) {
+                      svc.applyLiveText(ctx, cItems[ci].ref, mText, by);
+                      ctx.dirty = true; ctx.changed.add(cItems[ci].ref);
+                      recs.push({ ref: cItems[ci].ref, kind: 'changed', hid: e.hid });
+                    }
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
         ctx.dirty = true; ctx.formatting = true; ctx.changed.add(e.ref);
         recs.push({ ref: e.ref, kind: 'changed', hid: e.hid });
+        const mSlots = baseSlots.length ? nestedSlots(nestedOf(svc, doc, e.ref)) : [];
+        const slotsMatch = baseSlots.length > 0 && sameSlotSig(baseSlots, mSlots);
+        // 표 교체로 A 가 실제로 글을 바꾼 칸 문단(또는 새로 넣은 문단)의 작성자를 기록(뒤이은 A→B 충돌 알림의 to 가 정확히 잡히게)
+        if (slotsMatch) {
+          for (let g = 0; g < baseSlots.length; g++) {
+            const bItems = baseSlots[g].items; const mItems = mSlots[g].items;
+            const mPairs = alignSlot(bItems, mItems);
+            const bOfM = new Map(mPairs.map(([bi, mi]) => [mi, bi]));
+            for (let mi = 0; mi < mItems.length; mi++) {
+              const bi = bOfM.get(mi);
+              if (bi == null || mItems[mi].text !== bItems[bi].text) {
+                recs.push({ ref: mItems[mi].ref, kind: 'cellTouch', hid: e.hid });
+              }
+            }
+          }
+        }
+        if (cellSnap && slotsMatch) {
+          const xmlRestores = [];
+          for (const slot of cellSnap.dirtySlots) {
+            const { g, bItems, cItems, xml } = slot;
+            const mItems = mSlots[g].items;
+            const mineUntouched = mItems.length === bItems.length && mItems.every((x, k) => x.text === bItems[k].text);
+            // 케이스 I: B 가 이 칸에서 Enter/Backspace 로 문단 수를 바꿨고 A 는 이 칸을 안 건드림(예: 서로 다른 칸에서 Enter) → 뒤에서 칸 XML 복원
+            if (xml && mineUntouched) {
+              xmlRestores.push({ g, mItems, cItems, xml });
+              continue;
+            }
+            // 케이스 II: 칸 문단 단위 3-way 병합(B 만 글 수정 / A·B 같은 줄 동시 수정 / A 의 2연타 재전송 포함)
+            const curPairs = alignSlot(bItems, cItems);
+            const minePairs = alignSlot(bItems, mItems);
+            const cOfB = new Map(curPairs);
+            const mOfB = new Map(minePairs);
+            for (let bi = 0; bi < bItems.length; bi++) {
+              const ci = cOfB.get(bi);
+              if (ci == null) continue;
+              const bText = bItems[bi].text;
+              const tText = cItems[ci].text;
+              const curTouch = cItems[ci].touch;
+              const mi = mOfB.get(bi);
+              if (mi == null) {
+                // A 가 이 줄을 지웠는데 그사이 B 가 고침 → B 의 글을 건져 둔다
+                if (tText !== bText && (!curTouch?.by || curTouch.by !== by)) rescue(curTouch?.by || cellSnap.parentTouch?.by || by, tText, curBefore(e.ref), 'deleted');
+                continue;
+              }
+              const mItem = mItems[mi];
+              const mText = mItem.text;
+              const sent = sentIdx.get(bItems[bi].ref);
+              const resent = !!sent && sent.ref === cItems[ci].ref;
+              const from = resent ? sent.t : bText;
+              if (tText === from || mText === tText) continue;
+              if (mText === from) {
+                // A 는 이 줄을 안 고치고 다른 줄에서 Enter/속성 변경만 함 → B 의 수정 그대로 복원(작성자도 B 유지)
+                const keepBy = curTouch?.by || cellSnap.parentTouch?.by || by;
+                svc.applyLiveText(ctx, mItem.ref, tText, keepBy);
+                ctx.changed.add(mItem.ref);
+                recs.push({ ref: mItem.ref, kind: 'cellTouch', hid: e.hid, keepAuthor: keepBy, keepAt: curTouch?.at || at, keepTouch: curTouch });
+                continue;
+              }
+              // A 와 B 둘 다 이 줄을 고침 → 글자 단위 3-way(겹치면 보낸 글이 이기고 덮어쓰기 알림)
+              const how = resent || textPrint(from) === curTouch?.pushed?.[by]?.h ? KEEP_INSERTS_MINE : KEEP_INSERTS;
+              const merged = merge3(from, mText, tText, how);
+              let target; let clashed = false;
+              if (merged.ok) target = merged.text;
+              else if (undo) undoBlock(mItem.ref, '고쳤습니다');
+              else { target = mergePreferMine(from, mText, tText); clashed = true; }
+              if (target !== mText) svc.applyLiveText(ctx, mItem.ref, target, by);
+              ctx.changed.add(mItem.ref);
+              recs.push({ ref: mItem.ref, kind: 'changed', hid: e.hid, clashed, prev: clashed ? (curTouch || null) : null });
+              if (clashed && curTouch?.by && curTouch.by !== by && renewed(from, mText)) rescue(curTouch.by, tText, curBefore(e.ref), 'rewritten');
+            }
+            // 그사이 다른 사람(B)이 이 칸에 새로 넣은 문단이 A 의 표 교체로 빠지면 rescue 로 건진다(A 자신의 2연타 문단은 제외)
+            const matchedC = new Set(curPairs.map(([, ci]) => ci));
+            const mTextSet = new Set(mItems.map((x) => x.text));
+            for (let ci = 0; ci < cItems.length; ci++) {
+              if (matchedC.has(ci)) continue;
+              const who = cItems[ci].touch?.by || cellSnap.parentTouch?.by;
+              if (!who || who === by) continue;
+              if (cItems[ci].text && !mTextSet.has(cItems[ci].text)) rescue(who, cItems[ci].text, curBefore(e.ref), 'deleted');
+            }
+          }
+          // 케이스 I XML 복원: 뒤 슬롯부터 적용해야 앞 슬롯의 /nK 번호가 흔들리지 않는다
+          for (let k = xmlRestores.length - 1; k >= 0; k--) {
+            const { mItems, cItems, xml } = xmlRestores[k];
+            try {
+              svc._engine(() => {
+                const first = doc.resolve(mItems[0].ref);
+                const last = doc.resolve(mItems[mItems.length - 1].ref);
+                if (first.sec !== last.sec || first.p.parent !== last.p.parent || first.p.container !== 'hp:tbl' || last.p.container !== 'hp:tbl') return;
+                first.sec.load(first.sec.xml.slice(0, first.p.start) + xml + first.sec.xml.slice(last.p.end));
+              });
+            } catch { /* XML 복원 실패 시 무시하지 않고 아래에서 건진다 */
+              for (const c of cItems) if (c.text && c.touch?.by && c.touch.by !== by) rescue(c.touch.by, c.text, curBefore(e.ref), 'deleted');
+            }
+          }
+          if (xmlRestores.length) {
+            const afterSlots = nestedSlots(nestedOf(svc, doc, e.ref));
+            if (sameSlotSig(cellSnap.bSlots, afterSlots)) {
+              for (const { g, cItems } of xmlRestores) {
+                const restored = afterSlots[g].items;
+                for (let idx = 0; idx < restored.length && idx < cItems.length; idx++) {
+                  const t = cItems[idx].touch;
+                  if (t?.by) recs.push({ ref: restored[idx].ref, kind: 'cellTouch', hid: e.hid, keepAuthor: t.by, keepAt: t.at || at, keepTouch: t });
+                }
+              }
+            }
+          }
+        }
       }
+      flushRescues();
       // 제가 추적으로 넣은 개체를 지우면 그 넣음을 거절한다(번호가 다시 매겨짐) — 제안의 changeIds 를 맞춘다
       if (trk && objects.length) svc._syncChangeIds(meta, doc);
       // 3) 문단 넣기·지우기: 뒤에서부터(앞 번호가 흔들리지 않게 — 같은 자리 넣기는 문서 차례가 지켜지게 큰 차례부터)
@@ -1604,11 +1879,13 @@ export class LiveEditor {
       const made = meta.version + 1;
       for (const r of recs) {
         if (r.removed || r.kind === 'shadow') continue;
-        const old = lt[r.ref];
-        const insOf = () => ({ by, base: n, text: r.insText, v: r.kind === 'inserted' ? made : (Number.isInteger(old?.ins?.v) ? old.ins.v : made) });
+        const old = lt[r.ref] || r.keepTouch;
+        const who = r.keepAuthor || by;
+        const when = r.keepAt || at;
+        const insOf = () => ({ by: who, base: n, text: r.insText, v: r.kind === 'inserted' ? made : (Number.isInteger(old?.ins?.v) ? old.ins.v : made) });
         if (r.kind === 'touch') { if (old) lt[r.ref] = { ...old, ins: insOf() }; continue; }
         const ins = r.insText != null ? insOf() : old?.ins;
-        lt[r.ref] = { by, at, ...(ins ? { ins } : {}), ...(old?.pushed ? { pushed: old.pushed } : {}), ...(old?.sent ? { sent: old.sent } : {}) };
+        lt[r.ref] = { by: who, at: when, ...(ins ? { ins } : {}), ...(old?.pushed ? { pushed: old.pushed } : {}), ...(old?.sent ? { sent: old.sent } : {}) };
       }
       // 이 사람이 이 기준에서 보낸 문단 글(지문) — 같은 기준에서 같은 글을 다시 보내면 건너뛴다(위 1)
       // [hwpx-cowork] 2026-12-19 그 글은 이 창(win)의 몫으로도 — 같은 창이 같은 기준에서 다시 보내면 그 글이 3-way 기준(위 1)의 from).

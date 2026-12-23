@@ -364,7 +364,8 @@ const ProposalBody = {
       <FormatPreview :proposal="p"/>
       <div class="muted rc-reason" v-if="p.reason && open">{{ p.reason }}</div>
       <div class="muted rc-others" v-if="!live && others(p)">{{ others(p) }}</div>
-      <div class="muted rc-bundle" v-if="p.formatBundle" title="서버가 이 묶음의 제안을 함께 반영·거절·되돌립니다 — 반영 전·뒤 쪽 그림은 AI 작업 탭의 [검토]">{{ saving(p) ? '서식 묶음을 저장하는 중…' : '서식 묶음 — 반영·거절은 묶음째' }}</div>
+      <div class="muted rc-lost" v-if="p.lost && p.status==='pending'" :title="lostTip(p)">⚠ {{ lostTip(p) }}</div>
+      <div class="muted rc-bundle" v-if="p.formatBundle" title="서버가 이 묶음의 제안을 함께 반영·거절·되돌립니다 — 반영 전·뒤 쪽 그림은 AI 작업 탭의 [검토]">{{ saving(p) ? '제안 묶음을 저장하는 중…' : '제안 묶음 — 반영·거절은 묶음째' }}</div>
       <div class="rc-actions" v-if="decide && !saving(p)">
         <template v-if="live"><button class="small primary rc-adopt rc-live" :disabled="busy" title="공유 문서에 바로 반영합니다(모두에게 보임)" @click.stop="adopt(p)">반영</button></template>
         <template v-else>
@@ -372,6 +373,7 @@ const ProposalBody = {
           <button v-else-if="!p.formatBundle && !['table','table_edit','toc','figure','page_layout','delete','edit_batch','para_delete','para_move'].includes(p.type)" class="small primary rc-adopt" :disabled="busy" title="내 수정본에 넣습니다(검토 요청 뒤 문서에 들어감)" @click.stop="adopt(p)">반영</button>
           <button v-if="canUndoFormat(p)" class="small rc-format-undo" :disabled="busy" title="서식 반영을 되돌립니다" @click.stop="undoFormat(p)">되돌리기</button>
           <button v-if="direct" class="small rc-apply" :class="{primary: p.formatBundle || ['table','table_edit','toc','figure','page_layout','delete','edit_batch','para_delete','para_move'].includes(p.type)}" :disabled="busy" title="공유 문서에 바로 적용합니다" @click.stop="apply(p)">문서에 바로 적용</button></template>
+        <button v-if="canReinsert(p)" class="small rc-reinsert" :disabled="busy" title="그 문단이 있던 자리에 새 문단으로 넣습니다" @click.stop="reinsert(p)">새 문단으로 넣기</button>
         <button class="small rc-reject" :disabled="busy" @click.stop="reject(p)">거절</button></div></div></div>`,
   setup(props) {
     const d = inject('doc'); const busy = ref(false);
@@ -397,10 +399,15 @@ const ProposalBody = {
     const adopt = (p) => guard(() => adoptWith(d, p));
     const apply = (p) => guard(() => d.applyProposal(p));
     const reject = (p) => guard(() => d.rejectProposal(p));
+    // [hwpx-cowork] 2026-12-16 대상을 잃은 제안(그 문단이 지워졌거나 새로 쓰임 — 반영은 막힌다): [새 문단으로 넣기]로 그 문단이 있던 자리에 새 문단으로
+    const canReinsert = (p) => p.status === 'pending' && !!p.lost && ['replace', 'insert', 'table', 'figure'].includes(p.type || 'replace') && !p.field && !p.formatBundle && (live.value || direct.value);
+    const reinsert = (p) => guard(() => d.reinsertProposal(p));
+    // 까닭: lostWhy 'renewed'(반영 때 새로 쓴 문단 — collab-safety.js) · 실시간 구하기 rescue(live.js) · 그 밖(문단이 지워짐 — 사람 편집이든 서버 작업이든)
+    const lostTip = (p) => (p.rescue ? '다른 편집과 겹쳐 문서에 넣지 못한 글입니다 — 지워지지 않게 남겼습니다' : p.lostWhy === 'renewed' || p.lostWhy === 'rewritten' ? '그 문단이 새로 쓰여 예전 자리가 없습니다' : '그 문단이 지워져 예전 자리가 없습니다') + ' — [새 문단으로 넣기]로 그 자리에 넣을 수 있습니다';
     const undoFormat = (p) => guard(() => d.undoAdoptFormat(p));
     // [hwpx-cowork] 2026-12-10 AI 가 서식 묶음을 아직 저장하는 중(저장 중 표시 — 서버는 2분까지 믿는다, server/format-bundle.js): 반영·거절 단추를 감춘다
     const saving = (p) => !!(p.formatBundle && (d.s.proposals || []).some((q) => q.formatBundle === p.formatBundle && q.bundleOpen && Date.now() - Date.parse(q.bundleOpen) < 120000));
-    return { list, first, head, live, decide, direct, adopted, others, canUndoFormat, undoFormat, diff, busy, adopt, apply, reject, tocNote, deleteNote, ICON, clip, fmtShort, saving };
+    return { list, first, head, live, decide, direct, adopted, others, canUndoFormat, undoFormat, diff, busy, adopt, apply, reject, canReinsert, reinsert, lostTip, tocNote, deleteNote, ICON, clip, fmtShort, saving };
   },
 };
 
@@ -543,6 +550,7 @@ export const ReviewRail = {
   setup(props) {
     const d = inject('doc');
     const el = ref(null); const pinned = ref(null); const tops = shallowRef({}); const edges = shallowRef({}); const pts = shallowRef({});
+    const office = inject('officeDocument', null);
     const railW = ref(0);
     const drag = ref(null);   // 끄는 중인 메모 { key, left, top }(층 안 좌표)
     if (d.s.railOpen === undefined) d.s.railOpen = true;
@@ -652,14 +660,17 @@ export const ReviewRail = {
       if (old && ro) ro.unobserve(old);
       if (e) { elMap.set(key, e); if (ro) ro.observe(e); } else elMap.delete(key);
     }
-    function schedule() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; layout(); }); }
+    function schedule() {
+      if (raf || office?.active.value === false) return;
+      raf = requestAnimationFrame(() => { raf = 0; if (office?.active.value !== false) layout(); });
+    }
     /** iframe client 좌표 → 층 안 좌표: 편집기 iframe 왼쪽 위(호스트 쪽 좌표) - 층 왼쪽 위 */
     function frameOffset() {
       const rail = el.value; if (!rail) return { x: 0, y: 0 };
       const rr = rail.getBoundingClientRect();
       let fx = null; let fy = null;
       try { const r = d.editor?.anchorToPage?.({ x: 0, y: 0, w: 0, h: 0 }); if (r && Number.isFinite(r.y)) { fy = r.y; fx = Number.isFinite(r.x) ? r.x : null; } } catch { /* 편집기 없음 */ }
-      if (fy == null || fx == null) { const f = document.querySelector('.editorhost iframe') || document.querySelector('iframe'); if (f) { const b = f.getBoundingClientRect(); fy = fy ?? b.top; fx = fx ?? b.left; } }
+      if (fy == null || fx == null) { const f = d.editor?.frame?.() || rail.closest('.docview')?.querySelector('.editorhost iframe'); if (f) { const b = f.getBoundingClientRect(); fy = fy ?? b.top; fx = fx ?? b.left; } }
       return { x: fx == null ? 0 : fx - rr.left, y: fy == null ? 0 : fy - rr.top };
     }
     /** 지금 입력 중인(포커스가 안에 있는) 메모 */
@@ -812,13 +823,20 @@ export const ReviewRail = {
       schedule();
     });
     onBeforeUnmount(() => { if (ro) ro.disconnect(); cancelAnimationFrame(raf); removeEventListener('resize', onResize); stopDrag?.(); });
-    // 시험·진단용: 메모 자리(층 안 y·x)와 원하는 자리(sticky = 강조 자리 없이 입력 칸 때문에 남은 메모, edge = 끝에 붙임, free = 끌어 옮김)
+    // 시험·진단용: 활성 문서의 메모 자리
     if (typeof window !== 'undefined') {
-      window.__rail = {
+      const debug = {
         layout: () => { layout(); return { ...tops.value }; },
         cards: () => cards.value.map((c) => { const b = boxOf(c); return { key: c.item.key, id: c.item.id, y: c.y, top: tops.value[c.item.key] ?? null, left: b.left, width: b.width, sticky: !c.anchored, edge: edges.value[c.item.key] || null, free: !!posOf(c.item.key) }; }),
         links: () => links.value.map((l) => ({ key: l.key, cls: l.cls, d: l.d })),
       };
+      const show = shown => {
+        if (shown) { window.__rail = debug; schedule(); }
+        else if (window.__rail === debug) delete window.__rail;
+      };
+      if (office) watch(office.active, show, { flush: 'post' });
+      onMounted(() => show(office?.active.value !== false));
+      onBeforeUnmount(() => show(false));
     }
     return { d, el, pinned, tops, edges, open, cards, links, drag, emptyText, emptyTip, setEl, slotStyle, posOf, pin, unpin, startDrag, eatClick, onDbl, home, EDGE_MARK, EDGE_TIP };
   },

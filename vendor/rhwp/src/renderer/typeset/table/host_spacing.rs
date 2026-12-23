@@ -330,6 +330,15 @@ pub(super) fn resolve(
     );
     let suppress_empty_anchor_spacing =
         is_topbottom_empty_anchor && (!next_is_empty_table_anchor || hwpx_float_stack);
+    // 문단 기준 자리차지 표는 그리기에서 문단 앞 간격 이전 원점에 놓인다(layout
+    // `para_y_for_table`, #6267). 앞 간격을 표 위에 남기는 빈 앵커 스택은 다음 문단도
+    // 자리차지 표 앵커인 경우뿐이다 — 그리기의 스택 판정과 같은 조건이다. 다음 문단이
+    // 글자처럼 취급한 표 앵커이면 표는 앞 간격 없이 놓이므로 조판도 그 원점에서 잰다.
+    let next_is_empty_topbottom_table_anchor =
+        next_is_empty_table_anchor && next_para.is_some_and(para_is_empty_topbottom_table_anchor);
+    let keeps_stack_spacing_before = is_topbottom_empty_anchor
+        && next_is_empty_topbottom_table_anchor
+        && !hwpx_float_stack;
 
     // 같은 빈 호스트의 흐름 표는 각 개체의 바깥 여백을 소유하지만,
     // 호스트 줄간격은 마지막 흐름 표 뒤에서 한 번만 소비한다.
@@ -348,9 +357,19 @@ pub(super) fn resolve(
             para, table, composed, styles, dpi,
         )
     }).flatten();
+    // [hwpx-cowork] 2026-12-22: 같은 문단에 글자처럼 표가 있으면 host 줄은 그 표의 줄이고 줄 간격도 그 줄이 갖는다 — 자리차지 표의 띠는 바깥 상자
+    // 아래끝에서 끝난다. 한/글 2022: issue6795 문단 94(표 16340 + 여백 282 → 표 줄 16622, 종전 +811 = 줄 간격 952 − 141 로 다음 표가 쪽을
+    // 넘김), issue6900 문단 30(3974 + 60829 = 다음 문단 64803), manager-relocation-form 문단 3(58568 + 8222 = 66790).
+    let line_spacing_belongs_to_table_line = !is_tac
+        && is_para_topbottom_float(&table.common)
+        && !crate::renderer::para_has_no_stored_line_segs(para)
+        && para.controls.iter().any(|control| {
+            matches!(control, crate::model::control::Control::Table(other) if other.common.treat_as_char)
+        });
     let host_line_spacing = if let Some(advance) = reflow_host_tail {
         advance
     } else if suppress_empty_anchor_spacing
+        || line_spacing_belongs_to_table_line
         || absolute_table_with_post_text
         || has_following_host_float
     {
@@ -377,12 +396,10 @@ pub(super) fn resolve(
     //   의미 필드+소스 게이트(table_wrap_take_place)로 교체되었고, 본 예외는
     //   그 판정이 발동하는 경로(HWP5-native 파스)에 적용된다 (메인테이너 통합:
     //   PR #1927 × #1928 동일 라인 충돌 해소).
-    let before = if !is_tac
-        && table_wrap_take_place
-        && !(is_topbottom_empty_anchor && next_is_empty_table_anchor)
+    let before = if !is_tac && table_wrap_take_place && !keeps_stack_spacing_before
     {
         outer_top
-    } else if suppress_empty_anchor_spacing && !is_column_top {
+    } else if is_topbottom_empty_anchor && !keeps_stack_spacing_before && !is_column_top {
         outer_top
     } else if !is_tac
         && crate::renderer::float_placement::rowbreak_host_text_after_any_px(

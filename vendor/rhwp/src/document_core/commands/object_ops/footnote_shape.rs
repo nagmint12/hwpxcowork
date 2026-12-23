@@ -6,6 +6,7 @@
 //! 번호는 각주마다 저장하며, 쪽마다 새로 시작이면 쪽마다 1부터 센 번호를 저장한다
 //! (같은 쪽 두 각주와 다음 쪽 각주가 1·2·1).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use serde::Deserialize;
 
 use crate::document_core::helpers::{clipboard_color_to_css, css_color_to_bgr, json_ok};
@@ -429,7 +430,7 @@ impl DocumentCore {
             self.refresh_footnote_numbers(section_idx);
             return Ok(json_ok());
         }
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         self.refresh_footnote_numbers(section_idx);
         Ok(json_ok())
     }
@@ -486,7 +487,7 @@ impl DocumentCore {
             }
             if changed {
                 section.raw_stream = None;
-                self.recompose_section(index);
+                self.recompose_changed(index, LayoutChange::Section);
             }
         }
         self.paginate_if_needed();
@@ -496,7 +497,7 @@ impl DocumentCore {
                     if !self.number_footnotes_per_page(index) {
                         break;
                     }
-                    self.recompose_section(index);
+                    self.recompose_changed(index, LayoutChange::Section);
                     self.paginate();
                 }
             }

@@ -132,7 +132,7 @@ function titleBefore(sec, items, i) {
   for (let j = i - 1, blank = 0; j >= 0; j--) {
     const b = infoOf(sec, items[j]); const t = b.text.trim();
     if (!t) { if (++blank > 2) return null; continue; }
-    if (blank && !/목\s*차|차\s*례|contents|index/i.test(t)) return null;   // 빈 문단 너머는 '목차·차례·Contents' 일 때만(시험 문서 결과보고서의 앞 쪽 '요  약')
+    if (blank && !/목\s*차|차\s*례|contents|index/i.test(t)) return null;   // 빈 문단 너머는 '목차·차례·Contents' 일 때만(기관 결과보고서 예시의 앞 쪽 '요  약')
     return [...t].length <= 12 && !MANUAL_ROW.test(b.text) && !LEADER_ROW.test(b.text) ? b : null;
   }
   return null;
@@ -180,7 +180,7 @@ function tocPlanOf(doc, toc, specs, cache = new Map()) {
   // ② 수준 — 들여쓰기 갈래 차례(1부터), 하나뿐이면 글자 크기(큰 것부터)·굵기
   const indents = [...new Set(toc.rows.map((r) => r.look.indent))].sort((a, b) => a - b);
   const sizeKeys = [...new Set(toc.rows.map((r) => `${-r.look.size}:${-r.look.bold}`))];
-  // [hwpx-cowork] 2026-12-21 실제 기관 차례(시험 문서 결과보고서): 한/글이 만든 차례는 모든 항목이 한 꼴('차례 1')이라 항목만으로는 수준이 하나다 —
+  // [hwpx-cowork] 2026-12-21 실제 기관 차례(결과보고서 예시): 한/글이 만든 차례는 모든 항목이 한 꼴('차례 1')이라 항목만으로는 수준이 하나다 —
   // 그때(들여쓰기·크기·굵기가 모두 하나) 수준은 맞춘 본문 제목의 스타일로 센다(제목 스타일의 글자 크기 큰 것부터, 같으면 굵은 것·먼저 나온 것),
   // 맞추지 못한 항목은 같은 글머리 갈래(Ⅰ.·1.·제1장…) 항목의 수준을 빌린다.
   const flat = indents.length === 1 && sizeKeys.length === 1;

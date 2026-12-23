@@ -1,5 +1,6 @@
 //! 텍스트 삽입/삭제/문단 분리·병합/범위 삭제/문단 쿼리 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
     get_textbox_from_shape, logical_paragraph_length, logical_to_text_offset,
 };
@@ -1120,7 +1121,7 @@ impl DocumentCore {
         if self.batch_mode {
             self.invalidate_page_tree_cache();
             self.composed[section_idx] = staged.composed.remove(section_idx);
-            self.mark_section_dirty(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::Section);
             if section_idx < self.dirty_paragraphs.len() {
                 self.dirty_paragraphs[section_idx] = None;
             }
@@ -1255,7 +1256,7 @@ impl DocumentCore {
         self.document.sections[section_idx].paragraphs = staged_paragraphs;
         self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_paths);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         self.paginate_if_needed();
         Ok(Some((host_index, pre_publication_column)))
     }
@@ -1643,7 +1644,7 @@ impl DocumentCore {
         let flow_changed = flow_before != flow_after || cell_grid_section;
         if self.batch_mode {
             // 문단의 새 줄 구성은 위에서 갱신했다. 쪽 소속 확정은 endBatch가 소유한다.
-            self.mark_section_dirty(section_idx);
+            self.mark_section_dirty_from(section_idx, para_idx);
         } else if flow_changed {
             // [hwpx-cowork] 한 글자가 줄 수를 바꾸더라도 Enter와 같은 구간을 갱신한다.
             // 다른 단·머리말 등 지역 조판이 성립하지 않는 문서는 기존 경로에서 확정한다.
@@ -4278,7 +4279,7 @@ impl DocumentCore {
             let outer_ctrl = path[0].0;
             self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
             self.document.sections[section_idx].raw_stream = None;
-            self.mark_section_dirty(section_idx);
+            self.mark_section_dirty_from(section_idx, parent_para_idx);
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
             self.event_log.push(DocumentEvent::CellTextChanged {
@@ -4628,7 +4629,7 @@ impl DocumentCore {
             }
             // 부모 컨트롤 dirty 마킹 + 재페이지네이션
             self.mark_cell_control_dirty(section_idx, ppi, ci);
-            self.mark_section_dirty(section_idx);
+            self.mark_section_dirty_from(section_idx, ppi);
             self.paginate_if_needed();
             self.event_log.push(DocumentEvent::CellTextChanged {
                 section: section_idx,
@@ -5253,7 +5254,7 @@ impl DocumentCore {
             doc_hwp3_layout,
         );
 
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
@@ -5309,7 +5310,7 @@ impl DocumentCore {
             self.dpi,
             doc_hwp3_layout,
         );
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -5378,7 +5379,7 @@ impl DocumentCore {
             doc_hwp3_layout,
         );
 
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
@@ -5507,7 +5508,7 @@ impl DocumentCore {
         }
         self.document.sections[section_idx].raw_stream = None;
         self.rechain_vpos_from_break(section_idx, para_idx, false);
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::ParaFormatChanged { section: section_idx, para: para_idx });
@@ -5653,13 +5654,12 @@ impl DocumentCore {
             }
         }
 
-        if self.body_wrap_width(section_idx) != wrap_width_before {
-            self.reflow_body_paragraphs_in_section(section_idx);
-        }
-
         // 조판 갱신
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_resolved_styles();
+        self.flush_cell_format_vpos();
+        self.reshape_section(section_idx, self.body_wrap_width(section_idx) != wrap_width_before);
+        self.layout_after_change();
 
         Ok("{\"ok\":true}".to_string())
     }
@@ -6307,7 +6307,7 @@ impl DocumentCore {
         // 바꾸므로 최외곽 host 문단의 측정 캐시를 무효화해야 한다.
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         if row_window.is_some() {
             self.layout_engine.clear_layout_caches();
         } // [hwpx-cowork]
@@ -7426,7 +7426,7 @@ impl DocumentCore {
 
         // 최내곽 실제 셀 폭으로 위에서 reflow한 뒤 section pagination을 갱신한다.
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         let new_offset = char_offset + new_chars_count;
@@ -7489,7 +7489,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -7543,7 +7543,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
@@ -7693,7 +7693,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellTextChanged {

@@ -412,7 +412,7 @@ export function opsGuide(topic = 'ops') {
   // [hwpx-cowork] 2026-12-04 기관 서식이 켜졌으면 이 안내에도 묶음 들여오기 꼴 — round5 문체부 AI 는 이 안내를 먼저 읽고 'standard' 꼴만 보아 역할 스타일을 추측해 정의했다
   if (topic === 'styles') return [
     ...(agencySkillOn() ? [STYLES_AGENCY_SIG, "기관 서식 skill 의 역할 스타일은 define 으로 새로 짓지 않고 묶음에서 들여온다: {op:'styles', import:{attachment_id:<.skill 첨부>, resource:'agency/example.hwpx'}, apply_now:true}. 같은 이름에 값이 다르면 서버가 문서의 것을 「이름_이전」으로 남기고 묶음 값으로 들인다(문서에 다른 기관 서식이 지정돼 있으면 문서 것 그대로가 기본 — 영수증에 다른 값). 몇 개만이면 import 의 only."] : [STRUCTURE_SIG.styles]),
-    "read(view='styles')에서 사용 수와 실제 글머리표를 본다. 대학혁신센터 표준서식의 빈 네모는 read(view='styles',id='&□')로 찾을 수 있다. 후보가 여럿이면 표시된 실제 이름이나 ID 문자열을 쓴다.",
+    "read(view='styles')에서 사용 수와 실제 글머리표를 본다. 표준서식의 빈 네모는 read(view='styles',id='&□')로 찾을 수 있다. 후보가 여럿이면 표시된 실제 이름이나 ID 문자열을 쓴다.",
     "빈 네모 글머리표를 채운 네모로: {op:'styles',define:[{name:'채운 네모',base:'기존 이름',applyToBase:true,paragraph:{heading:{type:'BULLET',char:'■'}}}]}. 같은 이름 유지: {op:'styles',update:[{name:'기존 이름',paragraph:{heading:{type:'BULLET',char:'■'}}}]}. 한 제안에 사용 문단 수가 나온다.",
     "paragraph.heading은 하나를 고른다. {type:'BULLET',char:'■',color?:'#RRGGBB',sizePt?:12}, {type:'NUMBER',level:1,format:'HANGUL_SYLLABLE',pattern:'(^1)',start:3}, {type:'OUTLINE',level:2}(구역 개요 번호 사용), {type:'NONE'}. 수준은 1~10. 번호 모양은 DIGIT·ROMAN_CAPITAL·LATIN_SMALL 등. 글에 직접 입력한 □는 글 바꾸기로 다룬다.",
     "paragraph.tabs:{stops:[{posPt:72,type:'RIGHT',leader:'DOT'}],autoLeft?,autoRight?}. stops는 새 탭 위치 전체, []은 지정 탭 지우기. 종류 LEFT·RIGHT·CENTER·DECIMAL.",
@@ -706,10 +706,10 @@ function withoutViewMarkers(op) {
 }
 
 // 문서에 없는 스타일 이름 오류에 붙이는 길잡이(2026-11-18): 실제 Codex 실행이 '&본문제목 이 문서에 없습니다'를 받고 스타일을 포기했다 — 들여오는 길을 알린다
-// format 은 같은 호출의 styles 가 더할 이름을 쓸 수 있다(서식 묶음 안에서 차례대로 반영). 새로 넣는 문단·바꾸는 글(insert·table·replace)의 style 은 문서에 이미 있는 스타일만이다
-const STANDARD_HINT = (name, opName = 'format') => {
+// [hwpx-cowork] 2026-12-22 같은 호출의 styles 가 더할 이름은 format 뿐 아니라 새로 넣는 문단·바꾸는 글(insert·replace)의 style 에도 쓴다 — 반영할 때 이름으로 찾는다(아래 styleOf)
+const STANDARD_HINT = (name) => {
   const how = String(name).trim().startsWith('&') ? "표준서식 스타일은 {op:'styles', import:'standard'} 로 들여옵니다" : "새 스타일은 {op:'styles', define:[{name, base?, char?, paragraph?}]} 로 만듭니다";
-  return opName === 'format' ? ` — ${how}(같은 호출의 format 이 그 이름을 style 로 쓸 수 있다)` : ` — ${how}. 다만 새로 넣는 글의 style 은 문서에 이미 있는 스타일만 됩니다: 그 styles 제안이 반영된 뒤에 쓰거나, 지금은 style 없이 넣습니다`;
+  return ` — ${how}(같은 호출의 insert·replace·format 이 그 이름을 style 로 쓸 수 있다)`;
 };
 
 /**
@@ -721,7 +721,7 @@ const STANDARD_HINT = (name, opName = 'format') => {
  * textRanges: 같은 호출 바꿈끼리 글 범위 검사·replace_all 합치기(checkTextRanges — v3 실험 연결만, 2026-11-20 §19)
  * previews: [{ op, preview }] — 문단 지우기·옮기기가 지울·옮길 문단 수와 첫 글·결과 차례(미리 해 보기 응답에 싣는다 — 2026-11-17 §10.4 나-1·나-9)
  */
-export function prepareOps(doc, parsed, { earlier = [], textRanges = false, incomingStyles = [], pending = 0 } = {}) {   // [hwpx-cowork] 2026-12-19 L1 pending = 문서의 대기 제안 수(영역 표지의 쪽 설정)
+export function prepareOps(doc, parsed, { earlier = [], textRanges = false, incomingStyles = [], pendingStyles = [], pending = 0 } = {}) {   // [hwpx-cowork] 2026-12-19 L1 pending = 문서의 대기 제안 수(영역 표지의 쪽 설정) · 2026-12-22 pendingStyles = 이 요청의 앞선 대기 제안이 더할 스타일
   const fail = (index, name, message) => failAt(index, name, message);
   const steps = []; const errors = []; const notes = []; const previews = [];
   // summaries: replace_all 의 개수 요약(영수증 한 줄 — 2026-11-17 §10.4 나-6), withdraw: 거두기 단계(맨 앞 하나)
@@ -918,6 +918,11 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
   // [hwpx-cowork] 2026-12-09 같은 호출의 styles import(첨부·skill 묶음)가 들일 이름 — 서버가 준비할 때 원본에서 읽어 준다(server/mcp2/service.js _incomingStyles).
   // 운영 실측: import 와 같은 호출의 format {style} 이 '스타일이 문서에 없습니다'로 거절돼 호출을 한 번 더 썼다
   for (const st of incomingStyles) if (!styles.some((x) => x.name === st.name) && !coming.some((x) => x.name === st.name)) coming.push(st);
+  // [hwpx-cowork] 2026-12-22 이 요청의 앞선 대기 제안(styles)이 더할 이름도(server/mcp2/service.js _pendingStyles). 첨부에서 들이는 이름은 문서에 같은 이름이 있어도
+  // 반영할 때 이름으로 찾는다 — 값이 다르면 문서의 것이 「이름_이전」이 되고 그 이름은 새 스타일의 것이라, 지금 번호를 적으면 옛 스타일을 가리킨다
+  for (const st of pendingStyles) if (!styles.some((x) => x.name === st.name) && !coming.some((x) => x.name === st.name)) coming.push(st);
+  const incomingNames = new Set([...incomingStyles, ...pendingStyles.filter((x) => x.incoming)].map((x) => x.name));
+  const lateUsers = new Set();   // 늦은 스타일(번호가 반영할 때 정해지는)을 쓴 op 번호 — 스타일 제안이 앞 번호가 되게(아래 hoist)
   // 여러 문단 서식(bulk): 문단 전체에 주는 format(find·범위 없음)을 모아 — 범위·표 꼴이 있거나, 같은 호출에 styles 가 있거나, 대상 문단이 BULK_FORMAT_MIN 을 넘으면
   // 모두 구조 묶음의 restyle 로 낸다(제안 하나). 아니면 예전처럼 문단마다 서식 제안. bulk: op 번호 → { at(restyle 의 at) }
   const bulk = new Map();
@@ -945,8 +950,16 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
     // 대상을 못 푼 op(없는 문단·표)는 범위 꼴이면 위에서, 문단·칸 꼴이면 아래 문단별 길(refOf)에서 오류가 난다
   }
   const fuzzyNoted = new Set();
-  const styleId = (name, index, opName) => {
-    let hit = styles.find((s) => s.name === name && s.type !== 'CHAR') || styles.find((s) => s.name === name) || styles.find((s) => s.name.trim() === String(name).trim());
+  /**
+   * 스타일 이름 → { styleId }(문서에 있는 스타일) | { styleName, styleType? }(이 호출의 styles·이 요청의 대기 스타일 제안이 더할 이름 — 번호는 반영할 때 server/service.js _bindLateStyle 이 찾는다)
+   * | null(오류를 적었다). [hwpx-cowork] 2026-12-22 — 예전에는 styles{define} 과 그 스타일을 쓰는 insert·replace 를 한 호출에 내면 '문서에 없습니다'로 호출 전체가 거절돼
+   * AI 가 스타일 정의를 버리고 다시 냈다(운영 12-15~12-21 호출 7번). format 은 전부터 이름으로 싣는다(아래 styleName)
+   */
+  const styleOf = (name, index, opName) => {
+    const late = (list) => list.find((x) => x.name === name && x.type !== 'CHAR') || list.find((x) => x.name === name) || list.find((x) => x.name.trim() === String(name).trim());
+    const byName = (x) => { lateUsers.add(index); return { styleName: x.name, ...(x.type === 'CHAR' ? { styleType: 'CHAR' } : {}) }; };
+    let hit = late(styles);
+    if (!hit) { const add = late(coming); if (add) return byName(add); }
     if (!hit) {
       // 기호 자리를 같은 자리표로 보고 견준다(2026-11-17 — REPORT.md 문제 3, §10.4 나-12): 지침은 '&■ …' 로 쓰는데 문서 스타일 이름은 사설 영역 글자 '&󰋪 …' 라
       // 모델이 첫 시도에 맞히지 못했다. 하나만 맞으면 그것을 쓰고 영수증 notes 에 알린다, 둘 이상이면 아래 오류에 후보를 보인다
@@ -956,10 +969,20 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
       if (cands.length > 1) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없고 기호만 다른 이름이 여럿입니다: ${cands.map((s) => `「${s.name}」`).join(' · ')}`)); return null; }
       hit = cands[0];
       if (hit && !fuzzyNoted.has(name)) { fuzzyNoted.add(name); notes.push({ op: index, note: `스타일 「${name}」 → 문서의 「${hit.name}」` }); }
+      if (!hit) {
+        const adds = [...new Map(same(coming).map((x) => [x.name, x])).values()];
+        if (adds.length === 1) {
+          if (!fuzzyNoted.has(name)) { fuzzyNoted.add(name); notes.push({ op: index, note: `스타일 「${name}」 → 「${adds[0].name}」` }); }
+          return byName(adds[0]);
+        }
+      }
     }
-    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((s) => s.type !== 'CHAR').slice(0, 20).map((s) => s.name).join(' · ')})${STANDARD_HINT(name, opName)}`)); return null; }
-    return String(hit.id);
+    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((s) => s.type !== 'CHAR').slice(0, 20).map((s) => s.name).join(' · ')})${STANDARD_HINT(name)}`)); return null; }
+    if (incomingNames.has(hit.name)) return byName(hit);
+    return { styleId: String(hit.id) };
   };
+  // 이름으로만 싣는 자리(부호를 든 넣기)에는 맞춘 이름 — 기호나 앞뒤 빈칸만 다른 이름은 엔진이 못 찾는다(engine/codes.js styleRefs 는 똑같은 이름만)
+  const exactStyle = (name, index, opName) => { const s = styleOf(name, index, opName); return s && (s.styleName ?? styles.find((x) => String(x.id) === s.styleId).name); };
   // 여러 문단 서식의 스타일 이름 → 정확한 이름(문서의 스타일 + 이 호출의 styles 가 더할 이름). 번호는 반영 때 엔진이 찾는다(들여온 뒤에 정해진다)
   const styleName = (name, index, opName) => {
     const all = [...styles.filter((x) => x.type !== 'CHAR'), ...coming.filter((x) => x.type !== 'CHAR'), ...styles.filter((x) => x.type === 'CHAR'), ...coming.filter((x) => x.type === 'CHAR')];
@@ -970,7 +993,8 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
       hit = cands[0];
       if (hit && !fuzzyNoted.has(name)) { fuzzyNoted.add(name); notes.push({ op: index, note: `스타일 「${name}」 → 「${hit.name}」` }); }
     }
-    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((x) => x.type !== 'CHAR').slice(0, 20).map((x) => x.name).join(' · ')})${STANDARD_HINT(name, opName)}`)); return null; }
+    if (!hit) { errors.push(fail(index, opName, `스타일 「${name}」 이 문서에 없습니다(있는 스타일: ${styles.filter((x) => x.type !== 'CHAR').slice(0, 20).map((x) => x.name).join(' · ')})${STANDARD_HINT(name)}`)); return null; }
+    if (coming.includes(hit)) lateUsers.add(index);
     return hit.name;
   };
   const refOf = (a, index, opName) => {
@@ -1176,9 +1200,9 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
           notes.push({ op: index, note: `ops[${index}] replace: 표 칸 문단(${r})의 ${rich ? '서식을 함께 주는 바꿈' : hit ? '개체·부호·변경 추적이 든 문단에서 뒤에 글이 남는 자리의 바꿈' : '글 일부를 바꾸는 바꿈'}이라 with 의 줄바꿈은 줄 나눔(같은 문단)으로 들어갑니다 — 문단으로 나누려면 그 문단 전체를 whole:true 로(서식 없이) 바꾸세요` });
         }
       }
-      let rformat = op.format;
-      if (op.style != null) { const id = styleId(op.style, index, name); if (id == null) continue; rformat = { ...(rformat || {}), styleId: id }; }
-      const item = { index, input: { type: 'replace', ref: r, find, replace: op.with, occurrence, format: rformat, runs: op.runs, reason: op.reason } };
+      let rformat = op.format; let rlate = null;
+      if (op.style != null) { const s = styleOf(op.style, index, name); if (s == null) continue; if (s.styleId) rformat = { ...(rformat || {}), styleId: s.styleId }; else rlate = s; }
+      const item = { index, input: { type: 'replace', ref: r, find, replace: op.with, occurrence, format: rformat, ...rlate, runs: op.runs, reason: op.reason } };
       proposals().push(item);
       if (find === '' || op.whole) wholeReplace.set(r, item);
     } else if (name === 'insert') {
@@ -1192,17 +1216,23 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
         for (const [k, p] of list.entries()) {
           const t = p.text ?? (Array.isArray(p.runs) ? p.runs.map((r) => r?.text ?? '').join('') : '');
           if (Array.isArray(p.runs) && p.text != null && p.runs.map((r) => r?.text ?? '').join('') !== p.text) { errors.push(fail(index, name, runsMismatch(op, k, p))); bad = true; break; }
-          const style = p.style ?? op.style;
-          if (style != null && styleId(style, index, name) == null) { bad = true; break; }
+          let style = p.style ?? op.style;
+          if (style != null) { style = exactStyle(style, index, name); if (style == null) { bad = true; break; } }
+          let codes = p.codes;
           for (const [j, c] of (p.codes || []).entries()) {
             // [hwpx-cowork] 2026-12-11 오류 자리: 몇째 문단의 몇째 부호인지
             const where = `${paraAt(op, k)}codes[${j}] ${c.kind}`;
             try { validateCodeSpec(c, 'insert'); } catch (e) { errors.push(fail(index, name, `${where}: ${e.message}`)); bad = true; break; }
             if (c.find != null && !t.includes(c.find)) { errors.push(fail(index, name, `${where}: find 「${short(c.find)}」 가 그 새 문단 글(「${short(t)}」)에 없습니다`)); bad = true; break; }
-            for (const x of c.paragraphs || []) if (x.style != null && styleId(x.style, index, name) == null) { bad = true; break; }
+            for (const [m, x] of (c.paragraphs || []).entries()) {
+              if (x.style == null) continue;
+              const own = exactStyle(x.style, index, name); if (own == null) { bad = true; break; }
+              if (own !== x.style) codes = codes.map((y, q) => (q !== j ? y : { ...y, paragraphs: y.paragraphs.map((z, i) => (i === m ? { ...z, style: own } : z)) }));
+            }
+            if (bad) break;
           }
           if (bad) break;
-          paras.push({ text: t, ...(style != null ? { style } : {}), ...(p.format ? { format: p.format } : {}), ...(p.runs ? { runs: p.runs } : {}), ...(p.codes?.length ? { codes: p.codes } : {}) });
+          paras.push({ text: t, ...(style != null ? { style } : {}), ...(p.format ? { format: p.format } : {}), ...(p.runs ? { runs: p.runs } : {}), ...(codes?.length ? { codes } : {}) });
         }
         if (bad) continue;
         if (mixedInserts) {
@@ -1225,8 +1255,9 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
             if (Array.isArray(p.runs) && p.text != null && p.runs.map((r) => r?.text ?? '').join('') !== p.text) { errors.push(fail(index, name, runsMismatch(op, k, p))); bad = true; break; }
             let format = p.format;
             if (format?.paragraph?.pageBreakBefore) { errors.push(fail(index, name, `${paraAt(op, k)}표 칸 안 문단에는 쪽 나누기(pageBreakBefore)를 줄 수 없습니다(after ${op.after} 는 칸 안 문단) — 본문 문단에만`)); bad = true; break; }
-            if (style != null) { const id = styleId(style, index, name); if (id == null) { bad = true; break; } format = { ...(format || {}), styleId: id }; }
-            lines.push({ text: t, ...(format ? { format } : {}), ...(p.runs != null ? { runs: p.runs } : {}) });
+            let late = null;
+            if (style != null) { const s = styleOf(style, index, name); if (s == null) { bad = true; break; } if (s.styleId) format = { ...(format || {}), styleId: s.styleId }; else late = { styleName: s.styleName }; }
+            lines.push({ text: t, ...(format ? { format } : {}), ...late, ...(p.runs != null ? { runs: p.runs } : {}) });
             continue;
           }
           lines.push(...linesOf(t));
@@ -1240,14 +1271,14 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
       }
       const after = bodyOf(op.after); let bad = false; const items = [];
       for (const [k, p] of list.entries()) {
-        let format = p.format;
+        let format = p.format; let late = null;
         const style = p.style ?? op.style;
-        if (style != null) { const id = styleId(style, index, name); if (id == null) { bad = true; break; } format = { ...(format || {}), styleId: id }; }
+        if (style != null) { const s = styleOf(style, index, name); if (s == null) { bad = true; break; } if (s.styleId) format = { ...(format || {}), styleId: s.styleId }; else late = s; }
         // runs 만 주면 글은 그 조각들을 이은 것(서비스는 text 와 runs 의 글이 같아야 받는다 — 2026-11-16 밤 실험: runs 만 내고 실패)
         const t = p.text ?? (Array.isArray(p.runs) ? p.runs.map((r) => r?.text ?? '').join('') : '');
         // text 와 runs 를 함께 줬는데 글이 다르면 여기서 막는다 — 저장 단계에서 그 문단만 실패하면 같은 op 의 다른 문단은 이미 저장돼 차례가 어긋난 제안이 남는다(2026-11-16 밤 실험 T09)
         if (Array.isArray(p.runs) && p.text != null && p.runs.map((r) => r?.text ?? '').join('') !== p.text) { errors.push(fail(index, name, runsMismatch(op, k, p))); bad = true; break; }
-        items.push({ index, input: { type: 'insert', afterRef: after, text: t, blank: !t.trim(), format, runs: p.runs, reason: p.reason ?? op.reason } });
+        items.push({ index, input: { type: 'insert', afterRef: after, text: t, blank: !t.trim(), format, ...late, runs: p.runs, reason: p.reason ?? op.reason } });
       }
       if (!bad) proposals().push(...items);
     } else if (name === 'table' && op.like && typeof op.like === 'object') {
@@ -1349,8 +1380,9 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
         continue;
       }
       const format = { ...(op.char ? { char: op.char } : {}), ...(op.paragraph ? { paragraph: op.paragraph } : {}) };
-      if (op.style != null) { const id = styleId(op.style, index, name); if (id == null) continue; format.styleId = id; }
-      if (!Object.keys(format).length) { errors.push(fail(index, name, 'style·char·paragraph 가운데 하나가 필요합니다')); continue; }
+      let late = null;
+      if (op.style != null) { const s = styleOf(op.style, index, name); if (s == null) continue; if (s.styleId) format.styleId = s.styleId; else late = s; }
+      if (!Object.keys(format).length && !late) { errors.push(fail(index, name, 'style·char·paragraph 가운데 하나가 필요합니다')); continue; }
       // 여기는 문단마다의 서식 제안(글 일부 find·부분 범위 포함). 범위·표 꼴은 문단 전체 서식(위 bulk)에만 쓴다
       if ((Array.isArray(op.at) ? op.at : [op.at]).some((x) => (typeof x === 'string' ? RANGE_AT.test(x) : !('row' in x)))) { errors.push(fail(index, name, "find(글 일부)·부분 범위는 문단·칸 하나(또는 그 목록)에만 줍니다 — 범위 's0/p3..p9'·표 's0/p3#t0' 대상은 문단 전체 서식(find 없이)에 씁니다")); continue; }
       // 대상 문단들: 칸 주소(para 없음)는 그 칸의 문단 전체(2026-11-19 §17 — 예전에는 첫 문단만 바뀌었다). find 가 있으면 그 글이 든 칸 문단, 부분 범위(start·end)는 예전처럼 첫 문단
@@ -1367,14 +1399,14 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
         // 같은 호출에서 그 문단의 글 전체를 바꾸는(빈 문단에 넣는) replace 뒤에 스타일만 주는 서식: 따로 제안하면 글이 들어간 뒤 서식의 범위가 어긋나 반영되지 않는다
         // (FORMAT_PARAGRAPH_RANGE — 2026-11-16 밤 논문 실험 2건 모두). 그 replace 에 스타일을 합쳐 제안 하나로 낸다
         const whole = wholeReplace.get(r);
-        if (whole && op.find == null && op.start == null && op.end == null && format.styleId != null && Object.keys(format).length === 1 && whole.input.format?.styleId == null) {
-          whole.input.format = { ...(whole.input.format || {}), styleId: format.styleId };
+        if (whole && op.find == null && op.start == null && op.end == null && (late ? !Object.keys(format).length : format.styleId != null && Object.keys(format).length === 1) && whole.input.format?.styleId == null && whole.input.styleName == null) {
+          if (late) Object.assign(whole.input, late); else whole.input.format = { ...(whole.input.format || {}), styleId: format.styleId };
           notes.push({ op: index, note: `ops[${index}] format 의 스타일은 같은 문단(${r})의 글을 넣는 ops[${whole.index}] replace 에 합쳤습니다(따로 제안하지 않음 — 글과 스타일이 한 제안으로 반영됩니다)` });
           continue;
         }
         const range = op.find != null && op.find !== '' ? { find: op.find, occurrence } : op.start != null || op.end != null ? { start: op.start, end: op.end }
           : (() => { try { return { start: 0, end: [...doc.text(r, 'final')].length }; } catch { return { start: 0 }; } })();
-        proposals().push({ index, input: { type: 'format', ref: r, ...range, format, reason: op.reason } });
+        proposals().push({ index, input: { type: 'format', ref: r, ...range, ...(Object.keys(format).length ? { format } : {}), ...late, reason: op.reason } });
       }
     } else if (name === 'delete_objects') {
       let refs;
@@ -1627,7 +1659,7 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
             }),
             ...(p.objects ? { objects: true } : {}) };
         });
-        items.push({ index: indexes[0], input: { type: 'table_edit', tableEdit: { table: key, ops: cells }, reason: chunk.map((p) => p.reason).find(Boolean) } });
+        items.push({ index: indexes[0], indexes, input: { type: 'table_edit', tableEdit: { table: key, ops: cells }, reason: chunk.map((p) => p.reason).find(Boolean) } });
         notes.push({ op: indexes[0], note: `ops[${indexes.join(', ')}]: 표 ${key} 의 칸 문단 수를 바꾸는 것(${chunk.map((p) => `${cellName(p.c)} 문단 ${p.c.refs.length} → ${Math.max(1, p.list.length)}개`).join(' · ')})은 표 고치기 제안 하나로 냈습니다(영수증의 op ${indexes[0]}) — 변경 추적 없이 바로 고칩니다` });
       }
     }
@@ -1637,6 +1669,42 @@ export function prepareOps(doc, parsed, { earlier = [], textRanges = false, inco
   if (textRanges) checkTextRanges(doc, steps, errors, notes, summaries);
   textBeforeMoves(doc, steps, notes);
   cellTextBeforeGridEdits(steps, notes);
+  // [hwpx-cowork] 2026-12-22 늦은 스타일을 쓰는 단계가 그 스타일을 더하는 구조 묶음(styles)보다 앞이면 스타일 정의를 그 앞으로 — [모두 반영]은 제안 번호 차례라 스타일이 먼저 있어야 한다.
+  // 같은 묶음의 다른 구조 op(부호를 든 넣기·본보기 표·쪽 구성)는 낸 자리에 둔다(앞으로 옮기면 놓이는 차례가 바뀐다) — 스타일 정의만 떼어 앞 단계(lead) 하나로
+  if (lateUsers.size && structure?.ops.some((op) => op.op === 'styles')) {
+    const uses = (s) => (s.items ? s.items.some((x) => lateUsers.has(x.index)) : lateUsers.has(s.index));
+    const own = steps.indexOf(structure); const first = steps.findIndex((s) => s !== structure && uses(s));
+    if (first >= 0 && first < own) {
+      const defs = structure.ops.filter((op) => op.op === 'styles');
+      if (defs.length === structure.ops.length) { steps.splice(own, 1); steps.splice(first, 0, structure); }
+      else {
+        const at = new Set(stylesOps.map((x) => x.index));
+        steps.splice(first, 0, { kind: 'structure', lead: true, indexes: structure.indexes.filter((i) => at.has(i)), ops: defs });
+        structure.ops = structure.ops.filter((op) => op.op !== 'styles'); structure.indexes = structure.indexes.filter((i) => !at.has(i));
+      }
+    }
+  }
+  // [hwpx-cowork] 2026-12-22 직접 적은 쪽 설정은 그 구역을 세우는 넣기 뒤로 — 빈 문서에 처음 넣는 예시 범위·뼈대(new_section 이 아니어도)와 page_setup 넣기는 그 구역의 용지·머리말·쪽 번호를
+  // 새로 세운다. 구조 묶음은 첫 구조 op 자리(대개 맨 앞 styles)에 놓여, 함께 낸 쪽 번호가 조용히 사라지고 머리말·꼬리말은 STALE 로 막혔다(12-22 재시험 04 — 12-14 뒤 운영 호출에서 문서 8개).
+  // 머리말·꼬리말·쪽 번호·바탕쪽은 어디에 적었든 뒤로(AI 는 대개 넣기 앞에 적는다). 용지·구역은 쪽 설정을 갈아 끼우는 넣기(new_section·page_setup) 뒤에 적은 것만 — 앞에 적은 것은 예전처럼
+  // 예시의 쪽 설정이 이기고(영역마다 여백이 다르다), 보통 첫 넣기는 적은 용지를 지킨다. follow = 앞 넣기가 구역 구성을 바꿔도 따라간다(server/service.js — 없으면 STALE), extra = 앞 묶음도 남아 있다(영수증)
+  // 쓴 문서에 새 구역을 끼우는 넣기는 있던 구역을 바꾸지 않고 구역 번호를 민다 — 옮기지 않는다
+  if (structure) {
+    const blank = isBlankNewDocument(doc); const contents = steps.filter((st) => st.kind === 'solo_layout' && ['insert_document', 'skeleton'].includes(st.ops[0]?.op)); const firstIn = blank ? contents[0] : null;
+    const sets = (st) => contents.includes(st) && st.ops.some((o) => o.page_setup === true || (blank && (o.new_section === true || st === firstIn)));
+    const swaps = contents.some((st) => st.ops.some((o) => o.page_setup === true || (st === firstIn && o.new_section === true)));
+    const last = steps.findLastIndex(sets); const own = steps.indexOf(structure);
+    const LATE = new Set(['header', 'footer', 'page_number', 'master_page']);
+    if (last >= 0 && own > last && structure.ops.every((op) => LATE.has(op.op) || ['paper', 'section'].includes(op.op))) structure.follow = true;   // 이미 넣기 뒤에 있다 — 따라가기만
+    if (last > own) {
+      const lastAt = steps[last].index; const at = new Map(parsed.map((x) => [x.op, x.index]));
+      const late = structure.ops.filter((op) => at.has(op) && (LATE.has(op.op) || (['paper', 'section'].includes(op.op) && swaps && at.get(op) > lastAt)));
+      if (late.length) {
+        const gone = new Set(late.map((op) => at.get(op))); structure.ops = structure.ops.filter((op) => !late.includes(op)); structure.indexes = structure.indexes.filter((i) => !gone.has(i));
+        steps.splice(last + 1, 0, { kind: 'structure', follow: true, ...(structure.ops.length ? { extra: true } : {}), indexes: [...gone].sort((x, y) => x - y), ops: late }); if (!structure.ops.length) steps.splice(own, 1);
+      }
+    }
+  }
   // [hwpx-cowork] 2026-12-19 L1 영역 표지의 쪽 설정 기본 — 빈 문서에서 이 호출의 첫 내용 op 가 문서 틀의 영역 표지(region — 예시 답변의 영역 첫 op)를 달고 있고 그 영역이
   // 예시 첫 문단(s0/p0 — 그 자리의 부호는 범위 넣기가 제자리로 옮긴다)에서 시작하지 않으면, 그 op 앞에 그 영역 시작에 유효한 쪽 설정을 세우는 제안(엔진 op page_default —
   // 용지·여백·바탕쪽·머리말·꼬리말·쪽 번호, 더하기만)을 낸다. 첫 영역을 건너뛰고 둘째 영역부터 쓴 문서(14: 둘째 영역이 글 넣기로 시작)에 쪽 번호·머리말이 서지 않던 것.

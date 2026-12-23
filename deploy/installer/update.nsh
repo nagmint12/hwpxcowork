@@ -195,6 +195,62 @@
   cowork_x_end:
 !macroend
 
+; [hwpx-cowork] 2026-12-22 "Open with" registration (double-click a document in Explorer). Per user (HKCU) only.
+; It never takes over a default: the ".ext" default value and UserChoice stay as they are, the app only joins the
+; candidates (OpenWithProgids, Default apps). The user picks the default in Windows. The browser extension
+; (integrations/browser-open) finds the app through the native messaging host key of Chrome, which Brave reads too.
+; Harness: artifacts/pc-file-open-20261222/harness (HKCU is redirected to a private hive file there).
+!define COWORK_CLASSES "Software\Classes"
+!define COWORK_CAPABILITIES "Software\Hwpx Cowork\Capabilities"
+!define COWORK_REGISTERED "Software\RegisteredApplications"
+!define COWORK_NATIVE_HOST "Software\Google\Chrome\NativeMessagingHosts\kr.hwpx.cowork.open"
+
+!macro coworkEachDocument DO
+  !insertmacro ${DO} "hwpx" "한글 문서(HWPX)"
+  !insertmacro ${DO} "hwp" "한글 문서(HWP)"
+  !insertmacro ${DO} "docx" "Word 문서"
+  !insertmacro ${DO} "pptx" "PowerPoint 프레젠테이션"
+  !insertmacro ${DO} "xlsx" "Excel 통합 문서"
+  !insertmacro ${DO} "pdf" "PDF 문서"
+  !insertmacro ${DO} "md" "Markdown 문서"
+!macroend
+
+!macro coworkAddDocument EXT NAME
+  WriteRegStr HKCU "${COWORK_CLASSES}\HwpxCowork.${EXT}" "" "${NAME}"
+  WriteRegStr HKCU "${COWORK_CLASSES}\HwpxCowork.${EXT}\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "${COWORK_CLASSES}\HwpxCowork.${EXT}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr HKCU "${COWORK_CLASSES}\.${EXT}\OpenWithProgids" "HwpxCowork.${EXT}" ""
+  WriteRegStr HKCU "${COWORK_CLASSES}\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".${EXT}" ""
+  WriteRegStr HKCU "${COWORK_CAPABILITIES}\FileAssociations" ".${EXT}" "HwpxCowork.${EXT}"
+!macroend
+
+!macro coworkRemoveDocument EXT NAME
+  DeleteRegKey HKCU "${COWORK_CLASSES}\HwpxCowork.${EXT}"
+  DeleteRegValue HKCU "${COWORK_CLASSES}\.${EXT}\OpenWithProgids" "HwpxCowork.${EXT}"
+  ; The ".ext" keys stay: /ifempty looks at subkeys only and would drop another program's default value
+!macroend
+
+!macro coworkRegisterDocuments
+  !insertmacro coworkEachDocument coworkAddDocument
+  WriteRegStr HKCU "${COWORK_CLASSES}\Applications\${APP_EXECUTABLE_FILENAME}" "FriendlyAppName" "Hwpx Cowork"
+  WriteRegStr HKCU "${COWORK_CLASSES}\Applications\${APP_EXECUTABLE_FILENAME}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr HKCU "${COWORK_CAPABILITIES}" "ApplicationName" "Hwpx Cowork"
+  WriteRegStr HKCU "${COWORK_CAPABILITIES}" "ApplicationDescription" "HWPX·HWP·Word·PowerPoint·Excel·PDF 문서를 열고 고칩니다."
+  WriteRegStr HKCU "${COWORK_REGISTERED}" "Hwpx Cowork" "${COWORK_CAPABILITIES}"
+  WriteRegStr HKCU "${COWORK_NATIVE_HOST}" "" "$INSTDIR\resources\payload\app\integrations\browser-open\native-host.json"
+  ClearErrors
+!macroend
+
+!macro coworkUnregisterDocuments
+  !insertmacro coworkEachDocument coworkRemoveDocument
+  DeleteRegKey HKCU "${COWORK_CLASSES}\Applications\${APP_EXECUTABLE_FILENAME}"
+  DeleteRegKey HKCU "${COWORK_CAPABILITIES}"
+  DeleteRegKey /ifempty HKCU "Software\Hwpx Cowork"
+  DeleteRegValue HKCU "${COWORK_REGISTERED}" "Hwpx Cowork"
+  DeleteRegKey HKCU "${COWORK_NATIVE_HOST}"
+  ClearErrors
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 ; Extraction or another step failed after Park: put the previous installation back.
 Function .onInstFailed
@@ -224,6 +280,7 @@ FunctionEnd
     ClearErrors
     WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
   ${EndIf}
+  !insertmacro coworkRegisterDocuments
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
   !insertmacro coworkHelperCommand
   nsExec::Exec '$R2 -Action Finish'
@@ -241,6 +298,14 @@ FunctionEnd
 !endif
 
 !ifdef BUILD_UNINSTALLER
+; Removed only by a real uninstall: an update writes the same keys again (customInstall)
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    !insertmacro coworkUnregisterDocuments
+    System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+  ${endif}
+!macroend
+
 ; Settings > Apps > Uninstall: remove the files with a long-path safe call that does not follow junctions
 ; (the default RMDir /r stops at paths longer than 260 characters).
 !macro customRemoveFiles

@@ -8,38 +8,52 @@
 // 상태 칩은 실시간이면 '실시간 · 저장됨 10:31'·'보내는 중…'·'보내지 못함 — [다시]'·'읽기 전용', 승인 방식이면 v0.3 칩(내 수정본·새 버전 있음 [최신으로 맞추기]·[검토 요청]…). 보이는 글은 docs/UI_TERMS.md 대로.
 // 한글로 저장은 단추 하나(설정대로 — /file?kind=export), ⚙ 문서 설정 창(web/settings.js — 설정할 수 있는 사람만), 패널 탭은 보기 규칙(web/view.js),
 // 실시간 문서에 내게 남은 승인 방식 때 수정본(진행 중 변경 요청)이 있으면 편집기 위 띠 '남은 내 수정본 · 변경 요청 #n · n문단' [반영] [닫기].
-import { createApp, ref, computed, provide, inject, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from '/vendor/vue.esm-browser.prod.js';
+import { createApp, ref, reactive, computed, provide, inject, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from '/vendor/vue.esm-browser.prod.js';
 import { createDepartureSaves } from './departure-saves.js';
-import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText } from './util.js';
+import { state, api, toast, toasts, toastError, fmt, fmtShort, isTyping, clip, kindLabel, roleLabel, josa, versionTip, milestoneAt, workEnv, docWorkEnv, agentEnvName, personalEnvName, presets, NO_AI_TIP, CONNECT_HELP, copyText, SESSION_EXPIRES_KEY, isSessionToken, isBrowserSessionEnabled, formatSessionDuration, parseSessionExpiresAt, saveBrowserSession, clearBrowserSession, exchangeBrowserSession, setAuthExpiredHandler, uploadFile } from './util.js';
 import { quickPrompt } from './menumodel.js';
-import { connectMotion, disconnectMotion, openMotionStudio } from './motion-themes/preferences.js';
+import { AgencyMacroMenu, AGENCY_ASSIGNED_EVENT, announceAgencyAssigned, macroBusy, runSkillMacro, usable as agencyUsable, addAgencyStyles, addAgencyPages, assignedMessage, orderAgencyStylesFor, documentSkill } from './agency-macro-menu.js';
+import { selectedMacroObject } from './agency-macro-editor.js';
+import { MotionPicker } from './motion-themes/picker.js';
 import { MotionStudioDialog } from './motion-themes/studio-dialog.js';
+import { connectMotion, disconnectMotion, openMotionStudio } from './motion-themes/preferences.js';
 import { createDocStore } from './store.js';
+import { NewDocStyleDialog, newDocStyleOn } from './new-doc-style.js';
+import { FormatBundleStrip, STANDARD } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 서식묶음 띠(오른쪽 패널 모든 탭 위)   // [hwpx-cowork] 2026-12-10 새 문서 기본 스타일 목록
+// [genoffice] DOCX·PPTX·PDF 문서(GenOffice 엔진, 2026-11-30) — 서버 /api/office/config 가 켜졌을 때만 목록·올리기·탭에 끼어든다
+import { isOfficeId, mergeOfficeDocs, isOfficeFile, uploadOffice, officeAccept, GenofficeViewAsync, officeOpenAccept, officeOpenable, uploadOfficeBytes, docApiBase, officeNow, createOfficeDoc, officeSummary, uploadKindsText } from './genoffice-lib.js';
+import { pdfConvertOn, isPdfName, pdfAccept, askPdfOpen, uploadPdfAsHwpx } from './pdf-open-choice.js';   // [hwpx-cowork] 2026-12-08 PDF → 한글 문서로 바꿔 열기(서버 features.pdfConvert)
+import { fileIcon, docKind, NEW_DOC_KINDS } from './file-icons.js';   // 문서함 줄 맨 왼쪽 종류 아이콘·새 문서 종류(2026-12-01)
 import { isMobileDevice } from './mobile-settings.js';
 import { mountEditor } from './editor.js';
+import '/office-appearance.js';
 import { startClientLog } from './client-log.js';
-import { FloatWin, Composer, EditPopover, MemoEditor, InlineConfirm, openCr as openCrIn, requestGlance, askAiLabel, ASK_AI_TIP } from './ui.js';
+import { FloatWin, Composer, EditPopover, MemoEditor, InlineConfirm, openCr as openCrIn, requestGlance, requestPhase, PHASE_TEXT, askAiLabel, ASK_AI_TIP, focusIn, setActiveAnn, refName } from './ui.js';
+import { createCoworkReview } from './review-menu.js';   // [hwpx-cowork] 2026-12-03 편집기 상단 '검토' 메뉴 다리
 import { loadTour, saveTour, clearTour, flushTour } from './tutorial.js';
 import { TutorialMenu } from './tutorial-menu.js';
-import { prepareTutorialEntry } from './tutorial-entry.js';
+import { prepareTutorialEntry, shouldAskTutorial, rememberTutorialAnswer } from './tutorial-entry.js';
+import { TutorialAsk } from './tutorial-ask.js';
 import { consumeWelcomeIntent } from './onboarding-model.js';
 import { nextTutorialId } from './tutorial-navigation.js';
-import { PANEL_TABS, panelTabs } from './panels.js';
+import { PANEL_TABS, panelTabs, chatTabOn } from './panels.js';
 import { ReviewRail } from './rail.js';
 import { addHunkThread, addThreadByHid, hunkKeys, crCounts, crChipText } from './crs.js';
 import { paragraphGeo, memoRange, covers } from './annotations.js';
 import { SettingsDialog } from './settings.js';
-import { liveChip, exportTip, READONLY_TIP, LIVE_SWITCH_TIP, VIEW_LABEL, PANEL, readPanel, writePanel, clampPanelW, clampPanelH, panelHeightFrom, panelWidthFrom, marginBox, railVisible, readMemoPos, writeMemoPos, readTools, writeTools } from './view.js';
+import { liveChip, exportTip, READONLY_TIP, LIVE_SWITCH_TIP, VIEW_LABEL, PANEL, readPanel, writePanel, clampPanelW, clampPanelH, panelHeightFrom, panelWidthFrom, marginBox, railVisible, readMemoPos, writeMemoPos } from './view.js';
 import { connectionUrls } from './connections.js';
-import { HelpDialog } from './help-dialog.js';
+import { HelpDialog, openHelp } from './help-dialog.js';
 import { AdminTokenNotice, shouldShowTokenNotice } from './admin-token-notice.js';
 import { AdminServerPanel } from './admin.js';
 import { PersonalAiPanel, AiRunPanel } from './personal-ai.js';
+import { AiSessionsPanel } from './ai-sessions.js';   // [hwpx-cowork] 2026-12-23 이어지는 대화·작업 폴더·권한
 import { DriveTab } from './drive.js';
 import { SideSplitter, useSideWidth } from './side-splitter.js';
 import { ICON } from './icons.js';
 import { LocalFoldersDialog, ReviewServersDialog, ReviewDialog, localTip, localLabel } from './local.js';
-import { LibraryTree, AccessDialog, MoveDialog, NameDialog, PUBLIC_ROOT, parseLocKey, locKey, locExists, foldersAt, docsAt, crumbs, permsAt, docLoc, docBadge, SORTS, DEFAULT_SORT, sortOk, sortDocs, sortFolders, nextSort } from './library.js';
+import { LibraryTree, AccessDialog, MoveDialog, moveItem, itemTargets, NameDialog, NewDocDialog, PUBLIC_ROOT, parseLocKey, locKey, locExists, foldersAt, docsAt, crumbs, permsAt, docLoc, docBadge, SORTS, DEFAULT_SORT, sortOk, sortDocs, sortFolders, nextSort } from './library.js';
+import { createTabs, docOf, routeOf, tabId, panelId, overlayId, officeFileName, officeFileBytes, uploadHeaders, officeTabNames, hwpAllowed } from './office-tabs.js';
 
 /**
  * 사람용 버전 글(§9.4): 마지막 이정표 v. 옛 서버(milestone 칸 없음)면 그때의 version 이 곧 버전이고, 새 서버인데 이정표가 없으면 ''.
@@ -52,14 +66,22 @@ function verText(info) {
 }
 
 const DOCLIST_POLL_MS = 30000;   // 문서 목록: 창이 보이는 동안 이 간격으로 다시 읽는다(창으로 돌아올 때도)
+const EDITING_ROW_KEY = 'hwpx.office.editingRow';
+const STATUS_MARKERS = {
+  clean: ['수정 없음', '✓'], saved: ['저장됨', '✓'], dirty: ['저장 대기', '●'],
+  saving: ['저장 중', '◷'], error: ['저장 실패', '!'], readonly: ['읽기 전용', '▣'], idle: ['준비 중', '…'],
+  paused: ['실시간 저장 꺼짐', '⏸'],
+};
+// 브라우저 기본 '페이지 저장'(Ctrl/⌘+S) — 한글 자판이면 key 가 'ㄴ'
+const isSaveKey = e => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyS' || e.key === 's' || e.key === 'S' || e.key === 'ㄴ');
 
-// 화면을 옮기기 전에 할 일(문서 화면이 단다: 저장 안 된 편집 저장 → 저장하지 못했으면 나갈지 묻기). 브라우저 '뒤로'·주소 바꾸기·'← 목록'도
-// 여기를 지난다. guard() → false 면 머문다(주소를 되돌린다 — 편집기와 그 안 글이 그대로). 같은 문서 안의 주소 바꾸기(?legacy=1 등)는 화면을 옮기지 않는다
+// 방문한 편집기는 탭이 닫힐 때까지 살려 둔다. 화면을 옮길 때에는 배경 저장을 예약한다.
 const retainedDocIds = ref([]);
-const leaveGuards = new Map();
+const officeDocs = new Map();
+let preparedExit = false;
 const retainedSaves = createDepartureSaves({
   changed: ids => { retainedDocIds.value = ids; },
-  failed: (id, error) => toast(`저장을 완료하지 못했습니다. 문서를 다시 열면 작성한 글을 확인할 수 있습니다. ${error.message}`, { kind: 'warn', ms: 9000 }),
+  failed: (id, error) => toast(`‘${retainedSaves.status(id)?.title || '문서'}’ 저장을 완료하지 못했습니다. 작성한 글은 탭에 남아 있습니다. ${error.message}`, { kind: 'warn', ms: 9000 }),
   afterPaint: callback => {
     let fired = false;
     const start = () => { if (!fired) { fired = true; clearTimeout(timer); setTimeout(callback, 0); } };
@@ -67,26 +89,20 @@ const retainedSaves = createDepartureSaves({
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(start));
   },
 });
-let routeGen = 0; let leaving = null;
-const docOf = (route) => (/^#\/doc\/([\w-]+)/.exec(route || '') || [])[1] || null;
-window.addEventListener('hashchange', async () => {
-  const gen = ++routeGen;
-  const next = location.hash || '#/';
-  const guard = leaveGuards.get(docOf(state.route));
-  if (guard && next !== state.route && docOf(next) !== docOf(state.route)) {
-    // 잇달아 옮기면(두 번 누름) 확인은 한 번만
-    if (!leaving) leaving = Promise.resolve().then(guard).catch(e => { toastError(e, '문서를 나가기 전에 상태를 확인하지 못했습니다: '); return false; }).finally(() => { leaving = null; });
-    const go = await leaving;
-    if (gen !== routeGen) return;   // 그사이 또 옮겼다 — 나중 것이 맡는다
-    if (go === false) { try { history.replaceState(null, '', state.route); } catch { /* 옛 브라우저 */ } return; }
-  }
-  state.route = location.hash || '#/';
-});
-// #/t/<토큰>[/doc/<id>] : 토큰을 저장하고 이동(관리자가 링크로 나눠 줄 때 · 시작 파일·앱이 이 PC 설정의 관리자 토큰으로 열 때)
+function libraryLocation() { return { space: 'private', owner: state.me?.name, folderId: null }; }
+// #/t/<토큰>[/doc/<id>] : 토큰을 임시 보관하고 이동(관리자가 링크로 나눠 줄 때 · 시작 파일·앱이 이 PC 설정의 관리자 토큰으로 열 때)
+// 공용·함께 쓰기 서버에서는 onMounted 에서 서버 세션 토큰(활동이 없으면 최대 2시간 뒤 만료)으로 교환한 뒤 저장한다 — 영구 접속 토큰을 localStorage 에 남기지 않는다
 let viaTokenLink = false;   // 이번에 토큰 주소로 들어왔는가 — 관리자 토큰 안내(admin-token-notice.js)를 띄울지 정한다
+let pendingLinkToken = '';
 (function tokenRoute() {
+  if (globalThis.hwpxPages) return;
   const m = /^#\/t\/([^/]+)(\/.*)?$/.exec(location.hash || '');
-  if (m) { viaTokenLink = true; const t = decodeURIComponent(m[1]); try { localStorage.setItem('hwpx.token', t); } catch { /* 저장 불가 */ } state.token = t; location.hash = m[2] ? `#${m[2]}` : '#/'; state.route = location.hash; }
+  if (m) {
+    viaTokenLink = true;
+    pendingLinkToken = decodeURIComponent(m[1]);
+    location.hash = m[2] ? `#${m[2]}` : '#/';
+    state.route = location.hash;
+  }
 })();
 
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
@@ -94,8 +110,11 @@ const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '
 // 사용자 상태를 공개하기 전에 첫 화면을 정해 문서함·문서 화면이 먼저 그려지지 않게 한다.
 async function enterApp(me, requested = state.route) {
   const welcome = consumeWelcomeIntent(location, history);
-  const entry = welcome ? { route: welcome === 'tutorial' && me?.tutorial ? '#/tutorial' : requested } : await prepareTutorialEntry(me, requested, api);
+  const storage = { local: localStorage, session: sessionStorage };
+  const entry = welcome ? { route: welcome === 'tutorial' && me?.tutorial ? '#/tutorial' : requested } : await prepareTutorialEntry(me, requested, api, storage);
   const route = entry.route;
+  // 2026-12-18 사용자 지시: 튜토리얼을 한 번도 해 보지 않은 토큰이면 첫 화면 위에 '튜토리얼을 해 보시겠어요?'(tutorial-ask.js) — 강제로 열지 않는다
+  state.tutorialAsk = welcome !== 'tutorial' && shouldAskTutorial(me, route, storage);
   if (location.hash !== route) history.replaceState(null, '', route);
   state.route = route;
   state.tutorialIntroDocId = entry.introDocId || null;
@@ -109,7 +128,7 @@ const Login = {
   template: `<div class="entry-page">
     <header class="entry-header"><div class="entry-shell entry-header-inner">
       <a class="entry-brand" href="/?teaser=0"><img src="/icons/icon-128.png?v=20261118" width="32" height="32" alt=""><span>hwpx<span class="brand-dot">.</span>cowork</span></a>
-      <nav aria-label="시작 도구"><a href="https://github.com/nagmint12/hwpxcowork/releases/latest">다운로드</a><a href="/help.html#start" target="_blank" rel="noopener" data-testid="help-login">사용 설명서</a></nav>
+      <nav aria-label="시작 도구"><a href="https://github.com/nagmint12/hwpxcowork/releases/latest">다운로드</a><a href="/help.html#start" target="_blank" rel="noopener" data-testid="help-login">사용 설명서</a><office-theme-picker></office-theme-picker></nav>
     </div></header>
     <main class="entry-shell entry-main">
       <section class="entry-intro">
@@ -121,6 +140,7 @@ const Login = {
       <section class="login" aria-labelledby="login-title">
         <h2 id="login-title">문서함에 들어가기</h2>
         <p class="login-lead">관리자에게 받은 접속 토큰을 입력하세요.</p>
+        <p v-if="state.sessionNotice" class="err" role="alert" style="margin:0 0 12px" data-testid="login-session-notice">{{ state.sessionNotice }}</p>
         <form @submit.prevent="go">
           <label for="login-token">접속 토큰</label>
           <input id="login-token" v-model="token" aria-label="접속 토큰" autocapitalize="off" spellcheck="false" :aria-invalid="err ? 'true' : null" :aria-describedby="err ? 'login-error' : null"/>
@@ -142,6 +162,7 @@ const Login = {
               <button type="button" :disabled="issueBusy" @click="issuing = false">취소</button></div>
           </form>
         </div>
+        <p class="login-hint" v-if="sessionLimitText" data-testid="login-session-hint">이 브라우저에서는 <strong>{{ sessionLimitText }}</strong> 동안 사용하지 않으면 로그아웃됩니다.</p>
         <p class="login-hint" v-if="tryHint" data-testid="login-tutorial-hint">체험용 접속 토큰 <strong>{{ tryHint }}</strong>{{ tryHint.includes('~') ? ' 중 하나를' : '을' }} 입력하세요.</p>
         <p class="login-hint" v-if="localHost" data-testid="login-local-hint">이 PC의 관리자는 앱이나 시작 파일로 바로 들어갈 수 있습니다.</p>
       </section>
@@ -149,15 +170,26 @@ const Login = {
     <footer class="entry-shell entry-footer">한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고했습니다. HWPX 편집기는 rhwp(MIT)를, office 문서(DOCX·PPTX·XLSX) 편집기는 GenOffice(Apache-2.0)를 바탕으로 합니다.</footer>
   </div>`,
   setup() {
-    const token = ref(state.token); const err = ref(''); const busy = ref(false);
+    const token = ref(isSessionToken(state.token) ? '' : state.token); const err = ref(''); const busy = ref(false);
     // 체험 토큰 안내: 서버가 알려 준 글(/api/config tutorialLogin — 체험 계정이 없으면 null, 2026-11-17).
     // 그 칸을 모르는 옛 서버(다시 띄우기 전)는 예전 글 그대로
     const tryHint = computed(() => (state.config && Object.hasOwn(state.config, 'tutorialLogin') ? state.config.tutorialLogin || '' : 'test1 ~ test100'));
+    const sessionLimitText = computed(() => (isBrowserSessionEnabled(state.config) ? formatSessionDuration(state.config?.browserSession?.ttlMinutes) : ''));
     async function go() {
       if (busy.value) return;
-      busy.value = true; err.value = ''; state.token = token.value.trim();
-      try { const me = await api('/api/me'); await enterApp(me, '#/'); try { localStorage.setItem('hwpx.token', state.token); } catch { /* ignore */ } }
-      catch (e) { err.value = e.status === 401 ? '토큰이 올바르지 않습니다' : `화면을 열지 못했습니다: ${e.message}`; }
+      busy.value = true; err.value = ''; state.sessionNotice = '';
+      try {
+        const raw = token.value.trim();
+        const session = await exchangeBrowserSession(raw);
+        saveBrowserSession(session);
+        const me = await api('/api/me');
+        if (me?.session?.expiresAt) saveBrowserSession({ token: state.token, expiresAt: me.session.expiresAt });
+        await enterApp(me, '#/');
+      }
+      catch (e) {
+        clearBrowserSession('');
+        err.value = e.status === 401 ? (e.message || '토큰이 올바르지 않습니다') : `화면을 열지 못했습니다: ${e.message}`;
+      }
       finally { busy.value = false; }
     }
     // 이 PC 에서 연 화면(localhost): 시작 파일·앱은 설정 파일의 관리자 토큰으로 자동 로그인한다는 것을 알린다
@@ -176,7 +208,7 @@ const Login = {
     }
     async function copyIssued() { copied.value = await copyText(issued.value.token); }
     function enterIssued() { token.value = issued.value.token; go(); }
-    return { token, err, busy, go, tryHint, localHost, selfIssue, issuing, issueName, issueErr, issueBusy, issued, copied, issue, copyIssued, enterIssued };
+    return { state, token, err, busy, go, tryHint, sessionLimitText, localHost, selfIssue, issuing, issueName, issueErr, issueBusy, issued, copied, issue, copyIssued, enterIssued };
   },
 };
 
@@ -186,37 +218,33 @@ const Login = {
 const LOC_KEY = 'hwpx.lib.loc';
 const LIB_SIDE_W = { min: 180, max: 520 };   // 문서함 나무 폭 범위(px) — 기본 240 은 library.css
 const DocList = {
-  components: { PersonalAiPanel, AiRunPanel, DriveTab, LibraryTree, AccessDialog, MoveDialog, NameDialog, LocalFoldersDialog, ReviewServersDialog, ReviewDialog, SideSplitter },
+  emits: ['open', 'logout'],
+  components: { PersonalAiPanel, AiRunPanel, AiSessionsPanel, DriveTab, LibraryTree, AccessDialog, MoveDialog, NameDialog, NewDocDialog, LocalFoldersDialog, ReviewServersDialog, ReviewDialog, SideSplitter },
   template: `<div class="listpage">
     <header class="topbar listbar"><div class="listbar-inner">
       <div class="listbar-identity"><a class="entry-brand" href="#/" @click="showDocuments"><img src="/icons/icon-128.png?v=20261118" width="32" height="32" alt=""><span>hwpx<span class="brand-dot">.</span>cowork</span></a>
         <span v-if="soloTip" class="muted me-role me-solo" data-role="solo" :title="soloTip" data-testid="me-solo">혼자 쓰기</span>
         <span v-else class="muted me-role" :data-role="me.role">{{ me.name }} · {{ roleLabel(me.role) }}</span></div>
-      <nav class="listbar-nav" aria-label="문서함 메뉴">
-        <a v-if="me.role==='admin'" class="btnlike small admin-nav" href="#/admin" data-testid="admin-list">관리자</a>
-        <button type="button" class="small" data-testid="motion-studio-list" @click="openMotionStudio()">✦ 반영 효과</button>
-        <a v-if="me.tutorial" class="btnlike small tutorial-nav" href="#/tutorial" data-testid="tutorial-nav">튜토리얼</a>
-        <a class="btnlike small" href="/onboarding.html?next=%2F%3Fteaser%3D0" data-testid="onboarding-list">시작 안내</a>
-        <a class="btnlike help-link" href="/help.html#start" target="_blank" rel="noopener" data-testid="help-list">사용 설명서</a>
-        <button class="small" @click="logout">나가기</button>
-      </nav></div></header>
+      <!-- 2026-12-02 관리자·튜토리얼·시작 안내·사용 설명서·나가기는 왼쪽 위 앱 아이콘 메뉴(App 의 office-product-menu)로 옮겼다 -->
+      </div></header>
     <div class="libpage" :class="{'drive-mode':section === 'drive'}" :style="sideW != null ? { '--lib-side-w': sideW + 'px' } : null">
       <aside class="libside"><LibraryTree :lib="lib" :cur="cur" :me="me" :section="section" @go="goLibrary" @drive="section = 'drive'" @ai="section = 'ai'"/></aside>
       <SideSplitter class="lib-splitter" v-model="sideW" :min="SIDE_W.min" :max="SIDE_W.max" :main-min="420" label="문서함 나무 폭 조절" data-testid="lib-splitter" @commit="saveSideW"/>
       <div class="doclist">
         <section v-if="section === 'drive'" class="list-drive"><DriveTab :library="lib" :library-location="cur" @imported="driveImported"/></section>
         <template v-else-if="section === 'library'">
+        <p v-if="me.browserPersonal" class="pages-storage-note">여기서 열거나 만든 문서는 이 기기의 브라우저에 저장됩니다. 사이트 데이터를 지우면 문서함도 비워집니다. 편집본을 파일로 보관하려면 ‘한글로 저장’을 누르세요.</p>
         <div class="lib-head">
-          <nav class="lib-crumbs" aria-label="위치"><template v-for="(c, i) in crumbList" :key="i"><span v-if="i" class="muted">›</span><a href="#/" :class="{ cur: i === crumbList.length - 1 }" @click.prevent="go(c.loc)">{{ c.label }}</a></template></nav>
+          <nav class="lib-crumbs" aria-label="위치"><template v-for="(c, i) in crumbList" :key="i"><span v-if="i" class="muted">›</span><a href="#/" :class="{ cur: i === crumbList.length - 1, 'drop-on': dropKey === 'c:' + i }" :data-crumb="i" @click.prevent="go(c.loc)" @dragover="dragOver($event, 'c:' + i, c.loc)" @dragleave="dragLeave('c:' + i)" @drop="dropOn($event, c.loc)">{{ c.label }}</a></template></nav>
           <span class="spacer"></span>
           <select class="lib-sort" v-model="sort" aria-label="정렬" title="문서 정렬(폴더는 늘 위에 이름순)" data-testid="lib-sort"><option v-for="o in SORTS" :key="o.key" :value="o.key">{{ o.label }}</option></select>
           <input class="lib-find" type="search" v-model="query" placeholder="문서 찾기" aria-label="문서 찾기" data-testid="lib-find"/>
         </div>
         <div class="row lib-tools">
           <button class="small" data-testid="lib-newfolder" :disabled="!can('write')" :title="can('write') ? '이 자리에 폴더를 만듭니다' : '이 자리에 폴더를 만들 권한이 없습니다'" @click="dlg = { type: 'name', mode: 'new' }"><span class="ic" v-html="ICON.folder"></span><span class="toolbar-label">새 폴더</span></button>
-          <label class="btnlike small primary" :class="{ disabled: !can('write'), busy: !!uploading }" :aria-busy="uploading ? 'true' : 'false'" :title="uploading ? uploading.name + ' 올리는 중' : can('write') ? '이 자리에 HWPX 를 올립니다' : '이 자리에 올릴 권한이 없습니다'" data-testid="lib-upload">
-            <input type="file" accept=".hwpx" multiple style="display:none" :disabled="!can('write') || !!uploading" @change="upload"/><template v-if="uploading"><span class="spin" aria-hidden="true"></span><span class="toolbar-label">올리는 중 {{ uploading.n }}/{{ uploading.total }}</span></template><template v-else><span class="ic" aria-hidden="true" v-html="ICON.plus"></span><span class="toolbar-label">HWPX 올리기</span></template></label>
-          <button class="small" data-testid="lib-newdoc" :disabled="!can('write')" :title="can('write') ? '이 자리에 빈 한글 문서를 만들어 엽니다' : '이 자리에 문서를 만들 권한이 없습니다'" @click="dlg = { type: 'name', mode: 'newdoc' }"><span class="ic" v-html="ICON.edit"></span><span class="toolbar-label">새 문서로 시작</span></button>
+          <label class="btnlike small primary" :class="{ disabled: !can('write'), busy: !!uploading }" :aria-busy="uploading ? 'true' : 'false'" :title="uploading ? uploading.name + (uploading.convert ? ' 한글 문서로 바꾸는 중' : ' 올리는 중') : can('write') ? (officeNow.kinds ? '이 자리에 파일을 올립니다(' + uploadKindsText(hwpOpen) + ')' : '이 자리에 HWPX 를 올립니다') : '이 자리에 올릴 권한이 없습니다'" data-testid="lib-upload">
+            <input type="file" :accept="(hwpOpen ? '.hwpx,.hwp' : '.hwpx') + officeAccept() + pdfAccept(officeAccept())" multiple style="display:none" ref="uploadInput" :disabled="!can('write') || !!uploading" @change="upload"/><template v-if="uploading"><span class="spin" aria-hidden="true"></span><span class="toolbar-label">{{ uploading.step || ((uploading.convert ? '바꾸는 중' : '올리는 중') + ' ' + uploading.n + '/' + uploading.total) }}</span></template><template v-else><span class="ic" aria-hidden="true" v-html="ICON.plus"></span><span class="toolbar-label">{{ officeNow.kinds && officeNow.enabled ? '파일 올리기' : 'HWPX 올리기' }}</span></template></label>
+          <button class="small" data-testid="lib-newdoc" :disabled="!can('write')" :title="can('write') ? (newKinds.length > 1 ? '이 자리에 빈 문서(' + newKinds.map((k) => k.label).join('·') + ')를 만들어 엽니다' : '이 자리에 빈 한글 문서를 만들어 엽니다') : '이 자리에 문서를 만들 권한이 없습니다'" @click="dlg = newDocDlg()"><span class="ic" v-html="ICON.edit"></span><span class="toolbar-label">새 문서로 시작</span></button>
           <button class="small" v-if="curAccess" data-testid="lib-access" :title="curAccess.tip" @click="dlg = { type: 'access', target: curAccess.target }"><span class="ic" v-html="ICON.people"></span><span class="toolbar-label">권한</span></button>
           <template v-if="lib && lib.local && lib.local.canLink">
             <button class="small" data-testid="lib-local" title="이 PC 의 폴더를 개인 문서함에 연결합니다 — 그 폴더의 HWPX 를 열어 고치면 그 파일에 저장됩니다" @click="dlg = { type: 'local' }"><span class="ic" v-html="ICON.pc"></span><span class="toolbar-label">PC 폴더 연결</span></button>
@@ -224,34 +252,48 @@ const DocList = {
           </template>
           <span class="muted lib-note" v-if="placeNote" :title="placeNote.tip">{{ placeNote.text }}</span>
         </div>
-        <div class="lib-table-wrap"><table class="libtable"><thead><tr><th class="sortable" :aria-sort="ariaSort('name')" title="이름순으로 정렬(다시 누르면 반대로)" data-sort="name" @click="sortBy('name')">문서<span class="sort-ic" v-if="sortField === 'name'">{{ sortArrow }}</span></th><th class="th-ver">버전</th><th class="doc-props" title="제안(대기/적용)"><span class="th-full">제안(대기/적용)</span><span class="th-short" aria-hidden="true">제안</span></th><th class="doc-reqs" title="AI 작업 대기"><span class="th-full">AI 작업 대기</span><span class="th-short" aria-hidden="true">✦ 대기</span></th><th class="sortable" :aria-sort="ariaSort('updated')" title="마지막 수정순으로 정렬(다시 누르면 반대로)" data-sort="updated" @click="sortBy('updated')"><span class="th-full">마지막 수정</span><span class="th-short" aria-hidden="true">수정</span><span class="sort-ic" v-if="sortField === 'updated'">{{ sortArrow }}</span></th><th></th></tr></thead>
+        <div class="lib-selbar" v-if="pickedItems.length" role="toolbar" aria-label="고른 항목" data-testid="lib-selbar">
+          <b class="lib-selcount" data-testid="lib-selcount">{{ pickedItems.length }}개 선택</b>
+          <button class="small" data-testid="lib-sel-move" :disabled="!movableItems.length" :title="movableItems.length ? '고른 항목을 다른 폴더로 옮깁니다' + skipTip(movableItems) : '옮길 권한이 있는 항목이 없습니다'" @click="movePicked"><span class="ic" v-html="ICON.move"></span><span class="toolbar-label">옮기기</span></button>
+          <button class="small danger-text" data-testid="lib-sel-delete" :disabled="!deletableItems.length || !!deleting" :title="deletableItems.length ? '고른 항목을 지웁니다(Delete 키)' + skipTip(deletableItems) : '지울 권한이 있는 항목이 없습니다'" @click="removePicked"><span v-if="deleting" class="spin"></span><span v-else class="ic" v-html="ICON.trash"></span><span class="toolbar-label">{{ deleting ? '지우는 중 ' + deleting : '삭제' }}</span></button>
+          <button class="small" data-testid="lib-sel-clear" title="고르기 풀기(Esc)" @click="clearPicked"><span class="ic" v-html="ICON.x"></span><span class="toolbar-label">선택 해제</span></button>
+        </div>
+        <div class="lib-table-wrap" :class="{ 'file-drop': fileDrop }" data-testid="lib-table-wrap" @keydown="onListKey" @contextmenu="onWrapMenu" @dragover="wrapDragOver" @dragleave="wrapDragLeave" @drop="wrapDrop"><div class="lib-drop-note" v-if="fileDrop" aria-hidden="true">여기에 놓으면 이 자리에 올립니다</div><table class="libtable"><thead><tr><th class="lib-check"><input type="checkbox" data-testid="lib-pick-all" :checked="allPicked" :indeterminate.prop="somePicked" :disabled="!rowKeys.length" aria-label="모두 고르기" title="모두 고르기(Ctrl+A)" @change="pickAll($event.target.checked)"></th><th class="sortable" :aria-sort="ariaSort('name')" title="이름순으로 정렬(다시 누르면 반대로)" data-sort="name" @click="sortBy('name')">문서<span class="sort-ic" v-if="sortField === 'name'">{{ sortArrow }}</span></th><th class="th-ver">버전</th><th class="doc-props" title="제안(대기/적용)"><span class="th-full">제안(대기/적용)</span><span class="th-short" aria-hidden="true">제안</span></th><th class="doc-reqs" title="AI 작업 대기"><span class="th-full">AI 작업 대기</span><span class="th-short" aria-hidden="true">✦ 대기</span></th><th class="sortable" :aria-sort="ariaSort('updated')" title="마지막 수정순으로 정렬(다시 누르면 반대로)" data-sort="updated" @click="sortBy('updated')"><span class="th-full">마지막 수정</span><span class="th-short" aria-hidden="true">수정</span><span class="sort-ic" v-if="sortField === 'updated'">{{ sortArrow }}</span></th><th></th></tr></thead>
         <tbody>
-          <tr class="folder" v-for="f in subfolders" :key="f.id" :data-folder="f.id" @click="go(folderLoc(f))">
-            <td class="lib-name" colspan="4"><span class="ic lib-fic" v-html="ICON.folder"></span><b>{{ f.name }}</b><span class="lib-badge pc" v-if="f.local && f.local.root" :title="linkTip(f)"><span class="ic" v-html="ICON.pc"></span>PC</span><span class="muted" v-if="f.inherit === false" title="이 폴더는 권한을 직접 정했습니다"> · <span class="ic" v-html="ICON.people"></span></span></td>
-            <td class="muted folder-by">{{ f.createdBy || '' }}</td>
+          <tr class="folder" v-for="f in subfolders" :key="f.id" :data-folder="f.id" :data-key="'f:' + f.id" tabindex="0" :class="{ picked: isPicked('f:' + f.id), 'drop-on': dropKey === 'f:' + f.id }" :aria-selected="isPicked('f:' + f.id)" :draggable="canMove(folderItem(f))" title="눌러서 폴더 열기 · Ctrl·Shift+클릭으로 고르기"
+            @click="rowClick($event, 'f:' + f.id, () => go(folderLoc(f)))" @contextmenu="onRowMenu($event, 'f:' + f.id)" @keydown.enter.self.prevent="go(folderLoc(f))" @dragstart="dragStart($event, 'f:' + f.id)" @dragend="dragEnd" @dragover="dragOver($event, 'f:' + f.id, folderLoc(f))" @dragleave="dragLeave('f:' + f.id)" @drop="dropOn($event, folderLoc(f))">
+            <td class="lib-check" @click.stop><input type="checkbox" :checked="isPicked('f:' + f.id)" :aria-label="f.name + ' 고르기'" @click="checkClick($event, 'f:' + f.id)"></td>
+            <td class="lib-name" :class="{ 'has-ftype': officeNow.kinds }" colspan="4"><span class="ic lib-fic" v-html="ICON.folder"></span><b>{{ f.name }}</b><span class="lib-badge pc" v-if="f.local && f.local.root" :title="linkTip(f)"><span class="ic" v-html="ICON.pc"></span>PC</span><span class="muted" v-if="f.inherit === false" title="이 폴더는 권한을 직접 정했습니다"> · <span class="ic" v-html="ICON.people"></span></span></td>
+            <!-- 2026-12-15 사용자 지적: '마지막 수정' 칸에 폴더를 만든 사람 이름이 보이던 것 — 폴더 안(하위 폴더까지) 문서의 가장 나중 수정 시각, 만든 사람은 말풍선으로 -->
+            <td class="doc-updated folder-updated" :title="folderTip(f)"><template v-if="folderUpdated.get(f.id)"><span class="th-full">{{ fmt(folderUpdated.get(f.id)) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(folderUpdated.get(f.id)) }}</span></template></td>
             <td class="lib-acts" @click.stop>
               <button class="icon" v-if="f.perms.includes('manage')" title="이름 바꾸기" aria-label="이름 바꾸기" @click="dlg = { type: 'name', mode: 'rename', folder: f }" v-html="ICON.edit"></button>
               <button class="icon" v-if="f.perms.includes('manage') && !(f.local && f.local.root)" title="옮기기" aria-label="옮기기" @click="dlg = { type: 'move', item: { kind: 'folder', id: f.id, name: f.name, loc: parentOf(f), folder: f, localOnly: !!f.local } }" v-html="ICON.move"></button>
               <button class="icon" v-if="f.perms.includes('manage')" title="권한" aria-label="권한" @click="dlg = { type: 'access', target: folderTarget(f) }" v-html="ICON.people"></button>
               <button class="icon" v-if="f.perms.includes('manage') && !(f.local && f.local.root)" title="폴더 삭제(안에 문서가 있으면 한 번 더 묻습니다)" aria-label="폴더 삭제" @click="removeFolder(f)" v-html="ICON.trash"></button>
               <button class="icon" v-if="f.local && f.local.root && lib.local && lib.local.canLink" title="연결 끊기 — PC 의 파일은 그대로 남습니다" aria-label="연결 끊기" data-testid="local-unlink" @click="unlinkFolder(f)" v-html="ICON.x"></button></td></tr>
-          <tr class="doc" v-for="d in shownDocs" :key="d.id" :data-doc="d.id" :class="{selected:selectedDoc===d.id}" :aria-selected="selectedDoc===d.id" tabindex="0" @click="selectedDoc=d.id" @dblclick="open(d)" @keydown.enter.self.prevent="open(d)" title="제목을 누르거나 두 번 클릭·Enter로 문서 열기">
-            <td class="lib-name"><a class="doc-link" :href="'#/doc/' + d.id" data-testid="doc-open-title" title="문서 열기" @click.stop><b>{{ d.title }}</b></a><span class="lib-badge" v-if="badge(d)" :title="badge(d).title"><span class="ic" v-html="ICON[badge(d).icon]"></span>{{ badge(d).text }}</span><span class="lib-badge pc" v-if="d.local" :class="'st-' + d.local.state" :title="localTip(d.local)" data-testid="doc-pc"><span class="ic" v-html="ICON.pc"></span>{{ localLabel(d.local) }}</span><span class="lib-badge rv" v-if="d.review" :title="reviewTip(d)" data-testid="doc-review"><span class="ic" v-html="ICON.send"></span>{{ d.review.server }}</span>
-              <div class="muted">{{ d.fileName }} · {{ d.createdBy }}<template v-if="sortField === 'created' && d.createdAt"> · {{ fmt(d.createdAt) }} 올림</template><template v-if="query.trim()"> · {{ placeOf(d) }}</template></div></td>
+          <tr class="doc" v-for="d in shownDocs" :key="d.id" :data-doc="d.id" :data-key="'d:' + d.id" :data-kind="docKind(d)" :class="{ selected: isPicked('d:' + d.id), picked: isPicked('d:' + d.id) }" :aria-selected="isPicked('d:' + d.id)" tabindex="0" :draggable="canMove(docItem(d))" @click="rowClick($event, 'd:' + d.id)" @contextmenu="onRowMenu($event, 'd:' + d.id)" @dblclick="open(d)" @keydown.enter.self.prevent="open(d)" @dragstart="dragStart($event, 'd:' + d.id)" @dragend="dragEnd" title="제목을 누르거나 두 번 클릭·Enter로 문서 열기 · Ctrl·Shift+클릭으로 여러 개 고르기">
+            <td class="lib-check" @click.stop><input type="checkbox" :checked="isPicked('d:' + d.id)" :aria-label="d.title + ' 고르기'" @click="checkClick($event, 'd:' + d.id)"></td>
+            <td class="lib-name" :class="{ 'has-ftype': officeNow.kinds }"><span class="lib-ftype" v-if="officeNow.kinds" aria-hidden="true" v-html="fileIcon(docKind(d))"></span><div class="lib-doc-main"><a class="doc-link" :href="'#/doc/' + d.id" data-testid="doc-open-title" title="문서 열기" @click.stop="openLink($event, d)"><b>{{ d.title }}</b></a><span class="lib-badge" v-if="badge(d)" :title="badge(d).title"><span class="ic" v-html="ICON[badge(d).icon]"></span>{{ badge(d).text }}</span><span class="lib-badge pc" v-if="d.local" :class="'st-' + d.local.state" :title="localTip(d.local)" data-testid="doc-pc"><span class="ic" v-html="ICON.pc"></span>{{ localLabel(d.local) }}</span><span class="lib-badge rv" v-if="d.review" :title="reviewTip(d)" data-testid="doc-review"><span class="ic" v-html="ICON.send"></span>{{ d.review.server }}</span>
+              <div class="muted">{{ d.fileName }} · {{ d.createdBy }}<template v-if="sortField === 'created' && d.createdAt"> · {{ fmt(d.createdAt) }} 올림</template><template v-if="query.trim()"> · {{ placeOf(d) }}</template></div></div></td>
             <td class="doc-ver" :title="verTip(d)">{{ verText(d) }}</td><td class="doc-props">{{ d.proposals.pending }} / {{ d.proposals.applied }}</td><td class="doc-reqs">{{ d.requests }}</td><td class="doc-updated" :title="'마지막 수정 ' + fmt(d.updatedAt)"><span class="th-full">{{ fmt(d.updatedAt) }}</span><span class="th-short" aria-hidden="true">{{ fmtShort(d.updatedAt) }}</span></td>
             <td class="lib-acts" @click.stop>
               <!-- 열기는 문서 그림, 이름 바꾸기는 연필(폴더 줄과 같은 그림) — 2026-11-17: 둘 다 연필이라 구분되지 않았다 -->
               <button class="icon" title="문서 열기" aria-label="문서 열기" @click="open(d)" v-html="ICON.file"></button>
               <button class="icon" v-if="canRename(d)" title="이름 바꾸기" aria-label="문서 이름 바꾸기" data-testid="doc-rename" @click="dlg = { type: 'name', mode: 'docrename', doc: d }" v-html="ICON.edit"></button>
               <button class="icon" v-if="lib.local && lib.local.canLink && has(d, 'manage')" title="함께 검토 — 검토 서버에 보내고 검토본을 가져옵니다" aria-label="함께 검토" data-testid="doc-review-open" @click="dlg = { type: 'review', doc: d }" v-html="ICON.send"></button>
-              <button class="icon" v-if="has(d, 'manage')" title="옮기기" aria-label="옮기기" @click="dlg = { type: 'move', item: { kind: 'doc', id: d.id, name: d.title, loc: locOfDoc(d), localOnly: !!d.local } }" v-html="ICON.move"></button>
+              <button class="icon" v-if="has(d, 'manage')" title="옮기기" aria-label="옮기기" @click="dlg = { type: 'move', item: { kind: 'doc', id: d.id, name: d.title, loc: locOfDoc(d), localOnly: !!d.local, single: !!(d.local && d.local.single) } }" v-html="ICON.move"></button>
               <button class="icon" v-if="has(d, 'manage')" title="권한" aria-label="권한" @click="dlg = { type: 'access', target: docTarget(d) }" v-html="ICON.people"></button>
               <button class="icon" v-if="has(d, 'delete')" title="삭제" aria-label="삭제" @click="remove(d)" v-html="ICON.trash"></button></td></tr>
-          <tr class="lib-empty" v-if="!subfolders.length && !shownDocs.length"><td colspan="6" class="muted">{{ query.trim() ? '찾는 문서가 없습니다' : loaded ? (can('write') ? 'HWPX를 올리거나 새 문서를 만들어 보세요.' : '문서가 없습니다') : '읽는 중…' }}</td></tr></tbody></table></div>
+          <tr class="lib-empty" v-if="!subfolders.length && !shownDocs.length"><td colspan="7" class="muted">{{ query.trim() ? '찾는 문서가 없습니다' : loaded ? (can('write') ? (officeNow.kinds && officeNow.enabled ? '파일을 올리거나 새 문서를 만들어 보세요.' : 'HWPX를 올리거나 새 문서를 만들어 보세요.') : '문서가 없습니다') : '읽는 중…' }}</td></tr></tbody></table></div>
+        <div class="lib-ctx" v-if="ctx" ref="ctxEl" role="menu" :aria-label="ctx.label" data-testid="lib-ctx" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @keydown="ctxKey" @contextmenu.prevent><template v-for="(m, i) in ctx.items" :key="i"><div v-if="m.sep" class="lib-ctx-sep" role="separator"></div><div v-else-if="m.head" class="lib-ctx-head">{{ m.head }}</div><button v-else type="button" role="menuitem" class="lib-ctx-item" :class="{ 'is-danger': m.danger }" :disabled="m.disabled" :title="m.tip || ''" :data-cmd="m.id" @click="ctxRun(m)"><span class="ic" aria-hidden="true" v-html="ICON[m.icon] || ''"></span><span class="lib-ctx-label">{{ m.label }}</span><span class="lib-ctx-key" v-if="m.key">{{ m.key }}</span></button></template></div>
         </template>
         <section v-else class="lib-ai" aria-labelledby="lib-ai-title" data-testid="lib-ai-page">
           <h1 id="lib-ai-title">AI 설정</h1>
-          <details class="list-connections" v-if="config" data-testid="list-connections" @toggle="onConnToggle"><summary>AI 연결 <span class="muted" v-if="connSummary" :title="connTip" data-testid="list-conn-state">— {{ connSummary }}</span></summary>
+          <!-- 2026-12-07 UI 점검 22번: 접힌 작은 줄 셋만 있어 휑하던 것 — 묶음마다 제목·지금 상태·한 줄 설명이 보이는 카드로 -->
+          <p class="muted lib-ai-lead">내 AI 요청을 어디서 처리할지, 어떤 모델로 처리할지 정합니다.</p>
+          <details class="list-connections lib-ai-card" v-if="config" data-testid="list-connections" @toggle="onConnToggle"><summary><span class="lib-ai-card-title">AI 연결</span><span class="lib-ai-card-state" v-if="connSummary" :title="connTip" data-testid="list-conn-state">{{ connSummary }}</span>
+            <span class="lib-ai-card-desc">요청을 처리할 곳 — 내 PC의 구독 AI(기본)·ChatGPT 앱·내 AI 키</span></summary>
             <p v-if="personalLine">{{ personalLine }}</p>
             <ol class="ai-ways" data-testid="ai-ways">
               <li data-way="subscription" :title="WAY_TIPS.subscription"><b>내 PC의 구독 AI</b> — Codex·Claude Code 실행기 <a href="/help.html#agents" target="_blank" rel="noopener">설정 방법</a></li>
@@ -265,18 +307,20 @@ const DocList = {
             <p><a href="/help.html#ai" target="_blank" rel="noopener">연결 설명서</a></p>
           </details>
           <AiRunPanel/>
+          <AiSessionsPanel/>
           <PersonalAiPanel/>
         </section>
       </div>
     </div>
     <NameDialog v-if="dlg && dlg.type === 'name'" v-bind="nameDlg" @close="dlg = null" @submit="saveName"/>
+    <NewDocDialog v-if="dlg && dlg.type === 'newdoc'" :kinds="dlg.kinds" @close="dlg = null" @submit="createDoc"/>
     <AccessDialog v-if="dlg && dlg.type === 'access'" :target="dlg.target" :me="me" @close="dlg = null" @saved="load({ quiet: true })"/>
-    <MoveDialog v-if="dlg && dlg.type === 'move'" :lib="lib" :me="me" :item="dlg.item" @close="dlg = null" @saved="load({ quiet: true })"/>
+    <MoveDialog v-if="dlg && dlg.type === 'move'" :lib="lib" :me="me" :item="dlg.item" :items="dlg.items" @close="dlg = null" @saved="dlg && dlg.items && clearPicked(); load({ quiet: true })"/>
     <LocalFoldersDialog v-if="dlg && dlg.type === 'local'" :local="lib.local" @close="dlg = null" @changed="localChanged"/>
     <ReviewServersDialog v-if="dlg && dlg.type === 'remotes'" :local="lib.local" @close="dlg = null" @changed="localChanged"/>
     <ReviewDialog v-if="dlg && dlg.type === 'review'" :doc="dlg.doc" :local="lib.local" @close="dlg = null" @changed="localChanged" @saved="load({ quiet: true })"/>
   </div>`,
-  setup() {
+  setup(_, { expose, emit }) {
     const me = state.me;
     const lib = ref(null); const loaded = ref(false);
     const sectionKey = 'hwpx.lib.section:' + me.name;
@@ -288,7 +332,10 @@ const DocList = {
     // 왼쪽 나무 폭(web/side-splitter.js — 경계선을 끌어 바꾸고 이 브라우저에 기억, null = 기본 240px)
     const { width: sideW, save: saveSideW } = useSideWidth('hwpx.lib.sideW', LIB_SIDE_W);
     const selectedDoc = ref('');
+    const picked = ref(new Set());   // 여러 개 고르기(아래 '여러 개 고르기')
     watch(section, value => {
+      // 다른 갈래(AI 설정·드라이브)로 가면 문서함 창(권한·옮기기·이름·새 문서)을 닫는다 — 창이 남아 휴대전화에서 누르기를 막던 것(2026-12-07)
+      dlg.value = null;
       try { sessionStorage.setItem(sectionKey, value === 'drive' ? 'drive' : 'library'); } catch { /* 저장 못 함 */ }
       if (value === 'ai') void loadConn();
     });
@@ -296,6 +343,8 @@ const DocList = {
     const dlg = ref(null);
     const readLoc = () => { try { return parseLocKey(localStorage.getItem(LOC_KEY)); } catch { return { ...PUBLIC_ROOT }; } };
     const cur = ref(readLoc());
+    // 다른 폴더로 가면 그 자리의 권한·옮기기·이름 창은 닫는다(창이 남아 엉뚱한 폴더를 고치는 것처럼 보이던 것 — 2026-12-07)
+    watch(cur, () => { if (dlg.value && ['access', 'move', 'name'].includes(dlg.value.type)) dlg.value = null; });
     // 개인용 앱(PC 폴더 연결): 기억해 둔 자리가 없으면 처음에 연결한 PC 폴더를 연다
     let firstVisit = (() => { try { return localStorage.getItem(LOC_KEY) == null; } catch { return false; } })();
     const linkLoc = (l) => ({ space: 'private', owner: l.owner, folderId: l.folderId });
@@ -306,12 +355,17 @@ const DocList = {
     async function load({ quiet = false, relist = false } = {}) {
       const my = ++seq;
       try {
-        const v = await api('/api/library');
+        const v = await mergeOfficeDocs(await api('/api/library'));   // [genoffice] office 문서를 같은 문서함 자리에 섞는다(꺼져 있으면 그대로)
         if (my !== seq) return;
         lib.value = v; loaded.value = true;
         // PC 폴더: 서버가 지난 훑기 결과로 바로 답하고 뒤에서 다시 훑는 중이면 잠시 뒤 한 번만 더 읽는다(앱 시작을 큰 폴더 훑기가 붙잡지 않게 — 2026-12-03)
         if (v.local?.refreshing && !relist && !relistTimer) relistTimer = setTimeout(() => { relistTimer = null; void load({ quiet: true, relist: true }); }, 1500);
         if (firstVisit && v.local?.links?.length) go(linkLoc(v.local.links[0]));
+        // 처음 연 화면(2026-12-02): 공용 문서함이 비었고 내 문서함에 문서(앱이 처음 넣은 예시 문서 등)가 있으면 내 문서함을 연다 — 예시 문서를 바로 보고 [반영]을 눌러 보게
+        else if (firstVisit && me?.name) {
+          const mine = { space: 'private', owner: me.name, folderId: null };
+          if (!docsAt(v, PUBLIC_ROOT).length && !foldersAt(v, PUBLIC_ROOT).length && docsAt(v, mine).length) go(mine);
+        }
         firstVisit = false;
         if (!locExists(v, cur.value, me)) go({ ...PUBLIC_ROOT });   // 지운 폴더·끝난 공유를 기억하고 있었으면 공용 맨 위로
       } catch (e) { if (!quiet && my === seq) toastError(e, '문서 목록을 읽지 못했습니다: '); }
@@ -320,6 +374,7 @@ const DocList = {
       cur.value = { space: loc.space, owner: loc.space === 'private' ? loc.owner : null, folderId: loc.folderId || null };
       query.value = '';
       selectedDoc.value = '';
+      clearPicked();
       try { localStorage.setItem(LOC_KEY, locKey(cur.value)); } catch { /* 저장 못 함 */ }
     }
     function showDocuments() { section.value = 'library'; }
@@ -376,14 +431,36 @@ const DocList = {
     const uploading = ref(null);   // { n, total, name } | null
     async function upload(e) {
       const files = [...(e.target.files || [])]; e.target.value = '';
+      await uploadFiles(files);
+    }
+    // 올리기(단추 · 끌어 놓기 — 2026-12-15). loc 를 주면 그 폴더에(폴더 줄에 놓은 파일)
+    async function uploadFiles(files, loc = null) {
       if (!files.length || uploading.value) return;
-      const c = cur.value;
+      const c = loc || cur.value;
       const where = c.folderId ? { 'x-folder-id': c.folderId } : { 'x-space': c.space, ...(c.space === 'private' ? { 'x-space-owner': encodeURIComponent(c.owner || '') } : {}) };
       let done = 0;
+      // [hwpx-cowork] 2026-12-08 PDF 는 한 번 묻는다 — 한글 문서(HWPX)로 바꾸기 · PDF 그대로 보기(office 가 PDF 를 열 때) · 취소(PDF 만 빼고 올린다)
+      const pdfs = pdfConvertOn() ? files.filter((f) => isPdfName(f.name)) : [];
+      const pdfMode = pdfs.length ? await askPdfOpen({ names: pdfs.map((f) => f.name), canView: isOfficeFile('a.pdf') }) : null;
       try {
         for (const [i, f] of files.entries()) {
-          uploading.value = { n: i + 1, total: files.length, name: f.name };
-          try { await api('/api/docs', { method: 'POST', body: await f.arrayBuffer(), raw: true, headers: { 'x-file-name': encodeURIComponent(f.name), ...where } }); done++; } catch (err) { toastError(err, `${f.name}: `); }
+          if (pdfs.includes(f) && !pdfMode) continue;
+          uploading.value = { n: i + 1, total: files.length, name: f.name, convert: pdfs.includes(f) && pdfMode === 'hwpx' };
+          // 서버 변환이 실패하면 쪽 그림으로(서버가 features.pdfPages 를 알릴 때 — pdf-open-choice.js uploadPdfAsHwpx)
+          if (uploading.value.convert) {
+            const at = uploading.value;
+            try {
+              const doc = await uploadPdfAsHwpx(await f.arrayBuffer(), { 'x-file-name': encodeURIComponent(f.name), ...where }, { onStep: (t) => { if (uploading.value === at) uploading.value = { ...at, step: t }; } });
+              done++;
+              if (doc?.asPages) toast(`${f.name}: 글로 바꾸지 못해 쪽 모양 그대로 그림으로 넣었습니다`, { ms: 6000 });
+            } catch (err) { toastError(err, `${f.name}: `); }
+            continue;
+          }
+          // [genoffice] office 파일도 지금 자리에 — PC 폴더 안이면 서버가 그 폴더에 파일로 만든다(2026-12-02, server/office.js _createLocal)
+          if (isOfficeFile(f.name)) { try { await uploadOffice(f, c); done++; } catch (err) { toastError(err, `${f.name}: `); } continue; }
+          // [hwpx-cowork] 2026-12-22 큰 파일은 보낸 양과 '여는 중'을 단추에(web/util.js uploadFile). 여러 파일이면 앞에 'n/m'
+          const at = uploading.value; const nth = files.length > 1 ? `${i + 1}/${files.length} ` : '';
+          try { await uploadFile('/api/docs', f, { headers: { 'x-file-name': encodeURIComponent(f.name), ...where }, onStep: (t) => { if (f.size > 1048576 && uploading.value?.n === at.n) uploading.value = { ...at, step: nth + t }; } }); done++; } catch (err) { toastError(err, `${f.name}: `); }
         }
       } finally { uploading.value = null; }
       if (done) toast(done > 1 ? `${done}개 올렸습니다` : '올렸습니다');
@@ -399,32 +476,57 @@ const DocList = {
       return { title: x.mode === 'new' ? '새 폴더' : '이름 바꾸기', action: x.mode === 'new' ? '만들기' : '바꾸기', value: x.folder ? x.folder.name : '' };
     });
     // 실패하면 창 안에 알린다(NameDialog 가 done.reject 를 받는다). 새 문서는 만든 뒤 곧바로 연다
-    async function saveName(name, done) {
+    async function saveName(name, done, as = null) {
       try {
-        const c = cur.value; const x = dlg.value || {};
+        const c = cur.value; const x = as || dlg.value || {};
         if (x.mode === 'newdoc') {
-          const doc = await api('/api/library/docs', { method: 'POST', body: { title: name, space: c.space, ...(c.space === 'private' ? { owner: c.owner } : {}), ...(c.folderId ? { folderId: c.folderId } : {}) } });
+          const doc = await api('/api/library/docs', { method: 'POST', body: { title: name, space: c.space, ...(c.space === 'private' ? { owner: c.owner } : {}), ...(c.folderId ? { folderId: c.folderId } : {}), ...(x.style ? { style: x.style } : {}) } });   // style = 새 문서 창에서 고른 스타일 목록(2026-12-10)
           done.resolve();
           if (doc.title !== name) toast(`같은 이름이 있어 '${doc.title}'(으)로 만들었습니다`);
+          // [hwpx-cowork] 2026-12-20 서식묶음으로 시작(style 'skill:<id>') — 서버가 지정까지 했으면 알리고, 문서는 만들었는데 지정만 못 했으면 그 까닭을 알린다
+          if (doc.formatBundle?.name) toast(`기관 서식 「${doc.formatBundle.name}」으로 시작했습니다`);
+          else if (doc.formatBundleError) toast('문서는 만들었지만 기관 서식을 지정하지 못했습니다: ' + (doc.formatBundleError.message || doc.formatBundleError), { kind: 'error', ms: 6000 });
           open(doc);
           return;
         }
-        if (x.mode === 'docrename') await api(`/api/docs/${encodeURIComponent(x.doc.id)}`, { method: 'PATCH', body: { title: name } });
+        if (x.mode === 'docrename') await api(docApiBase(x.doc.id), { method: 'PATCH', body: { title: name } });   // [genoffice] office 문서는 /api/office/:id
         else if (x.mode === 'rename') await api(`/api/folders/${encodeURIComponent(x.folder.id)}`, { method: 'PATCH', body: { name } });
         else await api('/api/folders', { method: 'POST', body: { name, parentId: c.folderId, space: c.space } });
         done.resolve();
         await load({ quiet: true });
       } catch (e) { done.reject(e); }
     }
+    // 새 문서 종류(2026-12-01): 한글은 늘, 나머지는 서버가 만들 수 있다고 알린 것(officeNow.create)만.
+    // PC 폴더 안에서도 지금 자리에 만든다 — 서버가 그 폴더에 파일로 만든다(2026-12-02, 그 전에는 내 문서함 맨 위로 돌렸다)
+    const newKinds = computed(() => NEW_DOC_KINDS.filter((k) => k.kind === 'hwpx' || officeNow.create.includes(k.kind)));
+    const newDocDlg = () => ({ type: 'newdoc', kinds: newKinds.value });
+    async function createDoc(name, kind, done) {
+      try {
+        const c = cur.value;
+        if (kind && kind !== 'hwpx') {
+          const doc = await createOfficeDoc(kind, name, c);
+          done.resolve();
+          if (doc.title !== name) toast(`같은 이름이 있어 '${doc.title}'(으)로 만들었습니다`);
+          await load({ quiet: true });
+          open(officeSummary(doc));
+          return;
+        }
+        await saveName(name, { resolve: done.resolve, reject: done.reject }, { mode: 'newdoc', style: done.style || null });
+      } catch (e) { done.reject(e); }
+    }
     // 폴더 지우기: 비어 있지 않으면(409 NOT_EMPTY) 한 번 더 물은 뒤 안의 문서·폴더까지 지운다(2026-12-18 사용자 지시)
+    const folderApi = (f, recursive) => api(`/api/folders/${encodeURIComponent(f.id)}${recursive ? '?recursive=1' : ''}`, { method: 'DELETE' });
+    const confirmFolderTree = (names, err) => confirm([
+      `${names} 비어 있지 않습니다${err?.message ? ` — ${err.message}` : ''}.`,
+      '안의 문서와 하위 폴더까지 모두 지울까요?',
+      '지운 문서는 되돌릴 수 없습니다(PC 폴더의 파일은 휴지통으로 갑니다).',
+    ].join('\n'));
     async function removeFolder(f) {
       if (!confirm(`폴더 ${josaQuoted(f.name)} 지울까요?`)) return;
-      const del = (recursive) => api(`/api/folders/${encodeURIComponent(f.id)}${recursive ? '?recursive=1' : ''}`, { method: 'DELETE' });
-      try { await del(false); toast('폴더를 지웠습니다'); } catch (err) {
+      try { await folderApi(f, false); toast('폴더를 지웠습니다'); } catch (err) {
         if (err?.code !== 'NOT_EMPTY') toastError(err);
-        else if (confirm([`폴더 ${JSON.stringify(f.name)}가 비어 있지 않습니다${err.message ? ` — ${err.message}` : ''}.`, '안의 문서와 하위 폴더까지 모두 지울까요?',
-          '지운 문서는 되돌릴 수 없습니다(PC 폴더의 파일은 휴지통으로 갑니다).'].join('\n'))) {
-          try { await del(true); toast('폴더와 안의 문서를 지웠습니다'); } catch (e2) { toastError(e2); }
+        else if (confirmFolderTree(`폴더 ${JSON.stringify(f.name)}가`, err)) {
+          try { await folderApi(f, true); toast('폴더와 안의 문서를 지웠습니다'); } catch (e2) { toastError(e2); }
         }
       }
       await load({ quiet: true });
@@ -443,15 +545,352 @@ const DocList = {
       try { const out = await api(`/api/local/links/${encodeURIComponent(f.local.link)}`, { method: 'DELETE' }); toast('연결을 끊었습니다'); await localChanged(out.local, null); } catch (err) { toastError(err); }
     }
     async function remove(d) {
-      if (!confirm(d.local ? `${josaQuoted(d.title)} 지울까요?\nPC 의 파일도 지웁니다(휴지통으로).` : `${josaQuoted(d.title)} 지울까요?`)) return;
-      try { await api(`/api/docs/${d.id}`, { method: 'DELETE' }); } catch (err) { toastError(err); }
+      if (!confirm(d.local?.single ? `${josaQuoted(d.title)} 문서함에서 지울까요?\nPC 의 파일은 그대로 남습니다.` : d.local ? `${josaQuoted(d.title)} 지울까요?\nPC 의 파일도 지웁니다(휴지통으로).` : `${josaQuoted(d.title)} 지울까요?`)) return;
+      try { await api(docApiBase(d.id), { method: 'DELETE' }); picked.value.delete('d:' + d.id); toast('지웠습니다'); } catch (err) { toastError(err); }   // [genoffice] office 문서는 /api/office/:id
       await load();
     }
-    function open(d) { location.hash = `#/doc/${d.id}`; }
-    function logout() {
-      if (retainedSaves.hasAny()) { toast('저장 중인 문서가 있습니다. 해당 문서에서 저장 상태를 확인한 뒤 로그아웃하세요.', { kind: 'warn' }); return; }
-      try { localStorage.removeItem('hwpx.token'); } catch { /* ignore */ } disconnectMotion(); state.token = ''; state.me = null; location.hash = '#/';
+    // ── 여러 개 고르기(2026-12-15 사용자 요청 — 문서함에서 여러 문서·폴더를 한꺼번에 지우기·옮기기) ──
+    // 열쇠 'd:<문서 id>' · 'f:<폴더 id>'. 체크 칸 · Ctrl(⌘)+클릭 = 하나 더/빼기 · Shift+클릭 = 범위 · Ctrl+A = 모두 · Esc = 풀기 · Delete = 지우기.
+    // 문서 줄 그냥 클릭 = 그 줄만 고름(예전 그대로), 폴더 줄 그냥 클릭 = 들어가기(예전 그대로). 고른 것은 다른 자리로 가면 풀고, 목록을 다시 읽어 사라진 것은 뺀다
+    const rowKeys = computed(() => [...subfolders.value.map((f) => 'f:' + f.id), ...shownDocs.value.map((d) => 'd:' + d.id)]);
+    watch(rowKeys, (keys) => {
+      const live = new Set(keys);
+      for (const k of [...picked.value]) if (!live.has(k)) picked.value.delete(k);
+      if (anchor && !live.has(anchor)) anchor = null;
+    });
+    let anchor = null;   // Shift 범위의 시작
+    const isPicked = (k) => picked.value.has(k);
+    function clearPicked() { picked.value.clear(); anchor = null; }
+    const allPicked = computed(() => rowKeys.value.length > 0 && rowKeys.value.every((k) => picked.value.has(k)));
+    const somePicked = computed(() => picked.value.size > 0 && !allPicked.value);
+    function pickAll(on = true) { if (on) for (const k of rowKeys.value) picked.value.add(k); else clearPicked(); }
+    function pickRange(to, add) {
+      const keys = rowKeys.value; const a = keys.indexOf(anchor); const b = keys.indexOf(to);
+      if (a < 0 || b < 0) { picked.value.add(to); anchor = to; return; }
+      if (!add) picked.value.clear();
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) picked.value.add(keys[i]);
     }
+    function syncSelectedDoc(k) { selectedDoc.value = k && k.startsWith('d:') ? k.slice(2) : ''; }
+    // 줄 클릭: 단추·링크(제목) 클릭은 그쪽 동작 그대로. plain = 문서는 그 줄만, 폴더는 들어가기(plain 인자)
+    function rowClick(e, k, plain = null) {
+      if (e.target.closest?.('a, button, input, label')) return;
+      if (e.shiftKey) { e.preventDefault(); window.getSelection?.()?.removeAllRanges?.(); pickRange(k, e.ctrlKey || e.metaKey); syncSelectedDoc(k); return; }
+      if (e.ctrlKey || e.metaKey) { picked.value.has(k) ? picked.value.delete(k) : picked.value.add(k); anchor = k; syncSelectedDoc(k); return; }
+      if (plain) { plain(); return; }
+      picked.value.clear(); picked.value.add(k); anchor = k; syncSelectedDoc(k);
+    }
+    // 체크 칸: 하나 더/빼기, Shift 면 범위(체크 칸은 늘 '더하기' — 탐색기처럼)
+    function checkClick(e, k) {
+      if (e.shiftKey && anchor) { pickRange(k, true); return; }
+      picked.value.has(k) ? picked.value.delete(k) : picked.value.add(k);
+      anchor = k;
+    }
+    const folderItem = (f) => ({ kind: 'folder', id: f.id, name: f.name, loc: parentOf(f), folder: f, localOnly: !!f.local, canMove: f.perms.includes('manage') && !(f.local && f.local.root), canDelete: f.perms.includes('manage') && !(f.local && f.local.root), local: !!f.local });
+    const docItem = (d) => ({ kind: 'doc', id: d.id, name: d.title, loc: locOfDoc(d), localOnly: !!d.local, single: !!d.local?.single, canMove: has(d, 'manage'), canDelete: has(d, 'delete'), local: !!d.local && !d.local.single, doc: d });
+    const canMove = (it) => !!it.canMove;
+    const itemOf = (k) => {
+      if (k.startsWith('f:')) { const f = subfolders.value.find((x) => x.id === k.slice(2)); return f ? folderItem(f) : null; }
+      const d = shownDocs.value.find((x) => x.id === k.slice(2)); return d ? docItem(d) : null;
+    };
+    // 목록 차례대로(고른 차례가 아니라) — 확인 창·진행 표시가 화면 차례와 같게
+    const pickedItems = computed(() => rowKeys.value.filter((k) => picked.value.has(k)).map(itemOf).filter(Boolean));
+    const movableItems = computed(() => pickedItems.value.filter((it) => it.canMove));
+    const deletableItems = computed(() => pickedItems.value.filter((it) => it.canDelete));
+    const skipTip = (some) => (some.length < pickedItems.value.length ? `\n권한이 없는 ${pickedItems.value.length - some.length}개는 빼고 합니다` : '');
+    function movePicked() {
+      const items = movableItems.value;
+      if (!items.length) return;
+      if (items.length < pickedItems.value.length) toast(`권한이 없는 ${pickedItems.value.length - items.length}개는 빼고 옮깁니다`, { kind: 'warn' });
+      dlg.value = items.length === 1 ? { type: 'move', item: items[0] } : { type: 'move', items };
+    }
+    // 지우기: 문서 먼저, 폴더는 뒤에. 하나씩 지우고 끝나면 한 번 알린다 — 비어 있지 않은 폴더는 한 번 더 묻고 안까지 지운다(2026-12-18)
+    const deleting = ref('');
+    async function removePicked() {
+      const items = deletableItems.value;
+      if (!items.length || deleting.value) return;
+      const skipped = pickedItems.value.length - items.length;
+      const docs = items.filter((it) => it.kind === 'doc'); const folders = items.filter((it) => it.kind === 'folder');
+      const what = items.length === 1 ? (items[0].kind === 'folder' ? `폴더 ${josaQuoted(items[0].name)}` : josaQuoted(items[0].name))
+        : [docs.length ? `문서 ${docs.length}개` : '', folders.length ? `폴더 ${folders.length}개` : ''].filter(Boolean).join('와 ') + '를';
+      const lines = [`${what} 지울까요?`];
+      if (items.length > 1) lines.push(...items.slice(0, 8).map((it) => `  · ${it.name}`), ...(items.length > 8 ? [`  · 외 ${items.length - 8}개`] : []));
+      if (items.some((it) => it.local)) lines.push('PC 폴더의 파일도 지웁니다(휴지통으로).');
+      if (items.some((it) => it.single)) lines.push('PC에서 연 파일의 원본은 그대로 남습니다.');
+      if (skipped) lines.push(`지울 권한이 없는 ${skipped}개는 그대로 둡니다.`);
+      if (!confirm(lines.join('\n'))) return;
+      const fails = []; let gone = 0; const full = [];
+      try {
+        for (const [i, it] of [...docs, ...folders].entries()) {
+          deleting.value = `${i + 1}/${items.length}`;
+          try {
+            if (it.kind === 'doc') await api(docApiBase(it.id), { method: 'DELETE' });   // [genoffice] office 문서는 /api/office/:id
+            else await folderApi(it, false);
+            picked.value.delete((it.kind === 'doc' ? 'd:' : 'f:') + it.id); gone++;
+          } catch (err) { if (it.kind === 'folder' && err?.code === 'NOT_EMPTY') full.push({ it, err }); else fails.push({ it, err }); }
+        }
+        // 비어 있지 않은 폴더: 한 번 더 묻고 안까지 지운다(2026-12-18)
+        if (full.length) {
+          const names = full.length === 1 ? `폴더 ${JSON.stringify(full[0].it.name)}가`
+            : `폴더 ${full.length}개(${full.slice(0, 3).map((x) => x.it.name).join(', ')}${full.length > 3 ? ' …' : ''})가`;
+          if (confirmFolderTree(names, full.length === 1 ? full[0].err : null)) {
+            for (const [i, { it }] of full.entries()) {
+              deleting.value = `${i + 1}/${full.length}`;
+              try { await folderApi(it, true); picked.value.delete('f:' + it.id); gone++; } catch (err) { fails.push({ it, err }); }
+            }
+          } else toast(`비어 있지 않은 폴더 ${full.length}개는 그대로 두었습니다`, { kind: 'warn' });
+        }
+      } finally { deleting.value = ''; }
+      if (gone) toast(gone > 1 ? `${gone}개 지웠습니다` : '지웠습니다');
+      if (fails.length === 1) toastError(fails[0].err, `${fails[0].it.name}: `);
+      else if (fails.length) toast(`${fails.length}개는 지우지 못했습니다 — ${fails.slice(0, 3).map((f) => `${f.it.name}(${f.err.message || f.err})`).join(', ')}${fails.length > 3 ? ' …' : ''}`, { kind: 'warn', ms: 8000 });
+      await load({ quiet: true });
+    }
+    // 키보드(목록 안에 초점이 있을 때): ↑↓ 옮겨 가기(Shift = 넓히기) · Space 고르기 · Ctrl+A 모두 · Esc 풀기 · Delete 지우기 · F2 이름 바꾸기 · Backspace/Alt+↑ 위 폴더
+    const rowEls = () => [...document.querySelectorAll('.libtable tbody tr[data-key]')];
+    function onListKey(e) {
+      const t = e.target;
+      if (e.isComposing || e.defaultPrevented) return;
+      if (t.tagName === 'TEXTAREA' || t.isContentEditable || (t.tagName === 'INPUT' && t.type !== 'checkbox') || t.tagName === 'SELECT') return;
+      const row = t.closest?.('tr[data-key]'); const k = row?.dataset.key || null;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); pickAll(true); return; }
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        if (k) { onRowMenu(null, k, row); return; }
+        const r = e.currentTarget.getBoundingClientRect(); openCtx(r.left + 24, r.top + 24, bgItems(), '이 자리', t); return;
+      }
+      if (e.key === 'Escape' && picked.value.size) { e.preventDefault(); clearPicked(); return; }
+      if (e.key === 'Delete' && !mod && !e.altKey) {
+        if (!picked.value.size && k) picked.value.add(k);
+        if (picked.value.size) { e.preventDefault(); void removePicked(); }
+        return;
+      }
+      if (e.key === 'F2' && k) {
+        const it = itemOf(k); if (!it) return;
+        e.preventDefault();
+        if (it.kind === 'doc' && canRename(it.doc)) dlg.value = { type: 'name', mode: 'docrename', doc: it.doc };
+        else if (it.kind === 'folder' && it.folder.perms.includes('manage')) dlg.value = { type: 'name', mode: 'rename', folder: it.folder };
+        return;
+      }
+      if ((e.key === 'Backspace' && !mod && !e.altKey && t.tagName !== 'INPUT') || (e.altKey && e.key === 'ArrowUp')) {
+        if (crumbList.value.length > 1) { e.preventDefault(); go(crumbList.value[crumbList.value.length - 2].loc); }
+        return;
+      }
+      if (e.key === ' ' && k && t === row) { e.preventDefault(); e.shiftKey ? pickRange(k, true) : (picked.value.has(k) ? picked.value.delete(k) : picked.value.add(k), anchor = k); return; }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
+        const els = rowEls(); if (!els.length) return;
+        e.preventDefault();
+        const i = row ? els.indexOf(row) : -1;
+        const next = els[Math.max(0, Math.min(els.length - 1, i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1)))];
+        next.focus(); next.scrollIntoView?.({ block: 'nearest' });
+        const nk = next.dataset.key;
+        if (e.shiftKey) { if (!anchor) anchor = k || nk; pickRange(nk, false); }
+        else if (!mod) { picked.value.clear(); picked.value.add(nk); anchor = nk; }
+        syncSelectedDoc(nk);
+      }
+    }
+    // ── 우클릭 메뉴(2026-12-15 사용자 지시) ── 줄 = 그 항목(이미 고른 줄이면 고른 것 전체), 빈 자리 = 이 자리(새 폴더·올리기…). Shift+F10·메뉴 키도.
+    // 메뉴 항목은 줄 끝 단추·고른 항목 막대와 같은 함수를 부른다(권한 판정도 같게)
+    const ctx = ref(null); const ctxEl = ref(null); const uploadInput = ref(null);
+    let ctxBack = null;   // 닫은 뒤 초점을 돌려줄 요소
+    const docHref = (d) => new URL('#/doc/' + encodeURIComponent(d.id), location.href).href;
+    function oneItems(it) {
+      if (it.kind === 'doc') {
+        const d = it.doc;
+        return [
+          { id: 'open', label: '열기', key: 'Enter', icon: 'file', run: () => open(d) },
+          { id: 'open-tab', label: '새 탭에서 열기', icon: 'file', run: () => window.open(docHref(d), '_blank', 'noopener') },
+          { sep: true },
+          { id: 'rename', label: '이름 바꾸기', key: 'F2', icon: 'edit', disabled: !canRename(d), run: () => { dlg.value = { type: 'name', mode: 'docrename', doc: d }; } },
+          { id: 'move', label: '옮기기…', icon: 'move', disabled: !it.canMove, run: () => { dlg.value = { type: 'move', item: it }; } },
+          { id: 'access', label: '권한…', icon: 'people', disabled: !has(d, 'manage'), run: () => { dlg.value = { type: 'access', target: docTarget(d) }; } },
+          ...(lib.value?.local?.canLink && has(d, 'manage') ? [{ id: 'review', label: '함께 검토…', icon: 'send', run: () => { dlg.value = { type: 'review', doc: d }; } }] : []),
+          { sep: true },
+          { id: 'delete', label: '삭제', key: 'Delete', icon: 'trash', danger: true, disabled: !it.canDelete, run: () => remove(d) },
+        ];
+      }
+      const f = it.folder; const root = !!(f.local && f.local.root); const manage = f.perms.includes('manage');
+      return [
+        { id: 'open', label: '열기', key: 'Enter', icon: 'folder', run: () => go(folderLoc(f)) },
+        { sep: true },
+        { id: 'rename', label: '이름 바꾸기', key: 'F2', icon: 'edit', disabled: !manage, run: () => { dlg.value = { type: 'name', mode: 'rename', folder: f }; } },
+        { id: 'move', label: '옮기기…', icon: 'move', disabled: !it.canMove, run: () => { dlg.value = { type: 'move', item: it }; } },
+        { id: 'access', label: '권한…', icon: 'people', disabled: !manage, run: () => { dlg.value = { type: 'access', target: folderTarget(f) }; } },
+        { sep: true },
+        root
+          ? { id: 'unlink', label: '연결 끊기', icon: 'x', disabled: !lib.value?.local?.canLink, tip: 'PC 의 파일은 그대로 남습니다', run: () => unlinkFolder(f) }
+          : { id: 'delete', label: '삭제', key: 'Delete', icon: 'trash', danger: true, disabled: !it.canDelete, tip: '안에 문서·폴더가 있으면 한 번 더 묻고 함께 지웁니다', run: () => removeFolder(f) },
+      ];
+    }
+    function manyItems() {
+      const n = pickedItems.value.length;
+      return [
+        { head: `${n}개 선택` },
+        { id: 'move', label: `옮기기… (${movableItems.value.length}개)`, icon: 'move', disabled: !movableItems.value.length, tip: skipTip(movableItems.value).trim(), run: movePicked },
+        { id: 'delete', label: `삭제 (${deletableItems.value.length}개)`, key: 'Delete', icon: 'trash', danger: true, disabled: !deletableItems.value.length || !!deleting.value, tip: skipTip(deletableItems.value).trim(), run: removePicked },
+        { sep: true },
+        { id: 'pick-all', label: '모두 고르기', key: 'Ctrl+A', icon: 'check', disabled: allPicked.value, run: () => pickAll(true) },
+        { id: 'clear', label: '선택 해제', key: 'Esc', icon: 'x', run: clearPicked },
+      ];
+    }
+    function bgItems() {
+      const w = can('write');
+      const up = crumbList.value.length > 1 ? crumbList.value[crumbList.value.length - 2] : null;
+      return [
+        { id: 'new-folder', label: '새 폴더', icon: 'folder', disabled: !w, run: () => { dlg.value = { type: 'name', mode: 'new' }; } },
+        { id: 'new-doc', label: '새 문서로 시작', icon: 'edit', disabled: !w, run: () => { dlg.value = newDocDlg(); } },
+        { id: 'upload', label: officeNow.kinds && officeNow.enabled ? '파일 올리기…' : 'HWPX 올리기…', icon: 'plus', disabled: !w || !!uploading.value, run: () => uploadInput.value?.click() },
+        { sep: true },
+        { id: 'pick-all', label: '모두 고르기', key: 'Ctrl+A', icon: 'check', disabled: !rowKeys.value.length || allPicked.value, run: () => pickAll(true) },
+        ...(up ? [{ id: 'up', label: '위 폴더로', key: 'Backspace', icon: 'undo', run: () => go(up.loc) }] : []),
+        { id: 'reload', label: '새로 고침', icon: 'reopen', run: () => load({ quiet: true }) },
+      ];
+    }
+    function openCtx(x, y, items, label, back) {
+      ctxBack = back || document.activeElement;
+      ctx.value = { x, y, items, label };
+      nextTick(() => {
+        const el = ctxEl.value; if (!el) return;
+        // 창 밖으로 나가지 않게(오른쪽·아래가 모자라면 왼쪽·위로)
+        const r = el.getBoundingClientRect(); const vw = window.innerWidth; const vh = window.innerHeight;
+        const nx = x + r.width > vw - 4 ? Math.max(4, vw - r.width - 4) : x;
+        const ny = y + r.height > vh - 4 ? Math.max(4, Math.min(y - r.height, vh - r.height - 4)) : y;
+        if (nx !== x || ny !== y) ctx.value = { ...ctx.value, x: nx, y: ny };
+        el.querySelector('.lib-ctx-item:not(:disabled)')?.focus();
+      });
+    }
+    function closeCtx(refocus = false) {
+      if (!ctx.value) return;
+      ctx.value = null;
+      if (refocus && ctxBack?.isConnected) ctxBack.focus?.({ preventScroll: true });
+      ctxBack = null;
+    }
+    // 줄 우클릭: 고르지 않은 줄이면 그 줄만 고르고(탐색기처럼), 고른 줄이면 고른 것 그대로
+    function onRowMenu(e, k, rowEl = null) {
+      if (e) { if (e.target.closest?.('input, a[href]:not(.doc-link)')) return; e.preventDefault(); e.stopPropagation(); }
+      if (!picked.value.has(k)) { picked.value.clear(); picked.value.add(k); anchor = k; }
+      syncSelectedDoc(k);
+      const row = rowEl || e?.currentTarget;
+      let x = e?.clientX; let y = e?.clientY;
+      if (!e || (!x && !y)) { const r = row.getBoundingClientRect(); x = r.left + 40; y = r.bottom - 4; }
+      const items = pickedItems.value.length > 1 ? manyItems() : (() => { const it = itemOf(k); return it ? oneItems(it) : []; })();
+      if (items.length) openCtx(x, y, items, pickedItems.value.length > 1 ? `${pickedItems.value.length}개 선택` : (itemOf(k)?.name || ''), row);
+    }
+    // 빈 자리 우클릭(줄 밖·머리): 이 자리 메뉴 — 고른 것은 풀지 않는다
+    function onWrapMenu(e) {
+      if (e.target.closest?.('tr[data-key], input, select, textarea')) return;
+      e.preventDefault();
+      openCtx(e.clientX, e.clientY, bgItems(), '이 자리', e.currentTarget);
+    }
+    function ctxRun(m) {
+      if (m.disabled) return;
+      closeCtx(!['open', 'open-tab', 'up', 'reload'].includes(m.id));
+      try { const r = m.run(); if (r?.catch) r.catch((err) => toastError(err)); } catch (err) { toastError(err); }
+    }
+    function ctxKey(e) {
+      const items = [...(ctxEl.value?.querySelectorAll('.lib-ctx-item:not(:disabled)') || [])];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCtx(true); return; }
+      if (e.key === 'Tab') { e.preventDefault(); closeCtx(true); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); const n = items.length; if (n) items[(i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n].focus(); return; }
+      if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1]?.focus(); return; }
+      e.stopPropagation();   // 메뉴 안 키가 목록 단축키(Delete·F2…)로 새지 않게
+    }
+    // 바깥을 누르거나 스크롤·창 크기·창 떠남이면 닫는다
+    const ctxAway = (e) => { if (ctxEl.value && !ctxEl.value.contains(e.target)) closeCtx(false); };
+    const ctxGone = () => closeCtx(false);
+    watch(ctx, (v, old) => {
+      if (!!v === !!old) return;
+      const on = v ? 'addEventListener' : 'removeEventListener';
+      window[on]('pointerdown', ctxAway, true); window[on]('scroll', ctxGone, true); window[on]('resize', ctxGone); window[on]('blur', ctxGone);
+    });
+    onBeforeUnmount(() => closeCtx(false));
+    watch([cur, query], () => closeCtx(false));
+    // 폴더의 '마지막 수정' = 그 폴더(하위 폴더까지) 안 문서의 가장 나중 수정 시각 — 보이는 문서만으로 센다
+    const folderUpdated = computed(() => {
+      const L = lib.value; const byId = new Map((L?.folders || []).map((f) => [f.id, f])); const out = new Map();
+      for (const d of L?.docs || []) {
+        const t = d.updatedAt; const ms = t ? Date.parse(t) : NaN; if (!Number.isFinite(ms)) continue;
+        const seen = new Set();
+        for (let id = d.folderId; id && byId.has(id) && !seen.has(id); id = byId.get(id).parentId) {
+          seen.add(id);
+          const prev = out.get(id); if (!prev || Date.parse(prev) < ms) out.set(id, t);
+        }
+      }
+      return out;
+    });
+    const folderTip = (f) => {
+      const t = folderUpdated.value.get(f.id);
+      const by = [f.createdBy ? `만든 사람 ${f.createdBy}` : '', f.createdAt ? `만든 때 ${fmt(f.createdAt)}` : ''].filter(Boolean).join(' · ');
+      return [t ? `폴더 안 문서의 마지막 수정 ${fmt(t)}` : '안에 문서가 없습니다', by].filter(Boolean).join('\n');
+    };
+    // ── 끌어 놓기 ── ① 목록의 문서·폴더를 폴더 줄·위치 줄에 놓으면 옮기기(고른 것 전체를 함께) ② PC 의 파일을 목록에 놓으면 올리기(폴더 줄에 놓으면 그 폴더에)
+    const DRAG_TYPE = 'application/x-hwpx-cowork-lib';
+    let dragging = null;   // 끌고 있는 항목들(이 창 안에서만)
+    const dropKey = ref(''); const fileDrop = ref(false);
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    function dragStart(e, k) {
+      if (!picked.value.has(k)) { picked.value.clear(); picked.value.add(k); anchor = k; syncSelectedDoc(k); }
+      dragging = pickedItems.value.filter((it) => it.canMove);
+      if (!dragging.length) { e.preventDefault(); dragging = null; return; }
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData(DRAG_TYPE, dragging.map((it) => it.kind + ':' + it.id).join('\n'));
+      e.dataTransfer.setData('text/plain', dragging.map((it) => it.name).join('\n'));
+    }
+    function dragEnd() { dragging = null; dropKey.value = ''; fileDrop.value = false; }
+    // 놓을 수 있는 자리: 끄는 항목 모두가 갈 수 있는 자리(옮기기 창과 같은 판정) · 파일이면 그 자리에 쓰기 권한
+    const dropOk = (e, loc) => {
+      if (dragging) return dragging.every((it) => !(it.kind === 'folder' && loc.folderId === it.id) && itemTargets(lib.value, me, it).some((t) => sameLocKey(t.loc, loc))) && !dragging.every((it) => sameLocKey(it.loc, loc));
+      return hasFiles(e) && permsAt(lib.value, loc, me).includes('write');
+    };
+    const sameLocKey = (a, b) => locKey(a) === locKey(b);
+    function dragOver(e, key, loc) {
+      if (!dropOk(e, loc)) return;
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = dragging ? 'move' : 'copy';
+      dropKey.value = key; fileDrop.value = false;
+    }
+    function dragLeave(key) { if (dropKey.value === key) dropKey.value = ''; }
+    async function dropOn(e, loc) {
+      if (!dropOk(e, loc)) return;
+      e.preventDefault(); e.stopPropagation();
+      dropKey.value = ''; fileDrop.value = false;
+      if (!dragging) { await uploadFiles([...(e.dataTransfer.files || [])], loc); return; }
+      const items = dragging; dragging = null;
+      const fails = []; let moved = 0;
+      for (const it of items) {
+        if (sameLocKey(it.loc, loc)) continue;
+        try { await moveItem(it, loc); moved++; } catch (err) { fails.push(`${it.name}: ${err.message || err}`); }
+      }
+      if (moved) { toast(moved > 1 ? `${moved}개 옮겼습니다` : '옮겼습니다'); clearPicked(); }
+      if (fails.length) toast(`옮기지 못했습니다 — ${fails.slice(0, 3).join(', ')}${fails.length > 3 ? ' …' : ''}`, { kind: 'warn', ms: 8000 });
+      await load({ quiet: true });
+    }
+    // 목록 전체 = PC 파일을 지금 자리에 올리기(쓰기 권한이 있을 때)
+    function wrapDragOver(e) {
+      if (dragging || !hasFiles(e) || !can('write') || uploading.value) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; fileDrop.value = !dropKey.value;
+    }
+    function wrapDragLeave(e) { if (!e.currentTarget.contains(e.relatedTarget)) fileDrop.value = false; }
+    async function wrapDrop(e) {
+      if (dragging || !hasFiles(e) || !can('write')) return;
+      e.preventDefault(); fileDrop.value = false;
+      await uploadFiles([...(e.dataTransfer.files || [])]);
+    }
+    function open(d) { emit('open', d); }
+    function openLink(event, doc) {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      open(doc);
+    }
+    function logout() { emit('logout'); }
+    async function beginNewDocument() {
+      if (!loaded.value) await load();
+      if (!can('write')) { toast('현재 위치에 새 문서를 만들 권한이 없습니다.', { kind: 'warn' }); return; }
+      showDocuments();
+      dlg.value = newDocDlg();
+    }
+    expose({ beginNewDocument, showDocuments, isShowingDocuments: computed(() => section.value === 'library'), refresh: () => load({ quiet: true }) });
     // 다른 사람이 올리거나 고친 문서가 보이게: 창으로 돌아올 때(focus·다시 보임)와 창이 보이는 동안 30초마다 다시 읽는다
     const visible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
     const onFocus = () => load({ quiet: true });
@@ -487,9 +926,10 @@ const DocList = {
       const st = conn.value; const a = st?.automatic;
       if (!a) return '';
       if (st.apiOnly) return a.available ? '● 연결됨' : '○ 연결 대기';
+      if (a.method === 'mcp-events') return a.available ? '● 관리자 ChatGPT가 처리' : '○ 관리자 ChatGPT 연결 대기';
       if (a.method === 'channel') { const p = st.channels?.primary; return `● ${agentEnvName(p?.agent, p?.client) || '연결된 AI'}`; }
       if (a.method === 'personal') { const n = personalEnvName({ ...st.personalAi, active: true }); return `● ${n && n !== '내 AI 키' ? `${n} (내 키)` : '내 AI 키'}`; }
-      if (a.available) return '● AI';
+      if (a.available) return '● 자동 처리';   // 2026-12-07: 뜻 없던 '● AI' 대신 — 새 요청을 AI가 자동으로 처리한다(connTip 에 자세히)
       return '○ 연결 안 됨 · 기본은 내 PC의 Codex·Claude Code';
     });
     const connTip = computed(() => { const st = conn.value; const a = st?.automatic; if (!a) return ''; return a.method == null && !st.apiOnly ? NO_AI_TIP : a.message || ''; });
@@ -504,9 +944,13 @@ const DocList = {
     return {
       lib, loaded, cur, query, dlg, section, showDocuments, sideW, saveSideW, SIDE_W: LIB_SIDE_W, selectedDoc, me, soloTip, config: state.config, urls, portless: !!window.hwpxDesktopEnvironment?.portless, personalLine, keyLine, WAY_TIPS, connSummary, connTip, onConnToggle, crumbList, subfolders, shownDocs, curAccess, placeNote,
       sort, sortField, sortArrow, sortBy, ariaSort, SORTS,
-      go, goLibrary, can, has, badge, placeOf, locOfDoc, parentOf, folderLoc, folderTarget, docTarget, upload, uploading, saveName, nameDlg, canRename, removeFolder, remove, open, logout, load, driveImported,
+      go, goLibrary, can, has, badge, placeOf, locOfDoc, parentOf, folderLoc, folderTarget, docTarget, upload, uploading, pdfAccept, hwpOpen: computed(() => hwpAllowed(state)), saveName, nameDlg, canRename, removeFolder, remove, open, openLink, logout, load, driveImported,
       localChanged, linkTip, reviewTip, unlinkFolder, localTip, localLabel,
-      fmt, fmtShort, roleLabel, verText, verTip, ICON, openMotionStudio,
+      rowKeys, isPicked, pickedItems, movableItems, deletableItems, allPicked, somePicked, pickAll, clearPicked, rowClick, checkClick, onListKey, removePicked, movePicked, deleting, skipTip, canMove, folderItem, docItem,
+      dropKey, fileDrop, dragStart, dragEnd, dragOver, dragLeave, dropOn, wrapDragOver, wrapDragLeave, wrapDrop,
+      ctx, ctxEl, uploadInput, onRowMenu, onWrapMenu, ctxRun, ctxKey, folderUpdated, folderTip,
+      fmt, fmtShort, roleLabel, verText, verTip, ICON, officeAccept,
+      officeNow, uploadKindsText, newKinds, newDocDlg, createDoc, fileIcon, docKind,
     };
   },
 };
@@ -527,7 +971,7 @@ const QuickReply = {
   props: { model: Object },
   emits: ['close'],
   template: `<FloatWin :anchor="model.anchor" :width="360" :title="title" cls="popover quickreply" @close="$emit('close')">
-    <div class="cmp-target" v-if="model.quote"><span class="ref" v-if="model.ref">{{ model.ref }}</span> <span class="quote">「{{ clip(model.quote, 70) }}」</span></div>
+    <div class="cmp-target" v-if="model.quote"><span class="ref" v-if="model.ref" :title="d?.placeWords ? d.placeWords(model.ref) : model.ref">{{ refName(d, model.ref) }}</span> <span class="quote">「{{ clip(model.quote, 70) }}」</span></div>
     <MemoEditor v-model="text" :placeholder="placeholder" :ok-label="okLabel" :ask-label="askLabel" :ask-tip="ASK_AI_TIP" :busy="busy" :rows="3" @save="save" @ask="ask" @cancel="$emit('close')"/>
   </FloatWin>`,
   setup(props, { emit }) {
@@ -571,96 +1015,140 @@ const QuickReply = {
         return general(t);
       }
     }
-    return { title, placeholder, okLabel, askLabel, ASK_AI_TIP, busy, text, save, ask, clip };
+    return { d, refName, title, placeholder, okLabel, askLabel, ASK_AI_TIP, busy, text, save, ask, clip };
   },
 };
 
 const DocView = {
-  props: ['id'],
-  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm },
-  template: `<div class="docview v3" :class="{ 'view-simple': s.view !== 'detail', 'view-detail': s.view === 'detail', 'doc-live': realtime, stacked, 'panel-min': stacked && panel.min, 'panel-folded': folded, 'panel-peek': folded && !!peek, 'fold-hint': foldHint, resizing }" :style="panelVars" data-view="v3" :data-mode="ed?.mode || ''">
-    <div class="topbar v3bar">
-      <a href="#/" class="back" title="문서 목록" @click.prevent="goBack">←<span class="back-text"> 목록</span></a>
-      <input v-if="titleEdit !== null" ref="titleInp" class="title title-edit" data-testid="doc-title-input" v-model="titleEdit" maxlength="100" aria-label="문서 이름"
-        @keydown.enter.prevent="saveTitle" @keydown.esc.prevent="titleEdit = null" @blur="saveTitle"/>
-      <span v-else-if="canRename" class="title title-click" role="button" tabindex="0" data-testid="doc-title" :title="'눌러서 이름 바꾸기' + (s.info?.fileName ? ' · ' + s.info.fileName : '')"
-        @click="editTitle" @keydown.enter.prevent="editTitle">{{ s.info?.title }}</span>
-      <span v-else class="title" data-testid="doc-title" :title="s.info?.fileName">{{ s.info?.title }}</span>
-      <button class="pill ver" v-if="verLabel" data-testid="version-pill" :title="verTitle" @click="s.tab = 'history'">{{ verLabel }}</button>
-      <span class="pill pcpill" v-if="s.info?.local" :class="'st-' + s.info.local.state" :title="localTip(s.info.local)" data-testid="pc-pill">{{ localLabel(s.info.local) }}</span>
-      <button v-for="copy in recoveryFiles" :key="copy.key" type="button" class="pill" :title="copy.message"
-        @click="d.download(d.base+'/departure-saves/'+copy.key+'/file', (s.info?.title || '문서')+'_접수본.hwpx')">저장 접수본 복구 · {{ new Date(copy.time).toLocaleTimeString('ko-KR') }}</button>
-      <button v-if="liveToggle" type="button" class="office-live-switch" :class="{ on: liveOn }" role="switch" :aria-checked="liveOn ? 'true' : 'false'"
-        aria-label="실시간 저장" data-testid="live-save-toggle" :title="liveSwitchTip" @click="toggleLiveSave"><span class="office-live-track" aria-hidden="true"><span class="office-live-knob"></span></span></button>
-      <span class="draftchip" :class="chip.cls" :title="chip.tip" data-testid="draft-chip"><span class="dot" aria-hidden="true"></span><span class="chip-text">{{ chip.text }}</span>
-        <button v-if="chip.retry" class="linkbtn" data-testid="chip-retry" :title="chip.reopen || (s.draft.stale && !liveMode) ? '서버의 지금 문서를 다시 엽니다(여기서 친 저장 안 된 글은 버림)' : '다시 저장합니다'" @click="retrySave">{{ chip.reopen || (s.draft.stale && !liveMode) ? '다시 열기' : '다시' }}</button>
-        <button v-if="chip.keep" class="linkbtn" data-testid="chip-keep" title="서버의 내 수정본을 이 창의 글로 덮어씁니다" @click="keepMine">이 글로 저장</button>
-        <button v-if="chip.carry" class="linkbtn" data-testid="chip-carry" :disabled="carrying" title="서버의 지금 수정본을 열고 이 창에서 고친 문단을 그 위에 다시 넣습니다" @click="carryMine">내 글 옮기기</button></span>
-      <template v-if="!liveDoc">
-        <span class="behindchip" v-if="behind" data-testid="behind-chip" :title="behindTip"><span class="bc-text">새 버전 있음 →</span>
-          <button class="small" :disabled="rebasing" title="내 수정본을 공유 문서의 새 버전 위로 옮깁니다(겹치는 곳은 내 글을 남김)" @click="rebase"><span v-if="rebasing" class="spin dark"></span><span class="bc-full">최신으로 맞추기</span><span class="bc-short">최신으로</span></button></span>
-        <span class="warnchip" v-if="s.draft.unsupported?.length" :title="unsupportedTip">반영 불가 {{ s.draft.unsupported.length }}건</span>
-        <button v-if="s.myCr?.status==='draft'" class="primary small" data-testid="submit-cr" @click="openSubmit">검토 요청</button>
-        <button v-else-if="s.myCr?.status==='open'" class="crchip" data-testid="cr-chip" :title="crChipTip" @click="openCr(s.myCr.cid)"><span class="cc-text"><span class="cc-head">{{ crChipHead }}</span><span class="cc-rest">{{ crChip.slice(crChipHead.length) }}</span></span></button>
-      </template>
-      <span class="spacer"></span>
-      <div class="whobox" tabindex="0" aria-label="접속자" data-testid="presence">
-        <span class="who" v-for="u in present" :key="u.name" :style="{ background: u.color }" :class="{ me: u.me }" :title="u.me ? u.name + '(나' + (myRole ? ' · ' + myRole : '') + ')' : u.name">{{ u.name.slice(0, 1) }}<i v-if="u.editing" class="typing" aria-hidden="true"></i></span>
-        <div class="whopop" role="tooltip">
-          <div class="wp-h">누가 어디를 고치는 중</div>
-          <div class="wp-row" v-for="u in people" :key="u.name">
-            <span class="wp-dot" :style="{ background: u.color }"></span><b>{{ u.name }}</b><span class="muted wp-me" v-if="u.me">(나{{ myRole ? ' · ' + myRole : '' }})</span><span class="muted" v-else-if="!u.present">(접속 안 함)</span>
-            <div class="wp-what" v-if="u.editing"><span class="ref" @click="go(u.editing)">● {{ u.editing }}</span> 입력 중 <span class="muted">「{{ clip(d.textOf(u.editing), 24) }}」</span></div>
-            <div class="wp-what" v-for="c in u.crs" :key="c.cid"><a href="#" class="wp-link" @click.prevent="openCr(c.cid)">✎ 변경 요청 #{{ c.cid }}</a> {{ c.status === 'open' ? '검토 중' : '수정 중' }} · {{ c.hunkCount ?? (c.hunks || []).length }}문단</div>
-            <div class="wp-what muted" v-if="!u.editing && !u.crs.length">고치는 곳 없음</div>
+  props: { id: String, active: Boolean },
+  emits: ['state', 'unavailable', 'restore'],
+  components: { FloatWin, Composer, EditPopover, QuickReply, ReviewRail, SettingsDialog, InlineConfirm, MotionPicker, AgencyMacroMenu, NewDocStyleDialog, FormatBundleStrip },
+  template: `<div ref="rootEl" class="docview v3" :class="{ 'view-simple': s.view !== 'detail', 'view-detail': s.view === 'detail', 'doc-live': realtime, stacked, 'panel-min': stacked && panel.min, 'panel-folded': folded, 'panel-peek': folded && !!peek, 'fold-hint': foldHint, resizing }" :style="panelVars" data-view="v3" :data-mode="ed?.mode || ''">
+    <Teleport v-if="active && canRename && titleEdit !== null" :to="titleSlot">
+      <input ref="titleInp" class="office-tab-title-input" data-testid="doc-title-input" aria-label="문서 제목"
+        title="Enter로 저장 · Esc로 취소" v-model="titleEdit" maxlength="100" :readonly="titleBusy"
+        @keydown.stop="onTitleKey" @blur="saveTitle(false)"/>
+    </Teleport>
+    <Teleport to="#office-document-controls">
+      <div v-if="active" ref="moreEl" class="office-document-tools" :data-doc-id="s.id" @keydown.esc.stop.prevent="closeMore(true)" @focusout="onMoreFocusOut">
+        <button v-if="liveToggle" type="button" class="office-live-switch" :class="{ on: liveOn }" role="switch" :aria-checked="liveOn ? 'true' : 'false'"
+          aria-label="실시간 저장" data-testid="live-save-toggle" :title="liveSwitchTip" @click="toggleLiveSave">
+          <span class="office-live-track" aria-hidden="true"><span class="office-live-knob"></span></span>
+        </button>
+        <button ref="statusTrigger" type="button" class="office-save-status" :class="[compactStatus.cls, compactStatus.extra, { 'with-switch': liveToggle }]" data-testid="draft-chip"
+          :aria-expanded="moreOpen === 'status'" aria-controls="office-save-details" :aria-label="'저장 상태: ' + compactStatus.label"
+          :title="[chip.text, chip.tip].filter(Boolean).join(' · ')" @click="toggleMore('status')">
+          <span v-if="!liveToggle || !['saved', 'paused'].includes(compactStatus.cls)" class="office-status-mark" aria-hidden="true">{{ compactStatus.mark }}</span><span class="office-status-caption toolbar-label">{{ compactStatus.label }}</span>
+        </button>
+        <button type="button" class="office-direct-export" data-testid="save-hangul" :disabled="saving || !s.info" :title="saveTip" @click="saveHangul">
+          <span v-if="saving" class="spin dark" aria-hidden="true"></span><span v-else aria-hidden="true">↓</span><span class="toolbar-label">한글로 저장</span>
+        </button>
+        <button v-if="s.canConfigure" ref="optionsTrigger" type="button" class="office-document-options" data-testid="doc-settings"
+          aria-label="문서 옵션" aria-haspopup="dialog" :aria-expanded="s.settingsOpen" title="문서 옵션 열기" @click="openOptions">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 7h8m6 0h4M3 17h3m6 0h9"/><circle cx="14" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg><span class="office-work-label toolbar-label">문서 옵션</span>
+        </button>
+        <button ref="actionTrigger" type="button" class="office-document-menu" data-testid="bar-more-toggle" aria-label="문서 작업" title="문서 작업"
+          :aria-expanded="moreOpen === 'actions'" aria-controls="office-document-actions" @click="toggleMore('actions')">
+          <span class="ic" aria-hidden="true" v-html="ICON.more"></span><span class="office-work-label toolbar-label">문서 작업</span>
+        </button>
+        <section v-if="moreOpen === 'status'" id="office-save-details" ref="popoverEl" class="office-popover" aria-labelledby="office-save-heading" tabindex="-1" data-testid="office-save-details">
+          <h2 id="office-save-heading">저장 상태</h2>
+          <div class="office-save-summary">
+            <b>{{ chip.text }}</b>
+            <p v-if="chip.tip">{{ chip.tip }}</p>
+            <span v-if="s.info?.local" data-testid="pc-pill" :title="localTip(s.info.local)">{{ localLabel(s.info.local) }}</span>
+            <button v-if="verLabel" type="button" data-testid="version-pill" :title="verTitle" @click="s.tab = 'history'; closeMore(true)">{{ verLabel }} · 버전 이력</button>
           </div>
-          <div class="muted" v-if="!people.length">접속자가 없습니다</div>
-        </div>
-      </div>
-      <button class="agentpill" :class="{ on: !!env.connected }" data-testid="agent-pill" :aria-label="agentLabel" :title="agentTip" @click="openAgentHelp"><span class="ap-full">{{ agentLabel }}</span><span class="ap-short" aria-hidden="true">{{ env.connected ? '● AI' : '○ AI' }}</span></button>
-      <a v-if="stateMeTutorial" class="btnlike small tourbtn tutorial-nav" href="#/tutorial" data-testid="tutorial-doc-nav">튜토리얼</a>
-      <span v-if="s.info?.tutorialSession" class="tutorial-temp-label">임시 연습 문서</span>
-      <button v-if="tourOn && tourPaused" class="small tourbtn" data-testid="tour-open" @click="openTour">튜토리얼 계속하기</button>
-      <button v-if="s.info?.tutorialSession" class="small primary" data-testid="tutorial-complete" :disabled="tutorialSaving" @click="completeTutorial">{{ tutorialSaving ? '저장 중…' : '완료하고 문서함에 저장' }}</button>
-      <button v-if="s.info?.tutorialCompletedAt && nextCourse" class="small" data-testid="tutorial-next-course" :disabled="tutorialSaving" @click="startNextTutorial">다음 튜토리얼로 가기</button>
-      <button class="small savebtn" data-testid="save-hangul" :disabled="saving" :title="saveTip" @click="saveHangul"><span v-if="saving" class="spin dark"></span>한글로 저장</button>
-      <div class="barmore" :class="{ open: moreOpen }" ref="moreEl" data-testid="bar-more">
-        <button class="more-btn" data-testid="bar-more-toggle" aria-haspopup="true" :aria-expanded="moreOpen" aria-label="메뉴 더 보기" title="메뉴 더 보기" @click="moreOpen = !moreOpen">⋯</button>
-        <div class="more-items" @click="onMoreClick">
-          <button class="small more-save" data-testid="more-save-hangul" :disabled="saving" :title="saveTip" @click="saveHangul"><span v-if="saving" class="spin dark"></span>한글로 저장</button>
-          <button class="small more-tools" role="menuitemcheckbox" :aria-checked="tools" :disabled="!ed?.ready" data-testid="toggle-editor-tools" title="편집기 메뉴·도구 막대 보이기(휴대전화 폭에서는 기본으로 숨겨 문서를 넓게 봅니다)" @click="toggleTools"><span class="chk">{{ tools ? '✓' : '' }}</span>편집 도구 막대</button>
-          <button v-if="mobileEnvironment" class="small" :disabled="!ed?.ready" data-testid="mobile-options" @click="openMobileOptions">모바일 옵션</button>
-          <button v-if="s.canConfigure" class="small icon-text docset" data-testid="doc-settings" title="문서 설정 — 편집 방식·수정 권한·한글로 저장·AI 작업 메모" @click="s.settingsOpen = true">⚙ 문서 설정</button>
-          <button v-if="isAdmin" class="small admin-nav" data-testid="admin-doc" @click="showAdmin">관리자</button>
-          <a class="btnlike help-link" href="/help.html#review" data-testid="help-doc" title="프로그램 안에서 사용 설명서 열기">사용 설명서</a>
-          <details class="doc-view-options" data-testid="document-view-options" @toggle="readDocumentView" @keydown.esc.prevent="$event.currentTarget.open = false">
-            <summary>보기</summary>
-            <div class="doc-view-menu" role="menu" aria-label="문서 보기">
-              <button role="menuitemcheckbox" :aria-checked="documentView.paragraph" :disabled="!ed?.ready" data-testid="show-paragraph-marks" @click="toggleDocumentView('view:para-mark')"><span>{{ documentView.paragraph ? '✓' : '' }}</span>문단 부호 보기<kbd>Ctrl+G,T</kbd></button>
-              <button role="menuitemcheckbox" :aria-checked="documentView.controls" :disabled="!ed?.ready" data-testid="show-control-codes" @click="toggleDocumentView('view:ctrl-mark')"><span>{{ documentView.controls ? '✓' : '' }}</span>조판 부호 보기<kbd>Ctrl+G,C</kbd></button>
-              <div class="dvm-sep" role="separator"></div>
-              <button role="menuitemcheckbox" :aria-checked="memosOn" data-testid="show-memos" title="메모·AI 작업·제안을 문서 옆 여백에 띄웁니다(끄면 AI 작업 창의 메모 탭에서 봄)" @click="toggleMemos"><span>{{ memosOn ? '✓' : '' }}</span>문서 옆 메모 보기</button>
-              <button role="menuitem" data-testid="memo-pos-reset" :disabled="!movedMemos" title="끌어 옮긴 메모를 모두 쪽 옆 제자리로" @click="resetMemoPos"><span></span>메모 제자리로</button>
+          <div v-if="liveToggle" class="office-popover-actions" data-testid="live-save-row">
+            <button type="button" data-testid="live-save-toggle-menu" :aria-pressed="liveOn ? 'true' : 'false'" :title="liveSwitchTip" @click="toggleLiveSave">{{ liveOn ? '실시간 저장 끄기' : '실시간 저장 켜기' }}</button>
+          </div>
+          <div v-if="chip.retry || chip.keep || chip.carry" class="office-popover-actions">
+            <button v-if="chip.retry" type="button" data-testid="chip-retry" :title="chip.reopen || (s.draft.stale && !liveMode) ? '서버의 지금 문서를 다시 엽니다(여기서 친 저장 안 된 글은 버림)' : '다시 저장합니다'" @click="retrySave">{{ chip.reopen || (s.draft.stale && !liveMode) ? '다시 열기' : '저장 재시도' }}</button>
+            <button v-if="chip.keep" type="button" data-testid="chip-keep" title="서버의 내 수정본을 이 창의 글로 덮어씁니다" @click="keepMine">이 글로 저장</button>
+            <button v-if="chip.carry" type="button" data-testid="chip-carry" :disabled="carrying" title="서버의 지금 수정본 위에 이 창에서 고친 문단을 넣습니다" @click="carryMine">내 글 옮기기</button>
+          </div>
+          <div v-if="!liveDoc && behind" class="office-popover-group" data-testid="behind-chip" :title="behindTip">
+            <b>새 버전 있음</b><button type="button" :disabled="rebasing" @click="rebase"><span v-if="rebasing" class="spin dark"></span>최신으로 맞추기</button>
+          </div>
+          <p v-if="!liveDoc && s.draft.unsupported?.length" class="office-warn" :title="unsupportedTip">반영 불가 {{ s.draft.unsupported.length }}건</p>
+          <div v-if="recoveryFiles.length" class="office-popover-group" aria-label="저장 접수본">
+            <button v-for="copy in recoveryFiles" :key="copy.key" type="button" :title="copy.message"
+              @click="d.download(d.base+'/departure-saves/'+copy.key+'/file', (s.info?.title || '문서')+'_접수본.hwpx')">저장 접수본 복구 · {{ new Date(copy.time).toLocaleTimeString('ko-KR') }}</button>
+          </div>
+        </section>
+        <section v-else-if="moreOpen === 'macros'" id="agency-macros" ref="popoverEl" class="office-popover agency-ribbon-popover" :style="macroPlace" data-testid="agency-macros" aria-labelledby="agency-macro-title" tabindex="-1">
+          <AgencyMacroMenu :automation="documentAutomation" :writable="!!ed?.ready && !s.readOnly" @learn="learnMacro" @learn-skill="learnAgencySkill" @applied="closeMore()"/>
+        </section>
+        <section v-else-if="moreOpen === 'actions'" id="office-document-actions" ref="popoverEl" class="office-popover" aria-labelledby="office-work-heading" tabindex="-1" data-testid="office-document-actions">
+          <h2 id="office-work-heading">문서 작업</h2>
+          <div class="office-popover-group">
+            <button type="button" class="office-dup-save" data-testid="more-save-hangul" :disabled="saving || !s.info" :title="saveTip" @click="saveHangul(); closeMore(true)">
+              <span v-if="saving" class="spin dark" aria-hidden="true"></span>한글로 저장</button>
+            <button v-if="canRename" type="button" data-testid="office-rename-document" @click="editTitle">문서 이름 바꾸기</button>
+            <button v-if="s.canConfigure" type="button" class="office-dup-options" data-testid="more-doc-settings" aria-haspopup="dialog" @click="openOptions">문서 옵션</button>
+            <button v-if="newDocStyleOn() && s.info" type="button" data-testid="more-new-doc-style" aria-haspopup="dialog" title="이 문서의 스타일 목록을 새 문서의 기본으로 씁니다" @click="closeMore(); ndsOpen = true">새 문서 기본 스타일</button>
+          </div>
+          <div class="office-popover-group" data-testid="document-view-options" aria-labelledby="office-view-heading">
+            <h3 id="office-view-heading">보기</h3>
+            <button type="button" :aria-pressed="tools" :disabled="!ed?.ready" data-testid="toggle-editor-tools" @click="toggleTools">편집 메뉴 및 서식 막대</button>
+            <button v-if="mobileEnvironment" type="button" :disabled="!ed?.ready" data-testid="mobile-options" title="편집기 환경 설정 — 모바일 터치 민감도·글꼴·파일" @click="closeMore(); openMobileOptions()">편집기 환경 설정</button>
+            <button type="button" :aria-pressed="documentView.paragraph" :disabled="!ed?.ready" data-testid="show-paragraph-marks" @click="toggleDocumentView('view:para-mark')">문단 부호 보기<kbd>Ctrl+G,T</kbd></button>
+            <button type="button" :aria-pressed="documentView.controls" :disabled="!ed?.ready" data-testid="show-control-codes" @click="toggleDocumentView('view:ctrl-mark')">조판 부호 보기<kbd>Ctrl+G,C</kbd></button>
+            <button type="button" :aria-pressed="memosOn" data-testid="show-memos" @click="toggleMemos">문서 옆 메모 보기</button>
+            <button type="button" :disabled="!movedMemos" data-testid="memo-pos-reset" @click="resetMemoPos">메모 제자리로</button>
+            <div class="office-view-mode-row">
+              <span id="office-view-mode-label" class="office-view-mode-label" title="AI 작업 카드와 문서 옆 메모를 간단히(요약) 또는 자세히(제안 내용까지) 보입니다">검토 표시</span>
+              <div class="office-view-modes" role="group" aria-labelledby="office-view-mode-label" data-testid="view-toggle">
+                <button v-for="v in ['simple', 'detail']" :key="v" type="button" :data-view="v" :aria-pressed="s.view === v" @click="d.setView(v)">{{ VIEW_LABEL[v] }}</button>
+              </div>
             </div>
-          </details>
-          <div class="viewseg" role="group" aria-label="보기" data-testid="view-toggle" title="보기: 간단히(남의 AI 작업은 한 줄 요약 · 필요한 탭만) / 자세히(모든 제안·변경 요청·변경 추적)">
-            <button v-for="v in ['simple', 'detail']" :key="v" class="seg" :class="{ on: s.view === v }" :data-view="v" :aria-pressed="s.view === v" @click="d.setView(v)">{{ VIEW_LABEL[v] }}</button>
           </div>
-        </div>
+          <div class="office-popover-group" aria-labelledby="office-review-heading">
+            <h3 id="office-review-heading">검토와 공동 작업</h3>
+            <template v-if="!liveDoc">
+              <button v-if="s.myCr?.status==='draft'" type="button" data-testid="submit-cr" @click="closeMore(); openSubmit()">검토 요청</button>
+              <button v-else-if="s.myCr?.status==='open'" type="button" data-testid="cr-chip" :title="crChipTip" @click="openCr(s.myCr.cid); closeMore(true)">{{ crChip }}</button>
+            </template>
+            <div v-if="leftover" class="office-leftover" data-testid="leftover-banner">
+              <b>남은 내 수정본 · 변경 요청 #{{ leftover.cid }} · {{ leftover.n }}문단</b>
+              <div v-if="!loConfirm" class="office-popover-actions">
+                <button type="button" data-testid="leftover-merge" :disabled="loBusy || !s.canEdit" @click="mergeLeftover">반영</button>
+                <button type="button" data-testid="leftover-close" :disabled="loBusy" @click="loConfirm = true">닫기</button>
+              </div>
+              <InlineConfirm v-else :message="loMsg" ok-label="닫기" danger :busy="loBusy" @ok="closeLeftover" @cancel="loConfirm = false"/>
+            </div>
+            <details class="office-participants" data-testid="presence">
+              <summary>접속자 {{ present.length }}명</summary>
+              <div class="wp-row" v-for="u in people" :key="u.name">
+                <span class="wp-dot" :style="{ background: u.color }"></span><b>{{ u.name }}</b><span class="muted wp-me" v-if="u.me">(나{{ myRole ? ' · ' + myRole : '' }})</span><span class="muted" v-else-if="!u.present">(접속 안 함)</span>
+                <div class="wp-what" v-if="u.editing"><button type="button" class="office-link" @click="go(u.editing); closeMore()">{{ u.editing }}</button> 입력 중 <span class="muted">「{{ clip(d.textOf(u.editing), 24) }}」</span></div>
+                <div class="wp-what" v-for="c in u.crs" :key="c.cid"><button type="button" class="office-link" @click="openCr(c.cid); closeMore(true)">변경 요청 #{{ c.cid }}</button> {{ c.status === 'open' ? '검토 중' : '수정 중' }} · {{ c.hunkCount ?? (c.hunks || []).length }}문단</div>
+                <div class="wp-what muted" v-if="!u.editing && !u.crs.length">고치는 곳 없음</div>
+              </div>
+              <p class="muted" v-if="!people.length">접속자가 없습니다</p>
+            </details>
+            <button v-if="!browserPersonal" type="button" data-testid="agent-pill" :title="agentTip" @click="openDocumentHelp(agentHelpHash)">AI 연결 <span class="office-item-value">{{ agentLabel }}</span></button>
+          </div>
+          <div class="office-popover-group">
+            <button v-if="isAdmin && !browserPersonal" type="button" data-testid="admin-doc" @click="closeMore(); showAdmin()">관리자 설정</button>
+            <button type="button" data-testid="help-doc" @click="openDocumentHelp('#review')">사용 설명서</button>
+            <a v-if="stateMeTutorial" href="#/tutorial" data-testid="tutorial-doc-nav">튜토리얼</a>
+            <span v-if="s.info?.tutorialSession" class="tutorial-temp-label">임시 연습 문서</span>
+            <button v-if="tourOn && tourPaused" type="button" data-testid="tour-open" @click="closeMore(); openTour()">튜토리얼 계속하기</button>
+            <button v-if="s.info?.tutorialSession" type="button" data-testid="tutorial-complete" :disabled="tutorialSaving" @click="completeTutorial">{{ tutorialSaving ? '저장 중…' : '완료하고 문서함에 저장' }}</button>
+            <button v-if="s.info?.tutorialCompletedAt && nextCourse" type="button" data-testid="tutorial-next-course" :disabled="tutorialSaving" @click="startNextTutorial">다음 튜토리얼로 가기</button>
+          </div>
+        </section>
       </div>
-    </div>
+    </Teleport>
     <div v-if="serverNotice" class="admin-server-notice" data-testid="server-restart-notice" role="status">{{ serverNotice }}</div>
     <div class="v3layout">
-      <div class="editorarea" :class="{ 'has-strip': !!leftover }">
-        <div class="leftover-strip" v-if="leftover" data-testid="leftover-banner" role="status">
-          <span class="lo-text" title="승인 방식일 때 고친 내 수정본이 아직 문서에 들어가지 않았습니다 — 반영하거나 닫으세요">남은 내 수정본 · 변경 요청 #{{ leftover.cid }} · {{ leftover.n }}문단</span>
-          <template v-if="!loConfirm">
-            <button class="small primary" data-testid="leftover-merge" :disabled="loBusy || !s.canEdit" :title="s.canEdit ? '그 수정본을 지금 공유 문서에 반영합니다(겹친 곳은 최신으로 맞춘 뒤)' : '이 문서의 수정 권한이 없습니다'" @click="mergeLeftover"><span v-if="loBusy" class="spin"></span>반영</button>
-            <button class="small" data-testid="leftover-close" :disabled="loBusy" title="그 변경 요청을 닫습니다(변경 요청 탭에서 다시 열 수 있음)" @click="loConfirm = true">닫기</button>
-          </template>
-          <InlineConfirm v-else :message="loMsg" ok-label="닫기" danger :busy="loBusy" @ok="closeLeftover" @cancel="loConfirm = false"/>
-        </div>
+      <div class="editorarea">
         <div class="editorhost" ref="editorEl"></div>
+        <!-- [hwpx-cowork] 2026-12-15 휴대폰·태블릿: '편집 메뉴 및 서식 막대'를 꺼 두면(PC 에서 끈 것 포함) 메뉴 줄이 통째로 사라져
+             다시 켤 길이 [문서 작업] 안쪽뿐이었다 — 편집기 위에 늘 보이는 펼치기 단추를 둔다(사용자 지시 12-15) -->
+        <button v-if="mobileEnvironment && !tools && ed?.ready" type="button" class="editor-tools-restore" data-testid="restore-editor-tools"
+          aria-label="편집 메뉴 및 서식 막대 보이기" title="편집 메뉴 및 서식 막대 보이기" @click="tools = true"><span aria-hidden="true">☰</span>메뉴 펼치기</button>
         <div class="railover" v-if="railOver" data-testid="rail" :style="overStyle"><ReviewRail :col="over?.col || null"/></div>
         <div class="loadingpane muted" v-if="!ed?.ready && !ed?.previewReady && !ed?.error && !ed?.notice"><span class="spin dark"></span> {{ ed?.loading === false ? '' : '편집기를 불러오는 중…' }}</div>
         <div class="document-preview-progress" v-if="ed?.previewReady && ed?.loading && !ed?.error" role="status" aria-live="polite" data-testid="document-preview-progress"><span class="spin dark"></span><span>{{ ed.previewPageCount ? ed.previewPageCount + '쪽 · 편집 준비 중…' : '첫 ' + ed.previewPages + '쪽 미리보기 · 나머지 쪽 계산 중…' }}</span></div>
@@ -679,6 +1167,7 @@ const DocView = {
           :aria-valuenow="stacked ? Math.round((panel.min ? 0 : panel.h) * 100) : panel.w" :title="splitTip"
           @pointerdown="startResize" @dblclick="resetPanel" @keydown="keyResize"><span class="grip" aria-hidden="true"></span></div>
         <div class="tabs" role="tablist"><button v-for="t in tabs" :key="t.id" role="tab" :data-tab="t.id" :aria-selected="curTab===t.id" :class="{active: curTab===t.id}" @click="pickTab(t.id)">{{ t.label }}<template v-if="t.glance?.length"><span v-for="g in t.glance" :key="g.ph" class="cnt" :class="'ph-' + g.ph" :data-ph="g.ph" :title="g.tip">{{ g.n }}</span></template><span v-else-if="t.count" class="cnt">{{ t.count }}</span></button></div>
+        <FormatBundleStrip/>
         <div class="tabbody">
           <template v-for="t in tabs" :key="t.id"><component :is="t.comp" v-if="curTab===t.id"/></template>
         </div>
@@ -688,29 +1177,77 @@ const DocView = {
       <Composer :model="s.composer" @close="d.closeWindow('composer')"/></FloatWin>
     <EditPopover v-if="s.popover" :key="s.popover.key" :model="s.popover" @close="d.closeWindow('popover')"/>
     <QuickReply v-if="s.reply" :key="s.reply.key" :model="s.reply" @close="d.closeWindow('reply')"/>
-    <SettingsDialog v-if="s.settingsOpen" @close="s.settingsOpen = false"/>
+    <SettingsDialog v-if="s.settingsOpen" :browser-personal="browserPersonal" @close="closeOptions"/>
+    <NewDocStyleDialog v-if="ndsOpen && active" :doc-id="id" :doc-title="s.info?.title" @close="ndsOpen = false"/>
   </div>`,
-  setup(props) {
-    const d = createDocStore(props.id); provide('doc', d); const s = d.s;
-    // 상단 문서 이름: 눌러서 그 자리에서 바꾼다(Enter·칸 밖 = 저장, Esc = 취소). 권한 = 수정 또는 설정(서버 renameDocument)
+  setup(props, { emit }) {
+    const d = createDocStore(props.id, { onUnavailable: reason => emit('unavailable', props.id, reason) });
+    const s = d.s;
+    const rootEl = ref(null);
+    const active = computed(() => props.active);
+    const overlay = '#' + overlayId(props.id);
+    provide('doc', d);
+    // [hwpx-cowork] 2026-12-07 기관 서식 지정(패널·문서 옵션)이 역할 스타일을 편집기 문서에 넣는다(agency-macro-menu.js addAgencyStyles)
+    provide('documentAutomation', () => documentAutomation());
+    provide('officeDocument', { active, overlay });
+
+    const aiGlance = computed(() => requestGlance(d, s.requests));
+    const aiPhase = computed(() => {
+      if (s.sending) return 'run';
+      const phases = s.requests
+        .filter(request => request.status === 'pending' || request.status === 'working')
+        .map(request => requestPhase(d, request));
+      if (phases.includes('run')) return 'run';
+      if (phases.includes('wait')) return 'wait';
+      return phases.includes('late') ? 'late' : '';
+    });
+
     const canRename = computed(() => !!s.info && (!!s.canEdit || !!s.canConfigure));
-    const titleEdit = ref(null); const titleInp = ref(null); let titleBusy = false;
+    const titleEdit = ref(null); const titleInp = ref(null); const titleBusy = ref(false);
+    const titleSlot = '#' + tabId(props.id) + '-rename';
+    let originalTitle = ''; let pendingRename = null;
+    watch(() => [s.info?.title, s.draft.dirty, s.draft.saving, s.draft.error || s.draft.stale, canRename.value, aiPhase.value],
+      ([title, dirty, saving, failed, allowed, aiPhase]) => {
+        if (!allowed) titleEdit.value = null;
+        emit('state', props.id, { ...(title ? { title } : {}), dirty, saving, failed: !!failed, canRename: allowed, aiPhase });
+      }, { immediate: true });
+
     function editTitle() {
-      if (!canRename.value) return;
-      titleEdit.value = s.info?.title || '';
+      if (!props.active || !canRename.value || titleBusy.value) return;
+      closeMore();
+      if (titleEdit.value === null) {
+        originalTitle = s.info.title;
+        titleEdit.value = originalTitle;
+      }
       nextTick(() => { titleInp.value?.focus(); titleInp.value?.select(); });
     }
-    async function saveTitle() {
-      if (titleEdit.value === null || titleBusy) return;
+    function finishTitle(restoreFocus) {
+      const focusTab = restoreFocus && document.activeElement === titleInp.value;
+      titleEdit.value = null;
+      if (focusTab) nextTick(() => { if (props.active) document.getElementById(tabId(props.id))?.focus({ preventScroll: true }); });
+    }
+    function onTitleKey(event) {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') { event.preventDefault(); void saveTitle(true); }
+      if (event.key === 'Escape' && !titleBusy.value) { event.preventDefault(); finishTitle(true); }
+    }
+    function saveTitle(restoreFocus) {
+      if (titleEdit.value === null || pendingRename) return pendingRename;
       const name = titleEdit.value.trim();
-      if (!name || name === s.info?.title) { titleEdit.value = null; return; }
-      titleBusy = true;
-      try {
-        const out = await api(`/api/docs/${encodeURIComponent(props.id)}`, { method: 'PATCH', body: { title: name } });
-        if (s.info) s.info.title = out.title;
-        titleEdit.value = null;
-        toast('이름을 바꿨습니다');
-      } catch (e) { toastError(e, '이름을 바꾸지 못했습니다: '); nextTick(() => titleInp.value?.focus()); } finally { titleBusy = false; }
+      if (!name || name === originalTitle || name === s.info?.title || !canRename.value) {
+        finishTitle(restoreFocus);
+        return;
+      }
+      titleBusy.value = true;
+      pendingRename = api('/api/docs/' + encodeURIComponent(props.id), { method: 'PATCH', body: { title: name } })
+        .then(out => {
+          if (s.info) s.info.title = out.title;
+          finishTitle(restoreFocus);
+          toast('이름을 바꿨습니다');
+        })
+        .catch(e => { toastError(e, '이름을 바꾸지 못했습니다: '); })
+        .finally(() => { pendingRename = null; titleBusy.value = false; });
+      return pendingRename;
     }
     const automation = ref(null); const automationLoading = ref(false); const automationError = ref(false);
     provide('automation', automation);
@@ -742,35 +1279,88 @@ const DocView = {
       catch { if (!automationClosed) { automation.value = null; automationError.value = true; } }
       finally { automationLoading.value = false; }
     }
-    const refreshAutomation = () => { if (document.visibilityState !== 'hidden') loadAutomation(); };
+    const refreshAutomation = () => { if (props.active && document.visibilityState !== 'hidden') loadAutomation(); };
     const openAdmin = inject('openAdmin');
+    const prepareOfficeRestart = inject('prepareOfficeRestart');
     const isAdmin = computed(() => state.me?.role === 'admin');
     function showAdmin() {
       if (!isAdmin.value) return;
-      openAdmin({
-        prepareRestart: async () => {
-          if (s.draft.dirty || s.draft.saving) {
-            try { await Promise.race([d.saveDraftNow(), new Promise((resolve) => setTimeout(resolve, 8000))]); } catch { /* 설정 창에서 저장 상태를 안내한다 */ }
-          }
-          return !s.draft.dirty && !s.draft.saving;
-        }
-      });
+      openAdmin({ prepareRestart: prepareOfficeRestart });
     }
-    watch(() => docOf(state.route) === props.id, active => {
+    watch(active, active => {
       if (active) window.__doc = d;
       else if (window.__doc === d) delete window.__doc;
     }, { immediate: true });
     const editorEl = ref(null);
+    // [hwpx-cowork] 2026-12-04 사용자 지시 '매크로의 위치는 AI 탭': 기관 서식 패널은 편집기 리본 [AI] → [기관 서식] 단추(같은 출처 iframe 안)
+    // 바로 아래에 연다 — 위쪽 막대의 [기관 서식] 단추는 지웠다. 자리는 화면 좌표(position: fixed)로 잡고 창 안에 들게 줄인다.
+    // 2026-12-07 메뉴줄 AI 펼침 메뉴의 [기관 서식] 항목도 같은 data-cmd 를 가진다 — 자리 잡기·누름 판단은 리본 단추(#command-ribbon 안)만
+    const AGENCY_CMD = '#command-ribbon [data-cmd="ext:cowork.agency-learn"]';
+    const macroPlace = ref(null);
+    function agencyRibbonButton() {
+      try { return editorEl.value?.querySelector('iframe')?.contentDocument?.querySelector(AGENCY_CMD) || null; } catch { return null; }
+    }
+    function placeMacros() {
+      const f = editorEl.value?.querySelector('iframe'); const b = agencyRibbonButton();
+      const fr = f?.getBoundingClientRect(); const br = b?.getBoundingClientRect();
+      const W = window.innerWidth; const H = window.innerHeight; const M = 7;
+      const width = Math.min(345, W - 2 * M);
+      let top; let left;
+      if (fr && br && br.width > 0 && br.height > 0) { top = fr.top + br.bottom + 4; left = fr.left + br.left; }
+      else if (fr) { top = fr.top + 8; left = fr.right - width - M; } // 단추가 안 보일 때(리본 숨김 등) — 편집기 오른쪽 위
+      else { top = 60; left = W - width - M; }
+      left = Math.max(M, Math.min(left, W - width - M));
+      top = Math.max(M, Math.min(top, H - 160));
+      macroPlace.value = { position: 'fixed', top: top + 'px', left: left + 'px', insetInlineEnd: 'auto', insetBlockStart: top + 'px', width: width + 'px', maxHeight: Math.max(150, H - top - M) + 'px', zIndex: 40 };
+      // 조상에 transform 등이 있어 fixed 가 그 상자 기준이 되면 실제 자리와의 차이만큼 되돌린다
+      nextTick(() => {
+        const el = popoverEl.value; if (!el || moreOpen.value !== 'macros' || !macroPlace.value) return;
+        const r = el.getBoundingClientRect(); const dx = r.left - left; const dy = r.top - top;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) macroPlace.value = { ...macroPlace.value, top: (top - dy) + 'px', insetBlockStart: (top - dy) + 'px', left: (left - dx) + 'px' };
+      });
+    }
+    function onMacroResize() { if (moreOpen.value === 'macros') placeMacros(); }
+    window.addEventListener('resize', onMacroResize);
+    onBeforeUnmount(() => window.removeEventListener('resize', onMacroResize));
+    const agencyEnabled = computed(() => state.config?.features?.agencySkill === true);
+    function learnMacro() {
+      const object = selectedMacroObject(documentAutomation(), s.paragraphs);
+      const selected = object && d.byRef(object.key) && !s.draft.dirty ? d.targetForParagraph(object.key) : d.targetFromCw(s.sel);
+      const target = selected || { scope: 'document', display: '문서 전체', refs: [] };
+      if (object) { target.display = object.hint; target.whole = false; }
+      closeMore();
+      d.openComposer(target, 'instruct', { instruction: '선택한 서식을 다시 쓸 수 있는 매크로를 만들어 줘.', macroSource: object?.hint || '요청 대상 및 사용자가 지정한 예시' });
+    }
+    // 기관 서식 패널 [예시로 기관 서식 학습…] — 대화 탭에 /서식학습 을 꺼내 둔다(chat.js takeIntent)
+    function learnAgencySkill() {
+      if (!chatTabOn(d)) { toast('이 문서에서는 대화 탭을 쓸 수 없습니다', { kind: 'error' }); return; }
+      closeMore();
+      s.chatIntent = { skill: 'b:agency-learn', n: Date.now() };
+      s.tab = 'chat'; s.panelPing++;
+    }
+    // [hwpx-cowork] 2026-12-09 리본 [기관 서식] → skill 창(기관 서식 거르기)을 그 단추 바로 아래에(단추가 안 보이면 창 기본 자리). 다시 누르면 닫는다(toggle)
+    function openAgencySkills() {
+      let anchor = null;
+      try {
+        const fr = editorEl.value?.querySelector('iframe')?.getBoundingClientRect(); const br = agencyRibbonButton()?.getBoundingClientRect();
+        if (fr && br && br.width > 0 && br.height > 0) anchor = { x: Math.round(fr.left + br.left), y: Math.round(fr.top + br.bottom + 4) };
+      } catch { /* 자리 없이 */ }
+      s.chatIntent = { act: 'skills', filter: 'agency', anchor, toggle: true, n: Date.now() };
+      s.tab = 'chat'; s.panelPing++;
+    }
+    // skill 창의 기관 서식 거르기(chat.js SkillManager)가 쓰는 편집기 쪽 도구 — 매크로 실행(automation·쓰기 가능)과 [AI로 매크로 만들기…](예전 패널과 같은 길)
+    provide('agencyActions', { automation: () => documentAutomation(), writable: () => !!s.editor?.ready && !s.readOnly, learnMacro });
     const recoveryFiles = ref([]);
     const observingSaves = new Set();
+    const recoveryRequests = new AbortController();
     async function refreshRecoveryFiles() {
       try {
-        const result = await api(d.base + '/departure-saves');
+        const result = await api(d.base + '/departure-saves', { signal: recoveryRequests.signal });
         recoveryFiles.value = result.files || [];
         for (const key of result.pending || []) {
           if (observingSaves.has(key)) continue;
           observingSaves.add(key);
-          api(d.base + '/departure-saves/' + key).then(refreshRecoveryFiles, error => {
+          api(d.base + '/departure-saves/' + key, { signal: recoveryRequests.signal }).then(refreshRecoveryFiles, error => {
             if (error.data?.receipt) void refreshRecoveryFiles();
           }).finally(() => observingSaves.delete(key));
         }
@@ -815,29 +1405,6 @@ const DocView = {
     // ── 내 수정본 칩 ──
     // (다른 곳에서 이미 최신 반영해 이 창 저장이 멈췄으면 — s.draft.rebased — 이 창의 [최신 반영]은 할 수 없으니 칩의 [내 글 옮겨 넣기]로)
     const behind = computed(() => s.draft.behind > 0 && (!!s.myCr || s.draft.dirty) && !s.draft.rebased);
-    // ── (2026-11-27) 실시간 저장 켬/끔: 실시간 편집 중이면 칩 왼쪽에 스위치(web/editor.js setLivePaused — 판 폴더 app.js 와 같은 뜻) ──
-    const liveToggle = computed(() => {
-      const e = s.editor;
-      return !!(e?.ready && e.mode === 'live' && typeof e.setLivePaused === 'function' && !s.draft.tutorialRestored && !s.draft.fileReplaced);
-    });
-    const liveOn = computed(() => !s.live.paused);
-    const liveSwitchTip = computed(() => (liveOn.value ? LIVE_SWITCH_TIP.on : LIVE_SWITCH_TIP.off));
-    function toggleLiveSave() {
-      const e = s.editor;
-      if (!liveToggle.value) return;
-      const paused = e.setLivePaused(!s.live.paused);
-      toast(paused ? '실시간 저장을 껐습니다 — 고친 글은 저장(Ctrl+S)할 때 올립니다' : `실시간 저장을 켰습니다${s.draft.dirty ? ' — 쌓인 편집을 올립니다' : ''}`, { ms: 4000 });
-    }
-    // (2026-11-27) Ctrl/⌘+S = 이 문서 저장(실시간이면 지금 올리기 — 꺼져 있어도, 승인 방식이면 내 수정본 저장). 브라우저 기본 '페이지 저장'은 막는다
-    const isSaveKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyS' || e.key === 's' || e.key === 'S' || e.key === 'ㄴ');
-    function saveShortcut() {
-      if (!s.editor?.ready || s.readOnly || s.draft.stale) return;
-      void d.saveDraftNow().catch((err) => toastError(err, '저장 실패: '));
-    }
-    const onFrameSaveKey = (e) => {
-      if (docOf(state.route) !== props.id || e.defaultPrevented || e.isComposing || !isSaveKey(e)) return;
-      e.preventDefault(); saveShortcut();
-    };
     const chip = computed(() => {
       const dr = s.draft; const cr = s.myCr; const e = s.editor;
       if (dr.tutorialRestored || dr.fileReplaced) return { text: `${dr.elsewhere} —`, cls: 'error', retry: true, reopen: true, tip: dr.error };
@@ -861,6 +1428,27 @@ const DocView = {
       const t = hhmm(dr.savedAt || cr?.updatedAt);
       return { text: `${n ? `수정 ${n}문단` : '수정 없음'}${t ? ` · 저장됨 ${t}` : ''}`, cls: 'saved', tip: cr ? `내 수정본 = 변경 요청 #${cr.cid}(${cr.status === 'open' ? '검토 중' : '초안'})${myBaseV.value ? ` · v${myBaseV.value}에서 고침` : ''}` : '' };
     });
+    const compactStatus = computed(() => {
+      const status = chip.value.cls.split(' ')[0];
+      const cls = recoveryFiles.value.length && status !== 'error' ? 'recovery' : status;
+      const [label, mark] = cls === 'recovery' ? ['접수본 복구', '!'] : (STATUS_MARKERS[cls] || STATUS_MARKERS.idle);
+      // 실시간 저장 꺼짐 + 올리지 않은 글은 'paused dirty' — 꾸밈(경고색)에 dirty 를 덧붙인다
+      const extra = cls === 'paused' && chip.value.cls.split(' ').includes('dirty') ? 'dirty' : '';
+      return { cls, extra, label: cls !== 'recovery' && chip.value.label || label, mark };
+    });
+    // ── (2026-11-27) 실시간 저장 켬/끔: 실시간 편집 중(읽기 전용·다시 열기 대기 아님)이면 칩 왼쪽 표식 자리가 스위치(web/editor.js setLivePaused) ──
+    const liveToggle = computed(() => {
+      const e = s.editor;
+      return !!(e?.ready && e.mode === 'live' && typeof e.setLivePaused === 'function' && !s.draft.tutorialRestored && !s.draft.fileReplaced);
+    });
+    const liveOn = computed(() => !s.live.paused);
+    const liveSwitchTip = computed(() => (liveOn.value ? LIVE_SWITCH_TIP.on : LIVE_SWITCH_TIP.off));
+    function toggleLiveSave() {
+      const e = s.editor;
+      if (!liveToggle.value) return;
+      const paused = e.setLivePaused(!s.live.paused);
+      toast(paused ? '실시간 저장을 껐습니다 — 고친 글은 저장(Ctrl+S)할 때 올립니다' : `실시간 저장을 켰습니다${s.draft.dirty ? ' — 쌓인 편집을 올립니다' : ''}`, { ms: 4000 });
+    }
     // ── 사람용 버전(§9.4 — 기록 번호는 내지 않는다) ──
     const verLabel = computed(() => verText(s.info));
     const verTitle = computed(() => (s.info?.milestone ? versionTip(s.info.milestone, s.info.sinceMilestone ?? Math.max(0, (Number(s.info.version) || 0) - (Number(s.info.milestone.n) || 0))) : '이력 탭에서 보기'));
@@ -875,7 +1463,7 @@ const DocView = {
     async function retrySave() {
       if (s.draft.tutorialRestored) {
         if (s.draft.dirty && !confirm('이 창에서 아직 저장하지 못한 글은 복구한 문서에 넣지 않습니다. 복구한 문서를 다시 열까요?')) return;
-        location.reload(); return;
+        emit('restore', props.id); return;
       }
       if (s.draft.fileReplaced) {
         if (s.draft.dirty && !confirm('저장하지 못한 편집을 버리고 교체된 문서를 다시 열까요?')) return;
@@ -912,7 +1500,6 @@ const DocView = {
     // 내 변경 요청 칩(검토 중): '검토 중 #3 · 승인 1 · 의견 2'(0 인 수정 요청·의견은 뺌) — 남의 승인·수정 요청·의견이 오면 store 가 알리고 목록으로 맞춘다
     const crChip = computed(() => crChipText(s.myCr));
     // 휴대전화 폭은 '검토 중 #3' 만(수는 title) — 나머지(' · 승인 1 …')는 CSS 가 숨긴다
-    const crChipHead = computed(() => crChip.value.split(' · ')[0]);
     const crChipTip = computed(() => {
       const c = crCounts(s.myCr);
       return `내 변경 요청 ${crChip.value}${c.stale ? ` · 다시 승인 필요 ${c.stale}` : ''} — 눌러서 변경 요청 탭에서 보기`;
@@ -942,10 +1529,10 @@ const DocView = {
       return env.value.connected ? `${env.value.connected} 연결됨 — 새 AI 작업은 이 작업 환경으로 갑니다. 처리 결과는 AI 작업 탭에서 확인하세요` : `${NO_AI_TIP}${more}`;
     });
     // 연결 방법은 화면에 펼쳐 두지 않고 사용 설명서 ①절 '#agents'(내 PC의 AI — 문서 화면 안 창 — help-dialog.js openHelp)로(docs/UI_TERMS.md §1-5)
-    async function openAgentHelp(e) {
-      const from = e?.currentTarget || null;   // 기다린 뒤에는 이벤트의 currentTarget 이 비므로 먼저
-      const { openHelp } = await import('./help-dialog.js');
-      openHelp(new URL(CONNECT_HELP, location.href).hash, from);   // ① 내 PC의 AI(#agents)부터
+    const agentHelpHash = new URL(CONNECT_HELP, location.href).hash;
+    function openDocumentHelp(hash) {
+      closeMore(true);
+      openHelp(hash, actionTrigger.value);
     }
 
     // ── 한글로 저장(단추 하나 — V4 §3: 무엇을 담을지는 문서 설정) ──
@@ -977,29 +1564,70 @@ const DocView = {
 
     // ── 편집기 ──
     let handle = null;
-    function mount() { handle = mountEditor(editorEl.value, d); }
+    const officeFiles = inject('officeFiles');
+    function mount() {
+      // Studio reads this same-origin host interface when the iframe boots.
+      editorEl.value.coworkFiles = {
+        enabled: cmd => props.active && !officeFiles.busy() && !!s.info && !!handle?.ready &&
+          (cmd !== 'file:save' || (!s.readOnly && !s.draft.stale)),
+        recent: officeFiles.recent,
+        run(cmd, id) {
+          if (!this.enabled(cmd)) return;
+          if (cmd === 'file:save') {
+            void d.saveDraftNow().catch(e => toastError(e, '저장 실패: '));
+          } else officeFiles.run(cmd, id);
+        },
+      };
+      // [hwpx-cowork] 2026-12-03 편집기 상단 '검토' 메뉴(한/글 2022 — 새 메모·메모 이동·모든 메모 표시·변경 내용 추적·적용/취소·모두 취소·변경 이동)의 다리.
+      // 편집기(같은 출처 iframe)가 메뉴를 열 때 enabled·checked 를, 누를 때 run 을 부른다(review-menu.js). 체험 문서에서도 이 탭의 store 그대로
+      editorEl.value.coworkReview = createCoworkReview({
+        d,
+        ready: () => props.active && !!s.info && !!handle?.ready,
+        memosOn: () => memosOn.value,
+        toggleMemos: () => toggleMemos(),
+        newMemo: () => memoOnSelection(),
+        focus: (r) => focusIn(d, r, { select: true }),
+        activate: (a) => { if (a.kind === 'memo') s.activeMemo = a.id; setActiveAnn(d, a); },
+        api, toast, toastError, confirm: (msg) => confirm(msg),
+      });
+      handle = mountEditor(editorEl.value, d, { foreground: props.active });
+    }
     function remount() { try { handle?.destroy(); } catch { /* 이미 없음 */ } if (editorEl.value) editorEl.value.innerHTML = ''; mount(); }
-    function goBack() { location.hash = '#/'; }
-    // 뒤로 가기는 편집기를 보유한 채 화면을 먼저 전환한다. 이미 알려진 충돌은 나가기 전에 확인한다.
-    async function guard() {
-      if (tour && tourOn.value && !await tour.requestLeave()) return false;
-      if (tourOn.value) await flushTour(props.id).catch(() => { });
-      // [hwpx-cowork] 라우트가 바뀌어도 기존 iframe·문서·저장 세대가 살아 있다.
-      // 저장 오류/충돌은 같은 문서를 다시 열어 해결할 수 있다.
+    // (2026-11-27) Ctrl/⌘+S = 이 문서 저장(편집기 메뉴 [저장]과 같은 길 — 실시간이면 지금 올리기, 승인 방식이면 내 수정본 저장). 실시간 저장이 꺼져 있어도 올린다
+    function saveShortcut() { editorEl.value?.coworkFiles?.run('file:save'); }
+    function backgroundSave() {
       if (handle?.ready && !s.draft.stale && !s.draft.error && (s.draft.dirty || s.draft.saving)) {
         retainedSaves.leave(props.id, () => d.saveDraftNow({ departure: true }), () => !s.draft.dirty && !s.draft.saving,
           () => handle?.editRevision?.() ?? 0, s.info?.title || props.id);
-        return true;
       }
-      if (s.draft.dirty || s.draft.saving) {
-        try { await Promise.race([d.saveDraftNow(), new Promise((r) => setTimeout(r, 8000))]); } catch { /* 아래에서 묻는다 */ }
+    }
+    const bodyNeedsSave = () => !!(s.draft.dirty || s.draft.saving || handle?.dirty);
+    function hasUnsentInput() {
+      return d.hasUnsentWindowDrafts() || !!titleEdit.value?.trim() && titleEdit.value.trim() !== s.info?.title
+        || !!rootEl.value?.querySelector('[data-office-unsent="true"]') || !!document.querySelector(overlay + ' [data-office-unsent="true"]');
+    }
+    async function saveForClose() {
+      retainedSaves.discard(props.id);
+      if (!bodyNeedsSave()) return;
+      const unlock = handle?.lock('문서를 저장하는 중…');
+      try {
+        await d.saveDraftNow({ departure: true });
+        if (bodyNeedsSave()) throw new Error(s.draft.error || '저장할 수정 내용이 남아 있습니다.');
+      } finally { unlock?.(); }
+    }
+    async function prepareClose() {
+      await pendingRename;
+      await saveForClose();
+      if (hasUnsentInput() && !confirm(`‘${s.info?.title || '문서'}’에 작성 중인 메모, 요청 또는 이름이 있습니다. 입력을 버리고 닫을까요?`)) return false;
+      if (tourOn.value) await flushTour(props.id, { strict: true });
+      return true;
+    }
+    async function leaveTutorial() {
+      if (tour && tourOn.value && !await tour.requestLeave()) return false;
+      if (tourOn.value) {
+        await flushTour(props.id).catch(() => { });
       }
-      if (!s.draft.dirty && !s.draft.saving) { retainedSaves.discard(props.id); return true; }
-      const p = s.live.progress;
-      const why = s.draft.stale ? `저장을 멈춤${s.draft.elsewhere ? ` — ${s.draft.elsewhere}` : ''}` : s.draft.saving ? `아직 저장 중${p?.total ? ` — 문서에 넣는 중 ${p.done}/${p.total}` : ''}` : '저장 실패';
-      const discard = confirm(`저장하지 못한 글이 있습니다(${why}).\n나가면 그 글이 사라집니다. 그래도 나갈까요?\n([취소]: 남아서 상단 칩의 단추로 저장)`);
-      if (discard) retainedSaves.discard(props.id);
-      return discard;
+      return true;
     }
     watch(() => [s.draft.dirty, s.draft.saving], ([dirty, saving]) => {
       if (!dirty && !saving && retainedSaves.status(props.id)?.running === false) retainedSaves.discard(props.id);
@@ -1081,15 +1709,57 @@ const DocView = {
           return null;
         }
         case 'memo-resolve': d.resolveMemo(p.id, p.resolved !== false).catch(toastError); return null;
+        case 'memo-delete': {
+          // [hwpx-cowork] 2026-12-03 편집기 우클릭 메모 ▸ 메모 지우기(한/글 DeleteMemo) — 검토 메뉴의 '메모 지우기'(review-menu.js deleteMemoHere)와 같은 규칙
+          const m = d.memo(p.id);
+          if (!m) { toast('메모를 찾지 못했습니다', { kind: 'error' }); return null; }
+          if (!m.editable) { toast('내가 단 메모만 지울 수 있습니다', { kind: 'error' }); return null; }
+          d.deleteMemo(m).catch(toastError);
+          return null;
+        }
         case 'request-adopt-all': {
           // AI 작업 메모 ▸ 남은 제안 모두 반영(n) — 그 요청의 [모두 반영]과 같다(§9.7)
           const rid = p.rid != null ? Number(p.rid) : requestAt(p.target);
           const r = rid != null ? d.request(rid) : null;
-          if (!r) { toast('어느 AI 작업인지 찾지 못했습니다 — 문서 옆 메모나 AI 작업 탭의 [모두 반영]을 쓰세요', { kind: 'error', ms: 6000 }); return null; }
+          if (!r) { toast('어느 AI 작업인지 찾지 못했습니다 — 문서 옆 메모나 AI 작업 탭의 [남은 n건 반영]을 쓰세요', { kind: 'error', ms: 6000 }); return null; }
           d.resolveRequest(r, 'adopt').catch((e) => toastError(e, `AI 작업 #${r.rid}: `));
           return null;
         }
         case 'panel': s.tab = 'review'; return null;
+        // 리본 [AI] → [기관 서식](studio/plugin ext:cowork.agency-learn) — 2026-12-04 그 단추 바로 아래에 기관 서식 패널을 연다(다시 누르면 닫음)
+        // (문서의 기관 서식 지정·뼈대 넣기·표 꼴 입히기·학습·매크로가 한곳에 — 사용자 지시 '매크로의 위치는 AI 탭')
+        case 'agency-learn': {
+          if (state.config?.features?.agencySkill !== true) { toast('기관 서식은 이 서버에서 꺼져 있습니다', { kind: 'error' }); return null; }
+          // 2026-12-09 사용자 지시 '기관 서식 메뉴를 skill 메뉴와 통합': 리본 [기관 서식]·메뉴줄 AI 메뉴의 [기관 서식]·리본 [더 보기 n]은
+          // skill 창을 기관 서식 거르기로 연다(대화 탭 chat.js — 지정·매크로·학습이 그 창에). 대화 탭이 없는 문서(체험 문서 등)만 예전 패널
+          if (chatTabOn(d)) { if (moreOpen.value) closeMore(); openAgencySkills(); return null; }
+          if (moreOpen.value === 'macros') { closeMore(); return null; }
+          placeMacros(); toggleMore('macros');
+          return null;
+        }
+        // 2026-12-04 리본 [기관 서식] 옆 고르기·매크로 단추(studio/plugin setAgencyRibbon) — 패널과 같은 지정·실행
+        case 'agency-assign': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          assignAgencyFromRibbon(typeof p.sid === 'string' ? p.sid : null);
+          return null;
+        }
+        case 'agency-run': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          runAgencyFromRibbon(p);
+          return null;
+        }
+        // 2026-12-09 리본 [기관 서식] 오른쪽 두 단추(사용자 지시): [기관 서식 학습] = 대화 탭에 /서식학습 예시 문구를 쳐 두고 그 칸으로 포커스
+        // (패널의 [예시로 기관 서식 학습…]과 같은 길), [기관 서식 스타일] = 역할 스타일을 바탕글 다음 2·3·4…번째로
+        case 'agency-learn-chat': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          learnAgencySkill();
+          return null;
+        }
+        case 'agency-style-order': {
+          if (state.config?.features?.agencySkill !== true) return null;
+          orderAgencyFromRibbon(p);
+          return null;
+        }
         default: return null;
       }
     }
@@ -1098,7 +1768,7 @@ const DocView = {
      * 편집기 안에서 누른 Esc(fromEditor — 선택 풀기·studio 대화상자 닫기 등)는 보내지 않은 글이 있는 창을 닫지 않는다
      */
     function closeFloating({ fromEditor = false } = {}) {
-      if (s.settingsOpen && !fromEditor) { s.settingsOpen = false; return true; }
+      if (s.settingsOpen && !fromEditor) { closeOptions(); return true; }
       const top = s.reply ? 'reply' : s.popover ? 'popover' : s.composer && s.composer.phase !== 'sending' ? 'composer' : null;
       if (!top || (fromEditor && d.windowHasText(top))) return false;
       d.closeWindow(top);
@@ -1112,16 +1782,16 @@ const DocView = {
       d.openPopover('memo', t, winAnchor(sel?.rect ? d.editor.anchorToPage(sel.rect) : null));
     }
     function onEditorKey(k) {
+      if (!props.active) return;
       if (k.key === 'Escape') { if (!closeFloating({ fromEditor: true }) && peek.value) closePeek(); }
       else if (k.key === 'M' && (k.ctrl || k.meta) && k.alt) memoOnSelection();
     }
     function onKey(e) {
-      if (docOf(state.route) !== props.id) return;
-      if (e.key === 'Escape' && moreOpen.value) moreOpen.value = false;
+      if (!props.active) return;
+      if (e.key === 'Escape' && moreOpen.value) { e.preventDefault(); closeMore(true); }
       else if (e.key === 'Escape' && !isTyping()) { if (!closeFloating() && peek.value) closePeek(); }
       else if ((e.ctrlKey || e.metaKey) && e.altKey && !isTyping() && (e.code === 'KeyM' || e.key.toLowerCase() === 'm')) { e.preventDefault(); memoOnSelection(); }
       else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'F10' || e.key === 'F10')) openSymbols(e);
-      else if (isSaveKey(e) && !e.defaultPrevented) { e.preventDefault(); saveShortcut(); }
     }
     // Alt+F10(문자표): 편집기 밖(AI 작업 창·메모 등)에 포커스가 있어도 편집기의 문자표를 연다. 편집기 안의 키는 편집기가 직접 받는다.
     // 보기 옵션과 같은 자동화 길(rhwpStudio.automation.execute)을 쓴다 — 옛 편집기도 이 명령을 알고, 모르면 결과만 실패로 돌아온다.
@@ -1134,7 +1804,7 @@ const DocView = {
     }
 
     // ── 창 폭: 좁은 창(900px 이하 — 패널이 아래로)이면 문서 옆 메모를 숨기고 패널 '검토' 탭이 대신 ──
-    function onResize() { syncRail(); measureOver(); }
+    function onResize() { if (props.active) { syncRail(); measureOver(); } }
     // ── 오른쪽 창(패널) 크기: 경계선(.splitter)을 끌어 폭을, 좁은 창(900px 이하 — 패널이 아래로)이면 높이를 바꾼다(view.js PANEL, 이 브라우저에 기억) ──
     // 넓은 창에서 끝까지(wFold 아래로) 줄이면 접는다. 좁은 창에서는 아주 낮게 끌거나 경계선을 누르면 탭 줄만 남기고 접고, 탭을 누르면 다시 편다. 두 번 누르면(Home) 기본 크기
     const stackQuery = matchMedia('(max-width: 900px)');
@@ -1159,6 +1829,7 @@ const DocView = {
     const panelEl = ref(null);
     let peekTimer = 0; let overPanel = false;
     function onViewportLeave(e) {
+      if (!props.active) return;
       if (e?.type === 'pointerleave' && e.pointerType !== 'mouse') return;
       overPanel = false;
       clearTimeout(peekTimer); peekTimer = 0;
@@ -1180,13 +1851,12 @@ const DocView = {
       edgeTimer = setTimeout(() => { edgeTimer = 0; openPeek('hover'); }, 200);
     }
     function onHostMove(e) {
-      if (docOf(state.route) !== props.id) return;
-      if (e.pointerType !== 'mouse' || stacked.value) return;
+      if (!props.active || e.pointerType !== 'mouse' || stacked.value) return;
       if (e.target.closest?.('.floatwin, .toasts, dialog')) { clearTimeout(edgeTimer); edgeTimer = 0; return; }
       edgeSense(e, e.clientX, e.clientY);
     }
     function onFrameMove(e) {
-      if (e.pointerType !== 'mouse' || stacked.value) return;
+      if (!props.active || e.pointerType !== 'mouse' || stacked.value) return;
       const f = editorEl.value?.querySelector('iframe'); const r = f && e.clientX >= (e.view?.innerWidth || 0) - 40 ? f.getBoundingClientRect() : null;
       edgeSense(e, r ? r.left + e.clientX : -1, r ? r.top + e.clientY : -1);
     }
@@ -1215,7 +1885,6 @@ const DocView = {
     }
     const edgeTip = computed(() => (!folded.value ? 'AI 작업 창 접기' : peek.value ? '누르면 고정' : 'AI 작업 창 — 올리거나 화면 오른쪽 끝에 대면 잠깐 열림 · 누르면 고정'));
     // 꼭지 [AI 작업]의 수: 확인 필요(내 차례 — 파란 테두리) · 처리 중(보라, 움직임) · 응답 대기(은은한 붉은 톤) — ui.js requestGlance(docs/UI_TERMS.md §6)
-    const aiGlance = computed(() => requestGlance(d, s.requests));
     // 다른 곳에서 패널을 부름(탭·결과·변경 요청·검토 요청 창, 같은 것을 다시 부르면 ui.js callPanel 의 panelPing) → 접힌 패널을 펼쳐 둔다. 좁은 창이면 접힌 패널(탭 줄만)을 편다
     function reveal() { if (stacked.value) setFold(false); else openPeek('held'); }
     let quietTab = false;   // 화면이 저절로 바꾼 탭(메모가 숨어 검토 탭으로 — syncRail)은 패널을 펼치지 않는다
@@ -1226,20 +1895,41 @@ const DocView = {
     function onAnnClick(p) { if (p?.viaMark && (p.kind === 'change' || !s.railOpen)) reveal(); }
     // 창 밖을 누르면 펼쳐 둔 패널을 접는다(떠 있는 창·메뉴·문서 옆 메모를 누를 때는 그대로 — 메모의 [결과 보기] 등이 다시 부른다)
     function onDownOutside(e) {
+      if (!props.active) return;
       edgeStop();
       if (!peek.value || panelEl.value?.contains(e.target) || e.target.closest?.('.floatwin, .toasts, dialog, .barmore, .doc-view-options, .railover, .tour')) return;
       closePeek();
     }
-    // 편집기 안을 누르면(iframe — 같은 출처) 펼쳐 둔 패널을 접는다(표식을 눌러 연 것은 누른 뒤에 열리므로 그 누름은 닫지 않는다)
-    let frameDoc = null; let frameWin = null;
-    const onFrameDown = () => { edgeStop(); if (peek.value) closePeek(); };
+    // iframe의 누름은 바깥 문서로 전달되지 않으므로 열린 문서 메뉴를 여기서도 접는다.
+    let frameDoc = null;
+    function onFrameDown(e) {
+      if (!props.active) return;
+      // 리본 [기관 서식] 단추 누름은 그 단추의 동작(agency-learn — 열기·닫기)에 맡긴다(여기서 먼저 닫으면 다시 열려 닫을 수 없다)
+      if (moreOpen.value && !(moreOpen.value === 'macros' && e?.target?.closest?.(AGENCY_CMD))) closeMore();
+      edgeStop();
+      if (peek.value) closePeek();
+    }
+    const editorOfficeKeys = inject('officeKeyboard');
+    const onFrameKey = e => { if (props.active) editorOfficeKeys(e); };
+    const onFrameFocus = e => { if (props.active && isTyping(e.target)) lastWorkInput = null; };
+    // 편집기 틀 안의 Ctrl/⌘+S: 편집기 단축키(file:save → coworkFiles.run)가 먼저 받는다. 편집기가 막지 않은 채 지나간 것(대화상자·도구 막대 포커스 등)만
+    // 여기서 저장하고 브라우저 기본 '페이지 저장'을 막는다(창 거품 단계 — 편집기 처리 뒤)
+    let frameWin = null;
+    const onFrameSaveKey = e => {
+      if (!props.active || e.defaultPrevented || e.isComposing || !isSaveKey(e)) return;
+      e.preventDefault();
+      saveShortcut();
+    };
     function hookFrame() {
       let doc = null; try { doc = editorEl.value?.querySelector('iframe')?.contentDocument || null; } catch { doc = null; }
       if (doc === frameDoc) return;
       frameDoc?.removeEventListener('pointerdown', onFrameDown, true); frameDoc?.removeEventListener('pointermove', onFrameMove, true);
+      frameDoc?.removeEventListener('keydown', onFrameKey, true);
+      frameDoc?.removeEventListener('focusin', onFrameFocus, true);
       frameWin?.removeEventListener('keydown', onFrameSaveKey);
-      frameWin = doc?.defaultView || null; frameWin?.addEventListener('keydown', onFrameSaveKey);
-      frameDoc = doc; frameDoc?.addEventListener('pointerdown', onFrameDown, true); frameDoc?.addEventListener('pointermove', onFrameMove, { capture: true, passive: true });
+      frameDoc = doc; frameWin = doc?.defaultView || null; frameWin?.addEventListener('keydown', onFrameSaveKey); frameDoc?.addEventListener('pointerdown', onFrameDown, true); frameDoc?.addEventListener('pointermove', onFrameMove, { capture: true, passive: true });
+      frameDoc?.addEventListener('keydown', onFrameKey, true);
+      frameDoc?.addEventListener('focusin', onFrameFocus, true);
     }
     let foldTimer = 0;
     watch(folded, (f) => { if (!f) closePeek(); clearTimeout(foldTimer); foldTimer = setTimeout(measureOver, 220); });
@@ -1256,7 +1946,7 @@ const DocView = {
       if (!open && !folded.value && s.tab !== 'review') { quietTab = true; s.tab = 'review'; }
     }
     function toggleMemos() { panel.value = { ...panel.value, rmode: memosOn.value ? 'off' : 'margin' }; savePanel(); syncRail(); }
-    watch(stacked, syncRail);
+    watch(stacked, () => { if (props.active) syncRail(); });
     // 끌어 옮긴 메모 자리(rail.js 가 d.s.memoPos 에 두고 이 브라우저에 기억 — view.js readMemoPos)
     if (!s.memoPos) s.memoPos = readMemoPos(s.id);
     const movedMemos = computed(() => Object.keys(s.memoPos || {}).length);
@@ -1265,6 +1955,7 @@ const DocView = {
     // 강조 자리·창 폭이 바뀔 때와 1초마다
     const over = ref(null);
     function measureOver() {
+      if (!props.active) return;
       const host = editorEl.value; const f = host?.querySelector('iframe');
       let doc = null; try { doc = f?.contentDocument; } catch { /* 다른 출처(원격 편집기) */ }
       const sc = doc?.getElementById('scroll-container');
@@ -1290,12 +1981,12 @@ const DocView = {
     }
     const overStyle = computed(() => (over.value ? { top: `${over.value.top}px`, bottom: `${over.value.bottom}px`, left: `${over.value.left}px`, right: `${over.value.right}px` } : { visibility: 'hidden' }));
     let overTimer = null;
-    watch(railOver, (on) => {
+    watch(() => props.active && railOver.value, (on) => {
       clearInterval(overTimer); overTimer = null;
-      if (!on) { over.value = null; return; }
+      if (!on) return;
       nextTick(measureOver); overTimer = setInterval(measureOver, 1000);
     }, { immediate: true });
-    watch(() => [s.anchors, panel.value.w, leftover.value], () => { if (railOver.value) requestAnimationFrame(measureOver); });
+    watch(() => [s.anchors, panel.value.w, leftover.value], () => { if (props.active && railOver.value) requestAnimationFrame(measureOver); });
     watch(() => ed.value?.ready, (r) => { if (r) { hookFrame(); nextTick(measureOver); } });
 
     /** 경계선 끌기 — 오른쪽 창 폭(넓은 창 — 끝까지 밀면 접기)·높이(좁은 창) */
@@ -1344,49 +2035,60 @@ const DocView = {
       const dw = { ArrowLeft: 1, ArrowRight: -1 }[e.key] * (e.shiftKey ? 80 : 24);
       if (dw) { e.preventDefault(); panel.value = { ...panel.value, w: clampPanelW(panel.value.w + dw, e.currentTarget.closest('.v3layout')?.clientWidth || 0) }; savePanel(); }
     }
-    // ── 편집기 메뉴·도구 막대: 휴대전화 폭(600px 이하)이면 기본으로 숨긴다 — [⋯] 메뉴 '편집 도구 막대'로 켜면 기억(view.js readTools) ──
-    const phoneQuery = matchMedia('(max-width: 600px)');
-    const phone = ref(phoneQuery.matches);
+    // 하나로 묶인 편집 메뉴와 서식은 모든 화면에서 기본으로 보인다.
     const mobileEnvironment = ref(isMobileDevice(window));
-    const onPhone = () => { phone.value = phoneQuery.matches; mobileEnvironment.value = isMobileDevice(window); };
     function openMobileOptions() { documentAutomation()?.execute('tool:options', undefined, { allowDialog: true }); }
-    const toolsPref = ref(readTools());
-    const tools = computed(() => !phone.value || toolsPref.value);
-    function applyTools() { if (ed.value?.ready) d.editor?.setChrome?.({ menu: tools.value, toolbar: tools.value }); }
-    function toggleTools() { toolsPref.value = !tools.value; writeTools(toolsPref.value); }
-    watch(tools, applyTools);
-    watch(() => ed.value?.ready, (r) => { if (r && !tools.value) applyTools(); });
-    // ── [⋯] 메뉴(좁은 창): 밖을 누르거나(편집기 안을 누르면 이 창이 blur 된다)·Esc·메뉴 안 단추·링크를 고르면 닫는다 ──
-    const moreOpen = ref(false); const moreEl = ref(null);
-    function onMoreClick(e) { if (!e.target.closest('summary') && e.target.closest('button, a')) moreOpen.value = false; }
-    function onDocDown(e) { if (moreOpen.value && !moreEl.value?.contains(e.target)) moreOpen.value = false; }
-    const closeMore = () => { moreOpen.value = false; };
-    // 휴대전화 폭에서는 위 막대가 여러 줄로 접혀 [⋯]가 왼쪽에 올 수 있다 — 오른쪽 맞춤 메뉴가 화면 왼쪽 밖으로 잘리지 않게 옮긴다
-    watch(moreOpen, async (open) => {
-      const menu = moreEl.value?.querySelector('.more-items'); if (!menu) return;
-      menu.style.transform = '';
-      if (!open) return;
-      await nextTick();
-      const r = menu.getBoundingClientRect(); const room = document.documentElement.clientWidth;
-      const dx = r.left < 8 ? 8 - r.left : r.right > room - 8 ? room - 8 - r.right : 0;
-      if (dx) menu.style.transform = `translateX(${Math.round(dx)}px)`;
+    const tools = inject('officeEditingRowVisible');
+    const toggleTools = () => { tools.value = !tools.value; };
+    watch([tools, () => ed.value?.ready], ([shown, ready]) => {
+      if (ready) d.editor?.setChrome?.({ menu: shown, toolbar: shown });
     });
+
+    const moreOpen = ref(null); const moreEl = ref(null); const popoverEl = ref(null);
+    const ndsOpen = ref(false);   // [새 문서 기본 스타일] 창(new-doc-style.js, 2026-12-10)
+    const statusTrigger = ref(null); const actionTrigger = ref(null);
+    const optionsTrigger = ref(null);
+    function openOptions() {
+      closeMore();
+      s.settingsOpen = true;
+    }
+    function closeOptions() {
+      s.settingsOpen = false;
+      nextTick(() => { if (props.active) optionsTrigger.value?.focus({ preventScroll: true }); });
+    }
+    function toggleMore(kind) {
+      if (moreOpen.value === kind) { closeMore(true); return; }
+      moreOpen.value = kind;
+      if (kind === 'actions') readDocumentView();
+      nextTick(() => { if (moreOpen.value === kind) popoverEl.value?.focus({ preventScroll: true }); });
+    }
+    function closeMore(restoreFocus = false) {
+      const wasMacros = moreOpen.value === 'macros';
+      const trigger = moreOpen.value === 'status' ? statusTrigger : actionTrigger;
+      moreOpen.value = null;
+      if (restoreFocus === true) nextTick(() => {
+        if (!props.active || moreOpen.value) return;
+        if (wasMacros) agencyRibbonButton()?.focus({ preventScroll: true }); // 패널을 연 리본 단추로
+        else trigger.value?.focus({ preventScroll: true });
+      });
+    }
+    function onDocDown(e) { if (props.active && moreOpen.value && !moreEl.value?.contains(e.target)) closeMore(); }
+    function onMoreFocusOut(e) { if (e.relatedTarget && !moreEl.value?.contains(e.relatedTarget)) closeMore(); }
     // 다룰 곳(편집기·요청 창·첨부 칸) 밖에 파일을 놓아도 브라우저가 파일을 열어 화면을 떠나지 않게. 패널에 놓으면 첨부만
     const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
     function onWinDragOver(e) {
-      if (docOf(state.route) !== props.id) return;
+      if (!props.active) return;
       if (!isFiles(e)) return; const handled = e.defaultPrevented; e.preventDefault();
       if (!handled) e.dataTransfer.dropEffect = e.target.closest?.('.panel') ? 'copy' : 'none';
     }
     function onWinDrop(e) {
-      if (docOf(state.route) !== props.id) return;
+      if (!props.active) return;
       if (!isFiles(e) || e.defaultPrevented) { if (isFiles(e)) e.preventDefault(); return; }
       e.preventDefault();
       if (e.target.closest?.('.panel')) d.uploadFiles([...e.dataTransfer.files]);
     }
-    let reloadingTutorialRestore = false;
     function onBeforeUnload(e) {
-      if (!reloadingTutorialRestore && (s.draft.dirty || s.draft.saving) && !handle?.departureReceived?.()) {
+      if (!preparedExit && (bodyNeedsSave() || hasUnsentInput())) {
         e.preventDefault(); e.returnValue = '';
       }
     }
@@ -1403,37 +2105,205 @@ const DocView = {
       if (!serverNotice.value) return;
       serverNotice.value = s.draft.dirty || s.draft.saving ? '서버에 다시 연결했습니다. 상단에서 입력한 글의 저장 상태를 확인하세요.' : '';
     }
-    const offs = [d.on('menu-action', onMenuAction), d.on('editor-key', onEditorKey), d.on('ws', serverRestarting), d.on('reconnect', serverReconnected), d.on('annotation-click', onAnnClick)];
+    const offs = [d.on('menu-action', p => { if (props.active) onMenuAction(p); }), d.on('editor-key', onEditorKey), d.on('ws', serverRestarting), d.on('reconnect', serverReconnected), d.on('annotation-click', onAnnClick)];
+
+    // [hwpx-cowork] 2026-12-04 AI 리본 [기관 서식] 옆: 이 문서의 기관 서식 고르기 + 그 서식의 매크로 단추(사용자 지시 '기관 서식 옆에 select,
+    // 고르면 오른쪽에 아이콘으로 매크로 이름'). 목록·지정·실행은 여기(웹)가 맡고 편집기 플러그인(setAgencyRibbon)은 리본 칸만 그린다.
+    // 지정은 패널·문서 옵션의 고르기와 같은 PUT /agency-skill, 실행은 패널 단추와 같은 runSkillMacro.
+    const agencyRib = { skills: [], assigned: null, standard: false, loaded: false };
+    const agencyRibRequests = new AbortController();
+    let agencyRibLoading = null;
+    function agencyRibbonState() {
+      if (!agencyEnabled.value || !agencyRib.loaded) return null;
+      const list = agencyRib.skills.filter(agencyUsable);
+      const a = agencyRib.assigned;
+      if (a && !list.some(k => k.id === a.id)) list.unshift(a);
+      const k = a ? documentSkill(agencyRib.skills.find(x => x.id === a.id) || a, a, s.id) : null;
+      const macros = (k?.macros || []).map((m, index) => ({ index, name: String(m.name || m.kind), kind: String(m.kind || ''), ...(m.use ? { use: String(m.use) } : {}), ...(m.lead ? { lead: true } : {}), ...(m.label ? { label: String(m.label) } : {}) }));
+      // [hwpx-cowork] 2026-12-20 표준서식도 서식묶음 하나 — 리본 고르기 목록 맨 앞(features.formatBundle 서버). 플러그인은 id 'standard' 를 그대로 돌려준다
+      const std = !!state.config?.features?.formatBundle;
+      return {
+        skills: [...(std ? [{ id: STANDARD.id, name: STANDARD.name }] : []), ...list.map(x => ({ id: x.id, name: x.name + (x.macrosOnly ? ' (매크로 묶음)' : '') }))],
+        assigned: a?.id || (std && agencyRib.standard ? STANDARD.id : null), version: k?.version || a?.version || 1, macros,
+        canAssign: !!s.canEdit && !s.readOnly, writable: !!ed.value?.ready && !s.readOnly, busy: macroBusy.value,
+        canLearn: chatTabOn(d), ...(k?.macrosOnly ? { styles: false } : {}),
+      };
+    }
+    function pushAgencyRibbon() { try { s.editor?.setAgencyRibbon?.(agencyRibbonState()); } catch { /* 편집기 없음 */ } }
+    // [hwpx-cowork] 2026-12-15 읽는 동안 다시 읽어 달라는 알림이 오면(skill 저장 직후 등) 끝난 뒤 한 번 더 읽는다 — 앞서 떠난 요청은 저장 전 목록일 수 있다
+    let agencyRibAgain = false;
+    function loadAgencyRibbon() {
+      if (!agencyEnabled.value) { pushAgencyRibbon(); return Promise.resolve(); }
+      if (agencyRibLoading) { agencyRibAgain = true; return agencyRibLoading; }
+      agencyRibLoading = (async () => {
+        do {
+          agencyRibAgain = false;
+          try {
+            const [a, b] = await Promise.all([api(d.base + '/agency-skill', { signal: agencyRibRequests.signal }), api('/api/chat/skills', { signal: agencyRibRequests.signal })]);
+            agencyRib.assigned = a?.skill || null; agencyRib.standard = !a?.skill && a?.standard === true; agencyRib.skills = b?.skills || []; agencyRib.loaded = true;
+          } catch { /* 꺼짐·권한 — 리본 칸 없이 */ }
+        } while (agencyRibAgain && !agencyRibRequests.signal.aborted);
+        agencyRibLoading = null;
+        pushAgencyRibbon();
+      })();
+      return agencyRibLoading;
+    }
+    async function assignAgencyFromRibbon(sid) {
+      if (!(s.canEdit && !s.readOnly)) { toast('문서를 고칠 수 있는 사람만 기관 서식을 바꿀 수 있습니다', { kind: 'error' }); pushAgencyRibbon(); return; }
+      const before = agencyRib.assigned; const beforeStd = agencyRib.standard;
+      try {
+        // [hwpx-cowork] 2026-12-20 리본 고르기의 '표준서식'(id 'standard') — 서식묶음 서버만(PUT sid 'standard')
+        const std = sid === STANDARD.id;
+        const r = await api(d.base + '/agency-skill', { method: 'PUT', body: std ? { sid: STANDARD.id, skill: STANDARD.id } : { sid: sid || null }, signal: agencyRibRequests.signal });
+        agencyRib.assigned = r?.skill || (sid && !std ? agencyRib.skills.find(k => k.id === sid) || null : null);
+        agencyRib.standard = !agencyRib.assigned && r?.standard === true;
+        try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: s.id, skill: agencyRib.assigned || null, standard: agencyRib.standard } })); } catch { /* 무시 */ }
+        pushAgencyRibbon();
+        if (std) { toast(agencyRib.standard ? '이 문서의 기관 서식을 표준서식으로 지정했습니다' : '이 서버는 표준서식을 지정하지 못합니다', agencyRib.standard ? {} : { kind: 'error' }); return; }
+        // [hwpx-cowork] 2026-12-07 지정한 skill 의 역할 스타일을 넣는다(기본 세트 문서 = 2번째부터, 그 밖 = 확인 뒤 2번째부터·취소면 맨 끝)
+        let styles = null, pages = null;
+        if (agencyRib.assigned && agencyRib.assigned.id !== before?.id) {
+          try { styles = await addAgencyStyles({ skill: agencyRib.assigned, docBase: d.base, getAutomation: documentAutomation, signal: agencyRibRequests.signal }); }
+          catch (e) { if (!agencyRibRequests.signal.aborted) toast('기관 서식은 지정했지만 스타일을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
+          // [hwpx-cowork] 2026-12-15 사용자 지시: 이어서 구역별 용지·여백을 묻고 넣는다(스타일 넣기처럼 — agency-macro-menu.js addAgencyPages)
+          const a = agencyRib.assigned;
+          try { pages = await addAgencyPages({ skill: documentSkill(agencyRib.skills.find(x => x.id === a.id) || a, a, s.id), getAutomation: documentAutomation, signal: agencyRibRequests.signal }); }
+          catch (e) { if (!agencyRibRequests.signal.aborted) toast('기관 서식은 지정했지만 용지·여백을 넣지 못했습니다: ' + e.message, { kind: 'error', ms: 6000 }); }
+        }
+        if (!agencyRibRequests.signal.aborted) toast(assignedMessage(agencyRib.assigned, styles, pages));
+      } catch (e) {
+        if (agencyRibRequests.signal.aborted) return;
+        agencyRib.assigned = before; agencyRib.standard = beforeStd;
+        toast(e.message, { kind: 'error', ms: 6000 });
+      }
+      pushAgencyRibbon();
+    }
+    async function runAgencyFromRibbon(p) {
+      if (macroBusy.value) return;
+      if (!ed.value?.ready || s.readOnly) { toast('이 문서는 지금 고칠 수 없습니다', { kind: 'error' }); return; }
+      const k = documentSkill(agencyRib.skills.find(x => x.id === p.sid), agencyRib.assigned, s.id);
+      const index = Number(p.index);
+      const m = k?.macros?.[index];
+      if (!k || !m || Number(p.version) !== Number(k.version || 1)) {
+        toast('기관 서식이 바뀌었습니다 — 리본을 새로 고쳤으니 다시 눌러 주세요', { kind: 'error' });
+        await loadAgencyRibbon(); return;
+      }
+      macroBusy.value = true;
+      try {
+        await runSkillMacro(k, m, index, { getAutomation: documentAutomation, stillWritable: () => !!ed.value?.ready && !s.readOnly, signal: agencyRibRequests.signal });
+      } catch (e) {
+        if (agencyRibRequests.signal.aborted) return;
+        // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 다른 창·사람이 skill 을 고쳐 서버가 앞 판이라고 답하면(409 STALE_SKILL) 리본을 새로 고친다(판 비교로 미리 걸러지지 않은 때)
+        if (e.code === 'STALE_SKILL') { toast('기관 서식이 바뀌었습니다 — 리본을 새로 고쳤으니 다시 눌러 주세요', { kind: 'error' }); await loadAgencyRibbon(); return; }
+        toast(e.message, { kind: 'error', ms: 6000 });
+      } finally { macroBusy.value = false; }
+    }
+    // [hwpx-cowork] 2026-12-09 리본 [기관 서식 스타일] — 지정한 skill 의 역할 스타일을 바탕글 다음(2번째)부터 차례로(없는 것은 넣는다, Ctrl+Z 한 번)
+    async function orderAgencyFromRibbon(p) {
+      if (macroBusy.value) return;
+      if (!ed.value?.ready || s.readOnly) { toast('이 문서는 지금 고칠 수 없습니다', { kind: 'error' }); return; }
+      const a = agencyRib.assigned;
+      if (!a || (p?.sid && p.sid !== a.id)) { toast(a ? '기관 서식이 바뀌었습니다 — 다시 눌러 주세요' : agencyRib.standard ? '표준서식은 스타일 넣기 단추가 없습니다 — AI 요청에는 표준서식으로 갑니다' : '먼저 이 문서의 기관 서식을 지정하세요', { kind: 'error' }); pushAgencyRibbon(); return; }
+      const k = documentSkill(agencyRib.skills.find(x => x.id === a.id) || a, a, s.id);
+      macroBusy.value = true;
+      try {
+        const msg = await orderAgencyStylesFor({ skill: k, docBase: d.base, getAutomation: documentAutomation, signal: agencyRibRequests.signal });
+        if (msg && !agencyRibRequests.signal.aborted) toast(msg);
+      } catch (e) {
+        if (!agencyRibRequests.signal.aborted) toast(e.message, { kind: 'error', ms: 6000 });
+      } finally { macroBusy.value = false; }
+    }
+    function onAgencyAssigned(e) {
+      if (e.detail?.doc !== s.id) return;
+      agencyRib.assigned = e.detail.skill || null; agencyRib.standard = !e.detail.skill && !!e.detail.standard;
+      pushAgencyRibbon();
+    }
+    window.addEventListener(AGENCY_ASSIGNED_EVENT, onAgencyAssigned);
+    // 다른 사람이 지정을 바꾸면(서버 알림 chat/agency-skill) 다시 읽고 패널·문서 옵션에도 알린다
+    offs.push(d.on('ws', msg => {
+      if (msg?.type !== 'chat') return;
+      // [hwpx-cowork] 2026-12-15 skill 목록이 바뀌면(AI 가 이 대화에서 기관 서식을 배움·고침, 다른 창에서 만들기·지우기 — server/chat.js skillsChanged)
+      // 리본 고르기 목록을 다시 읽는다(전에는 문서를 다시 열어야 보였다)
+      if (msg.action === 'skills') { if (agencyEnabled.value) loadAgencyRibbon(); return; }
+      if (msg.action !== 'agency-skill') return;
+      loadAgencyRibbon().then(() => { try { window.dispatchEvent(new CustomEvent(AGENCY_ASSIGNED_EVENT, { detail: { doc: s.id, skill: agencyRib.assigned || null, standard: agencyRib.standard } })); } catch { /* 무시 */ } });
+    }));
+    watch(() => [agencyEnabled.value, !!ed.value?.ready], ([on, ready]) => { if (on && ready && !agencyRib.loaded) loadAgencyRibbon(); else pushAgencyRibbon(); }, { immediate: true });
+    watch(() => [!!s.canEdit, !!s.readOnly, macroBusy.value], () => pushAgencyRibbon());
+    // 패널을 닫으면 skill 목록을 다시 읽는다(학습·매크로 만들기로 새 skill 이 생겼을 수 있다)
+    watch(moreOpen, (now, was) => { if (was === 'macros' && now !== 'macros' && agencyEnabled.value) loadAgencyRibbon(); });
+    onBeforeUnmount(() => { agencyRibRequests.abort(); window.removeEventListener(AGENCY_ASSIGNED_EVENT, onAgencyAssigned); });
     s.railOpen = railVisible(panel.value.rmode, { stacked: stacked.value });
-    onMounted(async () => {
+    let viewClosed = false; let connected = false;
+    let lastWorkInput = null;
+    function rememberWorkInput(event) {
+      const input = event.target;
+      if (input === handle?.frame?.()) lastWorkInput = null;
+      else if (isTyping(input) && rootEl.value?.parentElement?.contains(input)) lastWorkInput = input;
+    }
+    async function restoreWorkFocus(canRestore) {
+      if (!props.active || !canRestore()) return false;
+      const input = lastWorkInput;
+      if (input?.isConnected && !input.matches(':disabled') && rootEl.value?.parentElement?.contains(input)) {
+        if (folded.value && panelEl.value?.contains(input)) { openPeek('held'); await nextTick(); }
+        if (!props.active || !canRestore()) return false;
+        if (!input.closest('[inert], [hidden]') && getComputedStyle(input).visibility === 'visible' && input.getClientRects().length) {
+          input.focus({ preventScroll: true });
+          if (document.activeElement === input) return true;
+        }
+      }
+      return !s.settingsOpen && !!handle?.focusDocumentInput();
+    }
+    function activateView() {
+      document.addEventListener('focusin', rememberWorkInput);
       addEventListener('keydown', onKey); addEventListener('resize', onResize); addEventListener('dragover', onWinDragOver); addEventListener('drop', onWinDrop);
-      void refreshRecoveryFiles();
-      addEventListener('beforeunload', onBeforeUnload);
-      leaveGuards.set(props.id, guard);
-      loadAutomation(); addEventListener('focus', refreshAutomation); document.addEventListener('visibilitychange', refreshAutomation);
+      refreshAutomation(); addEventListener('focus', refreshAutomation); document.addEventListener('visibilitychange', refreshAutomation);
       automationPoll = setInterval(refreshAutomation, 15000);
-      stackQuery.addEventListener('change', onStack); phoneQuery.addEventListener('change', onPhone); document.addEventListener('pointerdown', onDocDown, true); addEventListener('blur', closeMore);
+      document.addEventListener('pointerdown', onDocDown, true); addEventListener('blur', closeMore);
       document.addEventListener('pointerdown', onDownOutside, true); document.addEventListener('pointermove', onHostMove, { capture: true, passive: true });
       document.documentElement.addEventListener('pointerleave', onViewportLeave);
       addEventListener('blur', onViewportLeave);
+      onResize();
+      if (connected) void readInitialTour();
+    }
+    function deactivateView() {
+      clearInterval(automationPoll); automationPoll = null;
+      clearTimeout(foldTimer); closeMore(); closePeek();
+      document.removeEventListener('pointerdown', onDownOutside, true); document.removeEventListener('pointermove', onHostMove, true);
+      document.documentElement.removeEventListener('pointerleave', onViewportLeave);
+      removeEventListener('blur', onViewportLeave);
+      removeEventListener('focus', refreshAutomation); document.removeEventListener('visibilitychange', refreshAutomation);
+      document.removeEventListener('pointerdown', onDocDown, true); removeEventListener('blur', closeMore);
+      document.removeEventListener('focusin', rememberWorkInput);
+      removeEventListener('keydown', onKey); removeEventListener('resize', onResize); removeEventListener('dragover', onWinDragOver); removeEventListener('drop', onWinDrop);
+    }
+    watch(active, shown => {
+      handle?.setForeground(shown);
+      if (shown) activateView();
+      else { deactivateView(); tourStartGeneration++; }
+    }, { flush: 'post' });
+
+    const discardLocalChanges = async () => {
+      retainedSaves.discard(props.id);
+      await handle?.cancelSave();
+    };
+    const session = { editTitle, backgroundSave, leaveTutorial, saveForClose, prepareClose, bodyNeedsSave, hasUnsentInput, discardLocalChanges, restoreWorkFocus, saveShortcut };
+    onMounted(async () => {
+      void refreshRecoveryFiles();
+      officeDocs.set(props.id, session);
+      addEventListener('beforeunload', onBeforeUnload);
+      stackQuery.addEventListener('change', onStack);
+      if (props.active) activateView();
       mount();
-      await d.refresh(); d.connect();
+      await d.refresh();
+      if (viewClosed) return;
+      d.connect(); connected = true;
       try {
         const key = `hwpx.tutorial-recovery-notice:${props.id}`;
         const notice = sessionStorage.getItem(key); sessionStorage.removeItem(key);
         if (notice === 'AI_IN_FLIGHT') toast('진행 중인 AI 작업을 다시 보내지 않도록 요청 전 단계로 돌아왔습니다.');
       } catch { /* 알림 저장을 사용할 수 없어도 복구한 문서는 엽니다. */ }
-      // 체험 따라 하기: 이 문서가 진행 중인 체험 문서면 편집기가 뜬 뒤 붙인다(web/tutorial.js)
-      if (s.info?.tutorialSession && s.info?.tutorialGuided) {
-        try {
-          await loadTour(props.id);
-          const showIntro = state.tutorialIntroDocId === props.id;
-          const resume = state.tutorialResumeDocId === props.id;
-          if (resume) state.tutorialResumeDocId = null;
-          state.tutorialIntroDocId = null;
-          await startTourHere({ showIntro, resume });
-        } catch (e) { tourPaused.value = true; toastError(e, '안내 진행 정보를 읽지 못했습니다: '); }
-      }
+      if (props.active) void readInitialTour();
     });
     // ── 체험(공모전 체험 계정 — server/tutorial.js·web/tutorial.js) ──
     // [체험 안내]는 체험 문서(서버가 만든 사본 — info.tutorial)에서만. 다른 문서에서 누르면 엉뚱한 문서로 따라 하기가 열렸다
@@ -1476,29 +2346,42 @@ const DocView = {
       finally { tutorialSaving.value = false; }
     }
     let tour = null; let tutorialClosed = false; let tourStartGeneration = 0; const tourPaused = ref(false);
+    let tourRead = false;
+    async function readInitialTour() {
+      if (!tourOn.value || tour || tourRead) return;
+      tourRead = true;
+      try {
+        await loadTour(props.id);
+        if (tutorialClosed || !props.active) { tourRead = false; return; }
+        const showIntro = state.tutorialIntroDocId === props.id;
+        const resume = state.tutorialResumeDocId === props.id;
+        if (resume) state.tutorialResumeDocId = null;
+        if (showIntro) state.tutorialIntroDocId = null;
+        await startTourHere({ showIntro, resume });
+      } catch (e) { tourPaused.value = true; toastError(e, '안내 진행 정보를 읽지 못했습니다: '); }
+    }
     async function startTourHere({ showIntro = false, resume = false } = {}) {
       const generation = ++tourStartGeneration;
-      for (let k = 0; k < 150 && !(s.editor?.ready && s.paragraphs?.length) && !tutorialClosed && generation === tourStartGeneration; k++) await new Promise((r) => setTimeout(r, 200));
-      if (tutorialClosed || !tourOn.value || generation !== tourStartGeneration) return;
+      for (let k = 0; k < 150 && !(s.editor?.ready && s.paragraphs?.length) && !tutorialClosed && props.active && generation === tourStartGeneration; k++) await new Promise((r) => setTimeout(r, 200));
+      if (tutorialClosed || !props.active || !tourOn.value || generation !== tourStartGeneration) { if (!tour) tourRead = false; return; }
       if (!(s.editor?.ready && s.paragraphs?.length)) { tourPaused.value = true; toast('편집기가 아직 준비되지 않았습니다. 준비된 뒤 [튜토리얼 계속하기]를 눌러 주세요.'); return; }
       if (tour) tour.stop();
       const m = await import('./tutorial.js');
       await refreshTutorialCatalog().catch(() => { tutorialItems.value = []; });
-      if (tutorialClosed || !tourOn.value || generation !== tourStartGeneration) return;
+      if (tutorialClosed || !props.active || !tourOn.value || generation !== tourStartGeneration) { if (!tour) tourRead = false; return; }
       const saved = m.tourState(props.id);
       if (saved?.ctx?.guidePaused && !resume) { tourPaused.value = true; return; }
       if (saved?.ctx) saved.ctx.guidePaused = false;
       tourPaused.value = false;
       tour = m.runTour({
-        d, docId: props.id, me: state.me, config: state.config, showIntro, onComplete: completeTutorial,
+        d, docId: props.id, host: rootEl.value.parentElement, topBar: document.querySelector('[data-testid="office-primary-row"]'), me: state.me, config: state.config, showIntro, onComplete: completeTutorial,
+        onReload: () => emit('restore', props.id),
         onRestore: async value => {
           tour = null;
           if (value.recoveryFallback?.reason === 'AI_IN_FLIGHT') {
             try { sessionStorage.setItem(`hwpx.tutorial-recovery-notice:${props.id}`, 'AI_IN_FLIGHT'); } catch { /* 알림만 생략 */ }
           }
-          // 편집기의 undo·자동 저장·지연 응답을 함께 버리고 서버 복구본으로 새 실행을 시작합니다.
-          reloadingTutorialRestore = true;
-          location.reload();
+          emit('restore', props.id);
         },
         onNext: nextCourse.value ? startNextTutorial : null, onEnd: ({ done }) => {
           tour = null; tourPaused.value = !done;
@@ -1512,18 +2395,22 @@ const DocView = {
       catch (e) { tourPaused.value = true; toastError(e, '튜토리얼 안내를 다시 열지 못했습니다: '); }
     }
     onBeforeUnmount(() => {
+      viewClosed = true;
+      recoveryRequests.abort();
       tutorialClosed = true;
       tourStartGeneration++;
       automationClosed = true; clearInterval(automationPoll); clearInterval(overTimer); clearTimeout(peekTimer); clearTimeout(edgeTimer); clearTimeout(foldTimer);
-      document.removeEventListener('pointerdown', onDownOutside, true); document.removeEventListener('pointermove', onHostMove, true);
-      document.documentElement.removeEventListener('pointerleave', onViewportLeave);
-      removeEventListener('blur', onViewportLeave);
-      try { frameDoc?.removeEventListener('pointerdown', onFrameDown, true); frameDoc?.removeEventListener('pointermove', onFrameMove, true); frameWin?.removeEventListener('keydown', onFrameSaveKey); } catch { /* 이미 없음 */ }
-      removeEventListener('focus', refreshAutomation); document.removeEventListener('visibilitychange', refreshAutomation);
-      stackQuery.removeEventListener('change', onStack); phoneQuery.removeEventListener('change', onPhone); document.removeEventListener('pointerdown', onDocDown, true); removeEventListener('blur', closeMore);
-      removeEventListener('keydown', onKey); removeEventListener('resize', onResize); removeEventListener('dragover', onWinDragOver); removeEventListener('drop', onWinDrop);
+      deactivateView();
+      try {
+        frameDoc?.removeEventListener('pointerdown', onFrameDown, true);
+        frameDoc?.removeEventListener('pointermove', onFrameMove, true);
+        frameDoc?.removeEventListener('keydown', onFrameKey, true);
+        frameDoc?.removeEventListener('focusin', onFrameFocus, true);
+        frameWin?.removeEventListener('keydown', onFrameSaveKey);
+      } catch { /* 편집기 창이 이미 없음 */ }
+      stackQuery.removeEventListener('change', onStack);
       removeEventListener('beforeunload', onBeforeUnload);
-      if (leaveGuards.get(props.id) === guard) leaveGuards.delete(props.id);
+      if (officeDocs.get(props.id) === session) officeDocs.delete(props.id);
       try { tour?.stop(); } catch { /* 없음 */ }
       for (const off of offs) off();
       try { handle?.destroy(); } catch { /* 이미 없음 */ }
@@ -1531,54 +2418,798 @@ const DocView = {
       if (window.__doc === d) delete window.__doc;
     });
     return {
-      d, s, ed, editorEl, recoveryFiles, canRename, titleEdit, titleInp, editTitle, saveTitle, rebasing, carrying, saving, tabs, curTab, composerTitle, chip, liveToggle, liveOn, liveSwitchTip, toggleLiveSave, behind, behindTip, verLabel, verTitle, localTip, localLabel, unsupportedTip, people, present, agentLabel, crChip, crChipHead, crChipTip, myRole, isAdmin, showAdmin, serverNotice,
-      env, agentTip, stacked, panel, panelVars, resizing, foldHint, splitTip, pickTab, startResize, resetPanel, keyResize, moreOpen, moreEl, onMoreClick, tools, toggleTools, mobileEnvironment, openMobileOptions,
+      ndsOpen, newDocStyleOn,   // [새 문서 기본 스타일](2026-12-10)
+      d, s, ed, rootEl, editorEl, active, ICON, browserPersonal: !!state.me?.browserPersonal, recoveryFiles, canRename, titleEdit, titleInp, titleSlot, titleBusy, editTitle, onTitleKey, saveTitle, rebasing, carrying, saving, tabs, curTab, composerTitle, chip, compactStatus, liveToggle, liveOn, liveSwitchTip, toggleLiveSave, behind, behindTip, verLabel, verTitle, localTip, localLabel, unsupportedTip, people, present, agentLabel, crChip, crChipTip, myRole, isAdmin, showAdmin, serverNotice,
+      agentTip, stacked, panel, panelVars, resizing, foldHint, splitTip, pickTab, startResize, resetPanel, keyResize, moreOpen, moreEl, popoverEl, statusTrigger, actionTrigger, optionsTrigger, openOptions, closeOptions, toggleMore, closeMore, onMoreFocusOut, tools, toggleTools, mobileEnvironment, openMobileOptions,
+      macroPlace, agencyEnabled, documentAutomation, learnMacro, learnAgencySkill,
       folded, peek, panelEl, openPeek, togglePin, edgeTip, aiGlance, onTabEnter, onTabLeave, onPanelEnter, onPanelLeave, onPanelFocusOut,
       memosOn, toggleMemos, movedMemos, resetMemoPos, railOver, over, overStyle,
-      documentView, readDocumentView, toggleDocumentView,
+      documentView, toggleDocumentView,
       realtime, liveMode, liveDoc, saveTip, leftover, loBusy, loConfirm, loMsg, VIEW_LABEL,
-      retrySave, keepMine, carryMine, rebase, openSubmit, openCr, openAgentHelp, saveHangul, mergeLeftover, closeLeftover, remount, goBack, go, clip,
+      retrySave, keepMine, carryMine, rebase, openSubmit, openCr, openDocumentHelp, agentHelpHash, saveHangul, mergeLeftover, closeLeftover, remount, go, clip,
       tourOn, tourPaused, openTour, tutorialSaving, completeTutorial, startNextTutorial, nextCourse, stateMeTutorial,
     };
   },
 };
 
 const App = {
-  components: { Login, DocList, DocView, HelpDialog, AdminServerPanel, TutorialMenu, AdminTokenNotice, MotionStudioDialog },
-  template: `<div class="app">
+  components: { GenofficeView: GenofficeViewAsync, Login, DocList, DocView, HelpDialog, AdminServerPanel, TutorialMenu, AdminTokenNotice, TutorialAsk, MotionStudioDialog },
+  template: `<div class="app office-app">
     <Login v-if="!state.me && ready"/>
-    <DocView v-for="id in editorIds" :key="id" :id="id" v-show="id===docId" :inert="id!==docId"/>
-    <TutorialMenu v-if="state.me && !docId && tutorialRoute"/>
-    <main v-else-if="state.me && !docId && adminRoute" class="admin-page"><AdminServerPanel v-if="state.me.role==='admin'"/>
-      <section v-else class="admin-denied" data-testid="admin-denied"><h1>관리자만 사용할 수 있습니다</h1><p>서버 설정은 관리자에게 요청하세요.</p><a href="#/">문서 목록으로</a></section></main>
-    <DocList v-else-if="state.me && !docId"/>
-    <aside v-if="backgroundDocs.length" class="departure-status" aria-live="polite">
-      <a v-for="doc in backgroundDocs" :key="doc.id" :href="'#/doc/'+doc.id">{{ doc.title }} · {{ doc.running ? '저장 중' : '저장 상태 확인' }}</a>
+    <header v-if="state.me" class="office-bar" aria-label="문서 작업 공간" data-testid="office-primary-row" :inert="introOpen">
+      <div class="office-product-menu-wrap" ref="productMenuWrap">
+        <button ref="productMenuButton" type="button" class="office-action office-app-menu" data-testid="office-app-menu"
+          :disabled="windowClosing" :aria-expanded="productMenuOpen" aria-controls="office-product-menu" aria-label="HWPX Cowork 메뉴" title="HWPX Cowork 메뉴" @click="productMenuOpen = !productMenuOpen"><img class="office-product-icon" src="/icons/icon-128.png" width="24" height="24" alt=""></button>
+        <div v-show="productMenuOpen" id="office-product-menu" class="office-product-menu" data-testid="office-product-menu">
+          <!-- 2026-12-02 사용자 지시: 문서함 머리줄 오른쪽(관리자·튜토리얼·시작 안내·사용 설명서·나가기)·막대의 ✦ 반영 효과·'…'(앱 메뉴)를
+               이 메뉴 하나로 모았다. 겹치던 '문서함'(바로 옆 탭)은 뺐고, 글 끝 '…'은 붙이지 않는다. 실행기 관리는 Windows 앱(AI 지원)에서만. -->
+          <button v-if="hasRunnerManager" type="button" class="office-menu-ai" data-testid="cowork-runners" @click="openRunnerManager"><span aria-hidden="true">✦</span>실행기 관리</button>
+          <button v-if="state.me.role==='admin' && !state.me.browserPersonal" type="button" data-testid="admin-list" @click="openAdminPage">관리자</button>
+          <button type="button" data-testid="cowork-motion-studio" @click="openMotionSettings">반영 효과</button>
+          <hr>
+          <button v-if="state.me.tutorial" type="button" class="office-menu-tutorial" data-testid="cowork-tutorial" @click="openTutorial">튜토리얼</button>
+          <button type="button" data-testid="help-list" @click="openManual">사용 설명서</button>
+          <a href="/onboarding.html?next=%2F%3Fteaser%3D0" data-testid="onboarding-list" @click="closeProductMenu()">시작 안내</a>
+          <button type="button" data-testid="cowork-intro" @click="openIntro">소개 영상</button>
+          <hr>
+          <a href="https://github.com/nagmint12/hwpxcowork/releases/latest" target="_blank" rel="noopener" data-testid="cowork-download" @click="closeProductMenu(true)">{{ desktop ? '최신 버전 받기' : '앱 다운로드' }}</a>
+          <a href="https://github.com/nagmint12/hwpxcowork#readme" target="_blank" rel="noopener" @click="closeProductMenu(true)">HWPX Cowork 정보</a>
+          <button v-if="hasApplicationMenu" type="button" data-testid="office-native-menu" @click="openApplicationMenu">전체 메뉴<kbd>Alt</kbd></button>
+          <template v-if="!state.me.browserPersonal"><hr><button type="button" data-testid="cowork-logout" @click="closeProductMenu(); logout()">나가기</button></template>
+        </div>
+      </div>
+      <button ref="homeButton" type="button" class="office-action office-library-home" data-testid="office-library" :aria-current="isLibrary ? 'page' : null"
+        :disabled="windowClosing" title="문서함 (메인 화면)" aria-label="문서함 (메인 화면)" @click="goLibrary"><span class="ic" aria-hidden="true" v-html="ICON.folder"></span><span class="office-action-text toolbar-label">문서함</span></button>
+      <div v-if="tabs.items.length" class="office-tab-region"><div ref="tabList" class="office-tablist" role="tablist" aria-label="열린 문서" aria-orientation="horizontal" @wheel="scrollTabs" @keydown="onTabKey">
+        <div v-for="tab in tabs.items" :key="tab.id" role="presentation" class="office-tab-item" :class="{selected: tab.id === docId, 'ai-active': tab.aiPhase === 'run' || tab.aiPhase === 'wait'}">
+          <button type="button" class="office-tab" role="tab" :id="tabId(tab.id)" :aria-selected="tab.id === docId" :aria-controls="panelId(tab.id)" :tabindex="tab.id === tabStopId ? 0 : -1"
+            data-testid="office-tab" :data-doc-id="tab.id" :title="tabLabel(tab)" :aria-label="tabLabel(tab)" :aria-busy="tab.closing || tab.saving || reviewedSavings.has(tab.id)" :disabled="windowClosing" @click="clickTab(tab, $event)" @keydown.f2.prevent="renameActiveTab(tab)">
+            <span class="office-tab-icon" aria-hidden="true" v-html="ICON.file"></span>
+            <span class="office-tab-name" :class="{ split: officeNames.get(tab.id)?.prefix, editable: tab.id === docId && tab.canRename }"
+              :title="tab.id === docId && tab.canRename ? tab.title + ' · 클릭하여 제목 변경 (F2)' : undefined" :data-testid="tab.id === docId ? 'doc-title' : undefined">
+              <template v-if="officeNames.get(tab.id)?.prefix"><span class="office-tab-prefix"><span class="toolbar-label">{{ officeNames.get(tab.id).prefix }}</span></span><span class="office-tab-suffix"><span class="toolbar-label">{{ officeNames.get(tab.id).suffix }}</span></span></template>
+              <span v-else class="toolbar-label">{{ tab.title }}</span>
+            </span>
+            <span v-if="officeNames.get(tab.id)?.duplicate" class="office-tab-number" aria-hidden="true">{{ officeNames.get(tab.id).duplicate }}</span>
+            <span v-if="tab.aiPhase" class="office-tab-ai" aria-hidden="true">AI</span>
+            <span v-if="tab.failed || tab.unavailable" class="office-tab-state failed" aria-hidden="true">!</span><span v-else-if="tab.dirty" class="office-tab-state" aria-hidden="true">●</span>
+          </button>
+          <span :id="tabId(tab.id) + '-rename'" class="office-tab-title-slot"></span>
+          <button type="button" class="office-tab-close" tabindex="-1" data-testid="office-tab-close" :data-doc-id="tab.id" :disabled="tab.closing || windowClosing"
+            :title="tab.closing ? '저장 중' : '탭 닫기'" :aria-label="tab.title + ' 탭 닫기'" @click="closeTab(tab.id, true)">
+            <span v-if="tab.closing" class="spin dark" aria-hidden="true"></span><span v-else class="ic" aria-hidden="true" v-html="ICON.x"></span>
+          </button>
+        </div>
+      </div></div>
+      <!-- 2026-12-07 휴대전화 폭(560px 이하): 탭 줄에는 지금 문서 탭만 넓게 두고(이름이 't…'로 잘리고 앞 탭이 화면 밖으로 밀리던 것), 열린 문서는 이 단추의 목록에서 고른다 -->
+      <div v-if="tabs.items.length" ref="tabSwitchWrap" class="office-tab-switch-wrap">
+        <button type="button" class="office-action office-tab-switch" data-testid="office-tab-switch" :disabled="windowClosing" :aria-expanded="tabSwitchOpen ? 'true' : 'false'" aria-controls="office-tab-switch-menu"
+          :aria-label="'열린 문서 ' + tabs.items.length + '개'" :title="'열린 문서 ' + tabs.items.length + '개'" @click="tabSwitchOpen = !tabSwitchOpen"><span class="office-tab-count">{{ tabs.items.length }}</span></button>
+        <div v-show="tabSwitchOpen" id="office-tab-switch-menu" class="office-product-menu office-tab-switch-menu" data-testid="office-tab-switch-menu">
+          <div v-for="tab in tabs.items" :key="tab.id" class="office-tab-switch-row" :class="{ selected: tab.id === docId }">
+            <button type="button" class="office-tab-switch-pick" :aria-current="tab.id === docId ? 'page' : null" :title="tabLabel(tab)" @click="tabSwitchOpen = false; activateTab(tab.id)">
+              <span class="office-tab-icon" aria-hidden="true" v-html="ICON.file"></span><span class="office-tab-switch-name">{{ tab.title }}</span>
+              <span v-if="tab.aiPhase" class="office-tab-ai" aria-hidden="true">AI</span><span v-if="tab.failed || tab.unavailable" class="office-tab-state failed" aria-hidden="true">!</span><span v-else-if="tab.dirty" class="office-tab-state" aria-hidden="true">●</span></button>
+            <button type="button" class="office-tab-switch-close" :disabled="tab.closing || windowClosing" :title="tab.closing ? '저장 중' : '탭 닫기'" :aria-label="tab.title + ' 탭 닫기'" @click="closeTab(tab.id, true)">
+              <span v-if="tab.closing" class="spin dark" aria-hidden="true"></span><span v-else class="ic" aria-hidden="true" v-html="ICON.x"></span></button>
+          </div>
+          <!-- 휴대전화 폭에서는 막대의 [새 문서]·[파일 열기]를 숨기고(탭 이름 자리) 여기서 고른다 -->
+          <hr/>
+          <button type="button" class="office-tab-switch-action" data-testid="office-tab-switch-new" :disabled="windowClosing" @click="tabSwitchOpen = false; newDocument()"><span class="ic" aria-hidden="true" v-html="ICON.plus"></span>새 문서</button>
+          <button type="button" class="office-tab-switch-action" data-testid="office-tab-switch-open" :disabled="opening || windowClosing" @click="tabSwitchOpen = false; pickFiles()"><span class="ic" aria-hidden="true" v-html="ICON.file"></span>파일 열기</button>
+        </div>
+      </div>
+      <button type="button" class="office-action" data-testid="office-new-document" :disabled="windowClosing" title="새 문서" aria-label="새 문서" @click="newDocument"><span class="ic" aria-hidden="true" v-html="ICON.plus"></span></button>
+      <button type="button" class="office-action" data-testid="office-open-files" :disabled="opening || windowClosing" :aria-busy="opening" :title="openFilesTip" @click="pickFiles">
+        <span v-if="opening" class="spin dark" aria-hidden="true"></span><span v-else class="ic" aria-hidden="true" v-html="ICON.file"></span><span class="office-action-text toolbar-label">파일 열기</span></button>
+      <input ref="fileInput" type="file" :accept="(hwpAllowed(state) ? '.hwpx,.hwp' : '.hwpx') + officeOpenAccept() + pdfAccept(officeOpenAccept())" multiple hidden data-testid="office-file-input" @change="filesPicked"/>
+      <small v-if="opening" class="office-visually-hidden" role="status">파일 여는 중…</small>
+      <div id="office-document-controls" :inert="windowClosing || !!tabs.find(docId)?.closing"></div>
+      <office-theme-picker></office-theme-picker>
+    </header>
+    <aside v-if="closeIssue" class="office-close-problem" data-testid="office-close-problem" :data-doc-id="closeIssue.id" aria-label="탭 닫기 확인" @keydown.esc.stop.prevent="cancelCloseIssue">
+      <div class="office-close-message" role="status">
+        <strong>‘{{ closeIssue.title }}’</strong>
+        <template v-if="discardConfirm"> 이 탭에서 저장되지 않은 변경과 작성 중인 내용을 버리고 닫을까요?</template>
+        <template v-else> 탭을 닫기 전에 저장을 마치지 못했습니다. 작성한 내용은 탭에 남아 있습니다.<span v-if="closeIssue.message" class="office-close-detail">{{ closeIssue.message }}</span></template>
+      </div>
+      <div class="office-close-actions" v-if="discardConfirm">
+        <button ref="cancelDiscard" type="button" class="small" data-testid="office-close-cancel" @click="cancelCloseIssue">취소</button>
+        <button type="button" class="small danger" data-testid="office-close-discard-confirm" :disabled="windowClosing" @click="discardFailedTab">변경 버리고 닫기</button>
+      </div>
+      <div class="office-close-actions" v-else>
+        <button ref="retryButton" type="button" class="small" data-testid="office-close-retry" :disabled="windowClosing" @click="retryCloseIssue">저장 재시도</button>
+        <button type="button" class="small" data-testid="office-close-discard" :disabled="windowClosing" @click="askDiscard">변경 버리고 닫기…</button>
+        <button type="button" class="small" data-testid="office-close-cancel" @click="cancelCloseIssue">취소</button>
+      </div>
     </aside>
+    <div v-if="state.me" class="office-workspace" :inert="windowClosing || introOpen">
+      <section v-for="tab in tabs.items" :key="tab.id" :id="panelId(tab.id)" role="tabpanel" :aria-labelledby="tabId(tab.id)"
+        class="office-document" :class="{parked: tab.id !== docId}" :aria-hidden="tab.id !== docId" :inert="tab.id !== docId || tab.closing"
+        data-testid="office-document" :data-doc-id="tab.id">
+        <div :id="overlayId(tab.id)"></div>
+        <GenofficeView v-if="tab.visited && isOfficeId(tab.id)" :id="tab.id" :active="tab.id === docId" @state="updateTab" @unavailable="documentUnavailable"/>
+        <DocView v-else-if="tab.visited" :key="tab.generation || 0" :id="tab.id" :active="tab.id === docId" @state="updateTab" @unavailable="documentUnavailable" @restore="restoreTab"/>
+      </section>
+      <TutorialMenu v-if="!docId && tutorialRoute"/>
+      <main v-else-if="!docId && adminRoute" class="admin-page"><AdminServerPanel v-if="state.me.role==='admin'" :prepare-restart="saveAllTabs"/>
+        <section v-else class="admin-denied" data-testid="admin-denied"><h1>관리자만 사용할 수 있습니다</h1><p>서버 설정은 관리자에게 요청하세요.</p><a href="#/">문서 목록으로</a></section></main>
+      <DocList v-else-if="!docId" ref="library" @open="openDocument" @logout="logout"/>
+    </div>
     <AdminServerPanel v-if="adminOpen && state.me?.role==='admin'" modal :prepare-restart="adminContext?.prepareRestart" @close="adminOpen = false"/>
+    <div v-if="introOpen" class="office-intro-overlay" @pointerdown.self="closeIntro">
+      <section class="office-intro-dialog" role="dialog" aria-modal="true" aria-labelledby="office-intro-title" data-testid="cowork-intro-dialog" @keydown.esc.stop.prevent="closeIntro">
+        <header><h2 id="office-intro-title">HWPX Cowork 소개 영상</h2><button ref="introClose" type="button" data-testid="cowork-intro-close" @click="closeIntro">닫기</button></header>
+        <iframe title="HWPX Cowork 소개 영상" src="/teaser/" allow="autoplay" @load="bindIntroEscape"></iframe>
+      </section>
+    </div>
     <HelpDialog/>
     <MotionStudioDialog/>
-    <AdminTokenNotice v-if="tokenNotice && state.me" @close="tokenNotice = false"/>
+    <AdminTokenNotice v-if="tokenNotice && state.me" :initial-token="linkAccessToken" @close="tokenNotice = false; linkAccessToken = ''"/>
+    <TutorialAsk v-if="state.tutorialAsk && state.me && !tokenNotice && !tutorialRoute" @go="goTutorialAsk" @later="laterTutorialAsk"/>
     <div class="toasts" aria-live="polite"><div class="toast" v-for="t in toasts" :key="t.id" :class="t.kind">{{ t.msg }}</div></div></div>`,
   setup() {
     const ready = ref(false);
-    const adminRoute = computed(() => /^#\/admin(?:[/?]|$)/.test(state.route));
+    const adminRoute = computed(() => !state.me?.browserPersonal && /^#\/admin(?:[/?]|$)/.test(state.route));
     const tutorialRoute = computed(() => /^#\/tutorial(?:[/?]|$)/.test(state.route));
-    const adminOpen = ref(false); const adminContext = ref(null); const tokenNotice = ref(false);
+    const docId = computed(() => docOf(state.route));
+    const tabs = reactive(createTabs());
+    const officeNames = computed(() => officeTabNames(tabs.items));
+    const tabStopId = computed(() => docId.value || tabs.visits[0] || tabs.items[0]?.id);
+    const reviewedSavings = computed(() => new Set(retainedDocIds.value.filter(id => retainedSaves.status(id)?.running)));
+    const fileInput = ref(null); const homeButton = ref(null); const library = ref(null);
+    const isLibrary = computed(() => !docId.value && !adminRoute.value && !tutorialRoute.value && (library.value?.isShowingDocuments ?? true));
+    const windowClosing = ref(false); const opening = ref(false);
+    const closeIssue = ref(null); const discardConfirm = ref(false);
+    const cancelDiscard = ref(null); const retryButton = ref(null);
+    const desktop = window.hwpxDesktopEnvironment;
+    const hasApplicationMenu = typeof desktop?.openApplicationMenu === 'function';
+    // 2026-12-02 Windows 앱이 AI 실행기를 지원할 때만 다리(editor-preload.cjs)가 이 함수를 준다 — Alt 메뉴 [AI → 실행기 관리…]와 같은 창
+    const hasRunnerManager = typeof desktop?.openRunnerManager === 'function';
+    const productMenuOpen = ref(false); const productMenuWrap = ref(null); const productMenuButton = ref(null);
+    const tabSwitchOpen = ref(false); const tabSwitchWrap = ref(null);   // 휴대전화 폭의 '열린 문서' 목록
+    const introOpen = ref(false); const introClose = ref(null);
+    function closeProductMenu(restoreFocus = false) {
+      if (!productMenuOpen.value) return;
+      productMenuOpen.value = false;
+      if (restoreFocus) productMenuButton.value?.focus({ preventScroll: true });
+    }
+    function openApplicationMenu() {
+      closeProductMenu();
+      desktop.openApplicationMenu();
+    }
+    function openRunnerManager() {
+      closeProductMenu();
+      desktop.openRunnerManager();
+    }
+    function openAdminPage() {
+      closeProductMenu();
+      if (state.me?.role === 'admin' && !state.me.browserPersonal) void navigate('#/admin');
+    }
+    // 사용 설명서는 지금 화면을 둔 채 프로그램 안 창으로(help-dialog.js — 문서 작업의 설명서와 같은 창), 닫으면 메뉴 단추로 초점
+    function openManual() {
+      closeProductMenu();
+      openHelp('#start', productMenuButton.value);
+    }
+    function productOutside(event) {
+      if (!productMenuWrap.value?.contains(event.target)) closeProductMenu();
+      if (tabSwitchOpen.value && !tabSwitchWrap.value?.contains(event.target)) tabSwitchOpen.value = false;
+    }
+    function productEscape(event) {
+      if (event.key === 'Escape' && productMenuOpen.value) { event.preventDefault(); closeProductMenu(true); }
+      if (event.key === 'Escape' && tabSwitchOpen.value) { event.preventDefault(); tabSwitchOpen.value = false; }
+    }
+    const productBlur = () => closeProductMenu();
+    function openTutorial() {
+      closeProductMenu();
+      if (state.me) void navigate('#/tutorial');
+    }
+    // 튜토리얼 묻기 창(2026-12-18): [튜토리얼 시작] = 튜토리얼 메뉴로, [나중에] = 이 탭에서는 다시 묻지 않음(다시 묻지 않기 표시면 이 브라우저에서)
+    function goTutorialAsk() {
+      rememberTutorialAnswer(state.me, { session: sessionStorage });
+      state.tutorialAsk = false;
+      if (state.me) void navigate('#/tutorial');
+    }
+    function laterTutorialAsk(never) {
+      rememberTutorialAnswer(state.me, { never: !!never, local: localStorage, session: sessionStorage });
+      state.tutorialAsk = false;
+    }
+    function openMotionSettings() {
+      closeProductMenu();
+      openMotionStudio();
+    }
+    async function openIntro() {
+      closeProductMenu();
+      introOpen.value = true;
+      await nextTick();
+      introClose.value?.focus({ preventScroll: true });
+    }
+    async function closeIntro() {
+      introOpen.value = false;
+      await nextTick();
+      productMenuButton.value?.focus({ preventScroll: true });
+    }
+    function bindIntroEscape(event) {
+      event.target.contentWindow?.addEventListener('keydown', key => {
+        if (key.key === 'Escape') { key.preventDefault(); void closeIntro(); }
+      });
+    }
+    const editingRowVisible = ref(true);
+    try { editingRowVisible.value = localStorage.getItem(EDITING_ROW_KEY) !== 'hidden'; } catch { /* 기본값 유지 */ }
+    watch(editingRowVisible, shown => {
+      try { localStorage.setItem(EDITING_ROW_KEY, shown ? 'shown' : 'hidden'); } catch { /* 저장소 사용 불가 */ }
+    });
+    provide('officeEditingRowVisible', editingRowVisible);
+    let exitAttempt = 0; let nativeCloseToken = null;
+    const openFilesTip = window.hwpxPages ? '선택한 파일의 사본을 이 브라우저의 문서함에 저장합니다.' : 'HWPX를 선택하면 내 개인 문서함에 사본을 만들고 탭에서 엽니다.';
+    const adminOpen = ref(false); const adminContext = ref(null); const tokenNotice = ref(false); const linkAccessToken = ref('');
     provide('openAdmin', (context) => { if (state.me?.role !== 'admin') return; adminContext.value = context; adminOpen.value = true; });
-    // #/tutorial은 원본 목록만 연다. 시작 버튼을 눌렀을 때 임시 문서를 만든다.
-    // #/doc/<id>[?…] — 옛 주소 #/doc/<id>?legacy=1(v0.2 검토 보기)도 같은 편집기 화면을 연다
-    const docId = computed(() => (/^#\/doc\/([\w-]+)/.exec(state.route) || [])[1] || null);
+    provide('prepareOfficeRestart', saveAllTabs);
+    provide('officeKeyboard', onOfficeKey);
+    let recentDocs = [];
+    const recentKey = computed(() => state.me?.name && 'hwpx-cowork.recent-files.' + state.me.name);
+    function writeRecents(items) {
+      recentDocs = items;
+      try { if (recentKey.value) sessionStorage.setItem(recentKey.value, JSON.stringify(items)); } catch { /* 메모리 목록 유지 */ }
+    }
+    watch(recentKey, key => {
+      recentDocs = [];
+      try {
+        const saved = key && JSON.parse(sessionStorage.getItem(key) || '[]');
+        if (Array.isArray(saved)) recentDocs = saved.filter(doc => typeof doc?.id === 'string' && typeof doc.fileName === 'string');
+      } catch { /* 잘못된 세션 기록은 무시한다. */ }
+    }, { immediate: true, flush: 'sync' });
+    function rememberTab(id) {
+      const tab = tabs.find(id);
+      if (!tab?.title || tab.unavailable) return;
+      writeRecents([{ id, fileName: tab.title, sourceFormat: '' }, ...recentDocs.filter(doc => doc.id !== id)].slice(0, 32));
+    }
+    provide('officeFiles', {
+      busy: () => windowClosing.value || !state.me || !!tabs.find(docId.value)?.closing,
+      recent: () => recentDocs,
+      run(cmd, id) {
+        if (cmd === 'file:new-doc') void newDocument();
+        if (cmd === 'file:open') pickFiles();
+        if (cmd === 'file:clear-recent' && confirm('최근 문서 목록을 지울까요?')) writeRecents([]);
+        if (cmd === 'file:open-recent') {
+          const recent = recentDocs.find(doc => doc.id === id);
+          if (recent) void openDocument({ id, title: recent.fileName });
+        }
+      },
+      // [genoffice] office 탭(편집기 안 '열기'·'Docs 에서 열기')이 쓰는 길: 문서 하나를 새 탭으로
+      open: doc => (doc?.id ? openDocument({ id: doc.id, title: doc.title }) : undefined),
+    });
+
+    let routeGeneration = 0; let leaving = null;
+    function setRoute(route, replace = false) {
+      if (location.hash !== route) {
+        if (replace) history.replaceState(null, '', route);
+        else history.pushState(null, '', route);
+      }
+      state.route = route;
+    }
+    async function navigate(route) {
+      const generation = ++routeGeneration;
+      if (route === state.route) return true;
+      const previous = docId.value;
+      const session = officeDocs.get(previous);
+      if (session && docOf(route) !== previous) {
+        if (!leaving) leaving = session.leaveTutorial().catch(e => { toastError(e); return false; }).finally(() => { leaving = null; });
+        const allowed = await leaving;
+        if (generation !== routeGeneration) return false;
+        if (!allowed) { setRoute(state.route, true); return false; }
+        session.backgroundSave();
+      }
+      setRoute(route);
+      return true;
+    }
+    const onHashChange = () => { if (!windowClosing.value) void navigate(location.hash || '#/'); };
+    watch([() => state.me, docId], ([me, id]) => { if (me && id) { tabs.visit(id); rememberTab(id); } }, { flush: 'sync' });
+    const tabList = ref(null);
+    watch(tabList, (list, previous, onCleanup) => {
+      if (!list || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => { if (docId.value) scrollToTab(docId.value); });
+      observer.observe(list);
+      onCleanup(() => observer.disconnect());
+    });
+    function scrollToTab(id, focus = false) {
+      if (id !== docId.value) return;
+      const element = document.getElementById(tabId(id));
+      if (focus) element?.focus({ preventScroll: true });
+      element?.closest('.office-tab-item')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    watch(docId, id => { if (id) scrollToTab(id); }, { flush: 'post' });
+    async function activateTab(id, target = 'work') {
+      if (!tabs.find(id)) return;
+      const navigation = navigate(routeOf(id));
+      const generation = routeGeneration;
+      if (!await navigation) return;
+      await nextTick();
+      const canRestore = () => generation === routeGeneration && id === docId.value && !windowClosing.value
+        && !tabs.find(id)?.closing && !document.querySelector('dialog[open]');
+      if (!canRestore()) return;
+      scrollToTab(id);
+      const restored = target === 'work' && await officeDocs.get(id)?.restoreWorkFocus(canRestore);
+      if (!restored && canRestore()) scrollToTab(id, true);
+    }
+    function renameActiveTab(tab) {
+      if (tab.id === docId.value && tab.canRename && !tab.closing && !windowClosing.value) officeDocs.get(tab.id)?.editTitle();
+    }
+    function clickTab(tab, event) {
+      if (tab.id === docId.value && tab.canRename && event.target.closest('.office-tab-name')) renameActiveTab(tab);
+      else void activateTab(tab.id);
+    }
+    function updateTab(id, updates) {
+      const tab = tabs.find(id);
+      if (!tab) return;
+      Object.assign(tab, updates);
+      if (id === docId.value && updates.title) rememberTab(id);
+    }
+    function openDocument(doc) {
+      tabs.add(doc);
+      return activateTab(doc.id);
+    }
+    async function goLibrary() {
+      closeProductMenu();
+      if (!await navigate('#/')) return false;
+      await nextTick();
+      library.value?.showDocuments();
+      return true;
+    }
+    async function newDocument() {
+      if (!await goLibrary()) return;
+      await nextTick();
+      await library.value?.beginNewDocument();
+    }
+    function removeTab(id) {
+      const next = tabs.remove(id);
+      retainedSaves.discard(id);
+      if (closeIssue.value?.id === id) { closeIssue.value = null; discardConfirm.value = false; }
+      if (docId.value === id) { ++routeGeneration; setRoute(routeOf(next), true); }
+    }
+    async function focusCurrentTab() {
+      await nextTick();
+      if (docId.value) scrollToTab(docId.value, true);
+      else homeButton.value?.focus();
+    }
+    function reportCloseIssue(tab, error) {
+      closeIssue.value = { id: tab.id, title: tab.title, message: error?.message };
+      discardConfirm.value = false;
+      nextTick(() => retryButton.value?.focus({ preventScroll: true }));
+    }
+    async function closeTab(id, focus = false) {
+      const tab = tabs.find(id);
+      if (!tab || tab.closing || windowClosing.value) return;
+      tab.closing = true;
+      try {
+        await nextTick();
+        const session = officeDocs.get(id);
+        if (session && !await session.prepareClose()) return;
+        removeTab(id);
+      } catch (error) {
+        reportCloseIssue(tab, error);
+      } finally {
+        tab.closing = false;
+        if (focus && closeIssue.value?.id !== id) await focusCurrentTab();
+      }
+    }
+    function cancelCloseIssue() {
+      if (discardConfirm.value) {
+        discardConfirm.value = false;
+        nextTick(() => retryButton.value?.focus({ preventScroll: true }));
+        return;
+      }
+      closeIssue.value = null;
+      void focusCurrentTab();
+    }
+    function askDiscard() {
+      discardConfirm.value = true;
+      nextTick(() => cancelDiscard.value?.focus({ preventScroll: true }));
+    }
+    function retryCloseIssue() {
+      const id = closeIssue.value?.id;
+      if (!id) return;
+      closeIssue.value = null;
+      void closeTab(id, true);
+    }
+    async function discardFailedTab() {
+      const id = closeIssue.value?.id;
+      const tab = tabs.find(id);
+      if (!discardConfirm.value || !tab || tab.closing || windowClosing.value) return;
+      tab.closing = true;
+      try {
+        await officeDocs.get(id)?.discardLocalChanges();
+        removeTab(id);
+      } finally {
+        tab.closing = false;
+        await focusCurrentTab();
+      }
+    }
+    function documentUnavailable(id, reason) {
+      const tab = tabs.find(id); const session = officeDocs.get(id);
+      if (!tab || tab.closing || tab.unavailable) return;
+      const why = reason === 'deleted' ? '문서가 삭제됐습니다.' : '문서에 접근할 수 없습니다.';
+      if (session?.bodyNeedsSave() || session?.hasUnsentInput()) {
+        updateTab(id, { failed: true, unavailable: true });
+        toast(`‘${tab.title}’ ${why} 작성한 내용은 열린 탭에서 확인할 수 있습니다.`, { kind: 'warn', ms: 9000 });
+      } else {
+        removeTab(id);
+        toast(`‘${tab.title}’ ${why}`);
+      }
+    }
+    function restoreTab(id) {
+      const tab = tabs.find(id); if (!tab) return;
+      retainedSaves.discard(id);
+      Object.assign(tab, { generation: (tab.generation || 0) + 1, dirty: false, saving: false, failed: false });
+    }
+    function tabLabel(tab) {
+      const duplicate = officeNames.value.get(tab.id)?.duplicate;
+      let title = duplicate ? tab.title + ' · 같은 이름의 탭 ' + duplicate : tab.title;
+      if (tab.aiPhase) title += ' · AI ' + PHASE_TEXT[tab.aiPhase];
+      if (tab.failed || tab.unavailable) return title + ' · 저장 상태 확인';
+      if (tab.saving || tab.closing || reviewedSavings.value.has(tab.id)) return title + ' · 저장 중';
+      if (tab.dirty) return title + ' · 저장되지 않은 변경';
+      return title;
+    }
+    function cycleTab(step) {
+      const next = tabs.cycle(docId.value, step);
+      if (next) void activateTab(next);
+    }
+    function onTabKey(event) {
+      const id = event.target.dataset?.docId;
+      if (!id || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      let next;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = tabs.cycle(id, event.key === 'ArrowRight' ? 1 : -1);
+      else if (event.key === 'Home') next = tabs.items[0]?.id;
+      else if (event.key === 'End') next = tabs.items.at(-1)?.id;
+      else if (event.key === 'Delete') { event.preventDefault(); void closeTab(id, true); return; }
+      if (next) { event.preventDefault(); void activateTab(next, 'tab'); }
+    }
+    function onOfficeKey(event) {
+      if (!state.me || windowClosing.value || event.defaultPrevented || event.altKey || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'tab' && tabs.items.length) { event.preventDefault(); cycleTab(event.shiftKey ? -1 : 1); }
+      else if (key === 'w' && docId.value && !event.shiftKey) { event.preventDefault(); void closeTab(docId.value, true); }
+      else if (key === 'o' && !event.shiftKey) { event.preventDefault(); pickFiles(); }
+      // (2026-11-27) Ctrl/⌘+S: 셸에 포커스가 있을 때(편집기 틀 안의 키는 편집기·onFrameSaveKey 가 받는다) 지금 문서를 저장
+      else if (isSaveKey(event) && docId.value && event.target?.ownerDocument === document) { event.preventDefault(); officeDocs.get(docId.value)?.saveShortcut?.(); }
+    }
+    function scrollTabs(event) {
+      const strip = event.currentTarget;
+      if (event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+      event.preventDefault();
+      strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 20 : 1);
+    }
+
+    function pickFiles() {
+      if (!state.me || opening.value || windowClosing.value) return;
+      if (desktop?.pickOfficeFiles) desktop.pickOfficeFiles();
+      else fileInput.value?.click();
+    }
+    let lastBatch = null;
+    let pendingImports = Promise.resolve(); let importCount = 0;
+    async function importFiles(files, where, me) {
+      let first;
+      // [hwpx-cowork] 2026-12-08 이미 탭이 없는 PDF 는 한 번 묻는다 — 한글 문서(HWPX)로 바꾸기 · PDF 그대로 보기(office 가 PDF 를 열 때) · 취소(PDF 만 건너뜀)
+      const pdfs = pdfConvertOn() ? files.filter((input) => isPdfName(input.name) && !tabs.fromSource(typeof input.source === 'string' ? input.source : undefined)) : [];
+      const pdfMode = pdfs.length ? await askPdfOpen({ names: pdfs.map((input) => input.name), canView: officeOpenable('a.pdf') }) : null;
+      for (const input of files) {
+        try {
+          const source = typeof input.source === 'string' ? input.source : undefined;
+          let tab = tabs.fromSource(source);
+          if (!tab && pdfs.includes(input)) {
+            if (!pdfMode) continue;
+            if (pdfMode === 'hwpx') {
+              const body = await officeFileBytes(input);
+              if (!body?.byteLength) throw new Error('파일에 내용이 없습니다.');
+              // 서버 변환이 실패하면 쪽 그림으로(서버가 features.pdfPages 를 알릴 때 — pdf-open-choice.js uploadPdfAsHwpx)
+              const pdfName = String(input.name).split(/[\\/]/).pop();
+              const doc = await uploadPdfAsHwpx(body, { ...uploadHeaders(where), 'x-file-name': encodeURIComponent(pdfName) });
+              if (doc?.asPages) toast(`${pdfName}: 글로 바꾸지 못해 쪽 모양 그대로 그림으로 넣었습니다`, { ms: 6000 });
+              if (state.me !== me) continue;
+              tabs.add({ ...doc, source });
+              tab = tabs.find(doc.id);
+            }
+          }
+          // PC 앱이 연 파일(더블클릭·연결 프로그램·[파일 열기] — 2026-12-22): 서버가 그 PC 파일과 문서를 잇는다 — 고치면 원본에 저장, 다시 열면 같은 문서.
+          // 이을 수 없는 파일(읽기 전용 등)은 아래의 예전 길(문서함 사본)로 열고 까닭을 알린다
+          let copied = '';
+          if (!tab && state.config?.local === true && typeof input.path === 'string' && input.path) {
+            const pc = await api('/api/local/open', { method: 'POST', body: { path: input.path } }).then((out) => out.doc, (error) => { copied = error?.message || '알 수 없는 오류'; return null; });
+            if (state.me !== me) continue;
+            if (pc) {
+              tabs.add({ id: pc.id, title: pc.title, source });
+              tab = tabs.find(pc.id);
+              if (pc.converted) toast(`${String(input.name).split(/[\\/]/).pop()}: 원본 HWP는 그대로 두고, 고치면 같은 폴더에 HWPX로 저장합니다`, { ms: 7000 });
+            }
+          }
+          // [genoffice] DOCX·PPTX·PDF·XLSX·Markdown·HTML 은 office 문서로 올려 그 편집기 탭으로(서버가 files 를 알려 줄 때만 — genoffice-lib.js)
+          if (!tab && officeOpenable(input.name)) {
+            const body = await officeFileBytes(input);
+            if (!body?.byteLength) throw new Error('파일에 내용이 없습니다.');
+            const doc = await uploadOfficeBytes(String(input.name).split(/[\\/]/).pop(), body, where);
+            if (state.me !== me) continue;
+            tabs.add({ id: doc.id, title: doc.title, source });
+            tab = tabs.find(doc.id);
+          }
+          if (!tab) {
+            const name = officeFileName(input.name, hwpAllowed(state));
+            const body = await officeFileBytes(input);
+            if (!body?.byteLength) throw new Error('파일에 내용이 없습니다.');
+            const doc = await api('/api/docs', { method: 'POST', body, raw: true, headers: { ...uploadHeaders(where), 'x-file-name': encodeURIComponent(name) } });
+            if (state.me !== me) continue;
+            tabs.add({ ...doc, source });
+            tab = tabs.find(doc.id);
+          }
+          if (copied) toast(`${String(input.name).split(/[\\/]/).pop()}: 원본에 저장할 수 없어 문서함에 사본으로 열었습니다(${copied})`, { ms: 8000 });
+          rememberTab(tab.id);
+          if (!input.batch || input.batch !== lastBatch) {
+            first ||= tab.id;
+            lastBatch = input.batch || null;
+          }
+        } catch (error) { toastError(error, `${String(input.name || '파일').split(/[\\/]/).pop()} 열기 실패. `); }
+      }
+      if (first && state.me === me) await activateTab(first);
+      await library.value?.refresh();
+    }
+    function queueFiles(files) {
+      if (!Array.isArray(files) || !files.length) return;
+      files = files.filter(file => file && typeof file === 'object');
+      const acknowledge = () => { for (const input of files) if (input.receipt) desktop?.finishOfficeFile?.(input.receipt); };
+      const me = state.me;
+      if (!me || windowClosing.value) {
+        acknowledge();
+        return;
+      }
+      const where = libraryLocation();
+      opening.value = true;
+      importCount++;
+      pendingImports = pendingImports.then(() => importFiles(files, where, me)).catch(toastError).finally(() => {
+        opening.value = --importCount > 0;
+        acknowledge();
+      });
+    }
+    function filesPicked(event) {
+      const files = [...event.currentTarget.files]; event.currentTarget.value = '';
+      queueFiles(files);
+    }
+
+    async function saveAllTabs() {
+      for (const tab of tabs.items) {
+        try { await officeDocs.get(tab.id)?.saveForClose(); }
+        catch (error) { toastError(error, `‘${tab.title}’ 저장 실패. `); return false; }
+      }
+      return true;
+    }
+    async function prepareExit() {
+      if (windowClosing.value || tabs.items.some(tab => tab.closing)) return false;
+      const attempt = ++exitAttempt;
+      windowClosing.value = true;
+      try {
+        await nextTick();
+        await pendingImports;
+        for (const tab of tabs.items) {
+          if (attempt !== exitAttempt) return false;
+          try { if (await officeDocs.get(tab.id)?.prepareClose() === false) return false; }
+          catch (error) { reportCloseIssue(tab, error); return false; }
+        }
+        if (attempt !== exitAttempt) return false;
+        preparedExit = true;
+        return true;
+      } finally { if (attempt === exitAttempt && !preparedExit) windowClosing.value = false; }
+    }
+    let sessionExpireTimer = null; let sessionWarnTimer = null; let expiringSession = false;
+    function clearSessionTimers() {
+      if (sessionExpireTimer) { clearTimeout(sessionExpireTimer); sessionExpireTimer = null; }
+      if (sessionWarnTimer) { clearTimeout(sessionWarnTimer); sessionWarnTimer = null; }
+    }
+    function expireSession(reason = '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.') {
+      if (expiringSession) return;
+      expiringSession = true;
+      clearSessionTimers();
+      try {
+        const prevToken = state.token;
+        if (prevToken && isSessionToken(prevToken)) {
+          fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${prevToken}` }, keepalive: true }).catch(() => {});
+        }
+        for (const id of retainedDocIds.value) retainedSaves.discard(id);
+        tabs.items = []; tabs.visits = []; writeRecents([]);
+        disconnectMotion();
+        clearBrowserSession(reason);
+        state.me = null; adminOpen.value = false; tokenNotice.value = false; linkAccessToken.value = '';
+        setRoute('#/', true);
+      } finally {
+        windowClosing.value = false; preparedExit = false; expiringSession = false;
+      }
+    }
+    function checkSessionExpiry() {
+      if (state.me && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+        expireSession('로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+      }
+    }
+    function scheduleSessionTimers() {
+      clearSessionTimers();
+      if (!state.me || !state.sessionExpiresAt) return;
+      const remaining = state.sessionExpiresAt - Date.now();
+      if (remaining <= 0) { expireSession(); return; }
+      const warnLead = 5 * 60_000;
+      if (remaining > warnLead) {
+        sessionWarnTimer = setTimeout(() => {
+          if (state.me && state.sessionExpiresAt && state.sessionExpiresAt - Date.now() > 0) {
+            toast('사용하지 않은 시간이 길어 5분 뒤 로그아웃됩니다. 계속하려면 화면을 누르거나 키를 누르세요.', { ms: 8000 });
+          }
+        }, Math.min(remaining - warnLead, 2_147_483_647));
+      }
+      sessionExpireTimer = setTimeout(checkSessionExpiry, Math.min(remaining, 2_147_483_647));
+    }
+    function onVisibilityCheck() { if (document.visibilityState === 'visible') checkSessionExpiry(); }
+    function onStorageSync(event) {
+      if (!state.me) return;
+      if (event.key === null || (event.key === 'hwpx.token' && !event.newValue)) {
+        expireSession('다른 탭에서 로그아웃되어 이 화면도 로그아웃되었습니다.');
+      } else if (event.key === SESSION_EXPIRES_KEY) {
+        state.sessionExpiresAt = parseSessionExpiresAt(event.newValue);
+        checkSessionExpiry();
+      }
+    }
+    watch([() => state.me, () => state.sessionExpiresAt], scheduleSessionTimers);
+    // 활동 없음 만료(2026-12-10 사용자 지시): 사용자 입력(키·마우스·휠·터치 — 편집기 등 같은 출처 iframe 안 포함)이 있으면
+    // 1분에 한 번까지 서버에 알려(POST /api/auth/session/touch) 만료를 지금 + 설정 시간으로 민다. 자동 폴링·WebSocket 은 연장하지 않는다.
+    const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+    const ACTIVITY_GAP_MS = 60_000;
+    let lastActivityTouch = Date.now(); let activityBusy = false; let activityFrameTimer = null;
+    const activityFrames = new WeakSet();
+    async function sendActivity() {
+      if (activityBusy || !state.me || !isSessionToken(state.token)) return;
+      activityBusy = true; lastActivityTouch = Date.now();
+      const token = state.token;
+      try {
+        const r = await api('/api/auth/session/touch', { method: 'POST' });
+        if (r?.expiresAt && state.token === token) saveBrowserSession({ token, expiresAt: r.expiresAt });
+      } catch { /* 401 은 api() 가 로그아웃 처리 — 그 밖의 실패는 다음 입력 때 다시 */ }
+      finally { activityBusy = false; }
+    }
+    function onUserActivity() { if (Date.now() - lastActivityTouch >= ACTIVITY_GAP_MS) sendActivity(); }
+    function bindActivityFrames(root = document) {
+      for (const f of root.querySelectorAll('iframe')) {
+        try {
+          const w = f.contentWindow;
+          if (!w || activityFrames.has(w)) continue;
+          for (const ev of ACTIVITY_EVENTS) w.addEventListener(ev, onUserActivity, { capture: true, passive: true });
+          activityFrames.add(w);
+          if (w.document) bindActivityFrames(w.document);
+        } catch { /* 다른 출처 iframe 은 건너뛴다 */ }
+      }
+    }
+
+    async function logout() {
+      if (!await prepareExit()) return;
+      clearSessionTimers();
+      try {
+        const prevToken = state.token;
+        if (prevToken && isSessionToken(prevToken)) {
+          await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${prevToken}` }, keepalive: true }).catch(() => {});
+        }
+        for (const id of retainedDocIds.value) retainedSaves.discard(id);
+        tabs.items = []; tabs.visits = []; writeRecents([]);
+        disconnectMotion(); clearBrowserSession(''); state.me = null; linkAccessToken.value = ''; tokenNotice.value = false; setRoute('#/', true);
+      } finally { windowClosing.value = false; preparedExit = false; }
+    }
+    function onNativeCommand(event) {
+      if (!state.me || windowClosing.value) return;
+      if (event.detail === 'open-files') pickFiles();
+      else if (event.detail === 'tutorial') openTutorial();
+      else if (event.detail === 'intro') void openIntro();
+      else if (event.detail === 'help') openManual();
+      else if (event.detail === 'new-document') void newDocument();
+      else if (event.detail === 'close-tab' && docId.value) void closeTab(docId.value, true);
+      else if (event.detail === 'next-tab') cycleTab(1);
+      else if (event.detail === 'previous-tab') cycleTab(-1);
+      else if (event.detail === 'library') void goLibrary();
+      else if (event.detail === 'refresh-library') void library.value?.refresh();
+    }
+    const onNativeFiles = event => queueFiles(event.detail);
+    async function onNativeClose(event) {
+      if (typeof event.detail !== 'string' || !desktop?.finishClosing) return;
+      const token = event.detail;
+      nativeCloseToken = token;
+      let allowed = false;
+      try { allowed = await prepareExit(); }
+      catch (error) { toastError(error, '창을 닫지 못했습니다. '); }
+      if (nativeCloseToken !== token) return;
+      desktop.finishClosing(token, allowed);
+      if (!allowed) nativeCloseToken = null;
+    }
+    function onNativeCancelClose(event) {
+      if (event.detail !== nativeCloseToken) return;
+      nativeCloseToken = null;
+      ++exitAttempt;
+      preparedExit = false;
+      windowClosing.value = false;
+    }
     onMounted(async () => {
+      setAuthExpiredHandler(expireSession);
+      addEventListener('hashchange', onHashChange);
+      addEventListener('pointerdown', productOutside, true);
+      addEventListener('keydown', productEscape, true);
+      addEventListener('blur', productBlur);
+      addEventListener('keydown', onOfficeKey, true);
+      addEventListener('storage', onStorageSync);
+      addEventListener('focus', checkSessionExpiry);
+      for (const ev of ACTIVITY_EVENTS) addEventListener(ev, onUserActivity, { capture: true, passive: true });
+      activityFrameTimer = setInterval(() => bindActivityFrames(), 10_000);
+      document.addEventListener('visibilitychange', onVisibilityCheck);
+      addEventListener('hwpx-office-command', onNativeCommand);
+      addEventListener('hwpx-office-files', onNativeFiles);
+      addEventListener('hwpx-office-prepare-close', onNativeClose);
+      addEventListener('hwpx-office-cancel-close', onNativeCancelClose);
       try { state.config = await (await fetch('/api/config')).json(); } catch { state.config = {}; }
-      if (state.token) { try { await enterApp(await api('/api/me')); } catch (e) { if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: '); state.token = ''; } }
+      if (pendingLinkToken) {
+        const raw = pendingLinkToken; pendingLinkToken = '';
+        try {
+          const session = await exchangeBrowserSession(raw);
+          saveBrowserSession(session);
+          linkAccessToken.value = raw;
+        } catch (e) {
+          clearBrowserSession(e.status === 401 ? '' : '');
+          if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: ');
+        }
+      } else if (state.token && isBrowserSessionEnabled(state.config) && !isSessionToken(state.token)) {
+        // 업데이트 전 저장된 영구 접속 토큰이 남아 있으면 서버 세션 토큰(활동 없음 만료)으로 자동 교체한다
+        try {
+          const session = await exchangeBrowserSession(state.token);
+          saveBrowserSession(session);
+        } catch (e) {
+          clearBrowserSession('');
+          if (e.status !== 401) toastError(e, '화면을 열지 못했습니다: ');
+        }
+      }
+      if (state.token) {
+        try {
+          const me = await api('/api/me');
+          if (me?.session?.expiresAt) saveBrowserSession({ token: state.token, expiresAt: me.session.expiresAt });
+          await enterApp(me);
+        } catch (e) {
+          if (e.code === 'SESSION_EXPIRED') clearBrowserSession(e.message || '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+          else if (e.status === 401) clearBrowserSession('');
+          else { toastError(e, '화면을 열지 못했습니다: '); state.token = ''; }
+        }
+      }
       tokenNotice.value = shouldShowTokenNotice({ me: state.me, viaLink: viaTokenLink, storage: localStorage });
+      if (!tokenNotice.value) linkAccessToken.value = '';
       ready.value = true;
     });
-    const editorIds = computed(() => state.me ? [...new Set([...retainedDocIds.value, ...(docId.value ? [docId.value] : [])])] : []);
-    const backgroundDocs = computed(() => state.me ? retainedDocIds.value.filter(id => id !== docId.value)
-      .map(id => ({ id, ...retainedSaves.status(id) })) : []);
-    return { state, docId, editorIds, backgroundDocs, toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice };
+    watch(() => ready.value && !!state.me, value => { if (value) desktop?.markOfficeTabsReady?.(); }, { flush: 'post' });
+    // 관리자 접속 토큰 안내가 떠 있는 동안에는 튜토리얼 안내(카드·테두리)를 숨긴다 — 첫 화면에서 두 창이 겹쳐 보이던 것(2026-12-07). 안내를 닫으면 튜토리얼이 이어서 보인다
+    watch(() => !!(tokenNotice.value && state.me), on => document.documentElement.classList.toggle('token-notice-open', on), { immediate: true });
+    onBeforeUnmount(() => {
+      clearSessionTimers();
+      setAuthExpiredHandler(null);
+      removeEventListener('hashchange', onHashChange);
+      removeEventListener('pointerdown', productOutside, true);
+      removeEventListener('keydown', productEscape, true);
+      removeEventListener('blur', productBlur);
+      removeEventListener('keydown', onOfficeKey, true);
+      removeEventListener('storage', onStorageSync);
+      removeEventListener('focus', checkSessionExpiry);
+      for (const ev of ACTIVITY_EVENTS) removeEventListener(ev, onUserActivity, { capture: true });
+      if (activityFrameTimer) { clearInterval(activityFrameTimer); activityFrameTimer = null; }
+      document.removeEventListener('visibilitychange', onVisibilityCheck);
+      removeEventListener('hwpx-office-command', onNativeCommand);
+      removeEventListener('hwpx-office-files', onNativeFiles);
+      removeEventListener('hwpx-office-prepare-close', onNativeClose);
+      removeEventListener('hwpx-office-cancel-close', onNativeCancelClose);
+    });
+    return {
+      state, hwpAllowed, officeOpenAccept, pdfAccept, docId, tabs, officeNames, tabId, panelId, overlayId, tabList, tabStopId, reviewedSavings, tabLabel, ICON, isLibrary, opening, windowClosing, fileInput, homeButton, library, openFilesTip, hasApplicationMenu, openApplicationMenu,
+      desktop: !!desktop, hasRunnerManager, openRunnerManager, openAdminPage, openManual,
+      productMenuOpen, productMenuWrap, productMenuButton, closeProductMenu, tabSwitchOpen, tabSwitchWrap, openTutorial, openMotionSettings, openIntro, introOpen, introClose, closeIntro, bindIntroEscape,
+      activateTab, clickTab, renameActiveTab, closeTab, scrollTabs, onTabKey, goLibrary, newDocument, pickFiles, filesPicked, openDocument, updateTab, documentUnavailable, restoreTab, logout, saveAllTabs,
+      closeIssue, discardConfirm, cancelDiscard, retryButton, cancelCloseIssue, askDiscard, retryCloseIssue, discardFailedTab,
+      toasts, ready, adminRoute, tutorialRoute, adminOpen, adminContext, tokenNotice, linkAccessToken, isOfficeId, goTutorialAsk, laterTutorialAsk,
+    };
   },
 };
-createApp(App).mount('#app');
+const app = createApp(App);
+app.config.compilerOptions.isCustomElement = tag => tag === 'office-theme-picker';
+app.mount('#app');

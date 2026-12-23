@@ -20,10 +20,11 @@ mod merged_note_refill;
 mod post_flow;
 mod sibling_objects; // [hwpx-cowork] 한/글 2022 본문 표·그림의 공동 앵커.
 mod stored_reset;
-mod tail;
+pub(in crate::renderer::typeset) mod tail;
 mod vpos;
 pub(crate) use checkpoints::{
-    ParkedOutcome, ParkedSection, ResumeOutcome, ResumeRequest, SectionCheckpoints, TailWindow,
+    PackedCheckpoints,
+    ParkedOutcome, ParkedSection, ResumeOutcome, ResumeRequest, SectionCheckpoints, TailWindow, tail_items_fit,
 };
 
 /// [hwpx-cowork] 구역 작업의 불변 입력. 작업 상태에는 이 참조를 보관하지 않는다.
@@ -48,6 +49,7 @@ pub(crate) struct SectionTypesetInput<'a> {
 /// [hwpx-cowork] 기존 동기 문단 루프의 소유된 이어받기 상태.
 /// 큰 표 등을 가진 단일 문단은 한 작업 조각에서 끝까지 처리한다.
 #[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct SectionTypesetJob {
     state: TypesetState,
     next_para_idx: usize,
@@ -63,7 +65,9 @@ pub(crate) struct SectionTypesetJob {
     )>,
     page_number_pos: Option<crate::model::control::PageNumberPos>,
     profile_enabled: bool,
+    #[serde(skip)] // 진단용 시간
     profile: Issue2424TypesetProfile,
+    #[serde(skip)]
     loop_elapsed: std::time::Duration,
     ///
     reflow: ReflowControl,
@@ -96,6 +100,7 @@ fn publish_balanced_band_origins(
 /// 있다 — 쪽이 바뀐 뒤 첫 문단 고리 머리에서 사본을 두고, 그 쪽 처음(아직 놓은 글이 없는 사본)이 아니면 앞 쪽 사본에서
 /// 같은 길로 다시 와서 그 쪽을 연다(조판은 문단 차례로만 나아가므로 앞 쪽은 같게 다시 나온다). 사본은 닫힌 쪽을
 /// 빼고(되감아도 그대로) 열린 쪽만 복제한다.
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct ReflowSnapshot {
     state: TypesetState,
     next_para_idx: usize,
@@ -224,6 +229,7 @@ fn apply_column_loop_outcome(
 const REFLOW_RESTART_LIMIT: u32 = 512;
 
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct ReflowControl {
     /// 이 구역에 글 침범·붙들기 판정 대상(저장 줄 없는 문단의 쪽·종이 기준 자리차지 그림·도형)이 있다 — 없으면 사본을 두지 않는다.
     enabled: bool,
@@ -238,8 +244,10 @@ struct ReflowControl {
 impl ReflowControl {
     fn for_section(paragraphs: &[Paragraph], column_def: &ColumnDef) -> Self {
         use crate::model::shape::{TextWrap, VertRelTo};
-        let enabled = column_def.column_count.max(1) == 1
-            && paragraphs.iter().any(|para| {
+        //
+        // 되돌아갈 사본이 없어 첫 문단만 띠 아래로 가고 뒤 문단이 띠에 겹쳤다(한/글 2022 regression-20261103 column v-PAGE-TOP 원본: 6000·7980·9960).
+        let _ = column_def;
+        let enabled = paragraphs.iter().any(|para| {
                 crate::renderer::float_placement::page_band_table(para).is_some()
                     // [hwpx-cowork] 2026-11-27 R8C-18: 그릇 안 그릇 밖 쪽·종이 기준 개체는 저장 줄 있는 문단도(`page_band_verdict_at`).
                     || para
@@ -255,15 +263,17 @@ impl ReflowControl {
                     })
                     // [hwpx-cowork] 2026-12-09 held-cases: 다단 구역(단 정의 문단)의 쪽 기준 자리차지 그림·도형은 저장 줄 있는 문단도 글 침범·붙들기 판정 대상
                     // (fl_heur2 b9-col2-top* 재저장본 실측 재조판 신호 — `page_band_verdict_at` 의 같은 꼴).
-                    || (paragraphs.iter().any(|p| p.controls.iter().any(|c| matches!(c, crate::model::control::Control::ColumnDef(cd) if cd.column_count > 1)))
-                        && para.controls.iter().any(|control| {
-                            matches!(control, crate::model::control::Control::Picture(_) | crate::model::control::Control::Shape(_))
-                                && crate::renderer::page_placement_list::control_common(control).is_some_and(|common| {
-                                    !common.treat_as_char
-                                        && common.text_wrap == TextWrap::TopAndBottom
-                                        && common.vert_rel_to == VertRelTo::Page
-                                })
-                        }))
+                    // [hwpx-cowork] 2026-12-22: 단 하나 구역의 저장 줄 문단·종이 기준 개체·떠 있는 수식도(`page_band_verdict_at` 의 같은 꼴).
+                    || para.controls.iter().any(|control| {
+                        matches!(control, crate::model::control::Control::Picture(_)
+                            | crate::model::control::Control::Shape(_)
+                            | crate::model::control::Control::Equation(_))
+                            && crate::renderer::page_placement_list::control_common(control).is_some_and(|common| {
+                                !common.treat_as_char
+                                    && common.text_wrap == TextWrap::TopAndBottom
+                                    && matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
+                            })
+                    })
                     || (crate::renderer::para_has_no_stored_line_segs(para)
                         && para.controls.iter().any(|control| {
                             (matches!(
@@ -305,9 +315,9 @@ impl ReflowControl {
     }
 
     /// 이 사본이 남긴 뒤로 되감은 문단보다 뒤의 사본인가(그 사본이 본 쪽은 다시 조판으로 바뀌었다).
-    fn outdated(&self, checkpoint: &SectionTypesetJob) -> bool {
+    fn outdated(&self, checkpoint_generation: u32, checkpoint_next: usize) -> bool {
         self.rewinds.iter().any(|&(generation, floor)| {
-            generation > checkpoint.reflow.generation && checkpoint.next_para_idx > floor
+            generation > checkpoint_generation && checkpoint_next > floor
         })
     }
 }
@@ -898,7 +908,9 @@ impl TypesetEngine {
         // [hwpx-cowork] 2026-11-26 R4P3: 쪽이 바뀐 뒤 첫 문단 고리 머리 — 다시 조판이 되돌아갈 사본(`ReflowSnapshot`).
         if job.reflow.enabled {
             let page = st.pages.len();
-            if st.col_count == 1 && job.reflow.last.as_ref().is_none_or(|snap| snap.page != page) {
+            // [hwpx-cowork] 2026-12-22: 다단은 그 쪽 첫 단 맨 위(아직 놓은 글 없음)에서만 — 아니면 앞 쪽 사본에서 다시 온다.
+            if (st.col_count == 1 || (st.current_column == 0 && st.current_items.is_empty()))
+                && job.reflow.last.as_ref().is_none_or(|snap| snap.page != page) {
                 let snapshot = ReflowSnapshot::capture(
                     st, job.next_para_idx, variant_prev_para_idx, job.balanced_band_origins.len(),
                 );
@@ -1068,8 +1080,9 @@ impl TypesetEngine {
             )
         });
         let has_table = self.paragraph_has_table(para)
-            && !(st.col_count == 1
-                && !page_band_splits
+            // [hwpx-cowork] 2026-12-22: 다단도 같다 — 쪽 기준 자리차지 표는 흐름과 떨어진 자리(개체 크기·자리 쪽 기준)라 단 수와 무관하다. 한/글 2022
+            // regression-20261103 column v-PAGE-OUTSIDE·TOP·INSIDE(표·래퍼): 앵커 3960·뒤 5940 / 9960·11940, 종전 다단은 표 높이만큼 뒤 문단을 밀었다.
+            && !(!page_band_splits
                 && crate::renderer::float_placement::page_band_table(para).is_some());
         if std::env::var("RHWP_DIAG_FLOW").is_ok() {
             eprintln!("DIAG_ROUTE pi={} has_table={}", para_idx, has_table);
@@ -1205,6 +1218,17 @@ impl TypesetEngine {
             issue2424_prof,
         );
 
+        // [hwpx-cowork] 2026-12-22 ups093: 첫 줄이 앞 쪽에 들지 않아 문단이 통째 다음 쪽으로 넘어갔으면 개체의 앵커 자리도 새 쪽의 문단 위다 —
+        // 앞 쪽에서 잡은 자리를 쓰면 그 쪽 끝을 넘는 그림을 다시 넘기지 않는다(issue8842 구역 2 문단 700: 163쪽 62946 에서 시작, 높이
+        // 61640 그림은 164쪽 맨 위).
+        let picture_host_origin = match st.moved_para_start {
+            Some((moved, page, column, top))
+                if moved == para_idx && !has_table && (page, column) == (st.pages.len(), st.current_column) =>
+            {
+                (page, column, top)
+            }
+            _ => picture_host_origin,
+        };
         // [hwpx-cowork] 2026-11-28 K4: 수용 뒤 제어(`line_controls`)를 부르는 자리.
         self.line_controls_with_storage(
             st,
@@ -1219,21 +1243,55 @@ impl TypesetEngine {
         // [hwpx-cowork] 쪽 기준 띠 표는 흐름과 떨어진 절대 자리에 놓고(항목만 더함) 그 차지 상자를
         // 쪽 기준 그림과 같은 띠로 등록한다 — 띠에 걸리는 줄만 띠 아래로 간다(한/글 2022 floats 실측: 쪽 가운데 표
         // 30881..34881 에 걸린 줄 31680 → 34881, 앵커 빈 줄 1980·뒤 글 3960).
-        if !has_table && st.col_count == 1 && !page_band_splits {
+        if !has_table && !page_band_splits {
             if let Some(table) = crate::renderer::float_placement::page_band_table(para) {
+                // [hwpx-cowork] 2026-12-21 ups093 task2279: 1×1 틀은 틀 높이(`page_band_table_height_px`).
                 let total_height = measured_tables
                     .iter()
                     .find(|mt| mt.para_index == para_idx && mt.control_index == 0)
-                    .map(|mt| mt.total_height);
+                    .map(|mt| crate::renderer::float_placement::page_band_table_height_px(table, mt, self.dpi, styles));
                 if let Some(total_height) = total_height {
                     let item = crate::renderer::pagination::PageItem::Table { para_index: para_idx, control_index: 0 };
-                    // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판이 남긴 표는 처음 판정한 쪽에 둔다(앵커가 뒤 쪽으로 밀려도).
+                    // [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 글 침범·붙들기 판정 = 0 으로 그대로 놓은 쪽(`band_table_place_pages`). 앵커 줄이 띠에 밀려
+                    // 쪽을 넘쳐 앵커 문단이 뒤 쪽으로 가도 표는 그 쪽에 남는다(한/글 2022 실측 fl_reltb a-bottom-h20000-n23: 표 4쪽 45762,
+                    // 앵커 5쪽 0 · d-bottom-h40000-n13 같음).
+                    let placed_page = st.take_band_table_place_page(para_idx);
+                    let same_frame = (st.pages.len(), st.current_column) == (picture_host_origin.0, picture_host_origin.1);
+                    // [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 넘김 신호(보통 갈래 — 붙들기 아님)이면 표만 다음 쪽 같은 자리, 앵커는 이 쪽 제자리
+                    // (그림·도형의 `late_page_band_next_page_placement` 와 같은 길 — 한/글 2022 실측 a-bottom-h20000-n25·n28·c-top-v30000-n26).
+                    let next_page = if same_frame && placed_page.is_none() && st.reflow_kept_page(para_idx, 0).is_none() {
+                        st.late_page_band_next_page_placement_with_height(
+                            para_idx,
+                            para,
+                            0,
+                            picture_host_origin.2,
+                            Some(total_height),
+                        )
+                    } else {
+                        None
+                    };
                     match st.reflow_kept_page(para_idx, 0) {
+                        // [hwpx-cowork] 2026-11-26 R4P3: 다시 조판(재조판 신호)이 남긴 표는 처음 판정한 쪽에 둔다(앵커가 뒤 쪽으로 밀려도).
                         Some(kept) if kept > 0 && kept < st.pages.len() => st.append_routed_item(kept - 1, 0, item),
-                        _ => {
-                            st.append_item_with_storage(item, storage)?;
-                            st.register_page_band_table(para_idx, para, table, total_height);
-                        }
+                        _ => match (placed_page, next_page) {
+                            (Some(page), _) if page > 0 && page < st.pages.len() => st.append_routed_item(page - 1, 0, item),
+                            (_, Some((placement, queued))) => {
+                                if let Some(record) = queued {
+                                    st.queue_page_band(record);
+                                }
+                                st.defer_stored_frame(crate::renderer::typeset::DeferredStoredFrameControl {
+                                    following_body_para_index: None,
+                                    kind: crate::renderer::typeset::DeferredStoredFrameKind::Table,
+                                    para_index: para_idx,
+                                    control_index: 0,
+                                    placement,
+                                });
+                            }
+                            _ => {
+                                st.append_item_with_storage(item, storage)?;
+                                st.register_page_band_table(para_idx, para, table, total_height);
+                            }
+                        },
                     }
                 }
             }
@@ -1350,6 +1408,7 @@ impl TypesetEngine {
         self.close_band_with_storage(st, input, paragraphs.len(), false, storage)?;
         Self::fill_remaining_note_column_with_storage(st, storage)?;
 
+        st.mark_body_exhausted();
         // source tail에 뒤따르는 본문이 없어 자연 page break가 일어나지 않은 경우에도,
         // 지연 그림과 확정 개체 프레임은 독립한 다음 physical page를 가져야 한다.
         // 일반 흐름을 되감지 않고 다음 쪽 소유가 확정된 항목을 모두 배출한다.
@@ -1362,8 +1421,13 @@ impl TypesetEngine {
         }
         // [hwpx-cowork] 쪽 끝에 걸려 다음 쪽 맨 위로 이월한 개체(그림·표)도 뒤 본문이 없으면 새 쪽을 열지 못해 사라졌다 —
         // 한/글은 앵커 글이 끝난 쪽 다음 쪽에 개체만 둔다(회귀 B straddle 그림: 2쪽, 뒤 문단은 1쪽).
-        if !st.deferred_next_page_stored_frames.is_empty() {
+        // [hwpx-cowork] 2026-12-22 ups093b: 대기열이 줄지 않으면 멈춘다(한 쪽에 하나씩 놓이는 표가 셋 이상일 수 있다 — issue8312).
+        while !st.deferred_next_page_stored_frames.is_empty() {
+            let waiting = st.deferred_next_page_stored_frames.len();
             st.advance_column_or_new_page_with_storage(storage)?;
+            if st.deferred_next_page_stored_frames.len() >= waiting && st.current_column == 0 {
+                break;
+            }
         }
 
         // [미주 배치 — Hancom EndnoteEndOfSection/EndnoteEndOfDocument]
@@ -1405,6 +1469,13 @@ impl TypesetEngine {
         st.finish_next_column_stored_frames_with_storage(storage)?;
         st.finish_deferred_column_shapes_with_storage(storage)?;
         if st.has_column_content() {
+            st.flush_column_always_with_storage(storage)?;
+        }
+        // [hwpx-cowork] 2026-12-22 ups093: 쪽을 넘긴 글 앞·글 뒤 표의 남은 행은 뒤 흐름이 다음 쪽을 열 때 그린다. 흐름이 먼저 끝나면 그
+        // 행이 어디에도 그려지지 않으므로 남은 행만 담을 쪽을 연다(rhwp 0.9.3 과 같은 처리). 한/글 2022 개체 기록 pk 40991:
+        // 글은 1쪽에서 끝나고 표 둘째 조각은 2쪽 283 에 있다.
+        if !st.pending_overlay_continuations.is_empty() {
+            st.push_new_page_with_storage(storage)?;
             st.flush_column_always_with_storage(storage)?;
         }
         // A continuation must consume a planned fragment or a source row.

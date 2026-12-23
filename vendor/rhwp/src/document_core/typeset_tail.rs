@@ -98,9 +98,9 @@ impl DocumentCore {
             || self.cell_range_pending() // [hwpx-cowork] 2026-11-28 표 칸 범위 서식의 남은 칸
     }
 
-    fn typeset_tail_current(&self, config: &TypesetTailConfig) -> bool {
+    pub(super) fn typeset_tail_current(&self, config: &TypesetTailConfig) -> bool {
         let idx = config.section_index;
-        if idx + 1 != self.document.sections.len() || self.batch_mode {
+        if idx >= self.document.sections.len() || self.batch_mode {
             return false;
         }
         let revision = self.render_normalization.section_revisions.get(idx).copied();
@@ -149,6 +149,7 @@ impl DocumentCore {
 
     /// 남은 작업을 `budget_ms` 동안(최소 한 걸음) 잇는다. 끝나면 쪽 나눔을 바꾼다.
     pub fn step_typeset_tail(&mut self, budget_ms: f64) -> TypesetTailState {
+        if let Some(state) = self.step_supplied_layout(budget_ms) { return state; } // [hwpx-cowork] 작업자가 짠 조판 받기
         if self.interactive_layout.pending { return self.step_interactive_layout(budget_ms); } // [hwpx-cowork]
         // [hwpx-cowork] 한 칸에서 이어 친 글자는 마지막 리비전의 근접 창을 한 번만
         // 발행한다. 다음 스케줄러 차례에서 그 뒤쪽을 재개한다.
@@ -181,17 +182,18 @@ impl DocumentCore {
                 && self.only_text_edits_pending.get() && self.settle_flow_text() {
                 return if self.typeset_tail_pending() { TypesetTailState::Pending } else { TypesetTailState::Complete };
             }
-            // 바뀐 문서는 그 변경의 쪽 나눔이 새로 한다. dirty 가 아닌데 입력이 달라졌으면(다른 길로 바뀜)
-            // 잠정 쪽이 남지 않도록 지금 처음부터 다시 나눈다.
+            // 잠정 쪽이 남지 않도록 바뀐 문서로 지금 다시 나눈다(뒤쪽은 다시 미룬다).
+            // 종전에는 구역이 dirty 면 '그 변경의 쪽 나눔이 새로 한다'고 보고 여기서 끝냈다. 글자 넣기는 쪽 나눔을 미루기도 해서,
+            // 용지를 바꾼 직후 Enter 와 글자를 이어 치면 아무도 다시 나누지 않아 틀린 쪽 수(194쪽 문서가 105쪽)에 멈췄다.
             let idx = tail.config.section_index;
-            if idx < self.document.sections.len()
-                && !self.batch_mode
-                && !self.dirty_sections.get(idx).copied().unwrap_or(true)
-            {
-                self.mark_section_pagination_dirty(idx);
-                self.paginate();
+            if idx >= self.document.sections.len() || self.batch_mode {
+                return TypesetTailState::Stale;
             }
-            return TypesetTailState::Stale;
+            if !self.dirty_sections.get(idx).copied().unwrap_or(true) {
+                self.mark_section_pagination_dirty(idx);
+            }
+            self.paginate();
+            return if self.typeset_tail_pending() { TypesetTailState::Pending } else { TypesetTailState::Complete };
         }
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
         let spacing = self.document.sections[tail.config.section_index].section_def.default_tab_spacing;
@@ -253,6 +255,8 @@ impl DocumentCore {
             }
         }
         control.tail_completed.set(control.tail_completed.get() + 1);
+        self.interactive_layout.reshaped.remove(&idx);
+        self.interactive_layout.reshaped_pages.clear();
         if self.typeset_checkpoints.len() <= idx {
             self.typeset_checkpoints.resize_with(idx + 1, || None);
         }
@@ -379,15 +383,42 @@ mod tests {
         assert_eq!(core.typeset_resume.tail_parked.get(), 0);
     }
 
-    /// 멈춘 뒤 다른 길로 구역이 바뀌면(dirty) 이어 가지 않는다.
+    /// 멈춘 뒤 다른 길로 구역이 바뀌면(dirty) 이어 가지 않고, 바뀐 문서로 다시 나눈다.
     #[test]
-    fn stale_tail_is_dropped() {
+    fn stale_tail_is_laid_out_again() {
         let mut core = pages_with_breaks(200, 8);
         core.set_typeset_tail_deferral(true);
         core.split_paragraph_native(0, 100, 5, None).unwrap();
         assert!(core.typeset_tail_pending());
         core.mark_section_pagination_dirty(0);
-        assert_eq!(core.step_typeset_tail(1000.0), super::TypesetTailState::Stale);
+        while core.step_typeset_tail(1000.0) == super::TypesetTailState::Pending {}
         assert!(!core.typeset_tail_pending());
+        assert!(core.dirty_sections.iter().all(|dirty| !dirty));
+        let mut direct = pages_with_breaks(200, 8);
+        direct.split_paragraph_native(0, 100, 5, None).unwrap();
+        assert_eq!(canonical(&core), canonical(&direct));
+    }
+
+    /// 용지를 바꾼 직후 Enter 와 글자를 이어 친다 — 글자는 쪽 나눔을 미루지만 마무리가 맞는 쪽 수에 이른다.
+    #[test]
+    fn typing_right_after_a_page_change_settles_on_the_right_pages() {
+        let edit = |core: &mut DocumentCore| {
+            let mut page = core.document.sections[0].section_def.page_def.clone();
+            page.margin_left += 9000;
+            core.document.sections[0].section_def.page_def = page;
+            core.reshape_section(0, true);
+            core.layout_after_change();
+            core.split_paragraph_native(0, 12, 1, None).unwrap();
+            core.replace_body_text_local_native(0, 13, 0, 0, "W").unwrap();
+        };
+        let (mut direct, mut deferred) = (pages_with_breaks(200, usize::MAX), pages_with_breaks(200, usize::MAX));
+        deferred.set_typeset_tail_deferral(true);
+        edit(&mut direct);
+        direct.flush_deferred_pagination();
+        direct.paginate_if_needed();
+        edit(&mut deferred);
+        while deferred.step_typeset_tail(0.0) == super::TypesetTailState::Pending {}
+        assert_eq!(deferred.page_count(), direct.page_count());
+        assert_eq!(canonical(&deferred), canonical(&direct));
     }
 }

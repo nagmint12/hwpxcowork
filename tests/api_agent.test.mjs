@@ -244,6 +244,7 @@ test('서버 개인 API: 빈 보고서 성공 주장은 failed, 실제 검토의
   script = () => call('finish', { summary: '모두 변경했습니다.', no_changes_reason: '대상 문장의 표현과 문맥을 검토했으며 교정할 오탈자나 의미 오류가 없어 원문을 유지합니다.' });
   const unchanged = await service.createRequest(docId, { kind: 'review', route: 'server', target: { ref: 's0/p1' }, instruction: '문장에 교정할 오류가 있는지 검토해 줘' }, user);
   assert.equal(unchanged.request.status, 'done', unchanged.request.error || '');
-  assert.match(unchanged.request.summary, /변경 없음/); assert.doesNotMatch(unchanged.request.summary, /모두 변경/);
+  // 2026-12-23: AI 의 답은 지우지 않고 '문서 변경 없음: 사유'를 늘 붙인다(server/service.js noChangeSummary)
+  assert.match(unchanged.request.summary, /^모두 변경했습니다\.\n\n\(문서 변경 없음: 대상 문장의 표현과 문맥을 .*\)$/);
   assert.equal((await service.listProposals(docId)).length, 0);
 });

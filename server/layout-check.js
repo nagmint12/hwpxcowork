@@ -88,7 +88,7 @@ export class LayoutChecker {
     const n = ++this.seq;
     this.running = { n, job, w, timer: setTimeout(() => this._timeout(n), job.timeoutMs) };
     this.running.timer.unref?.();
-    if (job.kind === 'tighten' || job.kind === 'paraPages') { w.postMessage({ job: n, kind: job.kind, ...job.input }); return; }
+    if (job.kind === 'tighten' || job.kind === 'paraPages' || job.kind === 'checkFix') { w.postMessage({ job: n, kind: job.kind, ...job.input }); return; }
     // 바이트는 복사해 보낸다(넘기면 — transfer — 호출자의 버퍼가 비게 된다)
     // [hwpx-cowork] 2026-12-21 headsOnly(지정 서식 예시를 재는 표지 — server/page-estimate.js exampleLooks)도 넘긴다: 빠져 있어 예시의 홀로 남은 제목·좁은 칸 줄 바뀜·배경 그림 칸 여유를 재지 못했다(예시와 같은 꼴 빼기가 늘 빈 셈)
     // ops·covered(2026-11-17 server/page-estimate.js — 큰 문서의 구조 op 반영·가려진 쪽)는 그대로 넘긴다, sparsePlan(2026-12-11 새로 생긴 거의 빈 쪽을 당기는 안 — layout-worker.js sparsePlans)도
@@ -172,6 +172,8 @@ export class LayoutChecker {
 let shared = null;
 /** 프로세스에 하나(작업자 1개) */
 export function layoutChecker() { return (shared ||= new LayoutChecker()); }
+// [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 작업자는 메인의 조판 작업자를 함께 쓴다(대신 부르는 객체를 넣는다)
+export function setLayoutChecker(remote) { shared = remote; }
 export function layoutCheckEnabled(cfg) { return process.env.HWPX_COWORK_LAYOUT_CHECK !== '0' && cfg?.verify?.layout !== false; }
 /** 쪽 수 어림(server/page-estimate.js) 켜짐 — 끄기: 환경 HWPX_COWORK_PAGE_ESTIMATE=0 또는 config.verify.pages === false. 편집 뒤 검사 끄기와는 따로다 */
 export function pageEstimateEnabled(cfg) { return process.env.HWPX_COWORK_PAGE_ESTIMATE !== '0' && cfg?.verify?.pages !== false; }

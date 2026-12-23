@@ -1,6 +1,6 @@
 # 시험·검증 안내 — 무엇을 어떻게 확인하나 (2026-11-03, 8절 회귀시험 종류별 절차 2026-11-06)
 
-다른 개발을 할 때 "이 변경은 무엇으로 확인하나"를 찾는 색인이다. 시험 명령 목록 자체는 `CLAUDE.md`(시험 줄)에 있고, 여기서는
+다른 개발을 할 때 "이 변경은 무엇으로 확인하나"를 찾는 색인이다. 시험 명령 목록 자체는 `.claude/rules/testing.md`(시험 줄)에 있고, 여기서는
 **어떤 변경에 어떤 시험·도구를 쓰는지, 재사용할 받침과 조사 방법, 알려진 기존 실패, 기록 문서 위치**를 모은다.
 회귀시험의 종류·순서·판정·기준 갱신 절차와 실제 예시 위치는 **8절**에 있다.
 
@@ -75,7 +75,7 @@
 | 같은 폴더 `caret-node.mjs` | Node 에서 rhwp 로 작업본의 캐럿 자리(getCursorRect) 확인 | `node caret-node.mjs <hwpx...>` |
 | `artifacts/toc-font-paste-20261103/bench-copy.mjs`·`bench-browser.py` | 복사 시간(엔진·브라우저), 편집기 준비 시간(운영 빌드 vs 새 빌드 교대) | 각 파일 머리 주석 |
 | `scripts/benchmark-clipboard.mjs` | 클립보드 변환 시간 | 각 파일 머리 주석 |
-| `scripts/layout-trace.mjs`·`scripts/layout-probe.mjs` | 조판이 한/글과 갈라지는 문단 찾기·조판 시험지 | `CLAUDE.md` 참고 |
+| `scripts/layout-trace.mjs`·`scripts/layout-probe.mjs` | 조판이 한/글과 갈라지는 문단 찾기·조판 시험지 | `.claude/rules/rhwp-build.md`(`vendor/rhwp` 줄) 참고 |
 
 `artifacts/` 의 도구는 그 작업 때의 사본이다(경로가 `<repo>` 로 고정된 것이 있다). 여러 번 쓸 것은 `scripts/` 로 옮긴다.
 
@@ -84,7 +84,7 @@
 - `artifacts/toc-font-paste-20261103/harness/` — `hh.py`(내가 띄운 Hwp 만 다룸·ROT·2018 `-Automation`), `paste_matrix.py`(시스템 클립보드 →
   숨은 한글 붙여넣기, 사용자 입력 중이면 기다림), `insert.py`(클립보드 없이 InsertFile 로 붙여넣기 차이 재현), `fontdump.py`(붙인 결과의 글꼴·크기·
   자간), `e2e.py`(운영 편집기 빌드 → Chromium Ctrl+C → 한글), `samewin.py`(같은 한글 창 붙여넣기), `dlgwatch.py`(숨은 대화 상자 닫기).
-- 규칙은 `CLAUDE.md`(임시 폴더만, `SetMessageBoxMode(0x00011011)`, 패스마다 하위 프로세스, 내가 띄운 Hwp.exe 만 정리)와
+- 규칙은 `.claude/rules/testing.md`(임시 폴더만, `SetMessageBoxMode(0x00011011)`, 패스마다 하위 프로세스, 내가 띄운 Hwp.exe 만 정리)와
   `docs/CLIPBOARD_AND_FORMAT_COPY.md`. 화면이 잠겨 있으면 클립보드를 못 연다 — InsertFile 대용으로 먼저 확인한다.
 
 ## 5. 운영 사고 조사 방법
@@ -161,7 +161,7 @@
 
 **장시간·한/글 COM·벤치마크**
 - 시작 전에 같은 작업이 이미 도는지 확인한다(프로세스, 잠금, `status.json`). 상태를 묻는다는 이유로 다시 시작하지 않는다.
-- CPU 는 PC 전체의 50% 까지(`CLAUDE.md`, `scripts/cpu-cap.ps1`). 한/글은 내가 띄운 인스턴스만 다룬다(`tests/helpers/hangul_com.py` — DispatchEx·소유 PID 확인·
+- CPU 는 PC 전체의 50% 까지(`.claude/rules/rhwp-build.md`, `scripts/cpu-cap.ps1`). 한/글은 내가 띄운 인스턴스만 다룬다(`tests/helpers/hangul_com.py` — DispatchEx·소유 PID 확인·
 
 **기준값·발견 기록 갱신과 새 회귀 사례 추가**
 1. 기대값은 한/글 실측에서 가져온다. **어느 판·빌드**(이 PC 한/글 2022 `12.0.0.3146`, 외부 PC 한/글 2024 `13.0.0.564`)인지, **어떤 출력**
@@ -229,6 +229,7 @@
 | 빈 문단 입력 보존 | `node --test tests/asan_empty_paragraph.test.mjs`(`npm test` 안) | 위와 같은 묶음 | 파서·빈 요소 보존 |
 | 따옴표 줄 끝·run 없는 빈 문단 | `node --test tests/layout_hangul_probes_20261111.test.mjs`(`npm test` 안) | `tests/fixtures/layout/hangul-probes-20261111/`(한/글 재저장본 3개 + `expected.json`, 저장 줄을 지워 엔진이 새로 조판) — 재현·다시 재기 `artifacts/test-failures-20261111/` | 줄 꼬리·머리 금칙(`"`·`(`·`'`·`“`), 암묵 10pt 빈 줄(vendor/README 77) |
 | HFT 글꼴 공백(글꼴에 어울리는 빈칸)·끼운 문단 뒤 한/글 줄 나눔 보존 | `node --test tests/layout_fontspace_hft.test.mjs`(`npm run test:layout` 안) | `tests/fixtures/layout/fontspace-20261116/`(저장 줄 없는 시험지 `fontspace.hwpx` 700칸 + 한/글 12.0.0.3146 COM 재저장 줄 `fontspace_hangul.json` + 사례표 `fontspace_cases.json`, 한/글 재저장본에서 첫 문단 줄 정보만 뺀 `fontspace_saved_inserted.hwpx`) — 다시 만들기 `node scripts/layout-probe-fontspace.mjs` → 한/글 → `--read <saved.hwpx>`, `node scripts/layout-probe-fontspace-inserted.mjs <saved.hwpx>`, 엔진 비교 `--engine [pkg]` | HFT 영문 슬롯의 useFontSpace 공백 = 반각, 복원 구간 문단의 textpos 유지(vendor/README 79) |
+| 빈칸 폭 전수(글꼴 260 × 굵게·기울임 × 글꼴에 어울리는 빈칸 0/1, 글꼴 26 × 크기 36) | `node --test tests/layout_fontspace_bold.test.mjs`(`npm run test:layout` 안, 약 40초) | `tests/fixtures/layout/fontspace-bold-20261222/`(지어낸 글 시험지 둘 + 한/글 12.0.0.3146 글자 전진 `*_hangul.json` — 다시 만들기 `artifacts/fontspace-bold-20261222/make-probe.py`·`make-fixture.mjs`) | 빈칸 폭·굵게 전진·글꼴 폭 표 |
 | 표 + 줄 바꿈 + 글줄 문단의 쪽 나눔·캡션 자동 번호 | `node --test tests/layout_tac_host_text.test.mjs`(`npm run test:layout`·`npm test` 안) | `tests/fixtures/layout/tachost-20261116/`(저장 줄 없는 입력 `*.hwpx` + 한/글 12.0.0.3146 COM 쪽 그림·재저장 줄 `*_hangul.json` + 사례표 `*_cases.json`: 흐름 `tachost`, 쪽 끝 `tachost_pageend[_wrap][_keep]` 19사례씩, 캡션 번호 `tachost_capnum` 8사례) — 다시 만들기 `node scripts/layout-probe-tachost.mjs [--pageend [--wrap] [--keep] \| --capnum]` → `node scripts/layout-trace.mjs <hwpx> --run-hangul --save-oracle <json>` | 표 뒤 "주:" 글줄의 흐름 높이·표 줄 줄간격, 쪽 끝 줄 단위 나눔·문단 보호, 자동 번호 폭의 캡션 줄 나눔(vendor/README 78) |
 | rhwp 0.9.1 비교 묶음(조판·편집·저장·표시) | `npm run test:rhwp091 -- --pkg <후보>`(= `node scripts/rhwp091-parity.mjs`, 1분 안팎, 한/글·브라우저 불필요. 종료 0 통과 · 1 실패 · 2 미검증(자료 없음). 결과는 `artifacts/rhwp-091-parity-runs/<시각>-<WASM 해시>/summary.json`, `--only layout,layout2,editing,rendering,fields,word,coanchor` 로 좁힘. 아직 못 고친 한/글과의 차이는 실패가 아니라 '알려진 차이'로 따로 센다) | [PC] 입력·한/글 12.0.0.3146 실측(COM 쪽 그림 96dpi·재저장 HWPX) `artifacts/rhwp-091-com-20261119/{layout,editing,text_render}/fixtures`·`measurements/`, 판정 스크립트 `artifacts/rhwp-091-fixes-20261119/check-*.mjs`·보충 `artifacts/rhwp-091-audit-20261119/check-layout-extra.mjs`(기대값 = 한/글 실측) — 세 폴더는 이 시험이 읽으므로 `old/` 로 옮기지 않는다 | 표 끝 빈 쪽(#8984)·쪽 끝 개체 이월(#8660)·RowBreak 100/101HU·제목+작은 표(#8080·#9025)·중첩 표 줄 소속(#8715)·칸 안 표의 오프셋 위 공간(#8686)·세로 정렬 글상자 안 표(PK-40987)·한 줄로 입력(#8947)·MS_WORD 호환 탭과 줄 높이·숨긴 변경 추적·같은 자리 글자 모양·HTML 표 테두리·그림 자료 정리·메모 댓글·무늬·평문 줄간격·그림 효과·각주 번호 서식을 건드렸을 때(vendor/README '2026-11-19 rhwp 0.9.1 비교…') |
 | 나뉜 칸 쪽 끝 줄(28 경계쌍) | `node --test tests/layout_cellcut_hangul.test.mjs`(`npm test` 안, 저장 줄 없는 입력은 `scripts/layout-probe-cellcut.mjs` 로 다시 만듦) | `tests/fixtures/layout/cellcut-20261111/`(`boundary.json`·`saved/`·`hangul_summary.json` 496사례, 한/글 12.0.0.3146 COM) — 다시 재기: `layout-probe-cellcut.mjs` → `layout-probe-cellcut-oracle.py` → `layout-probe-cellcut-engine.mjs` | CELL 표 쪽 끝 줄·통째 수용의 1pt 경계(vendor/README 76) |
@@ -302,7 +303,7 @@
   직접 본 환경과 확인하지 못한 범위를 보고한다.
 - **문서 조판과 브라우저 고유 기능**: UI와 무관한 조판은 같은 입력·처리 경로의 엔진 계산값으로 확인한다(8.0절).
   입력·포커스·IME·DOM/CSS·권한·글꼴 로딩·클립보드 API나 사용자 명시 요청은 필요한 범위만 실제 브라우저에서 확인한다.
-- **자동 화면 시험 준비**: Playwright와 `CLAUDE.md` 의 Chromium 경로가 필요하다. 시험마다 자기 포트와 임시 서버를 쓴다.
+- **자동 화면 시험 준비**: Playwright와 `.claude/rules/testing.md` 의 Chromium 경로가 필요하다. 시험마다 자기 포트와 임시 서버를 쓴다.
   화면 시험은 `studio/dist` 를 쓰므로 엔진·편집기를 바꿨으면 `build:engine`·`build:studio` 를 먼저 한다.
 - 커서·조판 부호 편집을 고칠 때는 `npm run test:caret:fast`로 시작한다. 포트나 한/글을 열지 않고 Node에서 Studio 입력 코드와 rhwp WASM을 실행한다. 첫 줄 여백과 숫자 앞의 지우기 대상, 빈 문단·쪽 넘김·탭 좌우의 입력 위치, 본문·칸의 부호 드래그, 중첩 표의 칸 경계, 여러 줄 선택과 되돌리기를 검사한다.
   첫 줄과 표 칸에서 `X`를 썼다가 Backspace 또는 Delete로 지운 뒤 다시 글을 넣어 원래 누른 자리에 저장되는지도 본다. 첫 줄 기준은 한/글 2022에서 같은 여섯 자리에 곧바로 글을 넣었을 때와 두 키로 지운 뒤 글을 넣었을 때의 커서 및 저장 HWPX다. [한/글 실측](../artifacts/caret-pointer-fast-20261215/hangul-roundtrip.json)

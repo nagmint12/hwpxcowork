@@ -350,6 +350,16 @@ impl TypesetState {
             entry.waits_for_next_page_last_column() && entry.origin_column.0 != page
         })
     }
+    /// [hwpx-cowork] 2026-12-22 ups093: `para_index` 문단의 자리차지 표가 통째로 다음 쪽 맨 위로 밀려 기다리는가.
+    pub(in crate::renderer::typeset) fn table_of_para_awaits_next_page(&self, para_index: usize) -> bool {
+        self.has_deferred_table_controls()
+            || self
+                .data
+                .deferred_next_page_stored_frames
+                .iter()
+                .any(|frame| frame.para_index == para_index)
+            || self.data.queued_table_continuations.iter().any(|entry| entry.para_index == para_index)
+    }
     /// [hwpx-cowork] 2026-11-27 G2: 대기 중인 표 이어 놓기가 남아 있는가.
     pub(in crate::renderer::typeset) fn has_queued_table_continuations(&self) -> bool {
         !self.data.queued_table_continuations.is_empty()
@@ -802,6 +812,19 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn record_vpos_ladder_validity(&mut self, value: bool) {
         self.data.vpos_ladder_dirty = value;
     }
+    /// [hwpx-cowork] 2026-12-22 ups093: 본문이 끝났다(`body_exhausted`).
+    pub(in crate::renderer::typeset) fn mark_body_exhausted(&mut self) {
+        self.data.body_exhausted = true;
+    }
+    /// [hwpx-cowork] 2026-12-22 ups093: 통째 넘어간 문단의 새 시작(`moved_para_start`).
+    pub(in crate::renderer::typeset) fn record_moved_para_start(&mut self, para_index: usize) {
+        let start = (para_index, self.data.pages.len(), self.data.current_column, self.data.current_height);
+        self.data.moved_para_start = Some(start);
+        // 저장 줄 맞춤이 적은 문단 시작은 넘어가기 전 쪽의 값이다 — 새 쪽에서 쓰면 그림 끝 자리가 앞 쪽 높이만큼 낮아진다(issue8795 문단 972).
+        if self.data.vpos_snapped_flow_start.is_some_and(|(owner, _)| owner == para_index) {
+            self.data.vpos_snapped_flow_start = None;
+        }
+    }
     pub(in crate::renderer::typeset) fn record_vpos_column_anchor(&mut self, value: f64) {
         self.data.vpos_col_anchor = value;
     }
@@ -837,6 +860,11 @@ impl TypesetState {
         self.data.wrap_around_sw = -1;
         self.data.wrap_around_any_seg = false;
         self.data.wrap_around_derived_band = false;
+        self.data.wrap_around_stored_flow = false;
+    }
+    /// 표 배치가 host 줄만 전진시켰다. 이 host 가 여는 밴드 옆의 문단은 흡수하지 않는다.
+    pub(in crate::renderer::typeset) fn record_stored_flow_wrap_host(&mut self, para_index: usize) {
+        self.data.stored_flow_wrap_host = Some(para_index);
     }
     pub(in crate::renderer::typeset) fn arm_control_wrap(
         &mut self,
@@ -850,6 +878,7 @@ impl TypesetState {
         self.data.wrap_around_table_para = para_index;
         self.data.wrap_around_any_seg = any_segment;
         self.data.wrap_around_derived_band = false;
+        self.data.wrap_around_stored_flow = self.data.stored_flow_wrap_host == Some(para_index);
     }
     pub(in crate::renderer::typeset) fn protect_current_ladder_floor(&mut self) {
         self.data.ladder_band_floor = self.data.ladder_band_floor.max(self.data.current_height);
@@ -863,6 +892,9 @@ impl TypesetState {
         bottom: f64,
     ) {
         self.data.square_band_bottom = self.data.square_band_bottom.max(bottom);
+        if self.data.square_band_top != Some(source_origin) {
+            self.data.square_band_source_pen = None;
+        }
         self.data.square_band_top = Some(source_origin);
     }
     pub(in crate::renderer::typeset) fn record_ladder_band_table(&mut self, key: (usize, usize)) {
@@ -1204,9 +1236,22 @@ impl TypesetState {
         &mut self,
         consumed: f64,
         exclusion: f64,
+        band_bottom: f64,
     ) {
         self.data.bottom_fixed_consumed_flow += consumed;
         self.data.current_bottom_fixed_exclusion = exclusion;
+        self.data.current_bottom_fixed_band_bottom =
+            self.data.current_bottom_fixed_band_bottom.max(band_bottom);
+    }
+    /// 흐름이 하단 고정 표 띠 아래로 내려왔으면 그 아래 본문은 배타 영역이 아니다.
+    pub(in crate::renderer::typeset) fn release_bottom_fixed_exclusion_below_band(&mut self) {
+        if self.data.current_bottom_fixed_exclusion > 0.0
+            && self.data.current_bottom_fixed_band_bottom > 0.0
+            && self.data.current_height >= self.data.current_bottom_fixed_band_bottom - 0.5
+        {
+            self.data.released_bottom_fixed_exclusion = self.data.current_bottom_fixed_exclusion;
+            self.data.current_bottom_fixed_exclusion = 0.0;
+        }
     }
     pub(in crate::renderer::typeset) fn prepend_endnotes(
         &mut self,
@@ -1490,24 +1535,23 @@ impl TypesetState {
     }
     fn close_paragraph_float_flow(&mut self, para_idx: usize, spacing_after: f64) {
         let data = &mut *self.data;
-        for (&(owner, _), placement) in &data.paragraph_float_placements {
-            if owner == para_idx
-                && matches!(
-                    placement.flow,
-                    crate::renderer::float_placement::ParagraphFloatFlow::ComputedEmptyHost { .. }
-                )
-            {
+        for placement in crate::renderer::float_placement::paragraph_flow_placements(
+            &data.paragraph_float_placements,
+            para_idx,
+        ) {
+            if matches!(
+                placement.flow,
+                crate::renderer::float_placement::ParagraphFloatFlow::ComputedEmptyHost { .. }
+            ) {
                 data.current_height = placement.paragraph_end(data.current_height, spacing_after);
             }
-            if owner == para_idx
-                && matches!(
-                    placement.flow,
-                    crate::renderer::float_placement::ParagraphFloatFlow::NextLine
-                        | crate::renderer::float_placement::ParagraphFloatFlow::CoanchoredTable
-                        | crate::renderer::float_placement::ParagraphFloatFlow::SplitHost { .. }
-                        | crate::renderer::float_placement::ParagraphFloatFlow::EmptyHost
-                )
-            {
+            if matches!(
+                placement.flow,
+                crate::renderer::float_placement::ParagraphFloatFlow::NextLine
+                    | crate::renderer::float_placement::ParagraphFloatFlow::CoanchoredTable
+                    | crate::renderer::float_placement::ParagraphFloatFlow::SplitHost { .. }
+                    | crate::renderer::float_placement::ParagraphFloatFlow::EmptyHost
+            ) {
                 data.current_height = placement.paragraph_end(data.current_height, spacing_after);
                 data.ladder_band_floor = data.ladder_band_floor.max(data.current_height);
             }

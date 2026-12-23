@@ -66,6 +66,65 @@ pub(in crate::renderer::typeset) fn stored_tail_boundary_invalidated_at_current_
     )
 }
 
+/// [hwpx-cowork] 2026-12-22 ups093 #92: 구역 첫 쪽의 첫 문단이 저장 쪽의 **중간** 자리(저장 위치가 자기 위 간격보다 한 줄 반 넘게 아래)에서
+/// 시작했으면 그 저장 쪽의 앞부분은 이 문서에 없다(잘라 낸 문서·앞 내용을 지운 문서). 첫 문단 자리를 0 으로 옮긴 사다리는 실제 흐름과 맞고
+/// 옮기지 않은 저장 끝은 어긋날 때, 이어지는 되감김은 옛 쪽 경계이므로 계산 판정에 맡긴다. 한/글 2022 는 문서를 열 때 쪽을 다시 나눈다.
+/// 실측(upstream 시험 문서 2,361개, 1단 저장 되감김 경계 5,240곳): 저장 끝과 한/글의 실제 줄 위치가 맞으면 5,167곳에서 넘기고 25곳만
+/// 이어 가며, 앞부분이 없는 문서는 이어 간다(issue5872 목차: 저장 67540 뒤 0 — 한/글은 같은 쪽 1152, 종전 엔진은 첫 줄 하나뿐인 쪽을 만듦).
+fn first_page_starts_inside_stored_page(
+    st: &super::super::TypesetState,
+    paragraphs: &[Paragraph],
+    para_idx: usize,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+) -> bool {
+    use crate::renderer::pagination::PageItem;
+    if st.current_endnote_flow
+        || st.current_start_height != 0.0
+        || st
+            .pages
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|page| page.section_index == st.section_index)
+    {
+        return false;
+    }
+    let Some(PageItem::FullParagraph { para_index: 0 }) = st.current_items.first() else {
+        return false;
+    };
+    let Some(first) = paragraphs.first().filter(|first| {
+        !first.stored_text_partition_is_dirty()
+            && !first.cell_format_vpos_dirty
+            && first
+                .line_segs
+                .first()
+                .is_some_and(|line| !super::is_synthetic_line_seg(line))
+    }) else {
+        return false;
+    };
+    let source_top = first
+        .source_line_seg_vertical_pos
+        .as_ref()
+        .and_then(|source| source.first().copied())
+        .unwrap_or(first.line_segs[0].vertical_pos);
+    let spacing_before = styles
+        .para_styles
+        .get(first.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before);
+    let Some((stored_end, advance)) = para_idx
+        .checked_sub(1)
+        .and_then(|previous| paragraphs.get(previous))
+        .and_then(stored_tail_end_and_advance_hu)
+    else {
+        return false;
+    };
+    let dpi = st.layout.dpi;
+    let omitted = hwpunit_to_px(source_top, dpi) - spacing_before;
+    let tolerance = hwpunit_to_px(advance.max(0), dpi) * 1.5;
+    omitted > tolerance
+        && (st.current_height - (hwpunit_to_px(stored_end, dpi) - omitted)).abs() <= tolerance
+}
+
 fn stored_frame_prefix(
     st: &super::super::TypesetState,
     paragraphs: &[Paragraph],
@@ -157,6 +216,9 @@ fn stored_frame_prefix(
     });
     if accepted_source_restart {
         return None;
+    }
+    if first_page_starts_inside_stored_page(st, paragraphs, para_idx, styles) {
+        return Some(StoredFramePrefix::OmittedFromInput);
     }
     // 완전한 TAC 줄이 새 단의 원점에서 수용되고 뒤 저장 줄까지 같은
     // 전진 끝으로 이어지면 새 저장 프레임이 이미 확립됐다. 옛 host의

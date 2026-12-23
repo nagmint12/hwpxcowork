@@ -13,7 +13,7 @@
 // store 계약: d.s.crs·d.s.myCr·d.s.draft·d.s.paragraphs, d.crDetail·submitCr·patchCr·reviewCr·addThread·replyThread·resolveThread·mergeCr·closeCr·reopenCr·rebaseMine·discardMine·saveDraftNow
 import { ref, reactive, computed, watch, inject, onMounted, onBeforeUnmount, nextTick } from '/vendor/vue.esm-browser.prod.js';
 import { toast, toastError, fmt, fmtShort, clip, josa } from './util.js';
-import { FloatWin, MemoEditor, InlineConfirm, ThreadList, Hint, focusIn, meName, isMeName, isAdmin, colorOf, agentOf, uiSlots, uiSlot, openSlot, closeSlot, runSlot } from './ui.js';
+import { FloatWin, MemoEditor, InlineConfirm, ThreadList, Hint, focusIn, refName, meName, isMeName, isAdmin, colorOf, agentOf, uiSlots, uiSlot, openSlot, closeSlot, runSlot } from './ui.js';
 import { diffHtml } from './diff.js';
 import { ICON } from './icons.js';
 
@@ -427,7 +427,7 @@ export const CrDetail = {
           <button class="small" title="확인했으면 이 안내를 닫습니다" @click="d.s.draft.conflicts = []">확인</button></div>
         <ConflictList :list="rebaseConflicts"/></div>
       <details class="cr-box" v-if="cr.unsupported?.length"><summary title="표 행·열 구조·그림 같은 변경은 공유 문서에 들어가지 않습니다">반영 불가 {{ cr.unsupported.length }}건</summary>
-        <div class="muted" v-for="(u, i) in cr.unsupported" :key="i"><span class="ref" @click="go(u.ref)">{{ u.ref }}</span> {{ UNSUPPORTED[u.what] || u.what }}{{ u.detail ? ' · ' + u.detail : '' }}</div></details>
+        <div class="muted" v-for="(u, i) in cr.unsupported" :key="i"><span class="ref" :title="d.placeWords ? d.placeWords(u.ref) : u.ref" @click="go(u.ref)">{{ refName(d, u.ref) }}</span> {{ UNSUPPORTED[u.what] || u.what }}{{ u.detail ? ' · ' + u.detail : '' }}</div></details>
 
       <div class="sec-h">바뀐 곳 {{ rows.length }}<span class="muted" v-if="!rows.length && n">(불러오는 중…)</span></div>
       <div class="cr-hunk" v-for="r in rows" :key="r.k" :data-hid="r.h.hid" :data-hkey="r.k" :class="{focus: focusKey===r.k, bad: !!badge(r.h) && badge(r.h).cls==='bad'}">
@@ -629,7 +629,7 @@ export const CrDetail = {
       d, root, cr, hunks, rows, n, cnt, baseV, mergedText, active, author, admin, canEdit, color, stCls, loading, err, busy, merging, reviewBody, mergeErr, errLine, hitCode, approveTip, confirming, rebaseConflicts,
       editSlot, focusKey, general, slotOf, setText, openComment, closeComment, go, back, startEdit, cancelEdit, saveEdit, comment, review, merge, rebase, askDiscard, askClose, reopen,
       hunkHtml, badge: hunkBadge, hunkKind, clip, fmt, fmtShort, josa, ICON, CR_STATUS, VERDICT, VERDICT_CLS, UNSUPPORTED, isStaleReview, verdictLabel, colorFor: (nm) => colorOf(d, nm),
-      REBASE_LABEL, REBASE_TIP, STALE_APPROVE_TIP,
+      REBASE_LABEL, REBASE_TIP, STALE_APPROVE_TIP, refName,
     };
   },
 };
@@ -639,7 +639,7 @@ export const CrSubmitDialog = {
   components: { FloatWin },
   props: { cid: Number },
   emits: ['close'],
-  template: `<FloatWin :anchor="null" :width="440" title="검토 요청" cls="cr-submit" @close="$emit('close')">
+  template: `<FloatWin :anchor="null" :width="440" title="검토 요청" cls="cr-submit" :data-office-unsent="unsent" @close="$emit('close')">
     <template v-if="cr">
       <div class="muted" title="변경 요청을 열어 다른 사람에게 검토를 받습니다. 저장 안 된 수정은 먼저 저장합니다">변경 요청 #{{ cr.cid }} · 문단 {{ n }}<span v-if="baseV(cr) != null"> · v{{ baseV(cr) }}에서 고침</span></div>
       <label class="fld">제목 <span class="err" v-if="tried && !String(title || '').trim()">— 제목을 적어 주세요</span>
@@ -668,6 +668,8 @@ export const CrSubmitDialog = {
     });
     const n = computed(() => hunkCount(cr.value));
     const draftDirty = computed(() => !!(d.s.draft?.dirty || d.s.draft?.saving));
+    const unsent = computed(() => desc.value.trim() !== String(cr.value?.description || '').trim()
+      || !!title.value.trim() && title.value.trim() !== (cr.value?.title || (cr.value ? defaultTitle(cr.value) : '')));
     function fillDefault() {
       const f = d.s.submitForm;
       if (!f || f.titled || !cr.value) return;
@@ -699,7 +701,7 @@ export const CrSubmitDialog = {
       } catch (e) { toastError(e, '검토 요청 실패: '); }
       finally { busy.value = false; }
     }
-    return { titleEl, title, desc, busy, tried, loading, cr, n, draftDirty, submit, baseV: baseVOf };
+    return { titleEl, title, desc, busy, tried, loading, cr, n, draftDirty, unsent, submit, baseV: baseVOf };
   },
 };
 
@@ -710,9 +712,13 @@ const hosts = reactive([]); let hostSeq = 0;
 export const CollabHost = {
   components: { CrSubmitDialog },
   props: { priority: { type: Number, default: 1 } },
-  template: `<Teleport to="body"><CrSubmitDialog v-if="isHost && open" :key="'s' + (cid ?? 'mine')" :cid="cid ?? undefined" @close="close"/></Teleport>`,
+  // [hwpx-cowork] 2026-11-30 defer: 그리는 자리(#office-overlays-<문서> — app.js 의 문서 칸 section 안, DocView 의 형제)는 문서 탭을 처음 열 때 DocView 와 같은 그리기에서
+  // 만들어져 이 부품이 붙는 순간에는 아직 문서(document)에 없다 → defer 없이 붙으면 Teleport 대상이 null(Vue 경고 'Failed to locate Teleport target')로 남고,
+  // 나중에 창을 열 때 빈 자리에 그리다 'nextSibling of null' 오류로 [검토 요청] 창이 뜨지 않았다(넓은 창 — 레일의 자리가 맡을 때). defer 는 대상을 그리기가 끝난 뒤에 찾는다(Vue 3.5)
+  template: `<Teleport defer :to="overlay"><CrSubmitDialog v-if="isHost && open" :key="'s' + (cid ?? 'mine')" :cid="cid ?? undefined" @close="close"/></Teleport>`,
   setup(props) {
     const d = inject('doc'); const id = ++hostSeq;
+    const overlay = inject('officeDocument', null)?.overlay || 'body';
     // hosts 는 반응형 배열이라 넣은 store 를 꺼내면 프록시가 된다 — 문서 id 로 견준다
     onMounted(() => { hosts.push({ id, doc: String(d.id ?? ''), pri: props.priority }); });
     onBeforeUnmount(() => { const i = hosts.findIndex((h) => h.id === id); if (i >= 0) hosts.splice(i, 1); });
@@ -727,7 +733,7 @@ export const CollabHost = {
     const close = () => { d.s.submitOpen = false; d.s.submitForm = null; };
     // 다른 곳(셸)이 창을 닫았으면 적던 글도 지운다(다음에 열면 새로)
     watch(() => d.s.submitOpen, (v) => { if (!v && d.s.submitForm) d.s.submitForm = null; });
-    return { isHost, open, cid, close };
+    return { isHost, open, cid, close, overlay };
   },
 };
 

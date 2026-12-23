@@ -153,8 +153,13 @@ def main():
 
             # ── 문서 화면의 PC 표시 ──
             row.locator('[data-testid="doc-open-title"]').click()
-            pill = page.locator('[data-testid="pc-pill"]'); pill.wait_for(timeout=20000)
-            ok(pill.inner_text().strip().startswith('PC') and str(pc) in (pill.get_attribute('title') or ''), '문서 화면 위 PC 표시(올리면 경로·저장 상태)')
+            # 상단 막대 개편 뒤 PC 표시는 [저장 상태] 펼침 창(저장 칩 draft-chip 을 누름) 안에 있다
+            page.locator('[data-testid="draft-chip"]').wait_for(timeout=20000)
+            page.locator('[data-testid="draft-chip"]').click()
+            pill = page.locator('[data-testid="office-save-details"] [data-testid="pc-pill"]'); pill.wait_for(timeout=20000)
+            ok(pill.inner_text().strip().startswith('PC') and str(pc) in (pill.get_attribute('title') or ''), '저장 상태 창의 PC 표시(올리면 경로·저장 상태)')
+            page.locator('[data-testid="draft-chip"]').click()
+            page.locator('[data-testid="office-save-details"]').wait_for(state='detached', timeout=5000)
             page.goto(f'{mine}/?teaser=0#/')
             page.locator('.libpage').wait_for(timeout=15000)
 

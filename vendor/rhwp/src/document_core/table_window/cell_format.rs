@@ -3,6 +3,7 @@
 //! 뒤쪽 잇기(`row_tail` — 편집기가 쉬는 동안 `stepTypesetTail`)로 끝까지 간다. 높이가 바뀔 수 있는 서식이면 바꾼 마지막 행
 //! 뒤에서만 옛 쪽을 이어 붙인다(`join_after`). 정렬·밑줄처럼 줄·높이·vpos 를 바꾸지 않는 서식은 옛 쪽 경계가 그대로라
 //! 첫 창의 이음매에서 옛 쪽을 다시 쓴다(그 쪽 칸은 그릴 때·쉬는 동안 서식을 받는다).
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{fragment, start_at, RowTail};
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
@@ -169,7 +170,7 @@ impl DocumentCore {
         // 앞으로 갈 때(`set_table_properties_apply`)의 끝과 같다.
         self.document.sections[section].raw_stream = None;
         let was = std::mem::replace(&mut self.batch_mode, seed.is_some());
-        self.recompose_section(section);
+        self.recompose_changed(section, LayoutChange::Paragraph(para));
         self.batch_mode = was;
         if !seed.is_some_and(|seed| self.publish_cell_format_window(seed, true, 0)) {
             self.paginate_if_needed();
@@ -220,7 +221,7 @@ impl DocumentCore {
         }
         if result.is_err() || !self.publish_cell_format_window(seed, neutral, end_row) {
             self.flush_cell_format_vpos();
-            self.mark_section_dirty(section);
+            self.mark_section_dirty_from(section, para);
             self.paginate_if_needed();
         }
         result
@@ -340,7 +341,7 @@ impl DocumentCore {
         if self.publish_cell_format_window(ledger.seed, ledger.neutral, ledger.end_row) {
             return true;
         }
-        self.mark_section_dirty(section);
+        self.mark_section_dirty_from(section, ledger.table.1);
         false
     }
 }
@@ -429,7 +430,7 @@ impl DocumentCore {
             }
             doc.mark_cell_control_dirty(section, para, control);
             doc.document.sections[section].raw_stream = None;
-            doc.rebuild_section_deferred_in_batch(section);
+            doc.rebuild_changed_in_batch(section, LayoutChange::Paragraph(para), true);
             Ok(())
         })
     }

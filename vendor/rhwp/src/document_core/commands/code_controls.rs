@@ -9,6 +9,7 @@
 //! 대상 문단은 JSON 으로 받는다: `{"sec":구역,"para":본문 문단, "cellPath":[{controlIndex,cellIndex,cellParaIndex}…]}` —
 //! cellPath 가 있으면 para 는 그 표·그림·글상자를 품은 본문 문단이고 경로 끝 문단이 대상이다(표 캡션은 cellIndex 65534).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::{json_str, json_u32, json_usize};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -286,7 +287,8 @@ impl DocumentCore {
                 _ => false,
             })
         }
-        self.mark_section_dirty(section);
+        // 각주 모양은 쪽 전체의 각주 자리를 바꾼다 — 앞에서부터.
+        self.mark_section_dirty_from(section, 0);
         for index in 0..self.document.sections[section].paragraphs.len() {
             if owns_note(&self.document.sections[section].paragraphs[index]) {
                 self.recompose_paragraph(section, index);
@@ -316,7 +318,7 @@ impl DocumentCore {
                 self.dpi,
                 doc_hwp3_layout,
             );
-            self.recompose_section(t.sec);
+            self.recompose_changed(t.sec, LayoutChange::From(t.para));
             self.event_log.push(DocumentEvent::TextDeleted {
                 section: t.sec,
                 para: t.para,
@@ -328,10 +330,10 @@ impl DocumentCore {
             let cell_para = t.path[t.path.len() - 1].2;
             self.reflow_cell_paragraph_by_path(t.sec, t.para, &t.path, cell_para);
             self.mark_cell_control_dirty(t.sec, t.para, outer_ctrl);
-            self.mark_section_dirty(t.sec);
+            self.mark_section_dirty_from(t.sec, t.para);
             if renumber {
                 // 다른 캡션의 번호 글자 폭이 바뀔 수 있다
-                self.recompose_section(t.sec);
+                self.recompose_changed(t.sec, LayoutChange::From(t.para));
             }
             self.event_log.push(DocumentEvent::CellTextChanged {
                 section: t.sec,

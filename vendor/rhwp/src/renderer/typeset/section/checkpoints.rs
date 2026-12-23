@@ -31,7 +31,7 @@ const MARGIN_CHECKPOINTS: usize = 1;
 /// [hwpx-cowork] 2026-11-20 뒤쪽 미루기: 편집한 문단이 끝난 쪽 뒤로 이만큼 닫힌 쪽까지는 바로 조판한다
 /// (편집한 쪽과 화면에 함께 보일 다음 쪽).
 const TAIL_PAGES_AFTER_EDIT: usize = 2;
-/// 그 뒤 지난 조판의 쪽 시작과 맞는 쪽 경계를 이만큼 더 찾는다. 못 찾으면 끝까지 바로 조판한다.
+/// 그 뒤 지난 조판의 쪽 시작과 맞는 쪽 경계를 이만큼 더 찾는다. 못 찾으면 가장 가까운 지난 쪽을 잠정으로 잇는다.
 const TAIL_ALIGN_EXTRA_PAGES: usize = 6;
 /// 지난 조판에서 맞는 쪽을 찾는 범위(지금 닫힌 쪽 수 앞뒤).
 const TAIL_ALIGN_SEARCH: usize = 6;
@@ -41,7 +41,91 @@ const TAIL_MIN_DEFERRED_PAGES: usize = 8;
 /// 사본은 한 번 남기면 바뀌지 않는다 — 목록을 넘길 때 작업 상태를 다시 복제하지 않도록 함께 쓴다.
 #[derive(Clone)]
 struct Checkpoint {
-    job: std::sync::Arc<SectionTypesetJob>,
+    next_para_idx: usize,
+    closed_pages: usize,
+    body: CheckpointBody,
+}
+
+#[derive(Clone)]
+enum CheckpointBody {
+    Live(std::sync::Arc<SectionTypesetJob>),
+    /// [hwpx-cowork] 2026-12-22 별도 작업자가 짠 사본(`document_core::layout_package`). 이어 갈 때 이것 하나만 푼다.
+    Packed { data: std::sync::Arc<crate::renderer::page_pool::PageBlobs>, point: PackedPoint },
+}
+
+/// 묶어 보내는 사본 하나. 고를 때 읽는 값은 풀지 않고 본다.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct PackedPoint {
+    span: crate::renderer::page_pool::Span,
+    next_para_idx: usize,
+    closed_pages: usize,
+    quiet: bool,
+    reflow_generation: u32,
+}
+
+/// 묶어 보내는 구역 체크포인트.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PackedCheckpoints {
+    summary: String,
+    hf_entries: Vec<(usize, String)>,
+    last_content_para_idx: Option<usize>,
+    paragraph_count: usize,
+    points: Vec<PackedPoint>,
+}
+
+impl Checkpoint {
+    fn new(job: &SectionTypesetJob) -> Self {
+        Self {
+            next_para_idx: job.next_para_idx,
+            closed_pages: job.closed_page_count(),
+            body: CheckpointBody::Live(std::sync::Arc::new(job.clone())),
+        }
+    }
+
+    fn is_quiet(&self) -> bool {
+        match &self.body {
+            CheckpointBody::Live(job) => job.is_quiet(),
+            CheckpointBody::Packed { point, .. } => point.quiet,
+        }
+    }
+
+    fn reflow_generation(&self) -> u32 {
+        match &self.body {
+            CheckpointBody::Live(job) => job.reflow.generation,
+            CheckpointBody::Packed { point, .. } => point.reflow_generation,
+        }
+    }
+
+    /// 이어 갈 작업의 사본. 받은 바이트를 풀지 못하면 `None` — 처음부터 조판한다.
+    fn job(&self) -> Option<SectionTypesetJob> {
+        match &self.body {
+            CheckpointBody::Live(job) => Some(SectionTypesetJob::clone(job)),
+            CheckpointBody::Packed { data, point } => data.read_with_pages(point.span),
+        }
+    }
+
+    /// 이어 갈 수 있는(조용한) 사본만 묶는다. 묶을 수 없는 값을 품은 사본은 빼 둔다 — 다음 편집이 더 앞 사본에서 시작할 뿐이다.
+    fn pack(&self, data: &mut Vec<u8>) -> Option<PackedPoint> {
+        let start = data.len();
+        let packed = self.is_quiet()
+            && match &self.body {
+                CheckpointBody::Live(job) => bincode::serialize_into(&mut *data, &**job).is_ok(),
+                CheckpointBody::Packed { .. } => {
+                    self.job().is_some_and(|job| bincode::serialize_into(&mut *data, &job).is_ok())
+                }
+            };
+        if !packed {
+            data.truncate(start);
+            return None;
+        }
+        Some(PackedPoint {
+            span: crate::renderer::page_pool::Span { start: start as u32, len: (data.len() - start) as u32 },
+            next_para_idx: self.next_para_idx,
+            closed_pages: self.closed_pages,
+            quiet: self.is_quiet(),
+            reflow_generation: self.reflow_generation(),
+        })
+    }
 }
 
 /// 한 구역 조판이 남긴 체크포인트.
@@ -78,6 +162,40 @@ impl SectionCheckpoints {
     pub(crate) fn len(&self) -> usize {
         self.points.len()
     }
+
+    /// [hwpx-cowork] 2026-12-22 별도 작업자가 화면 쪽에 보낼 꼴.
+    pub(crate) fn pack(&self, data: &mut Vec<u8>) -> PackedCheckpoints {
+        PackedCheckpoints {
+            summary: self.summary.clone(),
+            hf_entries: self.hf_entries.clone(),
+            last_content_para_idx: self.last_content_para_idx,
+            paragraph_count: self.paragraph_count,
+            points: self.points.iter().filter_map(|point| point.pack(data)).collect(),
+        }
+    }
+
+    pub(crate) fn from_packed(packed: PackedCheckpoints, data: std::sync::Arc<crate::renderer::page_pool::PageBlobs>) -> Self {
+        Self {
+            summary: packed.summary,
+            hf_entries: packed.hf_entries,
+            last_content_para_idx: packed.last_content_para_idx,
+            paragraph_count: packed.paragraph_count,
+            points: packed
+                .points
+                .into_iter()
+                .map(|point| Checkpoint {
+                    next_para_idx: point.next_para_idx,
+                    closed_pages: point.closed_pages,
+                    body: CheckpointBody::Packed { data: std::sync::Arc::clone(&data), point },
+                })
+                .collect(),
+        }
+    }
+
+    /// 이 조판이 본 문단 수.
+    pub(crate) fn paragraph_count(&self) -> usize {
+        self.paragraph_count
+    }
 }
 
 // [hwpx-cowork] 사본은 닫힌 쪽과 문단별 배치 기록까지 소유한다. 모든 두 쪽에서
@@ -87,12 +205,12 @@ fn record_checkpoint(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
     const SAMPLES: usize = 16;
     prune_rewound(points, job);
     let (prior_para, prior_page) = points.last().map_or((0, 0), |p| {
-        (p.job.next_para_idx, p.job.closed_page_count())
+        (p.next_para_idx, p.closed_pages)
     });
     if job.closed_page_count().saturating_sub(prior_page) >= CHECKPOINT_PAGES
         && job.next_para_idx.saturating_sub(prior_para) >= job.paragraph_count.div_ceil(SAMPLES)
     {
-        points.push(Checkpoint { job: std::sync::Arc::new(job.clone()) });
+        points.push(Checkpoint::new(job));
     }
 }
 
@@ -100,7 +218,7 @@ fn record_checkpoint(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
 /// 다시 조판으로 바뀌었다(이어 가면 처음부터 한 조판과 달라진다).
 fn prune_rewound(points: &mut Vec<Checkpoint>, job: &SectionTypesetJob) {
     if !job.reflow.rewinds.is_empty() {
-        points.retain(|point| !job.reflow.outdated(&point.job));
+        points.retain(|point| !job.reflow.outdated(point.reflow_generation(), point.next_para_idx));
     }
 }
 
@@ -125,11 +243,14 @@ pub(crate) struct ResumeRequest<'a> {
 /// 수 차이만큼 옮겨 견준다 — `PageItem::matches_with_offset`). 그 경계 뒤로는 바뀐 문단이 없으므로 뒤쪽이
 /// 대개 그대로이지만, 조판 상태 전체가 같다는 보장은 아니라서 멈춘 작업을 끝까지 이어 정확한 결과로 바꾼다
 /// (`DocumentCore::step_typeset_tail`). 맞는 경계를 `TAIL_ALIGN_EXTRA_PAGES` 안에서 못 찾으면(한 줄이 끝까지
-/// 밀리는 문서) 미루지 않고 끝까지 바로 조판한다.
+/// 밀리는 문서) 새 조판의 다음 문단을 품은 지난 쪽부터 잇는다(2026-12-22). 그 이음매에서는 마무리 전까지 글 몇 줄이
+/// 겹쳐 보일 수 있다. 빠진 글은 생기지 않게 앞쪽 경계를 고른다.
 pub(crate) struct TailWindow {
     /// 지난 조판 결과(구역 후처리까지 마친 것) — 바뀐 자리 뒤 문단 번호가 지금과 문단 수 차이만큼 어긋나 있다.
     /// 이번 조판이 대신하므로 문서가 넘겨준다(잠정 쪽은 복제하지 않고 옮긴다).
     pub(crate) previous_result: PaginationResult,
+    /// 지난 조판 때의 문단 수. 체크포인트를 쓸 수 없는 변경에서도 뒤 문단 번호를 옮길 수 있게 한다.
+    pub(crate) previous_paragraph_count: usize,
 }
 
 /// 멈춘 구역 조판 작업. 같은 입력이면 이어서 끝까지 하면 처음부터 한 조판과 같은 결과를 낸다.
@@ -163,6 +284,8 @@ pub(crate) struct ResumeOutcome {
     pub(crate) verify_note: Option<String>,
     /// [hwpx-cowork] 2026-11-20 뒤쪽을 미뤘으면 멈춘 작업(`result` 는 잠정 결과).
     pub(crate) parked: Option<ParkedSection>,
+    /// 지난 조판과 견줄 수 없는데 뒤쪽을 미뤘으면 정확히 짠 쪽 수. 그 뒤 쪽은 옛 용지·단의 쪽이다.
+    pub(crate) reshaped_after: Option<usize>,
 }
 
 impl SectionTypesetJob {
@@ -295,14 +418,15 @@ impl TypesetEngine {
             _ => false,
         };
         let start = match (request.previous, request.unchanged_before) {
-            (Some(previous), Some(floor)) if comparable => pick_checkpoint(previous, floor),
+            (Some(previous), Some(floor)) if comparable => pick_checkpoint(previous, floor)
+                .and_then(|index| Some((index, previous.points[index].job()?))),
             _ => None,
         };
+        let resumed = start.is_some();
         let mut kept: Vec<Checkpoint> = Vec::new();
         let mut job = match (start, request.previous) {
-            (Some(index), Some(previous)) => {
+            (Some((index, mut job)), Some(previous)) => {
                 kept.extend(previous.points[..=index].iter().cloned());
-                let mut job = SectionTypesetJob::clone(&previous.points[index].job);
                 // 구역 전체에서 정한 값 가운데 문단 번호·문단 수가 든 것은 지금 입력의 값을 쓴다
                 // (바뀐 자리 앞의 값은 같음을 `pick_checkpoint` 가 확인했다).
                 job.paragraph_count = fresh.paragraph_count;
@@ -314,17 +438,15 @@ impl TypesetEngine {
             }
             _ => fresh,
         };
-        let resumed_from = start.map(|_| job.next_para_idx);
+        let resumed_from = resumed.then_some(job.next_para_idx);
         // [hwpx-cowork] 2026-11-20 뒤쪽 미루기: 지난 조판과 견줄 수 있고 바뀐 자리를 알 때만(체크포인트가 없으면 처음부터
         // 조판하며 편집한 쪽 뒤에서 멈춘다). 바뀐 자리 뒤 문단 번호는 지난 조판보다 `delta` 만큼 밀려 있다.
-        let mut tail = match (request.tail, request.unchanged_before, request.previous) {
-            (Some(window), Some(floor), Some(previous)) if record && comparable => Some((
-                window,
-                floor,
-                input.paragraphs.len() as i64 - previous.paragraph_count as i64,
-            )),
-            _ => None,
-        };
+        // [hwpx-cowork] 2026-12-22 지난 조판과 견줄 수 없으면(용지·단 등) 처음부터 조판하되 뒤쪽은 똑같이 미룬다.
+        let mut tail = request.tail.filter(|_| record).map(|window| {
+            let floor = request.unchanged_before.filter(|_| comparable).unwrap_or(0);
+            let delta = input.paragraphs.len() as i64 - window.previous_paragraph_count as i64;
+            (window, floor, delta)
+        });
         // 이어 간 사본의 닫힌 쪽 — 그 앞쪽은 지난 조판의 쪽과 같다(바뀐 문단 앞).
         let start_closed = job.closed_page_count();
         let mut edit_page: Option<usize> = None;
@@ -364,8 +486,10 @@ impl TypesetEngine {
             if closed < edit + 1 + TAIL_PAGES_AFTER_EDIT {
                 continue;
             }
-            if closed > edit + 1 + TAIL_PAGES_AFTER_EDIT + TAIL_ALIGN_EXTRA_PAGES {
-                // 맞는 경계가 없다(한 줄이 끝까지 밀린다) — 끝까지 바로 조판한다(사본은 다시 종전 간격으로).
+            // 견줄 수 없는 변경은 맞는 경계를 찾을 까닭이 없다.
+            let loose = !comparable || closed > edit + 1 + TAIL_PAGES_AFTER_EDIT + TAIL_ALIGN_EXTRA_PAGES;
+            if closed > edit + 1 + TAIL_PAGES_AFTER_EDIT + 2 * TAIL_ALIGN_EXTRA_PAGES {
+                // 이을 지난 쪽이 없다 — 끝까지 바로 조판한다(사본은 다시 종전 간격으로).
                 tail = None;
                 record_checkpoint(&mut kept, &job);
                 continue;
@@ -380,6 +504,7 @@ impl TypesetEngine {
                 &mut window.previous_result,
                 delta,
                 start_closed,
+                loose,
             ) else {
                 continue;
             };
@@ -402,6 +527,7 @@ impl TypesetEngine {
                 verify_mismatch: false,
                 verify_checked: false,
                 verify_note: None,
+                reshaped_after: (!comparable).then_some(closed),
                 parked: Some(ParkedSection { job, kept, summary, hf_entries, resumed_from }),
             });
         }
@@ -415,6 +541,7 @@ impl TypesetEngine {
             verify_checked: false,
             verify_note: None,
             parked: None,
+            reshaped_after: None,
         };
         if request.verify && resumed_from.is_some() {
             let full = self.run_section_from_start_with_storage(input, storage)?;
@@ -439,7 +566,7 @@ impl TypesetEngine {
         Ok(outcome)
     }
 
-    /// [hwpx-cowork] 2026-11-20 멈춘 구역 조판을 닫힌 쪽 `CHECKPOINT_PAGES` 만큼 더 한다. 끝났으면 `true`.
+    /// [hwpx-cowork] 2026-11-20 멈춘 구역 조판을 닫힌 쪽 하나만큼 더 한다(한 걸음이 길면 입력이 늦는다). 끝났으면 `true`.
     /// `input` 은 멈출 때와 같은 문서 상태여야 한다(문서가 확인한다 — `DocumentCore::step_typeset_tail`).
     pub(crate) fn continue_parked_with_storage<S: crate::storage::Storage>(
         &self,
@@ -452,7 +579,7 @@ impl TypesetEngine {
             S::UNBOUNDED.then_some((input.paragraphs, input.styles)),
         );
         let done =
-            self.step_section_with_storage(&mut parked.job, input, usize::MAX, CHECKPOINT_PAGES, storage)?;
+            self.step_section_with_storage(&mut parked.job, input, usize::MAX, 1, storage)?;
         if !done {
             record_checkpoint(&mut parked.kept, &parked.job);
         }
@@ -513,6 +640,7 @@ impl TypesetEngine {
         previous: &mut PaginationResult,
         delta: i64,
         start_closed: usize,
+        loose: bool,
     ) -> Option<PaginationResult> {
         let offset = i32::try_from(delta).ok()?;
         // 미주는 구역 끝에 모여 문단 번호 공간이 따로다 — 미주가 있는 구역은 미루지 않는다.
@@ -549,6 +677,22 @@ impl TypesetEngine {
                 .first()
                 .and_then(|column| column.items.first())
                 .is_some_and(|old| first_new.matches_with_offset(old, offset))
+        })
+        .or_else(|| {
+            // 새 조판의 다음 문단을 품은 지난 쪽. 한 문단(큰 표)이 여러 쪽이면 지금 쪽 수와 가장 가까운 쪽.
+            let next = first_new.para_index() as i64;
+            let starts = |index: usize| {
+                previous.pages[index]
+                    .column_contents
+                    .iter()
+                    .flat_map(|column| column.items.iter())
+                    .map(|item| item.para_index() as i64 + delta)
+                    .min()
+            };
+            let lo = start_closed.max(1);
+            loose
+                .then(|| (lo..=last).filter(|&index| starts(index).is_some_and(|para| para <= next)))?
+                .max_by_key(|&index| (starts(index), std::cmp::Reverse(index.abs_diff(closed))))
         })?;
         if from < start_closed || !tail_items_fit(&previous.pages[from..], offset, input.paragraphs, input.composed) {
             return None;
@@ -634,7 +778,7 @@ fn last_content_paragraph(paragraphs: &[Paragraph]) -> Option<usize> {
 /// [hwpx-cowork] 2026-11-20 잠정 쪽의 항목이 지금 문단을 벗어나지 않는가(문단 번호·줄·개체·표 행).
 /// 지난 조판 뒤로 뒤 문단의 번호 매김·캡션 번호가 바뀌어 줄 수가 달라질 수 있다 — 그리기가 범위 밖을
 /// 읽지 않도록 확인하고, 벗어나면 미루지 않는다.
-fn tail_items_fit(
+pub(crate) fn tail_items_fit(
     pages: &[crate::renderer::pagination::PageContent],
     offset: i32,
     paragraphs: &[Paragraph],
@@ -878,7 +1022,7 @@ fn pick_checkpoint(previous: &SectionCheckpoints, floor: usize) -> Option<usize>
         .points
         .iter()
         .enumerate()
-        .filter(|(_, point)| point.job.next_para_idx <= limit && point.job.is_quiet())
+        .filter(|(_, point)| point.next_para_idx <= limit && point.is_quiet())
         .map(|(index, _)| index)
         .collect();
     candidates

@@ -1,0 +1,90 @@
+/**
+ * [hwpx-cowork] 2026-12-22 조판 작업자에게 보내지 않는 문서 메서드.
+ *
+ * 작업자의 사본 문서는 화면 쪽 문서에 들어온 호출을 차례대로 똑같이 받는다. 여기에 없는 메서드는 모두 보낸다 —
+ * 새 메서드를 빠뜨려도 느려질 뿐 결과가 갈라지지 않는다. 시험 `tests/layout-worker.test.ts` 가 아래 두 목록을 Rust 의
+ * 받는 이(`&self`·`&mut self`)와 견준다.
+ */
+
+/** Rust 가 `&self` 로 받는다 — 문서를 바꿀 수 없다. */
+export const READERS: readonly string[] = [
+  'bodyRangeSourcePending', 'buildFontEnvironmentFromAvailablePrograms', 'canAdoptDocumentFragment', 'canPasteCells',
+  'canvasMetricsActive', 'captureNoteShape', 'cellComposeMemoStats', 'checkDeleteRange', 'clipboardHasControl',
+  'clipboardIsSingleText', 'exportCellBlockHtml', 'exportClipboardFragmentHtml', 'exportClipboardHancomHtml',
+  'exportClipboardHwpx', 'exportClipboardHwpxHancom', 'exportControlHtml', 'exportSelectionInCellHtml',
+  'exportSelectionInCellHtmlByPath', 'exportSelectionInCellHtmlEx', 'findHyperlinkTarget', 'findNearestControlBackward',
+  'findNearestControlForward', 'findNextEditableControl', 'fontMissingText', 'fontMissingTextWithSpaces', 'fontSupportsText',
+  'getAnnotateMetricFont', 'getBookmarks', 'getBulletList', 'getCanvasKitDocumentPreflight', 'getCanvasKitReplayPlan',
+  'getCanvasKitReplayPlanWithProfile', 'getCanvasPageLayerTree', 'getCaretAtomicField', 'getCaretPosition', 'getCaretStops',
+  'getCellBlockCells', 'getCellCharPropertiesAt', 'getCellInfo', 'getCellInfoByPath', 'getCellOwnProperties',
+  'getCellParaPropertiesAt', 'getCellParaPropertiesAtByPath', 'getCellParagraphCount', 'getCellParagraphCountByPath',
+  'getCellParagraphLength', 'getCellParagraphLengthByPath', 'getCellPicturePropertiesByPath', 'getCellProperties',
+  'getCellPropertiesByPath', 'getCellShapePropertiesByPath', 'getCellShapeSet', 'getCellStyleAt', 'getCellTextDirection',
+  'getCharIndexAtStreamPos', 'getCharPropertiesInHeaderFooter', 'getChartData', 'getChartDataByIndex', 'getChartFormatByIndex',
+  'getClickHereProps', 'getClipboardText', 'getCodeControlAt', 'getCodeControls', 'getCodeDeleteTarget', 'getCodeGap',
+  'getCodeGapCaret', 'getCodeGapCaretAt', 'getCodeNavigationOffset', 'getColumnDef', 'getColumnDefAt', 'getComposeControl',
+  'getComposeControlAt', 'getComposeControlByPath', 'getComposeControlInFootnote', 'getControlImageData', 'getControlImageMime',
+  'getControlTextPositions', 'getControls', 'getCrossRefTargets', 'getCurFieldState', 'getCursorModel', 'getCursorRect',
+  'getCursorRectInFootnote', 'getCursorRectInHeaderFooter', 'getCursorRectInNote', 'getCursorRectOnLine',
+  'getDeclaredFontFallbackRequests', 'getDocumentFontSelectionPlan', 'getDocumentInfo', 'getDpi', 'getEndnoteShape',
+  'getEquationProperties', 'getEquationPropertiesByPath', 'getExternalImageBasenames', 'getExternalImageReferences',
+  'getFallbackFont', 'getFieldInfoAt', 'getFieldInfoAtByPath', 'getFieldInfoAtInCell', 'getFieldInfoAtInCellEx', 'getFieldList',
+  'getFieldValue', 'getFieldValueByName', 'getFontDecisionTrace', 'getFontSymbolUnicodeRange', 'getFootnoteAtCursor',
+  'getFootnoteInfo', 'getFootnoteShape', 'getFormActionContext', 'getFormObjectAt', 'getFormObjectInfo', 'getFormValue',
+  'getHeaderFooter', 'getHeaderFooterEditTarget', 'getHeaderFooterList', 'getHeaderFooterParaInfo',
+  'getHeaderFooterPictureProperties', 'getHeaderFooterPreviewPage', 'getHmlOpenMetadata', 'getHmlSaveState',
+  'getHyperlinkContext', 'getLayoutDecisions', 'getLayoutTrace', 'getLineInfo', 'getLineInfoByPath', 'getLineStarts',
+  'getLogicalLength', 'getMarkpenRanges', 'getMemoList', 'getMetafileFontRequests', 'getNativeOtfFontRequests',
+  'getNativePuaFontRequests', 'getNoteEditInfo', 'getNoteEquationProperties', 'getNumberingDetail', 'getNumberingList',
+  'getObjectCycle', 'getObjectFormatClipH2022', 'getObjectInfoH2022', 'getObjects', 'getOutlineNavigation', 'getPageBorderFill',
+  'getPageCaretStarts', 'getPageDef', 'getPageFlowImageOps', 'getPageFootnoteInfo', 'getPageHide', 'getPageInfo',
+  'getPageMasterText', 'getPageNumberPosition', 'getPageNumbering', 'getPageOfPosition', 'getPageOverlayImages',
+  'getPagePaintFontRequests', 'getPageSizeRuns', 'getPageSourceImageKeys', 'getPageText', 'getParaBounds',
+  'getParaPropertiesInFootnote', 'getParaPropertiesInHf', 'getParagraphBreak', 'getParagraphCount', 'getParagraphLength',
+  'getPdfImportDiagnostics', 'getPictureEffectsH2022', 'getPictureProperties', 'getPositionOfPage', 'getReadOnlyFieldEdit',
+  'getScanItems', 'getSectionCount', 'getSectionDef', 'getSectionStarts', 'getSelectionRects', 'getSelectionRectsInCell',
+  'getSelectionRectsInCellByPath', 'getSelectionRectsInCellByPathEx', 'getSelectionRectsInCellByPathWithGaps',
+  'getSelectionRectsInCellEx', 'getSelectionRectsInFootnote', 'getSelectionRectsInHeaderFooter', 'getSelectionRectsWithGaps',
+  'getShapeBBox', 'getShapeProperties', 'getShowControlCodes', 'getShowParagraphMarks', 'getShowTransparentBorders',
+  'getSourceFontBytes', 'getSourceFormat', 'getSourceImageBytes', 'getStoredCaret', 'getStructure', 'getStyleDetail',
+  'getStyleList', 'getTableBBox', 'getTableBBoxAtPage', 'getTableCellBboxes', 'getTableCellBboxesAtPage',
+  'getTableCellBboxesByPath', 'getTableCellFormula', 'getTableCellIndexAt', 'getTableColumnDragLimits', 'getTableDimensions',
+  'getTableDimensionsByPath', 'getTableOfContentsAt', 'getTableProperties', 'getTextBoxControlIndex', 'getTextFileText',
+  'getTextFileUnicode', 'getTextInCell', 'getTextInCellByPath', 'getTextInCellEx', 'getTextRange', 'getTextShadowFontRequests',
+  'getTitleMark', 'getValidationWarnings', 'getWordEnd', 'getWordStarts', 'hasInternalClipboard', 'hasTableTransposeClipboard',
+  'hitTestBodyFootnoteMarker', 'hitTestFootnote', 'hitTestHeaderFooter', 'hitTestInFootnote', 'hitTestInHeaderFooter',
+  'hitTestInHeaderFooterTarget', 'hwpJsonToHwpx', 'interactiveLayoutPending', 'isEmptyDocument', 'isObjectLockedH2022',
+  'layoutMemoStats', 'layoutPackageStats', 'layoutWorkRequest', 'listCharts', 'listTablesOfContents', 'logicalToTextOffset',
+  'measureWidthDiagnostic', 'moveVertical', 'moveVerticalByPath', 'moveVerticalEx', 'navigateHeaderFooterByPage',
+  'navigateNextEditable', 'ordinaryTextFontProgram', 'pageCount', 'pageHasFootnoteFootholds', 'placementRecordStats',
+  'progressiveOpenState', 'renderEquationPreview', 'renderHeaderFooterEditPreviewToCanvas', 'renderPageToCanvasLegacy',
+  'resetPlacementRecordStats', 'searchAllText', 'searchAllTextEx', 'searchText', 'searchTextEx', 'searchTextFromEx',
+  'snapshotCapacity', 'supportsBodyRangeStyle', 'supportsCellRangeStyle', 'supportsDateCodeFormat', 'supportsFormatSteps',
+  'takeLayoutPackage', 'textToLogicalOffset', 'typesetResumeStats', 'typesetTailPending',
+];
+
+/**
+ * `&mut self` 지만 사본에서 되풀이하지 않는다: 조회·그리기(미뤄 둔 서식을 그 쪽에 먼저 펼칠 뿐), 저장(남은 조판을 마무리할 뿐),
+ * 조판의 진행(작업자는 스스로 끝까지 짠다), 작업자 창구.
+ */
+export const DERIVED_ONLY: readonly string[] = [
+  'beginDeferredPagination', 'beginHwpxSave', 'cancelDeferredPagination', 'exportHml', 'exportHwp', 'exportHwpVerify',
+  'exportHwpWithPassword', 'exportHwpWithPasswordAndReport', 'exportHwpWithReport', 'exportHwpx', 'exportHwpxUncompressed',
+  'exportHwpxWithPassword', 'exportHwpxWithPasswordAndReport', 'exportHwpxWithReport', 'flushDeferredPagination',
+  'flushTypesetTail', 'getBodySelectionOnPage', 'getBodySelectionOnPageWithGaps', 'getCellCharPropertiesAtByPath',
+  'getCharPropertiesAt', 'getCharShapeRuns', 'getCharShapeRunsInCellByPath', 'getCharShapeSet', 'getCursorRectByPath',
+  'getCursorRectByPathNear', 'getCursorRectInCell', 'getEventLog', 'getFormatBrushInfo', 'getLineInfoInCell',
+  'getPageControlLayout', 'getPageLayerTree', 'getPageLayerTreeV2Compat', 'getPageLayerTreeV2CompatWithProfile',
+  'getPageLayerTreeV2StrictGlyphOutline', 'getPageLayerTreeV2StrictGlyphOutlineWithProfile', 'getPageLayerTreeV2StrictGlyphRun',
+  'getPageLayerTreeV2StrictGlyphRunWithProfile', 'getPageLayerTreeValue', 'getPageLayerTreeValueV2Compat',
+  'getPageLayerTreeValueV2CompatWithProfile', 'getPageLayerTreeValueV2CompatWithProfileAndResourceKeys',
+  'getPageLayerTreeValueV2StrictGlyphOutline', 'getPageLayerTreeValueV2StrictGlyphOutlineWithProfile',
+  'getPageLayerTreeValueV2StrictGlyphOutlineWithProfileAndResourceKeys', 'getPageLayerTreeValueV2StrictGlyphRun',
+  'getPageLayerTreeValueV2StrictGlyphRunWithProfile', 'getPageLayerTreeValueV2StrictGlyphRunWithProfileAndResourceKeys',
+  'getPageLayerTreeValueWithProfile', 'getPageLayerTreeValueWithProfileAndResourceKeys', 'getPageLayerTreeWithProfile',
+  'getPageRenderTree', 'getPageTextLayout', 'getParaPropertiesAt', 'getParaShapeSet', 'getStyleAt', 'hitTest', 'renderPageCanvas',
+  'renderPageCanvasLegacy', 'renderPageHtml', 'renderPagePatchToCanvasFilteredWithProfile', 'renderPageSvg',
+  'renderPageSvgWithProfile', 'renderPageToCanvas', 'renderPageToCanvasFiltered', 'renderPageToCanvasFilteredWithProfile',
+  'setLayoutMemoEnabled', 'setLayoutMemoVerify', 'setTypesetResumeEnabled', 'setTypesetTailDeferral', 'stepDeferredPagination',
+  'stepTypesetTail', 'dropLayoutPackage', 'offerLayoutPackage', 'prepareLayoutPackage', 'setLayoutWorkerMode',
+];

@@ -1,16 +1,19 @@
 // 오른쪽 패널 탭(V3_SPEC §5.1): 검토 · 변경 요청 · AI 작업 · 변경 추적 · 첨부 · 이력
 // 탭 id: review · cr · ai · change · attach · history (PANEL_TABS). 탭 머리줄까지 통째로 쓰려면 <PanelTabs/>.
-import { ref, reactive, computed, watch, inject, onMounted, nextTick } from '/vendor/vue.esm-browser.prod.js';
+import { ref, reactive, computed, watch, inject, onMounted, nextTick, defineAsyncComponent, h } from '/vendor/vue.esm-browser.prod.js';
 import { state, api, toast, toastError, fmt, fmtShort, fmtSize, clip, kindLabel, presetLabel, STATUS_LABEL, KIND_ICON, copyText, fmtStamp, downloadName, milestoneAt, workEnv, agentEnvName } from './util.js';
 import {
   Composer, ResultView, MemoEditor, AttachChips, DropZone, InlineConfirm, RequestActions, RequestActivity, agentPrompt, groupChanges,
-  focusIn, setActiveAnn, requestBadge, requestKindText, requestPhase, requestGlance, Hint, COPY_TIP, isMeName, colorOf, cmpRef, retryTip,
+  focusIn, setActiveAnn, requestBadge, requestKindText, requestPhase, requestGlance, Hint, COPY_TIP, isMeName, colorOf, cmpRef, retryTip, refName,
 } from './ui.js';
 import { ReviewCard, ReviewRail, reviewItems, anchorIndex, itemForAnn, syncActiveDraft, ensureCollabCss } from './rail.js';
 import { CrTab, CrList, CrDetail, CrSubmitDialog, CollabHost } from './crs.js';
 import { ICON } from './icons.js';
 import { AppliedHistory } from './applied-history.js';
+import { RequestQuestion } from './request-question.js';
 import { requestWait } from './request-wait.js';
+import { FactsTag } from './fill-places.js';   // [hwpx-cowork] 2026-12-22 자료 고르기·채울 곳
+import { RequestBundleTags } from './format-bundle.js';   // [hwpx-cowork] 2026-12-20 요청 카드의 서식묶음·고른 skill 표지(r.formatBundle·r.skillNames)
 import { changeGroupLabel, changeText, visibleChanges } from './menumodel.js';
 import { panelTabIds, REVIEW_FILTERS, reviewFilterIds, filterPass, groupHistory, liveGroupLabel } from './view.js';
 
@@ -30,8 +33,8 @@ const goTo = (d, ref_, start, end) => { if (ref_) focusIn(d, { ref: ref_, start,
 /** 카드에 보일 요약: 사람·AI 가 쓴 것만(summaryBy 'auto'·없음은 숨김 — server/memotext.js autoSummary) */
 const realSummary = (r) => (r?.summaryBy === 'ai' || r?.summaryBy === 'user' ? String(r.summary || '') : '');
 export const AiTab = {
-  components: { Composer, ResultView, MemoEditor, AttachChips, CollabHost, RequestActions, RequestActivity, Hint },
-  template: `<div class="tab-ai"><CollabHost/>
+  components: { RequestQuestion, Composer, ResultView, MemoEditor, AttachChips, CollabHost, RequestActions, RequestActivity, Hint, RequestBundleTags, FactsTag },
+  template: `<div class="tab-ai" ref="aiRoot" :data-office-unsent="pm.phase === 'edit' && (!!pm.instruction.trim() || !!pm.attachments.length)"><CollabHost/>
     <div class="sec-h">새 요청<Hint text="본문에서 범위를 고르면 그 범위가, 고르지 않으면 문서 전체가 대상입니다" href="/help.html#review"/></div>
     <Composer :model="pm" docked :key="pm.key"/>
     <div class="result-card" v-if="d.s.activeRid != null && d.request(d.s.activeRid) && !(pm.phase === 'result' && pm.rid === d.s.activeRid)">
@@ -49,9 +52,12 @@ export const AiTab = {
       <MemoEditor v-if="editing===r.rid" :value="realSummary(r)" :rows="2" placeholder="메모 요약" :busy="savingSummary" @save="(t) => saveSummary(r, t)" @cancel="editing=null"/>
       <div class="sum" v-else-if="realSummary(r)"><span class="pre">{{ r.summary }}</span>
         <button class="icon" v-if="mine(r)" title="메모 요약 고치기" aria-label="메모 요약 고치기" @click="editing=r.rid" v-html="ICON.edit"></button></div>
+      <RequestBundleTags :r="r"/>
+      <FactsTag :r="r"/>
       <AttachChips v-if="r.attachments?.length" :aids="r.attachments"/>
       <details v-if="r.instruction" class="instr"><summary>지시</summary><div class="pre">{{ r.instruction }}</div></details>
       <div class="muted instr-hidden" v-else-if="r.instructionHidden">지시는 요청자만 봅니다</div>
+      <RequestQuestion :request="r"/>
       <RequestActions :rid="r.rid" place="ai"/>
       <RequestActivity :rid="r.rid" place="ai"/>
       <div class="actions"><span class="muted" v-if="nComments(r)">의견 {{ nComments(r) }}건</span>
@@ -59,13 +65,14 @@ export const AiTab = {
         <span class="spacer"></span>
         <button class="small" @click="d.s.activeRid = d.s.activeRid===r.rid ? null : r.rid">{{ d.s.activeRid===r.rid ? '접기' : '결과' }}</button>
         <button class="small ai-send req-retry" v-if="['failed','cancelled','done'].includes(r.status) && !(r.finalReviewOf && r.status === 'done') && mine(r) && !d.s?.info?.tutorialOwnAi" :title="retryTip(d, r)" @click="d.retryRequest(r).catch(err)">다시</button>
-        <button class="small" v-if="['pending','working'].includes(r.status) && mine(r)" @click="d.cancelRequest(r).catch(err)">취소</button>
+        <button class="small" v-if="['pending','working','awaiting_answer'].includes(r.status) && mine(r)" @click="d.cancelRequest(r).catch(err)">취소</button>
         <button class="small" v-if="r.status==='pending' && (!requestWait(r) || requestWait(r).manualCopy)" :title="COPY_TIP" @click="copyAgent(r)">프롬프트 복사</button></div>
     </div>
     <p class="muted" v-if="!list.length">AI 작업이 없습니다</p>
   </div>`,
   setup() {
     const d = inject('doc'); const filter = ref(''); const editing = ref(null);
+    const aiRoot = ref(null); const office = inject('officeDocument', null);
     const pm = reactive({ key: 1, target: null, kind: 'review', preset: null, instruction: '', attachments: [], count: 1, includeInstruction: false, anchor: null, phase: 'edit', rid: null, error: '', route: 'auto' });
     // 대상: 편집기 선택(CoworkSelection — 캐럿만이면 문서 전체)
     function targetNow() {
@@ -89,8 +96,8 @@ export const AiTab = {
     const badge = (r) => badges.value.get(r.rid) || requestBadge(d, r);
     // [결과](레일·목록): 결과가 이미 위 요청 창에 떠 있으면 그 창을, 아니면 결과 카드를 보이게
     watch(() => d.s.activeRid, (rid) => {
-      if (rid == null) return;
-      nextTick(() => document.querySelector(pm.phase === 'result' && pm.rid === rid ? '.tab-ai .composer.docked' : '.tab-ai .result-card')?.scrollIntoView({ block: 'nearest' }));
+      if (rid == null || office?.active.value === false) return;
+      nextTick(() => aiRoot.value?.querySelector(pm.phase === 'result' && pm.rid === rid ? '.composer.docked' : '.result-card')?.scrollIntoView({ block: 'nearest' }));
     });
     const mine = (r) => r.by === state.me?.name || state.me?.role === 'admin';
     // 제안의 진행은 RequestActions(진행 줄 '제안 n건 — 반영 · 거절 · 남음'), 여기는 AI 의견 수만
@@ -102,7 +109,7 @@ export const AiTab = {
       try { await d.patchRequest(r, { summary: t }); editing.value = null; toast('메모 요약을 고쳤습니다'); } catch (e) { toastError(e); } finally { savingSummary.value = false; }
     }
     async function copyAgent(r) { if (await copyText(agentPrompt(d, r))) toast('프롬프트를 복사했습니다 — AI 대화창에 붙여 넣으세요'); }
-    return { d, pm, filter, editing, list, glance, badge, kindText: requestKindText, realSummary, mine, nComments, savingSummary, saveSummary, copyAgent, retryTip, ICON, COPY_TIP, requestWait, go: (...a) => goTo(d, ...a), err: toastError, clip, fmtShort };
+    return { d, pm, aiRoot, filter, editing, list, glance, badge, kindText: requestKindText, realSummary, mine, nComments, savingSummary, saveSummary, copyAgent, retryTip, ICON, COPY_TIP, requestWait, go: (...a) => goTo(d, ...a), err: toastError, clip, fmtShort };
   },
 };
 
@@ -116,8 +123,8 @@ export const ReviewTab = {
       <button v-for="f in filters" :key="f.id" class="chip" :class="{on: filter===f.id}" :data-filter="f.id" :title="f.tip || null" @click="setFilter(f.id)">{{ f.label }} <span class="muted">{{ f.n }}</span></button></div>
     <div class="row rt-nav"><span class="muted rt-pos" title="문서 순서 · ↑↓ 키로 이동">{{ list.length ? (cur >= 0 ? (cur + 1) + ' / ' + list.length : list.length + '건') : '' }}</span><span class="spacer"></span>
       <label class="check rt-showres" title="완료한 메모·AI 작업도 편집기 강조와 문서 옆 메모로 옅게 보입니다"><input type="checkbox" v-model="d.s.showResolved"/> 완료 보기</label>
-      <button class="small nav-prev" :disabled="!list.length" title="이전 항목 (↑)" aria-label="이전 항목" @click="step(-1)">↑</button>
-      <button class="small nav-next" :disabled="!list.length" title="다음 항목 (↓)" aria-label="다음 항목" @click="step(1)">↓</button></div>
+      <button class="small nav-prev" :disabled="!list.length" title="이전 항목 (↑)" aria-label="이전 항목" @click="step(-1)"><span class="toolbar-label" aria-hidden="true">↑</span></button>
+      <button class="small nav-next" :disabled="!list.length" title="다음 항목 (↓)" aria-label="다음 항목" @click="step(1)"><span class="toolbar-label" aria-hidden="true">↓</span></button></div>
     <div class="rt-list" ref="listEl">
       <ReviewCard v-for="(it, i) in list" :key="it.key" :item="it" place="list" :pinned="i===cur" @activate="onActivate(i)"/></div>
     <p class="muted rt-empty" v-if="!list.length" :title="filter === 'all' ? '편집기에서 글을 고르고 우클릭 → AI에게 맡기기 · 메모 달기' : null">{{ empty }}</p>
@@ -185,7 +192,7 @@ export const ChangeTab = {
     <div class="card chg" v-for="g in groups" :key="g.key" :class="{pair: g.items.length > 1, active: isActive(g)}" :data-ids="g.ids.join(',')" @click="pick(g, $event)">
       <div class="head"><b>{{ g.items.map((x) => '#' + x.id).join('·') }}</b><span class="pill" :class="g.cls">{{ g.kind }}</span>
         <span class="chg-who" :style="{color: color(g.author)}">{{ g.author }}</span><span class="muted">{{ fmtShort(g.date) }}</span><span class="spacer"></span>
-        <span class="ref" @click="go(g)">{{ g.ref }}</span></div>
+        <span class="ref" :title="d.placeWords ? d.placeWords(g.ref) : g.ref" @click="go(g)">{{ refName(d, g.ref) }}</span></div>
       <div class="chg-body difftext" :title="g.tip || null"><del v-if="g.del">{{ g.delText }}</del><span class="muted" v-if="g.del && g.ins"> → </span><ins v-if="g.ins">{{ g.insText }}</ins></div>
       <div class="actions" v-if="canDecide"><button class="small primary chg-accept" :disabled="busy" title="이 변경을 문서에 확정합니다" @click="resolve(g, 'accept')">수락</button><button class="small chg-reject" :disabled="busy" title="이 변경을 되돌립니다" @click="resolve(g, 'reject')">거절</button></div></div>
     <p class="muted" v-if="!groups.length">변경 추적 없음</p></div>`,
@@ -234,7 +241,7 @@ export const ChangeTab = {
       try { const r = await api(`${d.base}/changes/accept-all`, { method: 'POST' }); await d.refresh(); toast(`변경을 모두 수락했습니다${r?.accepted != null ? ` (${r.accepted}건)` : ''}`); askAll.value = false; }
       catch (e) { toastError(e); } finally { busy.value = false; }
     }
-    return { d, root, askAll, busy, canDecide, groups, go, isActive, pick, resolve, acceptAll, fmtShort, color: (n) => colorOf(d, n) };
+    return { d, refName, root, askAll, busy, canDecide, groups, go, isActive, pick, resolve, acceptAll, fmtShort, color: (n) => colorOf(d, n) };
   },
 };
 
@@ -394,6 +401,13 @@ export const HistoryTab = {
   },
 };
 
+// 문서 대화 탭(2026-11-29 — chat.js): 탭을 열 때 따로 읽는다 — 그 파일을 읽지 못해도 다른 탭·편집기는 그대로(오류 한 줄만)
+const ChatTabLazy = defineAsyncComponent({
+  loader: () => import('./chat.js').then((m) => m.ChatTab),
+  errorComponent: { render: () => h('div', { class: 'muted', style: 'padding:12px' }, '대화 화면을 불러오지 못했습니다 — 새로 고쳐 주세요') },
+  delay: 0,
+});
+
 // ───────── v0.3 패널 탭 목록 · 탭 머리줄까지 그리는 패널 ─────────
 export const PANEL_TABS = Object.freeze([
   { id: 'review', label: '메모', comp: ReviewTab },
@@ -402,7 +416,10 @@ export const PANEL_TABS = Object.freeze([
   { id: 'change', label: '변경 추적', comp: ChangeTab },
   { id: 'attach', label: '첨부', comp: AttachTab },
   { id: 'history', label: '이력', comp: HistoryTab },
+  { id: 'chat', label: '대화', comp: ChatTabLazy },
 ]);
+/** 대화 탭을 보이는가: 서버가 문서 대화를 알고(/api/config features.chat), 체험(튜토리얼) 문서가 아닐 때 */
+export const chatTabOn = (d) => state.config?.features?.chat === true && !d?.s?.info?.tutorial && !d?.s?.info?.tutorialOwnAi && !d?.s?.info?.tutorialSession;
 /**
  * 탭 머리줄 자료: [{ id, label, count }] — 검토(해결 안 된 항목)·변경 요청(진행 중)·AI 작업(대기·처리 중)·변경 추적(묶음)·첨부.
  * v0.4(§5): 보이는 탭은 보기 규칙(view.js panelTabIds) — 자세히 = 여섯 탭 그대로, 간단히 = 검토 · (승인 방식이고 진행 중 변경 요청이 있으면) 변경 요청 ·
@@ -419,7 +436,7 @@ export function panelTabs(d) {
     change: groupChanges(visibleChanges(s.changes)).length,
     attach: (s.attachments || []).length,
   };
-  const ids = panelTabIds({ view: s.view, realtime: s.settings?.editMode === 'realtime', activeCrs });
+  const ids = panelTabIds({ view: s.view, realtime: s.settings?.editMode === 'realtime', activeCrs, chat: chatTabOn(d) });
   const byId = new Map(PANEL_TABS.map((t) => [t.id, t]));
   // AI 작업 탭은 수 하나 대신 진행 단계별 수(확인 필요·처리 중·응답 대기 — ui.js requestGlance, 색은 docs/UI_TERMS.md §6)
   const glance = requestGlance(d, s.requests);

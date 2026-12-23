@@ -12,6 +12,7 @@
 //!   이 남는다). 새 번호가 없을 때 시작 번호 1(기본값)은 아무것도 넣지 않는다(첫 구역·둘째 구역 모두).
 //!
 //! 근거 파일: `artifacts/h2022-format/com/result*.json`(한/글 2022 COM, `probe.py`).
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::{
     clipboard_color_to_css, css_color_to_bgr, json_ok_with, logical_paragraph_length, logical_to_text_offset,
 };
@@ -329,7 +330,7 @@ impl DocumentCore {
             }
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, LayoutChange::Section);
     }
 
     /// 쪽 번호 매기기의 시작 번호를 읽는다: 구역 첫 문단의 쪽 새 번호(없으면 null).
@@ -397,9 +398,9 @@ impl DocumentCore {
         if changed {
             self.document.sections[section_idx].raw_stream = None;
             self.reflow_paragraph(section_idx, 0);
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::Section);
             for next in section_idx + 1..self.document.sections.len() {
-                self.mark_section_dirty(next);
+                self.recompose_changed(next, LayoutChange::Section);
             }
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
@@ -568,6 +569,7 @@ impl DocumentCore {
             return Err(invalid("문단 범위가 잘못되었습니다"));
         }
         let mut changed = 0usize;
+        let mut first_changed = end_para;
         for pi in start_para..=end_para {
             let para = &mut section.paragraphs[pi];
             let len = logical_paragraph_length(para);
@@ -579,12 +581,13 @@ impl DocumentCore {
             let s = markpen_stream_pos(para, logical_to_text_offset(para, from).0);
             let e = markpen_stream_pos(para, logical_to_text_offset(para, to).0);
             if paint_markpen(para, s, e, rgb) {
+                first_changed = first_changed.min(pi);
                 changed += 1;
             }
         }
         if changed > 0 {
             section.raw_stream = None;
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::From(first_changed));
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
         }
@@ -616,7 +619,7 @@ impl DocumentCore {
         }
         if changed {
             self.document.sections[section_idx].raw_stream = None;
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
         }
@@ -654,6 +657,7 @@ impl DocumentCore {
         let n = |k: &str| t.get(k).and_then(|v| v.as_u64()).map(|v| v as usize);
         let sec = n("sec").ok_or_else(|| invalid("sec 가 없습니다"))?;
         let kind = t.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let mut change = LayoutChange::Section;
         let changed = match kind {
             "path" => {
                 let parent = n("parentPara").ok_or_else(|| invalid("parentPara 가 없습니다"))?;
@@ -667,6 +671,7 @@ impl DocumentCore {
                         (g("controlIndex"), g("cellIndex"), g("cellParaIndex"))
                     })
                     .collect();
+                change = LayoutChange::Paragraph(parent);
                 let para = self.get_cell_paragraph_mut_by_path(sec, parent, &path)?;
                 paint_logical(para, from, to, rgb)
             }
@@ -674,6 +679,7 @@ impl DocumentCore {
                 let is_header = t.get("isHeader").and_then(|v| v.as_bool()).unwrap_or(true);
                 let apply_to = n("applyTo").unwrap_or(0) as u8;
                 let pi = n("para").unwrap_or(0);
+                change = self.header_footer_change(sec, is_header, apply_to);
                 let para = self.get_hf_paragraph_mut(sec, is_header, apply_to, pi)?;
                 paint_logical(para, from, to, rgb)
             }
@@ -681,6 +687,7 @@ impl DocumentCore {
                 let para_idx = n("para").ok_or_else(|| invalid("para 가 없습니다"))?;
                 let ci = n("control").ok_or_else(|| invalid("control 이 없습니다"))?;
                 let np = n("notePara").unwrap_or(0);
+                change = LayoutChange::Paragraph(para_idx);
                 let para = self.get_footnote_paragraph_mut(sec, para_idx, ci, np)?;
                 paint_logical(para, from, to, rgb)
             }
@@ -688,7 +695,7 @@ impl DocumentCore {
         };
         if changed {
             self.document.sections[sec].raw_stream = None;
-            self.recompose_section(sec);
+            self.recompose_changed(sec, change);
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();
         }

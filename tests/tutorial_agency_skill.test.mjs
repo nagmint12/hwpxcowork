@@ -26,7 +26,7 @@ const admin = { name: '관리자', role: 'admin', token: 'admin-token' };
 const BUNDLE = path.join(EXAMPLES_DIR, 'tutorial-agency-skill');
 const SOURCE_DIR = path.join(ROOT, 'tutorial', 'agency-skill');
 // 공개 묶음에 남으면 안 되는 것: 원래 요청자 이름·연결 이름·원문의 담당자 전화(가렸다)·원문 마지막 저장자 계정
-const PRIVATE = /공유자|ChatGPT|Codex|044-203-\d{4}/;   // (public copy: the source's saver account and staff names are not listed here)
+const PRIVATE = /공유자|ChatGPT|Codex/;
 
 function setup(t, { agency = true } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-tutorial-agency-'));

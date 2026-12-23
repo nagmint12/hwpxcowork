@@ -1659,7 +1659,7 @@ impl LayoutEngine {
                 cap_x,
                 cap_w,
                 cap_y,
-                &mut self.auto_counter.borrow_mut(),
+                &mut crate::renderer::AutoNumberCounter::new(),
                 bin_data_content,
                 None,
                 CaptionOwner::new(
@@ -5991,7 +5991,7 @@ impl LayoutEngine {
                                     cap_x,
                                     cap_w,
                                     cap_y,
-                                    &mut self.auto_counter.borrow_mut(),
+                                    &mut crate::renderer::AutoNumberCounter::new(),
                                     bin_data_content,
                                     Some(caption_ctx),
                                     // 칸 안 표 캡션과 같은 꼴 — 주인 = 맨 위 앵커(이 글상자의 본문 문단·컨트롤).
@@ -6760,7 +6760,16 @@ impl LayoutEngine {
                             );
                         (bottom, top)
                     } else {
-                        self.calc_shape_bottom_y(ctrl, common, body_area, body_area)
+                        // [hwpx-cowork] 2026-12-22 ups093: 문단 기준 표의 상자는 바깥 위 여백 뒤에서 시작한다 — 조판
+                        // `compute_body_wide_top_reserve_for_para` 와 같은 셈.
+                        let (bottom, top) =
+                            self.calc_shape_bottom_y(ctrl, common, body_area, body_area);
+                        let outer_top = if common.vert_rel_to == VertRelTo::Para {
+                            hwpunit_to_px(common.margin.top as i32, self.dpi)
+                        } else {
+                            0.0
+                        };
+                        (bottom + outer_top, top)
                     }
                 } else {
                     self.calc_shape_bottom_y(ctrl, common, body_area, body_area)

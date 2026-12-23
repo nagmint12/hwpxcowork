@@ -148,6 +148,7 @@ pub struct ColumnDef {
 
 /// 단 종류
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum ColumnType {
     #[default]
     Normal,
@@ -159,6 +160,7 @@ pub enum ColumnType {
 
 /// 단 방향
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum ColumnDirection {
     #[default]
     LeftToRight,

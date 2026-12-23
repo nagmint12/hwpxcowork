@@ -34,6 +34,8 @@ const REQUIRED = {
     renderer: ['slides-text-styles-ctx', 'slides-text-styles-ribbon', 'overlay:apps/slides/src/renderer/hwpx-text-styles.tsx', 'overlay:apps/slides/src/renderer/hwpx-text-styles.css'],
     preload: ['slides-text-styles-preload'],
   },
+  // 2026-12-21 사용자 지시 '자동 OCR 끄기'
+  pdf: { renderer: ['pdf-no-auto-ocr'], preload: [] },
 };
 
 for (const name of want.length ? want : APPS) {

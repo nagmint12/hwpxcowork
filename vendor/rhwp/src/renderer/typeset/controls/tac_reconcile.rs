@@ -158,6 +158,12 @@ pub(super) fn measure(
     let mut tac_owned_lines = Vec::new();
     // 표마다 위 합에 넣은 줄 뒤 간격(제어 차례, px) — 아래 합성 줄 경로가 뒤 글줄이 있을 때 전량으로 바꾼다.
     let mut table_trailing: Vec<(usize, f64)> = Vec::new();
+    // [hwpx-cowork] 2026-12-22 ups093b: 저장 줄이 문단 안에서 되감긴다(앞 줄은 떠난 쪽, 표 줄은 새 쪽 맨 위).
+    let turns_page_inside = !crate::renderer::para_has_no_stored_line_segs(para)
+        && para.line_segs.windows(2).any(|pair| {
+            !crate::renderer::typeset::is_synthetic_line_seg(&pair[1])
+                && pair[1].vertical_pos < pair[0].vertical_pos
+        });
     for (ci, c) in para.controls.iter().enumerate() {
         if let Control::Table(t) = c {
             if flow.is_effective_tac_table(para, t, fmt) {
@@ -166,7 +172,10 @@ pub(super) fn measure(
                 // 표 차례(`tac_idx`)는 줄 번호가 아니다(말뭉치 18-2 p1133: 줄 0 = 글, 줄 1 = 표 — 종전에는 글 줄 높이로 표 줄을 셌다).
                 let seg_index = if composed_rows
                     || crate::renderer::para_has_no_stored_line_segs(para)
+                    // [hwpx-cowork] 2026-12-22 ups093b: 앞 글줄과 표 줄 사이에서 쪽이 바뀐 HWPX 문단도 같다 — 표 차례로 읽으면 앞 글줄 높이를
+                    // 표 줄로 세어 바깥 여백(283)을 잃는다(한/글 2022 issue5701 문단 52: 19025 + 552 뒤 문단 53 은 20577, 종전 20295).
                     || (profile.hwp5_stored_pagination_layout() && !profile.session_edited())
+                    || (profile.hwpx_stored_layout() && !profile.session_edited() && turns_page_inside)
                 {
                     crate::renderer::layout::control_line_seg_index(para, ci).unwrap_or(tac_idx)
                 } else {
@@ -386,7 +395,26 @@ pub(super) fn measure(
         } else {
             outer_top
         };
-        let owned_row_total = effective_sb + outer_top + tac_seg_total;
+        // [hwpx-cowork] 2026-12-22 ups093: 문단 아래 간격도 이 문단이 쓴다 — 한/글 2022 줄 기록 issue9060 문단 595(캡션 있는 글자처럼 표, 아래
+        // 700): 다음 문단 48394 = 32192 + 13922 + 1080 + 700 + 500. 종전 상한은 그 700 을 되감았다. 전체 높이(`fmt.total_height`)를 넘지는 않는다.
+        let owned_row_total = effective_sb + outer_top + tac_seg_total + fmt.spacing_after;
+        // [hwpx-cowork] 2026-12-22 ups093b: 저장 표 줄 높이는 바깥 위 여백을 이미 품는다. 글줄이 앞에 있는 문단은 아래의 전체 높이
+        // 상한이 그 겹침을 걸러 주지 못하므로, 표 줄부터 끝까지의 저장 줄 전진을 상한으로 둔다.
+        let owned_row_total = match tac_owned_lines.iter().min() {
+            Some(&first)
+                if first > 0
+                    && turns_page_inside
+                    && !composed_lines
+                    && fmt.computed_host_lines.is_none()
+                    && fmt.line_heights.len() == para.line_segs.len()
+                    && fmt.line_spacings.len() == fmt.line_heights.len() =>
+            {
+                owned_row_total.min(
+                    effective_sb + fmt.line_advances_sum(first..fmt.line_heights.len()) + fmt.spacing_after,
+                )
+            }
+            _ => owned_row_total,
+        };
         if has_owned_rowbreak_tac_frame {
             owned_row_total
         } else {

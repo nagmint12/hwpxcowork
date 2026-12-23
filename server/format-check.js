@@ -24,6 +24,8 @@ import { paraMarker } from '../engine/table-edit.js';
 import { headingMarker, captionShower } from './mcp2/views.js';
 import { TableOpSchemaV3, TableOpSchemaAgency } from './table-schema.js';
 import { agencySkillOn } from './agency-flag.js';
+import { standardStyleSource } from '../engine/page-layout.js';
+import { openObjectStyles, onlyFontDiffers, OWN_OBJECT_STYLES } from '../engine/agency/object-look.js';   // [hwpx-cowork] 2026-12-22 서버가 고른 단위 줄·주석의 예시 글꼴
 
 // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 거의 빈 쪽(sparse_page)은 '넘침'이 아니라 따로 '쪽 채움' 갈래(page)다: 넘침 갈래로 영수증에 나와 AI 가 고쳐야 할
 // 넘침(본문 폭을 넘는 표 같은)으로 읽었다. 막지 않는 것은 그대로(BLOCKING 밖), 셈·고치는 길(FIX.sparse_page)도 그대로
@@ -71,7 +73,7 @@ export const FIX = Object.freeze({
   // 2026-12-20 좁은 칸 줄 바뀜(쪽 수 어림의 cellWraps — 칸 폭은 글자 수에 맞춰 늘지 않고 높이만 는다): 고르는 길은 나열만(어느 것이 맞는지는 내용과 서식이 정한다)
   cell_wrap: (key, c) => `글을 칸 폭에 드는 길이로 줄이거나(replace {at:{table:'${key}', row:${c.row}, col:${c.col}}}) · 글자 장평을 줄이거나(format 의 char.ratioPct) · 칸 너비를 넓힌다(table_edit {table:'${key}', ops:[{op:'col_widths', widths:[…]}]}). 지정 서식 예시에 같은 칸 폭·글자 크기의 줄 바뀜이 있으면 세지 않는다`,
   // 2026-12-21 배경 그림 칸의 세로 여유(쪽 수 어림의 imgBoxes — 그림은 칸 크기에 맞춰 그려지고 글은 칸 높이만큼 는다): 고르는 길은 나열만
-  img_box: (c) => `그 칸의 글을 예시의 줄 수 안으로 줄이거나(replace {at:{table:'${c.ref}', row:${c.row}, col:${c.col}}}) · 글을 다른 칸·본문으로 나눈다. 칸 위아래에 남는 자리가 그대로여도 괜찮으면 그대로 둔다`,
+  img_box: (c) => `${c.cut ? `약 ${c.cut}줄(${c.cutChars}자쯤)을 줄이면 예시만큼 자리가 남는다 — ` : ''}그 칸의 글을 예시의 줄 수 안으로 줄이거나(replace {at:{table:'${c.ref}', row:${c.row}, col:${c.col}}}) · 글을 다른 칸·본문으로 나눈다. 칸 위아래에 남는 자리가 그대로여도 괜찮으면 그대로 둔다`,
   sparse_page: () => '앞 쪽에서 넘친 몇 줄이면 그 글을 줄이거나 쪽 나눔 자리를 옮긴다 — 서식이 정한 새 쪽이면 그대로 둔다. 문단 간격·줄 간격을 스타일과 다르게 덧주면 서식 일치(style_override)로 센다(허용 범위 안의 tighten 은 세지 않는다)',
 });
 
@@ -85,6 +87,27 @@ const fullTextWidth = (sec) => {
   const tw = pageW - (Number(attrOf(m, 'left')) || 0) - (Number(attrOf(m, 'right')) || 0) - (Number(attrOf(m, 'gutter')) || 0);
   return tw > 2000 ? tw : sectionTextWidth(sec);
 };
+
+/**
+ * [hwpx-cowork] 2026-12-22 지시 글이 이름을 적은 스타일(실제 AI 확인 W3 — '스타일 「핵심 요약」을 새로 만들어서 써 줘'를 그대로 한 문단 11개를 '역할 스타일 아님'으로 셌다):
+ * names 가운데 text 에 그 이름이 그대로 있는 것만(두 글자부터, 긴 이름 먼저 — '핵심 요약'이 있으면 그 안의 '요약'은 세지 않는다). 비슷한 이름은 찾지 않는다.
+ * 문서 요소를 부르는 보통 낱말과 같은 이름('본문'·'제목'·'각주' — 한/글 기본 스타일 등)은 스타일로 부른 꼴(따옴표·괄호로 싸거나 바로 옆에 '스타일')일 때만:
+ * '본문을 고쳐 줘'가 「본문」 스타일을 시킨 것이 되지 않게
+ */
+const COMMON_WORD_STYLE = /^(?:바탕글|본문|개요\s*\d*|머리말|꼬리말|각주|미주|메모|쪽\s*번호|캡션|차례(?:\s*제목|\s*\d+)?|목차|제목(?:\s*\d+)?|소제목|부제목|표|그림)$/u;
+export function askedStyleNames(text, names) {
+  let rest = String(text ?? '').normalize('NFC'); const out = [];
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const list = [...new Set((names || []).filter((n) => typeof n === 'string' && [...n.trim()].length >= 2))].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  for (const name of list) {
+    const n = esc(name.trim().normalize('NFC'));
+    const word = `(?<![\\p{L}\\p{N}])${n}${/[A-Za-z0-9]$/.test(name.trim()) ? '(?![A-Za-z0-9])' : ''}`;
+    const re = COMMON_WORD_STYLE.test(name.trim()) ? new RegExp(`(?<=[「『“‘"'<〈《\\[(]\\s*)${n}(?=\\s*[」』”’"'>〉》\\])])|(?<=스타일\\s*)${word}|${word}(?=\\s*스타일)`, 'gu') : new RegExp(word, 'gu');
+    let hit = false; rest = rest.replace(re, () => { hit = true; return '\u0000'; });
+    if (hit) out.push(name);
+  }
+  return out.sort();
+}
 
 /**
  * 문서 → 점검 결과 { items:[{group, kind, ref?, text, fix}], counts:{group:n}, total, blocking }.
@@ -149,7 +172,7 @@ export function formatCheck(doc, ctx = {}) {
     if (!t.body) continue;   // 칸 안 표는 칸 폭을 따른다(본문 폭과 견주지 않는다)
     // 종이 기준이면 용지 폭, 쪽 기준(단을 가로지르는 배치)이면 다단 나누기 전 본문 폭, 그 밖(글자처럼·단·문단 기준)은 단 폭
     const limit = !t.tac && t.relTo === 'PAPER' ? t.pageW : !t.tac && t.relTo === 'PAGE' ? t.fw : t.tw;
-    if (t.width > limit + TOL) addOverflow('table_width', { ref: t.key, text: `${t.key} 표 폭 ${mm(t.width)} > 본문 ${mm(limit)}mm`, fix: FIX.table_width(t.key, mm(limit)) });
+    if (t.width > limit + TOL) addOverflow('table_width', { ref: t.key, text: `${t.key} 표 폭 ${mm(t.width)} > 본문 ${mm(limit)}mm`, fix: FIX.table_width(t.key, mm(limit)), limitMm: Number(mm(limit)) });
     if (t.tac && t.height > t.th + TOL) addOverflow('tall_inline', { ref: t.key, text: `${t.key} 글자처럼 취급한 표 높이 ${mm(t.height)} > 쪽 본문 ${mm(t.th)}mm — 쪽에서 나뉘지 않는다`, fix: FIX.tall_inline(t.key) });
   }
   for (const f of pictures) {
@@ -214,9 +237,11 @@ export function formatCheck(doc, ctx = {}) {
   if (roles || majority) {
     // 지정 서식의 뼈대가 역할 없이 쓰는 줄의 꼴(ctx.freeLooks — server/format-check-service.js)과 같은 문단은 서식대로다(레인 K — 아래 lineLookKey)
     const free = roles && ctx.freeLooks instanceof Set && ctx.freeLooks.size ? ctx.freeLooks : null;
+    const asked = roles && ctx.askedStyles?.length ? new Set(ctx.askedStyles) : null;
     const noRole = textParas.filter((b) => {
       if (!roles) return styleOf(b) === '0';
       const name = styleById.get(styleOf(b))?.name;
+      if (asked?.has(name)) return false;   // [hwpx-cowork] 2026-12-22 지시 글이 이름을 적어 시킨 스타일
       return !roles.has(name) && !(free && free.has(lineLookKey(doc, b.sec, b.p, name)));
     });
     if (noRole.length) add('format', 'no_role', { refs: noRole.slice(0, REFS_MAX).map((b) => b.ref), count: noRole.length,
@@ -248,6 +273,8 @@ export function formatCheck(doc, ctx = {}) {
     // [hwpx-cowork] 2026-12-20 지정 서식 예시에도 있는 '스타일과 장평·자간만 다른' 꼴(ctx.widthLooks — exampleWidthLooks)이면 서식대로 옮긴 것 — 세지 않는다
     const widthLooks = ctx.widthLooks instanceof Set && ctx.widthLooks.size ? ctx.widthLooks : null;
     const faceOf = widthLooks ? fontFaces(doc) : null;
+    // [hwpx-cowork] 2026-12-22 서버가 스스로 고른 단위 줄·주석(아무도 정하지 않은 틀 스타일)에 예시 글꼴을 입힌 것(engine/agency/object-look.js)은 세지 않는다
+    const own = styled.some((b) => OWN_OBJECT_STYLES.includes(styleById.get(styleOf(b))?.name)) ? openObjectStyles(doc, standardStyleSource(doc)) : new Map();
     for (const b of styled) {
       const def = styleById.get(styleOf(b)); if (!def) continue;
       const main = mainCharOf(b.p);
@@ -255,7 +282,7 @@ export function formatCheck(doc, ctx = {}) {
       // [hwpx-cowork] 2026-12-14 번호가 아니라 값으로 견준다 — 값이 같은 다른 번호의 모양·강조(굵게·밑줄·색 — 문단 일부에 주는 글자 모양, 사용자 지시: 어긋남이 아니다)는
       // 스타일대로(engine/formatting.js sameShapeValues — 글자 모양은 바탕 값만)
       const paraDiff = !sameShapeValues(doc.header, 'paraPr', paraPrOf(b), def.paraPrId);
-      const charDiff = main != null && !sameShapeValues(doc.header, 'charPr', main, def.charPrId);
+      const charDiff = main != null && !sameShapeValues(doc.header, 'charPr', main, def.charPrId) && !(own.has(String(def.id)) && onlyFontDiffers(doc, main, def));
       if (!paraDiff && charDiff && widthLooks && widthLooks.has(widthLookKey(doc.header, faceOf, main, def))) continue;
       if (paraDiff || charDiff) over.push({ ref: b.ref, what: [paraDiff ? '문단 모양' : '', charDiff ? '글자 모양' : ''].filter(Boolean).join('·'), style: def.name });
     }
@@ -650,7 +677,7 @@ export function addSparse(res, sparse, heads = null, cells = null, imgs = null) 
   // 칸이 많아도 한 줄(다른 경고를 가리지 않게 — 12-19 '남은 틀 글' 갈래를 뺀 까닭): 칸 넷까지 보이고 refs 는 표 열쇠. 이 요청이 새로 만든 칸이 있으면 fresh(done 은 붙잡지 않는다)
   if (cs.length) {
     const tables = [...new Set(cs.map((c) => c.ref))];
-    const one = (c) => `${c.ref} (${c.row},${c.col}) 「${c.text}」 칸 폭 ${c.widthMm}mm·${c.n}자 → ${c.lines}줄(${c.kind === 'stack' ? `줄마다 ${c.most}자 이하` : `한 줄 ${c.least}자`})`;
+    const one = (c) => `${c.ref} (${c.row},${c.col}) 「${c.text}」 칸 폭 ${c.widthMm}mm·${c.n}자 → ${c.lines}줄(${c.kind === 'stack' ? `줄마다 ${c.most}자 이하` : `한 줄 ${c.least}자`})${c.fits ? ` · 한 줄에 ${c.fits}자까지 든다${c.fits90 ? `(장평·자간 90%면 ${c.fits90}자)` : ''}` : ''}`;
     const show = [...cs.filter((c) => c.fresh), ...cs.filter((c) => !c.fresh)].slice(0, 4);
     const item = { group: 'overflow', kind: 'cell_wrap', page: cs[0].page + 1, refs: tables.slice(0, REFS_MAX), count: cs.length, ...(cs.some((c) => c.fresh) ? { fresh: true } : {}),
       text: `좁은 칸에서 글이 한두 자씩 갈려 줄이 바뀐 칸 ${cs.length}곳(표 ${tables.length}개) — ${show.map(one).join(' · ')}${cs.length > show.length ? ' …' : ''}`, fix: FIX.cell_wrap(show[0].ref, show[0]) };

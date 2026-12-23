@@ -14,6 +14,10 @@ impl TypesetEngine {
         styles: &ResolvedStyleSet,
         column_width_px: Option<f64>,
     ) -> FormattedParagraph {
-        self.format_paragraph_for_flow(para, composed, styles, column_width_px, false, false)
+        let outer = self.format_endnote_flow.replace(true);
+        let formatted =
+            self.format_paragraph_for_flow(para, composed, styles, column_width_px, false, false);
+        self.format_endnote_flow.set(outer);
+        formatted
     }
 }

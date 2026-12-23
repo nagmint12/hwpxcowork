@@ -35,7 +35,7 @@ test('MCP v3는 원래 누름틀을 학습해 양식과 지정 범위 안에서 
   assert.deepEqual(listFields(safe).map(f => [f.name, f.value, f.guide]), [
     ['신청인', '', '이름을 쓰세요'], ['소속', '{{부서}}', '소속을 쓰세요'], ['날짜', '{{접수일}}', '날짜'], ['날짜', '{{작성일}}', '날짜'],
   ]);
-  assert.doesNotMatch(safe.sections[0].xml, /대학혁신센터/u);
+  assert.doesNotMatch(safe.sections[0].xml, /성과관리센터/u);
   assert.equal((await working(id)).text('s0/p1'), original.text('s0/p1'));
 
   const made = await api(template, { method: 'POST', body: { fields: { 부서: '기획 & 예산', 접수일: '2027-01-05', 작성일: '2027-01-06' } } });

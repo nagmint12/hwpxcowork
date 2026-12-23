@@ -27,8 +27,8 @@ function docWith(texts) {
   return Buffer.from(docBytesSync(doc));
 }
 const fill = (n, tag) => Array.from({ length: n }, (_, i) => `${tag} 채움 문단 ${i + 1}`);
-/** 차례(가 장 = 1쪽, 나 장 = 2쪽이라고 적었지만 실제로는 3쪽 넘어) + 쪽 7개 넘게 */
-const tocDoc = () => docWith(['차례', '가 장 제목\t1', '나 장 제목\t2', '가 장 제목', ...fill(90, '가'), '나 장 제목', ...fill(300, '나'), '끝 문단']);
+/** 차례(가 장 = 1쪽, 나 장 = 2쪽이라고 적었지만 실제로는 3쪽 넘어) + 쪽 7개 넘게. 끝쪽의 '다…' 줄들은 길이를 두 글자씩 늘려 어느 폭에서도 마지막 줄이 1~3자인 문단(⚠)이 꼭 있다 */
+const tocDoc = () => docWith(['차례', '가 장 제목\t1', '나 장 제목\t2', '가 장 제목', ...fill(90, '가'), '나 장 제목', ...fill(300, '나'), ...Array.from({ length: 24 }, (_, i) => '다'.repeat(24 + i * 2)), '끝 문단']);
 
 test('쪽 고르기 글 parsePageSpec', () => {
   assert.deepEqual(parsePageSpec('3'), { pages: [3], from: null });
@@ -134,13 +134,14 @@ test('임시 서버: 쪽 범위·모아 보기·자세히 보기·한 호출 크
       return { head, imgs };
     };
 
-    // 쪽 사실표: 쪽마다 한 줄 + 차례 쪽 번호 대조('나 장 제목'은 2라고 적었지만 실제 3쪽 넘어)
+    // 쪽 사실표: 쪽마다 한 줄. 차례 쪽 번호는 견주지 않는다(2026-12-23 사용자 지시 — 도식 안 같은 글을 제목으로 잡아 맞는 목차를 틀렸다고 알렸다)
     const facts = String(await m.read(d.id, { view: 'pages' }));
     const N = Number(/쪽 사실표 · 문서 (\d+)쪽/.exec(facts)?.[1]);
     assert.ok(N >= 7, `쪽 수 ${N}\n${facts}`);
     for (let k = 1; k <= N; k++) assert.match(facts, new RegExp(`^쪽 ${k}( \\(쪽 번호 \\d+\\))? · `, 'm'));
-    assert.match(facts, /차례 쪽 번호: 맞춰 본 2줄 가운데 1줄이 실제와 다름 — \[s0\/p3\] 「나 장 제목」 2 → [3-9]/);
-    assert.match(facts, /⚠ 쪽 [\d,-]+ — 그림: read\(view='preview', id='[\d,-]+'\)/);
+    assert.doesNotMatch(facts, /차례 쪽 번호/);
+    const warned = /⚠ 쪽 ([\d,-]+) — 그림: read\(view='preview', id='([\d,-]+)'\)/.exec(facts); assert.ok(warned, facts); assert.equal(warned[1], warned[2]);
+    assert.match(facts, /마지막 줄이 [1-3]자 「다+」/);
     assert.match(String(await m.read(d.id, { view: 'guide', id: 'pages' })), /쪽 사실표/);
     const facts1 = String(await m.read(d.id, { view: 'pages', id: '2' }));
     assert.ok(/^쪽 2 · /m.test(facts1) && !/^쪽 3 · /m.test(facts1), facts1);
@@ -201,10 +202,10 @@ test('임시 서버: 쪽 범위·모아 보기·자세히 보기·한 호출 크
       assert.match(fresh.head, /앞서 본 그림이 없어 모든 쪽/);
     } finally { await m2.close(); }
 
-    // flagged = 쪽 사실표의 ⚠ 쪽(차례 줄이 있는 1쪽 포함)
+    // flagged = 쪽 사실표의 ⚠ 쪽(위 pages 가 알린 쪽 그대로)
     const fl = parts(await read({ view: 'preview', id: 'flagged' }));
     assert.ok(fl.imgs.length >= 1);
-    assert.match(fl.head, /⚠ 쪽\(read\(view='pages'\) 와 같은 셈\): 1/);
+    assert.match(fl.head, new RegExp(`⚠ 쪽\\(read\\(view='pages'\\) 와 같은 셈\\): ${warned[1]}`));
 
     // 대기 제안 — 사본에 반영해 본 쪽 사실(문서는 그대로)
     await A(`/api/docs/${d.id}/proposals`, { method: 'POST', body: { type: 'replace', ref: 's0/p4', find: '가 장 제목', replace: '가 장 제목 바꿈' } });

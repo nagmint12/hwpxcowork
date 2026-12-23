@@ -111,8 +111,6 @@ def test_app(pw, url, profile, channel):
     print('PASS bundled regular and bold text fonts on first cover date draw', flush=True)
     page.goto(url + 'onboarding.html?next=%2F%3Fteaser%3D0')
     assert page.locator('#skip').evaluate('a => a.href') == url + '?teaser=0&welcome=start'
-    page.locator('[data-choice="personal"]').click()
-    page.locator('[data-choice="none"]').click()
     page.locator('#tutorial-start').click()
     page.wait_for_url('**#/tutorial')
     page.goto(url + 'teaser3/?intro=1&next=%2F')

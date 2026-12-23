@@ -20,7 +20,8 @@ import { headerTextSlots } from '../codes.js';   // [hwpx-cowork] 2026-12-20 H1 
 
 // [hwpx-cowork] 2026-12-20 S1 판 2 — 문단 머리·줄 나눔 설정·문단 테두리가 역할 스타일과 다른 글 문단을 범위 넣기로 적는다(paraBeyondFormat).
 // 판 1 로 저장된 frame.json 은 server/agency-frame.js 가 읽을 때 지금 엔진으로 다시 짓는다(AI 가 붙인 영역 이름·차례가 같을 때만 — 묶음은 고쳐 쓰지 않는다)
-export const FRAME_VERSION = 2;
+// [hwpx-cowork] 2026-12-22 판 3 — 빈칸만 든 문단을 빈 줄로 세고 수준을 매기지 않는다(assignLevels). 판 2 로 저장된 틀은 그 문단마다 수준이 하나씩 깊어져 뒤 글이 11~20수준까지 갔다
+export const FRAME_VERSION = 3;
 export const FRAME_RESOURCE = 'agency/frame.json';
 const EXAMPLE = 'agency/example.hwpx';
 const AFTER = 's0/p0';
@@ -178,8 +179,8 @@ function fillItems(ref, p, lookOf, missed = null) {
 }
 
 /**
- * 본문 문단을 차례대로 훑어 항목으로 → [{ si, pi, ref, text, copy, blank, objects, lead, pageBreak, f, style, mark, lead_n }]
- * copy = 예시 XML 을 그대로 옮겨야 하는 문단(개체·조판 부호·글 속 줄바꿈·구역 첫 문단)
+ * 본문 문단을 차례대로 훑어 항목으로 → [{ si, pi, ref, text, copy, blank, spaces, objects, lead, pageBreak, f, style, mark, lead_n }]
+ * copy = 예시 XML 을 그대로 옮겨야 하는 문단(개체·조판 부호·글 속 줄바꿈·구역 첫 문단) · blank = 글이 없는 문단 · spaces = 빈칸(탭·줄바꿈)만 든 문단(눈에는 빈 줄 — 옮기기는 예시 그대로)
  */
 function collectItems(doc, cat) {
   const styleName = new Map(cat.styles.map((s) => [String(s.id), s.name]));
@@ -203,7 +204,7 @@ function collectItems(doc, cat) {
       // [hwpx-cowork] 2026-12-19 L1 — 빈칸만 든 문단('  ')도 예시 XML 그대로(빈 줄 역할로 적으면 빈칸·줄 간격이 예시와 달라진다 — 샘플 30 신청서의 빈칸 줄)
       const copy = lead || p.anchors.length > 0 || text.includes('\n') || !f || !!f?.columnBreak || (text !== '' && !text.trim());
       const pi = refNo(p.ref)?.[1] ?? items.length;
-      items.push({ si, pi, ref: p.ref, p, secRef: sec, text, copy, blank: !text && !objects, objects, lead, pageBreak: !!f?.pageBreak, f,
+      items.push({ si, pi, ref: p.ref, p, secRef: sec, text, copy, blank: !text && !objects, spaces: text !== '' && !text.trim() && !objects, objects, lead, pageBreak: !!f?.pageBreak, f,
         style: f ? styleName.get(String(f.styleId)) || '' : '', mark: markOf(text), lead_n: leadSpaces(text), ...(autoHead(f) ? { autoHead: true } : {}) });
     }
   });
@@ -546,12 +547,14 @@ function firstTextOf(list) {
 /**
  * 영역 안 수준 — 영역의 첫 내용이 0수준(제목 또는 머리 개체 — 첫 글과 같은 꼴의 글이 영역에 다시 나오면 첫 글도 1수준)이고, 그 아래 글은 깊이 값(rankOf)으로 겹친다: 앞선 글보다 깊으면 그 아래 수준,
  * 같거나 얕으면 그만큼 위로 돌아간다. 개체(표·그림)는 바로 앞 글의 아래 수준, 주석(※·*)은 바로 앞 글의 아래 수준(2수준 이상). 빈 줄은 수준이 없다(다음 줄의 앞 간격)
+ * [hwpx-cowork] 2026-12-22 빈칸만 든 문단도 빈 줄이다 — 12-19 부터 예시 그대로 옮기는 문단(copy)이 되면서 글로 세어졌고, 깊이 값이 없어(undefined 와는 크기를 견줄 수 없다)
+ * 겹침에 쌓이기만 하고 빠지지 않았다: 그런 문단이 나올 때마다 뒤 글의 수준이 하나씩 깊어졌다(기관 서식 샘플 30개 가운데 9개 — 22번 4→15, 24번 5→20)
  */
 function assignLevels(list) {
   const stack = []; let first = true;
   let lastText = 0;   // 바로 앞 글(주석이 아닌 글 문단)의 수준
   for (const it of list) {
-    if (it.blank) { it.level = null; continue; }
+    if (it.blank || it.spaces) { it.level = null; continue; }
     if (it.objects && !it.text.trim()) { if (first) { stack.push(-Infinity); it.level = 0; first = false; } else it.level = Math.max(1, stack.length); continue; }
     if (first) {
       first = false;
@@ -566,6 +569,7 @@ function assignLevels(list) {
     // [hwpx-cowork] 2026-12-14 주석(※·*)은 설명하는 글에 딸린 줄이다 — 깊이 값과 상관없이 바로 앞 글의 아래 수준이고 1수준이 되지 않는다(사용자: '주석은 2수준일 수도 3수준일 수도 있으나 절대 1수준은 아니다').
     // 이어진 주석은 같은 수준이고, 주석은 겹침을 바꾸지 않는다(다음 글은 주석 앞 글과 견준다)
     if (NOTE_MARK.test(it.mark || '')) { it.level = Math.max(2, lastText + 1); continue; }
+    if (!Number.isFinite(it.rank)) { it.level = Math.max(1, lastText); continue; }   // 서식을 읽지 못해 깊이 값이 없는 글 — 앞 글과 같은 수준(겹침은 그대로)
     while (stack.length > 1 && stack.at(-1) >= it.rank) stack.pop();
     stack.push(it.rank);
     it.level = stack.length - 1;
@@ -713,7 +717,7 @@ export function buildFrame(doc, { roles = [], regions = null, asSaved = false, s
         if (group.length && !inSpan.has(it.idx) && (it.lead || it.pageBreak || it.pi !== group.at(-1).pi + 1)) closeGroup();   // [hwpx-cowork] 2026-12-19 N1 — 여러 문단 누름틀 안은 끊지 않는다
         group.push(it);
         if (it.objects) { stats.blocks++; stats.tables += it.objects.tables; stats.figures += it.objects.pictures; }
-        if (it.blank) stats.blanks++;
+        if (it.blank || it.spaces) stats.blanks++;
         else if (it.objects && !it.text.trim()) { seen(it.level, it.objects.label, '', firstTextOf([it]), it.ref); push({ level: it.level, role: it.objects.label, block: true, at: it.ref, text: clip(firstTextOf([it]), 30) }); }
         else { const name = roleLabel(it); stats.paragraphs++; stats.letters += [...it.text].length; seen(it.level, name, it.mark, it.text, it.ref); push({ level: it.level, role: name }); if (it.noRole) { noRole++; if (noRoleRefs.length < 12) noRoleRefs.push(`${it.ref}(${clip(it.text, 14)})`); } }
         continue;
@@ -793,7 +797,8 @@ export function frameLines(frame, { compact = false } = {}) {
   const short = (n) => (prefix && n.startsWith(prefix) ? n.slice(prefix.length) : n);
   const lines = frame.regions.map((r) => {
     // [hwpx-cowork] 2026-12-19 L1 — 머리말·꼬리말·쪽 번호가 바뀌는 영역(첫 영역 빼고)
-    const tags = [r.start === 'section' ? '새 구역' : r.start === 'page' ? '새 쪽' : '', r.optional ? '해당 없으면 뺌' : '', r.varies ? '주제에 따라 이름·수가 바뀜' : '', r.repeat ? '되풀이할 수 있음' : '', r.n > 1 && r.page?.changes?.length ? `쪽 설정 바뀜(${r.page.changes.join(' · ')})` : ''].filter(Boolean).join(' · ');
+    // 12-22 — 서버가 더한 조각은 어느 영역에서 이어지는지(part_of — AI 가 준 이름). 긴 서식에서 '(이름 없음)' 줄이 절반이라 무엇의 뒷부분인지 알 수 없었다
+    const tags = [r.part_of && !r.named ? `「${r.part_of}」에서 이어짐` : '', r.start === 'section' ? '새 구역' : r.start === 'page' ? '새 쪽' : '', r.optional ? '해당 없으면 뺌' : '', r.varies ? '주제에 따라 이름·수가 바뀜' : '', r.repeat ? '되풀이할 수 있음' : '', r.n > 1 && r.page?.changes?.length ? `쪽 설정 바뀜(${r.page.changes.join(' · ')})` : ''].filter(Boolean).join(' · ');
     const s = r.stats;
     // 이름은 AI 가 붙인 것만 싣는다 — 서버가 붙인 이름(영역의 첫 글)은 예시 글이라 SKILL.md 에 옮기지 않는다(read view='frame' 에서는 보인다)
     const head = `  ${r.n}. ${r.named ? `「${r.name}」` : '(이름 없음)'} ${r.from}${r.to !== r.from ? `~${r.to.replace(/^s\d+\//u, '')}` : ''}${tags ? ` [${tags}]` : ''}`;
@@ -804,6 +809,34 @@ export function frameLines(frame, { compact = false } = {}) {
   const diags = frame.regions.flatMap((r) => (r.diagrams || []).map((d) => ({ n: r.n, d })));
   if (diags.length) lines.push(`  도식 표(칸 테두리로 그린 상자·연결선 — 상자 글은 예시 글): ${diags.slice(0, 6).map(({ n, d }) => `영역 ${n} ${d.ref} ${d.size}${compact ? '' : ` 「${(d.outline || []).slice(0, 4).join(' / ')}${(d.outline || []).length > 4 ? ' …' : ''}」`}`).join(' · ')}${diags.length > 6 ? ` 외 ${diags.length - 6}` : ''}`);
   return lines;
+}
+
+// [hwpx-cowork] 2026-12-22 — 저장된 SKILL.md 의 '문서 틀' 줄은 저장 때 번호·수준 그대로인데 read(view='frame') 은 지금 엔진이 다시 지은 틀(쪽 설정이 바뀌는 자리의 경계 ·
+// 고친 수준 셈)을 보인다: 샘플 5개·운영 6개 skill 에서 SKILL.md 의 '영역 7' 과 읽히는 영역 7 이 다른 곳이었다. 저장된 글은 고쳐 쓰지 않고(사용자 결정) 보일 때만 바꾼다
+// (server/agency-frame.js currentSkillText). 서버가 적은 줄 그대로일 때만 — 번호·이름·시작 문단·note 가 저장된 영역(manifest.frame.regions)과 하나라도 다르면(사람이 고친 글) 두다.
+const FRAME_HEAD_MARK = '- 문서 틀: ';
+const FRAME_ROW = /^ {2}(\d+)\. (?:「(.*?)」|\(이름 없음\)) (s\d+\/p\d+)(?=~p\d|\s|$)/u;
+const FRAME_ROW_STATS = /\(글 \d+ · 빈 줄 \d+(?: · 개체 \d+)?\)/u;
+// 서버가 적은 영역 줄의 꼴(note 를 뗀 것) — 번호·이름·자리·[표지]·수준 요약과 셈
+const FRAME_ROW_PLAIN = /^ {2}\d+\. (?:「.*?」|\(이름 없음\)) s\d+\/p\d+(?:~p\d+)?(?: \[.*\])?(?: — .*\(글 \d+ · 빈 줄 \d+(?: · 개체 \d+)?\))?$/u;
+/** 글에 서버가 적은 '문서 틀' 절이 있는가 */
+export const hasFrameLines = (text) => typeof text === 'string' && text.split('\n').some((l) => l.startsWith(FRAME_HEAD_MARK));
+/** SKILL.md 글의 '문서 틀' 줄을 frame 의 줄로 바꾼 글(머리 줄은 영역 수만). saved = 그 글을 적을 때의 영역 목록 */
+export function refreshFrameLines(text, frame, saved) {
+  if (typeof text !== 'string' || !frame?.regions?.length || !Array.isArray(saved) || !saved.length) return text;
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.startsWith(FRAME_HEAD_MARK));
+  if (at < 0) return text;
+  let end = at + 1; while (end < lines.length && /^ {2}\S/u.test(lines[end])) end++;
+  const rows = lines.slice(at + 1, end).filter((l) => FRAME_ROW.test(l));
+  const asSaved = rows.length === saved.length && rows.every((l, i) => {
+    const m = FRAME_ROW.exec(l); const r = saved[i]; const note = r.note ? ` — ${r.note}` : '';
+    return Number(m[1]) === r.n && (m[2] ?? null) === (r.named ? r.name : null) && m[3] === r.from && l.endsWith(note) && FRAME_ROW_PLAIN.test(l.slice(0, l.length - note.length));
+  });
+  if (!asSaved) return text;
+  const compact = !rows.some((l) => FRAME_ROW_STATS.test(l));   // 한도 때문에 줄인 글은 줄인 꼴 그대로
+  const head = lines[at].replace(/0수준 영역 \d+개/u, `0수준 영역 ${frame.regions.length}개`);
+  return [...lines.slice(0, at), head, ...frameLines(frame, { compact }), ...lines.slice(end)].join('\n');
 }
 
 /** 학습 초안(read view='skill_draft')의 틀 후보 — 서버가 고른 자를 곳과 까닭. AI 가 이름을 붙이고 합치거나 나눠 skill_save 의 frame.regions 로 낸다 */

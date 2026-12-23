@@ -28,17 +28,18 @@ export const withdrawMethods = {
   /**
    * 거둘 제안 고르기(문서를 바꾸지 않는다 — 저장 전 검사에도 쓴다). by = 작성자 이름(authorName), exclude = 거두지 않을 pid(같은 호출에서 이미 거둔 것 등).
    * all 이면 그 요청에서 그 작성자의 대기 제안 모두(수정본에 반영해 둔 것은 사람 몫이라 뺀다). → { pids, errors: [글] }
+   * [hwpx-cowork] 2026-12-22 rid 가 null 이면 요청에 딸리지 않은 제안(요청 없이 저장한 dry_run 을 patch 로 다시 낼 때 그 저장의 것만 — server/mcp2/service.js 가 번호를 가린다)
    */
   _withdrawTargets(meta, rid, by, { pids = [], all = false } = {}) {
-    const r = meta.requests.find((x) => x.rid === Number(rid));
-    if (!r) return { pids: [], errors: [`AI 작업 #${rid} 이 없습니다`] };
+    const r = rid == null ? { rid: null } : meta.requests.find((x) => x.rid === Number(rid));
+    if (!r || (rid == null && all)) return { pids: [], errors: [rid == null ? '요청 없이는 번호(pids)를 적습니다' : `AI 작업 #${rid} 이 없습니다`] };
     const mine = (p) => p.by === by;
     if (all) return { pids: this._reqProposals(meta, r).filter((p) => p.status === 'pending' && mine(p) && !MT.isAdopted(p)).map((p) => p.pid), errors: [] };
     const out = []; const errors = [];
     for (const pid of [...new Set(pids.map(Number))]) {
       const p = meta.proposals.find((x) => x.pid === pid);
       if (!p) errors.push(`#${pid}: 없는 제안입니다`);
-      else if (p.rid !== r.rid) errors.push(`#${pid}: ${p.rid != null ? `다른 요청(#${p.rid})` : '요청에 딸리지 않은'} 제안입니다 — 이 요청(#${r.rid})의 제안만 거둘 수 있습니다`);
+      else if ((p.rid ?? null) !== r.rid) errors.push(`#${pid}: ${p.rid != null ? `${r.rid == null ? '' : '다른 '}요청(#${p.rid})` : '요청에 딸리지 않은'} 제안입니다 — ${r.rid == null ? `request_id:${p.rid} 와 함께 냅니다` : `이 요청(#${r.rid})의 제안만 거둘 수 있습니다`}`);
       else if (!mine(p)) errors.push(`#${pid}: 다른 작성자(${p.by})의 제안입니다 — 자기 제안만 거둘 수 있습니다`);
       else if (p.status === 'withdrawn') errors.push(`#${pid}: 이미 거둔 제안입니다`);
       else if (p.status !== 'pending') errors.push(`#${pid}: 이미 ${({ applied: '반영', rejected: '거절', undone: '되돌림', superseded: '다른 안으로 대체' })[p.status] || p.status}된 제안입니다 — 대기 중인 제안만 거둘 수 있습니다(반영·거절은 사람이 정한다)`);
@@ -100,14 +101,14 @@ export const withdrawMethods = {
     const by = this.authorName(user, agent);
     const out = await this._tx(id, async () => {
       const { doc, meta } = await this._load(id);
-      const r = this._req(meta, rid);
-      this._touchRequest(r, user, agent);   // 닫힌 요청 REQUEST_CLOSED · 다시 요청 ATTEMPT_CHANGED · 남의 선점 CLAIMED
-      const pick = this._withdrawTargets(meta, r.rid, by, { pids, all });
+      const r = rid == null ? null : this._req(meta, rid);
+      if (r) this._touchRequest(r, user, agent);   // 닫힌 요청 REQUEST_CLOSED · 다시 요청 ATTEMPT_CHANGED · 남의 선점 CLAIMED
+      const pick = this._withdrawTargets(meta, r ? r.rid : null, by, { pids, all });
       if (pick.errors.length) throw new ServiceError('WITHDRAW', `거둘 수 없는 제안이 있어 아무것도 거두지 않았습니다 — ${pick.errors.join(' · ')}`, 409);
       if (!pick.pids.length) return { pids: [], version: meta.version };
       const ctx = this._ctx(id, doc, meta, by);
       for (const pid of pick.pids) this._withdrawCore(ctx, this._prop(meta, pid), by);
-      this._reqEvent(ctx, r.rid, 'withdraw', `제안 ${pick.pids.length}건 거둠(#${pidRanges(pick.pids)})`, by);
+      if (r) this._reqEvent(ctx, r.rid, 'withdraw', `제안 ${pick.pids.length}건 거둠(#${pidRanges(pick.pids)})`, by);
       this.store.log(meta, by, 'proposal.withdraw', `#${pidRanges(pick.pids)}`);
       const version = await this._finish(ctx, `제안 ${pick.pids.length}건 거둠`);
       return { pids: pick.pids, version };
@@ -115,7 +116,7 @@ export const withdrawMethods = {
     if (out.pids.length) {
       // 화면은 'proposal' 방송이면 제안·메모·요청을 다시 읽는다(web/store.js) — 모르는 action 은 알림 글을 띄우지 않는다
       this.hub.broadcast(id, { type: 'proposal', action: 'withdrawn', pids: out.pids, by, version: out.version });
-      this.hub.broadcast(id, { type: 'request', action: 'update', rid: Number(rid), by, owner: this._reqOwner(id, Number(rid)) });
+      if (rid != null) this.hub.broadcast(id, { type: 'request', action: 'update', rid: Number(rid), by, owner: this._reqOwner(id, Number(rid)) });
     }
     return { pids: out.pids };
   },

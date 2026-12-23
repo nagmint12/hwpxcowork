@@ -50,7 +50,7 @@ npm.cmd run worker -- --provider claude-code
 
 2026-11-17부터 실행기는 새 MCP 연결(v2 — `task`·`read`·`edit`·`finish`)이 기본입니다. 예전 연결이 필요하면 `--mcp 1`(또는 `HWPX_COWORK_MCP=1`)을 붙입니다. 예전 `start-claude-worker.bat`·`start-claude-worker-v2.bat` 은 지웠습니다.
 
-`--check`는 모델 호출·요청 선점 없이 로그인과 서버 연결을 점검합니다. 실행기는 새 요청을 받아 요청마다 `claude -p`를 띄우며, 제한된 임시 MCP 연결을 자동 구성합니다. **사용자 MCP 등록이나 채널 허용은 실행기에 필요하지 않습니다.** API 키 로그인은 받지 않고 구독 사용 한도 안에서 처리합니다. CLI가 실행기에 필요한 `--restricted`를 지원하지 않으면 `claude update`로 올립니다. 창을 켜 두어야 바로 처리하며, 끄려면 Ctrl+C를 누릅니다. 제안 반영은 사람이 합니다.
+`--check`는 모델 호출·요청 선점 없이 로그인과 서버 연결을 점검합니다. 실행기는 새 요청을 받아 요청마다 `claude -p`를 띄우며, 제한된 임시 MCP 연결을 자동 구성합니다. **사용자 MCP 등록이나 채널 허용은 실행기에 필요하지 않습니다.** API 키 로그인은 받지 않고 구독 사용 한도 안에서 처리합니다. 실행기는 처리할 요청이 없을 때 6시간마다 CLI 새 판을 확인해 업데이트하고 모델 목록을 다시 받습니다(Claude Code 는 npm·공식 설치, Codex 는 npm 설치. 새 판이 실행기와 맞지 않으면 앞 판으로 되돌림. 끄려면 `HWPX_COWORK_CLI_UPDATE=0`). CLI가 실행기에 필요한 `--restricted`를 지원하지 않으면 `claude update`로 올립니다. 창을 켜 두어야 바로 처리하며, 끄려면 Ctrl+C를 누릅니다. 제안 반영은 사람이 합니다.
 
 ## 1. 채널이 뭔가요
 
@@ -111,7 +111,7 @@ node scripts/setup-agent.mjs
 - `claude --version` 을 확인해 판이 낮으면 알려 줍니다.
 - 서버에 닿으면 **MCP 주소가 정말 MCP 로 답하는지**(`✓ MCP 주소 … — hwpx-cowork …`) 확인합니다. MCP 로 답하지 않으면 `✗ … 는 MCP 주소가 아닙니다` 와 함께 종료 코드 1 — `--url` 을 고쳐 다시 실행하세요.
 - 토큰이 있으면 서버에 물어 **토큰 주인**(`내 토큰 = 홍길동`)과 **채널 연결 지원** 여부를 보여 줍니다.
-- 상위 폴더의 `CLAUDE.md`(프로그램 개발 메모)는 에이전트 세션이 읽지 않도록 `agent/.claude/settings.local.json` 에 적어 둡니다.
+- 상위 폴더의 `CLAUDE.md` 와 `.claude/rules/`(프로그램 개발 메모)는 에이전트 세션이 읽지 않도록 `agent/.claude/settings.local.json` 에 적어 둡니다.
 
 옵션:
 

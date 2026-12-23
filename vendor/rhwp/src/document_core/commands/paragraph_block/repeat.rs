@@ -1,3 +1,4 @@
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{
     invalid, owned, validation, ParagraphBlockBudget, ParagraphBlockPathStep as Step,
     RepeatParagraphBlockRequest,
@@ -250,7 +251,7 @@ impl DocumentCore {
             self.dpi,
             hwp3_layout,
         );
-        self.recompose_section(section_index);
+        self.recompose_changed(section_index, LayoutChange::From(insert_before));
         self.paginate_if_needed();
         self.event_log.push(DocumentEvent::ContentPasted {
             section: section_index,

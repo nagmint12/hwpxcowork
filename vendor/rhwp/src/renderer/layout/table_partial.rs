@@ -2522,6 +2522,10 @@ impl LayoutEngine {
                         self.nested_row_range_from_cut_units(cell, table, styles, su, eu, cp_idx)
                     })
                 };
+                let hosts_growing_overlay_table = para.controls.iter().any(|control| {
+                    matches!(control, Control::Table(child)
+                        if crate::renderer::float_placement::overlay_table_grows_cell(para, child))
+                });
                 let visible_non_inline_controls = cut_units.is_some_and(|(su, eu)| {
                     self.cell_cut_contains_non_inline_control_units(
                         cell, table, styles, su, eu, cp_idx,
@@ -2568,6 +2572,8 @@ impl LayoutEngine {
                 if start_line >= end_line
                     && mixed_nested_split.is_none()
                     && nested_cursor_split.is_none()
+                    // [hwpx-cowork] 2026-12-22 ups093b: 이 조각에 드는 것이 글 앞/뒤 중첩 표의 남은 행뿐인 문단.
+                    && !(nested_cut_rows.is_some() && hosts_growing_overlay_table)
                     && !visible_non_inline_controls
                     && !uncut_control_only_nested_table
                     && !owns_empty_paragraph(cp_idx)
@@ -4327,8 +4333,11 @@ impl LayoutEngine {
                                 }
                                 // [hwpx-cowork] 2026-11-10 S3: 흐름 몫이 없는 글 앞/뒤 표는 앵커 문단 첫 줄을 가진 조각이 그린다.
                                 if cut_units.is_some()
-                                    && Self::split_cell_nested_table_is_flowless_in(nested_table, i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi)))
+                                    && Self::split_cell_nested_table_is_flowless_in(nested_table, Self::split_cell_side_lane_width_hu(cell, i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi))))
                                     && !(start_line == 0 && end_line > start_line)
+                                    // [hwpx-cowork] 2026-12-22 ups093b: 칸을 키우는 글 앞/뒤 표는 남은 행을 가진 조각도 이어 그린다.
+                                    && !(nested_cut_rows.is_some()
+                                        && crate::renderer::float_placement::overlay_table_grows_cell(&cell.paragraphs[cp_idx], nested_table))
                                 {
                                     continue;
                                 }
@@ -4542,7 +4551,7 @@ impl LayoutEngine {
                                                 && !Self::split_cell_nested_table_is_flowless(nested_table)
                                                 && Self::split_cell_nested_table_is_flowless_in(
                                                     nested_table,
-                                                    i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi)),
+                                                    Self::split_cell_side_lane_width_hu(cell, i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi))),
                                                 ))
                                             .then(|| {
                                                 let top = para_y_before_lines
@@ -4629,7 +4638,12 @@ impl LayoutEngine {
                                             },
                                         )
                                     } else {
-                                        NestedTableOrigin::Paragraph(inner_area.y)
+                                        // [hwpx-cowork] 2026-12-22 upstream v0.9.3 #9040: 문단 기준 표는 host 문단의 시작에 놓인다 — 같은 조각의 앞 문단이
+                                        // 전진시킨 만큼 칸 위끝에서 내려간다.
+                                        NestedTableOrigin::Paragraph(
+                                            inner_area.y
+                                                + (para_y_before_compose - text_y_start).max(0.0),
+                                        )
                                     };
                                     let owns_nested_start = owns_paragraph_entry;
                                     let nested_y = nested_origin.resolve(
@@ -5385,7 +5399,7 @@ impl LayoutEngine {
                                     // [hwpx-cowork] 2026-11-10 S3: 흐름 몫이 없는 글 앞/뒤 표는 칸 흐름을 밀지 않는다
                                     // (`split_cell_nested_table_is_flowless`, 원장에도 몫이 없다).
                                     let para_y_before_flowless_table = (cut_units.is_some()
-                                        && Self::split_cell_nested_table_is_flowless_in(nested_table, i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi))))
+                                        && Self::split_cell_nested_table_is_flowless_in(nested_table, Self::split_cell_side_lane_width_hu(cell, i64::from(crate::renderer::px_to_hwpunit(inner_area.width, self.dpi)))))
                                     .then_some(para_y);
                                     // 컷 없는 저장 떠 있는 개체는 물리 본문과 여백을
                                     // 이미 확정했다. 배치가 반환한 전체 띠의 여백을
@@ -8424,7 +8438,7 @@ impl LayoutEngine {
                     band_x,
                     band_w,
                     y_start + record_top_shift,
-                    &mut self.auto_counter.borrow_mut(),
+                    &mut crate::renderer::AutoNumberCounter::new(),
                     bin_data_content,
                     cap_cell_ctx.clone(),
                     CaptionOwner::new(
@@ -8455,7 +8469,7 @@ impl LayoutEngine {
                     band_x,
                     band_w,
                     caption_y,
-                    &mut self.auto_counter.borrow_mut(),
+                    &mut crate::renderer::AutoNumberCounter::new(),
                     bin_data_content,
                     cap_cell_ctx.clone(),
                     CaptionOwner::new(
@@ -8495,7 +8509,7 @@ impl LayoutEngine {
                     cap_x,
                     cap_width_px,
                     cap_y,
-                    &mut self.auto_counter.borrow_mut(),
+                    &mut crate::renderer::AutoNumberCounter::new(),
                     bin_data_content,
                     cap_cell_ctx.clone(),
                     CaptionOwner::new(

@@ -23,11 +23,17 @@ pub(crate) fn page_band_table(para: &Paragraph) -> Option<&Table> {
     // 칸 안에 표가 든 표(투명 래퍼 포함)는 측정 높이가 안쪽 표로 펼쳐져(`MeasuredTable::unwrapped_table_depth`)
     // 차지 상자를 따로 정해야 한다 — 실측 범위 밖이라 종전 경로에 둔다(조판 회귀 A `wrapper` v-PAGE-TOP·INSIDE 는
     // 종전 경로가 한/글과 같다: 앵커 9960).
-    let has_nested_table = table.cells.iter().any(|cell| {
-        cell.paragraphs
-            .iter()
-            .any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
-    });
+    // [hwpx-cowork] 2026-12-21 ups093 task2279: 1×1 틀 표(칸 하나에 표가 든 래퍼)는 받는다 — 차지 상자는 래퍼의 물리 높이
+    // (`page_band_table_height_px` — 측정기가 펼친 자식 높이를 래퍼 여백으로 다시 감쌈)로 낸다. 한/글 2022 실측 upstream
+    // samples/task2279 결재 문서 8개: 쪽 기준·아래 정렬·자리차지 1×1 틀(26793HU, 안에 12×41 표) — 표 47475..74268 = 본문 아래끝 −
+    // 선언 높이, 앵커 줄(46285)이 띠에 걸려 붙들기 갈래 넘김 신호 → 앵커와 표가 다음 쪽(앵커 0, 표 47475).
+    let wrapper_1x1 = table.row_count == 1 && table.col_count == 1;
+    let has_nested_table = !wrapper_1x1
+        && table.cells.iter().any(|cell| {
+            cell.paragraphs
+                .iter()
+                .any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        });
     (!table.common.treat_as_char
         && table.common.text_wrap == TextWrap::TopAndBottom
         && table.common.vert_rel_to == VertRelTo::Page
@@ -37,6 +43,29 @@ pub(crate) fn page_band_table(para: &Paragraph) -> Option<&Table> {
     // 뒤 문단 5940 — 원본과 같음)이 저장 줄 있는 문단도 같은 결과임을 보였다. 종전 저장 줄 문단은 표 문단 길로 가 뒤 문단을
     // 표 높이만큼(4875HU) 밀었다.
     .then_some(table)
+}
+
+/// [hwpx-cowork] 2026-12-21 ups093 task2279: 띠 상자에 쓰는 표 높이(바깥 여백 제외). 측정기가 1×1 틀을 자식까지 펼쳤으면
+/// (`unwrapped_table_depth` > 0) 측정 높이는 자식 높이라, 그리기와 같은 접기(`unwrapped_table_whole_height`)로 틀 높이를 다시 낸다.
+pub(crate) fn page_band_table_height_px(
+    table: &Table,
+    measured: &crate::renderer::height_measurer::MeasuredTable,
+    dpi: f64,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+) -> f64 {
+    let physical = if measured.unwrapped_table_depth > 0 {
+        crate::renderer::height_measurer::unwrapped_table_whole_height(table, measured.total_height, dpi, styles)
+    } else {
+        measured.total_height
+    };
+    // 1×1 틀은 그리기가 쓰는 높이(선언 sz 와 잰 높이 가운데 큰 것 — `shape_layout` 의 `table_reserved_height_hu` 보정과 같은 뜻)로 —
+    // 칸에 표가 둘 든 틀(결재 문서 36437313·36456688: 본 표 + 글 뒤 도장 표)은 측정기가 펼치지 않아 잰 높이가 선언보다 작게 나와 띠가
+    // 앵커 줄에 닿지 않았다. 한/글 2022 개체 상자 높이 = 선언 sz(28271), 그리기 위끝 45998 = 본문 74268 − 28271.
+    if table.row_count == 1 && table.col_count == 1 {
+        physical.max(hwpunit_to_px(super::signed_hwpunit(table.common.height), dpi))
+    } else {
+        physical
+    }
 }
 
 /// [hwpx-cowork] 2026-12-09 held-cases: 쪽 기준 띠 표 가운데 나뉘는 표(쪽 경계에서 나눔 켬)의 차지 상자가 본문 아래끝을 넘는가 — 그 표는

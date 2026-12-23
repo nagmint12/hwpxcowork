@@ -332,12 +332,16 @@ impl TypesetEngine {
                             )
                             .and_then(|vpos| {
                                 let body_hu = crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
+                                // [hwpx-cowork] 2026-12-22 ups093: 쪽 기준(`vpos_page_base`)은 단 기준 자리(`vpos_col_anchor`)에서의 저장 좌표다 — 앞 쪽에서 넘어온
+                                // 그림 띠 아래에서 시작한 쪽은 기준 줄이 쪽 위가 아니라 띠 끝에 있다. 자리를 더하지 않으면 앵커가 쪽 맨 위 근처로 읽혀 쪽 끝을
+                                // 넘는 개체를 넘기지 않았다(issue8842 구역 2 문단 690: 저장 64598, 기준 62678 = 835.7px).
                                 let local = match st.vpos_page_base {
                                     Some(base) => vpos - base,
                                     None if (0..=body_hu).contains(&vpos) => vpos,
                                     None => return None,
                                 };
-                                Some(crate::renderer::hwpunit_to_px(local, self.dpi))
+                                let anchor = if st.vpos_page_base.is_some() { st.vpos_col_anchor } else { 0.0 };
+                                Some(anchor + crate::renderer::hwpunit_to_px(local, self.dpi))
                             });
                             if let Some(placement) =
                                 crate::renderer::float_placement::computed_picture_next_page_placement(
@@ -600,7 +604,25 @@ impl TypesetEngine {
                                 ).or_else(|| crate::renderer::float_placement::stored_picture_empty_host_placement(
                                     previous, para, next, next_style.spacing_before,
                                     st.vpos_page_base.unwrap_or(0), picture_host_origin.2, self.dpi,
-                                ))
+                                )).or_else(|| {
+                                    // [hwpx-cowork] 2026-12-22 ups093: 쪽 첫 줄의 앞 간격은 저장 줄에 들어 있고 흐름은 그 앞에서 시작한다 —
+                                    // 저장 기준이 그 줄이면 앞 간격만큼 되돌린 것이 흐름의 원점이다(아래 `retained_before` 와 같은 셈).
+                                    let base = st.vpos_page_base.unwrap_or(0);
+                                    let first_before = st.current_items.iter().find_map(|item| match item {
+                                        PageItem::FullParagraph { para_index } => paragraphs.get(*para_index),
+                                        _ => None,
+                                    })
+                                    .and_then(|first| styles.para_styles.get(first.para_shape_id as usize))
+                                    .map_or(0.0, |style| style.spacing_before);
+                                    let retained = first_before.max(0.0).min(hwpunit_to_px(base.max(0), self.dpi));
+                                    let retained_vpos = base - crate::renderer::px_to_hwpunit(retained, self.dpi);
+                                    [retained_vpos, base].into_iter().find_map(|frame_vpos| {
+                                        crate::renderer::float_placement::stored_spaced_picture_empty_host_placement(
+                                            para, next, host_style.spacing_before, next_style.spacing_before,
+                                            frame_vpos, picture_host_origin.2, self.dpi,
+                                        )
+                                    })
+                                })
                             });
                             if let Some(placement) = saved.filter(|p| {
                                 p.paragraph_end(st.current_height, 0.0) <= st.available_height()
@@ -777,7 +799,26 @@ impl TypesetEngine {
                         if pushed_clear && !owns_lines && st.current_height < anchor_line_end {
                             st.align_flow_to(anchor_line_end);
                         }
-                        let pushdown_h: Option<(f64, f64, f64, f64)> = if pushed_clear || owns_lines {
+                        // [hwpx-cowork] 2026-12-22 ups093 #9: 단과 가로로 겹치지 않는 자리차지 개체는 글을 밀지 않는다(그리기
+                        // `layout_shape_item` 의 `picture_outside_column` 과 같은 규칙 — 조판만 개체 높이를 더해 뒤 글이 모두 밀렸다).
+                        // 한/글 2022 실측(수학 시험지 문단 69: 단 27638..54428, 그림 왼쪽 55170, 높이 20400): 뒤 문단 42334 = 앵커
+                        // 줄 40982 + 1352, 종전 엔진 62738.
+                        let outside_column = match ctrl {
+                            Control::Picture(pic) => Some(&pic.common),
+                            Control::Shape(shape) => Some(shape.common()),
+                            _ => None,
+                        }
+                        .filter(|common| !common.treat_as_char)
+                        .zip(st.layout.column_areas.get(st.current_column as usize))
+                        .is_some_and(|(common, column)| {
+                            !crate::renderer::float_placement::object_overlaps_column_horizontally(
+                                common,
+                                column,
+                                &st.layout.body_area,
+                                self.dpi,
+                            )
+                        });
+                        let pushdown_h: Option<(f64, f64, f64, f64)> = if pushed_clear || owns_lines || outside_column {
                             None
                         } else { match ctrl {
                             Control::Picture(pic)
@@ -882,10 +923,63 @@ impl TypesetEngine {
                                 } else {
                                     0.0
                                 };
+                                // [hwpx-cowork] 2026-12-22 ups093: 글 있는 문단의 문단 기준 자리차지 그림이 글 줄들 아래에 놓이면, 자리는 앵커 줄 위끝 +
+                                // 세로 오프셋이고 뒤 글은 그림 차지 상자 아래끝에서 이어진다 — 이 문단의 뒤 간격·끝 줄 간격은 그림 옆(위)에 묻힌다.
+                                // 한/글 2022 줄 기록 61건 중 57건이 정확히 그림 아래끝(나머지 4건은 그림이 뒤 글보다 아래에 놓인 꼴). 종전에는
+                                // 문단 끝(뒤 간격 포함)에 그림 높이를 더했다(issue9396 구역 1 문단 28: 30061 ↔ 30100).
+                                let source_end = source_end.or_else(|| {
+                                    let offset = crate::renderer::float_placement::signed_hwpunit(pic.common.vertical_offset);
+                                    if pushdown_topbottom_ctrl_count != 1
+                                        || pic.caption.is_some()
+                                        || offset <= 0
+                                        || (st.pages.len(), st.current_column)
+                                            != (picture_host_origin.0, picture_host_origin.1)
+                                        || !crate::renderer::typeset::para_has_visible_text(para)
+                                        || para.stored_text_partition_is_dirty()
+                                        || crate::renderer::para_has_no_stored_line_segs(para)
+                                    {
+                                        return None;
+                                    }
+                                    let position = *para.control_utf16_positions().get(ctrl_idx)?;
+                                    let first = para.line_segs.first()?;
+                                    let last = para.line_segs.last()?;
+                                    let anchor = para.line_segs.iter().rev().find(|line| line.text_start <= position)?;
+                                    if para.line_segs.windows(2).any(|pair| pair[1].vertical_pos <= pair[0].vertical_pos) {
+                                        return None;
+                                    }
+                                    let top = anchor.vertical_pos - first.vertical_pos + offset + pic.common.margin.top as i32;
+                                    // [hwpx-cowork] 2026-12-22 ups093: 앞 간격이 있으면 첫 줄에 앵커한 그림의 원점은 줄이 아니라 문단 윗변이다. 한/글 2022 줄
+                                    // 기록: 앞 간격 있는 한 줄 문단의 자리차지 개체 260건 중 253건이 문단 윗변, 첫 줄은 7건(issue8759 문단 781: 줄
+                                    // 2940, 앞 간격 300, 그림 7708 = 2640 + 3651 + 1417). 뒤 문단의 앞 간격도 띠에 묻힌다 — 다음 줄이 띠 아래끝이다.
+                                    let lead = host_spacing_before.max(0.0);
+                                    let from_first_line = hwpunit_to_px(top, self.dpi)
+                                        - if anchor.text_start == first.text_start { lead } else { 0.0 };
+                                    if from_first_line + 0.01
+                                        < hwpunit_to_px(last.vertical_pos - first.vertical_pos + last.line_height, self.dpi)
+                                    {
+                                        return None;
+                                    }
+                                    let first_top = picture_host_origin.2
+                                        + if picture_host_origin.2 > 0.5 || first.vertical_pos > 0 { lead } else { 0.0 };
+                                    let next_lead = paragraphs
+                                        .get(para_idx + 1)
+                                        .and_then(|next| styles.para_styles.get(next.para_shape_id as usize))
+                                        .map_or(0.0, |style| style.spacing_before)
+                                        .max(0.0);
+                                    let end = first_top + from_first_line + h + mb;
+                                    (end >= st.current_height && end <= st.available_height())
+                                        .then(|| (end - next_lead).max(st.current_height))
+                                });
+                                // [hwpx-cowork] 2026-12-22 ups093: 음수 오프셋으로 문단 위끝 위에 걸친 몫은 흐름을 밀지 않는다.
+                                let overhang =
+                                    crate::renderer::float_placement::topbottom_overhang_above_para_px(
+                                        &pic.common,
+                                        self.dpi,
+                                    );
                                 let advance = source_end.map_or_else(
                                     || {
                                         col_top_stored_pushdown.unwrap_or(
-                                            (h + mb - absorbed_host_line - absorbed_spacing_before).max(0.0)
+                                            (h + mb - overhang - absorbed_host_line - absorbed_spacing_before).max(0.0)
                                                 + host_line,
                                         )
                                     },
@@ -1155,6 +1249,69 @@ impl TypesetEngine {
             .get(para.para_shape_id as usize)
             .map_or(0.0, |style| style.spacing_after);
         st.finish_paragraph_float_flow(para_idx, spacing_after);
+        // [hwpx-cowork] 2026-12-22 ups093: 뒤 줄이 표 띠 아래끝에 선다고 저장 줄이 증명한 상자면 뒤 문단의 앞 간격은 띠에 묻힌다 — 흐름을 그만큼
+        // 위에서 잇는다. 뒤 문단이 글이면 정렬 단계(`bind_stored_frame_successor_flow`)가 같은 자리를 내지만 표 문단은 정렬을 거치지 않고
+        // 여기 흐름을 문단 윗변으로 쓴다(issue1880 anchor_stack 문단 103 → 104: 띠 아래끝 11331 = 104 의 줄, 104 의 표 원점 10331).
+        if let Some(next) = paragraphs
+            .get(para_idx + 1)
+            .filter(|next| next.column_type == crate::model::paragraph::ColumnBreakType::None)
+        {
+            let lead = crate::renderer::height_cursor::stored_frame_successor_lead(
+                next, styles, self.dpi,
+            );
+            let unit = self.dpi / 7200.0;
+            let bound = para.controls.iter().enumerate().any(|(index, control)| {
+                matches!(control, Control::Table(_))
+                    && st
+                        .paragraph_float_placements
+                        .get(&(para_idx, index))
+                        .is_some_and(|placement| {
+                            placement.flow
+                                == crate::renderer::float_placement::ParagraphFloatFlow::NextLine
+                                && placement.stored_successor_line_origin.is_some_and(|origin| {
+                                    (origin - placement.occupied_bottom).abs() <= unit
+                                        && (st.current_height - origin).abs() <= unit
+                                })
+                        })
+            });
+            if bound && lead > 0.0 {
+                st.align_flow_to(st.current_height - lead);
+            }
+        }
+        // [hwpx-cowork] 2026-12-22 ups093: 빈 문단의 문단 기준 자리차지 그림 뒤 첫 줄은 그림 차지 상자 아래끝에 바로 선다 — 이 문단의 뒤
+        // 간격과 다음 문단의 앞 간격은 띠가 흡수한다(기록과 줄 상자 겹침은 줄 자체를 띠 아래끝으로 민다). 한/글 2022 실측: 간격이 있는
+        // 98곳 중 97곳이 0HU 차이(제주 관광교육 계획 56곳 — 종전에는 두 간격을 다 더해 600HU 낮았다).
+        if let Some(next) = paragraphs.get(para_idx + 1) {
+            let before = |p: &Paragraph| {
+                styles
+                    .para_styles
+                    .get(p.para_shape_id as usize)
+                    .map_or(0.0, |style| style.spacing_before.max(0.0))
+            };
+            if (st.pages.len(), st.current_column) == (picture_host_origin.0, picture_host_origin.1) {
+                if let Some(advance) = crate::renderer::float_placement::stored_picture_successor_advance_hu(
+                    para,
+                    next,
+                    crate::renderer::px_to_hwpunit(before(para), self.dpi),
+                ) {
+                    // 저장 줄 맞춤이 옮긴 뒤의 문단 시작을 쓴다(`picture_host_origin` 은 맞춤 앞 값이다).
+                    let origin = st
+                        .vpos_snapped_flow_start
+                        .filter(|(owner, _)| *owner == para_idx)
+                        .map_or(picture_host_origin.2, |(_, y)| y);
+                    let end = origin + hwpunit_to_px(advance, self.dpi) - before(next);
+                    if end > origin {
+                        let delta = end - st.current_height;
+                        if delta >= 0.0 {
+                            st.advance_flow_by(delta);
+                        } else {
+                            st.reclaim_flow_by(-delta);
+                        }
+                        st.record_stored_paragraph_flow_end(para_idx, end);
+                    }
+                }
+            }
+        }
 
         Ok(())
     }

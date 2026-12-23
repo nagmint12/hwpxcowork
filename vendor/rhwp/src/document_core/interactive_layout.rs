@@ -31,11 +31,38 @@ pub(crate) struct InteractiveLayout {
     pub(super) range_numbering_dirty: bool, // [hwpx-cowork] 문단 머리 번호는 전역 원문 반영 후 확정
     pub(super) formatted_rows: std::collections::HashSet<(usize, usize)>,
     pub(super) projected_pages: std::collections::HashSet<u32>,
+    /// [hwpx-cowork] 2026-12-22 용지·단 등 구역 전체가 바뀌어 처음부터 다시 짜는 구역(`visible_pages`).
+    pub(crate) reshaped: std::collections::HashSet<usize>,
+    /// 그 가운데 화면이 요청해 임시로 짠 쪽.
+    pub(super) reshaped_pages: std::collections::HashSet<u32>,
     pub(super) measuring: Option<InteractiveMeasurement>,
     pub(super) measured: Option<(usize, MeasuredSection)>,
     pub(super) stored_rows:
         Option<crate::renderer::render_normalization::stored_word_tail::StoredBodyRowsJob>,
     pub(super) ready_rows: Option<(usize, Option<Vec<crate::model::paragraph::Paragraph>>)>,
+}
+
+impl InteractiveLayout {
+    /// 구역 전체를 다시 재거나 저장 줄을 다시 투영하는 일을 한 걸음에 끝내지 않고 나눠 한다. 종전에는 글자 크기처럼 줄이 바뀐
+    /// 서식만 나눴다 — 정렬 뒤의 마무리가 4만 7천 문단 구역에서 한 번에 3~4초를 썼다.
+    pub(crate) fn slices_whole_section(&self, paragraphs: usize) -> bool {
+        self.advancing && (!self.formatted_rows.is_empty() || paragraphs > 256)
+    }
+
+    /// 원문에 다 적용된 작업이면 하던 조판을 버리고 `true`. 아직 원문에 펼치지 않은 범위 서식이 있으면 버릴 수 없다.
+    pub(super) fn abandon_for_structure(&mut self) -> bool {
+        if !self.ranges.is_empty() || self.format_cursor.is_some() || self.range_numbering_dirty {
+            return false;
+        }
+        *self = Self {
+            initial_columns: std::mem::take(&mut self.initial_columns),
+            revision: self.revision.wrapping_add(1),
+            published: self.published,
+            range_visits: self.range_visits,
+            ..Default::default()
+        };
+        true
+    }
 }
 
 impl DocumentCore {
@@ -90,6 +117,7 @@ impl DocumentCore {
         if self.interactive_layout.pending && !self.interactive_layout.advancing {
             self.interactive_layout.revision = self.interactive_layout.revision.wrapping_add(1);
             self.interactive_layout.projected_pages.clear();
+            self.interactive_layout.reshaped_pages.clear();
             // [hwpx-cowork] 오래된 원본에서 유도한 줄 투영은 새 편집 세대에 발행하지 않는다.
             if self
                 .interactive_layout
@@ -247,6 +275,9 @@ impl DocumentCore {
                 store.checkpoints.prune_rewound(&pending.job);
             }
             let result = pending.typesetter.finish_section(pending.job, &input);
+            if self.typeset_checkpoints.len() <= idx {
+                self.typeset_checkpoints.resize_with(idx + 1, || None);
+            }
             self.typeset_checkpoints[idx] = pending.checkpoints;
             self.progressive_open_completed = Some((idx, result, measured));
             self.dirty_sections[idx] = true;
@@ -263,6 +294,8 @@ impl DocumentCore {
             self.interactive_layout.published = self.interactive_layout.revision;
             self.interactive_layout.formatted_rows.clear();
             self.interactive_layout.projected_pages.clear();
+            self.interactive_layout.reshaped.clear();
+            self.interactive_layout.reshaped_pages.clear();
             TypesetTailState::Complete
         }
     }

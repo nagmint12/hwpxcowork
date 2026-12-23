@@ -183,6 +183,47 @@ fn compact_between_notes_gap_px(raw_gap_hu: i32, dpi: f64, use_pagination_gap: b
     hwpunit_to_px(effective_hu, dpi)
 }
 
+/// [hwpx-cowork] 2026-12-22 ups093: 앞 개체 띠 아래끝에 줄이 선 문단의 앞 간격 가운데 띠에 묻히는 몫(px).
+/// 글 문단은 앞 간격 전부다. 글 없는 표 문단은 표가 앞 띠와 겹치지 않는 데까지만이다 — 한/글 2022 는 표 상자 윗변을
+/// max(줄 − 앞 간격 + 세로 오프셋, 앞 띠 아래끝)에 둔다(줄 기록 22/22건; 오프셋 ≥ 앞 간격 16건 = issue1880 문단 104,
+/// 오프셋 < 앞 간격 6건 = e3chain 문단 40: 줄 12524 = 앞 띠 끝, 표 12524~18806).
+pub(crate) fn stored_frame_successor_lead(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> f64 {
+    let lead = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before)
+        .max(0.0);
+    if para_has_visible_text(para) {
+        return lead;
+    }
+    para.controls
+        .iter()
+        .filter_map(|control| match control {
+            crate::model::control::Control::Table(table)
+                if !table.common.treat_as_char
+                    && matches!(
+                        table.common.text_wrap,
+                        crate::model::shape::TextWrap::TopAndBottom
+                    )
+                    && matches!(
+                        table.common.vert_rel_to,
+                        crate::model::shape::VertRelTo::Para
+                    ) =>
+            {
+                Some(super::hwpunit_to_px(
+                    (table.common.vertical_offset as i32).max(0),
+                    dpi,
+                ))
+            }
+            _ => None,
+        })
+        .fold(lead, f64::min)
+}
+
 pub(crate) struct HeightCursor {
     /// DPI (px/inch).
     pub dpi: f64,
@@ -425,6 +466,47 @@ impl HeightCursor {
         self.stored_column_origin = Some((base, self.col_area_y));
         self.stored_boundary_spacing_before = 0.0;
         true
+    }
+
+    /// [hwpx-cowork] 2026-12-22 ups093: 개체 띠 아래끝에 묶인 뒤 문단의 **흐름 시작**. 한/글은 줄(앞 간격 뒤)이 띠에 걸릴 때 띠 아래끝으로
+    /// 내리므로 뒤 문단의 앞 간격은 띠에 묻힌다 — 흐름은 띠 아래끝보다 앞 간격만큼 위에서 시작하고 줄이 띠 아래끝에 선다. 한/글 2022
+    /// 줄 기록 2,600여 건 중 띠 아래끝에 앞 간격을 더한 것 0건(issue8732 문단 274: 앞 간격 300, 줄 18682 = 띠 아래끝).
+    pub(crate) fn bind_stored_frame_successor_flow(
+        &mut self,
+        y_offset: f64,
+        item_para: usize,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+        placements: &std::collections::HashMap<
+            (usize, usize),
+            super::float_placement::ParagraphFloatPlacement,
+        >,
+    ) -> Option<f64> {
+        let lead = paragraphs.get(item_para).map_or(0.0, |para| {
+            stored_frame_successor_lead(para, styles, self.dpi)
+        });
+        if !self.bind_stored_frame_successor(y_offset, item_para, paragraphs, placements) {
+            // 개체를 놓을 때 이미 앞 간격만큼 위에서 이어 둔 흐름(표 문단 끝, `typeset/section/controls.rs`)이면 그대로 묶는다.
+            if lead <= 0.0
+                || !self.bind_stored_frame_successor(
+                    y_offset + lead,
+                    item_para,
+                    paragraphs,
+                    placements,
+                )
+                || self.vpos_page_base.is_none()
+            {
+                return None;
+            }
+            self.stored_boundary_spacing_before = lead;
+            return Some(y_offset);
+        }
+        // 공동 앵커 묶음(`seed_stored_flow_origin`)은 쪽 기준이 아니라 지연 기준을 세운다 — 그 흐름 끝은 따로 확정됐다.
+        if self.vpos_page_base.is_none() {
+            return Some(y_offset);
+        }
+        self.stored_boundary_spacing_before = lead;
+        Some(y_offset - lead)
     }
 
     /// 후속 원본 줄이 확인한 재조판 소비 끝을 같은 단의 저장 축으로 잇는다.
@@ -1504,7 +1586,67 @@ impl HeightCursor {
                     seg.vertical_pos.saturating_add(seg.line_height)
                         - ((bottom - self.col_area_y) / self.dpi * 7200.0).round() as i32
                 });
-            let lazy_base = source_continuous_base
+            // [hwpx-cowork] 2026-12-22 ups093: 이 단의 저장 축(원점·앵커)이 이미 서 있고 이 문단의 저장 첫 줄이 그 축에서 지금 흐름과 같은
+            // 자리면 그 축이 기준이다. 글자처럼 표 문단 뒤 역산은 앞 줄 간격을 이미 넣은 흐름에 다시 더해 기준을 한 칸 낮췄다
+            // (issue7537 문단 13: 저장 104993 − 원점 69260 = 35733 = 흐름 = 한/글, 종전 기준 68660 → +600).
+            let anchored_column_base = self
+                .stored_column_origin
+                .filter(|_| !self.session_edited && !synthetic_prev_seg)
+                .and_then(|(base, anchor)| {
+                    let first = paragraphs.get(item_para)?.line_segs.first()?;
+                    let spacing_before = if self.skip_spacing_before_prededuct {
+                        0.0
+                    } else {
+                        styles
+                            .para_styles
+                            .get(paragraphs[item_para].para_shape_id as usize)
+                            .map_or(0.0, |style| style.spacing_before)
+                    };
+                    let start = anchor
+                        + hwpunit_to_px(first.vertical_pos.saturating_sub(base), self.dpi)
+                        - spacing_before;
+                    (first.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && first.vertical_pos >= base
+                        && (anchor - self.col_area_y).abs() < 0.01
+                        && (start - y_offset).abs() < 0.1)
+                        .then_some(base)
+                });
+            // [hwpx-cowork] 2026-12-22 ups093: 글자처럼 표 하나만 든 저장 한 줄 문단은 줄 간격과 문단 아래 간격까지 흐름에 넣는다(한/글과 같음 —
+            // `composer::tac_host_trailing_spacing`). 이 문단의 저장 첫 줄이 그 끝에서 바로 이어지면 지금 흐름이 이 문단의 시작이다. 종전에는
+            // 간격을 아직 안 넣은 것으로 보고 다시 더해 뒤 줄이 모두 한 칸 내려갔다(issue7537 문단 29: 30088 이 한/글, 종전 30683).
+            let table_spent_trailing_base = (!self.session_edited
+                && !synthetic_prev_seg
+                && !prev_has_text
+                && prev_para.line_segs.len() == 1
+                && matches!(prev_para.controls.as_slice(),
+                    [Control::Table(table)] if table.common.treat_as_char))
+            .then(|| {
+                let current = paragraphs.get(item_para)?;
+                let first = current.line_segs.first()?;
+                let to_hu = |px: f64| (px * 7200.0 / self.dpi).round() as i32;
+                let before = styles
+                    .para_styles
+                    .get(current.para_shape_id as usize)
+                    .map_or(0, |style| to_hu(style.spacing_before));
+                let after = styles
+                    .para_styles
+                    .get(prev_para.para_shape_id as usize)
+                    .map_or(0, |style| to_hu(style.spacing_after));
+                let deducted = if self.skip_spacing_before_prededuct { 0 } else { before };
+                (first.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    && self.trimmed_prev_spacing_before_px == 0.0
+                    && (i64::from(first.vertical_pos)
+                        - i64::from(prev_vpos_end)
+                        - i64::from(before)
+                        - i64::from(after))
+                    .abs()
+                        <= 1)
+                    .then(|| first.vertical_pos - deducted - to_hu(y_offset - self.col_area_y))
+            })
+            .flatten();
+            let lazy_base = anchored_column_base
+                .or(table_spent_trailing_base)
+                .or(source_continuous_base)
                 .or(rendered_line_base)
                 .or(flow_bottom_base)
                 .unwrap_or_else(|| {
@@ -3200,6 +3342,10 @@ mod tests {
                 3 => Some(800),
                 // 현재 줄도 재조판이면 저장 기준을 만들지 않고 실제 흐름을 유지한다.
                 4 => None,
+                // [hwpx-cowork] 2026-12-22 ups093: 이 단의 저장 원점(800)으로 잰 줄 자리가 지금 흐름과 정확히 같으면
+                // (100 + (2600 − 800)/75 = 124) 간격은 이미 들어 있다 — 저장 원점이 기준이다. 종전 200 은 간격을 한 번 더 넣었다
+                // (한/글 2022 issue7537 문단 13: 35733, 종전 엔진 +600HU).
+                0 | 1 => Some(800),
                 _ => Some(200),
             };
             assert_eq!(c.vpos_lazy_base, expected, "저장/재조판 경로{case}");

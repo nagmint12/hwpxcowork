@@ -1,5 +1,6 @@
 //! [hwpx-cowork] 선택 서식은 원본 범위에 한 명령으로 적용한다. 문단마다 전체 구역을
 //! 다시 나누지 않는다. 편집 위치는 구역·문단·글자 오프셋이며 쪽 번호는 미리보기용이다.
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::{
     helpers::{parse_char_shape_mods, parse_para_shape_mods},
     DocumentCore,
@@ -797,8 +798,10 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 전체 선택이 커서를 끝으로 옮긴 뒤에도 실제로 요청한 쪽의 줄부터 계산한다.
     pub(crate) fn prepare_format_page(&mut self, page: u32) {
+        self.note_requested_page(page);
         self.prepare_column_page(page); // [hwpx-cowork] 화면 및 hit-test가 같은 최신 쪽과 인접 쪽을 읽는다.
         self.prepare_cell_format_page(page); // [hwpx-cowork] 2026-11-28 보이는 쪽 표 행의 칸 범위 서식
+        self.prepare_reshaped_page(page); // [hwpx-cowork] 2026-12-22 구역 전체가 바뀐 뒤의 보는 쪽
         if self.interactive_layout.format_cursor.is_none()
             && self.interactive_layout.formatted_rows.is_empty()
         {
@@ -1151,7 +1154,7 @@ impl DocumentCore {
     // 보이는 독립 쪽만 갱신하고, 뒤쪽의 감싸기와 쪽 나눔은 같은 조판 작업에 넘긴다.
     pub(crate) fn recompose_edited_object_owner(&mut self, section: usize, paragraph: usize) {
         if !self.typeset_tail_deferral || self.batch_mode || self.progressive_open_pending() {
-            self.recompose_section(section);
+            self.recompose_changed(section, LayoutChange::Paragraph(paragraph));
             self.paginate_if_needed();
             return;
         }
@@ -1251,7 +1254,7 @@ impl DocumentCore {
         }
     }
 
-    fn range_body_width(&self, s: usize) -> f64 {
+    pub(super) fn range_body_width(&self, s: usize) -> f64 {
         self.interactive_layout.initial_columns.get(s).map_or_else(
             || self.body_wrap_width(s),
             |column| {
@@ -1267,7 +1270,7 @@ impl DocumentCore {
         )
     }
 
-    fn materialize_body_format(&mut self, s: usize, p: usize, width: f64) {
+    pub(super) fn materialize_body_format(&mut self, s: usize, p: usize, width: f64) {
         let styles = &self.styles;
         let hwp3 = self.document.layout_profile().hwp3_layout();
         let para = &mut self.document.sections[s].paragraphs[p];
@@ -1302,7 +1305,9 @@ impl DocumentCore {
                 );
             }
         }
-        if reflow || spacing {
+        // 용지·단이 바뀐 구역(`fresh` 이고 `spacing` 아님)은 모든 문단을 새로 나누므로 문단마다 뒤 자리를 잇지 않는다
+        // (`reflow_body_paragraphs_in_section` 과 같은 저장 줄).
+        if spacing || (reflow && !fresh) {
             recalculate_section_vpos(
                 &mut self.document.sections[s].paragraphs,
                 p,
@@ -1334,7 +1339,7 @@ impl DocumentCore {
             let width = self.range_body_width(s);
             while p < self.document.sections[s].paragraphs.len() {
                 self.resolve_body_format_at(s, p);
-                if self.document.sections[s].paragraphs[p].interactive_format_dirty {
+                if self.document.sections[s].paragraphs[p].interactive_format_dirty && !self.take_supplied_rows(s, p) {
                     self.materialize_body_format(s, p, width);
                 }
                 p += 1;
@@ -1349,10 +1354,7 @@ impl DocumentCore {
         // [hwpx-cowork] 2026-11-28 본문 문단은 모두 방문했다 — 남은 표 칸 범위(`cells`)는 그 단계가 잇는다.
         self.interactive_layout.ranges.retain(|pass| pass.cell_span_pending());
         if std::mem::take(&mut self.interactive_layout.range_numbering_dirty) {
-            crate::renderer::layout::assign_numbering_markers(
-                &mut self.document.sections,
-                &self.styles,
-            );
+            self.refresh_numbering_markers();
         }
         // [hwpx-cowork] 중간 삽입·삭제 때문에 이미 지나온 인덱스 앞으로 이동한 문단만 회수한다.
         // 글자 하나를 입력할 때마다 처음부터 다시 검사하지 않는다.

@@ -124,17 +124,25 @@ export function activityItem(tool, args, { value = null, text = '', isError = fa
 
 /** 요청별 진행 기록(메모리). 요청 하나에 perRequest 줄, 모두 maxRequests 요청까지 — 넘치면 오래된 것부터 버린다 */
 export class RequestActivity {
-  constructor({ perRequest = 300, maxRequests = 300 } = {}) { this.perRequest = perRequest; this.maxRequests = maxRequests; this.map = new Map(); this.seq = 0; }
+  constructor({ perRequest = 300, maxRequests = 300 } = {}) { this.perRequest = perRequest; this.maxRequests = maxRequests; this.map = new Map(); this.seq = new BigInt64Array(new SharedArrayBuffer(8)); this.onAdd = null; }
+  // [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 줄 번호는 메인과 작업자가 함께 센다(shared → share), 더한 줄은 서로에게 전한다(onAdd → mirror)
+  shared() { return this.seq.buffer; }
+  share(buffer) { this.seq = new BigInt64Array(buffer); }
+  mirror(docId, rid, row) { this._push(docId, rid, row); }
   key(docId, rid) { return `${docId}\u0000${Number(rid)}`; }
   add(docId, rid, item, at = new Date().toISOString()) {
+    const row = { n: Number(Atomics.add(this.seq, 0, 1n)) + 1, at, ...item };
+    this._push(docId, rid, row);
+    this.onAdd?.(docId, rid, row);
+    return row;
+  }
+  _push(docId, rid, row) {
     const k = this.key(docId, rid);
     let list = this.map.get(k);
     if (!list) { list = []; this.map.set(k, list); while (this.map.size > this.maxRequests) this.map.delete(this.map.keys().next().value); }
     else { this.map.delete(k); this.map.set(k, list); }   // 최근에 쓴 요청을 뒤로
-    const row = { n: ++this.seq, at, ...item };
     list.push(row);
     if (list.length > this.perRequest) list.splice(0, list.length - this.perRequest);
-    return row;
   }
   list(docId, rid) { return [...(this.map.get(this.key(docId, rid)) || [])]; }
   /** 요청을 다시 맡길 때(다시 요청) 앞 시도의 기록을 비운다 */

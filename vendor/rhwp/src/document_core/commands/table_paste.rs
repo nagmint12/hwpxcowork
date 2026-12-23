@@ -364,7 +364,7 @@ impl DocumentCore {
         }
         self.document.sections[sec].raw_stream = None;
         self.mark_cell_control_dirty(sec, para, path[0].0);
-        self.mark_section_dirty(sec);
+        self.mark_section_dirty_from(sec, para);
         self.paginate_if_needed();
         self.event_log.push(DocumentEvent::ContentPasted { section: sec, para });
         Ok(serde_json::json!({

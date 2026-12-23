@@ -57,6 +57,7 @@ mod host_font_environment;
 mod hyperlink;
 mod menu_insert; // [hwpx-cowork] 2026-12-03 한/글 2022 입력 메뉴 — 칸·글상자 자리의 책갈피·수식
 mod layout_generation;
+mod layout_package; // [hwpx-cowork] 별도 작업자와 주고받는 조판 묶음
 #[cfg(all(feature = "pdf-import", target_arch = "wasm32"))]
 mod pdf_import;
 #[cfg(all(feature = "pdf-import", target_arch = "wasm32"))]
@@ -10138,6 +10139,28 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// [hwpx-cowork] 2026-12-22 중첩 표 칸·글상자 문단에 스타일을 적용한다. 경로는 다른 `…ByPath` 와 같은 JSON.
+    #[wasm_bindgen(js_name = applyCellStyleByPath)]
+    pub fn apply_cell_style_by_path(
+        &mut self,
+        sec_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        style_id: u32,
+        reset: Option<bool>,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.core
+            .apply_cell_style_by_path_native(
+                sec_idx as usize,
+                parent_para_idx as usize,
+                &path,
+                style_id as usize,
+                reset.unwrap_or(false),
+            )
+            .map_err(|e| e.into())
+    }
+
     /// 표 셀에서 계산식을 실행한다.
     ///
     /// formula: "=SUM(A1:A5)", "=A1+B2*3" 등
@@ -10729,6 +10752,9 @@ impl HwpDocument {
     // [hwpx-cowork] 2026-12-16 본문 범위 서식이 스타일 `{"styleId", "styleReset"}` 을 받는 엔진인지(편집기 판별).
     #[wasm_bindgen(js_name = supportsBodyRangeStyle)]
     pub fn supports_body_range_style(&self) -> bool { true }
+    // [hwpx-cowork] 2026-12-22 표 칸 범위(`applyCellRangeFormat`)도 스타일을 받는다.
+    #[wasm_bindgen(js_name = supportsCellRangeStyle)]
+    pub fn supports_cell_range_style(&self) -> bool { true }
 
     #[wasm_bindgen(js_name = swapBodyRangeFormat)]
     pub fn swap_body_range_format_api(&mut self, saved:&mut BodyRangeFormatHistory, page:u32) -> Result<(),JsValue> {

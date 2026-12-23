@@ -9,6 +9,7 @@ use crate::model::{paragraph::Paragraph, provenance::LayoutCompatibilityProfile}
 
 /// 문단 format() 결과: 문단의 실제 렌더링 높이 정보
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct FormattedParagraph {
     /// 구역의 저장 사다리가 무효이면 문단 끝도 저장 좌표로 다시 투영하지 않는다.
     pub(in crate::renderer::typeset) stored_ladder_is_filler: bool,
@@ -48,6 +49,7 @@ pub(in crate::renderer::typeset) struct FormattedParagraph {
 
 /// 표의 마지막 조각 뒤까지 남겨 둔 현재 구성의 줄 범위.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct FormattedHostTail {
     pub first_line: usize,
     pub paragraph: FormattedParagraph,

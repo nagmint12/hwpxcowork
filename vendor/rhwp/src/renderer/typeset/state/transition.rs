@@ -43,6 +43,7 @@ impl TypesetState {
                 section_index,
                 square_band_bottom: 0.0,
                 square_band_top: None,
+                square_band_source_pen: None,
                 current_footnote_height: 0.0,
                 footnote_placement: Default::default(),
                 footnote_frames: Vec::new(),
@@ -59,6 +60,8 @@ impl TypesetState {
                 frame_host_line_flush_para: None,
                 current_bottom_fixed_exclusion: 0.0,
                 bottom_fixed_consumed_flow: 0.0,
+                current_bottom_fixed_band_bottom: 0.0,
+                released_bottom_fixed_exclusion: 0.0,
                 page_has_page_abs_top_table: false,
                 defer_host_line_item_para: None,
                 is_first_footnote_on_page: true,
@@ -77,6 +80,7 @@ impl TypesetState {
                 page_records: Vec::new(),
                 page_band_preplaced: Vec::new(),
                 page_band_queue: Vec::new(),
+                band_table_place_pages: Vec::new(),
                 reflow_request: None,
                 reflow_snapshot_pages: None,
                 placement_list: Default::default(),
@@ -142,6 +146,8 @@ impl TypesetState {
                 wrap_around_table_para: 0,
                 wrap_around_any_seg: false,
                 wrap_around_derived_band: false,
+                wrap_around_stored_flow: false,
+                stored_flow_wrap_host: None,
                 behind_float_table_para: None,
                 next_para_first_stored_vpos: None,
                 next_para_lane_probe: None,
@@ -174,6 +180,8 @@ impl TypesetState {
                 vpos_prev_trimmed_sb_px: 0.0,
                 vpos_prev_flow_trim_px: 0.0,
                 vpos_pending_flow_trim_px: 0.0,
+                moved_para_start: None,
+                body_exhausted: false,
                 vpos_snap_witnessed_para: None,
             }),
         }
@@ -482,6 +490,7 @@ impl TypesetState {
             self.data.current_height = self.data.current_height.max(self.data.square_band_bottom);
             self.data.square_band_bottom = 0.0;
             self.data.square_band_top = None;
+            self.data.square_band_source_pen = None;
         }
     }
 
@@ -554,19 +563,26 @@ impl TypesetState {
         // [hwpx-cowork] 2026-12-09 held-cases: 다단의 본문 쪽 기준 자리차지 그림·도형은 저장 줄 있는 문단도 판정한다 — 한/글 2022 실측
         //
         // 세 번 → 쪽 준비(1). 단 하나 쪽의 종전 길(저장 사다리가 띠를 담음)은 그대로 둔다(잰 꼴은 다단).
-        let stored_multicol_page_object = multi_column
-            && nested == 0
+        // [hwpx-cowork] 2026-12-22: 단 하나 쪽도 같다 — 앞 글 문단은 저장 vpos 가 아니라 진행 y 로 짓는다(K9d 갈래 2)이라 저장 사다리가 띠를 담아 주지
+        // 않는다. 한/글 2022 regression-20261103 v-PAGE-TOP·INSIDE 재저장본(본문·다단, 그림·도형·글상자·수식): 첫 문단 6000·둘째 7980·앵커 9960·뒤
+        // 11940 = 원본과 같음, 종전 둘째 1981·앵커 3961(개체와 겹침). 종이 기준(v-PAPER-*)도 같은 갈래다.
+        let stored_page_object = nested == 0
             && para.controls.get(control_index).is_some_and(|control| {
-                matches!(control, crate::model::control::Control::Picture(_) | crate::model::control::Control::Shape(_))
+                matches!(control, crate::model::control::Control::Picture(_)
+                    | crate::model::control::Control::Shape(_)
+                    | crate::model::control::Control::Equation(_))
                     && crate::renderer::page_placement_list::control_common(control).is_some_and(|common| {
                         !common.treat_as_char
                             && common.text_wrap == crate::model::shape::TextWrap::TopAndBottom
-                            && common.vert_rel_to == crate::model::shape::VertRelTo::Page
+                            && matches!(
+                                common.vert_rel_to,
+                                crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper
+                            )
                     })
             });
         if (multi_column && nested != 0)
             || (nested == 0
-                && !stored_multicol_page_object
+                && !stored_page_object
                 && !crate::renderer::para_has_no_stored_line_segs(para)
                 && !stored_frame_host_text(para)
                 && crate::renderer::float_placement::page_band_table(para).is_none())
@@ -644,6 +660,17 @@ impl TypesetState {
         } else {
             PageBandVerdict::Place
         };
+        // [hwpx-cowork] 2026-12-22: 단 하나 쪽의 저장 줄 문단은 재조판 신호(같은 쪽 다시 조판)만 받는다 — 앵커 문단 자신의 저장 vpos 는 띠에 밀린 자리를 이미
+        // 담으므로(들머리 스냅) 띠를 먼저 놓거나 다음 쪽으로 넘기는 갈래는 종전 길이 맡는다. 다시 조판이 필요한 것은 진행 y 로 지은 앞 문단들이다.
+        if stored_page_object
+            && !multi_column
+            && !crate::renderer::para_has_no_stored_line_segs(para)
+            && !stored_frame_host_text(para)
+            && crate::renderer::float_placement::page_band_table(para).is_none()
+            && verdict != PageBandVerdict::Reflow
+        {
+            return None;
+        }
         Some(PageBandJudgement {
             verdict,
             record: PageBandRecord {
@@ -775,6 +802,37 @@ impl TypesetState {
             .iter()
             .find(|r| r.para_index == para_index && r.control_index == control_index && r.nested == nested)
             .map(|r| r.page)
+    }
+
+    /// [hwpx-cowork] 2026-12-22: 이 쪽 맨 위 줄의 저장 vpos 가 띠 아래끝(단 상대 px)과 같은가 — 다시 조판(재조판 신호)하면 그 줄은 띠 바로 아래로 간다.
+    /// 저장 줄이 다른 자리를 말하면(issue5941 로드맵 구역 3: 캡션 있는 묶음 개체, 저장 34557 ↔ 계산 띠 40090) 우리 띠가 한/글과 다르므로 저장 사다리를
+    /// 따르는 종전 길에 둔다. 저장 줄이 없으면 참(증언 없음 — 계산이 정한다).
+    pub(in crate::renderer::typeset) fn stored_page_top_agrees_with_band(
+        &self,
+        paragraphs: &[Paragraph],
+        band_bottom: f64,
+        dpi: f64,
+    ) -> bool {
+        use crate::renderer::pagination::PageItem;
+        let first = self.data.current_items.iter().find_map(|item| match item {
+            PageItem::FullParagraph { para_index } => Some((*para_index, 0usize)),
+            PageItem::PartialParagraph { para_index, start_line, .. } => Some((*para_index, *start_line)),
+            _ => None,
+        });
+        let Some((para_index, line)) = first else {
+            return true;
+        };
+        let Some(para) = paragraphs.get(para_index) else {
+            return true;
+        };
+        if crate::renderer::para_has_no_stored_line_segs(para) {
+            return true;
+        }
+        // 띠 px 는 0.1px 로 반올림될 수 있다(7.5HU) — 저장 HU 와 한 줄 글자 반 넘게 다를 때만 다른 자리로 본다.
+        let bottom = (band_bottom * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i32;
+        para.line_segs
+            .get(line)
+            .is_none_or(|seg| (seg.vertical_pos - bottom).abs() <= 100)
     }
 
     /// [hwpx-cowork] 2026-11-26 R4P3: 구역 고리가 지금 쪽을 처음부터 다시 조판할 사본을 쥐고 있는가.
@@ -1644,6 +1702,10 @@ impl TypesetState {
     #[track_caller]
     fn select_next_column(&mut self) {
         self.data.current_column += 1;
+        // [hwpx-cowork] 2026-12-22 ups093: 앞 단이 띠 아래로 내려가며 푼 하단 고정 표 배타 영역을 새 단에서 되살린다.
+        let released = std::mem::take(&mut self.data.released_bottom_fixed_exclusion);
+        self.data.current_bottom_fixed_exclusion =
+            self.data.current_bottom_fixed_exclusion.max(released);
         self.select_footnote_frame();
         // Task #321: col 0 상단의 body-wide TopAndBottom 표/도형이 차지한 높이를
         // current_height의 시작값으로 사용 (가용 공간만 줄임, zone_y_offset은 건드리지 않음).
@@ -1821,7 +1883,53 @@ impl TypesetState {
             storage.push(&mut self.data.page_start_square_pictures, deferred)?;
         }
         // 저장 그림과 첫 본문이 같은 상단 프레임을 소비한다. 실제 출력도 이 계획을 쓴다.
-        for deferred in std::mem::take(&mut self.data.deferred_next_page_stored_frames) {
+        let mut carried_owner: Option<usize> = None;
+        let mut carried_waits = false;
+        // [hwpx-cowork] 2026-12-22 ups093b: 넘어온 자리차지 표가 여럿이면 앞 표가 차지한 자리 아래로 밀고(겹침 피하기), 다 들지 않으면
+        //
+        // 한 문단의 표 셋이 0·1·2쪽 맨 위(141)에 하나씩.
+        let mut carried_table_end: Option<f64> = None;
+        for mut deferred in std::mem::take(&mut self.data.deferred_next_page_stored_frames) {
+            if matches!(deferred.kind, crate::renderer::typeset::DeferredStoredFrameKind::Table)
+                && matches!(deferred.placement.flow, crate::renderer::float_placement::ParagraphFloatFlow::EmptyHost)
+            {
+                if carried_waits {
+                    storage.push(&mut self.data.deferred_next_page_stored_frames, deferred)?;
+                    continue;
+                }
+                if let Some(end) = carried_table_end.filter(|end| deferred.placement.table_top < *end) {
+                    if end + deferred.placement.occupied_bottom > self.data.layout.body_area.height + 0.5 {
+                        carried_waits = true;
+                        storage.push(&mut self.data.deferred_next_page_stored_frames, deferred)?;
+                        continue;
+                    }
+                    deferred.placement.table_top += end;
+                    deferred.placement.occupied_bottom += end;
+                }
+                carried_table_end = Some(deferred.placement.occupied_bottom);
+            }
+            // [hwpx-cowork] 2026-12-22 ups093: 앞 쪽들에서 넘어온 자리차지 그림이 여럿이면 앞 그림이 쪽 맨 위를 차지하고, 그 아래에 다 들지 않는
+            // 다음 그림(다른 문단)은 차례를 지켜 그다음 쪽 맨 위로 간다 — 한 쪽 맨 위에 겹쳐 놓지 않는다. 한/글 2022 줄 기록 issue8842
+            // 구역 2: 문단 686·688 의 앵커는 모두 158쪽, 그림은 159쪽(높이 62678)·160쪽(63443), 159쪽 첫 글은 62678.
+            // 뒤에 본문이 없으면 줄을 세우지 않고 모두 다음 쪽 맨 위에 놓는다(한/글 2022 실측: 끝이 그림 앵커로 끝나는 조각 2건 — 그림 3개가
+            // 모두 2쪽 y0).
+            if !self.data.body_exhausted
+                && matches!(deferred.kind, crate::renderer::typeset::DeferredStoredFrameKind::Picture)
+                && deferred.placement.table_top == 0.0
+            {
+                if carried_waits
+                    || carried_owner.is_some_and(|owner| {
+                        owner != deferred.para_index
+                            && self.data.current_height + deferred.placement.occupied_bottom
+                                > self.data.layout.body_area.height + 0.5
+                    })
+                {
+                    carried_waits = true;
+                    storage.push(&mut self.data.deferred_next_page_stored_frames, deferred)?;
+                    continue;
+                }
+                carried_owner = Some(deferred.para_index);
+            }
             let next_flow_y = match deferred.placement.flow {
                 crate::renderer::float_placement::ParagraphFloatFlow::StoredPicture {
                     next_flow_y,
@@ -1917,6 +2025,8 @@ impl TypesetState {
         self.data.deferred_hwpx_note_body = false;
         self.data.current_bottom_fixed_exclusion = 0.0;
         self.data.bottom_fixed_consumed_flow = 0.0;
+        self.data.current_bottom_fixed_band_bottom = 0.0;
+        self.data.released_bottom_fixed_exclusion = 0.0;
         self.data.page_has_page_abs_top_table = false;
         self.data.is_first_footnote_on_page = true;
         self.data.current_page_has_footnote_separator = false;

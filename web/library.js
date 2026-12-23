@@ -1,14 +1,30 @@
 // 문서함 화면 조각(docs/LIBRARY_SPEC.md §4): 왼쪽 문서함 나무(공용 문서함 · 개인 문서함 · 공유받은 문서함) + 권한 창 + 옮기기 창 + 이름 창.
 // 문서 목록 화면(app.js DocList)이 GET /api/library 를 읽어 넘긴다. 보이는 글은 이름표만(docs/UI_TERMS.md §1) — 설명은 title 로.
 // 자리·권한 계산(순수 함수)은 web/library-model.js.
-import { ref, reactive, computed, onMounted } from '/vendor/vue.esm-browser.prod.js';
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from '/vendor/vue.esm-browser.prod.js';
 import { api, toast } from './util.js';
 import { FloatWin, Hint } from './ui.js';
 import { ICON } from './icons.js';
+import { docApiBase } from './genoffice-lib.js';   // [genoffice] office 문서(DOCX·PPTX·PDF·XLSX·MD·HTML)의 권한·옮기기는 /api/office/:id
+import { fileIcon } from './file-icons.js';
+import { newDocStyleOn, loadNewDocStyle, styleSummary, choiceName } from './new-doc-style.js';   // [hwpx-cowork] 2026-12-10 새 문서 기본 스타일 목록
 import { PERM_LABELS, PERM_TIPS, PUBLIC_ROOT, everyoneLabel, locKey, parseLocKey, sameLoc, foldersAt, docsAt, sharedOwners, permColumns, togglePerm, moveTargets, rootLabel } from './library-model.js';
 
 export * from './library-model.js';
 const folderLoc = (f) => ({ space: f.space, owner: f.space === 'private' ? f.owner : null, folderId: f.id });
+
+// 문서함 창(권한·옮기기)은 초점이 창 밖(연 단추·목록)에 있어도 Esc 로 닫는다(2026-12-07 — [새 문서로 시작]은 입력 칸에 초점이 가서 닫혔고 권한 창은 안 닫혔다).
+// 다른 곳이 이미 쓴 Esc(입력 칸 고르기 상자 등 — defaultPrevented)와 다른 떠 있는 창 안의 Esc 는 건드리지 않는다
+function useEscClose(emit) {
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+    const own = e.target?.closest?.('.floatwin');
+    if (own && !own.classList.contains('libdlg')) return;
+    emit('close');
+  };
+  onMounted(() => document.addEventListener('keydown', onKey));
+  onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
+}
 
 // ───────── 문서함 나무 ─────────
 
@@ -104,6 +120,70 @@ export const NameDialog = {
   },
 };
 
+// ───────── 새 문서 창(2026-12-01 — 한글 말고도 Word·PowerPoint·Excel·Markdown·HTML 고르기) ─────────
+// kinds = [{ kind, label, ext }] — 하나뿐이면(office 꺼짐·PC 폴더) 고르기 없이 이름만(전과 같은 창). 고른 종류는 이 브라우저에 기억.
+// submit(name, kind, { resolve, reject, style }) — NameDialog 와 같이 실패는 창 안에 알린다.
+// style(2026-12-10) = 한글 문서에 쓸 스타일 목록 mine|server|standard(server/new-doc-style.js — 고르기는 서버가 알린 것만, 처음 값은 지금 쓰이는 것)
+
+const NEW_KIND_KEY = 'hwpx.lib.newKind';
+export const NewDocDialog = {
+  components: { FloatWin },
+  props: { kinds: { type: Array, default: () => [{ kind: 'hwpx', label: '한글', ext: '.hwpx' }] }, value: { type: String, default: '새 문서' } },
+  emits: ['close', 'submit'],
+  template: `<FloatWin :anchor="null" :width="kinds.length > 1 ? 420 : 340" title="새 문서로 시작" cls="libdlg newdocdlg" @close="$emit('close')">
+    <div class="ld-body">
+      <div class="nd-kinds" v-if="kinds.length > 1" role="radiogroup" aria-label="문서 종류" data-testid="newdoc-kinds">
+        <label v-for="k in kinds" :key="k.kind" class="nd-kind" :class="{ on: kind === k.kind }" :data-kind="k.kind" :title="k.label + ' 문서(' + k.ext + ')'">
+          <input type="radio" name="nd-kind" :value="k.kind" v-model="kind" @keyup.enter="submit"/>
+          <span class="nd-ic" aria-hidden="true" v-html="fileIcon(k.kind)"></span><span class="nd-label">{{ k.label }}</span><span class="nd-ext">{{ k.ext }}</span>
+        </label>
+      </div>
+      <input ref="inp" v-model="name" maxlength="100" placeholder="문서 이름" aria-label="문서 이름" data-testid="folder-name" @keyup.enter="submit"/>
+      <div class="nd-style" v-if="kind === 'hwpx' && styleView" data-testid="newdoc-style">
+        <label class="nd-style-row"><span class="nd-style-label" title="새 문서를 시작할 기관 서식 — 표준서식·내 기본·서버 기본(스타일 목록) 또는 만든 기관 서식(그 서식의 스타일·용지로 빈 문서를 만들고 이 문서에 지정). 기본 스타일 목록은 문서를 연 뒤 [문서 작업] → [새 문서 기본 스타일]에서 정합니다">기관 서식</span>
+          <select v-model="style" data-testid="newdoc-style-select" aria-label="새 문서 기관 서식" :title="pickName">
+            <option v-for="k in styleChoices" :key="k" :value="k">{{ choiceName(styleView, k) }}</option>
+            <optgroup v-if="bundles.length" label="만든 기관 서식"><option v-for="b in bundles" :key="b.id" :value="'skill:' + b.id" :data-bundle="b.id">{{ b.name }}</option></optgroup>
+          </select></label>
+        <span class="nd-style-sum" data-testid="newdoc-style-sum">{{ pickSummary }}</span>
+      </div>
+      <div class="err" v-if="error">{{ error }}</div>
+      <div class="row end"><span class="spacer"></span><button class="small" @click="$emit('close')">취소</button>
+        <button class="small primary" data-testid="folder-name-ok" :disabled="busy || !name.trim()" @click="submit">만들기</button></div></div>
+  </FloatWin>`,
+  setup(props, { emit }) {
+    const saved = (() => { try { return localStorage.getItem(NEW_KIND_KEY); } catch { return null; } })();
+    const kind = ref(props.kinds.some((k) => k.kind === saved) ? saved : props.kinds[0]?.kind || 'hwpx');
+    const name = ref(props.value); const inp = ref(null); const busy = ref(false); const error = ref('');
+    const styleView = ref(null); const style = ref(null);
+    // [hwpx-cowork] 2026-12-20 표준서식도 서식묶음 하나 — 차례: 표준서식 · 내 기본 · 서버 기본 · 만든 서식묶음(서버 view.bundles → style 'skill:<id>')
+    const styleChoices = computed(() => ['standard', 'mine', 'server'].filter((k) => k === 'standard' || styleView.value?.[k]));
+    const bundles = computed(() => (Array.isArray(styleView.value?.bundles) ? styleView.value.bundles : []).filter((b) => b && b.id && b.name));
+    const pickedBundle = computed(() => (String(style.value || '').startsWith('skill:') ? bundles.value.find((b) => 'skill:' + b.id === style.value) || null : null));
+    const pickName = computed(() => (pickedBundle.value ? '기관 서식 「' + pickedBundle.value.name + '」' : choiceName(styleView.value, style.value)));
+    const pickSummary = computed(() => {
+      const b = pickedBundle.value;
+      if (b) return [b.version ? '최신 ' + b.version + '판' : '', '그 서식의 스타일·용지로 빈 문서를 만들고 기관 서식으로 지정', b.description || ''].filter(Boolean).join(' · ');
+      return styleSummary(style.value === 'standard' ? styleView.value?.standard : styleView.value?.[style.value]);
+    });
+    onMounted(() => {
+      inp.value?.focus(); inp.value?.select();
+      // 새 문서 기본 스타일 목록 — 읽지 못하면 고르기 없이 전처럼(서버가 내 기본 → 서버 기본 → 표준서식으로 정한다)
+      if (props.kinds.some((k) => k.kind === 'hwpx') && newDocStyleOn()) loadNewDocStyle().then((v) => { styleView.value = v; style.value = v.effective; }).catch(() => {});
+    });
+    async function submit() {
+      if (busy.value || !name.value.trim()) return;
+      busy.value = true; error.value = '';
+      try {
+        try { localStorage.setItem(NEW_KIND_KEY, kind.value); } catch { /* 저장 못 함 */ }
+        await new Promise((resolve, reject) => emit('submit', name.value.trim(), kind.value, { resolve, reject, style: kind.value === 'hwpx' && styleView.value ? style.value : null }));
+        emit('close');
+      } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
+    }
+    return { kind, name, inp, busy, error, submit, fileIcon, styleView, style, styleChoices, styleSummary, choiceName, bundles, pickName, pickSummary };
+  },
+};
+
 // ───────── 권한 창 ─────────
 // target = { kind: 'folder'|'root'|'doc', id?, name, space, owner?, inherit?, acl?, effective?, docFolder? }
 
@@ -146,6 +226,7 @@ export const AccessDialog = {
   </FloatWin>`,
   setup(props, { emit }) {
     const t = props.target;
+    useEscClose(emit);
     const inherit = ref(t.kind !== 'root' && t.inherit !== false);
     const copy = (list) => (list || []).map((e) => ({ name: e.name, perms: [...e.perms] }));
     const rows = ref(copy(t.acl));
@@ -184,7 +265,7 @@ export const AccessDialog = {
         let out;
         if (t.kind === 'root') out = await api('/api/library/public/access', { method: 'PUT', body });
         else if (t.kind === 'folder') out = await api(`/api/folders/${encodeURIComponent(t.id)}/access`, { method: 'PUT', body: inherit.value ? { inherit: true } : { inherit: false, acl: body.acl } });
-        else out = await api(`/api/docs/${encodeURIComponent(t.id)}/access`, { method: 'PUT', body });
+        else out = await api(`${docApiBase(t.id)}/access`, { method: 'PUT', body });   // [genoffice] office 문서는 /api/office/:id/access
         toast('권한을 저장했습니다');
         emit('saved', out); emit('close');
       } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
@@ -194,48 +275,77 @@ export const AccessDialog = {
 };
 
 // ───────── 옮기기 창 ─────────
-// item = { kind: 'doc'|'folder', id, name, loc(지금 자리), folder?(폴더면 그 폴더) }
+// item = { kind: 'doc'|'folder', id, name, loc(지금 자리), folder?(폴더면 그 폴더), localOnly? }
+// items = 여러 개를 한 번에(2026-12-15 문서함 여러 개 고르기) — 주면 item 대신 쓴다. 자리는 모두가 갈 수 있는 곳만 보인다
+
+/** 하나 옮기기 — 옮기기 창과 끌어 놓기(문서함 목록 → 폴더 줄·위치 줄)가 함께 쓴다 */
+export function moveItem(item, loc) {
+  return item.kind === 'doc'
+    ? api(`${docApiBase(item.id)}/location`, { method: 'PATCH', body: loc.folderId ? { folderId: loc.folderId } : { space: loc.space, owner: loc.owner } })   // [genoffice] office 문서는 /api/office/:id/location
+    : api(`/api/folders/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { parentId: loc.folderId } });
+}
+
+/** 이 항목이 갈 수 있는 자리(moveTargets + PC 폴더 항목은 PC 폴더 안만 — 서버가 409 LOCAL_ONLY) */
+export function itemTargets(lib, me, item) {
+  const all = moveTargets(lib, me, item.kind === 'folder' ? item.folder : null);
+  if (!item.localOnly) return all;
+  const local = new Set((lib?.folders || []).filter((f) => f.local && (item.kind !== 'folder' || f.local.link === item.folder.local?.link)).map((f) => f.id));
+  // PC 에서 연 파일(2026-12-22)은 문서함 자리가 PC 자리와 따로라 내 개인 문서함 안에서도 옮긴다(PC 파일은 제자리)
+  return all.filter((t) => (t.loc.folderId && local.has(t.loc.folderId)) || (item.single && t.loc.space === 'private' && t.loc.owner === item.loc?.owner));
+}
 
 export const MoveDialog = {
   components: { FloatWin },
-  props: { lib: Object, me: Object, item: Object },
+  props: { lib: Object, me: Object, item: Object, items: Array },
   emits: ['close', 'saved'],
-  template: `<FloatWin :anchor="null" :width="380" :title="'옮기기 — ' + item.name" cls="libdlg movedlg" @close="$emit('close')">
+  template: `<FloatWin :anchor="null" :width="380" :title="'옮기기 — ' + title" cls="libdlg movedlg" @close="$emit('close')">
     <div class="ld-body" data-testid="move-dialog">
       <ul class="mv-list" role="listbox" aria-label="옮길 자리">
         <li v-for="t in targets" :key="locKeyOf(t.loc)" role="option" :aria-selected="picked === locKeyOf(t.loc)" :class="{ on: picked === locKeyOf(t.loc), here: isHere(t.loc), root: t.root }"
-          :style="{ paddingLeft: (t.depth * 14 + 8) + 'px' }" :data-target="locKeyOf(t.loc)" @click="!isHere(t.loc) && (picked = locKeyOf(t.loc))">
+          :style="{ paddingLeft: (t.depth * 14 + 8) + 'px' }" :data-target="locKeyOf(t.loc)" @click="!isHere(t.loc) && (picked = locKeyOf(t.loc))" @dblclick="!isHere(t.loc) && (picked = locKeyOf(t.loc), save())">
           <span class="lt-ic" v-html="t.root ? (t.loc.space === 'public' ? ICON.folder : t.loc.owner === me.name ? ICON.lock : ICON.people) : ICON.folder"></span> {{ t.label }}<span class="muted" v-if="isHere(t.loc)"> · 지금 자리</span></li>
         <li v-if="!targets.length" class="muted">옮길 수 있는 자리가 없습니다</li>
       </ul>
-      <div class="err" v-if="error">{{ error }}</div>
-      <div class="row end ds-foot"><span class="spacer"></span><button class="small" @click="$emit('close')">취소</button>
+      <div class="err pre" v-if="error">{{ error }}</div>
+      <div class="row end ds-foot"><span class="muted mv-progress" v-if="busy && list.length > 1">{{ done }}/{{ list.length }}</span><span class="spacer"></span><button class="small" @click="$emit('close')">취소</button>
         <button class="small primary" data-testid="move-ok" :disabled="busy || !picked" @click="save"><span v-if="busy" class="spin"></span>옮기기</button></div>
     </div>
   </FloatWin>`,
   setup(props, { emit }) {
-    // 폴더는 자기 자리(지금 위) 대신 '지금 자리'로 보이고, 자기 자신·그 아래는 moveTargets 가 뺀다.
-    // PC 폴더의 문서·폴더(item.localOnly)는 PC 폴더 안으로만 옮긴다(서버 문서함으로는 옮기지 않는다 — 서버가 409 LOCAL_ONLY)
+    useEscClose(emit);
+    const list = computed(() => (props.items?.length ? props.items : props.item ? [props.item] : []));
+    const title = computed(() => (list.value.length > 1 ? `${list.value.length}개` : list.value[0]?.name || ''));
+    // 폴더는 자기 자리(지금 위) 대신 '지금 자리'로 보이고, 자기 자신·그 아래는 moveTargets 가 뺀다. 여럿이면 모두가 갈 수 있는 자리만(첫 항목의 차례·들여쓰기)
     const targets = computed(() => {
-      const all = moveTargets(props.lib, props.me, props.item.kind === 'folder' ? props.item.folder : null);
-      if (!props.item.localOnly) return all;
-      const local = new Set((props.lib?.folders || []).filter((f) => f.local && (props.item.kind !== 'folder' || f.local.link === props.item.folder.local?.link)).map((f) => f.id));
-      return all.filter((t) => t.loc.folderId && local.has(t.loc.folderId));
+      const [first, ...rest] = list.value;
+      if (!first) return [];
+      let out = itemTargets(props.lib, props.me, first);
+      for (const it of rest) { const ok = new Set(itemTargets(props.lib, props.me, it).map((t) => locKey(t.loc))); out = out.filter((t) => ok.has(locKey(t.loc))); }
+      return out;
     });
-    const picked = ref(''); const busy = ref(false); const error = ref('');
-    const isHere = (loc) => sameLoc(loc, props.item.loc);
+    const picked = ref(''); const busy = ref(false); const error = ref(''); const done = ref(0);
+    // '지금 자리' = 모든 항목이 이미 있는 자리(여럿이 다른 자리에 있으면 표시하지 않고, 이미 거기 있는 항목은 옮기지 않는다)
+    const isHere = (loc) => list.value.length > 0 && list.value.every((it) => sameLoc(loc, it.loc));
     async function save() {
       if (busy.value || !picked.value) return;
-      busy.value = true; error.value = '';
+      busy.value = true; error.value = ''; done.value = 0;
       const loc = parseLocKey(picked.value);
+      const fails = []; let moved = 0; let out = null;
       try {
-        const out = props.item.kind === 'doc'
-          ? await api(`/api/docs/${encodeURIComponent(props.item.id)}/location`, { method: 'PATCH', body: loc.folderId ? { folderId: loc.folderId } : { space: loc.space, owner: loc.owner } })
-          : await api(`/api/folders/${encodeURIComponent(props.item.id)}`, { method: 'PATCH', body: { parentId: loc.folderId } });
-        toast('옮겼습니다');
-        emit('saved', out); emit('close');
-      } catch (e) { error.value = e.message || String(e); } finally { busy.value = false; }
+        for (const it of list.value) {
+          if (sameLoc(loc, it.loc)) { done.value++; continue; }
+          try { out = await moveItem(it, loc); moved++; } catch (e) { fails.push(`${it.name}: ${e.message || e}`); }
+          done.value++;
+        }
+      } finally { busy.value = false; }
+      if (moved) toast(moved > 1 ? `${moved}개 옮겼습니다` : '옮겼습니다');
+      if (fails.length) {
+        error.value = (fails.length > 3 ? [...fails.slice(0, 3), `외 ${fails.length - 3}개`] : fails).join('\n');
+        if (moved) emit('saved', out);   // 옮긴 것은 목록에 보이게, 창은 남겨 실패를 보인다
+        return;
+      }
+      emit('saved', out); emit('close');
     }
-    return { targets, picked, busy, error, isHere, save, locKeyOf: locKey, ICON };
+    return { list, title, targets, picked, busy, error, done, isHere, save, locKeyOf: locKey, ICON };
   },
 };

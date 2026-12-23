@@ -6,7 +6,7 @@ import { adminSharer } from '../service.js';
 import { usageReport } from '../usage-report.js';
 
 /** UI를 숨기는 것과 별개로 모든 관리 경로에 관리자 권한을 검사한다. */
-export function installAdminRoutes({ app, config, auth, wrap, restartControl, instanceId = '', adminSettings, adminAccounts, service, personalAi, browserSessions = null, onBrowserSessionChange = null }) {
+export function installAdminRoutes({ app, config, auth, wrap, restartControl, instanceId = '', adminSettings, adminAccounts, service, personalAi, browserSessions = null, onBrowserSessionChange = null, health = null }) {
   const settings = adminSettings || createAdminSettings({ config, restartControl, instanceId });
   const accounts = adminAccounts || createAdminAccounts({ config, serverAiStatus: service?.serverAiStatus ? () => service.serverAiStatus() : null, knownNames: () => namesInRecords(service), onBrowserSessionChange });
   const admin = (req, res, next) => {
@@ -74,7 +74,17 @@ export function installAdminRoutes({ app, config, auth, wrap, restartControl, in
   // [hwpx-cowork] 2026-12-11 성능 캐시 셈(마스터 캐시·서식 들이기 기억·내용 열쇠 기억 — 맞은 수·연 수·한도·바이트). 읽기만, 관리자만
   app.get('/api/admin/perf-cache', auth, admin, wrap(async (req, res) => {
     res.set('Cache-Control', 'no-store');
+    await service?.refreshPerf?.();   // [hwpx-cowork] 2026-12-22 문서 작업자의 셈까지
     res.json(typeof service?.perfCacheStats === 'function' ? service.perfCacheStats() : {});
+  }));
+  // [hwpx-cowork] 2026-12-21 운영 상태(관리자 [상태] 탭 — server/health.js): 힙·이벤트 루프·연결·대기열·PDF·실행기·감독 재시작·디스크·경고. 읽기만, 관리자만.
+  // 화면이 10초마다 읽는다 — 같은 순간의 거듭된 조회는 2초 동안 앞의 답을 쓴다(모든 문서 meta 를 훑는다)
+  let healthHit = null;
+  app.get('/api/admin/health', auth, admin, wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!health) return res.status(404).json({ error: 'NOT_AVAILABLE', message: '이 서버는 운영 상태를 모으지 않습니다' });
+    if (!healthHit || Date.now() - healthHit.at > 2000) healthHit = { at: Date.now(), value: await health.snapshot() };
+    res.json(healthHit.value);
   }));
   // 기능 설정(바로 적용): 개인 토큰 스스로 발급 켜기·발급 계정 역할·발급 한도 — 2026-11-18
   app.get('/api/admin/features', auth, admin, wrap(async (req, res) => res.json(accounts.features())));

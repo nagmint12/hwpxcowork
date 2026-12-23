@@ -2,6 +2,7 @@
 //!
 //! 원문 text/UTF-16 축과 파일의 num 속성은 보존한다. 값이 줄 나눔을 바꾸면 같은
 //! composer/frame 입력으로 다시 계산한다. 순환/과도한 반복은 좌표를 맞추지 않고 출력 오류다.
+use crate::document_core::layout_coordinator::LayoutChange;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::{
@@ -258,7 +259,7 @@ impl DocumentCore {
                 ));
             }
             for section in changed_sections {
-                self.recompose_section(section);
+                self.recompose_changed(section, LayoutChange::Section);
             }
             self.paginate_pass(force_breaks);
         }

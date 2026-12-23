@@ -1634,12 +1634,39 @@ impl TypesetEngine {
             matches!(
                 para.controls.get(ci),
                 Some(Control::Table(t)) if is_para_topbottom_float(&t.common)
-            )
+            ) && st
+                .paragraph_float_placements
+                .get(&(para_idx, ci))
+                // 자기 세로 오프셋이 앞 형제의 점유 끝 아래이면 이 표는 밀려 내려온 것이
+                // 아니라 자기 자리에 놓인다. 한/글은 그 자리에서 첫 조각을 시작한다
+                // (대전광역시 사무위임 조례 [별표 1]: 머리 표 바닥 4604HU, 본표 오프셋 6646HU).
+                .is_none_or(|previous| {
+                    previous.occupied_bottom
+                        > previous.anchor_y
+                            + hwpunit_to_px(
+                                crate::renderer::float_placement::signed_hwpunit(
+                                    table.common.vertical_offset,
+                                ),
+                                self.dpi,
+                            )
+                            + 0.5
+                })
         });
         if row_count > 1 && preceded_by_same_para_float && !queue_whole_table {
             let remaining_now =
                 (table_available - st.current_height - first_frag_overhead).max(0.0);
-            if total_rows_h + caption_base_overhead > remaining_now {
+            //
+            // 다음 쪽 대기열 넣기 → 대기 개체 먼저 놓기), 문단의 글줄은 앞 표 바로 아래, 뒤 문단은(표를 품은 문단도) 이 쪽을 끝까지 채운다. 한/글 2022 줄 기록
+            // 20/20 문단(pr-1674 문단 27: 첫 표 2쪽 26488 에서 끝, 글줄 26488, 뒤 문단 28~37 과 표 29 는 2쪽, 둘째 표 3·4쪽).
+            if total_rows_h + caption_base_overhead > remaining_now
+                && is_para_topbottom_float(&table.common)
+                && table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
+                && !para_has_visible_text(para)
+                && self.pre_emit_deferred_host_lines(st, para_idx, para, composed_all, styles)
+            {
+                queue_whole_table = true;
+                first_row_deferred_to_next = true;
+            } else if total_rows_h + caption_base_overhead > remaining_now {
                 self.prefill_before_deferred_table(
                     st,
                     para_idx,

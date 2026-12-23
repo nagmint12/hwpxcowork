@@ -195,7 +195,7 @@ impl LayoutEngine {
         cell_width_hu: u32,
         reference_width_hu: i64,
     ) -> Option<(f64, f64)> {
-        let mut bands: Vec<(i64, i64, f64)> = Vec::new();
+        let mut bands: Vec<(i64, i64, f64, f64)> = Vec::new();
         let mut first_top = f64::INFINITY;
         for ctrl in &para.controls {
             if !matches!(ctrl, Control::Picture(_) | Control::Shape(_)) {
@@ -229,17 +229,18 @@ impl LayoutEngine {
             }
             let top = hwpunit_to_px(topbottom_flow_vertical_offset_hu(common), self.dpi);
             first_top = first_top.min(top);
-            bands.push(crate::renderer::height_measurer::HeightMeasurer::object_horizontal_band(
+            let (left, right, _) = crate::renderer::height_measurer::HeightMeasurer::object_horizontal_band(
                 common,
                 reference_width_hu,
                 height,
-            ));
+            );
+            bands.push((left, right, top.min(height), height));
         }
         if bands.is_empty() {
             return None;
         }
         Some((
-            crate::renderer::height_measurer::HeightMeasurer::stacked_band_height(&mut bands),
+            crate::renderer::height_measurer::HeightMeasurer::placed_band_height(&bands),
             first_top,
         ))
     }

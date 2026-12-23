@@ -41,6 +41,15 @@ const PRODUCTS = {
     button: '공동 작업용 ZIP 다운로드',
     steps: ['ZIP 압축 풀기', '시작.bat 실행', '[관리자 → 사용자]에서 참여자 추가', '외부 접속 주소와 토큰 전달'],
   },
+  // 2026-12-21: Mac 앱(Hwpx Cowork — Windows 앱과 같은 서버·편집기, macOS 12.1 이상). 옛 Mac 편집기(mac)는 그대로 둔다.
+  'mac-app': {
+    platform: 'mac', title: 'Mac', name: 'Hwpx Cowork',
+    description: 'HWPX 문서를 혼자 또는 여럿이 편집합니다.',
+    requires: ['macOS 12.1 이상'],
+    button: 'Mac용 ZIP 다운로드',
+    steps: ['ZIP 압축 풀기', 'Hwpx Cowork 앱을 응용 프로그램 폴더로 옮기기', '처음 열 때 앱을 Control-클릭 → [열기]', '첫 실행에서 작업 방식 선택'],
+    setupNote: 'AI 연결은 [AI → 실행기 관리]에서 설정합니다.',
+  },
   mac: {
     platform: 'mac', title: 'Mac', name: 'Hwpx Editor',
     description: 'HWP·HWPX·HML 문서를 열고 편집합니다.',
@@ -67,7 +76,7 @@ function platformIcon(platform) {
 
 function productCard(kind, packages, heading = 'h2') {
   const d = PRODUCTS[kind];
-  const isMac = kind === 'mac';
+  const isMac = d.platform === 'mac';
   const requires = [...d.requires];
   if (isMac) requires.push([...new Set(packages.map(archLabel))].join(' / '));
   return `<article class="product-card"${d.platform === 'windows' ? ` id="${kind}"` : ''}>
@@ -101,7 +110,8 @@ export function renderDownloadPage({ manifest, packages, notes = [] }) {
   const winApp = byTarget('windows-app');
   const personal = byTarget('windows-personal');
   const shared = byTarget('windows-shared');
-  const mac = active.filter(p => /^(?:macos-editor|local-editor-macos)-/.test(p.target || ''));
+  const mac = active.filter(p => /^(?:macos-editor|local-editor-macos|macos-app)-/.test(p.target || ''));
+  const macKind = mac.some(p => /^macos-app-/.test(p.target || '')) ? 'mac-app' : 'mac';
   const android = active.filter(p => p.file.endsWith('.apk'));
   const known = new Set([...winApp, ...personal, ...shared, ...mac, ...android]);
   const tools = active.filter(p => !known.has(p));
@@ -134,7 +144,7 @@ export function renderDownloadPage({ manifest, packages, notes = [] }) {
       <div id="downloads">
         ${nav.length ? `<div class="platform-grid">
           ${windowsSection}
-          ${mac.length ? `<section class="platform-section" id="mac">${productCard('mac', mac)}</section>` : ''}
+          ${mac.length ? `<section class="platform-section" id="mac">${productCard(macKind, mac)}</section>` : ''}
           ${android.length ? `<section class="platform-section" id="android">${productCard('android', android)}</section>` : ''}
         </div>` : ''}
         ${!packages.length ? '<p class="empty-state">현재 준비된 배포 파일이 없습니다.</p>' : ''}

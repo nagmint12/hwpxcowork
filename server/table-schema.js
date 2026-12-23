@@ -85,7 +85,7 @@ const noteText = opt(z.string().max(20000));
 export const CellParagraphsOpSchema = z.object({
   op: z.literal('cell_paragraphs'), row: n0, col: n0, count: z.number().int().min(1).max(5000),
   paragraphs: z.array(z.union([z.object({ keep: n0 }).strict(),
-    z.object({ text: z.string().max(20000), like: opt(n0), near: opt(n0), format: opt(anyObject), runs: opt(z.array(anyObject).max(1000)), attach: opt(z.enum(['unit', 'notes'])) }).strict(),
+    z.object({ text: z.string().max(20000), like: opt(n0), near: opt(n0), format: opt(anyObject), styleName: opt(z.string().max(160)), runs: opt(z.array(anyObject).max(1000)), attach: opt(z.enum(['unit', 'notes'])) }).strict(),   // styleName: 2026-12-22 늦은 스타일(server/service.js _lateCellOps 가 번호로 바꿔 엔진에 넘긴다)
     // 칸 안 새 표(2026-11-20 §22 — engine/doc.js _cellTableFactory): 표만 든 문단. near = 문단·글자 모양을 따를 칸 문단(넣을 자리)
     z.object({ table: z.object({ rows: z.array(z.array(z.string().max(2000)).min(1).max(30)).min(1).max(200), headerRows: opt(z.number().int().min(0).max(200)),
       merges: opt(z.array(z.string().regex(/^r\d+c\d+:r\d+c\d+$/)).max(500)), like: opt(z.string().min(1).max(200)),

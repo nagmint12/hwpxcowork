@@ -2,6 +2,7 @@
 
 pub(super) mod group_geometry;
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::MIN_SHAPE_SIZE;
 use crate::document_core::helpers::get_textbox_from_shape;
 use crate::document_core::DocumentCore;
@@ -661,7 +662,7 @@ impl DocumentCore {
             self.recompose_paragraph(section_idx, parent_para_idx);
             self.paginate_flow_edit(window, 0);
         } else {
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
             self.paginate_if_needed();
         }
         self.invalidate_page_tree_cache();
@@ -694,7 +695,7 @@ impl DocumentCore {
                     parent_para_idx,
                     stored_end_before,
                 );
-                self.recompose_section(section_idx);
+                self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
                 self.paginate_if_needed();
                 self.invalidate_page_tree_cache();
             }
@@ -1127,7 +1128,7 @@ impl DocumentCore {
         Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
 
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -1594,7 +1595,7 @@ impl DocumentCore {
         }
 
         // 리플로우 + 페이지네이션
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         // [#8399] 어울림 도형은 host 와 뒤 문단의 줄을 깎는다 — 그림 밴드와 같은 소유자가
         // 저장 줄을 발행한다. 밴드를 만들 수 없으면 종전 전폭 줄이 남는다.
@@ -2106,7 +2107,7 @@ impl DocumentCore {
 
         // 7) 리플로우 + 페이지네이션
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(sorted_targets.iter().map(|&(para, _)| para).min().unwrap_or(0)));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureInserted {
@@ -2311,7 +2312,7 @@ impl DocumentCore {
 
         // 리플로우 + 페이지네이션
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -2523,13 +2524,13 @@ impl DocumentCore {
                 section.raw_stream = None;
                 document_end_changed |= document_end;
                 if index != edited {
-                    self.recompose_section(index);
+                    self.recompose_changed(index, LayoutChange::Section);
                 }
             }
         }
         if document_end_changed {
             // 문서 끝 미주는 마지막 구역이 모아 그린다.
-            self.mark_section_dirty(self.document.sections.len() - 1);
+            self.recompose_changed(self.document.sections.len() - 1, LayoutChange::Section);
         }
     }
     /// HWP 직렬화가 읽는 문단 control stream의 구역 정의를 section 메타와 맞춘다.
@@ -2714,7 +2715,7 @@ impl DocumentCore {
         }
         self.refresh_endnote_numbers(section_idx);
 
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 

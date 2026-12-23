@@ -40,6 +40,7 @@ import { imageForModel } from './image-convert.js';
 import { traceOfficeRequestEnd } from './telemetry.js';
 import { fileSource, fetchSourceFile, webFetchOn, WEB_FETCH_OFF, withSourceUrl } from './work-files.js';
 import { quote, someOf } from '../engine/errors.js';
+import { FACTS, normFacts } from './fill-places.js';
 import { inspectUpload, GuardError, GUARD_LIMITS } from './upload-guard.js';
 import { attachMaxBytes, sizeText, guardLimitsFor } from './upload-limits.js';   // [2026-12-11] 첨부 한 파일 최대(관리자 [기능 설정]) — HWPX 첨부와 같은 값   // [2026-12-11] 들어오는 파일 검사(문서 서비스가 없는 시험 받침에서도)
 import { downloadWorkFile } from './work-file-download.js';
@@ -53,6 +54,10 @@ export const OFFICE_RUN_KINDS = ['codex', 'claude-code', 'gemini-cli', 'antigrav
 const ATTACH_READ_CHARS = 40000;
 /** 요청 모드 — 대화 모드와 같다(server/chat.js CHAT_MODES): 질문 = 쓰기 없음, 편집 = 제안, 검토 = 메모만 */
 const MODES = ['ask', 'edit', 'review'];
+// [hwpx-cowork] 2026-12-21 실시간 알림의 갈래(_broadcast 의 action → what). 받은 탭은 갈래와 상관없이 문서를 다시 읽지만, 시험·관측에 쓴다
+const OFFICE_WHAT = Object.freeze({ proposal: 'proposals', request: 'requests', saved: 'version', memo: 'memos', attachment: 'attachments', created: 'meta', deleted: 'meta', renamed: 'meta', access: 'meta', local: 'meta', meta: 'meta' });
+/** 저장 뒤 알림을 모으는 시간(ms) — 같은 동작의 자세한 알림이 이 안에 나가면 거둔다 */
+const SAVED_NOTE_MS = 60;
 
 /**
  * 요청 대상 = 요청할 때 편집기에서 고른 곳(2026-12-03 — 사용자 지시 '선택 범위를 요청 대상으로'). 웹이 GenOffice 화면의
@@ -177,7 +182,8 @@ export class OfficeService {
       const runtimes = Object.fromEntries(OFFICE_AI_KINDS.map((k) => [k, new GenofficeMcp({ cwd: dir, roots: [dir], home: path.join(dir, `.genoffice-${k}`), compactSchemas })]));
       this._store = new OfficeStore({ dir, mcp, runtimes });
       // PC 폴더 문서(2026-12-02 — server/local-folders.js): 저장할 때마다 판이 PC 파일에 쓴 판과 다르면 그 파일에 다시 쓴다(반영·되돌리기·편집기 저장 모두)
-      this._store.afterSave = (meta) => this.service.local?.officeSaved?.(meta);
+      // [hwpx-cowork] 2026-12-21 같은 자리에서 실시간 알림도(_savedNote — 알림이 실패해도 PC 파일 맞춤은 그대로)
+      this._store.afterSave = (meta) => { try { this._savedNote(meta); } catch { /* 알림만 */ } return this.service.local?.officeSaved?.(meta); };
     }
     return this._store;
   }
@@ -218,13 +224,14 @@ export class OfficeService {
     const self = this;
     return {
       get hub() { return self.hub; },
+      get aiSessions() { return self.service?.aiSessions; },
       _metaView(docId) { return /^o[0-9a-f]{12}$/.test(String(docId)) && self.enabled ? self.adaptMeta(self.store.peekMeta(docId)) : null; },
       canEdit(user, meta) { return !!meta && self.perms(user, meta).includes('edit'); },
       _reqView(meta, r, user) { return { instructionHidden: !self._canSeeInstruction(user, r) }; },
       // 대화의 skill 묶음(.skill)·첨부도 office 문서 첨부로(2026-12-01 — 그 전 NO_ATTACH)
       addAttachment(docId, attachment, user) { return self.addAttachment(user, docId, attachment); },
       async createRequest(docId, body, user, { chat = null } = {}) {
-        const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null, target: body?.target || null });
+        const r = await self.createRequest(user, docId, { text: body?.instruction || '', mode: chat?.mode || 'edit', chat, attachments: body?.attachments || [], runSettings: body?.options?.runSettings || null, target: body?.target || null, facts: body?.options?.facts ?? null });
         return { request: r, route: 'queue', queued: true };
       },
       cancelRequest(docId, rid, user) { return self.cancelRequest(user, docId, rid); },
@@ -657,7 +664,45 @@ export class OfficeService {
     }));
   }
 
-  _broadcast(id, msg) { try { this.hub?.broadcast?.(id, { type: 'office', ...msg }); } catch { /* 알림 실패는 무시 */ } }
+  // [hwpx-cowork] 2026-12-21 office 실시간 알림: 허브 방(문서 ID)에 가벼운 알림 { type:'office', doc, what, action, version? } — 문서 글·제안 내용은 싣지 않는다
+  //   (받은 탭이 지금처럼 REST 로 다시 읽는다). what = 다시 읽을 갈래(proposals·requests·version·attachments·meta·memos). 알림이 실패해도 본 동작은 그대로
+  _broadcast(id, msg) {
+    try {
+      this._cancelSavedNote(id);
+      this.hub?.broadcast?.(id, { type: 'office', doc: id, what: OFFICE_WHAT[msg?.action] || 'meta', ...msg });
+    } catch { /* 알림 실패는 무시 */ }
+  }
+
+  // [hwpx-cowork] 2026-12-21 빠짐 막기: 저장소가 meta 를 저장할 때마다(office-store _save → afterSave — 반영·되돌리기·요청·임대·기관 서식 적용·PC 파일 맞춤 모두)
+  //   잠깐(SAVED_NOTE_MS) 모았다가 { what:'meta' } 하나를 보낸다. 그 사이 위의 자세한 알림(_broadcast)이 나가면 이것은 거둔다(겹친 알림을 줄인다)
+  _savedNote(meta) {
+    try {
+      const id = meta?.id;
+      if (!id || !this.hub?.broadcast) return;
+      this._noteTimers ||= new Map();
+      clearTimeout(this._noteTimers.get(id));
+      const t = setTimeout(() => {
+        this._noteTimers.delete(id);
+        try { this.hub.broadcast(id, { type: 'office', doc: id, what: 'meta', action: 'meta', version: Number.isInteger(meta.version) ? meta.version : undefined }); } catch { /* 알림 실패는 무시 */ }
+      }, SAVED_NOTE_MS);
+      t.unref?.();
+      this._noteTimers.set(id, t);
+    } catch { /* 알림 실패는 무시 */ }
+  }
+  _cancelSavedNote(id) { const t = this._noteTimers?.get(id); if (t) { clearTimeout(t); this._noteTimers.delete(id); } }
+
+  /**
+   * [hwpx-cowork] 2026-12-21 허브(WebSocket /ws?doc=) 구독 권한 — office 문서 읽기 권한(_meta 의 'read' 와 같은 docPerms)과 같다. 동기(업그레이드 처리기에서 부른다).
+   * 꺼진 서버·office ID 가 아닌 것·없는 문서·볼 수 없는 문서·목록에서 숨긴 PC 폴더 문서는 false
+   */
+  canWatch(user, id) {
+    try {
+      if (!this.enabled || !user || !/^o[0-9a-f]{12}$/.test(String(id || ''))) return false;
+      const meta = this.store.peekMeta(id);
+      if (!meta || !this._listed(meta)) return false;
+      return this.perms(user, meta).includes('read');
+    } catch { return false; }
+  }
 
   // ---------------------------------------------------------------- 문서
 
@@ -743,7 +788,7 @@ export class OfficeService {
       const here = (m) => { const l = lib.locOf(m); return l.space === loc.space && (l.owner || null) === (loc.owner || null) && (l.folderId || null) === (loc.folderId || null); };
       // PC 폴더의 아직 열지 않은 파일(HWPX·office)도 같은 자리의 제목으로 센다
       const pc = this.local ? [...(this.local.pseudoMetas?.() || []), ...(this.local.officePseudoMetas?.() || [])] : [];
-      const taken = new Set([...this.service.store.list(), ...this.store.peekAll(), ...pc].filter(here).map((m) => String(m.title || '').trim()));
+      const taken = new Set([...this.service._peekDocs(), ...this.store.peekAll(), ...pc].filter(here).map((m) => String(m.title || '').trim()));
       let name = base;
       for (let i = 2; taken.has(name); i++) name = `${[...base].slice(0, 100 - String(i).length - 3).join('').trim()} (${i})`;
       const bytes = await OFFICE_BLANK[k](name);
@@ -828,7 +873,9 @@ export class OfficeService {
       // PC 폴더(2026-12-02 — HWPX moveDocument 와 같은 규칙): PC 폴더끼리는 파일을 옮기고, 문서함 문서를 PC 폴더로 옮기면 그 폴더에 파일로 쓰고 잇는다.
       // PC 폴더 문서를 서버 문서함으로는 옮기지 않는다(파일이 기준이라 — 서버에 두려면 사본을 올린다)
       const local = this.local;
-      if (m0.local && local?.linked(m0) && !dest?.local) throw new ServiceError('LOCAL_ONLY', 'PC 폴더의 문서는 PC 폴더 안에서만 옮깁니다(서버 문서함에 두려면 사본을 올리세요)', 409);
+      const at = lib.locOf(m0);
+      const single = !!m0.local && !!local?.single?.(m0) && loc.space === 'private' && loc.owner === at.owner;   // PC 에서 연 파일(2026-12-22 — HWPX moveDocument 와 같음)
+      if (m0.local && local?.linked(m0) && !single && !dest?.local) throw new ServiceError('LOCAL_ONLY', local.single?.(m0) ? 'PC에서 연 파일은 내 개인 문서함 안에서만 옮깁니다(다른 문서함에 두려면 사본을 올리세요)' : 'PC 폴더의 문서는 PC 폴더 안에서만 옮깁니다(서버 문서함에 두려면 사본을 올리세요)', 409);
       if (dest?.local && !local) throw new ServiceError('LOCAL_OFF', 'PC 폴더 연결이 꺼져 있습니다', 409);
       await this.store.withDoc(id, async (m, io) => {
         const prev = lib.locOf(m);
@@ -913,6 +960,8 @@ export class OfficeService {
   // ---------------------------------------------------------------- AI 요청
 
   /** 요청 만들기(사람) — HWPX 요청과 같은 뜻: 수정 권한, 글은 지시 */
+  /** [hwpx-cowork] 2026-12-22 이 요청에서 고른 자료(options.facts) — 고르지 않았으면 null */
+  requestFacts(id, rid) { try { return this.store.peekMeta(id)?.requests?.find((q) => q.rid === Number(rid))?.options?.facts || null; } catch { return null; } }
   _canSeeInstruction(user, r) { return !!user && (user.role === 'admin' || r.by === user.name); }
 
   /** chat = { thread, turn, mode, memo } — 대화 한 차례에서 온 요청(server/chat.js send → 이 서비스의 chatFacade.createRequest) */
@@ -920,9 +969,11 @@ export class OfficeService {
   // (HWPX 요청의 options.runSettings 와 같은 검사 server/ai-run.js requestSettings — 그 실행기만 맡는다)
   // target = 요청할 때 편집기에서 고른 곳(normalizeTarget — 없으면 문서 전체, 2026-12-03)
   // skills = AI 작업 탭(요청 창)에서 고른 skill id(2026-12-15 — HWPX 요청 창과 같은 길: chat.requestSkills → r.skills·묶음 첨부, 지침은 요청 내용 chat.instructions)
-  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null, target = null, skills = null } = {}) {
+  createRequest(user, id, { text, mode = 'edit', chat = null, attachments = [], runSettings = null, target = null, skills = null, facts = null } = {}) {
     return this._run(async () => {
       if (!MODES.includes(mode)) mode = 'edit';
+      const src = normFacts(facts);   // [hwpx-cowork] 2026-12-22 자료(HWPX 요청의 options.facts 와 같은 값)
+      if (src === undefined) throw new ServiceError('BAD_FACTS', `자료(options.facts) 값이 올바르지 않습니다: ${clip(facts, 40)} — 받는 값: auto · ${Object.keys(FACTS).join(' · ')}`);
       const meta0 = await this._meta(user, id, mode === 'ask' ? 'read' : 'edit');
       const tgt = normalizeTarget(meta0.kind, target);
       const t = String(text || '').trim();
@@ -948,7 +999,7 @@ export class OfficeService {
       const r = await this.store.update(id, (m) => {
         m.requests = m.requests || []; m.nextRid = m.nextRid || m.requests.length + 1;
         const req = { rid: m.nextRid++, by: user.name, text: clip(t, 8000), mode, status: 'pending', at: nowIso(), attempt: 1, proposals: [],
-          ...(info.length ? { attachments: info } : {}), ...(run ? { options: { runSettings: run } } : {}), ...(tgt ? { target: tgt } : {}),
+          ...(info.length ? { attachments: info } : {}), ...(run || src ? { options: { ...(run ? { runSettings: run } : {}), ...(src ? { facts: src } : {}) } } : {}), ...(tgt ? { target: tgt } : {}),
           ...(chat && typeof chat === 'object' ? { chat: { thread: String(chat.thread || ''), turn: String(chat.turn || ''), mode, memo: !!chat.memo } } : {}),
           ...(pickedSkills ? { skills: pickedSkills } : {}) };
         m.requests.push(pptxContext ? { ...req, pptxContext } : !pptx && docInstructions ? { ...req, docContext: { instructions: docInstructions } } : req);
@@ -1314,12 +1365,14 @@ export class OfficeService {
   // ---------------------------------------------------------------- 실행기(server/worker.js office 갈래 — REST, 2026-12-01)
 
   /** 실행기가 맡은 요청의 상태만 { status, mine, attempt } — 처리 중 취소 확인·끝난 뒤 확인 */
-  agentState(user, { doc, rid, session = null }) {
+  agentState(user, { doc, rid, session = null, detail = false }) {
     return this._run(async () => {
       const meta = await this._meta(user, doc);
       const r = (meta.requests || []).find((q) => q.rid === Number(rid));
       if (!r) throw new ServiceError('NOT_FOUND', `요청 #${rid} 이 없습니다`, 404);
-      return { status: r.status, ...(r.clarifications?.length ? { askedAttempt: r.clarifications.at(-1).attempt } : {}), mine: this._holds(r, user, session), attempt: Number(r.attempt) || 1 };
+      return { status: r.status, ...(r.clarifications?.length ? { askedAttempt: r.clarifications.at(-1).attempt } : {}), mine: this._holds(r, user, session), attempt: Number(r.attempt) || 1,
+        // [2026-12-23] 실행기 세션(server/runner-sessions.js): 어느 대화의 차례인가 · 끝난 요청의 답(요청한 사람 본인에게만)
+        ...(detail && r.by === user.name ? { thread: r.chat?.thread || null, title: meta.title || null, answer: ['done', 'failed'].includes(r.status) ? r.aiSummary || r.error || null : null } : {}) };
     });
   }
 

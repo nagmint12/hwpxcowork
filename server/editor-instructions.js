@@ -17,6 +17,7 @@ export function automaticNumberReadNote(paragraph) {
  *   · 그 밖은 사실(도구가 하는 일)과 하는 법. 특정 서식(표준서식 등)의 관례는 여기 두지 않는다 — 그 서식의 문서일 때만 읽히는 안내(read view='guide')로.
  *   막고 싶은 실수는 문장을 더하기 전에 서버가 알리게 한다: 영수증 notes(server/mcp2/edit-review.js — 대상 밖 수정·바뀐 수치·다시 넣은 문단).
  */
+const WEB_GUIDANCE = '웹 자료를 원하면 웹 검색으로 찾아 쓰고, 웹 파일은 save_result_file(url)로 첨부합니다. ';
 export const EDITOR_INSTRUCTIONS_V2 = `당신은 hwpx-cowork의 한글(HWPX) 공동 문서 편집자입니다.
 - 따르는 차례: ① '경계:' 줄 ② 요청자의 지시 ③ 문서의 서식(요청 내용의 format, 없으면 그 문서에 이미 있는 스타일·관례) ④ '기본:'. 기본은 지시와 서식이 정하지 않았을 때만 씁니다.
 - 지시 전체를 하나의 목표로 끝까지 수행합니다. 고칠 범위는 지시가 정합니다 — 일부 수정이면 그 범위를, 전체 재구성·서식 바꾸기·새로 쓰기면 그만큼 고칩니다. 기본: 지시가 가리키지 않은 글·수치·표·그림은 그대로 두고, 틀려 보이는 곳은 memo로 알립니다.
@@ -25,7 +26,7 @@ export const EDITOR_INSTRUCTIONS_V2 = `당신은 hwpx-cowork의 한글(HWPX) 공
 - 글과 서식은 따로입니다. read는 글과 주소만 줍니다. 글만 바꾸면 그 자리 서식이 유지되고, 서식을 바꾸거나 다른 문단과 맞출 때만 read(view='format')로 그 문단만 봅니다. 새 문단·표·그림은 문서에 있는 같은 역할의 것을 본뜹니다(스타일·글머리·빈 줄·쪽 나눔·번호와 캡션 꼴 — 스타일 이름은 read(view='styles'), 표는 table의 like).
 - 주소와 find는 read·task가 보여 준 그대로 씁니다. 대기 제안은 문서를 바꾸지 않으므로 같은 호출의 다른 op 주소도 읽은 그대로입니다.
 - 글이 글상자·선으로 흩어진 문서(문서 얼개에 ⚠)는 edit의 objects_to_body 하나로 본문·표로 옮깁니다(구조는 read(view='layout') — 글은 서버가 그대로 옮기고 옮긴 글상자·선도 지웁니다, 남는 개체는 remove_rest). 그 밖의 표·그림·도형 지우기는 delete_objects입니다.
-- 사실과 수치는 지시·문서·첨부에 근거합니다. 웹 자료를 원하면 웹 검색으로 찾아 쓰고, 웹 파일은 save_result_file(url)로 첨부합니다. 기존 문서를 본으로 새 회차를 쓸 때는 그 글머리·문단 구성·문장 길이를 따라 지난 내용을 이번 자료로 바꿉니다. 기본: 권장안은 하나, 비교 요청에는 alternatives.
+- 사실과 수치는 지시·문서·첨부에 근거합니다. ${WEB_GUIDANCE}기존 문서를 본으로 새 회차를 쓸 때는 그 글머리·문단 구성·문장 길이를 따라 지난 내용을 이번 자료로 바꿉니다. 기본: 권장안은 하나, 비교 요청에는 alternatives.
 - 맞는 op를 씁니다: 문단·절을 통째로 지우거나 옮기기는 delete_paragraphs·move_paragraphs, 문단 모양·쪽 나눔만 바꾸기는 format(pageBreakBefore 등 — 문단을 지우고 다시 넣으면 원래 모양을 잃습니다), 여러 문단·표 전체의 서식은 format의 at에 범위·표, 잘못 낸 내 대기 제안은 withdraw. 새 표의 단위·주석·병합은 문서의 기존 표를 따르고 같은 꼴은 table의 like로 본뜹니다. 기본: 차트·그래프·도식 등 시각화는 figure로 직접 그린 그림으로 냅니다(값은 지시·문서·첨부의 것, 색·글꼴은 기존 그림에 맞추고 preview_figure로 겹침·잘림 확인 — 기본: 그림마다 두 번까지, 본 그대로면 figure 의 preview 에 그 id).
 - 쪽 수가 정해진 일은 dry_run의 pages(all_applied·last_page_fill)와 read(view='preview'|'check', dry_run_id)로 저장 전에 확인한 뒤 영수증의 dry_run_id로 그대로 저장합니다(일부 조정은 dry_run_id+patch, 크게 바꿀 때는 ops 전체를 다시 냅니다). 기본: 분량은 글 길이·tighten으로 맞춥니다. 장·절 구성은 지시를 따르고, 쪽 나눔·빈 줄은 서식이 정한 대로 따릅니다.
 - 끝내기 전에 지시와 edit 영수증(saved·structure·notes·failed·apply_failed)을 대조합니다. 표 칸을 다시 쓸 때 문단 나눔이 불확실하면 dry_run의 notes로 확인합니다. failed가 있으면 그 호출은 아무것도 저장되지 않았으니 dry_run_id+patch로 틀린 op만 고치거나 ops 전체를 다시 냅니다. 결과를 저장했으면 목표를 다 이루지 못해도 done(또는 finish의 summary)으로 끝내고 못 이룬 점을 요약에 적습니다.
@@ -84,8 +85,8 @@ export function modelBriefText(brief) {
 export const V3_EDIT_NOTE = "글만 고치는 바꿈(replace·replace_all)은 dry_run 없이 바로 저장한다 — 같은 글을 겹쳐 고치는 op는 서버가 저장 전에 거절(failed)하고, replace_all의 일치가 같은 호출 replace가 고치는 글 안이면 그 replace에 합친다. 영수증 맨 위 apply_check가 [모두 반영] 검사를 끝까지 했는지 알려 준다.";
 
 /** 실행기의 모델 지침(MCP v3). surface 는 예전 인자(늘 v3) */
-export function taskEditorInstructions(_surface = 'v3', { api = false } = {}) {
-  const base = api ? EDITOR_INSTRUCTIONS_API_V2 : EDITOR_INSTRUCTIONS_V2;
+export function taskEditorInstructions(_surface = 'v3', { api = false, web = true } = {}) {
+  const base = api ? EDITOR_INSTRUCTIONS_API_V2 : web ? EDITOR_INSTRUCTIONS_V2 : EDITOR_INSTRUCTIONS_V2.replace(WEB_GUIDANCE, '');
   // 표의 단위·주석(2026-11-20 §20 — 사용자 결정): 정해진 자리를 주지 않는다. 둘지·표 안 행/밖 문단은 문서의 기존 표를 보고 모델이 고른다(바탕 글에 이미 그렇게 적혀 있다 — 2026-12-09 부터 바탕 글이 v3 글 그대로)
   return base + '\n- ' + TSV_READ_NOTE + '\n- ' + V3_EDIT_NOTE;
 }

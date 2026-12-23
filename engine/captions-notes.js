@@ -13,6 +13,7 @@
 // 넣는 글(단위·주석·캡션 제목)은 변경 추적 '삽입'(캡션 제목과 같은 규칙 — 거절·되돌리기가 함께 거둔다).
 import { EngineError, quote } from './errors.js';
 import { sectionTextWidth } from './table.js';
+import { dressOwnStyle } from './agency/object-look.js';
 
 const UNIT_STYLE = '&표단위';
 const NOTE_STYLE = '&표주석';
@@ -106,8 +107,9 @@ function noteModel(doc, styleId, tag) {
 export function attachmentLayout(doc, kind = 'table') {
   const h = doc.header;
   const normal = normalStyle(h);
-  const unitStyle = styleByName(doc, UNIT_STYLE);
-  const noteStyle = styleByName(doc, NOTE_STYLE);
+  // [hwpx-cowork] 2026-12-22 서버가 고른 스타일이 틀 값 그대로면 기관 서식 예시 글꼴로(engine/agency/object-look.js — AI·사람이 정한 스타일은 그대로)
+  const unitStyle = dressOwnStyle(doc, h, styleByName(doc, UNIT_STYLE));
+  const noteStyle = dressOwnStyle(doc, h, styleByName(doc, NOTE_STYLE));
   let unit;
   if (unitStyle) {
     const m = unitModel(doc, unitStyle.styleId);

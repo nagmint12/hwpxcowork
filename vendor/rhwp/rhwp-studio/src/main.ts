@@ -139,6 +139,7 @@ import { navigateToSearchHit } from '@/ui/find-dialog';
 initI18n();
 
 const wasm = new WasmBridge();
+wasm.enableLayoutWorker(); // [hwpx-cowork] 뒤쪽 조판을 맡는 별도 작업자(첫 편집 때 뜬다)
 installDocumentTitle(wasm);
 const eventBus = new EventBus();
 const documentState = new DocumentDirtyState(eventBus);

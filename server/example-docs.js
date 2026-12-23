@@ -46,7 +46,8 @@ export function exampleBase(dir, exampleId) {
 /**
  * [hwpx-cowork] 2026-12-15 사용자 지시('Pages 나 Windows 최초 설치 때 반영을 눌러 보기 직전 문서 2개'): 처음 넣을 예시와 차례.
  * config.examples.ids(배열)가 있으면 그것, 없으면 묶음 폴더의 seed.json {seed:[…]}, 그것도 없으면 폴더의 모든 예시(이름 차례).
- * 운영 묶음은 seed.json = '[튜토리얼] 예시 문서 작성'·'[튜토리얼] 기관서식기능' — '[예시] 5페이지 논문작성'(paper-5p)은 묶음에 남지만 넣지 않는다.
+ * 운영 묶음은 seed.json = '[튜토리얼] 예시 문서 작성'·'[튜토리얼] 기관서식기능'·'[예시] HWPX Cowork 소개 논문'(2026-12-21 사용자 지시 — 셋째) —
+ * '[예시] 5페이지 논문작성'(paper-5p)은 묶음에 남지만 넣지 않는다.
  * 넣는 차례 = 표지 파일의 차례 — Pages 첫 방문에 여는 문서(/api/pages/example)는 그 첫 것.
  */
 export function seedIds(dir = EXAMPLES_DIR, config = null) {

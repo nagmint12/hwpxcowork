@@ -31,6 +31,7 @@ use crate::renderer::typeset::TypesetState;
 
 /// 행 기록 — 이 조각에 든 행 하나.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct RowRecord {
     pub row: u16,
     /// 이 조각에서 그 행의 위끝(쪽 절대 HU — 조각 상자 위끝 + 앞 행 높이 + 칸 간격).
@@ -44,6 +45,7 @@ crate::storage::clone_copy!(RowRecord);
 
 /// 칸 조각 — 이 조각에 걸친 칸 하나.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct CellPieceRecord {
     /// 행 공간 표(`row_cursor_is_nested` 면 펼친 안쪽 표)의 `cells` 차례.
     pub cell: u32,
@@ -71,6 +73,7 @@ crate::storage::clone_copy!(CellPieceRecord);
 /// [hwpx-cowork] 2026-11-26 R7A · 2026-11-28 K10a-2: 표 조각 하나(표 배치 기록 — 조각마다 하나, 쪽 배치 목록에 걸림).
 /// 좌표는 쪽 절대 HU, 표 본체(테두리 틀 — 위 캡션·바깥 여백 제외) 기준. `index` 는 그 표의 몇째 조각인가(0부터).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct TableFragmentRecord {
     pub index: u32,
     pub start_row: u32,
@@ -221,6 +224,12 @@ pub(in crate::renderer::typeset) fn fragment_record(
         let height_px = match (row == start_row, is_last) {
             (true, _) if cuts.start_override.is_some() => cuts.start_override,
             (_, true) if cuts.end_override.is_some() => cuts.end_override,
+            // [hwpx-cowork] 2026-12-22: 앞 조각에서 이어받은 시작 행에 높이 지정이 없으면 그 행의 이 조각 몫은 남은 내용이다 — 행 전체 높이를 적으면
+            // 뒤 행의 위끝이 내려가 끝 행의 몫(조각 아래끝 − 행 위끝)이 0 에 가까워지고, 다음 조각이 그 행을 거의 처음부터 다시 잡았다.
+            // 한/글 2022 issue8715 문단 6: 둘째 조각 행 7 의 몫 8813(종전 기록 315), 셋째 조각의 남은 몫 19284 − 8813.
+            (true, false) if !cuts.start_cut.is_empty() && !cuts.start_cut_is_block && cuts.fragment_rows.is_none() => {
+                Some(layout_engine.row_cut_content_height(table, row, cuts.start_cut, &[], styles))
+            }
             _ => row_heights.and_then(|rows| rows.get(row).copied()),
         };
         let row_height = height_px.map_or(0, |px| crate::renderer::px_to_hwpunit(px, dpi));

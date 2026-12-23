@@ -1,0 +1,27 @@
+/* 관리자 설정의 [기관 서식 모음] 탭(판 폴더의 admin-formats.js — 2026-12-10 서식 색인). 그 탭(.admin-formats) 안에서만 쓴다.
+   목록은 항목마다 상자(이름·다른 이름 / skill·원천 주소·메모 / 고치기·지우기), 아래에 더하기·고치기 양식(한 칸 세로). 긴 이름·주소는 줄을 바꿔 넘치지 않게 */
+.admin-formats .afm-list { display: grid; gap: 10px; margin: 0 0 22px; }
+.admin-formats .afm-empty { margin: 0; font-size: 9.75pt; }
+.admin-formats .afm-item { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; background: var(--panel, transparent); }
+.admin-formats .afm-item.editing { border-color: var(--accent); }
+.admin-formats .afm-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 8px; }
+.admin-formats .afm-name { font-size: 10.5pt; overflow-wrap: anywhere; min-width: 0; }
+.admin-formats .afm-aliases { font-size: 9pt; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
+.admin-formats .afm-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 9.75pt; line-height: 1.55; }
+.admin-formats .afm-facts dt { color: var(--muted); font-weight: 600; }
+.admin-formats .afm-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.admin-formats .afm-url { word-break: break-all; }
+.admin-formats .afm-note { white-space: pre-wrap; }
+.admin-formats .afm-warn { color: var(--danger); }
+.admin-formats .afm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; }
+.admin-formats .afm-confirm { font-size: 9.75pt; color: var(--danger); font-weight: 600; }
+.admin-formats .afm-form { border-top: 1px solid var(--line); padding-top: 16px; }
+.admin-formats .afm-title { font-size: 10.5pt; font-weight: 700; margin: 0 0 10px; }
+/* style.css 의 .admin-form fieldset(두 칸 grid)을 이 탭 안에서는 한 칸 세로로 */
+.admin-formats .afm-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.admin-formats .afm-form .admin-field { max-width: 560px; grid-column: auto; }
+.admin-formats .admin-message { margin-top: 14px; }
+@media (max-width: 600px) {
+  .admin-formats .afm-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .admin-formats .afm-facts dd { margin-bottom: 6px; }
+}

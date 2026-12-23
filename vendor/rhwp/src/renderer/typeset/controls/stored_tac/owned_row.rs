@@ -206,6 +206,21 @@ fn horizontal_pen(
                 + crate::renderer::composer::tac_caption_extra_width_hu(table.caption.as_ref()),
             dpi,
         );
+    let horizontal_pen =
+        stored_row_horizontal_pen(para, owner, leading + width, leading, styles, dpi)?;
+    Some(OwnedRow { horizontal_pen })
+}
+
+/// 한 저장 줄의 전체 점유 폭과 그 안의 개체 pen을 같은 정렬 규칙으로 투영한다.
+pub(super) fn stored_row_horizontal_pen(
+    para: &Paragraph,
+    owner: usize,
+    row_width: f64,
+    leading: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<f64> {
+    let line = para.line_segs.get(owner)?;
     let left = hwpunit_to_px(line.column_start, dpi);
     let available = hwpunit_to_px(line.segment_width, dpi);
     let para_style = styles.para_styles.get(para.para_shape_id as usize)?;
@@ -215,7 +230,7 @@ fn horizontal_pen(
         para_style.indent,
         owner,
         Some(para),
-        composed.lines.len(),
+        para.line_segs.len(),
         true,
         available,
         dpi,
@@ -225,10 +240,10 @@ fn horizontal_pen(
     let alignment = para_style.alignment;
     let horizontal_pen = match alignment {
         crate::model::style::Alignment::Center => {
-            left + (available - leading - width) / 2.0 + leading
+            left + (available - row_width) / 2.0 + leading
         }
-        crate::model::style::Alignment::Right => left + available - width,
+        crate::model::style::Alignment::Right => left + available - row_width + leading,
         _ => left + leading,
     };
-    Some(OwnedRow { horizontal_pen })
+    Some(horizontal_pen)
 }

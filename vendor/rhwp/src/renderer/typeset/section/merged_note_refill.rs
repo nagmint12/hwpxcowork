@@ -18,6 +18,7 @@ const MIN_SPARE_HU: i32 = 1000;
 const REFILL_STEP_HU: i32 = 1000;
 
 #[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(super) struct MergedNoteRefill {
     pub(super) enabled: bool,
     start: Option<(usize, Arc<ReflowSnapshot>)>,
@@ -29,6 +30,7 @@ pub(super) struct MergedNoteRefill {
 
 /// [hwpx-cowork] 2026-11-27 주석: 다시 채우기 하나의 상태(주석 높이 다시 재기의 ·비교값).
 #[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 struct Retry {
     page: usize,
     para: usize,
@@ -71,6 +73,7 @@ impl Retry {
 }
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 enum NoteFit {
     Whole { hu: i32, px: f64 },
     Part { prefix: FootnoteFragment, prefix_px: f64, suffix: FootnoteFragment, suffix_px: f64 },

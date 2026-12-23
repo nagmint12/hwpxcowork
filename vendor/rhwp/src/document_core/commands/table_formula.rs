@@ -794,7 +794,7 @@ impl DocumentCore {
         if changed {
             self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
             self.document.sections[section_idx].raw_stream = None;
-            self.mark_section_dirty(section_idx);
+            self.mark_section_dirty_from(section_idx, parent_para_idx);
             if paginate {
                 self.paginate_if_needed();
             }

@@ -150,7 +150,7 @@ test('windows: 개인용·공동 작업용 두 묶음은 실행 파일·안내·
       const guide = await zip.file(top + '설치 안내.txt').async('string');
       assert.match(guide, p.mode === 'personal' ? /PC 폴더 연결/ : /외부 접속 열기\.bat/);
       const writingGuide = await zip.file(top + 'app/skill/hwpx-standard-report/reference/AI_작성지침.md').async('string');
-      assert.doesNotMatch(writingGuide, /대학혁신센터/);
+      assert.match(writingGuide, /표준서식/);
     }
   } finally { cleanup(tmp); }
 });

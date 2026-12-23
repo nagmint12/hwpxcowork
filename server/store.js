@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { threadId } from 'node:worker_threads';
 import { HwpxDoc } from '../engine/doc.js';
 import { removeFile, removeTree } from './fs-safe.js';
 
@@ -16,7 +17,7 @@ const BUNDLE_UNDO_KEEP = 3;
 const BUNDLE_UNDO_BYTES = 64 * 1024 * 1024;
 const BUNDLE_KEY_RE = /^[A-Za-z0-9]{1,40}$/;
 const TMP_RE = /\.tmp-\d+-\d+$/;
-let tmpSeq = 0;
+let tmpSeq = threadId * 1e9;   // [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 메인과 작업자는 프로세스 번호가 같다: 임시 파일 이름이 겹치지 않게
 // 기록 파일 정리(V4 §2.6 — v0.4.x 에서 줄임: 실시간 문서는 밀어 넣기마다 기록 파일이 하나씩 생긴다).
 // 최근 기록: 언제나 마지막 RECENT_MIN 개 + 지난 RECENT_MS 안의 기록은 VERSIONS_MAX 개까지(여럿이 한창 고칠 때 — 연결이 잠깐 끊긴 창의
 // 기준 기록을 예전처럼 200개까지 지킨다). 그보다 오래된 것은 사람용 버전·기록 1 과 묶음마다 마지막 기록(되짚을 자리)만 — 묶음은
@@ -300,10 +301,25 @@ export class Store {
     return meta;
   }
 
+  /** 새 문서 id(아직 만들지 않음) — [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 맡을 작업자를 만들기 전에 정한다 */
+  newId() { return `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`; }
+
+  /**
+   * [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 작업자가 저장 도중 죽었을 때: 커밋은 기록 파일 → current → meta 차례라, current 만 새 내용이고 meta 는 앞 기록일 수 있다.
+   * meta 의 기록 파일(versions/<version>.hwpx — 커밋마다 current 와 같은 바이트)로 current 를 맞춘다 → 고쳤으면 true
+   */
+  repairCurrent(id) {
+    const meta = this.readMeta(id); if (!meta) return false;
+    const record = this.versionBytes(id, meta.version);
+    if (!record || record.equals(this.currentBytes(id))) return false;
+    writeFileAtomic(path.join(this._docDir(id), 'current.hwpx'), record);
+    return true;
+  }
+
   /** id: 정해 둔 문서 id(PC 폴더 문서 — 파일 자리에서 만든 id). 꼴이 틀리거나 이미 있으면 새로 뽑는다 */
   create({ id: given = null, fileName, title, bytes, by, settings = null, location = null, note = '올림', extra = null }) {
     const free = given != null && ID_RE.test(String(given)) && !fs.existsSync(path.join(this.dir, String(given)));
-    const id = free ? String(given) : `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const id = free ? String(given) : this.newId();
     const d = this._docDir(id); fs.mkdirSync(path.join(d, 'versions'), { recursive: true });
     writeFileAtomic(path.join(d, 'current.hwpx'), bytes);
     writeFileAtomic(path.join(d, 'versions', '1.hwpx'), bytes);

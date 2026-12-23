@@ -171,12 +171,12 @@ test('HTTP MCP 전체 경로: 스킬 첨부→내부 자료→쪽 구성 제안�
     assert.match((await m.call('read_skill_resource',{doc_id:doc.id,attachment_id:attachment.aid,from:100})).text,/표준서식 지침/);
     const exported=await m.call('export_skill_resource',{doc_id:doc.id,attachment_id:attachment.aid,resource:'assets/template.hwpx',request_id:req.rid,expected_attempt:1}); assert.ok(exported.aid);
     const before=await pageLayoutOf(m,doc.id);
-    const rc=assertSaved(await m.edit(doc.id,[{op:'paper',section:0,margins:{left:25}},{op:'footer',section:0,text:'대학혁신센터'},{op:'page_number',section:0,position:'BOTTOM_CENTER',start:1}],{rid:req.rid,attempt:1}));
+    const rc=assertSaved(await m.edit(doc.id,[{op:'paper',section:0,margins:{left:25}},{op:'footer',section:0,text:'성과관리센터'},{op:'page_number',section:0,position:'BOTTOM_CENTER',start:1}],{rid:req.rid,attempt:1}));
     const [p]=await proposalsOf(api,doc.id,receiptPids(rc));
     assert.equal(p.type,'page_layout'); assert.equal(p.status,'pending'); assert.deepEqual(await pageLayoutOf(m,doc.id),before);
     await m.finish(doc.id,req.rid,{summary:'서식 및 쪽 구성 제안을 남겼습니다.'});
     await api(`${route}/proposals/${p.pid}/apply`,{method:'POST',body:{}});
-    const applied=await pageLayoutOf(m,doc.id); assert.equal(applied.sections[0].footers[0].text,'대학혁신센터'); assert.equal(applied.sections[0].page_numbers[0].pos,'BOTTOM_CENTER');
+    const applied=await pageLayoutOf(m,doc.id); assert.equal(applied.sections[0].footers[0].text,'성과관리센터'); assert.equal(applied.sections[0].page_numbers[0].pos,'BOTTOM_CENTER');
     await api(`${route}/proposals/${p.pid}/undo`,{method:'POST',body:{}});
     assert.deepEqual(await pageLayoutOf(m,doc.id),before);
     const file=await api(`${route}/file`); assert.deepEqual(body(await HwpxDoc.load(file)),['']);

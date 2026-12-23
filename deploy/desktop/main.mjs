@@ -192,7 +192,40 @@ async function saveBeforeLeaving(action) {
 function enqueueOfficeFiles(filePaths) {
   if (filePaths.length && (officeLeaving || quitting)) reopenForFiles = true;
   pendingFiles.push(...filePaths);
+  if (mode === 'runner') { void offerPersonalForFiles().catch(showError); return; }
   drainOfficeFiles();
+}
+
+// 'AI 실행기만' 방식에는 편집기가 없다 — 더블클릭한 문서를 말없이 버리지 않고 혼자 쓰기로 바꿔 열지 묻는다(2026-12-22)
+let offeringPersonal = false;
+async function offerPersonalForFiles() {
+  if (mode !== 'runner' || offeringPersonal || quitting || !pendingFiles.length || !editor || editor.isDestroyed()) return;
+  offeringPersonal = true;
+  try {
+    const { response } = await dialog.showMessageBox(editor, { type: 'question', message: "혼자 쓰기로 바꿔 문서를 열까요?",
+      detail: `지금은 AI 실행기만 쓰는 방식이라 문서를 열 수 없습니다.\n\n${pendingFiles.map(file => path.basename(file)).slice(0, 5).join('\n')}\n\n앱을 다시 시작합니다. 켜 둔 AI 실행기는 정상 종료합니다.`,
+      buttons: ['취소', '바꾸고 열기'], defaultId: 1, cancelId: 0, noLink: true });
+    if (response !== 1) { pendingFiles.length = 0; return; }
+    switchOnQuit = () => saveMode(app.getPath('userData'), 'personal');
+    app.quit();
+  } finally { offeringPersonal = false; }
+}
+
+// Windows 는 앱이 스스로 기본 앱이 되지 못하게 한다 — 설정의 기본 앱 화면을 열어 사용자가 고른다(설치 때 등록: deploy/installer/update.nsh)
+async function openDefaultApps() {
+  const { response } = await dialog.showMessageBox(editor, { type: 'info', message: 'HWPX·HWP 파일을 이 앱으로 열기',
+    detail: `Windows 설정의 [기본 앱]을 엽니다. .hwpx와 .hwp에서 ${product}를 고르면 더블클릭으로 열립니다.\n\n파일을 마우스 오른쪽 단추로 누르고 [연결 프로그램] → [다른 앱 선택]에서 골라도 됩니다.`,
+    buttons: ['취소', '설정 열기'], defaultId: 1, cancelId: 0, noLink: true });
+  if (response === 1) await shell.openExternal(`ms-settings:defaultapps?registeredAppUser=${encodeURIComponent('Hwpx Cowork')}`);
+}
+
+// 브라우저 확장 — 웹 스토어에 올리기 전에는 설치 폴더에 함께 든 확장 폴더를 사용자가 직접 넣는다
+const browserExtension = () => path.join(payloadDir, 'integrations', 'browser-open', 'extension');
+async function showBrowserExtension() {
+  const { response } = await dialog.showMessageBox(editor, { type: 'info', message: '크롬·Brave에서 받은 문서를 새 탭에서 열기',
+    detail: '1. 브라우저 주소창에 chrome://extensions를 입력합니다(Brave는 brave://extensions).\n2. [개발자 모드]를 켭니다.\n3. [압축해제된 확장 프로그램을 로드합니다]를 누르고 [폴더 열기]로 열리는 extension 폴더를 고릅니다.\n\n그다음부터 HWPX·HWP 문서를 받으면 [Cowork로 열기] 알림이 나타납니다.',
+    buttons: ['닫기', '폴더 열기'], defaultId: 1, cancelId: 0, noLink: true });
+  if (response === 1) shell.showItemInFolder(browserExtension());
 }
 
 function drainOfficeFiles() {
@@ -230,7 +263,8 @@ async function deliverOfficeFiles(selected) {
     try {
       file = await openOfficeFile(filePath);
       if (!available()) break;
-      frame.send('office-tabs:file-start', { name: file.name, source: file.source, size: file.size, batch, index, total: selected.length });
+      // path(2026-12-22) — 혼자 쓰기면 서버가 이 PC 파일과 문서를 이어 고친 내용을 원본에 저장한다(web/app.js importFiles → /api/local/open)
+      frame.send('office-tabs:file-start', { path: filePath, name: file.name, source: file.source, size: file.size, batch, index, total: selected.length });
       started = true;
       let sent = 0;
       for await (const chunk of file.stream()) {
@@ -402,6 +436,8 @@ function menus() {
       { label: '문서 폴더 연결…', accelerator: 'CmdOrCtrl+Shift+O', visible: personal, enabled: tabs, click: (_item, window) => {
         if (window === editor) void connectFolder();
       } },
+      { label: '더블클릭으로 열기 설정…', visible: process.platform === 'win32' && installedProduct && mode !== 'runner', click: () => void openDefaultApps().catch(showError) },
+      { label: '브라우저 확장 넣기…', visible: process.platform === 'win32' && installedProduct && mode !== 'runner' && fs.existsSync(browserExtension()), click: () => void showBrowserExtension().catch(showError) },
       { type: 'separator', visible: mode !== 'runner' },
       { label: '탭 닫기', accelerator: 'CmdOrCtrl+W', enabled: !officeLeaving, click: (_item, window) => {
         if (window === editor && mode !== 'runner') sendOfficeCommand('close-tab');
@@ -624,6 +660,7 @@ async function bootstrap() {
     await host.start();
     await editor.loadFile(path.join(here, 'runners.html'));
     void startAutoRunners();
+    void offerPersonalForFiles().catch(showError);
     return;
   }
   await editor.loadFile(path.join(here, 'loading.html'));

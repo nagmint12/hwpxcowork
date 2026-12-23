@@ -8,6 +8,7 @@ use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::pagination::PageItem;
 
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct DeferredTableControl {
     pub(in crate::renderer::typeset) para_index: usize,
     pub(in crate::renderer::typeset) control_index: usize,

@@ -6,6 +6,9 @@
 //   · 함께 검토: 문서를 다른 hwpx-cowork 서버(중앙 서버)에 토큰으로 올리고, 검토가 끝나면 그 서버의 문서를 통째로 가져온다.
 // 저장: <dataDir>/local-folders.json { links: [{ id, path, name, owner, folderId }], remotes: [{ id, name, url, user, token(암호문) }] }.
 //   문서의 연결은 meta.local = { link, rel, size, mtimeMs, hash, version(파일에 쓴 기록 번호), state }, 보낸 곳은 meta.review.
+//   · PC 에서 연 파일(2026-12-22 — 더블클릭·연결 프로그램·브라우저 확장·앱의 [파일 열기]): 폴더를 연결하지 않아도 그 파일 하나를 문서와 잇는다.
+//     meta.local.link = 'files', rel = 파일의 전체 경로('/' 로 적음). 개인 문서함 맨 위에 두고 문서함 자리는 PC 자리와 따로다. 문서를 지워도 PC 파일은 그대로 둔다.
+//     HWP 는 HWPX 로 바꿔 편집하고, 처음 고칠 때 원본 옆에 새 HWPX 로 쓴다(meta.local.unwritten = 아직 쓰지 않음, from·fromHash = 원본). 원본 HWP 는 건드리지 않는다.
 // 이 기능은 config.local.enabled 일 때만 켠다(개인용 앱) — 서버 PC 의 폴더를 여는 일이라 연결·끊기는 관리자가 이 PC 에서 보낸 요청만 받는다(routes/local.js).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +20,7 @@ import { writeFileAtomic } from './store.js';
 import { folderLabel } from './library.js';
 import { removeFile } from './fs-safe.js';
 import { officeKindOf } from '../integrations/genoffice/office-store.mjs';
+import { hwpToHwpxIsolated } from './attach-parse.js';
 
 const MAX_LINKS = 20;
 const MAX_DEPTH = 7;          // 연결 뿌리 아래 폴더 깊이(문서함 폴더는 8단계까지)
@@ -30,6 +34,9 @@ const PSEUDO_RE = /^L[0-9a-f]{20}$/;
 // PC 폴더 목록에 보이고, 처음 열 때 office 저장소(integrations/genoffice/office-store.mjs)에 등록되며, 고친 작업 파일을 그 PC 파일에 다시 쓴다.
 // id 는 office 저장소 꼴(o + 12 hex), 등록 전 id 는 PC 파일 자리에서 정한다. office 기능이 꺼져 있으면(service.office.enabled) 훑지 않는다. HWP 는 여전히 훑지 않는다
 const OFFICE_RE = /^o[0-9a-f]{12}$/;
+const FILES = 'files';   // 'PC 에서 연 파일'의 연결 이름(폴더 연결 id 는 k + 16진수라 겹치지 않는다)
+const HWP_RE = /\.hwp$/i;
+const MAX_HWPX = 300 * 1024 * 1024; const MAX_OFFICE = 100 * 1024 * 1024;   // 올리기 한도(deploy/desktop/office-files.mjs 와 같은 값)
 const HWPX_RE = /\.hwpx$/i;
 const BAD_NAME = /[\\/:*?"<>|\u0000-\u001f]/g;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -148,7 +155,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   const officeIdOf = (link, rel, salt = 0) => `o${hid(`office\n${link}\n${keyOf(rel)}\n${salt || ''}`, 12)}`;
   const officeStore = () => (service.office?.enabled ? service.office.store : null);
   const isOffice = (id) => OFFICE_RE.test(String(id ?? ''));
-  const absOf = (link, rel) => path.join(link.path, ...String(rel).split('/').filter(Boolean));
+  const absOf = (link, rel) => (link.id === FILES ? path.resolve(String(rel)) : path.join(link.path, ...String(rel).split('/').filter(Boolean)));
+  const relOfFile = (abs) => (path.sep === '\\' ? path.resolve(abs).split('\\').join('/') : path.resolve(abs));
   const pathKey = (link, rel) => `${link}\n${keyOf(rel)}`;
   const inside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel)); };
   // 이 앱의 폴더: 프로그램(app)·데이터·설정 폴더 — 그 안의 HWPX(문서 기록·틀·체험 문서)는 PC 폴더 문서로 보이지 않는다
@@ -178,7 +186,14 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     writeFileAtomic(file, JSON.stringify(data(), null, 1));
     try { fs.chmodSync(file, 0o600); } catch { /* Windows 는 사용자 폴더 권한을 따른다 */ }
   }
-  const linkOf = (id) => data().links.find((l) => l.id === id) || null;
+  // 'files' = PC 에서 연 파일(폴더 연결이 아니다 — 목록·끊기·훑기에 나오지 않는다). 주인은 이 앱의 관리자
+  const linkOf = (id) => (id === FILES ? { id: FILES, path: '', name: 'PC 파일', owner: (config.users || []).find((u) => u.role === 'admin')?.name || '', folderId: null } : data().links.find((l) => l.id === id) || null);
+  /** 문서함 자리가 PC 자리와 어긋났는가. PC 에서 연 파일은 문서함 자리가 PC 자리와 따로라 늘 맞다 */
+  const misplacedIn = (m, link, rel) => {
+    if (link.id === FILES) return false;
+    const dir = relDir(rel);
+    return m.folderId !== (dir ? folderIdOf(link.id, dir) : link.folderId) || m.space !== 'private' || m.spaceOwner !== link.owner;
+  };
   const assertOwner = (user) => { if (user?.role !== 'admin') throw fail('FORBIDDEN', 'PC 폴더 연결은 이 앱의 관리자만 바꿀 수 있습니다', 403); };
   const gone = () => fail('LOCAL_GONE', '연결이 끊긴 PC 폴더입니다', 409);
   const busy = (what) => fail('LOCAL_BUSY', `${what} — 한/글 등 다른 프로그램에서 그 파일을 닫은 뒤 다시 해 주세요`, 409);
@@ -350,9 +365,27 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     const taken = new Set(metas.map((m) => m.id));
     const claimed = new Map();
     const orphans = [];
+    /** PC 에서 연 파일(2026-12-22): 그 파일이 든 폴더를 나중에 연결했으면 그 폴더의 문서로 잇고(같은 파일에 문서 둘이 생기지 않게), 아니면 파일이 있는지만 본다 */
+    const placeFile = async (m) => {
+      const l = m.local;
+      if (l.unwritten) { next.present.add(m.id); if (!next.fromCache && m.version !== l.version) queueSync(m.id, 0); return; }
+      const abs = absOf(linkOf(FILES), l.rel);
+      for (const link of st.links) {
+        if (next.fromCache || !next.linkOk.get(link.id) || !inside(abs, link.path)) continue;
+        const f = next.files.get(link.id)?.get(keyOf(path.relative(link.path, abs).split(path.sep).join('/')));
+        const key = f ? pathKey(link.id, f.rel) : null;
+        // 크기·시각은 문서가 아는 값 그대로 넘긴다 — 그사이 밖에서 바뀌었으면 다음 맞춤이 알아챈다
+        if (f && !claimed.has(key) && await (isOffice(m.id) ? relinkOffice : relink)(m.id, link.id, { rel: f.rel, size: l.size, mtimeMs: l.mtimeMs })) { claimed.set(key, m.id); next.present.add(m.id); return; }
+      }
+      let s = null;
+      try { s = await fs.promises.stat(abs); } catch { s = null; }
+      if (s?.isFile()) { next.present.add(m.id); noteFile(m, { size: s.size, mtimeMs: s.mtimeMs }, !next.fromCache); } else orphans.push(m);
+    };
+    const opened = metas.filter((m) => m.local?.link === FILES);
     for (const m of metas) {
       const l = m.local;
       if (!l || !next.files.has(l.link)) continue;
+      if (l.unwritten) { next.present.add(m.id); if (!next.fromCache && m.version !== l.version) queueSync(m.id, 0); continue; }
       const f = next.files.get(l.link).get(keyOf(l.rel));
       const key = pathKey(l.link, l.rel);
       if (f && !claimed.has(key)) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
@@ -365,12 +398,14 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       for (const m of all) {
         officeTaken.add(m.id);
         const l = m.local;
+        if (l?.link === FILES) opened.push(m);
         if (!l || !next.files.has(l.link)) continue;
         const f = next.files.get(l.link).get(keyOf(l.rel));
         const key = pathKey(l.link, l.rel);
         if (f && !claimed.has(key) && officeKindOf(f.rel) === m.kind) { claimed.set(key, m.id); next.present.add(m.id); noteFile(m, f, !next.fromCache); } else if (next.linkOk.get(l.link)) orphans.push(m);
       }
     }
+    for (const m of opened) await placeFile(m);
     // 같은 종류의 파일에만 잇는다(HWPX 문서는 HWPX 파일, office 문서는 같은 office 종류의 파일)
     const sameKind = (m, f) => (isOffice(m.id) ? officeKindOf(f.rel) === m.kind : HWPX_RE.test(f.rel));
     // 파일이 제자리에 없는 문서: 앱에서 옮긴 폴더(hints) 또는 내용이 같은 새 파일로 잇는다
@@ -432,16 +467,17 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   function noteFile(m, f, sync = true) {
     const l = m.local; const link = linkOf(l.link);
     const touched = f.size !== l.size || Math.abs(f.mtimeMs - l.mtimeMs) > 2;
-    const dir = relDir(l.rel);
-    const misplaced = m.folderId !== (dir ? folderIdOf(l.link, dir) : link.folderId) || m.space !== 'private' || m.spaceOwner !== link.owner;
+    const misplaced = misplacedIn(m, link, l.rel);
     if (!watch.has(m.id)) watch.set(m.id, { abs: absOf(link, l.rel), size: l.size, mtimeMs: l.mtimeMs });
     if (sync && (touched || misplaced || m.version !== l.version)) queueSync(m.id, 0);
   }
 
   function placeMeta(meta, link, rel) {
-    const dir = relDir(rel);
-    meta.space = 'private'; meta.spaceOwner = link.owner;
-    meta.folderId = dir ? folderIdOf(link.id, dir) : link.folderId;
+    if (link.id !== FILES) {
+      const dir = relDir(rel);
+      meta.space = 'private'; meta.spaceOwner = link.owner;
+      meta.folderId = dir ? folderIdOf(link.id, dir) : link.folderId;
+    }
     // office 문서는 파일 이름이 name 칸(office-store meta), HWPX 는 fileName
     if (isOffice(meta.id)) meta.name = baseOf(rel); else meta.fileName = baseOf(rel);
   }
@@ -500,12 +536,11 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       const link = meta?.local ? linkOf(meta.local.link) : null;
       if (!link) return;
       const l = meta.local;
+      if (l.unwritten) { if (meta.version === l.version) return; pickNewFile(link, l); meta.fileName = baseOf(l.rel); }
       const abs = absOf(link, l.rel);
-      const dir = relDir(l.rel);
       // 자리(문서함·폴더)가 어긋나 있으면 바로잡는다(연결을 다시 맺음, 옛 자료)
-      const folderId = dir ? folderIdOf(link.id, dir) : link.folderId;
       let quiet = false;
-      if (meta.folderId !== folderId || meta.space !== 'private' || meta.spaceOwner !== link.owner) { placeMeta(meta, link, l.rel); quiet = true; }
+      if (misplacedIn(meta, link, l.rel)) { placeMeta(meta, link, l.rel); quiet = true; }
       let st = null;
       try { st = fs.statSync(abs); } catch (e) { if (e.code !== 'ENOENT') { setState(meta, 'locked', e.code); return; } }
       const dirty = meta.version !== l.version;
@@ -535,12 +570,20 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       }
       const now = fs.statSync(abs);
       const was = l.state;
-      meta.local = { link: l.link, rel: l.rel, size: now.size, mtimeMs: now.mtimeMs, hash: sha(bytes), version: meta.version, state: 'ok', syncedAt: nowIso() };
+      meta.local = { link: l.link, rel: l.rel, size: now.size, mtimeMs: now.mtimeMs, hash: sha(bytes), version: meta.version, state: 'ok', syncedAt: nowIso(), ...sourceOf(l) };
       store.saveMetaQuiet(meta);
       watch.set(id, { abs, size: now.size, mtimeMs: now.mtimeMs });
       index.present.add(id);
-      if (was !== 'ok') notify(id, 'ok');
+      if (was !== 'ok' || l.unwritten) notify(id, 'ok');   // unwritten: 처음 쓰며 PC 파일 자리가 정해졌다
     });
+  }
+
+  const sourceOf = (l) => (l.from ? { from: l.from, fromHash: l.fromHash } : {});
+  /** 아직 PC 에 쓰지 않은 문서(HWP 에서 바꾼 것)가 쓸 새 파일 자리 — 옆에 같은 이름이 있으면 '이름 (2)'. 있는 파일을 덮어쓰지 않는다 */
+  function pickNewFile(link, l) {
+    const abs = absOf(link, l.rel);
+    const name = uniqueName(path.dirname(abs), stem(path.basename(abs)), path.extname(abs));
+    l.rel = `${l.rel.slice(0, l.rel.lastIndexOf('/') + 1)}${name}`;
   }
 
   function setState(meta, st, error = null) {
@@ -568,7 +611,6 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       if (!link) return;
       const l = meta.local;
       const abs = absOf(link, l.rel);
-      const dir = relDir(l.rel);
       const state = async (st, error = null) => {
         const before = l.state;
         l.state = st;
@@ -577,7 +619,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
         if (before !== st) notifyOffice(id, st);
       };
       let quiet = false;
-      if (meta.folderId !== (dir ? folderIdOf(link.id, dir) : link.folderId) || meta.space !== 'private' || meta.spaceOwner !== link.owner) { placeMeta(meta, link, l.rel); quiet = true; }
+      if (misplacedIn(meta, link, l.rel)) { placeMeta(meta, link, l.rel); quiet = true; }
       let st = null;
       try { st = fs.statSync(abs); } catch (e) { if (e.code !== 'ENOENT') { await state('locked', e.code); return; } }
       const dirty = meta.version !== l.version;
@@ -630,7 +672,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     try {
       await service._replaceContent(id, bytes, {
         by: link.owner, note: 'PC 파일에서 다시 읽음',
-        after: (m) => { m.local = { link: m.local.link, rel: m.local.rel, size: st.size, mtimeMs: st.mtimeMs, hash, version: m.version, state: 'ok', syncedAt: nowIso() }; },
+        after: (m) => { m.local = { link: m.local.link, rel: m.local.rel, size: st.size, mtimeMs: st.mtimeMs, hash, version: m.version, state: 'ok', syncedAt: nowIso(), ...sourceOf(m.local) }; },
       });
     } catch (e) {
       store.cache.delete(id);
@@ -724,8 +766,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   function docView(meta, user) {
     const l = meta.local; const link = linkOf(l.link);
     const mine = !!user && !!link && (user.role === 'admin' || user.name === link.owner);
-    const st = l.state === 'file' ? 'file' : (l.state || 'ok') === 'ok' && meta.version !== l.version ? 'saving' : l.state || 'ok';
-    return { state: link ? st : 'unlinked', ...(mine ? { path: absOf(link, l.rel) } : {}), syncedAt: l.syncedAt || null };
+    const st = l.state === 'file' ? 'file' : l.unwritten && meta.version === l.version ? 'unwritten' : (l.state || 'ok') === 'ok' && meta.version !== l.version ? 'saving' : l.state || 'ok';
+    return { state: link ? st : 'unlinked', ...(l.link === FILES ? { single: true } : {}), ...(mine ? { path: absOf(link, l.rel) } : {}), syncedAt: l.syncedAt || null };
   }
 
   // ───────── 처음 열 때 등록 ─────────
@@ -797,6 +839,114 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     return meta;
   }
 
+  // ───────── PC 에서 연 파일 하나(2026-12-22) ─────────
+  let openChain = Promise.resolve();
+  /**
+   * 파일 하나를 연다 { path } → { id, title, fileName, kind, converted? }. 고치면 그 파일에 저장한다(HWP 는 처음 고칠 때 옆에 새 HWPX 로).
+   * 이미 연 파일이면 같은 문서, 연결한 폴더 안의 파일이면 그 폴더의 문서다. 읽기 전용·이 앱의 폴더 안 파일은 거절한다 — 화면이 사본으로 연다.
+   */
+  function openFile(user, body) {
+    const run = openChain.then(() => openOne(user, body || {}));   // 같은 파일을 잇달아 열어도 문서가 둘 생기지 않게 차례로
+    openChain = run.catch(() => {});
+    return run;
+  }
+  async function openOne(user, { path: raw }) {
+    assertOwner(user);
+    const text = String(raw ?? '').trim();
+    if (!text || !path.isAbsolute(text)) throw fail('BAD_PATH', '파일의 전체 경로를 넣어 주세요');
+    let abs = path.resolve(text); let st;
+    try {
+      if (fs.lstatSync(abs).isSymbolicLink()) abs = fs.realpathSync(abs);   // 바꿔 끼우기가 링크 자체를 파일로 바꾸지 않게
+      st = fs.statSync(abs);
+    } catch (e) { throw fail('LOCAL_READ', `PC 파일을 읽지 못했습니다: ${path.basename(abs)} (${e.code || e.message})`, e.code === 'ENOENT' ? 404 : 409); }
+    const kind = HWPX_RE.test(abs) ? 'hwpx' : HWP_RE.test(abs) ? 'hwp' : officeStore() ? officeKindOf(abs) : null;
+    if (!kind || !st.isFile()) throw fail('KIND', `여기서 여는 종류의 파일이 아닙니다: ${path.basename(abs)}`);
+    const hangul = kind === 'hwpx' || kind === 'hwp';
+    if (!st.size) throw fail('BAD_FILE', `빈 파일입니다: ${path.basename(abs)}`);
+    if (st.size > (hangul ? MAX_HWPX : MAX_OFFICE)) throw fail('TOO_LARGE', `파일이 너무 큽니다: ${path.basename(abs)}`, 413);
+    if (OWN.some((own) => inside(abs, own))) throw fail('LOCAL_OWN', '이 앱의 프로그램·데이터 폴더 안의 파일입니다', 409);
+    if (kind !== 'hwp') { try { fs.accessSync(abs, fs.constants.W_OK); } catch { throw fail('LOCAL_READONLY', `읽기 전용 파일입니다: ${path.basename(abs)}`, 409); } }
+
+    // 1) 연결한 폴더 안의 파일 = 그 폴더의 문서(훑지 않는 자리 — 숨김 폴더 등 — 는 아래로)
+    const link = kind === 'hwp' ? null : data().links.find((l) => inside(abs, l.path));
+    if (link) {
+      const rel = keyOf(path.relative(link.path, abs).split(path.sep).join('/'));
+      await scan({ force: true });
+      const hit = [...(hangul ? index.pseudo : index.officePseudo)].find(([, p]) => p.link === link.id && keyOf(p.rel) === rel)?.[0]
+        || (await localMetas(hangul)).find((m) => m.local.link === link.id && keyOf(m.local.rel) === rel)?.id;
+      if (hit) { await (hangul ? ensure : ensureOffice)(hit, user); return openedView(hit); }
+    }
+    // 2) 이미 연 파일 = 같은 문서(그사이 밖에서 바뀌었으면 먼저 다시 읽는다)
+    const metas = await localMetas(hangul);
+    if (kind !== 'hwp') {
+      const known = metas.find((m) => sameFile(m, abs) && !m.local.unwritten && (hangul || m.kind === kind));
+      if (known) return reopen(known, abs);
+    }
+    // 3) 처음 여는 파일 — 받은 파일이라 올리기와 같은 검사를 거친다(종류·내용 꼴·묶음 한도)
+    let bytes;
+    try { bytes = await fs.promises.readFile(abs); st = fs.statSync(abs); } catch (e) { throw fail('LOCAL_READ', `PC 파일을 읽지 못했습니다: ${path.basename(abs)} (${e.code || e.message})`, 409); }
+    const real = (await service._guardUpload(path.basename(abs), bytes, { names: false }))?.name || path.basename(abs);
+    if (!hangul) {
+      if (officeKindOf(real) !== kind) throw fail('KIND', `이름과 내용의 종류가 다른 파일입니다: ${path.basename(abs)}`);
+      const rel = relOfFile(abs); const ostore = officeStore();
+      let id; for (let salt = 0; ; salt++) { id = officeIdOf(FILES, rel, salt); if (!ostore.has(id)) break; }
+      await registerOffice(id, { ...linkOf(FILES), owner: user.name }, rel);
+      return openedView(id);
+    }
+    if (kind === 'hwpx' && HWPX_RE.test(real)) {
+      const rel = relOfFile(abs);
+      let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, rel, salt); if (!store.has(id)) break; }
+      await register(id, { ...linkOf(FILES), owner: user.name }, rel);
+      return openedView(id);
+    }
+    // 4) HWP(또는 이름만 .hwpx 인 HWP): HWPX 로 바꿔 열고, 처음 고칠 때 옆에 새 파일로 쓴다
+    if (!/\.hwpx?$/i.test(real)) throw fail('KIND', `한/글 문서가 아닙니다: ${path.basename(abs)}`);
+    const from = relOfFile(abs); const fromHash = sha(bytes);
+    const had = metas.find((m) => m.local.from && keyOf(m.local.from) === keyOf(from) && m.local.fromHash === fromHash);
+    if (had) return reopen(had, null);
+    if (HWP_RE.test(real)) { try { bytes = await hwpToHwpxIsolated(bytes); } catch (e) { throw fail('BAD_FILE', e.message, e.code === 'NOT_READY' ? 503 : 400); } }
+    let doc;
+    try { doc = await HwpxDoc.load(bytes); } catch (e) { throw fail('BAD_FILE', `문서를 읽지 못했습니다: ${path.basename(abs)} — ${e.message}`); }
+    if (!doc.sections.length) throw fail('BAD_FILE', `구역(section)이 없는 파일입니다: ${path.basename(abs)}`);
+    const rel = `${from.slice(0, from.lastIndexOf('/') + 1)}${stem(path.basename(abs)).replace(HWP_RE, '')}.hwpx`;
+    let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, `${from}\n${fromHash}`, salt); if (!store.has(id)) break; }
+    const meta = store.create({
+      id, fileName: baseOf(rel), title: stem(baseOf(rel)), bytes, by: user.name, settings: service._normSettings(null), note: 'PC 파일(HWP 에서 바꿈)',
+      location: { space: 'private', spaceOwner: user.name },
+      extra: { local: { link: FILES, rel, size: 0, mtimeMs: 0, hash: null, version: 1, state: 'ok', unwritten: true, from, fromHash } },
+    });
+    store.cache.set(meta.id, { version: 1, doc });
+    index.present.add(meta.id); stale = true;
+    return openedView(meta.id);
+  }
+  const localMetas = async (hangul) => (hangul ? store.list() : await officeStore().list()).filter((m) => m.local);
+  /** 그 문서의 PC 파일이 이 파일인가 — 끊은 폴더 연결의 문서도 본다(연결 id 는 폴더 경로에서 정해지므로 위 폴더마다 견준다) */
+  function sameFile(m, abs) {
+    if (m.local.link === FILES) return keyOf(m.local.rel) === keyOf(relOfFile(abs));
+    if (linkOf(m.local.link)) return false;
+    for (let dir = path.dirname(abs); ; dir = path.dirname(dir)) {
+      if (linkIdOf(dir) === m.local.link) return keyOf(path.relative(dir, abs).split(path.sep).join('/')) === keyOf(m.local.rel);
+      if (path.dirname(dir) === dir) return false;
+    }
+  }
+  /** 전에 연 문서를 다시 연다. 끊은 폴더의 문서였으면 'PC 에서 연 파일'로 바꿔 잇는다(그 비친 폴더가 없어졌으므로 개인 문서함 맨 위로) */
+  async function reopen(m, abs) {
+    if (abs && m.local.link !== FILES) {
+      const move = (meta) => { meta.local = { ...meta.local, link: FILES, rel: relOfFile(abs) }; meta.space = 'private'; meta.folderId = null; };
+      if (isOffice(m.id)) await officeStore().withDoc(m.id, async (meta, io) => { move(meta); await io.save({ quiet: true }); });
+      else await store.withDoc(m.id, async () => { const meta = store.readMeta(m.id); move(meta); store.saveMetaQuiet(meta); });
+    }
+    index.present.add(m.id); stale = true;
+    cancelSync(m.id);
+    await syncAny(m.id);
+    return openedView(m.id);
+  }
+  async function openedView(id) {
+    const m = isOffice(id) ? await officeStore().get(id) : store.readMeta(id);
+    if (!m) throw fail('NO_DOC', '문서를 열지 못했습니다', 404);
+    return { id: m.id, title: m.title, fileName: m.fileName || m.name, kind: m.kind || 'hwpx', ...(m.local?.unwritten ? { converted: true } : {}) };
+  }
+
   /** 방금 등록·연결한 문서를 훑기 결과에 넣는다(다음 훑기 전에도 목록에 보이게) */
   function adopted(meta) {
     const link = linkOf(meta.local.link);
@@ -863,10 +1013,9 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     if (!link) throw gone();
     const base = safeName(title, null);
     if (!base) throw fail('BAD_TITLE', '파일 이름으로 쓸 수 없는 이름입니다');
-    const dir = relDir(meta.local.rel);
     // office 문서는 지금 파일의 확장자 그대로(2026-12-02)
     const name = `${base}${isOffice(meta.id) ? path.extname(meta.local.rel) : '.hwpx'}`;
-    const rel = dir ? `${dir}/${name}` : name;
+    const rel = `${meta.local.rel.slice(0, meta.local.rel.lastIndexOf('/') + 1)}${name}`;
     if (rel === meta.local.rel) return base;
     const from = absOf(link, meta.local.rel); const to = absOf(link, rel);
     if (keyOf(rel) !== keyOf(meta.local.rel) && fs.existsSync(to)) throw fail('NAME_TAKEN', `같은 이름의 파일이 이미 있습니다: ${name}`, 409);
@@ -910,7 +1059,8 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   /** 문서를 지울 때 PC 파일도 지운다(휴지통·local-trash 로 — 완전히 지우지 않는다) */
   function trashDocFile(meta) {
     const link = linkOf(meta.local.link);
-    if (link) trash(absOf(link, meta.local.rel));
+    // PC 에서 연 파일은 문서함에서만 뺀다 — 원본은 사용자의 자리(다운로드·바탕 화면)에 그대로 둔다
+    if (link && link.id !== FILES && !meta.local.unwritten) trash(absOf(link, meta.local.rel));
     forget(meta.id);
   }
   /** 아직 등록하지 않은 PC 파일 지우기(문서 '삭제' 권한 — 폴더 권한을 따른다) */
@@ -1248,7 +1398,9 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
   function close() { clearInterval(watcher); for (const id of [...timers.keys()]) cancelSync(id); }
 
   return {
-    enabled: true, scan, flush, close, view, link, unlink, pick,
+    enabled: true, scan, flush, close, view, link, unlink, pick, openFile,
+    /** PC 에서 연 파일인가 — 문서함 안에서는 개인 문서함 폴더 어디로든 옮긴다(PC 파일은 제자리) */
+    single: (meta) => meta?.local?.link === FILES,
     pseudoMetas, isPseudo, visible, linked, docView, ensure, adopted, forget,
     createFile, dropFile, attach, renameFile, moveDocFile, trashDocFile, removePseudo,
     officePseudoMetas, isOfficePseudo, ensureOffice, officeSaved,   // office 문서(2026-12-02 — server/office.js 가 부른다)

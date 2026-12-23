@@ -361,7 +361,7 @@ test('예시가 묶음 한도를 넘으면 큰 사진만 회색 자리 그림으
 
 test('칸 자리(slots)·개인정보 가리기: 예시 칸 글은 {{이름}}, 전화·이메일·주민번호·이름은 ○·0 으로, 작성자 정보는 지움 · 못 채운 자리는 ○○○', () => {
   const doc = loadDoc(makeAgency('A').bytes);
-  setPara(doc, 's0/p13/n1', '<hp:run charPrIDRef="82"><hp:t>홍길동</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t>(031-8008-2380)</hp:t></hp:run>');
+  setPara(doc, 's0/p13/n1', '<hp:run charPrIDRef="82"><hp:t>홍길동</hp:t></hp:run><hp:run charPrIDRef="0"><hp:t>(031-0000-1234)</hp:t></hp:run>');
   setPara(doc, 's0/p13/n2', '<hp:run charPrIDRef="82"><hp:t>문의 gildong@example.go.kr · 담당 홍길동 · 900101-1234567</hp:t></hp:run>');
   const hpf = doc.container.getText('Contents/content.hpf');
   doc.container.setText('Contents/content.hpf', hpf.replace('</opf:metadata>', '<opf:meta name="creator" content="text">hong.gildong</opf:meta></opf:metadata>'));
@@ -372,8 +372,8 @@ test('칸 자리(slots)·개인정보 가리기: 예시 칸 글은 {{이름}}, �
   assert.ok(m.texts >= 1 && m.meta >= 1, JSON.stringify(m));
   const all = loadDoc(docBytesSync(doc));
   const text = all.paragraphs({ nested: true }).map((p) => p.text).join('\n') + (all.container.getText('Contents/content.hpf') || '');
-  assert.doesNotMatch(text, /홍길동|8008-2380|gildong|hong\.gildong|1234567/);
-  assert.equal(maskText('연락처 02-2133-5410, 010 1234 5678'), '연락처 00-0000-0000, 000 0000 0000');
+  assert.doesNotMatch(text, /홍길동|0000-1234|gildong|hong\.gildong|1234567/);
+  assert.equal(maskText('연락처 02-0000-5678, 010 1234 5678'), '연락처 00-0000-0000, 000 0000 0000');
   assert.throws(() => setSlots(doc, [{ name: 'x', at: 's0/p13' }]), (e) => e.code === 'BAD_SLOT');
   // 쓰기: 채운 자리는 새 글, 못 채운 자리는 ○○○ + 영수증 unfilled_slots
   const exBytes = docBytesSync(doc);

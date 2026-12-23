@@ -40,6 +40,7 @@ use super::{
 
 /// 문자 또는 표. 식별자는 paragraph.text의 scalar index / control index다.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum InlineFlowContent {
     Text {
         range: Range<usize>,
@@ -75,6 +76,7 @@ pub enum InlineFlowContent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct InlineFlowBox {
     pub content: InlineFlowContent,
     pub x: f64,
@@ -106,6 +108,7 @@ impl InlineFlowBox {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct InlineFlowRow {
     pub boxes: Range<usize>,
     pub x: f64,
@@ -126,6 +129,7 @@ crate::storage::clone_fields!(InlineFlowRow, {boxes, x, y, width, frame_x, frame
 // [hwpx-cowork] 자연 쪽 나눔에서 앞 개체가 정한 단과 배제 영역을 그대로 보존한다.
 // 같은 문단의 글자나 개체가 바뀌면 기존 조판기로 그 줄의 새 문자 범위를 계산한다.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct InlineFlowFrame {
     pub(crate) column: super::page_layout::LayoutRect,
     pub(crate) body: super::page_layout::LayoutRect,
@@ -156,6 +160,7 @@ pub(crate) struct InlineFlowFrame {
 crate::storage::clone_fields!(InlineFlowFrame, {column, body, page_width, page_height, start, reflow_stored_text, stored_float_host, exclusions, placed, line_grid, left_behind, empty_anchor_host, host_text_only, object_limit_extension_hu});
 
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct InlineFlowPlan {
     pub(crate) source_frame: Option<std::sync::Arc<InlineFlowFrame>>,
     /// 정상 저장 증언으로 확정한 빈 부동 개체 호스트의 실제 줄 예약.
@@ -201,6 +206,7 @@ crate::storage::clone_fields!(InlineFlowPlan, {source_frame, stored_empty_host, 
 /// [hwpx-cowork] 2026-11-26 R4P2: 줄 짓기 계획이 놓은 자기 떠 있는 개체 하나 — 겹침 피하기 뒤 차지 상자(쪽 절대 HU)와,
 /// 문단 위에 놓았을 때의 자리에서 옮긴 양(HU — 앵커 줄 오프셋 + 겹침 피하기). 배치는 자리식 값에 이 양을 더한다(`PageListPushed`).
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct OwnFloatPlacement {
     pub(crate) control: usize,
     pub(crate) occupied: FrameExclusion,
@@ -663,11 +669,10 @@ fn plan_in_list_with_storage<S: crate::storage::Storage>(
                                 margin_top: top,
                                 // [hwpx-cowork] X1: 항목 높이 셈은 affect 속성이 켜진 표의
                                 // 실제 차지 상자(occupied_box)를 비율 간격 후보로 전달한다.
-                                affect_line_spacing: word_inline_table_spacing
-                                    && table.common.affect_line_spacing
-                                    && table.row_count == 1
-                                    && table.col_count == 1
-                                    && table.caption.is_none(),
+                                // [hwpx-cowork] 2026-12-22 ups093: 칸 수·문단 종류와 무관하다 — 한/글 2022 줄 기록에서
+                                // affect 표 하나를 품은 비율 간격 줄 48/48건(여러 칸 39)의 간격 = 줄 높이 × (비율 − 100%).
+                                affect_line_spacing: table.common.affect_line_spacing
+                                    && (word_inline_table_spacing || table.caption.is_none()),
                             },
                             x: 0.0,
                             y: 0.0,
@@ -1744,8 +1749,9 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
         && para
             .controls
             .iter()
-            .any(super::composer::control_is_square_float_object)
+            .any(is_square_float)
         && para.controls.iter().all(|control| match control {
+            Control::Equation(equation) if !equation.common.treat_as_char => is_square_float(control),
             // [hwpx-cowork] 2026-12-02 개체 속성 감사: 캡션 있는 어울림 그림도 이 frame 이 받는다 — 줄 조각 배제는 차지 상자
             // (`FrameExclusion` ← `picture_occupied` = occupied_box: 크기 + 바깥 여백 + 캡션 몫)라 캡션이 따로 길을 가질 까닭이 없다. 한/글 2022
             // 실측(objprops wrap-kinds WR1: 어울림 그림 12000×6000 + 아래 캡션, 같은 문단 글 5줄 모두 x 286.7px = 단 왼쪽 + 여백 500 + 그림 +
@@ -1759,7 +1765,22 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
             // [hwpx-cowork] 2026-12-08 줄 안 역할 하나(`line_content_control` — 종전 구역·단·머리말·꼬리말·쪽 번호만).
             other => line_content_control(other),
         })
-        && super::composer::supports_picture_band_frame_controls(para)
+        && (super::composer::supports_picture_band_frame_controls(para) || lone_square_equation(para))
+}
+
+/// [hwpx-cowork] 2026-12-22 본문 줄 고리의 어울림 개체 — 그림·도형(`composer::control_is_square_float_object`)에 떠 있는 수식을 더한다(한/글은
+/// 개체 종류를 가르지 않음). 칸·그림 띠 틀(`composer`)은 수식을 자기 길로 놓으므로 그 판정은 그대로 둔다.
+pub(crate) fn is_square_float(control: &Control) -> bool {
+    super::composer::control_is_square_float_object(control)
+        || matches!(control, Control::Equation(equation) if !equation.common.treat_as_char
+            && super::page_placement_list::PlacedWrap::from_text_wrap(equation.common.text_wrap)
+                == super::page_placement_list::PlacedWrap::Square)
+}
+
+/// 떠 있는 개체가 어울림 수식 하나뿐인 문단(`supports_picture_band_frame_controls` 의 '부동 개체 하나' 짝).
+fn lone_square_equation(para: &Paragraph) -> bool {
+    let mut floats = para.controls.iter().filter(|control| !line_content_control(control));
+    floats.next().is_some_and(|control| matches!(control, Control::Equation(_)) && is_square_float(control)) && floats.next().is_none()
 }
 
 /// [hwpx-cowork] 2026-11-26 R4P2: 자기 떠 있는 개체 host 가 줄 고리에서 놓는 개체의 배치 방식 — 어울림(줄을 개체 옆
@@ -1786,6 +1807,9 @@ fn own_float_kind(control: &Control) -> Option<OwnFloat> {
             shape.common(),
             super::composer::shape_caption_for_layout(shape).is_some(),
         ),
+        // [hwpx-cowork] 2026-12-22: 떠 있는 수식도 같은 줄 고리의 개체다. 빠져 있어 쪽 나눔이 수식 높이를 세지 않고 뒤 문단이 수식 위에
+        // 겹쳤다 — 한/글 2022 regression-20261103 `A-0b4f878d7ea0`(자리차지 수식 6000): 앵커 줄 9960·다음 문단 11940, 종전 다음 문단 5942.
+        Control::Equation(equation) => (&equation.common, false),
         // [hwpx-cowork] 2026-11-26 R5B: 표도 같은 줄 고리의 개체다(표·그림 종류 우선 없이 문단 안
         // 조판 부호의 문서 위치 차례). 표가 이 단에 통째로 안 들어가면(쪼개거나 넘겨야 하면) 계획이 사양해 기존
         // 표 경로가 맡는다.
@@ -2019,6 +2043,7 @@ fn page_band_float(control: &Control) -> bool {
     let common = match control {
         Control::Picture(picture) if picture.caption.is_none() => &picture.common,
         Control::Shape(shape) if super::composer::shape_caption_for_layout(shape).is_none() => shape.common(),
+        Control::Equation(equation) => &equation.common,
         _ => return false,
     };
     !common.treat_as_char
@@ -2105,6 +2130,7 @@ pub(crate) fn skipped_by_line_pieces(control: &Control) -> bool {
     let common = match control {
         Control::Picture(picture) => &picture.common,
         Control::Shape(shape) => shape.common(),
+        Control::Equation(equation) => &equation.common,
         _ => return false,
     };
     !common.treat_as_char && matches!(common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText)
@@ -2143,6 +2169,7 @@ pub(crate) fn supports_page_band_host(para: &Paragraph) -> bool {
             {
                 bands += 1
             }
+            Control::Equation(equation) if page_band_common(&equation.common) => bands += 1,
             _ => return false,
         }
     }
@@ -2257,7 +2284,10 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
         }
         if rows.is_none() {
             rows = Some(
-                float_host_rows_with_storage(para, styles, placement, &exclusions, topbottom_host || stored_square_host, storage)?
+                float_host_rows_with_storage(
+                    para, styles, placement, &exclusions,
+                    topbottom_host || stored_square_host || lone_square_equation(para), storage,
+                )?
                     .unwrap_or_default(),
             );
             // [hwpx-cowork] 2026-11-28 줄 조각(2-b 고침): 첫 줄이 앞 기록(앞 문단 개체 띠)에 밀린 몫은 **이 문단 개체를 놓기 전에**
@@ -2270,8 +2300,19 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
                 first_line_push = Some(rows.as_deref().and_then(|r| r.first()).map_or(0, |row| row.vertical_pos.max(0)));
             }
         }
-        let line_offset = first_line_push.unwrap_or(0)
-            + anchor_line_offset_hu(para, index, rows.as_deref().unwrap_or_default(), storage)?;
+        let anchor_offset = anchor_line_offset_hu(para, index, rows.as_deref().unwrap_or_default(), storage)?;
+        // [hwpx-cowork] 2026-12-22 ups093b: 첫 줄이 아닌 줄에 앵커한 개체의 원점은 그 줄 자리다 — 줄은 문단 앞 간격 아래에서 시작하므로 그
+        // 간격도 든다(첫 줄 앵커는 앞 간격 전 문단 위 그대로). 한/글 2022 issue10183 문단 2(앞 간격 1000): 다섯째 줄 32857, 표 34342 =
+        // 32857 + 1345 + 140, 그 줄은 표 위에 남는다. 종전 33338 은 그 줄을 표 아래로 밀어 뒤 표가 다음 쪽으로 갔다.
+        let anchor_lead = if anchor_offset > 0 {
+            styles
+                .para_styles
+                .get(para.para_shape_id as usize)
+                .map_or(0, |style| px_to_hwpunit(style.spacing_before.max(0.0), placement.dpi))
+        } else {
+            0
+        };
+        let line_offset = first_line_push.unwrap_or(0) + anchor_offset + anchor_lead;
         let anchored = ObjectPlacementFrame {
             paragraph_y: placement.paragraph_y + hwpunit_to_px(line_offset, placement.dpi),
             ..*placement
@@ -2279,6 +2320,7 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
         let occupied = |frame: &ObjectPlacementFrame<'_>| match control {
             Control::Picture(picture) => frame.picture_occupied(picture, para, index, styles),
             Control::Shape(shape) => frame.shape_occupied(shape),
+            Control::Equation(equation) => frame.equation_occupied(equation),
             Control::Table(table) => {
                 own_table_occupied(frame, table, tables.iter().find(|m| {
                     m.para_index == para_index && m.control_index == index
@@ -2298,17 +2340,26 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
         let Some(common) = super::page_placement_list::control_common(control) else {
             continue;
         };
+        // [hwpx-cowork] 2026-12-22 ups093: 문단 기준 어울림 그림·도형도 본문 제한이면 들어감 검사(들어감 검사)를 받는다 — 안 들어가면 글줄은
+        // 이 쪽에 전폭으로 두고 개체만 다음 쪽 맨 위로 간다. 한/글 2022 개체 기록(upstream 시험 문서 2,361개): 앵커 줄보다 뒤 쪽에 놓인
+        // 문단 기준 어울림 그림 28개가 모두 다음 쪽 위끝에 있고 글줄은 앞 쪽에 남았다. 종전에는 문단째 다음 쪽으로 옮겨 간장 기증자
+        // 보고서 문단 1355(글 두 줄 56427·58427, 그림 25554 — 다음 쪽 510) 뒤가 끝까지 한 쪽씩 밀렸다.
+        // [hwpx-cowork] 2026-12-22: 저장 줄 유무로 가르지 않는다 — 저장 줄 없는 어울림 host 도 같은 들어감 검사 이다. 빠져 있어 문단째 다음 쪽으로 갔다
+        // (한/글 2022 regression-20261104 W pic SQUARE straddle 원본: 앵커 줄 54290·뒤 문단 56270 은 이 쪽, 그림만 다음 쪽 맨 위).
+        let queued_square_object = matches!(kind, OwnFloat::Square)
+            && common.vert_rel_to == crate::model::shape::VertRelTo::Para
+            && matches!(control, Control::Picture(_) | Control::Shape(_) | Control::Equation(_));
         // [hwpx-cowork] 2026-11-30 K9eA rewind (b): 들어감 검사를 통과한 본문 제한 그림은 원래 자리(본문 안으로 끌어올리지
         // 않음)에 놓는다 — 늘린 한계 안이면 아래 여백까지 그 자리(한/글 2022 값 compatlimith picture-edge-0-2000: 그림
         // 61400..69400, 앵커 줄 59400 그대로). 끌어올린 자리에 놓으면 앵커 줄이 그 그림 아래로 밀려 문단이 다음 쪽으로 갔다(k9ea-3).
         let natural = match control {
-            Control::Picture(picture) if topbottom_host && common.flow_with_text => anchored
+            Control::Picture(picture) if (topbottom_host || queued_square_object) && common.flow_with_text => anchored
                 .picture_occupied_natural(picture, para, index, styles)
                 .unwrap_or(natural),
             _ => natural,
         };
         // [hwpx-cowork] 2026-11-27 개체: 들어감 검사는 본문 제한 개체만 — 제한 끔은 넘쳐도 그 자리.
-        if topbottom_host && common.flow_with_text {
+        if (topbottom_host || queued_square_object) && common.flow_with_text {
             //
             // 않는다 — 다음 쪽 대기열·다시 조판은 기존 경로(·#8660,).
             // [hwpx-cowork] 2026-11-30 rewind (b) — 들어감 검사: 그림은 원래 자리(끌어올리기 전)로 잰다(`picture_occupied_natural`).
@@ -2335,7 +2386,7 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
                 //
                 // 넣지 않고 다음 쪽 맨 위 대기열로(표의 밀린 갈래와 같은 꼴 — 글줄은 이 쪽에 그대로). 종전에는 계획을 버리고 옛 길
                 // (`object.inline.float_over_budget` → #8660 경로)이 끌어올린 자리로 이 쪽에 그렸다(본문 밖). 한 단보다 큰 개체는 옛 길 그대로.
-                let object_queue = matches!(control, Control::Picture(_) | Control::Shape(_));
+                let object_queue = matches!(control, Control::Picture(_) | Control::Shape(_) | Control::Equation(_));
                 if ((matches!(control, Control::Table(_)) && top > check.vertical.start) || object_queue)
                     && height <= column_hu
                 {
@@ -2358,7 +2409,7 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
         // 같은 한계(늘림 포함)로 놓는다. 종전에는 늘리지 않은 단 아래끝을 넘겨, 늘린 한계 안에 밀려 든 개체를 자연 자리(앞 개체와 겹침)로
         // 되돌렸다(compatlimith forward-picture-0 문단 295: 그림 B 61480..69480 ≤ 70014 ↔ 엔진 51480 — 한/글은 둘 다 밀린 자리 그대로 받고, 앵커 줄
         // 69480 이 넘쳐 문단째 다음 쪽으로).
-        let fit_limit = if topbottom_host && common.flow_with_text {
+        let fit_limit = if (topbottom_host || queued_square_object) && common.flow_with_text {
             limit.saturating_add(limit_extension_hu.max(0))
         } else {
             limit
@@ -2444,7 +2495,8 @@ pub(crate) fn plan_float_host_with_storage<S: crate::storage::Storage>(
         placement,
         &exclusions,
         // [hwpx-cowork] 2026-11-30 K9e 갈래 1: 저장 줄 있는 어울림 host 는 개체가 여럿일 수 있어 떠 있는 개체 host 채움(개체 수 무관).
-        topbottom_host || page_band_host || stored_square_host,
+        // [hwpx-cowork] 2026-12-22: 어울림 수식 host 도(그림 띠 틀 `supports_picture_band_frame_controls` 는 수식을 받지 않는다).
+        topbottom_host || page_band_host || stored_square_host || lone_square_equation(para),
         empty_anchor_exclusion,
         line_grid,
         storage,

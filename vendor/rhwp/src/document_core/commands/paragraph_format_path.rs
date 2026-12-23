@@ -1,5 +1,6 @@
 //! 중첩 셀의 문단 모양 조회·적용·ID 복원. UI 좌표는 전체 셀 경로로 해석한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::formatting::{
     cell_para_shape_affects_vpos, marker_shape_changed, omit_unchanged_line_spacing,
 };
@@ -172,7 +173,7 @@ impl DocumentCore {
         }
         self.mark_cell_control_dirty(section, parent, outer_control);
         self.document.sections[section].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(section);
+        self.rebuild_changed_in_batch(section, LayoutChange::Paragraph(parent), true);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section,
             para: parent,

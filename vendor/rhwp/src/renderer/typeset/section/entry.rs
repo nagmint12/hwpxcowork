@@ -333,6 +333,18 @@ impl TypesetEngine {
             )?;
             if force_page_break || para_style_break {
                 Self::fill_remaining_note_column_with_storage(st, storage)?;
+                // [hwpx-cowork] 2026-12-22 ups093b: 이어 실을 각주가 남았으면 쪽 나누기 문단보다 먼저 제 쪽에 모두 싣는다. 쪽 나누기 뒤 본문과
+                // 한 쪽에 두지 않는다 — 한/글 2022 쪽 그림 probe_objects_cell_s2_variants `cell-notes-footnote-45`: 9줄 · 본문 1줄+32줄 · 6줄만의 쪽, 다음 문단은 그다음 쪽.
+                let mut note_guard = 0usize;
+                while st.has_deferred_body_footnotes() && note_guard < 128 {
+                    let before = st.pending_column_note_steps();
+                    st.force_new_page_with_storage(storage)?;
+                    Self::fill_remaining_note_column_with_storage(st, storage)?;
+                    if before.is_some() && st.pending_column_note_steps() == before {
+                        break;
+                    }
+                    note_guard += 1;
+                }
             }
             st.force_new_page_with_storage(storage)?;
             // [hwpx-cowork] Deferred picture-only page precedes the explicit break.

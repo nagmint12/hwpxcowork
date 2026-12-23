@@ -319,7 +319,9 @@ pub(super) fn prepare(
                 page.profile.hwpx_stored_layout(),
             )?;
             if uses_host_flow_origin {
-                let host_origin = rewound_host_origin.unwrap_or(para_start_height);
+                // [hwpx-cowork] 2026-12-22 ups093: 띠가 문단 윗변(저장 줄 − 앞 간격)에서 시작하는 상자는 `frame_vpos`(저장 줄) 기준으로
+                // 앞 간격만큼 위(음수)에 나온다. `para_start_height` 는 앞 간격을 더하기 전 문단 윗변이므로 그만큼 되돌린다.
+                let host_origin = rewound_host_origin.unwrap_or(para_start_height) - frame.anchor_y.min(0.0);
                 frame.anchor_y += host_origin;
                 frame.table_top += host_origin;
                 frame.occupied_bottom += host_origin;
@@ -429,6 +431,18 @@ pub(super) fn prepare(
                 previous_start,
                 previous_end,
             );
+            // [hwpx-cowork] 2026-12-22: 앞 형제가 글자처럼 표면 그 표는 이 문단의 글줄이다 — 문단 기준 오프셋이 그 줄의 상자(아래 줄 간격은 뺀) 아래면
+            // 밀리지 않고 제 오프셋에 놓인다. 한/글 2022 manager-relocation-form 2쪽: 표 줄 54521..58332(줄 간격 960), 뒤 표 오프셋 4047 → 58568
+            // (종전 줄 간격까지 지난 59292 라 뒤 문단이 다음 쪽으로 넘쳤다).
+            if whole
+                && previous.common.treat_as_char
+                && crate::renderer::float_placement::float_origin_below_own_table_line(
+                    para, ctrl_idx, para_start_height, page.current_height, dpi,
+                )
+                .is_some()
+            {
+                return false;
+            }
             let lane_registered = whole
                 && lanes
                     .lanes()

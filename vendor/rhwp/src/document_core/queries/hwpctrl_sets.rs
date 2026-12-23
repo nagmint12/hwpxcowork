@@ -5,6 +5,7 @@
 //! 좌표는 한글 커서 좌표(list/para/pos)를 쓴다 — 호출 측이 구역·문단으로 옮기려면
 //! 리스트 표를 다시 만들어야 한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::queries::field_query::{
     caret_stops, cell_path_to_list, char_idx_at_stream_pos, cursor_paragraph, json_escape,
     leading_anchor_pos, root_para_count, root_para_location, root_para_of, select_start_pos,
@@ -2019,7 +2020,7 @@ impl DocumentCore {
             self.dpi,
             hwp3_layout,
         );
-        self.recompose_section(sec);
+        self.recompose_changed(sec, LayoutChange::From(para_idx));
         self.paginate();
         Ok(r#"{"ok":true}"#.to_string())
     }
@@ -2350,7 +2351,7 @@ impl DocumentCore {
             // The core-owned paragraph revision invalidates measured tables;
             // pagination invalidates page trees and the layout-session caches.
             self.mark_cell_control_dirty(section, host_para, control_index);
-            self.mark_section_dirty(section);
+            self.mark_section_dirty_from(section, host_para);
             self.paginate_if_needed();
         }
         Ok(format!(r#"{{"ok":true,"cleared":{}}}"#, cleared))

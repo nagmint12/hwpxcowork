@@ -290,3 +290,20 @@ macOS·Linux, 화면(문서함의 PC 폴더 연결·검토 서버·함께 검토
   개인용 앱의 안내에는 넣지 않았다(모여서 검토는 중앙 서버로 보내기를 기본으로).
 - 검토본을 가져올 때 내 쪽에서 그사이 고친 내용과 합치지 않는다(통째로 바꾸고 이력에 남긴다). 양쪽을 합치는 가져오기는 나중 일.
 - 숨은 문서 기록(지운 파일·끊은 연결)을 정리하는 화면은 없다.
+
+## 10. 파일 하나 열기 — 더블클릭·브라우저 (2026-12-22)
+
+사용자 요청: Windows 에서 문서를 더블클릭하면 PC 앱으로 열리고, 크롬·Brave 에서 받은 파일도 앱으로 이어지게. 저장할 곳은 사용자가 **원본 파일**로 정했다.
+
+- 폴더를 연결하지 않아도 파일 하나를 PC 파일과 이은 문서로 연다: `POST /api/local/open {path}`(관리자·같은 PC·`config.local.enabled`) → `server/local-folders.js openFile`.
+  연결 이름은 `files`, `rel` 은 파일 전체 경로, 자리는 내 개인 문서함 맨 위. 그 파일이 이미 연결된 폴더 안이면 그 폴더의 문서를 열고, 같은 파일은 늘 같은 문서다.
+- 열기만 하면 파일을 바꾸지 않는다. 고치면 그 파일에 저장하고 고치기 전 내용은 버전 이력에 남는다.
+- **HWP 는 원본을 그대로 둔다** — HWPX 로 바꿔 열고, 처음 고칠 때 같은 폴더에 겹치지 않는 이름의 HWPX 를 만들어 그다음부터 거기에 저장한다(`local.unwritten`). 이름만 .hwpx 인 HWP 도 같다.
+- 문서함에서 지우면 목록에서만 빠지고 PC 파일은 남는다. 이름을 바꾸면 PC 파일 이름도 바뀐다. 내 개인 문서함 안에서 옮겨도 PC 파일은 제자리다.
+- 원본에 쓸 수 없는 때(읽기 전용 파일·함께 쓰기 방식 등)는 예전처럼 사본을 열고 까닭을 알린다(`web/app.js importFiles`).
+- 앱: 경로는 `deploy/desktop/main.mjs deliverOfficeFiles` 가 `path` 로 넘긴다. 'AI 실행기만' 방식에서는 혼자 쓰기로 바꿔 열지 묻는다.
+- 설치 프로그램(`deploy/installer/update.nsh coworkRegisterDocuments`)은 HWPX·HWP·DOCX·PPTX·XLSX·PDF·MD 의 [연결 프로그램] 후보와 Windows [기본 앱]에 등록만 한다.
+  **기본 앱은 빼앗지 않는다**(Windows 도 앱이 스스로 바꾸는 것을 막는다) — 사용자가 [연결 프로그램] → [항상] 또는 앱의 [파일] → [더블클릭으로 열기 설정…]에서 고른다. 지울 때 우리 항목만 지운다.
+- 브라우저: 확장이 받은 문서를 앱 없이 새 탭 편집기로 연다. 앱으로 여는 것은 확장에서 고를 때만 — `integrations/browser-open/README.md`.
+
+시험 `tests/local_open_file.test.mjs`·`tests/browser_open.test.mjs`.

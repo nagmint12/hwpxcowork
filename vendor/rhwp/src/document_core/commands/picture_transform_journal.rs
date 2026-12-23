@@ -1,6 +1,7 @@
 //! #6806: 리사이즈 Undo는 common 크기뿐 아니라 원본 행렬/파생 치수도 복원한다.
 //! 문서 전체, 이미지 바이트, 캡션은 보관하지 않는다. TS 선형 히스토리가 ID를 소유한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -143,7 +144,7 @@ impl DocumentCore {
         let target = capture.target.clone();
         self.picture_transform_store[index].1 = capture;
         self.document.sections[target.sec].raw_stream = None;
-        self.recompose_section(target.sec);
+        self.recompose_changed(target.sec, LayoutChange::Paragraph(target.ppi));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::PictureResized {

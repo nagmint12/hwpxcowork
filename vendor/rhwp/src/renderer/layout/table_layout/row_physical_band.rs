@@ -10,7 +10,7 @@ use crate::model::{
 };
 
 /// 같은 내용 컷의 수용 전진과 실제 마지막 상자를 재귀 부모까지 구분한다.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum CutHeight {
     Capacity,
     Occupied,

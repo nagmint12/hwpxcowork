@@ -801,7 +801,8 @@ pub(crate) fn declared_space_advance_em(
     }
     // [hwpx-cowork] 설치 글꼴 폭 표가 있으면 그 글꼴 파일의 공백 전진폭(KoPubWorld 처럼 내장 표에 없는 글꼴도).
     if let Some(em) = crate::renderer::local_font_width::find_local_face(primary)
-        .and_then(|face| face.advance_em(' '))
+        // [hwpx-cowork] 2026-12-22 굵게·기울임 글꼴 공백은 그 굵기의 GDI 글꼴에서 잰다(`font_space_em`).
+        .and_then(|face| face.font_space_em(bold, italic))
         .filter(|em| *em > 0.0)
     {
         return Some(em);
@@ -858,6 +859,9 @@ fn resolve_char_styles(doc_info: &DocInfo, dpi: f64) -> Vec<ResolvedCharStyle> {
         .collect()
 }
 
+/// [hwpx-cowork] 글자 기준 크기의 사양 상한(4096pt, HWP 글자 모양 '기준 크기 0pt~4096pt').
+const MAX_CHAR_SIZE_HU: i32 = 409_600;
+
 /// 개별 CharShape 해소
 fn resolve_single_char_style(cs: &CharShape, doc_info: &DocInfo, dpi: f64) -> ResolvedCharStyle {
     match try_resolve_single_char_style(cs, doc_info, dpi, &storage::Unbounded) {
@@ -873,7 +877,11 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
     storage: &A,
 ) -> Result<ResolvedCharStyle, A::Error> {
     // base_size는 HWPUNIT 단위
-    let font_size = hwpunit_to_px(cs.base_size, dpi);
+    // [hwpx-cowork] 2026-12-22: 사양 범위(0pt~4096pt)를 벗어난 기준 크기는 유효한 값이 아니므로 사양의 기본값 10pt 로 조판한다 — 종전에는 글자
+    // 폭·줄 셈이 넘쳐 문서를 열지 못했다(issue10093: 20억. 한/글 2022 는 저장 줄 높이 1000 그대로 29쪽). 원본 값은 모델에 그대로 둔다(한/글도
+    // 다시 저장할 때 그 값을 보존).
+    let base_size = if (0..=MAX_CHAR_SIZE_HU).contains(&cs.base_size) { cs.base_size } else { 1000 };
+    let font_size = hwpunit_to_px(base_size, dpi);
 
     // 7개 언어 카테고리별 폰트 이름, 자간, 장평 해소
     let mut font_families = storage.vec(LANG_COUNT)?;
@@ -1090,6 +1098,7 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
     // (ENSMJ.HFT 범위 33~126) 아래 갈래가 표시용 TTF(HY신명조 ≈0.333em)의 공백을 돌려주면 줄에 글자가 더 들어간다
     // (고등교육법 의안원문: 27개 문단이 한 줄씩 짧아 80쪽 / 한/글 81쪽). 공백을 가진 HFT 프로그램은 종전대로 그 폭.
     // None = 반각(측정 갈래의 기본 공백).
+    // [hwpx-cowork] 2026-12-22 굵게면 반각이 아니라 굵게 덧폭(5%)만 남는다 — 11-16 시험지에는 굵게가 없어 놓쳤다(`missing_space_em`).
     let hft_latin_without_space = cs.use_font_space
         && font_families_metric_face
             .get(1)
@@ -1097,7 +1106,10 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
             .is_some_and(|face| {
                 super::hft_ttf::is_native(face) && !super::hft_ttf::program_covers(face, ' ')
             });
-    let font_space_em = if hft_latin_without_space { None } else { cs.use_font_space.then(|| font_families_metric_face.get(1).and_then(Option::as_deref)
+    let font_space_em = if hft_latin_without_space {
+        font_families_metric_face.get(1).and_then(Option::as_deref)
+            .and_then(|face| super::hft_ttf::missing_space_em(face, cs.bold, cs.italic))
+    } else { cs.use_font_space.then(|| font_families_metric_face.get(1).and_then(Option::as_deref)
         .filter(|face| super::hft_ttf::is_native(face))
         .and_then(|face| declared_space_advance_em(face, cs.bold, cs.italic))).flatten().or_else(|| resolved_space_advance_em(
         cs.use_font_space,
@@ -1942,7 +1954,7 @@ fn para_margin_char_unit_hu(doc_info: &DocInfo) -> f64 {
         .first()
         .and_then(|style| doc_info.char_shapes.get(style.char_shape_id as usize))
         .map(|shape| shape.base_size)
-        .filter(|&size| size > 0)
+        .filter(|&size| (1..=MAX_CHAR_SIZE_HU).contains(&size))
         .unwrap_or(1000);
     base_size as f64 / 200.0
 }

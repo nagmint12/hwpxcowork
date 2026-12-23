@@ -1,5 +1,6 @@
 //! 머리말/꼬리말 생성·조회·텍스트 편집 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::clipboard::{
     clip_paragraph_text_range_for_clipboard, strip_structural_controls_for_text_clipboard,
 };
@@ -155,7 +156,7 @@ impl DocumentCore {
         section.raw_stream = None;
 
         // 재페이지네이션 (머리말/꼬리말이 추가되면 페이지 레이아웃에 영향)
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         self.paginate_if_needed();
 
         // 생성된 컨트롤 위치 반환
@@ -308,7 +309,7 @@ impl DocumentCore {
 
         // raw 스트림 무효화, 재페이지네이션
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.paginate_if_needed();
 
         let new_offset = inserted_at + new_chars_count;
@@ -366,7 +367,7 @@ impl DocumentCore {
 
         // raw 스트림 무효화, 재페이지네이션
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.paginate_if_needed();
 
         let deleted_count = deleted_text.chars().count();
@@ -452,7 +453,7 @@ impl DocumentCore {
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, new_para_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::ParagraphSplit {
@@ -520,7 +521,7 @@ impl DocumentCore {
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, prev_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::ParagraphMerged {
@@ -669,7 +670,7 @@ impl DocumentCore {
             self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.event_log
             .push(DocumentEvent::HeaderFooterTextReplaced {
                 section: section_idx,
@@ -880,7 +881,7 @@ impl DocumentCore {
             }
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         for (hf_para_idx, range_start, range_end) in changed_paragraphs {
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: section_idx,
@@ -927,7 +928,7 @@ impl DocumentCore {
                 .char_count
                 .saturating_sub(8);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         self.paginate_if_needed();
 
         Ok(format!("{{\"ok\":true}}"))
@@ -1238,7 +1239,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: section_idx,
             para: 0,
@@ -1276,7 +1277,7 @@ impl DocumentCore {
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
         self.paginate_if_needed();
 
         let new_offset = inserted_at + 1;
@@ -1343,7 +1344,7 @@ impl DocumentCore {
 
         // 빈 템플릿이면 여기서 종료
         if template_id == 0 {
-            self.mark_section_dirty(section_idx);
+            self.recompose_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
             self.paginate_if_needed();
             return Ok("{\"ok\":true}".to_string());
         }
@@ -1453,7 +1454,7 @@ impl DocumentCore {
         // 10) 리플로우 + 스타일 재해소 + 재페이지네이션
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, 0);
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, self.header_footer_change(section_idx, is_header, apply_to));
 
         Ok("{\"ok\":true}".to_string())
     }

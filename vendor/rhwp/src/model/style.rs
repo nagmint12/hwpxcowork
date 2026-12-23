@@ -589,6 +589,7 @@ pub enum Alignment {
 
 /// 줄 간격 종류
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum LineSpacingType {
     #[default]
     Percent,

@@ -75,7 +75,18 @@ pub(super) fn discard_terminal_blank_only_page(
             let opened_by_stored_vpos_reset = *para_index > 0
                 && paragraphs
                     .get(*para_index - 1)
-                    .is_some_and(|prev| stored_vpos_top_collision(prev, para));
+                    .is_some_and(|prev| {
+                        stored_vpos_top_collision(prev, para)
+                            // [hwpx-cowork] 2026-12-22 ups093b: 쪽 중간에서 시작한 표 문단 뒤 끝 빈 문단의 저장 줄이 0 이면 한/글도 그 줄을 새 쪽
+                            // 맨 위에 둔다(한/글 2022 issue10129 문단 19 표 60814 + 14630, 20 빈 줄 다음 쪽 0 — 모두 4쪽).
+                            || (prev.line_segs.last().is_some_and(|line| line.vertical_pos > 0)
+                                && para.line_segs.first().is_some_and(|line| {
+                                    line.vertical_pos == 0
+                                        && line.tag
+                                            & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
+                                            == 0
+                                }))
+                    });
             let stored_line_overflows_body = stored_line_overflows_body(
                 para,
                 last_page.layout.body_area.height,

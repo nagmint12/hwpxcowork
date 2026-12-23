@@ -101,6 +101,21 @@ export function trailMapper(meta, v) {
 }
 
 /**
+ * [hwpx-cowork] 2026-12-22 지금 주소 → 판 v 의 주소(그 판에 없던 문단이면 null). 서버가 '그대로 내면 된다'고 알려 주는 주소(서식 점검의 고침)를 AI 가 읽은 판의 주소로 적는다 —
+ * AI 의 edit 주소는 서버가 읽은 판 → 지금으로 옮기므로, 지금 주소로 적어 주면 두 번 옮겨진다. 체크포인트가 없으면 null(옮기지 않으니 지금 주소를 그대로 쓴다)
+ */
+export function trailBack(meta, v) {
+  if (!trailLive(meta)) return null;
+  const secs = trailSnapshot(meta, v); if (!secs) return null;
+  const inv = new Map(); for (const [s, arr] of Object.entries(secs)) arr.forEach((n, i) => { if (n >= 0) inv.set(n, enc(Number(s), i)); });
+  return (ref) => {
+    const m = /^s(\d+)\/p(\d+)/.exec(String(ref ?? '')); if (!m) return ref;
+    const n = inv.get(enc(Number(m[1]), Number(m[2]))); if (n === undefined) return null;
+    const [s, i] = dec(n); return `s${s}/p${i}${ref.slice(m[0].length)}`;
+  };
+}
+
+/**
  * 두 사본 사이(같은 판 v 의 체크포인트를 그때 떠 둔 것 from → 지금 to): 주소 → 지금 주소 함수.
  * from 에서 번호 i 인 문단을 찾아(같은 옛 문단) to 의 자리로. 찾지 못하면 그대로
  */

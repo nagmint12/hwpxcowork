@@ -5,8 +5,9 @@
 // 기관 서식 스위치가 켜졌을 때만 부른다(server/mcp2/service.js — 꺼지면 이 보기·칸은 없다).
 import crypto from 'node:crypto';
 import { AGENCY_ADAPT_LINE } from './chat-skills.js';
-import { buildFrame, frameOpsFor, frameRolePrefix, FRAME_RESOURCE, FRAME_VERSION, headerFillLines, longClickHereStarts } from '../engine/agency/frame.js';
-import { openSkillArchive } from './skill-archive.js';
+import { buildFrame, frameOpsFor, frameRolePrefix, FRAME_RESOURCE, FRAME_VERSION, headerFillLines, longClickHereStarts, hasFrameLines, refreshFrameLines } from '../engine/agency/frame.js';
+import { openSkillArchive, SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
+import { readZipSync } from '../engine/zip-sync.js';   // [hwpx-cowork] 2026-12-22 지침 글을 짓는 길(server/chat.js)은 기다리지 않는다 — 묶음을 그 자리에서 읽는다
 import { ServiceError } from './service-error.js';
 import { Section } from '../engine/section.js';
 import { rangeXml } from '../engine/agency/xml-insert.js';
@@ -101,16 +102,29 @@ function bundleKey(service, bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
+const remembered = (key) => { const hit = cache.get(key); if (hit) { cache.delete(key); cache.set(key, hit); } return hit; };
+const MANIFEST = 'agency/manifest.json';
 /** skill 묶음의 문서 틀 → { frame, built(그 자리에서 만들었나), skill(이름) } | null(예시 없는 묶음) */
 export async function skillFrameOf(service, bytes) {
   const key = bundleKey(service, bytes);
-  const hit = cache.get(key);
-  if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
+  const hit = remembered(key); if (hit) return hit;
   const z = await openSkillArchive(bytes, { bounded: true });
   const has = (p) => z.resources.some((r) => r.path === p);
+  const text = async (p) => { if (!has(p)) return null; try { return (await z.read(p)).text; } catch { return null; } };
+  return frameFrom(service, bytes, key, { has, manifest: await text(MANIFEST), frame: await text(FRAME_RESOURCE), skill: await text('SKILL.md') });
+}
+/** [hwpx-cowork] 2026-12-22 묶음 안 글 자료를 기다리지 않고 읽는다(풀어 둔 묶음 — server/master-docs.js bundleZip) → { has, text(자료) } | null */
+function bundleTexts(service, bytes) {
+  const zip = typeof service.masters?.bundleZip === 'function' ? service.masters.bundleZip(bytes, SKILL_ARCHIVE_LIMITS) : readZipSync(bytes, SKILL_ARCHIVE_LIMITS);
+  const main = [...zip.files.keys()].find((n) => /(^|\/)SKILL\.md$/i.test(n)); if (!main) return null;
+  const root = main.slice(0, main.lastIndexOf('/') + 1);
+  return { has: (p) => zip.files.has(root + p), text: (p) => { const b = zip.files.get(root + p); if (!b) return null; try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return null; } } };
+}
+/** 읽어 둔 묶음 글(manifest·frame.json·SKILL.md)에서 지금 엔진의 틀을 만들어 기억한다 — skillFrameOf 와 currentSkillText 가 함께 쓴다 */
+function frameFrom(service, bytes, key, { has, manifest: manifestText, frame: frameText, skill: skillText }) {
   let manifest = null; let frame = null; let built = false;
-  if (has('agency/manifest.json')) { try { manifest = JSON.parse((await z.read('agency/manifest.json')).text); } catch { manifest = null; } }
-  if (has(FRAME_RESOURCE)) { try { frame = JSON.parse((await z.read(FRAME_RESOURCE)).text); } catch { frame = null; } }
+  if (manifestText != null) { try { manifest = JSON.parse(manifestText); } catch { manifest = null; } }
+  if (frameText != null) { try { frame = JSON.parse(frameText); } catch { frame = null; } }
   if (!Array.isArray(frame?.regions)) {
     // 서식 자료가 없는 묶음(문체만·매크로만 담은 skill)은 문서의 서식을 정하지 않는다 — 틀을 만들지 않는다
     if (!has(EXAMPLE) || manifest?.kind !== 'agency' || !(manifest.styles?.length || manifest.skeletons?.length || manifest.tables?.length)) return null;
@@ -129,12 +143,44 @@ export async function skillFrameOf(service, bytes) {
   if (!built && has(EXAMPLE) && manifest?.kind === 'agency') frame = supplementHeaderFills(service, bytes, frame);
   if (has(EXAMPLE)) attachDiagrams(service, bytes, frame);
   if (has(EXAMPLE)) frame = attachFieldStarts(service, bytes, frame);   // [hwpx-cowork] 2026-12-20 H1 긴 누름틀의 시작(사실 한 줄)
-  let skill = '';
-  try { skill = /^name:\s*(.+)$/mu.exec((await z.read('SKILL.md')).text || '')?.[1]?.trim() || ''; } catch { skill = ''; }
+  const skill = /^name:\s*(.+)$/mu.exec(skillText || '')?.[1]?.trim() || '';
   const out = { frame, built, skill };
   cache.set(key, out);
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return out;
+}
+
+const TEXTS_MAX = 32;
+const texts = new Map();   // 묶음 sha256 | 글 sha256 → 보일 글
+/**
+ * [hwpx-cowork] 2026-12-22 AI 에게 보일 SKILL.md(지침) 글 — 서버가 적은 '문서 틀' 줄을 read(view='frame') 과 같은 영역 번호·수준으로(engine/agency/frame.js refreshFrameLines).
+ * 저장된 글·묶음은 고쳐 쓰지 않는다(retireWritingText 와 같은 까닭). bytes = 그 글이 든 묶음 바이트 또는 그것을 돌려주는 함수, sha = 묶음 sha256(알면 — 기억이 있을 때 묶음을 읽지 않는다).
+ * 지금 판으로 저장된 틀이면 글이 이미 맞아 예시를 열지 않는다. 묶음을 읽지 못하거나 사람이 고친 줄이면 받은 글 그대로. **skill 지침·SKILL.md 를 AI 에게 보이는 새 길도 이것을 거친다**
+ */
+export function currentSkillText(service, text, { bytes, sha = null } = {}) {
+  if (!hasFrameLines(text)) return text;
+  try {
+    let raw = null; const bundle = () => { raw ??= typeof bytes === 'function' ? bytes() : bytes; return raw; };
+    const key = sha || (bundle()?.length ? bundleKey(service, bundle()) : null); if (!key) return text;
+    const id = `${key}|${crypto.createHash('sha256').update(text).digest('hex')}`;
+    let out = texts.get(id);
+    if (out == null) {
+      if (!bundle()?.length) return text;
+      const z = bundleTexts(service, bundle()); if (!z) return text;
+      const saved = JSON.parse(z.text(MANIFEST) || 'null')?.frame?.regions; const frameText = z.text(FRAME_RESOURCE);
+      const stored = JSON.parse(frameText || 'null');
+      if (!Array.isArray(saved) || !Array.isArray(stored?.regions)) out = text;
+      else if ((Number(stored.version) || 1) >= FRAME_VERSION && stored.regions.every((r) => r.page)) out = text;
+      else {
+        const at = bundleKey(service, bundle());
+        const got = remembered(at) || frameFrom(service, bundle(), at, { has: z.has, manifest: z.text(MANIFEST), frame: frameText, skill: z.text('SKILL.md') });
+        out = got ? refreshFrameLines(text, got.frame, saved) : text;
+      }
+    } else texts.delete(id);
+    texts.set(id, out);
+    while (texts.size > TEXTS_MAX) texts.delete(texts.keys().next().value);
+    return out;
+  } catch { return text; }
 }
 
 // [hwpx-cowork] 2026-12-19 L1 영역 표지 — 예시 답변의 영역마다 첫 op 에 region:{n, at(그 영역의 예시 시작 문단), attachment_id}. 빈 문서의 첫 내용 op 가 이 표지를 달고 있으면
@@ -219,12 +265,15 @@ async function bundleOf(service, docId, user, aid = null) {
   if (!id && service.chat?.docSkillAttachments) {
     try { await service.chat.docSkillAttachments(docId, user); id = service.chat?.assignedSkillAid?.(docId, user) ?? null; } catch { id = null; }
   }
+  // [hwpx-cowork] 2026-12-23 지정하지 않은 학습 문서 — 이 문서에서 방금 저장한 서식의 가장 나중 묶음
+  let learned = null;
+  if (!id) { try { learned = service.chat?.learnedSkill?.(docId, user) ?? null; id = learned?.aid ?? null; } catch { id = null; } }
   const meta = service._metaView(docId);
   if (!id) throw new ServiceError('NO_SKILL', "이 문서에 지정된 기관 서식 skill 이 없습니다 — {op:'skill_assign', skill:'이름'} 으로 지정한 뒤 다시 읽거나, 문서에 붙은 .skill 첨부의 aid 를 id 에 줍니다(예: id='a2' — read(view='attachments'))", 409);
   let a; try { a = service._att(meta, String(id)); } catch { throw new ServiceError('NO_ATTACHMENT', `첨부 ${id} 가 이 문서에 없습니다 — read(view='attachments') 의 aid 를 줍니다`, 404); }
   if (!(a.kind === 'skill' || /\.skill$/i.test(String(a.name || '')))) throw new ServiceError('BAD_ARGS', `첨부 ${a.aid} 「${String(a.name || '').slice(0, 40)}」 는 skill 묶음(.skill)이 아닙니다 — 문서 틀은 기관 서식 skill 묶음에서 읽습니다`);
   const bytes = typeof service.attach.engineBytes === 'function' ? service.attach.engineBytes(docId, a).bytes : service.attach.bytes(docId, a);
-  return { aid: String(a.aid), bytes };
+  return { aid: String(a.aid), bytes, ...(learned ? { learned } : {}) };
 }
 
 /** 넣을 자리 — 빈 새 문서면 s0/p0, 글이 있는 문서면 마지막 보이는 본문 문단 */
@@ -303,6 +352,7 @@ export async function readSkillFrame(service, docId, { item = null, cursor = nul
     const regions = frame.regions.map((r) => regionHead(r, JSON.stringify(r.ops).length, names.short));
     return { text: JSON.stringify({
       skill: got.skill || undefined,
+      ...(b.learned ? { learned: `이 문서를 예시로 저장한 서식(첨부 ${b.aid})${b.learned.others ? ` — 이 문서에서 배운 다른 서식: ${b.learned.others.map((x) => `「${x.name}」 id='${x.aid}'`).join(' · ')}` : ''}` } : {}),
       ...(frame.basis ? { basis: frame.basis } : {}),
       frame: `예시를 위에서 아래로 본 0수준 영역 ${frame.regions.length}개(구역 ${frame.sections}개). 영역 안은 0수준(제목·머리 개체) → 1수준 → 2수준 … 으로 겹치고, 개체(표·그림)는 바로 앞 글의 아래 수준이다. 역할 = 문단 스타일`,
       ...(names.note ? { roles: names.note } : {}),
@@ -393,4 +443,4 @@ export function frameTodo(instructions) {
 }
 
 /** 시험용 — 기억을 비운다 */
-export function resetFrameCache() { cache.clear(); }
+export function resetFrameCache() { cache.clear(); texts.clear(); }

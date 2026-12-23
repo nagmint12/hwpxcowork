@@ -307,6 +307,35 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-22 중첩 표 칸·글상자 문단에 스타일을 적용한다. 경로는 다른 `…ByPath` 와 같은 JSON.
+     * @param {number} sec_idx
+     * @param {number} parent_para_idx
+     * @param {string} path_json
+     * @param {number} style_id
+     * @param {boolean | null} [reset]
+     * @returns {string}
+     */
+    applyCellStyleByPath(sec_idx, parent_para_idx, path_json, style_id, reset) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(path_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_applyCellStyleByPath(this.__wbg_ptr, sec_idx, parent_para_idx, ptr0, len0, style_id, isLikeNone(reset) ? 0xFFFFFF : reset ? 1 : 0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * 글자 서식을 적용한다 (본문 문단).
      * @param {number} sec_idx
      * @param {number} para_idx
@@ -3524,6 +3553,12 @@ export class HwpDocument {
      */
     discardSnapshot(id) {
         wasm.hwpdocument_discardSnapshot(this.__wbg_ptr, id);
+    }
+    /**
+     * 화면 쪽: 걸어 둔 묶음을 버린다(그 사이 문서가 바뀌었다).
+     */
+    dropLayoutPackage() {
+        wasm.hwpdocument_dropLayoutPackage(this.__wbg_ptr);
     }
     /**
      * Batch 모드를 종료하고 누적된 이벤트를 반환한다.
@@ -11575,6 +11610,32 @@ export class HwpDocument {
         }
     }
     /**
+     * 받은 구역 수와 지문이 달라 버린 횟수.
+     * @returns {string}
+     */
+    layoutPackageStats() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_layoutPackageStats(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * 화면 쪽: 작업자에게 맡길 구역 번호. 비어 있으면 스스로 짠다.
+     * @returns {Uint32Array}
+     */
+    layoutWorkRequest() {
+        const ret = wasm.hwpdocument_layoutWorkRequest(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * [#4694] 문서의 모든 차트를 문서 순서로 열거한다.
      *
      * 반환: JSON `[{ index, section, paragraph, control, container?, zipPart?, nestedCopy? }]`
@@ -12267,6 +12328,17 @@ export class HwpDocument {
         return this;
     }
     /**
+     * 화면 쪽: 묶음을 걸어 둔다. 다음 `stepTypesetTail` 들이 확인하며 받는다.
+     * @param {Uint8Array} _package
+     * @returns {boolean}
+     */
+    offerLayoutPackage(_package) {
+        const ptr0 = passArray8ToWasm0(_package, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_offerLayoutPackage(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * [hwpx-cowork] 첫 쪽 미리보기. 진행 중에는 편집/저장 전에 완료 장벽이 필요하다.
      * @param {Uint8Array} data
      * @param {number} first_pages
@@ -12886,6 +12958,26 @@ export class HwpDocument {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * 작업자: 맡은 구역을 `budgetMs` 동안 짠다. `pending` · `ready` · `unsupported`.
+     * @param {Uint32Array} sections
+     * @param {number} budget_ms
+     * @returns {string}
+     */
+    prepareLayoutPackage(sections, budget_ms) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passArray32ToWasm0(sections, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_prepareLayoutPackage(this.__wbg_ptr, ptr0, len0, budget_ms);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -15625,6 +15717,13 @@ export class HwpDocument {
         wasm.hwpdocument_setLayoutMemoVerify(this.__wbg_ptr, enabled);
     }
     /**
+     * 이 문서를 작업자의 사본으로 쓴다. 화면에 보이는 문서에는 켜지 않는다.
+     * @param {boolean} enabled
+     */
+    setLayoutWorkerMode(enabled) {
+        wasm.hwpdocument_setLayoutWorkerMode(this.__wbg_ptr, enabled);
+    }
+    /**
      * 메모 본문을 바꾼다. 작성자·날짜·서식은 그대로다.
      * @param {number} id
      * @param {string} text
@@ -16942,6 +17041,13 @@ export class HwpDocument {
         return ret !== 0;
     }
     /**
+     * @returns {boolean}
+     */
+    supportsCellRangeStyle() {
+        const ret = wasm.hwpdocument_supportsCellRangeStyle(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @param {string} format
      * @returns {boolean}
      */
@@ -17137,6 +17243,22 @@ export class HwpDocument {
         } finally {
             wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
         }
+    }
+    /**
+     * 작업자: 다 짠 구역의 묶음.
+     * @param {Uint32Array} sections
+     * @returns {Uint8Array | undefined}
+     */
+    takeLayoutPackage(sections) {
+        const ptr0 = passArray32ToWasm0(sections, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.hwpdocument_takeLayoutPackage(this.__wbg_ptr, ptr0, len0);
+        let v2;
+        if (ret[0] !== 0) {
+            v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v2;
     }
     /**
      * 텍스트 오프셋 → 논리적 오프셋 변환.
@@ -18655,6 +18777,13 @@ function handleError(f, args) {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArray8ToWasm0(arg, malloc) {

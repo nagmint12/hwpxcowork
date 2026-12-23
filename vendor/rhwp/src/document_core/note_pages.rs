@@ -3,6 +3,7 @@
 //! 번호 글자 폭이 바뀌면 줄·쪽 나눔이 바뀔 수 있으므로, 바뀐 구역을 다시 조판·쪽 나눔하고 번호가 더 바뀌지 않을
 //! 때까지(최대 `MAX_SETTLE_PASSES` 번) 되풀이한다. 한/글이 저장한 쪽 번호가 맞는 문서는 첫 셈에서 바뀌는 것이 없어
 //! 더 드는 비용이 없다. 셈 규칙은 `parser::assign_note_numbers_paged`.
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::DocumentCore;
 use crate::model::control::{AutoNumberType, Control};
 use crate::model::footnote::FootnoteNumbering;
@@ -216,7 +217,7 @@ impl DocumentCore {
             }
             for (idx, c) in changed.iter().enumerate() {
                 if *c {
-                    self.recompose_section(idx);
+                    self.recompose_changed(idx, LayoutChange::Section);
                 }
             }
             self.paginate_pass(&no_breaks);

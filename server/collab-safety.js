@@ -4,6 +4,7 @@
 import { mergeKeep, renewed } from '../engine/diff.js';
 import { ServiceError } from './service-error.js';
 import { trailCommit, trailHas, trailLive, trailMark, trailMapper, walkBodyRefs, TRAIL_MS } from './para-trail.js';
+import { dryRunReadVersions } from './mcp2/dry-run-store.js';
 
 /** 제안할 때 남기는 문단 글의 상한(코드포인트) — 더 긴 문단은 남기지 않는다(예전처럼 원문을 못 찾으면 STALE) */
 export const BASE_TEXT_MAX = 20000;
@@ -38,6 +39,7 @@ export const collabSafetyMethods = {
     try {
       const readers = this._trailReaders?.get(ctx.id);
       const keep = new Set(readers ? [...readers.values()].map((r) => r.v) : []);
+      for (const v of dryRunReadVersions(this, ctx.id)) keep.add(v);   // [hwpx-cowork] 2026-12-22 기억해 둔 dry_run 의 op 가 기대는 판
       trailCommit(ctx.meta, preVersion, ctx.doc.sectionSizes(), keep, keep.size > 0);
     } catch { delete ctx.meta.paraTrail; }   // 이력은 보조 — 손질이 실패하면 이력을 버린다(주소를 옮기지 않는다 — 예전과 같음)
   },
@@ -86,6 +88,19 @@ export const collabSafetyMethods = {
     }
     return errors;
   },
+
+  /**
+   * [hwpx-cowork] 2026-12-22 op 마다 기대는 판이 다를 때(기억해 둔 dry_run 의 op 는 그 op 를 쓸 때 읽은 판, patch 로 더한 op 는 지금 읽은 판): basis(op 차례) → 판 | null.
+   * 예전에는 모두 지금 읽은 판으로 보아, dry_run 뒤 남이 문단을 넣고 AI 가 문서를 다시 읽은 다음 그 dry_run_id 로 저장하면 글이 그만큼 앞 문단에 들어갔다(12-22 재현)
+   */
+  _trailRemapBy(meta, basis, ops, notes, when) {
+    const groups = new Map();
+    for (const x of ops) { const v = basis(x.index); if (v == null || v === meta.version) continue; if (!groups.has(v)) groups.set(v, []); groups.get(v).push(x); }
+    return [...groups].flatMap(([v, list]) => this._trailRemapOps(meta, v, list, notes, when));
+  },
+
+  /** 판 v 의 주소를 지금 주소로 옮길 수 있는가(지금 판이거나 그 판의 이력이 있다). 아니면 서버는 그 주소를 지금 판의 것으로 읽는다 */
+  _trailKnows(id, v) { const meta = this._metaView(id); return v != null && (v === meta.version || (trailLive(meta) && trailHas(meta, v))); },
 
   /** 이 AI(사람·세션)가 기대는 판 | null */
   _readerVersion(id, user, session) { return this._trailReaders?.get(id)?.get(this._trailReaderKey(user, session))?.v ?? null; },
@@ -152,12 +167,13 @@ export const collabSafetyMethods = {
         : String(p.replace ?? '');
       if (!text.trim()) throw new ServiceError('EMPTY', `제안 ${p.pid} 은 지우기 제안이라 새 문단으로 넣을 글이 없습니다 — 거절하세요`, 409);
       p.type = 'insert'; p.text = text;
-      for (const k of ['find', 'replace', 'occurrence', 'offset', 'base', 'runs', 'format', 'formatFingerprint', 'formatSnapshot', 'applyNote']) delete p[k];
+      for (const k of ['find', 'replace', 'occurrence', 'offset', 'base', 'runs', 'format', 'styleName', 'styleType', 'formatFingerprint', 'formatSnapshot', 'applyNote']) delete p[k];
     }
     p.afterRef = after; p.ref = after;
     delete p.lost; delete p.lostAfter; delete p.lostWhy; delete p.lostAt;
     p.reinserted = from;
     p.log.push({ at, by, action: 'reinsert', detail: `새 문단으로 넣기(${after} 뒤)` });
+    this._assertStylesReady(ctx, p);   // [hwpx-cowork] 2026-12-22 하나씩 반영과 같게
     this._applyCore(ctx, p, by, { afterRef: after });
   },
 };

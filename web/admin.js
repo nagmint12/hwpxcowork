@@ -8,13 +8,14 @@ import { AdminTutorialAiPanel } from './admin-tutorial-ai.js';
 import { AdminUsagePanel } from './admin-usage.js';
 import { AdminFeaturesPanel } from './admin-features.js';
 import { AdminFormatsPanel } from './admin-formats.js';
+import { AdminHealthPanel } from './admin-health.js';   // [hwpx-cowork] 2026-12-21 '상태' 탭
 
 const hostMode = (host) => host === '127.0.0.1' ? 'local' : host === '0.0.0.0' ? 'lan' : 'custom';
 const binding = (s) => s ? `${s.host.includes(':') ? `[${s.host}]` : s.host}:${s.port}` : '';
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const AdminServerPanel = {
-  components: { AdminLimitsPanel, AdminUsersPanel, AdminCreditsPanel, AdminTutorialAiPanel, AdminUsagePanel, AdminFeaturesPanel, AdminFormatsPanel },
+  components: { AdminLimitsPanel, AdminUsersPanel, AdminCreditsPanel, AdminTutorialAiPanel, AdminUsagePanel, AdminFeaturesPanel, AdminFormatsPanel, AdminHealthPanel },
   props: { modal: Boolean, prepareRestart: Function },
   emits: ['close'],
   template: `<component :is="modal ? 'dialog' : 'section'" ref="container" :class="['admin-server', { 'admin-dialog': modal }]"
@@ -67,6 +68,7 @@ export const AdminServerPanel = {
     <AdminUsagePanel v-else-if="tab === 'usage'"/>
     <AdminFeaturesPanel v-else-if="tab === 'features'"/>
     <AdminFormatsPanel v-else-if="tab === 'formats'"/>
+    <AdminHealthPanel v-else-if="tab === 'health'"/>
     <AdminUsersPanel v-else/>
   </component>`,
   setup(props, { emit }) {
@@ -81,6 +83,8 @@ export const AdminServerPanel = {
     if (state.config?.features?.adminFeatures) tabs.splice(3, 0, { id: 'features', label: '기능 설정' });
     // 기관 서식 모음(서식 색인 — 2026-12-10): 기관 서식 기능이 켜진 서버(/api/config features.formatIndex)에서만
     if (state.config?.features?.formatIndex) tabs.push({ id: 'formats', label: '기관 서식 모음' });
+    // [hwpx-cowork] 2026-12-21 운영 상태(GET /api/admin/health): 그 경로를 아는 서버(/api/config features.adminHealth)에서만 — 서버 접속 바로 뒤
+    if (state.config?.features?.adminHealth) tabs.splice(1, 0, { id: 'health', label: '상태' });
     // 주소로 바로 여는 탭: #/admin/usage → 'AI 사용량'(관리자 페이지에서만 — 대화상자는 늘 서버 접속부터)
     const linked = !props.modal && /^#\/admin\/([\w-]+)/.exec(location.hash)?.[1];
     const tab = ref(tabs.some((t) => t.id === linked) ? linked : 'server');

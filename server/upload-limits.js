@@ -45,7 +45,7 @@ const refuse = (res, status, error, message, extra = {}) => {
  * 첨부 본문 받기(express 미들웨어 — auth 뒤에). 한도는 부를 때마다 설정에서 읽는다(관리자가 바꾸면 다음 올리기부터).
  * slack = 한도에 더하는 여유(office 첨부처럼 본문에 조금 더 싣는 길)
  */
-export function attachmentBody(cfg, { slack = 0 } = {}) {
+export function attachmentBody(cfg, { slack = 0, spool = null } = {}) {
   const parsers = new Map();
   const parserFor = (limit) => {
     let p = parsers.get(limit);
@@ -73,7 +73,7 @@ export function attachmentBody(cfg, { slack = 0 } = {}) {
         if (left > 0) inflight.byUser.set(user, left); else inflight.byUser.delete(user);
       });
     }
-    return parserFor(limit)(req, res, next);
+    return spool ? spool.receive(req, res, next, limit, parserFor(limit)) : parserFor(limit)(req, res, next);   // [hwpx-cowork] 2026-12-22 디스크로 바로(server/upload-spool.js)
   };
 }
 

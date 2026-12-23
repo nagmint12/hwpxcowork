@@ -466,6 +466,7 @@ crate::storage::clone_fields!(PhysicalRow, {metrics, segments, top_extra, body})
 /// 규칙과 문단의 간격 종류·값·세로 정렬(`line` 의 높이·간격·기준선 칸은 줄마다 채운다). 그림 줄 계획(`inline_flow::plan_in_list`)과
 /// 같은 규칙(`LineGridRule::for_paragraph`)·같은 함수.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct FrameLineGrid {
     pub(crate) rule: crate::renderer::typeset::paragraph::grid::LineGridRule,
     pub(crate) line: crate::renderer::typeset::paragraph::grid::LineGridLine,
@@ -479,6 +480,7 @@ crate::storage::clone_copy!(FrameLineGrid);
 /// The side-wrap choices represented by this physical-row frame. This is
 /// layout geometry, rather than a mirror of model `TextFlow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) enum FrameExclusionPolicy {
     BothSides,
     LargestSide,
@@ -488,6 +490,7 @@ pub(crate) enum FrameExclusionPolicy {
 crate::storage::clone_copy!(FrameExclusionPolicy);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct FrameExclusion {
     pub(crate) horizontal: Range<i32>,
     pub(crate) vertical: Range<i32>,

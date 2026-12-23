@@ -131,6 +131,7 @@ export const formatBundleMethods = {
     const own = ordered || this._orderedApplier(ctx, list, by);
     const keys = new Set(list.map((q) => q.pid));
     const all = new Set(members.map((q) => q.pid));
+    if (!ordered) for (const q of list) this._assertStylesReady(ctx, q, keys);   // [hwpx-cowork] 2026-12-22 묶음 밖의 대기 스타일 제안을 쓰면 그 제안을 먼저(하나씩 반영과 같게 — [모두 반영]은 바깥에서 본다)
     // 사본(반영 직전 문서)은 거래 안에서는 컨테이너 사본(머리·구역 글만 새로 — 바이트로 묶지 않는다)으로 들고 있다가
     // _finish 가 남길 때만 압축해 파일로 쓴다(_sealBundles) — meta 에 넣지 않는다
     const before = ctx.preview ? null : cloneContainerSync(ctx.doc);

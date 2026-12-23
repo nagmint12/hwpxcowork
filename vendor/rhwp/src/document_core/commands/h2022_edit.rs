@@ -13,6 +13,7 @@
 //! + 필드 안 표시 글(쪽 번호 `1`·표 번호 `1`·`위`). 대상 종류 차례는 창의 목록 차례(표 0·그림 1·수식 2·각주 3·미주 4·개요 5·책갈피 6),
 //! 참조 내용 차례는 표에서 쪽 번호 0·번호 1·캡션 내용 2·위/아래 3. `#<id>` 는 그 표의 `hp:tbl@id`. 책갈피는 `?<이름>;6;…`·TARGET_BOOKMARK.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::queries::field_query::insert_field_in_para;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -142,7 +143,7 @@ impl DocumentCore {
             start
         };
         self.reflow_paragraph(sec, para);
-        self.recompose_section(sec);
+        self.recompose_changed(sec, LayoutChange::From(para));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(start)
@@ -534,7 +535,7 @@ impl DocumentCore {
             last.2 = 0;
         }
         self.recalculate_cell_paragraph_vpos_by_path(sec, parent_para, &container, inner, None);
-        self.recompose_section(sec);
+        self.recompose_changed(sec, LayoutChange::From(parent_para));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(start)
@@ -659,15 +660,13 @@ impl DocumentCore {
             // 같은 문단 안 여러 필드의 범위가 서로를 밀지 않게 뒤에서부터
             for (loc, fri, text, _) in plan.iter().rev() {
                 self.refresh_field_text_at(loc, *fri, text, true)?;
-                sections.push(loc.section_index);
+                sections.push((loc.section_index, loc.para_index));
             }
-            sections.sort_unstable();
-            sections.dedup();
-            for s in sections {
+            for (s, first_para) in super::super::layout_coordinator::first_change_per_section(sections) {
                 if let Some(sec) = self.document.sections.get_mut(s) {
                     sec.raw_stream = None;
                 }
-                self.recompose_section(s);
+                self.recompose_changed(s, LayoutChange::From(first_para));
             }
             self.paginate_if_needed();
             self.invalidate_page_tree_cache();

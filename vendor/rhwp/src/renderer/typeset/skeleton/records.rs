@@ -11,6 +11,7 @@ use crate::renderer::pagination::PageContent;
 
 /// 쪽 기록 — 그릇은 단, `TypesetState` 가 가진다. 안의 개체 목록은 `PagePlacementList` 가 가진다.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct PageRecord {
     /// 표시 쪽 번호(pgct·nwno 적용 뒤).
     pub display_number: u32,
@@ -27,6 +28,7 @@ pub(in crate::renderer::typeset) struct PageRecord {
 /// 단 기록.
 /// 활성 각주 목록·단 각주 예약은 주석 꼴(각주 영역 기록)이 가진다.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct ColumnRecord {
     /// 단 시작 x·폭(본문 원점 기준 HU).
     pub x_hu: i32,
@@ -91,6 +93,7 @@ impl PageRecord {
 
 /// 재시작 위치(되감기가 쓰고 다음 단 처음에 읽는다).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct RestartAt {
     pub para_index: usize,
     pub char_pos: u32,

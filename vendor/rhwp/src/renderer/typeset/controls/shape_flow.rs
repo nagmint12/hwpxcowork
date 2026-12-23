@@ -10,6 +10,7 @@ pub(in crate::renderer::typeset) struct TableHostShapePage {
 }
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct TableHostShapeFlow {
     pub tac_separate_line_h: Option<f64>,
     /// 쪽 수용 판정용 자기 줄 높이. 줄 뒤 간격은 다음 줄까지의 거리라서 쪽 끝 줄의
@@ -80,9 +81,15 @@ pub(super) fn prepare(
                     && matches!(common.text_wrap, TextWrap::TopAndBottom)
                     && matches!(common.vert_rel_to, VertRelTo::Para)
             })
-            .and_then(|common| topbottom_pushdown_height(common, dpi))
-            .and_then(|_| crate::renderer::float_placement::occupied_box(ctrl, dpi))
-            .map(|occupied| occupied.outer_height() - occupied.margin.top)
+            .and_then(|common| topbottom_pushdown_height(common, dpi).map(|_| common))
+            .and_then(|common| {
+                // [hwpx-cowork] 2026-12-22 ups093: 음수 오프셋으로 문단 위끝 위에 걸친 몫은 흐름을 밀지 않는다.
+                let overhang =
+                    crate::renderer::float_placement::topbottom_overhang_above_para_px(common, dpi);
+                crate::renderer::float_placement::occupied_box(ctrl, dpi).map(|occupied| {
+                    (occupied.outer_height() - occupied.margin.top - overhang).max(0.0)
+                })
+            })
     } else {
         None
     };

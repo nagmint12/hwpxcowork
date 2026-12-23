@@ -78,8 +78,13 @@ const SERVER_FILES = [
   'integrations/genoffice/docx-package.mjs', 'integrations/genoffice/docx-import.mjs', 'integrations/genoffice/docx-agency.mjs',
   // 앱 화면(PPTX·PDF·Excel) 채널 허용 목록 — server/office-host.js 가 불러온다. 앱 메인 묶음(electron-host/dist)은 싣지 않아 묶음판에서는 앱 화면이 꺼진 채다
   'integrations/genoffice/electron-host/channels.mjs', 'integrations/genoffice/electron-host/channels.json',
+  // 2026-12-22 브라우저에서 받은 문서를 앱으로 열기 — 크롬·Brave 네이티브 메시징 다리와 확장(설치 프로그램 update.nsh 가 native-host.json 을 등록한다)
+  'integrations/browser-open/native-host.json', 'integrations/browser-open/native-host.cmd', 'integrations/browser-open/native-host.mjs',
+  // 확장 폴더는 있을 때만 싣는다(2026-12-23 — 0.9.0 은 확장 없이 나간다. 없으면 앱의 [브라우저 확장 넣기…]도 보이지 않는다)
+  ...(fs.existsSync(path.join(root, 'integrations/browser-open/extension/manifest.json')) ? ['manifest.json', 'background.js', 'common.js', 'paths.js', 'popup.html', 'popup.css', 'popup.js', 'icons/16.png', 'icons/32.png', 'icons/48.png', 'icons/128.png'] : []).map((name) => `integrations/browser-open/extension/${name}`),
   // 2026-12-21 PDF 변환 'OCR 로 글자 읽기' — PaddleOCR 한국어 인식 모델(Apache-2.0, 고지는 README 와 NOTICES) · engine/pdf2/paddleocr.js 가 읽는다(없으면 features.pdfOcr 가 꺼질 뿐)
-  'vendor/paddleocr/README.md', 'vendor/paddleocr/onnxruntime-web-LICENSE.txt', 'vendor/paddleocr/korean/rec.onnx', 'vendor/paddleocr/korean/dict.txt',   // korean/config.json(모델 설명)은 싣지 않는다 — 묶음 금지 이름 config.json, 읽는 코드 없음
+  'vendor/paddleocr/README.md', 'vendor/paddleocr/onnxruntime-web-LICENSE.txt', 'vendor/paddleocr/korean/rec.onnx', 'vendor/paddleocr/korean/dict.txt',
+  // korean/config.json(모델 설명)은 싣지 않는다 — 읽는 코드가 없고, 묶음 검사(FORBIDDEN)가 어느 폴더의 config.json 이든 운영 설정으로 보고 막는다(2026-12-21 — 출처·해시는 README 에)
 ];
 // [hwpx-cowork] 2026-12-02 --with-office: office 문서 기능(DOCX·PPTX·XLSX·PDF·MD·HTML)을 켤 수 있게 GenOffice 번들도 싣는다(Windows 앱).
 // GenOffice(Apache-2.0, vendor/genoffice — 상용 라이선스 ee/ 는 싣지 않음)의 번들 CLI·Excel 보조 실행 파일, 우리 연결부의 앱 메인 묶음·편집기 화면 빌드.
@@ -212,9 +217,7 @@ function walk(dir, base = dir, out = []) {
 }
 
 // 묶을 때 고쳐 넣는 글(개발 폴더의 원본은 그대로 둔다)
-const dropInstitution = (b) => Buffer.from(b.toString('utf8').replaceAll('대학혁신센터 ', ''), 'utf8');
-// server/mcp2/ops.js: 새 연결 도구 설명의 '대학혁신센터 표준서식' 한 곳(2026-11-18 스타일 속성 작업) — 묶음에는 '표준서식' 으로
-const TEXT_TRANSFORMS = { 'skill/hwpx-standard-report/reference/AI_작성지침.md': dropInstitution, 'skill/hwpx-standard-report/reference/서식명세.md': dropInstitution, 'server/mcp2/ops.js': dropInstitution };
+const TEXT_TRANSFORMS = {};   // { '상대 경로': (bytes) => bytes }
 function copyInto(stage, relative, transform = TEXT_TRANSFORMS[relative]) {
   const src = sourceFile(relative);
   if (!fs.statSync(src).isFile()) throw new Error(`일반 파일이 아닙니다: ${relative}`);
@@ -422,6 +425,8 @@ function checkExampleBundles(stage) {
     // 2026-12-15 '[튜토리얼] 기관서식기능'(기관 서식이 켜진 앱에만 넣는다)과 튜토리얼 「기관 서식 기능」
     'server/examples/tutorial-agency-skill/example.json', 'server/examples/tutorial-agency-skill/base.hwpx', 'tutorial/기관 서식 기능.hwpx', 'tutorial/agency-skill-answers.json',
     'tutorial/agency-skill/[0805]문체부보도자료-2026년 문체부 하반기 업무보고.hwpx',
+    // 2026-12-21 '[예시] HWPX Cowork 소개 논문'(튜토리얼 과정 없음 — 묶음만, 만드는 예시 답 scripts/example-sources/ 는 싣지 않는다)
+    'server/examples/example-cowork-paper/example.json', 'server/examples/example-cowork-paper/base.hwpx',
     // 2026-12-15 처음 넣는 예시 목록(seed.json — 빠지면 예시 셋을 모두 넣는다)
     'server/examples/seed.json'];
   // 2026-12-15 tutorial/ 는 묶음 나무(stage)가 아니라 personalOnboardingEntries 가 원본에서 app/tutorial/ 로 따로 싣는다 — 원본에 있는지 본다
@@ -480,10 +485,11 @@ function auditEntries(entries, secrets) {
 // 남의 코드라 우연히 겹치는 낱말이 많아 글 검사에서 뺀다(그래도 로고 해시·압축 문서는 본다). 짧은 영문 약자는 대소문자를 가려야
 // XML 속성(hasNumRef 등)과 겹치지 않는다.
 const PRIVATE_TERMS = [
-  ['기관 이름', /대학혁신센터/],
+  // 배포 전에 막을 낱말은 환경 변수로 준다: HWPX_PRIVATE_TERMS='낱말1|낱말2'
+  ...(process.env.HWPX_PRIVATE_TERMS ? [['막을 낱말', new RegExp(process.env.HWPX_PRIVATE_TERMS)]] : []),
   ['기관 구독 이름', /ChatGPT\s*\(?Edu\)?/],
   // (공개 저장소: 원 개발 PC 의 개인 이름·계정 목록은 뺐습니다 — 배포 전에 자기 이름·계정을 여기에 더하세요)
-  ['개발 PC 경로', /[A-Za-z]:[\\/]+Users[\\/]+Nag(?![A-Za-z])|[Dd]:[\\/]+claude[\\/]/],
+  ['개발 PC 경로', /[A-Za-z]:[\\/]+Users[\\/]+(?!Public|Default|%|<|\.)[A-Za-z][\w.-]*[\\/]+(?:AppData|Desktop|Documents|Downloads)[\\/]/],
 ];
 const PUBLIC_PROJECT_URL = /https?:\/\/(?:github\.com\/nagmint12\/hwpxcowork|nagmint12\.github\.io\/hwpxcowork)\b/gi;
 const PRIVATE_LOGOS = new Set(['2a2d146d0f5d9d7dc4e3edf23a78a6479c5ae120d4aa95b2057520bd3aaa8424', 'c170f8e50309621f2195c71dc16e7deea2d9ad2cdff23f5b254ea9a162a1ccea']);

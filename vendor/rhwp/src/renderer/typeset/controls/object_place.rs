@@ -445,7 +445,7 @@ fn place_paragraph_objects_in_column<S: crate::storage::Storage>(
                     engine.register_unqueued_table_footnote(st, footnote, source, paragraphs_all, styles);
                 });
             }
-            Control::Picture(_) | Control::Shape(_) if deferred.contains(&index) => {
+            Control::Picture(_) | Control::Shape(_) | Control::Equation(_) if deferred.contains(&index) => {
                 //
                 // 본문 맨 위(대기열 — #8660 넘김과 같은 자리 `next_page_top_placement`). 글줄은 이 쪽에 이미 놓였다.
                 if let Some(placement) = crate::renderer::float_placement::next_page_top_placement(control, true, engine.dpi) {
@@ -458,7 +458,7 @@ fn place_paragraph_objects_in_column<S: crate::storage::Storage>(
                     });
                 }
             }
-            Control::Picture(_) | Control::Shape(_) => {
+            Control::Picture(_) | Control::Shape(_) | Control::Equation(_) => {
                 st.append_item_with_storage(
                     crate::renderer::pagination::PageItem::Shape {
                         para_index: para_idx,
@@ -870,6 +870,7 @@ pub(in crate::renderer::typeset) fn split_table_origin(
         let occupied = match control {
             Control::Picture(picture) => frame.picture_occupied(picture, para, ci, styles),
             Control::Shape(shape) => frame.shape_occupied(shape),
+                Control::Equation(equation) => frame.equation_occupied(equation),
             Control::Table(prev) => crate::renderer::inline_flow::table_occupied(&frame, prev, measured(ci)),
             _ => None,
         };
@@ -895,7 +896,7 @@ pub(in crate::renderer::typeset) fn split_table_origin(
                 &crate::storage::Unbounded,
             );
         }
-        if matches!(control, Control::Picture(_) | Control::Shape(_)) {
+        if matches!(control, Control::Picture(_) | Control::Shape(_) | Control::Equation(_)) {
             siblings.push((ci, occupied));
         }
     }
@@ -1290,7 +1291,7 @@ pub(in crate::renderer::typeset) fn place_frame_host_objects<S: crate::storage::
         if note_or_field(control) {
             continue;
         }
-        if !matches!(control, Control::Table(_) | Control::Picture(_) | Control::Shape(_)) {
+        if !matches!(control, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_)) {
             return Ok(FrameHostEntry::NotHandled);
         }
         let Some(common) = crate::renderer::page_placement_list::control_common(control) else {
@@ -1350,6 +1351,7 @@ pub(in crate::renderer::typeset) fn place_frame_host_objects<S: crate::storage::
             let natural = match control {
                 Control::Picture(picture) => frame.picture_occupied(picture, para, ci, styles),
                 Control::Shape(shape) => frame.shape_occupied(shape),
+                Control::Equation(equation) => frame.equation_occupied(equation),
                 Control::Table(table) => crate::renderer::inline_flow::table_occupied(
                     &frame,
                     table,
@@ -1757,7 +1759,7 @@ pub(in crate::renderer::typeset) fn leave_unrestricted_after_split_table<S: crat
             let Some(common) = crate::renderer::page_placement_list::control_common(control) else {
                 continue;
             };
-            if !matches!(control, Control::Picture(_) | Control::Shape(_))
+            if !matches!(control, Control::Picture(_) | Control::Shape(_) | Control::Equation(_))
                 || common.treat_as_char
                 || common.flow_with_text
                 || common.vert_rel_to != crate::model::shape::VertRelTo::Para
@@ -1786,6 +1788,7 @@ pub(in crate::renderer::typeset) fn leave_unrestricted_after_split_table<S: crat
             let occupied = match control {
                 Control::Picture(picture) => frame.picture_occupied(picture, para, ci, styles),
                 Control::Shape(shape) => frame.shape_occupied(shape),
+                Control::Equation(equation) => frame.equation_occupied(equation),
                 _ => None,
             };
             if let Some(occupied) = occupied {

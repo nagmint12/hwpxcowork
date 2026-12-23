@@ -26,7 +26,7 @@ pub(super) fn include_marker(
 ///
 ///
 /// 글머리표 문단도 번호 문단과 같은 규칙일 수 있으나 미실측.
-pub(super) fn heading_font_size_px(para: &Paragraph, styles: &ResolvedStyleSet) -> Option<f64> {
+pub(in crate::renderer::composer) fn heading_font_size_px(para: &Paragraph, styles: &ResolvedStyleSet) -> Option<f64> {
     let geometry = crate::renderer::layout::list_marker_geometry(para, styles)
         .filter(|geometry| geometry.marker_visible)?;
     // [hwpx-cowork] 2026-11-28: 실측은 번호(NUMBER) 문단뿐 — 개요(OUTLINE) 문단도 `NumberingMarker::Text` 를 갖지만

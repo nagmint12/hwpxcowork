@@ -2,6 +2,7 @@
 
 /// 목록 마커의 문단 머리 속성. 저장 형식이 아니라 사전 계산한 마커의 세션 값이다.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct MarkerHead {
     /// HWP5 표 40: bit0-1 정렬, bit2 인스턴스 폭, bit3 자동 내어쓰기,
     /// bit4 본문과의 거리 단위(0 글자 크기 비율 · 1 HWPUNIT).

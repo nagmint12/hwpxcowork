@@ -302,6 +302,7 @@ pub(in crate::renderer::typeset) fn footnote_prefix_height(lines: &[(f64, f64)],
 /// (`native_hwp5_first_footnote_overlap_break_line`)가 먼저 보고, HWP5 저장 쪽 나눔은 건드리지 않는다.
 pub(in crate::renderer::typeset) fn first_footnote_reserve_break_line(
     st: &TypesetState,
+    para_idx: usize,
     para: &Paragraph,
     fmt: &FormattedParagraph,
     available: f64,
@@ -317,7 +318,17 @@ pub(in crate::renderer::typeset) fn first_footnote_reserve_break_line(
     }
     // 문단 안 각주를 표시 순서대로 — (표시 줄, 각주 줄 높이들).
     let positions = para.control_text_positions();
-    let notes: Vec<(usize, Vec<(f64, f64)>)> = para
+    // [hwpx-cowork] 2026-12-22 ups093: 표시 줄과 통째 높이는 이 쪽에 실제로 잡고 그리는 측정값(`own_line_notes`)을 쓴다. 저장 줄 시작은 조판
+    // 부호 폭(8)을 포함한 위치라 글자 번호(`control_text_positions`)와 견주면 각주가 여럿인 문단의 뒤 각주가 앞 줄로 잡혀 자리가
+    // 부풀고, 들어가는 끝 줄을 다음 쪽으로 넘겼다(issue10520 문단 781: 끝 줄 아래끝 48540 + 앞 각주 15368 ≤ 64630 — 한/글 2022 는
+    // 그 쪽, 엔진은 뒤 3천여 줄이 한 쪽씩 밀렸다).
+    let measured = |index: usize| {
+        st.own_line_notes
+            .iter()
+            .find(|note| note.para_index == para_idx && note.control_index == index)
+            .map(|note| (note.line, note.content_height))
+    };
+    let notes: Vec<(usize, Vec<(f64, f64)>, Option<f64>)> = para
         .controls
         .iter()
         .enumerate()
@@ -327,13 +338,18 @@ pub(in crate::renderer::typeset) fn first_footnote_reserve_break_line(
                 let marker_line = para.line_segs[..line_count]
                     .iter()
                     .rposition(|line| line.text_start as usize <= position)?;
-                Some((marker_line, footnote_line_metrics(footnote, dpi)))
+                let own = measured(index).filter(|(line, _)| *line < line_count);
+                Some((
+                    own.map_or(marker_line, |(line, _)| line),
+                    footnote_line_metrics(footnote, dpi),
+                    own.map(|(_, height)| height),
+                ))
             }
             _ => None,
         })
-        .filter(|(_, lines)| !lines.is_empty())
+        .filter(|(_, lines, _)| !lines.is_empty())
         .collect();
-    let first_marker = notes.iter().map(|(line, _)| *line).min()?;
+    let first_marker = notes.iter().map(|(line, _, _)| *line).min()?;
     if first_marker + 1 >= line_count {
         return None;
     }
@@ -358,7 +374,12 @@ pub(in crate::renderer::typeset) fn first_footnote_reserve_break_line(
         if line > first_marker && reserved_count > 0 && !fits(reserved, bottom(line)) {
             return Some(line);
         }
-        for (_, lines) in notes.iter().filter(|(marker, _)| *marker == line) {
+        for (_, lines, whole) in notes.iter().filter(|(marker, _, _)| *marker == line) {
+            let height = |k: usize| match whole {
+                Some(whole) if k == lines.len() => *whole,
+                Some(whole) => footnote_prefix_height(lines, k).min(*whole),
+                None => footnote_prefix_height(lines, k),
+            };
             if closed {
                 continue;
             }
@@ -369,13 +390,13 @@ pub(in crate::renderer::typeset) fn first_footnote_reserve_break_line(
             };
             let taken = (1..=lines.len()).rev().find(|&k| {
                 fits(
-                    reserved + between + footnote_prefix_height(lines, k),
+                    reserved + between + height(k),
                     bottom(line),
                 )
             });
             match taken {
                 Some(k) => {
-                    reserved += between + footnote_prefix_height(lines, k);
+                    reserved += between + height(k);
                     reserved_count += 1;
                     closed = k < lines.len();
                 }
@@ -827,6 +848,7 @@ pub(in crate::renderer::typeset) fn native_hwp5_existing_footnote_reset_boundary
 /// 모든 각주가 새 쪽 하나에는 들어가지만 현재 잔여에는 전부 들어가지 않는 작은
 /// RowBreak 표만 이 정보를 이용해 fragment별 각주 예약을 늦춘다.
 #[derive(Debug, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct NativeHwp5FootnoteFragmentSplit {
     pub(in crate::renderer::typeset) prefix: FootnoteFragment,
     pub(in crate::renderer::typeset) prefix_height: f64,

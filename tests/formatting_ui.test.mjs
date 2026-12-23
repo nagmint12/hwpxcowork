@@ -23,6 +23,9 @@ test('문단 전체 범위: 글자 속성·CHAR 스타일은 범위를 넓히지
 
 test('서식 미리보기: false 해제를 표시하고 안전한 문자 스타일만 사용한다', () => {
   const summary = formatSummary({ char: { bold: false, sizePt: 12 }, paragraph: { align: 'CENTER' } });
+  // 2026-12-22 아직 번호가 없는 스타일(같은 호출의 스타일 제안이 더할 이름)도 이름을 보인다 — 번호가 생기면 번호 쪽
+  assert.deepEqual(formatSummary({ styleName: '가상 제목', char: { bold: true } }), ['스타일 가상 제목', '굵게 켬']); assert.equal(isRichProposal({ type: 'insert', format: { styleName: '가상 제목' } }), true);
+  assert.equal(paragraphFormatRequested({ styleName: '가상 제목' }), true, '문단 스타일은 문단 전체'); assert.equal(paragraphFormatRequested({ styleName: '가상 강조', styleType: 'CHAR' }), false); assert.equal(paragraphFormatRequested({ char: { bold: true } }), false);
   assert.ok(summary.includes('굵게 끔')); assert.ok(summary.includes('12pt')); assert.ok(summary.includes('가운데 정렬'));
   assert.deepEqual(runPreviewStyle({ char: { bold: false, color: 'url(bad)', font: 'injected' } }), { fontWeight: '400' });
   assert.deepEqual(runPreviewStyle({ char: { color: '#000000', shadeColor: '#ffe800', underline: true } }), {

@@ -30,6 +30,8 @@ export function installLocalRoutes({ app, service, auth, wrap }) {
   app.get('/api/local', auth, wrap(async (req, res) => { await local.scan(); res.set('Cache-Control', 'no-store').json(viewOf(req)); }));
   // 폴더 고르기 창(이 PC 화면에 뜬다) → { path } | { path: null }(취소)
   app.post('/api/local/pick', auth, owner, wrap(async (req, res) => res.json({ path: await local.pick() })));
+  // PC 파일 하나 열기 { path } → { doc: { id, title, fileName, kind, converted? } } — 더블클릭·연결 프로그램·앱의 [파일 열기](2026-12-22). 고치면 그 파일에 저장한다
+  app.post('/api/local/open', auth, owner, wrap(async (req, res) => res.json({ doc: await local.openFile(req.user, req.body) })));
   // 연결 { path, name? } → { link, local }
   app.post('/api/local/links', auth, owner, wrap(async (req, res) => {
     const link = local.link(req.user, req.body || {});

@@ -18,7 +18,9 @@ import type { MemoAnchor } from './memo';
 import * as wasmExports from '@wasm/rhwp.js';
 import { inspectFontSymbols } from './wasm-font-symbol-coverage';
 import { hasPdfImportCapability } from './pdf-import-capability';
-import { createDocumentForBytes } from './pdf-import-layout';
+import { createDocumentForBytes, isPdfBytes } from './pdf-import-layout';
+import { LayoutWorkerClient, type LayoutWorkerPort } from './layout-worker-client';
+import type { DocumentOpening } from './layout-worker-replay';
 import { userSettings } from './user-settings';
 import type { CellSelectionRange } from '../engine/table-resize-updates';
 import { inspectClipboardDocument, pasteClipboardWithPage, type ClipboardPageMode } from '../engine/clipboard-page-setup';
@@ -268,6 +270,8 @@ export interface DeferredPaginationResult {
   revision: number;
   fragmentsProcessed: number;
   pageCount: number;
+  /** [hwpx-cowork] 별도 작업자를 기다리는 중 — 이만큼 뒤에 다시 묻는다. */
+  retryAfterMs?: number;
 }
 
 import {
@@ -618,7 +622,7 @@ export class WasmBridge {
     this.installMeasureTextWidth();
     // @wasm path alias는 개발 glue를 가리킬 수 있어 init 반환값을 unknown으로 추론한다.
     // wasm-bindgen의 InitOutput memory만 선택적으로 읽고, 개발 glue의 memory 부재는 허용한다.
-    const wasmModule = await init() as { memory?: WebAssembly.Memory };
+    const wasmModule = await this.initKeepingModule() as { memory?: WebAssembly.Memory };
     this.wasmLinearMemory = wasmModule.memory ?? null;
     this.initialized = true;
     console.log(`[WasmBridge] WASM 초기화 완료 (rhwp ${version()})`);
@@ -697,6 +701,7 @@ export class WasmBridge {
 
     try {
       nextDoc = createDocument();
+      if (!prepared && !requiresPasswordForSave) this.trackLayoutWorker(nextDoc, data);
       if (!prepared) nextDoc.convertToEditable();
       validate?.(nextDoc);
       if (!prepared) this.ensureParagraphStableIdsFor(nextDoc);
@@ -852,6 +857,7 @@ export class WasmBridge {
     if (!this.doc) {
       // 아직 WASM 객체가 없으면 더미로 생성 (createEmpty → 즉시 교체)
       this.doc = HwpDocument.createEmpty();
+      this.trackLayoutWorker(this.doc, null);
     }
     const info: DocumentInfo = JSON.parse(this.doc.createBlankDocument());
     this.applyTypesetTailDeferral();
@@ -1175,6 +1181,58 @@ export class WasmBridge {
     if (d && typeof d.setTypesetTailDeferral === 'function') d.setTypesetTailDeferral(this._typesetTailDeferral);
   }
 
+  // [hwpx-cowork] 2026-12-22 조판 작업자: 편집 화면의 문서만 켠다(비교 창·보조 인스턴스는 켜지 않는다).
+  // 문서 핸들이 바뀌는 호출을 감싸므로 문서를 만든 바로 뒤에 붙인다. 바이트로 다시 열 수 없는 문서(암호·PDF)는 붙이지 않는다.
+  private compiledEngine: WebAssembly.Module | undefined;
+
+  /** glue 는 컴파일한 모듈을 내주지 않는다 — 초기화하는 동안만 표준 함수를 거쳐 받아 둔다(작업자와 함께 쓴다). */
+  private async initKeepingModule(): Promise<unknown> {
+    const { instantiate, instantiateStreaming } = WebAssembly;
+    const keep = <T>(result: T): T => {
+      this.compiledEngine ??= (result as { module?: WebAssembly.Module }).module;
+      return result;
+    };
+    try {
+      WebAssembly.instantiate = ((...args: Parameters<typeof instantiate>) => instantiate(...args).then(keep)) as typeof instantiate;
+      if (instantiateStreaming) {
+        WebAssembly.instantiateStreaming = (...args) => instantiateStreaming.call(WebAssembly, ...args).then(keep);
+      }
+      return await init();
+    } finally {
+      WebAssembly.instantiate = instantiate;
+      if (instantiateStreaming) WebAssembly.instantiateStreaming = instantiateStreaming;
+    }
+  }
+
+  private layoutWorkerFactory: (() => LayoutWorkerPort) | null = null;
+  private readonly layoutWorkers = new WeakMap<object, LayoutWorkerClient>();
+
+  enableLayoutWorker(): void {
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    if (typeof Worker !== 'function' || (memory !== undefined && memory < 4)
+      || /Android|iPhone|iPad|iPod|Mobile/.test(navigator.userAgent)) return;
+    this.layoutWorkerFactory = () =>
+      new Worker(new URL('./layout-worker.ts', import.meta.url), { type: 'module' }) as unknown as LayoutWorkerPort;
+  }
+
+  private trackLayoutWorker(doc: HwpDocument, data: Uint8Array | null): void {
+    if (!this.layoutWorkerFactory || (data && isPdfBytes(data))) return;
+    const state = (doc as unknown as { progressiveOpenState?: () => string }).progressiveOpenState?.();
+    const progressive = !!state && JSON.parse(state).state === 'pending';
+    const opening: DocumentOpening = !data ? { method: 'createEmpty', args: [] }
+      : progressive ? { method: 'openProgressive', args: [data, 2] } : { method: 'new', args: [data] };
+    this.layoutWorkers.set(doc, new LayoutWorkerClient(
+      doc as unknown as ConstructorParameters<typeof LayoutWorkerClient>[0], opening, this.layoutWorkerFactory,
+      { module: () => this.compiledEngine }));
+  }
+
+  /** 진단용: 작업자가 넘긴 조판 수와 꺼진 까닭. */
+  layoutWorkerStats(): Record<string, unknown> | null {
+    const client = this.doc && this.layoutWorkers.get(this.doc);
+    const engine = this.doc as unknown as { layoutPackageStats?: () => string } | null;
+    return client ? { ...client.stats, ...JSON.parse(engine?.layoutPackageStats?.() ?? '{}') } : null;
+  }
+
   interactiveLayoutPending(): boolean {
     const doc = this.doc as unknown as { interactiveLayoutPending?: () => boolean } | null;
     return doc?.interactiveLayoutPending?.() ?? false;
@@ -1191,7 +1249,14 @@ export class WasmBridge {
     if (!d || typeof d.stepTypesetTail !== 'function') {
       return { ok: true, status: 'none', revision: 0, fragmentsProcessed: 0, pageCount: this.pageCount };
     }
+    // [hwpx-cowork] 2026-12-22 별도 작업자가 짜고 있으면 기다린다. 받은 조판은 이 걸음들이 확인하며 넣는다.
+    const worker = this.doc ? this.layoutWorkers.get(this.doc) : undefined;
+    const turn = worker?.poll() ?? 'self';
+    if (turn === 'wait') {
+      return { ok: true, status: 'pending', revision: 0, fragmentsProcessed: 0, pageCount: this.pageCount, retryAfterMs: 16 };
+    }
     const result = JSON.parse(d.stepTypesetTail(Math.max(0, budgetMs))) as { status: DeferredPaginationStatus; pageCount: number };
+    if (turn === 'take' && result.status !== 'pending') worker?.settled();
     return { ok: true, status: result.status, revision: 0, fragmentsProcessed: 0, pageCount: result.pageCount };
   }
 
@@ -1200,7 +1265,10 @@ export class WasmBridge {
     if (!d || typeof d.flushTypesetTail !== 'function') {
       return { ok: true, status: 'none', revision: 0, fragmentsProcessed: 0, pageCount: this.pageCount };
     }
+    const worker = this.doc ? this.layoutWorkers.get(this.doc) : undefined;
+    worker?.takeOver();
     const result = JSON.parse(d.flushTypesetTail()) as { status: DeferredPaginationStatus; pageCount: number };
+    worker?.settled();
     return { ok: true, status: result.status, revision: 0, fragmentsProcessed: 0, pageCount: result.pageCount };
   }
 
@@ -2525,7 +2593,16 @@ export class WasmBridge {
 
   getTableCellBboxes(sec: number, parentPara: number, controlIdx: number, pageHint?: number): CellBbox[] {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
-    return JSON.parse(this.doc.getTableCellBboxes(sec, parentPara, controlIdx, pageHint ?? undefined));
+    // [hwpx-cowork] 2026-12-23 쪽을 모르면 엔진이 1쪽부터 모든 쪽을 그려 보며 표를 찾는다(99쪽 문서 끝의 표에서 0.5초). 표를 품은
+    // 문단이 처음 놓인 쪽의 바로 앞쪽부터 찾는다 — 여러 쪽에 걸친 표도 첫 조각부터 모두 나온다.
+    let from = pageHint;
+    if (from === undefined) {
+      try {
+        const found = this.getPageOfPosition(sec, parentPara) as { ok?: boolean; page?: number };
+        if (found.ok && typeof found.page === 'number') from = Math.max(0, found.page - 1);
+      } catch { /* 못 찾으면 종전처럼 1쪽부터 */ }
+    }
+    return JSON.parse(this.doc.getTableCellBboxes(sec, parentPara, controlIdx, from));
   }
 
   getTableBBox(sec: number, parentPara: number, controlIdx: number): { pageIndex: number; x: number; y: number; width: number; height: number } {
@@ -4468,6 +4545,14 @@ export class WasmBridge {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return JSON.parse((this.doc as any).applyCellStyle(sec, parentPara, controlIdx, cellIdx, cellParaIdx, styleId, reset));
+  }
+
+  /** [hwpx-cowork] 2026-12-22 중첩 표 칸 문단의 스타일(경로 JSON). */
+  applyCellStyleByPath(sec: number, parentPara: number, pathJson: string, styleId: number, reset = false): { ok: boolean } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse((this.doc as unknown as {
+      applyCellStyleByPath(sec: number, para: number, path: string, styleId: number, reset: boolean): string;
+    }).applyCellStyleByPath(sec, parentPara, pathJson, styleId, reset));
   }
 
   // ─── 보기 옵션 API ──────────────────────────────────

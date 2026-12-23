@@ -2,6 +2,7 @@
 //!
 //! 본문, 표 셀, 글상자 등 중첩 컨트롤 내부 텍스트를 포함한 전체 검색.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::get_textbox_from_shape;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -629,7 +630,7 @@ impl DocumentCore {
         all_hits.reverse();
 
         let mut count = 0usize;
-        let mut affected_sections: Vec<usize> = Vec::new();
+        let mut affected_sections: Vec<(usize, usize)> = Vec::new();
         let mut affected_body_paragraphs: Vec<(usize, usize)> = Vec::new();
         // (구역, 부모 문단, 경로) — 경로의 마지막 엔트리가 곧 대상 셀 문단이다.
         let mut affected_cell_paragraphs: Vec<(usize, usize, Vec<(usize, usize, usize)>)> =
@@ -677,7 +678,7 @@ impl DocumentCore {
                     affected_cell_paragraphs.push((hit.sec, cell.parent_para, cell.path.clone()));
                 }
                 count += 1;
-                affected_sections.push(hit.sec);
+                affected_sections.push((hit.sec, cell.parent_para));
             } else if let Some(equation_index) = hit.equation_control {
                 let section = self
                     .document
@@ -698,7 +699,7 @@ impl DocumentCore {
                 };
                 replace_char_range(&mut equation.script, hit.char_offset, hit.length, new_text);
                 count += 1;
-                affected_sections.push(hit.sec);
+                affected_sections.push((hit.sec, hit.para));
             } else {
                 // 본문 문단 치환 — delete_text_native + insert_text_native는 recompose를 호출하므로
                 // 성능을 위해 직접 문단 수준 조작 후 마지막에 일괄 recompose
@@ -730,7 +731,7 @@ impl DocumentCore {
                 }
                 affected_body_paragraphs.push((hit.sec, hit.para));
                 count += 1;
-                affected_sections.push(hit.sec);
+                affected_sections.push((hit.sec, hit.para));
             }
         }
 
@@ -797,13 +798,11 @@ impl DocumentCore {
                     None,
                 );
             }
-            affected_sections.sort();
-            affected_sections.dedup();
-            for sec_idx in affected_sections {
+            for (sec_idx, first_para) in crate::document_core::layout_coordinator::first_change_per_section(affected_sections) {
                 // 편집 시 raw 스트림 무효화 (재직렬화 유도) — 캐시가 남으면 export_hwp가
                 // 원본 바이트를 그대로 반환해 치환 결과가 저장에서 유실된다 (#1385)
                 self.document.sections[sec_idx].raw_stream = None;
-                self.recompose_section(sec_idx);
+                self.recompose_changed(sec_idx, LayoutChange::From(first_para));
             }
         }
 

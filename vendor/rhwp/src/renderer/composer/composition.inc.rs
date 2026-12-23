@@ -561,53 +561,20 @@ pub(crate) fn owned_rowbreak_tac_height(para: &Paragraph, control_index: usize) 
         .then_some(seg.line_height)
 }
 
-/// TAC 표를 소유한 줄이 실제 흐름에 남기는 양의 후행 간격.
-/// 저장 HWP5의 표 소유 줄과 현재 재조판한 단일 RowBreak 줄은
-/// 개체 프레임 뒤의 간격 절반을 물리 흐름에 남긴다.
+/// TAC 표를 소유한 줄이 실제 흐름에 남기는 후행 간격 — 저장된 줄 간격 전량(음수도 그대로).
+///
+/// [hwpx-cowork] 2026-12-22 ups093: 종전에는 저장 HWP5 의 표 소유 줄과 재조판한 단일 RowBreak 줄에 간격 절반만 남겼다. 한/글에는 그런
+/// 규칙이 없다 — 한/글 2022 줄 기록에서 글자처럼 표 하나를 품은 문단 뒤 줄은 같은 쪽이면 9,143건 모두 `줄 높이 + 줄 간격 + 문단 간격`
+/// 뒤에 있다(hwp 5,421·hwpx 3,722, 저장 줄이 없는 224건 포함). 조판과 그리기가 이 함수를 함께 쓴다. 인자는 upstream 모양을 둔다.
 pub(crate) fn tac_host_trailing_spacing(
-    para: &Paragraph,
-    control_index: usize,
+    _para: &Paragraph,
+    _control_index: usize,
     seg: &LineSeg,
-    hwpx_stored_layout: bool,
-    native_stored_layout: bool,
+    _hwpx_stored_layout: bool,
+    _native_stored_layout: bool,
     dpi: f64,
 ) -> f64 {
-    let spacing = crate::renderer::hwpunit_to_px(seg.line_spacing, dpi);
-    // 압축 간격은 글자 높이에 대한 전진 감소량이다. 양수 저장 간격의
-    // 절반 분배 규칙을 적용하거나 0으로 올리면 다음 문단이 내려간다.
-    if spacing <= 0.0 {
-        return spacing;
-    }
-    let current_owned_row = hwpx_stored_layout
-        && para.line_segs.len() == 1
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-        && owned_rowbreak_tac_height(para, control_index).is_some();
-    // 같은 문단의 뒤 글줄이 표 줄의 전체 간격 끝에서 시작하면 그 간격을
-    // 줄 흐름과 표 배치에 모두 보존한다. 문단 경계의 별도 계약은 유지한다.
-    let stored_successor_owns_full_gap = native_stored_layout
-        && !para.stored_text_partition_is_dirty()
-        && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-        && para.line_segs.windows(2).any(|pair| {
-            std::ptr::eq(&pair[0], seg)
-                && pair[1].tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-                && pair[1].text_start > seg.text_start
-                && seg
-                    .vertical_pos
-                    .checked_add(seg.line_height)
-                    .and_then(|end| end.checked_add(seg.line_spacing))
-                    == Some(pair[1].vertical_pos)
-        });
-    if stored_successor_owns_full_gap {
-        spacing
-    } else if current_owned_row
-        || (native_stored_layout
-            && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            && !para.stored_text_partition_is_dirty())
-    {
-        spacing / 2.0
-    } else {
-        spacing
-    }
+    crate::renderer::hwpunit_to_px(seg.line_spacing, dpi)
 }
 
 /// 다음 문단을 현재 프레임에서 재조판하면 저장 vpos가 간격의 나머지를

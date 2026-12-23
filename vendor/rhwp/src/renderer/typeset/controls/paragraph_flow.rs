@@ -84,7 +84,12 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     } else {
         0.0
     };
-    let host_col_w = st.prepare_table_paragraph_column(para_idx, absorbed_spacing_before);
+    let anchor_line_height = para
+        .line_segs
+        .first()
+        .map_or(0.0, |line| crate::renderer::hwpunit_to_px(line.line_height.max(0), engine.dpi));
+    let host_col_w =
+        st.prepare_table_paragraph_column(para_idx, absorbed_spacing_before, anchor_line_height);
     if st.place_mixed_host_line(para_idx, para, styles, measured_tables, engine.dpi) {
         // [hwpx-cowork] 2026-11-27 개체: 앞 진입이 낸 경계를 옛 길(줄 조각 혼합 줄)이 받아 놓아도 그 까닭 한 줄.
         object_place::record_handed(st, para_idx, handed);
@@ -184,6 +189,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         object_place::record_handed(st, para_idx, handed);
         return Ok(());
     }
+    let frame_before_tac_fit = (st.pages.len(), st.current_column);
     let controls::tac_fit::TacFitPlan {
         tac_count,
         has_tac,
@@ -197,6 +203,12 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         measured_tables,
         engine.tac_flow_query(),
     );
+    // [hwpx-cowork] 2026-12-22: 글자처럼 표가 들지 않아 여기서 새 쪽(단)을 열었으면 그 쪽의 표 대기열을 이 문단보다 먼저 놓는다(단 하나 채우기 →
+    // 대기 개체 먼저 놓기 — 문단 들머리·계획 길과 같은 차례). 한/글 2022 manager-relocation-form 2쪽: 넘어온 표(문단 2) 0..54521, 문단 3 의 표 줄 54521 — 종전
+    // 문단 3 이 0 에 놓이고 넘어온 표가 그 뒤로 가 한 쪽이 늘었다.
+    if (st.pages.len(), st.current_column) != frame_before_tac_fit && st.has_queued_table_continuations() {
+        engine.drain_fill_column_entry_queue_parts(st, paragraphs_all, composed_all, styles, measured_tables);
+    }
 
     st.ensure_page_with_storage(storage)?;
     // 저장 줄 없는 글앞/글뒤 표 host(서식 머리의 제목과 작은 표)는 자기 줄과 거기 앵커된
@@ -231,6 +243,43 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
             .fold(fmt.height_for_fit, f64::max);
         if st.decoration_table_flow_height() + need > st.available_height()
             && need <= st.base_available_height()
+        {
+            st.advance_column_or_new_page_with_storage(storage)?;
+        }
+    }
+    // [hwpx-cowork] 2026-12-22 (rhwp 0.9.3 95a9ee46a6 #10239 와 같은 규칙): 직전 문단보다 되감긴 저장 vpos 는 새 쪽의 원점이다. 행이 하나라 나눌
+    // 자리가 없는 표가 남은 자리에 들지 않으면 이 쪽 끝에 넘쳐 그리지 않고 문단째 다음 쪽에서 시작한다. 한/글 2022 issue10239 문단 37(앞
+    // 문단 5131 → 200, 표 66212): 4쪽 맨 위, 종전 3쪽 68329 에서 시작해 용지 밖으로 768px 넘침.
+    // 칸 안에서 나뉜 표도 앞 문단보다 되감긴다 — 다음 문단의 저장 자리가 '쪽 위끝 + 표 바깥 높이'로 닫힐 때만 표가 새 쪽에 통째로 놓였다는
+    // 증언이다(issue10239: 66494 = 66212 + 282. 나뉜 issue6718 문단 43·issue7198 문단 5 는 닫히지 않는다).
+    if let [crate::model::control::Control::Table(table)] = para.controls.as_slice() {
+        if st.table_control_page().has_items
+            && st.col_count == 1
+            && table.row_count == 1
+            && !crate::renderer::float_placement::para_has_real_text(para)
+            && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+            && !crate::renderer::para_has_no_stored_line_segs(para)
+            && para_idx.checked_sub(1).and_then(|index| paragraphs_all.get(index)).is_some_and(|previous| {
+                !crate::renderer::para_has_no_stored_line_segs(previous)
+                    && crate::renderer::height_cursor::paragraph_origin_rewinds(previous, para)
+            })
+            && paragraphs_all.get(para_idx + 1).is_some_and(|next| {
+                let outer = i64::from(table.common.height)
+                    + i64::from(table.outer_margin_top)
+                    + i64::from(table.outer_margin_bottom);
+                !crate::renderer::para_has_no_stored_line_segs(next)
+                    && next
+                        .line_segs
+                        .first()
+                        .is_some_and(|line| (i64::from(line.vertical_pos) - outer).abs() <= 2)
+            })
+            && measured_tables
+                .iter()
+                .find(|measured| measured.para_index == para_idx && measured.control_index == 0)
+                .is_some_and(|measured| {
+                    st.current_height + measured.total_height > st.available_height() + 0.5
+                        && measured.total_height <= st.base_available_height()
+                })
         {
             st.advance_column_or_new_page_with_storage(storage)?;
         }
@@ -288,7 +337,20 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         return Ok(());
     }
 
-    let (height_before, page_count_before) = st.table_paragraph_flow_position();
+    // [hwpx-cowork] 2026-12-22 ups093: 표를 품은 문단도 앞 문단의 마지막 줄 간격 뒤에서 시작한다. 앞 문단이 쪽 끝 맞춤용으로 트림해 둔 그 간격은
+    // 다음 문단의 vpos 스냅이 되돌리는데 이 길은 스냅을 거치지 않는다. 한/글 2022 줄 기록 issue9060 구역 3 문단 75(글 두 줄 + 문단 기준 표):
+    // 42380 + 1200 + 960 + 아래 500 + 위 300 = 45340, 종전 엔진 44380.
+    if crate::renderer::typeset::para_has_visible_text(para) {
+        let restored = st.pending_tail_before(para_idx);
+        if restored > 0.0 {
+            st.advance_flow_by(restored);
+            st.consume_prev_flow_trim();
+        }
+    }
+    let (mut height_before, page_count_before) = st.table_paragraph_flow_position();
+    // [hwpx-cowork] 2026-12-22 ups093: 글자처럼 표를 놓기 직전에 되돌리는 앞 문단 꼬리(`flow_table`)는 이 문단의 몫이 아니다 — 아래 높이
+    // 상한의 시작점도 되돌린 자리로 옮겨야 상한이 그 간격을 도로 되감지 않는다(issue9060 문단 595: 960HU).
+    let pending_tail = st.pending_tail_before(para_idx);
     // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — 순차 고리 진입 한 번에 까닭 한 줄(옛 `object.pf.sequential_entry` 를 까닭별 자리로 나눔 —
     // `object_place::sequential_reason`).
     let _ = object_place::sequential_reason(st, para_idx, handed);
@@ -297,6 +359,17 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     // by its height cap. A block table that already grew keeps its flow.
     let mut block_table_flow_bottom: Option<f64> = None;
     let para_start_height = height_before;
+    // 머리 표 아래에 저장된 host 줄의 글자처럼 취급한 표는 표 상자 뒤에서 시작한다. 줄 높이 상한도
+    // 문단 시작이 아니라 그 줄 위끝에서 잰다.
+    let mut inline_line_top_below_float = st
+        .current_items
+        .is_empty()
+        .then(|| {
+            crate::renderer::float_placement::stored_inline_host_line_top_below_float(
+                para, next_para,
+            )
+        })
+        .flatten();
     let mut para_float_lanes = FloatLaneSet::new();
 
     let controls::order::ControlPlacementOrder {
@@ -378,6 +451,16 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
             // — 도형 길(`place_table_host_shape_with_storage`)과 같은 표시.
             Control::Table(_) if st.has_spilled_page_tail_float(para_idx, ctrl_idx) => {}
             Control::Table(table) => {
+                if table.common.treat_as_char {
+                    if let Some(top) = inline_line_top_below_float.take() {
+                        let line_top = st.tac_height_page().vpos_col_anchor
+                            + crate::renderer::hwpunit_to_px(top, engine.dpi);
+                        if line_top > st.current_height {
+                            st.align_flow_to(line_top);
+                        }
+                        height_before = st.current_height;
+                    }
+                }
                 if controls::prepare_table_control_with_storage(
                     st,
                     para,
@@ -386,6 +469,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                     ctrl_idx,
                     order_pos,
                     next_para,
+                    paragraphs_all.get(para_idx + 1..).unwrap_or_default(),
                     measured_tables,
                     has_tac,
                     host_col_w,
@@ -393,6 +477,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                     || !engine.profile.get().hwp5_stored_pagination_layout(),
                     storage,
                 )? {
+                    let paragraph_top = (st.flow_table_page_count() == page_count_before).then_some(para_start_height);
                     controls::place_decoration_table_with_storage(
                         st,
                         para_idx,
@@ -403,6 +488,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                         paragraphs_all,
                         engine.dpi,
                         None,
+                        paragraph_top,
                         |is_column_top| {
                             engine.format_table_with_storage(
                                 para,
@@ -730,6 +816,11 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
         && !para.line_segs.is_empty()
         && st.flow_table_page_count() == page_count_before
     {
+        let restored_tail = if pending_tail > 0.0 && st.vpos_prev_flow_trim_px == 0.0 {
+            pending_tail
+        } else {
+            0.0
+        };
         controls::reconcile_tac_height(
             st,
             para_idx,
@@ -739,7 +830,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
             styles,
             measured_tables,
             tac_count,
-            height_before,
+            height_before + restored_tail,
             measured_tac_floor,
             engine.tac_flow_query(),
         );

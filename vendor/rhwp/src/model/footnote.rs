@@ -306,6 +306,7 @@ crate::storage::clone_copy!(FootnoteNumbering);
 
 /// 배치 방법
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum FootnotePlacement {
     #[default]
     /// 각 단마다 따로 배열 / 문서의 마지막

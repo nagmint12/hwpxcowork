@@ -50,6 +50,7 @@ pub struct Footer {
 
 /// 머리말/꼬리말 적용 범위
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum HeaderFooterApply {
     #[default]
     /// 양쪽 (모든 페이지)

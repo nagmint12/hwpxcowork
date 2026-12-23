@@ -59,7 +59,7 @@ test('엔진: 문단 번호·줄 나눔 설정이 역할 스타일과 다른 글
   assert.ok(kept && kept.refs.includes(r(2)) && kept.what.includes('문단 머리'), `학습은 번호 문단의 문단 모양을 남긴다(다른 꼴) — ${JSON.stringify(learned.applied.kept)}`);
   assert.equal(headingAt(doc, '가상 처리 절차').type, 'NUMBER', '학습한 예시의 그 문단은 문단 번호 그대로');
   const frame = buildFrame(doc, { roles: [{ name: '가상 표 제목' }, { name: '가상 본문' }] });
-  assert.equal(frame.version, FRAME_VERSION); assert.equal(FRAME_VERSION, 2);
+  assert.equal(frame.version, FRAME_VERSION); assert.ok(FRAME_VERSION >= 2, '판 2 부터(지금 판은 engine/agency/frame.js)');
   const ops = opsOf(frame);
   const copies = ops.filter((o) => o.op === 'insert_document');
   const covers = (ref) => copies.some((o) => { const n = (x) => Number(/p(\d+)$/.exec(x)[1]); return n(o.from) <= n(ref) && n(ref) <= n(o.to); });
@@ -86,7 +86,7 @@ test('엔진: 역할 스타일과 문단 머리가 같으면 그대로 글 넣�
   assert.equal(item?.style, '가상 번호 제목', '문단 머리가 스타일과 같으면 글 넣기(스타일이 번호를 싣는다)');
 });
 
-test('임시 서버: 저장한 틀은 판 2 · 예시 답변 되살리기에서 문단 번호가 남는다 · 판 1 로 저장된 옛 틀은 읽을 때 다시 짓는다(판 2 그대로는 저장된 ops)', { timeout: 600000 }, async () => {
+test('임시 서버: 저장한 틀은 지금 판 · 예시 답변 되살리기에서 문단 번호가 남는다 · 낮은 판으로 저장된 옛 틀은 읽을 때 다시 짓는다(지금 판은 저장된 ops)', { timeout: 600000 }, async () => {
   const { doc } = example();
   const srv = await startServer({ ai: 'mock', config: { experiments: { agencySkill: true } } });
   let m = null; let archive;
@@ -102,7 +102,7 @@ test('임시 서버: 저장한 틀은 판 2 · 예시 답변 되살리기에서 
   const zip = await JSZip.loadAsync(archive);
   const framePath = Object.keys(zip.files).find((n) => n.endsWith('agency/frame.json'));
   const frame = JSON.parse(await zip.file(framePath).async('string'));
-  assert.equal(frame.version, 2, '저장한 틀은 판 2');
+  assert.equal(frame.version, FRAME_VERSION, '저장한 틀은 지금 판');
   const copy = frame.regions[0].ops.find((o) => o.op === 'insert_document' && o.fill?.some((f) => f.with === '가상 처리 절차'));
   assert.ok(copy, `번호 문단 = 예시 문단 옮기기 — ${JSON.stringify(frame.regions[0].ops).slice(0, 800)}`);
 
@@ -123,13 +123,13 @@ test('임시 서버: 저장한 틀은 판 2 · 예시 답변 되살리기에서 
   const now = await evaluateSkillArchive(archive, { timeoutMs: 300000, pages: false });
   assert.equal(now.engine.ok, true, now.engine.error);
   assert.equal(now.replay.failed.length, 0, JSON.stringify(now.replay.failed).slice(0, 600));
-  assert.deepEqual(lostHeading(now), [], '저장한 틀(판 2)로 되살리면 문단 번호가 남는다');
+  assert.deepEqual(lostHeading(now), [], '저장한 틀(지금 판)로 되살리면 문단 번호가 남는다');
   const v1 = await evaluateSkillArchive(await tamper(1), { timeoutMs: 300000, pages: false });
   assert.equal(v1.engine.ok, true, v1.engine.error);
   assert.deepEqual(lostHeading(v1), [], '판 1 틀은 읽을 때 지금 엔진으로 다시 지어 문단 번호가 남는다');
-  const v2 = await evaluateSkillArchive(await tamper(2), { timeoutMs: 300000, pages: false });
+  const v2 = await evaluateSkillArchive(await tamper(FRAME_VERSION), { timeoutMs: 300000, pages: false });
   assert.equal(v2.engine.ok, true, v2.engine.error);
-  assert.equal(lostHeading(v2).length, 1, `판 2 틀은 저장된 ops 그대로(다시 짓지 않는다) — 글 넣기로 적힌 번호 문단은 번호를 잃는다: ${JSON.stringify(v2.regions.flatMap((g) => g.diffs)).slice(0, 600)}`);
+  assert.equal(lostHeading(v2).length, 1, `지금 판 틀은 저장된 ops 그대로(다시 짓지 않는다) — 글 넣기로 적힌 번호 문단은 번호를 잃는다: ${JSON.stringify(v2.regions.flatMap((g) => g.diffs)).slice(0, 600)}`);
 });
 
 // 읽을 때 다시 짓는 길(판 1 틀)은 저장 때와 같은 조건(asSaved — 예시 사본에 자리 정보가 없다)이어야 한다: 서버가 연 예시에는 자리 정보(agencySlots)가 실려

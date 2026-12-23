@@ -7,9 +7,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = path.resolve(import.meta.dirname, '..');
-const html = fs.readFileSync(path.join(root, 'web', 'index.html'), 'utf8');
-const folder = /cowork-[\w.-]+/.exec(html)?.[0] || 'cowork-0.6.13-7e8c9dc959bd';
-const M = await import(pathToFileURL(path.join(root, 'web', folder, 'agency-eval-model.js')).href);
+// [hwpx-cowork] 2026-12-21 웹 원본은 루트 web/ 하나다(판 폴더는 scripts/web-release.mjs 가 만드는 사본) — 시험은 원본을 읽는다.
+const M = await import(pathToFileURL(path.join(root, 'web', 'agency-eval-model.js')).href);
 const F = await import(pathToFileURL(path.join(root, 'engine', 'agency', 'fidelity.js')).href);
 
 const R = (n, verdict, extra = {}) => ({ n, name: `영역 ${n}`, verdict, ...extra });

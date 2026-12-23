@@ -1,0 +1,2 @@
+# web/ is published by content hash (scripts/web-release.mjs), so keep the bytes as committed on every platform.
+web/** -text

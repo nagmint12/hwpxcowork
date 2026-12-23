@@ -14,7 +14,7 @@ import { setAgencySkill } from '../server/agency-flag.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const admin = { name: '관리자', role: 'admin', token: 'admin-token' };
-const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능'];
+const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능', '[예시] HWPX Cowork 소개 논문'];   // 2026-12-21 셋째 더함
 
 function setup(t, examples) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-example-space-'));
@@ -29,11 +29,11 @@ function setup(t, examples) {
 }
 
 for (const [label, examples, space] of [['칸이 없으면 관리자의 개인 문서함', { seed: true }, 'private'], ["space 'public' 이면 공용 문서함 맨 위(Pages)", { seed: true, space: 'public' }, 'public']]) {
-  test(`처음 넣는 예시 둘 — ${label}`, async (t) => {
+  test(`처음 넣는 예시 셋(seed.json) — ${label}`, async (t) => {
     const s = setup(t, examples);
     const out = await seedExampleDocs({ service: s.service, config: s.config });
     assert.deepEqual(out.errors, []);
-    assert.equal(out.seeded.length, 2);
+    assert.equal(out.seeded.length, 3);
     for (const { id } of out.seeded) {
       const meta = s.service._meta(id);
       assert.ok(FIRST.includes(meta.title), meta.title);

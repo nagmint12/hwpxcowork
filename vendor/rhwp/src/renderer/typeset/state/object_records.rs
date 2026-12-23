@@ -147,6 +147,13 @@ impl TypesetState {
             {
                 shape.common()
             }
+            // [hwpx-cowork] 2026-12-22: 떠 있는 수식도 쪽 배치 목록의 기록이다(뒤 문단이 피하는 띠 — 한/글 2022 A-8fd8125a6cc0: 오프셋 2000 수식 아래
+            // 뒤 문단 11960).
+            Some(Control::Equation(equation))
+                if crate::renderer::para_has_no_stored_line_segs(para) || planned_stored =>
+            {
+                &equation.common
+            }
             _ => return 0.0,
         };
         // [hwpx-cowork] 2026-11-30 K9e — 쪽 배치 목록: 줄 짓기 계획이 놓은 자기 개체(저장 줄 없는 문단 — `own_floats`)는 계획이 이 단에서
@@ -208,6 +215,7 @@ impl TypesetState {
                 frame.picture_exclusion(picture, para, control_index, styles)
             }
             Control::Shape(shape) => frame.shape_exclusion(shape),
+            Control::Equation(equation) => frame.equation_exclusion(equation),
             _ => None,
         };
         // [hwpx-cowork] 2026-11-25 R4A: 자리차지 개체도 쪽 배치 목록의 기록이다 — 뒤 개체의 겹침 피하기 장애물이고, 자기도
@@ -227,6 +235,7 @@ impl TypesetState {
                         frame.picture_occupied(picture, para, control_index, styles)
                     }
                     Control::Shape(shape) => frame.shape_occupied(shape),
+                    Control::Equation(equation) => frame.equation_occupied(equation),
                     _ => None,
                 };
                 let Some(occupied) = occupied else {
@@ -378,12 +387,16 @@ impl TypesetState {
                 table_top: to_column(occupied.vertical.start),
                 occupied_bottom: to_column(occupied.vertical.end),
             },
-            Some(Control::Shape(shape)) => crate::renderer::float_placement::ParagraphFloatPlacement {
+            // [hwpx-cowork] 2026-12-22: 수식도 도형과 같은 떠 있는 개체다(같은 `ShapeObject` 그리기 길 — 한/글 개체 크기·자리는 개체 종류를 가르지 않는다).
+            // 종전에는 여기서 빠져 문단 끝을 개체 줄이 다시 앵커 앞으로 되돌렸다 — 한/글 2022 `A-0b4f878d7ea0`: 앵커 글 9960·다음 문단 11940,
+            // 종전 엔진은 다음 문단 5942(수식 5998..11998 위에 겹침).
+            Some(control @ (Control::Shape(_) | Control::Equation(_))) => crate::renderer::float_placement::ParagraphFloatPlacement {
                 flow: crate::renderer::float_placement::ParagraphFloatFlow::StoredPicture { next_flow_y },
                 anchor_y: to_column(occupied.vertical.start)
                     - crate::renderer::hwpunit_to_px(
                         crate::renderer::object_alignment::vertical_offset_hu(
-                            shape.common(),
+                            crate::renderer::page_placement_list::control_common(control)
+                                .expect("도형·수식은 개체 공통 속성을 가진다"),
                             styles.flow_options.extend_vert_limit,
                         ),
                         dpi,
@@ -555,6 +568,19 @@ impl TypesetState {
         self.register_page_band_zone(para_index, para, top - column.y, bottom - column.y);
     }
 
+    /// [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 쪽 기준 띠 표를 글 침범·붙들기 판정 = 0 으로 그대로 놓은 쪽을 남긴다(`band_table_place_pages`).
+    pub(in crate::renderer::typeset) fn note_band_table_place_page(&mut self, para_index: usize, page: usize) {
+        self.data.band_table_place_pages.retain(|&(pi, _)| pi != para_index);
+        self.data.band_table_place_pages.push((para_index, page));
+    }
+
+    /// [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 그대로 놓은 쪽을 꺼낸다(한 번만 — 표 항목을 낼 때).
+    pub(in crate::renderer::typeset) fn take_band_table_place_page(&mut self, para_index: usize) -> Option<usize> {
+        let page = self.data.band_table_place_pages.iter().find(|&&(pi, _)| pi == para_index).map(|&(_, page)| page);
+        self.data.band_table_place_pages.retain(|&(pi, _)| pi != para_index);
+        page
+    }
+
     ///
     /// 다음 쪽 단 처음에 첫 줄보다 먼저 같은 쪽 자리(세로 오프셋 그대로)에 놓이고, 이 쪽 글은 제자리다.
     /// 한/글 2022: floats fl-page-pic-late-anchor(쪽 위 그림 0..8000 → 다음 쪽 맨 위, 다음 쪽 흐름은 그림 아래),
@@ -568,7 +594,21 @@ impl TypesetState {
         control_index: usize,
         anchor_flow_y: f64,
     ) -> Option<(crate::renderer::float_placement::ParagraphFloatPlacement, Option<PageBandRecord>)> {
-        let judged = self.page_band_verdict(para_index, para, control_index, anchor_flow_y, None, None)?;
+        self.late_page_band_next_page_placement_with_height(para_index, para, control_index, anchor_flow_y, None)
+    }
+
+    /// [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 쪽 기준 띠 표도 같은 넘김 신호(개체만 다음 쪽) 갈래 — 띠 상자에 잰 표 높이가 든다.
+    /// 한/글 2022 실측 fl_reltb a-bottom-h20000-n25·n28(앵커 49500·55440 ≥ H − ⌊H/4⌋ = 49322)·c-top-v30000-n26(띠 30000..50000,
+    ///
+    pub(in crate::renderer::typeset) fn late_page_band_next_page_placement_with_height(
+        &self,
+        para_index: usize,
+        para: &Paragraph,
+        control_index: usize,
+        anchor_flow_y: f64,
+        table_height: Option<f64>,
+    ) -> Option<(crate::renderer::float_placement::ParagraphFloatPlacement, Option<PageBandRecord>)> {
+        let judged = self.page_band_verdict(para_index, para, control_index, anchor_flow_y, None, table_height)?;
         let PageBandRecord { top, bottom, .. } = judged.record;
         let body_height = self.data.layout.body_area.height;
         if judged.verdict != PageBandVerdict::NextPage || bottom > body_height + 0.5 {

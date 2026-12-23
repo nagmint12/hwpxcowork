@@ -605,7 +605,35 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
                 });
             // Square wrap host 의 빈 wrap guide 줄은 높이를 제외하되, 같은 줄에
             // TAC 수식/개체가 있으면 실제 콘텐츠 줄이므로 정상 advance 를 보존한다.
+            // [hwpx-cowork] 2026-12-22 ups093: 다음 저장 줄이 이 줄의 높이 + 간격 이상 내려가 있으면 안내 줄이 아니라 한/글이 쌓은 줄이다.
+            // 한/글 2022 줄 기록: 글 없는 어울림 그림·도형 문단의 폭 있는 줄 뒤 = 자연 흐름 215건, 예외는 다단 구역 서식(issue2019) 하나.
+            // 종전에는 0 으로 쳐 뒤 문단·표가 한 줄 위로 붙었다(issue8759 문단 814: 2040).
+            let stored_ladder_owns_line = (ctx.profile().hwp5_stored_pagination_layout()
+                || ctx.profile().hwpx_stored_layout())
+                && !ctx.profile().session_edited()
+                && !para.stored_text_partition_is_dirty()
+                && !para.cell_format_vpos_dirty
+                && comp.lines.len() == para.line_segs.len()
+                && para.line_segs.get(line_idx).is_some_and(|seg| {
+                    let next = para
+                        .line_segs
+                        .get(line_idx + 1)
+                        .map(|next| next.vertical_pos)
+                        // 문단 서식 기억의 열쇠는 한 줄 문단에서만 뒤 문단 좌표를 담는다.
+                        .or_else(|| ctx.next_stored_vpos().filter(|_| para.line_segs.len() == 1));
+                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && seg.segment_width > 0
+                        && seg.line_height > 0
+                        && seg.line_spacing >= 0
+                        && next.is_some_and(|next| {
+                            i64::from(next)
+                                >= i64::from(seg.vertical_pos)
+                                    + i64::from(seg.line_height)
+                                    + i64::from(seg.line_spacing)
+                        })
+                });
             if has_picture_shape_square_wrap
+                && !stored_ladder_owns_line
                 && runs_all_whitespace
                 && !line_has_tac_control
                 // 같은 문자 위치 때문에 귀속 범위가 비어도 개체 소유 줄은 안내 줄이 아니다.
@@ -721,7 +749,17 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
             // page budget이 줄어들어 이전 줄에 과적재된다. #6656은
             // HeightMeasurer의 fallback 측정 정합 범위이므로 typeset 예약 높이는
             // 종전 줄 상자를 유지한다.
-            let flow_lh = lh + extra_rows as f64 * (lh + line_spacing_px);
+            // [hwpx-cowork] 2026-12-22 ups093: 위 upstream 설명과 달리 한/글 2022 는 쪽 예약도 글자 높이로 한다
+            // (`stored_text_advance_height` 의 실측). 종전에는 상자 높이로 예약해 뒤 문단이 두 높이의 차만큼 밀렸다.
+            let flow_lh = para
+                .line_segs
+                .get(line_idx)
+                .filter(|_| comp.lines.len() == para.line_segs.len() && !ctx.endnote_flow())
+                .and_then(|seg| {
+                    crate::renderer::stored_text_advance_height(seg, lh, max_fs, ctx.dpi())
+                })
+                .unwrap_or(lh)
+                + extra_rows as f64 * (lh + line_spacing_px);
             // 글자가 없는 개체 줄은 저장 사다리에서 다음 줄과 겹칠 수 있다(통계 보고서
             // 첫 문단: 조판부호 줄과 글상자 줄이 모두 lh=3403 인데 vpos 500→600). 한글은
             // 저장 vpos 차이만큼만 전진하므로 줄 상자를 통째로 쌓으면 뒤 내용이 그만큼
@@ -837,9 +875,12 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
         if line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
             && line.line_height > 0
             && line.line_spacing >= 0
+            // [hwpx-cowork] 2026-12-22 ups093: 문단 간격(뒤 간격 + 다음 문단 앞 간격)이 더 끼거나 다음 줄이 개체 띠 아래로 밀려도
+            // 이 줄은 흐름에 실린 것이다 — 줄 전진 이상이면 증거로 받는다. 한/글 2022 줄 기록 issue8759 문단 814(쪽 기준 어울림
+            // 그림 host): 줄 34204 + 1200 + 840 + 300 + 300 = 다음 줄 36844(종전 줄 2040 이 흐름에서 빠짐).
             && ctx.next_stored_vpos().is_some_and(|next| {
                 i64::from(next)
-                    == i64::from(line.vertical_pos)
+                    >= i64::from(line.vertical_pos)
                         + i64::from(line.line_height)
                         + i64::from(line.line_spacing)
             }));

@@ -11,8 +11,8 @@
 | 플랫폼 | 받기 |
 |---|---|
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
-| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[최신 ZIP `HwpxCowork-macOS-<판>-<날짜>.zip`](https://github.com/nagmint12/hwpxcowork/releases/latest)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
-| Android 휴대폰(64비트 ARM) | **[최신 APK `HwpxCowork-Android-<판>-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/latest)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
+| Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.8.10 ZIP `HwpxCowork-macOS-0.8.10-20261221.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
+| Android 휴대폰(64비트 ARM) | **[0.8.10 APK `HwpxCowork-Android-0.8.10-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
 | 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장, PDF를 HWPX로 바꾸기 |
 
 ### (1) Windows 설치
@@ -32,7 +32,7 @@
 >
 > 회사·학교에서 관리하는 PC는 이 설정을 바꿀 수 없을 수 있습니다. 그때는 웹에서 열어 쓰세요.
 
-0.7.2부터는 앱이 GitHub 릴리스에서 바뀐 파일만 받아 업데이트합니다. 켤 때 조용히 받아 두고 알림으로 알려 드리며, 다음에 켤 때 적용됩니다(**도움말 → 업데이트 확인…**). 앱 본체가 바뀐 판과 0.7.1 이전 판에서는 새 설치 파일을 다시 실행합니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
+0.7.2부터는 앱이 GitHub 릴리스에서 바뀐 파일만 받아 업데이트합니다. 켤 때 조용히 받아 두고 알림으로 알려 드리며, 다음에 켤 때 적용됩니다(**도움말 → 업데이트 확인…**). 앱 본체가 바뀐 판과 0.7.1 이전 판에서는 새 설치 파일을 다시 실행합니다. **0.9.0은 앱 본체가 바뀐 판이라 설치 파일로 업데이트합니다.** 쓰던 앱을 지우지 않고 실행하면 문서와 설정이 남습니다. 지울 때는 **설정 → 앱 → Hwpx Cowork → 제거**를 누릅니다.
 
 ### (2) Mac 설치(시험판)
 
@@ -55,8 +55,11 @@
 AI에게 요청하고 받은 제안을 [**반영**]하여 바로 본문에 적용 가능합니다. 
 이는 내 구독 AI로 검토가 가능하며 AI에게 맡기면 제안과 메모가 돌아오고, 반영과 거절은 사람이 정합니다. Codex(ChatGPT 구독)나 Claude Code(Claude 구독)를 연결하므로 API 키나 별도 요금이 필요 없습니다.
 
+AI는 파일마다 앞 대화를 이어 가고, 만든 코드와 자료를 내 PC의 작업 폴더에 남깁니다. 모르는 내용을 첨부에서만 찾을지, 웹에서 찾을지, 비워 둘지도 요청할 때 고릅니다. 비워 둔 자리는 `[[시행일]]`처럼 표시하고 목록으로 모아 보여 줍니다.
+
 ### (2) 한/글 편집 경험 향상 
 
+Windows에서는 탐색기에서 HWPX·HWP를 두 번 눌러 앱으로 엽니다. HWPX는 고친 내용을 그 파일에 저장하고, HWP는 원본을 두고 같은 폴더에 HWPX로 저장합니다.
 글자 서식·표·그림·캡션을 한/글과 컨트롤+C,V로 주고받습니다. 지원 범위는 복사 방향과 환경에 따라 다릅니다.
 줄·쪽 나눔과 표·그림 배치를 한/글에 맞추고, 긴 문서의 편집 지연을 줄였습니다.
 
@@ -67,7 +70,6 @@ HWPX와 함께 DOCX·PPTX·XLSX·PDF·Markdown·HTML을 탭으로 열어 편집�
 ### (4) 함께 쓰기
 
 PC를 공동 작업 서버로 열고 참여자를 추가합니다. 참여자는 각자의 토큰과 구독 AI로 참여합니다. 구독 AI는 서버에 공유되지 않고 각자 MCP로 접속하여 본인의 요청만 해결합니다. 
-
 
 ## 3. AI 연결
 
@@ -94,7 +96,7 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 
 | 쓰는 방식 | 문서가 저장되는 곳 | 기기 밖으로 나가는지 |
 |---|---|---|
-| Windows 앱 — 혼자 쓰기 | 내 PC(`%APPDATA%\Hwpx Cowork` 폴더, PC 폴더를 연결했다면 그 폴더) | 나가지 않음 |
+| Windows 앱 — 혼자 쓰기 | 내 PC(`%APPDATA%\Hwpx Cowork` 폴더, 두 번 눌러 연 파일은 그 파일, PC 폴더를 연결했다면 그 폴더) | 나가지 않음 |
 | Android 앱 | 내 휴대폰(앱 저장 공간, 연결한 휴대폰 문서 폴더) | 나가지 않음 |
 | 웹 브라우저(설치 없음) | 지금 쓰는 브라우저 안의 저장 공간(IndexedDB) | 나가지 않음 — 연 파일을 웹사이트로 올리지 않음 |
 | 여러 사람과 함께 쓰기 | 공동 작업 서버로 정한 PC | 내 기기에서 **그 서버로만** 전송 |

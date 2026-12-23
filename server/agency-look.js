@@ -1,9 +1,12 @@
 // [hwpx-cowork] 2026-12-04 직접 낸 꼴과 첨부에서 읽은 꼴을 같은 계약으로 검사한다.
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import JSZip from 'jszip';
 import { GradientSchema } from './table-schema.js';
 import { CharFormatSchema, ParagraphFormatSchema } from './format-schema.js';
 import { openSkillArchive } from './skill-archive.js';
 import { validateImage } from './image-integrity.js';
+import { fontSpaceHabits } from '../engine/formatting.js';
 
 const invalid = (message) => Object.assign(new Error(message), { code: 'SKILL_RESOURCE' });
 // [hwpx-cowork] 2026-12-13 wmf·emf 도 — 예시 문서가 그대로 담은 메타파일 그림을 skill 묶음에 그대로 싣는다(실험 agency5 e5-cx-2, server/image-integrity.js validateImage metafile)
@@ -17,6 +20,31 @@ export function namedSkeleton(skeletons, name) {
 }
 
 // [hwpx-cowork] 2026-12-04 SKILL.md와 같은 루트의 자료만 읽는다. 같은 그림을 여러 칸·제안이 쓰면 한 번만 푼다.
+const lookCells = (look) => [...(look?.cells || []), ...[...(look?.header || []), look?.body, look?.total, ...(look?.band?.rows || [])].map((r) => r?.cells || [])].flat().filter(Boolean);
+/**
+ * [hwpx-cowork] 2026-12-22 예전에 배운 표 꼴에는 '글꼴에 어울리는 빈칸'(char.fontSpace) 값이 없다 — 묶음의 예시 문서가 그 글꼴에 쓰는 값으로 채운다(묶음은 고쳐 쓰지 않는다).
+ * 예시에서 값이 갈리는 글꼴·예시를 읽지 못하는 묶음은 비워 둔다(엔진이 문서의 같은 글꼴 값을 따른다 — engine/formatting.js charVariant). tables = manifest.tables(표마다 몇째 예시인지)
+ */
+const HABITS = new Map();   // 묶음 열쇠|예시 경로 → 글꼴마다 값(작은 표) — 같은 묶음을 edit 마다 다시 풀지 않게(큰 예시는 0.1초)
+export async function fillLookFontSpace(archive, looks, tables = [], keyOf = null) {
+  const habits = new Map(); let key = null;
+  for (const [name, look] of Object.entries(looks || {})) {
+    const todo = lookCells(look).filter((c) => c.char?.font && c.char.fontSpace == null);
+    if (!todo.length) continue;
+    const n = Number(tables.find((t) => t?.name === name)?.example) || 1; const path = n > 1 ? `agency/example-${n}.hwpx` : 'agency/example.hwpx';
+    if (!habits.has(path) && keyOf) key ??= keyOf();
+    if (!habits.has(path) && key && HABITS.has(`${key}|${path}`)) habits.set(path, HABITS.get(`${key}|${path}`));
+    if (!habits.has(path)) {
+      let map = null;
+      try { if (archive.resources.some((r) => r.path === path)) map = fontSpaceHabits(await (await JSZip.loadAsync((await archive.read(path)).bytes)).file('Contents/header.xml').async('string')); } catch { map = null; }
+      habits.set(path, map);
+      if (key) { HABITS.set(`${key}|${path}`, map); if (HABITS.size > 64) HABITS.delete(HABITS.keys().next().value); }
+    }
+    for (const c of todo) { const v = habits.get(path)?.get(c.char.font); if (v !== undefined) c.char.fontSpace = v; }
+  }
+  return looks;
+}
+
 export async function agencyBundle(entry, bytes) {
   if (!/\.skill$/i.test(entry.name) || bytes.length > 16 * 1048576) throw invalid('16MB 이하의 .skill 첨부를 선택하세요');
   const archive = await openSkillArchive(bytes, { bounded: true });
@@ -30,6 +58,7 @@ export async function agencyBundle(entry, bytes) {
   };
   const looks = await json('agency/looks.json');
   const manifest = await json('agency/manifest.json');
+  await fillLookFontSpace(archive, looks, Array.isArray(manifest.tables) ? manifest.tables : [], () => createHash('sha256').update(bytes).digest('hex'));
   const cache = new Map();
   const images = Array.isArray(manifest.images) ? manifest.images : [];
   const byName = new Map();
@@ -88,7 +117,7 @@ const PlaceSchema = z.object({
 const CellLookSchema = z.object({
   lines: z.object({ left: lineV.optional(), right: lineV.optional(), top: lineV.optional(), bottom: lineV.optional() }).strict().optional(),
   fill: fillV.optional(), valign: z.enum(['TOP', 'CENTER', 'BOTTOM']).optional(), height_mm: z.number().min(0).max(300).optional(), style: z.string().max(60).optional(),
-  char: CharFormatSchema.optional(), paragraph: ParagraphFormatSchema.optional(),
+  char: CharFormatSchema.extend({ fontSpace: z.boolean().nullish() }).strict().optional(), paragraph: ParagraphFormatSchema.optional(),   // fontSpace = 글꼴에 어울리는 빈칸(2026-12-22)
   // [hwpx-cowork] 2026-12-04 칸 안 여백(mm — 칸 자기 여백 hp:cellMargin)
   padding_mm: marginV.optional(),
   // [hwpx-cowork] 2026-12-04 crop = 그림 파일의 보이는 부분(비율 0~1 — 한/글 자르기), para = 칸 안 몇째 문단(같은 문단의 그림은 나란히)

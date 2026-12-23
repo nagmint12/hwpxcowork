@@ -655,14 +655,14 @@ function builder(xml, index, tokens, idxBase, bodyBase) {
 
 const CHUNK = 4096;
 /** 두 글의 같은 앞부분 길이(4K 덩어리로 견준 뒤 한 글자씩) */
-function commonPrefix(a, b) {
+export function commonPrefix(a, b) {
   const n = Math.min(a.length, b.length); let i = 0;
   while (i + CHUNK <= n && a.substring(i, i + CHUNK) === b.substring(i, i + CHUNK)) i += CHUNK;
   while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
   return i;
 }
 /** 두 글의 같은 뒷부분 길이(max 이하 — 앞부분과 겹치지 않게) */
-function commonSuffix(a, b, max) {
+export function commonSuffix(a, b, max) {
   const na = a.length, nb = b.length; let k = 0;
   while (k + CHUNK <= max && a.substring(na - k - CHUNK, na - k) === b.substring(nb - k - CHUNK, nb - k)) k += CHUNK;
   while (k < max && a.charCodeAt(na - 1 - k) === b.charCodeAt(nb - 1 - k)) k++;

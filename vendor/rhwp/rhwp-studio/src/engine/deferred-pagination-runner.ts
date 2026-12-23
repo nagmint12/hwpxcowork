@@ -100,7 +100,8 @@ export class DeferredPaginationRunner {
     if (generation !== this.generation) return;
     if (result.status === 'pending') {
       this.state = 'stepping';
-      const delayMs = isBegin ? 0 : this.postFirstStepDelayMs;
+      // [hwpx-cowork] 별도 작업자를 기다리는 동안은 빈 걸음을 되풀이하지 않는다.
+      const delayMs = Math.max(isBegin ? 0 : this.postFirstStepDelayMs, result.retryAfterMs ?? 0);
       if (!isBegin) this.postFirstStepDelayMs = 0;
       this.scheduleNextStep(generation, delayMs);
       return;

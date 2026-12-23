@@ -38,6 +38,13 @@ const encode = value => Buffer.isBuffer(value) || value instanceof Uint8Array ? 
 const writeFailure = (cause, directory) => cause?.code === 'AI_DEBUG_WRITE_FAILED' ? cause
   : Object.assign(new Error('AI 원문 진단 기록을 저장하지 못해 처리를 중단했습니다. 저장 폴더·권한·디스크 공간을 확인하세요.', { cause }), { code: 'AI_DEBUG_WRITE_FAILED', debugDirectory: directory });
 
+// [hwpx-cowork] 2026-12-22 쓰기는 곧바로(실패하면 던진다 — 기록 없이 처리하지 않는 계약 그대로), 디스크 동기화(fsync)는 뒤에서.
+// MCP 호출 하나에 기록이 예닐곱 개라 동기 fsync 가 메인 이벤트 루프를 한 번에 57ms 까지 막았다(실측). 프로세스가 죽어도 쓴 글은 남고, 정전 때만 마지막 순간의 진단 기록이 빠질 수 있다(문서 저장은 예전대로 동기 fsync)
+function writeDurable(fd, data) {
+  try { fs.writeFileSync(fd, data); } catch (e) { fs.closeSync(fd); throw e; }
+  fs.fsync(fd, () => fs.close(fd, () => {}));
+}
+
 export function createAiDebug({ directory = aiDebugDirectory(), context = {}, state } = {}) {
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${crypto.randomUUID()}`;
   const folder = path.join(path.resolve(directory), part(context.docId), `r${part(context.requestId)}-a${part(context.attempt)}`, runId);
@@ -52,14 +59,14 @@ export function createAiDebug({ directory = aiDebugDirectory(), context = {}, st
         const bytes = encode(payload);
         // wx + 실행 UUID: 같은 요청의 재시도·여러 프로세스가 이전 실패 증거를 덮어쓰지 않는다.
         const fd = fs.openSync(path.join(folder, file), 'wx', 0o600);
-        try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+        writeDurable(fd, bytes);
         let snapshot;
         try { snapshot = state?.(); } catch (e) { snapshot = { unavailable: debugError(e) }; }
         const event = { at: new Date().toISOString(), runId, sequence: n, kind, context, file, bytes: bytes.length,
           sha256: crypto.createHash('sha256').update(bytes).digest('hex'), ...(n === 1 ? { implementation, node: process.version } : {}),
           ...details, ...(snapshot === undefined ? {} : { state: snapshot }) };
         const journal = fs.openSync(path.join(folder, 'events.jsonl'), 'a', 0o600);
-        try { fs.writeFileSync(journal, JSON.stringify(jsonValue(event)) + '\n'); fs.fsyncSync(journal); } finally { fs.closeSync(journal); }
+        writeDurable(journal, JSON.stringify(jsonValue(event)) + '\n');
         return { runId, directory: folder, file, bytes: bytes.length, sha256: event.sha256 };
       } catch (cause) {
         throw writeFailure(cause, folder);
@@ -108,7 +115,8 @@ export async function debugHttpResponse(response, details = {}) {
 export function debugServiceState(service, args = {}) {
   const docId = args.doc_id ?? args.docId;
   if (!docId || !service?._meta) return null;
-  const meta = service._meta(docId), rid = args.request_id ?? args.requestId;
+  // [hwpx-cowork] 2026-12-22 읽기만 — 공유 사본(기록마다 meta.json 수 MB 를 다시 해석하지 않는다)
+  const meta = typeof service._metaView === 'function' ? service._metaView(docId) : service._meta(docId), rid = args.request_id ?? args.requestId;
   const r = meta.requests?.find(item => item.rid === rid);
   const cached = service.store?.cache?.get(docId);
   const refs = [...new Set([args.ref, args.after_ref, args.afterRef, ...(args.refs || []), ...(args.proposals || []).map(p => p.ref),

@@ -84,6 +84,62 @@ export function planBodyAnchored(oldEntries, newEntries) {
   };
 }
 
+/**
+ * [hwpx-cowork] 2026-12-23 정렬 결과를 '이 글은 새로 넣은 문단'·'이 글은 그 문단을 바꾼 것'이라는 사실(hints)로 바로잡는다.
+ * 글의 비슷함만으로는 [옛 문단] ↔ [새로 넣은 글, 통째로 바꾼 글]의 짝을 가릴 수 없어(둘 다 안 비슷하면 앞쪽) 넣은 글이 '바꿈', 바꾼 글이 '넣기'로
+ * 뒤바뀌었다 — '내 수정본에 반영'한 두 제안이 변경 요청 반영 뒤에도 대기로 남아 다시 반영하면 글이 두 번 들어갔다.
+ * 바뀐 덩어리마다: ① 옛 글·바꾼 글이 모두 맞는 짝을 먼저 못 박고(차례를 지키는 것만) ② 그 사이에서는 새로 넣은 글을 뺀 나머지로 짝짓는다
+ * (빼면 옛 문단이 짝을 잃는 틈은 그대로 — 넣기·바꿈이 문단 지우기로 바뀌지 않게). 맞는 글이 없으면 받은 정렬 그대로 돌려준다.
+ * @param {{ pairs: Array<[number, number]>, plan: Array<{ at: number, ops: PlanOp[] }> }} result planBody 의 결과
+ * @param {{ inserted?: string[], replaced?: Array<{ from: string, to: string }> }} hints
+ */
+export function planWithHints(result, oldEntries, newEntries, { inserted = [], replaced = [] } = {}) {
+  if (!inserted.length && !replaced.length) return result;
+  const olds = Array.from(oldEntries || []).map(normEntry); const news = Array.from(newEntries || []).map(normEntry);
+  const trim = (t) => toText(t).trim();
+  const left = new Map(); for (const t of inserted) if (trim(t)) left.set(trim(t), (left.get(trim(t)) || 0) + 1);
+  const swaps = replaced.filter((r) => trim(r.to) && r.from !== r.to);
+  let changed = false;
+  const plan = result.plan.map((step) => {
+    const is = step.ops.filter((o) => o.op !== 'ins').map((o) => o.i); const js = step.ops.filter((o) => o.op !== 'del').map((o) => o.j);
+    if (!is.length || js.length < 2) return step;
+    // ① 못 박을 짝
+    const pins = []; const used = new Set(); let from = 0;
+    for (const i of is) {
+      const k = swaps.findIndex((s, n) => !used.has(n) && s.from === olds[i].text && js.slice(from).some((j) => news[j].text === s.to && compatible(olds[i], news[j])));
+      if (k < 0) continue;
+      const at = js.findIndex((j, n) => n >= from && news[j].text === swaps[k].to && compatible(olds[i], news[j]));
+      used.add(k); pins.push([i, js[at]]); from = at + 1;
+    }
+    // ② 새로 넣은 글(못 박은 문단 빼고)
+    const pinned = new Set(pins.map((p) => p[1])); const fresh = new Set();
+    for (const j of js) { const t = trim(news[j].text); if (!pinned.has(j) && left.get(t) > 0) { left.set(t, left.get(t) - 1); fresh.add(j); } }
+    if (!pins.length && !fresh.size) return step;
+    const matched = [];
+    const gap = (I, J) => {
+      const rest = J.filter((j) => !fresh.has(j)); const use = rest.length >= I.length ? rest : J;
+      if (!I.length || !use.length) return;
+      for (const o of alignEntries(I.map((i) => olds[i]), use.map((j) => news[j]))) if (o.op === 'pair') matched.push([I[o.i], use[o.j]]);
+    };
+    let pi = -1; let pj = -1;
+    for (const [i, j] of [...pins, [Infinity, Infinity]]) {
+      gap(is.filter((x) => x > pi && x < i), js.filter((x) => x > pj && x < j));
+      if (i !== Infinity) matched.push([i, j]);
+      pi = i; pj = j;
+    }
+    const now = step.ops.filter((o) => o.op === 'pair').map((o) => `${o.i}:${o.j}`).join();
+    if (matched.length < step.ops.filter((o) => o.op === 'pair').length || matched.map((p) => p.join(':')).join() === now) return step;
+    changed = true;
+    const base = [is[0], js[0]];
+    return { at: step.at, ops: opsFromMatches(matched.map(([i, j]) => [i - base[0], j - base[1]]), is.length, js.length)
+      .map((o) => (o.op === 'pair' ? { op: 'pair', i: o.i + base[0], j: o.j + base[1] } : o.op === 'del' ? { op: 'del', i: o.i + base[0] } : { op: 'ins', j: o.j + base[1] })) };
+  });
+  if (!changed) return result;
+  const inPlan = new Set(result.plan.flatMap((s) => s.ops.filter((o) => o.op === 'pair').map((o) => o.i)));
+  const pairs = [...result.pairs.filter(([i]) => !inPlan.has(i)), ...plan.flatMap((s) => s.ops.filter((o) => o.op === 'pair').map((o) => [o.i, o.j]))].sort((a, b) => a[0] - b[0]);
+  return { pairs, plan };
+}
+
 function planBodyFree(olds, news) {
   const rich = olds.some(isObj) || news.some(isObj);
   const A = rich ? olds.map(normEntry) : olds.map(toText);

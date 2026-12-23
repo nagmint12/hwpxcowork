@@ -1,5 +1,6 @@
 //! 수식 native 명령 (object_ops 분할, #1904).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -131,7 +132,7 @@ impl DocumentCore {
         }
         section.raw_stream = None;
         self.reflow_paragraph(section_idx, parent_para_idx);
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
@@ -435,7 +436,7 @@ impl DocumentCore {
         // 재조판
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         Ok(crate::document_core::helpers::json_ok())
@@ -502,7 +503,7 @@ impl DocumentCore {
 
         Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -592,7 +593,7 @@ impl DocumentCore {
             hwp3_layout,
         );
 
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
@@ -752,7 +753,7 @@ impl DocumentCore {
         self.recalculate_cell_paragraph_vpos_by_path(section_idx, parent_para_idx, path, inner, None);
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::PictureInserted {
@@ -844,7 +845,7 @@ impl DocumentCore {
         }
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
         Ok(crate::document_core::helpers::json_ok())
     }

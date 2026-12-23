@@ -11,6 +11,7 @@
 //! Hancom writes the control record with `%unk` and the opening field character
 //! with `%%me`; the serializer keeps that split for every memo field.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use std::collections::{HashMap, HashSet};
 
 use crate::document_core::helpers::json_escape;
@@ -1395,7 +1396,7 @@ impl DocumentCore {
         if let Some(section) = self.document.sections.get_mut(section_idx) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
@@ -1483,12 +1484,12 @@ impl DocumentCore {
                 None,
             );
             self.mark_cell_control_dirty(location.section_index, location.para_index, path[0].0);
-            self.recompose_section(location.section_index);
+            self.recompose_changed(location.section_index, LayoutChange::Paragraph(location.para_index));
         }
         if let Some(section) = self.document.sections.get_mut(location.section_index) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(location.section_index);
+        self.mark_section_dirty_from(location.section_index, location.para_index);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(r#"{"ok":true}"#.to_string())
@@ -1571,7 +1572,7 @@ impl DocumentCore {
                 self.dpi,
                 hwp3_layout,
             );
-            self.recompose_section(location.section_index);
+            self.recompose_changed(location.section_index, LayoutChange::From(location.para_index));
         } else {
             let path = Self::flat_path(&location);
             let inner_para = path.last().map(|entry| entry.2).unwrap_or(0);
@@ -1589,12 +1590,12 @@ impl DocumentCore {
                 None,
             );
             self.mark_cell_control_dirty(location.section_index, location.para_index, path[0].0);
-            self.recompose_section(location.section_index);
+            self.recompose_changed(location.section_index, LayoutChange::Paragraph(location.para_index));
         }
         if let Some(section) = self.document.sections.get_mut(location.section_index) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(location.section_index);
+        self.mark_section_dirty_from(location.section_index, location.para_index);
         self.paginate();
         self.invalidate_page_tree_cache();
         Ok(r#"{"ok":true}"#.to_string())

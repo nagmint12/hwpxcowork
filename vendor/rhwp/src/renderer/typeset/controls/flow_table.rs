@@ -123,6 +123,17 @@ pub(in crate::renderer::typeset) fn place(
         }
         // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — object.table.sequential_tac
         st.trace_fallback(para_idx, "object.table.sequential_tac");
+        // [hwpx-cowork] 2026-12-22 ups093 #20: 앞 통 문단이 쪽 끝 맞춤용으로 트림해 둔 꼬리(마지막 줄 간격)는 다음 문단 시작의
+        // vpos 스냅이 되돌리는데, 글자처럼 취급한 표 문단은 그 스냅을 거치지 않아 표와 뒤 글이 모두 그 간격만큼 위로 갔다.
+        // 계획 길(`object_place`)과 같은 몫을 표를 놓기 전에 되돌린다. 한/글 2022 실측(hwp3-sample16 문단 142 → 표 문단 143):
+        // 12328 + 1300 + 652 = 14280, 종전 엔진 13628.
+        if is_first_placed {
+            let restored = st.pending_tail_before(para_idx);
+            if restored > 0.0 {
+                st.advance_flow_by(restored);
+                st.consume_prev_flow_trim();
+            }
+        }
         engine.typeset_tac_table(
             st,
             para_idx,
@@ -164,6 +175,14 @@ pub(in crate::renderer::typeset) fn place(
         let pages_before_block_table = st.flow_table_page_count();
         // [hwpx-cowork] 2026-11-27: 옛 경로 넘김 기록 — table.table.block_entry
         st.trace_fallback(para_idx, "table.table.block_entry");
+        // [hwpx-cowork] 2026-12-22: 같은 문단의 글자처럼 표 줄을 이미 놓았고 이 표의 문단 기준 오프셋이 그 줄의 상자 아래면 줄 간격까지 지나지 않고
+        // 제 오프셋에서 시작한다(`empty_float` 의 같은 규칙). 한/글 2022 issue6900 문단 30: 표 줄 0..3396(간격 1120), 뒤 표 오프셋 3974 → 3974
+        // (종전 4516 이라 마지막 문단이 다음 쪽으로 넘쳤다).
+        if let Some(origin) = crate::renderer::float_placement::float_origin_below_own_table_line(
+            para, ctrl_idx, para_start_height, st.current_height, engine.dpi,
+        ) {
+            st.align_flow_to(origin);
+        }
         // [hwpx-cowork] 2026-11-28 구조 정리 K8: 표 조각 들머리 `table_piece`(K5n)로 — 안에서 같은
         // `typeset_block_table` 을 같은 값으로 부른다(결과 그대로). 개체 나뉘는 표 결정은 받을 자리에 그대로 넘긴다(1단계에서는 읽지 않음).
         let _ = crate::renderer::typeset::table::piece::table_piece(
@@ -191,7 +210,17 @@ pub(in crate::renderer::typeset) fn place(
         let deferred_query =
             super::deferred::CoanchoredTableQuery::new(para, fmt, engine.tac_flow_query());
         let (page_count, current_items) = st.coanchored_table_page();
-        if deferred_query.should_defer_remaining_coanchored_rowbreak_tables(
+        // [hwpx-cowork] 2026-12-22 ups093: 뒤에 글자처럼 표(이 문단의 글줄)가 남아 있으면 미루지 않는다 — 글줄이 아직 놓이지 않은 문단을 다음
+        // 문단이 앞설 수 없고, 대기열은 떨어진 표만 담아 글자처럼 표가 통째로 사라졌다. 한/글 2022 실측(표가 여러 쪽에 걸친
+        // 여러 표 문단 39건): 글자처럼 개체가 있으면 다음 문단은 언제나 그 글줄 쪽 뒤다(농업계고 보고서 문단 2133: 표 274·276쪽,
+        // 글자처럼 표 278쪽, 다음 문단 279쪽).
+        let host_line_remains = ctrl_order.iter().skip(order_pos + 1).any(|&index| {
+            matches!(para.controls.get(index), Some(crate::model::control::Control::Table(next))
+                if engine.is_effective_tac_table(para, next, fmt))
+        });
+        // [hwpx-cowork] 2026-12-22 ups093: 한 단 문서는 뒤 표를 하나씩 이 길로 놓는다 — 이 쪽에 들지 않으면 준비 단계가 다음 쪽 대기열로
+        // 보낸다(`prepare.rs` queue_whole_table). 이 묶음 대기열은 다음 표 문단을 만나면 비워져 뒤 문단이 앞 쪽을 채우지 못했다.
+        if st.col_count != 1 && !host_line_remains && deferred_query.should_defer_remaining_coanchored_rowbreak_tables(
             table,
             page_count,
             current_items,

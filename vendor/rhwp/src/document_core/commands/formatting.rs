@@ -1,5 +1,6 @@
 //! 글자모양/문단모양 조회·적용 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
     border_line_type_to_u8_val, build_tab_def_from_json, color_ref_to_css, fill_json_values,
     json_has_border_keys, json_has_tab_keys, parse_char_shape_mods, parse_json_i16_array,
@@ -343,7 +344,7 @@ impl DocumentCore {
         // 기존 rebuild_section과 같은 순서로 파생 상태를 갱신하되 배치는 존중한다.
         self.rebuild_resolved_styles();
         self.flush_cell_format_vpos();
-        self.recompose_section(sec_idx);
+        self.recompose_changed(sec_idx, LayoutChange::Section);
         self.paginate_if_needed();
         Ok(())
     }
@@ -1333,7 +1334,7 @@ impl DocumentCore {
         }
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_paragraph_deferred_in_batch(sec_idx, para_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -1410,7 +1411,7 @@ impl DocumentCore {
         );
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_paragraph_deferred_in_batch(sec_idx, para_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(para_idx), false);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -1418,45 +1419,6 @@ impl DocumentCore {
             end: end_offset,
         });
         Ok("{\"ok\":true}".to_string())
-    }
-
-    /// 서식 뮤테이터의 파생 재계산 꼬리 — 배치 여부에 따라 재구성·재페이지네이션을
-    /// 지연하거나 즉시 전체 rebuild 로 마친다.
-    ///
-    /// 배치 중(`begin_batch`~`end_batch`)에는 재구성·재페이지네이션을 `end_batch_native`
-    /// 의 paginate() 1회로 미루고 구역만 dirty 로 표시한다 — 셀 텍스트 편집의 지연
-    /// 계약(#2424)과 같은 모양이다. 셀 문단은 composed 에 없으므로 재구성 없이 flush
-    /// 시점 재처리로 충분하다(본문 문단은 `rebuild_paragraph_deferred_in_batch`).
-    /// 새 서식 id 가 doc_info 에 추가됐을 수 있으므로 스타일 해석만 즉시 갱신한다
-    /// (O(스타일 수) — 재조판 비용과 무관).
-    /// 배치 밖에서는 종전대로 전체 rebuild 이다(#4118).
-    ///
-    /// 패스스루(raw_stream) 무효화는 #2724 가드가 뮤테이터 본문의 직접 토큰을 요구하므로
-    /// 호출자가 하고, 이 헬퍼는 파생 상태 정리만 소유한다.
-    pub(crate) fn rebuild_section_deferred_in_batch(&mut self, sec_idx: usize) {
-        if self.batch_mode {
-            self.rebuild_resolved_styles();
-            self.styles.supplemental_metrics = self
-                .canvas_metrics
-                .as_ref()
-                .and_then(super::super::canvas_metrics::CanvasMetricSession::active_snapshot);
-            self.mark_section_dirty(sec_idx);
-        } else {
-            self.rebuild_section(sec_idx);
-        }
-    }
-
-    /// 본문 문단 서식 뮤테이터의 꼬리 — `rebuild_section_deferred_in_batch` 와 같되,
-    /// 배치 중에는 그 문단을 바로 다시 조합한다.
-    ///
-    /// 본문 문단은 셀과 달리 composed 에 글자 모양 런을 들고 있다. 다시 조합하지 않으면
-    /// `end_batch` 의 paginate 가 옛 런으로 재고 그린다. 배치 밖에서는 전체 rebuild 가
-    /// 구역을 다시 조합하므로 따로 할 일이 없다.
-    pub(crate) fn rebuild_paragraph_deferred_in_batch(&mut self, sec_idx: usize, para_idx: usize) {
-        self.rebuild_section_deferred_in_batch(sec_idx);
-        if self.batch_mode {
-            self.recompose_paragraph(sec_idx, para_idx);
-        }
     }
 
     /// [hwpx-cowork] 2026-11-28 칸 문단 하나의 글자 모양을 바꿔 건다(종전 `apply_char_format_in_cell_native` 의 가운데를 그대로
@@ -1585,7 +1547,7 @@ impl DocumentCore {
         }
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1664,7 +1626,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_ctrl);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1743,7 +1705,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_ctrl);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1806,7 +1768,7 @@ impl DocumentCore {
         self.pending_cell_format_vpos = true;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1957,7 +1919,7 @@ impl DocumentCore {
         }
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2042,7 +2004,7 @@ impl DocumentCore {
         );
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2253,7 +2215,7 @@ impl DocumentCore {
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -2359,7 +2321,7 @@ impl DocumentCore {
         self.pending_cell_format_vpos |= affects_vpos;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -2692,7 +2654,7 @@ impl DocumentCore {
 
             self.reflow_body_paragraph(sec_idx, para_idx);
             self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_section(sec_idx);
+            self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: sec_idx,
                 para: para_idx,
@@ -2731,7 +2693,7 @@ impl DocumentCore {
 
         self.reflow_body_paragraph(sec_idx, para_idx);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_changed(sec_idx, LayoutChange::Paragraph(para_idx));
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2772,6 +2734,66 @@ impl DocumentCore {
         style_id: usize,
         reset: bool,
     ) -> Result<String, HwpError> {
+        self.apply_cell_style_by_path_native(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+            style_id,
+            reset,
+        )
+    }
+
+    /// [hwpx-cowork] 2026-12-22 칸 문단 스타일 — 중첩 표 칸·글상자까지 경로로 받는다. 종전 편집기는 중첩 칸에 스타일을 걸 수 없었다.
+    pub fn apply_cell_style_by_path_native(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        style_id: usize,
+        reset: bool,
+    ) -> Result<String, HwpError> {
+        let &(outer_control, _, _) = path.first().ok_or_else(|| HwpError::RenderError("빈 셀 경로".to_string()))?;
+        let &(control_idx, cell_idx, cell_para_idx) = path.last().expect("비어 있지 않은 경로");
+        let character_style = self.set_cell_style_for_format(sec_idx, parent_para_idx, path, style_id, reset)?;
+        if path.len() == 1 {
+            self.reflow_cell_paragraph(sec_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx);
+        } else {
+            self.reflow_cell_paragraph_by_path(sec_idx, parent_para_idx, path, cell_para_idx);
+        }
+        self.pending_cell_format_vpos = true;
+        self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_control);
+        self.document.sections[sec_idx].raw_stream = None;
+        self.rebuild_changed_in_batch(sec_idx, LayoutChange::Paragraph(parent_para_idx), true);
+        self.event_log.push(match character_style {
+            Some(end) => DocumentEvent::CharFormatChanged { section: sec_idx, para: parent_para_idx, start: 0, end },
+            None => DocumentEvent::ParaFormatChanged { section: sec_idx, para: parent_para_idx },
+        });
+        Ok("{\"ok\":true}".to_string())
+    }
+
+    /// 칸 하나짜리 경로는 캡션 칸(sentinel)도 받는 평면 주소로, 더 깊은 경로는 경로 해석기로 찾는다.
+    fn cell_paragraph_mut_at(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<&mut crate::model::paragraph::Paragraph, HwpError> {
+        match path {
+            &[(control, cell, para)] => self.get_cell_paragraph_mut(sec_idx, parent_para_idx, control, cell, para),
+            _ => self.get_cell_paragraph_mut_by_path(sec_idx, parent_para_idx, path),
+        }
+    }
+
+    /// 칸 문단 하나의 원문에 스타일을 건다 — 줄은 다시 나누지 않는다. 칸 하나 편집과 표 칸 범위(`range_format::cells`)가 함께 쓴다.
+    /// 글자 스타일이면 바꾼 글자 수를 돌려준다.
+    pub(crate) fn set_cell_style_for_format(
+        &mut self,
+        sec_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        style_id: usize,
+        reset: bool,
+    ) -> Result<Option<usize>, HwpError> {
         let style = self
             .document
             .doc_info
@@ -2780,115 +2802,42 @@ impl DocumentCore {
             .cloned()
             .ok_or_else(|| HwpError::RenderError(format!("스타일 {} 범위 초과", style_id)))?;
         let new_char_shape_id = style.char_shape_id as u32;
-
         // 현재 셀 문단의 기존 스타일/문단 모양을 먼저 읽어서 직접 서식 여부를 판단한다.
-        let (current_style_id, current_psid) = self
-            .get_cell_paragraph_ref(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            )
-            .map(|p| (p.style_id, p.para_shape_id))
-            .ok_or_else(|| HwpError::RenderError("셀 문단을 찾을 수 없음".to_string()))?;
-        let old_style = self
-            .document
-            .doc_info
-            .styles
-            .get(current_style_id as usize)
-            .cloned();
-
-        if style.style_type == 1 {
-            let text_len = {
-                let cell_para = self.get_cell_paragraph_mut(
-                    sec_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                )?;
-                cell_para.apply_char_shape_to_entire_text(new_char_shape_id);
-                cell_para.cell_format_vpos_dirty = true;
-                cell_para.text.chars().count()
-            };
-
-            self.reflow_cell_paragraph(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            );
-            self.pending_cell_format_vpos = true;
-            self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
-            self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_section_deferred_in_batch(sec_idx);
-            self.event_log.push(DocumentEvent::CharFormatChanged {
-                section: sec_idx,
-                para: parent_para_idx,
-                start: 0,
-                end: text_len,
-            });
-            return Ok("{\"ok\":true}".to_string());
-        }
-
+        let (current_style_id, current_psid) = {
+            let para = self.cell_paragraph_mut_at(sec_idx, parent_para_idx, path)?;
+            para.cell_format_vpos_dirty = true;
+            if style.style_type == 1 {
+                para.apply_char_shape_to_entire_text(new_char_shape_id);
+                return Ok(Some(para.text.chars().count()));
+            }
+            (para.style_id, para.para_shape_id)
+        };
+        let old_style = self.document.doc_info.styles.get(current_style_id as usize).cloned();
         let reset = reset || current_style_id as usize == style_id;
         let new_para_shape_id =
             self.style_apply_para_shape_id(style_id, current_psid, old_style.as_ref(), reset);
         let (old_indent, new_indent) = self.para_shape_indents(current_psid, new_para_shape_id);
-        self.restamp_cell_format_origin(
-            (
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            ),
-            current_psid,
-            new_para_shape_id,
-        )?;
-
-        {
-            let cell_para = self.get_cell_paragraph_mut(
-                sec_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-            )?;
-            cell_para.style_id = style_id as u8;
-            cell_para.para_shape_id = new_para_shape_id;
-            cell_para.cell_format_vpos_dirty = true;
-            restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
-            if reset {
-                cell_para.set_single_char_shape(new_char_shape_id);
-            } else if let Some(old) = old_style {
-                cell_para.replace_style_char_shape_preserving_overrides(
-                    old.char_shape_id as u32,
-                    new_char_shape_id,
-                );
-            } else {
-                cell_para.set_single_char_shape(new_char_shape_id);
+        let marker_changed = {
+            let shapes = &self.document.doc_info.para_shapes;
+            match (shapes.get(current_psid as usize), shapes.get(new_para_shape_id as usize)) {
+                (Some(before), Some(after)) => marker_shape_changed(before, after),
+                _ => true,
             }
+        };
+        self.restamp_cell_format_origin_by_path(sec_idx, parent_para_idx, path, current_psid, new_para_shape_id)?;
+        let cell_para = self.cell_paragraph_mut_at(sec_idx, parent_para_idx, path)?;
+        cell_para.style_id = style_id as u8;
+        cell_para.para_shape_id = new_para_shape_id;
+        restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
+        if marker_changed {
+            cell_para.invalidate_layout_inputs();
         }
-
-        self.reflow_cell_paragraph(
-            sec_idx,
-            parent_para_idx,
-            control_idx,
-            cell_idx,
-            cell_para_idx,
-        );
-        self.pending_cell_format_vpos = true;
-        self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
-        self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
-        self.event_log.push(DocumentEvent::ParaFormatChanged {
-            section: sec_idx,
-            para: parent_para_idx,
-        });
-        Ok("{\"ok\":true}".to_string())
+        match old_style {
+            Some(old) if !reset => cell_para
+                .replace_style_char_shape_preserving_overrides(old.char_shape_id as u32, new_char_shape_id),
+            _ => cell_para.set_single_char_shape(new_char_shape_id),
+        }
+        Ok(None)
     }
 
     /// 본문 문단에 글자 서식 적용 헬퍼
@@ -2947,7 +2896,7 @@ impl DocumentCore {
         self.document.sections[section_idx].paragraphs[para_idx].numbering_restart = restart;
         self.document.sections[section_idx].raw_stream = None;
 
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
 
         Ok(crate::document_core::helpers::json_ok())
@@ -3235,11 +3184,11 @@ impl DocumentCore {
         for pi in changed {
             self.reflow_paragraph(section_idx, pi);
         }
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Section);
         // 뒤 구역은 이 구역의 쪽 번호 위치를 잇거나, 이 구역 첫 문단의 머리말·꼬리말을
         // 컨트롤 차례로 가리킨다. 옮긴 컨트롤 때문에 차례가 바뀌므로 함께 다시 짠다.
         for next in section_idx + 1..self.document.sections.len() {
-            self.mark_section_dirty(next);
+            self.recompose_changed(next, LayoutChange::Section);
         }
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();

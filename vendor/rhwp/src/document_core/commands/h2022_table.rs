@@ -9,6 +9,7 @@
 //!   ('0012345'→'0,012,345'), 음수의 정수 부분도 나누고 소수 부분('1,234.5678')은 그대로 둔다. 빼기는 숫자 사이
 //!   쉼표를 지운다('12,345'→'12345'). 계산식 칸은 보이는 결과 글만 바꾸고 식·결과 형식·마지막 결과는 두었다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::DocumentCore;
 use crate::document_core::table_calc::split_formula_command;
 use crate::error::HwpError;
@@ -161,7 +162,7 @@ impl DocumentCore {
                 .retain(|t| t.para_index != parent_para_idx || t.control_index != control_idx);
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
         Ok(serde_json::json!({"ok": true, "rowCount": rows, "colCount": cols}).to_string())
     }

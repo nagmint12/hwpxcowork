@@ -1067,7 +1067,10 @@ pub(crate) fn stored_body_rows_rebuilt_by_frame(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> bool {
-    if !para.controls.is_empty()
+    // [hwpx-cowork] 2026-12-22: 구역·단 정의만 품은 문단(구역 첫 문단)도 개체 없는 글 문단이다 — 한/글 2022 issue3751: 저장 폭 42520 인 줄을 본문 폭
+    // 48188 로 다시 지어 첫 문단부터 1600 간격(종전 둘째 문단이 저장 2400).
+    if para.controls.iter().any(|control| !matches!(control,
+            crate::model::control::Control::SectionDef(_) | crate::model::control::Control::ColumnDef(_)))
         || para.line_segs.is_empty()
         || para.layout_float_band
         || para.layout_cell_grid.is_some()

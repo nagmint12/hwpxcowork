@@ -106,6 +106,10 @@ impl TypesetState {
         self.data.wrap_around_derived_band
     }
 
+    pub(super) fn following_wrap_is_stored_flow(&self) -> bool {
+        self.data.wrap_around_stored_flow
+    }
+
     pub(super) fn following_wrap_layout(&self) -> &crate::renderer::page_layout::PageLayoutInfo {
         &self.data.layout
     }
@@ -140,7 +144,18 @@ impl TypesetState {
         self.data.wrap_around_sw = -1;
         self.data.wrap_around_any_seg = false;
         self.data.wrap_around_derived_band = false;
+        self.data.wrap_around_stored_flow = false;
         self.close_square_band();
+    }
+
+    /// 밴드를 닫고, 그 바닥이 다음 문단의 시작을 내렸으면 배치도 같은 시작을 쓴다.
+    pub(super) fn end_following_wrap_before(&mut self, para_idx: usize) {
+        let before = self.data.current_height;
+        self.end_following_wrap();
+        let after = self.data.current_height;
+        if after > before + 0.5 {
+            self.data.page_band_flow_starts.insert(para_idx, after);
+        }
     }
 
     /// 꼬리 항목 → 높이 전진 → 사다리 dirty 순서를 보존한다. 쪽 전환은 호출자 책임이다.
@@ -190,6 +205,12 @@ impl TypesetState {
         }
         if let Some(top) = self.data.square_band_top {
             self.data.square_band_bottom = self.data.square_band_bottom.max(top + source_offset_px);
+            let pen = top + source_offset_px;
+            self.data.square_band_source_pen = Some(
+                self.data
+                    .square_band_source_pen
+                    .map_or(pen, |current| current.max(pen)),
+            );
         }
     }
 
@@ -221,6 +242,25 @@ impl TypesetState {
             }
         }
         self.data.current_column_wrap_around_paras.push(wrap_para);
+    }
+
+    /// 열린 Square 배제 밴드 안에서 다음 본문이 시작할 흐름 펜.
+    /// 흡수한 옆 문단의 끝과 현재 흐름 중 아래쪽이며, 표 바닥에 닿으면 밴드 밖이다.
+    pub(super) fn square_band_lane_pen(&self) -> Option<f64> {
+        self.data.square_band_top?;
+        let pen = self
+            .data
+            .square_band_source_pen
+            .map_or(self.data.current_height, |pen| {
+                pen.max(self.data.current_height)
+            });
+        (pen + 0.5 < self.data.square_band_bottom).then_some(pen)
+    }
+
+    /// 밴드 안 차선의 펜에서 문단을 시작한다. 배치도 같은 시작을 소비한다.
+    pub(super) fn start_paragraph_at_band_pen(&mut self, para_idx: usize, pen: f64) {
+        self.data.current_height = pen;
+        self.data.page_band_flow_starts.insert(para_idx, pen);
     }
 
     /// 활성 여부를 확인한 후, 상태 변경 없는 매칭 구간에서만 사용하는 관측값.
@@ -274,6 +314,7 @@ impl TypesetState {
         self.data.wrap_around_table_para = para_idx;
         self.data.wrap_around_any_seg = true;
         self.data.wrap_around_derived_band = false;
+        self.data.wrap_around_stored_flow = false;
     }
 
     pub(super) fn register_host_wrap_anchor(
@@ -292,6 +333,7 @@ impl TypesetState {
         self.data.wrap_around_table_para = para_idx;
         self.data.wrap_around_any_seg = false;
         self.data.wrap_around_derived_band = true;
+        self.data.wrap_around_stored_flow = false;
     }
 
     /// 강제 경계 준비 뒤의 문단 흐름 힌트에 사용할 현재 상태의 profile.
@@ -336,9 +378,14 @@ impl TypesetState {
         &mut self,
         para_index: usize,
         absorbed_spacing_before: f64,
+        anchor_line_height: f64,
     ) -> f64 {
         let before = self.data.current_height;
         self.apply_visible_float_exclusions_absorbing(0.0, absorbed_spacing_before, None);
+        // [hwpx-cowork] 2026-12-22 ups093: 앞 문단의 쪽·종이 기준 자리차지 띠는 표 문단의 앵커 줄도 민다(기록과 줄 상자 겹침은 줄의 주인을 가리지
+        // 않는다). 종전에는 글 문단만 피해 표가 그림 띠 위에 놓이고 뒤가 모두 당겨졌다. 한/글 2022 실측 제주 관광교육 계획
+        // 문단 720·831·840: 앵커 줄 = 띠 아래끝(31482·31847·27030). 이 문단 자신의 띠(고정 칸 자식)는 첫 조각을 밀지 않는다.
+        self.push_table_anchor_below_page_bands(para_index, anchor_line_height);
         // [hwpx-cowork] 2026-11-26 R8fix: 줄 고리 계획이 놓은 앞 문단 자리차지 표의 띠(`register_planned_own_table`)가 이 문단의 앵커
         // 줄을 띠 아래로 밀었으면 그 시작을 배치에도 넘긴다 — 쪽·종이 띠와 같은 계약(`page_band_flow_starts`, 그리기가
         //
@@ -357,6 +404,25 @@ impl TypesetState {
             .get(self.data.current_column as usize)
             .map(|a| a.width)
             .unwrap_or(self.data.layout.body_area.width)
+    }
+
+    /// [hwpx-cowork] 2026-12-22 ups093: `prepare_table_paragraph_column` 의 쪽·종이 기준 띠 몫 — 글 문단의
+    /// `apply_visible_float_exclusions_absorbing` 과 같은 걸림 판정(앵커 줄 상자)과 같은 시작 기록을 쓴다.
+    fn push_table_anchor_below_page_bands(&mut self, para_index: usize, anchor_line_height: f64) {
+        let start = self.data.current_height;
+        let mut top = start;
+        for zone in &self.data.page_anchored_bands {
+            if zone.para_index < para_index
+                && top < zone.bottom - 0.5
+                && top + anchor_line_height.max(0.5) > zone.top + 0.5
+            {
+                top = zone.bottom;
+            }
+        }
+        if top > start + 0.5 {
+            self.data.current_height = top;
+            self.data.page_band_flow_starts.insert(para_index, top);
+        }
     }
 
     /// 배치가 시작되기 전 문단 앵커와 완료 쪽 수를 함께 관측한다.
@@ -803,6 +869,13 @@ impl TypesetState {
             body_height: self.base_available_height(),
             visible_float_exclusions: &self.data.visible_float_exclusions,
             hangul2024_reclaimed: self.data.hangul2024_reclaimed,
+            placed_page_bands: self
+                .data
+                .page_band_preplaced
+                .iter()
+                .filter(|record| record.page == self.data.pages.len() && record.nested == 0)
+                .map(|record| (record.para_index, record.top))
+                .collect(),
         }
     }
 
@@ -1249,6 +1322,16 @@ impl TypesetState {
         };
         self.trace_last_item();
         Ok(())
+    }
+
+    /// 바로 앞 문단이 통째로 놓였을 때만 그 꼬리 몫을 낸다(사이에 다른 항목이 있으면 이 문단의 시작과 이어지지 않는다).
+    pub(super) fn pending_tail_before(&self, para_idx: usize) -> f64 {
+        match self.data.current_items.last() {
+            Some(PageItem::FullParagraph { para_index }) if *para_index + 1 == para_idx => {
+                self.data.vpos_prev_flow_trim_px
+            }
+            _ => 0.0,
+        }
     }
 
     /// [hwpx-cowork] 2026-11-27 줄 조각: 앞 통 문단이 흐름에서 트림해 둔 꼬리(`vpos_prev_flow_trim_px` — 다음 문단 시작의 스냅이
@@ -1808,9 +1891,11 @@ mod whole_float_successor;
 //
 pub(super) use data::{FrameHostLineTail, PageBandRecord, PageBandVerdict, ReflowSnapshotPages};
 
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(super) struct TypesetState {
     data: Revised<data::StateView>,
     // [hwpx-cowork] 한 단의 실제 표 조각 하나 진입에서 준비한 표 상태를 그 편집 작업에만 넘긴다.
+    #[serde(skip)] // 사본은 작업 요청을 갖지 않는다(`Clone` 과 같다).
     pub(super) table_start: TableStart,
 }
 
@@ -1877,6 +1962,19 @@ impl<T> Revised<T> {
             value,
             revision: next_state_revision(),
         }
+    }
+}
+
+// [hwpx-cowork] 2026-12-22 조판 묶음: 세대 번호는 받은 엔진이 새로 매긴다.
+impl<T: serde::Serialize> serde::Serialize for Revised<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value.serialize(serializer)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Revised<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self::new)
     }
 }
 

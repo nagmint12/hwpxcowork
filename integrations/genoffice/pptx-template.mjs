@@ -303,7 +303,7 @@ export async function applyTemplate(targetPath, templateBytes, op = {}) {
   if (themeOfMaster) presRels.push({ id: nextRid(), type: T.theme, target: relTarget('ppt/presentation.xml', themeOfMaster), external: false });
   pres = pres.replace(/<p:sldMasterIdLst\b[^>]*>[\s\S]*?<\/p:sldMasterIdLst>|<p:sldMasterIdLst\b[^>]*\/>/, `<p:sldMasterIdLst>${masterEntries.join('')}</p:sldMasterIdLst>`);
   // [hwpx-cowork 2026-12-16] 원본의 덱 기본 글 모양(defaultTextStyle — 맞춤·글꼴·크기)도 들인다(크기는 마스터와 같은 비율). 마스터·레이아웃·도형의 글 중
-  // 맞춤·크기를 주지 않은 글은 이 값을 따른다 — 빼면 원본에서 가운데였던 글상자 글이 새 덱(왼쪽 기본)에서 왼쪽으로 간다(실제 평가: 시험 문서 서식 끝 장 '감사합니다')
+  // 맞춤·크기를 주지 않은 글은 이 값을 따른다 — 빼면 원본에서 가운데였던 글상자 글이 새 덱(왼쪽 기본)에서 왼쪽으로 간다(실제 평가: 대학 서식 끝 장 '감사합니다')
   const tplDefault = /<p:defaultTextStyle\b[^>]*>[\s\S]*?<\/p:defaultTextStyle>|<p:defaultTextStyle\b[^>]*\/>/.exec(tpl.pres)?.[0];
   if (tplDefault) {
     const scaled = scalePartXml(tplDefault, fx, fy);

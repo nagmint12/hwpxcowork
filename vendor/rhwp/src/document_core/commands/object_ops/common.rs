@@ -1,5 +1,6 @@
 //! 공통 개체 속성/헬퍼 + 새 번호 (object_ops 분할, #1904).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -669,7 +670,7 @@ impl DocumentCore {
         line.drawing.shape_attr.raw_rendering = Vec::new();
 
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(para_idx));
         self.paginate_if_needed();
         self.update_connectors_in_section(section_idx);
 
@@ -742,7 +743,7 @@ impl crate::document_core::DocumentCore {
         self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
 
         self.reflow_paragraph(section_idx, para_idx);
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 

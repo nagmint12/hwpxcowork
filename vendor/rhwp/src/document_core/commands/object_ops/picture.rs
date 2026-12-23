@@ -1,5 +1,6 @@
 //! 그림 삽입/속성/crop native 명령 (object_ops 분할, #1904).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::MIN_SHAPE_SIZE;
 use crate::document_core::helpers::{get_textbox_from_shape, get_textbox_from_shape_mut};
 use crate::document_core::DocumentCore;
@@ -706,7 +707,7 @@ impl DocumentCore {
                 self.recompose_edited_object_owner(section_idx, parent_para_idx); // [hwpx-cowork] 그림의 본문 소유자
             }
         } else {
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
             self.paginate_if_needed();
         }
         // [Task #1151 v5] page tree cache invalidate — 다른 picture/shape setter (셀 shape
@@ -837,7 +838,7 @@ impl DocumentCore {
         }
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(outer_para_idx));
         self.paginate_if_needed();
         self.event_log.push(DocumentEvent::PictureResized {
             section: section_idx,
@@ -1441,9 +1442,10 @@ impl DocumentCore {
         if let Some(&(table_idx, _, _)) = dst_path.first() {
             self.mark_cell_control_dirty(dst_section, dst_para, table_idx);
         }
-        for section_idx in [src_section, dst_section] {
-            self.mark_section_dirty(section_idx);
-            self.recompose_section(section_idx);
+        let first = |section: usize| [(src_section, src_para), (dst_section, dst_para)].into_iter()
+            .filter(|&(s, _)| s == section).map(|(_, para)| para).min().unwrap_or(0);
+        for (section_idx, first_para) in [(src_section, first(src_section)), (dst_section, first(dst_section))] {
+            self.recompose_changed(section_idx, LayoutChange::From(first_para));
         }
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
@@ -1540,7 +1542,7 @@ impl DocumentCore {
         Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
 
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -1959,8 +1961,7 @@ impl DocumentCore {
                     // 셀 문단이 바뀌었으므로 최외곽 표 host 문단의 측정 revision도 무효화한다.
                     self.mark_cell_control_dirty(section_idx, para_idx, cell_path[0].0);
                 }
-                self.mark_section_dirty(section_idx);
-                self.recompose_section(section_idx);
+                self.recompose_changed(section_idx, LayoutChange::From(para_idx));
                 self.paginate_if_needed();
                 self.invalidate_page_tree_cache();
 
@@ -2035,7 +2036,7 @@ impl DocumentCore {
             // 최외곽 표 host 문단의 측정 revision을 무효화한다.
             let outer_ctrl = cell_path[0].0;
             self.mark_cell_control_dirty(section_idx, para_idx, outer_ctrl);
-            self.mark_section_dirty(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::From(para_idx));
             self.paginate_if_needed();
             // [Task #1151 v9 결함 F] page tree cache invalidate — v5 와 동일 결함 (다른
             // setter 들은 모두 호출하나 본 insert path 의 셀 분기만 누락). 두 picture
@@ -2107,7 +2108,7 @@ impl DocumentCore {
             + 1;
         self.shift_active_field_for_control_insert(section_idx, para_idx, new_ctrl_idx);
 
-        self.mark_section_dirty(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate_if_needed();
         // [Task #1151 v9 결함 F] page tree cache invalidate (v5 패턴).
         self.invalidate_page_tree_cache();

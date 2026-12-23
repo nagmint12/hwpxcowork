@@ -41,6 +41,17 @@ pub(super) fn continuation(
     }
     let anchor_y = current_height + hwpunit_to_px(table.common.vertical_offset as i32, dpi);
     let room = base_available_height() - anchor_y;
+    // [hwpx-cowork] 2026-12-22 ups093: 측정한 행 합이 선언 높이보다 한 줄(1282HU) 안쪽으로만 크면 한/글은 선언 높이로 놓는다 — 선언
+    // 높이가 들면 나누지 않는다. 한/글 2022 개체 기록(upstream 2,361개)의 글 앞·글 뒤 표 가운데 행 합이 선언보다 조금 큰 4개
+    // (271·48·322·187HU) 모두 한 조각, 차지 높이 = 선언 높이. 종전에는 남은 100HU 때문에 빈 쪽을 하나 더 열었다.
+    let declared = hwpunit_to_px(table.common.height.min(i32::MAX as u32) as i32, dpi);
+    if declared > 0.0
+        && declared <= room
+        && ft.effective_height > declared
+        && ft.effective_height - declared <= hwpunit_to_px(1282, dpi)
+    {
+        return None;
+    }
     if room > 0.0 && ft.effective_height > room {
         // `cumulative_heights` 는 접두합(len = 행 수 + 1)이다 —
         // `cum[i]` 는 행 0..i 의 합이므로, 처음으로 room 을 넘는

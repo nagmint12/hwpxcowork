@@ -78,12 +78,13 @@ impl TypesetEngine {
             return;
         }
         let mut hc = self.source_height_cursor(st, paragraphs, composed);
-        if !hc.bind_stored_frame_successor(
+        if hc.bind_stored_frame_successor_flow(
             st.current_height,
             para_idx,
             paragraphs,
+            styles,
             &st.paragraph_float_placements,
-        ) && !hc.bind_computed_paragraph_successor(
+        ).is_none() && !hc.bind_computed_paragraph_successor(
             st.current_height,
             para_idx,
             paragraphs,
@@ -198,12 +199,14 @@ impl TypesetEngine {
             st.mark_vpos_ladder_dirty();
         }
         let mut hc = self.source_height_cursor(st, paragraphs, composed);
-        let bound_successor = hc.bind_stored_frame_successor(
+        let bound_frame = hc.bind_stored_frame_successor_flow(
             st.current_height,
             para_idx,
             paragraphs,
+            styles,
             &st.paragraph_float_placements,
-        ) || hc.bind_computed_paragraph_successor(
+        );
+        let bound_successor = bound_frame.is_some() || hc.bind_computed_paragraph_successor(
             st.current_height,
             para_idx,
             paragraphs,
@@ -237,7 +240,7 @@ impl TypesetEngine {
         let mut y = if bound_successor {
             st.record_vpos_column_anchor(0.0);
             st.record_vpos_origin_provenance(true);
-            st.current_height
+            bound_frame.unwrap_or(st.current_height)
         } else {
             hc.vpos_adjust(st.current_height, para_idx, paragraphs, styles)
         };

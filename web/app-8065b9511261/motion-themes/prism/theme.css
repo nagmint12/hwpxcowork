@@ -1,0 +1,58 @@
+[data-fx-theme="prism"] .cfx-lock {
+  border: 1.5px solid rgba(var(--cfx-rgb, 59,130,246), .62);
+  background: linear-gradient(125deg, rgba(255,255,255,.52), rgba(var(--cfx-rgb, 59,130,246), .12), rgba(168,85,247,.10));
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(59,130,246,.16), inset 0 1px 0 rgba(255,255,255,.78);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+[data-fx-theme="prism"] .cfx-wash {
+  border: 1px solid rgba(255,255,255,.78);
+  border-bottom: 2px solid rgba(var(--cfx-rgb, 59,130,246), .85);
+  border-radius: 6px;
+  background: linear-gradient(120deg, rgba(255,255,255,.56) 0%, rgba(56,189,248,.28) 38%, rgba(129,140,248,.28) 68%, rgba(232,121,249,.26) 100%);
+  -webkit-backdrop-filter: blur(9px) saturate(1.45);
+  backdrop-filter: blur(9px) saturate(1.45);
+  box-shadow: 0 8px 24px rgba(59,130,246,.2), inset 0 1px 1px rgba(255,255,255,.88);
+}
+[data-fx-theme="prism"] .cfx-prism-ray {
+  position: absolute; inset: 0; width: 46%; pointer-events: none;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.86) 45%, rgba(186,230,253,.72) 60%, rgba(255,255,255,0));
+}
+[data-fx-theme="prism"] .cfx-done {
+  border-bottom: var(--cfx-ul-h, 2px) solid transparent;
+  background: linear-gradient(90deg, #38bdf8, #818cf8, #22c55e) left bottom / 100% var(--cfx-ul-h, 2.5px) no-repeat;
+}
+[data-fx-theme="prism"] .cfx-done.cfx-frame {
+  border: 1.5px solid rgba(56,189,248,.82);
+  background: rgba(56,189,248,.05);
+  border-radius: 7px;
+  box-shadow: 0 0 16px rgba(56,189,248,.22), inset 0 1px 0 rgba(255,255,255,.65);
+}
+.cfx-cur[data-fx-theme="prism"] path { fill: var(--cfx-accent,#3b82f6) !important; }
+[data-fx-theme="prism"] {
+  --cfx-writing-ink: linear-gradient(105deg, #38bdf8, var(--cfx-accent,#818cf8) 60%, #c084fc);
+  --cfx-tail-paint: linear-gradient(165deg, #99e4ff, var(--cfx-accent,#818cf8) 42%, transparent 94%);
+  --cfx-tail-length: 12px;
+}
+[data-fx-theme="prism"] .cfx-cur-l, .cfx-cur[data-fx-theme="prism"] .cfx-cur-l, .cfx-sum[data-fx-theme="prism"] {
+  background: linear-gradient(120deg, rgba(30,41,59,.88), rgba(59,130,246,.88));
+  border: 1px solid rgba(255,255,255,.42);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(37,99,235,.32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+[data-fx-theme="prism"] .cfx-mk {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  border: 0;
+}
+[data-fx-theme="prism"] .cfx-stamp.cfx-ok {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  border: 1px solid rgba(255,255,255,.5);
+}
+[data-fx-theme="prism"] .cfx-hl {
+  background: linear-gradient(120deg, rgba(254,226,226,.34), rgba(244,63,94,.12));
+  border: 1px solid rgba(244,63,94,.42); border-radius: 5px;
+}
+[data-fx-theme="prism"] .cfx-strike { background: linear-gradient(90deg, #fb7185, #e11d48, #be123c); height: 2.5px; }
+[data-fx-theme="prism"] .cfx-lock.cfx-err { border-color: #f59e0b; background: linear-gradient(120deg, rgba(254,243,199,.6), rgba(245,158,11,.18)); box-shadow: 0 0 14px rgba(245,158,11,.28); }
+[data-fx-theme="prism"] .cfx-stamp.cfx-err { background: linear-gradient(135deg, #f59e0b, #d97706); }
+[data-fx-theme="prism"][data-fx-blur="0"] .cfx-lock, [data-fx-theme="prism"][data-fx-blur="0"] .cfx-wash { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }

@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'tests' / 'out'
 CHROME = '%USERPROFILE%/AppData/Local/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-win64/chrome-headless-shell.exe'
 BASE_DOC = ROOT / 'tests' / 'fixtures' / 'hangul_trk_brk_base.hwpx'
-LONG_DOC = '2026년 하반기 대학혁신지원사업 성과관리 자체평가 보고서 최종 검토본(학과 의견 반영)'
-LONG_FOLDER = '2026 대학혁신지원사업 성과관리 자체평가 자료 모음 폴더'
-LONG_DRIVE_FILE = '2026년_대학혁신지원사업_성과관리_자체평가_보고서_최종검토본_v12.hwpx'
+LONG_DOC = '2026년 하반기 교육혁신지원사업 성과관리 자체평가 보고서 최종 검토본(학과 의견 반영)'
+LONG_FOLDER = '2026 교육혁신지원사업 성과관리 자체평가 자료 모음 폴더'
+LONG_DRIVE_FILE = '2026년_교육혁신지원사업_성과관리_자체평가_보고서_최종검토본_v12.hwpx'
 SITE = 'https://test.dooray.com'
 # 가짜 두레이를 띄우고 긴 이름 파일을 더한 뒤 api 주소를 한 줄 알린다. 표준 입력이 닫히면(이 시험이 끝나면) 끈다
 FAKE = r"""

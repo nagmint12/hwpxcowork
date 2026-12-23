@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { withUpload } from '../upload-spool.js';   // [hwpx-cowork] 2026-12-22 디스크로 바로 받은 본문
 import { streamFile } from '../upload-limits.js';   // [2026-12-11] 첨부 내려받기는 파일에서 흘려 보낸다
 import { ServiceError } from '../service.js';
 import { cleanName } from '../mcp.js';
@@ -6,10 +7,10 @@ import { fmtTime } from '../memotext.js';
 import { acceptedEncoding, etagMatches } from '../json-compress.js';
 
 export function installDocumentRoutes(routeCtx) {
-  const { app, service, store, wrap, auth, raw, rawAttachment, bodyBytes, safeDecode } = routeCtx;
+  const { app, service, store, wrap, auth, raw, rawDocument, rawAttachment, bodyBytes, safeDecode } = routeCtx;
   // ── 문서 ──
   app.get('/api/docs', auth, wrap(async (req, res) => res.json(await service.listDocuments(req.user))));
-  app.post('/api/docs', auth, raw, wrap(async (req, res) => {
+  app.post('/api/docs', auth, rawDocument, wrap(async (req, res) => {
     const fileName = safeDecode(req.headers['x-file-name'] || 'document.hwpx', 'document.hwpx');
     // 올릴 자리(문서함·폴더): x-space public|private, x-folder-id — 없으면 공용 문서함 맨 위(작성 권한이 없으면 내 개인 문서함)
     const head = (k) => (req.headers[k] ? safeDecode(String(req.headers[k]), '') : '');
@@ -20,7 +21,7 @@ export function installDocumentRoutes(routeCtx) {
     const convertPdf = how === 'hwpx' ? true : how === 'pages' ? 'pages' : false;
     // x-pdf-ocr: 1 — 바꿀 때 글자를 그림(윤곽)으로 그린 PDF 의 글을 PaddleOCR 로 읽는다(2026-12-21, 사용자가 PDF 열기 창에서 고른다 — features.pdfOcr 일 때)
     const pdfOcr = convertPdf === true && /^(1|true|paddle)$/i.test(String(req.headers['x-pdf-ocr'] || ''));
-    res.json(await service.createDocument({ fileName, bytes: bodyBytes(req), user: req.user, location, convertPdf, pdfOcr }));
+    res.json(await withUpload(req, bodyBytes, ({ bytes, file }) => service.createDocument({ fileName, bytes, file, user: req.user, location, convertPdf, pdfOcr })));
   }));
   app.get('/api/docs/:id', auth, wrap(async (req, res) => res.json(await service.getDocument(req.params.id, req.user))));
   app.delete('/api/docs/:id', auth, wrap(async (req, res) => res.json({ ok: await service.deleteDocument(req.params.id, req.user) })));
@@ -129,7 +130,7 @@ export function installDocumentRoutes(routeCtx) {
   app.get('/api/docs/:id/attachments', auth, wrap(async (req, res) => res.json(await service.listAttachments(req.params.id))));
   app.post('/api/docs/:id/attachments', auth, rawAttachment, wrap(async (req, res) => {
     const name = safeDecode(req.headers['x-file-name'] || 'file', 'file');
-    res.json(await service.addAttachment(req.params.id, { name, bytes: bodyBytes(req) }, req.user));
+    res.json(await withUpload(req, bodyBytes, ({ bytes, file }) => service.addAttachment(req.params.id, { name, bytes, file }, req.user)));
   }));
   app.get('/api/docs/:id/attachments/:aid', auth, wrap(async (req, res) => {
     // MCP v3 실험(2026-11-20 — docs/MCP_REDESIGN_2026-11-16.md §21): 'template' = 이 문서의 스타일·쪽 설정만 가진 빈 서식, 'document' = 이 문서 사본(최종본).
@@ -158,10 +159,11 @@ export function installDocumentRoutes(routeCtx) {
     if (rawSession && !/^[A-Za-z0-9_-]{1,64}$/.test(rawSession)) return res.status(400).json({ error: 'BAD_SESSION', message: '에이전트 세션 id 가 올바르지 않습니다' });
     const attempt = Number(req.query.attempt);
     const user = { ...req.user, ...(rawSession ? { agentSession: rawSession } : {}), ...(Number.isInteger(attempt) && attempt > 0 ? { agentAttempt: attempt } : {}) };
-    const bytes = bodyBytes(req);
     const name = safeDecode(String(req.headers['x-file-name'] || ''), '') || '결과 파일';
-    const sourceFileId = `local:${crypto.createHash('sha256').update(bytes).digest('hex')}`;
-    res.json(await service.addRequestFile(req.params.id, { rid: Number(req.params.rid), sourceFileId, name, bytes }, user, cleanName(req.query.agent) || 'AI'));
+    res.json(await withUpload(req, bodyBytes, ({ bytes, file, sha256 }) => {
+      const sourceFileId = `local:${sha256 || crypto.createHash('sha256').update(bytes).digest('hex')}`;
+      return service.addRequestFile(req.params.id, { rid: Number(req.params.rid), sourceFileId, name, bytes, file }, user, cleanName(req.query.agent) || 'AI');
+    }));
   }));
   app.get('/api/docs/:id/attachments/:aid/text', auth, wrap(async (req, res) => res.json(await service.attachmentText(req.params.id, req.params.aid, Number(req.query.max) || 20000))));
   app.delete('/api/docs/:id/attachments/:aid', auth, wrap(async (req, res) => res.json({ ok: await service.deleteAttachment(req.params.id, req.params.aid, req.user) })));
@@ -202,6 +204,8 @@ export function installDocumentRoutes(routeCtx) {
 
   // ── AI 작업(요청) / 잠금 ──
   app.get('/api/docs/:id/requests', auth, wrap(async (req, res) => res.json(await service.listRequests(req.params.id, { status: req.query.status }, req.user))));
+  // [hwpx-cowork] 2026-12-22 AI 가 비워 둔 채울 곳(카드의 '채울 곳 n' — server/fill-places-service.js)
+  app.get('/api/docs/:id/fill-places', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await service.fillPlaces(req.params.id))));
   app.post('/api/docs/:id/requests', auth, wrap(async (req, res) => res.json(await service.createRequest(req.params.id, req.body || {}, req.user))));
   app.get('/api/docs/:id/requests/:rid', auth, wrap(async (req, res) => res.json(await service.getRequestView(req.params.id, req.params.rid, req.user))));
   app.get('/api/docs/:id/requests/:rid/workspace-file', auth, wrap(async (req, res) => {

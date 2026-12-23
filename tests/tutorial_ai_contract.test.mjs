@@ -116,17 +116,19 @@ test('코스 첫 안내가 모듈 계약대로 말한다 — 결과보고서·AI
   assert.doesNotMatch(intro('overview'), /예시 답변|보내지 않습니다/);
 });
 
-// 운영 화면은 web/index.html 이 가리키는 판 폴더(web/cowork-<판>-<해시>/ — office-tabs/release-0613/web_release.py 가 만든다)의 JS 를 연다.
-// web/ 바로 아래 파일만 고치면 화면에 닿지 않는다(2026-11-24 검증에서 확인) — 튜토리얼 파일은 두 곳이 같아야 하고, 요청 창 잠금은 판 폴더의 ui.js 에도 있어야 한다.
+// [2026-12-21] 웹 원본은 루트 web/ 하나다 — 운영 화면이 여는 판 폴더는 scripts/web-release.mjs 가 원본을 그대로 복사해 만든다(web/app-<해시>/).
+// 옛 꼴 판 폴더(web/cowork-…, 손으로 고치던 폴더)를 아직 읽는 동안에는 두 곳이 같아야 한다(판 폴더에서만 고친 파일은 tests/web_release.test.mjs 도 잡는다).
+// 새 꼴 판 폴더는 사본이므로 견주지 않는다(원본을 고치고 아직 내보내지 않은 동안 다른 것은 정상) — 요청 창 잠금은 원본 ui.js 에서 본다.
 test('운영 화면이 여는 판 폴더에도 같은 튜토리얼 코드가 있다', () => {
   const index = fs.readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
-  const bundle = /import\('\/(cowork-[^/]+)\/app\.js'\)/.exec(index)?.[1];
+  const bundle = /import\('\/([^/']+)\/app\.js'\)/.exec(index)?.[1];
   if (!bundle) return;   // 판 폴더 없이 web/ 를 바로 여는 구성
-  const dir = path.join(ROOT, 'web', bundle);
+  const legacy = bundle.startsWith('cowork-');
+  const dir = legacy ? path.join(ROOT, 'web', bundle) : path.join(ROOT, 'web');
   const names = [...fs.readdirSync(path.join(ROOT, 'web')).filter(n => /^tutorial.*\.js$|^request-wait\.js$/.test(n)), ...fs.readdirSync(path.join(ROOT, 'web', 'tutorial-modules')).map(n => `tutorial-modules/${n}`)];
   for (const name of names) {
     const copy = path.join(dir, name);
-    if (!fs.existsSync(copy)) continue;   // 판 폴더는 app.js 가 불러오는 파일만 담는다
+    if (!legacy || !fs.existsSync(copy)) continue;   // 옛 꼴 판 폴더는 app.js 가 불러오는 파일만 담는다
     assert.equal(fs.readFileSync(copy, 'utf8'), fs.readFileSync(path.join(ROOT, 'web', name), 'utf8'), `${bundle}/${name} 이 web/${name} 과 다르다 — 둘 다 고친다`);
   }
   const ui = fs.readFileSync(path.join(dir, 'ui.js'), 'utf8');

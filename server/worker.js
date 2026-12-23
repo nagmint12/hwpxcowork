@@ -14,12 +14,14 @@ import { officeSystemInstructions } from './office-agent-prompt.js';
 import { validateImage } from './image-integrity.js';
 import { quote, withWhere } from '../engine/errors.js';
 import { withAiDebug, debugRecord, debugError } from './ai-debug.js';
+import { SESSION_KINDS } from './runner-sessions.js';
 import { runnerSaveToolResult } from './runner-web-file.js';   // [hwpx-cowork] 2026-12-11 웹 파일은 이 PC 에서 받는다
 
 // modelsMs: 쓸 수 있는 모델 목록을 다시 읽어 웹에 알리는 간격(2026-11-18 — 켤 때만 알리면 새 모델(예: gpt-6.2)이 실행기를 다시 켤 때까지 웹에 안 보였다)
+// cliUpdateMs·cliRetryMs·cliWaitMs(2026-12-23): CLI 새 판을 보는 간격 · CLI 를 누가 쓰는 중이라 미뤘을 때 · 다른 실행기가 바꾸는 동안 다시 보는 간격(maintainCli)
 // settleMs·settleCheckMs(2026-12-16): 서버에서 끝난 요청의 마무리를 기다리는 한도와 확인 간격(server/worker.js settle)
 const DEFAULT_TIMING = { pollMs: 30000, backoffMs: 1000, maxBackoffMs: 30000, connectTimeoutMs: 15000, callTimeoutMs: 120000, deadMs: 50000, modelsMs: 30 * 60 * 1000,
-  settleMs: 120000, settleCheckMs: 60000 };
+  settleMs: 120000, settleCheckMs: 60000, cliUpdateMs: 6 * 60 * 60 * 1000, cliRetryMs: 30 * 60 * 1000, cliWaitMs: 3000 };
 // 선점 확인이 이 오류면 그 요청은 이 실행기 것이 아니다(지워졌거나 닫혔거나 다른 연결·시도로 넘어감)
 const SETTLE_GONE = new Set(['NOT_FOUND', 'REQUEST_CLOSED', 'NOT_OWNER', 'ATTEMPT_CHANGED', 'CLAIMED', 'CLAIM_REQUIRED']);
 const DEFAULT_LOG = (line) => process.stderr.write(`[hwpx 개인 AI] ${line}\n`);
@@ -58,7 +60,9 @@ const requestOf = (state) => ({ docId: state.doc_id, rid: state.request_id, atte
 export function createApiWorker(options) { return new ApiWorker(options); }
 
 class ApiWorker {
-  constructor({ url = 'http://localhost:8787/mcp', token, ai, agent = '개인 API AI', clientName = 'hwpx-api-worker', tutorialOnly = false, fetchImpl = globalThis.fetch, timing = {}, log = DEFAULT_LOG, webDownload = null } = {}) {
+  constructor({ url = 'http://localhost:8787/mcp', token, ai, agent = '개인 API AI', clientName = 'hwpx-api-worker', tutorialOnly = false, fetchImpl = globalThis.fetch, timing = {}, log = DEFAULT_LOG, webDownload = null, sessions = null, cliUpdate = false } = {}) {
+    this.cliUpdate = cliUpdate === true; this.cliUpdateAt = 0;   // [2026-12-23] 쉬는 동안 CLI 업데이트(scripts/ai-worker.mjs 가 켠다)
+    this.sessions = sessions;   // [2026-12-23] 이 PC 의 AI 세션(server/runner-sessions.js RunnerSessions). 없으면 예전처럼 요청마다 임시 폴더
     this.webDownload = webDownload;   // [2026-12-11] 시험이 웹 받기를 바꿔 끼운다(server/runner-web-file.js)
     let parsed;
     try { parsed = new URL(url); } catch { throw new Error('중앙 MCP 주소 형식이 올바르지 않습니다'); }
@@ -157,6 +161,74 @@ class ApiWorker {
   }
   async isPersonal(requester, signal) { return isOwnRequest(requester, await this.ownerName(signal)); }
 
+  // ── AI 세션(2026-12-23 사용자 지시 — server/runner-sessions.js · 서버 쪽 server/ai-sessions.js) ──
+  get sessionCapable() { return !!this.sessions && !this.tutorialOnly && typeof this.ai.runMcp === 'function' && SESSION_KINDS.includes(this.runKind); }
+  /** 세션 설정(요청마다 읽는다) → 설정 | null(세션을 모르는 옛 서버). 읽지 못하면 두 번 더 해 보고 던진다 — 앞서 읽은 값을 쓰면 그새 사용자가 끈 권한이 되살아난다 */
+  async sessionPrefs(signal) {
+    for (let n = 0; ; n++) try {
+      const res = await this.fetch(`${apiBaseFrom(this.url)}/api/me/ai-sessions/runner`, { headers: this.headers(), signal, redirect: 'error' });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const got = await res.json(); this.sessions.setOwner(got.serverId, got.user); return got.prefs;
+    } catch { checkSignal(signal); if (n >= 2 || this.stopped) throw Object.assign(new Error('AI 세션 설정을 읽지 못했습니다'), { code: 'SESSION_PREFS' }); await this.pause(700); }
+  }
+  /** 본인 요청이면 그 문서의 세션을 연다. 남의 요청·API 실행기·옛 서버는 null(예전처럼 임시 폴더) */
+  async openWorkspace(personal, { docId, title, thread }, signal) {
+    if (!personal || !this.sessionCapable) return null;
+    const prefs = await this.sessionPrefs(signal); if (!prefs) return null;
+    let ws;
+    try { ws = await this.sessions.open({ prefs, kind: this.runKind, docId, title, thread: thread || 'main' }); }
+    catch (e) { debugRecord('worker.session.error', debugError(e)); throw Object.assign(new Error('작업 폴더를 열지 못했습니다'), { code: 'SESSION_FOLDER' }); }
+    ws.permissions = prefs.permissions;
+    this.say(`작업 폴더 ${ws.work}${ws.conversation ? ' — 앞 대화를 이어갑니다' : ''}${this.sessions.rootError ? ` (지정한 자리: ${this.sessions.rootError})` : ''}`);
+    return ws;
+  }
+  /** 요청이 끝난 세션: 기록을 남기고 닫는다. 실패해도 요청 결과에는 영향이 없다 */
+  async closeWorkspace(ws, { rid, brief, answer }) {
+    if (!ws) return;
+    // 답 조회가 붙잡혀도 15초까지만 — 그동안 잠금이 남고 다음 요청이 밀린다
+    try { const a = await Promise.race([answer().catch(() => null), new Promise((r) => { setTimeout(r, 15000, null).unref?.(); })]); ws.record({ rid, instruction: brief?.instruction, title: brief?.title || ws.title, label: this.who(), answer: a?.answer, status: a?.status }); }
+    catch (e) { debugRecord('worker.session.error', debugError(e)); this.say('세션 기록을 남기지 못했습니다.'); }
+    finally { try { await ws.close(); } catch (e) { debugRecord('worker.session.error', debugError(e)); } }
+    void this.sessionCommands();   // 목록을 알리고, 작업 중이라 미룬 기억 지우기를 이어 한다
+  }
+  async reportSessions() {
+    if (!this.sessionCapable || this.stopped) return;
+    try { const prefs = await this.sessionPrefs(this.shutdown.signal); if (prefs) await this.rest('PUT', '/api/me/ai-sessions/runner', { ...this.sessions.list(prefs), kind: this.runKind }); }
+    catch (e) { debugRecord('worker.session.error', debugError(e)); }
+  }
+  /** 웹의 [폴더 열기]·[기억 지우기]·[삭제] 를 이 PC 에서 처리하고 목록을 알린다. 요청 처리와 따로 돈다 */
+  async sessionCommands() {
+    if (!this.sessionCapable || this.stopped) return;
+    if (this.commandTask) { this.commandAgain = true; return this.commandTask; }
+    this.commandTask = (async () => {
+      do {
+        this.commandAgain = false; let changed = false;
+        try {
+          const prefs = await this.sessionPrefs(this.shutdown.signal); if (!prefs) return;
+          await this.reportSessions();   // 서버가 이 실행기의 PC 를 알게 먼저 알린다
+          const tried = [];
+          for (let n = 0; n < 50 && !this.stopped; n++) {
+            const c = await this.rest('POST', '/api/me/ai-sessions/runner/claim', { host: this.sessions.host, skip: tried }); if (!c?.id) break;
+            let error = null; let busy = false; tried.push(c.id);
+            try {
+              if (c.action === 'open') await this.sessions.openFolder(prefs, c.key, { root: c.root });
+              else {
+                const key = c.key || `${c.docId}-${this.sessions.owner}`;
+                const { left } = await this.sessions.remove(prefs, key, { what: c.action === 'delete' ? 'all' : 'memory', thread: c.thread || null, root: c.root ?? null });
+                if (left.length) error = `작업 폴더와 기록은 정리했지만 ${left.join('·')} 에 저장된 대화는 지우지 못했습니다`;
+              }
+            } catch (e) { busy = e.code === 'SESSION_BUSY'; if (c.thread && e.code === 'NO_SESSION') error = null; else error = ['NO_SESSION', 'SESSION_BUSY', 'SESSION_IN_USE', 'ROOT_CHANGED'].includes(e.code) ? e.message : '처리하지 못했습니다'; debugRecord('worker.session.error', debugError(e)); }
+            await this.rest('POST', '/api/me/ai-sessions/runner/done', { id: c.id, host: this.sessions.host, ok: !error, error, busy });
+            changed = changed || c.action !== 'open';
+          }
+          if (changed) await this.reportSessions();
+        } catch (e) { debugRecord('worker.session.error', debugError(e)); return; }
+      } while (this.commandAgain && !this.stopped);
+    })().finally(() => { this.commandTask = null; });
+    return this.commandTask;
+  }
+
   headers() { return { Authorization: `Bearer ${this.token}`, 'X-Hwpx-Agent-Session': this.session }; }
   stats() { return { ...this.statsValue, active: this.active ? { docId: this.active.request.docId, rid: this.active.request.rid } : null }; }
 
@@ -168,6 +240,7 @@ class ApiWorker {
     this.sseTask = this.listen();
     this.wake();
     void this.reportModels();
+    void this.sessionCommands();
     if (this.runKind && typeof this.ai.listModels === 'function' && this.timing.modelsMs > 0) {
       this.modelsTimer = setInterval(() => void this.reportModels(), this.timing.modelsMs);
       this.modelsTimer.unref?.();
@@ -177,7 +250,7 @@ class ApiWorker {
 
   async stop() {
     if (this.stopped) return;
-    this.stopped = true; this.running = false; clearInterval(this.poll); clearInterval(this.modelsTimer);
+    this.stopped = true; this.running = false; clearInterval(this.poll); clearInterval(this.modelsTimer); clearTimeout(this.cliWait);
     this.shutdown.abort();
     this.sseController?.abort(); this.active?.controller.abort();
     this.sseReader?.cancel().catch(() => {});
@@ -229,6 +302,7 @@ class ApiWorker {
   async drain() {
     do {
       this.wakeRequested = false;
+      if (await this.cliBusyElsewhere()) return;
       while (!this.stopped) {
         const got = await this.rest('POST', '/api/agent/requests/claim', { ...(this.tutorialOnly ? { tutorial_only: true } : {}), ...(this.requestRunKind ? { run_kind: this.requestRunKind } : {}) });
         if (!got || got.none) break;
@@ -240,7 +314,36 @@ class ApiWorker {
       }
       // [office] HWPX 대기열이 빈 뒤에만 office(DOCX·PPTX·XLSX) 요청 하나 — 처리한 뒤에는 HWPX 대기열부터 다시 본다(HWPX 처리 순서·도구는 그대로, 2026-12-01)
       if (!this.stopped && await this.drainOffice()) this.wakeRequested = true;
+      if (!this.wakeRequested) await this.maintainCli();
     } while (this.wakeRequested && !this.stopped);
+  }
+
+  /** [2026-12-23] 다른 실행기가 이 PC 의 CLI 를 바꾸는 중이면 요청을 맡지 않고 잠시 뒤 다시 본다 */
+  async cliBusyElsewhere() {
+    if (!this.cliUpdate || typeof this.ai.cliUpdating !== 'function' || !await this.ai.cliUpdating()) return false;
+    clearTimeout(this.cliWait); this.cliWait = setTimeout(() => this.wake(), this.timing.cliWaitMs); this.cliWait.unref?.();
+    return true;
+  }
+  /**
+   * [2026-12-23 사용자 지시] 맡을 요청이 없을 때 CLI 를 새 판으로 올리고 모델 목록을 다시 알린다 — 새 모델마다 실행기를 배포하지 않게.
+   * drain 안에서만 부른다: 바꾸는 동안 새 요청을 맡지 않고, 그새 온 알림(wake)은 끝난 뒤 이어진다. 실패해도 요청 처리에는 영향이 없다
+   */
+  async maintainCli() {
+    if (!this.cliUpdate || this.stopped || typeof this.ai.updateCli !== 'function' || Date.now() < this.cliUpdateAt || this.modelsBusy) return;
+    this.cliUpdateAt = Date.now() + this.timing.cliUpdateMs;
+    this.modelsBusy = true;   // 목록 받기도 같은 CLI 를 띄운다 — 겹치지 않게
+    let res = null;
+    try { res = await this.ai.updateCli({ signal: this.shutdown.signal }); }
+    catch (e) { debugRecord('worker.cli.update.error', debugError(e)); }
+    finally { this.modelsBusy = false; }
+    debugRecord('worker.cli.update', res);
+    if (res?.status === 'busy') this.cliUpdateAt = Date.now() + this.timing.cliRetryMs;
+    const line = res?.status === 'updated' ? `${this.who()} 를 ${res.from} 에서 ${res.to} 로 업데이트했습니다.`
+      : res?.status === 'busy' && res.to ? `${this.who()} 새 판(${res.to})이 있지만 다른 곳에서 쓰는 중이라 나중에 업데이트합니다.`
+        : res?.status === 'failed' ? `${this.who()} 를 업데이트하지 못했습니다${res.reason ? ` — ${res.reason}` : ''}.` : null;
+    if (line && line !== this.cliLine) this.say(line);
+    this.cliLine = line;
+    if (res?.status === 'updated') await this.reportModels();
   }
 
   // ── office(GenOffice 문서) 요청 — 2026-12-01 사용자 결정 '실행기가 office 도 맡기'. HWPX 의 MCP 도구·대기열·프롬프트는 쓰지 않는다:
@@ -322,8 +425,8 @@ class ApiWorker {
     const active = { request, controller }; this.active = active;
     const base = `${apiBaseFrom(this.url)}/api/office-agent/${encodeURIComponent(task.doc)}/requests/${task.rid}`;
     const post = (sub, body) => this.fetch(`${base}/${sub}`, { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, attempt }), redirect: 'error', signal: this.shutdown.signal });
-    const state = async () => {
-      const res = await this.fetch(base, { headers: this.headers(), redirect: 'error', signal: this.shutdown.signal });
+    const state = async (detail = false) => {
+      const res = await this.fetch(detail ? `${base}?detail=1` : base, { headers: this.headers(), redirect: 'error', signal: this.shutdown.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     };
@@ -349,13 +452,15 @@ class ApiWorker {
       timer.unref?.();
     };
     schedule(task.expires);
-    let completed;
+    let completed; let workspace = null;
     try {
       await this.applyRunSettings(signal, task.run_settings);
       this.say(`${this.who()}가 ${label} 문서 요청 #${task.rid}을 작업 도구(task·read·ask·edit·finish — GenOffice op)로 처리합니다.`);
       if (typeof this.ai.runMcp === 'function') {
+        const personal = await this.isPersonal(task.by, signal);
+        if (personal && this.sessionCapable) { const s = await state(true); workspace = await this.openWorkspace(personal, { docId: task.doc, title: s.title, thread: s.thread }, signal); }
         completed = await this.ai.runMcp({ type: 'office', kind: task.kind, docId: task.doc, requestId: task.rid, attempt, surface: 'v3' },
-          { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief, personal: await this.isPersonal(task.by, signal) });
+          { url: this.url.href, token: this.token, session: this.session, signal, brief: task.brief, personal, ...(workspace ? { workspace } : {}) });
       } else {
         const tools = await this.officeApiTools(task, attempt, state, signal);
         try {
@@ -391,7 +496,7 @@ class ApiWorker {
       if (signal.aborted || this.stopped || e?.code === 'ABORTED') { this.statsValue.cancelled++; return; }
       this.statsValue.failed++;
       if (e?.usage) this.reportUsage(e.usage, e.execution);
-      const message = e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
+      const message = e?.code === 'SESSION_FOLDER' || e?.code === 'SESSION_PREFS' ? `${e.message}. 웹 [AI 대화·작업 폴더]의 폴더 위치와 실행기 연결을 확인한 뒤 다시 요청해 주세요.` : e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
         : `개인 AI 처리에 실패했습니다${e?.cutOff ? `(${e.cutOff})` : ''}. 개인 PC의 AI 로그인(Codex·Claude Code·Gemini CLI·Antigravity)·API 키·모델·연결 상태를 확인한 뒤 다시 요청해 주세요.`;
       await fail(message);
       await this.persistOfficeUsage(post, e);
@@ -402,6 +507,7 @@ class ApiWorker {
       }
     } finally {
       clearTimeout(timer);
+      await this.closeWorkspace(workspace, { rid: task.rid, brief: task.brief, answer: () => state(true) });
       if (this.active === active) this.active = null;
     }
   }
@@ -472,6 +578,7 @@ class ApiWorker {
         const parser = createSseParser(({ event, data }) => {
           let value; try { value = JSON.parse(data); } catch { return; }
           if (event === 'snapshot' || event === 'ai_request' || (event === 'office_request' && this.officeCapable)) this.wake();
+          if (event === 'snapshot' || event === 'ai_session') void this.sessionCommands();
           if (event === 'ai_request_cancelled' && this.active && identity(value) === identity(this.active.request)
             && Number(value.attempt || 1) === Number(this.active.request.attempt || 1)) this.active.controller.abort();
         });
@@ -610,7 +717,7 @@ class ApiWorker {
     debugRecord('worker.request', request);
     const controller = new AbortController(); const signal = controller.signal;
     const active = { request, controller }; this.active = active;
-    let timer; let renewal; let nativeResult;
+    let timer; let renewal; let nativeResult; let workspace = null; let firstBrief = null;
     const schedule = (claim) => {
       const remaining = Date.parse(claim?.expires || '') - Date.now();
       const delay = Number.isFinite(remaining) ? Math.max(10, Math.min(30000, remaining / 3)) : 30000;
@@ -628,8 +735,9 @@ class ApiWorker {
         this.say(`${this.who()}가 작업 도구(task·read·ask·edit·finish)로 필요한 범위만 읽고 결과를 직접 등록합니다.`);
         const brief = await this.brief(request, signal);
         const personal = await this.isPersonal(current.by, signal);
+        firstBrief = brief; workspace = await this.openWorkspace(personal, { docId: request.docId, title: brief.title, thread: current.thread }, signal);
         const runOnce = (b, resumed = null) => this.ai.runMcp({ type: 'request', docId: request.docId, requestId: request.rid, attempt: request.attempt ?? 1, surface: MCP_SURFACE },
-          { url: this.url.href, token: this.token, session: this.session, signal, brief: b, personal, ...(resumed ? { resumed } : {}) });
+          { url: this.url.href, token: this.token, session: this.session, signal, brief: b, personal, ...(workspace ? { workspace } : {}), ...(resumed ? { resumed } : {}) });
         let completed;
         try { completed = await runOnce(brief); }
         catch (e) {
@@ -705,6 +813,7 @@ class ApiWorker {
           : e?.code === 'API_MCP_INCOMPLETE' ? 'AI가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.'
           : e?.code?.startsWith('API_FILE_') ? 'API에서 생성한 파일을 회수·저장하지 못했습니다. 게이트웨이의 파일 다운로드 지원을 확인해 주세요.'
           : e?.code === 'SERVER_UPDATE_REQUIRED' ? '개인 AI 자동 처리에는 최신 중앙 서버가 필요합니다.'
+          : e?.code === 'SESSION_FOLDER' || e?.code === 'SESSION_PREFS' ? `${e.message}. 웹 [AI 대화·작업 폴더]의 폴더 위치와 실행기 연결을 확인한 뒤 다시 요청해 주세요.`
           : e?.code === 'BAD_REQUEST_RUN' ? '지정한 모델·추론 강도를 이 실행기에 적용할 수 없습니다. 실행기에서 지원하는 값을 골라 주세요.'
           // [hwpx-cowork] 2026-12-13 사례 e5-cc-fail1: 결과 기록 없이 끊긴 실행 — 마지막 기록 요약(종료 코드·기록 종류·사용 한도 상태)을 실패 글에(원인이 보이게)
           : e?.code === 'CLAUDE_CUT_OFF' ? `${this.who()} 실행이 결과 기록 없이 끝났습니다(${e.cutOff || '마지막 기록 미확인'})${e.restarted ? ' — 한 번 다시 시작했지만 다시 끊겼습니다' : ''}. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
@@ -729,6 +838,7 @@ class ApiWorker {
       }
     } finally {
       clearTimeout(timer); controller.abort(); await renewal?.catch(() => {});
+      await this.closeWorkspace(workspace, { rid: request.rid, brief: firstBrief, answer: async () => { const r = await this.rest('GET', `/api/docs/${encodeURIComponent(request.docId)}/requests/${request.rid}`); return { answer: r.aiSummary || r.error, status: r.status }; } });
       if (this.active === active) this.active = null;
     }
   }

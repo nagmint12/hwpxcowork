@@ -80,6 +80,9 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     // 문서함 [새 문서로 시작]에서 한글 말고도 고를 수 있는 종류(POST /api/office/new, 2026-12-01). 웹은 이것이 있을 때만 고르기를 보인다
     create: office.enabled ? creatable() : [],
     ...(office.enabled && agencySkillOn() ? { pptxAgency: true, docxAgency: true } : {}),
+    // [hwpx-cowork] 2026-12-21 office 문서도 허브 WebSocket(/ws?doc=<office id>)으로 가벼운 알림을 받는다(server/office.js canWatch·_broadcast).
+    // 웹은 이것이 있을 때만 붙고 2초 폴링을 멈춘다(느린 안전망 폴링만) — 옛 서버면 지금 그대로 2초 폴링
+    ...(office.enabled && hub?.broadcast ? { realtime: true } : {}),
   }));
 
   app.get('/api/office', auth, on, wrap(async (req, res) => nostore(res).json({ docs: await office.list(req.user) })));
@@ -146,7 +149,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
   // 대화 차례 표시(chat)는 대화 경로(send)만 붙인다 — 여기서 받은 chat 은 버린다.
   // attachments(첨부 aid)·options.runSettings(실행기·모델·추론 강도) — HWPX 요청 몸과 같은 이름(2026-12-01)
   app.post('/api/office/:id/requests', auth, on, wrap(async (req, res) => nostore(res).status(201).json(await office.createRequest(req.user, req.params.id, {
-    text: req.body?.text, mode: req.body?.mode, attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [], runSettings: req.body?.options?.runSettings || null,
+    text: req.body?.text, mode: req.body?.mode, attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : [], runSettings: req.body?.options?.runSettings || null, facts: req.body?.options?.facts ?? null,
     // target = 요청할 때 편집기에서 고른 곳(2026-12-03 — server/office.js normalizeTarget 이 종류별로 검사)
     target: req.body?.target && typeof req.body.target === 'object' ? req.body.target : null,
     // skills = 요청 창에서 고른 skill id(2026-12-15 — HWPX POST /api/docs/:id/requests 의 skills 와 같은 이름)
@@ -189,7 +192,7 @@ export function installOfficeRoutes({ app, service, hub, config, wrap, auth, raw
     const brief = await officeBrief(office, { user: req.user, agent, kind: t.kind, doc: t.doc, rid: t.rid });
     nostore(res).json({ doc: t.doc, kind: t.kind, rid: t.rid, by: t.by ?? null, attempt: t.attempt, expires: t.expires || null, run_settings: t.runSettings || null, brief });
   }));
-  app.get('/api/office-agent/:id/requests/:rid', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentState(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req) }))));
+  app.get('/api/office-agent/:id/requests/:rid', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentState(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), detail: req.query.detail === '1' }))));
   app.post('/api/office-agent/:id/requests/:rid/fail', auth, on, wrap(async (req, res) => nostore(res).json(await office.agentFail(req.user, runnerAgent(req), { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt, error: req.body?.error }))));
   // 맡은 시간 늘리기(실행기가 맡은 시간의 1/3 마다 — HWPX 실행기의 start_request 갱신과 같은 뜻) · 사용량·모델(HWPX complete_request 의 usage·model 과 같은 뜻)
   app.post('/api/office-agent/:id/requests/:rid/renew', auth, on, wrap(async (req, res) => nostore(res).json(await office.renew(req.user, { doc: req.params.id, rid: req.params.rid, session: runnerSession(req), attempt: req.body?.attempt ?? null }))));

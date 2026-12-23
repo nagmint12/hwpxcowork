@@ -16,6 +16,7 @@ import { fillAgencyTemplate, slotsForExample } from '../agency-example.js';
 import { readPptxSkill, pptxResource } from '../pptx-skill-format.js';
 import { readDocxSkill, docxResource } from '../docx-skill-format.js';   // [hwpx-cowork 2026-12-18] Word 기관 서식
 import { FRAME_REGION_MAX } from '../../engine/agency/frame.js';
+import { skillFrameOf } from '../agency-frame.js';   // [hwpx-cowork] 2026-12-22 문서 구조의 영역 번호·수준 = 쓰는 AI 와 서식 평가가 보는 틀
 import { learningEvidence, compareLearning } from '../agency-inspection.js';
 import { positionOf, renderDocPage } from '../mcp2/preview.js';
 import { pptxSlideImage } from '../pptx-preview.js';
@@ -147,6 +148,13 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     return { ...got, ...(await openBundle(got.archive)) };
   }
   const placeMine = (user) => ({ space: 'private', owner: user.name });
+  // [hwpx-cowork] 2026-12-22 저장된 요약(manifest.frame)은 저장 때 번호·수준이다 — 문서 구조와 판 비교는 지금 엔진이 읽는 틀로 보인다(같은 창의 서식 평가와 번호가 같게).
+  // 틀을 저장하지 않은 예전 묶음은 예전처럼 비워 두고, 틀을 읽지 못하면 저장된 요약
+  const structureOf = async (archive, m) => {
+    if (!Array.isArray(m.frame?.regions)) return [];
+    let frame = null; try { frame = (await skillFrameOf(service, archive))?.frame || null; } catch { frame = null; }
+    return observedStructure(frame || m.frame);
+  };
 
   // [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가(server/agency-eval-service.js — COMMON §11 계약). 평가 작업자를 쓸 수 있는 서버에서만 길을 단다
   //   GET  /api/skills/:sid/evaluation[?full=1]   { status:'none'|'queued'|'running'|'done'|'failed', skill:{id,name,version,sha256}, at?, ms?, stale?, error?, result?, review? }
@@ -212,7 +220,7 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
       const meta = service._metaView(x.doc); return meta && service.library.canReadDoc(req.user, meta);
     }).slice(0, 10).map((x) => ({ doc: x.doc, title: service._metaView(x.doc)?.title || x.title, at: x.at, prompt: clip(x.prompt, 200) }));
     const view = b.view;
-    const regions = observedStructure(m.frame);
+    const regions = await structureOf(b.archive, m);
     nostore(res).json({
       id: k.id, name: k.name, command: k.command || null, version: k.version || 1, canEdit: b.canEdit,
       examples, regions, previousVersions: b.previousVersions, evidence: learningEvidence(m, regions, examples),
@@ -243,11 +251,11 @@ export function installAgencyRoutes({ app, auth, wrap, chat, service }) {
     const latest = b.skill.version || 1;
     const old = chat.skillForComparison(req.user, b.skill.id, latest, Number(req.query.previous));
     const previous = await openBundle(old.archive);
-    const project = (k, m) => ({
+    const project = async (k, m, archive) => ({
       name: k.name, version: k.version || 1, instructions: k.instructions, manifest: m,
-      regions: observedStructure(m.frame), paper: paperText(m), numbering: pageNumberText(m),
+      regions: await structureOf(archive, m), paper: paperText(m), numbering: pageNumberText(m),
     });
-    nostore(res).json(compareLearning(project(old, previous.manifest), project(b.skill, b.manifest)));
+    nostore(res).json(compareLearning(await project(old, previous.manifest, old.archive), await project(b.skill, b.manifest, b.archive)));
   }));
 
   let rendering = 0;

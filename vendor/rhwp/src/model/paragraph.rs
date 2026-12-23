@@ -272,6 +272,7 @@ pub enum NumberingMarker {
 
 /// 줄 구성에서 선택한 공백 측정 규칙. 저장 형식의 bit나 글꼴 대체 규칙이 아니다.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum SpaceMetric {
     /// 기존 저장 줄의 공백 측정.
     #[default]
@@ -411,6 +412,7 @@ pub struct CharShapeRef {
 /// **표준**: `mydocs/tech/document_ir_lineseg_standard.md` (Task #604)
 /// 모든 i32 필드는 HWPUNIT (1 inch = 7200 HWPUNIT).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct LineSeg {
     /// 본 줄이 차지하는 텍스트 시작 위치 (UTF-16 code unit, 문단 시작 기준)
     pub text_start: u32,
@@ -4364,19 +4366,21 @@ impl Paragraph {
             // 저장 시작값 자체가 HWP5 축임을 증명하는 경우에만 동일한
             // 완전 스트림의 control 위치를 재사용한다.
             || (self.hwpx_axis_shift != 0 && !self.stored_text_starts_on_hwp5_axis())
-            || !self.title_marks.is_empty()
             || !self.field_ranges.is_empty()
             || !self.orphan_field_ends.is_empty()
             || control_index >= self.controls.len()
             || self.char_count
-                != u32::try_from(self.controls.len())
+                != u32::try_from(self.controls.len() + self.title_marks.len())
                     .ok()?
                     .checked_mul(8)?
                     .checked_add(1)?
         {
             return None;
         }
-        u32::try_from(control_index).ok()?.checked_mul(8)
+        // [hwpx-cowork] 2026-12-22 ups093b: 글 없는 문단의 제목 차례 표시도 원시 스트림에서 8유닛이고 개체보다 앞에 온다. 빼고 세면 표가
+        // 앞줄에 붙는다(한/글 2022 issue9016 문단 168: 줄 시작 0·8·16 = 표시·첫 표·둘째 표, 둘째 표 줄 3546 → 종전 첫 표 줄
+        // 높이 58262 로 흐름을 밀었다).
+        u32::try_from(control_index + self.title_marks.len()).ok()?.checked_mul(8)
     }
 
     /// `char_idx` 번째 글자 바로 앞 갭에서 컨트롤 없이 8유닛 슬롯을 차지하는 수.

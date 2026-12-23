@@ -40,6 +40,7 @@ impl FramePolicy {
 
 /// 구분선과 주석 사이 간격을 포함하는 한 각주 프레임의 누적 예약.
 #[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct Reservation {
     pub height: f64,
     pub count: usize,

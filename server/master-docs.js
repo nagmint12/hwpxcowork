@@ -7,7 +7,7 @@
 //      · readOnly(엔진이 읽기만 하는 쓰임 — 스타일 들여오기·범위 떼기·표 본보기·쪽 설정 원본, engine/page-layout.js sourceOf) = 마스터를 함께 쓴다
 //      · 그 밖(고치는 쓰임 — 뼈대 채우기·통째 넣기) = 처음 자료 목록에서 새로 세운 사본(예전처럼 새로 읽은 것과 같은 내용 — 묶음 풀기는 건너뜀)
 //    마스터가 바뀌었으면(엔진이 읽기만 한다는 약속을 어김) 쓰기 전에 알아채 버리고 새로 세운다(stats.mutated — 0 이어야 한다).
-//  - 한도: 자료·문서 갯수와 바이트 합(오래 쓰지 않은 것부터 버림). 셈은 stats() — 관리자 상태(GET /api/admin/perf-cache).
+//  - 한도: 자료·문서 갯수와 바이트 합(둘을 통틀어 오래 쓰지 않은 것부터 버림). 셈은 stats() — 관리자 상태(GET /api/admin/perf-cache).
 //  - 미리 데움: 서버 시작 = 표준서식, skill 지정·요청 맡기·skill 저장 = 그 skill 의 예시·뼈대(warmBundle — 서식 들이기 원본 셈까지).
 // 끄기 HWPX_MASTER_CACHE=0(예전처럼 부를 때마다 풀고 읽기 — 결과 대조용)
 import crypto from 'node:crypto';
@@ -29,6 +29,7 @@ export class MasterDocs {
     this.resources = new Map();   // 열쇠 → { value, bytes }
     this.docs = new Map();        // 열쇠 → { pristine: {files, order}, master, stamp, decorate, bytes }
     this.bytes = 0;
+    this.clock = 0;               // 쓴 차례 — 자료와 문서를 한 줄로 세워 오래 쓰지 않은 것부터 버린다(_use)
     this.counts = { resourceHits: 0, resourceMisses: 0, zipHits: 0, zipMisses: 0, sharedHits: 0, sharedMisses: 0, copies: 0, opened: 0, mutated: 0, evicted: 0, warmed: 0 };
     this.recent = new Map();      // 열쇠 → 이번에 연 횟수(시험·디버그 — 같은 원본을 몇 번 새로 읽었는가)
   }
@@ -47,11 +48,11 @@ export class MasterDocs {
     if (MASTER_CACHE_OFF) return read();
     const key = `${this.bundleKey(bundle)}|${resource}|${skeletonName ?? ''}`;
     const hit = this.resources.get(key);
-    if (hit) { this.resources.delete(key); this.resources.set(key, hit); this.counts.resourceHits++; return hit.value; }
+    if (hit) { this._use(this.resources, key, hit); this.counts.resourceHits++; return hit.value; }
     this.counts.resourceMisses++;
     const value = read();   // 오류는 기억하지 않는다(늘 새로 해서 같은 오류)
     const bytes = value?.bytes?.length || 0;
-    this.resources.set(key, { value, bytes }); this.bytes += bytes; this._trim();
+    this._use(this.resources, key, { value, bytes }); this.bytes += bytes; this._trim();
     return value;
   }
 
@@ -63,11 +64,11 @@ export class MasterDocs {
     if (MASTER_CACHE_OFF) return readZipSync(bundle, limits);
     const key = `zip|${this.bundleKey(bundle)}`;
     const hit = this.resources.get(key);
-    if (hit) { this.resources.delete(key); this.resources.set(key, hit); this.counts.zipHits++; return hit.value; }
+    if (hit) { this._use(this.resources, key, hit); this.counts.zipHits++; return hit.value; }
     this.counts.zipMisses++;
     const value = readZipSync(bundle, limits);
     let bytes = 0; for (const b of value.files.values()) bytes += b?.length || 0;
-    this.resources.set(key, { value, bytes }); this.bytes += bytes; this._trim();
+    this._use(this.resources, key, { value, bytes }); this.bytes += bytes; this._trim();
     return value;
   }
 
@@ -79,11 +80,11 @@ export class MasterDocs {
     if (MASTER_CACHE_OFF) { const d = new this.HwpxDoc(containerFromBytesSync(bytes)); decorate?.(d); this._opened(key || 'off'); return d; }
     const k = key || `doc|${sha(bytes)}`;
     let e = this.docs.get(k);
-    if (e) { this.docs.delete(k); this.docs.set(k, e); }
+    if (e) this._use(this.docs, k, e);
     else {
       const c = containerFromBytesSync(bytes);
       e = { pristine: { files: c.files, order: c.order }, master: null, stamp: null, decorate, bytes: bytes.length };
-      this.docs.set(k, e); this.bytes += e.bytes; this._trim();
+      this._use(this.docs, k, e); this.bytes += e.bytes; this._trim();
     }
     if (!readOnly) { this.counts.copies++; return this._fresh(e, k); }
     if (e.master && !this._unchanged(e)) { this.counts.mutated++; e.master = null; }
@@ -138,12 +139,17 @@ export class MasterDocs {
     return n;
   }
 
+  /** 방금 쓴 것으로(그 목록의 맨 뒤 + 차례 번호) */
+  _use(list, k, e) { list.delete(k); e.at = ++this.clock; list.set(k, e); }
+
   _trim() {
-    const evict = (list) => { const [k, v] = list.entries().next().value; list.delete(k); this.bytes -= v.bytes; this.counts.evicted++; };
+    const oldest = (list) => list.entries().next().value;   // 그 목록에서 가장 오래 쓰지 않은 것 [열쇠, 값]
+    const evict = (list) => { const [k, v] = oldest(list); list.delete(k); this.bytes -= v.bytes; this.counts.evicted++; };
     while (this.docs.size > this.limits.docs) evict(this.docs);
     while (this.resources.size > this.limits.resources) evict(this.resources);
-    // 바이트 합이 넘치면 문서부터(오래 쓰지 않은 것부터) — 방금 넣은 하나는 남긴다
-    while (this.bytes > this.limits.bytes && this.docs.size + this.resources.size > 1) evict(this.docs.size > (this.resources.size ? 0 : 1) ? this.docs : this.resources);
+    // [hwpx-cowork] 2026-12-22 바이트 합이 넘치면 자료·문서를 통틀어 가장 오래 쓰지 않은 것부터 — 방금 넣은 하나는 남긴다.
+    // (문서부터 버리던 것: 풀어 둔 묶음이 한도를 채운 뒤로는 방금 연 예시까지 버려, 재시작할 때까지 부를 때마다 예시를 새로 읽었다 — 운영에서 한 요청이 457번)
+    while (this.bytes > this.limits.bytes && this.docs.size + this.resources.size > 1) evict((oldest(this.docs)?.[1].at ?? Infinity) < (oldest(this.resources)?.[1].at ?? Infinity) ? this.docs : this.resources);
   }
 
   stats() {

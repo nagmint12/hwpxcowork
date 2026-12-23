@@ -428,7 +428,7 @@ impl LayoutEngine {
                 pic_x,
                 pic_w,
                 cap_y,
-                &mut self.auto_counter.borrow_mut(),
+                &mut crate::renderer::AutoNumberCounter::new(),
                 bin_data_content,
                 Some(cell_ctx),
                 CaptionOwner::new(

@@ -8,9 +8,9 @@
 import { createHash } from 'node:crypto';
 import { Section } from '../section.js';
 import { listCodes } from '../codes.js';
-import { inspectFormatting, styleDefinitions, charShapeProps } from '../formatting.js';
+import { inspectFormatting, styleDefinitions, charShapeProps, charFontSpace } from '../formatting.js';
 
-export const FIDELITY_VERSION = 1;
+export const FIDELITY_VERSION = 2;   // 2 = 글꼴에 어울리는 빈칸도 견준다(2026-12-22)
 export const FIDELITY_KINDS = Object.freeze(['text', 'style', 'shape', 'table', 'object', 'code', 'page_part']);
 const DIFF_MAX = 30;            // 영역 하나·종류 하나에 싣는 차이 수(넘으면 truncated 로 센다)
 const LCS_CELLS = 30_000_000;   // 글 차례 맞춤 DP 의 칸 수 상한(넘으면 앞뒤 같은 부분 + 차례대로)
@@ -86,12 +86,12 @@ function paraKV(k, v) {
   if (k === 'heading' && typeof v === 'object') return `${name} ${v.type === 'BULLET' ? `글머리표${v.char ? ` ${v.char}` : ''}` : v.type === 'NUMBER' ? '문단 번호' : v.type === 'OUTLINE' ? '개요' : v.type} ${Number(v.level || 0) + 1}수준`;
   return `${name} ${short(v)}`;
 }
-const L_CHAR = { font: '글꼴', sizePt: '크기', bold: '굵게', italic: '기울임', underline: '밑줄', color: '글자 색', strikeout: '취소선', superscript: '위 첨자', subscript: '아래 첨자', ratioPct: '장평', spacingPct: '자간', shadeColor: '음영 색' };
+const L_CHAR = { font: '글꼴', sizePt: '크기', bold: '굵게', italic: '기울임', underline: '밑줄', color: '글자 색', strikeout: '취소선', superscript: '위 첨자', subscript: '아래 첨자', ratioPct: '장평', spacingPct: '자간', shadeColor: '음영 색', fontSpace: '글꼴에 어울리는 빈칸' };
 function charKV(k, v) {
   const name = L_CHAR[k] || k;
   if (k === 'sizePt') return `${name} ${v}pt`;
   if (k === 'ratioPct' || k === 'spacingPct') return `${name} ${v ?? 0}%`;
-  if (['bold', 'italic', 'superscript', 'subscript'].includes(k)) return `${name} ${onOff(v ?? false)}`;
+  if (['bold', 'italic', 'superscript', 'subscript', 'fontSpace'].includes(k)) return `${name} ${onOff(v ?? false)}`;
   if (k === 'underline' || k === 'strikeout') return `${name} ${v && v !== 'NONE' ? short(v) : '없음'}`;
   return `${name} ${v ?? '없음'}`;
 }
@@ -167,9 +167,9 @@ function headerValues(doc) {
 }
 
 // ───────── 문단 한 줄의 값 ─────────
-const CHAR_KEYS = ['font', 'sizePt', 'bold', 'italic', 'underline', 'color', 'strikeout', 'superscript', 'subscript', 'ratioPct', 'spacingPct', 'shadeColor'];
+const CHAR_KEYS = ['font', 'sizePt', 'bold', 'italic', 'underline', 'color', 'strikeout', 'superscript', 'subscript', 'ratioPct', 'spacingPct', 'shadeColor', 'fontSpace'];   // fontSpace = 글꼴에 어울리는 빈칸(useFontSpace, 2026-12-22)
 const charKey = (c) => (c ? CHAR_KEYS.map((k) => (k === 'font' ? c.fonts ? Object.values(c.fonts).join('/') : c.font : c[k])).join('|') : '?');
-const charShort = (c) => (c ? `${c.font ?? ''} ${c.sizePt}pt${c.bold ? ' 굵게' : ''}${c.italic ? ' 기울임' : ''}${c.underline ? ' 밑줄' : ''}${c.color && c.color !== '#000000' ? ` ${c.color}` : ''}${c.ratioPct !== 100 ? ` 장평${c.ratioPct}` : ''}${c.spacingPct ? ` 자간${c.spacingPct}` : ''}` : '?');
+const charShort = (c) => (c ? `${c.font ?? ''} ${c.sizePt}pt${c.bold ? ' 굵게' : ''}${c.italic ? ' 기울임' : ''}${c.underline ? ' 밑줄' : ''}${c.color && c.color !== '#000000' ? ` ${c.color}` : ''}${c.ratioPct !== 100 ? ` 장평${c.ratioPct}` : ''}${c.spacingPct ? ` 자간${c.spacingPct}` : ''}${c.fontSpace ? ' 글꼴 빈칸' : ''}` : '?');
 const PARA_KEYS = ['align', 'spaceBeforePt', 'spaceAfterPt', 'indentPt', 'leftMarginPt', 'rightMarginPt', 'oneLine'];
 const num = (v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v);
 // 머리 판본(1.2 ↔ 1.4)을 옮길 때 저장값이 반으로 나뉘며 생기는 끝수(-29.96 ↔ -30, -35 ↔ -35.05)는 보이는 차이가 아니다 — 0.06pt(6 HU) 안이면 같다(compare.mjs 의 near 와 같은 폭)
@@ -191,7 +191,7 @@ function paraValue(doc, hv, ref, blankLine) {
   if (!blankLine && extra.border) para.border = extra.border;
   // 글자 모양: 빈칸이 아닌 글자마다(빈칸의 글자 모양은 보이지 않는다). 빈 문단은 빈 문단의 글자 모양(높이)
   const chars = [];
-  for (const r of f.runs || []) { const key = charKey(r.char); for (const ch of r.text) if (ch.trim()) chars.push({ ch, key, c: r.char }); }
+  for (const r of f.runs || []) { const c = { ...r.char, fontSpace: charFontSpace(doc, r.charPrId) }; const key = charKey(c); for (const ch of r.text) if (ch.trim()) chars.push({ ch, key, c }); }
   const empty = !f.runs?.length && f.emptyCharPrId != null ? { sizePt: (() => { try { return Number(/height="(\d+)"/.exec(hv.block('charPr', f.emptyCharPrId) || '')?.[1]) / 100 || null; } catch { return null; } })() } : null;
   return { styleId: String(f.styleId), para, paraKey: JSON.stringify(para), chars, empty };
 }
@@ -653,3 +653,4 @@ function tableDiff(x, y, add) {
       { example: `${cellAt(first.c.at)} ${ks.filter((k) => k !== 'at').map((k) => tableKV(k, first.c[k])).join(' · ')}`, rebuilt: first.d ? `${cellAt(first.d.at)} ${ks.filter((k) => k !== 'at').map((k) => tableKV(k, first.d[k])).join(' · ')}` : '없음' });
   }
 }
+

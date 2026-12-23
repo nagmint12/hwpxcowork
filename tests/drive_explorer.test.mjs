@@ -44,9 +44,9 @@ test('드라이브 가져오기: office 확장자를 넘기면 DOCX·PDF·MD 도
   assert.equal(canImportDriveFile({name:'가.docx',type:'folder'},false,exts),false);
   assert.equal(canImportDriveFile({name:'가.hwp',type:'file'},false,exts),false);
   assert.equal(canImportDriveFile({name:'가.hwpx',type:'file'},false,exts),true);
-  const ver=await import('../web/cowork-0.6.13-7e8c9dc959bd/drive-explorer-model.js');
+  const ver=await import('../web/drive-explorer-model.js');   // [2026-12-21] 원본은 루트 web/ 하나
   assert.equal(ver.canImportDriveFile({name:'가.xlsx',type:'file'},false,exts),true);
-  const source=fs.readFileSync('web/cowork-0.6.13-7e8c9dc959bd/drive-explorer.js','utf8'),start=source.indexOf('template:`');assert.ok(start>=0);
+  const source=fs.readFileSync('web/drive-explorer.js','utf8'),start=source.indexOf('template:`');assert.ok(start>=0);
   const open=source.indexOf('`',start),end=source.indexOf('`,',open+1);
   compile(source.slice(open+1,end));
 });

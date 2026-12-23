@@ -25,7 +25,7 @@ test('설명서 서식: 표준서식 표지·차례 구역, 장·절 스타일, 
   const { HwpxDoc } = await import('../engine/doc.js');
   const { tocRegions, physicalParas } = await import('../engine/toc.js');
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.format, '대학혁신센터 표준서식');
+  assert.equal(manifest.format, '표준서식');
   for (const d of manifest.documents) {
     const doc = await HwpxDoc.load(fs.readFileSync(path.join(dir, d.file)));
     assert.equal(doc.sections.length, 2, d.file);

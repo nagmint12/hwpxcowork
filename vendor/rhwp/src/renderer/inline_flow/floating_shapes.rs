@@ -16,6 +16,7 @@ use crate::renderer::{
 };
 
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct FloatingShapePlacement {
     pub control: usize,
     pub placement: ParagraphFloatPlacement,

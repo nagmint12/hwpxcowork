@@ -6,7 +6,7 @@
 //     예전 인자 --v1·--v2(와 그렇게 준비해 둔 작업 공간)는 받되 v3 로 다시 준비하고 'MCP 는 v3 만 지원' 한 줄을 알린다
 //   · <dir>/.mcp.json 에 hwpx 항목을 쓴다(이 PC 의 절대 경로로 브리지 실행, --channel, 토큰은 ${HWPX_COWORK_TOKEN} 참조) — 다른 항목은 그대로 둔다
 //   · <dir> 가 이 프로젝트의 agent/ 가 아니면 CLAUDE.md·.claude/settings.json 본보기를 복사한다(이미 있으면 그대로)
-//   · 위 폴더들의 CLAUDE.md(개발 메모)를 에이전트 세션이 읽지 않게 <dir>/.claude/settings.local.json 의 claudeMdExcludes 에 넣는다
+//   · 위 폴더들의 CLAUDE.md·.claude/rules(개발 메모)를 에이전트 세션이 읽지 않게 <dir>/.claude/settings.local.json 의 claudeMdExcludes 에 넣는다
 //   · 토큰은 어떤 파일에도 쓰지 않는다 — setx HWPX_COWORK_TOKEN 안내만 한다
 //     (Windows: 이 창에 없어도 setx 로 저장돼 있으면(HKCU\Environment) '새 터미널을 열면 보임'으로 알린다. --no-registry 면 그 확인을 건너뛴다 —
 //      시험이 이 PC 에 저장된 토큰과 상관없이 같은 결과를 보게. 값은 읽어 보여 주지 않고 있는지만 본다)
@@ -15,6 +15,7 @@
 //   · 서버 확인(/api/config, MCP 주소에 initialize 를 보내 보기, 토큰이 있으면 /api/me·/api/agent/status) 뒤 실행 명령을 알려 준다
 //     MCP 주소가 MCP 로 답하지 않으면 ✗ 와 종료 코드 1
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -177,6 +178,19 @@ export function ancestorMemoryFiles(dir) {
     const up = path.dirname(cur);
     if (up === cur) break;
     cur = up;
+  }
+  return out;
+}
+
+/**
+ * 위 폴더의 개발 규칙(.claude/rules — 2026-12-22 에 개발 메모 CLAUDE.md 를 나눈 것)도 싣지 않는다: 맞는 파일을 열면 하위 폴더 세션에도 실린다(실측).
+ * 개발 메모 CLAUDE.md 가 있는 폴더만 본다 — 집 폴더의 개인 규칙(~/.claude/rules)은 빼지 않는다.
+ */
+export function ancestorRulePatterns(files) {
+  const out = []; const home = path.resolve(os.homedir());
+  for (const folder of new Set(files.map((f) => path.posix.dirname(f)))) {
+    if (path.resolve(folder) === home || !fs.existsSync(path.join(folder, '.claude', 'rules'))) continue;
+    out.push(...excludePatterns([`${folder}/.claude`]).map((p) => `${p}/rules/**`));
   }
   return out;
 }
@@ -352,7 +366,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const local = fs.existsSync(localFile) ? readJson(localFile) : {};
     if (local && typeof local === 'object' && !Array.isArray(local)) {
       const prev = Array.isArray(local.claudeMdExcludes) ? local.claudeMdExcludes.map(String) : [];
-      const merged = [...new Set([...prev, ...excludePatterns(ancestors)])];
+      const merged = [...new Set([...prev, ...excludePatterns(ancestors), ...ancestorRulePatterns(ancestors)])];
       if (merged.length !== prev.length) { local.claudeMdExcludes = merged; writeJson(localFile, local); }
       out(`  ✓ 위 폴더의 CLAUDE.md ${ancestors.length}개는 이 세션에서 읽지 않게 했습니다(.claude/settings.local.json)`);
     } else out('  ! .claude/settings.local.json 을 읽지 못해 claudeMdExcludes 를 건너뜁니다');

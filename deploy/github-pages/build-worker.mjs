@@ -12,7 +12,7 @@ const os = "export const homedir=()=>'/personal'; export const tmpdir=()=>'/tmp'
 const publicModules = {
   'node:os': os, os,
   'node:url': "export const fileURLToPath=url=>decodeURIComponent(new URL(url).pathname); export const pathToFileURL=path=>new URL('file://'+path);",
-  'node:worker_threads': "export class Worker {constructor(){throw new Error('Native worker unavailable')}} export const isMainThread=true, parentPort=null, workerData=null;",
+  'node:worker_threads': "export class Worker {constructor(){throw new Error('Native worker unavailable')}} export const isMainThread=true, parentPort=null, workerData=null, threadId=0;",
   // 2026-12-04 쪽 그림·그림 목록(server/mcp2/preview.js·pictures.js — 설치판 전용, resvg 를 Node 에서 읽음): 브라우저에서는 부를 때 오류
   'node:module': "export const createRequire=()=>{const r=id=>{throw new Error('설치판에서 제공합니다: '+id)}; r.resolve=r; return r;};",
   'node:child_process': "export function spawn(){throw new Error('Native process unavailable')} export const execFile=spawn;",

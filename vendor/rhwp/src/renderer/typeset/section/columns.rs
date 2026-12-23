@@ -538,8 +538,20 @@ impl TypesetEngine {
         // 본문영역을 넘어 바닥 여백에 그려지던 결함)
         // 제약 없는 텍스트 zone은 실제 format 결과의 첫 줄 수용 판정을 사용한다.
         // 개체·keep 제약을 포함한 zone의 기존 밴드 예약은 유지한다.
+        // [hwpx-cowork] 2026-12-22: 개체 없는 문단으로 여는 영역은 그 첫 줄이 들어가면 이 쪽이다. 한/글 2022 basic shortcut 5쪽 문단 209(46332 + 1200)·6쪽
+        // 문단 250(48864 + 1000)은 본문 51024 안 — 종전 6000 예약으로 두 쪽이 늘었다. 표·그림으로 여는 띠는 종전 예약 그대로.
+        let first_line_only = paragraphs[para_idx]
+            .controls
+            .iter()
+            .all(|control| matches!(control, Control::ColumnDef(_) | Control::SectionDef(_)))
+            .then(|| paragraphs[para_idx].line_segs.first())
+            .flatten()
+            .filter(|line| line.line_height > 0)
+            .map(|line| hwpunit_to_px(line.line_height, self.dpi));
         let reserved_height = if plain_text_zone {
             0.0
+        } else if let Some(line) = first_line_only {
+            line
         } else {
             hwpunit_to_px(6000, self.dpi)
         };

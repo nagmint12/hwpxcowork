@@ -20,7 +20,8 @@ import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { ListToolsRequestSchema, CallToolRequestSchema, ToolListChangedNotificationSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, CallToolRequestSchema, ToolListChangedNotificationSchema, ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { connectDebugTransport, debugRecord, debugError } from './ai-debug.js';
 import { saveWebFileOnRunner } from './runner-web-file.js';
 import { attachRefusal } from './file-types.js';   // [hwpx-cowork] 2026-12-11 웹 파일은 이 PC 에서 받는다(공동 서버는 웹에 닿지 않는다)
@@ -358,7 +359,7 @@ export function retiredSurfaceAsked({ surface = null, v2 = null, lean = false, u
  * 연결은 MCP v3 하나다(서버에 머리글 X-Hwpx-Mcp: 3). 예전 인자(surface·v2·lean)는 받기만 하고 쓰지 않는다
  * @returns {{ server, session, instructions, surface, start(transport), stop(), stats() }}
  */
-export async function createBridge({ url = DEFAULT_URL, token = null, agent = null, channel = false, tools = true, filesDir = null, lean: leanOpt = false, v2: v2Opt = null, surface: surfaceOpt = null, toolset = null, session: suppliedSession = null, toolPolicy = null, fileApi = 'hwpx', instructionOverride = null, transformToolResult = null, forwardToolListChanges = false, fetchImpl = globalThis.fetch, log = defaultLog, webDownload = null, timing: timingOpt = {} } = {}) {
+export async function createBridge({ url = DEFAULT_URL, token = null, agent = null, channel = false, tools = true, filesDir = null, lean: leanOpt = false, v2: v2Opt = null, surface: surfaceOpt = null, toolset = null, session: suppliedSession = null, toolPolicy = null, fileApi = 'hwpx', instructionOverride = null, transformToolResult = null, forwardToolListChanges = false, fetchImpl = globalThis.fetch, log = defaultLog, webDownload = null, localResources = null, timing: timingOpt = {} } = {}) {
   const timing = { ...DEFAULT_TIMING, ...(timingOpt || {}) };
   const say = (msg) => { try { log(msg); } catch { /* 로그 실패는 무시 */ } };
   let base;
@@ -433,8 +434,18 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
 
   const capabilities = {};
   if (tools) capabilities.tools = { listChanged: true };
+  if (localResources) capabilities.resources = {};
   if (channel) capabilities.experimental = { 'claude/channel': {} };   // 'claude/channel/permission' 은 선언하지 않는다(원격 승인 없음)
   server = new Server({ name: 'hwpx-cowork', version: VERSION }, { capabilities, instructions });
+  // 명령을 끈 Codex의 로컬 텍스트 읽기. 목록·내용·오류 모두 원격 서버로 중계하지 않는다.
+  if (localResources) {
+    server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: localResources.list }));
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
+    server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+      try { return { contents: [{ uri: params.uri, mimeType: 'text/plain', text: await localResources.read(params.uri) }] }; }
+      catch { throw new McpError(ErrorCode.InvalidParams, '허용된 폴더나 1MB 이하의 UTF-8 글 파일인지 확인하세요. CSV는 CP949도 지원합니다.'); }
+    });
+  }
 
   // ───────── 도구 중계 ─────────
   const tl = { remote: null, connecting: null, last: null, stale: false, probeTimer: null, probeAttempt: 0, announced: false };
@@ -538,7 +549,7 @@ export async function createBridge({ url = DEFAULT_URL, token = null, agent = nu
       ack.lastToolAt = Date.now();   // 세션이 살아 일하고 있다 — 알림을 받고 있다는 뜻(아래 '다시 알림' 참고)
       if (toolPolicy) {
         try { req = { ...req, params: { ...req.params, arguments: await toolPolicy.bind(req.params.name, req.params.arguments || {}, extra?.signal) } }; }
-        catch (e) { debugRecord('bridge.scope.error', debugError(e)); return { isError: true, content: [{ type: 'text', text: `오류(${/^[A-Z_]+$/.test(e.code || '') ? e.code : 'MCP_SCOPE'}): ${e.code === 'REQUEST_CLOSED' && e.message ? e.message : '이 실행에 허용된 작업만 처리할 수 있습니다.'}` }] }; }   // [hwpx-cowork] 2026-12-11 닫힌 까닭(server/codex-mcp.js closedError)
+        catch (e) { debugRecord('bridge.scope.error', debugError(e)); return { isError: true, content: [{ type: 'text', text: `오류(${/^[A-Z_]+$/.test(e.code || '') ? e.code : 'MCP_SCOPE'}): ${['REQUEST_CLOSED', 'WEB_OFF'].includes(e.code) && e.message ? e.message : '이 실행에 허용된 작업만 처리할 수 있습니다.'}` }] }; }   // [hwpx-cowork] 2026-12-11 닫힌 까닭(server/codex-mcp.js closedError)
       }
       if (files && FILE_TOOL_NAMES.has(req.params.name)) return fileTool(req.params.name, req.params.arguments || {}, extra?.signal);
       if (req.params.name === 'save_result_file' && req.params.arguments?.url != null && req.params.arguments?.file == null) return webFileTool(req.params.arguments, extra?.signal);

@@ -4022,14 +4022,9 @@ impl DocumentCore {
         //
         // 범위는 이 구역의 본문 문단뿐이다 — 표 셀 폭은 용지 여백이 아니라 표 자신이 정하므로
         // 셀 문단의 저장 분할은 여전히 유효하다.
-        if self.body_wrap_width(section_idx) != wrap_width_before {
-            self.reflow_body_paragraphs_in_section(section_idx);
-        }
-
-        // 재조판 + 재페이지네이션
-        self.recompose_all_with_horizontal_shaping();
-        self.mark_all_sections_dirty();
-        self.paginate();
+        // 이 구역 전체를 새 용지로 다시 짠다. 다른 구역은 이어지는 쪽 번호만 쪽 나눔이 옮긴다.
+        self.reshape_section(section_idx, self.body_wrap_width(section_idx) != wrap_width_before);
+        self.layout_after_change();
 
         let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
@@ -4878,7 +4873,7 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 2026-11-20 알려진 문단 넣기·지우기가 구성 목록을 고치기 직전 주소가 체크포인트의 것과 같으면
     /// 새 주소로 갱신하고, 다르면(다른 길로 목록이 바뀜) 그 구역 체크포인트를 버린다.
-    fn follow_typeset_checkpoint_lists(&mut self, section_idx: usize, composed_before: usize) {
+    pub(crate) fn follow_typeset_checkpoint_lists(&mut self, section_idx: usize, composed_before: usize) {
         let paragraphs_ptr = self.document.sections[section_idx].paragraphs.as_ptr() as usize;
         let composed_ptr = self.composed[section_idx].as_ptr() as usize;
         if let Some(slot) = self.typeset_checkpoints.get_mut(section_idx) {
@@ -5212,12 +5207,18 @@ impl DocumentCore {
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
     pub(crate) fn rebuild_derived_state(&mut self) {
         self.snapshot_layouts.clear(); // [hwpx-cowork] 외부 렌더 상태를 새로 구성한 경우 과거 조판의 소유권도 놓는다.
-        self.rebuild_snapshot_derived_state(None);
+        self.rebuild_snapshot_derived_state(None, false);
     }
 
     // [hwpx-cowork] 조판 환경이 같은 절대 스냅샷의 확정된 쪽·측정만 복원한다.
-    pub(in crate::document_core) fn rebuild_snapshot_derived_state(&mut self, snapshot: Option<&crate::document_core::SnapshotLayout>) {
+    pub(in crate::document_core) fn rebuild_snapshot_derived_state(&mut self, snapshot: Option<&crate::document_core::SnapshotLayout>, restoring: bool) {
         self.finish_range_source(); // [hwpx-cowork] 글꼴 환경 등 파생 상태 재구축 때 논리 편집 보존
+        // [hwpx-cowork] 2026-12-22 되돌리기: 지난 쪽 목록이 되돌린 원문에도 들어맞으면 보던 쪽부터 짜고 나머지는 미룬다.
+        if restoring {
+            self.clamp_previous_lines();
+        }
+        let previous = (restoring && self.previous_pages_fit())
+            .then(|| self.measured_sections.iter().map(|section| section.fallback_paragraphs.clone()).collect::<Vec<_>>());
         // [hwpx-cowork] 전체 문서나 과거 스냅샷을 교체하면 이전 측정·주소로 재개할 수 없다.
         self.interactive_layout = Default::default();
         if self.document.sections.iter().any(|s| s.paragraphs.iter().any(|p| p.interactive_format_dirty)) {
@@ -5266,6 +5267,25 @@ impl DocumentCore {
             self.typeset_checkpoints.resize_with(sections, || None);
             self.typeset_unchanged_before.resize(sections, None);
             self.render_normalization.unprojected_revisions.resize(sections, None);
+        }
+        if let Some(previous) = previous.filter(|_| cache.is_none()) {
+            // 잰 표는 되돌리기 전 원문의 것이라 버린다(행 높이의 하한으로 쓰인다). 문단 측정도 모두 다시 한다.
+            self.measured_sections = previous
+                .into_iter()
+                .map(|fallback_paragraphs| MeasuredSection { fallback_paragraphs, tables: Vec::new() })
+                .collect();
+            let sections = self.document.sections.len();
+            self.dirty_sections = vec![true; sections];
+            self.dirty_paragraphs = vec![None; sections];
+            self.measured_tables.resize_with(sections, Vec::new);
+            self.typeset_unchanged_before.resize(sections, None);
+            self.interactive_layout.initial_columns =
+                self.document.sections.iter().map(|section| Self::find_initial_column_def(&section.paragraphs)).collect();
+            self.interactive_layout.reshaped = (0..sections).collect();
+            self.request_interactive_layout();
+            self.prepare_recent_pages();
+            self.sync_loaded_frame_text_balance();
+            return;
         }
         self.paginate();
         if cache.is_some() {
@@ -5715,7 +5735,7 @@ impl DocumentCore {
 
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
-            self.paginate();
+            self.layout_after_change();
         } else {
             // [hwpx-cowork] 일반 쪽 나눔을 예약한 명령이 끼면 앞 칸의 컷만으로 배치를 끝내지 않는다.
             self.invalidate_batch_row_edits();
@@ -5745,6 +5765,13 @@ impl DocumentCore {
             // [hwpx-cowork] 독립된 근접 쪽을 발행하지 못한 구조 변경에서는 이전 주소로
             // 그리면 다른 표를 참조할 수 있다. 이 드문 경우만 정규 조판으로 수렴시킨다.
             if std::mem::take(&mut self.interactive_layout.unpublished_structure) {
+                // [hwpx-cowork] 2026-12-22 남은 범위 서식이 없으면 끝까지 짜지 않는다. 하던 작업을 버리고 바뀐 자리와 아직 못 짠
+                // 구역을 아래 보통 쪽 나눔이 함께 짠다(그 뒤쪽은 다시 미룬다).
+                self.finish_cell_range_passes();
+                self.step_format_rows(0.0, f64::INFINITY);
+                if self.interactive_layout.abandon_for_structure() {
+                    return self.paginate();
+                }
                 self.flush_typeset_tail();
             }
             return;
@@ -5853,13 +5880,10 @@ impl DocumentCore {
         self.layout_engine.set_frame_memo(measure_frame_memo.clone());
         // [hwpx-cowork] 나뉜 칸의 미룬 개체 띠 표: 이 문서 몫을 이번 조판이 새로 채운다.
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
-        crate::renderer::layout::split_cell_deferred_bands_clear_doc(self.split_cell_doc_id);
         // [#7436] 편집으로 문단이 늘거나 줄면 뒤 번호가 바뀐다. 측정·배치 전에 문서 순서로
         // 번호 문자열을 다시 정해 두 경로가 같은 값을 쓰게 한다.
-        crate::renderer::layout::assign_numbering_markers(
-            &mut self.document.sections,
-            &self.styles,
-        );
+        self.refresh_numbering_markers();
+        self.retain_deferred_cell_bands();
         // [hwpx-cowork] 표·그림을 넣거나 지우면 뒤 캡션 번호도 바뀐다 — HWPX 는 열 때와 같은 한/글 셈
         // (개체가 번호를 센다)으로 다시 매긴다. 캡션은 그릴 때 이 번호로 조합한다.
         if self.source_format == crate::parser::FileFormat::Hwpx {
@@ -6166,6 +6190,24 @@ impl DocumentCore {
                 .typeset_tail_completed
                 .take_if(|(section_index, _)| *section_index == idx)
                 .map(|(_, result)| result);
+            // [hwpx-cowork] 2026-12-22 별도 작업자가 짠 조판(`document_core::layout_package`) — 지문을 확인한 것만 온다.
+            let layout_inputs = (self.layout_export.is_some() || self.supplied_layout.is_some()).then(|| {
+                crate::document_core::layout_package::section_inputs(
+                    section,
+                    &Self::find_initial_column_def(para_src),
+                    &self.styles,
+                    (profile.memo_stamp(), hwp3_origin_flow_spacing_before, self.respect_vpos_reset, self.hangul2024_compat, self.dpi.to_bits()),
+                )
+            });
+            let (mut supplied_result, supplied_measured) = match (&mut self.supplied_layout, &layout_inputs) {
+                (Some(supplied), Some(inputs)) if completed_open_result.is_none() && completed_tail_result.is_none() => {
+                    match supplied.take_ready(idx, inputs) {
+                        Some(ready) => (Some((ready.result, ready.checkpoints, ready.bands)), Some(ready.measured)),
+                        None => (None, None),
+                    }
+                }
+                _ => (None, None),
+            };
             // [hwpx-cowork] 2026-11-29 행 단위 점진 열기의 첫 행들(측정·미리 보기 쪽).
             let (table_open_measured, table_open_preview) = match table_open.take_if(|(s, ..)| *s == idx) {
                 Some((_, measured, preview, open)) => {
@@ -6176,6 +6218,8 @@ impl DocumentCore {
             };
             let measured = if let Some(measured) = completed_open_measured {
                 measured
+            } else if let Some(measured) = supplied_measured {
+                measured.unwrap_or_else(|| self.measured_sections[idx].clone())
             } else if let Some(measured) = table_open_measured {
                 measured
             } else if completed_tail_result.is_some() {
@@ -6200,7 +6244,7 @@ impl DocumentCore {
                     .first()
                     .map(|a| a.width)
                     .unwrap_or(layout_sel.body_area.width);
-                if self.interactive_layout.advancing && !self.interactive_layout.formatted_rows.is_empty() && S::UNBOUNDED {
+                if self.interactive_layout.slices_whole_section(para_src.len()) && S::UNBOUNDED {
                     // [hwpx-cowork] 전체 글자 크기 변경 뒤 측정도 조판과 같은 세대에서 분할한다.
                     self.interactive_layout.measuring = Some(crate::document_core::interactive_layout::InteractiveMeasurement {
                         section: idx, width: col_w_sel, measurer,
@@ -6264,6 +6308,23 @@ impl DocumentCore {
             } else if let Some(result) = completed_tail_result {
                 // 체크포인트는 끝낼 때 이미 바꿨다(`complete_typeset_tail`) — 그대로 둔다.
                 pending_checkpoints = self.typeset_checkpoints.get_mut(idx).and_then(Option::take);
+                result
+            } else if let Some((result, checkpoints, bands)) = supplied_result.take() {
+                self.typeset_resume.package_sections.set(self.typeset_resume.package_sections.get() + 1);
+                for (path, cut, band) in bands {
+                    if let Some(cell) = crate::document_core::layout_package::cell_at_path(para_src, &path) {
+                        crate::renderer::layout::split_cell_deferred_bands_insert(cell, cut, band);
+                    }
+                }
+                pending_checkpoints = (!self.typeset_resume.disabled.get()).then(|| crate::document_core::TypesetCheckpointStore {
+                    checkpoints,
+                    paragraphs_ptr: section.paragraphs.as_ptr() as usize,
+                    composed_ptr: self.composed.get(idx).map_or(0, |c| c.as_ptr() as usize),
+                    environment: layout_environment,
+                    layout_generation: self.typeset_resume.layout_generation.get(),
+                    respect_vpos_reset: self.respect_vpos_reset,
+                    normalized: norm.is_some(),
+                });
                 result
             } else if let Some(preview) = table_open_preview {
                 progressive_suspended = true;
@@ -6481,8 +6542,12 @@ impl DocumentCore {
                     };
                     // [hwpx-cowork] 2026-11-20 뒤쪽 미루기(`document_core::typeset_tail`): 편집기가 켰고, 마지막 구역이며,
                     // 미주·강제 쪽 나눔·HWP3 빈 쪽 보정·본문 쪽 번호 필드가 없을 때만. 잠정으로 이을 지난 조판이 있어야 한다.
+                    // 여러 구역이 함께 바뀌면 앞 구역부터 미루고, 뒤 구역은 그 마무리가 부른 쪽 나눔이 잇는다.
+                    let previous_paragraph_count = self.typeset_checkpoints.get(idx).and_then(|slot| slot.as_ref())
+                        .map(|store| store.checkpoints.paragraph_count());
                     let tail = (tail_deferral_allowed
-                        && idx + 1 == sec_count
+                        && previous_paragraph_count.is_some()
+                        && self.typeset_tail_job.is_none()
                         && endnotes_in_place
                         && force_breaks.get(idx).is_none_or(|breaks| breaks.is_empty())
                         // [hwpx-cowork] 첫 구역에는 표지 맞춤 빈 쪽을 붙이지 않는다.
@@ -6493,6 +6558,7 @@ impl DocumentCore {
                     .then(|| crate::renderer::typeset::TailWindow {
                         // 이번 조판이 대신할 결과다 — 잠정 쪽으로 옮겨 쓰도록 넘겨준다(미루지 않으면 버려진다).
                         previous_result: std::mem::replace(&mut self.pagination[idx], PaginationResult::empty()),
+                        previous_paragraph_count: previous_paragraph_count.unwrap_or_default(),
                     });
                     let outcome = typesetter.typeset_section_resumable_with_storage(
                         &input,
@@ -6535,6 +6601,12 @@ impl DocumentCore {
                             normalized,
                         }
                     });
+                    if let Some(exact) = outcome.reshaped_after {
+                        // [hwpx-cowork] 2026-12-22 정확히 짠 쪽 뒤는 화면이 요청할 때 새 조건으로 임시로 짠다(`visible_pages`).
+                        let base: usize = self.pagination[..idx].iter().map(|r| r.pages.len()).sum();
+                        self.interactive_layout.reshaped.insert(idx);
+                        self.interactive_layout.reshaped_pages = (base as u32..(base + exact) as u32).collect();
+                    }
                     if let Some(parked) = outcome.parked {
                         control.tail_parked.set(control.tail_parked.get() + 1);
                         self.typeset_tail_job = Some(crate::document_core::typeset_tail::TypesetTailJob {
@@ -6564,6 +6636,17 @@ impl DocumentCore {
             crate::document_core::open_mark("p.measure_typeset", false);
             let issue2424_postprocess_started =
                 issue2424_profile_enabled.then(std::time::Instant::now);
+
+            // [hwpx-cowork] 2026-12-22 작업자 엔진은 후처리 전 조판을 남긴다. 뒤쪽을 미룬 잠정 결과는 마무리가 다시 온다.
+            if let (Some(export), Some(inputs)) = (&mut self.layout_export, layout_inputs) {
+                let parked = self.typeset_tail_job.as_ref().is_some_and(|job| job.config.section_index == idx);
+                if export.raw.len() <= idx {
+                    export.raw.resize_with(idx + 1, || None);
+                }
+                export.raw[idx] = (!parked).then(|| crate::document_core::layout_package::RawSectionLayout {
+                    revision: source_revision, inputs, result: result.clone(),
+                });
+            }
 
             // [Task #1086 Stage 3] HWP3 변환본의 표지성 구역은 한컴이 직전
             // 구역이 홀수 쪽에서 끝날 때 빈 쪽을 하나 삽입해 다음 구역 제목을
@@ -7292,7 +7375,7 @@ impl DocumentCore {
                 } else {
                     None
                 };
-                if self.interactive_layout.advancing && !self.interactive_layout.formatted_rows.is_empty() && S::UNBOUNDED {
+                if self.interactive_layout.slices_whole_section(source_paragraphs.len()) && S::UNBOUNDED {
                     // [hwpx-cowork] 순서가 있는 저장 줄 투영도 현재 구역의 원본·중간 투영을
                     // 이어서 처리한다. 이미 갱신한 앞 구역과 아직 남은 구역의 캐시는 보존한다.
                     let columns = Self::find_initial_column_def(source_paragraphs);

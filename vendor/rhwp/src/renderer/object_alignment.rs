@@ -221,6 +221,7 @@ impl ParaObjectBox {
 /// 세로 오프셋 vertical_offset). 생산자는 [`object_box_hu`] 하나 — 쪽 배치 목록 기록(`page_placement_list::PlacedObject.object_box`)에 쓴다.
 /// 2단계 ⓟ: 아직 아무도 읽지 않는다(소비 자리 바꾸기는 K11b). 자리(겹침 피하기 뒤 위끝·가로)는 같은 기록의 `horizontal`·`vertical` 이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct ObjectBox {
     /// 세로 오프셋(vertical_offset — [`vertical_offset_hu`]), 기준 영역 위 기준. 겹침 피하기 전.
     pub(crate) top: i32,
@@ -412,6 +413,7 @@ pub(crate) fn object_box_any_hu(
         Control::Picture(picture) => picture_box_hu(picture, caption_height_hu, extend_vert_limit),
         Control::Shape(shape) => shape_box_hu(shape, caption_height_hu, extend_vert_limit),
         Control::Table(table) => table_box_hu(table, table_height_hu, caption_height_hu, extend_vert_limit),
+        Control::Equation(equation) => equation_box_hu(equation, extend_vert_limit),
         _ => return None,
     })
 }
@@ -447,6 +449,21 @@ pub(crate) fn shape_box_hu(
         crate::renderer::composer::shape_caption_for_layout(shape).as_ref(),
         caption_height_hu,
         shape.shadow_extent_hu(),
+        extend_vert_limit,
+    )
+}
+
+/// [hwpx-cowork] 2026-12-22 수식의 차지 상자 기록 — 몸 = sz, 바깥 여백(캡션·그림자 없음). 한/글은 떠 있는 수식도 그림·도형과 같은 개체로
+/// 놓는다(한/글 2022 실측 regression-20261103 A 묶음 equation 본문·다단 104사례: 앵커 줄·뒤 문단이 같은 속성의 그림·도형과 같은 값).
+pub(crate) fn equation_box_hu(equation: &crate::model::control::Equation, extend_vert_limit: bool) -> ObjectBox {
+    use crate::renderer::float_placement::signed_hwpunit;
+    box_from_parts(
+        &equation.common,
+        shape_margins(&equation.common),
+        (signed_hwpunit(equation.common.width), signed_hwpunit(equation.common.height)),
+        None,
+        None,
+        (0, 0, 0, 0),
         extend_vert_limit,
     )
 }

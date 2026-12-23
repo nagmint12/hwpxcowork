@@ -1,5 +1,6 @@
 //! 각주 내용 편집 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
     build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, parse_json_i16_array,
     parse_para_shape_mods,
@@ -219,8 +220,8 @@ impl DocumentCore {
         self.renumber_footnotes_in_section(section_idx);
         // 미주 번호는 구역마다 미주 모양의 번호 매기기를 따른다(뒤 구역까지).
         self.refresh_endnote_numbers(section_idx);
-        self.mark_section_dirty(section_idx);
-        self.recompose_section(section_idx);
+        self.mark_section_dirty_from(section_idx, para_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.request_interactive_layout(); // [hwpx-cowork] 주석의 원본 변경 뒤 쪽 계산을 별도로 진행한다.
         // 각주 번호는 구역의 각주 모양(시작 번호·이어 세기·쪽마다 새로 시작)을 따른다.
         self.refresh_footnote_numbers(section_idx);
@@ -395,7 +396,7 @@ impl DocumentCore {
                 }
             }
         }
-        for idx in render_sections { self.mark_section_dirty(idx); } // [hwpx-cowork] 문서 끝 미주는 그리는 구역도 갱신한다.
+        for idx in render_sections { self.mark_section_dirty_from(idx, 0); } // [hwpx-cowork] 문서 끝 미주는 그리는 구역도 갱신한다.
     }
 
     /// 각주/미주 내부 문단 속성 조회.

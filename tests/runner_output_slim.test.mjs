@@ -120,7 +120,7 @@ test('기본 한도: 64MB 파일이 실린 도구 결과 한 줄도 끝까지 �
 
 test('Claude Code 실행기의 본 실행도 같은 기본 한도를 쓴다(한도를 따로 주지 않는다)', async () => {
   const src = await (await import('node:fs/promises')).readFile(new URL('../server/claude-cli-ai.js', import.meta.url), 'utf8');
-  const call = /result = await runProcess\(launch, args, \{([^}]*)\}\)/.exec(src);
+  const call = /runCli = \(\) => runProcess\(launch, argsFor\(conversation\), \{([^}]*)\}\)/.exec(src);   // 2026-12-23 이어 갈 대화가 없으면 한 번 더 부르느라 함수로 묶였다
   assert.ok(call, 'Claude Code 본 실행의 runProcess 호출');
   assert.ok(!/outputLimit|lineLimit/.test(call[1]), '본 실행은 기본 한도(128MB · 한 줄 64MB 자료)');
   assert.equal(typeof ClaudeCodeProposer, 'function');

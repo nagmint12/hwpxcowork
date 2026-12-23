@@ -6,6 +6,7 @@ use crate::model::Rect;
 
 /// 페이지 레이아웃 정보 (픽셀 단위로 변환된 영역)
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PageLayoutInfo {
     /// 페이지 전체 크기 (px)
     pub page_width: f64,
@@ -47,6 +48,7 @@ crate::storage::clone_fields!(PageLayoutInfo, {page_width, page_height, header_a
 /// 쪽 정보 질의·`skeleton/records.rs PageRecord`. 종전에는 소비자(`rendering.rs apply_page_number_layouts_for_section`)가 여백 번호
 /// (`margin_page_number`)와 단 방향 번호(앞 쪽 표시 번호 + 1)를 그 자리에서 다시 셌다.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PageNumbers {
     /// 표시 번호(홀짝 맞춤·새 번호 뒤).
     pub display: u32,
@@ -68,6 +70,7 @@ crate::storage::clone_copy!(PageNumbers);
 /// (홀짝 쪽에 하나씩).
 /// 호환 구역 옵션(applyExtendHeaderFooterEachSection, MS_WORD 묶음)일 때만 0 이 아니다. 값은 HU, [짝수 쪽, 홀수 쪽].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct HeaderFooterExtension {
     pub header_hu: [i32; 2],
     pub footer_hu: [i32; 2],
@@ -82,6 +85,7 @@ impl HeaderFooterExtension {
 
 /// 레이아웃 영역 (픽셀 단위)
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct LayoutRect {
     pub x: f64,
     pub y: f64,

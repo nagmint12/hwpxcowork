@@ -1,5 +1,6 @@
 //! 각주/미주(+미주 수식) native 명령 (object_ops 분할, #1904).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -852,8 +853,8 @@ impl DocumentCore {
         self.refresh_endnote_numbers(section_idx);
         self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, 0);
         self.reflow_paragraph(section_idx, para_idx);
-        self.mark_section_dirty(section_idx);
-        self.recompose_section(section_idx);
+        self.mark_section_dirty_from(section_idx, para_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.request_interactive_layout();
         self.refresh_footnote_numbers(section_idx);
         self.invalidate_page_tree_cache();

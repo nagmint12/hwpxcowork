@@ -1,5 +1,6 @@
 //! 표/셀 CRUD + 속성 조회·수정 관련 native 메서드
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::super::helpers::{
     border_line_type_to_u8_val, color_ref_to_css, fill_json_values, json_bool, json_u32,
     navigate_path_to_table,
@@ -573,7 +574,7 @@ impl DocumentCore {
         );
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableSplit {
@@ -747,7 +748,7 @@ impl DocumentCore {
         );
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TablesMerged {
@@ -1085,7 +1086,7 @@ impl DocumentCore {
             control_idx,
             &changed_cells,
         );
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableCellsTransposed {
@@ -1124,7 +1125,7 @@ impl DocumentCore {
             control_idx,
             &changed_cells,
         );
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableCellsTransposed {
@@ -1901,7 +1902,7 @@ impl DocumentCore {
         let border_paint_undo_id =
             self.commit_border_paint_plan((section_idx, parent_para_idx, control_idx), paint_plan);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
 
         // [#5959] self-describing 변경 기록 — TS 커맨드가 undo 때 이대로 되돌린다
@@ -2183,7 +2184,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
 
         let response = serde_json::json!({
@@ -2337,7 +2338,7 @@ impl DocumentCore {
         self.rebuild_resolved_styles();
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
@@ -3845,7 +3846,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
 
         Ok(result.json)
@@ -3941,7 +3942,7 @@ impl DocumentCore {
             self.finish_column_edit(section_idx, parent_para_idx, control_idx, Some(seed),
                 crate::document_core::table_window::ColumnChange::Resize(&result.reflow));
         } else if !window.is_some_and(|(seed, end)| self.publish_resized_rows(seed, end)) {
-            self.recompose_section(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
             self.paginate_if_needed();
         }
 
@@ -4025,7 +4026,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -4291,7 +4292,7 @@ impl DocumentCore {
                 target.ctrl_data_records.insert(insert_idx, None);
                 target.shift_for_inline_control_insert(insert_idx, 0);
                 target.control_mask |= 0x0000_0800;
-                self.mark_section_dirty(section_idx);
+                self.mark_section_dirty_from(section_idx, anchor.min(parent_para_idx));
                 result_ppi = anchor;
                 result_ci = insert_idx;
             }
@@ -4332,7 +4333,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(result_ppi.min(parent_para_idx)));
         if (parent_para_idx, control_idx) != (result_ppi, result_ci)
             || !first_row.is_some_and(|seed| self.publish_cell_format_window(seed, true, 0)) {
             self.paginate_if_needed();
@@ -4403,8 +4404,7 @@ impl DocumentCore {
         target.shift_for_inline_control_insert(insert_idx, char_pos);
         target.control_mask |= 0x0000_0800;
         section.raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(cur_ppi.min(ppi)));
         self.paginate_if_needed();
         Ok(serde_json::json!({ "ok": true, "ppi": ppi, "ci": insert_idx }).to_string())
     }
@@ -5237,7 +5237,7 @@ impl DocumentCore {
             );
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         if caption_created {
@@ -5557,7 +5557,7 @@ impl DocumentCore {
             self.dpi,
             doc_hwp3_layout,
         );
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableColumnDeleted {
@@ -5751,7 +5751,7 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         if moved {
             self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
-            self.mark_section_dirty(section_idx);
+            self.mark_section_dirty_from(section_idx, parent_para_idx);
             self.paginate_if_needed();
         }
         Ok(format!(r#"{{"ok":true,"moved":{}}}"#, moved))
@@ -5905,7 +5905,7 @@ impl DocumentCore {
         table.rebuild_row_sizes();
         self.document.sections[section_idx].raw_stream = None;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
         Ok(r#"{"ok":true,"moved":true}"#.to_string())
     }

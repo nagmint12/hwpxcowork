@@ -32,7 +32,9 @@ const studioDir = path.resolve(value('--studio-dir', path.join(root, 'studio/dis
 const enginePkg = path.resolve(value('--engine-pkg', path.join(root, 'vendor/rhwp/pkg')));
 // Electron 은 Mac 앱과 같은 판(43.8.10 — Windows 에서 tests/local_editor_electron.mjs 로 확인한 판), Node 는 Windows 설치 묶음과 같은 판
 const ELECTRON = MACOS_COMPAT.electron; const NODE = '24.22.2'; const PACKAGER = '20.3.0'; const BUILDER = '26.18.0';
-const version = JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'))).version;
+// --app-version <판>: 개발 폴더의 판 번호(0.7.8)를 바꾸지 않고 이 빌드에만 다른 판을 쓴다(2026-12-22 — 이 PC 에서 실험할 설치 파일)
+const version = value('--app-version', '') || JSON.parse(fs.readFileSync(path.join(root, 'deploy/desktop/package.json'))).version;
+if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) throw Error('판 번호가 맞지 않습니다: ' + version);
 if (!out.startsWith(path.join(root, 'artifacts') + path.sep)) throw Error('출력은 artifacts 아래에 두세요.');
 if (fs.existsSync(out) && fs.readdirSync(out).length) throw Error('이전 결과를 덮어쓰지 않고 새 출력 폴더에 빌드하세요.');
 fs.mkdirSync(out, { recursive: true });
@@ -81,7 +83,7 @@ const desktopSource = path.join(out, 'desktop-source');
 fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, errorOnExist: true, force: false });
 // 설치판은 기존 사용자 프로필과 같은 앱 ID를 사용한다.
 const installedManifest = path.join(desktopSource, 'package.json');
-put(installedManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(installedManifest)), distribution: 'installed' }, null, 2) + '\n');
+put(installedManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(installedManifest)), version, distribution: 'installed' }, null, 2) + '\n');
 // AI 실행기 창(2026-11-17 — 실행기 bat 을 대신한다): 창·관리 코드가 빠지면 메뉴 [AI → 실행기 관리]가 빈 창이 된다
 for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
@@ -109,12 +111,23 @@ fs.copyFileSync(path.join(root, 'deploy/desktop/cli-versions.mjs'), path.join(pa
 for (const name of ['release-downloads.js', 'download-page.js', 'download-page.css']) fs.copyFileSync(path.join(root, 'server', name), path.join(payloadDir, 'app/server', name));
 // AI 실행기(setup-worker → ai-worker → server/*·engine/*)가 도는 데 필요한 파일 — 없으면 실행기가 켜지자마자 끝난다
 // 예시 문서 묶음(2026-12-02 — 처음 켤 때 개인 문서함에 넣는다, server/example-docs.js)도 함께 본다
-for (const need of [...RUNNER_PAYLOAD_FILES, 'server/personal-stdio.js', 'server/desktop-pipe.js', 'server/desktop-service.js', 'server/example-docs.js', 'server/examples/paper-5p/example.json']) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
+for (const need of [...RUNNER_PAYLOAD_FILES, 'server/personal-stdio.js', 'server/desktop-pipe.js', 'server/desktop-service.js', 'server/example-docs.js', 'server/examples/paper-5p/example.json', 'integrations/browser-open/native-host.json']) if (!fs.existsSync(path.join(payloadDir, 'app', need))) throw new Error('앱 묶음에 실행기 파일이 없습니다: ' + need);
 await stageDesktopDrive(path.join(payloadDir, 'app'));
 // Google Drive 기본 열쇠는 Windows 앱에만(2026-11-24 사용자 결정). 없으면 묶지 않고 사용자 설정을 기다린다. --no-google-drive-keys 로 뺀다.
 const driveKeys = process.argv.includes('--no-google-drive-keys') ? { bundled: false, reason: '--no-google-drive-keys' } : bundleDesktopDriveKeys(path.join(payloadDir, 'app'));
 log('Google Drive 기본 열쇠: ' + (driveKeys.bundled ? '넣음(프로젝트 ' + driveKeys.projectNumber + ')' : '넣지 않음 — ' + driveKeys.reason));
 const productAudit = auditDesktopProduct({ payload: path.join(payloadDir, 'app'), studioDir, enginePkg, root });
+// 확장 폴더가 없는 나무(0.9.0 공개판 — 2026-12-23 사용자 결정)는 확장 없이 묶는다: 앱 메뉴 [브라우저 확장 넣기…]는 폴더가 있을 때만 보인다
+const withExtension = fs.existsSync(path.join(root, 'integrations/browser-open/extension/manifest.json'));
+log(withExtension ? '브라우저 확장 싣기' : '브라우저 확장 없이 묶음(integrations/browser-open/extension 없음)');
+if (withExtension) { // [브라우저 확장 넣기…]가 여는 폴더 — 확장 안 편집기(생성물)까지 있어야 새 탭에서 열린다. 앱과 같은 엔진으로 지은 것만 싣는다
+  const from = path.join(root, 'integrations/browser-open/extension/editor'); const digest = (f) => sha(fs.readFileSync(f));
+  const wasm = fs.existsSync(path.join(from, 'assets')) ? fs.readdirSync(path.join(from, 'assets')).filter((n) => /^rhwp_bg.*\.wasm$/.test(n)) : [];
+  if (wasm.length !== 1 || digest(path.join(from, 'assets', wasm[0])) !== digest(path.join(enginePkg, 'rhwp_bg.wasm'))) throw new Error('확장 편집기가 없거나 앱과 엔진이 다릅니다: node integrations/browser-open/build.mjs --engine-pkg <앱과 같은 엔진>');
+  fs.cpSync(from, path.join(payloadDir, 'app/integrations/browser-open/extension/editor'), { recursive: true });
+}
+// --publish-web: 원본 web/ 에서 아직 내보내지 않은 화면 변경을 이 묶음 안에서만 내보낸다(운영 web/ 은 그대로)
+if (process.argv.includes('--publish-web')) run(process.execPath, ['scripts/web-release.mjs', 'publish', '--keep', '1', '--web', path.join(payloadDir, 'app/web'), '--receipts', path.join(out, 'web-receipts')]);
 await assertFontDistributionTree(path.join(payloadDir, 'app'));
 put(path.join(payloadDir, 'desktop-product.json'), JSON.stringify({ ...productAudit, realMacTested: undefined, platform: 'win32' }, null, 2) + '\n');
 // [hwpx-cowork] 2026-12-03 서버를 파일 몇 개로 묶는다 — Windows 보안 실시간 검사가 서버가 처음 여는 JS 파일 약 550개를 하나씩 검사해

@@ -36,7 +36,9 @@ export function formatFromDraft(input = {}) {
 export function paragraphFormatRequested(format, catalog) {
   if (!format) return false;
   const style = catalog?.styles?.find(x => String(x.id) === String(format.styleId));
-  return !!format.paraPrId || !!format.paragraph || (format.styleId != null && String(style?.type || 'PARA').toUpperCase() !== 'CHAR');
+  // styleName = 아직 번호가 없는 스타일(아래 formatSummary), 글자 스타일이면 서버가 styleType 을 함께 준다
+  const styled = format.styleId != null ? String(style?.type || 'PARA') : format.styleName ? String(format.styleType || 'PARA') : 'CHAR';
+  return !!format.paraPrId || !!format.paragraph || styled.toUpperCase() !== 'CHAR';
 }
 const ALIGN = { LEFT: '왼쪽', CENTER: '가운데', RIGHT: '오른쪽', JUSTIFY: '양쪽', DISTRIBUTE: '배분', DISTRIBUTE_SPACE: '나눔' };
 const LINE = { PERCENT: '%', FIXED: 'pt 고정', BETWEEN_LINES: 'pt 여백', AT_LEAST: 'pt 최소' };
@@ -44,6 +46,8 @@ export function formatSummary(format, catalog) {
   if (!format || typeof format !== 'object') return [];
   const rows = [];
   if (format.styleId != null) { const style = catalog?.styles?.find(x => String(x.id) === String(format.styleId)); rows.push(`스타일 ${style?.name || '#' + format.styleId}`); }
+  // [hwpx-cowork] 2026-12-22 같은 호출의 스타일 제안이 더할 스타일(server/service.js publicProposal 의 format.styleName) — 번호는 반영할 때 정해진다
+  else if (format.styleName) rows.push(`스타일 ${format.styleName}`);
   if (format.charPrId != null) rows.push(`글자 모양 #${format.charPrId}`);
   if (format.paraPrId != null) rows.push(`문단 모양 #${format.paraPrId}`);
   const char = format.char || {};

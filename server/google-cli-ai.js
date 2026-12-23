@@ -6,7 +6,10 @@
 //    배정된 MCP 서버 + 작업 폴더 파일 도구 + 웹 도구(google_web_search·web_fetch)만 허용, 개인 MCP·훅·원격 분석 차단
 //    + `GEMINI.md` + `--extensions none --allowed-mcp-server-names <name> --approval-mode yolo --output-format stream-json` + 이 폴더만 신뢰(GEMINI_CLI_TRUST_WORKSPACE).
 //  · 기존 단일 턴 JSON `run()` 경로도 하위 호환용으로 그대로 유지한다.
+import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { extraFolders, permissionNote } from './ai-session-prefs.js';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -15,10 +18,12 @@ import { validateCodexJob } from './codex-mcp.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
-import { readPersonalInstructions, geminiPersonalInstructionsPath, antigravityPersonalInstructionsPath, personalInstructionsAppend, runnerShellOn, runnerShellNote } from './personal-instructions.js';
+import { readPersonalInstructions, geminiPersonalInstructionsPath, antigravityPersonalInstructionsPath, personalInstructionsAppend, runnerShellOn, runnerToolNote } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, currentAiDebug } from './ai-debug.js';
 
 const fault = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra);
+const CONVERSATION_GONE = /conversation \\?"[^"]*" not found|Invalid session identifier|No previous sessions found/i;
+const OUR_FILE = '<!-- hwpx-cowork 실행 지침 — 실행마다 새로 씁니다 -->';
 const ABORTED = () => fault('ABORTED', '개인 AI 요청이 취소되었습니다.');
 /** [hwpx-cowork 2026-12-02] Antigravity(`agy --effort`) 및 Gemini CLI 공통 추론 강도 옵션(Claude Code 와 동일) */
 export const GOOGLE_CLI_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -40,9 +45,9 @@ export const GEMINI_WEB_TOOLS = Object.freeze(['google_web_search', 'web_fetch']
  */
 // [hwpx-cowork] 2026-12-15 shell: 본인 요청이면 셸 도구(run_shell_command — 0.66 SHELL_TOOL_NAME)도 core 에(server/personal-instructions.js runnerShellOn)
 export const GEMINI_SHELL_TOOL = 'run_shell_command';
-export function geminiCliSettings(mcpName, bridge, { shell = false } = {}) {
+export function geminiCliSettings(mcpName, bridge, { shell = false, web = true } = {}) {
   return {
-    tools: { core: ['read_file', 'write_file', 'replace', 'glob', 'list_directory', 'grep_search', 'search_file_content', ...GEMINI_WEB_TOOLS, ...(shell ? [GEMINI_SHELL_TOOL] : []), `mcp_${mcpName}_*`] },
+    tools: { core: ['read_file', 'write_file', 'replace', 'glob', 'list_directory', 'grep_search', 'search_file_content', ...(web ? GEMINI_WEB_TOOLS : []), ...(shell ? [GEMINI_SHELL_TOOL] : []), `mcp_${mcpName}_*`] },
     mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], trust: true, timeout: 600000 } },
     mcp: { allowed: [mcpName] },
     // 0.66 의 훅 끄기는 hooksConfig.enabled(enableHooks: settings.hooksConfig.enabled) — hooks 는 사건별 배열이라 { enabled:false } 를 주면
@@ -53,17 +58,16 @@ export function geminiCliSettings(mcpName, bridge, { shell = false } = {}) {
   };
 }
 
-const GOOGLE_NOTE = '이 실행에는 셸·명령 실행 도구가 없습니다. 웹 자료는 내장 웹 도구(검색·쪽 읽기)로 찾아 읽고, 웹의 파일(서식·HWPX 등)은 save_result_file 로 가져옵니다(이 PC 에서 받아 첨부로 올린다). 압축(zip 등)은 이 PC 작업 폴더(work/in/web/)에 받아 두기만 하므로(이 실행에는 풀 도구가 없다) 안의 파일을 따로 받는 주소를 찾아 그 주소로 받습니다. 그림·차트·그래프는 edit 의 figure op(svg 로 직접 그린다 — 그린 모습은 preview_figure 로 확인)로 만들고, 결과 파일이 꼭 필요하면 파일 쓰기 도구로 work/out/ 에 글 형식(SVG·CSV·Markdown 등)으로 쓴 뒤 upload_result_file로 올립니다. 파일 도구는 이 작업 폴더 안에서만 씁니다.';
-
-// [hwpx-cowork] 2026-12-15 본인 요청(셸 도구가 켜진 실행)의 안내 — 공통 글은 server/personal-instructions.js runnerShellNote
-const GOOGLE_SHELL_NOTE = `${runnerShellNote('셸 명령')} 웹 자료는 내장 웹 도구(검색·쪽 읽기)로 찾아 읽습니다. 파일 도구는 이 작업 폴더 안에서만 씁니다.`;
-
 /** 첫 입력(MCP v3): 요청 내용(brief — task 응답과 같다)만 싣는다(Codex·Claude Code 실행기와 같은 꼴) */
-export function googleMcpPrompt(job, brief, { shell = false } = {}) {
-  return `hwpx MCP 도구로 배정된 작업 하나를 처리하세요. 문서=${job.docId} 요청=${job.requestId} 시도=${job.attempt}(도구의 doc_id·request_id·expected_attempt 에 이 값을 씁니다).
+export function googleMcpPrompt(job, brief, { shell = false, web = true, note = '' } = {}) {
+  const tools = runnerToolNote({
+    shellTools: shell ? '셸 명령' : null, noShell: '이 실행에는 셸·명령 실행 도구가 없습니다.',
+    web, webTools: '내장 웹 도구(검색·쪽 읽기)', writeTool: '파일 쓰기 도구',
+  });
+  return `hwpx MCP 도구로 배정된 작업 하나를 처리하세요. 문서=${job.docId} 요청=${job.requestId} 시도=${job.attempt}(도구의 doc_id·request_id·expected_attempt 에 이 값을 씁니다).${note ? `\n${note}` : ''}
 ${V3_BRIEF_INTRO}
 받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고(op 꼴은 edit 도구 설명, 자세한 인자는 read(view='guide', id='ops')), 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다.
-${shell ? GOOGLE_SHELL_NOTE : GOOGLE_NOTE} 최종 답변은 처리 사실 한 줄이면 됩니다.
+${tools} 최종 답변은 처리 사실 한 줄이면 됩니다.
 ${modelBriefText(brief)}`;
 }
 
@@ -331,6 +335,9 @@ export class GoogleCliProposer {
       if (result.code !== 0 || required.some(flag => !help.includes(flag))) throw fault('GOOGLE_CLI_UNSUPPORTED', 'Google CLI를 업데이트하세요. 필요한 비대화형 실행 옵션이 없습니다.');
       state.installed = true; state.ready = true;
       state.effortOption = this.provider === 'antigravity' && help.includes('--effort');
+      // 2026-12-23 세션 이어 가기(agy 1.6.1 --conversation · gemini 0.66 --session-id/--resume)와 폴더 더하기 — 없는 옛 판이면 작업 폴더만 남는다
+      state.sessionOption = this.provider === 'antigravity' ? help.includes('--conversation') : help.includes('--resume') && help.includes('--session-id');
+      state.addDirOption = help.includes(this.provider === 'antigravity' ? '--add-dir' : '--include-directories');
       state.printOption = this.provider === 'antigravity' && (/\s-p\b|--print\b/.test(help));
       state.yoloOption = this.provider === 'gemini-cli' && help.includes('--approval-mode');
       state.note = `${TYPES[this.provider].command}로 먼저 Google 계정에 로그인하세요. 로그인 유효성·모델 권한은 실제 요청에서 확인됩니다. 이 점검은 모델을 호출하지 않습니다.`;
@@ -346,12 +353,13 @@ export class GoogleCliProposer {
    * 작업 폴더·MCP 설정·지침 파일(AGENTS.md / GEMINI.md)을 임시 격리 폴더에 생성하고,
    * 토큰은 환경 변수로만 브리지(server/codex-mcp.js)에 전달한다(파일·명령줄 미기록).
    */
-  async runMcp(job, { url, token, session, signal, brief, personal = false } = {}) {
+  // workspace(2026-12-23): 본인 요청의 세션(server/runner-sessions.js) — 이어지는 대화와 남는 작업 폴더
+  async runMcp(job, { url, token, session, signal, brief, personal = false, workspace = null } = {}) {
     return withAiDebug({ context: { route: this.provider, docId: job?.docId, requestId: job?.requestId, attempt: job?.attempt } },
-      () => this._runMcpRecorded(job, { url, token, session, signal, brief, personal }));
+      () => this._runMcpRecorded(job, { url, token, session, signal, brief, personal, workspace }));
   }
 
-  async _runMcpRecorded(job, { url, token, session, signal, brief, personal = false } = {}) {
+  async _runMcpRecorded(job, { url, token, session, signal, brief, personal = false, workspace = null } = {}) {
     validateCodexJob(job);
     const office = job.type === 'office';
     if (job.type !== 'request' && !office) throw fault('GOOGLE_CLI_INPUT_INVALID', `${TYPES[this.provider].name} 실행기는 일반 AI 요청만 처리합니다.`);
@@ -369,98 +377,129 @@ export class GoogleCliProposer {
     if (signal?.aborted) throw ABORTED();
 
     const base = await fs.realpath(this.tempRoot);
-    const directory = await fs.mkdtemp(path.join(base, 'hwpx-google-cli-'));
+    const directory = workspace ? workspace.dir : await fs.mkdtemp(path.join(base, 'hwpx-google-cli-'));
+    const configDir = workspace ? workspace.runDir : directory;
+    const permissions = workspace?.permissions || null; const web = permissions?.web !== false;
+    // 이 CLI 들은 지침·MCP 설정을 작업 폴더(cwd)에서만 읽는다 — 세션 폴더에서는 실행이 끝나면 지운다. 같은 이름의 남의 파일은 이름을 바꿔 남긴다
+    const placed = [];
+    const place = async (name, text) => {
+      const file = path.join(directory, name); await fs.mkdir(path.dirname(file), { recursive: true });
+      if (workspace && name.endsWith('.md')) { const old = await fs.readFile(file, 'utf8').catch(() => null); if (old != null && !old.startsWith(OUR_FILE)) await fs.rename(file, path.join(directory, `${path.basename(name, '.md')}.${Date.now()}.md`)); text = `${OUR_FILE}\n${text}`; }
+      await fs.writeFile(file, text, { encoding: 'utf8', mode: 0o600 }); placed.push(file);
+    };
     try {
-      await fs.chmod(directory, 0o700);
+      if (!workspace) await fs.chmod(directory, 0o700);
       const work = path.join(directory, 'work');
       for (const sub of ['in', 'out', 'tmp']) await fs.mkdir(path.join(work, sub), { recursive: true });
-      const temp = path.join(work, 'tmp');
+      const temp = workspace ? workspace.temp : path.join(work, 'tmp');
       const bridge = fileURLToPath(new URL('./codex-mcp.js', import.meta.url));
       const mcpName = office ? job.kind : 'hwpx';
-      let instructions = office ? officeSystemInstructions(brief) : taskEditorInstructions(MCP_SURFACE);
+      let instructions = office ? officeSystemInstructions(brief, { web }) : taskEditorInstructions(MCP_SURFACE, { web });
       if (personal === true) {
         const pPath = this.provider === 'antigravity' ? antigravityPersonalInstructionsPath(this.env) : geminiPersonalInstructionsPath(this.env);
         const append = personalInstructionsAppend(await readPersonalInstructions(pPath).catch(() => null));
         if (append) instructions = `${instructions}\n\n${append}`;
       }
       // 셸(2026-12-15 — 본인 요청만, runnerShellOn): Gemini CLI 는 core 에 run_shell_command, Antigravity 는 권한 규칙 command(*) 허용
-      const shell = runnerShellOn(personal, this.env);
-      const prompt = office ? officeMcpPrompt(job, brief) : googleMcpPrompt(job, brief, { shell });
+      const shell = runnerShellOn(personal, this.env) && permissions?.shell !== false;
+      const folders = permissions && checked.addDirOption ? extraFolders(permissions, { existing: existsSync }) : [];
+      const promptFor = (resumed) => {
+        const note = workspace ? [workspace.note({ resumed }), permissionNote(permissions, folders)].filter(Boolean).join('\n') : '';
+        return office ? `${note ? `${note}\n` : ''}${officeMcpPrompt(job, brief, { web })}` : googleMcpPrompt(job, brief, { shell, web, note });
+      };
+      const gemini = this.provider === 'gemini-cli';
+      // Antigravity 는 번호를 스스로 정해 init 줄로 알려 준다. Gemini CLI 는 새 대화의 번호를 우리가 준다
+      const fresh = () => ({ id: gemini ? crypto.randomUUID() : null, resume: false }); const saved = workspace?.conversation;
+      let conversation = workspace?.keepsMemory && checked.sessionOption ? (saved ? { id: saved, resume: true } : fresh()) : null;
+      const conversationArgs = () => (!conversation?.id ? [] : gemini ? [conversation.resume ? '--resume' : '--session-id', conversation.id] : ['--conversation', conversation.id]);
       const launch = await this.resolveCommand(this.provider, this.command, this.env);
       const env = {
         ...codexEnvironment(this.env), TEMP: temp, TMP: temp, TMPDIR: temp,
         HWPX_COWORK_DEBUG_DIR: currentAiDebug()?.directory, HWPX_COWORK_TOKEN: token,
         HWPX_CODEX_JOB: JSON.stringify({
-          job: { ...job, agentId: this.agentName }, url, session, filesDir: work,
+          job: { ...job, agentId: this.agentName }, url, session, filesDir: work, ...(web ? {} : { web: false }),
           ...(this.env.HWPX_COWORK_DESKTOP_PIPE ? { pipe: JSON.parse(this.env.HWPX_COWORK_DESKTOP_PIPE) } : {}),
         }),
       };
-      let args; let stdin;
+      let argsFor; let stdinFor;
       if (this.provider === 'antigravity') {
-        const agentsDir = path.join(directory, '.agents');
-        await fs.mkdir(agentsDir, { recursive: true });
-        await fs.writeFile(path.join(agentsDir, 'mcp_config.json'), JSON.stringify({
+        await place('.agents/mcp_config.json', JSON.stringify({
           mcpServers: { [mcpName]: { command: process.execPath, args: [bridge], timeoutSeconds: 600 } },
-        }), { encoding: 'utf8', mode: 0o600 });
-        await fs.writeFile(path.join(directory, 'AGENTS.md'), instructions, { encoding: 'utf8', mode: 0o600 });
-        const settingsFile = path.join(directory, 'settings.json');
+        }));
+        await place('AGENTS.md', instructions);
+        const settingsFile = path.join(configDir, 'settings.json');
+        // 2026-12-23 사용자가 정한 권한: 세션의 기록 폴더 읽기 · 지정 폴더 · PC 전체
+        const allFiles = permissions?.files === 'all';
+        const sessionRules = workspace ? [`read_file(${workspace.history})`, 'read_file(history)', ...(allFiles ? ['read_file(*)', 'write_file(*)'] : folders.flatMap((f) => [`read_file(${f})`, `write_file(${f})`]))] : [];
+        const webRules = ['read_url(*)', 'download_url(*)'];
         // [hwpx-cowork 2026-12-03] Antigravity CLI 공식 권한 규칙: 'strict' 는 allow 규칙까지 무시하고 매 호출 확인을 요구하므로
         // headless 에서 모든 MCP 호출이 거절된다. 'request-review' + allowNonWorkspaceAccess:false 로 배정된 MCP 와 work 폴더만 허용하고
         // 셸·다른 MCP 는 차단한다(2026-12-09 부터 웹 읽기·내려받기는 허용 — 위 GEMINI_WEB_TOOLS 주석).
         await fs.writeFile(settingsFile, JSON.stringify({
           toolPermission: 'request-review',
-          allowNonWorkspaceAccess: false,
+          allowNonWorkspaceAccess: allFiles,
           permissions: {
             // [hwpx-cowork 2026-12-09] 웹 읽기·내려받기(read_url·download_url)를 연다 — 셸(command)·브라우저 조작(execute_url)은 그대로 막는다
             // [hwpx-cowork 2026-12-15] 본인 요청이면 셸(command)도 허용(runnerShellOn) — 남의 요청은 그대로 막는다
-            allow: [`mcp(${mcpName}/*)`, `read_file(${work})`, `write_file(${work})`, 'read_file(work)', 'write_file(work)', 'read_url(*)', 'download_url(*)', ...(shell ? ['command(*)'] : [])],
+            allow: [`mcp(${mcpName}/*)`, `read_file(${work})`, `write_file(${work})`, 'read_file(work)', 'write_file(work)', ...sessionRules, ...(web ? webRules : []), ...(shell ? ['command(*)'] : [])],
             ask: [],
-            deny: shell ? ['execute_url(*)'] : ['execute_url(*)', 'command(*)'],
+            deny: ['execute_url(*)', ...(web ? [] : webRules), ...(shell ? [] : ['command(*)'])],
           },
         }), { encoding: 'utf8', mode: 0o600 });
         // [hwpx-cowork 2026-12-03] --input-format stream-json 은 stdin NDJSON 으로 프롬프트를 받으므로 -p 를 함께 넘기지 않는다
         // (-p 가 바로 뒤 '--input-format' 을 프롬프트 문자열로 삼켜 종료 코드 2 로 실패한다).
-        args = [
+        argsFor = () => { const args = [
           '--input-format', 'stream-json', '--output-format', 'stream-json',
           '--disable-slash-commands', '--settings', settingsFile,
         ];
         if (this.model) args.push('--model', this.model);
         const effortArg = checked.effortOption ? antigravityEffortArg(this.model, this.effort) : null;
         if (effortArg) args.push('--effort', effortArg);
-        stdin = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
+        if (!allFiles) for (const f of folders) args.push('--add-dir', f);
+        args.push(...conversationArgs()); return args; };
+        stdinFor = () => JSON.stringify({ event: 'user', message: { content: promptFor(conversation?.resume === true) } }) + '\n';
       } else {
-        await fs.writeFile(path.join(directory, 'GEMINI.md'), instructions, { encoding: 'utf8', mode: 0o600 });
+        await place('GEMINI.md', instructions);
         // [hwpx-cowork 2026-12-09] 설정은 작업 폴더 설정(<작업 폴더>/.gemini/settings.json)으로 준다 — Gemini CLI 0.66 은 시스템 설정
         // (GEMINI_CLI_SYSTEM_SETTINGS_PATH)이 관리자·SYSTEM 소유가 아닌 폴더에 있으면 'Security Warning: Skipping system settings file' 로 통째로 버리고,
         // 신뢰하지 않은 폴더면 headless 실행을 멈춘다('not running in a trusted directory') — 이 PC 에서 가짜 API 로 확인(모델 호출 없음).
         // 신뢰는 이 실행의 환경 변수 GEMINI_CLI_TRUST_WORKSPACE=true 로 이 임시 작업 폴더에만 준다(--skip-trust 와 같은 값 — 사용자 trustedFolders.json 은 건드리지 않음).
-        const settingsDir = path.join(directory, '.gemini');
-        await fs.mkdir(settingsDir, { recursive: true });
-        await fs.writeFile(path.join(settingsDir, 'settings.json'), JSON.stringify(geminiCliSettings(mcpName, bridge, { shell })), { encoding: 'utf8', mode: 0o600 });
+        await place('.gemini/settings.json', JSON.stringify(geminiCliSettings(mcpName, bridge, { shell, web })));
         env.GEMINI_CLI_TRUST_WORKSPACE = 'true';
-        args = [
+        argsFor = () => { const args = [
           '--prompt', 'Process the assigned document request supplied on stdin using the configured MCP tools and finish with edit(done) or finish.',
           '--output-format', 'stream-json', '--extensions', 'none',
           '--allowed-mcp-server-names', mcpName,
           ...(checked.yoloOption ? ['--approval-mode', 'yolo'] : []),
         ];
         if (this.model) args.push('--model', this.model);
-        stdin = prompt;
+        for (const f of folders) args.push('--include-directories', f);
+        args.push(...conversationArgs()); return args; };
+        stdinFor = () => promptFor(conversation?.resume === true);
       }
 
       const metadata = (usage, actualModel = null) => ({
         usage, model: actualModel || this.model || `${this.provider}-default`, effort: this.effort, execution: 'tool-agent',
       });
+      const runCli = () => runProcess(launch, argsFor(), { spawn: this.spawn, env, cwd: directory, input: stdinFor(), signal, timeoutMs: this.timeoutMs });
       let result;
       try {
-        result = await runProcess(launch, args, { spawn: this.spawn, env, cwd: directory, input: stdin, signal, timeoutMs: this.timeoutMs });
+        result = await runCli();
+        // 저장된 대화가 없어졌으면 새 대화로 한 번(앞 일은 history/·work/ 에 남아 있다)
+        if (conversation?.resume && result.code !== 0 && CONVERSATION_GONE.test(`${result.stdout}${result.stderr}`)) { workspace.dropConversation(); conversation = fresh(); result = await runCli(); }
       } catch (e) {
+        const stopped = conversation && parseGoogleCliStream(e.head || '', this.provider).init; if (stopped) workspace.setConversation(stopped.conversation_id || stopped.session_id || conversation.id);   // 멈춘 실행의 대화도 다음에 잇고, 정리할 수 있게
         if (e.code === 'ABORTED') throw Object.assign(ABORTED(), metadata({ modelCallsUnknown: true }));
         const code = e.code === 'CODEX_TIMEOUT' ? 'GOOGLE_CLI_TIMEOUT' : e.code === 'CODEX_OUTPUT_LIMIT' ? 'GOOGLE_CLI_OUTPUT_LIMIT' : 'GOOGLE_CLI_FAILED';
         throw Object.assign(fault(code, `${TYPES[this.provider].name} 실행을 완료하지 못했습니다. 설치·로그인·사용 한도를 확인하세요.`), metadata({ modelCallsUnknown: true }));
       }
       const parsed = parseGoogleCliStream(result.stdout, this.provider);
       debugRecord('google-cli.mcp.parsed', parsed, { provider: this.provider, exitCode: result.code });
+      if (conversation && parsed.init) {
+        const id = parsed.init.conversation_id || parsed.init.session_id || conversation.id; workspace.setConversation(id);
+        // agy 1.6.1 은 이어 간 대화의 토큰을 처음부터의 누계로 알린다(2026-12-23 실제 실행: 단계별 합 4,450 인데 결과는 26,742) → 이번 몫만
+        if (this.provider === 'antigravity') parsed.usage = workspace.sinceLast(id, parsed.usage);
+      }
       const meta = metadata(parsed.usage, parsed.model);
       if (signal?.aborted) throw Object.assign(ABORTED(), meta);
       const statusFailed = this.provider === 'antigravity' && parsed.result && parsed.result.status && parsed.result.status !== 'SUCCESS';
@@ -473,9 +512,15 @@ export class GoogleCliProposer {
       }
       return { directMcp: true, ...meta };
     } finally {
+      if (workspace) {
+        for (const f of placed) await fs.unlink(f).catch(() => {});
+        for (const d of ['.agents', '.gemini']) await fs.rmdir(path.join(directory, d)).catch(() => {});   // 비었을 때만
+        await workspace.cleanRun();
+      } else {
       const resolved = path.resolve(directory);
       if (path.dirname(resolved) !== base || !path.basename(resolved).startsWith('hwpx-google-cli-')) throw new Error('임시 폴더 경로가 올바르지 않습니다.');
       await cleanupRunDirectory(resolved, TYPES[this.provider].name);   // 2026-12-16 시간 안에 끝나는 정리(server/codex-ai.js removeRunDirectory)
+      }
     }
   }
 }

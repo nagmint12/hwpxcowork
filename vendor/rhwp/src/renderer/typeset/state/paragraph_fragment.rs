@@ -7,6 +7,7 @@ use crate::renderer::typeset::paragraph::metrics::FormattedParagraph;
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(in crate::renderer::typeset) struct ParagraphFragmentBounds {
     pub content_bottom: f64,
     pub flow_end: f64,

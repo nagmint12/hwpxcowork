@@ -2,6 +2,7 @@
 //!
 //! 렌더 트리에서 양식 개체를 좌표로 찾거나, 문서 트리에서 직접 값을 조회/설정한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::json_escape as escape_json;
 use crate::document_core::DocumentCore;
 use crate::model::control::{Control, FormType};
@@ -120,7 +121,7 @@ impl DocumentCore {
                 if let Some(s) = self.document.sections.get_mut(sec) {
                     s.raw_stream = None;
                 }
-                self.recompose_section(sec);
+                self.recompose_changed(sec, LayoutChange::Paragraph(para));
                 Ok(r#"{"ok":true}"#.to_string())
             }
             _ => Ok(r#"{"ok":false,"error":"not a form object"}"#.to_string()),
@@ -176,7 +177,7 @@ impl DocumentCore {
                 if let Some(s) = self.document.sections.get_mut(sec) {
                     s.raw_stream = None;
                 }
-                self.recompose_section(sec);
+                self.recompose_changed(sec, LayoutChange::Paragraph(table_para));
                 Ok(r#"{"ok":true}"#.to_string())
             }
             None => Ok(r#"{"ok":false,"error":"cell form not found"}"#.to_string()),

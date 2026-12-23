@@ -73,6 +73,20 @@ test('마스터 캐시: 갯수·바이트 한도 안(오래 쓰지 않은 것부
   assert.ok(small.stats().bytes <= bytes.length + 10);
 });
 
+// [hwpx-cowork] 2026-12-22 운영에서 본 일: 서식 열몇 개를 쓰고 나면 풀어 둔 묶음이 바이트 한도를 채우고, 그 뒤로는 연 예시가 그 자리에서 버려졌다
+test('마스터 캐시: 다른 서식들의 풀어 둔 자료가 한도를 채웠어도 지금 쓰는 예시는 남는다(오래 쓰지 않은 자료부터 버림)', () => {
+  const bytes = makeAgency('A').bytes; const one = 100000;
+  const m = new MasterDocs({ HwpxDoc, limits: { bytes: one * 10 + 10 } });
+  for (let i = 0; i < 10; i++) m.resource(Buffer.from(`다른 묶음 ${i}`), 'agency/example.hwpx', null, () => ({ bytes: Buffer.alloc(one) }));
+  assert.ok(m.stats().bytes > one * 10 - 1, '자료가 한도를 채웠다');
+  const bundle = Buffer.from('지금 쓰는 묶음'); const open = () => { const r = m.resource(bundle, 'agency/example.hwpx', null, () => ({ bytes })); return m.doc(r.bytes, { key: 'now', readOnly: true }); };
+  const a = open(); for (let i = 0; i < 20; i++) assert.equal(open(), a, '되풀이해 열어도 같은 마스터');
+  const s = m.stats(); assert.equal(s.opened, 1, '예시는 한 번만 읽는다'); assert.equal(s.resourceMisses, 11); assert.ok(s.bytes <= one * 10 + 10, '바이트 한도 안');
+  // 지금 쓰는 것보다 나중에 쓴 다른 서식이 많이 들어오면 그때는 이것도 버려진다(한도는 그대로 지킨다)
+  for (let i = 0; i < 30; i++) m.resource(Buffer.from(`뒤 묶음 ${i}`), 'agency/example.hwpx', null, () => ({ bytes: Buffer.alloc(one) }));
+  assert.ok(m.stats().bytes <= one * 10 + 10); assert.equal(m.stats().docs, 0); open(); assert.equal(m.stats().opened, 2);
+});
+
 test('기억이 빈 처음과 찬 되풀이의 결과가 같다 — 표 본보기·범위 넣기·스타일 들여오기(예시는 마스터 하나)', () => {
   const ex = makeAgency('A').bytes;
   const ops = [

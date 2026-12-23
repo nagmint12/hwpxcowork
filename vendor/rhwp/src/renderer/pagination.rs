@@ -147,6 +147,7 @@ pub(crate) fn missing_lineseg_fragment_boundary(
 
 /// 미주 참조
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct EndnoteRef {
     /// 미주 번호 (1-based)
     pub number: u16,
@@ -335,6 +336,7 @@ pub enum EndnoteDeferral<'a> {
 
 /// 렌더용으로 가상 삽입된 미주 문단의 원본 위치.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct EndnoteParaSource {
     /// 소속 구역 인덱스
     pub section_index: usize,
@@ -367,8 +369,10 @@ impl EndnoteParaSource {
 
 /// 페이지 분할 결과: 페이지별 콘텐츠 참조
 #[derive(Debug, Clone)] // [hwpx-cowork] 동일 원문 스냅샷의 완료된 쪽 배치를 복원한다.
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PaginationResult {
     /// 페이지별 콘텐츠 목록
+    #[serde(with = "crate::renderer::page_pool")]
     pub pages: Vec<PageContent>,
     /// 어울림 배치 표와 나란히 배치되는 빈 리턴 문단 목록 (전체)
     pub wrap_around_paras: Vec<WrapAroundPara>,
@@ -385,6 +389,7 @@ pub struct PaginationResult {
     /// 섹션별 미주 목록 (문서 끝 또는 섹션 끝에 렌더)
     pub endnotes: Vec<EndnoteRef>,
     /// [Task #836] 미주 paragraphs (endnote_para_base + idx 로 lookup)
+    #[serde(skip)] // 미주가 있는 구역은 묶지 않는다.
     pub endnote_paragraphs: Vec<crate::model::paragraph::Paragraph>,
     /// `endnote_paragraphs` 각 항목의 원본 Endnote 내부 위치.
     pub endnote_para_sources: Vec<EndnoteParaSource>,
@@ -401,6 +406,7 @@ pub struct PaginationResult {
 
 /// 한 페이지에 배치될 콘텐츠
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PageContent {
     /// 페이지 인덱스 (0-based)
     pub page_index: u32,
@@ -446,6 +452,7 @@ crate::storage::clone_fields!(PageContent, {page_index, page_number, section_ind
 
 /// 바탕쪽 참조
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct MasterPageRef {
     /// 구역 인덱스
     pub section_index: usize,
@@ -459,6 +466,7 @@ crate::storage::clone_fields!(MasterPageRef, {section_index, master_page_index})
 /// 최상위 문단 → 표 → 셀 → 셀 문단 순으로 내려간다. 여러 단계가 쌓이면
 /// 표 안의 표처럼 다중 중첩도 표현할 수 있다.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct HeaderFooterTableStep {
     /// 바깥 controls 리스트에서 Table 컨트롤의 인덱스
     pub table_control_index: usize,
@@ -471,6 +479,7 @@ crate::storage::clone_fields!(HeaderFooterTableStep, {table_control_index, cell_
 
 /// 머리말/꼬리말 참조
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct HeaderFooterRef {
     /// Header/Footer 컨트롤이 있는 (최상위) 문단 인덱스
     pub para_index: usize,
@@ -790,6 +799,7 @@ impl ActiveHeaderFooter {
 /// 표 안에서 각주까지 내려가는 실제 control 경로의 한 단계.
 /// 마지막 단계는 각주 control, 앞 단계들은 중첩 표 control을 가리킨다.
 #[derive(Debug, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct TableFootnotePathEntry {
     pub cell_index: usize,
     pub cell_para_index: usize,
@@ -799,6 +809,7 @@ crate::storage::clone_copy!(TableFootnotePathEntry);
 
 /// 각주 출처 (본문 문단 또는 표 셀 내)
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum FootnoteSource {
     /// 본문 문단 내 각주
     Body {
@@ -973,6 +984,7 @@ pub(crate) fn table_cell_footnotes_with_storage<'a, S: crate::storage::Storage>(
 /// `end_line`은 끝 줄을 포함하지 않는다. 번호는 첫 조각에만 표시하며,
 /// 물리 쪽의 각주 구분선 표시는 번호와 별도로 결정한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct FootnoteFragment {
     pub start_line: usize,
     pub end_line: usize,
@@ -991,6 +1003,7 @@ pub struct FootnoteFragment {
 
 /// One measured fragment of a plain footnote carried through unequal columns.
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct SizedFootnoteFragment {
     pub fragment: FootnoteFragment,
     pub width: f64,
@@ -999,6 +1012,7 @@ pub(crate) struct SizedFootnoteFragment {
 
 /// [hwpx-cowork] note list layout can continue a plain note in a lane of a different width.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum FootnoteContentCut {
     Table(FootnoteFloatCut),
     TextTail { start_char: usize },
@@ -1030,6 +1044,7 @@ impl FootnoteFragment {
 /// 위에서 `offset_hu` 까지 그린다. 뒤 조각(`tail == true`)은 `para_line` 에서 시작하며 표를
 /// `offset_hu` 부터(반복 제목 줄이 있으면 그 아래에) 조각 맨 위에 그린다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct FootnoteFloatCut {
     pub para_line: usize,
     pub control_index: usize,
@@ -1040,6 +1055,7 @@ crate::storage::clone_copy!(FootnoteFragment);
 
 /// 페이지에 배치되는 각주 참조
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct FootnoteRef {
     /// 참조를 수용한 본문 단. 번호 순서와 물리 각주 프레임의 소유를 구분한다.
     pub column_index: u16,
@@ -1054,6 +1070,7 @@ crate::storage::clone_fields!(FootnoteRef, {column_index, number, source, fragme
 
 /// 다음 원본 저장 줄이 확인한 재조판 문단의 실제 소비와 단 원점.
 #[derive(Debug, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ParagraphOrigin {
     pub paragraph_index: usize,
     pub spacing_before: f64,
@@ -1065,6 +1082,7 @@ crate::storage::clone_copy!(ParagraphOrigin);
 
 /// 한 단(Column)에 배치될 콘텐츠
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct ColumnContent {
     /// 측정이 확정한 문단 원점/간격. paint는 원본 줄 부재를 다시 추정하지 않는다.
     pub paragraph_origins: std::collections::HashMap<usize, ParagraphOrigin>,
@@ -1089,6 +1107,7 @@ pub struct ColumnContent {
     pub float_pushed_line_spacings:
         std::collections::HashMap<usize, super::float_placement::FloatPushedFirstLine>,
     /// [#7696] 쪽·종이 기준 자리차지 그림·도형의 밴드가 밀어 확정한 문단 시작(단 상대 px).
+    /// [#8753] 어울림 표 옆 차선에서 흡수 문단 뒤를 잇는 문단의 시작도 같은 계약이다.
     /// 측정(typeset)이 확정하고 배치(layout)가 그 문단의 시작으로 소비한다.
     pub page_band_flow_starts: std::collections::HashMap<usize, f64>,
     /// #6812: 텍스트와 TAC 표가 공유하는 확정 줄 결과(단 상대 좌표).
@@ -1152,6 +1171,7 @@ crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragr
 /// [hwpx-cowork] 2026-11-26 R5A: 배치 기록 하나(배치 기록· x·y,· 차지 폭·높이, 층·zOrder·끼운 차례).
 /// 좌표는 쪽 절대 HU, 차지 상자(occupied_box — 바깥 여백·캡션·그림자 포함)의 범위다.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PlacementRecord {
     pub horizontal: std::ops::Range<i32>,
     pub vertical: std::ops::Range<i32>,
@@ -1171,6 +1191,7 @@ pub use crate::renderer::typeset::table_piece::records::{CellPieceRecord, RowRec
 
 /// 장식 표의 앵커 쪽 내용 소유와 마지막 행의 물리 높이.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct OverlayCut {
     pub end_row: usize,
     pub end_cut: Vec<usize>,
@@ -1192,6 +1213,7 @@ crate::storage::clone_fields!(OverlayRowFragment, {end_cut, opening_height, rema
 
 /// [#4568] 쪽을 넘긴 overlay 표의 잔여 행 조각.
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct OverlayContinuation {
     /// 표 컨트롤이 있는 원본 문단 인덱스
     pub para_index: usize,
@@ -1213,6 +1235,7 @@ crate::storage::clone_fields!(OverlayContinuation, {para_index, control_index, s
 
 /// 어울림 배치 표 옆에 배치되는 빈 리턴 문단 정보
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct WrapAroundPara {
     /// 어울림 문단의 인덱스
     pub para_index: usize,
@@ -1233,6 +1256,7 @@ crate::storage::clone_fields!(WrapAroundPara, {para_index, table_para_index, has
 /// 의 cs/sw 와 매칭됨을 검출 시 ColumnContent.wrap_anchors 에 등록. layout 단계가
 /// 본 메타데이터로 wrap zone 정합 렌더 (LineSeg cs/sw 그대로 사용 — 현 보완6 효과).
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct WrapAnchorRef {
     /// anchor 문단 인덱스 (그림/표 보유)
     pub anchor_para_index: usize,
@@ -1254,6 +1278,7 @@ crate::storage::clone_fields!(WrapAnchorRef, {anchor_para_index, anchor_cs, anch
 
 /// A spanning cell carries accepted content independently of page-end blank space.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct StraddleCellCarry {
     pub cell_index: usize,
     /// 원래 측정 행에 추가로 반영하는 저장 프레임 띠. 실제 수용 상자와 구분한다.
@@ -1284,6 +1309,7 @@ impl StraddleCellCarry {
 
 /// 페이지에 배치되는 개별 항목
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum PageItem {
     /// 문단 전체가 배치됨
     FullParagraph {
@@ -1836,6 +1862,25 @@ impl PageItem {
 }
 
 impl PaginationResult {
+    /// [hwpx-cowork] 2026-12-22 쪽을 뺀 나머지(조판 묶음은 쪽을 따로 담는다).
+    pub(crate) fn without_pages(&self) -> Self {
+        Self {
+            pages: Vec::new(),
+            wrap_around_paras: self.wrap_around_paras.clone(),
+            hidden_empty_paras: self.hidden_empty_paras.clone(),
+            pre_emitted_host_paras: self.pre_emitted_host_paras.clone(),
+            pre_emitted_host_heights: self.pre_emitted_host_heights.clone(),
+            pre_emitted_host_content_heights: self.pre_emitted_host_content_heights.clone(),
+            endnotes: self.endnotes.clone(),
+            endnote_paragraphs: Vec::new(),
+            endnote_para_sources: self.endnote_para_sources.clone(),
+            endnote_measured_tables: self.endnote_measured_tables.clone(),
+            endnote_between_notes_hu: self.endnote_between_notes_hu,
+            endnote_separator_above_hu: self.endnote_separator_above_hu,
+            endnote_separator_below_hu: self.endnote_separator_below_hu,
+        }
+    }
+
     /// 이전 결과와 비교하여 수렴 페이지를 찾는다.
     /// offset: 문단 인덱스 변화량 (삽입=+1, 삭제=-1)
     /// 반환: 수렴 시작 페이지 인덱스 (None이면 수렴 없음)

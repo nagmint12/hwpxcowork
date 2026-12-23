@@ -12,7 +12,7 @@ import { root } from './helpers/server.mjs';
 import { loadDoc, saveDoc } from './helpers/agency-fixtures.mjs';
 import { editPageLayout } from '../engine/page-layout.js';
 import { insertCode, listCodes } from '../engine/codes.js';
-import { buildFrame, frameOpsFor } from '../engine/agency/frame.js';
+import { frameLines, buildFrame, frameOpsFor } from '../engine/agency/frame.js';
 import { Section } from '../engine/section.js';
 
 const blank = () => loadDoc(fs.readFileSync(path.join(root, 'server', 'templates', 'blank.hwpx')));
@@ -132,6 +132,8 @@ test('⑥ 문서 틀: 머리말·꼬리말·쪽 번호가 바뀌는 문단은 �
   assert.equal(frame.regions[1].name, '본문 전체'); assert.equal(frame.regions[1].varies, true, 'AI 가 준 표지는 앞 조각이 갖는다');
   assert.equal(frame.regions[2].added, '쪽 설정');
   assert.equal(frame.regions[2].part_of, '본문 전체'); assert.equal(frame.regions[2].varies, true, '더한 조각은 품었던 AI 영역의 표지를 함께');
+  // 12-22 — SKILL.md 의 영역 줄에도 어느 영역의 뒷부분인지(이름 없는 조각이 절반인 긴 서식)
+  assert.match(frameLines(frame).find((l) => l.startsWith('  3. ')), /^ {2}3\. \(이름 없음\) \S+ \[「본문 전체」에서 이어짐 · /);
   const p0 = frame.regions[0].page;
   assert.deepEqual(p0.header, [{ apply: 'BOTH', text: '머리 하나' }]); assert.equal(p0.page_number.position, 'BOTTOM_CENTER'); assert.equal(p0.new_number, 1);
   assert.deepEqual(p0.hide.sort(), ['header', 'page_number']);

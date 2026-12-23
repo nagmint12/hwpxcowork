@@ -162,7 +162,8 @@ pub(in crate::renderer::typeset) fn key(
         flags: u32::from(hwp3_body_reflow)
             | u32::from(known_square_band) << 1
             | u32::from(column_width_px.is_some()) << 2
-            | u32::from(composed.is_some()) << 3,
+            | u32::from(composed.is_some()) << 3
+            | u32::from(ctx.endnote_flow()) << 4,
     })
 }
 
@@ -533,6 +534,12 @@ mod tests {
                 .unwrap();
             core.apply_para_format_native(0, 7, r#"{"lineSpacing":200}"#)
                 .unwrap();
+            // [hwpx-cowork] 2026-12-22 서식 적용은 바뀐 문단만 다시 잰다(`layout_coordinator`) — 구역 전체를 다시 재는
+            // 경우(용지·단)의 기억은 여기서 부른다. 종전처럼 편집 둘의 몫으로 두 번.
+            for _ in 0..2 {
+                core.recompose_section(0);
+                core.paginate();
+            }
             let after = core.paragraph_format_memo.stats();
             (core, before, after)
         };
@@ -554,7 +561,7 @@ mod tests {
             after.hits - before.hits > 60,
             "바뀌지 않은 문단은 기억을 쓴다: {before:?} → {after:?}"
         );
-        // 서식 적용은 구역을 통째로 다시 잰다 — 바뀌지 않은 문단의 프레임 재구성은 측정 기억에서 찾는다.
+        // 구역을 통째로 다시 잴 때 바뀌지 않은 문단의 프레임 재구성은 측정 기억에서 찾는다.
         let frame = with.measure_frame_memo.stats();
         assert!(frame.hits > 40, "측정의 프레임 재구성 기억: {frame:?}");
         assert_eq!(without.measure_frame_memo.stats().hits, 0);

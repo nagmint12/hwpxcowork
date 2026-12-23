@@ -131,6 +131,22 @@ pub(crate) fn stored_first_margin_is_page_relative(
     let Some(first_seg) = first.line_segs.first() else {
         return false;
     };
+    // [hwpx-cowork] 2026-12-22 ups093: 저장 첫 줄 vpos 가 문단 위 간격과 정확히 같으면 그 자체가 쪽 원점 0 의 증거다. 한/글 2022 줄 기록에서
+    // 새 쪽을 연 문단은 저장 vpos = 위 간격이면 2,637건 모두 그 간격 아래에 놓인다. 종전에는 글자처럼 도형·문단 기준 개체가 있거나 뒤 문단의
+    // 저장 사다리가 맞물리지 않으면 거절해, 뒤 본문의 기준이 위 간격만큼 어긋났다(rda-administration 구역 6 문단 22: 1500).
+    let exact_first_margin = styles
+        .para_styles
+        .get(first.para_shape_id as usize)
+        .is_some_and(|style| {
+            style.spacing_before > 0.5
+                && (hwpunit_to_px(first_seg.vertical_pos, dpi) - style.spacing_before).abs()
+                    <= dpi / 7200.0
+        })
+        && first_seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+        && !first.stored_text_partition_is_dirty();
+    if exact_first_margin {
+        return true;
+    }
     let Some(last_seg) = first.line_segs.last() else {
         return false;
     };

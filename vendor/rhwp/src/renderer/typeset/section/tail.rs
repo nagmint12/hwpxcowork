@@ -11,11 +11,16 @@ use crate::renderer::typeset::{
 // 다음 쪽으로 간 문단의 앞 간격까지 현재 쪽에 들일 필요는 없다.
 fn stored_empty_line_fits_current_page(
     st: &TypesetState,
+    para_idx: usize,
     para: &Paragraph,
+    previous: Option<&Paragraph>,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> bool {
-    if !st.profile.hwpx_stored_layout() || st.col_count != 1 || st.wrap_around_cs >= 0
+    // [hwpx-cowork] 2026-12-22 ups093: HWP 저장 줄도 같다 — 한/글 2022 줄 기록에서 쪽 끝 빈 문단은 형식과 무관하게 제 줄에 있다(issue8382 문단
+    // 270·271: 62760·64920, 엔진은 둘 다 62760 에 접었다).
+    if !(st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
+        || st.wrap_around_cs >= 0
         || !para.text.is_empty() || !para.controls.is_empty()
     {
         return false;
@@ -24,6 +29,19 @@ fn stored_empty_line_fits_current_page(
         return false;
     };
     if is_synthetic_line_seg(line) || line.line_height <= 0 {
+        return false;
+    }
+    // [hwpx-cowork] 2026-12-22 ups093: 단·쪽 끝에 들지 않는 빈 문단은 한/글이 앞 문단 줄과 같은 자리에 접어 둔다(issue7826
+    // 문단 152·153 둘 다 69325, 177·178 둘 다 69352) — 앞 줄과 같은 자리의 저장 줄은 따로 차지한 자리가 아니다.
+    if previous
+        .and_then(|para| para.line_segs.last())
+        .is_some_and(|seg| {
+            // 앞 줄의 줄 간격이 음수라 제 다음 자리가 원래 그곳이면(issue8715 문단 2·3: 1400 − 1400) 접힌 것이 아니다.
+            !is_synthetic_line_seg(seg)
+                && seg.vertical_pos == line.vertical_pos
+                && seg.line_height.saturating_add(seg.line_spacing) != 0
+        })
+    {
         return false;
     }
     let origin = st.vpos_page_base.unwrap_or(0);
@@ -39,10 +57,60 @@ fn stored_empty_line_fits_current_page(
         .map(|style| style.spacing_before)
         .unwrap_or(0.0)
         .max(0.0);
-    let at_flow = (top - st.current_height).abs() <= LADDER_FIT_EPSILON_PX
-        || (spacing_before > 0.0
-            && (top - (st.current_height + spacing_before)).abs() <= LADDER_FIT_EPSILON_PX);
+    // [hwpx-cowork] 2026-12-22 ups093: 앞 통 문단이 쪽 끝 맞춤용으로 트림해 둔 꼬리(마지막 줄 간격)도 흐름의 일부다 — 다음 문단 시작의 스냅이
+    // 되돌린다. 빼고 견주면 이어지는 빈 문단이 모두 한자리에 접힌다(2025 편람 문단 159·160: 43010·44930).
+    let flows = [st.current_height, st.current_height + st.pending_tail_before(para_idx)];
+    // [hwpx-cowork] 2026-12-22 ups093b: 앞 문단의 떠 있는 개체가 흐름 자리를 덮고 있으면(쪽 배치 목록) 줄은 그 띠 아래끝에 선다. 흐름만
+    // 보면 띠 아래 빈 줄이 '들지 않는 줄'로 접혀 개체 위에 겹치고, 뒤 개체가 이 쪽에 남는다(한/글 2022 issue5714 구역 1 문단
+    // 1005 그림 47085 + 19477 → 1006 빈 줄 66562, 1007 은 다음 쪽).
+    let column_top = st.inline_flow_column().y;
+    let below_band = st
+        .inline_flow_input(st.current_height, true)
+        .exclusions
+        .into_iter()
+        .flat_map(|list| list.line_exclusions())
+        .map(|band| {
+            (
+                hwpunit_to_px(band.vertical.start, dpi) - column_top,
+                hwpunit_to_px(band.vertical.end, dpi) - column_top,
+            )
+        })
+        .filter(|(start, end)| *start < st.current_height + hwpunit_to_px(line.line_height, dpi) && *end > st.current_height)
+        .map(|(_, end)| end)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let flows: [f64; 3] = [flows[0], flows[1], below_band];
+    let at_flow = flows.iter().any(|flow| {
+        (top - flow).abs() <= LADDER_FIT_EPSILON_PX
+            || (spacing_before > 0.0 && (top - (flow + spacing_before)).abs() <= LADDER_FIT_EPSILON_PX)
+    });
     at_flow && bottom <= st.available_height() + LADDER_FIT_EPSILON_PX
+}
+
+/// [hwpx-cowork] 2026-12-22 ups093: 빈 문단의 저장 줄이 지금 흐름 끝에 서 있고 그 시작이 본문 안인가 — 한/글이 이 쪽에 둔 줄이라는 증거다.
+pub(in crate::renderer::typeset) fn stored_empty_line_sits_at_flow_end(
+    st: &TypesetState,
+    para: &Paragraph,
+    dpi: f64,
+) -> bool {
+    let [line] = para.line_segs.as_slice() else {
+        return false;
+    };
+    let top = hwpunit_to_px(
+        line.vertical_pos.saturating_sub(st.vpos_page_base.unwrap_or(0)),
+        dpi,
+    );
+    (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
+        && !st.profile.session_edited()
+        && st.col_count == 1
+        && para.text.is_empty()
+        && para.controls.is_empty()
+        && para.column_type == ColumnBreakType::None
+        && !para.stored_text_partition_is_dirty()
+        && !is_synthetic_line_seg(line)
+        && line.vertical_pos > 0
+        && st.current_height > 0.5
+        && (top - st.current_height).abs() <= 3.0 * dpi / 7200.0
+        && top < st.available_height()
 }
 
 impl TypesetEngine {
@@ -182,9 +250,31 @@ impl TypesetEngine {
         // 빈 줄 뒤 첫 본문이 소유한 경계만 확인한다. 현재 빈 문단이
         // 이미 페이지 하단 vpos 를 가지고 있고, 뒤쪽 저장 flow 가 reset 을 명확히 보일 때만
         // 0-높이로 흡수한다.
-        let empty_line_fits = stored_empty_line_fits_current_page(st, para, styles, self.dpi);
+        let empty_line_fits = stored_empty_line_fits_current_page(
+            st,
+            para_idx,
+            para,
+            para_idx.checked_sub(1).and_then(|i| paragraphs.get(i)),
+            styles,
+            self.dpi,
+        );
+        // [hwpx-cowork] 2026-12-22 ups093: 빈 문단 자신의 저장 줄이 앞 문단보다 위로 되감겼으면 저장본에서 이미 다음 쪽 줄이다 — 이 쪽 꼬리로
+        // 거두지 않고 다음 쪽에서 자리를 차지한다(issue8842 구역 2 문단 723~729: 앞 문단 65125, 이 줄들은 53737~65257 = 다음 쪽 맨 위로
+        // 넘어간 그림(높이 53737) 아래. 한/글도 167쪽 같은 자리).
+        let rewound_to_next_page = para_idx.checked_sub(1).and_then(|i| paragraphs.get(i)).is_some_and(|previous| {
+            stored_vpos_rewinds(
+                previous
+                    .line_segs
+                    .iter()
+                    .rev()
+                    .find(|seg| !is_synthetic_line_seg(seg))
+                    .map(|seg| seg.vertical_pos),
+                para,
+            )
+        });
         let empty_tail_bridge_to_reset = !next_will_vpos_reset
             && !empty_line_fits
+            && !rewound_to_next_page
             && !st.current_items.is_empty()
             && !st
                 .current_items
@@ -241,6 +331,27 @@ impl TypesetEngine {
                 found
             };
         if empty_tail_bridge_to_reset {
+            st.hide_empty_paragraph_with_storage(para_idx, storage)?;
+            st.append_item_with_storage(
+                PageItem::FullParagraph {
+                    para_index: para_idx,
+                },
+                storage,
+            )?;
+            return Ok(true);
+        }
+
+        // [hwpx-cowork] 2026-12-22 ups093: 쪽을 꽉 채운 표 끝 조각 바로 아래 빈 문단 — 저장 줄이 지금 흐름 끝에 서 있으면 줄 상자가 본문을 넘어도
+        // 한/글은 이 쪽에 둔다(보이는 것이 없어 아래로 넘친다). 새 쪽을 열지 않고 높이 없이 둔다(2025 편람 구역 10 문단 5).
+        if !empty_line_fits
+            && matches!(st.current_items.last(), Some(PageItem::PartialTable { .. }))
+            && stored_empty_line_sits_at_flow_end(st, para, self.dpi)
+            && para.line_segs.first().is_some_and(|line| {
+                // 줄이 본문 안에 다 들면 보통 빈 줄이다 — 높이를 그대로 차지한다(issue6854 별표13 문단 5, issue5679 문단 109).
+                st.current_height + hwpunit_to_px(line.line_height, self.dpi)
+                    > st.available_height() + LADDER_FIT_EPSILON_PX
+            })
+        {
             st.hide_empty_paragraph_with_storage(para_idx, storage)?;
             st.append_item_with_storage(
                 PageItem::FullParagraph {
@@ -327,6 +438,34 @@ impl TypesetEngine {
                         crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
                     seg.vertical_pos > body_h_hu * 70 / 100
                 });
+                // [hwpx-cowork] 2026-12-22 ups093: 앞 문단의 자리차지 표가 다음 쪽으로 밀려 있고 이 빈 문단의 저장 줄이 그 앞 문단 줄보다 위로
+                // 되감겼으면, 이 줄은 밀린 표 **아래**(다음 쪽)에 있다 — 떠나는 쪽 바닥에 0 높이로 흡수하지 않고 보통 흐름에 맡긴다(줄이 이 쪽에
+                // 안 들어가 쪽을 넘기면 밀린 표가 먼저 놓인다). 한/글 2022 줄 기록 issue8596 정책위원회 안건 문단 107·108: 107 줄 7쪽 64384,
+                // 그 표 8쪽 141(높이 63720), 108 줄 8쪽 64002 = 141 + 63720 + 141. 종전 엔진은 7쪽에 흡수해 뒤 표가 둘로 나뉘고 한 쪽이 늘었다.
+                let line_follows_deferred_table = para_idx > 0
+                    && st.table_of_para_awaits_next_page(para_idx - 1)
+                    && para_idx.checked_sub(1).and_then(|index| paragraphs.get(index)).is_some_and(|host| {
+                        host.line_segs
+                            .last()
+                            .zip(para.line_segs.first())
+                            .is_some_and(|(before, own)| {
+                                !is_synthetic_line_seg(before)
+                                    && !is_synthetic_line_seg(own)
+                                    && (own.vertical_pos < before.vertical_pos
+                                        || host.controls.iter().any(|control| {
+                                            // 새 쪽 맨 위에 놓인 표의 바깥 아래끝 = 이 줄(같은 문서 문단 113: 64963 = 141 + 64681 + 141).
+                                            matches!(control, Control::Table(table)
+                                                if !table.common.treat_as_char
+                                                    && i64::from(own.vertical_pos)
+                                                        == i64::from(table.common.height)
+                                                            + i64::from(table.outer_margin_top)
+                                                            + i64::from(table.outer_margin_bottom))
+                                        }))
+                            })
+                    });
+                if line_follows_deferred_table {
+                    return Ok(false);
+                }
                 if page_bottom_empty_reset_bridge {
                     st.hide_empty_paragraph_with_storage(para_idx, storage)?;
                     if !st.current_items.is_empty() {

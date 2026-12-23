@@ -29,7 +29,7 @@ import { checkRetainedExampleSources, exampleNumber, exampleResource, EXAMPLE_RE
 import { analyzeAgencyProfile, compareAgencyProfiles } from '../engine/agency/profile.js';
 import { AGENCY_SLOT_AT, agencyFieldSlot, agencySlotParagraphRefs, fillAgencyFieldSlots, isAgencyFieldSlot } from '../engine/agency/field-slots.js';
 import { examplePages } from './agency-pages.js';
-import { hasPageFill, hasSpacingLines, learnWritingRoles, retainedWritingSpecs, WritingRolesArg, writingRoleLines, blankSizeLine, rolesWithoutStyle } from './agency-writing.js';
+import { hasPageFill, hasSpacingLines, learnWritingRoles, retainedWritingSpecs, WritingRolesArg, writingRoleLines, blankSizeLine, rolesWithoutStyle, evenRefs, WRITING_AT_MAX } from './agency-writing.js';
 import { quote, someOf, withWhere } from '../engine/errors.js';
 import { buildFrame, frameSummary, frameLines, FRAME_RESOURCE, FRAME_REGION_MAX } from '../engine/agency/frame.js';   // [hwpx-cowork] 2026-12-13 문서 틀
 
@@ -105,6 +105,47 @@ const GUIDE_SECTION = /\n*## 양식의 작성 안내\n[\s\S]*?(?=\n## |$)/u;
 const STYLES_MAX = 200;
 // [hwpx-cowork] 2026-12-12 표 꼴이 담지 못한 칸 안 개체의 이름 글('묶음 도형 2개·수식 1개')
 const lostNames = (lost) => lost.names.slice(0, 4).map(([label, n]) => `${label} ${n}개`).join('·') + (lost.names.length > 4 ? ' 등' : '');
+/**
+ * [hwpx-cowork] 2026-12-22 학습 이름의 기호 — 스타일 이름의 < > 는 문서에 쓰지 못하고(engine/formatting.js defineStyle), 이름의 { } 는 {{이름}} 자리 표기와 겹친다.
+ * 예전에는 이름 하나로 skill_save 전체가 거절됐다(운영 12-19 「… <> 도표 제목」). 모델이 흔히 내는 꼴을 거절하지 않게 닮은 글자(〈 〉 ( ))로 바꿔 받고 영수증 notes 로 알린다.
+ * 같은 이름은 어느 칸·어느 판에서든 늘 같은 이름이 된다 — 칸마다 다르게 두거나 겹칠 때 번호를 붙이면 스타일·역할·지침·다음 판이 서로 다른 이름을 부른다.
+ * 서로 다른 두 이름이 같아지면 목록마다 있는 겹침 검사(DUPLICATE_NAME)가 알린다. 저장된 묶음의 이름은 고쳐 쓰지 않는다.
+ */
+const NAME_LISTS = [['styles', 'name'], ['writing_roles', 'name'], ['sentences', 'role'], ['slots', 'name'], ['tables', 'name'], ['images', 'name'], ['skeletons', 'name']];
+const NAME_SWAP = { '<': '〈', '>': '〉', '{': '(', '}': ')' };
+const WRAPPED_NAME = /^\{+\s*([^{}]*[^{}\s][^{}]*?)\s*\}+$/u;   // 이름 전체를 감싼 {{이름}} = 자리 표기를 이름째 준 것 — 괄호를 벗긴다
+const cleanName = (n) => (WRAPPED_NAME.exec(n)?.[1] ?? n).replace(/[<>{}]/g, (c) => NAME_SWAP[c]).replace(/[\x00-\x1f]+/g, ' ').trim();
+/** 이름 칸의 모든 이름 — 학습 입력에도 묶음 manifest 에도 쓴다 */
+const namesOf = (x) => [...NAME_LISTS.flatMap(([key, field]) => (Array.isArray(x?.[key]) ? x[key] : []).map((y) => y?.[field])), ...(Array.isArray(x?.frame?.regions) ? x.frame.regions : []).map((r) => r?.name)]
+  .filter((n) => typeof n === 'string').map((n) => n.trim());
+/** 학습 입력의 이름 칸을 고친다 → { op, renamed: [[준 이름, 저장하는 이름]] }(고칠 것이 없으면 op 그대로). 지침 글은 앞 판의 이름을 읽은 뒤 savedNames 가 고친다 */
+export function tidySkillNames(op) {
+  const names = new Map(op && typeof op === 'object' && !Array.isArray(op) ? namesOf(op).filter((n) => /[<>{}\x00-\x1f]/.test(n) && cleanName(n)).map((n) => [n, cleanName(n)]) : []);
+  if (!names.size) return { op, renamed: [] };
+  const list = (items, field) => items.map((x) => (typeof x?.[field] === 'string' && names.has(x[field].trim()) ? { ...x, [field]: names.get(x[field].trim()) } : x));
+  const out = { ...op };
+  for (const [key, field] of NAME_LISTS) if (Array.isArray(op[key])) out[key] = list(op[key], field);
+  if (Array.isArray(op.frame?.regions)) out.frame = { ...op.frame, regions: list(op.frame.regions, 'name') };
+  return { op: out, renamed: [...names] };
+}
+/**
+ * [hwpx-cowork] 2026-12-22 지침 글(instructions·append·remove)이 바꾸기 전 이름으로 부른 것 → 저장하는 이름 — 쓰는 AI 는 지침의 이름으로 스타일을 찾는다.
+ * 이번에 바꾼 이름(renamed)과 앞 판을 저장할 때 바꾼 이름(old.renamed) 가운데 지금 쓰는 이름의 것만 본다: 처음부터 괄호가 든 이름은 건드리지 않는다.
+ * 가져온 묶음의 표는 믿지 않는다 — cleanName 이 만드는 짝이 아니면 버린다(보통 글을 다른 이름으로 바꾸는 표를 막는다).
+ *  - {{이름}} 은 지침 글에서 자리 표기라 그대로 둔다
+ *  - 세 글자 이하거나 이름 전체가 <…> 인 이름(<표>·<표 제목>)은 문서에 쓸 글을 적은 것일 수 있어 「…」로 부른 것만
+ * → { op, renamed: 묶음 manifest.renamed 에 적을 것, fix: 글 하나를 고치는 함수 }(고칠 글이 없으면 op 그대로)
+ */
+export function savedNames(op, old, renamed = []) {
+  const now = new Set(namesOf({ ...old, ...op })); const known = Array.isArray(old?.renamed) ? old.renamed : [];
+  const pairs = [...new Map([...known, ...renamed].filter((x) => Array.isArray(x) && typeof x[0] === 'string' && x[0].length <= 160 && x[0] !== x[1] && cleanName(x[0]) === x[1]))]
+    .filter(([a, b]) => now.has(b) && !now.has(a) && !WRAPPED_NAME.test(a) && /[\p{L}\p{N}]/u.test(a));
+  const words = [...pairs].sort((a, b) => b[0].length - a[0].length).map(([a, b]) => (a.length < 4 || /^<[^<>]*>$/u.test(a) ? [`「${a}」`, `「${b}」`] : [a, b]));
+  let hit = false; const fix = (v) => { const t = typeof v === 'string' ? words.reduce((s, [a, b]) => s.split(a).join(b), v) : v; if (t !== v) hit = true; return t; };
+  const lines = (x) => ({ ...x, ...(x.section != null ? { section: fix(x.section) } : {}), lines: x.lines.map(fix) });
+  const out = { ...op, ...(op.instructions != null ? { instructions: fix(op.instructions) } : {}), ...(op.append ? { append: lines(op.append) } : {}), ...(op.remove ? { remove: lines(op.remove) } : {}) };
+  return { op: hit ? out : op, renamed: pairs, fix };
+}
 export const SkillSaveSchema = z.object({
   op: z.literal('skill_save'), name: z.string().trim().min(1).max(SKILL_LIMITS.name), command: z.string().trim().max(SKILL_LIMITS.command).optional(),
   description: z.string().max(SKILL_LIMITS.description).optional(), instructions: z.string().trim().min(1).max(SKILL_LIMITS.agencyOwn).optional(),
@@ -185,7 +226,7 @@ const SECTION_COPY_LINES = [   // 예시 구역의 개요 번호·머리말 옮�
   "· 예시 구역의 머리말·꼬리말·바탕쪽은 {op:'section', section:<대상 구역>, page_parts_from:{attachment_id, resource?, section:<예시 구역>, parts?}}로 옮긴다. parts:['header','footer','master_page']에서 바꿀 종류만 고를 수 있다. 생략하면 세 종류 모두 바꾸며, 번호는 0부터 센다.",
   // [hwpx-cowork] 2026-12-10 쪽 설정 한 번에(engine/page-layout.js sectionSetupFrom)·예시 문단으로 스타일 짓기(engine/agency/style-define-from.js)
   "· 예시 구역의 용지·여백·쪽 번호 시작·머리말·꼬리말·바탕쪽·쪽 번호를 한 번에: {op:'section', section:<대상 구역>, setup_from:{attachment_id, resource?, section:<예시 구역>}}. 용지가 바뀌면 본문 폭을 넘는 표·그림은 본문 폭으로 줄인다(fit — 영수증에 목록, 끄려면 fit:false).",
-  "· 예시 문단 하나로 스타일 짓기: {op:'styles', define:[{name:'장 제목', from:{at:'s2/p6', attachment_id?}}]} — 문단 모양(탭·문단 머리 번호)·글자 모양·언어별 글꼴을 그 문단(같은 역할 문단의 대표 값)에서. 같은 호출의 format 이 그 이름을 style 로 쓴다.",
+  "· 예시 문단 하나로 스타일 짓기: {op:'styles', define:[{name:'장 제목', from:{at:'s2/p6', attachment_id?}}]} — 문단 모양(탭·문단 머리 번호)·글자 모양·언어별 글꼴을 그 문단(같은 역할 문단의 대표 값)에서. 같은 호출의 insert·replace·format 이 그 이름을 style 로 쓴다.",
   "· 머리말·꼬리말 시작 문단은 style_profile의 sections.items[].page_parts.anchors에서 확인한다. 손볼 문서의 문단 순서가 다르면 page_parts_from에 anchors:[{from:2,to:3}]처럼 원본·대상 구역 안의 문단 번호를 지정한다. 생략하면 같은 번호의 문단에 둔다.",
 ];
 const MACRO_LINES = [
@@ -262,8 +303,8 @@ const FRAME_WRITE_LINES = [
   "★ 문서 틀이 있는 skill(SKILL.md '문서 틀' 줄 · 요청 내용의 frame)이면 예시 답변을 참고한다: read(view='frame') = 0수준 영역 차례와 준비 ops(역할 스타일 들이기 — 첫 호출에 한 번), read(view='frame', id='<영역 번호>') = 그 영역의 예시 답변 ops(그대로 내고 모두 반영하면 예시의 그 영역이 다시 지어진다 — 글 문단은 역할 스타일의 insert, 표·상자·그림·조판 부호가 든 문단은 예시 XML 을 옮기는 insert_document + 안 글마다 fill 한 줄). 같은 구성을 재현해 달라는 요청이면 해당 ops 의 글만 새 내용으로 바꿔 낸다: text·runs 의 text·fill 의 with. style·format·runs 의 char·from·to·at·find 는 그대로 둔다.",
   "   · 새 내용의 문단 수가 예시와 다르면: 더할 문단은 같은 수준의 항목을 본떠 같은 style 로 그 자리에 더하고(그 문단에만 있던 format 은 빼도 된다), 없는 문단은 그 앞 빈 줄과 함께 뺀다. 표의 줄 수가 다르면 그 insert_document 의 fill 에 {op:'table_edit', table:'<예시 표 열쇠>', ops:[{op:'insert_rows', row, values:[[…]]}|{op:'delete_rows', rows:[…]}]} 를 더한다. 예시에 없는 새 표·그림은 아래 3 의 길(table look·like · figure)로 더한다.",
   "   · 영역을 응용하는 예로, optional 영역은 새 문서에 그 내용이 없으면 통째로 빼고, varies는 주제에 맞춰 이름·수를 바꾸고, repeat는 같은 꼴을 여러 번 쓴다. 표시가 없는 영역도 바꿀 수 있다. 새 장에는 알맞은 수준의 역할 스타일을 재사용한다. 예시의 기관·사업·연도·로고가 새 문서에도 맞는지 살핀다.",
-  "   · 문서에 이미 글이 있으면(메모·핵심 문구·개요만 쓴 문서): 그 글을 읽고 내용마다 맞는 영역·수준의 자리를 정해 그 자리 문단의 글로 쓴다(나머지 자리는 지시·자료·웹 검색에 근거해 채우고, 근거 없는 수치·이름은 자리 표시). 옮겨 쓴 원래 문단은 지시가 남기라고 하지 않으면 delete_paragraphs 로 정리한다. 거의 다 쓴 문서를 이 서식으로 바꾸는 일은 read(view='guide', id='skill:convert').",
-  "   · 목차의 쪽 번호·분량: 예시 답변의 목차 줄은 예시의 쪽 번호다 — 다 낸 뒤 영수증 pages·read(view='pages')(차례 쪽 번호를 실제 쪽과 대조)로 새 문서의 쪽을 보고 맞춘다. 분량은 예시가 참고다(지시가 쪽 수를 정했으면 그 수).",
+  "   · 문서에 이미 글이 있으면(메모·핵심 문구·개요만 쓴 문서): 그 글을 읽고 내용마다 맞는 영역·수준의 자리를 정해 그 자리 문단의 글로 쓴다(나머지 자리는 지시·자료·웹 검색에 근거해 채우고, 근거 없는 수치·이름은 [[시행일]] 꼴의 자리 표시). 옮겨 쓴 원래 문단은 지시가 남기라고 하지 않으면 delete_paragraphs 로 정리한다. 거의 다 쓴 문서를 이 서식으로 바꾸는 일은 read(view='guide', id='skill:convert').",
+  "   · 목차의 쪽 번호·분량: 예시 답변의 목차 줄은 예시의 쪽 번호다 — 다 낸 뒤 영수증 pages·read(view='pages')로 새 문서의 쪽을 보고 맞춘다. 분량은 예시가 참고다(지시가 쪽 수를 정했으면 그 수).",
 ];
 const WRITE_STEPS = [
   "2. 시작 자리: 빈 새 문서(빈 첫 문단 하나)면 after:'s0/p0' 에 바로. 문서에 이미 글·빈 문단이 있으면(의미 없는 글·공백 문단 포함) 그대로 두고 — 지울지는 지시가 정한다 — 서식의 첫 내용(표지·로고 띠·첫 쪽 고정 표·제목)은 새 쪽 맨 위에서 시작한다: 그 첫 뼈대(또는 insert_document)에 new_section:true → 넣은 첫 문단부터 새 구역(새 쪽)이 되고 그 구역에 예시의 용지·여백·머리말·꼬리말·바탕쪽·쪽 번호가 든다(그래서 paper·section page_parts_from 을 따로 낼 일이 없다). 뒤 내용은 같은 after 로 이어 내면 낸 차례대로 그 새 구역의 뼈대 뒤에 놓인다. 같은 용지·머리말로 이어 쓰면 page_break_before:true(새 쪽만). 쪽 맨 위에서 시작해야 하는지 애매하면 new_section — 앞 글에 밀리면 첫 쪽 고정 표가 두 쪽에 걸치거나 로고가 쪽 중간에 온다.",
@@ -272,12 +313,12 @@ const WRITE_STEPS = [
   "   표·상자 = {op:'table', after, rows:[[칸 글…]…], look:{attachment_id:<.skill aid>, name:'꼴 이름'}} — 꼴(칸 너비·선·배경·칸 글 모양·새 쪽)은 서버가 입힌다. 고정 꼴(fixed)은 SKILL.md 에 적힌 줄×칸 그대로(덮이는 칸·빈 칸은 ''), 자료 표 꼴(grid)은 줄·열 수를 바꿀 수 있다. header_rows 생략 시 학습한 머리행 수, total_row:true|false로 마지막 줄의 합계 여부를 지정한다. 합칠 칸은 merges(꼴의 합계 줄 병합은 서버가 한다). 단위 줄·표 아래 주석은 unit·notes.",
   "   그림 = {op:'figure', after, attachment_id:<.skill aid>, image:'로고'}(폭·정렬은 예시 그대로 — 그림 바이트는 묶음의 agency/images 에 있고 서버가 image 이름으로 넣는다, AI 는 첨부 id 와 이름만 쓴다). 글 = {op:'insert', after, paragraphs:[{text, style:'<기관> 1수준'}]} — 핵심어 굵게인 역할은 runs:[{text:'□ '}, {text:'핵심어', char:{bold:true}}, {text:' 나머지'}] 와 style 을 함께.",
   // [hwpx-cowork] 2026-12-19 L10 A5(기관서식 샘플 30 평가 04·07·08·10·21·29 — 기관이 달라 AI 가 로고를 지우고 자리를 비움): 쓰기 장면의 기본 한 줄(늘 실리는 글이 아니다)
-  '   기본: 기관이 바뀌어 예시의 로고·표장을 그대로 쓸 수 없으면 그 그림 자리를 남기고(같은 크기의 빈 상자 또는 자리 글 \'[기관 로고]\') 끝낼 때 요약(done)에 그 자리를 알린다.',
+  '   기본: 기관이 바뀌어 예시의 로고·표장을 그대로 쓸 수 없으면 그 그림 자리를 남기고(같은 크기의 빈 상자 또는 자리 글 \'[[기관 로고]]\') 끝낼 때 요약(done)에 그 자리를 알린다.',
   '   자리: 같은 after 로 낸 넣기(insert·skeleton·table·figure)는 낸 차례대로 그 뒤에 쌓인다 — 빈 새 문서면 모두 after:\'s0/p0\' 로 문서 차례대로 내면 된다(한 호출에 여러 장을 내도 차례가 지켜진다).',
   "   모르는 모양의 표는 look 을 꼴 JSON 으로 직접 묘사한다(read(view='guide', id='look')). 이미 들어간 표는 table_edit(선·배경 그러데이션·너비·높이)·format(칸 글 모양)으로 고친다.",
-  // [hwpx-cowork] 2026-12-04 차례 수준({style, level})·표 칸 안 문단은 모이지 않음(편집기 엔진 규칙 — 실측, 예전 글 '표 칸 안에 있어도 모은다'는 틀렸다)
+  // [hwpx-cowork] 2026-12-04 차례 수준({style, level}). 2026-12-21 부터 표 칸 안 문단(칸 안 표까지)도 모은다(엔진 toc.rs toc_cell_titles — 한/글 2022 실측, 아래 op 안내 server/mcp2/ops.js TOC_GUIDE 와 같게)
   // [hwpx-cowork] 2026-12-21 수준별 차례 스타일(사용자 지시 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다): skill 이 예시 차례에서 배운 toc op(SKILL.md '차례' 줄)를 그대로
-  "4. 차례(목차)가 서식에 있으면 다른 작업을 다 낸 뒤 SKILL.md '차례' 줄의 toc op 를 after 만 바꿔 낸다(수준마다 모을 제목 스타일과 입힐 항목 스타일을 예시 차례에서 배웠다 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다). 그 줄이 없으면 {op:'toc', create_if_missing:true, after:<표지 뒤 문단>, collect_styles:['<기관> 장 제목', {style:'<기관> 절 제목', level:2}, …], styles:{title?, level1?, level2?, …level9?}} — 본문 문단만 모은다(표 칸 안 장 머리 띠의 글은 모이지 않는다). 표·그림 차례가 함께 생기므로 표 안에 그림을 넣은 문서는 먼저 read(view='numbering') 로 번호 종류를 본다. 자세히 read(view='guide', id='toc').",
+  "4. 차례(목차)가 서식에 있으면 다른 작업을 다 낸 뒤 SKILL.md '차례' 줄의 toc op 를 after 만 바꿔 낸다(수준마다 모을 제목 스타일과 입힐 항목 스타일을 예시 차례에서 배웠다 — 한/글 차례 만들기는 모든 수준을 한 스타일로 넣는다). 그 줄이 없으면 {op:'toc', create_if_missing:true, after:<표지 뒤 문단>, collect_styles:['<기관> 장 제목', {style:'<기관> 절 제목', level:2}, …], styles:{title?, level1?, level2?, …level9?}}. 본문 문단과 표 칸 안 문단(제목 표·장 머리 띠의 글, 칸 안 표까지)을 그 스타일로 모은다(글상자 안 글은 빠진다). 표·그림 차례가 함께 생기므로 표 안에 그림을 넣은 문서는 먼저 read(view='numbering') 로 번호 종류를 본다. 자세히 read(view='guide', id='toc').",
   '5. SKILL.md 의 \'반드시 쓰는 문구\'·톤앤매너를 확인한다(끝 표시·붙임 꼴·날짜 꼴 등).',
 ];
 // [hwpx-cowork] 2026-12-10 §5.4-3 서식 파일·이름만 있는 지시(서식을 찾아·첨부한 서식으로 … 고쳐/써)의 첫 걸음 — 바꾸기·쓰기 장면이 함께 싣는다
@@ -548,7 +589,7 @@ function autoSection(styles, example, { paper = [], shrunk = 0, pageNums = [], e
   out.push(`- ${FILL_LINE}`);
   out.push(`- ${AGENCY_REVIEW_LINE}`, `- ${AGENCY_FINISH_LINE}`, `- ${AGENCY_LAYOUT_LINE}`);
   out.push('- 차례: 같은 after 로 낸 넣기(insert·skeleton·table·figure)는 낸 차례대로 쌓인다 — 문서 차례대로 낸다(한 호출에 여러 장을 내도 된다).');
-  out.push("- 보고 고치기: 마지막 edit 뒤 read(view='pages') 로 쪽마다 채움·⚠(본문 폭 넘침·짧은 끝 줄·홀로 남은 제목·차례 쪽 번호)를 보고, 볼 쪽을 read(view='preview', id='3,7-9') 모아 보기로 한 번에 본다(대기 중이면 status:'pending', 글자·겹친 글머리 '- -' 까지는 detail=true). 예시와 다른 곳(줄바꿈·빠진 로고·표 모양)을 고친다. 글머리 겹침은 read(view='text') 의 ⟪자동 …⟫ 표지로도 보인다.");   // [hwpx-cowork] 2026-12-04 검토 보기 · 2026-12-14 쪽 사실표·쪽 범위
+  out.push("- 보고 고치기: 마지막 edit 뒤 read(view='pages') 로 쪽마다 채움·⚠(본문 폭 넘침·짧은 끝 줄·홀로 남은 제목)를 보고, 볼 쪽을 read(view='preview', id='3,7-9') 모아 보기로 한 번에 본다(대기 중이면 status:'pending', 글자·겹친 글머리 '- -' 까지는 detail=true). 예시와 다른 곳(줄바꿈·빠진 로고·표 모양)을 고친다. 글머리 겹침은 read(view='text') 의 ⟪자동 …⟫ 표지로도 보인다.");   // [hwpx-cowork] 2026-12-04 검토 보기 · 2026-12-14 쪽 사실표·쪽 범위
   out.push(`- ${NO_FILE_LINE}`);
   // [hwpx-cowork] 2026-12-03 예시 요청 — 사람이 [예시 만들기]로 이 skill 을 시험하는 글(쪽 수·구성 요소를 밝힘)
   if (prompts.length) out.push('', '## 예시 요청(사람이 [예시 만들기]로 시험)', ...prompts.map((p) => `- ${p.label}: ${p.text}`));
@@ -1081,7 +1122,7 @@ export function skillUpdateGate(chat, meta, r, k) {
  * skill op 하나를 처리한다. dryRun 이면 검사·스타일 값 읽기까지만(저장하지 않는다).
  * → { op, skill:{id,name,command,version,previous?}, styles:[{name, from, sizePt?, font?}], example_bytes, archive_bytes, file?:{aid}, dry_run? }
  */
-export async function runSkillOp(service, docId, { op, rid = null, dryRun = false }, user, agent) {
+export async function runSkillOp(service, docId, { op, rid = null, dryRun = false, tidied = [] }, user, agent) {   // tidied = tidySkillNames 가 바꾼 이름
   const chat = service.chat;
   if (!chat?.putSkillVersion) throw Object.assign(new Error('이 서버에는 skill 저장소가 없습니다'), { code: 'NO_SKILL_STORE' });
   const owner = ownerOf(service, docId, rid, user);
@@ -1097,11 +1138,6 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   const newNames = [['name', op.name], ['command', op.command], ...['styles','tables','images','slots','macros','skeletons','writing_roles'].flatMap(k => (op[k] || []).map((x, i) => [`${k}[${i}].name`, x.name])), ...(op.sentences || []).map((x, i) => [`sentences[${i}].role`, x.role])];
   const newLeak = leakAt(newNames);
   if (newLeak) throw privateLabel(newLeak);
-  let instructions = op.op === 'skill_save' ? (op.instructions || `매크로 묶음 「${op.name}」 — 편집기 매크로 메뉴와 문서에 지정한 기관 서식으로 XML 뼈대·표 꼴을 넣는다.`) : (op.instructions ?? stripAuto(base.instructions));
-  if (op.op === 'skill_update' && (op.append || op.remove)) instructions = editSections(stripAuto(instructions), { append: op.append, remove: op.remove });
-  instructions = stripAuto(instructions);
-  // 지침 글에 옮겨 적힌 개인정보도 같은 규칙으로 가린다(전화·이메일·주민번호 꼴, mask 이름)
-  instructions = maskText(instructions, op.mask || []);
   // [hwpx-cowork] 2026-12-03 새 예시와 이전 판 사본 모두 같은 저장 단계를 거친다. 다른 문서에서 mask·slots만 고쳐도 그 문서를 예시로 바꾸지 않는다.
   let doc, styles, source, marked = 0, shrunk = 0, dropped = 0, roleAmbiguous = [], roleDecided = [];
   let tocLearn = null;   // [hwpx-cowork] 2026-12-21 예시 차례 학습 결과(engine/agency/toc-learn.js finishTocPlan — 앞 판 그대로면 manifest.toc)
@@ -1112,6 +1148,13 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     zOld = await openSkillArchive(archiveOld, { bounded: true });
     if (zOld.resources.some(r => r.path === 'agency/manifest.json')) old = JSON.parse((await zOld.read('agency/manifest.json')).text);
   }
+  // [hwpx-cowork] 2026-12-22 지침 글이 바꾸기 전 이름으로 부른 것 → 저장하는 이름(앞 판의 이름을 읽은 뒤라야 안다 — 지침 글도 여기서 짓는다)
+  const calls = savedNames(op, old, tidied); const textRenamed = calls.op !== op; op = calls.op;
+  let instructions = op.op === 'skill_save' ? (op.instructions || `매크로 묶음 「${op.name}」 — 편집기 매크로 메뉴와 문서에 지정한 기관 서식으로 XML 뼈대·표 꼴을 넣는다.`) : (op.instructions ?? calls.fix(stripAuto(base.instructions)));
+  if (op.op === 'skill_update' && (op.append || op.remove)) instructions = editSections(stripAuto(instructions), { append: op.append, remove: op.remove });
+  instructions = stripAuto(instructions);
+  // 지침 글에 옮겨 적힌 개인정보도 같은 규칙으로 가린다(전화·이메일·주민번호 꼴, mask 이름)
+  instructions = maskText(instructions, op.mask || []);
   const previous = zOld ? await loadMacros(archiveOld, { fragments: true, archive: zOld }) : [];
   const rebuild = op.op === 'skill_save' || op.styles || op.source;
   // [hwpx-cowork] 2026-12-21 S-num — 이 판의 예시가 역할 스타일을 입힌 예시인가(learnAgencyRoles 가 늘 입힌다 — rebuild 면 이번에 입힘, 아니면 앞 판 표시를 잇는다).
@@ -1176,7 +1219,13 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
     const users = priorWriting.filter(role => role.samples.some(s => s.example === 1)).map(role => role.name);
     throw Object.assign(new Error(`예시 1을 다시 읽습니다. 해당 예시를 사용하는 writing_roles 목록도 함께 지정하세요 — 앞 판에서 예시 1을 쓰는 writing_roles: ${someOf(users, 8, (n) => quote(n))}`), { code: 'EXAMPLE_CHANGED' });
   }
-  const writingSpecs = op.writing_roles ?? priorWriting;
+  // [hwpx-cowork] 2026-12-22 근거 문단이 50개를 넘으면 고르게 50개로(server/agency-writing.js evenRefs)
+  const manyRefs = [];
+  const writingSpecs = (op.writing_roles ?? priorWriting).map((role) => (role.samples.every((s) => s.at.length <= WRITING_AT_MAX) ? role : { ...role, samples: role.samples.map((s) => {
+    const at = evenRefs(s.at);
+    if (at.length < new Set(s.at).size) manyRefs.push(`${quote(role.name)}${(s.example ?? 1) > 1 ? `(예시 ${s.example})` : ''} ${new Set(s.at).size}개`);
+    return { ...s, at };
+  }) }));
   if (op.op === 'skill_update' && rebuild && !verifiedSource && !op.slots && Array.isArray(old.slots) && old.slots.some(s => (s?.type === 'date' || isAgencyFieldSlot(s?.at)) && (s.example || 1) === 1)) {
     const kept = old.slots.filter(s => (s?.type === 'date' || isAgencyFieldSlot(s?.at)) && (s.example || 1) === 1).map(s => `${quote(s.name)}(${s.at}${s.type === 'date' ? ' 날짜' : ''})`);
     throw Object.assign(new Error(`예시 1을 다시 읽습니다. 해당 예시의 날짜·누름틀 자리를 slots에 지정하세요 — 앞 판의 그 자리: ${someOf(kept, 8)}`), { code: 'EXAMPLE_CHANGED' });
@@ -1563,6 +1612,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   // [hwpx-cowork] 2026-12-11 레인 W 남은 틀 글 설정 — 주지 않으면 앞 판 값 그대로
   const leftover = op.leftover ?? leftoverArg.safeParse(old.leftover).data;
   if (frame) manifest.frame = { ...frameSummary(frame), spec: frameSpec };   // [hwpx-cowork] 2026-12-13 문서 틀 요약(ops 는 agency/frame.json) · spec = AI 가 정한 영역(고치기 때 이어 쓴다)
+  if (calls.renamed.length) manifest.renamed = calls.renamed;   // [hwpx-cowork] 2026-12-22 다음 고치기가 바꾸기 전 이름으로 부르면 이 표로 찾는다(savedNames)
   if (leftover && (leftover.check === false || leftover.keep?.length)) manifest.leftover = { ...(leftover.check === false ? { check: false } : {}), ...(leftover.keep?.length ? { keep: leftover.keep.map((k) => maskText(k, masks)).filter(Boolean) } : {}) };
   const archive = await buildArchive(fields, full, exampleBytes, manifest, extras, macros, looks, images, skeletons, sentencesOnly ? null : frame);
   if (archive.length > ARCHIVE_MAX) throw Object.assign(new Error(`skill 묶음이 16MB 를 넘습니다(${Math.ceil(archive.length / 1048576)}MB — 예시 ${1 + extras.length}개·뼈대 ${skeletons.length}개·그림 ${images.length}개)`), { code: 'TOO_LARGE' });
@@ -1571,6 +1621,8 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   const tooBig = built.resources.find(r => r.size > RESOURCE_MAX);
   if (tooBig) throw Object.assign(new Error(`skill 자료 하나가 8MB를 넘습니다 — ${quote(tooBig.path, 80)} ${Math.ceil(tooBig.size / 1048576)}MB`), { code: 'TOO_LARGE' });
   const out = { op: op.op, styles, ...(skeletons.length ? { skeletons: skeletons.map((k) => ({ name: k.name, paragraphs: k.paragraphs, tables: k.tables, pictures: k.pictures, ...(k.stripped.length ? { stripped: k.stripped } : {}) })) } : {}), ...(tables.length ? { tables: tables.map((t) => ({ name: t.name, kind: t.kind, summary: t.summary })) } : {}), ...(images.length ? { images: images.map((im) => ({ name: im.name, size_mm: [im.width_mm, im.height_mm], ...(im.align ? { align: im.align } : {}) })) } : {}), example_bytes: exampleBytes.length, archive_bytes: archive.length, ...(extras.length ? { examples: 1 + extras.length } : {}), ...(prompts.length ? { prompts: prompts.length } : {}), ...(slim.bmp ? { pictures_bmp_to_png: slim.bmp } : {}), ...(slim.scaled ? { pictures_scaled: slim.scaled } : {}), ...(dropped ? { pictures_dropped: dropped } : {}), ...(shrunk ? { pictures_placeholder: shrunk } : {}), ...(slotCount ? { slots: slotCount } : {}), ...(masked && (masked.texts || masked.meta) ? { masked } : {}), ...(marked ? { styled_paragraphs: marked } : {}) };
+  if (tidied.length) (out.notes ||= []).push(`이름에 쓰지 못하는 기호를 바꿔 저장했다: ${someOf(tidied.map(([a, b]) => `${quote(a)} → ${quote(b)}`), 8)}${textRenamed ? ' — 지침 글의 같은 이름도 바꿨다' : ''}. 부를 때는 바꾼 이름으로 쓴다`);   // [hwpx-cowork] 2026-12-22 tidySkillNames
+  if (manyRefs.length) (out.notes ||= []).push(`writing_roles 의 예시 문단은 예시마다 ${WRITING_AT_MAX}개까지 센다 — ${someOf(manyRefs, 8)} 가운데 처음부터 끝까지 고르게 고른 ${WRITING_AT_MAX}개로 셌다`);
   if (dateAsText.length) (out.notes ||= []).push(`날짜 자리 ${someOf(dateAsText, 8)}는 날짜 하나만 든 문단이 아니어서 글 자리로 등록했다(날짜 표기는 배우지 않음 — 채울 때 문단 글째 준다). 날짜만 따로 채우려면 날짜만 든 문단·누름틀을 at 으로 준다`);
   // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 같은 이름 skill_save 의 새 자료: 앞 판에서 옮기지 않은 것을 알린다(막지 않는다 — 고칠 수 있는 알림 수 fixable_notes 에도 세지 않는다)
   if (leftBehind.length) (out.notes ||= []).push(`같은 이름의 앞 판(판 ${base.version})과 학습 자료가 달라 앞 판의 ${leftBehind.join('·')}은 새 판에 옮기지 않았다${previous.length ? ' — 매크로 단추는 이어 쌓았다' : ''}. 앞 판은 판 기록에 남는다. 이 자료에서도 쓸 항목은 이번 호출의 그 칸(examples·prompts·sentences·tables·images·skeletons·guide_phrases·leftover·description)으로 준다`);
@@ -1659,7 +1711,7 @@ export async function runSkillOp(service, docId, { op, rid = null, dryRun = fals
   // [hwpx-cowork] 2026-12-19 L6 엔진 평가(server/agency-eval-service.js afterSave): 저장한 묶음을 서버가 뒤에서 평가한다 — 기다리지 않고 막지 않는다(판단 자료 — 12-14).
   // 같은 묶음(sha)의 결과가 있으면 다시 돌리지 않는다(cached). 평가 대기열 오류는 저장과 무관
   try {
-    const ev = service.agencyEval?.afterSave?.({ id: saved.id, version: saved.version, archive, macrosOnly, by: owner.name, name: saved.name });
+    const ev = await service.agencyEval?.afterSave?.({ id: saved.id, version: saved.version, archive, macrosOnly, by: owner.name, name: saved.name });
     if (ev) out.evaluation = { ...ev, ...(ev.status === 'queued' ? { note: EVAL_RECEIPT_NOTE } : {}) };
   } catch { /* 평가는 저장과 무관 */ }
   if (rid != null) {

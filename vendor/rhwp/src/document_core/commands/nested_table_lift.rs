@@ -12,6 +12,7 @@
 //!   `column_edit_before`·`paginate_if_needed` 가 묶음이면 건너뛴다) — 최상위 표의 쪽 기록을 중첩 표 값으로 덮지 않는다.
 //! - 평면 명령이 최상위 문단 저장 줄(`line_segs`)을 다시 잰 경우(글자처럼 취급 표 캡션 등)는 그 값을 되돌린다.
 //! - 돌린 뒤에는 표 크기가 바뀌었으면 중첩 표를 담은 칸 문단을 경로로 다시 재고, 구역을 다시 조판·쪽 나눔한다.
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -157,7 +158,7 @@ impl DocumentCore {
         self.document.sections[section].raw_stream = None;
         self.mark_cell_control_dirty(section, para, top_control);
         self.layout_engine.clear_layout_caches();
-        self.recompose_section(section);
+        self.recompose_changed(section, LayoutChange::Paragraph(para));
         self.paginate_if_needed();
     }
 }

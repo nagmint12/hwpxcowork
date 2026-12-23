@@ -2,6 +2,7 @@
 //!
 //! 문서 전체에서 필드를 재귀 탐색하여 조회·설정하는 기능을 제공한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType};
@@ -262,7 +263,7 @@ impl DocumentCore {
         if let Some(section) = self.document.sections.get_mut(section_idx) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -321,7 +322,7 @@ impl DocumentCore {
         if let Some(section) = self.document.sections.get_mut(section_idx) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(section_idx);
+        self.mark_section_dirty_from(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -519,7 +520,7 @@ impl DocumentCore {
         if let Some(sec) = self.document.sections.get_mut(section_index) {
             sec.raw_stream = None;
         }
-        self.recompose_section(section_index);
+        self.recompose_changed(section_index, LayoutChange::From(location.para_index));
 
         Ok(format!(
             "{{\"ok\":true,\"fieldId\":{},\"oldValue\":{},\"newValue\":{}}}",
@@ -579,7 +580,7 @@ impl DocumentCore {
         if let Some(sec) = self.document.sections.get_mut(section_index) {
             sec.raw_stream = None;
         }
-        self.recompose_section(section_index);
+        self.recompose_changed(section_index, LayoutChange::From(location.para_index));
 
         Ok(format!(
             "{{\"ok\":true,\"fieldId\":{},\"oldValue\":{},\"newValue\":{}}}",
@@ -1262,7 +1263,7 @@ impl DocumentCore {
             self.dpi,
             hwp3_layout,
         );
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(para_idx));
         self.paginate();
         Ok(r#"{"ok":true}"#.to_string())
     }
@@ -1346,7 +1347,7 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         );
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::Paragraph(parent_para_idx));
         self.paginate();
         Ok(r#"{"ok":true}"#.to_string())
     }

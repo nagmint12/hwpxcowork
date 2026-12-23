@@ -20,6 +20,7 @@ import { tokenGate, noteFailure, throttleMessage } from './token-throttle.js';  
 import { agentFromRequest, cleanName, AGENT_NAMES } from './mcp.js';
 import { ASK_DESCRIPTION } from './request-question.js';
 import { agencySkillOn } from './agency-flag.js';
+import { factsLine, BLANK_PLACE_LINE } from './fill-places.js';
 import { formatSourcesTodo } from './format-index.js';
 import { learnPptxSchema, pptxSkillGuide, readPptxSkill, PPTX_FILL_RULE, PPTX_SCENE_IDS, pptxSceneGuide } from './pptx-skill-format.js';
 import { learnPptxSkill } from './pptx-agency.js';
@@ -141,8 +142,10 @@ const OBJECT_GUIDES = {
 function editFields(kind, nativeFields) {
   const fields = omit(nativeFields, ['doc', 'rid', 'file', 'best_effort', 'stop_on_error', 'isolation']);
   // GenOffice docs_apply 의 ops 는 anyOf [배열(items 아무 꼴), 객체] — 배열 갈래의 items 를 '아무 GenOffice op + 서버 op' 로 넓혀 같은 길을 탄다(2026-12-18)
-  const arrayBranch = kind === 'docx' && !fields.ops?.items && Array.isArray(fields.ops?.anyOf) ? fields.ops.anyOf.find((x) => x?.type === 'array') : null;
-  const variants = fields.ops?.items?.anyOf || (arrayBranch ? [{ type: 'object', description: `GenOffice ${kind === 'docx' ? 'docs' : kind} op` }] : null);
+  // [hwpx-cowork] 2026-12-21 E2 스키마 일치 — 짧은 꼴(compactSchemas — 운영 기본)에서는 PPTX·XLSX 도 ops 가 anyOf [배열(items {}), 객체] 라 서버 op(applyTemplate·insert_document·skill_save·merge·edit_pivot …)가
+  // tools/list 의 edit 꼴에 하나도 실리지 않았다(처리기는 받는다). 배열 갈래 넓히기를 종류와 상관없이
+  const arrayBranch = !fields.ops?.items?.anyOf && Array.isArray(fields.ops?.anyOf) ? fields.ops.anyOf.find((x) => x?.type === 'array' && !x.items?.anyOf) : null;
+  const variants = fields.ops?.items?.anyOf || (arrayBranch ? [{ type: 'object', description: `GenOffice ${{ docx: 'docs', pptx: 'slides', xlsx: 'sheets' }[kind] || kind} op` }] : null);
   if (!Array.isArray(variants)) return fields;
   const str = { type: 'string' };
   const indexOrId = { anyOf: [str, { type: 'integer' }] };
@@ -257,7 +260,7 @@ const TRACE_PROPS = {
 const defsCache = new Map();
 export async function officeMcpTools(office, kind) {
   const agency = agencyKind(kind);
-  const cacheKey = agency ? `${kind}-agency` : kind;
+  const cacheKey = agency ? `${kind}-agency${office.service?.agencyEval?.available ? '-eval' : ''}` : kind;
   if (defsCache.has(cacheKey)) return defsCache.get(cacheKey);
   const spec = OFFICE_MCP_SPEC[kind];
   const gen = await officeToolset(office.store, { kind });
@@ -270,6 +273,9 @@ export async function officeMcpTools(office, kind) {
   };
   const views = [...Object.keys(spec.views), ...Object.keys(COMMON_VIEWS)];
   if (agency) views.push('agency', 'frame', 'skill_draft');
+  // [hwpx-cowork] 2026-12-21 E2 기관 서식 평가 보기(HWPX read(view='skill_eval') 와 같은 글 — server/agency-eval-service.js viewText). 평가 작업자를 쓰는 서버에서만
+  const skillEval = agency && !!office.service?.agencyEval?.available;
+  if (skillEval) views.push('skill_eval');
   if (kind === 'pptx') views.push('check');   // [2026-12-15] slides_audit + 기관 서식 남은 예시 글(id=dry_run_id 면 사본)
   // [2026-12-16] 쪽 그림 미리보기(HWPX read(view='preview') 와 같은 꼴) — 서버에 PPT 쪽 그림 묶음(electron-host/dist/slide-render.cjs)이 있을 때만
   const preview = kind === 'pptx' && pptxPreviewAvailable();
@@ -280,7 +286,9 @@ export async function officeMcpTools(office, kind) {
       inputSchema: { type: 'object', properties: ids } },
     { name: 'read', annotations: READ_HINT,
       description: `문서를 읽는다 — GenOffice 읽기 도구를 그대로 부른다(결과도 그대로). view: ${spec.viewHelp} · ${Object.values(COMMON_VIEWS).join(' · ')}. 나머지 인자는 ${spec.read} 와 같다. 필요한 범위만 읽는다. attachment=첨부 id 를 주면 이 문서 대신 그 첨부 파일(DOCX·PPTX·XLSX·PDF)을 그 종류의 보기로 읽는다 — 예: PPTX 첨부의 마스터·레이아웃 view='layouts', 요소·자리·글꼴·색 view='slides'|'full', PDF 첨부 view='pages'.${agency ? " PPT 기관 서식 skill 묶음(.skill) 첨부는 그 안의 예시 PPTX(resource — 빼면 pptx/example-1.pptx)를 같은 보기로 읽는다." : ''}${preview ? PREVIEW_HELP : ''}`,
-      inputSchema: { type: 'object', properties: { doc_id: ids.doc_id, view: { type: 'string', enum: [...new Set([...views, ...Object.values(ATTACHMENT_VIEWS).flatMap((x) => Object.keys(x.views))])], description: `기본 ${spec.defaultView}(attachment 를 주면 그 첨부 종류의 기본 보기)` }, id: { type: 'string', description: 'pictures의 그림 id · charts의 차트 part · guide의 op 이름 · attachment의 첨부 id · chat·proposals의 요청 번호' }, attachment: { type: 'string', description: '이 첨부 파일을 문서로 읽는다(첨부 id — DOCX·PPTX·XLSX·PDF)' }, from: { type: 'integer', description: 'attachment의 글자 위치 또는 charts의 계열 내 자료 위치(next_from)' }, max_rows: { type: 'integer', description: 'charts의 계열별 자료 수(기본 100, 최대 1000)' }, cursor: { type: 'string', description: 'chat 이어 읽기' }, ...strip(readDef?.inputSchema?.properties), ...(kind === 'xlsx' ? TRACE_PROPS : {}), ...(preview ? PREVIEW_PROPS : {}) }, required: ['doc_id'] } },
+      inputSchema: { type: 'object', properties: { doc_id: ids.doc_id, view: { type: 'string', enum: [...new Set([...views, ...Object.values(ATTACHMENT_VIEWS).flatMap((x) => Object.keys(x.views))])], description: `기본 ${spec.defaultView}(attachment 를 주면 그 첨부 종류의 기본 보기)` }, id: { type: 'string', description: `pictures의 그림 id · charts의 차트 part · guide의 op 이름 · attachment의 첨부 id · chat·proposals의 요청 번호${agency ? ` · frame 의 영역 번호 · dry_run_id('dr…' — 그 dry_run 을 반영한 사본을 읽는다)${skillEval ? ' · skill_eval 의 skill id(없으면 이 문서에 지정된 skill)' : ''}` : ''}` }, attachment: { type: 'string', description: '이 첨부 파일을 문서로 읽는다(첨부 id — DOCX·PPTX·XLSX·PDF)' },
+        // [hwpx-cowork] 2026-12-21 E2 스키마 일치 — 처리기가 받는 resource(skill 묶음 첨부 안 예시 파일)를 꼴에도
+        ...(agency ? { resource: { type: 'string', description: `attachment 가 ${KIND_WORD[kind]} 기관 서식 skill 묶음(.skill)일 때 읽을 예시 파일(${kind === 'pptx' ? "'pptx/example-1.pptx'" : "'docx/example-1.docx'"} — 빼면 첫 예시)` } } : {}), from: { type: 'integer', description: 'attachment의 글자 위치 또는 charts의 계열 내 자료 위치(next_from)' }, max_rows: { type: 'integer', description: 'charts의 계열별 자료 수(기본 100, 최대 1000)' }, cursor: { type: 'string', description: 'chat 이어 읽기' }, ...strip(readDef?.inputSchema?.properties), ...(kind === 'xlsx' ? TRACE_PROPS : {}), ...(preview ? PREVIEW_PROPS : {}) }, required: ['doc_id'] } },
     { name: 'ask', annotations: FLOW_HINT, description: ASK_DESCRIPTION,
       inputSchema: { type: 'object', properties: { ...ids, question: { type: 'string', maxLength: 500 },
         options: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', maxLength: 160 } } }, required: ['doc_id', 'request_id', 'expected_attempt', 'question', 'options'] } },
@@ -313,7 +321,7 @@ export async function officeMcpTools(office, kind) {
   ];
   if (kind === 'docx') defs.find(t => t.name === 'edit').description += `\n${DOCX_EDIT_GUIDE}`;
   if (agency) {
-    defs.find(t => t.name === 'read').description += ` agency는 지정하거나 첨부한 ${KIND_WORD[kind]} 기관 서식의 예시와 매크로를 보여 준다.`;
+    defs.find(t => t.name === 'read').description += ` agency는 지정하거나 첨부한 ${KIND_WORD[kind]} 기관 서식의 예시와 매크로를 보여 준다.${skillEval ? ` skill_eval은 ${KIND_WORD[kind]} 기관 서식 skill 의 서식 평가(예시 답변을 AI 없이 되살린 문서 ↔ 예시, 영역별 차이 — 판단 자료)와 사용자 평가 — id=skill id(없으면 이 문서에 지정된 skill).` : ''}`;
     defs.find(t => t.name === 'edit').description += `\n${KIND_WORD[kind]} 기관 서식: skill_save · skill_update · agency_macro · applyTemplate${kind === 'docx' ? ' · insert_document' : ''}. 사용법은 read(view="guide", id="skill").`;
   }
   defsCache.set(cacheKey, defs);
@@ -405,6 +413,8 @@ export async function officeBrief(office, { user, agent = null, kind, doc, rid }
       ? "PPTX 첨부의 테마·슬라이드 마스터·레이아웃을 이 덱에 들이려면 op applyTemplate(read(view='guide', id='applyTemplate'))." : '',
     kind === 'docx' && mode !== 'ask' && [...(b0.attachments || []), ...(b0.doc_attachments || [])].some((x) => /\.docx$/i.test(x.name || '')) && agencySkillOn()
       ? "DOCX 첨부의 스타일·용지·머리말을 이 문서에 들이려면 op applyTemplate {attachment}, 첨부의 블록 범위를 넣으려면 insert_document {attachment, from, to, after}(read(view='guide', id='skill:write'))." : '',
+    // [hwpx-cowork] 2026-12-22 요청자가 고른 자료(고른 때만) · 기관 서식 문서는 비우는 자리의 꼴 한 줄 — server/mcp2/service.js agentBrief 와 같게
+    ['ask', 'review'].includes(mode) || b0.instruction_hidden ? '' : factsLine(office.requestFacts?.(doc, rid)) || (frameBrief ? BLANK_PLACE_LINE : ''),
     sources.length ? formatSourcesTodo(sources, { kind }) : '',
     chosen.length ? pptxChosenTodo(chosen, format, kind) : '',
     skillRefs ? pptxSkillRefsTodo(skillRefs, kind) : '',
@@ -641,6 +651,14 @@ async function callTool(ctx, name, args = {}) {
       return g;
     }
     if (view === 'attachments') return text(d.attachments || []);
+    // [hwpx-cowork] 2026-12-21 E2 기관 서식 평가(HWPX read(view='skill_eval') 와 같은 결과·같은 글 — server/agency-eval-service.js viewText). 평가를 돌리는 op 는 없다(사람이 화면에서)
+    if (agencyKind(kind) && view === 'skill_eval' && office.service?.agencyEval?.available) {
+      let sid = a.id != null && String(a.id).trim() ? String(a.id).trim() : null;
+      if (!sid) { try { sid = office.chat?.docAgencySkill?.(doc, user)?.skill?.id || null; } catch { sid = null; } }
+      if (!sid) return fault('BAD_ARGS', "이 문서에 지정된 기관 서식 skill 이 없다 — read(view='skill_eval', id='<skill id k…>') 로 skill 을 준다(skill id 는 skill_save 영수증·read(view='agency'))");
+      try { return text(office.service.agencyEval.viewText(user, sid, { maxChars: 12000 })); }
+      catch (e) { return fault(e.code || 'EVAL', e.message); }
+    }
     // [hwpx-cowork 2026-12-16] PPT 쪽 그림 미리보기 — 문서·dry_run 사본(id=dry_run_id)·첨부(attachment — PPTX·skill 묶음 예시). 실제 평가에서 쓰는 AI 가 그림 보기를 찾았다(render·slide·preview)
     if (kind === 'pptx' && view === 'preview') {
       if (!pptxPreviewAvailable()) return fault('PREVIEW_UNAVAILABLE', "이 서버에는 PPT 쪽 그림 묶음이 없습니다 — 글·위치는 view='slides', 넘침·겹침은 view='audit' 로 본다");
@@ -1018,6 +1036,7 @@ export function createOfficeMcpEndpoints({ office, config, oauth = null, version
 
   return {
     handle,
+    sessionCount: () => sessions.size,   // [hwpx-cowork] 2026-12-21 관리자 [상태](server/health.js) — 열린 office MCP 세션 수
     async close() { clearInterval(timer); const all = [...sessions.keys()]; for (const id of all) close(id); },
   };
 }

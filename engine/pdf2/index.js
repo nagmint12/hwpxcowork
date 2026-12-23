@@ -609,7 +609,7 @@ function flow(ctx, region, blocks, { firstExtra = '', pageBreak = 0, docPct = 16
     const headChar = p.head && (headSym ? symbolPua(p.head.char) : p.head.char);
     const hc = headChar ? headChar.codePointAt(0) : 0;
     // 2026-12-18 시험 문서 27쪽 '·'(U+00B7, 맑은 고딕): 한/글은 0.5em 으로 잡는다(widthAdjust −336 이 글 시작을 글머리 + 264 로 — 다시 인쇄로 확인) — Latin-1 까지 반각
-    const halfHead = !!headChar && hc < 0x100;   // 기호 글꼴 글머리는 symbolPua 로 사용자 영역 U+F0xx — 1em(시험 문서 51쪽 'Ÿ' 실측, 원본 U+F0A7 와 같은 꼴)
+    const halfHead = !!headChar && hc < 0x100;   // 기호 글꼴 글머리는 symbolPua 로 사용자 영역 U+F0xx — 1em(대학 예시 51쪽 'Ÿ' 실측, 원본 U+F0A7 와 같은 꼴)
     // 글머리 글자도 원본처럼 문단 글꼴(첫 보통 글자의 글꼴)로 — Wingdings 글머리를 한/글이 스스로 대신 그린다
     const plainRun = headSym && SELF_FALLBACK_FACE.test(resolveFont(p.head.run.font, ctx.fonts.get(p.head.run.font) || {}).face)
       && p.lines.flatMap(l => l.segs.flatMap(s => s.runs)).find(r => !TYPE3(r.font) && !SYMBOL_FACE.test(resolveFont(r.font, ctx.fonts.get(r.font) || {}).face));

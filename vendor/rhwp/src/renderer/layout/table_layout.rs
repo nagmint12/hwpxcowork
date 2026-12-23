@@ -2134,7 +2134,7 @@ struct NestedRowFragment {
 /// 잃어버렸다. 특히 42065의 1×1 중첩 셀은 저장된 vpos가 쪽마다 0으로
 /// 리셋되므로, 그 경계까지 함께 투영해야 첫 조각과 continuation이 같은 원장을 쓴다.
 #[derive(Debug, Clone, Copy)]
-struct NestedFlowFragment {
+pub(super) struct NestedFlowFragment {
     height: f64,
     hard_break_before: bool,
     stored_frame_break_before: bool,
@@ -2245,6 +2245,19 @@ struct NestedTableUnitCut {
     start_cut: RowCut,
     end_cut: RowCut,
     terminal: bool,
+}
+
+/// [hwpx-cowork] 2026-12-22 `nested_cut_height` 기억의 열쇠: 표·스타일 주소, 본문 높이, 선언 높이 신뢰, 컷 전체, 쓰임.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NestedCutHeightKey {
+    table: usize,
+    styles: usize,
+    body_height: u64,
+    declared_trust: bool,
+    rows: (usize, usize),
+    cuts: (RowCut, RowCut),
+    block: (bool, bool),
+    purpose: row_physical_band::CutHeight,
 }
 
 #[derive(Debug, Clone)]
@@ -2625,6 +2638,33 @@ fn stored_plain_text_paragraph_frame_reset(
                             after.vertical_pos
                                 == crate::renderer::px_to_hwpunit(style.spacing_before, dpi)
                         })
+            })
+}
+
+// [hwpx-cowork] 2026-12-22 rhwp 0.9.3 385e049106에서 옮김.
+/// 바뀌지 않은 글 문단 안에서 `li` 번째 저장 줄이 원점 0으로 되감긴다.
+fn stored_plain_text_line_frame_reset(
+    para: &crate::model::paragraph::Paragraph,
+    li: usize,
+) -> bool {
+    let stored = |line: &crate::model::paragraph::LineSeg| {
+        line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+            && line.line_height > 0
+    };
+    para.controls.is_empty()
+        && !para.stored_text_partition_is_dirty()
+        && !para.cell_format_vpos_dirty
+        && li > 0
+        && para
+            .line_segs
+            .get(li - 1)
+            .zip(para.line_segs.get(li))
+            .is_some_and(|(before, after)| {
+                stored(before)
+                    && stored(after)
+                    && after.text_start > before.text_start
+                    && before.vertical_pos > 0
+                    && after.vertical_pos == 0
             })
 }
 
@@ -3568,8 +3608,12 @@ impl LayoutEngine {
     ///
     /// `TopAndBottom` 은 여기서 제외한 채로 둔다. 그 개체는 줄을 실제로 밀어 한컴이
     /// 저장 vpos 에 흡수하므로(#1486 악보 셀), 여기서 다시 세면 이중 계상이 된다.
+    ///
+    /// [hwpx-cowork] 2026-12-22 ups093b: 세로 기준이 쪽·종이인 개체는 칸이 아니라 쪽 좌표에 놓이므로(`nested_float_escapes_to_page`)
+    /// 칸 높이에 세지 않는다 — 한/글 2022 개체 기록 pk40991 paper_front·paper_square(칸 1765 안 종이 기준 사각형 12000): 바깥 표 65745
+    /// = 선언 그대로, 한 쪽. 종전에는 그 칸이 12285 로 커져 마지막 행이 다음 쪽으로 넘어갔다.
     fn cell_wrap_object_visual_bottom(&self, common: &CommonObjAttr) -> f64 {
-        if common.treat_as_char {
+        if common.treat_as_char || crate::renderer::float_placement::nested_float_escapes_to_page(common) {
             return 0.0;
         }
         if !matches!(
@@ -5243,7 +5287,7 @@ impl LayoutEngine {
                     cap_x,
                     cap_w,
                     cap_y,
-                    &mut self.auto_counter.borrow_mut(),
+                    &mut crate::renderer::AutoNumberCounter::new(),
                     bin_data_content,
                     cap_cell_ctx,
                     CaptionOwner::new(
@@ -13326,6 +13370,40 @@ impl LayoutEngine {
         Some(out)
     }
 
+    /// [hwpx-cowork] 2026-12-22: 저장된 표 높이가 전체 내용보다 한 줄 넘게 작고 칸 안 저장 줄이 한 번 되감기는 한 칸 자식 표는, 한/글이 저장할 때 두
+    /// 쪽에 나뉘어 있던 것이다(저장 높이 = 나뉜 조각의 높이) — 한 쪽보다 작아도 줄 사이에서 나눈다. 한/글 2022: issue10235 문단 334 행 11(표 5766, 내용
+    /// 11366 — 다음 쪽 남은 몫 5768), issue5966 구역 1 문단 461 행 4(표 6488, 칸 16231). 종전 통째 유닛이라 다음 쪽으로 밀렸다.
+    pub(super) fn stored_child_height_is_split_fragment(
+        &self,
+        table: &crate::model::table::Table,
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let profile = self.profile.get();
+        let [cell] = table.cells.as_slice() else {
+            return false;
+        };
+        !profile.session_edited()
+            && profile.hwpx_stored_layout()
+            && !profile.hwp5_origin_hwpx()
+            && !table.common.treat_as_char
+            && matches!(table.layout_page_break(), crate::model::table::TablePageBreak::RowBreak)
+            && table.common.height > 0
+            && table.common.height <= i32::MAX as u32
+            && self
+                .cell_units(cell, table, styles)
+                .iter()
+                .filter(|unit| unit.hard_break_before)
+                .count()
+                == 1
+            && self.calc_nested_table_height(table, styles)
+                > hwpunit_to_px(
+                    table.common.height as i32
+                        + i32::from(table.outer_margin_top)
+                        + i32::from(table.outer_margin_bottom),
+                    self.dpi,
+                ) + 8.0
+    }
+
     fn nested_table_mixed_fragment_heights(
         &self,
         table: &crate::model::table::Table,
@@ -13334,6 +13412,27 @@ impl LayoutEngine {
         if table.row_count != 1 {
             return Vec::new();
         }
+        let key = (
+            table as *const crate::model::table::Table as usize,
+            styles as *const ResolvedStyleSet as usize,
+            self.current_body_area.get().3.to_bits(),
+            self.declared_trust_allowed.get(),
+        );
+        if let Some(cached) = self.nested_mixed_fragment_cache.borrow().get(&key) {
+            return cached.as_ref().clone();
+        }
+        let fragments = self.nested_table_mixed_fragment_heights_uncached(table, styles);
+        self.nested_mixed_fragment_cache
+            .borrow_mut()
+            .insert(key, std::sync::Arc::new(fragments.clone()));
+        fragments
+    }
+
+    fn nested_table_mixed_fragment_heights_uncached(
+        &self,
+        table: &crate::model::table::Table,
+        styles: &ResolvedStyleSet,
+    ) -> Vec<NestedFlowFragment> {
 
         // [#4069] 단일 셀 중첩 표는 별도 높이 추정식을 다시 만들지 않고 그 셀의
         // canonical CellUnit 원장을 재사용한다. 저장 페이지 프레임 경계를 가진
@@ -13384,7 +13483,8 @@ impl LayoutEngine {
             let direct_hwpx_single_multi_page_projection = stored_page_frame_boundaries == 1
                 && self.profile.get().hwpx_stored_layout()
                 && !self.profile.get().hwp5_origin_hwpx()
-                && nested_table_height > page_height + 0.5;
+                && (nested_table_height > page_height + 0.5
+                    || self.stored_child_height_is_split_fragment(table, styles));
             // [#4915] reset 이 전혀 없어도 물리 높이가 **두 쪽을 넘는** 1×1 표는
             // legacy 원자(2095.6px)로 두면 조각 페인트가 용지 1.9배까지 그린다
             // (18098267 p2). issue1891 의 깊은 wrapper(반증 사례)는 한 쪽 언저리라
@@ -13739,6 +13839,21 @@ impl LayoutEngine {
                     .enumerate()
                     .map(|(index, ctrl)| match ctrl {
                         Control::Table(_) if comp.frame_owns_inline_table(index) => 0.0,
+                        // [hwpx-cowork] 2026-12-22: 글자처럼 표를 제 저장 줄이 이미 품었으면(줄 높이 ≥ 표 전체 높이) 그 줄이 표의 몫이다 — 줄과 표를
+                        // 둘 다 세면 칸이 표 높이만큼 길어진다. 한/글 2022 task2097 문단 3 행 1: 안쪽 줄 15410·6242 = 표 15128 + 282·5960 + 282,
+                        // 행 44596(종전 두 표를 더 세어 다음 쪽으로 나뉘었다).
+                        Control::Table(t)
+                            if t.common.treat_as_char
+                                && !crate::renderer::para_has_no_stored_line_segs(para)
+                                && super::control_line_seg_index(para, index)
+                                    .and_then(|owner| para.line_segs.get(owner))
+                                    .is_some_and(|line| {
+                                        hwpunit_to_px(line.line_height, self.dpi) + 0.5
+                                            >= self.calc_nested_table_height(t, styles)
+                                    }) =>
+                        {
+                            0.0
+                        }
                         Control::Table(t) => self.calc_nested_table_height(t, styles),
                         Control::Picture(pic)
                             if pic.common.treat_as_char && comp.lines.is_empty() =>
@@ -14379,6 +14494,8 @@ impl LayoutEngine {
     ) {
         // 편집한 셀을 품은 중첩 표의 높이가 바뀔 수 있다. 어느 표인지 좁히지 않고 모두 버린다.
         self.nested_table_body_height_cache.borrow_mut().clear();
+        self.nested_mixed_fragment_cache.borrow_mut().clear();
+        self.nested_cut_height_cache.borrow_mut().clear();
         let edited_cell_key = edited_cell as *const crate::model::table::Cell as usize;
         let owner_table_key = owner_table as *const crate::model::table::Table as usize;
         // [hwpx-cowork] 칸 글을 고치면 그 문단의 저장 줄 상태(재조판 호스트 판정의 입력)가 바뀔 수 있다 —

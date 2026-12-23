@@ -63,7 +63,7 @@ test('엔진: 누름틀 목록 — 안내문 자리 글은 빈 값, 같은 이�
   const doc = await HwpxDoc.load(fs.readFileSync(SEED));
   const list = listFields(doc);
   assert.deepEqual(list.map((f) => [f.name, f.occurrence, f.total, f.ref, f.value, f.isGuide]), [
-    ['신청인', 0, 1, 's0/p0', '', true], ['소속', 0, 1, 's0/p1', '대학혁신센터', false], ['날짜', 0, 2, 's0/p2', '', false], ['날짜', 1, 2, 's0/p2', '', true]]);
+    ['신청인', 0, 1, 's0/p0', '', true], ['소속', 0, 1, 's0/p1', '성과관리센터', false], ['날짜', 0, 2, 's0/p2', '', false], ['날짜', 1, 2, 's0/p2', '', true]]);
   assert.equal(list[0].guide, '이름을 쓰세요');
   assert.equal(doc.memos().length, 0);
   assert.equal(pickField(doc, { name: '날짜' }).id, list[2].id, '차례 없이 고르면 첫 칸(한/글 GetFieldText("날짜") = 첫 칸 값)');
@@ -115,7 +115,7 @@ for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 M
     // 실패 항목이 든 호출: 그 항목들이 op 번호로 실패를 알리고, 한 호출은 다 저장되거나 하나도 저장되지 않는다(v3 edit)
     const mixed = await m.edit(doc.id, fillOps([
       { name: '신청인', value: '홍길동' }, { name: '소속', value: '기획처' },
-      { name: '날짜{{2}}', value: '모름' }, { name: '없는칸', value: 'x' }, { name: '소속', value: '대학혁신센터' },
+      { name: '날짜{{2}}', value: '모름' }, { name: '없는칸', value: 'x' }, { name: '소속', value: '성과관리센터' },
       { name: '날짜', occurrence: 0, value: '2026-11-12' }, { name: '날짜', occurrence: 1, value: '11월' }]));
     assert.deepEqual(mixed.saved, [], JSON.stringify(mixed));
     const err = (i) => (mixed.failed || []).filter((f) => f.op === i).map((f) => f.error).join(' | ');
@@ -130,7 +130,7 @@ for (const mode of ['realtime-tracked', 'realtime-final']) test(`임시 서버 M
     const made = await proposalsOf(api, doc.id, receiptPids(rc));
     assert.equal(made.length, 4);
     assert.ok(made.every((p) => p.type === 'replace' && p.field?.name), '바꿈 제안(field 표시) — 카드는 예전 바꿈 제안 꼴');
-    assert.deepEqual(made.map((p) => [p.ref, p.find, p.replace]), [['s0/p0', '이름을 쓰세요', '홍길동'], ['s0/p1', '대학혁신센터', '기획처'], ['s0/p2', '', '2026-11-12'], ['s0/p2', '날짜', '11월']]);
+    assert.deepEqual(made.map((p) => [p.ref, p.find, p.replace]), [['s0/p0', '이름을 쓰세요', '홍길동'], ['s0/p1', '성과관리센터', '기획처'], ['s0/p2', '', '2026-11-12'], ['s0/p2', '날짜', '11월']]);
     for (const p of made) { const r = await api.res(`${route}/proposals/${p.pid}/apply`, { method: 'POST' }); assert.ok(r.ok, JSON.stringify(r.data)); }
     const changes = await api(`${route}/changes`);
     if (mode === 'realtime-tracked') assert.ok(changes.length >= 4, `변경 추적으로 반영(${changes.length})`);
@@ -163,7 +163,7 @@ for (const track of ['final', 'tracked']) test(`검토 회귀(${track}): 그새 
     // P1 — 사람의 바꿈은 웹 REST 제안으로(예전 시험의 propose_changes 자리)
     const d1 = await open(); const r1 = `/api/docs/${d1.id}`;
     const fillP = await fill(d1.id, [{ name: '소속', value: 'proposal' }]);
-    const human = await api(`${r1}/proposals`, { method: 'POST', body: { ref: 's0/p1', find: '대학혁신센터', replace: 'person' } });
+    const human = await api(`${r1}/proposals`, { method: 'POST', body: { ref: 's0/p1', find: '성과관리센터', replace: 'person' } });
     assert.ok((await api.res(`${r1}/proposals/${human.pid}/apply`, { method: 'POST' })).ok);
     const stale = await api.res(`${r1}/proposals/${fillP.pid}/apply`, { method: 'POST' });
     assert.equal(stale.status, 409, JSON.stringify(stale.data));
@@ -176,8 +176,8 @@ for (const track of ['final', 'tracked']) test(`검토 회귀(${track}): 그새 
     assert.equal((await field(d2.id, '소속')).value, '');
     const u = await api.res(`${r2}/proposals/${clear.pid}/undo`, { method: 'POST' });
     assert.ok(u.ok, JSON.stringify(u.data));
-    assert.equal((await field(d2.id, '소속')).value, '대학혁신센터', '원래 값이 칸 안으로 돌아온다');
-    assert.equal((await api(`${r2}/paragraphs`)).find((p) => p.ref === 's0/p1').text, '가나다라마바사1 소속:대학혁신센터');
+    assert.equal((await field(d2.id, '소속')).value, '성과관리센터', '원래 값이 칸 안으로 돌아온다');
+    assert.equal((await api(`${r2}/paragraphs`)).find((p) => p.ref === 's0/p1').text, '가나다라마바사1 소속:성과관리센터');
   } finally {
     await m?.close();
     await srv.stop();

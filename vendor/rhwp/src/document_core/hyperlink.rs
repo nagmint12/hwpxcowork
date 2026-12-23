@@ -606,7 +606,7 @@ impl DocumentCore {
             self.mark_cell_control_dirty(section, para, path[0].0);
         }
         self.document.sections[section].raw_stream = None;
-        self.mark_section_dirty(section);
+        self.mark_section_dirty_from(section, para);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::HyperlinkChanged {

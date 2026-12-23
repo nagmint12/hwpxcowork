@@ -116,7 +116,7 @@ export const fillOpsMethods = {
           const given = x.input;
           for (const input of (given?.fieldFill ? expandFieldFill(src, given) : [given])) create(x.index, input);
         }
-      } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops } });
+      } else if (step.kind === 'structure') create(step.indexes[0], { type: 'page_layout', pageLayout: { ops: step.ops, ...(step.follow ? { follow: true } : {}) } });
       // 부호를 든 insert(insert_coded)는 edit 처럼 op 하나 = 쪽 구성 제안 하나(skeleton 은 FILL_OP_OFF 로 이미 걸렀다)
       else if (step.kind === 'solo_layout') create(step.index, { type: 'page_layout', pageLayout: { ops: step.ops } });
       else if (step.kind === 'alternatives') {

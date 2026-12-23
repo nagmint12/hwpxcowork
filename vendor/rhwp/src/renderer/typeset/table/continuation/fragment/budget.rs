@@ -1823,7 +1823,10 @@ impl TypesetEngine {
             let reserve = (hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi)
                 - fragment_outer_bottom_overhead)
                 .max(0.0)
-                + crate::renderer::float_placement::synthetic_rowbreak_row_guard_px(self.dpi);
+                // [hwpx-cowork] 2026-12-22 ups093: `noAdjust` 표는 칸 나눔(TABLE)에서도 100HU 여유가 없다(나눔(CELL)과 같은 하단 여유).
+                // 한/글 2022 줄 기록: noAdjust TABLE 표의 비끝 조각이 본문 끝 63·70HU 앞까지 행을 담는다(2025 편람 구역 4 문단 60,
+                // 40행). noAdjust 아닌 TABLE 표 252조각은 100HU 이하로 남긴 예가 하나(25HU)뿐이다.
+                + crate::renderer::float_placement::rowbreak_content_guard_px(table, self.dpi);
             (avail_for_rows - reserve).max(0.0)
         } else {
             avail_for_rows

@@ -115,7 +115,7 @@ pub(in crate::renderer::typeset) fn prepare_forced_page_boundary(
         .or_else(|| {
             // [hwpx-cowork] Reserve generated note prefixes before admitting later body lines.
             crate::renderer::typeset::notes::footnotes::boundary::first_footnote_reserve_break_line(
-                st, para, fmt, available, dpi,
+                st, para_idx, para, fmt, available, dpi,
             )
         })
         .or_else(|| {

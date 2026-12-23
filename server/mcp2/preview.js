@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { woff2ToSfnt, renameFamily } from '../woff2.js';
 import { paintFacts, prepareSvgForResvg } from './preview-paint.js';
+import { agencySkillOn } from '../agency-flag.js';
 
 const WORKER_KIND = 'hwpx-page-preview';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -48,7 +49,7 @@ export const PREVIEW_GUIDE = [
   "· 쪽 고르기 id: '3' · '9-12'(9~12쪽, '9~12'·'9..12' 도) · '1,3,5-7' · '20-'(20쪽부터 끝까지) · 'all' · 'flagged'(read(view='pages') 의 ⚠ 쪽) · 'changed'(이 연결에서 앞서 본 그림과 다른 쪽). " +
     "또는 at='s0/p12'(그 문단이 시작하는 쪽 — 표 열쇠·칸 주소·'s0/p3/n2' 도) · at=[주소, …] · at='s0/p3..s0/p40'(두 문단 사이 쪽). 둘 다 없으면 모든 쪽.",
   "· 한 호출 크기: 쪽 수 제한은 없다 — 그림 어림 6만 토큰·PNG 8MB·90초 안에서 앞쪽부터 담고, 넘치면 응답 끝 '남은 쪽' 줄의 호출로 나머지를 받는다.",
-  "· read(view='pages') = 그림 없는 쪽 사실표(쪽마다 채움·첫·끝 문단·표 수, ⚠ 본문 폭 넘침·짧은 마지막 줄·쪽 맨 아래 홀로 남은 제목·아래가 빈 쪽, 차례 쪽 번호 대조). id·at·dry_run_id·status 는 preview 와 같다.",
+  "· read(view='pages') = 그림 없는 쪽 사실표(쪽마다 채움·첫·끝 문단·표 수, ⚠ 본문 폭 넘침·짧은 마지막 줄·쪽 맨 아래 홀로 남은 제목·아래가 빈 쪽). id·at·dry_run_id·status 는 preview 와 같다.",
   "· 기본: 고친 뒤 pages 로 볼 쪽을 고르고 → 그 쪽을 모아 보기로 → 글자까지 볼 쪽만 자세히 보기. 다시 볼 때는 id='changed'.",
   "· status='pending' = 이 문서의 대기 제안(비교안 제외)을 사본에 반영해 본 모습(문서는 바뀌지 않는다). 없으면 지금 반영된 문서 그대로. 실시간 문서는 AI 제안이 바로 반영되므로 보통 그대로 보면 된다. pending 의 at 은 지금 문서의 주소로 찾는다(넣기·지우기가 앞에 있으면 쪽이 어긋날 수 있다).",
   "· dry_run_id='dr…' = 앞선 dry_run 결과를 저장 전에 사본에 반영해 본 모습(그대로 저장하거나 patch 로 고치기 전에 쪽 모습·그림·표 배치를 본다). dry_run_id 를 주면 status 는 생략한다.",
@@ -283,6 +284,10 @@ export async function positionsOf(doc, at) {
  * id → null(없음) | { all } | { changed } | { flagged } | { pages:[1부터], from(끝까지 열린 범위의 시작) } | { error }
  * '3' · '9-12' · '9~12' · '9..12' · '1,3,5-7' · '20-' · 'all' · 'flagged' · 'changed'
  */
+// [hwpx-cowork] 2026-12-23 첨부 번호를 준 것 — 첨부의 쪽 그림은 없는 기능인데 쪽 번호 쓰는 법만 알려 다시 헤맸다(12-22 재시험 여섯 건 중 셋 · 12-23 학습)
+const ATT_PAGE = (aid) => `${aid} 는 첨부 번호입니다 — 쪽 그림은 이 문서의 쪽만 그립니다. 한글 첨부의 그림 목록은 read(view='images', id='${aid}'), 글·표는 read(view='text', id='${aid}'). `
+  + `${agencySkillOn() ? `기관 서식 묶음(.skill)의 예시 글은 read(view='text', id='${aid}', resource='agency/example.hwpx'), 영역별 예시 답변은 read(view='frame', id='${aid}'). ` : ''}이 문서의 쪽은 id='3'·'9-12'·'all'`;
+const badPart = (part) => `쪽 「${part}」을 읽지 못했습니다 — '3'·'9-12'·'1,3,5-7'·'20-'·'all'·'flagged'·'changed'`;
 export function parsePageSpec(spec) {
   const s = String(spec ?? '').trim();
   if (!s) return null;
@@ -299,7 +304,8 @@ export function parsePageSpec(spec) {
       if (b - a > 100000) return { error: `쪽 범위 「${part}」가 너무 넓습니다` };
       for (let k = a; k <= b; k++) pages.add(k);
     } else if ((m = /^(\d+)\s*(?:-|~|\.\.|부터)$/.exec(part))) from = from == null ? Number(m[1]) : Math.min(from, Number(m[1]));
-    else return { error: `쪽 「${part}」을 읽지 못했습니다 — '3'·'9-12'·'1,3,5-7'·'20-'·'all'·'flagged'·'changed'` };
+    else if (/^a\d+(?::.*)?$/i.test(part)) return { error: badPart(part), aid: part.split(':')[0].toLowerCase() };   // PPT 장 그림도 이 함수를 쓴다(첨부는 attachment= 로 그린다) — 첨부 안내는 HWPX 의 두 보기만
+    else return { error: badPart(part) };
   }
   if ([...pages].some((n) => n < 1) || from === 0) return { error: '쪽 번호는 1부터입니다' };
   return { pages: [...pages].sort((a, b) => a - b), from };
@@ -456,7 +462,7 @@ const ENGINE_NOTE = '편집기 엔진으로 그린 모습이다(글자 자리·�
 export async function readPreview(service, id, { at = null, item = null, status = null, detail = null, dryRunId = null, user = null, session = null } = {}) {
   const { ServiceError } = await import('../service.js');
   const spec = parsePageSpec(item);
-  if (spec?.error) throw new ServiceError('BAD_ARGS', `view='preview' 의 id: ${spec.error}`);
+  if (spec?.error) throw new ServiceError('BAD_ARGS', `view='preview' 의 id: ${spec.aid ? ATT_PAGE(spec.aid) : spec.error}`);
   if (spec && at != null && at !== '') throw new ServiceError('BAD_ARGS', "view='preview' 는 id(쪽)와 at(문단) 가운데 하나만 줍니다");
   const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'preview' });
   const mode = detail === true ? 'color' : 'sheet';
@@ -546,7 +552,7 @@ export async function readPreview(service, id, { at = null, item = null, status 
 export async function readPageFacts(service, id, { at = null, item = null, status = null, dryRunId = null, user = null } = {}) {
   const { ServiceError } = await import('../service.js');
   const spec = parsePageSpec(item);
-  if (spec?.error) throw new ServiceError('BAD_ARGS', `view='pages' 의 id: ${spec.error}`);
+  if (spec?.error) throw new ServiceError('BAD_ARGS', `view='pages' 의 id: ${spec.aid ? ATT_PAGE(spec.aid) : spec.error}`);
   if (spec?.changed) throw new ServiceError('BAD_ARGS', "view='pages' 의 id 는 쪽 범위·'all'·'flagged' 다('changed' 는 view='preview' 에서)");
   if (spec && at != null && at !== '') throw new ServiceError('BAD_ARGS', "view='pages' 는 id(쪽)와 at(문단) 가운데 하나만 줍니다");
   const src = await pageSource(service, id, { at, status, dryRunId, user, view: 'pages' });

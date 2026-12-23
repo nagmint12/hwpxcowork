@@ -23,6 +23,7 @@ use crate::storage::Storage;
 ///
 /// adjustVertPosOfLine). `grid` 는 이 줄에 실제로 걸리는 격자(HU, 0 = 없음).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct LineGridRule {
     pub(crate) grid: i32,
     pub(crate) base_on_grid: bool,
@@ -33,6 +34,7 @@ pub(crate) struct LineGridRule {
 /// [hwpx-cowork] 2026-11-26 R6C: 줄 간격·격자 계산에 쓰는 줄 하나 — 줄 높이 H, 줄 간격 S(원래 줄 간격),
 ///
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct LineGridLine {
     pub(crate) height: i32,
     pub(crate) spacing: i32,

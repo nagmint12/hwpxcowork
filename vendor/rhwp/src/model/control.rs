@@ -202,6 +202,7 @@ pub struct NewNumber {
 
 /// 쪽 번호 위치 ('pgnp' 컨트롤, HWP 스펙 표 149)
 #[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PageNumberPos {
     /// 번호 형식 (표 150 bit 0~7, 표 134 참조)
     pub format: u8,
@@ -387,6 +388,7 @@ impl CharOverlap {
 
 /// 감추기 ('pghd' 컨트롤)
 #[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PageHide {
     /// 머리말 감추기
     pub hide_header: bool,

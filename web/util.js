@@ -85,6 +85,10 @@ export function notifyAuthExpired(message = '로그인 시간이 만료되어 �
   if (authExpiredHandler) authExpiredHandler(message);
 }
 
+/**
+ * 공용·함께 쓰기 서버에서 원래 접속 토큰으로 만료 시각이 고정된 브라우저 세션 토큰을 발급받는다.
+ * 혼자 쓰기·옛 서버(browserSession 기능 꺼짐)에서는 원래 토큰을 그대로 돌려준다.
+ */
 export async function exchangeBrowserSession(rawToken, config = state.config) {
   const clean = String(rawToken || '').trim();
   if (!clean) throw Object.assign(new Error('토큰이 올바르지 않습니다'), { code: 'unauthorized', status: 401 });
@@ -114,6 +118,27 @@ export async function api(path, { method = 'GET', body, raw, headers = {}, signa
     throw Object.assign(new Error((data && data.message) || `${r.status}`), { code: data && data.error, status: r.status, data });
   }
   return data;
+}
+
+/**
+ * [hwpx-cowork] 2026-12-22 파일 올리기(진행 알림) — onStep(글)으로 '올리는 중 45%' → 다 보낸 뒤 '여는 중'(서버의 작업자가 검사·저장). 응답·오류 꼴은 api() 와 같다.
+ * fetch 는 보낸 양을 알려 주지 않아 XMLHttpRequest 를 쓴다. file = File·Blob(통째로 메모리에 읽지 않는다)
+ */
+export function uploadFile(path, file, { headers = {}, onStep = () => {}, label = '올리는 중' } = {}) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(); x.open('POST', path); x.responseType = 'text';
+    for (const [k, v] of Object.entries({ Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/octet-stream', ...(PAGES_HOST ? { [PAGES_HOST_HEADER]: 'github-pages' } : {}), ...headers })) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => { if (e.lengthComputable && e.loaded < e.total) onStep(`${label} ${Math.floor((e.loaded / e.total) * 100)}%`); };
+    x.upload.onload = () => onStep('여는 중');
+    x.onerror = () => reject(new Error('서버에 연결하지 못했습니다. 연결을 확인하고 다시 올리세요.'));
+    x.onload = () => {
+      let data = null; try { data = JSON.parse(x.responseText); } catch { /* 글이 아닌 답 */ }
+      if (x.status >= 200 && x.status < 300) return resolve(data);
+      if (x.status === 401 && state.me && (data?.error === 'SESSION_EXPIRED' || isSessionToken(state.token))) notifyAuthExpired(data?.message || '로그인 시간이 만료되어 로그아웃되었습니다. 다시 로그인해 주세요.');
+      return reject(Object.assign(new Error(data?.message || `${x.status}`), { code: data?.error, status: x.status, data }));
+    };
+    x.send(file);
+  });
 }
 
 // ── 알림(토스트) ──
@@ -152,7 +177,7 @@ export const presets = () => (state.config?.presets?.length ? state.config.prese
 export const kindLabel = (id) => kinds().find((k) => k.id === id)?.label || id || '요청';
 export const presetLabel = (id) => presets().find((k) => k.id === id)?.label || id || '';
 // 요청 상태 칩은 ui.js requestBadge(대기열·전달됨·처리 중·확인 필요·완료·실패·취소됨 — docs/UI_TERMS.md §1-3). 이 표는 제안 상태와 그 밖의 대비용
-export const STATUS_LABEL = { pending: '대기', working: '처리 중', done: '완료', failed: '실패', cancelled: '취소됨', applied: '적용됨', rejected: '거절됨', undone: '복구됨', superseded: '다른 안 적용', withdrawn: '거둠' };   // withdrawn: 에이전트가 거둔 제안(2026-11-17 MCP_REDESIGN §10.4 나-4 — 서버 목록에는 기본으로 오지 않는다)
+export const STATUS_LABEL = { awaiting_answer: '사용자 답변 대기', pending: '대기', working: '처리 중', done: '완료', failed: '실패', cancelled: '취소됨', applied: '적용됨', rejected: '거절됨', undone: '복구됨', superseded: '다른 안 적용', withdrawn: '거둠' };   // withdrawn: 에이전트가 거둔 제안(2026-11-17 MCP_REDESIGN §10.4 나-4 — 서버 목록에는 기본으로 오지 않는다)
 
 // ───────── 연결된 작업 환경 이름(보낼 곳·보내기 단추·경로 칩·연결 알약·자동 처리 상태 줄) ─────────
 // 참여자에게는 '내 에이전트'·'서버 AI' 대신 실제로 일을 맡는 환경 이름(API·Codex·ChatGPT·Claude Code …)을 보인다.

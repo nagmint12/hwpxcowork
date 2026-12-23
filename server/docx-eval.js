@@ -16,13 +16,15 @@ import { fileURLToPath } from 'node:url';
 import { readDocxSkill } from './docx-skill-format.js';
 import { agencySkillOn, setAgencySkill } from './agency-flag.js';
 import { removeTree } from './fs-safe.js';
-import { docxExampleBlocks, docxFrame } from '../integrations/genoffice/docx-agency.mjs';
+import { docxExampleBlocks, docxFrame, domBlocks, ensureTrailingParagraph, openDocx } from '../integrations/genoffice/docx-agency.mjs';
+import { domOf, kids, kid, wa, W_NS } from '../integrations/genoffice/docx-package.mjs';   // [hwpx-cowork] 2026-12-21 E2 병합 칸·직접 서식·그림 읽기
 import { OfficeStore } from '../integrations/genoffice/office-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const DOCX_EVAL_VERSION = 1;
+export const DOCX_EVAL_VERSION = 2;   // [hwpx-cowork] 2026-12-21 E2 2 = 병합 칸(table)·직접 서식(shape)·그림(object) 갈래를 더함
 /** Word 평가의 차이 갈래(웹 agency-eval-model.js KIND_LABEL · 서비스 EVAL_KINDS 와 같은 이름) */
-export const DOCX_EVAL_KINDS = Object.freeze(['text', 'style', 'table', 'section']);
+// [hwpx-cowork] 2026-12-21 E2 shape(문단·글자 직접 서식 — HWPX shape 갈래) · object(그림·도형·차트 — HWPX object 갈래)를 더함(서비스 EVAL_KINDS·웹 KIND_LABEL 에 이미 있는 이름)
+export const DOCX_EVAL_KINDS = Object.freeze(['text', 'style', 'shape', 'table', 'object', 'section']);
 const DIFF_MAX = 30;            // 영역 하나·종류 하나에 싣는 차이 수(넘으면 truncated)
 const LCS_CELLS = 20_000_000;   // 블록 맞춤 DP 칸 수 상한(넘으면 앞뒤 같은 부분 + 차례대로)
 const SKILL_AID = 'a1';
@@ -98,6 +100,96 @@ export async function replayDocxSkill(bytes, { root = path.resolve(here, '..'), 
   }
 }
 
+// ───────── 병합 칸·직접 서식·그림 읽기 ([hwpx-cowork] 2026-12-21 E2 — 블록 보기(docxExampleBlocks)에 없는 것. 같은 블록 번호(b<n>)로 맞춘다) ─────────
+const PPR_SKIP = new Set(['pStyle', 'numPr', 'sectPr', 'rPr', 'pPrChange', 'suppressLineNumbers', 'rsid']);
+const RPR_KEEP = { b: '굵게', bCs: null, i: '기울임', iCs: null, u: '밑줄', strike: '취소선', dstrike: '이중 취소선', color: '색', sz: '크기', szCs: null, rFonts: '글꼴', highlight: '형광펜', shd: '음영', vertAlign: '첨자', caps: '대문자', smallCaps: '작은 대문자', spacing: '자간', w: '장평', kern: null, lang: null, noProof: null };   // rStyle(글자 스타일)은 style 갈래 — 들이며 id 가 바뀔 수 있어 열쇠에 넣지 않는다
+const PPR_WORD = { jc: '정렬', ind: '들여쓰기', spacing: '간격', keepNext: '다음 문단과 함께', keepLines: '줄 나눔 막기', widowControl: '외톨이 줄', shd: '음영', pBdr: '테두리', tabs: '탭', contextualSpacing: '같은 스타일 간격 없음', outlineLvl: '개요 수준' };
+const onOff = (el) => { const v = wa(el, 'val'); return !(v === '0' || v === 'false' || v === 'off' || v === 'none'); };
+const attrsOf = (el) => Array.from(el?.attributes || []).filter((a) => !/^rsid/.test(a.localName) && a.prefix !== 'xmlns' && a.name !== 'xmlns').map((a) => `${a.localName}=${a.value}`).sort().join(',');
+/** 글자 직접 서식 한 run → 견줄 열쇠 · 사람이 읽는 글 */
+function runLook(r) {
+  const pr = kid(r, 'rPr'); const keys = []; const words = [];
+  for (const c of kids(pr)) {
+    if (!Object.hasOwn(RPR_KEEP, c.localName)) continue;
+    keys.push(`${c.localName}(${attrsOf(c)})`);
+    const w = RPR_KEEP[c.localName]; if (!w) continue;
+    if (['b', 'i', 'strike', 'dstrike', 'caps', 'smallCaps'].includes(c.localName)) { if (onOff(c)) words.push(w); else words.push(`${w} 끔`); }
+    else if (c.localName === 'u') words.push(wa(c, 'val') === 'none' ? '밑줄 끔' : w);
+    else if (c.localName === 'sz') words.push(`${w} ${Number(wa(c, 'val')) / 2}pt`);
+    else if (c.localName === 'rFonts') words.push(`${w} ${wa(c, 'eastAsia') || wa(c, 'ascii') || wa(c, 'hAnsi') || '(테마)'}`);
+    else words.push(`${w} ${wa(c, 'val') || wa(c, 'fill') || ''}`.trim());
+  }
+  return { key: keys.sort().join(' '), words: words.join('·') };
+}
+/** 문단 노드 → { para(직접 문단 서식 열쇠·글), runs([{key, words, text}] — 같은 열쇠가 이어지면 합침) } */
+function paraLook(p) {
+  const pr = kid(p, 'pPr'); const pk = []; const pw = [];
+  for (const c of kids(pr)) { if (PPR_SKIP.has(c.localName)) continue; const sub = kids(c).map((x) => `${x.localName}(${attrsOf(x)})`).sort().join(''); pk.push(`${c.localName}(${attrsOf(c)})${sub}`); if (PPR_WORD[c.localName]) pw.push(`${PPR_WORD[c.localName]}${c.localName === 'jc' ? ' ' + wa(c, 'val') : ''}`); }
+  const runs = [];
+  const walk = (n) => { for (const c of kids(n)) {
+    if (c.namespaceURI !== W_NS) continue;
+    if (c.localName === 'r') { const t = kids(c, 't').map((x) => x.textContent).join(''); if (!t) continue; const lk = runLook(c); const last = runs.at(-1); if (last && last.key === lk.key) last.text += t; else runs.push({ ...lk, text: t }); }
+    else if (['hyperlink', 'ins', 'smartTag', 'fldSimple', 'sdt', 'sdtContent', 'customXml'].includes(c.localName)) walk(c);
+  } };
+  walk(p);
+  return { para: { key: pk.sort().join(' '), words: pw.join('·') }, runs };
+}
+/** 표 노드 → 병합 칸 목록('r,c 행×열' — 가로 gridSpan·세로 vMerge) */
+function tableMerges(tbl) {
+  const rows = kids(tbl, 'tr'); const out = []; const open = new Map();   // 격자 열 → 세로 병합 시작 칸
+  rows.forEach((tr, r) => {
+    let col = Number(wa(kid(kid(tr, 'trPr'), 'gridBefore'), 'val')) || 0;
+    const cells = kids(tr).flatMap((c) => (c.localName === 'tc' ? [c] : c.localName === 'sdt' ? Array.from(c.getElementsByTagNameNS(W_NS, 'tc')).filter((t) => t.parentNode?.localName !== 'tc') : []));
+    const seen = new Set();
+    for (const tc of cells) {
+      const pr = kid(tc, 'tcPr'); const span = Number(wa(kid(pr, 'gridSpan'), 'val')) || 1; const vm = kid(pr, 'vMerge');
+      if (vm && wa(vm, 'val') !== 'restart') { const m = open.get(col); if (m) m.rows++; }
+      else { const m = { r, c: col, rows: 1, cols: span }; out.push(m); if (vm) open.set(col, m); else open.delete(col); }
+      seen.add(col); col += span;
+    }
+    for (const k of [...open.keys()]) if (!seen.has(k)) open.delete(k);
+  });
+  return out.filter((m) => m.rows > 1 || m.cols > 1).map((m) => `${m.r},${m.c} ${m.rows}×${m.cols}`);
+}
+const EMU_CM = 360000;
+/** 블록 안 그림·도형·차트 → [{kind, place, cx, cy}] (글자처럼 = inline · 떠 있음 = anchor) */
+function blockObjects(node) {
+  const out = [];
+  for (const d of Array.from(node.getElementsByTagNameNS(W_NS, 'drawing'))) {
+    const holder = kids(d).find((x) => x.localName === 'inline' || x.localName === 'anchor');
+    if (!holder) continue;
+    const ext = kids(holder).find((x) => x.localName === 'extent');
+    const uri = Array.from(holder.getElementsByTagNameNS('*', 'graphicData'))[0]?.getAttribute('uri') || '';
+    const kind = /picture/.test(uri) ? '그림' : /chart/.test(uri) ? '차트' : /wordprocessingShape/.test(uri) ? '도형' : /wordprocessingGroup/.test(uri) ? '묶음' : /diagram/.test(uri) ? 'SmartArt' : '개체';
+    out.push({ kind, place: holder.localName === 'inline' ? '글자처럼' : '떠 있음', cx: Number(ext?.getAttribute('cx')) || 0, cy: Number(ext?.getAttribute('cy')) || 0 });
+  }
+  for (const v of Array.from(node.getElementsByTagNameNS(W_NS, 'pict'))) if (v.parentNode?.localName !== 'drawing') out.push({ kind: 'VML 개체', place: '-', cx: 0, cy: 0 });
+  return out;
+}
+const objText = (o) => `${o.kind}(${o.place}${o.cx ? ` ${(o.cx / EMU_CM).toFixed(1)}×${(o.cy / EMU_CM).toFixed(1)}cm` : ''})`;
+/** 크기는 1% 또는 0.5mm(18000 EMU) 안이면 같다 — 되살리기가 반올림한 값 */
+const sameSize = (a, b) => Math.abs(a - b) <= Math.max(18000, Math.abs(a) * 0.01);
+/**
+ * DOCX 바이트 → Map(b<n> → { kind, para?, runs?, merges?, objects }) — 블록 번호는 docxExampleBlocks 와 같은 규칙(끝 빈 문단 보충 뒤 domBlocks 차례).
+ * 예시·되살린 문서 모두 같은 함수로 읽는다(부분 강조는 예시와 되살림이 서로 다를 때만 차이가 된다)
+ */
+export async function docxEvalDetails(bytes) {
+  const pkg = await openDocx(bytes, { label: '평가 DOCX' });
+  await ensureTrailingParagraph(pkg);
+  const doc = await domOf(pkg, pkg.main);
+  const map = new Map();
+  domBlocks(doc).forEach(({ node }, i) => {
+    const ln = node.localName;
+    if (ln === 'sectPr') return;
+    const d = { kind: ln, objects: blockObjects(node) };
+    if (ln === 'p') Object.assign(d, paraLook(node));
+    else if (ln === 'tbl') d.merges = tableMerges(node);
+    map.set(`b${i}`, d);
+  });
+  return map;
+}
+const runsText = (runs) => runs.filter((r) => r.key).map((r) => `${r.words || '서식'} 「${clip(r.text, 12)}」`).join(' ') || '(직접 서식 없음)';
+
 // ───────── 견주기 ─────────
 /** 블록 맞춤 열쇠(글 차례) — 표는 칸 글, 그림 문단은 그림 표지 */
 const blockKey = (b) => (b.kind === 'table' ? `T|${norm(b.text)}` : b.kind === 'picture' ? 'P|' : `|${norm(b.text)}`);
@@ -138,7 +230,7 @@ const INHERIT = /^\(앞 구역 것\) /;
 const sectionView = (s) => Object.fromEntries(SECTION_KEYS.map(([k, , f]) => [k, s ? f(s) : null]));
 
 /** 예시 블록 보기·되살린 블록 보기·문서 틀 → EvalResult 의 summary·regions·document·notes */
-export function compareDocxBlocks(ex, rb, frame, { diffMax = DIFF_MAX } = {}) {
+export function compareDocxBlocks(ex, rb, frame, { diffMax = DIFF_MAX, details = null } = {}) {
   const A = ex.blocks.filter((b) => b.kind !== 'section');
   const B = rb.blocks.filter((b) => b.kind !== 'section');
   const a2b = alignBlocks(A, B);
@@ -190,13 +282,35 @@ export function compareDocxBlocks(ex, rb, frame, { diffMax = DIFF_MAX } = {}) {
       } else if (x.text !== y.text) add('text', where, visible(x.text) || '(빈 문단)', visible(y.text) || '(빈 문단)', '', norm(x.text) === norm(y.text));
       if (x.style !== y.style) add('style', where, x.style || '(기본)', y.style || '(기본)', x.kind === 'table' ? '표 스타일' : '문단 스타일', !norm(x.text) && !norm(y.text) && x.kind !== 'table');
       else if (x.kind !== y.kind || (x.level || null) !== (y.level || null)) add('style', where, kindText(x), kindText(y), '블록 종류(제목 수준·번호 목록)');
+      // [hwpx-cowork] 2026-12-21 E2 병합 칸·직접 서식·그림(details 가 있을 때만 — 예시·되살림 모두 docxEvalDetails)
+      const dx = details?.ex?.get(x.at), dy = details?.rb?.get(y.at);
+      if (dx && dy) {
+        if (x.kind === 'table' && y.kind === 'table') {
+          const mx = (dx.merges || []).join(' · '), my = (dy.merges || []).join(' · ');
+          if (mx !== my) add('table', where, mx || '(병합 없음)', my || '(병합 없음)', '칸 병합(r,c 행×열)');
+        }
+        if (dx.para && dy.para && dx.para.key !== dy.para.key) add('shape', where, dx.para.words || dx.para.key || '(직접 문단 서식 없음)', dy.para.words || dy.para.key || '(직접 문단 서식 없음)', '문단 직접 서식(스타일 밖)');
+        if (dx.runs && dy.runs) {
+          // 글이 같으면 글자 직접 서식이 든 자리까지, 글이 다르면(글 갈래에 이미 셈) 쓰인 직접 서식의 모음만 견준다
+          const sameText = norm(x.text) === norm(y.text);
+          const seq = (rs) => (sameText ? rs.map((r) => `${r.key}|${r.text}`) : [...new Set(rs.map((r) => r.key))].sort()).join('¶');
+          if (seq(dx.runs) !== seq(dy.runs)) add('shape', where, runsText(dx.runs), runsText(dy.runs), sameText ? '글자 직접 서식(굵게·기울임·밑줄·색·크기·글꼴 …)' : '글자 직접 서식의 종류', false, { example: runsText(dx.runs), rebuilt: runsText(dy.runs) });
+        }
+        const ox = dx.objects || [], oy = dy.objects || [];
+        if (ox.length !== oy.length) add('object', where, ox.map(objText).join(' · ') || '없음', oy.map(objText).join(' · ') || '없음', '그림·도형 수');
+        else ox.forEach((o, k) => {
+          const q = oy[k];
+          if (o.kind !== q.kind || o.place !== q.place) add('object', { ...where, object: k }, objText(o), objText(q), '그림·도형 종류·놓임');
+          else if (!sameSize(o.cx, q.cx) || !sameSize(o.cy, q.cy)) add('object', { ...where, object: k }, objText(o), objText(q), '그림·도형 크기');
+        });
+      }
       if (!!x.page_break !== !!y.page_break) add('section', where, x.page_break ? '쪽 나눔' : '없음', y.page_break ? '쪽 나눔' : '없음', '쪽 나눔');
       if (!!x.section_break !== !!y.section_break) add('section', where, x.section_break ? '구역 나눔' : '없음', y.section_break ? '구역 나눔' : '없음', '구역 나눔');
     };
     const only = (x, side) => {
       const where = side === 'example' ? { example: x.at, rebuilt: null } : { example: null, rebuilt: x.at };
       const t = x.kind === 'table' ? `표 ${x.rows}×${x.cols}` : visible(x.text) || `(${kindText(x)})`;
-      add(x.kind === 'table' ? 'table' : 'text', where, side === 'example' ? t : '없음', side === 'example' ? '없음' : t, side === 'example' ? '예시에만 있는 블록' : '재현에만 있는 블록', side === 'example' ? false : !norm(x.text) && x.kind === 'empty');
+      add(x.kind === 'table' ? 'table' : x.kind === 'picture' ? 'object' : 'text', where, side === 'example' ? t : '없음', side === 'example' ? '없음' : t, side === 'example' ? '예시에만 있는 블록' : '재현에만 있는 블록', side === 'example' ? false : !norm(x.text) && x.kind === 'empty');
     };
     if (!span) only({ ...A[s.a0], text: `${s.a1 - s.a0 + 1}블록` }, 'example');
     else {
@@ -282,7 +396,10 @@ export async function evaluateDocxSkillArchive(bytes, { timeoutMs = 10 * 60 * 10
     const work = (async () => {
       const got = await replayDocxSkill(bytes, { root: tree || path.resolve(here, '..'), deadline: t0 + timeoutMs });
       const rb = await docxExampleBlocks(got.rebuilt);
-      return { got, cmp: compareDocxBlocks(got.ex, rb, got.frame) };
+      // [hwpx-cowork] 2026-12-21 E2 병합 칸·직접 서식·그림 — 읽지 못하면 그 갈래만 빼고 견준다(평가는 계속)
+      let details = null;
+      try { details = { ex: await docxEvalDetails(got.example), rb: await docxEvalDetails(got.rebuilt) }; } catch (e) { details = null; got.detailsError = clip(e?.message || e, 200); }
+      return { got, cmp: compareDocxBlocks(got.ex, rb, got.frame, { details }) };
     })();
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`평가가 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않았습니다`), { code: 'TIMEOUT' })), timeoutMs); });
     work.catch(() => {});
@@ -290,6 +407,7 @@ export async function evaluateDocxSkillArchive(bytes, { timeoutMs = 10 * 60 * 10
     result.skill.name = await skillName(bytes);
     Object.assign(result, { summary: cmp.summary, regions: cmp.regions, document: cmp.document });
     result.notes.push(...cmp.notes);
+    if (got.detailsError) result.notes.push(`병합 칸·직접 서식·그림은 읽지 못해 견주지 않았다(${got.detailsError})`);
     if (got.replay.failed.length) result.notes.push(`예시 답변 op ${got.replay.failed.length}개가 거절됐습니다: ${got.replay.failed.slice(0, 3).map((f) => `${f.call} ${String(f.error || '').slice(0, 120)}`).join(' / ')}`);
     result.replay = got.replay;
     if (keepRebuilt) Object.defineProperty(result, '$rebuilt', { value: got.rebuilt, enumerable: false });

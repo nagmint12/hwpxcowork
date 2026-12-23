@@ -12,6 +12,7 @@ import { applyTableLook, extractTableLook } from '../engine/agency/table-look.js
 import { tableGeometry } from '../engine/table-edit.js';
 import { openSkillArchive } from './skill-archive.js';
 import { exampleResource, slotsForExample } from './agency-example.js';
+import { fillLookFontSpace } from './agency-look.js';
 import { copyStyleDefinitionsFromSync, styleDefinitions } from '../engine/formatting.js';
 
 // [hwpx-cowork] 2026-12-05 불변 .skill 아카이브(sha256) 단위 LRU 캐시 — 매크로 단추 클릭·목록 확인의 반복 ZIP/HWPX 재파싱 제거
@@ -408,6 +409,9 @@ export async function lookOfEntry(archive, entry, { parse } = {}) {
   }
   const looks = archive.resources.some((r) => r.path === 'agency/looks.json') ? JSON.parse((await archive.read('agency/looks.json')).text) : {};
   if (!Object.hasOwn(looks, entry.look)) throw invalid('묶음에 그 표 꼴이 없습니다. ' + entry.look);
+  // [hwpx-cowork] 2026-12-22 예전 꼴의 빈칸 폭 꼴은 예시 문서에서(server/agency-look.js)
+  const tables = archive.resources.some((r) => r.path === 'agency/manifest.json') ? JSON.parse((await archive.read('agency/manifest.json')).text)?.tables : [];
+  await fillLookFontSpace(archive, { [entry.look]: looks[entry.look] }, Array.isArray(tables) ? tables : []);
   const look = parse ? parse(looks[entry.look]) : looks[entry.look];
   delete look.columns;
   for (const row of look.cells || []) for (const c of row) if (c) delete c.pictures;

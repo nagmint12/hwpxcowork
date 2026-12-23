@@ -3956,6 +3956,10 @@ export class InputHandler {
       const result = this.wasm.stepTypesetTail(TYPESET_TAIL_STEP_BUDGET_MS);
       if (result.status === 'complete' || result.status === 'stale') this.completeTypesetTail('async-export');
       if (result.status === 'fallback' || result.status === 'none') break;
+      // 저장이 넘기는 `pause` 는 타이머와 작업자의 전갈보다 먼저 이어진다(scheduler.yield). 작업자를 기다릴 때는 실제로 쉬어야
+      // 그 답을 받는다.
+      const wait = result.retryAfterMs;
+      if (wait) await new Promise<void>(resolve => setTimeout(resolve, wait));
     }
   }
 
@@ -4018,6 +4022,10 @@ export class InputHandler {
       this.cursor.invalidateFocusedCellCursorGeometry();
       if (emitChange) {
         this.eventBus.emit('document-changed', `deferred-pagination-flush:${reason}`);
+      } else {
+        // [hwpx-cowork] 2026-12-23 알림 없이 나눈 쪽도 뒤쪽이 남을 수 있다. 이어 짜지 않으면 다음 편집(예: 셀 블록 스타일)이 문서
+        // 전체를 한 번에 짠다(99쪽 문서 끝의 표에서 1.2초).
+        this.startTypesetTailIfPending();
       }
       return true;
     } catch (err) {
@@ -6846,44 +6854,18 @@ export class InputHandler {
   /** 스타일 적용 (커맨드 시스템용) */
   applyStyle(styleId: number): void {
     try {
-      const targets = this.getParaFormatTargetsAtCursor();
-      // 스타일에는 글자 모양도 포함된다. 중첩 셀 스타일은 별도 경로가 필요하다.
-      if (targets.length === 0 || targets.some(target => target.kind === 'cellPath')) return;
-      const cursorBefore = this.cursor.getPosition();
       // [hwpx-cowork] 한/글 2022 실측: 블록을 잡고 적용하면 처음 누름이어도 블록이 걸친 문단의 직접 서식
       // (문단·글자)을 버리고 스타일로 되돌린다. 캐럿만이면 다른 스타일은 직접 서식을 두고(엔진),
-      // 같은 스타일을 거듭 누르면 되돌린다(엔진).
-      // [hwpx-cowork] 2026-12-10 한/글 2022 실측(숨은 한/글, 셀 블록 F5·끌기·줄·여러 칸): 셀 블록도 블록이다 —
-      // 블록 칸의 모든 문단에 스타일을 걸고 직접 서식을 버린다. 셀 블록은 글 선택(anchor)이 없어
-      // hasSelection() 이 거짓이라 종전에는 직접 서식이 남았다.
+      // 같은 스타일을 거듭 누르면 되돌린다(엔진). 셀 블록(F5·끌기·줄·여러 칸)도 블록이다(2026-12-10 실측).
       const reset = this.cursor.hasSelection() || this.cursor.isInCellSelectionMode();
-      const applyAll = (wasm: WasmBridge) => {
-        for (const target of targets) {
-          if (target.kind === 'body') {
-            wasm.applyStyle(target.sec, target.para, styleId, reset);
-            continue;
-          }
-          if (target.kind !== 'cell') continue;
-          wasm.applyCellStyle(
-            target.sec,
-            target.parentPara,
-            target.controlIdx,
-            target.cellIdx,
-            target.cellParaIdx,
-            styleId,
-            reset,
-          );
-        }
-      };
-      // [hwpx-cowork] 2026-12-15 셀 문단 스타일은 묶음(batch) 안에서 건다 — 묶음 밖에서는 칸 문단 하나마다
-      // 구역 전체를 다시 조판했다(표 1 = 칸 문단 31개, 14쪽 구역: 1.8~2.1초 → 묶음 0.28초, 쪽 SVG·저장 바이트 같음).
-      // 엔진 apply_cell_style_native_ex 는 묶음 중이면 구역을 dirty 로만 두고 endBatch 가 한 번 조판한다
-      // (rebuild_section_deferred_in_batch). 본문 문단(apply_style_native_ex)은 묶음과 상관없이 바로 다시 짜므로 그대로 둔다.
-      // [hwpx-cowork] 2026-12-16 본문 문단만이면 엔진 범위 서식 한 건(스타일) — 문단마다 구역 전체를 다시 조판하지 않고
-      // 보이는 쪽 문단부터 스타일을 걸어 그리고, 나머지 문단·뒤쪽 쪽 나눔은 쉬는 동안 잇는다(문단 1만 개 구역: 50문단 23초 →
-      // 명령 수십 ms). 되돌리기는 엔진이 가진 원래 스타일·모양으로(종전 문서 사본 복원 대신). 같은 스타일이면 되돌리기·블록이면
-      // reset 같은 규칙은 엔진이 문단마다 그대로 건다(apply_style_native_ex 와 같은 규칙 — range_format Format::Style).
-      if (targets.every(target => target.kind === 'body') && this.wasm.supportsBodyRangeStyle?.()) {
+      // [hwpx-cowork] 2026-12-22 편집기는 무엇을 고칠지만 넘긴다. 보이는 쪽부터 걸고 나머지를 미루는 일, 바뀐 자리부터
+      // 다시 조판하는 일은 엔진이 정한다(`document_core::layout_coordinator`).
+      const block = this.getSelectedCellBlock();
+      if (block && this.applyCellRangeIfSupported(block, { styleId, styleReset: reset }, 'applyParaFormat')) return;
+      const targets = this.getParaFormatTargetsAtCursor();
+      if (targets.length === 0) return;
+      const cursorBefore = this.cursor.getPosition();
+      if (targets.every(target => target.kind === 'body')) {
         const body = targets as Array<{ kind: 'body'; sec: number; para: number }>;
         const first = body[0], last = body[body.length - 1];
         const start: DocumentPosition = { sectionIndex: first.sec, paragraphIndex: first.para, charOffset: 0 };
@@ -6896,17 +6878,31 @@ export class InputHandler {
           return pages?.[0] ?? this.getCursorPageIndex();
         };
         // 명령 종류는 문단 서식(선택·화면 자리를 그대로 두는 길) — 엔진은 styleId 로 스타일 적용을 가른다.
-        const command = new BodyRangeFormatCommand('applyParaFormat', start, end, { styleId, styleReset: reset }, focus);
-        this.executeOperation({ kind: 'command', command });
+        this.executeOperation({
+          kind: 'command',
+          command: new BodyRangeFormatCommand('applyParaFormat', start, end, { styleId, styleReset: reset }, focus),
+        });
         return;
       }
-      const batchCells = targets.some(target => target.kind === 'cell');
-      const operation = (wasm: WasmBridge): DocumentPosition => {
-        if (batchCells) wasm.runInBatch(() => applyAll(wasm));
-        else applyAll(wasm);
-        return { ...cursorBefore };
-      };
-      this.executeOperation({ kind: 'snapshot', operationType: 'applyStyle', operation });
+      // 칸 안 글 일부·중첩 표 칸: 문단마다 걸고 묶음 끝에 한 번 조판한다.
+      this.executeOperation({
+        kind: 'snapshot',
+        operationType: 'applyStyle',
+        operation: (wasm: WasmBridge): DocumentPosition => {
+          wasm.runInBatch(() => {
+            for (const target of targets) {
+              if (target.kind === 'cell') {
+                wasm.applyCellStyle(target.sec, target.parentPara, target.controlIdx, target.cellIdx, target.cellParaIdx, styleId, reset);
+              } else if (target.kind === 'cellPath') {
+                wasm.applyCellStyleByPath(target.sec, target.parentPara, JSON.stringify(target.path), styleId, reset);
+              } else {
+                wasm.applyStyle(target.sec, target.para, styleId, reset);
+              }
+            }
+          });
+          return { ...cursorBefore };
+        },
+      });
     } catch (err) {
       console.warn('[InputHandler] applyStyle 실패:', err);
     }

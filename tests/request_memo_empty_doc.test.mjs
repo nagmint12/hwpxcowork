@@ -238,7 +238,7 @@ test('빈 새 문서 · writesFirst=false(styles.update 바탕글 + s0/p0 뒤 in
   } finally { await srv.stop(); }
 });
 
-test('구 판 _emptyDocMemo 로 state.styles 가 밀린 기존 대기 제안도 정확히 일치할 때만 반영되고, 실제 스타일·문단 변경은 여전히 STALE 거절', { timeout: 120000 }, async () => {
+test('구 판 _emptyDocMemo 로 state.styles 가 밀린 기존 대기 제안도 반영되고(첫 문단 줄 간격 0% 유지), 다른 요청이 스타일을 바꾼 뒤에도 막지 않고 알린다(2026-12-23)', { timeout: 120000 }, async () => {
   const srv = await startServer({ ai: 'mock' });
   try {
     const A = srv.api('a');
@@ -266,7 +266,7 @@ test('구 판 _emptyDocMemo 로 state.styles 가 밀린 기존 대기 제안도 
     assert.equal(ok.counts.failed, 0, JSON.stringify(ok));
     assert.deepEqual(firstPara(await working(A, D)).lineSpacing, { type: 'PERCENT', value: 0 });
 
-    // 2) 반례: 실제로 스타일 정의나 문단이 달라졌으면 여전히 STALE 로 막는다
+    // 2) 다른 요청이 스타일 정의를 바꾼 뒤에도 반영된다 — 이 제안의 값으로 바꾸고 알린다(2026-12-23 사용자 지시, 예전에는 STALE)
     const { id: id2, D: D2, r: r2 } = await newRequest(srv, A, BLANK, '반례.hwpx');
     await mcp(srv, 'edit', { doc_id: id2, request_id: r2.rid, expected_attempt: 1, done: '제안 1',
       ops: [
@@ -280,8 +280,7 @@ test('구 판 _emptyDocMemo 로 state.styles 가 밀린 기존 대기 제안도 
       ops: [{ op: 'styles', update: [{ name: '바탕글', paragraph: { lineSpacing: { type: 'PERCENT', value: 150 } } }] }] });
     const res3 = await A(`${D2}/requests/${r3.rid}/resolve`, { method: 'POST', body: { apply: 'rest' } });
     assert.equal(res3.counts.applied, 1, JSON.stringify(res3));
-    const stale = await A(`${D2}/requests/${r2.rid}/resolve`, { method: 'POST', body: { apply: 'rest' } });
-    assert.equal(stale.counts.failed, 1, JSON.stringify(stale));
-    assert.match(JSON.stringify(stale.results), /STALE/);
+    const late = await A(`${D2}/requests/${r2.rid}/resolve`, { method: 'POST', body: { apply: 'rest' } });
+    assert.equal(late.counts.failed, 0, JSON.stringify(late)); assert.match(JSON.stringify(await A(`${D2}/proposals`)), /「바탕글」 의 줄 간격 값을 이 제안의 값으로 바꿨습니다/);
   } finally { await srv.stop(); }
 });

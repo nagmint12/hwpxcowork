@@ -1,4 +1,5 @@
 //! Bounded form action sources and addressed updates shared by Native/WASM hosts.
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::{control::Control, form_script::scripts, paragraph::Paragraph};
@@ -174,7 +175,7 @@ impl DocumentCore {
             let _ = form;
             prepared.push(update);
         }
-        let mut sections = std::collections::BTreeSet::new();
+        let mut changed = Vec::new();
         for update in prepared {
             let address = update.address;
             let paragraph = if address.cell_path.is_empty() {
@@ -203,11 +204,11 @@ impl DocumentCore {
                     serde_json::to_string(&update.items).map_err(|_| invalid())?,
                 );
             }
-            sections.insert(address.section);
+            changed.push((address.section, address.para));
         }
-        for section in sections {
+        for (section, first_para) in crate::document_core::layout_coordinator::first_change_per_section(changed) {
             self.document.sections[section].raw_stream = None;
-            self.recompose_section(section);
+            self.recompose_changed(section, LayoutChange::From(first_para));
         }
         Ok(())
     }

@@ -51,6 +51,8 @@ const keyHint = (k, shown) => {
   const near = like(shown);
   return near ? `('${near}' ?)` : '';
 };
+// [hwpx-cowork] 2026-12-22 '글꼴에 어울리는 빈칸'(charPr useFontSpace): 표 꼴·예시로 스타일 짓기가 쓰는 서버 안 열쇠 — 받되 모델에게 보이지 않는다
+const CHAR_ACCEPTED = [...CHAR_KEYS, 'fontSpace'];
 function keys(value, allowed, name, shown = allowed) {
   if (!dict(value)) fail('FORMAT_SPEC', `${name}의 속성을 확인하세요 — {키: 값} 객체여야 합니다(받은 값 ${got(value)}). 받는 속성: ${shown.join(', ')}`);
   const bad = Object.keys(value).filter(k => !allowed.includes(k));
@@ -74,10 +76,10 @@ export function validateFormatSpec(spec) {
   for (const k of ['styleId', 'charPrId', 'paraPrId']) if (spec[k] !== undefined) out[k] = id(spec[k], k);
   if (spec.expectedFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(spec.expectedFingerprint)) fail('FORMAT_SPEC', '서식 fingerprint가 올바르지 않습니다');
   if (spec.char !== undefined) {
-    keys(spec.char, CHAR_KEYS, '글자모양'); out.char = { ...spec.char };
+    keys(spec.char, CHAR_ACCEPTED, '글자모양', CHAR_KEYS); out.char = { ...spec.char };
     if (spec.char.font !== undefined && (typeof spec.char.font !== 'string' || !spec.char.font.trim() || spec.char.font.length > 160 || /[\x00-\x1f<>]/.test(spec.char.font))) fail('FORMAT_SPEC', `글꼴 이름이 올바르지 않습니다 — 받은 값 ${got(spec.char.font)}(1~160자 글, 줄바꿈·< > 없이)`);
     if (spec.char.sizePt !== undefined) number(spec.char.sizePt, 1, 1000, '글자 크기(pt)');
-    for (const k of ['bold', 'italic', 'underline', 'strikeout', 'superscript', 'subscript']) if (spec.char[k] !== undefined && typeof spec.char[k] !== 'boolean') fail('FORMAT_SPEC', `${k}는 true/false입니다(받은 값 ${got(spec.char[k])})`);
+    for (const k of ['bold', 'italic', 'underline', 'strikeout', 'superscript', 'subscript', 'fontSpace']) if (spec.char[k] !== undefined && typeof spec.char[k] !== 'boolean') fail('FORMAT_SPEC', `${k}는 true/false입니다(받은 값 ${got(spec.char[k])})`);
     if (spec.char.superscript === true && spec.char.subscript === true) fail('FORMAT_SPEC', '위첨자와 아래첨자는 함께 켤 수 없습니다');
     if (spec.char.ratioPct !== undefined) number(spec.char.ratioPct, 50, 200, '장평(%)');
     if (spec.char.spacingPct !== undefined) number(spec.char.spacingPct, -50, 50, '자간(%)');
@@ -302,6 +304,34 @@ function charProps(header, shapeId, list = fonts(header)) {
     strikeout: !!strike && STRIKE_SHAPES.includes(attrXml(strike, 'shape', 'NONE')), superscript: elements(xml, 'hh:supscript').length > 0, subscript: elements(xml, 'hh:subscript').length > 0,
     ratioPct: pct('hh:ratio') ?? 100, spacingPct: pct('hh:spacing') ?? 0, shadeColor: attrXml(xml, 'shadeColor', 'none') };
 }
+function spaceOn(v) { return v === '1' || v === 'true'; }
+/**
+ * [hwpx-cowork] 2026-12-22 글자 모양 하나의 '글꼴에 어울리는 빈칸' 값(없는 번호면 null). charProps 에 싣지 않고 쓰는 곳(표 꼴·예시로 스타일 짓기·평가)만 따로 읽는다 —
+ * charProps 는 모델이 읽는 서식 보기와 저장된 제안의 서식 견주기(formatSnapshot)가 함께 써서, 칸을 더하면 모델이 받지 않는 열쇠를 보고 반영 전 제안이 거짓 충돌이 된다
+ */
+export function charFontSpace(doc, id) { const xml = id == null ? null : doc.header.block('charPr', String(id)); return xml ? spaceOn(attrXml(xml, 'useFontSpace', '0')) : null; }
+/**
+ * [hwpx-cowork] 2026-12-22 이 머리에서 한글 글꼴마다 쓰는 '글꼴에 어울리는 빈칸'(useFontSpace) 값 → Map(글꼴 이름 → true/false).
+ * 그 글꼴의 문단 스타일이 모두 한 값이면 그 값, 스타일이 없으면 글자 모양이 모두 한 값일 때 그 값. 값이 갈리는 글꼴은 싣지 않는다
+ * (기관 문서 36개의 글꼴 300개 가운데 한 문서 안에서 갈린 것 3개 — artifacts/fontspace-bold-20261222).
+ */
+let lastHabits = null;
+export function fontSpaceHabits(xml) {
+  if (lastHabits?.xml === xml) return lastHabits.map;
+  const names = new Map(); const at = xml.indexOf('<hh:fontface lang="HANGUL"');
+  if (at >= 0) for (const m of xml.slice(at, xml.indexOf('</hh:fontface>', at)).matchAll(/<hh:font\b[^>]*>/g)) names.set(attrXml(m[0], 'id'), attrXml(m[0], 'face'));
+  const from = xml.indexOf('<hh:charProperties'); const shapes = new Map();
+  if (from >= 0) for (const part of xml.slice(from, xml.indexOf('</hh:charProperties>', from)).split('<hh:charPr ').slice(1)) {
+    const font = names.get(/<hh:fontRef\b[^>]*\shangul="(\d+)"/.exec(part)?.[1]); const open = part.slice(0, part.indexOf('>'));
+    if (font) shapes.set(/(?:^|\s)id="(\d+)"/.exec(open)?.[1], [font, spaceOn(/(?:^|\s)useFontSpace="(\w+)"/.exec(open)?.[1])]);
+  }
+  const tally = (ids) => { const t = new Map(); for (const id of ids) { const s = shapes.get(id); if (s) t.set(s[0], t.has(s[0]) && t.get(s[0]) !== s[1] ? null : s[1]); } return t; };
+  const styles = xml.indexOf('<hh:styles'); const used = [];
+  if (styles >= 0) for (const m of xml.slice(styles, xml.indexOf('</hh:styles>', styles)).matchAll(/<hh:style\b[^>]*>/g)) if (/\stype="PARA"/.test(m[0])) used.push(/\scharPrIDRef="(\d+)"/.exec(m[0])?.[1]);
+  const map = new Map([...tally(shapes.keys()), ...tally(used)].filter(([, v]) => v !== undefined));
+  for (const [k, v] of map) if (v === null) map.delete(k);
+  lastHabits = { xml, map }; return map;
+}
 function modernUnits(doc) {
   const version = attrXml(doc.container.getText('version.xml'), 'xmlVersion', '').match(/^(\d+)\.(\d+)$/);
   return !!version && (+version[1] > 1 || (+version[1] === 1 && +version[2] >= 4));
@@ -502,6 +532,11 @@ function paraProps(header, shapeId, modern = true) {
 }
 export function charVariant(header, baseId, patch = {}) {
   const src = shape(header, 'charPr', baseId); let xml = src;
+  // [hwpx-cowork] 2026-12-22 글꼴을 바꾸면 '글꼴에 어울리는 빈칸'도 이 문서가 그 글꼴에 쓰는 값으로: 새 문서 틀의 바탕글(KoPub, 1)에 글꼴만 한양신명조로 바꾸면
+  // 1 이 남아 굵은 글의 빈칸이 한/글에서 사라졌다(공백 없는 HFT 굵게 = 0.05em). 문서에 없는 글꼴·값이 갈리는 글꼴은 바탕 값 그대로
+  const own = spaceOn(attrXml(src, 'useFontSpace', '0'));
+  const space = patch.fontSpace ?? (patch.font !== undefined && patch.font !== charProps(header, baseId).font ? fontSpaceHabits(header.xml).get(patch.font) : undefined);
+  if (space !== undefined && space !== own) xml = rootAttrs(xml, { useFontSpace: space ? '1' : '0' });
   if (patch.font !== undefined) xml = patchElements(xml, 'hh:fontRef', ensureFont(header, patch.font));
   if (patch.sizePt !== undefined) xml = rootAttrs(xml, { height: Math.round(patch.sizePt * 100) });
   if (patch.color !== undefined) xml = rootAttrs(xml, { textColor: patch.color });
@@ -808,13 +843,14 @@ export function namedStyle(doc, value, list = styleDefinitions(doc)) {
 
 // 읽기의 사용 수와 변경 대상이 같은 문단이어야 한다. 메모 안의 자손·삭제된 개체·대체 XML 갈래를 제외한다.
 // [hwpx-cowork] 2026-12-09 skipFirst: 구역 0 첫 본문 문단(빈 문서 작업 기록 메모 전용 줄 간격 0% 문단)을 제외하고 센다(기존 대기 제안의 state.styles 대조용).
-export function styleUsage(doc, ordinals = false, { skipFirst = false } = {}) {
+// [hwpx-cowork] 2026-12-22 skip: 이 주소의 문단(과 그 안쪽)을 없는 것으로 센다(같은 요청이 제안 뒤에 넣은 문단 — server/style-follow.js)
+export function styleUsage(doc, ordinals = false, { skipFirst = false, skip = null } = {}) {
   const uses = new Map();
   for (const sec of doc.sections) {
     const excluded = new Set(); let ordinal = 0;
     const firstBody = skipFirst && sec.index === 0 ? sec.bodyParas[0] : null;
     for (const p of sec.paras) {
-      if (p === firstBody || p.container === 'hp:fieldBegin' || excluded.has(p.parent) || !Section.visibleParagraph(p, 'final')) { excluded.add(p); continue; }
+      if (p === firstBody || skip?.has(p.ref) || p.container === 'hp:fieldBegin' || excluded.has(p.parent) || !Section.visibleParagraph(p, 'final')) { excluded.add(p); continue; }
       const id = attr(sec.xml, sec.tokens[p.openTok], 'styleIDRef') ?? '0';
       if (!uses.has(id)) uses.set(id, []);
       uses.get(id).push(ordinals ? [sec.index, ordinal, attr(sec.xml, sec.tokens[p.openTok], 'id') ?? ''] : p.ref);
@@ -824,9 +860,23 @@ export function styleUsage(doc, ordinals = false, { skipFirst = false } = {}) {
   return uses;
 }
 
-export function styleDependencies(doc, watched, { skipFirst = false } = {}) {
+/**
+ * [hwpx-cowork] 2026-12-22 그 스타일을 쓰는 문단마다의 꼴(문단 차례) → [{ ref, para: 문단 모양, chars: [글자 모양…], shown: [보이는 글자·자동 번호의 모양…], text: 글 지문, layout: 글자마다의 모양 지문 }] —
+ * 제안한 뒤 누가 고친 꼴인지 가릴 때(server/style-follow.js)
+ */
+export function styleLooks(doc, name) {
+  const s = namedStyle(doc, name); if (!s) return [];
+  const print = (list) => { let h = 0x811c9dc5; for (const x of list) for (let i = 0; i <= x.length; i++) h = Math.imul(h ^ (i < x.length ? x.charCodeAt(i) : 1), 0x01000193) >>> 0; return h.toString(36); };
+  return (styleUsage(doc).get(s.id) || []).map((ref) => {
+    const { sec, p } = doc.resolve(ref); const seen = Section.visibleChars(p, 'final');
+    return { ref, para: attr(sec.xml, sec.tokens[p.openTok], 'paraPrIDRef') ?? '0', chars: [...new Set(Section.finalRuns(p).map((r) => r.charPr ?? '0'))],
+      shown: [...new Set([...seen.filter((c) => /\S/.test(c.ch)).map((c) => c.run?.charPr ?? '0'), ...automaticNumberRuns(p).map((x) => x.charPrId)])], text: print(seen.map((c) => c.ch)), layout: print(seen.map((c) => c.run?.charPr ?? '0')) };
+  });
+}
+
+export function styleDependencies(doc, watched, { skipFirst = false, skip = null } = {}) {
   const list = styleDefinitions(doc);
-  const uses = styleUsage(doc, true, { skipFirst });
+  const uses = styleUsage(doc, true, { skipFirst, skip });
   return [...watched].map(([name, members]) => {
     const s = namedStyle(doc, name, list);
     return s ? [name, s.id, semanticShapeHash(doc, 'style', s.id), members ? uses.get(s.id) || [] : null] : [name, null];
@@ -898,6 +948,8 @@ function cachedCharProps(doc, c, id) {
 }
 /** 글자 모양 id → inspectFormatting 의 run.char 와 같은 꼴 — [hwpx-cowork] 2026-12-11 빈 줄 역할 스타일(빈 문단의 글자 모양 emptyCharPrId)을 읽는다 */
 export function charShapeProps(doc, id) { return id == null ? null : charProps(doc.header, String(id)); }
+/** [hwpx-cowork] 2026-12-22 문단 모양 하나의 값(없는 번호면 null) — 스타일이 새 문서 틀 값 그대로인지 견줄 때(engine/agency/object-look.js) */
+export function paraShapeProps(doc, id) { return id == null ? null : paraProps(doc.header, String(id), modernUnits(doc)); }
 function cachedParaProps(doc, c, id) {
   const k = String(id);
   if (!c.paras.has(k)) c.paras.set(k, paraProps(doc.header, k, c.modern));
@@ -1074,7 +1126,21 @@ export function formatRange(doc, ref, input) {
  * refs: 문단 주소(본문·표 칸·글상자 안 — 겹쳐도 한 번만), input: { styleId?, char?, paragraph? }. 쪽 나눔(pageBreakBefore)·범위·모양 번호 직접 지정은 받지 않는다.
  * 실패하면 문서는 그대로다(구역·머리를 모두 계산한 뒤에 바꿔 끼운다). → { changed(서식이 바뀐 문단 수), total }
  */
-export function formatParagraphs(doc, refs, input, styleChange = null, { keepLook = false } = {}) {
+/**
+ * [hwpx-cowork] 2026-12-22 스타일 수정에서 직접 정한 값이 있는 문단(keep)에 입힐 속성만 고르기: 지금 값이 스타일의 옛 값과 같은 속성만, 제안이 직접 적은 속성(own)은 빼고.
+ * 값은 XML 그대로 견준다(글꼴·장평·자간은 언어 모두). 꼴이 달라 견줄 수 없으면 그 속성은 둔다
+ */
+const RAW_CHAR = { font: ['hh:fontRef'], sizePt: '@height', color: '@textColor', shadeColor: '@shadeColor', fontSpace: '@useFontSpace', bold: ['hh:bold'], italic: ['hh:italic'], underline: ['hh:underline'], strikeout: ['hh:strikeout'],
+  superscript: ['hh:supscript', 'hh:subscript'], subscript: ['hh:supscript', 'hh:subscript'], ratioPct: ['hh:ratio'], spacingPct: ['hh:spacing'] };
+const RAW_PARA = { align: ['hh:align'], lineSpacing: ['hh:lineSpacing'], spaceBeforePt: ['hc:prev'], spaceAfterPt: ['hc:next'], indentPt: ['hc:intent'], leftMarginPt: ['hc:left'], rightMarginPt: ['hc:right'], oneLine: ['hh:breakSetting'], pageBreakBefore: ['hh:breakSetting'],
+  heading: ['hh:heading'], tabs: '@tabPrIDRef', border: ['hh:border'] };
+const rawOf = (xml, where) => (typeof where === 'string' ? attrXml(xml, where.slice(1), '') : where.map((tag) => elements(xml, tag).map((t) => t.xml).join('')).join('\n'));
+function inheritedOnly(patch, raw, xml, baseXml, own) {
+  return Object.fromEntries(Object.entries(patch || {}).filter(([k]) => !own.has(k) && raw[k] && rawOf(xml, raw[k]) === rawOf(baseXml, raw[k])));
+}
+
+// [hwpx-cowork] 2026-12-23 keep·baseCharPrId·baseParaPrId: 스타일을 고치지 않는 여러 문단 서식(restyle)도 제안한 뒤 직접 정한 값을 덮지 않게 — 그 문단들이 쓰는 스타일의 모양을 옛 값으로 본다
+export function formatParagraphs(doc, refs, input, styleChange = null, { keepLook = false, keep: marks = null, baseCharPrId = styleChange?.baseCharPrId, baseParaPrId = styleChange?.baseParaPrId } = {}) {
   // 스타일 교체·갱신에서는 지정한 속성만 바꾼다. 기존 format(styleId)의 전체 서식 적용 계약은 그대로 사용한다.
   const spec = styleChange && !Object.keys(input).length ? {} : validateFormatSpec(input);
   if (['start', 'end', 'expectedFingerprint', 'charPrId', 'paraPrId'].some(k => spec[k] !== undefined)) fail('FORMAT_SPEC', `여러 문단 서식은 스타일·글자모양·문단모양만 받습니다 — 받지 않는 키 ${['start', 'end', 'expectedFingerprint', 'charPrId', 'paraPrId'].filter(k => spec[k] !== undefined).join(', ')}`);
@@ -1092,7 +1158,7 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
   const changesChar = !keepLook && (!!style || Object.keys(spec.char || {}).length > 0);
   if (!changesPara && !changesChar) fail('FORMAT_SPEC', '바꿀 서식(스타일·글자모양·문단모양)이 없습니다');
   const modern = modernUnits(doc); const chars = new Map(); const paras = new Map();
-  const charOf = original => { const base = style?.charPrId ?? original; if (!chars.has(base)) chars.set(base, charVariant(header, base, spec.char)); return chars.get(base); };
+  const styledChar = original => { const base = style?.charPrId ?? original; if (!chars.has(base)) chars.set(base, charVariant(header, base, spec.char)); return chars.get(base); };
   const heading = styleChange && spec.paragraph?.heading ? elements(shape(header, 'paraPr', styleChange.paraPrId), 'hh:heading')[0]?.xml : null;
   const resolvedHeading = heading ? Object.fromEntries(attrs(heading, open(heading))) : null;
   const paraOf = original => {
@@ -1102,6 +1168,15 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
     if (!paras.has(base)) paras.set(base, paraVariant(header, base, spec.paragraph, modern, style?.charPrId, resolvedHeading));
     return paras.get(base);
   };
+  // [hwpx-cowork] 2026-12-22 keep(문단 주소 → { own: 둘 속성, chars·paras: 누가 정한 것이 아닌 모양 번호 }): 그 밖의 모양은 스타일의 옛 값과 같은 속성만 바꾼다 —
+  // 제안한 뒤 AI·사람이 직접 정한 값을 덮지 않는다(server/style-follow.js)
+  const given = styleChange?.keep ?? marks; const keep = given?.size ? given : null; const kept = new Map(); const oldChar = keep && shape(header, 'charPr', baseCharPrId); const oldPara = keep && shape(header, 'paraPr', baseParaPrId);
+  const part = (kind, original, own) => {
+    const key = `${kind} ${original} ${[...own].sort()}`; if (kept.has(key)) return kept.get(key);
+    const isChar = kind === 'char'; const all = (isChar ? spec.char : spec.paragraph) || {}; const patch = inheritedOnly(all, isChar ? RAW_CHAR : RAW_PARA, shape(header, isChar ? 'charPr' : 'paraPr', original), isChar ? oldChar : oldPara, own);
+    const id = !Object.keys(patch).length ? original : isChar ? charVariant(header, original, patch) : paraVariant(header, original, patch, modern, undefined, patch.heading ? resolvedHeading : null);
+    kept.set(key, { id, all: Object.keys(patch).length === Object.keys(all).length }); return kept.get(key);
+  };
   const bySec = new Map(); const seen = new Set();
   for (const ref of refs) {
     if (seen.has(ref)) continue; seen.add(ref);
@@ -1109,11 +1184,15 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
     if (!bySec.has(sec)) bySec.set(sec, []);
     bySec.get(sec).push(p);
   }
-  let changed = 0; const next = [];
+  let changed = 0; let left = 0; const next = [];
   for (const [sec, list] of bySec) {
     const edits = [];
     for (const p of list) {
-      const mine = [];
+      const mine = []; const mark = keep?.get(p.ref); const own = mark?.own; let whole = true;
+      const charOf = !mark ? styledChar : (original, seen = false, i = null) => {
+        const held = i == null || !mark.ranges?.length ? own : new Set([...own, ...mark.ranges.filter((g) => i >= g.start && i < g.end).flatMap((g) => [...g.keys])]);
+        if (!held.size && mark.chars.has(original)) return styledChar(original); const r = part('char', original, held); if (seen) whole &&= r.all; return r.id;
+      };
       if (changesChar) {
         const fc = Section.visibleChars(p, 'final'); let emptyId = null;
         if (!fc.length) {   // 빈 문단: inspectFormatting 의 emptyCharPrId 와 같은 run 의 모양을 바꾼다
@@ -1121,18 +1200,20 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
           emptyId = charOf(fr.find(r => !p.anchors.some(a => a.run === r && a.kind === 'ctrl'))?.charPr ?? fr.at(-1)?.charPr ?? '0');
         }
         // [hwpx-cowork] 2026-12-10 자동 번호 run 도 같은 모양으로(문단 전체 서식 — automaticNumberRuns)
-        const numberIds = new Map(automaticNumberRuns(p).map((x) => [x.run, charOf(x.charPrId)]));
-        mine.push(...characterShapeEdits(sec, p, fc.map(c => charOf(c.run?.charPr ?? '0')), emptyId, numberIds));
+        const numberIds = new Map(automaticNumberRuns(p).map((x) => [x.run, charOf(x.charPrId, true)]));
+        mine.push(...characterShapeEdits(sec, p, fc.map((c, i) => charOf(c.run?.charPr ?? '0', /\S/.test(c.ch), i)), emptyId, numberIds));
       }
       if (changesPara) {
-        const pp = paraOf(attr(sec.xml, sec.tokens[p.openTok], 'paraPrIDRef') ?? '0'); const tagBreak = {};
-        if (typeof wantBreak === 'boolean') {
+        const now = attr(sec.xml, sec.tokens[p.openTok], 'paraPrIDRef') ?? '0'; const tagBreak = {}; let pp;
+        if (mark && (Object.keys(spec.paragraph || {}).some((k) => own.has(k)) || !(now === baseParaPrId || mark.paras.has(now)))) { const r = part('para', now, own); whole &&= r.all; pp = r.id; } else pp = paraOf(now);
+        if (typeof wantBreak === 'boolean' && !mark) {
           if (p.parent) fail('FORMAT_SPEC', `쪽 나눔(pageBreakBefore)은 본문 문단에만 줄 수 있습니다(표 칸·글상자 안 문단은 안 됨) — ${p.ref}`);
           const on = attr(sec.xml, sec.tokens[p.openTok], 'pageBreak') === '1';
           if (!wantBreak) { if (on) tagBreak.pageBreak = '0'; } else if (!on && !paraPrBreakBefore(header, pp)) tagBreak.pageBreak = '1';
         }
         mine.push(...paragraphEdits(sec, p, { paraPrIDRef: pp, ...(paraStyle || styleChange ? { styleIDRef: styleChange?.id ?? style.id } : {}), ...tagBreak }));
       }
+      if (!whole) left++;
       if (!mine.length) continue;
       changed++;
       if (!keepLook) for (const ls of Section.linesegs(p)) mine.push({ start: ls.start, end: ls.end, text: '' });   // 저장된 줄 정보는 서식이 바뀌면 맞지 않는다(commit 과 같다) — 이름만 단 문단(keepLook)은 꼴이 그대로라 남긴다
@@ -1143,7 +1224,7 @@ export function formatParagraphs(doc, refs, input, styleChange = null, { keepLoo
   }
   for (const [sec, xml] of next) if (xml !== sec.xml) sec.load(xml);
   doc.header.xml = header.xml;
-  return { changed, total: seen.size };
+  return { changed, total: seen.size, ...(left ? { kept: left } : {}) };
 }
 
 /**
@@ -1912,7 +1993,7 @@ export function addStyleLeftMargin(doc, name, addPt) {
   doc.header.xml = header.xml; return true;
 }
 
-export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, update = false, applyToBase = false, nativeParagraph = null }) {
+export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, update = false, applyToBase = false, nativeParagraph = null, keep = null }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\x00-\x1f<>]/.test(name)) fail('FORMAT_SPEC', `스타일 이름을 확인하세요 — 받은 값 ${got(name)}(1~160자 글, 줄바꿈·< > 없이)`);
   const list = styleDefinitions(doc);
   if (!update && list.some(s => s.name.trim() === name.trim())) fail('STYLE_EXISTS', `이미 있는 스타일입니다: ${name}(값을 바꾸려면 update, 새 스타일이면 다른 이름)`);
@@ -1950,7 +2031,7 @@ export function defineStyle(doc, { name, baseStyle, type = 'PARA', format = {}, 
   if (applyToBase && !refs.length) fail('NO_PARAGRAPH', `「${base.name}」을 쓰는 문단이 없습니다. 정의만 만들려면 applyToBase를 빼세요`);
   return formattingTransaction(doc, () => {
     doc.header.xml = header.xml;
-    const result = formatParagraphs(doc, refs, spec, { id: out.id, baseParaPrId: base.paraPrId, paraPrId: paraId });
+    const result = formatParagraphs(doc, refs, spec, { id: out.id, baseParaPrId: base.paraPrId, paraPrId: paraId, ...(keep?.size ? { keep, baseCharPrId: base.charPrId } : {}) });
     return { ...out, ...result };
   });
 }

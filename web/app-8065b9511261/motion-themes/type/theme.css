@@ -1,0 +1,87 @@
+@keyframes cfx-caret-blink {
+
+  0%,
+  49% {
+    opacity: 1;
+  }
+
+  50%,
+  100% {
+    opacity: .35;
+  }
+}
+
+[data-fx-theme="type"] {
+  --ink: var(--cfx-accent, #0f766e);
+}
+
+[data-fx-theme="type"] .cfx-lock {
+  border: 1.5px dashed var(--ink);
+  background: rgba(15, 118, 110, .07);
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+[data-fx-theme="type"] .cfx-wash {
+  border: 0;
+  border-left: 2.5px solid var(--ink);
+  border-radius: 0;
+  background: linear-gradient(90deg, rgba(204, 251, 241, .78), rgba(240, 253, 250, .96) 24px, #f8fcfb);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: -3px 0 10px rgba(15, 118, 110, .24);
+}
+
+[data-fx-theme="type"] .cfx-hl {
+  background: rgba(180, 82, 69, .14);
+  border-bottom: 2px dotted #b44b3c;
+}
+
+.cfx-cur[data-fx-theme="type"] .cfx-cur-l,
+[data-fx-theme="type"] .cfx-mk,
+[data-fx-theme="type"] .cfx-stamp.cfx-ok {
+  background: var(--ink);
+}
+
+.cfx-cur[data-fx-theme="type"] path {
+  fill: var(--ink) !important;
+}
+
+.cfx-caret[data-fx-theme="type"] {
+  height: 1.2rem;
+  width: 3px;
+  border-left: 2.5px solid var(--ink);
+  margin-top: -.6rem;
+  filter: none;
+  box-shadow: 0 0 10px rgba(20, 184, 166, .55);
+  animation: cfx-caret-blink .55s steps(2, end) infinite;
+}
+
+.cfx-caret[data-fx-theme="type"]>* {
+  visibility: hidden;
+}
+
+[data-fx-theme="type"] .cfx-done,
+[data-fx-theme="type"] .cfx-ok {
+  border-color: var(--ink);
+}
+
+[data-fx-theme="type"] .cfx-err {
+  color: #fff;
+  border-color: #c2590c;
+  background-color: rgba(255, 243, 217, .92);
+}
+
+[data-fx-theme="type"] .cfx-stamp.cfx-err {
+  background: linear-gradient(135deg, #b45309, #9a3412);
+}
+
+[data-fx-theme="type"] .cfx-rej {
+  border-color: #b44b3c;
+}
+
+.cfx-sum[data-fx-theme="type"] {
+  border-radius: 5px;
+  background: #115e59;
+  font-variant-numeric: tabular-nums;
+}

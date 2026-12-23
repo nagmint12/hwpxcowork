@@ -412,7 +412,8 @@ test('worker는 빈 결과를 완료로 숨기지 않고 변경 불필요 검토
     await worker.process(await claim());
     const done = await api(`${D}/requests/${review.rid}`);
     assert.equal(done.status, 'done'); assert.match(done.summary, /문서 변경 없음/); assert.ok(done.summary.includes(noChangesReason));
-    assert.ok(!done.summary.includes('보고서 작성을 완료했습니다.'));
+    // 2026-12-23: AI 의 답은 지우지 않는다(질문의 답이 사라졌다) — 대신 '문서 변경 없음: 사유'가 늘 함께 남는다
+    assert.equal(done.summary, `보고서 작성을 완료했습니다.\n\n(문서 변경 없음: ${noChangesReason})`);
     assert.equal(worker.stats().failed, 1); assert.equal(worker.stats().completed, 1);
   } finally { await worker.stop(); await srv.stop(); }
 });

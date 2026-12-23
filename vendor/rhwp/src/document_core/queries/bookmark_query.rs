@@ -1,5 +1,6 @@
 //! 책갈피 조회/조작 기능
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::document_core::helpers::find_control_text_positions;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -109,7 +110,7 @@ impl DocumentCore {
         if let Some(s) = self.document.sections.get_mut(sec) {
             s.raw_stream = None;
         }
-        self.recompose_section(sec);
+        self.recompose_changed(sec, LayoutChange::Paragraph(para));
 
         Ok(r#"{"ok":true}"#.to_string())
     }
@@ -171,7 +172,7 @@ impl DocumentCore {
         if let Some(s) = self.document.sections.get_mut(sec) {
             s.raw_stream = None;
         }
-        self.recompose_section(sec);
+        self.recompose_changed(sec, LayoutChange::Paragraph(para));
 
         Ok(r#"{"ok":true}"#.to_string())
     }
@@ -225,7 +226,7 @@ impl DocumentCore {
             if let Some(s) = self.document.sections.get_mut(sec) {
                 s.raw_stream = None;
             }
-            self.recompose_section(sec);
+            self.recompose_changed(sec, LayoutChange::Paragraph(para));
             Ok(r#"{"ok":true}"#.to_string())
         } else {
             Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string())
@@ -263,7 +264,7 @@ impl DocumentCore {
         if let Some(section) = self.document.sections.get_mut(sec) {
             section.raw_stream = None;
         }
-        self.mark_section_dirty(sec);
+        self.mark_section_dirty_from(sec, parent_para);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
     }

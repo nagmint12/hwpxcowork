@@ -66,14 +66,41 @@ impl TypesetEngine {
             // 앵커 줄 아래끝 B 는 이 문단의 첫 줄(앞 간격 + 줄 높이 + 줄 뒤 간격). 판정 갈래·실측은 `page_band_verdict` 주석.
             if formatted.line_count() > 0 {
                 // 쪽 기준 띠 표는 측정 높이로 차지 상자를 낸다.
-                let band_table_height = crate::renderer::float_placement::page_band_table(para)
-                    .and_then(|_| {
-                        measured_tables
-                            .iter()
-                            .find(|mt| mt.para_index == para_idx && mt.control_index == 0)
-                    })
-                    .map(|mt| mt.total_height);
+                // [hwpx-cowork] 2026-12-21 ups093 task2279: 1×1 틀은 펼친 자식 높이를 틀로 다시 감싼 높이(`page_band_table_height_px`).
+                let band_table_height = crate::renderer::float_placement::page_band_table(para).and_then(|table| {
+                    measured_tables
+                        .iter()
+                        .find(|mt| mt.para_index == para_idx && mt.control_index == 0)
+                        .map(|mt| crate::renderer::float_placement::page_band_table_height_px(table, mt, self.dpi, styles))
+                });
                 let first_line_lead = formatted.spacing_before + formatted.line_advances_sum(0..1);
+                // [hwpx-cowork] 2026-12-22 ups093: 앵커 줄이 이 쪽에 들지 않으면 문단째 다음 쪽으로 가고, 쪽·종이 기준 자리차지 그림의 띠도 그 쪽에서
+                // 정해진다. 넘기기 전 쪽에서 판정하면 새 쪽에 띠가 없어 앵커 줄과 뒤 글이 그림 위에 겹쳤다. 한/글 2022 실측 제주
+                // 관광교육 계획 문단 3244: 앞 쪽 끝 64172 에서 넘어가 그림 764..57964, 앵커 줄 57964, 다음 줄 59884.
+                let anchors_page_band = para.controls.iter().any(|control| {
+                    let common = match control {
+                        Control::Picture(picture) => &picture.common,
+                        Control::Shape(shape) => shape.common(),
+                        Control::Equation(equation) => &equation.common,
+                        _ => return false,
+                    };
+                    !common.treat_as_char
+                        && common.text_wrap == crate::model::shape::TextWrap::TopAndBottom
+                        && matches!(
+                            common.vert_rel_to,
+                            crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper
+                        )
+                });
+                let first_line_bottom = st.current_height
+                    + formatted.spacing_before
+                    + formatted.line_heights.first().copied().unwrap_or(0.0);
+                if anchors_page_band
+                    && st.col_count == 1
+                    && !st.current_items.is_empty()
+                    && first_line_bottom > st.available_height() + 4.0
+                {
+                    st.advance_column_or_new_page_with_storage(storage)?;
+                }
                 self.judge_page_bands_with_storage(
                     st,
                     para_idx,
@@ -81,6 +108,7 @@ impl TypesetEngine {
                     Some(first_line_lead),
                     band_table_height,
                     false,
+                    paragraphs,
                     storage,
                 )?;
                 self.judge_para_object_anchor_break_with_storage(
@@ -393,7 +421,7 @@ impl TypesetEngine {
             // [hwpx-cowork] 2026-11-26 R6A: 표 칸 안 그릇 밖 쪽·종이 기준 자리차지 개체도 표를 놓기 전에 글 침범·붙들기 판정 판정 — 표 칸 목록도
             // 본문 글상자 안 개체와 같은 길(한/글 2022 기록 regression-20261103 A-149b4b3521b2
             //
-            self.judge_page_bands_with_storage(st, para_idx, para, None, None, true, storage)?;
+            self.judge_page_bands_with_storage(st, para_idx, para, None, None, true, paragraphs, storage)?;
             self.place_fixed_cell_child(st, para_idx, para, measured_tables);
             // 표 문단: Phase 2에서 전환 예정. 현재는 기존 방식 호환용 stub.
             self.typeset_table_paragraph_with_storage(
@@ -522,6 +550,7 @@ impl TypesetEngine {
         first_line_lead: Option<f64>,
         band_table_height: Option<f64>,
         nested_only: bool,
+        paragraphs: &[Paragraph],
         storage: &S,
     ) -> Result<(), S::Error> {
         for _ in 0..2 {
@@ -548,7 +577,25 @@ impl TypesetEngine {
                         continue;
                     };
                     match judged.verdict {
-                        PageBandVerdict::Place => st.preplace_page_band(judged.record),
+                        PageBandVerdict::Place => {
+                            // [hwpx-cowork] 2026-12-21 ups093 fl_reltb: 쪽 기준 띠 표는 그대로 놓은 쪽을 남긴다 — 앵커 줄이 띠에 밀려
+                            // 쪽을 넘쳐도 표는 이 쪽(`band_table_place_pages`, 소비 = section.rs 띠 표 항목).
+                            if nested == 0
+                                && crate::renderer::float_placement::page_band_table(para)
+                                    .is_some_and(|t| matches!(para.controls.get(control_index), Some(Control::Table(c)) if std::ptr::eq(&**c, t)))
+                            {
+                                st.note_band_table_place_page(para_idx, judged.record.page);
+                            }
+                            st.preplace_page_band(judged.record)
+                        }
+                        PageBandVerdict::Reflow
+                            if nested == 0
+                                && st.col_count == 1
+                                && crate::renderer::float_placement::page_band_table(para).is_none()
+                                && !st.stored_page_top_agrees_with_band(paragraphs, judged.record.bottom, self.dpi) =>
+                        {
+                            st.trace_fallback(para_idx, "object.band.stored_page_top");
+                        }
                         PageBandVerdict::Reflow if st.reflow_ready() => {
                             st.request_reflow(judged.record);
                             reflow = true;

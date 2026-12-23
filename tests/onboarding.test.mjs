@@ -120,3 +120,16 @@ test('시작 카드 WebP 다섯 개는 원본 SVG와 함께 존재하고 가벼�
     assert.ok(fs.existsSync(new URL(`../web/onboarding-assets/${icon.icon}.svg`, import.meta.url)));
   }
 });
+
+test('시작 페이지는 고르는 단계 없이 하는 일과 시작 단추를 한 화면에 두고 설치 안내는 접어 두며, 그림은 밝은·어두운 판의 움직이는 WebP 다', () => {
+  const html = fs.readFileSync(new URL('../web/onboarding.html', import.meta.url), 'utf8');
+  for (const id of ['skip', 'hero-start', 'tutorial-start', 'download', 'install']) assert.match(html, new RegExp(`id="${id}"`));
+  assert.doesNotMatch(html, /data-choice|<details[^>]* open/);
+  const pictures = [...html.matchAll(/src="(\/onboarding-assets\/anim\/[\w-]+\.webp)"/g)].map(m => m[1]);
+  assert.equal(pictures.length, 2);
+  for (const picture of pictures) {
+    const data = fs.readFileSync(new URL('../web' + picture, import.meta.url));
+    assert.ok(data.includes('ANMF'), picture);
+    assert.ok(data.length < 400 * 1024, picture);
+  }
+});

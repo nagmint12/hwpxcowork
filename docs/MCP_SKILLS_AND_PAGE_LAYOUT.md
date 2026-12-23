@@ -38,7 +38,7 @@
   "expected_attempt": 1,
   "ops": [
     {"op":"paper","section":0,"orientation":"landscape","margins":{"left":20,"right":20}},
-    {"op":"footer","section":0,"text":"대학혁신센터","style":"&꼬리말(홀)"},
+    {"op":"footer","section":0,"text":"성과관리팀","style":"&꼬리말(홀)"},
     {"op":"page_number","section":0,"position":"BOTTOM_CENTER","start":3}
   ]
 }

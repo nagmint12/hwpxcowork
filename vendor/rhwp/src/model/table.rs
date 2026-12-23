@@ -113,6 +113,7 @@ impl std::fmt::Debug for LayoutPageBreakCache {
 /// bit 0-1: 0=나누지 않음, 1=셀 단위로 나눔, 2=나눔(글줄부터 이어받기).
 /// 공식 원문의 값 2 중복 기재 정정은 mydocs/tech/hwp_spec_errata.md §35 참조.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[derive(serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub enum TablePageBreak {
     /// 나누지 않음 (0)
     #[default]

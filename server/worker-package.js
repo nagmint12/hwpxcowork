@@ -7,7 +7,7 @@ export const WORKER_PACKAGE_PREFIX = 'hwpx-ai-worker/';
 // 묶은 앱(scripts/bundle-app.mjs — Windows 앱)에는 아래 원래 파일이 없다 → 묶기 전에 같은 함수로 만든 ZIP 을 이 자리에 두고 그것을 준다(2026-12-18)
 export const WORKER_PACKAGE_PREBUILT = 'server/worker-package.zip';
 export const WORKER_PACKAGE_FILES = Object.freeze([
-  'server/worker.js', 'server/ai.js', 'server/codex-ai.js', 'server/codex-mcp.js', 'server/claude-cli-ai.js', 'server/personal-instructions.js', 'server/google-cli-ai.js', 'server/aimock.js', 'server/bridge.js', 'server/format-schema.js', 'server/table-schema.js', 'scripts/ai-worker.mjs',
+  'server/worker.js', 'server/ai.js', 'server/codex-ai.js', 'server/codex-mcp.js', 'server/claude-cli-ai.js', 'server/cli-update.js', 'server/personal-instructions.js', 'server/ai-session-prefs.js', 'server/runner-sessions.js', 'server/runner-conversations.js', 'server/runner-personal.js', 'server/runner-mcp-launch.js', 'server/google-cli-ai.js', 'server/aimock.js', 'server/bridge.js', 'server/format-schema.js', 'server/table-schema.js', 'scripts/ai-worker.mjs',
   'server/api-mcp-tools.js', 'server/api-responses-agent.js', 'server/api-messages-agent.js', 'server/api-gemini-agent.js', 'server/api-tool-loop.js', 'server/tool-profiles.js', 'server/image-integrity.js', 'engine/picture.js', 'engine/xmlscan.js', 'engine/table-edit.js', 'engine/errors.js',
   'engine/style-properties.js',   // server/format-schema.js 가 문단 탭(tabs) 꼴로 불러온다(2026-12-10 서식 작업 1단계)
   'engine/caption-place.js',   // engine/table-edit.js 가 불러온다(2026-11-27 캡션 자리) — 빠져 있어 풀어 놓은 실행기가 시작하지 못했다(2026-12-01 넣음)

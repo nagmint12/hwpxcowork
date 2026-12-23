@@ -123,7 +123,12 @@ fn resolve_with(
     let host_line_rides_below = ft.host_spacing.after
         - ft.host_spacing.spacing_after_only
         - crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_bottom), dpi)
-        > 0.01;
+        > 0.01
+        // [hwpx-cowork] 2026-12-22 ups093b: 제자리 앵커 줄이 표 바깥 상자 위에서 끝나면(세로 오프셋 ≥ 줄 높이) 그 줄은 표 아래로 가지 않는다 —
+        // 표 뒤 몫에 든 줄 높이를 띠에 더하면 뒤 문단의 표가 그만큼 아래로 밀린다. 한/글 2022 issue8859 문단 11(오프셋 3629, 줄 0..1400):
+        // 띠 끝 40580 = 3629 + 141 + 36669 + 141, 문단 13 의 표 40849 = 40580 + 128 + 141(종전 42249 → 다음 쪽).
+        && !(host_line_drop <= 0.0
+            && origin + fmt.spacing_before + fmt.line_heights.first().copied().unwrap_or(0.0) <= outer_box_top + 0.01);
     let band_bottom = if host_line_rides_below { occupied_bottom } else { table_box.outer_box_bottom.min(occupied_bottom) };
     Some(ParagraphFloatPlacement {
         flow: ParagraphFloatFlow::ComputedEmptyHost {

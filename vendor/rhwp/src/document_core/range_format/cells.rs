@@ -41,6 +41,7 @@ pub(crate) struct CellSpan {
 /// 칸 문단 하나의 원래 값 — 되돌리기는 이것을 그대로 돌려놓는다.
 #[derive(Clone)]
 pub(crate) struct CellPrevious {
+    style_id: u8,
     para_shape_id: u16,
     char_shapes: Vec<CharShapeRef>,
     line_segs: Vec<LineSeg>,
@@ -118,10 +119,6 @@ impl DocumentCore {
         let Some((format, reflow)) = self.parse_range_format(properties, paragraph)? else {
             return Ok(BodyFormat(None));
         };
-        // [hwpx-cowork] 2026-12-16 칸 문단 스타일은 셀 블록 스타일 길(`applyCellStyle` 묶음)이 맡는다 — 칸 범위 대기열은 모양만.
-        if matches!(format, Format::Style { .. }) {
-            return Err(HwpError::RenderError("표 칸 범위에는 스타일을 걸지 않습니다(applyCellStyle).".into()));
-        }
         // [hwpx-cowork] 2026-12-16 글자 크게·작게는 블록 칸 글자 모양 하나라도 1pt~4096pt 밖이 되면 블록 전체를 그대로(한/글 실측
         // — `size_step_leaves_limits`). 칸 범위가 칸 문단마다 거는 구간(0..길이)과 같은 글자 모양을 본다.
         if let Format::Character(mods) = &format {
@@ -147,7 +144,28 @@ impl DocumentCore {
                         == crate::model::style::ParaShapeMods::default(),
                 mods.head_type.is_some() || mods.para_level.is_some() || mods.numbering_id.is_some(),
             ),
-            Format::Character(_) | Format::Style { .. } => (!reflow, false),
+            Format::Character(_) => (!reflow, false),
+            // 번호·개요 문단이 되거나 번호를 잃는 스타일은 문서 전체의 번호를 다시 센다.
+            Format::Style { id, .. } => {
+                let info = &self.document.doc_info;
+                let numbered = |shape: u16| {
+                    info.para_shapes.get(shape as usize).is_some_and(|shape| {
+                        matches!(shape.head_type, crate::model::style::HeadType::Number | crate::model::style::HeadType::Outline)
+                    })
+                };
+                let style = &info.styles[*id];
+                let numbering = style.style_type != 1
+                    && (numbered(style.para_shape_id)
+                        || match self.document.sections[section].paragraphs[para].controls.get(control) {
+                            Some(Control::Table(table)) => cells
+                                .iter()
+                                .filter_map(|&cell| table.cells.get(cell))
+                                .flat_map(|cell| cell.paragraphs.iter())
+                                .any(|paragraph| numbered(paragraph.para_shape_id)),
+                            _ => false,
+                        });
+                (false, numbering)
+            }
         };
         let span = CellSpan { section, para, control, cells: cells.into(), shape, end_row, neutral, eager };
         let history = BodyFormat(Some(Arc::new(Mutex::new(RangeChange {
@@ -207,7 +225,7 @@ impl DocumentCore {
             if span.eager {
                 self.rebuild_resolved_styles();
             }
-            self.mark_section_dirty(span.section);
+            self.mark_section_dirty_from(span.section, span.para);
             self.paginate_if_needed();
             return;
         }
@@ -352,6 +370,7 @@ impl DocumentCore {
             }
             if pass.forward {
                 change.cell_original.entry(key).or_insert_with(|| CellPrevious {
+                    style_id: para.style_id,
                     para_shape_id: para.para_shape_id,
                     char_shapes: para.char_shapes.clone(),
                     line_segs: para.line_segs.clone(),
@@ -359,8 +378,29 @@ impl DocumentCore {
                 });
                 let reflow = change.reflow;
                 match &change.format {
-                    // [hwpx-cowork] 2026-12-16 칸 범위는 스타일을 받지 않는다(`apply_cell_range_format` 이 거절).
-                    Format::Style { .. } => continue,
+                    // [hwpx-cowork] 2026-12-22 스타일도 같은 대기열로 — 종전에는 칸마다 문서 전체의 스타일을 다시 풀고 끝에
+                    // 구역 전체를 다시 나눴다(1만 8천 칸: 적용만 37초).
+                    Format::Style { id, reset } => {
+                        let (id, reset) = (*id, *reset);
+                        let old_spaces = stored_layout.then(|| SpaceStyleUsage::paragraph_ids(para));
+                        let before = self.document.doc_info.para_shapes.len();
+                        if self.set_cell_style_for_format(s, p, &[(c, cell, cp)], id, reset).is_err() {
+                            continue;
+                        }
+                        if let Some(old) = old_spaces {
+                            if let Some(para) = self.get_cell_paragraph_ref(s, p, c, cell, cp) {
+                                let new = SpaceStyleUsage::paragraph_ids(para);
+                                usage_changed |= old != new
+                                    && Arc::make_mut(&mut self.styles.space_usage).replace_table(&old, &new);
+                            }
+                        }
+                        if self.document.doc_info.para_shapes.len() != before {
+                            self.refresh_range_style_definitions(false);
+                            self.cell_reflow_styles = None;
+                        }
+                        self.ensure_cell_reflow_styles();
+                        self.reflow_cell_paragraph(s, p, c, cell, cp);
+                    }
                     Format::Character(mods) => {
                         // 문단 전체(0..길이)에 건다.
                         // [hwpx-cowork] 2026-12-10 한/글 2022 실측(셀 블록 진하게·글자 크기·장평 등):
@@ -432,6 +472,7 @@ impl DocumentCore {
                 let Ok(para) = self.get_cell_paragraph_mut(s, p, c, cell, cp) else {
                     continue;
                 };
+                para.style_id = prev.style_id;
                 para.para_shape_id = prev.para_shape_id;
                 para.char_shapes = prev.char_shapes;
                 para.line_segs = prev.line_segs;
@@ -623,5 +664,63 @@ impl DocumentCore {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::document_core::DocumentCore;
+
+    fn table_core() -> DocumentCore {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_native(0, 0, 0, 40, 3).unwrap();
+        core
+    }
+
+    fn table(core: &DocumentCore) -> (usize, usize) {
+        core.document.sections[0].paragraphs.iter().enumerate()
+            .find_map(|(p, para)| para.controls.iter().position(|c| matches!(c, crate::model::control::Control::Table(_))).map(|c| (p, c)))
+            .unwrap()
+    }
+
+    fn cell_state(core: &DocumentCore, para: usize, control: usize) -> Vec<String> {
+        (0..120)
+            .map(|cell| {
+                let p = core.get_cell_paragraph_ref(0, para, control, cell, 0).unwrap();
+                format!("{} {} {:?} {:?}", p.style_id, p.para_shape_id, p.char_shapes, p.line_segs)
+            })
+            .collect()
+    }
+
+    /// 칸 범위 스타일 = 칸마다 건 스타일. 되돌리면 스타일 번호까지 처음 그대로다.
+    #[test]
+    fn cell_range_style_matches_per_cell_style_and_undoes() {
+        let mut each = table_core();
+        let mut range = table_core();
+        let (para, control) = table(&each);
+        for core in [&mut each, &mut range] {
+            for cell in 0..120 {
+                core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "칸 글").unwrap();
+            }
+        }
+        let style = each.document.doc_info.styles.iter().position(|s| s.style_type == 0 && s.para_shape_id != 0).unwrap_or(1);
+        let before = cell_state(&range, para, control);
+        each.begin_batch_native().unwrap();
+        for cell in 0..120 {
+            each.apply_cell_style_native_ex(0, para, control, cell, 0, style, true).unwrap();
+        }
+        each.end_batch_native().unwrap();
+        range.set_typeset_tail_deferral(true);
+        let json = format!(r#"{{"styleId":{style},"styleReset":true}}"#);
+        let mut history = range.apply_cell_range_format(0, para, control, (0..120).collect(), &json, 0, Some(true)).unwrap();
+        range.flush_typeset_tail();
+        assert_eq!(cell_state(&range, para, control), cell_state(&each, para, control));
+        for page in 0..each.page_count() {
+            assert_eq!(range.get_page_layer_tree_native(page).unwrap(), each.get_page_layer_tree_native(page).unwrap(), "{page}쪽");
+        }
+        range.swap_body_range_format(&mut history, 0).unwrap();
+        range.flush_typeset_tail();
+        assert_eq!(cell_state(&range, para, control), before);
     }
 }

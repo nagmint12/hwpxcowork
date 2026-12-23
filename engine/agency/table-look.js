@@ -6,7 +6,7 @@
 //   fixed — 모양이 정해진 장식 표(장 머리 띠·제목 상자·요약 상자·참고 상자): 칸마다 그대로, 병합 그대로, 크기가 같아야 한다
 // 열 수가 꼴과 다르면(grid): 첫 열 = 꼴 첫 열, 끝 열 = 꼴 끝 열, 가운데 열 = 꼴 가운데 열(가까운 것) — 너비는 첫·끝 열 그대로, 나머지를 가운데 열들이 나눈다.
 import { EngineError, quote, someOf } from '../errors.js';
-import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalogReadOnly, forcedPageBreak, styleDefinitions, charShapeProps } from '../formatting.js';
+import { inspectFormatting, formatParagraphs, formatRange, namedStyle, formattingCatalogReadOnly, forcedPageBreak, styleDefinitions, charShapeProps, charFontSpace } from '../formatting.js';
 import { tableGeometry, readBorderFill, lineSpec } from '../table-edit.js';
 import { sectionTextHeight } from '../table.js';
 import { captionPlacement } from '../caption-place.js';
@@ -31,18 +31,18 @@ export function parseLine(v) {
 const lineText = (s) => (!s ? 'NONE' : `${s.type || 'NONE'} ${s.width} ${s.color}`);
 
 /** 문단 서식 조회 결과 → 글자 수가 가장 많은 글자 모양(꼴의 char) | null(글 없음) */
-function mainChar(f, emptyShapes) {
+function mainChar(doc, f, emptyShapes) {
   const groups = new Map();
   for (const r of f.runs || []) {
-    const c = r.char; const key = JSON.stringify([c.font, c.sizePt, c.bold, c.italic, c.underline, c.color, c.ratioPct, c.spacingPct]);
-    const g = groups.get(key) || { c, n: 0 }; g.n += Math.max(1, r.end - r.start); groups.set(key, g);
+    const c = r.char; const space = charFontSpace(doc, r.charPrId); const key = JSON.stringify([c.font, c.sizePt, c.bold, c.italic, c.underline, c.color, c.ratioPct, c.spacingPct, space]);
+    const g = groups.get(key) || { c, space, n: 0 }; g.n += Math.max(1, r.end - r.start); groups.set(key, g);
   }
   const top = [...groups.values()].sort((a, b) => b.n - a.n)[0];
   const c = top?.c || emptyShapes.get(f.emptyCharPrId);
   if (!c) return null;
   // [hwpx-cowork] 2026-12-04 대상 표가 굵거나 유색이어도 예시의 보통·검정·기본 자간을 복원한다.
   return { ...(c.font ? { font: c.font } : {}), sizePt: c.sizePt, bold: c.bold, italic: c.italic, underline: c.underline,
-    color: c.color, ratioPct: c.ratioPct, spacingPct: c.spacingPct };
+    color: c.color, ratioPct: c.ratioPct, spacingPct: c.spacingPct, fontSpace: !!(top ? top.space : charFontSpace(doc, f.emptyCharPrId)) };   // [hwpx-cowork] 2026-12-22 빈칸 폭 꼴(useFontSpace) — 새 문서 틀 바탕글의 값을 물려받지 않게
 }
 
 /** 예시 칸 하나 → 칸 꼴 { lines, fill?, valign, height_mm, style?, char?, paragraph? } */
@@ -59,7 +59,7 @@ function cellLook(doc, geo, c, cellInfo, roleById, emptyShapes) {
   if (first) {
     const f = inspectFormatting(doc, first, { fingerprint: false });
     // [hwpx-cowork] 2026-12-04 예시의 빈 입력 칸에도 새 글을 쓸 글자 모양이 있다.
-    const ch = mainChar(f, emptyShapes);
+    const ch = mainChar(doc, f, emptyShapes);
     if (ch) out.char = ch;
     // [hwpx-cowork] 2026-12-04 역할 스타일을 아직 들이지 않은 문서에서도 줄 간격·들여쓰기·문단 여백을 지킨다.
     const { align, lineSpacing, indentPt, leftMarginPt, rightMarginPt, spaceBeforePt, spaceAfterPt } = f.paragraph;

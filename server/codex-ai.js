@@ -1,6 +1,10 @@
 // 개인 ChatGPT 로그인으로 Codex를 실행하고 배정된 문서를 MCP v3 작업 도구로 직접 편집한다(2026-12-03 — 예전 연결 v1·v2 의 첫 입력·지침은 지웠다).
 import { ATTACH_TYPES_TEXT } from './file-types.js';   // [2026-12-11] 첨부로 올릴 수 있는 종류(압축 풀기 안내)
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { extraFolders, permissionNote } from './ai-session-prefs.js';
+import { updateCli, cliUpdateRunning } from './cli-update.js';
+import { codexAgentsLocked, codexPersonalMcp, codexSkillConfig, readCodexMcp, readCodexSkills, personalToolsNote } from './runner-personal.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +13,7 @@ import { validateCodexJob } from './codex-mcp.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
 import { officeMcpPrompt, officeSystemInstructions, officeBriefMatches } from './office-agent-prompt.js';
-import { codexPersonalNote } from './personal-instructions.js';
+import { codexPersonalNote, runnerShellOn } from './personal-instructions.js';
 import { withAiDebug, debugRecord, debugError, debugStream, currentAiDebug } from './ai-debug.js';
 import { MODEL_SELECTION_MODES, MODEL_SELECTION_INSTRUCTIONS, selectableCodexModels,
   modelSelectionSchema, modelSelectionPrompt, parseModelSelection, combineCodexUsage } from './codex-model-selection.js';
@@ -53,6 +57,8 @@ export const CODEX_LEAN_TOOL_ARGS = Object.freeze(['--disable', 'image_generatio
 //                       샌드박스 사용자에서 TLS 단계가 실패한다(SEC_E_NO_CREDENTIALS) → 첫 입력에 'node 로 받기'를 알린다(codexWebNote).
 // 판단용 실행(connectMcp=false — 모델 고르기)은 그대로 웹·명령·MCP 없이 둔다.
 export const CODEX_WEB_ACCESS_CONFIG = Object.freeze(['web_search="live"', 'sandbox_workspace_write.network_access=true']);
+const CODEX_WEB_OFF_CONFIG = Object.freeze(['web_search="disabled"', 'sandbox_workspace_write.network_access=false']);   // 사용자가 웹을 끈 때만
+const CONVERSATION_GONE = /no rollout found|thread\/resume failed/i;
 
 // v3(실험 연결) 큰 읽기(2026-11-20 — docs/MCP_REDESIGN_2026-11-16.md §19): Codex 0.166 은 도구 출력을 모델 문맥에 약 1만 6천 토큰까지만 넣는다
 // (exec 의 max_output_tokens 를 크게 줘도 — 65쪽 보고서 103,772자를 한 번에 읽히자 가운데 79,000자가 '…tokens truncated…'로 빠졌다).
@@ -70,8 +76,8 @@ export function codexToolOutputTokens(surface = MCP_SURFACE, env = process.env) 
 }
 
 // mcpName: Codex 설정의 MCP 서버 이름(모델에게 보이는 도구 이름 mcp__<이름>__*) — HWPX 는 'hwpx', office 작업은 그 종류(docx·pptx·xlsx — 2026-12-01, HWPX 와 섞지 않음)
-export function codexExecArgs({ model, effort, platform = process.platform, instructionsFile, connectMcp = true, leanTools = false, features = null, toolOutputTokens = null, mcpName = 'hwpx' }) {
-  const args = ['--no-daemon', 'exec', '--strict-config', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', connectMcp ? 'workspace-write' : 'read-only', '--color', 'never', '--json'];
+export function codexExecArgs({ model, effort, platform = process.platform, instructionsFile, connectMcp = true, leanTools = false, features = null, toolOutputTokens = null, mcpName = 'hwpx', permissions = null, folders = [], resume = null, personalMcp = null, skillCatalog = [] }) {
+  const args = ['--no-daemon', 'exec', '--strict-config', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', !connectMcp ? 'read-only' : permissions?.files === 'all' ? 'danger-full-access' : 'workspace-write', '--color', 'never', '--json'];
   for (const feature of DISABLED_FEATURES) args.push('--disable', feature);
   for (const config of CONFIG) args.push('-c', config);
   // --ignore-user-config로 Windows 실행 방식까지 빠지면 workspace-write가 read-only로 내려간다.
@@ -81,18 +87,31 @@ export function codexExecArgs({ model, effort, platform = process.platform, inst
   if (model) args.push('--model', model);
   if (effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
   if (connectMcp && Number.isInteger(toolOutputTokens) && toolOutputTokens > 0) args.push('-c', `tool_output_token_limit=${toolOutputTokens}`);
-  if (instructionsFile) args.push('-c', `model_instructions_file=${JSON.stringify(instructionsFile)}`, '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false', '-c', 'skills.bundled.enabled=false', '--disable', 'multi_agent', '--disable', 'skill_search');
+  if (instructionsFile) args.push('-c', `model_instructions_file=${JSON.stringify(instructionsFile)}`, '-c', 'project_doc_max_bytes=0');
+  // 0.174는 대화를 열 때의 multi_agent 버전을 기억한다. 끔은 이번 실행의 깊이로 막아야 같은 대화에서 다시 켤 수 있다.
+  const agents = connectMcp && permissions?.agents === true;
+  const skills = connectMcp && permissions?.skills === true;
+  if (!permissions || !connectMcp) args.push('--disable', 'multi_agent');
+  args.push('-c', agents ? 'agents.enabled=true' : 'agents.max_depth=0', '-c', `skills.include_instructions=${skills}`, '-c', 'skills.bundled.enabled=false');
+  const skillConfig = codexSkillConfig(skillCatalog, skills);
+  if (skillConfig) args.push('-c', skillConfig);
+  for (const key of ['hooks', 'skill_search', 'skill_mcp_dependency_install']) if (!features || features.has(key)) args.push('--disable', key);
   if (connectMcp) {
     const bridge = fileURLToPath(new URL('./codex-mcp.js', import.meta.url));
     if (!/^[a-z][a-z0-9_]{0,31}$/.test(mcpName)) throw new Error('MCP 서버 이름이 올바르지 않습니다');
     const m = `mcp_servers.${mcpName}`;
-    for (const config of [`${m}.command=${JSON.stringify(process.execPath)}`, `${m}.args=${JSON.stringify([bridge])}`, `${m}.env_vars=["HWPX_COWORK_TOKEN","HWPX_CODEX_JOB"]`, `${m}.required=true`, `${m}.startup_timeout_sec=30`, `${m}.tool_timeout_sec=120`, `${m}.default_tools_approval_mode="auto"`,
+    for (const config of [`${m}.command=${JSON.stringify(process.execPath)}`, `${m}.args=${JSON.stringify([bridge])}`, `${m}.env_vars=["HWPX_COWORK_TOKEN","HWPX_CODEX_JOB","HWPX_COWORK_DEBUG_DIR"]`, `${m}.required=true`, `${m}.startup_timeout_sec=30`, `${m}.tool_timeout_sec=120`, `${m}.default_tools_approval_mode="auto"`,
       // 2026-12-09: save_result_file 은 openWorldHint(웹에서 받음) 표시라 'auto' 가 승인을 묻는데 approval_policy=never 라 거절된다
       // ('MCP tool call requires approval, but approval policy is never' — 실제 Codex 실행에서 확인). 이 도구 하나만 묻지 않고 승인한다
       // (값 auto·prompt·writes·approve — codex-cli 0.174 의 설정 검사 오류로 확인)
-      `${m}.tools.save_result_file.approval_mode="approve"`]) args.push('-c', config);
+      permissions?.web === false ? `${m}.disabled_tools=["save_result_file"]` : `${m}.tools.save_result_file.approval_mode="approve"`]) args.push('-c', config);
     // 웹 검색·명령 네트워크(2026-12-09 — CODEX_WEB_ACCESS_CONFIG). HWPX·office 작업 모두
-    for (const config of CODEX_WEB_ACCESS_CONFIG) args.push('-c', config);
+    for (const config of permissions?.web === false ? CODEX_WEB_OFF_CONFIG : CODEX_WEB_ACCESS_CONFIG) args.push('-c', config);
+    // 개인 MCP(2026-12-23 — server/runner-personal.js): 켠 때만. 비밀 값은 환경 변수로 넘기고 모델의 셸에는 숨긴다(뒤의 -c 가 CONFIG 의 목록을 대신한다)
+    if (permissions?.mcp && personalMcp?.names.length) { for (const config of personalMcp.config) args.push('-c', config); args.push('-c', `shell_environment_policy.exclude=${JSON.stringify(['HWPX_COWORK_TOKEN', 'HWPX_CODEX_JOB', ...personalMcp.hidden])}`); }
+    // 사용자가 정한 권한(2026-12-23 — server/ai-session-prefs.js): 지정 폴더 쓰기 · 명령 실행 끄기
+    if (permissions?.files === 'folders' && folders.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(folders)}`);
+    if (permissions?.shell === false) args.push('--disable', 'shell_tool', '--disable', 'unified_exec');
     // 이 CLI 의 features list 에 없는 기능은 넘기지 않는다(모르는 이름이면 CLI 가 실행을 거절한다)
     if (leanTools) for (let i = 0; i < CODEX_LEAN_TOOL_ARGS.length; i += 2) {
       if (CODEX_LEAN_TOOL_ARGS[i] === '--disable' && features && !features.has(CODEX_LEAN_TOOL_ARGS[i + 1])) continue;
@@ -102,8 +121,16 @@ export function codexExecArgs({ model, effort, platform = process.platform, inst
     // 판단용 실행에는 문서 변경·파일·명령·검색 도구와 HWPX 인증값을 주지 않는다.
     args.push('-c', 'mcp_servers={}', '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec');
   }
+  // resume(2026-12-23): 이어 갈 대화 번호 — exec 의 옵션(샌드박스·설정)은 'resume' 앞에 둔다(0.174 실측: 이번 값이 쓰인다)
+  if (resume) args.push('resume', resume);
   args.push('-');
   return args;
+}
+
+/** 이번 실행의 대화 번호(첫 thread.started) */
+export function codexThreadId(stdout) {
+  for (const line of String(stdout || '').split('\n')) { if (!line.includes('thread.started')) continue; try { const e = JSON.parse(line); if (e.type === 'thread.started' && e.thread_id) return String(e.thread_id); } catch { /* 다음 줄 */ } }
+  return null;
 }
 
 /** 이번 CLI 실행의 공개 JSON 이벤트만 집계한다. CLI turn은 내부 모델 호출 수가 아니다. */
@@ -298,7 +325,8 @@ export function runProcess(launch, args, { spawn = nodeSpawn, env, cwd, input = 
         stdout.close({ code, failure: failure && debugError(failure) }); stderr.close({ code });
         debugRecord('cli.exit', { code, failure: failure && debugError(failure), receivedBytes: received, keptBytes: bytes });
       } catch (e) { failure = e; }
-      if (failure) { failure.usage = codexUsage(Buffer.concat(out).toString('utf8')); reject(failure); } else resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+      if (failure) { Object.defineProperty(failure, 'head', { value: Buffer.concat(out.slice(0, 20)).toString('utf8').slice(0, 65536) });   // 멈춘 실행의 대화 번호(첫 줄들) — 기록에 섞이지 않게 숨긴 칸
+        failure.usage = codexUsage(Buffer.concat(out).toString('utf8')); reject(failure); } else resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
     };
     const stop = (reason) => {
       if (finished || failure) return;
@@ -416,7 +444,12 @@ export class CodexProposer {
   }
   listModels({ signal } = {}) { return listCodexModels({ command: this.command, spawn: this.spawn, env: this.env, resolveCommand: this.resolveCommand, signal }); }
 
-  async selectModel(request, { directory, temp, launch, signal }) {
+  /** [2026-12-23] 쉬는 동안 CLI 를 새 판으로(server/worker.js maintainCli) — 모델 호출 없음 */
+  updateCli({ signal } = {}) { return updateCli('codex', { verify: () => this.check(), resolve: () => this.resolveCommand(this.command, this.env), env: codexEnvironment(this.env), userEnv: this.env, spawn: this.spawn, signal }); }
+  /** 이 PC 의 다른 실행기가 CLI 를 바꾸는 중인가 */
+  cliUpdating() { return cliUpdateRunning('codex'); }
+
+  async selectModel(request, { directory, temp, launch, signal, skillCatalog }) {
     let fallback = { model: this.model, effort: this.effort }; let usage; let judging = false;
     try {
       const models = selectableCodexModels(await this.listModels({ signal }));
@@ -429,12 +462,12 @@ export class CodexProposer {
       await fs.writeFile(instructionsFile, MODEL_SELECTION_INSTRUCTIONS, 'utf8');
       await fs.writeFile(schemaFile, JSON.stringify(modelSelectionSchema(models)), 'utf8');
       // 판단용 모델은 기존 선택을 쓰되 지원되는 가장 낮은 강도로 짧게 판단한다.
-      const args = codexExecArgs({ model: judge.id, effort: CODEX_EFFORTS.find(e => judge.efforts.includes(e)), instructionsFile, connectMcp: false });
+      const args = codexExecArgs({ model: judge.id, effort: CODEX_EFFORTS.find(e => judge.efforts.includes(e)), instructionsFile, connectMcp: false, skillCatalog });
       args.splice(-1, 0, '--output-schema', schemaFile);
       judging = true;
       const result = await runProcess(launch, args, { spawn: this.spawn,
         env: { ...codexEnvironment(this.env), TEMP: temp, TMP: temp, TMPDIR: temp }, cwd: directory,
-        input: modelSelectionPrompt(request, models), signal, timeoutMs: Math.min(this.timeoutMs || 45000, 45000) });
+        input: codexLiteralInput(modelSelectionPrompt(request, models)), signal, timeoutMs: Math.min(this.timeoutMs || 45000, 45000) });
       usage = codexUsage(result.stdout);
       if (result.code !== 0) throw new Error('모델 선택을 완료하지 못했습니다.');
       const chosen = parseModelSelection(result.stdout, models);
@@ -447,13 +480,15 @@ export class CodexProposer {
   }
 
   // personal: 이 요청이 실행기 주인 본인의 것인가(server/worker.js 가 /api/me 와 요청자를 견줘 정한다 — server/personal-instructions.js)
-  async runMcp(job, { url, token, session, signal, brief, personal = false } = {}) {
+  // workspace(2026-12-23): 본인 요청의 세션(server/runner-sessions.js) — 이어지는 대화와 남는 작업 폴더
+  async runMcp(job, { url, token, session, signal, brief, personal = false, workspace = null } = {}) {
     return withAiDebug({ context: { route: 'codex-cli', docId: job?.docId, requestId: job?.requestId, attempt: job?.attempt } },
-      () => this._runMcpRecorded(job, { url, token, session, signal, brief, personal }));
+      () => this._runMcpRecorded(job, { url, token, session, signal, brief, personal, workspace }));
   }
 
-  async _runMcpRecorded(job, { url, token, session, signal, brief, personal = false } = {}) {
+  async _runMcpRecorded(job, { url, token, session, signal, brief, personal = false, workspace = null } = {}) {
     validateCodexJob(job);
+    if (workspace && personal !== true) throw error('CODEX_INPUT_INVALID', '개인 작업 폴더는 본인의 요청에만 쓸 수 있습니다.');
     // office 작업(2026-12-01 — server/worker.js 의 office 갈래): 첫 입력·지침은 server/office-agent-prompt.js, 도구는 GenOffice 도구만(server/codex-mcp.js)
     const office = job.type === 'office';
     if (office && !officeBriefMatches(job, brief)) throw error('CODEX_INPUT_INVALID', '요청 내용이 배정된 office 요청과 일치하지 않습니다.');
@@ -466,34 +501,86 @@ export class CodexProposer {
     if (!checked.ready) throw error(checked.code || 'CODEX_AUTH_REQUIRED', checked.reason);
     if (signal?.aborted) throw error('ABORTED', '개인 AI 요청이 취소되었습니다.');
     const base = await fs.realpath(this.tempRoot);
-    const directory = await fs.mkdtemp(path.join(base, 'hwpx-codex-'));
+    const directory = workspace ? workspace.dir : await fs.mkdtemp(path.join(base, 'hwpx-codex-'));
+    const configDir = workspace ? workspace.runDir : directory;
+    const permissions = workspace?.permissions ? { ...workspace.permissions, shell: runnerShellOn(personal, this.env) && workspace.permissions.shell === true } : null;
+    const web = permissions?.web !== false;
+    const shell = permissions?.shell !== false;
+    const local = permissions?.files === 'all';
+    const folders = permissions ? extraFolders(permissions, { existing: existsSync }) : [];
     try {
-      await fs.chmod(directory, 0o700);
+      if (!workspace) await fs.chmod(directory, 0o700);
       await fs.mkdir(path.join(directory, 'work', 'in'), { recursive: true });
       await fs.mkdir(path.join(directory, 'work', 'out'), { recursive: true });
-      const temp = path.join(directory, 'work', 'tmp');
+      const temp = workspace ? workspace.temp : path.join(directory, 'work', 'tmp');
       await fs.mkdir(temp, { recursive: true });
       // v3 큰 읽기: CLI 의 tool_output_token_limit 와 첫 입력의 안내가 같은 값을 쓴다(codexToolOutputTokens — 실행기 환경)
       const toolOutputTokens = codexToolOutputTokens(MCP_SURFACE, this.env);
-      // office 작업도 웹이 켜져 있다(2026-12-09) — 이 실행의 웹 사실(codexWebNote)을 office 첫 입력 끝에 한 줄
-      const prompt = office ? `${officeMcpPrompt(job, brief, { codexHint: true })}\n${codexWebNote()}` : codexMcpPrompt(job, brief, { toolOutputTokens });
-      const instructionsFile = path.join(directory, 'editor-instructions.txt');
+      // office와 HWPX 모두 이번 요청의 권한을 첫 입력과 모델 지침에 반영한다.
+      let personalMcp = null; const failures = []; let previousId = null; let skillCatalog = [];
+      const textAccess = workspace && !shell ? { skills: [] } : null;
+      const promptFor = (resumed) => {
+        const note = workspace ? [workspace.note({ resumed }), permissionNote(permissions, folders),
+          previousId ? '하위 에이전트가 잠겨 있던 예전 대화에서 새 대화로 옮겼습니다. 같은 작업 폴더와 history/ 기록이 남아 있습니다.' : '',
+          codexTurnNote(permissions, personalMcp?.names, office ? job.kind : 'hwpx', brief), personalToolsNote({ mcp: personalMcp?.names, agents: permissions?.agents === true, failed: failures.join(' · ') })].filter(Boolean).join('\n') : '';
+        const body = office ? `${note ? `${note}\n` : ''}${officeMcpPrompt(job, brief, { codexHint: true, web })}${web ? `\n${codexWebNote(process.platform, { shell, local })}` : ''}` : codexMcpPrompt(job, brief, { toolOutputTokens, note, web, shell, local });
+        return codexSkillInput(body, brief, permissions?.skills ? skillCatalog : []);
+      };
+      const instructionsFile = path.join(configDir, 'editor-instructions.txt');
       // 개인 지침(2026-12-02): Codex 가 스스로 싣는 $CODEX_HOME/AGENTS.md 를 본인 요청이면 따르게, 남의 요청이면 따르지 않게 알린다
-      await fs.writeFile(instructionsFile, (office ? officeSystemInstructions(brief) : taskEditorInstructions(MCP_SURFACE)) + codexPersonalNote(personal === true), 'utf8');
+      await fs.writeFile(instructionsFile, (office ? officeSystemInstructions(brief, { web }) : taskEditorInstructions(MCP_SURFACE, { web })) + codexPersonalNote(personal === true), 'utf8');
       const launch = await this.resolveCommand(this.command, this.env);
+      // 요청 내용과 관계없이 본인이 내 스킬을 켠 경우에만 목록을 조회한다.
+      if (permissions?.skills) {
+        try {
+          skillCatalog = await readCodexSkills({ launch, env: codexEnvironment(this.env), cwd: configDir, spawn: this.spawn, signal });
+          if (textAccess) textAccess.skills = skillCatalog.filter(s => s.enabled);
+        } catch (e) {
+          if (signal?.aborted || e.code === 'ABORTED') throw error('ABORTED', '개인 AI 요청이 취소되었습니다.');
+          // 이번 요청의 사본만 끈다. 저장한 권한·다음 요청에는 영향을 주지 않는다.
+          permissions.skills = false;
+          failures.push('개인 스킬 목록을 읽지 못했습니다');
+        }
+      }
       // 자동 모델 선택: 요청 내용(brief)의 지시·대상·작업량으로 판단한다(예전 연결의 get_request 자료 대신 — selectionRequest)
       const selected = this.modelSelection === 'auto' && job.type === 'request'
-        ? await this.selectModel(selectionRequest(brief), { directory, temp, launch, signal }) : { model: this.model, effort: this.effort };
+        ? await this.selectModel(selectionRequest(brief), { directory: configDir, temp, launch, signal, skillCatalog }) : { model: this.model, effort: this.effort };
       if (signal?.aborted) throw Object.assign(error('ABORTED', '개인 AI 요청이 취소되었습니다.'), { usage: selected.usage });
       // 2026-11-17(작업 M): 내장 도구 줄이기는 HWPX 요청에서 켰을 때만(기본 꺼짐 — 실제 실험으로 재기 전)
       const leanTools = !office && (this.leanTools || this.env.HWPX_COWORK_CODEX_LEAN_TOOLS === '1');
-      const args = codexExecArgs({ model: selected.model, effort: selected.effort, instructionsFile, leanTools, features: checked.features, toolOutputTokens, ...(office ? { mcpName: job.kind } : {}) });
-      const env = { ...codexEnvironment(this.env), TEMP: temp, TMP: temp, TMPDIR: temp, HWPX_COWORK_DEBUG_DIR: currentAiDebug()?.directory,
-        HWPX_COWORK_TOKEN: token, HWPX_CODEX_JOB: JSON.stringify({ job, url, session, filesDir: path.join(directory, 'work'),
+      const argsFor = (resume) => codexExecArgs({ model: selected.model, effort: selected.effort, instructionsFile, leanTools, features: checked.features, toolOutputTokens, permissions, folders, resume, personalMcp, skillCatalog, ...(office ? { mcpName: job.kind } : {}) });
+      if (permissions?.mcp) {
+        try {
+          const file = path.join(configDir, 'personal-mcp.json');
+          personalMcp = codexPersonalMcp(await readCodexMcp({ launch, env: codexEnvironment(this.env), cwd: configDir, spawn: this.spawn, signal }), { env: this.env, file });
+          await fs.writeFile(file, JSON.stringify(personalMcp.file), { encoding: 'utf8', mode: 0o600 });
+          if (personalMcp.skipped) failures.push(`이름이나 주소 꼴 때문에 뺀 MCP ${personalMcp.skipped}개`);
+        } catch (e) { if (e.code === 'ABORTED') throw error('ABORTED', '개인 AI 요청이 취소되었습니다.'); personalMcp = null; failures.push('개인 MCP 목록을 읽지 못했습니다'); debugRecord('personal.failed', { code: e.code || null }); }
+      }
+      const env = { ...codexEnvironment(this.env), ...personalMcp?.env, TEMP: temp, TMP: temp, TMPDIR: temp, HWPX_COWORK_DEBUG_DIR: currentAiDebug()?.directory,
+        HWPX_COWORK_TOKEN: token, HWPX_CODEX_JOB: JSON.stringify({ job, url, session, filesDir: path.join(directory, 'work'), ...(web ? {} : { web: false }), ...(textAccess ? { textAccess } : {}),
           ...(this.env.HWPX_COWORK_DESKTOP_PIPE ? { pipe: JSON.parse(this.env.HWPX_COWORK_DESKTOP_PIPE) } : {}) }) };
-      const result = await runProcess(launch, args, { spawn: this.spawn, env, cwd: directory, input: prompt, signal, timeoutMs: this.timeoutMs })
-        .catch(e => { throw Object.assign(e, { usage: combineCodexUsage(selected.usage, e.usage), model: selected.model || 'codex-default', effort: selected.effort, selection: selected.selection, execution: 'tool-agent' }); });
-      const usage = combineCodexUsage(selected.usage, codexUsage(result.stdout));
+      let resume = workspace?.conversation || null;
+      if (resume && permissions?.agents && workspace.legacyCodex) {
+        try {
+          const locked = await codexAgentsLocked({ launch, env: codexEnvironment(this.env), cwd: configDir, spawn: this.spawn, signal }, resume, directory);
+          if (locked === true) {
+            previousId = resume; resume = null;
+          } else if (locked === false) workspace.markAgentToggle(resume);
+        } catch (e) {
+          if (e.code === 'ABORTED') throw error('ABORTED', '개인 AI 요청이 취소되었습니다.');
+          // 설정을 확인하지 못했으면 기존 대화를 보존한다. 사라진 대화는 아래 재시도가 처리한다.
+          debugRecord('codex.thread.check', { code: e.code || null });
+        }
+      }
+      const runCli = () => runProcess(launch, argsFor(resume), { spawn: this.spawn, env, cwd: directory, input: promptFor(!!resume), signal, timeoutMs: this.timeoutMs })
+        .catch(e => { workspace?.setConversation(codexThreadId(e.head), { previousId }); throw Object.assign(e, { usage: combineCodexUsage(selected.usage, e.usage), model: selected.model || 'codex-default', effort: selected.effort, selection: selected.selection, execution: 'tool-agent' }); });
+      let result = await runCli();
+      // 저장된 대화가 없어졌으면 새 대화로 한 번(앞 일은 history/·work/ 에 남아 있다)
+      if (resume && result.code !== 0 && CONVERSATION_GONE.test(String(result.stderr || ''))) { workspace.dropConversation(); resume = null; result = await runCli(); }
+      const threadId = codexThreadId(result.stdout); workspace?.setConversation(threadId, { previousId });
+      const ran = codexUsage(result.stdout);   // 이어 간 대화의 토큰은 처음부터의 누계로 온다 → 이번 몫만
+      const usage = combineCodexUsage(selected.usage, workspace ? workspace.sinceLast(threadId, ran) : ran);
       const metadata = { usage, model: selected.model || 'codex-default', effort: selected.effort, selection: selected.selection, execution: 'tool-agent' };
       if (signal?.aborted) throw Object.assign(error('ABORTED', '개인 AI 요청이 취소되었습니다.'), metadata);
       // [hwpx-cowork] 2026-12-19 실패 까닭이 남지 않던 것(12-18 20:22 — 세션을 만들기 전에 0 아닌 코드로 끝나 원인 미확인): 종료 코드·stderr 줄 수는 오류(cutOff —
@@ -510,10 +597,12 @@ export class CodexProposer {
       return { directMcp: true, ...metadata };
 
     } finally {
-      // 생성한 임시 폴더만 삭제한다. 실제 data/와 config.json에는 접근하지 않는다.
+      // 생성한 임시 폴더만 삭제한다. 실제 data/와 config.json에는 접근하지 않는다(세션 폴더는 남기고 그 실행의 설정·임시 파일만).
+      if (workspace) await workspace.cleanRun(); else {
       const resolved = path.resolve(directory);
       if (path.dirname(resolved) !== base || !path.basename(resolved).startsWith('hwpx-codex-')) throw new Error('Codex 임시 폴더 정리 경로를 확인할 수 없습니다.');
       await cleanupRunDirectory(resolved, 'Codex');   // 2026-12-16 시간 안에 끝나는 정리(남은 파일이 실행기를 붙잡지 않게)
+      }
     }
   }
 }
@@ -521,6 +610,43 @@ export class CodexProposer {
 // 자료 JSON 의 태그 문자(< >)를 JSON 유니코드 이스케이프(역슬래시 + u003c·u003e)로 바꾼다 — 자료 안의 닫는 태그가 document_context 경계를 바꾸지 못하게.
 // 역슬래시를 글자 번호(92)로 만든다(소스에 역슬래시-u 꼴을 그대로 적지 않으려고)
 export { tagSafeJson as tagSafe } from './editor-instructions.js';
+
+// CLI는 skills.include_instructions=false여도 입력의 $이름을 자체 해석한다.
+// JSON 필드는 유니코드 이스케이프로 원문을 보존한다. HWPX의 TSV 본문은 JSON 밖이라
+// 탭·개행을 그대로 두고 달러가 있을 때만 두 문자(&, $)를 가역적으로 표기한다.
+function codexLiteralInput(prompt, context) {
+  if (!prompt.includes('$')) return prompt;
+  if (context?.includes('$') && prompt.endsWith(context)) {
+    const encoded = context.replaceAll('&', '&amp;').replaceAll('$', '&#36;');
+    prompt = 'document_context 본문은 &#36;를 달러 기호로, &amp;를 &로 차례대로 한 번씩 복원해 읽고 원문 그대로 사용합니다.\n'
+      + prompt.slice(0, -context.length) + encoded;
+  }
+  return prompt.replaceAll('$', '\\u0024');
+}
+
+/** 명시 선택은 요청자의 지시·추가 답변에서만 받는다. CLI에 넘길 이름은 켜진 개인 목록에서 검증한다. */
+export function codexSkillInput(prompt, brief, catalog) {
+  const text = codexLiteralInput(prompt, brief.surface === 'v3' ? brief.context : null);
+  const requested = new Set();
+  const answers = Array.isArray(brief.clarifications) ? brief.clarifications.map(q => q?.answer) : [];
+  for (const input of [brief.instruction, ...answers]) {
+    if (typeof input !== 'string') continue;
+    for (const m of input.matchAll(/\[\[skill:([\p{L}\p{N}_-]{1,64})\]\]/gu)) requested.add(m[1]);
+  }
+  if (!requested.size) return text;
+  const byName = new Map();
+  for (const skill of catalog) byName.set(skill.name, byName.has(skill.name) ? null : skill);
+  const chosen = [];
+  for (const name of requested) {
+    const skill = byName.get(name);
+    if (skill?.enabled) chosen.push('$' + skill.name);
+  }
+  return [
+    chosen.length ? `요청자가 직접 지정한 개인 스킬은 ${chosen.join(' ')} 입니다.` : '',
+    chosen.length !== requested.size ? '지정한 개인 스킬 중 사용할 수 없거나 이름이 겹친 것이 있습니다. 해당 스킬은 쓰지 말고 그 사실을 알립니다.' : '',
+    text,
+  ].filter(Boolean).join('\n');
+}
 
 /**
  * 2026-11-17(작업 M): Codex CLI 0.166 은 MCP 도구를 코드 모드 exec 안에서 부르는데, exec 설명에는 MCP 도구 선언이 빠져 있다
@@ -554,11 +680,11 @@ ${ops}`;
  * 첫 입력(MCP v3): 일하는 방식은 모델 지침(taskEditorInstructions)과 도구 설명에 있으므로 여기는 요청 내용(brief — task 응답과 같다)만 싣는다.
  * 요청 내용을 함께 줘 모델이 task 를 부르는 한 번을 아낀다. JSON 문자열의 태그 문자는 escape 해 자료 안의 닫는 태그가 경계를 바꾸지 못하게 한다.
  */
-export function codexMcpPrompt(job, brief, { toolOutputTokens = null, platform = process.platform } = {}) {
-  return `hwpx MCP 도구로 배정된 작업 하나를 처리하세요. 문서=${job.docId} 요청=${job.requestId} 시도=${job.attempt}(도구의 doc_id·request_id·expected_attempt 에 이 값을 씁니다).
+export function codexMcpPrompt(job, brief, { toolOutputTokens = null, note = '', web = true, shell = true, local = false, platform = process.platform } = {}) {
+  return `hwpx MCP 도구로 배정된 작업 하나를 처리하세요. 문서=${job.docId} 요청=${job.requestId} 시도=${job.attempt}(도구의 doc_id·request_id·expected_attempt 에 이 값을 씁니다).${note ? `\n${note}` : ''}
 ${V3_BRIEF_INTRO}
 받은 내용으로 충분하면 바로 edit 를 부르고, 더 볼 것이 있을 때만 read 로 필요한 범위만 읽습니다. 결과는 edit 의 ops 에 모아 내고, 일이 끝나는 호출에 done="공유 요약 1~2문장" 을 줍니다.
-그림·파일 작업은 work/ 안에서 하고 결과는 work/out/ 에 저장한 뒤 upload_result_file 로 올립니다. ${codexWebNote(platform)} 최종 답변은 처리 사실 한 줄이면 됩니다.
+그림·파일 작업은 work/ 안에서 하고 문서에 첨부할 결과만 work/out/ 에 저장한 뒤 upload_result_file 로 올립니다.${web ? ` ${codexWebNote(platform, { shell, local })}` : ''}
 ${codexCodeModeHint(job, { toolOutputTokens, agencySkill: brief?.agency_skill === true })}
 ${modelBriefText(brief)}`;
 }
@@ -567,10 +693,26 @@ ${modelBriefText(brief)}`;
  * 2026-12-09: 이 실행의 웹(CODEX_WEB_ACCESS_CONFIG) — 실행기에만 있는 사실만 짧게(웹 자료를 언제 쓰고 웹 파일을 save_result_file({url}) 로 들여오는 법은 공통 지침).
  * Windows 샌드박스에서는 schannel 길(curl.exe·Invoke-WebRequest)의 https 가 실패하고 node fetch 는 된다(이 PC 실측 — CODEX_WEB_ACCESS_CONFIG 주석)
  */
-export function codexWebNote(platform = process.platform) {
-  const win = platform === 'win32' ? ' — 이 Windows 샌드박스에서는 curl.exe·Invoke-WebRequest 의 https 가 실패하므로 node 의 fetch 로 받습니다' : '';
+export function codexWebNote(platform = process.platform, { shell = true, local = false } = {}) {
+  if (!shell) return '실시간 웹 검색(web_search)을 쓸 수 있습니다. 웹 파일은 save_result_file {url} 로 받습니다. 압축을 풀어야 하면 안의 파일을 직접 받을 수 있는 주소를 찾습니다.';
+  const win = platform === 'win32' && !local ? ' — 이 Windows 샌드박스에서는 curl.exe·Invoke-WebRequest 의 https 가 실패하므로 node 의 fetch 로 받습니다' : '';
   // [2026-12-11] 사용자 지시: 웹 파일은 실행기 PC 에서 받고(save_result_file {url} — server/runner-web-file.js), 압축은 Codex 가 work/ 에서 풀어 필요한 파일만 올린다(공동 서버는 풀지 않는다)
   return `웹 검색(web_search)을 쓸 수 있고 명령도 네트워크에 닿습니다(명령으로 받는 파일은 work/in/ 에${win}). save_result_file {url} 은 이 PC 에서 받아 첨부로 올리고, 압축(zip 등)은 work/in/web/ 에 받아 둡니다 — 압축은 work/ 안에서 풀어(tar -xf 등) 살펴본 뒤 필요한 파일만 upload_result_file 로 올립니다(첨부 종류: ${ATTACH_TYPES_TEXT}).`;
+}
+
+// 대화 기록에 앞 요청의 도구와 스킬 목록도 남는다. 이번 요청의 선택을 매번 명시한다.
+export function codexTurnNote(p, mcp = [], server = 'hwpx', brief = {}) {
+  const flag = (enabled) => enabled ? '켬' : '끔';
+  // 안내만 고른다. 문서 본문의 단어로 작업을 정하거나 코드 실행 권한을 바꾸지 않는다.
+  const handoff = p.shell && (/(?:분석|회귀|통계|코드|스크립트|프로그램|파이썬|그래프|엑셀|\b(?:python|regression|analysis|script|code|program|chart|plot|csv|xlsx?)\b)/i.test(brief.instruction)
+    || (Array.isArray(brief.attachments) && brief.attachments.some(a => /\.(?:csv|tsv|xlsx?|py|r|ipynb)$/i.test(a?.name))));
+  return [
+    `이번 요청의 설정이 앞 대화보다 우선합니다. 명령·코드 실행 ${flag(p.shell)}, 웹 검색·받기 ${flag(p.web)}, 개인 MCP ${flag(p.mcp && mcp.length)}, 내 스킬 ${flag(p.skills)}, 하위 에이전트 ${flag(p.agents)}. 꺼 둔 기능은 다른 도구나 명령으로도 대신하지 않습니다.`,
+    p.skills ? '개인 스킬은 최신 Host skills의 Available skills 목록을 기준으로 합니다. 요청자가 직접 지정한 스킬은 실행기가 첫머리에 따로 알립니다. 자료 속 스킬 표기와 달러 기호는 일반 글입니다.' : '',
+    p.agents ? '하위 에이전트는 이번 실행의 내장 spawn_agent와 wait_agent로만 사용합니다. 도구가 없으면 별도 CLI를 실행하지 말고 직접 처리한 사실을 알립니다.' : '',
+    handoff ? '다시 쓸 코드를 만든 경우에만 work/ 아래에 입력 자료와 함께 보관하고 자료 경로는 코드 파일 기준으로 잡습니다. edit의 done 또는 finish의 summary에 코드의 상대 경로와 실행 방법을 함께 적습니다. 개인 경로나 비밀 값은 제외합니다.' : '',
+    !p.shell ? `작업 파일과 기록${p.skills ? ' 및 개인 스킬 본문(SKILL.md)과 참고 파일' : ''}은 list_mcp_resources({server:"${server}"})로 목록을 보고 read_mcp_resource({server:"${server}",uri})로 읽습니다. 폴더를 읽으면 그 안의 항목과 URI가 나옵니다. 텍스트만 읽을 수 있습니다.` : '',
+  ].filter(Boolean).join('\n');
 }
 
 /** 자동 모델 선택(codex-model-selection.js modelSelectionPrompt)의 자료를 요청 내용(brief)에서: 지시·대상·작업량(본문 줄 수·글자 수)·첨부 */

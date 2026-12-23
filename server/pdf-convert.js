@@ -78,11 +78,17 @@ function explain(code, message) {
 
 const queue = [];
 let running = null;
+// [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 작업자는 메인의 변환 대기열(한 번에 하나)을 함께 쓴다
+let remote = null;
+export function setPdfConverter(fn) { remote = fn; }
 export const pdfConvertStats = { done: 0, failed: 0, timeouts: 0, busy: 0, retries: 0, lastMs: null };
+// [hwpx-cowork] 2026-12-21 관리자 [상태](server/health.js) — 지금 도는 일·기다리는 일 수와 시작 뒤 셈, 마지막 실패(코드만)
+let lastFailure = null;
+export function pdfConvertState() { return { active: running ? 1 : 0, queued: queue.length, ...pdfConvertStats, lastFailure }; }
 // 다른 꼴로 다시 해 볼 만한 실패(엔진 오류·작업자 멈춤). PDF_LOCKED·BAD_FILE·TOO_LARGE·TIMEOUT·BUSY·NOT_READY 는 꼴과 무관하다
 const RETRY_CODES = new Set(['CONVERT_FAILED']);
 
-// [hwpx-cowork] 2026-12-16 변환 작업자 JS 힙 512 → 1024 MB. 117쪽 한컴 PDF(시험 문서 사업계획서)의 본문 조립(engine/pdf-flow.js —
+// [hwpx-cowork] 2026-12-16 변환 작업자 JS 힙 512 → 1024 MB. 117쪽 한컴 PDF(대학 사업계획서)의 본문 조립(engine/pdf-flow.js —
 // 구역마다 XML 을 읽고 고친다)이 512 MB 에서 'JS heap out of memory' 로 멈춰 쪽 그림으로만 들어갔다(1024 MB 면 20초 120쪽,
 // artifacts/pdf-reject-20261216/heap.mjs). 변환은 한 번에 하나(queue)라 동시에 하나만 잡는다. WASM 메모리는 이 한도 밖.
 const HEAP_MB = 1024;
@@ -113,7 +119,7 @@ function next() {
       setImmediate(next);
       return;
     }
-    if (err) { pdfConvertStats.failed++; if (job.failures.length) err.tried = [...job.failures.map((f) => f.layout), layout]; job.reject(err); } else {
+    if (err) { pdfConvertStats.failed++; lastFailure = { at: new Date().toISOString(), code: String(err.code || 'FAILED') }; if (job.failures.length) err.tried = [...job.failures.map((f) => f.layout), layout]; job.reject(err); } else {
       pdfConvertStats.done++; pdfConvertStats.lastMs = Date.now() - t0;
       job.resolve({ ...out, layout, ...(job.failures.length ? { fallbackFrom: job.failures } : {}) });
     }
@@ -139,6 +145,7 @@ function next() {
  * 실패면 PdfConvertError(code·status).
  */
 export function pdfToHwpx(bytes, { layout = 'editable', timeoutMs, ocr = null } = {}) {
+  if (remote) return remote(bytes, { layout, ocr, ...(timeoutMs ? { timeoutMs } : {}) });
   const wantOcr = ocr === 'paddle' && pdfOcrAvailable();
   timeoutMs ??= wantOcr ? TIMEOUT_MS * OCR_TIMEOUT_FACTOR : TIMEOUT_MS;
   if (!pdfConvertAvailable()) return Promise.reject(new PdfConvertError('NOT_READY', 'PDF 변환 엔진이 준비되지 않았습니다', 503));

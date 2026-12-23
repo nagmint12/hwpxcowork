@@ -250,3 +250,40 @@ test('download: Windows 개인용·공동 작업용과 Mac 편집기를 기능 �
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// 2026-12-21: Mac 앱(Hwpx Cowork, target macos-app-*)은 Windows 앱과 같은 이름·설명의 Mac 칸으로, 옛 Mac 편집기는 '이전 버전'으로.
+test('download: Mac 앱(macos-app)은 Hwpx Cowork 칸으로 보이고 옛 Mac 편집기는 이전 버전에 남는다', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-download-macapp-'));
+  const dir = path.join(root, 'artifacts/release-20261221');
+  fs.mkdirSync(dir, { recursive: true });
+  const make = (target, file, extra = {}) => {
+    const bytes = Buffer.from(`package ${file}`);
+    fs.writeFileSync(path.join(dir, file), bytes);
+    return { target, file, bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), ...extra };
+  };
+  const packages = [
+    make('windows-app', 'HwpxCowork-Setup-0.8.10-20261221.exe', { version: '0.8.10' }),
+    make('macos-app-universal', 'hwpx-cowork-macos-0.8.10-20261221.zip', { arch: 'universal', version: '0.8.10', guide: 'Mac 앱 설치 안내' }),
+    make('local-editor-macos-universal', 'hwpx-cowork-macos-editor-1.0.13-20261123.zip', { arch: 'universal', version: '1.0.13', archived: true, title: 'Hwpx Editor (Mac)' }),
+    make('android-personal-app', 'hwpx-cowork-0.8.10.apk', { version: '0.8.10' }),
+  ];
+  fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ version: '0.8.10', releasedOn: '2026-12-21', packages }));
+  const app = express();
+  installReleaseDownloads(app, { root });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/download`;
+  try {
+    const html = await (await fetch(base)).text();
+    const mac = html.slice(html.indexOf('id="mac"'), html.indexOf('id="android"'));
+    assert.ok(mac.includes('<p>Hwpx Cowork</p>') && !mac.includes('Hwpx Editor'), 'Mac 칸 이름은 Hwpx Cowork');
+    assert.ok(mac.includes('macOS 12.1 이상') && mac.includes('Intel·Apple Silicon 공용') && mac.includes('Mac 앱 설치 안내'));
+    assert.match(mac, /href="\/download\/hwpx-cowork-macos-0\.8\.10-20261221\.zip" download[^>]*><span>Mac용 ZIP 다운로드<\/span>/);
+    assert.ok(!mac.includes('hwpx-cowork-macos-editor-1.0.13'), '옛 편집기는 Mac 칸에 없다');
+    assert.ok(html.includes('이전 버전 (1)') && html.includes('/download/hwpx-cowork-macos-editor-1.0.13-20261123.zip'), '옛 편집기는 이전 버전에서 받는다');
+    for (const p of packages) assert.equal((await fetch(`${base}/${p.file}`)).status, 200, p.file);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -21,7 +21,7 @@ import { parseOps } from '../server/mcp2/ops.js';
 import { setAgencySkill } from '../server/agency-flag.js';
 import { editPageLayout } from '../engine/page-layout.js';
 import { buildSkeleton } from '../engine/agency/skeleton.js';
-import { clearContentMemos, contentMemoStats } from '../engine/content-key.js';
+import { BoundedMemo, clearContentMemos, contentMemoStats } from '../engine/content-key.js';
 import { makeAgency } from './helpers/agency-fixtures.mjs';
 // [2026-12-13] 예시 범위 넣기(insert_document {resource|from|to|fill})는 op 하나 = 제안 하나 — 영수증이 structure 가 아니라 saved 의 그 op 줄에 온다
 const lay = (o) => o?.structure || (o?.saved || []).find((x) => x && (x.result || x.labels)) || (o?.layout || [])[0];
@@ -195,4 +195,49 @@ test('④ 칸 안 범위로 tighten = 그 칸 문단 목록으로 tighten(같은
   assert.ok(!ranged.failed?.length, JSON.stringify(ranged.failed));
   const strip = (x) => JSON.stringify(x, (k, v) => (k === 'dry_run_id' ? undefined : v)).replace(/dr[0-9a-f]{6,}/g, 'DR');
   assert.equal(strip(ranged), strip(listed));
+});
+
+// [hwpx-cowork] 2026-12-22 — 기억이 결과 사본을 통째로(읽은 구조까지) 들어 긴 예시 28번 넣기 한 번에 2GB 가 남던 것: 원본과 달라진 부분의 글만 든다
+test('⑤ 기억은 달라진 부분의 글만 든다 — 긴 예시에서도 작고, 다시 쓴 결과는 새로 반영한 것과 같다(그림문자 반쪽 경계 · 머리 글 바뀜 포함)', { skip: memoOff && '기억 끔(HWPX_CONTENT_MEMO=0)' }, (t) => {
+  clearContentMemos();
+  const { service, calls } = engineService(t);
+  // 뒤에 긴 글을 붙인 예시(읽는 글이 100만 자 넘게)와 그림문자가 든 문단
+  const source = load(makeAgency('A').bytes); const s0 = source.sections[0]; const last = s0.bodyParas.at(-1); const filler = s0.xml.slice(s0.bodyParas[4].start, s0.bodyParas[4].end);
+  s0.load(s0.xml.slice(0, last.end) + filler.repeat(Math.ceil(1.1e6 / filler.length)) + s0.xml.slice(last.end));
+  assert.ok(s0.xml.includes('추진 배경')); s0.load(s0.xml.replace('추진 배경', '추진 😀 배경')); assert.equal(source.text('s0/p2', 'final'), '□ 추진 😀 배경');
+  const total = source.header.xml.length + source.sections.reduce((n, x) => n + x.xml.length, 0); assert.ok(total > 1e6);
+  const before = [source.header.xml, ...source.sections.map((x) => x.xml)];
+  const fill = [{ op: 'replace', at: 's0/p2', find: '😀', with: '😁' }, { op: 'format', at: 's0/p4', char: { bold: true, color: '#123456' } }, { op: 'table_edit', table: 's0/p13#t0', ops: [{ op: 'insert_rows', row: 3, values: [['비용', '100', '80']] }] }];
+  const run = () => {
+    const doc = load(blankBytes());
+    const r = editPageLayout(doc, [{ op: 'insert_document', after: 's0/p0', attachment_id: 'a1', resource: 'agency/example.hwpx', from: 's0/p2', to: 's0/p13', fill }], { agencySkill: true, documentOf: () => source, fillOps: fillOpsOf(service), fillFirst: false });
+    return { doc, bytes: Buffer.from(docBytesSync(doc)), report: r.reports[0] };
+  };
+  const a = run(); const kept = contentMemoStats().fillStage;
+  assert.equal(calls(), 1); assert.equal(kept.entries, 1); assert.ok(kept.chars > 0 && kept.chars < total - 1e6, `손대지 않은 긴 글(110만 자)은 들지 않는다 — 기억한 글 ${kept.chars}자, 예시 ${total}자`);
+  const b = run(); assert.equal(calls(), 1); assert.ok(contentMemoStats().fillStage.hits > kept.hits);
+  assert.equal(sha(b.bytes), sha(a.bytes)); assert.ok(bodyTexts(b.doc).includes('□ 추진 😁 배경'), JSON.stringify(bodyTexts(b.doc).slice(0, 3)));
+  assert.deepEqual([source.header.xml, ...source.sections.map((x) => x.xml)], before, '공유 원본은 고치지 않는다');
+  clearContentMemos(); const c = run(); assert.equal(calls(), 2); assert.equal(sha(c.bytes), sha(a.bytes), '기억을 비우고 새로 반영한 것과 같다');
+});
+
+test('⑤ 묶음 자료까지 바꾼 결과는 예전처럼 사본째 들고(셈은 문서 전체) 같은 결과를 준다', { skip: memoOff && '기억 끔(HWPX_CONTENT_MEMO=0)' }, () => {
+  clearContentMemos();
+  const source = load(makeAgency('A').bytes); const total = source.header.xml.length + source.sections.reduce((n, x) => n + x.xml.length, 0); let calls = 0;
+  const fillOps = Object.assign((src) => { calls++; src.container.files.set('BinData/added.bin', new Uint8Array([1, 2, 3])); src.container.order.push('BinData/added.bin'); src.sections[0].load(src.sections[0].xml.replace('추진 배경', '바꾼 제목')); return { memos: new Set(), labels: ['replace'], notes: [] }; }, { memoKey: 'fake' });
+  const run = () => { const doc = load(blankBytes()); editPageLayout(doc, [{ op: 'insert_document', after: 's0/p0', attachment_id: 'a1', resource: 'agency/example.hwpx', from: 's0/p2', to: 's0/p4', fill: [{ op: 'replace', at: 's0/p2', whole: true, with: '□ 바꾼 제목' }] }], { agencySkill: true, documentOf: () => source, fillOps, fillFirst: false }); return { doc, bytes: Buffer.from(docBytesSync(doc)) }; };
+  const a = run(); assert.equal(calls, 1); assert.ok(contentMemoStats().fillStage.chars >= total / 2, String(contentMemoStats().fillStage.chars));
+  const b = run(); assert.equal(calls, 1); assert.equal(sha(b.bytes), sha(a.bytes)); assert.ok(bodyTexts(b.doc).includes('□ 바꾼 제목')); assert.equal(source.container.files.has('BinData/added.bin'), false);
+});
+
+// [hwpx-cowork] 2026-12-22 — 긴 시행지침을 쓴 운영 서버가 한가할 때도 읽은 문서 사본 2GB 를 붙잡아 메모리 정리 때 4~8초씩 멈췄다
+test('fill 단계 기억은 쓰지 않으면 스스로 비운다', async () => {
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  const memo = new BoundedMemo('test-idle', { entries: 8, chars: 100, idleMs: 200 });
+  memo.set('a', { v: 1 }, 40); memo.set('b', { v: 2 }, 40);
+  await wait(120); assert.equal(memo.get('a').v, 1, '쓰는 동안은 그대로'); await wait(120); assert.equal(memo.get('b').v, 2, '하나를 쓰면 모두의 시각이 밀린다');
+  await wait(420); assert.equal(memo.get('a'), undefined); assert.deepEqual([memo.stats().entries, memo.stats().chars, memo.stats().idle], [0, 0, 2]);
+  memo.set('c', { v: 3 }, 40); assert.equal(memo.get('c').v, 3, '비운 뒤에도 다시 쓴다'); await wait(420); assert.equal(memo.stats().entries, 0, '다시 비운다');
+  const always = new BoundedMemo('test-always', { entries: 8, chars: 100 }); always.set('a', 1, 40); await wait(250); assert.equal(always.get('a'), 1, 'idleMs 가 없으면 예전 그대로');
+  const { limits } = contentMemoStats().fillStage; assert.ok(limits.idleMs > 0); assert.ok(limits.chars <= 48 * 1024 * 1024, `사본째 드는 결과(묶음 자료를 바꾼 fill)가 몇 GB 를 붙잡지 않게 — ${limits.chars}`);
 });

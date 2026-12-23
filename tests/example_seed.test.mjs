@@ -15,15 +15,16 @@ import { installedExamplesConfig, installedTutorialConfig } from '../server/conf
 
 const TITLE = '[예시] 5페이지 논문작성';
 // 2026-12-15 사용자 지시: 처음 넣는 예시 = 반영 직전 튜토리얼 문서 둘(server/examples/seed.json) — paper-5p 는 묶음에만 남고 config.examples.ids 로만 넣는다
-const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능'];
+// 2026-12-21 사용자 지시: 셋째 '[예시] HWPX Cowork 소개 논문'(example-cowork-paper — tests/example_cowork_paper.test.mjs)
+const FIRST = ['[튜토리얼] 예시 문서 작성', '[튜토리얼] 기관서식기능', '[예시] HWPX Cowork 소개 논문'];
 const OWNER = '홍길동';
 // 배포 묶음의 개인 정보 검사(scripts/package-portable.mjs PRIVATE_TERMS)와 같은 낱말 + 원본에 있던 이름·연결 이름
-const PRIVATE = [/대학혁신센터/, /ChatGPT\s*\(?Edu\)?/, /공유자|nagmint/i,
-  /[A-Za-z]:[\\/]+Users[\\/]+Nag(?![A-Za-z])|[Dd]:[\\/]+claude[\\/]/, /개인 키/];
+const PRIVATE = [/ChatGPT\s*\(?Edu\)?/, /공유자/, /[\w.+-]+@(?:gmail|naver|daum)\.com/i,
+  /[A-Za-z]:[\\/]+Users[\\/]+\w/, /개인 키/];
 
 test('예시 묶음: 개인 정보 없음 · 첨부 모두 있음 · 대기 제안 69건(거둔 27건) · 사람 이름 자리는 {{OWNER}}', () => {
-  assert.deepEqual(exampleIds(), ['paper-5p', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
-  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill'], '처음 넣는 것은 튜토리얼 문서 둘(차례 = seed.json)');
+  assert.deepEqual(exampleIds(), ['example-cowork-paper', 'paper-5p', 'tutorial-agency-skill', 'tutorial-example-doc']);   // 2026-12-15 '[튜토리얼] 예시 문서 작성'(tests/tutorial_example_doc.test.mjs)·'[튜토리얼] 기관서식기능'(tests/tutorial_agency_skill.test.mjs — 기관 서식이 켜진 서버에만)
+  assert.deepEqual(seedIds(), ['tutorial-example-doc', 'tutorial-agency-skill', 'example-cowork-paper'], '처음 넣는 것은 seed.json 의 셋(차례 = seed.json — Pages 첫 방문은 첫 것)');
   assert.deepEqual(seedIds(EXAMPLES_DIR, { examples: { seed: true, ids: ['paper-5p', 'nope'] } }), ['paper-5p'], 'config.examples.ids 가 이긴다(없는 id 는 뺀다)');
   const dir = path.join(EXAMPLES_DIR, 'paper-5p');
   const text = fs.readFileSync(path.join(dir, 'example.json'), 'utf8');
@@ -87,15 +88,15 @@ test('예전 판에서 업데이트(문서가 있는 데이터 폴더·examples 
   fs.writeFileSync(srv.configPath, JSON.stringify({ ...cfg, installation: { guided: true, mode: 'personal' } }, null, 1));
   await srv.restart();
   const seeded = await examples();
-  assert.deepEqual(seeded.map((d) => d.title).sort(), [...FIRST].sort(), '업데이트 뒤 첫 실행에 튜토리얼 예시 둘(설치 앱은 기관 서식 켬 — paper-5p 는 넣지 않는다)');
+  assert.deepEqual(seeded.map((d) => d.title).sort(), [...FIRST].sort(), '업데이트 뒤 첫 실행에 예시 셋(설치 앱은 기관 서식 켬 — paper-5p 는 넣지 않는다)');
   for (const d of seeded) assert.ok((await admin(`/api/docs/${d.id}/proposals?status=pending`)).length > 0, `${d.title}: 반영 직전(대기 제안)`);
   assert.ok((await admin('/api/docs')).some((d) => d.id === own.id), '있던 문서는 그대로');
   assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(srv.configPath, 'utf8')), 'examples'), '설정 파일은 고치지 않는다');
   await srv.restart();
-  assert.equal((await examples()).length, 2, '다시 켜도 둘');
+  assert.equal((await examples()).length, 3, '다시 켜도 셋');
   await admin(`/api/docs/${seeded[0].id}`, { method: 'DELETE' });
   await srv.restart();
-  assert.equal((await examples()).length, 1, '지운 것은 다시 넣지 않는다');
+  assert.equal((await examples()).length, 2, '지운 것은 다시 넣지 않는다');
 
   // 3) Windows 앱이 띄운 서버라도 examples: { seed: false } 면 넣지 않는다
   const off = await startServer({ users: [{ name: OWNER, role: 'admin' }], config: { tutorial: { enabled: false }, examples: { seed: false } }, env: { HWPX_COWORK_DESKTOP_MANAGED: '1' } });

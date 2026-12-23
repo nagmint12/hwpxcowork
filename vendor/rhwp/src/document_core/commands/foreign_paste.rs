@@ -5,6 +5,7 @@
 //! 그대로 유효하다고 가정한다), 외부 문서는 서식표를 먼저 현재 문서로 옮겨 심고
 //! 문단이 참조하는 id 를 전부 새 번호로 바꿔야 한다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use crate::error::HwpError;
 use crate::model::bin_data::{BinData, BinDataContent, BinDataType};
 use crate::model::control::Control;
@@ -156,7 +157,7 @@ impl crate::document_core::DocumentCore {
                     self.mark_cell_control_dirty(target.sec, target.para, target.path[0].0);
                 }
                 self.document.sections[target.sec].raw_stream = None;
-                self.rebuild_section_deferred_in_batch(target.sec);
+                self.rebuild_changed_in_batch(target.sec, LayoutChange::Paragraph(target.para), !target.path.is_empty());
                 self.event_log.push(DocumentEvent::ParaFormatChanged { section: target.sec, para: target.para });
             }
             Ok(())

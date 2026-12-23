@@ -90,7 +90,7 @@ async function makeReady(settings, dependencies = {}) {
   const ai = dependencies.aiFactory ? dependencies.aiFactory(settings) : new CodexProposer({ model: settings.model, command: settings.command, mcp: localMcp(env) }, { env });
   const auth = await ai.check();
   if (!auth.ready) throw fault(auth.code || 'CODEX_AUTH_REQUIRED', auth.reason || 'ChatGPT 로그인 상태를 확인해 주세요.');
-  const worker = (dependencies.workerFactory || createApiWorker)({ url: settings.url, token: settings.token, ai, tutorialOnly: !!settings.tutorialOnly, timing: settings.tutorialOnly ? { pollMs: 1000 } : {}, agent: settings.tutorialOnly ? '관리자 Codex' : 'ChatGPT (Codex)', clientName: settings.tutorialOnly ? 'hwpx-tutorial-codex-worker' : 'hwpx-codex-worker', log: dependencies.log || (() => {}) });
+  const worker = (dependencies.workerFactory || createApiWorker)({ url: settings.url, token: settings.token, ai, tutorialOnly: !!settings.tutorialOnly, cliUpdate: !settings.tutorialOnly, timing: settings.tutorialOnly ? { pollMs: 1000 } : {}, agent: settings.tutorialOnly ? '관리자 Codex' : 'ChatGPT (Codex)', clientName: settings.tutorialOnly ? 'hwpx-tutorial-codex-worker' : 'hwpx-codex-worker', log: dependencies.log || (() => {}) });
   try {
     const connection = await (dependencies.checkConnection || checkWorkerConnection)(worker);
     if (connection.user !== settings.user) throw fault('LOCAL_USER_MISMATCH', '서버에서 확인한 사용자와 선택한 사용자가 일치하지 않습니다.');

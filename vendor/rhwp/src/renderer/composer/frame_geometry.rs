@@ -5,6 +5,7 @@ use crate::model::paragraph::{LineSeg, Paragraph, SpaceMetric};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub(crate) struct FrameGeometry {
     pub(super) line_segs: Vec<LineSeg>,
     pub(super) space_metrics: Vec<(u32, SpaceMetric)>,

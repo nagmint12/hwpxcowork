@@ -4,13 +4,12 @@ const isZip = (data) => data.length >= 4 && data.readUInt32LE(0) === 0x04034b50;
 const utf16be = (text) => Buffer.from(text, 'utf16le').swap16();
 
 const advancedTutorialDoc = 'tutorial/AI 활용 심화 — 연습 보고서.hwpx';
-// The recorded @para anchors include the first two characters of the department name.
-const neutralTutorialName = (text) => text.replaceAll('대학혁신센터', '대학정책팀');
+// (공개 저장소의 튜토리얼 문서는 이미 가상 이름이다 — 바꿔 넣을 이름이 있으면 여기에 적는다)
+const neutralTutorialName = (text) => text;
 
 // Keep the exercise's bibliography and the recorded AI comments in sync.
 export function publicOnboardingText(relative, text) {
   if (relative === 'tutorial/ai-advanced-answers.json') return neutralTutorialName(text);
-  if (relative === 'docs/manuals/manifest.json') return text.replaceAll('대학혁신센터 표준서식', '표준서식');
   return text;
 }
 

@@ -18,6 +18,7 @@
 //!   그림에서 복사하면 대상 채우기는 그대로), 크기 = 너비·높이(선·그림에도), 그림자 = 종류·색·오프셋(도형끼리).
 //!   붙이기 플래그로 고른 것만 바꾼다.
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use std::cell::RefCell;
 
 use crate::document_core::helpers::{get_textbox_from_shape, json_escape, json_ok_with};
@@ -255,14 +256,12 @@ impl DocumentCore {
     }
 
     /// 손댄 구역의 원본 스트림을 버리고 다시 조판한다.
-    fn h2022_touch_sections(&mut self, mut secs: Vec<usize>) {
-        secs.sort_unstable();
-        secs.dedup();
-        for si in secs {
+    fn h2022_touch_sections(&mut self, changed: Vec<(usize, usize)>) {
+        for (si, first_para) in super::super::layout_coordinator::first_change_per_section(changed) {
             if let Some(section) = self.document.sections.get_mut(si) {
                 section.raw_stream = None;
             }
-            self.recompose_section(si);
+            self.recompose_changed(si, LayoutChange::From(first_para));
         }
         self.paginate_if_needed();
     }
@@ -337,7 +336,7 @@ impl DocumentCore {
             ..Default::default()
         };
         self.register_embedded_bin_data(data, extension);
-        self.h2022_touch_sections(vec![a.sec]);
+        self.h2022_touch_sections(vec![(a.sec, a.ppi)]);
         self.invalidate_page_tree_cache();
         Ok(json_ok_with(&format!(r#""binDataId":{}"#, bin_id)))
     }
@@ -395,7 +394,7 @@ impl DocumentCore {
         for (addr, _, after) in &moves {
             if let Some(c) = self.h2022_object_ctrl_mut(addr).and_then(object_common_mut) {
                 c.z_order = *after;
-                secs.push(addr.sec);
+                secs.push((addr.sec, addr.ppi));
             }
         }
         let new_z = order.iter().position(|&i| all[i].0 == *target).unwrap_or(0) as i32;
@@ -457,7 +456,7 @@ impl DocumentCore {
         for (addr, z) in &targets {
             if let Some(c) = self.h2022_object_ctrl_mut(addr).and_then(object_common_mut) {
                 c.z_order = *z;
-                secs.push(addr.sec);
+                secs.push((addr.sec, addr.ppi));
             }
         }
         let applied = targets.len();
@@ -548,7 +547,7 @@ impl DocumentCore {
             )));
         }
         c.text_wrap = want;
-        self.h2022_touch_sections(vec![a.sec]);
+        self.h2022_touch_sections(vec![(a.sec, a.ppi)]);
         Ok(json_ok_with(&format!(
             "\"changed\":true,\"before\":\"{}\"",
             text_wrap_name(before)
@@ -772,7 +771,7 @@ impl DocumentCore {
             }
         }
         if !applied.is_empty() {
-            self.h2022_touch_sections(vec![a.sec]);
+            self.h2022_touch_sections(vec![(a.sec, a.ppi)]);
         }
         let list: Vec<String> = applied.iter().map(|s| format!("\"{}\"", s)).collect();
         Ok(json_ok_with(&format!("\"applied\":[{}]", list.join(","))))
@@ -990,7 +989,7 @@ impl DocumentCore {
             c.horizontal_offset = x as u32;
             c.vertical_offset = y as u32;
         }
-        self.h2022_touch_sections(vec![a.sec]);
+        self.h2022_touch_sections(vec![(a.sec, a.ppi)]);
     }
 }
 
@@ -1151,7 +1150,7 @@ impl DocumentCore {
                 })
             };
         }
-        self.h2022_touch_sections(vec![a.sec]);
+        self.h2022_touch_sections(vec![(a.sec, a.ppi)]);
         Ok(json_ok_with("\"changed\":true"))
     }
 }

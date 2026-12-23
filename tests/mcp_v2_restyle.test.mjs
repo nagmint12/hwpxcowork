@@ -194,9 +194,13 @@ test('op 풀기: 여러 문단 format 과 styles 는 구조 묶음 하나로(sty
   const bad = prepareOps(open(PLAIN), parseOps([{ op: 'format', at: 's0/p0', style: '&본문제목' }, { op: 'format', at: 's0/p0..p1', style: '없는 것' }]).ok);
   assert.match(bad.errors[0].error, /스타일 「&본문제목」 이 문서에 없습니다.*\{op:'styles', import:'standard'\}/);
   assert.match(bad.errors[1].error, /스타일 「없는 것」 이 문서에 없습니다.*\{op:'styles', define:/);
-  // 새로 넣는 문단의 style 은 문서에 있는 스타일만 — 길잡이가 그렇게 말한다
-  const badInsert = prepareOps(open(PLAIN), parseOps([{ op: 'styles', import: 'standard' }, { op: 'insert', after: 's0/p0', paragraphs: [{ text: '새 장', style: '&본문 1.' }] }]).ok);
-  assert.match(badInsert.errors[0].error, /스타일 「&본문 1\.」 이 문서에 없습니다.*새로 넣는 글의 style 은 문서에 이미 있는 스타일만/);
+  // [2026-12-22 기대값 바꿈] 새로 넣는 문단의 style 도 같은 호출의 styles 가 더할 이름을 쓴다(번호 대신 이름으로 적고 반영할 때 찾는다 — tests/mcp_same_call_styles.test.mjs).
+  // 그 전에는 '문서에 이미 있는 스타일만'으로 호출 전체를 거절했다(운영 12-15~12-21 에 실제 AI 호출 7번이 그렇게 거절됐다)
+  const lateInsert = prepareOps(open(PLAIN), parseOps([{ op: 'styles', import: 'standard' }, { op: 'insert', after: 's0/p0', paragraphs: [{ text: '새 장', style: '&본문 1.' }] }]).ok);
+  assert.deepEqual(lateInsert.errors, []); assert.deepEqual(lateInsert.steps.map((s) => s.kind), ['structure', 'proposals'], '스타일이 먼저');
+  assert.equal(lateInsert.steps[1].items[0].input.styleName, '&본문 1.'); assert.equal(lateInsert.steps[1].items[0].input.format, undefined);
+  const badInsert = prepareOps(open(PLAIN), parseOps([{ op: 'insert', after: 's0/p0', paragraphs: [{ text: '새 장', style: '&본문 1.' }] }]).ok);
+  assert.match(badInsert.errors[0].error, /스타일 「&본문 1\.」 이 문서에 없습니다.*\{op:'styles', import:'standard'\}.*같은 호출의 insert·replace·format/);
   // 묶음 안의 칸 하나({table,row,col})는 그 칸의 첫 문단만(문단별 길과 같다), para 를 주면 그 문단
   const t17 = doc.tables().find((x) => x.key === 's1/p17#t0'); const c00 = t17.cells.find((c) => c.row === 0 && c.col === 0);
   const oneCell = prep([{ op: 'format', at: [{ table: 's1/p17#t0', row: 0, col: 0 }, 's1/p3..p5'], char: { bold: true } }]);

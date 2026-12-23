@@ -83,6 +83,17 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 /** 서버 코드 지문(server·engine·bundle 의 JS) — 결과가 그 뒤 코드 변경으로 낡았는지(stale) 보는 표지. 처음 쓸 때 한 번 센다 */
 function codeMarkOf(root) {
   const h = crypto.createHash('sha256');
+  for (const r of codeFiles(root)) { try { h.update(r); h.update('\0'); h.update(fs.readFileSync(path.join(root, r))); h.update('\0'); } catch { /* 읽지 못한 파일은 건너뛴다 */ } }
+  return h.digest('hex').slice(0, 16);
+}
+/** [hwpx-cowork] 2026-12-22 서버 시작 뒤 미리 세는 길 — 같은 지문을 파일마다 양보하며(한 번에 세면 메인이 0.2초쯤 멈췄다, 실측) */
+async function codeMarkSlow(root) {
+  const h = crypto.createHash('sha256');
+  for (const r of codeFiles(root)) { let b; try { b = await fs.promises.readFile(path.join(root, r)); } catch { h.update(r); h.update('\0'); continue; } h.update(r); h.update('\0'); h.update(b); h.update('\0'); }
+  return h.digest('hex').slice(0, 16);
+}
+function codeFiles(root) {
+  const out = [];
   const walk = (rel) => {
     let ents; try { ents = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
     ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -90,11 +101,11 @@ function codeMarkOf(root) {
       const r = `${rel}/${e.name}`;
       if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== 'examples' && e.name !== 'templates') walk(r); continue; }
       if (!/\.(m?js|cjs)$/.test(e.name)) continue;
-      try { h.update(r); h.update('\0'); h.update(fs.readFileSync(path.join(root, r))); h.update('\0'); } catch { /* 읽지 못한 파일은 건너뛴다 */ }
+      out.push(r);
     }
   };
   for (const d of ['server', 'engine', 'bundle']) walk(d);
-  return h.digest('hex').slice(0, 16);
+  return out;
 }
 
 /** diffs 를 종류마다 몇 개로(큰 차이 먼저 · minor 는 뒤) — 나머지는 수만 */
@@ -174,9 +185,9 @@ export function createAgencyEval({ config, chat, instance = null, root = ROOT, w
 
   // 남은 작업 폴더 정리(강제 종료로 못 지운 것 — 다른 서버가 쓰는 중일 수 있어 오래된 것만) · 코드 지문은 뒤에서 미리 센다(첫 GET 이 기다리지 않게)
   if (available) {
-    const m = setTimeout(() => { try { mark(); } catch { /* 처음 쓸 때 다시 */ } }, 5000); m.unref?.();
+    const m = setTimeout(() => { codeMarkSlow(root).then((v) => { codeMark ??= v; }, () => { /* 처음 쓸 때 다시 */ }); }, 5000); m.unref?.();
     const t = setTimeout(async () => {
-      let names = []; try { names = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(JOB_PREFIX)); } catch { return; }
+      let names = []; try { names = (await fs.promises.readdir(os.tmpdir())).filter((n) => n.startsWith(JOB_PREFIX)); } catch { return; }
       // 주인 서버(owner 파일의 pid)가 끝난 폴더, 또는 6시간 넘은 폴더만 — 다른 서버(시험 서버 여럿 등)가 도는 평가의 폴더는 그대로 둔다.
       // Windows 는 서버가 강제로 끝나면 자식이 함께 끝나(libuv 작업 개체) 작업 폴더를 지울 사람이 없다 — 그 폴더를 여기서 지운다
       for (const n of names) {
@@ -331,7 +342,7 @@ export function createAgencyEval({ config, chat, instance = null, root = ROOT, w
     if (!available || closed || !SID.test(String(id)) || macrosOnly || !archive?.length) return null;
     // 예시 문서가 없는 묶음(문체·매크로만)은 돌리지 않는다 — ZIP 안 이름이 바이트 그대로 보인다. [hwpx-cowork] 2026-12-21 Q2 4-B Word skill 묶음(docx/manifest.json — server/docx-eval.js)도
     const buf = Buffer.from(archive);
-    if (!buf.includes(Buffer.from('agency/example.hwpx')) && !buf.includes(Buffer.from('docx/manifest.json'))) return null;
+    if (!buf.includes(Buffer.from('agency/example.hwpx')) && !buf.includes(Buffer.from('docx/manifest.json')) && !buf.includes(Buffer.from('pptx/manifest.json'))) return null;   // [hwpx-cowork] 2026-12-21 E2 PPT skill 묶음(server/pptx-eval.js)도
     const s = evalSettings(config);
     const sha = sha256(archive);
     if (!s.auto) { const rec = recordFor(id, sha); return rec && sameKey(rec.key) ? { status: rec.status, cached: true } : null; }

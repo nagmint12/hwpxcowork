@@ -23,6 +23,9 @@ import { installConnectionRoutes } from './routes/connections.js';
 import { installDriveRoutes } from './routes/drive.js';
 import { createWorkerPackage } from './worker-package.js';
 import { installAdminRoutes, aiCredits } from './routes/admin.js';
+import { installDocWorkers } from './doc-workers.js';   // [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 무거운 문서 일은 작업자가
+import { createUploadSpool } from './upload-spool.js';
+import { createHealth } from './health.js';   // [hwpx-cowork] 2026-12-21 관리자 [상태] — GET /api/admin/health
 import { installDocumentRoutes } from './routes/documents.js';
 import { installTutorialRoutes } from './routes/tutorial.js';
 import { installLibraryRoutes } from './routes/library.js';
@@ -46,6 +49,7 @@ import { agencySkillOn } from './agency-flag.js';
 import { createAgencyEval } from './agency-eval-service.js';   // [hwpx-cowork] 2026-12-19 L6 기관 서식 엔진 평가(자식 프로세스 — 기관 서식 켬일 때만)
 import { installOfficeRoutes } from './routes/office.js';   // DOCX·PPTX·PDF(GenOffice) — config.office.enabled 일 때만 동작(2026-11-30)
 import { createAiRun } from './ai-run.js';
+import { createAiSessions, installAiSessionRoutes } from './ai-sessions.js';
 import { seedManualsOnce } from './manual-seed.js';
 import { seedExampleDocs } from './example-docs.js';
 import { installReleaseDownloads } from './release-downloads.js';
@@ -98,6 +102,8 @@ const tutorial = createTutorial({ service, config: cfg });
 // 연결별 모델·추론 강도(웹에서 정하고 내 PC 실행기·채널 에이전트가 읽는다 — server/ai-run.js)
 const aiRun = createAiRun({ config: cfg });
 service.aiRun = aiRun;
+// AI 세션(2026-12-23): 파일마다 이어지는 대화·작업 폴더의 설정과 목록(세션은 실행기 PC 에 있다 — server/ai-sessions.js)
+service.aiSessions = createAiSessions({ config: cfg, agents: () => service.agents });
 service.workFiles = createWorkFiles({ config: cfg, service });
 const mcpEvents = createMcpEvents({ config: cfg, service, hub, oauth });
 service.tutorialChatGPTReady = () => mcpEvents.hasTutorialSubscriber();
@@ -214,7 +220,10 @@ const wrap = (fn) => (req, res) => trackOperation(() => fn(req, res)).catch((e) 
 });
 const raw = express.raw({ type: () => true, limit: '300mb' });
 // [2026-12-11] 첨부 본문: 한도는 부를 때마다 설정에서(관리자가 바꾸면 다음 올리기부터) + 한꺼번에 받는 큰 첨부의 합 예산(server/upload-limits.js)
-const rawAttachment = attachmentBody(cfg);
+const spool = createUploadSpool(cfg.dataDir);   // [hwpx-cowork] 2026-12-22 문서 작업자(server/doc-workers.js) — 올리는 본문은 메모리에 쌓지 않고 디스크로
+const rawAttachment = attachmentBody(cfg, { spool });
+const rawDocument = spool.middleware(300 * 1024 * 1024, raw);
+let docWorkers = null;
 const bodyBytes = (req) => (Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
 const safeDecode = (s, d) => { try { return decodeURIComponent(s); } catch { return d; } };
 
@@ -274,7 +283,7 @@ app.get('/api/config', (req, res) => {
     // contentFormatWorkflow: 내용·형식 나눠 처리(실험)를 받는가 — config.experiments.contentFormat(기본 끔, 2026-11-16). 꺼져 있으면 편집기가 그 선택 칸을 보이지 않는다
     // adminFeatures: 관리자 [기능 설정] 탭(GET/PATCH /api/admin/features)을 이 서버가 안다(2026-11-18 — 옛 서버면 탭을 숨긴다)
     // chat: 문서 대화(AI 작업 창의 '대화' 탭 — /api/chat·/api/docs/:id/chat, 2026-11-29). 이 칸을 모르는 옛 서버면 편집기가 탭을 숨긴다
-    features: { motionThemes: true, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */, formatBundle: 1 /* [hwpx-cowork] 2026-12-20 '서식묶음'(기관 서식) 이름·표준서식 지정·서식묶음으로 새 문서 — 웹이 새 UI 를 켤지 고른다 */, ...(service.agencyEval?.available ? { skillEval: true /* 2026-12-19 L6 엔진 평가 — /api/skills/:id/evaluation */ } : {}) } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), ...(pdfOcrAvailable() ? { pdfOcr: 'paddle' /* 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기'(머리글 x-pdf-ocr: 1) — server/pdf-convert.js */ } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true },
+    features: { motionThemes: true, aiSessions: 1 /* 2026-12-23 이어지는 AI 대화·작업 폴더 — server/ai-sessions.js */, requestFacts: 1 /* 2026-12-22 요청의 자료 고르기·채울 곳 — server/fill-places.js */, newDocStyle: 1 /* 2026-12-10 새 문서 기본 스타일 목록 — server/new-doc-style.js */, contentFormatWorkflow: cfg.experiments?.contentFormat === true, ...(cfg.experiments?.agencySkill === true ? { agencySkill: true, formatIndex: 1 /* 2026-12-10 관리자 [기관 서식 모음] — /api/admin/formats */, formatBundle: 1 /* [hwpx-cowork] 2026-12-20 '서식묶음'(기관 서식) 이름·표준서식 지정·서식묶음으로 새 문서 — 웹이 새 UI 를 켤지 고른다 */, ...(service.agencyEval?.available ? { skillEval: true /* 2026-12-19 L6 엔진 평가 — /api/skills/:id/evaluation */ } : {}) } : {}), mcp2: true /* 호환 표지(2026-12-03): v2 를 고른 예전 클라이언트(0.7.2 이하 앱의 실행기 관리 창·11-16~21 브리지)도 붙게 — 실제 연결은 v3 */, mcp3: true, mcpDefault: 'v3', runnerRest: 1, adminFeatures: true, requestRunSettings: true, hwpImport: true, ...(pdfConvertAvailable() ? { pdfConvert: 'hwpx' } : {}), ...(pdfOcrAvailable() ? { pdfOcr: 'paddle' /* 2026-12-21 PDF 열기 창의 'OCR 로 글자 읽기'(머리글 x-pdf-ocr: 1) — server/pdf-convert.js */ } : {}), pdfPages: 1 /* 2026-12-08 PDF 쪽 그림 → HWPX(x-convert: pages, server/pdf-pages.js) — 변환이 실패한 PDF 의 마지막 길 */, chat: true, undoRequest: 'reopen', browserSession: true, adminHealth: true /* 2026-12-21 관리자 [상태] 탭 — GET /api/admin/health */ },
     // 브라우저 로그인 세션 만료 설정(2026-12-06): 공용·함께 쓰기 서버만 활성화(혼자 쓰기 제외), 최대 120분(2시간)
     browserSession: { enabled: browserSessionEnabled(cfg), ttlMinutes: cfg.accounts?.browserSession?.ttlMinutes ?? BROWSER_SESSION_TTL_RANGE[1], maxTtlMinutes: BROWSER_SESSION_TTL_RANGE[1] },
     // 로그인 화면의 [개인 토큰 발급받기](POST /api/self-token) — 관리자가 [기능 설정]에서 켰을 때만(config.accounts.selfIssue, 바로 적용).
@@ -358,6 +367,7 @@ app.get('/api/me/ai/credits', auth, wrap(async (req, res) => res.set('Cache-Cont
 app.get('/api/me/ai-run', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(aiRun.view(req.user))));
 app.put('/api/me/ai-run', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(aiRun.save(req.user, req.body || {}))));
 app.put('/api/me/ai-run/catalog', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(aiRun.report(req.user, req.body || {}))));
+installAiSessionRoutes({ app, auth, wrap, sessions: service.aiSessions });
 app.get('/api/oauth/connections', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(oauth.connections(req.user))));
 app.delete('/api/oauth/connections/:id', auth, wrap(async (req, res) => res.json({ revoked: oauth.disconnect(req.user, req.params.id) })));
 app.get('/api/events/status', auth, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(mcpEvents.status(req.user))));
@@ -382,8 +392,10 @@ app.use('/api/docs/:id', auth, async (req, res, next) => {
 installLibraryRoutes(routeCtx);
 installLocalRoutes(routeCtx);
 installConnectionRoutes(routeCtx);
-routeCtx.drive=installDriveRoutes({ ...routeCtx, rawAttachment });
-installAdminRoutes({ ...routeCtx, browserSessions, onBrowserSessionChange: sweepBrowserSessions });
+routeCtx.drive=installDriveRoutes({ ...routeCtx, rawAttachment: attachmentBody(cfg) });
+// [hwpx-cowork] 2026-12-21 운영 상태 수집(server/health.js — 30초 표본, 메모리에만). MCP 세션 표·office 는 뒤에 생기므로 늦게 읽는다
+const health = createHealth({ config: cfg, service, hub, browserSessions, instanceId: NONCE, docWorkers: () => docWorkers?.state() ?? null, mcpCount: () => mcpSessions.size, officeMcpCount: () => service.office?.mcpEndpoints?.sessionCount?.() ?? null, runtimeDir: process.env.HWPX_COWORK_RUNTIME_DIR || path.join(cfg.dataDir, 'runtime') });
+installAdminRoutes({ ...routeCtx, browserSessions, onBrowserSessionChange: sweepBrowserSessions, health });
 installChatRoutes({ ...routeCtx, chat });
 if (agencySkillOn()) installAgencyRoutes({ ...routeCtx, chat });
 if (agencySkillOn()) installFormatRoutes({ ...routeCtx, formats: (service.formatIndex = createFormatIndex({ config: cfg, chat })) });   // [2026-12-10] 서식 색인 — brief 의 format_sources(server/mcp2/service.js agentBrief)
@@ -402,7 +414,8 @@ app.get('/manual-resources/Caddyfile.example', (req, res) => res.type('text/plai
 routeCtx.agents = (await installAgentRoutes(routeCtx)) ?? null;
 routeCtx.collab = (await installCollabRoutes(routeCtx)) ?? null;
 
-installDocumentRoutes({ ...routeCtx, rawAttachment });
+installDocumentRoutes({ ...routeCtx, rawAttachment, rawDocument });
+docWorkers = installDocWorkers({ service, store, hub, config: cfg, crs: service.crs, live: service.live, agents: service.agents, chat, trackOperation });
 
 // ── MCP (Streamable HTTP: 표준 세션 + 초기화 없는 옛 도구 호출) ──
 // 주소: /mcp (Authorization: Bearer 토큰) · /mcp/t/<토큰> · /mcp/t/<토큰>/<에이전트이름> · ?agent=Claude
@@ -594,7 +607,11 @@ for (const intro of ['teaser', 'teaser3']) {
     res.set('Cache-Control', 'no-store').redirect(302, `${url.pathname}${url.search}`);
   });
 }
-app.use('/', staticDir(path.join(root, 'web')));
+// [hwpx-cowork] 2026-12-21 판 폴더(web/app-<해시 12자>/ — scripts/web-release.mjs 가 원본 web/ 에서 만드는 생성물)는 내용이 바뀌면 이름이 바뀐다
+// → 1년 불변 캐시(모듈 120여 개를 열 때마다 다시 묻지 않는다). 옛 꼴 판 폴더(cowork-…, 손으로 고치던 폴더)와 루트 파일은 지금처럼 매번 확인한다.
+const webBundleFile = /[\\/]app-[0-9a-f]{12}[\\/]/u;
+const webHeaders = (res, file) => { if (webBundleFile.test(file)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); };
+app.use('/', staticDir(path.join(root, 'web'), { setHeaders: webHeaders }));
 
 // ── 본문 해석 오류(크기 초과 등)는 JSON 으로 ──
 app.use((err, req, res, next) => {
@@ -626,7 +643,9 @@ server.on('upgrade', (req, socket, head) => {
   const resolved = resolveRequestAuth(wsToken); const user = resolved.user; const docId = u.searchParams.get('doc');
   if (!user && wsToken) noteFailure(gate);
   let meta = null; try { meta = docId ? store.peekMeta(docId) : null; } catch { meta = null; }   // 읽기 권한만 본다 — 읽기 전용 사본
-  if (!user || !meta || !service.canRead(user, meta)) { socket.destroy(); return; }
+  // [hwpx-cowork] 2026-12-21 office 문서(o…)도 같은 허브 방에 — HWPX meta 가 없을 때만, 읽기 권한은 office 문서 권한(server/office.js canWatch)
+  const officeOk = !meta && !!user && !!docId && !!service.office?.canWatch?.(user, docId);
+  if (!user || (!officeOk && (!meta || !service.canRead(user, meta)))) { socket.destroy(); return; }
   hub.wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, { docId, user, session: resolved.session }));
 });
 server.on('error', (e) => {
@@ -639,8 +658,10 @@ server.on('error', (e) => {
 let exampleSeed = null;
 try { exampleSeed = await seedExampleDocs({ service, config: cfg }); }
 catch (e) { exampleSeed = { seeded: [], errors: [e.message] }; }
+// [hwpx-cowork] 2026-12-22 문서 정보(meta.json)를 접속 받기 전에 한 번 읽어 둔다 — 첫 목록·첫 AI 훑기가 메인을 멈추지 않게(문서 715건 0.4~0.7초)
+try { store.peekList(); } catch (e) { console.error('[저장소] 미리 읽기:', e.message); }
 server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port, host: cfg.host }, () => {
-  try { service.warmStartup?.(); } catch { /* [hwpx-cowork] 2026-12-11 마스터 캐시 미리 데움(표준서식) — 실패해도 서버는 그대로 */ }
+  try { if (!docWorkers) service.warmStartup?.(); } catch { /* [hwpx-cowork] 2026-12-11 마스터 캐시 미리 데움(표준서식) — 실패해도 서버는 그대로 */ }
   if (!pipeSession && cfg.port === 0) {
     // 시험 받침(§6.0): 빈 포트로 띄우면 실제 포트를 stdout 첫 줄에, 이 프로세스 표식(nonce)을 둘째 줄에 알린다
     cfg.port = server.address().port;
@@ -657,7 +678,7 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
   }
   if (service.telemetry?.enabled) { let h = ''; try { h = new URL(cfg.telemetry.endpoint).host; } catch { /* 주소 */ } console.log(`  텔레메트리: OTLP/HTTP → ${h}${cfg.telemetry.content ? ' (글 포함)' : ''}`); }
   console.log(`  서버 AI: ${ai.enabled ? (ai.mock ? '모의 AI' : '켜짐 (' + ai.agentName + ' · ' + cfg.ai.model + ')') : '꺼짐 — ' + ai.reason}`);
-  const documents = store.list();
+  const documents = store.peekList();
   console.log(`  사용자 ${cfg.users.length}명, 문서 ${documents.length}건, 데이터 ${cfg.dataDir}`);
   for (const doc of documents) for (const request of doc.requests || []) {
     if (request.finalReviewQueued) service.dispatchFinalReview(doc.id, request.rid);
@@ -698,10 +719,12 @@ async function prepareShutdown({ reason = 'restart' } = {}) {
     if (!activeRequests.size && !activeOperations.size && !store.queues.size) break;
   }
   runtimeJournal.write('drain-work-complete', { reason });
+  await docWorkers?.close();
   await service.agencyEval?.close?.();   // [hwpx-cowork] 2026-12-19 L6 도는 엔진 평가(자식 프로세스)를 끈다 — 평가는 판단 자료라 기다리지 않는다
   await service.telemetry?.close?.();   // (던지지 않는다) 남은 텔레메트리 구간을 보낸다(오래 걸리면 5초에서 그만)
   clearInterval(mcpSessionTimer);
   clearInterval(browserSessionTimer);
+  health.close();
   routeCtx.agents?.closeAll();
   desktop?.close();
   // 긴 SSE·MCP·WS 연결은 저장이 끝난 다음 정리한다.

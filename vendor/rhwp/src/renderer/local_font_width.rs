@@ -49,6 +49,32 @@ impl LocalFontFace {
         self.advance(c)
             .map(|w| f64::from(w) / f64::from(self.upm.max(1)))
     }
+
+    /// [hwpx-cowork] 2026-12-22 '글꼴에 어울리는 빈칸'(useFontSpace=1) 공백의 전진폭(em 비율).
+    /// 한/글 2022 실측:
+    /// 글자 폭은 늘 보통 굵기 글꼴에서 읽지만 이 공백만은 글자 모양의 굵기·기울임 그대로 만든 GDI 글꼴에서 읽는다 —
+    /// 굵은 파일이 없는 글꼴은 GDI 가 합성한 굵은 글꼴의 폭이라 hmtx 와 다르다(바탕 341 → 335 / 1024).
+    /// 표(`gdi_space_widths.json`, 생성 `scripts/gen-gdi-space-widths.py`)에 없는 글꼴은 네 굵기·기울임 모두 hmtx 와 같다.
+    pub(crate) fn font_space_em(&self, bold: bool, italic: bool) -> Option<f64> {
+        let measured = gdi_space_widths().get(self.file)
+            .map(|w| w[usize::from(bold) + 2 * usize::from(italic)])
+            .filter(|w| *w > 0);
+        measured
+            .or_else(|| self.advance(' '))
+            .map(|w| f64::from(w) / f64::from(self.upm.max(1)))
+    }
+}
+
+/// 글꼴 파일 → 공백 폭 [보통, 굵게, 기울임, 굵게+기울임](글꼴 단위). 생성물 — 손으로 고치지 않는다.
+fn gdi_space_widths() -> &'static HashMap<String, [u16; 4]> {
+    #[derive(serde::Deserialize)]
+    struct Table {
+        faces: HashMap<String, [u16; 4]>,
+    }
+    static TABLE: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
+    &TABLE
+        .get_or_init(|| serde_json::from_str(include_str!("gdi_space_widths.json")).expect("generated GDI space widths"))
+        .faces
 }
 
 thread_local! {
@@ -144,6 +170,23 @@ pub(crate) fn hancom_advance_hu(em: Option<f64>, size_hu: i64, ratio_pct: i64, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [hwpx-cowork] 2026-12-22 한/글 2022 실측(artifacts/fontspace-bold-20261222) — 글꼴 공백은 굵은 GDI 글꼴의 폭.
+    #[test]
+    fn font_space_follows_the_bold_gdi_font() {
+        let hu = |name: &str, bold, size| {
+            hancom_advance_hu(find_local_face(name).unwrap().font_space_em(bold, false), size, 100, 0)
+        };
+        assert_eq!((hu("바탕", false, 1000), hu("바탕", true, 1000)), (332, 328));
+        assert_eq!((hu("굴림", false, 1000), hu("굴림", true, 1000)), (332, 328));
+        assert_eq!((hu("휴먼명조", false, 1000), hu("휴먼명조", true, 1000)), (500, 492));
+        assert_eq!((hu("KoPubWorld돋움체 Light", false, 1300), hu("KoPubWorld돋움체 Light", true, 1300)), (376, 380));
+        // 굵은 파일이 같은 폭인 글꼴은 그대로다.
+        assert_eq!((hu("맑은 고딕", false, 1000), hu("맑은 고딕", true, 1000)), (352, 352));
+        assert_eq!((hu("함초롬바탕", false, 1000), hu("함초롬바탕", true, 1000)), (300, 300));
+        // 공백이 아닌 글자는 굵게도 보통 굵기 폭이다(표를 거치지 않는다).
+        assert_eq!(find_local_face("바탕").unwrap().advance(' '), Some(341));
+    }
 
     #[test]
     fn hancom_grid_matches_calibration() {

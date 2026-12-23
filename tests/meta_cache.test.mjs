@@ -188,3 +188,14 @@ test('서버(읽기 전용 사본을 얼림): 보기 경로가 사본을 고치�
     assert.ok(!/TypeError|Cannot assign to read only|object is not extensible/.test(srv.output()), `서버 출력에 얼린 사본을 고치려 한 흔적이 없다:\n${srv.output().slice(-1500)}`);
   } finally { await srv.stop(); }
 });
+
+test('새 문서·폴더 지우기·첫 목록이 모든 meta.json 을 다시 해석하지 않는다(store.list 를 부르지 않음 — 12-22 문서 715건 운영에서 메인이 0.7초씩 멈췄다)', { timeout: 60000 }, async (t) => {
+  const { startServer } = await import('./helpers/server.mjs'); const fsx = await import('node:fs'); const osx = await import('node:os'); const px = await import('node:path');
+  const hook = px.join(osx.tmpdir(), `list-hook-${process.pid}.mjs`); t.after(() => fsx.rmSync(hook, { force: true }));
+  fsx.writeFileSync(hook, `const { Store } = await import(${JSON.stringify(new URL('../server/store.js', import.meta.url).href)}); const f = Store.prototype.list; Store.prototype.list = function () { console.error('STORE_LIST_CALLED ' + new Error().stack.split('\\n').slice(2, 6).join(' | ')); return f.call(this); };`);
+  const srv = await startServer({ env: { NODE_OPTIONS: `--import=${new URL(`file:///${hook.replace(/\\/g, '/')}`).href}` } }); t.after(() => srv.stop()); const A = srv.api('admin'); const seen = srv.output().length;   // 접속을 받기 전 한 번(옛 튜토리얼 기록 묶기)은 뺀다
+  const one = await A('/api/library/docs', { method: 'POST', body: { title: '같은 이름' } }); const two = await A('/api/library/docs', { method: 'POST', body: { title: '같은 이름' } }); assert.notEqual(one.title, two.title, '이름이 겹치지 않게');
+  const f = await A('/api/folders', { method: 'POST', body: { name: '폴더', space: 'public' } }); const fid = f.folder?.id || f.id; const inside = await A('/api/library/docs', { method: 'POST', body: { title: '안', folderId: fid } });
+  assert.equal((await A.res(`/api/folders/${fid}`, { method: 'DELETE' })).status, 409); assert.equal((await A.res(`/api/folders/${fid}?recursive=1`, { method: 'DELETE' })).status, 200); assert.equal((await A.res(`/api/docs/${inside.id}`)).status, 404); await A('/api/docs');
+  assert.deepEqual(srv.output().slice(seen).split('\n').filter((l) => l.startsWith('STORE_LIST_CALLED')), []);
+});

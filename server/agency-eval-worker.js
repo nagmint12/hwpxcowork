@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { evaluateSkillArchive, EVAL_TIMEOUT_MS, killEvalServers } from './agency-eval.js';
 import { evaluateDocxSkillArchive } from './docx-eval.js';   // [hwpx-cowork] 2026-12-21 Q2 4-B Word(DOCX) 기관 서식 평가
+import { evaluatePptxSkillArchive } from './pptx-eval.js';   // [hwpx-cowork] 2026-12-21 E2 PPT(PPTX) 기관 서식 평가
 import { removeTree } from './fs-safe.js';
 
 const argv = process.argv.slice(2);
@@ -35,7 +36,9 @@ const onServer = ipc ? (pid) => { try { if (process.connected) process.send({ ty
 // [hwpx-cowork] 2026-12-21 Q2 4-B Word skill 묶음(docx/manifest.json — HWPX 예시가 없는 묶음)은 서버 없이 Word 평가(server/docx-eval.js — 임시 서버를 띄우지 않는다)
 const bytes = fs.readFileSync(file);
 const isDocx = bytes.includes('docx/manifest.json') && !bytes.includes('agency/example.hwpx');
-const result = isDocx ? await evaluateDocxSkillArchive(bytes, { timeoutMs: Number(opt('timeout')) || EVAL_TIMEOUT_MS, tree: opt('tree') || path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), keepRebuilt: !!opt('rebuilt') }) : await evaluateSkillArchive(bytes, {
+// [hwpx-cowork] 2026-12-21 E2 PPT skill 묶음(pptx/manifest.json)도 서버 없이(server/pptx-eval.js — 임시 서버를 띄우지 않는다)
+const isPptx = !isDocx && bytes.includes('pptx/manifest.json') && !bytes.includes('agency/example.hwpx');
+const result = isPptx ? await evaluatePptxSkillArchive(bytes, { timeoutMs: Number(opt('timeout')) || EVAL_TIMEOUT_MS, tree: opt('tree') || path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), keepRebuilt: !!opt('rebuilt') }) : isDocx ? await evaluateDocxSkillArchive(bytes, { timeoutMs: Number(opt('timeout')) || EVAL_TIMEOUT_MS, tree: opt('tree') || path.resolve(path.dirname(path.resolve(process.argv[1])), '..'), keepRebuilt: !!opt('rebuilt') }) : await evaluateSkillArchive(bytes, {
   onServer,
   timeoutMs: Number(opt('timeout')) || EVAL_TIMEOUT_MS,
   // 서버 코드 자리: 앱 묶음(scripts/bundle-app.mjs)에서는 이 파일의 로직이 묶음 조각으로 옮겨져 import.meta.url 이 그 조각을 가리킨다 — 띄운 경로(argv[1] = server/agency-eval-worker.js)로 정한다

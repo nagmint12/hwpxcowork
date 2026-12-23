@@ -579,11 +579,32 @@ export class ChangeRequests {
    * diffDocs. 구역 수가 바뀐 수정본(구역 합치기·나누기 — docs/SECTIONS.md)은 덩어리 주소를 구역별로 되돌린다(변경 요청은 글·서식만 반영).
    * { flat: true } 면 이은 문서 주소 그대로(sections·flatBase·flatHead 포함 — 실시간 밀어 넣기가 구역 파일까지 맞춘다)
    */
-  async _diff(baseDoc, headDoc, { flat = false, anchorFirst = false, yieldEvery = 0 } = {}) {
-    try { const r = await diffDocs(baseDoc, headDoc, { anchorFirst, yieldEvery }); return flat ? r : realSectionHunks(r); } catch (e) {
+  async _diff(baseDoc, headDoc, { flat = false, anchorFirst = false, yieldEvery = 0, hints = null } = {}) {
+    try { const r = await diffDocs(baseDoc, headDoc, { anchorFirst, yieldEvery, hints }); return flat ? r : realSectionHunks(r); } catch (e) {
       if (e instanceof EngineError) throw new ServiceError(e.code, `수정본을 비교하지 못했습니다: ${e.message}`, 400);
       throw e;
     }
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-23 이 사람의 수정본에 반영해 둔 제안이 넣은 글(inserted)과 바꾼 문단의 앞뒤 글(replaced: { from, to }) — _diff 의 hints.
+   * 새 글과 바꾼 글이 붙어 있으면 비슷함만으로는 어느 것이 넣기인지 가릴 수 없다(engine/diff.js planWithHints). doc = 지금 기준 문서(제안 자리의 문서),
+   * plus·minus = 이번에 반영하는·취소하는 제안. 자리를 못 찾는 제안은 싣지 않는다(예전 정렬 그대로). 실을 것이 없으면 null
+   */
+  _adoptionHints(meta, name, cr, doc, { plus = null, minus = null } = {}) {
+    const inserted = []; const replaced = [];
+    for (const p of meta.proposals || []) {
+      if (p === minus || p.status !== 'pending' || (p.type !== 'insert' && p.type !== 'replace')) continue;
+      if (p !== plus) { const e = adoptionsOf(p)[name]; if (!e || (e.cid != null && e.cid !== cr?.cid)) continue; }
+      if (p.type === 'insert') { if (p.text) inserted.push(String(p.text)); continue; }
+      try {
+        const ref = this.service._locate(doc, p, 'ref'); const from = doc.text(ref, 'final'); const cp = Array.from(from);
+        const r = p.find ? doc.find(ref, p.find, p.occurrence || 1) : { start: p.start ?? p.offset ?? 0, end: p.end ?? p.offset ?? 0 };
+        if (!r) continue;   // 바꿀 글이 지금 문서에 없다(남이 먼저 고침)
+        replaced.push({ from, to: `${cp.slice(0, r.start).join('')}${p.replace ?? ''}${cp.slice(r.end).join('')}` });
+      } catch (e) { if (!(e instanceof ServiceError || e instanceof EngineError)) throw e; }
+    }
+    return inserted.length || replaced.length ? { inserted, replaced } : null;
   }
 
   /**
@@ -880,7 +901,7 @@ export class ChangeRequests {
         }
         throw e;
       }
-      const { hunks, unsupported } = await this._diff(baseDoc, draft);
+      const { hunks, unsupported } = await this._diff(baseDoc, draft, { hints: this._adoptionHints(meta, name, cr, cur) });
       const at = nowIso();
       if (!hunks.length && (!cr || cr.status === 'draft')) {
         if (!cr) return { view: null, unchanged: true, event: null, rev: this._rev(meta, name) };
@@ -965,7 +986,7 @@ export class ChangeRequests {
           throw e;
         }
         const bytes = Buffer.from(await flat.save());
-        const { hunks, unsupported } = await this._diff(cur, flat);
+        const { hunks, unsupported } = await this._diff(cur, flat, { hints: this._adoptionHints(meta, name, cr, cur) });
         const at = nowIso(); const prev = cr.baseVersion;
         if (!hunks.length && cr.status === 'draft') {
           const rids = this._drop(meta, cr, name, at);   // 판 +1
@@ -1529,7 +1550,7 @@ export class ChangeRequests {
     // 작성자의 반영 기록을 풀면 그 제안의 AI 작업도 다시 센다(§9.2 — 반영 → 남음)
     const release = (p) => { if (this._unadopt(p, cr) && p.rid != null) ctx.reqs.add(p.rid); };
     const touched = new Map(recs.filter((r) => r.kind !== 'inserted').map((r) => [r.ref, r]));
-    const inserted = recs.filter((r) => r.kind === 'inserted');
+    const inserted = recs.filter((r) => r.kind === 'inserted'); const taken = new Set();
     let changes = null; const changesNow = () => (changes ??= doc.changes());   // 1단계에서는 문서를 고치지 않는다
     const plan = [];
     for (const pid of cr.adopted) {
@@ -1538,7 +1559,8 @@ export class ChangeRequests {
       if (p.status !== 'pending') { release(p); continue; }
       let hit = null; let ids = [];
       if (p.type === 'insert') {
-        hit = inserted.find((r) => String(r.text ?? '').trim() === String(p.text ?? '').trim()) || null;
+        hit = inserted.find((r) => !taken.has(r) && String(r.text ?? '').trim() === String(p.text ?? '').trim()) || null;   // [hwpx-cowork] 2026-12-23 문단 하나는 제안 하나에만(같은 글의 넣기 둘이 한 문단에 묶였다)
+        if (hit) taken.add(hit);
         if (hit) ids = changesNow().filter((c) => c.ref === hit.ref).map((c) => c.id);
       } else if (p.type === 'replace') {
         const ref = svc._locate(doc, p, 'ref');
@@ -1569,10 +1591,12 @@ export class ChangeRequests {
       p.changeIds = ids;
       if (p.type === 'format' && hit.formatUndo) {
         const range = p.find ? doc.find(hit.ref, p.find, p.occurrence || 1) : { start: p.start ?? 0, end: p.end ?? 0 };
-        p.formatUndo = { ...hit.formatUndo, ...range, format: p.format, after: doc.inspectFormatting(hit.ref) }; p.appliedFinal = true;
+        p.formatUndo = { ...hit.formatUndo, ...range, format: p.styleName ? hit.formatUndo.format : p.format, after: doc.inspectFormatting(hit.ref) }; p.appliedFinal = true;
       }
-      else if ((p.format || p.runs) && hit.formatUndo) { p.formatBefore = hit.formatUndo.before; p.formatAfterFingerprint = hit.formatUndo.afterFingerprint; }
+      else if ((p.format || p.styleName || p.runs) && hit.formatUndo) { p.formatBefore = hit.formatUndo.before; p.formatAfterFingerprint = hit.formatUndo.afterFingerprint; }
       p.log.push({ at, by, action: 'apply', detail: `변경 요청 #${cr.cid} 반영으로 적용` });
+      // [hwpx-cowork] 2026-12-22 수정본에 스타일 없이 넣은 것(그 스타일을 더하는 제안이 거절된 뒤)이면 하나씩 반영과 같게 알린다
+      { const bare = p.draftFormatUndo?.[cr.author]?.unstyled; if (bare) p.applyNote = svc._unstyledNote(bare, at); else if (p.applyNote?.kind === 'style') delete p.applyNote; }
       delete p.adopted; delete p.adoptedBy;   // 적용됨 — 남이 자기 수정본에 반영해 둔 기록도 끝
       svc._writeProposalMemo(ctx, p);
       if (p.gid != null) {
@@ -1629,7 +1653,7 @@ export class ChangeRequests {
       const { doc, meta } = await svc._load(id);
       svc._assertCanEdit(user, meta);
       const p = svc._prop(meta, pid); this._checkAdoptable(p);
-      if (p.type !== 'format' && !p.format && !p.runs) throw new ServiceError('BAD_TYPE', `서식을 포함한 제안만 이 경로로 반영할 수 있습니다(제안 ${p.pid} 은 ${p.type}, 서식 없음).`);
+      if (p.type !== 'format' && !p.format && !p.styleName && !p.runs) throw new ServiceError('BAD_TYPE', `서식을 포함한 제안만 이 경로로 반영할 수 있습니다(제안 ${p.pid} 은 ${p.type}, 서식 없음).`);
       let cr = this._adoptTarget(meta, name, opts.cid);
       this._checkRev(meta, name, revArg(opts.expectedDraftRev), cr);
       if (opts.expectedBaseVersion != null && Number(opts.expectedBaseVersion) !== (cr?.baseVersion ?? meta.version)) throw new ServiceError('STALE_BASE', '수정본 기준이 바뀌었습니다. 다시 여세요.', 409);
@@ -1653,6 +1677,10 @@ export class ChangeRequests {
         delete p.draftFormatUndo[name];
       } else {
         if (adoption[name]?.formatApplied) throw new ServiceError('STATE', `이 제안(${p.pid})은 이미 내 수정본(#${adoption[name].cid})에 반영했습니다.`, 409);
+        // [hwpx-cowork] 2026-12-22 늦은 스타일(service._lateStyleId): 이름을 지금 문서의 번호로 — 아직 대기인 스타일 제안이면 409, 없으면 스타일 없이
+        if (p.styleName) svc._assertStylesReady({ id, doc, meta }, p);
+        const lateId = p.styleName ? svc._lateStyleId({ doc, meta }, p, p.styleName) : null;
+        const format = lateId != null ? { ...(p.format || {}), styleId: lateId } : p.format;
         const source = await doc.flattened({ tolerant: true });
         const propRef = svc._locate(doc, p, p.type === 'insert' ? 'afterRef' : 'ref');
         const map = this._refMap(doc.bodyEntries(), work.bodyEntries());
@@ -1664,20 +1692,20 @@ export class ChangeRequests {
         if (p.type === 'insert') {
           const a = /^s(\d+)\/p(\d+)$/.exec(propRef); const b = /^s(\d+)\/p(\d+)$/.exec(ref);
           if (!a || !b) throw new ServiceError('BAD_REF', `본문 문단 뒤에만 추가할 수 있습니다(제안 ${p.pid} 의 자리 ${propRef}${ref !== propRef ? ` · 수정본 자리 ${ref}` : ''}).`);
-          const sr = eng(() => source.insertParagraphAfter(Number(a[1]), Number(a[2]), p.text, { author: name, format: p.format, runs: p.runs }));
+          const sr = eng(() => source.insertParagraphAfter(Number(a[1]), Number(a[2]), p.text, { author: name, format, runs: p.runs }));
           target = eng(() => work.insertParagraphAfter(Number(b[1]), Number(b[2]), p.text, { author: name }));
           eng(() => work.copyFormattingFrom(source, sr, target));
         } else {
           const range = p.find ? source.find(propRef, p.find, p.occurrence || 1) : { start: p.start ?? p.offset ?? 0, end: p.end ?? p.offset ?? 0 };
           if (p.type === 'format') {
             const expectedFingerprint = svc._formatExpectedFingerprint(source, p, propRef, range);
-            eng(() => source.formatRange(propRef, { ...p.format, ...range, expectedFingerprint }));
-          } else eng(() => source.replaceTracked(propRef, range.start, range.end, p.replace, { author: name, format: p.format, runs: p.runs }));
+            eng(() => source.formatRange(propRef, { ...format, ...range, expectedFingerprint }));
+          } else eng(() => source.replaceTracked(propRef, range.start, range.end, p.replace, { author: name, format, runs: p.runs }));
           eng(() => work.mergeParagraphText(ref, source.text(propRef, 'final'), { author: name }));
           eng(() => work.copyFormattingFrom(source, propRef, ref));
         }
-        savedUndo = { ref: target, before, inserted: p.type === 'insert' };
-        if (p.type === 'format') Object.assign(savedUndo, p.find ? source.find(propRef, p.find, p.occurrence || 1) : { start: p.start ?? 0, end: p.end ?? 0 }, { format: p.format });
+        savedUndo = { ref: target, before, inserted: p.type === 'insert', ...(p.styleName && lateId == null ? { unstyled: p.styleName } : {}) };
+        if (p.type === 'format') Object.assign(savedUndo, p.find ? source.find(propRef, p.find, p.occurrence || 1) : { start: p.start ?? 0, end: p.end ?? 0 }, { format });
       }
       work = await work.flattened({ tolerant: true });
       if (savedUndo) {
@@ -1686,7 +1714,7 @@ export class ChangeRequests {
         savedUndo.afterSemantic = work.formattingFingerprint(savedUndo.ref);
       }
       const baseDoc = cr ? await this._baseDoc(id, cr.baseVersion, meta, doc) : doc;
-      const { hunks, unsupported } = await this._diff(baseDoc, work);
+      const { hunks, unsupported } = await this._diff(baseDoc, work, { hints: this._adoptionHints(meta, name, cr, doc, undo ? { minus: p } : { plus: p }) });
       const at = nowIso();
       if (!cr) cr = this._newCr(meta, name, meta.version, at);
       this._staleApprovals(cr, cr.hunks, hunks, {}, { by: name, at });

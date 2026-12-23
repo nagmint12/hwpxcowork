@@ -13,12 +13,13 @@ import { escapeText, escapeTextTabs, escapeHpText, hpInlineXml, looseFind, escap
 import { scanTables, sectionTextWidth, sectionTextHeight, tableXml, stripCaptionNumber, isNumericCell, numericColumns } from './table.js';
 import { editTableXml, restoreTableXml, tableCellSignatures, tableGeometry } from './table-edit.js';
 import { lookEditOps, applyTableLook, planTableLook } from './agency/table-look.js';
+import { dressOwnStyle } from './agency/object-look.js';   // [hwpx-cowork] 2026-12-22 서버가 고른 제목 스타일에 기관 서식 예시 꼴
 import { attachmentLayout } from './captions-notes.js';
 import { captionPlacement, captionIn, isSideCaption, captionPlaceText, CAPTION_SIDES, CAPTION_ALIGNS, fitCaptionLastWidth, captionLastWidth } from './caption-place.js';
 import { imageInfo, pictureFileInfo, scanPictures, pictureXml, PX, MM } from './picture.js';
 import { importChartParts, releaseChartParts, chartPartKey, fixSwitchIds, pairedChartObjectStarts, pruneChartParts, requireChartParts, syncSwitchCopies } from './chart-parts.js';
 import { SHAPE_TAGS, shapeProps, shapePrintText, shapeChange, shapeKey, pairShapes, patchShape, shapeName, shapeFlowsText } from './shapes.js';
-import { planBody, planBodyAnchored, charOps, entryKind, foldOwners } from './diff.js';
+import { planBody, planBodyAnchored, planWithHints, charOps, entryKind, foldOwners } from './diff.js';
 import { crossrefFields, crossrefOps } from './crossref-text.js';
 import { inspectFormatting, formattingCatalog, formatRange, formatParagraphs, undoFormatting, validateTextFormatting, formattingTransaction, applyInsertedFormatting, replacementShapes, formattingFingerprint, formattingChanged, copyFormattingFrom, copyFormattingBatch, copyStyleDefinitionsFrom, placeStylesLike, orderStylesLike, normalizedInsertedText, importFormattingRefs, formattingPartsFor, breakChangeLabels } from './formatting.js';
 export { validateFormatSpec } from './formatting.js';
@@ -2670,7 +2671,7 @@ export class HwpxDoc {
     return (text, width) => {
       const capText = stripCaptionNumber(cellText(text).replace(/\s*\n\s*/g, ' '));
       if (!capText) return null;
-      const cs = this._captionModel(this._tableModel(null), { unside: true }) || { ...STD_CAPTION, para: captionStyle(h) };
+      const cs = this._captionModel(this._tableModel(null), { unside: true }) || { ...STD_CAPTION, para: this._captionStyle(h) };
       const near = t.owner;
       const ps = cs.para || nearCaptionPara(h, sec, near, textRunCharPr(near));
       const autoNum = cs.autoNum.replace(/\bnum="\d+"/, `num="${this._autoNumberAt(si, t.start, 'TABLE')}"`);
@@ -2993,6 +2994,9 @@ export class HwpxDoc {
     return { ref, captionRef: capText ? `${ref}/n0` : null, binId, width: w, height: h, bodyShift: 1, ...(trackBreak ? { breakId } : {}) };
   }
 
+  /** 본보기 없는 새 캡션의 문단 { styleId, paraPr, charPr } | null — 고른 스타일이 틀 값 그대로면 기관 서식 예시 꼴로(engine/agency/object-look.js — AI·사람이 정한 스타일은 그대로) */
+  _captionStyle(h, kind = 'TABLE') { return dressOwnStyle(this, h, captionStyle(h, kind)); }
+
   /**
    * 새 그림 모양: 본보기 = 캡션에 그림 자동 번호가 있는 첫 본문 그림 — 여는 태그 속성·배치(hp:pos)·바깥 여백·문단 모양·캡션 꼴.
    * 없으면 표준서식(글자처럼 취급·조판 부호와 같은 쪽·아래 여백 283, 바탕글 가운데 문단, 캡션 '[그림 N] 제목' 아래).
@@ -3023,7 +3027,7 @@ export class HwpxDoc {
     } else {
       const normal = h.style({ engName: 'Normal' }) || h.style({ id: 0 }) || { styleId: '0', paraPr: '0', charPr: '0' };
       para = { paraPr: h.paraPrVariant(normal.paraPr, { align: 'CENTER', noIndent: true }), styleId: normal.styleId, charPr: normal.charPr };
-      caption = { ...STD_FIG_CAPTION, para: captionStyle(h, 'PICTURE') };
+      caption = { ...STD_FIG_CAPTION, para: this._captionStyle(h, 'PICTURE') };
     }
     const centered = /<hh:align horizontal="CENTER"/.test(h.block('paraPr', para.paraPr) || '');
     return { attrs, pos, outMargin, para, caption, centered };
@@ -4295,7 +4299,7 @@ export class HwpxDoc {
       let content = full;
       let captionXml = '';
       if (capText) {
-        const cs = (spec.like && style.caption) || this._captionModel(this._tableModel(null), { unside: true }) || { ...STD_CAPTION, para: captionStyle(h) };
+        const cs = (spec.like && style.caption) || this._captionModel(this._tableModel(null), { unside: true }) || { ...STD_CAPTION, para: this._captionStyle(h) };
         const pl = captionPlacement(cs.open, tagAttr(cs.subList, 'vertAlign'));
         if (pl && isSideCaption(pl.side)) content = Math.max(600, Math.floor((Math.round(width) - 2 * OUT - pl.width - pl.gap) / nCols)) * nCols;
         const ps = cs.para || { paraPr: h.paraPrVariant(paraPr, { noHeading: true }), styleId, charPr };
@@ -4442,7 +4446,7 @@ export class HwpxDoc {
       const capP = m?.t.captionParas.find((p) => p.container !== 'hp:fieldBegin');
       return capP ? { paraPr: attrOf(m.sec.xml, capP, 'paraPrIDRef'), styleId: attrOf(m.sec.xml, capP, 'styleIDRef'), charPr: textRunCharPr(capP) } : null;
     };
-    const caption = capModel || { ...STD_CAPTION, para: capPara(model) || captionStyle(h) };
+    const caption = capModel || { ...STD_CAPTION, para: capPara(model) || this._captionStyle(h) };
     if (model) {
       const { sec, t } = model;
       let srcHead = 0;
@@ -4995,9 +4999,10 @@ function captionFormat(sec, capP, objStart, numType) {
  * @param {HwpxDoc|Uint8Array|ArrayBuffer} baseDoc 기준 문서(HwpxDoc 또는 HWPX 바이트)
  * @param {HwpxDoc|Uint8Array|ArrayBuffer} headDoc 수정본(HwpxDoc 또는 HWPX 바이트)
  * @param {{ anchorFirst?: boolean }} [opts] anchorFirst = 구역 첫 문단이 짝 없이 지워질 정렬이면 새 첫 문단과 짝(실시간 밀어 넣기 — planBodyAnchored)
+ *   hints = 새로 넣은 글·통째로 바꾼 글을 아는 때의 짝 바로잡기({ inserted, replaced } — engine/diff.js planWithHints, 변경 요청만)
  * @returns {Promise<{ hunks: Hunk[], unsupported: Array<{ ref: string|null, what: 'table-structure'|'object'|'format', detail: string }> }>}
  */
-export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEvery = 0 } = {}) {
+export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEvery = 0, hints = null } = {}) {
   const base = baseDoc instanceof HwpxDoc ? baseDoc : await HwpxDoc.load(baseDoc);
   const head = (headDoc instanceof HwpxDoc ? headDoc : await HwpxDoc.load(headDoc)).inFormattingUnitsOf(base);
   // [hwpx-cowork] yieldEvery(ms): 견주는 동안 그만큼마다 이벤트 루프에 차례를 내준다(서버가 다른 요청·생존 신호를 처리하게 — 2026-11-10:
@@ -5012,7 +5017,7 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
     const pause = slice || timeSlicer(40);
     const flatBase = await base.clone(); await pause(); const flatHead = await head.clone(); await pause();
     const sb = flatBase.flattenSections(); await pause(); const sh = flatHead.flattenSections(); await pause();
-    return { ...(await diffDocs(flatBase, flatHead, { anchorFirst, yieldEvery: yieldEvery || 40 })), sections: { base: sb, head: sh }, flatBase, flatHead };
+    return { ...(await diffDocs(flatBase, flatHead, { anchorFirst, yieldEvery: yieldEvery || 40, hints })), sections: { base: sb, head: sh }, flatBase, flatHead };
   }
   const B = base.sections.map((sec) => sec.bodyParas.map((p) => base._bodyInfo(sec, p)));
   const H = head.sections.map((sec) => sec.bodyParas.map((p) => head._bodyInfo(sec, p)));
@@ -5176,7 +5181,8 @@ export async function diffDocs(baseDoc, headDoc, { anchorFirst = false, yieldEve
   let prevRef = null; // 앞 묶음의 마지막 기준 본문 문단(기준 구역이 비었을 때 넣은 문단의 자리)
   for (const [bs, hs] of groups) {
     // [hwpx-cowork] 실시간 밀어 넣기(anchorFirst)는 구역 첫 문단끼리 짝(지울 수 없는 문단 — planBodyAnchored). 변경 요청 다시 맞추기는 종전 정렬
-    const { pairs, plan } = (anchorFirst ? planBodyAnchored : planBody)(bs, hs);
+    const free = (anchorFirst ? planBodyAnchored : planBody)(bs, hs);
+    const { pairs, plan } = hints ? planWithHints(free, bs, hs, hints) : free;   // [hwpx-cowork] 2026-12-23 수정본에 반영한 제안의 넣기·바꿈(server/crs.js _adoptionHints)
     // 그대로인 짝(글·종류·구조·중첩 글이 같아 plan 에 없는 짝)도 paired 로 본다 — 덩어리는 생기지 않고 글자 모양만 비교된다.
     // 문서 순서를 지키려고 plan 단계 사이사이에 끼워 처리한다.
     const inPlan = new Set();

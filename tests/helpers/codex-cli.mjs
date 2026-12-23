@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-export async function fakeCodex(base, { mode = 'inspect', auth = '-', receipt = path.join(base, 'receipt.json'), catalog = [], selection = null, selectionMode = 'ok' } = {}) {
+export async function fakeCodex(base, { mode = 'inspect', auth = '-', receipt = path.join(base, 'receipt.json'), catalog = [], selection = null, selectionMode = 'ok', skills = [] } = {}) {
   const script = path.join(base, 'fake-codex.mjs');
   const client = new URL('../../node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js', import.meta.url).href;
   const stdio = new URL('../../node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js', import.meta.url).href;
@@ -18,6 +18,17 @@ import { Client } from ${JSON.stringify(client)};
 import { StdioClientTransport } from ${JSON.stringify(stdio)};
 import { makePng } from ${JSON.stringify(image)};
 const [mode, receipt, auth, ...args] = process.argv.slice(2);
+if(args[0]==='app-server') {
+ const lines=(await import('node:readline')).createInterface({input:process.stdin});
+ for await(const line of lines) {
+  const req=JSON.parse(line);
+  if(req.method==='skills/list') {
+   const result=${JSON.stringify({ data: [{ skills }] })};
+   console.log(JSON.stringify({id:req.id,result})); break;
+  }
+ }
+ process.exit(0);
+}
 if(args[0]==='debug' && args[1]==='models') { console.log(${JSON.stringify(JSON.stringify({ models: catalog }))}); process.exit(0); }
 if(args.includes('--version')) { console.log('codex-cli 0.164.0-test'); process.exit(0); }
 if(args.includes('--help')) { console.log(mode==='old' ? '--sandbox' : '--no-daemon --strict-config --ignore-user-config --sandbox --skip-git-repo-check --json --output-schema --ephemeral'); process.exit(0); }

@@ -1030,17 +1030,20 @@ pub(crate) fn numbering_head_text(
 /// 순서는 구역 → 문단 → 그 문단의 표 칸·머리말·꼬리말 문단(재귀)이다. 계수기는 구역을 넘어
 /// 이어진다(배치의 쪽별 재생과 같은 연속). 빈 기본 표 앵커 문단은 배치가 계수기를 진행하지 않으므로
 /// 여기서도 건너뛴다.
+///
+/// [hwpx-cowork] 2026-12-22 번호 글자가 달라진 본문 문단(칸·머리말이 달라졌으면 그것을 품은 문단)의 `(구역, 문단)` 을 돌려준다.
 pub(crate) fn assign_numbering_markers(
     sections: &mut [crate::model::document::Section],
     styles: &ResolvedStyleSet,
-) {
+) -> Vec<(usize, usize)> {
     fn visit(
         para: &mut Paragraph,
         styles: &ResolvedStyleSet,
         outline_numbering_id: u16,
         state: &mut super::NumberingState,
+        changed: &mut bool,
     ) {
-        para.numbering_marker = match styles.para_styles.get(para.para_shape_id as usize) {
+        let marker = match styles.para_styles.get(para.para_shape_id as usize) {
             Some(style)
                 if matches!(style.head_type, HeadType::Number | HeadType::Outline)
                     && !super::para_is_empty_topbottom_table_anchor(para) =>
@@ -1052,12 +1055,15 @@ pub(crate) fn assign_numbering_markers(
             }
             _ => NumberingMarker::Absent,
         };
+        // 아직 정하지 않은 문단(새로 열었거나 방금 넣은 문단)은 바뀐 것으로 세지 않는다 — 그 편집이 스스로 알린다.
+        *changed |= !matches!(para.numbering_marker, NumberingMarker::Unresolved) && para.numbering_marker != marker;
+        para.numbering_marker = marker;
         for control in &mut para.controls {
             match control {
                 Control::Table(table) => {
                     for cell in &mut table.cells {
                         for cell_para in &mut cell.paragraphs {
-                            visit(cell_para, styles, outline_numbering_id, state);
+                            visit(cell_para, styles, outline_numbering_id, state, changed);
                         }
                     }
                 }
@@ -1065,12 +1071,12 @@ pub(crate) fn assign_numbering_markers(
                 // PDF: 첫 문단에 든 머리말의 번호·개요 문단이 1·2, 이어지는 본문이 3·4 다.
                 Control::Header(header) => {
                     for hf_para in &mut header.paragraphs {
-                        visit(hf_para, styles, outline_numbering_id, state);
+                        visit(hf_para, styles, outline_numbering_id, state, changed);
                     }
                 }
                 Control::Footer(footer) => {
                     for hf_para in &mut footer.paragraphs {
-                        visit(hf_para, styles, outline_numbering_id, state);
+                        visit(hf_para, styles, outline_numbering_id, state, changed);
                     }
                 }
                 _ => {}
@@ -1078,12 +1084,18 @@ pub(crate) fn assign_numbering_markers(
         }
     }
     let mut state = super::NumberingState::default();
-    for section in sections {
+    let mut renumbered = Vec::new();
+    for (section_index, section) in sections.iter_mut().enumerate() {
         let outline_numbering_id = section.section_def.outline_numbering_id;
-        for para in &mut section.paragraphs {
-            visit(para, styles, outline_numbering_id, &mut state);
+        for (para_index, para) in section.paragraphs.iter_mut().enumerate() {
+            let mut changed = false;
+            visit(para, styles, outline_numbering_id, &mut state, &mut changed);
+            if changed {
+                renumbered.push((section_index, para_index));
+            }
         }
     }
+    renumbered
 }
 
 /// [#7418] 목록 마커(글머리표·번호)가 문단 줄 상자에 더하는 기하(px).
@@ -8603,6 +8615,20 @@ impl LayoutEngine {
                     flow_floor,
                     self.dpi,
                 )
+            });
+            // [hwpx-cowork] 2026-12-22 ups093: 문단 마지막 줄(다음 저장 줄이 없음)과 개체가 높이를 정한 줄도 글자 높이로 전진한다 —
+            // 조판(`typeset/paragraph/format.rs`)이 예약한 값과 같다. 셀 안 줄은 셀 높이 계산이 아직 상자 높이를 쓰므로 그대로 둔다.
+            let stored_line_advance = stored_line_advance.or_else(|| {
+                (cell_ctx.is_none() && !self.is_endnote_paragraph(para_index))
+                    .then(|| {
+                        crate::renderer::stored_text_advance_height(
+                            para?.line_segs.get(line_idx)?,
+                            line_height,
+                            max_fs,
+                            self.dpi,
+                        )
+                    })
+                    .flatten()
             });
             let flow_step = stored_line_advance.unwrap_or(line_height);
             let line_flow_height =

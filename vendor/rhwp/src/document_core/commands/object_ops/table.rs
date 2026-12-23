@@ -1,5 +1,6 @@
 //! 표/셀 관련 native 명령 (object_ops 분할, #1904).
 
+use crate::document_core::layout_coordinator::LayoutChange;
 use super::MIN_SHAPE_SIZE;
 use crate::document_core::helpers::{get_textbox_at, get_textbox_at_mut};
 use crate::document_core::DocumentCore;
@@ -908,7 +909,7 @@ impl DocumentCore {
 
         // --- 6. 스타일 갱신 + 리플로우 + 페이지네이션 ---
         // 새 BorderFill 추가 시 styles.border_styles 갱신이 필요하므로 rebuild_section 사용
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, LayoutChange::From(para_idx));
 
         self.event_log.push(DocumentEvent::TableRowInserted {
             section: section_idx,
@@ -1269,7 +1270,7 @@ impl DocumentCore {
         );
 
         // rebuild
-        self.rebuild_section(section_idx);
+        self.rebuild_changed(section_idx, LayoutChange::From(para_idx));
 
         self.event_log.push(DocumentEvent::TableRowInserted {
             section: section_idx,
@@ -1455,9 +1456,9 @@ impl DocumentCore {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         if added_border_fill {
             // 새 BorderFill 은 styles.border_styles 에 반영돼야 그려진다(본문 생성과 같은 이유).
-            self.rebuild_section(section_idx);
+            self.rebuild_changed(section_idx, LayoutChange::From(parent_para_idx));
         } else {
-            self.mark_section_dirty(section_idx);
+            self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
             self.paginate_if_needed();
         }
         self.invalidate_page_tree_cache();
@@ -1840,7 +1841,7 @@ impl DocumentCore {
             inner_control_idx,
         )?;
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         let outer_table_ctrl = path.first().unwrap().0;
@@ -1951,7 +1952,7 @@ impl DocumentCore {
 
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_changed(section_idx, LayoutChange::From(parent_para_idx));
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 

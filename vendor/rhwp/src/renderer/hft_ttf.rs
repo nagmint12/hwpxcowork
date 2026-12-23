@@ -132,6 +132,24 @@ fn chosen(key:&str,c:char,bold:bool,italic:bool)->Option<(&'static Program,bool,
     None
 }
 
+/// [hwpx-cowork] 2026-12-22 한/글 2022 실측:
+/// 굵은 프로그램이 없는 HFT 의 굵게 전진 +5% 는 그 HFT 설계 단위의 **정수**로 반올림해 더한다 — em 1000 은 50, 1200 은 60,
+/// 1024 는 51(양재 본목각M '가' 10pt 1048HU, 0.05em 그대로면 1052), em 12 는 1(HY둥근고딕 'P' 752HU, 종전 716).
+fn synthetic_bold_em(em:Option<u32>)->f64 {
+    em.filter(|e|*e>0).map_or(0.05,|e|f64::from((e*5+50)/100)/f64::from(e))
+}
+/// [hwpx-cowork] 2026-12-22 한/글 2022 실측(같은 자료 — 한양신명조·한양중고딕·한양견명조·한양견고딕 × 크기 34개 × 기울임):
+/// 공백 글리프가 없는 영문 HFT 의 '글꼴에 어울리는 빈칸'은 보통이면 반각이지만(None), 굵게면 **굵게 덧폭만** 남는다
+/// (글리프 폭 0 + 5% — 10pt 52HU). 0 이 아닌 폭이라 한/글의 '폭 0 → 반각' 갈래에 들지 않는다. 굵은 프로그램이 따로 있으면
+/// 덧폭이 없어 반각이다. 한/글에서 낱말이 붙어 보이는 그대로가 맞다 — 반각으로 되돌리지 않는다.
+pub(crate) fn missing_space_em(key:&str,bold:bool,italic:bool)->Option<f64> {
+    if !bold || !is_native(key) || program_covers(key,' ') {return None;}
+    let variant=1+2*usize::from(italic);
+    let explicit=data().bindings.iter().find(|b|b.programs.first().is_some_and(|p|p==key))
+        .and_then(|b|b.programs.get(variant)).is_some_and(|k|program(k).is_some());
+    (!explicit).then(||synthetic_bold_em(design_em(key)))
+}
+
 pub(crate) struct Placement {
     pub family: &'static str, pub character: char, pub advance: f64,
     /// Place the TTF advance box inside the HFT advance — centred, except paired
@@ -171,11 +189,14 @@ pub(crate) fn placement(key:&str,c:char,bold:bool,italic:bool)->Option<Placement
     // synthesized because the source HFT program was absent.
     let ttf_advance=super::hancom_fontdb::select_glyph(&p.ttf,character,false,p.italic,p.lang).map(|s|s.advance_em);
     let source_advance=delta.and_then(|d|d.1).map(|v|v as f64/1_000_000.0).or_else(||width_only(&p.key,c)).or(ttf_advance)?;
-    // [hwpx-cowork] 2022 PDF synthetic bold: advance +.05em; the outline is
+    // [hwpx-cowork] 2022 PDF synthetic bold: advance +.05em (HFT 설계 단위 정수 — `synthetic_bold_em`); the outline is
     // emboldened by the backend's ordinary bold, not by per-glyph geometry.
     // [hwpx-cowork] 2026-12-11 연결 대체(다른 HFT 프로그램)의 폭은 원래 HFT 설계 단위 정수로 다시 반올림(`requantize`).
-    let source_advance=if fallback {requantize(source_advance,design_em(&p.key),design_em(key))} else {source_advance};
-    let advance=source_advance+if synthetic_bold {0.05}else{0.0};
+    // [hwpx-cowork] 2026-12-22 굵게 덧폭도 그 글자를 가진 프로그램의 단위로 더한 뒤 함께 바꾼다 — HCI Poppy(em 512) 굵게의 '·'(ENSMJ em 1000 의 384)는
+    // (384+50)/1000 → 222/512 = 12pt 520HU(한/글 2022 실측 — 9~20pt 여섯 크기 모두), 따로 바꿔 더하면 223/512 = 524.
+    let own=|w:f64| if fallback {requantize(w,design_em(&p.key),design_em(key))} else {w};
+    let advance=own(source_advance+if synthetic_bold {synthetic_bold_em(design_em(&p.key))} else {0.0});
+    let source_advance=own(source_advance);
     let (scale,dy)=p.metrics.map_or((1.0,0.0),|(s,d)|(s as f64/1_000_000.0,d as f64/1_000_000.0));
     // [hwpx-cowork] 2026-11-07: no per-glyph ink fitting. The TTF glyph keeps
     // its own side bearings; its scaled advance box is centred in the HFT
@@ -336,6 +357,29 @@ mod tests {
                 assert!(!selected.family.contains("HFT"));
             }
         }
+    }
+    // [hwpx-cowork] 2026-12-22 한/글 2022 실측(artifacts/fontspace-bold-20261222): 굵게 덧폭은 설계 단위 정수, 공백 없는 HFT 의 굵은 글꼴 공백은 덧폭만.
+    #[test]
+    fn bold_font_space_of_an_hft_without_a_space_keeps_only_the_bold_advance() {
+        let hu=|em:Option<f64>,size:i64| crate::renderer::local_font_width::hancom_advance_hu(em,size,100,0);
+        for name in ["한양신명조","한양중고딕","한양견명조","한양견고딕"] {
+            let key=metric_key_for_slot(name,1).unwrap();
+            for italic in [false,true] {
+                assert!(missing_space_em(key,false,italic).is_none(),"{name} 보통은 반각");
+                let em=missing_space_em(key,true,italic);
+                assert_eq!([500,700,900,1000,1200].map(|z|hu(em,z)),[24,36,44,52,60],"{name}");
+            }
+        }
+        // 공백을 가진 HFT 는 그 폭 + 덧폭(명조 0.5 → 0.55em).
+        assert!(missing_space_em(metric_key_for_slot("명조",1).unwrap(),true,false).is_none());
+        let adv=|name:&str,c:char,bold:bool| hu(placement(metric_key_for_slot(name,1).unwrap(),c,bold,false).map(|p|p.advance),1000);
+        assert_eq!((adv("명조",' ',false),adv("명조",' ',true)),(500,552));
+        // em 12 의 덧폭은 1/12, em 1024 는 51/1024.
+        assert_eq!((adv("HY둥근고딕",' ',true),adv("HY둥근고딕",'P',true)),(416,752));
+        assert_eq!(adv("양재 소슬",'P',true),544);
+        // 다른 프로그램에서 빌린 글자는 그 단위로 덧폭을 더한 뒤 바꾼다.
+        let dot=|z:i64| hu(placement(metric_key_for_slot("HCI Poppy",1).unwrap(),'·',true,false).map(|p|p.advance),z);
+        assert_eq!([900,1000,1200,1300,1500,2000].map(dot),[392,432,520,564,652,868]);
     }
     // [hwpx-cowork] 2026-12-11 한/글 2022 실측(11pt = 1100HU): 이 HFT 들도 폭 자료로 잰다.
     #[test]

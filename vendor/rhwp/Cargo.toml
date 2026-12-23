@@ -380,8 +380,9 @@ zune-print = { package = "rhwp-zune-jpeg", path = "vendor/rhwp-zune-jpeg", versi
 jpeg-encoder = { package = "rhwp-jpeg-encoder", path = "vendor/rhwp-jpeg-encoder", version = "=0.7.1-rhwp.1" }
 tiny-skia = { version = "0.12", optional = true, default-features = false, features = ["std", "simd"] }
 pcx = "0.2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] } # [hwpx-cowork] rc = 조판 묶음의 Arc 필드
 serde_json = { version = "1", features = ["raw_value"] }
+bincode = "1.3.3" # [hwpx-cowork] 별도 작업자와 주고받는 조판 묶음(같은 WASM 끼리만 쓴다)
 ttf-parser = "0.25"
 rustybuzz = "0.20"
 resvg = { version = "0.47", default-features = false, features = ["text", "raster-images"] }

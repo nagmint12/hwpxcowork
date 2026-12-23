@@ -17,7 +17,7 @@ node server/install-watchdog.js
 
 현재 사용자로 작업 스케줄러에 1분 간격 및 로그인 시 감시를 등록한다. 관리자 권한·비밀번호 입력은 요구하지 않는다. 등록 권한이 없으면 사용자 Startup 폴더의 숨김 감시 프로세스로 대체한다. 설치 결과는 `<dataDir>/runtime/watchdog-installation.json`에 기록한다. 스케줄러 방식은 사용자 로그인 세션에서 실행한다. PC가 꺼져 있거나 로그아웃된 동안 서비스를 제공하는 Windows 시스템 서비스 설치는 별도 구성이다.
 
-고정 HTTPS 주소(`https/run-https.mjs` + `https/duckdns-token.txt`, 포터블 묶음에는 없음)가 있는 PC 에서는 같은 작업의 VBS 가 `https/run-https.mjs --background` 도 숨겨 부른다. 이름 있는 파이프로 하나만 돌고 이미 켜져 있으면 바로 끝나며, Caddy·443 중계가 죽으면 프로세스가 끝나 1분 안에 다시 켜진다(DuckDNS IP 갱신 5분마다 포함). 일부러 끄려면 `https/off` 파일을 만든 뒤 그 node·caddy 프로세스를 끈다. 지우면 다시 켜진다. 직접 켤 때는 `node https/run-https.mjs` 를 쓴다(예전 `start-https.bat` 은 2026-11-17에 지웠다).
+고정 HTTPS 주소(`https/run-https.mjs`, 포터블 묶음에는 없음)가 있는 PC 에서는 같은 작업의 VBS 가 `https/run-https.mjs --background` 도 숨겨 부른다. 이름 있는 파이프로 하나만 돌고 이미 켜져 있으면 바로 끝나며, Caddy·443 중계가 죽으면 프로세스가 끝나 1분 안에 다시 켜진다(주소의 IP 갱신 포함). 일부러 끄려면 `https/off` 파일을 만든 뒤 그 node·caddy 프로세스를 끈다. 지우면 다시 켜진다. 직접 켤 때는 `node https/run-https.mjs` 를 쓴다(예전 `start-https.bat` 은 2026-11-17에 지웠다).
 
 `server/watchdog.js --watch`는 별도 숨김 프로세스에서 15초 간격으로 확인하는 대체 방식이며, 기본 스케줄러 방식에서는 필요하지 않다. Linux 배포에는 기존 systemd `Restart=on-failure` 예제를 사용한다.
 

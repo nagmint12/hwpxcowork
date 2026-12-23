@@ -27,7 +27,7 @@ const KNOWN = new Map(Object.entries({
   spoqahansansneo: 'Spoqa Han Sans Neo', applesdgothicneo: 'Apple SD Gothic Neo', pretendard: 'Pretendard', suit: 'SUIT',
   hancomeqn: 'HancomEQN',
   // HY 글꼴의 PostScript 이름(한/글 PDF 의 BaseFont): H2hdrM = HY헤드라인M 등(시험 문서 표지·띠 제목 — 함초롬돋움으로 바뀌던 것)
-  // 보통 굵기 TimesNewRomanPSMT 는 꼬리(PSMT)를 떼면 'timesnewroman' — 표에 없어 바탕·돋움으로 갔다(시험 문서 여럿). 한컴 소망(시험 문서) — 이름은 이 PC 글꼴 파일 name 표(HANSomaB/M.ttf: '한컴 소망 B'·'한컴 소망 M')
+  // 보통 굵기 TimesNewRomanPSMT 는 꼬리(PSMT)를 떼면 'timesnewroman' — 표에 없어 바탕·돋움으로 갔다(시험 문서·대학 예시·[예시]). 한컴 소망(시험 문서) — 이름은 이 PC 글꼴 파일 name 표(HANSomaB/M.ttf: '한컴 소망 B'·'한컴 소망 M')
   timesnewroman: 'Times New Roman', haansomangb: '한컴 소망 B', haansomangm: '한컴 소망 M',
   h2hdrm: 'HY헤드라인M', h2gtre: 'HY견고딕', h2gtrm: 'HY중고딕', h2mjre: 'HY견명조', h2mjsm: 'HY신명조', h2mjrm: 'HY중명조', h2gsrb: 'HY궁서B', h2gprm: 'HY그래픽', h2porl: 'HY엽서L', h2porm: 'HY엽서M', h2sa1m: 'HY얕은샘물M', h2db1m: 'HY둥근고딕', hyhwpeq: 'HYhwpEQ',
 }));

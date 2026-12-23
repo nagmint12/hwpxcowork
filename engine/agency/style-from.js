@@ -1,7 +1,7 @@
 // [hwpx-cowork] 예시 문단의 실제 모양 → 스타일 정의 값(2026-12-03 — 기관 서식 skill 핵심판, artifacts/agency-skill-macro-20261203).
 // 원칙: 수치는 AI 가 내지 않는다 — AI 는 '이 역할 = 예시의 이 문단(s0/p3)'만 고르고, 글꼴·크기·장평·자간·줄 간격·들여쓰기·글머리는 서버가 그 문단에서 읽는다.
 // 글자 모양은 글자 수가 가장 많은 모양(자간은 그 모양 안의 최빈값 — 줄 맞춤으로 run 마다 손댄 자간을 규칙으로 삼지 않는다).
-import { inspectFormatting, defineStyle, formattingCatalogReadOnly, styleDefinitions, charShapeProps, charDeltaVariant, applyShapesKeepEmphasis, mainCharPr, charPrCounts, tightenedOnly, sameShapeValues, EMPHASIS_NAMES } from '../formatting.js';
+import { inspectFormatting, defineStyle, formattingCatalogReadOnly, styleDefinitions, charShapeProps, charFontSpace, charDeltaVariant, applyShapesKeepEmphasis, mainCharPr, charPrCounts, tightenedOnly, sameShapeValues, EMPHASIS_NAMES } from '../formatting.js';
 import { paraMarker } from '../table-edit.js';
 import { Section } from '../section.js';
 import { attr } from '../xmlscan.js';
@@ -130,6 +130,37 @@ function emphasisSignature(doc) {
   };
 }
 
+const leadOf = (text) => /^[\s\u3000\u2007\u00a0]*/u.exec(String(text ?? ''))[0].length;
+/** 저장 줄로 센 줄 수(저장 줄이 없거나 숨은 구성원을 품은 문단은 0 = 모름) */
+function savedLines(doc, ref) {
+  let sec, p; try { ({ sec, p } = doc.resolve(ref)); } catch { return 0; }
+  if (p.members || !p.lineseg) return 0;
+  const end = p.chars.reduce((n, c) => n + c.ch.length, 0) + 8 * p.anchors.length;   // 글 길이(줄 정보 단위 — charBreakParagraphs 와 같은 모형)를 넘는 자리는 낡은 저장 줄이라 세지 않는다
+  return new Set([...sec.xml.slice(p.lineseg.start, p.lineseg.end).matchAll(/<hp:lineseg\b[^>]*?\btextpos="(\d+)"/g)].map((m) => Number(m[1])).filter((n) => n === 0 || n < end)).size;
+}
+const WRAPPED_MIN = 3;        // 두 줄 이상인 문단이 이보다 적으면 예전대로 최빈값
+const INDENT_APART_PT = 2;    // 이 안의 차이는 손으로 맞춘 흔들림으로 본다
+/**
+ * [hwpx-cowork] 2026-12-23 들여쓰기·내어쓰기는 두 줄 이상인 문단에서 배운다(계획 문서 실험 P3 — KISA '부서별 주요계획'의 '○' 96문단: 두 줄 이상인 문단은 모두 −29~−33pt 로
+ * 조금씩 흩어지고 한 줄 문단 10개만 똑같이 −24.4pt 라, 최빈값이 −24.4pt 가 되어 쓴 문서의 둘째 줄이 첫 줄 글보다 왼쪽으로 나왔다). 한 줄 문단의 값은 보이지 않으므로 근거가 아니다.
+ * 앞 빈칸 수·왼쪽 오른쪽 여백·정렬·자동 글머리·줄 나눔 설정이 고른 문단과 같은 두 줄 이상 문단들의 가운데 값과 2pt 넘게 다를 때만, 그 가운데 값에 가장 가까운 실제 문단으로 바꾼다(없으면 null)
+ */
+function wrappedIndent(doc, seen, selected) {
+  const s = selected.paragraph; const lead = leadOf(selected.text); const num = (v) => Number(v) || 0;
+  // 고른 문단의 문단 모양을 통째로 쓰므로(paraPrId) 들여쓰기 말고 함께 따라올 것이 같아야 한다 — 글머리가 사라지거나 '-' 로 바뀌지 않게(독립 검증)
+  const restOf = (q) => JSON.stringify([headingOf(doc, q.paraPrId) ?? null, /<hh:breakSetting\b[^>]*>/.exec(doc.header.block('paraPr', q.paraPrId) || '')?.[0] ?? null]);
+  const rest = restOf(selected);
+  const list = [...seen].filter(([, q]) => String(q.text || '').trim() && leadOf(q.text) === lead && q.paragraph.align === s.align && restOf(q) === rest
+    && num(q.paragraph.leftMarginPt) === num(s.leftMarginPt) && num(q.paragraph.rightMarginPt) === num(s.rightMarginPt)).filter(([ref]) => savedLines(doc, ref) >= 2).map(([, q]) => q);
+  if (list.length < WRAPPED_MIN) return null;
+  const by = list.map((q) => num(q.paragraph.indentPt)).sort((a, b) => a - b); const mid = by[(by.length - 1) >> 1];
+  if (Math.abs(mid - num(s.indentPt)) <= INDENT_APART_PT) return null;
+  // 줄 간격·문단 위아래 간격은 고른 문단(최빈값)과 같은 문단에서만 — 들여쓰기 말고 다른 값이 함께 바뀌지 않게
+  const same = list.filter((q) => JSON.stringify(q.paragraph.lineSpacing) === JSON.stringify(s.lineSpacing) && num(q.paragraph.spaceBeforePt) === num(s.spaceBeforePt) && num(q.paragraph.spaceAfterPt) === num(s.spaceAfterPt));
+  const near = same.sort((a, b) => Math.abs(num(a.paragraph.indentPt) - mid) - Math.abs(num(b.paragraph.indentPt) - mid))[0];
+  return near && Math.abs(num(near.paragraph.indentPt) - mid) <= INDENT_APART_PT ? near : null;
+}
+
 /**
  * 예시 문단 ref(와 같은 글머리 문단들 — peers) → { format: defineStyle 의 format, text, empty, charPrId, emphasis?, peers, spacingShare }.
  * 바탕 모양 = 글꼴·크기·기울임·밑줄·장평·색이 같은 묶음 가운데 글자 수가 가장 많은 것. 그 안에서 굵은 글자가 15~85% 면 바탕은 보통, emphasis:'bold'(핵심어 굵게).
@@ -162,7 +193,7 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
     if (bc) {
       const p = f.paragraph; const heading = headingOf(doc, f.paraPrId);
       const format = {
-        char: { font: bc.font, sizePt: bc.sizePt, bold: !!bc.bold, italic: !!bc.italic, underline: !!bc.underline, ratioPct: bc.ratioPct, spacingPct: bc.spacingPct ?? 0, color: bc.color },
+        char: { font: bc.font, sizePt: bc.sizePt, bold: !!bc.bold, italic: !!bc.italic, underline: !!bc.underline, ratioPct: bc.ratioPct, spacingPct: bc.spacingPct ?? 0, color: bc.color, fontSpace: !!charFontSpace(doc, id) },
         paragraph: { align: p.align, lineSpacing: p.lineSpacing, spaceBeforePt: p.spaceBeforePt || 0, spaceAfterPt: p.spaceAfterPt || 0, indentPt: p.indentPt || 0, leftMarginPt: p.leftMarginPt || 0, rightMarginPt: p.rightMarginPt || 0, ...(heading ? { heading } : {}) },
       };
       return { format, text: f.text, empty: false, blank: true, paraPrId: f.paraPrId, charPrId: String(id), peers: 1, spacingShare: 1 };
@@ -179,6 +210,8 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
   const spacingShare = spTotal ? spN / spTotal : 1;
   const spacing = spacingShare >= 0.6 ? Number(spTop) : 0;
   const c = top ? { ...top.char, bold: baseBold } : null;
+  // [hwpx-cowork] 2026-12-22 글꼴에 어울리는 빈칸도 대표 묶음의 글자 수가 많은 쪽
+  const fontSpace = (top?.runs || []).reduce((s, r) => s + (charFontSpace(doc, r.id) ? r.n : -r.n), 0) > 0;
   // [hwpx-cowork] 2026-12-04 문단 모양도 같은 글머리 문단들의 최빈값(문단 수 — 같으면 대표 문단 값): 대표 문단 하나의 고유값(정렬·줄 간격·문단 위아래 간격)이
   // 역할 값이 되지 않게. 들여쓰기·왼쪽 여백·글머리는 rolePeers 가 같은 것만 모으므로 그대로다
   const paraKey = (x) => JSON.stringify([x.align, x.lineSpacing, x.spaceBeforePt || 0, x.spaceAfterPt || 0, x.indentPt || 0, x.leftMarginPt || 0, x.rightMarginPt || 0]);
@@ -197,11 +230,12 @@ export function paragraphStyleFormat(doc, ref, { peers = null } = {}) {
     }
     const best = [...votes.values()].sort((a, b) => b.n - a.n || Number(b.mine) - Number(a.mine))[0];
     if (best) selected = [...best.variants.values()].sort((a, b) => b.n - a.n)[0].sample;
+    selected = wrappedIndent(doc, seen, selected) || selected;
   }
   const p = selected.paragraph;
   const heading = headingOf(doc, selected.paraPrId);
   const format = {
-    ...(c ? { char: { font: c.font, sizePt: c.sizePt, bold: !!c.bold, italic: !!c.italic, underline: !!c.underline, ratioPct: c.ratioPct, spacingPct: spacing, color: c.color } } : {}),
+    ...(c ? { char: { font: c.font, sizePt: c.sizePt, bold: !!c.bold, italic: !!c.italic, underline: !!c.underline, ratioPct: c.ratioPct, spacingPct: spacing, color: c.color, fontSpace } } : {}),
     paragraph: { align: p.align, lineSpacing: p.lineSpacing, spaceBeforePt: p.spaceBeforePt || 0, spaceAfterPt: p.spaceAfterPt || 0, indentPt: p.indentPt || 0, leftMarginPt: p.leftMarginPt || 0, rightMarginPt: p.rightMarginPt || 0, ...(heading ? { heading } : {}) },
   };
   // 대표 글자 모양 id(언어별 장평·크기 비율·위치를 옮길 때 — alignLanguageShapes): 바탕 굵기 조각 가운데 자간이 고른 값인 가장 긴 것

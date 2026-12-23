@@ -87,6 +87,14 @@ def main():
     sys.exit(1 if fails else 0)
 
 
+def close_token_notice(p):
+    """관리자 접속 토큰 안내(web/admin-token-notice.js, 2026-11-17)는 브라우저(문맥)마다 처음 한 번 뜨고 포커스를 쥔다 — [확인]으로 닫는다"""
+    try: p.wait_for_selector('[data-testid=admin-token-notice]', timeout=5000)
+    except Exception: return
+    p.click('[data-testid=admin-token-ok]')
+    p.wait_for_selector('[data-testid=admin-token-notice]', state='detached', timeout=5000)
+
+
 def run(p, base, token, did, mids):
     def box(sel): return p.locator(sel).first.bounding_box()
     def cls(c): return p.evaluate(f"document.querySelector('.docview').classList.contains('{c}')")
@@ -106,6 +114,7 @@ def run(p, base, token, did, mids):
     p.goto(f'{base}/#/t/{token}/doc/{did}')
     p.wait_for_function('window.__doc?.editor?.ready', timeout=120000)
     p.wait_for_function("document.querySelectorAll('[data-testid=rail] .rail-slot.placed').length > 0", timeout=30000); time.sleep(1.0)
+    close_token_notice(p)
 
     print('[1] 두 칸: 문서 | AI 작업 창, 메모는 문서 옆', flush=True)
     ok(p.locator('.railcol').count() == 0 and p.locator('[data-testid=rail]').count() == 1, '오른쪽 칸 없음 · 문서 옆 메모 층')
@@ -165,8 +174,10 @@ def run(p, base, token, did, mids):
 
     print('[4] 접은 채 다른 곳이 부름 → 펼쳐 둠 → 편집기 누름·Esc 로 접힘', flush=True)
     p.locator('[data-testid=edge-ai]').click(); time.sleep(0.5); p.mouse.move(400, 450); time.sleep(0.4)
-    p.locator('[data-testid=version-pill]').click(); time.sleep(0.5)
-    ok(cls('panel-peek') and p.evaluate('window.__doc.s.tab') == 'history', '버전 알약 → 이력 탭으로 펼침')
+    # 상단 막대 개편 뒤 버전 단추는 [저장 상태] 펼침 창(저장 칩 draft-chip 을 누름) 안에 있다 — 누르면 창이 닫히고 이력 탭
+    if p.locator('[data-testid=office-save-details]').count() == 0: p.locator('[data-testid=draft-chip]').click(); time.sleep(0.3)
+    p.locator('[data-testid=office-save-details] [data-testid=version-pill]').click(); time.sleep(0.5)
+    ok(cls('panel-peek') and p.evaluate('window.__doc.s.tab') == 'history', '버전 단추 → 이력 탭으로 펼침')
     time.sleep(0.8); ok(cls('panel-peek'), '마우스를 올리지 않아도 펼친 채')
     fb = box('.editorhost iframe'); p.mouse.click(fb['x'] + 300, fb['y'] + 400); time.sleep(0.5)
     ok(not cls('panel-peek'), '편집기를 누르면 접힘')
@@ -204,10 +215,12 @@ def run(p, base, token, did, mids):
     p.reload(); p.wait_for_function('window.__doc?.editor?.ready', timeout=120000)
     p.wait_for_function(f"document.querySelector('.rail-slot.placed[data-key=\"{k}\"]')", timeout=30000); time.sleep(1.2)
     ok(p.locator(f'.rail-slot[data-key="{k}"].free').count() == 1, '새로 열어도 옮긴 자리')
-    det = p.locator('[data-testid=document-view-options]')
-    if not det.evaluate('e => e.open'): det.locator('summary').click()
-    ok(p.locator('[data-testid=memo-pos-reset]').is_enabled(), "보기 메뉴 '메모 제자리로' 켜짐")
-    p.keyboard.press('Escape'); time.sleep(0.2)
+    # 상단 막대 개편 뒤 '보기' 묶음(document-view-options)은 [문서 작업] 펼침 창(bar-more-toggle) 안 — 같은 단추를 다시 누르면 닫힘
+    p.locator('[data-testid=bar-more-toggle]').click()
+    p.locator('[data-testid=office-document-actions]').wait_for(timeout=5000)
+    ok(p.locator('[data-testid=office-document-actions] [data-testid=document-view-options] [data-testid=memo-pos-reset]').is_enabled(), "보기 '메모 제자리로' 켜짐")
+    p.locator('[data-testid=bar-more-toggle]').click()
+    p.locator('[data-testid=office-document-actions]').wait_for(state='detached', timeout=5000)
     head = p.locator(f'.rail-slot[data-key="{k}"] .rc-head').bounding_box()
     p.mouse.dblclick(head['x'] + 60, head['y'] + head['height'] / 2); time.sleep(0.5)
     ok(p.locator(f'.rail-slot[data-key="{k}"].free').count() == 0 and p.evaluate(f"localStorage.getItem('hwpx.memopos.{did}')") is None, '두 번 누르면 제자리(기억도 지움)')
@@ -253,10 +266,17 @@ INPUT_JS = """(() => { const f = window.__doc.editor.frame(); const d = f.conten
 
 
 def run_touch(p, base, token, did):
-    """터치 화면: 본문을 누르면 키보드용 숨은 입력 칸이 캐럿 자리(왼쪽 위 화면 밖이 아님)로 · 글자 72px(브라우저의 '읽기 좋은 배율' 확대를 막음) · 입력은 그대로"""
+    """터치 화면: 본문을 누르면 키보드용 숨은 입력 칸이 캐럿 자리(왼쪽 위 화면 밖이 아님)로 · 글자 72px(브라우저의 '읽기 좋은 배율' 확대를 막음) · 입력은 그대로.
+    터치 화면의 키보드 입력은 길게 누르기로 시작한다(편집기 '모바일 터치 민감도' — 기본 0.4초, data-hold-to-edit) — 짧게 누르면 캐럿만 옮기고 입력 칸은 읽기 전용"""
+    cdp = p.context.new_cdp_session(p)
+    def hold(x, y, ms=800):
+        pt = [{'x': x, 'y': y, 'id': 1}]
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': pt}); time.sleep(ms / 1000)
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
     print('[9] 터치(데스크톱 사이트) — 본문을 눌러도 왼쪽 위로 확대되지 않게', flush=True)
     p.goto(f'{base}/#/t/{token}/doc/{did}')
     p.wait_for_function('window.__doc?.editor?.ready', timeout=120000); time.sleep(1.5)
+    close_token_notice(p)
     def visible_caret():
         v = None
         for _ in range(20):
@@ -268,12 +288,15 @@ def run_touch(p, base, token, did):
     ok(z['font'] == '72px' and z['pos'] == 'fixed' and z['left'] >= 0, f"첫 누름 전에도 입력 칸은 화면 안·72px({z['left']:.0f},{z['top']:.0f} · {z['font']})")
     a0 = p.evaluate("(() => { const a = window.__doc.s.anchors.find((x) => x.visible); return window.__doc.editor.anchorToPage({ x: a.x, y: a.y }); })()")
     p.touchscreen.tap(a0['x'] + 30, a0['y'] + 10); time.sleep(0.6)
+    ok(not p.evaluate(INPUT_JS)['focused'], '짧게 누르면 캐럿만 — 키보드 입력은 아직(길게 누르기 전)')
+    hold(a0['x'] + 30, a0['y'] + 10); time.sleep(0.6)
     i = visible_caret()
-    ok(i['focused'] and i['pos'] == 'fixed' and i['font'] == '72px', f"누르면 숨은 입력 칸에 포커스 · 글자 72px({i['font']})")
+    ok(i['focused'] and i['pos'] == 'fixed' and i['font'] == '72px', f"길게 누르면 숨은 입력 칸에 포커스 · 글자 72px({i['font']})")
     ok(abs(i['left'] - i['caret']['left']) <= 2 and abs(i['top'] - i['caret']['top']) <= 2, f"입력 칸 = 캐럿 자리({i['left']:.0f},{i['top']:.0f})")
+    time.sleep(1.5)   # 바로 이어 같은 낱말을 누르면 두 번 누름(낱말 고르기)이 된다 — 여기서는 한 번 누름
     p.touchscreen.tap(a0['x'] + 90, a0['y'] + 12); time.sleep(0.6)
     j = visible_caret()
-    ok(abs(j['left'] - j['caret']['left']) <= 2 and (j['left'], j['top']) != (i['left'], i['top']), '다시 누르면 새 캐럿 자리로')
+    ok(abs(j['left'] - j['caret']['left']) <= 2 and (j['left'], j['top']) != (i['left'], i['top']), f"다시 누르면 새 캐럿 자리로({i['left']:.0f},{i['top']:.0f} → {j['left']:.0f},{j['top']:.0f} · 캐럿 {j['caret']['left']:.0f},{j['caret']['top']:.0f} · 포커스 {j['focused']})")
     ref = p.evaluate('window.__doc.s.sel?.ref || null')
     T = '(ref) => window.__doc.editor.frame().contentWindow.rhwpCowork.debug.text(ref)'
     before = p.evaluate(T, ref)

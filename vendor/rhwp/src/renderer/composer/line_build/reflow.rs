@@ -82,6 +82,42 @@ pub(crate) fn reflow_line_segs_in_stored_section(
     super::super::equation_line_metrics::publish_regenerated_rows(para, styles);
 }
 
+/// [hwpx-cowork] 2026-12-22 ups093: 줄 간격에 영향(affectLSpacing) 글자처럼 개체가 가진 줄의 비율 간격은 그 차지 높이에 비례한다.
+/// 개체만 든 줄·개체가 맨 앞인 줄은 높이만 실리고 간격은 글자 기준으로 남아 있었다. 한/글 2022 줄 기록: docs1095 10607 구역 1
+/// 문단 270(120%, 표 8341 + 여백 280) 간격 1724 = 8621 × 0.2(종전 200), issue8733(160%) 표 줄 4209 → 간격 2524(종전 600).
+fn apply_affect_line_spacing_rows(
+    para: &Paragraph,
+    lines: &mut [LineSeg],
+    styles: &ResolvedStyleSet,
+    ls_type: LineSpacingType,
+    ls_value: f64,
+    dpi: f64,
+) {
+    if ls_type != LineSpacingType::Percent {
+        return;
+    }
+    for (control, start) in para.controls.iter().zip(para.control_utf16_positions()) {
+        let Some(height) = inline_control_occupied_size_hwp(control, styles, dpi)
+            .and_then(|(_, height)| inline_control_spacing_height_hwp(control, height))
+        else {
+            continue;
+        };
+        let Some(line) = lines.iter_mut().rev().find(|line| line.text_start <= start) else {
+            continue;
+        };
+        if line.line_height >= height {
+            // 간격의 기준은 그 줄의 글자와 개체 가운데 가장 큰 높이 하나다(`line_metrics/items.rs` 의 틀 경로와 같다) — 글자보다
+            // 작은 개체나 뒤에 온 작은 개체가 이미 정한 간격을 줄이지 않는다. 비율 간격은 높이에 단조(100% 미만은 음수로 커진다).
+            let spacing = super::line_spacing::spacing(ls_type, ls_value, height, dpi);
+            line.line_spacing = if ls_value >= 100.0 {
+                line.line_spacing.max(spacing)
+            } else {
+                line.line_spacing.min(spacing)
+            };
+        }
+    }
+}
+
 pub(super) fn reflow_line_segs_impl(
     para: &mut Paragraph,
     paragraph_box: ParagraphBox,
@@ -467,6 +503,7 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
                     dpi,
                 );
             }
+            apply_affect_line_spacing_rows(para, &mut new_line_segs, styles, ls_type, ls_value, dpi);
             let mut vpos = orig.as_ref().map(|ls| ls.vertical_pos).unwrap_or(0);
             for seg in &mut new_line_segs {
                 seg.vertical_pos = vpos;
@@ -1201,6 +1238,8 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         );
     }
 
+    apply_affect_line_spacing_rows(para, &mut new_line_segs[preserved_prefix_len..], styles, ls_type, ls_value, dpi);
+
     // vertical_pos 누적 계산 (각 줄의 문단 내 Y 오프셋)
     // 원본 첫 LineSeg의 vertical_pos를 보존하여 vpos 체계 연속성 유지
     // (layout.rs의 vpos 보정이 문단 간 vpos 연속성을 가정하므로)
@@ -1235,4 +1274,54 @@ pub(super) fn try_reflow_line_segs_body<S: Storage>(
         }))?;
     para.replace_line_segs_with_space_metrics(new_line_segs, space_metrics);
     Ok(preserved_prefix_len > 0)
+}
+
+#[cfg(test)]
+mod affect_line_spacing_tests {
+    use super::*;
+
+    fn picture(height: u32) -> Control {
+        let mut picture = crate::model::image::Picture::default();
+        picture.common.treat_as_char = true;
+        picture.common.affect_line_spacing = true;
+        picture.common.width = 2000;
+        picture.common.height = height;
+        Control::Picture(Box::new(picture))
+    }
+
+    /// 10pt 160% 글줄(간격 600)에 놓인 개체들 뒤의 (줄 높이, 간격).
+    fn spacing_with(value: f64, text_spacing: i32, line_height: i32, heights: &[u32]) -> i32 {
+        let para = Paragraph {
+            controls: heights.iter().map(|height| picture(*height)).collect(),
+            ..Default::default()
+        };
+        let mut lines = vec![LineSeg {
+            line_height,
+            text_height: line_height,
+            line_spacing: text_spacing,
+            ..Default::default()
+        }];
+        apply_affect_line_spacing_rows(
+            &para,
+            &mut lines,
+            &ResolvedStyleSet::default(),
+            LineSpacingType::Percent,
+            value,
+            96.0,
+        );
+        lines[0].line_spacing
+    }
+
+    /// [hwpx-cowork] 2026-12-22 ups093: 간격은 글자와 모든 개체 가운데 가장 큰 높이 하나로 정한다.
+    #[test]
+    fn percent_spacing_follows_the_tallest_member_of_the_line() {
+        // 글자보다 작은 개체는 글자 간격을 줄이지 않는다.
+        assert_eq!(spacing_with(160.0, 600, 1000, &[500]), 600);
+        // 높은 개체가 간격을 키운다 — 뒤에 온 작은 개체와 차례에 상관없다.
+        assert_eq!(spacing_with(160.0, 600, 10000, &[10000]), 6000);
+        assert_eq!(spacing_with(160.0, 600, 10000, &[10000, 1000]), 6000);
+        assert_eq!(spacing_with(160.0, 600, 10000, &[1000, 10000]), 6000);
+        // 100% 미만은 음수 간격이 높이만큼 커진다.
+        assert_eq!(spacing_with(80.0, -200, 10000, &[10000, 1000]), -2000);
+    }
 }

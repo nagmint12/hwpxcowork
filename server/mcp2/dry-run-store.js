@@ -2,6 +2,7 @@
 // 운영 실측(mxgxfrahebcb07): 5쪽 보고서 1회 작성(13~17KB)이 1.7~2.2분 걸리는데, 1차 스키마 실패·쪽 수 조정·최종 저장마다 전체 JSON 을 5회 반복 출력해 10분 38초·9.2만 토큰을 썼다.
 // 메모리에만 둔다(서버를 다시 켜면 사라진다 — preview_figure 의 _rememberFigurePreview 와 같은 수명·문서·사람·요청 경계).
 import crypto from 'node:crypto';
+import { walkBodyRefs } from '../para-trail.js';
 
 export const DRY_RUN_LIMITS = {
   ttlMs: 2 * 60 * 60 * 1000,   // 2시간
@@ -32,7 +33,9 @@ function prune(store, now) {
  * dry_run(또는 저장 전 실패한 edit)의 ops 를 메모리에 기억하고 dry_run_id('dr…')를 돌려준다.
  * 크기가 한도를 넘거나 비어 있으면 null.
  */
-export function rememberDryRun(service, docId, { rid = null, by = null, ops, bundle = null, docVersion = null } = {}) {
+// [hwpx-cowork] 2026-12-22 readAts = op 마다 그 본문 주소가 기대는 판(그 op 를 쓸 때 AI 가 읽은 판) — 나중에 이 번호로 저장할 때 그 판에서 지금으로 옮긴다(server/collab-safety.js _trailRemapBy).
+// redo = 이미 저장한 dry_run 을 patch 로 고친 것이면 { id: 처음 dry_run, from: [op 마다 그 dry_run 의 op 차례 | null], pulls: [거둘 제안] } — 이 번호로 저장해도 처음 것의 op ↔ 제안 짝이 이어진다
+export function rememberDryRun(service, docId, { rid = null, by = null, ops, bundle = null, docVersion = null, readAts = null, redo = null } = {}) {
   if (!Array.isArray(ops) || !ops.length) return null;
   let cloned; let serialized;
   try {
@@ -55,6 +58,8 @@ export function rememberDryRun(service, docId, { rid = null, by = null, ops, bun
     ops: cloned,
     bundle: bundle ?? null,
     docVersion: docVersion ?? null,
+    readAts: Array.isArray(readAts) && readAts.some((v) => v != null) ? [...readAts] : null,
+    redo: redo || null,
     chars: serialized.length,
     at: now,
     committedAt: null,
@@ -75,7 +80,7 @@ export function rememberDryRun(service, docId, { rid = null, by = null, ops, bun
  * dry_run 실행 중 이미 계산한 사본 HWPX 바이트·서식 점검 결과를 항목에 붙인다.
  * read(view='preview'|'check', dry_run_id)가 다시 시뮬레이션하지 않고 바로 쓸 수 있다.
  */
-export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, formatCheck = null, pages = null, applied = null, applyFailed = null, reuse = undefined, simStop = undefined } = {}) {
+export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, formatCheck = null, pages = null, applied = null, applyFailed = null, reuse = undefined, simStop = undefined, fixPlan = undefined } = {}) {
   const store = storeOf(service);
   const e = store.map.get(String(dryRunId ?? ''));
   if (!e) return;
@@ -96,6 +101,7 @@ export function attachDryRunArtifacts(service, dryRunId, { appliedBytes = null, 
   // [hwpx-cowork] 2026-12-21 P3 simStop = { version, why, budgetMs } — 이 항목의 반영 흉내가 시간 한도로 멈춘 판·까닭·그때 한도(server/mcp2/service.js _simulateDryRun 이
   // 같은 판에서 한도가 더 크지 않으면 다시 흉내하지 않고 곧바로 답한다 — 12-21 운영: 멈춘 dry_run 의 read(view='pages')가 같은 흉내를 75초 다시 해 PREVIEW_FAILED). null = 지움
   if (simStop !== undefined) e.simStop = simStop;
+  if (fixPlan !== undefined) e.fixPlan = fixPlan;   // [hwpx-cowork] 2026-12-22 서식 점검의 확인된 고침(server/check-fix.js) — read(view='check', dry_run_id)·저장 영수증이 다시 쓴다
   e.at = Date.now();
   prune(store, e.at);
 }
@@ -123,19 +129,120 @@ export function lookupDryRun(service, docId, dryRunId, { rid = null, by = null, 
 
 /** 실제 저장에 성공한 dry_run_id 는 다시 커밋되지 않게 표시한다(중복 제안 방지) */
 // [hwpx-cowork] 2026-12-13 pids = 그 저장이 만든 제안 번호(이미 저장한 dry_run 에 patch 를 주면 그 제안을 거두고 고친 op 로 다시 낸다 — service.js agentEdit)
-export function markDryRunCommitted(service, dryRunId, pids = []) {
-  const store = storeOf(service);
-  const e = store.map.get(String(dryRunId ?? ''));
-  if (e) { e.committedAt = Date.now(); if (pids.length) e.committedPids = [...new Set([...(e.committedPids || []), ...pids])]; }
+// [hwpx-cowork] 2026-12-22 opOf = [[제안 번호, op 차례]…] — 저장한 뒤에도 서식 점검의 고침을 그 op 의 patch 로 내게(server/check-fix.js committedOpOf)
+// owned = [[제안 번호, op 차례]…] 이 제안이 담은 op 모두(여러 op 가 한 제안으로 묶이면 op 마다 한 짝), spent = 제안 없이 이미 끝난 op(메모·답글·거두기), missed = 저장하지 못한 op — 다시 낼 때 무엇을 뺄지(redoPlan).
+// 이미 저장한 dry_run 을 고쳐 만든 항목이면(e.redo) 처음 dry_run 에도 그 op 차례로 적는다
+export function markDryRunCommitted(service, dryRunId, pids = [], opOf = [], { owned = [], spent = [], missed = [] } = {}) {
+  const e = storeOf(service).map.get(String(dryRunId ?? ''));
+  if (!e) return;
+  e.committedAt = Date.now();
+  if (pids.length) e.committedPids = [...new Set([...(e.committedPids || []), ...pids])];
+  for (const [pid, op] of opOf) (e.committedOps ??= new Map()).set(pid, op);
+  for (const [pid, op] of owned) { const m = (e.opPids ??= new Map()); if (!m.has(op)) m.set(op, new Set()); m.get(op).add(pid); }
+  for (const op of spent) (e.opSpent ??= new Set()).add(op);
+  for (const op of missed) (e.opMissed ??= new Set()).add(op);
+  if (!e.redo) return;
+  const first = (op) => e.redo.from[op] ?? null;
+  markDryRunCommitted(service, e.redo.id, pids, [], { owned: owned.flatMap(([pid, op]) => (first(op) != null ? [[pid, first(op)]] : [])), spent: spent.map(first).filter((op) => op != null), missed: missed.map(first).filter((op) => op != null) });
+}
+
+/** [hwpx-cowork] 2026-12-22 저장한 제안 pid 가 어느 dry_run 의 몇째 op 인가 → { id, ops, op, entry } | null(기억에 없음) */
+export function committedOpOf(service, docId, pid) {
+  for (const e of storeOf(service).map.values()) if (e.docId === String(docId) && e.committedOps?.has(pid)) return { id: e.id, ops: e.ops, op: e.committedOps.get(pid), entry: e };
+  return null;
+}
+
+/** [hwpx-cowork] 2026-12-22 이 문서의 기억해 둔 dry_run 이 기대는 판들 — 문단 변화 이력이 그 판을 남겨 둔다(server/collab-safety.js _trailAfterCommit) */
+export function dryRunReadVersions(service, docId) {
+  const out = new Set(); const id = String(docId);
+  for (const e of [...(service?._dryRunStore?.map.values() || [])].reverse()) {
+    if (e.docId !== id) continue;
+    for (const v of new Set(e.readAts || [])) { if (v == null) continue; out.add(v); if (out.size >= READ_VERSIONS_MAX) return out; }   // 이력 하나 = 문단 수만큼의 번호 목록(meta 에 든다) — 최근 것만
+  }
+  return out;
+}
+/** 한 문서에서 dry_run 때문에 남겨 두는 판의 수(그보다 오래된 dry_run 은 예전처럼 지금 문서 기준으로 다시 검사한다) */
+const READ_VERSIONS_MAX = 8;
+
+const SETTLED = { applied: '반영', rejected: '거절', undone: '되돌림', superseded: '다른 안으로 대체' };
+const INSERTS = new Set(['insert', 'table', 'figure', 'chart', 'insert_document', 'skeleton', 'table_like', 'toc']);
+const anchorOf = (o) => (INSERTS.has(o?.op) && !o.replace ? /^s\d+\/p\d+/.exec(String(o.after ?? ''))?.[0] ?? null : null);
+
+/** [hwpx-cowork] 2026-12-22 그 저장의 요청이 아직 열려 있는가(닫힌 요청의 저장은 patch 로 다시 내지 못한다 — REQUEST_CLOSED) */
+export const redoOpen = (meta, entry) => entry.rid == null || ['pending', 'working'].includes((meta?.requests || []).find((r) => r.rid === entry.rid)?.status);
+
+/**
+ * [hwpx-cowork] 2026-12-22 이미 저장한 dry_run 을 patch 로 다시 낼 때 op 마다 어떻게 할까. 그 저장의 제안이 모두 대기 중이면 예전처럼 모두 거두고 통째로 다시 낸다.
+ * 사람이 그 사이 정한 것(반영·거절)이 있으면 그 op 는 다시 내지 않는다 — 예전에는 그 op 까지 다시 내 같은 글이 두 번 들어가거나 거절한 글이 되살아났다(12-22 독립 검증).
+ * 이미 적은 메모·답글과 AI 가 스스로 거둔 op 도 patch 가 고치지 않으면 다시 내지 않는다.
+ * touched = patch 가 고치는 op 차례, removed = patch 가 통째로 빼는 op 차례(patchTouches).
+ * → { withdraw:[거둘 대기 제안], drop:Set(다시 내지 않을 op), settled:[그대로 둘 정해진 제안] } | { error:{ op, text } }
+ */
+export function redoPlan(entry, proposals, { touched = new Set(), removed = new Set() } = {}) {
+  const status = new Map((proposals || []).map((p) => [p.pid, p.status])); const st = (pid) => status.get(pid) || 'withdrawn';
+  const all = entry.committedPids || []; const own = entry.opPids || new Map(); const ops = entry.ops || [];
+  // 차례 새로 고침은 저장 때 바로 반영되고 다시 해도 같다 — 정해진 것으로 세지 않는다(예전처럼 다시 낸다)
+  const again = new Set([...own].flatMap(([i, pids]) => (ops[i]?.op === 'toc' ? [...pids].filter((x) => st(x) === 'applied') : [])));
+  const isSettled = (x) => !!SETTLED[st(x)] && !again.has(x); const isOpen = (x) => st(x) === 'pending';
+  const settled = all.filter(isSettled); const names = (list) => list.map((x) => `#${x}(${SETTLED[st(x)] || '대기'})`).join('·');
+  const rest = () => { const open = all.filter(isOpen); return open.length ? `남은 대기 제안(#${open.join('·#')})을 고치려면 그것만 withdraw 하고 고친 op 를 ops 로 낸다` : '고칠 것은 지금 문서를 읽고 ops 로 낸다'; };
+  const list = ops.map((_, i) => [...(own.get(i) || [])]);
+  // 그대로 둘 op: 사람이 정한 제안을 가진 op, 그리고 그 op 의 남은 대기 제안과 한 제안으로 묶인 op
+  const keep = new Set(list.flatMap((pids, i) => (pids.some(isSettled) ? [i] : []))); const left = new Set();
+  for (let grew = keep.size > 0; grew;) { grew = false; for (const i of keep) for (const x of list[i]) if (isOpen(x)) left.add(x); list.forEach((pids, i) => { if (!keep.has(i) && pids.some((x) => left.has(x))) { keep.add(i); grew = true; } }); }
+  const drop = new Set(keep);
+  for (let i = 0; i < ops.length; i++) {
+    const pids = list[i];
+    if (keep.has(i)) {
+      if (!touched.has(i)) continue;
+      const done = pids.filter(isSettled);
+      return { error: { op: i, text: done.length ? `ops[${i}] 의 제안 ${names(done)}은 그 사이 정해졌다 — ${done.some((x) => st(x) === 'applied') ? "지금 문서의 그 자리를 고치는 op 를 ops 로 낸다(서식 점검의 고침은 read(view='check') 의 check_fix)" : '거절된 것을 다시 내려면 새 op 로 낸다'}`
+        : `ops[${i}] 은 그 사이 정해진 op 와 한 제안(${names(pids.filter((x) => left.has(x)))})으로 묶여 있어 따로 다시 내지 못한다 — ${rest()}` } };
+    }
+    if (!pids.length) {
+      if (entry.opSpent?.has(i)) { if (!touched.has(i)) drop.add(i); }
+      else if (settled.length && !entry.opMissed?.has(i) && !removed.has(i)) return { error: { op: i, text: `그 저장의 제안 ${names(settled)}이 그 사이 정해졌고 ops[${i}] 이 어느 제안에 들었는지 가를 수 없어 나눠 다시 내지 못한다 — ${rest()}` } };
+    } else if (pids.every((x) => st(x) === 'withdrawn') && !touched.has(i)) drop.add(i);
+  }
+  // 같은 자리 뒤에 넣는 것은 제안 번호 차례로 놓인다(server/service.js _insertAfterRef): 다시 내면 번호가 커지므로, 그대로 둘 뒤 op 보다 앞에 와야 할 op 는 자리가 바뀐다.
+  // 요청 없는 저장은 이미 반영된 앞 호출의 글을 형제로 보지 않아 반대다(그 글 앞에 놓인다)
+  for (const k of keep) {
+    const at = anchorOf(ops[k]); const waits = list[k].some((x) => left.has(x)); if (at == null || !(waits || list[k].some((x) => st(x) === 'applied'))) continue;
+    for (let i = 0; i < ops.length; i++) {
+      if (drop.has(i) || removed.has(i) || anchorOf(ops[i]) !== at) continue;
+      if (!waits && entry.rid == null ? k < i : k > i) return { error: { op: i, text: `ops[${i}] 이 들어갈 자리(${at}) 뒤에 ops[${k}] 의 제안(${names(list[k])})이 이미 있어 다시 내면 차례가 바뀐다 — ${rest()}` } };
+    }
+  }
+  return { withdraw: all.filter((x) => isOpen(x) && !left.has(x)), drop, settled };
+}
+
+/** patch 가 고치는 op 차례 touched 와 통째로 빼는 op 차례 removed — redoPlan 에 넘긴다 */
+export function patchTouches(patch) {
+  const list = (Array.isArray(patch) ? patch : []).filter((x) => isObj(x) && isInt(x.op));
+  const whole = (x) => x.remove === true && x.paragraph === undefined && x.paragraphs === undefined && x.row === undefined && x.rows === undefined;
+  return { touched: new Set(list.filter((x) => !whole(x)).map((x) => x.op)), removed: new Set(list.filter(whole).map((x) => x.op)) };
 }
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
 
 /** 얕은 병합: 값이 null 인 키는 삭제한다(예: 잘못 넣은 키 제거) */
+// [hwpx-cowork] 2026-12-22 op 의 merge 키가 점으로 이은 자리('diagram.cols_mm'·'diagram.boxes.3.text')이면 그 안쪽 칸만 바꾼다 — 도식 표의 칸 너비 하나를 고치려고
+// diagram 전체를 다시 내지 않게(서식 점검의 고침 check_fix 가 이 꼴). 자리의 앞부분이 없으면 예전처럼 그 이름의 키로 두어 꼴 검사가 알린다
+function setPath(base, key, v) {
+  const path = key.split('.'); const copy = (x) => (Array.isArray(x) ? [...x] : { ...x });
+  // 목록 안은 있는 자리나 바로 다음 자리만 — 'diagram.cols_mm.4000000000' 하나가 빈 칸 40억 개짜리 목록을 만들어 서버를 멈추게 하지 않게
+  const fits = (at, k) => (Array.isArray(at) ? /^\d{1,9}$/.test(k) && Number(k) <= at.length : k !== '__proto__');
+  const root = copy(base); let at = root;
+  for (const k of path.slice(0, -1)) { if (!fits(at, k) || !Object.hasOwn(at, k) || at[k] == null || typeof at[k] !== 'object') return null; at[k] = copy(at[k]); at = at[k]; }
+  const last = path.at(-1); if (!fits(at, last)) return null;
+  if (v === null && !Array.isArray(at)) delete at[last]; else at[last] = structuredClone(v);
+  return root;
+}
 function mergeObject(base, delta, { paragraphMode = false } = {}) {
-  const out = { ...base };
+  let out = { ...base };
   for (const [k, v] of Object.entries(delta)) {
+    if (!paragraphMode && k.includes('.') && !Object.hasOwn(base, k)) { const got = setPath(out, k, v); if (got) { out = got; continue; } }
     if (v === null) delete out[k];
     else out[k] = structuredClone(v);
   }
@@ -149,6 +256,7 @@ function mergeObject(base, delta, { paragraphMode = false } = {}) {
 
 const ALLOWED_PATCH_KEYS = new Set([
   'op', 'after_op', 'set', 'merge', 'remove', 'add',
+  'append',   // [hwpx-cowork] 2026-12-22 목록 칸(fill·edits 등) 끝에 더하기 — merge 는 목록을 통째로 바꿔 긴 fill 을 다시 내야 했다(서식 점검의 고침 check_fix 가 이 꼴)
   'paragraph', 'paragraphs', 'after_paragraph',
   'row', 'rows', 'after_row',
 ]);
@@ -157,8 +265,9 @@ const ALLOWED_PATCH_KEYS = new Set([
  * 저장된 dry_run ops 사본에 patch 배열을 적용한다(원본 ops 는 건드리지 않는다).
  * 같은 patch 호출 안의 모든 인덱스(op·paragraph·row·after_*)는 패치 전(원본) 번호 기준이라
  * 삭제가 섞여 있어도 뒤 번호가 밀리지 않는다.
- * → { ops } | { errors: [{ index, error }] }
+ * → { ops, from } | { errors: [{ index, error }] }
  */
+// [hwpx-cowork] 2026-12-22 from = 결과 op 마다 { op: 원래 차례 | null(더한 op), given: 본문 주소가 원래와 다른가(= 이 patch 가 준 주소) } — 다시 낼 때 뺄 op 와 주소가 기대는 판을 가른다
 export function applyDryRunPatch(baseOps, patch) {
   if (!Array.isArray(patch) || !patch.length) {
     return { errors: [{ index: 0, error: `patch 는 1개 이상의 수정 항목 배열이어야 합니다(받은 patch: ${Array.isArray(patch) ? '빈 배열' : patch === null ? 'null' : typeof patch})` }] };   // [hwpx-cowork] 2026-12-11 오류 자리
@@ -176,6 +285,7 @@ export function applyDryRunPatch(baseOps, patch) {
   const opRemoved = new Set();
   const opReplaced = new Map();     // opIdx -> newOp
   const opMerges = new Map();       // opIdx -> delta[]
+  const opAppends = new Map();      // opIdx -> [{ pi, delta }] — { 목록 칸: [더할 항목…] }
   const opAddsAfter = new Map();    // afterIdx (-1 .. n-1, 또는 n = 맨 끝) -> op[]
   const subPatches = new Map();     // opIdx -> { kind: 'para'|'row', items: [{ pi, item }] }
   // [hwpx-cowork] 2026-12-11 오류 자리: op 마다 그 op 를 고친 patch 항목 번호(충돌 오류에 어느 항목끼리인지 적는다)
@@ -188,7 +298,7 @@ export function applyDryRunPatch(baseOps, patch) {
     if (!isObj(item)) { fail(pi, '각 항목은 객체여야 합니다'); continue; }
     const badKeys = Object.keys(item).filter((k) => !ALLOWED_PATCH_KEYS.has(k));
     if (badKeys.length) {
-      fail(pi, `모르는 키: ${badKeys.join(', ')} — 받는 키: op, after_op, set, merge, remove, add, paragraph, paragraphs, after_paragraph, row, rows, after_row`);
+      fail(pi, `모르는 키: ${badKeys.join(', ')} — 받는 키: op, after_op, set, merge, append, remove, add, paragraph, paragraphs, after_paragraph, row, rows, after_row`);
       continue;
     }
 
@@ -245,8 +355,8 @@ export function applyDryRunPatch(baseOps, patch) {
     }
 
     // 3) op 단위 수정 (set / merge / remove)
-    const actions = [item.set !== undefined, item.merge !== undefined, item.remove !== undefined, item.add !== undefined].filter(Boolean).length;
-    if (actions !== 1) { fail(pi, 'set · merge · remove 가운데 하나를 적습니다'); continue; }
+    const actions = [item.set !== undefined, item.merge !== undefined, item.append !== undefined, item.remove !== undefined, item.add !== undefined].filter(Boolean).length;
+    if (actions !== 1) { fail(pi, 'set · merge · append · remove 가운데 하나를 적습니다'); continue; }
     if (item.add !== undefined) { fail(pi, '새 op 추가는 op 없이 { after_op?, add } 로 적습니다'); continue; }
     if (item.remove !== undefined) {
       if (item.remove !== true) { fail(pi, 'remove 는 true 만 받습니다'); continue; }
@@ -260,12 +370,17 @@ export function applyDryRunPatch(baseOps, patch) {
       const list = opMerges.get(oi) || [];
       list.push(item.merge);
       opMerges.set(oi, list); touch(oi, pi, 'merge');
+    } else if (item.append !== undefined) {
+      const bad = isObj(item.append) ? Object.entries(item.append).find(([, v]) => !Array.isArray(v) || !v.length) : null;
+      if (!isObj(item.append) || !Object.keys(item.append).length || bad) { fail(pi, `append 는 { 목록 칸: [더할 항목…] } 객체입니다(예: {op:${oi}, append:{fill:[…]}})${bad ? ` — ${bad[0]} 에 받은 값: ${Array.isArray(bad[1]) ? '빈 배열' : typeof bad[1]}` : ''}`); continue; }
+      const list = opAppends.get(oi) || [];
+      list.push({ pi, delta: item.append }); opAppends.set(oi, list); touch(oi, pi, 'append');
     }
   }
 
   // op 단위 충돌 검사
   for (const oi of opRemoved) {
-    if (opReplaced.has(oi) || opMerges.has(oi) || subPatches.has(oi)) {
+    if (opReplaced.has(oi) || opMerges.has(oi) || opAppends.has(oi) || subPatches.has(oi)) {
       errors.push({ index: 0, error: `ops[${oi}] 를 remove 하면서 동시에 수정할 수 없습니다 — ${whoTouched(oi)}` });
     }
   }
@@ -277,8 +392,10 @@ export function applyDryRunPatch(baseOps, patch) {
   if (errors.length) return { errors };
 
   // op 재조립
-  const out = [];
-  if (opAddsAfter.has(-1)) out.push(...opAddsAfter.get(-1));
+  const out = []; const from = [];
+  const adds = (list) => { for (const x of list) { out.push(x); from.push({ op: null, given: true }); } };
+  const refsOf = (o) => { const list = []; walkBodyRefs(o, (ref) => { list.push(ref); return ref; }); return list.join(' '); };
+  if (opAddsAfter.has(-1)) adds(opAddsAfter.get(-1));
 
   // [hwpx-cowork] 2026-12-11 레인 W(실험 r02: merge:{look:{treat_as_char:false}} 가 look 을 통째로 바꿔 kind 가 빠진 표 꼴로 10개 항목이 거절됨) —
   // merge 는 맨 윗 키 단위(도구 설명 그대로 — 바꾸지 않는다). 객체 값을 객체로 바꿔 원래 키가 빠지면 그 사실을 돌려준다(service 가 failed 글·notes 에 싣는다)
@@ -296,21 +413,27 @@ export function applyDryRunPatch(baseOps, patch) {
           cur = mergeObject(cur, delta);
         }
       }
+      // [hwpx-cowork] 2026-12-22 append 는 set·merge 뒤에: 그 칸의 목록 끝에 더한다(칸이 없으면 새 목록)
+      for (const { pi, delta } of opAppends.get(oi) || []) {
+        const wrong = Object.keys(delta).find((k) => cur[k] != null && !Array.isArray(cur[k]));
+        if (wrong) { fail(pi, `ops[${oi}] 의 ${wrong} 는 목록이 아니라 ${typeof cur[wrong]} 이라 append 하지 못합니다 — merge 로 바꿉니다`); continue; }
+        cur = { ...cur, ...Object.fromEntries(Object.entries(delta).map(([k, v]) => [k, [...(cur[k] || []), ...structuredClone(v)]])) };
+      }
       if (subPatches.has(oi)) {
         const sub = subPatches.get(oi);
         const res = sub.kind === 'para' ? applyParagraphPatches(oi, cur, sub.items) : applyRowPatches(oi, cur, sub.items);
         if (res.errors) errors.push(...res.errors);
         else cur = res.op;
       }
-      out.push(cur);
+      out.push(cur); from.push({ op: oi, given: refsOf(cur) !== refsOf(orig[oi]) });
     }
-    if (opAddsAfter.has(oi)) out.push(...opAddsAfter.get(oi));
+    if (opAddsAfter.has(oi)) adds(opAddsAfter.get(oi));
   }
-  if (opAddsAfter.has(n)) out.push(...opAddsAfter.get(n));
+  if (opAddsAfter.has(n)) adds(opAddsAfter.get(n));
 
   if (errors.length) return { errors };
   if (!out.length) return { errors: [{ index: 0, error: 'patch 적용 뒤 남은 op 가 없습니다 — ops 가 1개 이상 남아야 합니다' }] };
-  return lost.length ? { ops: out, lost } : { ops: out };
+  return lost.length ? { ops: out, from, lost } : { ops: out, from };
 }
 
 /** [hwpx-cowork] 2026-12-11 레인 W — applyDryRunPatch 의 lost 한 항목 → 짧은 글 */

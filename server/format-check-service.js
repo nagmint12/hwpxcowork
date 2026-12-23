@@ -1,6 +1,6 @@
 // [hwpx-cowork] 2026-12-10 서식 점검의 서비스 몫(계획 docs/FORMAT_WORK_PLAN_2026-12-09.md §5.3 — 셈은 server/format-check.js, 사본은 server/page-estimate.js).
 // Service.prototype 에 섞는다(server/mcp2/service.js 가 agentServiceMethods 에 더한다 — page-estimate 와 같은 길).
-//  · _formatCheckCtx(id): 지정된 기관 서식(역할 스타일 이름·용지 — skill 묶음의 agency/manifest.json)과 서버 PC 글꼴 이름
+//  · _formatCheckCtx(id, { rid, steps, asked }): 지정된 기관 서식(역할 스타일 이름·용지 — skill 묶음의 agency/manifest.json)과 서버 PC 글꼴 이름, 이 요청의 지시 글이 이름을 적은 스타일(_askedStyles)
 //  · _liftCheck(id, rid, res): 영수증의 pages.format_check → 맨 위(apply_check 다음) 한 줄 check(자세히는 read(view='check')), 요청에 딸린 저장이면 요청 카드용 요약(r.formatCheck)을 남긴다
 //  · _formatCheckBounce(id, rid, est, summary): 이 요청의 제안을 모두 반영한 사본에 새로 생긴 넘침·글머리 겹침이 있으면 done(끝맺음)을 그 시도에서 한 번만 되돌려 준다
 //    (사용자 결정 7 — 두 번째 done 은 끝낸다, 되돌린 뒤 모델이 멈추면 _completeBounced 가 그 요약으로 완료한다)
@@ -11,14 +11,18 @@ import path from 'node:path';
 import { readZipSync } from '../engine/zip-sync.js';
 import { SKILL_ARCHIVE_LIMITS } from './skill-archive.js';
 import { agencySkillOn } from './agency-flag.js';
-import { checkLine, checkList, CHECK_GROUPS, BLOCKING, skeletonFreeLooks, exampleRoleSections, exampleCellShare, exampleLeadLooks, exampleWideLooks, exampleWidthLooks } from './format-check.js';
+import { askedStyleNames, checkLine, checkList, CHECK_GROUPS, BLOCKING, skeletonFreeLooks, exampleRoleSections, exampleCellShare, exampleLeadLooks, exampleWideLooks, exampleWidthLooks } from './format-check.js';
 import { fontDirs } from './figure-svg.js';
 import { hangulCheckAvailable, hangulCompare } from './format-check-hangul.js';
 import { docBytesSync, containerFromBytesSync } from '../engine/toc.js';
+import { styleDefinitions } from '../engine/formatting.js';
+import { standardStyleNames } from '../engine/page-layout.js';
 import { HwpxDoc } from '../engine/doc.js';
 import { Section } from '../engine/section.js';
 import { ServiceError } from './service-error.js';
-import { lookupDryRun } from './mcp2/dry-run-store.js';
+import { lookupDryRun, redoOpen, redoPlan } from './mcp2/dry-run-store.js';
+import { trailBack } from './para-trail.js';
+import { checkFixField } from './check-fix.js';   // [hwpx-cowork] 2026-12-22 확인된 고침을 patch·ops 꼴로
 
 // 끝맺음 되돌림 글(사실·하는 법 — 금지문이 아니다)
 // (2026-12-10 독립 검토: 이 요청의 제안을 반영하면 새로 생기는 항목만 싣는다 — 원래 있던 항목으로 범위 밖 편집을 이끌지 않게)
@@ -80,6 +84,9 @@ export function serverFontNames(cfg) {
   })().catch(() => { fontNames = null; });
   return null;
 }
+
+/** 점검 보기에 싣는 확인된 고침(모두) → { check_fix } | {} */
+const fixOf = (plan, o) => { try { const f = checkFixField(plan, { ...o, view: true }); return f ? { check_fix: f } : {}; } catch (e) { console.error('[서식 점검의 고침]', e?.stack || e); return {}; } };
 
 // 지정된 기관 서식 묶음의 manifest(묶음 첨부 aid·크기로 기억)
 const manifests = new Map();
@@ -168,7 +175,8 @@ function attachmentWideLooks(service, id) {
 
 export const formatCheckMethods = {
   /** 점검 맥락 { roles?, paper?, known?, skill?, fonts? } — 실패해도 던지지 않는다(그 항목만 빠진다) */
-  async _formatCheckCtx(id) {
+  // [hwpx-cowork] 2026-12-22 rid = 이 점검이 보는 요청, steps = dry_run 이 만들어 볼 ops, asked = dry_run 이 이미 찾은 이름(저장 때 상태 지문을 견줄 때 — page-estimate.js)
+  async _formatCheckCtx(id, { rid = null, steps = null, asked = null } = {}) {
     const ctx = {};
     const fonts = serverFontNames(this.cfg); if (fonts?.size) ctx.fonts = fonts;
     const attWides = attachmentWideLooks(this, id); if (attWides) ctx.wideLooks = attWides;   // [hwpx-cowork] 2026-12-19 첨부 문서에도 있는 넘침
@@ -203,6 +211,7 @@ export const formatCheckMethods = {
     if (!m) return ctx;
     const roles = (Array.isArray(m.styles) ? m.styles : []).map((s) => s?.name).filter((x) => typeof x === 'string' && x);
     if (roles.length) ctx.roles = new Set(roles);
+    if (roles.length && rid != null) { try { const names = await this._askedStyles(id, rid, { steps, asked }); if (names.length) ctx.askedStyles = names; } catch (e) { console.error('[서식 점검의 지시한 스타일]', e?.stack || e); } }
     if (got.free?.size) ctx.freeLooks = got.free;
     if (got.sections) ctx.roleSections = got.sections;
     if (got.cells) ctx.cellShare = got.cells;   // [hwpx-cowork] 2026-12-12 예시의 구역별 표 안 글 몫
@@ -218,10 +227,33 @@ export const formatCheckMethods = {
   },
 
   /**
+   * [hwpx-cowork] 2026-12-22 이 요청의 지시 글(대화 차례면 그 차례의 글 — 같은 r.instruction, 이어 맡긴 메모면 그 메모의 글도)이 이름을 적은 스타일 이름들.
+   * 후보 = 문서에 있는 스타일 + 이 요청의 대기 제안이 더할 스타일 + 이번 dry_run 의 ops 가 더할 스타일(asked = dry_run 때 찾은 것 — 저장하기 전이라 문서에도 제안에도 아직 없다).
+   * 이름 목록만 돌려준다 — 지시 글은 점검 문맥·영수증·카드 어디에도 싣지 않는다(지시를 볼 수 없는 사람이 있다)
+   */
+  async _askedStyles(id, rid, { steps = null, asked = null } = {}) {
+    const r = this._metaView(id)?.requests?.find((x) => x.rid === Number(rid));
+    const text = [r?.instruction, r?.followUp?.instruction].filter((x) => typeof x === 'string' && x).join('\n');
+    if (!text.trim()) return [];
+    const names = await this._read(id, async () => {
+      const { doc, meta } = await this._load(id);
+      const ops = [
+        ...(meta.proposals || []).filter((p) => p.status === 'pending' && !p.lost && p.rid === Number(rid) && p.type === 'page_layout').flatMap((p) => p.pageLayout?.ops || []),
+        ...(steps || []).filter((s) => s.kind === 'structure' || s.kind === 'solo_layout').flatMap((s) => s.ops || []),
+      ].filter((o) => o?.op === 'styles');
+      const out = [...styleDefinitions(doc).map((s) => s.name), ...(asked || []), ...ops.flatMap((o) => (o.define || []).map((d) => d?.name))];
+      if (ops.some((o) => o.import === 'standard')) { try { out.push(...standardStyleNames(doc).map((s) => s.name)); } catch { /* 원본을 못 읽으면 반영 때 오류로 알린다 */ } }
+      if (ops.some((o) => o.import && typeof o.import === 'object')) out.push(...this._incomingStyles(id, meta, ops.map((op, index) => ({ index, name: 'styles', op }))).styles.map((s) => s.name));
+      return out;
+    });
+    return askedStyleNames(text, names);
+  },
+
+  /**
    * 영수증(res — pages.format_check 를 품은 것)의 점검을 한 줄 check 로 올린다 — 영수증 맨 위(반영 검사 apply_check 가 있으면 그 바로 다음).
    * remember(요청에 딸린 저장)면 요청 카드용 요약을 남긴다. 항목이 없으면 check 칸을 싣지 않는다(pages 안의 format_check 는 늘 뗀다 — 자세히는 read(view='check'))
    */
-  async _liftCheck(id, rid, res, { remember = true, dryRunId = null } = {}) {
+  async _liftCheck(id, rid, res, { remember = true, dryRunId = null, readAt = null } = {}) {
     const pages = res?.pages && typeof res.pages === 'object' ? res.pages : null;
     const fc = pages?.format_check;
     if (!fc) return res;
@@ -230,14 +262,32 @@ export const formatCheckMethods = {
     const base = checkLine(fc, { rid, dryRunId });
     const line = base && (fc.basis === 'now_many' || fc.basis === 'now_partial') ? `${base} — 지금 문서에서 센 것(대기 제안은 들지 않음)` : base;
     const out = {};
-    if (line && !('apply_check' in res)) out.check = line;
+    // [hwpx-cowork] 2026-12-22 점검 줄 바로 다음에 확인된 고침(check_fix — 그대로 낼 수 있는 patch·ops). 고침이 없으면 칸을 싣지 않는다
+    let fix = null; try { fix = line && res.completed !== true ? checkFixField(pages.fixPlan, { dryRunId, saved: remember, back: pages.fixPlan ? this._refsBack(id, pages.fixPlan.version, readAt) : null }) : null; } catch (e) { console.error('[서식 점검의 고침]', e?.stack || e); }
+    const put = () => { out.check = line; if (fix) out.check_fix = fix; };
+    if (line && !('apply_check' in res)) put();
     for (const [k, v] of Object.entries(res)) {
       if (k === 'check') continue;
       out[k] = k === 'pages' ? rest : v;
-      if (k === 'apply_check' && line) out.check = line;
+      if (k === 'apply_check' && line) put();
     }
     if (remember && rid != null) await this._rememberCheck(id, rid, fc);
     return out;
+  },
+
+  /**
+   * [hwpx-cowork] 2026-12-22 서버가 '그대로 내면 된다'고 적어 주는 본문 주소: 판 version(지금 문서)의 주소 → 받을 AI 가 읽은 판 readAt 의 주소 함수(그 판에 없던 문단은 null). 옮길 것이 없으면 null.
+   * edit 는 AI 의 주소를 읽은 판 → 지금으로 옮긴다(문단 변화 이력) — 지금 주소를 그대로 적어 주면 두 번 옮겨져 이웃 문단에 들어간다. 점검의 고침·거의 빈 쪽·홀로 남은 제목의 고치는 안이 쓴다
+   */
+  _refsBack(id, version, readAt) {
+    if (readAt == null || version == null || readAt === version) return null;
+    const meta = this._metaView(id); return meta.version === version ? trailBack(meta, readAt) : () => null;
+  },
+  /** 사본 주소 → { now } 표(server/tighten-fix.js mapAfterRefs)의 지금 주소를 그렇게 바꾼다 */
+  _readerRefs(id, map, version, readAt) {
+    const back = this._refsBack(id, version, readAt); if (!back) return map;
+    for (const [k, v] of map) if (v.now) { const ref = back(v.now); if (ref) map.set(k, { ...v, now: ref }); else map.delete(k); }
+    return map;
   },
 
   /**
@@ -362,7 +412,7 @@ export const formatCheckMethods = {
    * read(view='check', id?=요청 번호)·화면 [점검 보기]: 이 요청의 대기 제안을 모두 반영한 사본(요청 번호가 없으면 지금 문서)의 점검.
    * 반영 흉내는 이 문서를 고칠 수 있는 사람만 — 보기만 하는 사람은 지난 점검의 셈(요청 카드 요약)만 받는다
    */
-  async formatCheckView(id, { rid = null, dryRunId = null } = {}, user = null) {
+  async formatCheckView(id, { rid = null, dryRunId = null, fixes = false } = {}, user = null) {
     if (user) {
       this.assertDocRead(id, user);
       if (!(user.role === 'admin' || this.canEdit(user, this._metaView(id)))) return this._lastCheckView(id, rid);
@@ -379,7 +429,7 @@ export const formatCheckMethods = {
       const entry = found.entry;
       const curVer = this._metaView(id)?.version ?? null;
       let fc = entry.docVersion === curVer ? entry.formatCheck : null;
-      let pages = entry.docVersion === curVer ? entry.pages : null;
+      let pages = entry.docVersion === curVer ? entry.pages : null; const open = !entry.committedAt || (redoOpen(this._metaView(id), entry) && redoPlan(entry, this._metaView(id).proposals).settled?.length === 0); const plan = fc && fixes && open ? entry.fixPlan : null;   // open = 아직 저장 전이거나, 요청이 열려 있고 사람이 정한 것이 없다(있으면 그때의 고침은 싣지 않는다)
       if (!fc && typeof this._simulateDryRun === 'function') {
         const sim = await this._simulateDryRun(id, entry, user, { wantCheck: true });
         fc = sim.formatCheck;
@@ -393,12 +443,13 @@ export const formatCheckMethods = {
         total: fc.total,
         counts: Object.fromEntries(Object.entries(fc.counts).map(([g, n]) => [CHECK_GROUPS[g] || g, n])),
         ...(fc.total ? { check: checkLine(fc, { dryRunId: entry.id }) } : { check: '항목 없음' }),
+        ...fixOf(plan, { dryRunId: entry.id, saved: !!entry.committedAt }),
         items: list,
         ...(fc.items.length > list.length ? { more: `${fc.items.length - list.length}건 더(갈래마다 앞 20건) — 앞 항목을 고친 뒤 다시 본다` } : {}),
         ...(pages ? { pages } : {}),
       };
     }
-    const est = await this.agentEstimate(id, { rid, formatCheck: true });
+    const est = await this.agentEstimate(id, { rid, formatCheck: true, fixAll: fixes, viewer: user?.name ?? null });
     const fc = est?.format_check;
     if (!fc || fc.skipped) return { checked: false, note: fc?.skipped || est?.skipped || '점검하지 못했습니다' };
     const BASIS = { all_applied: rid != null ? `요청 #${rid} 의 대기 제안을 모두 반영한 사본` : '대기 제안을 모두 반영한 사본', now: '지금 문서', now_big: '지금 문서(문서가 커 반영한 사본을 만들지 않았다)', now_many: '지금 문서(대기 제안이 많아 반영한 사본을 만들지 않았다)', now_partial: '지금 문서(반영 흉내가 끝까지 가지 못했다)' };
@@ -407,6 +458,7 @@ export const formatCheckMethods = {
     return {
       basis: BASIS[fc.basis] || fc.basis, total: fc.total, counts: Object.fromEntries(Object.entries(fc.counts).map(([g, n]) => [CHECK_GROUPS[g] || g, n])),
       ...(fc.total ? { check: checkLine(fc, { rid }) } : { check: '항목 없음' }),
+      ...(fixes ? fixOf(est.fixPlan, { saved: true }) : {}),   // [hwpx-cowork] 2026-12-22 확인된 고침 — read(view='check') 만(화면 [점검 보기]의 응답은 예전 그대로)
       items: list, ...(fc.items.length > list.length ? { more: `${fc.items.length - list.length}건 더(갈래마다 앞 20건) — 앞 항목을 고친 뒤 다시 본다` } : {}),
       pages: { now: est.now ?? null, ...(est.all_applied != null ? { all_applied: est.all_applied } : {}), basis: est.basis },
       ...(user?.role === 'admin' && this._hangulCheckOn() ? { hangul: true } : {}),
