@@ -13,7 +13,7 @@
 | Windows 10·11 (64비트) | **[최신 설치 파일 `HwpxCowork-Setup-<판>.exe`](https://github.com/nagmint12/hwpxcowork/releases/latest)** |
 | Mac (macOS 12.1 이상, Intel·Apple Silicon 공용) | **[0.8.10 ZIP `HwpxCowork-macOS-0.8.10-20261221.zip`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 시험판입니다. 설치는 [아래 (2)](#2-mac-설치시험판)를 보세요 |
 | Android 휴대폰(64비트 ARM) | **[0.8.10 APK `HwpxCowork-Android-0.8.10-arm64.apk`](https://github.com/nagmint12/hwpxcowork/releases/tag/windows-app-0.8.10-20261221)** — 설치할 때 '출처를 알 수 없는 앱' 허용이 필요합니다 |
-| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 메모하고 HWPX로 저장, PDF를 HWPX로 바꾸기 |
+| 웹 브라우저(설치 없음) | **[개인 편집기 열기](https://nagmint12.github.io/hwpxcowork/)** — 내 HWP·HWPX를 열어 편집하고 HWPX로 저장, PDF를 HWPX로 바꾸기, 내 PC의 Claude Code·Codex 연결([방법](#웹-편집기에서-연결하기)) |
 
 ### (1) Windows 설치
 
@@ -87,7 +87,20 @@ PC를 공동 작업 서버로 열고 참여자를 추가합니다. 참여자는 
 
 **Windows 앱**: 메뉴 [**AI → 실행기 관리…**]에서 실행기를 더하고 Codex 또는 Claude Code를 고른 뒤, 브라우저에서 본인 계정으로 로그인합니다. 다른 서버에 참여할 때는 서버를 **다른 서버**로 고르고 서버 주소와 내 토큰을 넣습니다.
 
-**명령줄**(Windows·macOS·Linux, Node.js 22 이상): 저장소 폴더에서 실행합니다.
+### 웹 편집기에서 연결하기
+
+PC의 Chrome·Edge·Brave에서 됩니다. Safari와 휴대전화에서는 연결할 수 없습니다.
+
+1. PC에 Claude Code 또는 Codex를 설치하고 내 계정으로 로그인합니다(`claude auth login` 또는 `codex login`).
+2. [웹 편집기](https://nagmint12.github.io/hwpxcowork/) 왼쪽 위 메뉴의 [**실행기 관리**] → [**연결 프로그램 받기**]를 누르고, 받은 ZIP의 압축을 풉니다.
+3. **AI 연결 시작**을 두 번 누릅니다. 웹 편집기가 열리고, 브라우저가 '이 기기의 다른 앱 및 서비스에 액세스'를 물으면 [**허용**]을 누릅니다.
+4. [**실행기 관리**]에서 쓸 AI의 [**켜기**]를 누릅니다. 쓰는 동안 연결 프로그램 창과 웹 편집기 탭을 열어 둡니다.
+
+연결 프로그램은 이 PC 안에서만 열리는 주소를 쓰고 문서를 따로 저장하지 않습니다. macOS·Linux에서는 [Node.js](https://nodejs.org) 22 이상을 설치하고 `sh start.sh`로 켭니다(실제 기기에서는 아직 확인하지 못했습니다).
+
+### 명령줄
+
+Windows·macOS·Linux, Node.js 22 이상. 저장소 폴더에서 실행합니다.
 
 ```powershell
 npm ci
@@ -110,7 +123,7 @@ npm run worker -- --provider codex --url "https://서버주소/mcp"   # Claude C
 |---|---|---|
 | Windows 앱 — 혼자 쓰기 | 내 PC(`%APPDATA%\Hwpx Cowork` 폴더, 두 번 눌러 연 파일은 그 파일, PC 폴더를 연결했다면 그 폴더) | 나가지 않음 |
 | Android 앱 | 내 휴대폰(앱 저장 공간, 연결한 휴대폰 문서 폴더) | 나가지 않음 |
-| 웹 브라우저(설치 없음) | 지금 쓰는 브라우저 안의 저장 공간(IndexedDB) | 나가지 않음 — 연 파일을 웹사이트로 올리지 않음 |
+| 웹 브라우저(설치 없음) | 지금 쓰는 브라우저 안의 저장 공간(IndexedDB) | 나가지 않음 — 연 파일을 웹사이트로 올리지 않음(내 AI를 연결해 맡긴 내용은 그 AI 회사로 감) |
 | 여러 사람과 함께 쓰기 | 공동 작업 서버로 정한 PC | 내 기기에서 **그 서버로만** 전송 |
 
 - **'로컬 서버'라서 괜찮은가요?** 서버라는 이름이 붙었지만 내 기기 안에서만 도는 프로그램입니다. 편집 화면은 '이 기기 자신'을 가리키는 주소(`localhost`)로 열리므로 인터넷을 거치지 않습니다.

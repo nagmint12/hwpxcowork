@@ -7,6 +7,9 @@ on:
       - 'studio/dist/**'
       - 'vendor/rhwp/npm/editor/**'
       - 'deploy/github-pages/**'
+      - 'deploy/web-connector/**'
+      - 'deploy/desktop/package.json'
+      - 'scripts/ai-worker.mjs'
       - 'engine/**'
       - 'server/**'
       - 'docs/manuals/**'
@@ -56,6 +59,9 @@ jobs:
             studio/dist
             vendor/rhwp/npm/editor
             deploy/github-pages
+            deploy/web-connector
+            deploy/desktop
+            scripts
             server
             engine
             tutorial

@@ -33,6 +33,10 @@ export async function buildSeed(root, target) {
     if (fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) add(`server/examples/${id}/attachments/${name}`);
   }
   for (const name of ['AI_작성지침.md', '서식명세.md']) add('skill/hwpx-standard-report/reference/' + name);
+  // 반영 효과 목록(server/motion-themes.js 는 폴더의 이름을 본다 — 그림·소리는 화면이 사이트에서 직접 연다)
+  const themes = path.join(root, 'web/motion-themes');
+  for (const name of fs.readdirSync(themes)) if (fs.existsSync(path.join(themes, name, 'theme.json'))) for (const file of fs.readdirSync(path.join(themes, name)))
+    if (fs.statSync(path.join(themes, name, file)).isFile()) zip.file(`web/motion-themes/${name}/${file}`, file === 'theme.json' ? fs.readFileSync(path.join(themes, name, file)) : '', { createFolders: false });
   // Pages 에는 SVG 를 그리는 엔진이 없어 예시 답의 그림을 미리 그려 둔다(browser/figures.js). 2026-12-03 부터 예시 답은 MCP v3 edit 의 figure op —
   // 예전 propose_figure 만 보던 것을 넓혔다(2026-12-15 「예시 문서 작성」 그림 포함)
   const figureCalls = [];

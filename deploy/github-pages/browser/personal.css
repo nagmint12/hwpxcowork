@@ -2,3 +2,21 @@
 .pages-update-note { position: fixed; left: 16px; right: 16px; bottom: 24px; margin: 0 auto; width: fit-content; z-index: 10000; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 10px 12px 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel, #fff); color: var(--text); box-shadow: 0 6px 24px rgba(15, 23, 42, .18); font-size: .875rem; line-height: 1.5; }
 .pages-update-note span { min-width: 0; overflow-wrap: anywhere; }
 .pages-update-note button { flex: none; background: var(--accent); color: var(--on-accent, #fff); border-color: var(--accent); }
+/* 내 PC의 AI 를 연결한 뒤(html[data-web-ai]) — 웹 편집기에 없는 기능의 자리는 비운다(드라이브·관리자·나가기) */
+[data-web-ai] :is([data-testid="lib-drive"], [data-testid="admin-list"], [data-testid="admin-doc"], [data-testid="cowork-logout"]) { display: none !important; }
+[data-web-ai] .office-product-menu hr:last-of-type { display: none; }
+.xai { width: min(460px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel, #fff); color: var(--text); box-shadow: var(--shadow-lg); }
+.xai::backdrop { background: rgba(15, 23, 42, .35); }
+.xai h2 { margin: 0 0 12px; font-size: 1.125rem; }
+.xai-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line-soft, var(--line)); }
+.xai-name { flex: 1; min-width: 0; }
+.xai button { justify-content: center; text-align: center; }
+.xai-row > button { flex: none; min-width: 64px; }
+.xai-state { font-size: .875rem; color: var(--muted); }
+.xai-state.on { color: var(--accent); font-weight: 600; }
+.xai-state.failed { color: #b42318; }
+.xai-line { font-size: .8125rem; overflow-wrap: anywhere; }
+.xai-note:not(:empty) { padding: 12px 0 0; border-top: 1px solid var(--line-soft, var(--line)); font-size: .875rem; line-height: 1.6; }
+.xai-note p { margin: 0 0 6px; } .xai-note ol { margin: 0 0 10px; padding-left: 20px; }
+.xai-actions { display: flex; flex-wrap: wrap; gap: 8px; } .xai-actions .btnlike { text-decoration: none; }
+.xai-foot { display: flex; justify-content: flex-end; margin-top: 16px; }

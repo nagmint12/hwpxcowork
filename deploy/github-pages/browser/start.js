@@ -1,6 +1,13 @@
+import { createBridge, readLink } from './ai-bridge.js';
+import { openAiPanel } from './ai-panel.js';
 // Register at the repository root before mounting the same Vue application used by the desktop app.
 const base = new URL('./', import.meta.url);
 const rooms = new Map();
+// 2026-12-23 내 PC의 AI 연결: 연결 프로그램(deploy/web-connector)이 이 주소를 #connect=<포트>.<토큰> 과 함께 연다. 읽자마자 주소에서 지운다(방문 기록·공유에 남지 않게).
+const link = readLink(location.hash);
+if (location.hash.startsWith('#connect=')) history.replaceState(null, '', location.pathname + location.search);
+const bridge = createBridge({ base, link });
+window.hwpxDesktopEnvironment = { openRunnerManager: () => openAiPanel(bridge) };   // 왼쪽 위 메뉴의 [실행기 관리]
 window.hwpxPages = {
   room(id) {
     const room = { close() { rooms.get(id)?.delete(room); }, send() {} };
@@ -14,7 +21,7 @@ async function start() {
   if (!navigator.serviceWorker || !window.indexedDB) throw new Error('이 브라우저에서는 개인 문서함을 열 수 없습니다. 사이트 저장소를 허용한 최신 브라우저에서 열어 주세요.');
   navigator.serviceWorker.addEventListener('message', ({ data }) => {
     if (data?.type !== 'hwpx-document-events') return;
-    for (const { doc, event } of data.events) for (const room of rooms.get(doc) || []) room.onmessage?.({ data: JSON.stringify(event) });
+    for (const { doc, event } of data.events) for (const [id, list] of rooms) if (doc === '*' || doc === id) for (const room of list) room.onmessage?.({ data: JSON.stringify(event) });
   });
   const script = new URL('personal-worker.js', base).href;
   // 2026-12-04: always fetch the worker script from the network and look for a new deployment on every open.
@@ -38,10 +45,13 @@ async function start() {
   navigator.serviceWorker.addEventListener('controllerchange', newVersionReady);
   registration.update().catch(() => {});
   // Report storage failures before mounting: a local persistence failure should never look like a login prompt.
+  if (link) await fetch(new URL('api/pages/ai', base), { method: 'POST' });   // 연결 프로그램을 켠 브라우저 — AI 요청 화면을 켠다
   const ready = await fetch(new URL('api/config', base));
   if (!ready.ok) throw new Error((await ready.json()).message);
-  await openExampleOnce();
+  document.documentElement.toggleAttribute('data-web-ai', (await ready.json()).webAi === true);
+  if (!link) await openExampleOnce();
   await import(document.querySelector('meta[name="hwpx-personal-app"]').content);
+  if (link) openAiPanel(bridge);
 }
 // 2026-12-05 (user request): the example document put into this browser's library opens in its editor tab on the first visit,
 // so the site starts with it already uploaded and open. Once per browser; a link to another page (#/doc/…, #/tutorial…) wins.
