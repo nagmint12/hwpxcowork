@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-23T06:55:02.052Z",
+  "builtAt": "2026-12-23T16:29:41.391Z",
   "profile": "release",
   "source": "vendor\\rhwp",
   "base": {
@@ -12,15 +12,6 @@
   "sccache": true,
   "nameSection": false,
   "targetDir": "..\\..\\public-build-20261113\\target",
-  "cacheLastSource": "..\\x24-theirs\\vendor\\rhwp",
-  "workspaceRefreshed": [
-    "rhwp-contracts",
-    "rhwp-ooxml-chart",
-    "rhwp-password-crypto",
-    "rhwp",
-    "rhwp-native-ffi",
-    "llm-verifier-verdict-protocol",
-    "llm-verifier-claim-bind",
-    "llm-verifier-criteria-decomp"
-  ]
+  "cacheLastSource": "vendor\\rhwp",
+  "workspaceRefreshed": []
 }

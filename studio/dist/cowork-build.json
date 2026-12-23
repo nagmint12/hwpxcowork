@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-23T07:36:47.972Z",
-  "enginePackage": "artifacts\\public-build\\engine-pkg",
+  "builtAt": "2026-12-23T16:29:54.584Z",
+  "enginePackage": "artifacts\\public-build-092\\engine-pkg",
   "source": "vendor\\rhwp",
   "upstream": {
     "repo": "edwardkim/rhwp",
@@ -687,6 +687,16 @@
       "id": "rhwp090-text-drag-same-cell-path",
       "file": "src/engine/input-handler.ts",
       "why": "칸 내부 글 선택은 선택 렌더러와 같은 경로로 안쪽 칸까지 확인"
+    },
+    {
+      "id": "rhwp090-no-recovery-autosave-in-embed",
+      "file": "src/main.ts",
+      "why": "안에 넣어 쓰는 편집기에서 읽히지 않는 복구용 자동 저장을 끔"
+    },
+    {
+      "id": "rhwp090-body-range-format-text-offsets",
+      "file": "src/engine/command.ts",
+      "why": "본문 범위 서식의 시작·끝을 논리 자리에서 글자 자리로 바꿔 넘김"
     },
     {
       "id": "rhwp090-caret-between-marks-after-text-delete",

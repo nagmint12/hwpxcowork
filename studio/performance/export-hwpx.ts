@@ -54,9 +54,10 @@ export function primeHwpxCompression(bytes?: Uint8Array): void {
   } catch { /* An unavailable cache must not interrupt document opening. */ }
 }
 
+/** [2026-12-24] scheduler.yield() 를 쓰지 않는다: 그 이어짐은 휠·눌림·타이머보다 먼저 불려서, 걸음을 짧게 나눠도 저장 준비가 끝날
+ * 때까지 입력이 밀렸다(1,002쪽 문서 전체에 정렬을 주고 글을 친 뒤 손을 멈추면 휠이 가운데값 6초·길게 12초 늦음).
+ * 메시지 하나로 차례를 다시 서면 그 사이 들어온 입력과 그리기가 먼저 처리된다. 숨은 탭에서도 늦춰지지 않는다. */
 function yieldForInput(): Promise<void> {
-  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-  if (scheduler?.yield) return scheduler.yield();
   if (typeof MessageChannel === 'undefined') return new Promise(resolve => setTimeout(resolve, 0));
   return new Promise(resolve => {
     const channel = new MessageChannel();

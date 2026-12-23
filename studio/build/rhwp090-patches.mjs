@@ -121,6 +121,28 @@ export function adaptRhwp090Patches(patches) {
         if (anchorInCell && !hitInSameCell) {`,
     () => '        if (anchorInCell && !isSameSelectionCellContainer(sel.anchor, hit)) {',
     '칸 내부 글 선택은 선택 렌더러와 같은 경로로 안쪽 칸까지 확인');
+  // [hwpx-cowork] 2026-12-24 편집기 원본의 복구용 자동 저장(글을 멈추고 10초 뒤 문서 전체를 HWP 로 써서 IndexedDB 에)은 안에 넣어 쓸 때
+  // (chrome=embed — 우리 웹·설치 앱은 늘 이 꼴) 끈다. 복구 창은 embed 에서 뜨지 않아 아무도 읽지 않는 사본인데, 쓰기 전에 남은 쪽
+  // 나눔을 메인 화면에서 한 번에 끝내느라 1,002쪽 문서가 6~8초 멈췄다. 문서 저장은 호스트의 실시간 저장이 한다.
+  extra('rhwp090-no-recovery-autosave-in-embed', 'src/main.ts',
+    `function autosaveScheduleFromUserSettings(): AutosaveScheduleSettings {
+  const settings = userSettings.getAutosaveSettings();
+  return {
+    recoveryEnabled: settings.recoveryEnabled,`,
+    a => a.replace('  return {', `  // chromeMode 상수보다 먼저 불린다(모듈 앞쪽의 AutosaveManager)
+  const embedded = resolveChromeModeRequest(window.location.search).mode === 'embed';
+  if (embedded) {
+    return { recoveryEnabled: false, recoveryIntervalMs: settings.recoveryIntervalMinutes * 60_000, idleEnabled: false, idleDelayMs: settings.idleDelaySeconds * 1_000 };
+  }
+  return {`),
+    '안에 넣어 쓰는 편집기에서 읽히지 않는 복구용 자동 저장을 끔');
+  // [hwpx-cowork] 2026-12-23 본문 캐럿은 글자처럼 놓인 표·그림도 한 칸으로 센다(논리 자리). 범위 서식 엔진은 글자 자리로 받으므로
+  // 바꿔 넘긴다 — 문서 맨 끝이 표면 모두 선택한 뒤 정렬·스타일이 '본문 서식 범위가 현재 문서와 다릅니다'로 실패했고,
+  // 표·그림이 든 문단에서 끝나는 범위는 개체 수만큼 어긋난 자리로 넘어갔다.
+  extra('rhwp090-body-range-format-text-offsets', 'src/engine/command.ts',
+    '      : wasm.applyBodyRangeFormat(this.start, this.end, this.props, this.focusPage(), paragraph);',
+    () => '      : wasm.applyBodyRangeFormat(bodyTextPosition(wasm, this.start), bodyTextPosition(wasm, this.end), this.props, this.focusPage(), paragraph);',
+    '본문 범위 서식의 시작·끝을 논리 자리에서 글자 자리로 바꿔 넘김');
   extra('rhwp090-caret-between-marks-after-text-delete', 'src/engine/command.ts',
     `      this.lastMutationEffects = deleteTextWithMutationEffects(wasm, this.position, this.count);
     } catch (error) {

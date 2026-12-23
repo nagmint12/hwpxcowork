@@ -2,6 +2,7 @@
 //  ① 같은 일을 작업자를 켠 서버와 끈 서버에 하면 문서(구역·머리글 XML)·제안 상태·기록 수가 같다
 //  ② 다섯 사람이 한 문서에 함께 넣어도 빠지는 글이 없고 기록 번호가 겹치지 않는다(작업자의 잠금 = 메인의 큐 하나)
 //  ③ 작업자가 일하는 동안 메인은 답한다 · 작업자가 죽으면 그 일만 503, 문서는 마지막 저장 상태, 다음 일은 된다
+//     ③-7~12 뜨는 단계(준비됨을 알리기 전)에서 죽거나 멈추거나 늦으면 그 일은 메인이 하고, 준비된 작업자가 생기면 다시 작업자가 한다
 //  ④ 저장 도중 죽어 current 만 새 내용이면 meta 의 기록으로 맞춘다
 //  ⑤ 오류 코드·상태·덧붙은 값이 그대로 건너온다 · WebSocket 알림이 온다
 //  ⑥ 올리는 본문은 디스크로 받고 끝나면 지운다 · 한도를 넘으면 413
@@ -161,6 +162,78 @@ if (!isMainThread) { const { HwpxDoc } = await import(${JSON.stringify(new URL('
   const srv = await boot(t, { HWPX_DOC_WORKER_HANG_MS: '2000', NODE_OPTIONS: `--import=${new URL(`file:///${hook.replace(/\\/g, '/')}`).href}` }); const A = srv.api('a'); const d = await uploadDoc(srv.base, srv.tokens.a, FILE); const D = `/api/docs/${d.id}`;
   const memo = (text) => A.res(`${D}/memos`, { method: 'POST', body: { ref: 's0/p0', text } });
   assert.equal((await memo('HANG')).status, 503); assert.equal((await memo('다시')).status, 200); assert.equal((await workers(srv)).hangs, 1);
+});
+
+// 2026-12-24 뜨는 단계의 장애: 예전에는 뜨다 거듭 죽으면 첫 일이 503, 뜨다 멈추면 모든 문서 일이 끝없이 기다렸다(핑은 준비된 작업자만 세고, 뜨는 중에는 하나 더 띄우지도 않았다)
+const startEnv = (t, mode, more = {}) => {
+  const mark = path.join(os.tmpdir(), `dw-start-${process.pid}-${mode}`); fs.rmSync(mark, { force: true }); t.after(() => fs.rmSync(mark, { force: true }));
+  return { mark, env: { NODE_OPTIONS: `--import=${hookUrl('doc-worker-start-hook.mjs')}`, DW_START: mode, DW_MARK: mark, ...more } };
+};
+const until = async (what, fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`${ms}ms 안에 되지 않음: ${what}`); await sleep(100); } };
+// 상태 응답은 2초쯤 같은 값을 돌려준다(server/routes/admin.js) — 작업자가 한 일의 수가 늘 때까지 본다
+const byWorker = async (srv, fn) => { const before = (await workers(srv)).done; await fn(); return until('작업자가 한 일', async () => { const w = await workers(srv); return w.done > before && w; }); };
+const memoTo = (A, id) => async (text) => { const t0 = performance.now(); const r = await A.res(`/api/docs/${id}/memos`, { method: 'POST', body: { ref: 's0/p0', text } }); assert.equal(r.status, 200, JSON.stringify(r.data)); return performance.now() - t0; };
+
+test('③-7 작업자가 뜨다 거듭 죽어도 첫 일부터 된다(메인이 한다)', { timeout: 60000 }, async (t) => {
+  const srv = await boot(t, startEnv(t, 'crash').env); const A = srv.api('a'); const d = await uploadDoc(srv.base, srv.tokens.a, FILE); const memo = memoTo(A, d.id);
+  for (let i = 0; i < 6; i++) { await memo(`메모 ${i}`); await sleep(200); }
+  const kept = JSON.stringify(await A(`/api/docs/${d.id}/memos`)); for (let i = 0; i < 6; i++) assert.ok(kept.includes(`메모 ${i}`));
+  const w = await workers(srv); assert.equal(w.up, 0); assert.ok(w.crashes >= 2, `죽은 수 ${w.crashes}`); assert.equal(w.active, 0);
+});
+
+test('③-8 첫 작업자가 뜨다 멈추면 기다리던 일은 메인이 하고, 새로 띄운 작업자가 이어 맡는다', { timeout: 60000 }, async (t) => {
+  const srv = await boot(t, startEnv(t, 'hang-first', { HWPX_DOC_WORKER_START_MS: '3000' }).env); const A = srv.api('a');
+  const d = await uploadDoc(srv.base, srv.tokens.a, FILE);   // 예전에는 답이 오지 않았다
+  await until('새 작업자', async () => (await workers(srv)).up === 1);
+  const w = await byWorker(srv, () => memoTo(A, d.id)('작업자가')); assert.ok(w.lateStarts >= 1); assert.deepEqual([w.crashes, w.hangs, w.active], [0, 0, 0]);
+});
+
+test('③-9 작업자가 모두 뜨다 멈춰도 기다림은 한 번뿐 — 그 뒤로는 바로 메인이 한다', { timeout: 60000 }, async (t) => {
+  const srv = await boot(t, startEnv(t, 'hang', { HWPX_DOC_WORKER_START_MS: '3000' }).env); const A = srv.api('a');
+  const d = await uploadDoc(srv.base, srv.tokens.a, FILE); assert.equal((await workers(srv)).lateStarts, 1);
+  // 두 번째 작업자가 뜨는(멈춘) 동안에도 기다리지 않는다
+  const memo = memoTo(A, d.id); for (let i = 0; i < 8; i++) { const ms = await memo(`메모 ${i}`); assert.ok(ms < 1500, `메모 ${i}: ${Math.round(ms)}ms`); await sleep(150); }
+  const w = await until('두 번째도 늦음', async () => { const x = await workers(srv); return x.lateStarts === 2 && x; }); assert.deepEqual([w.up, w.active, w.crashes], [0, 0, 0]);
+  await memo('끝까지');
+});
+
+test('③-10 작업자가 없는 동안 AI 가 읽은 문서는 작업자가 생겨도 메인이 맡는다 — 그 사이 사람이 앞에 문단을 넣어도 AI 글이 제자리에', { timeout: 90000 }, async (t) => {
+  const { mark, env } = startEnv(t, 'late', { HWPX_DOC_WORKER_START_MS: '800' });
+  const srv = await boot(t, env); const A = srv.api('a'), B = srv.api('b'), ADM = srv.api('admin');
+  const seed = await (await HwpxDoc.load(fs.readFileSync(FILE))).flattened(); for (let i = 0; i < 10; i++) seed.insertParagraphAfter(0, 0, `바탕 ${10 - i}`, { author: '준비' }); seed.acceptAll(); const bytes = Buffer.from(await seed.save());
+  const [d, other] = await Promise.all([0, 1].map((i) => uploadDoc(srv.base, srv.tokens.a, bytes, `y${i}.hwpx`))); const D = `/api/docs/${d.id}`;
+  await ADM(`${D}/settings`, { method: 'PATCH', body: { editMode: 'realtime', track: 'final' } });
+  const target = (await A(`${D}/paragraphs`)).find((p) => p.ref === 's0/p5').text; assert.match(target, /^바탕/);
+  const rid = (await A(`${D}/requests`, { method: 'POST', body: { kind: 'instruct', instruction: '넣어 줘', route: 'queue', target: { scope: 'document' } } })).request.rid;
+  const m = await connectV3(srv, 'a'); t.after(() => m.close()); await m.task(d.id, rid);
+  assert.equal((await workers(srv)).up, 0); fs.writeFileSync(mark, ''); await until('늦은 작업자가 준비됨', async () => (await workers(srv)).up >= 1);
+  const got = await B.res(`${D}/file?kind=working`); const base = got.headers.get('x-doc-version'); const h = await HwpxDoc.load(got.data); for (let i = 0; i < 5; i++) h.insertParagraphAfter(0, 1, `사람 ${i}`, {});
+  await B(`${D}/live?base=${base}&seq=5001&loaded=${base}`, { method: 'PUT', body: Buffer.from(await h.save()) });
+  await m.edit(d.id, [{ op: 'insert', after: 's0/p5', paragraphs: [{ text: 'AI가 넣은 글' }] }], { rid, attempt: 1, done: '넣음' });
+  const p = (await A(`${D}/proposals`)).at(-1); assert.equal((await A(`${D}/paragraphs`)).find((x) => x.ref === (p.afterRef || p.ref))?.text, target);
+  await byWorker(srv, () => memoTo(A, other.id)('다른 문서는 늦게 준비된 작업자가'));
+});
+
+test('③-11 스레드를 만들지 못해도 서버는 켜져 있고, 만들 수 있게 되면 다시 작업자가 한다', { timeout: 60000 }, async (t) => {
+  const srv = await boot(t, startEnv(t, 'no-thread').env); const A = srv.api('a'); const d = await uploadDoc(srv.base, srv.tokens.a, FILE); await memoTo(A, d.id)('메인이');
+  await until('다시 띄움', async () => (await workers(srv)).up === 1); await byWorker(srv, () => memoTo(A, d.id)('작업자가')); assert.match(srv.output(), /띄우지 못했습니다: ERR_WORKER_INIT_FAILED/);
+});
+
+// 독립 검증이 찾음: 창마다의 메모 기억(server/live.js memoKnown)이 메인과 작업자 사이에서 끊기면, 창이 단 메모를 남이 단 것으로 알아 그 창에서 지워도 서버에 남았다
+test('③-12 맡는 쪽이 바뀌어도(메인 → 작업자, 작업자 → 메인) 편집기 창이 단 메모를 그 창에서 지울 수 있다', { timeout: 90000 }, async (t) => {
+  const flow = async (srv, change) => {
+    const A = srv.api('a'); const d = await uploadDoc(srv.base, srv.tokens.a, FILE); const D = `/api/docs/${d.id}`; await srv.api('admin')(`${D}/settings`, { method: 'PATCH', body: { editMode: 'realtime' } });
+    const got = await A.res(`${D}/file?kind=working`); const opened = got.headers.get('x-doc-version'); const h = await HwpxDoc.load(got.data);
+    const push = async (seq) => A(`${D}/live?base=${(await A(D)).version}&seq=${seq}&loaded=${opened}`, { method: 'PUT', body: Buffer.from(await h.save()) });
+    const mine = async () => JSON.stringify(await A(`${D}/memos`)).split('이 창이 단 메모').length - 1;
+    const memo = h.addMemo('s0/p0', { author: '홍길동', text: '이 창이 단 메모' }); await push(7001); assert.ok(await mine() > 0, '단 메모가 저장됨');
+    await change(A, D); h.deleteMemo(memo); await push(7002); return mine();
+  };
+  const late = startEnv(t, 'late', { HWPX_DOC_WORKER_START_MS: '500' }); const one = await boot(t, late.env);
+  assert.equal(await flow(one, async () => { fs.writeFileSync(late.mark, ''); await until('늦은 작업자가 준비됨', async () => (await workers(one)).up >= 1); }), 0, '메인 → 작업자');
+  // 일하던 작업자가 죽고, 다시 뜨다가 거듭 죽는다
+  const two = await boot(t, startEnv(t, 'die-then-crash', { HWPX_DOC_WORKERS: '1' }).env); await until('첫 작업자', async () => (await workers(two)).up === 1);
+  assert.equal(await flow(two, async (A, D) => { assert.equal((await A.res(`${D}/memos`, { method: 'POST', body: { ref: 's0/p0', text: 'DIE' } })).status, 503); await until('다시 뜨지 못함', async () => { const w = await workers(two); return w.up === 0 && w.crashes >= 2; }); }), 0, '작업자 → 메인');
 });
 
 test('④ 저장 도중 멈춘 문서는 meta 의 기록으로 맞춘다', () => {

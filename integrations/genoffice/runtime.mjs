@@ -72,16 +72,19 @@ export class GenofficeMcp {
     const env = isolatedEnv({ roots: this.roots, home: this.home });
     if (this.compactSchemas) env.GENOFFICE_MCP_COMPACT_SCHEMAS = '1';
     const proc = spawn(process.execPath, [this.cli, 'mcp'], { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    this.proc = proc;
-    proc.stdout.setEncoding('utf8');
-    proc.stdout.on('data', (d) => this._onData(d));
-    proc.stderr.setEncoding('utf8');
-    proc.stderr.on('data', (d) => { this.stderr = (this.stderr + d).slice(-8000); });
-    proc.on('exit', (code) => {
-      const err = new Error(`GenOffice MCP 가 끝났습니다(code ${code}) ${this.stderr.slice(-500)}`);
-      for (const w of this.waits.values()) w.reject(err);
-      this.waits.clear(); this.proc = null;
-    });
+    // [hwpx-cowork] 2026-12-23 이 자식의 문제가 서버를 끄지 않게 한다: 띄우기 실패(proc 'error')와 자식이 요청을 받다 죽을 때의 쓰기 오류(stdin 'error' — EOF·EPIPE)는
+    // 듣는 곳이 없으면 처리 안 된 예외가 되어 서버 프로세스가 통째로 끝난다(재현 — 30만 자 요청을 받다 죽으면 4/4). 그 자식에 맡긴 일만 실패로 돌리고 다음 호출이 새로 띄운다
+    const gone = (message) => {
+      for (const [id, w] of this.waits) if (w.proc === proc) { this.waits.delete(id); clearTimeout(w.timer); w.reject(new Error(message)); }
+      if (this.proc === proc) this.proc = null;
+    };
+    proc.on('error', (e) => { if (proc.pid == null) gone(`GenOffice MCP 를 띄우지 못했습니다(${e.code || e.message})`); });   // 떠 있는 자식의 오류(끄기 실패 등)는 exit 나 시간 제한이 맡는다
+    proc.on('exit', (code) => gone(`GenOffice MCP 가 끝났습니다(code ${code}) ${this.stderr.slice(-500)}`));
+    this.proc = proc; this.buf = ''; this.stderr = '';   // 앞 자식이 답을 쓰다 죽으며 남긴 반쪽 줄이 새 자식의 첫 답에 붙지 않게
+    proc.stdin?.on('error', () => { try { proc.kill(); } catch { /* 이미 끝남 */ } });   // 곧 exit 가 와서 위에서 정리한다
+    for (const s of [proc.stdout, proc.stderr]) { s?.setEncoding('utf8'); s?.on('error', () => { /* 끝난 자식 — exit 가 알린다 */ }); }
+    proc.stdout?.on('data', (d) => { if (!this.proc || this.proc === proc) this._onData(d); });
+    proc.stderr?.on('data', (d) => { this.stderr = (this.stderr + d).slice(-8000); });
     const init = await this._rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hwpx-cowork', version: '0' } });
     this._send({ jsonrpc: '2.0', method: 'notifications/initialized' });
     this.info = init.serverInfo; this.instructions = init.instructions || '';
@@ -101,14 +104,14 @@ export class GenofficeMcp {
     }
   }
 
-  _send(msg) { this.proc.stdin.write(JSON.stringify(msg) + '\n'); }
+  _send(msg) { this.proc?.stdin?.write(JSON.stringify(msg) + '\n'); }
 
   _rpc(method, params) {
     if (!this.proc) return Promise.reject(new Error('GenOffice MCP 가 꺼져 있습니다'));
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.waits.delete(id); reject(new Error(`GenOffice MCP 시간 초과: ${method}`)); }, this.timeoutMs);
-      this.waits.set(id, { resolve, reject, timer });
+      this.waits.set(id, { resolve, reject, timer, proc: this.proc });
       this._send({ jsonrpc: '2.0', id, method, params });
     });
   }

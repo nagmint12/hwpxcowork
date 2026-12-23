@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeFileAtomic } from './store.js';
+import { removeFile } from './fs-safe.js';
 import { ServiceError } from './service.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -66,7 +67,7 @@ export class DepartureSaves {
     writeFileAtomic(this.file(key, '.hwpx'), bytes);
     const record = { key, ...request, digest, time: Date.now(), state: 'queued' };
     try { this.write(record); }
-    catch (error) { fs.rmSync(this.file(key, '.hwpx'), { force: true }); throw error; }
+    catch (error) { removeFile(this.file(key, '.hwpx')); throw error; }
     this.start(record);
   }
 
@@ -120,8 +121,8 @@ export class DepartureSaves {
       } else if (record.state === 'failed') {
         this.recovery.set(record.key, record);
       } else if (record.state === 'saved' && Date.now() - record.time > day) {
-        fs.rmSync(this.file(record.key, '.json'), { force: true });
-        fs.rmSync(this.file(record.key, '.hwpx'), { force: true });
+        removeFile(this.file(record.key, '.json'));
+        removeFile(this.file(record.key, '.hwpx'));
       } else this.start(record);
     }
   }

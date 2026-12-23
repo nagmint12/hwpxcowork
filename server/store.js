@@ -171,6 +171,7 @@ export class Store {
     this._cacheSweep.unref?.();
     this._peek = new Map(); // id -> { file, mtimeMs, size, ino, meta } — 읽기 전용 meta 사본(peekMeta), 최근 쓴 것이 뒤
     this._peekBytes = 0;
+    this._unreadable = new Map(); // id -> 까닭 — 목록을 만들 때 meta.json 을 읽지 못한 문서(_skipUnreadable 이 한 번만 알리게)
     this._sweepTmp();
   }
 
@@ -210,9 +211,38 @@ export class Store {
   list() {
     const out = [];
     for (const id of fs.readdirSync(this.dir)) {
-      const m = this.readMeta(id); if (m) out.push(m);
+      try { const m = this.readMeta(id); if (m) out.push(m); this._unreadable.delete(id); } catch (e) { this._skipUnreadable(id, e); }
     }
     return out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-23 모든 문서를 훑는 길(list·peekList)은 meta.json 하나를 못 읽어도 던지지 않고 그 문서만 뺀다 — 예전에는 깨진 파일 하나(전원 끊김·디스크 오류로 0바이트 등)에
+   * 문서함 목록이 모두에게 500 이 되고, 서버를 켤 때(server/index.js listen 뒤)는 켜지자마자 꺼지기를 되풀이했다. 그 문서를 직접 부르는 길(readMeta·peekMeta)은 예전처럼 던진다.
+   * 목록은 자주 만들므로 까닭이 바뀔 때 한 번만 적고, 해석 오류의 글에는 문서 정보 조각이 섞이므로 종류만 적는다
+   */
+  _skipUnreadable(id, e) {
+    const why = e.code || e.name;
+    if (this._unreadable.get(id) === why) return;
+    this._unreadable.set(id, why);
+    console.error(`[저장소] 문서 ${id} 의 meta.json 을 읽지 못해 목록에서 뺐습니다(${why}) — 문서 파일(current.hwpx·versions)은 그대로 있습니다`);
+  }
+
+  /**
+   * [hwpx-cowork] 2026-12-23 목록에서 빠진 문서(_skipUnreadable) 가운데 이 바이트를 지금 파일이나 기록으로 가진 문서, 또는 ids 에 든 문서의 id(없으면 null).
+   * PC 파일로 새 문서를 만들기 전에 본다(server/local-folders.js refuseTwin) — '못 읽음'을 '없음'으로 알고 같은 파일의 문서를 하나 더 만들지 않게
+   */
+  unreadableTwin(bytes, ids = []) {
+    for (const id of this._unreadable.keys()) {
+      if (!this.has(id)) continue;   // 그사이 지운 문서
+      if (ids.includes(id)) return id;
+      const dir = this._docDir(id); let records = [];
+      try { records = fs.readdirSync(path.join(dir, 'versions')).map((n) => path.join('versions', n)); } catch { /* 기록 없음 */ }
+      for (const f of ['current.hwpx', ...records]) {
+        try { const p = path.join(dir, f); if (fs.statSync(p).size === bytes.length && fs.readFileSync(p).equals(bytes)) return id; } catch { /* 없는 파일 */ }
+      }
+    }
+    return null;
   }
 
   /** 그 id 의 문서가 저장소에 있는가(meta 를 읽지 않고 파일만 본다) */
@@ -273,8 +303,10 @@ export class Store {
     for (const id of fs.readdirSync(this.dir)) {
       if (!ID_RE.test(id)) continue;
       // 이 폴더에서 읽은 이름이라 자리를 다시 찾지 않는다(문서마다 파일 정보 한 번만 본다)
-      const m = META_CACHE_ON ? this._peekFile(id, path.join(this.dir, id, 'meta.json')) : this.readMeta(id);
-      if (m) out.push(m);
+      try {
+        const m = META_CACHE_ON ? this._peekFile(id, path.join(this.dir, id, 'meta.json')) : this.readMeta(id);
+        if (m) out.push(m); this._unreadable.delete(id);
+      } catch (e) { this._skipUnreadable(id, e); }
     }
     return out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
   }

@@ -145,8 +145,8 @@ const buffers = (v, depth = 0) => {   // 받은 인자의 바이트를 Buffer �
   return v;
 };
 
-setImmediate(() => { try { service.warmStartup(); } catch { /* 넘김 */ } });
-post({ t: 'ready' });
+// '준비됨'은 모듈 평가가 끝난 뒤에 알린다(2026-12-24) — 메인은 이 소식 뒤에만 일을 건네고 끈다. 평가 도중의 terminate() 는 V8 이 프로세스를 통째로 죽인다(server/doc-workers.js lateStart)
+setImmediate(() => { post({ t: 'ready' }); try { service.warmStartup(); } catch { /* 넘김 */ } });
 async function job(m) {
   try {
     refreshFiles();

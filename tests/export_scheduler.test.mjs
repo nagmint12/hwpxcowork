@@ -126,3 +126,29 @@ test('a document switch during cooperative preparation cannot export the new doc
   finish.resolve();
   await assert.rejects(save, /문서가 바뀌었습니다/);
 }));
+
+test('쉬는 틈은 scheduler.yield 로 앞지르지 않는다 — 저장 준비 사이에 들어온 일이 먼저 돈다', async () => withWorker(async ({ exportHwpxOffThread }) => {
+  // 2026-12-24: scheduler.yield 의 이어짐은 휠·눌림·타이머보다 먼저 불려, 1,002쪽 문서에서 저장 준비가 끝날 때까지 입력이 밀렸다.
+  const previous = globalThis.scheduler;
+  let jumped = 0;
+  globalThis.scheduler = { yield: () => { jumped++; return Promise.resolve(); } };
+  try {
+    const order = [];
+    const exporter = {
+      async prepareAsyncExport(pause) {
+        const input = new MessageChannel();
+        input.port1.onmessage = () => { order.push('입력'); input.port1.close(); };
+        for (let step = 0; step < 6; step++) { if (step === 1) input.port2.postMessage(0); await pause(); order.push(step); }
+      },
+      exportHwpxUncompressed: () => new Uint8Array([1]),
+      exportHwpx: () => assert.fail('normal export is not used when Worker succeeds'),
+    };
+    const captured = nextSnapshot();
+    const run = exportHwpxOffThread(exporter);
+    await captured;
+    FakeWorker.latest.finish();
+    await run;
+    assert.equal(jumped, 0);
+    assert.ok(order.indexOf('입력') < order.indexOf(3), `차례: ${order}`);
+  } finally { if (previous === undefined) delete globalThis.scheduler; else globalThis.scheduler = previous; }
+}));

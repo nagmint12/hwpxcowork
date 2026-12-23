@@ -88,7 +88,7 @@ function studioWoff2Fonts(cfg, family, names) {
         fs.mkdirSync(cacheDir, { recursive: true });
         const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
         fs.writeFileSync(tmp, renameFamily(woff2ToSfnt(bytes), family));
-        try { fs.renameSync(tmp, file); } catch { fs.rmSync(tmp, { force: true }); if (!fs.existsSync(file)) throw new Error('rename'); }
+        try { fs.renameSync(tmp, file); } catch { try { fs.unlinkSync(tmp); } catch { /* 없음 */ } if (!fs.existsSync(file)) throw new Error('rename'); }
       }
       out.push(file);
     } catch { /* 편집기 묶음이 없거나 풀지 못하면 그 글꼴만 건너뛴다 */ }

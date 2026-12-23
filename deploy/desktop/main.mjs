@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMai
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DesktopHost } from './host.mjs';
 import { desktopPermission } from './permissions.mjs';
@@ -12,7 +13,7 @@ import { savedMode, saveMode, modeFromArgs, relaunchArgs, personalTransport, sav
 import { RUNNER_AIS } from './runners.mjs';
 import { officeFileArguments, openOfficeFile, OPENABLE_EXTENSIONS, isOpenable } from './office-files.mjs';
 import { runPendingReset, requestReset } from './reset-profile.mjs';
-import { applyPendingPatch, downloadPatch, effectiveVersion } from './patch-update.mjs';
+import { applyPendingPatch, checkInstaller, downloadInstaller, downloadPatch, effectiveVersion } from './patch-update.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const product = 'HWPX Cowork';
 const installedProduct = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).distribution !== 'portable';
@@ -65,7 +66,7 @@ let resetReport = null;
 const patchRepo = process.env.HWPX_COWORK_PATCH_REPO || githubRepository;
 const patchesOn = app.isPackaged && installedProduct && (verificationAt < 0 || Boolean(process.env.HWPX_COWORK_PATCH_REPO));
 const payloadDir = path.join(process.resourcesPath, 'payload', 'app');
-let patchReport = null; let patchBusy = false; let patchNote = null;
+let patchReport = null; let patchBusy = false; let patchNote = null; let installerStop = null; let installerPercent = -1;
 let editor; let runnerWin; let host; let quitting = false; let quittingNow = false; let mode = 'personal'; let shareBusy = false;
 let serverTray;
 let switchOnQuit = null;
@@ -707,12 +708,13 @@ function schedulePatchCheck() {
   setTimeout(() => void checkForPatch({ quiet: true }), 30000).unref?.();
 }
 async function checkForPatch({ quiet }) {
-  if (patchBusy || quitting) return;
-  patchBusy = true;
   const ask = async box => {
     const options = { title: product, noLink: true, ...box };
     return (await (editor && !editor.isDestroyed() ? dialog.showMessageBox(editor, options) : dialog.showMessageBox(options))).response;
   };
+  if (!quiet && installerPercent >= 0 && !quitting) { await ask({ type: 'info', message: `설치 파일을 받는 중입니다(${installerPercent}%).`, detail: '다 받으면 설치할지 묻습니다. 그동안 계속 작업할 수 있습니다.', buttons: ['확인'] }); return; }
+  if (patchBusy || quitting) return;
+  patchBusy = true;
   const releases = `${githubRepository}/releases/latest`;
   // 조용한 확인(켠 뒤 30초)은 메시지 창을 띄우지 않고 Windows 알림만 — 창이 키보드를 가져가 편집하던 사람의 Tab·화살표·Enter 가
   // 단추로 들어가 앱이 저절로 다시 시작한 일이 있었다(2026-12-02 실제 앱 시험). 창은 알림을 누르거나 [업데이트 확인…]으로 직접 연다
@@ -734,6 +736,11 @@ async function checkForPatch({ quiet }) {
         detail: `${r.notes ? r.notes + '\n\n' : ''}바뀐 파일만 받았습니다. 앱을 다시 시작하면 적용됩니다(지금 하지 않으면 다음에 켤 때 적용합니다).`, buttons: ['나중에', '지금 다시 시작'] },
         restart => { if (restart === 1 && !quitting) { switchOnQuit = () => {}; setImmediate(() => app.quit()); } },
         `${r.version} 업데이트를 받았습니다. 다음에 켤 때 적용됩니다 — 눌러서 지금 다시 시작할 수 있습니다.`);
+    } else if (r.action === 'full' && r.installer) {
+      await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `새 버전 ${r.version}이 있습니다.`,
+        detail: `${r.notes ? r.notes + '\n\n' : ''}설치 파일(${Math.round(r.installer.bytes / 1048576)}MB)로 업데이트합니다. 앱이 파일을 받아 확인한 뒤 설치할지 다시 묻습니다. 받는 동안 계속 작업할 수 있고, 문서와 설정은 그대로 남습니다.`, buttons: ['나중에', '받아서 설치'] },
+        go => { if (go === 1 && !quitting) void installUpdate(r, ask); },
+        `새 버전 ${r.version}이 있습니다. 눌러서 받아 설치할 수 있습니다.`);
     } else if (r.action === 'full') {
       await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `새 버전 ${r.version}은 설치 파일로 업데이트해야 합니다.`,
         detail: `${r.notes ? r.notes + '\n\n' : ''}앱 본체가 바뀐 버전이라 바뀐 파일만으로는 업데이트할 수 없습니다. 내려받기 페이지에서 설치 파일을 받아 실행하세요. 문서와 설정은 그대로 남습니다.`, buttons: ['닫기', '내려받기 페이지 열기'] },
@@ -748,6 +755,43 @@ async function checkForPatch({ quiet }) {
   } catch (error) {
     if (!quiet && !quitting) await ask({ type: 'warning', message: '업데이트를 확인하지 못했습니다.', detail: error.message, buttons: ['닫기'] });
   } finally { patchBusy = false; }
+}
+// [hwpx-cowork] 2026-12-24 설치 파일이 필요한 판: 앱이 받아 서명된 목록의 해시와 견주고, 사용자가 [지금 설치]를 누르면 문서 저장·서버 종료 뒤 설치 창을 연다
+async function installUpdate(r, ask) {
+  if (installerStop || quitting) return;
+  installerStop = new AbortController(); installerPercent = 0;
+  const bar = value => { if (editor && !editor.isDestroyed()) editor.setProgressBar(value); };
+  try {
+    bar(0);
+    const file = await downloadInstaller({ repo: patchRepo, installer: r.installer, profile, fetchImpl: (url, init) => net.fetch(url, init), signal: installerStop.signal,
+      onProgress: part => { const percent = Math.floor(part * 100); if (percent !== installerPercent) { installerPercent = percent; bar(part); } } });
+    installerPercent = -1; bar(-1);
+    if (quitting) return;
+    // 기본 단추는 [나중에] — 받는 동안 문서에 치던 Enter 가 이 창에 들어가도 앱이 저절로 닫히지 않게
+    const go = await ask({ type: 'info', defaultId: 0, cancelId: 0, message: `${r.version} 설치 파일을 받아 확인했습니다.`,
+      detail: '[지금 설치]를 누르면 문서를 저장하고 앱과 서버를 끈 뒤 설치 창을 엽니다. 설치가 끝나면 앱을 다시 열 수 있습니다.\n[나중에]를 누르면 [도움말 → 업데이트 확인…]에서 다시 받지 않고 설치할 수 있습니다.', buttons: ['나중에', '지금 설치'] });
+    if (go !== 1 || quitting) return;
+    switchOnQuit = () => openInstaller(file, r.installer);
+    setImmediate(() => app.quit());
+  } catch (error) {
+    if (!quitting) await ask({ type: 'warning', message: '설치 파일을 받지 못했습니다.', detail: `${error.message}\n\n[도움말 → 업데이트 확인…]에서 다시 시도하거나 내려받기 페이지에서 직접 받을 수 있습니다.`, buttons: ['닫기', '내려받기 페이지 열기'], defaultId: 0, cancelId: 0 })
+      .then(open => { if (open === 1) void shell.openExternal(`${githubRepository}/releases/latest`); });
+  } finally { installerStop = null; installerPercent = -1; bar(-1); }
+}
+// before-quit 이 서버를 끈 뒤 부른다. 돌려주는 값이 false 면 앱을 다시 띄우지 않는다(설치 프로그램이 이어서 한다)
+async function openInstaller(file, installer) {
+  try {
+    await checkInstaller(file, installer);
+    // 작업 폴더를 설치 파일 자리로 준다 — 앱의 작업 폴더(설치 폴더)를 물려받으면 설치 프로그램이 옛 폴더를 옮기지 못한다
+    await new Promise((resolve, reject) => {
+      const child = spawn(file, [], { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
+      child.once('error', reject); child.once('spawn', () => { child.unref(); resolve(); });
+    });
+    return false;
+  } catch (error) {
+    await dialog.showMessageBox({ type: 'warning', title: product, noLink: true, message: '설치 창을 열지 못했습니다.', detail: `${error.message}\n\n앱을 다시 엽니다. 설치 파일은 다음 폴더에 있습니다.\n${path.dirname(file)}`, buttons: ['확인'] });
+    return true;
+  }
 }
 async function showResetReport() {
   if (!resetReport || quitting) return;
@@ -796,12 +840,12 @@ app.on('before-quit', event => {
   event.preventDefault(); if (quitting) return;
   if (editor && !editor.isDestroyed()) { editor.close(); return; }
   quitting = true;
+  installerStop?.abort(new Error('앱을 끝내면서 받기를 멈췄습니다.'));
   serverTray?.update('stopping');
   void (async () => {
     try {
       await host?.stop();
-      if (switchOnQuit || (reopenForFiles && pendingFiles.length)) {
-        switchOnQuit?.();
+      if ((switchOnQuit || (reopenForFiles && pendingFiles.length)) && await switchOnQuit?.() !== false) {
         const next = relaunchArgs(args).filter(argument => !isOpenable(argument));   // 2026-12-02: 연 문서 인자(받는 모든 종류)는 다시 넘기지 않는다
         if (verificationAt >= 0) {
           const token = randomUUID();

@@ -159,8 +159,9 @@ impl Collector<'_> {
         let Some(memo) = self.memo.as_deref() else {
             return self.own_requests(para);
         };
-        // 요청은 문단 내용(글·글자 모양·줄)과 스타일에서 나온다. 구역 기본 탭 폭은 글자 스타일에 실릴 수 있어 함께 넣는다.
-        let key = paragraph_fingerprint(para, FingerprintScope::FlowFormat).map(|content| {
+        // 요청은 문단 내용(글·글자 모양·줄이 시작하는 자리)과 스타일에서 나온다. 구역 기본 탭 폭은 글자 스타일에 실릴 수 있어 함께 넣는다.
+        // 정렬·문단 스타일만 바뀐 문단은 같은 요청을 다시 쓴다(`FingerprintScope::MetricRequests`).
+        let key = paragraph_fingerprint(para, FingerprintScope::MetricRequests).map(|content| {
             crate::renderer::layout_memo::MemoKey {
                 kind: KIND_METRIC_REQUESTS,
                 content,
@@ -564,5 +565,28 @@ mod tests {
             after.hits - before.hits >= 20,
             "서식 적용 뒤에도 다른 문단의 요청은 기억에서 찾는다: {before:?} → {after:?}"
         );
+    }
+
+    /// [hwpx-cowork] 2026-12-23 문서 전체의 정렬은 글자 폭 요청을 바꾸지 않는다 — 모든 문단을 기억에서 찾고 답도 같다.
+    #[test]
+    fn aligning_every_paragraph_reuses_all_requests() {
+        let mut with = document(true);
+        let mut without = document(false);
+        let first = requests(&mut with);
+        let last = with.document.sections[0].paragraphs.len() - 1;
+        for core in [&mut with, &mut without] {
+            core.apply_body_range_format((0, 0, 0), (0, last, 0), r#"{"alignment":"center"}"#, 0, Some(true))
+                .unwrap();
+            core.finish_range_source();
+        }
+        let before = with.metric_request_memo.stats();
+        with.metric_request_memo.set_verify(true);
+        let second = requests(&mut with);
+        assert_eq!(second, requests(&mut without));
+        assert_eq!(second, first);
+        let after = with.metric_request_memo.stats();
+        assert_eq!(after.misses, before.misses, "{before:?} → {after:?}");
+        assert!(after.verify_checks - before.verify_checks >= 20, "{after:?}");
+        assert_eq!(after.verify_mismatches, 0, "{:?}", after.first_mismatch);
     }
 }

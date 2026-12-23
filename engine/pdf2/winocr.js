@@ -126,11 +126,11 @@ function hasAlpha(png) {
 }
 
 /** 이 모듈이 만든 임시 폴더 하나만 지운다(경로 꼴을 다시 확인한 뒤) */
-function removeDir(dir, base) {
+async function removeDir(dir, base) {
   try {
     if (typeof dir !== 'string' || !dir || !base) return;
     if (path.dirname(dir) !== path.resolve(base) || !path.basename(dir).startsWith('pdf2-ocr-')) { dbg('skip rm', dir); return; }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });   // rmSync 는 한글 사용자 폴더의 임시 자리에서 Node 24.11 을 죽인다(server/fs-safe.js)
   } catch (e) { dbg('rm failed', dir, e?.message); }
 }
 
@@ -222,6 +222,6 @@ export async function ocrImages(pngs, { lang = 'ko', timeoutMs = 20000 } = {}) {
     dbg('error:', e?.message);
     return null;
   } finally {
-    if (dir) removeDir(dir, base);
+    if (dir) await removeDir(dir, base);
   }
 }

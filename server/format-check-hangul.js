@@ -158,7 +158,7 @@ export async function hangulCompare(bytes, { serverPages = null, timeoutMs = 180
   try { return await job; } finally {
     running = null;
     // 한/글이 in.hwpx 를 아직 잡고 있으면(EBUSY) 지우기를 몇 번 다시 해 본다 — 지우지 못해도 결과·오류를 덮지 않는다
-    try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.error('[한/글 대조] 임시 폴더를 지우지 못했습니다:', e?.code || e?.message); }
+    try { await fs.promises.rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.error('[한/글 대조] 임시 폴더를 지우지 못했습니다:', e?.code || e?.message); }
   }
 }
 

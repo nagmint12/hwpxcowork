@@ -49,22 +49,11 @@ export class OfficeAppHost {
     const userHash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
     slot.ready = new Promise((resolve, reject) => {
       const env = { ...process.env, HWPX_GENOFFICE_HOST_DIR: path.join(this.dir, 'appdata', userHash) };
-      const child = fork(path.join(HOST_DIR, 'host-process.cjs'), [], { serialization: 'advanced', env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });
-      slot.child = child;
-      const t = setTimeout(() => reject(new Error('GenOffice 편집기 하위 프로세스가 뜨지 않습니다')), 30000);
-      child.on('message', (m) => {
-        if (m?.event === 'ready') { clearTimeout(t); resolve(slot); return; }
-        if (m?.event === 'send') { this._push(m.sid, m.ch, m.args); return; }
-        if (m?.event === 'download') { this._offerDownload(m.sid, m.file, m.name); return; }
-        if (m?.event === 'pick') { this._askPick(m); return; }
-        const w = m?.id != null && slot.pending.get(m.id);
-        if (!w) return;
-        slot.pending.delete(m.id);
-        if (m.ok) w.resolve(m.result); else w.reject(Object.assign(new Error(m.error?.message || 'GenOffice 오류'), { code: m.error?.code || null }));
-      });
-      child.on('exit', (code) => {
+      let t = null; let over = false;
+      // 하위 프로세스가 끝났거나 띄우지 못했다: 맡긴 일과 세션을 실패로 돌리고 자리를 비운다(다음 요청이 새로 띄운다). 한 번만 — 그 뒤 새로 연 세션을 닫지 않게
+      const gone = (err) => {
+        if (over) return; over = true;
         clearTimeout(t);
-        const err = new Error(`GenOffice 편집기 하위 프로세스가 끝났습니다(code ${code}) — 탭을 다시 여세요`);
         for (const w of slot.pending.values()) w.reject(err);
         slot.pending.clear();
         for (const [sid, s] of [...this.sessions.entries()]) {
@@ -76,7 +65,27 @@ export class OfficeAppHost {
         if (this.hosts.get(key) === slot) this.hosts.delete(key);
         slot.child = null; slot.ready = null;
         reject(err);
-      });
+      };
+      // [hwpx-cowork] 2026-12-23 하위 프로세스의 문제가 서버를 끄지 않게 한다: 'error' 를 듣는 곳이 없으면 띄우기 실패 하나로 서버 프로세스가 통째로 끝난다(소식 처리 중 던진 것도 같다)
+      const failed = (e) => new Error(`GenOffice 편집기 하위 프로세스를 띄우지 못했습니다(${e.code || e.message})`);
+      let child;
+      try { child = fork(path.join(HOST_DIR, 'host-process.cjs'), [], { serialization: 'advanced', env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true }); }
+      catch (e) { gone(failed(e)); return; }
+      child.on('error', (e) => { if (child.pid == null) gone(failed(e)); else console.error(`[office-host] 하위 프로세스 오류: ${e.code || e.message}`); });
+      child.on('exit', (code) => gone(new Error(`GenOffice 편집기 하위 프로세스가 끝났습니다(code ${code}) — 탭을 다시 여세요`)));
+      slot.child = child;
+      t = setTimeout(() => reject(new Error('GenOffice 편집기 하위 프로세스가 뜨지 않습니다')), 30000);
+      const onMessage = (m) => {
+        if (m?.event === 'ready') { clearTimeout(t); resolve(slot); return; }
+        if (m?.event === 'send') { this._push(m.sid, m.ch, m.args); return; }
+        if (m?.event === 'download') { this._offerDownload(m.sid, m.file, m.name); return; }
+        if (m?.event === 'pick') { this._askPick(m); return; }
+        const w = m?.id != null && slot.pending.get(m.id);
+        if (!w) return;
+        slot.pending.delete(m.id);
+        if (m.ok) w.resolve(m.result); else w.reject(Object.assign(new Error(m.error?.message || 'GenOffice 오류'), { code: m.error?.code || null }));
+      };
+      child.on('message', (m) => { try { onMessage(m); } catch (e) { console.error(`[office-host] 하위 프로세스 소식을 처리하지 못했습니다: ${e.message}`); } });
     });
     return slot.ready;
   }
@@ -88,7 +97,10 @@ export class OfficeAppHost {
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { slot.pending.delete(id); reject(new Error(`GenOffice 편집기 응답 시간 초과: ${op}`)); }, timeoutMs);
       slot.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
-      slot.child.send({ id, op, ...msg });
+      // [hwpx-cowork] 2026-12-23 콜백 없이 보내면, 하위 프로세스가 막 죽어 통로만 닫힌 틈(exit 가 오기 전)의 요청 하나가 'error' 이벤트가 되어 서버가 통째로 꺼진다(재현 6/6) — 그 요청만 실패로
+      const lost = (e) => { const w = slot.pending.get(id); slot.pending.delete(id); w?.reject(new Error(`GenOffice 편집기 하위 프로세스와 연결이 끊겼습니다(${e.code || e.message}) — 탭을 다시 여세요`)); };
+      if (!slot.child) { lost({ code: 'EXITED' }); return; }
+      try { slot.child.send({ id, op, ...msg }, (e) => { if (e) lost(e); }); } catch (e) { lost(e); }
     });
   }
 

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeFileAtomic } from './store.js';
+import { removeFile } from './fs-safe.js';
 import { ServiceError } from './service.js';
 import { builtinSkills, SkillError, cleanSkill, importSkillFile, exportSkillArchive, normCommand, SKILL_LIMITS, hasAgencyTag } from './chat-skills.js';   // [2026-12-20] hasAgencyTag = 태그 '서식묶음'·'기관 서식'(별칭 넷)
 import { agencySkillOn } from './agency-flag.js';
@@ -483,15 +484,15 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
     }
     const k = getSkill(sid, user);
     if (!canManage(k, user)) throw fail('FORBIDDEN', '만든 사람(공용은 관리자도)만 삭제할 수 있습니다', 403);
-    fs.rmSync(files.skill(k.id), { force: true });
-    fs.rmSync(files.archive(k.id), { force: true });
+    removeFile(files.skill(k.id));
+    removeFile(files.archive(k.id));
     skillsChanged();
     // [hwpx-cowork] 2026-12-14 평가 뒤 고침 — 앞 판 기록(history/<id>.v<판>.json·.skill — 가린 예시 사본이 든 묶음)도 함께 지운다. 남기면 지운 skill 의 예시 사본이 data 에 남았다
     const histDir = path.join(files.skills, 'history');
     let hist = [];
     // 기록 정리는 지우기를 막지 않는다(skill 은 위에서 이미 지웠다 — 읽기·지우기 오류는 건너뛴다)
     try { hist = fs.readdirSync(histDir); } catch { hist = []; }
-    for (const n of hist) if (n.startsWith(`${k.id}.v`) && /^\d+\.(?:json|skill)$/.test(n.slice(k.id.length + 2))) { try { fs.rmSync(path.join(histDir, n), { force: true }); } catch { /* 다음 것 */ } }
+    for (const n of hist) if (n.startsWith(`${k.id}.v`) && /^\d+\.(?:json|skill)$/.test(n.slice(k.id.length + 2))) { try { removeFile(path.join(histDir, n)); } catch { /* 다음 것 */ } }
     // [hwpx-cowork] 2026-12-19 L6 — 엔진 평가 기록(skills/eval/<id>.v<판>.json)·사용자 평가(<id>.review.json)도 지우고 도는 평가를 멈춘다(server/agency-eval-service.js forget).
     // 평가 서비스가 없는 서버(기관 서식 끔)에도 앞서 남은 기록이 있으면 지운다. 기록 정리는 지우기를 막지 않는다
     try { if (service.agencyEval?.forget) service.agencyEval.forget(k.id); else for (const n of fs.readdirSync(path.join(files.skills, 'eval'))) if (n.startsWith(`${k.id}.`)) fs.unlinkSync(path.join(files.skills, 'eval', n)); } catch { /* 없거나 지우지 못한 기록은 건너뛴다 */ }
@@ -1208,7 +1209,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
   }
   async function deleteThread(docId, tid, user) {
     if (String(tid) === MAIN) throw mainFixed();
-    const t = await withLock(`${docId}/${tid}`, () => { const t0 = threadFor(docId, tid, user, { own: true }); fs.rmSync(files.thread(docId, t0.id), { force: true }); return t0; });
+    const t = await withLock(`${docId}/${tid}`, () => { const t0 = threadFor(docId, tid, user, { own: true }); removeFile(files.thread(docId, t0.id)); return t0; });
     broadcast(docId, t, 'delete');
     try { service?.aiSessions?.forgetThread(user, docId, t.id); } catch (e) { console.error('[AI 세션] 대화 기억 지우기를 맡기지 못했습니다:', e.message); }   // 2026-12-23 실행기 PC 의 이어지는 대화도
     return { deleted: t.id };
@@ -1338,7 +1339,7 @@ export function createChat({ config, service, withLock = lockSet() }) {   // [hw
         cur.turns = cur.turns.filter((u) => u.id !== turn.id);
         for (const u of cur.turns) if (marked.includes(u.id)) delete u.superseded;   // 고쳐 다시 보내기가 거둔 차례를 되살린다(그 요청은 아직 멈추지 않았다)
         if (cur.main) cur.hidden = cur.hidden.filter((rid) => !marked.includes(`r:${rid}`));
-        if (created && !cur.turns.length) fs.rmSync(files.thread(docId, t.id), { force: true }); else saveThread(cur);
+        if (created && !cur.turns.length) removeFile(files.thread(docId, t.id)); else saveThread(cur);
       });
       broadcast(docId, t, created ? 'delete' : 'turn');
       throw e;

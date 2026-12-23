@@ -19,6 +19,7 @@ import { Section } from '../engine/section.js';
 import { elements, removeElements } from '../engine/page-layout.js';
 import { ServiceError } from './service.js';
 import { writeFileAtomic } from './store.js';
+import { removeFile } from './fs-safe.js';
 import { agencySkillOn } from './agency-flag.js';
 import { openSkillArchive } from './skill-archive.js';
 
@@ -174,7 +175,7 @@ export function createNewDocStyles({ dataDir, service }) {
     return shown(m);
   }
 
-  function clear(who) { const f = files(who); for (const p of [f.meta, f.bytes]) fs.rmSync(p, { force: true }); }
+  function clear(who) { const f = files(who); for (const p of [f.meta, f.bytes]) removeFile(p); }
 
   return { view, bytesFor, bundleBytes, setFromDoc, clear, dir };
 }

@@ -821,8 +821,8 @@ export class CoworkController {
   /** 선택(없으면 캐럿) 첫 줄 사각형 — iframe client 좌표 */
   private rectOf(s: CurPoint, e: CurPoint, collapsed: boolean): Rect | null {
     if (!collapsed && sameContainer(s, e)) {
-      const rs = this.geo.rangeRects(s, e);
-      if (rs.length) return roundRect(this.geo.toClient(rs[0]));
+      const first = this.geo.firstRangeRect(s, e);
+      if (first) return roundRect(this.geo.toClient(first));
     }
     const c = this.geo.caretRect(s, cpLen(this.align.curText(s)));
     return c ? roundRect(this.geo.toClient({ pageIndex: c.pageIndex, x: c.x, y: c.y, width: 1, height: c.height })) : null;

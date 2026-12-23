@@ -415,6 +415,10 @@ pub(crate) enum FingerprintScope {
     /// 줄 메트릭의 저장 좌표 판정은 원본 줄(합성 표시 없음)에만 걸리므로 합성 좌표는 결과에 쓰이지 않는다.
     /// 앞 문단이 한 줄 늘어 뒤 문단의 합성 좌표가 모두 밀려도(`recalculate_section_vpos`) 같은 결과를 찾는다.
     FlowFormat,
+    /// [hwpx-cowork] 2026-12-23 화면 글자 폭 요청(`canvas_metric_requests`). 요청은 글·글자 모양과 줄이 시작하는 글자 자리
+    /// (`compose_paragraph_for_metric_requests` 가 읽는 것)에서만 나오므로 문단 모양·스타일 번호와 줄의 좌표·높이·표시는 넣지
+    /// 않는다 — 1,002쪽 문서 전체에 가운데 정렬을 주면 9,500 문단이 모두 새 문단이 되어 화면이 1.1~1.6초 멈췄다.
+    MetricRequests,
 }
 
 /// 문단 내용 지문(칸 문단 줄 구성용). 기억하지 않는 문단(개체·누름틀·번호 머리·탭·특수 표지)은 `None`.
@@ -491,7 +495,8 @@ pub(crate) fn paragraph_fingerprint(
     {
         return None;
     }
-    let flow = matches!(scope, FingerprintScope::FlowExact | FingerprintScope::FlowFormat);
+    let metrics = scope == FingerprintScope::MetricRequests;
+    let flow = metrics || matches!(scope, FingerprintScope::FlowExact | FingerprintScope::FlowFormat);
     if flow {
         // 번호를 아직 정하지 않은 문단은 배치가 자기 계수기로 번호를 만든다(문단 밖 상태).
         if matches!(numbering_marker, NumberingMarker::Unresolved) {
@@ -526,7 +531,7 @@ pub(crate) fn paragraph_fingerprint(
     };
     if flow {
         // 흐름 지문은 칸 지문과 섞이지 않게 하고, 칸 지문이 거절하던 값들을 내용으로 넣는다.
-        fp.put(&(1_u8, relative_vpos));
+        fp.put(&(if metrics { 2_u8 } else { 1_u8 }, relative_vpos));
         fp.put(&range_tags.len());
         for tag in range_tags {
             let crate::model::paragraph::RangeTag { start, end, tag } = tag;
@@ -576,9 +581,11 @@ pub(crate) fn paragraph_fingerprint(
     }
     fp.put(char_count);
     fp.put(control_mask);
-    fp.put(para_shape_id);
-    fp.put(hwpx_missing_para_shape);
-    fp.put(style_id);
+    if !metrics {
+        fp.put(para_shape_id);
+        fp.put(hwpx_missing_para_shape);
+        fp.put(style_id);
+    }
     fp.put(&std::mem::discriminant(column_type));
     fp.put(raw_break_type);
     fp.put(page_break_synthesized);
@@ -614,6 +621,10 @@ pub(crate) fn paragraph_fingerprint(
             segment_width,
             tag,
         } = seg;
+        if metrics {
+            fp.put(text_start);
+            continue;
+        }
         fp.put(&(
             *text_start,
             // 합성 줄만 가진 문단(`FlowFormat`)은 첫 줄 기준 상대 좌표, 그 밖은 저장 좌표 그대로.
@@ -637,7 +648,9 @@ pub(crate) fn paragraph_fingerprint(
     fp.put(layout_float_band);
     fp.put(hwpx_axis_shift);
     fp.put(layout_only_fill_lines);
-    fp.put(source_line_seg_vertical_pos);
+    if !metrics {
+        fp.put(source_line_seg_vertical_pos);
+    }
     fp.put(layout_rebased_body_axis);
     fp.put(layout_source_text_partition);
     fp.put(char_count_msb);
@@ -650,10 +663,14 @@ pub(crate) fn paragraph_fingerprint(
         fp.put(raw_header_extra);
     }
     fp.put(has_para_text);
-    fp.put(stored_text_partition_dirty);
-    fp.put(cell_format_vpos_dirty);
-    fp.put(cell_vpos_reset);
-    fp.put(stored_flow_shifted);
+    if !metrics {
+        fp.put(stored_text_partition_dirty); // 칸 재조판·개체 줄 판정만 읽는다
+    }
+    if !metrics {
+        fp.put(cell_format_vpos_dirty);
+        fp.put(cell_vpos_reset);
+        fp.put(stored_flow_shifted);
+    }
     Some(fp.digest())
 }
 

@@ -18,7 +18,7 @@ import { HwpxDoc } from '../engine/doc.js';
 import { ServiceError } from './service.js';
 import { writeFileAtomic } from './store.js';
 import { folderLabel } from './library.js';
-import { removeFile } from './fs-safe.js';
+import { removeFile, removeTree, copyTree } from './fs-safe.js';
 import { officeKindOf } from '../integrations/genoffice/office-store.mjs';
 import { hwpToHwpxIsolated } from './attach-parse.js';
 
@@ -266,7 +266,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     try { renameOver(abs, to); } catch (e) {
       if (BUSY.has(e.code)) throw busy('PC 폴더를 지우지 못했습니다(안의 파일이 열려 있습니다)');
       if (e.code !== 'EXDEV') throw e;
-      fs.cpSync(abs, to, { recursive: true, errorOnExist: true }); fs.rmSync(abs, { recursive: true });   // 다른 디스크로 — 사본을 다 만든 뒤에만 원래 폴더를 지운다
+      copyTree(abs, to); removeTree(abs);   // 다른 디스크로 — 사본을 다 만든 뒤에만 원래 폴더를 지운다
     }
     return 'folder';
   }
@@ -309,19 +309,23 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
 
   // 지난 훑기 기록(2026-12-03): 연결마다 { path, truncated, dirs, files } — 앱을 켤 때 이것으로 목록을 바로 만든다(실제 훑기는 곧이어 뒤에서)
   const cacheFile = path.join(config.dataDir, 'local-scan-cache.json');
-  let cacheText = null;
+  let cacheText = null; let cacheJob = Promise.resolve();
   function readCache() {
     try {
       const j = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
       return j && j.version === 1 && j.links && typeof j.links === 'object' ? j : null;
     } catch { return null; }
   }
-  async function writeCache(walks) {
+  /** 차례로 쓴다(2026-12-24) — 훑기 둘이 잇달아 끝나면 같은 임시 파일에 겹쳐 써 이름 바꾸기가 실패했고, 그 뒷정리의 rmSync 가 한글 폴더에서 서버를 껐다. 그사이 더 새 기록이 왔으면 앞 것은 쓰지 않는다 */
+  function writeCache(walks) {
     const text = JSON.stringify({ version: 1, at: nowIso(), links: Object.fromEntries([...walks].map(([id, w]) => [id, w])) });
     if (text === cacheText) return;
     cacheText = text;
-    const tmp = `${cacheFile}.${process.pid}.tmp`;
-    try { await fs.promises.writeFile(tmp, text); await fs.promises.rename(tmp, cacheFile); } catch (e) { log(`[PC 폴더] 훑기 기록을 쓰지 못했습니다: ${e.message}`); try { fs.rmSync(tmp, { force: true }); } catch { /* 없음 */ } }
+    cacheJob = cacheJob.then(async () => {
+      if (text !== cacheText) return;
+      const tmp = `${cacheFile}.${process.pid}.tmp`;
+      try { await fs.promises.writeFile(tmp, text); await fs.promises.rename(tmp, cacheFile); } catch (e) { log(`[PC 폴더] 훑기 기록을 쓰지 못했습니다: ${e.message}`); try { removeFile(tmp); } catch { /* 다음에 덮어쓴다 */ } }
+    });
   }
 
   /** cache = 지난 실행의 훑기 기록(첫 훑기만) — 있으면 그 연결은 디스크를 훑지 않고, 파일이 제자리에 없는 문서 잇기·PC 파일 맞춤 예약은 실제 훑기에 맡긴다 */
@@ -458,7 +462,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     }
     for (const id of [...watch.keys()]) if (!next.present.has(id)) watch.delete(id);
     index = next;
-    if (!next.fromCache) void writeCache(walks);
+    if (!next.fromCache) writeCache(walks);
     else setImmediate(() => { void refresh(); });   // 기록으로 만든 목록 → 곧바로 뒤에서 실제로 훑는다
     return index;
   }
@@ -785,7 +789,15 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     if (!ensuring.has(id)) ensuring.set(id, register(id, link, p.f.rel).finally(() => ensuring.delete(id)));
     return ensuring.get(id);
   }
-  async function register(id, link, rel) {
+  /**
+   * [hwpx-cowork] 2026-12-23 이 PC 파일의 문서가 이미 있는데 문서 정보(meta.json)를 못 읽어 목록에서 빠진 것이면(server/store.js) 새 문서를 만들지 않고 알린다 —
+   * 만들면 이력·메모가 든 원래 문서가 숨고, 정보를 되살려도 같은 파일에 문서가 둘이 된다. tried = 이 자리의 id 로 이미 있는 문서들
+   */
+  function refuseTwin(name, bytes, tried = []) {
+    const twin = store.unreadableTwin(bytes, tried);
+    if (twin) throw fail('LOCAL_BROKEN', `이 파일의 문서를 열 수 없습니다: ${name} — 문서 정보(meta.json)가 깨졌거나 잠겨 있습니다(문서 ${twin}). PC 파일과 저장된 문서는 그대로 있습니다`, 409);
+  }
+  async function register(id, link, rel, tried = []) {
     const abs = absOf(link, rel);
     let bytes; let st;
     try { bytes = fs.readFileSync(abs); st = fs.statSync(abs); } catch (e) { throw fail('LOCAL_READ', `PC 파일을 읽지 못했습니다: ${baseOf(rel)} (${e.code || e.message})`, e.code === 'ENOENT' ? 404 : 409); }
@@ -793,6 +805,7 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     try { doc = await HwpxDoc.load(bytes); } catch (e) { throw fail('BAD_FILE', `HWPX 를 읽지 못했습니다: ${baseOf(rel)} — ${e.message}`); }
     if (!doc.sections.length) throw fail('BAD_FILE', `구역(section)이 없는 파일입니다: ${baseOf(rel)}`);
     if (store.has(id)) return store.readMeta(id);
+    refuseTwin(baseOf(rel), bytes, tried);
     const dir = relDir(rel);
     const meta = store.create({
       id, fileName: baseOf(rel), title: stem(baseOf(rel)), bytes, by: link.owner, settings: service._normSettings(null), note: 'PC 파일',
@@ -894,9 +907,9 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
       return openedView(id);
     }
     if (kind === 'hwpx' && HWPX_RE.test(real)) {
-      const rel = relOfFile(abs);
-      let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, rel, salt); if (!store.has(id)) break; }
-      await register(id, { ...linkOf(FILES), owner: user.name }, rel);
+      const rel = relOfFile(abs); const tried = [];
+      let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, rel, salt); if (!store.has(id)) break; tried.push(id); }
+      await register(id, { ...linkOf(FILES), owner: user.name }, rel, tried);
       return openedView(id);
     }
     // 4) HWP(또는 이름만 .hwpx 인 HWP): HWPX 로 바꿔 열고, 처음 고칠 때 옆에 새 파일로 쓴다
@@ -909,7 +922,9 @@ export function createLocalFolders({ config, service, instanceId = '', log = (m)
     try { doc = await HwpxDoc.load(bytes); } catch (e) { throw fail('BAD_FILE', `문서를 읽지 못했습니다: ${path.basename(abs)} — ${e.message}`); }
     if (!doc.sections.length) throw fail('BAD_FILE', `구역(section)이 없는 파일입니다: ${path.basename(abs)}`);
     const rel = `${from.slice(0, from.lastIndexOf('/') + 1)}${stem(path.basename(abs)).replace(HWP_RE, '')}.hwpx`;
-    let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, `${from}\n${fromHash}`, salt); if (!store.has(id)) break; }
+    const tried = [];
+    let id; for (let salt = 0; ; salt++) { id = docIdOf(FILES, `${from}\n${fromHash}`, salt); if (!store.has(id)) break; tried.push(id); }
+    refuseTwin(path.basename(abs), bytes, tried);
     const meta = store.create({
       id, fileName: baseOf(rel), title: stem(baseOf(rel)), bytes, by: user.name, settings: service._normSettings(null), note: 'PC 파일(HWP 에서 바꿈)',
       location: { space: 'private', spaceOwner: user.name },

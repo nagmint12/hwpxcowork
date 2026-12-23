@@ -678,11 +678,14 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
   }
   if (service.telemetry?.enabled) { let h = ''; try { h = new URL(cfg.telemetry.endpoint).host; } catch { /* 주소 */ } console.log(`  텔레메트리: OTLP/HTTP → ${h}${cfg.telemetry.content ? ' (글 포함)' : ''}`); }
   console.log(`  서버 AI: ${ai.enabled ? (ai.mock ? '모의 AI' : '켜짐 (' + ai.agentName + ' · ' + cfg.ai.model + ')') : '꺼짐 — ' + ai.reason}`);
-  const documents = store.peekList();
-  console.log(`  사용자 ${cfg.users.length}명, 문서 ${documents.length}건, 데이터 ${cfg.dataDir}`);
-  for (const doc of documents) for (const request of doc.requests || []) {
-    if (request.finalReviewQueued) service.dispatchFinalReview(doc.id, request.rid);
-  }
+  // [hwpx-cowork] 2026-12-23 이 자리(요청 처리기 밖)에서 던지면 프로세스가 끝나고, 감독이 다시 띄워도 같은 자리에서 또 끝난다 — 문서·연결 파일을 못 읽어도 서버는 켜져 있게 한다(아래 PC 폴더도)
+  try {
+    const documents = store.peekList();
+    console.log(`  사용자 ${cfg.users.length}명, 문서 ${documents.length}건, 데이터 ${cfg.dataDir}`);
+    for (const doc of documents) for (const request of doc.requests || []) {
+      if (request.finalReviewQueued) service.dispatchFinalReview(doc.id, request.rid);
+    }
+  } catch (e) { console.error('[저장소] 시작할 때 문서를 훑지 못했습니다:', e.message); }
   const st = studioInfo();
   if (st.mode === 'remote') console.log(`  편집기: ${cfg.studioUrl} (studio.mode=remote — cowork 플러그인 없음, 편집기 안 검토 기능은 꺼짐)`);
   else {
@@ -690,9 +693,11 @@ server.listen(pipeSession ? { path: pipeSession.socketPath } : { port: cfg.port,
     if (cfg.studioUrlSet && /^https?:/i.test(cfg.studioUrl)) console.log(`  config.studioUrl(${cfg.studioUrl}) 은 쓰지 않습니다 — studio.mode=local 이라 /studio/ 를 씁니다(remote 일 때만 씀)`);
   }
   if (service.local) {
-    const links = service.local.links();
-    console.log(`  PC 폴더 연결: 켜짐 — ${links.length ? links.map((l) => l.path).join(', ') : '연결한 폴더 없음(문서함의 [PC 폴더 연결])'}`);
-    service.local.scan().catch(() => {});   // 지난 실행에서 못 쓴 기록·그사이 밖에서 바뀐 파일을 맞춘다
+    try {
+      const links = service.local.links();
+      console.log(`  PC 폴더 연결: 켜짐 — ${links.length ? links.map((l) => l.path).join(', ') : '연결한 폴더 없음(문서함의 [PC 폴더 연결])'}`);
+      service.local.scan().catch(() => {});   // 지난 실행에서 못 쓴 기록·그사이 밖에서 바뀐 파일을 맞춘다
+    } catch (e) { console.error('[PC 폴더] 연결을 읽지 못했습니다:', e.message); }
   }
   if (cfg.configFile !== path.join(root, 'config.json')) console.log(`  설정 파일: ${cfg.configFile}`);
   if (exampleSeed?.seeded?.length) console.log(`  예시 문서: ${exampleSeed.seeded.map((x) => x.exampleId).join(', ')} 을(를) 개인 문서함에 넣었습니다`);

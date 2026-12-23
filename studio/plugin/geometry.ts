@@ -124,6 +124,26 @@ export class Geometry {
     return [];
   }
 
+  /**
+   * 범위의 첫 사각형 하나 — 선택 자리(첫 줄)를 알릴 때 쓴다. [2026-12-23] 종전에는 rangeRects 로 범위 전체를 구해 첫 것만 썼다:
+   * 1,002쪽 문서에서 모두 선택하면 사각형 2MB 를 만드느라 5~8초 멈추고, 선택이 살아 있는 동안 조판이 바뀔 때마다 되풀이됐다.
+   * 여러 문단에 걸친 본문은 다음 문단 첫 자리까지부터 조금씩 넓혀 첫 사각형이 나올 때 멈춘다. 끝을 '그 문단 끝'으로 잡으면 문단 끝
+   * 표시만큼 폭이 달라진다 — 문서 17개 1,164곳에서 rangeRects()[0] 과 모두 같음(tests/studio_first_range_rect.test.mjs).
+   */
+  firstRangeRect(a: CurPoint, b: CurPoint): SelectionRect | null {
+    const w = this.wasm();
+    if (w && !a.cell && !b.cell && (a.sec < b.sec || (a.sec === b.sec && a.para < b.para))) {
+      try {
+        const last = a.sec === b.sec ? b.para : w.getParagraphCount(a.sec) - 1;
+        for (let step = 1; a.para + step <= last; step = step * 4 + 1) {
+          const rects = w.getSelectionRects(a.sec, a.para, a.offset, a.para + step, 0);
+          if (rects.length) return rects[0];
+        }
+      } catch { /* 문단 밖 등 — 아래에서 전체로 */ }
+    }
+    return this.rangeRects(a, b)[0] ?? null;
+  }
+
   /** 글 오프셋으로 가리킬 수 없는 그림·표의 실제 조판 영역. 개체를 선택하거나 편집하지 않는다. */
   objectRects(cur: CurPara, kind: 'image' | 'table', index = 0): SelectionRect[] {
     const w = this.wasm(); if (!w || cur.cell || !Number.isSafeInteger(index) || index < 0) return [];
