@@ -134,7 +134,7 @@ const { packager } = await import(pathToFileURL(requireTools.resolve('@electron/
 // ── 2. 앱 코드(deploy/desktop)를 한 번 고정해 쓴다 — 두 CPU 가 같은 앱 코드(같은 ASAR 무결성 값)를 쓰게 ──
 const desktopSource = path.join(out, 'desktop-source');
 fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, errorOnExist: true, force: false });
-for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs']) {
+for (const need of ['start.mjs', 'main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs', 'file-swap.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
 }
 

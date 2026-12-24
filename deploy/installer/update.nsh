@@ -164,7 +164,7 @@
   cowork_x_extract:
     Nsis7z::ExtractWithDetails "${FILE}" "설치 2/3: 프로그램 파일 설치 중 %s · 백신 검사로 잠시 멈출 수 있음"
     IfFileExists "$OUTDIR\${APP_EXECUTABLE_FILENAME}" 0 cowork_x_missing
-    IfFileExists "$OUTDIR\resources\app.asar" 0 cowork_x_missing
+    IfFileExists "$OUTDIR\resources\app\main.mjs" 0 cowork_x_missing
     IfFileExists "$OUTDIR\resources\runtime\node.exe" 0 cowork_x_missing
     IfFileExists "$OUTDIR\resources\payload\app\server\index.js" 0 cowork_x_missing
     System::Call 'kernel32::GetTickCount()i.R8'
@@ -325,7 +325,7 @@ FunctionEnd
   ${endif}
   SetOutPath $TEMP
   ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\app\package.json"
     nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$INSTDIR"'
     Pop $R0
   ${EndIf}

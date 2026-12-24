@@ -14,6 +14,11 @@ function cleanup(tmp) {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+test('내용이 같으면 ZIP 도 바이트까지 같다 — 앱 업데이트마다 다시 받지 않게', async () => {
+  const first = await createWorkerPackage(root); await new Promise(resolve => setTimeout(resolve, 2100));   // ZIP 시각은 2초 단위
+  assert.ok(first.equals(await createWorkerPackage(root)));
+});
+
 test('개인 실행기 ZIP은 지정 코드와 최소 package/안내만 담고 설정·문서·토큰을 제외한다', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-worker-package-source-'));
   try {

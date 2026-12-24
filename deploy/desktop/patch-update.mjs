@@ -1,15 +1,17 @@
-// [hwpx-cowork] 2026-12-02 Windows 앱 패치 업데이트 — GitHub 릴리스에서 바뀐 파일만 받는다.
-// GitHub 최신 릴리스의 첨부 파일 두 개로 동작한다(서버 없음):
-//   hwpx-cowork-patch.json            서명된 목록 { schema: 1, body: "<JSON 글>", signature(Ed25519), signature_mldsa(ML-DSA-65) }
-//   hwpx-cowork-patch-<판>-from-<기준>.bin  바뀐 payload 파일 묶음(gzip)
-// 패치는 '전체 설치 판(기준) → 새 판'의 누적 차이다. 기준이 다르거나 Electron·런타임·앱 본체가 바뀐 판(full)은 설치 파일로 안내한다.
-// 2026-12-24: 설치 파일이 필요한 판도 목록의 installer(이름·크기·해시)를 보고 앱이 받아 확인한 뒤 사용자가 누르면 설치 창을 연다(downloadInstaller).
-// 적용은 다음 실행의 맨 앞(서버를 띄우기 전)에서 한다 — 바뀌는 payload 파일은 지우지 않고 <프로필>/updates/backup-… 으로 옮기고,
-// 하나라도 실패하면 옮긴 것을 되돌린다. 적용 기록은 payload 안(.hwpx-patch/applied.json)이라 전체 재설치 때 함께 사라진다(새 기준).
+// [hwpx-cowork] Windows 앱 업데이트 — GitHub 최신 릴리스에서 바뀐 파일만 받는다(2026-12-02 패치 → 2026-12-24 파일 단위로 고침).
+// GitHub 릴리스의 첨부 파일로 동작한다(서버 없음):
+//   hwpx-cowork-patch.json        서명된 목록 { schema: 1, body: "<JSON 글>", signature(Ed25519), signature_mldsa(ML-DSA-65) }
+//   hwpx-cowork-files-<판>.bin    그 판의 모든 앱 파일. 앞에 파일 목록, 뒤에 파일마다 따로 압축한 내용 — 필요한 구간만 받는다(HTTP Range)
+// 예전 패치는 '기준 설치 판 하나 → 새 판'의 차이라서 다른 판을 설치한 사람과 앱 본체(app.asar)가 바뀐 판은 늘 전체 설치였다.
+// 이제는 설치된 파일 목록(app-files.json)과 새 판의 목록을 견줘 내용이 다른 파일만 받는다 — 어느 판에서든 되고, 앱 본체·Node 도 함께 바뀐다.
+// 설치 파일이 필요한 때는 창 프로그램(Electron — 실행 파일과 그 라이브러리)이 바뀐 판뿐이다(목록의 shell 이 다름). 그때는 앱이 설치 파일을 받아 연다(downloadInstaller).
+// 받은 파일은 file-swap.mjs 가 다음 실행의 맨 앞에서 넣는다. 0.9.2 이하의 앱은 같은 목록의 full·installer 칸만 읽는다(설치 파일로 한 번 올라온다).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
+import { APP_LIST, MAX_FAILS, compareVersion, hashFile, inside, installedList, linkOrCopy, readState, safePath, storeDir, writeState } from './file-swap.mjs';
 
 export const PATCH_MANIFEST = 'hwpx-cowork-patch.json';
 export const PATCH_APP = 'hwpx-cowork-windows';
@@ -68,47 +70,10 @@ ALez216laHMKQzLhXK/UkJleR9S/hL1O6JIrtOACSm02hBpfyz/+AVe8jjdrj1Id
 he/4EYLn
 -----END PUBLIC KEY-----
 `;
-const MAGIC = 'HWPXPATCH1\n';
-const STATE_DIR = '.hwpx-patch';
+const unbrotli = promisify(zlib.brotliDecompress);
 
 export const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
-
-/** 판 비교: 0.7.10 > 0.7.9, 숫자 아닌 꼬리는 무시 */
-export function compareVersion(a, b) {
-  const pa = String(a).split(/[.-]/).map(n => Number.parseInt(n, 10) || 0);
-  const pb = String(b).split(/[.-]/).map(n => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
-  return 0;
-}
-
-/** payload 안의 상대 경로만 받는다(절대 경로·..·역슬래시·드라이브·적용 기록 폴더 거절) */
-export function safePatchPath(rel) {
-  if (typeof rel !== 'string' || !rel || rel.length > 400 || /[\\:\0]/.test(rel) || rel.startsWith('/')) return false;
-  const parts = rel.split('/');
-  return parts.every(p => p && p !== '.' && p !== '..') && parts[0] !== STATE_DIR;
-}
-function inside(root, rel) {
-  if (!safePatchPath(rel)) throw new Error(`패치 경로가 올바르지 않습니다: ${rel}`);
-  const full = path.resolve(root, ...rel.split('/'));
-  if (!full.startsWith(path.resolve(root) + path.sep)) throw new Error(`패치 경로가 payload 밖입니다: ${rel}`);
-  return full;
-}
-
-export function packPatch(entries) {
-  const files = entries.map(e => ({ path: e.path, bytes: e.data.length, sha256: sha256(e.data) }));
-  return zlib.gzipSync(Buffer.concat([Buffer.from(MAGIC + JSON.stringify({ files }) + '\n'), ...entries.map(e => e.data)]), { level: 9 });
-}
-export function unpackPatch(buffer) {
-  const raw = zlib.gunzipSync(buffer);
-  if (raw.subarray(0, MAGIC.length).toString() !== MAGIC) throw new Error('패치 파일 형식이 아닙니다.');
-  const end = raw.indexOf(10, MAGIC.length);
-  const { files } = JSON.parse(raw.subarray(MAGIC.length, end).toString());
-  let at = end + 1;
-  const out = files.map(f => { const data = raw.subarray(at, at + f.bytes); at += f.bytes; return { ...f, data }; });
-  if (at !== raw.length) throw new Error('패치 파일 길이가 맞지 않습니다.');
-  for (const f of out) if (sha256(f.data) !== f.sha256) throw new Error(`패치 안 파일이 손상되었습니다: ${f.path}`);
-  return out;
-}
+export { compareVersion };
 
 const keyType = (key, make) => { try { return make(key).asymmetricKeyType; } catch { return null; } };
 /** 같은 목록 글에 Ed25519 와 ML-DSA-65 로 두 번 서명한다(두 열쇠 모두 필요) */
@@ -131,68 +96,146 @@ export function verifyManifest(manifest, publicKeyPem = PATCH_PUBLIC_KEY, pqPubl
   return body;
 }
 
-/** 적용된 패치 판(없으면 null) */
-export function appliedPatch(payload) {
-  try { return JSON.parse(fs.readFileSync(path.join(payload, STATE_DIR, 'applied.json'), 'utf8')); } catch { return null; }
-}
-/** 지금 실제 판: 패치가 있으면 패치 판, 없으면 설치 판 */
-export function effectiveVersion(appVersion, payload) {
-  const applied = appliedPatch(payload);
-  return applied && applied.base === appVersion ? applied.version : appVersion;
-}
-
-/** 'none' = 최신, 'full' = 설치 파일 필요, 'patch' = 패치로 됨 */
-export function planPatch(body, { appVersion, current }) {
-  if (compareVersion(body.version, current || appVersion) <= 0) return 'none';
-  if (body.full || body.base !== appVersion) return 'full';
-  return 'patch';
-}
-
 const updatesDir = profile => path.join(profile, 'updates');
-const pendingFile = profile => path.join(updatesDir(profile), 'pending.json');
-const unique = (dir, name) => { let out = path.join(dir, name); for (let i = 2; fs.existsSync(out) || fs.existsSync(out + '.part'); i++) out = path.join(dir, name + '-' + i); return out; };
-const stamp = now => new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const hex = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+
+/** 목록에 실린 새 판의 파일 묶음(없거나 꼴이 다르면 null — 그때는 설치 파일로 안내한다) */
+export function filesInfo(body) {
+  const t = body?.tree, list = t?.list;
+  if (!list || typeof body.tag !== 'string' || !body.tag || !/^hwpx-cowork-files-[0-9A-Za-z._-]{1,60}\.bin$/.test(t.asset)) return null;
+  if (!hex(t.shell) || !hex(list.sha256) || !count(t.bytes) || !count(list.bytes) || !list.bytes || list.bytes > t.bytes) return null;
+  return { tag: body.tag, asset: t.asset, bytes: t.bytes, shell: t.shell, list: { bytes: list.bytes, sha256: list.sha256 } };
+}
+/** 새 판의 파일 목록 글 → 경로마다 { bytes, sha, at, packed } (at = 목록 뒤에서 센 자리, packed 가 bytes 와 같으면 압축하지 않은 것) */
+export function parseFileList(text, { version, shell, room }) {
+  const list = JSON.parse(text), files = new Map();
+  if (list.version !== version || list.shell !== shell || !Array.isArray(list.files)) throw new Error('업데이트 파일 목록이 이 판의 것이 아닙니다.');
+  for (const [rel, bytes, sha, at, packed] of list.files) {
+    if (!safePath(rel) || rel === APP_LIST || files.has(rel) || !hex(sha) || ![bytes, at, packed].every(count) || packed > bytes || at + packed > room) throw new Error(`업데이트 파일 목록이 올바르지 않습니다: ${rel}`);
+    files.set(rel, { bytes, sha, at, packed });
+  }
+  if (!files.has('app/package.json')) throw new Error('업데이트 파일 목록에 앱 본체가 없습니다.');
+  return files;
+}
+/** 설치된 파일의 목록 글(app-files.json) — 빌드(scripts/desktop-files.mjs)와 업데이트가 같은 꼴로 쓴다 */
+export const appListText = ({ version, shell, files }) => JSON.stringify({ version, shell, files: [...files].map(([rel, f]) => [rel, f.bytes, f.sha]) });
+
+/** 설치된 목록 → 새 목록에서 바꿀 것 { 경로: sha256 | null }. broken(경로, 크기) 이 true 면 목록은 같아도 다시 넣는다(백신이 격리한 파일 등) */
+export function changedFiles(installed, next, broken = () => false) {
+  const want = {};
+  for (const [rel, f] of next) if (installed.files.get(rel)?.sha !== f.sha || broken(rel, f.bytes)) want[rel] = f.sha;
+  for (const rel of installed.files.keys()) if (!next.has(rel)) want[rel] = null;
+  return want;
+}
+/** 받을 자리를 요청 몇 개로 묶는다: 사이가 가까우면(gap) 함께 받고, 한 요청은 max 까지(파일 하나가 더 크면 그 파일만) */
+export function planRanges(items, { gap = 256 * 1024, max = 8 * 1024 * 1024 } = {}) {
+  const out = [];
+  for (const item of [...items].sort((a, b) => a.at - b.at)) {
+    const last = out.at(-1), end = item.at + item.packed;
+    if (last && item.at - last.end <= gap && end - last.start <= max) { last.items.push(item); last.end = Math.max(last.end, end); } else out.push({ start: item.at, end, items: [item] });
+  }
+  return out;
+}
+
+/** 한동안 아무것도 오지 않으면 멈추는 신호(느린 연결을 위해 전체 시간은 재지 않는다) */
+function stallGuard(signal, stallMs, message) {
+  if (signal?.aborted) throw signal.reason;
+  const stop = new AbortController(); let timer;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(new Error(message)), stallMs); };
+  const cancel = () => stop.abort(signal.reason);
+  signal?.addEventListener('abort', cancel, { once: true }); alive();
+  return { signal: stop.signal, alive, done: () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }, reason: error => stop.signal.aborted && stop.signal.reason instanceof Error ? stop.signal.reason : error };
+}
+/** 묶음의 [start, end) 를 읽어 items 를 차례로 넘긴다. 구간 받기를 못 하는 프록시(응답 200)면 처음부터 읽으며 필요한 자리만 고른다 */
+async function readRange({ url, start, end, items, onItem, onBytes = () => {}, fetchImpl, signal, stallMs }) {
+  const guard = stallGuard(signal, stallMs, '업데이트를 받다가 연결이 멈췄습니다.');
+  try {
+    const response = await fetchImpl(url, { cache: 'no-store', redirect: 'follow', headers: { Range: `bytes=${start}-${end - 1}` }, signal: guard.signal });
+    const ranged = response.status === 206;
+    if ((!ranged && response.status !== 200) || !response.body) throw new Error(`업데이트 파일을 받지 못했습니다(GitHub 응답 ${response.status}).`);
+    if (ranged && !String(response.headers.get('content-range')).startsWith(`bytes ${start}-`)) throw new Error('받은 구간이 요청과 다릅니다.');
+    let at = ranged ? start : 0, next = 0, parts = [];
+    for await (const chunk of response.body) {
+      guard.alive(); onBytes(chunk.length);
+      for (; next < items.length; next++) {
+        const item = items[next], stop = item.at + item.packed;
+        if (at + chunk.length <= item.at) break;
+        parts.push(chunk.subarray(Math.max(0, item.at - at), Math.min(chunk.length, stop - at)));
+        if (at + chunk.length < stop) break;
+        await onItem(item, Buffer.concat(parts)); parts = [];
+      }
+      at += chunk.length;
+      if (next === items.length) break;   // 나머지는 받지 않는다(200 으로 통째로 오는 때)
+    }
+    if (next < items.length) throw new Error('업데이트를 받다가 연결이 끊겼습니다.');
+    return ranged;
+  } catch (error) { throw guard.reason(error); } finally { guard.done(); }
+}
+/** 내용을 store 에 넣는다 — 해시가 맞는 것만, 디스크에 내려쓴 뒤 제 이름으로 */
+async function putStore(store, sha, data) {
+  if (sha256(data) !== sha) throw new Error('받은 파일이 서명된 목록과 다릅니다.');
+  const temp = path.join(store, `${sha}.part`), handle = await fs.promises.open(temp, 'w');
+  try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
+  for (let i = 0; ; i++) {   // 백신이 방금 쓴 파일을 읽는 동안은 이름을 바꾸지 못한다
+    try { await fs.promises.rename(temp, path.join(store, sha)); return; } catch (error) { if (i >= 20 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error; }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+async function downloadFiles({ url, base, items, ranged, store, fetchImpl, signal, stallMs, onProgress, tries = 4, lanes = 4, waitMs = 1000 }) {
+  const left = new Map(items.filter(i => i.packed).map(i => [i.sha, { ...i, at: base + i.at }]));
+  for (const i of items) if (!i.packed) await putStore(store, i.sha, Buffer.alloc(0));
+  const total = planRanges(left.values()).reduce((n, r) => n + r.end - r.start, 0); let got = 0;
+  const onItem = async (item, data) => { await putStore(store, item.sha, item.packed === item.bytes ? data : await unbrotli(data, { maxOutputLength: Math.max(1, item.bytes) })); left.delete(item.sha); };
+  for (let attempt = 1; left.size; attempt++) {
+    const queue = ranged ? planRanges(left.values()) : planRanges(left.values(), { gap: Infinity, max: Infinity });
+    const lane = async () => { for (let r; (r = queue.shift());) await readRange({ url, ...r, onItem, onBytes: n => { got += n; if (ranged) onProgress(Math.min(1, got / total)); }, fetchImpl, signal, stallMs }); };
+    const failed = (await Promise.allSettled(Array.from({ length: Math.min(lanes, queue.length) }, lane))).find(r => r.status === 'rejected')?.reason;
+    if (!left.size) break;
+    if (signal?.aborted || attempt >= tries) throw failed || new Error('업데이트 파일을 모두 받지 못했습니다.');
+    await new Promise(resolve => setTimeout(resolve, waitMs * attempt));   // 끊긴 연결 — 이미 받은 파일은 빼고 다시
+  }
+}
 
 /**
- * GitHub 최신 릴리스에서 목록을 읽고, 패치면 받아 검사한 뒤 <프로필>/updates 에 준비해 둔다(적용은 다음 실행).
- * 돌려줌: { action: 'none'|'full'|'patch'|'unknown', version?, notes?, bytes? }
+ * GitHub 최신 릴리스를 보고, 파일 단위로 되는 판이면 바뀐 파일만 받아 준비해 둔다(넣기는 다음 실행 — file-swap.mjs startUpdates).
+ * 돌려줌: { action: 'none'|'files'|'full'|'unknown', version, notes, current, count?, bytes?, installer?, failed? }
+ *   files = 받아 둠(count 개, 실제로 받은 bytes), full = 설치 파일 필요(failed 면 이 PC 에서 파일 단위로 넣지 못한 판)
  */
-export async function downloadPatch({ repo, appVersion, payload, profile, fetchImpl = fetch, publicKey = PATCH_PUBLIC_KEY, pqPublicKey = PATCH_PUBLIC_KEY_MLDSA, now = new Date() }) {
-  const get = async (url, ms) => {
-    const response = await fetchImpl(url, { cache: 'no-store', redirect: 'follow', signal: AbortSignal.timeout(ms) });
-    if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`GitHub 응답 ${response.status}`);
-    return Buffer.from(await response.arrayBuffer());
-  };
-  const listed = await get(`${repo}/releases/latest/download/${PATCH_MANIFEST}`, 20000);
-  if (!listed) return { action: 'unknown' };
-  const body = verifyManifest(JSON.parse(listed.toString('utf8')), publicKey, pqPublicKey);
-  const current = effectiveVersion(appVersion, payload);
-  const action = planPatch(body, { appVersion, current });
-  const info = { action, version: body.version, notes: body.notes || '', current };
-  if (action === 'full') { const installer = installerInfo(body); if (installer) info.installer = installer; }
-  if (action === 'none') cleanInstallers(profile);   // 설치를 마친 판의 설치 파일(약 250MB)은 더 쓰지 않는다
-  if (action !== 'patch') return info;
-  // 이미 같은 판을 받아 둔 상태면 다시 받지 않는다
-  try { if (JSON.parse(fs.readFileSync(pendingFile(profile), 'utf8')).version === body.version) return { ...info, bytes: body.bytes, ready: true }; } catch { /* 없음 */ }
-  const asset = await get(`${repo}/releases/download/${encodeURIComponent(body.tag)}/${encodeURIComponent(body.asset)}`, 10 * 60000);
-  if (!asset) throw new Error('패치 파일을 찾지 못했습니다.');
-  if (asset.length !== body.bytes || sha256(asset) !== body.sha256) throw new Error('받은 패치 파일이 목록과 다릅니다.');
-  const files = unpackPatch(asset);
-  const want = new Map(body.files.map(f => [f.path, f.sha256]));
-  if (files.length !== want.size || files.some(f => want.get(f.path) !== f.sha256)) throw new Error('패치 파일 내용이 목록과 다릅니다.');
-  for (const rel of [...want.keys(), ...(body.removed || [])]) if (!safePatchPath(rel)) throw new Error(`패치 경로가 올바르지 않습니다: ${rel}`);
-  // 임시 폴더에 풀고 이름 바꾸기로 준비 완료(중간에 끊겨도 반쯤 준비된 패치는 쓰지 않는다)
-  fs.mkdirSync(updatesDir(profile), { recursive: true });
-  const staged = unique(updatesDir(profile), `staged-${body.version}-${stamp(now)}`);
-  const temp = `${staged}.part`;
-  fs.mkdirSync(temp, { recursive: true });
-  for (const f of files) { const to = inside(temp, f.path); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, f.data); }
-  fs.renameSync(temp, staged);
-  const pending = { version: body.version, base: body.base, tag: body.tag, staged, files: body.files, removed: body.removed || [], notes: body.notes || '', at: now.toISOString() };
-  fs.writeFileSync(`${pendingFile(profile)}.tmp`, JSON.stringify(pending, null, 1));
-  fs.renameSync(`${pendingFile(profile)}.tmp`, pendingFile(profile));
-  return { ...info, bytes: body.bytes, ready: true };
+export async function downloadUpdate({ repo, resources, profile, appVersion, fetchImpl = fetch, publicKey = PATCH_PUBLIC_KEY, pqPublicKey = PATCH_PUBLIC_KEY_MLDSA, signal, stallMs = 60000, waitMs, onProgress = () => {}, now = new Date() }) {
+  const response = await fetchImpl(`${repo}/releases/latest/download/${PATCH_MANIFEST}`, { cache: 'no-store', redirect: 'follow', signal: AbortSignal.timeout(20000) });
+  if (response.status === 404) return { action: 'unknown' };
+  if (!response.ok) throw new Error(`GitHub 응답 ${response.status}`);
+  const body = verifyManifest(await response.json(), publicKey, pqPublicKey), installed = installedList(resources);
+  const current = installed?.version || appVersion, info = { version: body.version, notes: body.notes || '', current };
+  if (compareVersion(body.version, current) <= 0) { cleanInstallers(profile); return { ...info, action: 'none' }; }   // 설치를 마친 판의 설치 파일(약 250MB)은 더 쓰지 않는다
+  const pack = filesInfo(body), before = readState(resources, 'failed'), failed = before?.version === body.version && before.count >= MAX_FAILS;
+  if (!pack || pack.shell !== installed?.shell || failed) { const installer = installerInfo(body); return { ...info, action: 'full', failed, ...(installer ? { installer } : {}) }; }
+  const pending = readState(resources, 'pending');
+  if (pending?.version === body.version) return { ...info, action: 'files', count: pending.count, bytes: pending.bytes };   // 이미 받아 둠
+
+  const store = storeDir(resources), url = `${repo}/releases/download/${encodeURIComponent(pack.tag)}/${encodeURIComponent(pack.asset)}`, net = { url, fetchImpl, signal, stallMs };
+  fs.mkdirSync(store, { recursive: true });
+  let listed;
+  const ranged = await readRange({ ...net, start: 0, end: pack.list.bytes, items: [{ at: 0, packed: pack.list.bytes }], onItem: async (_item, data) => { listed = await unbrotli(data, { maxOutputLength: 64 * 1024 * 1024 }); } });
+  if (sha256(listed) !== pack.list.sha256) throw new Error('업데이트 파일 목록이 서명과 다릅니다.');
+  const next = parseFileList(listed.toString('utf8'), { version: body.version, shell: pack.shell, room: pack.bytes - pack.list.bytes });
+
+  const size = new Map(await Promise.all([...next.keys()].map(async rel => [rel, await fs.promises.stat(inside(resources, rel)).then(s => s.isFile() ? s.size : -1, () => -1)])));
+  const want = changedFiles(installed, next, (rel, bytes) => size.get(rel) !== bytes);
+  // 내용이 이 PC 에 이미 있으면(폴더 이름만 바뀐 화면 파일, 지난번에 받다 만 것) 받지 않고 그대로 쓴다
+  const local = new Map([...installed.files].map(([rel, f]) => [f.sha, rel])), need = new Map();
+  for (const [rel, sha] of Object.entries(want)) {
+    if (sha === null || need.has(sha) || hashFile(path.join(store, sha)) === sha) continue;
+    const from = local.get(sha);
+    if (from && hashFile(inside(resources, from)) === sha) linkOrCopy(inside(resources, from), path.join(store, sha)); else need.set(sha, next.get(rel));
+  }
+  let bytes = 0; for (const f of need.values()) bytes += f.packed;
+  await downloadFiles({ ...net, base: pack.list.bytes, items: [...need.values()], ranged, store, onProgress, ...(waitMs === undefined ? {} : { waitMs }) });
+  const text = Buffer.from(appListText({ version: body.version, shell: pack.shell, files: next }));
+  await putStore(store, sha256(text), text); want[APP_LIST] = sha256(text);   // 파일 목록도 함께 바꿔 끼운다
+  writeState(resources, 'pending', { version: body.version, want, count: Object.keys(want).length - 1, bytes, at: now.toISOString() });
+  return { ...info, action: 'files', count: Object.keys(want).length - 1, bytes };
 }
 
 /** 목록에 실린 설치 파일(없거나 꼴이 다르면 null — 그때는 내려받기 페이지로 안내한다) */
@@ -225,19 +268,15 @@ export async function downloadInstaller({ repo, installer, profile, fetchImpl = 
   fs.mkdirSync(dir, { recursive: true });
   cleanInstallers(profile, installer.asset);
   if (fs.existsSync(file)) { try { await checkInstaller(file, installer); return file; } catch { fs.unlinkSync(file); } }
-  const stop = new AbortController(); let timer;
-  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(new Error('설치 파일을 받다가 연결이 멈췄습니다.')), stallMs); };
-  const cancel = () => stop.abort(signal.reason);
-  if (signal?.aborted) throw signal.reason; signal?.addEventListener('abort', cancel, { once: true });
+  const guard = stallGuard(signal, stallMs, '설치 파일을 받다가 연결이 멈췄습니다.');
   let out = null;
   try {
-    alive();
-    const response = await fetchImpl(`${repo}/releases/download/${encodeURIComponent(installer.tag)}/${encodeURIComponent(installer.asset)}`, { cache: 'no-store', redirect: 'follow', signal: stop.signal });
+    const response = await fetchImpl(`${repo}/releases/download/${encodeURIComponent(installer.tag)}/${encodeURIComponent(installer.asset)}`, { cache: 'no-store', redirect: 'follow', signal: guard.signal });
     if (!response.ok || !response.body) throw new Error(`설치 파일을 받지 못했습니다(GitHub 응답 ${response.status}).`);
     out = await fs.promises.open(part, 'w');
     let bytes = 0;
     for await (const chunk of response.body) {
-      alive(); bytes += chunk.length;
+      guard.alive(); bytes += chunk.length;
       if (bytes > installer.bytes) throw new Error('받은 설치 파일이 목록보다 큽니다.');
       await out.write(chunk); onProgress(bytes / installer.bytes);
     }
@@ -248,80 +287,6 @@ export async function downloadInstaller({ repo, installer, profile, fetchImpl = 
   } catch (error) {
     try { await out?.close(); } catch { /* 이미 닫힘 */ }
     try { fs.unlinkSync(part); } catch { /* 없음 */ }
-    throw stop.signal.aborted && stop.signal.reason instanceof Error ? stop.signal.reason : error;
-  } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
-}
-
-const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-/**
- * 받아 둔 패치를 적용한다 — 앱 시작 맨 앞(서버·실행기를 띄우기 전)에서만 부른다.
- * 돌려줌: null(받아 둔 패치 없음) | { ok: true, version, backup } | { ok: false, version, error, backup } | { skipped: true, reason }
- */
-export function applyPendingPatch({ profile, payload, appVersion, now = new Date(), retries = 20, retryMs = 250, rename = fs.renameSync, copy = fs.copyFileSync }) {
-  let pending;
-  try { pending = JSON.parse(fs.readFileSync(pendingFile(profile), 'utf8')); } catch { return null; }
-  const backup = unique(updatesDir(profile), `backup-${pending.version}-${stamp(now)}`);   // 같은 초에도 앞 보관 폴더를 덮지 않는다
-  fs.mkdirSync(backup, { recursive: true });
-  const park = (name) => { try { rename(pendingFile(profile), path.join(backup, name)); } catch { /* 다음 실행에서 다시 본다 */ } };
-  const current = effectiveVersion(appVersion, payload);
-  if (pending.base !== appVersion || compareVersion(pending.version, current) <= 0) {
-    park('pending-skipped.json');
-    return { skipped: true, reason: pending.base !== appVersion ? `설치 판(${appVersion})이 패치 기준(${pending.base})과 다릅니다.` : '이미 같은 판이거나 더 새 판입니다.' };
-  }
-  const retry = (fn) => {
-    for (let attempt = 0; ; attempt++) {
-      try { return fn(); } catch (error) {
-        if (attempt >= retries || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
-        sleep(retryMs);
-      }
-    }
-  };
-  const journal = [];
-  const mv = (from, to) => { fs.mkdirSync(path.dirname(to), { recursive: true }); retry(() => rename(from, to)); journal.push({ from, to }); };
-  const previous = appliedPatch(payload);
-  try {
-    // 1) 앞 패치를 거둬 기준 상태로(앞 패치 파일은 backup/undo 로, 기준 파일은 앞 보관 폴더에서 제자리로)
-    if (previous && previous.base === appVersion && previous.backup) {
-      for (const rel of [...previous.files.map(f => f.path), ...(previous.removed || [])]) {
-        const cur = inside(payload, rel);
-        if (fs.existsSync(cur)) mv(cur, inside(path.join(backup, 'undo'), rel));
-        const base = inside(path.join(previous.backup, 'base'), rel);
-        if (fs.existsSync(base)) mv(base, cur);
-      }
-    }
-    // 2) 새 패치: 기준 파일은 backup/base 로 옮기고 받은 파일을 넣는다, 지울 파일도 backup/base 로 옮기기만
-    for (const f of pending.files) {
-      const cur = inside(payload, f.path);
-      if (fs.existsSync(cur)) mv(cur, inside(path.join(backup, 'base'), f.path));
-      fs.mkdirSync(path.dirname(cur), { recursive: true });
-      retry(() => copy(inside(pending.staged, f.path), cur));
-      journal.push({ copied: cur, rel: f.path });
-    }
-    for (const rel of pending.removed) {
-      const cur = inside(payload, rel);
-      if (fs.existsSync(cur)) mv(cur, inside(path.join(backup, 'base'), rel));
-    }
-    for (const f of pending.files) if (sha256(fs.readFileSync(inside(payload, f.path))) !== f.sha256) throw new Error(`적용한 파일이 목록과 다릅니다: ${f.path}`);
-    const stateDir = path.join(payload, STATE_DIR);
-    fs.mkdirSync(stateDir, { recursive: true });
-    if (previous) fs.writeFileSync(path.join(backup, 'applied-previous.json'), JSON.stringify(previous, null, 1));
-    const applied = { version: pending.version, base: pending.base, tag: pending.tag, backup, files: pending.files, removed: pending.removed, at: now.toISOString() };
-    fs.writeFileSync(path.join(stateDir, 'applied.json.tmp'), JSON.stringify(applied, null, 1));
-    fs.renameSync(path.join(stateDir, 'applied.json.tmp'), path.join(stateDir, 'applied.json'));
-    park('pending.json');
-    try { rename(pending.staged, path.join(backup, 'staged')); } catch { /* 받은 파일은 남아도 된다 */ }
-    return { ok: true, version: pending.version, backup };
-  } catch (error) {
-    // 되돌리기: 넣은 파일은 backup/failed 로 옮기고(지우지 않음), 옮긴 것은 거꾸로 제자리로
-    const left = [];
-    for (const step of journal.reverse()) {
-      try {
-        if (step.copied) { const to = inside(path.join(backup, 'failed'), step.rel); fs.mkdirSync(path.dirname(to), { recursive: true }); retry(() => rename(step.copied, to)); }
-        else retry(() => rename(step.to, step.from));
-      } catch (undoError) { left.push(`${step.copied || step.from}: ${undoError.code || undoError.message}`); }
-    }
-    park('pending-failed.json');   // 같은 패치를 매번 다시 시도하지 않는다 — 다음 확인 때 다시 받는다
-    return { ok: false, version: pending.version, error: error.code ? `${error.code} ${error.path || ''}`.trim() : error.message, backup, notRestored: left };
-  }
+    throw guard.reason(error);
+  } finally { guard.done(); }
 }

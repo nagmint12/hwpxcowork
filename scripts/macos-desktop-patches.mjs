@@ -1,5 +1,5 @@
 // [hwpx-cowork 2026-12-19] Mac 판(macOS 12.1 이상) 앱 코드 고침 — Mac 빌드의 사본(desktop-source·payload)에만 넣는다.
-// 개발 deploy/desktop 은 바꾸지 않는다: 바꾸면 Windows 앱 본체(app.asar)가 달라져 GitHub 패치가 모두 전체 설치가 된다.
+// 개발 deploy/desktop 은 Windows 앱의 원본이라 바꾸지 않는다 — Mac 만의 차이는 여기 표에만 둔다.
 // 찾을 글이 정확히 한 번 없으면 멈춘다(원본이 바뀌었으면 이 고침을 다시 맞춘다).
 import fs from 'node:fs';
 import path from 'node:path';

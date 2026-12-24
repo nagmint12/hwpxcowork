@@ -44,11 +44,15 @@ jobs:
           $new = (Get-ChildItem "$env:RUNNER_TEMP/candidate/*.exe").FullName
           $homeDir = Join-Path $env:LOCALAPPDATA 'Programs/Hwpx Cowork'
           $app = Join-Path $homeDir 'Hwpx Cowork.exe'
-          $asar = Join-Path $homeDir 'resources/app.asar'
           $config = Join-Path $env:APPDATA 'Hwpx Cowork/personal/config.json'
           function Install([string]$file) {
             $p = Start-Process -FilePath $file -ArgumentList '/S' -PassThru -WindowStyle Hidden
             if (!$p.WaitForExit(150000) -or $p.ExitCode -ne 0) { throw "Setup failed: $($p.ExitCode)" }
+          }
+          # The app body: app.asar up to 0.9.2, the resources/app folder after that (package.json carries the version)
+          function Body {
+            $file = @('resources/app.asar', 'resources/app/package.json') | ForEach-Object { Join-Path $homeDir $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+            return (Get-FileHash $file).Hash
           }
           function Launch {
             Start-Process -FilePath $app -ArgumentList '--mode','personal','--disable-gpu' -PassThru -WindowStyle Normal
@@ -89,7 +93,7 @@ jobs:
           Install $old
           if ((Version) -ne (Get-Item $old).VersionInfo.ProductVersion) { throw 'Previous version was not installed' }
           $expectedVersion = (Get-Item $new).VersionInfo.ProductVersion
-          $oldAsar = (Get-FileHash $asar).Hash
+          $oldBody = Body
           $previous = Launch
           $first = Ready
           $savedConfig = (Get-FileHash $config).Hash
@@ -97,7 +101,7 @@ jobs:
           if (!$previous.WaitForExit(10000) -or $previous.ExitCode -ne 0) { throw 'Previous app failed to exit cleanly' }
           $online = try { (Server).nonce } catch { $null }
           if ($online) { throw 'Previous server still running after update' }
-          if ((Version) -ne $expectedVersion -or (Get-FileHash $asar).Hash -eq $oldAsar) { throw 'Installer replacement failed' }
+          if ((Version) -ne $expectedVersion -or (Body) -eq $oldBody) { throw 'Installer replacement failed' }
           if ((Get-FileHash $config).Hash -ne $savedConfig) { throw 'Existing configuration changed during installation' }
           $updated = Launch
           $next = Ready

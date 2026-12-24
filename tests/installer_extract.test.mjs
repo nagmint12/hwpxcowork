@@ -52,7 +52,7 @@ test('update.nsh: 바로 풀기 매크로와 단계 글', () => {
   assert.match(body, /Nsis7z::ExtractWithDetails "\$\{FILE\}" "[^"%]*%s[^"%]*"/);   // %s 하나만
   assert.match(body, /Goto DoneExtract7za/);                                         // 남은 복사를 건너뜀
   assert.match(body, /StrCmp \$R8 "uninstallerIcon\.ico"/);                         // 비어 있는지 볼 때 아이콘은 뺀다
-  for (const f of ['${APP_EXECUTABLE_FILENAME}', 'resources\\app.asar', 'resources\\runtime\\node.exe', 'resources\\payload\\app\\server\\index.js']) {
+  for (const f of ['${APP_EXECUTABLE_FILENAME}', 'resources\\app\\main.mjs', 'resources\\runtime\\node.exe', 'resources\\payload\\app\\server\\index.js']) {
     assert.ok(body.includes(`IfFileExists "$OUTDIR\\${f}"`), '풀고 나서 확인: ' + f);
   }
   assert.match(body, /Abort /);                                                      // 실패면 .onInstFailed 가 되돌린다

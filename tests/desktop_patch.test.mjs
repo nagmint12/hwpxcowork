@@ -1,57 +1,24 @@
-// Windows 앱 GitHub 패치 업데이트(2026-12-02): 만들기 → 서명 → 받기(가짜 GitHub) → 다음 실행 적용 → 다음 패치 · 실패하면 되돌림
+// Windows 앱 업데이트(2026-12-24 파일 단위): 만들기 → 서명 → 바뀐 파일만 받기(가짜 GitHub) → 다음 실행에서 넣기 · 실패·중단·시작 실패면 되돌리기
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { buildInstallerManifest, buildPatch } from '../scripts/make-desktop-patch.mjs';
-import { PATCH_MANIFEST, PATCH_PUBLIC_KEY, PATCH_PUBLIC_KEY_MLDSA, applyPendingPatch, checkInstaller, downloadInstaller, downloadPatch, effectiveVersion, installerInfo, planPatch, safePatchPath, signManifest, verifyManifest, unpackPatch } from '../deploy/desktop/patch-update.mjs';
+import { spawn } from 'node:child_process';
+import { APP_DIR, shellId } from '../scripts/desktop-files.mjs';
+import { PATCH_MANIFEST, PATCH_PUBLIC_KEY, PATCH_PUBLIC_KEY_MLDSA, checkInstaller, downloadInstaller, filesInfo, installerInfo, parseFileList, planRanges, sha256, signManifest, verifyManifest } from '../deploy/desktop/patch-update.mjs';
+import { APP_LIST, compareVersion, confirmStart, installedList, readState, rescue, safePath, startUpdates, storeDir, takeReport, unconfirmedUpdate, undoAtNextStart, writeState } from '../deploy/desktop/file-swap.mjs';
+import { BASE, KEYS, REPO, build, check, github, install, keys, noise, put, release, sent, tree, work } from './helpers/desktop-update.mjs';
 
-const pair = (type) => { const k = crypto.generateKeyPairSync(type); return [k.privateKey.export({ type: 'pkcs8', format: 'pem' }), k.publicKey.export({ type: 'spki', format: 'pem' })]; };
-// 시험 열쇠 두 벌: Ed25519 + ML-DSA-65(2026-12-07 두 겹 서명)
-const keys = () => { const [priv, pub] = pair('ed25519'); const [pqPriv, pqPub] = pair('ml-dsa-65'); return { priv, pub, pqPriv, pqPub }; };
-const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-const APP = path.join('app', 'Hwpx Cowork-win32-x64', 'resources');
-function build(root, version, files, { electron = '43.8.10', main = 'main-v1' } = {}) {
-  put(path.join(root, 'BUILD-INFO.json'), JSON.stringify({ version, electron, node: '24.22.2' }));
-  put(path.join(root, 'desktop-source', 'package.json'), JSON.stringify({ name: 'hwpx-cowork-desktop', version }));
-  put(path.join(root, 'desktop-source', 'main.mjs'), main);
-  put(path.join(root, APP, 'runtime', 'node.exe'), 'node-binary');
-  for (const [rel, text] of Object.entries(files)) put(path.join(root, APP, 'payload', 'app', ...rel.split('/')), text);
-  return root;
-}
-function tree(dir) {
-  const out = {};
-  (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out[path.relative(dir, p).split(path.sep).join('/')] = fs.readFileSync(p, 'utf8'); } })(dir);
-  return out;
-}
-const without = (t, dir) => Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith(dir)));
-// 가짜 GitHub: latest/download/<목록> 과 download/<태그>/<파일> 을 out 폴더에서
-function fakeGithub(repo, outDir) {
-  return async (url) => {
-    const name = decodeURIComponent(url.split('/').pop());
-    const ok = url === `${repo}/releases/latest/download/${PATCH_MANIFEST}` || url.startsWith(`${repo}/releases/download/`);
-    const file = path.join(outDir, name);
-    if (!ok || !fs.existsSync(file)) return new Response('Not Found', { status: 404 });
-    return new Response(fs.readFileSync(file), { status: 200 });
-  };
-}
-const BASE = { 'server/index.js': 'server-v1', 'scripts/ai-worker.mjs': 'worker-v1', 'web/app.js': 'web-v1', 'scripts/old.mjs': 'old' };
-
-test('경로 검사와 판 계획', () => {
-  for (const bad of ['', '/abs', '../x', 'a/../b', 'a\\b', 'C:/x', 'a//b', '.hwpx-patch/applied.json']) assert.equal(safePatchPath(bad), false, bad);
-  assert.equal(safePatchPath('scripts/ai-worker.mjs'), true);
-  assert.equal(planPatch({ version: '0.7.2', base: '0.7.1' }, { appVersion: '0.7.1' }), 'patch');
-  assert.equal(planPatch({ version: '0.7.2', base: '0.7.1' }, { appVersion: '0.7.1', current: '0.7.2' }), 'none');
-  assert.equal(planPatch({ version: '0.7.10', base: '0.7.1' }, { appVersion: '0.7.1', current: '0.7.9' }), 'patch');
-  assert.equal(planPatch({ version: '0.7.3', base: '0.7.2' }, { appVersion: '0.7.1' }), 'full');
-  assert.equal(planPatch({ version: '0.7.2', base: '0.7.1', full: true }, { appVersion: '0.7.1' }), 'full');
+test('판 비교와 바꿀 수 있는 자리: resources 의 app·payload·runtime 과 목록만', () => {
+  assert.ok(compareVersion('0.7.10', '0.7.9') > 0); assert.equal(compareVersion('0.9.3', '0.9.3'), 0); assert.ok(compareVersion('0.9.3', '0.10.0') < 0);
+  for (const bad of ['', '/abs', '../x', 'app/../../x', 'app\\main.mjs', 'C:/x', 'app//b', 'app', 'app.asar', 'elevate.exe', 'update/job.json', 'payload/./x', null]) assert.equal(safePath(bad), false, String(bad));
+  for (const ok of ['app/main.mjs', 'payload/app/server/index.js', 'runtime/node.exe', APP_LIST]) assert.equal(safePath(ok), true, ok);
   assert.match(PATCH_PUBLIC_KEY, /BEGIN PUBLIC KEY/);
 });
 
 test('서명: 고친 목록·다른 열쇠는 거절', () => {
-  const { priv, pub, pqPriv, pqPub } = keys();
+  const { priv, pub, pqPriv, pqPub } = KEYS;
   const m = signManifest({ app: 'hwpx-cowork-windows', version: '0.7.2' }, priv, pqPriv);
   assert.equal(m.schema, 1, '옛 앱이 읽도록 schema 는 1 그대로');
   assert.equal(verifyManifest(m, pub, pqPub).version, '0.7.2');
@@ -61,7 +28,7 @@ test('서명: 고친 목록·다른 열쇠는 거절', () => {
 });
 
 test('두 겹 서명(Ed25519 + ML-DSA-65): 둘 다 맞아야 받는다', () => {
-  const { priv, pub, pqPriv, pqPub } = keys();
+  const { priv, pub, pqPriv, pqPub } = KEYS;
   const m = signManifest({ app: 'hwpx-cowork-windows', version: '0.7.2' }, priv, pqPriv);
   // ML-DSA 서명이 없거나(옛 꼴) 다른 열쇠·다른 글의 것이면 Ed25519 가 맞아도 거절
   const { signature_mldsa: _, ...edOnly } = m;
@@ -76,208 +43,215 @@ test('두 겹 서명(Ed25519 + ML-DSA-65): 둘 다 맞아야 받는다', () => {
   assert.throws(() => signManifest({ app: 'x' }, priv, priv), /ML-DSA-65 비밀 열쇠/);
   assert.throws(() => signManifest({ app: 'x' }, pqPriv, pqPriv), /Ed25519 비밀 열쇠/);
   assert.throws(() => verifyManifest(m, pub, pub), /ML-DSA-65 가 아닙니다/);
+  assert.equal(crypto.createPublicKey(PATCH_PUBLIC_KEY_MLDSA).asymmetricKeyType, 'ml-dsa-65'); assert.equal(crypto.createPublicKey(PATCH_PUBLIC_KEY).asymmetricKeyType, 'ed25519');
 });
 
-test('옛 앱(0.7.9 이하의 Ed25519 하나 검증)도 새 목록을 그대로 읽는다', () => {
-  const { priv, pub, pqPriv } = keys();
-  // 2026-12-02~12-06 판 verifyManifest 의 검사 그대로(schema 1 + Ed25519 만, 모르는 칸은 무시)
-  const oldVerify = (manifest, publicKeyPem) => {
-    if (manifest?.schema !== 1 || typeof manifest.body !== 'string' || typeof manifest.signature !== 'string') throw new Error('업데이트 목록 형식이 아닙니다.');
-    if (!crypto.verify(null, Buffer.from(manifest.body), publicKeyPem, Buffer.from(manifest.signature, 'base64'))) throw new Error('업데이트 목록의 서명이 맞지 않습니다.');
-    return JSON.parse(manifest.body);
-  };
-  const m = JSON.parse(JSON.stringify(signManifest({ app: 'hwpx-cowork-windows', version: '0.8.0', full: true }, priv, pqPriv)));
-  assert.equal(oldVerify(m, pub).version, '0.8.0');
+test('어느 판에서든 바뀐 파일만 받아 새 판과 똑같아진다 — 서버·엔진·화면은 다시 시작 없이, 앱 본체가 바뀌면 다시 시작', async (t) => {
+  const dir = await work(t), profile = path.join(dir, 'profile');
+  const v3 = build(path.join(dir, 'b3'), '0.9.3');
+  const v4 = build(path.join(dir, 'b4'), '0.9.4', { 'payload/app/server/index.js': 'server-v2', 'payload/app/scripts/old.mjs': null, 'payload/app/scripts/new.mjs': 'new' });
+  // 0.9.5: 서버는 0.9.3 내용으로 되돌아가고, 앱 본체·Node 가 바뀌고, 화면 폴더 이름만 바뀐다
+  const v5 = build(path.join(dir, 'b5'), '0.9.5', { 'app/main.mjs': 'main-v2', 'runtime/node.exe': 'node-v2', 'payload/app/scripts/old.mjs': null, 'payload/app/scripts/new.mjs': 'new', 'payload/app/web/app-aaa/ui.js': null, 'payload/app/web/app-bbb/ui.js': BASE['payload/app/web/app-aaa/ui.js'] });
+  await release(v4, path.join(dir, 'r4'));
+  const made = await release(v5, path.join(dir, 'r5'), { previous: [v3, v4] });
+  assert.deepEqual(made.previous.map(p => p.from), ['0.9.3', '0.9.4']); assert.ok(made.previous.every(p => !p.installerNeeded && p.bytes < 2000), JSON.stringify(made.previous));
+
+  // 0.9.3 → 0.9.4 (payload 만)
+  const app = install(v3, path.join(dir, '설치 폴더')), before = tree(app), log = [];
+  const d4 = await check(app, profile, github(path.join(dir, 'r4'), { log }));
+  assert.equal(d4.action, 'files'); assert.equal(d4.current, '0.9.3'); assert.equal(d4.version, '0.9.4');
+  assert.ok(sent(log) < 3000, `엔진(700KB)·화면(40KB)은 받지 않는다: ${sent(log)}`);
+  assert.deepEqual(tree(app), before, '받기만으로는 앱 파일을 바꾸지 않는다');
+  assert.deepEqual((await check(app, profile, github(path.join(dir, 'r4'), { answer: ({ name }) => { if (name.endsWith('.bin')) throw new Error('다시 받으면 안 됨'); } }))).count, d4.count, '받아 둔 판은 다시 받지 않는다');
+  assert.deepEqual(startUpdates(app), { restart: false }, '앱 본체가 그대로면 다시 시작하지 않는다');
+  assert.deepEqual(tree(app), tree(path.join(v4, APP_DIR, 'resources'))); assert.equal(installedList(app).version, '0.9.4');
+  assert.deepEqual(takeReport(app), { ok: true, version: '0.9.4', from: '0.9.3', why: undefined, left: undefined }); assert.equal(takeReport(app), null, '한 번만 알린다');
+  confirmStart(app);
+  assert.equal((await check(app, profile, github(path.join(dir, 'r4')))).action, 'none');
+
+  // 0.9.4 → 0.9.5, 그리고 0.9.4 를 건너뛴 0.9.3 → 0.9.5: 둘 다 새 판과 같아진다
+  const skipped = install(v3, path.join(dir, 'skipped'));
+  for (const each of [app, skipped]) {
+    const seen = [], d5 = await check(each, profile, github(path.join(dir, 'r5'), { log: seen }));
+    assert.equal(d5.action, 'files'); assert.ok(sent(seen) < 3000, `이름만 바뀐 화면 파일(40KB)도 받지 않는다: ${sent(seen)}`);
+    assert.deepEqual(startUpdates(each), { restart: true }, '앱 본체가 바뀌면 다시 시작');
+    assert.deepEqual(tree(each), tree(path.join(v5, APP_DIR, 'resources')), '빈 폴더도 남지 않는다');
+    assert.deepEqual(startUpdates(each), { restart: false }); confirmStart(each);
+  }
 });
 
-test('앱에 든 두 번째 공개 열쇠는 ML-DSA-65', () => {
-  assert.equal(crypto.createPublicKey(PATCH_PUBLIC_KEY_MLDSA).asymmetricKeyType, 'ml-dsa-65');
-  assert.equal(crypto.createPublicKey(PATCH_PUBLIC_KEY).asymmetricKeyType, 'ed25519');
+test('확정하면 바로 앞 판의 파일만 남긴다', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), app = install(v1, path.join(dir, 'app')), profile = path.join(dir, 'p');
+  for (const [i, text] of ['server-v2', 'server-v3'].entries()) {
+    const v = build(path.join(dir, `n${i}`), `1.0.${i + 1}`, { 'payload/app/server/index.js': text }); await release(v, path.join(dir, `r${i}`));
+    await check(app, profile, github(path.join(dir, `r${i}`))); startUpdates(app);
+    assert.ok(fs.readdirSync(storeDir(app)).length > 3, '확정 전에는 새 것·앞 것이 모두 있다'); confirmStart(app);
+  }
+  const left = fs.readdirSync(storeDir(app)); assert.ok(left.includes(sha256('server-v2')), '바로 앞 판'); assert.ok(!left.includes(sha256('server-v1')) && !left.includes(sha256('server-v3')), left.join());
 });
 
-test('만들기 → 받기 → 적용 → 다음 패치(누적) → 바뀐 것만, 지운 파일 없음', async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-patch-'));
+test('0.9.2 이하의 앱은 같은 목록에서 설치 파일 안내를 본다(그 판의 코드 그대로)', async (t) => {
+  const dir = await work(t), v = build(path.join(dir, 'b'), '0.9.3', {}, { setup: 'setup-file' }); await release(v, path.join(dir, 'r'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'r', PATCH_MANIFEST), 'utf8'));
+  // 0.7.9 이하 verifyManifest(Ed25519 하나) · 0.9.2 planPatch
+  const oldVerify = (m) => { if (m?.schema !== 1 || typeof m.body !== 'string' || typeof m.signature !== 'string') throw new Error('형식'); if (!crypto.verify(null, Buffer.from(m.body), KEYS.pub, Buffer.from(m.signature, 'base64'))) throw new Error('서명'); return JSON.parse(m.body); };
+  const planPatch = (body, { appVersion, current }) => compareVersion(body.version, current || appVersion) <= 0 ? 'none' : body.full || body.base !== appVersion ? 'full' : 'patch';
+  const body = oldVerify(manifest);
+  for (const old of ['0.7.6', '0.9.0', '0.9.2']) assert.equal(planPatch(body, { appVersion: old }), 'full', old);
+  assert.equal(planPatch(body, { appVersion: '0.9.3' }), 'none'); assert.deepEqual([body.files, body.removed], [[], []]);
+  assert.equal(installerInfo(body).asset, 'HwpxCowork-Setup-0.9.3-20261230.exe');
+});
+
+test('Electron 부분이 바뀐 판만 설치 파일 — exe 의 판 번호(.rsrc)만 다르면 같은 것으로 본다', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), same = build(path.join(dir, 'b2'), '1.0.1', { 'app/main.mjs': 'main-v2' }), other = build(path.join(dir, 'b3'), '1.0.2', {}, { electron: 'electron-44', setup: 'setup-file' });
+  assert.notDeepEqual(fs.readFileSync(path.join(v1, APP_DIR, 'Hwpx Cowork.exe')), fs.readFileSync(path.join(same, APP_DIR, 'Hwpx Cowork.exe')), '판 번호 때문에 exe 바이트는 다르다');
+  assert.equal(shellId(path.join(v1, APP_DIR)), shellId(path.join(same, APP_DIR))); assert.notEqual(shellId(path.join(v1, APP_DIR)), shellId(path.join(other, APP_DIR)));
+  const made = await release(other, path.join(dir, 'r3'), { previous: [v1] }); assert.match(made.previous[0].installerNeeded, /Electron/);
+  const app = install(v1, path.join(dir, 'app')), log = [], r = await check(app, path.join(dir, 'p'), github(path.join(dir, 'r3'), { log }));
+  assert.equal(r.action, 'full'); assert.equal(r.installer.asset, 'HwpxCowork-Setup-1.0.2-20261230.exe'); assert.equal(sent(log), 0);
+  // 설치된 목록을 잃은 앱도 설치 파일로 간다
+  fs.unlinkSync(path.join(app, APP_LIST)); assert.equal((await check(app, path.join(dir, 'p'), github(path.join(dir, 'r3')))).action, 'full');
+});
+
+test('백신이 격리했거나 잘린 파일은 목록이 같아도 다시 넣는다', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), v2 = build(path.join(dir, 'b2'), '1.0.1', { 'payload/app/server/index.js': 'server-v2' }); await release(v2, path.join(dir, 'r'));
+  const app = install(v1, path.join(dir, 'app')); fs.unlinkSync(path.join(app, 'payload/app/vendor/engine.wasm')); fs.writeFileSync(path.join(app, 'runtime/node.exe'), 'node');
+  await check(app, path.join(dir, 'p'), github(path.join(dir, 'r'))); startUpdates(app);
+  assert.deepEqual(tree(app), tree(path.join(v2, APP_DIR, 'resources')));
+});
+
+test('구간 받기를 모르는 프록시(200)·끊긴 연결: 끝내 같은 결과이고, 이미 받은 파일은 다시 받지 않는다', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), changes = { 'payload/app/a.bin': noise('a', 300_000), 'payload/app/b.bin': noise('b', 300_000), 'payload/app/z/c.bin': noise('c', 300_000) }, v2 = build(path.join(dir, 'b2'), '1.0.1', changes); await release(v2, path.join(dir, 'r'));
+  const whole = install(v1, path.join(dir, 'whole')); assert.equal((await check(whole, path.join(dir, 'p'), github(path.join(dir, 'r'), { ranges: false }))).action, 'files');
+  startUpdates(whole); assert.deepEqual(tree(whole), tree(path.join(v2, APP_DIR, 'resources')));
+  // 첫 요청(목록) 뒤 구간마다 한 번씩 절반에서 끊는다
+  const app = install(v1, path.join(dir, 'app')), cut = new Set(), log = [], progress = [];
+  const answer = ({ name, data, want }) => { if (!name.endsWith('.bin') || !want || want[1] === '0' || cut.has(want[1])) return null; cut.add(want[1]); const part = data.subarray(Number(want[1]), Number(want[2]) + 1); log.push([name, part.length / 2]);
+    return new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(part.subarray(0, part.length >> 1))); c.error(new Error('끊김')); } }), { status: 206, headers: { 'content-range': `bytes ${want[1]}-${want[2]}/${data.length}` } }); };
+  assert.equal((await check(app, path.join(dir, 'p'), github(path.join(dir, 'r'), { answer, log }), { onProgress: p => progress.push(p) })).action, 'files');
+  assert.ok(cut.size >= 1); assert.ok(progress.every((p, i) => p >= (progress[i - 1] || 0) && p <= 1), '진행률은 줄지 않는다');
+  assert.ok(sent(log) < 900_000 * 1.6, `이미 받은 파일은 빼고 다시: ${sent(log)}`);
+  startUpdates(app); assert.deepEqual(tree(app), tree(path.join(v2, APP_DIR, 'resources')));
+});
+
+test('묶음이 바뀌었거나 목록 꼴이 틀리면 받지 않고 앱은 그대로', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), v2 = build(path.join(dir, 'b2'), '1.0.1', { 'payload/app/a.bin': noise('a', 50_000) }), made = await release(v2, path.join(dir, 'r'));
+  const app = install(v1, path.join(dir, 'app')), before = tree(app), file = path.join(dir, 'r', made.asset), good = fs.readFileSync(file);
+  const head = JSON.parse(JSON.parse(fs.readFileSync(path.join(dir, 'r', PATCH_MANIFEST), 'utf8')).body).tree.list.bytes;   // 목록 바로 뒤가 앱 본체와 새 파일 a.bin
+  for (const [at, why] of [[20, '목록'], [head + 5000, '내용']]) {
+    const bad = Buffer.from(good); bad[at] ^= 0xff; fs.writeFileSync(file, bad);
+    await assert.rejects(check(app, path.join(dir, 'p'), github(path.join(dir, 'r'))), undefined, why); assert.equal(readState(app, 'pending'), null);
+  }
+  assert.deepEqual(startUpdates(app), { restart: false }); assert.deepEqual(tree(app), before);
+  const hex = 'a'.repeat(64), ok = [['app/package.json', 5, hex, 0, 5]], parse = files => parseFileList(JSON.stringify({ version: '1', shell: hex, files }), { version: '1', shell: hex, room: 10 });
+  assert.equal(parse(ok).size, 1);
+  for (const bad of [[['../x', 1, hex, 0, 1]], [[APP_LIST, 1, hex, 0, 1]], [['app/x', 1, 'zz', 0, 1]], [['app/x', 1, hex, 0, 2]], [['app/x', 9, hex, 5, 9]], [ok[0]], [['app/x', -1, hex, 0, 0]]]) assert.throws(() => parse([...ok, ...bad]), /올바르지 않습니다/, JSON.stringify(bad));
+  assert.throws(() => parse([['app/x', 1, hex, 0, 1]]), /앱 본체가 없습니다/); assert.throws(() => parseFileList(JSON.stringify({ version: '2', shell: hex, files: ok }), { version: '1', shell: hex, room: 10 }), /이 판의 것이 아닙니다/);
+  assert.equal(filesInfo({ tag: 't', tree: { asset: '../x.bin', bytes: 1, shell: hex, list: { bytes: 1, sha256: hex } } }), null);
+  assert.deepEqual(planRanges([{ at: 900, packed: 10 }, { at: 0, packed: 10 }, { at: 20, packed: 5 }], { gap: 100, max: 1000 }).map(r => [r.start, r.end, r.items.length]), [[0, 25, 2], [900, 910, 1]]);
+});
+
+test('넣다가 잠긴 파일을 만나면 되돌리고, 두 번 실패한 판은 설치 파일로 안내한다', async (t) => {
+  const dir = await work(t), profile = path.join(dir, 'p'), v1 = build(path.join(dir, 'b1'), '1.0.0'), v2 = build(path.join(dir, 'b2'), '1.0.1', { 'payload/app/server/index.js': 'server-v2', 'payload/app/new.js': 'new', 'app/main.mjs': 'main-v2' }, { setup: 'setup-file' }); await release(v2, path.join(dir, 'r'));
+  const app = install(v1, path.join(dir, 'app')), before = tree(app);
+  for (const time of [1, 2]) {
+    const log = []; assert.equal((await check(app, profile, github(path.join(dir, 'r'), { log }))).action, 'files'); if (time === 2) assert.ok(sent(log) < 1000, '받은 파일은 남아 있어 목록만 다시 받는다');
+    let tries = 0; const rename = (from, to) => { if ([from, to].some(f => f.endsWith(`server${path.sep}index.js`)) && fs.readFileSync(path.join(app, 'payload/app/server/index.js'), 'utf8') === 'server-v1') { tries++; throw Object.assign(new Error('locked'), { code: 'EPERM', path: to }); } fs.renameSync(from, to); };
+    assert.deepEqual(startUpdates(app, { rename, retries: 2, retryMs: 1 }), { restart: false }); assert.ok(tries >= 3, '잠김은 다시 시도한다');
+    assert.deepEqual(tree(app), before, '실패하면 처음과 같다'); assert.equal(readState(app, 'job'), null);
+    const report = takeReport(app); assert.equal(report.ok, false); assert.equal(report.version, '1.0.1'); assert.equal(report.from, '1.0.0'); assert.match(report.why, /EPERM/);
+  }
+  const r = await check(app, profile, github(path.join(dir, 'r'))); assert.equal(r.action, 'full'); assert.equal(r.failed, true); assert.ok(r.installer);
+  // 그다음 판은 다시 파일 단위로
+  const v3 = build(path.join(dir, 'b3'), '1.0.2', { 'payload/app/server/index.js': 'server-v3' }); await release(v3, path.join(dir, 'r3')); assert.equal((await check(app, profile, github(path.join(dir, 'r3')))).action, 'files');
+});
+
+test('바꾸다가 전원이 꺼지면(일부만 바뀜) 다음 시작 때 되돌린다 — 본체를 불러오지 못하는 상태여도', async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0'), v2 = build(path.join(dir, 'b2'), '1.0.1', { 'app/main.mjs': 'main-v2', 'payload/app/server/index.js': 'server-v2', 'payload/app/scripts/old.mjs': null, 'payload/app/new.js': 'new' }); await release(v2, path.join(dir, 'r'));
+  for (const [name, recover] of [['start', app => startUpdates(app).restart], ['rescue', app => rescue(app)]]) {
+    const app = install(v1, path.join(dir, name)), before = tree(app); await check(app, path.join(dir, 'p'), github(path.join(dir, 'r')));
+    // 몇 파일 바꾼 뒤 프로세스가 사라진 것처럼: 다음 파일부터 되돌리기까지 모두 실패시키고, 그 프로세스는 없다
+    let n = 0; startUpdates(app, { rename: (from, to) => { if (++n > 2) throw new Error('전원 꺼짐'); fs.renameSync(from, to); }, retries: 0 });
+    assert.notDeepEqual(tree(app), before, '일부만 바뀐 상태'); const job = readState(app, 'job'); assert.ok(job); writeState(app, 'job', { ...job, pid: 999999 });
+    assert.equal(recover(app), true, '앱 본체를 되돌렸으니 다시 시작'); assert.deepEqual(tree(app), before); assert.equal(readState(app, 'job'), null); assert.equal(takeReport(app).ok, false);
+  }
+});
+
+test('새 판에서 앱이 두 번 열리지 않으면 세 번째 시작에서 앞 판으로, 본체를 불러오지 못하면 바로', async (t) => {
+  const dir = await work(t), profile = path.join(dir, 'p'), v1 = build(path.join(dir, 'b1'), '1.0.0'), v2 = build(path.join(dir, 'b2'), '1.0.1', { 'app/main.mjs': 'main-broken' }, { setup: 'setup-file' }); await release(v2, path.join(dir, 'r'));
+  const before = tree(path.join(v1, APP_DIR, 'resources')), next = tree(path.join(v2, APP_DIR, 'resources'));
+  const app = install(v1, path.join(dir, 'app')); await check(app, profile, github(path.join(dir, 'r')));
+  assert.equal(startUpdates(app).restart, true);
+  for (let i = 0; i < 2; i++) { assert.equal(startUpdates(app).restart, false); assert.deepEqual(tree(app), next); }   // 열리지 못한 시작 두 번(확정 없음)
+  assert.equal(startUpdates(app).restart, true); assert.deepEqual(tree(app), before); assert.match(takeReport(app).why, /열리지 않았습니다/);
+  assert.equal((await check(app, profile, github(path.join(dir, 'r')))).failed, true, '같은 판을 다시 넣지 않는다');
+  // 오류 창에서 [이전 버전으로 되돌리기]를 고르면 바로 다음 시작에서
+  const asked = install(v1, path.join(dir, 'asked')); await check(asked, profile, github(path.join(dir, 'r'))); startUpdates(asked); startUpdates(asked);
+  assert.equal(unconfirmedUpdate(asked).from, '1.0.0'); undoAtNextStart(asked); assert.equal(startUpdates(asked).restart, true); assert.deepEqual(tree(asked), before); assert.equal(unconfirmedUpdate(asked), null);
+  const quick = install(v1, path.join(dir, 'quick')); await check(quick, profile, github(path.join(dir, 'r'))); startUpdates(quick);
+  assert.equal(rescue(quick), true); assert.deepEqual(tree(quick), before); assert.equal(rescue(quick), false, '되돌릴 것이 없으면 거짓');
+  // 확정한 판은 그 뒤 몇 번을 못 열려도 되돌리지 않는다(업데이트 탓이 아니다)
+  const fine = install(v1, path.join(dir, 'fine')); await check(fine, profile, github(path.join(dir, 'r'))); startUpdates(fine); confirmStart(fine); assert.equal(unconfirmedUpdate(fine), null);
+  for (let i = 0; i < 5; i++) startUpdates(fine); assert.equal(rescue(fine), false); assert.deepEqual(tree(fine), next);
+});
+
+test('다른 프로그램이 띄워 둔 node.exe 도 바꾼다(MCP 로 연결한 AI 앱)', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = await work(t), v1 = build(path.join(dir, 'b1'), '1.0.0', { 'runtime/node.exe': fs.readFileSync(process.execPath) }), v2 = build(path.join(dir, 'b2'), '1.0.1'); await release(v2, path.join(dir, 'r'));
+  const app = install(v1, path.join(dir, 'app')), child = spawn(path.join(app, 'runtime/node.exe'), ['-e', 'console.log("on"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
   try {
-    const { priv, pub, pqPriv, pqPub } = keys();
-    const repo = 'https://github.com/example/repo';
-    const base = build(path.join(work, 'b071'), '0.7.1', BASE);
-    const t072 = build(path.join(work, 'b072'), '0.7.2', { ...BASE, 'scripts/ai-worker.mjs': 'worker-v2', 'scripts/new.mjs': 'new', 'scripts/old.mjs': undefined }
-      && Object.fromEntries(Object.entries({ ...BASE, 'scripts/ai-worker.mjs': 'worker-v2', 'scripts/new.mjs': 'new' }).filter(([k]) => k !== 'scripts/old.mjs')));
-    const r = buildPatch({ base, target: t072, tag: 'windows-app-0.7.2', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'out072'), notes: '실행기 고침' });
-    assert.equal(r.full, false); assert.equal(r.files, 2); assert.equal(r.removed, 1);
-    const asset = fs.readFileSync(path.join(work, 'out072', r.asset));
-    assert.deepEqual(unpackPatch(asset).map(f => f.path), ['scripts/ai-worker.mjs', 'scripts/new.mjs']);
-
-    // 설치된 앱(= 기준 빌드 payload 사본)과 프로필
-    const payload = path.join(work, 'installed', 'payload', 'app');
-    fs.cpSync(path.join(base, APP, 'payload', 'app'), payload, { recursive: true });
-    const profile = path.join(work, 'profile'); fs.mkdirSync(profile);
-    const before = tree(payload);
-
-    const d1 = await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'out072')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(d1.action, 'patch'); assert.equal(d1.version, '0.7.2'); assert.equal(d1.ready, true);
-    assert.deepEqual(tree(payload), before, '받기만으로는 payload 를 바꾸지 않는다');
-    const again = await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: async () => { throw new Error('asset 를 다시 받으면 안 됨'); }, publicKey: pub, pqPublicKey: pqPub }).catch(e => e);
-    assert.ok(again instanceof Error, '목록은 다시 읽는다(가짜 fetch 가 막음)');
-
-    const a1 = applyPendingPatch({ profile, payload, appVersion: '0.7.1', now: new Date(2026, 11, 3, 9, 0, 0) });
-    assert.equal(a1.ok, true, JSON.stringify(a1));
-    assert.deepEqual(without(tree(payload), '.hwpx-patch'), tree(path.join(t072, APP, 'payload', 'app')));
-    assert.equal(effectiveVersion('0.7.1', payload), '0.7.2');
-    const kept = tree(path.join(a1.backup, 'base'));
-    assert.deepEqual(kept, { 'scripts/ai-worker.mjs': 'worker-v1', 'scripts/old.mjs': 'old' }, '바뀐·지운 파일은 보관 폴더에');
-    assert.equal(applyPendingPatch({ profile, payload, appVersion: '0.7.1' }), null, '받아 둔 패치가 없으면 아무것도 안 함');
-    const none = await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'out072')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(none.action, 'none');
-
-    // 0.7.3: 같은 기준(0.7.1)에서 누적 — ai-worker 를 0.7.1 내용으로 되돌리고 web 을 바꿈. 0.7.2 위에 적용해도 0.7.3 과 같아야 한다
-    const files073 = Object.fromEntries(Object.entries({ ...BASE, 'web/app.js': 'web-v3', 'scripts/new.mjs': 'new3' }).filter(([k]) => k !== 'scripts/old.mjs'));
-    const t073 = build(path.join(work, 'b073'), '0.7.3', files073);
-    buildPatch({ base, target: t073, tag: 'windows-app-0.7.3', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'out073') });
-    const d2 = await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'out073')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(d2.action, 'patch');
-    const a2 = applyPendingPatch({ profile, payload, appVersion: '0.7.1', now: new Date(2026, 11, 4, 9, 0, 0) });
-    assert.equal(a2.ok, true, JSON.stringify(a2));
-    assert.deepEqual(without(tree(payload), '.hwpx-patch'), tree(path.join(t073, APP, 'payload', 'app')));
-    assert.equal(effectiveVersion('0.7.1', payload), '0.7.3');
-    assert.equal(tree(path.join(a2.backup, 'undo'))['scripts/ai-worker.mjs'], 'worker-v2', '앞 패치 파일도 지우지 않고 보관');
-    // 전체 재설치(새 기준)면 적용 기록이 없어져 설치 판을 따른다
-    assert.equal(effectiveVersion('0.7.4', payload), '0.7.4');
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+    await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); child.once('exit', reject); });
+    await check(app, path.join(dir, 'p'), github(path.join(dir, 'r'))); startUpdates(app, { retries: 2, retryMs: 20 });
+    assert.deepEqual(tree(app), tree(path.join(v2, APP_DIR, 'resources'))); assert.equal(child.exitCode, null, '켜 둔 프로그램은 그대로 돈다'); confirmStart(app);
+  } finally { const gone = new Promise(resolve => child.once('exit', resolve)); child.kill(); await gone; }
 });
 
-test('전체 설치 판 릴리스 목록: 같은 판은 최신, 패치 기능이 든 옛 판은 설치 파일 안내, 받을 파일 없음', async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-patch-'));
-  try {
-    const { priv, pub, pqPriv, pqPub } = keys();
-    const repo = 'https://github.com/example/repo';
-    const t = build(path.join(work, 'b072'), '0.7.2', BASE);
-    const r = buildInstallerManifest({ target: t, tag: 'windows-app-0.7.2', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'out') });
-    assert.equal(r.installer, true);
-    assert.deepEqual(fs.readdirSync(path.join(work, 'out')), [PATCH_MANIFEST], '목록만 — 패치 파일 없음');
-    const body = verifyManifest(JSON.parse(fs.readFileSync(path.join(work, 'out', PATCH_MANIFEST), 'utf8')), pub, pqPub);
-    assert.equal(body.version, '0.7.2'); assert.equal(body.full, true); assert.deepEqual(body.files, []);
-    const payload = path.join(t, APP, 'payload', 'app');
-    const same = await downloadPatch({ repo, appVersion: '0.7.2', payload, profile: path.join(work, 'p1'), fetchImpl: fakeGithub(repo, path.join(work, 'out')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(same.action, 'none');
-    const older = await downloadPatch({ repo, appVersion: '0.7.1', payload, profile: path.join(work, 'p2'), fetchImpl: fakeGithub(repo, path.join(work, 'out')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(older.action, 'full');
-    assert.ok(!fs.existsSync(path.join(work, 'p2', 'updates', 'pending.json')), '설치 파일 안내는 아무것도 받아 두지 않는다');
-    assert.throws(() => buildInstallerManifest({ target: t, tag: 'x', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'out') }), /이미 있는 폴더/);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+test('만들기: 빌드 뒤 고친 앱 폴더·바뀐 설치 파일·이미 있는 결과 폴더면 멈춘다', async (t) => {
+  const dir = await work(t), v = build(path.join(dir, 'b'), '1.0.0', {}, { setup: 'setup-file' });
+  await release(v, path.join(dir, 'r')); await assert.rejects(release(v, path.join(dir, 'r')), /이미 있는 폴더/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'r')).sort(), ['hwpx-cowork-files-1.0.0.bin', PATCH_MANIFEST]);
+  put(path.join(v, 'installer', 'HwpxCowork-Setup-1.0.0-20261230.exe'), 'other'); await assert.rejects(release(v, path.join(dir, 'r2')), /BUILD-INFO 와 다릅니다/);
+  put(path.join(v, APP_DIR, 'resources/payload/app/server/index.js'), '손으로 고침'); await assert.rejects(release(v, path.join(dir, 'r2')), /다시 빌드하세요/);
+  assert.equal(fs.existsSync(path.join(dir, 'r2')), false);
 });
 
-// 2026-12-24 앱이 설치 파일까지 받기: 서명된 목록의 이름·크기·해시로만 받고, 다르면 남기지 않는다
+// 앱이 설치 파일까지 받기: 서명된 목록의 이름·크기·해시로만 받고, 다르면 남기지 않는다
 const SETUP = 'HwpxCowork-Setup-0.9.3-20261230.exe';
-function withSetup(root, text) {   // 빌드 폴더에 설치 파일과 BUILD-INFO 의 installer 칸을 넣는다
-  put(path.join(root, 'installer', SETUP), text);
-  const file = path.join(root, 'BUILD-INFO.json'), info = JSON.parse(fs.readFileSync(file, 'utf8'));
-  put(file, JSON.stringify({ ...info, installer: { file: SETUP, bytes: Buffer.byteLength(text), sha256: crypto.createHash('sha256').update(text).digest('hex') } }));
-  return root;
-}
-test('설치 파일 받기: 목록에 실어 받고 해시를 확인, 다시 받지 않고, 다음 판에서 옛 설치 파일을 치운다', async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-setup-'));
-  try {
-    const { priv, pub, pqPriv, pqPub } = keys(), sign = { keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub }, repo = 'https://github.com/example/repo', text = 'setup-'.repeat(5000);
-    const t = withSetup(build(path.join(work, 'b'), '0.9.3', BASE), text), out = path.join(work, 'out'), profile = path.join(work, 'profile');
-    buildInstallerManifest({ target: t, tag: 'windows-app-0.9.3', ...sign, out });
-    fs.copyFileSync(path.join(t, 'installer', SETUP), path.join(out, SETUP));
-    const check = { repo, payload: path.join(t, APP, 'payload', 'app'), profile, fetchImpl: fakeGithub(repo, out), publicKey: pub, pqPublicKey: pqPub };
-    const r = await downloadPatch({ ...check, appVersion: '0.9.2' });
-    assert.equal(r.action, 'full'); assert.equal(r.installer.asset, SETUP); assert.equal(r.installer.tag, 'windows-app-0.9.3');
-    const dir = path.join(profile, 'updates', 'installer'); put(path.join(dir, 'HwpxCowork-Setup-0.9.2-20261224.exe'), 'old'); put(path.join(dir, '내 메모.txt'), 'keep');
-    const seen = [];
-    const file = await downloadInstaller({ repo, installer: r.installer, profile, fetchImpl: check.fetchImpl, onProgress: (p) => seen.push(p) });
-    assert.equal(fs.readFileSync(file, 'utf8'), text); assert.equal(seen.at(-1), 1);
-    assert.deepEqual(fs.readdirSync(dir).sort(), [SETUP, '내 메모.txt'].sort(), '옛 설치 파일만 치우고 다른 파일은 둔다');
-    assert.equal(await downloadInstaller({ repo, installer: r.installer, profile, fetchImpl: async () => { throw new Error('다시 받으면 안 됨'); } }), file);
-    // 받은 뒤 바뀐 파일은 실행 직전 확인에서 걸리고, 다시 받으면 제 파일로 돌아온다
-    fs.appendFileSync(file, 'x'); await assert.rejects(checkInstaller(file, r.installer), /목록과 다릅니다/);
-    await downloadInstaller({ repo, installer: r.installer, profile, fetchImpl: check.fetchImpl }); await checkInstaller(file, r.installer);
-    // 설치를 마친 판(최신)이면 설치 파일을 치운다
-    assert.equal((await downloadPatch({ ...check, appVersion: '0.9.3' })).action, 'none');
-    assert.deepEqual(fs.readdirSync(dir), ['내 메모.txt']);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+test('설치 파일 받기: 목록에 실어 받고 해시를 확인, 다시 받지 않고, 다음 판에서 옛 설치 파일을 치운다', async (t) => {
+  const dir = await work(t), text = 'setup-'.repeat(5000), v = build(path.join(dir, 'b'), '0.9.3', {}, { electron: 'electron-44', setup: text }), out = path.join(dir, 'out'), profile = path.join(dir, 'profile');
+  await release(v, out); fs.copyFileSync(path.join(v, 'installer', SETUP), path.join(out, SETUP));
+  const app = install(build(path.join(dir, 'old'), '0.9.2'), path.join(dir, 'app')), fetchImpl = github(out);
+  const r = await check(app, profile, fetchImpl);
+  assert.equal(r.action, 'full'); assert.equal(r.installer.asset, SETUP); assert.equal(r.installer.tag, 'windows-app-test');
+  const folder = path.join(profile, 'updates', 'installer'); put(path.join(folder, 'HwpxCowork-Setup-0.9.2-20261224.exe'), 'old'); put(path.join(folder, '내 메모.txt'), 'keep');
+  const seen = [];
+  const file = await downloadInstaller({ repo: REPO, installer: r.installer, profile, fetchImpl, onProgress: (p) => seen.push(p) });
+  assert.equal(fs.readFileSync(file, 'utf8'), text); assert.equal(seen.at(-1), 1);
+  assert.deepEqual(fs.readdirSync(folder).sort(), [SETUP, '내 메모.txt'].sort(), '옛 설치 파일만 치우고 다른 파일은 둔다');
+  assert.equal(await downloadInstaller({ repo: REPO, installer: r.installer, profile, fetchImpl: async () => { throw new Error('다시 받으면 안 됨'); } }), file);
+  // 받은 뒤 바뀐 파일은 실행 직전 확인에서 걸리고, 다시 받으면 제 파일로 돌아온다
+  fs.appendFileSync(file, 'x'); await assert.rejects(checkInstaller(file, r.installer), /목록과 다릅니다/);
+  await downloadInstaller({ repo: REPO, installer: r.installer, profile, fetchImpl }); await checkInstaller(file, r.installer);
+  // 설치를 마친 판(최신)이면 설치 파일을 치운다
+  assert.equal((await check(install(v, path.join(dir, 'new')), profile, fetchImpl)).action, 'none');
+  assert.deepEqual(fs.readdirSync(folder), ['내 메모.txt']);
 });
-test('설치 파일 받기: 바뀐 파일·더 큰 파일·끊긴 연결·멈춤은 거절하고 받던 파일을 남기지 않는다', async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-setup-bad-'));
-  try {
-    const good = Buffer.from('good-setup'), installer = { tag: 't', asset: SETUP, bytes: good.length, sha256: crypto.createHash('sha256').update(good).digest('hex') };
-    const run = (body, more = {}) => downloadInstaller({ repo: 'https://github.com/example/repo', installer, profile: work, fetchImpl: async (_u, init) => typeof body === 'function' ? body(init) : new Response(body), ...more });
-    await assert.rejects(run('evil-setup'), /목록과 다릅니다/);
-    await assert.rejects(run('good-setup-and-more'), /목록보다 큽니다/);
-    await assert.rejects(run('good'), /목록과 다릅니다/);
-    await assert.rejects(run(() => new Response('', { status: 404 })), /GitHub 응답 404/);
-    const hang = (init) => new Response(new ReadableStream({ start(c) { c.enqueue(good.subarray(0, 3)); init.signal.addEventListener('abort', () => c.error(init.signal.reason)); } }));
-    await assert.rejects(run(hang, { stallMs: 60 }), /연결이 멈췄습니다/);
-    const stop = new AbortController(); setTimeout(() => stop.abort(new Error('앱을 끝냄')), 30);
-    await assert.rejects(run(hang, { signal: stop.signal }), /앱을 끝냄/);
-    assert.deepEqual(fs.readdirSync(path.join(work, 'updates', 'installer')), []);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+test('설치 파일 받기: 바뀐 파일·더 큰 파일·끊긴 연결·멈춤은 거절하고 받던 파일을 남기지 않는다', async (t) => {
+  const dir = await work(t), good = Buffer.from('good-setup'), installer = { tag: 't', asset: SETUP, bytes: good.length, sha256: sha256(good) };
+  const run = (body, more = {}) => downloadInstaller({ repo: REPO, installer, profile: dir, fetchImpl: async (_u, init) => typeof body === 'function' ? body(init) : new Response(body), ...more });
+  await assert.rejects(run('evil-setup'), /목록과 다릅니다/);
+  await assert.rejects(run('good-setup-and-more'), /목록보다 큽니다/);
+  await assert.rejects(run('good'), /목록과 다릅니다/);
+  await assert.rejects(run(() => new Response('', { status: 404 })), /GitHub 응답 404/);
+  const hang = (init) => new Response(new ReadableStream({ start(c) { c.enqueue(good.subarray(0, 3)); init.signal.addEventListener('abort', () => c.error(init.signal.reason)); } }));
+  await assert.rejects(run(hang, { stallMs: 60 }), /연결이 멈췄습니다/);
+  const stop = new AbortController(); setTimeout(() => stop.abort(new Error('앱을 끝냄')), 30);
+  await assert.rejects(run(hang, { signal: stop.signal }), /앱을 끝냄/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'updates', 'installer')), []);
 });
-test('설치 파일 칸: 꼴이 다른 이름·크기·해시는 쓰지 않고, 만들기는 실제 파일과 다르면 멈춘다', () => {
+test('설치 파일 칸: 꼴이 다른 이름·크기·해시는 쓰지 않는다', () => {
   const ok = { asset: SETUP, bytes: 10, sha256: 'a'.repeat(64) };
   assert.ok(installerInfo({ tag: 't', installer: ok }));
   for (const bad of [{ asset: '../x.exe' }, { asset: 'HwpxCowork-Setup-1/../../x.exe' }, { asset: 'other.exe' }, { asset: SETUP + '.bat' }, { bytes: 0 }, { bytes: 1.5 }, { bytes: 2 ** 40 }, { sha256: 'A'.repeat(64) }, { sha256: '' }])
     assert.equal(installerInfo({ tag: 't', installer: { ...ok, ...bad } }), null, JSON.stringify(bad));
   assert.equal(installerInfo({ installer: ok }), null); assert.equal(installerInfo({ tag: 't' }), null);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-setup-make-'));
-  try {
-    const { priv, pub, pqPriv, pqPub } = keys(), sign = { keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub };
-    const base = build(path.join(work, 'a'), '0.9.2', BASE), t = withSetup(build(path.join(work, 'b'), '0.9.3', { ...BASE, 'web/app.js': 'web-v2' }), 'setup');
-    const p = buildPatch({ base, target: t, tag: 'x', ...sign, out: path.join(work, 'o1') });
-    assert.equal(p.full, false); assert.equal(verifyManifest(JSON.parse(fs.readFileSync(path.join(work, 'o1', PATCH_MANIFEST), 'utf8')), pub, pqPub).installer.asset, SETUP, '패치 목록에도 — 기준이 다른 앱이 쓴다');
-    put(path.join(t, 'installer', SETUP), 'other'); assert.throws(() => buildInstallerManifest({ target: t, tag: 'x', ...sign, out: path.join(work, 'o2') }), /BUILD-INFO 와 다릅니다/);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
-});
-
-test('앱 본체·Electron 이 바뀌면 설치 파일 필요(full)', () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-patch-full-'));
-  try {
-    const { priv, pub, pqPriv, pqPub } = keys();
-    const base = build(path.join(work, 'b1'), '0.7.1', BASE);
-    const t1 = build(path.join(work, 'b2'), '0.7.2', BASE, { main: 'main-v2' });
-    const r1 = buildPatch({ base, target: t1, tag: 't', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'o1') });
-    assert.equal(r1.full, true); assert.match(r1.fullReasons.join(), /desktop-source/); assert.equal(r1.asset, null);
-    const t2 = build(path.join(work, 'b3'), '0.7.2', { ...BASE, 'web/app.js': 'x' }, { electron: '44.0.0' });
-    assert.equal(buildPatch({ base, target: t2, tag: 't', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'o2') }).full, true);
-    // 판 번호만 다른 package.json 은 본체 변경으로 보지 않는다
-    const t3 = build(path.join(work, 'b4'), '0.7.2', { ...BASE, 'web/app.js': 'x' });
-    assert.equal(buildPatch({ base, target: t3, tag: 't', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'o3') }).full, false);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
-});
-
-test('받은 파일이 목록과 다르면 받지 않고, 적용 중 실패하면 원래대로 되돌린다', async () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hwpx-patch-fail-'));
-  try {
-    const { priv, pub, pqPriv, pqPub } = keys();
-    const repo = 'https://github.com/example/repo';
-    const base = build(path.join(work, 'b1'), '0.7.1', BASE);
-    const target = build(path.join(work, 'b2'), '0.7.2', { ...BASE, 'server/index.js': 'server-v2', 'scripts/ai-worker.mjs': 'worker-v2', 'web/app.js': 'web-v2' });
-    const r = buildPatch({ base, target, tag: 'tag', keyPem: priv, pqKeyPem: pqPriv, publicKey: pub, pqPublicKey: pqPub, out: path.join(work, 'out') });
-    const payload = path.join(work, 'installed'); fs.cpSync(path.join(base, APP, 'payload', 'app'), payload, { recursive: true });
-    const profile = path.join(work, 'profile'); fs.mkdirSync(profile);
-    // 바뀐 첨부 파일
-    const evil = path.join(work, 'evil'); fs.cpSync(path.join(work, 'out'), evil, { recursive: true });
-    const buf = fs.readFileSync(path.join(evil, r.asset)); buf[buf.length - 5] ^= 0xff; fs.writeFileSync(path.join(evil, r.asset), buf);
-    await assert.rejects(downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, evil), publicKey: pub, pqPublicKey: pqPub }), /목록과 다릅니다/);
-    assert.equal(fs.existsSync(path.join(profile, 'updates', 'pending.json')), false);
-    // 목록이 없으면 'unknown'
-    assert.equal((await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'nothing')), publicKey: pub, pqPublicKey: pqPub })).action, 'unknown');
-
-    await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'out')), publicKey: pub, pqPublicKey: pqPub });
-    const before = tree(payload);
-    let tries = 0;   // web/app.js 만 계속 잠김(다시 시도해도) — 앞의 두 파일은 이미 바꾼 뒤
-    const copy = (from, to) => { if (to.endsWith(path.join('web', 'app.js'))) { tries++; throw Object.assign(new Error('locked'), { code: 'EPERM' }); } fs.copyFileSync(from, to); };
-    const failed = applyPendingPatch({ profile, payload, appVersion: '0.7.1', copy, retries: 2, retryMs: 1 });
-    assert.equal(tries, 3, '잠김은 다시 시도한다');
-    assert.equal(failed.ok, false); assert.deepEqual(failed.notRestored, []);
-    assert.deepEqual(tree(payload), before, '실패하면 payload 가 처음과 같다');
-    assert.equal(effectiveVersion('0.7.1', payload), '0.7.1');
-    assert.ok(fs.existsSync(path.join(failed.backup, 'pending-failed.json')), '실패한 패치는 다시 시도하지 않게 치워 둔다');
-    // 설치 판이 패치 기준과 다르면(그새 전체 설치) 적용하지 않는다
-    await downloadPatch({ repo, appVersion: '0.7.1', payload, profile, fetchImpl: fakeGithub(repo, path.join(work, 'out')), publicKey: pub, pqPublicKey: pqPub });
-    assert.equal(applyPendingPatch({ profile, payload, appVersion: '0.7.2' }).skipped, true);
-    assert.deepEqual(tree(payload), before);
-  } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });

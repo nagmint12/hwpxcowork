@@ -13,7 +13,8 @@ import { savedMode, saveMode, modeFromArgs, relaunchArgs, personalTransport, sav
 import { RUNNER_AIS } from './runners.mjs';
 import { officeFileArguments, openOfficeFile, OPENABLE_EXTENSIONS, isOpenable } from './office-files.mjs';
 import { runPendingReset, requestReset } from './reset-profile.mjs';
-import { applyPendingPatch, checkInstaller, downloadInstaller, downloadPatch, effectiveVersion } from './patch-update.mjs';
+import { checkInstaller, downloadInstaller, downloadUpdate } from './patch-update.mjs';
+import { confirmStart, forgiveStart, installedList, startUpdates, takeReport, unconfirmedUpdate, undoAtNextStart } from './file-swap.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const product = 'HWPX Cowork';
 const installedProduct = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).distribution !== 'portable';
@@ -62,11 +63,13 @@ app.setPath('userData', profile);
 app.setPath('sessionData', sessionData);
 // [hwpx-cowork] 2026-12-02 (0.7.1) 모든 사용 내역 초기화 — 옮겨 보관만 하고 지우지 않는다(reset-profile.mjs)
 let resetReport = null;
-// [hwpx-cowork] 2026-12-02 GitHub 패치 업데이트(patch-update.mjs) — 설치한 앱에서만. 시험은 HWPX_COWORK_PATCH_REPO 로 다른 주소(서명은 그대로 검사)
+// [hwpx-cowork] GitHub 업데이트(받기 patch-update.mjs · 넣기 file-swap.mjs) — 설치한 앱에서만. 시험은 HWPX_COWORK_PATCH_REPO 로 다른 주소(서명은 그대로 검사)
 const patchRepo = process.env.HWPX_COWORK_PATCH_REPO || githubRepository;
 const patchesOn = app.isPackaged && installedProduct && (verificationAt < 0 || Boolean(process.env.HWPX_COWORK_PATCH_REPO));
 const payloadDir = path.join(process.resourcesPath, 'payload', 'app');
-let patchReport = null; let patchBusy = false; let patchNote = null; let installerStop = null; let installerPercent = -1;
+let patchBusy = false; let patchNote = null; let installerStop = null; let downloading = null;   // downloading = { what, percent } 받는 중
+let waitingSince = Date.now(); let failureShown = false;   // 여는 중(함께 쓰기는 서버를 켜는 중)이 시작된 때 · '열지 못했습니다' 창이 떠 있음
+let startup = '';   // 이번 시작: 'opening'(여는 중) → 'opened'(화면이 열림) → 'confirmed'(함께 쓰기의 서버가 켜짐) | 'failed'. 다른 창에 넘기고 끝나는 실행은 ''
 let editor; let runnerWin; let host; let quitting = false; let quittingNow = false; let mode = 'personal'; let shareBusy = false;
 let serverTray;
 let switchOnQuit = null;
@@ -390,15 +393,12 @@ async function connectFolder() {
   finally { sendOfficeCommand('refresh-library'); }
 }
 let menuKey = '';
-function aboutVersion() {
-  const installed = app.getVersion();
-  const now = patchesOn ? effectiveVersion(installed, payloadDir) : installed;
-  return now === installed ? installed : `${now} (설치 파일 ${installed} + 패치)`;
-}
+// 업데이트는 app/package.json 도 바꾸지만 앱 본체가 그대로면 다시 시작하지 않는다 — Electron 이 켤 때 읽은 app.getVersion() 대신 설치된 목록을 본다
+const appVersion = () => (patchesOn && installedList(process.resourcesPath)?.version) || app.getVersion();
 async function showAbout(window) {
   const options = {
     type: 'info', title: app.getName(), message: app.getName(),
-    detail: `${aboutVersion()}\n\n${githubRepository}`,
+    detail: `${appVersion()}\n\n${githubRepository}`,
     buttons: ['GitHub 바로가기', '확인'], defaultId: 1, cancelId: 1, noLink: true,
   };
   const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
@@ -577,6 +577,26 @@ function showError(error) {
   const options = { type: 'error', message: '작업을 마치지 못했습니다.', detail: error.message };
   void (editor && !editor.isDestroyed() ? dialog.showMessageBox(editor, options) : dialog.showMessageBox(options));
 }
+/**
+ * 열지 못했다: 까닭을 알리고 앱을 끝낸다. 방금 업데이트한 판이면 바로 되돌릴 수 있게 한다(그냥 닫아도 두 번 열리지 않으면 그다음에 켤 때 스스로 되돌린다 — file-swap.mjs).
+ * stay = 되돌리기를 고르지 않으면 앱을 그대로 둔다(함께 쓰기의 서버 관리 화면)
+ */
+async function openFailed(error, { message = '앱을 열지 못했습니다.', stay = false } = {}) {
+  if (failureShown) return;
+  startup = 'failed'; failureShown = true;
+  const update = patchesOn && unconfirmedUpdate(process.resourcesPath), parent = editor && !editor.isDestroyed() ? [editor] : [];
+  const { response } = await dialog.showMessageBox(...parent, { type: 'error', title: product, message, noLink: true, defaultId: 0, cancelId: 0,
+    detail: update ? `${error.message.trim()}\n\n방금 적용한 업데이트(${update.version}) 때문일 수 있습니다. 이전 버전(${update.from})으로 되돌려 다시 열 수 있습니다.` : error.message.trim(),
+    buttons: update ? ['닫기', '이전 버전으로 되돌리기'] : ['닫기'] }).finally(() => { failureShown = false; });
+  if (update && response === 1) { undoAtNextStart(process.resourcesPath); switchOnQuit = () => {}; }   // switchOnQuit = 끝낸 뒤 다시 띄움
+  else if (stay) return;
+  app.quit();
+}
+/** 여는 도중에 사용자가 창을 닫았는지. 창이 없어지며 나는 읽기 오류가 '창이 닫혔다'보다 먼저 올 때가 있어 잠깐 기다렸다 본다 — 그것을 열기 실패로 보면 오류 창이 스치고 실패한 시작으로 센다 */
+async function closedWhileOpening() { await new Promise(resolve => setTimeout(resolve, 300)); return quitting || editor === null || Boolean(editor?.isDestroyed()); }
+/** 새 판이 열렸다 — 방금 넣은 업데이트를 확정한다(더 되돌리지 않는다) */
+function confirmUpdate() { if (patchesOn) { try { confirmStart(process.resourcesPath); } catch { /* 다음에 켤 때 다시 확정한다 */ } } }
+/** 창과 서버를 연다. 화면이 열렸으면 true */
 async function bootstrap() {
   const resources = process.resourcesPath;
   const payload = path.join(resources, 'payload', 'app');
@@ -647,22 +667,26 @@ async function bootstrap() {
   host.on('state', state => {
     if (!quitting) serverTray?.update(state.phase);
     refreshMenus(); pushRunnerState();
-    if (mode === 'shared' && editor && !editor.isDestroyed() && editor.webContents.getURL() === ownFile('server-console.html')) {
-      editor.webContents.send('server-console-state', consoleState());
-    } else if (state.phase === 'error' && !quitting && editor) showError(new Error(state.message));
+    const atConsole = mode === 'shared' && editor && !editor.isDestroyed() && editor.webContents.getURL() === ownFile('server-console.html');
+    if (atConsole) editor.webContents.send('server-console-state', consoleState());
+    if (mode === 'shared' && state.phase === 'ready' && startup !== 'confirmed') { startup = 'confirmed'; confirmUpdate(); }   // 함께 쓰기는 서버가 켜져야 새 판이 열린 것이다
+    if (mode === 'shared' && state.phase === 'starting') waitingSince = Date.now();
+    if (state.phase !== 'error' || quitting || !editor || startup === 'opening') return;   // 여는 중의 실패는 '열지 못했습니다' 창 하나로 알린다
+    if (mode === 'shared' && ['opened', 'failed'].includes(startup) && patchesOn && unconfirmedUpdate(process.resourcesPath)) void openFailed(new Error(state.message), { message: '서버를 시작하지 못했습니다.', stay: true });
+    else if (!atConsole) showError(new Error(state.message));
   });
   if (mode === 'shared') {
     host.publish({ phase: 'stopped' });
     await editor.loadFile(path.join(here, 'server-console.html'));
     void startAutoRunners('remote');
-    return;
+    return true;
   }
   if (runnerOnly) {   // AI 실행기만: 서버 없이 실행기 창이 곧 앱 창
     await host.start();
     await editor.loadFile(path.join(here, 'runners.html'));
     void startAutoRunners();
     void offerPersonalForFiles().catch(showError);
-    return;
+    return true;
   }
   await editor.loadFile(path.join(here, 'loading.html'));
   try {
@@ -670,36 +694,56 @@ async function bootstrap() {
     if (quitting) return;
     await editor.loadURL(url);
     void startAutoRunners();
-  } catch (error) {
-    if (quitting) return;
-    await dialog.showMessageBox(editor, { type: 'error', message: '개인 편집기를 열지 못했습니다.', detail: error.message, buttons: ['닫기'] });
-    app.quit();
-  }
+    return true;
+  } catch (error) { if (!await closedWhileOpening()) await openFailed(error, { message: '개인 편집기를 열지 못했습니다.' }); }
 }
 if (!app.requestSingleInstanceLock({ officeFiles: pendingFiles })) app.quit();
 else if (verificationJoin) app.exit(2);
 else {
-  // 초기화 옮기기는 단일 실행 잠금을 얻은 실행에서만, Chromium 이 저장소를 열기 전에(app ready 전)
-  try { resetReport = runPendingReset({ profile, sessionData }); } catch (error) { resetReport = { backup: null, moved: [], failed: [error.message] }; }
-  // 받아 둔 패치는 서버·실행기를 띄우기 전에 적용한다(바뀌는 파일은 옮겨 보관, 실패하면 되돌림)
-  if (patchesOn) { try { patchReport = applyPendingPatch({ profile, payload: payloadDir, appVersion: app.getVersion() }); } catch (error) { patchReport = { ok: false, error: error.message }; } }
-  app.on('second-instance', (_event, _argv, _directory, data) => {
-    showEditor();
-    if (Array.isArray(data?.officeFiles)) enqueueOfficeFiles(data.officeFiles.filter(file => typeof file === 'string' && path.isAbsolute(file)));
-  });
-  app.whenReady().then(bootstrap).then(showResetReport).then(showPatchReport).then(schedulePatchCheck).catch(showError);
+  // 받아 둔 업데이트는 단일 실행 잠금을 얻은 실행에서만, 서버·실행기를 띄우기 전에 넣는다(실패하면 되돌림). 앱 본체도 바뀌었으면 새 본체로 바로 다시 시작한다
+  let update = {};
+  if (patchesOn) { try { update = startUpdates(process.resourcesPath); } catch { /* 업데이트를 넣지 못해도 앱은 연다 */ } }
+  const again = () => { relaunchApp(args); app.exit(0); };
+  if (update.old) app.whenReady().then(() => dialog.showMessageBox({ ...failedUpdate(takeReport(process.resourcesPath)), title: product, noLink: true, buttons: ['확인'] })).then(again, again);   // 0.9.2 로 돌아간다 — 그 앱은 까닭을 모르니 여기서 알린다
+  else if (update.restart) again();
+  else {
+    startup = 'opening';
+    // 초기화 옮기기는 Chromium 이 저장소를 열기 전에(app ready 전)
+    try { resetReport = runPendingReset({ profile, sessionData }); } catch (error) { resetReport = { backup: null, moved: [], failed: [error.message] }; }
+    app.on('second-instance', (_event, _argv, _directory, data) => {
+      showEditor();
+      if (Array.isArray(data?.officeFiles)) enqueueOfficeFiles(data.officeFiles.filter(file => typeof file === 'string' && path.isAbsolute(file)));
+    });
+    app.whenReady().then(bootstrap).catch(async error => { if (!await closedWhileOpening()) await openFailed(error); })
+      .then(async opened => {
+        if (!opened) return;   // 열지 못했거나 여는 도중에 닫았다 — 끝나 가는 앱이 '업데이트를 적용했습니다'를 띄우지 않게 여기서 멈춘다(알릴 것은 다음에 켤 때)
+        startup = 'opened'; if (mode !== 'shared') confirmUpdate();
+        await showResetReport(); await showPatchReport(); schedulePatchCheck();
+      }).catch(showError);
+  }
+}
+/** 앱이 끝난 뒤 다시 띄운다. keep = 넘길 인자(보통은 저장한 방식이 쓰이도록 --mode 를 뺀다), 문서는 아직 열지 못한 것만 */
+function relaunchApp(keep = relaunchArgs(args)) {
+  const next = keep.filter(argument => !isOpenable(argument));   // 2026-12-02: 연 문서 인자(받는 모든 종류)는 다시 넘기지 않는다
+  if (verificationAt >= 0) {
+    const token = randomUUID();
+    fs.writeFileSync(path.join(profile, '.office-tabs-relaunch'), token, { mode: 0o600 });
+    next.push('--verification-resume', profile, token);
+  }
+  app.relaunch({ args: [...next, ...pendingFiles] });
+}
+function failedUpdate(r) {
+  return { type: 'warning', message: `${r.version} 업데이트를 적용하지 못해 이전 버전(${r.from})으로 되돌렸습니다.`,
+    detail: [r.why, r.left ? `되돌리지 못한 파일이 있습니다(${r.left}). 앱을 다시 켜면 이어서 되돌립니다.` : '', '[도움말 → 업데이트 확인…]에서 다시 업데이트할 수 있습니다.'].filter(Boolean).join('\n\n') };
 }
 async function showPatchReport() {
-  if (!patchReport || patchReport.skipped || quitting) { patchReport = null; return; }
-  const r = patchReport; patchReport = null;
-  const options = r.ok
-    ? { type: 'info', message: `${r.version} 업데이트를 적용했습니다.`, detail: '바뀐 파일만 받아 적용했습니다. 바뀌기 전 파일은 지우지 않고 앱 설정 폴더의 updates 폴더에 보관했습니다.' }
-    : { type: 'warning', message: `${r.version || ''} 업데이트를 적용하지 못해 이전 상태로 되돌렸습니다.`.trim(),
-        detail: [r.error, r.notRestored?.length ? `되돌리지 못한 항목: ${r.notRestored.join(', ')}` : '', '[도움말 → 업데이트 확인]에서 다시 받거나 설치 파일로 업데이트할 수 있습니다.'].filter(Boolean).join('\n\n') };
+  const r = patchesOn && !quitting && takeReport(process.resourcesPath);
+  if (!r) return;
+  const options = r.ok ? { type: 'info', message: `${r.version} 업데이트를 적용했습니다.`, detail: '바뀐 파일만 받아 바꿨습니다. 문서와 설정은 그대로입니다.' } : failedUpdate(r);
   const box = { ...options, title: product, noLink: true, buttons: ['확인'] };
   if (editor && !editor.isDestroyed()) await dialog.showMessageBox(editor, box); else await dialog.showMessageBox(box);
 }
-// 켤 때 조용히 확인(20시간에 한 번, 30초 뒤) — 패치면 받아 두고 다시 시작을 묻는다
+// 켤 때 조용히 확인(20시간에 한 번, 30초 뒤) — 바뀐 파일을 받아 두고 다시 시작을 묻는다
 function schedulePatchCheck() {
   if (!patchesOn) return;
   let last = 0;
@@ -712,7 +756,7 @@ async function checkForPatch({ quiet }) {
     const options = { title: product, noLink: true, ...box };
     return (await (editor && !editor.isDestroyed() ? dialog.showMessageBox(editor, options) : dialog.showMessageBox(options))).response;
   };
-  if (!quiet && installerPercent >= 0 && !quitting) { await ask({ type: 'info', message: `설치 파일을 받는 중입니다(${installerPercent}%).`, detail: '다 받으면 설치할지 묻습니다. 그동안 계속 작업할 수 있습니다.', buttons: ['확인'] }); return; }
+  if (!quiet && downloading && !quitting) { await ask({ type: 'info', message: `${downloading.what} 받는 중입니다(${downloading.percent}%).`, detail: '다 받으면 알려 드립니다. 그동안 계속 작업할 수 있습니다.', buttons: ['확인'] }); return; }
   if (patchBusy || quitting) return;
   patchBusy = true;
   const releases = `${githubRepository}/releases/latest`;
@@ -726,10 +770,11 @@ async function checkForPatch({ quiet }) {
     patchNote.show();
   };
   try {
-    const r = await downloadPatch({ repo: patchRepo, appVersion: app.getVersion(), payload: payloadDir, profile, fetchImpl: (url, init) => net.fetch(url, init) });
+    const r = await downloadUpdate({ repo: patchRepo, resources: process.resourcesPath, profile, appVersion: app.getVersion(), fetchImpl: (url, init) => net.fetch(url, init),
+      onProgress: part => showProgress('업데이트를', part, quiet) }).finally(() => showProgress(null));
     try { fs.mkdirSync(path.join(profile, 'updates'), { recursive: true }); fs.writeFileSync(path.join(profile, 'updates', 'last-check.json'), JSON.stringify({ at: Date.now(), action: r.action, version: r.version || null })); } catch { /* 기록만 못 함 */ }
-    if (quitting) return;
-    if (r.action === 'patch') {
+    if (quitting || (quiet && r.failed)) return;   // failed = 이 PC 에서 넣지 못해 되돌린 판 — 그때 알렸으니 켤 때마다 다시 알리지 않는다
+    if (r.action === 'files') {
       const size = !r.bytes ? '' : r.bytes < 1048576 ? ` (${Math.max(1, Math.round(r.bytes / 1024))}KB)` : ` (${(r.bytes / 1048576).toFixed(1)}MB)`;
       // 기본 단추는 [나중에] — 다른 창에 치던 Enter 가 이 창에 들어가도 앱이 저절로 다시 시작하지 않게
       await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `${r.version} 업데이트를 받았습니다${size}.`,
@@ -743,29 +788,35 @@ async function checkForPatch({ quiet }) {
         `새 버전 ${r.version}이 있습니다. 눌러서 받아 설치할 수 있습니다.`);
     } else if (r.action === 'full') {
       await offer({ type: 'info', defaultId: 0, cancelId: 0, message: `새 버전 ${r.version}은 설치 파일로 업데이트해야 합니다.`,
-        detail: `${r.notes ? r.notes + '\n\n' : ''}앱 본체가 바뀐 버전이라 바뀐 파일만으로는 업데이트할 수 없습니다. 내려받기 페이지에서 설치 파일을 받아 실행하세요. 문서와 설정은 그대로 남습니다.`, buttons: ['닫기', '내려받기 페이지 열기'] },
+        detail: `${r.notes ? r.notes + '\n\n' : ''}내려받기 페이지에서 설치 파일을 받아 실행하세요. 문서와 설정은 그대로 남습니다.`, buttons: ['닫기', '내려받기 페이지 열기'] },
         open => { if (open === 1) void shell.openExternal(releases); },
         `새 버전 ${r.version}은 설치 파일로 업데이트해야 합니다. 눌러서 자세히 보기.`);
     } else if (!quiet && r.action === 'none') {
       await ask({ type: 'info', message: '최신 버전입니다.', detail: `지금 버전: ${r.current}`, buttons: ['확인'] });
     } else if (!quiet) {
-      const open = await ask({ type: 'info', defaultId: 0, cancelId: 0, message: '받을 수 있는 패치가 없습니다.', detail: '새 설치 파일이 있는지 GitHub 릴리스 페이지에서 확인할 수 있습니다.', buttons: ['닫기', '릴리스 페이지 열기'] });
+      const open = await ask({ type: 'info', defaultId: 0, cancelId: 0, message: '받을 수 있는 업데이트가 없습니다.', detail: '새 설치 파일이 있는지 GitHub 릴리스 페이지에서 확인할 수 있습니다.', buttons: ['닫기', '릴리스 페이지 열기'] });
       if (open === 1) await shell.openExternal(releases);
     }
   } catch (error) {
     if (!quiet && !quitting) await ask({ type: 'warning', message: '업데이트를 확인하지 못했습니다.', detail: error.message, buttons: ['닫기'] });
   } finally { patchBusy = false; }
 }
+/** 받는 중을 작업 표시줄 아이콘에 그린다(what = '업데이트를'·'설치 파일을', null 이면 끝). 조용한 확인은 기록만 한다 */
+function showProgress(what, part = 0, silent = false) {
+  const percent = what === null ? -1 : Math.floor(part * 100);
+  if (percent === (downloading?.percent ?? -1)) return;
+  downloading = what === null ? null : { what, percent };
+  if (!silent && editor && !editor.isDestroyed()) editor.setProgressBar(what === null ? -1 : part);
+}
 // [hwpx-cowork] 2026-12-24 설치 파일이 필요한 판: 앱이 받아 서명된 목록의 해시와 견주고, 사용자가 [지금 설치]를 누르면 문서 저장·서버 종료 뒤 설치 창을 연다
 async function installUpdate(r, ask) {
   if (installerStop || quitting) return;
-  installerStop = new AbortController(); installerPercent = 0;
-  const bar = value => { if (editor && !editor.isDestroyed()) editor.setProgressBar(value); };
+  installerStop = new AbortController();
   try {
-    bar(0);
+    showProgress('설치 파일을', 0);
     const file = await downloadInstaller({ repo: patchRepo, installer: r.installer, profile, fetchImpl: (url, init) => net.fetch(url, init), signal: installerStop.signal,
-      onProgress: part => { const percent = Math.floor(part * 100); if (percent !== installerPercent) { installerPercent = percent; bar(part); } } });
-    installerPercent = -1; bar(-1);
+      onProgress: part => showProgress('설치 파일을', part) });
+    showProgress(null);
     if (quitting) return;
     // 기본 단추는 [나중에] — 받는 동안 문서에 치던 Enter 가 이 창에 들어가도 앱이 저절로 닫히지 않게
     const go = await ask({ type: 'info', defaultId: 0, cancelId: 0, message: `${r.version} 설치 파일을 받아 확인했습니다.`,
@@ -776,7 +827,7 @@ async function installUpdate(r, ask) {
   } catch (error) {
     if (!quitting) await ask({ type: 'warning', message: '설치 파일을 받지 못했습니다.', detail: `${error.message}\n\n[도움말 → 업데이트 확인…]에서 다시 시도하거나 내려받기 페이지에서 직접 받을 수 있습니다.`, buttons: ['닫기', '내려받기 페이지 열기'], defaultId: 0, cancelId: 0 })
       .then(open => { if (open === 1) void shell.openExternal(`${githubRepository}/releases/latest`); });
-  } finally { installerStop = null; installerPercent = -1; bar(-1); }
+  } finally { installerStop = null; showProgress(null); }
 }
 // before-quit 이 서버를 끈 뒤 부른다. 돌려주는 값이 false 면 앱을 다시 띄우지 않는다(설치 프로그램이 이어서 한다)
 async function openInstaller(file, installer) {
@@ -840,20 +891,15 @@ app.on('before-quit', event => {
   event.preventDefault(); if (quitting) return;
   if (editor && !editor.isDestroyed()) { editor.close(); return; }
   quitting = true;
+  // 여는 도중에 사용자가 닫았거나 함께 쓰기에서 서버를 켜 보지 않았다 — 열리지 못한 시작으로 세지 않는다. 1분 넘게 기다리다 닫은 것은 열리지 않은 것으로 본다(서버가 멈춰 있는 판에서 빠져나오게)
+  const waiting = startup === 'opening' || (startup === 'opened' && host?.state.phase === 'starting');
+  if (patchesOn && ['opening', 'opened'].includes(startup) && (!waiting || Date.now() - waitingSince < 60000)) { try { forgiveStart(process.resourcesPath); } catch { /* 되풀이되면 앞 판으로 돌아갈 뿐이다 */ } }
   installerStop?.abort(new Error('앱을 끝내면서 받기를 멈췄습니다.'));
   serverTray?.update('stopping');
   void (async () => {
     try {
       await host?.stop();
-      if ((switchOnQuit || (reopenForFiles && pendingFiles.length)) && await switchOnQuit?.() !== false) {
-        const next = relaunchArgs(args).filter(argument => !isOpenable(argument));   // 2026-12-02: 연 문서 인자(받는 모든 종류)는 다시 넘기지 않는다
-        if (verificationAt >= 0) {
-          const token = randomUUID();
-          fs.writeFileSync(path.join(profile, '.office-tabs-relaunch'), token, { mode: 0o600 });
-          next.push('--verification-resume', profile, token);
-        }
-        app.relaunch({ args: [...next, ...pendingFiles] });
-      }
+      if ((switchOnQuit || (reopenForFiles && pendingFiles.length)) && await switchOnQuit?.() !== false) relaunchApp();
       quittingNow = true; app.quit();
     }
     catch (error) { quitting = false; serverTray?.update('error'); await dialog.showMessageBox({ type: 'warning', message: '저장을 마칠 때까지 기다려 주세요.', detail: error.message }); }

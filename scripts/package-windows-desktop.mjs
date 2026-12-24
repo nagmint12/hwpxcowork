@@ -23,6 +23,7 @@ import { stageDesktopDrive, bundleDesktopDriveKeys } from './stage-desktop-drive
 import { findNpmCli } from '../deploy/portable/common/npm-location.mjs';
 import { assertFontDistributionTree } from './rhwp-original-font-policy.mjs';
 import { RUNNER_PAYLOAD_FILES } from '../deploy/desktop/runners.mjs';
+import { writeAppFiles } from './desktop-files.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stamp = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }).replaceAll('-', '');
@@ -85,7 +86,7 @@ fs.cpSync(path.join(root, 'deploy/desktop'), desktopSource, { recursive: true, e
 const installedManifest = path.join(desktopSource, 'package.json');
 put(installedManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(installedManifest)), version, distribution: 'installed' }, null, 2) + '\n');
 // AI 실행기 창(2026-11-17 — 실행기 bat 을 대신한다): 창·관리 코드가 빠지면 메뉴 [AI → 실행기 관리]가 빈 창이 된다
-for (const need of ['main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs']) {
+for (const need of ['start.mjs', 'main.mjs', 'host.mjs', 'runners.mjs', 'runners.html', 'runners.js', 'runners.css', 'preload.cjs', 'mode.mjs', 'desktop-ai.mjs', 'cli-versions.mjs', 'server-console.html', 'server-console.css', 'server-console.js', 'editor-preload.cjs', 'office-files.mjs', 'reset-profile.mjs', 'patch-update.mjs', 'file-swap.mjs']) {
   if (!fs.existsSync(path.join(desktopSource, need))) throw new Error('앱 코드에 빠진 파일: deploy/desktop/' + need);
 }
 
@@ -168,13 +169,17 @@ const icon = path.join(root, 'web/icons/hwpx-cowork.ico');   // 16~256px 아이�
 const appOut = path.join(out, 'app');
 const [appDir] = await packager({
   dir: desktopSource, name: 'Hwpx Cowork', executableName: 'Hwpx Cowork', platform: 'win32', arch: 'x64', electronVersion: ELECTRON,
-  appVersion: version, buildVersion: version, out: appOut, overwrite: false, prune: false, asar: true, icon,
+  // 앱 본체는 app.asar 가 아니라 resources/app 폴더에 둔다(2026-12-24): 켜져 있는 동안 잠기는 파일이 app.asar 하나뿐이라, 본체의 한 줄만 고쳐도 전체 설치가 됐다
+  appVersion: version, buildVersion: version, out: appOut, overwrite: false, prune: false, asar: false, icon,
   extraResource: [payloadDir, runtime],
   win32metadata: { CompanyName: 'hwpx-cowork', FileDescription: 'Hwpx Cowork', ProductName: 'Hwpx Cowork', InternalName: 'Hwpx Cowork', OriginalFilename: 'Hwpx Cowork.exe' },
 });
-for (const need of ['Hwpx Cowork.exe', 'resources/app.asar', 'resources/payload/app/server/index.js', 'resources/runtime/node.exe', 'LICENSE', 'LICENSES.chromium.html']) {
+for (const need of ['Hwpx Cowork.exe', 'resources/app/start.mjs', 'resources/app/main.mjs', 'resources/payload/app/server/index.js', 'resources/runtime/node.exe', 'LICENSE', 'LICENSES.chromium.html']) {
   if (!fs.existsSync(path.join(appDir, need))) throw new Error('앱에 빠진 파일: ' + need);
 }
+// 파일 단위 업데이트가 견줄 목록 — 이 뒤로 앱 폴더의 파일을 고치지 않는다
+const appFiles = writeAppFiles(appDir, version);
+log(`앱 파일 목록: ${appFiles.files.size}개, Electron 부분 ${appFiles.shell.slice(0, 16)}`);
 
 // ── 6. 설치 프로그램(NSIS, 한국어 마법사, 사용자 폴더 설치) ──
 log('설치 프로그램(setup.exe) 만들기…');
@@ -207,6 +212,7 @@ const bytes = fs.readFileSync(setup);
 const info = {
   product: 'Hwpx Cowork (Windows 앱)', version, revision: stamp, platform: 'win32', arch: 'x64', electron: ELECTRON, node: NODE, nodeArchiveSha256: nodeHash,
   installer: { file: artifactName, bytes: bytes.length, sha256: sha(bytes), kind: 'NSIS (electron-builder ' + BUILDER + '), per-user, Korean' },
+  shell: appFiles.shell, files: appFiles.files.size,   // shell 이 앞 판과 같으면 그 판에서 파일 단위로 업데이트된다
   wasmSha256: productAudit.wasmSha256, webPatchCount: productAudit.editorPatches.length, coworkPlugin: true,
   office: withOffice, serverBundle: serverBundle ? { kind: serverBundle.kind, inputs: serverBundle.inputs, files: serverBundle.outputs.length, bytes: serverBundle.bytes, ...(serverBundle.kind === 'app' ? { appFiles: serverBundle.files, deletedPackages: serverBundle.deleted?.packages } : {}) } : 'none',
   googleDriveKeys: driveKeys.bundled ? 'bundled (Desktop OAuth client + Picker key, project ' + driveKeys.projectNumber + ')' : 'none',

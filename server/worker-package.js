@@ -84,5 +84,6 @@ export async function createWorkerPackage(root) {
   for (const relative of WORKER_PACKAGE_FILES) zip.file(WORKER_PACKAGE_PREFIX + relative, await read(relative), options);
   zip.file(`${WORKER_PACKAGE_PREFIX}package.json`, `${JSON.stringify(manifest, null, 2)}\n`, options);
   zip.file(`${WORKER_PACKAGE_PREFIX}README.md`, README, options);
+  for (const entry of Object.values(zip.files)) entry.date = ZIP_DATE;   // 저절로 생긴 폴더 항목에는 지금 시각이 찍힌다 — 내용이 같아도 판마다 ZIP 이 달라져 앱 업데이트마다 0.3MB 를 다시 받았다(2026-12-24)
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
