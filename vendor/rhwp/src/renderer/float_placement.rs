@@ -1104,7 +1104,7 @@ pub(crate) fn stored_tac_line_successor_advance(
     }
     let successor = next.line_segs.first()?;
     if !table.common.treat_as_char
-        || table.common.height == 0
+        || table.seat_height() == 0
         || host
             .text
             .chars()
@@ -1119,7 +1119,7 @@ pub(crate) fn stored_tac_line_successor_advance(
         // [hwpx-cowork] upstream v0.9.2 #9524: 음수 줄간격 줄도 같은 저장 전진이다(거절 지움) — 한/글 2022 
         // customs_trade_first_tac_spacing pi1: 맞는 값 = 앞 간격 500 + 15566 + 500(거절하면 바깥 위 283 + 15566 + 501, −216).
         || i64::from(line.line_height)
-            != i64::from(table.common.height)
+            != i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
     {
@@ -2380,14 +2380,16 @@ fn saved_inline_sibling_owns_caption_host_line(para: &Paragraph, table: &Table, 
         {
             return false;
         }
-        let caption_hu = sibling.caption.as_ref().map_or(0_i64, |caption| {
+        // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 잰 캡션 높이를 읽는다.
+        let seated = sibling.seat.get().map(|(_, extra)| i64::from(extra));
+        let caption_hu = seated.unwrap_or_else(|| sibling.caption.as_ref().map_or(0_i64, |caption| {
             i64::from(crate::renderer::px_to_hwpunit(
                 crate::renderer::composer::caption_height_px(&sibling.caption, dpi),
                 dpi,
             )) + i64::from(caption.spacing)
-        });
+        }));
         i64::from(line.line_height)
-            == i64::from(sibling.common.height)
+            == i64::from(sibling.seat_height())
                 + caption_hu
                 + i64::from(sibling.outer_margin_top)
                 + i64::from(sibling.outer_margin_bottom)
@@ -2482,7 +2484,7 @@ pub(crate) fn stored_inline_host_has_separate_float_frame(para: &Paragraph, tabl
                 if crate::renderer::layout::control_line_seg_index(para, index) != Some(0) {
                     return false;
                 }
-                let band = i64::from(inline.common.height)
+                let band = i64::from(inline.seat_height())
                     + i64::from(inline.outer_margin_top)
                     + i64::from(inline.outer_margin_bottom);
                 inline_band = Some(inline_band.map_or(band, |previous: i64| previous.max(band)));
@@ -2987,7 +2989,7 @@ pub(crate) fn stored_float_frame_before_tac_line(
         || dpi <= 0.0
         || (measured_height * 7200.0 / dpi).round() != f64::from(table.common.height)
         || i64::from(line.line_height)
-            != i64::from(tac.common.height)
+            != i64::from(tac.seat_height())
                 + i64::from(tac.outer_margin_top)
                 + i64::from(tac.outer_margin_bottom)
     {

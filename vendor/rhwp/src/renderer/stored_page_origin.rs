@@ -249,12 +249,12 @@ pub(crate) fn stored_inline_frame_restarts_page(
         return false;
     };
     if !table.common.treat_as_char
-        || table.common.height == 0
+        || table.seat_height() == 0
         || object_line.vertical_pos <= 0
         || object_line.line_height <= 0
         || object_line.line_spacing < 0
         || i64::from(object_line.line_height)
-            != i64::from(table.common.height)
+            != i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
         || previous
@@ -286,7 +286,7 @@ pub(crate) fn stored_inline_frame_restarts_page(
                 .all(|ch| ch.is_whitespace() || ch.is_control() || ch == '\u{fffc}') =>
         {
             if table.common.treat_as_char {
-                let frame = i64::from(table.common.height)
+                let frame = i64::from(table.seat_height())
                     + i64::from(table.outer_margin_top)
                     + i64::from(table.outer_margin_bottom);
                 if first.segment_width <= 0 || i64::from(first.line_height) != frame {

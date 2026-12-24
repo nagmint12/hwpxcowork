@@ -36,7 +36,7 @@ pub(super) fn needs_stored_line_advance(
     // (lh ≈ 표높이+outer margins)과 동일식.
     if order_pos > 0 && table.common.treat_as_char && has_items {
         let tbl_line_h = hwpunit_to_px(
-            table.common.height as i32
+            table.seat_height() as i32
                 + table.outer_margin_top as i32
                 + table.outer_margin_bottom as i32,
             dpi,

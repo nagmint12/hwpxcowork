@@ -54,6 +54,28 @@ pub(crate) fn note_marker_advance_px(
     Some(reference(Some(control), number, style, control_index).4)
 }
 
+/// [hwpx-cowork] 2026-12-23 목록 조판의 표지 폭: 줄이지 않은 글자 크기의 4HU 격자로 잰 폭의 0.75배(한/글 2022 실측 q21·q29 — 10pt 의 `1)` 는
+/// (552 + 320) × 0.75 = 654 이고, 0.75배 크기로 재면 652 다). 부호가 놓인 글자 모양이 첨자면 첨자로 줄인 글자의 폭에서 센다(실측 `q65`: 위 첨자
+/// 10pt `1)` = (352 + 204) × 0.75 = 417, 아래 첨자도 같음, 자간은 안 붙음). 그리기와 본문 줄 채움은 위의 셈 그대로다.
+pub(crate) fn note_marker_list_advance_px(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    control_index: usize,
+) -> Option<f64> {
+    let control = para.controls.get(control_index)?;
+    let number = match control {
+        Control::Footnote(note) => note.number,
+        Control::Endnote(note) => note.number,
+        _ => return None,
+    };
+    let style = control_style(Some(para), styles, control_index, &TextStyle::default());
+    let mut marker = crate::renderer::footnote_marker_text_style(&style);
+    marker.font_size /= crate::renderer::FOOTNOTE_MARKER_FONT_SCALE;
+    (marker.superscript, marker.subscript) = (style.superscript, style.subscript);
+    let text = paragraph_layout::note_marker_text_from_control(Some(control), number);
+    Some(estimate_text_width_exact(&text, &marker) * crate::renderer::FOOTNOTE_MARKER_FONT_SCALE)
+}
+
 pub(super) fn leading(
     para: &Paragraph,
     styles: &ResolvedStyleSet,

@@ -11,6 +11,7 @@ mod section_activation;
 use crate::document_core::validation::{
     CellPath, ValidationReport, ValidationWarning, WarningKind,
 };
+use crate::document_core::queries::record_save::SaveTarget;
 use crate::document_core::{DocumentCore, DEFAULT_FALLBACK_FONT};
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -534,6 +535,7 @@ fn from_bytes_inner(
             ),
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
+            list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,
@@ -1381,6 +1383,7 @@ fn from_bytes_inner(
                                 //
                                 // 계산한 칸 폭이 저장 cellSz@width 와 다르면 칸 줄 캐시를 비우고
                                 // 새 폭으로 다시 줄 나눔한다(mwx87qvr002b65 b0·b1~b7 lineHorzSize 실측).
+                                let mut file_lines = None;
                                 if grid_width_changed
                                     || (check_cell_text_height
                                         && Self::stored_plain_cell_line_has_stale_text_height(
@@ -1394,6 +1397,8 @@ fn from_bytes_inner(
                                         dpi,
                                     )
                                 {
+                                    // [hwpx-cowork] 2026-12-23 새 표 조판은 파일의 줄을 받는다 — 다시 지은 줄 옆에 남겨 둔다.
+                                    file_lines = cell_para.take_file_lines();
                                     cell_para.replace_line_segs(Vec::new());
                                 }
                                 if Self::needs_line_seg_reflow_in_scope(
@@ -1437,6 +1442,9 @@ fn from_bytes_inner(
                                         section_sized,
                                         0,
                                     );
+                                }
+                                if file_lines.is_some() {
+                                    cell_para.file_lines = file_lines;
                                 }
                             }
                             if include_empty && is_rowbreak_table {
@@ -2259,7 +2267,7 @@ fn from_bytes_inner(
                 });
             for ctrl in para.controls.iter_mut() {
                 let Control::Table(table) = ctrl else { continue };
-                if table.common.treat_as_char || table.cell_spacing != 0 {
+                if table.cell_spacing != 0 {
                     continue;
                 }
                 let reference = match table.common.width_criterion {
@@ -2292,8 +2300,19 @@ fn from_bytes_inner(
                 {
                     continue;
                 }
+                let inline = table.common.treat_as_char;
                 for cell in table.cells.iter_mut().filter(|c| c.col == 0) {
-                    cell.width = (i64::from(cell.width) + delta) as crate::model::HwpUnit;
+                    let width = (i64::from(cell.width) + delta) as crate::model::HwpUnit;
+                    if inline {
+                        // [hwpx-cowork] 2026-12-23 글자처럼 표도 한/글은 같은 규칙이다(공개 문서 `issue8733` 13표: 첫 열 3,322 → 20,614).
+                        // 지금 길의 결과는 그대로 두고 새 표 조판에만 알린다.
+                        cell.as_hangul.width = Some((cell.width, width));
+                    } else {
+                        cell.width = width;
+                    }
+                }
+                if inline {
+                    continue;
                 }
                 table.common.width = reference as u32;
             }
@@ -3491,7 +3510,9 @@ fn from_bytes_inner(
         let grown_tables = self.grown_table_heights();
         let grows_tables = grown_tables.iter().any(Option::is_some);
         let page_starts = self.shifted_page_starts();
+        let record_writes = self.record_writes(SaveTarget::Hwp); // [hwpx-cowork] 새 길 표의 칸 줄과 높이
         if !grows_tables
+            && record_writes.is_empty()
             && page_starts.is_empty()
             && self.render_normalization.text_reflowed_tables.is_empty()
         {
@@ -3500,6 +3521,7 @@ fn from_bytes_inner(
         }
         let mut snapshot = self.document.clone();
         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        record_writes.apply(&mut snapshot, self);
         self.write_page_starts(&mut snapshot, &page_starts);
         self.writeback_reflowed_table_frames(&mut snapshot);
         crate::serializer::serialize_document(&snapshot)
@@ -3567,6 +3589,10 @@ fn from_bytes_inner(
                         continue;
                     };
                     if !self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx) {
+                        continue;
+                    }
+                    // [hwpx-cowork] 2026-12-23 새 길 조각의 컷은 '이어짐' 표지일 뿐이다. 칸 줄은 `record_writes` 가 통째로 적는다.
+                    if self.laid_by_record(section_idx, para_idx, control_idx) {
                         continue;
                     }
                     let mut per_cell: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -3881,6 +3907,7 @@ fn from_bytes_inner(
         let grown_tables = self.grown_table_heights_with_storage(storage)?;
         let mut snapshot = storage.clone_document(&self.document)?;
         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        self.record_writes(SaveTarget::Hwp).apply(&mut snapshot, self); // [hwpx-cowork]
         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, storage)?;
         let _report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
@@ -4072,6 +4099,8 @@ fn from_bytes_inner(
         let grown_tables = self.grown_table_heights();
         let grows_tables = grown_tables.iter().any(Option::is_some);
         let page_starts = self.shifted_page_starts();
+        // [hwpx-cowork] 2026-12-23 새 길 표의 칸 줄·높이. 표 높이를 적는 자리마다 함께 적고, 적을 것이 없으면 사본도 만들지 않는다.
+        let record_writes = self.record_writes(SaveTarget::Hwpx);
         // [#8302] rhwp 가 HWPX 에서 만든 HWP(`/RhwpHwpxOrigin`, `hwpx_lineage`)는 HWP5 계보가
         // 아니다. 그 IR 은 HWPX 저장 계약(줄 축·저장 줄 유무)을 그대로 지니므로 HWP5-origin
         // 마커를 붙이지 않고 HWPX 출처와 같은 경로로 내보낸다. 마커를 붙이면 다시 연 HWPX 가
@@ -4081,6 +4110,7 @@ fn from_bytes_inner(
         {
             let mut doc = self.document.clone();
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            record_writes.apply(&mut doc, self);
             self.write_page_starts(&mut doc, &page_starts);
             if let Some((_, value)) = doc
                 .hwpx_aux_entries
@@ -4111,6 +4141,7 @@ fn from_bytes_inner(
         {
             let mut doc = self.document.clone();
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            record_writes.apply(&mut doc, self);
             self.write_page_starts(&mut doc, &page_starts);
             if let Some((_, value)) = doc
                 .hwpx_aux_entries
@@ -4126,11 +4157,13 @@ fn from_bytes_inner(
             prune(&mut doc);
             serialize(&doc)
         } else if grows_tables
+            || !record_writes.is_empty()
             || !page_starts.is_empty()
             || media_prune_plan.is_some()
         {
             let mut doc = self.document.clone();
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            record_writes.apply(&mut doc, self);
             self.write_page_starts(&mut doc, &page_starts);
             prune(&mut doc);
             serialize(&doc)

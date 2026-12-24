@@ -389,7 +389,7 @@ pub(crate) use line_breaking::{control_is_line_marker_item, item_font_size_px};
 // [hwpx-cowork] 2026-12-18 글자처럼 개체가 줄에서 차지하는 상자 — 쪽 예산(`typeset/paragraph/format.rs`)이 줄 밖 바깥 여백을 셀 때 읽는다.
 pub(crate) use line_breaking::inline_control_occupied_size_hwp_with_storage;
 pub(crate) use line_breaking::{
-    bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, object_row_metrics, text_item_metrics,
+    bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, font_rise_and_fall, object_row_metrics, text_item_metrics,
     PictureTextMetrics,
     compute_line_spacing_hwp, condense_space_savings_px, object_row_line_spacing_hwp,
     overflow_space_hang_limit, overflowing_space_cut, paragraph_font_size_px,

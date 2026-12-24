@@ -58,14 +58,14 @@ pub(crate) fn tac_in_front_decoration_fixed_line_spacing_deduction_hu(
     if !table.common.treat_as_char
         || !matches!(table.common.text_wrap, TextWrap::TopAndBottom)
         || !tac_has_only_in_front_decoration_shapes_before(para, control_index)
-        || table.common.height >= 0x8000_0000
+        || table.seat_height() >= 0x8000_0000
     {
         return None;
     }
     let seg = para
         .line_segs
         .get(control_line_seg_index(para, control_index)?)?;
-    let outer_box_height = i64::from(table.common.height)
+    let outer_box_height = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     (seg.line_spacing < 0 && i64::from(seg.line_height) >= outer_box_height - 10)
@@ -97,7 +97,7 @@ pub(crate) fn stored_empty_full_band_tac_successor_vpos_hu(
         .line_segs
         .iter()
         .find(|line| line.tag & synth == 0)?;
-    let outer_box_height_hu = i64::from(table.common.height)
+    let outer_box_height_hu = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     if outer_box_height_hu <= 0 || (i64::from(owner.text_height) - outer_box_height_hu).abs() > 8 {

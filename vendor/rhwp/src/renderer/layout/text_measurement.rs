@@ -2187,6 +2187,11 @@ fn local_font_char_width<'a>(
     let mut final_width_px = hu as f64 / 75.0 + style.extra_char_spacing;
     if c == ' ' {
         final_width_px += style.extra_word_spacing;
+        // [hwpx-cowork] 2026-12-24 최소 공백으로 줄인 빈칸 — 아래 표 폭 갈래와 같은 몫이다(`SpaceCompression::on_grid`). 한/글 2022: 맑은 고딕
+        // 칸 줄이 글자 폭은 그대로 두고 빈칸만 줄여 줄 폭에 꼭 맞는다(공개 문서 `issue10528` 의 ※ 줄).
+        if let Some(compression) = style.space_compression.as_ref().filter(|compression| compression.on_grid) {
+            final_width_px -= compression.reduction_at(i);
+        }
     }
     if dash_leader {
         final_width_px += style.extra_dash_advance;

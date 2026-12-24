@@ -44,6 +44,21 @@ impl Table {
         &self,
         storage: &S,
     ) -> Result<Option<Vec<i64>>, S::Error> {
+        self.hancom_column_boundaries_of(
+            |cell| {
+                let pad = cell.effective_padding(&self.padding);
+                (cell.width, i64::from(pad.left) + i64::from(pad.right))
+            },
+            storage,
+        )
+    }
+
+    /// 같은 하한 해. `measure` = 칸마다의 (폭, 좌우 안 여백 합).
+    pub(crate) fn hancom_column_boundaries_of<S: Storage>(
+        &self,
+        measure: impl Fn(&super::Cell) -> (crate::model::HwpUnit, i64),
+        storage: &S,
+    ) -> Result<Option<Vec<i64>>, S::Error> {
         const MIN_CONTENT_WIDTH_HU: i64 = 283;
         let n = usize::from(self.col_count);
         if n == 0 || self.cell_spacing < 0 || self.cells.is_empty() {
@@ -65,10 +80,9 @@ impl Table {
             if end > n {
                 continue;
             }
-            let pad = cell.effective_padding(&self.padding);
-            let min_cell_w =
-                (i64::from(pad.left) + i64::from(pad.right) + MIN_CONTENT_WIDTH_HU).max(min_step);
-            let raw_w = i64::from(cell.width as i32);
+            let (width, padding) = measure(cell);
+            let min_cell_w = (padding + MIN_CONTENT_WIDTH_HU).max(min_step);
+            let raw_w = i64::from(width as i32);
             let w = raw_w.max(min_cell_w);
             storage.push(&mut ending_at[end], (start, w))?;
             any_valid = true;

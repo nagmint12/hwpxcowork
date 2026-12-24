@@ -218,9 +218,22 @@ pub(crate) struct OwnFloatPlacement {
 crate::storage::clone_fields!(OwnFloatPlacement, {control, occupied, dy_hu, deferred});
 
 impl InlineFlowPlan {
-    /// [hwpx-cowork] 2026-11-28 단 K9d-p2a: 계획 길의 줄 수용 = 한 규칙(`typeset::fit_boundary::body_fits_below` —
-    /// 본체 아래끝 < 한계, HU 정수 엄격 — 같으면 넘침).(1100HU 글줄, 남은 1099·1100·1101 → 다음·다음·현재 쪽)·
-    ///(고정 간격 그림 3000·표 4000 은 남은 3001·4001 부터 — 들어감 검사 개체 수용도 같은 꼴). 종전에는 '고정 간격 + 간격보다
+    /// [hwpx-cowork] 2026-12-24 이 계획의 글자 범위와 개체 번호가 이 문단 안에 있는가. 쪽 나눔을 미룬 동안 본문 문단을 넣거나 빼면 지난 쪽의 계획이 다른
+    /// 문단을 가리킬 수 있다(공개 문서 `issue8141`: 용지를 바꾼 직후 글자처럼 표를 붙여넣으면 개체 없는 문단에서 개체를 찾다 엔진이 멈췄다 — 끈 길도 같다).
+    pub(crate) fn fits(&self, para: &crate::model::paragraph::Paragraph) -> bool {
+        let chars = para.text.chars().count();
+        self.boxes.iter().all(|item| match &item.content {
+            InlineFlowContent::Text { range, .. } => range.start <= range.end && range.end <= chars,
+            InlineFlowContent::Table { control, .. }
+            | InlineFlowContent::FloatingTable { control, .. }
+            | InlineFlowContent::FloatingShape { control }
+            | InlineFlowContent::Picture { control, .. } => *control < para.controls.len(),
+        })
+    }
+
+    /// [hwpx-cowork] 2026-11-28: 계획 길의 줄 수용 = 한 규칙(`typeset::fit_boundary::body_fits_below` —
+    /// 본체 아래끝 < 한계, HU 정수 엄격 — 같으면 넘침). 1100HU 글줄은 남은 1099·1100·1101 → 다음·다음·현재 쪽,
+    /// 고정 간격 그림 3000·표 4000 은 남은 3001·4001 부터 들어간다(개체 수용도 같은 꼴). 종전에는 '고정 간격 + 간격보다
     /// 높은 줄'만 이 경계였고 나머지는 px `bottom > available + 허용치(0.01·0.0)` 라, 본체가 한계와 같은 줄을 받았다
     /// (`paraflow fit-1100`·`paraflow17 protected-2-0` —). 줄 종류·줄 간격 종류·허용치로 나누지 않는다.
     pub(crate) fn exceeds_row_budget(&self, bottom: f64, available: f64, dpi: f64) -> bool {
@@ -3188,6 +3201,9 @@ mod float_host_table_tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: Vec::new(),
             row_block_end: Vec::new(),
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         let occupied = own_table_occupied(&frame, &table, Some(&measured)).unwrap();
         assert_eq!(occupied.vertical.end - occupied.vertical.start, 8300);

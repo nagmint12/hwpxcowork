@@ -17,6 +17,9 @@ impl Drop for ReflowBlockHostScope<'_> {
     }
 }
 
+/// `measured_reflow_block_table` 의 열쇠: (표, 스타일) 주소, 칸 버퍼와 칸 수, (조판 성격, 구역 탭 간격), 구역 단 간격.
+pub(crate) type ReflowBlockTableKey = ((usize, usize), (usize, usize), (u64, u64), Option<i32>);
+
 impl LayoutEngine {
     // [hwpx-cowork] 표에 재조판 블록 호스트 칸이 하나라도 있는가 — 표 전체 스캔 결과를 표 포인터로
     // 한 번만 센다(`table_reflow_block_host_flag_cache`, 2026-11-18). 판정 자체는 그대로
@@ -51,11 +54,21 @@ impl LayoutEngine {
         &self,
         table: &Table,
         styles: &ResolvedStyleSet,
-    ) -> Option<crate::renderer::height_measurer::MeasuredTable> {
+    ) -> Option<std::sync::Arc<crate::renderer::height_measurer::MeasuredTable>> {
         if self.profile.get().hwp3_layout() || !self.table_has_reflow_block_cell_host(table) {
             return None;
         }
         let profile = self.profile.get();
+        // [hwpx-cowork] 2026-12-24 측정이 읽는 것은 표와 스타일, 아래 측정기에 주는 값뿐이다.
+        let key = (
+            (table as *const Table as usize, styles as *const ResolvedStyleSet as usize),
+            (table.cells.as_ptr() as usize, table.cells.len()),
+            (profile.memo_stamp(), styles.section_tab_key()),
+            self.section_column_spacing_hu.get(),
+        );
+        if let Some(known) = self.reflow_block_table_cache.borrow().get(&key) {
+            return known.clone();
+        }
         let measurer = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
             .with_stored_geometry_policy(profile.stored_geometry_policy())
             .with_native_hwp5(profile.hwp5_stored_pagination_layout())
@@ -66,8 +79,9 @@ impl LayoutEngine {
             measurer.set_section_column_spacing_hu(spacing);
         }
         let measured = measurer.measure_table(table, 0, 0, styles);
-        measured.row_frame_heights.as_ref()?;
-        Some(measured)
+        let made = measured.row_frame_heights.is_some().then(|| std::sync::Arc::new(measured));
+        self.reflow_block_table_cache.borrow_mut().insert(key, made.clone());
+        made
     }
 
     /// 셀 단위 나눔의 페이지 초과 여부는 호스트 밴드와 부동 자식 프레임을 구분한다.

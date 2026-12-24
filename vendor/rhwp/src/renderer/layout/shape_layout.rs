@@ -3981,6 +3981,7 @@ impl LayoutEngine {
             Some(tb) => tb,
             None => return,
         };
+        let _body_tables = self.leave_body_tables(); // [hwpx-cowork] 2026-12-23 글상자 문단의 번호는 본문의 것이 아니다
 
         let mut textbox_path = parent_cell_path.to_vec();
         textbox_path.push(CellPathEntry {

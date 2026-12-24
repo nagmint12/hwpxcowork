@@ -404,6 +404,9 @@ pub(crate) enum FingerprintScope {
     /// [hwpx-cowork] 같은 폭에서 실제로 한 줄이었던 단순 영숫자 단어의 세로 조판만 비교한다.
     /// 호출자는 기존 줄 수·높이·여백도 대조하며 이 키로 글자나 그리기 결과를 재사용하지 않는다.
     MeasuredSingleLine,
+    /// [hwpx-cowork] 2026-12-23 한도 없이 짠 칸 목록(`list_layout::memo`). 저장 줄의 세로 자리는 새 조판이 읽지 않으므로 넣지 않고(표를
+    /// 옮기거나 앞 문단이 늘어도 같은 결과다), 저장 줄의 가로 자리와 메트릭은 넣는다.
+    ListLines,
     /// [hwpx-cowork] 같은 칸 조판의 원문·모양은 모두 대조하고 저장 ID는 0/실재 여부를 구분한다.
     CellLayout,
     /// 본문·칸 흐름의 저장 줄 투영(`render_normalization::stored_word_tail`). 번호 머리·탭·표지는 값으로 넣고
@@ -465,6 +468,9 @@ pub(crate) fn paragraph_fingerprint(
         layout_rebased_body_axis,
         layout_source_text_partition,
         layout_original_body_line: _,
+        file_lines,
+        file_rows,
+        unread_objects,
         layout_cell_grid,
         range_tags,
         field_ranges,
@@ -482,6 +488,7 @@ pub(crate) fn paragraph_fingerprint(
         cell_format_vpos_dirty,
         cell_vpos_reset,
         stored_flow_shifted,
+        stored_flow_moved,
         numbering_marker,
     } = para;
     // 개체·누름틀·동적 필드 값·원고지 격자가 있으면 어느 자리에서도 기억하지 않는다
@@ -628,7 +635,7 @@ pub(crate) fn paragraph_fingerprint(
         fp.put(&(
             *text_start,
             // 합성 줄만 가진 문단(`FlowFormat`)은 첫 줄 기준 상대 좌표, 그 밖은 저장 좌표 그대로.
-            vertical_pos.wrapping_sub(vpos_base),
+            if scope == FingerprintScope::ListLines { 0 } else { vertical_pos.wrapping_sub(vpos_base) },
             *line_height,
             *text_height,
             *baseline_distance,
@@ -648,7 +655,7 @@ pub(crate) fn paragraph_fingerprint(
     fp.put(layout_float_band);
     fp.put(hwpx_axis_shift);
     fp.put(layout_only_fill_lines);
-    if !metrics {
+    if scope != FingerprintScope::ListLines && !metrics {
         fp.put(source_line_seg_vertical_pos);
     }
     fp.put(layout_rebased_body_axis);
@@ -670,6 +677,15 @@ pub(crate) fn paragraph_fingerprint(
         fp.put(cell_format_vpos_dirty);
         fp.put(cell_vpos_reset);
         fp.put(stored_flow_shifted);
+        fp.put(stored_flow_moved);
+    }
+    // [hwpx-cowork] 2026-12-23 파일 줄과 못 읽은 개체는 새 표 조판만 읽는다. 드물어서 열쇠에 넣지 않고 기억하지 않는다.
+    if scope == FingerprintScope::ListLines && (file_lines.is_some() || !unread_objects.is_empty()) {
+        return None;
+    }
+    // [hwpx-cowork] 2026-12-23 줄 가운데 저장 줄로 읽는 수. 지금 길의 기억은 이 값을 모른다(넣으면 적중이 달라진다).
+    if scope == FingerprintScope::ListLines {
+        fp.put(file_rows);
     }
     Some(fp.digest())
 }

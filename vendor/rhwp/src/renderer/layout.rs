@@ -33,7 +33,7 @@ use super::height_cursor::HeightCursor;
 use super::height_measurer::MeasuredTable;
 use super::page_layout::{LayoutRect, PageLayoutInfo};
 use super::pagination::{
-    ColumnContent, EndnoteParaSource, FootnoteRef, FootnoteSource, PageContent, PageItem,
+    ColumnContent, EndnoteParaSource, FootnoteRef, FootnoteSource, PageContent, PageItem, PlacedPiece,
 };
 use super::render_tree::*;
 pub(crate) use super::stored_page_origin::stored_first_margin_is_page_relative;
@@ -223,7 +223,7 @@ fn stored_empty_full_band_tac_table_top(
         return None;
     }
 
-    let band_height_hu = i64::from(table.common.height)
+    let band_height_hu = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     if band_height_hu <= 0 {
@@ -994,7 +994,7 @@ fn host_line_item_follows_table(
     let host_below_table =
         host_line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
             && i64::from(host_line.vertical_pos) - i64::from(previous_end)
-                >= i64::from(table.common.height);
+                >= i64::from(table.seat_height());
     host_below_table
         && page_content.column_contents.iter().any(|column| {
             column
@@ -2285,7 +2285,7 @@ fn tac_paragraph_tail_stored_line_top(
     }
     // ② 표 줄은 마지막 줄이어야 한다(문단 끝의 표).
     let last = stored.last()?;
-    let band_hu = table.common.height as i64
+    let band_hu = table.seat_height() as i64
         + table.outer_margin_top as i64
         + table.outer_margin_bottom as i64;
     if (last.line_height as i64 - band_hu).abs() > 75 {
@@ -2315,7 +2315,7 @@ fn tac_paragraph_tail_stored_line_top(
     let top = line_top + hwpunit_to_px(table.outer_margin_top as i32, dpi);
     // ④ 흐름보다 위로 올리지 않는다. ⑤ 단을 넘지 않는다.
     if top < flow_y - 0.5
-        || top + hwpunit_to_px(table.common.height as i32, dpi) > col_area.y + col_area.height + 1.0
+        || top + hwpunit_to_px(table.seat_height() as i32, dpi) > col_area.y + col_area.height + 1.0
     {
         return None;
     }
@@ -4066,6 +4066,11 @@ pub struct LayoutEngine {
     placement_records: std::cell::RefCell<
         std::collections::HashMap<(usize, usize), super::pagination::PlacementRecord>,
     >,
+    /// [hwpx-cowork] 2026-12-23 본문 단을 그리는 동안의 본문 최상위 표마다의 길과 통째 기록(`record_paint::BodyTables`). 새 길이 꺼져 있거나
+    /// 머리말·각주·글상자·칸처럼 본문이 아닌 목록을 그리는 동안은 없다.
+    body_tables: std::cell::RefCell<Option<std::sync::Arc<record_paint::BodyTables>>>,
+    /// [hwpx-cowork] 2026-12-23 새 표 길의 칸 문단을 그리는 동안, 줄 그리기가 기록에서 읽는 것(`record_paint::RecordLines`).
+    record_cell: std::cell::RefCell<Option<record_paint::RecordLines>>,
     /// [hwpx-cowork] 2026-11-26 R6A: 지금 단의 그릇 안 쪽 기준 개체 기록(`ColumnContent::nested_page_owners`) — 나뉜 칸 그리기가 기록의 쪽 조각에서 그린다.
     pub(crate) nested_page_owners: std::cell::RefCell<Vec<(usize, usize, usize, bool)>>,
     /// [#7418] 같은 host 글의 내용 높이(마지막 줄간격 제외) — typeset 과 같은 값.
@@ -4213,6 +4218,12 @@ pub struct LayoutEngine {
     /// 높이 → 중첩 높이) 아홉 겹 표(docs1094 73498)에서 곱으로 불었다. 비우는 자리는 `nested_mixed_fragment_cache` 와 같다.
     nested_cut_height_cache:
         std::cell::RefCell<std::collections::HashMap<table_layout::NestedCutHeightKey, f64>>,
+    /// [hwpx-cowork] 2026-12-24 재조판 호스트가 든 표의 전체 측정(`measured_reflow_block_table`) — (표 주소, 스타일 주소, 칸 버퍼·칸 수, 조판 성격·탭 간격, 단 간격)
+    /// 키. 쪽 끝에서 그 표를 자를 때 행·칸·컷마다 표를 통째로 다시 재었다(공개 문서 `issue8060`: 앞 표의 Enter 하나에 39ms). 비우는 자리는 `nested_mixed_fragment_cache` 와 같다.
+    #[allow(clippy::type_complexity)]
+    reflow_block_table_cache: std::cell::RefCell<
+        std::collections::HashMap<table_layout::ReflowBlockTableKey, Option<std::sync::Arc<super::height_measurer::MeasuredTable>>>,
+    >,
     table_row_index_cache: table_rows::TableRowIndexCache,
     /// 셀 안에 든 표(중첩 표)의 포인터. 저장 쪽 되감김 줄간격 트림은 쪽 프레임을 소유하는
     /// 바깥 표에만 쓴다. `cell_units_cache` 와 동일 조판 경계에서 clear 한다.
@@ -4255,7 +4266,7 @@ mod header_footer_layout;
 mod hidden_paragraph_marker;
 mod nested_table_origin;
 mod note_reference;
-pub(crate) use note_reference::note_marker_advance_px; // [hwpx-cowork] 2026-12-01 줄 채우기도 읽음
+pub(crate) use note_reference::{note_marker_advance_px, note_marker_list_advance_px}; // [hwpx-cowork] 2026-12-01 줄 채우기도 읽음
 mod note_separator;
 mod paragraph_border;
 mod paragraph_layout;
@@ -4263,6 +4274,7 @@ mod picture_border;
 mod picture_effects; // [hwpx-cowork] 그림 효과(그림자·네온) 공통 결정 — 한/글 2022 실측
 mod textart; // [hwpx-cowork] 글맵시 기본 그리기(글을 상자에 맞춰 늘림) — 한/글 2022 실측
 mod picture_footnote;
+pub(crate) mod record_paint; // [hwpx-cowork] 2026-12-23 새 표 길의 그리기(표 조각 기록만 읽음)
 mod shape_layout;
 mod stored_shape_host;
 mod stored_tac_frame;
@@ -4286,7 +4298,7 @@ mod utils;
 pub(crate) use super::composer::shape_caption_for_layout;
 pub(crate) use paragraph_layout::ensure_min_baseline;
 pub(crate) use paragraph_layout::leading_endnote_prefix_geometry;
-pub(crate) use paragraph_layout::{assign_numbering_markers, list_marker_geometry};
+pub(crate) use paragraph_layout::{assign_numbering_markers, bullet_marker_text, list_marker_geometry};
 pub(crate) use shape_layout::{
     normalized_single_line_inline_textbox_host,
     normalized_single_line_inline_textbox_host_with_storage,
@@ -4387,6 +4399,8 @@ impl LayoutEngine {
             pre_emitted_host_heights: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_list_pushed: std::cell::RefCell::new(std::collections::HashMap::new()),
             placement_records: std::cell::RefCell::new(std::collections::HashMap::new()),
+            body_tables: std::cell::RefCell::new(None),
+            record_cell: std::cell::RefCell::new(None),
             nested_page_owners: std::cell::RefCell::new(Vec::new()),
             pre_emitted_host_content_heights: std::cell::RefCell::new(
                 std::collections::HashMap::new(),
@@ -4435,6 +4449,7 @@ impl LayoutEngine {
             ),
             nested_mixed_fragment_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             nested_cut_height_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            reflow_block_table_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             table_row_index_cache: Default::default(),
             cursor_probe_block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             single_line_overflow_cache: Default::default(),
@@ -4503,6 +4518,7 @@ impl LayoutEngine {
         self.nested_table_body_height_cache.borrow_mut().clear();
         self.nested_mixed_fragment_cache.borrow_mut().clear();
         self.nested_cut_height_cache.borrow_mut().clear();
+        self.reflow_block_table_cache.borrow_mut().clear();
         self.table_row_index_cache.clear();
         self.cursor_probe_block_cache.borrow_mut().clear();
         self.single_line_overflow_cache.clear();
@@ -7599,6 +7615,8 @@ impl LayoutEngine {
         outline_numbering_id: u16,
         wrap_around_paras: &[super::pagination::WrapAroundPara],
     ) -> footnote_frames::BodyFlowBottoms {
+        // [hwpx-cowork] 2026-12-23 새 길 표의 기록과 크기는 본문 단을 그리는 동안만 본다.
+        let _body_tables = self.enter_body_tables(page_content.section_index, paragraphs, measured_tables, styles, false);
         let mut body_flow_bottoms = footnote_frames::BodyFlowBottoms::new(layout.body_area.y);
         let mut prev_zone_y_end: f64 = 0.0;
         let mut current_zone_start_y: f64 = 0.0;
@@ -7989,12 +8007,12 @@ impl LayoutEngine {
                                 {
                                     Some((
                                         super::single_tac_header_tail_px(
-                                            t.common.height,
+                                            t.seat_height(),
                                             t.outer_margin_top,
                                             self.dpi,
                                         ),
                                         super::partial_tac_header_tail_px(
-                                            t.common.height,
+                                            t.seat_height(),
                                             t.outer_margin_bottom,
                                             p.line_segs.last().map_or(0, |line| line.line_spacing),
                                             self.dpi,
@@ -8217,6 +8235,7 @@ impl LayoutEngine {
             layout_info.page_height.max(col_area.y + col_area.height),
         );
         let mut paper_images: Vec<RenderNode> = Vec::new();
+        let _body_tables = self.enter_body_tables(section_index, paragraphs, measured_tables, styles, true); // [hwpx-cowork] 2026-12-23
         let (node, y_offset, _) = self.build_single_column(
             &mut frame,
             &mut paper_images,
@@ -8349,6 +8368,7 @@ impl LayoutEngine {
             layout.page_height,
         );
         let mut paper_images: Vec<RenderNode> = Vec::new();
+        let _body_tables = self.enter_body_tables(page_content.section_index, paragraphs, measured_tables, styles, true); // [hwpx-cowork] 2026-12-23
         let (_node, y_offset, _) = self.build_single_column(
             &mut frame,
             &mut paper_images,
@@ -11269,9 +11289,18 @@ impl LayoutEngine {
                 } else {
                     let absorbed =
                         crate::renderer::float_placement::empty_host_float_successor_absorbed_spacing_px(
+                            // [hwpx-cowork] 2026-12-23 이 함수는 행 번호만 보고 표가 끝났다고 읽는다 — 이어지는 새 길 조각은 넘기지 않는다.
                             item_ordinal
                                 .checked_sub(1)
-                                .and_then(|index| col_content.items.get(index)),
+                                .and_then(|index| col_content.items.get(index))
+                                .filter(|item| match item {
+                                    PageItem::Table { para_index, control_index }
+                                    | PageItem::PartialTable { para_index, control_index, .. } => {
+                                        let piece = self.placed_piece((*para_index, *control_index));
+                                        PlacedPiece::ends_table(piece.as_deref(), || true)
+                                    }
+                                    _ => true,
+                                }),
                             paragraphs,
                             item_para,
                             spacing_before,
@@ -14400,7 +14429,10 @@ impl LayoutEngine {
                         if let Some(crate::model::control::Control::Table(table)) =
                             para.controls.get(*control_index)
                         {
-                            if *end_row >= table.row_count as usize {
+                            let piece = self.placed_piece((*para_index, *control_index));
+                            if PlacedPiece::ends_table(piece.as_deref(), || {
+                                *end_row >= table.row_count as usize
+                            }) {
                                 // [hwpx-cowork] 저장 줄 없는 host: 끝 조각 뒤에 아래 바깥 여백(글줄은 쪽 나눔이 그 뒤 PartialParagraph 로 놓음).
                                 // [hwpx-cowork] 2026-11-04 끝 조각 자리는 저장 줄 있는 host 도(`split_rowbreak_terminal_margin_px`).
                                 if let Some(margin) =
@@ -14660,12 +14692,13 @@ impl LayoutEngine {
             let raw_mt = measured_tables
                 .iter()
                 .find(|mt| mt.para_index == para_index && mt.control_index == control_index);
+            // [hwpx-cowork] 2026-12-23 새 길로 잰 표는 맞추지 않는다(조판 `typeset/table.rs` 와 같다).
             let coanchored_frame = self
                 .render_normalization
                 .borrow()
                 .keeps_coanchored_table_frame(para, t, self.profile.get())
                 .then(|| {
-                    raw_mt.and_then(|measured| {
+                    raw_mt.filter(|measured| !measured.is_record()).and_then(|measured| {
                         match super::height_measurer::fit_measured_table_coanchored_frame_with_storage(
                             measured, t, self.dpi, &crate::storage::Unbounded,
                         ) {
@@ -14677,7 +14710,7 @@ impl LayoutEngine {
                 .flatten();
             let raw_mt = coanchored_frame.as_ref().or(raw_mt);
             let fitted_visible_mt = if is_current_visible_para_float {
-                raw_mt.map(|measured| {
+                raw_mt.filter(|measured| !measured.is_record()).map(|measured| {
                     if self.profile.get().session_edited()
                         || super::height_measurer::measured_table_has_grown_text_row(
                             measured, t, self.dpi,
@@ -14702,7 +14735,7 @@ impl LayoutEngine {
                 None
             };
             let mt = fitted_visible_mt.as_ref().or(raw_mt);
-            let declared_height = hwpunit_to_px(signed_hwpunit(t.common.height), self.dpi);
+            let declared_height = hwpunit_to_px(signed_hwpunit(t.seat_height()), self.dpi);
             let stored_captioned_outer_box = is_current_empty_para_float
                 && *zone_column_count == 1
                 && self.profile.get().hwpx_stored_layout()
@@ -15174,7 +15207,7 @@ impl LayoutEngine {
             let table_visual_height = mt
                 .map(|m| m.total_height)
                 .filter(|h| *h > 0.0)
-                .unwrap_or_else(|| hwpunit_to_px(t.common.height as i32, self.dpi));
+                .unwrap_or_else(|| hwpunit_to_px(t.seat_height() as i32, self.dpi));
             let tac_receipt_seal_line = if is_tac && inline_pos.is_none() {
                 tac_receipt_filler_prefix(
                     para,
@@ -15731,7 +15764,7 @@ impl LayoutEngine {
                         }
                         let table_height = mt
                             .map(|measured| measured.total_height)
-                            .unwrap_or_else(|| hwpunit_to_px(t.common.height as i32, self.dpi));
+                            .unwrap_or_else(|| hwpunit_to_px(t.seat_height() as i32, self.dpi));
                         let gap = if is_current_visible_para_float {
                             0.0
                         } else {
@@ -15777,7 +15810,7 @@ impl LayoutEngine {
                     // (36483048 4쪽: 제목 상자 498.4..534.8 ↔ 표1 459.6..531.2). 이미
                     // 그린 선행 owner 밴드만 피하므로 앵커 예약 이중 계상(#4090)은 없다.
                     let table_y_start = if is_tac && !visible_float_exclusions.is_empty() {
-                        let tac_h = hwpunit_to_px(t.common.height as i32, self.dpi);
+                        let tac_h = hwpunit_to_px(t.seat_height() as i32, self.dpi);
                         let mut floor = table_y_start;
                         for zone in visible_float_exclusions.iter() {
                             if !zone.blocks_text || zone.owner_para >= para_index {
@@ -16492,7 +16525,7 @@ impl LayoutEngine {
                             line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                                 && table.caption.is_none()
                                 && i64::from(line.line_height)
-                                    == i64::from(table.common.height)
+                                    == i64::from(table.seat_height())
                                         + i64::from(table.outer_margin_top)
                                         + i64::from(table.outer_margin_bottom)
                         };
@@ -16549,14 +16582,14 @@ impl LayoutEngine {
                                 & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
                                 == 0
                             && t.caption.is_none()
-                            && t.common.height < 0x8000_0000
+                            && t.seat_height() < 0x8000_0000
                             && i64::from(seg.line_height)
-                                == i64::from(t.common.height)
+                                == i64::from(t.seat_height())
                                     + i64::from(t.outer_margin_top)
                                     + i64::from(t.outer_margin_bottom)
                             && (table_y_end
                                 - table_y_before
-                                - hwpunit_to_px(t.common.height as i32, self.dpi))
+                                - hwpunit_to_px(t.seat_height() as i32, self.dpi))
                             .abs()
                                 <= self.dpi / 7200.0;
                         if owned_stored_tac_frame {
@@ -17075,7 +17108,7 @@ impl LayoutEngine {
             let owned = para
                 .line_segs
                 .get(control_line_seg_index(para, control_index)?)?;
-            if owned.line_height < signed_hwpunit(table.common.height) {
+            if owned.line_height < signed_hwpunit(table.seat_height()) {
                 return None;
             }
             let delta_hu = owned
@@ -18264,8 +18297,8 @@ impl LayoutEngine {
                         || visible_before_tac_on_earlier_lines)
                 {
                     let table_h = para.controls.get(control_index).and_then(|c| match c {
-                        Control::Table(t) if t.common.height < 0x8000_0000 => {
-                            Some(t.common.height as i64)
+                        Control::Table(t) if t.seat_height() < 0x8000_0000 => {
+                            Some(t.seat_height() as i64)
                         }
                         _ => None,
                     });
@@ -18347,9 +18380,9 @@ impl LayoutEngine {
                         stored_lh_covers_om = matches!(
                             para.controls.get(control_index),
                             Some(Control::Table(t))
-                                if t.common.height < 0x8000_0000
+                                if t.seat_height() < 0x8000_0000
                                     && i64::from(seg.line_height)
-                                        >= t.common.height as i64
+                                        >= t.seat_height() as i64
                                             + t.outer_margin_top as i64
                                             + t.outer_margin_bottom as i64
                                             - 10
@@ -18604,6 +18637,11 @@ impl LayoutEngine {
         (y_offset, false)
     }
 
+    /// [hwpx-cowork] 2026-12-23 지금 단에 실린 새 길 표 조각. 없으면 옛 길로 놓인 표다.
+    fn placed_piece(&self, key: (usize, usize)) -> Option<std::sync::Arc<PlacedPiece>> {
+        self.placement_records.borrow().get(&key).and_then(|record| record.piece.clone())
+    }
+
     /// 어울림 배치 표 옆에 빈 리턴 문단을 렌더링
     /// 표는 왼쪽, 문단(하드 리턴)은 오른쪽에 배치
     /// `table_content_offset`: 현재 페이지에서 표시되는 표 콘텐츠의
@@ -18653,6 +18691,9 @@ impl LayoutEngine {
             wrap_anchors,
             ..
         } = ctx;
+        // [hwpx-cowork] 2026-12-23 '표가 끝났나'는 새 길 조각이면 그 기록이, 옛 길이면 자리마다 쓰던 조건이 답한다.
+        let piece = self.placed_piece((para_index, control_index));
+        let piece = piece.as_deref();
         let computed_fragment_frame = ctx
             .paragraph_float_placements
             .get(&(para_index, control_index))
@@ -18692,7 +18733,10 @@ impl LayoutEngine {
             && !host_pre_emitted
             && !host_item_emitted
             && defer_visible_rowbreak_host_text.is_some_and(|row_count| {
-                is_continuation && end_cut.is_empty() && end_row >= row_count
+                is_continuation
+                    && PlacedPiece::ends_table(piece, || {
+                        end_cut.is_empty() && end_row >= row_count
+                    })
             });
         // ── 분할 표 첫 부분: 호스트 문단 텍스트 렌더링 ──
         let opening_host_owns_lead = !computed_fragment_frame
@@ -19024,8 +19068,9 @@ impl LayoutEngine {
                     opens, para, table, self.dpi,
                 ) > 0.0
                     || (is_continuation
-                        && end_cut.is_empty()
-                        && end_row >= table.row_count as usize
+                        && PlacedPiece::ends_table(piece, || {
+                            end_cut.is_empty() && end_row >= table.row_count as usize
+                        })
                         && (!para_has_visible_text(para)
                             || ctx
                                 .paragraph_float_placements
@@ -19057,18 +19102,21 @@ impl LayoutEngine {
                     .get(control_index)
                     .and_then(|control| match control {
                         Control::Table(table)
-                            if end_row >= table.row_count as usize
-                                && (end_cut.is_empty()
-                                    || (!is_block_split
-                                        && !start_cut_is_block
-                                        && !row_cursor_is_nested
-                                        && end_row_height_override.is_none()
-                                        && self.row_cut_units_exhausted(
-                                            table,
-                                            (table.row_count as usize).checked_sub(1)?,
-                                            end_cut,
-                                            styles,
-                                        ))) =>
+                            if PlacedPiece::ends_table(piece, || {
+                                end_row >= table.row_count as usize
+                                    && (end_cut.is_empty()
+                                        || (!is_block_split
+                                            && !start_cut_is_block
+                                            && !row_cursor_is_nested
+                                            && end_row_height_override.is_none()
+                                            && (table.row_count as usize)
+                                                .checked_sub(1)
+                                                .is_some_and(|last| {
+                                                    self.row_cut_units_exhausted(
+                                                        table, last, end_cut, styles,
+                                                    )
+                                                })))
+                            }) =>
                         {
                             let next = paragraphs.get(para_index + 1)?;
                             let outer_bottom = if repeat_fragment_outer_margin
@@ -19114,11 +19162,11 @@ impl LayoutEngine {
                 && !is_tac
                 && host_item_emitted
                 && ctx.float_pushed_line_spacings.contains_key(&para_index)
-                && end_cut.is_empty()
-                && para
-                    .controls
-                    .get(control_index)
-                    .is_some_and(|control| matches!(control, Control::Table(table) if end_row >= table.row_count as usize));
+                && para.controls.get(control_index).is_some_and(|control| {
+                    matches!(control, Control::Table(table) if PlacedPiece::ends_table(piece, || {
+                        end_cut.is_empty() && end_row >= table.row_count as usize
+                    }))
+                });
             if let Some(para_style) = styles
                 .para_styles
                 .get(para_style_id)
@@ -19210,9 +19258,11 @@ impl LayoutEngine {
 
             // 저장 호스트 줄은 표 외곽이 아닌 마지막 조각 뒤의 흐름 공간이다.
             // 분할 조판이 예약한 같은 전진량을 실제 다음 문단 원점에 소비한다.
-            if end_cut.is_empty() && !host_line_owns_trailing_flow {
+            if !host_line_owns_trailing_flow {
                 if let Some(Control::Table(table)) = para.controls.get(control_index) {
-                    if end_row >= table.row_count as usize {
+                    if PlacedPiece::ends_table(piece, || {
+                        end_cut.is_empty() && end_row >= table.row_count as usize
+                    }) {
                         if let Some(advance) = stored_unconsumed_rowbreak_host_advance_hu(
                             self.profile.get().hwp5_stored_pagination_layout(),
                             para,
@@ -19230,9 +19280,11 @@ impl LayoutEngine {
             // empty host Enter owns only the following flow advance. Typeset records
             // the same value on the terminal continuation; consume it here after
             // `last_item_content_bottom` so it cannot enlarge the table border.
-            if is_continuation && end_cut.is_empty() && source_terminal_gap.is_none() {
+            if is_continuation && source_terminal_gap.is_none() {
                 if let Some(Control::Table(table)) = para.controls.get(control_index) {
-                    if end_row >= table.row_count as usize {
+                    if PlacedPiece::ends_table(piece, || {
+                        end_cut.is_empty() && end_row >= table.row_count as usize
+                    }) {
                         y_offset += table_layout::native_terminal_child_host_line_spacing(
                             self.profile.get().hwp5_stored_pagination_layout(),
                             self.render_normalization

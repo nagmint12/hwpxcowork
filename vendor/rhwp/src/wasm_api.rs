@@ -2201,11 +2201,12 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = layoutMemoStats)]
     pub fn layout_memo_stats(&self) -> String {
         format!(
-            "{{\"paragraphFormat\":{},\"storedRows\":{},\"measureFrame\":{},\"metricRequests\":{}}}",
+            "{{\"paragraphFormat\":{},\"storedRows\":{},\"measureFrame\":{},\"metricRequests\":{},\"listLines\":{}}}",
             self.core.paragraph_format_memo.stats().to_json(),
             self.core.stored_rows_memo.stats().to_json(),
             self.core.measure_frame_memo.stats().to_json(),
-            self.core.metric_request_memo.stats().to_json()
+            self.core.metric_request_memo.stats().to_json(),
+            self.core.list_memo.stats().to_json()
         )
     }
 
@@ -2257,6 +2258,55 @@ impl HwpDocument {
         crate::renderer::page_placement_list::set_record_read(enabled);
     }
 
+    /// [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류 비트를 바꾸고 다시 조판한다. 제품 화면은 부르지 않는다(기본값은 엔진 상수).
+    #[wasm_bindgen(js_name = setTableRoute)]
+    pub fn set_table_route(&mut self, bits: u16) {
+        self.core.set_table_route(bits);
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 길 통계
+    /// `{"mask","tables","record","kinds":{종류},"route":{옛 길로 간 까닭},"route_mixed",…}`. 뒤의 이름들은 0 이어야 한다.
+    #[wasm_bindgen(js_name = tableRouteStats)]
+    pub fn table_route_stats(&self) -> String {
+        self.core.table_route_stats()
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 표마다 `[구역, 문단, 조판 부호, 종류 비트, "종류", "까닭"]`. 새 길로 가면 까닭이 빈 글이다.
+    #[wasm_bindgen(js_name = tableRoutes)]
+    pub fn table_routes(&self) -> String {
+        use crate::renderer::list_layout::{kind_name, TableRoute};
+        let mut rows = Vec::new();
+        self.core.survey_table_routes(|section, para, control, bits, route| {
+            let reason = match route {
+                TableRoute::Legacy(reason) => reason.name(),
+                TableRoute::Record(_) => "",
+            };
+            rows.push(serde_json::json!([section, para, control, bits, kind_name(bits), reason]));
+        });
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(자리는 `tableRoutes` 의 앞 세 값)를 새 표·목록 고리로 차례로 짠다.
+    /// `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 종류 스위치는 보지 않고 문서 상태를 바꾸지 않는다.
+    #[wasm_bindgen(js_name = replayTable)]
+    pub fn replay_table(&self, section: u32, para: u32, control: u32, steps: &str) -> Result<String, JsValue> {
+        self.core
+            .replay_table_json(section as usize, para as usize, control as usize, steps)
+            .map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 새 길 표 조각의 기록. 옛 길 표는 내지 않는다.
+    #[wasm_bindgen(js_name = getTableRecords)]
+    pub fn get_table_records(&self, page: u32) -> Result<String, JsValue> {
+        self.core.table_records_json(page).map_err(|e| e.into())
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 옛 길로 조판한 자리마다 `bits` 의 종류를 켰다면 새 길이 냈을 표 높이·첫 판정(그림자). 문서 상태를 바꾸지 않는다.
+    #[wasm_bindgen(js_name = getTableShadow)]
+    pub fn get_table_shadow(&self, bits: u16) -> String {
+        self.core.table_shadow_json(bits)
+    }
+
     /// [hwpx-cowork] 조판 기억의 검증 모드(시험·진단용): 켜면 찾은 결과마다 새로 계산해 견주고
     /// 다른 횟수를 `layoutMemoStats` 의 `verifyMismatches` 로 센다(결과는 새로 계산한 값을 쓴다).
     #[wasm_bindgen(js_name = setLayoutMemoVerify)]
@@ -2266,6 +2316,7 @@ impl HwpDocument {
         self.core.cell_compose_memo.set_verify(enabled);
         self.core.measure_frame_memo.set_verify(enabled);
         self.core.metric_request_memo.set_verify(enabled);
+        self.core.list_memo.set_verify(enabled); // [hwpx-cowork] 2026-12-23
         // [hwpx-cowork] 2026-11-20 구역 조판 체크포인트에서 이어 간 결과도 처음부터 한 조판과 견준다.
         self.core.typeset_resume.verify.set(enabled);
     }
@@ -2347,6 +2398,7 @@ impl HwpDocument {
         self.core.stored_rows_memo.set_enabled(enabled);
         self.core.measure_frame_memo.set_enabled(enabled);
         self.core.metric_request_memo.set_enabled(enabled);
+        self.core.list_memo.set_enabled(enabled); // [hwpx-cowork] 2026-12-23
     }
 
     /// 지연된 페이지네이션을 동기 barrier로 flush하고 최신 페이지 수를 반환한다.
@@ -4299,6 +4351,7 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
         let paragraph = self.core.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
+        let paragraph = &self.core.shown_paragraph(section_idx as usize, parent_para_idx as usize, &path, paragraph); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
         DocumentCore::compute_line_info(paragraph, char_offset as usize).map_err(|e| e.into())
     }
 

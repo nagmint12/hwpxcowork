@@ -37,7 +37,7 @@ pub(super) fn closed_inline_object_line(para: &Paragraph) -> bool {
     let (inline, height, top, bottom) = match control {
         Control::Table(table) => (
             table.common.treat_as_char,
-            i64::from(table.common.height),
+            i64::from(table.seat_height()),
             i64::from(table.outer_margin_top),
             i64::from(table.outer_margin_bottom),
         ),
@@ -154,7 +154,7 @@ pub(crate) fn stored_opening_object_line_top_spacing(
     }
     // 줄 0 은 이 표 하나가 바깥 상자 전체로 소유한다 — 같은 줄의 다른 개체·앞 글자가 없다.
     let first = &para.line_segs[0];
-    let outer_band = i64::from(table.common.height)
+    let outer_band = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     let second_start = para.line_segs[1].text_start;

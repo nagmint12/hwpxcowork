@@ -52,7 +52,7 @@ pub(crate) fn following_first_tac_frame(
         (table.common.treat_as_char
             && table.caption.is_none()
             && control_line_seg_index(para, ci) == Some(0)
-            && i64::from(table.common.height)
+            && i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
                 == i64::from(first.line_height))

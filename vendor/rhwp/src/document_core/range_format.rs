@@ -35,6 +35,8 @@ enum Previous {
         char_shapes: Vec<CharShapeRef>,
         // 되돌리면 저장 줄도 그대로(새로 나누면 구역 첫 문단의 첫 줄 자리·저장 바이트가 원래와 달라진다).
         line_segs: Vec<crate::model::paragraph::LineSeg>,
+        file_lines: Option<Box<crate::model::paragraph::FileLines>>,
+        file_rows: Option<u32>,
     },
 }
 
@@ -573,6 +575,8 @@ impl DocumentCore {
                             para_shape_id: old_psid,
                             char_shapes: para.char_shapes.clone(),
                             line_segs: para.line_segs.clone(),
+                            file_lines: para.file_lines.clone(),
+                            file_rows: para.file_rows,
                         });
                         let new_char = style.char_shape_id as u32;
                         char_style = style.style_type == 1;
@@ -613,6 +617,8 @@ impl DocumentCore {
                         para_shape_id,
                         char_shapes,
                         line_segs,
+                        file_lines,
+                        file_rows,
                     }) = c.original.get(&key)
                     {
                         char_style = false;
@@ -621,6 +627,8 @@ impl DocumentCore {
                         para.para_shape_id = *para_shape_id;
                         para.char_shapes = char_shapes.clone();
                         para.line_segs = line_segs.clone();
+                        para.file_lines = file_lines.clone();
+                        para.file_rows = *file_rows;
                     } else {
                         continue;
                     }
@@ -1005,6 +1013,7 @@ impl DocumentCore {
             .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
             .with_measure_frame_memo(Some(self.measure_frame_memo.clone()));
         measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+        measurer.set_record_tables(self.record_tables_in(section_idx, first..last + 1)); // [hwpx-cowork] 2026-12-23
         let fresh = measurer.measure_section(paragraphs, composed, &self.styles, width);
         let engine = TypesetEngine::new_with_render_normalization(
             self.dpi,

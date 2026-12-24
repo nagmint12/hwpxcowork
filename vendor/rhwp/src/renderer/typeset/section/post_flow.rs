@@ -48,7 +48,7 @@ fn stored_tac_successor_keeps_axis(
             .any(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 || seg.line_height <= 0)
         || successor.vertical_pos <= line.vertical_pos
         || i64::from(line.line_height)
-            != i64::from(table.common.height)
+            != i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
         || !next_spacing_before.is_finite()
@@ -227,7 +227,7 @@ impl TypesetEngine {
                                 .iter()
                                 .filter_map(|c| match c {
                                     Control::Table(t) => Some(
-                                        t.common.height as i64
+                                        t.seat_height() as i64
                                             + t.outer_margin_top as i64
                                             + t.outer_margin_bottom as i64,
                                     ),

@@ -853,6 +853,33 @@ impl Field {
         self.extract_wstring_value("Direction:")
     }
 
+    /// [hwpx-cowork] 2026-12-23 한/글이 문서를 열면서 글이 빈 누름틀에 넣는 안내 글. `Prop`·`dirty`·`editable` 은 보지 않는다(한/글 2022 실측
+    /// `sg3_guide`: 값 30조합 모두 넣음). 명령의 `set:` 길이가 뒤 글(끝 빈칸 하나 뺀 길이)과 맞지 않으면 명령을 통째로 못 읽어 넣지 않고, 명령이
+    /// 아예 없으면 `Direction` 인자를 넣는다. 안내 글은 적힌 길이만큼이다.
+    pub(crate) fn opened_guide(&self) -> Option<&str> {
+        if self.field_type != FieldType::ClickHere {
+            return None;
+        }
+        let string = |key: &str| {
+            self.parameters.items.iter().find_map(|item| match item {
+                Parameter::String { name: Some(name), value, .. } if name == key => Some(value.as_str()),
+                _ => None,
+            })
+        };
+        if self.command.is_empty() {
+            let written = string("Command").is_some();
+            return string("Direction").filter(|guide| !written && !guide.is_empty());
+        }
+        let (units, body) = self.command.strip_prefix("Clickhere:set:")?.split_once(':')?;
+        if body.encode_utf16().count() != units.parse::<usize>().ok()? + 1 {
+            return None;
+        }
+        let (_, value) = body.split_once("Direction:wstring:")?;
+        let (units, value) = value.split_once(':')?;
+        let end = utf16_prefix_end(value, units.parse().ok()?)?;
+        Some(&value[..end]).filter(|guide| !guide.is_empty())
+    }
+
     /// 누름틀(ClickHere) 필드 이름을 반환한다.
     ///
     /// 우선순위: CTRL_DATA name → command Name: 키 → 안내문(Direction) 폴백

@@ -67,10 +67,14 @@ pub(crate) fn owns_saved_object_line(para: &Paragraph) -> bool {
         }
         _ => return false,
     };
+    let height = match control {
+        Control::Table(table) => table.seat_height(), // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 그 높이
+        _ => common.height,
+    };
     common.treat_as_char
-        && common.height > 0
+        && height > 0
         && i64::from(line.line_height)
-            == i64::from(common.height)
+            == i64::from(height)
                 + i64::from(common.margin.top)
                 + i64::from(common.margin.bottom)
 }

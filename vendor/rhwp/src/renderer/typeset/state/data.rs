@@ -236,6 +236,11 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 그 단의 표 항목 기록(`ColumnContent::placement_records`)에 옮기고 비운다.
     pub(in crate::renderer::typeset) table_fragments:
         std::collections::HashMap<(usize, usize), crate::renderer::pagination::TableFragmentRecord>,
+    /// [hwpx-cowork] 2026-12-23 이 단에 놓은 새 구조의 표 조각. `table_fragments` 와 같은 자리에서 단 내용에 옮기고 비운다.
+    pub(in crate::renderer::typeset) table_pieces: std::collections::HashMap<
+        (usize, usize),
+        std::sync::Arc<crate::renderer::pagination::PlacedPiece>,
+    >,
     /// [hwpx-cowork] 2026-11-26 R7A: 표마다 지금까지 낸 조각 수(조각 번호).
     pub(in crate::renderer::typeset) table_fragment_counts: std::collections::HashMap<(usize, usize), u32>,
     /// [#8282] 저장 줄 없는 host 의 배제 영역. 한/글이 그 개체 둘레로 뒤 문단을 조판한 적이

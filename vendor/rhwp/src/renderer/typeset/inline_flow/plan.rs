@@ -296,7 +296,7 @@ fn build_in_frame_with_storage<S: crate::storage::Storage>(
             let width = crate::renderer::hwpunit_to_px(table.common.width as i32, dpi)
                 + margin(table.outer_margin_left)
                 + margin(table.outer_margin_right);
-            let height = crate::renderer::hwpunit_to_px(table.common.height as i32, dpi)
+            let height = crate::renderer::hwpunit_to_px(table.seat_height() as i32, dpi)
                 + margin(table.outer_margin_top)
                 + margin(table.outer_margin_bottom);
             let (left, top) = frame.position(&table.common, width, height);

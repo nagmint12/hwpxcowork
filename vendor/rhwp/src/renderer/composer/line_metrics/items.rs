@@ -313,7 +313,7 @@ pub(super) fn inline_control_line_height_hwp(para: &Paragraph) -> Option<i32> {
             Control::Shape(shape) if shape.common().treat_as_char => {
                 Some(tac_shape_box_hu(shape).1)
             }
-            Control::Table(table) if table.common.treat_as_char => Some(table.common.height as i32),
+            Control::Table(table) if table.common.treat_as_char => Some(table.seat_height() as i32),
             // [hwpx-cowork] 2026-11-04 수식 줄 높이 = sz.height + 바깥 여백 위·아래(한/글 실측).
             Control::Equation(eq) if eq.common.treat_as_char => {
                 Some(crate::renderer::equation::flow_occupied_metrics_hwp(eq).1)
@@ -469,7 +469,7 @@ pub(crate) fn inline_control_size_hwp_with_storage<S: crate::storage::Storage>(
             Control::Table(table) if table.common.treat_as_char => {
                 // [#5785 후속] 선언 폭 우선 — 원시 열 합은 행별 구획이 다른 표에서 과대집계된다.
                 let width = table.flow_width_hu_with_storage(storage)? as i32;
-                (width, table.common.height as i32)
+                (width, table.seat_height() as i32)
             }
             // [hwpx-cowork] 한/글 2022 실측: 수식·양식은 바깥 여백 포함, 한 축이 0이어도 나머지 축 점유.
             Control::Equation(eq) if eq.common.treat_as_char => {

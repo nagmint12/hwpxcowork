@@ -85,6 +85,7 @@ impl TypesetState {
                 reflow_snapshot_pages: None,
                 placement_list: Default::default(),
                 table_fragments: Default::default(),
+                table_pieces: Default::default(),
                 table_fragment_counts: Default::default(),
                 unwitnessed_side_wraps: std::collections::BTreeSet::new(),
                 inline_placements: std::collections::HashMap::new(),
@@ -446,7 +447,8 @@ impl TypesetState {
         control_index: usize,
         row_count: u16,
     ) -> Option<bool> {
-        let is_terminal = |item: &PageItem| match item {
+        use crate::renderer::pagination::PlacedPiece;
+        let is_terminal = |item: &PageItem, piece: Option<&PlacedPiece>| match item {
             PageItem::Table {
                 para_index: item_para_index,
                 control_index: item_control_index,
@@ -460,13 +462,17 @@ impl TypesetState {
             } => {
                 *item_para_index == para_index
                     && *item_control_index == control_index
-                    && *end_row == usize::from(row_count)
-                    && end_cut.is_empty()
+                    // [hwpx-cowork] 2026-12-23 새 길 표는 끝 행까지 담고도 이어질 수 있어 조각 기록이 답한다.
+                    && PlacedPiece::ends_table(piece, || {
+                        *end_row == usize::from(row_count) && end_cut.is_empty()
+                    })
             }
             _ => false,
         };
 
-        if self.data.current_items.iter().any(&is_terminal) {
+        let key = (para_index, control_index);
+        let current = self.data.table_pieces.get(&key).map(|piece| &**piece);
+        if self.data.current_items.iter().any(|item| is_terminal(item, current)) {
             return Some(true);
         }
         self.data
@@ -474,8 +480,10 @@ impl TypesetState {
             .iter()
             .rev()
             .flat_map(|page| page.column_contents.iter().rev())
-            .flat_map(|column| column.items.iter().rev())
-            .any(is_terminal)
+            .any(|column| {
+                let piece = column.placement_records.get(&key).and_then(|r| r.piece.as_deref());
+                column.items.iter().rev().any(|item| is_terminal(item, piece))
+            })
             .then_some(false)
     }
 
@@ -1226,6 +1234,7 @@ impl TypesetState {
         let items = self.take_current_page_items_with_storage(storage)?;
         let placement_records = self.column_placement_records(&items);
         self.data.table_fragments.clear();
+        self.data.table_pieces.clear();
         let nested_page_owners = self.column_nested_page_owners(&items);
         let col_content = ColumnContent {
             paragraph_origins: std::mem::take(&mut self.data.paragraph_origins),
@@ -1384,10 +1393,48 @@ impl TypesetState {
         self.data.table_fragments.insert(key, record);
     }
 
+    /// [hwpx-cowork] 2026-12-23 새 구조로 짠 표 조각 하나를 이 단에 남긴다. 단을 닫기 전에 불러야 그 단의 기록이 된다.
+    #[allow(dead_code)] // 표를 새 길로 놓는 자리가 생기면 뗀다
+    pub(in crate::renderer::typeset) fn record_piece(
+        &mut self,
+        key: (usize, usize),
+        piece: std::sync::Arc<crate::renderer::pagination::PlacedPiece>,
+    ) {
+        self.data.table_pieces.insert(key, piece);
+    }
+
+    /// [hwpx-cowork] 2026-12-23 한 표의 조각이 두 길에 섞였는지 센다(0 이어야 한다). 같은 단에 두 길의 기록이 함께 있거나, 이어지는
+    /// 조각의 길이 앞 조각과 다르면 섞인 것이다. 새 길이 모두 꺼져 있으면 아무 일도 하지 않는다.
+    fn tally_mixed_routes(&self, items: &[PageItem]) {
+        if self.data.profile.table_route() == 0 {
+            return;
+        }
+        for item in items {
+            let (key, continued) = match item {
+                PageItem::Table { para_index, control_index } => ((*para_index, *control_index), false),
+                PageItem::PartialTable { para_index, control_index, is_continuation, .. } => {
+                    ((*para_index, *control_index), *is_continuation)
+                }
+                _ => continue,
+            };
+            let recorded = self.data.table_pieces.contains_key(&key);
+            let before = || {
+                let columns = self.data.pages.iter().rev().flat_map(|page| page.column_contents.iter().rev());
+                columns.filter_map(|column| column.placement_records.get(&key)).next().map(|r| r.piece.is_some())
+            };
+            if (recorded && self.data.table_fragments.contains_key(&key))
+                || (continued && before().is_some_and(|before| before != recorded))
+            {
+                crate::renderer::list_layout::tally("route_mixed");
+            }
+        }
+    }
+
     fn column_placement_records(
         &self,
         items: &[PageItem],
     ) -> std::collections::HashMap<(usize, usize), crate::renderer::pagination::PlacementRecord> {
+        self.tally_mixed_routes(items);
         let in_column = |pi: usize, ci: usize| {
             items.iter().any(|item| match item {
                 PageItem::Shape { para_index, control_index }
@@ -1414,12 +1461,15 @@ impl TypesetState {
             else {
                 continue;
             };
-            let Some(fragment) = self.data.table_fragments.get(&(*para_index, *control_index)).cloned() else {
+            let key = (*para_index, *control_index);
+            let fragment = self.data.table_fragments.get(&key).cloned();
+            // [hwpx-cowork] 2026-12-23 새 길로 놓은 표는 옛 조각 기록 대신 새 조각이 실린다.
+            let piece = self.data.table_pieces.get(&key).cloned();
+            if fragment.is_none() && piece.is_none() {
                 continue;
-            };
-            records
-                .entry((*para_index, *control_index))
-                .or_insert_with(|| crate::renderer::pagination::PlacementRecord {
+            }
+            let record = records.entry(key).or_insert_with(|| {
+                crate::renderer::pagination::PlacementRecord {
                     horizontal: 0..0,
                     vertical: 0..0,
                     layer: 0,
@@ -1427,8 +1477,13 @@ impl TypesetState {
                     seq: 0,
                     has_box: false,
                     fragment: None,
-                })
-                .fragment = Some(fragment);
+                    piece: None,
+                }
+            });
+            if fragment.is_some() {
+                record.fragment = fragment;
+            }
+            record.piece = piece;
         }
         records
     }
@@ -1452,6 +1507,7 @@ impl TypesetState {
         let items = self.take_current_page_items_with_storage(storage)?;
         let placement_records = self.column_placement_records(&items);
         self.data.table_fragments.clear();
+        self.data.table_pieces.clear();
         let nested_page_owners = self.column_nested_page_owners(&items);
         let col_content = ColumnContent {
             paragraph_origins: std::mem::take(&mut self.data.paragraph_origins),
@@ -2208,5 +2264,97 @@ impl TypesetState {
             extra_master_pages: Vec::new(),
             ladder_band_tables: Vec::new(),
         })
+    }
+}
+
+// [hwpx-cowork] 2026-12-23 새 구조의 표 조각이 단을 닫을 때 그 단의 기록이 되는지와, 두 길이 섞인 표를 세는지.
+#[cfg(test)]
+mod record_piece_tests {
+    use super::*;
+    use crate::model::page::{ColumnDef, PageDef};
+    use crate::renderer::list_layout::{reset_tallies, tallies, TablePiece, TablePieceRecord};
+    use crate::renderer::pagination::PlacedPiece;
+
+    fn state(route: u16) -> TypesetState {
+        let layout = PageLayoutInfo::from_page_def(&PageDef::default(), &ColumnDef::default(), 96.0);
+        let profile = crate::model::provenance::LayoutCompatibilityProfile::default().with_table_route(route);
+        let mut st = TypesetState::new(layout, 1, 0, 0.0, 0.0, Default::default());
+        st.data.profile = profile;
+        st
+    }
+    fn piece(more: bool) -> std::sync::Arc<PlacedPiece> {
+        let record = TablePieceRecord {
+            piece: TablePiece { more, ..Default::default() },
+            need: None,
+            col_edges: Vec::new(),
+            contents: Vec::new(),
+            next: None,
+            header: None,
+        };
+        std::sync::Arc::new(PlacedPiece { frame: (0, 0), caption: None, caption_list: None, flow_after: 0, budget: None, record })
+    }
+    fn item(is_continuation: bool) -> PageItem {
+        PageItem::PartialTable {
+            para_index: 0,
+            control_index: 0,
+            start_row: 0,
+            end_row: 2,
+            is_continuation,
+            start_cut: Vec::new(),
+            end_cut: Vec::new(),
+            is_block_split: false,
+            start_cut_is_block: false,
+            row_cursor_is_nested: false,
+            end_row_height_override: None,
+            start_row_height_override: None,
+            straddle_row_relief: Vec::new(),
+            straddle_page_bands: Vec::new(),
+            fragment_row_heights: None,
+            fragment_block_frames: Vec::new(),
+            end_row_owns_stored_frame: false,
+        }
+    }
+    fn mixed() -> u64 {
+        tallies().iter().find(|(name, _)| *name == "route_mixed").unwrap().1
+    }
+
+    #[test]
+    fn a_recorded_piece_moves_into_the_closed_column() {
+        reset_tallies();
+        let mut st = state(1);
+        st.ensure_page();
+        st.data.current_items.push(item(false));
+        st.record_piece((0, 0), piece(true));
+        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), None);
+        st.flush_column();
+        assert!(st.table_pieces.is_empty());
+        let columns = &st.pages.last().unwrap().column_contents;
+        assert_eq!(columns.last().unwrap().placement_records[&(0, 0)].piece, Some(piece(true)));
+        // 끝 행까지 담았지만 이어지는 조각은 끝이 아니다. 이어받은 마지막 조각이 놓이면 끝이다.
+        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), None);
+        st.data.current_items.push(item(true));
+        st.record_piece((0, 0), piece(false));
+        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(true));
+        st.flush_column();
+        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(false));
+        assert_eq!(mixed(), 0);
+        // 이어지는 조각이 옛 길이면 섞인 것이다.
+        st.data.current_items.push(item(true));
+        st.flush_column();
+        assert_eq!(mixed(), 1);
+        reset_tallies();
+    }
+
+    #[test]
+    fn old_route_tables_are_not_checked_while_the_switch_is_off() {
+        reset_tallies();
+        let mut st = state(0);
+        st.ensure_page();
+        st.data.current_items.push(item(false));
+        st.flush_column();
+        let columns = &st.pages.last().unwrap().column_contents;
+        assert!(columns.last().unwrap().placement_records.is_empty());
+        assert_eq!(st.table_host_terminal_fragment_placement(0, 0, 2), Some(false));
+        assert_eq!(mixed(), 0);
     }
 }

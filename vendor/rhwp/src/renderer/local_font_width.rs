@@ -142,6 +142,21 @@ pub(crate) fn local_face_exists_for_lang(font_family: &str, lang: usize) -> bool
     }
 }
 
+/// [hwpx-cowork] 2026-12-23 이 이름이 한글 이름을 따로 가진 설치 글꼴의 영문 이름인가(`HCR Batang` ↔ 함초롬바탕). 한글 Windows 의 글꼴
+/// 목록에는 한글 이름만 오르므로 한/글은 이 이름을 문서의 대체 글꼴로 적으면 찾지 못한다([`super::style_resolver`] 의 글꼴 고르기).
+pub(crate) fn is_english_name_of_korean_face(font_family: &str) -> bool {
+    static KOREAN: std::sync::OnceLock<std::collections::HashSet<u16>> = std::sync::OnceLock::new();
+    let hangul = |name: &str| name.chars().any(|c| ('가'..='힣').contains(&c));
+    if hangul(font_family) {
+        return false;
+    }
+    let Some(face) = find_local_face(font_family) else { return false };
+    let base = LOCAL_FONT_FACES.as_ptr() as usize;
+    let at = (face as *const LocalFontFace as usize).wrapping_sub(base) / std::mem::size_of::<LocalFontFace>();
+    let named = KOREAN.get_or_init(|| LOCAL_FONT_NAMES.iter().filter(|(name, _)| hangul(name)).map(|&(_, id)| id).collect());
+    u16::try_from(at).is_ok_and(|at| named.contains(&at))
+}
+
 fn round_half_away(x: f64) -> i64 {
     let r = (x.abs() + 0.5 + 1e-9).floor() as i64;
     if x < 0.0 {

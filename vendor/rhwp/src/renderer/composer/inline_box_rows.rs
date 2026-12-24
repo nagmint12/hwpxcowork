@@ -15,6 +15,10 @@ pub(crate) fn normalized_host(
     profile: LayoutCompatibilityProfile,
 ) -> Option<Paragraph> {
     normalized_host_with_table_height(source, styles, |table, index| {
+        // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 다시 재지 않는다.
+        if let Some((body, extra)) = table.seat.get() {
+            return Some(body + extra);
+        }
         let measured = HeightMeasurer::new(dpi)
             .with_stored_geometry_policy(profile.stored_geometry_policy())
             .with_native_hwp5(profile.hwp5_stored_pagination_layout())
@@ -74,12 +78,33 @@ pub(crate) fn normalized_host_with_table_height_with_storage<S: crate::storage::
             }
         }
         let (index, control) = owner?;
+        // [hwpx-cowork] 2026-12-23 엔진이 문서를 열거나 고칠 때 지은 줄에는 옛 길로 잰 표 높이가 들어 있다. 새 길로 짠 높이로 바꾼다 — 줄이 줄어드는 것과 캡션이 든
+        // 표도. 안 바꾸면 뒤 문단이 옛 줄의 자리로 돌아와 표와 겹친다(한/글 2022 줄 기록 issue9833 구역 7 문단 3680: 19,584, 옛 측정 18,384). px 를 오가며 생긴
+        // 1HU 차이로는 바꾸지 않는다: 구역이 통째로 사본이 되어 다른 옛 길 표의 나눔까지 달라진다(issue10520).
+        if let (Control::Table(table), true) =
+            (control, stored.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+        {
+            if let Some((body, extra)) = table.seat.get() {
+                let margins = i32::from(table.outer_margin_top).max(0) + i32::from(table.outer_margin_bottom).max(0);
+                let font = source.char_shape_id_at(0).and_then(|id| styles.char_styles.get(id as usize));
+                let text = font.map_or(0, |font| px_to_hwpunit(font.font_size, crate::renderer::DEFAULT_DPI));
+                let height = (body + extra + margins).max(text);
+                if (height - stored.line_height).abs() <= 1 {
+                    return None;
+                }
+                let mut projected = crate::storage::optional(storage.clone_paragraph(source), failure)?;
+                projected.line_segs[0].line_height = 0;
+                super::line_breaking::apply_inline_control_line_height(&mut projected.line_segs[0], height);
+                projected.source_line_seg_vertical_pos = None;
+                return Some(projected);
+            }
+        }
         let mut table_height = None;
         let height = match control {
             Control::Table(table) if table.common.treat_as_char && table.caption.is_none() => {
                 let margins = i32::from(table.outer_margin_top)
                     .checked_add(i32::from(table.outer_margin_bottom))?;
-                let declared = i32::try_from(table.common.height).ok()?;
+                let declared = i32::try_from(table.seat_height()).ok()?;
                 // 측정 전체를 항상 반복하지 않는다. 활성 서식보다 작은 빈 em 캐시가
                 // 있거나, 선언한 상자 자체도 못 담는 줄에서만 같은 표 측정기를 쓴다.
                 let stale_empty = !table.common.size_protect

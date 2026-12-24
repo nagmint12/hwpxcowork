@@ -71,13 +71,23 @@ pub(super) fn prepare(
         .then(|| {
             para.controls.iter().enumerate().find_map(|(ci, ctrl)| {
                 let Control::Table(t) = ctrl else { return None };
+                // [hwpx-cowork] 2026-12-23 새 길로 짠 표가 든 줄보다 크면(저장 줄이 낡음) 편집했는지·얼마나 큰지와 상관없이 표가 차지하는 높이로
+                // 드는지 본다. 선언 높이와 견주면 새 높이가 곧 선언이라 늘 같게 나온다.
+                if let Some((body, extra)) = t.seat.get().filter(|_| flow.is_effective_tac_table(para, t, fmt)) {
+                    let margins = i32::from(t.outer_margin_top).max(0) + i32::from(t.outer_margin_bottom).max(0);
+                    let occupied = hwpunit_to_px(body + extra + margins, dpi);
+                    let line = fmt.line_heights.get(flow.tac_table_line_index(para, t, fmt).unwrap_or(0));
+                    let row = line.copied().unwrap_or(0.0)
+                        + if crate::renderer::para_has_no_stored_line_segs(para) { fmt.tac_outer_margin_v_px } else { 0.0 };
+                    return (occupied > row + dpi / 7200.0).then_some(fmt.spacing_before + occupied);
+                }
                 if !flow.is_effective_tac_table(para, t, fmt)
                     || !(flow.session_edited()
                         || flow.single_tac_line_has_unstored_cell_text(para, t, fmt, tac_count))
                 {
                     return None;
                 }
-                let declared = hwpunit_to_px(t.common.height as i32, dpi);
+                let declared = hwpunit_to_px(t.seat_height() as i32, dpi);
                 measured_tables
                     .iter()
                     .find(|m| m.para_index == para_idx && m.control_index == ci)
@@ -101,7 +111,7 @@ pub(super) fn prepare(
                 };
                 crate::renderer::composer::owned_rowbreak_tac_height(para, ci).filter(|height| {
                     i64::from(*height)
-                        >= i64::from(table.common.height)
+                        >= i64::from(table.seat_height())
                             + i64::from(table.outer_margin_top)
                             + i64::from(table.outer_margin_bottom)
                 })

@@ -967,10 +967,84 @@ pub(crate) fn parse_hwpx_with_reservation(
     }
     // 개체 번호는 autoNum 필드의 저장 캐시나 필드 개수가 아니라 실제 소유 개체의
     // numberingType과 순번에서 결정한다. 각주·쪽 번호의 별도 저장 계약은 유지한다.
+    let written = marks_in_order(&mut doc);
     super::auto_numbers::assign_object_numbers(&mut doc);
     // [hwpx-cowork] 각주·미주의 구역/쪽별 번호 다시 매김은 별도로 보존한다.
     let _ = super::assign_note_numbers(&mut doc);
+    mark_renumbered_lines(&mut doc, &written);
     Ok(doc)
+}
+
+/// [hwpx-cowork] 한/글이 열 때 새로 세는 부호의 값: 번호, 각주·미주면 번호 모양(종류·앞·뒤 글자·사용자 글자인가)까지.
+type CountedMark = (u16, [u16; 3], bool);
+
+/// 새로 세는 번호(그림·표·수식·각주·미주)의 값. 쪽 번호·전체 쪽수는 값이 달라도 줄을 버리지 않으므로 `None`.
+fn counted_mark(control: &crate::model::control::Control) -> Option<CountedMark> {
+    use crate::model::control::{AutoNumberType, Control};
+    let look = |shape: u32, before: u16, after: u16| [(shape & 0xFF) as u16, before, after];
+    match control {
+        Control::AutoNumber(number) => {
+            let counted = !matches!(number.number_type, AutoNumberType::Page | AutoNumberType::TotalPage);
+            counted.then_some((number.number, [0; 3], false))
+        }
+        Control::Footnote(note) => Some((
+            note.number,
+            look(note.number_shape, note.before_decoration_letter, note.after_decoration_letter),
+            note.decoration_is_user_char,
+        )),
+        Control::Endnote(note) => Some((
+            note.number,
+            look(note.number_shape, note.before_decoration_letter, note.after_decoration_letter),
+            note.decoration_is_user_char,
+        )),
+        _ => None,
+    }
+}
+
+fn each_paragraph(doc: &mut Document, mut visit: impl FnMut(&mut crate::model::paragraph::Paragraph, bool)) {
+    use crate::model::footnote::FootnoteNumbering;
+    use crate::model::identity::walk::{walk, Node};
+    for section in &mut doc.sections {
+        let by_page = section.section_def.footnote_shape.numbering == FootnoteNumbering::RestartPage;
+        let _ = walk(&mut section.paragraphs, |node| {
+            if let Node::Paragraph(para) = node {
+                visit(para, by_page);
+            }
+            Ok(())
+        });
+    }
+}
+
+fn marks_in_order(doc: &mut Document) -> Vec<CountedMark> {
+    let mut out = Vec::new();
+    each_paragraph(doc, |para, _| out.extend(para.controls.iter().filter_map(counted_mark)));
+    out
+}
+
+/// 파일의 번호나 번호 모양이 새로 센 값과 다르면 한/글은 그 부호가 든 줄의 앞 줄부터 저장 줄을 버린다. 쪽마다 새로 매기는 각주는 다시 셀 때
+/// 모두 1 로 본다(한/글 2022 실측 `stored7`·`stored7v`: 번호 다름 19곳, 모양 다름 7곳, 쪽마다 새로 3곳).
+/// 지금 길의 줄은 그대로 두고 새 표 조판이 읽는 자리에만 적는다.
+fn mark_renumbered_lines(doc: &mut Document, written: &[CountedMark]) {
+    use crate::model::control::Control;
+    let mut written = written.iter();
+    each_paragraph(doc, |para, by_page| {
+        let mut changed = None;
+        for (index, control) in para.controls.iter().enumerate() {
+            let Some(mut now) = counted_mark(control) else { continue };
+            if by_page && matches!(control, Control::Footnote(_)) {
+                now.0 = 1;
+            }
+            if written.next() != Some(&now) {
+                changed.get_or_insert(index);
+            }
+        }
+        let Some(changed) = changed else { return };
+        let stale_at = para.control_utf16_positions().get(changed).copied();
+        if let Some(mut lines) = para.take_file_lines() {
+            lines.stale_at = stale_at;
+            para.file_lines = Some(lines);
+        }
+    });
 }
 
 /// 비밀번호와 함께 HWPX를 연다.
@@ -1131,6 +1205,44 @@ mod tests {
     fn test_parse_hwpx_invalid_data() {
         let result = parse_hwpx(&[0u8; 10]);
         assert!(result.is_err());
+    }
+
+    /// [hwpx-cowork] 번호나 번호 모양이 새로 센 값과 다르면 그 부호의 자리를 적는다. 쪽 번호는 아니고, 쪽마다 새로 매기는 각주는 1 과 견준다
+    /// (한/글 2022 실측 `stored7`·`stored7v`).
+    #[test]
+    fn marks_the_first_renumbered_control_of_a_paragraph() {
+        use crate::model::control::{AutoNumber, AutoNumberType, Control};
+        use crate::model::footnote::{Footnote, FootnoteNumbering};
+        use crate::model::paragraph::{LineSeg, Paragraph};
+        let auto = |number_type, number| Control::AutoNumber(AutoNumber { number_type, number, ..Default::default() });
+        let note = |number, after| {
+            Control::Footnote(Box::new(Footnote { number, after_decoration_letter: after, ..Default::default() }))
+        };
+        let stale = |written: Vec<Control>, now: Vec<Control>, by_page: bool| {
+            let count = written.len() as u32;
+            let para = |controls: Vec<Control>| Paragraph {
+                char_count: count * 8 + 1,
+                controls,
+                line_segs: vec![LineSeg::default()],
+                ..Default::default()
+            };
+            let mut doc = Document { sections: vec![Section::default()], ..Default::default() };
+            if by_page {
+                doc.sections[0].section_def.footnote_shape.numbering = FootnoteNumbering::RestartPage;
+            }
+            doc.sections[0].paragraphs = vec![para(written)];
+            let marks = marks_in_order(&mut doc);
+            doc.sections[0].paragraphs = vec![para(now)];
+            mark_renumbered_lines(&mut doc, &marks);
+            doc.sections[0].paragraphs[0].file_lines.as_ref().map(|file| file.stale_at)
+        };
+        let table = |n| auto(AutoNumberType::Table, n);
+        let page = |n| auto(AutoNumberType::Page, n);
+        assert_eq!(stale(vec![table(1), table(2)], vec![table(1), table(2)], false), None);
+        assert_eq!(stale(vec![page(7), table(9), table(2)], vec![page(1), table(1), table(2)], false), Some(Some(8)));
+        assert_eq!(stale(vec![note(1, 41), note(2, 46)], vec![note(1, 41), note(2, 41)], false), Some(Some(8)));
+        assert_eq!(stale(vec![note(1, 41)], vec![note(1, 41)], true), None);
+        assert_eq!(stale(vec![note(2, 41)], vec![note(2, 41)], true), Some(Some(0)));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub(in crate::renderer::typeset) fn prepare(
                 }
         })
         || crate::renderer::layout::control_line_seg_index(para, control_index) != Some(0)
-        || (measured_body_height - hwpunit_to_px(table.common.height as i32, dpi)).abs()
+        || (measured_body_height - hwpunit_to_px(table.seat_height() as i32, dpi)).abs()
             > dpi / 7200.0
         || seg.line_spacing < 0
         || !crate::renderer::composer::tac_next_line_full_spacing(

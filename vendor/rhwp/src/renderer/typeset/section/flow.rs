@@ -212,7 +212,7 @@ impl TypesetEngine {
                     .get(para_idx + 1)
                     .map(|next| crate::renderer::typeset::line_advance::rows_advance_px(&next.line_segs, self.dpi));
                 let remaining = st.available_height() - st.current_height;
-                let table_h = hwpunit_to_px(prev_table.common.height as i32, self.dpi);
+                let table_h = hwpunit_to_px(prev_table.seat_height() as i32, self.dpi);
                 if original_hwpx_tac_filled_page_keeps_short_trail(
                     !st.profile.hwp5_stored_pagination_layout(),
                     prev_table,

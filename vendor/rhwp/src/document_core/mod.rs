@@ -48,6 +48,7 @@ mod host_font_environment;
 mod loaded_frame_restore;
 mod table_reflow_owners;
 mod tac_host_rows;
+pub(crate) mod record_tables; // [hwpx-cowork] 2026-12-23 새 구조로 짜는 본문 표의 측정
 pub use canvas_metric_requests::{CanvasMetricBatch, CanvasMetricReply, CanvasMetricRequest};
 pub use host_font_environment::{
     DeclaredFontFallbackRequest, ObservedFontFallback, ObservedFontSource,
@@ -220,6 +221,10 @@ pub(crate) struct TypesetResumeControl {
     pub(crate) tail_completed: std::cell::Cell<u64>,
     /// 문단 내용으로 찾는 조판 기억을 버린 횟수(스타일·글꼴 측정 환경 변경). 체크포인트는 같은 세대에서만 쓴다.
     pub(crate) layout_generation: std::cell::Cell<u64>,
+    /// [hwpx-cowork] 2026-12-23 진단이 바꾼 표 길(`setTableRoute`). 없으면 제품 기본값 `list_layout::DEFAULT_ROUTE`.
+    pub(crate) table_route: std::cell::Cell<Option<crate::renderer::list_layout::RouteMask>>,
+    /// [hwpx-cowork] 2026-12-23 지금 도는 쪽 나눔이 만든 새 길 표의 측정(`record_tables`).
+    pub(crate) record_pass: record_tables::RecordPass,
 }
 
 pub(crate) struct PendingPaginationJob {
@@ -419,6 +424,8 @@ pub struct DocumentCore {
         std::sync::Arc<crate::renderer::height_measurer::MeasureFrameMemo>,
     // 보충 측정 요청 모으기의 문단별 기억(`canvas_metric_requests::MetricRequestMemo`) — 보충 측정값이 바뀌어도 남긴다.
     pub(crate) metric_request_memo: std::sync::Arc<canvas_metric_requests::MetricRequestMemo>,
+    /// [hwpx-cowork] 2026-12-23 한도 없이 짠 칸 목록의 기억(`renderer::list_layout`). 새 표 조각 조판만 쓴다.
+    pub(crate) list_memo: std::sync::Arc<crate::renderer::list_layout::ListMemo>,
     // [hwpx-cowork] 지난 쪽 나눔 뒤에 바뀐 것이 글 편집(본문 한 문단의 짧은 글·표 칸의 미룬 글)뿐인가.
     // 그 글 편집 경로만 켜고(`text_edit_trust_*`), 구역을 dirty 로 표시하거나 쪽 나무 캐시를 버리는 모든 경로가 끈다.
     // 2026-11-18 에는 켜진 채 시작하는 쪽 나눔만 칸 문단 줄 구성 기억을 남겼다. 2026-11-19 부터는 기억을 늘
@@ -715,6 +722,42 @@ impl DocumentCore {
         self.document
             .layout_profile()
             .with_hangul2024_layout(self.hangul2024_compat)
+            .with_table_route(self.table_route().0)
+    }
+
+    /// [hwpx-cowork] 2026-12-23 새 구조로 짜는 표의 종류.
+    pub(crate) fn table_route(&self) -> crate::renderer::list_layout::RouteMask {
+        let chosen = self.typeset_resume.table_route.get();
+        chosen.unwrap_or(crate::renderer::list_layout::DEFAULT_ROUTE)
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류를 바꾸고 처음부터 다시 조판한다. 제품 화면은 부르지 않는다 —
+    /// 편집기·서버·설치 앱의 값이 어긋나면 같은 문서의 쪽이 갈린다.
+    pub fn set_table_route(&mut self, bits: u16) {
+        use crate::renderer::list_layout::{reset_tallies, RouteMask};
+        reset_tallies();
+        crate::renderer::layout::record_paint::reset_painted(self.split_cell_doc_id);
+        let route = RouteMask(bits & 0x7fff); // 표지가 싣는 15비트
+        if self.table_route() == route {
+            return;
+        }
+        self.typeset_resume.table_route.set(Some(route));
+        // 조판 기억·체크포인트는 표지(`effective_layout_profile`)로 갈리지만, 이미 잰 표와 그린 쪽은 표지를 보지 않는다.
+        self.mark_all_sections_dirty();
+        self.measured_tables.clear();
+        self.measured_sections.clear();
+        self.dirty_paragraphs.clear();
+        // 표가 든 문단의 구성에는 앞 길의 표 높이가 들어 있다.
+        for (section, composed) in self.document.sections.iter().zip(&mut self.composed) {
+            let _tabs = self.styles.section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
+            for (para, slot) in section.paragraphs.iter().zip(composed) {
+                if para.controls.iter().any(|c| matches!(c, crate::model::control::Control::Table(t) if t.common.treat_as_char)) {
+                    *slot = crate::renderer::composer::compose_paragraph_with_horizontal_shaping(para, &self.styles);
+                }
+            }
+        }
+        self.invalidate_page_tree_cache();
+        self.paginate();
     }
 
     /// [hwpx-cowork] 스타일·글꼴 측정 환경이 바뀜 — 문단 내용으로 찾는 조판 기억을 모두 버린다
@@ -735,6 +778,7 @@ impl DocumentCore {
         self.paragraph_format_memo.invalidate();
         self.stored_rows_memo.invalidate();
         self.measure_frame_memo.invalidate();
+        self.list_memo.invalidate();
     }
 
     /// [hwpx-cowork] 글꼴 측정 환경의 표지에서 보충 측정값을 뺀 것 — dpi·실제 글꼴 등록 세대·호환 정책.
@@ -929,6 +973,7 @@ impl DocumentCore {
             ),
             measure_frame_memo: Default::default(),
             metric_request_memo: Default::default(),
+            list_memo: std::sync::Arc::new(crate::renderer::list_layout::list_memo()),
             only_text_edits_pending: std::cell::Cell::new(false),
             progressive_open_page_budget: None,
             progressive_open_job: None,

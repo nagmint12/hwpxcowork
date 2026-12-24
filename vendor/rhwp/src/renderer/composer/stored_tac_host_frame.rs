@@ -57,12 +57,12 @@ pub(crate) fn stored_tac_host_frame(para: &Paragraph) -> Option<StoredTacHostFra
                     && table.common.flow_with_text
                     && !table.common.allow_overlap
                     && table.caption.is_none()
-                    && table.common.height > 0
-                    && table.common.height <= i32::MAX as u32
+                    && table.seat_height() > 0
+                    && table.seat_height() <= i32::MAX as u32
                     && !table.cells.iter().any(|cell| cell.dirty_flag)
                     && super::control_slot_line_index(para, index) == Some(0)
                     && i64::from(first.line_height)
-                        == i64::from(table.common.height)
+                        == i64::from(table.seat_height())
                             + i64::from(table.outer_margin_top)
                             + i64::from(table.outer_margin_bottom)
                     && first.text_height == first.line_height =>

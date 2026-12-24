@@ -93,7 +93,9 @@ pub(super) fn format_with_storage<S: crate::storage::Storage>(
     let mt = measured_tables
         .iter()
         .find(|mt| mt.para_index == para_idx && mt.control_index == ctrl_idx);
-    let closed_frame = if keeps_coanchored_frame {
+    // [hwpx-cowork] 2026-12-23 새 길로 잰 표는 어떤 맞춤도 받지 않는다 — 표 상자와 뒤 문단이 같은 높이를 쓴다.
+    let record = mt.is_some_and(MeasuredTable::is_record);
+    let closed_frame = if keeps_coanchored_frame && !record {
         mt.map(|measured| {
             crate::renderer::height_measurer::fit_measured_table_coanchored_frame_with_storage(
                 measured, table, dpi, storage,
@@ -170,13 +172,17 @@ pub(super) fn format_with_storage<S: crate::storage::Storage>(
         )
     };
 
-    let effective_height = crate::renderer::height_measurer::whole_table_frame_height(
-        table,
-        effective_height,
-        dpi,
-        profile().hwp5_stored_pagination_layout() || profile().hwpx_stored_layout(),
-        styles,
-    );
+    let effective_height = if record {
+        effective_height
+    } else {
+        crate::renderer::height_measurer::whole_table_frame_height(
+            table,
+            effective_height,
+            dpi,
+            profile().hwp5_stored_pagination_layout() || profile().hwpx_stored_layout(),
+            styles,
+        )
+    };
     let effective_height = external_flow.map_or(effective_height, |flow| flow.effective_height);
     let total_height = effective_height + host_spacing.before + host_spacing.after;
 
@@ -288,6 +294,9 @@ pub(crate) fn fit_measured_for_host_with_storage<S: crate::storage::Storage>(
     profile: impl Fn() -> LayoutCompatibilityProfile,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if mt.is_some_and(MeasuredTable::is_record) {
+        return Ok(None); // [hwpx-cowork] 2026-12-23 새 길로 잰 값을 그대로 쓴다
+    }
     crate::storage::with_optional(|failure| {
         // An outer wrapper's height is a physical frame, not a target height for
         // proportional rescaling of the unwrapped child's rows.

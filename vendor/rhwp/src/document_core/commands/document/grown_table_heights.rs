@@ -78,7 +78,9 @@ impl DocumentCore {
                     // owner may write the newly measured frame back to HWPX.
                     let edited_owner = self.table_text_reflowed_path_exists(
                         section_idx, para_idx, control_idx);
-                    let may_write_frame = !table.common.hwpx_size_rule || edited_owner;
+                    // 새 길로 짠 표의 높이는 기록에서 적는다(`queries/record_save.rs`). 여기서는 안쪽 표까지 차례만 센다.
+                    let may_write_frame = (!table.common.hwpx_size_rule || edited_owner)
+                        && !self.laid_by_record(section_idx, para_idx, control_idx);
                     let content = self
                         .measured_tables
                         .get(section_idx)
@@ -96,6 +98,7 @@ impl DocumentCore {
                             // 조판과 같은 하한을 사용한다.
                             let closed = if profile.hwp5_stored_pagination_layout()
                                 && !edited_owner
+                                && !measured.is_record() // [hwpx-cowork] 2026-12-23 새 길로 잰 표는 맞추지 않는다
                                 && crate::renderer::float_placement::stored_inline_host_has_separate_float_frame(paragraph, table)
                             {
                                 crate::renderer::height_measurer::fit_measured_table_coanchored_frame_with_storage(

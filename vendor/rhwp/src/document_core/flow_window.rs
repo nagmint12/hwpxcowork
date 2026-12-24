@@ -472,6 +472,7 @@ impl DocumentCore {
             .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
             .with_measure_frame_memo(Some(self.measure_frame_memo.clone()));
         measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+        measurer.set_record_tables(self.record_tables_in(idx, range.clone())); // [hwpx-cowork] 2026-12-23
         let old = &self.pagination[idx].pages[window.pages.start];
         let width = old.layout.column_areas.first().map(|a| a.width);
         let bits = self.dirty_paragraphs[idx]

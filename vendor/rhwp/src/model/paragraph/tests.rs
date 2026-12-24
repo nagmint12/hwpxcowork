@@ -1888,3 +1888,108 @@ fn test_merge_keeps_unrelated_orphan_field_end() {
     assert!(front.field_ranges.is_empty());
     assert_eq!(front.orphan_field_ends.len(), 1);
 }
+
+/// [hwpx-cowork] 모델에 싣지 않은 개체의 자리는 편집을 따라간다 — 앞에 넣은 글만큼 밀리고, 앞에서 나누면 새 문단으로 가고, 둘러싼 글을 지우면
+/// 함께 지워진다.
+#[test]
+fn an_unread_object_follows_the_text_around_it() {
+    let unread = |at| UnreadObject { at, char_shape_id: 0, control: Control::Bookmark(Default::default()) };
+    let paragraph = || {
+        let mut p = Paragraph { char_shapes: vec![CharShapeRef { start_pos: 0, char_shape_id: 0 }], ..Paragraph::new_empty() };
+        p.insert_text_at(0, "가나다라");
+        p.unread_objects = vec![unread(2)];
+        p
+    };
+    let at = |p: &Paragraph| p.unread_objects.iter().map(|o| o.at).collect::<Vec<_>>();
+
+    let mut p = paragraph();
+    p.insert_text_at(1, "마마마");
+    assert_eq!(at(&p), [5]);
+    p.insert_text_at(7, "바");
+    assert_eq!(at(&p), [5]);
+    p.delete_text_at(0, 1);
+    assert_eq!(at(&p), [4]);
+    p.delete_text_at(3, 2);
+    assert!(at(&p).is_empty());
+
+    for (split, stays, goes) in [(1, vec![], vec![1]), (2, vec![], vec![0]), (3, vec![2], vec![]), (4, vec![2], vec![])] {
+        let mut front = paragraph();
+        let mut back = front.split_at(split);
+        assert_eq!((at(&front), at(&back)), (stays, goes), "{split}");
+        front.merge_from(&back);
+        assert_eq!(at(&front), [2], "{split}");
+        back.unread_objects.clear();
+    }
+}
+
+/// 한/글 실측 `st7_edit` 의 여섯 줄 문단: 줄 시작 0·25·49·72·96·119, 글 128자. `rows` = 지금까지 남은 파일 줄 수.
+fn six_rows(rows: Option<u32>) -> Paragraph {
+    let mut p = Paragraph::default();
+    p.insert_text_at(0, &"가".repeat(128));
+    p.line_segs = [0, 25, 49, 72, 96, 119]
+        .map(|text_start| LineSeg { text_start, line_height: 1500, tag: LineSeg::TAG_SINGLE_SEGMENT_LINE, ..Default::default() })
+        .to_vec();
+    p.file_rows = rows;
+    p
+}
+
+/// [hwpx-cowork] 편집 뒤에도 저장 줄로 남는 앞줄 수는 한/글이 남긴 수와 같다(`st7_edit__M`·`v7_short__S4` 의 E·U 편집 — 넣기·지우기, 줄 가운데·
+/// 첫 글자·문단 처음과 끝). 앞서 남은 수보다 늘지 않는다.
+#[test]
+fn an_edit_keeps_the_file_rows_well_above_it() {
+    let typed = |at: usize| {
+        let mut p = six_rows(None);
+        p.insert_text_at(at, "가");
+        p.file_rows
+    };
+    assert_eq!([80, 72, 95, 10, 123, 30, 0, 25].map(typed), [2, 1, 2, 0, 4, 0, 0, 0].map(Some));
+    let erased = |at: usize, count: usize| {
+        let mut p = six_rows(None);
+        p.delete_text_at(at, count);
+        p.file_rows
+    };
+    assert_eq!([(80, 1), (72, 1), (71, 1), (80, 48)].map(|(at, count)| erased(at, count)), [2, 1, 1, 2].map(Some));
+    let mut p = six_rows(Some(1));
+    p.insert_text_at(123, "가");
+    assert_eq!(p.file_rows, Some(1));
+    // 글을 고치지 않는 되풀이는 값을 바꾸지 않는다.
+    assert_eq!(six_rows(None).clone().file_rows, None);
+}
+
+/// [hwpx-cowork] 줄을 갈아 끼우면 값과 끝 자리가 그대로인 앞줄만 파일의 것이다. 세로 자리는 다시 매기는 값이라 견주지 않는다.
+#[test]
+fn new_rows_keep_only_the_file_rows_they_repeat() {
+    let kept = |rows: Option<u32>, change: fn(&mut Vec<LineSeg>)| {
+        let mut p = six_rows(rows);
+        let mut next = p.line_segs.clone();
+        next.iter_mut().for_each(|seg| seg.vertical_pos += 700);
+        change(&mut next);
+        p.replace_line_segs(next);
+        p.file_rows
+    };
+    assert_eq!(kept(Some(2), |next| next[2].line_height = 1000), Some(2));
+    assert_eq!(kept(Some(2), |next| next[1].line_height = 1000), Some(1));
+    // 둘째 줄의 시작은 같아도 끝이 달라졌다.
+    assert_eq!(kept(Some(2), |next| next[2].text_start = 48), Some(1));
+    assert_eq!(kept(Some(4), |next| next.truncate(3)), Some(2));
+    // 글을 고치지 않고 줄만 새로 지은 것(문단 모양·폭)은 하나도 안 남는다.
+    assert_eq!(kept(None, |_| ()), Some(0));
+
+    let mut front = six_rows(None);
+    let back = front.split_at(80);
+    assert_eq!((front.file_rows, back.file_rows), (Some(0), Some(0)));
+    front.merge_from(&back);
+    assert_eq!(front.file_rows, Some(0));
+    assert_eq!(Paragraph::new_empty().file_rows, Some(0));
+}
+
+#[test]
+fn file_segments_are_counted_by_physical_rows() {
+    let mut p = six_rows(None);
+    // 둘째 줄은 조각 둘.
+    p.line_segs[1].tag &= !LineSeg::TAG_LAST_SEGMENT;
+    p.line_segs[2].tag &= !LineSeg::TAG_FIRST_SEGMENT;
+    assert_eq!(p.physical_rows().collect::<Vec<_>>(), [0..1, 1..3, 3..4, 4..5, 5..6]);
+    let count = |rows| Paragraph { file_rows: rows, ..p.clone() }.file_segment_count();
+    assert_eq!([None, Some(0), Some(1), Some(2), Some(9)].map(count), [6, 0, 1, 3, 6]);
+}

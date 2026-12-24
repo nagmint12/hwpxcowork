@@ -72,7 +72,7 @@ fn complete_stored_prefix_advance(
     let measured = measured_tables
         .iter()
         .find(|m| m.para_index == para_idx && m.control_index == control)?;
-    if (measured.total_height - hwpunit_to_px(table.common.height as i32, dpi)).abs() > dpi / 7200.0
+    if (measured.total_height - hwpunit_to_px(table.seat_height() as i32, dpi)).abs() > dpi / 7200.0
     {
         return None;
     }
@@ -99,7 +99,7 @@ fn complete_stored_prefix_advance(
     }
     let first = para.line_segs.first()?;
     let last = para.line_segs.last()?;
-    let outer_height = i64::from(table.common.height)
+    let outer_height = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     if i64::from(last.line_height) != outer_height || i64::from(last.text_height) != outer_height {
@@ -187,7 +187,15 @@ pub(super) fn measure(
                     let mt_h = measured_tables
                         .iter()
                         .find(|mt| mt.para_index == para_idx && mt.control_index == ci)
-                        .map(|mt| mt.total_height)
+                        // [hwpx-cowork] 2026-12-23 저장 줄 높이에는 바깥 여백이 들어 있다. 새 길 표가 낡은 저장 줄보다 크면 여백까지 센 높이로 견준다.
+                        .map(|mt| {
+                            let margins = if mt.is_record() && !crate::renderer::typeset::is_synthetic_line_seg(seg) {
+                                i32::from(t.outer_margin_top).max(0) + i32::from(t.outer_margin_bottom).max(0)
+                            } else {
+                                0
+                            };
+                            mt.total_height + hwpunit_to_px(margins, dpi)
+                        })
                         .unwrap_or(0.0);
                     let effective_h = crate::renderer::tac_table_effective_height(seg_lh, mt_h);
                     let percent_spacing = styles

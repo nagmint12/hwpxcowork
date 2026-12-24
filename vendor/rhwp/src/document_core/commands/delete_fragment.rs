@@ -111,6 +111,7 @@ impl DocumentCore {
             stored_rows_memo,
             measure_frame_memo,
             metric_request_memo,
+            list_memo,
             only_text_edits_pending,
             interactive_layout,
             progressive_open_completed,

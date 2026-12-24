@@ -107,6 +107,7 @@ pub(super) fn try_measure_token_chars<S: crate::renderer::style_resolver::storag
     };
     let mut current_lang = default_lang;
     let mut offset = 0;
+    let mut run = super::super::supplemental_clusters::StyleRun::default(); // [hwpx-cowork] 2026-12-24
     while offset < chars.len() {
         let ch = chars[offset];
         let idx = start_char_idx + offset;
@@ -126,11 +127,11 @@ pub(super) fn try_measure_token_chars<S: crate::renderer::style_resolver::storag
             current_lang = detected;
             detected
         };
-        let ts = metric_scope.try_style(styles, style_id, lang, idx, storage)?;
+        let ts = metric_scope.try_style_in(&mut run, styles, style_id, lang, idx, storage)?;
         // 원문과 언어 슬롯은 유지하고 paint와 같은 1:1 표시 글리프로 잰다.
         let mut single = [0u8; 4];
         let display = metric_display(&chars[offset..cluster_end], &mut single, storage)?;
-        let width = estimate_text_width_unrounded(&display, &ts)
+        let width = estimate_text_width_unrounded(&display, ts)
             + inline_width_px_at(inline_controls, idx, styles);
         total += width;
         if retain_widths {

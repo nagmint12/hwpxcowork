@@ -4845,6 +4845,9 @@ impl DocumentCore {
 
     /// [hwpx-cowork] 2026-11-20 앞쪽 재사용: 알려진 편집의 바뀐 자리. `before` 는 일반 dirty 표시 전의 기록이다.
     pub(crate) fn note_typeset_change(&mut self, section_idx: usize, before: Option<Option<usize>>, para_idx: usize) {
+        if self.table_route().0 != 0 && !self.interactive_layout.advancing {
+            self.interactive_layout.touched.insert((section_idx, para_idx));
+        }
         if let (Some(slot), Some(before)) = (self.typeset_unchanged_before.get_mut(section_idx), before) {
             *slot = before.map(|floor| floor.min(para_idx));
         }
@@ -4855,6 +4858,11 @@ impl DocumentCore {
         let before = self.typeset_unchanged_before.get(section_idx).copied();
         self.mark_section_dirty(section_idx);
         self.note_typeset_change(section_idx, before, para_idx);
+        // [hwpx-cowork] 2026-12-24 깨끗하다고 적힌 문단의 표는 지난 측정을 그대로 쓴다. 문단을 표시하지 않는 명령(줄 칸 바꾸기)에서 새 길 표가 앞 표의
+        // 기록으로 남았다.
+        if self.table_route().0 != 0 && self.holds_inline_table_at(section_idx, para_idx) {
+            self.mark_paragraph_dirty(section_idx, para_idx);
+        }
     }
 
     /// [hwpx-cowork] 2026-11-20 구역 조판 체크포인트와 바뀐 자리 기록을 모두 버린다(문서·스타일·환경이 통째로 바뀜).
@@ -4938,9 +4946,17 @@ impl DocumentCore {
         self.mark_paragraph_dirty(section_idx, para_idx);
     }
 
+    /// [hwpx-cowork] 2026-12-24 문단 표시가 `None` 이면 구역 전체를 다시 재야 한다는 뜻이다(용지·스타일을 바꾼 직후 — `mark_paragraph_dirty` 와 같은 뜻).
+    /// 문단을 넣거나 빼며 '나머지는 깨끗함'으로 바꾸면 그 사실이 사라져, 앞 조판의 측정을 그대로 쓴다: 그사이 옛 길로 바뀐 표는 높이만 남은 빈 측정이라
+    /// 줄마다 최소 높이로 눌린 채 남았다(`mel-001` 0/25/0: 199.7 → 64px, 처음부터 짜면 257.5). 새 표 조판을 끈 문서는 종전대로 둔다.
+    fn remeasures_whole_section(&self, section_idx: usize) -> bool {
+        self.table_route().0 != 0 && matches!(self.dirty_paragraphs.get(section_idx), Some(None))
+    }
+
     /// composed 벡터에 새 문단 항목을 삽입한다 (문단 분할/붙여넣기 후).
     pub(crate) fn insert_composed_paragraph(&mut self, section_idx: usize, para_idx: usize) {
         self.rebase_body_formats(section_idx, para_idx, true); // [hwpx-cowork] 이전 범위는 새 문단을 건너뛴다.
+        self.interactive_layout.shift_edited(section_idx, para_idx, true); // [hwpx-cowork] 2026-12-24
         self.invalidate_page_tree_cache();
         let _tabs = self.styles.section_tab_scope(
             self.document.sections[section_idx]
@@ -4962,7 +4978,7 @@ impl DocumentCore {
             self.measured_sections[section_idx].shift_for_insert(para_idx);
         }
         // dirty_paragraphs: 삽입된 문단과 분할 원본만 dirty 표시
-        if section_idx < self.dirty_paragraphs.len() {
+        if section_idx < self.dirty_paragraphs.len() && !self.remeasures_whole_section(section_idx) {
             let para_count = self.document.sections[section_idx].paragraphs.len();
             let bits =
                 self.dirty_paragraphs[section_idx].get_or_insert_with(|| vec![false; para_count]);
@@ -4987,6 +5003,7 @@ impl DocumentCore {
     /// composed 벡터에서 문단 항목을 제거한다 (문단 병합/삭제 후).
     pub(crate) fn remove_composed_paragraph(&mut self, section_idx: usize, para_idx: usize) {
         self.rebase_body_formats(section_idx, para_idx, false); // [hwpx-cowork] 남은 문단을 명령 당시 좌표에 연결한다.
+        self.interactive_layout.shift_edited(section_idx, para_idx, false); // [hwpx-cowork] 2026-12-24
         self.invalidate_page_tree_cache();
         let composed_before = self.composed[section_idx].as_ptr() as usize; // [hwpx-cowork]
         if para_idx < self.composed[section_idx].len() {
@@ -5002,7 +5019,7 @@ impl DocumentCore {
             self.measured_sections[section_idx].shift_for_remove(para_idx);
         }
         // dirty_paragraphs: 병합 대상 문단만 dirty 표시
-        if section_idx < self.dirty_paragraphs.len() {
+        if section_idx < self.dirty_paragraphs.len() && !self.remeasures_whole_section(section_idx) {
             let para_count = self.document.sections[section_idx].paragraphs.len();
             let bits =
                 self.dirty_paragraphs[section_idx].get_or_insert_with(|| vec![false; para_count]);
@@ -5408,7 +5425,8 @@ impl DocumentCore {
             .with_session_edited(profile.session_edited())
             .with_hwp3_origin_flow_spacing_before(hwp3_origin_flow_spacing_before)
             .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
-            .with_cell_compose_memo(Some(std::sync::Arc::clone(&self.cell_compose_memo))); // [hwpx-cowork]
+            .with_cell_compose_memo(Some(std::sync::Arc::clone(&self.cell_compose_memo))) // [hwpx-cowork]
+            .with_record_tables(self.record_tables(section_index)); // [hwpx-cowork] 2026-12-23
         let layout =
             PageLayoutInfo::from_page_def(&section.section_def.page_def, &column_def, self.dpi);
         let column_width = layout
@@ -5762,6 +5780,8 @@ impl DocumentCore {
         // [hwpx-cowork] 2026-11-28 구역 전체 쪽 나눔은 원문 전체를 읽는다 — 남은 표 칸 범위 서식을 먼저 끝낸다.
         self.finish_cell_range_passes();
         if self.interactive_layout.pending && !self.interactive_layout.advancing {
+            // [hwpx-cowork] 2026-12-24 본문 문단 수가 측정과 다르면 새 길 표의 기록이 다른 문단의 표를 가리킨다.
+            self.interactive_layout.unpublished_structure |= self.record_addresses_moved();
             // [hwpx-cowork] 독립된 근접 쪽을 발행하지 못한 구조 변경에서는 이전 주소로
             // 그리면 다른 표를 참조할 수 있다. 이 드문 경우만 정규 조판으로 수렴시킨다.
             if std::mem::take(&mut self.interactive_layout.unpublished_structure) {
@@ -5773,12 +5793,19 @@ impl DocumentCore {
                     return self.paginate();
                 }
                 self.flush_typeset_tail();
+                return;
             }
+            self.mend_shown_records(); // [hwpx-cowork] 2026-12-24
             return;
         }
         match self.paginate_with_storage(&crate::storage::Unbounded) {
             Ok(v) => v,
             Err(never) => match never {},
+        }
+        // [hwpx-cowork] 2026-12-24 바뀐 자리를 이번에 모두 짰다. 쪽 나눔을 다시 미루고 돌아왔으면(구역 전체를 여러 걸음으로 재는 중) 마칠 때까지 둔다.
+        if !self.interactive_layout.pending {
+            self.interactive_layout.touched.clear();
+            self.interactive_layout.unseated.clear();
         }
     }
 
@@ -5880,6 +5907,11 @@ impl DocumentCore {
         self.layout_engine.set_frame_memo(measure_frame_memo.clone());
         // [hwpx-cowork] 나뉜 칸의 미룬 개체 띠 표: 이 문서 몫을 이번 조판이 새로 채운다.
         let _split_cell_doc = crate::renderer::layout::split_cell_doc_scope(self.split_cell_doc_id);
+        // [hwpx-cowork] 2026-12-23 새 구조로 짜는 표: 이 쪽 나눔 동안 정규화와 구역 측정이 같은 측정을 쓴다.
+        if self.table_route().0 != 0 {
+            self.list_memo.begin_pass(layout_environment);
+        }
+        let _record_pass = self.record_pass_scope();
         // [#7436] 편집으로 문단이 늘거나 줄면 뒤 번호가 바뀐다. 측정·배치 전에 문서 순서로
         // 번호 문자열을 다시 정해 두 경로가 같은 값을 쓰게 한다.
         self.refresh_numbering_markers();
@@ -5916,6 +5948,8 @@ impl DocumentCore {
             .unwrap_or_default();
         // 이번에 바뀐 문단의 글자처럼 취급 표는 측정 뒤 저장 줄을 맞춘다(아래 끝).
         let tac_host_rows = self.tac_host_row_candidates();
+        // [hwpx-cowork] 2026-12-24 새 길의 표는 여기서 미리 맞춰 쪽을 한 번만 나눈다. 꺼진 판은 아무것도 하지 않는다.
+        let tac_host_rows = self.sync_record_host_rows_ahead(tac_host_rows);
         // [#2308] #2004 revision cache와 #2195 sparse overlay를 source IR에서 갱신한다.
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);
         self.compute_render_normalized_with_storage(storage)?;
@@ -6178,6 +6212,7 @@ impl DocumentCore {
             };
 
             measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+            measurer.set_record_tables(self.record_tables(idx)); // [hwpx-cowork] 2026-12-23
             // 증분 측정: 이전 측정 데이터가 있으면 문단/표 수준 선택적 캐싱
             let issue2424_measure_started = issue2424_profile_enabled.then(std::time::Instant::now);
             // [hwpx-cowork] 완료된 초기 작업은 측정/조판을 반복하지 않고 기존 후처리를 공유한다.
@@ -7103,6 +7138,128 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표마다 (구역, 문단, 조판 부호, 요구하는 종류 비트, 지금 스위치로 갈 길)을 낸다.
+    /// 조판하지 않고 문서의 성질만 본다. 칸을 다 짜 봐야 아는 까닭(`line_unfit`)은 여기 나오지 않는다.
+    pub(crate) fn survey_table_routes(
+        &self,
+        mut each: impl FnMut(usize, usize, usize, u16, crate::renderer::list_layout::TableRoute),
+    ) {
+        use crate::renderer::list_layout::{columns_at, survey, RouteScope, TableSite};
+        for (section_index, section) in self.document.sections.iter().enumerate() {
+            let mut scope = RouteScope {
+                site: TableSite::Body,
+                mask: self.table_route(),
+                columns: 1,
+                line_grid: crate::renderer::list_layout::cell_line_grid(&section.paragraphs), // [hwpx-cowork] 2026-12-23 칸은 세로쓰기·원고지 구역에서도 격자를 쓴다
+                sole: section.paragraphs.len() == 1,
+                styles: Some(&self.styles),
+            };
+            for (para_index, para) in section.paragraphs.iter().enumerate() {
+                scope.columns = columns_at(para, scope.columns);
+                for (control_index, control) in para.controls.iter().enumerate() {
+                    if let Control::Table(table) = control {
+                        let (bits, route) = survey(para, control_index, table, scope);
+                        each(section_index, para_index, control_index, bits, route);
+                    }
+                }
+            }
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-23 새 길로 짠 글자처럼 표인데 쪽에 조각으로 나온 것의 수(0 이어야 한다 — 글자처럼 표는 쪽을 넘어 나뉘지 않는다).
+    /// 조각에 기록이 없어 `route_mixed` 는 이것을 못 본다.
+    fn split_inline_records(&self) -> usize {
+        let mut found = std::collections::HashSet::new();
+        for (section, (result, measured)) in self.pagination.iter().zip(&self.measured_sections).enumerate() {
+            let records: std::collections::HashSet<(usize, usize)> = measured
+                .tables
+                .iter()
+                .filter(|t| t.is_record())
+                .map(|t| (t.para_index, t.control_index))
+                .collect();
+            if records.is_empty() {
+                continue;
+            }
+            for item in result.pages.iter().flat_map(|page| &page.column_contents).flat_map(|column| &column.items) {
+                if let crate::renderer::pagination::PageItem::PartialTable { para_index, control_index, .. } = item {
+                    if records.contains(&(*para_index, *control_index)) {
+                        found.insert((section, *para_index, *control_index));
+                    }
+                }
+            }
+        }
+        found.len()
+    }
+
+    /// [hwpx-cowork] 2026-12-23 진단용: 표 길 통계. `route` 의 수를 모두 더하고 `record` 를 더하면 `tables` 다. 나머지 이름은 0 이어야 한다.
+    pub(crate) fn table_route_stats(&self) -> String {
+        use crate::renderer::list_layout::{kind_name, tallies, MeasuredRoutes, TableRoute};
+        use std::collections::BTreeMap;
+        let (mut tables, mut record) = (0u64, 0u64);
+        let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
+        // 길은 원본의 성질로 묻지만(`survey`) 조판은 정규화 사본을 잰 길로 간다. 칸 수만 견주면 길이 다른 표가 안 보이므로 표마다 둘을 견준다.
+        let measured: std::collections::HashMap<_, _> = self
+            .measured_sections
+            .iter()
+            .enumerate()
+            .flat_map(|(section, measured)| {
+                measured.tables.iter().map(move |t| ((section, t.para_index, t.control_index), t.route))
+            })
+            .collect();
+        let mut routes = MeasuredRoutes::default();
+        self.survey_table_routes(|section, para, control, bits, route| {
+            routes.compare(route, measured.get(&(section, para, control)).copied());
+            tables += 1;
+            *kinds.entry(kind_name(bits)).or_default() += 1;
+            match route {
+                TableRoute::Legacy(reason) => *reasons.entry(reason.name()).or_default() += 1,
+                TableRoute::Record(_) => record += 1,
+            }
+        });
+        // 길은 원본에서 정하고 조판은 정규화 사본을 읽는다. 칸·칸 문단 수가 다르면 두 쪽의 번호가 어긋난다.
+        fn same_cells(a: &[Paragraph], b: &[Paragraph]) -> bool {
+            fn tables(paras: &[Paragraph]) -> impl Iterator<Item = &crate::model::table::Table> {
+                paras.iter().flat_map(|p| &p.controls).filter_map(|c| match c {
+                    Control::Table(table) => Some(&**table),
+                    _ => None,
+                })
+            }
+            a.len() == b.len()
+                && tables(a).count() == tables(b).count()
+                && tables(a).zip(tables(b)).all(|(a, b)| {
+                    a.cells.len() == b.cells.len()
+                        && a.cells.iter().zip(&b.cells).all(|(a, b)| same_cells(&a.paragraphs, &b.paragraphs))
+                })
+        }
+        let split: usize = self.document.sections.iter().enumerate().map(|(index, section)| {
+            let (source, normal) = (&section.paragraphs[..], self.section_render_paragraphs(index));
+            // 문단 수부터 다르면 짝지은 뒤쪽이 잘려 안 보인다 — 그것도 하나로 센다.
+            let differ = source.iter().zip(normal)
+                .filter(|(a, b)| !same_cells(std::slice::from_ref(*a), std::slice::from_ref(*b)))
+                .count();
+            differ + usize::from(source.len() != normal.len())
+        }).sum();
+        let mut out = serde_json::json!({
+            "mask": self.table_route().0,
+            "tables": tables,
+            "record": record,
+            "kinds": kinds,
+            "route": reasons,
+            "cell_count_split": split,
+            "inline_split": self.split_inline_records(),
+            "painted": crate::renderer::layout::record_paint::painted_tables(self.split_cell_doc_id),
+            "route_split": routes.split,
+            "measured": {
+                "compared": routes.compared, "missing": routes.missing, "record": routes.record, "refused": routes.refused,
+            },
+        });
+        for (name, count) in tallies() {
+            out[name] = count.into();
+        }
+        out.to_string()
+    }
+
     /// 글로벌 페이지 번호로 해당 페이지와 문단/구성 목록을 찾는다.
     /// [#2004] 섹션의 render-전용 문단 (부동 이미지 스택 재분류본, 없으면 원본).
     pub(crate) fn section_render_paragraphs(&self, sec_idx: usize) -> &[Paragraph] {
@@ -7255,7 +7412,13 @@ impl DocumentCore {
             crate::document_core::open_mark("n.compute", false);
             recomputed = true;
             unprojected[idx] = None;
+            // [hwpx-cowork] 2026-12-23 새 구조로 짠 표의 높이를 이 정규화 내내 표에 얹는다 — 사본의 줄·구성이 구역 측정과 같은 높이로 지어진다.
+            let record_tables = self.record_tables(idx);
+            if let Some(tables) = &record_tables {
+                self.compose_record_hosts(idx, tables);
+            }
             let section = &self.document.sections[idx];
+            let _seats = record_tables.as_ref().map(|tables| tables.seat(&section.paragraphs));
             // 원고지 구역은 글 문단을 칸 격자로 짠다(렌더 사본에서만).
             let cell_grid = section.section_def.cell_grid();
             let cached_frames =
@@ -7426,6 +7589,10 @@ impl DocumentCore {
                     let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(paragraph, &self.styles, self.dpi, storage)?;
                     if projected.is_none() {
                         projected = crate::renderer::composer::inline_box_rows::normalized_host_with_table_height_with_storage(paragraph, &self.styles, |table, ci| {
+                            // [hwpx-cowork] 2026-12-23 새 길 표는 구역 측정과 같은 값(위·아래 캡션 포함).
+                            if let Some((body, extra)) = table.seat.get() {
+                                return Ok(Some(body + extra));
+                            }
                             let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
                                 .with_stored_geometry_policy(profile.stored_geometry_policy())
                                 .with_native_hwp5(profile.hwp5_stored_pagination_layout())
@@ -8388,6 +8555,9 @@ impl DocumentCore {
                                 let frame_evidence = paragraphs.get(*para_index)
                                     .and_then(|p| p.controls.get(*control_index))
                                     .and_then(|c| match c { Control::Table(t) => Some(t), _ => None })
+                                    // [hwpx-cowork] 2026-12-23 새 길 조각의 컷은 '비었나'만 뜻한다 — 옛 유닛 번호로 읽지 않는다.
+                                    .filter(|_| cc.placement_records.get(&(*para_index, *control_index))
+                                        .is_none_or(|record| record.piece.is_none()))
                                     .map(|t| {
                                         let layout = crate::renderer::layout::LayoutEngine::new(dpi);
                                         layout.set_layout_profile(self.effective_layout_profile());

@@ -918,6 +918,25 @@ pub(super) fn try_layout_paragraph_in_frame_impl<S: Storage>(
 /// 계획 길(`inline_flow.rs plan_*`)은 이 파일 밖이라 여기 없다.
 pub(crate) mod build_line {
     use super::*;
+    // [hwpx-cowork] 2026-12-23 목록 조판(`list_layout`)이 부르는 이름들 — `composer::build_line::…`.
+    pub(crate) use super::super::line_list::forbidden_words::ForbiddenWords;
+    pub(crate) use super::super::line_list::{
+        control_marks, fill_rows, head_forbidden, list_fill_supported, object_baseline, tail_forbidden, FillFrom,
+        FillOptions, FillStep, RowsEnd,
+    };
+
+    /// [hwpx-cowork] 2026-12-23 표가 아닌 글자처럼 개체의 차지 크기 — 줄 채움과 같은 값.
+    pub(crate) fn inline_object_size(control: &Control) -> Option<(i32, i32)> {
+        inline_control_size_hwp(control)
+    }
+    /// [hwpx-cowork] 2026-12-23 양식 개체의 차지 크기.
+    pub(crate) fn form_size(control: &Control) -> Option<(i32, i32)> {
+        match control {
+            Control::Form(form) => Some(form_occupied_size_hwp(form)),
+            _ => None,
+        }
+    }
+
 
     /// 틀 채움(줄 상자 높이 → 가로 조각 깎기 → 채움). = [`layout_paragraph_in_frame_with_storage`].
     #[allow(dead_code)]

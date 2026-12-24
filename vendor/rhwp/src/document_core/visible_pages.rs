@@ -145,6 +145,7 @@ impl DocumentCore {
             .with_cell_compose_memo(Some(self.cell_compose_memo.clone()))
             .with_measure_frame_memo(Some(self.measure_frame_memo.clone()));
         measurer.set_section_column_spacing_hu(spacing);
+        measurer.set_record_tables(self.record_tables_in(section_idx, first..end)); // [hwpx-cowork] 2026-12-23
         let measured = measurer.measure_section(paragraphs, composed, &self.styles, Some(width));
         let engine = TypesetEngine::new_with_render_normalization(self.dpi, self.render_normalization.overlay.clone())
             .with_section_column_spacing_hu(spacing)

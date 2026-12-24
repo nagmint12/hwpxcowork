@@ -12,7 +12,7 @@
 use super::typeset_tail::now_ms;
 use super::DocumentCore;
 use crate::model::control::Control;
-use crate::model::paragraph::{LineSeg, Paragraph, SpaceMetric};
+use crate::model::paragraph::{FileLines, LineSeg, Paragraph, SpaceMetric};
 use crate::renderer::height_measurer::{MeasuredParagraph, MeasuredSection, MeasuredTable};
 use crate::renderer::page_pool::{self, PageBlobs};
 use crate::renderer::pagination::{PageContent, PaginationResult};
@@ -39,9 +39,12 @@ pub(crate) struct ParagraphRows {
     layout_rebased_body_axis: bool,
     layout_source_text_partition: bool,
     layout_original_body_line: Option<Box<LineSeg>>,
+    file_lines: Option<Box<FileLines>>,
+    file_rows: Option<u32>,
     stored_text_partition_dirty: bool,
     cell_vpos_reset: Option<bool>,
     stored_flow_shifted: bool,
+    stored_flow_moved: i32,
 }
 
 impl ParagraphRows {
@@ -57,9 +60,12 @@ impl ParagraphRows {
             layout_rebased_body_axis: para.layout_rebased_body_axis,
             layout_source_text_partition: para.layout_source_text_partition,
             layout_original_body_line: para.layout_original_body_line.clone(),
+            file_lines: para.file_lines.clone(),
+            file_rows: para.file_rows,
             stored_text_partition_dirty: para.stored_text_partition_dirty,
             cell_vpos_reset: para.cell_vpos_reset,
             stored_flow_shifted: para.stored_flow_shifted,
+            stored_flow_moved: para.stored_flow_moved,
         }
     }
 
@@ -75,9 +81,12 @@ impl ParagraphRows {
         swap(&mut self.layout_rebased_body_axis, &mut para.layout_rebased_body_axis);
         swap(&mut self.layout_source_text_partition, &mut para.layout_source_text_partition);
         swap(&mut self.layout_original_body_line, &mut para.layout_original_body_line);
+        swap(&mut self.file_lines, &mut para.file_lines);
+        swap(&mut self.file_rows, &mut para.file_rows);
         swap(&mut self.stored_text_partition_dirty, &mut para.stored_text_partition_dirty);
         swap(&mut self.cell_vpos_reset, &mut para.cell_vpos_reset);
         swap(&mut self.stored_flow_shifted, &mut para.stored_flow_shifted);
+        swap(&mut self.stored_flow_moved, &mut para.stored_flow_moved);
     }
 }
 
@@ -374,7 +383,11 @@ impl DocumentCore {
     fn row_tail_is_worth_sending(&self) -> bool {
         const MAX_CELLS: usize = 12_000;
         self.row_tail.as_ref().and_then(|row| self.measured_sections.get(row.section)).is_some_and(|measured| {
-            measured.tables.iter().all(|table| table.cells.len().max(table.row_heights.len()) <= MAX_CELLS)
+            measured.tables.iter().all(|table| {
+                // [hwpx-cowork] 2026-12-23 새 길로 잰 표는 칸마다의 옛 측정이 비어 있다 — 칸 수는 표의 입력에서 센다.
+                let cells = table.spec.as_ref().map_or(table.cells.len(), |spec| spec.cells.len());
+                cells.max(table.row_heights.len()) <= MAX_CELLS
+            })
         })
     }
 

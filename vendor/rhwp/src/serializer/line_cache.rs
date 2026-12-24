@@ -38,6 +38,15 @@ pub(super) fn can_serialize_hwpx_line_partition(para: &Paragraph) -> bool {
     can_serialize_line_partition(para) && !para.rebased_single_table_row()
 }
 
+/// [hwpx-cowork] 2026-12-23 저장기가 이 문단의 줄을 파일에 적는가 — 새 표 조판의 저장 되쓰기가 같은 규칙을 본다(`queries/record_save.rs`).
+pub(crate) fn keeps_line_partition(para: &Paragraph, hwpx: bool) -> bool {
+    if hwpx {
+        can_serialize_hwpx_line_partition(para)
+    } else {
+        can_serialize_line_partition(para)
+    }
+}
+
 /// [hwpx-cowork] 계산한 흐름 좌표로 원본의 줄 크기·기준선·간격을 덮어쓰지 않는다.
 /// 편집으로 줄 구성이나 출처가 바뀌면 일반 저장 경로로 돌려보낸다.
 pub(super) fn hwpx_original_body_line(para: &Paragraph) -> Option<&LineSeg> {

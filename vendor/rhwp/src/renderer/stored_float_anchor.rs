@@ -152,7 +152,7 @@ fn offset_float_follows_inline_line(para: &Paragraph, table: &Table) -> bool {
                     .is_some_and(|line| {
                         line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                             && i64::from(line.line_height)
-                                == i64::from(sibling.common.height)
+                                == i64::from(sibling.seat_height())
                                     + i64::from(sibling.outer_margin_top)
                                     + i64::from(sibling.outer_margin_bottom)
                             && line.line_height > 0

@@ -214,6 +214,12 @@ impl DocumentCore {
             self.recompose_changed(section_idx, change);
         } else {
             self.recompose_section(section_idx);
+            // [hwpx-cowork] 2026-12-24 구역을 다 다시 재도 고친 자리는 안다(`tac_host_row_candidates`).
+            if let LayoutChange::Paragraph(para) = change {
+                if self.table_route().0 != 0 {
+                    self.interactive_layout.touched.insert((section_idx, para));
+                }
+            }
         }
         self.layout_after_change();
     }

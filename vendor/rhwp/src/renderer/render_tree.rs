@@ -315,6 +315,13 @@ impl RenderNode {
     pub(crate) fn cell_content_clip(&self) -> Option<BoundingBox> {
         matches!(&self.node_type, RenderNodeType::TableCell(cell) if cell.clip)
             .then_some(self.bbox)
+            .map(|frame| match &self.node_type {
+                // [hwpx-cowork] 2026-12-23 크기를 보호한 표의 칸은 아래 안 여백 위까지만 보인다(`TableCellNode::clip_bottom_inset`).
+                RenderNodeType::TableCell(TableCellNode { clip_bottom_inset: Some(inset), .. }) => {
+                    BoundingBox { height: (frame.height - inset).max(0.0), ..frame }
+                }
+                _ => frame,
+            })
     }
 
     /// Move absolute source-paint geometry with its content, independently of
@@ -1409,6 +1416,10 @@ pub struct TableCellNode {
     /// 저장된 쪽 조각이 사용하는 원본 셀 문단 범위 [start, end). 전체 셀은 None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_para_range: Option<(usize, usize)>,
+    /// [hwpx-cowork] 2026-12-23 자르기 상자의 아래끝이 칸 상자의 아래끝에서 올라간 거리(px). 없으면 상자 그대로 자른다. 한/글은 크기를 보호한
+    /// 표의 칸만 아래 안 여백 앞에서 자른다. 쪽을 지은 뒤 노드를 옮기는 자리가 많아 절대 상자로 두지 않는다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip_bottom_inset: Option<f64>,
 }
 
 /// 도형 변환 정보 (회전/대칭)

@@ -3431,6 +3431,11 @@ impl DocumentCore {
             Some((cell_para_idx, char_offset)),
         )?;
 
+        // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`).
+        let live = self
+            .get_cell_paragraph_ref(section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx)
+            .map(|live| self.shown_paragraph(section_idx, parent_para_idx, &[(control_idx, cell_idx, cell_para_idx)], live));
+
         for &page_num in &pages {
             // [hwpx-cowork] upstream v0.9.2 #9195: 본문 칸이다. 같은 문단·컨트롤 번호의 머리말·꼬리말 표 칸을 잡지 않는다.
             let mut tree = self.build_page_tree(page_num)?;
@@ -3449,13 +3454,7 @@ impl DocumentCore {
                 find_table_cell_bounds_in_node(&tree.root, parent_para_idx, control_idx, cell_idx);
             if let Some(hit) = find_cursor_in_cell_node(
                 &tree.root,
-                self.get_cell_paragraph_ref(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                ),
+                live.as_deref(),
                 section_idx,
                 parent_para_idx,
                 control_idx,
@@ -3719,6 +3718,10 @@ impl DocumentCore {
             return Ok(Unsupported);
         }
         let col = &page_content.column_contents[0];
+        // [hwpx-cowork] 2026-12-23 새 길 조각의 컷은 '이어짐' 표지일 뿐이라 아래의 칸 하나 그리기가 읽으면 안 된다 — 쪽 나무에서 찾는다.
+        if col.placement_records.get(&(parent_para_idx, control_idx)).is_some_and(|record| record.piece.is_some()) {
+            return Ok(Unsupported);
+        }
         if col.zone_layout.is_some()
             || col.zone_y_offset != 0.0
             || col.endnote_flow
@@ -4219,7 +4222,8 @@ impl DocumentCore {
         }
 
         let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, &path)?;
-        let prefer_line_start = !prefer_previous_line && cell_wrap_starts_at(para, char_offset);
+        let prefer_line_start = !prefer_previous_line
+            && cell_wrap_starts_at(&self.shown_paragraph(section_idx, parent_para_idx, &path, para), char_offset); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
 
         // 머리말·꼬리말 표는 그 머리말·꼬리말 노드 안에서, 머리말 문단을 뿌리로 한 경로로 찾는다.
         // 그 노드의 칸 글은 머리말 문단 번호를 부모 문단으로 갖는다. 구역 번호는 본문 것이 아니므로
@@ -4811,6 +4815,13 @@ impl DocumentCore {
         let para = cell.paragraphs.get(current_para_idx).ok_or_else(|| {
             HwpError::RenderError(format!("셀문단 {} 범위 초과", current_para_idx))
         })?;
+        // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`). `at` = 이 칸(또는 `path` 의 칸)의 다른 문단.
+        let at = |path: &[(usize, usize, usize)], cell_para: usize| {
+            let mut path = path.to_vec();
+            path.last_mut().unwrap().2 = cell_para;
+            path
+        };
+        let para = &*self.shown_paragraph(section_idx, parent_para_idx, &path, para);
 
         // preferredX 결정
         let actual_px = if preferred_x < 0.0 {
@@ -4858,6 +4869,7 @@ impl DocumentCore {
             // CASE B-1: 이전 문단 마지막 줄
             let prev_para = current_para_idx - 1;
             let prev = &cell.paragraphs[prev_para];
+            let prev = &*self.shown_paragraph(section_idx, parent_para_idx, &at(&path, prev_para), prev);
             let prev_line_count = Self::compute_line_info_struct(prev, 0)
                 .map(|li| li.line_count)
                 .unwrap_or(1);
@@ -4879,6 +4891,7 @@ impl DocumentCore {
             // CASE B-2: 다음 문단 첫 줄
             let next_para = current_para_idx + 1;
             let next = &cell.paragraphs[next_para];
+            let next = &*self.shown_paragraph(section_idx, parent_para_idx, &at(&path, next_para), next);
             let target_range = Self::get_line_char_range(next, 0);
             let best = self.find_best_offset_by_x_in_path(
                 section_idx,
@@ -4911,29 +4924,15 @@ impl DocumentCore {
                 {
                     // 인접 셀로 이동
                     let target_cell = &table.cells[target_cell_idx];
-                    let (target_cpi, target_line_idx) = if delta > 0 {
-                        (0usize, 0usize)
-                    } else {
-                        let last_cpi = target_cell.paragraphs.len().saturating_sub(1);
-                        let last_line = target_cell
-                            .paragraphs
-                            .get(last_cpi)
-                            .map(|p| {
-                                if p.line_segs.is_empty() {
-                                    0
-                                } else {
-                                    p.line_segs.len() - 1
-                                }
-                            })
-                            .unwrap_or(0);
-                        (last_cpi, last_line)
-                    };
+                    let target_cpi = if delta > 0 { 0 } else { target_cell.paragraphs.len().saturating_sub(1) };
                     let mut new_p = path.clone();
                     let last = new_p.last_mut().unwrap();
                     last.1 = target_cell_idx; // cellIndex 갱신
                     last.2 = target_cpi; // cellParaIndex 갱신
 
                     if let Some(target_para) = target_cell.paragraphs.get(target_cpi) {
+                        let target_para = &*self.shown_paragraph(section_idx, parent_para_idx, &new_p, target_para);
+                        let target_line_idx = if delta > 0 { 0 } else { target_para.line_segs.len().saturating_sub(1) };
                         let target_range = Self::get_line_char_range(target_para, target_line_idx);
                         let best = self.find_best_offset_by_x_in_path(
                             section_idx,
@@ -4966,6 +4965,8 @@ impl DocumentCore {
                         // 부모 셀의 다음 문단 첫 줄
                         let next_cpi = parent_cpi + 1;
                         let next_para = &parent_cell.paragraphs[next_cpi];
+                        let next_para =
+                            &*self.shown_paragraph(section_idx, parent_para_idx, &at(&parent_path, next_cpi), next_para);
                         let target_range = Self::get_line_char_range(next_para, 0);
                         parent_path.last_mut().unwrap().2 = next_cpi;
                         let best = self.find_best_offset_by_x_in_path(
@@ -4982,6 +4983,8 @@ impl DocumentCore {
                         // 부모 셀의 이전 문단 마지막 줄
                         let prev_cpi = parent_cpi - 1;
                         let prev_para = &parent_cell.paragraphs[prev_cpi];
+                        let prev_para =
+                            &*self.shown_paragraph(section_idx, parent_para_idx, &at(&parent_path, prev_cpi), prev_para);
                         let prev_line_count = Self::compute_line_info_struct(prev_para, 0)
                             .map(|li| li.line_count)
                             .unwrap_or(1);

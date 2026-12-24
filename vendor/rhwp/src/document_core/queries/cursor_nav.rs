@@ -226,8 +226,10 @@ impl DocumentCore {
                     section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx
                 ))
             })?;
+        // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`).
+        let para = self.shown_paragraph(section_idx, parent_para_idx, &[(control_idx, cell_idx, cell_para_idx)], para);
 
-        Self::compute_line_info(para, char_offset)
+        Self::compute_line_info(&para, char_offset)
     }
 
     /// 문단의 line_segs에서 charOffset이 속한 줄 정보를 계산한다 (JSON 반환).
@@ -441,6 +443,7 @@ impl DocumentCore {
 
         // ═══ PHASE 2: 현재 줄 정보 + 목표 줄 결정 ═══
         let current_para = self.resolve_paragraph(sec, para, cell_ctx)?;
+        let current_para = &*self.shown_cell_paragraph(sec, cell_ctx, current_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
         let line_info =
             Self::compute_line_info_struct(current_para, char_offset).unwrap_or(LineInfoResult {
                 line_index: 0,
@@ -551,6 +554,7 @@ impl DocumentCore {
         cell_ctx: Option<(usize, usize, usize, usize)>,
     ) -> Result<String, HwpError> {
         let current_para = self.resolve_paragraph(sec, para, cell_ctx)?;
+        let current_para = &*self.shown_cell_paragraph(sec, cell_ctx, current_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
         let line_count = Self::build_line_char_starts(current_para).len().max(1);
         let target_line = line_index.min(line_count - 1);
         let target_range = Self::get_line_char_range(current_para, target_line);
@@ -1552,8 +1556,9 @@ impl DocumentCore {
                     if let Some(first_cell) = table.cells.first() {
                         if !first_cell.paragraphs.is_empty() {
                             let cell_para = &first_cell.paragraphs[0];
-                            let range = Self::get_line_char_range(cell_para, 0);
                             let cell_ctx = Some((target_para, ctrl_idx, 0, 0));
+                            let cell_para = &*self.shown_cell_paragraph(sec, cell_ctx, cell_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
+                            let range = Self::get_line_char_range(cell_para, 0);
                             let offset = self
                                 .find_char_at_x_on_line(sec, 0, cell_ctx, range, preferred_x)
                                 .unwrap_or(0);
@@ -1567,13 +1572,14 @@ impl DocumentCore {
                     if let Some(last_cell) = table.cells.get(last_cell_idx) {
                         let last_cpi = last_cell.paragraphs.len().saturating_sub(1);
                         if let Some(cell_para) = last_cell.paragraphs.get(last_cpi) {
+                            let cell_ctx = Some((target_para, ctrl_idx, last_cell_idx, last_cpi));
+                            let cell_para = &*self.shown_cell_paragraph(sec, cell_ctx, cell_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
                             let last_line = if cell_para.line_segs.is_empty() {
                                 0
                             } else {
                                 cell_para.line_segs.len() - 1
                             };
                             let range = Self::get_line_char_range(cell_para, last_line);
-                            let cell_ctx = Some((target_para, ctrl_idx, last_cell_idx, last_cpi));
                             let offset = self
                                 .find_char_at_x_on_line(sec, last_cpi, cell_ctx, range, preferred_x)
                                 .unwrap_or(navigable_text_len(cell_para));
@@ -1680,8 +1686,9 @@ impl DocumentCore {
         if delta > 0 && cpi + 1 < cell.paragraphs.len() {
             let next_cpi = cpi + 1;
             let next_para = &cell.paragraphs[next_cpi];
-            let range = Self::get_line_char_range(next_para, 0);
             let cell_ctx = Some((ppi, ci, cei, next_cpi));
+            let next_para = &*self.shown_cell_paragraph(sec, cell_ctx, next_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
+            let range = Self::get_line_char_range(next_para, 0);
             let offset = self
                 .find_char_at_x_on_line(sec, next_cpi, cell_ctx, range, preferred_x)
                 .unwrap_or(0);
@@ -1690,13 +1697,14 @@ impl DocumentCore {
         if delta < 0 && cpi > 0 {
             let prev_cpi = cpi - 1;
             let prev_para = &cell.paragraphs[prev_cpi];
+            let cell_ctx = Some((ppi, ci, cei, prev_cpi));
+            let prev_para = &*self.shown_cell_paragraph(sec, cell_ctx, prev_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
             let last_line = if prev_para.line_segs.is_empty() {
                 0
             } else {
                 prev_para.line_segs.len() - 1
             };
             let range = Self::get_line_char_range(prev_para, last_line);
-            let cell_ctx = Some((ppi, ci, cei, prev_cpi));
             let offset = self
                 .find_char_at_x_on_line(sec, prev_cpi, cell_ctx, range, preferred_x)
                 .unwrap_or(navigable_text_len(prev_para));
@@ -1713,25 +1721,13 @@ impl DocumentCore {
         if target_row >= 0 && (target_row as u16) < table.row_count {
             if let Some(target_cell_idx) = table.cell_index_at(target_row as u16, cell.col) {
                 let target_cell = &table.cells[target_cell_idx];
-                let (target_cpi, target_line) = if delta > 0 {
-                    (0, 0)
-                } else {
-                    let last_cpi = target_cell.paragraphs.len().saturating_sub(1);
-                    let last_line = if let Some(p) = target_cell.paragraphs.get(last_cpi) {
-                        if p.line_segs.is_empty() {
-                            0
-                        } else {
-                            p.line_segs.len() - 1
-                        }
-                    } else {
-                        0
-                    };
-                    (last_cpi, last_line)
-                };
+                let target_cpi = if delta > 0 { 0 } else { target_cell.paragraphs.len().saturating_sub(1) };
 
                 if let Some(target_para) = target_cell.paragraphs.get(target_cpi) {
-                    let range = Self::get_line_char_range(target_para, target_line);
                     let cell_ctx = Some((ppi, ci, target_cell_idx, target_cpi));
+                    let target_para = &*self.shown_cell_paragraph(sec, cell_ctx, target_para); // [hwpx-cowork] 2026-12-23 새 길 표는 화면에 놓인 줄로 센다(`record_query`)
+                    let target_line = if delta > 0 { 0 } else { target_para.line_segs.len().saturating_sub(1) };
+                    let range = Self::get_line_char_range(target_para, target_line);
                     let offset = self
                         .find_char_at_x_on_line(sec, target_cpi, cell_ctx, range, preferred_x)
                         .unwrap_or(0);
@@ -2976,25 +2972,24 @@ impl DocumentCore {
             Box::new(visible.into_iter())
         } else { Box::new(start_para_idx..=end_para_idx) };
         for para_idx in paragraphs {
+            let shown; // [hwpx-cowork] 2026-12-23 새 길 표의 줄(`record_query`)
             let para = match cell_target {
                 Some(SelectionCellTarget::Flat {
                     parent_para_idx,
                     control_idx,
                     cell_idx,
-                }) => self
-                    .get_cell_paragraph_ref(
-                        section_idx,
-                        parent_para_idx,
-                        control_idx,
-                        cell_idx,
-                        para_idx,
-                    )
-                    .ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "셀 문단 참조 실패: sec={} ppi={} ci={} cei={} cpi={}",
-                            section_idx, parent_para_idx, control_idx, cell_idx, para_idx
-                        ))
-                    })?,
+                }) => {
+                    let live = self
+                        .get_cell_paragraph_ref(section_idx, parent_para_idx, control_idx, cell_idx, para_idx)
+                        .ok_or_else(|| {
+                            HwpError::RenderError(format!(
+                                "셀 문단 참조 실패: sec={} ppi={} ci={} cei={} cpi={}",
+                                section_idx, parent_para_idx, control_idx, cell_idx, para_idx
+                            ))
+                        })?;
+                    shown = self.shown_paragraph(section_idx, parent_para_idx, &[(control_idx, cell_idx, para_idx)], live);
+                    &*shown
+                }
                 Some(SelectionCellTarget::Path {
                     parent_para_idx,
                     path,
@@ -3005,7 +3000,9 @@ impl DocumentCore {
                     if let Some(last) = para_path.last_mut() {
                         last.2 = para_idx;
                     }
-                    self.resolve_paragraph_by_path(section_idx, parent_para_idx, &para_path)?
+                    let live = self.resolve_paragraph_by_path(section_idx, parent_para_idx, &para_path)?;
+                    shown = self.shown_paragraph(section_idx, parent_para_idx, &para_path, live);
+                    &*shown
                 }
                 None => self.get_render_paragraph_ref(section_idx, para_idx)?,
             };

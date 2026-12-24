@@ -335,6 +335,7 @@ impl DocumentCore {
                     let padding = |p: Padding| (p.left, p.right, p.top, p.bottom);
                     if padding(source.padding) != padding(target.padding) {
                         cell.padding = source.padding;
+                        cell.as_hangul.padding = Padding::default();
                         cell.apply_inner_margin = true;
                     }
                 }

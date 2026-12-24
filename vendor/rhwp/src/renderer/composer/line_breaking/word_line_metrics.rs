@@ -17,6 +17,9 @@ pub(super) struct WordLineMetrics {
     pub height: i32,
     pub baseline: i32,
     native_font_height: bool,
+    /// [hwpx-cowork] 2026-12-23 빈칸과 아스키 문장 부호를 영문 슬롯 글꼴로 잰다(한/글 2022 실측 q31, 공개 문서의 `9.99`·`9,999` 줄). 목록 조판만
+    /// 켠다 — 본문 길은 종전(한글 슬롯) 그대로다.
+    list_items: bool,
 }
 
 impl WordLineMetrics {
@@ -49,7 +52,20 @@ impl WordLineMetrics {
             self.baseline = self.baseline.max(mul_div(size, 85, 100));
             return Some(());
         }
-        let lang = character.map_or(0, detect_lang_category);
+        let lang = match character {
+            // 한/글의 글자 언어: U+02AF 까지는 모두 라틴이다(줄바꿈 없는 빈칸 U+00A0 도).
+            Some(ch) if self.list_items && u32::from(ch) < 0x2b0 => 1,
+            other => other.map_or(0, detect_lang_category),
+        };
+        // [hwpx-cowork] 2026-12-23 HFT 글꼴의 기록은 위 819·아래 205(1024분율) 하나다 — 글꼴에 어울리는 줄 높이를 켠 문단에서 HFT 글자만 든
+        // 줄의 기준선은 크기의 0.8배(문단 끝 표지가 든 끝 줄은 그 0.85배가 이긴다). 한/글 2022 가 저장 줄 없이 지은 공개 문서의 칸 7크기
+        // (800·900·1000·1100·1200·1300: 640·720·800·880·960·1040). 목록 조판만 켠다.
+        if self.list_items && self.native_font_height && character.is_some() && style.source_hft_for_lang(lang) {
+            let size = (style.font_size * HWPUNIT_PER_INCH / dpi).round() as i32;
+            self.height = self.height.max(mul_div(size, 819, 1024) + mul_div(size, 205, 1024));
+            self.baseline = self.baseline.max(mul_div(size, 819, 1024));
+            return (size > 0).then_some(());
+        }
         let face = find_local_face(style.font_family_for_lang(lang))?;
         if character.is_some_and(|ch| !ch.is_whitespace() && face.advance(ch).is_none()) {
             return None;
@@ -183,15 +199,35 @@ pub(crate) fn text_item_metrics(
     character: Option<char>,
     dpi: f64,
 ) -> Option<(i32, i32)> {
+    text_item_metrics_in(paragraph, styles, char_shape_id, character, false, dpi)
+}
+
+/// [`text_item_metrics`] 에 목록 조판의 글꼴 슬롯(`list_items`)을 더한 것.
+pub(super) fn text_item_metrics_in(
+    paragraph: &Paragraph,
+    styles: &ResolvedStyleSet,
+    char_shape_id: u32,
+    character: Option<char>,
+    list_items: bool,
+    dpi: f64,
+) -> Option<(i32, i32)> {
     let native_font_height = font_metric_mode(paragraph, styles)?;
     let style = styles.char_styles.get(char_shape_id as usize)?;
-    let mut metrics = WordLineMetrics { native_font_height, ..Default::default() };
+    let mut metrics = WordLineMetrics { native_font_height, list_items, ..Default::default() };
     metrics.include(style, character.filter(|ch| !ch.is_control()), dpi)?;
     (metrics.height > 0).then_some((metrics.height, metrics.baseline))
 }
 
-/// [hwpx-cowork] 2026-11-26 R5C: 글자 항목에 글꼴 메트릭을 쓰는 문단 — Some(true) = fontLineHeight, Some(false) = WORD
-/// 호환, None = 글자 크기 규칙. 줄 항목마다 정하므로 문단에 조판 부호(표·그림·머리말·필드)가 있어도 같다
+/// [hwpx-cowork] 2026-12-24 글꼴의 위·아래 몫(글자 크기에 대한 비). HFT 와 이 PC 에 없는 글꼴은 `None`.
+pub(crate) fn font_rise_and_fall(style: &ResolvedCharStyle, character: Option<char>, dpi: f64) -> Option<(f64, f64)> {
+    let mut metrics = WordLineMetrics { native_font_height: true, ..Default::default() };
+    metrics.include(style, Some(character?), dpi)?;
+    let size = style.font_size * HWPUNIT_PER_INCH / dpi;
+    Some((f64::from(metrics.baseline) / size, f64::from(metrics.height - metrics.baseline) / size))
+}
+
+/// [hwpx-cowork] 2026-11-26 R5C: 글자 항목에 글꼴 메트릭을 쓰는 문단 — Some(true) = fontLineHeight(A-09), Some(false) = WORD
+/// 호환, None = 글자 크기 규칙. 한/글은 줄 항목마다 정하므로 문단에 조판 부호(표·그림·머리말·필드)가 있어도 같다
 /// (종전 엔진은 조판 부호 없는 문단만 — probe_objects_compatlimitw 의 MS_WORD 표·머리말 문단이 1100 이던 원인).
 /// [hwpx-cowork] 2026-11-27 줄 메트릭: 글꼴 경로 조건은 (문단 fontLineHeight 또는
 /// 호환 adjustLineheightToFont) 뿐이다. adjustLineheightToFont 가 켜지면 fontLineHeight 와 관계없이 그 갈래.

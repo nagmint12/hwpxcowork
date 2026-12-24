@@ -338,6 +338,14 @@ impl SectionTypesetJob {
     }
 }
 
+impl SectionTypesetInput<'_> {
+    /// [hwpx-cowork] 2026-12-23 새 길로 잰 글자처럼 표의 크기를 이 문단들에 얹는다. 조판의 걸음(준비·문단 고리·마무리)이 저마다 불려도 되도록
+    /// 걸음마다 연다.
+    fn seats(&self) -> crate::renderer::list_layout::SeatScope<'_> {
+        crate::renderer::list_layout::SeatScope::from_measured(self.profile.table_route() != 0, self.paragraphs, self.measured_tables)
+    }
+}
+
 impl TypesetEngine {
     pub(in crate::renderer::typeset) fn run_section_with_storage<S: crate::storage::Storage>(
         &self,
@@ -407,6 +415,7 @@ impl TypesetEngine {
     fn begin_section_with_storage<S: crate::storage::Storage>(
         &self, input: &SectionTypesetInput<'_>, storage: &S,
     ) -> Result<SectionTypesetJob, S::Error> {
+        let _seats = input.seats();
         let paragraphs = input.paragraphs;
         let styles = input.styles;
         let page_def = input.page_def;
@@ -607,6 +616,7 @@ impl TypesetEngine {
         if job.is_complete() {
             return Ok(true);
         }
+        let _seats = input.seats();
         let start_pages = job.closed_page_count();
         let start_para = job.next_para_idx;
         let issue2424_ts_enabled = job.profile_enabled;
@@ -1373,6 +1383,7 @@ impl TypesetEngine {
             job.is_complete(),
             "section pagination must finish its paragraph loop first"
         );
+        let _seats = input.seats();
         let paragraphs = input.paragraphs;
         let composed = input.composed;
         let styles = input.styles;

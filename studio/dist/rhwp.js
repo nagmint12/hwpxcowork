@@ -9416,6 +9416,46 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-23 진단용: 쪽(0부터)에 놓인 새 길 표 조각의 기록. 옛 길 표는 내지 않는다.
+     * @param {number} page
+     * @returns {string}
+     */
+    getTableRecords(page) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.hwpdocument_getTableRecords(this.__wbg_ptr, page);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * [hwpx-cowork] 2026-12-23 진단용: 옛 길로 조판한 자리마다 `bits` 의 종류를 켰다면 새 길이 냈을 표 높이·첫 판정(그림자). 문서 상태를 바꾸지 않는다.
+     * @param {number} bits
+     * @returns {string}
+     */
+    getTableShadow(bits) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_getTableShadow(this.__wbg_ptr, bits);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * 문단에 텍스트박스가 있는 Shape 컨트롤이 있으면 해당 control_index를 반환한다.
      * 없으면 -1을 반환한다.
      * @param {number} section_idx
@@ -14157,6 +14197,35 @@ export class HwpDocument {
         }
     }
     /**
+     * [hwpx-cowork] 2026-12-23 진단용: 본문 표 하나(자리는 `tableRoutes` 의 앞 세 값)를 새 표·목록 고리로 차례로 짠다.
+     * `steps` = `[{"A": 남은 높이 또는 null, "force": 이어 놓기}, …]`. 종류 스위치는 보지 않고 문서 상태를 바꾸지 않는다.
+     * @param {number} section
+     * @param {number} para
+     * @param {number} control
+     * @param {string} steps
+     * @returns {string}
+     */
+    replayTable(section, para, control, steps) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(steps, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.hwpdocument_replayTable(this.__wbg_ptr, section, para, control, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * [hwpx-cowork] 2026-11-26 R5A: 배치 기록 대조 통계를 비운다.
      */
     resetPlacementRecordStats() {
@@ -16467,6 +16536,13 @@ export class HwpDocument {
         wasm.hwpdocument_setTableRecordRead(this.__wbg_ptr, enabled);
     }
     /**
+     * [hwpx-cowork] 2026-12-23 진단용: 새 구조로 짜는 표의 종류 비트를 바꾸고 다시 조판한다. 제품 화면은 부르지 않는다(기본값은 엔진 상수).
+     * @param {number} bits
+     */
+    setTableRoute(bits) {
+        wasm.hwpdocument_setTableRoute(this.__wbg_ptr, bits);
+    }
+    /**
      * 개체에 글상자를 붙이거나 뗀다 — 웹한글컨트롤 `Run("ShapeObjAttach/DetachTextBox")`.
      * @param {number} para_in_list
      * @param {number} control_index
@@ -17242,6 +17318,39 @@ export class HwpDocument {
             return getStringFromWasm0(ptr4, len4);
         } finally {
             wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+        }
+    }
+    /**
+     * [hwpx-cowork] 2026-12-23 진단용: 본문 최상위 표의 길 통계
+     * `{"mask","tables","record","kinds":{종류},"route":{옛 길로 간 까닭},"route_mixed",…}`. 뒤의 이름들은 0 이어야 한다.
+     * @returns {string}
+     */
+    tableRouteStats() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_tableRouteStats(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * [hwpx-cowork] 2026-12-23 진단용: 표마다 `[구역, 문단, 조판 부호, 종류 비트, "종류", "까닭"]`. 새 길로 가면 까닭이 빈 글이다.
+     * @returns {string}
+     */
+    tableRoutes() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hwpdocument_tableRoutes(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
     /**

@@ -30,8 +30,20 @@ pub(crate) fn missing_latin_default(document: &Document) -> Option<&'static str>
     .then_some("한컴바탕")
 }
 
-pub(super) fn lookup_context(document: &Document) -> Cow<'_, DocInfo> {
-    match try_lookup_context(document, &super::storage::Unbounded) {
+/// [hwpx-cowork] 2026-12-23 글꼴을 고르는 규칙. 목록 조판은 한/글처럼 영문 이름의 대체 글꼴을 못 찾는 것으로 본다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FontRule {
+    Body,
+    Lists,
+}
+
+/// 목록 조판의 글꼴이 본문과 다를 수 있는 문서인가.
+pub(super) fn lists_choose_differently(document: &Document) -> bool {
+    document.doc_info.font_faces.iter().flatten().any(super::hancom_font_choice::substitute_is_unlisted)
+}
+
+pub(super) fn lookup_context(document: &Document, rule: FontRule) -> Cow<'_, DocInfo> {
+    match try_lookup_context(document, &super::storage::Unbounded, rule) {
         Ok(lookup) => lookup,
         Err(never) => match never {},
     }
@@ -40,7 +52,12 @@ pub(super) fn lookup_context(document: &Document) -> Cow<'_, DocInfo> {
 pub(super) fn try_lookup_context<'a, S: super::storage::Storage>(
     document: &'a Document,
     storage: &S,
+    rule: FontRule,
 ) -> Result<Cow<'a, DocInfo>, S::Error> {
+    let choose = match rule {
+        FontRule::Body => super::hancom_font_choice::choose,
+        FontRule::Lists => super::hancom_font_choice::choose_for_lists,
+    };
     let info = try_missing_context(document, storage)?;
     // [hwpx-cowork] 2026-12-10 한/글 2022 의 글꼴 고르기 차례를 조회 사본에 싣는다.
     // 유형을 적는 형식(HWPX·HWP5)만 — HWP3 글꼴 목록에는 유형이 없다.
@@ -54,7 +71,7 @@ pub(super) fn try_lookup_context<'a, S: super::storage::Storage>(
             .enumerate()
             .flat_map(|(lang, fonts)| {
                 fonts.iter().enumerate().filter_map(move |(id, font)| {
-                    super::hancom_font_choice::choose(font, lang).map(|pick| (lang, id, pick))
+                    choose(font, lang).map(|pick| (lang, id, pick))
                 })
             })
             .collect();

@@ -77,13 +77,13 @@ pub(in crate::renderer::typeset) fn prepare(
         || !para.text.chars().all(char::is_whitespace)
         || para.stored_text_partition_is_dirty()
         || para.cell_format_vpos_dirty
-        || table.common.height > i32::MAX as u32
+        || table.seat_height() > i32::MAX as u32
     {
         return None;
     }
     let owner = crate::renderer::composer::control_slot_line_index(para, control)?;
     let line = para.line_segs.get(owner)?;
-    let height = i64::from(table.common.height)
+    let height = i64::from(table.seat_height())
         + i64::from(table.outer_margin_top)
         + i64::from(table.outer_margin_bottom);
     if line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
@@ -93,7 +93,7 @@ pub(in crate::renderer::typeset) fn prepare(
         || i64::from(line.text_height) != height
         || line.column_start < 0
         || line.segment_width <= 0
-        || (measured_height - hwpunit_to_px(table.common.height as i32, dpi)).abs() > dpi / 7200.0
+        || (measured_height - hwpunit_to_px(table.seat_height() as i32, dpi)).abs() > dpi / 7200.0
         || para.controls.iter().enumerate().any(|(ci, c)| {
             ci != control
                 && matches!(

@@ -1160,16 +1160,47 @@ pub struct ColumnContent {
     /// [hwpx-cowork] 2026-11-26 R5A: 쪽 나눔이 이 단의 개체에 쓴 배치 기록(도형 배치 기록 —
     /// x·y·차지·층·zOrder, 쪽 배치 목록의 기록). 그리기는 다시 계산한 자리가 기록과 다르면 기록을 읽는다
     /// (`page_placement_list::record_check`). 키 = (문단, 조판 부호).
-    pub placement_records: std::collections::HashMap<(usize, usize), PlacementRecord>,
-    /// [hwpx-cowork] 2026-11-26 R6A: 이 단의 표 문단이 품은 그릇 밖 쪽·종이 기준 자리차지 개체 가운데 쪽 나눔이 글 침범·붙들기 판정으로 판정해 기록을
-    /// 남긴 것 — (문단, 조판 부호, 그릇 안 번호(1부터 — `float_placement::nested_escaped_page_objects`), 이 쪽의 기록인가). 되감을 때도
-    /// 그 기록은 판정한 쪽에 남고(앵커가 다시 조판에서 뒤 쪽으로 밀려도 개체는 그 쪽), 그리기는 그 쪽의 조각에서 그린다.
+    pub placement_records: ColumnPlacements,
+    /// [hwpx-cowork] 2026-11-26 R6A: 이 단의 표 문단이 품은 그릇 밖 쪽·종이 기준 자리차지 개체 가운데 쪽 나눔이 판정해 기록을
+    /// 남긴 것 — (문단, 조판 부호, 그릇 안 번호(1부터 — `float_placement::nested_escaped_page_objects`), 이 쪽의 기록인가). 한/글은
+    /// 기록을 판정한 쪽에 남기고(앵커가 다시 조판에서 뒤 쪽으로 밀려도 개체는 그 쪽), 그리기는 그 쪽의 조각에서 그린다.
     pub nested_page_owners: Vec<(usize, usize, usize, bool)>,
 }
 crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts, placement_records, nested_page_owners});
 
-/// [hwpx-cowork] 2026-11-26 R5A: 배치 기록 하나(배치 기록· x·y,· 차지 폭·높이, 층·zOrder·끼운 차례).
-/// 좌표는 쪽 절대 HU, 차지 상자(occupied_box — 바깥 여백·캡션·그림자 포함)의 범위다.
+type ColumnPlacements = std::collections::HashMap<(usize, usize), PlacementRecord>;
+
+/// [hwpx-cowork] 2026-12-23 새 길로 짠 표 조각들이 앞 조판(`old`)의 같은 단과 같은 자리에서 이어지는가. 쪽 항목은 행 범위만 견주므로 칸
+/// 안에서 이어질 자리가 다른 조각을 가려내지 못한다. 옛 길 표만 든 단은 늘 참이다.
+fn pieces_continue_like(
+    new: &ColumnPlacements,
+    old: &ColumnPlacements,
+    old_items: &[PageItem],
+    offset: i32,
+) -> bool {
+    fn next(
+        records: &ColumnPlacements,
+        key: (usize, usize),
+    ) -> Option<Option<&super::list_layout::TableCarry>> {
+        let piece = records.get(&key)?.piece.as_ref()?;
+        Some(piece.record.next.as_deref())
+    }
+    old_items.iter().all(|item| {
+        let (PageItem::Table { para_index, control_index }
+        | PageItem::PartialTable { para_index, control_index, .. }) = item
+        else {
+            return true;
+        };
+        let shifted = (*para_index as i64 + offset as i64).max(0) as usize;
+        match (next(new, (shifted, *control_index)), next(old, (*para_index, *control_index))) {
+            (Some(Some(new)), Some(Some(old))) => new.same_future(old),
+            (new, old) => new == old,
+        }
+    })
+}
+
+/// [hwpx-cowork] 2026-11-26 R5A: 배치 기록 하나(x·y, 차지 폭·높이, 층·zOrder·끼운 차례).
+/// 좌표는 쪽 절대 HU, 차지 상자(바깥 여백·캡션·그림자 포함)의 범위다.
 #[derive(Debug, Clone, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)] // [hwpx-cowork] 조판 묶음
 pub struct PlacementRecord {
@@ -1184,8 +1215,69 @@ pub struct PlacementRecord {
     /// [hwpx-cowork] 2026-11-26 R7A: 표 조각 기록(조각 높이·쪽·행). 쪽 나눔이
     /// 조각을 낼 때(`emit_table_fragment`) 정한 표 본체 위끝·높이. 그리기(`layout_table`·`layout_partial_table`)는 이 값과 견준다.
     pub fragment: Option<TableFragmentRecord>,
+    /// [hwpx-cowork] 2026-12-23 새 구조로 짠 표의 조각. 있으면 새 길, 없으면 옛 길이다.
+    pub piece: Option<std::sync::Arc<PlacedPiece>>,
 }
-crate::storage::clone_fields!(PlacementRecord, {horizontal, vertical, layer, z_order, seq, has_box, fragment});
+crate::storage::clone_fields!(PlacementRecord, {horizontal, vertical, layer, z_order, seq, has_box, fragment, piece});
+
+/// [hwpx-cowork] 2026-12-23 새 구조(`renderer::list_layout`)로 짠 표의 한 조각이 단에 놓인 것. 조판이 한 번 적고 그리기·질의·저장·
+/// 다음 조각이 이것만 읽는다.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlacedPiece {
+    /// 표 틀 왼쪽 위, 쪽 절대 HU.
+    pub frame: (i32, i32),
+    /// 이 조각이 그리는 캡션 상자(x, y, 폭, 높이).
+    pub caption: Option<[i32; 4]>,
+    /// 그 상자에 그릴 글줄(`NestedTable::caption_list`).
+    pub(crate) caption_list: Option<std::sync::Arc<super::list_layout::ListPiece>>,
+    /// 이 조각 뒤 본문 흐름 y, 단 위끝 기준.
+    pub flow_after: i32,
+    /// 받은 높이 한도. `None` = 나눌 수 없는 표. 판정 도구가 표보다 먼저 견준다.
+    pub budget: Option<i32>,
+    pub(crate) record: super::list_layout::TablePieceRecord,
+}
+
+impl PlacedPiece {
+    /// 이 조각이 표의 끝까지 담았는가. 새 길이면 기록이 답하고(끝 행까지 담고도 이어지는 조각이 흔하다), 옛 길이면 부르는
+    /// 자리가 쓰던 조건을 그대로 쓴다.
+    pub(crate) fn ends_table(piece: Option<&Self>, legacy: impl FnOnce() -> bool) -> bool {
+        piece.map_or_else(legacy, |piece| !piece.record.piece.more)
+    }
+}
+
+impl super::list_layout::TableCarry {
+    /// [hwpx-cowork] 2026-12-23 뒤 조각이 모두 같은가. 조각 번호와 앞 조각에서의 자리(`last` 의 y·h)만 다를 수 있다. 다음 조각은 두 값을
+    /// 제 번호와 새 자리로 바꿔 쓰므로 뒤 결과에 남지 않는다. 안쪽 표의 대기열도 같은 규칙으로 본다.
+    pub(crate) fn same_future(&self, other: &Self) -> bool {
+        let Self { k: _, band, last, spent, lists, header } = self;
+        *band == other.band
+            && *spent == other.spent
+            && *header == other.header
+            && last.len() == other.last.len()
+            && last
+                .iter()
+                .zip(&other.last)
+                .all(|(a, b)| super::list_layout::Slot { y: b.y, h: b.h, ..*a } == *b)
+            && lists.len() == other.lists.len()
+            && lists.iter().zip(&other.lists).all(|((cell, a), (other_cell, b))| {
+                let super::list_layout::ListCarry { piece, start, queue, tried, built: _ } = a;
+                cell == other_cell
+                    && *piece == b.piece
+                    && *start == b.start
+                    && *tried == b.tried
+                    && queue.len() == b.queue.len()
+                    && queue.iter().zip(&b.queue).all(|(a, b)| {
+                        a.key == b.key
+                            && a.piece == b.piece
+                            && match (&a.table, &b.table) {
+                                (Some(a), Some(b)) => a.same_future(b),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    })
+            })
+    }
+}
 
 pub use crate::renderer::typeset::table_piece::records::{CellPieceRecord, RowRecord, TableFragmentRecord}; // [hwpx-cowork] 2026-11-28 표 조각 K10a-2: 표 조각 기록 꼴은 생산자 파일
 
@@ -1692,6 +1784,17 @@ impl PageItem {
         }
     }
 
+    /// [hwpx-cowork] 2026-12-23 이 항목이 표의 끝까지 담았는가(`rows` = 표의 행 수). 새 길이면 조각 기록이 답한다.
+    pub(crate) fn ends_table(&self, rows: usize, piece: Option<&PlacedPiece>) -> bool {
+        match self {
+            PageItem::Table { .. } => PlacedPiece::ends_table(piece, || true),
+            PageItem::PartialTable { end_row, end_cut, .. } => {
+                PlacedPiece::ends_table(piece, || *end_row >= rows && end_cut.is_empty())
+            }
+            _ => false,
+        }
+    }
+
     /// para_index를 offset만큼 조정한 새 항목을 반환한다.
     pub fn with_offset(&self, offset: i32) -> Self {
         let adjust = |pi: usize| (pi as i64 + offset as i64).max(0) as usize;
@@ -1915,6 +2018,12 @@ impl PaginationResult {
                             .iter()
                             .zip(oc.items.iter())
                             .all(|(ni, oi)| ni.matches_with_offset(oi, offset))
+                        && pieces_continue_like(
+                            &nc.placement_records,
+                            &oc.placement_records,
+                            &oc.items,
+                            offset,
+                        )
                 });
             if matched {
                 return Some(page_idx);
@@ -2513,3 +2622,128 @@ mod state;
 
 #[cfg(test)]
 mod tests;
+
+// [hwpx-cowork] 2026-12-23 새 구조로 짠 표 조각이 쪽 항목에 실렸을 때의 답.
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+    use crate::renderer::list_layout::{
+        LineStart, ListCarry, ObjKey, Queued, Slot, TableCarry, TablePiece, TablePieceRecord, CONTINUES,
+    };
+    use std::sync::Arc;
+
+    fn slot(y: i32, h: i32) -> Slot {
+        Slot { cell: 3, piece: 1, flags: CONTINUES, x: 0, y, w: 5000, h }
+    }
+    fn carry(k: u32, last: Slot, utf16: u32, queue: Vec<Queued>) -> TableCarry {
+        let start = Some(LineStart { para: 0, line: 2, utf16, ..Default::default() });
+        let list = ListCarry { piece: 1, start, queue, tried: Vec::new(), built: Default::default() };
+        TableCarry { k, band: 0, last: vec![last], spent: vec![(3, 900)], lists: vec![(3, list)], header: None }
+    }
+    fn placed(next: Option<TableCarry>) -> Arc<PlacedPiece> {
+        let piece = TablePiece { more: next.is_some(), ..Default::default() };
+        let record = TablePieceRecord {
+            piece,
+            need: None,
+            col_edges: Vec::new(),
+            contents: Vec::new(),
+            next: next.map(Box::new),
+            header: None,
+        };
+        Arc::new(PlacedPiece { frame: (0, 0), caption: None, caption_list: None, flow_after: 0, budget: Some(1000), record })
+    }
+    fn item(para_index: usize, end_row: usize, end_cut: Vec<usize>) -> PageItem {
+        PageItem::PartialTable {
+            para_index,
+            control_index: 0,
+            start_row: 0,
+            end_row,
+            is_continuation: false,
+            start_cut: Vec::new(),
+            end_cut,
+            is_block_split: false,
+            start_cut_is_block: false,
+            row_cursor_is_nested: false,
+            end_row_height_override: None,
+            start_row_height_override: None,
+            straddle_row_relief: Vec::new(),
+            straddle_page_bands: Vec::new(),
+            fragment_row_heights: None,
+            fragment_block_frames: Vec::new(),
+            end_row_owns_stored_frame: false,
+        }
+    }
+    fn column(para: usize, piece: Option<Arc<PlacedPiece>>) -> ColumnPlacements {
+        let placement = PlacementRecord {
+            horizontal: 0..0,
+            vertical: 0..0,
+            layer: 0,
+            z_order: 0,
+            seq: 0,
+            has_box: false,
+            fragment: None,
+            piece,
+        };
+        [((para, 0), placement)].into_iter().collect()
+    }
+
+    #[test]
+    fn the_record_answers_whether_the_table_ended() {
+        let more = placed(Some(carry(1, slot(0, 100), 8, Vec::new())));
+        let done = placed(None);
+        // 옛 길: 끝 행까지 담고 칸 컷이 비었을 때만.
+        assert!(item(0, 2, vec![]).ends_table(2, None));
+        assert!(!item(0, 2, vec![1]).ends_table(2, None));
+        assert!(!item(0, 1, vec![]).ends_table(2, None));
+        // 새 길: 끝 행까지 담고도 이어지는 조각.
+        assert!(!item(0, 2, vec![1]).ends_table(2, Some(&more)));
+        assert!(!item(0, 2, vec![]).ends_table(2, Some(&more)));
+        assert!(item(0, 2, vec![]).ends_table(2, Some(&done)));
+        assert!(PageItem::Table { para_index: 0, control_index: 0 }.ends_table(2, None));
+        assert!(!PageItem::FullParagraph { para_index: 0 }.ends_table(0, None));
+    }
+
+    #[test]
+    fn same_future_ignores_only_the_piece_number_and_old_position() {
+        let base = carry(1, slot(0, 100), 8, Vec::new());
+        assert!(base.same_future(&carry(4, slot(700, 40), 8, Vec::new())));
+        assert!(!base.same_future(&carry(1, slot(0, 100), 9, Vec::new())));
+        assert!(!base.same_future(&carry(1, Slot { piece: 2, ..slot(0, 100) }, 8, Vec::new())));
+        let mut spent = base.clone();
+        spent.spent[0].1 += 1;
+        assert!(!base.same_future(&spent));
+        // 안쪽 표의 대기열도 같은 규칙.
+        let queued = |table: Option<TableCarry>| {
+            let key = ObjKey { para: 0, control: 0 };
+            carry(1, slot(0, 100), 8, vec![Queued { key, piece: 1, table }])
+        };
+        let inner = queued(Some(base.clone()));
+        assert!(inner.same_future(&queued(Some(carry(2, slot(5, 5), 8, Vec::new())))));
+        assert!(!inner.same_future(&queued(Some(carry(1, slot(0, 100), 9, Vec::new())))));
+        assert!(!inner.same_future(&queued(None)));
+    }
+
+    #[test]
+    fn pages_converge_only_when_the_pieces_go_on_alike() {
+        let at = |utf16| placed(Some(carry(1, slot(0, 100), utf16, Vec::new())));
+        let items = [item(5, 2, vec![1])];
+        let alike = |new: Option<Arc<PlacedPiece>>, old: Option<Arc<PlacedPiece>>| {
+            pieces_continue_like(&column(6, new), &column(5, old), &items, 1)
+        };
+        assert!(alike(None, None));
+        assert!(alike(Some(at(8)), Some(at(8))));
+        assert!(!alike(Some(at(9)), Some(at(8))));
+        assert!(!alike(Some(placed(None)), Some(at(8))));
+        assert!(!alike(None, Some(at(8))));
+        assert!(alike(Some(placed(None)), Some(placed(None))));
+    }
+
+    #[test]
+    fn a_placed_piece_survives_the_layout_package() {
+        let piece = placed(Some(carry(1, slot(0, 100), 8, Vec::new())));
+        let bytes = serde_json::to_vec(&column(3, Some(piece)).remove(&(3, 0)).unwrap()).unwrap();
+        let back: PlacementRecord = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back.piece, Some(placed(Some(carry(1, slot(0, 100), 8, Vec::new())))));
+        assert!(!back.has_box && back.fragment.is_none());
+    }
+}

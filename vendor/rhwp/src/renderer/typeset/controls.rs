@@ -390,7 +390,7 @@ pub(super) fn prefix_line_stays_on_this_page(
     dpi: f64,
 ) -> bool {
     let table_height = hwpunit_to_px(
-        table.common.height as i32
+        table.seat_height() as i32
             + table.outer_margin_top as i32
             + table.outer_margin_bottom as i32,
         dpi,

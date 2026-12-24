@@ -19,7 +19,11 @@
 //! TTF 비트는 언어 문자 집합까지 본다(`local_face_exists_for_lang` — 사례 18~20 Times New Roman).
 
 use crate::model::style::{Font, SubstFont};
-use crate::renderer::{hancom_fontdb, hft_ttf::metric_key_for_slot, local_font_width::local_face_exists_for_lang};
+use crate::renderer::{
+    hancom_fontdb,
+    hft_ttf::metric_key_for_slot,
+    local_font_width::{is_english_name_of_korean_face, local_face_exists_for_lang},
+};
 
 const TTF: u8 = 1;
 const HFT: u8 = 2;
@@ -59,6 +63,25 @@ fn usable_substitute(subst: Option<&SubstFont>, lang: usize) -> Option<(&str, u8
         0 => None,
         e => Some((face, if e & 1 != 0 { TTF } else { HFT })),
     }
+}
+
+/// [hwpx-cowork] 2026-12-23 문서 대체 글꼴이 한/글이 못 찾는 이름인가 — 한글 이름이 따로 있는 설치 글꼴의 영문 이름. 한/글 2022 실측
+/// (`q66_names`, 없는 글꼴의 대체 글꼴로만 적음): `HCR Batang`·`HCR Dotum`·`Batang`·`Malgun Gothic` 은 한컴바탕, 같은 글꼴의 한글
+/// 이름과 한글 이름이 없는 `Calibri`·`Palatino Linotype` 은 그 글꼴. HFT 로도 정의된 이름은 재지 않아 종전대로 둔다.
+pub(super) fn substitute_is_unlisted(font: &Font) -> bool {
+    font.subst_font.as_ref().filter(|subst| !subst.is_embedded).is_some_and(|subst| {
+        let face = subst.face.trim();
+        is_english_name_of_korean_face(face) && (0..7).all(|lang| exists(face, lang) & HFT == 0)
+    })
+}
+
+/// 못 찾는 대체 글꼴을 뺀 [`choose`]. 본문도 같은 규칙이지만 지금은 목록 조판만 쓴다(본문 줄이 바뀌는 문서 122개 — 본문 단계에서 합친다).
+pub(super) fn choose_for_lists(font: &Font, lang: usize) -> Option<Font> {
+    if !substitute_is_unlisted(font) {
+        return choose(font, lang);
+    }
+    let bare = Font { subst_font: None, ..font.clone() };
+    Some(choose(&bare, lang).unwrap_or(bare))
 }
 
 /// 한/글이 이 선언을 이 언어에서 다른 (이름, 유형)으로 고르면 그 레코드, 같으면 `None`.
@@ -218,6 +241,20 @@ mod tests {
     fn representative_declaration_uses_hft_before_document_substitute() {
         let f = font("한양신명조", 0, Some(("없는글꼴다라", TTF)));
         assert_eq!(pick(&f, 0), ("한양신명조".into(), HFT));
+    }
+
+    /// [hwpx-cowork] 한/글 2022 실측 `q66_names`: 대체 글꼴은 한글 이름으로 적은 것만 찾고, 한글 이름이 없는 글꼴은 영문 이름으로 찾는다.
+    #[test]
+    fn english_names_of_korean_faces_are_not_found_as_substitutes() {
+        let pick = |subst: &str| choose_for_lists(&font("없는글꼴가나", TTF, Some((subst, TTF))), 1).map(|f| f.name);
+        for english in ["HCR Batang", "HCR Dotum", "Batang", "Malgun Gothic"] {
+            assert_eq!(pick(english).as_deref(), Some("없는글꼴가나"), "{english}");
+        }
+        for found in ["함초롬바탕", "함초롬돋움", "바탕", "맑은 고딕", "Calibri", "Palatino Linotype"] {
+            assert_eq!(pick(found).as_deref(), Some(found));
+        }
+        // 본문은 아직 종전대로다.
+        assert_eq!(choose(&font("없는글꼴가나", TTF, Some(("HCR Batang", TTF))), 1).unwrap().name, "HCR Batang");
     }
 
     #[test]

@@ -6,8 +6,78 @@ use super::object_place;
 use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::{
     composer::ComposedParagraph, float_placement::FloatLaneSet, height_measurer::MeasuredTable,
-    style_resolver::ResolvedStyleSet,
+    list_layout::{shadow_enabled, shadow_enter, ShadowEntry}, style_resolver::ResolvedStyleSet,
 };
+
+/// 표 문단의 앵커 줄이 앞 개체의 띠와 견주는 (흡수할 앞 간격, 줄 높이). 까닭은 부르는 자리의 E-next 주석.
+fn anchor_line_reach(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> (f64, f64) {
+    let absorbed_spacing_before = if crate::renderer::para_has_no_stored_line_segs(para)
+        && super::super::para_is_empty_topbottom_table_anchor(para)
+    {
+        styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .map_or(0.0, |style| style.spacing_before.max(0.0))
+    } else {
+        0.0
+    };
+    let anchor_line_height = para
+        .line_segs
+        .first()
+        .map_or(0.0, |line| crate::renderer::hwpunit_to_px(line.line_height.max(0), dpi));
+    (absorbed_spacing_before, anchor_line_height)
+}
+
+/// [hwpx-cowork] 2026-12-23 진단: 표 문단이 들어선 자리(`ShadowEntry`). 조판 상태는 읽기만 한다.
+fn shadow_entry(engine: &TypesetEngine, st: &TypesetState, input: &TableParagraphInput<'_>) -> ShadowEntry {
+    use crate::renderer::{page_placement_list::PlacedWrap, pagination::PageItem};
+    let TableParagraphInput { para_idx, para, styles, .. } = *input;
+    // 앞 통 문단들이 쪽 끝 맞춤 때문에 흐름에서 빼 둔 꼬리는 진행 y 에 도로 넣는다(줄 고리 계획 `typeset/inline_flow` 과 같은 조건·같은 몫).
+    let follows = crate::renderer::inline_flow::previous_full_paragraph(&st.current_items, input.paragraphs_all)
+        .is_some_and(|previous| previous + 1 == para_idx);
+    let top = st.current_height + if follows { st.vpos_pending_flow_trim_px } else { 0.0 };
+    // 앞 개체의 띠에 걸린 앵커 줄이 어디로 가는지는 상태를 바꿔야만 안다 — 사본에서 밀어 본다. 옛 길이 문단 들머리에서 차례로 하는 둘(보이는 띠,
+    // 그다음 계산한 빈 호스트와 쪽 배치 목록의 띠)을 그대로 부른다. 진단에서만 드는 값이라 걸릴 것이 없으면 건너뛴다.
+    let column = st.inline_flow_column();
+    let reaches = |bands: &[crate::renderer::typeset::VisibleFloatExclusion]| bands.iter().any(|band| band.bottom > top);
+    let below_object = st.placement_list.entries().iter().any(|placed| {
+        placed.wrap == PlacedWrap::TopAndBottom
+            && crate::renderer::hwpunit_to_px(placed.vertical.end, engine.dpi) > column.y + top
+    });
+    let after_piece = matches!(st.current_items.last(), Some(PageItem::PartialTable { .. }));
+    let passed = if below_object || after_piece || reaches(&st.visible_float_exclusions) || reaches(&st.page_anchored_bands) {
+        let mut probe = st.clone();
+        probe.align_flow_to(top);
+        let (absorbed, line_height) = anchor_line_reach(para, styles, engine.dpi);
+        let width = probe.prepare_table_paragraph_column(para_idx, absorbed, line_height);
+        let Ok(fmt) = engine.format_paragraph_for_flow_with_storage(
+            para, input.composed, styles, Some(width), styles.hwp3_variant, false, &crate::storage::Unbounded,
+        );
+        // 글이 든 문단의 첫 줄도 같은 띠를 피한다(한/글은 줄의 주인을 가리지 않는다). 이 함수는 빈 앵커만 받으므로 빈 문단으로 묻는다.
+        let blank = Paragraph::default();
+        let asked = if para.text.trim().is_empty() { para } else { &blank };
+        probe.push_empty_anchor_line_below_computed_bands(para_idx, asked, &fmt);
+        probe.current_height
+    } else {
+        top
+    };
+    ShadowEntry {
+        section: st.section_index,
+        para: para_idx,
+        page: st.pages.len().saturating_sub(1),
+        column: st.current_column,
+        limited: st.available_height(),
+        full: st.base_available_height(),
+        flow: st.current_height,
+        top: passed,
+        area: column,
+        body: st.layout.body_area,
+        paper: (st.layout.page_width, st.layout.page_height),
+        earlier: st.placement_list.clone(),
+        bands: st.visible_float_exclusions.iter().map(|band| (band.para_index, band.top, band.bottom)).collect(),
+        queued: st.has_queued_table_continuations(),
+    }
+}
 
 pub(in crate::renderer::typeset) struct TableParagraphInput<'a> {
     pub para_idx: usize,
@@ -37,6 +107,8 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     input: TableParagraphInput<'_>,
     storage: &S,
 ) -> Result<(), S::Error> {
+    // [hwpx-cowork] 2026-12-23 진단(`getTableShadow`)이 켠 동안만: 이 문단의 표가 받을 남은 높이의 재료를 적는다.
+    if shadow_enabled() { shadow_enter(shadow_entry(engine, st, &input)); }
     let TableParagraphInput {
         para_idx,
         para,
@@ -74,20 +146,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     // 앵커 줄은 띠 끝에 놓이고 문단 원점은 그 줄 − 앞 간격이다(글 문단 `paragraph.rs` 의 흡수와 같은 계약 — 표 위 = 원점 + 바깥 위 여백 +
     // 오프셋, 그리기는 원점 + 앞 간격에 줄 표지). 종전에는 원점을 띠 끝으로 옮겨 줄·표가 앞 간격만큼 아래였다. 한/글 2022 실측: 사용자
     // 문서 사본(저장 줄 없음) 18-2 문단 120 줄 24783 = 앞 글 문단 표 바깥 아래끝(엔진 종전 25485, 앞 간격 700), e3chain 규칙과 같다.
-    let absorbed_spacing_before = if crate::renderer::para_has_no_stored_line_segs(para)
-        && super::super::para_is_empty_topbottom_table_anchor(para)
-    {
-        styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .map_or(0.0, |style| style.spacing_before.max(0.0))
-    } else {
-        0.0
-    };
-    let anchor_line_height = para
-        .line_segs
-        .first()
-        .map_or(0.0, |line| crate::renderer::hwpunit_to_px(line.line_height.max(0), engine.dpi));
+    let (absorbed_spacing_before, anchor_line_height) = anchor_line_reach(para, styles, engine.dpi);
     let host_col_w =
         st.prepare_table_paragraph_column(para_idx, absorbed_spacing_before, anchor_line_height);
     if st.place_mixed_host_line(para_idx, para, styles, measured_tables, engine.dpi) {
@@ -234,7 +293,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                         ) < fmt.height_for_fit =>
                 {
                     Some(crate::renderer::hwpunit_to_px(
-                        t.common.vertical_offset as i32 + t.common.height as i32,
+                        t.common.vertical_offset as i32 + t.seat_height() as i32,
                         engine.dpi,
                     ))
                 }
@@ -879,7 +938,7 @@ fn stored_ladder_routes_around_block_table(
     let band_top = host_top + i64::from(signed_hwpunit(table.common.vertical_offset));
     let band_bottom = band_top
         + i64::from(table.outer_margin_top)
-        + i64::from(table.common.height)
+        + i64::from(table.seat_height())
         + i64::from(table.outer_margin_bottom);
     let mut inside_band = false;
     let mut previous = host_top;

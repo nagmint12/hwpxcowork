@@ -145,6 +145,10 @@ impl DocumentCore {
             .with_cell_compose_memo(Some(Arc::clone(&self.cell_compose_memo)))
             .with_measure_frame_memo(Some(Arc::clone(&self.measure_frame_memo)));
         measurer.set_section_column_spacing_hu(i32::from(def.column_spacing));
+        // [hwpx-cowork] 2026-12-23 구역 전체를 잴 때만 — 행 띠를 떼어 낸 사본은 나뉘는 표 하나뿐이고 새 길의 글자처럼 표가 아니다.
+        if std::ptr::eq(paragraphs, self.section_render_paragraphs(section)) {
+            measurer.set_record_tables(self.record_tables(section));
+        }
         let layout = crate::renderer::page_layout::PageLayoutInfo::from_page_def(&def.page_def, &column, self.dpi);
         let width = layout.column_areas.first().map_or(layout.body_area.width, |a| a.width);
         measurer.measure_section(paragraphs, composed, &self.styles, Some(width))

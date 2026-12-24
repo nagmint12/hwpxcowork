@@ -19,7 +19,9 @@ pub(super) fn owned_body_height(
     if top <= 0.0 && bottom <= 0.0 {
         return None;
     }
-    let caption_extra = table.caption.as_ref().map_or(0.0, |caption| {
+    // [hwpx-cowork] 2026-12-23 새 길로 짠 표의 캡션 높이는 목록 조판의 것이라 아래 셈과 다를 수 있다 — 잰 값을 읽는다.
+    let seated = table.seat.get().map(|(_, extra)| hwpunit_to_px(extra, dpi));
+    let caption_extra = seated.unwrap_or_else(|| table.caption.as_ref().map_or(0.0, |caption| {
         if !matches!(
             caption.direction,
             CaptionDirection::Top | CaptionDirection::Bottom
@@ -36,7 +38,7 @@ pub(super) fn owned_body_height(
         } else {
             0.0
         }
-    });
+    }));
     [body_height, body_height + caption_extra]
         .into_iter()
         .find(|height| (line_height - (height + top + bottom)).abs() <= tolerance)

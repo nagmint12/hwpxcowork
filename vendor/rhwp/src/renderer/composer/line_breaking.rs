@@ -30,7 +30,7 @@ mod carve_height;
 mod word_line_metrics;
 pub(crate) use word_line_metrics::{
     bottom_object_baseline, bottom_picture_text_metrics, font_metric_mode, object_row_metrics,
-    text_item_metrics, PictureTextMetrics,
+    font_rise_and_fall, text_item_metrics, PictureTextMetrics,
 };
 use stored_external_geometry::stored_rows_require_external_geometry;
 // [hwpx-cowork] 2026-11-28 줄 조각 K3a(구조 정리 1단계 — 결과 그대로): 이 파일의 줄 조각 몫 줄 범위를
@@ -40,7 +40,9 @@ use stored_external_geometry::stored_rows_require_external_geometry;
 #[path = "../line_pieces/records.rs"]
 mod piece_records; // 줄 자리·가로 조각 깎기 기록 거르기 — 개체 분류
 #[path = "line_build.rs"]
-mod line_build; // line_build 줄 고리
+mod line_build; // 줄 고리
+#[path = "line_list.rs"]
+pub(super) mod line_list; // [hwpx-cowork] 2026-12-23 목록 조판의 줄
 #[path = "../line_pieces/stored.rs"]
 mod piece_stored; // 차수 뒤 줄 다시 나눔 저장 줄 받기
 #[path = "line_build/picture_band.rs"]

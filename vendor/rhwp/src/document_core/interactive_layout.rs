@@ -28,6 +28,12 @@ pub(crate) struct InteractiveLayout {
     pub(crate) range_visits: u64,
     // [hwpx-cowork] 원문 주소가 바뀌면 앞 세대의 쪽이 잘못된 문단을 가리킬 수 있다.
     pub(super) unpublished_structure: bool,
+    /// [hwpx-cowork] 2026-12-24 마지막 쪽 나눔 뒤에 고친 본문 문단(구역, 문단). 쪽 나눔을 미룬 채 돌아갈 때 거기 든 새 길 표의 기록을 지금 표로 다시
+    /// 짠다(`DocumentCore::mend_shown_records`).
+    pub(crate) touched: std::collections::BTreeSet<(usize, usize)>,
+    /// [hwpx-cowork] 2026-12-24 `touched` 가운데 기록은 이미 지금 표로 다시 짰으나, 표가 앉은 본문 줄과 뒤 문단은 아직 새 높이로 맞추지 않은 문단.
+    /// 구역 전체를 다시 재는 동안(`dirty_paragraphs` 가 `None`)에는 어느 표가 자랐는지가 여기에만 남는다. 쪽 나눔이 끝나면 비운다.
+    pub(crate) unseated: std::collections::BTreeSet<(usize, usize)>,
     pub(super) range_numbering_dirty: bool, // [hwpx-cowork] 문단 머리 번호는 전역 원문 반영 후 확정
     pub(super) formatted_rows: std::collections::HashSet<(usize, usize)>,
     pub(super) projected_pages: std::collections::HashSet<u32>,
@@ -59,9 +65,24 @@ impl InteractiveLayout {
             revision: self.revision.wrapping_add(1),
             published: self.published,
             range_visits: self.range_visits,
+            // [hwpx-cowork] 2026-12-24 버리는 것은 하던 조판이지 고친 자리가 아니다.
+            touched: std::mem::take(&mut self.touched),
+            unseated: std::mem::take(&mut self.unseated),
             ..Default::default()
         };
         true
+    }
+
+    /// [hwpx-cowork] 2026-12-24 본문 문단을 `at` 에 넣거나(`inserted`) 뺄 때 고친 자리의 번호도 함께 옮긴다.
+    pub(crate) fn shift_edited(&mut self, section: usize, at: usize, inserted: bool) {
+        for set in [&mut self.touched, &mut self.unseated] {
+            let moved = set.split_off(&(section, at));
+            set.extend(moved.into_iter().filter_map(|(s, para)| match (s == section, inserted) {
+                (false, _) => Some((s, para)),
+                (true, true) => Some((s, para + 1)),
+                (true, false) => (para > at).then(|| (s, para - 1)),
+            }));
+        }
     }
 }
 
@@ -111,6 +132,7 @@ impl DocumentCore {
             self.interactive_layout.pending = true;
         }
         self.invalidate_page_tree_cache();
+        self.mend_shown_records(); // [hwpx-cowork] 2026-12-24 이 편집이 고친 새 길 표는 미루지 않는다
     }
 
     pub(super) fn invalidate_interactive_layout(&mut self, section: usize) {
@@ -292,6 +314,8 @@ impl DocumentCore {
         } else {
             self.interactive_layout.pending = false;
             self.interactive_layout.published = self.interactive_layout.revision;
+            self.interactive_layout.touched.clear();
+            self.interactive_layout.unseated.clear();
             self.interactive_layout.formatted_rows.clear();
             self.interactive_layout.projected_pages.clear();
             self.interactive_layout.reshaped.clear();

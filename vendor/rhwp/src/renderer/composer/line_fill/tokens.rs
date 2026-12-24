@@ -758,6 +758,9 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
     let mut current_lang: usize = 0;
     // 같은 숫자열의 끝은 한 번만 찾는다. 긴 숫자열을 글자마다 재탐색하지 않는다.
     let mut numeric_closer_end = 0;
+    // [hwpx-cowork] 2026-12-24 줄 크기만 읽는 자리에서는 글자 스타일을 만들지 않고, 같은 조건의 공백 폭은 한 번만 잰다.
+    let mut run = super::super::supplemental_clusters::StyleRun::default();
+    let mut space_widths: Option<(super::super::supplemental_clusters::StyleKey, f64, f64)> = None;
 
     while i < text_len {
         storage.reserve(&mut tokens, 1)?;
@@ -794,7 +797,6 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                 i as u32
             };
             let style_id = find_active_char_shape(char_shapes, utf16_pos);
-            let ts = metric_scope.try_style(styles, style_id, current_lang, i, storage)?;
             let font_size = token_line_font_size(styles, style_id);
             storage.push(
                 &mut tokens,
@@ -875,19 +877,26 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                 i as u32
             };
             let style_id = find_active_char_shape(char_shapes, utf16_pos);
-            let ts = metric_scope.try_style(styles, style_id, current_lang, i, storage)?;
+            let key = metric_scope.style_key(styles, style_id, current_lang, i);
+            let (advance, condense_base) = match space_widths.filter(|(before, ..)| key == Some(*before)) {
+                Some((_, advance, base)) => (advance, base),
+                None => {
+                    let mut ts = metric_scope.try_style(styles, style_id, current_lang, i, storage)?;
+                    let advance = space_metric.space_advance(&ts);
+                    ts.letter_spacing = 0.0;
+                    let base = space_metric.space_advance(&ts);
+                    space_widths = key.map(|key| (key, advance, base));
+                    (advance, base)
+                }
+            };
             let font_size = token_line_font_size(styles, style_id);
             let inline_width = inline_width_px_at(inline_controls, i, styles);
-            let unspaced = crate::renderer::TextStyle {
-                letter_spacing: 0.0,
-                ..ts.clone()
-            };
             storage.push(
                 &mut tokens,
                 BreakToken::Space {
                     idx: i,
-                    width: space_metric.space_advance(&ts) + inline_width,
-                    condense_base: space_metric.space_advance(&unspaced),
+                    width: advance + inline_width,
+                    condense_base,
                     max_font_size: font_size,
                     inline_width,
                 },
@@ -911,7 +920,6 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                 // 어절 모드: 연속 한글 + 후행 금칙 문자를 하나의 토큰으로
                 let start = i;
                 let mut max_fs = 0.0f64;
-                let mut token_lang = current_lang;
 
                 while i < text_len {
                     let c = text_chars[i];
@@ -937,15 +945,9 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                         i as u32
                     };
                     let style_id = find_active_char_shape(char_shapes, utf16_pos);
-                    let lang = if is_lang_neutral(c) {
-                        token_lang
-                    } else {
-                        let detected = detect_lang_category(c);
-                        token_lang = detected;
-                        current_lang = detected;
-                        detected
-                    };
-                    let ts = metric_scope.try_style(styles, style_id, lang, i, storage)?;
+                    if !is_lang_neutral(c) {
+                        current_lang = detect_lang_category(c);
+                    }
                     let fs = token_line_font_size(styles, style_id);
                     if fs > max_fs {
                         max_fs = fs;
@@ -966,14 +968,9 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                         i as u32
                     };
                     let style_id = find_active_char_shape(char_shapes, utf16_pos);
-                    let lang = if is_lang_neutral(c) {
-                        current_lang
-                    } else {
-                        let detected = detect_lang_category(c);
-                        current_lang = detected;
-                        detected
-                    };
-                    let ts = metric_scope.try_style(styles, style_id, lang, i, storage)?;
+                    if !is_lang_neutral(c) {
+                        current_lang = detect_lang_category(c);
+                    }
                     let fs = token_line_font_size(styles, style_id);
                     if fs > max_fs {
                         max_fs = fs;
@@ -1028,7 +1025,7 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                 };
                 let style_id = find_active_char_shape(char_shapes, utf16_pos);
                 current_lang = detect_lang_category(ch);
-                let ts = metric_scope.try_style(styles, style_id, current_lang, i, storage)?;
+                let ts = metric_scope.try_style_in(&mut run, styles, style_id, current_lang, i, storage)?;
                 let fs = token_line_font_size(styles, style_id);
                 // [#7702] 첫가끝 자모(초성+중성(+종성))는 한 글자다 — 옛한글 `ᄒᆞᆫ` 을 자모마다
                 // 한 글자 폭으로 재면 줄을 두 글자 일찍 끊는다. 그리기(`split_into_clusters`)처럼
@@ -1036,7 +1033,7 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                 let cluster_end = hangul_jamo_cluster_end(text_chars, i);
                 let mut single = [0u8; 4];
                 let display = metric_display(&text_chars[i..cluster_end], &mut single, storage)?;
-                let mut w = estimate_text_width_unrounded(&display, &ts)
+                let mut w = estimate_text_width_unrounded(&display, ts)
                     + (i..cluster_end)
                         .map(|idx| inline_width_px_at(inline_controls, idx, styles))
                         .sum::<f64>();
@@ -1138,8 +1135,6 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                             i as u32
                         };
                         let style_id = find_active_char_shape(char_shapes, utf16_pos);
-                        let lang = 1usize; // English
-                        let ts = metric_scope.try_style(styles, style_id, lang, i, storage)?;
                         let fs = token_line_font_size(styles, style_id);
                         if fs > max_fs {
                             max_fs = fs;
@@ -1154,13 +1149,9 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                         i as u32
                     };
                     let style_id = find_active_char_shape(char_shapes, utf16_pos);
-                    let lang = if is_lang_neutral(c) {
-                        current_lang
-                    } else {
+                    if !is_lang_neutral(c) {
                         current_lang = 1; // English
-                        1
-                    };
-                    let ts = metric_scope.try_style(styles, style_id, lang, i, storage)?;
+                    }
                     let fs = token_line_font_size(styles, style_id);
                     if fs > max_fs {
                         max_fs = fs;
@@ -1192,9 +1183,9 @@ pub(super) fn try_tokenize_paragraph_with_regenerated_space_metric<
                         };
                         let sid = find_active_char_shape(char_shapes, u16p);
                         let lang = if is_lang_neutral(c) { current_lang } else { 1 };
-                        let ts = metric_scope.try_style(styles, sid, lang, ci, storage)?;
+                        let ts = metric_scope.try_style_in(&mut run, styles, sid, lang, ci, storage)?;
                         cw.push(
-                            reflow_scalar_width(c, &ts)
+                            reflow_scalar_width(c, ts)
                                 + inline_width_px_at(inline_controls, ci, styles),
                         );
                     }

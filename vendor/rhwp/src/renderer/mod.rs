@@ -83,6 +83,7 @@ pub(crate) mod layout_frame;
 pub(crate) mod legacy_font_advances;
 pub(crate) mod line_pieces;
 pub(crate) mod line_style;
+pub(crate) mod list_layout;
 mod measured_glyph_supplier;
 pub(crate) mod metafile_geometry;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2931,7 +2932,7 @@ pub(crate) fn tac_table_host_line_metrics(
         .iter()
         .filter_map(|c| match c {
             Control::Table(t) if t.common.treat_as_char => {
-                Some(hwpunit_to_px(t.common.height as i32, dpi))
+                Some(hwpunit_to_px(t.seat_height() as i32, dpi))
             }
             _ => None,
         })

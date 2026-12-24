@@ -418,7 +418,7 @@ impl TypesetEngine {
                         {
                             if paragraphs[pi].line_segs.len() > 1 {
                                 Some(crate::renderer::partial_tac_header_tail_px(
-                                    t.common.height,
+                                    t.seat_height(),
                                     t.outer_margin_bottom,
                                     paragraphs[pi]
                                         .line_segs
@@ -428,7 +428,7 @@ impl TypesetEngine {
                                 ))
                             } else {
                                 Some(crate::renderer::single_tac_header_tail_px(
-                                    t.common.height,
+                                    t.seat_height(),
                                     t.outer_margin_top,
                                     self.dpi,
                                 ))

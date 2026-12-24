@@ -2133,6 +2133,7 @@ mod tests {
                 page_fragment: false,
                 model_cell_index: None,
                 model_para_range: None,
+                clip_bottom_inset: None,
             }),
             BoundingBox::new(0.0, 0.0, 30.0, 10.0),
         );

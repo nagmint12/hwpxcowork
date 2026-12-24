@@ -481,7 +481,7 @@ pub(crate) fn table_box_hu(
         table_margins(table),
         (
             table.flow_width_hu() as i32,
-            table_height_hu.unwrap_or_else(|| signed_hwpunit(table.common.height)),
+            table_height_hu.unwrap_or_else(|| signed_hwpunit(table.seat_height())),
         ),
         table.caption.as_ref(),
         caption_height_hu,
@@ -540,6 +540,18 @@ pub(crate) fn aligned_origin(start: f64, length: f64, box_length: f64, edge: Edg
     }
 }
 
+/// [hwpx-cowork] 2026-12-23 [`aligned_origin`] 의 정수(HU)판 — 목록 조판용. 가운데는 여유 공간의 정수 절반이다(음수는 0 쪽으로
+/// 버림). 한/글은 이 자리를 정수로 셈하므로 f64 판을 HU 로 되돌리면 홀수 여유에서 1HU 갈릴 수 있다.
+#[allow(dead_code)] // 부르는 곳은 다음 묶음에서 생긴다.
+pub(crate) fn aligned_origin_hu(start: i32, length: i32, box_length: i32, edge: Edge, offset: i32) -> i32 {
+    let room = length.saturating_sub(box_length);
+    start.saturating_add(match edge {
+        Edge::Start => offset,
+        Edge::Center => (room / 2).saturating_add(offset),
+        Edge::End => room.saturating_sub(offset),
+    })
+}
+
 /// 개체가 기준 영역보다 넓어도 중점·우단 정렬과 원본 오프셋을 보존한다.
 /// 너비 차이는 여유 공간의 부호 있는 값이며, 개체 폭을 줄이는 예산이 아니다.
 pub(crate) fn aligned_horizontal_origin(
@@ -563,6 +575,18 @@ mod tests {
         assert_eq!(aligned_origin(10.0, 100.0, 20.0, Edge::End, 5.0), 85.0);
         // 상자가 기준보다 넓어도 줄이지 않는다.
         assert_eq!(aligned_origin(0.0, 10.0, 30.0, Edge::Center, 0.0), -10.0);
+    }
+
+    // [hwpx-cowork] 2026-12-23 정수판: 짝수 여유는 f64 판과 같고, 홀수 여유의 가운데는 0 쪽으로 버린다.
+    #[test]
+    fn aligned_origin_hu_halves_the_room_as_an_integer() {
+        for (edge, expected) in [(Edge::Start, 15), (Edge::Center, 55), (Edge::End, 85)] {
+            assert_eq!(aligned_origin_hu(10, 100, 20, edge, 5), expected);
+            assert_eq!(aligned_origin(10.0, 100.0, 20.0, edge, 5.0), f64::from(expected));
+        }
+        assert_eq!(aligned_origin_hu(0, 10_001, 4_000, Edge::Center, 0), 3_000);
+        assert_eq!(aligned_origin_hu(0, 4_000, 10_001, Edge::Center, 0), -3_000);
+        assert_eq!(aligned_origin_hu(0, 4_000, 10_001, Edge::End, 7), -6_008);
     }
 
     #[test]

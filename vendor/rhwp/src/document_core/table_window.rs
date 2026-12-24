@@ -155,6 +155,7 @@ pub(crate) struct InsertRowUndo {
     original_rows: u16,
     cols: u16,
     inserted: u16,
+    reshaped: bool,
     dimensions: (u32, u32), // [hwpx-cowork] 한/글이 저장한 표 크기는 행·열 합과 다를 수 있다.
     row_sizes: Vec<i16>,
     raw_ctrl_data: Vec<u8>,
@@ -196,6 +197,10 @@ fn fragment(page: &PageContent, para: usize, control: usize) -> Option<(&PageIte
     let [item] = column.items.as_slice() else {
         return None;
     };
+    // [hwpx-cowork] 2026-12-23 새 길 조각의 컷은 '이어짐' 표지일 뿐 자리를 뜻하지 않는다 — 읽으면 엉뚱한 쪽에서 이어 붙는다.
+    if column.placement_records.get(&(para, control)).is_some_and(|record| record.piece.is_some()) {
+        return None;
+    }
     match item {
         PageItem::PartialTable {
             para_index,
@@ -566,6 +571,7 @@ impl DocumentCore {
             original_rows: table.row_count,
             cols: table.col_count,
             inserted: if below { row.checked_add(1)? } else { row },
+            reshaped: table.reshaped,
             dimensions: (table.common.width, table.common.height),
             row_sizes: table.row_sizes.clone(),
             raw_ctrl_data: table.raw_ctrl_data.clone(),
@@ -591,6 +597,7 @@ impl DocumentCore {
         let from = usize::from(before.inserted) * cols;
         Some(InsertRowRedo {
             address: InsertRowUndo {
+                reshaped: t.reshaped,
                 dimensions: (t.common.width, t.common.height),
                 row_sizes: t.row_sizes.clone(),
                 raw_ctrl_data: t.raw_ctrl_data.clone(),
@@ -618,6 +625,7 @@ impl DocumentCore {
             || section.raw_stream.is_some() || !t.row_major_unmerged()
             || !self.render_normalization.text_reflowed_tables.is_empty() { return None; }
         Some(InsertRowUndo {
+            reshaped: t.reshaped,
             dimensions: (t.common.width, t.common.height),
             row_sizes: t.row_sizes.clone(),
             raw_ctrl_data: t.raw_ctrl_data.clone(),
@@ -685,6 +693,7 @@ impl DocumentCore {
         table.row_sizes = saved.row_sizes;
         table.raw_ctrl_data = saved.raw_ctrl_data;
         (table.common.width, table.common.height) = saved.dimensions;
+        table.reshaped = saved.reshaped;
         self.document.doc_properties = saved.properties;
         Ok(())
     }
@@ -1094,6 +1103,11 @@ impl DocumentCore {
         else {
             return None;
         };
+        // [hwpx-cowork] 2026-12-23 행 창이 받는 표는 모두 옛 길에 남으므로(`lane::row_window_shape`) 여기 닿으면 두 길이 섞인 것이다.
+        if self.placed_by_record(section_index, para_index, control_index) {
+            crate::renderer::list_layout::tally("route_mixed");
+            return None;
+        }
         let row = usize::from(table.cells.get(cell)?.row);
         let pages = &self.pagination[section_index].pages;
         let known = self.row_tail.as_ref().map_or(pages.len(), |job| job.page.min(pages.len()));

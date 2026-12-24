@@ -587,7 +587,7 @@ pub fn is_tac_table_inline_in_para(table: &Table, seg_width: i32, para: &Paragra
     // 불가능해지던 결함. 소형 TAC 표는 높이 우연 일치로 오발동할 수 있어
     // (sample16 pi=394 30px 1×1 표 — 64쪽 핀 회귀) 전면급으로 한정한다.
     const FULL_PAGE_SCALE_TABLE_HU: i64 = 30_000;
-    let tbl_line_h = table.common.height as i64
+    let tbl_line_h = table.seat_height() as i64
         + table.outer_margin_top as i64
         + table.outer_margin_bottom as i64;
     let own_line_evidence = tbl_line_h >= FULL_PAGE_SCALE_TABLE_HU
@@ -842,8 +842,24 @@ pub struct MeasuredTable {
     /// 각 행이 속한 rowspan 묶음 블록의 종료 행 (exclusive, Task #398).
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
+    /// [hwpx-cowork] 2026-12-23 이 표가 조판되는 길(`list_layout::decide`). 측정할 때 한 번 정하고 뒤 단계는 이 값만 읽는다.
+    pub route: super::list_layout::TableRoute,
+    /// 새 길이고 쪽에서 나눌 수 없는 표를 높이 한도 없이 짠 기록. 나눌 수 있는 표의 줄은 쪽 기록에만 있다.
+    pub whole: Option<std::sync::Arc<super::list_layout::WholeTable>>,
+    /// 새 길 표의 바뀌지 않는 입력. 작업자에게서 받은 측정에는 없으므로 쓸 때 다시 만든다.
+    #[serde(skip)]
+    pub spec: Option<std::sync::Arc<super::list_layout::TableSpec>>,
 }
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, fragment_block_frames, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, fragment_block_frames, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end, route, whole, spec});
+
+/// [hwpx-cowork] 2026-12-23 새 길로 잰 표를 선언 높이·저장 줄에 맞추려 한 부름인가. 부르는 쪽이 먼저 걸러야 하므로 온 것은 센다(0 이어야 한다).
+fn refuses_fit(measured: &MeasuredTable) -> bool {
+    let record = measured.is_record();
+    if record {
+        super::list_layout::tally("legacy_call");
+    }
+    record
+}
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -912,6 +928,9 @@ pub(crate) fn fit_stored_hwpx_no_adjust_rowspans_with_storage<S: crate::storage:
     dpi: f64,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if refuses_fit(measured) {
+        return Ok(None);
+    }
     crate::storage::with_optional(|failure| {
         let row_count = measured.row_heights.len();
         if table.common.text_wrap != TextWrap::TopAndBottom
@@ -1056,6 +1075,9 @@ pub(crate) fn fit_stored_inline_picture_frame_with_storage<S: crate::storage::St
     dpi: f64,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if refuses_fit(measured) {
+        return Ok(None);
+    }
     crate::storage::with_optional(|failure| {
         let [cell] = table.cells.as_slice() else {
             return None;
@@ -1160,6 +1182,9 @@ pub(crate) fn trim_stored_hwpx_inline_row_trailing_spacing_with_storage<
     dpi: f64,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if refuses_fit(measured) {
+        return Ok(None);
+    }
     crate::storage::with_optional(|failure| {
         // 완결된 HWPX 1×1 CELL 프레임(모델 RowBreak)은 작은 초기 셀 높이를 저장할 수 있다.
         // 저장된 마지막 글자 끝과 안 여백의 합이 바깥 상자를 정확히 닫을 때만
@@ -1369,7 +1394,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     storage: &S,
 ) -> Result<(MeasuredTable, bool), S::Error> {
     let mut fitted = crate::storage::try_clone(measured, storage)?;
-    if fitted.row_heights.is_empty() || table.declared_height_hu().is_none() {
+    if refuses_fit(measured) || fitted.row_heights.is_empty() || table.declared_height_hu().is_none() {
         return Ok((fitted, false));
     }
 
@@ -1598,6 +1623,9 @@ pub(crate) fn fit_measured_table_nested_tail_to_declared_height_with_storage<
     dpi: f64,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if refuses_fit(measured) {
+        return Ok(None);
+    }
     crate::storage::with_optional(|failure| {
         let row_count = measured.row_heights.len();
         if row_count < 2 || table.row_count as usize != row_count || table.declared_height_hu().is_none() {
@@ -1746,6 +1774,9 @@ pub(crate) fn fit_measured_table_coanchored_frame_with_storage<S: crate::storage
     dpi: f64,
     storage: &S,
 ) -> Result<Option<MeasuredTable>, S::Error> {
+    if refuses_fit(measured) {
+        return Ok(None);
+    }
     crate::storage::with_optional(|failure| {
         let tail = crate::renderer::table_row_frame::declared_tail_row_height(
             table, &measured.row_heights, measured.cell_spacing, dpi,
@@ -1937,6 +1968,8 @@ pub struct HeightMeasurer {
     cell_compose_memo: Option<std::sync::Arc<crate::renderer::composer::cell_compose_memo::CellComposeMemo>>,
     // [hwpx-cowork] 문서가 쥔 측정용 프레임 재구성 기억(`MeasureFrameMemo`). 쪽 나눔의 측정만 건다 — 없으면 늘 새로 계산한다.
     measure_frame_memo: Option<std::sync::Arc<MeasureFrameMemo>>,
+    // [hwpx-cowork] 2026-12-23 지금 재는 구역의 새 길 표(`list_layout::RecordTables`). 본문 구역을 재는 자리만 준다 — 없으면 모두 옛 길이다.
+    record_tables: std::cell::RefCell<Option<std::sync::Arc<super::list_layout::RecordTables>>>,
 }
 
 /// [hwpx-cowork] 2026-11-19: 측정이 문단마다 하는 프레임 재구성(`recompose_stored_lines_in_frame`) 결과의 기억 —
@@ -2079,6 +2112,7 @@ impl HeightMeasurer {
             single_line_overflow_cache: SingleLineOverflowCache::default(),
             cell_compose_memo: None,
             measure_frame_memo: None,
+            record_tables: std::cell::RefCell::new(None),
         }
     }
 
@@ -2166,6 +2200,53 @@ impl HeightMeasurer {
     ) -> Self {
         self.measure_frame_memo = memo;
         self
+    }
+
+    // [hwpx-cowork] 2026-12-23 구역마다 바꿔 준다(측정기 하나가 여러 구역을 차례로 잰다). 문단 번호는 재는 문단 목록의 것이다.
+    pub(crate) fn set_record_tables(&self, tables: Option<std::sync::Arc<super::list_layout::RecordTables>>) {
+        *self.record_tables.borrow_mut() = tables;
+    }
+
+    pub(crate) fn with_record_tables(self, tables: Option<std::sync::Arc<super::list_layout::RecordTables>>) -> Self {
+        self.set_record_tables(tables);
+        self
+    }
+
+    /// [hwpx-cowork] 2026-12-23 본문 최상위 표 하나. 새 길로 이미 짠 표면 그 기록을 옮기고, 아니면 옛 측정에 그 까닭을 적는다.
+    ///
+    /// 길은 여기서만 갈린다 — `measure_table_with_storage` 안에서 정하면 투명한 껍데기를 벗기며 안쪽 표로 저를 다시 부를 때 또 묻게 된다.
+    pub(crate) fn measure_body_table_with_storage<S: crate::storage::Storage>(
+        &self,
+        table: &Table,
+        para_index: usize,
+        control_index: usize,
+        styles: &ResolvedStyleSet,
+        storage: &S,
+    ) -> Result<MeasuredTable, S::Error> {
+        let made = self.record_tables.borrow().as_ref().and_then(|tables| tables.get(para_index, control_index).cloned());
+        match made {
+            Some(Ok(made)) => MeasuredTable::from_record(&made, table, (para_index, control_index), self.dpi, storage),
+            refused => {
+                let mut measured = self.measure_table_with_storage(table, para_index, control_index, styles, storage)?;
+                if let Some(Err(reason)) = refused {
+                    measured.route = super::list_layout::TableRoute::Legacy(reason);
+                }
+                Ok(measured)
+            }
+        }
+    }
+
+    pub(crate) fn measure_body_table(
+        &self,
+        table: &Table,
+        para_index: usize,
+        control_index: usize,
+        styles: &ResolvedStyleSet,
+    ) -> MeasuredTable {
+        match self.measure_body_table_with_storage(table, para_index, control_index, styles, &crate::storage::Unbounded) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
     }
 
     pub fn with_default_dpi() -> Self {
@@ -2429,7 +2510,7 @@ impl HeightMeasurer {
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
                     let measured_table = self
-                        .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
+                        .measure_body_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
                     storage.push(&mut measured_tables, measured_table)?;
                 }
             }
@@ -4377,6 +4458,9 @@ let body_height=match nested_body_heights
                 page_break: crate::model::table::TablePageBreak::None,
                 row_block_start: rbs,
                 row_block_end: rbe,
+                route: Default::default(),
+                whole: None,
+                spec: None,
             });
         }
         // 측정 행과 실제 배치가 같은 표를 소유해야 한다. 독립적인 셀 채움이나
@@ -7222,6 +7306,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             page_break: table.layout_page_break(),
             row_block_start,
             row_block_end,
+            route: Default::default(),
+            whole: None,
+            spec: None,
         })
     }
 
@@ -7248,6 +7335,18 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         cell_spacing: f64,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // [hwpx-cowork] 2026-12-23 새 길의 행 높이는 내용이 정한 그대로다. 칸에 그림을 넣어 길이 바뀐 표도 앞 측정이 다른 길의 것이라 하한이
+        // 아니다 — 붙들면 새 길의 행 높이가 옛 길에 남는다.
+        if mt.is_record() {
+            return Ok(());
+        }
+        // [hwpx-cowork] 2026-12-24 그런 표에는 로드 시점의 배분이 없다. 0 만 든 기준('하한 없음')을 적어 편집 내내 잇는다 — 안 적으면 다음 측정이 바로 앞의
+        // 커진 높이를 로드 시점 배분으로 삼아, HWP 로 연 표의 칸에 넣은 그림을 줄이거나 지워도 행이 큰 채로 남았다. 행 수가 바뀌어도 없는 것은 없는 것이다.
+        let no_floor = |rows: &Vec<f64>| rows.iter().all(|h| *h == 0.0);
+        if prev.is_record() || prev.baseline_row_heights.as_ref().is_some_and(no_floor) {
+            mt.baseline_row_heights = Some(storage.filled(mt.row_heights.len(), 0.0f64)?);
+            return Ok(());
+        }
         // 하한 기준은 직전 측정이 아니라 **로드 시점 배분**이다 — 직전 측정을
         // 기준으로 삼으면 편집으로 커진 행이 undo/삭제 뒤에도 하한에 걸려
         // 되돌아오지 못한다(셀 끝 Enter 4회 → 역병합 4회: 표가 커진 채 잔존,
@@ -7349,7 +7448,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
                     let mut measured_table = self
-                        .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
+                        .measure_body_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
                     if self.session_edited {
                         if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
@@ -7426,7 +7525,12 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         for para_idx in range {
             let para = &paragraphs[para_idx];
             let is_dirty = dirty_paras.and_then(|bits| bits.get(para_idx)).copied().unwrap_or(true);
-            if !is_dirty {
+            // [hwpx-cowork] 2026-12-24 높이만 남긴 빈 측정(`put_record_host`)은 다시 쓰지 않는다. 그 표가 든 문단은 고친 문단이다.
+            let hollow = |(at, control): (usize, &Control)| {
+                matches!(control, Control::Table(table) if table.row_count > 0)
+                    && prev_measured.get_measured_table(para_idx, at).is_some_and(|prev| prev.row_heights.is_empty())
+            };
+            if !is_dirty && !para.controls.iter().enumerate().any(hollow) {
                 // 문단 측정 캐시 재사용
                 if let Some(prev_para) = prev_measured.fallback_paragraphs.get(para_idx) {
                     storage.push(
@@ -7437,8 +7541,10 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                     // measurements. Missing entries fail closed to measuring.
                     for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                         if let Control::Table(table) = ctrl {
+                            // [hwpx-cowork] 2026-12-24 앞 표의 기록이면 다시 잰다(`WholeTable::fits`).
+                            let current = |t: &&MeasuredTable| t.whole.as_ref().is_none_or(|whole| whole.fits(table));
                             if let Some(prev_t) =
-                                prev_measured.get_measured_table(para_idx, ctrl_idx)
+                                prev_measured.get_measured_table(para_idx, ctrl_idx).filter(current)
                             {
                                 storage.push(
                                     &mut out.tables,
@@ -7446,7 +7552,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                                 )?;
                                 continue;
                             }
-                            let mt = self.measure_table_with_storage(
+                            let mt = self.measure_body_table_with_storage(
                                 table, para_idx, ctrl_idx, styles, storage,
                             )?;
                             storage.push(&mut out.tables, mt)?;
@@ -7478,7 +7584,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
                     let mut mt = self
-                        .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
+                        .measure_body_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
                     if self.session_edited {
                         if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
@@ -8303,6 +8409,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         let end = mt.find_break_row(200.0, 0, 20.0); // 200px 충분
         assert_eq!(end, 3); // 전부 fit
@@ -8329,6 +8438,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // avail=60, cursor=0, first_row_h=20
         // range(0,1)=20, range(0,2)=55, range(0,3)=85 > 60
@@ -8362,6 +8474,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         let end = mt.find_break_row(30.0, 0, 50.0); // 30 < 50
         assert_eq!(end, 0); // 첫 행도 안 들어감
@@ -8387,6 +8502,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // range(0,0) = 0
         assert_eq!(mt.range_height(0, 0), 0.0);
@@ -8423,6 +8541,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // avail=60, effective_first=50 → end=1 (range(0,1)=50, range(0,2)=85>60)
         let end1 = mt.find_break_row(60.0, 0, 50.0);
@@ -8454,6 +8575,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         assert_eq!(mt.find_break_row(100.0, 0, 0.0), 0);
         assert_eq!(mt.range_height(0, 0), 0.0);
@@ -8479,6 +8603,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         assert_eq!(mt.find_break_row(100.0, 0, 50.0), 1); // fit
         assert_eq!(mt.find_break_row(30.0, 0, 50.0), 0); // doesn't fit
@@ -8606,6 +8733,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![0, 0, 2],
             row_block_end: vec![2, 2, 3],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // 행 0: 블록 (0, 2, h=20+30+5=55)
         let (s, e, h) = mt.row_block_for(0);
@@ -8642,6 +8772,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         let (s, e, h) = mt.row_block_for(0);
         assert_eq!((s, e), (0, 1));
@@ -8672,6 +8805,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![0, 0, 2, 3, 3],
             row_block_end: vec![2, 2, 3, 5, 5],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // end_row=0: 블록 시작 → 0
         assert_eq!(mt.snap_to_block_boundary(0), 0);
@@ -8708,6 +8844,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::RowBreak,
             row_block_start: vec![0, 0, 2, 3, 3],
             row_block_end: vec![2, 2, 3, 5, 5],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         // None 정책에서는 end_row=1 → 0 으로 후퇴, RowBreak 에서는 1 그대로
         assert_eq!(mt.snap_to_block_boundary(1), 1);
@@ -8736,6 +8875,9 @@ mod tests {
             page_break: crate::model::table::TablePageBreak::None,
             row_block_start: vec![],
             row_block_end: vec![],
+            route: Default::default(),
+            whole: None,
+            spec: None,
         };
         assert!(!mt.allows_row_break_split());
         mt.page_break = crate::model::table::TablePageBreak::CellBreak;

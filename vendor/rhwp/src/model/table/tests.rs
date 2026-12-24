@@ -1437,3 +1437,20 @@ fn layout_text_wrap_treats_tight_and_through_tables_as_square() {
         assert_eq!(table.common.text_wrap, stored, "저장값은 바뀌지 않는다");
     }
 }
+
+/// [hwpx-cowork] 파일에 음수로 적힌 칸 여백은 사용자가 그 쪽을 고치면 버린다. 0 으로 되돌려도 되살아나지 않는다.
+#[test]
+fn an_edited_padding_forgets_the_negative_value_of_the_file() {
+    let mut cell = Cell::default();
+    (cell.as_hangul.padding.top, cell.as_hangul.padding.left) = (-283, -1);
+    let mut set_top = |cell: &mut Cell, top: i16| {
+        let before = cell.padding;
+        cell.padding.top = top;
+        cell.drop_written_padding(before);
+        (cell.hangul_padding().top, cell.hangul_padding().left)
+    };
+    // 바뀌지 않은 값을 다시 적는 것(속성 창의 확인)은 고친 것이 아니다.
+    assert_eq!(set_top(&mut cell, 0), (-283, -1));
+    assert_eq!(set_top(&mut cell, 500), (500, -1));
+    assert_eq!(set_top(&mut cell, 0), (0, -1));
+}

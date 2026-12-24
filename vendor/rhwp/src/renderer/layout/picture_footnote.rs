@@ -1169,6 +1169,7 @@ impl LayoutEngine {
         if caption.paragraphs.is_empty() {
             return;
         }
+        let _body_tables = self.leave_body_tables(); // [hwpx-cowork] 2026-12-23 캡션 문단의 번호는 본문의 것이 아니다
 
         // [hwpx-cowork] 2026-12-04 캡션 글줄 폭 = 틀 폭(content_width)을 4 HU 배수로 내린 값(Caption::line_width_hu — 한/글 2022 저장 줄:
         // 옆 캡션 8503 → 8500, 위 캡션 42239 → 42236). 캡션 자리·잘림(호출자의 content_x·content_width)은 틀 폭 그대로.

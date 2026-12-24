@@ -7,6 +7,8 @@ use super::{hwpunit_to_px, MarkerHead, ResolvedStyleSet, TextStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ListMarkerGeometry {
+    /// [hwpx-cowork] 2026-12-23 머리표가 차지하는 폭(칸 + 본문과의 거리). 아래 두 값은 자동 내어쓰기면 여기서 들여쓰기를 뺀 것이다.
+    pub area_px: f64,
     /// 마커 글자모양의 기본 크기. 상대 크기를 적용한 glyph 표시 크기와 구별한다.
     pub line_font_size_px: f64,
     /// 첫 줄 시작에 더하는 양.
@@ -26,6 +28,23 @@ impl ListMarkerGeometry {
         } else {
             self.rest_line_px
         }
+    }
+
+    /// [hwpx-cowork] 2026-12-24 새 표 조판의 줄이 머리표 몫([`line_px`](Self::line_px))과 **따로** 더할 들여쓰기. 줄의 들여쓰기 표지는 '들여쓴 폭이
+    /// 있는가'만 말한다: 자동 내어쓰기 머리표에서는 첫 줄의 들여쓰기가 머리표 폭에 들어가면 표지가 없고, 뒤 줄은 들여쓰기가 0 이어도 머리표
+    /// 폭의 남은 몫 때문에 표지가 있다. 표지만 보고 문단의 들여쓰기를 더하면 첫 줄은 그만큼 왼쪽으로(머리표가 칸 밖으로 사라진다), 뒤 줄은 오른쪽으로 간다
+    /// (공개 문서 `issue8891`: 들여쓰기 930, 머리표 폭 1,500 인 줄의 글은 여백 + 1,500 에서 시작한다).
+    pub(crate) fn record_line_indent(&self, indent_px: f64, line_idx: usize, indented: bool, first_segment: bool) -> f64 {
+        if !first_segment {
+            return 0.0;
+        }
+        let own = if line_idx == 0 { indent_px.max(0.0) } else { (-indent_px).max(0.0) };
+        if indented {
+            return own;
+        }
+        // 표지가 없으면 들여쓴 폭이 0 이다(좁은 칸에서 버린 것까지) — 첫 줄은 머리표 폭, 뒤 줄은 여백에서 시작한다.
+        let start = if line_idx == 0 { self.area_px } else { 0.0 };
+        (start - self.line_px(line_idx)).min(own)
     }
 
     /// 줄 나눔용 상자: `(가용폭에서 뺄 양, 합성 들여쓰기)`.
@@ -186,6 +205,7 @@ pub(super) fn list_marker_geometry_for(
         _ => 0.0,
     };
     ListMarkerGeometry {
+        area_px,
         line_font_size_px: distance_font_size,
         first_line_px,
         rest_line_px,

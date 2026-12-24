@@ -557,7 +557,7 @@ pub(crate) fn owned_rowbreak_tac_height(para: &Paragraph, control_index: usize) 
     }
     // 현재 재조판 줄은 그리는 표로 줄 높이를 정한다(#8507). 행 합이 선언보다 작으면 줄도
     // 선언보다 작지만 그 줄이 표 프레임을 소유한다. 저장 줄은 선언 개체를 덮을 때만 소유한다.
-    (is_current_row || i64::from(seg.line_height) >= i64::from(table.common.height))
+    (is_current_row || i64::from(seg.line_height) >= i64::from(table.seat_height()))
         .then_some(seg.line_height)
 }
 
@@ -672,7 +672,7 @@ pub(crate) fn current_tac_local_successor_advance_hu(
         || table.caption.is_some()
         || owned_rowbreak_tac_height(para, 0) != Some(seg.line_height)
         || i64::from(seg.line_height)
-            != i64::from(table.common.height)
+            != i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
     {

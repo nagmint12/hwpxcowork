@@ -42,7 +42,7 @@ use crate::parser::tags;
 
 use super::utils::{
     attr_str, local_name, parse_bool, parse_color, parse_fill_alpha, parse_gradient_type,
-    parse_hatch_style, parse_i16, parse_i32, parse_i32_wrapping, parse_i8, parse_margin_hu, parse_pos_offset, parse_u16, parse_u32,
+    parse_hatch_style, parse_i16, parse_i32, parse_i32_wrapping, parse_i8, parse_margin_hu, parse_pos_offset, parse_wrapped_negative_hu, parse_u16, parse_u32,
     parse_u8, skip_element,
 };
 use super::HwpxError;
@@ -979,6 +979,22 @@ fn parse_paragraph_body(
                         }
                         push_object_slot_placeholder(&mut text_parts);
                         para.controls.push(shape);
+                    }
+                    b"unknownObj" => {
+                        // [hwpx-cowork] 2026-12-23 한/글이 이름 없이 적은 개체(공개 문서 2개 — 연결선). 지금 길은 종전처럼 읽지 않은 것으로 두고
+                        // 크기와 자리만 옆에 남긴다(`UnreadObject`).
+                        let control = parse_shape_object(local, ce, reader)?;
+                        let text = unread_object_text(&control);
+                        para.unread_objects.push(crate::model::paragraph::UnreadObject {
+                            at: calc_utf16_len_from_parts(&text_parts),
+                            char_shape_id: char_shape_changes.last().map_or(0, |(_, id)| *id),
+                            control,
+                        });
+                        // [hwpx-cowork] 2026-12-24 저장기에는 이 개체를 적는 자리가 없다. 개체 안의 글까지 옆에 두면 화면과 저장본에서 사라지므로 글은
+                        // 종전처럼 바깥 문단에 남긴다.
+                        if !text.is_empty() {
+                            text_parts.push(text);
+                        }
                     }
                     b"container" => {
                         // 묶음(그룹) 객체 파싱 (최상위 그룹 — 깊이 0)
@@ -3141,10 +3157,22 @@ fn parse_table_cell(
                     b"cellMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => cell.padding.left = parse_margin_hu(&attr),
-                                b"right" => cell.padding.right = parse_margin_hu(&attr),
-                                b"top" => cell.padding.top = parse_margin_hu(&attr),
-                                b"bottom" => cell.padding.bottom = parse_margin_hu(&attr),
+                                b"left" => {
+                                    cell.padding.left = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.left = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"right" => {
+                                    cell.padding.right = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.right = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"top" => {
+                                    cell.padding.top = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.top = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"bottom" => {
+                                    cell.padding.bottom = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.bottom = parse_wrapped_negative_hu(&attr);
+                                }
                                 _ => {}
                             }
                         }
@@ -3271,10 +3299,22 @@ fn parse_table_cell(
                     b"cellMargin" => {
                         for attr in ce.attributes().flatten() {
                             match attr.key.as_ref().as_bytes() {
-                                b"left" => cell.padding.left = parse_margin_hu(&attr),
-                                b"right" => cell.padding.right = parse_margin_hu(&attr),
-                                b"top" => cell.padding.top = parse_margin_hu(&attr),
-                                b"bottom" => cell.padding.bottom = parse_margin_hu(&attr),
+                                b"left" => {
+                                    cell.padding.left = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.left = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"right" => {
+                                    cell.padding.right = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.right = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"top" => {
+                                    cell.padding.top = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.top = parse_wrapped_negative_hu(&attr);
+                                }
+                                b"bottom" => {
+                                    cell.padding.bottom = parse_margin_hu(&attr);
+                                    cell.as_hangul.padding.bottom = parse_wrapped_negative_hu(&attr);
+                                }
                                 _ => {}
                             }
                         }
@@ -7547,6 +7587,14 @@ fn parse_equation(
 
 /// 텍스트 파트들의 UTF-16 길이 합산
 /// 탭 문자는 HWP 바이너리와 동일하게 8 code unit으로 계산
+/// 모델에 싣지 않는 개체(`UnreadObject`)의 글상자에 든 글. 조판 부호는 뺀다.
+fn unread_object_text(control: &Control) -> String {
+    let Control::Shape(shape) = control else { return String::new() };
+    let paragraphs = shape.drawing().and_then(|drawing| drawing.text_box.as_ref()).map_or(&[][..], |text_box| &text_box.paragraphs);
+    let texts = paragraphs.iter().flat_map(|p| p.text.chars());
+    texts.filter(|c| !c.is_control() && *c != '\u{FFFC}').collect()
+}
+
 fn calc_utf16_len_from_parts(parts: &[String]) -> u32 {
     parts
         .iter()
@@ -8515,6 +8563,23 @@ mod tests {
         assert_eq!(section.paragraphs.len(), 1);
         assert_eq!(section.paragraphs[0].text, "Hello World");
         assert_eq!(section.paragraphs[0].para_shape_id, 0);
+    }
+
+    /// 이름 없이 적힌 개체는 크기와 자리만 옆에 둔다. 저장기가 적는 곳이 없으므로 그 안의 글은 바깥 문단에 남아야 저장본에서 사라지지 않는다.
+    #[test]
+    fn text_inside_an_unnamed_object_stays_in_the_paragraph() {
+        let object = |inside: &str| {
+            format!(
+                r#"<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>앞</hp:t><hp:unknownObj><hp:sz width="9000" height="5000"/><hp:pos treatAsChar="1"/>{inside}</hp:unknownObj><hp:t>뒤</hp:t></hp:run></hp:p></hs:sec>"#
+            )
+        };
+        let boxed = r#"<hp:drawText><hp:subList><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>안쪽 글</hp:t></hp:run></hp:p></hp:subList></hp:drawText>"#;
+        for (inside, text) in [(boxed, "앞안쪽 글뒤"), ("", "앞뒤")] {
+            let section = parse_hwpx_section(&object(inside)).unwrap();
+            let p = &section.paragraphs[0];
+            assert_eq!(p.text, text);
+            assert_eq!(p.unread_objects.iter().map(|o| o.at).collect::<Vec<_>>(), [1]);
+        }
     }
 
     // ---------- [#4759] 문단↔표↔셀 상호재귀 무한 중첩 → 스택 오버플로 DoS 가드 ----------

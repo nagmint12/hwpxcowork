@@ -35,7 +35,7 @@ pub(crate) fn stored_first_tac_line(para: &Paragraph) -> Option<&LineSeg> {
                 && table.caption.is_none()
                 && control_line_seg_index(para, ci) == Some(0)
                 && i64::from(first.line_height)
-                    == i64::from(table.common.height)
+                    == i64::from(table.seat_height())
                         + i64::from(table.outer_margin_top)
                         + i64::from(table.outer_margin_bottom)
         })
@@ -115,13 +115,19 @@ pub(crate) fn stored_tac_lines(para: &Paragraph) -> Option<Vec<StoredTacLine>> {
                 {
                     return None;
                 }
-                i64::from(crate::renderer::px_to_hwpunit(
-                    caption_height_px(&table.caption, crate::renderer::DEFAULT_DPI),
-                    crate::renderer::DEFAULT_DPI,
-                )) + i64::from(caption.spacing)
+                // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 잰 캡션 높이를 읽는다.
+                table.seat.get().map_or_else(
+                    || {
+                        i64::from(crate::renderer::px_to_hwpunit(
+                            caption_height_px(&table.caption, crate::renderer::DEFAULT_DPI),
+                            crate::renderer::DEFAULT_DPI,
+                        )) + i64::from(caption.spacing)
+                    },
+                    |(_, extra)| i64::from(extra),
+                )
             }
         };
-        let outer_height = i64::from(table.common.height)
+        let outer_height = i64::from(table.seat_height())
             + i64::from(table.outer_margin_top)
             + i64::from(table.outer_margin_bottom)
             + caption_extent;

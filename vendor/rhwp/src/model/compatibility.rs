@@ -210,6 +210,24 @@ impl DocumentCompatibility {
             //
             // 들어 있다(MS_WORD 호환 묶음). 한/글 2022 값 probe_objects_line_kinsokuh(KNOWN 15칸) —
             do_not_align_last_period: para & (1 << 21) != 0,
+            // [hwpx-cowork] 2026-12-23 목록 조판(`list_layout::Compat`)이 읽는 네 비트 — 본문 길은 아직 읽지 않는다.
+            // 개체 비트 4 doNotApplyVertOffsetOfForward · 6 doNotHoldAnchorOfTable · 7 doNotFormattingAtBeneathAnchor,
+            // 문단 비트 14 extendLineheightToParaBorderOffset. MS_WORD 묶음에는 6·7·14 가 있고 4 는 없다.
+            budget_by_piece: object & (1 << 4) != 0,
+            free_table_anchor: object & (1 << 6) != 0,
+            push_anchor: object & (1 << 7) != 0,
+            border_offset_in_line_height: para & (1 << 14) != 0,
+            // [hwpx-cowork] 2026-12-23 목록 조판의 줄 채움(`composer::line_list`)이 읽는 문단 비트 넷 — 0 doNotAlignWhitespaceOnRight
+            // (넘친 공백도 쌓음), 18 breakTabOverLine(탭은 그 예외), 20 doNotApplyWhiteSpaceHeight(공백은 줄 높이에 안 듦),
+            // 22 doNotAlignLastForbidden(넘친 줄 머리 금칙 글자를 그 줄에 둠).
+            hang_spaces: para & 1 != 0,
+            break_tab_over_line: para & (1 << 18) != 0,
+            ignore_space_height: para & (1 << 20) != 0,
+            do_not_align_last_forbidden: para & (1 << 22) != 0,
+            // 23 adjustMarginFromAdjustLineheight — 줄이 담는 범위를 단 폭이 아니라 문단 여백 안 폭으로 센다.
+            range_by_margins: para & (1 << 23) != 0,
+            // 8 applyAtLeastToPercent100Pct — '최소' 줄 간격을 100% 로 센다(HWP200X·MS_WORD 묶음. 한/글 2022 실측 `rv6_al2007`).
+            at_least_as_percent: para & (1 << 8) != 0,
         }
     }
 }
@@ -230,6 +248,16 @@ pub(crate) struct FlowOptions {
     pub adjust_vert_pos_of_line: bool,
     pub adjust_lineheight_to_font: bool,
     pub do_not_align_last_period: bool,
+    pub budget_by_piece: bool,
+    pub free_table_anchor: bool,
+    pub push_anchor: bool,
+    pub border_offset_in_line_height: bool,
+    pub hang_spaces: bool,
+    pub break_tab_over_line: bool,
+    pub ignore_space_height: bool,
+    pub do_not_align_last_forbidden: bool,
+    pub range_by_margins: bool,
+    pub at_least_as_percent: bool,
 }
 
 impl FlowOptions {
@@ -239,11 +267,11 @@ impl FlowOptions {
         self.last_para_spacing && para.controls.is_empty() && !para.text.trim().is_empty()
     }
 
-    // [hwpx-cowork] 2026-11-26 R6C: 조판 기억 환경 표지(`LayoutCompatibilityProfile::memo_stamp`) — 줄 간격·격자 셈의 세 비트를 더해 u16.
-    // [hwpx-cowork] 2026-11-27 줄 메트릭-2: u32 로 넓힘. 비트 배치(새 필드는 정해진 자리에 —):
-    // 0–11 기존(아래 차례), 12 adjust_lineheight_to_font(줄 메트릭), 13–15 줄 메트릭 예약(PARA bit22·23, SECTION bit1 — 넘침 허용 글자·줄 상자 높이 규칙),
-    // 16 비어 있음(줄 메트릭 몫), 17–20 단(17 = do_not_align_last_period PARA bit21 — 줄 메트릭 규칙도 이 필드를 읽는다, 18–20 예약),
-    // 21–31 비어 있음. `memo_stamp` 가 << 16 으로 u64 에 싣는다.
+    // [hwpx-cowork] 2026-11-26 R6C: 조판 기억 환경 표지(`LayoutCompatibilityProfile::memo_stamp`) — 세 비트를 더해 u16.
+    // [hwpx-cowork] 2026-11-27 N6 S4-2: u32 로 넓힘. 비트 배치(새 필드는 정해진 자리에):
+    // 0–11 기존(아래 차례), 12 adjust_lineheight_to_font(N6), 13–15 N6 예약(PARA bit22·23, SECTION bit1),
+    // 16 비어 있음(N6 몫), 17–20 N4(17 = do_not_align_last_period PARA bit21 — N6 도 이 필드를 읽는다),
+    // 18–27 목록 조판(2026-12-23 — 18·19·20·25·26·27 문단 비트 0·18·20·22·23·8, 21–24 개체 비트 4·6·7 과 문단 비트 14), 28–31 비어 있음. `memo_stamp` 가 << 16 으로 u64 에 싣는다.
     pub fn stamp(self) -> u32 {
         let Self {
             require_both_overlap,
@@ -260,6 +288,16 @@ impl FlowOptions {
             adjust_vert_pos_of_line,
             adjust_lineheight_to_font,
             do_not_align_last_period,
+            budget_by_piece,
+            free_table_anchor,
+            push_anchor,
+            border_offset_in_line_height,
+            hang_spaces,
+            break_tab_over_line,
+            ignore_space_height,
+            do_not_align_last_forbidden,
+            range_by_margins,
+            at_least_as_percent,
         } = self;
         u32::from(require_both_overlap)
             | u32::from(keep_empty_anchor_line) << 1
@@ -276,6 +314,16 @@ impl FlowOptions {
             | u32::from(adjust_lineheight_to_font) << 12
             // [hwpx-cowork] 2026-11-27: 예약 17–20 의 첫 자리(문단 bit21 doNotAlignLastPeriod).
             | u32::from(do_not_align_last_period) << 17
+            | u32::from(budget_by_piece) << 21
+            | u32::from(free_table_anchor) << 22
+            | u32::from(push_anchor) << 23
+            | u32::from(border_offset_in_line_height) << 24
+            | u32::from(hang_spaces) << 18
+            | u32::from(break_tab_over_line) << 19
+            | u32::from(ignore_space_height) << 20
+            | u32::from(do_not_align_last_forbidden) << 25
+            | u32::from(range_by_margins) << 26
+            | u32::from(at_least_as_percent) << 27
     }
 }
 
@@ -328,5 +376,29 @@ mod tests {
         // [hwpx-cowork] R4B2: MS_WORD 묶음은 구역 비트 3(머리말·꼬리말 늘림)을 켠다 — 한/글 2022 compatlimitw 실측(본문 6711HU 밀림).
         assert!(word.flow_options().extend_header_footer);
         assert!(!value.flow_options().extend_header_footer);
+    }
+
+    // [hwpx-cowork] 2026-12-23 목록 조판의 네 비트: 한 비트가 제 필드와 제 표지 자리만 켠다.
+    #[test]
+    fn list_layout_bits_reach_their_own_field_and_stamp() {
+        type Read = fn(&FlowOptions) -> bool;
+        let cases: [(&str, u32, Read); 4] = [
+            ("doNotApplyVertOffsetOfForward", 21, |f| f.budget_by_piece),
+            ("doNotHoldAnchorOfTable", 22, |f| f.free_table_anchor),
+            ("doNotFormattingAtBeneathAnchor", 23, |f| f.push_anchor),
+            ("extendLineheightToParaBorderOffset", 24, |f| f.border_offset_in_line_height),
+        ];
+        for (name, bit, _) in cases {
+            let mut document = DocumentCompatibility { target: 4, words: [0; 5] };
+            document.add_xml_option(name.as_bytes());
+            let flow = document.flow_options();
+            assert_eq!(flow.stamp(), 1 << bit, "{name}");
+            for (other, _, read) in cases {
+                assert_eq!(read(&flow), other == name, "{name} → {other}");
+            }
+        }
+        let mut word = DocumentCompatibility::from_xml_target(Some("MS_WORD"));
+        word.use_target_defaults();
+        assert_eq!((word.flow_options().stamp() >> 21) & 0xf, 0b1110);
     }
 }

@@ -80,6 +80,8 @@ mod tests {
         let composed: Vec<_> = paragraphs.iter().map(compose_paragraph).collect();
 
         let styles = ResolvedStyleSet {
+            list_char_styles: None,
+            forbidden_words: None,
             space_usage: Default::default(),
             section_tab_width_bits: Default::default(),
             source_hwp3_native: false,
@@ -110,6 +112,7 @@ mod tests {
                 diagonal_attr: 0,
                 diagonal: Default::default(),
                 center_line: Default::default(),
+                break_cell_separate_line: false,
             }],
             numberings: Vec::new(),
             bullets: Vec::new(),

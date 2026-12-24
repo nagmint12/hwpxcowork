@@ -16,7 +16,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{CharShapeRef, LineSeg};
+use crate::model::paragraph::{CharShapeRef, FileLines, LineSeg};
 use crate::renderer::style_resolver::SpaceStyleUsage;
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +45,10 @@ pub(crate) struct CellPrevious {
     para_shape_id: u16,
     char_shapes: Vec<CharShapeRef>,
     line_segs: Vec<LineSeg>,
+    /// 여는 단계가 남긴 파일 줄. 빠뜨리면 새 표 조판이 되돌린 칸을 처음과 다르게 짠다.
+    file_lines: Option<Box<FileLines>>,
+    /// `line_segs` 가운데 파일에서 온 줄 수. 줄과 함께 돌려놓지 않으면 되돌린 칸을 새로 지은 줄로 읽는다.
+    file_rows: Option<u32>,
     cell_vpos_reset: Option<bool>,
 }
 
@@ -374,6 +378,8 @@ impl DocumentCore {
                     para_shape_id: para.para_shape_id,
                     char_shapes: para.char_shapes.clone(),
                     line_segs: para.line_segs.clone(),
+                    file_lines: para.file_lines.clone(),
+                    file_rows: para.file_rows,
                     cell_vpos_reset: para.cell_vpos_reset,
                 });
                 let reflow = change.reflow;
@@ -476,6 +482,8 @@ impl DocumentCore {
                 para.para_shape_id = prev.para_shape_id;
                 para.char_shapes = prev.char_shapes;
                 para.line_segs = prev.line_segs;
+                para.file_lines = prev.file_lines;
+                para.file_rows = prev.file_rows;
                 para.cell_vpos_reset = prev.cell_vpos_reset;
                 para.cell_format_vpos_dirty = false;
                 if let Some(old) = old_spaces {
@@ -688,7 +696,7 @@ mod tests {
         (0..120)
             .map(|cell| {
                 let p = core.get_cell_paragraph_ref(0, para, control, cell, 0).unwrap();
-                format!("{} {} {:?} {:?}", p.style_id, p.para_shape_id, p.char_shapes, p.line_segs)
+                format!("{} {} {:?} {:?} {:?} {:?}", p.style_id, p.para_shape_id, p.char_shapes, p.line_segs, p.file_lines, p.file_rows)
             })
             .collect()
     }
@@ -703,6 +711,14 @@ mod tests {
             for cell in 0..120 {
                 core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "칸 글").unwrap();
             }
+        }
+        // 여는 단계가 남긴 파일 줄도 되돌아온다(새 표 조판이 그 줄을 읽는다).
+        for core in [&mut each, &mut range] {
+            let p = core.get_cell_paragraph_mut(0, para, control, 3, 0).unwrap();
+            let line_segs = vec![crate::model::paragraph::LineSeg { line_height: 1_600, ..p.line_segs[0].clone() }];
+            p.file_lines = Some(Box::new(crate::model::paragraph::FileLines { line_segs, axis_shift: 0, stale_at: None }));
+            // 한 줄짜리 칸이라 편집으로는 남는 줄이 없다. 되돌리기가 이 값을 돌려놓는지 보려고 하나 남은 것으로 둔다.
+            p.file_rows = Some(1);
         }
         let style = each.document.doc_info.styles.iter().position(|s| s.style_type == 0 && s.para_shape_id != 0).unwrap_or(1);
         let before = cell_state(&range, para, control);

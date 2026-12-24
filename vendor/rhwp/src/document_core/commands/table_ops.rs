@@ -200,8 +200,17 @@ impl DocumentCore {
                 section_idx
             )));
         }
+        // [hwpx-cowork] 2026-12-24 새 길은 상대 폭 표를 기준 폭에 맞춰 펴서 그린다 — 표를 고치는 명령은 보이는 폭에서 시작해야 한다.
+        let shown_wide = match path {
+            [PathSegment::Paragraph(para), PathSegment::Control(control)] => self.laid_by_record(section_idx, *para, *control),
+            _ => false,
+        };
         let section = &mut self.document.sections[section_idx];
-        navigate_path_to_table(&mut section.paragraphs, path)
+        let table = navigate_path_to_table(&mut section.paragraphs, path)?;
+        if shown_wide {
+            table.settle_relative_widths();
+        }
+        Ok(table)
     }
 
     /// 표에 행을 삽입한다 (네이티브).
@@ -1702,6 +1711,7 @@ impl DocumentCore {
                 size_changed |= cell.height != v;
                 cell.height = v;
             }
+            let padding_before = cell.padding;
             if let Some(v) = top_i16("paddingLeft") {
                 needs_reflow |= cell.padding.left != v;
                 cell.padding.left = v;
@@ -1716,6 +1726,7 @@ impl DocumentCore {
             if let Some(v) = top_i16("paddingBottom") {
                 cell.padding.bottom = v;
             }
+            cell.drop_written_padding(padding_before);
             if let Some(v) = top_bool("applyInnerMargin") {
                 needs_reflow |= cell.apply_inner_margin != v;
                 cell.set_apply_inner_margin(v);
@@ -3525,6 +3536,7 @@ impl DocumentCore {
             c.height = (edges[end] - edges[start] + spacing * (end - start - 1) as i64) as u32;
         }
         table.sync_ctrl_height(extent);
+        table.reshaped = true; // [hwpx-cowork] 2026-12-24 저장할 표 높이와 칸 줄은 새 조판의 것이다.
         Ok(CellResizeResult {
             json: r#"{"ok":true,"moved":true}"#.to_owned(),
             reflow: Vec::new(),
@@ -4818,6 +4830,8 @@ impl DocumentCore {
             .unwrap_or((0, 0, 0));
 
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        let inner = |table: &Table| (table.cell_spacing, table.padding.left, table.padding.right, table.padding.top, table.padding.bottom);
+        let before = inner(table);
 
         if let Some(v) = json_i16(json, "cellSpacing") {
             table.cell_spacing = v;
@@ -4834,6 +4848,7 @@ impl DocumentCore {
         if let Some(v) = json_i16(json, "paddingBottom") {
             table.padding.bottom = v;
         }
+        table.reshaped |= inner(table) != before; // [hwpx-cowork] 2026-12-24 칸 간격과 안쪽 여백이 바뀌면 칸 줄과 표 높이도 바뀐다.
         if let Some(v) = json_u8(json, "pageBreak") {
             table.page_break = match v {
                 1 => crate::model::table::TablePageBreak::CellBreak,
@@ -5748,6 +5763,7 @@ impl DocumentCore {
                 cell.shift_text_area_width(step);
             }
         }
+        table.reshaped |= moved; // [hwpx-cowork] 2026-12-24
         self.document.sections[section_idx].raw_stream = None;
         if moved {
             self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);

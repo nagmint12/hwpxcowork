@@ -302,7 +302,7 @@ pub(crate) fn stored_whole_header_next_page_placement(
                 + i64::from(line.line_height)
                 + i64::from(line.line_spacing)
         || i64::from(next_line.line_height)
-            != i64::from(inline.common.height)
+            != i64::from(inline.seat_height())
                 + i64::from(inline.outer_margin_top)
                 + i64::from(inline.outer_margin_bottom)
         || super::hwpunit_to_px(

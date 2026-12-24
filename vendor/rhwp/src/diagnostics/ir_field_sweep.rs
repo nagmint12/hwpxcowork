@@ -646,6 +646,9 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         // [hwpx-cowork] 원본 줄 나눔 보존 표식 — 조판 전용 출처, 비교 대상 아님.
         layout_source_text_partition: _,
         layout_original_body_line: _,
+        file_lines: _,
+        file_rows: _,
+        unread_objects: _,
         // [#5961] 저장 lineseg 의 축 보정폭 — 출처 컨테이너가 결정하는 IR 전용 부수
         // 채널이라 비교 대상 아님. 같은 문서를 HWPX/HWP5 로 읽으면 이 값은 정당하게
         // 다르므로(8 vs 0), 비교에 넣으면 x2h ir-diff 가 없는 차이를 만든다.
@@ -676,6 +679,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         cell_format_vpos_dirty: _,
         cell_vpos_reset: _,
         stored_flow_shifted: _,
+        stored_flow_moved: _,
         // 행 메트릭의 출처와 계산한 번호는 직렬화 원문에 없는 파생값이다.
         layout_space_metrics: _,
         hwp3_saved_space_corrections: _,
@@ -972,6 +976,8 @@ fn sweep_table(base: &str, a: &Table, b: &Table, out: &mut DivergenceCollector) 
         raw_table_record_attr,
         raw_table_record_extra,
         layout_page_break_cache: _,
+        seat: _,
+        reshaped: _,
     } = a;
 
     macro_rules! f {
@@ -1047,6 +1053,8 @@ fn sweep_cell(base: &str, a: &Cell, b: &Cell, out: &mut DivergenceCollector) {
         raw_list_extra,
         field_name,
         dirty_flag,
+        // 파일에 적히지 않는 조판 전용 값.
+        as_hangul: _,
     } = a;
 
     macro_rules! f {

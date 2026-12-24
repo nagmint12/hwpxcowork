@@ -108,7 +108,7 @@ impl<'a> TacFlowQuery<'a> {
 
         let om_top = hwpunit_to_px(table.outer_margin_top as i32, self.dpi);
         let om_bot = hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi);
-        let table_body_h = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let table_body_h = hwpunit_to_px(table.seat_height() as i32, self.dpi);
         let table_line_h = table_body_h + om_top + om_bot;
         // 재구성한 개체 줄은 본체 높이를 갖고 바깥 여백은 배치에서 소비한다.
         // 실제 저장 줄의 소유 판정에는 기존 외곽 높이 계약을 유지한다.

@@ -39,7 +39,7 @@ pub(super) fn flow_inline_controls(
 /// 덧말 한 칸의 흐름 메트릭. 한컴 12.30 저장 줄 기준: 위 덧말은 줄 위에 덧말 높이(본말의
 /// 절반)를 더하고 기준선을 그만큼 내린다(10pt 본말 → 높이 1500, 기준선 1350). 아래 덧말은
 /// 기준선을 두고 줄을 덧말 높이의 약 0.816배 늘인다(10pt → 1408). 줄 간격도 이 높이를 따른다.
-fn ruby_flow_size(
+pub(super) fn ruby_flow_size(
     para: &Paragraph,
     ruby: &crate::model::control::Ruby,
     utf16_position: u32,

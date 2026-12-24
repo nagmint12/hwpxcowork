@@ -758,10 +758,17 @@ pub(super) fn write_cell_margin_with_storage<W: Write, S: crate::storage::Storag
 where
     S::Error: std::fmt::Display,
 {
-    let l = xml_value(storage, cell.padding.left)?;
-    let r = xml_value(storage, cell.padding.right)?;
-    let t = xml_value(storage, cell.padding.top)?;
-    let b = xml_value(storage, cell.padding.bottom)?;
+    // [hwpx-cowork] 2026-12-23 파일에 음수로 적혀 있던 여백(부호 없는 32비트 꼴)은 그 꼴로 되돌려 적는다 — 한/글은 이 꼴만 음수로 읽는다. 새 표 조판의
+    // 저장 사본에만 있는 값이다(`queries/record_save.rs`). 그 밖의 값은 지금까지처럼 적는다.
+    let written = cell.as_hangul.padding;
+    let side = |ours: i16, written: i16| match ours < 0 && ours == written {
+        true => i64::from(i32::from(ours) as u32),
+        false => i64::from(ours),
+    };
+    let l = xml_value(storage, side(cell.padding.left, written.left))?;
+    let r = xml_value(storage, side(cell.padding.right, written.right))?;
+    let t = xml_value(storage, side(cell.padding.top, written.top))?;
+    let b = xml_value(storage, side(cell.padding.bottom, written.bottom))?;
     empty_tag_with_storage(
         w,
         "hp:cellMargin",

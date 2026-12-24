@@ -5,7 +5,48 @@ use crate::renderer::supplemental_metrics::scalar_eligibility;
 /// Logical scalar eligibility prepared once, before token/style subdivision.
 pub(crate) struct ParagraphMetricScope<'a>(Option<Vec<bool>>, SpaceMetric, &'a [char], &'a [usize], &'a [Option<u8>]);
 
+/// [hwpx-cowork] 2026-12-24 글자 스타일(`TextStyle`)이 읽는 것 모두 — (공백류의 갈래, 글자 모양, 슬롯, 보충 폭을 쓰는 자리인가, 공백 크기 슬롯).
+/// 문단 안에서 이 값이 같으면 [`ParagraphMetricScope::try_style`] 의 결과도 같다.
+pub(crate) type StyleKey = (u8, u32, usize, bool, Option<u8>);
+
+/// [hwpx-cowork] 2026-12-24 앞 글자의 스타일을 이어 쓴다. 글자마다 글꼴 이름을 복제하며 새로 만들면 줄 나눔의 3분의 1이 거기 든다(칸 2,400개
+/// × 100자 표). 한 문단·한 범위 안에서만 쓴다.
+#[derive(Default)]
+pub(crate) struct StyleRun(Option<(Option<StyleKey>, super::TextStyle)>);
+
 impl<'a> ParagraphMetricScope<'a> {
+    /// 그 자리 글자 스타일의 열쇠. 값이 자리마다 달라지는 글자(고정폭 빈칸)는 `None`.
+    pub(crate) fn style_key(&self, styles: &super::ResolvedStyleSet, id: u32, lang: usize, index: usize) -> Option<StyleKey> {
+        let ch = *self.2.get(index)?;
+        let allowed = self.allows(index);
+        Some(match ch {
+            '\u{2007}' => return None,
+            // 공백은 앞 글자에서 이은 언어와 함께 재는 묶음 안의 자리로 크기·장평이 정해진다.
+            ' ' => (1, id, lang, allowed, self.4.get(index).copied().flatten()),
+            '\u{00a0}' => (2, id, lang, allowed, None),
+            _ => (0, id, super::punctuation_slots::metric_slot(ch, lang, styles, id), allowed, None),
+        })
+    }
+
+    /// [`Self::try_style`] 과 같은 값. 앞 글자와 열쇠가 같으면 새로 만들지 않는다.
+    pub(crate) fn try_style_in<'r, S: crate::renderer::style_resolver::storage::Storage>(
+        &self,
+        run: &'r mut StyleRun,
+        styles: &super::ResolvedStyleSet,
+        id: u32,
+        lang: usize,
+        index: usize,
+        storage: &S,
+    ) -> Result<&'r super::TextStyle, S::Error> {
+        let key = self.style_key(styles, id, lang, index);
+        let kept = run.0.take().filter(|(before, _)| key.is_some() && *before == key);
+        let made = match kept {
+            Some(kept) => kept,
+            None => (key, self.try_style(styles, id, lang, index, storage)?),
+        };
+        Ok(&run.0.insert(made).1)
+    }
+
     pub(crate) fn allows(&self, index: usize) -> bool {
         self.0
             .as_ref()

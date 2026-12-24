@@ -3548,7 +3548,7 @@ impl LayoutEngine {
         para: &Paragraph,
         tbl: &crate::model::table::Table,
     ) -> bool {
-        Self::tac_band_covers_height(para, tbl, i64::from(tbl.common.height.min(i32::MAX as u32)))
+        Self::tac_band_covers_height(para, tbl, i64::from(tbl.seat_height().min(i32::MAX as u32)))
     }
 
     /// [#8149] 배치가 TAC 표 상단을 «줄 상단 + om_top» 에 둘지 정할 때만 쓰는 판정 — 아래 캡션은
@@ -3559,11 +3559,13 @@ impl LayoutEngine {
         para: &Paragraph,
         tbl: &crate::model::table::Table,
     ) -> bool {
-        let declared = i64::from(tbl.common.height.min(i32::MAX as u32));
+        let declared = i64::from(tbl.seat_height().min(i32::MAX as u32));
         Self::tac_band_covers_height(para, tbl, declared)
             || crate::renderer::float_placement::stored_empty_host_frame::stored_bottom_caption_hu(
                 tbl,
             )
+            // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 잰 캡션 높이를 읽는다(아래 캡션인지는 위 판정이 정한다).
+            .map(|caption| tbl.seat.get().map_or(caption, |(_, extra)| if caption > 0 { i64::from(extra) } else { caption }))
             .filter(|caption| *caption > 0)
             .is_some_and(|caption| Self::tac_band_covers_height(para, tbl, declared + caption))
     }
@@ -3616,6 +3618,10 @@ impl LayoutEngine {
         plan: &crate::renderer::inline_flow::InlineFlowPlan,
     ) {
         use crate::renderer::inline_flow::InlineFlowContent;
+        // [hwpx-cowork] 2026-12-24 다른 문단의 계획이면 그리지 않는다. 마무리 조판이 이 쪽을 다시 짠다.
+        if !plan.fits(para) {
+            return;
+        }
         if let Some(rows) = &plan.text_rows {
             let mut projected = para.clone();
             projected.line_segs = rows.clone();
@@ -4877,7 +4883,7 @@ impl LayoutEngine {
         let table_seg_index = inline_tables
             .first()
             .and_then(|(_, tbl)| {
-                let need = tbl.common.height;
+                let need = tbl.seat_height();
                 para.line_segs
                     .iter()
                     .enumerate()
@@ -5415,7 +5421,7 @@ impl LayoutEngine {
                 let tw = table_widths[table_idx];
                 let tbl_h = mt
                     .map(|m| m.total_height)
-                    .unwrap_or_else(|| hwpunit_to_px(tbl.common.height as i32, self.dpi));
+                    .unwrap_or_else(|| hwpunit_to_px(tbl.seat_height() as i32, self.dpi));
                 // [hwpx-cowork] 2026-11-25 옆 캡션 폭 + 간격도 표가 줄에서 차지하는 폭이다(`table_side_caption_px`).
                 let table_footprint = tw.max(
                     hwpunit_to_px(tbl.common.width as i32, self.dpi)
@@ -5565,7 +5571,7 @@ impl LayoutEngine {
             let (om_left, om_right) = table_om_px[table_idx];
             let tbl_h = mt
                 .map(|m| m.total_height)
-                .unwrap_or_else(|| hwpunit_to_px(tbl.common.height as i32, self.dpi));
+                .unwrap_or_else(|| hwpunit_to_px(tbl.seat_height() as i32, self.dpi));
             let om_bottom = hwpunit_to_px(tbl.outer_margin_bottom as i32, self.dpi);
             let tbl_y = word_bottom_table_y(tbl, tbl_h, current_y)
                 .or_else(|| self.tac_table_stored_outer_band_top(para, tbl, tbl_h, current_y))
@@ -7882,13 +7888,14 @@ impl LayoutEngine {
             } else {
                 baseline
             };
-            // [hwpx-cowork] 2026-11-26 R6C: 줄 위 덧붙임(줄 격자) — 줄 안의 글자·글자처럼 개체(그림·도형·표·수식·
-            // 양식)를 모두 이만큼 아래에 놓는다(y = 문단 위 + vertpos + 기준선 + 줄 − 개체 기준점). 줄 상자(TextLine 위끝·
-            // 높이)와 다음 줄 전진은 그대로다. 한/글 2022 값·쪽 그림 r6cgrid·r6cvpos(`line_top_extra_px` 주석).
-            let list_top_extra = matches!(
+            // [hwpx-cowork] 2026-11-26 R6C: 줄 위 덧붙임 — 줄 안의 글자·글자처럼 개체(그림·도형·표·수식·
+            // 양식)를 모두 이만큼 아래에 놓는다(y = 문단 위 + vertpos + 기준선 + 줄 위 덧붙임 − 개체 기준점). 줄 상자(TextLine 위끝·
+            // 높이)와 다음 줄 전진은 그대로다. 한/글 2022 쪽 그림 r6cgrid·r6cvpos(`line_top_extra_px` 주석).
+            // [hwpx-cowork] 2026-12-23 새 표 길의 칸도 조판이 줄마다 적은 덧붙임을 그대로 쓴다.
+            let list_top_extra = (self.record_lines_on(cell_ctx.as_ref()) || matches!(
                 col_node.node_type,
                 RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea
-            ).then(|| composed.line_top_extra.get(line_idx)).flatten();
+            )).then(|| composed.line_top_extra.get(line_idx)).flatten();
             let line_top_extra = if let Some(&extra) = list_top_extra {
                 // [hwpx-cowork] X2: list owners supplied the line spacing grid offset with
                 // their line advances. Keep the TextLine origin on vertpos.
@@ -7948,9 +7955,18 @@ impl LayoutEngine {
             let line_indent = if physical_frame_rows {
                 // 프레임 채움이 실제 행의 첫 구간에 확정한 들여쓰기를 소비한다.
                 // 합성 LineSeg도 같은 결과이며, 평탄화한 구간 번호로 재판정하지 않는다.
-                para.and_then(|p| p.line_segs.get(line_idx))
-                    .filter(|row| row.tag & LineSeg::TAG_INDENTATION != 0)
-                    .map_or(0.0, |_| indent.abs())
+                let row = para.and_then(|p| p.line_segs.get(line_idx));
+                let indented = row.is_some_and(|row| row.tag & LineSeg::TAG_INDENTATION != 0);
+                match marker_geometry.filter(|_| self.record_lines_on(cell_ctx.as_ref())) {
+                    Some(marker) => marker.record_line_indent(
+                        indent,
+                        line_idx,
+                        indented,
+                        row.is_none_or(|row| row.is_first_segment()),
+                    ),
+                    None if indented => indent.abs(),
+                    None => 0.0,
+                }
             } else {
                 crate::renderer::equation_tac_flow::paragraph_line_indent_for_source(
                     indent,
@@ -8458,7 +8474,8 @@ impl LayoutEngine {
                         baseline,
                         section_index,
                         para_index,
-                        line_idx as u32,
+                        // [hwpx-cowork] 2026-12-23 나뉜 칸 문단은 앞 조각의 줄 수를 이어 센다.
+                        self.record_line_index(cell_ctx.as_ref(), line_idx) as u32,
                         vpos,
                     )
                     .with_grid_content(
@@ -8992,6 +9009,7 @@ impl LayoutEngine {
                     fit,
                     available_width,
                     self.dpi,
+                    self.record_lines_on(cell_ctx.as_ref()),
                 );
                 if prepared.is_some() {
                     leading_space_plan = candidate;
@@ -10363,7 +10381,7 @@ impl LayoutEngine {
                 .iter()
                 .find_map(|(_, _, ci)| match p.controls.get(*ci) {
                     Some(Control::Table(table)) if table.common.treat_as_char => {
-                        let h = hwpunit_to_px(table.common.height as i32, self.dpi);
+                        let h = hwpunit_to_px(table.seat_height() as i32, self.dpi);
                         let mt = hwpunit_to_px(table.outer_margin_top as i32, self.dpi);
                         super::stored_tac_frame::owned_body_height(
                             table, h, raw_lh, styles, self.dpi, 0.2,
@@ -10683,6 +10701,16 @@ impl LayoutEngine {
                 .get(run.char_style_id as usize)
                 .map(|cs| cs.border_fill_id)
                 .unwrap_or(0);
+            // [hwpx-cowork] 2026-12-24 글자 배경과 글자 테두리의 위끝·높이. 새 표 길은 둘 다 글자 크기 상자다(자리는 `record_char_box_top`) — 줄 높이는
+            // 큰 글자나 밑줄 때문에 더 클 수 있다(한/글 2022 그림: 16pt·7pt 와 섞인 10pt, 밑줄이 든 줄의 10pt). 본문·옛 칸 길은 종전대로 줄 상자로
+            // 내고 배경만 `lower_logical_character_backgrounds` 가 줄인다.
+            let font_box = styles
+                .char_styles
+                .get(run.char_style_id as usize)
+                .map(|style| style.font_size)
+                .filter(|size| run_border_fill_id > 0 && *size > 0.0)
+                .and_then(|size| Some((text_y + self.record_char_box_top(cell_ctx.as_ref(), baseline, size)?, size)));
+            let char_box = font_box.unwrap_or((text_y, line_height));
             let full_width = if let Some(overlap) = &run.char_overlap {
                 // 논리 한 칸의 측정과 표시가 같은 기준 글자의 전진을 소비한다.
                 crate::renderer::char_overlap::advance(&run.text, overlap, &text_style)
@@ -10992,7 +11020,7 @@ impl LayoutEngine {
                     let mut backgrounds = Self::border_fill_background_nodes(
                             tree,
                             styles.border_styles.get(usize::from(bf_idx)),
-                            BoundingBox::new(x, text_y, full_width, line_height),
+                            BoundingBox::new(x, char_box.0, full_width, char_box.1),
                             bin_data_content.unwrap_or_default(),
                         );
                     // [hwpx-cowork] Preserve fill kinds while tagging producer-owned logical spans.
@@ -11320,9 +11348,19 @@ impl LayoutEngine {
                     let bf_idx = (run_border_fill_id as usize).saturating_sub(1);
                     if let Some(bs) = styles.border_styles.get(bf_idx) {
                         let bx = x;
-                        let by = text_y;
                         let bw = full_width;
-                        let bh = line_height;
+                        let (mut by, mut bh) = char_box;
+                        if font_box.is_some() {
+                            // [hwpx-cowork] 2026-12-24 위·아래 변은 글자 크기 상자의 바깥에 선 굵기만큼 붙는다 — 줄의 글 높이도 그만큼 크다(한/글 2022
+                            // 그림: 10pt 에 0.3mm 네 변이 15.5px, 공개 `issue6031` 35쪽의 20pt 에 0.7mm 아래 변 = 저장 textheight 2,198). 낱선은
+                            // 선의 가운데로 놓으므로 굵기의 절반씩 밀어낸다.
+                            let half = |border: &crate::model::style::BorderLine| match border.line_type {
+                                crate::model::style::BorderLineType::None => 0.0,
+                                _ => super::border_rendering::border_width_to_px(border.width) / 2.0,
+                            };
+                            by -= half(&bs.borders[2]);
+                            bh += half(&bs.borders[2]) + half(&bs.borders[3]);
+                        }
                         // borders[0]=left, [1]=right, [2]=top, [3]=bottom
                         let border_pairs: [(f64, f64, f64, f64, usize); 4] = [
                             (bx, by, bx, by + bh, 0),           // left
@@ -11840,7 +11878,7 @@ impl LayoutEngine {
                                 );
                             }
                             if t.common.treat_as_char && should_render_inline && !already_rendered {
-                                let table_h = hwpunit_to_px(t.common.height as i32, self.dpi);
+                                let table_h = hwpunit_to_px(t.seat_height() as i32, self.dpi);
                                 let om_top = hwpunit_to_px(t.outer_margin_top as i32, self.dpi);
                                 let om_bottom =
                                     hwpunit_to_px(t.outer_margin_bottom as i32, self.dpi);
@@ -12258,6 +12296,17 @@ impl LayoutEngine {
                 let end_in_line = fr.end_char_idx >= line_char_start
                     && (fr.end_char_idx < line_char_end
                         || (fr.end_char_idx == line_char_end && owns_boundary));
+                // [hwpx-cowork] 2026-12-23 새 표 길의 칸은 조판이 끼운 글의 자리를 안다 — 줄 끝에 붙거나 여러 줄에 걸친 안내 글은 모델 글자
+                // 번호로 줄을 못 가른다.
+                let recorded = (is_empty && !is_memo)
+                    .then(|| self.record_field(cell_ctx.as_ref(), fr.control_idx))
+                    .flatten();
+                let start_in_line = recorded.map_or(start_in_line, |field| field.begins);
+                if let Some((at, count)) = recorded.and_then(|field| field.guide) {
+                    if let Some((left, width)) = super::record_paint::mark_guide(line_node, at, count) {
+                        guide_spans.push((fr.control_idx, left, width));
+                    }
+                }
 
                 if !start_in_line && !end_in_line {
                     continue;
@@ -12388,7 +12437,7 @@ impl LayoutEngine {
                 // 화면 조판·재저장 줄이 안내문 폭으로 줄을 나눈다(사용자 문서 사본 재저장 textpos 66 — 안내문 15자 포함).
                 // 남은 차이: 한/글 인쇄(PDF)는 안내문을 빼고 문단을 다시 짠다 — 엔진은 화면 조판 하나만 둔다.
                 // 누름틀이 활성이어도 자리·글은 그대로다(조판이 커서 자리에 따라 바뀌지 않게).
-                if is_empty && start_in_line && !is_memo {
+                if is_empty && start_in_line && !is_memo && !self.record_lines_on(cell_ctx.as_ref()) {
                     if let Some(guide) = field.guide_text().filter(|guide| !guide.is_empty()) {
                         let mut consumed = String::new();
                         let mut span: Option<(f64, f64)> = None;

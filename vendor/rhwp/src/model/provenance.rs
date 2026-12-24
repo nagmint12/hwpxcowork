@@ -101,6 +101,9 @@ pub struct LayoutCompatibilityProfile {
     // [hwpx-cowork] 2026-11-27 줄 메트릭-2: u16 → u32(`FlowOptions::stamp` 비트 배치표 — 12비트를 넘음). memo_stamp 에서는 << 16 이라
     // u64 의 16–47 비트를 쓰고 정책 비트(0–11)·표지 비트 63 과 겹치지 않는다.
     flow_stamp: u32,
+    /// [hwpx-cowork] 2026-12-23 표를 새 구조(`renderer::list_layout`)로 짜는 종류의 비트(0–14, `lane::kind`). 문서의 성질이 아니라
+    /// 엔진의 스위치지만 여기 실으면 조판 기억·체크포인트·작업자 입력이 함께 갈린다.
+    table_route: u16,
 }
 
 impl LayoutCompatibilityProfile {
@@ -126,6 +129,7 @@ impl LayoutCompatibilityProfile {
             stored_rows_before_hancom_2020: false,
             session_edited: false,
             flow_stamp: 0,
+            table_route: 0,
         }
     }
 
@@ -158,6 +162,17 @@ impl LayoutCompatibilityProfile {
         self
     }
 
+    /// [hwpx-cowork] 2026-12-23 표 길 스위치. `memo_stamp` 의 48–62 비트에 들어가므로 15비트만 받는다.
+    pub(crate) fn with_table_route(mut self, bits: u16) -> Self {
+        self.table_route = bits & 0x7fff;
+        self
+    }
+
+    /// [hwpx-cowork] 2026-12-23 켜진 표 길 종류의 비트.
+    pub(crate) fn table_route(&self) -> u16 {
+        self.table_route
+    }
+
     /// [hwpx-cowork] 조판 중간 결과 기억(`renderer::layout_memo`)의 열쇠에 넣는 표지 — 모든 정책 값을 담는다.
     /// 필드를 `..` 없이 풀어 쓰므로 정책이 늘면 여기서 컴파일이 멈춘다.
     pub(crate) fn memo_stamp(&self) -> u64 {
@@ -175,6 +190,7 @@ impl LayoutCompatibilityProfile {
             stored_rows_before_hancom_2020,
             session_edited,
             flow_stamp,
+            table_route,
         } = *self;
         [
             hwp3_layout,
@@ -192,7 +208,10 @@ impl LayoutCompatibilityProfile {
         ]
         .iter()
         .enumerate()
-        .fold((1_u64 << 63) | (u64::from(flow_stamp) << 16), |bits, (index, on)| bits | (u64::from(*on) << index))
+        .fold(
+            (1_u64 << 63) | (u64::from(table_route) << 48) | (u64::from(flow_stamp) << 16),
+            |bits, (index, on)| bits | (u64::from(*on) << index),
+        )
     }
 
     /// HWP3 좌표 호환 경로 적용 여부. 실제 HWP5 컨테이너는 자체 저장 계약을 쓴다.
@@ -345,6 +364,17 @@ impl Default for LayoutCompatibilityProfile {
 #[cfg(test)]
 mod tests {
     use super::LayoutCompatibilityProfile;
+
+    // [hwpx-cowork] 2026-12-23 표 길 비트가 다른 정책 비트·호환 비트·표지 비트와 겹치지 않는다.
+    #[test]
+    fn table_route_has_its_own_stamp_bits() {
+        let base = LayoutCompatibilityProfile::default().with_flow_stamp(u32::MAX);
+        let on = base.with_table_route(u16::MAX);
+        assert_eq!(on.table_route(), 0x7fff);
+        assert_eq!(base.memo_stamp() & (0x7fff << 48), 0);
+        assert_eq!(on.memo_stamp(), base.memo_stamp() | (0x7fff << 48));
+        assert_eq!(on.with_table_route(0).memo_stamp(), base.memo_stamp());
+    }
 
     #[test]
     fn hwp5_stored_pagination_excludes_original_hwpx() {

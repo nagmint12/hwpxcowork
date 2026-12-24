@@ -33,6 +33,25 @@ pub struct CellGrid {
     pub cell: i32,
 }
 
+/// [hwpx-cowork] 2026-12-23 파일에서 읽은 그대로의 줄과 그 글자 자리의 축 보정폭(`Paragraph::hwpx_axis_shift`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileLines {
+    pub line_segs: Vec<LineSeg>,
+    pub axis_shift: u32,
+    /// 파일의 번호가 새로 센 값과 다른 첫 부호의 원시 자리 — 한/글은 번호를 매기며 그 부호가 든 줄의 앞 줄부터 버린다.
+    pub stale_at: Option<u32>,
+}
+
+/// [hwpx-cowork] 2026-12-23 파일에는 있으나 모델에 싣지 않은 개체(HWPX `<hp:unknownObj>`). 한/글은 크기와 자리를 그대로 조판하고 8자리를 준다.
+/// 모델에 넣으면 지금 길의 본문 글자 자리가 바뀌므로 옆에 두고, 새 표 조판만 문단 사본에 끼워 읽는다(`list_layout::list_axis`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UnreadObject {
+    /// 모델 축의 원시 자리(이 개체의 8자리는 세지 않는다)와 개체가 놓인 글자 모양. 편집은 [`Paragraph::move_unread_objects`] 로 함께 옮긴다.
+    pub at: u32,
+    pub char_shape_id: u32,
+    pub control: Control,
+}
+
 /// 문단 (HWPTAG_PARA_HEADER + 하위 레코드)
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct Paragraph {
@@ -174,6 +193,23 @@ pub struct Paragraph {
     /// HWPX 기록이다. 저장 높이·기준선·간격은 파일로 되돌려야 한다.
     #[serde(skip_serializing)]
     pub layout_original_body_line: Option<Box<LineSeg>>,
+    /// [hwpx-cowork] 2026-12-23 여는 단계가 낡은 줄로 보고 새로 지은 칸 문단의 파일 줄. 한/글은 줄 경계와 높이를 저장값대로 받으므로(가로 자리만
+    /// 견준다) 새 표 조판(`list_layout`)이 이 줄을 저장 줄로 읽는다. 그 뒤 줄을 다시 지으면(`replace_line_segs`) 버린다.
+    #[serde(skip_serializing)]
+    pub file_lines: Option<Box<FileLines>>,
+    /// [hwpx-cowork] 2026-12-23 `line_segs` 의 앞 물리 줄 가운데 **파일에서 온 그대로인** 줄 수. `None` = 줄도 글도 손댄 적 없음(모두 파일의 것),
+    /// `Some(n)` = 앞 n줄만. 한/글은 편집 뒤에도 고친 줄의 앞쪽 저장 줄을 그대로 쓰고 나머지를 새로 짓는다 — 이 값이 없으면 엔진의 옛 채움이
+    /// 지은 줄을 새 표 조판이 저장 줄로 읽는다. 읽는 곳은 `list_layout::stored_rows` 뿐이고 지금 길은 읽지 않는다. 적는 규칙:
+    /// - 글을 고치면(`forget_file_rows_from`) 고친 줄 − 1 줄까지, 고친 자리가 줄 첫 글자면 − 2 줄까지로 준다.
+    /// - 줄을 갈아 끼우면(`replace_line_segs`) 그 가운데 줄 값과 끝 자리가 전과 같은 앞줄만 남는다. 글을 안 고쳤으면(`None`) 0.
+    /// - 줄을 통째로 되돌리는 이력은 `line_segs`·`file_lines` 와 함께 이 값도 되돌린다.
+    ///
+    /// `file_lines` 는 `line_segs` 가 **아닌** 파일 줄의 사본이라 이 값과 따로다. 있으면 새 길은 그 사본을 통째로 읽고 이 값은 보지 않는다.
+    /// 그런 문단을 고치면 사본은 버려지고(`line_segs` 는 엔진이 지은 줄이라) 이 값 0 만 남는다.
+    #[serde(skip_serializing)]
+    pub file_rows: Option<u32>,
+    #[serde(skip_serializing)]
+    pub unread_objects: Vec<UnreadObject>,
     /// 원고지 구역의 칸 격자. 렌더 정규화본에만 두고 파일·IR로 직렬화하지 않는다.
     /// 있으면 문단 배치가 글자를 칸에 놓는다.
     #[serde(skip_serializing)]
@@ -243,6 +279,10 @@ pub struct Paragraph {
     /// 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다. 직렬화하지 않는다.
     #[serde(skip_serializing)]
     pub stored_flow_shifted: bool,
+    /// [hwpx-cowork] 2026-12-24 그렇게 옮긴 만큼의 합(HWPUNIT). 새 표 조판을 켠 문서에서 표를 키웠다 도로 줄여 합이 0 이 되면 저장 줄이 파일의
+    /// 자리로 돌아온 것이므로 `stored_flow_shifted` 도 끈다. 직렬화하지 않는다.
+    #[serde(skip_serializing)]
+    pub stored_flow_moved: i32,
     /// [#7436] 번호·개요 문단의 번호 문자열(본문과의 거리 공백 포함).
     ///
     /// 번호는 문서 순서의 계수기에서 정해지는데, 줄 나눔은 문단 하나만 보고 줄을 채운다.
@@ -1138,6 +1178,7 @@ impl Paragraph {
     pub fn new_empty() -> Self {
         Paragraph {
             char_count: 1, // 끝 마커(0x000D) 포함
+            file_rows: Some(0),
             line_segs: vec![LineSeg {
                 text_start: 0,
                 line_height: 1000,
@@ -1201,6 +1242,63 @@ impl Paragraph {
         self.layout_field_values.clear();
     }
 
+    /// [hwpx-cowork] 2026-12-23 모델에 싣지 않은 개체의 자리를 글자 자리와 함께 옮긴다. `None` 이면 지운 범위 안의 것이라 버린다.
+    fn move_unread_objects(&mut self, to: impl Fn(u32) -> Option<u32>) {
+        self.unread_objects.retain_mut(|object| match to(object.at) {
+            Some(at) => {
+                object.at = at;
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// [hwpx-cowork] 2026-12-23 물리 줄마다 `line_segs` 의 범위. 줄은 '마지막 조각' 표지에서 끝난다.
+    pub(crate) fn physical_rows(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let mut from = 0;
+        std::iter::from_fn(move || {
+            let rest = self.line_segs.get(from..).filter(|rest| !rest.is_empty())?;
+            let count = rest.iter().position(LineSeg::is_last_segment).map_or(rest.len(), |last| last + 1);
+            let row = from..from + count;
+            from = row.end;
+            Some(row)
+        })
+    }
+
+    /// [hwpx-cowork] 2026-12-23 `line_segs` 앞쪽에서 파일의 것 그대로인 조각 수([`Self::file_rows`]).
+    pub(crate) fn file_segment_count(&self) -> usize {
+        match self.file_rows {
+            None => self.line_segs.len(),
+            Some(rows) => self.physical_rows().take(rows as usize).last().map_or(0, |row| row.end),
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-23 원시 자리 `at` 에서 글을 고친다 — 한/글이 새로 짓기 시작하는 줄부터는 파일의 줄이 아니다(598B60. 한/글 2022
+    /// 실측 `st7_edit`: 여섯 줄 문단의 넷째 줄을 고치면 앞 둘, 그 첫 글자 앞이면 앞 하나, 첫 두 줄이면 하나도 안 남는다). 줄 시작을 옮기기 **전에**
+    /// 부른다. 짧은 줄에서 더 앞으로 가는 규칙은 금칙 글자를 알아야 해서 `list_layout::settle_file_rows` 가 한다.
+    fn forget_file_rows_from(&mut self, at: u32) {
+        let before = self.physical_rows().take_while(|row| self.line_seg_text_start(row.start) < at).count() as u32;
+        let kept = before.saturating_sub(2);
+        self.file_rows = Some(self.file_rows.map_or(kept, |rows| rows.min(kept)));
+    }
+
+    /// `line_segs` 를 `next` 로 갈아 끼워도 그대로인 앞쪽 파일 줄 수. 세로 자리는 뒤에 다시 매기는 값이라 보지 않는다.
+    fn file_rows_kept_by(&self, next: &[LineSeg]) -> u32 {
+        let most = self.file_rows.unwrap_or(0) as usize;
+        let start = |i: usize| self.line_seg_text_start(i);
+        let same = |i: usize| {
+            next.get(i).is_some_and(|new| {
+                let old = LineSeg { text_start: start(i), vertical_pos: new.vertical_pos, ..self.line_segs[i].clone() };
+                old == *new
+            })
+        };
+        let ends_alike = |end: usize| match next.get(end) {
+            Some(new) => end < self.line_segs.len() && start(end) == new.text_start,
+            None => end == self.line_segs.len(),
+        };
+        self.physical_rows().take(most).take_while(|row| ends_alike(row.end) && row.clone().all(same)).count() as u32
+    }
+
     /// PARA_TEXT 로 실을 내용이 있는가 — 글자, 컨트롤, 제목 차례 표시, 짝 fieldBegin 을 아는
     /// 다단락 필드의 고아 끝 마커(#4398). 저장기가 PARA_TEXT 를 쓰는 조건과 같다.
     pub(crate) fn has_para_text_content(&self) -> bool {
@@ -1232,6 +1330,7 @@ impl Paragraph {
 
     /// Replace stored rows and their validity state at one owner boundary.
     pub(crate) fn replace_line_segs(&mut self, line_segs: Vec<LineSeg>) {
+        self.file_rows = Some(self.file_rows_kept_by(&line_segs));
         self.line_segs = line_segs;
         self.hwp3_saved_space_corrections.clear();
         self.layout_object_projection = false;
@@ -1245,10 +1344,27 @@ impl Paragraph {
         // [hwpx-cowork] 새 줄 벡터는 원본 줄 나눔이 아니다.
         self.layout_source_text_partition = false;
         self.layout_original_body_line = None;
+        self.file_lines = None;
         // [#5961] 새로 계산한 줄은 `char_offsets` 와 같은 HWP5 축에서 나온다. 파일에서
         // 읽은 줄에만 붙던 보정폭을 그대로 두면 다음 투영에서 이중으로 더해진다.
         self.hwpx_axis_shift = 0;
         self.stored_text_partition_dirty = false;
+    }
+
+    /// [hwpx-cowork] 여는 단계가 줄을 새로 짓기 전에 꺼내 둘 파일 줄. 앞 단계가 이미 남겼으면 그것이다. 지은 줄뿐이면 `None`.
+    pub(crate) fn take_file_lines(&mut self) -> Option<Box<FileLines>> {
+        if self.file_lines.is_some() {
+            return self.file_lines.take();
+        }
+        let of_file = !self.line_segs.is_empty()
+            && !self.line_segs.iter().any(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+        of_file.then(|| {
+            Box::new(FileLines {
+                line_segs: self.line_segs.clone(),
+                axis_shift: self.hwpx_axis_shift,
+                stale_at: None,
+            })
+        })
     }
 
     /// 같은 줄 구성 결과에서 생성한 경계와 공백 규칙을 함께 발행한다.
@@ -1681,6 +1797,7 @@ impl Paragraph {
     /// 문단 메타데이터를 당긴다.
     /// `merge_same_position_shapes` 면 같은 자리로 모인 글자모양을 하나로 합친다(편집 경로).
     fn remove_stream_slot(&mut self, slot_start: u32, merge_same_position_shapes: bool) {
+        self.forget_file_rows_from(slot_start);
         let slot_end = slot_start + CTRL_CHAR_CODE_UNITS;
         for offset in &mut self.char_offsets {
             if *offset >= slot_end {
@@ -1694,6 +1811,9 @@ impl Paragraph {
                 *pos = slot_start;
             }
         };
+        for object in &mut self.unread_objects {
+            pull(&mut object.at);
+        }
         for shape in &mut self.char_shapes {
             pull(&mut shape.start_pos);
         }
@@ -1730,6 +1850,7 @@ impl Paragraph {
         if shift == 0 {
             return;
         }
+        self.forget_file_rows_from(insert_pos);
         for mark in &mut self.markpen_marks {
             if let Some(pos) = &mut mark.utf16_pos {
                 if *pos >= insert_pos {
@@ -1737,6 +1858,8 @@ impl Paragraph {
                 }
             }
         }
+        // [hwpx-cowork] 넣는 자리의 싣지 않은 개체는 새 부호 앞에 남는다.
+        self.move_unread_objects(|at| Some(if at > insert_pos { at + shift } else { at }));
         // 문단 시작(pos 0)에 고정된 첫 스타일은 유지(insert_text_at 과 동일).
         for cs in &mut self.char_shapes {
             if cs.start_pos > insert_pos || (cs.start_pos == insert_pos && cs.start_pos > 0) {
@@ -2009,6 +2132,8 @@ impl Paragraph {
         // 새 텍스트의 UTF-16 총 길이
         let new_chars: Vec<char> = new_text.chars().collect();
         let utf16_delta: u32 = new_chars.iter().map(|c| Self::char_stream_len(*c)).sum();
+        // [hwpx-cowork] 넣는 자리의 싣지 않은 개체는 새 글 앞에 남는다.
+        self.move_unread_objects(|at| Some(if at > utf16_insert_pos { at + utf16_delta } else { at }));
 
         for position in &mut self.literal_figure_spaces {
             if *position >= char_offset {
@@ -2091,6 +2216,7 @@ impl Paragraph {
         }
 
         // 4. line_segs: 삽입 지점 이후의 text_start를 시프트
+        self.forget_file_rows_from(utf16_insert_pos);
         for ls in &mut self.line_segs {
             if ls.text_start > utf16_insert_pos {
                 ls.text_start += utf16_delta;
@@ -2230,6 +2356,12 @@ impl Paragraph {
             .map(|c| Self::char_stream_len(*c))
             .sum();
         let utf16_end = utf16_start + utf16_delta;
+        // [hwpx-cowork] 지운 글 사이의 싣지 않은 개체는 함께 지운다.
+        self.move_unread_objects(|at| match at {
+            at if at <= utf16_start => Some(at),
+            at if at < utf16_end => None,
+            at => Some(at - utf16_delta),
+        });
 
         self.literal_figure_spaces
             .retain(|&position| position < char_offset || position >= del_end);
@@ -2344,6 +2476,7 @@ impl Paragraph {
         self.char_shapes = deduped;
 
         // 4. line_segs: 삭제 범위 이후 → utf16_delta만큼 감소
+        self.forget_file_rows_from(utf16_start);
         for ls in &mut self.line_segs {
             if ls.text_start >= utf16_end {
                 ls.text_start -= utf16_delta;
@@ -2500,6 +2633,7 @@ impl Paragraph {
                 pos
             }
         };
+        self.move_unread_objects(|at| Some(adj(at)));
         for cs in &mut self.char_shapes {
             cs.start_pos = adj(cs.start_pos);
         }
@@ -2515,6 +2649,7 @@ impl Paragraph {
             deduped.push(cs);
         }
         self.char_shapes = deduped;
+        self.forget_file_rows_from(at);
         for ls in &mut self.line_segs {
             ls.text_start = adj(ls.text_start);
         }
@@ -3116,6 +3251,16 @@ impl Paragraph {
                 .sum()
         };
 
+        // [hwpx-cowork] 나눈 자리부터 뒤의 싣지 않은 개체는 뒤 글과 함께 새 문단으로 간다. 문단 끝에서 나누면 뒤 글이 없어 앞에 남는다.
+        let moved = |at: u32| at >= utf16_split && split_pos < text_chars.len();
+        let new_unread_objects: Vec<UnreadObject> = self
+            .unread_objects
+            .iter()
+            .filter(|object| moved(object.at))
+            .map(|object| UnreadObject { at: object.at - utf16_split, ..object.clone() })
+            .collect();
+        self.unread_objects.retain(|object| !moved(object.at));
+
         // === 새 문단 구성 ===
 
         // [hwpx-cowork] 부분 복사/붙여넣기도 이 분할을 쓴다. 탭의 저장 폭·채움·종류는
@@ -3483,6 +3628,7 @@ impl Paragraph {
             nb_space_control_indices: Some(new_nb_spaces),
             char_shapes: new_char_shapes,
             line_segs: new_line_segs,
+            file_rows: Some(0),
             layout_space_metrics: Vec::new(),
             hwp3_saved_space_corrections: Vec::new(),
             layout_object_projection: false,
@@ -3497,8 +3643,11 @@ impl Paragraph {
             // [hwpx-cowork] 갈라진 문단의 줄 나눔은 원본 것이 아니다.
             layout_source_text_partition: false,
             layout_original_body_line: None,
+            file_lines: None,
+            unread_objects: new_unread_objects,
             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
             stored_flow_shifted: false,
+            stored_flow_moved: 0,
             layout_cell_grid: None,
             // 새로 계산된 줄은 `char_offsets` 와 같은 HWP5 축에서 나오므로 보정이 없다 (#5961).
             hwpx_axis_shift: 0,
@@ -3565,6 +3714,8 @@ impl Paragraph {
                 self.orphan_field_ends.push(OrphanFieldEnd { char_idx: at, ..o.clone() });
                 self.char_count += CTRL_CHAR_CODE_UNITS;
             }
+            let end = self.char_count.saturating_sub(1);
+            self.unread_objects.extend(other.unread_objects.iter().map(|o| UnreadObject { at: o.at + end, ..o.clone() }));
             self.rejoin_split_fields();
             return Ok(at);
         }
@@ -3646,6 +3797,11 @@ impl Paragraph {
         // 2. char_offsets 결합 (other의 오프셋에 utf16_end 추가)
         for &off in &other.char_offsets {
             storage.push(&mut self.char_offsets, off + utf16_end)?;
+        }
+
+        // [hwpx-cowork] 싣지 않은 개체도 이어 받는다.
+        for object in &other.unread_objects {
+            storage.push(&mut self.unread_objects, UnreadObject { at: object.at + utf16_end, ..object.clone() })?;
         }
 
         // 2-1. 제목 차례 표시 결합 — 문자 인덱스 축이라 앞 문단 길이만큼 민다.

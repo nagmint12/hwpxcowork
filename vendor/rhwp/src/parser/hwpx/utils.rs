@@ -90,6 +90,23 @@ pub fn parse_margin_hu(attr: &quick_xml::events::attributes::Attribute) -> i16 {
     parse_i16(attr).max(0)
 }
 
+/// [hwpx-cowork] 2026-12-23 여백 값이 부호 없는 32비트 꼴의 음수(4294967291 = −5)이면 그 음수, 아니면 0. 한/글은 제 여백을 켠 칸의 이 꼴을 음수
+/// 그대로 쓴다(공개 문서 16개의 칸 — 위아래 −1 인 칸의 높이가 글보다 2 작다). 부호를 적은 `-1` 은 위 실측대로 0 이다.
+pub fn parse_wrapped_negative_hu(attr: &quick_xml::events::attributes::Attribute) -> i16 {
+    let value = attr_str(attr).parse::<u32>().map_or(0, |value| value as i32);
+    i16::try_from(value).unwrap_or(0).min(0)
+}
+
+#[cfg(test)]
+#[test]
+fn only_wrapped_values_are_negative_margins() {
+    let parse = |value: &str| {
+        let attr = quick_xml::events::attributes::Attribute::from(("top", value));
+        (parse_margin_hu(&attr), parse_wrapped_negative_hu(&attr))
+    };
+    assert_eq!(["4294967291", "-5", "141", "4294901760"].map(parse), [(0, -5), (0, 0), (141, 0), (0, 0)]);
+}
+
 pub fn parse_u32(attr: &quick_xml::events::attributes::Attribute) -> u32 {
     attr_str(attr).parse().unwrap_or(0)
 }

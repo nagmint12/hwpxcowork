@@ -100,3 +100,40 @@ fn test_hyperlink() {
     };
     assert!(!link.url.is_empty());
 }
+
+/// [hwpx-cowork] 한/글 2022 가 열면서 빈 누름틀에 넣는 안내 글(실측 `sg3_guide`). 필드 상태는 보지 않고 명령의 길이만 본다.
+#[test]
+fn an_empty_click_here_field_is_opened_with_its_guide() {
+    let field = |command: &str, parameters: &[(&str, &str)]| Field {
+        field_type: FieldType::ClickHere,
+        // 고친 표지(비트 15)가 있어도 넣는다.
+        properties: 1 << 15,
+        command: command.into(),
+        parameters: ParameterList {
+            items: parameters
+                .iter()
+                .map(|(name, value)| Parameter::String {
+                    name: Some((*name).into()),
+                    value: (*value).into(),
+                    preserve_space: false,
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ..Field::default()
+    };
+    let command = Field::build_clickhere_command("입력", "");
+    assert!(command.starts_with("Clickhere:set:44:"));
+    let direction = [("Direction", "입력")];
+    assert_eq!(field(&command, &[]).opened_guide(), Some("입력"));
+    // 명령이 있으면 인자의 글은 보지 않는다.
+    assert_eq!(field(&command, &[("Direction", "다른 글")]).opened_guide(), Some("입력"));
+    assert_eq!(field("", &direction).opened_guide(), Some("입력"));
+    assert_eq!(field("", &[("Command", ""), direction[0]]).opened_guide(), None);
+    for wrong in ["Clickhere:set:43:", "Clickhere:set:45:"] {
+        let command = command.replace("Clickhere:set:44:", wrong);
+        assert_eq!(field(&command, &direction).opened_guide(), None);
+    }
+    assert_eq!(field(&command.replace("wstring:2", "wstring:1"), &[]).opened_guide(), Some("입"));
+    assert_eq!(field(&Field::build_clickhere_command("", ""), &direction).opened_guide(), None);
+}

@@ -701,7 +701,17 @@ fn internal_leader_keeps_title_and_page_number_inside_the_same_cell() {
     for (leader, split_suffix) in [(".", false), (".", true), ("․‥", false), ("․‥", true)] {
         let fill = leader.repeat(150 / leader.chars().count());
         let text = format!("Ⅰ. 사업개요 TOC{fill}42");
-        let core = with_toc_line(&text, split_suffix);
+        let mut core = with_toc_line(&text, split_suffix);
+        // [hwpx-cowork] 2026-12-24 채움을 줄이는 것은 옛 표 길의 약속이다. 한/글 2022 는 받아들인 저장 한 줄의 글자를 하나도 버리지 않고 그 줄에 눌러
+        // 담는다(같은 글을 담은 HWPX 의 쪽 그림). 새 길은 글을 모두 그린다.
+        core.set_table_route(1);
+        let tree = core.build_page_render_tree(LEADER_PAGE).unwrap();
+        let (_, lines) = toc_cell_lines(&tree.root);
+        let entries: Vec<_> = lines.iter().filter(|(_, _, t)| t.contains("사업개요")).collect();
+        assert_eq!(entries.len(), 1, "새 길도 저장 한 줄이다");
+        assert_eq!(entries[0].2, text, "새 길은 채움을 버리지 않는다");
+
+        core.set_table_route(0);
         let tree = core.build_page_render_tree(LEADER_PAGE).unwrap();
         let (right, lines) = toc_cell_lines(&tree.root);
         let entries: Vec<_> = lines.iter().filter(|(_, _, t)| t.contains("사업개요")).collect();

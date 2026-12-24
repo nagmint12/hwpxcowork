@@ -22,6 +22,7 @@ mod ascii_punctuation;
 mod document_font_chain;
 mod hancom_font_choice;
 mod missing_fonts;
+use missing_fonts::FontRule;
 pub(crate) use missing_fonts::{missing_char_table, missing_latin_default};
 mod page_number;
 mod resolved;
@@ -50,21 +51,30 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     dpi: f64,
     storage: &S,
 ) -> Result<ResolvedStyleSet, S::Error> {
-    try_resolve_styles_with_space_usage(document, dpi, storage, None)
+    let resolve = |rule| try_resolve_styles_with_space_usage(document, dpi, storage, None, rule);
+    let mut styles = resolve(FontRule::Body)?;
+    if missing_fonts::lists_choose_differently(document) {
+        let lists = resolve(FontRule::Lists)?.char_styles;
+        storage.bytes(std::mem::size_of_val(lists.as_slice()))?;
+        styles.set_list_char_styles(lists);
+    }
+    Ok(styles)
 }
 
 // [hwpx-cowork] 정의가 추가된 선택 서식에서는 현재 원본의 공백 사용처를 재사용한다.
 fn try_resolve_styles_with_space_usage<S: storage::Storage>(
     document: &Document, dpi: f64, storage: &S,
     usage: Option<&std::sync::Arc<SpaceStyleUsage>>,
+    rule: FontRule,
 ) -> Result<ResolvedStyleSet, S::Error> {
     let profile = document.layout_profile();
-    let lookup = missing_fonts::try_lookup_context(document, storage)?;
+    let lookup = missing_fonts::try_lookup_context(document, storage, rule)?;
     let mut styles = try_resolve_styles_with_variant(&lookup, dpi, profile.hwp3_layout(), storage)?;
     styles.source_hwp3_native = profile.hwp3_native_layout();
     // [hwpx-cowork]. 글꼴 조회용 사본과 독립적으로 현재 문서의 호환 설정을 사용한다.
     styles.word_compat_target = document.doc_info.compatibility.target == 2;
     styles.flow_options = document.doc_info.compatibility.flow_options();
+    styles.forbidden_words = crate::renderer::composer::build_line::ForbiddenWords::of(&document.doc_info).map(Into::into);
     if document.provenance.format == crate::model::provenance::SourceFormat::Hwp5
         && !document.provenance.hwpx_lineage
     {
@@ -222,7 +232,22 @@ pub(crate) fn resolve_styles_with_usage(
     profile: crate::model::provenance::LayoutCompatibilityProfile,
     usage: Option<&std::sync::Arc<SpaceStyleUsage>>,
 ) -> ResolvedStyleSet {
-    let mut styles = try_resolve_styles_with_space_usage(document, dpi, &storage::Unbounded, usage)
+    let resolve = |rule| resolve_styles_with_font_rule(document, dpi, environment, profile, usage, rule);
+    let mut styles = resolve(FontRule::Body);
+    // [hwpx-cowork] 2026-12-23 목록 조판이 다른 글꼴로 재는 문서(공개 2,372개 가운데 122개쯤)만 글자 모양을 한 벌 더 푼다.
+    if missing_fonts::lists_choose_differently(document) {
+        styles.set_list_char_styles(resolve(FontRule::Lists).char_styles);
+    }
+    styles
+}
+
+fn resolve_styles_with_font_rule(
+    document: &Document, dpi: f64, environment: Option<&super::font_environment::FontEnvironment>,
+    profile: crate::model::provenance::LayoutCompatibilityProfile,
+    usage: Option<&std::sync::Arc<SpaceStyleUsage>>,
+    rule: FontRule,
+) -> ResolvedStyleSet {
+    let mut styles = try_resolve_styles_with_space_usage(document, dpi, &storage::Unbounded, usage, rule)
         .unwrap_or_else(|never| match never {});
     styles.script_metrics = super::script_metrics::ScriptMetricsContract::for_profile(profile);
     // 독립 동일 입력의 2020은 HCRDotum을 강제하고, 2024는 원 face/대체 face의
@@ -236,12 +261,12 @@ pub(crate) fn resolve_styles_with_usage(
             styles.page_number_font_is_hft,
         ) = page_number::resolve(
             // [hwpx-cowork] 2026-12-10 쪽 번호 글꼴의 HFT 여부도 한/글이 고른 글꼴로(조회 사본).
-            &missing_fonts::lookup_context(document),
+            &missing_fonts::lookup_context(document, rule),
             profile.hangul2024_layout(),
         );
     }
     if environment.is_some() {
-        let lookup = missing_fonts::lookup_context(document);
+        let lookup = missing_fonts::lookup_context(document, rule);
         let font_requests = super::font_environment::FontEnvironment::document_requests_with_slots(
             &document.doc_info,
         );
@@ -542,6 +567,7 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
         source_hwp3_native: false,
         word_compat_target: doc_info.compatibility.target == 2,
         flow_options: doc_info.compatibility.flow_options(),
+        forbidden_words: None,
         source_program_projection_slots: Default::default(),
         script_metrics: Default::default(),
         native_pua_fonts: Default::default(),
@@ -578,6 +604,7 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
                 .map(|style| Ok(u32::from(style.char_shape_id))),
         )?,
         char_styles,
+        list_char_styles: None,
         para_styles,
         border_styles,
         numberings,
@@ -2117,6 +2144,7 @@ fn try_resolve_single_para_style<A: storage::Storage>(
         keep_lines: (ps.attr1 >> 18) & 1 != 0,
         page_break_before: (ps.attr1 >> 19) & 1 != 0,
         line_wrap_squeeze: ps.attr2 & 0x03 == 1,
+        line_wrap_keep: ps.attr2 & 0x03 == 2,
     })
 }
 
@@ -2238,6 +2266,7 @@ fn try_resolve_single_border_style<S: storage::Storage>(
         } else {
             CenterLine::from_hwp_attr(bf.attr)
         },
+        break_cell_separate_line: bf.break_cell_separate_line,
     })
 }
 

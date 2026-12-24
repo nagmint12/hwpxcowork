@@ -1100,6 +1100,8 @@ impl DocumentCore {
         staged.dpi = self.dpi;
         staged.respect_vpos_reset = self.respect_vpos_reset;
         staged.batch_mode = false;
+        // [hwpx-cowork] 2026-12-23 진단이 바꾼 표 길도 물려준다 — 이 사본의 측정과 쪽이 그대로 살아 있는 문서로 온다.
+        staged.typeset_resume.table_route.set(self.typeset_resume.table_route.get());
         staged.para_column_map = self.para_column_map.clone();
         staged.dirty_sections = vec![true; staged.document.sections.len()];
         let text_reflowed_paths = self.text_reflowed_table_paths_for_snapshot();
@@ -2233,8 +2235,16 @@ impl DocumentCore {
                     section_line_grid(&section.section_def), self.styles.flow_options, Some(style),
                 ).supports_saved_body_grid(style)
             });
+        // [hwpx-cowork] 2026-12-23 새 길의 글자처럼 표는 그 높이로 줄에 앉힌다. 옛 길로 다시 잰 높이로 지으면 그 줄이 파일에 실린다.
+        let record_host = self.record_host(section_idx, para_idx);
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-        reflow_line_segs(para, paragraph_box, &self.styles, self.dpi);
+        crate::renderer::list_layout::settle_file_rows(para, &self.styles); // [hwpx-cowork] 본문도 같은 값을 적는다(읽는 것은 본문 단계부터)
+        match record_host {
+            Some(tables) => {
+                tables.seated_host(para, |para| reflow_line_segs(para, paragraph_box, &self.styles, self.dpi))
+            }
+            None => reflow_line_segs(para, paragraph_box, &self.styles, self.dpi),
+        }
         if regenerated_grid_rows {
             // [hwpx-cowork] X1: 이 줄은 본문 편집이 만든 자연 줄이다. 원본 줄의 표지가
             // 남으면 저장 격자처럼 읽혀 걸음 1300HU로 돌아간다. 합성 출처를 보존해
@@ -2446,7 +2456,15 @@ impl DocumentCore {
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
         let new_chars_count = text.chars().count();
+        // [hwpx-cowork] 2026-12-24 새 길 표의 흐름은 살아 있는 줄이 아니라 새로 짠 칸으로 견주고, 그 칸을 쪽 나눔 전에도 그린다
+        // (`record_live.rs`). 바로 쪽을 나눌 때는 아무도 읽지 않는다.
+        let record_at = (section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx);
+        let record_trust = self.text_edit_trust_before();
+        let shown_cell = if paginate_immediately { None } else { self.shown_cell(record_at) };
+        let by_record = shown_cell.is_some();
+        // 그려 둔 끝 줄만 고쳐 그리는 지름길은 옛 줄과 옛 글자 폭으로 자리를 셈한다 — 새 길 표는 쪽을 다시 그린다.
         let focused_target_is_table_cell = !paginate_immediately
+            && !by_record
             && is_focused_table_cell_target(
                 &self.document,
                 section_idx,
@@ -2601,7 +2619,17 @@ impl DocumentCore {
                     crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(p)
                         == units_fp_before
                 });
-        let cell_flow_changed = loaded_frame_restored || flow_advance_before != flow_advance_after;
+        // [hwpx-cowork] 2026-12-24 파일의 줄로 돌아온 때도 칸은 지금 글로 바꿔 넣어야 한다 — `||` 의 오른쪽에 두지 않는다.
+        let flow_moved = match shown_cell {
+            Some(shown) => self.relay_shown_cell(record_at, shown),
+            None => {
+                if !paginate_immediately {
+                    self.mend_typed_host(section_idx, parent_para_idx); // [hwpx-cowork] 2026-12-24
+                }
+                flow_advance_before != flow_advance_after
+            }
+        };
+        let cell_flow_changed = loaded_frame_restored || flow_moved;
         let new_offset = char_offset + new_chars_count;
         let focused_after = if focused_target_is_table_cell {
             self.get_cell_paragraph_ref(
@@ -2743,6 +2771,11 @@ impl DocumentCore {
             self.defer_row_text(row_window, cell_flow_changed || had_pending_flow_change);
         }
 
+        if by_record {
+            // [hwpx-cowork] 2026-12-24 이어서 다시 셈하는 계산식 칸도 화면의 기록을 믿고 제 목록을 바꿔 넣는다.
+            self.text_edit_trust_after(record_trust);
+        }
+
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
             para: parent_para_idx,
@@ -2866,7 +2899,15 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         );
+        // [hwpx-cowork] 2026-12-24 새 길 표의 흐름은 살아 있는 줄이 아니라 새로 짠 칸으로 견주고, 그 칸을 쪽 나눔 전에도 그린다
+        // (`record_live.rs`). 바로 쪽을 나눌 때는 아무도 읽지 않는다.
+        let record_at = (section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx);
+        let record_trust = self.text_edit_trust_before();
+        let shown_cell = if paginate_immediately { None } else { self.shown_cell(record_at) };
+        let by_record = shown_cell.is_some();
+        // 그려 둔 끝 줄만 고쳐 그리는 지름길은 옛 줄과 옛 글자 폭으로 자리를 셈한다 — 새 길 표는 쪽을 다시 그린다.
         let focused_target_is_table_cell = !paginate_immediately
+            && !by_record
             && is_focused_table_cell_target(
                 &self.document,
                 section_idx,
@@ -3009,7 +3050,17 @@ impl DocumentCore {
                     crate::renderer::layout::LayoutEngine::cell_paragraph_units_fingerprint(p)
                         == units_fp_before
                 });
-        let cell_flow_changed = loaded_frame_restored || flow_advance_before != flow_advance_after;
+        // [hwpx-cowork] 2026-12-24 파일의 줄로 돌아온 때도 칸은 지금 글로 바꿔 넣어야 한다 — `||` 의 오른쪽에 두지 않는다.
+        let flow_moved = match shown_cell {
+            Some(shown) => self.relay_shown_cell(record_at, shown),
+            None => {
+                if !paginate_immediately {
+                    self.mend_typed_host(section_idx, parent_para_idx); // [hwpx-cowork] 2026-12-24
+                }
+                flow_advance_before != flow_advance_after
+            }
+        };
+        let cell_flow_changed = loaded_frame_restored || flow_moved;
         let focused_after = if focused_target_is_table_cell {
             self.get_cell_paragraph_ref(
                 section_idx,
@@ -3148,6 +3199,11 @@ impl DocumentCore {
             }
         } else {
             self.defer_row_text(row_window, cell_flow_changed || had_pending_flow_change);
+        }
+
+        if by_record {
+            // [hwpx-cowork] 2026-12-24 이어서 다시 셈하는 계산식 칸도 화면의 기록을 믿고 제 목록을 바꿔 넣는다.
+            self.text_edit_trust_after(record_trust);
         }
 
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -3581,6 +3637,9 @@ impl DocumentCore {
                         .and_then(|cell| cell.paragraphs.get_mut(cell_para_idx))
                 };
                 if let Some(cell_para) = cell_para {
+                    // [hwpx-cowork] 2026-12-23 편집 뒤에도 저장 줄로 남는 앞줄 수(새 표 조판만 읽는다). 줄을 새로 짓기 전에 정한다.
+                    crate::renderer::list_layout::settle_file_rows(cell_para, styles);
+                    let file_rows = cell_para.file_rows;
                     if let Some(edit_char_offset) = edit_char_offset {
                         // 저장 LINE_SEG와 token boundary가 맞는 HWP/HWPX 문단은 한컴의
                         // 증분 편집처럼 앞선 줄을 그대로 둔다. helper가 prefix가 유효하지
@@ -3639,8 +3698,11 @@ impl DocumentCore {
                                 );
                                 if candidate.line_segs.len() != stored_line_count {
                                     cell_para.line_segs = candidate.line_segs;
+                                    cell_para.file_rows = candidate.file_rows;
                                 } else {
+                                    // 고치기 전 줄을 그대로 되돌려 놓는다 — 모두 파일의 줄이지만 고친 자리 뒤의 시작 글자는 낡았다.
                                     cell_para.line_segs = stored_line_segs;
+                                    cell_para.file_rows = file_rows;
                                 }
                             }
                         }
@@ -3963,6 +4025,7 @@ impl DocumentCore {
             ParagraphBox::content_for_style(available_width, para_style, dpi)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
+        crate::renderer::list_layout::settle_file_rows(cell_para, &styles); // [hwpx-cowork] 위 `_with_metrics` 와 같다
         reflow_line_segs(cell_para, paragraph_box, &styles, dpi);
     }
 
@@ -7033,6 +7096,17 @@ impl DocumentCore {
                             end_row,
                             ..
                         } if *para_index == para_idx => {
+                            // [hwpx-cowork] 2026-12-23 새 길 조각은 기록이 답한다(끝 행까지 담고도 이어질 수 있다).
+                            if let Some(piece) = col
+                                .placement_records
+                                .get(&(*para_index, *control_index))
+                                .and_then(|record| record.piece.as_deref())
+                            {
+                                if !*is_continuation || !piece.record.piece.more {
+                                    return true;
+                                }
+                                continue;
+                            }
                             if !*is_continuation || end_cut.is_empty() {
                                 return true;
                             }
@@ -7115,6 +7189,10 @@ impl DocumentCore {
                 Control::Table(t) => t.cells.get(cell_idx).map(|cell| (t, cell)),
                 _ => None,
             });
+        // [hwpx-cowork] 2026-12-23 새 길 표는 쪽에 놓인 줄로 찾는다(캡션도). 조각의 컷은 자리를 뜻하지 않는다.
+        if let Some(pages) = self.record_pages(section_idx, parent_para_idx, (control_idx, cell_idx), target) {
+            return Ok(pages);
+        }
         let Some((table, cell)) = resolved else {
             return self.find_pages_for_paragraph(section_idx, parent_para_idx);
         };
@@ -9270,6 +9348,50 @@ mod tests {
         }
         core.reflow_cell_paragraph_by_path(0, 0, &[(ctrl_idx, 0, 0)], 0);
         assert!(partition_is_current(&core));
+    }
+
+    /// [hwpx-cowork] 칸 글을 고친 뒤 `file_rows` 의 앞줄은 파일의 줄 그대로다 — 앞줄을 남긴 길(HWP)과 고치기 전 줄을 되돌려 놓은 길(HWPX, 끝 줄의
+    /// 시작만 밀림) 모두. 나누면 하나도 안 남고, 한/글이 남기는 것보다 많이 남기지 않는다.
+    #[test]
+    fn a_cell_edit_marks_the_rows_that_are_still_from_the_file() {
+        for format in [crate::parser::FileFormat::Hwp, crate::parser::FileFormat::Hwpx] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.create_table_native(0, 0, 0, 1, 3).unwrap();
+            core.source_format = format;
+            let (p, c) = core.document.sections[0].paragraphs.iter().enumerate()
+                .find_map(|(p, para)| para.controls.iter().position(|c| matches!(c, Control::Table(_))).map(|c| (p, c)))
+                .unwrap();
+            core.insert_text_in_cell_native(0, p, c, 0, 0, 0, &"가".repeat(90)).unwrap();
+            // 파일에서 연 꼴로: 앞 세 줄의 높이가 틀린 저장 줄.
+            let para = core.get_cell_paragraph_mut(0, p, c, 0, 0).unwrap();
+            let count = para.line_segs.len();
+            assert!(count >= 6, "{count}줄");
+            let mut y = 0;
+            for (i, seg) in para.line_segs.iter_mut().enumerate() {
+                seg.line_height += if i < 3 { 500 } else { 0 };
+                seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                seg.vertical_pos = y;
+                y += seg.line_height + seg.line_spacing;
+            }
+            para.file_rows = None;
+            let stored = para.line_segs.clone();
+            // 넷째 줄 가운데에 한 글자.
+            let at = stored[3].text_start as usize + 2;
+            core.insert_text_in_cell_native(0, p, c, 0, 0, at, "가").unwrap();
+            let para = core.get_cell_paragraph_ref(0, p, c, 0, 0).unwrap();
+            assert_eq!(para.file_rows, Some(2), "{format:?}");
+            let height = |i: usize| (para.line_segs[i].text_start, para.line_segs[i].line_height);
+            assert_eq!([0, 1].map(height), [0, 1].map(|i| (stored[i].text_start, stored[i].line_height)));
+            // 되돌려 놓은 줄이면 뒤 줄의 시작이 넣은 글자만큼 밀린 채다.
+            let stale = para.line_segs[4].text_start == stored[4].text_start + 1;
+            assert_eq!(stale, format == crate::parser::FileFormat::Hwpx, "{format:?}");
+
+            core.split_paragraph_in_cell_native(0, p, c, 0, 0, at, None).unwrap();
+            for cell_para in [0, 1] {
+                assert_eq!(core.get_cell_paragraph_ref(0, p, c, 0, cell_para).unwrap().file_rows, Some(0));
+            }
+        }
     }
 
     /// 셀 그림 삭제 뒤 renderer verdict는 새 composition에만 만들어진다.

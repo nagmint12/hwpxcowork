@@ -142,6 +142,7 @@ impl PlacedObject {
             seq: self.seq,
             has_box: true,
             fragment: None,
+            piece: None,
         }
     }
 }

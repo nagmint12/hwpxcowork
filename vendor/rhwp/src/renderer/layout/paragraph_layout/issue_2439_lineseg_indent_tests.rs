@@ -84,6 +84,8 @@ fn synthetic_lineseg_indent_tree() -> crate::renderer::render_tree::PageRenderTr
     ];
     let composed: Vec<_> = paragraphs.iter().map(compose_paragraph).collect();
     let styles = ResolvedStyleSet {
+        list_char_styles: None,
+        forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,

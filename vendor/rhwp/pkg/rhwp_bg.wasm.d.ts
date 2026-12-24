@@ -418,6 +418,8 @@ export const hwpdocument_getTableDimensions: (a: number, b: number, c: number, d
 export const hwpdocument_getTableDimensionsByPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const hwpdocument_getTableOfContentsAt: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_getTableProperties: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const hwpdocument_getTableRecords: (a: number, b: number) => [number, number, number, number];
+export const hwpdocument_getTableShadow: (a: number, b: number) => [number, number];
 export const hwpdocument_getTextBoxControlIndex: (a: number, b: number, c: number) => number;
 export const hwpdocument_getTextFileText: (a: number) => [number, number];
 export const hwpdocument_getTextFileUnicode: (a: number) => [number, number];
@@ -604,6 +606,7 @@ export const hwpdocument_replaceRangeInHeaderFooter: (a: number, b: number, c: n
 export const hwpdocument_replaceSearchHitEx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const hwpdocument_replaceText: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const hwpdocument_replaceTextInCellDeferredPagination: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+export const hwpdocument_replayTable: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_resetPlacementRecordStats: (a: number) => void;
 export const hwpdocument_resizeControlAt: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const hwpdocument_resizeTableCells: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -705,6 +708,7 @@ export const hwpdocument_setTableCellFormula: (a: number, b: number, c: number, 
 export const hwpdocument_setTableCellFormulaEx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const hwpdocument_setTableProperties: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const hwpdocument_setTableRecordRead: (a: number, b: number) => void;
+export const hwpdocument_setTableRoute: (a: number, b: number) => void;
 export const hwpdocument_setTextBoxAt: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_setTitleMark: (a: number, b: number, c: number) => [number, number, number, number];
 export const hwpdocument_setTypesetResumeEnabled: (a: number, b: number) => void;
@@ -741,6 +745,8 @@ export const hwpdocument_swapTable: (a: number, b: number, c: number, d: number,
 export const hwpdocument_tableEditAtCursor: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_tableMergeAtCursor: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const hwpdocument_tableOpByPath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+export const hwpdocument_tableRouteStats: (a: number) => [number, number];
+export const hwpdocument_tableRoutes: (a: number) => [number, number];
 export const hwpdocument_takeLayoutPackage: (a: number, b: number, c: number) => [number, number];
 export const hwpdocument_textToLogicalOffset: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const hwpdocument_toggleHideHeaderFooter: (a: number, b: number, c: number) => [number, number, number, number];

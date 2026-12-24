@@ -179,9 +179,7 @@ pub(super) fn repair(
                         section.section_def.line_grid == 0,
                         0,
                     );
-                    crate::document_core::html_table_width::reserve_content_heights(
-                        table, styles, dpi,
-                    );
+                    reserve_content_heights(table, styles, dpi);
                 }
             }
             reflow_line_segs(&mut projected, box_, styles, dpi);
@@ -198,6 +196,22 @@ pub(super) fn repair(
                 dpi,
                 hwp3,
             );
+        }
+    }
+}
+
+/// [hwpx-cowork] 2026-12-23 칸 높이를 내용에 맞춰 올리되, 파일에 적힌 높이를 옆에 남긴다 — 새 표 조판은 적힌 높이로 행을 연다
+/// (한/글 2022 `q24_storedobj_metric`: 행 만들기 2,500, 내용으로 늘어난 뒤 4,462).
+fn reserve_content_heights(
+    table: &mut crate::model::table::Table,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) {
+    let written: Vec<_> = table.cells.iter().map(|cell| (cell.height, cell.hangul_height())).collect();
+    crate::document_core::html_table_width::reserve_content_heights(table, styles, dpi);
+    for (cell, (before, written)) in table.cells.iter_mut().zip(written) {
+        if cell.height != before {
+            cell.as_hangul.height = Some((cell.height, written));
         }
     }
 }
@@ -237,9 +251,7 @@ fn repair_cell_width_caches(
                         continue;
                     }
                     repair_cell_width_caches(nested, styles, dpi, hwp3, no_line_grid, depth + 1);
-                    crate::document_core::html_table_width::reserve_content_heights(
-                        nested, styles, dpi,
-                    );
+                    reserve_content_heights(nested, styles, dpi);
                 }
             }
             let style = styles.para_styles.get(paragraph.para_shape_id as usize);
@@ -259,8 +271,10 @@ fn repair_cell_width_caches(
                 if box_.is_usable() {
                     // Ordinary width reflow preserves the saved first origin.
                     // This origin was rejected, so it must not seed that frame.
+                    let file_lines = paragraph.take_file_lines();
                     paragraph.line_segs.clear();
                     reflow_line_segs(paragraph, box_, styles, dpi);
+                    paragraph.file_lines = file_lines;
                     first_changed.get_or_insert(index);
                 }
                 continue;
@@ -295,7 +309,9 @@ fn repair_cell_width_caches(
             {
                 continue;
             }
+            let file_lines = paragraph.take_file_lines();
             reflow_line_segs(paragraph, box_, styles, dpi);
+            paragraph.file_lines = file_lines;
             first_changed.get_or_insert(index);
         }
         if let Some(first) = first_changed {

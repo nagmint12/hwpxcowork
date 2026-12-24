@@ -120,7 +120,7 @@ pub(in crate::renderer::typeset) fn side_wrap_row(
     let line = crate::renderer::composer::stored_first_tac_line(para)?;
     if crate::renderer::layout::control_line_seg_index(para, control_index) != Some(0)
         || line.line_spacing < 0
-        || (measured_body_height - hwpunit_to_px(table.common.height as i32, dpi)).abs()
+        || (measured_body_height - hwpunit_to_px(table.seat_height() as i32, dpi)).abs()
             > dpi / 7200.0
     {
         return None;
@@ -185,7 +185,7 @@ pub(super) fn prepare_coanchored_first_line(
                 })
         })
         || crate::renderer::layout::control_line_seg_index(para, control_index) != Some(0)
-        || (measured_body_height - hwpunit_to_px(table.common.height as i32, dpi)).abs()
+        || (measured_body_height - hwpunit_to_px(table.seat_height() as i32, dpi)).abs()
             > dpi / 7200.0
         || line.line_spacing < 0
     {
@@ -687,9 +687,15 @@ pub(super) fn prepare(
                 ) {
                     return None;
                 }
-                (crate::renderer::composer::caption_height_px(&table.caption, dpi) * 7200.0 / dpi)
-                    .round() as i64
-                    + i64::from(caption.spacing)
+                // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 잰 캡션 높이를 읽는다.
+                table.seat.get().map_or_else(
+                    || {
+                        (crate::renderer::composer::caption_height_px(&table.caption, dpi) * 7200.0 / dpi)
+                            .round() as i64
+                            + i64::from(caption.spacing)
+                    },
+                    |(_, extra)| i64::from(extra),
+                )
             } else {
                 0
             };
@@ -700,7 +706,7 @@ pub(super) fn prepare(
                 || seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
                 || seg.line_spacing < 0
                 || i64::from(seg.line_height)
-                    != i64::from(table.common.height)
+                    != i64::from(table.seat_height())
                         + caption_extent
                         + i64::from(table.outer_margin_top)
                         + i64::from(table.outer_margin_bottom)
@@ -1034,18 +1040,20 @@ pub(super) fn prepare(
                         } else {
                             m.total_height
                         };
-                        let caption_extent = table.caption.as_ref().map_or(0.0, |caption| {
+                        // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 잰 캡션 높이를 읽는다.
+                        let seated = table.seat.get().map(|(_, extra)| hwpunit_to_px(extra, dpi));
+                        let caption_extent = seated.unwrap_or_else(|| table.caption.as_ref().map_or(0.0, |caption| {
                             crate::renderer::composer::caption_height_px(&table.caption, dpi)
                                 + hwpunit_to_px(i32::from(caption.spacing), dpi)
-                        });
+                        }));
                         let residual = physical_height
-                            - hwpunit_to_px(table.common.height as i32, dpi)
+                            - hwpunit_to_px(table.seat_height() as i32, dpi)
                             - caption_extent;
                         if std::env::var("RHWP_DIAG_FLOW").is_ok() {
                             eprintln!(
                                 "DIAG_STORED_TAC_FIT pi={para_idx} control={} measured={} physical={} declared={} caption={} residual={}",
                                 line.control, m.total_height, physical_height,
-                                table.common.height, caption_extent, residual,
+                                table.seat_height(), caption_extent, residual,
                             );
                         }
                         residual.abs() <= 0.5

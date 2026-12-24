@@ -4,6 +4,7 @@ use crate::renderer::style_resolver::storage::{Storage, Unbounded};
 use std::ops::Range;
 
 use crate::renderer::line_pieces::CarveRecord;
+use crate::renderer::list_layout::Push;
 
 use crate::model::paragraph::{LineSeg, SpaceMetric};
 
@@ -459,8 +460,39 @@ pub(crate) struct PhysicalRow {
     top_extra: i32,
     /// [hwpx-cowork] 2026-11-29 K9d: 줄 본체(HU, 줄 간격·격자 셈 `LineCell.body` = G(H)) — 쪽 끝 수용(줄 본체 아래끝)이 읽는다. 격자 없으면 H.
     body: i32,
+    /// [hwpx-cowork] 2026-12-23 이 줄을 깎은 줄 상자 높이 L(HU) — 줄 높이와 다를 수 있다. 목록 조판이
+    /// 개체를 놓은 뒤 같은 L 로 다시 깎아 견준다.
+    box_height: i32,
+    /// [hwpx-cowork] 2026-12-23 격자로 올리기 전의 줄 간격 S(HU). `metrics.line_spacing` 은 격자가 있으면 걸음 − 줄 높이다.
+    spacing: i32,
 }
-crate::storage::clone_fields!(PhysicalRow, {metrics, segments, top_extra, body});
+crate::storage::clone_fields!(PhysicalRow, {metrics, segments, top_extra, body, box_height, spacing});
+
+/// [hwpx-cowork] 2026-12-23 목록 조판이 줄마다 받아 가는 읽기 길 — `LineSeg` 로 펴면 덧붙임·본체·줄 상자 높이를 잃는다.
+impl PhysicalRow {
+    pub(crate) fn metrics(&self) -> FrameRowMetrics {
+        self.metrics
+    }
+    pub(crate) fn segments(&self) -> &[RowSegment] {
+        &self.segments
+    }
+    pub(crate) fn top_extra(&self) -> i32 {
+        self.top_extra
+    }
+    pub(crate) fn body(&self) -> i32 {
+        self.body
+    }
+    pub(crate) fn box_height(&self) -> i32 {
+        self.box_height
+    }
+    pub(crate) fn spacing(&self) -> i32 {
+        self.spacing
+    }
+    /// 다음 줄 위끝까지의 걸음(격자면 칸).
+    pub(crate) fn pitch(&self) -> i32 {
+        self.metrics.line_height.saturating_add(self.metrics.line_spacing)
+    }
+}
 
 /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 틀의 줄 격자 — 줄 간격·격자 셈(`line_spacing::advance` = `grid::line_cell`)이 줄을 닫을 때 쓰는
 /// 규칙과 문단의 간격 종류·값·세로 정렬(`line` 의 높이·간격·기준선 칸은 줄마다 채운다). 그림 줄 계획(`inline_flow::plan_in_list`)과
@@ -512,6 +544,7 @@ impl From<&FrameExclusion> for crate::renderer::line_pieces::CarveRecord {
                 FrameExclusionPolicy::RightSide => TextFlow::RightOnly,
                 FrameExclusionPolicy::LargestSide => TextFlow::LargestOnly,
             },
+            top_bottom: false,
             placed_split_flag: false,
             empty_anchor: false,
         }
@@ -542,7 +575,17 @@ pub(crate) struct LayoutFrame {
     /// 본문은 [`ParagraphBox::body`]가 단 폭을, 셀 등 내용 흐름은
     /// [`ParagraphBox::content_width_px`]가 내용 폭을 4 HWPUNIT 격자로 내린다(#7412).
     rows: Vec<PhysicalRow>,
-    /// [hwpx-cowork] 2026-11-27 줄 조각–(2-b): 이 문단의 빈 앵커 특례 개체가 낸 배제의 순번(`exclusions` 안). 부르는 쪽
+    /// [hwpx-cowork] 2026-12-23 목록 조판의 막는 개체(칸 안쪽 왼쪽 위 기준) — `exclusions` 뒤에 이어 훑는다. `FrameExclusion` 이 싣지
+    /// 못하는 '자리차지'와 '다음 조각이 남음'이 든다. 본문 길에서는 늘 비어 있다.
+    pub(crate) blockers: Vec<CarveRecord>,
+    /// [hwpx-cowork] 2026-12-23 다음 y 를 올려 맞추는 줄 격자(HU, 0 = 없음). 원점은 이 틀의 0 이다 — 칸은 칸 안쪽 위끝. 한/글은 줄을
+    /// 시작하는 y 와 개체가 제안한 다음 y 를 모두 이 격자로 올린다(한/글 2022 실측 `q11_grid`). 본문 길은 0.
+    pub(crate) next_y_grid: i32,
+    /// [hwpx-cowork] 2026-12-23 밀림 상태 — 개체가 줄에 손대면 적히고 줄이 바뀌어도 남는다.
+    push: Option<Push>,
+    /// 마지막 깎기의 줄 상자 높이(확정하는 줄의 `PhysicalRow::box_height`).
+    carved_height: i32,
+    /// [hwpx-cowork] 2026-11-27: 이 문단의 빈 앵커 특례 개체가 낸 배제의 순번(`exclusions`·`blockers` 를 이은 차례). 부르는 쪽
     /// (줄 고리 계획)이 `line_pieces::empty_anchor_line_stays` 로 정해 둔다. 첫 물리 줄에서 호출 진입 때 그 기록에 표지를 켜고 재시도에도 둔다.
     pub(crate) empty_anchor_exclusion: Option<usize>,
     /// [hwpx-cowork] 2026-11-27 줄 조각: 마지막 깎기가 빈 앵커 특례로 폭 0 조각 하나를 확정했는가 — 그 줄은 쓸 수 있는 줄이다.
@@ -550,7 +593,7 @@ pub(crate) struct LayoutFrame {
     /// [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 격자(없으면 `None` — 종전 그대로). 부르는 쪽(글 계획)이 정해 둔다.
     pub(crate) line_grid: Option<FrameLineGrid>,
 }
-crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows, empty_anchor_exclusion, empty_anchor_row, line_grid});
+crate::storage::clone_fields!(LayoutFrame, {horizontal, top, exclusions, current_intervals, next_geometry_event, minimum_width, kopub_justified_space, origin_is_authoritative, rows, blockers, next_y_grid, push, carved_height, empty_anchor_exclusion, empty_anchor_row, line_grid});
 
 /// Snapshot for operations that only carve geometry and append physical rows.
 /// Previously committed rows and immutable frame geometry remain in the frame.
@@ -560,6 +603,8 @@ pub(crate) struct FrameAppendCheckpoint {
     intervals: Vec<Range<i32>>,
     next_geometry_event: Option<i32>,
     row_count: usize,
+    push: Option<Push>,
+    carved_height: i32,
 }
 
 impl LayoutFrame {
@@ -575,6 +620,10 @@ impl LayoutFrame {
             kopub_justified_space: false,
             origin_is_authoritative: true,
             rows: Vec::new(),
+            blockers: Vec::new(),
+            next_y_grid: 0,
+            push: None,
+            carved_height: 0,
             empty_anchor_exclusion: None,
             empty_anchor_row: false,
             line_grid: None,
@@ -598,6 +647,8 @@ impl LayoutFrame {
             intervals,
             next_geometry_event: self.next_geometry_event,
             row_count: self.rows.len(),
+            push: self.push,
+            carved_height: self.carved_height,
         })
     }
     pub(crate) fn restore_append_checkpoint(&mut self, checkpoint: &FrameAppendCheckpoint) {
@@ -629,6 +680,7 @@ impl LayoutFrame {
         self.current_intervals
             .extend(checkpoint.intervals.iter().cloned());
         self.next_geometry_event = checkpoint.next_geometry_event;
+        (self.push, self.carved_height) = (checkpoint.push, checkpoint.carved_height);
         Ok(())
     }
 
@@ -637,6 +689,33 @@ impl LayoutFrame {
         self.top = checkpoint.top;
         self.current_intervals = checkpoint.intervals;
         self.next_geometry_event = checkpoint.next_geometry_event;
+        (self.push, self.carved_height) = (checkpoint.push, checkpoint.carved_height);
+    }
+
+    /// [hwpx-cowork] 2026-12-23 지금까지 깎으며 적힌 밀림 상태. `Next` 면 이 틀은 더 채우지 않는다(이 줄부터 다음 조각).
+    pub(crate) fn push(&self) -> Option<Push> {
+        self.push
+    }
+
+    fn grid_up(&self, y: i32) -> i32 {
+        if self.next_y_grid <= 0 {
+            return y;
+        }
+        y.saturating_add(self.next_y_grid - 1).div_euclid(self.next_y_grid) * self.next_y_grid
+    }
+
+    /// [hwpx-cowork] 2026-12-23 부르는 쪽(목록 고리)이 정한 '다음 줄 위끝'으로 틀을 맞춘다. 줄을 확정한 뒤에 그 줄이 개체에 밀려
+    /// 내려갔으면 마지막 줄의 자리도 함께 옮기고, 다음 줄은 격자로 올린 자리에서 새로 깎는다(한/글은 줄마다 제안 y 를 지우고 시작한다).
+    pub(crate) fn settle_last_row(&mut self, next_top: i32) {
+        if let Some(row) = self.rows.last_mut() {
+            row.metrics.vertical_pos = next_top.saturating_sub(row.pitch());
+        }
+        self.top = self.grid_up(next_top);
+        self.next_geometry_event = None;
+    }
+
+    pub(crate) fn row(&self, index: usize) -> Option<&PhysicalRow> {
+        self.rows.get(index)
     }
 
     /// Carve the current physical row into ordered horizontal intervals.
@@ -663,7 +742,10 @@ impl LayoutFrame {
                 .max()
                 .unwrap_or(0)
         });
-        let mut records = storage.collect(self.exclusions.iter().map(CarveRecord::from))?;
+        let mut records = storage.collect(
+            self.exclusions.iter().map(CarveRecord::from).chain(self.blockers.iter().cloned()),
+        )?;
+        self.carved_height = band_height;
         let mut candidate_top = self.top;
         // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 빈 앵커 후보는 줄 시도를 시작할 때 정한다 — 문단의 첫 물리 줄(이 프레임에 확정된 줄 없음)이고
         // 앞 시도가 남긴 다음 y 가 없을 때. **같은 줄의 재시도(앞 기록에 밀려 다시 시도)도 이 후보를
@@ -688,8 +770,18 @@ impl LayoutFrame {
                 &records,
                 storage,
             )?;
+            let next_y = attempt.next_y.map(|y| self.grid_up(y));
+            if let Some(push) = attempt.push {
+                self.push = Some(push);
+            }
+            // [hwpx-cowork] 2026-12-23 상태 2: 이 줄은 여기서 짓지 않는다. 줄 위끝은 그대로 두고 폭 0 조각만 남긴다(쓸 수 없는 줄).
+            if self.push == Some(Push::Next) {
+                self.current_intervals = attempt.pieces;
+                self.next_geometry_event = None;
+                return Ok(&self.current_intervals);
+            }
             let retry = if !attempt.adequate {
-                attempt.next_y.filter(|event| *event > candidate_top)
+                next_y.filter(|event| *event > candidate_top)
             } else {
                 let new_max = attempt
                     .pieces
@@ -699,7 +791,7 @@ impl LayoutFrame {
                     .unwrap_or(0);
                 old_max
                     .filter(|previous| *previous > new_max)
-                    .and(attempt.next_y)
+                    .and(next_y)
                     .filter(|event| *event > candidate_top)
             };
 
@@ -710,7 +802,7 @@ impl LayoutFrame {
 
             self.top = candidate_top;
             self.current_intervals = attempt.pieces;
-            self.next_geometry_event = attempt.next_y;
+            self.next_geometry_event = next_y;
             self.empty_anchor_row = attempt.empty_anchor;
             return Ok(&self.current_intervals);
         }
@@ -984,6 +1076,7 @@ impl LayoutFrame {
         // [hwpx-cowork] 2026-11-28 줄 조각 K9d-p1(R1): 줄 격자가 있으면 줄을 닫을 때 줄 간격·격자 셈 한 식(`line_spacing::advance`) — 다음 줄 위끝 =
         // 이 줄 위끝 + 칸(줄 간격 = 칸 − 줄 높이, 글줄 조판 `grid::at_height` 와 같은 꼴), 줄 위 덧붙임 grid_top_pad 은 줄 기록에. 한/글 2022 값
         // r6cgrid·x1storedgrid(줄 1 위끝 2400 = 1100 + 880 을 1200 격자로 올린 칸).
+        let spacing = metrics.line_spacing;
         let mut body = metrics.line_height;
         let top_extra = match self.line_grid {
             Some(grid) => {
@@ -1003,7 +1096,8 @@ impl LayoutFrame {
             None => 0,
         };
         let row_index = self.rows.len();
-        storage.push(&mut self.rows, PhysicalRow { metrics, segments, top_extra, body })?;
+        let box_height = self.carved_height;
+        storage.push(&mut self.rows, PhysicalRow { metrics, segments, top_extra, body, box_height, spacing })?;
         self.top = self
             .top
             .saturating_add(metrics.line_height)
@@ -1235,13 +1329,54 @@ mod tests {
             current_intervals: Vec::new(),
             next_geometry_event: None,
             minimum_width: 1,
-            kopub_justified_space: false,
-            origin_is_authoritative: true,
-            rows: Vec::new(),
-            empty_anchor_exclusion: None,
-            empty_anchor_row: false,
-            line_grid: None,
+            ..LayoutFrame::new(0..0, 0, Vec::new())
         }
+    }
+
+    // [hwpx-cowork] 2026-12-23 목록 조판의 틀: 상태 2 는 줄 위끝을 옮기지 않고, 되돌리면 상태도 되돌아간다. 개체가 제안한 다음 y 는
+    // 격자로 올린다(본문 틀은 격자 0 — 그대로).
+    #[test]
+    fn list_frame_keeps_push_state_and_rounds_the_next_y() {
+        use crate::renderer::line_pieces::TextFlow;
+        let band = |v: Range<i32>, more: bool| CarveRecord {
+            horizontal: 0..10_000,
+            vertical: v,
+            flow: TextFlow::BothSides,
+            top_bottom: true,
+            placed_split_flag: more,
+            empty_anchor: false,
+        };
+        let mut list = frame(0..10_000, 1_000, Vec::new());
+        list.blockers = vec![band(0..1_500, false)];
+        let before = list.append_checkpoint();
+        assert_eq!(list.carve(1_000).to_vec(), vec![0..10_000]);
+        assert_eq!((list.top, list.push()), (1_500, Some(Push::Down)));
+        list.restore_append_checkpoint(&before);
+        assert_eq!((list.top, list.push()), (1_000, None));
+        list.next_y_grid = 1_200;
+        list.carve(1_000);
+        assert_eq!(list.top, 2_400);
+
+        list.restore_append_checkpoint(&before);
+        list.blockers = vec![band(0..1_500, false), band(2_000..9_000, true)];
+        assert_eq!(list.carve(1_000).to_vec(), vec![0..0]);
+        assert_eq!((list.top, list.push()), (1_000, Some(Push::Next)));
+        assert!(!list.carved_row_is_usable());
+    }
+
+    // [hwpx-cowork] 2026-12-23 줄 상자 높이 L 은 줄 높이와 따로 남고, 다음 줄 위끝을 고치면 마지막 줄도 함께 간다.
+    #[test]
+    fn settling_moves_the_last_row_and_rounds_only_the_next_top() {
+        let mut list = frame(0..10_000, 0, Vec::new());
+        list.next_y_grid = 1_200;
+        list.carve(1_700);
+        list.commit_carved_row(metrics(1_000, 600), vec![RowSegment::new(0..5, 0..10_000, 0)]).unwrap();
+        assert_eq!(list.top, 1_600);
+        list.settle_last_row(2_000);
+        let row = list.row(0).unwrap();
+        assert_eq!((row.metrics().vertical_pos, row.pitch(), row.box_height()), (400, 1_600, 1_700));
+        assert_eq!(list.top, 2_400);
+        assert!(list.row(1).is_none());
     }
 
     /// **Every body route builds the same box for the same paragraph.**

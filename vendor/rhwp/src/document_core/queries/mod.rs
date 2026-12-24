@@ -22,6 +22,9 @@ pub mod layout_trace;
 pub(crate) mod memo_query;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
 pub mod png_export;
+pub(crate) mod record_live; // [hwpx-cowork] 2026-12-24 미룬 입력 동안 고친 칸을 지금 글로 그리기
+mod record_query; // [hwpx-cowork] 2026-12-23 새 길 표의 줄 경계와 쪽
+pub(crate) mod record_save; // [hwpx-cowork] 2026-12-23 새 길 표를 저장 사본에 적기
 pub mod rendering;
 // [#3283] `grep` 이 같은 매칭 규칙(find_matches)을 쓰도록 크레이트 내부 공개.
 /// [프롬프트 주입 방패] 문서 본문을 nonce 격벽으로 감싸 LLM 에 안전하게 넘긴다 — 읽기 전용.

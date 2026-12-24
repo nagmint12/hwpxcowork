@@ -18,6 +18,7 @@ impl CondensePlan {
         fit_width: f64,
         available: f64,
         dpi: f64,
+        on_grid: bool,
     ) -> Option<Self> {
         let needed = fit_width - available;
         if percent == 0
@@ -89,6 +90,7 @@ impl CondensePlan {
                     start: 0,
                     end,
                     reduction_px,
+                    on_grid,
                 }));
             } else {
                 runs.push(None);

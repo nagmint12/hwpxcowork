@@ -18,6 +18,7 @@ mod plain_cell_flow;
 // [hwpx-cowork] 2026-11-09 K4: 첫 저장 조각 행 프레임(`stored_plain_opening_row_frame`)도 같은 흡수 상한을 쓴다.
 pub(crate) use plain_cell_flow::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 mod reflow_block_frames;
+pub(crate) use reflow_block_frames::ReflowBlockTableKey; // [hwpx-cowork] 2026-12-24
 mod reflow_external_cut;
 mod reflow_external_flow;
 pub(in crate::renderer) use reflow_external_cut::ReflowExternalCutFrame;
@@ -3935,6 +3936,36 @@ impl LayoutEngine {
         resolved_table_origin: Option<(Option<f64>, f64)>,
         host_char_border_fill_id: TableCharBorder,
     ) -> f64 {
+        // [hwpx-cowork] 2026-12-23 새 길로 짠 본문 글자처럼 표는 그 기록을 그대로 그린다. 본문 단을 그리는 중이 아니거나 옛 길이면 상태도 마디 번호도
+        // 건드리지 않고 아래로 간다.
+        if let Some(at) = table_meta.filter(|_| depth == 0 && enclosing_cell_ctx.is_none() && nested_split.is_none()) {
+            let decorate = |tree: &mut PageLayoutContext, node: &mut RenderNode, bounds: BoundingBox| {
+                self.paint_standalone_table_char_border(tree, node, table, styles, host_char_border_fill_id, bounds);
+            };
+            let host = super::record_paint::PieceHost {
+                section: section_index,
+                at: Some(at),
+                cell_ctx: None,
+                styles,
+                bins: bin_data_content,
+                outline_numbering_id,
+                body_top: self.is_body_flow_col_area(col_area).then_some(col_area.y),
+                decorate: (host_char_border_fill_id.fill_id > 0).then_some(&decorate),
+            };
+            let place = super::record_paint::WholeAt {
+                area: col_area,
+                y: y_start,
+                inline_x: inline_x_override,
+                resolved: resolved_table_origin,
+                align: host_alignment,
+                host_margins: (host_margin_left, host_margin_right),
+            };
+            if let Some(bottom) = self.paint_body_table(tree, col_node, table, &host, &place) {
+                return bottom;
+            }
+        }
+        // [hwpx-cowork] 2026-12-24 새 길의 측정은 옛 그리기가 읽지 않는다 — 칸마다의 줄이 없고, 여기까지 왔으면 앞 표의 것이다. 스스로 잰다.
+        let measured_table = measured_table.filter(|measured| !measured.is_record());
         // [hwpx-cowork] 2026-11-04 칸 안 개체의 INSIDE/OUTSIDE 는 쪽 홀짝으로 뒤집지 않는다(float_placement).
         let _table_depth_scope = crate::renderer::float_placement::table_layout_depth_scope();
         let _rows = self.table_rows_scope(table);
@@ -4040,7 +4071,7 @@ impl LayoutEngine {
             .is_none()
             .then(|| self.measured_reflow_block_table(table, styles))
             .flatten();
-        let measured_table = measured_table.or(reflow_measured.as_ref());
+        let measured_table = measured_table.or(reflow_measured.as_deref());
         if table.cells.is_empty() {
             if depth == 0 {
                 return y_start;
@@ -5946,7 +5977,7 @@ impl LayoutEngine {
         if measured_table.is_none() {
             if let Some(frames) = self
                 .measured_reflow_block_table(table, styles)
-                .and_then(|measured| measured.row_frame_heights)
+                .and_then(|measured| measured.row_frame_heights.clone())
             {
                 return frames;
             }
@@ -11666,6 +11697,7 @@ impl LayoutEngine {
                     page_fragment: false,
                     model_cell_index: Some(cell_idx as u32),
                     model_para_range: fragment_para_range,
+                    clip_bottom_inset: None,
                 }),
                 BoundingBox::new(cell_x, cell_y, cell_w, cell_h),
             );
@@ -14496,6 +14528,7 @@ impl LayoutEngine {
         self.nested_table_body_height_cache.borrow_mut().clear();
         self.nested_mixed_fragment_cache.borrow_mut().clear();
         self.nested_cut_height_cache.borrow_mut().clear();
+        self.reflow_block_table_cache.borrow_mut().clear();
         let edited_cell_key = edited_cell as *const crate::model::table::Cell as usize;
         let owner_table_key = owner_table as *const crate::model::table::Table as usize;
         // [hwpx-cowork] 칸 글을 고치면 그 문단의 저장 줄 상태(재조판 호스트 판정의 입력)가 바뀔 수 있다 —

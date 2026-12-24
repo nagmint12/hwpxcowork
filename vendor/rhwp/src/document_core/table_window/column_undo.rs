@@ -238,6 +238,8 @@ struct Lines {
     corrections: Vec<(u32, i16)>,
     vpos: Option<Vec<i32>>,
     original: Option<Box<crate::model::paragraph::LineSeg>>,
+    file: Option<Box<crate::model::paragraph::FileLines>>,
+    file_rows: Option<u32>,
     fill: usize,
     shift: u32,
     projection: bool,
@@ -254,6 +256,8 @@ impl Lines {
             corrections: p.hwp3_saved_space_corrections.clone(),
             vpos: p.source_line_seg_vertical_pos.clone(),
             original: p.layout_original_body_line.clone(),
+            file: p.file_lines.clone(),
+            file_rows: p.file_rows,
             fill: p.layout_only_fill_lines,
             shift: p.hwpx_axis_shift,
             projection: p.layout_object_projection,
@@ -269,6 +273,8 @@ impl Lines {
         p.hwp3_saved_space_corrections.clone_from(&self.corrections);
         p.source_line_seg_vertical_pos.clone_from(&self.vpos);
         p.layout_original_body_line.clone_from(&self.original);
+        p.file_lines.clone_from(&self.file);
+        p.file_rows = self.file_rows;
         p.layout_only_fill_lines = self.fill;
         p.hwpx_axis_shift = self.shift;
         p.layout_object_projection = self.projection;
@@ -372,5 +378,24 @@ impl DocumentCore {
         self.document.sections[s].raw_stream = None;
         self.finish_column_edit(s, p, c, seed, ColumnChange::Resize(&changed));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lines;
+    use crate::model::paragraph::{FileLines, LineSeg, Paragraph};
+
+    /// 너비 조절을 되돌리면 여는 단계가 남긴 파일 줄도 처음 그대로다(새 표 조판이 그 줄을 읽는다).
+    #[test]
+    fn restored_lines_keep_the_rows_of_the_file() {
+        let line_segs = vec![LineSeg { line_height: 1_600, ..Default::default() }];
+        let file = FileLines { line_segs, axis_shift: 0, stale_at: None };
+        let mut p = Paragraph { file_lines: Some(Box::new(file)), file_rows: None, ..Paragraph::new_empty() };
+        let (saved, before) = (Lines::capture(&p), p.file_lines.clone());
+        p.replace_line_segs(vec![LineSeg::default()]);
+        assert_eq!((&p.file_lines, p.file_rows), (&None, Some(0)));
+        saved.restore(&mut p);
+        assert_eq!((&p.file_lines, p.file_rows), (&before, None));
     }
 }

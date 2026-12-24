@@ -116,6 +116,7 @@ pub(crate) fn stored_piece_matches(piece: &Range<i32>, stored: &LineSeg, origin_
 
 // ── 조각 B: 한 물리 줄의 가로 조각 — 목록 순회 · 차지 상자 접촉 · 조각 편집 ──
 
+use crate::renderer::list_layout::{Blocker, Push, Wrap};
 use crate::storage::Storage;
 use std::ops::Range;
 
@@ -136,15 +137,41 @@ pub(crate) struct CarveRecord {
     /// 차지 상자 진행축 [시작, 아래) — 배치 자리 + 차지 높이.
     pub(crate) vertical: Range<i32>,
     pub(crate) flow: TextFlow,
-    /// 배치 깃발(쪽에 걸친 분할 개체). 기본값 거짓. 지금 입력
-    /// (`FrameExclusion`)은 이 깃발을 싣지 않아 늘 거짓이다 — 입력이 실어 줄 때 쓰인다.
+    /// [hwpx-cowork] 2026-12-23 자리차지 개체인가 — 가로로 조금이라도 걸리면 줄 전체를 막는다(좌우에 조각을 남기지 않음).
+    /// 본문 입력(`FrameExclusion`)은 자리차지도 단 폭 배제로 바꿔 싣고 여기는 늘 `false` 다.
+    pub(crate) top_bottom: bool,
+    /// 다음 조각이 남은 개체(목록 조판의 `Blocker::more`).
+    /// 본문 입력(`FrameExclusion`)은 이 깃발을 싣지 않아 늘 `false` 다.
     pub(crate) placed_split_flag: bool,
     /// [hwpx-cowork] 2026-11-27 줄 조각(2-b): 이 기록의 개체가 지금 줄 문단의 빈 앵커 특례 개체인가 — 부르는 쪽이
     /// `empty_anchor_line_stays` 로 정하고(문단의 첫 물리 줄, 호출 진입 때 정해 같은 호출의 재시도에도 유지), 이 기록이 막아 최소 폭 미달이 되면 확정.
     pub(crate) empty_anchor: bool,
 }
 
-/// 조각 편집의 상대 위치 분류(조각 [a,b) 대 차지 [L,R)).
+crate::storage::clone_copy!(TextFlow, Push);
+crate::storage::clone_fields!(CarveRecord, {horizontal, vertical, flow, top_bottom, placed_split_flag, empty_anchor});
+
+impl CarveRecord {
+    /// [hwpx-cowork] 2026-12-23 목록 조판의 막는 개체 → 깎기 기록. 글 뒤·글 앞 개체는 줄을 막지 않으므로 `None`(한/글도 배치 목록에서
+    /// 건너뛴다). `Blocker` 에는 글 흐름(양쪽·왼쪽·오른쪽·큰 쪽)이 없어 부르는 쪽이 개체를 보고 준다 — 자리차지에는 쓰이지 않는다.
+    pub(crate) fn from_blocker(blocker: &Blocker, flow: TextFlow) -> Option<Self> {
+        let top_bottom = match blocker.wrap {
+            Wrap::Square => false,
+            Wrap::TopBottom => true,
+            Wrap::Behind | Wrap::Front => return None,
+        };
+        Some(Self {
+            horizontal: blocker.x..blocker.x.saturating_add(blocker.w),
+            vertical: blocker.y..blocker.y.saturating_add(blocker.h),
+            flow,
+            top_bottom,
+            placed_split_flag: blocker.more,
+            empty_anchor: false,
+        })
+    }
+}
+
+/// 상대 위치 분류(조각 [a,b) 대 차지 [L,R)). 명시 비교가 만드는 값은 0–5.
 fn piece_class(piece: &Range<i32>, l: i32, r: i32) -> u8 {
     let (a, b) = (piece.start, piece.end);
     if a < l && r < b {
@@ -244,14 +271,16 @@ pub(crate) fn edit_pieces<S: Storage>(
     })
 }
 
-/// 한 시도의 결과 — 조각, 개체가 제안한 다음 y(모은 y, 없으면 `None`), 최소 폭 이상 조각 유무, 강제 밀림.
+/// 한 시도의 결과 — 조각, 개체가 제안한 다음 y(모은 y, 없으면 `None` = −1), 최소 폭 이상 조각 유무, 밀림 상태.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LineTry {
     pub(crate) pieces: Vec<Range<i32>>,
     pub(crate) next_y: Option<i32>,
     pub(crate) adequate: bool,
-    pub(crate) forced_push: bool,
-    /// [hwpx-cowork] 2026-11-27 줄 조각: 빈 앵커 특례로 줄 상자 왼쪽 폭 0 조각 하나를 확정했는가(그 줄은 개체 아래로 밀리지 않음).
+    /// [hwpx-cowork] 2026-12-23 밀림 상태: 개체가 조각을 고쳤으면 `Down`(1), 이 줄부터 다음 조각이면 `Next`(2).
+    /// 손대지 않았으면 `None` — 부르는 쪽이 앞 상태를 그대로 둔다.
+    pub(crate) push: Option<Push>,
+    /// [hwpx-cowork] 2026-11-27: 빈 앵커 특례로 줄 상자 왼쪽 폭 0 조각 하나를 확정했는가(그 줄은 개체 아래로 밀리지 않음).
     pub(crate) empty_anchor: bool,
 }
 
@@ -273,7 +302,7 @@ pub(crate) fn carve_line<'r, S: Storage>(
     let minimum_width = minimum_width.max(0);
     let mut next_y: Option<i32> = None;
     let mut adequate = line_box.end - line_box.start >= minimum_width;
-    let mut forced_push = false;
+    let mut push = None;
     for record in records {
         let (l, r) = (record.horizontal.start, record.horizontal.end);
         let (v0, v1) = (record.vertical.start, record.vertical.end);
@@ -281,35 +310,44 @@ pub(crate) fn carve_line<'r, S: Storage>(
         if !(l < line_box.end && r > line_box.start) {
             continue;
         }
-        // 차지 치수 0 이면 제외. 진행축 반열린 겹침.
-        if l == r || v0 == v1 || !(v0 < bottom && top < v1) {
-            continue;
-        }
-        let changed = if record.placed_split_flag {
-            // 분할 개체 — 다음 y = 개체 아래, 조각 하나를 줄 왼쪽 폭 0 으로(입력이 늘 0 이라 지금은 타지 않는다).
-            crate::renderer::layout_trace_log::unmodeled("line.split_object_state2");
+        // [hwpx-cowork] 2026-12-23: 다음 조각이 남은 개체 — 자리차지이고 줄 아래끝보다 위에서 시작하거나, 이 조각이 줄 위끝까지
+        // 이미 끝났으면 이 줄부터 다음 조각이다(상태 2, 폭 0 조각 하나). 겹침보다 먼저 본다. 상태 2 면 다음 y 후보를
+        // 모으지 않는다. 한/글 2022 실측 `q02 g–i`·`q03 a-CELL`: 안쪽 표가 '더 있음'인 조각에는 뒤 글이 없다.
+        if record.placed_split_flag && ((record.top_bottom && v0 < bottom) || v1 <= top) {
             pieces.clear();
             pieces.push(line_box.start..line_box.start);
-            forced_push = true;
-            true
+            push = Some(Push::Next);
         } else {
-            edit_pieces(&mut pieces, l, r, record.flow, storage)?
-        };
-        if changed {
-            // 개체 아래가 다음 y 후보 — 더 이른 값.
-            next_y = Some(next_y.map_or(v1, |y| y.min(v1)));
+            // 차지 치수 0 이면 제외. 진행축 반열린 겹침.
+            if l == r || v0 == v1 || !(v0 < bottom && top < v1) {
+                continue;
+            }
+            let changed = if record.top_bottom {
+                pieces.clear();
+                pieces.push(line_box.start..line_box.start);
+                true
+            } else {
+                edit_pieces(&mut pieces, l, r, record.flow, storage)?
+            };
+            if changed {
+                // 개체 아래가 다음 y 후보 — 더 이른 값.
+                next_y = Some(next_y.map_or(v1, |y| y.min(v1)));
+                push = Some(Push::Down);
+            }
         }
         adequate = pieces.iter().any(|piece| piece.end - piece.start >= minimum_width);
-        // [hwpx-cowork] 2026-11-27 줄 조각(2-b): 이 기록을 깎은 뒤 최소 폭 이상 조각이 없고 그 기록의 개체가 이 문단의
-        // 빈 앵커 특례 개체면(부르는 쪽이 첫 물리 줄에서 표지를 켜고 재시도에도 유지), 조각 하나를 줄 상자 왼쪽 폭 0 으로 확정한다(
+        // [hwpx-cowork] 2026-11-27: 이 기록을 깎은 뒤 최소 폭 이상 조각이 없고 그 기록의 개체가 이 문단의
+        // 빈 앵커 특례 개체면(부르는 쪽이 첫 물리 줄에서 호출 진입 때 표지를 켜고 재시도에도 유지), 조각 하나를 줄 상자 왼쪽 폭 0 으로 확정한다(
         // 한 조각, 양끝 = 줄 상자 왼쪽). 목록의 남은 기록과 폭 비교를 보지 않고, 다음 y 는 그때까지 모은 값 그대로.
-        // 한/글 2022 `probe_objects_line_emptyanchor2b_hangul.json`(앵커 1980 폭 0)·`line_emptyanchorws`·`object_spacing` 본문.
-        if !adequate && !forced_push && record.empty_anchor {
+        // 한/글 2022 실측(앵커 1980 폭 0)·`n3emptyanchorws`·`n2spacing` 본문.
+        // [hwpx-cowork] 2026-12-23 이 특례는 상태 2 도 이긴다 — 더 이어질 조각에 걸려도 빈 앵커 줄은 폭 0 으로 이 조각에 남고 상태는 1 로
+        // 낮아진다. 한/글 2022 실측 `q03 a-CELL`·`j`: 빈 앵커 줄은 폭 0 으로 이 조각에서 소비된다.
+        if !adequate && record.empty_anchor {
             pieces.clear();
             pieces.push(line_box.start..line_box.start);
-            return Ok(LineTry { pieces, next_y, adequate: true, forced_push: false, empty_anchor: true });
+            return Ok(LineTry { pieces, next_y, adequate: true, push: push.map(|_| Push::Down), empty_anchor: true });
         }
-        if !adequate || forced_push {
+        if !adequate || push == Some(Push::Next) {
             break;
         }
     }
@@ -322,7 +360,7 @@ pub(crate) fn carve_line<'r, S: Storage>(
             index += 1;
         }
     }
-    Ok(LineTry { pieces, next_y, adequate, forced_push, empty_anchor: false })
+    Ok(LineTry { pieces, next_y, adequate, push, empty_anchor: false })
 }
 
 // ── 조각 C: 빈 앵커 줄 ──
@@ -579,6 +617,7 @@ mod tests {
             horizontal: h.0..h.1,
             vertical: v.0..v.1,
             flow: TextFlow::BothSides,
+            top_bottom: false,
             placed_split_flag: false,
             empty_anchor: false,
         };
@@ -599,6 +638,49 @@ mod tests {
         assert_eq!(got.pieces, vec![30000..42520]);
         let got = carve_line(0..42520, 0, 1100, 1440, &[rec((1440, 30000), (0, 5000))], u).unwrap();
         assert_eq!(got.pieces, vec![0..1440, 30000..42520]);
+    }
+
+    // [hwpx-cowork] 2026-12-23 밀림 상태. 줄은 [2000, 3100).
+    #[test]
+    fn push_state_follows_1bc740() {
+        let u = &crate::storage::Unbounded;
+        let rec = |v: (i32, i32), wrap: Wrap, more: bool| {
+            let key = crate::renderer::list_layout::ObjKey { para: 0, control: 0 };
+            let blocker = Blocker { key, x: 9_000, y: v.0, w: 5_000, h: v.1 - v.0, wrap, more };
+            CarveRecord::from_blocker(&blocker, TextFlow::BothSides)
+        };
+        let run = |records: &[CarveRecord]| {
+            let got = carve_line(0..42_520, 2_000, 3_100, 1_440, records, u).unwrap();
+            (got.pieces, got.next_y, got.push)
+        };
+        let whole = vec![0..42_520];
+        let (square, band) = (Wrap::Square, Wrap::TopBottom);
+        // 글 뒤·앞은 줄을 막지 않는다.
+        assert!(rec((0, 9_000), Wrap::Behind, true).is_none() && rec((0, 9_000), Wrap::Front, true).is_none());
+        // 다 놓인 개체: 어울림은 옆을 남기고, 자리차지는 줄 전체를 막는다. 둘 다 상태 1.
+        assert_eq!(
+            run(&[rec((2_500, 9_000), square, false).unwrap()]),
+            (vec![0..9_000, 14_000..42_520], Some(9_000), Some(Push::Down))
+        );
+        assert_eq!(run(&[rec((2_500, 9_000), band, false).unwrap()]), (vec![0..0], Some(9_000), Some(Push::Down)));
+        // 끝점만 닿으면 손대지 않는다.
+        for v in [(3_100, 9_000), (0, 2_000)] {
+            assert_eq!(run(&[rec(v, band, false).unwrap()]), (whole.clone(), None, None));
+        }
+        // 더 있는 자리차지: 줄 아래끝보다 위에서 시작하면 상태 2 — 이미 위에서 끝난 조각도. 줄 아래에서 시작하면 상관없다.
+        for v in [(2_500, 9_000), (0, 1_000), (3_099, 9_000)] {
+            assert_eq!(run(&[rec(v, band, true).unwrap()]), (vec![0..0], None, Some(Push::Next)), "{v:?}");
+        }
+        assert_eq!(run(&[rec((3_100, 9_000), band, true).unwrap()]), (whole, None, None));
+        // 더 있는 어울림: 조각이 끝난 뒤(줄 위끝 이하)에만 상태 2, 걸쳐 있는 동안은 옆에 글이 선다.
+        assert_eq!(run(&[rec((0, 2_000), square, true).unwrap()]).2, Some(Push::Next));
+        assert_eq!(run(&[rec((0, 2_001), square, true).unwrap()]).2, Some(Push::Down));
+        // 빈 앵커 특례가 상태 2 를 이긴다. 앞 기록이 모은 다음 y 는 남는다.
+        let own = CarveRecord { empty_anchor: true, ..rec((2_500, 9_000), band, true).unwrap() };
+        let side = rec((0, 5_000), square, false).unwrap();
+        let got = carve_line(0..42_520, 2_000, 3_100, 1_440, &[side, own], u).unwrap();
+        assert!(got.empty_anchor && got.adequate);
+        assert_eq!((got.pieces, got.next_y, got.push), (vec![0..0], Some(5_000), Some(Push::Down)));
     }
 
     #[test]

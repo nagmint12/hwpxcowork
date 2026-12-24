@@ -154,6 +154,10 @@ pub(crate) fn measure_tac_table_with_storage<S: crate::storage::Storage>(
     dpi: f64,
     storage: &S,
 ) -> Result<MeasuredTable, S::Error> {
+    // [hwpx-cowork] 2026-12-23 새 길로 짠 본문 표는 다시 재지 않는다 — 줄 높이와 표 상자가 같은 값을 쓴다(`list_layout::SeatScope`).
+    if let Some(seated) = MeasuredTable::seated(table, dpi) {
+        return Ok(seated);
+    }
     let styles_key = styles as *const ResolvedStyleSet;
     let dpi_key = dpi.to_bits();
     // 범위를 연 문단의 표(또는 그 사본의 표)면 원본 표 주소와 dpi. 한정된 Storage 는 할당을 세므로 사본을
@@ -311,7 +315,10 @@ fn inline_table_body_height(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> f64 {
-    if measured.unwrapped_table_depth == 0 {
+    if table.seat.get().is_some() {
+        // [hwpx-cowork] 2026-12-23 새 길: 앵커가 읽는 표만의 높이. 아래 식은 캡션과 표 사이의 간격을 남긴다.
+        crate::renderer::hwpunit_to_px(table.seat_height() as i32, dpi)
+    } else if measured.unwrapped_table_depth == 0 {
         measured.total_height - measured.caption_height
     } else {
         measured_inline_table_whole_height(table, measured, styles, dpi)

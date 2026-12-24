@@ -96,6 +96,56 @@ pub struct Table {
     /// 셀 구성·글 방향을 바꾸면 [`Table::invalidate_layout_page_break`] 로 비운다.
     #[serde(skip)]
     pub layout_page_break_cache: LayoutPageBreakCache,
+    /// [hwpx-cowork] 2026-12-23 새 구조로 짠 글자처럼 표의 크기 — 쪽 나눔과 그리기가 도는 동안만 있다(`list_layout::SeatScope`). 저장되지 않는다.
+    #[serde(skip)]
+    pub seat: TableSeat,
+    /// [hwpx-cowork] 2026-12-24 문서를 연 뒤 행·열·칸 크기를 고친 표. 파일에 적힌 표 높이와 칸 줄이 더는 이 표의 것이 아니다 — 새 표 조판을 켠 저장만
+    /// 읽는다. 저장되지 않는다.
+    #[serde(skip)]
+    pub reshaped: bool,
+}
+
+/// [hwpx-cowork] 2026-12-23 새 길이 짠 본문 글자처럼 표를 줄에 앉힐 크기(HU). 파일의 선언 높이(`common.height`)는 저장할 값이라 덮지 않고 옆에
+/// 둔다. 조판과 그리기는 문단을 줄만 바꿔 복제한 사본을 여러 번 만드므로, 주소로 찾는 표가 아니라 표가 들고 다녀야 사본에서도 같은 높이가
+/// 나온다. 디버그 출력은 값과 무관하게 같다.
+#[derive(Default)]
+pub struct TableSeat(std::sync::atomic::AtomicU64);
+
+impl TableSeat {
+    /// `body` = 표 틀의 높이, `extra` = 위·아래 캡션이 줄에서 더 차지하는 높이(간격 포함). 바깥 여백은 들지 않는다.
+    pub(crate) fn pack(body: i32, extra: i32) -> u64 {
+        (body.max(0) as u64 + 1) << 32 | extra.max(0) as u64
+    }
+    /// 값을 바꾸고 앞의 값을 돌려준다. 0 이면 새 길의 표가 아니다.
+    pub(crate) fn swap(&self, packed: u64) -> u64 {
+        self.0.swap(packed, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(crate) fn get(&self) -> Option<(i32, i32)> {
+        Self::unpack(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    pub(crate) fn unpack(packed: u64) -> Option<(i32, i32)> {
+        (packed != 0).then(|| (((packed >> 32) - 1) as i32, (packed & 0xffff_ffff) as i32))
+    }
+}
+
+impl Clone for TableSeat {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(self.0.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+}
+
+impl std::fmt::Debug for TableSeat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TableSeat")
+    }
+}
+
+impl Table {
+    /// [hwpx-cowork] 2026-12-23 표를 줄에 앉힐 때의 높이(캡션·바깥 여백 뺌). 새 길로 짠 본문 글자처럼 표면 그 결과이고, 아니면 파일의 선언 높이 그대로다 —
+    /// 부르는 자리마다 있던 형 변환·상한·부호 처리를 그대로 두도록 `common.height` 와 같은 형으로 낸다.
+    pub(crate) fn seat_height(&self) -> HwpUnit {
+        self.seat.get().map_or(self.common.height, |(body, _)| body as HwpUnit)
+    }
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -188,6 +238,77 @@ pub struct Cell {
     /// HWPX `<hp:tc dirty>` 속성 (편집기 캐시 무효화 표시, 라운드트립 보존용).
     /// HWP5 바이너리에는 대응 비트가 없어 list_header_width_ref 재사용 대상에서 제외한다.
     pub dirty_flag: bool,
+    /// [hwpx-cowork] 2026-12-23 문서를 여는 단계가 바꾸거나 버린 칸 값의 한/글 쪽 — 새 표 조판(`list_layout`)만 읽는다.
+    #[serde(skip)]
+    pub as_hangul: CellAsHangul,
+}
+
+/// [hwpx-cowork] 2026-12-23 여는 단계가 위의 `width`·`padding` 을 지금 길에 맞게 고쳐 적은 칸에서 한/글이 실제로 쓰는 값. 지금 길의 결과를
+/// 바꾸지 않으려고 따로 둔다. 나중에 편집으로 `width`·`height` 가 바뀌면 저절로 쓰이지 않고, `padding` 은 고치는 쪽이 버린다
+/// ([`Cell::drop_written_padding`]).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CellAsHangul {
+    /// 음수로 적힌 칸 안 여백(HWPX 의 부호 없는 32비트 꼴, 4294967295 = −1). 음수가 아닌 쪽은 0.
+    pub padding: Padding,
+    /// (고쳐 적은 폭, 한/글이 쓰는 폭).
+    pub width: Option<(HwpUnit, HwpUnit)>,
+    /// (고쳐 적은 높이, 파일에 적힌 높이).
+    pub height: Option<(HwpUnit, HwpUnit)>,
+}
+
+impl Cell {
+    /// 한/글이 열 격자를 푸는 데 쓰는 칸 폭.
+    pub(crate) fn hangul_width(&self) -> HwpUnit {
+        match self.as_hangul.width {
+            Some((ours, hangul)) if ours == self.width => hangul,
+            _ => self.width,
+        }
+    }
+
+    /// 그린 폭(한/글이 쓰는 폭)을 칸 폭으로 적는다. 글 영역 폭도 같은 만큼 옮긴다.
+    fn settle_hangul_width(&mut self) {
+        let shown = self.hangul_width();
+        self.as_hangul.width = None;
+        if shown != self.width {
+            self.shift_text_area_width(i64::from(shown) - i64::from(self.width));
+            self.width = shown;
+        }
+    }
+
+    /// 한/글이 행을 열 때 쓰는 칸 높이.
+    pub(crate) fn hangul_height(&self) -> HwpUnit {
+        match self.as_hangul.height {
+            Some((ours, hangul)) if ours == self.height => hangul,
+            _ => self.height,
+        }
+    }
+
+    /// 제 여백을 켠 칸의 안 여백 — 음수로 적힌 쪽은 음수 그대로(파서는 0 으로 읽는다).
+    pub(crate) fn hangul_padding(&self) -> Padding {
+        let side = |ours: i16, written: i16| if ours == 0 { written } else { ours };
+        let (ours, written) = (self.padding, self.as_hangul.padding);
+        Padding {
+            left: side(ours.left, written.left),
+            right: side(ours.right, written.right),
+            top: side(ours.top, written.top),
+            bottom: side(ours.bottom, written.bottom),
+        }
+    }
+
+    /// 편집이 `padding` 을 고친 뒤 부른다(`before` = 고치기 전). 값이 바뀐 쪽은 파일의 음수를 버린다 — 0 은 '음수였음'과 '0 으로 고침'을 가르지 못한다.
+    pub(crate) fn drop_written_padding(&mut self, before: Padding) {
+        let (now, written) = (self.padding, &mut self.as_hangul.padding);
+        for (side, before, now) in [
+            (&mut written.left, before.left, now.left),
+            (&mut written.right, before.right, now.right),
+            (&mut written.top, before.top, now.top),
+            (&mut written.bottom, before.bottom, now.bottom),
+        ] {
+            if before != now {
+                *side = 0;
+            }
+        }
+    }
 }
 
 /// 표 셀 행/열 바꿈 복사 데이터.
@@ -576,6 +697,7 @@ impl Cell {
                 style_id: tpl_para.style_id,
                 raw_header_extra,
                 has_para_text: false, // 빈 셀은 PARA_TEXT 불필요
+                file_rows: Some(0),   // [hwpx-cowork] 본뜬 줄은 이 칸의 파일 줄이 아니다
                 ..Default::default()
             }
         } else {
@@ -600,6 +722,7 @@ impl Cell {
             raw_list_extra: template.raw_list_extra.clone(),
             field_name: None,
             dirty_flag: false,
+            as_hangul: CellAsHangul::default(),
             paragraphs: vec![para],
         }
     }
@@ -851,8 +974,18 @@ impl Table {
             let delta = i64::from(width) - i64::from(cell.width);
             if delta > 0 {
                 cell.shift_text_area_width(delta);
+                // [hwpx-cowork] 2026-12-23 한/글은 저장 줄 폭을 보지 않고 적힌 폭으로 열 격자를 푼다(공개 문서 `issue8501`·`hwpx__aift`).
+                cell.as_hangul.width = Some((width, cell.width));
                 cell.width = width;
             }
+        }
+    }
+
+    /// [hwpx-cowork] 2026-12-24 단·문단·쪽·종이 폭에 맞춰 펴서 그리는 표의 칸에 그린 폭을 적는다(한/글도 저장할 때 편 폭을 적는다). 열을 고치는 명령은 적힌
+    /// 폭에서 셈하므로, 그대로 두면 첫 열 경계를 4px 끌었을 때 첫 열이 460px 에서 57px 로 줄었다. 절대 폭 표는 건드리지 않는다.
+    pub(crate) fn settle_relative_widths(&mut self) {
+        if self.common.width_criterion != crate::model::shape::SizeCriterion::Absolute {
+            self.cells.iter_mut().for_each(Cell::settle_hangul_width);
         }
     }
 
@@ -1557,7 +1690,8 @@ impl Table {
     ///   [12..16] width, [16..20] height, [20..24] z_order,
     ///   [24..32] outer_margin (i16×4), [32..36] instance_id
     pub fn update_ctrl_dimensions(&mut self) {
-        // [hwpx-cowork] 2026-11-26 Axis: col_span==1 칸만 보는 base_grid_column_widths()는
+        self.reshaped = true; // [hwpx-cowork] 표 모양을 고치는 명령만 부른다.
+        // [hwpx-cowork] 2026-11-26 Axis B2: col_span==1 칸만 보는 base_grid_column_widths()는
         // 단일 칸이 없는 열에 1800HU 폴백을 넣어 병합·엇갈린 표의 sz.width 를 망가뜨린다
         // (mwx87qvr002b65 TBL[1]: 42001 → 29451). 한/글 방식으로 셈한 열 경계의 총폭 B[col_count] 을 쓴다.
         let total_width: HwpUnit = self
@@ -1849,6 +1983,7 @@ impl Table {
         }
         let total_height = self.get_row_heights().iter().sum();
         self.sync_ctrl_dimensions(total_width, total_height);
+        self.reshaped = true; // [hwpx-cowork] 2026-12-24
         self.rebuild_grid();
         Ok(())
     }
@@ -1932,6 +2067,8 @@ impl Table {
 
     /// row_sizes를 행별 실제 셀 개수로 재계산한다.
     pub(crate) fn rebuild_row_sizes(&mut self) {
+        // [hwpx-cowork] 2026-12-24 병합·나누기·병합 풀기·칸 하나 크기는 표 크기를 다시 셈하지 않아 `update_ctrl_dimensions` 를 안 지난다.
+        self.reshaped = true;
         match self.rebuild_row_sizes_with_storage(&crate::storage::Unbounded) {
             Ok(()) => (),
             Err(never) => match never {},

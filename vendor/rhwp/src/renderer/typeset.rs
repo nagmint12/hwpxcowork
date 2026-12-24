@@ -2699,7 +2699,7 @@ fn paragraph_saved_vpos_reset_starts_new_page_after(
 /// 들어가 사다리(@6)를 못 따랐다 — 그 0.8px 은 조판 차이가 아니라 계산 오차 규모다.
 const LADDER_FIT_EPSILON_PX: f64 = 1.0;
 
-const STORED_VPOS_REWIND_MIN_FILL: f64 = 0.90;
+pub(crate) const STORED_VPOS_REWIND_MIN_FILL: f64 = 0.90;
 
 /// [#6132] 저장 vpos 초과가 이 문단을 **새 쪽에서 시작시키는가** — 세 신호를 함께 본다.
 ///
@@ -3133,7 +3133,7 @@ fn stored_tac_table_frame_height(
     dpi: f64,
     measured_height: f64,
 ) -> f64 {
-    let declared_height = hwpunit_to_px(table.common.height.min(i32::MAX as u32) as i32, dpi);
+    let declared_height = hwpunit_to_px(table.seat_height().min(i32::MAX as u32) as i32, dpi);
     if declared_height.is_finite() && declared_height > 0.0 {
         declared_height
     } else {
@@ -4721,7 +4721,7 @@ impl TypesetEngine {
         let table_height = if !para.line_segs.is_empty()
             && ft.total_height > 1.0
             && table_height > ft.total_height * 2.0
-            && hwpunit_to_px(table.common.height as i32, self.dpi) > ft.total_height * 2.0
+            && hwpunit_to_px(table.seat_height() as i32, self.dpi) > ft.total_height * 2.0
         {
             ft.total_height
         } else {
@@ -4745,7 +4745,7 @@ impl TypesetEngine {
         // 사이 갭이 이미 밴드급이면 사다리는 정상이다(간장 보고서 3738 계열: 갭
         // 음수/대형 — 오라클-잠금 계약 5종이 th-단독 술어를 반증). 갭이 양수이면서
         // 밴드의 절반 미만일 때만 자기모순으로 본다(영월군 실측 27px vs 397px).
-        let band_min_px = hwpunit_to_px(table.common.height as i32, self.dpi).min(ft.total_height);
+        let band_min_px = hwpunit_to_px(table.seat_height() as i32, self.dpi).min(ft.total_height);
         let anchor_vpos = para.line_segs.get(tac_seg_idx).map(|seg| seg.vertical_pos);
         let anchor_gap_px = anchor_vpos
             .zip(prev_stored_vpos)
@@ -4767,7 +4767,7 @@ impl TypesetEngine {
             && next_gap_px.is_some_and(|gap| gap < band_min_px * 0.5)
             && stored_ladder_omits_tac_band(
                 table_height,
-                hwpunit_to_px(table.common.height as i32, self.dpi),
+                hwpunit_to_px(table.seat_height() as i32, self.dpi),
                 ft.total_height,
             );
         let unstored_cell_band = self
@@ -4799,7 +4799,7 @@ impl TypesetEngine {
                     para_idx,
                     ctrl_idx,
                     table_height,
-                    hwpunit_to_px(table.common.height as i32, self.dpi),
+                    hwpunit_to_px(table.seat_height() as i32, self.dpi),
                     ft.total_height,
                     anchor_gap_px,
                     hwpx_rowbreak_tac_missing_owned_line,
@@ -4878,7 +4878,7 @@ impl TypesetEngine {
         let stored_host_frame = (st.profile.hwp5_stored_pagination_layout()
             && !st.profile.session_edited()
             && !self.render_normalization.table_text_reflowed(table)
-            && (ft.effective_height - hwpunit_to_px(table.common.height as i32, self.dpi)).abs()
+            && (ft.effective_height - hwpunit_to_px(table.seat_height() as i32, self.dpi)).abs()
                 <= self.dpi / 7200.0)
             .then(|| crate::renderer::composer::stored_tac_host_frame(para))
             .flatten()
@@ -4996,8 +4996,17 @@ impl TypesetEngine {
         let clearance = side_wrap_placement.map_or(clearance, |placement| placement.clearance);
         // 그림 회피로 확정한 물리 줄은 저장 host 줄높이가 작아도 축소되지 않는다.
         // 렌더만 아래로 옮기고 fit에는 짧은 host 높이를 쓰면 쪽 하단을 넘는다.
-        let table_outgrew_saved_row = st.profile.session_edited()
-            && ft.effective_height > hwpunit_to_px(table.common.height as i32, self.dpi) + 0.5;
+        // [hwpx-cowork] 2026-12-23 새 길로 짠 표는 편집했는지와 상관없이 제가 앉은 저장 줄과 견준다 — 새 높이가 곧 선언이라 선언과는 늘 같다.
+        let table_outgrew_saved_row = match table.seat.get() {
+            Some((body, extra)) => para.line_segs.get(tac_seg_idx).is_some_and(|seg| {
+                let margins = i32::from(table.outer_margin_top).max(0) + i32::from(table.outer_margin_bottom).max(0);
+                !is_synthetic_line_seg(seg) && body + extra + margins > seg.line_height
+            }),
+            None => {
+                st.profile.session_edited()
+                    && ft.effective_height > hwpunit_to_px(table.common.height as i32, self.dpi) + 0.5
+            }
+        };
         let mut table_height = if side_wrap_placement.is_some() || table_outgrew_saved_row {
             // Edited cell content can outgrow its saved object row even when
             // the table is too wide for an inline side-wrap placement. Fit the
@@ -5026,11 +5035,11 @@ impl TypesetEngine {
                     !is_synthetic_line_seg(seg)
                         && seg.line_spacing >= 0
                         && i64::from(seg.line_height)
-                            == i64::from(table.common.height)
+                            == i64::from(table.seat_height())
                                 + i64::from(table.outer_margin_top)
                                 + i64::from(table.outer_margin_bottom)
                         && (ft.effective_height
-                            - hwpunit_to_px(table.common.height as i32, self.dpi))
+                            - hwpunit_to_px(table.seat_height() as i32, self.dpi))
                         .abs()
                             <= self.dpi / 7200.0
                 })
@@ -5432,7 +5441,7 @@ impl TypesetEngine {
                 .find(|ls| !is_synthetic_line_seg(ls))
                 .is_some_and(|ls| {
                     i64::from(ls.line_height)
-                        >= i64::from(table.common.height.min(i32::MAX as u32))
+                        >= i64::from(table.seat_height().min(i32::MAX as u32))
                             + i64::from(table.outer_margin_top)
                             + i64::from(table.outer_margin_bottom)
                             - 10
@@ -5608,7 +5617,7 @@ impl TypesetEngine {
                 let stored =
                     s0.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
                 let covers = s0.line_height as i64
-                    >= table.common.height as i64
+                    >= table.seat_height() as i64
                         + table.outer_margin_top as i64
                         + table.outer_margin_bottom as i64;
                 if stored && covers {
@@ -5623,7 +5632,7 @@ impl TypesetEngine {
         // 저장 줄이 없는 단일 TAC 표와 뒤 본문은 같은 확정 줄 구성을 소비한다.
         // 표 본체만 전진한 뒤 표 전용 상한으로 본문 줄을 지우지 않도록,
         // 개체 줄의 여백·뒤 간격까지 포함한 끝점을 paint에도 전달한다.
-        let computed_table_body_height = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let computed_table_body_height = hwpunit_to_px(table.seat_height() as i32, self.dpi);
         let computed_table_outer_height = hwpunit_to_px(
             i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom),
             self.dpi,
@@ -5690,7 +5699,7 @@ impl TypesetEngine {
             && !st.inline_placements.contains_key(&(para_idx, ctrl_idx)))
         .then(|| {
             let line = &para.line_segs[0];
-            let outer_band = i64::from(table.common.height)
+            let outer_band = i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom);
             if is_synthetic_line_seg(line)
@@ -5735,7 +5744,7 @@ impl TypesetEngine {
                             || crate::renderer::layout::control_line_seg_index(para, index)
                                 != Some(line_index)))
                 });
-                let outer_band = i64::from(table.common.height)
+                let outer_band = i64::from(table.seat_height())
                     + i64::from(table.outer_margin_top)
                     + i64::from(table.outer_margin_bottom);
                 let origin = st.current_height + pre_height;
@@ -6865,7 +6874,7 @@ impl TypesetEngine {
         .filter(|&owner| owner + 1 == para.line_segs.len())
         .and_then(|owner| {
             let line = &para.line_segs[owner];
-            let occupied = i64::from(table.common.height)
+            let occupied = i64::from(table.seat_height())
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom);
             (line.line_spacing >= 0

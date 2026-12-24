@@ -1877,9 +1877,10 @@ fn finish_split_anchor_line(
                     if *para_index == para_idx && *control_index == ctrl_idx)
             })
         });
+    let piece = st.table_pieces.get(&(para_idx, ctrl_idx)).map(|piece| &**piece); // [hwpx-cowork] 2026-12-23
     let ended_here = st.current_items.iter().any(|item| {
-        matches!(item, crate::renderer::pagination::PageItem::PartialTable { para_index, control_index, is_continuation: true, end_row, end_cut, .. }
-            if *para_index == para_idx && *control_index == ctrl_idx && *end_row >= rows && end_cut.is_empty())
+        matches!(item, crate::renderer::pagination::PageItem::PartialTable { para_index, control_index, is_continuation: true, .. }
+            if *para_index == para_idx && *control_index == ctrl_idx && item.ends_table(rows, piece))
     });
     if opened && ended_here {
         st.align_flow_to(st.current_height + advance);

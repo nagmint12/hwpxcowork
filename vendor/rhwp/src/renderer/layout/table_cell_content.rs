@@ -1155,6 +1155,7 @@ impl LayoutEngine {
                     page_fragment: false,
                     model_cell_index: Some(cell_enum_idx as u32),
                     model_para_range: None,
+                    clip_bottom_inset: None,
                 }),
                 BoundingBox::new(cell_x, cell_y, cell_w, cell_h),
             );

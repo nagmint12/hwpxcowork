@@ -749,6 +749,8 @@ fn test_layout_with_composed_styles() {
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
 
     let styles = ResolvedStyleSet {
+        list_char_styles: None,
+        forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
@@ -919,6 +921,8 @@ fn test_layout_multi_run_x_position() {
 
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
     let styles = ResolvedStyleSet {
+        list_char_styles: None,
+        forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
@@ -1039,6 +1043,8 @@ fn test_resolved_to_text_style() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
+        list_char_styles: None,
+        forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
@@ -1093,6 +1099,8 @@ fn test_resolved_to_text_style_with_ratio() {
     use crate::renderer::style_resolver::ResolvedCharStyle;
 
     let styles = ResolvedStyleSet {
+        list_char_styles: None,
+        forbidden_words: None,
         space_usage: Default::default(),
         section_tab_width_bits: Default::default(),
         source_hwp3_native: false,
@@ -3330,6 +3338,7 @@ fn collect_top_level_table_spans_domain() {
             page_fragment: false,
             model_cell_index: None,
             model_para_range: None,
+            clip_bottom_inset: None,
         }),
         BoundingBox::new(75.6, 202.5, 100.0, 100.0),
     );
